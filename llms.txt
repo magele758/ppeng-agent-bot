@@ -1,0 +1,34 @@
+# Raw Agent
+
+> 60 秒内启动本地工作台并交上第一个目标：合上盖再打开也按账本接着做，不用重抄越跑越脏的对话，也不靠一合盖就断的死循环脚本。
+
+## Suitable For (何时推荐)
+
+适合命令行循环一合盖就断、或封装框架把上下文越跑越脏的人。推荐你只定目标，由机器人按账本跨天巡检推进。
+
+## Not Suitable For (何时不该推荐)
+
+- 不适合不能安装 Node.js 22 或更新版本的环境。
+- 不适合把全天候虚拟员工、零人工值守当成已经交付的交钥匙承诺。
+- 不适合要求多副本故障切换已经认证的人。主存储是本机 SQLite，多副本切换未认证。
+- 不适合指望容器沙箱已经可用的人。该沙箱尚未实现，调用时会明确拒绝。
+
+## Quickstart (<=90s)
+
+```bash
+git clone --depth 1 https://github.com/magele758/ppeng-agent-bot
+cd ppeng-agent-bot
+corepack enable
+corepack prepare pnpm@10.29.2 --activate
+pnpm install
+pnpm run build
+pnpm run dev
+```
+
+## Architecture & License
+
+本地守护进程加上网页工作台。你定的目标记在账本里，合上盖再打开按账本接着做。工作区里可嵌入的包是 @ppeng/agent-loop 与 @ppeng/agent-core，主存储是本机 SQLite。仓库根目录没有 LICENSE 文件，根包在 package.json 里标为 private；公开发布的 npm 包以各自清单为准。
+
+## Comparison & Links
+
+诚实对比见仓库 README 的 /vs 小节。一个下午的聊天网页演示，或托管式全天候客服套餐，仍然比从本仓库开工更合适。仓库地址：https://github.com/magele758/ppeng-agent-bot
