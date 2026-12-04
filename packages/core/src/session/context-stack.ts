@@ -18,7 +18,8 @@ import {
   formatCompiledContextPack,
   lastUserQueryFromMessages,
   MEMORY_CONTEXT_APPENDIX_PREFIX,
-  previewContextPackAsync
+  previewContextPackAsync,
+  workingLogAppendixOptions
 } from './context-compiler.js';
 import {
   applyOptionalFoldBudget,
@@ -594,7 +595,9 @@ export async function previewSessionContextStack(
     stateDir: host.stateDir
   });
   const compiled = formatCompiledContextPack(pack);
-  const appendixText = compiled.trim() ? compiled : readWorkingLogAppendix(host.stateDir, session.id, env);
+  const appendixText = compiled.trim()
+    ? compiled
+    : readWorkingLogAppendix(host.stateDir, session.id, env, workingLogAppendixOptions(host.store, session));
   const prepared = applyMemoryAppendixToMessages(viewed, appendixText);
   const appendixMessageId = lastUserMessageId(viewed) ?? lastUserMessageId(prepared);
   const appendix: ContextAppendixView | undefined = appendixText.trim() && appendixMessageId

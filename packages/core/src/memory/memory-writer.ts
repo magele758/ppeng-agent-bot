@@ -101,7 +101,10 @@ function saveSemanticFactInner(
   if (!gate.allow) return null;
 
   const agentId = input.agentId?.trim() || undefined;
-  store.assertNotSuppressed({scope:'user.memory',userId:input.userId,tenantId:input.tenantId,agentId,value:input.content});
+  store.assertNotSuppressed(
+    { scope: 'user.memory', userId: input.userId, tenantId: input.tenantId, agentId, value: input.content },
+    { matchSubstrings: true }
+  );
   const agentFilter = agentId ? { agentId } : { agentUnscoped: true as const };
   const listed = store.search({
     scope: 'user.memory',

@@ -60,6 +60,7 @@ import {
   turnTraceFields
 } from '../stores/trace-visible.js';
 import { estimateUsageCostUsd, llmPromptDebugEnabled, mergeCostUsd, mergeUsage, splitCumulativePromptTokens } from '@ppeng/agent-loop';
+import { workingLogAppendixOptions } from '../session/context-compiler.js';
 import { readWorkingLogAppendix } from '../session/working-log.js';
 import { applyClaimedInbox, prepareTurnInput } from './prepare-turn-input.js';
 import {
@@ -960,7 +961,9 @@ packed = await timeKernelPhase(host, sid, startup, 'pack_turn', () => prepareTur
           const withReminder = (text: string) =>
             reminder ? [text.trim(), reminder].filter(Boolean).join('\n\n') : text;
           if (compiled.trim()) return withReminder(compiled);
-          return withReminder(readWorkingLogAppendix(host.stateDir, sid, process.env));
+          return withReminder(
+            readWorkingLogAppendix(host.stateDir, sid, process.env, workingLogAppendixOptions(host.store, sess))
+          );
         },
         applyFoldBudget: (sess, foldedMsgs) => host.applyOptionalFoldBudget(sess, foldedMsgs),
         emitTrace: (sessionId, event) => {
