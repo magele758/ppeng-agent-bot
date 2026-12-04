@@ -2938,6 +2938,7 @@ Bot 级外部 Agent 通信
 - `packages/core/test/item1-e2e-integration.test.js`
 - `packages/core/test/item1-memory-pipeline.test.js`
 - `packages/core/test/item1-multiimage-session.test.js`
+- `packages/core/test/item1-upload-unified.test.js`
 
 ### fold-visible-history
 

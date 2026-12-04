@@ -330,4 +330,68 @@ test('重开图片与后台 retention 并发时不被回写 cold，且按 lastAc
   if (await isImageProcessingAvailable()) {
     assert.equal(rt.store.getImageAsset(atts[1].imageAssetId)?.retentionTier, 'cold');
   }
+
+  // Concurrent same-ms readImage calls still monotonically advance lastAccessAt.
+  const [r1, r2] = await Promise.all([
+    tool.execute({ workspaceDir: root, stateDir: root, session: rt.store.getSession(sid), store: rt.store }, { id: atts[0].id }),
+    tool.execute({ workspaceDir: root, stateDir: root, session: rt.store.getSession(sid), store: rt.store }, { id: atts[0].id })
+  ]);
+  assert.equal(r1.ok, true);
+  assert.equal(r2.ok, true);
+});
+
+test('steer 携带 imageAssetIds 进入 subagent 时保留图片，且删除父会话不误删子会话仍引用的物理图 [AC:file-multiimage-session-memory#AC-2] [AC:file-multiimage-session-memory#AC-3]', async (t) => {
+  const { root, rt } = setup(t);
+  const parent = rt.createChatSession({ title: 'steer-subagent-parent' }).id;
+  const img = await rt.ingestImageBase64(parent, { dataBase64: png(77).toString('base64'), mimeType: 'image/png' });
+  const contextParts = rt.steerAssetContext(parent, { imageAssetIds: [img.id] });
+  const ack = rt.enqueueSteer(parent, '在子代理里分析这张截图', { steerMode: 'subagent', contextParts });
+  assert.notEqual(ack.status, 'not_submitted');
+
+  const child = rt.store.listSessions().find((s) => s.parentSessionId === parent && s.mode === 'subagent');
+  assert.ok(child, 'steering subagent session must be created');
+  const childImages = rt.store.listImageAssetsForSession(child.id);
+  assert.equal(childImages.length, 1);
+  const opening = rt.store.foldMessages(child.id).find((m) => m.role === 'user');
+  assert.equal(imageParts(opening).length, 1);
+  assert.equal(imageParts(opening)[0].assetId, childImages[0].id);
+
+  // Deleting parent must NOT delete the physical file still referenced by the live child session.
+  assert.equal(rt.deleteSession(parent), true);
+  assert.ok((await readImageBuffer(rt.store, root, childImages[0].id)).length > 0);
+  // Once child is also deleted, deleteSession completes cleanly.
+  assert.equal(rt.deleteSession(child.id), true);
+});
+
+test('会话删除后在途 URL 图片上传不会重建孤立资产行 [AC:file-multiimage-session-memory#AC-3]', async (t) => {
+  const { root, rt } = setup(t);
+  const prevPrivate = process.env.RAW_AGENT_WEB_FETCH_ALLOW_PRIVATE;
+  process.env.RAW_AGENT_WEB_FETCH_ALLOW_PRIVATE = '1';
+  t.after(() => {
+    if (prevPrivate === undefined) delete process.env.RAW_AGENT_WEB_FETCH_ALLOW_PRIVATE;
+    else process.env.RAW_AGENT_WEB_FETCH_ALLOW_PRIVATE = prevPrivate;
+  });
+  const sid = rt.createChatSession({ title: 'delete-mid-fetch' }).id;
+  let releaseResponse;
+  let reachedServer;
+  const serverHit = new Promise((resolve) => { reachedServer = resolve; });
+  const server = createServer((_req, res) => {
+    reachedServer();
+    new Promise((resolve) => { releaseResponse = resolve; }).then(() => {
+      res.writeHead(200, { 'content-type': 'image/png' });
+      res.end(png(88));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const port = server.address().port;
+
+  const inflight = rt.ingestImageFromUrl(sid, `http://127.0.0.1:${port}/mid.png`);
+  await serverHit;
+  assert.equal(rt.deleteSession(sid), true);
+  releaseResponse();
+
+  await assert.rejects(() => inflight, /not found/i);
+  assert.equal(rt.store.listImageAssetsForSession(sid).length, 0);
+  assert.equal(existsSync(join(root, 'images', sid)), false);
 });

@@ -310,5 +310,24 @@ test(`${AC} an oversized image degrades on the navigation card and read_chat_att
   assert.equal(body.reason, 'image_too_large_for_inline');
   assert.notEqual(body.content, '');
   assert.match(body.content, /原件已落盘/);
-  assert.match(body.content, /超出内联图片像素大小上限/);
+  assert.match(body.content, /超出内联图片字节大小上限/);
+});
+
+test('jsonl uploaded with application/octet-stream extracts unified head via base64, stream and URL [AC:file-multiimage-session-memory#AC-1]', async (t) => {
+  const env = openEnv(t);
+  const bytes = Buffer.from('{"id":1,"note":"first-jsonl"}\n{"id":2,"note":"second-jsonl"}\n', 'utf8');
+  const origin = await listen(new Map([['events.jsonl', bytes]]));
+  t.after(() => origin.close());
+  const previousPrivate = process.env.RAW_AGENT_WEB_FETCH_ALLOW_PRIVATE;
+  process.env.RAW_AGENT_WEB_FETCH_ALLOW_PRIVATE = '1';
+  t.after(() => {
+    if (previousPrivate === undefined) delete process.env.RAW_AGENT_WEB_FETCH_ALLOW_PRIVATE;
+    else process.env.RAW_AGENT_WEB_FETCH_ALLOW_PRIVATE = previousPrivate;
+  });
+  const rows = await uploadThree(env, origin, 'events.jsonl', bytes, 'application/octet-stream');
+  assertUnified(rows, bytes);
+  for (const row of rows) {
+    assert.equal(row.structure?.extractor, 'jsonl');
+    assert.match(row.headPreview ?? '', /first-jsonl/);
+  }
 });

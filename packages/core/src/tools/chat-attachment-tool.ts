@@ -135,7 +135,7 @@ async function legacyText(row: AttachmentRecord, abs: string | undefined, inline
 
 function imageLimitNote(row: AttachmentRecord): string {
   if (row.status === 'degraded' || row.statusReason === 'image_too_large_for_inline') {
-    return '原件已落盘，但超出内联图片像素大小上限，无法作为内联图片读取。';
+    return '原件已落盘，但超出内联图片字节大小上限，无法作为内联图片读取。';
   }
   const reason = row.statusReason ? `原因: ${row.statusReason}。` : '';
   return `原件已落盘，但没有可内联的图片资产。${reason}`;
@@ -184,7 +184,9 @@ async function readImage(store: SqliteStateStore, row: AttachmentRecord, session
   const asset = store.getImageAsset(row.imageAssetId!);
   if (asset?.sessionId !== sessionId) return { ok: false, content: 'Original image unavailable.' };
   await access(join(stateDir, asset.localRelPath));
-  store.updateImageAsset(asset.id, { retentionTier: 'hot', lastAccessAt: nextAccessIso(asset.lastAccessAt) });
+  const latest = store.getImageAsset(asset.id);
+  if (latest?.sessionId !== sessionId) return { ok: false, content: 'Original image unavailable.' };
+  store.updateImageAsset(asset.id, { retentionTier: 'hot', lastAccessAt: nextAccessIso(latest.lastAccessAt) });
   return {
     ok: true,
     content: JSON.stringify({ file: row.fileName, id: row.id, imageAssetId: asset.id }),

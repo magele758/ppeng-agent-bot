@@ -395,7 +395,12 @@ function stripDataUrl(b64: string): string {
 }
 
 function usesUnifiedHead(fileName: string, mimeType?: string): boolean {
-  return isImageFileName(fileName, mimeType) || isTextFileName(fileName, mimeType) || isWorkspaceFileName(fileName, mimeType);
+  return (
+    isImageFileName(fileName, mimeType) ||
+    isTextFileName(fileName, mimeType) ||
+    isWorkspaceFileName(fileName, mimeType) ||
+    /\.(?:jsonl|ndjson)$/i.test(fileName)
+  );
 }
 
 function sha256Of(buffer: Buffer): string {

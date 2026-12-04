@@ -38,6 +38,16 @@ function dreamDialogue(text: string): { userTurns: string[]; assistantText: stri
   return { userTurns, assistantText };
 }
 
+/** Scoped key for memory_dream_runs (UNIQUE on user_id + dream_date) and auto-dream throttling. */
+export function dreamRunKey(userId: string, opts?: { tenantId?: string; agentId?: string }): string {
+  const uid = (userId || '').trim();
+  const tid = opts?.tenantId?.trim() || '';
+  const bid = opts?.agentId?.trim() || '';
+  let key = tid ? `${uid}::tenant:${tid}` : uid;
+  if (bid) key = `${key}::bot:${bid}`;
+  return key;
+}
+
 export async function dreamNowForUser(input: {
   store: AgentMemoryStore;
   userId: string;
@@ -57,8 +67,9 @@ export async function dreamNowForUser(input: {
   if (!userId) return 'no_user';
 
   const botAgentId = input.agentId?.trim() || undefined;
-  // Bots dream on their own clock so one bot cannot consume the shared user's daily run.
-  const runKey = botAgentId ? `${userId}::bot:${botAgentId}` : userId;
+  const tenantId = input.tenantId?.trim() || undefined;
+  // Tenants and bots dream on their own clock so neither can consume another scope's daily run.
+  const runKey = dreamRunKey(userId, { tenantId, agentId: botAgentId });
 
   if (!input.force) {
     const last = lastAutoDreamAt.get(runKey) || 0;
@@ -72,7 +83,7 @@ export async function dreamNowForUser(input: {
   const date = new Date().toISOString().slice(0, 10);
   const run = input.store.claimDreamRun({
     userId: runKey,
-    tenantId: input.tenantId,
+    tenantId,
     dreamDate: date,
     force: input.force === true
   });
@@ -87,7 +98,7 @@ export async function dreamNowForUser(input: {
       if (isSystemTemplateContent(fact.content)) continue;
       const saved = saveSemanticFact(input.store, {
         userId,
-        tenantId: input.tenantId,
+        tenantId,
         category: fact.category,
         content: fact.content,
         importance: fact.importance,
@@ -101,8 +112,8 @@ export async function dreamNowForUser(input: {
     if (input.stateDir) {
       try {
         const userDir = join(input.stateDir, 'memory-journals', userId);
-        const tenantDir = input.tenantId
-          ? join(userDir, `tenant-${encodeURIComponent(input.tenantId)}`)
+        const tenantDir = tenantId
+          ? join(userDir, `tenant-${encodeURIComponent(tenantId)}`)
           : userDir;
         const dir = botAgentId
           ? join(tenantDir, 'bots', encodeURIComponent(botAgentId))

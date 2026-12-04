@@ -395,45 +395,53 @@ async function readPickedBuffers(store: SqliteStateStore, stateDir: string, ids:
   return buffers;
 }
 
-function keyframesFor(pickedIds: string[], demotable: ImageAssetRecord[]): string[] {
-  const allowed = new Set(demotable.map((ex) => ex.id));
-  const kept = pickedIds.filter((id) => allowed.has(id));
-  return kept.length ? kept : demotable.map((ex) => ex.id);
+async function encodeSheet(
+  params: { store: SqliteStateStore; stateDir: string; session: SessionRecord; signal?: AbortSignal },
+  candidates: ImageAssetRecord[],
+  limit: number,
+  gridCols: number
+): Promise<{ buffer: Buffer; mime: string; pickedIds: string[] } | null> {
+  const pickedIds = await pickKeyframeIds(candidates, params.session, limit, params.signal);
+  const buffers = await readPickedBuffers(params.store, params.stateDir, pickedIds);
+  if (buffers.length === 0) return null;
+  const { buffer, mime } = await mergeContactSheet(buffers, gridCols);
+  return { buffer, mime, pickedIds };
 }
 
 async function demoteToContactSheet(
   params: { store: SqliteStateStore; stateDir: string; session: SessionRecord; signal?: AbortSignal },
   extras: ImageAssetRecord[]
 ): Promise<{ contactAsset?: ImageAssetRecord; summaryNote?: string }> {
-  const { store, stateDir, session, signal } = params;
+  const { store, stateDir, session } = params;
   const limit = envInt(process.env, 'RAW_AGENT_IMAGE_WARM_KEYFRAME_LIMIT', 4);
   const gridCols = envInt(process.env, 'RAW_AGENT_IMAGE_CONTACT_SHEET_GRID', 2);
-  const pickedIds = await pickKeyframeIds(extras, session, limit, signal);
-  const buffers = await readPickedBuffers(store, stateDir, pickedIds);
-  if (buffers.length === 0) return {};
-  const { buffer, mime } = await mergeContactSheet(buffers, gridCols);
+  let encoded = await encodeSheet(params, extras, limit, gridCols);
+  if (!encoded) return {};
   const demotable = stillDemotableExtras(store, session.id, extras);
   if (demotable.length === 0) return {};
-  const keyframes = keyframesFor(pickedIds, demotable);
+  if (demotable.length < extras.length) {
+    encoded = await encodeSheet(params, demotable, limit, gridCols);
+    if (!encoded) return {};
+  }
   const contact = await ingestImageAsset(store, stateDir, {
     sessionId: session.id,
-    buffer,
-    mimeType: mime,
+    buffer: encoded.buffer,
+    mimeType: encoded.mime,
     sourceType: 'derived',
-    derivedFromIds: keyframes,
+    derivedFromIds: encoded.pickedIds,
     kind: 'contact_sheet',
     retentionTier: 'warm'
   });
-  // Re-check synchronously after the final await so a concurrent read_chat_attachment reopen is never clobbered.
+  // Re-check synchronously after the final await so a concurrent reopen neither gets clobbered nor mismatches the contact sheet.
   const finalDemotable = stillDemotableExtras(store, session.id, demotable);
-  if (finalDemotable.length === 0) {
+  if (finalDemotable.length !== demotable.length) {
     store.deleteImageAsset(contact.id);
     await unlink(join(stateDir, contact.localRelPath)).catch(() => undefined);
     return {};
   }
   for (const ex of finalDemotable) store.updateImageAsset(ex.id, { retentionTier: 'cold' });
   const latest = store.getSession(session.id) ?? session;
-  const summary = `Compressed ${finalDemotable.length} older screenshots into contact sheet ${contact.id} (keyframes: ${keyframes.join(', ')}).`;
+  const summary = `Compressed ${finalDemotable.length} older screenshots into contact sheet ${contact.id} (keyframes: ${encoded.pickedIds.join(', ')}).`;
   store.updateSession(session.id, {
     metadata: { ...(latest.metadata ?? {}), imageWarmContactAssetId: contact.id, imageVisualSummary: summary }
   });

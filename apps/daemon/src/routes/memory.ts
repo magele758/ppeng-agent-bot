@@ -4,6 +4,7 @@ import type { MemoryFilter, MemoryScope, MemorySettingsPatch } from '@ppeng/agen
 import {
   previewContextPackAsync,
   dreamNowForUser,
+  dreamRunKey,
   formatCompiledContextPack,
   hasPersistedMemorySettings,
   parseCuratorMode,
@@ -184,16 +185,17 @@ export function memoryRoutes(runtime: RawAgentRuntime): RouteSpec[] {
         const body = (await readBody()) as Record<string, unknown>;
         const userId = effectiveUserId(auth, String(body.userId ?? '').trim());
         if (!userId) throw new ValidationError('Missing required field: userId');
+        const tenantId = (auth.isolate && auth.user ? auth.user.tenantId : optionalString(body.tenantId)?.trim()) || undefined;
         const result = await dreamNowForUser({
           store: getStore(runtime),
           userId,
-          tenantId: body.tenantId != null ? String(body.tenantId) : undefined,
+          tenantId,
           messagesText: body.messagesText != null ? String(body.messagesText) : undefined,
           settingsStore: runtime.store,
           stateDir: runtime.stateDir,
           force: body.force === true
         });
-        json(response, 200, { result, run: getStore(runtime).latestDreamRun(userId) });
+        json(response, 200, { result, run: getStore(runtime).latestDreamRun(dreamRunKey(userId, { tenantId })) });
       }
     },
     {

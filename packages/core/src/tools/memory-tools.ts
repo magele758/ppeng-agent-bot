@@ -106,13 +106,18 @@ function retrievalIds(context: { session: { metadata?: Record<string, unknown> }
   return { userId: text(context.session.metadata?.userId), tenantId: text(context.session.metadata?.tenantId) };
 }
 
+function isSubagentSession(session: BotMemorySession): boolean {
+  return session.mode === 'subagent';
+}
+
 function resolveMemoryReadIds(
   context: { session: BotMemorySession & { id: string; metadata: Record<string, unknown> } },
   lookup?: BotMemoryLookup
 ) {
   const access = resolveSubagentMemoryAccess(context.session, lookup);
-  const ids = access ? retrievalIds(context) : resolveIds(context);
-  return { ids, ownerless: Boolean(access) && !ids.userId };
+  const subagent = isSubagentSession(context.session);
+  const ids = access || subagent ? retrievalIds(context) : resolveIds(context);
+  return { access, ids, ownerless: Boolean(access) && !ids.userId, subagent };
 }
 
 function fenceSpans(text: string): FenceSpan[] {
@@ -390,15 +395,14 @@ export function createMemoryTools(services: ExtendedMemoryToolServices): ToolCon
         return { ok: false, content: `Unknown scope ${scope}` };
       }
       const botAgentId = resolveBotMemoryAgentId(context.session, services.botLookup);
-      const access = resolveSubagentMemoryAccess(context.session, services.botLookup);
-      const ids = access ? retrievalIds(context) : resolveIds(context);
-      const ownerless = Boolean(access) && !ids.userId;
+      const { access, ids, ownerless, subagent } = resolveMemoryReadIds(context, services.botLookup);
+      const sessionBound = !access && (subagent || !ids.userId);
       const rows = (await services.listAgentMemory({
         scope: agentScope,
-        sessionId: !access && !ids.userId ? context.session.id : undefined,
+        sessionId: sessionBound ? context.session.id : undefined,
         userId: ownerless ? null : ids.userId,
         tenantId: ids.tenantId,
-        ...(access || ids.userId ? { tenantOrGlobal: !ownerless } : {}),
+        ...(access || (!subagent && ids.userId) ? { tenantOrGlobal: !ownerless } : {}),
         limit: 40,
         ...(botAgentId ? { agentId: botAgentId } : { agentUnscoped: true })
       })).filter(row => sharedMemoryVisible(services.botLookup ?? {}, row));

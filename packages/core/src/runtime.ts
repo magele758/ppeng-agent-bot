@@ -283,6 +283,54 @@ export interface RuntimeOptions {
   extensions?: ExtensionSpec[];
 }
 
+function attachmentImagePart(store: SqliteStateStore, sessionId: string, attId: string): MessagePart | undefined {
+  const imageAssetId = store.getAttachment(attId)?.imageAssetId;
+  if (!imageAssetId) return undefined;
+  const asset = store.getImageAsset(imageAssetId);
+  if (!asset || asset.sessionId !== sessionId) return undefined;
+  return {
+    type: 'image',
+    assetId: asset.id,
+    mimeType: asset.mimeType,
+    ...(asset.sourceUrl ? { sourceUrl: asset.sourceUrl } : {}),
+    retentionTier: asset.retentionTier
+  };
+}
+
+function expandSteerTriggerParts(
+  store: SqliteStateStore,
+  sessionId: string,
+  contextParts?: readonly MessagePart[]
+): MessagePart[] | undefined {
+  if (!contextParts?.length) return undefined;
+  const out: MessagePart[] = [...contextParts];
+  const seen = new Set<string>();
+  for (const part of contextParts) {
+    if (part.type !== 'text') continue;
+    for (const ref of part.attachmentRefs ?? []) {
+      const img = attachmentImagePart(store, sessionId, ref.id);
+      if (img && img.type === 'image' && !seen.has(img.assetId)) {
+        seen.add(img.assetId);
+        out.push(img);
+      }
+    }
+  }
+  return out;
+}
+
+/** Physical image paths under images/<sessionId>/ still referenced by another live session. */
+function retainedSessionImagePaths(store: SqliteStateStore, sessionId: string): Set<string> {
+  const prefix = `images/${sessionId}/`;
+  try {
+    const rows = store.db
+      .prepare(`SELECT local_rel_path FROM image_assets WHERE substr(local_rel_path, 1, ?) = ?`)
+      .all(prefix.length, prefix) as Array<{ local_rel_path?: string }>;
+    return new Set(rows.map((r) => r.local_rel_path).filter((p): p is string => Boolean(p)));
+  } catch {
+    return new Set();
+  }
+}
+
 function roomTouchScope(session: { metadata?: Record<string, unknown> | null } | undefined, store: SqliteStateStore): { roomId: string; botId: string; turnId: string } | undefined {
   const meta = session?.metadata;
   const roomId = typeof meta?.roomId === 'string' ? meta.roomId.trim() : '';
@@ -1014,7 +1062,7 @@ export class RawAgentRuntime {
       /* idle / already gone */
     }
     const deleted = this.store.deleteSession(sessionId);
-    if (deleted) removeSessionFiles(this.stateDir, sessionId);
+    if (deleted) removeSessionFiles(this.stateDir, sessionId, retainedSessionImagePaths(this.store, sessionId));
     return deleted;
   }
 
@@ -1539,7 +1587,7 @@ export class RawAgentRuntime {
             parentSessionId: pid,
             childSessionId: childSession.id,
             taskText: childPrompt,
-            triggerParts: contextParts
+            triggerParts: expandSteerTriggerParts(this.store, pid, contextParts)
           })
         );
         const done = this.runSession(childSession.id).then(() => undefined);

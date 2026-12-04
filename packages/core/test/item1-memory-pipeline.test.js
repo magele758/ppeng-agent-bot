@@ -6,6 +6,7 @@ import test from 'node:test';
 import { RawAgentRuntime, createMockLlm, mockText } from '../dist/exports/public.js';
 import { MemorySuppressedError } from '../dist/memory/deletion-suppression.js';
 import { DIALOGUE_EXTRACT_SYSTEM } from '../dist/memory/memory-dialogue-extract.js';
+import { clearDreamThrottleForTest, dreamNowForUser, dreamRunKey } from '../dist/memory/memory-dreamer.js';
 import { writeMemorySettings } from '../dist/memory/memory-settings.js';
 import { compileTurnAppendix } from '../dist/session/context-compiler.js';
 import { createToolServices } from '../dist/runtime/tool-services.js';
@@ -163,9 +164,10 @@ test('automatic Dreamer uses three turns and honors deletion and explicit restor
   const suppression = memory.deleteAndSuppress(row.id);
   assert.ok(suppression);
 
+  const runKey = dreamRunKey(identity.userId, { tenantId: identity.tenantId });
   await runTurn(runtime, source, '请记住发布窗口要避开维护时段。');
   await runTurn(runtime, source, '请把周五下午的安排也放进发布手册。');
-  assert.equal(memory.latestDreamRun(identity.userId), null);
+  assert.equal(memory.latestDreamRun(runKey), null);
 
   writeMemorySettings(store, { dialogueExtract: true });
   store.appendMessage(source.id, 'user', [
@@ -174,7 +176,7 @@ test('automatic Dreamer uses three turns and honors deletion and explicit restor
   ]);
   assert.equal((await runtime.runSession(source.id)).status, 'idle');
   const dream = await waitFor(() => {
-    const current = memory.latestDreamRun(identity.userId);
+    const current = memory.latestDreamRun(runKey);
     return current?.status === 'completed' ? current : null;
   }, { timeoutMs: 2000 });
   assert.ok(dream, 'The accepted third turn must finish an automatic dream');
@@ -217,4 +219,70 @@ test('assembled loop resolves image media within its session [AC:file-multiimage
   assert.ok(part);
   assert.equal(await call.resolveMediaDataUrl?.(part), `data:image/png;base64,${png}`);
   assert.equal(await call.resolveMediaDataUrl({ ...part, assetId: foreign.id }), undefined);
+});
+
+test('ownerless ordinary subagent stays isolated from RAW_AGENT_DEFAULT_USER_ID cross-session memory [AC:file-multiimage-session-memory#AC-4]', async (t) => {
+  const { store, memory, tool } = fixture(t);
+  const prevUser = process.env.RAW_AGENT_DEFAULT_USER_ID;
+  const prevTenant = process.env.RAW_AGENT_DEFAULT_TENANT_ID;
+  process.env.RAW_AGENT_DEFAULT_USER_ID = 'default-owner';
+  process.env.RAW_AGENT_DEFAULT_TENANT_ID = 'default-tenant';
+  t.after(() => {
+    if (prevUser === undefined) delete process.env.RAW_AGENT_DEFAULT_USER_ID;
+    else process.env.RAW_AGENT_DEFAULT_USER_ID = prevUser;
+    if (prevTenant === undefined) delete process.env.RAW_AGENT_DEFAULT_TENANT_ID;
+    else process.env.RAW_AGENT_DEFAULT_TENANT_ID = prevTenant;
+  });
+
+  const seeded = memory.set({
+    scope: 'user.memory',
+    userId: 'default-owner',
+    tenantId: 'default-tenant',
+    namespace: 'semantic',
+    key: 'secret:default',
+    value: '默认用户的跨会话私密偏好'
+  });
+  const subagent = store.createSession({ title: 'plain-subagent', mode: 'subagent', agentId: 'general', metadata: {} });
+  const got = await tool(subagent, 'memory_get', { scope: 'user', namespace: 'semantic' });
+  assert.equal(got.ok, true);
+  assert.doesNotMatch(got.content, /默认用户的跨会话私密偏好/);
+  const searched = await tool(subagent, 'memory_search', { scope: 'user', query: '私密偏好' });
+  assert.equal(searched.ok, true);
+  assert.deepEqual(JSON.parse(searched.content).matches, []);
+  const readById = await tool(subagent, 'memory_read', { scope: 'user', id: seeded.id });
+  assert.equal(readById.ok, false);
+});
+
+test('auto-dreamer isolates throttling, dream runs, and journals across tenants for the same userId [AC:file-multiimage-session-memory#AC-4]', async (t) => {
+  clearDreamThrottleForTest();
+  t.after(() => clearDreamThrottleForTest());
+  const { dir, store, memory } = fixture(t);
+  writeMemorySettings(store, { dreamerEnabled: true });
+  const dialogue = 'user: 请记住我喜欢用清单回复\nuser: 每次交付都要附带检查项\nuser: 偏好中文输出';
+  const rA = await dreamNowForUser({
+    store: memory,
+    userId: 'shared-u',
+    tenantId: 'tenant-a',
+    messagesText: dialogue,
+    settingsStore: store,
+    stateDir: dir,
+    completeText: async () => JSON.stringify({ facts: [{ category: 'preference', content: '租户A专属偏好', importance: 0.9 }] })
+  });
+  const rB = await dreamNowForUser({
+    store: memory,
+    userId: 'shared-u',
+    tenantId: 'tenant-b',
+    messagesText: dialogue,
+    settingsStore: store,
+    stateDir: dir,
+    completeText: async () => JSON.stringify({ facts: [{ category: 'preference', content: '租户B专属偏好', importance: 0.9 }] })
+  });
+  assert.equal(rA, 'processed');
+  assert.equal(rB, 'processed');
+  const runA = memory.latestDreamRun(dreamRunKey('shared-u', { tenantId: 'tenant-a' }));
+  const runB = memory.latestDreamRun(dreamRunKey('shared-u', { tenantId: 'tenant-b' }));
+  assert.match(runA?.journal ?? '', /租户A专属偏好/);
+  assert.doesNotMatch(runA?.journal ?? '', /租户B专属偏好/);
+  assert.match(runB?.journal ?? '', /租户B专属偏好/);
+  assert.doesNotMatch(runB?.journal ?? '', /租户A专属偏好/);
 });

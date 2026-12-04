@@ -6,7 +6,7 @@
  * insertion etc.) stays on the runtime because it's tightly coupled to the
  * model call path.
  */
-import { rmSync } from 'node:fs';
+import { readdirSync, rmSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
 import type { Logger } from '../logger.js';
 import type { AttachmentRecord } from '../ingestion/attachment-ingest-service.js';
@@ -25,17 +25,40 @@ import { envInt } from '../env.js';
 /** Session-scoped state directories removed when a session is deleted. */
 const SESSION_DIRS = ['attachments', 'images', 'working-logs'] as const;
 
+/** Remove unreferenced files inside dir while preserving paths still referenced by another session. */
+function pruneUnretainedImages(targetDir: string, retainedAbs: ReadonlySet<string>): void {
+  for (const entry of readdirSync(targetDir, { withFileTypes: true })) {
+    const abs = resolve(targetDir, entry.name);
+    if (entry.isDirectory()) {
+      pruneUnretainedImages(abs, retainedAbs);
+      if (readdirSync(abs).length === 0) rmSync(abs, { recursive: true, force: true });
+    } else if (!retainedAbs.has(abs)) {
+      rmSync(abs, { force: true });
+    }
+  }
+  if (readdirSync(targetDir).length === 0) rmSync(targetDir, { recursive: true, force: true });
+}
+
 /**
  * Fail-soft recursive removal of <stateDir>/{attachments,images,working-logs}/<sessionId>.
  * Every target is resolved and must stay strictly inside its stateDir subdirectory.
+ * Physical image files still referenced by another live session (e.g. inherited subagent assets) are kept.
  */
-export function removeSessionFiles(stateDir: string, sessionId: string): void {
+export function removeSessionFiles(
+  stateDir: string,
+  sessionId: string,
+  retainedRelPaths?: ReadonlySet<string>
+): void {
+  const retainedAbs = new Set(
+    [...(retainedRelPaths ?? [])].map((rel) => resolve(stateDir, rel))
+  );
   for (const dir of SESSION_DIRS) {
     const base = resolve(stateDir, dir);
     const target = resolve(base, sessionId);
     if (!sessionId || !target.startsWith(base + sep)) continue;
     try {
-      rmSync(target, { recursive: true, force: true });
+      if (dir === 'images' && retainedAbs.size > 0) pruneUnretainedImages(target, retainedAbs);
+      else rmSync(target, { recursive: true, force: true });
     } catch {
       /* best effort */
     }
@@ -90,13 +113,7 @@ export class ImageIngestService {
     const maxBytes = envInt(process.env, 'RAW_AGENT_IMAGE_MAX_BYTES', 12_000_000);
     const timeoutMs = envInt(process.env, 'RAW_AGENT_IMAGE_FETCH_TIMEOUT_MS', 30_000);
     const { buffer, mimeType } = await fetchImageFromUrl(imageUrl, maxBytes, timeoutMs, signal);
-    return ingestImageAsset(this.ctx.store, this.ctx.stateDir, {
-      sessionId,
-      buffer,
-      mimeType,
-      sourceType: 'url',
-      sourceUrl: imageUrl
-    });
+    return this.ingestBuffer(sessionId, { buffer, mimeType, sourceUrl: imageUrl });
   }
 
   /**
