@@ -133,6 +133,29 @@ async function legacyText(row: AttachmentRecord, abs: string | undefined, inline
   return unwrapFence(row.emitText ?? '');
 }
 
+function imageLimitNote(row: AttachmentRecord): string {
+  if (row.status === 'degraded' || row.statusReason === 'image_too_large_for_inline') {
+    return '原件已落盘，但超出内联图片像素大小上限，无法作为内联图片读取。';
+  }
+  const reason = row.statusReason ? `原因: ${row.statusReason}。` : '';
+  return `原件已落盘，但没有可内联的图片资产。${reason}`;
+}
+
+function imageWithoutAsset(row: AttachmentRecord): ToolExecutionResult {
+  return {
+    ok: true,
+    content: JSON.stringify({
+      file: row.fileName,
+      id: row.id,
+      kind: 'image',
+      sizeBytes: row.sizeBytes,
+      status: row.status,
+      reason: row.statusReason ?? null,
+      content: fenceExternalContent({ source: 'attachment', label: row.fileName, body: imageLimitNote(row) })
+    })
+  };
+}
+
 function legacySlice(row: AttachmentRecord, args: ReadArgs, text: string): ToolExecutionResult {
   const offset = Math.max(0, Math.trunc(args.offset ?? 0));
   const limit = Math.min(16000, Math.max(1, args.maxChars ?? 12000));
@@ -211,6 +234,7 @@ export function chatAttachmentTool(store: SqliteStateStore): ToolContract<ReadAr
       const row = rows.some((entry) => entry.id === args.id) ? store.getAttachment(args.id) : undefined;
       if (!row) return { ok: false, content: 'Attachment unavailable in this conversation.' };
       if (row.imageAssetId) return readImage(store, row, sessionId, context.stateDir);
+      if (row.kind === 'image') return imageWithoutAsset(row);
 
       const settings = resolveIngestionSettings(store);
       const abs = attachmentOriginalPath(context.stateDir, row);

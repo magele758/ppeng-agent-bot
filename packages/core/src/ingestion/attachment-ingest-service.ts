@@ -1,4 +1,5 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile, rm, stat } from 'node:fs/promises';
 import type { IncomingMessage } from 'node:http';
 import { dirname, join } from 'node:path';
@@ -17,7 +18,7 @@ import type { HeadExtract, HeadStructure, PdfOutlineItem, XlsxSheetStructure } f
 import type { AttachmentInput } from './normalize.js';
 import { makeFsPorts, originalPath, streamUrlToFile, type IngestionPorts, type StreamUrlResult } from './ports.js';
 import { runIngestion } from './pipeline.js';
-import { resolveIngestionSettings, type IngestionSettings } from './settings.js';
+import { exceedsByteCap, resolveIngestionSettings, type IngestionSettings } from './settings.js';
 import type { AttachmentStatus } from './status.js';
 import { storeAttachmentStream } from './stream-store.js';
 import type { AttachmentKind } from './types.js';
@@ -393,6 +394,14 @@ function stripDataUrl(b64: string): string {
   return comma >= 0 ? t.slice(comma + 1) : '';
 }
 
+function usesUnifiedHead(fileName: string, mimeType?: string): boolean {
+  return isImageFileName(fileName, mimeType) || isTextFileName(fileName, mimeType) || isWorkspaceFileName(fileName, mimeType);
+}
+
+function sha256Of(buffer: Buffer): string {
+  return createHash('sha256').update(buffer).digest('hex');
+}
+
 export class AttachmentIngestService {
   constructor(private readonly ctx: AttachmentIngestCtx) {}
 
@@ -421,11 +430,13 @@ export class AttachmentIngestService {
     if (!session) throw new NotFoundError('Session', sessionId);
     const dataBase64 = stripDataUrl(String(input.dataBase64 ?? ''));
     if (!dataBase64) throw new ValidationError('Missing dataBase64');
-    return this.ingestOne(sessionId, {
-      fileName: input.fileName || 'upload.bin',
-      mimeType: input.mimeType,
-      base64: dataBase64
-    });
+    const fileName = input.fileName || 'upload.bin';
+    const file = { fileName, mimeType: input.mimeType, base64: dataBase64 };
+    if (!usesUnifiedHead(fileName, input.mimeType)) return this.ingestOne(sessionId, file);
+    const buffer = Buffer.from(dataBase64, 'base64');
+    const settings = resolveIngestionSettings(this.ctx.store);
+    if (exceedsByteCap(buffer.length, settings.maxBytes)) return this.ingestOne(sessionId, file);
+    return this.persistBuffer(sessionId, fileName, input.mimeType, buffer, 'upload');
   }
 
   async ingestFromUrl(
@@ -633,7 +644,9 @@ export class AttachmentIngestService {
     saved: Extract<StreamUrlResult, { ok: true }>
   ): Promise<{ attachment: AttachmentRecord; imageAsset?: ImageAssetRecord; statuses: AttachmentStatus[] }> {
     const resolvedMime = saved.mimeType || mimeType;
-    if (saved.sizeBytes <= SMALL_URL_BYTES) return this.replaySmallUrl(sessionId, fileName, resolvedMime, url, absFinal);
+    if (saved.sizeBytes <= SMALL_URL_BYTES && !usesUnifiedHead(fileName, resolvedMime)) {
+      return this.replaySmallUrl(sessionId, fileName, resolvedMime, url, absFinal);
+    }
     return this.persistStored({
       sessionId,
       attachmentId,
@@ -663,6 +676,46 @@ export class AttachmentIngestService {
       buffer,
       mimeType
     }));
+  }
+
+  private async persistBuffer(
+    sessionId: string,
+    fileName: string,
+    mimeType: string | undefined,
+    buffer: Buffer,
+    sourceType: 'upload' | 'url',
+    sourceUrl?: string
+  ): Promise<{ attachment: AttachmentRecord; imageAsset?: ImageAssetRecord; statuses: AttachmentStatus[] }> {
+    const attachmentId = createId('att');
+    const relPath = originalPath(sessionId, attachmentId, fileName);
+    const absFinal = join(this.ctx.stateDir, relPath);
+    const absPartial = `${absFinal}.partial`;
+    try {
+      mkdirSync(dirname(absFinal), { recursive: true });
+      writeFileSync(absPartial, buffer);
+      renameSync(absPartial, absFinal);
+    } catch (err) {
+      rmSync(absPartial, { force: true });
+      rmSync(absFinal, { force: true });
+      throw err;
+    }
+    try {
+      return await this.persistStored({
+        sessionId,
+        attachmentId,
+        fileName,
+        mimeType,
+        sourceType,
+        sourceUrl,
+        relPath,
+        absFinal,
+        sizeBytes: buffer.length,
+        sha256: sha256Of(buffer)
+      });
+    } catch (err) {
+      await rm(absFinal, { force: true });
+      throw err;
+    }
   }
 
   private ingestStreamBody(
