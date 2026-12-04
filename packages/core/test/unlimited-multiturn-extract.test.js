@@ -243,13 +243,15 @@ test('@attachments 虚拟只读路径放行本会话文件，拒绝写入、越�
   assert.match(readFileSync(join(root, runtime.store.getAttachment(mine.id).localRelPath), 'utf8'), /alpha/);
 });
 
-test('Seatbelt/bwrap 参数：先屏蔽全部附件再只读放行本会话 [AC:unlimited-file-multiturn-extract#AC-6]', () => {
+test('Seatbelt/bwrap 参数：先屏蔽全部附件与图片再只读放行本会话 [AC:unlimited-file-multiturn-extract#AC-6]', () => {
   const rules = attachmentSeatbeltRules('/state/attachments', 'sess-1');
   assert.deepEqual(rules.filter((r) => r.startsWith('(')), [
     '(deny file-read* (subpath "/state/attachments"))',
     '(allow file-read* (subpath "/state/attachments/sess-1"))',
     '(deny file-write* (subpath "/state/attachments"))',
-    '(deny file-write* (subpath "/state/attachments/sess-1"))'
+    '(deny file-write* (subpath "/state/attachments/sess-1"))',
+    '(deny file-read* (subpath "/state/images"))',
+    '(deny file-write* (subpath "/state/images"))'
   ]);
   assert.deepEqual(attachmentSeatbeltRules(undefined, 'sess-1'), []);
   assert.deepEqual(attachmentSeatbeltRules('/state/attachments', '../evil'), []);
@@ -262,11 +264,47 @@ test('Seatbelt/bwrap 参数：先屏蔽全部附件再只读放行本会话 [AC:
   const exists = () => true;
   assert.deepEqual(attachmentBwrapArgs('/state/attachments', 'sess-1', exists), [
     '--tmpfs', '/state/attachments',
-    '--ro-bind', '/state/attachments/sess-1', '/state/attachments/sess-1'
+    '--ro-bind', '/state/attachments/sess-1', '/state/attachments/sess-1',
+    '--tmpfs', '/state/images'
   ]);
   assert.deepEqual(attachmentBwrapArgs('/state/attachments', 'sess-1', (p) => p === '/state/attachments'), ['--tmpfs', '/state/attachments']);
   assert.deepEqual(attachmentBwrapArgs('/state/attachments', 'sess-1', () => false), []);
   assert.deepEqual(attachmentBwrapArgs('/state/attachments', undefined, exists), []);
+});
+
+test('默认布局下常规文件工具禁止跨会话读取或改写 stateDir/attachments，且超长单行有界读取 [AC:unlimited-file-multiturn-extract#AC-3] [AC:unlimited-file-multiturn-extract#AC-4] [AC:unlimited-file-multiturn-extract#AC-6]', async (t) => {
+  const { root, runtime } = setup(t);
+  const sid = runtime.createChatSession({ title: 's1' }).id;
+  const other = runtime.createChatSession({ title: 's2' }).id;
+  const longSingleLine = 'X'.repeat(300 * 1024);
+  const mine = await upload(runtime, sid, 'singleline.json', longSingleLine);
+  const foreign = await upload(runtime, other, 'secret.txt', 'foreign-secret-token');
+  runtime.sendUserMessage(sid, 'open', { attachmentIds: [mine.id] });
+  runtime.sendUserMessage(other, 'open', { attachmentIds: [foreign.id] });
+
+  const builtin = createBuiltinTools({ chatAttachmentStore: runtime.store });
+  const byName = Object.fromEntries(builtin.map((tool) => [tool.name, tool]));
+  const context = ctx(runtime, root, sid);
+
+  // Physical path under stateDir inside repoRoot: cross-session read & all writes blocked
+  const foreignRel = foreign.localRelPath;
+  const ownRel = mine.localRelPath;
+  const crossRead = await byName.read_file.execute(context, { path: foreignRel });
+  assert.equal(crossRead.ok, false);
+  const ownWrite = await byName.write_file.execute(context, { path: ownRel, content: 'tampered' });
+  assert.equal(ownWrite.ok, false);
+  const ownEdit = await byName.edit_file.execute(context, { path: ownRel, oldText: 'XXX', newText: 'YYY' });
+  assert.equal(ownEdit.ok, false);
+
+  // Giant single-line @attachments read stays bounded at ~128KB
+  const boundedRead = await byName.read_file.execute(context, { path: `@attachments/${mine.id}/original` });
+  assert.equal(boundedRead.ok, true, boundedRead.content);
+  assert.ok(boundedRead.content.length < 150 * 1024);
+  assert.match(boundedRead.content, /more below/);
+
+  // Navigation card carries untrusted-content boundary fencing
+  const card = buildAttachmentCard({ store: runtime.store, sessionId: sid });
+  assert.ok(card && card.includes('source=attachment label=session-attachments-card'));
 });
 
 test('OS 沙箱实测：本会话附件只读，其他会话不可读写 [AC:unlimited-file-multiturn-extract#AC-6]', async (t) => {

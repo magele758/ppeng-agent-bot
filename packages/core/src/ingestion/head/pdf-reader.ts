@@ -526,6 +526,17 @@ function pdfReason(reader: PdfReader): string {
   return '未提取到可读的 PDF 文字。文件可能是扫描件、空白文档或已损坏。';
 }
 
+function pdfHeadScanState(hasTextLayer: boolean, allPagesRead: boolean, laterPagesUnchecked: boolean): HeadStructure['scanState'] {
+  if (hasTextLayer) return allPagesRead ? 'complete' : 'head';
+  return laterPagesUnchecked ? 'head' : 'failed';
+}
+
+function pdfHeadReason(hasTextLayer: boolean, reader: PdfReader, laterPagesUnchecked: boolean): string | undefined {
+  if (hasTextLayer) return undefined;
+  if (laterPagesUnchecked) return 'PDF 开头两页未提取到可读文字，可按页读取其它位置。';
+  return pdfReason(reader);
+}
+
 export async function extractPdfHead(
   absPath: string,
   structure: HeadStructure,
@@ -546,28 +557,27 @@ export async function extractPdfHead(
     headPreview += previewSlice(excerpt, room);
     previewTruncated ||= extracted.truncated || excerpt.length > room;
   }
+  const validUnencrypted = Boolean(reader.version && !reader.encrypted);
+  const allPagesRead = Boolean(reader.pages && reader.pages <= previewPages);
+  const laterPagesUnchecked = !hasTextLayer && validUnencrypted && (reader.pages ?? 0) > previewPages;
   return {
     headPreview,
     structure: {
       ...structure,
       extractor: 'pdf',
-      scanState: hasTextLayer
-        ? (reader.pages && reader.pages <= previewPages ? 'complete' : 'head')
-        : (reader.version && !reader.encrypted && reader.pages && reader.pages > previewPages ? 'head' : 'failed'),
+      scanState: pdfHeadScanState(hasTextLayer, allPagesRead, laterPagesUnchecked),
       truncated: previewTruncated || (reader.pages ?? previewPages) > previewPages,
-      reason: hasTextLayer ? undefined : reader.version && !reader.encrypted && (reader.pages ?? 0) > previewPages
-        ? 'PDF 开头两页未提取到可读文字，可按页读取其它位置。'
-        : pdfReason(reader),
+      reason: pdfHeadReason(hasTextLayer, reader, laterPagesUnchecked),
       pdf: {
         version: reader.version,
         linearized: reader.linearized,
         title: reader.title,
         pages: reader.pages,
-        hasTextLayer
+        hasTextLayer: laterPagesUnchecked ? undefined : hasTextLayer
       }
     },
     status: hasTextLayer ? 'ready' : 'degraded',
-    statusReason: hasTextLayer ? undefined : 'pdf_no_text_layer'
+    statusReason: hasTextLayer ? undefined : (laterPagesUnchecked ? 'pdf_lead_pages_blank' : 'pdf_no_text_layer')
   };
 }
 

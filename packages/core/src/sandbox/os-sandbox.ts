@@ -78,6 +78,10 @@ function currentAttachmentsRoot(): string | undefined {
   return stateDir ? join(stateDir, 'attachments') : undefined;
 }
 
+function currentImagesRoot(attachmentsRoot: string | undefined): string | undefined {
+  return attachmentsRoot ? join(resolve(attachmentsRoot, '..'), 'images') : undefined;
+}
+
 /** Session ids are path segments; anything else is not isolated by name. */
 function safeSessionSegment(sessionId: string | undefined): string | undefined {
   return sessionId && /^[A-Za-z0-9._-]+$/.test(sessionId) && sessionId !== '.' && sessionId !== '..'
@@ -90,13 +94,17 @@ export function attachmentSeatbeltRules(attachmentsRoot: string | undefined, ses
   const sid = safeSessionSegment(sessionId);
   if (!attachmentsRoot || !sid) return [];
   const own = join(attachmentsRoot, sid);
+  const imagesRoot = currentImagesRoot(attachmentsRoot);
   return [
     '',
     '; --- Cross-session attachment isolation ---',
     `(deny file-read* (subpath "${attachmentsRoot}"))`,
     `(allow file-read* (subpath "${own}"))`,
     `(deny file-write* (subpath "${attachmentsRoot}"))`,
-    `(deny file-write* (subpath "${own}"))`
+    `(deny file-write* (subpath "${own}"))`,
+    ...(imagesRoot
+      ? [`(deny file-read* (subpath "${imagesRoot}"))`, `(deny file-write* (subpath "${imagesRoot}"))`]
+      : [])
   ];
 }
 
@@ -109,9 +117,11 @@ export function attachmentBwrapArgs(
   const sid = safeSessionSegment(sessionId);
   if (!attachmentsRoot || !sid || !exists(attachmentsRoot)) return [];
   const own = join(attachmentsRoot, sid);
+  const imagesRoot = currentImagesRoot(attachmentsRoot);
   return [
     '--tmpfs', attachmentsRoot,
-    ...(exists(own) ? ['--ro-bind', own, own] : [])
+    ...(exists(own) ? ['--ro-bind', own, own] : []),
+    ...(imagesRoot && exists(imagesRoot) ? ['--tmpfs', imagesRoot] : [])
   ];
 }
 

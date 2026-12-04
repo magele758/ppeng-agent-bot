@@ -377,6 +377,28 @@ function setContinuation(
   result.next = next;
 }
 
+async function alignGbkOffset(absPath: string, requested: number, firstByte: number | undefined): Promise<number> {
+  if (requested <= 0 || firstByte === undefined || !isGbkTrail(firstByte)) return 0;
+  const lookback = Math.min(requested, 64);
+  const prefix = await readAtPath(absPath, requested - lookback, lookback);
+  return gbkCompletePrefix(prefix) < prefix.length ? 1 : 0;
+}
+
+async function alignByteStart(
+  absPath: string,
+  requested: number,
+  bytes: Buffer,
+  encoding: Encoding
+): Promise<number> {
+  if (requested <= 0) return 0;
+  if (encoding === 'utf-8') {
+    let skip = 0;
+    while (isContinuation(bytes[skip])) skip++;
+    return skip;
+  }
+  return alignGbkOffset(absPath, requested, bytes[0]);
+}
+
 async function readByteWindow(
   input: AttachmentReadWindowInput, args: AttachmentReadWindowArgs, encoding: Encoding,
   result: AttachmentReadWindowResult
@@ -385,10 +407,7 @@ async function readByteWindow(
   const requested = boundedInt(args.byteOffset, 0, 0, byteSize);
   const maxChars = maxWindowChars(args);
   const bytes = await readAtPath(input.absPath, requested, Math.min(byteSize - requested, maxChars * 4 + 4));
-  let aligned = 0;
-  if (encoding === 'utf-8' && requested > 0) {
-    while (isContinuation(bytes[aligned])) aligned++;
-  }
+  const aligned = await alignByteStart(input.absPath, requested, bytes, encoding);
   const end = requested + bytes.length === byteSize ? bytes.length : completePrefix(bytes, encoding);
   const fitted = fitBytes(bytes.subarray(aligned, end), encoding, maxChars);
   const start = requested + aligned;

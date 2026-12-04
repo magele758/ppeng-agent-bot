@@ -1,16 +1,18 @@
 import { createHash, type Hash } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { mkdir, rename, rm, statfs } from 'node:fs/promises';
+import { mkdir, readdir, rename, rm, stat, statfs } from 'node:fs/promises';
 import type { IncomingMessage } from 'node:http';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { PassThrough, Transform, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { AppError, PayloadTooLargeError } from '../errors.js';
 import { exceedsByteCap } from './settings.js';
 
-const DISK_RECHECK_BYTES = 64 * 1024 * 1024;
+const DISK_RECHECK_BYTES = 16 * 1024 * 1024;
+const STALE_PARTIAL_MS = 60 * 60 * 1000;
 const DEFAULT_IDLE_MS = 60_000;
 const ABORT_CODES = new Set(['ERR_STREAM_PREMATURE_CLOSE', 'ABORT_ERR', 'ECONNRESET', 'EPIPE']);
+let activeReservedBytes = 0;
 
 export interface StoreAttachmentStreamInput {
   request: IncomingMessage | Readable;
@@ -94,14 +96,34 @@ async function assertReserve(stateDir: string, incoming: number, diskReserveByte
   if (free - incoming < diskReserveBytes) throw diskError();
 }
 
-async function assertDeclaredFits(input: StoreAttachmentStreamInput): Promise<void> {
-  if (!hasDeclaredSize(input.declaredSize)) return;
-  if (exceedsByteCap(input.declaredSize, input.maxBytes)) throw new PayloadTooLargeError(input.maxBytes);
-  await mkdir(input.stateDir, { recursive: true });
-  await assertReserve(input.stateDir, input.declaredSize, input.diskReserveBytes);
+async function sweepStalePartials(dir: string): Promise<void> {
+  const cutoff = Date.now() - STALE_PARTIAL_MS;
+  const entries = await readdir(dir).catch(() => [] as string[]);
+  for (const name of entries) {
+    if (!name.endsWith('.partial')) continue;
+    await removeIfStalePartial(join(dir, name), cutoff);
+  }
 }
 
-function pendingBytes(declaredSize: number | undefined, received: number): number {
+async function removeIfStalePartial(filePath: string, cutoff: number): Promise<void> {
+  const info = await stat(filePath).catch(() => undefined);
+  if (info && info.mtimeMs < cutoff) await rm(filePath, { force: true });
+}
+
+async function assertInitialFits(input: StoreAttachmentStreamInput): Promise<number> {
+  await mkdir(input.stateDir, { recursive: true });
+  if (hasDeclaredSize(input.declaredSize)) {
+    if (exceedsByteCap(input.declaredSize, input.maxBytes)) throw new PayloadTooLargeError(input.maxBytes);
+    const totalNeeded = activeReservedBytes + input.declaredSize;
+    await assertReserve(input.stateDir, totalNeeded, input.diskReserveBytes);
+    activeReservedBytes += input.declaredSize;
+    return input.declaredSize;
+  }
+  await assertReserve(input.stateDir, activeReservedBytes, input.diskReserveBytes);
+  return 0;
+}
+
+function unreservedRemainder(declaredSize: number | undefined, received: number): number {
   if (!hasDeclaredSize(declaredSize)) return 0;
   return Math.max(0, declaredSize - received);
 }
@@ -117,22 +139,31 @@ async function consumeChunk(
   chunk: unknown,
   input: StoreAttachmentStreamInput,
   meter: ByteMeter,
-  idle: IdleWatch
+  idle: IdleWatch,
+  ownReserved: number
 ): Promise<Buffer> {
   idle.arm();
   const buf = asBuffer(chunk);
   takeChunk(meter, buf, input.maxBytes);
   if (meter.sinceCheck < DISK_RECHECK_BYTES) return buf;
+  const checkAmount = meter.sinceCheck;
   meter.sinceCheck = 0;
-  await assertReserve(input.stateDir, pendingBytes(input.declaredSize, meter.received), input.diskReserveBytes);
+  const otherReserved = Math.max(0, activeReservedBytes - ownReserved);
+  const needed = otherReserved + unreservedRemainder(input.declaredSize, meter.received - buf.length) + checkAmount;
+  await assertReserve(input.stateDir, needed, input.diskReserveBytes);
   if (idle.error) throw idle.error;
   return buf;
 }
 
-function createMeterTransform(input: StoreAttachmentStreamInput, meter: ByteMeter, idle: IdleWatch): Transform {
+function createMeterTransform(
+  input: StoreAttachmentStreamInput,
+  meter: ByteMeter,
+  idle: IdleWatch,
+  ownReserved: number
+): Transform {
   return new Transform({
     transform(chunk, _enc, callback) {
-      void consumeChunk(chunk, input, meter, idle).then(
+      void consumeChunk(chunk, input, meter, idle, ownReserved).then(
         (buf) => callback(null, buf),
         (err) => callback(asError(err))
       );
@@ -237,17 +268,25 @@ async function pumpAttachment(
   idle: IdleWatch,
   aborted: () => boolean
 ): Promise<StoredAttachmentBytes> {
-  await assertDeclaredFits(input);
-  await mkdir(dirname(input.absPartial), { recursive: true });
-  const meter: ByteMeter = { received: 0, sinceCheck: 0, hash: createHash('sha256') };
-  const transform = createMeterTransform(input, meter, idle);
-  idle.arm();
-  await runPipeline(source, transform, input.absPartial, input.signal);
-  idle.clear();
-  if (aborted()) throw new AppError('UPLOAD_ABORTED', 'Client aborted upload', 400);
-  const sha256 = meter.hash.digest('hex');
-  await commitPartial(input.absPartial, input.absFinal, sha256, input.expectedSha256);
-  return { sizeBytes: meter.received, sha256 };
+  const ownReserved = await assertInitialFits(input);
+  try {
+    const parentDir = dirname(input.absPartial);
+    await mkdir(parentDir, { recursive: true });
+    await sweepStalePartials(parentDir);
+    const meter: ByteMeter = { received: 0, sinceCheck: 0, hash: createHash('sha256') };
+    const transform = createMeterTransform(input, meter, idle, ownReserved);
+    idle.arm();
+    await runPipeline(source, transform, input.absPartial, input.signal);
+    idle.clear();
+    if (aborted()) throw new AppError('UPLOAD_ABORTED', 'Client aborted upload', 400);
+    const otherReserved = Math.max(0, activeReservedBytes - ownReserved);
+    await assertReserve(input.stateDir, otherReserved, input.diskReserveBytes);
+    const sha256 = meter.hash.digest('hex');
+    await commitPartial(input.absPartial, input.absFinal, sha256, input.expectedSha256);
+    return { sizeBytes: meter.received, sha256 };
+  } finally {
+    activeReservedBytes = Math.max(0, activeReservedBytes - ownReserved);
+  }
 }
 
 /**

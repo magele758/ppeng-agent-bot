@@ -699,17 +699,22 @@ export class AttachmentIngestService {
       declaredSize: resolveDeclared(meta, asReadable(request)),
       signal: signalOf(request)
     });
-    return this.persistStored({
-      sessionId,
-      attachmentId,
-      fileName,
-      mimeType: resolveMime(meta, asReadable(request)),
-      sourceType: 'upload',
-      relPath,
-      absFinal,
-      sizeBytes: stored.sizeBytes,
-      sha256: stored.sha256
-    });
+    try {
+      return await this.persistStored({
+        sessionId,
+        attachmentId,
+        fileName,
+        mimeType: resolveMime(meta, asReadable(request)),
+        sourceType: 'upload',
+        relPath,
+        absFinal,
+        sizeBytes: stored.sizeBytes,
+        sha256: stored.sha256
+      });
+    } catch (err) {
+      await rm(absFinal, { force: true });
+      throw err;
+    }
   }
 
   private persistStored(

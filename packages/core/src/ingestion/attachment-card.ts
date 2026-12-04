@@ -6,6 +6,7 @@
  */
 
 import { estimateTokensFromText } from '../model/token-estimate.js';
+import { fenceExternalContent } from '../safety/external-content.js';
 import type { HeadStructure } from './head-types.js';
 import type { AttachmentRecord } from './attachment-ingest-service.js';
 
@@ -34,8 +35,13 @@ function formatBytes(n: number): string {
   return `${(n / 1024 / 1024 / 1024).toFixed(2)}GB`;
 }
 
+function sanitizeInline(text: string): string {
+  return text.replace(/[\x00-\x1f\x7f<>`]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
 function clip(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, Math.max(1, max - 1))}…` : text;
+  const clean = sanitizeInline(text);
+  return clean.length > max ? `${clean.slice(0, Math.max(1, max - 1))}…` : clean;
 }
 
 function listCols(columns: string[] | undefined, max = 8): string {
@@ -190,5 +196,10 @@ export function buildAttachmentCard(input: BuildAttachmentCardInput): string | u
   }
   const omitted = lines.length - kept.length;
   const omittedNote = omitted > 0 ? [`(+${omitted} earlier attachments omitted; call read_chat_attachment without id to list all)`] : [];
-  return [header, ...omittedNote, ...kept].join('\n');
+  const untrustedEntries = fenceExternalContent({
+    source: 'attachment',
+    label: 'session-attachments-card',
+    body: [...omittedNote, ...kept].join('\n')
+  });
+  return `${header}\n${untrustedEntries}`;
 }

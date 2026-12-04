@@ -2,7 +2,11 @@ import { chatAttachmentTool } from './chat-attachment-tool.js';
 import { searchChatAttachmentTool } from './search-chat-attachment-tool.js';
 import {
   ATTACHMENT_WRITE_REFUSAL,
+  filterAttachmentGrepOutput,
+  isAttachmentStorageFile,
   isAttachmentVirtualPath,
+  physicalStateRefusal,
+  readBoundedAttachmentLines,
   resolveAttachmentVirtualPath,
   splitVirtualGlob,
   type AttachmentPathResult
@@ -542,7 +546,23 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
     return { ok: true, content: blocks.join('\n\n') };
   }
 
-  async function readRegularFileContent(target: string, offsetLine: number, limit: number | undefined) {
+  async function readBoundedAttachmentWindow(target: string, offsetLine: number, limit: number) {
+    const { lines, truncated } = await readBoundedAttachmentLines(target, offsetLine, limit);
+    const suffix = truncated ? ' (more below)' : '';
+    const endLine = Math.max(offsetLine, offsetLine + lines.length - 1);
+    return { ok: true, content: `lines ${offsetLine}-${endLine}${suffix}\n${lines.join('\n')}` };
+  }
+
+  async function readRegularFileContent(
+    context: RunContext,
+    target: string,
+    offsetLine: number,
+    limit: number | undefined,
+    isVirtual: boolean
+  ) {
+    if (isVirtual || isAttachmentStorageFile(context, target)) {
+      return readBoundedAttachmentWindow(target, offsetLine, limit ?? 400);
+    }
     const useWindow = offsetLine > 0 || (limit !== undefined && (await shouldStreamReadFile(target)));
     if (useWindow && limit !== undefined) {
       const { lines, truncated } = await readFileLineRange(target, offsetLine, limit);
@@ -576,6 +596,10 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
     const virtual = attachmentTarget(context, rawPath);
     if (virtual && !virtual.ok) return { ok: false, error: virtual.error };
     const target = virtual ? virtual.absPath : repoPath(context, rawPath);
+    if (!virtual) {
+      const stateRefusal = physicalStateRefusal(context, target, 'read');
+      if (stateRefusal) return { ok: false, error: stateRefusal };
+    }
     const readable = await readableStat(target);
     if (!readable.ok) return { ok: false, error: SENSITIVE_READ_REFUSAL };
     const blocked = forkRefusal(facts, target);
@@ -634,7 +658,7 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
       if (!resolved.ok) return { ok: false, content: resolved.error };
       const { limit, offsetLine } = resolveReadFileBounds(args, resolved.isVirtual);
       if (resolved.isDirectory) return readDirectorySlice(resolved.target, facts, limit);
-      return readRegularFileContent(resolved.target, offsetLine, limit);
+      return readRegularFileContent(context, resolved.target, offsetLine, limit, resolved.isVirtual);
     }
   };
 
@@ -688,7 +712,8 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
       const roots = sandboxWorkspaceRoots(context);
       const max = typeof args.max_matches === 'number' && args.max_matches > 0 ? args.max_matches : 50;
       const ctx = typeof args.context_lines === 'number' && args.context_lines >= 0 ? args.context_lines : 0;
-      const visible = (content: string, cwd: string) => (facts ? filterGrepContent(content, facts, cwd) : content);
+      const visible = (content: string, cwd: string) =>
+        filterAttachmentGrepOutput(context, facts ? filterGrepContent(content, facts, cwd) : content, cwd);
       if (roots.length <= 1) {
         const cwd = roots[0] ?? primaryWorkspacePath(context);
         const blocked = forkRefusal(facts, cwd);
@@ -959,6 +984,8 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
     async execute(context, args) {
       if (isAttachmentVirtualPath(args.path)) return { ok: false, content: ATTACHMENT_WRITE_REFUSAL };
       const target = repoPath(context, args.path);
+      const stateRefusal = physicalStateRefusal(context, target, 'write');
+      if (stateRefusal) return { ok: false, content: stateRefusal };
       let created = false;
       try {
         await stat(target);
@@ -1001,6 +1028,8 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
       }
       if (isAttachmentVirtualPath(args.path)) return { ok: false, content: ATTACHMENT_WRITE_REFUSAL };
       const target = repoPath(context, args.path);
+      const stateRefusal = physicalStateRefusal(context, target, 'write');
+      if (stateRefusal) return { ok: false, content: stateRefusal };
       const original = await readFile(target, 'utf8');
       const count = countNonOverlapping(original, oldText);
       if (count === 0) {

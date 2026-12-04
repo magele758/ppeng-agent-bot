@@ -47,35 +47,68 @@ function collectUpstreamBody(res: IncomingMessage): Promise<Buffer> {
   });
 }
 
+function stopSourcePipe(body: Readable, req: ReturnType<typeof httpRequest>): void {
+  body.unpipe(req);
+  body.destroy();
+}
+
+function toUpstreamResult(res: IncomingMessage, payload: Buffer): { status: number; headers: Headers; payload: Buffer } {
+  return {
+    status: res.statusCode ?? 502,
+    headers: copyProxyResponseHeaders(incomingToHeaders(res.headers)),
+    payload
+  };
+}
+
+function maybeStopPipeOnErrorStatus(res: IncomingMessage, body: Readable, req: ReturnType<typeof httpRequest>): void {
+  if ((res.statusCode ?? 502) >= 400) stopSourcePipe(body, req);
+}
+
 function forwardStreamToDaemon(
   target: URL,
   headers: Record<string, string>,
-  body: Readable
+  body: Readable,
+  signal?: AbortSignal
 ): Promise<{ status: number; headers: Headers; payload: Buffer }> {
   const transport = target.protocol === 'https:' ? httpsRequest : httpRequest;
   return new Promise((resolve, reject) => {
     let settled = false;
-    const req = transport(
-      target,
-      { method: 'POST', headers },
-      async (res) => {
-        try {
-          const payload = await collectUpstreamBody(res);
-          settled = true;
-          resolve({
-            status: res.statusCode ?? 502,
-            headers: copyProxyResponseHeaders(incomingToHeaders(res.headers)),
-            payload
-          });
-        } catch (err) {
-          if (!settled) reject(err);
-        }
-      }
-    );
-    req.on('error', (err) => {
-      if (settled || isEarlyUpstreamClose(err)) return;
+    let responded = false;
+    const failOnce = (err: unknown) => {
+      if (settled) return;
       settled = true;
       reject(err);
+    };
+    const req = transport(target, { method: 'POST', headers }, async (res) => {
+      responded = true;
+      maybeStopPipeOnErrorStatus(res, body, req);
+      try {
+        const payload = await collectUpstreamBody(res);
+        if (!settled) {
+          settled = true;
+          resolve(toUpstreamResult(res, payload));
+        }
+      } catch (err) {
+        failOnce(err);
+      }
+    });
+    const onAbort = () => {
+      stopSourcePipe(body, req);
+      req.destroy(new Error('client aborted upload'));
+      failOnce(new Error('client aborted upload'));
+    };
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    signal?.addEventListener('abort', onAbort, { once: true });
+    req.on('error', (err) => {
+      if (responded && isEarlyUpstreamClose(err)) return;
+      failOnce(err);
+    });
+    req.on('close', () => {
+      signal?.removeEventListener('abort', onAbort);
+      if (!responded) failOnce(new Error('upstream closed before responding'));
     });
     body.on('error', (err) => req.destroy(err));
     body.pipe(req);
@@ -100,7 +133,7 @@ export async function POST(
     : Readable.from([]);
 
   try {
-    const upstream = await forwardStreamToDaemon(target, headersToRecord(outHeaders), stream);
+    const upstream = await forwardStreamToDaemon(target, headersToRecord(outHeaders), stream, request.signal);
     return new NextResponse(new Uint8Array(upstream.payload), {
       status: upstream.status,
       headers: upstream.headers

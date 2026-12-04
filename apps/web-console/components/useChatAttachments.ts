@@ -23,7 +23,7 @@ export function useChatAttachments(options: {
   const [labels, setLabels] = useState<Record<string, string>>({});
   const pending = useRef(0);
   const sessions = useRef(new Map<string, Promise<string>>());
-  const abortRef = useRef<AbortController | null>(null);
+  const abortsRef = useRef(new Set<AbortController>());
 
   function sessionForDraft() {
     const key = options.draftKey;
@@ -89,6 +89,22 @@ export function useChatAttachments(options: {
     return false;
   }
 
+  async function ingestSingle(
+    sid: string,
+    input: Input,
+    signal: AbortSignal,
+    warnings: string[],
+    errors: string[]
+  ): Promise<boolean> {
+    try {
+      const warning = await ingest(sid, input, signal);
+      if (warning) warnings.push(warning);
+      return false;
+    } catch (error) {
+      return recordIngestFailure(error, errors);
+    }
+  }
+
   async function ingestBatch(
     sid: string,
     inputs: Input[],
@@ -96,13 +112,9 @@ export function useChatAttachments(options: {
     warnings: string[],
     errors: string[]
   ): Promise<boolean> {
+    if (signal.aborted) return true;
     for (const input of inputs) {
-      try {
-        const warning = await ingest(sid, input, signal);
-        if (warning) warnings.push(warning);
-      } catch (error) {
-        if (recordIngestFailure(error, errors)) return true;
-      }
+      if (await ingestSingle(sid, input, signal, warnings, errors)) return true;
     }
     return false;
   }
@@ -136,7 +148,7 @@ export function useChatAttachments(options: {
     const errors: string[] = [];
     const warnings: string[] = [];
     const ctrl = new AbortController();
-    abortRef.current = ctrl;
+    abortsRef.current.add(ctrl);
     let canceled = false;
     pending.current++;
     setCount((n) => n + 1);
@@ -150,14 +162,14 @@ export function useChatAttachments(options: {
     } catch (error) {
       options.report({ text: String(error), err: true });
     } finally {
-      if (abortRef.current === ctrl) abortRef.current = null;
+      abortsRef.current.delete(ctrl);
       pending.current--;
       setCount((n) => n - 1);
     }
   }
 
   function cancelUpload() {
-    abortRef.current?.abort();
+    for (const ctrl of abortsRef.current) ctrl.abort();
   }
 
   return {
