@@ -3326,6 +3326,14 @@
       ]
     },
     {
+      "id": "file-multiimage-session-memory",
+      "title": "文件上传、多图、会话与跨会话记忆",
+      "tests": [
+        "packages/core/test/item1-e2e-integration.test.js",
+        "packages/core/test/item1-memory-pipeline.test.js"
+      ]
+    },
+    {
       "id": "fold-visible-history",
       "title": "折叠历史保留用户问题",
       "tests": [

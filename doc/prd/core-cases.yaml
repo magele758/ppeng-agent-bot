@@ -123,16 +123,20 @@ cases:
     exploration: test:stability:bots
   - id: chat-attachments-multiturn
     route: "#/chat"
-    aliases: [附件, 大文件上传, Excel, Word, PDF, 多轮提取, attachments]
+    aliases: [附件, 大文件上传, Excel, Word, PDF, 多轮提取, attachments, 事项 1, 多图, 图片重开, 会话分支, 跨会话记忆]
     sources:
       - apps/web-console/components/useChatAttachments.ts
       - packages/core/src/ingestion/attachment-ingest-service.ts
       - packages/core/src/ingestion/head/index.ts
       - packages/core/src/tools/chat-attachment-tool.ts
       - packages/core/src/tools/search-chat-attachment-tool.ts
-    title: 附件默认无大小限制流式落盘，首轮看结构与开头，多轮与压缩后仍可按需翻阅和检索原件
+      - apps/daemon/src/routes/sessions.ts
+      - packages/core/src/memory/memory-turn-end.ts
+    title: 附件默认无大小限制流式落盘，压缩与重启后仍可翻阅，分支独立保存，同一用户可在新会话召回记忆
     chapters:
       - 03-conversation
+      - 05-memory-skills-routines
     specs:
       - chat-file-originals
       - unlimited-file-multiturn-extract
+      - file-multiimage-session-memory
