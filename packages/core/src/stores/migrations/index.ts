@@ -1089,6 +1089,21 @@ export const MIGRATIONS: Migration[] = [
   { version: 39, description: 'source-anchored sidechat threads, turns and search index', up: createSidechatSchema },
   { version: 40, description: 'sidechat grasp and one-line note', up: upgradeSidechatLearning },
   { version: 41, description: 'durable_runs / durable_steps / durable_memos / durable_signals control plane', up: ensureDurableSchema },
+  {
+    version: 42,
+    description: 'attachments sha256, head_preview, and structure_json columns for unlimited streaming ingest',
+    up: (db) => {
+      if (!hasColumn(db, 'attachments', 'sha256')) {
+        db.exec(`ALTER TABLE attachments ADD COLUMN sha256 TEXT`);
+      }
+      if (!hasColumn(db, 'attachments', 'head_preview')) {
+        db.exec(`ALTER TABLE attachments ADD COLUMN head_preview TEXT`);
+      }
+      if (!hasColumn(db, 'attachments', 'structure_json')) {
+        db.exec(`ALTER TABLE attachments ADD COLUMN structure_json TEXT`);
+      }
+    }
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

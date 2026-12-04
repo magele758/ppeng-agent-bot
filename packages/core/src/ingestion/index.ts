@@ -14,13 +14,36 @@ export { extractOoxmlText, ooxmlKindOf } from './ooxml-text.js';
 export type { OoxmlExtraction, OoxmlKind } from './ooxml-text.js';
 export {
   INGESTION_SETTINGS_KEY,
+  LEGACY_DEFAULT_DOWNLOAD_MAX_BYTES,
   defaultIngestionSettings,
+  exceedsByteCap,
   hasPersistedIngestionSettings,
   normalizeIngestionSettings,
   readIngestionSettings,
   resolveIngestionSettings,
   writeIngestionSettings
 } from './settings.js';
+export { extractHead, readAttachmentWindow, searchAttachmentContent } from './head/index.js';
+export type {
+  AttachmentReadMode,
+  AttachmentReadWindowArgs,
+  AttachmentReadWindowInput,
+  AttachmentReadWindowResult,
+  AttachmentSearchArgs,
+  AttachmentSearchItemInput,
+  AttachmentSearchMatch,
+  AttachmentSearchResult,
+  AttachmentWhereFilter,
+  AttachmentWhereOp,
+  DocxHeadingItem,
+  ExtractHeadOptions,
+  HeadExtract,
+  HeadExtractorKind,
+  HeadStructure,
+  PdfOutlineItem,
+  XlsxColumnSummary,
+  XlsxSheetStructure
+} from './head-types.js';
 export type { IngestionSettings, IngestionSettingsPatch, IngestionSettingsStore } from './settings.js';
 export { syncLibraryIndex, LibraryIndexWatcher } from './library-index.js';
 export type { LibraryIndexStore, LibrarySyncStats } from './library-index.js';

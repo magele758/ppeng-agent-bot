@@ -79,7 +79,7 @@ async function fileText(abs: string, settings: IngestionSettings, home: string):
   let stamp = '';
   try {
     const st = await stat(abs);
-    if (!st.isFile() || st.size <= 0 || st.size > settings.maxBytes || isEvictedCloudFile(st)) return undefined;
+    if (!st.isFile() || st.size <= 0 || (settings.maxBytes > 0 && st.size > settings.maxBytes) || isEvictedCloudFile(st)) return undefined;
     size = st.size;
     stamp = `${Math.trunc(st.mtimeMs)}:${st.size}`;
   } catch {

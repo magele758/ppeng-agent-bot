@@ -236,7 +236,7 @@ describe('fetchPayload / route / AttachmentIngestService', () => {
     );
     assert.equal(none.skip, true);
 
-    const huge = await fetchPayload(
+    const unlimited = await fetchPayload(
       {
         fileName: 'big.txt',
         spec: { via: 'upload', base64: 'YQ==' },
@@ -245,6 +245,20 @@ describe('fetchPayload / route / AttachmentIngestService', () => {
         declaredSize: 99 * 1024 * 1024
       },
       fakePorts()
+    );
+    assert.equal(unlimited.error, undefined);
+
+    const cappedSettings = defaultIngestionSettings();
+    cappedSettings.maxBytes = 10 * 1024 * 1024;
+    const huge = await fetchPayload(
+      {
+        fileName: 'big.txt',
+        spec: { via: 'upload', base64: 'YQ==' },
+        source: 'upload',
+        index: 0,
+        declaredSize: 99 * 1024 * 1024
+      },
+      fakePorts({ settings: cappedSettings })
     );
     assert.match(huge.error || '', /过大/);
 

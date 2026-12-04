@@ -4,7 +4,7 @@ import { dirname, extname, join } from 'node:path';
 import { fetchPinnedPublic, webFetchAllowsPrivate, type PublicFetchDeps } from '../net/public-fetch.js';
 import type { ImageAssetRecord } from '../types.js';
 import type { IngestionSettings } from './settings.js';
-import { DEFAULT_DOWNLOAD_MAX_BYTES, defaultIngestionSettings } from './settings.js';
+import { DEFAULT_DOWNLOAD_MAX_BYTES, defaultIngestionSettings, exceedsByteCap } from './settings.js';
 
 export const DOWNLOAD_MAX_BYTES = DEFAULT_DOWNLOAD_MAX_BYTES;
 
@@ -67,7 +67,7 @@ export async function defaultDownload(
     }
     const ct = res.headers.get('content-type')?.split(';')[0]?.trim();
     const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length > maxBytes) {
+    if (exceedsByteCap(buf.length, maxBytes)) {
       return {
         ok: false,
         status: res.status,

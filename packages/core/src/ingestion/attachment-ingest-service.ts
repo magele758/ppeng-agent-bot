@@ -12,6 +12,8 @@ import { makeFsPorts, originalPath } from './ports.js';
 import { runIngestion } from './pipeline.js';
 import type { AttachmentInput } from './normalize.js';
 import { resolveIngestionSettings } from './settings.js';
+import type { IncomingMessage } from 'node:http';
+import type { HeadStructure } from './head-types.js';
 import type { AttachmentKind } from './types.js';
 import type { AttachmentStatus } from './status.js';
 
@@ -31,6 +33,10 @@ export interface AttachmentRecord {
   imageAssetId?: string;
   artifactHandle?: string;
   emitText?: string;
+  sha256?: string;
+  headPreview?: string;
+  structureJson?: string;
+  structure?: HeadStructure;
   createdAt: string;
 }
 
@@ -110,6 +116,18 @@ export class AttachmentIngestService {
       mimeType: input.mimeType,
       url
     });
+  }
+
+  async ingestStream(
+    sessionId: string,
+    request: IncomingMessage | NodeJS.ReadableStream,
+    meta?: { fileName?: string; mimeType?: string; declaredSize?: number; expectedSha256?: string }
+  ): Promise<{ attachment: AttachmentRecord; imageAsset?: ImageAssetRecord; statuses: AttachmentStatus[] }> {
+    void request;
+    void meta;
+    const session = this.ctx.store.getSession(sessionId);
+    if (!session) throw new NotFoundError('Session', sessionId);
+    throw new ValidationError('ingestStream not yet wired');
   }
 
   private async ingestOne(

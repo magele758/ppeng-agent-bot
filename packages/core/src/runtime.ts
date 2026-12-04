@@ -1597,6 +1597,14 @@ export class RawAgentRuntime {
     return this.attachmentIngest.ingestFromUrl(sessionId, input);
   }
 
+  async ingestAttachmentStream(
+    sessionId: string,
+    request: import('node:http').IncomingMessage | NodeJS.ReadableStream,
+    meta?: { fileName?: string; mimeType?: string; declaredSize?: number; expectedSha256?: string }
+  ): Promise<{ attachment: AttachmentRecord; imageAsset?: ImageAssetRecord; statuses: AttachmentStatus[] }> {
+    return this.attachmentIngest.ingestStream(sessionId, request, meta);
+  }
+
   listSessionAttachments(sessionId: string): AttachmentRecord[] {
     return this.store.listAttachmentsForSession(sessionId);
   }
