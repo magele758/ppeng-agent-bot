@@ -61,6 +61,12 @@ function imageAssetIdsFromBody(body: Record<string, unknown>): string[] {
   return body.imageAssetIds.map(String).filter(Boolean);
 }
 
+/** Fallback steer text when the user sent only attachments and/or images. */
+function steerPlaceholder(attachmentCount: number, imageCount: number): string {
+  if (attachmentCount) return '(attachment)';
+  return imageCount ? '(image)' : '';
+}
+
 function attachmentIdsFromBody(body: Record<string, unknown>): string[] {
   if (!Array.isArray(body.attachmentIds)) return [];
   return body.attachmentIds.map(String).filter(Boolean);
@@ -1094,11 +1100,12 @@ export function sessionsRoutes(runtime: RawAgentRuntime): RouteSpec[] {
         const body = (await readBody()) as Record<string, unknown>;
         const sources = normalizeContextSources(body.contextSources);
         const attachmentIds = attachmentIdsFromBody(body);
-        const text = String(body.text ?? body.message ?? '').trim() || (sources.length + attachmentIds.length ? '(attachment)' : '');
+        const imageAssetIds = imageAssetIdsFromBody(body);
+        const text = String(body.text ?? body.message ?? '').trim() || steerPlaceholder(sources.length + attachmentIds.length, imageAssetIds.length);
         if (!text) throw new ValidationError('Missing steer text');
         const contextParts = [
           ...applyContextSources([], sources) as import('@ppeng/api-types').TextPart[],
-          ...(attachmentIds.length ? runtime.attachmentContext(id, attachmentIds) : [])
+          ...runtime.steerAssetContext(id, { attachmentIds, imageAssetIds })
         ];
         const replyTo = replyToFromBody(body);
         if (typeof replyTo === 'string') throw new ValidationError('Quoted steering requires a message pointer');

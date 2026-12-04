@@ -164,6 +164,8 @@ import type { KernelHookListener, KernelHookRegistry, LoopPreset } from '@ppeng/
 import { assembleOptionalTools } from './runtime/tool-assembly.js';
 import { attachFileCompensation } from './session/file-compensation.js';
 import { forkSession } from './session/session-fork.js';
+import { cloneForkAssets } from './session/fork-assets.js';
+import { removeSessionFiles } from './services/image-ingest-service.js';
 import {
   mergeSteeringChild,
   startSteeringSubagent,
@@ -1011,7 +1013,9 @@ export class RawAgentRuntime {
     } catch {
       /* idle / already gone */
     }
-    return this.store.deleteSession(sessionId);
+    const deleted = this.store.deleteSession(sessionId);
+    if (deleted) removeSessionFiles(this.stateDir, sessionId);
+    return deleted;
   }
 
   deleteSessions(sessionIds: string[]): { deleted: string[]; missing: string[] } {
@@ -1398,6 +1402,15 @@ export class RawAgentRuntime {
     return [{type: 'text', text: '', attachmentRefs: refs}];
   }
 
+  /** Steer context for attachments and image assets (images become same-session ready attachments). */
+  steerAssetContext(
+    sessionId: string,
+    input: { attachmentIds?: string[]; imageAssetIds?: string[] }
+  ): import('@ppeng/api-types').TextPart[] {
+    const images = this.imageIngest.imageAttachmentIds(sessionId, input.imageAssetIds ?? []);
+    return this.attachmentContext(sessionId, [...(input.attachmentIds ?? []), ...images]);
+  }
+
   enqueueSteer(sessionId: string, text: string, opts?: EnqueueSteerOptions): SteerAck {
     if (opts?.replyTo) {
       if (opts.steerMode === 'subagent') throw new ValidationError('Quoted steering must target the current conversation');
@@ -1538,11 +1551,18 @@ export class RawAgentRuntime {
   }
 
   forkSession(sourceSessionId: string, opts?: { boundarySeq?: number; title?: string }) {
-    return forkSession(this.store, {
+    const result = forkSession(this.store, {
       sourceSessionId,
       boundarySeq: opts?.boundarySeq,
       title: opts?.title
     });
+    try {
+      cloneForkAssets({ store: this.store, stateDir: this.stateDir }, sourceSessionId, result.session.id);
+    } catch (err) {
+      this.store.deleteSession(result.session.id);
+      throw err;
+    }
+    return result;
   }
 
   createAgentLoop(
@@ -1568,6 +1588,11 @@ export class RawAgentRuntime {
       sessionId,
       options
     );
+  }
+
+  /** Resolves after every queued image-retention sweep for the session (they run one at a time). */
+  flushImageRetention(sessionId: string): Promise<void> {
+    return this.imageIngest.runRetention(sessionId);
   }
 
   /** Ingest base64 image bytes into session image store. */
