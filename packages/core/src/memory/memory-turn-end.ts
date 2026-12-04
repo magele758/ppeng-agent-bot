@@ -64,9 +64,10 @@ export function collectToolsUsed(messages: SessionMessage[]): string[] {
 }
 
 export function resolveSessionUserId(session: SessionRecord): string | undefined {
+  // Plain subagents are session-bound; bot children take identity from principalFromSession instead.
+  if (session.mode === 'subagent') return undefined;
   const fromMeta = session.metadata?.userId;
   if (typeof fromMeta === 'string' && fromMeta.trim()) return fromMeta.trim();
-  if (session.mode === 'subagent') return undefined;
   const env = process.env.RAW_AGENT_DEFAULT_USER_ID?.trim();
   return env || undefined;
 }
@@ -89,13 +90,16 @@ export function scheduleMemoryTurnEnd(input: {
     const botAgentId = resolveBotMemoryAgentId(input.session, input.botLookup);
     const identityStore = input.botLookup as SqliteStateStore | undefined;
     const principal = botAgentId && identityStore?.setDaemonControl ? principalFromSession(identityStore, input.session) : undefined;
-    const userId = principal?.userId ?? resolveSessionUserId(input.session);
+    const plainSubagent = input.session.mode === 'subagent' && !botAgentId;
+    const userId = principal?.userId ?? (plainSubagent ? undefined : resolveSessionUserId(input.session));
     const toolsUsed = collectToolsUsed(input.messages);
-    const tenantId = typeof input.session.metadata?.tenantId === 'string'
-      ? input.session.metadata.tenantId
-      : botAgentId || input.session.mode === 'subagent'
-        ? undefined
-        : process.env.RAW_AGENT_DEFAULT_TENANT_ID?.trim() || undefined;
+    const tenantId = plainSubagent
+      ? undefined
+      : typeof input.session.metadata?.tenantId === 'string'
+        ? input.session.metadata.tenantId
+        : botAgentId
+          ? undefined
+          : process.env.RAW_AGENT_DEFAULT_TENANT_ID?.trim() || undefined;
 
     if (settings.dialogueExtract && userId && shouldAttemptDialogueExtract(userText)) {
       void extractDialogueFacts({

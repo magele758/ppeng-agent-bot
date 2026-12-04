@@ -222,7 +222,7 @@ test('assembled loop resolves image media within its session [AC:file-multiimage
 });
 
 test('ownerless ordinary subagent stays isolated from RAW_AGENT_DEFAULT_USER_ID cross-session memory across tools, recall, and turn-end [AC:file-multiimage-session-memory#AC-4]', async (t) => {
-  const model = createMockLlm([mockText(summary)]);
+  const model = createMockLlm([mockText(summary), mockText(summary)]);
   const prompts = completion(model, '不应写入默认用户的子代理偏好');
   const { dir, runtime, store, memory, ask, tool } = fixture(t, model);
   const prevUser = process.env.RAW_AGENT_DEFAULT_USER_ID;
@@ -341,6 +341,16 @@ test('ownerless ordinary subagent stays isolated from RAW_AGENT_DEFAULT_USER_ID 
   const namedDenied = await tool(namedSub, 'memory_read', { ref: `memory:user:${encodeURIComponent(seededUser.id)}` });
   assert.equal(namedDenied.ok, false);
 
+  // Named unauth subagent must not cross-write owner user.memory via memory_set or turn-end distill.
+  assert.equal((await tool(namedSub, 'memory_set', { scope: 'user', key: 'named.sub.leak', value: 'named-subagent-should-not-cross-write' })).ok, true);
+  assert.equal(
+    memory.search({ scope: 'user.memory', userId: 'default-owner', tenantId: 'default-tenant', limit: 20 })
+      .some((r) => r.key === 'named.sub.leak' || String(r.value).includes('named-subagent-should-not-cross-write')),
+    false
+  );
+  const namedPrefetch = await tool(namedSub, 'memory_prefetch', { query: '私密偏好' });
+  assert.doesNotMatch(namedPrefetch.content, /默认用户的跨会话私密偏好|默认团队的跨会话机密/);
+
   // Turn-end auto-extraction on an ownerless subagent must not write to RAW_AGENT_DEFAULT_USER_ID.
   await runTurn(runtime, subagent, '请记住我叫子代理测试名。');
   await new Promise((r) => setTimeout(r, 80));
@@ -348,6 +358,16 @@ test('ownerless ordinary subagent stays isolated from RAW_AGENT_DEFAULT_USER_ID 
   assert.equal(
     memory.search({ scope: 'user.memory', userId: 'default-owner', tenantId: 'default-tenant', limit: 20 })
       .some((r) => r.value.includes('子代理测试名')),
+    false
+  );
+
+  prompts.length = 0;
+  await runTurn(runtime, namedSub, '请记住我叫具名子代理测试名。');
+  await new Promise((r) => setTimeout(r, 80));
+  assert.deepEqual(prompts, []);
+  assert.equal(
+    memory.search({ scope: 'user.memory', userId: 'default-owner', tenantId: 'default-tenant', limit: 20 })
+      .some((r) => r.value.includes('具名子代理测试名') || r.value.includes('子代理不该')),
     false
   );
 });

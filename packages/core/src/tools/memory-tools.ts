@@ -116,7 +116,13 @@ function resolveMemoryReadIds(
 ) {
   const access = resolveSubagentMemoryAccess(context.session, lookup);
   const subagent = isSubagentSession(context.session);
-  const ids = access || subagent ? retrievalIds(context) : resolveIds(context);
+  // Authed bot children may use retrieval ids. Plain/unauth subagents stay session-bound and
+  // must not inherit parent metadata or process-default owner/tenant for cross-session memory.
+  const ids = access
+    ? retrievalIds(context)
+    : subagent
+      ? { userId: undefined, tenantId: undefined }
+      : resolveIds(context);
   return { access, ids, ownerless: Boolean(access) && !ids.userId, subagent };
 }
 
@@ -365,15 +371,17 @@ export function createMemoryTools(services: ExtendedMemoryToolServices): ToolCon
       if (!agentScope) {
         return { ok: false, content: `Unknown scope ${args.scope}` };
       }
-      const { ids } = resolveMemoryReadIds(context, services.botLookup);
+      const { access, ids, subagent } = resolveMemoryReadIds(context, services.botLookup);
+      // Unauthenticated subagents stay session-bound on writes: never inherit metadata/default owner ids.
+      const writeIds = !access && subagent ? { userId: undefined, tenantId: undefined } : ids;
       await services.upsertAgentMemory({
         scope: agentScope,
         namespace: args.namespace?.trim() || 'default',
         key: args.key,
         value: args.value,
         sessionId: context.session.id,
-        userId: ids.userId,
-        tenantId: ids.tenantId,
+        userId: writeIds.userId,
+        tenantId: writeIds.tenantId,
         agentId: botAgentId
       });
       return { ok: true, content: `Set ${agentScope}/${args.namespace ?? 'default'}/${args.key}` };
