@@ -2931,6 +2931,13 @@ Bot 级外部 Agent 通信
 - `apps/web-console/lib/feed-window.test.ts`
 - `e2e/bot-interaction-polish.spec.ts`
 
+### file-multiimage-session-memory
+
+文件上传、多图、会话与跨会话记忆
+
+- `packages/core/test/item1-e2e-integration.test.js`
+- `packages/core/test/item1-memory-pipeline.test.js`
+
 ### fold-visible-history
 
 折叠历史保留用户问题
