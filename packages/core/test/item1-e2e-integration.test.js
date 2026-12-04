@@ -265,7 +265,7 @@ async function send(daemon, upstream, id, message, { tools = [], attachmentIds }
     assert.ok(forwarded, `${name} result must reach the upstream model`);
   }
   await daemon.runtime.listTraceEvents(id, 1);
-  return { first: latestUser(calls[0]), results, session };
+  return { first: latestUser(calls[0]), followup: calls[1], results, session };
 }
 
 async function reopen(daemon, upstream, id, message, csv, pdf, image, imageBytes) {
@@ -280,6 +280,10 @@ async function reopen(daemon, upstream, id, message, csv, pdf, image, imageBytes
   assert.match(turn.results.get(1).content, /handover-page-two/);
   assert.doesNotMatch(turn.results.get(1).content, /intake-cover/);
   assert.equal(turn.results.get(2).imageAssetId, image.imageAssetId);
+  assert.ok(
+    wireImages(latestUser(turn.followup)).includes(pngUrl(imageBytes)),
+    'reopened original image must reach the immediate follow-up model request as image_url'
+  );
   await assertImage(daemon, id, image, imageBytes);
 }
 

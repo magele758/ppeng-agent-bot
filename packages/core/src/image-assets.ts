@@ -320,6 +320,31 @@ function currentTurnImageIds(store: SqliteStateStore, sessionId: string): Set<st
   return ids;
 }
 
+/** LRU key for demotion ordering: recently reopened images stay hot ahead of stale ones. */
+function recencyKey(asset: ImageAssetRecord): string {
+  return asset.lastAccessAt ?? asset.createdAt;
+}
+
+/** True when a candidate selected before async contact-sheet encoding has not been re-accessed or re-protected. */
+function isStillDemotable(
+  store: SqliteStateStore,
+  protectedNow: Set<string>,
+  candidate: ImageAssetRecord
+): boolean {
+  if (protectedNow.has(candidate.id)) return false;
+  const current = store.getImageAsset(candidate.id);
+  return current?.retentionTier === 'hot' && current.lastAccessAt === candidate.lastAccessAt;
+}
+
+function stillDemotableExtras(
+  store: SqliteStateStore,
+  sessionId: string,
+  extras: ImageAssetRecord[]
+): ImageAssetRecord[] {
+  const protectedNow = currentTurnImageIds(store, sessionId);
+  return extras.filter((ex) => isStillDemotable(store, protectedNow, ex));
+}
+
 /** Oldest hot originals beyond the limit, never touching the protected (current turn) set. */
 function selectDemotable(
   originals: ImageAssetRecord[],
@@ -370,6 +395,12 @@ async function readPickedBuffers(store: SqliteStateStore, stateDir: string, ids:
   return buffers;
 }
 
+function keyframesFor(pickedIds: string[], demotable: ImageAssetRecord[]): string[] {
+  const allowed = new Set(demotable.map((ex) => ex.id));
+  const kept = pickedIds.filter((id) => allowed.has(id));
+  return kept.length ? kept : demotable.map((ex) => ex.id);
+}
+
 async function demoteToContactSheet(
   params: { store: SqliteStateStore; stateDir: string; session: SessionRecord; signal?: AbortSignal },
   extras: ImageAssetRecord[]
@@ -381,18 +412,28 @@ async function demoteToContactSheet(
   const buffers = await readPickedBuffers(store, stateDir, pickedIds);
   if (buffers.length === 0) return {};
   const { buffer, mime } = await mergeContactSheet(buffers, gridCols);
+  const demotable = stillDemotableExtras(store, session.id, extras);
+  if (demotable.length === 0) return {};
+  const keyframes = keyframesFor(pickedIds, demotable);
   const contact = await ingestImageAsset(store, stateDir, {
     sessionId: session.id,
     buffer,
     mimeType: mime,
     sourceType: 'derived',
-    derivedFromIds: pickedIds,
+    derivedFromIds: keyframes,
     kind: 'contact_sheet',
     retentionTier: 'warm'
   });
-  for (const ex of extras) store.updateImageAsset(ex.id, { retentionTier: 'cold' });
+  // Re-check synchronously after the final await so a concurrent read_chat_attachment reopen is never clobbered.
+  const finalDemotable = stillDemotableExtras(store, session.id, demotable);
+  if (finalDemotable.length === 0) {
+    store.deleteImageAsset(contact.id);
+    await unlink(join(stateDir, contact.localRelPath)).catch(() => undefined);
+    return {};
+  }
+  for (const ex of finalDemotable) store.updateImageAsset(ex.id, { retentionTier: 'cold' });
   const latest = store.getSession(session.id) ?? session;
-  const summary = `Compressed ${extras.length} older screenshots into contact sheet ${contact.id} (keyframes: ${pickedIds.join(', ')}).`;
+  const summary = `Compressed ${finalDemotable.length} older screenshots into contact sheet ${contact.id} (keyframes: ${keyframes.join(', ')}).`;
   store.updateSession(session.id, {
     metadata: { ...(latest.metadata ?? {}), imageWarmContactAssetId: contact.id, imageVisualSummary: summary }
   });
@@ -417,7 +458,7 @@ export async function maintainImageRetention(params: {
   const originals = store
     .listImageAssetsForSession(session.id)
     .filter((a) => a.kind === 'original' && a.retentionTier === 'hot')
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    .sort((a, b) => recencyKey(a).localeCompare(recencyKey(b)) || a.createdAt.localeCompare(b.createdAt));
   const extras = selectDemotable(originals, currentTurnImageIds(store, session.id), hotLimit);
   let result: { contactAsset?: ImageAssetRecord; summaryNote?: string } = {};
   if (extras.length > 0 && (await isImageProcessingAvailable())) {

@@ -172,11 +172,19 @@ function legacySlice(row: AttachmentRecord, args: ReadArgs, text: string): ToolE
   };
 }
 
+/** Guarantees lastAccessAt strictly advances so concurrent retention sweeps detect every reopen. */
+function nextAccessIso(previous?: string): string {
+  const nowMs = Date.now();
+  const prevMs = previous ? Date.parse(previous) : Number.NaN;
+  const nextMs = Number.isFinite(prevMs) && nowMs <= prevMs ? prevMs + 1 : nowMs;
+  return new Date(nextMs).toISOString();
+}
+
 async function readImage(store: SqliteStateStore, row: AttachmentRecord, sessionId: string, stateDir: string): Promise<ToolExecutionResult> {
   const asset = store.getImageAsset(row.imageAssetId!);
   if (asset?.sessionId !== sessionId) return { ok: false, content: 'Original image unavailable.' };
   await access(join(stateDir, asset.localRelPath));
-  store.updateImageAsset(asset.id, { retentionTier: 'hot', lastAccessAt: new Date().toISOString() });
+  store.updateImageAsset(asset.id, { retentionTier: 'hot', lastAccessAt: nextAccessIso(asset.lastAccessAt) });
   return {
     ok: true,
     content: JSON.stringify({ file: row.fileName, id: row.id, imageAssetId: asset.id }),

@@ -301,3 +301,33 @@ test(`deleteSession 清理 attachments/images/working-logs 目录且不越界 ${
   assert.equal(existsSync(join(root, 'images')), true);
   assert.equal(rt.deleteSession('missing-session'), false);
 });
+
+test('重开图片与后台 retention 并发时不被回写 cold，且按 lastAccessAt LRU 优先保留刚重开的图片 [AC:file-multiimage-session-memory#AC-2]', async (t) => {
+  const { root, rt } = setup(t);
+  process.env.RAW_AGENT_IMAGE_HOT_LIMIT = '3';
+  const sid = rt.createChatSession({ title: 'reopen-race' }).id;
+  const atts = await uploadMany(rt, sid, 20, 4);
+  rt.sendUserMessage(sid, 'turn 1 with 4 pics', { attachmentIds: atts.map((a) => a.id) });
+  await rt.flushImageRetention(sid);
+
+  // Turn 2 has no images; kick off retention concurrently while read_chat_attachment reopens pic-0.
+  rt.sendUserMessage(sid, 'turn 2 reopen pic-0');
+  const tool = chatAttachmentTool(rt.store);
+  const readRes = await tool.execute(
+    { workspaceDir: root, stateDir: root, session: rt.store.getSession(sid), store: rt.store },
+    { id: atts[0].id }
+  );
+  assert.equal(readRes.ok, true);
+  await rt.flushImageRetention(sid);
+
+  // pic-0 was reopened (lastAccessAt advanced) so concurrent retention must keep pic-0 hot.
+  assert.equal(rt.store.getImageAsset(atts[0].imageAssetId)?.retentionTier, 'hot');
+
+  // On turn 3 (another text-only turn), LRU ordering demotes untouched pic-1 before recently reopened pic-0.
+  rt.sendUserMessage(sid, 'turn 3 follow-up');
+  await rt.flushImageRetention(sid);
+  assert.equal(rt.store.getImageAsset(atts[0].imageAssetId)?.retentionTier, 'hot');
+  if (await isImageProcessingAvailable()) {
+    assert.equal(rt.store.getImageAsset(atts[1].imageAssetId)?.retentionTier, 'cold');
+  }
+});
