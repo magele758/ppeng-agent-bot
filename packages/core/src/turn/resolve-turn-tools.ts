@@ -68,10 +68,19 @@ function searchDynToolsNeeded(
  * Agent and session allowlists. A non-empty list is exclusive, so it also has to gate
  * tools that are not in the static catalog (MCP expansions, PTC dynamic tools).
  */
-function allowlistsFor(agent: AgentSpec, session: SessionRecord): ReadonlySet<string>[] {
+/** Restricted personas without bash still need to read and search files sent in this chat. */
+export const CHAT_ATTACHMENT_TOOL_NAMES = ['read_chat_attachment', 'search_chat_attachment'] as const;
+
+function hasSentAttachments(store: unknown, sessionId: string): boolean {
+  const list = (store as { listSentAttachments?(id: string): unknown[] } | undefined)?.listSentAttachments;
+  return typeof list === 'function' && list.call(store, sessionId).length > 0;
+}
+
+function allowlistsFor(agent: AgentSpec, session: SessionRecord, store?: unknown): ReadonlySet<string>[] {
   const lists: ReadonlySet<string>[] = [];
+  const attachmentTools = hasSentAttachments(store, session.id) ? [...CHAT_ATTACHMENT_TOOL_NAMES] : [];
   if (agent.allowedTools && agent.allowedTools.length > 0) {
-    lists.push(new Set(agent.allowedTools));
+    lists.push(new Set([...agent.allowedTools, ...attachmentTools]));
   }
   const metaAllowed = session.metadata?.allowedTools;
   if (Array.isArray(metaAllowed) && metaAllowed.length > 0) {
@@ -81,6 +90,7 @@ function allowlistsFor(agent: AgentSpec, session: SessionRecord): ReadonlySet<st
         if (!names.includes(name)) names.push(name);
       }
     }
+    for (const name of attachmentTools) if (!names.includes(name)) names.push(name);
     lists.push(new Set(names));
   }
   return lists;
@@ -120,7 +130,7 @@ export function authorizeToolsForSession(input: {
     ? availableTools
     : availableTools.filter((t) => !t.isExternal);
   checkpoint(externallyGated,'disabled');
-  let tools = applyAllowlists(externallyGated, allowlistsFor(currentToolPolicyAgent(input.agent, input.session, input.settingsStore), input.session));
+  let tools = applyAllowlists(externallyGated, allowlistsFor(currentToolPolicyAgent(input.agent, input.session, input.settingsStore), input.session, input.settingsStore));
   checkpoint(tools,'not_allowed');
   if ((input.settingsStore?.getDaemonControl?.('computer_use_settings') as { enabled?: boolean } | undefined)?.enabled !== true) {
     tools = tools.filter(tool => !tool.name.startsWith('lcu_'));
@@ -304,7 +314,7 @@ export function resolveTurnTools(input: {
   const extras: ToolContract<any>[] = [];
   const dynAllowed = applyAllowlists(
     toolsExposedForSkillTurn(input.session, input.dynTools ?? []),
-    allowlistsFor(currentToolPolicyAgent(input.agent, input.session, input.settingsStore), input.session)
+    allowlistsFor(currentToolPolicyAgent(input.agent, input.session, input.settingsStore), input.session, input.settingsStore)
   );
   for (const tool of dynAllowed) {
     if (names.has(tool.name)) continue;

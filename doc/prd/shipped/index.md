@@ -2,7 +2,7 @@
 
 # 已经开发的功能
 
-已实现 489 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
+已实现 490 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
 
 ## acceptance（1）
 
@@ -1218,12 +1218,13 @@
 
 - `unified-bot-goal-lifecycle` 统一 Bot 目标生命周期与归档展示
 
-## unlimited（2）
+## unlimited（3）
 
 需求正文见 [other](other.md)。
 
 - `unlimited-bot-rounds` Bot 对话轮和执行轮默认不限
 - `unlimited-execution-steps` 默认不限单次执行步数
+- `unlimited-file-multiturn-extract` 大文件无大小限制流式上传与多轮按需内容提取
 
 ## unowned（1）
 

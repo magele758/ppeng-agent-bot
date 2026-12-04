@@ -379,6 +379,9 @@ const server = createServer(async (request, response) => {
   }
 });
 
+server.requestTimeout = 0;
+server.headersTimeout = 60_000;
+
 function maybeAutoStartSelfHeal(): void {
   const v = String(env.RAW_AGENT_SELF_HEAL_AUTO_START ?? '').trim().toLowerCase();
   if (!['1', 'true', 'yes'].includes(v)) return;

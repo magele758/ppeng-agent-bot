@@ -5,6 +5,10 @@ import { sourcePage } from '../session/history-retrieval.js';
 import { readPagedArtifactSlice } from '../artifact/paged-artifact.js';
 import type { SqliteStateStore } from '../storage.js';
 import type { RunContext, ToolContract, ToolExecutionResult } from '../types.js';
+import { readAttachmentWindow } from '../ingestion/head/index.js';
+import type { HeadStructure } from '../ingestion/head-types.js';
+import { attachmentOriginalPath, attachmentWindowInput } from '../tools/chat-attachment-tool.js';
+import { defaultIngestionSettings } from '../ingestion/settings.js';
 import { assertRoomMemberAccess, listRoomMessages, type RoomTranscriptMessage } from './rolling-summary.js';
 
 /** One read returns at most this many full messages. */
@@ -25,6 +29,11 @@ interface RoomAttachment {
   emitText?: string;
   artifactHandle?: string;
   imageAssetId?: string;
+  localRelPath?: string;
+  sizeBytes?: number;
+  headPreview?: string;
+  structure?: HeadStructure;
+  encoding?: 'utf-8' | 'gbk';
 }
 
 export interface RoomHistoryMatch {
@@ -209,7 +218,7 @@ export function readRoomMaterial(
   const linked = messages.some(message => message.attachmentIds.includes(materialId));
   const attachment = linked ? attachmentOf(store, materialId) : undefined;
   if (!attachment || !roomAttachmentAllowed(store, principal, attachment)) throw new AuthorizationError();
-  const inline = unwrapExternalFence(attachment.emitText ?? '') || attachmentReference(attachment);
+  const inline = unwrapExternalFence(attachment.emitText ?? '') || attachment.headPreview || attachmentReference(attachment);
   const page = archivedSlice(attachment, options.stateDir ?? '', options.offset, options.limit)
     ?? sourcePage(inline, options.offset, options.limit);
   return {
@@ -220,6 +229,52 @@ export function readRoomMaterial(
     nextOffset: page.nextOffset,
     totalChars: page.totalChars
   };
+}
+
+function normalizeMaterialOffset(offset?: number): number {
+  return typeof offset === 'number' && Number.isSafeInteger(offset) && offset >= 0 ? offset : 0;
+}
+
+function resolveStreamedOriginal(attachment: RoomAttachment, stateDir: string): string | undefined {
+  if (attachment.artifactHandle || !attachment.localRelPath || !stateDir) return undefined;
+  return attachmentOriginalPath(stateDir, attachment);
+}
+
+function formatMaterialWindow(
+  result: Awaited<ReturnType<typeof readAttachmentWindow>>,
+  start: number
+): { text: string; offset: number; nextOffset: number | null; totalChars: number } | undefined {
+  if (!result.content) return undefined;
+  const next = typeof result.next?.offset === 'number' ? result.next.offset : null;
+  return { text: result.content, offset: start, nextOffset: next, totalChars: result.total.bytes ?? result.content.length };
+}
+
+/**
+ * Streamed originals have no artifact handle. Read a bounded window from the uploader's
+ * session directory; undefined means fall back to the inline text.
+ */
+async function windowedMaterial(
+  attachment: RoomAttachment,
+  stateDir: string,
+  offset?: number,
+  limit?: number
+): Promise<{ text: string; offset: number; nextOffset: number | null; totalChars: number } | undefined> {
+  const abs = resolveStreamedOriginal(attachment, stateDir);
+  if (!abs) return undefined;
+  try {
+    const input = attachmentWindowInput(
+      attachment as Parameters<typeof attachmentWindowInput>[0],
+      abs,
+      stateDir,
+      attachment.sessionId,
+      defaultIngestionSettings()
+    );
+    const start = normalizeMaterialOffset(offset);
+    const result = await readAttachmentWindow(input, { offset: start, maxChars: bounded(limit, 12000, 16000) });
+    return formatMaterialWindow(result, start);
+  } catch {
+    return undefined;
+  }
 }
 
 function denied(error: unknown): ToolExecutionResult {
@@ -319,12 +374,25 @@ export function createRoomRetrievalTools(store: SqliteStateStore): ToolContract<
       try {
         if (typeof args.materialId !== 'string' || !args.materialId.trim()) return { ok: false, content: 'materialId is required' };
         const { messages, principal } = messagesFor(store, context);
-        const page = readRoomMaterial(store, principal, messages, args.materialId, {
+        const options = {
           offset: args.offset as number | undefined,
           limit: args.limit as number | undefined,
           stateDir: context.stateDir
-        });
-        return { ok: true, content: JSON.stringify(page) };
+        };
+        const page = readRoomMaterial(store, principal, messages, args.materialId, options);
+        const attachment = attachmentOf(store, args.materialId);
+        const windowed = attachment ? await windowedMaterial(attachment, context.stateDir, options.offset, options.limit) : undefined;
+        if (!windowed || !attachment) return { ok: true, content: JSON.stringify(page) };
+        return {
+          ok: true,
+          content: JSON.stringify({
+            ...page,
+            text: fenceExternalContent({ source: 'attachment', label: attachment.fileName, body: windowed.text }),
+            offset: windowed.offset,
+            nextOffset: windowed.nextOffset,
+            totalChars: windowed.totalChars
+          })
+        };
       } catch (error) {
         return denied(error);
       }

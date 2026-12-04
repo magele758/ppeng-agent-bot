@@ -1,5 +1,6 @@
 import { preClassifyKind } from './classify.js';
 import type { IngestionPorts } from './ports.js';
+import { exceedsByteCap } from './settings.js';
 import type { FetchedPayload, RawAttachment } from './types.js';
 
 function stripDataUrl(b64: string): string {
@@ -25,7 +26,7 @@ export async function fetchPayload(raw: RawAttachment, ports: IngestionPorts): P
     return { skip: true, skipReason: '缺少 base64 或 url' };
   }
 
-  if (typeof raw.declaredSize === 'number' && raw.declaredSize > maxBytes) {
+  if (typeof raw.declaredSize === 'number' && exceedsByteCap(raw.declaredSize, maxBytes)) {
     return {
       error: `文件过大（${(raw.declaredSize / 1024 / 1024).toFixed(1)}MB，超过 ${(maxBytes / 1024 / 1024).toFixed(0)}MB 上限）`
     };
@@ -34,7 +35,7 @@ export async function fetchPayload(raw: RawAttachment, ports: IngestionPorts): P
   if (spec.via === 'upload') {
     try {
       const buf = Buffer.from(stripDataUrl(spec.base64), 'base64');
-      if (buf.length > maxBytes) {
+      if (exceedsByteCap(buf.length, maxBytes)) {
         return {
           error: `文件过大（${(buf.length / 1024 / 1024).toFixed(1)}MB，超过 ${(maxBytes / 1024 / 1024).toFixed(0)}MB 上限）`
         };

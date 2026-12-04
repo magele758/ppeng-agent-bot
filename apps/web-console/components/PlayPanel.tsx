@@ -33,6 +33,24 @@ import type { usePlayChat } from './usePlayChat';
 import { ActivityPanel } from './ActivityPanel';
 import { SidechatWorkspace, SidechatDock } from './sidechat/SidechatWorkspace';
 import { SidechatEntry, SidechatReturn } from './sidechat/SourceContext';
+
+function AttachmentUploadCancelButton(props: {
+  uploading: boolean;
+  onCancel: () => void;
+  label: string;
+}) {
+  if (!props.uploading) return null;
+  return (
+    <button
+      type="button"
+      data-testid="cancel-attachment-upload"
+      className="btn btn-ghost btn-sm"
+      onClick={props.onCancel}
+    >
+      {props.label}
+    </button>
+  );
+}
 import { ArtifactRail } from './ArtifactRail';
 import { BotCronPanel } from './BotCronPanel';
 import { composerModelLocked } from '@/lib/bot-model';
@@ -1702,6 +1720,11 @@ export function PlayPanel({
                   >
                     {composerStatusText}
                   </p>
+                  <AttachmentUploadCancelButton
+                    uploading={chat.attachmentUploading}
+                    onCancel={chat.cancelFileUpload}
+                    label={t('play.composer.cancelUpload')}
+                  />
                 </div>
   );
 

@@ -91,7 +91,7 @@ for (const surface of ['chat', 'bot'] as const) {
     const ids: string[] = [];
     let sessionId = '';
     for (const name of ['keep.txt', 'remove.txt']) {
-      const uploaded = page.waitForResponse(res => res.url().includes('/attachments/ingest-base64'), { timeout: 15_000 });
+      const uploaded = page.waitForResponse(res => /\/attachments\/(?:stream|ingest-base64)/.test(res.url()), { timeout: 15_000 });
       await page.locator('#playImageFile').setInputFiles({ name, mimeType: 'text/plain', buffer: Buffer.from('附件原句 ' + name) });
       const res = await uploaded;
       expect(res.ok()).toBe(true);
@@ -101,7 +101,7 @@ for (const surface of ['chat', 'bot'] as const) {
     }
     await page.locator('#pendingImages .pending-img-row').last().getByRole('button').click();
     await expect(page.locator('#pendingImages .pending-img-row')).toHaveCount(1);
-    const uploadedImage = page.waitForResponse(res => res.url().includes('/attachments/ingest-base64'), { timeout: 15_000 });
+    const uploadedImage = page.waitForResponse(res => /\/attachments\/(?:stream|ingest-base64)/.test(res.url()), { timeout: 15_000 });
     await page.locator('#playImageFile').setInputFiles({ name: 'pixel.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64') });
     const imageResponse = await uploadedImage;
     expect(imageResponse.ok()).toBe(true);

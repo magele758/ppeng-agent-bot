@@ -1,4 +1,5 @@
 import { withAttachmentContent } from '../ingestion/message-attachments.js';
+import { resolveIngestionSettings } from '../ingestion/settings.js';
 /**
  * Product view ports around A's prepareRichView / fold budget.
  */
@@ -42,6 +43,7 @@ export {
 export interface PrepareViewHost {
   store: {
     getAttachment?(id: string): import('../ingestion/attachment-ingest-service.js').AttachmentRecord | undefined;
+    listSentAttachments?(sessionId: string): Array<{ id: string }>;
     getImageAsset(id: string): ImageAssetRecord | undefined;
     readHistoryById?(sessionId: string, messageId: string): SessionMessage | undefined;
     getDaemonControl?(key: string): unknown;
@@ -97,7 +99,9 @@ export async function prepareMessagesForModel(
   sealSharedExposure(host.store,session.id,messages);
   const scoped=messages.filter(message=>sharedMessageVisible(host.store,session.id,message));
   const budget = resolveHistoryTokenBudget('RAW_AGENT_EPISODIC_TOKEN_BUDGET', host.turnShapeBySession.get(session.id) ?? {});
-  const attached = withAttachmentContent(scoped, session.id, host.store, budget);
+  const attached = withAttachmentContent(scoped, session.id, host.store, budget, {
+    cardMaxTokens: resolveIngestionSettings(host.store as Parameters<typeof resolveIngestionSettings>[0]).attachmentCardMaxTokens
+  });
   return prepareRichView(session, coordinatorViewOf(session, embedReplyQuotes(foregroundNotices(host, session, attached), id => {
     const original = host.store.readHistoryById?.(session.id, id);
     return original && sharedMessageVisible(host.store, session.id, original) ? original : undefined;

@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { optionalString } from './storage-helpers.js';
 import type { AttachmentRecord } from '../ingestion/attachment-ingest-service.js';
+import type { HeadStructure } from '../ingestion/head-types.js';
 import type { AttachmentKind } from '../ingestion/types.js';
 import type { AttachmentStatus } from '../ingestion/status.js';
 
@@ -12,17 +13,31 @@ export interface SentAttachment {
   imageAssetId?: string;
 }
 
+function parseStructureJson(raw: unknown): HeadStructure | undefined {
+  const s = optionalString(raw);
+  if (!s) return undefined;
+  try {
+    const parsed = JSON.parse(s) as HeadStructure;
+    return parsed && typeof parsed === 'object' ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export class AttachmentStore {
   constructor(private readonly db: DatabaseSync) {}
 
   createAttachment(row: AttachmentRecord): AttachmentRecord {
+    const structureJson =
+      row.structureJson ?? (row.structure ? JSON.stringify(row.structure) : null);
     this.db
       .prepare(
         `
       INSERT INTO attachments (
         id, session_id, file_name, mime_type, kind, source_type, source_url, local_rel_path,
-        size_bytes, status, status_reason, encoding, image_asset_id, artifact_handle, emit_text, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        size_bytes, status, status_reason, encoding, image_asset_id, artifact_handle, emit_text,
+        sha256, head_preview, structure_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `
       )
       .run(
@@ -41,6 +56,9 @@ export class AttachmentStore {
         row.imageAssetId ?? null,
         row.artifactHandle ?? null,
         row.emitText ?? null,
+        row.sha256 ?? null,
+        row.headPreview ?? null,
+        structureJson,
         row.createdAt
       );
     return row;
@@ -62,20 +80,30 @@ export class AttachmentStore {
 
   sentReferences(sessionId: string): Array<SentAttachment & { seq: number }> {
     // Range compaction replaces the folded view. Original user rows remain in the WAL.
-    return this.db.prepare(`
+    return this.db
+      .prepare(
+        `
       SELECT a.id, a.file_name AS name, a.kind, a.created_at AS uploadedAt, a.image_asset_id AS imageAssetId, msg.seq
       FROM session_messages AS msg, json_each(msg.parts_json) AS part,
            json_each(part.value, '$.attachmentRefs') AS ref
       JOIN attachments a ON a.id = json_extract(ref.value, '$.id') AND a.session_id = msg.session_id
       WHERE msg.session_id = ? AND msg.role = 'user' AND instr(msg.parts_json, '"attachmentRefs":') > 0
       ORDER BY msg.seq, part.key, ref.key
-    `).all(sessionId).map(row => ({
-      id: String(row.id), name: String(row.name), kind: String(row.kind), uploadedAt: String(row.uploadedAt),
-      imageAssetId: optionalString(row.imageAssetId), seq: Number(row.seq)
-    }));
+    `
+      )
+      .all(sessionId)
+      .map((row) => ({
+        id: String(row.id),
+        name: String(row.name),
+        kind: String(row.kind),
+        uploadedAt: String(row.uploadedAt),
+        imageAssetId: optionalString(row.imageAssetId),
+        seq: Number(row.seq)
+      }));
   }
 
   private map(row: Record<string, unknown>): AttachmentRecord {
+    const structureJson = optionalString(row.structure_json);
     return {
       id: String(row.id),
       sessionId: String(row.session_id),
@@ -92,7 +120,11 @@ export class AttachmentStore {
       imageAssetId: optionalString(row.image_asset_id),
       artifactHandle: optionalString(row.artifact_handle),
       emitText: optionalString(row.emit_text),
-      createdAt: String(row.created_at)
+      sha256: optionalString(row.sha256),
+      headPreview: optionalString(row.head_preview),
+      structureJson,
+      structure: parseStructureJson(structureJson),
+      createdAt: String(row.createdAt ?? row.created_at)
     };
   }
 }

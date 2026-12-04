@@ -4347,6 +4347,15 @@ Bot 对话轮和执行轮默认不限
 - `packages/core/test/routine-lifecycle.test.js`
 - `packages/core/test/runtime.test.js`
 
+### unlimited-file-multiturn-extract
+
+大文件无大小限制流式上传与多轮按需内容提取
+
+- `apps/web-console/lib/attachment-upload.test.ts`
+- `apps/web-console/lib/daemon-proxy.test.ts`
+- `packages/core/test/unlimited-head-readers.test.js`
+- `packages/core/test/unlimited-multiturn-extract.test.js`
+
 ### untrusted-cwd-default-deny
 
 不可信内容不能带出工作目录或执行动态代码

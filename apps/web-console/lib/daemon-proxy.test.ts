@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  ATTACHMENT_STREAM_EXCLUDED_API_MATCHER,
+  buildDaemonProxyHeaders,
   copyProxyResponseHeaders,
   daemonProxyErrorMessage,
   HUMAN_RELEASE_HEADER,
+  isAttachmentStreamPathname,
   LAB_PROXY_HEADER,
   LAB_BROWSER_HOST_HEADER,
+  proxyHeadersForStream,
   sanitizeProxyHeaders,
   stripHumanReleaseHeader
 } from './daemon-proxy.ts';
@@ -24,6 +28,46 @@ test('sanitizeProxyHeaders drops hop-by-hop and keeps content-type', () => {
   assert.equal(out.get('host'), null);
   assert.equal(out.get('connection'), null);
   assert.equal(out.get('content-length'), null);
+});
+
+test('proxyHeadersForStream preserves content-length and injects bearer [AC:unlimited-file-multiturn-extract#AC-7]', () => {
+  const src = new Headers({
+    host: 'localhost:23000',
+    'content-length': '15728640',
+    'content-type': 'application/octet-stream',
+    'x-file-name': 'sales.xlsx'
+  });
+  const out = proxyHeadersForStream(src, {
+    browserHost: 'localhost:23000',
+    nextHost: '127.0.0.1:23000',
+    nextProtocol: 'http:',
+    authToken: 'secret-token'
+  });
+  assert.equal(out.get('content-length'), '15728640');
+  assert.equal(out.get('authorization'), 'Bearer secret-token');
+  assert.equal(out.get(LAB_PROXY_HEADER), '1');
+  assert.equal(out.get(LAB_BROWSER_HOST_HEADER), 'localhost:23000');
+  assert.equal(out.get('host'), null);
+});
+
+test('attachment stream matcher excludes stream upload path while keeping normal api routes [AC:unlimited-file-multiturn-extract#AC-7]', () => {
+  assert.equal(isAttachmentStreamPathname('/api/sessions/sess_123/attachments/stream'), true);
+  assert.equal(isAttachmentStreamPathname('/api/sessions/sess_123/attachments/ingest-base64'), false);
+  const re = new RegExp(`^${ATTACHMENT_STREAM_EXCLUDED_API_MATCHER}$`);
+  assert.equal(re.test('/api/sessions/sess_123/attachments/stream'), false);
+  assert.equal(re.test('/api/sessions/sess_123/attachments/ingest-base64'), true);
+  assert.equal(re.test('/api/sessions/sess_123/messages'), true);
+});
+
+test('buildDaemonProxyHeaders respects existing client authorization', () => {
+  const src = new Headers({ authorization: 'Bearer custom' });
+  const out = buildDaemonProxyHeaders(src, {
+    browserHost: null,
+    nextHost: 'localhost:23000',
+    nextProtocol: 'http:',
+    authToken: 'env-token'
+  });
+  assert.equal(out.get('authorization'), 'Bearer custom');
 });
 
 test('copyProxyResponseHeaders keeps set-cookie list', () => {

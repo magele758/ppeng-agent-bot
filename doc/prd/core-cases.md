@@ -156,3 +156,18 @@ node scripts/prd/core-cases.mjs
 
 - `bot-switch-live-turn` 切换 Bot 后主画面离开上一场进行中的对话
 - `bombadil-bot-stability` Bot 切换稳定性探索
+
+## 附件默认无大小限制流式落盘，首轮看结构与开头，多轮与压缩后仍可按需翻阅和检索原件
+
+`chat-attachments-multiturn`
+
+入口 `#/chat` · 常用叫法 附件、大文件上传、Excel、Word、PDF、多轮提取、attachments
+
+实现入口 [apps/web-console/components/useChatAttachments.ts](../../apps/web-console/components/useChatAttachments.ts)、[packages/core/src/ingestion/attachment-ingest-service.ts](../../packages/core/src/ingestion/attachment-ingest-service.ts)、[packages/core/src/ingestion/head/index.ts](../../packages/core/src/ingestion/head/index.ts)、[packages/core/src/tools/chat-attachment-tool.ts](../../packages/core/src/tools/chat-attachment-tool.ts)、[packages/core/src/tools/search-chat-attachment-tool.ts](../../packages/core/src/tools/search-chat-attachment-tool.ts)
+
+回归 `node scripts/prd/core-cases.mjs --case chat-attachments-multiturn`
+
+对应现状：[主对话](current/03-conversation.md)
+
+- `chat-file-originals` 普通对话与单 Bot 的混合附件和原件追问
+- `unlimited-file-multiturn-extract` 大文件无大小限制流式上传与多轮按需内容提取

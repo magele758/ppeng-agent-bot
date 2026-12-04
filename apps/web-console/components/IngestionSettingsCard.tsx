@@ -2,12 +2,15 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '@/lib/api';
+import { bytesToMegabytesInput, megabytesInputToBytes } from '@/lib/attachment-upload';
 import { useI18n } from '@/lib/i18n';
 import { SettingsGroup } from './ui';
 import styles from './sections/knowledge/knowledge.module.css';
 
 interface IngestionSettings {
   enabled: boolean;
+  maxBytes?: number;
+  diskReserveBytes?: number;
   gbkFallback: boolean;
   updatedAt: string;
 }
@@ -20,6 +23,81 @@ interface BrowserSettings {
 interface WebSettings {
   searchUrl: string;
   updatedAt: string;
+}
+
+function buildQuotaPatch(
+  maxMbDraft: string,
+  reserveMbDraft: string
+): Partial<IngestionSettings> | null {
+  const maxBytes = megabytesInputToBytes(maxMbDraft);
+  const diskReserveBytes = megabytesInputToBytes(reserveMbDraft);
+  if (maxBytes === null || diskReserveBytes === null) return null;
+  return { maxBytes, diskReserveBytes };
+}
+
+function IngestionQuotaFields(props: {
+  maxBytes?: number;
+  diskReserveBytes?: number;
+  busy: boolean;
+  onSave: (patch: Partial<IngestionSettings>) => Promise<void>;
+}) {
+  const { t } = useI18n();
+  const [maxMb, setMaxMb] = useState(() => bytesToMegabytesInput(props.maxBytes));
+  const [reserveMb, setReserveMb] = useState(() => bytesToMegabytesInput(props.diskReserveBytes));
+
+  useEffect(() => {
+    setMaxMb(bytesToMegabytesInput(props.maxBytes));
+    setReserveMb(bytesToMegabytesInput(props.diskReserveBytes));
+  }, [props.maxBytes, props.diskReserveBytes]);
+
+  const submitQuota = () => {
+    const patch = buildQuotaPatch(maxMb, reserveMb);
+    if (patch) void props.onSave(patch);
+  };
+
+  return (
+    <>
+      <label className={styles.field} htmlFor="ingestion-max-mb">
+        <span>{t('knowledge.ingestion.maxBytesMb')}</span>
+        <input
+          id="ingestion-max-mb"
+          className="input"
+          type="number"
+          min="0"
+          step="1"
+          value={maxMb}
+          disabled={props.busy}
+          onChange={(e) => setMaxMb(e.target.value)}
+        />
+        <small className="muted">{t('knowledge.ingestion.maxBytesHint')}</small>
+      </label>
+      <label className={styles.field} htmlFor="ingestion-reserve-mb">
+        <span>{t('knowledge.ingestion.diskReserveMb')}</span>
+        <input
+          id="ingestion-reserve-mb"
+          className="input"
+          type="number"
+          min="64"
+          step="1"
+          value={reserveMb}
+          disabled={props.busy}
+          onChange={(e) => setReserveMb(e.target.value)}
+        />
+        <small className="muted">{t('knowledge.ingestion.diskReserveHint')}</small>
+      </label>
+      <div className={styles.actions}>
+        <button
+          type="button"
+          id="ingestionQuotaSave"
+          className="btn btn-ghost btn-sm"
+          disabled={props.busy}
+          onClick={submitQuota}
+        >
+          {t('knowledge.ingestion.quotaSave')}
+        </button>
+      </div>
+    </>
+  );
 }
 
 export function IngestionSettingsCard() {
@@ -180,6 +258,12 @@ export function IngestionSettingsCard() {
       </SettingsGroup>
 
       <SettingsGroup advanced title={t('knowledge.ingestion.advancedTitle')} description={t('knowledge.ingestion.advancedDesc')}>
+        <IngestionQuotaFields
+          maxBytes={ing.maxBytes}
+          diskReserveBytes={ing.diskReserveBytes}
+          busy={busy}
+          onSave={saveIng}
+        />
         <label className={styles.toggleRow}>
           <input
             id="ingestionGbk"

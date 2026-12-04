@@ -12,7 +12,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -309,6 +309,12 @@ test('route access contract: every route is classified, isolated, and A-owned da
     const stale = [...policy.keys()].filter((k) => !registered.has(k));
     assert.deepEqual(stale, [], 'policy entries without a route');
     assert.ok(routes.length >= 200, `expected the full registry, got ${routes.length}`);
+    const streamRoute = routes.find((r) => key(r) === 'POST /api/sessions/:id/attachments/stream');
+    const base64Route = routes.find((r) => key(r) === 'POST /api/sessions/:id/attachments/ingest-base64');
+    assert.ok(base64Route, 'ingest-base64 route');
+    assert.ok(streamRoute, 'stream upload route is registered');
+    assert.equal(streamRoute.access.kind, base64Route.access.kind);
+    assert.equal(streamRoute.access.resource, base64Route.access.resource);
   });
 
   const f = await seedFixtures(d);
@@ -672,4 +678,16 @@ test('cache health is visible in the loopback single-user Lab only [AC:magpie-ca
   assert.equal((await read('localhost:23000', '0.0.0.0:23000')).status, 403);
   assert.equal((await read('', '')).status, 403);
   assert.equal((await d.call('raw', 'GET', '/api/ops/magpie-cache')).status, 403, 'direct clients need the operator credential');
+});
+
+test('attachment stream route is session-scoped and does not buffer the body', () => {
+  const src = readFileSync(new URL('../../apps/daemon/src/routes/attachments.ts', import.meta.url), 'utf8');
+  const at = src.indexOf("pattern: '/api/sessions/:id/attachments/stream'");
+  assert.ok(at > 0, 'stream route is declared');
+  const window = src.slice(at, src.indexOf('pattern:', at + 10));
+  assert.equal(window.includes('readBody'), false);
+  assert.match(window, /ingestStreamUpload/);
+  const helper = src.slice(src.indexOf('async function ingestStreamUpload'), src.indexOf('export function attachmentRoutes'));
+  assert.equal(helper.includes('readBody'), false);
+  assert.match(helper, /ingestAttachmentStream\(id, request\)/);
 });

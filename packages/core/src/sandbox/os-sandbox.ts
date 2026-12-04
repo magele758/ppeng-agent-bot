@@ -10,9 +10,10 @@
  */
 
 import { spawn, spawnSync, type SpawnOptions } from 'node:child_process';
-import { writeFileSync, unlinkSync, existsSync } from 'node:fs';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { writeFileSync, unlinkSync, existsSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { createId } from '../id.js';
 import { commandHardlineProcessRefusal } from './command-hardline.js';
 import { sanitizeSpawnEnv, type SanitizeEnvOptions } from './env-sanitizer.js';
@@ -48,6 +49,80 @@ export interface SandboxExecOptions {
   sessionId?: string;
   /** Grace between SIGTERM and SIGKILL of the process tree on timeout/abort. */
   killGraceMs?: number;
+  /** `<stateDir>/attachments`. With sessionId, other sessions' attachments are hidden and this session's are read-only. */
+  attachmentsRoot?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Cross-session attachment isolation
+// ---------------------------------------------------------------------------
+
+const attachmentIsolation = new AsyncLocalStorage<{ stateDir: string }>();
+
+/** Run `fn` so any SandboxManager.execute inside it isolates `<stateDir>/attachments` per session. */
+export function withAttachmentIsolation<T>(stateDir: string | undefined, fn: () => T): T {
+  return stateDir ? attachmentIsolation.run({ stateDir: realStateDir(stateDir) }, fn) : fn();
+}
+
+/** Seatbelt matches real paths (/var → /private/var), so rules must use them. */
+function realStateDir(stateDir: string): string {
+  try {
+    return realpathSync(stateDir);
+  } catch {
+    return resolve(stateDir);
+  }
+}
+
+function currentAttachmentsRoot(): string | undefined {
+  const stateDir = attachmentIsolation.getStore()?.stateDir;
+  return stateDir ? join(stateDir, 'attachments') : undefined;
+}
+
+function currentImagesRoot(attachmentsRoot: string | undefined): string | undefined {
+  return attachmentsRoot ? join(resolve(attachmentsRoot, '..'), 'images') : undefined;
+}
+
+/** Session ids are path segments; anything else is not isolated by name. */
+function safeSessionSegment(sessionId: string | undefined): string | undefined {
+  return sessionId && /^[A-Za-z0-9._-]+$/.test(sessionId) && sessionId !== '.' && sessionId !== '..'
+    ? sessionId
+    : undefined;
+}
+
+/** Seatbelt rules appended after the workspace allows (last match wins). Visible for testing. */
+export function attachmentSeatbeltRules(attachmentsRoot: string | undefined, sessionId: string | undefined): string[] {
+  const sid = safeSessionSegment(sessionId);
+  if (!attachmentsRoot || !sid) return [];
+  const own = join(attachmentsRoot, sid);
+  const imagesRoot = currentImagesRoot(attachmentsRoot);
+  return [
+    '',
+    '; --- Cross-session attachment isolation ---',
+    `(deny file-read* (subpath "${attachmentsRoot}"))`,
+    `(allow file-read* (subpath "${own}"))`,
+    `(deny file-write* (subpath "${attachmentsRoot}"))`,
+    `(deny file-write* (subpath "${own}"))`,
+    ...(imagesRoot
+      ? [`(deny file-read* (subpath "${imagesRoot}"))`, `(deny file-write* (subpath "${imagesRoot}"))`]
+      : [])
+  ];
+}
+
+/** bwrap args: hide all attachments, then re-mount this session read-only. Visible for testing. */
+export function attachmentBwrapArgs(
+  attachmentsRoot: string | undefined,
+  sessionId: string | undefined,
+  exists: (p: string) => boolean = existsSync
+): string[] {
+  const sid = safeSessionSegment(sessionId);
+  if (!attachmentsRoot || !sid || !exists(attachmentsRoot)) return [];
+  const own = join(attachmentsRoot, sid);
+  const imagesRoot = currentImagesRoot(attachmentsRoot);
+  return [
+    '--tmpfs', attachmentsRoot,
+    ...(exists(own) ? ['--ro-bind', own, own] : []),
+    ...(imagesRoot && exists(imagesRoot) ? ['--tmpfs', imagesRoot] : [])
+  ];
 }
 
 export interface SandboxExecResult {
@@ -140,7 +215,12 @@ function normalizeWorkspaceRoots(workspace: string | string[]): string[] {
 /** Home directories the OS sandbox hides. Shared by seatbelt and bwrap. */
 export const OS_SANDBOX_SENSITIVE_HOME_DIRS = ['.ssh', '.aws', '.gnupg', '.kube', '.docker'] as const;
 
-function buildSeatbeltProfile(workspace: string | string[], home: string, allowNetwork: boolean): string {
+function buildSeatbeltProfile(
+  workspace: string | string[],
+  home: string,
+  allowNetwork: boolean,
+  attachments?: { root?: string; sessionId?: string }
+): string {
   const roots = normalizeWorkspaceRoots(workspace);
   const lines: string[] = [
     '(version 1)',
@@ -163,6 +243,8 @@ function buildSeatbeltProfile(workspace: string | string[], home: string, allowN
     lines.push(`(allow file-read* (subpath "${root}"))`);
     lines.push(`(allow file-write* (subpath "${root}"))`);
   }
+
+  lines.push(...attachmentSeatbeltRules(attachments?.root, attachments?.sessionId));
 
   return lines.join('\n') + '\n';
 }
@@ -208,6 +290,7 @@ export class MacOSSandboxProvider implements SandboxProvider {
       options.workspace,
       home,
       explicitNetworkAllowed(options.allowNetwork),
+      { root: options.attachmentsRoot, sessionId: options.sessionId },
     );
 
     // Write profile to a temp file (sandbox-exec requires a file path)
@@ -271,6 +354,8 @@ export class LinuxBwrapProvider implements SandboxProvider {
       // create a missing mount point on the read-only root, and a missing
       // directory has nothing to hide, so only existing ones are overlaid.
       ...OS_SANDBOX_SENSITIVE_HOME_DIRS.map((d) => join(home, d)).filter((p) => existsSync(p)).flatMap((p) => ['--tmpfs', p]),
+      // Mask every session's attachments, then expose only this session's read-only.
+      ...attachmentBwrapArgs(options.attachmentsRoot, options.sessionId),
     ];
 
     if (!explicitNetworkAllowed(options.allowNetwork)) {
@@ -395,6 +480,7 @@ export class SandboxManager {
       signal: options?.signal,
       allowNetwork: explicitNetworkAllowed(options?.allowNetwork),
       sessionId: options?.sessionId,
+      attachmentsRoot: currentAttachmentsRoot(),
     });
     return { ...result, backend: provider.name };
   }

@@ -2,32 +2,14 @@
 
 import { useRef, useState } from 'react';
 import { api } from '@/lib/api';
+import {
+  isUploadCanceledError,
+  xhrUploadAttachment,
+  type UploadedAttachment
+} from '@/lib/attachment-upload';
 import { useI18n } from '@/lib/i18n';
 
-type Attachment = {
-  id: string;
-  fileName: string;
-  kind: string;
-  status: string;
-  statusReason?: string;
-  localRelPath?: string;
-  imageAssetId?: string;
-};
-type Input = { fileName?: string; mimeType?: string; dataBase64?: string; url?: string };
-
-function fileInput(file: File): Promise<Input> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () =>
-      resolve({
-        fileName: file.name,
-        mimeType: file.type,
-        dataBase64: String(reader.result).split(',')[1]
-      });
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(file);
-  });
-}
+type Input = { file?: File; url?: string };
 
 export function useChatAttachments(options: {
   ensureSession(): Promise<string>;
@@ -41,6 +23,7 @@ export function useChatAttachments(options: {
   const [labels, setLabels] = useState<Record<string, string>>({});
   const pending = useRef(0);
   const sessions = useRef(new Map<string, Promise<string>>());
+  const abortsRef = useRef(new Set<AbortController>());
 
   function sessionForDraft() {
     const key = options.draftKey;
@@ -52,13 +35,7 @@ export function useChatAttachments(options: {
     return request;
   }
 
-  async function ingest(sid: string, input: Input) {
-    const route = input.url ? 'fetch-url' : 'ingest-base64';
-    const { attachment } = (await api('/api/sessions/' + sid + '/attachments/' + route, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(input)
-    })) as { attachment: Attachment };
+  function recordAttachment(sid: string, attachment: UploadedAttachment) {
     assertStored(attachment);
     if (options.activeSession() !== sid) return;
     const notice = availabilityNotice(attachment);
@@ -68,32 +45,78 @@ export function useChatAttachments(options: {
     return notice;
   }
 
-  function assertStored(attachment: Attachment) {
+  async function uploadStreamFile(sid: string, file: File, signal: AbortSignal) {
+    const { attachment } = await xhrUploadAttachment({
+      sessionId: sid,
+      file,
+      signal,
+      fallbackError: t('play.status.uploadFailed'),
+      onProgress: (percent) => {
+        options.report({ text: t('play.status.uploadingFile', { name: file.name, percent }) });
+      }
+    });
+    return recordAttachment(sid, attachment);
+  }
+
+  async function uploadRemoteUrl(sid: string, url: string) {
+    const { attachment } = (await api('/api/sessions/' + sid + '/attachments/fetch-url', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url })
+    })) as { attachment: UploadedAttachment };
+    return recordAttachment(sid, attachment);
+  }
+
+  async function ingest(sid: string, input: Input, signal: AbortSignal) {
+    if (input.file) return uploadStreamFile(sid, input.file, signal);
+    return uploadRemoteUrl(sid, input.url ?? '');
+  }
+
+  function assertStored(attachment: UploadedAttachment) {
     const stored = attachment.localRelPath || attachment.imageAssetId;
     if (attachment.status === 'failed' || !stored) {
       throw new Error(attachment.statusReason ?? t('play.status.uploadFailed'));
     }
   }
 
-  function availabilityNotice(attachment: Attachment) {
+  function availabilityNotice(attachment: UploadedAttachment) {
     if (attachment.status === 'degraded') return attachment.statusReason || t('play.status.originalOnly');
-    if (attachment.fileName.toLowerCase().endsWith('.pdf')) return t('play.status.originalOnly');
+  }
+
+  function recordIngestFailure(error: unknown, errors: string[]): boolean {
+    if (isUploadCanceledError(error)) return true;
+    errors.push(error instanceof Error ? error.message : String(error));
+    return false;
+  }
+
+  async function ingestSingle(
+    sid: string,
+    input: Input,
+    signal: AbortSignal,
+    warnings: string[],
+    errors: string[]
+  ): Promise<boolean> {
+    try {
+      const warning = await ingest(sid, input, signal);
+      if (warning) warnings.push(warning);
+      return false;
+    } catch (error) {
+      return recordIngestFailure(error, errors);
+    }
   }
 
   async function ingestBatch(
     sid: string,
-    inputs: Array<() => Promise<Input>>,
+    inputs: Input[],
+    signal: AbortSignal,
     warnings: string[],
     errors: string[]
-  ) {
-    for (const getInput of inputs) {
-      try {
-        const warning = await ingest(sid, await getInput());
-        if (warning) warnings.push(warning);
-      } catch (error) {
-        errors.push(error instanceof Error ? error.message : String(error));
-      }
+  ): Promise<boolean> {
+    if (signal.aborted) return true;
+    for (const input of inputs) {
+      if (await ingestSingle(sid, input, signal, warnings, errors)) return true;
     }
+    return false;
   }
 
   const queues = useRef(new Map<string, Promise<void>>());
@@ -109,33 +132,52 @@ export function useChatAttachments(options: {
     }
   }
 
-  async function upload(inputs: Array<() => Promise<Input>>) {
+  function finishReport(canceled: boolean, countAdded: number, warnings: string[], errors: string[]) {
+    if (canceled) {
+      options.report({ text: t('play.status.uploadCanceled') });
+      return false;
+    }
+    const message =
+      [...errors, ...warnings].join(' · ') || t('play.status.addedFiles', { count: countAdded });
+    options.report({ text: message, err: errors.length > 0, ok: errors.length === 0 });
+    return errors.length === 0;
+  }
+
+  async function upload(inputs: Input[]) {
     options.report({ text: t('play.status.uploadingFiles') });
     const errors: string[] = [];
     const warnings: string[] = [];
+    const ctrl = new AbortController();
+    abortsRef.current.add(ctrl);
+    let canceled = false;
     pending.current++;
     setCount((n) => n + 1);
     try {
       const sid = await sessionForDraft();
-      await enqueue(sid, () => ingestBatch(sid, inputs, warnings, errors));
+      await enqueue(sid, async () => {
+        canceled = await ingestBatch(sid, inputs, ctrl.signal, warnings, errors);
+      });
       if (options.activeSession() !== sid) return;
-      const message =
-        [...errors, ...warnings].join(' · ') || t('play.status.addedFiles', { count: inputs.length });
-      options.report({ text: message, err: errors.length > 0, ok: errors.length === 0 });
-      return errors.length === 0;
+      return finishReport(canceled, inputs.length, warnings, errors);
     } catch (error) {
       options.report({ text: String(error), err: true });
     } finally {
+      abortsRef.current.delete(ctrl);
       pending.current--;
       setCount((n) => n - 1);
     }
+  }
+
+  function cancelUpload() {
+    for (const ctrl of abortsRef.current) ctrl.abort();
   }
 
   return {
     labels,
     uploading: count > 0,
     isUploading: () => pending.current > 0,
-    files: (files: FileList | File[]) => upload(Array.from(files, (file) => () => fileInput(file))),
-    url: (url: string) => upload([async () => ({ url })])
+    cancelUpload,
+    files: (files: FileList | File[]) => upload(Array.from(files, (file) => ({ file }))),
+    url: (url: string) => upload([{ url }])
   };
 }
