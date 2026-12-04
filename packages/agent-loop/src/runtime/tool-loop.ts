@@ -24,7 +24,7 @@ import type {
 import { envBool, envInt } from '../helpers.js';
 import { toolInfraProblem } from '../model/tool-result-problem.js';
 import { classifyModelError } from '../model/error-class.js';
-import { retryAfterMsOf } from '../model/upstream-error.js';
+import { isContextOverflowError, retryAfterMsOf } from '../model/upstream-error.js';
 import { turnAbortSignal } from './abort-lineage.js';
 import { gateDirtyToolInput } from './dirty-input-gate.js';
 import { buildUnknownToolResultContent } from '../recovery/unknown-tool-result.js';
@@ -1622,7 +1622,9 @@ export async function runTurnWithRetries(
       checkAbort(attempt);
       const delayMs = retryDelayMs(error, attempt);
       const category = classifyModelError(error).category;
-      const permanent = ['auth', 'bad_request', 'content_filter', 'aborted', 'watchdog'].includes(category);
+      const permanent =
+        isContextOverflowError(error) ||
+        ['auth', 'bad_request', 'content_filter', 'aborted', 'watchdog'].includes(category);
       if (error instanceof RepetitionLoopAbortError || permanent || delayMs === undefined || attempt === maxRetries) {
         const reason = permanent ? 'permanent' : delayMs === undefined ? 'wait_limit' : 'exhausted';
         progress('failed', attempt, reason);
@@ -1633,7 +1635,12 @@ export async function runTurnWithRetries(
       await abortableSleep(delayMs, signal);
     }
   }
-  throw lastError instanceof Error ? lastError : new Error(String(lastError));
+  if (lastError instanceof Error) throw lastError;
+  const fallbackMessage =
+    lastError && typeof lastError === 'object' && typeof (lastError as { message?: unknown }).message === 'string'
+      ? (lastError as { message: string }).message
+      : String(lastError);
+  throw new Error(fallbackMessage, { cause: lastError });
 }
 
 /** Longest server-requested wait we sit out in-process; longer asks fail fast (fallback can take over). */
@@ -1641,6 +1648,7 @@ export const MAX_RETRY_AFTER_MS = 120_000;
 
 /** Backoff before the next attempt, honoring `Retry-After`; `undefined` = do not retry. */
 export function retryDelayMs(error: unknown, attempt: number): number | undefined {
+  if (isContextOverflowError(error)) return undefined;
   const category = classifyModelError(error).category;
   if (['auth', 'bad_request', 'content_filter', 'aborted', 'watchdog'].includes(category)) return undefined;
   const backoff = Math.min(30_000, 2_000 * 2 ** attempt);
