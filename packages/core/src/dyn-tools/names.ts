@@ -64,6 +64,7 @@ const EXTRA_RESERVED = new Set<string>([
   'cursor_agent',
   'read_artifact_page',
   'read_chat_attachment',
+  'search_chat_attachment',
   'search_artifact_content',
   'submit_plan',
   'request_confirmation',

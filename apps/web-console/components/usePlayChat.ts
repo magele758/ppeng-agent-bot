@@ -2702,6 +2702,8 @@ export function usePlayChat(deps: PlayChatDeps) {
     recapNonce,
     armLiveSessionStream,
     handleFileUpload: uploads.files,
+    cancelFileUpload: uploads.cancelUpload,
+    attachmentUploading: uploads.uploading,
     attachmentLabels: uploads.labels,
     composerUnavailable: [workspaceAvailability.blocked, uploads.uploading].includes(true),
     handleUrlFetch,

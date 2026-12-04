@@ -1,6 +1,6 @@
 id: unlimited-file-multiturn-extract
 title: 大文件无大小限制流式上传与多轮按需内容提取
-status: approved
+status: implemented
 requirement: |
   我觉得文件这块可以改进一下处理方案，不要限制文件大小，你存个开头，多轮如果也想要能针对这个文档做内容提取呢？用 herdr-flow研究一下，也可以搜搜一些比较出名的开源的Agent他们的处理方案，先定好开发方案，我看看
   Q1: 核心主干 + 搜索与大表加速（Phase 1 + Phase 2）

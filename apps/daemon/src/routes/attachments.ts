@@ -23,9 +23,19 @@ import {
   type WebSettingsPatch
 } from '@ppeng/agent-core';
 import { openArtifactForDownload } from '../artifact-port.js';
+import type { IncomingMessage } from 'node:http';
 import type { RouteSpec } from '../routing.js';
 import { json } from '../http-utils.js';
 import { wrapSessionIdRoutes } from '../session-guard.js';
+
+async function ingestStreamUpload(runtime: RawAgentRuntime, id: string, request: IncomingMessage) {
+  try {
+    return await runtime.ingestAttachmentStream(id, request);
+  } catch (error) {
+    if (error instanceof AppError) throw error;
+    throw new ValidationError(errorMessage(error));
+  }
+}
 
 export function attachmentRoutes(runtime: RawAgentRuntime): RouteSpec[] {
   return wrapSessionIdRoutes(runtime, [
@@ -128,6 +138,14 @@ export function attachmentRoutes(runtime: RawAgentRuntime): RouteSpec[] {
         } catch (error) {
           throw error instanceof AppError ? error : new ValidationError(errorMessage(error));
         }
+      }
+    },
+    {
+      method: 'POST',
+      pattern: '/api/sessions/:id/attachments/stream',
+      handler: async ({ requireParam, request, response }) => {
+        const result = await ingestStreamUpload(runtime, requireParam('id'), request);
+        json(response, 201, result);
       }
     },
     {

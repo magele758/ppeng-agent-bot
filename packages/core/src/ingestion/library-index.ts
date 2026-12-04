@@ -5,9 +5,10 @@ import { basename, isAbsolute, relative, resolve, sep } from 'node:path';
 import { MemorySuppressedError } from '../memory/deletion-suppression.js';
 import type { AgentMemoryStore } from '../memory/store.js';
 import { sensitiveReadRefusal } from '../workspace/sensitive-read.js';
-import { isTextFileName } from './classify.js';
+import { isTextFileName, isWorkspaceFileName } from './classify.js';
 import { decodeTextBytes, looksBinary } from './encoding-policy.js';
-import { extractOoxmlText, ooxmlKindOf } from './ooxml-text.js';
+import { extractHead } from './head/index.js';
+import { extractOoxmlText, ooxmlKindOf, type OoxmlKind } from './ooxml-text.js';
 import { readIngestionSettings, type IngestionSettings, type IngestionSettingsStore } from './settings.js';
 
 const LIBRARY_SCOPE = 'library' as const;
@@ -15,6 +16,8 @@ const MAX_FILES = 5000;
 const MAX_DEPTH = 24;
 /** A read that does not finish is skipped so one file cannot stall later requests. */
 const FILE_READ_BUDGET_MS = 2_000;
+/** Office and text files above this size are indexed from a bounded head, not a full read. */
+const LARGE_FILE_BYTES = 2 * 1024 * 1024;
 const OBSIDIAN_META_DIR = '.obsidian';
 
 export interface LibraryIndexStore extends IngestionSettingsStore {
@@ -73,37 +76,89 @@ async function readFileBounded(abs: string): Promise<Buffer | undefined> {
   }
 }
 
-async function fileText(abs: string, settings: IngestionSettings, home: string): Promise<{ text: string; stamp: string } | undefined> {
-  if (sensitiveReadRefusal(abs, home, 'file')) return undefined;
-  let size = 0;
-  let stamp = '';
+function withinCap(size: number, maxBytes: number): boolean {
+  return maxBytes <= 0 || size <= maxBytes;
+}
+
+function indexableStat(st: Stats, settings: IngestionSettings): boolean {
+  return st.isFile() && st.size > 0 && withinCap(st.size, settings.maxBytes) && !isEvictedCloudFile(st);
+}
+
+async function fileStamp(abs: string, settings: IngestionSettings): Promise<{ size: number; stamp: string } | undefined> {
   try {
     const st = await stat(abs);
-    if (!st.isFile() || st.size <= 0 || (settings.maxBytes > 0 && st.size > settings.maxBytes) || isEvictedCloudFile(st)) return undefined;
-    size = st.size;
-    stamp = `${Math.trunc(st.mtimeMs)}:${st.size}`;
+    if (!indexableStat(st, settings)) return undefined;
+    return { size: st.size, stamp: `${Math.trunc(st.mtimeMs)}:${st.size}` };
   } catch {
     return undefined;
   }
-  if (size <= 0) return undefined;
-  const raw = await readFileBounded(abs);
-  if (!raw) return undefined;
-  const name = basename(abs);
-  const ooxml = ooxmlKindOf(name);
-  let text = '';
-  if (ooxml) {
-    const got = extractOoxmlText(raw, ooxml);
-    if (got.kind !== 'text') return undefined;
-    text = got.text;
-  } else if (isTextFileName(name) && !looksBinary(raw)) {
-    text = decodeTextBytes(raw, settings.gbkFallback).text;
-  } else {
-    return undefined;
-  }
+}
+
+function useBoundedHead(name: string, size: number): boolean {
+  if (size <= LARGE_FILE_BYTES) return false;
+  if (ooxmlKindOf(name)) return true;
+  if (isTextFileName(name)) return true;
+  return isWorkspaceFileName(name);
+}
+
+function clipTo(text: string, cap: number): string {
+  return text.length > cap ? text.slice(0, cap) : text;
+}
+
+function clipText(
+  text: string | undefined,
+  stamp: string,
+  settings: IngestionSettings
+): { text: string; stamp: string } | undefined {
+  if (!text) return undefined;
   const trimmed = text.trim();
   if (!trimmed) return undefined;
-  const cap = settings.inlineTextMaxBytes;
-  return { text: trimmed.length > cap ? trimmed.slice(0, cap) : trimmed, stamp };
+  return { text: clipTo(trimmed, settings.inlineTextMaxBytes), stamp };
+}
+
+function ooxmlBody(raw: Buffer, kind: OoxmlKind): string | undefined {
+  const got = extractOoxmlText(raw, kind);
+  if (got.kind !== 'text') return undefined;
+  return got.text;
+}
+
+function textFromBytes(name: string, raw: Buffer, settings: IngestionSettings): string | undefined {
+  const ooxml = ooxmlKindOf(name);
+  if (ooxml) return ooxmlBody(raw, ooxml);
+  if (isTextFileName(name) && !looksBinary(raw)) return decodeTextBytes(raw, settings.gbkFallback).text;
+  return undefined;
+}
+
+async function headText(abs: string, name: string, settings: IngestionSettings): Promise<string | undefined> {
+  try {
+    const head = await extractHead(abs, name, {
+      gbkFallback: settings.gbkFallback,
+      headPreviewChars: settings.headPreviewChars,
+      headSampleLines: settings.headSampleLines
+    });
+    return head.headPreview;
+  } catch {
+    return undefined;
+  }
+}
+
+async function indexableText(
+  abs: string,
+  info: { size: number; stamp: string },
+  settings: IngestionSettings
+): Promise<{ text: string; stamp: string } | undefined> {
+  const name = basename(abs);
+  if (useBoundedHead(name, info.size)) return clipText(await headText(abs, name, settings), info.stamp, settings);
+  const raw = await readFileBounded(abs);
+  if (!raw) return undefined;
+  return clipText(textFromBytes(name, raw, settings), info.stamp, settings);
+}
+
+async function fileText(abs: string, settings: IngestionSettings, home: string): Promise<{ text: string; stamp: string } | undefined> {
+  if (sensitiveReadRefusal(abs, home, 'file')) return undefined;
+  const info = await fileStamp(abs, settings);
+  if (!info) return undefined;
+  return indexableText(abs, info, settings);
 }
 
 interface WalkState {

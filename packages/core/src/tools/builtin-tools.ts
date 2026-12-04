@@ -1,10 +1,19 @@
 import { chatAttachmentTool } from './chat-attachment-tool.js';
+import { searchChatAttachmentTool } from './search-chat-attachment-tool.js';
+import {
+  ATTACHMENT_WRITE_REFUSAL,
+  isAttachmentVirtualPath,
+  resolveAttachmentVirtualPath,
+  splitVirtualGlob,
+  type AttachmentPathResult
+} from '../workspace/attachment-path.js';
+import { withAttachmentIsolation } from '../sandbox/os-sandbox.js';
 import { createRoomRouteTool } from '../rooms/route-tool.js';
 import { createHistoryTools } from './history-tools.js';
 import type { HistoryStore } from '../session/history-retrieval.js';
 import { spawn } from 'node:child_process';
 import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import {
   persistCloudFolderAfterWrite,
   primaryWorkspacePath,
@@ -481,6 +490,110 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
     return lines;
   }
 
+  /** Read-only `@attachments/...` paths for files sent in this session. Undefined for ordinary paths. */
+  const attachmentTarget = (context: RunContext, path: unknown): AttachmentPathResult | undefined => {
+    if (!isAttachmentVirtualPath(path)) return undefined;
+    if (!services.chatAttachmentStore) return { ok: false, error: 'Attachment storage unavailable.' };
+    return resolveAttachmentVirtualPath(context, services.chatAttachmentStore, path);
+  };
+
+  function resolveReadFileBounds(
+    args: { limit?: number; offset_line?: number },
+    isVirtualAttachment: boolean
+  ): { limit: number | undefined; offsetLine: number } {
+    const explicitLimit = typeof args.limit === 'number' && args.limit > 0 ? args.limit : undefined;
+    const limit = explicitLimit ?? (isVirtualAttachment ? 400 : undefined);
+    const offsetLine = typeof args.offset_line === 'number' && args.offset_line >= 0 ? args.offset_line : 0;
+    return { limit, offsetLine };
+  }
+
+  async function formatWorkspaceRootBlock(
+    root: { alias: string; path: string; primary?: boolean },
+    facts: ForkSiblingFileFacts | undefined
+  ): Promise<{ ok: true; block: string } | { ok: false; error: string }> {
+    if (sensitiveReadRefusal(root.path, undefined, 'directory')) {
+      return { ok: false, error: SENSITIVE_READ_REFUSAL };
+    }
+    const blocked = forkRefusal(facts, root.path);
+    if (blocked) return { ok: false, error: blocked };
+    const lines = await visibleDirectoryLines(root.path, facts);
+    return { ok: true, block: renderRootHeader(root, lines) };
+  }
+
+  function renderRootHeader(
+    root: { alias: string; path: string; primary?: boolean },
+    lines: string[]
+  ): string {
+    const label = root.primary ? ' (primary)' : '';
+    const body = lines.length ? lines.join('\n') : '(empty)';
+    return `@${root.alias}${label}: ${root.path}\n${body}`;
+  }
+
+  async function listWorkspaceRoots(context: RunContext, facts: ForkSiblingFileFacts | undefined) {
+    const roots = context.workspaceRoots?.length
+      ? context.workspaceRoots
+      : [{ alias: 'repo', path: primaryWorkspacePath(context), primary: true }];
+    const blocks: string[] = [];
+    for (const root of roots) {
+      const entry = await formatWorkspaceRootBlock(root, facts);
+      if (!entry.ok) return { ok: false, content: entry.error };
+      blocks.push(entry.block);
+    }
+    return { ok: true, content: blocks.join('\n\n') };
+  }
+
+  async function readRegularFileContent(target: string, offsetLine: number, limit: number | undefined) {
+    const useWindow = offsetLine > 0 || (limit !== undefined && (await shouldStreamReadFile(target)));
+    if (useWindow && limit !== undefined) {
+      const { lines, truncated } = await readFileLineRange(target, offsetLine, limit);
+      const suffix = truncated ? ' (more below)' : '';
+      return { ok: true, content: `lines ${offsetLine}-${offsetLine + lines.length - 1}${suffix}\n${lines.join('\n')}` };
+    }
+    const content = await readFile(target, 'utf8');
+    const lines = content.split('\n');
+    const sliceEnd = limit !== undefined ? offsetLine + limit : lines.length;
+    const windowed = lines.slice(offsetLine, sliceEnd);
+    const moreBelow = sliceEnd < lines.length;
+    const header = formatFullReadHeader(offsetLine, windowed.length, lines.length, moreBelow);
+    const footer = moreBelow ? `\n... (${lines.length - sliceEnd} more lines)` : '';
+    return { ok: true, content: header + windowed.join('\n') + footer };
+  }
+
+  function formatFullReadHeader(offsetLine: number, shown: number, total: number, moreBelow: boolean): string {
+    if (offsetLine <= 0 && !moreBelow) return '';
+    const ofTotal = moreBelow ? ` of ${total}` : '';
+    return `lines ${offsetLine}-${offsetLine + shown - 1}${ofTotal}\n`;
+  }
+
+  async function resolveReadableTarget(
+    context: RunContext,
+    rawPath: string,
+    facts: ForkSiblingFileFacts | undefined
+  ): Promise<
+    | { ok: true; target: string; isDirectory: boolean; isVirtual: boolean }
+    | { ok: false; error: string }
+  > {
+    const virtual = attachmentTarget(context, rawPath);
+    if (virtual && !virtual.ok) return { ok: false, error: virtual.error };
+    const target = virtual ? virtual.absPath : repoPath(context, rawPath);
+    const readable = await readableStat(target);
+    if (!readable.ok) return { ok: false, error: SENSITIVE_READ_REFUSAL };
+    const blocked = forkRefusal(facts, target);
+    if (blocked) return { ok: false, error: blocked };
+    return { ok: true, target, isDirectory: readable.stat.isDirectory(), isVirtual: Boolean(virtual) };
+  }
+
+  async function readDirectorySlice(
+    target: string,
+    facts: ForkSiblingFileFacts | undefined,
+    limit: number | undefined
+  ) {
+    const lines = await visibleDirectoryLines(target, facts);
+    const sliced =
+      limit && lines.length > limit ? [...lines.slice(0, limit), `... (${lines.length - limit} more entries)`] : lines;
+    return { ok: true, content: sliced.join('\n') || '(empty directory)' };
+  }
+
   const readFileTool: ToolContract<{ path?: string; limit?: number; offset_line?: number; machineId?: string }> = {
     name: 'read_file',
     description:
@@ -505,97 +618,59 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
     ptc: { kind: 'read' },
     needsApproval: (_context, args) => Boolean(args?.machineId),
     async execute(context, args) {
-      {
-        const routed = await executeOnRegisteredMachine(
-          services.stateStore,
-          services.registeredMachines,
-          context.session,
-          args.machineId,
-          'read',
-          args as Record<string, unknown>
-        );
-        if (routed) return routed;
-      }
+      const routed = await executeOnRegisteredMachine(
+        services.stateStore,
+        services.registeredMachines,
+        context.session,
+        args.machineId,
+        'read',
+        args as Record<string, unknown>
+      );
+      if (routed) return routed;
       const facts = forkFacts(context);
-      if (!args.path) {
-        const roots = context.workspaceRoots?.length
-          ? context.workspaceRoots
-          : [{ alias: 'repo', path: primaryWorkspacePath(context), primary: true }];
-        const blocks: string[] = [];
-        for (const root of roots) {
-          if (sensitiveReadRefusal(root.path, undefined, 'directory')) {
-            return { ok: false, content: SENSITIVE_READ_REFUSAL };
-          }
-          const blocked = forkRefusal(facts, root.path);
-          if (blocked) return { ok: false, content: blocked };
-          const lines = await visibleDirectoryLines(root.path, facts);
-          blocks.push(`@${root.alias}${root.primary ? ' (primary)' : ''}: ${root.path}\n${lines.join('\n') || '(empty)'}`);
-        }
-        return {
-          ok: true,
-          content: blocks.join('\n\n')
-        };
-      }
+      if (!args.path) return listWorkspaceRoots(context, facts);
 
-      const target = repoPath(context, args.path);
-      const readable = await readableStat(target);
-      if (!readable.ok) return { ok: false, content: SENSITIVE_READ_REFUSAL };
-      const targetStat = readable.stat;
-      const blocked = forkRefusal(facts, target);
-      if (blocked) return { ok: false, content: blocked };
-      const limit = typeof args.limit === 'number' && args.limit > 0 ? args.limit : undefined;
-      const offsetLine = typeof args.offset_line === 'number' && args.offset_line >= 0 ? args.offset_line : 0;
-
-      if (targetStat.isDirectory()) {
-        const lines = await visibleDirectoryLines(target, facts);
-        const sliced =
-          limit && lines.length > limit ? [...lines.slice(0, limit), `... (${lines.length - limit} more entries)`] : lines;
-        return {
-          ok: true,
-          content: sliced.join('\n') || '(empty directory)'
-        };
-      }
-
-      const useWindow = offsetLine > 0 || (limit !== undefined && (await shouldStreamReadFile(target)));
-      if (useWindow && limit !== undefined) {
-        const { lines, truncated } = await readFileLineRange(target, offsetLine, limit);
-        const header = `lines ${offsetLine}-${offsetLine + lines.length - 1}${truncated ? ' (more below)' : ''}\n`;
-        return {
-          ok: true,
-          content: header + lines.join('\n')
-        };
-      }
-
-      const content = await readFile(target, 'utf8');
-      const lines = content.split('\n');
-      const sliceStart = offsetLine;
-      const sliceEnd = limit !== undefined ? sliceStart + limit : lines.length;
-      const windowed = lines.slice(sliceStart, sliceEnd);
-      const moreBelow = sliceEnd < lines.length;
-      const header =
-        offsetLine > 0 || moreBelow
-          ? `lines ${sliceStart}-${sliceStart + windowed.length - 1}${moreBelow ? ` of ${lines.length}` : ''}\n`
-          : '';
-      return {
-        ok: true,
-        content: header + windowed.join('\n') + (moreBelow ? `\n... (${lines.length - sliceEnd} more lines)` : '')
-      };
+      const resolved = await resolveReadableTarget(context, args.path, facts);
+      if (!resolved.ok) return { ok: false, content: resolved.error };
+      const { limit, offsetLine } = resolveReadFileBounds(args, resolved.isVirtual);
+      if (resolved.isDirectory) return readDirectorySlice(resolved.target, facts, limit);
+      return readRegularFileContent(resolved.target, offsetLine, limit);
     }
   };
+
+  async function grepAttachment(
+    context: RunContext,
+    args: { pattern: string; glob?: string; max_matches?: number; context_lines?: number },
+    virtual: AttachmentPathResult
+  ) {
+    if (!virtual.ok) return { ok: false, content: virtual.error };
+    const isDir = (await stat(virtual.absPath)).isDirectory();
+    const result = await runWorkspaceGrep({
+      cwd: isDir ? virtual.absPath : dirname(virtual.absPath),
+      pattern: args.pattern,
+      glob: isDir ? args.glob : basename(virtual.absPath),
+      maxMatches: typeof args.max_matches === 'number' && args.max_matches > 0 ? args.max_matches : 50,
+      contextLines: typeof args.context_lines === 'number' && args.context_lines >= 0 ? args.context_lines : 0
+    });
+    void context;
+    return { ok: result.ok, content: result.content };
+  }
 
   const grepFilesTool: ToolContract<{
     pattern: string;
     glob?: string;
+    path?: string;
     max_matches?: number;
     context_lines?: number;
   }> = {
     name: 'grep_files',
-    description: 'Search file contents under the workspace with ripgrep or grep.',
+    description: 'Search file contents under the workspace with ripgrep or grep. Optional path may be an @attachments/<id>/original or @attachments/<id>/derived/... read-only path for files sent in this chat.',
     inputSchema: {
       type: 'object',
       properties: {
         pattern: { type: 'string' },
         glob: { type: 'string' },
+        path: { type: 'string', description: 'Only @attachments/... virtual paths are supported here.' },
         max_matches: { type: 'number' },
         context_lines: { type: 'number' }
       },
@@ -607,6 +682,8 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
     replay: 'safe',
     ptc: { kind: 'read' },
     async execute(context, args) {
+      const virtual = attachmentTarget(context, args.path);
+      if (virtual) return grepAttachment(context, args, virtual);
       const facts = forkFacts(context);
       const roots = sandboxWorkspaceRoots(context);
       const max = typeof args.max_matches === 'number' && args.max_matches > 0 ? args.max_matches : 50;
@@ -648,6 +725,18 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
     }
   };
 
+  async function globAttachment(context: RunContext, args: { pattern: string; max_results?: number }) {
+    const split = splitVirtualGlob(args.pattern);
+    const virtual = attachmentTarget(context, split.dir);
+    if (!virtual?.ok) return { ok: false, content: virtual?.error ?? 'Invalid @attachments path.' };
+    const isDir = (await stat(virtual.absPath)).isDirectory();
+    return globWorkspaceFiles({
+      cwd: isDir ? virtual.absPath : dirname(virtual.absPath),
+      pattern: isDir ? split.pattern || '*' : basename(virtual.absPath),
+      maxResults: args.max_results
+    });
+  }
+
   const globFilesTool: ToolContract<{ pattern: string; max_results?: number }> = {
     name: 'glob_files',
     description:
@@ -666,6 +755,7 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
     replay: 'safe',
     ptc: { kind: 'read' },
     async execute(context, args) {
+      if (isAttachmentVirtualPath(args.pattern)) return globAttachment(context, args);
       const roots = sandboxWorkspaceRoots(context);
       if (roots.length <= 1) {
         return globWorkspaceFiles({
@@ -867,6 +957,7 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
     effectClass: 'workspace_fs',
     replay: 'unsafe',
     async execute(context, args) {
+      if (isAttachmentVirtualPath(args.path)) return { ok: false, content: ATTACHMENT_WRITE_REFUSAL };
       const target = repoPath(context, args.path);
       let created = false;
       try {
@@ -908,6 +999,7 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
       if (!oldText) {
         return { ok: false, content: 'oldText must not be empty' };
       }
+      if (isAttachmentVirtualPath(args.path)) return { ok: false, content: ATTACHMENT_WRITE_REFUSAL };
       const target = repoPath(context, args.path);
       const original = await readFile(target, 'utf8');
       const count = countNonOverlapping(original, oldText);
@@ -982,14 +1074,15 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
           : Number.isFinite(envDefault) && envDefault > 0
             ? envDefault
             : 120_000;
-      return shellExecution(args.command, primaryWorkspacePath(context), {
+      return withAttachmentIsolation(context.stateDir, () =>
+        shellExecution(args.command, primaryWorkspacePath(context), {
           timeoutMs,
           signal: context.abortSignal,
           sessionId: context.session.id,
           workspace: sandboxWorkspaceRoots(context),
           isolation: gated.mode,
           osSandboxReason: gated.osSandboxReason
-        });
+        }));
     }
   };
 
@@ -1039,7 +1132,7 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
       const workspace = sandboxWorkspaceRoots(context);
 
       const execEvidence = async (command: string, timeoutMs: number) =>
-        sandbox.execute({
+        withAttachmentIsolation(context.stateDir, () => sandbox.execute({
           command,
           cwd,
           workspace,
@@ -1048,7 +1141,7 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
           sessionId,
           allowNetwork: true,
           ...(gated.mode ? { isolation: gated.mode } : {})
-        });
+        }));
 
       const inside = await execEvidence('git rev-parse --is-inside-work-tree', 15_000);
       const gitAvailable = inside.code === 0 && inside.stdout.trim() === 'true';
@@ -1581,7 +1674,8 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
       if (denied) return denied;
       const gated = gateShell(context, 'bg_run', args);
       if (!gated.ok) return { ok: false, content: gated.content };
-      const job = await services.startBackgroundJob(context.session.id, args.command, { isolation: args.isolation });
+      const job = await withAttachmentIsolation(context.stateDir, () =>
+        services.startBackgroundJob(context.session.id, args.command, { isolation: args.isolation }));
       const payload = gated.osSandboxReason
         ? { ...job, os_sandbox_note: formatOsSandboxNote(gated.osSandboxReason) }
         : job;
@@ -1621,17 +1715,35 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
     }
   };
 
-  const workspaceListTool: ToolContract<Record<string, never>> = {
+  async function listAttachmentPath(context: RunContext, path: string) {
+    const store = services.chatAttachmentStore;
+    if (!store) return { ok: false, content: 'Attachment storage unavailable.' };
+    if (path.replace(/\/+$/, '') === '@attachments') {
+      const sent = store.listSentAttachments(context.session.id).map((a) => ({ ...a, path: `@attachments/${a.id}/original` }));
+      return { ok: true, content: JSON.stringify(sent, null, 2) };
+    }
+    const virtual = resolveAttachmentVirtualPath(context, store, path);
+    if (!virtual.ok) return { ok: false, content: virtual.error };
+    const info = await stat(virtual.absPath);
+    if (!info.isDirectory()) return { ok: true, content: `${path} (${info.size} bytes)` };
+    const entries = await readdir(virtual.absPath, { withFileTypes: true });
+    return { ok: true, content: entries.map((e) => `${e.isDirectory() ? 'dir ' : 'file'} ${e.name}`).join('\n') || '(empty)' };
+  }
+
+  const workspaceListTool: ToolContract<{ path?: string }> = {
     name: 'workspace_list',
-    description: 'List active task workspaces.',
+    description: 'List active task workspaces. Pass path "@attachments" to list files sent in this chat, or "@attachments/<id>" / "@attachments/<id>/derived" to list their read-only files.',
     inputSchema: {
       type: 'object',
-      properties: {}
+      properties: {
+        path: { type: 'string', description: 'Only @attachments virtual paths are supported.' }
+      }
     },
     approvalMode: 'never',
     sideEffectLevel: 'none',
     ptc: { kind: 'read' },
-    async execute() {
+    async execute(context, args) {
+      if (isAttachmentVirtualPath(args?.path)) return listAttachmentPath(context, args.path);
       const workspaces = await services.listWorkspaces();
       return {
         ok: true,
@@ -1967,7 +2079,9 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
     workspaceListTool,
     recordSummaryTool,
     lspRequestTool,
-    ...(services.chatAttachmentStore ? [chatAttachmentTool(services.chatAttachmentStore)] : []),
+    ...(services.chatAttachmentStore
+      ? [chatAttachmentTool(services.chatAttachmentStore), searchChatAttachmentTool(services.chatAttachmentStore)]
+      : []),
     ...createArtifactTools()
   ];
 
@@ -2007,7 +2121,7 @@ const BUILTIN_ACCESS: Record<string, NonNullable<ToolContract['access']>> = {
   bg_check: 'read', workspace_list: 'read', lsp_request: 'read', list_machines: 'read', list_email_inboxes: 'read',
   check_email_inbox_availability: 'read', search_email_threads: 'read', read_email_thread: 'read',
   memory_get: 'read', memory_search: 'read', memory_read: 'read', memory_prefetch: 'read',
-  history_search: 'read', history_read: 'read', read_chat_attachment: 'read', read_artifact_page: 'read', search_artifact_content: 'read',
+  history_search: 'read', history_read: 'read', read_chat_attachment: 'read', search_chat_attachment: 'read', read_artifact_page: 'read', search_artifact_content: 'read',
   write_file: 'edit', edit_file: 'edit', notebook_edit: 'edit', harness_write_spec: 'edit', TodoWrite: 'edit',
   task_create: 'edit', task_update: 'edit', record_summary: 'edit', memory_set: 'edit', memory_delete: 'edit',
   handoff_state: 'edit', submit_plan: 'edit', request_confirmation: 'edit', confirm_plan: 'edit', start_step: 'edit',
