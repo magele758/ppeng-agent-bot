@@ -6,7 +6,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createLogger } from '../logger.js';
 import { isSystemTemplateContent } from './memory-gate.js';
-import { heuristicExtractDialogueFacts } from './memory-dialogue-extract.js';
+import { extractDialogueFacts } from './memory-dialogue-extract.js';
 import { resolveMemorySettings } from './memory-settings.js';
 import { saveSemanticFact } from './memory-writer.js';
 import type { AgentMemoryStore } from './store.js';
@@ -23,6 +23,19 @@ export type DreamNowResult = 'processed' | 'skipped' | 'throttled' | 'no_user' |
 
 export function clearDreamThrottleForTest(): void {
   lastAutoDreamAt.clear();
+}
+
+function dreamDialogue(text: string): { userTurns: string[]; assistantText: string } {
+  const messages = text.split(/\r?\n(?=(?:user|assistant):)/i);
+  const userTurns = messages
+    .filter((message) => /^user:/i.test(message))
+    .map((message) => message.replace(/^user:[ \t]*/i, '').trim())
+    .filter(Boolean);
+  const assistantText = messages
+    .filter((message) => /^assistant:/i.test(message))
+    .map((message) => message.replace(/^assistant:[ \t]*/i, '').trim())
+    .join('\n');
+  return { userTurns, assistantText };
 }
 
 export async function dreamNowForUser(input: {
@@ -53,8 +66,8 @@ export async function dreamNowForUser(input: {
   }
 
   const text = (input.messagesText || '').trim();
-  const userLines = (text.match(/^user:/gim) || []).length;
-  if (!input.force && (!text || userLines < DREAM_MIN_MESSAGES)) return 'skipped';
+  const { userTurns, assistantText } = dreamDialogue(text);
+  if (!input.force && userTurns.length < DREAM_MIN_MESSAGES) return 'skipped';
 
   const date = new Date().toISOString().slice(0, 10);
   const run = input.store.claimDreamRun({
@@ -66,8 +79,10 @@ export async function dreamNowForUser(input: {
   if (!run) return 'skipped';
 
   try {
-    const facts = heuristicExtractDialogueFacts(text.replace(/^user:\s*/gim, ''));
-    let written = 0;
+    // Support unlabelled manual input while keeping assistant replies as context only.
+    const userText = userTurns.length > 0 ? userTurns.join('\n') : assistantText ? '' : text;
+    const facts = await extractDialogueFacts({ userText, assistantText, completeText: input.completeText });
+    const written: string[] = [];
     for (const fact of facts) {
       if (isSystemTemplateContent(fact.content)) continue;
       const saved = saveSemanticFact(input.store, {
@@ -79,15 +94,19 @@ export async function dreamNowForUser(input: {
         source: 'dream',
         agentId: botAgentId
       });
-      if (saved) written++;
+      if (saved) written.push(`- (${fact.category}) ${fact.content}`);
     }
 
-    const journal = `# 梦境日记 ${date}\n\n${facts.map((f) => `- (${f.category}) ${f.content}`).join('\n') || '（无可蒸馏事实）'}\n`;
+    const journal = `# 梦境日记 ${date}\n\n${written.join('\n') || '（无可蒸馏事实）'}\n`;
     if (input.stateDir) {
       try {
+        const userDir = join(input.stateDir, 'memory-journals', userId);
+        const tenantDir = input.tenantId
+          ? join(userDir, `tenant-${encodeURIComponent(input.tenantId)}`)
+          : userDir;
         const dir = botAgentId
-          ? join(input.stateDir, 'memory-journals', userId, 'bots', encodeURIComponent(botAgentId))
-          : join(input.stateDir, 'memory-journals', userId);
+          ? join(tenantDir, 'bots', encodeURIComponent(botAgentId))
+          : tenantDir;
         mkdirSync(dir, { recursive: true });
         writeFileSync(join(dir, `${date}.md`), journal, 'utf8');
       } catch {
@@ -96,8 +115,8 @@ export async function dreamNowForUser(input: {
     }
     input.store.finishDreamRun(run.id, {
       status: 'completed',
-      factsCount: written,
-      summary: `distilled ${written} facts`,
+      factsCount: written.length,
+      summary: `distilled ${written.length} facts`,
       journal
     });
     lastAutoDreamAt.set(runKey, Date.now());

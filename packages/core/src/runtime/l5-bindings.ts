@@ -406,6 +406,11 @@ export function sessionCompleteFrom(rt: L5Bindable): SessionCompleteHost {
   return {
     store: rt.store,
     stateDir: rt.stateDir,
+    completeText: (session, input) => {
+      const adapter = resolveSessionModelAdapter(rt.store, session, process.env, rt.modelAdapter);
+      if (adapter.name === 'heuristic') return undefined;
+      return adapter.completeText?.({ ...input, jsonMode: true });
+    },
     emitTrace: (sessionId, event) => rt.emitTrace(sessionId, event),
     mergeSessionMetadata: (sessionId, patch) => rt.mergeSessionMetadata(sessionId, patch)
   };
@@ -1480,6 +1485,8 @@ export function l5ToAssembledIo(rt: L5Bindable, sessionId?: string): AssembledLo
     resolveWorkspaceRoots: host.resolveWorkspaceRoots,
     resolveFilePolicy: async () => adaptFilePolicyForLoop(await rt.mergedFilePolicy()),
     resolveImageDataUrl: host.resolveImageDataUrl,
+    resolveMediaDataUrl: async (part, sessionId) =>
+      part.type === 'image' ? host.resolveImageDataUrl?.(part.assetId, sessionId) : undefined,
     resolveModelAdapter: session => observeModelRequests(rt.store, host.resolveModelAdapter?.(session) ?? rt.modelAdapter, rt.cumulativeInputTokensBySession),
     runTurnWithRetries: chainActive || (sessionId && isCanonicalBotChat(rt.store.getSession(sessionId) ?? {}))
       ? (fitted, stream) => deliverPreparedTurn(rt, fitted, stream)
