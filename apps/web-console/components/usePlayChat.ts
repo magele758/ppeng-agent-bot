@@ -2293,6 +2293,7 @@ export function usePlayChat(deps: PlayChatDeps) {
             text: submission.message,
             target,
             attachmentIds,
+            imageAssetIds,
             ...modeFields,
             ...contextFields,
             ...replyFields

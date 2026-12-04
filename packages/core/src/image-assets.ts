@@ -305,9 +305,105 @@ function heuristicKeyframes(ids: string[], maxPick: number): string[] {
   return out.slice(0, maxPick);
 }
 
+/** Image asset ids referenced by the newest user message (ImagePart + attachment refs). */
+function currentTurnImageIds(store: SqliteStateStore, sessionId: string): Set<string> {
+  const latest = store.foldMessages(sessionId).findLast((m) => m.role === 'user');
+  const ids = new Set<string>();
+  for (const part of latest?.parts ?? []) {
+    if (part.type === 'image') ids.add(part.assetId);
+    if (part.type !== 'text') continue;
+    for (const ref of part.attachmentRefs ?? []) {
+      const linked = store.getAttachment(ref.id)?.imageAssetId;
+      if (linked) ids.add(linked);
+    }
+  }
+  return ids;
+}
+
+/** Oldest hot originals beyond the limit, never touching the protected (current turn) set. */
+function selectDemotable(
+  originals: ImageAssetRecord[],
+  protectedIds: Set<string>,
+  hotLimit: number
+): ImageAssetRecord[] {
+  const excess = Math.max(0, originals.length - hotLimit);
+  return originals.filter((a) => !protectedIds.has(a.id)).slice(0, excess);
+}
+
+async function pickKeyframeIds(
+  extras: ImageAssetRecord[],
+  session: SessionRecord,
+  limit: number,
+  signal?: AbortSignal
+): Promise<string[]> {
+  const ids = extras.map((e) => e.id);
+  const baseUrl = process.env.RAW_AGENT_BASE_URL ?? '';
+  const apiKey = process.env.RAW_AGENT_API_KEY ?? '';
+  const model = process.env.RAW_AGENT_MODEL_NAME ?? '';
+  const useModel = process.env.RAW_AGENT_IMAGE_KEYFRAME_MODEL !== '0' && baseUrl && apiKey && model;
+  if (!useModel) return heuristicKeyframes(ids, limit);
+  try {
+    const hints = [`Session ${session.title}`, ...extras.map((e) => e.sourceUrl ?? e.id)];
+    const picked = await pickKeyframesViaModel({
+      baseUrl,
+      apiKey,
+      model,
+      candidates: { assetIds: ids, hints },
+      maxPick: limit,
+      signal
+    });
+    return picked.length ? picked : ids.slice(0, limit);
+  } catch {
+    return heuristicKeyframes(ids, limit);
+  }
+}
+
+async function readPickedBuffers(store: SqliteStateStore, stateDir: string, ids: string[]): Promise<Buffer[]> {
+  const buffers: Buffer[] = [];
+  for (const id of ids) {
+    try {
+      buffers.push(await readImageBuffer(store, stateDir, id));
+    } catch {
+      /* skip missing */
+    }
+  }
+  return buffers;
+}
+
+async function demoteToContactSheet(
+  params: { store: SqliteStateStore; stateDir: string; session: SessionRecord; signal?: AbortSignal },
+  extras: ImageAssetRecord[]
+): Promise<{ contactAsset?: ImageAssetRecord; summaryNote?: string }> {
+  const { store, stateDir, session, signal } = params;
+  const limit = envInt(process.env, 'RAW_AGENT_IMAGE_WARM_KEYFRAME_LIMIT', 4);
+  const gridCols = envInt(process.env, 'RAW_AGENT_IMAGE_CONTACT_SHEET_GRID', 2);
+  const pickedIds = await pickKeyframeIds(extras, session, limit, signal);
+  const buffers = await readPickedBuffers(store, stateDir, pickedIds);
+  if (buffers.length === 0) return {};
+  const { buffer, mime } = await mergeContactSheet(buffers, gridCols);
+  const contact = await ingestImageAsset(store, stateDir, {
+    sessionId: session.id,
+    buffer,
+    mimeType: mime,
+    sourceType: 'derived',
+    derivedFromIds: pickedIds,
+    kind: 'contact_sheet',
+    retentionTier: 'warm'
+  });
+  for (const ex of extras) store.updateImageAsset(ex.id, { retentionTier: 'cold' });
+  const latest = store.getSession(session.id) ?? session;
+  const summary = `Compressed ${extras.length} older screenshots into contact sheet ${contact.id} (keyframes: ${pickedIds.join(', ')}).`;
+  store.updateSession(session.id, {
+    metadata: { ...(latest.metadata ?? {}), imageWarmContactAssetId: contact.id, imageVisualSummary: summary }
+  });
+  return { contactAsset: contact, summaryNote: summary };
+}
+
 /**
- * When hot originals exceed limit, compress older ones into a warm contact sheet and mark them cold.
- * Updates session.metadata.imageWarmContactAssetId and appends a short system note (caller may append message).
+ * When hot originals exceed limit, compress OLDER ones (never the newest user turn's images)
+ * into a warm contact sheet and mark them cold.
+ * Updates session.metadata.imageWarmContactAssetId and returns a short summary note.
+ * Without `sharp` the compression is skipped (images stay hot) and cold pruning still runs.
  */
 export async function maintainImageRetention(params: {
   store: SqliteStateStore;
@@ -315,100 +411,20 @@ export async function maintainImageRetention(params: {
   session: SessionRecord;
   signal?: AbortSignal;
 }): Promise<{ contactAsset?: ImageAssetRecord; summaryNote?: string }> {
-  const { store, stateDir, session, signal } = params;
+  const { store, stateDir, session } = params;
   const hotLimit = envInt(process.env, 'RAW_AGENT_IMAGE_HOT_LIMIT', 3);
-  const warmKeyframeLimit = envInt(process.env, 'RAW_AGENT_IMAGE_WARM_KEYFRAME_LIMIT', 4);
-  const gridCols = envInt(process.env, 'RAW_AGENT_IMAGE_CONTACT_SHEET_GRID', 2);
   const retentionDays = envInt(process.env, 'RAW_AGENT_IMAGE_RETENTION_DAYS', 30);
-
   const originals = store
     .listImageAssetsForSession(session.id)
     .filter((a) => a.kind === 'original' && a.retentionTier === 'hot')
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-
-  if (originals.length <= hotLimit) {
-    await pruneColdAssets(store, stateDir, session.id, retentionDays);
-    return {};
+  const extras = selectDemotable(originals, currentTurnImageIds(store, session.id), hotLimit);
+  let result: { contactAsset?: ImageAssetRecord; summaryNote?: string } = {};
+  if (extras.length > 0 && (await isImageProcessingAvailable())) {
+    result = await demoteToContactSheet(params, extras);
   }
-
-  const extras = originals.slice(0, originals.length - hotLimit);
-  if (extras.length === 0) {
-    return {};
-  }
-
-  let pickedIds: string[] = [];
-  const useModel = process.env.RAW_AGENT_IMAGE_KEYFRAME_MODEL !== '0';
-  const baseUrl = process.env.RAW_AGENT_BASE_URL ?? '';
-  const apiKey = process.env.RAW_AGENT_API_KEY ?? '';
-  const textModel = process.env.RAW_AGENT_MODEL_NAME ?? '';
-  if (useModel && baseUrl && apiKey && textModel) {
-    try {
-      pickedIds = await pickKeyframesViaModel({
-        baseUrl,
-        apiKey,
-        model: textModel,
-        candidates: {
-          assetIds: extras.map((e) => e.id),
-          hints: [`Session ${session.title}`, ...extras.map((e) => e.sourceUrl ?? e.id)]
-        },
-        maxPick: warmKeyframeLimit,
-        signal
-      });
-    } catch {
-      pickedIds = heuristicKeyframes(
-        extras.map((e) => e.id),
-        warmKeyframeLimit
-      );
-    }
-  } else {
-    pickedIds = heuristicKeyframes(
-      extras.map((e) => e.id),
-      warmKeyframeLimit
-    );
-  }
-
-  if (pickedIds.length === 0) {
-    pickedIds = extras.map((e) => e.id).slice(0, warmKeyframeLimit);
-  }
-
-  const buffers: Buffer[] = [];
-  for (const id of pickedIds) {
-    try {
-      buffers.push(await readImageBuffer(store, stateDir, id));
-    } catch {
-      /* skip missing */
-    }
-  }
-  if (buffers.length === 0) {
-    return {};
-  }
-
-  const { buffer: sheetBuf, mime } = await mergeContactSheet(buffers, gridCols);
-  const contact = await ingestImageAsset(store, stateDir, {
-    sessionId: session.id,
-    buffer: sheetBuf,
-    mimeType: mime,
-    sourceType: 'derived',
-    derivedFromIds: pickedIds,
-    kind: 'contact_sheet',
-    retentionTier: 'warm'
-  });
-
-  for (const ex of extras) {
-    store.updateImageAsset(ex.id, { retentionTier: 'cold' });
-  }
-
-  const meta = { ...(session.metadata ?? {}) };
-  meta.imageWarmContactAssetId = contact.id;
-  meta.imageVisualSummary = `Compressed ${extras.length} older screenshots into contact sheet ${contact.id} (keyframes: ${pickedIds.join(', ')}).`;
-  store.updateSession(session.id, { metadata: meta });
-
   await pruneColdAssets(store, stateDir, session.id, retentionDays);
-
-  return {
-    contactAsset: contact,
-    summaryNote: String(meta.imageVisualSummary)
-  };
+  return result;
 }
 
 async function pruneColdAssets(
