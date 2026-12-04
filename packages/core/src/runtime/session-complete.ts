@@ -24,6 +24,7 @@ import { scheduleMemoryTurnEnd } from '../memory/memory-turn-end.js';
 export interface SessionCompleteHost {
   store: SqliteStateStore;
   stateDir: string;
+  completeText?: (session: SessionRecord, input: { system: string; user: string }) => Promise<string> | undefined;
   emitTrace(sessionId: string, event: Omit<TraceEvent, 'ts' | 'sessionId'>): void;
   mergeSessionMetadata(sessionId: string, patch: Record<string, unknown>): SessionRecord;
 }
@@ -71,6 +72,7 @@ export async function handleTurnCompletion(
     });
   }
   try {
+    const completeText = host.completeText;
     scheduleMemoryTurnEnd({
       store: host.store.agentMemory(),
       settingsStore: host.store,
@@ -79,7 +81,13 @@ export async function handleTurnCompletion(
       agentId: agent.id,
       botLookup: host.store,
       assistantText: getLatestAssistantText(host.store, session.id),
-      stateDir: host.stateDir
+      stateDir: host.stateDir,
+      completeText: completeText && (async (input) => {
+        const completion = completeText(updated, input);
+        // The extractor handles unavailable completions with its local heuristic.
+        if (!completion) throw new Error('Memory text completion unavailable');
+        return completion;
+      })
     });
   } catch {
     /* fail-soft */

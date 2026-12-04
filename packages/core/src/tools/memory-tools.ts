@@ -106,6 +106,15 @@ function retrievalIds(context: { session: { metadata?: Record<string, unknown> }
   return { userId: text(context.session.metadata?.userId), tenantId: text(context.session.metadata?.tenantId) };
 }
 
+function resolveMemoryReadIds(
+  context: { session: BotMemorySession & { id: string; metadata: Record<string, unknown> } },
+  lookup?: BotMemoryLookup
+) {
+  const access = resolveSubagentMemoryAccess(context.session, lookup);
+  const ids = access ? retrievalIds(context) : resolveIds(context);
+  return { ids, ownerless: Boolean(access) && !ids.userId };
+}
+
 function fenceSpans(text: string): FenceSpan[] {
   const spans: FenceSpan[] = [];
   let from = 0;
@@ -386,10 +395,10 @@ export function createMemoryTools(services: ExtendedMemoryToolServices): ToolCon
       const ownerless = Boolean(access) && !ids.userId;
       const rows = (await services.listAgentMemory({
         scope: agentScope,
-        ...(access ? {} : { sessionId: context.session.id }),
+        sessionId: !access && !ids.userId ? context.session.id : undefined,
         userId: ownerless ? null : ids.userId,
         tenantId: ids.tenantId,
-        ...(access ? { tenantOrGlobal: !ownerless } : {}),
+        ...(access || ids.userId ? { tenantOrGlobal: !ownerless } : {}),
         limit: 40,
         ...(botAgentId ? { agentId: botAgentId } : { agentUnscoped: true })
       })).filter(row => sharedMemoryVisible(services.botLookup ?? {}, row));
@@ -549,9 +558,8 @@ export function createMemoryTools(services: ExtendedMemoryToolServices): ToolCon
           continue;
         }
         if (!services.listAgentMemory) continue;
-        const ids = retrievalIds(context);
+        const { ids, ownerless } = resolveMemoryReadIds(context, services.botLookup);
         const botAgentId = resolveBotMemoryAgentId(context.session, services.botLookup);
-        const ownerless = Boolean(resolveSubagentMemoryAccess(context.session, services.botLookup)) && !ids.userId;
         const rows = await services.listAgentMemory({
           scope: agentScopeOf(scope),
           sessionId: ids.userId || ownerless ? undefined : context.session.id,
@@ -635,16 +643,15 @@ export function createMemoryTools(services: ExtendedMemoryToolServices): ToolCon
         }
       } else if (services.getAgentMemoryById) {
         const row = await services.getAgentMemoryById(id);
-        const ids = retrievalIds(context);
+        const { ids } = resolveMemoryReadIds(context, services.botLookup);
         const agentId = resolveBotMemoryAgentId(context.session, services.botLookup);
         // A guessed id must never bypass the identity constraints used by search.
         if (!row || !sharedMemoryVisible(services.botLookup ?? {}, row) || row.scope !== agentScopeOf(scope)
           || !agentRowReadable(row, context.session, services, agentId, ids)) return unavailable;
         item = readSearchItem(row, scope);
       } else if (services.listAgentMemory) {
-        const ids = retrievalIds(context);
+        const { ids, ownerless } = resolveMemoryReadIds(context, services.botLookup);
         const agentId = resolveBotMemoryAgentId(context.session, services.botLookup);
-        const ownerless = Boolean(resolveSubagentMemoryAccess(context.session, services.botLookup)) && !ids.userId;
         const rows = await services.listAgentMemory({ scope: agentScopeOf(scope),
           sessionId: ids.userId || ownerless ? undefined : context.session.id,
           userId: ownerless ? null : ids.userId, tenantId: ids.tenantId, tenantOrGlobal: !ownerless, limit: 200,

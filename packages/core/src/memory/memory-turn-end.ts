@@ -17,19 +17,40 @@ import type { AgentMemoryStore } from './store.js';
 import type { SessionMessage, SessionRecord } from '../types.js';
 
 const log = createLogger('memory-turn-end');
+const DREAM_CONTEXT_TURNS = 6;
+
+function dialogueTextParts(message: SessionMessage): string[] {
+  return message.parts
+    .filter((part): part is Extract<SessionMessage['parts'][number], { type: 'text' }> => part.type === 'text')
+    .map((part) => part.text.trim())
+    .filter((text) => text.length > 0 && !isMemoryContextAppendixText(text));
+}
 
 export function lastUserTextFromMessages(messages: SessionMessage[]): string {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]!;
     if (m.role !== 'user') continue;
-    const texts = m.parts
-      .filter((p): p is Extract<(typeof m.parts)[number], { type: 'text' }> => p.type === 'text')
-      .map((p) => p.text.trim())
-      .filter(Boolean)
-      .filter((t) => !isMemoryContextAppendixText(t));
+    const texts = dialogueTextParts(m);
     if (texts.length > 0) return texts[texts.length - 1]!;
   }
   return '';
+}
+
+function recentDreamDialogue(messages: SessionMessage[]): string {
+  const dialogue: string[] = [];
+  const counts = { user: 0, assistant: 0 };
+  for (let i = messages.length - 1; i >= 0 && counts.user < DREAM_CONTEXT_TURNS; i--) {
+    const message = messages[i]!;
+    const { role } = message;
+    if (role !== 'user' && role !== 'assistant') continue;
+    if (counts[role] >= DREAM_CONTEXT_TURNS) continue;
+    const text = dialogueTextParts(message).join(' ').replace(/\s+/g, ' ');
+    if (!text) continue;
+    const limit = role === 'user' ? 180 : 120;
+    dialogue.push(`${role}: ${text.slice(0, limit)}`);
+    counts[role]++;
+  }
+  return dialogue.reverse().join('\n');
 }
 
 export function collectToolsUsed(messages: SessionMessage[]): string[] {
@@ -69,8 +90,9 @@ export function scheduleMemoryTurnEnd(input: {
     const principal = botAgentId && identityStore?.setDaemonControl ? principalFromSession(identityStore, input.session) : undefined;
     const userId = principal?.userId ?? resolveSessionUserId(input.session);
     const toolsUsed = collectToolsUsed(input.messages);
-    const tenantId =
-      typeof input.session.metadata?.tenantId === 'string' ? input.session.metadata.tenantId : undefined;
+    const tenantId = typeof input.session.metadata?.tenantId === 'string'
+      ? input.session.metadata.tenantId
+      : botAgentId ? undefined : process.env.RAW_AGENT_DEFAULT_TENANT_ID?.trim() || undefined;
 
     if (settings.dialogueExtract && userId && shouldAttemptDialogueExtract(userText)) {
       void extractDialogueFacts({
@@ -127,13 +149,13 @@ export function scheduleMemoryTurnEnd(input: {
         {
           settingsStore: input.settingsStore,
           memoryAgentId: botAgentId,
-          afterAccept: (obs) => {
+          afterAccept: async (obs) => {
             if (botAgentId || !settings.dreamerEnabled || !obs.userId) return;
-            void dreamNowForUser({
+            await dreamNowForUser({
               store: input.store,
               userId: obs.userId,
               tenantId: obs.tenantId,
-              messagesText: `user: ${userText}\nassistant: ${input.assistantText || ''}`,
+              messagesText: recentDreamDialogue(input.messages),
               settingsStore: input.settingsStore,
               stateDir: input.stateDir,
               completeText: input.completeText,

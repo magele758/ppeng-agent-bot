@@ -11,7 +11,7 @@ import { formatCoreRecallSection } from './memory-gate.js';
 import { defaultMemorySettings, type MemorySettings } from './memory-settings.js';
 import { lexicalOverlapScore } from './memory-semantic-merge.js';
 import type { AgentMemoryStore } from './store.js';
-import type { AgentMemory, UserProfile } from './types.js';
+import type { AgentMemory, MemoryFilter, UserProfile } from './types.js';
 import { decodePtcStoredValue, isPtcAppendixEligible } from './ptc-meta.js';
 import { readWorkingLogTail } from '../session/working-log.js';
 
@@ -130,6 +130,25 @@ function categoryOf(item: AgentMemory): string {
   return 'fact';
 }
 
+function coreRecallCandidates(
+  store: AgentMemoryStore,
+  filter: MemoryFilter,
+  query?: string
+): AgentMemory[] {
+  const candidates = new Map<string, AgentMemory>();
+  const add = (rows: AgentMemory[]) => {
+    for (const row of rows) {
+      if (row.tenantId && row.tenantId !== filter.tenantId) continue;
+      if (['semantic', 'fact', 'preference', 'entity', 'concept'].includes(row.namespace)) {
+        candidates.set(row.id, row);
+      }
+    }
+  };
+  if (query) add(store.search({ ...filter, query }));
+  add(store.search(filter));
+  return [...candidates.values()];
+}
+
 export function recallProgressive(ctx: RecallContext): RecallSources {
   const query = (ctx.query || '').trim();
   let userProfile = '';
@@ -145,18 +164,15 @@ export function recallProgressive(ctx: RecallContext): RecallSources {
 
   let core = '';
   if (ctx.userId) {
-    const semantic = ctx.store
-      .search({
-        scope: 'user.memory',
-        userId: ctx.userId,
-        tenantId: ctx.tenantId,
-        tenantOrGlobal: true,
-        query: ctx.queryEmbedding?.length ? undefined : query || undefined,
-        limit: 24,
-        orderBy: 'importance',
-        ...userMemoryAgent
-      })
-      .filter((m) => allowedTenant(m) && (m.namespace === 'semantic' || ['fact', 'preference', 'entity', 'concept'].includes(m.namespace)));
+    const semantic = coreRecallCandidates(ctx.store, {
+      scope: 'user.memory',
+      userId: ctx.userId,
+      tenantId: ctx.tenantId,
+      tenantOrGlobal: true,
+      limit: 24,
+      orderBy: 'importance',
+      ...userMemoryAgent
+    }, ctx.queryEmbedding?.length ? undefined : query);
     const ranked = hybridOrderMemories(semantic, query, ctx);
     const items = ranked.map((m) => ({
       category: categoryOf(m),
