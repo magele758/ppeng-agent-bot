@@ -2,6 +2,7 @@ import { access, readFile, stat } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
 import type { SqliteStateStore } from '../storage.js';
 import type { ToolContract, ToolExecutionResult } from '../types.js';
+import { reopenImageAsset } from '../image-assets.js';
 import { decodeTextBytes } from '../ingestion/encoding-policy.js';
 import { fenceExternalContent } from '../safety/external-content.js';
 import type { AttachmentRecord } from '../ingestion/attachment-ingest-service.js';
@@ -134,7 +135,7 @@ async function legacyText(row: AttachmentRecord, abs: string | undefined, inline
 }
 
 function imageLimitNote(row: AttachmentRecord): string {
-  if (row.status === 'degraded' || row.statusReason === 'image_too_large_for_inline') {
+  if (row.statusReason === 'image_too_large_for_inline' || (row.status === 'degraded' && !row.statusReason)) {
     return '原件已落盘，但超出内联图片字节大小上限，无法作为内联图片读取。';
   }
   const reason = row.statusReason ? `原因: ${row.statusReason}。` : '';
@@ -172,25 +173,16 @@ function legacySlice(row: AttachmentRecord, args: ReadArgs, text: string): ToolE
   };
 }
 
-/** Guarantees lastAccessAt strictly advances so concurrent retention sweeps detect every reopen. */
-function nextAccessIso(previous?: string): string {
-  const nowMs = Date.now();
-  const prevMs = previous ? Date.parse(previous) : Number.NaN;
-  const nextMs = Number.isFinite(prevMs) && nowMs <= prevMs ? prevMs + 1 : nowMs;
-  return new Date(nextMs).toISOString();
-}
-
 async function readImage(store: SqliteStateStore, row: AttachmentRecord, sessionId: string, stateDir: string): Promise<ToolExecutionResult> {
   const asset = store.getImageAsset(row.imageAssetId!);
   if (asset?.sessionId !== sessionId) return { ok: false, content: 'Original image unavailable.' };
   await access(join(stateDir, asset.localRelPath));
-  const latest = store.getImageAsset(asset.id);
-  if (latest?.sessionId !== sessionId) return { ok: false, content: 'Original image unavailable.' };
-  store.updateImageAsset(asset.id, { retentionTier: 'hot', lastAccessAt: nextAccessIso(latest.lastAccessAt) });
+  const reopened = reopenImageAsset(store, sessionId, asset.id);
+  if (!reopened) return { ok: false, content: 'Original image unavailable.' };
   return {
     ok: true,
-    content: JSON.stringify({ file: row.fileName, id: row.id, imageAssetId: asset.id }),
-    images: [{ type: 'image', assetId: asset.id, mimeType: asset.mimeType }]
+    content: JSON.stringify({ file: row.fileName, id: row.id, imageAssetId: reopened.id }),
+    images: [{ type: 'image', assetId: reopened.id, mimeType: reopened.mimeType }]
   };
 }
 

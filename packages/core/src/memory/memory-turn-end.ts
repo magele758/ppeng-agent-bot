@@ -66,6 +66,7 @@ export function collectToolsUsed(messages: SessionMessage[]): string[] {
 export function resolveSessionUserId(session: SessionRecord): string | undefined {
   const fromMeta = session.metadata?.userId;
   if (typeof fromMeta === 'string' && fromMeta.trim()) return fromMeta.trim();
+  if (session.mode === 'subagent') return undefined;
   const env = process.env.RAW_AGENT_DEFAULT_USER_ID?.trim();
   return env || undefined;
 }
@@ -92,7 +93,9 @@ export function scheduleMemoryTurnEnd(input: {
     const toolsUsed = collectToolsUsed(input.messages);
     const tenantId = typeof input.session.metadata?.tenantId === 'string'
       ? input.session.metadata.tenantId
-      : botAgentId ? undefined : process.env.RAW_AGENT_DEFAULT_TENANT_ID?.trim() || undefined;
+      : botAgentId || input.session.mode === 'subagent'
+        ? undefined
+        : process.env.RAW_AGENT_DEFAULT_TENANT_ID?.trim() || undefined;
 
     if (settings.dialogueExtract && userId && shouldAttemptDialogueExtract(userText)) {
       void extractDialogueFacts({

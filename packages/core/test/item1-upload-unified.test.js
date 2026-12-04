@@ -278,45 +278,63 @@ test(`${AC} base64, stream and local URL share sha256, structure, card, read and
   }
 });
 
-test(`${AC} an oversized image degrades on the navigation card and read_chat_attachment`, async (t) => {
+test(`${AC} an oversized image degrades consistently on base64, stream and small URL with byte-limit wording`, async (t) => {
   const env = openEnv(t);
   const previous = process.env.RAW_AGENT_IMAGE_MAX_BYTES;
+  const previousPrivate = process.env.RAW_AGENT_WEB_FETCH_ALLOW_PRIVATE;
   process.env.RAW_AGENT_IMAGE_MAX_BYTES = '4';
+  process.env.RAW_AGENT_WEB_FETCH_ALLOW_PRIVATE = '1';
   t.after(() => {
     if (previous === undefined) delete process.env.RAW_AGENT_IMAGE_MAX_BYTES;
     else process.env.RAW_AGENT_IMAGE_MAX_BYTES = previous;
+    if (previousPrivate === undefined) delete process.env.RAW_AGENT_WEB_FETCH_ALLOW_PRIVATE;
+    else process.env.RAW_AGENT_WEB_FETCH_ALLOW_PRIVATE = previousPrivate;
   });
   const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0]);
-  const saved = await env.svc.ingestBase64(env.session.id, {
-    dataBase64: png.toString('base64'),
-    fileName: 'huge.png',
-    mimeType: 'image/png'
-  });
-  assert.equal(saved.attachment.status, 'degraded');
-  assert.equal(saved.attachment.statusReason, 'image_too_large_for_inline');
-  assert.equal(saved.attachment.imageAssetId, undefined);
-  assert.equal(saved.attachment.kind, 'image');
-  env.runtime.sendUserMessage(env.session.id, '大图', { attachmentIds: [saved.attachment.id] });
+  const origin = await listen(new Map([['huge.png', png]]));
+  t.after(() => origin.close());
+  const rows = await uploadThree(env, origin, 'huge.png', png, 'image/png');
+  const reader = chatAttachmentTool(env.runtime.store);
+  for (const saved of rows) {
+    assert.equal(saved.status, 'degraded');
+    assert.equal(saved.statusReason, 'image_too_large_for_inline');
+    assert.equal(saved.imageAssetId, undefined);
+    assert.equal(saved.kind, 'image');
+    assert.equal(saved.sha256, sha256Of(png));
+    env.runtime.sendUserMessage(env.session.id, '大图', { attachmentIds: [saved.id] });
+  }
   const card = buildAttachmentCard({ store: env.runtime.store, sessionId: env.session.id });
   assert.match(card, /degraded: image_too_large_for_inline/);
-  const read = await chatAttachmentTool(env.runtime.store).execute(toolCtx(env), { id: saved.attachment.id });
-  assert.equal(read.ok, true, read.content);
-  const body = JSON.parse(read.content);
-  assert.equal(body.file, 'huge.png');
-  assert.equal(body.id, saved.attachment.id);
-  assert.equal(body.kind, 'image');
-  assert.equal(body.sizeBytes, png.length);
-  assert.equal(body.status, 'degraded');
-  assert.equal(body.reason, 'image_too_large_for_inline');
-  assert.notEqual(body.content, '');
-  assert.match(body.content, /原件已落盘/);
-  assert.match(body.content, /超出内联图片字节大小上限/);
+  for (const saved of rows) {
+    const read = await reader.execute(toolCtx(env), { id: saved.id });
+    assert.equal(read.ok, true, read.content);
+    const body = JSON.parse(read.content);
+    assert.equal(body.file, 'huge.png');
+    assert.equal(body.id, saved.id);
+    assert.equal(body.kind, 'image');
+    assert.equal(body.sizeBytes, png.length);
+    assert.equal(body.status, 'degraded');
+    assert.equal(body.reason, 'image_too_large_for_inline');
+    assert.notEqual(body.content, '');
+    assert.match(body.content, /原件已落盘/);
+    assert.match(body.content, /超出内联图片字节大小上限/);
+    assert.doesNotMatch(body.content, /像素大小上限/);
+  }
 });
 
-test('jsonl uploaded with application/octet-stream extracts unified head via base64, stream and URL [AC:file-multiimage-session-memory#AC-1]', async (t) => {
+test('non-text/* jsonl, ndjson, plain config and binary payloads all take unified head extraction via base64, stream and small URL [AC:file-multiimage-session-memory#AC-1]', async (t) => {
   const env = openEnv(t);
-  const bytes = Buffer.from('{"id":1,"note":"first-jsonl"}\n{"id":2,"note":"second-jsonl"}\n', 'utf8');
-  const origin = await listen(new Map([['events.jsonl', bytes]]));
+  const jsonl = Buffer.from('{"id":1,"note":"first-jsonl"}\n{"id":2,"note":"second-jsonl"}\n', 'utf8');
+  const ndjson = Buffer.from('{"k":"alpha"}\n{"k":"beta-ndjson"}\n', 'utf8');
+  const ini = Buffer.from('[server]\nhost=127.0.0.1\nmode=unified-ini\n', 'utf8');
+  const binary = Buffer.from([0x00, 0x01, 0x02, 0x03, 0xff, 0xfe, 0x00, 0x10]);
+  const origin = await listen(new Map([
+    ['events.jsonl', jsonl],
+    ['stream.ndjson', ndjson],
+    ['events-noext', ndjson],
+    ['config.ini', ini],
+    ['opaque.bin', binary]
+  ]));
   t.after(() => origin.close());
   const previousPrivate = process.env.RAW_AGENT_WEB_FETCH_ALLOW_PRIVATE;
   process.env.RAW_AGENT_WEB_FETCH_ALLOW_PRIVATE = '1';
@@ -324,10 +342,60 @@ test('jsonl uploaded with application/octet-stream extracts unified head via bas
     if (previousPrivate === undefined) delete process.env.RAW_AGENT_WEB_FETCH_ALLOW_PRIVATE;
     else process.env.RAW_AGENT_WEB_FETCH_ALLOW_PRIVATE = previousPrivate;
   });
-  const rows = await uploadThree(env, origin, 'events.jsonl', bytes, 'application/octet-stream');
-  assertUnified(rows, bytes);
-  for (const row of rows) {
+
+  const jsonlRows = await uploadThree(env, origin, 'events.jsonl', jsonl, 'application/octet-stream');
+  const ndjsonRows = await uploadThree(env, origin, 'stream.ndjson', ndjson, 'application/x-ndjson');
+  const mimeOnlyJsonlRows = await uploadThree(env, origin, 'events-noext', ndjson, 'application/x-ndjson; charset=utf-8');
+  const iniRows = await uploadThree(env, origin, 'config.ini', ini, 'application/octet-stream');
+  const binRows = await uploadThree(env, origin, 'opaque.bin', binary, 'application/octet-stream');
+
+  assertUnified(jsonlRows, jsonl);
+  assertUnified(ndjsonRows, ndjson);
+  assertUnified(mimeOnlyJsonlRows, ndjson);
+  assertUnified(iniRows, ini);
+  assertUnified(binRows, binary);
+
+  for (const row of jsonlRows) {
+    assert.equal(row.kind, 'rawtext');
+    assert.equal(row.status, 'ready');
     assert.equal(row.structure?.extractor, 'jsonl');
     assert.match(row.headPreview ?? '', /first-jsonl/);
+  }
+  for (const row of [...ndjsonRows, ...mimeOnlyJsonlRows]) {
+    assert.equal(row.kind, 'rawtext');
+    assert.equal(row.status, 'ready');
+    assert.equal(row.structure?.extractor, 'jsonl');
+    assert.match(row.headPreview ?? '', /beta-ndjson/);
+  }
+  for (const row of iniRows) {
+    assert.equal(row.kind, 'rawtext');
+    assert.equal(row.status, 'ready');
+    assert.equal(row.structure?.extractor, 'text');
+    assert.match(row.headPreview ?? '', /unified-ini/);
+  }
+  for (const row of binRows) {
+    assert.equal(row.kind, 'unsupported');
+    assert.equal(row.status, 'degraded');
+    assert.equal(row.statusReason, 'binary_text_unsupported');
+    assert.equal(row.structure?.extractor, 'none');
+  }
+
+  // Verify card, read_chat_attachment and search_chat_attachment work across base64, stream and small URL for jsonl/ndjson/ini.
+  const reader = chatAttachmentTool(env.runtime.store);
+  const searcher = searchChatAttachmentTool(env.runtime.store);
+  for (const [rows, needle] of [
+    [jsonlRows, 'second-jsonl'],
+    [ndjsonRows, 'beta-ndjson'],
+    [iniRows, 'unified-ini']
+  ]) {
+    for (const row of rows) {
+      env.runtime.sendUserMessage(env.session.id, `inspect ${row.fileName}`, { attachmentIds: [row.id] });
+      const read = await reader.execute(toolCtx(env), { id: row.id, startLine: 1, lineCount: 5 });
+      assert.equal(read.ok, true, read.content);
+      assert.match(read.content, new RegExp(needle));
+      const found = await searcher.execute(toolCtx(env), { id: row.id, query: needle });
+      assert.equal(found.ok, true, found.content);
+      assert.match(found.content, new RegExp(needle));
+    }
   }
 });

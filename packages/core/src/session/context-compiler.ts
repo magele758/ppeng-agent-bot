@@ -153,6 +153,31 @@ function legacyRowsForSession(
   return found ? rows : undefined;
 }
 
+function trimmedMeta(value: unknown): string | undefined {
+  return typeof value === 'string' ? value.trim() || undefined : undefined;
+}
+
+function recallIdentity(
+  session: SessionRecord,
+  store: CompileTurnAppendixInput['store'],
+  botAgentId: string | undefined
+): { userId?: string; tenantId?: string } {
+  const identityStore = store as SqliteStateStore;
+  const principal =
+    botAgentId && typeof store?.setDaemonControl === 'function'
+      ? principalFromSession(identityStore, session)
+      : undefined;
+  const metaUserId = trimmedMeta(session.metadata?.userId);
+  const metaTenantId = trimmedMeta(session.metadata?.tenantId);
+  if (session.mode === 'subagent') {
+    if (!botAgentId) return {};
+    return { userId: principal?.userId ?? metaUserId, tenantId: metaTenantId };
+  }
+  const userId = principal?.userId ?? metaUserId ?? (process.env.RAW_AGENT_DEFAULT_USER_ID?.trim() || undefined);
+  const tenantId = metaTenantId ?? (process.env.RAW_AGENT_DEFAULT_TENANT_ID?.trim() || undefined);
+  return { userId, tenantId };
+}
+
 function recallInput(input: CompileTurnAppendixInput): RecallContext | RecallSources | null {
   if (runProfileFromSession(input.session).persistentMemory === 'off') return null;
   const settings = resolveMemorySettings(input.store);
@@ -182,16 +207,8 @@ function recallInput(input: CompileTurnAppendixInput): RecallContext | RecallSou
     return { userProfile: '', core: '', working, workingFile: '' };
   }
 
-  const identityStore = input.store as SqliteStateStore;
-  const principal = resolveBotMemoryAgentId(input.session, input.store) && typeof input.store?.setDaemonControl === 'function' ? principalFromSession(identityStore, input.session) : undefined;
-  const userId = principal?.userId ?? (
-    typeof input.session.metadata?.userId === 'string'
-      ? input.session.metadata.userId
-      : process.env.RAW_AGENT_DEFAULT_USER_ID?.trim() || undefined);
-  const tenantId =
-    typeof input.session.metadata?.tenantId === 'string'
-      ? input.session.metadata.tenantId
-      : process.env.RAW_AGENT_DEFAULT_TENANT_ID?.trim() || undefined;
+  const botAgentId = resolveBotMemoryAgentId(input.session, input.store);
+  const { userId, tenantId } = recallIdentity(input.session, input.store, botAgentId);
 
   const parentSessionId = resolveSubagentMemoryAccess(input.session, input.store)?.parentSessionId;
   const sessionIds = parentSessionId ? [input.session.id, parentSessionId] : [input.session.id];
@@ -213,7 +230,7 @@ function recallInput(input: CompileTurnAppendixInput): RecallContext | RecallSou
     sessionId: input.session.id,
     sessionRows: legacyRowsForSession(input.store, sessionIds),
     alsoSessionIds: parentSessionId ? [parentSessionId] : undefined,
-    agentId: resolveBotMemoryAgentId(input.session, input.store),
+    agentId: botAgentId,
     workingLogPath: input.stateDir && !hasRevokedSharedContext(input.store ?? {}, input.session.id)
       ? workingLogPath(input.stateDir, input.session.id) : undefined,
     stateDir: input.stateDir,

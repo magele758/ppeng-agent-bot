@@ -7,7 +7,7 @@
  * model call path.
  */
 import { readdirSync, rmSync } from 'node:fs';
-import { resolve, sep } from 'node:path';
+import { dirname, resolve, sep } from 'node:path';
 import type { Logger } from '../logger.js';
 import type { AttachmentRecord } from '../ingestion/attachment-ingest-service.js';
 import { createId, nowIso } from '../id.js';
@@ -37,6 +37,25 @@ function pruneUnretainedImages(targetDir: string, retainedAbs: ReadonlySet<strin
     }
   }
   if (readdirSync(targetDir).length === 0) rmSync(targetDir, { recursive: true, force: true });
+}
+
+/** Remove unreferenced physical image files under <stateDir>/images/ and prune emptied directories. */
+export function removeUnreferencedImageFiles(stateDir: string, relPaths: readonly string[]): void {
+  const imagesRoot = resolve(stateDir, 'images');
+  for (const rel of relPaths) {
+    const abs = resolve(stateDir, rel);
+    if (!abs.startsWith(imagesRoot + sep)) continue;
+    try {
+      rmSync(abs, { force: true });
+      let dir = dirname(abs);
+      while (dir.startsWith(imagesRoot + sep) && readdirSync(dir).length === 0) {
+        rmSync(dir, { recursive: true, force: true });
+        dir = dirname(dir);
+      }
+    } catch {
+      /* best effort */
+    }
+  }
 }
 
 /**
@@ -88,7 +107,8 @@ export class ImageIngestService {
       buffer: input.buffer,
       mimeType: input.mimeType,
       sourceType: input.sourceUrl ? 'url' : 'upload',
-      sourceUrl: input.sourceUrl
+      sourceUrl: input.sourceUrl,
+      requireSession: true
     });
   }
 
@@ -112,8 +132,14 @@ export class ImageIngestService {
     if (!session) throw new NotFoundError('Session', sessionId);
     const maxBytes = envInt(process.env, 'RAW_AGENT_IMAGE_MAX_BYTES', 12_000_000);
     const timeoutMs = envInt(process.env, 'RAW_AGENT_IMAGE_FETCH_TIMEOUT_MS', 30_000);
-    const { buffer, mimeType } = await fetchImageFromUrl(imageUrl, maxBytes, timeoutMs, signal);
-    return this.ingestBuffer(sessionId, { buffer, mimeType, sourceUrl: imageUrl });
+    let fetched: { buffer: Buffer; mimeType: string };
+    try {
+      fetched = await fetchImageFromUrl(imageUrl, maxBytes, timeoutMs, signal);
+    } catch (err) {
+      if (!this.ctx.store.getSession(sessionId)) throw new NotFoundError('Session', sessionId);
+      throw err;
+    }
+    return this.ingestBuffer(sessionId, { buffer: fetched.buffer, mimeType: fetched.mimeType, sourceUrl: imageUrl });
   }
 
   /**

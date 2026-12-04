@@ -6,7 +6,7 @@ import test from 'node:test';
 import { RawAgentRuntime, createMockLlm, mockText } from '../dist/exports/public.js';
 import { MemorySuppressedError } from '../dist/memory/deletion-suppression.js';
 import { DIALOGUE_EXTRACT_SYSTEM } from '../dist/memory/memory-dialogue-extract.js';
-import { clearDreamThrottleForTest, dreamNowForUser, dreamRunKey } from '../dist/memory/memory-dreamer.js';
+import { clearDreamThrottleForTest, dreamNowForUser, dreamRunKey, latestDreamRun } from '../dist/memory/memory-dreamer.js';
 import { writeMemorySettings } from '../dist/memory/memory-settings.js';
 import { compileTurnAppendix } from '../dist/session/context-compiler.js';
 import { createToolServices } from '../dist/runtime/tool-services.js';
@@ -221,8 +221,10 @@ test('assembled loop resolves image media within its session [AC:file-multiimage
   assert.equal(await call.resolveMediaDataUrl({ ...part, assetId: foreign.id }), undefined);
 });
 
-test('ownerless ordinary subagent stays isolated from RAW_AGENT_DEFAULT_USER_ID cross-session memory [AC:file-multiimage-session-memory#AC-4]', async (t) => {
-  const { store, memory, tool } = fixture(t);
+test('ownerless ordinary subagent stays isolated from RAW_AGENT_DEFAULT_USER_ID cross-session memory across tools, recall, and turn-end [AC:file-multiimage-session-memory#AC-4]', async (t) => {
+  const model = createMockLlm([mockText(summary)]);
+  const prompts = completion(model, '不应写入默认用户的子代理偏好');
+  const { dir, runtime, store, memory, ask, tool } = fixture(t, model);
   const prevUser = process.env.RAW_AGENT_DEFAULT_USER_ID;
   const prevTenant = process.env.RAW_AGENT_DEFAULT_TENANT_ID;
   process.env.RAW_AGENT_DEFAULT_USER_ID = 'default-owner';
@@ -234,7 +236,15 @@ test('ownerless ordinary subagent stays isolated from RAW_AGENT_DEFAULT_USER_ID 
     else process.env.RAW_AGENT_DEFAULT_TENANT_ID = prevTenant;
   });
 
-  const seeded = memory.set({
+  memory.upsertUserProfile({
+    userId: 'default-owner',
+    displayName: '默认管理员',
+    bio: '敏感画像',
+    facts: ['默认用户专属画像事实'],
+    preferences: ['默认用户专属画像偏好']
+  });
+  const otherChat = store.createSession({ title: 'other-chat', mode: 'chat', agentId: 'general', metadata: {} });
+  const seededUser = memory.set({
     scope: 'user.memory',
     userId: 'default-owner',
     tenantId: 'default-tenant',
@@ -242,23 +252,114 @@ test('ownerless ordinary subagent stays isolated from RAW_AGENT_DEFAULT_USER_ID 
     key: 'secret:default',
     value: '默认用户的跨会话私密偏好'
   });
+  const seededTeam = memory.set({
+    scope: 'team.memory',
+    userId: 'default-owner',
+    tenantId: 'default-tenant',
+    namespace: 'default',
+    key: 'secret:team',
+    value: '默认团队的跨会话机密'
+  });
+  const seededOwnerlessOther = memory.set({
+    scope: 'user.memory',
+    sessionId: otherChat.id,
+    namespace: 'default',
+    key: 'secret:other-session',
+    value: '别的无主会话的私密记录'
+  });
+
   const subagent = store.createSession({ title: 'plain-subagent', mode: 'subagent', agentId: 'general', metadata: {} });
-  const got = await tool(subagent, 'memory_get', { scope: 'user', namespace: 'semantic' });
-  assert.equal(got.ok, true);
-  assert.doesNotMatch(got.content, /默认用户的跨会话私密偏好/);
-  const searched = await tool(subagent, 'memory_search', { scope: 'user', query: '私密偏好' });
-  assert.equal(searched.ok, true);
-  assert.deepEqual(JSON.parse(searched.content).matches, []);
-  const readById = await tool(subagent, 'memory_read', { scope: 'user', id: seeded.id });
-  assert.equal(readById.ok, false);
+  const ownRow = memory.set({
+    scope: 'user.memory',
+    sessionId: subagent.id,
+    namespace: 'default',
+    key: 'own:note',
+    value: '子代理自己的本会话笔记'
+  });
+
+  for (const scope of ['user', 'team', 'project']) {
+    const got = await tool(subagent, 'memory_get', { scope });
+    assert.equal(got.ok, true);
+    assert.doesNotMatch(got.content, /默认用户的跨会话私密偏好|默认团队的跨会话机密|别的无主会话的私密记录/);
+    if (scope === 'user') assert.match(got.content, /子代理自己的本会话笔记/);
+
+    const searched = await tool(subagent, 'memory_search', { scope, query: '私密偏好 机密 私密记录' });
+    assert.equal(searched.ok, true);
+    assert.deepEqual(JSON.parse(searched.content).matches, []);
+  }
+
+  // Omitted scope search sees only the subagent's own session memory, never cross-session rows.
+  const ownSearch = await tool(subagent, 'memory_search', { query: '本会话笔记' });
+  assert.equal(ownSearch.ok, true);
+  assert.equal(JSON.parse(ownSearch.content).matches.length, 1);
+  const allScopeMiss = await tool(subagent, 'memory_search', { query: '私密偏好' });
+  assert.deepEqual(JSON.parse(allScopeMiss.content).matches, []);
+
+  // Real memory_read refs must deny foreign/default-user rows and allow own session row.
+  for (const [scope, row] of [['user', seededUser], ['team', seededTeam], ['user', seededOwnerlessOther]]) {
+    const denied = await tool(subagent, 'memory_read', { ref: `memory:${scope}:${encodeURIComponent(row.id)}` });
+    assert.equal(denied.ok, false, `must deny ${scope}:${row.id}`);
+    assert.equal(JSON.parse(denied.content).error_code, 'SOURCE_UNAVAILABLE');
+  }
+  const ownRead = await tool(subagent, 'memory_read', { ref: `memory:user:${encodeURIComponent(ownRow.id)}` });
+  assert.equal(ownRead.ok, true);
+  assert.equal(JSON.parse(ownRead.content).text, '子代理自己的本会话笔记');
+
+  // Fallback listAgentMemory path (without getAgentMemoryById) also enforces sessionId isolation.
+  const baseServices = createToolServices({ store, stateDir: dir });
+  const fallbackTools = createMemoryTools({ ...baseServices, getAgentMemoryById: undefined });
+  const fallbackRead = fallbackTools.find((tItem) => tItem.name === 'memory_read');
+  const fallbackDenied = await fallbackRead.execute(
+    { session: subagent, stateDir: dir, repoRoot: dir },
+    { ref: `memory:user:${encodeURIComponent(seededUser.id)}` }
+  );
+  assert.equal(fallbackDenied.ok, false);
+
+  // memory_prefetch and memory_set must not borrow RAW_AGENT_DEFAULT_USER_ID.
+  const prefetched = await tool(subagent, 'memory_prefetch', { query: '私密偏好' });
+  assert.doesNotMatch(prefetched.content, /默认用户的跨会话私密偏好|默认团队的跨会话机密/);
+  assert.equal((await tool(subagent, 'memory_set', { scope: 'user', key: 'sub.only', value: '子代理局部写入' })).ok, true);
+  assert.equal(
+    memory.search({ scope: 'user.memory', userId: 'default-owner', tenantId: 'default-tenant', limit: 20 })
+      .some((r) => r.key === 'sub.only'),
+    false
+  );
+
+  // Automatic turn recall (compileTurnAppendix) must not inject default user's profile or facts into ownerless subagent.
+  const appendix = ask(subagent, '私密偏好');
+  assert.doesNotMatch(appendix, /默认管理员|默认用户专属画像事实|默认用户的跨会话私密偏好/);
+
+  // Non-bot subagent even with explicit userId metadata remains session-bound on tools.
+  const namedSub = store.createSession({
+    title: 'named-plain-subagent',
+    mode: 'subagent',
+    agentId: 'general',
+    metadata: { userId: 'default-owner', tenantId: 'default-tenant' }
+  });
+  assert.doesNotMatch((await tool(namedSub, 'memory_get', { scope: 'user' })).content, /默认用户的跨会话私密偏好/);
+  assert.deepEqual(JSON.parse((await tool(namedSub, 'memory_search', { scope: 'user', query: '私密偏好' })).content).matches, []);
+  const namedDenied = await tool(namedSub, 'memory_read', { ref: `memory:user:${encodeURIComponent(seededUser.id)}` });
+  assert.equal(namedDenied.ok, false);
+
+  // Turn-end auto-extraction on an ownerless subagent must not write to RAW_AGENT_DEFAULT_USER_ID.
+  await runTurn(runtime, subagent, '请记住我叫子代理测试名。');
+  await new Promise((r) => setTimeout(r, 80));
+  assert.deepEqual(prompts, []);
+  assert.equal(
+    memory.search({ scope: 'user.memory', userId: 'default-owner', tenantId: 'default-tenant', limit: 20 })
+      .some((r) => r.value.includes('子代理测试名')),
+    false
+  );
 });
 
-test('auto-dreamer isolates throttling, dream runs, and journals across tenants for the same userId [AC:file-multiimage-session-memory#AC-4]', async (t) => {
+test('auto-dreamer isolates throttling, daily run claims, error retries, journals, and runtime turn-end across tenants for the same userId [AC:file-multiimage-session-memory#AC-4]', async (t) => {
   clearDreamThrottleForTest();
   t.after(() => clearDreamThrottleForTest());
   const { dir, store, memory } = fixture(t);
   writeMemorySettings(store, { dreamerEnabled: true });
   const dialogue = 'user: 请记住我喜欢用清单回复\nuser: 每次交付都要附带检查项\nuser: 偏好中文输出';
+
+  // 1. Tenant A processes; immediate repeat for Tenant A is throttled; Tenant B & tenantless still process.
   const rA = await dreamNowForUser({
     store: memory,
     userId: 'shared-u',
@@ -268,6 +369,18 @@ test('auto-dreamer isolates throttling, dream runs, and journals across tenants 
     stateDir: dir,
     completeText: async () => JSON.stringify({ facts: [{ category: 'preference', content: '租户A专属偏好', importance: 0.9 }] })
   });
+  assert.equal(rA, 'processed');
+  const rAThrottled = await dreamNowForUser({
+    store: memory,
+    userId: 'shared-u',
+    tenantId: 'tenant-a',
+    messagesText: dialogue,
+    settingsStore: store,
+    stateDir: dir,
+    completeText: async () => JSON.stringify({ facts: [{ category: 'preference', content: '不应被限流放行', importance: 0.9 }] })
+  });
+  assert.equal(rAThrottled, 'throttled');
+
   const rB = await dreamNowForUser({
     store: memory,
     userId: 'shared-u',
@@ -277,12 +390,93 @@ test('auto-dreamer isolates throttling, dream runs, and journals across tenants 
     stateDir: dir,
     completeText: async () => JSON.stringify({ facts: [{ category: 'preference', content: '租户B专属偏好', importance: 0.9 }] })
   });
-  assert.equal(rA, 'processed');
+  const rGlobal = await dreamNowForUser({
+    store: memory,
+    userId: 'shared-u',
+    messagesText: dialogue,
+    settingsStore: store,
+    stateDir: dir,
+    completeText: async () => JSON.stringify({ facts: [{ category: 'preference', content: '全局无租户偏好', importance: 0.9 }] })
+  });
   assert.equal(rB, 'processed');
-  const runA = memory.latestDreamRun(dreamRunKey('shared-u', { tenantId: 'tenant-a' }));
-  const runB = memory.latestDreamRun(dreamRunKey('shared-u', { tenantId: 'tenant-b' }));
+  assert.equal(rGlobal, 'processed');
+
+  // 2. After clearing throttle, Tenant A's daily claim is exhausted ('skipped'), while Tenant C still claims cleanly.
+  clearDreamThrottleForTest();
+  const rASkipped = await dreamNowForUser({
+    store: memory,
+    userId: 'shared-u',
+    tenantId: 'tenant-a',
+    messagesText: dialogue,
+    settingsStore: store,
+    stateDir: dir,
+    completeText: async () => JSON.stringify({ facts: [{ category: 'preference', content: '不应重复占额', importance: 0.9 }] })
+  });
+  assert.equal(rASkipped, 'skipped');
+  const rC = await dreamNowForUser({
+    store: memory,
+    userId: 'shared-u',
+    tenantId: 'tenant-c',
+    messagesText: dialogue,
+    settingsStore: store,
+    stateDir: dir,
+    completeText: async () => JSON.stringify({ facts: [{ category: 'preference', content: '租户C专属偏好', importance: 0.9 }] })
+  });
+  assert.equal(rC, 'processed');
+
+  // 3. latestDreamRun (both helper and store method) stays strictly isolated per tenant.
+  const runA = latestDreamRun(memory, 'shared-u', { tenantId: 'tenant-a' });
+  const runB = memory.latestDreamRun('shared-u', 'tenant-b');
+  const runGlobal = latestDreamRun(memory, 'shared-u');
   assert.match(runA?.journal ?? '', /租户A专属偏好/);
-  assert.doesNotMatch(runA?.journal ?? '', /租户B专属偏好/);
+  assert.doesNotMatch(runA?.journal ?? '', /租户B专属偏好|全局无租户偏好/);
   assert.match(runB?.journal ?? '', /租户B专属偏好/);
-  assert.doesNotMatch(runB?.journal ?? '', /租户A专属偏好/);
+  assert.doesNotMatch(runB?.journal ?? '', /租户A专属偏好|全局无租户偏好/);
+  assert.match(runGlobal?.journal ?? '', /全局无租户偏好/);
+  assert.doesNotMatch(runGlobal?.journal ?? '', /租户A专属偏好|租户B专属偏好/);
+
+  // 4. Direct store.claimDreamRun isolates tenants and retries cleanly after an 'error' run.
+  const today = new Date().toISOString().slice(0, 10);
+  const directErr = memory.claimDreamRun({ userId: 'retry-u', tenantId: 'tenant-err', dreamDate: today });
+  assert.ok(directErr);
+  memory.finishDreamRun(directErr.id, { status: 'error', factsCount: 0, summary: 'transient' });
+  const retried = memory.claimDreamRun({ userId: 'retry-u', tenantId: 'tenant-err', dreamDate: today });
+  assert.equal(retried?.id, directErr.id);
+  assert.equal(retried?.status, 'running');
+  const otherTenantClaim = memory.claimDreamRun({ userId: 'retry-u', tenantId: 'tenant-ok', dreamDate: today });
+  assert.ok(otherTenantClaim && otherTenantClaim.id !== directErr.id);
+
+  // 5. Real runtime automatic turn-end dreaming isolates two tenants sharing the same userId.
+  clearDreamThrottleForTest();
+  const rtModel = createMockLlm(Array.from({ length: 6 }, () => mockText(summary)));
+  rtModel.completeText = async ({ system, user }) => {
+    if (system !== DIALOGUE_EXTRACT_SYSTEM) return '{"met":true}';
+    const content = user.includes('北极星租户') ? '北极星租户自动梦境事实' : '南十字租户自动梦境事实';
+    return JSON.stringify({ facts: [{ category: 'preference', content, importance: 0.9 }] });
+  };
+  const rtEnv = fixture(t, rtModel);
+  writeMemorySettings(rtEnv.store, { curatorMode: 'inline', minTaskTools: 0, dreamerEnabled: true, dialogueExtract: false });
+  const sessAlpha = rtEnv.session({ userId: 'auto-shared', tenantId: 'alpha' });
+  const sessBeta = rtEnv.session({ userId: 'auto-shared', tenantId: 'beta' });
+  for (const line of ['北极星租户偏好一', '北极星租户偏好二', '北极星租户偏好三']) {
+    await runTurn(rtEnv.runtime, sessAlpha, line);
+  }
+  const autoAlpha = await waitFor(() => {
+    const cur = latestDreamRun(rtEnv.memory, 'auto-shared', { tenantId: 'alpha' });
+    return cur?.status === 'completed' ? cur : null;
+  }, { timeoutMs: 2000 });
+  assert.match(autoAlpha?.journal ?? '', /北极星租户自动梦境事实/);
+
+  for (const line of ['南十字租户偏好一', '南十字租户偏好二', '南十字租户偏好三']) {
+    await runTurn(rtEnv.runtime, sessBeta, line);
+  }
+  const autoBeta = await waitFor(() => {
+    const cur = latestDreamRun(rtEnv.memory, 'auto-shared', { tenantId: 'beta' });
+    return cur?.status === 'completed' ? cur : null;
+  }, { timeoutMs: 2000 });
+  assert.match(autoBeta?.journal ?? '', /南十字租户自动梦境事实/);
+  assert.doesNotMatch(autoBeta?.journal ?? '', /北极星租户/);
+  assert.doesNotMatch(autoAlpha?.journal ?? '', /南十字租户/);
+  assert.equal(existsSync(join(rtEnv.dir, 'memory-journals', 'auto-shared', 'tenant-alpha', `${autoAlpha.dreamDate}.md`)), true);
+  assert.equal(existsSync(join(rtEnv.dir, 'memory-journals', 'auto-shared', 'tenant-beta', `${autoBeta.dreamDate}.md`)), true);
 });

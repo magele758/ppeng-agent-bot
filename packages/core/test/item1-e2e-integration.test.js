@@ -113,6 +113,10 @@ async function startUpstream() {
       const facts = userText.includes(intro) ? [
         { category: 'fact', content: memoryValue, importance: 0.95 },
         { category: 'preference', content: '用户偏好用中文清单回答', importance: 0.9 }
+      ] : userText.includes('tenant-alpha-marker') ? [
+        { category: 'preference', content: '租户Alpha专属梦境事实', importance: 0.9 }
+      ] : userText.includes('tenant-beta-marker') ? [
+        { category: 'preference', content: '租户Beta专属梦境事实', importance: 0.9 }
       ] : [];
       message = { content: JSON.stringify({ facts }) };
     } else if (system?.startsWith('Summarize the conversation state for continuation.')) {
@@ -435,4 +439,85 @@ test('HTTP uploads, compaction, restart, fork and cross-session memory [AC:file-
   ] });
   assert.doesNotMatch(wireText(afterDeletion.first), /小明/);
   assert.deepEqual(afterDeletion.results.get(0).matches, []);
+});
+
+test('HTTP image-only steer enters subagent with pixels, subagent follow-up image works, and dream-now isolates tenants [AC:file-multiimage-session-memory#AC-2] [AC:file-multiimage-session-memory#AC-4] [AC:file-multiimage-session-memory#AC-5]', { timeout: 30_000 }, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'item1-e2e-audit-'));
+  const stateDir = join(root, 'state');
+  let upstream;
+  let daemon;
+  t.after(async () => {
+    try {
+      await daemon?.close();
+    } finally {
+      try {
+        await upstream?.close();
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  });
+  upstream = await startUpstream();
+  daemon = await startDaemon(root, stateDir, upstream);
+  await http(daemon, '/api/memory/settings', { method: 'PATCH', body: { dreamerEnabled: true } });
+
+  const parentId = await createSession(daemon, 'Steer parent');
+  const firstBytes = png([12, 34, 56]);
+  const followBytes = png([98, 76, 54]);
+  const { asset: firstImg } = await http(daemon, `${sessionPath(parentId)}/images/ingest-base64`, {
+    method: 'POST', status: 201, body: { dataBase64: firstBytes.toString('base64'), mimeType: 'image/png' }
+  });
+
+  const beforeSteerCalls = upstream.requests.length;
+  const steerResp = await http(daemon, `${sessionPath(parentId)}/steer`, {
+    method: 'POST',
+    body: { imageAssetIds: [firstImg.id], steerMode: 'subagent' }
+  });
+  assert.equal(steerResp.ok, true);
+  assert.notEqual(steerResp.status, 'rejected');
+
+  const child = await waitFor(() =>
+    daemon.runtime.listSessions().find((s) => s.parentSessionId === parentId && s.mode === 'subagent')
+  );
+  await waitFor(() => upstream.requests.length > beforeSteerCalls);
+  const openingWire = latestUser(upstream.requests[beforeSteerCalls]);
+  assert.ok(wireImages(openingWire).includes(pngUrl(firstBytes)), 'image-only steer subagent must receive image_url, not just placeholder');
+
+  // Follow up with a new image directly on the subagent over HTTP.
+  const { asset: followImg } = await http(daemon, `${sessionPath(child.id)}/images/ingest-base64`, {
+    method: 'POST', status: 201, body: { dataBase64: followBytes.toString('base64'), mimeType: 'image/png' }
+  });
+  const beforeFollowCalls = upstream.requests.length;
+  await http(daemon, `${sessionPath(child.id)}/messages`, {
+    method: 'POST',
+    body: { message: '请对比这张跟进图', imageAssetIds: [followImg.id] }
+  });
+  const followWire = latestUser(upstream.requests[beforeFollowCalls]);
+  assert.ok(wireImages(followWire).includes(pngUrl(followBytes)), 'subagent HTTP follow-up image must reach upstream');
+
+  // Cross-tenant POST /api/memory/dream-now isolates quotas and returned latest dream run.
+  const dreamA = await http(daemon, '/api/memory/dream-now', {
+    method: 'POST',
+    body: {
+      userId: 'http-shared-u',
+      tenantId: 'tenant-alpha',
+      messagesText: 'user: 我叫小甲\nuser: 偏好使用精简要点回复\nuser: 喜欢上午讨论方案'
+    }
+  });
+  const dreamB = await http(daemon, '/api/memory/dream-now', {
+    method: 'POST',
+    body: {
+      userId: 'http-shared-u',
+      tenantId: 'tenant-beta',
+      messagesText: 'user: 我叫小乙\nuser: 偏好使用表格对比回复\nuser: 喜欢下午复盘进展'
+    }
+  });
+  assert.equal(dreamA.result, 'processed');
+  assert.equal(dreamB.result, 'processed');
+  assert.equal(dreamA.run?.tenantId, 'tenant-alpha');
+  assert.equal(dreamB.run?.tenantId, 'tenant-beta');
+  assert.match(dreamA.run?.journal ?? '', /小甲/);
+  assert.doesNotMatch(dreamA.run?.journal ?? '', /小乙/);
+  assert.match(dreamB.run?.journal ?? '', /小乙/);
+  assert.doesNotMatch(dreamB.run?.journal ?? '', /小甲/);
 });

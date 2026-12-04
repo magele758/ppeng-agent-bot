@@ -942,6 +942,15 @@ export class AgentMemoryStore {
 
   // ── Dreamer runs ──
 
+  private scopedDreamUserKey(userId: string, tenantId?: string): string {
+    const uid = (userId || '').trim();
+    const tid = tenantId?.trim() || '';
+    if (!tid || uid.includes('::tenant:')) return uid;
+    const botIdx = uid.indexOf('::bot:');
+    if (botIdx >= 0) return `${uid.slice(0, botIdx)}::tenant:${tid}${uid.slice(botIdx)}`;
+    return `${uid}::tenant:${tid}`;
+  }
+
   claimDreamRun(input: {
     userId: string;
     tenantId?: string;
@@ -949,24 +958,20 @@ export class AgentMemoryStore {
     force?: boolean;
   }): MemoryDreamRun | null {
     const now = nowIso();
-    if (input.force) {
-      const existing = this.db
-        .prepare(`SELECT id FROM memory_dream_runs WHERE user_id = ? AND dream_date = ?`)
-        .get(input.userId, input.dreamDate) as { id: string } | undefined;
-      if (existing) {
-        this.db
-          .prepare(
-            `UPDATE memory_dream_runs SET status = 'running', started_at = ?, finished_at = NULL,
-             facts_count = 0, summary = NULL, journal = NULL WHERE id = ?`
-          )
-          .run(now, existing.id);
-        return this.getDreamRun(existing.id);
-      }
-    } else {
-      const existing = this.db
-        .prepare(`SELECT id, status FROM memory_dream_runs WHERE user_id = ? AND dream_date = ?`)
-        .get(input.userId, input.dreamDate) as { id: string; status: string } | undefined;
-      if (existing && existing.status !== 'error') return null;
+    const tenantId = input.tenantId?.trim() || undefined;
+    const key = this.scopedDreamUserKey(input.userId, tenantId);
+    const existing = this.db
+      .prepare(`SELECT id, status FROM memory_dream_runs WHERE user_id = ? AND dream_date = ?`)
+      .get(key, input.dreamDate) as { id: string; status: string } | undefined;
+    if (existing) {
+      if (!input.force && existing.status !== 'error') return null;
+      this.db
+        .prepare(
+          `UPDATE memory_dream_runs SET tenant_id = ?, status = 'running', started_at = ?, finished_at = NULL,
+           facts_count = 0, summary = NULL, journal = NULL WHERE id = ?`
+        )
+        .run(tenantId ?? null, now, existing.id);
+      return this.getDreamRun(existing.id);
     }
     const id = createId('mdream');
     this.db
@@ -975,7 +980,7 @@ export class AgentMemoryStore {
            (id, user_id, tenant_id, dream_date, status, facts_count, started_at)
          VALUES (?, ?, ?, ?, 'running', 0, ?)`
       )
-      .run(id, input.userId, input.tenantId ?? null, input.dreamDate, now);
+      .run(id, key, tenantId ?? null, input.dreamDate, now);
     return this.getDreamRun(id);
   }
 
@@ -997,10 +1002,11 @@ export class AgentMemoryStore {
       .run(patch.status, patch.factsCount, patch.summary ?? null, patch.journal ?? null, nowIso(), id);
   }
 
-  latestDreamRun(userId: string): MemoryDreamRun | null {
+  latestDreamRun(userId: string, tenantId?: string): MemoryDreamRun | null {
+    const key = this.scopedDreamUserKey(userId, tenantId);
     const row = this.db
       .prepare(`SELECT * FROM memory_dream_runs WHERE user_id = ? ORDER BY started_at DESC LIMIT 1`)
-      .get(userId) as Record<string, unknown> | undefined;
+      .get(key) as Record<string, unknown> | undefined;
     return row ? mapDreamRow(row) : null;
   }
 

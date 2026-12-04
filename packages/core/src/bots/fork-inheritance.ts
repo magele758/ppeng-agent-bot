@@ -15,6 +15,7 @@ const FENCE_BLOCK = /«external [\s\S]*?«end external»/g;
 export interface ImageBindStore {
   getImageAsset(id: string): ImageAssetRecord | undefined;
   createImageAsset(asset: ImageAssetRecord): ImageAssetRecord;
+  getAttachment?(id: string): { sessionId: string; imageAssetId?: string } | undefined;
 }
 
 /** Task text with attachment fences removed so file bodies stay out of the prompt. */
@@ -139,6 +140,47 @@ export function bindInheritedImages(
   return bound;
 }
 
+function attachmentImagePart(
+  store: ImageBindStore,
+  parentSessionId: string,
+  attachmentId: string
+): ImagePart | undefined {
+  const row = store.getAttachment?.(attachmentId);
+  if (!row || row.sessionId !== parentSessionId || !row.imageAssetId) return undefined;
+  const asset = store.getImageAsset(row.imageAssetId);
+  if (!asset || asset.sessionId !== parentSessionId) return undefined;
+  return {
+    type: 'image',
+    assetId: asset.id,
+    mimeType: asset.mimeType,
+    ...(asset.sourceUrl ? { sourceUrl: asset.sourceUrl } : {}),
+    retentionTier: asset.retentionTier
+  };
+}
+
+function expandAttachmentImages(
+  store: ImageBindStore,
+  parentSessionId: string,
+  triggerParts?: readonly MessagePart[]
+): readonly MessagePart[] | undefined {
+  if (!triggerParts?.length || !store.getAttachment) return triggerParts;
+  const out: MessagePart[] = [...triggerParts];
+  const seen = new Set(
+    triggerParts.filter((part): part is ImagePart => part.type === 'image').map((part) => part.assetId)
+  );
+  for (const part of triggerParts) {
+    if (part.type !== 'text') continue;
+    for (const ref of part.attachmentRefs ?? []) {
+      const img = attachmentImagePart(store, parentSessionId, ref.id);
+      if (img && !seen.has(img.assetId)) {
+        seen.add(img.assetId);
+        out.push(img);
+      }
+    }
+  }
+  return out;
+}
+
 export function forkOpeningMessage(input: {
   store: ImageBindStore;
   parentSessionId: string;
@@ -146,11 +188,12 @@ export function forkOpeningMessage(input: {
   taskText: string;
   triggerParts?: readonly MessagePart[];
 }): MessagePart[] {
+  const expanded = expandAttachmentImages(input.store, input.parentSessionId, input.triggerParts);
   const parts = bindInheritedImages(
     input.store,
     input.parentSessionId,
     input.childSessionId,
-    forkOpeningParts(input.taskText, input.triggerParts)
+    forkOpeningParts(input.taskText, expanded)
   );
   return parts.length > 0 ? parts : [{ type: 'text', text: visibleTaskText(input.taskText) }];
 }

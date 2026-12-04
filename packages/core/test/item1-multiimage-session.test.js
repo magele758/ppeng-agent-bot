@@ -4,10 +4,12 @@ import { createServer } from 'node:http';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import { deflateSync } from 'node:zlib';
 import { RawAgentRuntime } from '../dist/index.js';
-import { ValidationError } from '../dist/errors.js';
-import { isImageProcessingAvailable, readImageBuffer } from '../dist/image-assets.js';
+import { NotFoundError, ValidationError } from '../dist/errors.js';
+import { ingestImageAsset, isImageProcessingAvailable, readImageBuffer, reopenImageAsset, touchImageAccess } from '../dist/image-assets.js';
+import { waitFor } from './helpers/settle.js';
 import { withAttachmentContent } from '../dist/ingestion/message-attachments.js';
 import { chatAttachmentTool } from '../dist/tools/chat-attachment-tool.js';
 import { createAdapterFromProvider } from '../dist/model/provider-catalog.js';
@@ -302,68 +304,244 @@ test(`deleteSession 清理 attachments/images/working-logs 目录且不越界 ${
   assert.equal(rt.deleteSession('missing-session'), false);
 });
 
-test('重开图片与后台 retention 并发时不被回写 cold，且按 lastAccessAt LRU 优先保留刚重开的图片 [AC:file-multiimage-session-memory#AC-2]', async (t) => {
+test('重开图片与后台 retention 并发交错控制：同毫秒双 reopen 严格递增，encodeSheet 与 commit 窗口均不回写 cold [AC:file-multiimage-session-memory#AC-2]', async (t) => {
   const { root, rt } = setup(t);
   process.env.RAW_AGENT_IMAGE_HOT_LIMIT = '3';
-  const sid = rt.createChatSession({ title: 'reopen-race' }).id;
-  const atts = await uploadMany(rt, sid, 20, 4);
-  rt.sendUserMessage(sid, 'turn 1 with 4 pics', { attachmentIds: atts.map((a) => a.id) });
+  const sid = rt.createChatSession({ title: 'reopen-race-controlled' }).id;
+  const atts = await uploadMany(rt, sid, 20, 5);
+  rt.sendUserMessage(sid, 'turn 1 with 5 pics', { attachmentIds: atts.map((a) => a.id) });
   await rt.flushImageRetention(sid);
 
-  // Turn 2 has no images; kick off retention concurrently while read_chat_attachment reopens pic-0.
-  rt.sendUserMessage(sid, 'turn 2 reopen pic-0');
   const tool = chatAttachmentTool(rt.store);
-  const readRes = await tool.execute(
-    { workspaceDir: root, stateDir: root, session: rt.store.getSession(sid), store: rt.store },
-    { id: atts[0].id }
-  );
-  assert.equal(readRes.ok, true);
-  await rt.flushImageRetention(sid);
+  const ctx = () => ({ workspaceDir: root, stateDir: root, session: rt.store.getSession(sid), store: rt.store });
 
-  // pic-0 was reopened (lastAccessAt advanced) so concurrent retention must keep pic-0 hot.
-  assert.equal(rt.store.getImageAsset(atts[0].imageAssetId)?.retentionTier, 'hot');
+  // 1. Controlled same-millisecond concurrent readImage calls: prove overlap across await access() and strictly monotonic writes.
+  const targetId = atts[0].imageAssetId;
+  const beforeIso = rt.store.getImageAsset(targetId).lastAccessAt;
+  const fixedNow = Date.parse(beforeIso);
+  const origNow = Date.now;
+  Date.now = () => fixedNow;
 
-  // On turn 3 (another text-only turn), LRU ordering demotes untouched pic-1 before recently reopened pic-0.
-  rt.sendUserMessage(sid, 'turn 3 follow-up');
-  await rt.flushImageRetention(sid);
-  assert.equal(rt.store.getImageAsset(atts[0].imageAssetId)?.retentionTier, 'hot');
-  if (await isImageProcessingAvailable()) {
-    assert.equal(rt.store.getImageAsset(atts[1].imageAssetId)?.retentionTier, 'cold');
+  const events = [];
+  const writtenIso = [];
+  const origGet = rt.store.getImageAsset.bind(rt.store);
+  const origUpdate = rt.store.updateImageAsset.bind(rt.store);
+  rt.store.getImageAsset = (id) => {
+    if (id === targetId) events.push('get');
+    return origGet(id);
+  };
+  rt.store.updateImageAsset = (id, patch) => {
+    if (id === targetId && patch.lastAccessAt) {
+      events.push('update');
+      writtenIso.push(patch.lastAccessAt);
+    }
+    return origUpdate(id, patch);
+  };
+  try {
+    const [r1, r2] = await Promise.all([
+      tool.execute(ctx(), { id: atts[0].id }),
+      tool.execute(ctx(), { id: atts[0].id })
+    ]);
+    assert.equal(r1.ok, true);
+    assert.equal(r2.ok, true);
+    // touchImageAccess under the same frozen clock also advances monotonically.
+    await touchImageAccess(rt.store, targetId);
+  } finally {
+    rt.store.getImageAsset = origGet;
+    rt.store.updateImageAsset = origUpdate;
+    Date.now = origNow;
   }
+  assert.equal(writtenIso.length, 3, 'both concurrent reopens and touchImageAccess must write lastAccessAt');
+  assert.deepEqual(events.slice(0, 2), ['get', 'get'], 'both reopens must overlap before either writes');
+  assert.ok(writtenIso[0] > beforeIso, `first write ${writtenIso[0]} must exceed ${beforeIso}`);
+  assert.ok(writtenIso[1] > writtenIso[0], `second write ${writtenIso[1]} must strictly exceed first ${writtenIso[0]}`);
+  assert.ok(writtenIso[2] > writtenIso[1], `touch write ${writtenIso[2]} must strictly exceed second ${writtenIso[1]}`);
+  assert.equal(rt.store.getImageAsset(targetId).lastAccessAt, writtenIso[2]);
 
-  // Concurrent same-ms readImage calls still monotonically advance lastAccessAt.
-  const [r1, r2] = await Promise.all([
-    tool.execute({ workspaceDir: root, stateDir: root, session: rt.store.getSession(sid), store: rt.store }, { id: atts[0].id }),
-    tool.execute({ workspaceDir: root, stateDir: root, session: rt.store.getSession(sid), store: rt.store }, { id: atts[0].id })
-  ]);
-  assert.equal(r1.ok, true);
-  assert.equal(r2.ok, true);
+  // 2. Deterministic interleaving during encodeSheet: configure keyframe picker HTTP barrier BEFORE
+  // turn 2 triggers background retention, reopen pic-0 while retention is paused mid-encodeSheet,
+  // then release barrier and verify pic-0 stays hot and excluded from contact sheet.
+  if (await isImageProcessingAvailable()) {
+    const sid2 = rt.createChatSession({ title: 'reopen-interleave-encode' }).id;
+    const atts2 = await uploadMany(rt, sid2, 30, 5);
+    rt.sendUserMessage(sid2, 'turn 1 with 5 pics', { attachmentIds: atts2.map((a) => a.id) });
+    await rt.flushImageRetention(sid2);
+
+    let pickerReached;
+    let releasePicker;
+    const pickerHit = new Promise((resolve) => { pickerReached = resolve; });
+    const pickerGate = new Promise((resolve) => { releasePicker = resolve; });
+    const pickerServer = createServer((_req, res) => {
+      pickerReached();
+      pickerGate.then(() => {
+        res.writeHead(200, { 'content-type': 'application/json', connection: 'close' });
+        res.end(JSON.stringify({
+          choices: [{ message: { content: JSON.stringify({ keep: [atts2[0].imageAssetId, atts2[1].imageAssetId] }) } }]
+        }));
+      });
+    });
+    await new Promise((resolve) => pickerServer.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise((resolve) => {
+      pickerServer.close(resolve);
+      pickerServer.closeAllConnections();
+    }));
+    const prevEnv = {
+      modelFlag: process.env.RAW_AGENT_IMAGE_KEYFRAME_MODEL,
+      baseUrl: process.env.RAW_AGENT_BASE_URL,
+      apiKey: process.env.RAW_AGENT_API_KEY,
+      modelName: process.env.RAW_AGENT_MODEL_NAME
+    };
+    process.env.RAW_AGENT_IMAGE_KEYFRAME_MODEL = '1';
+    process.env.RAW_AGENT_BASE_URL = `http://127.0.0.1:${pickerServer.address().port}`;
+    process.env.RAW_AGENT_API_KEY = 'test-key';
+    process.env.RAW_AGENT_MODEL_NAME = 'picker';
+    t.after(() => {
+      for (const [k, name] of [
+        ['modelFlag', 'RAW_AGENT_IMAGE_KEYFRAME_MODEL'],
+        ['baseUrl', 'RAW_AGENT_BASE_URL'],
+        ['apiKey', 'RAW_AGENT_API_KEY'],
+        ['modelName', 'RAW_AGENT_MODEL_NAME']
+      ]) {
+        if (prevEnv[k] === undefined) delete process.env[name];
+        else process.env[name] = prevEnv[k];
+      }
+    });
+
+    // Advance turn so all 5 older pics become eligible; hotLimit=3 leaves extras = [pic0, pic1] for one controlled sweep.
+    rt.store.appendMessage(sid2, 'user', [{ type: 'text', text: 'turn 2 text only' }]);
+    const retentionPromise = rt.flushImageRetention(sid2);
+    await pickerHit;
+    // Retention has selected [atts2[0], atts2[1]] and is paused mid-encodeSheet; reopen atts2[0] now!
+    const reopenedMid = await tool.execute(
+      { workspaceDir: root, stateDir: root, session: rt.store.getSession(sid2), store: rt.store },
+      { id: atts2[0].id }
+    );
+    assert.equal(reopenedMid.ok, true);
+    releasePicker();
+    await retentionPromise;
+
+    assert.equal(rt.store.getImageAsset(atts2[0].imageAssetId)?.retentionTier, 'hot', 'mid-flight reopened image stays hot');
+    assert.equal(rt.store.getImageAsset(atts2[1].imageAssetId)?.retentionTier, 'cold', 'untouched extra is demoted to cold');
+    const sheetId = rt.getSession(sid2).metadata?.imageWarmContactAssetId;
+    const sheet = rt.store.getImageAsset(sheetId);
+    assert.ok(sheet, 'contact sheet must be created for remaining demotable image');
+    assert.ok(!sheet.derivedFromIds.includes(atts2[0].imageAssetId), 'contact sheet must exclude reopened pic0');
+    assert.ok(sheet.derivedFromIds.includes(atts2[1].imageAssetId), 'contact sheet must include demoted pic1');
+
+    // A follow-up sweep obeys LRU recency: demotes untouched pic2 before recently-reopened pic0.
+    process.env.RAW_AGENT_IMAGE_KEYFRAME_MODEL = '0';
+    await rt.flushImageRetention(sid2);
+    assert.equal(rt.store.getImageAsset(atts2[0].imageAssetId)?.retentionTier, 'hot', 'reopened pic0 remains hot under LRU');
+    assert.equal(rt.store.getImageAsset(atts2[2].imageAssetId)?.retentionTier, 'cold', 'untouched pic2 is demoted next');
+
+    // 3. Deterministic interleaving at the final commit window (after contact sheet write, before finalDemotable check).
+    const sid3 = rt.createChatSession({ title: 'reopen-interleave-commit' }).id;
+    const atts3 = await uploadMany(rt, sid3, 40, 4);
+    rt.sendUserMessage(sid3, 'turn 1 with 4 pics', { attachmentIds: atts3.map((a) => a.id) });
+    await rt.flushImageRetention(sid3);
+
+    let staleContact;
+    const origCreateImage = rt.store.createImageAsset.bind(rt.store);
+    rt.store.createImageAsset = (asset) => {
+      const created = origCreateImage(asset);
+      if (asset.kind === 'contact_sheet' && asset.sessionId === sid3) {
+        staleContact = created;
+        reopenImageAsset(rt.store, sid3, atts3[0].imageAssetId);
+      }
+      return created;
+    };
+    try {
+      rt.store.appendMessage(sid3, 'user', [{ type: 'text', text: 'turn 2 text only' }]);
+      await rt.flushImageRetention(sid3);
+    } finally {
+      rt.store.createImageAsset = origCreateImage;
+    }
+    assert.ok(staleContact, 'hook must have intercepted contact sheet creation');
+    assert.equal(rt.store.getImageAsset(atts3[0].imageAssetId)?.retentionTier, 'hot', 'commit-window reopen is never clobbered');
+    assert.equal(rt.store.getImageAsset(staleContact.id), undefined, 'stale contact sheet DB row must be rolled back');
+    assert.equal(existsSync(join(root, staleContact.localRelPath)), false, 'stale contact sheet file must be unlinked');
+  }
 });
 
-test('steer 携带 imageAssetIds 进入 subagent 时保留图片，且删除父会话不误删子会话仍引用的物理图 [AC:file-multiimage-session-memory#AC-2] [AC:file-multiimage-session-memory#AC-3]', async (t) => {
-  const { root, rt } = setup(t);
+test('带图插话进子代理、队列提升子代理、子代理带图跟进，以及父子删除时物理图保护与彻底回收 [AC:file-multiimage-session-memory#AC-2] [AC:file-multiimage-session-memory#AC-3]', async (t) => {
+  const { root, rt, adapter } = setup(t);
   const parent = rt.createChatSession({ title: 'steer-subagent-parent' }).id;
-  const img = await rt.ingestImageBase64(parent, { dataBase64: png(77).toString('base64'), mimeType: 'image/png' });
+  const imgBytes = png(77);
+  const img = await rt.ingestImageBase64(parent, { dataBase64: imgBytes.toString('base64'), mimeType: 'image/png' });
+
+  // 1. Direct image-only steer (placeholder text '(image)') into subagent preserves image and delivers it to model.
   const contextParts = rt.steerAssetContext(parent, { imageAssetIds: [img.id] });
-  const ack = rt.enqueueSteer(parent, '在子代理里分析这张截图', { steerMode: 'subagent', contextParts });
+  const ack = rt.enqueueSteer(parent, '(image)', { steerMode: 'subagent', contextParts });
   assert.notEqual(ack.status, 'not_submitted');
 
-  const child = rt.store.listSessions().find((s) => s.parentSessionId === parent && s.mode === 'subagent');
-  assert.ok(child, 'steering subagent session must be created');
-  const childImages = rt.store.listImageAssetsForSession(child.id);
-  assert.equal(childImages.length, 1);
-  const opening = rt.store.foldMessages(child.id).find((m) => m.role === 'user');
-  assert.equal(imageParts(opening).length, 1);
-  assert.equal(imageParts(opening)[0].assetId, childImages[0].id);
+  const child1 = rt.store.listSessions().find((s) => s.parentSessionId === parent && s.mode === 'subagent');
+  assert.ok(child1, 'steering subagent session must be created');
+  const child1Images = rt.store.listImageAssetsForSession(child1.id);
+  assert.equal(child1Images.length, 1);
+  const opening1 = rt.store.foldMessages(child1.id).find((m) => m.role === 'user');
+  assert.equal(imageParts(opening1).length, 1);
+  assert.equal(imageParts(opening1)[0].assetId, child1Images[0].id);
 
-  // Deleting parent must NOT delete the physical file still referenced by the live child session.
+  // Wait for child1's automatic run to finish and verify model received the image and can resolve its bytes.
+  await waitFor(() => adapter.calls.some((c) => c.sessionId === child1.id), { timeoutMs: 2000 });
+  const child1Call = adapter.calls.find((c) => c.sessionId === child1.id);
+  const child1WireImg = child1Call.messages.flatMap((m) => m.parts).find((p) => p.type === 'image');
+  assert.equal(child1WireImg?.assetId, child1Images[0].id);
+  assert.equal(
+    await child1Call.resolveImageDataUrl?.(child1Images[0].id),
+    `data:image/png;base64,${imgBytes.toString('base64')}`
+  );
+
+  // 2. Queued steer with imageAssetIds promoted to a second subagent via promoteSteerToSubagent preserves image too.
+  const queued = rt.enqueueSteer(parent, '稍后分析', { target: 'next-run', contextParts });
+  assert.notEqual(queued.status, 'not_submitted');
+  const promoted = rt.promoteSteerToSubagent(parent, queued.item.id);
+  assert.ok(promoted.childSessionId);
+  const child2 = rt.getSession(promoted.childSessionId);
+  const child2Images = rt.store.listImageAssetsForSession(child2.id);
+  assert.equal(child2Images.length, 1);
+  const opening2 = rt.store.foldMessages(child2.id).find((m) => m.role === 'user');
+  assert.equal(imageParts(opening2).length, 1);
+  assert.equal(imageParts(opening2)[0].assetId, child2Images[0].id);
+  await waitFor(() => adapter.calls.some((c) => c.sessionId === child2.id), { timeoutMs: 2000 });
+
+  // 3. Subagent follow-up with images (both sendUserMessage and next-step steer into the subagent).
+  const follow1Bytes = png(78);
+  const follow2Bytes = png(79);
+  const follow1 = await rt.ingestImageBase64(child1.id, { dataBase64: follow1Bytes.toString('base64'), mimeType: 'image/png' });
+  rt.sendUserMessage(child1.id, '补充一张局部截图', { imageAssetIds: [follow1.id] });
+  await rt.runSession(child1.id);
+  const follow1Call = adapter.calls.findLast((c) => c.sessionId === child1.id);
+  assert.ok(imageParts(lastUser(follow1Call.messages)).some((p) => p.assetId === follow1.id));
+  assert.equal(
+    await follow1Call.resolveImageDataUrl?.(follow1.id),
+    `data:image/png;base64,${follow1Bytes.toString('base64')}`
+  );
+
+  const follow2 = await rt.ingestImageBase64(child1.id, { dataBase64: follow2Bytes.toString('base64'), mimeType: 'image/png' });
+  const childSteerParts = rt.steerAssetContext(child1.id, { imageAssetIds: [follow2.id] });
+  rt.enqueueSteer(child1.id, '再看这张跟进图', { target: 'next-step', contextParts: childSteerParts });
+  await rt.runSession(child1.id);
+  const follow2Call = adapter.calls.findLast((c) => c.sessionId === child1.id);
+  assert.ok(imageParts(lastUser(follow2Call.messages)).some((p) => p.assetId === follow2.id));
+  assert.equal(
+    await follow2Call.resolveImageDataUrl?.(follow2.id),
+    `data:image/png;base64,${follow2Bytes.toString('base64')}`
+  );
+
+  // 4. Deleting parent keeps shared physical file while child1 & child2 live; deleting child1 keeps it for child2;
+  // deleting the last referencing child (child2) removes the physical file and empty parent images dir cleanly.
   assert.equal(rt.deleteSession(parent), true);
-  assert.ok((await readImageBuffer(rt.store, root, childImages[0].id)).length > 0);
-  // Once child is also deleted, deleteSession completes cleanly.
-  assert.equal(rt.deleteSession(child.id), true);
+  assert.deepEqual(await readImageBuffer(rt.store, root, child1Images[0].id), imgBytes);
+  assert.deepEqual(await readImageBuffer(rt.store, root, child2Images[0].id), imgBytes);
+  assert.equal(rt.deleteSession(child1.id), true);
+  assert.deepEqual(await readImageBuffer(rt.store, root, child2Images[0].id), imgBytes);
+  assert.equal(existsSync(join(root, 'images', child1.id)), false);
+  assert.equal(rt.deleteSession(child2.id), true);
+  assert.equal(existsSync(join(root, 'images', parent)), false, 'shared parent image dir must be cleaned once last child is deleted');
 });
 
-test('会话删除后在途 URL 图片上传不会重建孤立资产行 [AC:file-multiimage-session-memory#AC-3]', async (t) => {
+test('会话删除与在途上传协调：URL 图片、URL 文档/图片附件、流式上传及异步落盘均不留孤立行或目录 [AC:file-multiimage-session-memory#AC-3]', async (t) => {
   const { root, rt } = setup(t);
   const prevPrivate = process.env.RAW_AGENT_WEB_FETCH_ALLOW_PRIVATE;
   process.env.RAW_AGENT_WEB_FETCH_ALLOW_PRIVATE = '1';
@@ -371,27 +549,113 @@ test('会话删除后在途 URL 图片上传不会重建孤立资产行 [AC:file
     if (prevPrivate === undefined) delete process.env.RAW_AGENT_WEB_FETCH_ALLOW_PRIVATE;
     else process.env.RAW_AGENT_WEB_FETCH_ALLOW_PRIVATE = prevPrivate;
   });
-  const sid = rt.createChatSession({ title: 'delete-mid-fetch' }).id;
-  let releaseResponse;
-  let reachedServer;
-  const serverHit = new Promise((resolve) => { reachedServer = resolve; });
-  const server = createServer((_req, res) => {
-    reachedServer();
-    new Promise((resolve) => { releaseResponse = resolve; }).then(() => {
-      res.writeHead(200, { 'content-type': 'image/png' });
-      res.end(png(88));
+
+  const makeHeldServer = (contentType, body) => {
+    let release;
+    let reached;
+    const hit = new Promise((resolve) => { reached = resolve; });
+    const gate = new Promise((resolve) => { release = resolve; });
+    const server = createServer((_req, res) => {
+      reached();
+      gate.then(() => {
+        if (!res.destroyed) {
+          res.writeHead(200, { 'content-type': contentType, connection: 'close' });
+          res.end(body);
+        }
+      });
     });
+    return {
+      server,
+      hit,
+      release: () => release(),
+      close: () => new Promise((resolve) => {
+        server.close(resolve);
+        server.closeAllConnections();
+      })
+    };
+  };
+
+  // Case A: in-flight ingestImageFromUrl
+  const imgSrv = makeHeldServer('image/png', png(88));
+  await new Promise((resolve) => imgSrv.server.listen(0, '127.0.0.1', resolve));
+  t.after(() => imgSrv.close());
+  const sidA = rt.createChatSession({ title: 'delete-mid-img-url' }).id;
+  const inflightImg = rt.ingestImageFromUrl(sidA, `http://127.0.0.1:${imgSrv.server.address().port}/mid.png`);
+  await imgSrv.hit;
+  assert.equal(rt.deleteSession(sidA), true);
+  imgSrv.release();
+  await assert.rejects(() => inflightImg, NotFoundError);
+  assert.equal(rt.store.listImageAssetsForSession(sidA).length, 0);
+  assert.equal(existsSync(join(root, 'images', sidA)), false);
+
+  // Case B: in-flight ingestAttachmentFromUrl (document CSV + image PNG)
+  const docSrv = makeHeldServer('text/csv', Buffer.from('a,b\n1,2\n'));
+  await new Promise((resolve) => docSrv.server.listen(0, '127.0.0.1', resolve));
+  t.after(() => docSrv.close());
+  const sidB = rt.createChatSession({ title: 'delete-mid-doc-url' }).id;
+  const inflightDoc = rt.ingestAttachmentFromUrl(sidB, {
+    url: `http://127.0.0.1:${docSrv.server.address().port}/data.csv`,
+    fileName: 'data.csv',
+    mimeType: 'text/csv'
   });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise((resolve) => server.close(resolve)));
-  const port = server.address().port;
+  await docSrv.hit;
+  assert.equal(rt.deleteSession(sidB), true);
+  docSrv.release();
+  await assert.rejects(() => inflightDoc, NotFoundError);
+  assert.equal(rt.store.listAttachmentsForSession(sidB).length, 0);
+  assert.equal(existsSync(join(root, 'attachments', sidB)), false);
 
-  const inflight = rt.ingestImageFromUrl(sid, `http://127.0.0.1:${port}/mid.png`);
-  await serverHit;
-  assert.equal(rt.deleteSession(sid), true);
-  releaseResponse();
+  const attImgSrv = makeHeldServer('image/png', png(89));
+  await new Promise((resolve) => attImgSrv.server.listen(0, '127.0.0.1', resolve));
+  t.after(() => attImgSrv.close());
+  const sidB2 = rt.createChatSession({ title: 'delete-mid-att-img-url' }).id;
+  const inflightAttImg = rt.ingestAttachmentFromUrl(sidB2, {
+    url: `http://127.0.0.1:${attImgSrv.server.address().port}/pic.png`,
+    fileName: 'pic.png',
+    mimeType: 'image/png'
+  });
+  await attImgSrv.hit;
+  assert.equal(rt.deleteSession(sidB2), true);
+  attImgSrv.release();
+  await assert.rejects(() => inflightAttImg, NotFoundError);
+  assert.equal(rt.store.listAttachmentsForSession(sidB2).length, 0);
+  assert.equal(rt.store.listImageAssetsForSession(sidB2).length, 0);
+  assert.equal(existsSync(join(root, 'attachments', sidB2)), false);
+  assert.equal(existsSync(join(root, 'images', sidB2)), false);
 
-  await assert.rejects(() => inflight, /not found/i);
-  assert.equal(rt.store.listImageAssetsForSession(sid).length, 0);
-  assert.equal(existsSync(join(root, 'images', sid)), false);
+  // Case C: in-flight ingestAttachmentStream deleted mid-stream
+  const sidC = rt.createChatSession({ title: 'delete-mid-stream' }).id;
+  const stream = new PassThrough();
+  const inflightStream = rt.ingestAttachmentStream(sidC, stream, { fileName: 'mid.txt', mimeType: 'text/plain' });
+  stream.write(Buffer.from('partial line\n'));
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(rt.deleteSession(sidC), true);
+  stream.end();
+  await assert.rejects(() => inflightStream, NotFoundError);
+  assert.equal(rt.store.listAttachmentsForSession(sidC).length, 0);
+  assert.equal(existsSync(join(root, 'attachments', sidC)), false);
+
+  // Case D: deleteSession fires AFTER ingestImageAsset's initial session check (during async mkdir/writeFile).
+  const sidD = rt.createChatSession({ title: 'delete-mid-write' }).id;
+  const origList = rt.store.listImageAssetsForSession.bind(rt.store);
+  let deletedMidWrite = false;
+  rt.store.listImageAssetsForSession = (id) => {
+    const rows = origList(id);
+    if (id === sidD && !deletedMidWrite) {
+      deletedMidWrite = true;
+      queueMicrotask(() => { rt.deleteSession(sidD); });
+    }
+    return rows;
+  };
+  try {
+    await assert.rejects(
+      () => ingestImageAsset(rt.store, root, { sessionId: sidD, buffer: png(90), mimeType: 'image/png', sourceType: 'upload' }),
+      NotFoundError
+    );
+  } finally {
+    rt.store.listImageAssetsForSession = origList;
+  }
+  assert.equal(deletedMidWrite, true);
+  assert.equal(rt.store.listImageAssetsForSession(sidD).length, 0);
+  assert.equal(existsSync(join(root, 'images', sidD)), false);
 });

@@ -143,6 +143,10 @@ export async function dreamNowForUser(input: {
   }
 }
 
-export function latestDreamRun(store: AgentMemoryStore, userId: string): MemoryDreamRun | null {
-  return store.latestDreamRun(userId);
+export function latestDreamRun(
+  store: AgentMemoryStore,
+  userId: string,
+  opts?: { tenantId?: string; agentId?: string }
+): MemoryDreamRun | null {
+  return store.latestDreamRun(dreamRunKey(userId, opts));
 }

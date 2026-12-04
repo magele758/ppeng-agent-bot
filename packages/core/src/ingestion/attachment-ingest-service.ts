@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile, rm, stat } from 'node:fs/promises';
 import type { IncomingMessage } from 'node:http';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import type { Readable } from 'node:stream';
 import { createPagedArtifact, formatArchivePreview } from '../artifact/paged-artifact.js';
 import { AppError, NotFoundError, PayloadTooLargeError, ValidationError } from '../errors.js';
@@ -58,7 +58,6 @@ export interface AttachmentIngestCtx {
   log: Logger;
 }
 
-const SMALL_URL_BYTES = 2 * 1024 * 1024;
 const NOT_FULL_TEXT =
   '以上仅是文档结构目录与开头预览，并非全文；如需读取指定工作表行列、章节、页码或搜索关键词，请调用 read_chat_attachment 或 search_chat_attachment';
 const IMAGE_MIME: Record<string, string> = {
@@ -74,6 +73,7 @@ interface StreamMeta {
   mimeType?: string;
   declaredSize?: number;
   expectedSha256?: string;
+  signal?: AbortSignal;
 }
 
 interface StoredFile {
@@ -201,6 +201,16 @@ function signalOf(request: IncomingMessage | NodeJS.ReadableStream): AbortSignal
   return signal;
 }
 
+function resolveStreamSignal(
+  request: IncomingMessage | NodeJS.ReadableStream,
+  meta?: StreamMeta
+): AbortSignal | undefined {
+  const reqSig = signalOf(request);
+  const metaSig = meta?.signal;
+  if (reqSig && metaSig) return AbortSignal.any([reqSig, metaSig]);
+  return metaSig ?? reqSig;
+}
+
 function asReadable(request: IncomingMessage | NodeJS.ReadableStream): Readable {
   return request as Readable;
 }
@@ -299,11 +309,12 @@ function buildHeadBody(fileName: string, head: HeadExtract): string {
   return lines.join('\n');
 }
 
-function headOptions(settings: IngestionSettings) {
+function headOptions(settings: IngestionSettings, mimeType?: string) {
   return {
     gbkFallback: settings.gbkFallback,
     headPreviewChars: settings.headPreviewChars,
-    headSampleLines: settings.headSampleLines
+    headSampleLines: settings.headSampleLines,
+    ...(mimeType ? { mimeType } : {})
   };
 }
 
@@ -324,9 +335,14 @@ function failedHead(byteSize: number, err: unknown): HeadExtract {
   };
 }
 
-async function readHeadSafe(abs: string, fileName: string, settings: IngestionSettings): Promise<HeadExtract> {
+async function readHeadSafe(
+  abs: string,
+  fileName: string,
+  settings: IngestionSettings,
+  mimeType?: string
+): Promise<HeadExtract> {
   try {
-    return await extractHead(abs, fileName, headOptions(settings));
+    return await extractHead(abs, fileName, headOptions(settings, mimeType));
   } catch (err) {
     const info = await stat(abs).catch(() => undefined);
     return failedHead(info?.size ?? 0, err);
@@ -344,9 +360,17 @@ function statusOf(fileName: string, fields: RecordFields): AttachmentStatus {
   };
 }
 
+function resolvedDocumentKind(fileName: string, mimeType: string | undefined, head: HeadExtract): AttachmentKind {
+  const base = attachmentKind(fileName, mimeType);
+  if (base !== 'unsupported') return base;
+  const ex = head.structure.extractor;
+  if (head.status === 'ready' && (ex === 'text' || ex === 'csv' || ex === 'jsonl')) return 'rawtext';
+  return base;
+}
+
 function documentFields(input: StoredFile, head: HeadExtract): RecordFields {
   return {
-    kind: attachmentKind(input.fileName, input.mimeType),
+    kind: resolvedDocumentKind(input.fileName, input.mimeType, head),
     status: head.status,
     statusReason: head.statusReason,
     encoding: head.encoding,
@@ -394,13 +418,35 @@ function stripDataUrl(b64: string): string {
   return comma >= 0 ? t.slice(comma + 1) : '';
 }
 
-function usesUnifiedHead(fileName: string, mimeType?: string): boolean {
-  return (
-    isImageFileName(fileName, mimeType) ||
-    isTextFileName(fileName, mimeType) ||
-    isWorkspaceFileName(fileName, mimeType) ||
-    /\.(?:jsonl|ndjson)$/i.test(fileName)
-  );
+function pickUrlMime(serverMime: string | undefined, callerMime: string | undefined): string | undefined {
+  const server = mimeHead(serverMime);
+  const caller = mimeHead(callerMime);
+  if (server && server !== 'application/octet-stream') return serverMime;
+  return caller ? callerMime : serverMime;
+}
+
+function pruneEmptyDirs(stateDir: string, subdir: 'attachments' | 'images', startDir: string): void {
+  const root = resolve(stateDir, subdir);
+  let dir = resolve(startDir);
+  while (dir.startsWith(root + sep)) {
+    try {
+      if (readdirSync(dir).length > 0) break;
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      break;
+    }
+    dir = dirname(dir);
+  }
+}
+
+function cleanupSessionAttachmentFile(stateDir: string, absFinal: string): void {
+  try {
+    rmSync(`${absFinal}.partial`, { force: true });
+    rmSync(absFinal, { force: true });
+  } catch {
+    /* best effort */
+  }
+  pruneEmptyDirs(stateDir, 'attachments', dirname(absFinal));
 }
 
 function sha256Of(buffer: Buffer): string {
@@ -436,23 +482,24 @@ export class AttachmentIngestService {
     const dataBase64 = stripDataUrl(String(input.dataBase64 ?? ''));
     if (!dataBase64) throw new ValidationError('Missing dataBase64');
     const fileName = input.fileName || 'upload.bin';
-    const file = { fileName, mimeType: input.mimeType, base64: dataBase64 };
-    if (!usesUnifiedHead(fileName, input.mimeType)) return this.ingestOne(sessionId, file);
     const buffer = Buffer.from(dataBase64, 'base64');
     const settings = resolveIngestionSettings(this.ctx.store);
-    if (exceedsByteCap(buffer.length, settings.maxBytes)) return this.ingestOne(sessionId, file);
+    if (exceedsByteCap(buffer.length, settings.maxBytes)) {
+      throw new PayloadTooLargeError(settings.maxBytes);
+    }
     return this.persistBuffer(sessionId, fileName, input.mimeType, buffer, 'upload');
   }
 
   async ingestFromUrl(
     sessionId: string,
-    input: { url: string; fileName?: string; mimeType?: string }
+    input: { url: string; fileName?: string; mimeType?: string },
+    signal?: AbortSignal
   ): Promise<{ attachment: AttachmentRecord; imageAsset?: ImageAssetRecord; statuses: AttachmentStatus[] }> {
     const session = this.ctx.store.getSession(sessionId);
     if (!session) throw new NotFoundError('Session', sessionId);
     const url = String(input.url ?? '').trim();
     if (!url) throw new ValidationError('Missing url');
-    return this.ingestUrlFile(sessionId, url, input);
+    return this.ingestUrlFile(sessionId, url, input, signal);
   }
 
   async ingestStream(
@@ -484,7 +531,8 @@ export class AttachmentIngestService {
           buffer,
           mimeType,
           sourceType: sourceUrl ? 'url' : 'upload',
-          sourceUrl
+          sourceUrl,
+          requireSession: true
         }),
       archiveText: async ({ fileName, text, fileType }) => {
         try {
@@ -532,6 +580,12 @@ export class AttachmentIngestService {
 
     const result = await runIngestion({ files: [file], ports });
     const resolved = result.resolved[0];
+    if (!this.ctx.store.getSession(sessionId)) {
+      if (resolved?.route.mode === 'workspace') {
+        cleanupSessionAttachmentFile(this.ctx.stateDir, join(this.ctx.stateDir, resolved.route.relPath));
+      }
+      throw new NotFoundError('Session', sessionId);
+    }
     const status = result.statuses[0];
     const emitText = result.contentParts
       .filter((p): p is { type: 'text'; text: string } => p.type === 'text')
@@ -583,14 +637,15 @@ export class AttachmentIngestService {
   private ingestUrlFile(
     sessionId: string,
     url: string,
-    input: { fileName?: string; mimeType?: string }
+    input: { fileName?: string; mimeType?: string },
+    signal?: AbortSignal
   ): Promise<{ attachment: AttachmentRecord; imageAsset?: ImageAssetRecord; statuses: AttachmentStatus[] }> {
     const fileName = input.fileName || url.split('/').pop() || 'remote.bin';
     const settings = resolveIngestionSettings(this.ctx.store);
     const attachmentId = createId('att');
     const relPath = originalPath(sessionId, attachmentId, fileName);
     const absFinal = join(this.ctx.stateDir, relPath);
-    return this.finishUrlDownload(sessionId, url, fileName, input.mimeType, attachmentId, relPath, absFinal, settings);
+    return this.finishUrlDownload(sessionId, url, fileName, input.mimeType, attachmentId, relPath, absFinal, settings, signal);
   }
 
   private async finishUrlDownload(
@@ -601,7 +656,8 @@ export class AttachmentIngestService {
     attachmentId: string,
     relPath: string,
     absFinal: string,
-    settings: IngestionSettings
+    settings: IngestionSettings,
+    signal?: AbortSignal
   ): Promise<{ attachment: AttachmentRecord; imageAsset?: ImageAssetRecord; statuses: AttachmentStatus[] }> {
     const saved = await streamUrlToFile({
       url,
@@ -609,10 +665,20 @@ export class AttachmentIngestService {
       diskReserveBytes: settings.diskReserveBytes,
       stateDir: this.ctx.stateDir,
       absPartial: `${absFinal}.partial`,
-      absFinal
+      absFinal,
+      signal
     });
+    if (!this.ctx.store.getSession(sessionId)) {
+      cleanupSessionAttachmentFile(this.ctx.stateDir, absFinal);
+      throw new NotFoundError('Session', sessionId);
+    }
     if (!saved.ok) return this.finishUrlFailure(sessionId, fileName, mimeType, url, saved);
-    return this.finishUrlSuccess(sessionId, fileName, mimeType, url, attachmentId, relPath, absFinal, saved);
+    try {
+      return await this.finishUrlSuccess(sessionId, fileName, mimeType, url, attachmentId, relPath, absFinal, saved);
+    } catch (err) {
+      cleanupSessionAttachmentFile(this.ctx.stateDir, absFinal);
+      throw err;
+    }
   }
 
   private finishUrlFailure(
@@ -648,10 +714,7 @@ export class AttachmentIngestService {
     absFinal: string,
     saved: Extract<StreamUrlResult, { ok: true }>
   ): Promise<{ attachment: AttachmentRecord; imageAsset?: ImageAssetRecord; statuses: AttachmentStatus[] }> {
-    const resolvedMime = saved.mimeType || mimeType;
-    if (saved.sizeBytes <= SMALL_URL_BYTES && !usesUnifiedHead(fileName, resolvedMime)) {
-      return this.replaySmallUrl(sessionId, fileName, resolvedMime, url, absFinal);
-    }
+    const resolvedMime = pickUrlMime(saved.mimeType, mimeType);
     return this.persistStored({
       sessionId,
       attachmentId,
@@ -664,23 +727,6 @@ export class AttachmentIngestService {
       sizeBytes: saved.sizeBytes,
       sha256: saved.sha256
     });
-  }
-
-  private async replaySmallUrl(
-    sessionId: string,
-    fileName: string,
-    mimeType: string | undefined,
-    url: string,
-    absFinal: string
-  ): Promise<{ attachment: AttachmentRecord; imageAsset?: ImageAssetRecord; statuses: AttachmentStatus[] }> {
-    const buffer = await readFile(absFinal);
-    await rm(absFinal, { force: true });
-    return this.ingestOne(sessionId, { fileName, mimeType, url }, async () => ({
-      ok: true,
-      status: 200,
-      buffer,
-      mimeType
-    }));
   }
 
   private async persistBuffer(
@@ -718,7 +764,7 @@ export class AttachmentIngestService {
         sha256: sha256Of(buffer)
       });
     } catch (err) {
-      await rm(absFinal, { force: true });
+      cleanupSessionAttachmentFile(this.ctx.stateDir, absFinal);
       throw err;
     }
   }
@@ -746,17 +792,28 @@ export class AttachmentIngestService {
     absFinal: string,
     settings: IngestionSettings
   ): Promise<{ attachment: AttachmentRecord; imageAsset?: ImageAssetRecord; statuses: AttachmentStatus[] }> {
-    const stored = await storeAttachmentStream({
-      request: asReadable(request),
-      absPartial: `${absFinal}.partial`,
-      absFinal,
-      maxBytes: settings.maxBytes,
-      diskReserveBytes: settings.diskReserveBytes,
-      stateDir: this.ctx.stateDir,
-      expectedSha256: resolveSha(meta, asReadable(request)),
-      declaredSize: resolveDeclared(meta, asReadable(request)),
-      signal: signalOf(request)
-    });
+    let stored: Awaited<ReturnType<typeof storeAttachmentStream>>;
+    try {
+      stored = await storeAttachmentStream({
+        request: asReadable(request),
+        absPartial: `${absFinal}.partial`,
+        absFinal,
+        maxBytes: settings.maxBytes,
+        diskReserveBytes: settings.diskReserveBytes,
+        stateDir: this.ctx.stateDir,
+        expectedSha256: resolveSha(meta, asReadable(request)),
+        declaredSize: resolveDeclared(meta, asReadable(request)),
+        signal: resolveStreamSignal(request, meta)
+      });
+    } catch (err) {
+      cleanupSessionAttachmentFile(this.ctx.stateDir, absFinal);
+      if (!this.ctx.store.getSession(sessionId)) throw new NotFoundError('Session', sessionId);
+      throw err;
+    }
+    if (!this.ctx.store.getSession(sessionId)) {
+      cleanupSessionAttachmentFile(this.ctx.stateDir, absFinal);
+      throw new NotFoundError('Session', sessionId);
+    }
     try {
       return await this.persistStored({
         sessionId,
@@ -770,7 +827,7 @@ export class AttachmentIngestService {
         sha256: stored.sha256
       });
     } catch (err) {
-      await rm(absFinal, { force: true });
+      cleanupSessionAttachmentFile(this.ctx.stateDir, absFinal);
       throw err;
     }
   }
@@ -798,11 +855,14 @@ export class AttachmentIngestService {
         buffer: await readFile(input.absFinal),
         mimeType: imageMime(input.fileName, input.mimeType),
         sourceType: input.sourceType,
-        sourceUrl: input.sourceUrl
+        sourceUrl: input.sourceUrl,
+        requireSession: true
       });
       await rm(input.absFinal, { force: true });
+      pruneEmptyDirs(this.ctx.stateDir, 'attachments', dirname(input.absFinal));
       return this.saveRecord(input, readyImage(input, image.id));
     } catch (err) {
+      if (err instanceof NotFoundError) throw err;
       return this.saveRecord(input, failedImage(input, errorText(err)));
     }
   }
@@ -811,7 +871,7 @@ export class AttachmentIngestService {
     input: StoredFile,
     settings: IngestionSettings
   ): Promise<{ attachment: AttachmentRecord; imageAsset?: ImageAssetRecord; statuses: AttachmentStatus[] }> {
-    const head = await readHeadSafe(input.absFinal, input.fileName, settings);
+    const head = await readHeadSafe(input.absFinal, input.fileName, settings, input.mimeType);
     return this.saveRecord(input, documentFields(input, head));
   }
 
@@ -847,8 +907,27 @@ export class AttachmentIngestService {
     input: StoredFile,
     fields: RecordFields
   ): { attachment: AttachmentRecord; imageAsset?: ImageAssetRecord; statuses: AttachmentStatus[] } {
+    if (!this.ctx.store.getSession(input.sessionId)) {
+      this.cleanupOrphanImage(fields.imageAssetId);
+      cleanupSessionAttachmentFile(this.ctx.stateDir, input.absFinal);
+      throw new NotFoundError('Session', input.sessionId);
+    }
     const attachment = this.attachmentRow(input, fields);
     this.ctx.store.createAttachment(attachment);
     return { attachment, imageAsset: this.imageFor(fields.imageAssetId), statuses: [statusOf(input.fileName, fields)] };
+  }
+
+  private cleanupOrphanImage(imageAssetId: string | undefined): void {
+    if (!imageAssetId) return;
+    const asset = this.ctx.store.getImageAsset(imageAssetId);
+    if (!asset) return;
+    this.ctx.store.deleteImageAsset(imageAssetId);
+    try {
+      const abs = join(this.ctx.stateDir, asset.localRelPath);
+      rmSync(abs, { force: true });
+      pruneEmptyDirs(this.ctx.stateDir, 'images', dirname(abs));
+    } catch {
+      /* best effort */
+    }
   }
 }
