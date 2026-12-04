@@ -185,6 +185,15 @@ export async function readBoundedAttachmentLines(
   }
 }
 
+function trimUtf8Bytes(text: string, maxBytes: number): string {
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
+  let end = Math.min(text.length, maxBytes);
+  while (end > 0 && Buffer.byteLength(text.slice(0, end), 'utf8') > maxBytes) {
+    end = Math.floor(end * 0.9);
+  }
+  return text.slice(0, end);
+}
+
 async function scanBoundedLines(
   fh: Awaited<ReturnType<typeof open>>,
   offsetLine: number,
@@ -203,16 +212,21 @@ async function scanBoundedLines(
     pos += bytesRead;
     carry += decoder.decode(buf.subarray(0, bytesRead), { stream: true });
     ({ carry, lineIndex, keptBytes } = drainCompleteLines(carry, lineIndex, offsetLine, limit, keptBytes, collected));
-    if (carry.length > MAX_ATTACHMENT_READ_BYTES) {
-      return flushOversizedLine(carry, lineIndex, offsetLine, collected);
+    if (Buffer.byteLength(carry, 'utf8') > MAX_ATTACHMENT_READ_BYTES) {
+      if (lineIndex < offsetLine) {
+        carry = '';
+        continue;
+      }
+      return flushOversizedLine(carry, collected, keptBytes);
     }
   }
   const rest = carry + decoder.decode();
-  if (rest && collected.length < limit && lineIndex >= offsetLine) {
-    collected.push(rest.slice(0, MAX_ATTACHMENT_READ_BYTES - keptBytes));
+  const room = MAX_ATTACHMENT_READ_BYTES - keptBytes;
+  if (rest && collected.length < limit && lineIndex >= offsetLine && room > 0) {
+    collected.push(trimUtf8Bytes(rest, room));
   }
   const { size } = await fh.stat();
-  return { lines: collected, truncated: pos < size || rest.length > MAX_ATTACHMENT_READ_BYTES - keptBytes };
+  return { lines: collected, truncated: pos < size || Buffer.byteLength(rest, 'utf8') > room };
 }
 
 function drainCompleteLines(
@@ -228,9 +242,9 @@ function drainCompleteLines(
     const raw = carry.slice(0, idx).replace(/\r$/, '');
     carry = carry.slice(idx + 1);
     if (lineIndex >= offsetLine) {
-      const clipped = raw.slice(0, MAX_ATTACHMENT_READ_BYTES - keptBytes);
+      const clipped = trimUtf8Bytes(raw, MAX_ATTACHMENT_READ_BYTES - keptBytes);
       collected.push(clipped);
-      keptBytes += clipped.length + 1;
+      keptBytes += Buffer.byteLength(clipped, 'utf8') + 1;
     }
     lineIndex++;
     idx = carry.indexOf('\n');
@@ -240,12 +254,11 @@ function drainCompleteLines(
 
 function flushOversizedLine(
   carry: string,
-  lineIndex: number,
-  offsetLine: number,
-  collected: string[]
+  collected: string[],
+  keptBytes: number
 ): { lines: string[]; truncated: boolean } {
-  if (lineIndex >= offsetLine && collected.length === 0) {
-    collected.push(carry.slice(0, MAX_ATTACHMENT_READ_BYTES));
+  if (collected.length === 0) {
+    collected.push(trimUtf8Bytes(carry, MAX_ATTACHMENT_READ_BYTES - keptBytes));
   }
   return { lines: collected, truncated: true };
 }

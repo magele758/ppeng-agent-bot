@@ -708,8 +708,8 @@
     "packages/agent-loop/src/durable/ownership-tree.ts": "afa39369ad73c7f17911ea9098ee469b30c678e893f92b8888103f8d81d5bdf9",
     "packages/agent-loop/src/durable/durable-ownership-tree.test.ts": "e1701313530ab3665bb97dbacba57059c032064096df7f642f7e81970ba36a39",
     "packages/core/test/durable-ownership-tree.test.js": "340fee0969e787825b74272b290cc3823288bf780430d8300b94ef2448b09da2",
-    "packages/core/src/ingestion/message-attachments.ts": "c249aa6df88a710ec9bcffab4f491c1681c4366cdb9e8981c6e8b0861f3d9ab3",
-    "packages/core/src/ingestion/attachment-card.ts": "33889be1ac16a2cb39ac3a9cf73d1dfef6662b0232b121653bf749d1d80d58be",
+    "packages/core/src/ingestion/message-attachments.ts": "43853e419ff71351c0a15c595b41752cfbd9c2d9dac769ae71dadad24a43810d",
+    "packages/core/src/ingestion/attachment-card.ts": "c9b24098f828473d629720434449974ac044c12385c29a71b3b2f7f00cefff75",
     "packages/core/src/tools/chat-attachment-tool.ts": "16f843678a47b676379fcf38a70a0a8a00eff74f79ee392e8e47b9b5d2d47274",
     "packages/core/src/tools/search-chat-attachment-tool.ts": "1522f2d669a394ade32116e1b0f691d1ebef9a66eeb99bded6dabefd991721ad",
     "packages/core/test/unlimited-multiturn-extract.test.js": "6c9ce73b69b7abec54deb1aec74426696ca866340441bc2e443417ad226d2213"

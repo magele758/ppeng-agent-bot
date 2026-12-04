@@ -97,11 +97,6 @@ function forwardStreamToDaemon(
       req.destroy(new Error('client aborted upload'));
       failOnce(new Error('client aborted upload'));
     };
-    if (signal?.aborted) {
-      onAbort();
-      return;
-    }
-    signal?.addEventListener('abort', onAbort, { once: true });
     req.on('error', (err) => {
       if (responded && isEarlyUpstreamClose(err)) return;
       failOnce(err);
@@ -110,6 +105,11 @@ function forwardStreamToDaemon(
       signal?.removeEventListener('abort', onAbort);
       if (!responded) failOnce(new Error('upstream closed before responding'));
     });
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    signal?.addEventListener('abort', onAbort, { once: true });
     body.on('error', (err) => req.destroy(err));
     body.pipe(req);
   });

@@ -111,21 +111,24 @@ async function removeIfStalePartial(filePath: string, cutoff: number): Promise<v
 }
 
 async function assertInitialFits(input: StoreAttachmentStreamInput): Promise<number> {
-  await mkdir(input.stateDir, { recursive: true });
-  if (hasDeclaredSize(input.declaredSize)) {
-    if (exceedsByteCap(input.declaredSize, input.maxBytes)) throw new PayloadTooLargeError(input.maxBytes);
-    const totalNeeded = activeReservedBytes + input.declaredSize;
-    await assertReserve(input.stateDir, totalNeeded, input.diskReserveBytes);
-    activeReservedBytes += input.declaredSize;
-    return input.declaredSize;
+  if (hasDeclaredSize(input.declaredSize) && exceedsByteCap(input.declaredSize, input.maxBytes)) {
+    throw new PayloadTooLargeError(input.maxBytes);
   }
-  await assertReserve(input.stateDir, activeReservedBytes, input.diskReserveBytes);
-  return 0;
+  const claim = hasDeclaredSize(input.declaredSize) ? Math.max(0, input.declaredSize) : 0;
+  activeReservedBytes += claim;
+  try {
+    await mkdir(input.stateDir, { recursive: true });
+    await assertReserve(input.stateDir, activeReservedBytes, input.diskReserveBytes);
+    return claim;
+  } catch (err) {
+    activeReservedBytes = Math.max(0, activeReservedBytes - claim);
+    throw err;
+  }
 }
 
-function unreservedRemainder(declaredSize: number | undefined, received: number): number {
-  if (!hasDeclaredSize(declaredSize)) return 0;
-  return Math.max(0, declaredSize - received);
+function unreservedChunkNeed(ownReserved: number, received: number, checkAmount: number): number {
+  if (ownReserved > 0) return Math.max(0, received - ownReserved);
+  return Math.min(received, checkAmount);
 }
 
 function takeChunk(meter: ByteMeter, buf: Buffer, maxBytes: number): void {
@@ -149,7 +152,7 @@ async function consumeChunk(
   const checkAmount = meter.sinceCheck;
   meter.sinceCheck = 0;
   const otherReserved = Math.max(0, activeReservedBytes - ownReserved);
-  const needed = otherReserved + unreservedRemainder(input.declaredSize, meter.received - buf.length) + checkAmount;
+  const needed = otherReserved + unreservedChunkNeed(ownReserved, meter.received, checkAmount);
   await assertReserve(input.stateDir, needed, input.diskReserveBytes);
   if (idle.error) throw idle.error;
   return buf;

@@ -501,6 +501,17 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
     return resolveAttachmentVirtualPath(context, services.chatAttachmentStore, path);
   };
 
+  function resolveWritableTarget(
+    context: RunContext,
+    rawPath: string
+  ): { ok: true; target: string } | { ok: false; error: string } {
+    if (isAttachmentVirtualPath(rawPath)) return { ok: false, error: ATTACHMENT_WRITE_REFUSAL };
+    const target = repoPath(context, rawPath);
+    const stateRefusal = physicalStateRefusal(context, target, 'write');
+    if (stateRefusal) return { ok: false, error: stateRefusal };
+    return { ok: true, target };
+  }
+
   function resolveReadFileBounds(
     args: { limit?: number; offset_line?: number },
     isVirtualAttachment: boolean
@@ -982,10 +993,9 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
     effectClass: 'workspace_fs',
     replay: 'unsafe',
     async execute(context, args) {
-      if (isAttachmentVirtualPath(args.path)) return { ok: false, content: ATTACHMENT_WRITE_REFUSAL };
-      const target = repoPath(context, args.path);
-      const stateRefusal = physicalStateRefusal(context, target, 'write');
-      if (stateRefusal) return { ok: false, content: stateRefusal };
+      const writable = resolveWritableTarget(context, args.path);
+      if (!writable.ok) return { ok: false, content: writable.error };
+      const target = writable.target;
       let created = false;
       try {
         await stat(target);
@@ -1026,10 +1036,9 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
       if (!oldText) {
         return { ok: false, content: 'oldText must not be empty' };
       }
-      if (isAttachmentVirtualPath(args.path)) return { ok: false, content: ATTACHMENT_WRITE_REFUSAL };
-      const target = repoPath(context, args.path);
-      const stateRefusal = physicalStateRefusal(context, target, 'write');
-      if (stateRefusal) return { ok: false, content: stateRefusal };
+      const writable = resolveWritableTarget(context, args.path);
+      if (!writable.ok) return { ok: false, content: writable.error };
+      const target = writable.target;
       const original = await readFile(target, 'utf8');
       const count = countNonOverlapping(original, oldText);
       if (count === 0) {
@@ -1892,7 +1901,9 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
     effectClass: 'workspace_fs',
     replay: 'unsafe',
     async execute(context, args) {
-      const target = repoPath(context, args.path);
+      const writable = resolveWritableTarget(context, args.path);
+      if (!writable.ok) return { ok: false, content: writable.error };
+      const target = writable.target;
       if (!target.toLowerCase().endsWith('.ipynb')) {
         return { ok: false, content: 'Path must end with .ipynb' };
       }

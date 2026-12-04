@@ -150,6 +150,11 @@ function versionLabels(rows: AttachmentRecord[]): Map<string, string> {
   return labels;
 }
 
+function expandedNotice(row: AttachmentRecord, expanded: boolean): string {
+  if (!expanded) return '';
+  return row.structure?.truncated ? 'opening preview included in this turn' : 'full text included in this turn';
+}
+
 function entryLine(
   row: AttachmentRecord,
   index: number,
@@ -159,7 +164,7 @@ function entryLine(
   const kind = row.imageAssetId ? 'image' : row.kind;
   const head = `${index + 1}. id=${row.id} "${clip(row.fileName, 60)}" ${kind} ${formatBytes(row.sizeBytes)}${version ? ` ${version}` : ''}`;
   const summary = structureSummary(row.structure, row.status, row.statusReason);
-  const tail = [summary, expanded ? 'full text included in this turn' : ''].filter(Boolean).join(' · ');
+  const tail = [summary, expandedNotice(row, expanded)].filter(Boolean).join(' · ');
   return tail ? `${head} — ${tail}` : head;
 }
 

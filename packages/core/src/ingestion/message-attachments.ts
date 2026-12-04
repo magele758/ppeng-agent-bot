@@ -10,9 +10,13 @@ export interface AttachmentContentOptions {
   cardMaxTokens?: number;
 }
 
+function safeAttachmentName(name: string): string {
+  return name.replace(/[\x00-\x1f\x7f<>`]+/g, ' ').slice(0, 120);
+}
+
 function describe(row: AttachmentRecord): MessagePart {
   const source = JSON.stringify({
-    file: row.fileName,
+    file: safeAttachmentName(row.fileName),
     version: row.id,
     image: row.imageAssetId,
     archive: row.artifactHandle
