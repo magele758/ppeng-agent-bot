@@ -228,8 +228,9 @@ import { flushPreparedContextSnapshots,
   toolsStoppingThisTurn,
   type L5Bindable
 } from './runtime/l5-bindings.js';
-import { autoCompactSession } from './runtime/compact-host.js';
-import { scheduleSummaryAfterTurn, stopBotSummaries } from './runtime/bot-summary-background.js';
+import { autoCompactSession, type CompactTurnShape } from './runtime/compact-host.js';
+import { cancelBotSummary, scheduleSummaryAfterTurn, stopBotSummaries } from './runtime/bot-summary-background.js';
+import { preemptSummaryLease, releaseSummaryLease, renewSummaryLease, summaryLeaseCurrent } from './runtime/bot-summary-lease.js';
 import {
   createCronJob as createCronJobFn,
   deleteCronJob as deleteCronJobFn,
@@ -407,10 +408,7 @@ export class RawAgentRuntime {
    * history token budget. Populated after the first turn assembles its prompt;
    * before that the budget falls back to the input-free defaults.
    */
-  private readonly turnShapeBySession = new Map<
-    string,
-    { systemPromptChars: number; toolCount: number }
-  >();
+  private readonly turnShapeBySession = new Map<string, CompactTurnShape>();
   /**
    * Sticky cumulative-input-token detector: some gateways report prompt_tokens as a
    * running total. We remember the last cumulative value so we can split it.
@@ -1318,7 +1316,8 @@ export class RawAgentRuntime {
             modelId: option.modelId,
             source: option.source
           })),
-        compactSession: (id) => this.compactCanonicalSession(id)
+        // A short chat still folds into one summary: keep only the last two messages verbatim.
+        compactSession: (id) => this.compactCanonicalSession(id, { keepRecent: 2 })
       },
       sessionId,
       text
@@ -1326,17 +1325,32 @@ export class RawAgentRuntime {
   }
 
   private async compactCanonicalSession(
-    sessionId: string
+    sessionId: string,
+    opts?: { keepRecent?: number }
   ): Promise<{ replaced?: { startSeq: number; endSeq: number } }> {
     const session = this.store.getSession(sessionId);
     if (!session) throw new NotFoundError('Session', sessionId);
     const agent = this.store.getAgent(session.agentId);
     if (!agent) throw new NotFoundError('Agent', session.agentId);
-    return autoCompactSession(
-      compactFrom(this.l5()),
-      { repoRoot: this.repoRoot, stateDir: this.stateDir, session, agent },
-      { force: true, summaryTimeoutMs: BOT_COMPRESSION_TIMEOUT_MS }
-    );
+    // An in-flight background summary (in this process or another runtime sharing the SQLite DB)
+    // would otherwise fight `/new` for the lease and the source range.
+    await cancelBotSummary(this.store, sessionId);
+    const lease = preemptSummaryLease(this.store, sessionId);
+    try {
+      return await autoCompactSession(
+        compactFrom(this.l5()),
+        { repoRoot: this.repoRoot, stateDir: this.stateDir, session, agent },
+        {
+          force: true,
+          summaryTimeoutMs: BOT_COMPRESSION_TIMEOUT_MS,
+          keepRecent: opts?.keepRecent,
+          summaryIsCurrent: () => summaryLeaseCurrent(this.store, sessionId, lease),
+          renewSummaryLease: () => renewSummaryLease(this.store, sessionId, lease)
+        }
+      );
+    } finally {
+      try { releaseSummaryLease(this.store, sessionId, lease); } catch { /* Store may have closed. */ }
+    }
   }
 
   findBotBySessionId(sessionId: string): BotRecord | undefined {

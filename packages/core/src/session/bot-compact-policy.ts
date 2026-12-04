@@ -16,6 +16,23 @@ export const BOT_HYGIENE_COMPACT_RATIO = 0.85;
 export const BOT_HYGIENE_KEEP_RECENT = 8;
 export const BOT_TOOL_PRUNE_MIN_CHARS = 500;
 export const BOT_TOOL_PRUNE_KEEP_CHARS = 400;
+/** Hard-overflow compaction tightens the kept tail along this ladder (never below one message). */
+export const BOT_OVERFLOW_KEEP_RECENT_LADDER = [8, 4, 2, 1] as const;
+/** Forced compaction without an explicit target aims below the send ceiling by this share. */
+export const BOT_OVERFLOW_FIT_RATIO = 0.75;
+/** When upstream rejects with no reported numeric limit, cut at least half the rejected prompt. */
+export const BOT_UNDOC_OVERFLOW_FIT_RATIO = 0.5;
+const PRUNED_TOOL_MARKER = 'History source: retained original messages';
+
+/** Starts at `base`, then every tighter rung. */
+export function overflowKeepRecentLadder(base: number): number[] {
+  const first = Math.max(1, Math.floor(base));
+  return [first, ...BOT_OVERFLOW_KEEP_RECENT_LADDER.filter((rung) => rung < first)];
+}
+
+export function isPrunedToolContent(content: string): boolean {
+  return content.includes(PRUNED_TOOL_MARKER);
+}
 
 export const BOT_STRUCTURED_SECTIONS = [
   'Goal',
@@ -110,11 +127,15 @@ export function pruneLargeToolOutputs(messages: readonly SessionMessage[]): Sess
   return messages.map((message) => {
     let changed = false;
     const parts = message.parts.map((part) => {
-      if (part.type !== 'tool_result' || part.content.length < BOT_TOOL_PRUNE_MIN_CHARS) return part;
+      if (part.type !== 'tool_result' || part.content.length < BOT_TOOL_PRUNE_MIN_CHARS || isPrunedToolContent(part.content)) return part;
+      const nav = contextSourceNavigation([message]);
+      const maxPreview = Math.max(32, Math.min(BOT_TOOL_PRUNE_KEEP_CHARS, part.content.length - nav.length - 4));
+      const candidate = `${toolEvidencePreview(part.content, maxPreview)}\n${nav}`;
+      if (candidate.length >= part.content.length) return part;
       changed = true;
       return {
         ...part,
-        content: `${toolEvidencePreview(part.content, BOT_TOOL_PRUNE_KEEP_CHARS)}\n${contextSourceNavigation([message])}`
+        content: candidate
       };
     });
     return changed ? { ...message, parts } : message;

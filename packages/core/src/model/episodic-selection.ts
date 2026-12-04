@@ -191,12 +191,79 @@ export function selectEpisodicMessages(
 ): SessionMessage[] {
   if (estimateMessageTokens(messages) <= maxTokens) return messages;
   const selected = selectHistoricalEpisodes(messages, maxTokens, options);
+  // The history budget may evict old episodes, never the active request, its
+  // tool waves, the leading instructions or the rolling summary. Compaction, not
+  // an arbitrary tail slice, bounds an active turn.
+  return keepSelectionValid(messages, new Set(selected.map(message => message.id)));
+}
+
+/** Messages the budget may never drop: leading system, compaction summaries, latest user and everything after. */
+function pinnedIds(messages: SessionMessage[]): Set<string> {
+  const ids = new Set<string>();
+  let leading = 0;
+  while (leading < messages.length && messages[leading]!.role === 'system') ids.add(messages[leading++]!.id);
+  for (const message of messages) if (message.key === 'compact-summary') ids.add(message.id);
   const latestUser = messages.findLastIndex(message => message.role === 'user');
-  if (latestUser < 0) return selected;
-  // The history budget may evict old episodes, never the active request or its
-  // tool waves. Compaction, not an arbitrary tail slice, bounds an active turn.
-  const ids = new Set(selected.map(message => message.id));
-  for (const message of messages.slice(latestUser)) ids.add(message.id);
+  if (latestUser >= 0) for (const message of messages.slice(latestUser)) ids.add(message.id);
+  return ids;
+}
+
+/**
+ * assistant(tool_call) and its matching tool(tool_result) messages form one
+ * positional atomic wave: pairs are linked to the most recent preceding call
+ * with the same toolCallId so sequential waves that reuse a toolCallId never
+ * cross-link an earlier wave's result to a later wave's call.
+ */
+function closeToolWaves(messages: SessionMessage[], ids: Set<string>, pinned: Set<string>): void {
+  const activeCallById = new Map<string, SessionMessage>();
+  const callToResults = new Map<string, Set<SessionMessage>>();
+  const resultToCalls = new Map<string, Set<SessionMessage>>();
+  const hasOrphanResult = new Set<string>();
+
+  for (const message of messages) {
+    for (const part of message.parts) {
+      if (part.type === 'tool_call') {
+        activeCallById.set(part.toolCallId, message);
+        if (!callToResults.has(message.id)) callToResults.set(message.id, new Set());
+      } else if (part.type === 'tool_result') {
+        const owner = activeCallById.get(part.toolCallId);
+        if (owner) {
+          let results = callToResults.get(owner.id);
+          if (!results) { results = new Set(); callToResults.set(owner.id, results); }
+          results.add(message);
+          let calls = resultToCalls.get(message.id);
+          if (!calls) { calls = new Set(); resultToCalls.set(message.id, calls); }
+          calls.add(owner);
+        } else {
+          hasOrphanResult.add(message.id);
+        }
+      }
+    }
+  }
+
+  const queue = messages.filter((message) => ids.has(message.id));
+  while (queue.length > 0) {
+    const message = queue.pop()!;
+    const related: SessionMessage[] = [
+      ...(callToResults.get(message.id) ?? []),
+      ...(resultToCalls.get(message.id) ?? [])
+    ];
+    for (const other of related) {
+      if (ids.has(other.id)) continue;
+      ids.add(other.id);
+      queue.push(other);
+    }
+  }
+  for (const message of messages) {
+    if (!ids.has(message.id) || pinned.has(message.id)) continue;
+    if (hasOrphanResult.has(message.id)) ids.delete(message.id);
+  }
+}
+
+function keepSelectionValid(messages: SessionMessage[], selected: Set<string>): SessionMessage[] {
+  const pinned = pinnedIds(messages);
+  const ids = new Set([...selected, ...pinned]);
+  closeToolWaves(messages, ids, pinned);
   return messages.filter(message => ids.has(message.id));
 }
 
@@ -367,24 +434,14 @@ export function selectEpisodicMessagesWithCognitiveState(
         includeInitialContext: params.includeInitialContext
       });
 
-      // Ensure error messages are included
+      // Ensure error messages are included, each with the tool call it answers.
       const selectedIds = new Set(selected.map((m) => m.id));
       const missingErrors = errorMessages.filter((m) => !selectedIds.has(m.id));
 
       if (missingErrors.length > 0) {
-        // Add most recent error messages
-        const recentErrors = missingErrors.slice(-4);
-        const result = [...selected];
-        // Insert errors before the last user message
-        const lastUserIdx = result.reduceRight((found, _, i) =>
-          found === -1 && result[i]?.role === 'user' ? i : found, -1);
-        if (lastUserIdx > 0) {
-          result.splice(lastUserIdx, 0, ...recentErrors);
-        } else {
-          result.push(...recentErrors);
-        }
+        for (const message of missingErrors.slice(-4)) selectedIds.add(message.id);
         return {
-          selected: result,
+          selected: keepSelectionValid(messages, selectedIds),
           cognitivePhase: effectivePhase,
           cognitiveConfidence: state.confidence
         };
