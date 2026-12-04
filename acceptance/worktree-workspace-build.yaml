@@ -1,0 +1,12 @@
+id: worktree-workspace-build
+title: 集成工作树独立构建
+status: implemented
+notes: 'assumedApproval: standing-order-2026-10-22'
+requirement: |
+  修复 QA 发现的问题：
+  Verification command failed
+criteria:
+  - id: AC-1
+    given: 集成工作树借用了另一份检出的根依赖目录，且工作树自己的包依赖尚未安装
+    when: QA 运行工作区构建并再次执行构建
+    then: 首次构建先按锁文件安装工作树自己的依赖，再编译当前检出，第二次复用本地依赖，两次均不修改来源检出的依赖目录
