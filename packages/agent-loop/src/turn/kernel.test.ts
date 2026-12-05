@@ -3,7 +3,9 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { runTurnWithRetries, type ToolLoopHost } from '../runtime/tool-loop.js';
+import { midStreamError } from '../model/upstream-error.js';
+import { retryDelayMs, runTurnWithRetries, type ToolLoopHost } from '../runtime/tool-loop.js';
+import { isContextOverflowError } from '../session/auto-compact.js';
 import { resolveRunProfile } from '../runtime/run-profile.js';
 import { CHECKPOINTS_METADATA_KEY } from '../session/checkpoint.js';
 import { createWaitingApprovalInterrupt } from '../session/interrupt.js';
@@ -984,6 +986,595 @@ describe('runSessionKernel wiring', () => {
     });
     await runSessionKernel(host, session.id);
     expect(appendixCalls).toBe(1);
+    expect(turns).toBe(2);
+  });
+
+  it('force-compacts and recovers from upstream context overflow with shrunk input [AC:agent-loop-overflow-resilience#AC-1]', async () => {
+    const errors: unknown[] = [
+      new Error('HTTP 413'),
+      Object.assign(new Error('Request rejected'), { status: 413 }),
+      new Error('Context length exceeded'),
+      new Error('the context window is full'),
+    ];
+    for (const err of errors) {
+      let turns = 0;
+      let forced = 0;
+      const seenCounts: number[] = [];
+      const { host, session } = createHarness({
+        host: {
+          autoCompact: async (ctx, opts) => {
+            if (!opts?.force) return {};
+            forced += 1;
+            const folded = host.store.foldMessages(ctx.session.id);
+            const firstSeq = folded[0]?.seq ?? 1;
+            const endSeq = folded[Math.max(0, folded.length - 2)]?.seq ?? firstSeq;
+            host.store.appendReplacement(ctx.session.id, {
+              startSeq: firstSeq,
+              endSeq,
+              role: 'assistant',
+              parts: [{ type: 'text', text: 'compact summary' }],
+              key: 'compact-summary',
+            });
+            return { replaced: { startSeq: firstSeq, endSeq } };
+          },
+          runTurnWithRetries: async (input) => {
+            turns += 1;
+            seenCounts.push(input.messages.length);
+            if (turns === 1) throw err;
+            return textResult('recovered');
+          },
+        },
+      });
+      host.store.appendMessage(session.id, 'assistant', [
+        { type: 'text', text: 'older reply with lengthy historical context to compact' },
+      ]);
+      host.store.appendMessage(session.id, 'user', [{ type: 'text', text: 'follow up' }]);
+      const out = await runSessionKernel(host, session.id);
+      expect(out.status).toBe('idle');
+      expect(forced).toBe(1);
+      expect(turns).toBe(2);
+      expect(seenCounts[1]).toBeLessThan(seenCounts[0]!);
+      const saved = host.store.foldMessages(session.id).flatMap((item) =>
+        item.parts.filter((part) => part.type === 'text').map((part) => part.text)
+      );
+      expect(saved).toContain('recovered');
+    }
+  });
+
+  it('distinguishes real HTTP 413 overflow from stray 413 digits and skips backoff retries on SSE overflow [AC:agent-loop-overflow-resilience#AC-1]', () => {
+    expect(isContextOverflowError(Object.assign(new Error('too big'), { status: 413 }))).toBe(true);
+    expect(isContextOverflowError(new Error('HTTP 413 Payload Too Large'))).toBe(true);
+    expect(isContextOverflowError(new Error('HTTP 401 unauthorized request_id=gw-413-a'))).toBe(false);
+    expect(isContextOverflowError(Object.assign(new Error('401 req gw-413-a'), { status: 401 }))).toBe(false);
+    expect(isContextOverflowError(new Error('GET https://api.example.com/v1/413 failed: ECONNRESET'))).toBe(false);
+    expect(retryDelayMs(new Error('context_length_exceeded'), 0)).toBeUndefined();
+    expect(retryDelayMs(Object.assign(new Error('Request rejected'), { status: 413 }), 0)).toBeUndefined();
+  });
+
+  it('emits stream_reset before overflow retry when a failed attempt streamed partial output [AC:agent-loop-overflow-resilience#AC-1]', async () => {
+    let turns = 0;
+    const chunks: Array<{ type: string; text?: string; reason?: string }> = [];
+    const { host, session } = createHarness({
+      host: {
+        autoCompact: async (ctx, opts) => {
+          if (!opts?.force) return {};
+          const folded = host.store.foldMessages(ctx.session.id);
+          const firstSeq = folded[0]?.seq ?? 1;
+          const endSeq = folded[Math.max(0, folded.length - 2)]?.seq ?? firstSeq;
+          host.store.appendReplacement(ctx.session.id, {
+            startSeq: firstSeq,
+            endSeq,
+            role: 'assistant',
+            parts: [{ type: 'text', text: 'sum' }],
+            key: 'compact-summary',
+          });
+          return { replaced: { startSeq: firstSeq, endSeq } };
+        },
+        runTurnWithRetries: async (_input, onStream) => {
+          turns += 1;
+          if (turns === 1) {
+            onStream?.({ type: 'text_delta', text: 'PARTIAL' });
+            throw new Error('context_length_exceeded');
+          }
+          onStream?.({ type: 'text_delta', text: 'FINAL' });
+          return textResult('FINAL');
+        },
+      },
+    });
+    host.store.appendMessage(session.id, 'assistant', [{ type: 'text', text: 'x'.repeat(200) }]);
+    host.store.appendMessage(session.id, 'user', [{ type: 'text', text: 'continue' }]);
+    const out = await runSessionKernel(host, session.id, {
+      onModelStreamChunk: (chunk) => {
+        chunks.push({
+          type: chunk.type,
+          text: chunk.type === 'text_delta' ? chunk.text : undefined,
+          reason: chunk.type === 'stream_reset' ? chunk.reason : undefined,
+        });
+      },
+    });
+    expect(out.status).toBe('idle');
+    expect(chunks.filter((c) => c.type !== 'assistant_saved')).toEqual([
+      { type: 'text_delta', text: 'PARTIAL', reason: undefined },
+      { type: 'stream_reset', text: undefined, reason: 'retry' },
+      { type: 'text_delta', text: 'FINAL', reason: undefined },
+    ]);
+  });
+
+  it('stops overflow recovery immediately when aborted during a retry [AC:agent-loop-overflow-resilience#AC-2]', async () => {
+    const abortControllers = new Map<string, AbortController>();
+    let turns = 0;
+    let forced = 0;
+    const { host, session } = createHarness({
+      host: {
+        sessionAbortControllers: abortControllers,
+        autoCompact: async (ctx, opts) => {
+          if (!opts?.force) return {};
+          forced += 1;
+          const folded = host.store.foldMessages(ctx.session.id);
+          const firstSeq = folded[0]?.seq ?? 1;
+          const endSeq = folded[Math.max(0, folded.length - 2)]?.seq ?? firstSeq;
+          host.store.appendReplacement(ctx.session.id, {
+            startSeq: firstSeq,
+            endSeq,
+            role: 'assistant',
+            parts: [{ type: 'text', text: `s${forced}` }],
+            key: 'compact-summary',
+          });
+          return { replaced: { startSeq: firstSeq, endSeq } };
+        },
+        runTurnWithRetries: async () => {
+          turns += 1;
+          if (turns === 2) abortControllers.get(session.id)?.abort(new Error('cancelled'));
+          throw new Error('HTTP 413');
+        },
+      },
+    });
+    host.store.appendMessage(session.id, 'assistant', [{ type: 'text', text: 'y'.repeat(200) }]);
+    host.store.appendMessage(session.id, 'user', [{ type: 'text', text: 'continue' }]);
+    const out = await runSessionKernel(host, session.id);
+    expect(out.status).toBe('failed');
+    expect(forced).toBe(1);
+    expect(turns).toBe(2);
+  });
+
+  it('keeps prepare view caching enabled in fast mode while isolating overflow skipCache [AC:agent-loop-overflow-resilience#AC-3]', async () => {
+    let viewBuilds = 0;
+    let attempts = 0;
+    const { host, session } = createHarness({
+      host: {
+        resolveRunProfile: () => resolveRunProfile('fast'),
+        prepareMessagesForModel: async (_s, messages) => {
+          viewBuilds += 1;
+          return messages;
+        },
+        runTurnWithRetries: async () => {
+          attempts += 1;
+          if (attempts === 1) throw new Error('temporary failure');
+          return textResult('fast ok');
+        },
+      },
+    });
+    await expect(runSessionKernel(host, session.id)).rejects.toThrow(/temporary failure/);
+    const out = await runSessionKernel(host, session.id);
+    expect(out.status).toBe('idle');
+    expect(viewBuilds).toBe(1);
+  });
+
+  it('compacts a second time with refreshed session summary when the first shrink still overflows [AC:agent-loop-overflow-resilience#AC-2]', async () => {
+    let turns = 0;
+    let forced = 0;
+    const seenSummaries: Array<string | undefined> = [];
+    const { host, session } = createHarness({
+      host: {
+        autoCompact: async (ctx, opts) => {
+          if (!opts?.force) return {};
+          forced += 1;
+          seenSummaries.push(ctx.session.summary);
+          const folded = host.store.foldMessages(ctx.session.id);
+          const firstSeq = folded[0]?.seq ?? 1;
+          const endSeq = folded[Math.max(0, folded.length - 2)]?.seq ?? firstSeq;
+          const summaryText = forced === 1 ? 'a'.repeat(80) : 'short';
+          host.store.appendReplacement(ctx.session.id, {
+            startSeq: firstSeq,
+            endSeq,
+            role: 'assistant',
+            parts: [{ type: 'text', text: summaryText }],
+            key: 'compact-summary',
+          });
+          host.store.updateSession(ctx.session.id, { summary: `round-${forced}` });
+          return { replaced: { startSeq: firstSeq, endSeq } };
+        },
+        runTurnWithRetries: async () => {
+          turns += 1;
+          if (turns < 3) throw new Error('prompt is too long');
+          return textResult('recovered');
+        },
+      },
+    });
+    host.store.appendMessage(session.id, 'assistant', [{ type: 'text', text: 'b'.repeat(300) }]);
+    host.store.appendMessage(session.id, 'user', [{ type: 'text', text: 'continue' }]);
+    const out = await runSessionKernel(host, session.id);
+    expect(out.status).toBe('idle');
+    expect(forced).toBe(2);
+    expect(turns).toBe(3);
+    expect(seenSummaries).toEqual([undefined, 'round-1']);
+  });
+
+  it('preserves plain-object HTTP 413 status across runTurnWithRetries [AC:agent-loop-overflow-resilience#AC-1]', async () => {
+    const adapter: ModelAdapter = {
+      name: 'plain-413',
+      async runTurn() {
+        throw { status: 413, message: 'Payload rejected' };
+      },
+      async summarizeMessages() {
+        return 'summary';
+      },
+    };
+    const stubHost = { env: {}, emitTrace: () => {} } as unknown as ToolLoopHost;
+    let caught: unknown;
+    try {
+      await runTurnWithRetries(
+        stubHost,
+        adapter,
+        {
+          agent: agent(),
+          systemPrompt: 'sys',
+          messages: [],
+          tools: [],
+        },
+        undefined,
+        { maxRetries: 2 }
+      );
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    expect(isContextOverflowError(caught)).toBe(true);
+  });
+
+  it('preserves plain-object SSE overflow error codes across runTurnWithRetries and rejects stray 413 in URLs/non-413 HTTP errors [AC:agent-loop-overflow-resilience#AC-1]', async () => {
+    const adapter: ModelAdapter = {
+      name: 'plain-sse-code',
+      async runTurn() {
+        throw { code: 'context_length_exceeded', message: 'upstream rejected' };
+      },
+      async summarizeMessages() {
+        return 'summary';
+      },
+    };
+    const stubHost = { env: {}, emitTrace: () => {} } as unknown as ToolLoopHost;
+    let caught: unknown;
+    try {
+      await runTurnWithRetries(
+        stubHost,
+        adapter,
+        {
+          agent: agent(),
+          systemPrompt: 'sys',
+          messages: [],
+          tools: [],
+        },
+        undefined,
+        { maxRetries: 2 }
+      );
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    expect(isContextOverflowError(caught)).toBe(true);
+
+    expect(isContextOverflowError(new Error('GET https://api.example.com/v1?status=413 failed'))).toBe(false);
+    expect(isContextOverflowError(new Error('upstream failed (request_id=status:413)'))).toBe(false);
+    expect(isContextOverflowError(new Error('HTTP 401 Unauthorized (status=413)'))).toBe(false);
+    expect(isContextOverflowError(new Error('HTTP/1.1 502 Bad Gateway: status 413'))).toBe(false);
+    expect(isContextOverflowError(new Error('HTTP 413 Payload Too Large'))).toBe(true);
+    expect(isContextOverflowError(new Error('HTTP error 413'))).toBe(true);
+    expect(isContextOverflowError(new Error('HTTP 413: upstream diagnostic status 502'))).toBe(true);
+    expect(isContextOverflowError(new Error('Upstream failed (status: 413)'))).toBe(true);
+
+    // Generic outer code must not shadow nested cause overflow code or sibling SSE type.
+    expect(
+      isContextOverflowError({
+        code: 'ERR_UPSTREAM',
+        message: 'upstream failed',
+        cause: { code: 'context_length_exceeded', message: 'rejected' },
+      })
+    ).toBe(true);
+    expect(
+      isContextOverflowError(
+        midStreamError('openai', {
+          code: 'invalid_request_error',
+          type: 'context_length_exceeded',
+          message: 'rejected',
+        })
+      )
+    ).toBe(true);
+
+    // Plain object message is classified as overflow immediately on first retry check (no backoff).
+    const plainMsgOverflow = { message: 'context window is full' };
+    expect(isContextOverflowError(plainMsgOverflow)).toBe(true);
+    expect(retryDelayMs(plainMsgOverflow, 0)).toBeUndefined();
+
+    // Deep error -> cause -> error -> cause chains, string `error` field, wrapped HTTP error 413, and `failed with 401` prefix.
+    const deepOverflow = {
+      error: {
+        cause: {
+          error: {
+            cause: { type: 'context_length_exceeded', message: 'rejected' },
+          },
+        },
+      },
+    };
+    expect(isContextOverflowError(deepOverflow)).toBe(true);
+    expect(retryDelayMs(deepOverflow, 0)).toBeUndefined();
+    expect(isContextOverflowError({ error: 'context window is full' })).toBe(true);
+    expect(isContextOverflowError(new Error('outer failure', { cause: new Error('HTTP error 413') }))).toBe(true);
+    expect(isContextOverflowError(new Error('Remote adapter request failed with 401 (diagnostic status 413)'))).toBe(false);
+  });
+
+  it('compares pre-fit against pre-fit when initial fitModelRequest throws HTTP 413 [AC:agent-loop-overflow-resilience#AC-2]', async () => {
+    let fitCalls = 0;
+    let modelCalls = 0;
+    const { host, session } = createHarness({
+      host: {
+        autoCompact: async (_ctx, opts) => (opts?.force ? { replaced: { startSeq: 1, endSeq: 1 } } : {}),
+        fitModelRequest: async (input) => {
+          fitCalls += 1;
+          if (fitCalls === 1) throw new Error('HTTP 413');
+          return {
+            ...input,
+            messages: [
+              {
+                id: 'shorter-fitted',
+                sessionId: session.id,
+                role: 'user',
+                parts: [{ type: 'text', text: 'S'.repeat(10) }],
+                createdAt: new Date(0).toISOString(),
+              },
+            ],
+          };
+        },
+        runTurnWithRetries: async () => {
+          modelCalls += 1;
+          return textResult('should-not-run');
+        },
+      },
+    });
+    host.store.appendMessage(session.id, 'assistant', [{ type: 'text', text: 'x'.repeat(200) }]);
+    await expect(runSessionKernel(host, session.id)).rejects.toThrow(/413/);
+    expect(fitCalls).toBe(1);
+    expect(modelCalls).toBe(0);
+  });
+
+  it('uses the second forced compact attempt when retry fitModelRequest throws HTTP 413 after shrinking pre-fit input [AC:agent-loop-overflow-resilience#AC-2]', async () => {
+    let compactCalls = 0;
+    let fitCalls = 0;
+    let modelCalls = 0;
+    const sizes = [600, 320, 80];
+    const { host, session } = createHarness({
+      host: {
+        autoCompact: async (_ctx, opts) => {
+          if (!opts?.force) return {};
+          compactCalls += 1;
+          return { replaced: { startSeq: compactCalls, endSeq: compactCalls } };
+        },
+        prepareMessagesForModel: async (_s, messages) => {
+          const len = sizes[Math.min(compactCalls, sizes.length - 1)]!;
+          return [
+            {
+              ...messages[0]!,
+              parts: [{ type: 'text', text: 'P'.repeat(len) }],
+            },
+          ];
+        },
+        fitModelRequest: async (input) => {
+          fitCalls += 1;
+          const total = input.messages.reduce(
+            (sum, m) => sum + m.parts.reduce((ps, p) => ps + (p.type === 'text' ? p.text.length : 0), 0),
+            0
+          );
+          if (total > 150) throw new Error('HTTP 413');
+          return input;
+        },
+        runTurnWithRetries: async () => {
+          modelCalls += 1;
+          return textResult('recovered-on-second-compact');
+        },
+      },
+    });
+    const out = await runSessionKernel(host, session.id);
+    expect(out.status).toBe('idle');
+    expect(compactCalls).toBe(2);
+    expect(fitCalls).toBe(3);
+    expect(modelCalls).toBe(1);
+  });
+
+  it('compares shrink after handoff and fitModelRequest so equal final model input does not retry [AC:agent-loop-overflow-resilience#AC-2]', async () => {
+    let turns = 0;
+    let forced = 0;
+    const { host, session } = createHarness({
+      host: {
+        autoCompact: async (ctx, opts) => {
+          if (!opts?.force) return {};
+          forced += 1;
+          const folded = host.store.foldMessages(ctx.session.id);
+          const firstSeq = folded[0]?.seq ?? 1;
+          const endSeq = folded[Math.max(0, folded.length - 2)]?.seq ?? firstSeq;
+          host.store.appendReplacement(ctx.session.id, {
+            startSeq: firstSeq,
+            endSeq,
+            role: 'assistant',
+            parts: [{ type: 'text', text: 'tiny' }],
+            key: 'compact-summary',
+          });
+          return { replaced: { startSeq: firstSeq, endSeq } };
+        },
+        fitModelRequest: async (input) => ({
+          ...input,
+          messages: [
+            {
+              id: 'fixed-fitted',
+              sessionId: session.id,
+              role: 'user',
+              parts: [{ type: 'text', text: 'F'.repeat(155) }],
+              createdAt: new Date(0).toISOString(),
+            },
+          ],
+        }),
+        runTurnWithRetries: async () => {
+          turns += 1;
+          throw new Error('context_length_exceeded');
+        },
+      },
+    });
+    host.store.appendMessage(session.id, 'assistant', [{ type: 'text', text: 'x'.repeat(200) }]);
+    host.store.appendMessage(session.id, 'user', [{ type: 'text', text: 'continue' }]);
+    await expect(runSessionKernel(host, session.id)).rejects.toThrow(/context_length_exceeded/);
+    expect(forced).toBe(1);
+    expect(turns).toBe(1);
+  });
+
+  it('routes abort errors during overflow reprepare through standard abort handling [AC:agent-loop-overflow-resilience#AC-2]', async () => {
+    const abortControllers = new Map<string, AbortController>();
+    let prepareCalls = 0;
+    const { host, session } = createHarness({
+      host: {
+        sessionAbortControllers: abortControllers,
+        autoCompact: async (_ctx, opts) => (opts?.force ? { replaced: { startSeq: 1, endSeq: 1 } } : {}),
+        prepareMessagesForModel: async (_s, messages) => {
+          prepareCalls += 1;
+          if (prepareCalls === 2) {
+            abortControllers.get(session.id)?.abort(new Error('aborted during reprepare'));
+            throw new Error('aborted during reprepare');
+          }
+          return messages;
+        },
+        runTurnWithRetries: async () => {
+          throw new Error('HTTP 413');
+        },
+      },
+    });
+    const out = await runSessionKernel(host, session.id);
+    expect(out.status).toBe('failed');
+    expect(prepareCalls).toBe(2);
+  });
+
+  it('stops overflow retries immediately when compaction grows or fails to shrink prepared message size [AC:agent-loop-overflow-resilience#AC-2]', async () => {
+    for (const extraText of ['G'.repeat(5000), '']) {
+      let turns = 0;
+      let forced = 0;
+      let prepareCalls = 0;
+      const { host, session } = createHarness({
+        host: {
+          autoCompact: async (_ctx, opts) => {
+            if (!opts?.force) return {};
+            forced += 1;
+            return { replaced: { startSeq: forced, endSeq: forced } };
+          },
+          prepareMessagesForModel: async (_s, messages) => {
+            prepareCalls += 1;
+            if (prepareCalls === 2 && extraText) {
+              return [
+                ...messages,
+                {
+                  id: 'grown-summary',
+                  sessionId: session.id,
+                  role: 'assistant',
+                  parts: [{ type: 'text', text: extraText }],
+                  createdAt: new Date(0).toISOString(),
+                },
+              ];
+            }
+            return messages;
+          },
+          runTurnWithRetries: async () => {
+            turns += 1;
+            throw new Error('context_length_exceeded');
+          },
+        },
+      });
+      await expect(runSessionKernel(host, session.id)).rejects.toThrow(/context_length_exceeded/);
+      expect(forced).toBe(1);
+      expect(turns).toBe(1);
+    }
+  });
+
+  it('stops overflow retries when compaction replaces nothing [AC:agent-loop-overflow-resilience#AC-2]', async () => {
+    let turns = 0;
+    let forced = 0;
+    const { host, session } = createHarness({
+      host: {
+        autoCompact: async (_ctx, opts) => {
+          if (opts?.force) forced += 1;
+          return {};
+        },
+        runTurnWithRetries: async () => {
+          turns += 1;
+          throw new Error('HTTP 413');
+        },
+      },
+    });
+    await expect(runSessionKernel(host, session.id)).rejects.toThrow(/413/);
+    expect(forced).toBe(1);
+    expect(turns).toBe(1);
+  });
+
+  it('stops after one appendix-only overflow retry when compaction replaces nothing [AC:agent-loop-overflow-resilience#AC-2]', async () => {
+    let turns = 0;
+    let forced = 0;
+    const { host, session } = createHarness({
+      host: {
+        autoCompact: async (_ctx, opts) => {
+          if (opts?.force) forced += 1;
+          return {};
+        },
+        promptBuilder: {
+          buildSystemPrompt: async () => 'sys',
+          buildMemoryAppendix: () => 'MEM',
+        },
+        runTurnWithRetries: async () => {
+          turns += 1;
+          throw new Error('HTTP 413');
+        },
+      },
+    });
+    await expect(runSessionKernel(host, session.id)).rejects.toThrow(/413/);
+    expect(forced).toBe(1);
+    expect(turns).toBe(2);
+  });
+
+  it('does not spin when a later overflow compaction replaces nothing [AC:agent-loop-overflow-resilience#AC-2]', async () => {
+    let turns = 0;
+    let forced = 0;
+    const { host, session } = createHarness({
+      host: {
+        autoCompact: async (ctx, opts) => {
+          if (!opts?.force) return {};
+          forced += 1;
+          if (forced > 1) return {};
+          const folded = host.store.foldMessages(ctx.session.id);
+          const firstSeq = folded[0]?.seq ?? 1;
+          const endSeq = folded[Math.max(0, folded.length - 2)]?.seq ?? firstSeq;
+          host.store.appendReplacement(ctx.session.id, {
+            startSeq: firstSeq,
+            endSeq,
+            role: 'assistant',
+            parts: [{ type: 'text', text: 'shrunk' }],
+            key: 'compact-summary',
+          });
+          return { replaced: { startSeq: firstSeq, endSeq } };
+        },
+        runTurnWithRetries: async () => {
+          turns += 1;
+          throw new Error('exceeds token limit');
+        },
+      },
+    });
+    host.store.appendMessage(session.id, 'assistant', [{ type: 'text', text: 'z'.repeat(200) }]);
+    host.store.appendMessage(session.id, 'user', [{ type: 'text', text: 'continue' }]);
+    await expect(runSessionKernel(host, session.id)).rejects.toThrow(/exceeds token limit/);
+    expect(forced).toBe(2);
+    expect(turns).toBe(2);
   });
 
   it('composes promptCacheKey from turn tools, epoch, and bust key', async () => {

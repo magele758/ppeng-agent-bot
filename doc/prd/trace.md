@@ -1739,6 +1739,14 @@ Agent-as-folder path + eval default-on
 - `e2e/learning-governance.spec.ts`
 - `packages/core/test/learning-governance.test.js`
 
+### agent-loop-overflow-resilience
+
+长对话上下文溢出后能恢复且不丢记忆附录
+
+- `packages/agent-loop/src/model/responses-terminal.test.ts`
+- `packages/agent-loop/src/turn/kernel.test.ts`
+- `packages/agent-loop/src/turn/prepare-input-cache.test.ts`
+
 ### agent-skill-management
 
 Agent 在对话中管理自身技能
@@ -2048,6 +2056,12 @@ Bot 只在必须时才为目标再开子任务
 点击 Bot 菜单群聊不刷新左侧列表
 
 - `apps/web-console/components/sidechat/SidechatWorkspace.test.ts`
+
+### bot-infinite-stream
+
+Bot 无限流对话：多轮压缩后无缝续聊
+
+- `packages/core/test/bot-infinite-stream.test.js`
 
 ### bot-linked-watchers
 
