@@ -7,8 +7,24 @@ import {tmpdir} from 'node:os';
 import {createServer} from 'node:net';
 import {setTimeout as delay} from 'node:timers/promises';
 import {sanitizeScriptEnv} from '../spawn-utils.mjs';
+import {waitForGroupExit} from '../dev-lab-processes.mjs';
 const root=resolve(import.meta.dirname,'../..');
+const posix=process.platform!=='win32';
 async function occupied(){const server=createServer();await new Promise(r=>server.listen(0,'0.0.0.0',r));return {server,port:server.address().port};}
+async function waitExited(child,timeoutMs){
+ try{return await waitForGroupExit(child,timeoutMs);}catch{return false;}
+}
+async function stopChildTree(child){
+ if(!child?.pid)return;
+ const done=child.exitCode!==null||child.signalCode!==null?Promise.resolve():new Promise(r=>child.once('exit',r));
+ const signal=sig=>{try{process.kill(posix?-child.pid:child.pid,sig);}catch{}};
+ signal('SIGTERM');
+ if(!(await waitExited(child,10000))){
+  signal('SIGKILL');
+  await waitExited(child,2000);
+ }
+ await Promise.race([done,delay(1000)]);
+}
 
 test('isolated pnpm dev survives occupied ports and needs no npm/npx executor [AC:pnpm-migration#AC-3] [AC:pnpm-migration#AC-14]',{timeout:120000},async()=>{
  const dir=mkdtempSync(join(tmpdir(),'pnpm-dev-test-')),shim=join(dir,'test-bin');
@@ -32,7 +48,7 @@ test('isolated pnpm dev survives occupied ports and needs no npm/npx executor [A
   }
   assert.equal(ready,true,output.slice(-4000));assert.notEqual(ports.daemonPort,daemonBlock.port);assert.notEqual(ports.webPort,webBlock.port);assert.ok(!output.includes('forbidden-package-executor'));
  }finally{
-  if(child?.pid){try{process.kill(-child.pid,'SIGTERM');}catch{}await delay(500);try{process.kill(-child.pid,'SIGKILL');}catch{}}
-  daemonBlock.server.close();webBlock.server.close();rmSync(dir,{recursive:true,force:true});
+  await stopChildTree(child);
+  daemonBlock.server.close();webBlock.server.close();rmSync(dir,{recursive:true,force:true,maxRetries:10,retryDelay:100});
  }
 });

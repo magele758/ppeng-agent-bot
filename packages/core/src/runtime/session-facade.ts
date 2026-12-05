@@ -410,7 +410,8 @@ export function getLatestAssistantText(
   sessionId: string
 ): string | undefined {
   const messages = store.foldMessages(sessionId);
-  const assistant = [...messages].reverse().find((message) => message.role === 'assistant');
+  // A compaction summary is history written as an assistant turn, never the latest reply.
+  const assistant = [...messages].reverse().find((message) => message.role === 'assistant' && message.key !== 'compact-summary');
   return assistant ? assistant.parts.filter(part => part.type === 'text').map(part => part.text).join('\n') : undefined;
 }
 

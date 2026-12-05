@@ -1,0 +1,24 @@
+id: agent-loop-overflow-resilience
+title: 长对话上下文溢出后能恢复且不丢记忆附录
+status: implemented
+notes: 'assumedApproval: standing-order-2026-10-22'
+requirement: |
+  长流对话在上游拒绝继续生成时，内核要能识别上下文溢出并做有界的强制压缩恢复，
+  同时溢出重试跳过记忆附录时不能把空附录写进正常轮次的准备缓存。
+  HTTP 413、payload too large、context window、context_length、Context length exceeded、
+  maximum context、prompt is too long、exceeds token limit 都要进入强制压缩恢复。
+  第一次压缩有推进但重试仍溢出时，最多再压缩一次；某次压缩没有推进则停止并报错，不能死循环。
+  跳过附录的溢出重试之后，下一次相同视图的正常准备仍要带上完整记忆附录。
+criteria:
+  - id: AC-1
+    given: 对话已经长到上游拒绝继续生成
+    when: 上游返回 HTTP 413、Context length exceeded 或 context window 一类的上下文过长错误
+    then: 对话被强制压缩后继续完成这一轮，而不是直接失败
+  - id: AC-2
+    given: 一次压缩还不够，或者这次压缩没有缩短任何历史
+    when: 压缩后重试仍然过长，或压缩结果没有推进
+    then: 有进展时最多再压缩一次并继续；没有缩短时停止重试并报错，不会一直空转
+  - id: AC-3
+    given: 溢出恢复时跳过了记忆附录
+    when: 紧接着用同样的对话视图再准备一轮正常输入
+    then: 正常轮次仍然带上完整记忆附录，不会读到被清空的附录

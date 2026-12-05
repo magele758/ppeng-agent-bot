@@ -19,14 +19,15 @@ import type { TraceEvent } from '../stores/trace.js';
 import type { SessionRecord, TaskRecord } from '../types.js';
 import { getLatestAssistantText, textPart } from './session-facade.js';
 import { unblockDependentTasks } from './scheduler-host.js';
-import { scheduleMemoryTurnEnd } from '../memory/memory-turn-end.js';
+import { sharedMessageVisible } from '../bots/shared-context-isolation.js';
+import { lastAssistantTextFromMessages, scheduleMemoryTurnEnd } from '../memory/memory-turn-end.js';
 
 export interface SessionCompleteHost {
   store: SqliteStateStore;
   stateDir: string;
-  completeText?: (session: SessionRecord, input: { system: string; user: string }) => Promise<string> | undefined;
   emitTrace(sessionId: string, event: Omit<TraceEvent, 'ts' | 'sessionId'>): void;
   mergeSessionMetadata(sessionId: string, patch: Record<string, unknown>): SessionRecord;
+  completeText?: (session: SessionRecord, input: { system: string; user: string }) => Promise<string> | undefined;
 }
 
 export async function handleTurnCompletion(
@@ -72,22 +73,19 @@ export async function handleTurnCompletion(
     });
   }
   try {
-    const completeText = host.completeText;
+    const visibleMessages = host.store
+      .foldMessages(session.id)
+      .filter((message) => sharedMessageVisible(host.store, session.id, message));
     scheduleMemoryTurnEnd({
       store: host.store.agentMemory(),
       settingsStore: host.store,
       session: updated,
-      messages: host.store.foldMessages(session.id),
+      messages: visibleMessages,
       agentId: agent.id,
       botLookup: host.store,
-      assistantText: getLatestAssistantText(host.store, session.id),
+      assistantText: lastAssistantTextFromMessages(visibleMessages),
       stateDir: host.stateDir,
-      completeText: completeText && (async (input) => {
-        const completion = completeText(updated, input);
-        // The extractor handles unavailable completions with its local heuristic.
-        if (!completion) throw new Error('Memory text completion unavailable');
-        return completion;
-      })
+      completeText: host.completeText?.bind(host, updated)
     });
   } catch {
     /* fail-soft */

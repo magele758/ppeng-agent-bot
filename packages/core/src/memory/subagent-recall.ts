@@ -81,21 +81,18 @@ export function collectSubagentMemoryHits(
     }
   }
   const userId = typeof session.metadata?.userId === 'string' ? session.metadata.userId.trim() : '';
-  const tenantId = typeof session.metadata?.tenantId === 'string' ? session.metadata.tenantId.trim() : '';
+  const metaTenantId = typeof session.metadata?.tenantId === 'string' ? session.metadata.tenantId.trim() || undefined : undefined;
+  const tenantId = metaTenantId ?? (process.env.RAW_AGENT_DEFAULT_TENANT_ID?.trim() || undefined);
   const memory = store.agentMemory?.();
-  // ponytail: always search bot memory, but use a scoped filter so an ownerless session
-  // (no userId, no tenantId) only matches user_id IS NULL rows — not other users' memory.
-  // A session with userId searches by userId; a session with only tenantId searches by tenantId.
-  // Both cases cannot widen to another user's rows. No second query against the shared pool.
+  // Always search bot memory with the same scoped tenant/user boundaries as memory_get:
+  // ownerless sessions restrict to user_id IS NULL and never widen to other tenants.
   if (memory) {
     const durable = ['user.memory', 'team.memory', 'project.memory'] as const;
     for (const scope of durable) {
       const toolScope = scope === 'user.memory' ? 'user' : scope === 'team.memory' ? 'team' : 'project';
       const rows = userId
-        ? memory.search({ scope, agentId: access.botAgentId, limit: 40, userId, ...(tenantId ? { tenantId, tenantOrGlobal: true as const } : {}) })
-        : tenantId
-          ? memory.search({ scope, agentId: access.botAgentId, limit: 40, userId: null, tenantId })
-          : memory.search({ scope, agentId: access.botAgentId, limit: 40, userId: null });
+        ? memory.search({ scope, agentId: access.botAgentId, limit: 40, userId, tenantId, tenantOrGlobal: true })
+        : memory.search({ scope, agentId: access.botAgentId, limit: 40, userId: null, tenantId, tenantOrGlobal: !metaTenantId });
       for (const row of rows) {
         if (!sharedMemoryVisible(store, row)) continue;
         push(hit('global', { ...row, scope: toolScope }, needle));
