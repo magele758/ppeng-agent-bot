@@ -59,6 +59,7 @@ function collectEarlyFragments(messages: Message[], protectFrom: number): Fragme
   const out: Fragment[] = [];
   for (let messageIndex = 0; messageIndex < protectFrom; messageIndex++) {
     const message = messages[messageIndex]!;
+    if (message.key === 'compact-summary') continue;
     message.parts.forEach((part, partIndex) => {
       if (isErrorToolResult(part)) return;
       const text = partText(part);

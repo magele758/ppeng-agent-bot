@@ -1,7 +1,7 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 491,
+    "implemented": 492,
     "approved": 3,
     "draft": 13,
     "retired": 6
@@ -643,6 +643,13 @@
       "requirement": "Bot 模式默认支持 steering。Bot 回合还在跑时，在对话输入框里发出的消息必须立刻出现在对话列表里，并在循环能接收的最早点插入对话，不要询问用户是否 steering。普通会话保持原来的先询问再转向。只有规范 Bot 对话会立刻插入。Bot 不能因为插入一条 steering 消息而再要一次批准。这不是工具审批。",
       "verificationStage": "software",
       "file": "acceptance/bot-immediate-steer.yaml"
+    },
+    {
+      "id": "bot-infinite-stream",
+      "title": "Bot 无限流对话：多轮压缩后无缝续聊",
+      "requirement": "无限流对话：长对话不会撑爆 context window，跨多轮压缩无缝续聊；/new 在同一条规范会话里把先前多轮真正压成摘要。",
+      "verificationStage": "software",
+      "file": "acceptance/bot-infinite-stream.yaml"
     },
     {
       "id": "bot-input-suggestion",

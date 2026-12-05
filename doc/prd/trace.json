@@ -2333,6 +2333,13 @@
       ]
     },
     {
+      "id": "bot-infinite-stream",
+      "title": "Bot 无限流对话：多轮压缩后无缝续聊",
+      "tests": [
+        "packages/core/test/bot-infinite-stream.test.js"
+      ]
+    },
+    {
       "id": "bot-linked-watchers",
       "title": "关联原工作的临时盯梢与观察证据",
       "tests": [

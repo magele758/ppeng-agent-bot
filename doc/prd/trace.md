@@ -2057,6 +2057,12 @@ Bot 只在必须时才为目标再开子任务
 
 - `apps/web-console/components/sidechat/SidechatWorkspace.test.ts`
 
+### bot-infinite-stream
+
+Bot 无限流对话：多轮压缩后无缝续聊
+
+- `packages/core/test/bot-infinite-stream.test.js`
+
 ### bot-linked-watchers
 
 关联原工作的临时盯梢与观察证据

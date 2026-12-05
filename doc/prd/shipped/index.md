@@ -2,7 +2,7 @@
 
 # 已经开发的功能
 
-已实现 491 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
+已实现 492 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
 
 ## acceptance（1）
 
@@ -87,7 +87,7 @@
 
 - `bombadil-bot-stability` Bot 切换稳定性探索
 
-## bot（145）
+## bot（146）
 
 需求正文见 [bot](bot.md)。
 
@@ -159,6 +159,7 @@
 - `bot-human-continuation` Bot忙时接收与连续对话
 - `bot-identity-continuity` Bot可靠工作与身份连续性
 - `bot-immediate-steer` Bot 回合中直接插入并转向
+- `bot-infinite-stream` Bot 无限流对话：多轮压缩后无缝续聊
 - `bot-input-suggestion` Bot 输入框下一句建议
 - `bot-input-suggestion-cache` Bot 每轮推荐只生成一次并保留
 - `bot-linked-watchers` 关联原工作的临时盯梢与观察证据

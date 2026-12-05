@@ -11,11 +11,12 @@ import { envBool } from '../env.js';
 import { embedReplyQuotes } from '../reply-quote.js';
 import { resolveMicroCompactConfig } from '../session/compact-settings.js';
 import { resolveHistoryTokenBudget } from '../session/session-budget.js';
+import { resolveBotWindowBudget } from '../session/history/window.js';
 import {
   selectEpisodicMessages,
   selectEpisodicMessagesWithCognitiveState
 } from '../model/episodic-selection.js';
-import type { ImageAssetRecord, SessionMessage, SessionRecord } from '../types.js';
+import type { ImageAssetRecord, ModelAdapter, SessionMessage, SessionRecord } from '../types.js';
 import { annotateRetiredToolParts, messagesMayNeedRetiredAnnotation } from '../dyn-tools/annotate-retired.js';
 import { readDynToolSettings } from '../dyn-tools/settings.js';
 import { tryCreateDynToolStore } from '../dyn-tools/store.js';
@@ -54,7 +55,10 @@ export interface PrepareViewHost {
     deleteSessionMemory?(sessionId: string, scope: 'scratch' | 'long', key: string): boolean;
   };
   emitTrace(sessionId: string, event: { kind: string; payload?: unknown }): void;
-  turnShapeBySession: Map<string, { systemPromptChars: number; toolCount: number }>;
+  turnShapeBySession: Map<string, { systemPromptChars: number; toolCount: number; toolSchemaTokens?: number }>;
+  modelAdapter?: Partial<ModelAdapter> & { contextWindow?: number };
+  resolveModelAdapter?: (session: SessionRecord) => Partial<ModelAdapter> & { contextWindow?: number };
+  resolveContextAdapter?: (session: SessionRecord) => Partial<ModelAdapter> & { contextWindow?: number };
   promptBuilder: {
     lastCognitivePhaseBySession: Map<string, { phase: string; confidence: number }>;
   };
@@ -88,6 +92,30 @@ function isTurnNotice(message: SessionMessage): boolean {
   return message.parts.some(part => part.type === 'text' && /^\[(?:output format|completion review)\]/.test(part.text));
 }
 
+export function isCompactionHookNotice(message: SessionMessage): boolean {
+  return (
+    message.role === 'system' &&
+    message.parts.some((part) => part.type === 'text' && /^\[(?:pre-compact|on-compact)\]/.test(part.text))
+  );
+}
+
+/**
+ * A compaction summary (and any `[pre-compact]` / `[on-compact]` hook system notice
+ * appended during compaction) is written to the end of the log, after the verbatim tail
+ * it left behind. The model must read them as background: after the leading system
+ * messages and before the recent turns, never behind the latest user message.
+ */
+export function placeCompactSummaryBeforeHistory(messages: SessionMessage[]): SessionMessage[] {
+  const summaries = messages.filter((message) => message.key === 'compact-summary');
+  const hookNotices = messages.filter(isCompactionHookNotice);
+  if (summaries.length === 0 && hookNotices.length === 0) return messages;
+  const rest = messages.filter((message) => message.key !== 'compact-summary' && !isCompactionHookNotice(message));
+  let leading = 0;
+  while (leading < rest.length && rest[leading]!.role === 'system') leading += 1;
+  const placed = [...rest.slice(0, leading), ...hookNotices, ...summaries, ...rest.slice(leading)];
+  return placed.every((message, index) => message === messages[index]) ? messages : placed;
+}
+
 export async function prepareMessagesForModel(
   host: PrepareViewHost,
   session: SessionRecord,
@@ -102,10 +130,13 @@ export async function prepareMessagesForModel(
   const attached = withAttachmentContent(scoped, session.id, host.store, budget, {
     cardMaxTokens: resolveIngestionSettings(host.store as Parameters<typeof resolveIngestionSettings>[0]).attachmentCardMaxTokens
   });
-  return prepareRichView(session, coordinatorViewOf(session, embedReplyQuotes(foregroundNotices(host, session, attached), id => {
-    const original = host.store.readHistoryById?.(session.id, id);
-    return original && sharedMessageVisible(host.store, session.id, original) ? original : undefined;
-  })), {
+  const ordered = placeCompactSummaryBeforeHistory(
+    coordinatorViewOf(session, embedReplyQuotes(foregroundNotices(host, session, attached), id => {
+      const original = host.store.readHistoryById?.(session.id, id);
+      return original && sharedMessageVisible(host.store, session.id, original) ? original : undefined;
+    }))
+  );
+  const view = prepareRichView(session, ordered, {
     getImageAsset: (id) => host.store.getImageAsset(id),
     annotateRetired: (msgs, sess) => {
       if (!mayNeedRetired) return msgs;
@@ -118,6 +149,7 @@ export async function prepareMessagesForModel(
     microCompact: resolveMicroCompactConfig({ store: host.store, env: process.env }),
     emitTrace: (sessionId, event) => host.emitTrace(sessionId, event)
   });
+  return placeCompactSummaryBeforeHistory(view);
 }
 
 export function applyOptionalFoldBudget(
@@ -136,6 +168,22 @@ export function applyOptionalFoldBudget(
   });
 }
 
+/**
+ * Bot chats size history against their real window (declared or saved), not the
+ * ordinary-chat budget; compaction, not this cut, bounds a bot's history. An
+ * explicit RAW_AGENT_EPISODIC_TOKEN_BUDGET still wins.
+ */
+function episodicTokenBudget(host: PrepareViewHost, session: SessionRecord): number {
+  const shape = host.turnShapeBySession.get(session.id) ?? {};
+  const explicit = Number(process.env.RAW_AGENT_EPISODIC_TOKEN_BUDGET);
+  if (session.metadata?.canonicalBotChat !== true || (Number.isFinite(explicit) && explicit > 0)) {
+    return resolveHistoryTokenBudget('RAW_AGENT_EPISODIC_TOKEN_BUDGET', shape);
+  }
+  const settings = { getDaemonControl: <T,>(key: string) => host.store.getDaemonControl?.(key) as T | undefined };
+  const adapter = host.resolveContextAdapter?.(session) ?? host.resolveModelAdapter?.(session) ?? host.modelAdapter ?? {};
+  return resolveBotWindowBudget(settings, adapter, shape).historyTokens;
+}
+
 function selectEpisodicForHost(
   host: PrepareViewHost,
   session: SessionRecord,
@@ -148,10 +196,7 @@ function selectEpisodicForHost(
     return folded.slice(-MAX_VISIBLE_MESSAGES);
   }
   const useCognitiveState = envBool(process.env, 'RAW_AGENT_COGNITIVE_STATE_SELECTION', true);
-  const tokenBudget = resolveHistoryTokenBudget(
-    'RAW_AGENT_EPISODIC_TOKEN_BUDGET',
-    host.turnShapeBySession.get(session.id) ?? {}
-  );
+  const tokenBudget = episodicTokenBudget(host, session);
   if (useCognitiveState) {
     const result = selectEpisodicMessagesWithCognitiveState(folded, tokenBudget);
     host.promptBuilder.lastCognitivePhaseBySession.set(session.id, {
