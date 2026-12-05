@@ -4353,6 +4353,7 @@ Bot 对话轮和执行轮默认不限
 
 - `apps/web-console/lib/attachment-upload.test.ts`
 - `apps/web-console/lib/daemon-proxy.test.ts`
+- `packages/core/test/bot-policy.test.js`
 - `packages/core/test/unlimited-head-readers.test.js`
 - `packages/core/test/unlimited-multiturn-extract.test.js`
 

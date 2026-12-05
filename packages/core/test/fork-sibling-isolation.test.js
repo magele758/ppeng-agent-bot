@@ -71,9 +71,11 @@ function fixture() {
   });
   writeFileSync(join(dir, 'project-readme.txt'), 'PARENT_PROJECT_FILE\n');
   mkdirSync(join(dir, 'attachments', parent.id), { recursive: true });
+  mkdirSync(join(dir, 'attachments', other.id), { recursive: true });
   mkdirSync(join(dir, 'artifacts', parent.id), { recursive: true });
   mkdirSync(join(dir, 'artifacts', other.id), { recursive: true });
   writeFileSync(join(dir, 'attachments', parent.id, 'brief.txt'), 'PARENT_ATTACHMENT_FILE\n');
+  writeFileSync(join(dir, 'attachments', other.id, 'secret-attach.txt'), 'OTHER_BOT_ATTACHMENT_FILE\n');
   writeFileSync(join(dir, 'artifacts', parent.id, 'generated.txt'), 'PARENT_MATERIAL_FILE\n');
   writeFileSync(join(dir, 'artifacts', other.id, 'private.txt'), 'OTHER_BOT_PRIVATE_FILE\n');
   store.createAttachment({
@@ -183,8 +185,25 @@ test('sub-agents can read parent files and cannot read another bot private file 
     const foreign = await read.execute(reader, { path: `artifacts/${box.other.id}/private.txt` });
     assert.equal(foreign.ok, false);
     assert.equal(foreign.content.includes('OTHER_BOT_PRIVATE_FILE'), false);
+    const foreignAttach = await read.execute(reader, { path: `attachments/${box.other.id}/secret-attach.txt` });
+    assert.equal(foreignAttach.ok, false);
+    assert.equal(foreignAttach.content.includes('OTHER_BOT_ATTACHMENT_FILE'), false);
+    const parentWriteAttach = await write.execute(reader, {
+      path: `attachments/${box.parent.id}/brief.txt`,
+      content: 'OVERWRITE\n'
+    });
+    assert.equal(parentWriteAttach.ok, false);
+    const parentCrossAttach = await read.execute(context(box.dir, box.store.getSession(box.parent.id)), {
+      path: `attachments/${box.other.id}/secret-attach.txt`
+    });
+    assert.equal(parentCrossAttach.ok, false);
+    assert.equal(parentCrossAttach.content.includes('OTHER_BOT_ATTACHMENT_FILE'), false);
     const foreignGrep = await grep.execute(reader, { pattern: 'OTHER_BOT_PRIVATE_FILE' });
     assert.equal(foreignGrep.content.includes('OTHER_BOT_PRIVATE_FILE'), false);
+    const foreignAttachGrep = await grep.execute(reader, { pattern: 'OTHER_BOT_ATTACHMENT_FILE' });
+    assert.equal(foreignAttachGrep.content.includes('OTHER_BOT_ATTACHMENT_FILE'), false);
+    const parentAttachGrep = await grep.execute(reader, { pattern: 'PARENT_ATTACHMENT_FILE' });
+    assert.match(parentAttachGrep.content, /PARENT_ATTACHMENT_FILE/);
     const projectGrep = await grep.execute(reader, { pattern: 'PARENT_PROJECT_FILE' });
     assert.match(projectGrep.content, /PARENT_PROJECT_FILE/);
   } finally {
