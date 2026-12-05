@@ -1,7 +1,7 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 492,
+    "implemented": 495,
     "approved": 3,
     "draft": 13,
     "retired": 6
@@ -645,6 +645,13 @@
       "file": "acceptance/bot-immediate-steer.yaml"
     },
     {
+      "id": "bot-infinite-stream",
+      "title": "Bot 无限流对话：多轮压缩后无缝续聊",
+      "requirement": "无限流对话：长对话不会撑爆 context window，跨多轮压缩无缝续聊；/new 在同一条规范会话里把先前多轮真正压成摘要。",
+      "verificationStage": "software",
+      "file": "acceptance/bot-infinite-stream.yaml"
+    },
+    {
       "id": "bot-input-suggestion",
       "title": "Bot 输入框下一句建议",
       "requirement": "开发 /home/user/wt/ppeng-input-suggestion（分支 feat/ppeng-input-suggestion，基线 origin/main 665d041c）：实现「bot 模式输入框下一句建议（ghost text + Tab 提交）」新功能。\n\n功能需求：\n1. 在 bot 会话/Agent Lab 输入框实现下一句建议：输入框内显示淡色建议文本（ghost text），视觉上明显区别于真实输入，不占真实值。\n2. Tab 键把建议落为真实输入（可继续编辑，再回车发送）；用户不按 Tab 直接打字 → 正常输入、建议立即消失。\n3. Esc 撤销建议；发送后清除建议；输入框已有内容或失焦时不显示。\n4. 建议来源：每轮 assistant 回复结束后，bot 基于本会话最近上下文静默生成 1 条「下一次可能输入」，可附 1-2 条备选（Tab 可循环）；轻量模型调用、可配置开关（默认开）。\n5. 竞态防护：建议请求带 requestId，防乱序串台。同一回复轮复用持久化推荐，跨轮拒绝过期结果（补充需求见 bot-input-suggestion-cache）。",
@@ -678,6 +685,13 @@
       "requirement": "这个列表里的icon，还是保持一定的活性，不要呆着不动，让他活泼点，动作多点",
       "verificationStage": "software",
       "file": "acceptance/bot-list-idle-motion.yaml"
+    },
+    {
+      "id": "bot-memory-continuity-isolation",
+      "title": "Bot 记忆连续性与子代理隔离",
+      "requirement": "PR1: Bot 记忆跨流续写、跨压缩召回连续性，以及具名/无主无身份子代理的严格 session-bound 隔离。",
+      "verificationStage": "software",
+      "file": "acceptance/bot-memory-continuity-isolation.yaml"
     },
     {
       "id": "bot-message-name",
@@ -1819,6 +1833,13 @@
       "requirement": "按你分析的优先级，把这七个问题完整修掉，补齐跨状态、跨执行入口和跨用户的回归测试，再审查一遍整个链路，没问题就提交 PR 合并。",
       "verificationStage": "software",
       "file": "acceptance/feed-reading-anchor-boundary.yaml"
+    },
+    {
+      "id": "file-multiimage-session-memory",
+      "title": "文件上传、多图、会话与跨会话记忆",
+      "requirement": "事项 1：文件上传、多图、Session 与记忆端到端打通与验证",
+      "verificationStage": "software",
+      "file": "acceptance/file-multiimage-session-memory.yaml"
     },
     {
       "id": "fold-visible-history",

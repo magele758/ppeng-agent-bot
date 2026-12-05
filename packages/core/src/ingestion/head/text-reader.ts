@@ -215,10 +215,14 @@ function inspectCsv(
   };
 }
 
-function textKind(fileName: string): 'csv' | 'jsonl' | 'text' {
+const JSONL_MIMES = new Set(['application/x-ndjson', 'application/ndjson', 'application/jsonl', 'application/jsonlines']);
+
+function textKind(fileName: string, mimeType?: string): 'csv' | 'jsonl' | 'text' {
   const extension = extname(fileName).toLowerCase();
   if (extension === '.csv' || extension === '.tsv') return 'csv';
   if (extension === '.jsonl' || extension === '.ndjson') return 'jsonl';
+  const mime = mimeType?.toLowerCase().split(';')[0]?.trim() ?? '';
+  if (JSONL_MIMES.has(mime)) return 'jsonl';
   return 'text';
 }
 
@@ -237,7 +241,7 @@ export async function extractTextHead(
   const { text, encoding } = decodeHead(head, more, options.gbkFallback);
   const lines = splitLines(text);
   const extension = extname(fileName).toLowerCase();
-  const extractor = textKind(fileName);
+  const extractor = textKind(fileName, options.mimeType);
   const csv = extractor === 'csv'
     ? inspectCsv(text, extension, options.headSampleLines, more, more ? null : lines.length)
     : undefined;

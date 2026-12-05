@@ -2057,6 +2057,12 @@ Bot 只在必须时才为目标再开子任务
 
 - `apps/web-console/components/sidechat/SidechatWorkspace.test.ts`
 
+### bot-infinite-stream
+
+Bot 无限流对话：多轮压缩后无缝续聊
+
+- `packages/core/test/bot-infinite-stream.test.js`
+
 ### bot-linked-watchers
 
 关联原工作的临时盯梢与观察证据
@@ -2080,6 +2086,12 @@ Bot 列表待机头像保持活性
 - `apps/web-console/lib/bot-face.test.ts`
 - `e2e/bot-list-idle-motion.spec.ts`
 - `e2e/bot-working-state.spec.ts`
+
+### bot-memory-continuity-isolation
+
+Bot 记忆连续性与子代理隔离
+
+- `packages/core/test/bot-memory-continuity-isolation.test.js`
 
 ### bot-message-name
 
@@ -2938,6 +2950,15 @@ Bot 级外部 Agent 通信
 
 - `apps/web-console/lib/feed-window.test.ts`
 - `e2e/bot-interaction-polish.spec.ts`
+
+### file-multiimage-session-memory
+
+文件上传、多图、会话与跨会话记忆
+
+- `packages/core/test/item1-e2e-integration.test.js`
+- `packages/core/test/item1-memory-pipeline.test.js`
+- `packages/core/test/item1-multiimage-session.test.js`
+- `packages/core/test/item1-upload-unified.test.js`
 
 ### fold-visible-history
 

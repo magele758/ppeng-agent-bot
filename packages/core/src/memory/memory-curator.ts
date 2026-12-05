@@ -4,6 +4,8 @@
  */
 
 import { createLogger } from '../logger.js';
+import { MemorySuppressedError } from './deletion-suppression.js';
+import { stripTemporarySentences } from './memory-dialogue-extract.js';
 import { evaluateMemoryWrite, isTrivialChitchat, meetsTaskExperienceDepth } from './memory-gate.js';
 import { resolveMemorySettings, type MemoryCuratorMode } from './memory-settings.js';
 import type { AgentMemoryStore } from './store.js';
@@ -87,9 +89,15 @@ export async function curateTaskEnd(
     return '';
   };
 
-  const task = (obs.taskContent || '').trim();
-  const content = (obs.rawSummary || task).trim();
-  if (!task && !content) return reject('empty_task');
+  const rawTask = (obs.taskContent || '').trim();
+  const rawSummary = (obs.rawSummary || '').trim();
+  if (!rawTask && !rawSummary) return reject('empty_task');
+  const durableTask = rawTask ? stripTemporarySentences(rawTask) : '';
+  if (rawTask && !durableTask) return reject('gate_temporary_instruction');
+  const durableSummary = rawSummary ? stripTemporarySentences(rawSummary) : '';
+  if (rawSummary && !durableSummary && durableTask === rawTask) return reject('gate_temporary_instruction');
+  const task = durableTask;
+  const content = (durableSummary || durableTask).trim();
   if (isTrivialChitchat(task)) return reject('gate_trivial_chitchat');
   if (!meetsTaskExperienceDepth({ toolsUsed: obs.toolsUsed, minTaskTools: opts?.minTaskTools })) {
     return reject('gate_shallow_execution');
@@ -108,15 +116,27 @@ export async function curateTaskEnd(
   const userId = (obs.userId || '').trim();
   if (!userId) return reject('missing_user');
 
+  const agentId = opts?.memoryAgentId?.trim() || undefined;
+  const value = content.slice(0, 400);
+  try {
+    store.assertNotSuppressed(
+      { scope: 'user.memory', userId, tenantId: obs.tenantId, sessionId: obs.sessionId, agentId, value },
+      { matchSubstrings: true }
+    );
+  } catch (error) {
+    if (error instanceof MemorySuppressedError) return reject(error.reason);
+    throw error;
+  }
+
   const entry = store.set({
     scope: 'user.memory',
     namespace: 'episodic',
     key: `task:${obs.sessionId ?? 'na'}:${Date.now().toString(36)}`,
-    value: content.slice(0, 400),
+    value,
     userId,
     tenantId: obs.tenantId,
     sessionId: obs.sessionId,
-    agentId: opts?.memoryAgentId?.trim() || undefined,
+    agentId,
     importance: obs.outcome === 'success' ? 0.6 : 0.45,
     source: 'curator',
     confidence: 'medium'

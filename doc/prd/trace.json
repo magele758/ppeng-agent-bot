@@ -2333,6 +2333,13 @@
       ]
     },
     {
+      "id": "bot-infinite-stream",
+      "title": "Bot 无限流对话：多轮压缩后无缝续聊",
+      "tests": [
+        "packages/core/test/bot-infinite-stream.test.js"
+      ]
+    },
+    {
       "id": "bot-linked-watchers",
       "title": "关联原工作的临时盯梢与观察证据",
       "tests": [
@@ -2357,6 +2364,13 @@
         "apps/web-console/lib/bot-face.test.ts",
         "e2e/bot-list-idle-motion.spec.ts",
         "e2e/bot-working-state.spec.ts"
+      ]
+    },
+    {
+      "id": "bot-memory-continuity-isolation",
+      "title": "Bot 记忆连续性与子代理隔离",
+      "tests": [
+        "packages/core/test/bot-memory-continuity-isolation.test.js"
       ]
     },
     {
@@ -3332,6 +3346,16 @@
       "tests": [
         "apps/web-console/lib/feed-window.test.ts",
         "e2e/bot-interaction-polish.spec.ts"
+      ]
+    },
+    {
+      "id": "file-multiimage-session-memory",
+      "title": "文件上传、多图、会话与跨会话记忆",
+      "tests": [
+        "packages/core/test/item1-e2e-integration.test.js",
+        "packages/core/test/item1-memory-pipeline.test.js",
+        "packages/core/test/item1-multiimage-session.test.js",
+        "packages/core/test/item1-upload-unified.test.js"
       ]
     },
     {

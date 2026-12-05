@@ -93,6 +93,16 @@ export function resolveForkEndSeq(input: {
   return { ok: true, endSeq };
 }
 
+/** Owner identity travels with the copied history (non-empty strings only). */
+function inheritedOwnership(metadata: SessionRecord['metadata']): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const key of ['userId', 'tenantId']) {
+    const value = metadata?.[key];
+    if (typeof value === 'string' && value.trim()) out[key] = value;
+  }
+  return out;
+}
+
 export function forkSession(store: SessionForkStore, input: ForkSessionInput): ForkSessionResult {
   const source = store.getSession(input.sourceSessionId);
   const folded = source ? store.foldMessages(input.sourceSessionId) : [];
@@ -135,6 +145,7 @@ export function forkSession(store: SessionForkStore, input: ForkSessionInput): F
     metadata: {
       forkedFrom: session.id,
       seedSeq: boundary.endSeq,
+      ...inheritedOwnership(session.metadata),
       ...(pinned ? { modelOverride: pinned } : {})
     }
   });

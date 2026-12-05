@@ -3,27 +3,40 @@ import { looksBinary } from './encoding-policy.js';
 import type { AttachmentKind, ClassifiedAttachment, FetchedAttachment, RawAttachment } from './types.js';
 
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
-const TEXT_EXT = new Set(['.txt', '.md', '.csv', '.json', '.html', '.htm', '.xml', '.log', '.tsv', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.py', '.go', '.rs', '.java', '.sh', '.yaml', '.yml', '.toml', '.css', '.sql', '.c', '.cpp', '.h']);
+const TEXT_EXT = new Set(['.txt', '.md', '.csv', '.json', '.jsonl', '.ndjson', '.html', '.htm', '.xml', '.log', '.tsv', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.py', '.go', '.rs', '.java', '.sh', '.yaml', '.yml', '.toml', '.css', '.sql', '.c', '.cpp', '.h']);
+const TEXT_MIME = new Set([
+  'application/json',
+  'application/xml',
+  'application/x-ndjson',
+  'application/ndjson',
+  'application/jsonl',
+  'application/jsonlines'
+]);
 const WORKSPACE_EXT = new Set(['.xlsx', '.xlsm', '.xls', '.docx', '.doc', '.pptx', '.ppt', '.pdf']);
+
+function normalizeMime(mimeType?: string): string {
+  return mimeType?.toLowerCase().split(';')[0]?.trim() ?? '';
+}
 
 export function extOf(fileName: string): string {
   return extname(fileName || '').toLowerCase();
 }
 
 export function isImageFileName(fileName: string, mimeType?: string): boolean {
-  if (mimeType && mimeType.toLowerCase().startsWith('image/')) return true;
+  const mime = normalizeMime(mimeType);
+  if (mime.startsWith('image/')) return true;
   return IMAGE_EXT.has(extOf(fileName));
 }
 
 export function isTextFileName(fileName: string, mimeType?: string): boolean {
-  const mime = mimeType?.toLowerCase() ?? '';
+  const mime = normalizeMime(mimeType);
   if (mime.startsWith('text/')) return true;
-  if (mime === 'application/json' || mime === 'application/xml') return true;
+  if (TEXT_MIME.has(mime)) return true;
   return TEXT_EXT.has(extOf(fileName));
 }
 
 export function isWorkspaceFileName(fileName: string, mimeType?: string): boolean {
-  const mime = mimeType?.toLowerCase() ?? '';
+  const mime = normalizeMime(mimeType);
   if (
     mime.includes('officedocument') ||
     mime === 'application/pdf' ||

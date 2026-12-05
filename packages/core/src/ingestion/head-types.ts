@@ -111,6 +111,7 @@ export interface ExtractHeadOptions {
   gbkFallback: boolean;
   headPreviewChars: number;
   headSampleLines: number;
+  mimeType?: string;
 }
 
 export type AttachmentReadMode =

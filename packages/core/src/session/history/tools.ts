@@ -157,7 +157,7 @@ function searchBotPeers(store: ForkStore, session: ForkSession, args: HistoryOpt
  }
  // A seq cursor belongs to one session. Keep its messages and paging intact;
  // other conversations contribute only excerpts with independently readable refs.
- return {ok:true, content:JSON.stringify({...page, matches:[...priorMatches,...page.matches].slice(0,limit)})};
+ return {ok:true, content:JSON.stringify({...page, matches:[...page.matches,...priorMatches].slice(0,limit)})};
 }
 
 function searchForkSource(store: ForkStore, session: ForkSession, args: HistoryOptions & { session_id?: string }) {
@@ -195,7 +195,8 @@ export function createHistoryTools(store: ForkStore): ToolContract[] {
  const read = visible.find(tool => tool.name === 'history_read');
  const scoped = (session: Parameters<ToolContract['execute']>[0]['session']) => Boolean(
   typeof session.metadata?.userId !== 'string' || !session.metadata.userId.trim()
-  || session.metadata?.roomId || resolveBotMemoryAgentId(session, store)
+  || session.metadata?.roomId || session.mode === 'subagent' || session.mode === 'teammate'
+  || resolveBotMemoryAgentId(session, store)
  );
  return [{
   name: 'history_search',

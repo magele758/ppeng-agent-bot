@@ -121,7 +121,10 @@ function noTextSummary(structure: HeadStructure, fallbackReason?: string): strin
 }
 
 function missingStructureSummary(status?: string, reason?: string): string {
-  return status === 'failed' && reason ? `unreadable: ${clip(reason, 80)}` : '';
+  if (!reason) return '';
+  if (status === 'failed') return `unreadable: ${clip(reason, 80)}`;
+  if (status === 'degraded') return `degraded: ${clip(reason, 80)}`;
+  return '';
 }
 
 /** One-line structure digest. Exported for tests. */

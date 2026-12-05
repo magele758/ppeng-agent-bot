@@ -13,7 +13,15 @@ import {
   linkPrepareSlot,
   type PrepareSlot
 } from './snapshot-request-metrics.js';
-import { resolveBotWindowBudget } from '../session/history/window.js';
+import {
+  adapterForWindowBudget,
+  clearUndocumentedUpstreamOverflow,
+  extractUpstreamContextLimit,
+  noteUndocumentedUpstreamOverflow,
+  recordObservedUpstreamContextLimit,
+  resolveBotWindowBudget
+} from '../session/history/window.js';
+import { isContextOverflowError } from '../session/auto-compact.js';
 import { BotFunctionalGroupService } from '../bots/functional-groups.js';
 import { hasRevokedSharedContext } from '../bots/shared-context-isolation.js';
 import { noteHumanModelInput } from '../session/human-continuation.js';
@@ -89,7 +97,7 @@ import {
 } from '@ppeng/agent-loop';
 import type { KernelHookListener, KernelHookRegistry } from '@ppeng/agent-loop';
 import { runProfileFromSession } from '../runtime/run-profile.js';
-import { lastUserQueryFromMessages } from '../session/context-compiler.js';
+import { lastUserQueryFromMessages, workingLogAppendixOptions } from '../session/context-compiler.js';
 import { latestCheckpoint, rewindUncommittedTail } from '../session/checkpoint.js';
 import { createEventLogStepTx } from '../session/event-log-saga.js';
 import { resolveEffectiveWorkspace } from '../workspace/effective.js';
@@ -164,7 +172,7 @@ import {
   type SpawnHost
 } from './spawn-host.js';
 import type { SessionFacadeHost } from './session-facade.js';
-import type { CompactHost } from './compact-host.js';
+import type { CompactHost, CompactTurnShape } from './compact-host.js';
 import type { SessionCompleteHost } from './session-complete.js';
 import type { SchedulerTickHost } from './scheduler-host.js';
 
@@ -185,7 +193,7 @@ export interface L5Bindable {
   maxTurnsPerRun: number;
   maxParallelToolCalls: number;
   envApprovalPolicy: ApprovalPolicy | undefined;
-  turnShapeBySession: Map<string, { systemPromptChars: number; toolCount: number }>;
+  turnShapeBySession: Map<string, CompactTurnShape>;
   cumulativeInputTokensBySession: Map<string, { cumulative: number; sticky: boolean }>;
   sessionAbortControllers: Map<string, AbortController>;
   workspaceManager: WorkspaceManager;
@@ -350,30 +358,95 @@ async function invokeContextModel(
   activeAdapters(rt).set(session.id, adapter);
   try {
     const shape = {systemPromptChars: input.systemPrompt.length, toolSchemaTokens: Math.ceil(JSON.stringify(input.tools.map(tool=>({name:tool.name,description:tool.description,inputSchema:tool.inputSchema}))).length/4)};
-    const budget = resolveBotWindowBudget(rt.store, adapter, shape);
+    // Compaction must size history against the same prompt overhead as this send check.
+    rt.turnShapeBySession.set(session.id, { ...shape, toolCount: input.tools.length });
+    const budget = resolveBotWindowBudget(rt.store, adapterForWindowBudget(rt.store, session.id, adapter), shape);
     let messages = completionModelView(input.messages);
     let compacted = false;
     const estimated = estimateMessageTokens(messages);
+    const foldBefore = rt.store.foldMessages(session.id);
+    const foldBeforeIds = foldBefore.map(m => m.id).join();
+    const foldBeforeIdSet = new Set(foldBefore.map(m => m.id));
+    // Only WAL-backed rows (numeric seq) track staleness; synthetic turn-local messages
+    // such as `handoff-context-*`, contact sheets, or `request-context-notice` are never stored in WAL.
+    const inputWalMessages = input.messages.filter(m => typeof m.seq === 'number');
+    const inputWalIdSet = new Set(inputWalMessages.map(m => m.id));
+    const maxInputWalSeq = inputWalMessages.reduce((max, m) => Math.max(max, m.seq!), 0);
+    const preExistingWalChange =
+      inputWalMessages.some(m => !foldBeforeIdSet.has(m.id)) ||
+      foldBefore.some(m => m.key === 'compact-summary' && !inputWalIdSet.has(m.id));
+    const host = compactFrom(rt);
+    const context = {session, agent:input.agent, repoRoot:rt.repoRoot, stateDir:rt.stateDir};
+    const rebuildFromWal = async () => {
+      const prepared = await host.prepareMessagesForModel(session, rt.store.foldMessages(session.id));
+      // Preserve Jev contextSelect omissions (old WAL rows <= maxInputWalSeq already dropped by Jev)
+      // plus turn-local user memory/image parts & Jev tool stubs, while including newly written WAL rows
+      // (new compact-summary / pruned replacements) and turn-kernel handoff-context-*.
+      const cleanedInput = cleanRequestContext(input.messages);
+      const oldById = new Map(cleanedInput
+        .filter(message => typeof message.seq === 'number')
+        .map(message => [message.id, message]));
+      const surviving = prepared
+        .filter(message =>
+          typeof message.seq !== 'number' ||
+          message.key === 'compact-summary' ||
+          inputWalMessages.length === 0 ||
+          message.seq > maxInputWalSeq ||
+          inputWalIdSet.has(message.id)
+        )
+        .map(message => oldById.get(message.id) ?? message);
+      const syntheticTail = cleanedInput.filter(
+        message =>
+          typeof message.seq !== 'number' &&
+          message.id.startsWith('handoff-context-') &&
+          !surviving.some(p => p.id === message.id)
+      );
+      return completionModelView(
+        prepareRequestContext(rt.store, session.id, [...surviving, ...syntheticTail], Date.now(), resolveConversationTimezone(session.metadata))
+      );
+    };
+    if (preExistingWalChange) {
+      compacted = true;
+      messages = await rebuildFromWal();
+    }
+    const postSyncEstimated = estimateMessageTokens(messages);
     // Overhead can put the send ceiling under the 50% tier. Compact first, then apply it.
-    if (estimated >= budget.structuredTokens || estimated > budget.historyTokens) {
-      const host = compactFrom(rt);
-      const context = {session, agent:input.agent, repoRoot:rt.repoRoot, stateDir:rt.stateDir};
+    if (postSyncEstimated >= budget.structuredTokens || postSyncEstimated > budget.historyTokens) {
+      const foldBeforeCompactIds = rt.store.foldMessages(session.id).map(m => m.id).join();
       // A hard overflow cannot be sent safely. Ordinary threshold maintenance never blocks.
-      if (estimated > budget.historyTokens) {
-        await autoCompactForTurn(host, context, { force: true });
+      if (postSyncEstimated > budget.historyTokens) {
+        const preparedBase = await host.prepareMessagesForModel(session, rt.store.foldMessages(session.id));
+        const preparedBaseById = new Map(
+          preparedBase.filter((m) => typeof m.seq === 'number').map((m) => [m.id, m])
+        );
+        const baseHasWarmImageSheet = preparedBase.some(
+          (m) => typeof m.seq !== 'number' && m.parts.some((p) => p.type === 'image')
+        );
+        // Compute turn-local overhead per surviving message (memory appendices attached to the latest
+        // user turn, request-context-notice, handoff-context-*) without letting Jev-dropped old WAL
+        // rows cancel out that overhead.
+        let turnLocalOverhead = 0;
+        for (const m of messages) {
+          if (typeof m.seq === 'number') {
+            const base = preparedBaseById.get(m.id);
+            if (base) {
+              turnLocalOverhead += Math.max(0, estimateMessageTokens([m]) - estimateMessageTokens([base]));
+            }
+          } else if (!preparedBase.some((b) => b.id === m.id)) {
+            const isWarmContactSheet = baseHasWarmImageSheet && m.parts.some((p) => p.type === 'image');
+            if (!isWarmContactSheet) turnLocalOverhead += estimateMessageTokens([m]);
+          }
+        }
+        const fitTarget = Math.max(1, budget.historyTokens - turnLocalOverhead);
+        await autoCompactForTurn(host, context, { force: true, fitHistoryTokens: fitTarget });
         await waitForBotSummary(rt.store, session.id);
       }
-      const refreshed = rt.store.foldMessages(session.id);
-      const changed = refreshed.map(m => m.id).join() !== input.messages.filter(m => m.key !== 'request-context-notice').map(m => m.id).join();
-      const result = changed ? { replaced: true } : await autoCompactForTurn(host, context);
+      const refreshedIds = rt.store.foldMessages(session.id).map(m => m.id).join();
+      const changedInTurn = refreshedIds !== foldBeforeCompactIds || (!preExistingWalChange && refreshedIds !== foldBeforeIds);
+      const result = changedInTurn ? { replaced: true } : await autoCompactForTurn(host, context);
       if (result.replaced) {
         compacted = true;
-        const prepared = await host.prepareMessagesForModel(session, rt.store.foldMessages(session.id));
-        // Preserve turn-local user memory/image parts when the original message survived.
-        const oldById = new Map(cleanRequestContext(input.messages)
-          .filter(message => message.role === 'user').map(message => [message.id, message]));
-        const clean = prepared.map(message => oldById.get(message.id) ?? message);
-        messages = completionModelView(prepareRequestContext(rt.store, session.id, clean, Date.now(), resolveConversationTimezone(session.metadata)));
+        messages = await rebuildFromWal();
       }
     }
     if (estimateMessageTokens(messages) > budget.historyTokens) {
@@ -383,7 +456,25 @@ async function invokeContextModel(
       rt.emitTrace(session.id,{kind:'compact_skipped',payload:{reason:'context_budget',...budget,adapter:adapter.name}});
     }
     noteHumanModelInput(rt.store, session.id, messages);
-    return await toolLoopRunTurn(observeModelRequests(rt.store, adapter, rt.cumulativeInputTokensBySession), {...input,messages}, onStream, retries);
+    try {
+      const turnResult = await toolLoopRunTurn(
+        observeModelRequests(rt.store, adapter, rt.cumulativeInputTokensBySession),
+        { ...input, messages },
+        onStream,
+        retries
+      );
+      clearUndocumentedUpstreamOverflow(rt.store, session.id);
+      return turnResult;
+    } catch (error) {
+      const reportedLimit = extractUpstreamContextLimit(error);
+      if (reportedLimit !== undefined) {
+        recordObservedUpstreamContextLimit(rt.store, session.id, adapter, reportedLimit);
+        clearUndocumentedUpstreamOverflow(rt.store, session.id);
+      } else if (isContextOverflowError(error)) {
+        noteUndocumentedUpstreamOverflow(rt.store, session.id);
+      }
+      throw error;
+    }
   } finally { activeAdapters(rt).delete(session.id); }
 }
 
@@ -407,7 +498,12 @@ export function sessionCompleteFrom(rt: L5Bindable): SessionCompleteHost {
     store: rt.store,
     stateDir: rt.stateDir,
     emitTrace: (sessionId, event) => rt.emitTrace(sessionId, event),
-    mergeSessionMetadata: (sessionId, patch) => rt.mergeSessionMetadata(sessionId, patch)
+    mergeSessionMetadata: (sessionId, patch) => rt.mergeSessionMetadata(sessionId, patch),
+    completeText: (session, input) => {
+      const adapter = activeAdapters(rt).get(session.id) ?? resolveL5TurnModel(rt, session);
+      if (adapter.name === 'heuristic') return undefined;
+      return adapter.completeText?.(input);
+    }
   };
 }
 
@@ -418,6 +514,9 @@ export function prepareViewFrom(rt: L5Bindable): PrepareViewHost {
       rt.emitTrace(sessionId, event as Parameters<TurnKernelHost['emitTrace']>[1]);
     },
     turnShapeBySession: rt.turnShapeBySession,
+    modelAdapter: rt.modelAdapter,
+    resolveModelAdapter: (session) => resolveL5TurnModel(rt, session),
+    resolveContextAdapter: (session) => activeAdapters(rt).get(session.id) ?? resolveL5TurnModel(rt, session),
     promptBuilder: rt.promptBuilder
   };
 }
@@ -1470,7 +1569,16 @@ export function l5ToAssembledIo(rt: L5Bindable, sessionId?: string): AssembledLo
           lastReminderIteration = toolIterations.size;
           void rt.emitTrace(ctx.sessionId, { kind: 'skill_propose_reminder', payload: { turn: toolIterations.size } });
         }
-        const appendix = memory || (reminder ? readWorkingLogAppendix(rt.stateDir, ctx.sessionId, process.env) : '');
+        const appendix =
+          memory ||
+          (reminder
+            ? readWorkingLogAppendix(
+                rt.stateDir,
+                ctx.sessionId,
+                process.env,
+                workingLogAppendixOptions(rt.store, ctx.session)
+              )
+            : '');
         return [appendix, reminder].filter(Boolean).join('\n\n');
       }
     },
@@ -1480,6 +1588,8 @@ export function l5ToAssembledIo(rt: L5Bindable, sessionId?: string): AssembledLo
     resolveWorkspaceRoots: host.resolveWorkspaceRoots,
     resolveFilePolicy: async () => adaptFilePolicyForLoop(await rt.mergedFilePolicy()),
     resolveImageDataUrl: host.resolveImageDataUrl,
+    resolveMediaDataUrl: async (part, sessionId) =>
+      part.type === 'image' ? host.resolveImageDataUrl?.(part.assetId, sessionId) : undefined,
     resolveModelAdapter: session => observeModelRequests(rt.store, host.resolveModelAdapter?.(session) ?? rt.modelAdapter, rt.cumulativeInputTokensBySession),
     runTurnWithRetries: chainActive || (sessionId && isCanonicalBotChat(rt.store.getSession(sessionId) ?? {}))
       ? (fitted, stream) => deliverPreparedTurn(rt, fitted, stream)

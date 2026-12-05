@@ -2,7 +2,7 @@
 
 # 已经开发的功能
 
-已实现 492 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
+已实现 495 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
 
 ## acceptance（1）
 
@@ -87,7 +87,7 @@
 
 - `bombadil-bot-stability` Bot 切换稳定性探索
 
-## bot（145）
+## bot（147）
 
 需求正文见 [bot](bot.md)。
 
@@ -159,11 +159,13 @@
 - `bot-human-continuation` Bot忙时接收与连续对话
 - `bot-identity-continuity` Bot可靠工作与身份连续性
 - `bot-immediate-steer` Bot 回合中直接插入并转向
+- `bot-infinite-stream` Bot 无限流对话：多轮压缩后无缝续聊
 - `bot-input-suggestion` Bot 输入框下一句建议
 - `bot-input-suggestion-cache` Bot 每轮推荐只生成一次并保留
 - `bot-linked-watchers` 关联原工作的临时盯梢与观察证据
 - `bot-list-face-plate` 侧栏 Bot 脸保持原形，不套外框也不拉变形
 - `bot-list-idle-motion` Bot 列表待机头像保持活性
+- `bot-memory-continuity-isolation` Bot 记忆连续性与子代理隔离
 - `bot-message-name` Bot 回复标签显示 Bot 名称
 - `bot-mock-interview` 内置模拟面试官按指定信息出题、评分并给改进建议
 - `bot-multi-goal-coordination` Bot 多目标持续执行与自动选择执行方式
@@ -496,6 +498,12 @@
 需求正文见 [other](other.md)。
 
 - `feed-reading-anchor-boundary` 对话侧栏调整保留实际阅读位置
+
+## file（1）
+
+需求正文见 [other](other.md)。
+
+- `file-multiimage-session-memory` 文件上传、多图、会话与跨会话记忆
 
 ## fold（1）
 

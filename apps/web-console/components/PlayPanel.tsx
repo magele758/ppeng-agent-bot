@@ -55,6 +55,7 @@ import { ArtifactRail } from './ArtifactRail';
 import { BotCronPanel } from './BotCronPanel';
 import { composerModelLocked } from '@/lib/bot-model';
 import { COMPOSITION_ENTER_GUARD_MS, IME_COMPOSITION_KEY_CODE, decideComposerEnter } from '@/lib/composer-enter';
+import { forwardPastedFiles } from '@/lib/composer-paste';
 import {
   composerDraftFromTyping,
   composerHintAfterRecap,
@@ -1549,6 +1550,7 @@ export function PlayPanel({
                     onCompositionStart={onComposerCompositionStart}
                     onCompositionEnd={onComposerCompositionEnd}
                     onKeyDown={onComposerKeyDown}
+                    onPaste={(event) => forwardPastedFiles(event.clipboardData, chat.handleFileUpload)}
                   />
                   {showGhost ? (
                     <span id="playInputSuggestion" className="chat-composer-ghost">

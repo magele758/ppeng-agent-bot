@@ -42,15 +42,22 @@ async function isOle(path: string): Promise<boolean> {
   }
 }
 
-function formatFor(fileName: string): HeadExtractorKind {
-  return extractors[extname(fileName).toLowerCase()] ?? 'text';
+const JSONL_MIMES = new Set(['application/x-ndjson', 'application/ndjson', 'application/jsonl', 'application/jsonlines']);
+
+function formatFor(fileName: string, mimeType?: string): HeadExtractorKind {
+  const byExt = extractors[extname(fileName).toLowerCase()];
+  if (byExt) return byExt;
+  const mime = mimeType?.toLowerCase().split(';')[0]?.trim() ?? '';
+  if (JSONL_MIMES.has(mime)) return 'jsonl';
+  return 'text';
 }
 
 function extractOptions(options: Partial<ExtractHeadOptions> | undefined): ExtractHeadOptions {
   return {
     gbkFallback: options?.gbkFallback ?? true,
     headPreviewChars: boundedInt(options?.headPreviewChars, DEFAULT_HEAD_PREVIEW_CHARS, 1, 16_000),
-    headSampleLines: boundedInt(options?.headSampleLines, DEFAULT_HEAD_SAMPLE_LINES, 1, 200)
+    headSampleLines: boundedInt(options?.headSampleLines, DEFAULT_HEAD_SAMPLE_LINES, 1, 200),
+    mimeType: options?.mimeType
   };
 }
 
@@ -153,7 +160,7 @@ export async function extractHead(
 ): Promise<HeadExtract> {
   const info = await stat(absPath);
   const structure: HeadStructure = {
-    version: 1, extractor: formatFor(fileName), byteSize: info.size,
+    version: 1, extractor: formatFor(fileName, options?.mimeType), byteSize: info.size,
     mtimeMs: info.mtimeMs, truncated: false, scanState: 'head'
   };
   const opts = extractOptions(options);

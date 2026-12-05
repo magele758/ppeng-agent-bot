@@ -59,6 +59,7 @@ export interface StreamUrlInput {
   absPartial: string;
   absFinal: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
   deps?: PublicFetchDeps;
 }
 
@@ -204,7 +205,8 @@ async function writeUrlBody(res: Response, input: StreamUrlInput): Promise<Strea
       diskReserveBytes: input.diskReserveBytes,
       stateDir: input.stateDir,
       declaredSize: declaredLength(res),
-      idleMs: 60_000
+      idleMs: 60_000,
+      signal: input.signal
     });
     return { ok: true, sizeBytes: stored.sizeBytes, sha256: stored.sha256, mimeType: contentType(res) };
   } catch (err) {
@@ -221,8 +223,13 @@ async function saveUrlBody(res: Response, input: StreamUrlInput): Promise<Stream
 
 /** Stream a public URL onto disk. Bodies stay capped and are not buffered past the spill path. */
 export async function streamUrlToFile(input: StreamUrlInput): Promise<StreamUrlResult> {
+  if (input.signal?.aborted) {
+    return { ok: false, status: 0, error: 'Upload aborted' };
+  }
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), input.timeoutMs ?? 30_000);
+  const onAbort = () => ctrl.abort();
+  input.signal?.addEventListener('abort', onAbort, { once: true });
   try {
     const res = await fetchPinnedPublic(input.url, publicFetchInit(ctrl.signal, input.deps));
     clearTimeout(timer);
@@ -231,6 +238,7 @@ export async function streamUrlToFile(input: StreamUrlInput): Promise<StreamUrlR
     return { ok: false, status: 0, error: errorText(err) };
   } finally {
     clearTimeout(timer);
+    input.signal?.removeEventListener('abort', onAbort);
   }
 }
 
