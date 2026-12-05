@@ -790,12 +790,44 @@ async function compactCanonicalBot(
       ? pruneOneLargeToolResult(host, session.id, opts)
       : pruneAndShrinkToFit(host, session, fit, true, opts);
   }
+  return compactBotRange(host, context, {
+    session, adapter: actualAdapter, tier, fit, thresholds, continuationDepth
+  }, { folded, viewed, estimated }, opts);
+}
+
+type BotCompactResult = { replaced?: { startSeq: number; endSeq: number } };
+type BotCompactRange = NonNullable<ReturnType<typeof pickCompactRange>>;
+
+type BotCompactPass = {
+  session: SessionRecord;
+  adapter: ModelAdapter;
+  tier: BotCompactTier;
+  fit: number | undefined;
+  thresholds: ReturnType<typeof resolveBotWindowBudget>;
+  continuationDepth: number;
+};
+
+type BotCompactView = {
+  folded: SessionMessage[];
+  viewed: SessionMessage[];
+  estimated: number;
+};
+
+async function compactBotRange(
+  host: CompactHost,
+  context: RunContext,
+  pass: BotCompactPass,
+  view: BotCompactView,
+  opts?: CompactOptions
+): Promise<BotCompactResult> {
+  const { session, tier, fit, thresholds, continuationDepth } = pass;
+  const { folded, viewed, estimated } = view;
   const baseKeepRecent = opts?.keepRecent ?? (tier === 'hygiene' ? BOT_HYGIENE_KEEP_RECENT : COMPACT_KEEP_RECENT);
   const summaryLimit = fitBoundedSummaryChars(compactSummaryMaxChars(process.env, thresholds.structuredTokens), fit);
   let activeFolded = folded;
   let activeViewed = viewed;
   let activeEstimated = estimated;
-  let priorPruned: { replaced?: { startSeq: number; endSeq: number } } | undefined;
+  let priorPruned: BotCompactResult | undefined;
   let range = pickCompactRange(activeFolded, activeViewed, baseKeepRecent, fit, summaryLimit);
   const lastUserSeq = activeFolded.findLast((m) => m.role === 'user' && typeof m.seq === 'number')?.seq;
   const rangeIsCurrentTurnOnly =
@@ -805,7 +837,7 @@ async function compactCanonicalBot(
       ? await pruneOneLargeToolResult(host, session.id, opts)
       : await pruneAndShrinkToFit(host, session, fit, false, opts);
     if (fit === undefined) return priorPruned;
-    if (opts?.summarySignal?.aborted || opts?.summaryIsCurrent?.() === false) return priorPruned;
+    if (isSummaryCancelled(opts)) return priorPruned;
     const postPruneFolded = host.store.foldMessages(session.id);
     const postPruneViewed = await host.prepareMessagesForModel(session, postPruneFolded);
     const postPruneEstimated = estimateMessageTokens(postPruneViewed);
@@ -837,7 +869,31 @@ async function compactCanonicalBot(
     lastUserSeq !== undefined &&
     range.endSeq < lastUserSeq &&
     Boolean(selectCompactableNonSummaryRange(activeFolded.slice(lastUserIdx), 1));
-  const earliestSeq = earliestCompactedSeq(host, session.id);
+  return summarizeBotRange(host, context, pass, range, {
+    summaryLimit,
+    hasPostUserSpan,
+    view: { folded: activeFolded, viewed: activeViewed, estimated: activeEstimated },
+    priorPruned
+  }, opts);
+}
+
+type SelectedBotRange = {
+  summaryLimit: number;
+  hasPostUserSpan: boolean;
+  view: BotCompactView;
+  priorPruned?: BotCompactResult;
+};
+
+function botSummaryLimits(
+  host: CompactHost,
+  sessionId: string,
+  range: BotCompactRange,
+  selected: SelectedBotRange,
+  fit: number | undefined,
+  opts?: CompactOptions
+) {
+  const { summaryLimit, hasPostUserSpan, view } = selected;
+  const earliestSeq = earliestCompactedSeq(host, sessionId);
   const shortSource = shortContextSourcePointer(range.older, earliestSeq);
   const minStubChars = shortSource
     ? COMPACT_STUB_HEADER.length + 1 + shortSource.length
@@ -846,7 +902,7 @@ async function compactCanonicalBot(
   let deferTightSummaryClamp = false;
   if (fit !== undefined) {
     const olderIds = new Set(range.older.map((m) => m.id));
-    const keptTailForSummary = activeViewed.filter((m) => !olderIds.has(m.id) && m.key !== 'compact-summary');
+    const keptTailForSummary = view.viewed.filter((m) => !olderIds.has(m.id) && m.key !== 'compact-summary');
     // Estimate the tail after ONLY strictly trailing tool outputs are reclaimed (mirroring
     // nextPrunableToolResult); never count unprunable middle tool waves as reclaimable.
     const postPruneTailTokens = estimateMessageTokens(simulateTrailingToolPrune(keptTailForSummary));
@@ -861,22 +917,89 @@ async function compactCanonicalBot(
     }
   }
 
+  return { earliestSeq, shortSource, minStubChars, effectiveSummaryLimit, deferTightSummaryClamp };
+}
+
+function retrySummaryInputBudget(
+  host: CompactHost,
+  sessionId: string,
+  adapter: ModelAdapter,
+  error: unknown,
+  initialBudget: number | undefined,
+  opts?: CompactOptions
+): number | undefined {
+  if (
+    initialBudget === undefined ||
+    !isContextOverflowError(error) ||
+    isSummaryCancelled(opts) ||
+    !renewBotSummaryLease(opts)
+  ) return undefined;
+
+  const reportedLimit = extractUpstreamContextLimit(error);
+  if (reportedLimit !== undefined) {
+    recordObservedUpstreamContextLimit(host.store, sessionId, adapter, reportedLimit);
+  }
+  const retryBudget = reportedLimit !== undefined
+    ? Math.max(350, Math.floor(reportedLimit * 0.4))
+    : Math.max(350, Math.min(1_024, Math.floor(initialBudget / 3)));
+  return retryBudget < initialBudget ? retryBudget : undefined;
+}
+
+function renewBotSummaryLease(opts?: CompactOptions): boolean {
+  return !opts?.renewSummaryLease || opts.renewSummaryLease();
+}
+
+function botSummaryInput(
+  history: SessionMessage[],
+  prior: string,
+  cg: ContextGraphCompactionOutcome | null
+) {
+  const priorForSummary = cg?.applied ? stripContextGraphArtifactBlock(prior) : prior;
+  const historyForPrune = cg?.applied ? applyPrunedEventsToMessages(history, cg.prunedEvents) : history;
+  return {
+    prior: priorForSummary,
+    messages: pruneLargeToolOutputs(historyForPrune)
+  };
+}
+
+function traceBotSummaryFailure(host: CompactHost, sessionId: string, tier: BotCompactTier, error: unknown): void {
+  void host.emitTrace(sessionId, {
+    kind: 'compact_skipped',
+    payload: {
+      reason: error instanceof CompactSummaryTimeout ? 'summary_timeout' : 'summary_failed',
+      tier,
+      overflow: isContextOverflowError(error),
+      message: error instanceof Error ? error.message : String(error)
+    }
+  });
+}
+
+async function summarizeBotRange(
+  host: CompactHost,
+  context: RunContext,
+  pass: BotCompactPass,
+  range: BotCompactRange,
+  selected: SelectedBotRange,
+  opts?: CompactOptions
+): Promise<BotCompactResult> {
+  const { session, tier, fit, thresholds, adapter } = pass;
+  const { priorPruned } = selected;
+  const prunedOrEmpty = priorPruned ?? {};
+  const limits = botSummaryLimits(host, session.id, range, selected, fit, opts);
+  const { earliestSeq, effectiveSummaryLimit } = limits;
   const sourceSnapshot = JSON.stringify(range.older.map(m => [m.id, m.parts]));
   const prior = host.store.getSession(session.id)?.summary?.trim() ?? session.summary?.trim() ?? '';
   const rawBotHistory = botSummaryHistory(range.older, Boolean(prior));
   const availableForBody = Math.max(0, effectiveSummaryLimit - HISTORICAL_SUMMARY_NOTICE.length);
   const cgBudget = computeContextGraphBodyBudget(availableForBody, contextSourceNavigation(range.older, earliestSeq));
   const cg = await runContextGraphCompaction(host, session.id, rawBotHistory, cgBudget, opts?.summarySignal);
-  if (isSummaryCancelled(opts)) return priorPruned ?? {};
-  const priorForSummary = cg?.applied ? stripContextGraphArtifactBlock(prior) : prior;
-  const historyForPrune = cg?.applied ? applyPrunedEventsToMessages(rawBotHistory, cg.prunedEvents) : rawBotHistory;
-  const prunedRaw = pruneLargeToolOutputs(historyForPrune);
-  const adapter = actualAdapter;
+  if (isSummaryCancelled(opts)) return prunedOrEmpty;
+  const summaryInput = botSummaryInput(rawBotHistory, prior, cg);
   const invokeSummarizer = async (inputBudgetTokens: number | undefined): Promise<string> => {
     const boundedInput =
       inputBudgetTokens !== undefined
-        ? boundSummaryInput(prunedRaw, priorForSummary, inputBudgetTokens)
-        : { prior: priorForSummary, messages: prunedRaw };
+        ? boundSummaryInput(summaryInput.messages, summaryInput.prior, inputBudgetTokens)
+        : summaryInput;
     const instruction = botCompactInstruction(tier, boundedInput.prior);
     const pruned = boundedInput.messages;
     return summarizeWithinDeadline(host.store, session.id, async (signal) => adapter.completeText
@@ -893,42 +1016,22 @@ async function compactCanonicalBot(
       }), opts?.summaryTimeoutMs, opts?.summarySignal);
   };
   const initialSummaryInputTokens = fit !== undefined ? Math.min(fit, thresholds.historyTokens) : undefined;
-  if (opts?.renewSummaryLease && !opts.renewSummaryLease()) return priorPruned ?? {};
+  if (!renewBotSummaryLease(opts)) return prunedOrEmpty;
   let summary: string;
   try {
     try {
       summary = await invokeSummarizer(initialSummaryInputTokens);
     } catch (firstError) {
-      if (
-        initialSummaryInputTokens !== undefined &&
-        isContextOverflowError(firstError) &&
-        !opts?.summarySignal?.aborted &&
-        opts?.summaryIsCurrent?.() !== false &&
-        (!opts?.renewSummaryLease || opts.renewSummaryLease())
-      ) {
-        const reportedLimit = extractUpstreamContextLimit(firstError);
-        if (reportedLimit !== undefined) {
-          recordObservedUpstreamContextLimit(host.store, session.id, adapter, reportedLimit);
-        }
-        const retryBudget =
-          reportedLimit !== undefined
-            ? Math.max(350, Math.floor(reportedLimit * 0.4))
-            : Math.max(350, Math.min(1_024, Math.floor(initialSummaryInputTokens / 3)));
-        if (retryBudget < initialSummaryInputTokens) {
-          summary = await invokeSummarizer(retryBudget);
-        } else {
-          throw firstError;
-        }
-      } else {
-        throw firstError;
-      }
+      const retryBudget = retrySummaryInputBudget(host, session.id, adapter, firstError, initialSummaryInputTokens, opts);
+      if (retryBudget === undefined) throw firstError;
+      summary = await invokeSummarizer(retryBudget);
     }
   } catch (error) {
-    if (opts?.summarySignal?.aborted || opts?.summaryIsCurrent?.() === false) return priorPruned ?? {};
+    if (isSummaryCancelled(opts)) return prunedOrEmpty;
     persistBotCompactLong(host, context, range.older);
-    void host.emitTrace(session.id, { kind: 'compact_skipped', payload: { reason: error instanceof CompactSummaryTimeout ? 'summary_timeout' : 'summary_failed', tier, overflow: isContextOverflowError(error), message: error instanceof Error ? error.message : String(error) } });
-    if (fit === undefined) return priorPruned ?? {};
-    if (opts?.renewSummaryLease && !opts.renewSummaryLease()) return priorPruned ?? {};
+    traceBotSummaryFailure(host, session.id, tier, error);
+    if (fit === undefined) return prunedOrEmpty;
+    if (!renewBotSummaryLease(opts)) return prunedOrEmpty;
     const fallback = await pruneAndShrinkToFit(host, session, fit, true, opts);
     if (fallback.replaced || priorPruned?.replaced || !isContextOverflowError(error)) {
       return fallback.replaced ? fallback : (priorPruned ?? fallback);
@@ -939,120 +1042,205 @@ async function compactCanonicalBot(
     summary = shortCompactConclusion(range.older) || 'Earlier turns compacted.';
   }
 
-  if (opts?.summarySignal?.aborted || opts?.summaryIsCurrent?.() === false) return priorPruned ?? {};
+  if (isSummaryCancelled(opts)) return prunedOrEmpty;
   const trimmed = summary.trim();
-  if (!trimmed) {
-    persistBotCompactLong(host, context, range.older);
-    void host.emitTrace(session.id, {
-      kind: 'compact_skipped',
-      payload: { reason: 'empty_summary', tier }
-    });
-    if (fit === undefined) return priorPruned ?? {};
-    if (opts?.renewSummaryLease && !opts.renewSummaryLease()) return priorPruned ?? {};
-    const fallback = await pruneAndShrinkToFit(host, session, fit, true, opts);
-    return fallback.replaced ? fallback : (priorPruned ?? fallback);
-  }
+  if (!trimmed) return recoverEmptyBotSummary(host, context, pass, range, priorPruned, opts);
 
   const summaryWithArtifacts = finalizeSummaryWithContextGraph(trimmed, cg, cgBudget);
+  const draft = formatBotSummary(summaryWithArtifacts, trimmed, range, limits, availableForBody, fit);
+  if (!draft) {
+    return recoverEmptyBotSummary(host, context, pass, range, priorPruned, opts, trimmed);
+  }
+
+  const prunedTailOriginals = publishBotSummary(
+    host, session.id, range, { prior, snapshot: sourceSnapshot }, draft,
+    fit === undefined ? undefined : { fit, limits, trimmed, view: selected.view }, opts
+  );
+  if (!prunedTailOriginals) return prunedOrEmpty;
+  try { opts?.onAfterWalCommit?.(); } catch { /* fail-soft */ }
+  return finishBotSummary(host, context, pass, range, trimmed, prunedTailOriginals, selected.hasPostUserSpan, opts);
+}
+
+async function recoverEmptyBotSummary(
+  host: CompactHost,
+  context: RunContext,
+  pass: BotCompactPass,
+  range: BotCompactRange,
+  priorPruned: BotCompactResult | undefined,
+  opts?: CompactOptions,
+  trimmed?: string
+): Promise<BotCompactResult> {
+  const { adapter, session, fit, tier } = pass;
+  const longTermSummary = trimmed !== undefined && adapter.name !== 'heuristic' ? trimmed : undefined;
+  persistBotCompactLong(host, context, range.older, longTermSummary);
+  void host.emitTrace(session.id, {
+    kind: 'compact_skipped',
+    payload: { reason: 'empty_summary', tier }
+  });
+  if (fit === undefined) return priorPruned ?? {};
+  // The initial empty response follows the same lease check as a failed request.
+  if (trimmed === undefined && !renewBotSummaryLease(opts)) return priorPruned ?? {};
+  const fallback = await pruneAndShrinkToFit(host, session, fit, true, opts);
+  return fallback.replaced ? fallback : (priorPruned ?? fallback);
+}
+
+type BotSummaryDraft = { capped: string; summaryText: string };
+type BotSummaryLimits = ReturnType<typeof botSummaryLimits>;
+
+function formatBotSummary(
+  summaryWithArtifacts: string,
+  trimmed: string,
+  range: BotCompactRange,
+  limits: BotSummaryLimits,
+  availableForBody: number,
+  fit: number | undefined
+): BotSummaryDraft | undefined {
+  const { earliestSeq, shortSource, effectiveSummaryLimit } = limits;
   const bounded = boundedSourceSummary(summaryWithArtifacts, range.older, availableForBody, earliestSeq);
   const lostSourcePointer = Boolean(shortSource) && !bounded.text.includes(shortSource);
-  let capped = bounded.summary;
-  let summaryText = HISTORICAL_SUMMARY_NOTICE + bounded.text;
+  const capped = bounded.summary;
   if (!capped.trim() || (fit !== undefined && lostSourcePointer)) {
-    // When the verbose 352-char notice leaves too little room for body + cumulative History source pointer,
-    // emit the compact stub (preserving the cumulative History source pointer) AND atomically prune below.
+    // A tight budget can leave room only for a stub and the cumulative source pointer.
     const stub = fit !== undefined
       ? fitSummaryTextToChars(trimmed, effectiveSummaryLimit, shortSource, range.older, earliestSeq)
       : undefined;
-    if (stub) {
-      capped = stub.capped;
-      summaryText = stub.summaryText;
-    } else if (!capped.trim()) {
-      persistBotCompactLong(host, context, range.older, adapter.name === 'heuristic' ? undefined : trimmed);
-      void host.emitTrace(session.id, { kind: 'compact_skipped', payload: { reason: 'empty_summary', tier } });
-      if (fit === undefined) return priorPruned ?? {};
-      const fallback = await pruneAndShrinkToFit(host, session, fit, true, opts);
-      return fallback.replaced ? fallback : (priorPruned ?? fallback);
-    }
+    if (stub) return stub;
+    if (!capped.trim()) return undefined;
   }
-  const prunedTailOriginals: Array<SessionMessage & { seq: number }> = [];
+  return { capped, summaryText: HISTORICAL_SUMMARY_NOTICE + bounded.text };
+}
+
+type BotSummaryFit = {
+  fit: number;
+  limits: BotSummaryLimits;
+  trimmed: string;
+  view: BotCompactView;
+};
+
+function publishBotSummary(
+  host: CompactHost,
+  sessionId: string,
+  range: BotCompactRange,
+  source: { prior: string; snapshot: string },
+  draft: BotSummaryDraft,
+  fitPlan: BotSummaryFit | undefined,
+  opts: CompactOptions | undefined
+): SessionMessage[] | undefined {
   host.store.db.exec('SAVEPOINT bot_summary_publish');
   try {
-    const current = host.store.getSession(session.id);
+    const current = host.store.getSession(sessionId);
     const sourceIds = new Set(range.older.map(m => m.id));
-    const liveFold = host.store.foldMessages(session.id);
+    const liveFold = host.store.foldMessages(sessionId);
     const liveSource = liveFold.filter(m => sourceIds.has(m.id));
-    if (opts?.summarySignal?.aborted || opts?.summaryIsCurrent?.() === false || !current || (current.summary?.trim() ?? '') !== prior || JSON.stringify(liveSource.map(m => [m.id, m.parts])) !== sourceSnapshot) {
-      host.emitTrace(session.id, { kind: 'compact_skipped', payload: { reason: 'stale_summary' } });
+    if (
+      isSummaryCancelled(opts) ||
+      !current ||
+      (current.summary?.trim() ?? '') !== source.prior ||
+      JSON.stringify(liveSource.map(m => [m.id, m.parts])) !== source.snapshot
+    ) {
+      host.emitTrace(sessionId, { kind: 'compact_skipped', payload: { reason: 'stale_summary' } });
       host.store.db.exec('RELEASE bot_summary_publish');
-      return priorPruned ?? {};
+      return undefined;
     }
-    if (fit !== undefined) {
-      const viewOverheadTokens = Math.max(0, activeEstimated - estimateMessageTokens(activeFolded));
-      const summaryMessageTokens = (text: string) => estimateMessageTokens([{ role: 'assistant', parts: [textPart(text)] }]);
-      let fullFold = liveFold;
-      let tailFold = fullFold.filter((message) => !sourceIds.has(message.id) && message.key !== 'compact-summary');
-      while (
-        opts?.compactPostUserWaves ||
-        estimateMessageTokens(tailFold) + viewOverheadTokens + summaryMessageTokens(summaryText) > fit
-      ) {
-        const target = nextPrunableToolResult(tailFold);
-        if (!target || !pruneToolMessagePreservingOrder(host, session.id, fullFold, target)) break;
-        prunedTailOriginals.push(target);
-        fullFold = host.store.foldMessages(session.id);
-        tailFold = fullFold.filter((message) => !sourceIds.has(message.id) && message.key !== 'compact-summary');
-      }
-      // Final pre-commit clamp against the actual post-prune tail so the committed view stays <= fit
-      // (deferred only when Pass 2 will immediately roll up a remaining post-user tool span against `fit`).
-      if (!deferTightSummaryClamp) {
-        const actualRoomTokens = Math.max(0, fit - (estimateMessageTokens(tailFold) + viewOverheadTokens));
-        const targetChars = Math.max(minStubChars, maxSummaryCharsForRoom(actualRoomTokens));
-        if (summaryText.length > targetChars && summaryMessageTokens(summaryText) > actualRoomTokens) {
-          const fitted = fitSummaryTextToChars(
-            trimmed,
-            targetChars,
-            shortSource,
-            range.older,
-            earliestSeq
-          );
-          if (fitted && fitted.summaryText.length < summaryText.length) {
-            capped = fitted.capped;
-            summaryText = fitted.summaryText;
-          }
-        }
-      }
-    }
+    const { summary, originals: prunedTailOriginals } = fitPlan
+      ? pruneTailForBotSummary(host, sessionId, range, { sourceIds, liveFold }, draft, fitPlan, opts)
+      : { summary: draft, originals: [] };
     // Hide any earlier compact-summary outside range.startSeq..range.endSeq (e.g. when summarizing an active-turn
     // tool wave after the latest user message while a prior summary sits before that user message) so strictly one
     // rolled-up compact-summary remains active while session_messages still preserves earliestCompactedSeq.
-    for (const priorSummary of host.store.foldMessages(session.id)) {
+    for (const priorSummary of host.store.foldMessages(sessionId)) {
       if (
         priorSummary.key === 'compact-summary' &&
         typeof priorSummary.seq === 'number' &&
         !sourceIds.has(priorSummary.id)
       ) {
-        host.store.hideRange(session.id, priorSummary.seq, priorSummary.seq);
+        host.store.hideRange(sessionId, priorSummary.seq, priorSummary.seq);
       }
     }
-    host.store.appendReplacement(session.id, {
+    host.store.appendReplacement(sessionId, {
       startSeq: range.startSeq,
       endSeq: range.endSeq,
       role: 'assistant',
-      parts: [textPart(summaryText)],
+      parts: [textPart(summary.summaryText)],
       key: 'compact-summary'
     });
-    host.store.updateSession(session.id, { summary: capped });
+    host.store.updateSession(sessionId, { summary: summary.capped });
     host.store.db.exec('RELEASE bot_summary_publish');
+    return prunedTailOriginals;
   } catch (error) {
     host.store.db.exec('ROLLBACK TO bot_summary_publish; RELEASE bot_summary_publish');
     throw error;
   }
-  try { opts?.onAfterWalCommit?.(); } catch { /* fail-soft */ }
+}
+
+/** Prune closed tool waves and clamp the draft inside the publish savepoint. */
+function pruneTailForBotSummary(
+  host: CompactHost,
+  sessionId: string,
+  range: BotCompactRange,
+  source: { sourceIds: Set<string>; liveFold: SessionMessage[] },
+  draft: BotSummaryDraft,
+  fitPlan: BotSummaryFit,
+  opts?: CompactOptions
+): { summary: BotSummaryDraft; originals: SessionMessage[] } {
+  const { fit, trimmed, limits, view } = fitPlan;
+  const { sourceIds, liveFold } = source;
+  const originals: SessionMessage[] = [];
+  const { earliestSeq, shortSource, minStubChars, deferTightSummaryClamp } = limits;
+  const { folded: activeFolded, estimated: activeEstimated } = view;
+  let { capped, summaryText } = draft;
+  const viewOverheadTokens = Math.max(0, activeEstimated - estimateMessageTokens(activeFolded));
+  const summaryMessageTokens = (text: string) => estimateMessageTokens([{ role: 'assistant', parts: [textPart(text)] }]);
+  let fullFold = liveFold;
+  let tailFold = fullFold.filter((message) => !sourceIds.has(message.id) && message.key !== 'compact-summary');
+  while (
+    opts?.compactPostUserWaves ||
+    estimateMessageTokens(tailFold) + viewOverheadTokens + summaryMessageTokens(summaryText) > fit
+  ) {
+    const target = nextPrunableToolResult(tailFold);
+    if (!target || !pruneToolMessagePreservingOrder(host, sessionId, fullFold, target)) break;
+    originals.push(target);
+    fullFold = host.store.foldMessages(sessionId);
+    tailFold = fullFold.filter((message) => !sourceIds.has(message.id) && message.key !== 'compact-summary');
+  }
+  // Final pre-commit clamp against the actual post-prune tail so the committed view stays <= fit
+  // (deferred only when Pass 2 will immediately roll up a remaining post-user tool span against `fit`).
+  if (!deferTightSummaryClamp) {
+    const actualRoomTokens = Math.max(0, fit - (estimateMessageTokens(tailFold) + viewOverheadTokens));
+    const targetChars = Math.max(minStubChars, maxSummaryCharsForRoom(actualRoomTokens));
+    if (summaryText.length > targetChars && summaryMessageTokens(summaryText) > actualRoomTokens) {
+      const fitted = fitSummaryTextToChars(
+        trimmed,
+        targetChars,
+        shortSource,
+        range.older,
+        earliestSeq
+      );
+      if (fitted && fitted.summaryText.length < summaryText.length) {
+        capped = fitted.capped;
+        summaryText = fitted.summaryText;
+      }
+    }
+  }
+  return { summary: { capped, summaryText }, originals };
+}
+
+async function finishBotSummary(
+  host: CompactHost,
+  context: RunContext,
+  pass: BotCompactPass,
+  range: BotCompactRange,
+  trimmed: string,
+  prunedTailOriginals: SessionMessage[],
+  hasPostUserSpan: boolean,
+  opts?: CompactOptions
+): Promise<BotCompactResult> {
+  const { session, adapter, tier, fit, continuationDepth } = pass;
   // Renew the still-valid lease right after Pass 1 commits so post-commit archive/prepare
   // and any Pass 2 continuation on a post-user tool span never outlive the single 75s TTL.
   const leaseRenewedAfterPass1 =
-    hasPostUserSpan && fit !== undefined && opts?.renewSummaryLease
-      ? opts.renewSummaryLease()
+    hasPostUserSpan && fit !== undefined
+      ? renewBotSummaryLease(opts)
       : true;
   // WAL replacement is already committed; post-publish bookkeeping must never hide `{ replaced }`.
   try { persistBotCompactLong(host, context, range.older, adapter.name === 'heuristic' ? undefined : trimmed); } catch { /* fail-soft */ }
@@ -1063,14 +1251,13 @@ async function compactCanonicalBot(
     hasPostUserSpan &&
     fit !== undefined &&
     leaseRenewedAfterPass1 &&
-    !opts?.summarySignal?.aborted &&
-    opts?.summaryIsCurrent?.() !== false
+    !isSummaryCancelled(opts)
   ) {
     const freshSession = host.store.getSession(session.id) ?? session;
     const afterView = await host.prepareMessagesForModel(freshSession, host.store.foldMessages(session.id));
     if (
       (estimateMessageTokens(afterView) > fit || opts?.compactPostUserWaves) &&
-      (!opts?.renewSummaryLease || opts.renewSummaryLease())
+      renewBotSummaryLease(opts)
     ) {
       const followUp = await compactCanonicalBot(
         host,

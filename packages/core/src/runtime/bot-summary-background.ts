@@ -17,7 +17,7 @@ import {
 import { estimateMessageTokens } from '../model/token-estimate.js';
 import { isContextOverflowError } from '../session/auto-compact.js';
 import { isCompactionHookNotice } from '../turn/prepare-view.js';
-import type { RunContext } from '../types.js';
+import type { RunContext, SessionRecord } from '../types.js';
 import type { SqliteStateStore } from '../storage.js';
 import type { TraceEvent } from '../stores/trace.js';
 import { autoCompactSession, simulateTrailingToolPrune, type CompactHost } from './compact-host.js';
@@ -155,6 +155,7 @@ async function waitForJobOrLeaseExpiry(
     () => { settled = true; return true; },
     () => { settled = true; return true; }
   );
+  // The foreground caller is awaiting this poll even when the hung job has no active handles.
   const expiry = new Promise<boolean>((resolveExpiry) => {
     const check = () => {
       if (settled) return;
@@ -165,10 +166,8 @@ async function waitForJobOrLeaseExpiry(
         return;
       }
       timer = setTimeout(check, 50);
-      timer.unref?.();
     };
     timer = setTimeout(check, 50);
-    timer.unref?.();
   });
   try {
     return await Promise.race([done, expiry]);
@@ -279,6 +278,86 @@ async function viewFits(host: CompactHost, context: RunContext, fit: number | un
   return estimateMessageTokens(viewed) <= fit;
 }
 
+async function computeEffectiveFit(
+  host: CompactHost,
+  session: SessionRecord,
+  id: string,
+  defaultFit: number,
+  fitHistoryTokens: number | undefined,
+  cap?: number
+): Promise<number> {
+  if (fitHistoryTokens !== undefined) return fitHistoryTokens;
+  // Upstream overflow without a reported numeric limit can happen well below our declared window,
+  // and oversized tool outputs can inflate `currentTokens`. Target both <= 50% of the rejected
+  // view AND <= 75% of the post-prune view so a single retry clears tighter undocumented ceilings.
+  const latestSession = host.store.getSession(id) ?? session;
+  const folded = host.store.foldMessages(id);
+  const currentTokens = estimateMessageTokens(await host.prepareMessagesForModel(latestSession, folded));
+  const prunedCurrentTokens = estimateMessageTokens(
+    await host.prepareMessagesForModel(latestSession, simulateTrailingToolPrune(folded))
+  );
+  const computed = Math.min(
+    defaultFit,
+    Math.max(1, Math.floor(currentTokens * BOT_UNDOC_OVERFLOW_FIT_RATIO)),
+    Math.max(1, Math.floor(prunedCurrentTokens * BOT_OVERFLOW_FIT_RATIO))
+  );
+  return cap !== undefined ? Math.min(cap, computed) : computed;
+}
+
+function forcedSummaryMode(
+  host: CompactHost,
+  id: string,
+  joined: Job | undefined,
+  hadUndocumentedUpstreamOverflow: boolean,
+  sawAggressiveOverflow: boolean
+): 'summarize' | 'prune' | 'skip' {
+  if (!joined) return 'summarize';
+  const outcome = joined.outcome;
+  const currentFp = fingerprint(host, id);
+  const currentWalFp = walAdapterFingerprint(host, id);
+  const sameState =
+    joined.fingerprint === currentFp ||
+    joined.endFingerprint === currentFp ||
+    joined.walFingerprint === currentWalFp ||
+    joined.endWalFingerprint === currentWalFp;
+  if (!outcome?.failed || joined.cancelled || !sameState) return 'summarize';
+  // A previous forced pass already tried summary and fit pruning on this state.
+  if (outcome.hadFit && canReuseSummaryForOverflow(hadUndocumentedUpstreamOverflow, outcome, sawAggressiveOverflow)) {
+    return 'skip';
+  }
+  // An unbounded background input overflow still allows bounded summarization and tight retry.
+  return outcome.hadFit || !outcome.overflowFailed ? 'prune' : 'summarize';
+}
+
+function canReuseSummaryForOverflow(
+  hadUndocumentedUpstreamOverflow: boolean,
+  outcome: Job['outcome'],
+  sawAggressiveOverflow: boolean
+): boolean {
+  return !hadUndocumentedUpstreamOverflow || Boolean(outcome?.aggressiveOverflow) || sawAggressiveOverflow;
+}
+
+function forcedSummaryBudget(
+  host: CompactHost,
+  context: RunContext,
+  id: string,
+  opts: { fitHistoryTokens?: number }
+) {
+  const session = host.store.getSession(id) ?? context.session;
+  const actualAdapter =
+    host.resolveContextAdapter?.(session) ?? host.resolveModelAdapter?.(session) ?? host.modelAdapter;
+  const hadUndocumentedUpstreamOverflow = consumeUndocumentedUpstreamOverflow(host.store, id);
+  const undocumentedOverflow =
+    opts.fitHistoryTokens === undefined &&
+    (hadUndocumentedUpstreamOverflow ||
+      getObservedUpstreamContextLimit(host.store, id, actualAdapter) === undefined);
+  const defaultFit = Math.floor(sendCeilingTokens(host, context) * BOT_OVERFLOW_FIT_RATIO);
+  const computeFit = (cap?: number) => computeEffectiveFit(
+    host, session, id, defaultFit, opts.fitHistoryTokens, cap
+  );
+  return { hadUndocumentedUpstreamOverflow, undocumentedOverflow, computeFit };
+}
+
 /**
  * Forced bot compaction (upstream overflow or a hard over-ceiling history).
  * Joins a running background/forced summary instead of racing it, acquires the
@@ -290,52 +369,29 @@ async function compactBotNow(
   opts: { fitHistoryTokens?: number; keepRecent?: number }
 ): Promise<{ replaced?: Replaced }> {
   const id = context.session.id;
-  const session = host.store.getSession(id) ?? context.session;
-  const actualAdapter =
-    host.resolveContextAdapter?.(session) ?? host.resolveModelAdapter?.(session) ?? host.modelAdapter;
-  const hadUndocumentedUpstreamOverflow = consumeUndocumentedUpstreamOverflow(host.store, id);
-  const undocumentedOverflow =
-    opts.fitHistoryTokens === undefined &&
-    (hadUndocumentedUpstreamOverflow ||
-      getObservedUpstreamContextLimit(host.store, id, actualAdapter) === undefined);
-  const defaultFit = Math.floor(sendCeilingTokens(host, context) * BOT_OVERFLOW_FIT_RATIO);
-  const computeEffectiveFit = async (cap?: number): Promise<number> => {
-    if (opts.fitHistoryTokens !== undefined) return opts.fitHistoryTokens;
-    // Upstream overflow without a reported numeric limit can happen well below our declared window,
-    // and oversized tool outputs can inflate `currentTokens`. Target both <= 50% of the rejected
-    // view AND <= 75% of the post-prune view so a single retry clears tighter undocumented ceilings.
-    const latestSession = host.store.getSession(id) ?? session;
-    const folded = host.store.foldMessages(id);
-    const currentTokens = estimateMessageTokens(await host.prepareMessagesForModel(latestSession, folded));
-    const prunedCurrentTokens = estimateMessageTokens(
-      await host.prepareMessagesForModel(latestSession, simulateTrailingToolPrune(folded))
-    );
-    const computed = Math.min(
-      defaultFit,
-      Math.max(1, Math.floor(currentTokens * BOT_UNDOC_OVERFLOW_FIT_RATIO)),
-      Math.max(1, Math.floor(prunedCurrentTokens * BOT_OVERFLOW_FIT_RATIO))
-    );
-    return cap !== undefined ? Math.min(cap, computed) : computed;
-  };
-  // Capture any in-flight job synchronously BEFORE awaiting `computeEffectiveFit()` so a background
+  const { hadUndocumentedUpstreamOverflow, undocumentedOverflow, computeFit } =
+    forcedSummaryBudget(host, context, id, opts);
+  // Capture any in-flight job synchronously before calculating the effective fit so a background
   // summary (in this runtime or another runtime sharing the same SQLite DB) that finishes, fails,
   // or spawns a `dirty` successor during that await still drains and participates in reuse/dedup.
   const initialRunning = getSessionJob(host.store, id);
   let initialPending = Boolean(initialRunning?.pending);
-  let effectiveFit = await computeEffectiveFit();
-  let running = getSessionJob(host.store, id) ?? (initialPending ? initialRunning : undefined);
-  let pruneOnly = false;
+  let effectiveFit = await computeFit();
+  const initialJob = initialPending ? initialRunning : undefined;
+  let running = getSessionJob(host.store, id) ?? initialJob;
   let waitedReplaced: Replaced | undefined;
-  let lastReplaced: Replaced | undefined = initialPending ? initialRunning?.outcome?.replaced : undefined;
-  let sawAggressiveOverflow = Boolean(initialPending && initialRunning?.outcome?.aggressiveOverflow);
+  let lastReplaced = initialJob?.outcome?.replaced;
+  let sawAggressiveOverflow = Boolean(initialJob?.outcome?.aggressiveOverflow);
   let checkedReplaced: Replaced | undefined;
   let joinedAny = false;
   let rechecks = 0;
   const drainRunningJobs = async (): Promise<void> => {
     while (true) {
       const current = getSessionJob(host.store, id);
-      if (current?.pending) {
-        running = current;
+      if (!current) break;
+      running = current;
+      const wasPending = Boolean(current.pending);
+      if (wasPending) {
         const settledCleanly = await waitForJobOrLeaseExpiry(host.store, id, current);
         if (!settledCleanly) {
           // Hung background job outlived its lease (e.g. stuck inside `on_compact`);
@@ -344,16 +400,10 @@ async function compactBotNow(
           if (running === current) running = undefined;
           break;
         }
-        if (current.outcome?.replaced) lastReplaced = current.outcome.replaced;
-        if (current.outcome?.aggressiveOverflow) sawAggressiveOverflow = true;
-        continue;
       }
-      if (current) {
-        running = current;
-        if (current.outcome?.replaced) lastReplaced = current.outcome.replaced;
-        if (current.outcome?.aggressiveOverflow) sawAggressiveOverflow = true;
-      }
-      break;
+      if (current.outcome?.replaced) lastReplaced = current.outcome.replaced;
+      if (current.outcome?.aggressiveOverflow) sawAggressiveOverflow = true;
+      if (!wasPending) break;
     }
   };
   // Loop until NO in-process/shared-SQLite job is pending AND no concurrent WAL commit changed
@@ -375,7 +425,7 @@ async function compactBotNow(
       // or the awaited job already performed aggressive overflow compaction, AND neither new
       // history nor a late background job appeared while awaiting `viewFits()`.
       const fits =
-        (!hadUndocumentedUpstreamOverflow || outcome?.aggressiveOverflow || sawAggressiveOverflow) &&
+        canReuseSummaryForOverflow(hadUndocumentedUpstreamOverflow, outcome, sawAggressiveOverflow) &&
         await viewFits(host, context, effectiveFit);
       const livePending = Boolean(getSessionJob(host.store, id)?.pending);
       const fpChanged = fingerprint(host, id) !== fpBeforeFit;
@@ -402,7 +452,7 @@ async function compactBotNow(
         waitedReplaced = settledReplaced;
       }
       if (opts.fitHistoryTokens === undefined) {
-        effectiveFit = await computeEffectiveFit(effectiveFit);
+        effectiveFit = await computeFit(effectiveFit);
       }
     }
     const lateRunning = getSessionJob(host.store, id);
@@ -412,26 +462,30 @@ async function compactBotNow(
     }
     break;
   }
-  if (joinedAny && running) {
-    const outcome = running.outcome;
-    const currentFp = fingerprint(host, id);
-    const currentWalFp = walAdapterFingerprint(host, id);
-    const sameState =
-      running.fingerprint === currentFp ||
-      running.endFingerprint === currentFp ||
-      running.walFingerprint === currentWalFp ||
-      running.endWalFingerprint === currentWalFp;
-    if (outcome?.failed && !running.cancelled && sameState) {
-      // Another forced pass already tried summary + fit pruning and left this exact state; don't spin.
-      if (outcome.hadFit && (!hadUndocumentedUpstreamOverflow || outcome.aggressiveOverflow || sawAggressiveOverflow)) return {};
-      // If an unbounded background summary failed ONLY because its unbounded input overflowed the
-      // summarizer, let the forced pass run bounded summarization (plus tight retry / extractive
-      // fallback) instead of skipping straight to pruneOnly.
-      if (outcome.hadFit || !outcome.overflowFailed) {
-        pruneOnly = true;
-      }
-    }
-  }
+  const mode = forcedSummaryMode(
+    host, id, joinedAny ? running : undefined, hadUndocumentedUpstreamOverflow, sawAggressiveOverflow
+  );
+  if (mode === 'skip') return {};
+  return runForcedSummary(host, context, id, {
+    effectiveFit, keepRecent: opts.keepRecent, undocumentedOverflow, pruneOnly: mode === 'prune', waitedReplaced
+  });
+}
+
+type ForcedSummaryOptions = {
+  effectiveFit: number;
+  keepRecent?: number;
+  undocumentedOverflow: boolean;
+  pruneOnly: boolean;
+  waitedReplaced?: Replaced;
+};
+
+async function runForcedSummary(
+  host: CompactHost,
+  context: RunContext,
+  id: string,
+  options: ForcedSummaryOptions
+): Promise<{ replaced?: Replaced }> {
+  const { effectiveFit, undocumentedOverflow, pruneOnly, waitedReplaced } = options;
   const lease = claimSummaryLease(host.store, id);
   if (!lease) {
     host.emitTrace(id, { kind: 'compact_skipped', payload: { reason: 'lease_busy' } });
@@ -467,7 +521,7 @@ async function compactBotNow(
         summaryTimeoutMs: BOT_COMPRESSION_TIMEOUT_MS,
         thresholdOnly: true,
         fitHistoryTokens: effectiveFit,
-        keepRecent: opts.keepRecent ?? (undocumentedOverflow ? 1 : undefined),
+        keepRecent: options.keepRecent ?? (undocumentedOverflow ? 1 : undefined),
         compactPostUserWaves: undocumentedOverflow,
         pruneOnly,
         summarySignal: job.controller!.signal,

@@ -682,7 +682,33 @@ test('non-fit pruning never splits tool pairs, failed bg summary still allows fo
   assert.ok(prunedDespiteArchive.replaced, 'WAL replacement is returned even when archive write fails');
 });
 
-test('atomic prune rejects concurrent user append, foreground dedupes failed summary, boundSummaryInput caps huge tool_call inputs, and tight fit preserves structured summary in session.long [AC:bot-infinite-stream#AC-1] [AC:bot-infinite-stream#AC-2] [AC:bot-infinite-stream#AC-4]', async (t) => {
+function capturingRuntime(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'bot-jev-view-'));
+  const captured = { messages: [] };
+  const runtime = new RawAgentRuntime({
+    repoRoot: dir,
+    stateDir: dir,
+    modelAdapter: {
+      name: 'jev-capture',
+      contextWindow: 8_000,
+      async runTurn(input) {
+        captured.messages = input.messages;
+        return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'ok' }] };
+      },
+      async summarizeMessages() { return SUMMARY('JEV-BG'); },
+      async completeText() { return SUMMARY('JEV-BG'); }
+    }
+  });
+  t.after(async () => {
+    await runtime.destroy();
+    const writes = [...runtime.pendingTraceWrites.values()].flatMap((pending) => [...pending]);
+    await Promise.allSettled(writes);
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return { runtime, captured };
+}
+
+test('atomic tool prune respects a concurrently appended user message [AC:bot-infinite-stream#AC-1]', async (t) => {
   // 1. Concurrent user message arriving during INNER pruneToolResultsToFit prepareMessagesForModel prevents moving old tool_result past it.
   const f1 = storeFixture(t);
   f1.store.appendMessage(f1.session.id, 'user', [{ type: 'text', text: 'run' }]);
@@ -706,7 +732,9 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
   const raceRes = folded1.findIndex((m) => m.parts.some((p) => p.type === 'tool_result' && p.toolCallId === 'tc-race'));
   assert.equal(raceRes, raceCall + 1, 'concurrent user append during inner await must prevent moving tool_result across it');
   assert.equal(checkNoOrphanToolResults(folded1).ok, true);
+});
 
+test('concurrent forced compactions deduplicate a failed summary [AC:bot-infinite-stream#AC-2]', async (t) => {
   // 2. Two concurrent forced compactions on the same failing fingerprint do not send a duplicate summarizer request.
   const f2 = storeFixture(t);
   appendDense(f2.store, f2.session.id, 8, 200);
@@ -728,7 +756,9 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
   assert.equal(r1.replaced, undefined);
   assert.equal(r2.replaced, undefined);
   assert.equal(failCalls, 1, 'second concurrent forced caller short-circuits after first failed summary with no prunable tail');
+});
 
+test('bounded summarizer input trims oversized tool calls and reasoning [AC:bot-infinite-stream#AC-1]', async (t) => {
   // 3. Oversized tool_call.input + reasoning in an old closed wave is bounded inside summarizer input payload.
   const f3 = storeFixture(t);
   f3.store.appendMessage(f3.session.id, 'user', [{ type: 'text', text: 'deploy huge config' }]);
@@ -747,7 +777,9 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
   const boundedRes = await autoCompactForTurn(f3.host, f3.context, { force: true, fitHistoryTokens: 500 });
   assert.ok(boundedRes.replaced);
   assert.ok(sentPayloadChars > 0 && sentPayloadChars <= 15_000, `summarizer input ${sentPayloadChars} must stay bounded`);
+});
 
+test('a tight fit preserves structured decisions in session.long [AC:bot-infinite-stream#AC-4]', async (t) => {
   // 4. Tight fit budget where body is trimmed empty still preserves structured summary in session.long.
   const f4 = storeFixture(t);
   f4.store.appendMessage(f4.session.id, 'user', [{ type: 'text', text: 'u1' }]);
@@ -760,7 +792,9 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
   assert.ok(tightRes.replaced);
   const longNotes = f4.store.agentMemory().search({ sessionId: f4.session.id, scope: 'session.long', limit: 10 });
   assert.ok(longNotes.some((row) => row.value.includes('DECISION-TIGHT-MEM')), 'session.long preserves structured summary decisions even under tight fit');
+});
 
+test('JSON re-escaping stays within the summarizer input budget [AC:bot-infinite-stream#AC-1]', async (t) => {
   // 5. Heavy backslash/quote content stays strictly <= maxChars even after single-message JSON re-escaping.
   const f5 = storeFixture(t);
   f5.host.modelAdapter.maxContextTokens = 2_000;
@@ -782,7 +816,9 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
   const escRes = await autoCompactForTurn(f5.host, f5.context, { force: true, fitHistoryTokens: 500 });
   assert.ok(escRes.replaced);
   assert.ok(escapedPayloadChars > 0 && escapedPayloadChars <= f5MaxChars, `escaped payload ${escapedPayloadChars} must stay <= ${f5MaxChars}`);
+});
 
+test('undocumented upstream overflow prunes a single closed tool wave [AC:bot-infinite-stream#AC-2]', async (t) => {
   // 6. Upstream overflow below local declared window still shrinks a single closed tool wave via default relative fit.
   const f6 = storeFixture(t);
   f6.store.appendMessage(f6.session.id, 'user', [{ type: 'text', text: 'inspect logs' }]);
@@ -790,7 +826,9 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
   f6.store.appendMessage(f6.session.id, 'tool', [{ type: 'tool_result', toolCallId: 'tc-under', name: 'bash', content: block('under-window', 2500), ok: true }]);
   const shrunkUnderDeclared = await autoCompactForTurn(f6.host, f6.context, { force: true });
   assert.ok(shrunkUnderDeclared.replaced, 'forced compaction without explicit fit still prunes oversized wave when upstream window < local declared window');
+});
 
+test('waiting force deduplicates failure after the first caller prunes history [AC:bot-infinite-stream#AC-2]', async (t) => {
   // 7. Waiting second forced caller does not re-send failed summary when first pass pruned tail (changing fingerprint) yet still missed fit.
   const f7 = storeFixture(t);
   f7.store.appendMessage(f7.session.id, 'user', [{ type: 'text', text: block('hist', 300) }]);
@@ -816,7 +854,9 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
   assert.ok(fpRes1.replaced);
   assert.equal(fpRes2.replaced, undefined);
   assert.equal(fpCalls, 1, 'second forced caller sees matching endFingerprint and skips duplicate failed summary');
+});
 
+test('reordering a compact summary preserves the selected history [AC:bot-infinite-stream#AC-3]', async (t) => {
   // 8. Reordered compact-summary view does not falsely trigger WAL rebuild or discard pre-pruned messages.
   const f8 = storeFixture(t);
   const m1 = f8.store.appendMessage(f8.session.id, 'user', [{ type: 'text', text: 'older' }]);
@@ -836,7 +876,9 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
     placeCompactSummaryBeforeHistory(folded8).map((m) => m.id).join(),
     reordered8.map((m) => m.id).join()
   );
+});
 
+test('failed summarization prunes the tool wave preceding a trailing compact summary [AC:bot-infinite-stream#AC-1]', async (t) => {
   // 9. Trailing compact-summary after a closed tool wave does not block tool pruning when summary fails,
   //    and re-seats compact-summary after the pruned tool result so raw WAL fold stays contiguous.
   const f9 = storeFixture(t);
@@ -864,7 +906,9 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
   assert.equal(resIdx9, callIdx9 + 1, 'tool_result stays strictly adjacent to assistant tool_call in WAL fold');
   assert.equal(sumIdx9, folded9.length - 1, 'compact-summary is re-seated at the tail after pruned tool_result');
   assert.equal(checkNoOrphanToolResults(folded9).ok, true);
+});
 
+test('prune fingerprints exclude a user message appended after the commit [AC:bot-infinite-stream#AC-2]', async (t) => {
   // 10. A user message appended right after a prune SQLite commit during the next prepareMessagesForModel await
   //     is NOT swallowed by endFingerprint (captured immediately per SQLite commit, before the next await).
   const f10 = storeFixture(t);
@@ -907,7 +951,9 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
   assert.ok(res10a.replaced);
   assert.ok(res10b.replaced, 'waiting caller must compact new message appended during post-prune await');
   assert.equal(calls10, 2);
+});
 
+test('Jev selection retains an early compact summary [AC:bot-infinite-stream#AC-3]', async () => {
   // 11. Jev contextSelect preserves compact-summary placed at index 0 even when >8 early fragments trigger auto-drop.
   const { applyJevContextSelect } = await import('../dist/jev/points/context-select.js');
   const jevMessages = [
@@ -929,38 +975,20 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
   );
   assert.ok(selectedJev);
   assert.equal(selectedJev[0]?.key, 'compact-summary', 'compact-summary must never be auto-dropped or dropped by Jev contextSelect');
+});
 
+test('a stable compact view preserves Jev selection and synthetic handoff context [AC:bot-infinite-stream#AC-3]', async (t) => {
   // 12. deliverPreparedTurn above 50% structured tier does NOT treat synthetic handoff-context as stale WAL,
   //     preserving both the Jev-filtered model view and synthetic handoff-context without rebuilding full WAL.
-  const dir12 = mkdtempSync(join(tmpdir(), 'bot-jev-view-'));
-  let sentMessages12 = [];
-  const rt12 = new RawAgentRuntime({
-    repoRoot: dir12,
-    stateDir: dir12,
-    modelAdapter: {
-      name: 'jev-capture',
-      contextWindow: 8_000,
-      async runTurn(input) {
-        sentMessages12 = input.messages;
-        return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'ok' }] };
-      },
-      async summarizeMessages() { return SUMMARY('JEV-BG'); },
-      async completeText() { return SUMMARY('JEV-BG'); }
-    }
-  });
-  t.after(async () => {
-    cancelBotSummary(rt12.store, sess12Id);
-    await rt12.destroy();
-    rmSync(dir12, { recursive: true, force: true });
-  });
-  const bot12 = rt12.createBot({ name: 'Jev View Bot' });
-  const sess12Id = rt12.openBot(bot12.id).sessionId;
-  const droppedMsg12 = rt12.store.appendMessage(sess12Id, 'user', [{ type: 'text', text: block('old-jev-dropped', 3000) }]);
-  rt12.store.appendMessage(sess12Id, 'assistant', [{ type: 'text', text: block('kept-mid', 1500) }]);
-  rt12.store.appendMessage(sess12Id, 'user', [{ type: 'text', text: block('kept-mid2', 1500) }]);
-  rt12.store.appendMessage(sess12Id, 'assistant', [{ type: 'text', text: block('kept-mid3', 1500) }]);
-  rt12.store.appendMessage(sess12Id, 'user', [{ type: 'text', text: 'latest question' }]);
-  const fullFold12 = rt12.store.foldMessages(sess12Id);
+  const { runtime, captured } = capturingRuntime(t);
+  const bot12 = runtime.createBot({ name: 'Jev View Bot' });
+  const sess12Id = runtime.openBot(bot12.id).sessionId;
+  const droppedMsg12 = runtime.store.appendMessage(sess12Id, 'user', [{ type: 'text', text: block('old-jev-dropped', 3000) }]);
+  runtime.store.appendMessage(sess12Id, 'assistant', [{ type: 'text', text: block('kept-mid', 1500) }]);
+  runtime.store.appendMessage(sess12Id, 'user', [{ type: 'text', text: block('kept-mid2', 1500) }]);
+  runtime.store.appendMessage(sess12Id, 'assistant', [{ type: 'text', text: block('kept-mid3', 1500) }]);
+  runtime.store.appendMessage(sess12Id, 'user', [{ type: 'text', text: 'latest question' }]);
+  const fullFold12 = runtime.store.foldMessages(sess12Id);
   const handoffMsg12 = {
     id: `handoff-context-${sess12Id}`,
     sessionId: sess12Id,
@@ -971,41 +999,46 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
   // Filtered view (~4,500 tok) sits above 50% structured tier (4,000 tok) and below ceiling (~6,800 tok),
   // while full WAL (~7,500 tok) would exceed the ceiling if falsely rebuilt.
   const jevFiltered12 = [...fullFold12.filter((m) => m.id !== droppedMsg12.id), handoffMsg12];
-  const budget12 = resolveBotWindowBudget(rt12.store, rt12.modelAdapter);
+  const budget = resolveBotWindowBudget(runtime.store, runtime.modelAdapter);
   const filteredTokens12 = estimateMessageTokens(jevFiltered12);
   const fullTokens12 = estimateMessageTokens(fullFold12);
-  assert.ok(filteredTokens12 >= budget12.structuredTokens, `filtered (${filteredTokens12}) must be >= structuredTokens (${budget12.structuredTokens})`);
-  assert.ok(filteredTokens12 < budget12.historyTokens, `filtered (${filteredTokens12}) must be < historyTokens (${budget12.historyTokens})`);
-  assert.ok(fullTokens12 > budget12.historyTokens, `full WAL (${fullTokens12}) must exceed historyTokens (${budget12.historyTokens})`);
-  const kernelHost12 = bindTurnKernelHost(rt12);
-  const agent12 = rt12.store.getAgent(bot12.agentId);
-  await kernelHost12.runTurnWithRetries({
+  assert.ok(filteredTokens12 >= budget.structuredTokens, `filtered (${filteredTokens12}) must be >= structuredTokens (${budget.structuredTokens})`);
+  assert.ok(filteredTokens12 < budget.historyTokens, `filtered (${filteredTokens12}) must be < historyTokens (${budget.historyTokens})`);
+  assert.ok(fullTokens12 > budget.historyTokens, `full WAL (${fullTokens12}) must exceed historyTokens (${budget.historyTokens})`);
+  const kernelHost = bindTurnKernelHost(runtime);
+  const agent12 = runtime.store.getAgent(bot12.agentId);
+  await kernelHost.runTurnWithRetries({
     sessionId: sess12Id,
     agent: agent12,
     systemPrompt: 'sys',
     messages: jevFiltered12,
     tools: []
   });
-  const sentTokenCount12 = estimateMessageTokens(sentMessages12);
+  const sentTokenCount12 = estimateMessageTokens(captured.messages);
   assert.ok(
     sentTokenCount12 <= filteredTokens12 + 200,
     `expected Jev-filtered view (~${filteredTokens12} tok) to be preserved instead of rebuilt full WAL (${fullTokens12} tok), got ${sentTokenCount12}`
   );
   assert.ok(
-    sentMessages12.some((m) => m.id === handoffMsg12.id && textOf(m).includes('HANDOFF-MARKER-12')),
+    captured.messages.some((m) => m.id === handoffMsg12.id && textOf(m).includes('HANDOFF-MARKER-12')),
     'synthetic handoff-context must be preserved when WAL did not change'
   );
-  cancelBotSummary(rt12.store, sess12Id);
+  cancelBotSummary(runtime.store, sess12Id);
+});
 
+test('below-threshold delivery picks up a concurrently committed compact summary [AC:bot-infinite-stream#AC-3]', async (t) => {
   // 13. Even BELOW 50% structured tier, a background compact-summary committed to WAL during view preparation
   //     is picked up before sending, replaced old messages are excluded, and synthetic handoff-context survives.
-  const bot13 = rt12.createBot({ name: 'Sub-Threshold Sync Bot' });
-  const sess13Id = rt12.openBot(bot13.id).sessionId;
-  const oldU13 = rt12.store.appendMessage(sess13Id, 'user', [{ type: 'text', text: 'STALE-OLD-USER-13' }]);
-  const oldA13 = rt12.store.appendMessage(sess13Id, 'assistant', [{ type: 'text', text: 'STALE-OLD-ASSISTANT-13' }]);
-  rt12.store.appendMessage(sess13Id, 'user', [{ type: 'text', text: 'fresh follow-up 13' }]);
+  const { runtime, captured } = capturingRuntime(t);
+  const kernelHost = bindTurnKernelHost(runtime);
+  const budget = resolveBotWindowBudget(runtime.store, runtime.modelAdapter);
+  const bot13 = runtime.createBot({ name: 'Sub-Threshold Sync Bot' });
+  const sess13Id = runtime.openBot(bot13.id).sessionId;
+  const oldU13 = runtime.store.appendMessage(sess13Id, 'user', [{ type: 'text', text: 'STALE-OLD-USER-13' }]);
+  const oldA13 = runtime.store.appendMessage(sess13Id, 'assistant', [{ type: 'text', text: 'STALE-OLD-ASSISTANT-13' }]);
+  runtime.store.appendMessage(sess13Id, 'user', [{ type: 'text', text: 'fresh follow-up 13' }]);
   const staleInput13 = [
-    ...rt12.store.foldMessages(sess13Id),
+    ...runtime.store.foldMessages(sess13Id),
     {
       id: `handoff-context-${sess13Id}`,
       sessionId: sess13Id,
@@ -1014,43 +1047,46 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
       createdAt: new Date(0).toISOString()
     }
   ];
-  assert.ok(estimateMessageTokens(staleInput13) < budget12.structuredTokens, 'must be strictly below 50% threshold');
+  assert.ok(estimateMessageTokens(staleInput13) < budget.structuredTokens, 'must be strictly below 50% threshold');
   // Simulate background summary committing after input messages were prepared.
-  rt12.store.appendReplacement(sess13Id, {
+  runtime.store.appendReplacement(sess13Id, {
     startSeq: oldU13.seq,
     endSeq: oldA13.seq,
     role: 'assistant',
     parts: [{ type: 'text', text: SUMMARY('BG-BELOW-THRESHOLD-13') }],
     key: 'compact-summary'
   });
-  sentMessages12 = [];
-  await kernelHost12.runTurnWithRetries({
+  await kernelHost.runTurnWithRetries({
     sessionId: sess13Id,
-    agent: rt12.store.getAgent(bot13.agentId),
+    agent: runtime.store.getAgent(bot13.agentId),
     systemPrompt: 'sys',
     messages: staleInput13,
     tools: []
   });
   assert.ok(
-    sentMessages12.some((m) => m.key === 'compact-summary' && textOf(m).includes('DECISION-BG-BELOW-THRESHOLD-13')),
+    captured.messages.some((m) => m.key === 'compact-summary' && textOf(m).includes('DECISION-BG-BELOW-THRESHOLD-13')),
     'newly published compact-summary must enter below-threshold turn'
   );
   assert.equal(
-    sentMessages12.some((m) => textOf(m).includes('STALE-OLD-USER-13')),
+    captured.messages.some((m) => textOf(m).includes('STALE-OLD-USER-13')),
     false,
     'WAL-replaced old messages must not be sent after background summary'
   );
   assert.ok(
-    sentMessages12.some((m) => m.id === `handoff-context-${sess13Id}` && textOf(m).includes('HANDOFF-MARKER-13')),
+    captured.messages.some((m) => m.id === `handoff-context-${sess13Id}` && textOf(m).includes('HANDOFF-MARKER-13')),
     'synthetic handoff-context must survive below-threshold WAL rebuild'
   );
+});
 
+test('rebuilding a warm image view after compaction keeps one contact sheet [AC:bot-infinite-stream#AC-3]', async (t) => {
   // 14. WAL rebuild with a warm contact-sheet thumbnail must NOT duplicate the contact sheet
   //     (which prepareRichView regenerates with a fresh random message id) and stays within window budget.
-  const bot14 = rt12.createBot({ name: 'Contact Sheet Rebuild Bot' });
-  const sess14Id = rt12.openBot(bot14.id).sessionId;
+  const { runtime, captured } = capturingRuntime(t);
+  const kernelHost = bindTurnKernelHost(runtime);
+  const bot14 = runtime.createBot({ name: 'Contact Sheet Rebuild Bot' });
+  const sess14Id = runtime.openBot(bot14.id).sessionId;
   const now14 = new Date().toISOString();
-  const warmAsset14 = rt12.store.createImageAsset({
+  const warmAsset14 = runtime.store.createImageAsset({
     id: 'img-warm-14',
     sessionId: sess14Id,
     sha256: 'a'.repeat(64),
@@ -1064,13 +1100,13 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
     lastAccessAt: now14,
     createdAt: now14
   });
-  rt12.mergeSessionMetadata(sess14Id, { imageWarmContactAssetId: warmAsset14.id });
-  const oldU14 = rt12.store.appendMessage(sess14Id, 'user', [{ type: 'text', text: 'OLD-IMG-USER-14' }]);
-  const oldA14 = rt12.store.appendMessage(sess14Id, 'assistant', [{ type: 'text', text: 'OLD-IMG-ANS-14' }]);
-  rt12.store.appendMessage(sess14Id, 'user', [{ type: 'text', text: block('current-img-turn', 4200) }]);
-  const preparedBeforeBg14 = await kernelHost12.prepareMessagesForModel(
-    rt12.store.getSession(sess14Id),
-    rt12.store.foldMessages(sess14Id)
+  runtime.mergeSessionMetadata(sess14Id, { imageWarmContactAssetId: warmAsset14.id });
+  const oldU14 = runtime.store.appendMessage(sess14Id, 'user', [{ type: 'text', text: 'OLD-IMG-USER-14' }]);
+  const oldA14 = runtime.store.appendMessage(sess14Id, 'assistant', [{ type: 'text', text: 'OLD-IMG-ANS-14' }]);
+  runtime.store.appendMessage(sess14Id, 'user', [{ type: 'text', text: block('current-img-turn', 4200) }]);
+  const preparedBeforeBg14 = await kernelHost.prepareMessagesForModel(
+    runtime.store.getSession(sess14Id),
+    runtime.store.foldMessages(sess14Id)
   );
   const input14 = [
     ...preparedBeforeBg14,
@@ -1087,96 +1123,104 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
     1,
     'initial view carries exactly one warm contact-sheet message'
   );
-  rt12.store.appendReplacement(sess14Id, {
+  runtime.store.appendReplacement(sess14Id, {
     startSeq: oldU14.seq,
     endSeq: oldA14.seq,
     role: 'assistant',
     parts: [{ type: 'text', text: SUMMARY('CONTACT-SHEET-14') }],
     key: 'compact-summary'
   });
-  sentMessages12 = [];
-  await kernelHost12.runTurnWithRetries({
+  await kernelHost.runTurnWithRetries({
     sessionId: sess14Id,
-    agent: rt12.store.getAgent(bot14.agentId),
+    agent: runtime.store.getAgent(bot14.agentId),
     systemPrompt: 'sys',
     messages: input14,
     tools: []
   });
-  const warmCount14 = sentMessages12.filter((m) =>
+  const warmCount14 = captured.messages.filter((m) =>
     m.parts.some((p) => p.type === 'image' && p.assetId === warmAsset14.id)
   ).length;
   assert.equal(warmCount14, 1, 'WAL rebuild must emit exactly 1 warm contact sheet, never duplicating it');
-  const sumIdx14 = sentMessages12.findIndex((m) => m.key === 'compact-summary');
-  const warmIdx14 = sentMessages12.findIndex((m) => m.parts.some((p) => p.type === 'image' && p.assetId === warmAsset14.id));
-  const realUserIdx14 = sentMessages12.findIndex((m) => m.role === 'user' && textOf(m).includes('current-img-turn'));
-  const lastUserIdx14 = sentMessages12.findLastIndex((m) => m.role === 'user');
+  const sumIdx14 = captured.messages.findIndex((m) => m.key === 'compact-summary');
+  const warmIdx14 = captured.messages.findIndex((m) => m.parts.some((p) => p.type === 'image' && p.assetId === warmAsset14.id));
+  const realUserIdx14 = captured.messages.findIndex((m) => m.role === 'user' && textOf(m).includes('current-img-turn'));
+  const lastUserIdx14 = captured.messages.findLastIndex((m) => m.role === 'user');
   assert.ok(sumIdx14 >= 0 && warmIdx14 > sumIdx14 && realUserIdx14 > warmIdx14,
     `expected summary (${sumIdx14}) < contact sheet (${warmIdx14}) < latest user (${realUserIdx14})`);
   assert.equal(lastUserIdx14, realUserIdx14, 'latest real user request must remain the final user message');
-  assert.ok(sentMessages12.some((m) => m.id === `handoff-context-${sess14Id}`));
+  assert.ok(captured.messages.some((m) => m.id === `handoff-context-${sess14Id}`));
+});
 
+test('rebuilding after compaction preserves Jev history drops [AC:bot-infinite-stream#AC-3]', async (t) => {
   // 15. Background summary committing after Jev contextSelect MUST NOT resurrect Jev-dropped history during WAL rebuild.
-  const bot15 = rt12.createBot({ name: 'Jev Rebuild No-Resurrect Bot' });
-  const sess15Id = rt12.openBot(bot15.id).sessionId;
-  const s15u1 = rt12.store.appendMessage(sess15Id, 'user', [{ type: 'text', text: block('jev15-old-1', 1500) }]);
-  const s15a1 = rt12.store.appendMessage(sess15Id, 'assistant', [{ type: 'text', text: block('jev15-old-2', 1500) }]);
-  rt12.store.appendMessage(sess15Id, 'user', [{ type: 'text', text: block('jev15-dropped-by-jev-3', 3000) }]);
-  rt12.store.appendMessage(sess15Id, 'assistant', [{ type: 'text', text: block('jev15-dropped-by-jev-4', 3000) }]);
-  const s15latest = rt12.store.appendMessage(sess15Id, 'user', [{ type: 'text', text: 'tiny current turn 15' }]);
+  const { runtime, captured } = capturingRuntime(t);
+  const kernelHost = bindTurnKernelHost(runtime);
+  const bot15 = runtime.createBot({ name: 'Jev Rebuild No-Resurrect Bot' });
+  const sess15Id = runtime.openBot(bot15.id).sessionId;
+  const s15u1 = runtime.store.appendMessage(sess15Id, 'user', [{ type: 'text', text: block('jev15-old-1', 1500) }]);
+  const s15a1 = runtime.store.appendMessage(sess15Id, 'assistant', [{ type: 'text', text: block('jev15-old-2', 1500) }]);
+  runtime.store.appendMessage(sess15Id, 'user', [{ type: 'text', text: block('jev15-dropped-by-jev-3', 3000) }]);
+  runtime.store.appendMessage(sess15Id, 'assistant', [{ type: 'text', text: block('jev15-dropped-by-jev-4', 3000) }]);
+  const s15latest = runtime.store.appendMessage(sess15Id, 'user', [{ type: 'text', text: 'tiny current turn 15' }]);
   // Jev contextSelect kept only the tiny latest user message (~50 tokens).
   const jevSelected15 = [s15latest];
   // Background summary compacts only the oldest pair (seq 1..2), leaving seq 3..4 (6,000+ tok) in WAL.
-  rt12.store.appendReplacement(sess15Id, {
+  runtime.store.appendReplacement(sess15Id, {
     startSeq: s15u1.seq,
     endSeq: s15a1.seq,
     role: 'assistant',
     parts: [{ type: 'text', text: SUMMARY('JEV-NO-RESURRECT-15') }],
     key: 'compact-summary'
   });
-  sentMessages12 = [];
-  await kernelHost12.runTurnWithRetries({
+  await kernelHost.runTurnWithRetries({
     sessionId: sess15Id,
-    agent: rt12.store.getAgent(bot15.agentId),
+    agent: runtime.store.getAgent(bot15.agentId),
     systemPrompt: 'sys',
     messages: jevSelected15,
     tools: []
   });
-  const sentTokens15 = estimateMessageTokens(sentMessages12);
+  const sentTokens15 = estimateMessageTokens(captured.messages);
   assert.ok(sentTokens15 < 1000, `WAL rebuild must preserve Jev omissions instead of inflating to ${sentTokens15} tokens`);
-  assert.ok(sentMessages12.some((m) => m.key === 'compact-summary' && textOf(m).includes('DECISION-JEV-NO-RESURRECT-15')));
-  assert.equal(sentMessages12.some((m) => textOf(m).includes('jev15-dropped-by-jev-3')), false);
+  assert.ok(captured.messages.some((m) => m.key === 'compact-summary' && textOf(m).includes('DECISION-JEV-NO-RESURRECT-15')));
+  assert.equal(captured.messages.some((m) => textOf(m).includes('jev15-dropped-by-jev-3')), false);
+});
 
+test('delivery tightens an oversized summary to fit the selected tail [AC:bot-infinite-stream#AC-1]', async (t) => {
   // 16. When a background compact-summary pushes a Jev-selected view over the send ceiling,
   //     forced compaction caps the summary against `fit - keptTailTokens` (or shrinks the existing summary)
   //     so the request fits and reaches the model adapter.
-  const bot16 = rt12.createBot({ name: 'Tight Tail Summary Fit Bot' });
-  const sess16Id = rt12.openBot(bot16.id).sessionId;
-  const s16u1 = rt12.store.appendMessage(sess16Id, 'user', [{ type: 'text', text: block('old-turn-16', 1200) }]);
-  const s16a1 = rt12.store.appendMessage(sess16Id, 'assistant', [{ type: 'text', text: block('old-ans-16', 1200) }]);
-  const s16latest = rt12.store.appendMessage(sess16Id, 'user', [{ type: 'text', text: block('large-latest-user-16', 5300) }]);
+  const { runtime, captured } = capturingRuntime(t);
+  const kernelHost = bindTurnKernelHost(runtime);
+  const budget = resolveBotWindowBudget(runtime.store, runtime.modelAdapter);
+  const bot16 = runtime.createBot({ name: 'Tight Tail Summary Fit Bot' });
+  const sess16Id = runtime.openBot(bot16.id).sessionId;
+  const s16u1 = runtime.store.appendMessage(sess16Id, 'user', [{ type: 'text', text: block('old-turn-16', 1200) }]);
+  const s16a1 = runtime.store.appendMessage(sess16Id, 'assistant', [{ type: 'text', text: block('old-ans-16', 1200) }]);
+  const s16latest = runtime.store.appendMessage(sess16Id, 'user', [{ type: 'text', text: block('large-latest-user-16', 5300) }]);
   // Jev kept only the large latest user turn (~5,300 tok, under 8,000-window ceiling ~5,998 tok).
   const jevSelected16 = [s16latest];
   // Background summary arrives with a bulky 1,150-token summary, pushing rebuild to ~6,450 > ~5,998.
-  rt12.store.appendReplacement(sess16Id, {
+  runtime.store.appendReplacement(sess16Id, {
     startSeq: s16u1.seq,
     endSeq: s16a1.seq,
     role: 'assistant',
     parts: [{ type: 'text', text: block('BULKY-BG-SUMMARY-16', 1150) }],
     key: 'compact-summary'
   });
-  sentMessages12 = [];
-  await kernelHost12.runTurnWithRetries({
+  await kernelHost.runTurnWithRetries({
     sessionId: sess16Id,
-    agent: rt12.store.getAgent(bot16.agentId),
+    agent: runtime.store.getAgent(bot16.agentId),
     systemPrompt: 'sys',
     messages: jevSelected16,
     tools: []
   });
-  const sentTokens16 = estimateMessageTokens(sentMessages12);
-  assert.ok(sentMessages12.length > 0, 'model adapter must be invoked after tightening summary to fit kept tail');
-  assert.ok(sentTokens16 <= budget12.historyTokens, `tightened view (${sentTokens16}) must fit <= ${budget12.historyTokens}`);
-  assert.ok(sentMessages12.some((m) => m.key === 'compact-summary'), 'tightened compact-summary remains present');
+  const sentTokens16 = estimateMessageTokens(captured.messages);
+  assert.ok(captured.messages.length > 0, 'model adapter must be invoked after tightening summary to fit kept tail');
+  assert.ok(sentTokens16 <= budget.historyTokens, `tightened view (${sentTokens16}) must fit <= ${budget.historyTokens}`);
+  assert.ok(captured.messages.some((m) => m.key === 'compact-summary'), 'tightened compact-summary remains present');
+});
 
+test('a reported upstream limit sets the fit target for the sole retry [AC:bot-infinite-stream#AC-2]', async (t) => {
   // 17. When upstream reports an explicit smaller context limit (e.g. 16,384 vs local 65,536),
   //     overflow recovery learns that limit and compacts tightly enough to succeed on the very first retry.
   const dir17 = mkdtempSync(join(tmpdir(), 'bot-upstream-limit-'));
@@ -1216,29 +1260,35 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
   assert.equal(turns17, 2, 'must recover on the very first overflow retry using the reported 16,384 limit');
   assert.ok(retryTokens17 > 0 && retryTokens17 <= 14_000, `retry tokens (${retryTokens17}) must be compacted under 16,384 limit`);
   assert.equal(getLatestAssistantText(rt17.store, sess17Id), 'upstream-limit-recovered');
+});
 
+test('a short summary stub and oversized tool prune commit together [AC:bot-infinite-stream#AC-1]', async (t) => {
   // 18. Short summary stub + trailing oversized tool-output pruning complete atomically in ONE forced compaction pass.
-  const bot18 = rt12.createBot({ name: 'Atomic Stub Plus Prune Bot' });
-  const sess18Id = rt12.openBot(bot18.id).sessionId;
-  rt12.store.appendMessage(sess18Id, 'user', [{ type: 'text', text: block('older-u-18', 1000) }]);
-  rt12.store.appendMessage(sess18Id, 'assistant', [{ type: 'text', text: block('older-a-18', 1000) }]);
-  rt12.store.appendMessage(sess18Id, 'user', [{ type: 'text', text: block('big-tail-user-18', 5570) }]);
-  rt12.store.appendMessage(sess18Id, 'assistant', [{ type: 'tool_call', toolCallId: 'tc-18', name: 'bash', input: {} }]);
-  rt12.store.appendMessage(sess18Id, 'tool', [{ type: 'tool_result', toolCallId: 'tc-18', name: 'bash', content: block('huge-tool-18', 2200), ok: true }]);
-  sentMessages12 = [];
-  await kernelHost12.runTurnWithRetries({
+  const { runtime, captured } = capturingRuntime(t);
+  const kernelHost = bindTurnKernelHost(runtime);
+  const budget = resolveBotWindowBudget(runtime.store, runtime.modelAdapter);
+  const bot18 = runtime.createBot({ name: 'Atomic Stub Plus Prune Bot' });
+  const sess18Id = runtime.openBot(bot18.id).sessionId;
+  runtime.store.appendMessage(sess18Id, 'user', [{ type: 'text', text: block('older-u-18', 1000) }]);
+  runtime.store.appendMessage(sess18Id, 'assistant', [{ type: 'text', text: block('older-a-18', 1000) }]);
+  runtime.store.appendMessage(sess18Id, 'user', [{ type: 'text', text: block('big-tail-user-18', 5570) }]);
+  runtime.store.appendMessage(sess18Id, 'assistant', [{ type: 'tool_call', toolCallId: 'tc-18', name: 'bash', input: {} }]);
+  runtime.store.appendMessage(sess18Id, 'tool', [{ type: 'tool_result', toolCallId: 'tc-18', name: 'bash', content: block('huge-tool-18', 2200), ok: true }]);
+  await kernelHost.runTurnWithRetries({
     sessionId: sess18Id,
-    agent: rt12.store.getAgent(bot18.agentId),
+    agent: runtime.store.getAgent(bot18.agentId),
     systemPrompt: 'sys',
-    messages: rt12.store.foldMessages(sess18Id),
+    messages: runtime.store.foldMessages(sess18Id),
     tools: []
   });
-  const sentTokens18 = estimateMessageTokens(sentMessages12);
-  assert.ok(sentMessages12.length > 0, 'model must be invoked after atomic short-summary + tool prune');
-  assert.ok(sentTokens18 <= budget12.historyTokens, `combined stub+prune (${sentTokens18}) must fit <= ${budget12.historyTokens}`);
-  const sum18 = sentMessages12.find((m) => m.key === 'compact-summary');
+  const sentTokens18 = estimateMessageTokens(captured.messages);
+  assert.ok(captured.messages.length > 0, 'model must be invoked after atomic short-summary + tool prune');
+  assert.ok(sentTokens18 <= budget.historyTokens, `combined stub+prune (${sentTokens18}) must fit <= ${budget.historyTokens}`);
+  const sum18 = captured.messages.find((m) => m.key === 'compact-summary');
   assert.ok(sum18 && textOf(sum18).startsWith('[Earlier turns compacted; use history_search]'), 'must emit compact stub alongside atomic tool prune');
+});
 
+test('a failed summary shrinks the existing summary before the latest user [AC:bot-infinite-stream#AC-1]', async (t) => {
   // 19. When an existing compact-summary was written BEFORE a new large user message (no raw prefix left)
   //     and the summarizer returns 503, forced compaction shrinks the existing compact-summary in place instead of failing.
   const dir19 = mkdtempSync(join(tmpdir(), 'bot-pre-summary-503-'));
@@ -1287,32 +1337,36 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
   assert.ok(sentMessages19.length > 0, 'must shrink existing compact-summary in place even when summarizer returns 503');
   assert.ok(sentTokens19 <= budget19.historyTokens, `shrunk view (${sentTokens19}) must fit <= ${budget19.historyTokens}`);
   assert.ok(sentMessages19.some((m) => m.key === 'compact-summary'));
+});
 
+test('summary budgeting preserves the order of two closed tool waves [AC:bot-infinite-stream#AC-1]', async (t) => {
   // 20. Two closed tool waves in the kept tail: summary budget must NOT count the unprunable middle
   //     tool wave as reclaimable, fitting the compact stub + strictly trailing tool prune in ONE pass.
-  const bot20 = rt12.createBot({ name: 'Two Tool Waves Tail Bot' });
-  const sess20Id = rt12.openBot(bot20.id).sessionId;
-  rt12.store.appendMessage(sess20Id, 'user', [{ type: 'text', text: block('older-u-20', 1000) }]);
-  rt12.store.appendMessage(sess20Id, 'assistant', [{ type: 'text', text: block('older-a-20', 1000) }]);
-  rt12.store.appendMessage(sess20Id, 'user', [{ type: 'text', text: block('tail-user-20', 3590) }]);
-  rt12.store.appendMessage(sess20Id, 'assistant', [{ type: 'tool_call', toolCallId: 'tc-20a', name: 'bash', input: {} }]);
-  rt12.store.appendMessage(sess20Id, 'tool', [{ type: 'tool_result', toolCallId: 'tc-20a', name: 'bash', content: block('mid-tool-20a', 2000), ok: true }]);
-  rt12.store.appendMessage(sess20Id, 'assistant', [{ type: 'tool_call', toolCallId: 'tc-20b', name: 'bash', input: {} }]);
-  rt12.store.appendMessage(sess20Id, 'tool', [{ type: 'tool_result', toolCallId: 'tc-20b', name: 'bash', content: block('tail-tool-20b', 2000), ok: true }]);
-  sentMessages12 = [];
-  await kernelHost12.runTurnWithRetries({
+  const { runtime, captured } = capturingRuntime(t);
+  const kernelHost = bindTurnKernelHost(runtime);
+  const budget = resolveBotWindowBudget(runtime.store, runtime.modelAdapter);
+  const bot20 = runtime.createBot({ name: 'Two Tool Waves Tail Bot' });
+  const sess20Id = runtime.openBot(bot20.id).sessionId;
+  runtime.store.appendMessage(sess20Id, 'user', [{ type: 'text', text: block('older-u-20', 1000) }]);
+  runtime.store.appendMessage(sess20Id, 'assistant', [{ type: 'text', text: block('older-a-20', 1000) }]);
+  runtime.store.appendMessage(sess20Id, 'user', [{ type: 'text', text: block('tail-user-20', 3590) }]);
+  runtime.store.appendMessage(sess20Id, 'assistant', [{ type: 'tool_call', toolCallId: 'tc-20a', name: 'bash', input: {} }]);
+  runtime.store.appendMessage(sess20Id, 'tool', [{ type: 'tool_result', toolCallId: 'tc-20a', name: 'bash', content: block('mid-tool-20a', 2000), ok: true }]);
+  runtime.store.appendMessage(sess20Id, 'assistant', [{ type: 'tool_call', toolCallId: 'tc-20b', name: 'bash', input: {} }]);
+  runtime.store.appendMessage(sess20Id, 'tool', [{ type: 'tool_result', toolCallId: 'tc-20b', name: 'bash', content: block('tail-tool-20b', 2000), ok: true }]);
+  await kernelHost.runTurnWithRetries({
     sessionId: sess20Id,
-    agent: rt12.store.getAgent(bot20.agentId),
+    agent: runtime.store.getAgent(bot20.agentId),
     systemPrompt: 'sys',
-    messages: rt12.store.foldMessages(sess20Id),
+    messages: runtime.store.foldMessages(sess20Id),
     tools: []
   });
-  const sentTokens20 = estimateMessageTokens(sentMessages12);
-  assert.ok(sentMessages12.length > 0, 'model must be invoked after single forced pass with two closed tool waves');
-  assert.ok(sentTokens20 <= budget12.historyTokens, `two-wave view (${sentTokens20}) must fit <= ${budget12.historyTokens}`);
-  const sum20 = sentMessages12.find((m) => m.key === 'compact-summary');
+  const sentTokens20 = estimateMessageTokens(captured.messages);
+  assert.ok(captured.messages.length > 0, 'model must be invoked after single forced pass with two closed tool waves');
+  assert.ok(sentTokens20 <= budget.historyTokens, `two-wave view (${sentTokens20}) must fit <= ${budget.historyTokens}`);
+  const sum20 = captured.messages.find((m) => m.key === 'compact-summary');
   assert.ok(sum20, 'compact-summary must be emitted alongside order-preserving two-wave tool prune');
-  const folded20 = rt12.store.foldMessages(sess20Id);
+  const folded20 = runtime.store.foldMessages(sess20Id);
   assert.equal(checkNoOrphanToolResults(folded20).ok, true);
   const idx20aCall = folded20.findIndex((m) => m.parts.some((p) => p.type === 'tool_call' && p.toolCallId === 'tc-20a'));
   const idx20aRes = folded20.findIndex((m) => m.parts.some((p) => p.type === 'tool_result' && p.toolCallId === 'tc-20a'));
@@ -1321,7 +1375,9 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
   assert.equal(idx20aRes, idx20aCall + 1, 'wave 1 tool_result must remain immediately after tc-20a');
   assert.equal(idx20bCall, idx20aRes + 1, 'wave 2 tool_call must remain immediately after wave 1 tool_result');
   assert.equal(idx20bRes, idx20bCall + 1, 'wave 2 tool_result must remain immediately after tc-20b');
+});
 
+test('prune-only recovery shrinks an existing summary without changing its span [AC:bot-infinite-stream#AC-2]', async (t) => {
   // 21. Foreground forced compaction awaiting a failed (503) background summary enters pruneOnly,
   //     and MUST still shrink an existing compact-summary in place (preserving replaces_start..end) so overflow retry succeeds.
   const dir21 = mkdtempSync(join(tmpdir(), 'bot-bg503-pruneonly-'));
@@ -1413,16 +1469,21 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
   });
   assert.equal(runCalls21, 1);
   assert.ok(retryTokens21 > 0 && retryTokens21 <= 4_200, `delivered tokens (${retryTokens21}) must stay <= 4200`);
+});
 
+test('delivery counts the memory appendix after Jev drops old WAL rows [AC:bot-infinite-stream#AC-1]', async (t) => {
   // 22. Jev-dropped old WAL rows must NOT cancel out turn-local overhead (e.g. a 200-token memory appendix
   //     attached to the latest user message); forced compaction reserves that overhead so the first send succeeds.
-  const bot22 = rt12.createBot({ name: 'Jev Plus Turn-Local Appendix Bot' });
-  const sess22Id = rt12.openBot(bot22.id).sessionId;
-  const dropped22 = rt12.store.appendMessage(sess22Id, 'user', [{ type: 'text', text: block('jev-dropped-22', 1200) }]);
-  rt12.store.appendMessage(sess22Id, 'assistant', [{ type: 'text', text: block('older-a-22', 1200) }]);
-  const tailU22 = rt12.store.appendMessage(sess22Id, 'user', [{ type: 'text', text: block('tail-user-22', 5520) }]);
+  const { runtime, captured } = capturingRuntime(t);
+  const kernelHost = bindTurnKernelHost(runtime);
+  const budget = resolveBotWindowBudget(runtime.store, runtime.modelAdapter);
+  const bot22 = runtime.createBot({ name: 'Jev Plus Turn-Local Appendix Bot' });
+  const sess22Id = runtime.openBot(bot22.id).sessionId;
+  const dropped22 = runtime.store.appendMessage(sess22Id, 'user', [{ type: 'text', text: block('jev-dropped-22', 1200) }]);
+  runtime.store.appendMessage(sess22Id, 'assistant', [{ type: 'text', text: block('older-a-22', 1200) }]);
+  const tailU22 = runtime.store.appendMessage(sess22Id, 'user', [{ type: 'text', text: block('tail-user-22', 5520) }]);
   // Jev drops `dropped22` (-1200 tok) while TurnKernel attaches a 200-token turn-local appendix onto `tailU22` (+200 tok).
-  const jevWithAppendix22 = rt12.store
+  const jevWithAppendix22 = runtime.store
     .foldMessages(sess22Id)
     .filter((m) => m.id !== dropped22.id)
     .map((m) =>
@@ -1430,22 +1491,23 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
         ? { ...m, parts: [...m.parts, { type: 'text', text: block('turn-local-memory-appendix-22', 200) }] }
         : m
     );
-  sentMessages12 = [];
-  await kernelHost12.runTurnWithRetries({
+  await kernelHost.runTurnWithRetries({
     sessionId: sess22Id,
-    agent: rt12.store.getAgent(bot22.agentId),
+    agent: runtime.store.getAgent(bot22.agentId),
     systemPrompt: 'sys',
     messages: jevWithAppendix22,
     tools: []
   });
-  const sentTokens22 = estimateMessageTokens(sentMessages12);
-  assert.ok(sentMessages12.length > 0, 'model adapter must be called on first attempt with 200-token appendix preserved');
-  assert.ok(sentTokens22 <= budget12.historyTokens, `sent view with appendix (${sentTokens22}) must fit <= ${budget12.historyTokens}`);
+  const sentTokens22 = estimateMessageTokens(captured.messages);
+  assert.ok(captured.messages.length > 0, 'model adapter must be called on first attempt with 200-token appendix preserved');
+  assert.ok(sentTokens22 <= budget.historyTokens, `sent view with appendix (${sentTokens22}) must fit <= ${budget.historyTokens}`);
   assert.ok(
-    sentMessages12.some((m) => m.id === tailU22.id && textOf(m).includes('turn-local-memory-appendix-22')),
+    captured.messages.some((m) => m.id === tailU22.id && textOf(m).includes('turn-local-memory-appendix-22')),
     'turn-local appendix on latest user turn must survive rebuild'
   );
+});
 
+test('a tool schema change during a failed background summary still deduplicates failure [AC:bot-infinite-stream#AC-2]', async (t) => {
   // 23. Changing ONLY toolSchemaTokens while awaiting a 503 background summary must STILL trigger pruneOnly
   //     (no duplicate 503 summarizer call) and shrink the existing compact-summary in place.
   const dir23 = mkdtempSync(join(tmpdir(), 'bot-schema-change-503-'));
@@ -1538,32 +1600,36 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
     .get(sess23Id);
   assert.equal(shrunkRow23?.replaces_start, r2Start, 'shrunk round-2 summary must preserve replaces_start');
   assert.equal(shrunkRow23?.replaces_end, r2End, 'shrunk round-2 summary must preserve replaces_end');
+});
 
+test('pruning the first of two tool waves keeps the latest user and second wave intact [AC:bot-infinite-stream#AC-1]', async (t) => {
   // 24. Two consecutive closed tool waves after the latest user turn where wave 1 has a huge output (~2,500 tok)
   //     and wave 2 has a short output (~50 tok), plus a short older prefix (~40 tok) totaling > 5,998 tok:
   //     in-place order-preserving pruning shortens wave 1, keeps latest user + both paired waves, and invokes model on first try.
-  const bot24 = rt12.createBot({ name: 'Wave1 Huge Wave2 Short Bot' });
-  const sess24Id = rt12.openBot(bot24.id).sessionId;
-  rt12.store.appendMessage(sess24Id, 'user', [{ type: 'text', text: 'short-old-u-24' }]);
-  rt12.store.appendMessage(sess24Id, 'assistant', [{ type: 'text', text: 'short-old-a-24' }]);
-  const latestU24 = rt12.store.appendMessage(sess24Id, 'user', [{ type: 'text', text: block('latest-user-24', 3600) }]);
-  rt12.store.appendMessage(sess24Id, 'assistant', [{ type: 'tool_call', toolCallId: 'tc-24a', name: 'bash', input: {} }]);
-  rt12.store.appendMessage(sess24Id, 'tool', [{ type: 'tool_result', toolCallId: 'tc-24a', name: 'bash', content: block('huge-wave1-out-24', 2500), ok: true }]);
-  rt12.store.appendMessage(sess24Id, 'assistant', [{ type: 'tool_call', toolCallId: 'tc-24b', name: 'read_file', input: {} }]);
-  rt12.store.appendMessage(sess24Id, 'tool', [{ type: 'tool_result', toolCallId: 'tc-24b', name: 'read_file', content: 'short-wave2-result-24', ok: true }]);
-  sentMessages12 = [];
-  await kernelHost12.runTurnWithRetries({
+  const { runtime, captured } = capturingRuntime(t);
+  const kernelHost = bindTurnKernelHost(runtime);
+  const budget = resolveBotWindowBudget(runtime.store, runtime.modelAdapter);
+  const bot24 = runtime.createBot({ name: 'Wave1 Huge Wave2 Short Bot' });
+  const sess24Id = runtime.openBot(bot24.id).sessionId;
+  runtime.store.appendMessage(sess24Id, 'user', [{ type: 'text', text: 'short-old-u-24' }]);
+  runtime.store.appendMessage(sess24Id, 'assistant', [{ type: 'text', text: 'short-old-a-24' }]);
+  const latestU24 = runtime.store.appendMessage(sess24Id, 'user', [{ type: 'text', text: block('latest-user-24', 3600) }]);
+  runtime.store.appendMessage(sess24Id, 'assistant', [{ type: 'tool_call', toolCallId: 'tc-24a', name: 'bash', input: {} }]);
+  runtime.store.appendMessage(sess24Id, 'tool', [{ type: 'tool_result', toolCallId: 'tc-24a', name: 'bash', content: block('huge-wave1-out-24', 2500), ok: true }]);
+  runtime.store.appendMessage(sess24Id, 'assistant', [{ type: 'tool_call', toolCallId: 'tc-24b', name: 'read_file', input: {} }]);
+  runtime.store.appendMessage(sess24Id, 'tool', [{ type: 'tool_result', toolCallId: 'tc-24b', name: 'read_file', content: 'short-wave2-result-24', ok: true }]);
+  await kernelHost.runTurnWithRetries({
     sessionId: sess24Id,
-    agent: rt12.store.getAgent(bot24.agentId),
+    agent: runtime.store.getAgent(bot24.agentId),
     systemPrompt: 'sys',
-    messages: rt12.store.foldMessages(sess24Id),
+    messages: runtime.store.foldMessages(sess24Id),
     tools: []
   });
-  const sentTokens24 = estimateMessageTokens(sentMessages12);
-  assert.ok(sentMessages12.length > 0, 'model adapter must be invoked after pruning wave 1 huge tool result');
-  assert.ok(sentTokens24 <= budget12.historyTokens, `pruned wave-1 view (${sentTokens24}) must fit <= ${budget12.historyTokens}`);
-  assert.ok(sentMessages12.some((m) => m.id === latestU24.id), 'latest user message must stay intact with its original id');
-  const folded24 = rt12.store.foldMessages(sess24Id);
+  const sentTokens24 = estimateMessageTokens(captured.messages);
+  assert.ok(captured.messages.length > 0, 'model adapter must be invoked after pruning wave 1 huge tool result');
+  assert.ok(sentTokens24 <= budget.historyTokens, `pruned wave-1 view (${sentTokens24}) must fit <= ${budget.historyTokens}`);
+  assert.ok(captured.messages.some((m) => m.id === latestU24.id), 'latest user message must stay intact with its original id');
+  const folded24 = runtime.store.foldMessages(sess24Id);
   assert.equal(checkNoOrphanToolResults(folded24).ok, true);
   assert.equal(isToolWaveOpen(folded24), false);
   const idx24aCall = folded24.findIndex((m) => m.parts.some((p) => p.type === 'tool_call' && p.toolCallId === 'tc-24a'));
@@ -1574,36 +1640,40 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
   assert.equal(idx24bCall, idx24aRes + 1, 'wave 2 call must remain contiguous after wave 1 result');
   assert.equal(idx24bRes, idx24bCall + 1, 'wave 2 short result must remain contiguous with tc-24b');
   // Verify raw append-only history_search is NOT polluted with duplicate tc-24b/tr-24b rows.
-  const rawWave2Rows = rt12.store.db
+  const rawWave2Rows = runtime.store.db
     .prepare("SELECT COUNT(*) AS n FROM session_messages WHERE session_id = ? AND (surface_op IS NULL OR surface_op = 'append') AND parts_json LIKE '%short-wave2-result-24%'")
     .get(sess24Id);
   assert.equal(rawWave2Rows?.n, 1, 're-seated wave 2 must use replace/hide ops, never duplicating raw append rows');
+});
 
+test('single-turn history prunes a closed tool wave in place when pruning fits [AC:bot-infinite-stream#AC-1]', async (t) => {
   // 25. Single-turn session (NO older messages before the latest user turn) with two consecutive closed tool waves
   //     (wave 1 huge ~2,500 tok + wave 2 short ~50 tok, total ~6,176 tok > 5,998):
   //     forced compaction must prune wave 1 in place rather than summarizing wave 1 away, preserving latest user
   //     and BOTH paired tool waves intact.
-  const bot25 = rt12.createBot({ name: 'Single Turn Two Waves Bot' });
-  const sess25Id = rt12.openBot(bot25.id).sessionId;
-  const latestU25 = rt12.store.appendMessage(sess25Id, 'user', [{ type: 'text', text: block('only-user-25', 3600) }]);
-  rt12.store.appendMessage(sess25Id, 'assistant', [{ type: 'tool_call', toolCallId: 'tc-25a', name: 'bash', input: {} }]);
-  rt12.store.appendMessage(sess25Id, 'tool', [{ type: 'tool_result', toolCallId: 'tc-25a', name: 'bash', content: block('huge-wave1-out-25', 2500), ok: true }]);
-  rt12.store.appendMessage(sess25Id, 'assistant', [{ type: 'tool_call', toolCallId: 'tc-25b', name: 'read_file', input: {} }]);
-  rt12.store.appendMessage(sess25Id, 'tool', [{ type: 'tool_result', toolCallId: 'tc-25b', name: 'read_file', content: 'short-wave2-result-25', ok: true }]);
-  sentMessages12 = [];
-  await kernelHost12.runTurnWithRetries({
+  const { runtime, captured } = capturingRuntime(t);
+  const kernelHost = bindTurnKernelHost(runtime);
+  const budget = resolveBotWindowBudget(runtime.store, runtime.modelAdapter);
+  const bot25 = runtime.createBot({ name: 'Single Turn Two Waves Bot' });
+  const sess25Id = runtime.openBot(bot25.id).sessionId;
+  const latestU25 = runtime.store.appendMessage(sess25Id, 'user', [{ type: 'text', text: block('only-user-25', 3600) }]);
+  runtime.store.appendMessage(sess25Id, 'assistant', [{ type: 'tool_call', toolCallId: 'tc-25a', name: 'bash', input: {} }]);
+  runtime.store.appendMessage(sess25Id, 'tool', [{ type: 'tool_result', toolCallId: 'tc-25a', name: 'bash', content: block('huge-wave1-out-25', 2500), ok: true }]);
+  runtime.store.appendMessage(sess25Id, 'assistant', [{ type: 'tool_call', toolCallId: 'tc-25b', name: 'read_file', input: {} }]);
+  runtime.store.appendMessage(sess25Id, 'tool', [{ type: 'tool_result', toolCallId: 'tc-25b', name: 'read_file', content: 'short-wave2-result-25', ok: true }]);
+  await kernelHost.runTurnWithRetries({
     sessionId: sess25Id,
-    agent: rt12.store.getAgent(bot25.agentId),
+    agent: runtime.store.getAgent(bot25.agentId),
     systemPrompt: 'sys',
-    messages: rt12.store.foldMessages(sess25Id),
+    messages: runtime.store.foldMessages(sess25Id),
     tools: []
   });
-  const sentTokens25 = estimateMessageTokens(sentMessages12);
-  assert.ok(sentMessages12.length > 0, 'model adapter must be invoked on first try after in-place wave 1 prune');
-  assert.ok(sentTokens25 <= budget12.historyTokens, `pruned single-turn view (${sentTokens25}) must fit <= ${budget12.historyTokens}`);
-  assert.ok(sentMessages12.some((m) => m.id === latestU25.id), 'latest user message must stay intact');
-  assert.equal(sentMessages12.some((m) => m.key === 'compact-summary'), false, 'must NOT summarize away active-turn wave 1 when pruning fits');
-  const folded25 = rt12.store.foldMessages(sess25Id);
+  const sentTokens25 = estimateMessageTokens(captured.messages);
+  assert.ok(captured.messages.length > 0, 'model adapter must be invoked on first try after in-place wave 1 prune');
+  assert.ok(sentTokens25 <= budget.historyTokens, `pruned single-turn view (${sentTokens25}) must fit <= ${budget.historyTokens}`);
+  assert.ok(captured.messages.some((m) => m.id === latestU25.id), 'latest user message must stay intact');
+  assert.equal(captured.messages.some((m) => m.key === 'compact-summary'), false, 'must NOT summarize away active-turn wave 1 when pruning fits');
+  const folded25 = runtime.store.foldMessages(sess25Id);
   assert.equal(checkNoOrphanToolResults(folded25).ok, true);
   assert.equal(isToolWaveOpen(folded25), false);
   const idx25aCall = folded25.findIndex((m) => m.parts.some((p) => p.type === 'tool_call' && p.toolCallId === 'tc-25a'));
@@ -1614,7 +1684,9 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
   assert.equal(idx25aRes, idx25aCall + 1, 'wave 1 pruned result must remain contiguous with tc-25a');
   assert.equal(idx25bCall, idx25aRes + 1, 'wave 2 call must remain contiguous after wave 1 result');
   assert.equal(idx25bRes, idx25bCall + 1, 'wave 2 short result must remain contiguous with tc-25b');
+});
 
+test('undocumented overflow compacts closed tool waves within a single turn [AC:bot-infinite-stream#AC-2]', async (t) => {
   // 26. [AC:bot-infinite-stream-compaction#AC-2] Single-turn session with two closed tool waves where
   //     pruning tool outputs alone STILL leaves the view over `effectiveFit` (75% of ~10,300 = ~7,725) and upstream's 6,000-token limit:
   //     a SINGLE overflow compaction pass must prune AND fall through to summarize Wave 1 so the single retry succeeds.
@@ -1662,29 +1734,32 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
   const folded26 = rt26.store.foldMessages(sess26Id);
   assert.equal(checkNoOrphanToolResults(folded26).ok, true);
   assert.equal(isToolWaveOpen(folded26), false);
+});
 
+test('a tight stub points to the earliest compacted sequence [AC:bot-infinite-stream#AC-4]', async (t) => {
   // 27. [AC:bot-infinite-stream-compaction#AC-4] Multi-round compaction entering the tight short-summary branch
   //     (room < HISTORICAL_SUMMARY_NOTICE.length but >= shortSource.length) must preserve cumulative earliest seq 1.
-  const bot27 = rt12.createBot({ name: 'Tight Short Stub Pointer Bot 27' });
-  const sess27Id = rt12.openBot(bot27.id).sessionId;
+  const { runtime } = capturingRuntime(t);
+  const bot27 = runtime.createBot({ name: 'Tight Short Stub Pointer Bot 27' });
+  const sess27Id = runtime.openBot(bot27.id).sessionId;
   // Round 1: compact original seq 1-2 into a compact-summary.
-  rt12.store.appendMessage(sess27Id, 'user', [{ type: 'text', text: 'origin-seq-1' }]);
-  rt12.store.appendMessage(sess27Id, 'assistant', [{ type: 'text', text: 'origin-seq-2' }]);
-  rt12.store.appendMessage(sess27Id, 'user', [{ type: 'text', text: block('round2-old-u', 400) }]);
-  rt12.store.appendMessage(sess27Id, 'assistant', [{ type: 'text', text: block('round2-old-a', 400) }]);
-  const compactHost27 = compactFrom(rt12);
-  const ctx27 = { session: rt12.store.getSession(sess27Id), agent: rt12.store.getAgent(bot27.agentId) };
+  runtime.store.appendMessage(sess27Id, 'user', [{ type: 'text', text: 'origin-seq-1' }]);
+  runtime.store.appendMessage(sess27Id, 'assistant', [{ type: 'text', text: 'origin-seq-2' }]);
+  runtime.store.appendMessage(sess27Id, 'user', [{ type: 'text', text: block('round2-old-u', 400) }]);
+  runtime.store.appendMessage(sess27Id, 'assistant', [{ type: 'text', text: block('round2-old-a', 400) }]);
+  const compactHost27 = compactFrom(runtime);
+  const ctx27 = { session: runtime.store.getSession(sess27Id), agent: runtime.store.getAgent(bot27.agentId) };
   await autoCompactSession(compactHost27, ctx27, { force: true, keepRecent: 2 });
   // Append a huge latest user message so Round 2 has ~25 tokens left for the compact-summary (entering the short-stub branch).
-  rt12.store.appendMessage(sess27Id, 'user', [{ type: 'text', text: block('tight-tail-u-27', 5800) }]);
+  runtime.store.appendMessage(sess27Id, 'user', [{ type: 'text', text: block('tight-tail-u-27', 5800) }]);
   const res27 = await autoCompactSession(compactHost27, ctx27, {
     force: true,
     fitHistoryTokens: 5_840,
     keepRecent: 1
   });
   assert.ok(res27.replaced, 'round 2 tight compaction must commit replacement');
-  const folded27 = rt12.store.foldMessages(sess27Id);
-  const view27 = await compactHost27.prepareMessagesForModel(rt12.store.getSession(sess27Id), folded27);
+  const folded27 = runtime.store.foldMessages(sess27Id);
+  const view27 = await compactHost27.prepareMessagesForModel(runtime.store.getSession(sess27Id), folded27);
   assert.ok(estimateMessageTokens(view27) <= 5_840, `round 2 tight view (${estimateMessageTokens(view27)}) must fit <= 5840`);
   const summary27 = folded27.find((m) => m.key === 'compact-summary');
   assert.ok(summary27, 'round 2 compact-summary must exist');
@@ -1694,7 +1769,9 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
     /History source: retained original messages 1-\d+\./,
     `tight short summary must retain cumulative earliest seq 1, got: ${summaryText27}`
   );
+});
 
+test('a prior summary allows current-turn summarization after pruning misses fit [AC:bot-infinite-stream#AC-2]', async (t) => {
   // 28. [AC:bot-infinite-stream-compaction#AC-2] Prior compact-summary sitting before latestUser must NOT
   //     prevent pickCompactRange / compactCanonicalBot from summarizing Wave 1 after in-place pruning still exceeds fit.
   let attempts28 = 0;
@@ -1753,27 +1830,30 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
   const activeSummaries28 = folded28.filter((m) => m.key === 'compact-summary');
   assert.equal(activeSummaries28.length, 1, 'must retain strictly one active rolled-up compact-summary');
   assert.match(textOf(activeSummaries28[0]), /History source: retained original messages 1-\d+\./);
+});
 
+test('a mid-tight summary retains its cumulative history pointer [AC:bot-infinite-stream#AC-4]', async (t) => {
   // 29. [AC:bot-infinite-stream-compaction#AC-4] Mid-tight budget (~392 chars, between HISTORICAL_SUMMARY_NOTICE.length=352
   //     and 352 + shortSource.length + 18) must NOT let the 352-char notice squeeze out the cumulative seq 1 pointer.
-  const bot29 = rt12.createBot({ name: 'Mid Tight Pointer Bot 29' });
-  const sess29Id = rt12.openBot(bot29.id).sessionId;
-  rt12.store.appendMessage(sess29Id, 'user', [{ type: 'text', text: 'origin-29-1' }]);
-  rt12.store.appendMessage(sess29Id, 'assistant', [{ type: 'text', text: 'origin-29-2' }]);
-  rt12.store.appendMessage(sess29Id, 'user', [{ type: 'text', text: block('round2-old-u-29', 400) }]);
-  rt12.store.appendMessage(sess29Id, 'assistant', [{ type: 'text', text: block('round2-old-a-29', 400) }]);
-  const compactHost29 = compactFrom(rt12);
-  const ctx29 = { session: rt12.store.getSession(sess29Id), agent: rt12.store.getAgent(bot29.agentId) };
+  const { runtime } = capturingRuntime(t);
+  const bot29 = runtime.createBot({ name: 'Mid Tight Pointer Bot 29' });
+  const sess29Id = runtime.openBot(bot29.id).sessionId;
+  runtime.store.appendMessage(sess29Id, 'user', [{ type: 'text', text: 'origin-29-1' }]);
+  runtime.store.appendMessage(sess29Id, 'assistant', [{ type: 'text', text: 'origin-29-2' }]);
+  runtime.store.appendMessage(sess29Id, 'user', [{ type: 'text', text: block('round2-old-u-29', 400) }]);
+  runtime.store.appendMessage(sess29Id, 'assistant', [{ type: 'text', text: block('round2-old-a-29', 400) }]);
+  const compactHost29 = compactFrom(runtime);
+  const ctx29 = { session: runtime.store.getSession(sess29Id), agent: runtime.store.getAgent(bot29.agentId) };
   await autoCompactSession(compactHost29, ctx29, { force: true, keepRecent: 2 });
-  rt12.store.appendMessage(sess29Id, 'user', [{ type: 'text', text: block('mid-tight-tail-29', 5800) }]);
+  runtime.store.appendMessage(sess29Id, 'user', [{ type: 'text', text: block('mid-tight-tail-29', 5800) }]);
   const res29 = await autoCompactSession(compactHost29, ctx29, {
     force: true,
     fitHistoryTokens: 5_906,
     keepRecent: 1
   });
   assert.ok(res29.replaced, 'round 2 mid-tight compaction must commit replacement');
-  const folded29 = rt12.store.foldMessages(sess29Id);
-  const view29 = await compactHost29.prepareMessagesForModel(rt12.store.getSession(sess29Id), folded29);
+  const folded29 = runtime.store.foldMessages(sess29Id);
+  const view29 = await compactHost29.prepareMessagesForModel(runtime.store.getSession(sess29Id), folded29);
   assert.ok(estimateMessageTokens(view29) <= 5_906, `round 2 mid-tight view (${estimateMessageTokens(view29)}) must fit <= 5906`);
   const summary29 = folded29.find((m) => m.key === 'compact-summary');
   assert.ok(summary29, 'round 2 compact-summary must exist');
@@ -1783,7 +1863,9 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
     /History source: retained original messages 1-\d+\./,
     `mid-tight (~392 chars) summary must retain cumulative earliest seq 1, got: ${summaryText29}`
   );
+});
 
+test('overflow can summarize a raw turn alongside an existing summary [AC:bot-infinite-stream#AC-2]', async (t) => {
   // 30. [AC:bot-infinite-stream-compaction#AC-2] Prior compact-summary PLUS an uncompacted user/assistant turn
   //     sitting before latestUser + two closed tool waves exceeding upstream's undocumented 6,000-token ceiling:
   //     a SINGLE overflow compaction call must compact the pre-user prefix AND continue onto Wave 1 so the single retry succeeds.
@@ -1844,7 +1926,9 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
   const activeSummaries30 = folded30.filter((m) => m.key === 'compact-summary');
   assert.equal(activeSummaries30.length, 1, 'must retain strictly one active rolled-up compact-summary');
   assert.match(textOf(activeSummaries30[0]), /History source: retained original messages 1-\d+\./);
+});
 
+test('two-pass recovery fits a prefix and current-turn tool waves [AC:bot-infinite-stream#AC-2]', async (t) => {
   // 31. [AC:bot-infinite-stream-compaction#AC-2] Large tool outputs (2,400 tok each, total ~12,648 tok)
   //     with undocumented 6,000-token upstream ceiling: undocumented overflow fit must target <= 50% of
   //     rejected prompt AND <= 75% of post-prune prompt so Pass 2 still triggers and recovers on single retry.
@@ -1905,7 +1989,9 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
   const activeSummaries31 = folded31.filter((m) => m.key === 'compact-summary');
   assert.equal(activeSummaries31.length, 1, 'must retain strictly one active rolled-up compact-summary');
   assert.match(textOf(activeSummaries31[0]), /History source: retained original messages 1-\d+\./);
+});
 
+test('a large pre-user turn still triggers a second compaction pass on undocumented overflow [AC:bot-infinite-stream#AC-2]', async (t) => {
   // 32. [AC:bot-infinite-stream-compaction#AC-2] Even with a large kept pre-user turn inflating initial prompt
   //     to ~14,700 tokens (> 2x the undocumented 6,000-token ceiling), undocumented upstream overflow must
   //     ALWAYS continue into Pass 2 to compact Wave 1 down to the minimal closed view (<= 6,000) on single retry.
@@ -1977,7 +2063,9 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
     /History source: retained original messages/,
     'latest closed tool wave oversized output must be pruned in place'
   );
+});
 
+test('a rate-limit response does not set the observed context window [AC:bot-infinite-stream#AC-2]', async (t) => {
   // 33. HTTP 429 rate-limit errors mentioning `token limit 4000 per minute` must NEVER be recorded as the
   //     session's context window ceiling or block subsequent short turns after upstream recovers.
   const rateLimitErr33 = Object.assign(
@@ -2036,7 +2124,9 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
   });
   assert.equal(calls33, callsAfter429 + 1, 'subsequent short turn after HTTP 429 must reach model without being locally blocked');
   assert.equal(res33.assistantParts?.[0]?.text, 'after-429-ok');
+});
 
+test('undocumented overflow escalates after waiting for a normal background summary [AC:bot-infinite-stream#AC-2]', async (t) => {
   // 34. [AC:bot-infinite-stream#AC-2] Waiting on a running background summary during an undocumented
   //     upstream overflow (real ceiling 6,000, rejected ~22.5k) must NOT short-circuit just because
   //     the background summary dropped the view to ~10.5k (below the ~11.2k guessed fit); forced
@@ -2117,7 +2207,9 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
   assert.equal(folded34.filter((m) => m.key === 'compact-summary').length, 1);
   assert.equal(folded34.some((m) => m.role === 'assistant' && m.parts.some((p) => p.type === 'tool_call' && p.toolCallId === 'tc-34b')), true);
   assert.equal(folded34.some((m) => m.role === 'tool' && m.parts.some((p) => p.type === 'tool_result' && p.toolCallId === 'tc-34b')), true);
+});
 
+test('undocumented overflow recovers with two stages and one model retry [AC:bot-infinite-stream#AC-1] [AC:bot-infinite-stream#AC-2]', async (t) => {
   // 35. [AC:bot-infinite-stream#AC-1][AC:bot-infinite-stream#AC-2] Two-stage compaction on an undocumented
   //     6,000-token overflow (~15.5k initial prompt) must ALWAYS prune the latest closed tool wave's
   //     oversized tool_result in place (preserving tool_call/tool_result pairing) even when the
@@ -2177,7 +2269,9 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
     /History source: retained original messages/,
     'latest wave oversized tool_result must be pruned even when unpruned view sat under guessed fit'
   );
+});
 
+test('overflow recovery excludes the trailing hook notice from the protected tail [AC:bot-infinite-stream#AC-1] [AC:bot-infinite-stream#AC-2]', async (t) => {
   // 36. [AC:bot-infinite-stream#AC-1][AC:bot-infinite-stream#AC-2] A trailing `system` notice injected
   //     by an `on_compact` extension must NEVER consume the `keepRecent=1` slot and wipe out the latest
   //     closed tool wave during Pass 2 of an undocumented overflow.
@@ -2243,7 +2337,9 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
     true,
     'trailing [on-compact] system notice must not cause Pass 2 to erase latest tool_result (tc-36b)'
   );
+});
 
+test('forced overflow recovery tightens the oversized summary left by background compaction [AC:bot-infinite-stream#AC-2]', async (t) => {
   // 37. [AC:bot-infinite-stream#AC-2] When a background summary finishes leaving `[giant-summary (~2.5k),
   //     latestUser (~4.8k)]` (~7.5k > real 6k), recomputed guessed fit (~3.8k) falls below `latestUser`
   //     (`summaryTokenRoom === 0`); shrinkExistingCompactSummaryToFit must still shrink the summary
@@ -2290,7 +2386,9 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
   const summary37 = rt37.store.foldMessages(sess37Id).find((m) => m.key === 'compact-summary');
   assert.ok(summary37);
   assert.match(textOf(summary37), /History source: retained original messages 1-\d+\./);
+});
 
+test('plain-text overflow bounds and tightens the summarizer input [AC:bot-infinite-stream#AC-2]', async (t) => {
   // 38. [AC:bot-infinite-stream#AC-2] Pure plain-text history (~9k and ~18k) hitting an undocumented
   //     6,000-token ceiling enforced on BOTH `runTurn` AND `completeText` must bound (and on overflow
   //     tighten) the summarizer input rather than inflating it with `thresholds.historyTokens`.
@@ -2336,7 +2434,9 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
     }
     assert.equal(getLatestAssistantText(rt38.store, sess38Id), `recovered-38-${label38}`);
   }
+});
 
+test('a minimal stub commits when the latest user alone exceeds the fit target [AC:bot-infinite-stream#AC-2]', async (t) => {
   // 39. [AC:bot-infinite-stream#AC-2] Creating a NEW summary when `latestUser` (~4,800 tokens) already
   //     exceeds the guessed fit (~4,400 from an ~8,800-token pure-text history under a 6,000 ceiling)
   //     must floor `effectiveSummaryLimit` at `minStubChars` instead of returning `empty_summary`,
@@ -2372,7 +2472,9 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
   const summary39 = rt39.store.foldMessages(sess39Id).find((m) => m.key === 'compact-summary');
   assert.ok(summary39);
   assert.match(textOf(summary39), /History source: retained original messages 1-\d+\./);
+});
 
+test('forced recovery retries a background overflow with bounded summary input [AC:bot-infinite-stream#AC-2]', async (t) => {
   // 40. [AC:bot-infinite-stream#AC-2] When an unbounded running background summary fails with
   //     `context_length_exceeded` on pure plain-text history (~38k tokens under a 6k unknown ceiling),
   //     foreground forced compaction must NOT downgrade to `pruneOnly`; it must still run bounded
@@ -2428,7 +2530,9 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
   assert.ok(completeCalls40 >= 2, 'must re-attempt bounded summarization after background unbounded overflow');
   assert.ok(lastAcceptedTokens40 > 0 && lastAcceptedTokens40 <= 6_000, `retry tokens (${lastAcceptedTokens40}) must fit <= 6000`);
   assert.equal(getLatestAssistantText(rt40.store, sess40Id), 'recovered-40');
+});
 
+test('the compact hook notice and summary precede conversation and retain the latest user [AC:bot-infinite-stream#AC-3]', async (t) => {
   // 41. [AC:bot-infinite-stream#AC-3] When `on_compact` injects a `[on-compact]` system notice during
   //     compaction on a normal user turn, the model input view must place both the hook notice and the
   //     compact-summary BEFORE the conversation turns and STILL end with the latest user message.
@@ -2471,7 +2575,9 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
   assert.ok(seenLastText41.includes('FINAL_USER_QUESTION_41'));
   assert.ok(seenRoles41.indexOf('summary') < seenRoles41.length - 1, 'compact-summary must precede latest user');
   assert.ok(seenRoles41.indexOf('system') < seenRoles41.indexOf('summary'), '[on-compact] system notice must precede compact-summary and latest user');
+});
 
+test('a compact hook notice does not defeat failure deduplication [AC:bot-infinite-stream#AC-2]', async (t) => {
   // 42. [AC:bot-infinite-stream#AC-2] When `on_compact` appends a `[on-compact]` system notice before a
   //     background summary fails with HTTP 503 (non-overflow), the hook notice must NOT invalidate the
   //     conversational WAL fingerprint; foreground forced compaction must still deduplicate to `pruneOnly`
@@ -2506,7 +2612,9 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
   const res42 = await forced42;
   assert.ok(res42.replaced, 'foreground forced compaction must still rescue via pruneOnly after 503');
   assert.equal(calls42, 1, '[on-compact] hook notice must not mutate WAL fingerprint or trigger a duplicate 503 summary call');
+});
 
+test('default fit captures a running job before preparing the model view [AC:bot-infinite-stream#AC-2]', async (t) => {
   // 43. [AC:bot-infinite-stream#AC-2] Forced compaction WITHOUT explicit `fitHistoryTokens` captures any
   //     in-flight background summary BEFORE awaiting `computeEffectiveFit()`; if the background summary
   //     finishes with HTTP 503 during that await, foreground still deduplicates to `pruneOnly` (calls === 1).
@@ -2546,7 +2654,9 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
   const res43 = await autoCompactForTurn(f43.host, f43.context, { force: true });
   assert.ok(res43.replaced, 'foreground without explicit fit must still rescue via pruneOnly');
   assert.equal(calls43, 1, 'background 503 completing during computeEffectiveFit() must not cause a duplicate summary call');
+});
 
+test('/new cancels a background summary inside the compact hook [AC:bot-infinite-stream#AC-6]', async (t) => {
   // 44. [AC:bot-infinite-stream#AC-6] `/new` cancelling a background summary stuck inside an `on_compact`
   //     hook must unblock immediately (even if the hook never returns or resolves late) and must NEVER
   //     append the cancelled background hook's `systemMessage` into WAL or the next model view.
@@ -2601,7 +2711,9 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
   const walText44 = JSON.stringify(rt44.store.foldMessages(sess44Id));
   assert.equal(walText44.includes('STALE_CANCELLED_BG_HOOK_44'), false, 'cancelled background on_compact hook must never write into WAL');
   assert.equal(walText44.includes('FRESH_NEW_HOOK_44'), true, '/new hook systemMessage must still be preserved');
+});
 
+test('foreground waits for a successor scheduled during budget calculation [AC:bot-infinite-stream#AC-2]', async (t) => {
   // 45. [AC:bot-infinite-stream#AC-2] When a background summary completes during `computeEffectiveFit()`
   //     and spawns a `dirty` successor that holds the summary lease (both when Job 1 published a partial
   //     compaction and when Job 1 published nothing), foreground forced compaction must drain the
@@ -2691,536 +2803,541 @@ test('atomic prune rejects concurrent user append, foreground dedupes failed sum
       `publishFirst=${publishFirst}: history after draining dirty successor + forced compaction must shrink well below overflow (got ${postTokens45})`
     );
   }
+});
 
+test('foreground drains two successor background summaries before deciding fit [AC:bot-infinite-stream#AC-2]', async (t) => {
   // 46. [AC:bot-infinite-stream#AC-2] Even when a 2nd AND 3rd background summary start while foreground
   //     is awaiting `viewFits()` after draining earlier jobs, foreground must keep draining until no
   //     in-process job holds the summary lease before calling `claimSummaryLease` (never hitting `lease_busy`).
-  {
-    const f46 = storeFixture(t, { window: 8192 });
-    const traces46 = [];
-    const origEmit46 = f46.host.emitTrace.bind(f46.host);
-    f46.host.emitTrace = (sid, ev) => {
-      traces46.push(ev);
-      return origEmit46(sid, ev);
-    };
-    appendDense(f46.store, f46.session.id, 14, 300, 'third-job-base-46');
-    let j1Enter46, j1Release46;
-    const j1Entered46 = new Promise((r) => { j1Enter46 = r; });
-    const j1Gate46 = new Promise((r) => { j1Release46 = r; });
-    let j2Started46R, j2Release46;
-    const j2Started46 = new Promise((r) => { j2Started46R = r; });
-    const j2Gate46 = new Promise((r) => { j2Release46 = r; });
-    let j3Started46R, j3Release46;
-    const j3Started46 = new Promise((r) => { j3Started46R = r; });
-    const j3Gate46 = new Promise((r) => { j3Release46 = r; });
-    let ct46 = 0;
-    f46.host.modelAdapter.completeText = async () => {
-      const idx = ++ct46;
-      if (idx === 1) {
-        j1Enter46();
-        await j1Gate46;
-        return SUMMARY('j1-46');
-      }
-      if (idx === 2) {
-        j2Started46R();
-        await j2Gate46;
-        return SUMMARY('j2-46');
-      }
-      if (idx === 3) {
-        j3Started46R();
-        await j3Gate46;
-        return SUMMARY('j3-46');
-      }
-      return SUMMARY(`fg-46-${idx}`);
-    };
-    const origPrepare46 = f46.host.prepareMessagesForModel.bind(f46.host);
-    let spawnedJ2 = false;
-    let spawnedJ3 = false;
-    f46.host.prepareMessagesForModel = async (sess, msgs) => {
-      const result = await origPrepare46(sess, msgs);
-      // After J1 publishes (`compact-summary` present in msgs), trigger J2 during the 1st `viewFits()` await,
-      // and after J2 publishes, trigger J3 during the 2nd `viewFits()` await!
-      const text = JSON.stringify(result);
-      if (!spawnedJ2 && text.includes('DECISION-j1-46')) {
-        spawnedJ2 = true;
-        appendDense(f46.store, f46.session.id, 12, 350, 'third-job-wave2-46');
-        scheduleBotSummary(f46.host, f46.context, true);
-        await j2Started46;
-        setTimeout(() => j2Release46(), 15);
-      } else if (spawnedJ2 && !spawnedJ3 && text.includes('DECISION-j2-46')) {
-        spawnedJ3 = true;
-        appendDense(f46.store, f46.session.id, 12, 350, 'third-job-wave3-46');
-        scheduleBotSummary(f46.host, f46.context, true);
-        await j3Started46;
-        setTimeout(() => j3Release46(), 15);
-      }
-      return result;
-    };
-    scheduleBotSummary(f46.host, f46.context, true);
-    await j1Entered46;
-    const fg46 = autoCompactForTurn(f46.host, f46.context, { force: true, fitHistoryTokens: 1_200 });
-    await new Promise((r) => setTimeout(r, 15));
-    j1Release46();
-    const res46 = await fg46;
-    assert.equal(spawnedJ2 && spawnedJ3, true, 'both 2nd and 3rd background jobs must have been spawned during viewFits awaits');
-    assert.equal(
-      traces46.some((e) => e.kind === 'compact_skipped' && e.payload?.reason === 'lease_busy'),
-      false,
-      'foreground must drain 3rd late background job without ever failing with lease_busy'
-    );
-    assert.ok(res46.replaced, 'foreground must complete compaction after draining 3rd late background job');
-    const postTokens46 = estimateMessageTokens(
-      await origPrepare46(f46.store.getSession(f46.session.id), f46.store.foldMessages(f46.session.id))
-    );
-    assert.ok(postTokens46 <= 1_200, `post-compaction tokens must fit <= 1200 (got ${postTokens46})`);
-  }
+  const f46 = storeFixture(t, { window: 8192 });
+  const traces46 = [];
+  const origEmit46 = f46.host.emitTrace.bind(f46.host);
+  f46.host.emitTrace = (sid, ev) => {
+    traces46.push(ev);
+    return origEmit46(sid, ev);
+  };
+  appendDense(f46.store, f46.session.id, 14, 300, 'third-job-base-46');
+  let j1Enter46, j1Release46;
+  const j1Entered46 = new Promise((r) => { j1Enter46 = r; });
+  const j1Gate46 = new Promise((r) => { j1Release46 = r; });
+  let j2Started46R, j2Release46;
+  const j2Started46 = new Promise((r) => { j2Started46R = r; });
+  const j2Gate46 = new Promise((r) => { j2Release46 = r; });
+  let j3Started46R, j3Release46;
+  const j3Started46 = new Promise((r) => { j3Started46R = r; });
+  const j3Gate46 = new Promise((r) => { j3Release46 = r; });
+  let ct46 = 0;
+  f46.host.modelAdapter.completeText = async () => {
+    const idx = ++ct46;
+    if (idx === 1) {
+      j1Enter46();
+      await j1Gate46;
+      return SUMMARY('j1-46');
+    }
+    if (idx === 2) {
+      j2Started46R();
+      await j2Gate46;
+      return SUMMARY('j2-46');
+    }
+    if (idx === 3) {
+      j3Started46R();
+      await j3Gate46;
+      return SUMMARY('j3-46');
+    }
+    return SUMMARY(`fg-46-${idx}`);
+  };
+  const origPrepare46 = f46.host.prepareMessagesForModel.bind(f46.host);
+  let spawnedJ2 = false;
+  let spawnedJ3 = false;
+  f46.host.prepareMessagesForModel = async (sess, msgs) => {
+    const result = await origPrepare46(sess, msgs);
+    // After J1 publishes (`compact-summary` present in msgs), trigger J2 during the 1st `viewFits()` await,
+    // and after J2 publishes, trigger J3 during the 2nd `viewFits()` await!
+    const text = JSON.stringify(result);
+    if (!spawnedJ2 && text.includes('DECISION-j1-46')) {
+      spawnedJ2 = true;
+      appendDense(f46.store, f46.session.id, 12, 350, 'third-job-wave2-46');
+      scheduleBotSummary(f46.host, f46.context, true);
+      await j2Started46;
+      setTimeout(() => j2Release46(), 15);
+    } else if (spawnedJ2 && !spawnedJ3 && text.includes('DECISION-j2-46')) {
+      spawnedJ3 = true;
+      appendDense(f46.store, f46.session.id, 12, 350, 'third-job-wave3-46');
+      scheduleBotSummary(f46.host, f46.context, true);
+      await j3Started46;
+      setTimeout(() => j3Release46(), 15);
+    }
+    return result;
+  };
+  scheduleBotSummary(f46.host, f46.context, true);
+  await j1Entered46;
+  const fg46 = autoCompactForTurn(f46.host, f46.context, { force: true, fitHistoryTokens: 1_200 });
+  await new Promise((r) => setTimeout(r, 15));
+  j1Release46();
+  const res46 = await fg46;
+  assert.equal(spawnedJ2 && spawnedJ3, true, 'both 2nd and 3rd background jobs must have been spawned during viewFits awaits');
+  assert.equal(
+    traces46.some((e) => e.kind === 'compact_skipped' && e.payload?.reason === 'lease_busy'),
+    false,
+    'foreground must drain 3rd late background job without ever failing with lease_busy'
+  );
+  assert.ok(res46.replaced, 'foreground must complete compaction after draining 3rd late background job');
+  const postTokens46 = estimateMessageTokens(
+    await origPrepare46(f46.store.getSession(f46.session.id), f46.store.foldMessages(f46.session.id))
+  );
+  assert.ok(postTokens46 <= 1_200, `post-compaction tokens must fit <= 1200 (got ${postTokens46})`);
+});
 
+test('two-pass overflow recovery renews the lease across long summaries [AC:bot-infinite-stream#AC-2]', async (t) => {
   // 47. [AC:bot-infinite-stream#AC-2] Two-pass overflow recovery where Pass 1 and Pass 2 each take 41s
   //     (total 82s > single 75s lease TTL) must renew the summary lease between passes so Pass 2 still
   //     commits and shrinks history below the upstream ceiling.
-  {
-    const f47 = storeFixture(t, { window: 32_000 });
-    // Pre-user conversation (Pass 1 span) + latest user + non-prunable closed post-user tool waves (Pass 2 span).
-    appendDense(f47.store, f47.session.id, 8, 500, 'pre-47');
-    f47.store.appendMessage(f47.session.id, 'user', [{ type: 'text', text: 'latest-user-question-47' }]);
-    for (let i = 1; i <= 3; i += 1) {
-      f47.store.appendMessage(f47.session.id, 'assistant', [
-        { type: 'text', text: block(`post-assistant-47-${i}`, 1_200) },
-        { type: 'tool_call', toolCallId: `w47-${i}`, name: 'read_file', input: { path: `f${i}.ts` } }
-      ]);
-      f47.store.appendMessage(f47.session.id, 'tool', [
-        { type: 'tool_result', toolCallId: `w47-${i}`, name: 'read_file', ok: true, content: 'ok' }
-      ]);
-    }
-    const origDateNow = Date.now;
-    let virtualNow = origDateNow();
-    Date.now = () => virtualNow;
-    try {
-      let calls47 = 0;
-      f47.host.modelAdapter.completeText = async () => {
-        calls47 += 1;
-        // Simulate each pass taking 41s (under the 60s per-call deadline, but 82s > 75s single lease TTL!).
-        virtualNow += 41_000;
-        return SUMMARY(`two-pass-renew-47-${calls47}`);
-      };
-      const res47 = await autoCompactForTurn(f47.host, f47.context, {
-        force: true,
-        fitHistoryTokens: 2_500,
-        keepRecent: 1
-      });
-      assert.ok(res47.replaced, 'two-pass recovery must commit replacement');
-      assert.ok(calls47 >= 2, `both Pass 1 and Pass 2 must run (got ${calls47} summary calls)`);
-      const postFold47 = f47.store.foldMessages(f47.session.id);
-      const postTokens47 = estimateMessageTokens(postFold47);
-      assert.ok(
-        postTokens47 <= 2_500,
-        `two-pass recovery with renewed lease must shrink history <= 2500 tokens (got ${postTokens47})`
-      );
-      assert.ok(
-        postFold47.some((m) => m.role === 'user' && textOf(m).includes('latest-user-question-47')),
-        'latest user message must be preserved after two-pass renewed recovery'
-      );
-    } finally {
-      Date.now = origDateNow;
-    }
+  const f47 = storeFixture(t, { window: 32_000 });
+  // Pre-user conversation (Pass 1 span) + latest user + non-prunable closed post-user tool waves (Pass 2 span).
+  appendDense(f47.store, f47.session.id, 8, 500, 'pre-47');
+  f47.store.appendMessage(f47.session.id, 'user', [{ type: 'text', text: 'latest-user-question-47' }]);
+  for (let i = 1; i <= 3; i += 1) {
+    f47.store.appendMessage(f47.session.id, 'assistant', [
+      { type: 'text', text: block(`post-assistant-47-${i}`, 1_200) },
+      { type: 'tool_call', toolCallId: `w47-${i}`, name: 'read_file', input: { path: `f${i}.ts` } }
+    ]);
+    f47.store.appendMessage(f47.session.id, 'tool', [
+      { type: 'tool_result', toolCallId: `w47-${i}`, name: 'read_file', ok: true, content: 'ok' }
+    ]);
   }
+  const origDateNow = Date.now;
+  let virtualNow = origDateNow();
+  Date.now = () => virtualNow;
+  try {
+    let calls47 = 0;
+    f47.host.modelAdapter.completeText = async () => {
+      calls47 += 1;
+      // Simulate each pass taking 41s (under the 60s per-call deadline, but 82s > 75s single lease TTL!).
+      virtualNow += 41_000;
+      return SUMMARY(`two-pass-renew-47-${calls47}`);
+    };
+    const res47 = await autoCompactForTurn(f47.host, f47.context, {
+      force: true,
+      fitHistoryTokens: 2_500,
+      keepRecent: 1
+    });
+    assert.ok(res47.replaced, 'two-pass recovery must commit replacement');
+    assert.ok(calls47 >= 2, `both Pass 1 and Pass 2 must run (got ${calls47} summary calls)`);
+    const postFold47 = f47.store.foldMessages(f47.session.id);
+    const postTokens47 = estimateMessageTokens(postFold47);
+    assert.ok(
+      postTokens47 <= 2_500,
+      `two-pass recovery with renewed lease must shrink history <= 2500 tokens (got ${postTokens47})`
+    );
+    assert.ok(
+      postFold47.some((m) => m.role === 'user' && textOf(m).includes('latest-user-question-47')),
+      'latest user message must be preserved after two-pass renewed recovery'
+    );
+  } finally {
+    Date.now = origDateNow;
+  }
+});
 
+test('foreground rechecks a fitting snapshot when a background job starts during view preparation [AC:bot-infinite-stream#AC-2]', async (t) => {
   // 48. [AC:bot-infinite-stream#AC-2] When `viewFits()` evaluates `true` on an earlier small snapshot
   //     while new oversized messages + a 2nd background job arrive during `await viewFits()`, foreground
   //     must NOT short-circuit and return stale `settledReplaced`; it must drain the 2nd job and compact
   //     the live history down to <= `fitHistoryTokens` with zero `lease_busy`.
-  {
-    const f48 = storeFixture(t, { window: 8192 });
-    const traces48 = [];
-    const origEmit48 = f48.host.emitTrace.bind(f48.host);
-    f48.host.emitTrace = (sid, ev) => {
-      traces48.push(ev);
-      return origEmit48(sid, ev);
-    };
-    // Small initial history so Job 1's compacted snapshot fits <= 1200 tokens.
-    appendDense(f48.store, f48.session.id, 6, 120, 'small-48');
-    let j1Enter48, j1Release48;
-    const j1Entered48 = new Promise((r) => { j1Enter48 = r; });
-    const j1Gate48 = new Promise((r) => { j1Release48 = r; });
-    let j2Started48R, j2Release48;
-    const j2Started48 = new Promise((r) => { j2Started48R = r; });
-    const j2Gate48 = new Promise((r) => { j2Release48 = r; });
-    let ct48 = 0;
-    f48.host.modelAdapter.completeText = async () => {
-      const idx = ++ct48;
-      if (idx === 1) {
-        j1Enter48();
-        await j1Gate48;
-        return SUMMARY('j1-small-48');
-      }
-      if (idx === 2) {
-        j2Started48R();
-        await j2Gate48;
-        return SUMMARY('j2-late-48');
-      }
-      return SUMMARY(`fg-48-${idx}`);
-    };
-    const origPrepare48 = f48.host.prepareMessagesForModel.bind(f48.host);
-    let injectedDuringFit48 = false;
-    f48.host.prepareMessagesForModel = async (sess, msgs) => {
-      const result = await origPrepare48(sess, msgs);
-      // Inside `viewFits()` on Job 1's small post-compaction snapshot (which fits <= 1200),
-      // append 5000 tokens and start Job 2 holding the lease BEFORE returning the small snapshot!
-      if (!injectedDuringFit48 && JSON.stringify(result).includes('DECISION-j1-small-48')) {
-        injectedDuringFit48 = true;
-        appendDense(f48.store, f48.session.id, 14, 360, 'late-burst-48');
-        scheduleBotSummary(f48.host, f48.context, true);
-        await j2Started48;
-        setTimeout(() => j2Release48(), 15);
-      }
-      return result;
-    };
-    scheduleBotSummary(f48.host, f48.context, true);
-    await j1Entered48;
-    const fg48 = autoCompactForTurn(f48.host, f48.context, { force: true, fitHistoryTokens: 1_200 });
-    await new Promise((r) => setTimeout(r, 15));
-    j1Release48();
-    const res48 = await fg48;
-    assert.equal(injectedDuringFit48, true, 'late burst + Job 2 must have arrived during viewFits()');
-    assert.equal(
-      traces48.some((e) => e.kind === 'compact_skipped' && e.payload?.reason === 'lease_busy'),
-      false,
-      'must never fail with lease_busy after late burst during viewFits()'
-    );
-    assert.ok(res48.replaced, 'foreground must complete compaction after draining late Job 2');
-    const postTokens48 = estimateMessageTokens(
-      await origPrepare48(f48.store.getSession(f48.session.id), f48.store.foldMessages(f48.session.id))
-    );
-    assert.ok(
-      postTokens48 <= 1_200,
-      `stale viewFits=true must not skip compacting the 5000-token live burst (got ${postTokens48})`
-    );
-  }
+  const f48 = storeFixture(t, { window: 8192 });
+  const traces48 = [];
+  const origEmit48 = f48.host.emitTrace.bind(f48.host);
+  f48.host.emitTrace = (sid, ev) => {
+    traces48.push(ev);
+    return origEmit48(sid, ev);
+  };
+  // Small initial history so Job 1's compacted snapshot fits <= 1200 tokens.
+  appendDense(f48.store, f48.session.id, 6, 120, 'small-48');
+  let j1Enter48, j1Release48;
+  const j1Entered48 = new Promise((r) => { j1Enter48 = r; });
+  const j1Gate48 = new Promise((r) => { j1Release48 = r; });
+  let j2Started48R, j2Release48;
+  const j2Started48 = new Promise((r) => { j2Started48R = r; });
+  const j2Gate48 = new Promise((r) => { j2Release48 = r; });
+  let ct48 = 0;
+  f48.host.modelAdapter.completeText = async () => {
+    const idx = ++ct48;
+    if (idx === 1) {
+      j1Enter48();
+      await j1Gate48;
+      return SUMMARY('j1-small-48');
+    }
+    if (idx === 2) {
+      j2Started48R();
+      await j2Gate48;
+      return SUMMARY('j2-late-48');
+    }
+    return SUMMARY(`fg-48-${idx}`);
+  };
+  const origPrepare48 = f48.host.prepareMessagesForModel.bind(f48.host);
+  let injectedDuringFit48 = false;
+  f48.host.prepareMessagesForModel = async (sess, msgs) => {
+    const result = await origPrepare48(sess, msgs);
+    // Inside `viewFits()` on Job 1's small post-compaction snapshot (which fits <= 1200),
+    // append 5000 tokens and start Job 2 holding the lease BEFORE returning the small snapshot!
+    if (!injectedDuringFit48 && JSON.stringify(result).includes('DECISION-j1-small-48')) {
+      injectedDuringFit48 = true;
+      appendDense(f48.store, f48.session.id, 14, 360, 'late-burst-48');
+      scheduleBotSummary(f48.host, f48.context, true);
+      await j2Started48;
+      setTimeout(() => j2Release48(), 15);
+    }
+    return result;
+  };
+  scheduleBotSummary(f48.host, f48.context, true);
+  await j1Entered48;
+  const fg48 = autoCompactForTurn(f48.host, f48.context, { force: true, fitHistoryTokens: 1_200 });
+  await new Promise((r) => setTimeout(r, 15));
+  j1Release48();
+  const res48 = await fg48;
+  assert.equal(injectedDuringFit48, true, 'late burst + Job 2 must have arrived during viewFits()');
+  assert.equal(
+    traces48.some((e) => e.kind === 'compact_skipped' && e.payload?.reason === 'lease_busy'),
+    false,
+    'must never fail with lease_busy after late burst during viewFits()'
+  );
+  assert.ok(res48.replaced, 'foreground must complete compaction after draining late Job 2');
+  const postTokens48 = estimateMessageTokens(
+    await origPrepare48(f48.store.getSession(f48.session.id), f48.store.foldMessages(f48.session.id))
+  );
+  assert.ok(
+    postTokens48 <= 1_200,
+    `stale viewFits=true must not skip compacting the 5000-token live burst (got ${postTokens48})`
+  );
+});
 
+test('/new preempts a shared SQLite lease from another runtime [AC:bot-infinite-stream#AC-6]', async (t) => {
   // 49. [AC:bot-infinite-stream#AC-6] `/new` on Runtime B must preempt a background summary lease
   //     held by Runtime A on the same shared SQLite DB, commit `/new`'s summary, and cause Runtime A's
   //     older background summary to abort cleanly without overwriting WAL.
-  {
-    const repoDir49 = mkdtempSync(join(tmpdir(), 'inf-repo49-'));
-    const stateDir49 = mkdtempSync(join(tmpdir(), 'inf-state49-'));
-    let bgAEnter49, bgARelease49;
-    const bgAEntered49 = new Promise((r) => { bgAEnter49 = r; });
-    const bgAGate49 = new Promise((r) => { bgARelease49 = r; });
-    const rtA49 = new RawAgentRuntime({
-      repoRoot: repoDir49,
-      stateDir: stateDir49,
-      modelAdapter: {
-        name: 'rtA-49',
-        contextWindow: 32_000,
-        async runTurn() { return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'ok' }] }; },
-        async completeText() {
-          bgAEnter49();
-          await bgAGate49;
-          return SUMMARY('STALE-RUNTIME-A-49');
-        }
-      }
-    });
-    const rtB49 = new RawAgentRuntime({
-      repoRoot: repoDir49,
-      stateDir: stateDir49,
-      modelAdapter: {
-        name: 'rtB-49',
-        contextWindow: 32_000,
-        async runTurn() { return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'ok' }] }; },
-        async completeText() {
-          return SUMMARY('FRESH-NEW-RUNTIME-B-49');
-        }
-      }
-    });
-    t.after(async () => {
-      await rtA49.destroy();
-      await rtB49.destroy();
-    });
-    const bot49 = rtA49.createBot({ name: 'Cross-Runtime New Bot 49' });
-    const sid49 = rtA49.openBot(bot49.id).sessionId;
-    appendDense(rtA49.store, sid49, 10, 200, 'shared-49');
-    scheduleBotSummary(
-      compactFrom(rtA49.l5()),
-      { session: rtA49.store.getSession(sid49), agent: rtA49.store.getAgent(bot49.agentId), repoRoot: repoDir49, stateDir: stateDir49 },
-      true
-    );
-    await bgAEntered49;
-    // Runtime B invokes `/new` while Runtime A still holds the SQLite summary lease!
-    const newRes49 = await rtB49.handleBotChatCommand(sid49, '/new');
-    assert.equal(newRes49?.code, 'compacted', 'Runtime B /new must preempt cross-runtime background lease');
-    assert.equal(newRes49?.sessionId, sid49);
-    // Now release Runtime A's stale background summary; it must detect lease loss and NOT publish.
-    bgARelease49();
-    await waitForBotSummary(rtA49.store, sid49);
-    const finalSummary49 = rtB49.store.getSession(sid49)?.summary ?? '';
-    assert.match(finalSummary49, /DECISION-FRESH-NEW-RUNTIME-B-49/);
-    assert.equal(finalSummary49.includes('STALE-RUNTIME-A-49'), false, 'preempted Runtime A summary must never overwrite /new');
-    const walText49 = JSON.stringify(rtB49.store.foldMessages(sid49));
-    assert.equal(walText49.includes('STALE-RUNTIME-A-49'), false, 'preempted Runtime A summary must never appear in WAL');
-  }
-
-  // 50. [AC:bot-infinite-stream#AC-6] `/new` must renew its summary lease before summarization so
-  //     a 17s `on_compact` hook + 59s summary call (76s total > 75s initial lease, each under 60s)
-  //     still commits cleanly instead of expiring and reporting nothing to compact.
-  {
-    const origDateNow50 = Date.now;
-    let virtualNow50 = origDateNow50();
-    const rt50 = makeRuntime({
-      name: 'slow-new-renew-50',
+  const repoDir49 = mkdtempSync(join(tmpdir(), 'inf-repo49-'));
+  const stateDir49 = mkdtempSync(join(tmpdir(), 'inf-state49-'));
+  let bgAEnter49, bgARelease49;
+  const bgAEntered49 = new Promise((r) => { bgAEnter49 = r; });
+  const bgAGate49 = new Promise((r) => { bgARelease49 = r; });
+  const rtA49 = new RawAgentRuntime({
+    repoRoot: repoDir49,
+    stateDir: stateDir49,
+    modelAdapter: {
+      name: 'rtA-49',
       contextWindow: 32_000,
       async runTurn() { return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'ok' }] }; },
       async completeText() {
-        virtualNow50 += 59_000;
-        return SUMMARY('SLOW-NEW-RENEWED-50');
+        bgAEnter49();
+        await bgAGate49;
+        return SUMMARY('STALE-RUNTIME-A-49');
       }
-    });
-    t.after(() => rt50.destroy());
-    rt50.extensionRegistry.register({
-      id: 'slow-on-compact-50',
-      name: 'slow-on-compact-50',
-      handlers: {
-        on_compact: async () => {
-          virtualNow50 += 17_000;
-          return {};
-        }
-      }
-    });
-    const bot50 = rt50.createBot({ name: 'Slow New Renew Bot 50' });
-    const sid50 = rt50.openBot(bot50.id).sessionId;
-    appendDense(rt50.store, sid50, 10, 200, 'slow-new-50');
-    Date.now = () => virtualNow50;
-    try {
-      const newRes50 = await rt50.handleBotChatCommand(sid50, '/new');
-      assert.equal(newRes50?.code, 'compacted', '/new with 17s on_compact + 59s summary must renew lease and commit');
-      assert.match(rt50.store.getSession(sid50)?.summary ?? '', /DECISION-SLOW-NEW-RENEWED-50/);
-    } finally {
-      Date.now = origDateNow50;
     }
-  }
+  });
+  const rtB49 = new RawAgentRuntime({
+    repoRoot: repoDir49,
+    stateDir: stateDir49,
+    modelAdapter: {
+      name: 'rtB-49',
+      contextWindow: 32_000,
+      async runTurn() { return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'ok' }] }; },
+      async completeText() {
+        return SUMMARY('FRESH-NEW-RUNTIME-B-49');
+      }
+    }
+  });
+  t.after(async () => {
+    await rtA49.destroy();
+    await rtB49.destroy();
+  });
+  const bot49 = rtA49.createBot({ name: 'Cross-Runtime New Bot 49' });
+  const sid49 = rtA49.openBot(bot49.id).sessionId;
+  appendDense(rtA49.store, sid49, 10, 200, 'shared-49');
+  scheduleBotSummary(
+    compactFrom(rtA49.l5()),
+    { session: rtA49.store.getSession(sid49), agent: rtA49.store.getAgent(bot49.agentId), repoRoot: repoDir49, stateDir: stateDir49 },
+    true
+  );
+  await bgAEntered49;
+  // Runtime B invokes `/new` while Runtime A still holds the SQLite summary lease!
+  const newRes49 = await rtB49.handleBotChatCommand(sid49, '/new');
+  assert.equal(newRes49?.code, 'compacted', 'Runtime B /new must preempt cross-runtime background lease');
+  assert.equal(newRes49?.sessionId, sid49);
+  // Now release Runtime A's stale background summary; it must detect lease loss and NOT publish.
+  bgARelease49();
+  await waitForBotSummary(rtA49.store, sid49);
+  const finalSummary49 = rtB49.store.getSession(sid49)?.summary ?? '';
+  assert.match(finalSummary49, /DECISION-FRESH-NEW-RUNTIME-B-49/);
+  assert.equal(finalSummary49.includes('STALE-RUNTIME-A-49'), false, 'preempted Runtime A summary must never overwrite /new');
+  const walText49 = JSON.stringify(rtB49.store.foldMessages(sid49));
+  assert.equal(walText49.includes('STALE-RUNTIME-A-49'), false, 'preempted Runtime A summary must never appear in WAL');
+});
 
+test('/new renews its lease before the summarizer call [AC:bot-infinite-stream#AC-6]', async (t) => {
+  // 50. [AC:bot-infinite-stream#AC-6] `/new` must renew its summary lease before summarization so
+  //     a 17s `on_compact` hook + 59s summary call (76s total > 75s initial lease, each under 60s)
+  //     still commits cleanly instead of expiring and reporting nothing to compact.
+  const origDateNow50 = Date.now;
+  let virtualNow50 = origDateNow50();
+  const rt50 = makeRuntime({
+    name: 'slow-new-renew-50',
+    contextWindow: 32_000,
+    async runTurn() { return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'ok' }] }; },
+    async completeText() {
+      virtualNow50 += 59_000;
+      return SUMMARY('SLOW-NEW-RENEWED-50');
+    }
+  });
+  t.after(() => rt50.destroy());
+  rt50.extensionRegistry.register({
+    id: 'slow-on-compact-50',
+    name: 'slow-on-compact-50',
+    handlers: {
+      on_compact: async () => {
+        virtualNow50 += 17_000;
+        return {};
+      }
+    }
+  });
+  const bot50 = rt50.createBot({ name: 'Slow New Renew Bot 50' });
+  const sid50 = rt50.openBot(bot50.id).sessionId;
+  appendDense(rt50.store, sid50, 10, 200, 'slow-new-50');
+  Date.now = () => virtualNow50;
+  try {
+    const newRes50 = await rt50.handleBotChatCommand(sid50, '/new');
+    assert.equal(newRes50?.code, 'compacted', '/new with 17s on_compact + 59s summary must renew lease and commit');
+    assert.match(rt50.store.getSession(sid50)?.summary ?? '', /DECISION-SLOW-NEW-RENEWED-50/);
+  } finally {
+    Date.now = origDateNow50;
+  }
+});
+
+test('foreground reuses a successor that commits while checking fit [AC:bot-infinite-stream#AC-2]', async (t) => {
   // 51. [AC:bot-infinite-stream#AC-2] When a 2nd background summary starts AND commits during
   //     `await viewFits()`, shrinking history below `fitHistoryTokens` and removing itself from
   //     `sessions`, foreground must re-check live fit and reuse Job 2's replacement WITHOUT
   //     making a redundant 3rd summary call.
-  {
-    const f51 = storeFixture(t, { window: 8192 });
-    appendDense(f51.store, f51.session.id, 6, 40, 'base-51');
-    let j1Enter51, j1Release51;
-    const j1Entered51 = new Promise((r) => { j1Enter51 = r; });
-    const j1Gate51 = new Promise((r) => { j1Release51 = r; });
-    let ct51 = 0;
-    f51.host.modelAdapter.completeText = async () => {
-      const idx = ++ct51;
-      if (idx === 1) {
-        j1Enter51();
-        await j1Gate51;
-        return SUMMARY('j1-51');
-      }
-      return SUMMARY(`j${idx}-51`);
-    };
-    const origPrepare51 = f51.host.prepareMessagesForModel.bind(f51.host);
-    let committedJ2DuringFit51 = false;
-    f51.host.prepareMessagesForModel = async (sess, msgs) => {
-      const result = await origPrepare51(sess, msgs);
-      if (!committedJ2DuringFit51 && JSON.stringify(result).includes('DECISION-j1-51')) {
-        committedJ2DuringFit51 = true;
-        // Append enough history for Job 2 to summarize while staying <= 1200 after Job 2 commits!
-        appendDense(f51.store, f51.session.id, 16, 25, 'wave2-51');
-        scheduleBotSummary(f51.host, f51.context, true);
-        await waitForBotSummary(f51.store, f51.session.id);
-      }
-      return result;
-    };
-    scheduleBotSummary(f51.host, f51.context, true);
-    await j1Entered51;
-    const fg51 = autoCompactForTurn(f51.host, f51.context, { force: true, fitHistoryTokens: 1_200 });
-    await new Promise((r) => setTimeout(r, 15));
-    j1Release51();
-    const res51 = await fg51;
-    assert.equal(committedJ2DuringFit51, true, 'Job 2 must have completed during viewFits()');
-    assert.ok(res51.replaced, 'foreground must reuse Job 2 replacement');
-    assert.equal(ct51, 2, 'foreground must NOT trigger a redundant 3rd summary when Job 2 already fit <= 1200');
-    const postTokens51 = estimateMessageTokens(
-      await origPrepare51(f51.store.getSession(f51.session.id), f51.store.foldMessages(f51.session.id))
-    );
-    assert.ok(postTokens51 <= 1_200, `history must already fit <= 1200 (got ${postTokens51})`);
-  }
+  const f51 = storeFixture(t, { window: 8192 });
+  appendDense(f51.store, f51.session.id, 6, 40, 'base-51');
+  let j1Enter51, j1Release51;
+  const j1Entered51 = new Promise((r) => { j1Enter51 = r; });
+  const j1Gate51 = new Promise((r) => { j1Release51 = r; });
+  let ct51 = 0;
+  f51.host.modelAdapter.completeText = async () => {
+    const idx = ++ct51;
+    if (idx === 1) {
+      j1Enter51();
+      await j1Gate51;
+      return SUMMARY('j1-51');
+    }
+    return SUMMARY(`j${idx}-51`);
+  };
+  const origPrepare51 = f51.host.prepareMessagesForModel.bind(f51.host);
+  let committedJ2DuringFit51 = false;
+  f51.host.prepareMessagesForModel = async (sess, msgs) => {
+    const result = await origPrepare51(sess, msgs);
+    if (!committedJ2DuringFit51 && JSON.stringify(result).includes('DECISION-j1-51')) {
+      committedJ2DuringFit51 = true;
+      // Append enough history for Job 2 to summarize while staying <= 1200 after Job 2 commits!
+      appendDense(f51.store, f51.session.id, 16, 25, 'wave2-51');
+      scheduleBotSummary(f51.host, f51.context, true);
+      await waitForBotSummary(f51.store, f51.session.id);
+    }
+    return result;
+  };
+  scheduleBotSummary(f51.host, f51.context, true);
+  await j1Entered51;
+  const fg51 = autoCompactForTurn(f51.host, f51.context, { force: true, fitHistoryTokens: 1_200 });
+  await new Promise((r) => setTimeout(r, 15));
+  j1Release51();
+  const res51 = await fg51;
+  assert.equal(committedJ2DuringFit51, true, 'Job 2 must have completed during viewFits()');
+  assert.ok(res51.replaced, 'foreground must reuse Job 2 replacement');
+  assert.equal(ct51, 2, 'foreground must NOT trigger a redundant 3rd summary when Job 2 already fit <= 1200');
+  const postTokens51 = estimateMessageTokens(
+    await origPrepare51(f51.store.getSession(f51.session.id), f51.store.foldMessages(f51.session.id))
+  );
+  assert.ok(postTokens51 <= 1_200, `history must already fit <= 1200 (got ${postTokens51})`);
+});
 
+test('forced compaction joins the other runtime on the same SQLite database [AC:bot-infinite-stream#AC-2]', async (t) => {
   // 52. [AC:bot-infinite-stream#AC-2] When a SECOND runtime/store on the SAME SQLite DB holds
   //     an active background summary job, Runtime A's foreground forced compaction must join and
   //     wait for Runtime B's job instead of failing immediately with `lease_busy`, reusing its
   //     compacted result once Runtime B commits.
-  {
-    const dir52 = mkdtempSync(join(tmpdir(), 'inf-shared52-'));
-    const dbPath52 = join(dir52, 'state.db');
-    const storeA52 = new SqliteStateStore(dbPath52);
-    const storeB52 = new SqliteStateStore(dbPath52);
-    t.after(() => {
-      storeA52.db.close();
-      storeB52.db.close();
-      rmSync(dir52, { recursive: true, force: true });
-    });
-    const session52 = storeA52.createSession({
-      title: 'shared-bot-52',
-      mode: 'chat',
-      agentId: 'b52',
-      metadata: { canonicalBotChat: true, botId: 'b52', userId: 'u1' }
-    });
-    appendDense(storeA52, session52.id, 14, 360, 'shared-52');
-    let bEntered52R, bRelease52;
-    const bEntered52 = new Promise((r) => { bEntered52R = r; });
-    const bGate52 = new Promise((r) => { bRelease52 = r; });
-    let callsA52 = 0;
-    let callsB52 = 0;
-    const tracesA52 = [];
-    const makeHost52 = (store, isB) => ({
-      store,
-      stateDir: dir52,
-      modelAdapter: {
-        name: isB ? 'rtB-52' : 'rtA-52',
-        contextWindow: 8192,
-        async completeText() {
-          if (isB) {
-            callsB52 += 1;
-            bEntered52R();
-            await bGate52;
-            return SUMMARY('rtB-shared-52');
-          }
-          callsA52 += 1;
-          return SUMMARY('rtA-fg-52');
+  const dir52 = mkdtempSync(join(tmpdir(), 'inf-shared52-'));
+  const dbPath52 = join(dir52, 'state.db');
+  const storeA52 = new SqliteStateStore(dbPath52);
+  const storeB52 = new SqliteStateStore(dbPath52);
+  t.after(() => {
+    storeA52.db.close();
+    storeB52.db.close();
+    rmSync(dir52, { recursive: true, force: true });
+  });
+  const session52 = storeA52.createSession({
+    title: 'shared-bot-52',
+    mode: 'chat',
+    agentId: 'b52',
+    metadata: { canonicalBotChat: true, botId: 'b52', userId: 'u1' }
+  });
+  appendDense(storeA52, session52.id, 14, 360, 'shared-52');
+  let bEntered52R, bRelease52;
+  const bEntered52 = new Promise((r) => { bEntered52R = r; });
+  const bGate52 = new Promise((r) => { bRelease52 = r; });
+  let callsA52 = 0;
+  let callsB52 = 0;
+  const tracesA52 = [];
+  const makeHost52 = (store, isB) => ({
+    store,
+    stateDir: dir52,
+    modelAdapter: {
+      name: isB ? 'rtB-52' : 'rtA-52',
+      contextWindow: 8192,
+      async completeText() {
+        if (isB) {
+          callsB52 += 1;
+          bEntered52R();
+          await bGate52;
+          return SUMMARY('rtB-shared-52');
         }
-      },
-      extensionRegistry: createExtensionRegistry(),
-      turnShapeBySession: new Map(),
-      emitTrace(_sid, ev) { if (!isB) tracesA52.push(ev); },
-      async prepareMessagesForModel(_s, msgs) { return msgs; }
-    });
-    const ctx52 = (store) => ({
-      session: store.getSession(session52.id),
-      agent: { id: 'b52', name: 'b52', role: 'assistant', instructions: '', capabilities: [] },
-      repoRoot: dir52,
-      stateDir: dir52
-    });
-    const hostA52 = makeHost52(storeA52, false);
-    const hostB52 = makeHost52(storeB52, true);
-    scheduleBotSummary(hostB52, ctx52(storeB52), true);
-    await bEntered52;
-    const fg52 = autoCompactForTurn(hostA52, ctx52(storeA52), { force: true, fitHistoryTokens: 1_200 });
-    setTimeout(() => bRelease52(), 15);
-    const res52 = await fg52;
-    assert.equal(
-      tracesA52.some((e) => e.kind === 'compact_skipped' && e.payload?.reason === 'lease_busy'),
-      false,
-      'Runtime A must join Runtime B on the shared SQLite DB instead of failing with lease_busy'
-    );
-    assert.ok(res52.replaced, 'Runtime A must receive Runtime B compacted replacement');
-    assert.equal(callsB52, 1);
-    const postTokens52 = estimateMessageTokens(storeA52.foldMessages(session52.id));
-    assert.ok(postTokens52 <= 1_200, `history must shrink <= 1200 (got ${postTokens52})`);
-  }
+        callsA52 += 1;
+        return SUMMARY('rtA-fg-52');
+      }
+    },
+    extensionRegistry: createExtensionRegistry(),
+    turnShapeBySession: new Map(),
+    emitTrace(_sid, ev) { if (!isB) tracesA52.push(ev); },
+    async prepareMessagesForModel(_s, msgs) { return msgs; }
+  });
+  const ctx52 = (store) => ({
+    session: store.getSession(session52.id),
+    agent: { id: 'b52', name: 'b52', role: 'assistant', instructions: '', capabilities: [] },
+    repoRoot: dir52,
+    stateDir: dir52
+  });
+  const hostA52 = makeHost52(storeA52, false);
+  const hostB52 = makeHost52(storeB52, true);
+  scheduleBotSummary(hostB52, ctx52(storeB52), true);
+  await bEntered52;
+  const fg52 = autoCompactForTurn(hostA52, ctx52(storeA52), { force: true, fitHistoryTokens: 1_200 });
+  setTimeout(() => bRelease52(), 15);
+  const res52 = await fg52;
+  assert.equal(
+    tracesA52.some((e) => e.kind === 'compact_skipped' && e.payload?.reason === 'lease_busy'),
+    false,
+    'Runtime A must join Runtime B on the shared SQLite DB instead of failing with lease_busy'
+  );
+  assert.ok(res52.replaced, 'Runtime A must receive Runtime B compacted replacement');
+  assert.equal(callsB52, 1);
+  const postTokens52 = estimateMessageTokens(storeA52.foldMessages(session52.id));
+  assert.ok(postTokens52 <= 1_200, `history must shrink <= 1200 (got ${postTokens52})`);
+});
 
+test('foreground recovers after the lease expires during a hung background compact hook [AC:bot-infinite-stream#AC-2]', async (t) => {
   // 53. [AC:bot-infinite-stream#AC-2] When a background summary hangs inside `on_compact`,
   //     foreground forced compaction must unblock once the background job's 75s lease expires
   //     (even under a controlled clock), abort the hung hook without writing stale notices,
   //     claim a fresh lease, and complete summarization.
-  {
-    const origDateNow53 = Date.now;
-    let virtualNow53 = origDateNow53();
-    Date.now = () => virtualNow53;
-    try {
-      const f53 = storeFixture(t, { window: 8192 });
-      appendDense(f53.store, f53.session.id, 14, 300, 'hung-hook-53');
-      let hookEntered53R;
-      const hookEntered53 = new Promise((r) => { hookEntered53R = r; });
-      let hookCalls53 = 0;
-      f53.host.extensionRegistry.register({
-        id: 'hung-on-compact-53',
-        name: 'hung-on-compact-53',
-        handlers: {
-          on_compact: async () => {
-            hookCalls53 += 1;
-            if (hookCalls53 === 1) {
-              hookEntered53R();
-              // Never resolves (simulates a permanently wedged background on_compact hook).
-              await new Promise(() => {});
-              return { systemMessage: 'STALE_HUNG_HOOK_53' };
-            }
-            return {};
+  const origDateNow53 = Date.now;
+  let virtualNow53 = origDateNow53();
+  let releaseHungHook53;
+  const hungHook53 = new Promise((resolve) => { releaseHungHook53 = resolve; });
+  let background53;
+  Date.now = () => virtualNow53;
+  try {
+    const f53 = storeFixture(t, { window: 8192 });
+    appendDense(f53.store, f53.session.id, 14, 300, 'hung-hook-53');
+    let hookEntered53R;
+    const hookEntered53 = new Promise((r) => { hookEntered53R = r; });
+    let hookCalls53 = 0;
+    f53.host.extensionRegistry.register({
+      id: 'hung-on-compact-53',
+      name: 'hung-on-compact-53',
+      handlers: {
+        on_compact: async () => {
+          hookCalls53 += 1;
+          if (hookCalls53 === 1) {
+            hookEntered53R();
+            await hungHook53;
+            return { systemMessage: 'STALE_HUNG_HOOK_53' };
           }
+          return {};
         }
-      });
-      let summaryCalls53 = 0;
-      f53.host.modelAdapter.completeText = async () => {
-        summaryCalls53 += 1;
-        return SUMMARY(`recovered-after-hung-hook-53-${summaryCalls53}`);
-      };
-      scheduleBotSummary(f53.host, f53.context, true);
-      await hookEntered53;
-      // Start foreground forced compaction while the background job is wedged inside `on_compact`,
-      // then advance the controlled clock past the 75s lease TTL.
-      const fg53 = autoCompactForTurn(f53.host, f53.context, { force: true, fitHistoryTokens: 1_200 });
-      await new Promise((r) => setTimeout(r, 15));
-      virtualNow53 += 76_000;
-      const res53 = await fg53;
-      assert.ok(res53.replaced, 'foreground must unblock on lease expiry and complete compaction');
-      assert.equal(summaryCalls53, 1, 'foreground must invoke summarizer once after evicting wedged background hook');
-      const postTokens53 = estimateMessageTokens(f53.store.foldMessages(f53.session.id));
-      assert.ok(postTokens53 <= 1_200, `history must shrink <= 1200 after recovering from wedged hook (got ${postTokens53})`);
-    } finally {
-      Date.now = origDateNow53;
-    }
+      }
+    });
+    let summaryCalls53 = 0;
+    f53.host.modelAdapter.completeText = async () => {
+      summaryCalls53 += 1;
+      return SUMMARY(`recovered-after-hung-hook-53-${summaryCalls53}`);
+    };
+    scheduleBotSummary(f53.host, f53.context, true);
+    background53 = waitForBotSummary(f53.store, f53.session.id);
+    await hookEntered53;
+    // Start foreground forced compaction while the background job is wedged inside `on_compact`,
+    // then advance the controlled clock past the 75s lease TTL.
+    const fg53 = autoCompactForTurn(f53.host, f53.context, { force: true, fitHistoryTokens: 1_200 });
+    await new Promise((r) => setTimeout(r, 15));
+    virtualNow53 += 76_000;
+    const res53 = await fg53;
+    assert.ok(res53.replaced, 'foreground must unblock on lease expiry and complete compaction');
+    assert.equal(summaryCalls53, 1, 'foreground must invoke summarizer once after evicting wedged background hook');
+    const postTokens53 = estimateMessageTokens(f53.store.foldMessages(f53.session.id));
+    assert.ok(postTokens53 <= 1_200, `history must shrink <= 1200 after recovering from wedged hook (got ${postTokens53})`);
+  } finally {
+    Date.now = origDateNow53;
+    releaseHungHook53();
+    await background53;
   }
+});
 
+test('default overflow reuses a concurrent replacement that meets the original fit target [AC:bot-infinite-stream#AC-2]', async (t) => {
   // 54. [AC:bot-infinite-stream#AC-2] On the default overflow path (`{ force: true }` WITHOUT
   //     explicit `fitHistoryTokens`), when Job 2 starts and commits during `await viewFits()` and
   //     already satisfies the original computed `effectiveFit`, foreground must NOT halve `effectiveFit`
   //     against the already-compacted view and must reuse Job 2's replacement with zero 3rd summary call.
-  {
-    const f54 = storeFixture(t, { window: 8192 });
-    // Start with ~3,650 tokens (10 large early + 6 small recent) so initial `effectiveFit` is ~1,825.
-    appendDense(f54.store, f54.session.id, 10, 350, 'early-54');
-    appendDense(f54.store, f54.session.id, 6, 25, 'recent-54');
-    let j1Enter54, j1Release54;
-    const j1Entered54 = new Promise((r) => { j1Enter54 = r; });
-    const j1Gate54 = new Promise((r) => { j1Release54 = r; });
-    let ct54 = 0;
-    f54.host.modelAdapter.completeText = async () => {
-      const idx = ++ct54;
-      if (idx === 1) {
-        j1Enter54();
-        await j1Gate54;
-        return SUMMARY('j1-54');
-      }
-      return SUMMARY(`j${idx}-54`);
-    };
-    const origPrepare54 = f54.host.prepareMessagesForModel.bind(f54.host);
-    let committedJ2DuringFit54 = false;
-    let j2ReplacedSeq54;
-    f54.host.prepareMessagesForModel = async (sess, msgs) => {
-      const result = await origPrepare54(sess, msgs);
-      if (!committedJ2DuringFit54 && JSON.stringify(result).includes('DECISION-j1-54')) {
-        committedJ2DuringFit54 = true;
-        // Append 22 tiny messages so Job 2 rolls up all remaining large early messages and leaves ~420 tokens (<= ~1,825).
-        appendDense(f54.store, f54.session.id, 22, 10, 'wave2-54');
-        scheduleBotSummary(f54.host, f54.context, true);
-        await waitForBotSummary(f54.store, f54.session.id);
-        const latestRow = f54.store.db
-          .prepare("SELECT replaces_start AS s, replaces_end AS e FROM session_messages WHERE session_id = ? AND key = 'compact-summary' ORDER BY seq DESC LIMIT 1")
-          .get(f54.session.id);
-        j2ReplacedSeq54 = latestRow ? { startSeq: latestRow.s, endSeq: latestRow.e } : undefined;
-      }
-      return result;
-    };
-    scheduleBotSummary(f54.host, f54.context, true);
-    await j1Entered54;
-    // Call default overflow path: `{ force: true }` ONLY (no `fitHistoryTokens`!).
-    const fg54 = autoCompactForTurn(f54.host, f54.context, { force: true });
-    await new Promise((r) => setTimeout(r, 15));
-    j1Release54();
-    const res54 = await fg54;
-    assert.equal(committedJ2DuringFit54, true, 'Job 2 must have committed during viewFits()');
-    assert.ok(j2ReplacedSeq54, 'Job 2 must have written a replacement row');
-    assert.deepEqual(res54.replaced, j2ReplacedSeq54, 'default overflow path must return Job 2 replacement');
-    assert.equal(ct54, 2, 'default overflow path must NOT halve effectiveFit and fire a redundant 3rd summary');
-  }
+  const f54 = storeFixture(t, { window: 8192 });
+  // Start with ~3,650 tokens (10 large early + 6 small recent) so initial `effectiveFit` is ~1,825.
+  appendDense(f54.store, f54.session.id, 10, 350, 'early-54');
+  appendDense(f54.store, f54.session.id, 6, 25, 'recent-54');
+  let j1Enter54, j1Release54;
+  const j1Entered54 = new Promise((r) => { j1Enter54 = r; });
+  const j1Gate54 = new Promise((r) => { j1Release54 = r; });
+  let ct54 = 0;
+  f54.host.modelAdapter.completeText = async () => {
+    const idx = ++ct54;
+    if (idx === 1) {
+      j1Enter54();
+      await j1Gate54;
+      return SUMMARY('j1-54');
+    }
+    return SUMMARY(`j${idx}-54`);
+  };
+  const origPrepare54 = f54.host.prepareMessagesForModel.bind(f54.host);
+  let committedJ2DuringFit54 = false;
+  let j2ReplacedSeq54;
+  f54.host.prepareMessagesForModel = async (sess, msgs) => {
+    const result = await origPrepare54(sess, msgs);
+    if (!committedJ2DuringFit54 && JSON.stringify(result).includes('DECISION-j1-54')) {
+      committedJ2DuringFit54 = true;
+      // Append 22 tiny messages so Job 2 rolls up all remaining large early messages and leaves ~420 tokens (<= ~1,825).
+      appendDense(f54.store, f54.session.id, 22, 10, 'wave2-54');
+      scheduleBotSummary(f54.host, f54.context, true);
+      await waitForBotSummary(f54.store, f54.session.id);
+      const latestRow = f54.store.db
+        .prepare("SELECT replaces_start AS s, replaces_end AS e FROM session_messages WHERE session_id = ? AND key = 'compact-summary' ORDER BY seq DESC LIMIT 1")
+        .get(f54.session.id);
+      j2ReplacedSeq54 = latestRow ? { startSeq: latestRow.s, endSeq: latestRow.e } : undefined;
+    }
+    return result;
+  };
+  scheduleBotSummary(f54.host, f54.context, true);
+  await j1Entered54;
+  // Call default overflow path: `{ force: true }` ONLY (no `fitHistoryTokens`!).
+  const fg54 = autoCompactForTurn(f54.host, f54.context, { force: true });
+  await new Promise((r) => setTimeout(r, 15));
+  j1Release54();
+  const res54 = await fg54;
+  assert.equal(committedJ2DuringFit54, true, 'Job 2 must have committed during viewFits()');
+  assert.ok(j2ReplacedSeq54, 'Job 2 must have written a replacement row');
+  assert.deepEqual(res54.replaced, j2ReplacedSeq54, 'default overflow path must return Job 2 replacement');
+  assert.equal(ct54, 2, 'default overflow path must NOT halve effectiveFit and fire a redundant 3rd summary');
 });
