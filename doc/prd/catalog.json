@@ -1,7 +1,7 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 493,
+    "implemented": 494,
     "approved": 3,
     "draft": 13,
     "retired": 6
@@ -1833,6 +1833,13 @@
       "requirement": "按你分析的优先级，把这七个问题完整修掉，补齐跨状态、跨执行入口和跨用户的回归测试，再审查一遍整个链路，没问题就提交 PR 合并。",
       "verificationStage": "software",
       "file": "acceptance/feed-reading-anchor-boundary.yaml"
+    },
+    {
+      "id": "file-multiimage-session-memory",
+      "title": "文件上传、多图、会话与跨会话记忆",
+      "requirement": "事项 1：文件上传、多图、Session 与记忆端到端打通与验证",
+      "verificationStage": "software",
+      "file": "acceptance/file-multiimage-session-memory.yaml"
     },
     {
       "id": "fold-visible-history",

@@ -164,6 +164,8 @@ import type { KernelHookListener, KernelHookRegistry, LoopPreset } from '@ppeng/
 import { assembleOptionalTools } from './runtime/tool-assembly.js';
 import { attachFileCompensation } from './session/file-compensation.js';
 import { forkSession } from './session/session-fork.js';
+import { cloneForkAssets } from './session/fork-assets.js';
+import { removeSessionFiles, removeUnreferencedImageFiles } from './services/image-ingest-service.js';
 import {
   mergeSteeringChild,
   startSteeringSubagent,
@@ -282,6 +284,41 @@ export interface RuntimeOptions {
   extensions?: ExtensionSpec[];
 }
 
+/** Physical image paths under images/<sessionId>/ still referenced by another live session. */
+function retainedSessionImagePaths(store: SqliteStateStore, sessionId: string): Set<string> {
+  const prefix = `images/${sessionId}/`;
+  try {
+    const rows = store.db
+      .prepare(`SELECT local_rel_path FROM image_assets WHERE substr(local_rel_path, 1, ?) = ?`)
+      .all(prefix.length, prefix) as Array<{ local_rel_path?: string }>;
+    return new Set(rows.map((r) => r.local_rel_path).filter((p): p is string => Boolean(p)));
+  } catch {
+    return new Set();
+  }
+}
+
+/** Inherited image paths outside images/<sessionId>/ that no longer have any live DB reference. */
+function unreferencedInheritedImagePaths(
+  store: SqliteStateStore,
+  sessionId: string,
+  ownedPaths: readonly string[]
+): string[] {
+  const ownPrefix = `images/${sessionId}/`;
+  const external = [...new Set(ownedPaths.filter((p) => p && !p.startsWith(ownPrefix)))];
+  const dead: string[] = [];
+  for (const rel of external) {
+    try {
+      const row = store.db
+        .prepare(`SELECT 1 FROM image_assets WHERE local_rel_path = ? LIMIT 1`)
+        .get(rel);
+      if (!row) dead.push(rel);
+    } catch {
+      /* skip */
+    }
+  }
+  return dead;
+}
+
 function roomTouchScope(session: { metadata?: Record<string, unknown> | null } | undefined, store: SqliteStateStore): { roomId: string; botId: string; turnId: string } | undefined {
   const meta = session?.metadata;
   const roomId = typeof meta?.roomId === 'string' ? meta.roomId.trim() : '';
@@ -394,6 +431,8 @@ export class RawAgentRuntime {
   private readonly backgroundJobAborts = new Map<string, AbortController>();
   private sandbox: AgentSandbox | undefined;
   private readonly sessionAbortControllers = new Map<string, AbortController>();
+  /** In-flight per-session upload AbortControllers, aborted immediately when deleteSession runs. */
+  private readonly activeUploadControllers = new Map<string, Set<AbortController>>();
   /** Tracks sessions currently in runSession() to prevent concurrent runs on the same session. */
   private readonly runningSessions = new Map<string, Promise<SessionRecord>>();
   private readonly pendingTraceWrites = new Map<string, Set<Promise<void>>>();
@@ -1003,13 +1042,54 @@ export class RawAgentRuntime {
     return this.store.getSession(sessionId);
   }
 
+  private abortSessionUploads(sessionId: string): void {
+    const set = this.activeUploadControllers.get(sessionId);
+    if (!set) return;
+    for (const ctrl of set) ctrl.abort();
+    this.activeUploadControllers.delete(sessionId);
+  }
+
+  private async trackSessionUpload<T>(
+    sessionId: string,
+    externalSignal: AbortSignal | undefined,
+    run: (signal: AbortSignal) => Promise<T>
+  ): Promise<T> {
+    const ctrl = new AbortController();
+    const onExternalAbort = () => ctrl.abort(externalSignal?.reason);
+    if (externalSignal?.aborted) ctrl.abort(externalSignal.reason);
+    else externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+    let set = this.activeUploadControllers.get(sessionId);
+    if (!set) {
+      set = new Set();
+      this.activeUploadControllers.set(sessionId, set);
+    }
+    set.add(ctrl);
+    try {
+      return await run(ctrl.signal);
+    } finally {
+      externalSignal?.removeEventListener('abort', onExternalAbort);
+      set.delete(ctrl);
+      if (set.size === 0 && this.activeUploadControllers.get(sessionId) === set) {
+        this.activeUploadControllers.delete(sessionId);
+      }
+    }
+  }
+
   deleteSession(sessionId: string): boolean {
+    this.abortSessionUploads(sessionId);
     try {
       this.cancelSession(sessionId);
     } catch {
       /* idle / already gone */
     }
-    return this.store.deleteSession(sessionId);
+    const ownedImages = this.store.listImageAssetsForSession(sessionId).map((a) => a.localRelPath);
+    const deleted = this.store.deleteSession(sessionId);
+    if (deleted) {
+      removeSessionFiles(this.stateDir, sessionId, retainedSessionImagePaths(this.store, sessionId));
+      const deadInherited = unreferencedInheritedImagePaths(this.store, sessionId, ownedImages);
+      if (deadInherited.length) removeUnreferencedImageFiles(this.stateDir, deadInherited);
+    }
+    return deleted;
   }
 
   deleteSessions(sessionIds: string[]): { deleted: string[]; missing: string[] } {
@@ -1412,6 +1492,15 @@ export class RawAgentRuntime {
     return [{type: 'text', text: '', attachmentRefs: refs}];
   }
 
+  /** Steer context for attachments and image assets (images become same-session ready attachments). */
+  steerAssetContext(
+    sessionId: string,
+    input: { attachmentIds?: string[]; imageAssetIds?: string[] }
+  ): import('@ppeng/api-types').TextPart[] {
+    const images = this.imageIngest.imageAttachmentIds(sessionId, input.imageAssetIds ?? []);
+    return this.attachmentContext(sessionId, [...(input.attachmentIds ?? []), ...images]);
+  }
+
   enqueueSteer(sessionId: string, text: string, opts?: EnqueueSteerOptions): SteerAck {
     if (opts?.replyTo) {
       if (opts.steerMode === 'subagent') throw new ValidationError('Quoted steering must target the current conversation');
@@ -1552,11 +1641,18 @@ export class RawAgentRuntime {
   }
 
   forkSession(sourceSessionId: string, opts?: { boundarySeq?: number; title?: string }) {
-    return forkSession(this.store, {
+    const result = forkSession(this.store, {
       sourceSessionId,
       boundarySeq: opts?.boundarySeq,
       title: opts?.title
     });
+    try {
+      cloneForkAssets({ store: this.store, stateDir: this.stateDir }, sourceSessionId, result.session.id);
+    } catch (err) {
+      this.store.deleteSession(result.session.id);
+      throw err;
+    }
+    return result;
   }
 
   createAgentLoop(
@@ -1584,6 +1680,11 @@ export class RawAgentRuntime {
     );
   }
 
+  /** Resolves after every queued image-retention sweep for the session (they run one at a time). */
+  flushImageRetention(sessionId: string): Promise<void> {
+    return this.imageIngest.runRetention(sessionId);
+  }
+
   /** Ingest base64 image bytes into session image store. */
   async ingestImageBase64(
     sessionId: string,
@@ -1594,7 +1695,9 @@ export class RawAgentRuntime {
 
   /** Download image from URL into session store (server-side fetch). */
   async ingestImageFromUrl(sessionId: string, imageUrl: string, signal?: AbortSignal): Promise<ImageAssetRecord> {
-    return this.imageIngest.ingestFromUrl(sessionId, imageUrl, signal);
+    return this.trackSessionUpload(sessionId, signal, (tracked) =>
+      this.imageIngest.ingestFromUrl(sessionId, imageUrl, tracked)
+    );
   }
 
   async ingestAttachmentBase64(
@@ -1606,17 +1709,22 @@ export class RawAgentRuntime {
 
   async ingestAttachmentFromUrl(
     sessionId: string,
-    input: { url: string; fileName?: string; mimeType?: string }
+    input: { url: string; fileName?: string; mimeType?: string },
+    signal?: AbortSignal
   ): Promise<{ attachment: AttachmentRecord; imageAsset?: ImageAssetRecord; statuses: AttachmentStatus[] }> {
-    return this.attachmentIngest.ingestFromUrl(sessionId, input);
+    return this.trackSessionUpload(sessionId, signal, (tracked) =>
+      this.attachmentIngest.ingestFromUrl(sessionId, input, tracked)
+    );
   }
 
   async ingestAttachmentStream(
     sessionId: string,
     request: import('node:http').IncomingMessage | NodeJS.ReadableStream,
-    meta?: { fileName?: string; mimeType?: string; declaredSize?: number; expectedSha256?: string }
+    meta?: { fileName?: string; mimeType?: string; declaredSize?: number; expectedSha256?: string; signal?: AbortSignal }
   ): Promise<{ attachment: AttachmentRecord; imageAsset?: ImageAssetRecord; statuses: AttachmentStatus[] }> {
-    return this.attachmentIngest.ingestStream(sessionId, request, meta);
+    return this.trackSessionUpload(sessionId, meta?.signal, (tracked) =>
+      this.attachmentIngest.ingestStream(sessionId, request, { ...meta, signal: tracked })
+    );
   }
 
   listSessionAttachments(sessionId: string): AttachmentRecord[] {
