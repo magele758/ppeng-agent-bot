@@ -53,18 +53,9 @@ export interface AutoCompactResult {
   summary?: string;
 }
 
-export function isContextOverflowError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
-  const s = msg.toLowerCase();
-  return (
-    /\b413\b/.test(s) ||
-    s.includes('context_length') ||
-    s.includes('prompt is too long') ||
-    s.includes('maximum context') ||
-    s.includes('payload too large') ||
-    s.includes('context window')
-  );
-}
+import { isContextOverflowError } from '../model/upstream-error.js';
+
+export { isContextOverflowError };
 
 /** Closed prefix of fold that we can replace without splitting a tool wave. */
 export function selectClosedPrefixRange(

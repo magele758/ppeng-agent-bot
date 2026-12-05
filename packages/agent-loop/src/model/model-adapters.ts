@@ -588,7 +588,17 @@ const onResponsesErrorEvent: ResponsesEventHandler = (ctx) => {
   const { parsed } = ctx;
   throw midStreamError(
     'OpenAI Responses',
-    isRecord(parsed.error) ? parsed.error : { message: parsed.message ?? parsed.error, code: parsed.code }
+    isRecord(parsed.error)
+      ? parsed.error
+      : {
+          message: parsed.message ?? parsed.error,
+          code: parsed.code,
+          ...(parsed.error !== undefined ? { error: parsed.error } : {}),
+          ...(parsed.cause !== undefined ? { cause: parsed.cause } : {}),
+          ...(parsed.status !== undefined ? { status: parsed.status } : {}),
+          ...(parsed.statusCode !== undefined ? { statusCode: parsed.statusCode } : {}),
+          ...(typeof parsed.type === 'string' && parsed.type !== 'error' ? { type: parsed.type } : {}),
+        }
   );
 };
 
@@ -615,10 +625,15 @@ function handleResponsesStreamEvent(
   parsed: Record<string, unknown>,
   agg: ResponsesStreamAgg,
   onChunk: (chunk: ModelStreamChunk) => void,
-  env: NodeJS.ProcessEnv
+  env: NodeJS.ProcessEnv,
+  sseEvent?: string
 ): void {
   const typ = typeof parsed.type === 'string' ? parsed.type : '';
-  const handler = Object.hasOwn(RESPONSES_STREAM_HANDLERS, typ) ? RESPONSES_STREAM_HANDLERS[typ] : undefined;
+  const handler = Object.hasOwn(RESPONSES_STREAM_HANDLERS, typ)
+    ? RESPONSES_STREAM_HANDLERS[typ]
+    : sseEvent === 'error'
+      ? onResponsesErrorEvent
+      : undefined;
   const handled = handler ? handler({ parsed, agg, onChunk }) : false;
   if (!handled && typ.startsWith('response.') && llmPromptDebugEnabled(env)) {
     responsesStreamLog.debug('unhandled responses stream event type', { type: typ });
@@ -677,13 +692,13 @@ async function readResponsesStream(
     terminalResponse: null,
     terminated: false
   };
-  await readSseData(body, (data) => {
+  await readSseData(body, (data, eventName) => {
     if (data === '[DONE]') {
       agg.terminated = true;
       return;
     }
     const parsed = parseSseJson(data);
-    if (parsed) handleResponsesStreamEvent(parsed, agg, onChunk, env);
+    if (parsed) handleResponsesStreamEvent(parsed, agg, onChunk, env, eventName);
   });
   return finishResponsesStream(agg);
 }
@@ -802,15 +817,27 @@ async function readChatStream(
  * Feeds each SSE `data:` payload to `onData`. If `onData` throws (a mid-stream
  * error event), the body is cancelled so the upstream connection is released.
  */
-async function readSseData(body: ReadableStream<Uint8Array>, onData: (data: string) => void): Promise<void> {
+async function readSseData(
+  body: ReadableStream<Uint8Array>,
+  onData: (data: string, eventName: string) => void
+): Promise<void> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
+  let currentEvent = '';
   const flush = (line: string) => {
     const trimmed = line.trim();
+    if (!trimmed) {
+      currentEvent = '';
+      return;
+    }
+    if (trimmed.startsWith('event:')) {
+      currentEvent = trimmed.slice(6).trim();
+      return;
+    }
     if (!trimmed.startsWith('data:')) return;
     const data = trimmed.slice(5).trim();
-    if (data) onData(data);
+    if (data) onData(data, currentEvent);
   };
   try {
     while (true) {

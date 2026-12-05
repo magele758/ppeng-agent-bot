@@ -29,8 +29,8 @@ export class UpstreamHttpError extends Error {
 export class UpstreamStreamError extends Error {
   readonly code?: string;
 
-  constructor(message: string, code?: string) {
-    super(message);
+  constructor(message: string, code?: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = 'UpstreamStreamError';
     if (code) this.code = code;
   }
@@ -82,7 +82,8 @@ function describeStreamError(raw: unknown): { message: string; code?: string } {
 /** Error object a provider put in a 200 stream (`{"error": {...}}` / `response.error`). */
 export function midStreamError(provider: string, raw: unknown): UpstreamStreamError {
   const { message, code } = describeStreamError(raw);
-  return new UpstreamStreamError(`${provider} stream error${code ? ` (${code})` : ''}: ${message}`, code);
+  const options = raw && typeof raw === 'object' ? { cause: raw } : undefined;
+  return new UpstreamStreamError(`${provider} stream error${code ? ` (${code})` : ''}: ${message}`, code, options);
 }
 
 /** Body ended without the provider's completion marker: treat as a dropped connection. */
@@ -91,4 +92,126 @@ export function prematureStreamEnd(provider: string, marker: string): UpstreamSt
     `${provider} stream ended before completion (connection closed without ${marker})`,
     'stream_incomplete'
   );
+}
+
+const MAX_ERROR_CHAIN_DEPTH = 12;
+
+function errorHttpStatus(err: unknown, depth = 0, seen = new Set<object>()): number | undefined {
+  if (!err || typeof err !== 'object' || depth > MAX_ERROR_CHAIN_DEPTH || seen.has(err)) return undefined;
+  seen.add(err);
+  const rec = err as Record<string, unknown>;
+  for (const key of ['status', 'statusCode']) {
+    const val = rec[key];
+    if (typeof val === 'number' && Number.isFinite(val)) return val;
+    if (typeof val === 'string' && /^\d{3}$/.test(val.trim())) return Number(val.trim());
+  }
+  if (rec.response && typeof rec.response === 'object') {
+    const nested = errorHttpStatus(rec.response, depth + 1, seen);
+    if (nested !== undefined) return nested;
+  }
+  if (rec.error && typeof rec.error === 'object') {
+    const nested = errorHttpStatus(rec.error, depth + 1, seen);
+    if (nested !== undefined) return nested;
+  }
+  if ('cause' in rec) return errorHttpStatus(rec.cause, depth + 1, seen);
+  return undefined;
+}
+
+function collectErrorTexts(
+  err: unknown,
+  depth = 0,
+  seen = new Set<object>(),
+  out: string[] = []
+): string[] {
+  if (err === null || err === undefined || depth > MAX_ERROR_CHAIN_DEPTH) return out;
+  if (typeof err === 'string') {
+    if (err.trim()) out.push(err);
+    return out;
+  }
+  if (typeof err !== 'object' || seen.has(err)) return out;
+  seen.add(err);
+  if (err instanceof Error && err.message.trim()) {
+    out.push(err.message);
+  }
+  const rec = err as Record<string, unknown>;
+  for (const key of ['code', 'type', 'message']) {
+    const val = rec[key];
+    if (typeof val === 'string' && val.trim() && !(err instanceof Error && key === 'message')) {
+      out.push(val);
+    }
+  }
+  if (typeof rec.error === 'string' && rec.error.trim()) {
+    out.push(rec.error);
+  } else if (rec.error && typeof rec.error === 'object') {
+    collectErrorTexts(rec.error, depth + 1, seen, out);
+  }
+  if ('cause' in rec && rec.cause !== err) {
+    collectErrorTexts(rec.cause, depth + 1, seen, out);
+  }
+  return out;
+}
+
+function collectErrorMessages(
+  err: unknown,
+  depth = 0,
+  seen = new Set<object>(),
+  out: string[] = []
+): string[] {
+  if (err === null || err === undefined || depth > MAX_ERROR_CHAIN_DEPTH) return out;
+  if (typeof err === 'string') {
+    if (err.trim()) out.push(err);
+    return out;
+  }
+  if (typeof err !== 'object' || seen.has(err)) return out;
+  seen.add(err);
+  if (err instanceof Error && err.message.trim()) {
+    out.push(err.message);
+  }
+  const rec = err as Record<string, unknown>;
+  if (!(err instanceof Error) && typeof rec.message === 'string' && rec.message.trim()) {
+    out.push(rec.message);
+  }
+  if (typeof rec.error === 'string' && rec.error.trim()) {
+    out.push(rec.error);
+  } else if (rec.error && typeof rec.error === 'object') {
+    collectErrorMessages(rec.error, depth + 1, seen, out);
+  }
+  if ('cause' in rec && rec.cause !== err) {
+    collectErrorMessages(rec.cause, depth + 1, seen, out);
+  }
+  return out;
+}
+
+const EXPLICIT_HTTP_STATUS_RE =
+  /(?:^|[\s(])(?:http(?:\/[\d.]+)?(?:\s+(?:status|error))?|status(?:\s+code)?|failed\s+with)\s*[:=]?\s*([1-5]\d{2})\b|^([1-5]\d{2})(?:\s|$|[:,-])/i;
+
+/**
+ * Recognizes context/payload overflow errors across structured HTTP 413 statuses,
+ * explicit HTTP 413 status prefixes/fields (e.g. `HTTP 413`, `HTTP error 413`),
+ * SSE error codes/types across nested `error`/`cause` chains, plain-object messages,
+ * and provider overflow phrases, without misclassifying stray "413" substrings in
+ * non-413 HTTP errors, URL query params, or request IDs.
+ */
+export function isContextOverflowError(err: unknown): boolean {
+  const status = errorHttpStatus(err);
+  if (status === 413) return true;
+  const texts = collectErrorTexts(err);
+  const combined = texts.join(' ').toLowerCase();
+  if (
+    combined.includes('context_length') ||
+    combined.includes('context length exceeded') ||
+    combined.includes('prompt is too long') ||
+    combined.includes('maximum context') ||
+    combined.includes('payload too large') ||
+    combined.includes('context window') ||
+    combined.includes('exceeds token limit')
+  ) {
+    return true;
+  }
+  if (status !== undefined && status !== 413) return false;
+  for (const msg of collectErrorMessages(err)) {
+    const match = EXPLICIT_HTTP_STATUS_RE.exec(msg);
+    if (match) return (match[1] ?? match[2]) === '413';
+  }
+  return false;
 }

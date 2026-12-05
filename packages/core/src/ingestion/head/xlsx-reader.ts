@@ -452,6 +452,77 @@ async function* searchableRows(
   yield* original(start);
 }
 
+function matchXlsxRow(
+  item: AttachmentSearchItemInput,
+  sheetName: string,
+  row: XlsxRow,
+  header: { number?: number; columns: string[] },
+  cols: number[] | undefined,
+  args: AttachmentSearchArgs,
+  scan: SearchScan
+): void {
+  if (args.where?.length && (row.number === header.number || !scan.where(header.columns, Array.from(row.cells, asText)))) {
+    return;
+  }
+  const indices = cols ?? Object.keys(row.cells).map(Number);
+  const values = indices.map((index) => row.cells[index]);
+  const text = tsv(values);
+  const hit = args.query ? values.findIndex((value) => value !== undefined && scan.query(asText(value))) : -1;
+  if (hit < 0 && !scan.query(text)) return;
+  scan.matches.push({
+    id: item.id, fileName: item.fileName, sheet: sheetName, row: row.number,
+    ...(hit >= 0 ? { cell: `${columnLetters(indices[hit]!)}${row.number}` } : {}),
+    preview: previewSlice(text, 500)
+  });
+}
+
+async function resolveSheetSearchColumns(
+  args: AttachmentSearchArgs,
+  orig: (start: number, batch: number) => AsyncGenerator<XlsxRow>,
+  size: SheetPosition
+): Promise<{ skip: true } | { skip: false; header: { number?: number; columns: string[] }; cols: number[] | undefined }> {
+  const needsHeader = Boolean(args.where?.length) || Array.isArray(args.columns);
+  const header = needsHeader ? await firstHeader(orig(1, 1), undefined, () => size.cols ?? 0) : { columns: [] };
+  try {
+    return { skip: false, header, cols: selectColumns(args.columns, header.columns) };
+  } catch (error) {
+    if (args.sheet !== undefined || !Array.isArray(args.columns)) throw error;
+    // Sheet schemas can differ. Continue looking for the named columns on the other sheets.
+    return { skip: true };
+  }
+}
+
+async function searchXlsxSheet(
+  zip: ZipArchive,
+  strings: ZipEntry | undefined,
+  item: AttachmentSearchItemInput,
+  sheet: WorkbookSheet,
+  first: number,
+  args: AttachmentSearchArgs,
+  scan: SearchScan,
+  setResume: (next: SearchPosition) => void
+): Promise<SearchPosition | undefined> {
+  const size: SheetPosition = {};
+  const orig = (start: number, batch: number) => resolvedRows(zip, strings,
+    selectedRows(rawRows(zip, sheet, size, Infinity, scan.signal), start), scan.signal, batch);
+  const plan = await resolveSheetSearchColumns(args, orig, size);
+  if (plan.skip) return undefined;
+  const cache = await getDerivedSheet(item, sheet.index, false, () => orig(1, BATCH_ROWS)).catch(() => undefined);
+  try {
+    for await (const row of searchableRows(cache, first, scan.signal, (start) => orig(start, BATCH_ROWS))) {
+      const current = { sheet: sheet.index, row: row.number };
+      setResume(current);
+      if (scanExhausted(scan)) return current;
+      setResume({ sheet: sheet.index, row: row.number + 1 });
+      scan.rows++;
+      matchXlsxRow(item, sheet.name, row, plan.header, plan.cols, args, scan);
+    }
+  } finally {
+    scan.bytes += size.bytes ?? 0;
+  }
+  return undefined;
+}
+
 export async function searchXlsx(
   item: AttachmentSearchItemInput, args: AttachmentSearchArgs, position: SearchPosition, scan: SearchScan
 ): Promise<SearchPosition | undefined> {
@@ -466,44 +537,8 @@ export async function searchXlsx(
       const first = sheet.index === resume.sheet ? resume.row : 1;
       resume = { sheet: sheet.index, row: first };
       if (scanExhausted(scan)) return resume;
-      const size: SheetPosition = {};
-      const orig = (start: number, batch: number) => resolvedRows(zip, strings,
-        selectedRows(rawRows(zip, sheet, size, Infinity, scan.signal), start), scan.signal, batch);
-      const filterColumns = Boolean(args.where?.length);
-      const header = filterColumns || Array.isArray(args.columns)
-        ? await firstHeader(orig(1, 1), undefined, () => size.cols ?? 0)
-        : { columns: [] };
-      let cols: number[] | undefined;
-      try {
-        cols = selectColumns(args.columns, header.columns);
-      } catch (error) {
-        if (args.sheet !== undefined || !Array.isArray(args.columns)) throw error;
-        // Sheet schemas can differ. Continue looking for the named columns on the other sheets.
-        resume = { sheet: sheet.index + 1, row: 1 };
-        continue;
-      }
-      const cache = await getDerivedSheet(item, sheet.index, false, () => orig(1, BATCH_ROWS)).catch(() => undefined);
-      try {
-        for await (const row of searchableRows(cache, first, scan.signal, (start) => orig(start, BATCH_ROWS))) {
-          resume = { sheet: sheet.index, row: row.number };
-          if (scanExhausted(scan)) return resume;
-          resume.row++;
-          scan.rows++;
-          if (filterColumns && (row.number === header.number || !scan.where(header.columns, Array.from(row.cells, asText)))) continue;
-          const indices = cols ?? Object.keys(row.cells).map(Number);
-          const values = indices.map((index) => row.cells[index]);
-          const text = tsv(values);
-          const hit = args.query ? values.findIndex((value) => value !== undefined && scan.query(asText(value))) : -1;
-          if (hit < 0 && !scan.query(text)) continue;
-          scan.matches.push({
-            id: item.id, fileName: item.fileName, sheet: sheet.name, row: row.number,
-            ...(hit >= 0 ? { cell: `${columnLetters(indices[hit]!)}${row.number}` } : {}),
-            preview: previewSlice(text, 500)
-          });
-        }
-      } finally {
-        scan.bytes += size.bytes ?? 0;
-      }
+      const stopped = await searchXlsxSheet(zip, strings, item, sheet, first, args, scan, (next) => { resume = { sheet: next.sheet ?? sheet.index, row: next.row ?? first }; });
+      if (stopped) return stopped;
       resume = { sheet: sheet.index + 1, row: 1 };
     }
     return undefined;

@@ -7,6 +7,10 @@ import { realpathSync, existsSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import type { RunContext } from '../types.js';
+import {
+  decideForkSiblingFileRead,
+  type ForkSiblingFileFacts
+} from '../bots/fork-sibling-isolation.js';
 
 export const ATTACHMENT_VIRTUAL_PREFIX = '@attachments';
 export const ATTACHMENT_WRITE_REFUSAL = '@attachments/ paths are read-only.';
@@ -136,6 +140,32 @@ export function physicalStateRefusal(
   return within(ownRoot, target) && target !== attachmentsRoot ? undefined : ATTACHMENT_CROSS_SESSION_REFUSAL;
 }
 
+/** Sub-agents may still read a parent, own, or explicitly shared attachment tree. */
+function forkOverridesPhysicalRead(facts: ForkSiblingFileFacts, absPath: string): boolean {
+  const decision = decideForkSiblingFileRead(facts, absPath);
+  return (
+    decision.allow &&
+    (decision.kind === 'parent-attachment' || decision.kind === 'own' || decision.kind === 'shared')
+  );
+}
+
+/**
+ * Same physical guard as `physicalStateRefusal`, but a fork inheritance decision of
+ * `parent-attachment`, `own`, or `shared` may override a *read* refusal.
+ * Writes stay refused. `not-subtask` must not override, or a parent chat could
+ * read another session's attachments.
+ */
+export function physicalStateRefusalForReader(
+  context: Pick<RunContext, 'session' | 'stateDir'>,
+  absPath: string,
+  mode: 'read' | 'write',
+  facts?: ForkSiblingFileFacts
+): string | undefined {
+  const refusal = physicalStateRefusal(context, absPath, mode);
+  if (!refusal || mode === 'write' || !facts) return refusal;
+  return forkOverridesPhysicalRead(facts, absPath) ? undefined : refusal;
+}
+
 export function isAttachmentStorageFile(
   context: Pick<RunContext, 'stateDir'>,
   absPath: string
@@ -148,24 +178,26 @@ export function isAttachmentStorageFile(
 export function filterAttachmentGrepOutput(
   context: Pick<RunContext, 'session' | 'stateDir'>,
   content: string,
-  cwd: string
+  cwd: string,
+  facts?: ForkSiblingFileFacts
 ): string {
   if (!context.stateDir || !content) return content;
   return content
     .split('\n')
-    .filter((line) => !isBlockedGrepLine(context, line, cwd))
+    .filter((line) => !isBlockedGrepLine(context, line, cwd, facts))
     .join('\n');
 }
 
 function isBlockedGrepLine(
   context: Pick<RunContext, 'session' | 'stateDir'>,
   line: string,
-  cwd: string
+  cwd: string,
+  facts?: ForkSiblingFileFacts
 ): boolean {
   const sepIdx = line.search(/[:-]\d+[:-]/);
   if (sepIdx <= 0) return false;
   const candidate = resolve(cwd, line.slice(0, sepIdx));
-  return Boolean(physicalStateRefusal(context, candidate, 'read'));
+  return Boolean(physicalStateRefusalForReader(context, candidate, 'read', facts));
 }
 
 /**
