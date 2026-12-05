@@ -312,12 +312,68 @@ test('a recreated canonical chat is auto again, and keeps the saved turn cap and
   const host = facadeHost(store);
   const bot = createBot(host, { name: 'Recreate' });
   const catalog = [{ name: 'bash' }];
-  updateBot(host, bot.id, { maxTurns: 96, allowedTools: ['bash'] }, { toolCatalog: catalog });
+  updateBot(
+    host,
+    bot.id,
+    { maxTurns: 96, allowedTools: ['bash'], thinkingEffort: 'high' },
+    { toolCatalog: catalog }
+  );
   const userChat = openBot(host, bot.id, { userId: 'user_r' });
   const session = store.getSession(userChat.sessionId);
   assert.equal(session.metadata.permissionMode, 'auto');
   assert.equal(session.metadata.maxTurns, 96);
   assert.deepEqual(session.metadata.allowedTools, ['bash']);
+  assert.equal(session.metadata.thinkingEffort, 'high');
+  store.db.close();
+});
+
+test('session allowlist still exposes chat attachment tools when this session has sent files [AC:unlimited-file-multiturn-extract#AC-6]', () => {
+  const store = tempStore();
+  const stub = (name) => ({
+    name,
+    description: name,
+    inputSchema: { type: 'object' },
+    approvalMode: 'never',
+    sideEffectLevel: 'none',
+    async execute() {
+      return { ok: true, content: '' };
+    }
+  });
+  const tools = ['read_file', 'bash', 'read_chat_attachment', 'search_chat_attachment'].map(stub);
+  const agent = {
+    id: 'persona',
+    name: 'persona',
+    role: 'assistant',
+    instructions: '',
+    capabilities: []
+  };
+  const withFiles = store.createSession({
+    title: 'with-files',
+    mode: 'chat',
+    agentId: 'persona',
+    metadata: { allowedTools: ['read_file'] }
+  });
+  const bare = store.createSession({
+    title: 'bare',
+    mode: 'chat',
+    agentId: 'persona',
+    metadata: { allowedTools: ['read_file'] }
+  });
+  const settingsStore = {
+    listSentAttachments(sessionId) {
+      return sessionId === withFiles.id ? [{ id: 'att-1' }] : [];
+    }
+  };
+  const names = (session) =>
+    authorizeToolsForSession({ env: {}, tools, agent, session, settingsStore })
+      .tools.map((tool) => tool.name)
+      .sort();
+  assert.deepEqual(names(store.getSession(withFiles.id)), [
+    'read_chat_attachment',
+    'read_file',
+    'search_chat_attachment'
+  ]);
+  assert.deepEqual(names(store.getSession(bare.id)), ['read_file'], '没有已发送附件时不放行');
   store.db.close();
 });
 
