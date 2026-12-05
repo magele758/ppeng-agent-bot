@@ -1061,6 +1061,28 @@ async function summarizeBotRange(
   return finishBotSummary(host, context, pass, range, trimmed, prunedTailOriginals, selected.hasPostUserSpan, opts);
 }
 
+function emptySummaryLongTerm(adapterName: string, trimmed?: string): string | undefined {
+  return trimmed !== undefined && adapterName !== 'heuristic' ? trimmed : undefined;
+}
+
+function chooseFallbackResult(fallback: BotCompactResult, priorPruned: BotCompactResult | undefined): BotCompactResult {
+  return fallback.replaced ? fallback : (priorPruned ?? fallback);
+}
+
+async function fallbackEmptyBotSummary(
+  host: CompactHost,
+  session: SessionRecord,
+  fit: number,
+  trimmed: string | undefined,
+  priorPruned: BotCompactResult | undefined,
+  opts?: CompactOptions
+): Promise<BotCompactResult> {
+  // The initial empty response follows the same lease check as a failed request.
+  if (trimmed === undefined && !renewBotSummaryLease(opts)) return priorPruned ?? {};
+  const fallback = await pruneAndShrinkToFit(host, session, fit, true, opts);
+  return chooseFallbackResult(fallback, priorPruned);
+}
+
 async function recoverEmptyBotSummary(
   host: CompactHost,
   context: RunContext,
@@ -1071,17 +1093,13 @@ async function recoverEmptyBotSummary(
   trimmed?: string
 ): Promise<BotCompactResult> {
   const { adapter, session, fit, tier } = pass;
-  const longTermSummary = trimmed !== undefined && adapter.name !== 'heuristic' ? trimmed : undefined;
-  persistBotCompactLong(host, context, range.older, longTermSummary);
+  persistBotCompactLong(host, context, range.older, emptySummaryLongTerm(adapter.name, trimmed));
   void host.emitTrace(session.id, {
     kind: 'compact_skipped',
     payload: { reason: 'empty_summary', tier }
   });
   if (fit === undefined) return priorPruned ?? {};
-  // The initial empty response follows the same lease check as a failed request.
-  if (trimmed === undefined && !renewBotSummaryLease(opts)) return priorPruned ?? {};
-  const fallback = await pruneAndShrinkToFit(host, session, fit, true, opts);
-  return fallback.replaced ? fallback : (priorPruned ?? fallback);
+  return fallbackEmptyBotSummary(host, session, fit, trimmed, priorPruned, opts);
 }
 
 type BotSummaryDraft = { capped: string; summaryText: string };
@@ -1509,6 +1527,56 @@ function maxSummaryCharsForRoom(roomTokens: number): number {
   return roomTokens <= 4 ? 0 : (roomTokens - 4) * 4;
 }
 
+function fitFullNoticeSummary(
+  cleanBody: string,
+  limit: number,
+  shortSource: string,
+  spanMessages?: readonly SessionMessage[],
+  earliestSeq?: number
+): { capped: string; summaryText: string } | undefined {
+  if (spanMessages && spanMessages.length > 0) {
+    const bounded = boundedSourceSummary(
+      cleanBody,
+      spanMessages,
+      limit - HISTORICAL_SUMMARY_NOTICE.length,
+      earliestSeq
+    );
+    const hasPointer = !shortSource || bounded.text.includes(shortSource);
+    if (bounded.summary.trim() && hasPointer && HISTORICAL_SUMMARY_NOTICE.length + bounded.text.length <= limit) {
+      return { capped: bounded.summary, summaryText: HISTORICAL_SUMMARY_NOTICE + bounded.text };
+    }
+  }
+  if (!shortSource) {
+    const capped = clipWithEllipsis(cleanBody, limit - HISTORICAL_SUMMARY_NOTICE.length);
+    return { capped, summaryText: HISTORICAL_SUMMARY_NOTICE + capped };
+  }
+  return undefined;
+}
+
+function fitShortSourceStub(
+  cleanBody: string,
+  limit: number,
+  shortSource: string
+): { capped: string; summaryText: string } | undefined {
+  const stubWithSource = `${COMPACT_STUB_HEADER}\n${shortSource}`;
+  const compactWithSource = `[${shortSource} Use history_search]`;
+  if (limit >= stubWithSource.length + 14) {
+    const bodyRoom = limit - COMPACT_STUB_HEADER.length - 1 - shortSource.length - 2;
+    const capped = clipWithEllipsis(cleanBody, bodyRoom);
+    return { capped, summaryText: `${COMPACT_STUB_HEADER}\n${capped}\n\n${shortSource}` };
+  }
+  if (limit >= stubWithSource.length) {
+    return { capped: 'Earlier history compacted.', summaryText: stubWithSource };
+  }
+  if (limit >= compactWithSource.length) {
+    return { capped: 'Earlier history compacted.', summaryText: compactWithSource };
+  }
+  if (limit >= shortSource.length) {
+    return { capped: 'Earlier history compacted.', summaryText: shortSource };
+  }
+  return undefined;
+}
+
 /** Strict-length summary formatter (`summaryText.length <= maxChars`) for tight fit targets. */
 function fitSummaryTextToChars(
   body: string,
@@ -1522,40 +1590,12 @@ function fitSummaryTextToChars(
   const cleanBody = body.trim() || 'Earlier history compacted.';
   const fullNoticeMin = HISTORICAL_SUMMARY_NOTICE.length + (shortSource ? shortSource.length + 18 : 32);
   if (limit >= fullNoticeMin) {
-    if (spanMessages && spanMessages.length > 0) {
-      const bounded = boundedSourceSummary(
-        cleanBody,
-        spanMessages,
-        limit - HISTORICAL_SUMMARY_NOTICE.length,
-        earliestSeq
-      );
-      const hasPointer = !shortSource || bounded.text.includes(shortSource);
-      if (bounded.summary.trim() && hasPointer && HISTORICAL_SUMMARY_NOTICE.length + bounded.text.length <= limit) {
-        return { capped: bounded.summary, summaryText: HISTORICAL_SUMMARY_NOTICE + bounded.text };
-      }
-    }
-    if (!shortSource) {
-      const capped = clipWithEllipsis(cleanBody, limit - HISTORICAL_SUMMARY_NOTICE.length);
-      return { capped, summaryText: HISTORICAL_SUMMARY_NOTICE + capped };
-    }
+    const full = fitFullNoticeSummary(cleanBody, limit, shortSource, spanMessages, earliestSeq);
+    if (full) return full;
   }
   if (shortSource) {
-    const stubWithSource = `${COMPACT_STUB_HEADER}\n${shortSource}`;
-    const compactWithSource = `[${shortSource} Use history_search]`;
-    if (limit >= stubWithSource.length + 14) {
-      const bodyRoom = limit - COMPACT_STUB_HEADER.length - 1 - shortSource.length - 2;
-      const capped = clipWithEllipsis(cleanBody, bodyRoom);
-      return { capped, summaryText: `${COMPACT_STUB_HEADER}\n${capped}\n\n${shortSource}` };
-    }
-    if (limit >= stubWithSource.length) {
-      return { capped: 'Earlier history compacted.', summaryText: stubWithSource };
-    }
-    if (limit >= compactWithSource.length) {
-      return { capped: 'Earlier history compacted.', summaryText: compactWithSource };
-    }
-    if (limit >= shortSource.length) {
-      return { capped: 'Earlier history compacted.', summaryText: shortSource };
-    }
+    const stub = fitShortSourceStub(cleanBody, limit, shortSource);
+    if (stub) return stub;
   }
   if (limit >= COMPACT_STUB_HEADER.length + 13) {
     const capped = clipWithEllipsis(cleanBody, limit - COMPACT_STUB_HEADER.length - 1);
