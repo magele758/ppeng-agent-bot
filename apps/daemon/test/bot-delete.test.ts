@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {RawAgentRuntime, resolveBotPrincipal, RoutineRunStore} from '@ppeng/agent-core';
+import {BotGoalService, RawAgentRuntime, resolveBotPrincipal, RoutineRunStore, ValidationError} from '@ppeng/agent-core';
 import {deleteBotPreservingHistory} from '../dist/bot-delete.js';
 
 function fixture(){
@@ -40,5 +40,21 @@ test('运行中拒绝删除 [AC:bot-delete#AC-2]',()=>{
  f.runtime.store.updateSession(bot.canonicalSessionId,{status:'running'});
  assert.throws(()=>deleteBotPreservingHistory(f.runtime,bot.id),/running/i);
  assert.ok(f.runtime.store.getBot(bot.id));
+ }finally{f.close();}
+});
+test('空闲会话上的等待或运行 Goal 拒绝删除 [AC:goal-schedule-concurrency-hardening#AC-6]',()=>{
+ const f=fixture();try{
+  for (const status of ['waiting','running']) {
+   const bot=f.runtime.createBot({name:status});
+   const service=new BotGoalService(f.runtime.store);
+   const goal=service.create({botId:bot.id,sessionId:bot.canonicalSessionId,title:status,objective:status});
+   const snap=f.runtime.store.getDaemonControl(`bot_goals:${bot.id}`);
+   snap.goals.find((item)=>item.id===goal.id).status=status;
+   f.runtime.store.setDaemonControl(`bot_goals:${bot.id}`,snap);
+   assert.equal(f.runtime.store.getSession(bot.canonicalSessionId)?.status,'idle');
+   assert.throws(()=>deleteBotPreservingHistory(f.runtime,bot.id),(error)=>error instanceof ValidationError && /running or unresolved work/.test(error.message));
+   assert.ok(f.runtime.store.getBot(bot.id));
+   assert.equal(service.get(bot.id,goal.id)?.status,status);
+  }
  }finally{f.close();}
 });

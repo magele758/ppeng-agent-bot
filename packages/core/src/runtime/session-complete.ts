@@ -28,15 +28,25 @@ export interface SessionCompleteHost {
   mergeSessionMetadata(sessionId: string, patch: Record<string, unknown>): SessionRecord;
 }
 
+function applyTurnOutcome(host: SessionCompleteHost, session: SessionRecord, nextStatus: SessionRecord['status']): SessionRecord {
+  host.store.assertCurrentWriter(session.id);
+  applyEvolvingPositiveFeedback(process.env, host.store, session.id);
+  return host.store.updateSession(session.id, { status: nextStatus });
+}
+
+function commitTurnOutcome(host: SessionCompleteHost, session: SessionRecord): SessionRecord {
+  const nextStatus = session.mode === 'task' ? 'completed' : 'idle';
+  return host.store.transaction(() => applyTurnOutcome(host, session, nextStatus));
+}
+
 export async function handleTurnCompletion(
   host: SessionCompleteHost,
   session: SessionRecord,
   agent: { id: string },
   task?: TaskRecord
 ): Promise<SessionRecord> {
-  applyEvolvingPositiveFeedback(process.env, host.store, session.id);
-  const nextStatus = session.mode === 'task' ? 'completed' : 'idle';
-  const updated = host.store.updateSession(session.id, { status: nextStatus });
+  host.store.assertCurrentWriter(session.id);
+  const updated = commitTurnOutcome(host, session);
   if (workingLogEnabled(process.env)) {
     const outcomeText = getLatestAssistantText(host.store, session.id);
     if (outcomeText?.trim()) {
@@ -46,7 +56,7 @@ export async function handleTurnCompletion(
       });
     }
   }
-  if (task && nextStatus === 'completed') {
+  if (task && updated.status === 'completed') {
     const latestText = getLatestAssistantText(host.store, session.id);
     host.store.updateTask(task.id, {
       status: 'completed',
