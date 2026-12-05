@@ -1,7 +1,7 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 492,
+    "implemented": 493,
     "approved": 3,
     "draft": 13,
     "retired": 6
@@ -685,6 +685,13 @@
       "requirement": "这个列表里的icon，还是保持一定的活性，不要呆着不动，让他活泼点，动作多点",
       "verificationStage": "software",
       "file": "acceptance/bot-list-idle-motion.yaml"
+    },
+    {
+      "id": "bot-memory-continuity-isolation",
+      "title": "Bot 记忆连续性与子代理隔离",
+      "requirement": "PR1: Bot 记忆跨流续写、跨压缩召回连续性，以及具名/无主无身份子代理的严格 session-bound 隔离。",
+      "verificationStage": "software",
+      "file": "acceptance/bot-memory-continuity-isolation.yaml"
     },
     {
       "id": "bot-message-name",

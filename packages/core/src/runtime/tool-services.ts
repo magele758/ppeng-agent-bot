@@ -31,6 +31,12 @@ import { persistActiveSkillManifest } from '../skills/skill-manifest-gate.js';
 import type { SkillManifest } from '../skills/skill-manifest.js';
 import { primaryWorkspacePath } from '../workspace/index.js';
 import { loadForkSiblingFileFacts, recordForkSiblingWrite } from '../bots/fork-sibling-isolation.js';
+import { sharedMemoryVisible } from '../bots/shared-context-isolation.js';
+import { subagentMemorySessionIds } from '../memory/bot-memory-scope.js';
+import { agentScopeToSession, memoryBackendFromEnv, sessionScopeToAgent } from '../memory/memory-backend.js';
+import { lexicalOverlapScore } from '../memory/memory-semantic-merge.js';
+import type { AgentMemory, MemoryFilter } from '../memory/types.js';
+import { resolveAgentMemoryFilter } from '../tools/memory-tools.js';
 
 export interface ToolServicesHost {
   store: SqliteStateStore;
@@ -81,6 +87,98 @@ export interface ToolServicesHost {
     options?: { isolation?: unknown }
   ) => Promise<BackgroundJobRecord>;
   compactContext?: (context: RunContext, opts?: { force?: boolean }) => Promise<string>;
+}
+
+const SESSION_PREFETCH_SCOPES = ['session.scratch', 'session.long'] as const;
+const DURABLE_PREFETCH_SCOPES = ['user.memory', 'team.memory', 'project.memory'] as const;
+
+function interleaveMemoryLists(lists: AgentMemory[][]): AgentMemory[] {
+  const result: AgentMemory[] = [];
+  const longest = Math.max(0, ...lists.map(rows => rows.length));
+  for (let index = 0; index < longest; index++) {
+    for (const rows of lists) {
+      const row = rows[index];
+      if (row) result.push(row);
+    }
+  }
+  return result;
+}
+
+function readLegacyPrefetchMemory(
+  store: SqliteStateStore, scope: 'scratch' | 'long', sessionId: string, limit: number, query?: string
+): AgentMemory[] {
+  return store.listSessionMemoryByRelevance(sessionId, scope)
+    .filter(row => !query || lexicalOverlapScore(`${row.key} ${row.value}`, query) > 0)
+    .slice(0, limit)
+    .map(row => ({
+      ...row,
+      scope: sessionScopeToAgent(scope),
+      namespace: 'default',
+      importance: row.importance ?? 0.5,
+      confidence: 'medium',
+      accessCount: row.accessCount ?? 0,
+      createdAt: row.updatedAt
+    }));
+}
+
+function readPrefetchMemory(
+  store: SqliteStateStore, filter: MemoryFilter
+): AgentMemory[] {
+  const memory = store.agentMemory();
+  const sessionScope = agentScopeToSession(filter.scope ?? '');
+  const { sessionId, limit = 20, query } = filter;
+  if (!sessionScope || !sessionId) return memory.search(filter);
+
+  const backend = memoryBackendFromEnv();
+  if (backend === 'session') return readLegacyPrefetchMemory(store, sessionScope, sessionId, limit, query);
+  const rows = memory.search(filter);
+  if (rows.length || backend !== 'dual') return rows;
+  // The legacy side of the dual backend is a fallback only when this scope has no agent-memory rows.
+  if (query && memory.search({ ...filter, query: undefined, limit: 1 }).length) return [];
+  return readLegacyPrefetchMemory(store, sessionScope, sessionId, limit, query);
+}
+
+function prefetchCandidates(
+  store: SqliteStateStore,
+  filtersByScope: MemoryFilter[][],
+  limit: number,
+  query?: string
+): AgentMemory[] {
+  const scopes = filtersByScope.map(filters => interleaveMemoryLists(filters.map(filter =>
+    readPrefetchMemory(store, { ...filter, query, limit, orderBy: 'importance' })
+      .filter(row => sharedMemoryVisible(store, row))
+  )));
+  return interleaveMemoryLists(scopes);
+}
+
+function isContinuityMemory(row: AgentMemory): boolean {
+  return row.scope !== 'session.long' || row.source === 'compact' || row.key.startsWith('compact:') || row.importance >= 0.7;
+}
+
+function prefetchMemory(
+  store: SqliteStateStore,
+  input: { sessionId: string; query?: string; limit?: number }
+): AgentMemory[] {
+  const session = store.getSession(input.sessionId);
+  if (!session) return [];
+  const sessionIds = subagentMemorySessionIds(session, store);
+  const sessionFilters = SESSION_PREFETCH_SCOPES.map(scope =>
+    sessionIds.map(sessionId => ({ scope, sessionId }))
+  );
+  const durableFilter = resolveAgentMemoryFilter({ session }, store);
+  const durableFilters = DURABLE_PREFETCH_SCOPES.map(scope => [{ ...durableFilter, scope }]);
+  const limit = input.limit ?? 20;
+  const scopeLimit = Math.ceil(limit / (SESSION_PREFETCH_SCOPES.length + DURABLE_PREFETCH_SCOPES.length)) + 2;
+  const query = input.query?.trim();
+  const matches = prefetchCandidates(store, [...sessionFilters, ...durableFilters], scopeLimit, query);
+  if (!query || matches.length >= limit) return matches.slice(0, limit);
+
+  // Preserve matching items first, then retain decisions that no longer share the current wording.
+  const continuityFilters = [...sessionFilters.slice(1), ...durableFilters];
+  const continuity = prefetchCandidates(store, continuityFilters, scopeLimit).filter(isContinuityMemory);
+  const distinct = new Map(matches.map(row => [row.id, row]));
+  for (const row of continuity) distinct.set(row.id, row);
+  return [...distinct.values()].slice(0, limit);
 }
 
 export function createToolServices(host: ToolServicesHost): RuntimeToolServices {
@@ -209,38 +307,7 @@ export function createToolServices(host: ToolServicesHost): RuntimeToolServices 
         query: input.query,
         limit: input.limit ?? 40
       }),
-    prefetchAgentMemory: async (input) => {
-      const am = host.store.agentMemory();
-      const limit = input.limit ?? 20;
-      const scopes = [
-        'session.scratch',
-        'session.long',
-        'user.memory',
-        'team.memory',
-        'project.memory'
-      ] as const;
-      const out: unknown[] = [];
-      for (const scope of scopes) {
-        const agentScoped = scope === 'user.memory' || scope === 'team.memory' || scope === 'project.memory';
-        const rows = am.search({
-          scope,
-          sessionId: input.sessionId,
-          userId: input.userId,
-          tenantId: input.tenantId,
-          query: input.query,
-          limit: Math.ceil(limit / scopes.length) + 2,
-          orderBy: 'importance',
-          ...(agentScoped
-            ? input.agentId
-              ? { agentId: input.agentId }
-              : { agentUnscoped: true }
-            : {})
-        });
-        out.push(...rows);
-        if (out.length >= limit) break;
-      }
-      return out.slice(0, limit);
-    },
+    prefetchAgentMemory: async (input) => prefetchMemory(host.store, input),
     getAgentMemoryById: async (id) => host.store.agentMemory().getEntryById(id),
     botLookup: host.store,
     historyStore: host.store,

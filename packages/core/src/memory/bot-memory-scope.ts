@@ -35,6 +35,11 @@ function resolvePrivateBotAgentId(session: BotMemorySession, lookup?: BotMemoryL
     return sessionAgent || metaBotId;
   }
 
+  // Child (subagent / teammate) agentIds are role/caller-chosen names (e.g. 'researcher', 'planner')
+  // that may collide with legacy rows in the `bots` table; children only join a bot namespace via
+  // their spawning parent chain or explicit metadata.botId.
+  if (session.mode && INHERITING_MODES.has(session.mode)) return undefined;
+
   if (!sessionAgent || !lookup) return undefined;
   const byId = lookup.getBot?.(sessionAgent);
   const fromId = byId?.agentId?.trim();

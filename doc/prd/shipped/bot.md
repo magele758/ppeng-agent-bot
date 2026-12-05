@@ -461,6 +461,11 @@ Bot 列表待机头像保持活性
 
 这个列表里的icon，还是保持一定的活性，不要呆着不动，让他活泼点，动作多点
 
+## bot-memory-continuity-isolation
+Bot 记忆连续性与子代理隔离
+
+PR1: Bot 记忆跨流续写、跨压缩召回连续性，以及具名/无主无身份子代理的严格 session-bound 隔离。
+
 ## bot-message-name
 Bot 回复标签显示 Bot 名称
 

@@ -97,7 +97,7 @@ import {
 } from '@ppeng/agent-loop';
 import type { KernelHookListener, KernelHookRegistry } from '@ppeng/agent-loop';
 import { runProfileFromSession } from '../runtime/run-profile.js';
-import { lastUserQueryFromMessages } from '../session/context-compiler.js';
+import { lastUserQueryFromMessages, workingLogAppendixOptions } from '../session/context-compiler.js';
 import { latestCheckpoint, rewindUncommittedTail } from '../session/checkpoint.js';
 import { createEventLogStepTx } from '../session/event-log-saga.js';
 import { resolveEffectiveWorkspace } from '../workspace/effective.js';
@@ -498,7 +498,12 @@ export function sessionCompleteFrom(rt: L5Bindable): SessionCompleteHost {
     store: rt.store,
     stateDir: rt.stateDir,
     emitTrace: (sessionId, event) => rt.emitTrace(sessionId, event),
-    mergeSessionMetadata: (sessionId, patch) => rt.mergeSessionMetadata(sessionId, patch)
+    mergeSessionMetadata: (sessionId, patch) => rt.mergeSessionMetadata(sessionId, patch),
+    completeText: (session, input) => {
+      const adapter = activeAdapters(rt).get(session.id) ?? resolveL5TurnModel(rt, session);
+      if (adapter.name === 'heuristic') return undefined;
+      return adapter.completeText?.(input);
+    }
   };
 }
 
@@ -1564,7 +1569,16 @@ export function l5ToAssembledIo(rt: L5Bindable, sessionId?: string): AssembledLo
           lastReminderIteration = toolIterations.size;
           void rt.emitTrace(ctx.sessionId, { kind: 'skill_propose_reminder', payload: { turn: toolIterations.size } });
         }
-        const appendix = memory || (reminder ? readWorkingLogAppendix(rt.stateDir, ctx.sessionId, process.env) : '');
+        const appendix =
+          memory ||
+          (reminder
+            ? readWorkingLogAppendix(
+                rt.stateDir,
+                ctx.sessionId,
+                process.env,
+                workingLogAppendixOptions(rt.store, ctx.session)
+              )
+            : '');
         return [appendix, reminder].filter(Boolean).join('\n\n');
       }
     },

@@ -2367,6 +2367,13 @@
       ]
     },
     {
+      "id": "bot-memory-continuity-isolation",
+      "title": "Bot 记忆连续性与子代理隔离",
+      "tests": [
+        "packages/core/test/bot-memory-continuity-isolation.test.js"
+      ]
+    },
+    {
       "id": "bot-message-name",
       "title": "Bot 回复标签显示 Bot 名称",
       "tests": [

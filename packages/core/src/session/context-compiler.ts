@@ -21,7 +21,14 @@ import {
   queryTouchedForPrivateChat
 } from '../rooms/touched-memory.js';
 import { memoryBackendFromEnv, sessionScopeToAgent } from '../memory/memory-backend.js';
-import { recallProgressive, recallProgressiveAsync, type RecallContext, type RecallDiagnostic } from '../memory/memory-recall.js';
+import {
+  isJournalLineSuppressed,
+  recallProgressive,
+  recallProgressiveAsync,
+  suppressedFactKeysForScope,
+  type RecallContext,
+  type RecallDiagnostic
+} from '../memory/memory-recall.js';
 import { resolveMemorySettings } from '../memory/memory-settings.js';
 import { decodePtcStoredValue, encodePersistedPtcValue, isPtcAppendixEligible } from '../memory/ptc-meta.js';
 import type { AgentMemoryStore } from '../memory/store.js';
@@ -153,6 +160,45 @@ function legacyRowsForSession(
   return found ? rows : undefined;
 }
 
+function trimmedId(value: unknown): string | undefined {
+  return typeof value === 'string' ? value.trim() || undefined : undefined;
+}
+
+function recallIdentity(
+  session: SessionRecord,
+  store: CompileTurnAppendixInput['store'],
+  botAgentId?: string
+): Pick<RecallContext, 'userId' | 'tenantId'> {
+  if (session.mode === 'subagent' && !botAgentId) return {};
+
+  const metaUserId = trimmedId(session.metadata?.userId);
+  const metaTenantId = trimmedId(session.metadata?.tenantId);
+  const defaultTenantId = process.env.RAW_AGENT_DEFAULT_TENANT_ID?.trim() || undefined;
+  const principal = botAgentId && store?.getDaemonControl && store.setDaemonControl
+    ? principalFromSession(store as SqliteStateStore, session)
+    : undefined;
+  if (botAgentId) return { userId: principal?.userId ?? metaUserId, tenantId: metaTenantId ?? defaultTenantId };
+
+  return {
+    userId: metaUserId ?? (process.env.RAW_AGENT_DEFAULT_USER_ID?.trim() || undefined),
+    tenantId: metaTenantId ?? defaultTenantId
+  };
+}
+
+export function workingLogAppendixOptions(
+  store: CompileTurnAppendixInput['store'],
+  session: SessionRecord
+): { exclude?: boolean; filterLine?: (line: string) => boolean } {
+  if (hasRevokedSharedContext(store ?? {}, session.id)) return { exclude: true };
+  const am = store && typeof store.agentMemory === 'function' ? store.agentMemory() : undefined;
+  if (!am) return {};
+  const botAgentId = resolveBotMemoryAgentId(session, store);
+  const id = recallIdentity(session, store, botAgentId);
+  const keys = suppressedFactKeysForScope(am, { ...id, agentId: botAgentId });
+  if (keys.size === 0) return {};
+  return { filterLine: (line) => !isJournalLineSuppressed(line, keys) };
+}
+
 function recallInput(input: CompileTurnAppendixInput): RecallContext | RecallSources | null {
   if (runProfileFromSession(input.session).persistentMemory === 'off') return null;
   const settings = resolveMemorySettings(input.store);
@@ -182,17 +228,7 @@ function recallInput(input: CompileTurnAppendixInput): RecallContext | RecallSou
     return { userProfile: '', core: '', working, workingFile: '' };
   }
 
-  const identityStore = input.store as SqliteStateStore;
-  const principal = resolveBotMemoryAgentId(input.session, input.store) && typeof input.store?.setDaemonControl === 'function' ? principalFromSession(identityStore, input.session) : undefined;
-  const userId = principal?.userId ?? (
-    typeof input.session.metadata?.userId === 'string'
-      ? input.session.metadata.userId
-      : process.env.RAW_AGENT_DEFAULT_USER_ID?.trim() || undefined);
-  const tenantId =
-    typeof input.session.metadata?.tenantId === 'string'
-      ? input.session.metadata.tenantId
-      : process.env.RAW_AGENT_DEFAULT_TENANT_ID?.trim() || undefined;
-
+  const botAgentId = resolveBotMemoryAgentId(input.session, input.store);
   const parentSessionId = resolveSubagentMemoryAccess(input.session, input.store)?.parentSessionId;
   const sessionIds = parentSessionId ? [input.session.id, parentSessionId] : [input.session.id];
   return {
@@ -208,15 +244,15 @@ function recallInput(input: CompileTurnAppendixInput): RecallContext | RecallSou
       }
     }),
     query: input.query,
-    userId,
-    tenantId,
+    ...recallIdentity(input.session, input.store, botAgentId),
     sessionId: input.session.id,
     sessionRows: legacyRowsForSession(input.store, sessionIds),
     alsoSessionIds: parentSessionId ? [parentSessionId] : undefined,
-    agentId: resolveBotMemoryAgentId(input.session, input.store),
+    agentId: botAgentId,
     workingLogPath: input.stateDir && !hasRevokedSharedContext(input.store ?? {}, input.session.id)
       ? workingLogPath(input.stateDir, input.session.id) : undefined,
-    stateDir: input.stateDir,
+    stateDir: input.stateDir && !hasRevokedSharedContext(input.store ?? {}, input.session.id)
+      ? input.stateDir : undefined,
     embeddings: (id) => am.getEmbedding(id)
   };
 }
@@ -268,6 +304,7 @@ function touchedPrivateChatAppendix(input: CompileTurnAppendixInput): string {
 
 function turnMemoryExtras(input: CompileTurnAppendixInput): string {
   try {
+    if (input.session.mode === 'subagent' && !resolveSubagentMemoryAccess(input.session, input.store)) return '';
     return [roomPrivateFactAppendix(input), touchedPrivateChatAppendix(input)].filter(Boolean).join('\n\n');
   } catch {
     return '';

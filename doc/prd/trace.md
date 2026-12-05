@@ -2087,6 +2087,12 @@ Bot 列表待机头像保持活性
 - `e2e/bot-list-idle-motion.spec.ts`
 - `e2e/bot-working-state.spec.ts`
 
+### bot-memory-continuity-isolation
+
+Bot 记忆连续性与子代理隔离
+
+- `packages/core/test/bot-memory-continuity-isolation.test.js`
+
 ### bot-message-name
 
 Bot 回复标签显示 Bot 名称

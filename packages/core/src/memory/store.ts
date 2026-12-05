@@ -379,13 +379,27 @@ export class AgentMemoryStore {
     return live;
   }
 
-  findSuppression(memory: Pick<AgentMemory, 'scope'|'userId'|'tenantId'|'sessionId'|'agentId'|'value'>): MemorySuppression | undefined {
+  findSuppression(
+    memory: Pick<AgentMemory, 'scope'|'userId'|'tenantId'|'sessionId'|'agentId'|'value'>,
+    opts?: { matchSubstrings?: boolean }
+  ): MemorySuppression | undefined {
     const key = suppressionFactKey(memory.value);
-    return this.liveSuppressions().find(row => sameSuppressionScope(row.memory, memory) && suppressionFactKey(row.memory.value) === key);
+    if (!key) return undefined;
+    return this.liveSuppressions().find(row => {
+      if (!sameSuppressionScope(row.memory, memory)) return false;
+      const supKey = suppressionFactKey(row.memory.value);
+      if (!supKey) return false;
+      if (supKey === key) return true;
+      if (!opts?.matchSubstrings || row.reason !== 'user_deleted') return false;
+      return (key.length >= 6 && supKey.includes(key)) || (supKey.length >= 4 && key.includes(supKey));
+    });
   }
 
-  assertNotSuppressed(memory: Parameters<AgentMemoryStore['findSuppression']>[0]): void {
-    const blocked = this.findSuppression(memory);
+  assertNotSuppressed(
+    memory: Parameters<AgentMemoryStore['findSuppression']>[0],
+    opts?: { matchSubstrings?: boolean }
+  ): void {
+    const blocked = this.findSuppression(memory, opts);
     if (!blocked) return;
     this.db.prepare('UPDATE memory_suppressions SET blocked_count=blocked_count+1,last_blocked_at=? WHERE id=?').run(nowIso(), blocked.id);
     throw new MemorySuppressedError(blocked.reason);
@@ -532,6 +546,14 @@ export class AgentMemoryStore {
       )
       .run(newCount, now, now, id);
     return this.getEntryById(id);
+  }
+
+  /** Restrict merge candidates for a tenantless semantic write to tenantless rows. */
+  forSemanticWrites(tenantId?: string): AgentMemoryStore {
+    if (tenantId !== undefined) return this;
+    const scoped = Object.create(this) as AgentMemoryStore;
+    scoped.search = filter => this.search({ ...filter, tenantId: undefined, tenantOrGlobal: true });
+    return scoped;
   }
 
   search(filter: MemoryFilter): AgentMemory[] {
@@ -947,36 +969,32 @@ export class AgentMemoryStore {
     tenantId?: string;
     dreamDate: string;
     force?: boolean;
+    staleMs?: number;
   }): MemoryDreamRun | null {
     const now = nowIso();
-    if (input.force) {
-      const existing = this.db
-        .prepare(`SELECT id FROM memory_dream_runs WHERE user_id = ? AND dream_date = ?`)
-        .get(input.userId, input.dreamDate) as { id: string } | undefined;
-      if (existing) {
-        this.db
-          .prepare(
-            `UPDATE memory_dream_runs SET status = 'running', started_at = ?, finished_at = NULL,
-             facts_count = 0, summary = NULL, journal = NULL WHERE id = ?`
-          )
-          .run(now, existing.id);
-        return this.getDreamRun(existing.id);
-      }
-    } else {
-      const existing = this.db
-        .prepare(`SELECT id, status FROM memory_dream_runs WHERE user_id = ? AND dream_date = ?`)
-        .get(input.userId, input.dreamDate) as { id: string; status: string } | undefined;
-      if (existing && existing.status !== 'error') return null;
-    }
-    const id = createId('mdream');
-    this.db
+    const staleMs = input.staleMs ?? 10 * 60 * 1000;
+    const staleBefore = new Date(Date.now() - staleMs).toISOString();
+    const row = this.db
       .prepare(
         `INSERT INTO memory_dream_runs
            (id, user_id, tenant_id, dream_date, status, facts_count, started_at)
-         VALUES (?, ?, ?, ?, 'running', 0, ?)`
+         VALUES (?, ?, ?, ?, 'running', 0, ?)
+         ON CONFLICT(user_id, dream_date) DO UPDATE SET
+           id = excluded.id,
+           status = 'running',
+           started_at = excluded.started_at, finished_at = NULL, facts_count = 0,
+           summary = NULL, journal = NULL
+         WHERE memory_dream_runs.tenant_id IS excluded.tenant_id
+           AND (
+             memory_dream_runs.status = 'error'
+             OR (memory_dream_runs.status = 'running' AND memory_dream_runs.started_at <= ?)
+             OR ? = 1
+           )
+         RETURNING *`
       )
-      .run(id, input.userId, input.tenantId ?? null, input.dreamDate, now);
-    return this.getDreamRun(id);
+      .get(createId('mdream'), input.userId, input.tenantId ?? null, input.dreamDate, now, staleBefore, input.force ? 1 : 0) as
+      Record<string, unknown> | undefined;
+    return row ? mapDreamRow(row) : null;
   }
 
   getDreamRun(id: string): MemoryDreamRun | null {
@@ -986,22 +1004,119 @@ export class AgentMemoryStore {
     return row ? mapDreamRow(row) : null;
   }
 
+  /** Atomically verifies the dream run is still running under SQLite write lock before running `fn`. */
+  runIfDreamRunActive<T>(id: string, fn: () => T): { active: true; value: T } | { active: false } {
+    this.db.exec('SAVEPOINT dream_write_guard');
+    try {
+      const row = this.db.prepare(`SELECT status FROM memory_dream_runs WHERE id = ?`).get(id) as
+        | { status?: string }
+        | undefined;
+      if (row?.status !== 'running') {
+        this.db.exec('RELEASE dream_write_guard');
+        return { active: false };
+      }
+      const value = fn();
+      this.db.exec('RELEASE dream_write_guard');
+      return { active: true, value };
+    } catch (error) {
+      this.db.exec('ROLLBACK TO dream_write_guard; RELEASE dream_write_guard');
+      throw error;
+    }
+  }
+
   finishDreamRun(
     id: string,
     patch: { status: MemoryDreamRun['status']; factsCount: number; summary?: string; journal?: string }
-  ): void {
-    this.db
+  ): boolean {
+    const result = this.db
       .prepare(
-        `UPDATE memory_dream_runs SET status = ?, facts_count = ?, summary = ?, journal = ?, finished_at = ? WHERE id = ?`
+        `UPDATE memory_dream_runs SET status = ?, facts_count = ?, summary = ?, journal = ?, finished_at = ? WHERE id = ? AND status = 'running'`
       )
       .run(patch.status, patch.factsCount, patch.summary ?? null, patch.journal ?? null, nowIso(), id);
+    return Number(result.changes ?? 0) > 0;
   }
 
-  latestDreamRun(userId: string): MemoryDreamRun | null {
+  latestDreamRun(runKey: string, tenantId?: string | null): MemoryDreamRun | null {
     const row = this.db
-      .prepare(`SELECT * FROM memory_dream_runs WHERE user_id = ? ORDER BY started_at DESC LIMIT 1`)
-      .get(userId) as Record<string, unknown> | undefined;
+      .prepare(`SELECT * FROM memory_dream_runs WHERE user_id = ? AND (? = 1 OR tenant_id IS ?) ORDER BY started_at DESC LIMIT 1`)
+      .get(runKey, tenantId === undefined ? 1 : 0, tenantId ?? null) as Record<string, unknown> | undefined;
     return row ? mapDreamRow(row) : null;
+  }
+
+  /**
+   * Lists dream runs (any status: running, completed, error) stored under legacy unscoped run keys
+   * (e.g. `u1` / `u1::bot:b1` before tenant-prefixed journal directories existed) so recall enforces
+   * tenant ownership even if a pre-upgrade run crashed between writing the file and marking completed.
+   */
+  listDreamRunsForKeys(runKeys: readonly string[], limit = 28): MemoryDreamRun[] {
+    const unique = [...new Set(runKeys.map((k) => k.trim()).filter(Boolean))];
+    if (unique.length === 0) return [];
+    const placeholders = unique.map(() => '?').join(', ');
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM memory_dream_runs
+         WHERE user_id IN (${placeholders})
+         ORDER BY dream_date DESC, started_at DESC
+         LIMIT ?`
+      )
+      .all(...unique, limit) as Array<Record<string, unknown>>;
+    return rows.map(mapDreamRow);
+  }
+
+  /**
+   * Lists all authoritative `user.memory` fact texts and observed `tenant_id`s across
+   * `agent_memory`, `memory_dream_runs`, and `memory_deletion_suppressions` for `(userId, agentId)`,
+   * used to enforce fail-closed provenance verification on pre-upgrade legacy journals.
+   */
+  inspectLegacyJournalProvenance(input: {
+    userId: string;
+    agentId?: string;
+    legacyRunKeys?: readonly string[];
+  }): {
+    observedTenants: Set<string | null>;
+    facts: Array<{ tenantId: string | null; value: string }>;
+  } {
+    const userId = input.userId.trim();
+    const observedTenants = new Set<string | null>();
+    const facts: Array<{ tenantId: string | null; value: string }> = [];
+    if (!userId) return { observedTenants, facts };
+    const agentId = input.agentId?.trim() || null;
+    const normTenant = (v: unknown): string | null =>
+      typeof v === 'string' && v.trim() ? v.trim() : null;
+
+    const memRows = this.db
+      .prepare(
+        `SELECT tenant_id, value FROM agent_memory
+         WHERE scope = 'user.memory' AND user_id = ?
+           AND ((? IS NULL AND agent_id IS NULL) OR agent_id = ?)`
+      )
+      .all(userId, agentId, agentId) as Array<{ tenant_id?: string | null; value?: string }>;
+    for (const row of memRows) {
+      const tenantId = normTenant(row.tenant_id);
+      observedTenants.add(tenantId);
+      if (typeof row.value === 'string' && row.value.trim()) {
+        facts.push({ tenantId, value: row.value.trim() });
+      }
+    }
+
+    for (const sup of this.listSuppressions()) {
+      const m = sup.memory;
+      if ((m.userId?.trim() || '') !== userId) continue;
+      if ((m.agentId?.trim() || null) !== agentId) continue;
+      observedTenants.add(normTenant(m.tenantId));
+    }
+
+    const uniqueKeys = [...new Set((input.legacyRunKeys ?? []).map((k) => k.trim()).filter(Boolean))];
+    if (uniqueKeys.length > 0) {
+      const placeholders = uniqueKeys.map(() => '?').join(', ');
+      const runRows = this.db
+        .prepare(`SELECT DISTINCT tenant_id FROM memory_dream_runs WHERE user_id IN (${placeholders})`)
+        .all(...uniqueKeys) as Array<{ tenant_id?: string | null }>;
+      for (const row of runRows) {
+        observedTenants.add(normTenant(row.tenant_id));
+      }
+    }
+    return { observedTenants, facts };
   }
 
   private ensureUser(userId: string): void {
