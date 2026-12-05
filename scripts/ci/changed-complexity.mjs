@@ -1,16 +1,23 @@
 // Fail the quick gate when a touched function exceeds the CRAP complexity limit.
 // Untouched functions keep their existing debt. Coverage is not required for non-
 // console packages: at full coverage the CRAP score is the complexity.
-// apps/web-console is scored at 0% coverage (same as the full CRAP gate), so a
-// touched function with complexity >= 6 already exceeds the threshold.
+// apps/web-console non-test TS/TSX sources are scored at 0% coverage (same as
+// the full CRAP gate), so new or newly over-threshold functions with complexity
+// >= 6 fail, and baseline-over functions that gain branches also fail.
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { collectFunctions, crapScore } from '../crap/crap-lib.mjs';
 import { baseRevision, git } from './base-revision.mjs';
 
+const require = createRequire(import.meta.url);
+const ts = require('typescript');
+
 export const COMPLEXITY_LIMIT = 30;
 export const WEB_CONSOLE_PREFIX = 'apps/web-console/';
 const SOURCE = /\.(tsx|ts|mts|cts|jsx|js|mjs|cjs)$/;
+const WEB_CONSOLE_SOURCE = /\.tsx?$/;
+const WEB_CONSOLE_TEST = /\.(test|spec)\.tsx?$/;
 
 /** Zero-coverage CRAP: C² × 1³ + C = C² + C. */
 export function zeroCoverageCrap(complexity) {
@@ -28,9 +35,17 @@ export function isWebConsolePath(file) {
   return file === 'apps/web-console' || file.startsWith(WEB_CONSOLE_PREFIX);
 }
 
-/** Complexity ceiling for a path: web-console uses the zero-coverage CRAP bound. */
+/** Matches crap-gate.mjs web-console source scope (non-test TS/TSX outside dot-dirs and __fixtures__). */
+export function isWebConsoleCrapSource(file) {
+  if (!isWebConsolePath(file)) return false;
+  if (!WEB_CONSOLE_SOURCE.test(file) || WEB_CONSOLE_TEST.test(file) || file.endsWith('.d.ts')) return false;
+  const segments = file.split('/');
+  return !segments.includes('__fixtures__') && !segments.some((seg) => seg.startsWith('.'));
+}
+
+/** Complexity ceiling for a path: web-console CRAP sources use the zero-coverage CRAP bound. */
 export function complexityLimitFor(file, limit = COMPLEXITY_LIMIT) {
-  return isWebConsolePath(file) ? maxComplexityAtZeroCoverage(limit) : limit;
+  return isWebConsoleCrapSource(file) ? maxComplexityAtZeroCoverage(limit) : limit;
 }
 
 /** 1-based new-file line numbers added or touched by a unified diff. */
@@ -58,14 +73,66 @@ export function changedLineSet(diffText) {
   return lines;
 }
 
-/** Functions over the limit whose body or signature intersects changedLines. Null means the whole file. */
+function isFunctionLike(node) {
+  return (
+    ts.isFunctionDeclaration(node) ||
+    ts.isFunctionExpression(node) ||
+    ts.isArrowFunction(node) ||
+    ts.isMethodDeclaration(node) ||
+    ts.isConstructorDeclaration(node) ||
+    ts.isGetAccessorDeclaration(node) ||
+    ts.isSetAccessorDeclaration(node)
+  );
+}
+
+function addTokenSpan(lines, node, sourceFile) {
+  const from = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1;
+  const to = sourceFile.getLineAndCharacterOfPosition(node.getEnd()).line + 1;
+  for (let line = from; line <= to; line += 1) lines.add(line);
+}
+
+function ownLineSet(fnNode, sourceFile) {
+  const lines = new Set();
+  const visit = (node) => {
+    if (node !== fnNode && (isFunctionLike(node) || ts.isClassLike(node))) return;
+    const children = node.getChildren(sourceFile);
+    if (!children.length) {
+      addTokenSpan(lines, node, sourceFile);
+      return;
+    }
+    for (const child of children) visit(child);
+  };
+  visit(fnNode);
+  return lines;
+}
+
+function collectOwnLineSets(fileName, text) {
+  const kind = /\.[cm]?tsx?$/.test(fileName) ? (fileName.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS) : ts.ScriptKind.JS;
+  const sourceFile = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true, kind);
+  const sets = [];
+  const visit = (node) => {
+    if (isFunctionLike(node) && node.body) sets.push(ownLineSet(node, sourceFile));
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return sets;
+}
+
+function intersects(lines, changedLines) {
+  for (const line of lines) if (changedLines.has(line)) return true;
+  return false;
+}
+
+/** Functions over the limit whose signature or body (excluding nested functions) intersects changedLines. Null means the whole file. */
 export function overComplexTouched(fileName, text, changedLines, limit = complexityLimitFor(fileName)) {
-  return collectFunctions(fileName, text).filter((fn) => {
+  const fns = collectFunctions(fileName, text);
+  if (!fns.some((fn) => fn.complexity > limit)) return [];
+  if (changedLines == null) return fns.filter((fn) => fn.complexity > limit);
+  const ownSets = collectOwnLineSets(fileName, text);
+  return fns.filter((fn, index) => {
     if (fn.complexity <= limit) return false;
-    if (changedLines == null) return true;
-    const owned = new Set([fn.line, ...fn.statementLines.map((line) => line + 1)]);
-    for (const line of owned) if (changedLines.has(line)) return true;
-    return false;
+    const owned = ownSets[index] ?? new Set([fn.line, ...fn.statementLines.map((line) => line + 1)]);
+    return intersects(owned, changedLines);
   });
 }
 
@@ -98,65 +165,69 @@ export function functionComplexityByName(fileName, text) {
   return map;
 }
 
+function webConsoleRatchetHits(file, fns, prior, limit) {
+  const hits = [];
+  for (const fn of fns) {
+    const crap = zeroCoverageCrap(fn.complexity);
+    if (crap <= limit) continue;
+    const priorComplexity = prior.get(fn.name);
+    const priorOver = priorComplexity != null && zeroCoverageCrap(priorComplexity) > limit;
+    if (priorOver && fn.complexity <= priorComplexity) continue;
+    hits.push({
+      file,
+      name: fn.name,
+      line: fn.line,
+      complexity: fn.complexity,
+      zeroCoverageCrap: crap,
+      priorComplexity: priorComplexity ?? undefined,
+      grewOnDebt: priorOver || undefined,
+      rule: 'web-console-zero-coverage',
+    });
+  }
+  return hits;
+}
+
+function hardCapHits(file, text, changed, limit, prior) {
+  return overComplexTouched(file, text, changed, limit).map((fn) => ({
+    file,
+    name: fn.name,
+    line: fn.line,
+    complexity: fn.complexity,
+    zeroCoverageCrap: prior ? zeroCoverageCrap(fn.complexity) : undefined,
+    priorComplexity: prior?.get(fn.name) ?? undefined,
+    rule: 'complexity-hard-cap',
+  }));
+}
+
+function evaluateChangedFile(root, base, file, limit) {
+  let text;
+  try { text = readFileSync(`${root}/${file}`, 'utf8'); } catch { return []; }
+  const diff = git(root, ['diff', '--unified=0', base, 'HEAD', '--', file]);
+  const changed = changedLineSet(diff);
+  if (!isWebConsoleCrapSource(file)) return hardCapHits(file, text, changed, limit, null);
+
+  const prior = functionComplexityByName(file, baseFileText(root, base, file) ?? '');
+  const found = webConsoleRatchetHits(file, collectFunctions(file, text), prior, limit);
+  const seen = new Set(found.map((row) => `${row.name}:${row.line}`));
+  for (const row of hardCapHits(file, text, changed, limit, prior)) {
+    if (!seen.has(`${row.name}:${row.line}`)) found.push(row);
+  }
+  return found;
+}
+
 /**
  * Touched functions that fail the quick gate.
- * Non-console: complexity > 30.
- * web-console: zero-coverage CRAP > 30 (complexity > 5). Also fails when a
- * baseline-over function gains complexity (add a branch to existing debt).
+ * Non-console (and test files): touched function with complexity > 30.
+ * web-console non-test TS/TSX: zero-coverage CRAP ratchet — new or newly over-threshold
+ * functions with CRAP@0% > 30 (complexity >= 6) fail, baseline-over functions that grow
+ * complexity fail, and touched functions over the hard cap (> 30) still fail.
  */
 export function overComplexChanges(root, env = process.env, limit = COMPLEXITY_LIMIT) {
   const base = comparisonBase(root, env);
   if (!base) return [];
   const found = [];
   for (const file of sourcePaths(root, base)) {
-    let text;
-    try { text = readFileSync(`${root}/${file}`, 'utf8'); } catch { continue; }
-    const fileLimit = complexityLimitFor(file, limit);
-    const diff = git(root, ['diff', '--unified=0', base, 'HEAD', '--', file]);
-    const changed = changedLineSet(diff);
-    const prior = isWebConsolePath(file)
-      ? functionComplexityByName(file, baseFileText(root, base, file) ?? '')
-      : null;
-    for (const fn of overComplexTouched(file, text, changed, fileLimit)) {
-      const priorComplexity = prior?.get(fn.name);
-      const grewOnDebt = priorComplexity != null
-        && zeroCoverageCrap(priorComplexity) > limit
-        && fn.complexity > priorComplexity;
-      found.push({
-        file,
-        name: fn.name,
-        line: fn.line,
-        complexity: fn.complexity,
-        zeroCoverageCrap: isWebConsolePath(file) ? zeroCoverageCrap(fn.complexity) : undefined,
-        priorComplexity: priorComplexity ?? undefined,
-        grewOnDebt: grewOnDebt || undefined,
-        rule: isWebConsolePath(file) ? 'web-console-zero-coverage' : 'complexity-hard-cap',
-      });
-    }
-    // Baseline-over web-console functions that gained a branch: catch even if
-    // the new complexity somehow sat at the hard-cap boundary (defensive).
-    if (prior) {
-      for (const fn of collectFunctions(file, text)) {
-        const priorComplexity = prior.get(fn.name);
-        if (priorComplexity == null) continue;
-        if (!(zeroCoverageCrap(priorComplexity) > limit && fn.complexity > priorComplexity)) continue;
-        const owned = new Set([fn.line, ...fn.statementLines.map((line) => line + 1)]);
-        let touched = false;
-        for (const line of owned) if (changed.has(line)) { touched = true; break; }
-        if (!touched) continue;
-        if (found.some((row) => row.file === file && row.name === fn.name && row.line === fn.line)) continue;
-        found.push({
-          file,
-          name: fn.name,
-          line: fn.line,
-          complexity: fn.complexity,
-          zeroCoverageCrap: zeroCoverageCrap(fn.complexity),
-          priorComplexity,
-          grewOnDebt: true,
-          rule: 'web-console-zero-coverage',
-        });
-      }
-    }
+    found.push(...evaluateChangedFile(root, base, file, limit));
   }
   return found;
 }
