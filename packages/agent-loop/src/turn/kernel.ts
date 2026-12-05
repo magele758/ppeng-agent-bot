@@ -53,6 +53,8 @@ import {
 } from '../session/interrupt.js';
 import { claimAndApplyInbox } from '../session/apply-claimed-inbox.js';
 import { decideRewindTail, isClosedBoundary, latestCheckpoint } from '../session/checkpoint.js';
+import { isContextOverflowError } from '../model/upstream-error.js';
+import { createStreamResetTracker } from '../streaming/stream-reset.js';
 import { clampFoldToVisible } from '../session/fold-budget.js';
 import { DEFAULT_MICRO_COMPACT_CONFIG, microCompactMessages } from '../session/micro-compact.js';
 import { resultsToPersist, toolWaveHeldForApproval } from '../runtime/tool-loop.js';
@@ -302,15 +304,20 @@ function closePlannerAnswer(host: TurnKernelHost, sessionId: string, parts: read
   if (patch) host.mergeSessionMetadata(sessionId, patch);
 }
 
-function isContextOverflowError(err: unknown): boolean {
-  if (!(err instanceof Error)) return false;
-  const msg = err.message.toLowerCase();
-  return (
-    msg.includes('context_length_exceeded') ||
-    msg.includes('maximum context length') ||
-    msg.includes('exceeds token limit') ||
-    msg.includes('prompt is too long')
-  );
+/** Force-compact retries after one model overflow. A third pass would spin. */
+const MAX_OVERFLOW_FORCE_COMPACTS = 2;
+
+function messageListChars(messages: readonly SessionMessage[]): number {
+  let total = 0;
+  for (const msg of messages) {
+    for (const part of msg.parts) {
+      if (part.type === 'text' || part.type === 'reasoning') total += part.text.length;
+      else if (part.type === 'tool_result') total += part.content.length;
+      else if (part.type === 'tool_call') total += part.name.length + JSON.stringify(part.input ?? '').length;
+      else total += JSON.stringify(part).length;
+    }
+  }
+  return total;
 }
 
 function composePromptCacheKey(
@@ -812,6 +819,7 @@ async function runSessionKernel(
     workspaceRoot?: string;
     skipCompact?: boolean;
     skipAppendix?: boolean;
+    skipCache?: boolean;
   }) => {
     const current = host.store.getSession(sid);
     const profile = current ? host.resolveRunProfile?.(current) : undefined;
@@ -877,6 +885,8 @@ async function runSessionKernel(
           ? undefined
           : (id) => host.readWorkingLogAppendix!(id),
       emitTrace: (id, event) => host.emitTrace?.(id, event),
+      appendixCacheScope: skipMemory ? 'skip' : 'normal',
+      skipCache: input.skipCache,
     });
   };
 
@@ -915,11 +925,16 @@ async function runSessionKernel(
     return { allowExternalAiTools, selectedTools, resolvedTools, turnTools, turnProfile };
   };
 
-  const runModelTurn: TurnKernelHost['runTurnWithRetries'] = async (turnInput, onStream) => {
+  const fitModelTurnInput = async (input: ModelTurnInput): Promise<ModelTurnInput> => {
     const fitted = host.fitModelRequest
-      ? await timeKernelPhase(startup, 'fit_model_request', () => host.fitModelRequest!(turnInput))
-      : turnInput;
+      ? await timeKernelPhase(startup, 'fit_model_request', () => host.fitModelRequest!(input))
+      : input;
     if (!host.fitModelRequest) await timeOptionalKernelPhase(startup, 'fit_model_request', undefined);
+    return fitted;
+  };
+
+  const runModelTurn: TurnKernelHost['runTurnWithRetries'] = async (turnInput, onStream) => {
+    const fitted = await fitModelTurnInput(turnInput);
     emitKernelReady(startup);
     return host.runTurnWithRetries(fitted, onStream);
   };
@@ -1278,11 +1293,24 @@ if (__gateSignal) return __gateSignal;
 return undefined;
 },
 async () => {
+const turnStreamTracker = options?.onModelStreamChunk
+  ? createStreamResetTracker(options.onModelStreamChunk)
+  : undefined;
+const onTurnStreamChunk = turnStreamTracker
+  ? (chunk: import('../types.js').ModelStreamChunk) => turnStreamTracker.onChunk(chunk)
+  : undefined;
+let lastPreFitChars = 0;
+let lastFittedChars: number | undefined;
 async function __gate133() {
 
 await prepareExplicitSessionHandoff(host, sid, { userTurn: turn === 0 });
 turnInput = foldHandoffContext(host, sid, turnInput);
-turnResult = await runModelTurn(turnInput, options?.onModelStreamChunk);
+lastPreFitChars = messageListChars(turnInput.messages);
+lastFittedChars = undefined;
+const fittedInitial = await fitModelTurnInput(turnInput);
+lastFittedChars = messageListChars(fittedInitial.messages);
+emitKernelReady(startup);
+turnResult = await host.runTurnWithRetries(fittedInitial, onTurnStreamChunk);
 return undefined;
 }
 async function __gate140(error: any) {
@@ -1347,40 +1375,121 @@ return undefined;
 }
 async function __gate139() {
 async function __gate137() {
-let compacted: any;
-let packedRetry: any;
-void host.emitTrace(sid, {
+let current: unknown = error;
+const initialHadAppendix = Boolean(packed && packed.messages !== packed.viewMessages);
+
+async function retryModelAfterCompaction(
+  compacted: { replaced?: { startSeq: number; endSeq: number } },
+  attempt: number,
+  retryPreFitChars: number,
+) {
+  let fittedRetry: ModelTurnInput;
+  try {
+    fittedRetry = await fitModelTurnInput(turnInput);
+    if (signal.aborted) return await __gate138();
+  } catch (fitError) {
+    if (signal.aborted) return await __gate138();
+    if (
+      !compacted.replaced ||
+      !isContextOverflowError(fitError) ||
+      retryPreFitChars >= lastPreFitChars ||
+      attempt + 1 >= MAX_OVERFLOW_FORCE_COMPACTS
+    ) {
+      throw fitError;
+    }
+    lastPreFitChars = retryPreFitChars;
+    lastFittedChars = undefined;
+    current = fitError;
+    return 'retry' as const;
+  }
+  const retryFittedChars = messageListChars(fittedRetry.messages);
+  if (lastFittedChars !== undefined && retryFittedChars >= lastFittedChars) {
+    throw current;
+  }
+  lastPreFitChars = retryPreFitChars;
+  lastFittedChars = retryFittedChars;
+  turnStreamTracker?.resetIfDirty('retry');
+  try {
+    emitKernelReady(startup);
+    turnResult = await host.runTurnWithRetries(fittedRetry, onTurnStreamChunk);
+    return undefined;
+  } catch (retryError) {
+    if (signal.aborted) return await __gate138();
+    if (
+      !compacted.replaced ||
+      !isContextOverflowError(retryError) ||
+      attempt + 1 >= MAX_OVERFLOW_FORCE_COMPACTS
+    ) {
+      throw retryError;
+    }
+    current = retryError;
+    return 'retry' as const;
+  }
+}
+
+for (let attempt = 0; attempt < MAX_OVERFLOW_FORCE_COMPACTS; attempt += 1) {
+          if (signal.aborted) return await __gate138();
+          const refreshedSession = host.store.getSession(sid);
+          if (refreshedSession) {
+            session = refreshedSession;
+            context.session = refreshedSession;
+          }
+          void host.emitTrace(sid, {
             kind: 'model_error',
             data: {
-              message: error instanceof Error ? error.message : String(error),
+              message: current instanceof Error ? current.message : String(current),
               overflow: true,
             },
           });
-compacted = await host.autoCompact(context, { force: true });
-if (compacted.replaced) {
-            await emitStep({ type: 'compacted', replaced: compacted.replaced });
+          let compacted: { replaced?: { startSeq: number; endSeq: number } };
+          let packedRetry: { messages: SessionMessage[] };
+          let retryPreFitChars = 0;
+          try {
+            compacted = await host.autoCompact(context, { force: true });
+            if (signal.aborted) return await __gate138();
+            const canRetryWithoutAppendix =
+              attempt === 0 &&
+              loopConfig.overflowReprepare &&
+              loopConfig.overflowSkipAppendix &&
+              initialHadAppendix;
+            if (!compacted.replaced && !canRetryWithoutAppendix) throw current;
+            if (compacted.replaced) {
+              await emitStep({ type: 'compacted', replaced: compacted.replaced });
+            }
+            packedRetry = loopConfig.overflowReprepare
+              ? await packTurn({
+                  workspaceRoot,
+                  skipCompact: true,
+                  skipAppendix: loopConfig.overflowSkipAppendix,
+                  skipCache: loopConfig.overflowSkipAppendix ? true : undefined,
+                })
+              : {
+                  messages: host.prepareMessagesForModel
+                    ? await host.prepareMessagesForModel(
+                        context.session,
+                        host.store.foldMessages(sid)
+                      )
+                    : defaultPrepareView(host.store.foldMessages(sid), {
+                        refusalPreservation: loopConfig.refusalPreservation,
+                      }),
+                };
+            if (signal.aborted) return await __gate138();
+            turnInput = { ...turnInput, messages: packedRetry.messages };
+            await prepareExplicitSessionHandoff(host, sid, { userTurn: false });
+            if (signal.aborted) return await __gate138();
+            turnInput = foldHandoffContext(host, sid, turnInput);
+            retryPreFitChars = messageListChars(turnInput.messages);
+            if (lastFittedChars === undefined && retryPreFitChars >= lastPreFitChars) {
+              throw current;
+            }
+          } catch (prepError) {
+            if (signal.aborted) return await __gate138();
+            throw prepError;
           }
-packedRetry = loopConfig.overflowReprepare
-            ? await packTurn({
-                workspaceRoot,
-                skipCompact: true,
-                skipAppendix: loopConfig.overflowSkipAppendix,
-              })
-            : {
-                messages: host.prepareMessagesForModel
-                  ? await host.prepareMessagesForModel(
-                      context.session,
-                      host.store.foldMessages(sid)
-                    )
-                  : defaultPrepareView(host.store.foldMessages(sid), {
-                      refusalPreservation: loopConfig.refusalPreservation,
-                    }),
-              };
-turnInput = { ...turnInput, messages: packedRetry.messages };
-await prepareExplicitSessionHandoff(host, sid, { userTurn: false });
-turnInput = foldHandoffContext(host, sid, turnInput);
-turnResult = await runModelTurn(turnInput, options?.onModelStreamChunk);
-return undefined;
+          const outcome = await retryModelAfterCompaction(compacted, attempt, retryPreFitChars);
+          if (outcome !== 'retry') return outcome;
+        }
+throw current;
 }
 async function __gate138() {
 
@@ -1429,7 +1538,7 @@ if (signal.aborted) {
         }
 return undefined;
 }
-if (isContextOverflowError(error)) {
+if (!signal.aborted && isContextOverflowError(error)) {
 const __gateSignal = await __gate137();
 if (__gateSignal) return __gateSignal;
 } else {

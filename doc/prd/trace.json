@@ -1970,6 +1970,15 @@
       ]
     },
     {
+      "id": "agent-loop-overflow-resilience",
+      "title": "长对话上下文溢出后能恢复且不丢记忆附录",
+      "tests": [
+        "packages/agent-loop/src/model/responses-terminal.test.ts",
+        "packages/agent-loop/src/turn/kernel.test.ts",
+        "packages/agent-loop/src/turn/prepare-input-cache.test.ts"
+      ]
+    },
+    {
       "id": "agent-skill-management",
       "title": "Agent 在对话中管理自身技能",
       "tests": [
