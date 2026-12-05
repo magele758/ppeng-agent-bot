@@ -415,6 +415,34 @@ function parseTodoItems(raw: unknown): TodoItem[] {
   return parsed;
 }
 
+const EDITABLE_NOTEBOOK_CELL_TYPES = new Set(['code', 'markdown']);
+
+type NotebookCell = { cell_type?: string; source?: string | string[] };
+
+function formatNotebookSource(source: string): string[] {
+  const lines = source.split('\n');
+  return lines.map((line, i) => (i < lines.length - 1 ? `${line}\n` : line));
+}
+
+function isValidNotebookCellIndex(cells: NotebookCell[] | undefined, cellIndex: number): cells is NotebookCell[] {
+  return Array.isArray(cells) && cellIndex >= 0 && cellIndex < cells.length;
+}
+
+function selectEditableNotebookCell(
+  cells: NotebookCell[] | undefined,
+  cellIndex: number
+): { ok: true; cell: NotebookCell } | { ok: false; content: string } {
+  if (!isValidNotebookCellIndex(cells, cellIndex)) {
+    return { ok: false, content: 'Invalid cell_index for this notebook' };
+  }
+  const cell = cells[cellIndex];
+  if (!cell) return { ok: false, content: 'Missing cell' };
+  if (!EDITABLE_NOTEBOOK_CELL_TYPES.has(String(cell.cell_type))) {
+    return { ok: false, content: `Cell ${cellIndex} is not code or markdown` };
+  }
+  return { ok: true, cell };
+}
+
 export function createBuiltinTools(services: RuntimeToolServices, options: { includeDormantCapabilities?: boolean } = {}): ToolContract<any>[] {
   const registeredMachineTools =
     services.stateStore && services.registeredMachines
@@ -1909,20 +1937,10 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
         return { ok: false, content: 'Path must end with .ipynb' };
       }
       const raw = await readFile(target, 'utf8');
-      const nb = JSON.parse(raw) as { cells?: Array<{ cell_type?: string; source?: string | string[] }> };
-      const cells = nb.cells;
-      if (!cells || args.cell_index < 0 || args.cell_index >= cells.length) {
-        return { ok: false, content: 'Invalid cell_index for this notebook' };
-      }
-      const cell = cells[args.cell_index];
-      if (!cell) {
-        return { ok: false, content: 'Missing cell' };
-      }
-      if (cell.cell_type !== 'code' && cell.cell_type !== 'markdown') {
-        return { ok: false, content: `Cell ${args.cell_index} is not code or markdown` };
-      }
-      const lines = args.source.split('\n');
-      cell.source = lines.map((line, i) => (i < lines.length - 1 ? `${line}\n` : line));
+      const nb = JSON.parse(raw) as { cells?: NotebookCell[] };
+      const selected = selectEditableNotebookCell(nb.cells, args.cell_index);
+      if (!selected.ok) return selected;
+      selected.cell.source = formatNotebookSource(args.source);
       await writeFile(target, `${JSON.stringify(nb, null, 2)}\n`, 'utf8');
       await persistCloudFolderAfterWrite(context, target);
       return { ok: true, content: `Updated cell ${args.cell_index} in ${args.path}` };
