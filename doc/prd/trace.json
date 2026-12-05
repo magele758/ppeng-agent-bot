@@ -1970,6 +1970,15 @@
       ]
     },
     {
+      "id": "agent-loop-overflow-resilience",
+      "title": "长对话上下文溢出后能恢复且不丢记忆附录",
+      "tests": [
+        "packages/agent-loop/src/model/responses-terminal.test.ts",
+        "packages/agent-loop/src/turn/kernel.test.ts",
+        "packages/agent-loop/src/turn/prepare-input-cache.test.ts"
+      ]
+    },
+    {
       "id": "agent-skill-management",
       "title": "Agent 在对话中管理自身技能",
       "tests": [
@@ -2324,6 +2333,13 @@
       ]
     },
     {
+      "id": "bot-infinite-stream",
+      "title": "Bot 无限流对话：多轮压缩后无缝续聊",
+      "tests": [
+        "packages/core/test/bot-infinite-stream.test.js"
+      ]
+    },
+    {
       "id": "bot-linked-watchers",
       "title": "关联原工作的临时盯梢与观察证据",
       "tests": [
@@ -2348,6 +2364,13 @@
         "apps/web-console/lib/bot-face.test.ts",
         "e2e/bot-list-idle-motion.spec.ts",
         "e2e/bot-working-state.spec.ts"
+      ]
+    },
+    {
+      "id": "bot-memory-continuity-isolation",
+      "title": "Bot 记忆连续性与子代理隔离",
+      "tests": [
+        "packages/core/test/bot-memory-continuity-isolation.test.js"
       ]
     },
     {

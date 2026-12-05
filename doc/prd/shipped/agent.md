@@ -17,6 +17,16 @@ Agent-as-folder + eval default-on minimal mergeable PR from origin/main.
 
 这4个点也都挺好，帮我全部实现，做完测试和审查后直接合并。
 
+## agent-loop-overflow-resilience
+长对话上下文溢出后能恢复且不丢记忆附录
+
+长流对话在上游拒绝继续生成时，内核要能识别上下文溢出并做有界的强制压缩恢复，
+同时溢出重试跳过记忆附录时不能把空附录写进正常轮次的准备缓存。
+HTTP 413、payload too large、context window、context_length、Context length exceeded、
+maximum context、prompt is too long、exceeds token limit 都要进入强制压缩恢复。
+第一次压缩有推进但重试仍溢出时，最多再压缩一次；某次压缩没有推进则停止并报错，不能死循环。
+跳过附录的溢出重试之后，下一次相同视图的正常准备仍要带上完整记忆附录。
+
 ## agent-skill-management
 Agent 在对话中管理自身技能
 
