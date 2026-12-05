@@ -28,7 +28,7 @@ import type { ApprovalRecord, SessionRecord } from '../types.js';
 import { childPermissionMode, inheritBotAllowlists, inheritModelOverride } from '../runtime/spawn-policy.js';
 import { enqueueSteer, textPart } from '../runtime/session-facade.js';
 import { stampSessionWake } from '../approval/unattended-approval.js';
-import { endedWithAnswer, parseRunOutcome } from '../session/run-outcome.js';
+import { endedWithAnswer, parseRunOutcome, type RunOutcome } from '../session/run-outcome.js';
 import { assistantTextsFromFold } from '../session/visible-assistant.js';
 import { BotQueueCapacityError, checkBotWorkCapacity, botWorkControl, resumeApprovedBotSession } from '../bots/bot-work.js';
 import { openBot } from '../bots/bot-facade.js';
@@ -61,7 +61,9 @@ export interface RoutineRuntimeHost {
 }
 const active = new WeakMap<SqliteStateStore,Set<string>>();
 function activeFor(store:SqliteStateStore):Set<string> { let set=active.get(store); if(!set){set=new Set();active.set(store,set)}return set; }
+const initializedRoutineDatabases = new WeakSet<object>();
 export function ensureRoutineSchema(store:Pick<SqliteStateStore,'db'>):void {
+ if(initializedRoutineDatabases.has(store.db))return;
  store.db.exec('CREATE TABLE IF NOT EXISTS routine_precheck_state(routine_id TEXT PRIMARY KEY,state_json TEXT NOT NULL)');
  ensureRoutineLeaseSchema(store);
  ensureRoutineSummarySchema(store);
@@ -69,6 +71,7 @@ export function ensureRoutineSchema(store:Pick<SqliteStateStore,'db'>):void {
  const columns=store.db.prepare('PRAGMA table_info(bot_routine_runs)').all();
  if(!columns.some(c=>c.name==='notified')){store.db.exec("ALTER TABLE bot_routine_runs ADD COLUMN notified INTEGER NOT NULL DEFAULT 0; UPDATE bot_routine_runs SET notified=1 WHERE json_extract(payload,'$.notificationSent')=1");}
  store.db.exec('CREATE INDEX IF NOT EXISTS idx_bot_routine_notify ON bot_routine_runs(notified)');
+ initializedRoutineDatabases.add(store.db);
 }
 export class RoutineRunStore {
  constructor(private store:SqliteStateStore){ensureRoutineSchema(store);}
@@ -469,42 +472,106 @@ function resumeConditionWait(host:RoutineRuntimeHost,runs:RoutineRunStore,run:Ro
  return launched;
 }
 
+function recoveredIdleRoutineAnswered(host: RoutineRuntimeHost, run: RoutineRun, outcome: RunOutcome | undefined): boolean {
+ if(outcome?.kind!=='completed' && !endedWithAnswer(outcome))return false;
+ return run.sessionId!==run.mainSessionId || routineAnswerMessages(host.store,run).length>0;
+}
+
+function recoveredRoutineIsSettled(host: RoutineRuntimeHost, run: RoutineRun, session: SessionRecord, outcome: RunOutcome | undefined): boolean {
+ if(['completed','failed','waiting_approval'].includes(session.status))return true;
+ if(outcome && ['aborted','failed','waiting_approval'].includes(outcome.kind))return true;
+ return session.status==='idle' && recoveredIdleRoutineAnswered(host,run,outcome);
+}
+
+function settleRecoveredRoutine(
+ host:RoutineRuntimeHost,runs:RoutineRunStore,run:RoutineRun,session:SessionRecord|undefined,outcome:RunOutcome|undefined,interrupted:boolean
+):boolean {
+ if(!session || interrupted || !recoveredRoutineIsSettled(host,run,session,outcome))return false;
+ finish(host,runs,run.id,session.id);
+ return true;
+}
+
+function routineCanResumeAfterCrash(session:SessionRecord|undefined,interrupted:boolean):boolean {
+ return !!session && (interrupted || ['idle','running'].includes(session.status));
+}
+
+function routineRecoveryDecision(host:RoutineRuntimeHost,run:RoutineRun,session:SessionRecord|undefined,interrupted:boolean):ReturnType<typeof decideRecovery> {
+ const sessionId=run.sessionId!;
+ const decision=decideRecovery({
+  checkpoint:latestCheckpoint(session?.metadata),
+  messages:host.store.foldMessages(sessionId),
+  hasUnconfirmedEffects:host.hasUnconfirmedEffects?.(sessionId,run.startedAt??run.createdAt)
+ });
+ if(!decision.resume)return decision;
+ if(approvalsForSession(host,run).some(approval=>approval.status==='rejected'))return {...decision,resume:false,reason:'approval_rejected'};
+ if(!routineCanResumeAfterCrash(session,interrupted))return {...decision,resume:false,reason:'session_not_resumable'};
+ return decision;
+}
+
+function routineWasInterrupted(outcome:RunOutcome|undefined):boolean {
+ return outcome?.kind==='failed' && outcome.reason==='process_interrupted';
+}
+
+function settleOrResumeRoutine(host:RoutineRuntimeHost,runs:RoutineRunStore,run:RoutineRun,lease:RoutineLease):boolean {
+ const session=host.store.getSession(run.sessionId!);
+ const outcome=parseRunOutcome(session?.metadata?.outcome);
+ const interrupted=routineWasInterrupted(outcome);
+ if(settleRecoveredRoutine(host,runs,run,session,outcome,interrupted))return false;
+ const decision=routineRecoveryDecision(host,run,session,interrupted);
+ const recovered=runs.update(run.id,{recovery:{...decision,at:nowIso()}});
+ if(!decision.resume || !session){
+  recoverInterruptedRoutine(host,runs,recovered);
+  return false;
+ }
+ host.store.updateSession(session.id,{status:'idle',...(interrupted?{metadata:{...session.metadata,outcome:undefined}}:{})});
+ launchRoutineSession(host,runs,recovered,session.id,lease);
+ return true;
+}
+
+function routineSessionIsLive(host:RoutineRuntimeHost,sessionId:string):boolean {
+ return host.isSessionRunning?.(sessionId)===true || host.store.isSessionWriterLive(sessionId);
+}
+
+function recoverRunningRoutine(host:RoutineRuntimeHost,runs:RoutineRunStore,id:string,lease:RoutineLease):boolean {
+ return lease.whileOwned(()=>{
+  const run=runs.get(id);
+  if(run?.status!=='running' || !run.sessionId)return false;
+  if(routineSessionIsLive(host,run.sessionId))return false;
+  if(parkRoutineWait(host,runs,run))return false;
+  return settleOrResumeRoutine(host,runs,run,lease);
+ })??false;
+}
+
+function recoverOwnedRoutine(host:RoutineRuntimeHost,runs:RoutineRunStore,run:RoutineRun,executing:Set<string>,lease:RoutineLease):boolean {
+ switch(run.status){
+  case 'waiting_condition':return resumeConditionWait(host,runs,run,lease);
+  case 'running':return recoverRunningRoutine(host,runs,run.id,lease);
+  case 'waiting_approval':
+   // A handled approval can settle without launching anything that needs the lease.
+   return resumeRoutineAfterDecision(host,runs,run,executing,lease)==='handled' && executing.has(run.id);
+  default:
+   summarize(host,runs,run);
+   return false;
+ }
+}
+
+function recoverRoutineCandidate(host:RoutineRuntimeHost,runs:RoutineRunStore,id:string,executing:Set<string>):void {
+ const lease=RoutineLease.acquire(host.store,id);
+ if(!lease)return;
+ let handedOff=false;
+ try{
+  const run=runs.get(id);
+  if(!run || run.status==='queued')return;
+  handedOff=recoverOwnedRoutine(host,runs,run,executing,lease);
+ }finally{
+  if(!handedOff)lease.release();
+ }
+}
+
 function recoverRoutineRuns(host:RoutineRuntimeHost,runs:RoutineRunStore,executing:Set<string>):void {
  for(const candidate of runs.pending()){
   if(executing.has(candidate.id)||candidate.status==='queued')continue;
-  const lease=RoutineLease.acquire(host.store,candidate.id);if(!lease)continue;
-  let handedOff=false;
-  try{
-   const run=runs.get(candidate.id);if(!run)continue;
-   if(run.status==='waiting_condition'){
-    handedOff=resumeConditionWait(host,runs,run,lease);
-   }else if(run.status==='running'){
-    lease.whileOwned(()=>{
-     const fresh=runs.get(run.id);if(fresh?.status!=='running'||!fresh.sessionId)return;
-     if(host.isSessionRunning?.(fresh.sessionId)||host.store.isSessionWriterLive(fresh.sessionId))return;
-     const session=host.store.getSession(fresh.sessionId);
-     const outcome=parseRunOutcome(session?.metadata?.outcome);
-     if(parkRoutineWait(host,runs,fresh))return;
-     const interrupted=outcome?.kind==='failed'&&outcome.reason==='process_interrupted';
-     if(session&&!interrupted&&(session.status==='completed'||session.status==='failed'||outcome?.kind==='aborted'||outcome?.kind==='failed')){finish(host,runs,fresh.id,session.id);return;}
-     const decision=decideRecovery({checkpoint:latestCheckpoint(session?.metadata),messages:host.store.foldMessages(fresh.sessionId),hasUnconfirmedEffects:host.hasUnconfirmedEffects?.(fresh.sessionId,fresh.startedAt??fresh.createdAt)});
-     if(decision.resume&&approvalsForSession(host,fresh).some(a=>a.status==='rejected')){decision.resume=false;decision.reason='approval_rejected';}
-     if(decision.resume&&(!session||(!interrupted&&!['idle','running'].includes(session.status)))){decision.resume=false;decision.reason='session_not_resumable';}
-     runs.update(fresh.id,{recovery:{...decision,at:nowIso()}});
-     if(decision.resume&&session){
-      host.store.updateSession(session.id,{status:'idle',...(interrupted?{metadata:{...session.metadata,outcome:undefined}}:{})});
-      launchRoutineSession(host,runs,runs.get(fresh.id)!,session.id,lease);handedOff=true;
-     }else recoverInterruptedRoutine(host,runs,runs.get(fresh.id)!);
-    });
-   }
-   else if(run.status==='waiting_approval'){
-    const outcome=resumeRoutineAfterDecision(host,runs,run,executing,lease);
-    // Keep the lease only when a continuation was actually launched. 'handled' from finish/quarantine
-    // and 'busy' (peer, or other approvals still pending) must release.
-    handedOff=outcome==='handled'&&executing.has(run.id);
-   }
-   else if(run.status!=='queued')summarize(host,runs,run);
-  }finally{if(!handedOff)lease.release();}
+  recoverRoutineCandidate(host,runs,candidate.id,executing);
  }
 }
 async function evaluateRunPrecheck(host:RoutineRuntimeHost,run:RoutineRun):Promise<PrecheckResult>{
@@ -587,14 +654,16 @@ function botJobRemoved(host:RoutineRuntimeHost,run:RoutineRun):boolean {
 }
 function dropBotSteer(host:RoutineRuntimeHost,sessionId:string,key:string|undefined):void {
  if(!key)return;
- for(const item of host.store.listUnclaimedInbox(sessionId)) if(item.key===key) host.store.removeUnclaimedInbox(sessionId,item.id);
+ for(const item of host.store.listUnclaimedInbox(sessionId)){
+  if(item.key===key || item.key===`source:${item.source}:${key}`)host.store.removeUnclaimedInbox(sessionId,item.id);
+ }
 }
 function cancelRemovedBotRun(host:RoutineRuntimeHost,runs:RoutineRunStore,run:RoutineRun,sessionId:string):void {
  dropBotSteer(host,sessionId,run.steerKey??`routine:${run.id}`);
  runs.update(run.id,{status:'cancelled',error:'Routine was removed before it started',finishedAt:nowIso(),notificationSent:true});
 }
 function botSessionTalking(host:RoutineRuntimeHost,session:SessionRecord,reserved:Set<string>):boolean {
- return reserved.has(session.id) || session.status==='running' || host.isSessionRunning?.(session.id)===true;
+ return reserved.has(session.id) || session.status==='running' || routineSessionIsLive(host,session.id);
 }
 function steeredUserMessage(host:RoutineRuntimeHost,sessionId:string,key:string) {
  return host.store.listMessages(sessionId).find(message=>message.key===key && message.role==='user');
@@ -617,30 +686,30 @@ function claimBotMainSession(host:RoutineRuntimeHost,runs:RoutineRunStore,run:Ro
   host.store.db.exec('COMMIT');return parent;
  }catch(error){host.store.db.exec('ROLLBACK');throw error;}
 }
-type BotDispatch='launched'|'parked'|'finished'|'skip';
+type BotDispatch='launched'|'parked'|'skip';
+function parkBotMainRoutine(host:RoutineRuntimeHost,runs:RoutineRunStore,id:string,sessionId:string,lease:RoutineLease):void {
+ whileRoutineQueued(runs,id,lease,(run)=>{
+  if(run.steerKey)return;
+  const key=`routine:${run.id}`;
+  const ack=enqueueSteer(host.store,sessionId,routinePromptText(run),{key,role:'user',source:run.job.scheduleKind==='event'?'event':'routine'});
+  if(ack.status!=='not_submitted')runs.update(run.id,{steerKey:ack.item.key??key});
+ });
+}
+function hasExistingRoutineSteer(host:RoutineRuntimeHost,sessionId:string,key:string|undefined):boolean {
+ if(!key)return false;
+ return host.store.listUnclaimedInbox(sessionId).some(item=>item.key===key) || !!steeredUserMessage(host,sessionId,key);
+}
 function dispatchBotMain(host:RoutineRuntimeHost,runs:RoutineRunStore,run:RoutineRun,parent:SessionRecord,lease:RoutineLease,reserved:Set<string>):BotDispatch {
  if(parent.status==='waiting_approval')return 'parked';
  if(botSessionTalking(host,parent,reserved)){
-  const key=run.steerKey??`routine:${run.id}`;
-  if(!run.steerKey){
-   const ack=enqueueSteer(host.store,parent.id,routinePromptText(run),{key,role:'user',source:run.job.scheduleKind==='event'?'event':'routine'});
-   if(ack.status!=='not_submitted')runs.update(run.id,{steerKey:ack.item.key??key});
-  }
+  parkBotMainRoutine(host,runs,run.id,parent.id,lease);
   return 'parked';
  }
- const key=run.steerKey;
- if(key){
-  const parked=host.store.listUnclaimedInbox(parent.id).some(item=>item.key===key);
-  const spoken=steeredUserMessage(host,parent.id,key);
-  if(parked||spoken){
-   // A later assistant can belong to work that was already in flight. It is not
-   // this routine's result; claim time would also hide it. Run the main session
-   // again so the parked prompt is actually answered.
-   if(!claimBotMainSession(host,runs,run,parent,lease,false))return 'skip';
-   return 'launched';
-  }
- }
- if(!claimBotMainSession(host,runs,run,parent,lease,true))return 'skip';
+ // An existing steer still needs its own turn. An assistant reply to earlier work doesn't settle it.
+ const append=!hasExistingRoutineSteer(host,parent.id,run.steerKey);
+ if(!claimBotMainSession(host,runs,run,parent,lease,append))return 'skip';
+ reserved.add(parent.id);
+ launchRoutineSession(host,runs,run,parent.id,lease);
  return 'launched';
 }
 function claimRoutineSession(host:RoutineRuntimeHost,runs:RoutineRunStore,run:RoutineRun,parent:SessionRecord,lease:RoutineLease):SessionRecord|undefined {
@@ -661,53 +730,115 @@ function linkedEventPrompt(run:RoutineRun,prompt:string):string {
  const body=run.eventBody.length>6000?`${run.eventBody.slice(0,6000)}\n…[truncated]`:run.eventBody;
  return `${prompt}\n\n${fenceExternalContent({source:'event',label:run.job.scheduleValue,body:`Occurrence: ${run.id}\n${body}`})}`;
 }
-async function prepareLinkedRoutine(host:RoutineRuntimeHost,runs:RoutineRunStore,run:RoutineRun):Promise<RoutineRun|undefined> {
+function whileRoutineQueued<T>(runs:RoutineRunStore,id:string,lease:RoutineLease,action:(run:RoutineRun)=>T):T|undefined {
+ return lease.whileOwned(()=>{
+  const run=runs.get(id);
+  if(run?.status==='queued')return action(run);
+ });
+}
+function clearRemovedWorkLink(host:RoutineRuntimeHost,runs:RoutineRunStore,run:RoutineRun,current:CronJobRecord|undefined,lease:RoutineLease):RoutineRun|undefined {
+ if(!run.job.metadata.workLink && !run.workSnapshot)return run;
+ return whileRoutineQueued(runs,run.id,lease,()=>{
+  dropBotSteer(host,run.mainSessionId,run.steerKey);
+  const job=current?{...current,prompt:linkedEventPrompt(run,current.prompt)}:run.job;
+  return runs.update(run.id,{job,workSnapshot:undefined,steerKey:undefined});
+ });
+}
+function stopLinkedWatcher(host:RoutineRuntimeHost,runs:RoutineRunStore,run:RoutineRun,current:CronJobRecord|undefined,goal:ReturnType<typeof resolveRoutineWorkLink>['goal']):void {
+ if(current)new CronJobStore(host.stateDir).update(current.id,{enabled:false,metadata:{...current.metadata,workLinkStop:{goalId:goal.id,revision:goal.revision,status:goal.status,at:nowIso()}}});
+ summarize(host,runs,runs.update(run.id,{status:'skipped',error:`Linked work ${goal.status}; temporary watcher stopped`,finishedAt:nowIso()}));
+}
+function saveLinkedPreparation(
+ host:RoutineRuntimeHost,runs:RoutineRunStore,run:RoutineRun,current:CronJobRecord|undefined,work:ReturnType<typeof resolveRoutineWorkLink>,
+ prepared:Awaited<ReturnType<typeof linkedRoutinePrompt>>
+):RoutineRun|undefined {
+ const latest=new CronJobStore(host.stateDir).get(run.routineId);
+ if(JSON.stringify(current)!==JSON.stringify(latest))return undefined;
+ const fresh=resolveRoutineWorkLink(host.store,run.mainSessionId,work.link);
+ if(JSON.stringify(fresh.goal)!==JSON.stringify(work.goal))return undefined;
+ const job=current??run.job;
+ const prompt=work.link.sopSkill?prepared.prompt:`${job.prompt}\n${prepared.prompt}`;
+ return runs.update(run.id,{job:{...job,prompt:linkedEventPrompt(run,prompt)},workSnapshot:prepared.snapshot});
+}
+async function prepareLinkedRoutine(host:RoutineRuntimeHost,runs:RoutineRunStore,run:RoutineRun,lease:RoutineLease):Promise<RoutineRun|undefined> {
  const current=new CronJobStore(host.stateDir).get(run.routineId);
  const raw=current?current.metadata.workLink:run.job.metadata.workLink;
- if(!raw){
-  if(!run.job.metadata.workLink&&!run.workSnapshot)return run;
-  dropBotSteer(host,run.mainSessionId,run.steerKey);
-  return runs.update(run.id,{job:current?{...current,prompt:linkedEventPrompt(run,current.prompt)}:run.job,workSnapshot:undefined,steerKey:undefined});
- }
+ if(!raw)return clearRemovedWorkLink(host,runs,run,current,lease);
  try{
   const work=resolveRoutineWorkLink(host.store,run.mainSessionId,raw);
   if(['completed','cancelled'].includes(work.goal.status)){
-   if(current)new CronJobStore(host.stateDir).update(current.id,{enabled:false,metadata:{...current.metadata,workLinkStop:{goalId:work.goal.id,revision:work.goal.revision,status:work.goal.status,at:nowIso()}}});
-   summarize(host,runs,runs.update(run.id,{status:'skipped',error:`Linked work ${work.goal.status}; temporary watcher stopped`,finishedAt:nowIso()}));return undefined;
+   whileRoutineQueued(runs,run.id,lease,()=>stopLinkedWatcher(host,runs,run,current,work.goal));
+   return undefined;
   }
   const prepared=await linkedRoutinePrompt(work,host.loadRoutineSkill);
-  const latest=new CronJobStore(host.stateDir).get(run.routineId);
-  if(JSON.stringify(current)!==JSON.stringify(latest))return undefined;
-  const fresh=resolveRoutineWorkLink(host.store,run.mainSessionId,raw);
-  if(JSON.stringify(fresh.goal)!==JSON.stringify(work.goal))return undefined;
-  const prompt=work.link.sopSkill?prepared.prompt:`${current?.prompt??run.job.prompt}\n${prepared.prompt}`;
-  return runs.update(run.id,{job:{...(current??run.job),prompt:linkedEventPrompt(run,prompt)},workSnapshot:prepared.snapshot});
- }catch(error){summarize(host,runs,runs.update(run.id,{status:'failed',error:String(error),finishedAt:nowIso()}));return undefined;}
+  return whileRoutineQueued(runs,run.id,lease,()=>saveLinkedPreparation(host,runs,run,current,work,prepared));
+ }catch(error){
+  whileRoutineQueued(runs,run.id,lease,()=>{
+   summarize(host,runs,runs.update(run.id,{status:'failed',error:String(error),finishedAt:nowIso()}));
+  });
+  return undefined;
+ }
+}
+function routineDiscardedOnResume(health:RoutineHealthStore,run:RoutineRun):boolean {
+ const {resumeAfter}=health.get(run.routineId);
+ return run.attempt===1 && isGovernedRoutine(run.job) && resumeAfter!==undefined && Date.parse(run.scheduledAt)<=resumeAfter;
+}
+function eligibleRoutineRun(host:RoutineRuntimeHost,runs:RoutineRunStore,id:string):RoutineRun|undefined {
+ const run=runs.get(id);
+ if(run?.status!=='queued')return undefined;
+ const health=new RoutineHealthStore(host.store);
+ if(run.attempt===1 && !health.allows(run.job))return undefined;
+ if(!routineDiscardedOnResume(health,run))return run;
+ const skipped=runs.update(id,{status:'skipped',error:'Missed occurrence discarded on explicit resume',finishedAt:nowIso()});
+ summarize(host,runs,skipped);
+}
+function queuedRoutineParent(host:RoutineRuntimeHost,runs:RoutineRunStore,run:RoutineRun):SessionRecord|undefined {
+ const parent=routineParent(host,runs,run);
+ if(!parent)return undefined;
+ if(!isBotMainSession(parent) || !botJobRemoved(host,run))return parent;
+ cancelRemovedBotRun(host,runs,run,parent.id);
+}
+async function prepareQueuedRoutine(host:RoutineRuntimeHost,runs:RoutineRunStore,run:RoutineRun,lease:RoutineLease):Promise<string|undefined> {
+ const parent=whileRoutineQueued(runs,run.id,lease,()=>queuedRoutineParent(host,runs,run));
+ if(!parent)return undefined;
+ const prepared=await prepareLinkedRoutine(host,runs,run,lease);
+ if(!prepared || !await precheckAllowsRun(host,runs,prepared,lease))return undefined;
+ return parent.id;
+}
+function dispatchPreparedRoutine(host:RoutineRuntimeHost,runs:RoutineRunStore,id:string,parentId:string,lease:RoutineLease,reserved:Set<string>):BotDispatch {
+ const run=runs.get(id);
+ if(run?.status!=='queued')return 'skip';
+ const liveParent=host.store.getSession(parentId);
+ if(!liveParent)return 'skip';
+ if(isBotMainSession(liveParent))return dispatchBotMain(host,runs,run,liveParent,lease,reserved);
+ const session=claimRoutineSession(host,runs,run,liveParent,lease);
+ if(!session)return 'skip';
+ launchRoutineSession(host,runs,run,session.id,lease);
+ return 'launched';
+}
+async function dispatchQueuedRoutine(host:RoutineRuntimeHost,runs:RoutineRunStore,id:string,reserved:Set<string>):Promise<BotDispatch> {
+ const lease=RoutineLease.acquire(host.store,id);
+ if(!lease)return 'skip';
+ const stop=lease.heartbeat(()=>{});
+ let outcome:BotDispatch='skip';
+ try{
+  const run=lease.whileOwned(()=>eligibleRoutineRun(host,runs,id));
+  if(!run)return 'skip';
+  const parentId=await prepareQueuedRoutine(host,runs,run,lease);
+  if(!parentId)return 'skip';
+  outcome=dispatchPreparedRoutine(host,runs,id,parentId,lease,reserved);
+  return outcome;
+ }finally{
+  stop();
+  if(outcome!=='launched')lease.release();
+ }
 }
 async function dispatchRoutineQueue(host:RoutineRuntimeHost,runs:RoutineRunStore,executing:Set<string>):Promise<void>{
  const all=runs.pending(),busy=busyRoutines(runs,all,executing),reserved=new Set<string>();
  for(const candidate of all.filter(item=>item.status==='queued')){
   if(busy.has(candidate.routineId))continue;
-  const lease=RoutineLease.acquire(host.store,candidate.id);if(!lease)continue;
-  let handedOff=false;const stop=lease.heartbeat(()=>{});
-  try{
-   let run=runs.get(candidate.id);if(!run||run.status!=='queued')continue;
-   const health=new RoutineHealthStore(host.store);if(run.attempt===1&&!health.allows(run.job))continue;
-   const resumeAfter=health.get(run.routineId).resumeAfter;
-   if(run.attempt===1&&isGovernedRoutine(run.job)&&resumeAfter!==undefined&&Date.parse(run.scheduledAt)<=resumeAfter){const skipped=runs.update(run.id,{status:'skipped',error:'Missed occurrence discarded on explicit resume',finishedAt:nowIso()});summarize(host,runs,skipped);continue;}
-   const parent=routineParent(host,runs,run);if(!parent)continue;
-   if(isBotMainSession(parent)&&botJobRemoved(host,run)){cancelRemovedBotRun(host,runs,run,parent.id);continue;}
-   run=await prepareLinkedRoutine(host,runs,run);if(!run)continue;
-   if(!await precheckAllowsRun(host,runs,run,lease))continue;
-   if(isBotMainSession(parent)){
-    const outcome=dispatchBotMain(host,runs,runs.get(run.id)??run,parent,lease,reserved);
-    if(outcome==='launched'){reserved.add(parent.id);busy.add(run.routineId);handedOff=true;launchRoutineSession(host,runs,run,parent.id,lease);}
-    else if(outcome==='parked')busy.add(run.routineId);
-    continue;
-   }
-   const session=claimRoutineSession(host,runs,run,parent,lease);if(!session)continue;
-   busy.add(run.routineId);handedOff=true;launchRoutineSession(host,runs,run,session.id,lease);
-  }finally{stop();if(!handedOff)lease.release();}
+  const outcome=await dispatchQueuedRoutine(host,runs,candidate.id,reserved);
+  if(outcome!=='skip')busy.add(candidate.routineId);
  }
 }
 export async function drainRoutineRuns(host:RoutineRuntimeHost):Promise<void>{
@@ -755,19 +886,81 @@ export function resumeApprovalContinuation(
   return outcome;
 }
 
-export async function cancelRoutineRun(host:RoutineRuntimeHost,id:string):Promise<RoutineRun>{
- const runs=new RoutineRunStore(host.store);const run=runs.get(id);if(!run)throw new NotFoundError('RoutineRun',id);
- if(['completed','failed','skipped','silent','cancelled'].includes(run.status))return run;
+function cancelRoutineSession(host:RoutineRuntimeHost,run:RoutineRun):void {
+ const { sessionId } = run;
+ if(!sessionId || run.status==='waiting_condition')return;
+ host.cancelSession?.(sessionId);
+ for(const approval of host.store.listApprovals({status:'pending'}).filter(item=>item.sessionId===sessionId)){
+  host.store.updateApproval(approval.id,'rejected');
+ }
+ const session=host.store.getSession(sessionId);
+ if(session?.status==='waiting_approval')host.store.updateSession(sessionId,{status:'failed'});
+}
+function cancelRoutineOccurrence(host:RoutineRuntimeHost,runs:RoutineRunStore,run:RoutineRun):RoutineRun {
+ dropBotSteer(host,run.mainSessionId,run.steerKey??`routine:${run.id}`);
  if(run.waitId)new DurableWaitStore(host.store).cancel(run.waitId,'Routine cancelled');
- if(run.sessionId&&run.status!=='waiting_condition'){host.cancelSession?.(run.sessionId);for(const approval of host.store.listApprovals({status:'pending'}).filter(a=>a.sessionId===run.sessionId))host.store.updateApproval(approval.id,'rejected');const session=host.store.getSession(run.sessionId);if(session?.status==='waiting_approval')host.store.updateSession(session.id,{status:'failed'});}
- const cancelled=runs.update(id,{status:'cancelled',requiresEffectVerification:run.status==='unknown'||run.requiresEffectVerification===true,error:'Cancelled by user; already performed effects are not undone',finishedAt:nowIso()});summarize(host,runs,cancelled);return cancelled;
+ cancelRoutineSession(host,run);
+ const cancelled=runs.update(run.id,{
+  status:'cancelled',
+  requiresEffectVerification:run.status==='unknown'||run.requiresEffectVerification===true,
+  error:'Cancelled by user; already performed effects are not undone',
+  finishedAt:nowIso()
+ });
+ summarize(host,runs,cancelled);
+ return cancelled;
+}
+export async function cancelRoutineRun(host:RoutineRuntimeHost,id:string):Promise<RoutineRun>{
+ const runs=new RoutineRunStore(host.store);
+ return host.store.transaction(()=>{
+  const fresh=runs.get(id);
+  if(!fresh)throw new NotFoundError('RoutineRun',id);
+  if(['completed','failed','skipped','silent','cancelled'].includes(fresh.status))return fresh;
+  return cancelRoutineOccurrence(host,runs,fresh);
+ });
+}
+function routineRetryPatch(run:RoutineRun):Partial<RoutineRun> {
+ return {
+  status:'queued',attempt:run.attempt+1,waitId:undefined,waitCheckpoint:undefined,
+  precheckChecked:false,precheckOutcome:undefined,precheckState:undefined,failureClass:undefined,
+  sessionId:undefined,summaryMessageId:undefined,error:undefined,result:undefined,finishedAt:undefined,
+  notificationSent:false,requiresEffectVerification:false,publication:undefined,
+  publicationDecidedAt:undefined,notificationReason:undefined,
+  steerKey:undefined,workSnapshot:undefined,startSeq:undefined,messageSourceId:undefined,
+  ownerPid:undefined,startedAt:undefined,resumeStartedAt:undefined,approvalIds:undefined,recovery:undefined,
+  digestRunIds:undefined,notificationFingerprint:undefined,notificationPublishedAt:undefined,roomDelivery:undefined
+ };
+}
+function quarantineUnconfirmedRetry(host:RoutineRuntimeHost,runs:RoutineRunStore,run:RoutineRun):RoutineRun {
+ if(!['failed','cancelled'].includes(run.status) || !unknownEffects(host,run))return run;
+ return runs.update(run.id,{status:'unknown',error:'External effects are unconfirmed; verify before retry',notificationSent:false});
+}
+function requireRetryConfirmation(run:RoutineRun,confirmUnknown:boolean|undefined):void {
+ const needsConfirmation=run.status==='unknown'||run.requiresEffectVerification;
+ if(needsConfirmation && !confirmUnknown)throw new ValidationError('Verify previously performed effects and confirmUnknown before retry');
+}
+function assertRoutineRetryable(host:RoutineRuntimeHost,run:RoutineRun):void {
+ if(!['failed','cancelled','unknown'].includes(run.status) || activeFor(host.store).has(run.id)){
+  throw new ValidationError('Only stopped failed, cancelled or unknown runs can be retried');
+ }
 }
 export function retryRoutineRun(host:RoutineRuntimeHost,id:string,opts?:{confirmUnknown?:boolean}):RoutineRun {
- const runs=new RoutineRunStore(host.store);let run=runs.get(id);if(!run)throw new NotFoundError('RoutineRun',id);
- if(run.sessionId&&host.hasUnconfirmedEffects?.(run.sessionId,run.startedAt??run.createdAt)&&['failed','cancelled'].includes(run.status))run=runs.update(id,{status:'unknown',error:'External effects are unconfirmed; verify before retry',notificationSent:false});
- if((run.status==='unknown'||run.requiresEffectVerification)&&!opts?.confirmUnknown)throw new ValidationError('Verify previously performed effects and confirmUnknown before retry');
- if(!['failed','cancelled','unknown'].includes(run.status)||activeFor(host.store).has(id))throw new ValidationError('Only stopped failed, cancelled or unknown runs can be retried');
- host.store.db.exec('BEGIN IMMEDIATE');try{if(host.store.db.prepare('SELECT 1 FROM bot_routine_leases WHERE run_id=? AND expires_at>?').get(id,Date.now()))throw new ValidationError('Routine worker still holds an active lease');const parent=host.store.getSession(run.mainSessionId);if(parent)checkBotWorkCapacity(host.store,principalFromSession(host.store,parent),String(run.job.metadata.botId??run.job.agentId));const queued=runs.update(id,{status:'queued',attempt:run.attempt+1,waitId:undefined,waitCheckpoint:undefined,precheckChecked:false,precheckOutcome:undefined,precheckState:undefined,failureClass:undefined,sessionId:undefined,summaryMessageId:undefined,error:undefined,result:undefined,finishedAt:undefined,notificationSent:false,requiresEffectVerification:false,publication:undefined,publicationDecidedAt:undefined,notificationReason:undefined});host.store.db.exec('COMMIT');return queued;}catch(error){host.store.db.exec('ROLLBACK');throw error;}
+ const runs=new RoutineRunStore(host.store);
+ const prior=host.store.transaction(()=>{
+  const run=runs.get(id);
+  if(!run)throw new NotFoundError('RoutineRun',id);
+  return quarantineUnconfirmedRetry(host,runs,run);
+ });
+ requireRetryConfirmation(prior,opts?.confirmUnknown);
+ return host.store.transaction(()=>{
+  const run=runs.get(id);
+  if(!run)throw new NotFoundError('RoutineRun',id);
+  requireRetryConfirmation(run,opts?.confirmUnknown);
+  assertRoutineRetryable(host,run);
+  if(host.store.db.prepare('SELECT 1 FROM bot_routine_leases WHERE run_id=? AND expires_at>?').get(id,Date.now()))throw new ValidationError('Routine worker still holds an active lease');
+  const parent=host.store.getSession(run.mainSessionId);
+  if(parent)checkBotWorkCapacity(host.store,principalFromSession(host.store,parent),String(run.job.metadata.botId??run.job.agentId));
+  return runs.update(id,routineRetryPatch(run));
+ });
 }
 export function routineSettings(store:SqliteStateStore,patch?:{dialogToolsEnabled?:boolean}):{dialogToolsEnabled:boolean}{
  const prior=store.getDaemonControl<{dialogToolsEnabled?:boolean}>('routine.settings');

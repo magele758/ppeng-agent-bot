@@ -10,6 +10,7 @@
  * service only decides *which* sessions to wake.
  */
 import { stampSessionWake } from '../approval/unattended-approval.js';
+import { WriterClaimError } from '../session/writer-claim.js';
 import type { SqliteStateStore } from '../storage.js';
 import type { SessionRecord } from '../types.js';
 
@@ -29,10 +30,16 @@ function sessionRunError(error: unknown): string {
 
 /** A run that dies before the kernel settles must not stay idle or running forever. */
 function markOpenSessionFailed(store: SqliteStateStore, sessionId: string): void {
-  const session = store.getSession(sessionId);
-  if (!session) return;
-  if (session.status !== 'idle' && session.status !== 'running') return;
-  store.updateSession(sessionId, { status: 'failed' });
+  try {
+    store.transaction(() => {
+      if (store.isSessionWriterLive(sessionId)) return;
+      const session = store.getSession(sessionId);
+      if (session?.status !== 'idle' && session?.status !== 'running') return;
+      store.updateSession(sessionId, { status: 'failed' });
+    });
+  } catch (error) {
+    if (!(error instanceof WriterClaimError)) throw error;
+  }
 }
 
 function warnAutonomousRunFailed(ctx: AutonomousSchedulerCtx, sessionId: string, error: unknown): void {
@@ -42,7 +49,7 @@ function warnAutonomousRunFailed(ctx: AutonomousSchedulerCtx, sessionId: string,
 }
 
 function noteAutonomousRunFailed(ctx: AutonomousSchedulerCtx, sessionId: string, error: unknown): void {
-  markOpenSessionFailed(ctx.store, sessionId);
+  if (!(error instanceof WriterClaimError)) markOpenSessionFailed(ctx.store, sessionId);
   warnAutonomousRunFailed(ctx, sessionId, error);
 }
 

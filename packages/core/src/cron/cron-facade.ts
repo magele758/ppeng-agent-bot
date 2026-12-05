@@ -227,17 +227,50 @@ export function createCronJob(host:CronFacadeHost,input:CreateCronJobInput):Cron
  if(schedule.scheduleKind==='event'){if(!input.secretEnv)throw new ValidationError('secretEnv required for event');metadata.secretEnv=normalizeSecretEnv(input.secretEnv);metadata.prompt=prompt;}
  return ensureCronStore(host).create({expiresAt:normalizeExpiresAt(input.expiresAt,schedule.scheduleKind),name,prompt,sessionId:session.id,agentId:session.agentId,timezone,missedPolicy:normalizeMissedPolicy(input.missedPolicy),ruleVersion:1,metadata,enabled:input.enabled!==false,...schedule});
 }
+function scheduleDeadlineIsStale(nextRunAt:string|undefined,now=Date.now()):boolean {
+ const due=Date.parse(nextRunAt??'');
+ return !Number.isFinite(due) || due<=now;
+}
+function refreshIntervalDeadline(current:CronJobRecord,patch:UpdateCronJobInput,next:Partial<CronJobRecord>):void {
+ const now=Date.now();
+ if(patch.enabled!==true || !scheduleDeadlineIsStale(current.nextRunAt,now))return;
+ const ms=Number(current.scheduleValue);
+ if(!Number.isFinite(ms) || ms<=0)return;
+ next.nextRunAt=new Date(now+ms).toISOString();
+ next.metadata={...current.metadata,...next.metadata,catchUpPlan:undefined};
+}
+function shouldRefreshCronDeadline(current:CronJobRecord,patch:UpdateCronJobInput):boolean {
+ if(patch.timezone!==undefined)return true;
+ return patch.enabled===true && scheduleDeadlineIsStale(current.nextRunAt);
+}
+function refreshExistingSchedule(current:CronJobRecord,patch:UpdateCronJobInput,next:Partial<CronJobRecord>,timezone:string):void {
+ if(current.scheduleKind==='every_ms')refreshIntervalDeadline(current,patch,next);
+ if(current.scheduleKind==='cron5' && shouldRefreshCronDeadline(current,patch)){
+  next.nextRunAt=nextZonedCronRunAt(current.scheduleValue,timezone).toISOString();
+ }
+}
+function bumpScheduleRule(current:CronJobRecord,patch:UpdateCronJobInput,next:Partial<CronJobRecord>):void {
+ if(next.scheduleKind===undefined && patch.timezone===undefined)return;
+ next.ruleVersion=(current.ruleVersion??1)+1;
+ next.metadata={...current.metadata,catchUpPlan:undefined};
+}
+function replacementSchedule(patch:UpdateCronJobInput,timezone:string):Partial<CronJobRecord>{
+ const selectors=[patch.cron,patch.onceAt,patch.intervalMs,patch.event].filter(value=>value!==undefined);
+ if(selectors.length>1)throw new ValidationError('choose exactly one schedule');
+ if(!selectors.length)return {};
+ return normalizeSchedule(patch,timezone);
+}
+function schedulePatchChanges(current:CronJobRecord,patch:UpdateCronJobInput,next:Partial<CronJobRecord>):void {
+ const timezone=next.timezone??current.timezone??'UTC';
+ Object.assign(next,replacementSchedule(patch,timezone));
+ bumpScheduleRule(current,patch,next);
+ if(next.scheduleKind===undefined)refreshExistingSchedule(current,patch,next,timezone);
+}
 function schedulePatch(current:CronJobRecord,patch:UpdateCronJobInput):Partial<CronJobRecord>{
  const next:Partial<CronJobRecord>={};
  if(patch.timezone!==undefined)next.timezone=normalizeRoutineTimezone(patch.timezone);
  if(patch.missedPolicy!==undefined)next.missedPolicy=normalizeMissedPolicy(patch.missedPolicy);
- const selectors=[patch.cron,patch.onceAt,patch.intervalMs,patch.event].filter(value=>value!==undefined);
- if(selectors.length>1)throw new ValidationError('choose exactly one schedule');
- if(selectors.length)Object.assign(next,normalizeSchedule(patch,next.timezone??current.timezone??'UTC'));
- if(selectors.length||patch.timezone!==undefined){next.ruleVersion=(current.ruleVersion??1)+1;next.metadata={...current.metadata,catchUpPlan:undefined};}
- if(!selectors.length&&(patch.enabled===true||patch.timezone!==undefined)&&current.scheduleKind==='cron5'){
-  const due=Date.parse(current.nextRunAt??'');if(patch.timezone!==undefined||!Number.isFinite(due)||due<=Date.now())next.nextRunAt=nextZonedCronRunAt(current.scheduleValue,next.timezone??current.timezone??'UTC').toISOString();
- }
+ schedulePatchChanges(current,patch,next);
  return next;
 }
 function contentPatch(host:CronFacadeHost,current:CronJobRecord,patch:UpdateCronJobInput,next:Partial<CronJobRecord>):void {
