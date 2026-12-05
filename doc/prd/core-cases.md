@@ -157,17 +157,18 @@ node scripts/prd/core-cases.mjs
 - `bot-switch-live-turn` 切换 Bot 后主画面离开上一场进行中的对话
 - `bombadil-bot-stability` Bot 切换稳定性探索
 
-## 附件默认无大小限制流式落盘，首轮看结构与开头，多轮与压缩后仍可按需翻阅和检索原件
+## 附件默认无大小限制流式落盘，压缩与重启后仍可翻阅，分支独立保存，同一用户可在新会话召回记忆
 
 `chat-attachments-multiturn`
 
-入口 `#/chat` · 常用叫法 附件、大文件上传、Excel、Word、PDF、多轮提取、attachments
+入口 `#/chat` · 常用叫法 附件、大文件上传、Excel、Word、PDF、多轮提取、attachments、事项 1、多图、图片重开、会话分支、跨会话记忆
 
-实现入口 [apps/web-console/components/useChatAttachments.ts](../../apps/web-console/components/useChatAttachments.ts)、[packages/core/src/ingestion/attachment-ingest-service.ts](../../packages/core/src/ingestion/attachment-ingest-service.ts)、[packages/core/src/ingestion/head/index.ts](../../packages/core/src/ingestion/head/index.ts)、[packages/core/src/tools/chat-attachment-tool.ts](../../packages/core/src/tools/chat-attachment-tool.ts)、[packages/core/src/tools/search-chat-attachment-tool.ts](../../packages/core/src/tools/search-chat-attachment-tool.ts)
+实现入口 [apps/web-console/components/useChatAttachments.ts](../../apps/web-console/components/useChatAttachments.ts)、[packages/core/src/ingestion/attachment-ingest-service.ts](../../packages/core/src/ingestion/attachment-ingest-service.ts)、[packages/core/src/ingestion/head/index.ts](../../packages/core/src/ingestion/head/index.ts)、[packages/core/src/tools/chat-attachment-tool.ts](../../packages/core/src/tools/chat-attachment-tool.ts)、[packages/core/src/tools/search-chat-attachment-tool.ts](../../packages/core/src/tools/search-chat-attachment-tool.ts)、[apps/daemon/src/routes/sessions.ts](../../apps/daemon/src/routes/sessions.ts)、[packages/core/src/memory/memory-turn-end.ts](../../packages/core/src/memory/memory-turn-end.ts)
 
 回归 `node scripts/prd/core-cases.mjs --case chat-attachments-multiturn`
 
-对应现状：[主对话](current/03-conversation.md)
+对应现状：[主对话](current/03-conversation.md)、[记忆、技能与定时任务](current/05-memory-skills-routines.md)
 
 - `chat-file-originals` 普通对话与单 Bot 的混合附件和原件追问
 - `unlimited-file-multiturn-extract` 大文件无大小限制流式上传与多轮按需内容提取
+- `file-multiimage-session-memory` 文件上传、多图、会话与跨会话记忆

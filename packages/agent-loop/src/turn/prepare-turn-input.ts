@@ -64,6 +64,23 @@ export interface PrepareTurnInputDeps {
     sessionId: string,
     event: { kind: string; payload: Record<string, unknown>; data?: Record<string, unknown> }
   ) => void;
+  /**
+   * Separates appendix cache entries for the same view. Overflow retries that
+   * skip the appendix use `skip`; a normal pack uses `normal`.
+   */
+  appendixCacheScope?: string;
+  /** Do not read or write the prepare slice. Keeps a skip from erasing the normal appendix. */
+  skipCache?: boolean;
+}
+
+function prepareAppendixCacheKey(
+  viewKey: string,
+  query: string,
+  summary: string,
+  updatedAt: string,
+  scope?: string
+): string {
+  return `${viewKey}\0${query}\0${summary}\0${updatedAt}\0${scope ?? ''}`;
 }
 
 export interface PreparedTurnInput {
@@ -190,7 +207,8 @@ export async function prepareTurnInput(
     messageCount: budgeted.length
   });
   const viewKey = messageViewKey(budgeted);
-  const cached = readPrepareSlice(sessionId);
+  const cacheOn = deps.skipCache !== true;
+  const cached = cacheOn ? readPrepareSlice(sessionId) : undefined;
   let prepared: SessionMessage[];
   if (cached?.viewKey === viewKey) {
     prepared = copyView(cached.view);
@@ -205,7 +223,13 @@ export async function prepareTurnInput(
     });
   }
   const query = lastUserQueryFromMessages(prepared);
-  const appendixKey = `${viewKey}\0${query}\0${session.summary ?? ''}\0${session.updatedAt}`;
+  const appendixKey = prepareAppendixCacheKey(
+    viewKey,
+    query,
+    session.summary ?? '',
+    session.updatedAt,
+    deps.appendixCacheScope
+  );
   let appendix: string;
   if (cached?.appendixKey === appendixKey) {
     appendix = cached.appendix;
@@ -224,7 +248,9 @@ export async function prepareTurnInput(
       messageCount: prepared.length
     });
   }
-  writePrepareSlice(sessionId, { viewKey, view: copyView(prepared), appendixKey, appendix });
+  if (cacheOn) {
+    writePrepareSlice(sessionId, { viewKey, view: copyView(prepared), appendixKey, appendix });
+  }
   const messages = applyMemoryAppendixToMessages(prepared, appendix);
   const foldSeqs = folded.map((m) => m.seq).filter((s): s is number => typeof s === 'number');
 

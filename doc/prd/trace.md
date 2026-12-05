@@ -1739,6 +1739,14 @@ Agent-as-folder path + eval default-on
 - `e2e/learning-governance.spec.ts`
 - `packages/core/test/learning-governance.test.js`
 
+### agent-loop-overflow-resilience
+
+长对话上下文溢出后能恢复且不丢记忆附录
+
+- `packages/agent-loop/src/model/responses-terminal.test.ts`
+- `packages/agent-loop/src/turn/kernel.test.ts`
+- `packages/agent-loop/src/turn/prepare-input-cache.test.ts`
+
 ### agent-skill-management
 
 Agent 在对话中管理自身技能
@@ -2049,6 +2057,12 @@ Bot 只在必须时才为目标再开子任务
 
 - `apps/web-console/components/sidechat/SidechatWorkspace.test.ts`
 
+### bot-infinite-stream
+
+Bot 无限流对话：多轮压缩后无缝续聊
+
+- `packages/core/test/bot-infinite-stream.test.js`
+
 ### bot-linked-watchers
 
 关联原工作的临时盯梢与观察证据
@@ -2072,6 +2086,12 @@ Bot 列表待机头像保持活性
 - `apps/web-console/lib/bot-face.test.ts`
 - `e2e/bot-list-idle-motion.spec.ts`
 - `e2e/bot-working-state.spec.ts`
+
+### bot-memory-continuity-isolation
+
+Bot 记忆连续性与子代理隔离
+
+- `packages/core/test/bot-memory-continuity-isolation.test.js`
 
 ### bot-message-name
 
@@ -2930,6 +2950,15 @@ Bot 级外部 Agent 通信
 
 - `apps/web-console/lib/feed-window.test.ts`
 - `e2e/bot-interaction-polish.spec.ts`
+
+### file-multiimage-session-memory
+
+文件上传、多图、会话与跨会话记忆
+
+- `packages/core/test/item1-e2e-integration.test.js`
+- `packages/core/test/item1-memory-pipeline.test.js`
+- `packages/core/test/item1-multiimage-session.test.js`
+- `packages/core/test/item1-upload-unified.test.js`
 
 ### fold-visible-history
 
@@ -4353,6 +4382,7 @@ Bot 对话轮和执行轮默认不限
 
 - `apps/web-console/lib/attachment-upload.test.ts`
 - `apps/web-console/lib/daemon-proxy.test.ts`
+- `packages/core/test/bot-policy.test.js`
 - `packages/core/test/unlimited-head-readers.test.js`
 - `packages/core/test/unlimited-multiturn-extract.test.js`
 

@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ImageAssetRecord, ImageRetentionTier, SessionRecord } from './types.js';
+import { NotFoundError } from './errors.js';
 import { createId, nowIso } from './id.js';
 import type { SqliteStateStore } from './storage.js';
 import { envInt } from './env.js';
@@ -32,6 +33,21 @@ export interface IngestImageInput {
   derivedFromIds?: string[];
   kind?: 'original' | 'contact_sheet';
   retentionTier?: ImageRetentionTier;
+  /** When true, require the session row to exist before and after writing to disk. */
+  requireSession?: boolean;
+}
+
+/** Guarantees lastAccessAt strictly advances so concurrent sweeps detect every access. */
+export function nextImageAccessIso(previous?: string): string {
+  const nowMs = Date.now();
+  const prevMs = previous ? Date.parse(previous) : Number.NaN;
+  const nextMs = Number.isFinite(prevMs) && nowMs <= prevMs ? prevMs + 1 : nowMs;
+  return new Date(nextMs).toISOString();
+}
+
+async function cleanupOrphanImageFile(stateDir: string, sessionId: string, abs: string): Promise<void> {
+  await unlink(abs).catch(() => undefined);
+  await rmdir(join(stateDir, 'images', sessionId)).catch(() => undefined);
 }
 
 /** Persist bytes under stateDir and insert image_assets row. */
@@ -40,6 +56,10 @@ export async function ingestImageAsset(
   stateDir: string,
   input: IngestImageInput
 ): Promise<ImageAssetRecord> {
+  const hadSession = Boolean(store.getSession(input.sessionId));
+  if (input.requireSession && !hadSession) {
+    throw new NotFoundError('Session', input.sessionId);
+  }
   const mime = input.mimeType.toLowerCase().split(';')[0]?.trim() ?? '';
   if (!isAllowedImageMime(mime)) {
     throw new Error(`Unsupported image mime: ${input.mimeType}`);
@@ -55,7 +75,7 @@ export async function ingestImageAsset(
     .find((a) => a.sha256 === sha256 && a.kind === (input.kind ?? 'original'));
   if (existing && (input.kind ?? 'original') === 'original') {
     await touchImageAccess(store, existing.id);
-    return existing;
+    return store.getImageAsset(existing.id) ?? existing;
   }
 
   const id = createId('img');
@@ -64,6 +84,11 @@ export async function ingestImageAsset(
   const abs = join(stateDir, rel);
   await mkdir(join(stateDir, 'images', input.sessionId), { recursive: true });
   await writeFile(abs, input.buffer);
+
+  if ((input.requireSession || hadSession) && !store.getSession(input.sessionId)) {
+    await cleanupOrphanImageFile(stateDir, input.sessionId, abs);
+    throw new NotFoundError('Session', input.sessionId);
+  }
 
   const now = nowIso();
   const asset: ImageAssetRecord = {
@@ -81,7 +106,12 @@ export async function ingestImageAsset(
     lastAccessAt: now,
     createdAt: now
   };
-  return store.createImageAsset(asset);
+  try {
+    return store.createImageAsset(asset);
+  } catch (err) {
+    await cleanupOrphanImageFile(stateDir, input.sessionId, abs);
+    throw err;
+  }
 }
 
 export async function readImageBuffer(store: SqliteStateStore, stateDir: string, assetId: string): Promise<Buffer> {
@@ -104,9 +134,27 @@ export async function imageBufferToDataUrl(store: SqliteStateStore, stateDir: st
 }
 
 export async function touchImageAccess(store: SqliteStateStore, assetId: string): Promise<void> {
-  const a = store.getImageAsset(assetId);
-  if (!a) return;
-  store.updateImageAsset(assetId, { lastAccessAt: nowIso() });
+  store.transaction(() => {
+    const a = store.getImageAsset(assetId);
+    if (!a) return;
+    store.updateImageAsset(assetId, { lastAccessAt: nextImageAccessIso(a.lastAccessAt) });
+  });
+}
+
+/** Atomically promote an image asset back to hot with a strictly monotonic lastAccessAt. */
+export function reopenImageAsset(
+  store: SqliteStateStore,
+  sessionId: string,
+  assetId: string
+): ImageAssetRecord | undefined {
+  return store.transaction(() => {
+    const latest = store.getImageAsset(assetId);
+    if (latest?.sessionId !== sessionId) return undefined;
+    return store.updateImageAsset(assetId, {
+      retentionTier: 'hot',
+      lastAccessAt: nextImageAccessIso(latest.lastAccessAt)
+    });
+  });
 }
 
 export async function fetchImageFromUrl(
@@ -305,9 +353,162 @@ function heuristicKeyframes(ids: string[], maxPick: number): string[] {
   return out.slice(0, maxPick);
 }
 
+/** Image asset ids referenced by the newest user message (ImagePart + attachment refs). */
+function currentTurnImageIds(store: SqliteStateStore, sessionId: string): Set<string> {
+  const latest = store.foldMessages(sessionId).findLast((m) => m.role === 'user');
+  const ids = new Set<string>();
+  for (const part of latest?.parts ?? []) {
+    if (part.type === 'image') ids.add(part.assetId);
+    if (part.type !== 'text') continue;
+    for (const ref of part.attachmentRefs ?? []) {
+      const linked = store.getAttachment(ref.id)?.imageAssetId;
+      if (linked) ids.add(linked);
+    }
+  }
+  return ids;
+}
+
+/** LRU key for demotion ordering: recently reopened images stay hot ahead of stale ones. */
+function recencyKey(asset: ImageAssetRecord): string {
+  return asset.lastAccessAt ?? asset.createdAt;
+}
+
+/** True when a candidate selected before async contact-sheet encoding has not been re-accessed or re-protected. */
+function isStillDemotable(
+  store: SqliteStateStore,
+  protectedNow: Set<string>,
+  candidate: ImageAssetRecord
+): boolean {
+  if (protectedNow.has(candidate.id)) return false;
+  const current = store.getImageAsset(candidate.id);
+  return current?.retentionTier === 'hot' && current.lastAccessAt === candidate.lastAccessAt;
+}
+
+function stillDemotableExtras(
+  store: SqliteStateStore,
+  sessionId: string,
+  extras: ImageAssetRecord[]
+): ImageAssetRecord[] {
+  const protectedNow = currentTurnImageIds(store, sessionId);
+  return extras.filter((ex) => isStillDemotable(store, protectedNow, ex));
+}
+
+/** Oldest hot originals beyond the limit, never touching the protected (current turn) set. */
+function selectDemotable(
+  originals: ImageAssetRecord[],
+  protectedIds: Set<string>,
+  hotLimit: number
+): ImageAssetRecord[] {
+  const excess = Math.max(0, originals.length - hotLimit);
+  return originals.filter((a) => !protectedIds.has(a.id)).slice(0, excess);
+}
+
+async function pickKeyframeIds(
+  extras: ImageAssetRecord[],
+  session: SessionRecord,
+  limit: number,
+  signal?: AbortSignal
+): Promise<string[]> {
+  const ids = extras.map((e) => e.id);
+  const baseUrl = process.env.RAW_AGENT_BASE_URL ?? '';
+  const apiKey = process.env.RAW_AGENT_API_KEY ?? '';
+  const model = process.env.RAW_AGENT_MODEL_NAME ?? '';
+  const useModel = process.env.RAW_AGENT_IMAGE_KEYFRAME_MODEL !== '0' && baseUrl && apiKey && model;
+  if (!useModel) return heuristicKeyframes(ids, limit);
+  try {
+    const hints = [`Session ${session.title}`, ...extras.map((e) => e.sourceUrl ?? e.id)];
+    const picked = await pickKeyframesViaModel({
+      baseUrl,
+      apiKey,
+      model,
+      candidates: { assetIds: ids, hints },
+      maxPick: limit,
+      signal
+    });
+    return picked.length ? picked : ids.slice(0, limit);
+  } catch {
+    return heuristicKeyframes(ids, limit);
+  }
+}
+
+async function readPickedBuffers(store: SqliteStateStore, stateDir: string, ids: string[]): Promise<Buffer[]> {
+  const buffers: Buffer[] = [];
+  for (const id of ids) {
+    try {
+      buffers.push(await readImageBuffer(store, stateDir, id));
+    } catch {
+      /* skip missing */
+    }
+  }
+  return buffers;
+}
+
+async function encodeSheet(
+  params: { store: SqliteStateStore; stateDir: string; session: SessionRecord; signal?: AbortSignal },
+  candidates: ImageAssetRecord[],
+  limit: number,
+  gridCols: number
+): Promise<{ buffer: Buffer; mime: string; pickedIds: string[] } | null> {
+  const pickedIds = await pickKeyframeIds(candidates, params.session, limit, params.signal);
+  const buffers = await readPickedBuffers(params.store, params.stateDir, pickedIds);
+  if (buffers.length === 0) return null;
+  const { buffer, mime } = await mergeContactSheet(buffers, gridCols);
+  return { buffer, mime, pickedIds };
+}
+
+async function demoteToContactSheet(
+  params: { store: SqliteStateStore; stateDir: string; session: SessionRecord; signal?: AbortSignal },
+  extras: ImageAssetRecord[]
+): Promise<{ contactAsset?: ImageAssetRecord; summaryNote?: string }> {
+  const { store, stateDir, session } = params;
+  const limit = envInt(process.env, 'RAW_AGENT_IMAGE_WARM_KEYFRAME_LIMIT', 4);
+  const gridCols = envInt(process.env, 'RAW_AGENT_IMAGE_CONTACT_SHEET_GRID', 2);
+  let encoded = await encodeSheet(params, extras, limit, gridCols);
+  if (!encoded) return {};
+  const demotable = stillDemotableExtras(store, session.id, extras);
+  if (demotable.length === 0) return {};
+  if (demotable.length < extras.length) {
+    encoded = await encodeSheet(params, demotable, limit, gridCols);
+    if (!encoded) return {};
+  }
+  if (!store.getSession(session.id)) return {};
+  let contact: ImageAssetRecord;
+  try {
+    contact = await ingestImageAsset(store, stateDir, {
+      sessionId: session.id,
+      buffer: encoded.buffer,
+      mimeType: encoded.mime,
+      sourceType: 'derived',
+      derivedFromIds: encoded.pickedIds,
+      kind: 'contact_sheet',
+      retentionTier: 'warm',
+      requireSession: true
+    });
+  } catch (err) {
+    if (err instanceof NotFoundError) return {};
+    throw err;
+  }
+  // Re-check synchronously after the final await so a concurrent reopen or session delete never clobbers state.
+  const latest = store.getSession(session.id);
+  const finalDemotable = latest ? stillDemotableExtras(store, session.id, demotable) : [];
+  if (!latest || finalDemotable.length !== demotable.length) {
+    store.deleteImageAsset(contact.id);
+    await cleanupOrphanImageFile(stateDir, session.id, join(stateDir, contact.localRelPath));
+    return {};
+  }
+  for (const ex of finalDemotable) store.updateImageAsset(ex.id, { retentionTier: 'cold' });
+  const summary = `Compressed ${finalDemotable.length} older screenshots into contact sheet ${contact.id} (keyframes: ${encoded.pickedIds.join(', ')}).`;
+  store.updateSession(session.id, {
+    metadata: { ...(latest.metadata ?? {}), imageWarmContactAssetId: contact.id, imageVisualSummary: summary }
+  });
+  return { contactAsset: contact, summaryNote: summary };
+}
+
 /**
- * When hot originals exceed limit, compress older ones into a warm contact sheet and mark them cold.
- * Updates session.metadata.imageWarmContactAssetId and appends a short system note (caller may append message).
+ * When hot originals exceed limit, compress OLDER ones (never the newest user turn's images)
+ * into a warm contact sheet and mark them cold.
+ * Updates session.metadata.imageWarmContactAssetId and returns a short summary note.
+ * Without `sharp` the compression is skipped (images stay hot) and cold pruning still runs.
  */
 export async function maintainImageRetention(params: {
   store: SqliteStateStore;
@@ -315,100 +516,31 @@ export async function maintainImageRetention(params: {
   session: SessionRecord;
   signal?: AbortSignal;
 }): Promise<{ contactAsset?: ImageAssetRecord; summaryNote?: string }> {
-  const { store, stateDir, session, signal } = params;
+  const { store, stateDir, session } = params;
   const hotLimit = envInt(process.env, 'RAW_AGENT_IMAGE_HOT_LIMIT', 3);
-  const warmKeyframeLimit = envInt(process.env, 'RAW_AGENT_IMAGE_WARM_KEYFRAME_LIMIT', 4);
-  const gridCols = envInt(process.env, 'RAW_AGENT_IMAGE_CONTACT_SHEET_GRID', 2);
   const retentionDays = envInt(process.env, 'RAW_AGENT_IMAGE_RETENTION_DAYS', 30);
-
   const originals = store
     .listImageAssetsForSession(session.id)
     .filter((a) => a.kind === 'original' && a.retentionTier === 'hot')
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-
-  if (originals.length <= hotLimit) {
-    await pruneColdAssets(store, stateDir, session.id, retentionDays);
-    return {};
+    .sort((a, b) => recencyKey(a).localeCompare(recencyKey(b)) || a.createdAt.localeCompare(b.createdAt));
+  const extras = selectDemotable(originals, currentTurnImageIds(store, session.id), hotLimit);
+  let result: { contactAsset?: ImageAssetRecord; summaryNote?: string } = {};
+  if (extras.length > 0 && (await isImageProcessingAvailable())) {
+    result = await demoteToContactSheet(params, extras);
   }
-
-  const extras = originals.slice(0, originals.length - hotLimit);
-  if (extras.length === 0) {
-    return {};
-  }
-
-  let pickedIds: string[] = [];
-  const useModel = process.env.RAW_AGENT_IMAGE_KEYFRAME_MODEL !== '0';
-  const baseUrl = process.env.RAW_AGENT_BASE_URL ?? '';
-  const apiKey = process.env.RAW_AGENT_API_KEY ?? '';
-  const textModel = process.env.RAW_AGENT_MODEL_NAME ?? '';
-  if (useModel && baseUrl && apiKey && textModel) {
-    try {
-      pickedIds = await pickKeyframesViaModel({
-        baseUrl,
-        apiKey,
-        model: textModel,
-        candidates: {
-          assetIds: extras.map((e) => e.id),
-          hints: [`Session ${session.title}`, ...extras.map((e) => e.sourceUrl ?? e.id)]
-        },
-        maxPick: warmKeyframeLimit,
-        signal
-      });
-    } catch {
-      pickedIds = heuristicKeyframes(
-        extras.map((e) => e.id),
-        warmKeyframeLimit
-      );
-    }
-  } else {
-    pickedIds = heuristicKeyframes(
-      extras.map((e) => e.id),
-      warmKeyframeLimit
-    );
-  }
-
-  if (pickedIds.length === 0) {
-    pickedIds = extras.map((e) => e.id).slice(0, warmKeyframeLimit);
-  }
-
-  const buffers: Buffer[] = [];
-  for (const id of pickedIds) {
-    try {
-      buffers.push(await readImageBuffer(store, stateDir, id));
-    } catch {
-      /* skip missing */
-    }
-  }
-  if (buffers.length === 0) {
-    return {};
-  }
-
-  const { buffer: sheetBuf, mime } = await mergeContactSheet(buffers, gridCols);
-  const contact = await ingestImageAsset(store, stateDir, {
-    sessionId: session.id,
-    buffer: sheetBuf,
-    mimeType: mime,
-    sourceType: 'derived',
-    derivedFromIds: pickedIds,
-    kind: 'contact_sheet',
-    retentionTier: 'warm'
-  });
-
-  for (const ex of extras) {
-    store.updateImageAsset(ex.id, { retentionTier: 'cold' });
-  }
-
-  const meta = { ...(session.metadata ?? {}) };
-  meta.imageWarmContactAssetId = contact.id;
-  meta.imageVisualSummary = `Compressed ${extras.length} older screenshots into contact sheet ${contact.id} (keyframes: ${pickedIds.join(', ')}).`;
-  store.updateSession(session.id, { metadata: meta });
-
   await pruneColdAssets(store, stateDir, session.id, retentionDays);
+  return result;
+}
 
-  return {
-    contactAsset: contact,
-    summaryNote: String(meta.imageVisualSummary)
-  };
+function hasOtherImagePathRef(store: SqliteStateStore, assetId: string, localRelPath: string): boolean {
+  try {
+    const row = store.db
+      .prepare(`SELECT 1 FROM image_assets WHERE id != ? AND local_rel_path = ? LIMIT 1`)
+      .get(assetId, localRelPath);
+    return Boolean(row);
+  } catch {
+    return false;
+  }
 }
 
 async function pruneColdAssets(
@@ -424,11 +556,13 @@ async function pruneColdAssets(
   const held = new Set(store.listSentAttachments(sessionId).map(row => row.imageAssetId));
   for (const a of expired) {
     if (held.has(a.id)) continue;
-    try {
-      const abs = join(stateDir, a.localRelPath);
-      await unlink(abs);
-    } catch {
-      /* ignore */
+    if (!hasOtherImagePathRef(store, a.id, a.localRelPath)) {
+      try {
+        const abs = join(stateDir, a.localRelPath);
+        await unlink(abs);
+      } catch {
+        /* ignore */
+      }
     }
     store.deleteImageAsset(a.id);
   }

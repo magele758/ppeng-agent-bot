@@ -1,4 +1,4 @@
-import { sharedMemoryVisible } from '../bots/shared-context-isolation.js';
+import { hasRevokedSharedContext, sharedMemoryVisible } from '../bots/shared-context-isolation.js';
 import { sourcePage } from '../session/history-retrieval.js';
 import { readWorkingLogTail, workingLogPath } from '../session/working-log.js';
 import type { ToolContract } from '../types.js';
@@ -7,13 +7,19 @@ import {
   resolveSubagentMemoryAccess,
   subagentMemorySessionIds,
   type BotMemoryLookup,
-  type BotMemorySession
+  type BotMemorySession,
+  type SubagentMemoryAccess
 } from '../memory/bot-memory-scope.js';
 import { evaluateMemoryWrite } from '../memory/memory-gate.js';
 import { isTemporaryMemoryInstruction } from '../memory/memory-dialogue-extract.js';
-import { hybridOrderMemories } from '../memory/memory-recall.js';
+import {
+  hybridOrderMemories,
+  isJournalLineSuppressed,
+  suppressedFactKeysForScope
+} from '../memory/memory-recall.js';
+import type { AgentMemoryStore } from '../memory/store.js';
 import { lexicalOverlapScore } from '../memory/memory-semantic-merge.js';
-import type { AgentMemory, MemoryScope } from '../memory/types.js';
+import type { AgentMemory, MemoryFilter, MemoryScope } from '../memory/types.js';
 import type { MemoryToolServices } from './runtime-tool-services.js';
 import { guardMemoryRead, sourceUnavailableResult } from './memory-read-turn.js';
 
@@ -85,25 +91,70 @@ interface FenceSpan {
   end: number;
 }
 
-function resolveIds(context: { session: { id: string; metadata: Record<string, unknown> } }): {
+type MemoryContext = { session: BotMemorySession & { id: string } };
+type AgentMemoryFilter = Pick<MemoryFilter, 'sessionId' | 'userId' | 'tenantId' | 'tenantOrGlobal' | 'agentId' | 'agentUnscoped'>;
+
+interface MemoryIds {
   userId?: string;
   tenantId?: string;
-} {
-  const userId =
-    typeof context.session.metadata.userId === 'string'
-      ? context.session.metadata.userId
-      : process.env.RAW_AGENT_DEFAULT_USER_ID?.trim() || undefined;
-  const tenantId =
-    typeof context.session.metadata.tenantId === 'string'
-      ? context.session.metadata.tenantId
-      : process.env.RAW_AGENT_DEFAULT_TENANT_ID?.trim() || undefined;
+}
+
+function resolveIds(context: MemoryContext): MemoryIds {
+  const metadata = context.session.metadata;
+  const userId = typeof metadata?.userId === 'string' ? metadata.userId : process.env.RAW_AGENT_DEFAULT_USER_ID;
+  const tenantId = typeof metadata?.tenantId === 'string' ? metadata.tenantId : process.env.RAW_AGENT_DEFAULT_TENANT_ID;
+  return { userId: userId?.trim() || undefined, tenantId: tenantId?.trim() || undefined };
+}
+
+function isSubagentSession(session: BotMemorySession): boolean {
+  return session.mode === 'subagent';
+}
+
+function retrievalIds(context: MemoryContext): MemoryIds {
+  const text = (value: unknown) => typeof value === 'string' ? value.trim() || undefined : undefined;
+  const userId = text(context.session.metadata?.userId);
+  const tenantId = text(context.session.metadata?.tenantId);
   return { userId, tenantId };
 }
 
+function resolveMemoryReadIds(
+  context: MemoryContext,
+  access: SubagentMemoryAccess | undefined,
+  botAgentId: string | undefined
+): MemoryIds {
+  if (isSubagentSession(context.session) && !access) return { userId: undefined, tenantId: undefined };
+  if (botAgentId) {
+    const meta = retrievalIds(context);
+    return {
+      userId: meta.userId,
+      tenantId: meta.tenantId ?? (process.env.RAW_AGENT_DEFAULT_TENANT_ID?.trim() || undefined)
+    };
+  }
+  return resolveIds(context);
+}
 
-function retrievalIds(context: { session: { metadata?: Record<string, unknown> } }) {
-  const text = (value: unknown) => typeof value === 'string' ? value.trim() || undefined : undefined;
-  return { userId: text(context.session.metadata?.userId), tenantId: text(context.session.metadata?.tenantId) };
+export function resolveAgentMemoryFilter(context: MemoryContext, lookup?: BotMemoryLookup): AgentMemoryFilter {
+  const { session } = context;
+  const access = resolveSubagentMemoryAccess(session, lookup);
+  const agentId = access?.botAgentId ?? resolveBotMemoryAgentId(session, lookup);
+  const ids = resolveMemoryReadIds(context, access, agentId);
+  if (!access && isSubagentSession(session)) return { ...ids, sessionId: session.id };
+
+  const explicitTenantId = retrievalIds(context).tenantId;
+  const ownerless = access !== undefined && !ids.userId;
+  return {
+    ...ids,
+    sessionId: ids.userId || ownerless ? undefined : session.id,
+    userId: ownerless ? null : ids.userId,
+    // Only restrict to exact tenant when tenantId was explicitly set on session metadata;
+    // fallback to default tenant or global keeps existing tenantless bot rows visible.
+    tenantOrGlobal: !ownerless || !explicitTenantId,
+    ...(agentId ? { agentId } : { agentUnscoped: true })
+  };
+}
+
+function rowInSession(row: unknown, sessionId: string | undefined): boolean {
+  return sessionId === undefined || (row as AgentIdentityRow | null)?.sessionId === sessionId;
 }
 
 function fenceSpans(text: string): FenceSpan[] {
@@ -227,24 +278,50 @@ interface AgentIdentityRow {
 function agentRowReadable(
   row: AgentIdentityRow,
   session: BotMemorySession,
-  services: ExtendedMemoryToolServices,
-  agentId: string | undefined,
-  ids: { userId?: string; tenantId?: string }
+  filter: AgentMemoryFilter
 ): boolean {
-  if ((row.agentId || undefined) !== agentId) return false;
-  if (row.tenantId && row.tenantId !== ids.tenantId) return false;
-  if (ids.userId) return row.userId === ids.userId;
-  if (resolveSubagentMemoryAccess(session, services.botLookup)) return !row.userId;
-  return row.sessionId === session.id;
+  if (isSubagentSession(session) && !filter.agentId) return row.sessionId === session.id;
+  if ((row.agentId || undefined) !== filter.agentId) return false;
+  if (!agentRowTenantMatches(row, filter)) return false;
+  if (filter.userId !== undefined && (row.userId ?? null) !== filter.userId) return false;
+  return rowInSession(row, filter.sessionId);
+}
+
+function agentRowTenantMatches(row: AgentIdentityRow, filter: AgentMemoryFilter): boolean {
+  if (filter.tenantOrGlobal && !row.tenantId) return true;
+  return row.tenantId === filter.tenantId;
+}
+
+function readFilteredParentWorkingLog(
+  context: { stateDir?: string; session: BotMemorySession & { id: string } },
+  services: ExtendedMemoryToolServices,
+  parentId: string
+): string {
+  if (!context.stateDir || hasRevokedSharedContext(services.botLookup ?? {}, parentId)) return '';
+  const raw = readWorkingLogTail(workingLogPath(context.stateDir, parentId), 20_000);
+  if (!raw.trim()) return '';
+  const lookupStore = services.botLookup as { agentMemory?(): Pick<AgentMemoryStore, 'listSuppressions'> } | undefined;
+  const am = typeof lookupStore?.agentMemory === 'function' ? lookupStore.agentMemory() : undefined;
+  if (!am) return raw.trim();
+  const access = resolveSubagentMemoryAccess(context.session, services.botLookup);
+  const botAgentId = access?.botAgentId ?? resolveBotMemoryAgentId(context.session, services.botLookup);
+  const ids = resolveMemoryReadIds(context, access, botAgentId);
+  const keys = suppressedFactKeysForScope(am, { ...ids, agentId: botAgentId });
+  if (keys.size === 0) return raw.trim();
+  return raw
+    .split('\n')
+    .filter((line) => !line.trim() || !isJournalLineSuppressed(line, keys))
+    .join('\n')
+    .trim();
 }
 
 function parentWorkingLogItem(
-  context: { stateDir?: string; session: BotMemorySession },
+  context: { stateDir?: string; session: BotMemorySession & { id: string } },
   services: ExtendedMemoryToolServices
 ): MemorySearchItem | undefined {
   const parentId = resolveSubagentMemoryAccess(context.session, services.botLookup)?.parentSessionId;
   if (!parentId || parentId === context.session.id || !context.stateDir) return undefined;
-  const value = readWorkingLogTail(workingLogPath(context.stateDir, parentId), 20_000).trim();
+  const value = readFilteredParentWorkingLog(context, services, parentId);
   if (!value) return undefined;
   return {
     id: `working-log:${parentId}`,
@@ -329,15 +406,16 @@ export function createMemoryTools(services: ExtendedMemoryToolServices): ToolCon
       if (!agentScope) {
         return { ok: false, content: `Unknown scope ${args.scope}` };
       }
-      const ids = resolveIds(context);
+      const access = resolveSubagentMemoryAccess(context.session, services.botLookup);
+      const writeIds = resolveMemoryReadIds(context, access, botAgentId);
       await services.upsertAgentMemory({
         scope: agentScope,
         namespace: args.namespace?.trim() || 'default',
         key: args.key,
         value: args.value,
         sessionId: context.session.id,
-        userId: ids.userId,
-        tenantId: ids.tenantId,
+        userId: writeIds.userId,
+        tenantId: writeIds.tenantId,
         agentId: botAgentId
       });
       return { ok: true, content: `Set ${agentScope}/${args.namespace ?? 'default'}/${args.key}` };
@@ -380,19 +458,13 @@ export function createMemoryTools(services: ExtendedMemoryToolServices): ToolCon
       if (!agentScope) {
         return { ok: false, content: `Unknown scope ${scope}` };
       }
-      const botAgentId = resolveBotMemoryAgentId(context.session, services.botLookup);
-      const access = resolveSubagentMemoryAccess(context.session, services.botLookup);
-      const ids = access ? retrievalIds(context) : resolveIds(context);
-      const ownerless = Boolean(access) && !ids.userId;
+      const filter = resolveAgentMemoryFilter(context, services.botLookup);
+      const childSessionId = isSubagentSession(context.session) ? filter.sessionId : undefined;
       const rows = (await services.listAgentMemory({
         scope: agentScope,
-        ...(access ? {} : { sessionId: context.session.id }),
-        userId: ownerless ? null : ids.userId,
-        tenantId: ids.tenantId,
-        ...(access ? { tenantOrGlobal: !ownerless } : {}),
-        limit: 40,
-        ...(botAgentId ? { agentId: botAgentId } : { agentUnscoped: true })
-      })).filter(row => sharedMemoryVisible(services.botLookup ?? {}, row));
+        ...filter,
+        limit: 40
+      })).filter(row => rowInSession(row, childSessionId) && sharedMemoryVisible(services.botLookup ?? {}, row));
       return {
         ok: true,
         content: rows.length > 0 ? JSON.stringify(rows, null, 2) : 'No memory entries.'
@@ -467,15 +539,16 @@ export function createMemoryTools(services: ExtendedMemoryToolServices): ToolCon
           content: rows.length ? JSON.stringify(rows.slice(0, args.limit ?? 20), null, 2) : 'No memory.'
         };
       }
-      const ids = resolveIds(context);
+      const filter = resolveAgentMemoryFilter(context, services.botLookup);
+      const childSessionId = isSubagentSession(context.session) ? filter.sessionId : undefined;
       const rows = (await services.prefetchAgentMemory({
         sessionId: context.session.id,
-        userId: ids.userId,
-        tenantId: ids.tenantId,
+        userId: filter.userId ?? undefined,
+        tenantId: filter.tenantId,
         query: args.query,
         limit: args.limit ?? 20,
-        agentId: resolveBotMemoryAgentId(context.session, services.botLookup)
-      })).filter(row => sharedMemoryVisible(services.botLookup ?? {}, row));
+        agentId: filter.agentId
+      })).filter(row => rowInSession(row, childSessionId) && sharedMemoryVisible(services.botLookup ?? {}, row));
       return {
         ok: true,
         content: rows.length ? JSON.stringify(rows, null, 2) : 'No memory matches.'
@@ -520,8 +593,11 @@ export function createMemoryTools(services: ExtendedMemoryToolServices): ToolCon
         : ['scratch', 'long', 'user', 'team', 'project', 'library'];
       const items: MemorySearchItem[] = [];
       const seen = new Set<string>();
+      const filter = resolveAgentMemoryFilter(context, services.botLookup);
+      const childSessionId = isSubagentSession(context.session) ? filter.sessionId : undefined;
       const pushRows = (rows: unknown[], scope: MemoryToolScope, fallbackSessionId?: string) => {
         for (const row of rows) {
+          if (!fallbackSessionId && !rowInSession(row, childSessionId)) continue;
           if (!sharedMemoryVisible(services.botLookup ?? {}, row, fallbackSessionId)) continue;
           const item = readSearchItem(row, scope);
           if (!item || seen.has(item.id)) continue;
@@ -535,6 +611,7 @@ export function createMemoryTools(services: ExtendedMemoryToolServices): ToolCon
           if (!services.listAgentMemory) continue;
           const rows = await services.listAgentMemory({
             scope: 'library',
+            sessionId: childSessionId,
             query,
             limit: Math.max(limit * 4, 24)
           });
@@ -549,18 +626,11 @@ export function createMemoryTools(services: ExtendedMemoryToolServices): ToolCon
           continue;
         }
         if (!services.listAgentMemory) continue;
-        const ids = retrievalIds(context);
-        const botAgentId = resolveBotMemoryAgentId(context.session, services.botLookup);
-        const ownerless = Boolean(resolveSubagentMemoryAccess(context.session, services.botLookup)) && !ids.userId;
         const rows = await services.listAgentMemory({
           scope: agentScopeOf(scope),
-          sessionId: ids.userId || ownerless ? undefined : context.session.id,
-          userId: ownerless ? null : ids.userId,
-          tenantId: ids.tenantId,
-          tenantOrGlobal: !ownerless,
+          ...filter,
           query,
-          limit: Math.max(limit * 4, 24),
-          ...(botAgentId ? { agentId: botAgentId } : { agentUnscoped: true })
+          limit: Math.max(limit * 4, 24)
         });
         pushRows(rows, scope);
       }
@@ -593,11 +663,14 @@ export function createMemoryTools(services: ExtendedMemoryToolServices): ToolCon
     }
   };
 
-  async function readLibraryMemorySource(id: string, args: {ref: string; offset?: number; limit?: number}) {
+  async function readLibraryMemorySource(
+    id: string, args: { ref: string; offset?: number; limit?: number }, childSessionId?: string
+  ) {
     const scope = 'library';
-        const row = services.getAgentMemoryById ? await services.getAgentMemoryById(id) : null;
-        if (!row || row.scope !== 'library') return sourceUnavailableResult(args.ref, false);
-        return { ok: true, content: JSON.stringify({ ref: args.ref, scope, key: row.key, ...sourcePage(row.value, args.offset, args.limit) }) };
+    const row = services.getAgentMemoryById ? await services.getAgentMemoryById(id) : null;
+    if (!row || row.scope !== scope || !rowInSession(row, childSessionId)
+      || !sharedMemoryVisible(services.botLookup ?? {}, row)) return sourceUnavailableResult(args.ref, false);
+    return { ok: true, content: JSON.stringify({ ref: args.ref, scope, key: row.key, ...sourcePage(row.value, args.offset, args.limit) }) };
   }
 
   const memoryReadTool: ToolContract<{ ref: string; offset?: number; limit?: number }> = {
@@ -615,15 +688,17 @@ export function createMemoryTools(services: ExtendedMemoryToolServices): ToolCon
       const reference = parseMemoryReadReference(args.ref);
       if (!reference) return unavailable;
       const { scope, id } = reference;
+      const filter = resolveAgentMemoryFilter(context, services.botLookup);
       if (scope === 'library') {
-        return readLibraryMemorySource(id, args);
+        const childSessionId = isSubagentSession(context.session) ? filter.sessionId : undefined;
+        return readLibraryMemorySource(id, args, childSessionId);
       }
       let item: MemorySearchItem | undefined;
       if (scope === 'long' && id.startsWith('working-log:')) {
         const sessionId = id.slice('working-log:'.length);
         const parentId = resolveSubagentMemoryAccess(context.session, services.botLookup)?.parentSessionId;
         if (!context.stateDir || !parentId || sessionId !== parentId) return unavailable;
-        const value = readWorkingLogTail(workingLogPath(context.stateDir, sessionId), 20_000).trim();
+        const value = readFilteredParentWorkingLog(context, services, parentId);
         if (!value) return unavailable;
         return { ok: true, content: JSON.stringify({ ref: args.ref, scope, key: 'parent.working-log', ...sourcePage(value, args.offset, args.limit) }) };
       }
@@ -635,21 +710,13 @@ export function createMemoryTools(services: ExtendedMemoryToolServices): ToolCon
         }
       } else if (services.getAgentMemoryById) {
         const row = await services.getAgentMemoryById(id);
-        const ids = retrievalIds(context);
-        const agentId = resolveBotMemoryAgentId(context.session, services.botLookup);
         // A guessed id must never bypass the identity constraints used by search.
         if (!row || !sharedMemoryVisible(services.botLookup ?? {}, row) || row.scope !== agentScopeOf(scope)
-          || !agentRowReadable(row, context.session, services, agentId, ids)) return unavailable;
+          || !agentRowReadable(row, context.session, filter)) return unavailable;
         item = readSearchItem(row, scope);
       } else if (services.listAgentMemory) {
-        const ids = retrievalIds(context);
-        const agentId = resolveBotMemoryAgentId(context.session, services.botLookup);
-        const ownerless = Boolean(resolveSubagentMemoryAccess(context.session, services.botLookup)) && !ids.userId;
-        const rows = await services.listAgentMemory({ scope: agentScopeOf(scope),
-          sessionId: ids.userId || ownerless ? undefined : context.session.id,
-          userId: ownerless ? null : ids.userId, tenantId: ids.tenantId, tenantOrGlobal: !ownerless, limit: 200,
-          ...(agentId ? { agentId } : { agentUnscoped: true }) });
-        item = rows.filter(row => sharedMemoryVisible(services.botLookup ?? {}, row) && agentRowReadable(row as AgentIdentityRow, context.session, services, agentId, ids)).map(row => readSearchItem(row, scope)).find(row => row?.id === id && row.scope === scope);
+        const rows = await services.listAgentMemory({ scope: agentScopeOf(scope), ...filter, limit: 200 });
+        item = rows.filter(row => sharedMemoryVisible(services.botLookup ?? {}, row) && agentRowReadable(row as AgentIdentityRow, context.session, filter)).map(row => readSearchItem(row, scope)).find(row => row?.id === id && row.scope === scope);
       }
       return item ? { ok: true, content: JSON.stringify({ ref: args.ref, scope, key: item.key, ...sourcePage(item.value, args.offset, args.limit) }) } : unavailable;
     }

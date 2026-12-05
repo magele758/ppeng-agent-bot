@@ -4,12 +4,15 @@ import type { MemoryFilter, MemoryScope, MemorySettingsPatch } from '@ppeng/agen
 import {
   previewContextPackAsync,
   dreamNowForUser,
+  dreamRunKey,
+  filterJournalForScope,
   formatCompiledContextPack,
   hasPersistedMemorySettings,
   parseCuratorMode,
   parseMemoryEmbeddingMode,
   parseMinTaskTools,
   readMemorySettings,
+  suppressedFactKeysForScope,
   writeMemorySettings
 } from '@ppeng/agent-core';
 import type { RawAgentRuntime, RequestAuth } from '@ppeng/agent-core';
@@ -181,19 +184,39 @@ export function memoryRoutes(runtime: RawAgentRuntime): RouteSpec[] {
       method: 'POST',
       pattern: '/api/memory/dream-now',
       handler: async ({ readBody, response, auth }) => {
+        if (auth.isolate && !auth.user) throw new AuthorizationError('Authentication required');
         const body = (await readBody()) as Record<string, unknown>;
         const userId = effectiveUserId(auth, String(body.userId ?? '').trim());
         if (!userId) throw new ValidationError('Missing required field: userId');
+        const requestedTenant = auth.isolate ? auth.user?.tenantId : optionalString(body.tenantId);
+        const tenantId = requestedTenant?.trim() || undefined;
+        const agentId = optionalString(body.agentId)?.trim() || undefined;
+        const store = getStore(runtime);
         const result = await dreamNowForUser({
-          store: getStore(runtime),
+          store,
           userId,
-          tenantId: body.tenantId != null ? String(body.tenantId) : undefined,
+          tenantId,
+          agentId,
           messagesText: body.messagesText != null ? String(body.messagesText) : undefined,
           settingsStore: runtime.store,
           stateDir: runtime.stateDir,
           force: body.force === true
         });
-        json(response, 200, { result, run: getStore(runtime).latestDreamRun(userId) });
+        const rawRun = store.latestDreamRun(dreamRunKey(userId, { tenantId, agentId }), tenantId ?? null);
+        const suppressedKeys = suppressedFactKeysForScope(store, { userId, tenantId, agentId });
+        const run = rawRun?.journal
+          ? {
+              ...rawRun,
+              journal: filterJournalForScope(rawRun.journal, {
+                store,
+                userId,
+                tenantId,
+                agentId,
+                suppressedKeys
+              })
+            }
+          : rawRun;
+        json(response, 200, { result, run });
       }
     },
     {

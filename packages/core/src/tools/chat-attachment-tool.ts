@@ -2,6 +2,7 @@ import { access, readFile, stat } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
 import type { SqliteStateStore } from '../storage.js';
 import type { ToolContract, ToolExecutionResult } from '../types.js';
+import { reopenImageAsset } from '../image-assets.js';
 import { decodeTextBytes } from '../ingestion/encoding-policy.js';
 import { fenceExternalContent } from '../safety/external-content.js';
 import type { AttachmentRecord } from '../ingestion/attachment-ingest-service.js';
@@ -133,6 +134,29 @@ async function legacyText(row: AttachmentRecord, abs: string | undefined, inline
   return unwrapFence(row.emitText ?? '');
 }
 
+function imageLimitNote(row: AttachmentRecord): string {
+  if (row.statusReason === 'image_too_large_for_inline' || (row.status === 'degraded' && !row.statusReason)) {
+    return '原件已落盘，但超出内联图片字节大小上限，无法作为内联图片读取。';
+  }
+  const reason = row.statusReason ? `原因: ${row.statusReason}。` : '';
+  return `原件已落盘，但没有可内联的图片资产。${reason}`;
+}
+
+function imageWithoutAsset(row: AttachmentRecord): ToolExecutionResult {
+  return {
+    ok: true,
+    content: JSON.stringify({
+      file: row.fileName,
+      id: row.id,
+      kind: 'image',
+      sizeBytes: row.sizeBytes,
+      status: row.status,
+      reason: row.statusReason ?? null,
+      content: fenceExternalContent({ source: 'attachment', label: row.fileName, body: imageLimitNote(row) })
+    })
+  };
+}
+
 function legacySlice(row: AttachmentRecord, args: ReadArgs, text: string): ToolExecutionResult {
   const offset = Math.max(0, Math.trunc(args.offset ?? 0));
   const limit = Math.min(16000, Math.max(1, args.maxChars ?? 12000));
@@ -153,11 +177,12 @@ async function readImage(store: SqliteStateStore, row: AttachmentRecord, session
   const asset = store.getImageAsset(row.imageAssetId!);
   if (asset?.sessionId !== sessionId) return { ok: false, content: 'Original image unavailable.' };
   await access(join(stateDir, asset.localRelPath));
-  store.updateImageAsset(asset.id, { retentionTier: 'hot', lastAccessAt: new Date().toISOString() });
+  const reopened = reopenImageAsset(store, sessionId, asset.id);
+  if (!reopened) return { ok: false, content: 'Original image unavailable.' };
   return {
     ok: true,
-    content: JSON.stringify({ file: row.fileName, id: row.id, imageAssetId: asset.id }),
-    images: [{ type: 'image', assetId: asset.id, mimeType: asset.mimeType }]
+    content: JSON.stringify({ file: row.fileName, id: row.id, imageAssetId: reopened.id }),
+    images: [{ type: 'image', assetId: reopened.id, mimeType: reopened.mimeType }]
   };
 }
 
@@ -211,6 +236,7 @@ export function chatAttachmentTool(store: SqliteStateStore): ToolContract<ReadAr
       const row = rows.some((entry) => entry.id === args.id) ? store.getAttachment(args.id) : undefined;
       if (!row) return { ok: false, content: 'Attachment unavailable in this conversation.' };
       if (row.imageAssetId) return readImage(store, row, sessionId, context.stateDir);
+      if (row.kind === 'image') return imageWithoutAsset(row);
 
       const settings = resolveIngestionSettings(store);
       const abs = attachmentOriginalPath(context.stateDir, row);

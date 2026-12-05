@@ -422,6 +422,11 @@ Bot 回合中直接插入并转向
 
 Bot 模式默认支持 steering。Bot 回合还在跑时，在对话输入框里发出的消息必须立刻出现在对话列表里，并在循环能接收的最早点插入对话，不要询问用户是否 steering。普通会话保持原来的先询问再转向。只有规范 Bot 对话会立刻插入。Bot 不能因为插入一条 steering 消息而再要一次批准。这不是工具审批。
 
+## bot-infinite-stream
+Bot 无限流对话：多轮压缩后无缝续聊
+
+无限流对话：长对话不会撑爆 context window，跨多轮压缩无缝续聊；/new 在同一条规范会话里把先前多轮真正压成摘要。
+
 ## bot-input-suggestion
 Bot 输入框下一句建议
 
@@ -455,6 +460,11 @@ Bot 每轮推荐只生成一次并保留
 Bot 列表待机头像保持活性
 
 这个列表里的icon，还是保持一定的活性，不要呆着不动，让他活泼点，动作多点
+
+## bot-memory-continuity-isolation
+Bot 记忆连续性与子代理隔离
+
+PR1: Bot 记忆跨流续写、跨压缩召回连续性，以及具名/无主无身份子代理的严格 session-bound 隔离。
 
 ## bot-message-name
 Bot 回复标签显示 Bot 名称
