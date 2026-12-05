@@ -1739,6 +1739,14 @@ Agent-as-folder path + eval default-on
 - `e2e/learning-governance.spec.ts`
 - `packages/core/test/learning-governance.test.js`
 
+### agent-loop-overflow-resilience
+
+长对话上下文溢出后能恢复且不丢记忆附录
+
+- `packages/agent-loop/src/model/responses-terminal.test.ts`
+- `packages/agent-loop/src/turn/kernel.test.ts`
+- `packages/agent-loop/src/turn/prepare-input-cache.test.ts`
+
 ### agent-skill-management
 
 Agent 在对话中管理自身技能
