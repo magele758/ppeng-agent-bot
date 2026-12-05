@@ -1377,6 +1377,56 @@ async function __gate139() {
 async function __gate137() {
 let current: unknown = error;
 const initialHadAppendix = Boolean(packed && packed.messages !== packed.viewMessages);
+
+async function retryModelAfterCompaction(
+  compacted: { replaced?: { startSeq: number; endSeq: number } },
+  attempt: number,
+  retryPreFitChars: number,
+) {
+  let fittedRetry: ModelTurnInput;
+  try {
+    fittedRetry = await fitModelTurnInput(turnInput);
+    if (signal.aborted) return await __gate138();
+  } catch (fitError) {
+    if (signal.aborted) return await __gate138();
+    if (
+      !compacted.replaced ||
+      !isContextOverflowError(fitError) ||
+      retryPreFitChars >= lastPreFitChars ||
+      attempt + 1 >= MAX_OVERFLOW_FORCE_COMPACTS
+    ) {
+      throw fitError;
+    }
+    lastPreFitChars = retryPreFitChars;
+    lastFittedChars = undefined;
+    current = fitError;
+    return 'retry' as const;
+  }
+  const retryFittedChars = messageListChars(fittedRetry.messages);
+  if (lastFittedChars !== undefined && retryFittedChars >= lastFittedChars) {
+    throw current;
+  }
+  lastPreFitChars = retryPreFitChars;
+  lastFittedChars = retryFittedChars;
+  turnStreamTracker?.resetIfDirty('retry');
+  try {
+    emitKernelReady(startup);
+    turnResult = await host.runTurnWithRetries(fittedRetry, onTurnStreamChunk);
+    return undefined;
+  } catch (retryError) {
+    if (signal.aborted) return await __gate138();
+    if (
+      !compacted.replaced ||
+      !isContextOverflowError(retryError) ||
+      attempt + 1 >= MAX_OVERFLOW_FORCE_COMPACTS
+    ) {
+      throw retryError;
+    }
+    current = retryError;
+    return 'retry' as const;
+  }
+}
+
 for (let attempt = 0; attempt < MAX_OVERFLOW_FORCE_COMPACTS; attempt += 1) {
           if (signal.aborted) return await __gate138();
           const refreshedSession = host.store.getSession(sid);
@@ -1436,47 +1486,8 @@ for (let attempt = 0; attempt < MAX_OVERFLOW_FORCE_COMPACTS; attempt += 1) {
             if (signal.aborted) return await __gate138();
             throw prepError;
           }
-          let fittedRetry: ModelTurnInput;
-          try {
-            fittedRetry = await fitModelTurnInput(turnInput);
-            if (signal.aborted) return await __gate138();
-          } catch (fitError) {
-            if (signal.aborted) return await __gate138();
-            if (
-              !compacted.replaced ||
-              !isContextOverflowError(fitError) ||
-              retryPreFitChars >= lastPreFitChars ||
-              attempt + 1 >= MAX_OVERFLOW_FORCE_COMPACTS
-            ) {
-              throw fitError;
-            }
-            lastPreFitChars = retryPreFitChars;
-            lastFittedChars = undefined;
-            current = fitError;
-            continue;
-          }
-          const retryFittedChars = messageListChars(fittedRetry.messages);
-          if (lastFittedChars !== undefined && retryFittedChars >= lastFittedChars) {
-            throw current;
-          }
-          lastPreFitChars = retryPreFitChars;
-          lastFittedChars = retryFittedChars;
-          turnStreamTracker?.resetIfDirty('retry');
-          try {
-            emitKernelReady(startup);
-            turnResult = await host.runTurnWithRetries(fittedRetry, onTurnStreamChunk);
-            return undefined;
-          } catch (retryError) {
-            if (signal.aborted) return await __gate138();
-            if (
-              !compacted.replaced ||
-              !isContextOverflowError(retryError) ||
-              attempt + 1 >= MAX_OVERFLOW_FORCE_COMPACTS
-            ) {
-              throw retryError;
-            }
-            current = retryError;
-          }
+          const outcome = await retryModelAfterCompaction(compacted, attempt, retryPreFitChars);
+          if (outcome !== 'retry') return outcome;
         }
 throw current;
 }
