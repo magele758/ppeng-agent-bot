@@ -6,6 +6,7 @@ import {
   isAttachmentStorageFile,
   isAttachmentVirtualPath,
   physicalStateRefusal,
+  physicalStateRefusalForReader,
   readBoundedAttachmentLines,
   resolveAttachmentVirtualPath,
   splitVirtualGlob,
@@ -608,7 +609,7 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
     if (virtual && !virtual.ok) return { ok: false, error: virtual.error };
     const target = virtual ? virtual.absPath : repoPath(context, rawPath);
     if (!virtual) {
-      const stateRefusal = physicalStateRefusal(context, target, 'read');
+      const stateRefusal = physicalStateRefusalForReader(context, target, 'read', facts);
       if (stateRefusal) return { ok: false, error: stateRefusal };
     }
     const readable = await readableStat(target);
@@ -724,7 +725,7 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
       const max = typeof args.max_matches === 'number' && args.max_matches > 0 ? args.max_matches : 50;
       const ctx = typeof args.context_lines === 'number' && args.context_lines >= 0 ? args.context_lines : 0;
       const visible = (content: string, cwd: string) =>
-        filterAttachmentGrepOutput(context, facts ? filterGrepContent(content, facts, cwd) : content, cwd);
+        filterAttachmentGrepOutput(context, facts ? filterGrepContent(content, facts, cwd) : content, cwd, facts);
       if (roots.length <= 1) {
         const cwd = roots[0] ?? primaryWorkspacePath(context);
         const blocked = forkRefusal(facts, cwd);
