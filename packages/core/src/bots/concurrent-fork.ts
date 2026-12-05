@@ -6,6 +6,7 @@
 import type { SessionMessage, SessionRecord } from '../types.js';
 import type { SqliteStateStore } from '../storage.js';
 import { listPendingHumanWork } from '../session/human-continuation.js';
+import { assertWriterClaim, WriterClaimError } from '../session/writer-claim.js';
 import { inheritBotIdentityMetadata } from '../memory/bot-memory-scope.js';
 import { childPermissionMode, inheritBotAllowlists, inheritModelOverride } from '../runtime/spawn-policy.js';
 import { forkOpeningMessage, inheritForkRetrievalMetadata, visibleTaskText } from './fork-inheritance.js';
@@ -180,19 +181,17 @@ export interface ConcurrentForkHost {
   goalHost?(): GoalRuntimeHost;
 }
 
+function forkPlan(sessionId: string, inFlight: boolean, pending: readonly WorkPiece[]): ConcurrentForkPlan {
+  const plan = planConcurrentBotForks({ inFlight, activePieceId: activeWorkPieceId(sessionId), pending });
+  if (!inFlight) rememberActiveWorkPiece(sessionId, plan.parentPieceId ?? pending[0]?.id);
+  return plan;
+}
+
 export function applyConcurrentBotForks(host: ConcurrentForkHost, sessionId: string, inFlight: boolean): string[] {
   const session = host.store.getSession(sessionId);
   if (!isCanonicalBotChat(session)) return [];
   const pending = pendingBotWorkPieces(host.store, sessionId);
-  if (!inFlight) {
-    const idlePlan = planConcurrentBotForks({ inFlight: false, pending });
-    rememberActiveWorkPiece(sessionId, idlePlan.parentPieceId ?? pending[0]?.id);
-  }
-  const plan = planConcurrentBotForks({
-    inFlight,
-    activePieceId: activeWorkPieceId(sessionId),
-    pending
-  });
+  const plan = forkPlan(sessionId, inFlight, pending);
   const known = parseConcurrentForks(session.metadata);
   const knownSources = new Set(known.map((fork) => fork.sourceMessageId));
   const created: ConcurrentForkRef[] = [];
@@ -202,24 +201,45 @@ export function applyConcurrentBotForks(host: ConcurrentForkHost, sessionId: str
     host.emitTrace?.(sessionId, childSessionTrace(child.id, 'concurrent-bot-work'));
     created.push({ sourceMessageId: piece.id, childSessionId: child.id, status: 'running' });
     knownSources.add(piece.id);
-    const childId = child.id;
-    void Promise.resolve(host.runSession(childId)).then(
-      async () => {
-        const summary = latestAssistant(host.store, childId) || '子代理没有留下文字结果。';
-        deliverNote(host.store, sessionId, `bot-fork-result:${childId}`, `【子代理完成】${childId}\n${summary.slice(0, 4000)}`);
-        finishFork(host.store, sessionId, childId, 'idle');
-        return settleForkGoal(host, childId);
-      },
-      async (error: unknown) => {
-        deliverNote(host.store, sessionId, `bot-fork-result:${childId}`, `【子代理失败】${childId}\n${String(error).slice(0, 500)}`);
-        finishFork(host.store, sessionId, childId, 'failed');
-        host.log.warn('Concurrent bot sub-agent failed', { sessionId, childId, error: String(error) });
-        return settleForkGoal(host, childId, error);
-      }
-    );
+    runFork(host, sessionId, child.id);
   }
   if (created.length > 0) writeForks(host.store, sessionId, [...known, ...created]);
   return created.map((fork) => fork.childSessionId);
+}
+
+function runFork(host: ConcurrentForkHost, sessionId: string, childId: string): void {
+  void Promise.resolve(host.runSession(childId)).then(
+    () => finishSuccessfulFork(host, sessionId, childId),
+    (error: unknown) => finishFailedFork(host, sessionId, childId, error)
+  ).catch(error => host.log.warn('Concurrent bot fork did not finish', { sessionId, childId, error: String(error) }));
+}
+
+function forkNeverStarted(child: SessionRecord | undefined, assistant: string): boolean {
+  return Boolean(child?.metadata.botGoalId && !child.metadata.botGoalExecutionId && !child.metadata.outcome && !assistant);
+}
+
+async function finishSuccessfulFork(host: ConcurrentForkHost, sessionId: string, childId: string): Promise<void> {
+  try {
+    const child = host.store.getSession(childId);
+    const assistant = latestAssistant(host.store, childId);
+    if (!forkNeverStarted(child, assistant)) {
+      const summary = assistant || '子代理没有留下文字结果。';
+      deliverNote(host.store, sessionId, `bot-fork-result:${childId}`, `【子代理完成】${childId}\n${summary.slice(0, 4000)}`);
+    }
+    finishFork(host.store, sessionId, childId, 'idle');
+  } finally {
+    await settleForkGoal(host, childId);
+  }
+}
+
+async function finishFailedFork(host: ConcurrentForkHost, sessionId: string, childId: string, error: unknown): Promise<void> {
+  try {
+    deliverNote(host.store, sessionId, `bot-fork-result:${childId}`, `【子代理失败】${childId}\n${String(error).slice(0, 500)}`);
+    finishFork(host.store, sessionId, childId, 'failed');
+    host.log.warn('Concurrent bot sub-agent failed', { sessionId, childId, error: String(error) });
+  } finally {
+    await settleForkGoal(host, childId, error);
+  }
 }
 
 /** A fork that owns a durable goal must settle it; the coordinator note is not the result. */
@@ -247,12 +267,19 @@ function finishFork(
   childSessionId: string,
   status: ConcurrentForkRef['status']
 ): void {
-  const session = store.getSession(sessionId);
-  if (!session) return;
-  const forks = parseConcurrentForks(session.metadata).map((fork) =>
-    fork.childSessionId === childSessionId ? { ...fork, status } : fork
-  );
-  writeForks(store, sessionId, forks);
+  try {
+    store.transaction(() => {
+      const session = store.getSession(sessionId);
+      if (!session) return;
+      assertWriterClaim({ sessionId, activeWriterRunId: session.activeWriterRunId, boundWriterRunId: store.getLocalWriterId(sessionId) });
+      const forks = parseConcurrentForks(session.metadata).map((fork) =>
+        fork.childSessionId === childSessionId ? { ...fork, status } : fork
+      );
+      writeForks(store, sessionId, forks);
+    });
+  } catch (error) {
+    if (!(error instanceof WriterClaimError)) throw error;
+  }
 }
 
 function forkGoalWork(host: ConcurrentForkHost, parent: SessionRecord, goalId: string | undefined): Record<string, unknown> {

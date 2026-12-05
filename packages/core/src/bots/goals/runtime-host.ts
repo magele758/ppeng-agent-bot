@@ -13,11 +13,12 @@ import { BotGoalService } from './service.js';
 import { classifyGoalIntents, isSelfContainedBotWork, releaseOpenInquiry, releaseSelfContainedBotWork, type GoalIntentProposal } from './intake.js';
 import { GOAL_INTAKE_BUSY_WAIT_MS, withSqliteBusyWait } from './store.js';
 import { selectGoalRoute, goalNeedsIsolatedExecutor, goalSpecialist, goalWorkKind, type GoalCapabilities, type GoalStrategy, type GoalWorkKind } from './routing.js';
-import type { BotGoal, GoalReport } from './types.js';
+import type { BotGoal, GoalExecution, GoalReport, GoalWait } from './types.js';
+import type { WaitOwner } from '../../waits/types.js';
 import { listPendingHumanWork } from '../../session/human-continuation.js';
 import { preserveGoalBudgetReport } from './budget.js';
 import { isGoalWorkerCurrent } from './worker-fence.js';
-import { WriterClaimError } from '../../session/writer-claim.js';
+import { assertWriterClaim, WriterClaimError } from '../../session/writer-claim.js';
 import { readBotFinishSettings } from './finish-settings.js';
 import { CONTINUE_UNBOUND_INSTRUCTION, FOLLOWUP_JUDGE_PROMPT, followupInstruction, followupKind, isOpenGoal, mayConcernGoal, parseFollowupVerdict, planFollowup, recentOpenGoal, type FollowupKind, type FollowupPlan } from './followup.js';
 import { TURN_LIMIT_REASON } from '../../session/run-outcome.js';
@@ -57,13 +58,17 @@ export function goalNoticeVersion(goal: {status: BotGoal['status']; revision: nu
 }
 export function announceGoalState(host:GoalRuntimeHost,goal:BotGoal):void {
  const key=`bot.goal-notice:${goal.id}`;
- host.store.transaction(()=>{
-  goal=new BotGoalService(host.store,Date.now,goal.sessionId).get(goal.botId,goal.id)??goal;
-  const version=goalNoticeVersion(goal);
-  if(version===undefined||host.store.getDaemonControl<string>(key)===version)return;
-  host.store.setDaemonControl(key,version);
-  host.store.appendMessage(goal.sessionId,'system',[{type:'text',text:formatQuietGoalNotice(goal)}],{key:`goal-notice:${goal.id}:${version}`});
- });
+ try {
+  host.store.transaction(()=>{
+   const live=new BotGoalService(host.store,Date.now,goal.sessionId).get(goal.botId,goal.id)??goal;
+   const version=goalNoticeVersion(live);
+   if(version===undefined||host.store.getDaemonControl<string>(key)===version)return;
+   host.store.appendMessage(live.sessionId,'system',[{type:'text',text:formatQuietGoalNotice(live)}],{key:`goal-notice:${live.id}:${version}`});
+   host.store.setDaemonControl(key,version);
+  });
+ }catch(error){
+  if(!(error instanceof WriterClaimError))throw error;
+ }
 }
 export function usesDurableBotGoals(store:Pick<SqliteStateStore,'getSession'>,session:SessionRecord):boolean {
  const botId=session.metadata?.botId;
@@ -612,10 +617,27 @@ export async function judgeChildCompletion(host:GoalRuntimeHost,goal:BotGoal,chi
  const transcript=evidenceTranscript(host.store,childId);
  return verifyCompletion(host,goal,transcript,assistant,{kind:'candidate_completed',summary:assistant,evidence:[assistant],verified:false},childId,undefined,undefined,'child');
 }
+type SettlingExecution=Pick<GoalExecution,'id'|'strategy'|'goalRevision'>;
+function waitMatchesExecution(owner:WaitOwner,execution:SettlingExecution):boolean {
+ return owner.executionId===execution.id&&owner.revision===execution.goalRevision;
+}
+function registeredWaitCheckpoint(host:GoalRuntimeHost,goal:BotGoal,checkpoint:GoalReport,waitRef:GoalWait,session:SessionRecord,execution:SettlingExecution):GoalReport {
+ const waits=new DurableWaitStore(host.store);
+ const wait=waits.get(waitRef.correlationId);
+ if(wait?.owner.id===goal.id){
+  if(wait.hostRegistered||waitMatchesExecution(wait.owner,execution)&&hasWaitReceipt(host.store,session.id,wait.id))return checkpoint;
+  waits.cancel(wait.id,'Wait tool wave did not close');
+ }
+ return {kind:'blocked',summary:'Wait registration lacks a complete tool checkpoint; verify effects before continuing'};
+}
 /** A waiting dispatch becomes a durable wait. The model does not have to call wait_for for it. */
-function parkDispatchWait(host:GoalRuntimeHost,goal:BotGoal,checkpoint:GoalReport|undefined,session:SessionRecord,execution:{id:string}):GoalReport|undefined {
- if(checkpoint?.kind!=='waiting'||checkpoint.wait?.source==='durable_wait')return undefined;
- return parkGoalDurableWait(host.store,session,goal,execution.id,checkpoint.wait??{source:'',correlationId:''},checkpoint.summary);
+function parkDispatchWait(host:GoalRuntimeHost,goal:BotGoal,checkpoint:GoalReport|undefined,session:SessionRecord,execution:SettlingExecution):GoalReport|undefined {
+ if(checkpoint?.kind!=='waiting')return undefined;
+ const wait=checkpoint.wait;
+ if(!wait)return undefined;
+ if(wait.source==='durable_wait')return registeredWaitCheckpoint(host,goal,checkpoint,wait,session,execution);
+ const owner={id:goal.id,revision:execution.goalRevision,botId:goal.botId};
+ return parkGoalDurableWait(host.store,session,owner,execution.id,wait,checkpoint.summary);
 }
 function unlaunchedExecutor(session:SessionRecord,execution:{strategy:string;id:string},goal:BotGoal):GoalReport|undefined {
  const dispatch=session.metadata.botGoalDispatch as {executionId?:string}|undefined;
@@ -623,19 +645,11 @@ function unlaunchedExecutor(session:SessionRecord,execution:{strategy:string;id:
  if(dispatch?.executionId===execution.id)return undefined;
  return {kind:'progress',summary:'The selected executor has not been launched; a direct response cannot verify that execution.',advanced:false,nextStep:`Call goal_dispatch with preferredStrategy=${execution.strategy} to execute the original objective, then inspect its actual result.`};
 }
-async function settledReport(host:GoalRuntimeHost,goal:BotGoal,tail:ReturnType<GoalRuntimeHost['store']['foldMessages']>,assistant:string,checkpoint:GoalReport|undefined,error:unknown,status:string,outcome:{kind?:string}|undefined,session:SessionRecord,execution:{strategy:string;id:string}):Promise<GoalReport> {
+async function settledReport(host:GoalRuntimeHost,goal:BotGoal,tail:ReturnType<GoalRuntimeHost['store']['foldMessages']>,assistant:string,checkpoint:GoalReport|undefined,error:unknown,status:string,outcome:{kind?:string}|undefined,session:SessionRecord,execution:SettlingExecution):Promise<GoalReport> {
  const failed=interruptedReport(error,status)??abortedReport(outcome);
  if(failed)return failed;
  const parked=parkDispatchWait(host,goal,checkpoint,session,execution);
  if(parked)return parked;
- if(checkpoint?.kind==='waiting'&&checkpoint.wait?.source==='durable_wait'){
-  const wait=new DurableWaitStore(host.store).get(checkpoint.wait.correlationId);
-  const receiptOk=!!wait&&(wait.hostRegistered===true||hasWaitReceipt(host.store,session.id,wait.id));
-  if(wait?.owner.id===goal.id&&wait.owner.executionId===execution.id&&wait.owner.revision===goal.revision&&receiptOk)return checkpoint;
-  if(wait?.owner.id===goal.id&&!wait.hostRegistered)new DurableWaitStore(host.store).cancel(wait.id,'Wait tool wave did not close');
-  if(wait?.owner.id===goal.id&&wait.hostRegistered)return checkpoint;
-  return {kind:'blocked',summary:'Wait registration lacks a complete tool checkpoint; verify effects before continuing'};
- }
  const unlaunched=unlaunchedExecutor(session,execution,goal);
  if(unlaunched)return unlaunched;
  return maybeVerify(host,goal,tail,assistant,baseReport(checkpoint,assistant,goal),session.id);
@@ -647,23 +661,38 @@ function withCheckpointWait(report:GoalReport,checkpoint:GoalReport|undefined,co
  const wait=report.wait?.source==='durable_wait'?report.wait:checkpoint?.wait;
  return {...report,...(wait?{wait}:{}),costUsd};
 }
-function restoreOriginalProfile(host:GoalRuntimeHost,sessionId:string):void {
- const live=host.store.getSession(sessionId);
- const profile=live?.metadata.botGoalOriginalProfile as {taskRunMode?:unknown;orchestrationEngine?:unknown}|undefined;
- if(!(live&&profile))return;
- host.store.updateSession(sessionId,{metadata:{...live.metadata,taskRunMode:profile.taskRunMode??undefined,orchestrationEngine:profile.orchestrationEngine??undefined,botGoalOriginalProfile:undefined}});
+function restoreOriginalProfile(host:GoalRuntimeHost,sessionId:string,expectedExecutionId:string):void {
+ try {
+  host.store.transaction(()=>{
+   const live=host.store.getSession(sessionId);
+   if(live?.metadata.botGoalExecutionId!==expectedExecutionId)return;
+   const profile=live.metadata.botGoalOriginalProfile as {taskRunMode?:unknown;orchestrationEngine?:unknown}|undefined;
+   if(!profile)return;
+   assertWriterClaim({sessionId,activeWriterRunId:live.activeWriterRunId,boundWriterRunId:host.store.getLocalWriterId(sessionId)});
+   host.store.updateSession(sessionId,{metadata:{...live.metadata,taskRunMode:profile.taskRunMode??undefined,orchestrationEngine:profile.orchestrationEngine??undefined,botGoalOriginalProfile:undefined}});
+  });
+ }catch(error){
+  if(!(error instanceof WriterClaimError))throw error;
+ }
 }
 /** A turn limit is not a finished goal. Unverified results go back to the queue instead of waiting for review. */
-function turnLimitReport(report:GoalReport,outcome:{reason?:string}|undefined):GoalReport {
+export function turnLimitReport(report:GoalReport,outcome:{reason?:string}|undefined):GoalReport {
  if(outcome?.reason!==TURN_LIMIT_REASON||report.kind!=='candidate_completed'||report.verified===true)return report;
  return {...report,kind:'progress',nextStep:report.nextStep??'The turn limit ended the previous run. Check what is done against the objective and finish the remaining work.'};
+}
+function turnLimitNotice(goal:BotGoal,maxAttempts:number):string {
+ const title=(goal.title??'').trim()||goal.id;
+ const limit=maxAttempts+(goal.extraAttempts??0);
+ return `[goal-continuing] ${title} — this run reached its step limit before the goal was confirmed complete. The goal is queued and continues automatically (attempt ${goal.attempts} of ${limit}).`;
 }
 /** The chat would otherwise look stopped while the goal waits for its next run. */
 function announceTurnLimitContinuation(host:GoalRuntimeHost,goal:BotGoal,outcome:{reason?:string}|undefined,maxAttempts:number):void {
  if(outcome?.reason!==TURN_LIMIT_REASON||goal.status!=='queued')return;
- const title=(goal.title??'').trim()||goal.id;
- const limit=maxAttempts+(goal.extraAttempts??0);
- host.store.appendMessage(goal.sessionId,'system',[{type:'text',text:`[goal-continuing] ${title} — this run reached its step limit before the goal was confirmed complete. The goal is queued and continues automatically (attempt ${goal.attempts} of ${limit}).`}],{key:`goal-turn-limit:${goal.id}:${goal.attempts}`});
+ try {
+  host.store.appendMessage(goal.sessionId,'system',[{type:'text',text:turnLimitNotice(goal,maxAttempts)}],{key:`goal-turn-limit:${goal.id}:${goal.attempts}`});
+ }catch(error){
+  if(!(error instanceof WriterClaimError))throw error;
+ }
 }
 async function finishSettlement(host:GoalRuntimeHost,sessionId:string,ctx:NonNullable<ReturnType<typeof settleContext>>,error?:unknown):Promise<void> {
  if(ctx.execution.leaseUntil>Date.now())ctx.scope.service.updateExecution(ctx.scope.botId,ctx.execution.id,{messageEndSeq:host.store.listSurfaceNodes(sessionId).at(-1)?.seq??0});
@@ -675,7 +704,7 @@ async function finishSettlement(host:GoalRuntimeHost,sessionId:string,ctx:NonNul
  const settled=ctx.scope.service.report(ctx.scope.botId,ctx.ids.executionId,preserveGoalBudgetReport(host,sessionId,{...withCheckpointWait(report,checkpoint,reportCost(ctx.session.metadata)),owner:ctx.execution.owner,fence:ctx.execution.fence}));
  announceGoalState(host,settled);
  announceTurnLimitContinuation(host,settled,outcome,ctx.scope.service.readSettings().maxAttempts);
- restoreOriginalProfile(host,sessionId);
+ restoreOriginalProfile(host,sessionId,ctx.ids.executionId);
 }
 export async function settleGoalExecution(host:GoalRuntimeHost,sessionId:string,error?:unknown):Promise<void> {
  const ctx=settleContext(host,sessionId,error);
