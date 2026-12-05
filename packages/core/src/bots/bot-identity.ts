@@ -1,6 +1,16 @@
+import type { DatabaseSync } from 'node:sqlite';
 import { createId } from '../id.js';
 import type { SqliteStateStore } from '../storage.js';
 import type { SessionRecord } from '../types.js';
+
+const botOwnerSchemas = new WeakSet<object>();
+
+/** Idempotent bot-owner DDL. One exec per database object, including across later reads. */
+export function ensureBotDefinitionOwnerSchema(db: DatabaseSync): void {
+  if (botOwnerSchemas.has(db)) return;
+  db.exec('CREATE TABLE IF NOT EXISTS bot_definition_owners(bot_id TEXT PRIMARY KEY,principal TEXT NOT NULL)');
+  botOwnerSchemas.add(db);
+}
 
 export interface BotPrincipal { userId: string; tenantId?: string }
 /** An installation is a durable principal, never an anonymous user fallback. */
@@ -16,11 +26,11 @@ export function principalFromSession(store: SqliteStateStore, session: Pick<Sess
 export function botPrincipalKey(principal: BotPrincipal): string { return JSON.stringify([principal.tenantId ?? '',principal.userId]); }
 export function sameBotPrincipal(left: BotPrincipal, right: BotPrincipal): boolean { return botPrincipalKey(left) === botPrincipalKey(right); }
 export function setBotDefinitionOwner(store:SqliteStateStore,botId:string,principal:BotPrincipal):void {
- store.db.exec('CREATE TABLE IF NOT EXISTS bot_definition_owners(bot_id TEXT PRIMARY KEY,principal TEXT NOT NULL)');
+ ensureBotDefinitionOwnerSchema(store.db);
  store.db.prepare('INSERT INTO bot_definition_owners(bot_id,principal) VALUES(?,?) ON CONFLICT(bot_id) DO UPDATE SET principal=excluded.principal').run(botId,botPrincipalKey(principal));
 }
 export function botDefinitionOwner(store:SqliteStateStore,botId:string):BotPrincipal|undefined {
- store.db.exec('CREATE TABLE IF NOT EXISTS bot_definition_owners(bot_id TEXT PRIMARY KEY,principal TEXT NOT NULL)');
+ ensureBotDefinitionOwnerSchema(store.db);
  const row=store.db.prepare('SELECT principal FROM bot_definition_owners WHERE bot_id=?').get(botId) as {principal:string}|undefined;
  if(!row)return undefined;const [tenantId,userId]=JSON.parse(row.principal) as [string,string];return {userId,...(tenantId?{tenantId}:{})};
 }

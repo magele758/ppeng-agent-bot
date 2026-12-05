@@ -11,7 +11,7 @@ import { dirname } from 'node:path';
 // the experimental warning listener is in place when DatabaseSync emits it.
 import './silence-sqlite-warning.js';
 import { DatabaseSync } from 'node:sqlite';
-import { applyMigrations, getCurrentSchemaVersion, LATEST_SCHEMA_VERSION } from './stores/migrations/index.js';
+import { applyMigrations, ensureAuxSchemas, getCurrentSchemaVersion, LATEST_SCHEMA_VERSION } from './stores/migrations/index.js';
 import { readApprovalWake, unattendedApprovalDeadline } from './approval/unattended-approval.js';
 import { SessionMemoryBridge } from './memory/session-memory-bridge.js';
 import type { AgentMemoryStore } from './memory/store.js';
@@ -399,6 +399,8 @@ export class SqliteStateStore {
     `);
     // Versioned migrations (idempotent; each runs in its own transaction).
     applyMigrations(this.db);
+    // Same boot, including a reopened v42 file: create auxiliary tables once and warm their memo sets.
+    ensureAuxSchemas(this.db);
   }
 
   private ensureSessionMessageIndexes(): void {
