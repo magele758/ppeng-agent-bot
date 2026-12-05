@@ -1,15 +1,16 @@
-import { BotFunctionalGroupService, RoutineRunStore, ValidationError, type RawAgentRuntime } from '@ppeng/agent-core';
+import { BotFunctionalGroupService, BotGoalService, RoutineRunStore, ValidationError, type RawAgentRuntime } from '@ppeng/agent-core';
 
 type Session = ReturnType<RawAgentRuntime['store']['listSessions']>[number];
 type Room = ReturnType<RawAgentRuntime['rooms']['list']>[number];
 type Run = ReturnType<RoutineRunStore['pending']>[number];
 
-function assertStopped(runtime:RawAgentRuntime, sessions:Session[], pending:Run[]):void {
+function assertStopped(runtime:RawAgentRuntime, id:string, sessions:Session[], pending:Run[]):void {
   const ids=new Set(sessions.map(s=>s.id));
   const runningSession=sessions.some(s=>s.status==='running');
   const runningRoutine=pending.some(r=>['running','unknown'].includes(r.status));
   const background=runtime.store.listBackgroundJobs().some(j=>ids.has(j.sessionId) && j.status==='running');
-  if([runningSession,runningRoutine,background].includes(true)) throw new ValidationError('Bot has running or unresolved work. Stop its tasks before deleting.');
+  const activeGoal = new BotGoalService(runtime.store).list(id).some((g) => g.status === 'running' || g.status === 'waiting' || g.draining || Boolean(g.activeExecutionId));
+  if([runningSession,runningRoutine,background,activeGoal].includes(true)) throw new ValidationError('Bot has running or unresolved work. Stop its tasks before deleting.');
 }
 
 function preserveSessions(runtime:RawAgentRuntime,sessions:Session[]):void {
@@ -54,7 +55,7 @@ export function prepareBotDeletion(runtime:RawAgentRuntime,id:string) {
   const ids=new Set(sessions.map(s=>s.id));
   const runs=new RoutineRunStore(runtime.store);
   const pending=runs.pending().filter(r=>r.job.metadata.botId===id || ids.has(r.mainSessionId));
-  assertStopped(runtime,sessions,pending);
+  assertStopped(runtime,id,sessions,pending);
   affectedRooms(runtime,id);
   new BotFunctionalGroupService(runtime.store);
   const jobs=runtime.listCronJobs().filter(j=>j.metadata.botId===id || ids.has(j.sessionId));

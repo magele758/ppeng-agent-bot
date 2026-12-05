@@ -39,6 +39,13 @@ goal_checkpoint with no goal assigned must return the existing clear error once 
 
 现在是默认开启还是默认关闭的？我要默认开启才好直接对比效果
 
+## goal-schedule-concurrency-hardening
+定时任务与 Goal 并发状态一致性加固
+
+独立排查并修复定时任务、Goal 模式及 Goal 并发中的真实残留缺陷，包括事件去重异步竞态、
+重启恢复结算、排队取消与重试清理、持久等待排空与唤醒、旧代次并发围栏、会话完成前写入权校验
+以及请求路径重复建表问题。
+
 ## goal-update-hidden
 目标更新通知不在聊天里展示
 

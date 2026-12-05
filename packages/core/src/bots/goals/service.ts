@@ -82,7 +82,7 @@ export class BotGoalService {
  }
  private duplicateIntent(s: GoalSnapshot, goal: BotGoal, intent: GoalIntent): { goal: BotGoal; duplicate: true } | undefined {
   const key = `intent:${goal.sessionId}:${goal.id}:${intent.kind}:${intent.sourceMessageId}`;
-  if (intent.sourceMessageId && s.processed.includes(key)) return { goal: this.find(s, goal.id), duplicate: true };
+  if (intent.sourceMessageId && s.processed.includes(key)) return { goal, duplicate: true };
   return undefined;
  }
  private applyIntentControl(s: GoalSnapshot, goal: BotGoal, intent: GoalIntent): void {
@@ -99,25 +99,46 @@ export class BotGoalService {
  private commitIntent(s: GoalSnapshot, goal: BotGoal, intent: GoalIntent): { goal: BotGoal; duplicate?: true } {
   const duplicate = this.duplicateIntent(s, goal, intent);
   if (duplicate) return duplicate;
-  const current = this.find(s, goal.id);
-  this.applyIntentChange(s, current, intent);
+  this.applyIntentChange(s, goal, intent);
   this.rememberIntent(s, goal, intent);
-  return { goal: current };
+  return { goal };
  }
  applyIntent(botId: string, intent: GoalIntent): { goal?: BotGoal; goals?: BotGoal[]; clarification?: boolean; duplicate?: boolean } {
-  if (intent.kind === 'query') return { goals: intent.goalId ? this.list(botId).filter(g => g.id === intent.goalId) : this.list(botId) };
-  if (intent.kind === 'new_goal') return { goal: this.create({ botId, sessionId: this.scopeSessionId ?? intent.sessionId ?? '', title: intent.text ?? '', objective: intent.text ?? '', sourceMessageId: intent.sourceMessageId }) };
-  const candidates = this.list(botId).filter(g => intent.goalId ? g.id === intent.goalId : !terminal.has(g.status));
-  if (candidates.length !== 1) return { clarification: true };
-  const goal = candidates[0]!;
-  return mutateGoalSnapshot(this.store, botId, s => this.commitIntent(s, goal, intent));
+  if (intent.kind === 'query') {
+   const goals = this.list(botId);
+   return { goals: intent.goalId ? goals.filter(goal => goal.id === intent.goalId) : goals };
+  }
+  if (intent.kind === 'new_goal') return { goal: this.createIntentGoal(botId, intent) };
+  return mutateGoalSnapshot(this.store, botId, state => {
+   const candidates = state.goals.filter(goal => this.visible(goal) && (intent.goalId ? goal.id === intent.goalId : !terminal.has(goal.status)));
+   if (candidates.length !== 1) return { clarification: true };
+   return this.commitIntent(state, candidates[0]!, intent);
+  }, { shouldWrite: result => 'goal' in result && !result.duplicate });
+ }
+ private createIntentGoal(botId: string, intent: GoalIntent): BotGoal {
+  const text = intent.text ?? '';
+  const sessionId = this.scopeSessionId ?? intent.sessionId ?? '';
+  return this.create({ botId, sessionId, title: text, objective: text, sourceMessageId: intent.sourceMessageId });
  }
  private amendState(s: GoalSnapshot,g: BotGoal,constraint: string): void {
   if (!constraint.trim()) throw new Error('Constraint required');
   if (terminal.has(g.status)) throw new Error('Cannot amend terminal goal');
   delete g.criteriaReview;delete g.deliveryPlan;g.constraints.push(constraint);g.revision++;g.nextStep='Apply updated constraints; reconcile previous actions';
-  if (g.activeExecutionId) { g.draining=true;g.blockedReason='Constraints changed; current execution must reconcile at a safe boundary'; }
-  else if (g.status !== 'paused' && g.status !== 'pending_review') {g.status='queued';if(g.wait){g.draining=true;g.blockedReason='Constraints changed; previous external execution must stop before applying the new revision';}}this.event(s,'amended',g,constraint);
+  if (g.activeExecutionId) {
+   g.draining = true;
+   g.blockedReason = 'Constraints changed; current execution must reconcile at a safe boundary';
+  } else this.queueAmendedGoal(g);
+  this.event(s, 'amended', g, constraint);
+ }
+ private queueAmendedGoal(goal: BotGoal): void {
+  if (goal.status === 'paused') return;
+  const wasPendingReview = goal.status === 'pending_review';
+  goal.status = 'queued';
+  if (wasPendingReview) goal.blockedReason = undefined;
+  if (goal.wait) {
+   goal.draining = true;
+   if (!wasPendingReview) goal.blockedReason = 'Constraints changed; previous external execution must stop before applying the new revision';
+  }
  }
  amend(botId:string,id:string,constraint:string): BotGoal { return mutateGoalSnapshot(this.store,botId,s=>{const g=this.find(s,id);this.amendState(s,g,constraint);return g;}); }
  private resumeState(g:BotGoal):void {
@@ -181,8 +202,10 @@ export class BotGoalService {
   const goal=this.find(s,execution.goalId);
   this.assertReportFence(execution,result);
   if(this.duplicateReport(s,id,result,execution))return {goal,stopped:true};
-  this.acceptReport(s,id,execution,goal,result);
-  return this.settleReportGuards(s,execution,goal,result);
+  const wasActive = this.acceptReport(s, id, execution, goal, result);
+  if (wasActive) return this.settleReportGuards(s, execution, goal, result);
+  this.event(s, 'superseded_result', goal, result.summary);
+  return { goal, stopped: true };
  }
  private requireExecution(s:GoalSnapshot,id:string):GoalExecution {
   const execution=s.executions.find(item=>item.id===id);
@@ -195,22 +218,35 @@ export class BotGoalService {
  private duplicateReport(s:GoalSnapshot,id:string,result:GoalReport,execution:GoalExecution):boolean {
   return s.processed.includes(`result:${id}:${result.eventId??'final'}`)||execution.status!=='running';
  }
- private acceptReport(s:GoalSnapshot,id:string,execution:GoalExecution,goal:BotGoal,result:GoalReport):void {
+ private acceptReport(s:GoalSnapshot,id:string,execution:GoalExecution,goal:BotGoal,result:GoalReport):boolean {
   s.processed.push(`result:${id}:${result.eventId??'final'}`);
   execution.status='finished';execution.summary=result.summary;execution.endedAt=this.date();
-  goal.activeExecutionId=undefined;goal.draining=false;
-  this.addReportCost(s,goal,result);
+  const wasActive = this.releaseActiveExecution(goal, execution);
+  this.addGoalCost(s, goal, result.costUsd);
   goal.evidence.push(...(result.evidence??[]));
+  return wasActive;
  }
- private addReportCost(s:GoalSnapshot,goal:BotGoal,result:GoalReport):void {
-  const cost=finiteReportCost(result.costUsd);
-  goal.costUsd+=cost;
-  if(goal.parentGoalId)this.chargeParent(s,goal.parentGoalId,cost);
+ private releaseActiveExecution(goal: BotGoal, execution: GoalExecution): boolean {
+  if (goal.activeExecutionId !== execution.id) return false;
+  goal.activeExecutionId = undefined;
+  goal.draining = false;
+  return true;
  }
- private chargeParent(s:GoalSnapshot,parentGoalId:string,cost:number):void {
-  const parent=this.find(s,parentGoalId);
-  parent.costUsd+=cost;
-  this.limit(parent,this.readSettings());
+ private addGoalCost(s: GoalSnapshot, goal: BotGoal, costUsd: number | undefined): void {
+  const cost = finiteReportCost(costUsd);
+  goal.costUsd += cost;
+  this.chargeParent(s, goal.parentGoalId, cost);
+ }
+ private chargeParent(s: GoalSnapshot, parentGoalId: string | undefined, cost: number): void {
+  if (!(cost > 0)) return;
+  const visited = new Set<string>();
+  while (parentGoalId && !visited.has(parentGoalId)) {
+   visited.add(parentGoalId);
+   const parent = this.find(s, parentGoalId);
+   parent.costUsd += cost;
+   this.limit(parent, this.readSettings(), true);
+   parentGoalId = parent.parentGoalId;
+  }
  }
  private settleReportGuards(s:GoalSnapshot,execution:GoalExecution,goal:BotGoal,result:GoalReport):{goal:BotGoal;stopped:boolean} {
   if(this.lateReport(s,goal,result))return {goal,stopped:true};
@@ -293,23 +329,42 @@ export class BotGoalService {
   goal.blockedReason=result.summary||(result.kind==='failed'?'Execution failed':'Execution blocked');
   if(result.kind==='blocked'&&result.wait){goal.wait=result.wait;goal.draining=true;}
  }
- private applyWakeData(s:GoalSnapshot,g:BotGoal,event:{summary?:string;evidence?:string[];costUsd?:number;completionCandidate?:boolean}):void{if(event.summary)g.progress=event.summary;g.evidence.push(...(event.evidence??[]));const cost=Number.isFinite(event.costUsd)?Math.max(0,event.costUsd!):0;g.costUsd+=cost;if(g.parentGoalId){const parent=this.find(s,g.parentGoalId);parent.costUsd+=cost;this.limit(parent,this.readSettings());}if(this.limit(g,this.readSettings())&&event.completionCandidate){g.status='pending_review';g.blockedReason=PENDING_REVIEW;g.noProgress=0;}}
+ private applyWakeData(s: GoalSnapshot, goal: BotGoal, event: {summary?:string;evidence?:string[];costUsd?:number;completionCandidate?:boolean}): void {
+  if (event.summary) goal.progress = event.summary;
+  goal.evidence.push(...(event.evidence ?? []));
+  this.addGoalCost(s, goal, event.costUsd);
+  if (this.limit(goal, this.readSettings()) && event.completionCandidate) {
+   goal.status = 'pending_review';
+   goal.blockedReason = PENDING_REVIEW;
+   goal.noProgress = 0;
+  }
+ }
  wake(botId:string,event:Omit<GoalWakeEvent,'sessionId'|'consumedBy'>):BotGoal[]{return mutateGoalSnapshot(this.store,botId,s=>{
   const key=`wake:${this.scopeSessionId??'*'}:${event.goalId??'*'}:${event.executionId??'*'}:${event.revision??'*'}:${event.fence??'*'}:${event.source}:${event.eventId}`;if(s.processed.includes(key))return [];s.processed.push(key);
   const wake:GoalWakeEvent={...event,sessionId:this.scopeSessionId,consumedBy:[]};(s.wakeEvents??=[]).push(wake);
   const goals=s.goals.filter(g=>this.visible(g)&&(!event.goalId||event.goalId===g.id)&&waitingForWake(g,event,finishedExecutionForWake(s.executions,g.id,event.executionId)));
   for(const g of goals){wake.consumedBy.push(g.id);g.status='queued';g.nextStep=`Inspect authorized ${event.source} result ${event.correlationId} before continuing`;g.wait=undefined;this.applyWakeData(s,g,event);this.event(s,'awakened',g);}return goals;
  });}
- recoverInterruptedExecution(botId:string,executionId:string):BotGoal|undefined{return mutateGoalSnapshot(this.store,botId,s=>{
-  const execution=s.executions.find(item=>item.id===executionId&&item.status==='running');
-  if(!execution)return undefined;
-  const goal=s.goals.find(item=>item.id===execution.goalId&&this.visible(item));
-  if(!goal)return undefined;
-  execution.status='interrupted';execution.endedAt=this.date();
-  if(goal.activeExecutionId===execution.id){goal.activeExecutionId=undefined;goal.draining=false;}
-  if(!terminal.has(goal.status)&&goal.status!=='paused'){goal.status=execution.safeToRetry?'queued':'blocked';goal.blockedReason=execution.safeToRetry?undefined:'Execution interrupted; verify external effects before retry';}
-  this.event(s,'recovered',goal);return goal;
- });}
+ recoverInterruptedExecution(botId: string, executionId: string): BotGoal | undefined {
+  return mutateGoalSnapshot(this.store, botId, state => {
+   const execution = state.executions.find(item => item.id === executionId && item.status === 'running');
+   if (!execution) return undefined;
+   return this.recoverExecution(state, execution);
+  });
+ }
+ private recoverExecution(state: GoalSnapshot, execution: GoalExecution): BotGoal | undefined {
+  const goal = state.goals.find(item => item.id === execution.goalId && this.visible(item));
+  if (!goal) return undefined;
+  const wasActive = this.interruptExecution(execution, goal);
+  if (wasActive) this.applyInterruptedStatus(goal, execution.safeToRetry);
+  this.event(state, 'recovered', goal);
+  return goal;
+ }
+ private applyInterruptedStatus(goal: BotGoal, safeToRetry: boolean): void {
+  if (terminal.has(goal.status) || goal.status === 'paused') return;
+  goal.status = safeToRetry ? 'queued' : 'blocked';
+  goal.blockedReason = safeToRetry ? undefined : 'Execution interrupted; verify external effects before retry';
+ }
  resumeInterruptedCheckpoint(botId:string,executionId:string,nextStep:string):BotGoal|undefined{return mutateGoalSnapshot(this.store,botId,s=>{
   const execution=s.executions.find(item=>item.id===executionId&&item.status==='running');
   if(!execution)return undefined;
@@ -318,14 +373,14 @@ export class BotGoalService {
  private requeueCheckpoint(s:GoalSnapshot,execution:GoalExecution,nextStep:string):BotGoal|undefined{
   const goal=s.goals.find(item=>item.id===execution.goalId&&this.visible(item));
   if(!goal)return undefined;
-  this.interruptExecution(execution,goal);
-  this.queueCheckpointResume(goal,nextStep);
+  const wasActive = this.interruptExecution(execution, goal);
+  if (wasActive) this.queueCheckpointResume(goal, nextStep);
   this.event(s,'recovered',goal);
   return goal;
  }
- private interruptExecution(execution:GoalExecution,goal:BotGoal):void{
+ private interruptExecution(execution:GoalExecution,goal:BotGoal):boolean{
   execution.status='interrupted';execution.endedAt=this.date();
-  if(goal.activeExecutionId===execution.id){goal.activeExecutionId=undefined;goal.draining=false;}
+  return this.releaseActiveExecution(goal, execution);
  }
  private queueCheckpointResume(goal:BotGoal,nextStep:string):void{
   if(terminal.has(goal.status)||goal.status==='paused')return;
@@ -345,18 +400,8 @@ export class BotGoalService {
   return mutateGoalSnapshot(this.store, botId, state => {
    const changed: BotGoal[] = [];
    for (const execution of state.executions.filter(expired)) {
-    const goal = owner(state.goals, execution);
-    if (!goal) continue;
-    execution.status = 'interrupted';
-    execution.endedAt = this.date();
-    goal.activeExecutionId = undefined;
-    goal.draining = false;
-    if (!terminal.has(goal.status) && goal.status !== 'paused') {
-     goal.status = execution.safeToRetry ? 'queued' : 'blocked';
-     goal.blockedReason = execution.safeToRetry ? undefined : 'Execution interrupted; verify external effects before retry';
-    }
-    this.event(state, 'recovered', goal);
-    changed.push(goal);
+    const goal = this.recoverExecution(state, execution);
+    if (goal) changed.push(goal);
    }
    for (const goal of state.goals.filter(timedOut)) {
     goal.status = 'blocked';

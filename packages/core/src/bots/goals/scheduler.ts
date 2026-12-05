@@ -1,4 +1,7 @@
-import {tickDurableGoalWait,drainDurableGoalWait} from '../../waits/goal.js';
+import {
+ delegatedWorkers, drainDurableGoalWait, noteSessionApprovalWait, pendingSessionApproval, tickDurableGoalWait,
+ waitedSessionId, waitWorkerEvidence,
+} from '../../waits/goal.js';
 import { goalExecutionEvidence } from './execution-evidence.js';
 import { buildCompletionEvidence } from './completion-evidence.js';
 import type { MessagePart, SessionRecord } from '../../types.js';
@@ -6,29 +9,23 @@ import { createLogger } from '../../logger.js';
 import { stableJsonHash } from '../../runtime/helpers.js';
 import { TeamPlanStore } from '../../teams/store.js';
 import { getBotTask, cancelBotTask } from '../bot-work.js';
-import { sameBotPrincipal, principalFromSession } from '../bot-identity.js';
+import { principalFromSession } from '../bot-identity.js';
 import { inheritBotIdentityMetadata } from '../../memory/bot-memory-scope.js';
 import { childPermissionMode, inheritBotAllowlists, inheritModelOverride } from '../../runtime/spawn-policy.js';
 import { inheritForkRetrievalMetadata, forkOpeningMessage } from '../fork-inheritance.js';
 import { childSessionTrace } from '../../stores/trace-visible.js';
-import { announceGoalState, goalNoticeVersion, bindGoalExecution, goalAlreadyHandled, goalScope, judgeChildCompletion, settleGoalExecution, type GoalRuntimeHost } from './runtime-host.js';
+import { announceGoalState, goalNoticeVersion, bindGoalExecution, goalAlreadyHandled, goalScope, judgeChildCompletion, settleGoalExecution, turnLimitReport, type GoalRuntimeHost } from './runtime-host.js';
 import { settleDeadGoalExecution } from './restart-resume.js';
-import type { BotGoal, GoalExecution, GoalReport } from './types.js';
+import type { BotGoal, GoalExecution, GoalReport, GoalWait } from './types.js';
 
 import { goalSchedulerWork, type GoalSchedulerWork } from './scheduler-work.js';
 import { occupiesGoalCapacity } from './service.js';
+import { GOAL_JUDGE_TIMEOUT_MS } from './judge-budget.js';
+import { WriterClaimError } from '../../session/writer-claim.js';
 const ticking = new WeakSet<object>();
 const ended = new Set(['completed', 'failed', 'cancelled', 'unknown', 'expired', 'rejected', 'timed_out']);
 interface AuthorizedWait { goalId: string; executionId?: string; source: string; correlationId: string; revision?: number; fence?: number }
 
-function delegatedWorkers(host:GoalRuntimeHost,parent:SessionRecord,taskId:string,includeCoordinator=false):SessionRecord[] {
- const principal=principalFromSession(host.store,parent);
- const task=getBotTask(host.store,principal,taskId);
- if(!task)return [];
- return host.store.listSessions().filter(session=>session.metadata.botWorkTaskId===taskId
-  &&(includeCoordinator||session.metadata.canonicalBotChat!==true)&&sameBotPrincipal(principalFromSession(host.store,session),principal)
-  &&(session.metadata.botWorkTaskAttempt===task.attempt||(task.attempt<=1&&session.metadata.botWorkTaskAttempt===undefined)));
-}
 function delegatedChildSettled(host:GoalRuntimeHost,parent:SessionRecord,taskId:string):boolean {
  const workers=delegatedWorkers(host,parent,taskId);
  return workers.length>0&&workers.every(child=>!host.isRunning(child.id)&&childEnded(child));
@@ -77,23 +74,37 @@ function authorizedWait(host: GoalRuntimeHost, goal: BotGoal, executions: GoalEx
  return executions.some(execution => matchingWaitExecution(host, goal, wait, execution));
 }
 
-function sessionWaitStatus(host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal, correlationId: string): string | undefined {
- const session = host.store.getSession(correlationId);
- if (!session || session.metadata.botGoalScopeSessionId !== parent.id || session.metadata.botGoalId !== goal.id) return 'unauthorized';
- if (host.isRunning(session.id) || session.status === 'waiting_approval' || descendantAwaitingApproval(host, parent, goal, session.id)) return 'running';
+function terminalSessionWaitStatus(session: SessionRecord): string | undefined {
  const outcome = session.metadata.outcome as {kind?: string} | undefined;
  if (session.status === 'failed' || session.status === 'unknown') return session.status;
- if(outcome?.kind==='aborted'||outcome?.kind==='cancelled')return 'cancelled';
- if(outcome?.kind==='failed')return 'failed';
+ if (outcome?.kind === 'failed') return 'failed';
+ if (outcome?.kind === 'aborted') return 'cancelled';
+ return completedSessionWaitStatus(session, outcome?.kind);
+}
+
+function completedSessionWaitStatus(session: SessionRecord, outcomeKind: string | undefined): string | undefined {
+ if (outcomeKind === 'cancelled') return 'cancelled';
  return childEnded(session) ? 'completed' : undefined;
+}
+
+function sessionWaitStatus(
+ host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal, correlationId: string, ownerVerified = false
+): string | undefined {
+ const session = ownerVerified ? host.store.getSession(correlationId) : ownedGoalSession(host, parent, goal, correlationId);
+ if (!session) return ownerVerified ? 'missing' : 'unauthorized';
+ if (awaitingSessionResult(host, parent, goal, session)) return 'running';
+ return terminalSessionWaitStatus(session);
+}
+
+function awaitingSessionResult(host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal, session: SessionRecord): boolean {
+ return sessionWorkActive(host, session) || pendingSessionApproval(host, parent, goal, session.id) !== undefined;
 }
 
 function botTaskWaitStatus(host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal, correlationId: string): string | undefined {
  const task = getBotTask(host.store, principalFromSession(host.store, parent), correlationId);
  if (task?.requesterBotId !== goal.botId) return 'unauthorized';
- const childSettled = delegatedChildSettled(host, parent, correlationId);
- if (task.status === 'queued' || task.status === 'running' || task.status === 'waiting_approval') return childSettled ? 'completed' : task.status;
- return task.status;
+ if (!['queued', 'running', 'waiting_approval'].includes(task.status)) return task.status;
+ return delegatedChildSettled(host, parent, correlationId) ? 'completed' : task.status;
 }
 
 function teamPlanWaitStatus(host: GoalRuntimeHost, correlationId: string, ownedSessions: ReadonlySet<string>): string {
@@ -103,31 +114,77 @@ function teamPlanWaitStatus(host: GoalRuntimeHost, correlationId: string, ownedS
  return plan.sessionId && ownedSessions.has(plan.sessionId) ? plan.status : 'unauthorized';
 }
 
-/** Reads only an execution reference actually returned by the authorized dispatch gateway. */
-function waitStatus(host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal, executions: GoalExecution[]): string | undefined {
- const wait = goal.wait;
- if (!wait || !authorizedWait(host, goal, executions)) return 'unauthorized';
- const ownedSessions = new Set(executions.flatMap(e => e.sessionId ? [e.sessionId] : []));
- if (wait.source === 'session') return sessionWaitStatus(host, parent, goal, wait.correlationId);
- if (wait.source === 'bot_task') return botTaskWaitStatus(host, parent, goal, wait.correlationId);
- if (wait.source === 'team_dag') return teamPlanWaitStatus(host, wait.correlationId, ownedSessions);
+const specialtySources = new Set(['self_heal', 'factory', 'evolution']);
+
+function orchestrationWaitStatus(
+ host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal, wait: GoalWait, executions: GoalExecution[]
+): string {
+ if (wait.source === 'team_dag') {
+  const ownedSessions = new Set(executions.flatMap(e => e.sessionId ? [e.sessionId] : []));
+  return teamPlanWaitStatus(host, wait.correlationId, ownedSessions);
+ }
  if (wait.source === 'swarm') return host.store.swarm().getRun(wait.correlationId)?.status ?? 'missing';
- if (wait.source === 'self_heal' || wait.source === 'factory' || wait.source === 'evolution') return specialtyWaitStatus(host, parent, goal);
+ if (specialtySources.has(wait.source)) return specialtyWaitStatus(host, parent, goal);
  return 'unsupported';
 }
 
-function externalWorkers(host: GoalRuntimeHost, goal: BotGoal): SessionRecord[] {
+/** A durable override has already passed the persisted wait owner's checks. */
+function waitStatus(
+ host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal, executions: GoalExecution[], overrideWait?: GoalWait
+): string | undefined {
+ if (overrideWait) return durableExternalStatus(host, parent, goal, overrideWait);
  const wait = goal.wait;
- if (!wait) return [];
- if(wait.source==='bot_task'){const parent=host.store.getSession(goal.sessionId);return parent?delegatedWorkers(host,parent,wait.correlationId,true):[];}
- return host.store.listSessions().filter(session =>
-  wait.source === 'session' ? session.id === wait.correlationId :
-  wait.source === 'swarm' ? session.metadata.swarmRunId === wait.correlationId :
-  wait.source === 'team_dag' ? session.metadata.teamPlanId === wait.correlationId :
-  wait.source === 'self_heal' ? session.metadata.selfHealRunId === wait.correlationId :
-  wait.source === 'factory' ? session.metadata.factoryRunId === wait.correlationId :
-  wait.source === 'evolution' ? session.metadata.evolutionRunId === wait.correlationId : false);
+ if (!wait || !authorizedWait(host, goal, executions)) return 'unauthorized';
+ return directWaitStatus(host, parent, goal, wait, executions);
 }
+
+function directWaitStatus(
+ host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal, wait: GoalWait, executions: GoalExecution[]
+): string | undefined {
+ if (wait.source === 'session') return sessionWaitStatus(host, parent, goal, wait.correlationId);
+ if (wait.source === 'bot_task') return botTaskWaitStatus(host, parent, goal, wait.correlationId);
+ return orchestrationWaitStatus(host, parent, goal, wait, executions);
+}
+
+function durableExternalStatus(host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal, wait: GoalWait): string | undefined {
+ if (wait.source === 'session') return sessionWaitStatus(host, parent, goal, wait.correlationId, true);
+ const task = getBotTask(host.store, principalFromSession(host.store, parent), wait.correlationId);
+ if (!task) return 'missing';
+ return task.requesterBotId === goal.botId ? task.status : 'unauthorized';
+}
+
+const workerReference = new Map([
+ ['swarm', 'swarmRunId'],
+ ['team_dag', 'teamPlanId'],
+ ['self_heal', 'selfHealRunId'],
+ ['factory', 'factoryRunId'],
+ ['evolution', 'evolutionRunId'],
+]);
+
+function externalWorkers(host: GoalRuntimeHost, goal: BotGoal, overrideWait?: GoalWait): SessionRecord[] {
+ const wait = overrideWait ?? goal.wait;
+ return wait ? workersForWait(host, goal, wait) : [];
+}
+
+function workersForWait(host: GoalRuntimeHost, goal: BotGoal, wait: GoalWait): SessionRecord[] {
+ if (wait.source === 'session') {
+  const session = host.store.getSession(wait.correlationId);
+  return session ? [session] : [];
+ }
+ if (wait.source === 'bot_task') return botTaskWorkers(host, goal, wait.correlationId);
+ return workersWithReference(host, wait);
+}
+
+function botTaskWorkers(host: GoalRuntimeHost, goal: BotGoal, taskId: string): SessionRecord[] {
+ const parent = host.store.getSession(goal.sessionId);
+ return parent ? delegatedWorkers(host, parent, taskId, true) : [];
+}
+
+function workersWithReference(host: GoalRuntimeHost, wait: GoalWait): SessionRecord[] {
+ const key = workerReference.get(wait.source);
+ return key ? host.store.listSessions().filter(session => session.metadata[key] === wait.correlationId) : [];
+}
+
 function specialtyWaitStatus(host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal): string {
  const inspected = host.inspectSpecialty?.(parent, goal).status;
  if (inspected && inspected !== 'unsupported') return inspected;
@@ -139,62 +196,139 @@ function specialtyWaitStatus(host: GoalRuntimeHost, parent: SessionRecord, goal:
  return 'completed';
 }
 
-async function drainExternal(host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal, executions: GoalExecution[]): Promise<void> {
- const scope = goalScope(host.store, parent)!;
- const wait = goal.wait;
- if (!wait) return;
- if(drainDurableGoalWait(host,scope.service,goal))return;
- const state = waitStatus(host, parent, goal, executions);
- if (state === 'unauthorized' || state === 'unsupported') {
-  if(goal.status==='queued')scope.service.block(goal.botId,goal.id,'External execution cancellation is unavailable; reconciliation is required');
-  scope.service.setDraining(goal.botId,goal.id,true,'External execution cancellation is unavailable; reconciliation is required');
-  return;
- }
- if (await drainSpecialty(host, parent, goal, executions)) return;
- // Persist terminal dispatch state first; only then interrupt already-running workers.
- if (wait.source === 'swarm' && !ended.has(state ?? '')) host.store.swarm().updateRunStatus(wait.correlationId,'cancelled');
- else if (wait.source === 'team_dag' && !ended.has(state ?? '')) new TeamPlanStore(host.store.db).updateStatus(wait.correlationId,'cancelled');
- else if (wait.source === 'bot_task' && !ended.has(state ?? '')) cancelBotTask({store:host.store,runSession:host.run,isSessionRunning:host.isRunning,cancelSession:host.cancel,log:createLogger('bot-goal-cancel')},principalFromSession(host.store,parent),wait.correlationId);
- const workers = externalWorkers(host,goal);
- for (const worker of workers) {
-  if (!host.isRunning(worker.id) && worker.status !== 'waiting_approval') continue;
-  host.cancel(worker.id);
-  if (!host.isRunning(worker.id)) {
-   const live=host.store.getSession(worker.id);
-   if(live)host.store.updateSession(worker.id,{status:'idle',metadata:{...live.metadata,outcome:{kind:'aborted',reason:'Goal paused or cancelled'},botGoalExternalCancelled:true}});
-  }
- }
- const draining = workers.some(worker => host.isRunning(worker.id));
- if(!draining&&goal.status==='queued')scope.service.finishAmendDrain(goal.botId,goal.id,waitEvidence(host,parent,goal,'stopped after constraints changed',executions));
- else scope.service.setDraining(goal.botId,goal.id,draining,goal.status==='blocked'?goal.blockedReason:draining ? 'External workers are stopping; completed effects are not rolled back' : undefined);
+function sessionWriterActive(host: GoalRuntimeHost, sessionId: string): boolean {
+ return host.isRunning(sessionId) || host.store.isSessionWriterLive(sessionId);
 }
 
-function waitEvidence(host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal, status: string, executions: GoalExecution[]): {summary:string;evidence:string[];costUsd:number} {
- const wait=goal.wait!;
- const evidence:string[]=[`${wait.source} ${wait.correlationId} reported ${status}; verify against goal conditions`];
- if(wait.source==='bot_task') {
-  const task=getBotTask(host.store,principalFromSession(host.store,parent),wait.correlationId);
-  if(task?.result)evidence.push(task.result.slice(-12000));
-  if(task?.failureReason)evidence.push(task.failureReason.slice(-2000));
+function sessionWorkActive(host: GoalRuntimeHost, session: SessionRecord): boolean {
+ return sessionWriterActive(host, session.id) || ['running', 'waiting_approval'].includes(session.status);
+}
+
+function markStoppedWorker(host: GoalRuntimeHost, sessionId: string): void {
+ const live = host.store.getSession(sessionId);
+ if (!live) return;
+ host.store.updateSession(live.id, {
+  status: 'idle',
+  metadata: {...live.metadata, outcome:{kind:'aborted',reason:'Goal paused or cancelled'}, botGoalExternalCancelled:true},
+ });
+}
+
+function stopExternalWorker(host: GoalRuntimeHost, worker: SessionRecord): boolean {
+ if (!sessionWorkActive(host, worker)) return false;
+ try {
+  host.cancel(worker.id);
+  if (sessionWriterActive(host, worker.id)) return true;
+  markStoppedWorker(host, worker.id);
+  return false;
+ } catch (error) {
+  if (error instanceof WriterClaimError) return true;
+  throw error;
  }
- if(wait.source==='team_dag') {
-  const plan=new TeamPlanStore(host.store.db).get(wait.correlationId);
-  if(plan)evidence.push(JSON.stringify({tasks:plan.tasks,gates:plan.gates}).slice(-16000));
+}
+
+function cancelBotTaskDispatch(host: GoalRuntimeHost, parent: SessionRecord, taskId: string): void {
+ try {
+  cancelBotTask({
+   store:host.store, runSession:host.run, isSessionRunning:id => sessionWriterActive(host, id),
+   cancelSession:host.cancel, log:createLogger('bot-goal-cancel'),
+  }, principalFromSession(host.store, parent), taskId);
+ } catch (error) {
+  if (!(error instanceof WriterClaimError)) throw error;
  }
- if(wait.source==='swarm') evidence.push(JSON.stringify(host.store.swarm().listTasks(wait.correlationId)).slice(-16000));
- if(wait.source==='self_heal'||wait.source==='factory'||wait.source==='evolution') evidence.push(...(host.inspectSpecialty?.(parent,goal).evidence ?? []).map(item=>item.slice(-16000)));
- let costUsd=0;
- for(const worker of externalWorkers(host,goal)) {
-  if(wait.source==='bot_task'&&worker.metadata.canonicalBotChat===true)continue;
-  const output=host.store.foldMessages(worker.id).filter(m=>m.role==='assistant').flatMap(m=>m.parts.filter(p=>p.type==='text').map(p=>p.text)).join('\n').slice(-8000);
-  if(output)evidence.push(`Session ${worker.id}: ${output}`);
-  // Executions already settled into this Goal own their own cost accounting.
-  if(worker.metadata.canonicalBotChat !== true && !executions.some(e=>e.sessionId===worker.id)) {
-   const cost=Number(worker.metadata.usageCostUsd??0);
-   if(Number.isFinite(cost)&&cost>0)costUsd+=cost;
-  }
+}
+
+function cancelExternalDispatch(host: GoalRuntimeHost, parent: SessionRecord, wait: GoalWait, state: string | undefined): void {
+ if (wait.source === 'bot_task') {
+  if (state !== 'missing') cancelBotTaskDispatch(host, parent, wait.correlationId);
+ } else if (!ended.has(state ?? '')) cancelExternalPlan(host, wait);
+}
+
+function cancelExternalPlan(host: GoalRuntimeHost, wait: GoalWait): void {
+ if (wait.source === 'swarm') host.store.swarm().updateRunStatus(wait.correlationId, 'cancelled');
+ else if (wait.source === 'team_dag') new TeamPlanStore(host.store.db).updateStatus(wait.correlationId, 'cancelled');
+}
+
+function deferUnavailableDrain(service: GoalService, goal: BotGoal): void {
+ const reason = 'External execution cancellation is unavailable; reconciliation is required';
+ if (goal.status === 'queued') service.block(goal.botId, goal.id, reason);
+ service.setDraining(goal.botId, goal.id, true, reason);
+}
+
+function finishExternalDrain(
+ service: GoalService, host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal, executions: GoalExecution[],
+ draining: boolean, overrideWait?: GoalWait
+): void {
+ if (!draining && goal.status === 'queued') {
+  service.finishAmendDrain(goal.botId, goal.id, waitEvidence(host, parent, goal, 'stopped after constraints changed', executions, overrideWait));
+  return;
  }
- return {summary:`${wait.source} ${wait.correlationId}: ${status}. Inspect recorded evidence before continuing.`,evidence,costUsd};
+ const reason = draining ? 'External workers are stopping; completed effects are not rolled back' : undefined;
+ service.setDraining(goal.botId, goal.id, draining, goal.status === 'blocked' ? goal.blockedReason : reason);
+}
+
+async function drainExternal(host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal, executions: GoalExecution[]): Promise<void> {
+ const { service } = goalScope(host.store, parent)!;
+ const result = drainDurableGoalWait(host, service, goal);
+ if (result === 'handled') return;
+ const wait = result ?? goal.wait;
+ if (!wait) return;
+ const state = waitStatus(host, parent, goal, executions, result);
+ if (unavailableWaitState(state)) return deferUnavailableDrain(service, goal);
+ await drainAuthorizedExternal(host, parent, goal, executions, service, wait, state, result);
+}
+
+function unavailableWaitState(state: string | undefined): boolean {
+ return state === 'unauthorized' || state === 'unsupported';
+}
+
+async function drainAuthorizedExternal(
+ host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal, executions: GoalExecution[], service: GoalService,
+ wait: GoalWait, state: string | undefined, overrideWait?: GoalWait
+): Promise<void> {
+ if (specialtySources.has(wait.source) && await drainSpecialty(host, parent, goal, executions)) return;
+ // Persist terminal dispatch state first, then interrupt each worker that is still active.
+ cancelExternalDispatch(host, parent, wait, state);
+ let draining = false;
+ for (const worker of externalWorkers(host, goal, overrideWait)) {
+  if (stopExternalWorker(host, worker)) draining = true;
+ }
+ finishExternalDrain(service, host, parent, goal, executions, draining, overrideWait);
+}
+
+function orchestrationWaitEvidence(host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal, wait: GoalWait): string[] {
+ if (wait.source === 'team_dag') {
+  const plan = new TeamPlanStore(host.store.db).get(wait.correlationId);
+  return plan ? [JSON.stringify({ tasks:plan.tasks,gates:plan.gates }).slice(-16000)] : [];
+ }
+ if (wait.source === 'swarm') return [JSON.stringify(host.store.swarm().listTasks(wait.correlationId)).slice(-16000)];
+ if (specialtySources.has(wait.source)) return specialtyWaitEvidence(host, parent, goal);
+ return [];
+}
+
+function specialtyWaitEvidence(host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal): string[] {
+ return (host.inspectSpecialty?.(parent, goal).evidence ?? []).map(item => item.slice(-16000));
+}
+
+function evidenceWorkers(host: GoalRuntimeHost, goal: BotGoal, wait: GoalWait, overrideWait?: GoalWait): SessionRecord[] {
+ const workers = externalWorkers(host, goal, overrideWait);
+ return wait.source === 'bot_task' ? workers.filter(worker => worker.metadata.canonicalBotChat !== true) : workers;
+}
+
+function waitEvidence(
+ host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal, status: string, executions: GoalExecution[], overrideWait?: GoalWait
+): {summary:string;evidence:string[];costUsd:number} {
+ const wait = overrideWait ?? goal.wait!;
+ const workers = evidenceWorkers(host, goal, wait, overrideWait);
+ const { evidence, costUsd } = waitWorkerEvidence(host, parent, wait, workers, executions);
+ return {
+  summary: `${wait.source} ${wait.correlationId}: ${status}. Inspect recorded evidence before continuing.`,
+  evidence: [
+   `${wait.source} ${wait.correlationId} reported ${status}; verify against goal conditions`,
+   ...orchestrationWaitEvidence(host, parent, goal, wait),
+   ...evidence,
+  ],
+  costUsd,
+ };
 }
 
 function continuationObservations(host:GoalRuntimeHost,goal:BotGoal):string {
@@ -238,46 +372,131 @@ function spawnContinuation(host: GoalRuntimeHost, parent: SessionRecord, goal: B
  }
 }
 
-function resumeApprovedDispatch(host: GoalRuntimeHost, session: SessionRecord, goal: BotGoal, execution: GoalExecution): boolean {
- const dispatch=session.metadata.botGoalDispatch as {executionId?:string;request?:Record<string,unknown>;result?:{waitingApproval?:boolean}}|undefined;
- if(dispatch?.executionId!==execution.id||!dispatch.result?.waitingApproval)return false;
- const scope=goalScope(host.store,session);
- if(!scope)return false;
- const ledger=host.store.getDaemonControl<{parts:MessagePart[]}[]>(`bot.goal-tool-ledger:${session.id}:${execution.id}`)??[];
- const calls=new Map<string,Extract<MessagePart,{type:'tool_call'}>>();
- const results=new Map<string,Extract<MessagePart,{type:'tool_result'}>>();
- for(const part of ledger.flatMap(m=>m.parts)) {
-  if(part.type==='tool_call')calls.set(part.toolCallId,part);
-  if(part.type==='tool_result')results.set(part.toolCallId,part);
+type GoalDispatch = {executionId?: string; request?: Record<string, unknown>; result?: {waitingApproval?: boolean}};
+type DispatchApproval = ReturnType<GoalRuntimeHost['store']['listApprovals']>[number];
+type DispatchCall = Extract<MessagePart, {type: 'tool_call'}>;
+type DispatchResult = Extract<MessagePart, {type: 'tool_result'}>;
+
+function dispatchNeedsApprovalHold(host: GoalRuntimeHost, session: SessionRecord, execution: GoalExecution): boolean {
+ const live = host.store.getSession(session.id);
+ const dispatch = live?.metadata.botGoalDispatch as GoalDispatch | undefined;
+ return dispatch?.executionId === execution.id && dispatch.result?.waitingApproval === true;
+}
+
+function waitingApprovalResult(result: DispatchResult): boolean {
+ try {
+  return JSON.parse(result.content)?.status === 'goal_dispatch_waiting_approval';
+ } catch {
+  return false;
  }
- const waiting=[...results.values()].filter(result=>{try{return JSON.parse(result.content)?.status==='goal_dispatch_waiting_approval';}catch{return false;}});
- const approvals=host.store.listApprovals();
- const decisions=waiting.map(result=>{
-  const call=calls.get(result.toolCallId);
-  return call?approvals.filter(a=>a.sessionId===session.id&&a.toolName===call.name&&stableJsonHash(call.name,a.args)===stableJsonHash(call.name,call.input)).sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt))[0]:undefined;
+}
+
+function dispatchApprovalMatch(approval: DispatchApproval, sessionId: string, call: DispatchCall): boolean {
+ return approval.sessionId === sessionId
+  && approval.toolName === call.name
+  && stableJsonHash(call.name, approval.args) === stableJsonHash(call.name, call.input);
+}
+
+function latestDispatchApproval(approvals: DispatchApproval[], sessionId: string, call: DispatchCall | undefined): DispatchApproval | undefined {
+ if (!call) return undefined;
+ return approvals.filter(approval => dispatchApprovalMatch(approval, sessionId, call))
+  .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+}
+
+function dispatchApprovalDecisions(host: GoalRuntimeHost, sessionId: string, executionId: string): Array<DispatchApproval | undefined> {
+ const ledger = host.store.getDaemonControl<{parts: MessagePart[]}[]>(`bot.goal-tool-ledger:${sessionId}:${executionId}`) ?? [];
+ const calls = new Map<string, DispatchCall>();
+ const results = new Map<string, DispatchResult>();
+ for (const part of ledger.flatMap(message => message.parts)) {
+  if (part.type === 'tool_call') calls.set(part.toolCallId, part);
+  if (part.type === 'tool_result') results.set(part.toolCallId, part);
+ }
+ const approvals = host.store.listApprovals();
+ return [...results.values()].filter(waitingApprovalResult)
+  .map(result => latestDispatchApproval(approvals, sessionId, calls.get(result.toolCallId)));
+}
+
+function approvalDecisionsPending(decisions: Array<DispatchApproval | undefined>): boolean {
+ return !decisions.length || decisions.some(decision => !decision || decision.status === 'pending');
+}
+
+function renewActiveExecutionLease(
+ host: GoalRuntimeHost, service: GoalService, botId: string, execution: GoalExecution, extraMs = 0
+): boolean {
+ if (execution.status !== 'running') return false;
+ return host.store.transaction(() => {
+  const goal = service.get(botId, execution.goalId);
+  if (goal?.status !== 'running' || goal.activeExecutionId !== execution.id) return false;
+  service.renewRunningLease(botId, execution.id, Date.now() + service.readSettings().leaseMs + extraMs);
+  return true;
  });
- if(!decisions.length||decisions.some(d=>!d||d.status==='pending')) {
-  if(execution.leaseUntil>Date.now())scope.service.updateExecution(goal.botId,execution.id,{leaseUntil:Date.now()+scope.service.readSettings().leaseMs});
-  return true;
+}
+
+function blockRejectedDispatch(host: GoalRuntimeHost, service: GoalService, session: SessionRecord, goal: BotGoal, execution: GoalExecution): void {
+ if (host.isRunning(session.id)) {
+  host.cancel(session.id);
+  return;
  }
- const renewUntil=Date.now()+scope.service.readSettings().leaseMs;
- const liveExecution=scope.service.executions(goal.botId,goal.id).find(item=>item.id===execution.id);
- if(!liveExecution||liveExecution.status!=='running')return false;
- if(liveExecution.leaseUntil<=Date.now())scope.service.renewRunningLease(goal.botId,execution.id,renewUntil);
- if(decisions.some(d=>d?.status==='rejected')) {
-  if(host.isRunning(session.id)){host.cancel(session.id);return true;}
-  scope.service.report(goal.botId,execution.id,{kind:'blocked',summary:'Goal execution approval was rejected',owner:execution.owner,fence:execution.fence});
-  return true;
+ service.report(goal.botId, execution.id, {
+  kind:'blocked', summary:'Goal execution approval was rejected', owner:execution.owner, fence:execution.fence,
+ });
+}
+
+function approvedDispatchArgs(dispatch: GoalDispatch): Record<string, unknown> {
+ const request = dispatch.request ?? {};
+ return Object.fromEntries(['preferredStrategy','workKind','delegateBotId','tasks','role','factory']
+  .filter(name => request[name] !== undefined).map(name => [name, request[name]]));
+}
+
+function writeApprovedDispatch(host: GoalRuntimeHost, sessionId: string, execution: GoalExecution, key: string): boolean {
+ const live = host.store.getSession(sessionId);
+ if (!live || host.store.isSessionWriterLive(sessionId)) return false;
+ if (live.metadata.botGoalApprovalResume === key) return false;
+ const dispatch = live.metadata.botGoalDispatch as GoalDispatch | undefined;
+ if (dispatch?.executionId !== execution.id) return false;
+ const args = approvedDispatchArgs(dispatch);
+ host.store.updateSession(live.id, {status:'idle', metadata:{...live.metadata, botGoalApprovalResume:key}});
+  host.store.enqueueSteer(live.id, `[goal approval resolved] Resume goal_dispatch with exactly these approved selection arguments: ${JSON.stringify(args)}. The original execution and stable call IDs remain active. Do not create a new independent operation.`, {role:'system', key:`goal-approval:${execution.id}:${key}`});
+ return true;
+}
+
+function enqueueApprovedDispatch(host: GoalRuntimeHost, sessionId: string, execution: GoalExecution, key: string): boolean {
+ try {
+  return host.store.transaction(() => writeApprovedDispatch(host, sessionId, execution, key));
+ } catch (error) {
+  if (error instanceof WriterClaimError) return false;
+  throw error;
  }
- if(host.isRunning(session.id))return false;
- const key=decisions.map(d=>`${d!.id}:${d!.updatedAt}`).sort().join('|');
- if(session.metadata.botGoalApprovalResume===key)return true;
- host.store.updateSession(session.id,{status:'idle',metadata:{...session.metadata,botGoalApprovalResume:key}});
- const request=dispatch.request??{};
- const args=Object.fromEntries(['preferredStrategy','workKind','delegateBotId','tasks','role','factory'].filter(k=>request[k]!==undefined).map(k=>[k,request[k]]));
- host.store.enqueueSteer(session.id,`[goal approval resolved] Resume goal_dispatch with exactly these approved selection arguments: ${JSON.stringify(args)}. The original execution and stable call IDs remain active. Do not create a new independent operation.`,{role:'system',key:`goal-approval:${execution.id}:${key}`});
- try {void host.run(session.id).then(()=>settleGoalExecution(host,session.id)).catch(error=>settleGoalExecution(host,session.id,error)).catch(()=>{});}
- catch(error){void settleGoalExecution(host,session.id,error).catch(()=>{});}
+}
+
+function runApprovedDispatch(host: GoalRuntimeHost, sessionId: string): void {
+ try {
+  void host.run(sessionId).then(() => settleGoalExecution(host, sessionId), error => settleGoalExecution(host, sessionId, error)).catch(() => {});
+ } catch (error) {
+  void settleGoalExecution(host, sessionId, error).catch(() => {});
+ }
+}
+
+function resumeDispatchDecision(
+ host: GoalRuntimeHost, service: GoalService, session: SessionRecord, goal: BotGoal, execution: GoalExecution,
+ decisions: Array<DispatchApproval | undefined>
+): void {
+ if (decisions.some(decision => decision?.status === 'rejected')) {
+  blockRejectedDispatch(host, service, session, goal, execution);
+  return;
+ }
+ if (host.isRunning(session.id)) return;
+ const key = decisions.map(decision => `${decision!.id}:${decision!.updatedAt}`).sort().join('|');
+ if (enqueueApprovedDispatch(host, session.id, execution, key)) runApprovedDispatch(host, session.id);
+}
+
+function resumeApprovedDispatch(host: GoalRuntimeHost, session: SessionRecord, goal: BotGoal, execution: GoalExecution): boolean {
+ if (!dispatchNeedsApprovalHold(host, session, execution)) return false;
+ const scope = goalScope(host.store, session);
+ if (!scope || !renewActiveExecutionLease(host, scope.service, goal.botId, execution)) return false;
+ const decisions = dispatchApprovalDecisions(host, session.id, execution.id);
+ if (approvalDecisionsPending(decisions)) return true;
+ resumeDispatchDecision(host, scope.service, session, goal, execution, decisions);
  return true;
 }
 
@@ -325,46 +544,26 @@ function ownedGoalSession(host: GoalRuntimeHost, parent: SessionRecord, goal: Bo
  if (!session || session.metadata.botGoalScopeSessionId !== parent.id || session.metadata.botGoalId !== goal.id) return undefined;
  return session;
 }
-/** A child of the waited session still parked on a pending approval. The parent turn may already be idle. */
-function descendantAwaitingApproval(host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal, rootId: string): boolean {
- const children = new Map<string, string[]>();
- for (const session of host.store.listSessions()) {
-  const parentId = session.parentSessionId;
-  if (!parentId) continue;
-  const list = children.get(parentId) ?? [];
-  list.push(session.id);
-  children.set(parentId, list);
- }
- const seen = new Set<string>([rootId]);
- const queue = [...(children.get(rootId) ?? [])];
- while (queue.length) {
-  const id = queue.shift()!;
-  if (seen.has(id)) continue;
-  seen.add(id);
-  const session = ownedGoalSession(host, parent, goal, id);
-  if (!session) continue;
-  if (session.status === 'waiting_approval' && host.store.listApprovals({ status: 'pending' }).some(item => item.sessionId === session.id)) return true;
-  queue.push(...(children.get(session.id) ?? []));
- }
- return false;
-}
 function heldForApproval(host: GoalRuntimeHost, parent: SessionRecord | undefined, goal: BotGoal): boolean {
- if (!parent || goal.wait?.source !== 'session' || !goal.wait.correlationId) return false;
- const waited = host.store.getSession(goal.wait.correlationId);
- if (waited?.status === 'waiting_approval') return true;
- return descendantAwaitingApproval(host, parent, goal, goal.wait.correlationId);
+ if (!parent) return false;
+ const sessionId = waitedSessionId(host, goal);
+ if (!sessionId) return false;
+ if (host.store.getSession(sessionId)?.status === 'waiting_approval') return true;
+ return pendingSessionApproval(host, parent, goal, sessionId) !== undefined;
 }
 function settleRunningLease(host: GoalRuntimeHost, service: GoalService, botId: string, session: SessionRecord | undefined, goal: BotGoal, execution: GoalExecution, running: boolean): void {
- const parent = host.store.getSession(goal.sessionId);
- if (heldForApproval(host, parent, goal)) return;
  if (deadRunningExecution(host, session, execution)) { settleDeadGoalExecution(host, service, botId, goal, execution); return; }
  if (!session) return;
- if (running || session.status === 'waiting_approval') {
+ if (executionWaitingForTurn(session, running)) {
   renewOrExpireLease(host, service, botId, session, goal, execution);
   return;
  }
  const report = finishedExecutionReport(host, session);
  if (report) service.report(botId, execution.id, {...report, owner:execution.owner, fence:execution.fence});
+}
+
+function executionWaitingForTurn(session: SessionRecord, running: boolean): boolean {
+ return running || session.status === 'waiting_approval';
 }
 function controlOrLease(host: GoalRuntimeHost, service: GoalService, botId: string, session: SessionRecord | undefined, goal: BotGoal, execution: GoalExecution, running: boolean): void {
  if (goal.status === 'paused' || goal.status === 'cancelled') stopControlledExecution(host, service, botId, session, execution, running);
@@ -402,23 +601,61 @@ function childSettlement(childId: string, status: string, output: string, judged
  for (const item of base.evidence ?? []) if (item && !evidence.includes(item)) evidence.push(item);
  return {...base, ...deliveryReportFields(judged), kind:judged.kind, summary:judged.summary || base.summary, evidence: evidence.length ? evidence : base.evidence, verified:judged.verified === true, nextStep:judged.nextStep};
 }
+function childResultStatus(child: SessionRecord, outcome: {kind?: string} | undefined): string {
+ if (outcome?.kind === 'failed') return 'failed';
+ if (outcome?.kind === 'aborted' || outcome?.kind === 'cancelled') return 'cancelled';
+ return child.status;
+}
+
+async function judgeFinishedChild(
+ host: GoalRuntimeHost, goal: BotGoal, child: SessionRecord
+): Promise<GoalReport> {
+ const output = host.store.foldMessages(child.id).filter(m => m.role === 'assistant')
+  .flatMap(m => m.parts.filter(p => p.type === 'text').map(p => p.text)).join('\n').slice(-8000);
+ const outcome = child.metadata.outcome as {kind?: string; reason?: string} | undefined;
+ const status = childResultStatus(child, outcome);
+ const judged = ['failed','unknown','cancelled'].includes(status) ? undefined : await judgeChildCompletion(host, goal, child.id, output);
+ return turnLimitReport(childSettlement(child.id, status, output, judged), outcome);
+}
+
 /** A finished child is the execution result. The parent turn staying idle must not keep the goal running. */
 async function settleFinishedChild(host: GoalRuntimeHost, service: GoalService, botId: string, goal: BotGoal, execution: GoalExecution): Promise<boolean> {
  const childId = childRunRef(execution, execution.sessionId);
- if (!childId || host.isRunning(childId)) return false;
+ if (!childId || sessionWriterActive(host, childId)) return false;
  const child = host.store.getSession(childId);
  if (!child || !childEnded(child)) return false;
- const output = host.store.foldMessages(childId).filter(m => m.role === 'assistant').flatMap(m => m.parts.filter(p => p.type === 'text').map(p => p.text)).join('\n').slice(-8000);
- const outcome=child.metadata.outcome as {kind?:string}|undefined;
- const status=outcome?.kind==='failed'?'failed':outcome?.kind==='aborted'||outcome?.kind==='cancelled'?'cancelled':child.status;
- const judged=['failed','unknown','cancelled'].includes(status)?undefined:await judgeChildCompletion(host,goal,childId,output);
- service.report(botId, execution.id, {...childSettlement(childId, status, output, judged), owner:execution.owner, fence:execution.fence});
+ renewActiveExecutionLease(host, service, botId, execution, GOAL_JUDGE_TIMEOUT_MS);
+ const report = await judgeFinishedChild(host, goal, child);
+ reportFinishedChild(host, service, botId, execution, childId, report);
  return true;
 }
+
+function reportFinishedChild(
+ host: GoalRuntimeHost, service: GoalService, botId: string, execution: GoalExecution, childId: string, report: GoalReport
+): void {
+ host.store.transaction(() => {
+  if (sessionWriterActive(host, childId)) return;
+  renewActiveExecutionLease(host, service, botId, execution);
+  service.report(botId, execution.id, {...report, owner:execution.owner, fence:execution.fence});
+ });
+}
+
+function childWriterLive(host: GoalRuntimeHost, execution: GoalExecution): boolean {
+ const childId = childRunRef(execution, execution.sessionId);
+ return !!childId && host.store.isSessionWriterLive(childId);
+}
+
+function shouldDeferExecution(host: GoalRuntimeHost, goal: BotGoal, execution: GoalExecution): boolean {
+ if (['paused', 'cancelled'].includes(goal.status)) return false;
+ const parent = host.store.getSession(goal.sessionId);
+ return childWriterLive(host, execution) || heldForApproval(host, parent, goal);
+}
+
 async function settleRunningExecution(host: GoalRuntimeHost, service: GoalService, botId: string, goal: BotGoal, execution: GoalExecution): Promise<void> {
  const session = executionSession(host, execution);
  const running = sessionRunning(host, session);
  if (resumeIfApproved(host, session, goal, execution)) return;
+ if (shouldDeferExecution(host, goal, execution)) return;
  if (!running && await settleFinishedChild(host, service, botId, goal, execution)) return;
  controlOrLease(host, service, botId, session, goal, execution, running);
 }
@@ -441,32 +678,38 @@ function blockSpecialtyWait(host: GoalRuntimeHost, parent: SessionRecord, servic
  service.block(botId, goal.id, evidence || 'External execution is blocked');
  return true;
 }
-function approvalWaitStep(toolName: string): string {
- return `Waiting for approval of ${toolName} in this chat. The goal continues after that decision.`;
-}
-function pendingApprovalTool(host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal, sessionId: string): string | undefined {
- const session = ownedGoalSession(host, parent, goal, sessionId);
- if (!session || session.status !== 'waiting_approval') return undefined;
- return host.store.listApprovals({ status: 'pending' }).find(item => item.sessionId === session.id)?.toolName;
-}
-/** The waited session or its descendant is parked on approval. Say so on the goal; do not treat it as finished work. */
-function notePendingApprovalWait(host: GoalRuntimeHost, parent: SessionRecord, service: GoalService, botId: string, goal: BotGoal): boolean {
- const wait = goal.wait;
- if (!wait || wait.source !== 'session') return false;
- const own = pendingApprovalTool(host, parent, goal, wait.correlationId);
- if (!own && !descendantAwaitingApproval(host, parent, goal, wait.correlationId)) return false;
- const toolName = own ?? host.store.listApprovals({ status: 'pending' }).find(item => pendingApprovalTool(host, parent, goal, item.sessionId))?.toolName ?? 'tool';
- service.noteApprovalWait(botId, goal.id, approvalWaitStep(toolName));
- return true;
+function notePendingApprovalWait(host: GoalRuntimeHost, parent: SessionRecord, service: GoalService, goal: BotGoal): boolean {
+ const sessionId = waitedSessionId(host, goal);
+ return !!sessionId && noteSessionApprovalWait(host, service, parent, goal, sessionId);
 }
 function wakeFinishedWait(host: GoalRuntimeHost, parent: SessionRecord, service: GoalService, botId: string, goal: BotGoal): void {
- const executions = service.executions(botId, goal.id);
- if(tickDurableGoalWait(host,service,goal))return;
+ if (tickDurableGoalWait(host, service, goal)) return;
+ wakeFinishedExternalWait(host, parent, service, botId, goal, service.executions(botId, goal.id));
+}
+
+function wakeFinishedExternalWait(
+ host: GoalRuntimeHost, parent: SessionRecord, service: GoalService, botId: string, goal: BotGoal, executions: GoalExecution[]
+): void {
  const status = waitStatus(host, parent, goal, executions);
  if (blockSpecialtyWait(host, parent, service, botId, goal, status)) return;
  if (blockUnauthorizedWait(service, botId, goal, status)) return;
- if (status === 'running' && notePendingApprovalWait(host, parent, service, botId, goal)) return;
- if (status && ended.has(status)) service.wake(botId, {...wakeWorkIdentity(host, goal, executions), completionCandidate:status==='completed', eventId:`${goal.wait!.source}:${goal.wait!.correlationId}:${status}:${goal.attempts}`, source:goal.wait!.source, correlationId:goal.wait!.correlationId, ...waitEvidence(host, parent, goal, status, executions)});
+ if (status === 'running') {
+  notePendingApprovalWait(host, parent, service, goal);
+  return;
+ }
+ wakeExternalResult(host, parent, service, goal, executions, status);
+}
+
+function wakeExternalResult(
+ host: GoalRuntimeHost, parent: SessionRecord, service: GoalService, goal: BotGoal, executions: GoalExecution[], status: string | undefined
+): void {
+ if (!status || !ended.has(status)) return;
+ const { source, correlationId } = goal.wait!;
+ service.wake(goal.botId, {
+  ...wakeWorkIdentity(host, goal, executions), completionCandidate:status === 'completed',
+  eventId:`${source}:${correlationId}:${status}:${goal.attempts}`, source, correlationId,
+  ...waitEvidence(host, parent, goal, status, executions),
+ });
 }
 function hasDeferredContinuation(host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal): boolean {
  const children = host.store.db.prepare(`
@@ -499,22 +742,45 @@ function tickQueuedGoals(host: GoalRuntimeHost, parent: SessionRecord, service: 
 function tickWaitingGoals(host: GoalRuntimeHost, parent: SessionRecord, service: GoalService, botId: string): void {
  for (const goal of service.list(botId).filter(g => g.status === 'waiting')) wakeFinishedWait(host, parent, service, botId, goal);
 }
+function executionHeld(host: GoalRuntimeHost, goal: BotGoal, execution: GoalExecution): boolean {
+ if (goal.status !== 'running') return false;
+ if (childWriterLive(host, execution)) return true;
+ const session = executionSession(host, execution);
+ return !!session && dispatchNeedsApprovalHold(host, session, execution);
+}
+
+function heldExecutionIds(host: GoalRuntimeHost, parent: SessionRecord, service: GoalService, goals: BotGoal[]): Set<string> {
+ const held = goals.flatMap(goal => {
+  const waitingApproval = heldForApproval(host, parent, goal);
+  return service.executions(goal.botId, goal.id).filter(execution =>
+   execution.status === 'running' && (waitingApproval || executionHeld(host, goal, execution)));
+ });
+ return new Set(held.map(execution => execution.id));
+}
+
 async function tickParent(host: GoalRuntimeHost, work: GoalSchedulerWork): Promise<void> {
  const parent = host.store.getSession(work.sessionId);
- if (!parent || parent.metadata.canonicalBotChat !== true) return;
+ if (parent?.metadata.canonicalBotChat !== true) return;
  const scope = goalScope(host.store, parent);
  if (!scope || scope.botId !== work.botId) return;
  const {service, botId} = scope;
- if (work.active) {
-  const running = service.list(botId).filter(goal => work.runningOrDraining.has(goal.id));
-  const held = new Set(running.filter(goal => heldForApproval(host, parent, goal)).flatMap(goal => service.executions(botId, goal.id).filter(execution => execution.status === 'running').map(execution => execution.id)));
-  for (const goal of running) await tickRunningGoal(host, service, botId, parent, goal);
-  service.recover(botId, held);
-  tickWaitingGoals(host, parent, service, botId);
-  tickQueuedGoals(host, parent, service, botId);
- }
- for (const goal of service.list(botId)) {
-  if (work.goalIds.has(goal.id) && goalNoticeVersion(goal) !== undefined) announceGoalState(host, goal);
+ if (work.active) await tickActiveParent(host, work, parent, service);
+ announceRelevantGoals(host, service.list(botId), work.goalIds);
+}
+
+async function tickActiveParent(host: GoalRuntimeHost, work: GoalSchedulerWork, parent: SessionRecord, service: GoalService): Promise<void> {
+ const { botId } = work;
+ const running = service.list(botId).filter(goal => work.runningOrDraining.has(goal.id));
+ const held = heldExecutionIds(host, parent, service, running);
+ for (const goal of running) await tickRunningGoal(host, service, botId, parent, goal);
+ service.recover(botId, held);
+ tickWaitingGoals(host, parent, service, botId);
+ tickQueuedGoals(host, parent, service, botId);
+}
+
+function announceRelevantGoals(host: GoalRuntimeHost, goals: BotGoal[], goalIds: ReadonlySet<string>): void {
+ for (const goal of goals) {
+  if (goalIds.has(goal.id) && goalNoticeVersion(goal) !== undefined) announceGoalState(host, goal);
  }
 }
 export async function tickBotGoals(host: GoalRuntimeHost): Promise<void> {

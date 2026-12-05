@@ -2,6 +2,7 @@ import type { SqliteStateStore } from '../storage.js';
 import type { SessionRecord } from '../types.js';
 import type { GoalReport, GoalWait } from '../bots/goals/types.js';
 import type { RoutineRun, RoutineRunStore } from '../cron/routine-runtime.js';
+import { assertWriterClaim, WriterClaimError } from '../session/writer-claim.js';
 import { DurableWaitStore } from './store.js';
 import { terminalObservableCondition } from './terminal-condition.js';
 export { terminalObservableCondition };
@@ -69,6 +70,43 @@ function goalOwner(
   };
 }
 
+function executionStillOwnsSession(
+  session: SessionRecord,
+  live: SessionRecord | undefined,
+  goalId: string,
+  executionId: string
+): live is SessionRecord {
+  if (!live || live.metadata.botGoalId !== goalId) return false;
+  const liveExecutionId = live.metadata.botGoalExecutionId;
+  if (liveExecutionId !== undefined) return liveExecutionId === executionId;
+  return session.metadata.botGoalExecutionId === undefined;
+}
+
+function attachGoalWait(
+  store: SqliteStateStore,
+  session: SessionRecord,
+  goalId: string,
+  executionId: string,
+  waitId: string,
+  checkpoint: GoalReport
+): boolean {
+  try {
+    const sessionId = session.id;
+    const live = store.getSession(sessionId);
+    if (!executionStillOwnsSession(session, live, goalId, executionId)) return false;
+    store.assertCurrentWriter(sessionId);
+    assertWriterClaim({ sessionId, activeWriterRunId: live.activeWriterRunId, boundWriterRunId: store.getLocalWriterId(sessionId) });
+    store.updateSession(sessionId, {
+      metadata: { ...live.metadata, agentWaitId: waitId, botGoalCheckpoint: checkpoint },
+    });
+    markHostRegistered(store, waitId);
+    return true;
+  } catch (error) {
+    if (error instanceof WriterClaimError) return false;
+    throw error;
+  }
+}
+
 /** Host registration for a waiting dispatch. The tool path stays available for other owned observables. */
 export function parkGoalDurableWait(
   store: SqliteStateStore,
@@ -87,22 +125,22 @@ export function parkGoalDurableWait(
     condition: terminalObservableCondition(observable.source),
   };
   try {
-    const record = new DurableWaitStore(store).register(owner, spec);
-    markHostRegistered(store, record.id);
-    const checkpoint: GoalReport = {
-      kind: 'waiting',
-      summary,
-      wait: {
-        source: 'durable_wait',
-        correlationId: record.id,
-        description: `${observable.source}:${observable.ref}`,
-      },
-    };
-    const live = store.getSession(session.id) ?? session;
-    store.updateSession(live.id, {
-      metadata: { ...live.metadata, agentWaitId: record.id, botGoalCheckpoint: checkpoint },
+    return store.transaction(() => {
+      const waits = new DurableWaitStore(store);
+      const record = waits.register(owner, spec);
+      const checkpoint: GoalReport = {
+        kind: 'waiting',
+        summary,
+        wait: {
+          source: 'durable_wait',
+          correlationId: record.id,
+          description: `${observable.source}:${observable.ref}`,
+        },
+      };
+      if (attachGoalWait(store, session, goal.id, executionId, record.id, checkpoint)) return checkpoint;
+      waits.cancel(record.id, 'Execution superseded');
+      return undefined;
     });
-    return checkpoint;
   } catch {
     return undefined;
   }

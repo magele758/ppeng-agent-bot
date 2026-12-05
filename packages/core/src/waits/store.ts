@@ -1,5 +1,15 @@
 import {randomUUID} from 'node:crypto';
+import type {DatabaseSync} from 'node:sqlite';
 import type {SqliteStateStore} from '../storage.js';
+
+const durableWaitSchemas = new WeakSet<object>();
+
+/** Idempotent durable-wait DDL. One exec per database object, including across later stores. */
+export function ensureDurableWaitSchema(db: DatabaseSync): void {
+  if (durableWaitSchemas.has(db)) return;
+  db.exec('CREATE TABLE IF NOT EXISTS agent_waits(id TEXT PRIMARY KEY,owner_key TEXT NOT NULL,status TEXT NOT NULL,payload TEXT NOT NULL); CREATE INDEX IF NOT EXISTS idx_agent_wait_owner ON agent_waits(owner_key,status)');
+  durableWaitSchemas.add(db);
+}
 import {botPrincipalKey,principalFromSession} from '../bots/bot-identity.js';
 import {stableJson} from '../cron/notification-decision.js';
 import {decodeStoredWait} from './terminal-condition.js';
@@ -8,7 +18,7 @@ import {waitSources} from './sources.js';
 import type {DurableWait,Fact,Observation,WaitOwner,WaitSpec} from './types.js';
 export class DurableWaitStore {
  constructor(private store:SqliteStateStore,private clock:()=>number=Date.now){
-  store.db.exec('CREATE TABLE IF NOT EXISTS agent_waits(id TEXT PRIMARY KEY,owner_key TEXT NOT NULL,status TEXT NOT NULL,payload TEXT NOT NULL); CREATE INDEX IF NOT EXISTS idx_agent_wait_owner ON agent_waits(owner_key,status)');
+  ensureDurableWaitSchema(store.db);
  }
  get(id:string):DurableWait|undefined{const row=this.store.db.prepare('SELECT payload FROM agent_waits WHERE id=?').get(id);return row?decodeStoredWait(String(row.payload)):undefined;}
  /** Only return terminal receipts still readable by the exact registered owner. */

@@ -26,7 +26,8 @@ import { assertCredentialEnvName } from '../secrets/credential-env.js';
 import type { MessagePart, SessionRecord } from '../types.js';
 import { textPart } from '../runtime/session-facade.js';
 import { BotQueueCapacityError } from '../bots/bot-work.js';
-import { RoutineRunStore, drainRoutineRuns, repairRoutineOwnerSession } from './routine-runtime.js';
+import { RoutineRunStore, drainRoutineRuns, repairRoutineOwnerSession, type RoutineRun } from './routine-runtime.js';
+import { RoutineLease } from './routine-lease.js';
 import type { SqliteStateStore } from '../storage.js';
 import { startIdleSessionRun } from '../runtime/scheduler-host.js';
 import { CronJobStore, markCronJobRan, type CronJobRecord } from './cron-store.js';
@@ -366,19 +367,87 @@ function verifyRoutineDelivery(job:CronJobRecord,input:AcceptEventRoutineInput,e
  if(!deliveryId)return {jobId:job.id,status:'rejected',reason:'no_delivery'};
  return {deliveryId,secretName:secret.name};
 }
+type EventAdmission = { run: RoutineRun; lease: RoutineLease };
+
+async function claimDurableEventDelivery(
+  store: SqliteStateStore,
+  runs: RoutineRunStore,
+  { run, lease }: EventAdmission,
+  input: AcceptEventRoutineInput,
+  receiptKey: string
+): Promise<boolean> {
+  const stop = lease.heartbeat(() => {});
+  try {
+    try {
+      if (await input.claimDelivery(receiptKey)) return true;
+    } catch (error) {
+      lease.whileOwned(() => {
+        store.db.prepare("DELETE FROM bot_routine_runs WHERE id = ? AND status = 'queued'").run(run.id);
+      });
+      throw error;
+    }
+    lease.whileOwned(() => {
+      if (runs.get(run.id)?.status !== 'queued') return;
+      runs.update(run.id, { status: 'unknown', error: 'External dedupe receipt exists without a local occurrence; verify effects before retry' });
+    });
+    return false;
+  } finally {
+    stop();
+    lease.release();
+  }
+}
+
+function eventRunOutcome(jobId: string, run: RoutineRun): EventJobOutcome {
+  if (run.status === 'skipped') return { jobId, status: 'skipped' };
+  if (run.sessionId) return { jobId, status: 'woke', sessionId: run.sessionId };
+  return { jobId, status: 'queued' };
+}
+
 async function acceptDurableRoutineEvent(host:EventRoutineHost,config:CronJobStore,job:CronJobRecord,input:AcceptEventRoutineInput,scheduleValue:string,deliveryId:string,nowMs:number):Promise<EventJobOutcome>{
  const runtimeHost={...host,store:host.store as SqliteStateStore};
  const session=host.store.getSession(job.sessionId)??repairRoutineOwnerSession(runtimeHost,job);
- if(!session){config.update(job.id,{enabled:false});return {jobId:job.id,status:'missing_session'};}
- const runs=new RoutineRunStore(runtimeHost.store),key=`event:${job.id}:${deliveryId}`;
- if(runs.findByKey(key))return {jobId:job.id,status:'duplicate'};
- let run;
- try{run=runs.enqueue(job,new Date(nowMs).toISOString(),{key,prompt:eventUserText(job,scheduleValue,deliveryId,input.rawBody),eventBody:input.rawBody});}
- catch(error){if(error instanceof BotQueueCapacityError){config.update(job.id,{metadata:{...job.metadata,queueBlockedReason:error.message}});return {jobId:job.id,status:'queue_full'};}throw error;}
- if(!input.claimDelivery(`event-routine:${job.id}:${deliveryId}`)){runs.update(run.id,{status:'unknown',error:'External dedupe receipt exists without a local occurrence; verify effects before retry'});return {jobId:job.id,status:'duplicate'};}
- markCronJobRan(config,job,nowMs);config.update(job.id,{metadata:{...job.metadata,queueBlockedReason:undefined}});
- await drainRoutineRuns(runtimeHost);const saved=runs.get(run.id)!;
- return {jobId:job.id,status:saved.status==='skipped'?'skipped':saved.sessionId?'woke':'queued',...(saved.sessionId?{sessionId:saved.sessionId}:{})};
+ if (!session) {
+  config.update(job.id, { enabled: false });
+  return { jobId: job.id, status: 'missing_session' };
+ }
+ const runs = new RoutineRunStore(runtimeHost.store);
+ const admission = admitDurableEvent(runtimeHost.store, runs, config, job, {
+  key: `event:${job.id}:${deliveryId}`,
+  prompt: eventUserText(job, scheduleValue, deliveryId, input.rawBody),
+  eventBody: input.rawBody
+ }, nowMs);
+ if ('jobId' in admission) return admission;
+ if (!await claimDurableEventDelivery(runtimeHost.store, runs, admission, input, `event-routine:${job.id}:${deliveryId}`)) {
+  return { jobId: job.id, status: 'duplicate' };
+ }
+ markCronJobRan(config, job, nowMs);
+ config.update(job.id, { metadata: { ...job.metadata, queueBlockedReason: undefined } });
+ await drainRoutineRuns(runtimeHost);
+ return eventRunOutcome(job.id, runs.get(admission.run.id)!);
+}
+
+function admitDurableEvent(
+  store: SqliteStateStore,
+  runs: RoutineRunStore,
+  config: CronJobStore,
+  job: CronJobRecord,
+  occurrence: { key: string; prompt: string; eventBody: string },
+  nowMs: number
+): EventAdmission | EventJobOutcome {
+  try {
+    return store.transaction(() => {
+      if (runs.findByKey(occurrence.key)) return { jobId: job.id, status: 'duplicate' };
+      const run = runs.enqueue(job, new Date(nowMs).toISOString(), occurrence);
+      // Keep the occurrence visible for dedupe and capacity checks while the receipt is pending.
+      const lease = RoutineLease.acquire(store, run.id);
+      if (!lease) throw new Error('New event occurrence already has a worker lease');
+      return { run, lease };
+    });
+  } catch (error) {
+    if (!(error instanceof BotQueueCapacityError)) throw error;
+    config.update(job.id, { metadata: { ...job.metadata, queueBlockedReason: error.message } });
+    return { jobId: job.id, status: 'queue_full' };
+  }
 }
 async function legacyEventPrecheck(host:EventRoutineHost,job:CronJobRecord,rawBody:string,secretName?:string):Promise<boolean>{
  const precheck=readStoredPrecheck(job.metadata);if(!precheck)return true;
@@ -389,7 +458,7 @@ async function legacyEventPrecheck(host:EventRoutineHost,job:CronJobRecord,rawBo
  }finally{if(directory)rmSync(directory,{recursive:true,force:true});}
 }
 async function acceptLegacyRoutineEvent(host:EventRoutineHost,config:CronJobStore,job:CronJobRecord,input:AcceptEventRoutineInput,scheduleValue:string,deliveryId:string,secretName?:string):Promise<EventJobOutcome>{
- if(!input.claimDelivery(`event-routine:${job.id}:${deliveryId}`))return {jobId:job.id,status:'duplicate'};
+ if(!await input.claimDelivery(`event-routine:${job.id}:${deliveryId}`))return {jobId:job.id,status:'duplicate'};
  if(!await legacyEventPrecheck(host,job,input.rawBody,secretName)){markCronJobRan(config,job);return {jobId:job.id,status:'skipped'};}
  const session=host.store.getSession(job.sessionId);
  if(!session){config.update(job.id,{enabled:false});return {jobId:job.id,status:'missing_session'};}

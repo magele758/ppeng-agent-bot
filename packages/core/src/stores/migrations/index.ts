@@ -2,9 +2,13 @@ import { createSidechatSchema, upgradeSidechatLearning } from '../../sidechat/sc
 import { ensureDurableSchema } from '@ppeng/agent-loop/full';
 import { ensureMemorySuppressionSchema } from '../../memory/deletion-suppression.js';
 import { ensureSoftwareInvocationSchema } from '../../connectors/software-execution.js';
+import { ensureBotDefinitionOwnerSchema } from '../../bots/bot-identity.js';
+import { ensureBotFunctionalGroupSchema } from '../../bots/functional-groups.js';
 import { ensureBotWorkSchema } from '../../bots/bot-work.js';
 import { ensureBotRoomSchema } from '../../rooms/index.js';
+import { ensureRoutineHealthSchema } from '../../cron/routine-health.js';
 import { ensureRoutineSchema } from '../../cron/routine-runtime.js';
+import { ensureDurableWaitSchema } from '../../waits/store.js';
 /**
  * Versioned schema migrations for the runtime SQLite database.
  *
@@ -1135,6 +1139,16 @@ function recordVersion(db: DatabaseSync, m: Migration): void {
  * Each step runs inside its own transaction so a partial failure rolls back
  * cleanly without leaving the DB in a half-migrated state.
  */
+/** Auxiliary tables that are not a new schema version. Boot warms each memoized helper once. */
+export function ensureAuxSchemas(db: DatabaseSync): void {
+  ensureRoutineSchema({ db });
+  ensureBotWorkSchema({ db });
+  ensureRoutineHealthSchema(db);
+  ensureDurableWaitSchema(db);
+  ensureBotDefinitionOwnerSchema(db);
+  ensureBotFunctionalGroupSchema(db);
+}
+
 export function applyMigrations(db: DatabaseSync): void {
   const current = getCurrentSchemaVersion(db);
   for (const m of MIGRATIONS) {

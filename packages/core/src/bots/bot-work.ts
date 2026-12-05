@@ -6,6 +6,7 @@ import { endedWithAnswer, mergeOutcomeMetadata, parseRunOutcome, runOutcomeFromE
 import { assistantTextsFromFold } from '../session/visible-assistant.js';
 import { retireTaskContextSources } from '../session/task-context.js';
 import { closeOpenToolWave } from '../session/tool-wave-close.js';
+import { WriterClaimError } from '../session/writer-claim.js';
 import { createWaitingApprovalInterrupt, mergeInterruptMetadata, unmatchedToolCallsFromFold } from '@ppeng/agent-loop/session';
 import { createId, nowIso } from '../id.js';
 import { AppError, ValidationError } from '../errors.js';
@@ -35,7 +36,7 @@ function active(store: SqliteStateStore): Set<string> { let set=activeRuns.get(s
 
 /** Idempotent schema bootstrap; parent registers this at startup and migration. */
 export function ensureBotWorkSchema(store: Pick<SqliteStateStore,'db'>): void {
- if(initialized.has(store))return;
+ if(initialized.has(store.db))return;
  store.db.exec(`
  CREATE TABLE IF NOT EXISTS bot_definition_owners(bot_id TEXT PRIMARY KEY,principal TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS bot_work_messages (
@@ -55,7 +56,7 @@ export function ensureBotWorkSchema(store: Pick<SqliteStateStore,'db'>): void {
  const columns=store.db.prepare('PRAGMA table_info(bot_work_messages)').all() as {name:string}[];
  if(!columns.some(c=>c.name==='kind'))store.db.exec("ALTER TABLE bot_work_messages ADD COLUMN kind TEXT NOT NULL DEFAULT 'message'");
  if(!columns.some(c=>c.name==='source_room'))store.db.exec('ALTER TABLE bot_work_messages ADD COLUMN source_room TEXT');
- initialized.add(store);
+ initialized.add(store.db);
 }
 function facade(host: BotWorkHost): SessionFacadeHost {
  return { store:host.store, runImageRetention:async()=>{}, wakeAllAutonomousSessions(){}, wakeAgentSessions(){} } as SessionFacadeHost;
@@ -449,14 +450,41 @@ function lastAssistant(store:SqliteStateStore,sessionId:string,afterId:string):s
  return assistantTextsFromFold(store, sessionId, afterId).join('\n').slice(-12000);
 }
 export function hasPendingSessionWake(store:SqliteStateStore,sessionId:string):boolean { return !!store.db.prepare('SELECT 1 FROM scheduler_wake WHERE session_id=? LIMIT 1').get(sessionId); }
+function markApprovalResumeFailed(store:SqliteStateStore,sessionId:string,error:unknown):void {
+ if(error instanceof WriterClaimError)return;
+ try {
+  store.transaction(()=>{
+   if(store.isSessionWriterLive(sessionId))return;
+   const live=store.getSession(sessionId);
+   if(!live)return;
+   store.updateSession(sessionId,{status:'failed',metadata:{...live.metadata,outcome:{kind:'failed',reason:'approval_resume_error'}}});
+  });
+ } catch(error) {
+  if(!(error instanceof WriterClaimError))throw error;
+ }
+}
+function canResumeApprovedBotSession(store:SqliteStateStore,sessionId:string,startedAt:string):boolean {
+ const session=store.getSession(sessionId);
+ if(session?.status!=='idle'||parseRunOutcome(session.metadata?.outcome)?.kind!=='waiting_approval')return false;
+ const approvals=store.listApprovals().filter(item=>item.sessionId===sessionId&&Date.parse(item.createdAt)>=Date.parse(startedAt));
+ return approvals.some(item=>item.status==='approved') && !approvals.some(item=>item.status==='pending'||item.status==='rejected');
+}
 /** True means the approved continuation is in flight; never treats approval itself as completion. */
 export function resumeApprovedBotSession(host:Pick<BotWorkHost,'store'|'runSession'|'isSessionRunning'> & {log?:Pick<Logger,'warn'>},sessionId:string,startedAt:string,onSettled?:(error?:unknown)=>void):boolean {
  if(active(host.store).has(sessionId)||host.isSessionRunning?.(sessionId))return true;
- const session=host.store.getSession(sessionId);if(!session||session.status!=='idle'||parseRunOutcome(session.metadata?.outcome)?.kind!=='waiting_approval')return false;
- const approvals=host.store.listApprovals().filter(item=>item.sessionId===sessionId&&Date.parse(item.createdAt)>=Date.parse(startedAt));
- if(!approvals.some(item=>item.status==='approved')||approvals.some(item=>item.status==='pending'||item.status==='rejected'))return false;
+ if(!canResumeApprovedBotSession(host.store,sessionId,startedAt))return false;
  active(host.store).add(sessionId);
- const settle=(error?:unknown)=>{if(error){const live=host.store.getSession(sessionId);if(live)host.store.updateSession(sessionId,{status:'failed',metadata:{...live.metadata,outcome:{kind:'failed',reason:'approval_resume_error'}}});host.log?.warn('Approved Bot continuation failed',{sessionId,error:String(error)});}active(host.store).delete(sessionId);onSettled?.(error);};
+ const settle=(error?:unknown)=>{
+  try {
+   if(error){
+    markApprovalResumeFailed(host.store,sessionId,error);
+    host.log?.warn('Approved Bot continuation failed',{sessionId,error:String(error)});
+   }
+  } finally {
+   active(host.store).delete(sessionId);
+   onSettled?.(error);
+  }
+ };
  try{void Promise.resolve(host.runSession(sessionId)).then(()=>settle(),error=>settle(error)).catch(error=>host.log?.warn('Bot continuation completion callback failed',{sessionId,error:String(error)}));}
  catch(error){settle(error);}
  return true;

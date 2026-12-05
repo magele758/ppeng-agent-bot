@@ -3037,6 +3037,15 @@ GitHub 事件不能靠换投递号重放
 
 - `packages/core/test/bot-completion-reliability.test.js`
 
+### goal-schedule-concurrency-hardening
+
+定时任务与 Goal 并发状态一致性加固
+
+- `apps/daemon/test/bot-delete.test.ts`
+- `packages/core/test/goal-schedule-audit-cron.test.js`
+- `packages/core/test/goal-schedule-audit-fencing.test.js`
+- `packages/core/test/goal-schedule-audit-goals.test.js`
+
 ### goal-update-hidden
 
 目标更新通知不在聊天里展示

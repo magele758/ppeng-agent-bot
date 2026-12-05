@@ -1610,6 +1610,7 @@ export function l5ToAssembledIo(rt: L5Bindable, sessionId?: string): AssembledLo
     injectRecoveryCoach: ({ session, agent, trigger, reason }) =>
       host.injectEvolvingCoachBeforeRecovery(session, { id: agent.id }, trigger, reason),
     onSessionOutcome: (input) => {
+      try { rt.store.assertCurrentWriter(input.sessionId); } catch { return; }
       try {
         host.runCaseGovernance();
       } catch {

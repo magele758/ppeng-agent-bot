@@ -1,8 +1,19 @@
+import type { DatabaseSync } from 'node:sqlite';
 import { classifyModelError } from '../model/error-class.js';
 import type { SqliteStateStore } from '../storage.js';
 import type { RoutineRun } from './routine-runtime.js';
 import type { CronJobRecord } from './cron-store.js';
 import { ValidationError } from '../errors.js';
+
+const routineHealthSchemas = new WeakSet<object>();
+
+/** Idempotent routine-health DDL. One exec per database object, including across later stores. */
+export function ensureRoutineHealthSchema(db: DatabaseSync): void {
+  if (routineHealthSchemas.has(db)) return;
+  db.exec(`CREATE TABLE IF NOT EXISTS routine_health (routine_id TEXT PRIMARY KEY,payload TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS routine_health_receipts (run_id TEXT NOT NULL,attempt INTEGER NOT NULL,PRIMARY KEY(run_id,attempt));`);
+  routineHealthSchemas.add(db);
+}
 
 export type RoutineFailureClass = 'transient' | 'hard';
 export interface RoutineFailurePolicy {
@@ -45,8 +56,7 @@ function delay(state: RoutineHealth): number {
 /** State and outcome receipts share a transaction, including across daemon instances. */
 export class RoutineHealthStore {
   constructor(private store: Pick<SqliteStateStore,'db'>) {
-    store.db.exec(`CREATE TABLE IF NOT EXISTS routine_health (routine_id TEXT PRIMARY KEY,payload TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS routine_health_receipts (run_id TEXT NOT NULL,attempt INTEGER NOT NULL,PRIMARY KEY(run_id,attempt));`);
+    ensureRoutineHealthSchema(store.db);
   }
   get(id: string): RoutineHealth {
     const row = this.store.db.prepare('SELECT payload FROM routine_health WHERE routine_id=?').get(id);

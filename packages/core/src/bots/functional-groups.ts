@@ -1,7 +1,24 @@
+import type { DatabaseSync } from 'node:sqlite';
 import { selectSharedEntries } from '../memory/question-context.js';
 import { AuthorizationError, NotFoundError, ValidationError } from '../errors.js';
 import { createId, nowIso } from '../id.js';
 import type { SqliteStateStore } from '../storage.js';
+
+const functionalGroupSchemas = new WeakSet<object>();
+
+/** Idempotent functional-group DDL. One exec per database object, including across later services. */
+export function ensureBotFunctionalGroupSchema(db: DatabaseSync): void {
+  if (functionalGroupSchemas.has(db)) return;
+  db.exec(`
+      CREATE TABLE IF NOT EXISTS bot_functional_groups(id TEXT PRIMARY KEY,principal_id TEXT NOT NULL,name TEXT NOT NULL,created_at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS bot_functional_members(principal_id TEXT NOT NULL,bot_id TEXT NOT NULL,group_id TEXT NOT NULL,PRIMARY KEY(principal_id,bot_id));
+      CREATE INDEX IF NOT EXISTS bot_functional_members_group ON bot_functional_members(group_id);
+      CREATE TABLE IF NOT EXISTS bot_shared_context(principal_id TEXT NOT NULL,scope TEXT NOT NULL,scope_id TEXT NOT NULL,entries TEXT NOT NULL,PRIMARY KEY(principal_id,scope,scope_id));
+      CREATE TABLE IF NOT EXISTS bot_functional_room_members(principal_id TEXT NOT NULL,room_id TEXT NOT NULL,group_id TEXT NOT NULL,PRIMARY KEY(principal_id,room_id));
+      CREATE INDEX IF NOT EXISTS bot_functional_room_members_group ON bot_functional_room_members(group_id);
+    `);
+  functionalGroupSchemas.add(db);
+}
 import type { SessionRecord } from '../types.js';
 import { sharedExposureKey, sharedExposureState } from './shared-context-isolation.js';
 import { botDefinitionOwner, botPrincipalKey, principalFromSession, resolveBotPrincipal, sameBotPrincipal, type BotPrincipal } from './bot-identity.js';
@@ -12,14 +29,7 @@ export interface BotSharedScope { scope: 'global' | 'group' | 'room'; id?: strin
 /** User-owned organization and explicit shared facts. Never copies private history or memory. */
 export class BotFunctionalGroupService {
   constructor(private readonly store: SqliteStateStore,private readonly onRevoke?: (sessionId:string)=>void) {
-    store.db.exec(`
-      CREATE TABLE IF NOT EXISTS bot_functional_groups(id TEXT PRIMARY KEY,principal_id TEXT NOT NULL,name TEXT NOT NULL,created_at TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS bot_functional_members(principal_id TEXT NOT NULL,bot_id TEXT NOT NULL,group_id TEXT NOT NULL,PRIMARY KEY(principal_id,bot_id));
-      CREATE INDEX IF NOT EXISTS bot_functional_members_group ON bot_functional_members(group_id);
-      CREATE TABLE IF NOT EXISTS bot_shared_context(principal_id TEXT NOT NULL,scope TEXT NOT NULL,scope_id TEXT NOT NULL,entries TEXT NOT NULL,PRIMARY KEY(principal_id,scope,scope_id));
-      CREATE TABLE IF NOT EXISTS bot_functional_room_members(principal_id TEXT NOT NULL,room_id TEXT NOT NULL,group_id TEXT NOT NULL,PRIMARY KEY(principal_id,room_id));
-      CREATE INDEX IF NOT EXISTS bot_functional_room_members_group ON bot_functional_room_members(group_id);
-    `);
+    ensureBotFunctionalGroupSchema(store.db);
   }
 
   private name(value: unknown): string {
