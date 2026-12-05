@@ -2,7 +2,7 @@ import type { SqliteStateStore } from '../storage.js';
 import type { SessionRecord } from '../types.js';
 import type { GoalReport, GoalWait } from '../bots/goals/types.js';
 import type { RoutineRun, RoutineRunStore } from '../cron/routine-runtime.js';
-import { WriterClaimError } from '../session/writer-claim.js';
+import { assertWriterClaim, WriterClaimError } from '../session/writer-claim.js';
 import { DurableWaitStore } from './store.js';
 import { terminalObservableCondition } from './terminal-condition.js';
 export { terminalObservableCondition };
@@ -95,6 +95,7 @@ function attachGoalWait(
     const live = store.getSession(sessionId);
     if (!executionStillOwnsSession(session, live, goalId, executionId)) return false;
     store.assertCurrentWriter(sessionId);
+    assertWriterClaim({ sessionId, activeWriterRunId: live.activeWriterRunId, boundWriterRunId: store.getLocalWriterId(sessionId) });
     store.updateSession(sessionId, {
       metadata: { ...live.metadata, agentWaitId: waitId, botGoalCheckpoint: checkpoint },
     });

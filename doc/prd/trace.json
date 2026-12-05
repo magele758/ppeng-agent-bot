@@ -3414,6 +3414,16 @@
       ]
     },
     {
+      "id": "goal-schedule-concurrency-hardening",
+      "title": "定时任务与 Goal 并发状态一致性加固",
+      "tests": [
+        "apps/daemon/test/bot-delete.test.ts",
+        "packages/core/test/goal-schedule-audit-cron.test.js",
+        "packages/core/test/goal-schedule-audit-fencing.test.js",
+        "packages/core/test/goal-schedule-audit-goals.test.js"
+      ]
+    },
+    {
       "id": "goal-update-hidden",
       "title": "目标更新通知不在聊天里展示",
       "tests": [
