@@ -358,6 +358,45 @@ function parseJournalScopeMarker(body: string): { present: boolean; tenantId: st
   }
 }
 
+function isAttestedJournalFact(factBody: string, owners: ReturnType<typeof buildFactOwnerMap>, tenantId: string | null): boolean {
+  const exactOwners = owners.exact.get(factBody);
+  const normKey = suppressionFactKey(factBody);
+  const normOwners = normKey ? owners.normalized.get(normKey) : undefined;
+  return Boolean(exactOwners?.has(tenantId) || normOwners?.has(tenantId));
+}
+
+const DREAM_JOURNAL_HEADER_RE = /^#\s*梦境日记(?:\s|$)/;
+
+function filterLegacyJournalLines(
+  journal: string,
+  suppressedKeys: ReadonlySet<string>,
+  mustAttest: boolean,
+  owners: ReturnType<typeof buildFactOwnerMap>,
+  tenantId: string | null
+): string {
+  const kept: string[] = [];
+  let keptBullets = 0;
+  for (const line of journal.split('\n')) {
+    const text = line.trim();
+    if (DREAM_SCOPE_MARKER_RE.test(text) || isJournalLineSuppressed(text, suppressedKeys)) continue;
+    // Attest the entire bullet, including embedded non-LF line breaks (`\r`, `\u2028`, `\u2029`).
+    const bullet = text.match(/^[-*]\s*(?:\([^)]+\)\s*)?([\s\S]+)$/);
+    if (bullet) {
+      if (mustAttest && !isAttestedJournalFact(bullet[1]!.trim(), owners, tenantId)) continue;
+      keptBullets += 1;
+    } else if (mustAttest && text && !DREAM_JOURNAL_HEADER_RE.test(text) && text !== '（无可蒸馏事实）') {
+      // Fail closed on unattested prose and continuation lines.
+      continue;
+    }
+    kept.push(line);
+  }
+  if (mustAttest && keptBullets === 0) {
+    const header = kept.find((line) => DREAM_JOURNAL_HEADER_RE.test(line.trim()));
+    return header ? `${header}\n\n（无可蒸馏事实）\n` : '';
+  }
+  return kept.join('\n');
+}
+
 /**
  * Filters a Dreamer journal (disk or SQLite `memory_dream_runs.journal`) for a specific
  * `(userId, tenantId, agentId)` scope:
@@ -406,46 +445,11 @@ export function filterJournalForScope(
   const hasForeignTenant = [...observedTenants].some((t) => t !== targetTenant);
   const legacyRuns = input.store?.listDreamRunsForKeys?.(legacyKeys) ?? [];
   const mustAttest = Boolean(input.requireAttestation) || hasForeignTenant || legacyRuns.length > 0;
-  const ownersMap = buildFactOwnerMap(provenance?.facts ?? []);
-
-  const kept: string[] = [];
-  let keptBullets = 0;
-  for (const line of journal.split('\n')) {
-    const t = line.trim();
-    if (DREAM_SCOPE_MARKER_RE.test(t)) continue;
-    if (isJournalLineSuppressed(t, suppressedKeys)) continue;
-    // Match across embedded non-LF line breaks (`\r`, `\u2028`, `\u2029`) so they can never skip attestation.
-    const bulletMatch = t.match(/^[-*]\s*(?:\([^)]+\)\s*)?([\s\S]+)$/);
-    if (bulletMatch) {
-      if (mustAttest) {
-        const factBody = bulletMatch[1]!.trim();
-        const exactOwners = ownersMap.exact.get(factBody);
-        const normKey = suppressionFactKey(factBody);
-        const normOwners = normKey ? ownersMap.normalized.get(normKey) : undefined;
-        const attested = Boolean(exactOwners?.has(targetTenant) || normOwners?.has(targetTenant));
-        if (!attested) continue;
-      }
-      keptBullets += 1;
-      kept.push(line);
-      continue;
-    }
-    if (mustAttest) {
-      // Fail closed on unmarked legacy journals: never pass through unattested non-bullet prose or continuation lines.
-      if (!t || /^#\s*梦境日记(?:\s|$)/.test(t) || t === '（无可蒸馏事实）') {
-        kept.push(line);
-      }
-      continue;
-    }
-    kept.push(line);
-  }
-  if (mustAttest && keptBullets === 0) {
-    const header = kept.find((l) => /^#\s*梦境日记(?:\s|$)/.test(l.trim()));
-    return header ? `${header}\n\n（无可蒸馏事实）\n` : '';
-  }
-  return kept.join('\n');
+  const owners = buildFactOwnerMap(provenance?.facts ?? []);
+  return filterLegacyJournalLines(journal, suppressedKeys, mustAttest, owners, targetTenant);
 }
 
-export function grepWorkingFile(input: {
+interface GrepWorkingFileInput {
   query: string;
   workingLogPath?: string;
   stateDir?: string;
@@ -453,7 +457,146 @@ export function grepWorkingFile(input: {
   tenantId?: string;
   agentId?: string;
   store?: LegacyJournalStore;
-}): string {
+}
+
+type JournalFileFilter = { requireAttestation?: boolean; isTenantScopedDir?: boolean };
+type ScanWorkingFile = (path: string, date?: string, scopeFilter?: JournalFileFilter) => boolean;
+type ScanWorkingBody = (body: string, date?: string) => void;
+
+function scanWorkingFile(
+  input: GrepWorkingFileInput,
+  suppressedKeys: ReadonlySet<string>,
+  scanBody: ScanWorkingBody,
+  path: string,
+  date?: string,
+  scopeFilter?: JournalFileFilter
+): boolean {
+  try {
+    if (!path || !existsSync(path)) return false;
+    const raw = path === input.workingLogPath ? readWorkingLogTail(path, 20_000) : readFileSync(path, 'utf8');
+    const userId = scopeFilter ? input.userId?.trim() : undefined;
+    const body = scopeFilter && userId
+      ? filterJournalForScope(raw, {
+          store: input.store,
+          userId,
+          tenantId: input.tenantId,
+          agentId: input.agentId,
+          suppressedKeys,
+          ...scopeFilter
+        })
+      : raw;
+    if (!body) return false;
+    scanBody(body, date);
+    return true;
+  } catch {
+    /* fail-soft */
+    return false;
+  }
+}
+
+type LegacyJournalRun = { tenantId: string | null; status: string; journal?: string };
+
+function indexLegacyRuns(store: LegacyJournalStore | undefined, legacyKeys: string[]): Map<string, LegacyJournalRun> {
+  const byDate = new Map<string, LegacyJournalRun>();
+  for (const run of store?.listDreamRunsForKeys?.(legacyKeys) ?? []) {
+    if (!byDate.has(run.dreamDate)) {
+      byDate.set(run.dreamDate, { tenantId: run.tenantId?.trim() || null, status: run.status, journal: run.journal });
+    }
+  }
+  return byDate;
+}
+
+function recentJournalNames(dir: string): string[] {
+  return existsSync(dir) ? readdirSync(dir).filter((name) => name.endsWith('.md')).sort().slice(-14).reverse() : [];
+}
+
+function scanScopedJournalDirectory(
+  dir: string,
+  tenantId: string | undefined,
+  legacyByDate: Map<string, LegacyJournalRun>,
+  scanFile: ScanWorkingFile
+): Set<string> {
+  const seenDates = new Set<string>();
+  for (const name of recentJournalNames(dir)) {
+    const date = name.replace(/\.md$/, '');
+    const legacy = legacyByDate.get(date);
+    // Block pre-upgrade tenant files from the tenantless directory, including crashed runs.
+    if (!tenantId && legacy && legacy.tenantId !== null) continue;
+    const filter = tenantId ? { isTenantScopedDir: true } : { requireAttestation: Boolean(legacy) };
+    if (scanFile(join(dir, name), date, filter)) seenDates.add(date);
+  }
+  return seenDates;
+}
+
+function legacyJournalDates(tenantId: string, legacyByDate: Map<string, LegacyJournalRun>, dirs: string[]): string[] {
+  const dates = new Set<string>();
+  for (const [date, legacy] of legacyByDate) {
+    if (legacy.status === 'completed' && legacy.tenantId === tenantId) dates.add(date);
+  }
+  for (const dir of dirs) {
+    for (const name of recentJournalNames(dir)) dates.add(name.replace(/\.md$/, ''));
+  }
+  return [...dates].sort().reverse();
+}
+
+function scanLegacyJournals(
+  scope: { stateDir: string; userId: string; tenantId: string; agentId?: string; store?: LegacyJournalStore },
+  legacyRunKeys: string[],
+  legacyByDate: Map<string, LegacyJournalRun>,
+  seenDates: Set<string>,
+  suppressedKeys: ReadonlySet<string>,
+  scanFile: ScanWorkingFile,
+  scanBody: ScanWorkingBody
+): void {
+  const { stateDir, userId, tenantId, agentId, store } = scope;
+  const legacyEncodedDir = memoryJournalDirectory(stateDir, userId, { agentId });
+  const legacyRawDir = agentId
+    ? join(stateDir, 'memory-journals', userId, 'bots', encodeURIComponent(agentId))
+    : join(stateDir, 'memory-journals', userId);
+  const provenance = store?.inspectLegacyJournalProvenance?.({ userId, agentId, legacyRunKeys });
+  if (!(provenance?.facts ?? []).some((row) => row.tenantId === tenantId)) return;
+
+  const dirs = [legacyEncodedDir, legacyRawDir];
+  const filter = { requireAttestation: true };
+  let addedLegacy = 0;
+  for (const date of legacyJournalDates(tenantId, legacyByDate, dirs)) {
+    if (addedLegacy >= 14) break;
+    if (seenDates.has(date)) continue;
+    const legacy = legacyByDate.get(date);
+    const loaded = scanFile(join(legacyEncodedDir, `${date}.md`), date, filter) ||
+      (legacyRawDir !== legacyEncodedDir && scanFile(join(legacyRawDir, `${date}.md`), date, filter));
+    if (!loaded && legacy?.status === 'completed' && legacy.journal) {
+      const filtered = filterJournalForScope(legacy.journal, { store, userId, tenantId, agentId, suppressedKeys, ...filter });
+      if (filtered) scanBody(filtered, date);
+    }
+    seenDates.add(date);
+    addedLegacy += 1;
+  }
+}
+
+function scanJournalDirectories(
+  input: GrepWorkingFileInput,
+  suppressedKeys: ReadonlySet<string>,
+  scanFile: ScanWorkingFile,
+  scanBody: ScanWorkingBody
+): void {
+  const { stateDir, store } = input;
+  const userId = input.userId?.trim();
+  const tenantId = input.tenantId?.trim() || undefined;
+  const agentId = input.agentId?.trim() || undefined;
+  if (!stateDir || !userId) return;
+  try {
+    const legacyKeys = legacyRunKeysFor(userId, agentId);
+    const legacyByDate = indexLegacyRuns(store, legacyKeys);
+    const dir = memoryJournalDirectory(stateDir, userId, input);
+    const seenDates = scanScopedJournalDirectory(dir, tenantId, legacyByDate, scanFile);
+    if (tenantId) scanLegacyJournals({ stateDir, userId, tenantId, agentId, store }, legacyKeys, legacyByDate, seenDates, suppressedKeys, scanFile, scanBody);
+  } catch {
+    /* fail-soft */
+  }
+}
+
+export function grepWorkingFile(input: GrepWorkingFileInput): string {
   const query = (input.query || '').trim();
   if (!query) return '';
   const tokens = query
@@ -465,7 +608,7 @@ export function grepWorkingFile(input: {
 
   const suppressedKeys = suppressedFactKeysForScope(input.store, input);
   const haystacks: Array<{ date: string; line: string }> = [];
-  const pushBody = (body: string, dateHint?: string) => {
+  const scanBody: ScanWorkingBody = (body, dateHint) => {
     for (const line of body.split(/\r\n|\n|\r|\u2028|\u2029/)) {
       const t = line.trim();
       if (!t || DREAM_SCOPE_MARKER_RE.test(t)) continue;
@@ -475,122 +618,10 @@ export function grepWorkingFile(input: {
       }
     }
   };
-  const pushFile = (
-    path: string,
-    dateHint?: string,
-    scopeFilter?: { requireAttestation?: boolean; isTenantScopedDir?: boolean }
-  ): boolean => {
-    try {
-      if (!path || !existsSync(path)) return false;
-      const raw = path === input.workingLogPath ? readWorkingLogTail(path, 20_000) : readFileSync(path, 'utf8');
-      const body =
-        scopeFilter && input.userId?.trim()
-          ? filterJournalForScope(raw, {
-              store: input.store,
-              userId: input.userId.trim(),
-              tenantId: input.tenantId,
-              agentId: input.agentId,
-              suppressedKeys,
-              requireAttestation: scopeFilter.requireAttestation,
-              isTenantScopedDir: scopeFilter.isTenantScopedDir
-            })
-          : raw;
-      if (!body) return false;
-      pushBody(body, dateHint);
-      return true;
-    } catch {
-      /* fail-soft */
-      return false;
-    }
-  };
-
-  if (input.workingLogPath) pushFile(input.workingLogPath);
-  const trimmedUserId = input.userId?.trim();
-  const trimmedTenantId = input.tenantId?.trim() || undefined;
-  const trimmedAgentId = input.agentId?.trim() || undefined;
-  if (input.stateDir && trimmedUserId) {
-    try {
-      const legacyKeys = legacyRunKeysFor(trimmedUserId, trimmedAgentId);
-      const legacyRuns = input.store?.listDreamRunsForKeys?.(legacyKeys) ?? [];
-      const legacyByDate = new Map<string, { tenantId: string | null; status: string; journal?: string }>();
-      for (const run of legacyRuns) {
-        if (!legacyByDate.has(run.dreamDate)) {
-          legacyByDate.set(run.dreamDate, {
-            tenantId: run.tenantId?.trim() || null,
-            status: run.status,
-            journal: run.journal
-          });
-        }
-      }
-
-      const seenDates = new Set<string>();
-      const dir = memoryJournalDirectory(input.stateDir, trimmedUserId, input);
-      if (existsSync(dir)) {
-        for (const name of readdirSync(dir).filter((n) => n.endsWith('.md')).sort().slice(-14).reverse()) {
-          const date = name.replace(/\.md$/, '');
-          if (!trimmedTenantId) {
-            const legacy = legacyByDate.get(date);
-            // Block ANY pre-upgrade file whose legacy run row belongs to a non-null tenant (even if crashed while running).
-            if (legacy && legacy.tenantId !== null) continue;
-            if (pushFile(join(dir, name), date, { requireAttestation: Boolean(legacy) })) seenDates.add(date);
-          } else {
-            // New tenant-scoped directory still validates any embedded dream-scope marker via filterJournalForScope.
-            if (pushFile(join(dir, name), date, { isTenantScopedDir: true })) seenDates.add(date);
-          }
-        }
-      }
-
-      if (trimmedTenantId) {
-        const legacyEncodedDir = memoryJournalDirectory(input.stateDir, trimmedUserId, { agentId: trimmedAgentId });
-        const legacyRawDir = trimmedAgentId
-          ? join(input.stateDir, 'memory-journals', trimmedUserId, 'bots', encodeURIComponent(trimmedAgentId))
-          : join(input.stateDir, 'memory-journals', trimmedUserId);
-        const provenance = input.store?.inspectLegacyJournalProvenance?.({
-          userId: trimmedUserId,
-          agentId: trimmedAgentId,
-          legacyRunKeys: legacyKeys
-        });
-        const tenantHasFacts = (provenance?.facts ?? []).some((row) => row.tenantId === trimmedTenantId);
-        const candidateDates = new Set<string>();
-        if (tenantHasFacts) {
-          for (const [date, legacy] of legacyByDate.entries()) {
-            if (legacy.status === 'completed' && legacy.tenantId === trimmedTenantId) candidateDates.add(date);
-          }
-          for (const legacyDir of [legacyEncodedDir, legacyRawDir]) {
-            if (!existsSync(legacyDir)) continue;
-            for (const name of readdirSync(legacyDir).filter((n) => n.endsWith('.md')).sort().slice(-14).reverse()) {
-              candidateDates.add(name.replace(/\.md$/, ''));
-            }
-          }
-        }
-        let addedLegacy = 0;
-        for (const date of [...candidateDates].sort().reverse()) {
-          if (addedLegacy >= 14) break;
-          if (seenDates.has(date)) continue;
-          const legacy = legacyByDate.get(date);
-          const loaded =
-            pushFile(join(legacyEncodedDir, `${date}.md`), date, { requireAttestation: true }) ||
-            (legacyRawDir !== legacyEncodedDir &&
-              pushFile(join(legacyRawDir, `${date}.md`), date, { requireAttestation: true }));
-          if (!loaded && legacy?.status === 'completed' && legacy.journal) {
-            const filtered = filterJournalForScope(legacy.journal, {
-              store: input.store,
-              userId: trimmedUserId,
-              tenantId: trimmedTenantId,
-              agentId: trimmedAgentId,
-              suppressedKeys,
-              requireAttestation: true
-            });
-            if (filtered) pushBody(filtered, date);
-          }
-          seenDates.add(date);
-          addedLegacy += 1;
-        }
-      }
-    } catch {
-      /* fail-soft */
-    }
-  }
+  const scanFile: ScanWorkingFile = (path, date, filter) =>
+    scanWorkingFile(input, suppressedKeys, scanBody, path, date, filter);
+  if (input.workingLogPath) scanFile(input.workingLogPath);
+  scanJournalDirectories(input, suppressedKeys, scanFile, scanBody);
 
   if (haystacks.length === 0) return '';
   const lines = ['## Agent 日文件记忆', '', '以下为工作日志 / 日文件 grep 命中：', ''];

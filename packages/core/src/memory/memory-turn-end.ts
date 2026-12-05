@@ -147,7 +147,7 @@ function recentDreamTurns(messages: SessionMessage[], sessionId: string): DreamD
   return turns.reverse();
 }
 
-export function scheduleMemoryTurnEnd(input: {
+interface MemoryTurnEndInput {
   store: AgentMemoryStore;
   settingsStore?: { getDaemonControl?(key: string): unknown };
   session: SessionRecord;
@@ -158,145 +158,171 @@ export function scheduleMemoryTurnEnd(input: {
   assistantText?: string;
   stateDir?: string;
   completeText?: (input: { system: string; user: string }) => Promise<string> | undefined;
-}): void {
-  try {
-    const settings = resolveMemorySettings(input.settingsStore);
-    const exposureLookup = (input.settingsStore ?? input.botLookup) as SharedExposureLookup | undefined;
-    const visibleMessages = input.messages.filter((message) =>
-      sharedMessageVisible(exposureLookup, input.session.id, message)
-    );
-    const exposure = sharedExposureState(exposureLookup, input.session.id);
-    const hasRevoked = hasRevokedSharedContext(exposureLookup, input.session.id);
-    const hasSharedDomain = Boolean(exposure.active) || hasRevoked;
-    const visibleUserEntry = lastUserEntryFromMessages(visibleMessages);
-    const userText = visibleUserEntry?.text ?? '';
-    const visibleAssistantEntry = lastAssistantEntryFromMessages(visibleMessages);
-    const visibleAssistantText = visibleAssistantEntry?.text ?? '';
-    const assistantText = hasRevoked || visibleMessages.length !== input.messages.length
-      ? visibleAssistantText || undefined
-      : input.assistantText;
-    const botAgentId = resolveBotMemoryAgentId(input.session, input.botLookup);
-    const plainSubagent = input.session.mode === 'subagent' && !botAgentId;
-    const identityStore = input.botLookup as SqliteStateStore | undefined;
-    const principal = botAgentId && identityStore?.setDaemonControl ? principalFromSession(identityStore, input.session) : undefined;
-    const metaUserId = typeof input.session.metadata?.userId === 'string'
-      ? input.session.metadata.userId.trim() || undefined : undefined;
-    const userId = plainSubagent ? undefined
-      : principal?.userId ?? (botAgentId ? metaUserId : resolveSessionUserId(input.session));
-    const toolsUsed = collectToolsUsed(visibleMessages);
-    const metaTenantId = typeof input.session.metadata?.tenantId === 'string'
-      ? input.session.metadata.tenantId.trim() || undefined : undefined;
-    const tenantId = plainSubagent ? undefined
-      : metaTenantId ?? (process.env.RAW_AGENT_DEFAULT_TENANT_ID?.trim() || undefined);
+}
 
-    const { durableText: durableUserText, hadTemporaryClause: hadTemporaryUserClause } =
-      analyzeTemporarySentences(userText);
+function visibleMemoryTurn(input: MemoryTurnEndInput) {
+  const exposureLookup = (input.settingsStore ?? input.botLookup) as SharedExposureLookup | undefined;
+  const messages = input.messages.filter((message) => sharedMessageVisible(exposureLookup, input.session.id, message));
+  const exposure = sharedExposureState(exposureLookup, input.session.id);
+  const hasRevoked = hasRevokedSharedContext(exposureLookup, input.session.id);
+  const userEntry = lastUserEntryFromMessages(messages);
+  const userText = userEntry?.text ?? '';
+  const assistantEntry = lastAssistantEntryFromMessages(messages);
+  const assistantText = hasRevoked || messages.length !== input.messages.length
+    ? assistantEntry?.text || undefined
+    : input.assistantText;
+  return { messages, hasSharedDomain: Boolean(exposure.active) || hasRevoked, userEntry, userText, assistantEntry, assistantText };
+}
 
-    if (settings.dialogueExtract && userId && shouldAttemptDialogueExtract(userText)) {
-      const lastUserRef = visibleUserEntry ? [visibleUserEntry.message] : [];
-      const lastAssistantRef = !hadTemporaryUserClause && visibleAssistantEntry ? [visibleAssistantEntry.message] : [];
-      const extractSourceRefs = [...lastUserRef, ...lastAssistantRef].map((message) => ({
-        sessionId: input.session.id,
-        messageId: message.id,
-        seq: message.seq
-      }));
-      void extractDialogueFacts({
-        userText,
-        assistantText: hadTemporaryUserClause ? undefined : assistantText,
-        completeText: input.completeText
-      })
-        .then((facts) => {
-          if (facts.length === 0) return;
-          const semanticStore = input.store.forSemanticWrites(tenantId);
-          for (const fact of facts) {
-            saveSemanticFact(semanticStore, {
-              userId,
-              tenantId,
-              sessionId: input.session.id,
-              category: fact.category,
-              content: fact.content,
-              importance: fact.importance,
-              source: 'dialogue_extract',
-              sourceRefs: extractSourceRefs,
-              agentId: botAgentId
-            });
-          }
-          input.store.insertObservation({
-            kind: 'dialogue_extract',
-            sessionId: input.session.id,
-            userId,
-            agentId: input.agentId,
-            tenantId,
-            taskContent: (durableUserText || userText).slice(0, 400),
-            toolsUsed,
-            gate: 'accepted',
-            gateReason: `extracted_${facts.length}`
-          });
-        })
-        .catch((e) => {
-          log.warn(`dialogue extract failed: ${e instanceof Error ? e.message : String(e)}`);
-        });
-    }
+function resolveTurnMemoryScope(session: SessionRecord, botLookup?: BotMemoryLookup) {
+  const botAgentId = resolveBotMemoryAgentId(session, botLookup);
+  const plainSubagent = session.mode === 'subagent' && !botAgentId;
+  const identityStore = botLookup as SqliteStateStore | undefined;
+  const principal = botAgentId && identityStore?.setDaemonControl ? principalFromSession(identityStore, session) : undefined;
+  const metaUserId = typeof session.metadata?.userId === 'string'
+    ? session.metadata.userId.trim() || undefined : undefined;
+  const userId = plainSubagent ? undefined
+    : principal?.userId ?? (botAgentId ? metaUserId : resolveSessionUserId(session));
+  const metaTenantId = typeof session.metadata?.tenantId === 'string'
+    ? session.metadata.tenantId.trim() || undefined : undefined;
+  const tenantId = plainSubagent ? undefined
+    : metaTenantId ?? (process.env.RAW_AGENT_DEFAULT_TENANT_ID?.trim() || undefined);
+  return { userId, tenantId, botAgentId, plainSubagent };
+}
 
-    if (settings.curatorMode !== 'off') {
-      const runAutoDream = (dreamUserId: string | undefined, dreamTenantId: string | undefined) => {
-        if (plainSubagent || !settings.dreamerEnabled || !dreamUserId) return;
-        void dreamNowForUser({
-          store: input.store,
-          userId: dreamUserId,
-          tenantId: dreamTenantId,
+type TurnMemoryScope = ReturnType<typeof resolveTurnMemoryScope>;
+type VisibleMemoryTurn = ReturnType<typeof visibleMemoryTurn> & ReturnType<typeof analyzeTemporarySentences> & { toolsUsed: string[] };
+
+function scheduleDialogueExtract(
+  input: MemoryTurnEndInput,
+  scope: TurnMemoryScope & { userId: string },
+  turn: VisibleMemoryTurn
+): void {
+  const { userId, tenantId, botAgentId } = scope;
+  const { userEntry, assistantEntry, userText, assistantText, durableText, hadTemporaryClause, toolsUsed } = turn;
+  const lastUserRef = userEntry ? [userEntry.message] : [];
+  const lastAssistantRef = !hadTemporaryClause && assistantEntry ? [assistantEntry.message] : [];
+  const sourceRefs = [...lastUserRef, ...lastAssistantRef].map((message) => ({
+    sessionId: input.session.id,
+    messageId: message.id,
+    seq: message.seq
+  }));
+  void extractDialogueFacts({
+    userText,
+    assistantText: hadTemporaryClause ? undefined : assistantText,
+    completeText: input.completeText
+  })
+    .then((facts) => {
+      if (facts.length === 0) return;
+      const semanticStore = input.store.forSemanticWrites(tenantId);
+      for (const fact of facts) {
+        saveSemanticFact(semanticStore, {
+          userId,
+          tenantId,
           sessionId: input.session.id,
-          turns: recentDreamTurns(visibleMessages, input.session.id),
-          settingsStore: input.settingsStore,
-          // Plain-text journals (disk + SQLite) cannot track per-line shared exposure windows; omit them when sharing is active/revoked.
-          stateDir: hasSharedDomain ? undefined : input.stateDir,
-          persistJournal: !hasSharedDomain,
-          completeText: input.completeText,
+          category: fact.category,
+          content: fact.content,
+          importance: fact.importance,
+          source: 'dialogue_extract',
+          sourceRefs,
           agentId: botAgentId
         });
-      };
-      if (hadTemporaryUserClause) {
-        // Never persist temporary user clauses into observations or assistant temporary-execution echoes into episodic memory.
-        input.store.insertObservation({
-          kind: 'task_end',
-          sessionId: input.session.id,
-          userId,
-          agentId: input.agentId,
-          tenantId,
-          taskContent: durableUserText.slice(0, 400),
-          outcome: 'success',
-          toolsUsed,
-          gate: 'rejected',
-          gateReason: 'gate_temporary_instruction'
-        });
-        if (
-          durableUserText &&
-          settings.curatorMode === 'inline' &&
-          meetsTaskExperienceDepth({ toolsUsed, minTaskTools: settings.minTaskTools })
-        ) {
-          runAutoDream(userId, tenantId);
-        }
-      } else if (!visibleUserEntry || userText) {
-        publishTaskEndObservation(
-          input.store,
-          {
-            sessionId: input.session.id,
-            taskContent: userText,
-            outcome: 'success',
-            toolsUsed,
-            userId,
-            agentId: input.agentId,
-            tenantId,
-            rawSummary: assistantText?.slice(0, 280)
-          },
-          {
-            settingsStore: input.settingsStore,
-            memoryAgentId: botAgentId,
-            afterAccept: (obs) => runAutoDream(obs.userId, obs.tenantId)
-          }
-        );
       }
+      input.store.insertObservation({
+        kind: 'dialogue_extract',
+        sessionId: input.session.id,
+        userId,
+        agentId: input.agentId,
+        tenantId,
+        taskContent: (durableText || userText).slice(0, 400),
+        toolsUsed,
+        gate: 'accepted',
+        gateReason: `extracted_${facts.length}`
+      });
+    })
+    .catch((e) => {
+      log.warn(`dialogue extract failed: ${e instanceof Error ? e.message : String(e)}`);
+    });
+}
+
+function scheduleTurnCurator(
+  input: MemoryTurnEndInput,
+  scope: TurnMemoryScope,
+  turn: VisibleMemoryTurn,
+  settings: ReturnType<typeof resolveMemorySettings>
+): void {
+  const { userId, tenantId, botAgentId, plainSubagent } = scope;
+  const { userEntry, userText, assistantText, durableText, hadTemporaryClause, toolsUsed, messages, hasSharedDomain } = turn;
+  const runAutoDream = (dreamUserId: string | undefined, dreamTenantId: string | undefined) => {
+    if (plainSubagent || !settings.dreamerEnabled || !dreamUserId) return;
+    void dreamNowForUser({
+      store: input.store,
+      userId: dreamUserId,
+      tenantId: dreamTenantId,
+      sessionId: input.session.id,
+      turns: recentDreamTurns(messages, input.session.id),
+      settingsStore: input.settingsStore,
+      // Plain-text journals cannot track per-line exposure windows, so omit them for shared domains.
+      stateDir: hasSharedDomain ? undefined : input.stateDir,
+      persistJournal: !hasSharedDomain,
+      completeText: input.completeText,
+      agentId: botAgentId
+    });
+  };
+  if (hadTemporaryClause) {
+    // Keep temporary clauses out of observations and assistant execution echoes out of episodic memory.
+    input.store.insertObservation({
+      kind: 'task_end',
+      sessionId: input.session.id,
+      userId,
+      agentId: input.agentId,
+      tenantId,
+      taskContent: durableText.slice(0, 400),
+      outcome: 'success',
+      toolsUsed,
+      gate: 'rejected',
+      gateReason: 'gate_temporary_instruction'
+    });
+    if (
+      durableText &&
+      settings.curatorMode === 'inline' &&
+      meetsTaskExperienceDepth({ toolsUsed, minTaskTools: settings.minTaskTools })
+    ) {
+      runAutoDream(userId, tenantId);
     }
+  } else if (!userEntry || userText) {
+    publishTaskEndObservation(
+      input.store,
+      {
+        sessionId: input.session.id,
+        taskContent: userText,
+        outcome: 'success',
+        toolsUsed,
+        userId,
+        agentId: input.agentId,
+        tenantId,
+        rawSummary: assistantText?.slice(0, 280)
+      },
+      {
+        settingsStore: input.settingsStore,
+        memoryAgentId: botAgentId,
+        afterAccept: (obs) => runAutoDream(obs.userId, obs.tenantId)
+      }
+    );
+  }
+}
+
+export function scheduleMemoryTurnEnd(input: MemoryTurnEndInput): void {
+  try {
+    const settings = resolveMemorySettings(input.settingsStore);
+    const visible = visibleMemoryTurn(input);
+    const scope = resolveTurnMemoryScope(input.session, input.botLookup);
+    const toolsUsed = collectToolsUsed(visible.messages);
+    const turn = { ...visible, toolsUsed, ...analyzeTemporarySentences(visible.userText) };
+    if (settings.dialogueExtract && scope.userId && shouldAttemptDialogueExtract(turn.userText)) {
+      scheduleDialogueExtract(input, { ...scope, userId: scope.userId }, turn);
+    }
+    if (settings.curatorMode !== 'off') scheduleTurnCurator(input, scope, turn, settings);
   } catch (e) {
     log.warn(`scheduleMemoryTurnEnd failed: ${e instanceof Error ? e.message : String(e)}`);
   }

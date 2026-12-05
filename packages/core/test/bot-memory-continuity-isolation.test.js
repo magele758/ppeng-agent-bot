@@ -4,9 +4,11 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { RawAgentRuntime } from '../dist/runtime.js';
-import { compileTurnAppendix, previewContextPack } from '../dist/session/context-compiler.js';
+import { compileTurnAppendix, previewContextPack, workingLogAppendixOptions } from '../dist/session/context-compiler.js';
+import { appendWorkingLogEntry, readWorkingLogAppendix, workingLogPath } from '../dist/session/working-log.js';
 import { grepWorkingFile } from '../dist/memory/memory-recall.js';
-import { memoryJournalDirectory } from '../dist/memory/memory-dreamer.js';
+import { clearDreamThrottleForTest, dreamNowForUser, memoryJournalDirectory } from '../dist/memory/memory-dreamer.js';
+import { publishTaskEndObservation } from '../dist/memory/memory-curator.js';
 import { createHistoryTools } from '../dist/session/history/tools.js';
 import {
   analyzeTemporarySentences,
@@ -373,21 +375,39 @@ test('a broad history search prioritizes current decisions and can open historic
   assert.match(opened.content, /older rollback/);
 });
 
-test('bot memory preserves default tenant visibility, suppresses deleted/revoked facts in journals and dream, recovers interrupted dream runs, and keeps continuity under scratch collisions [AC:bot-memory-continuity-isolation#AC-2] [AC:bot-memory-continuity-isolation#AC-3] [AC:bot-memory-continuity-isolation#AC-4]', async (t) => {
+function hardeningFixture(t) {
   const f = fixture(t);
-  const bot = f.runtime.createBot({ name: 'Hardening Bot' });
-
-  // 1. Heuristic extraction rejects undecided phrasing ("我们决定不了...").
-  assert.deepEqual(heuristicExtractDialogueFacts('我们决定不了该用哪种方案。'), []);
-  assert.deepEqual(heuristicExtractDialogueFacts('我们决定一下要不要重构？'), []);
-
-  // 2. Existing Bot relying on RAW_AGENT_DEFAULT_TENANT_ID keeps visibility across memory_get, prefetch, and recall.
   const oldTenant = process.env.RAW_AGENT_DEFAULT_TENANT_ID;
   process.env.RAW_AGENT_DEFAULT_TENANT_ID = 'legacy-default-tenant';
   t.after(() => {
     if (oldTenant === undefined) delete process.env.RAW_AGENT_DEFAULT_TENANT_ID;
     else process.env.RAW_AGENT_DEFAULT_TENANT_ID = oldTenant;
   });
+  return f;
+}
+
+test('heuristic extraction skips undecided clauses and keeps subsequent decisions [AC:bot-memory-continuity-isolation#AC-3]', () => {
+  // 1. Heuristic extraction rejects undecided phrasing ("我们决定不了...").
+  assert.deepEqual(heuristicExtractDialogueFacts('我们决定不了该用哪种方案。'), []);
+  assert.deepEqual(heuristicExtractDialogueFacts('我们决定一下要不要重构？'), []);
+
+  // 7. Multi-clause decision scan rejects undecided clause ("哪一套方案仍未确定") yet keeps subsequent definite decision.
+  assert.deepEqual(heuristicExtractDialogueFacts('我们决定采用哪一套方案仍未确定。'), []);
+  const multiClause = heuristicExtractDialogueFacts('我们决定不了是否迁移。最终决定先保留旧系统。');
+  assert.ok(multiClause.some((fact) => fact.content.includes('先保留旧系统')));
+
+  // 13. Comma-separated Chinese undecided + definite clause and English sentence period boundaries.
+  const commaMulti = heuristicExtractDialogueFacts('我们决定不了是否迁移，最终决定先保留旧系统。');
+  assert.ok(commaMulti.some((fact) => fact.content.includes('先保留旧系统')));
+  const enPeriod = heuristicExtractDialogueFacts('We decided to use v2.0. Whether to migrate later is undecided.');
+  assert.ok(enPeriod.some((fact) => fact.content.includes('use v2.0') && !fact.content.includes('undecided')));
+});
+
+test('default-tenant Bot recall preserves legacy access and excludes foreign rows [AC:bot-memory-continuity-isolation#AC-2]', async (t) => {
+  const f = hardeningFixture(t);
+  const bot = f.runtime.createBot({ name: 'Hardening Bot' });
+
+  // 2. Existing Bot relying on RAW_AGENT_DEFAULT_TENANT_ID keeps visibility across memory_get, prefetch, and recall.
   semantic(f, 'legacy default tenant bot fact alpha', { userId: owner.userId, tenantId: 'legacy-default-tenant' }, bot.agentId);
   const botNoMetaTenant = f.store.createSession({
     title: bot.name, mode: 'chat', agentId: bot.agentId, metadata: { botId: bot.id, userId: owner.userId }
@@ -398,6 +418,30 @@ test('bot memory preserves default tenant visibility, suppresses deleted/revoked
   assert.match(prefDefault.content, /legacy default tenant bot fact alpha/);
   const appDefault = compileTurnAppendix({ session: botNoMetaTenant, query: 'alpha', store: f.store, stateDir: f.dir });
   assert.match(appDefault, /legacy default tenant bot fact alpha/);
+
+  // 8. Ownerless authorized Bot subagent keeps access to pre-existing tenantless bot memory even when RAW_AGENT_DEFAULT_TENANT_ID is set.
+  const ownerlessBot = f.runtime.createBot({ name: 'Ownerless Bot' });
+  put(f, 'user.memory', 'tenantless ownerless bot memory', { agentId: ownerlessBot.agentId });
+  const ownerlessParent = f.store.createSession({
+    title: ownerlessBot.name, mode: 'chat', agentId: ownerlessBot.agentId, metadata: { botId: ownerlessBot.id }
+  });
+  const ownerlessChild = f.store.createSession({
+    title: 'Ownerless Child', mode: 'subagent', agentId: 'researcher', parentSessionId: ownerlessParent.id,
+    metadata: { botId: ownerlessBot.id, botMemoryAccess: 'inherit' }
+  });
+  const childGot = await invoke(f.runtime, ownerlessChild, 'memory_get', { scope: 'user' });
+  assert.match(childGot.content, /tenantless ownerless bot memory/);
+
+  // 15. Ownerless Bot subagent history_search (collectSubagentMemoryHits) does not leak other tenants' user_id IS NULL rows.
+  const { collectSubagentMemoryHits } = await import('../dist/memory/subagent-recall.js');
+  put(f, 'user.memory', 'other tenant ownerless secret xyz99', { agentId: ownerlessBot.agentId, tenantId: 'foreign-tenant-x' });
+  const subHits = collectSubagentMemoryHits(f.store, ownerlessChild, 'xyz99');
+  assert.equal(subHits.length, 0, 'ownerless bot subagent history_search must not return foreign tenant rows');
+});
+
+test('deleting a fact hides older journal and log variants and blocks automatic rewrites [AC:bot-memory-continuity-isolation#AC-3] [AC:bot-memory-continuity-isolation#AC-4]', (t) => {
+  const f = hardeningFixture(t);
+  const bot = f.runtime.createBot({ name: 'Hardening Bot' });
 
   // 3. Deleted Bot facts stay hidden even from already-generated journal files.
   const session = botSession(f, bot);
@@ -410,6 +454,29 @@ test('bot memory preserves default tenant visibility, suppresses deleted/revoked
   const journalAfterDelete = packAfterDelete.sections.find((s) => s.id === 'workingFile')?.text ?? '';
   assert.doesNotMatch(journalAfterDelete, /北极星部署协议/);
   assert.match(journalAfterDelete, /蓝雀日志规范/);
+
+  // 9. Deleting a semantic-merged longer fact also suppresses the shorter pre-merge journal line and working-log fallback.
+  const mergedFact = semantic(f, '用户决定采用青松回滚规范，并且保留双人复核步骤', owner, bot.agentId);
+  writeFileSync(jPath, `# 梦境日记 ${day}\n\n- (fact) 用户决定采用青松回滚规范\n- (fact) 用户决定保留蓝雀日志规范\n`);
+  f.memory.deleteAndSuppress(mergedFact.id);
+  const mergedPack = previewContextPack({ session, query: '青松 蓝雀', store: f.store, stateDir: f.dir });
+  const mergedJournal = mergedPack.sections.find((s) => s.id === 'workingFile')?.text ?? '';
+  assert.doesNotMatch(mergedJournal, /青松回滚规范/);
+  assert.match(mergedJournal, /蓝雀日志规范/);
+
+  appendWorkingLogEntry(workingLogPath(f.dir, session.id), { kind: 'step_outcome', content: '用户决定采用青松回滚规范' });
+  const filteredLog = readWorkingLogAppendix(f.dir, session.id, process.env, workingLogAppendixOptions(f.store, session));
+  assert.doesNotMatch(filteredLog, /青松回滚规范/);
+
+  // 16. Deleting a semantic-merged longer fact also blocks re-writing its shorter constituent fact into SQLite.
+  const shortBlocked = saveSemanticFact(f.memory.forSemanticWrites(owner.tenantId), {
+    ...owner, agentId: bot.agentId, category: 'fact', content: '用户决定采用青松回滚规范', importance: 0.8
+  });
+  assert.equal(shortBlocked, null, 'deleted merged longer fact suppresses re-writing its shorter constituent');
+});
+
+test('turn-end Dreamer excludes revoked shared user messages [AC:bot-memory-continuity-isolation#AC-4]', async (t) => {
+  const f = hardeningFixture(t);
 
   // 4. Revoked shared messages are excluded from turn-end auto-dreamer.
   const sharedBot = f.runtime.createBot({ name: 'Shared Dream Bot' });
@@ -430,6 +497,10 @@ test('bot memory preserves default tenant visibility, suppresses deleted/revoked
   );
   assert.ok(dreamedShared);
   assert.ok(!f.memory.search({ ...owner, agentId: sharedBot.agentId }).some((r) => r.value.includes('凤凰暗语')));
+});
+
+test('interrupted dream runs can be reclaimed and stale writers are fenced [AC:bot-memory-continuity-isolation#AC-4]', (t) => {
+  const f = hardeningFixture(t);
 
   // 5. Interrupted Dreamer leaving status='running' can be reclaimed via force=true.
   const stuck = f.memory.claimDreamRun({ userId: 'stuck-user', tenantId: owner.tenantId, dreamDate: day, force: false });
@@ -439,6 +510,19 @@ test('bot memory preserves default tenant visibility, suppresses deleted/revoked
   const reclaimed = f.memory.claimDreamRun({ userId: 'stuck-user', tenantId: owner.tenantId, dreamDate: day, force: true });
   assert.ok(reclaimed);
   assert.equal(reclaimed.status, 'running');
+
+  // 11. Dreamer reclaim fencing: reclaimed run gets a new ID so stale runner cannot overwrite new runner's state.
+  const firstRun = f.memory.claimDreamRun({ userId: 'fence-user', tenantId: owner.tenantId, dreamDate: day, force: false });
+  assert.ok(firstRun);
+  const staleReclaim = f.memory.claimDreamRun({ userId: 'fence-user', tenantId: owner.tenantId, dreamDate: day, force: false, staleMs: 0 });
+  assert.ok(staleReclaim);
+  assert.notEqual(staleReclaim.id, firstRun.id);
+  assert.equal(f.memory.finishDreamRun(firstRun.id, { status: 'error', factsCount: 0, summary: 'stale failure' }), false);
+  assert.equal(f.memory.getDreamRun(staleReclaim.id)?.status, 'running');
+});
+
+test('Bot recall reserves compact conclusions and episodes under scratch collisions [AC:bot-memory-continuity-isolation#AC-2]', (t) => {
+  const f = hardeningFixture(t);
 
   // 6. Paraphrased follow-up matching common word in 8+ scratch notes still retains compact conclusion & episode.
   const contBot = f.runtime.createBot({ name: 'Continuity Collision Bot' });
@@ -459,38 +543,51 @@ test('bot memory preserves default tenant visibility, suppresses deleted/revoked
   assert.match(workingText, /零停机回滚校验/);
   assert.match(workingText, /双活模式/);
 
-  // 7. Multi-clause decision scan rejects undecided clause ("哪一套方案仍未确定") yet keeps subsequent definite decision.
-  assert.deepEqual(heuristicExtractDialogueFacts('我们决定采用哪一套方案仍未确定。'), []);
-  const multiClause = heuristicExtractDialogueFacts('我们决定不了是否迁移。最终决定先保留旧系统。');
-  assert.ok(multiClause.some((fact) => fact.content.includes('先保留旧系统')));
-
-  // 8. Ownerless authorized Bot subagent keeps access to pre-existing tenantless bot memory even when RAW_AGENT_DEFAULT_TENANT_ID is set.
-  const ownerlessBot = f.runtime.createBot({ name: 'Ownerless Bot' });
-  put(f, 'user.memory', 'tenantless ownerless bot memory', { agentId: ownerlessBot.agentId });
-  const ownerlessParent = f.store.createSession({
-    title: ownerlessBot.name, mode: 'chat', agentId: ownerlessBot.agentId, metadata: { botId: ownerlessBot.id }
+  // 12. Continuity reservation keeps an already-selected episode at slot 8 when inserting a missing conclusion.
+  const slotBot = f.runtime.createBot({ name: 'Slot8 Bot' });
+  const slotSess = botSession(f, slotBot);
+  put(f, 'session.long', '旧压缩结论：保留灰度白名单', {
+    sessionId: slotSess.id, ...owner, agentId: slotBot.agentId, key: 'compact:1-5', source: 'compact', importance: 0.5
   });
-  const ownerlessChild = f.store.createSession({
-    title: 'Ownerless Child', mode: 'subagent', agentId: 'researcher', parentSessionId: ownerlessParent.id,
-    metadata: { botId: ownerlessBot.id, botMemoryAccess: 'inherit' }
+  put(f, 'user.memory', '重要情节任务：数据库已切主从', {
+    ...owner, agentId: slotBot.agentId, namespace: 'episodic', importance: 0.55
   });
-  const childGot = await invoke(f.runtime, ownerlessChild, 'memory_get', { scope: 'user' });
-  assert.match(childGot.content, /tenantless ownerless bot memory/);
+  for (let i = 1; i <= 7; i++) {
+    put(f, 'session.scratch', `当前任务步骤记录 ${i}`, {
+      sessionId: slotSess.id, ...owner, agentId: slotBot.agentId, key: `slot.${i}`, importance: 0.9
+    });
+  }
+  const slotPack = previewContextPack({ session: slotSess, query: '当前任务', store: f.store, stateDir: f.dir });
+  const slotWorking = slotPack.sections.find((s) => s.id === 'working')?.text ?? '';
+  assert.match(slotWorking, /保留灰度白名单/);
+  assert.match(slotWorking, /数据库已切主从/);
 
-  // 9. Deleting a semantic-merged longer fact also suppresses the shorter pre-merge journal line and working-log fallback.
-  const mergedFact = semantic(f, '用户决定采用青松回滚规范，并且保留双人复核步骤', owner, bot.agentId);
-  writeFileSync(jPath, `# 梦境日记 ${day}\n\n- (fact) 用户决定采用青松回滚规范\n- (fact) 用户决定保留蓝雀日志规范\n`);
-  f.memory.deleteAndSuppress(mergedFact.id);
-  const mergedPack = previewContextPack({ session, query: '青松 蓝雀', store: f.store, stateDir: f.dir });
-  const mergedJournal = mergedPack.sections.find((s) => s.id === 'workingFile')?.text ?? '';
-  assert.doesNotMatch(mergedJournal, /青松回滚规范/);
-  assert.match(mergedJournal, /蓝雀日志规范/);
+  // 17. Continuity reservation protects ALL already-selected compact conclusions (not only the first one) when inserting an episode.
+  const slot2Bot = f.runtime.createBot({ name: 'Multi Conclusion Bot' });
+  const slot2Sess = botSession(f, slot2Bot);
+  put(f, 'session.long', '压缩结论一：优先跑当前任务核查', {
+    sessionId: slot2Sess.id, ...owner, agentId: slot2Bot.agentId, key: 'compact:1-3', source: 'compact', importance: 0.95
+  });
+  put(f, 'session.long', '压缩结论二：保留夜间只读快照策略', {
+    sessionId: slot2Sess.id, ...owner, agentId: slot2Bot.agentId, key: 'compact:4-6', source: 'compact', importance: 0.72
+  });
+  put(f, 'user.memory', '重要情节：灾备演练已完成', {
+    ...owner, agentId: slot2Bot.agentId, namespace: 'episodic', importance: 0.5
+  });
+  for (let i = 1; i <= 6; i++) {
+    put(f, 'session.scratch', `当前任务临时笔记 ${i}`, {
+      sessionId: slot2Sess.id, ...owner, agentId: slot2Bot.agentId, key: `tmp.${i}`, importance: 0.8
+    });
+  }
+  const slot2Pack = previewContextPack({ session: slot2Sess, query: '当前任务', store: f.store, stateDir: f.dir });
+  const slot2Working = slot2Pack.sections.find((s) => s.id === 'working')?.text ?? '';
+  assert.match(slot2Working, /优先跑当前任务核查/);
+  assert.match(slot2Working, /保留夜间只读快照策略/);
+  assert.match(slot2Working, /灾备演练已完成/);
+});
 
-  const { readWorkingLogAppendix, appendWorkingLogEntry, workingLogPath } = await import('../dist/session/working-log.js');
-  const { workingLogAppendixOptions } = await import('../dist/session/context-compiler.js');
-  appendWorkingLogEntry(workingLogPath(f.dir, session.id), { kind: 'step_outcome', content: '用户决定采用青松回滚规范' });
-  const filteredLog = readWorkingLogAppendix(f.dir, session.id, process.env, workingLogAppendixOptions(f.store, session));
-  assert.doesNotMatch(filteredLog, /青松回滚规范/);
+test('revoked assistant text is excluded and active sharing omits SQLite journals [AC:bot-memory-continuity-isolation#AC-3] [AC:bot-memory-continuity-isolation#AC-4]', async (t) => {
+  const f = hardeningFixture(t);
 
   // 10. Revoked assistant text is excluded from dialogue extract / curator, and active shared domains skip SQLite dream journal.
   const shareBot2 = f.runtime.createBot({ name: 'Active Share Bot' });
@@ -537,40 +634,10 @@ test('bot memory preserves default tenant visibility, suppresses deleted/revoked
   );
   assert.ok(latestSharedRun);
   assert.equal(latestSharedRun.journal, undefined, 'active/revoked shared domain must not persist unindexed SQLite journal');
+});
 
-  // 11. Dreamer reclaim fencing: reclaimed run gets a new ID so stale runner cannot overwrite new runner's state.
-  const firstRun = f.memory.claimDreamRun({ userId: 'fence-user', tenantId: owner.tenantId, dreamDate: day, force: false });
-  assert.ok(firstRun);
-  const staleReclaim = f.memory.claimDreamRun({ userId: 'fence-user', tenantId: owner.tenantId, dreamDate: day, force: false, staleMs: 0 });
-  assert.ok(staleReclaim);
-  assert.notEqual(staleReclaim.id, firstRun.id);
-  assert.equal(f.memory.finishDreamRun(firstRun.id, { status: 'error', factsCount: 0, summary: 'stale failure' }), false);
-  assert.equal(f.memory.getDreamRun(staleReclaim.id)?.status, 'running');
-
-  // 12. Continuity reservation keeps an already-selected episode at slot 8 when inserting a missing conclusion.
-  const slotBot = f.runtime.createBot({ name: 'Slot8 Bot' });
-  const slotSess = botSession(f, slotBot);
-  put(f, 'session.long', '旧压缩结论：保留灰度白名单', {
-    sessionId: slotSess.id, ...owner, agentId: slotBot.agentId, key: 'compact:1-5', source: 'compact', importance: 0.5
-  });
-  put(f, 'user.memory', '重要情节任务：数据库已切主从', {
-    ...owner, agentId: slotBot.agentId, namespace: 'episodic', importance: 0.55
-  });
-  for (let i = 1; i <= 7; i++) {
-    put(f, 'session.scratch', `当前任务步骤记录 ${i}`, {
-      sessionId: slotSess.id, ...owner, agentId: slotBot.agentId, key: `slot.${i}`, importance: 0.9
-    });
-  }
-  const slotPack = previewContextPack({ session: slotSess, query: '当前任务', store: f.store, stateDir: f.dir });
-  const slotWorking = slotPack.sections.find((s) => s.id === 'working')?.text ?? '';
-  assert.match(slotWorking, /保留灰度白名单/);
-  assert.match(slotWorking, /数据库已切主从/);
-
-  // 13. Comma-separated Chinese undecided + definite clause and English sentence period boundaries.
-  const commaMulti = heuristicExtractDialogueFacts('我们决定不了是否迁移，最终决定先保留旧系统。');
-  assert.ok(commaMulti.some((fact) => fact.content.includes('先保留旧系统')));
-  const enPeriod = heuristicExtractDialogueFacts('We decided to use v2.0. Whether to migrate later is undecided.');
-  assert.ok(enPeriod.some((fact) => fact.content.includes('use v2.0') && !fact.content.includes('undecided')));
+test('subagent memory tools hide suppressed parent working-log entries and headings [AC:bot-memory-continuity-isolation#AC-3]', async (t) => {
+  const f = hardeningFixture(t);
 
   // 14. Subagent memory_search / memory_read filter parent working log against deletion suppression & revocation.
   const subBot = f.runtime.createBot({ name: 'Sub Log Bot' });
@@ -590,41 +657,6 @@ test('bot memory preserves default tenant visibility, suppresses deleted/revoked
   assert.doesNotMatch(subRead.content, /橙色网关/);
   assert.match(subRead.content, /新网关已就绪/);
 
-  // 15. Ownerless Bot subagent history_search (collectSubagentMemoryHits) does not leak other tenants' user_id IS NULL rows.
-  const { collectSubagentMemoryHits } = await import('../dist/memory/subagent-recall.js');
-  put(f, 'user.memory', 'other tenant ownerless secret xyz99', { agentId: ownerlessBot.agentId, tenantId: 'foreign-tenant-x' });
-  const subHits = collectSubagentMemoryHits(f.store, ownerlessChild, 'xyz99');
-  assert.equal(subHits.length, 0, 'ownerless bot subagent history_search must not return foreign tenant rows');
-
-  // 16. Deleting a semantic-merged longer fact also blocks re-writing its shorter constituent fact into SQLite.
-  const shortBlocked = saveSemanticFact(f.memory.forSemanticWrites(owner.tenantId), {
-    ...owner, agentId: bot.agentId, category: 'fact', content: '用户决定采用青松回滚规范', importance: 0.8
-  });
-  assert.equal(shortBlocked, null, 'deleted merged longer fact suppresses re-writing its shorter constituent');
-
-  // 17. Continuity reservation protects ALL already-selected compact conclusions (not only the first one) when inserting an episode.
-  const slot2Bot = f.runtime.createBot({ name: 'Multi Conclusion Bot' });
-  const slot2Sess = botSession(f, slot2Bot);
-  put(f, 'session.long', '压缩结论一：优先跑当前任务核查', {
-    sessionId: slot2Sess.id, ...owner, agentId: slot2Bot.agentId, key: 'compact:1-3', source: 'compact', importance: 0.95
-  });
-  put(f, 'session.long', '压缩结论二：保留夜间只读快照策略', {
-    sessionId: slot2Sess.id, ...owner, agentId: slot2Bot.agentId, key: 'compact:4-6', source: 'compact', importance: 0.72
-  });
-  put(f, 'user.memory', '重要情节：灾备演练已完成', {
-    ...owner, agentId: slot2Bot.agentId, namespace: 'episodic', importance: 0.5
-  });
-  for (let i = 1; i <= 6; i++) {
-    put(f, 'session.scratch', `当前任务临时笔记 ${i}`, {
-      sessionId: slot2Sess.id, ...owner, agentId: slot2Bot.agentId, key: `tmp.${i}`, importance: 0.8
-    });
-  }
-  const slot2Pack = previewContextPack({ session: slot2Sess, query: '当前任务', store: f.store, stateDir: f.dir });
-  const slot2Working = slot2Pack.sections.find((s) => s.id === 'working')?.text ?? '';
-  assert.match(slot2Working, /优先跑当前任务核查/);
-  assert.match(slot2Working, /保留夜间只读快照策略/);
-  assert.match(slot2Working, /灾备演练已完成/);
-
   // 18. Markdown heading lines in parent working log are also filtered by deletion suppression (while keeping `# 梦境日记` title).
   appendWorkingLogEntry(workingLogPath(f.dir, subParent.id), {
     kind: 'step_outcome',
@@ -636,9 +668,13 @@ test('bot memory preserves default tenant visibility, suppresses deleted/revoked
   assert.ok(headingRead.ok);
   assert.doesNotMatch(headingRead.content, /橙色网关/);
   assert.match(headingRead.content, /蓝绿切换就绪/);
+});
+
+test('dream journals omit facts deleted before finalization and on throttled reads [AC:bot-memory-continuity-isolation#AC-4]', async (t) => {
+  const f = hardeningFixture(t);
+  writeMemorySettings(f.store, { curatorMode: 'inline', minTaskTools: 0, dialogueExtract: true, dreamerEnabled: true });
 
   // 19. Mid-dream deletion of a fact written on turn 1 excludes it from the finalized SQLite and disk journals.
-  const { dreamNowForUser, clearDreamThrottleForTest } = await import('../dist/memory/memory-dreamer.js');
   clearDreamThrottleForTest();
   const midBot = f.runtime.createBot({ name: 'MidDream Bot' });
   let turnIdx = 0;
@@ -689,6 +725,12 @@ test('bot memory preserves default tenant visibility, suppresses deleted/revoked
   assert.ok(throttledResp.run?.journal);
   assert.match(throttledResp.run.journal, /^# 梦境日记 /);
   assert.doesNotMatch(throttledResp.run.journal, /银河公开规范B/);
+});
+
+test('automatic fact and episodic writes honor deletion across longer and prefixed variants [AC:bot-memory-continuity-isolation#AC-3] [AC:bot-memory-continuity-isolation#AC-4]', async (t) => {
+  const f = hardeningFixture(t);
+  const bot = f.runtime.createBot({ name: 'Hardening Bot' });
+  const session = botSession(f, bot);
 
   // 21. Deleting a shorter fact also blocks automatic turn-end / Dreamer writes of longer variants containing it.
   const longerBot = f.runtime.createBot({ name: 'Superset Suppress Bot' });
@@ -740,7 +782,6 @@ test('bot memory preserves default tenant visibility, suppresses deleted/revoked
   assert.doesNotMatch(prefixRun?.journal ?? '', /琥珀发布清单/);
 
   // 23. Inline Curator rejects writing an episodic summary containing a user-deleted fact (verified via user_deleted gateReason).
-  const { publishTaskEndObservation } = await import('../dist/memory/memory-curator.js');
   writeMemorySettings(f.store, { curatorMode: 'inline', minTaskTools: 1, dreamerEnabled: false });
   const curPub = publishTaskEndObservation(
     f.memory,
@@ -765,6 +806,62 @@ test('bot memory preserves default tenant visibility, suppresses deleted/revoked
     false,
     'inline curator must not write episodic memory containing a user-deleted fact'
   );
+});
+
+test('tenantless deletion carries across scopes and explicit writes retain shorter facts [AC:bot-memory-continuity-isolation#AC-3]', (t) => {
+  const f = hardeningFixture(t);
+
+  // 24. Deleting a legacy tenantless Bot fact still blocks writing it into RAW_AGENT_DEFAULT_TENANT_ID.
+  const legacyBot = f.runtime.createBot({ name: 'Legacy Tenantless Suppress Bot' });
+  const legacyRow = f.memory.set({
+    scope: 'user.memory',
+    namespace: 'semantic',
+    key: 'fact:legacy',
+    value: '采用翡翠离线镜像',
+    userId: owner.userId,
+    agentId: legacyBot.agentId,
+    importance: 0.8,
+    confidence: 'high'
+  });
+  f.memory.deleteAndSuppress(legacyRow.id);
+  const legacyResurrect = saveSemanticFact(f.memory.forSemanticWrites(owner.tenantId), {
+    userId: owner.userId,
+    tenantId: owner.tenantId,
+    agentId: legacyBot.agentId,
+    category: 'fact',
+    content: '采用翡翠离线镜像',
+    importance: 0.8
+  });
+  assert.equal(legacyResurrect, null, 'tenantless deletion suppression must block write into default tenant');
+
+  // 25. Explicit store.set keeps baseline compatibility: deleting a longer fact still allows explicit store.set of a shorter fact.
+  const explicitBot = f.runtime.createBot({ name: 'Explicit Set Compat Bot' });
+  const longExplicit = f.memory.set({
+    scope: 'user.memory',
+    namespace: 'semantic',
+    key: 'fact:long-explicit',
+    value: '采用青松回滚规范并保留灰度检查',
+    ...owner,
+    agentId: explicitBot.agentId,
+    importance: 0.8,
+    confidence: 'high'
+  });
+  f.memory.deleteAndSuppress(longExplicit.id);
+  const shortExplicit = f.memory.set({
+    scope: 'user.memory',
+    namespace: 'semantic',
+    key: 'fact:short-explicit',
+    value: '采用青松回滚规范',
+    ...owner,
+    agentId: explicitBot.agentId,
+    importance: 0.8,
+    confidence: 'high'
+  });
+  assert.ok(shortExplicit.id, 'explicit store.set of shorter fact after deleting longer fact remains allowed');
+});
+
+test('Dreamer and heuristic extraction reject a one-off regression trial [AC:bot-memory-continuity-isolation#AC-3] [AC:bot-memory-continuity-isolation#AC-4]', async (t) => {
+  const f = hardeningFixture(t);
 
   // 26. One-off trial action ("今天先跑一次回归，看看结果再说") is NOT extracted as a durable decision.
   assert.deepEqual(heuristicExtractDialogueFacts('我们决定今天先跑一次回归，看看结果再说。'), []);
@@ -779,6 +876,11 @@ test('bot memory preserves default tenant visibility, suppresses deleted/revoked
     turns: [{ userText: '我们决定今天先跑一次回归，看看结果再说。' }]
   });
   assert.equal(f.memory.search({ ...owner, agentId: oneOffBot.agentId }).length, 0);
+});
+
+test('turn-end extracts durable conventions while the inline curator rejects temporary execution [AC:bot-memory-continuity-isolation#AC-3]', async (t) => {
+  const f = hardeningFixture(t);
+  writeMemorySettings(f.store, { curatorMode: 'inline', minTaskTools: 1, dreamerEnabled: false });
 
   // 27. Mixed message containing a temporary sentence AND a durable convention preserves the convention and strips the temporary sentence.
   const mixedBot = f.runtime.createBot({ name: 'Mixed Temp Durable Bot' });
@@ -838,6 +940,11 @@ test('bot memory preserves default tenant visibility, suppresses deleted/revoked
   assert.equal(ephObs?.gate, 'rejected');
   assert.equal(ephObs?.gateReason, 'gate_temporary_instruction');
   assert.equal(f.memory.search({ ...owner, agentId: ephBot.agentId }).length, 0);
+});
+
+test('comma-separated trials are filtered in heuristic, LLM and journal extraction [AC:bot-memory-continuity-isolation#AC-3] [AC:bot-memory-continuity-isolation#AC-4]', async (t) => {
+  const f = hardeningFixture(t);
+  writeMemorySettings(f.store, { curatorMode: 'inline', minTaskTools: 1, dreamerEnabled: false });
 
   // 30. Preference clause mixed with comma-separated one-off trial keeps ONLY the durable preference,
   //     and LLM JSON parsing also rejects ephemeral trial facts.
@@ -872,54 +979,11 @@ test('bot memory preserves default tenant visibility, suppresses deleted/revoked
   assert.match(mixPrefRun?.journal ?? '', /用法语写交付记录/);
   assert.doesNotMatch(mixPrefRun?.journal ?? '', /回归|再说/);
   writeMemorySettings(f.store, { curatorMode: 'off', dreamerEnabled: false });
+});
 
-  // 24. Deleting a legacy tenantless Bot fact still blocks writing it into RAW_AGENT_DEFAULT_TENANT_ID.
-  const legacyBot = f.runtime.createBot({ name: 'Legacy Tenantless Suppress Bot' });
-  const legacyRow = f.memory.set({
-    scope: 'user.memory',
-    namespace: 'semantic',
-    key: 'fact:legacy',
-    value: '采用翡翠离线镜像',
-    userId: owner.userId,
-    agentId: legacyBot.agentId,
-    importance: 0.8,
-    confidence: 'high'
-  });
-  f.memory.deleteAndSuppress(legacyRow.id);
-  const legacyResurrect = saveSemanticFact(f.memory.forSemanticWrites(owner.tenantId), {
-    userId: owner.userId,
-    tenantId: owner.tenantId,
-    agentId: legacyBot.agentId,
-    category: 'fact',
-    content: '采用翡翠离线镜像',
-    importance: 0.8
-  });
-  assert.equal(legacyResurrect, null, 'tenantless deletion suppression must block write into default tenant');
-
-  // 25. Explicit store.set keeps baseline compatibility: deleting a longer fact still allows explicit store.set of a shorter fact.
-  const explicitBot = f.runtime.createBot({ name: 'Explicit Set Compat Bot' });
-  const longExplicit = f.memory.set({
-    scope: 'user.memory',
-    namespace: 'semantic',
-    key: 'fact:long-explicit',
-    value: '采用青松回滚规范并保留灰度检查',
-    ...owner,
-    agentId: explicitBot.agentId,
-    importance: 0.8,
-    confidence: 'high'
-  });
-  f.memory.deleteAndSuppress(longExplicit.id);
-  const shortExplicit = f.memory.set({
-    scope: 'user.memory',
-    namespace: 'semantic',
-    key: 'fact:short-explicit',
-    value: '采用青松回滚规范',
-    ...owner,
-    agentId: explicitBot.agentId,
-    importance: 0.8,
-    confidence: 'high'
-  });
-  assert.ok(shortExplicit.id, 'explicit store.set of shorter fact after deleting longer fact remains allowed');
+test('turn-end and Dreamer filter paraphrased trial facts from LLM output [AC:bot-memory-continuity-isolation#AC-3] [AC:bot-memory-continuity-isolation#AC-4]', async (t) => {
+  const f = hardeningFixture(t);
+  writeMemorySettings(f.store, { minTaskTools: 1 });
 
   // 31. Paraphrased one-off trial JSON from LLM ("本轮只执行回归验证，后续安排取决于验证结果") is rejected in
   //     BOTH normal turn-end extraction AND Dreamer (including its journal), keeping only durable preferences.
@@ -973,13 +1037,19 @@ test('bot memory preserves default tenant visibility, suppresses deleted/revoked
   );
   assert.match(paraDreamRun?.journal ?? '', /法语写交付记录/);
   assert.doesNotMatch(paraDreamRun?.journal ?? '', /回归验证|取决于|本轮只/);
+});
 
+test('heuristic extraction keeps multiple durable preference clauses [AC:bot-memory-continuity-isolation#AC-3]', () => {
   // 32. Multi-clause durable preference keeps ALL durable clauses while mixed ephemeral clause is stripped.
   const dualPref = heuristicExtractDialogueFacts('以后请用法语写交付记录，标题统一用英文。');
   assert.ok(
     dualPref.some((fact) => fact.content.includes('用法语写交付记录') && fact.content.includes('标题统一用英文')),
     `expected both durable clauses preserved, got ${JSON.stringify(dualPref)}`
   );
+});
+
+test('plain subagents with different principals save isolated copies of the same memory [AC:bot-memory-continuity-isolation#AC-1]', async (t) => {
+  const f = hardeningFixture(t);
 
   // 33. Two plain named subagents inheriting different user/tenant save the same session-local user.memory value;
   //     deleting the first subagent's entry suppresses re-writes in session 1 only, never blocking session 2.
@@ -1016,6 +1086,11 @@ test('bot memory preserves default tenant visibility, suppresses deleted/revoked
     f.memory.search({ scope: 'user.memory', sessionId: plainSub2.id }).some((r) => r.value === sharedVal),
     'subagent 2 entry must persist cleanly'
   );
+});
+
+test('turn-end and Dreamer keep durable preferences and exclude contingent decisions [AC:bot-memory-continuity-isolation#AC-3] [AC:bot-memory-continuity-isolation#AC-4]', async (t) => {
+  const f = hardeningFixture(t);
+  writeMemorySettings(f.store, { minTaskTools: 1 });
 
   // 34. Durable preference mixed with a same-sentence temporary clause ("以后请用法语写交付记录，本轮只执行回归验证。")
   //     keeps the durable preference in turn-end extraction (calling the model) and Dreamer journal while dropping the temporary clause.
@@ -1111,6 +1186,11 @@ test('bot memory preserves default tenant visibility, suppresses deleted/revoked
     owner.tenantId
   );
   assert.doesNotMatch(condRun?.journal ?? '', /新镜像/);
+});
+
+test('result-review preferences survive extraction and precondition decisions are rejected [AC:bot-memory-continuity-isolation#AC-3] [AC:bot-memory-continuity-isolation#AC-4]', async (t) => {
+  const f = hardeningFixture(t);
+  writeMemorySettings(f.store, { minTaskTools: 1 });
 
   // 36. Durable preference containing "查看测试结果" mixed with a temporary clause ("本轮只执行回归验证")
   //     is NOT falsely flagged as a contingent tail; heuristic, turn-end extract, and Dreamer keep the preference.
@@ -1201,6 +1281,11 @@ test('bot memory preserves default tenant visibility, suppresses deleted/revoked
     owner.tenantId
   );
   assert.doesNotMatch(precondRun?.journal ?? '', /新镜像/);
+});
+
+test('automatic Dreamer distills durable text alongside a temporary last turn [AC:bot-memory-continuity-isolation#AC-3] [AC:bot-memory-continuity-isolation#AC-4]', async (t) => {
+  const f = hardeningFixture(t);
+  writeMemorySettings(f.store, { minTaskTools: 1 });
 
   // 38. Auto-Dreamer via inline curator (NO force:true) runs on a 3-turn / 3-tool session whose last turn mixes
   //     a durable preference with a temporary clause ("以后请用法语写交付记录，本轮只执行回归验证。"),
@@ -1250,6 +1335,11 @@ test('bot memory preserves default tenant visibility, suppresses deleted/revoked
   assert.match(autoDreamRun?.journal ?? '', /法语写交付记录/);
   assert.match(autoDreamRun?.journal ?? '', /表格查看测试结果/);
   assert.doesNotMatch(autoDreamRun?.journal ?? '', /本轮只执行回归验证/);
+});
+
+test('leading conditions and semicolon preconditions are stripped while plain result reviews survive [AC:bot-memory-continuity-isolation#AC-3] [AC:bot-memory-continuity-isolation#AC-4]', async (t) => {
+  const f = hardeningFixture(t);
+  writeMemorySettings(f.store, { minTaskTools: 1 });
 
   // 39. Leading condition ("如果兼容性测试通过，我们决定切换到新镜像。") and semicolon precondition
   //     ("我们决定切换到新镜像；前提是兼容性测试通过。") drop BOTH condition and consequent decision.
@@ -1301,6 +1391,11 @@ test('bot memory preserves default tenant visibility, suppresses deleted/revoked
     assert.ok(facts.some((fact) => fact.content.includes('用表格看测试结果')), tablePrompt);
     assert.equal(facts.some((fact) => /回归验证|本轮/.test(fact.content)), false, tablePrompt);
   }
+});
+
+test('subject-pronoun temporary clauses preserve the independent preference [AC:bot-memory-continuity-isolation#AC-3] [AC:bot-memory-continuity-isolation#AC-4]', async (t) => {
+  const f = hardeningFixture(t);
+  writeMemorySettings(f.store, { minTaskTools: 1 });
 
   // 41. Subject-pronoun temporary clause ("本轮我们只执行回归验证") mixed with a durable preference
   //     triggers inline curator + auto-Dreamer cleanly and NEVER writes the temporary clause into memory or journal.
@@ -1354,6 +1449,10 @@ test('bot memory preserves default tenant visibility, suppresses deleted/revoked
   // and assistant echoing "已完成回归验证" on a mixed turn NEVER leaks into episodic memory.
   const pronObs = f.memory.listObservations({ sessionId: pronSess.id });
   assert.equal(pronObs.some((o) => /本轮我们只/.test(o.taskContent ?? '')), false);
+});
+
+test('backward and forward conditions stop at their own decisions [AC:bot-memory-continuity-isolation#AC-3] [AC:bot-memory-continuity-isolation#AC-4]', async (t) => {
+  const f = hardeningFixture(t);
 
   // 42. Post-positioned precondition binds backward ONLY, preserving an independent durable preference after a semicolon.
   const semiPrefPrompt = '我们决定切换到新镜像；前提是兼容性测试通过；以后请用表格看测试结果。';
@@ -1396,6 +1495,11 @@ test('bot memory preserves default tenant visibility, suppresses deleted/revoked
     owner.tenantId
   );
   assert.doesNotMatch(conjRun?.journal ?? '', /新镜像/);
+});
+
+test('assistant temporary execution echoes stay out of observations and episodic memory [AC:bot-memory-continuity-isolation#AC-3] [AC:bot-memory-continuity-isolation#AC-4]', async (t) => {
+  const f = hardeningFixture(t);
+  writeMemorySettings(f.store, { minTaskTools: 1 });
 
   // 44. Assistant echoing "已完成回归验证" on a mixed durable+temporary turn NEVER enters episodic memory or observations,
   //     while auto-Dreamer still runs and writes durable preferences to semantic memory + Dreamer journal.
@@ -1445,6 +1549,10 @@ test('bot memory preserves default tenant visibility, suppresses deleted/revoked
   const echoRun = f.memory.latestDreamRun(echoRunKey, owner.tenantId);
   assert.match(echoRun?.journal ?? '', /法语写交付记录/);
   assert.doesNotMatch(echoRun?.journal ?? '', /回归验证|本轮/);
+});
+
+test('ordinary subagents stay isolated when their role matches a legacy Bot [AC:bot-memory-continuity-isolation#AC-1]', async (t) => {
+  const f = hardeningFixture(t);
 
   // 45. [AC:bot-memory-continuity-isolation#AC-1] Ordinary subagent whose role agentId collides with a legacy Bot
   //     ('researcher' / 'planner' as in v41 DBs) must NOT inherit that Bot's namespace or read parent session.long.
@@ -1493,6 +1601,10 @@ test('bot memory preserves default tenant visibility, suppresses deleted/revoked
   assert.equal(sub45Long.content.includes('PLAIN-PARENT-LONG-SECRET-45'), false, 'ordinary researcher subagent must not read parent session.long');
   const sub45User = await invoke(f.runtime, plainResearcherSub, 'memory_get', { scope: 'user' });
   assert.equal(sub45User.content.includes('LEGACY-RESEARCHER-BOT-PRIVATE-45'), false, 'ordinary researcher subagent must not read legacy researcher bot memory');
+});
+
+test('post-positioned conditions leave later durable preferences intact [AC:bot-memory-continuity-isolation#AC-3] [AC:bot-memory-continuity-isolation#AC-4]', async (t) => {
+  const f = hardeningFixture(t);
 
   // 46. [AC:bot-memory-continuity-isolation#AC-3] Post-positioned "但要视...而定" drops only the contingent decision
   //     and preserves the following durable preference after semicolon across heuristic extract & Dreamer.
@@ -1519,6 +1631,11 @@ test('bot memory preserves default tenant visibility, suppresses deleted/revoked
   );
   assert.match(shiRun46?.journal ?? '', /用表格看测试结果/);
   assert.doesNotMatch(shiRun46?.journal ?? '', /新镜像|兼容性/);
+});
+
+test('text attachments stay out of extraction on mixed durable and temporary turns [AC:bot-memory-continuity-isolation#AC-3] [AC:bot-memory-continuity-isolation#AC-4]', async (t) => {
+  const f = hardeningFixture(t);
+  writeMemorySettings(f.store, { minTaskTools: 1 });
 
   // 47. [AC:bot-memory-continuity-isolation#AC-3] Mixed durable+temporary user message with a text attachment
   //     (appending a fenced external-content part) must still extract the user text and block assistant echo leakage.
@@ -1566,6 +1683,11 @@ test('bot memory preserves default tenant visibility, suppresses deleted/revoked
   assert.equal(attMem47.some((r) => /已完成回归验证|回归验证|本轮/.test(r.value)), false, 'attachment must not bypass temporary-clause protection for episodic memory');
   const attObs47 = f.memory.listObservations({ sessionId: attSess47.id });
   assert.equal(attObs47.some((o) => /已完成回归验证/.test(o.rawSummary ?? '')), false, 'attachment must not allow assistant echo into task_end.rawSummary');
+});
+
+test('ordinary English tasks with commas can produce episodic memory [AC:bot-memory-continuity-isolation#AC-3]', (t) => {
+  const f = hardeningFixture(t);
+  writeMemorySettings(f.store, { minTaskTools: 1 });
 
   // 48. Ordinary English task containing commas must NOT be misclassified as a temporary instruction or skip episodic memory.
   const enTask48 = 'Inspect the server logs, fix the parser bug, and verify the regression suite.';
@@ -1607,6 +1729,10 @@ test('bot memory preserves default tenant visibility, suppresses deleted/revoked
   assert.ok(enObs48.some((o) => o.kind === 'task_end' && o.gate === 'accepted'), 'ordinary English comma task must be accepted by curator');
   const enMem48 = f.memory.search({ ...owner, agentId: enBot48.agentId });
   assert.ok(enMem48.some((r) => r.value.includes('Fixed the parser bug')), 'ordinary English comma task must persist episodic memory');
+});
+
+test('trailing conditions bind back across comma bridge clauses [AC:bot-memory-continuity-isolation#AC-3] [AC:bot-memory-continuity-isolation#AC-4]', async (t) => {
+  const f = hardeningFixture(t);
 
   // 49. [AC:bot-memory-continuity-isolation#AC-3] Trailing condition walks back across comma bridge clauses
   //     ("我们决定切换到新镜像，但这个安排，取决于兼容性测试能否通过；以后请用表格看测试结果。") without crossing `;`.
@@ -1633,6 +1759,11 @@ test('bot memory preserves default tenant visibility, suppresses deleted/revoked
   );
   assert.match(bridgeRun49?.journal ?? '', /用表格看测试结果/);
   assert.doesNotMatch(bridgeRun49?.journal ?? '', /新镜像/);
+});
+
+test('explicit result-check preferences survive dialogue extraction and automatic Dreamer [AC:bot-memory-continuity-isolation#AC-3] [AC:bot-memory-continuity-isolation#AC-4]', async (t) => {
+  const f = hardeningFixture(t);
+  writeMemorySettings(f.store, { minTaskTools: 1 });
 
   // 50. [AC:bot-memory-continuity-isolation#AC-3] Explicit durable preference containing "看…是否"
   //     ("以后请用表格看指标是否达标。") must NOT be swallowed as a contingent/temporary instruction.
@@ -1684,6 +1815,11 @@ test('bot memory preserves default tenant visibility, suppresses deleted/revoked
   assert.ok(f.memory.search({ ...owner, agentId: metricBot50.agentId }).some((r) => r.value.includes('用表格看指标是否达标')));
   assert.ok(f.memory.listObservations({ sessionId: metricSess50.id }).some((o) => o.kind === 'task_end' && o.gate === 'accepted'));
   assert.match(f.memory.latestDreamRun(metricRunKey50, owner.tenantId)?.journal ?? '', /用表格看指标是否达标/);
+});
+
+test('attachment-only turns never reuse the previous user text [AC:bot-memory-continuity-isolation#AC-3]', async (t) => {
+  const f = hardeningFixture(t);
+  writeMemorySettings(f.store, { minTaskTools: 1 });
 
   // 51. [AC:bot-memory-continuity-isolation#AC-3] Attachment-only user turn must NOT fall back to the prior turn's
   //     user text or misbind the prior turn's preference to the attachment message's sourceRefs.
@@ -1719,6 +1855,10 @@ test('bot memory preserves default tenant visibility, suppresses deleted/revoked
     0,
     'attachment-only turn must not re-extract prior turn preference with wrong sourceRefs'
   );
+});
+
+test('semicolon conditions preserve independent preferences and subject-qualified checks [AC:bot-memory-continuity-isolation#AC-3] [AC:bot-memory-continuity-isolation#AC-4]', async (t) => {
+  const f = hardeningFixture(t);
 
   // 52. [AC:bot-memory-continuity-isolation#AC-3] Independent conditional clause after semicolon
   //     ("以后请用中文写交付记录；新镜像上线要看兼容性测试能否通过。") must NOT cross `;` to drop the durable preference.
@@ -1744,6 +1884,11 @@ test('bot memory preserves default tenant visibility, suppresses deleted/revoked
   assert.equal(analyzeTemporarySentences(mainLook53).hadTemporaryClause, false);
   const mainLookFacts53 = heuristicExtractDialogueFacts(mainLook53);
   assert.ok(mainLookFacts53.some((fact) => fact.content.includes('在复盘时主要看指标是否达标')));
+});
+
+test('HTTP attachment placeholders create neither episodic memory nor a dream turn [AC:bot-memory-continuity-isolation#AC-3] [AC:bot-memory-continuity-isolation#AC-4]', async (t) => {
+  const f = hardeningFixture(t);
+  writeMemorySettings(f.store, { minTaskTools: 1 });
 
   // 54. [AC:bot-memory-continuity-isolation#AC-3] HTTP `(attachment)` placeholder must NOT write episodic memory
   //     via task_end, and an attachment-only user turn boundary must prevent Dreamer from attaching the attachment
@@ -1850,6 +1995,10 @@ test('bot memory preserves default tenant visibility, suppresses deleted/revoked
     'prior preference must keep its own user messageId in sourceRefs'
   );
   assert.ok(priorPrefMsg54.id && attPhReplyMsg54.id);
+});
+
+test('semicolon backtracking distinguishes decisions from nouns and ordinary checks [AC:bot-memory-continuity-isolation#AC-3] [AC:bot-memory-continuity-isolation#AC-4]', async (t) => {
+  const f = hardeningFixture(t);
 
   // 55. [AC:bot-memory-continuity-isolation#AC-3] Semicolon backtracking must NOT treat a noun ("交付约定")
   //     inside an explicit preference as a decision or let "但<new subject>..." cross `;` to drop the preference.
@@ -1878,6 +2027,10 @@ test('bot memory preserves default tenant visibility, suppresses deleted/revoked
   const pendingConv56 = '以后统一用新版模板还是得看客户是否同意。';
   assert.equal(analyzeTemporarySentences(pendingConv56).hadTemporaryClause, true);
   assert.deepEqual(heuristicExtractDialogueFacts(pendingConv56), []);
+});
+
+test('legacy crash and overwrite journals remain visible only to the attested tenant [AC:bot-memory-continuity-isolation#AC-4]', (t) => {
+  const f = hardeningFixture(t);
 
   // 57. [AC:bot-memory-continuity-isolation#AC-4] Pre-upgrade legacy baseline Dreamer journal (stored under
   //     unscoped `memory-journals/<userId>/<day>.md` with `memory_dream_runs.tenant_id = 'tenant-a'`) must NOT
@@ -1979,7 +2132,9 @@ test('bot memory preserves default tenant visibility, suppresses deleted/revoked
     /绿松石秘钥/,
     'tenant-b retains recall of its own dream fact'
   );
+});
 
+test('semicolon and deferred-check clauses bind only to the qualified decision [AC:bot-memory-continuity-isolation#AC-3]', async () => {
   // 59. [AC:bot-memory-continuity-isolation#AC-3] Semicolon-scoped "不要保存" must NOT wipe an independent
   //     durable preference before `;`, while bare comma-attached "不要保存" still drops its own clause.
   const semiNoSave59 = '以后请用中文写交付记录；本轮的测试结果不要保存。';
@@ -1993,6 +2148,112 @@ test('bot memory preserves default tenant visibility, suppresses deleted/revoked
   assert.deepEqual(heuristicExtractDialogueFacts('以后统一用新版模板还需要看客户是否同意。'), []);
   const releaseRule60 = heuristicExtractDialogueFacts('我们决定每次发版前要看监控是否正常。');
   assert.ok(releaseRule60.some((fact) => fact.content.includes('每次发版前要看监控是否正常')));
+
+  // 62. [AC:bot-memory-continuity-isolation#AC-3] Semicolon + "但还需要看..." drops the preceding conditional decision.
+  assert.deepEqual(
+    heuristicExtractDialogueFacts('我们决定采用新版模板；但还需要看客户是否同意。'),
+    [],
+    '"但还需要看" after semicolon must bind back to drop the conditional decision'
+  );
+
+  // 63. [AC:bot-memory-continuity-isolation#AC-3] All 8 deferred-check heads after semicolon with a plain
+  //     result tail (no "是否/能否") must drop the preceding decision while preserving explicit preferences.
+  for (const head of [
+    '但还需要看压测结果',
+    '但还需看压测结果',
+    '但还要看压测结果',
+    '但还得看压测结果',
+    '但还是得看压测结果',
+    '但仍需看压测结果',
+    '但仍要看压测结果',
+    '但只能看压测结果'
+  ]) {
+    assert.deepEqual(
+      heuristicExtractDialogueFacts(`我们决定用新版架构；${head}。`),
+      [],
+      `plain result tail "${head}" after semicolon must drop the conditional decision`
+    );
+  }
+  assert.deepEqual(heuristicExtractDialogueFacts('以后统一用新版模板还需要看压测结果。'), []);
+  const prefBeforeDefer63 = heuristicExtractDialogueFacts('以后请默认用中文回答；但还需要看压测结果。');
+  assert.ok(prefBeforeDefer63.some((fact) => fact.content.includes('默认用中文回答')));
+
+  // 67. [AC:bot-memory-continuity-isolation#AC-3] Semicolon conditional tail drops "我们约定..." and
+  //     "以后统一用..." agreements; standing preference with checklist "还要看一遍完整差异" is preserved;
+  //     independent "视频教程另行发布" after semicolon never false-matches "视..." condition.
+  assert.deepEqual(heuristicExtractDialogueFacts('我们约定采用新版架构；但还得看压测结果。'), []);
+  assert.deepEqual(heuristicExtractDialogueFacts('以后统一用新版架构；但还得看压测结果。'), []);
+  assert.equal(analyzeTemporarySentences('我们约定采用新版架构；但还得看压测结果。').durableText, '');
+  const standingChecklist67 = heuristicExtractDialogueFacts('以后请在提交前还要看一遍完整差异。');
+  assert.ok(
+    standingChecklist67.some((fact) => fact.content.includes('在提交前还要看一遍完整差异')),
+    'standing preference containing checklist action "还要看一遍完整差异" must be preserved'
+  );
+  const videoNotice67 = heuristicExtractDialogueFacts('我们决定采用新版模板；视频教程另行发布。');
+  assert.ok(
+    videoNotice67.some((fact) => fact.content.includes('采用新版模板')),
+    'independent clause starting with "视频" must never trigger "视..." conditional backtracking'
+  );
+
+  // 68. [AC:bot-memory-continuity-isolation#AC-3] Omitting "但" after semicolon still drops tentative
+  //     agreements/conventions; explicit standing workflow preference ("以后请在提交前还要看一遍测试结果")
+  //     is preserved; "视频制作进度另行通知" never triggers "视..." backtracking.
+  assert.deepEqual(heuristicExtractDialogueFacts('我们约定采用新版架构；还需要看客户是否同意。'), []);
+  assert.deepEqual(heuristicExtractDialogueFacts('以后统一用新版架构；还得看压测结果。'), []);
+  assert.equal(analyzeTemporarySentences('我们约定采用新版架构；还需要看客户是否同意。').durableText, '');
+  assert.equal(analyzeTemporarySentences('以后统一用新版架构；还得看压测结果。').durableText, '');
+  const testReviewPref68 = heuristicExtractDialogueFacts('以后请在提交前还要看一遍测试结果。');
+  assert.ok(
+    testReviewPref68.some((fact) => fact.content.includes('在提交前还要看一遍测试结果')),
+    'standing workflow preference with "还要看一遍测试结果" must be preserved'
+  );
+  const testReviewPrefNoOnce68 = heuristicExtractDialogueFacts('以后请在提交前还要看测试结果。');
+  assert.ok(
+    testReviewPrefNoOnce68.some((fact) => fact.content.includes('在提交前还要看测试结果')),
+    'standing pre-step workflow preference "在提交前还要看测试结果" must be preserved'
+  );
+  const videoProgress68 = heuristicExtractDialogueFacts('我们决定采用新版模板；视频制作进度另行通知。');
+  assert.ok(
+    videoProgress68.some((fact) => fact.content.includes('采用新版模板')),
+    '"视频制作进度另行通知" must never trigger "视..." backtracking'
+  );
+
+  // 69. [AC:bot-memory-continuity-isolation#AC-3] "看一下" before explicit polarity ("是否同意") still drops
+  //     the tentative convention; standing workflow preference "以后请在提交前先看看结果。" survives both
+  //     heuristic AND LLM extraction paths; "要视频团队..." and "可视化报表展示测试结果" are never misread
+  //     as "视..." conditional clauses.
+  assert.deepEqual(heuristicExtractDialogueFacts('以后统一用新版模板；还需要看一下客户是否同意。'), []);
+  assert.equal(analyzeTemporarySentences('以后统一用新版模板；还需要看一下客户是否同意。').durableText, '');
+  const standingLookPref69 = heuristicExtractDialogueFacts('以后请在提交前先看看结果。');
+  assert.ok(
+    standingLookPref69.some((fact) => fact.content.includes('在提交前先看看结果')),
+    'standing workflow preference "以后请在提交前先看看结果。" must be preserved by heuristic extraction'
+  );
+  let llmCalled69 = false;
+  const standingLookLlm69 = await extractDialogueFacts({
+    userText: '以后请在提交前先看看结果。',
+    completeText: async () => {
+      llmCalled69 = true;
+      return JSON.stringify({ facts: [{ category: 'preference', content: '用户偏好：在提交前先看看结果', importance: 0.7 }] });
+    }
+  });
+  assert.equal(llmCalled69, true, 'LLM extraction must be invoked for standing workflow preference');
+  assert.ok(standingLookLlm69.some((fact) => fact.content.includes('在提交前先看看结果')));
+  const videoTeam69 = heuristicExtractDialogueFacts('我们决定采用新版模板；要视频团队尽快更新教程。');
+  assert.ok(
+    videoTeam69.some((fact) => fact.content.includes('采用新版模板')),
+    '"要视频团队..." must never match bare "要视" conditional backtracking'
+  );
+  const visualReport69 = heuristicExtractDialogueFacts('我们决定采用可视化报表展示测试结果。');
+  assert.ok(
+    visualReport69.some((fact) => fact.content.includes('采用可视化报表展示测试结果')),
+    '"可视化报表展示测试结果" must never match "视...结果" conditional clause'
+  );
+});
+
+test('disk and HTTP journal recall enforce attestation and exact tenant markers [AC:bot-memory-continuity-isolation#AC-4]', async (t) => {
+  const f = hardeningFixture(t);
+  writeMemorySettings(f.store, { curatorMode: 'inline', minTaskTools: 1, dialogueExtract: false, dreamerEnabled: true });
 
   // 61. [AC:bot-memory-continuity-isolation#AC-4] Fail-closed legacy journal verification across BOTH disk recall
   //     AND HTTP `POST /api/memory/dream-now`: when baseline force-rerun by tenant-b overwrote a NULL-tenant row
@@ -2044,35 +2305,11 @@ test('bot memory preserves default tenant visibility, suppresses deleted/revoked
     /红珊瑚密文/,
     'HTTP POST /api/memory/dream-now must fail closed and never leak unattested legacy bullets'
   );
-
-  // 62. [AC:bot-memory-continuity-isolation#AC-3] Semicolon + "但还需要看..." drops the preceding conditional decision.
-  assert.deepEqual(
-    heuristicExtractDialogueFacts('我们决定采用新版模板；但还需要看客户是否同意。'),
-    [],
-    '"但还需要看" after semicolon must bind back to drop the conditional decision'
+  assert.match(
+    httpPayload61?.run?.journal ?? '',
+    /^# 梦境日记 \d{4}-\d{2}-\d{2}\n\n（无可蒸馏事实）\n$/,
+    'empty filtered legacy journal preserves the standard CJK header and placeholder'
   );
-
-  // 63. [AC:bot-memory-continuity-isolation#AC-3] All 8 deferred-check heads after semicolon with a plain
-  //     result tail (no "是否/能否") must drop the preceding decision while preserving explicit preferences.
-  for (const head of [
-    '但还需要看压测结果',
-    '但还需看压测结果',
-    '但还要看压测结果',
-    '但还得看压测结果',
-    '但还是得看压测结果',
-    '但仍需看压测结果',
-    '但仍要看压测结果',
-    '但只能看压测结果'
-  ]) {
-    assert.deepEqual(
-      heuristicExtractDialogueFacts(`我们决定用新版架构；${head}。`),
-      [],
-      `plain result tail "${head}" after semicolon must drop the conditional decision`
-    );
-  }
-  assert.deepEqual(heuristicExtractDialogueFacts('以后统一用新版模板还需要看压测结果。'), []);
-  const prefBeforeDefer63 = heuristicExtractDialogueFacts('以后请默认用中文回答；但还需要看压测结果。');
-  assert.ok(prefBeforeDefer63.some((fact) => fact.content.includes('默认用中文回答')));
 
   // 64. [AC:bot-memory-continuity-isolation#AC-4] Unmarked legacy journals with embedded non-LF line breaks
   //     (`\r`, `\u2028`, `\u2029`) or non-bullet unattested prose must fail closed across BOTH disk recall
@@ -2141,6 +2378,10 @@ test('bot memory preserves default tenant visibility, suppresses deleted/revoked
     '',
     'named tenant directory journal carrying a foreign dream-scope marker must be rejected'
   );
+});
+
+test('signed-in ordinary subagents cannot search or read parent history [AC:bot-memory-continuity-isolation#AC-1]', async (t) => {
+  const f = hardeningFixture(t);
 
   // 66. [AC:bot-memory-continuity-isolation#AC-1] A signed-in ordinary subagent (no botId) must NEVER
   //     read parent session messages or parent memory tool results via history_search / history_read.
@@ -2193,83 +2434,10 @@ test('bot memory preserves default tenant visibility, suppresses deleted/revoked
   );
   assert.equal((subSearchOwn66.messages ?? []).length, 1, 'ordinary subagent still reads its own session history');
   assert.equal(subSearchOwn66.messages[0].id, ownMsg66.id);
+});
 
-  // 67. [AC:bot-memory-continuity-isolation#AC-3] Semicolon conditional tail drops "我们约定..." and
-  //     "以后统一用..." agreements; standing preference with checklist "还要看一遍完整差异" is preserved;
-  //     independent "视频教程另行发布" after semicolon never false-matches "视..." condition.
-  assert.deepEqual(heuristicExtractDialogueFacts('我们约定采用新版架构；但还得看压测结果。'), []);
-  assert.deepEqual(heuristicExtractDialogueFacts('以后统一用新版架构；但还得看压测结果。'), []);
-  assert.equal(analyzeTemporarySentences('我们约定采用新版架构；但还得看压测结果。').durableText, '');
-  const standingChecklist67 = heuristicExtractDialogueFacts('以后请在提交前还要看一遍完整差异。');
-  assert.ok(
-    standingChecklist67.some((fact) => fact.content.includes('在提交前还要看一遍完整差异')),
-    'standing preference containing checklist action "还要看一遍完整差异" must be preserved'
-  );
-  const videoNotice67 = heuristicExtractDialogueFacts('我们决定采用新版模板；视频教程另行发布。');
-  assert.ok(
-    videoNotice67.some((fact) => fact.content.includes('采用新版模板')),
-    'independent clause starting with "视频" must never trigger "视..." conditional backtracking'
-  );
-  assert.match(
-    httpPayload61?.run?.journal ?? '',
-    /^# 梦境日记 \d{4}-\d{2}-\d{2}\n\n（无可蒸馏事实）\n$/,
-    'empty filtered legacy journal preserves the standard CJK header and placeholder'
-  );
-
-  // 68. [AC:bot-memory-continuity-isolation#AC-3] Omitting "但" after semicolon still drops tentative
-  //     agreements/conventions; explicit standing workflow preference ("以后请在提交前还要看一遍测试结果")
-  //     is preserved; "视频制作进度另行通知" never triggers "视..." backtracking.
-  assert.deepEqual(heuristicExtractDialogueFacts('我们约定采用新版架构；还需要看客户是否同意。'), []);
-  assert.deepEqual(heuristicExtractDialogueFacts('以后统一用新版架构；还得看压测结果。'), []);
-  assert.equal(analyzeTemporarySentences('我们约定采用新版架构；还需要看客户是否同意。').durableText, '');
-  assert.equal(analyzeTemporarySentences('以后统一用新版架构；还得看压测结果。').durableText, '');
-  const testReviewPref68 = heuristicExtractDialogueFacts('以后请在提交前还要看一遍测试结果。');
-  assert.ok(
-    testReviewPref68.some((fact) => fact.content.includes('在提交前还要看一遍测试结果')),
-    'standing workflow preference with "还要看一遍测试结果" must be preserved'
-  );
-  const testReviewPrefNoOnce68 = heuristicExtractDialogueFacts('以后请在提交前还要看测试结果。');
-  assert.ok(
-    testReviewPrefNoOnce68.some((fact) => fact.content.includes('在提交前还要看测试结果')),
-    'standing pre-step workflow preference "在提交前还要看测试结果" must be preserved'
-  );
-  const videoProgress68 = heuristicExtractDialogueFacts('我们决定采用新版模板；视频制作进度另行通知。');
-  assert.ok(
-    videoProgress68.some((fact) => fact.content.includes('采用新版模板')),
-    '"视频制作进度另行通知" must never trigger "视..." backtracking'
-  );
-
-  // 69. [AC:bot-memory-continuity-isolation#AC-3] "看一下" before explicit polarity ("是否同意") still drops
-  //     the tentative convention; standing workflow preference "以后请在提交前先看看结果。" survives both
-  //     heuristic AND LLM extraction paths; "要视频团队..." and "可视化报表展示测试结果" are never misread
-  //     as "视..." conditional clauses.
-  assert.deepEqual(heuristicExtractDialogueFacts('以后统一用新版模板；还需要看一下客户是否同意。'), []);
-  assert.equal(analyzeTemporarySentences('以后统一用新版模板；还需要看一下客户是否同意。').durableText, '');
-  const standingLookPref69 = heuristicExtractDialogueFacts('以后请在提交前先看看结果。');
-  assert.ok(
-    standingLookPref69.some((fact) => fact.content.includes('在提交前先看看结果')),
-    'standing workflow preference "以后请在提交前先看看结果。" must be preserved by heuristic extraction'
-  );
-  let llmCalled69 = false;
-  const standingLookLlm69 = await extractDialogueFacts({
-    userText: '以后请在提交前先看看结果。',
-    completeText: async () => {
-      llmCalled69 = true;
-      return JSON.stringify({ facts: [{ category: 'preference', content: '用户偏好：在提交前先看看结果', importance: 0.7 }] });
-    }
-  });
-  assert.equal(llmCalled69, true, 'LLM extraction must be invoked for standing workflow preference');
-  assert.ok(standingLookLlm69.some((fact) => fact.content.includes('在提交前先看看结果')));
-  const videoTeam69 = heuristicExtractDialogueFacts('我们决定采用新版模板；要视频团队尽快更新教程。');
-  assert.ok(
-    videoTeam69.some((fact) => fact.content.includes('采用新版模板')),
-    '"要视频团队..." must never match bare "要视" conditional backtracking'
-  );
-  const visualReport69 = heuristicExtractDialogueFacts('我们决定采用可视化报表展示测试结果。');
-  assert.ok(
-    visualReport69.some((fact) => fact.content.includes('采用可视化报表展示测试结果')),
-    '"可视化报表展示测试结果" must never match "视...结果" conditional clause'
-  );
+test('standing workflow checklists survive clause cleaning and extraction [AC:bot-memory-continuity-isolation#AC-3]', async (t) => {
+  const f = hardeningFixture(t);
 
   // 70. [AC:bot-memory-continuity-isolation#AC-3] Comma-separated standing workflow preference
   //     ("以后请在提交前，先看看结果。") is preserved across heuristic + LLM paths, while leading

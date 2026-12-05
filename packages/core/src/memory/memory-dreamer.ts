@@ -88,7 +88,7 @@ function dreamDialogueTurns(messagesText: string): DreamDialogueTurn[] {
   return turns;
 }
 
-export async function dreamNowForUser(input: {
+interface DreamNowInput {
   store: AgentMemoryStore;
   userId: string;
   tenantId?: string;
@@ -104,7 +104,74 @@ export async function dreamNowForUser(input: {
   /** Bot namespace. Omit to keep distilled facts on shared user.memory. */
   agentId?: string;
   completeText?: (input: { system: string; user: string }) => Promise<string> | undefined;
-}): Promise<DreamNowResult> {
+}
+
+type DreamFactScope = DreamScope & { userId: string };
+
+function dreamTurns(input: DreamNowInput): DreamDialogueTurn[] {
+  return input.turns
+    ? input.turns.filter((turn) => Boolean(turn.userText?.trim()) && !isMemoryContextAppendixText(turn.userText))
+    : dreamDialogueTurns((input.messagesText || '').trim());
+}
+
+function writeDreamFact(
+  store: AgentMemoryStore,
+  run: MemoryDreamRun,
+  stillOwnsRun: () => boolean,
+  writeFact: () => ReturnType<typeof saveSemanticFact>
+) {
+  if (typeof store.runIfDreamRunActive === 'function') return store.runIfDreamRunActive(run.id, writeFact);
+  if (stillOwnsRun()) return { active: true as const, value: writeFact() };
+  return { active: false as const };
+}
+
+function unsuppressedDreamFacts(store: AgentMemoryStore, scope: DreamFactScope, facts: DialogueExtractFact[]): DialogueExtractFact[] {
+  const suppressedAtFinish = suppressedFactKeysForScope(store, scope);
+  return facts.filter((fact) => {
+    if (isJournalLineSuppressed(`- (${fact.category}) ${fact.content}`, suppressedAtFinish)) return false;
+    if (typeof store.findSuppression !== 'function') return true;
+    return !store.findSuppression(
+      { ...scope, scope: 'user.memory', value: fact.content },
+      { matchSubstrings: true }
+    );
+  });
+}
+
+function finishDream(
+  input: DreamNowInput,
+  scope: DreamFactScope,
+  run: MemoryDreamRun,
+  date: string,
+  written: DialogueExtractFact[]
+): boolean {
+  const allowJournal = input.persistJournal !== false;
+  // A fact written on an earlier turn may have been deleted during a later turn's extraction.
+  const activeFacts = unsuppressedDreamFacts(input.store, scope, written);
+  const lines = activeFacts.map(fact => `- (${fact.category}) ${fact.content}`);
+  const journal = allowJournal
+    ? `# 梦境日记 ${date}\n${formatDreamScopeMarker(scope.tenantId)}\n\n${lines.join('\n') || '（无可蒸馏事实）'}\n`
+    : undefined;
+  // Commit completion ownership in SQLite before touching disk so a displaced runner cannot clobber files.
+  const finalized = input.store.finishDreamRun(run.id, {
+    status: 'completed',
+    factsCount: activeFacts.length,
+    summary: `distilled ${activeFacts.length} facts`,
+    journal
+  });
+  if (finalized === false) return false;
+  if (journal && input.stateDir) {
+    try {
+      const dir = memoryJournalDirectory(input.stateDir, scope.userId, scope);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, `${date}.md`), journal, 'utf8');
+    } catch {
+      /* fail-soft */
+    }
+  }
+  return true;
+}
+
+export async function dreamNowForUser(input: DreamNowInput): Promise<DreamNowResult> {
   const settings = resolveMemorySettings(input.settingsStore);
   if (!settings.dreamerEnabled && !input.force) return 'skipped';
 
@@ -113,7 +180,7 @@ export async function dreamNowForUser(input: {
 
   const agentId = input.agentId?.trim() || undefined;
   const tenantId = input.tenantId?.trim() || undefined;
-  const scope = { agentId, tenantId };
+  const scope = { userId, agentId, tenantId };
   const runKey = dreamRunKey(userId, scope);
 
   if (!input.force) {
@@ -121,12 +188,21 @@ export async function dreamNowForUser(input: {
     if (Date.now() - last < DREAM_THROTTLE_MS) return 'throttled';
   }
 
-  const turns = input.turns
-    ? input.turns.filter((turn) => Boolean(turn.userText?.trim()) && !isMemoryContextAppendixText(turn.userText))
-    : dreamDialogueTurns((input.messagesText || '').trim());
+  const turns = dreamTurns(input);
   if (!input.force && turns.length < DREAM_MIN_MESSAGES) return 'skipped';
 
   const date = new Date().toISOString().slice(0, 10);
+  return processDreamRun(input, scope, turns, runKey, date);
+}
+
+async function processDreamRun(
+  input: DreamNowInput,
+  scope: DreamFactScope,
+  turns: DreamDialogueTurn[],
+  runKey: string,
+  date: string
+): Promise<DreamNowResult> {
+  const { tenantId } = scope;
   const activeKey = `${runKey}::${tenantId ?? ''}::${date}`;
   if (activeDreamRuns.has(activeKey)) return 'skipped';
   activeDreamRuns.add(activeKey);
@@ -138,7 +214,7 @@ export async function dreamNowForUser(input: {
     run = input.store.claimDreamRun({ userId: runKey, tenantId, dreamDate: date, force: input.force });
     if (!run) return 'skipped';
 
-    const semanticStore = input.store.forSemanticWrites(tenantId);
+    const semanticStore = input.store.forSemanticWrites(scope.tenantId);
     const written = new Map<string, DialogueExtractFact>();
     for (const turn of turns) {
       if (!stillOwnsRun()) return 'skipped';
@@ -150,70 +226,21 @@ export async function dreamNowForUser(input: {
       if (!stillOwnsRun()) return 'skipped';
       for (const fact of facts) {
         if (written.has(fact.content)) continue;
-        const writeFact = () => saveSemanticFact(semanticStore, {
-          userId,
-          tenantId,
+        const guarded = writeDreamFact(input.store, run, stillOwnsRun, () => saveSemanticFact(semanticStore, {
+          ...scope,
           sessionId: input.sessionId,
           category: fact.category,
           content: fact.content,
           importance: fact.importance,
           source: 'dream',
-          sourceRefs: turn.sourceRefs ?? input.sourceRefs,
-          agentId
-        });
-        const guarded = typeof input.store.runIfDreamRunActive === 'function'
-          ? input.store.runIfDreamRunActive(run.id, writeFact)
-          : stillOwnsRun()
-            ? { active: true as const, value: writeFact() }
-            : { active: false as const };
+          sourceRefs: turn.sourceRefs ?? input.sourceRefs
+        }));
         if (!guarded.active) return 'skipped';
         if (guarded.value) written.set(fact.content, fact);
       }
     }
-
     if (!stillOwnsRun()) return 'skipped';
-    const allowJournal = input.persistJournal !== false;
-    // Re-check suppressions synchronously right before finalizing so a fact written on an
-    // earlier turn and deleted during a later turn's extraction never enters the journal.
-    const suppressedAtFinish = suppressedFactKeysForScope(input.store, { userId, tenantId, agentId });
-    const activeFacts = Array.from(written.values()).filter((fact) => {
-      if (isJournalLineSuppressed(`- (${fact.category}) ${fact.content}`, suppressedAtFinish)) return false;
-      if (typeof input.store.findSuppression === 'function') {
-        const sup = input.store.findSuppression(
-          {
-            scope: 'user.memory',
-            userId,
-            tenantId,
-            agentId,
-            value: fact.content
-          },
-          { matchSubstrings: true }
-        );
-        if (sup) return false;
-      }
-      return true;
-    });
-    const lines = activeFacts.map(fact => `- (${fact.category}) ${fact.content}`);
-    const journal = allowJournal
-      ? `# 梦境日记 ${date}\n${formatDreamScopeMarker(tenantId)}\n\n${lines.join('\n') || '（无可蒸馏事实）'}\n`
-      : undefined;
-    // Commit completion ownership atomically in SQLite BEFORE touching disk journal so a displaced runner never clobbers files.
-    const finalized = input.store.finishDreamRun(run.id, {
-      status: 'completed',
-      factsCount: activeFacts.length,
-      summary: `distilled ${activeFacts.length} facts`,
-      journal
-    });
-    if (finalized === false) return 'skipped';
-    if (allowJournal && journal && input.stateDir) {
-      try {
-        const dir = memoryJournalDirectory(input.stateDir, userId, scope);
-        mkdirSync(dir, { recursive: true });
-        writeFileSync(join(dir, `${date}.md`), journal, 'utf8');
-      } catch {
-        /* fail-soft */
-      }
-    }
+    if (!finishDream(input, scope, run, date, Array.from(written.values()))) return 'skipped';
     lastAutoDreamAt.set(runKey, Date.now());
     return 'processed';
   } catch (e) {

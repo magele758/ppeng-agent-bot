@@ -127,147 +127,137 @@ export interface TemporarySentenceAnalysis {
   hadTemporaryClause: boolean;
 }
 
-function stripEphemeralClausesWithFlag(sentence: string): TemporarySentenceAnalysis {
-  const m = sentence.match(/^(\s*)([\s\S]*?)([。！？!?\n]+|\.(?=\s|$))?(\s*)$/);
-  const leadingSpace = m?.[1] ?? '';
-  const body = (m?.[2] ?? sentence).trim();
-  const endPunct = m?.[3] ?? '';
-  const trailingSpace = m?.[4] ?? '';
-  if (!body) return { durableText: '', hadTemporaryClause: false };
+interface SentenceClause {
+  text: string;
+  sepBefore: string;
+}
+
+function splitSentenceClauses(body: string): SentenceClause[] {
   const parts = body.split(/([，,；;]\s*)/);
-  const clauses: Array<{ text: string; sepBefore: string }> = [];
+  const clauses: SentenceClause[] = [];
   for (let i = 0; i < parts.length; i += 2) {
     const text = (parts[i] ?? '').trim();
     const sepBefore = i > 0 ? (parts[i - 1] ?? '，') : '';
     if (text) clauses.push({ text, sepBefore });
   }
-  if (clauses.length === 0) return { durableText: '', hadTemporaryClause: false };
+  return clauses;
+}
+
+function isCommaSeparated(clause: SentenceClause): boolean {
+  return /^[,，]\s*$/.test(clause.sepBefore);
+}
+
+function isStandingWorkflowClause(clause: string, previous: SentenceClause | undefined, followsWorkflow: boolean): boolean {
+  const hasWorkflowHead = EXPLICIT_PREF_HEAD_RE.test(clause) || DECISION_CLAUSE_RE.test(clause);
+  if (hasWorkflowHead && isStandingWorkflowRule(clause)) return true;
+  if (previous && COMMITMENT_OR_PREF_CLAUSE_RE.test(previous.text) && isStandingWorkflowRule(clause)) return true;
+  return followsWorkflow &&
+    !EXPLICIT_DEFERRAL_OVERRIDE_RE.test(clause) &&
+    !STRICT_EPHEMERAL_TIME_OR_TRIAL_RE.test(clause) &&
+    !isTemporaryMemoryInstruction(clause) &&
+    !DO_NOT_SAVE_RE.test(clause) &&
+    !LEADING_PROTASIS_RE.test(clause);
+}
+
+function shouldDropClause(clause: string, standingWorkflow: boolean, leadingCondition: boolean, trailingCondition: boolean): boolean {
+  return isTemporaryMemoryInstruction(clause) ||
+    (!standingWorkflow && isEphemeralTaskInstruction(clause)) ||
+    leadingCondition || trailingCondition || DO_NOT_SAVE_RE.test(clause);
+}
+
+// An anaphoric "不要保存/不要记住/do not remember" tail without an explicit target binds backward across commas.
+function doNotSaveStart(clauses: SentenceClause[], dropped: boolean[], index: number): number {
+  let start = index;
+  while (start > 0 && isCommaSeparated(clauses[start]!) && !dropped[start - 1]) start -= 1;
+  return start;
+}
+
+// A subjectless dependent head can qualify the adjacent decision across a semicolon.
+// Across commas, walk back through undropped bridge clauses to the qualified decision/preference.
+function trailingConditionStart(clauses: SentenceClause[], dropped: boolean[], index: number): number {
+  let start = index;
+  while (start > 0 && !dropped[start - 1]) {
+    const previous = clauses[start - 1]!.text;
+    if (!isCommaSeparated(clauses[start]!)) {
+      const bindsAcrossSemicolon = start === index &&
+        DEPENDENT_CONDITION_HEAD_RE.test(clauses[index]!.text) &&
+        !EXPLICIT_PREF_HEAD_RE.test(previous) &&
+        DECISION_CLAUSE_RE.test(previous);
+      return bindsAcrossSemicolon ? start - 1 : start;
+    }
+    start -= 1;
+    if (COMMITMENT_OR_PREF_CLAUSE_RE.test(previous)) break;
+  }
+  return start;
+}
+
+// Lead-in conditions bind forward across comma-conjoined conditions onto the consequent clause.
+function leadingConditionEnd(clauses: SentenceClause[], index: number): number {
+  let end = index + 1;
+  while (end < clauses.length && isCommaSeparated(clauses[end]!)) {
+    const next = clauses[end]!.text;
+    if (COMMITMENT_OR_PREF_CLAUSE_RE.test(next)) return end + 1;
+    if (!CONJOINED_CLAUSE_RE.test(next) && !LEADING_PROTASIS_RE.test(next)) break;
+    end += 1;
+  }
+  return end;
+}
+
+function findDroppedClauses(clauses: SentenceClause[]): boolean[] {
   const dropped = new Array<boolean>(clauses.length).fill(false);
   const standingWorkflow = new Array<boolean>(clauses.length).fill(false);
   const leadingTemp = isTemporaryMemoryInstruction(clauses[0]!.text);
   for (let i = 0; i < clauses.length; i += 1) {
-    const clause = clauses[i]!.text;
-    const isLeadingProtasis = LEADING_PROTASIS_RE.test(clause);
-    const continuesStandingWorkflow =
-      i > 0 &&
-      standingWorkflow[i - 1] &&
-      !dropped[i - 1] &&
-      /^[,，]\s*$/.test(clauses[i]!.sepBefore) &&
-      !EXPLICIT_DEFERRAL_OVERRIDE_RE.test(clause) &&
-      !STRICT_EPHEMERAL_TIME_OR_TRIAL_RE.test(clause) &&
-      !isTemporaryMemoryInstruction(clause) &&
-      !DO_NOT_SAVE_RE.test(clause) &&
-      !isLeadingProtasis;
-    const isStandingWorkflowPref =
-      ((EXPLICIT_PREF_HEAD_RE.test(clause) || DECISION_CLAUSE_RE.test(clause)) && isStandingWorkflowRule(clause)) ||
-      (i > 0 &&
-        !dropped[i - 1] &&
-        /^[,，]\s*$/.test(clauses[i]!.sepBefore) &&
-        COMMITMENT_OR_PREF_CLAUSE_RE.test(clauses[i - 1]!.text) &&
-        isStandingWorkflowRule(clause)) ||
-      continuesStandingWorkflow;
-    if (isStandingWorkflowPref) standingWorkflow[i] = true;
-    const isTrailingCondition =
-      !isStandingWorkflowPref &&
-      (CONTINGENT_TAIL_RE.test(clause) ||
-        TENTATIVE_TAIL_RE.test(clause) ||
-        (i > 0 && DEPENDENT_CONDITION_HEAD_RE.test(clause)));
-    const isDoNotSave = DO_NOT_SAVE_RE.test(clause);
-    if (
-      isTemporaryMemoryInstruction(clause) ||
-      (!isStandingWorkflowPref && isEphemeralTaskInstruction(clause)) ||
-      isLeadingProtasis ||
-      isTrailingCondition ||
-      isDoNotSave
-    ) {
+    const clause = clauses[i]!;
+    const previous = i > 0 && !dropped[i - 1] && isCommaSeparated(clause) ? clauses[i - 1] : undefined;
+    const followsWorkflow = Boolean(previous && standingWorkflow[i - 1]);
+    const standing = isStandingWorkflowClause(clause.text, previous, followsWorkflow);
+    standingWorkflow[i] = standing;
+    const leadingCondition = LEADING_PROTASIS_RE.test(clause.text);
+    const trailingCondition = !standing && (
+      CONTINGENT_TAIL_RE.test(clause.text) || TENTATIVE_TAIL_RE.test(clause.text) ||
+      (i > 0 && DEPENDENT_CONDITION_HEAD_RE.test(clause.text))
+    );
+    if (shouldDropClause(clause.text, standing, leadingCondition, trailingCondition)) {
       dropped[i] = true;
-      // If a dropped comma-separated body clause followed an incomplete timing-only workflow prefix
-      // (e.g. "以后请在提交前，先试跑一次"), drop the orphaned prefix as well so "在提交前" is not saved alone.
-      if (
-        i > 0 &&
-        !dropped[i - 1] &&
-        standingWorkflow[i - 1] &&
-        /^[,，]\s*$/.test(clauses[i]!.sepBefore) &&
-        BARE_WORKFLOW_PREFIX_RE.test(clauses[i - 1]!.text)
-      ) {
-        dropped[i - 1] = true;
-      }
+      // Drop an orphaned timing-only workflow prefix such as "以后请在提交前，先试跑一次".
+      if (followsWorkflow && previous && BARE_WORKFLOW_PREFIX_RE.test(previous.text)) dropped[i - 1] = true;
     }
-    // An anaphoric "不要保存/不要记住/do not remember" tail without its own explicit temporary target
-    // binds backward across comma-separated clauses in the same statement (never crossing `;` into an earlier preference).
-    if (isDoNotSave && !SELF_CONTAINED_TEMP_TARGET_RE.test(clause)) {
-      let k = i;
-      while (k > 0) {
-        if (!/^[,，]\s*$/.test(clauses[k]!.sepBefore)) break;
-        if (dropped[k - 1]) break;
-        dropped[k - 1] = true;
-        k -= 1;
-      }
+    if (DO_NOT_SAVE_RE.test(clause.text) && !SELF_CONTAINED_TEMP_TARGET_RE.test(clause.text)) {
+      dropped.fill(true, doNotSaveStart(clauses, dropped, i), i);
     }
-    if (leadingTemp && i > 0 && (!EXPLICIT_NEW_DURABLE_RE.test(clause) || UNCHANGED_PREF_RE.test(clause))) {
+    if (leadingTemp && i > 0 && (!EXPLICIT_NEW_DURABLE_RE.test(clause.text) || UNCHANGED_PREF_RE.test(clause.text))) {
       dropped[i] = true;
     }
-    // Trailing conditions/preconditions bind backward ONLY:
-    // - Across a semicolon (`；`/`;`): ONLY immediately adjacent (`k === i`) when the trailing clause
-    //   begins with a subjectless dependent head ("前提是...", "但要视...", "取决于...") and the prior
-    //   clause is a decision/commitment (never deleting an explicit preference before `;`).
-    // - Across commas (`，`/`,`): walk back through undropped bridge clauses ("但这个安排，取决于...")
-    //   to drop the qualified decision/commitment, stopping at `;` or any already-dropped clause.
-    if (isTrailingCondition) {
-      let k = i;
-      while (k > 0) {
-        const sep = clauses[k]!.sepBefore;
-        const isComma = /^[,，]\s*$/.test(sep);
-        if (dropped[k - 1]) break;
-        const prev = clauses[k - 1]!.text;
-        if (!isComma) {
-          if (
-            k === i &&
-            DEPENDENT_CONDITION_HEAD_RE.test(clause) &&
-            !EXPLICIT_PREF_HEAD_RE.test(prev) &&
-            DECISION_CLAUSE_RE.test(prev)
-          ) {
-            dropped[k - 1] = true;
-          }
-          break;
-        }
-        if (COMMITMENT_OR_PREF_CLAUSE_RE.test(prev)) {
-          dropped[k - 1] = true;
-          break;
-        }
-        dropped[k - 1] = true;
-        k -= 1;
-      }
-    }
-    // Leading protases ("如果...", "只要...", "if ...") bind forward across comma-conjoined conditions onto the consequent clause.
-    if (isLeadingProtasis) {
-      let k = i + 1;
-      while (k < clauses.length && /^[,，]\s*$/.test(clauses[k]!.sepBefore)) {
-        const nextClause = clauses[k]!.text;
-        if (COMMITMENT_OR_PREF_CLAUSE_RE.test(nextClause)) {
-          dropped[k] = true;
-          break;
-        }
-        if (CONJOINED_CLAUSE_RE.test(nextClause) || LEADING_PROTASIS_RE.test(nextClause)) {
-          dropped[k] = true;
-          k += 1;
-          continue;
-        }
-        break;
-      }
-    }
+    if (trailingCondition) dropped.fill(true, trailingConditionStart(clauses, dropped, i), i);
+    if (leadingCondition) dropped.fill(true, i + 1, leadingConditionEnd(clauses, i));
   }
+  return dropped;
+}
+
+function joinDurableClauses(clauses: SentenceClause[], dropped: boolean[]): string {
+  const joined = clauses.filter((_, i) => !dropped[i])
+    .map((clause, i) => (i === 0 ? clause.text : `${clause.sepBefore}${clause.text}`))
+    .join('')
+    .trim();
+  return !joined || LEADIN_ONLY_RE.test(joined) ? '' : joined;
+}
+
+function stripEphemeralClausesWithFlag(sentence: string): TemporarySentenceAnalysis {
+  const match = sentence.match(/^(\s*)([\s\S]*?)([。！？!?\n]+|\.(?=\s|$))?(\s*)$/);
+  const leadingSpace = match?.[1] ?? '';
+  const body = (match?.[2] ?? sentence).trim();
+  const endPunct = match?.[3] ?? '';
+  const trailingSpace = match?.[4] ?? '';
+  const clauses = splitSentenceClauses(body);
+  if (clauses.length === 0) return { durableText: '', hadTemporaryClause: false };
+
+  const dropped = findDroppedClauses(clauses);
   if (!dropped.some(Boolean)) {
     return { durableText: `${leadingSpace}${body}${endPunct}${trailingSpace}`, hadTemporaryClause: false };
   }
-  const kept = clauses.filter((_, i) => !dropped[i]);
-  if (kept.length === 0) return { durableText: '', hadTemporaryClause: true };
-  const joined = kept
-    .map((c, idx) => (idx === 0 ? c.text : `${c.sepBefore}${c.text}`))
-    .join('')
-    .trim();
-  if (!joined || LEADIN_ONLY_RE.test(joined)) return { durableText: '', hadTemporaryClause: true };
-  return { durableText: `${joined}${endPunct}${trailingSpace}`, hadTemporaryClause: true };
+  const joined = joinDurableClauses(clauses, dropped);
+  return { durableText: joined ? `${joined}${endPunct}${trailingSpace}` : '', hadTemporaryClause: true };
 }
 
 export function analyzeTemporarySentences(text: string): TemporarySentenceAnalysis {
