@@ -1238,3 +1238,9 @@ Fill gaps so enforcement is fail-closed (no silent host downgrade for high-risk 
 同一条 Bot 回复共享悬停操作
 
 hover到模型返回的内容，现在会显示 “会话时间” “纠错转评测” 和 “引用” 这个要针对模型的一次完整的返回段落去触发，不要一行行的去触发
+
+## worktree-workspace-build
+集成工作树独立构建
+
+修复 QA 发现的问题：
+Verification command failed

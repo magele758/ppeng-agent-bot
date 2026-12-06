@@ -4444,3 +4444,9 @@ User Vault assistant tools and Lab reference-fill
 
 - `apps/web-console/lib/reply-end-actions.test.ts`
 - `e2e/composer-quote-layout.spec.ts`
+
+### worktree-workspace-build
+
+集成工作树独立构建
+
+- `scripts/test/build-workspace.test.mjs`
