@@ -1,7 +1,7 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 495,
+    "implemented": 496,
     "approved": 3,
     "draft": 13,
     "retired": 6
@@ -3471,6 +3471,13 @@
       "requirement": "hover到模型返回的内容，现在会显示 “会话时间” “纠错转评测” 和 “引用” 这个要针对模型的一次完整的返回段落去触发，不要一行行的去触发",
       "verificationStage": "software",
       "file": "acceptance/whole-reply-hover.yaml"
+    },
+    {
+      "id": "worktree-workspace-build",
+      "title": "集成工作树独立构建",
+      "requirement": "修复 QA 发现的问题：\nVerification command failed",
+      "verificationStage": "software",
+      "file": "acceptance/worktree-workspace-build.yaml"
     }
   ],
   "pending": [
