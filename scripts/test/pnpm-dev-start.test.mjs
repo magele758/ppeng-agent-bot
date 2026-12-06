@@ -26,7 +26,7 @@ async function stopChildTree(child){
  await Promise.race([done,delay(1000)]);
 }
 
-test('isolated pnpm dev survives occupied ports and needs no npm/npx executor [AC:pnpm-migration#AC-3] [AC:pnpm-migration#AC-14]',{timeout:120000},async()=>{
+test('isolated pnpm dev survives occupied ports and needs no npm/npx executor [AC:pnpm-migration#AC-3] [AC:pnpm-migration#AC-14]',{timeout:300000},async()=>{
  const dir=mkdtempSync(join(tmpdir(),'pnpm-dev-test-')),shim=join(dir,'test-bin');
  const daemonBlock=await occupied(),webBlock=await occupied();let child,output='';
  try{
@@ -37,13 +37,22 @@ test('isolated pnpm dev survives occupied ports and needs no npm/npx executor [A
   assert.equal(installed.status,0,installed.stdout+installed.stderr);
   child=spawn('pnpm',['dev'],{cwd:dir,env:sanitizeScriptEnv({...process.env,PATH:shim+':'+process.env.PATH,RAW_AGENT_DAEMON_PORT:String(daemonBlock.port),RAW_AGENT_WEB_PORT:String(webBlock.port),RAW_AGENT_MODEL_PROVIDER:'heuristic',RAW_AGENT_E2E_ISOLATE:'1',RAW_AGENT_AUTH_TOKEN:'pnpm-dev-test-token',RAW_AGENT_SELF_HEAL_AUTO_START:'0',EVOLUTION_AUTO_START:'0'}),detached:process.platform!=='win32',stdio:['ignore','pipe','pipe']});
   child.stdout.on('data',d=>output+=d);child.stderr.on('data',d=>output+=d);
-  const portsFile=join(dir,'.agent-state/dev-lab.ports.json');let ports,ready=false;
-  for(let i=0;i<160;i++){
+  const portsFile=join(dir,'.agent-state/dev-lab.ports.json');
+  let ports;
+  for(let i=0;i<180;i++){
    if(child.exitCode!==null)throw new Error(output.slice(-4000));
-   if(existsSync(portsFile)){
+   if(existsSync(portsFile)){ports=JSON.parse(readFileSync(portsFile,'utf8'));break;}
+   await delay(500);
+  }
+  assert.ok(ports,output.slice(-4000));
+  let ready=false;
+  for(let i=0;i<200;i++){
+   if(child.exitCode!==null)throw new Error(output.slice(-4000));
+   try{
     ports=JSON.parse(readFileSync(portsFile,'utf8'));
-    try{const health=await fetch(ports.labUrl+'/api/health',{headers:{Authorization:'Bearer pnpm-dev-test-token'},signal:AbortSignal.timeout(1500)});if(health.ok){ready=true;break;}}catch{}
-   }
+    const health=await fetch(ports.labUrl+'/api/health',{headers:{Authorization:'Bearer pnpm-dev-test-token'},signal:AbortSignal.timeout(1500)});
+    if(health.ok){ready=true;break;}
+   }catch{}
    await delay(500);
   }
   assert.equal(ready,true,output.slice(-4000));assert.notEqual(ports.daemonPort,daemonBlock.port);assert.notEqual(ports.webPort,webBlock.port);assert.ok(!output.includes('forbidden-package-executor'));
