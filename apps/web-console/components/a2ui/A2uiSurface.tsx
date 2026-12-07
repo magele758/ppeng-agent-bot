@@ -14,49 +14,138 @@
  * via `context: { ..., field: { path: "/..." } }`.
  */
 
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useI18n } from '@/lib/i18n';
 import { evalDynamic, evalDynamicString, setAtPointer, type BindingScope } from './bindings';
 import { findRenderer, type RenderProps } from './registry';
 import './register-catalogs';
-import type { A2uiComponent, ActionPayload, SurfaceState } from './types';
+import {
+  boundClientFormState,
+  clearLocalA2uiDraft,
+  readLocalA2uiDraft,
+  resolveSurfaceDataModel,
+  writeLocalA2uiDraft,
+  type A2uiDraft
+} from './draft-storage';
+import type { A2uiComponent, ActionPayload, SurfaceDraftPayload, SurfaceState } from './types';
 
 const DEFAULT_SCOPE: BindingScope = {};
 
 interface SurfaceProps {
   state: SurfaceState;
   sessionId: string;
+  /** Server-persisted draft (optional); only used when its revision matches `state.dataRevision`. */
+  serverDraft?: A2uiDraft;
 }
 
-export function A2uiSurface({ state, sessionId }: SurfaceProps) {
-  const [dataModel, setDataModel] = useState<Record<string, unknown>>(state.dataModel);
+const DRAFT_DEBOUNCE_MS = 350;
 
-  // Re-sync local state when server pushes a new updateDataModel frame.
+function resolveFor(sessionId: string, state: SurfaceState, serverDraft?: A2uiDraft): Record<string, unknown> {
+  const local = readLocalA2uiDraft(sessionId, state.surfaceId);
+  return resolveSurfaceDataModel(state.dataModel, state.dataRevision, local, serverDraft);
+}
+
+function applyPointer(prev: Record<string, unknown>, path: string, value: unknown): Record<string, unknown> {
+  const updated = setAtPointer(prev, path, value);
+  return (updated && typeof updated === 'object' ? updated : prev) as Record<string, unknown>;
+}
+
+async function sendDraft(sessionId: string, payload: SurfaceDraftPayload): Promise<void> {
+  try {
+    const mod = await import('./actions');
+    await mod.putA2uiDraft(sessionId, payload);
+  } catch {
+    // Best-effort: the local draft already survives a refresh.
+  }
+}
+
+function scheduleDraftPut(
+  prev: ReturnType<typeof setTimeout> | undefined,
+  sessionId: string,
+  payload: SurfaceDraftPayload
+): ReturnType<typeof setTimeout> {
+  if (prev) clearTimeout(prev);
+  return setTimeout(() => void sendDraft(sessionId, payload), DRAFT_DEBOUNCE_MS);
+}
+
+/** Local data model with draft restore (on mount / revision change) and debounced persistence. */
+function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A2uiDraft) {
+  const { surfaceId, dataRevision } = state;
+  const [dataModel, setDataModel] = useState(() => resolveFor(sessionId, state, serverDraft));
+  const dirty = useRef(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  // Re-sync when the server pushes a new frame; keeps an unsubmitted draft of the same revision.
   useEffect(() => {
-    setDataModel(state.dataModel);
-  }, [state.dataModel]);
+    dirty.current = false;
+    setDataModel(resolveFor(sessionId, state, serverDraft));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.dataModel, dataRevision, sessionId, surfaceId, serverDraft]);
+
+  useEffect(() => {
+    if (!dirty.current) return;
+    writeLocalA2uiDraft(sessionId, surfaceId, dataRevision, dataModel);
+    timer.current = scheduleDraftPut(timer.current, sessionId, { surfaceId, dataRevision, dataModel });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dataModel]);
+
+  useEffect(() => () => clearTimeout(timer.current), []);
 
   const setAt = useCallback((path: string, value: unknown) => {
-    setDataModel((prev) => {
-      const updated = setAtPointer(prev, path, value);
-      return (updated && typeof updated === 'object' ? updated : prev) as Record<string, unknown>;
-    });
+    dirty.current = true;
+    setDataModel((prev) => applyPointer(prev, path, value));
   }, []);
 
+  const markSubmitted = useCallback(() => {
+    clearTimeout(timer.current);
+    dirty.current = false;
+    clearLocalA2uiDraft(sessionId, surfaceId);
+  }, [sessionId, surfaceId]);
+
+  return { dataModel, setAt, markSubmitted };
+}
+
+function evalContext(contextDef: Record<string, unknown> | undefined, dataModel: Record<string, unknown>) {
+  const context: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(contextDef ?? {})) {
+    context[k] = evalDynamic(v, dataModel, DEFAULT_SCOPE);
+  }
+  return context;
+}
+
+function formStateField(dataModel: Record<string, unknown>): Pick<ActionPayload, 'formState'> {
+  const formState = boundClientFormState(dataModel);
+  return Object.keys(formState).length > 0 ? { formState } : {};
+}
+
+function buildActionPayload(
+  state: SurfaceState,
+  name: string,
+  label: string | undefined,
+  context: Record<string, unknown>,
+  dataModel: Record<string, unknown>
+): ActionPayload {
+  return {
+    surfaceId: state.surfaceId,
+    name,
+    ...(label ? { label } : {}),
+    context,
+    ...formStateField(dataModel),
+    ...(state.sendDataModel ? { dataModel } : {})
+  };
+}
+
+export function A2uiSurface({ state, sessionId, serverDraft }: SurfaceProps) {
+  const { t } = useI18n();
+  const { dataModel, setAt, markSubmitted } = useSurfaceDraft(state, sessionId, serverDraft);
+
   const dispatchAction = useCallback(
-    (name: string, contextDef?: Record<string, unknown>) => {
-      const context: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(contextDef ?? {})) {
-        context[k] = evalDynamic(v, dataModel, DEFAULT_SCOPE);
-      }
-      const payload: ActionPayload = {
-        surfaceId: state.surfaceId,
-        name,
-        context,
-        ...(state.sendDataModel ? { dataModel } : {})
-      };
-      void postAction(sessionId, payload);
+    (name: string, contextDef?: Record<string, unknown>, label?: string) => {
+      const context = evalContext(contextDef, dataModel);
+      void postAction(sessionId, buildActionPayload(state, name, label, context, dataModel));
+      markSubmitted();
     },
-    [dataModel, sessionId, state.sendDataModel, state.surfaceId]
+    [dataModel, sessionId, state, markSubmitted]
   );
 
   const root = state.components.get('root');
@@ -65,7 +154,7 @@ export function A2uiSurface({ state, sessionId }: SurfaceProps) {
   if (!root) {
     return (
       <div className="a2ui-surface a2ui-surface--placeholder">
-        <span className="a2ui-debug">A2UI surface {state.surfaceId} (waiting for root component…)</span>
+        <span className="a2ui-debug">{t('play.a2ui.waitingRoot', { surfaceId: state.surfaceId })}</span>
       </div>
     );
   }
@@ -94,7 +183,7 @@ interface RenderNodeProps {
   dataModel: Record<string, unknown>;
   scope: BindingScope;
   setAt: (path: string, value: unknown) => void;
-  dispatchAction: (name: string, context?: Record<string, unknown>) => void;
+  dispatchAction: (name: string, context?: Record<string, unknown>, label?: string) => void;
 }
 
 function RenderNode({ component, state, dataModel, scope, setAt, dispatchAction }: RenderNodeProps) {
@@ -155,6 +244,11 @@ function RenderNode({ component, state, dataModel, scope, setAt, dispatchAction 
   const evalProp = useCallback((value: unknown) => evalDynamic(value, dataModel, scope), [dataModel, scope]);
   const evalText = useCallback((value: unknown) => evalDynamicString(value, dataModel, scope), [dataModel, scope]);
 
+  const resolveChildText = useCallback(
+    (id: string) => childText(state.components.get(id), evalText),
+    [state.components, evalText]
+  );
+
   const props = useMemo<RenderProps>(
     () => ({
       component,
@@ -164,9 +258,10 @@ function RenderNode({ component, state, dataModel, scope, setAt, dispatchAction 
       evalText,
       setAt,
       dispatchAction,
+      resolveChildText,
       surfaceId: state.surfaceId
     }),
-    [component, renderChild, renderChildren, evalProp, evalText, setAt, dispatchAction, state.surfaceId]
+    [component, renderChild, renderChildren, evalProp, evalText, setAt, dispatchAction, resolveChildText, state.surfaceId]
   );
 
   const Renderer = findRenderer(state.catalogId, component.component);
@@ -176,10 +271,13 @@ function RenderNode({ component, state, dataModel, scope, setAt, dispatchAction 
   return <Renderer {...props} />;
 }
 
+function childText(child: A2uiComponent | undefined, evalText: (value: unknown) => string): string {
+  return child?.component === 'Text' ? evalText(child.text) : '';
+}
+
 function UnknownChild({ id }: { id: string }) {
-  return (
-    <span className="a2ui-debug a2ui-debug--missing">missing component id "{id}"</span>
-  );
+  const { t } = useI18n();
+  return <span className="a2ui-debug a2ui-debug--missing">{t('play.a2ui.missingComponent', { id })}</span>;
 }
 
 function UnknownComponent({
@@ -191,12 +289,13 @@ function UnknownComponent({
   catalogId: string;
   renderChildren: () => ReactNode;
 }) {
+  const { t } = useI18n();
   return (
     <details className="a2ui-unknown">
       <summary>
         <span className="a2ui-unknown__pill">A2UI</span>
         <span className="a2ui-unknown__name">{component.component}</span>
-        <span className="a2ui-unknown__hint">unknown component (catalog {catalogId})</span>
+        <span className="a2ui-unknown__hint">{t('play.a2ui.unknownComponentHint', { catalogId })}</span>
       </summary>
       <pre className="a2ui-unknown__pre">{JSON.stringify(component, null, 2)}</pre>
       <div className="a2ui-unknown__children">{renderChildren()}</div>

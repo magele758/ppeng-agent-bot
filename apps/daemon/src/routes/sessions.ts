@@ -6,6 +6,7 @@ import { goalScope } from '@ppeng/agent-core';
 import { readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
+  A2uiActionValidationError,
   AppError,
   applyUnboundTaskModePatch,
   applyUnboundWorkspaceBindingPatch,
@@ -33,6 +34,8 @@ import {
   storedToolResultToJson,
   ValidationError,
   normalizeContextSources,
+  recordSessionA2uiDraft,
+  validateAndBoundA2uiAction,
   applyContextSources,
   upsertGoalFromApi,
   type ModelStreamChunk,
@@ -640,6 +643,47 @@ function applySessionPatch(runtime: RawAgentRuntime, id: string, body: Record<st
   applySessionToolGrants(runtime, id, body);
 }
 
+function a2uiDraftInput(body: Record<string, unknown>): {
+  surfaceId: string;
+  dataRevision: number;
+  dataModel: Record<string, unknown>;
+} {
+  const dm = body.dataModel;
+  const dataModel =
+    dm && typeof dm === 'object' && !Array.isArray(dm) ? (dm as Record<string, unknown>) : {};
+  return {
+    surfaceId: String(body.surfaceId ?? '').trim(),
+    dataRevision: Number(body.dataRevision),
+    dataModel
+  };
+}
+
+function recordA2uiDraftOrThrow(
+  metadata: Record<string, unknown>,
+  input: ReturnType<typeof a2uiDraftInput>
+): Record<string, unknown> {
+  try {
+    return recordSessionA2uiDraft(metadata, input);
+  } catch (error) {
+    if (error instanceof A2uiActionValidationError) throw new ValidationError(error.message);
+    throw error;
+  }
+}
+
+function validateA2uiActionOrThrow(
+  runtime: RawAgentRuntime,
+  session: SessionRecord,
+  id: string,
+  body: Record<string, unknown>
+): ReturnType<typeof validateAndBoundA2uiAction> {
+  try {
+    return validateAndBoundA2uiAction({ session, messages: runtime.getSessionMessages(id), body });
+  } catch (error) {
+    if (error instanceof A2uiActionValidationError) throw new ValidationError(error.message);
+    throw error;
+  }
+}
+
 export function sessionsRoutes(runtime: RawAgentRuntime): RouteSpec[] {
   return wrapSessionIdRoutes(runtime, [
     ...messageSearchRoutes(runtime),
@@ -1161,6 +1205,26 @@ export function sessionsRoutes(runtime: RawAgentRuntime): RouteSpec[] {
       }
     },
 
+    // PUT /api/sessions/:id/a2ui/draft
+    // Persist unsubmitted form values so a refresh does not lose them.
+    {
+      method: 'PUT',
+      pattern: '/api/sessions/:id/a2ui/draft',
+      handler: async ({ requireParam, readBody, response }) => {
+        const id = requireParam('id');
+        const session = runtime.getSession(id);
+        if (!session) throw new NotFoundError('Session');
+        const body = (await readBody()) as Record<string, unknown>;
+        const input = a2uiDraftInput(body);
+        if (!input.surfaceId || !Number.isInteger(input.dataRevision)) {
+          throw new ValidationError('surfaceId and integer dataRevision are required');
+        }
+        const nextMetadata = recordA2uiDraftOrThrow(session.metadata ?? {}, input);
+        runtime.store.updateSession(id, { metadata: nextMetadata });
+        json(response, 200, { ok: true, surfaceId: input.surfaceId, dataRevision: input.dataRevision });
+      }
+    },
+
     // POST /api/sessions/:id/a2ui/action
     // The renderer hits this when the user interacts with an A2UI surface
     // (button click, form submit, etc.). We turn the action into a synthetic
@@ -1173,21 +1237,10 @@ export function sessionsRoutes(runtime: RawAgentRuntime): RouteSpec[] {
         const session = runtime.getSession(id);
         if (!session) throw new NotFoundError('Session');
         const body = (await readBody()) as Record<string, unknown>;
-        const surfaceId = String(body.surfaceId ?? '').trim();
-        const name = String(body.name ?? '').trim();
-        if (!surfaceId || !name) {
-          throw new ValidationError('surfaceId and name are required');
-        }
-        const context =
-          body.context && typeof body.context === 'object' ? (body.context as Record<string, unknown>) : {};
-        const dataModel =
-          body.dataModel && typeof body.dataModel === 'object'
-            ? (body.dataModel as Record<string, unknown>)
-            : undefined;
-
-        const payload = { surfaceId, name, context, ...(dataModel ? { dataModel } : {}) };
+        const { payload, nextMetadata } = validateA2uiActionOrThrow(runtime, session, id, body);
+        runtime.store.updateSession(id, { metadata: nextMetadata });
         // Plain-text framing the agent already understands; no schema gymnastics.
-        const message = `[a2ui:action ${name}] ${JSON.stringify(payload)}`;
+        const message = `[a2ui:action ${payload.name}] ${JSON.stringify(payload)}`;
         runtime.sendUserMessage(id, message, {
           replyTo: replyToFromBody(body),
           autoRun: body.autoRun !== false

@@ -34,6 +34,7 @@ import { presentGoalUpdate, readMessageSessionId } from '@/lib/goal-update-notic
 import { A2uiSurface } from './a2ui/A2uiSurface';
 import { ReadableMessage } from './ReadableMessage';
 import { MarkdownHtml } from './MarkdownHtml';
+import { parseA2uiActionBubble, type A2uiActionBubble } from '@/lib/a2ui-action-display';
 import { ChatMarkdownHost } from './ChatMarkdownHost';
 import { foldA2uiMessages } from './a2ui/fold';
 import { surfacePartKey, useSurfaceContext } from './a2ui/SurfaceContext';
@@ -734,17 +735,14 @@ function SurfaceUpdateBlock({
    * earlier positions render a small breadcrumb so the chat history stays
    * readable.
    */
+  const { t } = useI18n();
   const ctx = useSurfaceContext();
   const myKey = surfacePartKey(msgIndex, partIndex);
   const latest = ctx.latestKey.get(p.surfaceId);
   const isLatest = latest === myKey;
 
   if (!isLatest) {
-    return (
-      <div className="a2ui-debug">
-        a2ui surface {p.surfaceId}: superseded by a later update
-      </div>
-    );
+    return <div className="a2ui-debug">{t('play.a2ui.superseded', { surfaceId: p.surfaceId })}</div>;
   }
 
   // Prefer the cross-message accumulated state; fall back to a local fold for
@@ -756,6 +754,43 @@ function SurfaceUpdateBlock({
   }
   if (!state) return null;
   return <A2uiSurface state={state} sessionId={sessionId} />;
+}
+
+function A2uiActionBubbleBody({ bubble }: { bubble: A2uiActionBubble }) {
+  const { t } = useI18n();
+  return (
+    <div className="chat-bubble__body a2ui-action-bubble">
+      <div className="a2ui-action-bubble__title">{bubble.label || t('play.a2ui.actionTriggered', { name: bubble.name })}</div>
+      <A2uiActionDetails bubble={bubble} />
+    </div>
+  );
+}
+
+function A2uiActionDetails({ bubble }: { bubble: A2uiActionBubble }) {
+  const { t } = useI18n();
+  const fields = bubble.submittedFields;
+  return (
+    <details className="a2ui-action-bubble__details" hidden={fields.length === 0}>
+      <summary>{t('play.a2ui.actionDetails')}</summary>
+      <dl className="a2ui-action-bubble__fields">
+        {fields.map((f) => (
+          <div key={f.key} className="a2ui-action-bubble__field">
+            <dt>{f.key}</dt>
+            <dd>{f.value}</dd>
+          </div>
+        ))}
+      </dl>
+      <p className="a2ui-action-bubble__note" hidden={!bubble.truncated}>
+        {t('play.a2ui.actionTruncated')}
+      </p>
+    </details>
+  );
+}
+
+function ChatBubbleBody({ role, text }: { role: string; text: string }) {
+  const bubble = role === 'user' ? parseA2uiActionBubble(text) : undefined;
+  if (bubble) return <A2uiActionBubbleBody bubble={bubble} />;
+  return <MarkdownHtml className="chat-bubble__body chat-bubble__md" text={text} />;
 }
 
 function StructuredBubble({
@@ -793,7 +828,7 @@ function StructuredBubble({
       );
     } else {
       nodes.push(
-        <MarkdownHtml key={nodes.length} className="chat-bubble__body chat-bubble__md" text={joined} />
+        <ChatBubbleBody key={nodes.length} role={role} text={joined} />
       );
     }
   };
