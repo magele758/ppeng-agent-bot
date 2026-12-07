@@ -1571,6 +1571,7 @@ test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive wid
       };
 
       let mockedPostAction: (sid: string, payload: Record<string, unknown>) => Promise<unknown> = async () => ({});
+      const draftPuts: Array<{ sid: string; payload: Record<string, unknown> }> = [];
       const hookCache = new Map<string, Record<string, unknown>>();
       const loadHookFile = (file: string): Record<string, unknown> => {
         const hit = hookCache.get(file);
@@ -1591,7 +1592,9 @@ test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive wid
           if (id === './actions') {
             return {
               fetchServerA2uiState: async () => undefined,
-              putA2uiDraft: async () => {},
+              putA2uiDraft: async (sid: string, p: Record<string, unknown>) => {
+                draftPuts.push({ sid, payload: p });
+              },
               postA2uiAction: (sid: string, p: Record<string, unknown>) => mockedPostAction(sid, p)
             };
           }
@@ -1635,6 +1638,7 @@ test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive wid
       return {
         render: runRender,
         current: () => latestResult!,
+        draftPuts,
         setPostAction: (fn: typeof mockedPostAction) => {
           mockedPostAction = fn;
         },
@@ -1757,6 +1761,107 @@ test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive wid
     );
     assert.ok((clampedOverlay.items as unknown[]).length < 100);
     assert.equal((clampedOverlay.items as unknown[])[0], 'safe');
+
+    // H5 (Concurrent double-submit D3): Edit + submit TWICE at rev 1, assistant pushes rev 2, then BOTH POSTs fail (in #1->#2 and #2->#1 orders):
+    // Neither failure may restore rev 1 snapshots, write rev 2 localStorage draft, or schedule rev 2 PUT!
+    for (const reverseFailOrder of [false, true]) {
+      const h5 = mountUseSurfaceDraftHarness();
+      const sid5 = reverseFailOrder ? 'sess-h5b' : 'sess-h5a';
+      const rejects5: Array<(err: Error) => void> = [];
+      h5.setPostAction(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejects5.push(reject);
+          })
+      );
+      h5.render({
+        sessionId: sid5,
+        state: { surfaceId: 'surf-h5', catalogId: 'cat', components: new Map(), dataModel: { title: 'srv-v1' }, dataRevision: 1 },
+        serverDraft: { dataRevision: 1, dataModel: {} }
+      });
+      h5.current().setAt('/title', 'rev1-sub1');
+      const p5a = h5.current().submitAction(
+        { surfaceId: 'surf-h5', name: 'save', context: {}, formState: { title: 'rev1-sub1' } },
+        h5.current().dataModel
+      );
+      h5.current().setAt('/title', 'rev1-sub2');
+      const p5b = h5.current().submitAction(
+        { surfaceId: 'surf-h5', name: 'save', context: {}, formState: { title: 'rev1-sub2' } },
+        h5.current().dataModel
+      );
+      for (let tick = 0; tick < 8 && rejects5.length < 2; tick += 1) {
+        await Promise.resolve();
+      }
+      assert.equal(rejects5.length, 2);
+
+      // Assistant pushes rev 2 while both rev 1 submits are in flight
+      h5.render({
+        sessionId: sid5,
+        state: { surfaceId: 'surf-h5', catalogId: 'cat', components: new Map(), dataModel: { title: 'assistant-v2' }, dataRevision: 2 },
+        serverDraft: { dataRevision: 1, dataModel: {} }
+      });
+      assert.deepEqual(h5.current().dataModel, { title: 'assistant-v2' });
+
+      if (reverseFailOrder) {
+        rejects5[1]!(new Error('fail #2 first'));
+        await p5b;
+        rejects5[0]!(new Error('fail #1 second'));
+        await p5a;
+      } else {
+        rejects5[0]!(new Error('fail #1 first'));
+        await p5a;
+        rejects5[1]!(new Error('fail #2 second'));
+        await p5b;
+      }
+      assert.deepEqual(h5.current().dataModel, { title: 'assistant-v2' });
+      assert.equal(draftMod.readLocalA2uiDraft(sid5, 'surf-h5'), undefined);
+      h5.unmount();
+      assert.equal(h5.draftPuts.length, 0);
+    }
+
+    // H6: Edit + submit TWICE at rev 1 where #1 SUCCEEDS at rev 2 and #2 FAILS (no external rev 3) -> #2's diff IS preserved on rev 2!
+    const h6 = mountUseSurfaceDraftHarness();
+    const handlers6: Array<{ resolve: (v: unknown) => void; reject: (e: Error) => void }> = [];
+    h6.setPostAction(
+      () =>
+        new Promise((resolve, reject) => {
+          handlers6.push({ resolve, reject });
+        })
+    );
+    h6.render({
+      sessionId: 'sess-h6',
+      state: { surfaceId: 'surf-h6', catalogId: 'cat', components: new Map(), dataModel: { a: 'v1', b: 'v1' }, dataRevision: 1 },
+      serverDraft: { dataRevision: 1, dataModel: {} }
+    });
+    h6.current().setAt('/a', 'sub1-a');
+    const p6a = h6.current().submitAction(
+      { surfaceId: 'surf-h6', name: 'save', context: {}, formState: { a: 'sub1-a' } },
+      h6.current().dataModel
+    );
+    h6.current().setAt('/b', 'sub2-b');
+    const p6b = h6.current().submitAction(
+      { surfaceId: 'surf-h6', name: 'save', context: {}, formState: { a: 'sub1-a', b: 'sub2-b' } },
+      h6.current().dataModel
+    );
+    for (let tick = 0; tick < 8 && handlers6.length < 2; tick += 1) {
+      await Promise.resolve();
+    }
+    assert.equal(handlers6.length, 2);
+    handlers6[0]!.resolve({
+      dataRevision: 2,
+      generation: 0,
+      dataModel: { a: 'sub1-a', b: 'v1' },
+      latestSurface: { dataRevision: 2, generation: 0, dataModel: { a: 'sub1-a', b: 'v1' } }
+    });
+    await p6a;
+    handlers6[1]!.reject(new Error('second submit failed'));
+    await p6b;
+    assert.deepEqual(h6.current().dataModel, { a: 'sub1-a', b: 'sub2-b' });
+    assert.deepEqual(draftMod.readLocalA2uiDraft('sess-h6', 'surf-h6'), {
+      dataRevision: 2,
+      dataModel: { a: 'sub1-a', b: 'sub2-b' }
+    });
+    h6.unmount();
   } finally {
     Reflect.deleteProperty(globalThis, 'localStorage');
   }

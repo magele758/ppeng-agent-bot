@@ -200,6 +200,7 @@ interface DraftTracker {
   lastSubmitSeq: number;
   submitOrder: number;
   latestCommitRev: number;
+  ownCommittedRevs: Set<number>;
 }
 
 export function createDraftTracker(rev: number): DraftTracker {
@@ -210,7 +211,8 @@ export function createDraftTracker(rev: number): DraftTracker {
     batchSucceeded: 0,
     lastSubmitSeq: 0,
     submitOrder: 0,
-    latestCommitRev: rev
+    latestCommitRev: rev,
+    ownCommittedRevs: new Set<number>()
   };
 }
 
@@ -227,6 +229,7 @@ function resetDraftTracker(
   tracker.lastSubmitSeq = 0;
   tracker.submitOrder = 0;
   tracker.latestCommitRev = rev;
+  tracker.ownCommittedRevs.clear();
   submittedRef.current = null;
   pendingRef.current = null;
 }
@@ -315,6 +318,7 @@ export function settleActionRevision(
   tracker.batchSucceeded += 1;
   const serverRev = matchesServerActionGen(res, generation);
   const commitRev = serverRev ?? (tracker.batchBaseRev + tracker.batchSucceeded);
+  tracker.ownCommittedRevs.add(commitRev);
   const settledRev = Math.max(tracker.settledRev, authRev, commitRev);
   tracker.settledRev = settledRev;
   if (tracker.inFlight === 0) tracker.batchSucceeded = 0;
@@ -514,13 +518,26 @@ function cancelPendingDraftPut(
   abortRef.current?.abort();
 }
 
+function updateRemainingPendingTarget(
+  tracker: DraftTracker,
+  pendingRef: { current: PendingSubmit | null }
+): void {
+  const cur = pendingRef.current;
+  if (!cur) return;
+  const targetRev = tracker.batchBaseRev + tracker.batchSucceeded + tracker.inFlight;
+  pendingRef.current = { ...cur, targetRev };
+}
+
 function decrementInFlight(
   tracker: DraftTracker,
   pendingRef: { current: PendingSubmit | null },
   clearSucceeded: boolean
 ): void {
   tracker.inFlight = Math.max(0, tracker.inFlight - 1);
-  if (tracker.inFlight !== 0) return;
+  if (tracker.inFlight !== 0) {
+    updateRemainingPendingTarget(tracker, pendingRef);
+    return;
+  }
   pendingRef.current = null;
   if (clearSucceeded) tracker.batchSucceeded = 0;
 }
@@ -539,7 +556,8 @@ async function invokeTrackedAction(
 
 export interface SubmittedActionCapture {
   wasDirty: boolean;
-  submitTargetRev: number;
+  submitBaseRev: number;
+  submitOrder: number;
   priorDirtyBase: Record<string, unknown>;
 }
 
@@ -574,13 +592,19 @@ function captureSubmitState(
   snapshotModel: Record<string, unknown>
 ): SubmittedActionCapture {
   const wasDirty = ctx.dirtyRef.current;
+  const submitBaseRev = Math.max(ctx.tracker.settledRev, ctx.authServerRef.current.rev);
   const priorDirtyBase = ctx.dirtyBaseModelRef ? ctx.dirtyBaseModelRef.current : ctx.authServerRef.current.base;
-  beginTrackedSubmit(ctx.tracker, ctx.pendingSubmitRef, ctx.editSeqRef.current, ctx.authServerRef.current.rev, ctx.generation);
-  const submitTargetRev = ctx.pendingSubmitRef.current ? ctx.pendingSubmitRef.current.targetRev : 0;
+  const submitOrder = beginTrackedSubmit(
+    ctx.tracker,
+    ctx.pendingSubmitRef,
+    ctx.editSeqRef.current,
+    ctx.authServerRef.current.rev,
+    ctx.generation
+  );
   ctx.dirtyRef.current = false;
   if (ctx.dirtyBaseModelRef) ctx.dirtyBaseModelRef.current = snapshotModel;
   clearSubmittedPointerOps(ctx.unsubmittedOpsRef);
-  return { wasDirty, submitTargetRev, priorDirtyBase };
+  return { wasDirty, submitBaseRev, submitOrder, priorDirtyBase };
 }
 
 export async function executeTrackedActionSubmit(
@@ -605,6 +629,7 @@ export async function executeTrackedActionSubmit(
 export interface PostFailureSettleDeps {
   tracker: DraftTracker;
   meta: DraftMeta;
+  pendingSubmitRef: { current: PendingSubmit | null };
   authServerRef: { current: { base: Record<string, unknown>; rev: number } };
   stateRevRef: { current: number };
   baseModelRef: { current: Record<string, unknown> };
@@ -622,6 +647,27 @@ function currentKnownRevision(deps: PostFailureSettleDeps): number {
   return Math.max(deps.tracker.settledRev, deps.authServerRef.current.rev, deps.stateRevRef.current);
 }
 
+function hasUnownedRevisionSince(
+  ownCommittedRevs: ReadonlySet<number>,
+  fromRev: number,
+  currentRev: number
+): boolean {
+  if (currentRev <= fromRev) return false;
+  for (let r = fromRev + 1; r <= currentRev; r += 1) {
+    if (!ownCommittedRevs.has(r)) return true;
+  }
+  return false;
+}
+
+function maxPossibleBatchOwnRev(tracker: DraftTracker): number {
+  return tracker.batchBaseRev + tracker.batchSucceeded + tracker.inFlight;
+}
+
+function shouldClearTentativeDraftOnFailure(deps: PostFailureSettleDeps, currentRev: number): boolean {
+  if (deps.editServerRevRef.current >= currentRev) return false;
+  return currentRev > maxPossibleBatchOwnRev(deps.tracker);
+}
+
 function clearSupersededFailureDraft(deps: PostFailureSettleDeps, currentRev: number): void {
   const { meta } = deps;
   deps.dirtyRef.current = false;
@@ -634,13 +680,19 @@ function clearSupersededFailureDraft(deps: PostFailureSettleDeps, currentRev: nu
 
 function handleSupersededPostFailure(deps: PostFailureSettleDeps, currentRev: number): void {
   if (!deps.dirtyRef.current) return;
-  if (deps.editServerRevRef.current < currentRev) {
+  if (shouldClearTentativeDraftOnFailure(deps, currentRev)) {
     clearSupersededFailureDraft(deps, currentRev);
     return;
   }
   if (deps.tracker.inFlight === 0) {
     deps.persistDraftAt(currentRev, deps.userEditedModelRef.current, deps.baseModelRef.current);
   }
+}
+
+function flushOlderBatchFailure(deps: PostFailureSettleDeps, currentRev: number): void {
+  if (deps.tracker.inFlight !== 0 || !deps.dirtyRef.current) return;
+  deps.dirtyBaseModelRef.current = deps.baseModelRef.current;
+  deps.persistDraftAt(currentRev, deps.userEditedModelRef.current, deps.baseModelRef.current);
 }
 
 function composeFailedRestoredModel(
@@ -652,28 +704,42 @@ function composeFailedRestoredModel(
   return rebaseDirtyModel(snapshotModel, deps.userEditedModelRef.current, snapshotModel);
 }
 
-function rebaseRestoredOntoCurrentBase(
+function rebaseRestoredForRevision(
+  currentRev: number,
+  capture: SubmittedActionCapture,
   currentBase: Record<string, unknown>,
-  priorDirtyBase: Record<string, unknown>,
   restoredAtSubmit: Record<string, unknown>
 ): Record<string, unknown> {
-  if (currentBase === priorDirtyBase) return restoredAtSubmit;
-  return rebaseDirtyModel(priorDirtyBase, restoredAtSubmit, currentBase);
+  if (currentRev <= capture.submitBaseRev) return restoredAtSubmit;
+  return rebaseDirtyModel(capture.priorDirtyBase, restoredAtSubmit, currentBase);
 }
 
 function bumpEditSeqIfNeeded(editSeqRef: { current: number }, lastSubmitSeq: number): void {
   if (editSeqRef.current === lastSubmitSeq) editSeqRef.current += 1;
 }
 
+function nextDirtyBaseOnFailure(
+  deps: PostFailureSettleDeps,
+  capture: SubmittedActionCapture
+): Record<string, unknown> {
+  return deps.tracker.inFlight > 0 ? capture.priorDirtyBase : deps.baseModelRef.current;
+}
+
+function hasNothingToRestoreOnFailure(wasDirty: boolean, editedAfter: boolean): boolean {
+  return !wasDirty && !editedAfter;
+}
+
 function persistFailedDraftRestore(
   deps: PostFailureSettleDeps,
+  capture: SubmittedActionCapture,
   currentRev: number,
   restored: Record<string, unknown>
 ): void {
   const { meta } = deps;
   deps.dirtyRef.current = true;
+  deps.dirtyBaseModelRef.current = nextDirtyBaseOnFailure(deps, capture);
   bumpEditSeqIfNeeded(deps.editSeqRef, deps.tracker.lastSubmitSeq);
-  deps.editMaxOwnRevRef.current = Math.max(deps.editMaxOwnRevRef.current, currentRev);
+  deps.editMaxOwnRevRef.current = computeEditMaxOwnRev(currentRev, deps.pendingSubmitRef.current, meta.generation);
   deps.editServerRevRef.current = currentRev;
   deps.userEditedModelRef.current = restored;
   deps.setDataModel(restored);
@@ -687,16 +753,22 @@ export function settleTrackedPostFailure(
   capture: SubmittedActionCapture
 ): void {
   const currentRev = currentKnownRevision(deps);
-  if (currentRev >= capture.submitTargetRev) {
+  if (hasUnownedRevisionSince(deps.tracker.ownCommittedRevs, capture.submitBaseRev, currentRev)) {
     handleSupersededPostFailure(deps, currentRev);
     return;
   }
+  if (capture.submitOrder < deps.tracker.submitOrder) {
+    flushOlderBatchFailure(deps, currentRev);
+    return;
+  }
   const editedAfter = deps.editSeqRef.current !== deps.tracker.lastSubmitSeq;
-  deps.dirtyBaseModelRef.current = deps.baseModelRef.current;
-  if (!capture.wasDirty && !editedAfter) return;
+  if (hasNothingToRestoreOnFailure(capture.wasDirty, editedAfter)) {
+    deps.dirtyBaseModelRef.current = deps.baseModelRef.current;
+    return;
+  }
   const atSubmit = composeFailedRestoredModel(deps, snapshotModel, editedAfter);
-  const restored = rebaseRestoredOntoCurrentBase(deps.baseModelRef.current, capture.priorDirtyBase, atSubmit);
-  persistFailedDraftRestore(deps, currentRev, restored);
+  const restored = rebaseRestoredForRevision(currentRev, capture, deps.baseModelRef.current, atSubmit);
+  persistFailedDraftRestore(deps, capture, currentRev, restored);
 }
 
 export interface PostSuccessSettleDeps {
@@ -1063,13 +1135,15 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
     (wasDirty: boolean, snapshotModel: Record<string, unknown>, capture?: SubmittedActionCapture) => {
       const resolvedCapture = capture ?? {
         wasDirty,
-        submitTargetRev: trackerRef.current.settledRev + 1,
+        submitBaseRev: trackerRef.current.settledRev,
+        submitOrder: trackerRef.current.submitOrder,
         priorDirtyBase: dirtyBaseModelRef.current
       };
       settleTrackedPostFailure(
         {
           tracker: trackerRef.current,
           meta: metaRef.current,
+          pendingSubmitRef,
           authServerRef,
           stateRevRef,
           baseModelRef,
