@@ -11,6 +11,7 @@
 export * from './protocol.js';
 export * from './validator.js';
 export * from './transport-bridges.js';
+export * from './surface-state.js';
 export * from './catalog/registry.js';
 export {
   BASIC_CATALOG,

@@ -16,6 +16,12 @@
 
 export const A2UI_PROTOCOL_VERSION = 'v0.9';
 
+/** Max UTF-8 byte budget for an action's serialized form/context snapshot. */
+export const MAX_A2UI_SNAPSHOT_BYTES = 8_192;
+
+/** Max UTF-8 byte budget for a persisted per-surface draft dataModel. */
+export const MAX_A2UI_DRAFT_BYTES = 16_384;
+
 /** RFC 6901 JSON Pointer (with A2UI relative-path extension). */
 export type JsonPointer = string;
 
@@ -108,10 +114,16 @@ export interface A2uiAction {
   surfaceId: string;
   /** Action name as declared in the component's `action.event.name`. */
   name: string;
+  /** Optional human-readable button or control label shown in chat UI. */
+  label?: string;
   /** Resolved values from the action's `context` map (paths already de-referenced). */
   context: Record<string, unknown>;
+  /** Current form / bound field values captured when the user triggered the action. */
+  formState?: Record<string, unknown>;
   /** Optional full data model snapshot when surface was created with `sendDataModel: true`. */
   dataModel?: Record<string, unknown>;
+  /** True when formState/dataModel/context exceeded MAX_A2UI_SNAPSHOT_BYTES and was trimmed. */
+  truncated?: boolean;
 }
 
 /** Discriminator helpers (cheap and tree-shakeable). */

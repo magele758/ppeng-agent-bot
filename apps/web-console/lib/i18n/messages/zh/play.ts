@@ -1158,4 +1158,26 @@ export const play = {
     reasonFallback: '这次变化已记下，细节留待查看'
   },
 
+  a2ui: {
+    waitingRoot: '交互卡片 {surfaceId} 正在等待根组件…',
+    superseded: '交互卡片 {surfaceId} 已由后续更新替换',
+    missingComponent: '缺少组件 "{id}"',
+    unknownComponentHint: '未识别组件（目录 {catalogId}）',
+    buttonFallback: '操作',
+    actionTriggered: '已提交卡片操作：{name}',
+    actionDetails: '已提交表单数据',
+    actionTruncated: '部分超长内容已自动截断',
+    tableAria: '数据表格：{title}',
+    tableUntitled: '数据表格',
+    tableEmpty: '暂无表格数据',
+    tableRowAction: '选择第 {row} 行',
+    chartAria: '{kind}图表：{title}',
+    chartUntitled: '数据图表',
+    chartEmpty: '暂无图表数据',
+    chartKindBar: '柱状',
+    chartKindLine: '折线',
+    chartKindPie: '饼图',
+    chartTotal: '合计'
+  },
+
 };

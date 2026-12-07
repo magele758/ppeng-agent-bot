@@ -1161,4 +1161,26 @@ export const play = {
     reasonFallback: 'This change is noted, and the details are kept for review'
   },
 
+  a2ui: {
+    waitingRoot: 'Interactive card {surfaceId} (waiting for root component…)',
+    superseded: 'Interactive card {surfaceId}: superseded by a later update',
+    missingComponent: 'Missing component "{id}"',
+    unknownComponentHint: 'Unknown component (catalog {catalogId})',
+    buttonFallback: 'Action',
+    actionTriggered: 'Card action submitted: {name}',
+    actionDetails: 'Submitted form values',
+    actionTruncated: 'Oversized values were truncated',
+    tableAria: 'Data table: {title}',
+    tableUntitled: 'Data table',
+    tableEmpty: 'No table rows',
+    tableRowAction: 'Select row {row}',
+    chartAria: '{kind} chart: {title}',
+    chartUntitled: 'Data chart',
+    chartEmpty: 'No chart data',
+    chartKindBar: 'Bar',
+    chartKindLine: 'Line',
+    chartKindPie: 'Pie',
+    chartTotal: 'Total'
+  },
+
 };

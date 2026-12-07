@@ -43,6 +43,7 @@ export function applyA2uiMessage(
       dataModel: {},
       theme: cs.theme,
       sendDataModel: cs.sendDataModel === true,
+      dataRevision: 0,
       deleted: false
     });
     return next;
