@@ -62,14 +62,6 @@ export async function launchDevLab({
       preferred: { daemon: preferredDaemon, web: preferredWeb },
       at: new Date().toISOString()
     };
-    writePorts(join(labRoot, '.agent-state', 'dev-lab.ports.json'), portsInfo);
-    log.log('');
-    log.log('[dev-lab] ────────────────────────────────────────');
-    log.log(`[dev-lab] Agent Lab  → ${portsInfo.labUrl}`);
-    log.log(`[dev-lab] Daemon API → ${portsInfo.daemonUrl}`);
-    log.log('[dev-lab] ports file → .agent-state/dev-lab.ports.json');
-    log.log('[dev-lab] ────────────────────────────────────────');
-    log.log('');
     const childEnv = sanitizeScriptEnv({
       ...env,
       RAW_AGENT_DAEMON_PORT: String(daemonPort),
@@ -78,6 +70,17 @@ export async function launchDevLab({
     });
     const httpsAbort = new AbortController();
     let output = '';
+    const publishPorts = () => {
+      portsInfo.at = new Date().toISOString();
+      writePorts(join(labRoot, '.agent-state', 'dev-lab.ports.json'), portsInfo);
+      log.log('');
+      log.log('[dev-lab] ────────────────────────────────────────');
+      log.log(`[dev-lab] Agent Lab  → ${portsInfo.labUrl}`);
+      log.log(`[dev-lab] Daemon API → ${portsInfo.daemonUrl}`);
+      log.log('[dev-lab] ports file → .agent-state/dev-lab.ports.json');
+      log.log('[dev-lab] ────────────────────────────────────────');
+      log.log('');
+    };
     const code = await run({
       cwd: labRoot,
       build: compiled ? undefined : { name: 'compile', command: resolveBin('pnpm'), args: ['exec', 'tsc', '-b', 'packages/core', 'apps/daemon'] },
@@ -85,7 +88,10 @@ export async function launchDevLab({
         { name: 'daemon', command: process.execPath, args: ['apps/daemon/dist/server.js'], env: childEnv },
         { name: 'web', command: resolveBin('pnpm'), args: ['--filter', '@ppeng/agent-lab-web', 'run', 'dev', '-p', String(webPort), '-H', devWebHost(labRoot)], env: childEnv }
       ],
-      onReady: () => { void syncDevHttps({ root: labRoot, webPort, signal: httpsAbort.signal }); },
+      onReady: () => {
+        publishPorts();
+        void syncDevHttps({ root: labRoot, webPort, signal: httpsAbort.signal });
+      },
       onStop: () => httpsAbort.abort(),
       onOutput: (_name, chunk) => { output += chunk; }
     });
