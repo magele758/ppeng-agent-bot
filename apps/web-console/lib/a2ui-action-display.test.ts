@@ -76,9 +76,12 @@ test('本地草稿读写清除按会话与卡片隔离 [AC:a2ui-drafts-snapshots
   }
 });
 
-test('表单快照超过上限时按字段丢弃超长项 [AC:a2ui-drafts-snapshots-charts#AC-2]', () => {
+test('表单快照超过上限时按字段丢弃超长项并保留嵌套有效兄弟字段 [AC:a2ui-drafts-snapshots-charts#AC-2]', () => {
   const model = { small: 'ok', huge: 'x'.repeat(10_000), tail: 1 };
   const bounded = boundClientFormState(model, 200);
   assert.deepEqual(bounded, { small: 'ok', tail: 1 });
   assert.deepEqual(boundClientFormState({ a: 1 }), { a: 1 });
+
+  const nested = { fields: { owner: 'submitted', hugeNote: '表'.repeat(4000), region: 'west' } };
+  assert.deepEqual(boundClientFormState(nested, 200), { fields: { owner: 'submitted', region: 'west' } });
 });

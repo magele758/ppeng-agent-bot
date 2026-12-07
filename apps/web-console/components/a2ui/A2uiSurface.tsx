@@ -50,10 +50,10 @@ function applyPointer(prev: Record<string, unknown>, path: string, value: unknow
   return (updated && typeof updated === 'object' ? updated : prev) as Record<string, unknown>;
 }
 
-async function sendDraft(sessionId: string, payload: SurfaceDraftPayload): Promise<void> {
+async function sendDraft(sessionId: string, payload: SurfaceDraftPayload, signal: AbortSignal): Promise<void> {
   try {
     const mod = await import('./actions');
-    await mod.putA2uiDraft(sessionId, payload);
+    await mod.putA2uiDraft(sessionId, payload, signal);
   } catch {
     // Best-effort: the local draft already survives a refresh.
   }
@@ -61,35 +61,55 @@ async function sendDraft(sessionId: string, payload: SurfaceDraftPayload): Promi
 
 function scheduleDraftPut(
   prev: ReturnType<typeof setTimeout> | undefined,
+  abortRef: { current: AbortController | undefined },
   sessionId: string,
   payload: SurfaceDraftPayload
 ): ReturnType<typeof setTimeout> {
   if (prev) clearTimeout(prev);
-  return setTimeout(() => void sendDraft(sessionId, payload), DRAFT_DEBOUNCE_MS);
+  return setTimeout(() => {
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    void sendDraft(sessionId, payload, ctrl.signal);
+  }, DRAFT_DEBOUNCE_MS);
 }
 
 /** Local data model with draft restore (on mount / revision change) and debounced persistence. */
 function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A2uiDraft) {
   const { surfaceId, dataRevision } = state;
+  const [actionRevOffset, setActionRevOffset] = useState(0);
+  const effectiveRevision = dataRevision + actionRevOffset;
   const [dataModel, setDataModel] = useState(() => resolveFor(sessionId, state, serverDraft));
   const dirty = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const inflightAbort = useRef<AbortController | undefined>(undefined);
 
   // Re-sync when the server pushes a new frame; keeps an unsubmitted draft of the same revision.
   useEffect(() => {
     dirty.current = false;
+    setActionRevOffset(0);
     setDataModel(resolveFor(sessionId, state, serverDraft));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.dataModel, dataRevision, sessionId, surfaceId, serverDraft]);
 
   useEffect(() => {
     if (!dirty.current) return;
-    writeLocalA2uiDraft(sessionId, surfaceId, dataRevision, dataModel);
-    timer.current = scheduleDraftPut(timer.current, sessionId, { surfaceId, dataRevision, dataModel });
+    writeLocalA2uiDraft(sessionId, surfaceId, effectiveRevision, dataModel);
+    timer.current = scheduleDraftPut(timer.current, inflightAbort, sessionId, {
+      surfaceId,
+      dataRevision: effectiveRevision,
+      dataModel
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dataModel]);
 
-  useEffect(() => () => clearTimeout(timer.current), []);
+  useEffect(
+    () => () => {
+      clearTimeout(timer.current);
+      inflightAbort.current?.abort();
+    },
+    []
+  );
 
   const setAt = useCallback((path: string, value: unknown) => {
     dirty.current = true;
@@ -98,8 +118,10 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
 
   const markSubmitted = useCallback(() => {
     clearTimeout(timer.current);
+    inflightAbort.current?.abort();
     dirty.current = false;
     clearLocalA2uiDraft(sessionId, surfaceId);
+    setActionRevOffset((n) => n + 1);
   }, [sessionId, surfaceId]);
 
   return { dataModel, setAt, markSubmitted };

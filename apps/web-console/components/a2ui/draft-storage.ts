@@ -80,22 +80,48 @@ export function resolveSurfaceDataModel(
   return draftModelFor(localDraft, dataRevision) ?? draftModelFor(serverDraft, dataRevision) ?? stateDataModel;
 }
 
-function entryBytes(key: string, value: unknown): number {
-  return JSON.stringify(key).length + (JSON.stringify(value) ?? '').length + 2;
+const utf8 = new TextEncoder();
+
+function jsonUtf8Bytes(value: unknown): number {
+  const encoded = JSON.stringify(value);
+  return encoded === undefined ? Infinity : utf8.encode(encoded).length;
 }
 
-/** Keep top-level fields while the serialized snapshot stays within `maxBytes`. */
+function isNonEmptyPrunedObject(raw: unknown, fitted: unknown): boolean {
+  if (!isRecord(raw) || !isRecord(fitted)) return false;
+  return Object.keys(raw).length > 0 && Object.keys(fitted).length === 0;
+}
+
+function fitEntryValue(
+  out: Record<string, unknown>,
+  key: string,
+  value: unknown,
+  maxBytes: number,
+  wrap: (node: Record<string, unknown>) => Record<string, unknown>
+): unknown {
+  if (!isRecord(value)) return value;
+  return fitNestedRecord(value, maxBytes, (child) => wrap({ ...out, [key]: child }));
+}
+
+function fitNestedRecord(
+  current: Record<string, unknown>,
+  maxBytes: number,
+  wrap: (node: Record<string, unknown>) => Record<string, unknown>
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(current)) {
+    const nextVal = fitEntryValue(out, key, value, maxBytes, wrap);
+    if (isNonEmptyPrunedObject(value, nextVal)) continue;
+    const candidate = { ...out, [key]: nextVal };
+    if (jsonUtf8Bytes(wrap(candidate)) <= maxBytes) out[key] = nextVal;
+  }
+  return out;
+}
+
+/** Keep valid leaf fields while the serialized snapshot stays within `maxBytes`. */
 export function boundClientFormState(
   dataModel: Record<string, unknown>,
   maxBytes = FORM_STATE_MAX_BYTES
 ): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  let used = 2;
-  for (const [key, value] of Object.entries(dataModel)) {
-    const cost = entryBytes(key, value);
-    if (used + cost > maxBytes) continue;
-    out[key] = value;
-    used += cost;
-  }
-  return out;
+  return fitNestedRecord(dataModel, maxBytes, (node) => node);
 }

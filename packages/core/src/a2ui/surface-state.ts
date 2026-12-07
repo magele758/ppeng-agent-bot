@@ -332,7 +332,8 @@ export function foldSessionA2uiSurfaces(
 
 export function recordSessionA2uiDraft(
   metadata: JsonObject,
-  input: { surfaceId: string; dataRevision: number; dataModel: JsonObject }
+  input: { surfaceId: string; dataRevision: number; dataModel: JsonObject },
+  messages: readonly SessionMessage[] = []
 ): JsonObject {
   const surfaceId = stringValue(input.surfaceId);
   const { dataRevision, dataModel } = input;
@@ -348,9 +349,18 @@ export function recordSessionA2uiDraft(
   if (!serialized || Buffer.byteLength(serialized) > MAX_A2UI_DRAFT_BYTES) {
     throw new A2uiActionValidationError(`draft dataModel exceeds ${MAX_A2UI_DRAFT_BYTES} bytes`);
   }
-  const drafts = readDrafts(metadata);
-  putRecent(drafts, surfaceId, { dataRevision, dataModel: JSON.parse(serialized), updatedAt: new Date().toISOString() });
-  return { ...metadata, ...draftMetadata(drafts) };
+  const synced = messages.length > 0 ? replaySessionA2uiMetadata(metadata, messages) : metadata;
+  const state = readState(synced);
+  const active = state.active.get(surfaceId);
+  if (state.closed.has(surfaceId) || (active && dataRevision < active.dataRevision)) {
+    return synced;
+  }
+  putRecent(state.drafts, surfaceId, {
+    dataRevision,
+    dataModel: JSON.parse(serialized),
+    updatedAt: new Date().toISOString()
+  });
+  return { ...synced, ...draftMetadata(state.drafts) };
 }
 
 function declaresAction(component: A2uiComponent, name: string): boolean {
@@ -487,10 +497,24 @@ export function validateAndBoundA2uiAction(input: {
 
   const payload = boundAction(surfaceId, name, body);
   let nextMetadata = metadata;
-  if (stored && (isObject(body.dataModel) || isObject(body.formState))) {
-    const rawPatch = overlayModel(objectOrEmpty(body.dataModel), objectOrEmpty(body.formState));
-    const merged = mergeUntruncatedLeaves(stored.dataModel, rawPatch, MAX_A2UI_DRAFT_BYTES);
-    putRecentSurface(state, surfaceId, { ...stored, dataModel: JSON.parse(JSON.stringify(merged)) });
+  if (stored) {
+    const nextDataModel =
+      isObject(body.dataModel) || isObject(body.formState)
+        ? JSON.parse(
+            JSON.stringify(
+              mergeUntruncatedLeaves(
+                stored.dataModel,
+                overlayModel(objectOrEmpty(body.dataModel), objectOrEmpty(body.formState)),
+                MAX_A2UI_DRAFT_BYTES
+              )
+            )
+          )
+        : stored.dataModel;
+    putRecentSurface(state, surfaceId, {
+      ...stored,
+      dataModel: nextDataModel,
+      dataRevision: stored.dataRevision + 1
+    });
     nextMetadata = { ...nextMetadata, ...surfaceMetadata(state.active) };
     if (state.drafts.delete(surfaceId)) nextMetadata = { ...nextMetadata, ...draftMetadata(state.drafts) };
   } else if (state.drafts.delete(surfaceId)) {

@@ -684,11 +684,13 @@ function withSessionA2uiTx<T>(
 }
 
 function recordA2uiDraftOrThrow(
+  runtime: RawAgentRuntime,
+  id: string,
   metadata: Record<string, unknown>,
   input: ReturnType<typeof a2uiDraftInput>
 ): Record<string, unknown> {
   try {
-    return recordSessionA2uiDraft(metadata, input);
+    return recordSessionA2uiDraft(metadata, input, runtime.getSessionMessages(id));
   } catch (error) {
     if (error instanceof A2uiActionValidationError) throw new ValidationError(error.message);
     throw error;
@@ -1244,7 +1246,7 @@ export function sessionsRoutes(runtime: RawAgentRuntime): RouteSpec[] {
           throw new ValidationError('surfaceId and integer dataRevision are required');
         }
         withSessionA2uiTx(runtime, id, (latest) => ({
-          nextMetadata: recordA2uiDraftOrThrow(latest.metadata ?? {}, input),
+          nextMetadata: recordA2uiDraftOrThrow(runtime, id, latest.metadata ?? {}, input),
           result: undefined
         }));
         json(response, 200, { ok: true, surfaceId: input.surfaceId, dataRevision: input.dataRevision });

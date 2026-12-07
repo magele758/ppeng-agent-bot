@@ -181,3 +181,46 @@ test('并发草稿 PUT 不丢失彼此更新且拒绝非对象 dataModel [AC:a2u
     await h.close();
   }
 });
+
+test('动作提交推进 revision 后迟到的旧草稿 PUT 不回滚已提交值 [AC:a2ui-drafts-snapshots-charts#AC-1]', async () => {
+  const h = await boot();
+  try {
+    h.runtime.store.appendMessage(h.session.id, 'tool', [
+      {
+        type: 'surface_update',
+        surfaceId: 's1',
+        catalogId: 'https://ppeng.dev/agent-core/a2ui/v1',
+        messages: [
+          { version: 'v0.9', createSurface: { surfaceId: 's1', catalogId: 'https://ppeng.dev/agent-core/v1' } },
+          {
+            version: 'v0.9',
+            updateComponents: {
+              surfaceId: 's1',
+              components: [{ id: 'btn', component: 'Button', child: 'lbl', action: { event: { name: 'todo.save' } } }]
+            }
+          },
+          { version: 'v0.9', updateDataModel: { surfaceId: 's1', value: { title: '初值' } } }
+        ]
+      }
+    ]);
+    const act = await h.call('POST', `/api/sessions/${h.session.id}/a2ui/action`, {
+      surfaceId: 's1',
+      name: 'todo.save',
+      formState: { title: '已提交' },
+      autoRun: false
+    });
+    assert.equal(act.status, 200);
+    const lateDraft = await h.call('PUT', `/api/sessions/${h.session.id}/a2ui/draft`, {
+      surfaceId: 's1',
+      dataRevision: 1,
+      dataModel: { title: '迟到旧草稿' }
+    });
+    assert.equal(lateDraft.status, 200);
+    const meta = h.runtime.getSession(h.session.id)?.metadata as Record<string, any>;
+    assert.equal(meta?.a2uiDrafts?.s1, undefined);
+    assert.equal(meta?.a2uiSurfaces?.s1?.dataRevision, 2);
+    assert.deepEqual(meta?.a2uiSurfaces?.s1?.dataModel, { title: '已提交' });
+  } finally {
+    await h.close();
+  }
+});

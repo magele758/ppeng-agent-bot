@@ -7,6 +7,7 @@
 
 import { setAtPointer } from './bindings';
 import type {
+  A2uiComponent,
   A2uiMessage,
   SurfaceState,
   CreateSurfaceMessage,
@@ -28,62 +29,85 @@ function isDelete(m: A2uiMessage): m is DeleteSurfaceMessage {
   return 'deleteSurface' in m;
 }
 
+function createInitialSurface(cs: CreateSurfaceMessage['createSurface']): SurfaceState {
+  return {
+    surfaceId: cs.surfaceId,
+    catalogId: cs.catalogId,
+    components: new Map(),
+    dataModel: {},
+    theme: cs.theme,
+    sendDataModel: cs.sendDataModel === true,
+    dataRevision: 0,
+    deleted: false
+  };
+}
+
+function mergeComponents(
+  prev: Map<string, A2uiComponent>,
+  items: A2uiComponent[]
+): Map<string, A2uiComponent> {
+  const components = new Map(prev);
+  for (const item of items) {
+    if (item && typeof item.id === 'string') components.set(item.id, item);
+  }
+  return components;
+}
+
+function asObjectRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+}
+
+function computeNextDataModel(
+  prev: Record<string, unknown>,
+  path: string | undefined,
+  value: unknown
+): Record<string, unknown> {
+  if (!path || path === '/') return asObjectRecord(value);
+  return asObjectRecord(setAtPointer(prev, path, value));
+}
+
+function applyUpdateComponents(
+  state: Map<string, SurfaceState>,
+  uc: UpdateComponentsMessage['updateComponents']
+): Map<string, SurfaceState> {
+  const surface = state.get(uc.surfaceId);
+  if (!surface) return state;
+  const next = new Map(state);
+  next.set(uc.surfaceId, { ...surface, components: mergeComponents(surface.components, uc.components) });
+  return next;
+}
+
+function applyUpdateDataModel(
+  state: Map<string, SurfaceState>,
+  ud: UpdateDataModelMessage['updateDataModel']
+): Map<string, SurfaceState> {
+  const surface = state.get(ud.surfaceId);
+  if (!surface) return state;
+  const next = new Map(state);
+  next.set(ud.surfaceId, {
+    ...surface,
+    dataModel: computeNextDataModel(surface.dataModel, ud.path, ud.value),
+    dataRevision: surface.dataRevision + 1
+  });
+  return next;
+}
+
 export function applyA2uiMessage(
   state: Map<string, SurfaceState>,
   message: A2uiMessage
 ): Map<string, SurfaceState> {
-  // Treat the map as immutable for React's referential-equality renders.
-  const next = new Map(state);
   if (isCreate(message)) {
-    const cs = message.createSurface;
-    next.set(cs.surfaceId, {
-      surfaceId: cs.surfaceId,
-      catalogId: cs.catalogId,
-      components: new Map(),
-      dataModel: {},
-      theme: cs.theme,
-      sendDataModel: cs.sendDataModel === true,
-      dataRevision: 0,
-      deleted: false
-    });
+    const next = new Map(state);
+    next.set(message.createSurface.surfaceId, createInitialSurface(message.createSurface));
     return next;
   }
   if (isDelete(message)) {
+    const next = new Map(state);
     next.delete(message.deleteSurface.surfaceId);
     return next;
   }
-  if (isUpdate(message)) {
-    const uc = message.updateComponents;
-    const surface = next.get(uc.surfaceId);
-    if (!surface) return state;
-    const components = new Map(surface.components);
-    for (const c of uc.components) {
-      if (c && typeof c.id === 'string') {
-        components.set(c.id, c);
-      }
-    }
-    next.set(uc.surfaceId, { ...surface, components });
-    return next;
-  }
-  if (isData(message)) {
-    const ud = message.updateDataModel;
-    const surface = next.get(ud.surfaceId);
-    if (!surface) return state;
-    const path = ud.path && ud.path !== '/' ? ud.path : '/';
-    let dataModel: Record<string, unknown>;
-    if (path === '/') {
-      dataModel = (ud.value && typeof ud.value === 'object'
-        ? (ud.value as Record<string, unknown>)
-        : {}) as Record<string, unknown>;
-    } else {
-      const updated = setAtPointer(surface.dataModel, path, ud.value);
-      dataModel = (updated && typeof updated === 'object'
-        ? (updated as Record<string, unknown>)
-        : {}) as Record<string, unknown>;
-    }
-    next.set(ud.surfaceId, { ...surface, dataModel, dataRevision: surface.dataRevision + 1 });
-    return next;
-  }
+  if (isUpdate(message)) return applyUpdateComponents(state, message.updateComponents);
+  if (isData(message)) return applyUpdateDataModel(state, message.updateDataModel);
   return state;
 }
 

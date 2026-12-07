@@ -254,7 +254,7 @@ test('prepare-view persists canonical state before compaction and does not repla
   ]);
   assert.match(lastText(compacted.at(-1)), /"owner":"submitted"/);
   assert.match(lastText(compacted.at(-1)), /"sales":60/);
-  assert.equal(store.getSession(session.id).metadata.a2uiSurfaces[surfaceId].dataRevision, 2);
+  assert.equal(store.getSession(session.id).metadata.a2uiSurfaces[surfaceId].dataRevision, 3);
 
   const deleted = seq(7, 'tool',
     { type: 'tool_result', toolCallId: 'delete', name: 'a2ui_delete_surface', ok: true, content: 'Dismissed' },
@@ -355,4 +355,13 @@ test('unknown or evicted surface fails closed once session has A2UI history and 
     }),
     A2uiActionValidationError
   );
+
+  // Late in-flight draft PUT for pre-action dataRevision=1 cannot overwrite post-action submitted value (dataRevision=2)
+  const lateDraftMeta = recordSessionA2uiDraft(nextMetadata, {
+    surfaceId,
+    dataRevision: 1,
+    dataModel: { fields: { owner: 'stale-in-flight-draft' } }
+  });
+  assert.equal(lateDraftMeta.a2uiDrafts?.[surfaceId], undefined);
+  assert.equal(active(lateDraftMeta).dataModel.fields.owner, huge);
 });

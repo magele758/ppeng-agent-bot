@@ -25,6 +25,7 @@
  */
 
 import { createContext, useContext, useMemo, type ReactNode } from 'react';
+import { parseA2uiActionBubble } from '@/lib/a2ui-action-display';
 import type { ChatMessage, MessagePart } from '@/lib/types';
 import { applyA2uiMessage } from './fold';
 import type { A2uiMessage, SurfaceState } from './types';
@@ -52,20 +53,54 @@ export function surfacePartKey(msgIdx: number, partIdx: number): string {
   return `m${msgIdx}-p${partIdx}`;
 }
 
+function applySurfaceUpdatePart(
+  states: Map<string, SurfaceState>,
+  latestKey: Map<string, string>,
+  part: Extract<MessagePart, { type: 'surface_update' }>,
+  key: string
+): Map<string, SurfaceState> {
+  let next = states;
+  const envelopes = (part.messages ?? []) as A2uiMessage[];
+  for (const env of envelopes) next = applyA2uiMessage(next, env);
+  latestKey.set(part.surfaceId, key);
+  return next;
+}
+
+function applyUserActionBump(states: Map<string, SurfaceState>, text: string): Map<string, SurfaceState> {
+  const bubble = parseA2uiActionBubble(text);
+  const surface = bubble ? states.get(bubble.surfaceId) : undefined;
+  if (!surface) return states;
+  const next = new Map(states);
+  next.set(surface.surfaceId, { ...surface, dataRevision: surface.dataRevision + 1 });
+  return next;
+}
+
+function applyMessageParts(
+  states: Map<string, SurfaceState>,
+  latestKey: Map<string, string>,
+  role: string,
+  parts: MessagePart[],
+  msgIdx: number
+): Map<string, SurfaceState> {
+  let next = states;
+  for (let pi = 0; pi < parts.length; pi += 1) {
+    const part = parts[pi];
+    if (part.type === 'surface_update') {
+      next = applySurfaceUpdatePart(next, latestKey, part, surfacePartKey(msgIdx, pi));
+    } else if (role === 'user' && part.type === 'text') {
+      next = applyUserActionBump(next, part.text);
+    }
+  }
+  return next;
+}
+
 export function buildSurfaceContext(messages: ChatMessage[]): SurfaceContextValue {
   let states = new Map<string, SurfaceState>();
   const latestKey = new Map<string, string>();
   for (let mi = 0; mi < messages.length; mi += 1) {
-    const parts = (messages[mi]?.parts ?? []) as MessagePart[];
-    for (let pi = 0; pi < parts.length; pi += 1) {
-      const part = parts[pi];
-      if (part?.type !== 'surface_update') continue;
-      const envelopes = (part.messages ?? []) as A2uiMessage[];
-      for (const env of envelopes) {
-        states = applyA2uiMessage(states, env);
-      }
-      latestKey.set(part.surfaceId, surfacePartKey(mi, pi));
-    }
+    const msg = messages[mi];
+    if (!msg?.parts) continue;
+    states = applyMessageParts(states, latestKey, msg.role, msg.parts as MessagePart[], mi);
   }
   return { states, latestKey };
 }

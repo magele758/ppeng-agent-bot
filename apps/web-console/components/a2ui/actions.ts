@@ -9,10 +9,15 @@ export async function postA2uiAction(sessionId: string, payload: ActionPayload):
   });
 }
 
-export async function putA2uiDraft(sessionId: string, payload: SurfaceDraftPayload): Promise<void> {
+export async function putA2uiDraft(
+  sessionId: string,
+  payload: SurfaceDraftPayload,
+  signal?: AbortSignal
+): Promise<void> {
   await api(`/api/sessions/${encodeURIComponent(sessionId)}/a2ui/draft`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload)
+    body: JSON.stringify(payload),
+    ...(signal ? { signal } : {})
   });
 }
