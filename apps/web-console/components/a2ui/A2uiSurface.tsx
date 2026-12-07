@@ -263,9 +263,10 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
   }, []);
 
   const persistDraftAt = useCallback(
-    (rev: number, model: Record<string, unknown>) => {
+    (rev: number, model: Record<string, unknown>, baseOverride?: Record<string, unknown>) => {
       writeLocalA2uiDraft(sessionId, surfaceId, rev, model, generation);
-      const payload = draftPayload(surfaceId, rev, generation, model, baseModelRef.current);
+      const base = baseOverride ?? baseModelRef.current;
+      const payload = draftPayload(surfaceId, rev, generation, model, base);
       timer.current = scheduleDraftPut(timer.current, inflightAbort, sessionId, payload);
     },
     [generation, sessionId, surfaceId]
@@ -274,11 +275,12 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
   const settlePostSuccess = useCallback(
     (nextRev: number, editedDuringFlight: boolean, snapshotModel: Record<string, unknown>) => {
       submittedRef.current = { rev: nextRev, gen: generation, model: snapshotModel };
+      baseModelRef.current = snapshotModel;
       setFloorRev((prev) => Math.max(prev, nextRev));
       if (editedDuringFlight) {
         dirty.current = true;
         setDataModel(userEditedModelRef.current);
-        persistDraftAt(Math.max(stateRevRef.current, nextRev), userEditedModelRef.current);
+        persistDraftAt(Math.max(stateRevRef.current, nextRev), userEditedModelRef.current, snapshotModel);
         return;
       }
       dirty.current = false;

@@ -575,4 +575,41 @@ test('svg geometry stays finite for zero, single-point, and flat series [AC:a2ui
   const revertedToOld = { bio: 'old-transcript-val' };
   const revertPatch = boundClientFormState(revertedToOld, undefined, authoritative10k);
   assert.deepEqual(revertPatch, { bio: 'old-transcript-val' });
+
+  // Combined action where dataModel has a keep marker on a cell and formState replaces that cell with an object
+  const combinedCellCtx = buildSurfaceContext([
+    {
+      role: 'tool',
+      parts: [{
+        type: 'surface_update',
+        surfaceId: 'comb1',
+        messages: [
+          { version: 'v0.9', createSurface: { surfaceId: 'comb1', catalogId: 'cat' } },
+          {
+            version: 'v0.9',
+            updateDataModel: {
+              surfaceId: 'comb1',
+              value: { matrix: [[{ label: 'old-0-0', qty: 1 }, { label: 'old-0-1', qty: 2 }]] }
+            }
+          }
+        ]
+      }]
+    },
+    {
+      role: 'user',
+      parts: [{
+        type: 'text',
+        text: `[a2ui:action comb.save] ${JSON.stringify({
+          surfaceId: 'comb1',
+          name: 'comb.save',
+          context: {},
+          dataModel: { matrix: [[{ $a2uiKeep: 1 }, { $a2uiKeep: 1 }]] },
+          formState: { matrix: [[{ $a2uiKeep: 1 }, { label: 'replaced-0-1', qty: 9 }]] }
+        })}`
+      }]
+    }
+  ]);
+  const combMatrix = (combinedCellCtx.states.get('comb1')?.dataModel?.matrix ?? []) as Array<Array<Record<string, unknown>>>;
+  assert.deepEqual(combMatrix[0]?.[0], { label: 'old-0-0', qty: 1 });
+  assert.deepEqual(combMatrix[0]?.[1], { label: 'replaced-0-1', qty: 9 });
 });

@@ -160,9 +160,13 @@ function mergePatchArray(prev: unknown[], next: unknown[]): unknown[] {
   return next.map((item, idx) => (idx < prev.length ? mergePatchValue(prev[idx], item) : item));
 }
 
+function isPlainNonKeep(value: unknown): value is Record<string, unknown> {
+  return isPlainObj(value) && !isKeepMarker(value);
+}
+
 function mergePatchObj(prev: unknown, val: Record<string, unknown>): unknown {
   if (isKeepMarker(val)) return prev === undefined ? val : prev;
-  return isPlainObj(prev) ? mergeActionPatches(prev, val) : val;
+  return isPlainNonKeep(prev) ? mergeActionPatches(prev, val) : val;
 }
 
 function mergePatchValue(prev: unknown, val: unknown): unknown {
