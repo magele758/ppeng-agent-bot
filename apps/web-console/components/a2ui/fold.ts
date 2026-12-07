@@ -81,7 +81,7 @@ export function applyA2uiMessage(
         ? (updated as Record<string, unknown>)
         : {}) as Record<string, unknown>;
     }
-    next.set(ud.surfaceId, { ...surface, dataModel });
+    next.set(ud.surfaceId, { ...surface, dataModel, dataRevision: surface.dataRevision + 1 });
     return next;
   }
   return state;

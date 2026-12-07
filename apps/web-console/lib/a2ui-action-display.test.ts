@@ -1,0 +1,84 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { parseA2uiActionBubble } from './a2ui-action-display.ts';
+import {
+  boundClientFormState,
+  clearLocalA2uiDraft,
+  draftStorageKey,
+  readLocalA2uiDraft,
+  resolveSurfaceDataModel,
+  writeLocalA2uiDraft
+} from '../components/a2ui/draft-storage.ts';
+
+const msg = (name: string, payload: Record<string, unknown>) => `[a2ui:action ${name}] ${JSON.stringify({ name, ...payload })}`;
+
+test('动作消息解析为干净展示模型，优先 formState [AC:a2ui-drafts-snapshots-charts#AC-2]', () => {
+  const bubble = parseA2uiActionBubble(
+    msg('todo.save', { surfaceId: 's1', label: '保存', context: { a: 1 }, formState: { title: '买菜', n: 2 } })
+  );
+  assert.equal(bubble?.name, 'todo.save');
+  assert.equal(bubble?.label, '保存');
+  assert.equal(bubble?.surfaceId, 's1');
+  assert.deepEqual(bubble?.submittedFields, [
+    { key: 'title', value: '买菜' },
+    { key: 'n', value: '2' }
+  ]);
+  assert.equal(bubble?.truncated, false);
+});
+
+test('无 formState 时回退 context；无 label 不带 label [AC:a2ui-drafts-snapshots-charts#AC-2]', () => {
+  const bubble = parseA2uiActionBubble(msg('approval.approve', { surfaceId: 's', context: { approvalId: 'x' } }));
+  assert.equal(bubble?.label, undefined);
+  assert.deepEqual(bubble?.submittedFields, [{ key: 'approvalId', value: 'x' }]);
+});
+
+test('超长字段摘要截断并识别 truncated 标记 [AC:a2ui-drafts-snapshots-charts#AC-2]', () => {
+  const bubble = parseA2uiActionBubble(
+    msg('go', { surfaceId: 's', context: {}, formState: { big: 'x'.repeat(500) }, truncated: true })
+  );
+  assert.equal(bubble?.truncated, true);
+  assert.ok((bubble?.submittedFields[0]?.value.length ?? 0) <= 201);
+});
+
+test('普通文本与坏 JSON 不识别 [AC:a2ui-drafts-snapshots-charts#AC-2]', () => {
+  assert.equal(parseA2uiActionBubble('你好'), undefined);
+  assert.equal(parseA2uiActionBubble('[a2ui:action x] {oops'), undefined);
+  assert.equal(parseA2uiActionBubble('[a2ui:action x] []'), undefined);
+});
+
+test('同版本草稿恢复，服务端新版本淘汰旧草稿 [AC:a2ui-drafts-snapshots-charts#AC-1]', () => {
+  const server = { title: '服务端' };
+  const draft = { dataRevision: 1, dataModel: { title: '草稿' } };
+  assert.deepEqual(resolveSurfaceDataModel(server, 1, draft), draft.dataModel);
+  assert.deepEqual(resolveSurfaceDataModel(server, 2, draft), server);
+  assert.deepEqual(resolveSurfaceDataModel(server, 1, undefined, draft), draft.dataModel);
+  assert.deepEqual(resolveSurfaceDataModel(server, 1), server);
+});
+
+test('本地草稿读写清除按会话与卡片隔离 [AC:a2ui-drafts-snapshots-charts#AC-1]', () => {
+  const store = new Map<string, string>();
+  const fake = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, v),
+    removeItem: (k: string) => void store.delete(k)
+  };
+  Object.defineProperty(globalThis, 'localStorage', { value: fake, configurable: true });
+  try {
+    writeLocalA2uiDraft('sess', 'surf', 3, { a: 'x' });
+    assert.deepEqual(readLocalA2uiDraft('sess', 'surf'), { dataRevision: 3, dataModel: { a: 'x' } });
+    assert.equal(readLocalA2uiDraft('sess', 'other'), undefined);
+    store.set(draftStorageKey('sess', 'bad'), '{"dataRevision":"x"}');
+    assert.equal(readLocalA2uiDraft('sess', 'bad'), undefined);
+    clearLocalA2uiDraft('sess', 'surf');
+    assert.equal(readLocalA2uiDraft('sess', 'surf'), undefined);
+  } finally {
+    Reflect.deleteProperty(globalThis, 'localStorage');
+  }
+});
+
+test('表单快照超过上限时按字段丢弃超长项 [AC:a2ui-drafts-snapshots-charts#AC-2]', () => {
+  const model = { small: 'ok', huge: 'x'.repeat(10_000), tail: 1 };
+  const bounded = boundClientFormState(model, 200);
+  assert.deepEqual(bounded, { small: 'ok', tail: 1 });
+  assert.deepEqual(boundClientFormState({ a: 1 }), { a: 1 });
+});

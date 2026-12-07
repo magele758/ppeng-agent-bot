@@ -266,6 +266,7 @@ export function buildRoutePolicy(l: OwnerLookups): Map<string, RouteAccess> {
     ['PATCH /api/sessions/:id/steer/:itemId', session],
     ['DELETE /api/sessions/:id/steer/:itemId', session],
     ['POST /api/sessions/:id/a2ui/action', session],
+    ['PUT /api/sessions/:id/a2ui/draft', session],
     ['POST /api/sessions/:id/images/ingest-base64', session],
     ['POST /api/sessions/:id/images/fetch-url', session],
     ['GET /api/sessions/:id/images/:assetId', session],
