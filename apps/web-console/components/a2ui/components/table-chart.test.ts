@@ -1341,6 +1341,149 @@ test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive wid
     });
     assert.equal(persistedPutsF2.length, 1);
     assert.deepEqual(persistedPutsF2[0]?.patch, { note: 'rebased-note' });
+
+    // Ordering G (Full syncSurfaceFrame React effect lifecycle):
+    // 1) Mount / Page refresh at rev 0, rev 1, and rev 2 (history rev 1 + GET /draft fetchedSurface rev 2) MUST restore localStorage draft without deleting it!
+    // 2) Post-settle re-render triggered by setFetchedSurface(rev 3) after Ordering F2 MUST keep the rebased rev 3 draft!
+    // 3) Assistant rev 4 push via syncSurfaceFrame supersedes rev 3 draft and prunes <= 3 from localStorage!
+    const syncSurfaceFrame = surfaceMod.syncSurfaceFrame as (deps: {
+      sessionId: string;
+      state: {
+        surfaceId: string;
+        catalogId: string;
+        components: Map<string, unknown>;
+        dataModel: Record<string, unknown>;
+        dataRevision: number;
+        generation?: number;
+      };
+      activeServerDraft: { dataRevision: number; generation?: number; dataModel: Record<string, unknown> } | undefined;
+      fetchedSurface: { dataRevision: number; generation: number; dataModel: Record<string, unknown> } | undefined;
+      tracker: ReturnType<typeof createDraftTracker>;
+      pendingSubmitRef: { current: { seqAtSubmit: number; targetRev: number; gen: number } | null };
+      submittedRef: { current: { rev: number; gen: number; model: Record<string, unknown> } | null };
+      baseModelRef: { current: Record<string, unknown> };
+      userEditedModelRef: { current: Record<string, unknown> };
+      unsubmittedOpsRef: { current: Array<{ path: string; value: unknown }> };
+      editMaxOwnRevRef: { current: number };
+      editSeqRef: { current: number };
+      dirtyRef: { current: boolean };
+      setDataModel: (m: Record<string, unknown>) => void;
+    }) => void;
+
+    // G1: Page refresh at rev 1 restores localStorage rev 1 draft
+    draftMod.writeLocalA2uiDraft('sess-g1', 'surf-g1', 1, { title: 'saved-before-refresh' }, 0);
+    let renderedG1: Record<string, unknown> = {};
+    syncSurfaceFrame({
+      sessionId: 'sess-g1',
+      state: { surfaceId: 'surf-g1', catalogId: 'cat', components: new Map(), dataModel: { title: 'server-v1' }, dataRevision: 1 },
+      activeServerDraft: undefined,
+      fetchedSurface: undefined,
+      tracker: createDraftTracker(1),
+      pendingSubmitRef: { current: null },
+      submittedRef: { current: null },
+      baseModelRef: { current: { title: 'server-v1' } },
+      userEditedModelRef: { current: { title: 'server-v1' } },
+      unsubmittedOpsRef: { current: [] },
+      editMaxOwnRevRef: { current: 1 },
+      editSeqRef: { current: 0 },
+      dirtyRef: { current: false },
+      setDataModel: (m) => {
+        renderedG1 = m;
+      }
+    });
+    assert.deepEqual(renderedG1, { title: 'saved-before-refresh' });
+    assert.deepEqual(draftMod.readLocalA2uiDraft('sess-g1', 'surf-g1'), {
+      dataRevision: 1,
+      dataModel: { title: 'saved-before-refresh' }
+    });
+
+    // G2: Page refresh after an earlier action committed rev 2 (history state.dataRevision is still 1, then GET /draft hydrates fetchedSurface rev 2)
+    draftMod.writeLocalA2uiDraft('sess-g2', 'surf-g2', 2, { title: 'rev2-draft-before-refresh' }, 0);
+    let renderedG2: Record<string, unknown> = {};
+    const trackerG2 = createDraftTracker(1);
+    const frameBaseG2 = {
+      sessionId: 'sess-g2',
+      state: { surfaceId: 'surf-g2', catalogId: 'cat', components: new Map(), dataModel: { title: 'history-v1' }, dataRevision: 1 },
+      activeServerDraft: undefined,
+      tracker: trackerG2,
+      pendingSubmitRef: { current: null },
+      submittedRef: { current: null },
+      baseModelRef: { current: { title: 'history-v1' } },
+      userEditedModelRef: { current: { title: 'history-v1' } },
+      unsubmittedOpsRef: { current: [] },
+      editMaxOwnRevRef: { current: 1 },
+      editSeqRef: { current: 0 },
+      dirtyRef: { current: false },
+      setDataModel: (m: Record<string, unknown>) => {
+        renderedG2 = m;
+      }
+    };
+    // Initial mount effect before GET /draft resolves
+    syncSurfaceFrame({ ...frameBaseG2, fetchedSurface: undefined });
+    assert.deepEqual(draftMod.readLocalA2uiDraft('sess-g2', 'surf-g2'), {
+      dataRevision: 2,
+      dataModel: { title: 'rev2-draft-before-refresh' }
+    });
+    // GET /draft resolves with remote.surface at rev 2
+    advanceSettledFloor(trackerG2, 2);
+    syncSurfaceFrame({
+      ...frameBaseG2,
+      fetchedSurface: { dataRevision: 2, generation: 0, dataModel: { title: 'committed-v2' } }
+    });
+    assert.deepEqual(renderedG2, { title: 'rev2-draft-before-refresh' });
+    assert.deepEqual(draftMod.readLocalA2uiDraft('sess-g2', 'surf-g2'), {
+      dataRevision: 2,
+      dataModel: { title: 'rev2-draft-before-refresh' }
+    });
+
+    // G3: Post-settle re-render after Ordering F2 (setFetchedSurface(rev 3) triggers syncSurfaceFrame with pendingSubmitRef.current === null)
+    syncSurfaceFrame({
+      sessionId: 'sess-f2',
+      state: { surfaceId: 'surf-f2', catalogId: 'cat', components: new Map(), dataModel: { status: 'pending', note: 'init' }, dataRevision: 1 },
+      activeServerDraft: undefined,
+      fetchedSurface: { dataRevision: 3, generation: 0, dataModel: { status: 'approved', note: 'sub2' } },
+      tracker: trackerF2,
+      pendingSubmitRef: pendingF2,
+      submittedRef: submittedF2,
+      baseModelRef: baseF2,
+      userEditedModelRef: editedF2,
+      unsubmittedOpsRef: opsF2,
+      editMaxOwnRevRef: editMaxF2,
+      editSeqRef: editSeqF2,
+      dirtyRef: dirtyF2,
+      setDataModel: (m) => {
+        renderedF2 = m;
+      }
+    });
+    assert.deepEqual(renderedF2, { status: 'approved', note: 'rebased-note' });
+    assert.equal(dirtyF2.current, true);
+    assert.deepEqual(draftMod.readLocalA2uiDraft('sess-f2', 'surf-f2'), {
+      dataRevision: 3,
+      dataModel: { status: 'approved', note: 'rebased-note' }
+    });
+
+    // G4: Assistant subsequently pushes rev 4 via SSE -> syncSurfaceFrame supersedes rev 3 draft and prunes localStorage!
+    syncSurfaceFrame({
+      sessionId: 'sess-f2',
+      state: { surfaceId: 'surf-f2', catalogId: 'cat', components: new Map(), dataModel: { status: 'closed', note: 'assistant-v4' }, dataRevision: 4 },
+      activeServerDraft: undefined,
+      fetchedSurface: { dataRevision: 3, generation: 0, dataModel: { status: 'approved', note: 'sub2' } },
+      tracker: trackerF2,
+      pendingSubmitRef: pendingF2,
+      submittedRef: submittedF2,
+      baseModelRef: baseF2,
+      userEditedModelRef: editedF2,
+      unsubmittedOpsRef: opsF2,
+      editMaxOwnRevRef: editMaxF2,
+      editSeqRef: editSeqF2,
+      dirtyRef: dirtyF2,
+      setDataModel: (m) => {
+        renderedF2 = m;
+      }
+    });
+    assert.deepEqual(renderedF2, { status: 'closed', note: 'assistant-v4' });
+    assert.equal(dirtyF2.current, false);
+    assert.equal(draftMod.readLocalA2uiDraft('sess-f2', 'surf-f2'), undefined);
   } finally {
     Reflect.deleteProperty(globalThis, 'localStorage');
   }

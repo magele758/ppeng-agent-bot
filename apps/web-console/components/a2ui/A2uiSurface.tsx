@@ -509,16 +509,6 @@ function finalizePostFailure(
   if (wasDirty && inFlight === 0) persistDraftAt(rev, snapshotModel);
 }
 
-function preserveInFlightEdit(
-  pending: PendingSubmit | null,
-  currentEditSeq: number,
-  dataRevision: number,
-  generation: number
-): boolean {
-  if (!pending || pending.gen !== generation) return false;
-  return currentEditSeq !== pending.seqAtSubmit && dataRevision <= pending.targetRev;
-}
-
 function effectiveDraftRevision(
   dataRevision: number,
   floorRev: number,
@@ -575,8 +565,24 @@ export interface TrackedSubmitContext {
   onFailure: (wasDirty: boolean, snapshotModel: Record<string, unknown>) => void;
 }
 
+function snapshotPointerOps(opsRef: { current: DraftPointerOp[] } | undefined): DraftPointerOp[] {
+  return opsRef ? [...opsRef.current] : [];
+}
+
 function clearSubmittedPointerOps(opsRef: { current: DraftPointerOp[] } | undefined): void {
   if (opsRef) opsRef.current = [];
+}
+
+function restoreFailedPointerOps(
+  ctx: TrackedSubmitContext,
+  priorOps: readonly DraftPointerOp[],
+  wasDirty: boolean
+): void {
+  if (!ctx.unsubmittedOpsRef || priorOps.length === 0) return;
+  let merged = [...priorOps];
+  for (const op of ctx.unsubmittedOpsRef.current) merged = recordDraftPointerOp(merged, op.path, op.value);
+  ctx.unsubmittedOpsRef.current = merged;
+  if (wasDirty) ctx.dirtyRef.current = true;
 }
 
 export async function executeTrackedActionSubmit(
@@ -587,14 +593,19 @@ export async function executeTrackedActionSubmit(
   const submitLife = ctx.lifeRef.current;
   if (submitLife <= 0) return;
   const wasDirty = ctx.dirtyRef.current;
+  const priorOps = snapshotPointerOps(ctx.unsubmittedOpsRef);
   beginTrackedSubmit(ctx.tracker, ctx.pendingSubmitRef, ctx.editSeqRef.current, ctx.authServerRef.current.rev, ctx.generation);
   clearSubmittedPointerOps(ctx.unsubmittedOpsRef);
   cancelPendingDraftPut(ctx.timer, ctx.inflightAbort);
   const outcome = await invokeTrackedAction(ctx.sendAction, ctx.sessionId, payload);
   if (!isLiveSubmitLife(ctx.lifeRef.current, submitLife)) return;
   decrementInFlight(ctx.tracker, ctx.pendingSubmitRef, !outcome.ok);
-  if (outcome.ok) ctx.onSuccess(snapshotModel, outcome.res);
-  else ctx.onFailure(wasDirty, snapshotModel);
+  if (outcome.ok) {
+    ctx.onSuccess(snapshotModel, outcome.res);
+    return;
+  }
+  restoreFailedPointerOps(ctx, priorOps, wasDirty);
+  ctx.onFailure(wasDirty, snapshotModel);
 }
 
 export interface PostSuccessSettleDeps {
@@ -648,6 +659,7 @@ export function settleTrackedPostSuccess(
   );
   deps.onFloorRev(settledRev);
   if (hasActiveUnsubmittedEdit(deps, server.rev, commitRev)) {
+    deps.editMaxOwnRevRef.current = Math.max(deps.editMaxOwnRevRef.current, settledRev);
     const rebased = replayDraftPointerOps(deps.baseModelRef.current, deps.unsubmittedOpsRef.current);
     deps.userEditedModelRef.current = rebased;
     finalizeEditedSuccess(
@@ -679,6 +691,91 @@ function maxIncomingServerRevision(
   fetchedSurface: RemoteA2uiSurfaceSnapshot | undefined
 ): number {
   return Math.max(dataRevision, fetchedSurface ? fetchedSurface.dataRevision : 0);
+}
+
+function remoteHydrationTargetRev(settledRev: number, remote: RemoteA2uiState | undefined): number {
+  const remoteRev = remote && remote.surface ? remote.surface.dataRevision : 0;
+  return Math.max(settledRev, remoteRev);
+}
+
+export interface SurfaceFrameSyncDeps {
+  sessionId: string;
+  state: SurfaceState;
+  activeServerDraft: A2uiDraft | undefined;
+  fetchedSurface: RemoteA2uiSurfaceSnapshot | undefined;
+  tracker: DraftTracker;
+  pendingSubmitRef: { current: PendingSubmit | null };
+  submittedRef: { current: { rev: number; gen: number; model: Record<string, unknown> } | null };
+  baseModelRef: { current: Record<string, unknown> };
+  userEditedModelRef: { current: Record<string, unknown> };
+  unsubmittedOpsRef: { current: DraftPointerOp[] };
+  editMaxOwnRevRef: { current: number };
+  editSeqRef: { current: number };
+  dirtyRef: { current: boolean };
+  setDataModel: (model: Record<string, unknown>) => void;
+}
+
+function allowedDirtyRevision(
+  tracker: DraftTracker,
+  editMaxOwnRev: number,
+  pending: PendingSubmit | null,
+  generation: number
+): number {
+  return Math.max(editMaxOwnRev, computeEditMaxOwnRev(tracker.settledRev, pending, generation));
+}
+
+export function shouldPreserveDirtyOnFrame(
+  deps: SurfaceFrameSyncDeps,
+  incomingRev: number,
+  generation: number
+): boolean {
+  if (!deps.dirtyRef.current || deps.unsubmittedOpsRef.current.length === 0) return false;
+  const allowed = allowedDirtyRevision(
+    deps.tracker,
+    deps.editMaxOwnRevRef.current,
+    deps.pendingSubmitRef.current,
+    generation
+  );
+  return incomingRev <= allowed;
+}
+
+function pruneStrictlyOlderLocalDraft(
+  sessionId: string,
+  surfaceId: string,
+  activeRev: number,
+  generation: number
+): void {
+  if (activeRev > 0) clearLocalA2uiDraftUpTo(sessionId, surfaceId, activeRev - 1, generation);
+}
+
+export function syncSurfaceFrame(deps: SurfaceFrameSyncDeps): void {
+  const generation = deps.state.generation ?? 0;
+  const picked = pickBaseModel(deps.state, deps.submittedRef.current, deps.fetchedSurface);
+  deps.baseModelRef.current = picked.base;
+  const incomingRev = Math.max(
+    maxIncomingServerRevision(deps.state.dataRevision, deps.fetchedSurface),
+    picked.rev
+  );
+  if (shouldPreserveDirtyOnFrame(deps, incomingRev, generation)) {
+    const rebased = replayDraftPointerOps(picked.base, deps.unsubmittedOpsRef.current);
+    deps.userEditedModelRef.current = rebased;
+    deps.setDataModel(rebased);
+    writeLocalA2uiDraft(deps.sessionId, deps.state.surfaceId, picked.rev, rebased, generation);
+    return;
+  }
+  deps.dirtyRef.current = false;
+  deps.unsubmittedOpsRef.current = [];
+  pruneStrictlyOlderLocalDraft(deps.sessionId, deps.state.surfaceId, picked.rev, generation);
+  deps.tracker.lastSubmitSeq = deps.editSeqRef.current;
+  const resolved = resolveFor(
+    deps.sessionId,
+    deps.state,
+    deps.activeServerDraft,
+    deps.submittedRef.current,
+    deps.fetchedSurface
+  );
+  deps.userEditedModelRef.current = resolved;
+  deps.setDataModel(resolved);
 }
 
 /** Local data model with draft restore (on mount / revision change) and debounced persistence. */
@@ -728,29 +825,31 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
     if (!shouldFetchRemoteState(serverDraft, sessionId)) return;
     const ctrl = new AbortController();
     void loadRemoteState(sessionId, surfaceId, ctrl.signal).then((remote) => {
-      const hasLocal = hasMatchingLocalA2uiDraft(sessionId, surfaceId, trackerRef.current.settledRev, generation);
+      const targetRev = remoteHydrationTargetRev(trackerRef.current.settledRev, remote);
+      const hasLocal = hasMatchingLocalA2uiDraft(sessionId, surfaceId, targetRev, generation);
       applyRemoteHydration(remote, ctrl.signal.aborted, hasLocal, setFetchedDraft, setFetchedSurface);
     });
     return () => ctrl.abort();
   }, [serverDraft, sessionId, surfaceId, effectiveRevision, generation]);
 
-  // Re-sync when the server pushes a new frame; preserves edits typed while an action POST is still in flight.
+  // Re-sync when the server pushes a new frame; preserves unsubmitted edits up to their target revision.
   useEffect(() => {
-    const incomingRev = maxIncomingServerRevision(dataRevision, fetchedSurface);
-    if (preserveInFlightEdit(pendingSubmitRef.current, editSeqRef.current, incomingRev, generation)) {
-      const rebased = replayDraftPointerOps(baseModelRef.current, unsubmittedOpsRef.current);
-      userEditedModelRef.current = rebased;
-      setDataModel(rebased);
-      writeLocalA2uiDraft(sessionId, surfaceId, trackerRef.current.settledRev, rebased, generation);
-      return;
-    }
-    dirty.current = false;
-    unsubmittedOpsRef.current = [];
-    clearLocalA2uiDraftUpTo(sessionId, surfaceId, incomingRev, generation);
-    trackerRef.current.lastSubmitSeq = editSeqRef.current;
-    const resolved = resolveFor(sessionId, state, activeServerDraft, submittedRef.current, fetchedSurface);
-    userEditedModelRef.current = resolved;
-    setDataModel(resolved);
+    syncSurfaceFrame({
+      sessionId,
+      state,
+      activeServerDraft,
+      fetchedSurface,
+      tracker: trackerRef.current,
+      pendingSubmitRef,
+      submittedRef,
+      baseModelRef,
+      userEditedModelRef,
+      unsubmittedOpsRef,
+      editMaxOwnRevRef,
+      editSeqRef,
+      dirtyRef: dirty,
+      setDataModel
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.dataModel, dataRevision, generation, sessionId, surfaceId, activeServerDraft, fetchedSurface]);
 
