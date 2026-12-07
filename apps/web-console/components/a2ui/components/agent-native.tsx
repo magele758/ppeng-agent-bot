@@ -9,14 +9,15 @@
  * (e.g. `{ taskId: "task_123" }`) — Dynamic* refs are supported via
  * `evalText`/`evalProp` on the renderer.
  *
- * Future-extension placeholders (KnowledgeGraph, ChartCard) live here too;
- * their real implementations dynamic-import heavy deps in dedicated modules
- * (see `./knowledge-graph.tsx` follow-up).
+ * KnowledgeGraph remains a placeholder. Table / ChartCard / Chart reuse the
+ * native renderers (no Recharts or other chart runtime).
  */
 
 import { api } from '@/lib/api';
 import { useEffect, useState } from 'react';
 import type { ComponentRenderer } from '../registry';
+import { Chart, ChartCard } from './chart-card';
+import { Table } from './table-card';
 
 interface TaskShape {
   id: string;
@@ -302,21 +303,6 @@ const KnowledgeGraph: ComponentRenderer = ({ component, evalProp, evalText }) =>
   );
 };
 
-const ChartCard: ComponentRenderer = ({ component, evalText, evalProp }) => {
-  const kind = evalText(component.kind) || 'bar';
-  const title = evalText(component.title);
-  const data = (evalProp(component.data) as Array<Record<string, unknown>> | undefined) ?? [];
-  return (
-    <details className="a2ui-card a2ui-card--chart" open>
-      <summary>
-        <strong>{title || `Chart (${kind})`}</strong>
-        <span className="a2ui-muted"> · Recharts integration pending</span>
-      </summary>
-      <pre>{JSON.stringify(data, null, 2)}</pre>
-    </details>
-  );
-};
-
 export const AGENT_NATIVE_RENDERERS: Record<string, ComponentRenderer> = {
   TaskCard,
   TaskList,
@@ -328,5 +314,7 @@ export const AGENT_NATIVE_RENDERERS: Record<string, ComponentRenderer> = {
   DiffView,
   TraceMini,
   KnowledgeGraph,
-  ChartCard
+  Table,
+  ChartCard,
+  Chart
 };

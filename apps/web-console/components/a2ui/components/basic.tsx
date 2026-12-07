@@ -9,9 +9,14 @@
  * from `value: { path: "/..." }` and write changes through `setAt`.
  */
 
-import { type ChangeEvent } from 'react';
+import { type ChangeEvent, type ReactNode } from 'react';
+import { useI18n } from '@/lib/i18n';
 import { isPathRef } from '../bindings';
 import type { ComponentRenderer } from '../registry';
+import { Chart, ChartCard } from './chart-card';
+import { Table } from './table-card';
+
+type DispatchAction = (name: string, context?: Record<string, unknown>, label?: string) => void;
 
 function actionFrom(component: Record<string, unknown>): { name: string; context: Record<string, unknown> } | undefined {
   const a = component.action;
@@ -91,19 +96,66 @@ const ListContainer: ComponentRenderer = ({ renderChildren }) => {
   return <ul className="a2ui-list">{renderChildren()}</ul>;
 };
 
-const Button: ComponentRenderer = ({ component, renderChild, evalText, dispatchAction }) => {
+function buttonVariant(component: Record<string, unknown>): string {
+  return typeof component.variant === 'string' ? component.variant : 'default';
+}
+
+function childId(component: Record<string, unknown>): string {
+  return typeof component.child === 'string' ? component.child : '';
+}
+
+function buttonActionLabel(
+  component: Record<string, unknown>,
+  evalText: (value: unknown) => string,
+  resolveChildText?: (id: string) => string
+): string {
+  const fromText = evalText(component.text);
+  if (fromText) return fromText;
+  const id = childId(component);
+  if (!id) return '';
+  return resolveChildText?.(id) ?? '';
+}
+
+function buttonLabel(
+  component: Record<string, unknown>,
+  evalText: (value: unknown) => string,
+  resolveChildText: ((id: string) => string) | undefined,
+  fallback: string
+): string {
+  return buttonActionLabel(component, evalText, resolveChildText) || fallback;
+}
+
+function buttonChildren(
+  component: Record<string, unknown>,
+  renderChild: (id: string) => ReactNode,
+  label: string
+): ReactNode {
+  const id = childId(component);
+  if (id) return renderChild(id);
+  return label;
+}
+
+export function dispatchButtonAction(
+  action: { name: string; context: Record<string, unknown> } | undefined,
+  label: string,
+  dispatchAction: DispatchAction
+): void {
+  if (!action) return;
+  dispatchAction(action.name, action.context, label);
+}
+
+const Button: ComponentRenderer = ({ component, renderChild, evalText, dispatchAction, resolveChildText }) => {
+  const { t } = useI18n();
   const action = actionFrom(component);
-  const variant = typeof component.variant === 'string' ? component.variant : 'default';
-  const labelChild = typeof component.child === 'string' ? renderChild(component.child) : null;
-  const fallbackText = evalText(component.text);
+  const label = buttonLabel(component, evalText, resolveChildText, t('play.a2ui.buttonFallback'));
   return (
     <button
       type="button"
-      className={`a2ui-button a2ui-button--${variant}`}
-      onClick={() => action && dispatchAction(action.name, action.context)}
+      className={`a2ui-button a2ui-button--${buttonVariant(component)}`}
+      onClick={() => dispatchButtonAction(action, label, dispatchAction)}
       disabled={!action}
     >
-      {labelChild ?? fallbackText ?? 'Button'}
+      {buttonChildren(component, renderChild, label)}
     </button>
   );
 };
@@ -200,5 +252,8 @@ export const BASIC_RENDERERS: Record<string, ComponentRenderer> = {
   Button,
   TextField,
   CheckBox,
-  ChoicePicker
+  ChoicePicker,
+  Table,
+  ChartCard,
+  Chart
 };

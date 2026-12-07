@@ -1,0 +1,332 @@
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import ts from 'typescript';
+import { evalDynamic, evalDynamicString } from '../bindings.ts';
+import { en } from '../../../lib/i18n/messages/en/index.ts';
+import { zh } from '../../../lib/i18n/messages/zh/index.ts';
+import { translate } from '../../../lib/i18n/t.ts';
+
+const localRequire = createRequire(import.meta.url);
+const here = path.dirname(fileURLToPath(import.meta.url));
+const jsxRuntime = localRequire('react/jsx-runtime');
+const opened: Array<{ type: unknown; props: Record<string, unknown> }> = [];
+let pack: typeof zh = zh;
+
+const trackedJsx = {
+  ...jsxRuntime,
+  jsx(type: unknown, props: Record<string, unknown> | null, key?: unknown) {
+    if (props && (type === 'button' || type === 'tr' || type === 'svg')) opened.push({ type, props });
+    return jsxRuntime.jsx(type, props, key);
+  },
+  jsxs(type: unknown, props: Record<string, unknown> | null, key?: unknown) {
+    if (props && (type === 'button' || type === 'tr' || type === 'svg')) opened.push({ type, props });
+    return jsxRuntime.jsxs(type, props, key);
+  }
+};
+
+const cache = new Map<string, Record<string, unknown>>();
+
+function resolveFile(spec: string, fromFile: string): string {
+  const abs = path.resolve(path.dirname(fromFile), spec);
+  const candidates = [abs, `${abs}.ts`, `${abs}.tsx`, `${abs}.js`, path.join(abs, 'index.ts')];
+  const hit = candidates.find((item) => existsSync(item));
+  if (!hit) throw new Error(`cannot resolve ${spec} from ${fromFile}`);
+  return hit;
+}
+
+function loadFile(file: string): Record<string, unknown> {
+  const cached = cache.get(file);
+  if (cached) return cached;
+  const compiled = ts.transpileModule(readFileSync(file, 'utf8'), {
+    compilerOptions: {
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.CommonJS,
+      jsx: ts.JsxEmit.ReactJSX,
+      esModuleInterop: true
+    },
+    fileName: file
+  }).outputText;
+  const mod = { exports: {} as Record<string, unknown> };
+  cache.set(file, mod.exports);
+  const req = (id: string) => {
+    if (id === 'react') return React;
+    if (id === 'react/jsx-runtime') return trackedJsx;
+    if (id === '@/lib/i18n') {
+      return {
+        useI18n: () => ({
+          t: (key: string, vars?: Record<string, string | number>) => translate(pack, key, vars)
+        })
+      };
+    }
+    if (id.startsWith('.')) return loadFile(resolveFile(id, file));
+    return localRequire(id);
+  };
+  new Function('require', 'module', 'exports', compiled)(req, mod, mod.exports);
+  return mod.exports;
+}
+
+const tableMod = loadFile(path.join(here, 'table-card.tsx'));
+const chartMod = loadFile(path.join(here, 'chart-card.tsx'));
+const basicMod = loadFile(path.join(here, 'basic.tsx'));
+const Table = tableMod.Table as React.ComponentType<Record<string, unknown>>;
+const ChartCard = chartMod.ChartCard as React.ComponentType<Record<string, unknown>>;
+const Chart = chartMod.Chart as React.ComponentType<Record<string, unknown>>;
+const basicRenderers = basicMod.BASIC_RENDERERS as Record<string, React.ComponentType<Record<string, unknown>>>;
+const Button = basicRenderers.Button as React.ComponentType<Record<string, unknown>>;
+
+function paint(node: React.ReactElement) {
+  opened.length = 0;
+  const html = renderToStaticMarkup(node);
+  return { html, nodes: opened.slice() };
+}
+
+function surfaceProps(
+  component: Record<string, unknown>,
+  model: unknown,
+  dispatch: (...args: unknown[]) => void,
+  extra: { childText?: string; resolveChildText?: (id: string) => string } = {}
+) {
+  return {
+    component: { id: 'root', ...component },
+    renderChild: () => extra.childText ?? '',
+    renderChildren: () => null,
+    evalProp: (value: unknown) => evalDynamic(value, model),
+    evalText: (value: unknown) => evalDynamicString(value, model),
+    setAt: () => undefined,
+    dispatchAction: dispatch,
+    resolveChildText: extra.resolveChildText,
+    surfaceId: 'surface-1'
+  };
+}
+
+function assertNoBrokenNumbers(html: string) {
+  assert.equal(html.includes('NaN'), false);
+  assert.equal(html.includes('Infinity'), false);
+  assert.equal(html.includes('Recharts integration pending'), false);
+}
+
+test('table and charts follow the locale, bind paths, and avoid the chart placeholder [AC:a2ui-drafts-snapshots-charts#AC-4]', () => {
+  const native = readFileSync(path.join(here, 'agent-native.tsx'), 'utf8');
+  assert.equal(native.includes('Recharts integration pending'), false);
+  assert.match(native, /Table,/);
+  assert.match(native, /ChartCard,/);
+  assert.equal(Chart, ChartCard);
+
+  pack = zh;
+  const emptyTable = paint(React.createElement(Table, surfaceProps({ component: 'Table', columns: ['Name'], rows: [] }, {})));
+  assert.match(emptyTable.html, /暂无表格数据/);
+  assert.match(emptyTable.html, /aria-label="数据表格：数据表格"/);
+  assert.doesNotMatch(emptyTable.html, /<table[\s>]/);
+  assert.match(emptyTable.html, /a2ui-table-card/);
+
+  const emptyChart = paint(React.createElement(ChartCard, surfaceProps({ component: 'ChartCard', data: [] }, {})));
+  assert.match(emptyChart.html, /暂无图表数据/);
+  assert.doesNotMatch(emptyChart.html, /<svg[\s>]/);
+
+  const bound = paint(React.createElement(Table, surfaceProps(
+    {
+      component: 'Table',
+      title: '成绩',
+      columns: { path: '/cols' },
+      rows: { path: '/rows' },
+      rowAction: { name: 'row.open' }
+    },
+    {
+      cols: [{ key: 'name', label: 'Name' }, { key: 'score', label: 'Score', align: 'right' }],
+      rows: [{ name: 'Ada', score: 10 }]
+    }
+  )));
+  assert.match(bound.html, /a2ui-table-wrap/);
+  assert.match(bound.html, /aria-label="数据表格：成绩"/);
+  assert.match(bound.html, /a2ui-table__cell--right/);
+  assert.match(bound.html, /Ada/);
+  assert.match(bound.html, />10</);
+  assert.match(bound.html, /选择第 1 行/);
+  assertNoBrokenNumbers(bound.html);
+
+  const chart = paint(React.createElement(Chart, surfaceProps(
+    { component: 'Chart', kind: 'bar', title: '销售', data: { path: '/series' }, xKey: 'cat', yKey: 'n', unit: 'pts' },
+    { series: [{ cat: 'Q1', n: 4 }] }
+  )));
+  assert.match(chart.html, /aria-label="柱状图表：销售"/);
+  assert.match(chart.html, /Q1/);
+  assert.match(chart.html, /4 pts/);
+  assert.match(chart.html, /<svg[^>]*role="img"/);
+  assertNoBrokenNumbers(chart.html);
+
+  pack = en;
+  const emptyEn = paint(React.createElement(Table, surfaceProps(
+    { component: 'Table', columns: ['Name'], rows: [], emptyText: '' },
+    {}
+  )));
+  assert.match(emptyEn.html, /No table rows/);
+  assert.match(emptyEn.html, /aria-label="Data table: Data table"/);
+  const chartEn = paint(React.createElement(ChartCard, surfaceProps(
+    { component: 'ChartCard', kind: 'line', title: 'Trend', data: [{ label: 'Only', value: 4 }] },
+    {}
+  )));
+  assert.match(chartEn.html, /aria-label="Line chart: Trend"/);
+  assert.match(chartEn.html, /178\.00,140\.00/);
+  assertNoBrokenNumbers(chartEn.html);
+
+  const pieEn = paint(React.createElement(ChartCard, surfaceProps(
+    { component: 'ChartCard', kind: 'pie', title: 'Share', data: [{ label: 'A', value: 1 }, { name: 'B', count: 3 }] },
+    {}
+  )));
+  assert.match(pieEn.html, /aria-label="Pie chart: Share"/);
+  assert.match(pieEn.html, /25%/);
+  assert.match(pieEn.html, /75%/);
+  assert.match(pieEn.html, /Total 4/);
+  assert.match(pieEn.html, /<path/);
+  assertNoBrokenNumbers(pieEn.html);
+
+  const pieEmpty = paint(React.createElement(ChartCard, surfaceProps(
+    { component: 'ChartCard', kind: 'pie', data: [{ label: 'None', value: 0 }, { label: 'Neg', value: -2 }] },
+    {}
+  )));
+  assert.match(pieEmpty.html, /No chart data/);
+  assert.doesNotMatch(pieEmpty.html, /<svg[\s>]/);
+});
+
+test('row actions and buttons pass the readable label [AC:a2ui-drafts-snapshots-charts#AC-4]', () => {
+  pack = zh;
+  const calls: unknown[][] = [];
+  const row = { name: 'Ada', score: 0 };
+  const painted = paint(React.createElement(Table, surfaceProps(
+    {
+      component: 'Table',
+      title: '成绩',
+      columns: ['name', 'score'],
+      rows: [row, ['Bea', 2]],
+      rowAction: 'row.open'
+    },
+    {},
+    (...args) => { calls.push(args); }
+  )));
+  const rows = painted.nodes.filter((node) => node.type === 'tr' && typeof node.props.onClick === 'function');
+  const buttons = painted.nodes.filter((node) => node.type === 'button');
+  assert.equal(rows.length, 2);
+  assert.equal(buttons.length, 2);
+  rows[0]?.props.onClick?.();
+  assert.deepEqual(calls[0], ['row.open', { rowIndex: 0, row }, '选择第 1 行']);
+  let stopped = false;
+  buttons[1]?.props.onClick?.({ stopPropagation() { stopped = true; } });
+  assert.equal(stopped, true);
+  assert.deepEqual(calls[1], ['row.open', { rowIndex: 1, row: ['Bea', 2] }, '选择第 2 行']);
+  rows[0]?.props.onKeyDown?.({ key: 'Enter', preventDefault() {} });
+  assert.equal(calls[2]?.[2], '选择第 1 行');
+
+  calls.length = 0;
+  const byChild = paint(React.createElement(Button, surfaceProps(
+    { component: 'Button', child: 'lbl', action: { event: { name: 'demo.confirm', context: { ok: true } } } },
+    {},
+    (...args) => { calls.push(args); },
+    { childText: 'Click me', resolveChildText: () => 'Click me' }
+  )));
+  assert.match(byChild.html, /Click me/);
+  byChild.nodes.find((node) => node.type === 'button')?.props.onClick?.();
+  assert.deepEqual(calls[0], ['demo.confirm', { ok: true }, 'Click me']);
+
+  calls.length = 0;
+  const byText = paint(React.createElement(Button, surfaceProps(
+    { component: 'Button', text: 'Save', child: 'lbl', action: { event: { name: 'save', context: {} } } },
+    {},
+    (...args) => { calls.push(args); },
+    { childText: 'Visible', resolveChildText: () => 'Child' }
+  )));
+  assert.match(byText.html, /Visible/);
+  byText.nodes.find((node) => node.type === 'button')?.props.onClick?.();
+  assert.equal(calls[0]?.[2], 'Save');
+
+  calls.length = 0;
+  const fallback = paint(React.createElement(Button, surfaceProps(
+    { component: 'Button', action: { event: { name: 'go' } } },
+    {},
+    (...args) => { calls.push(args); }
+  )));
+  assert.match(fallback.html, /操作/);
+  fallback.nodes.find((node) => node.type === 'button')?.props.onClick?.();
+  assert.equal(calls[0]?.[2], '操作');
+
+  pack = en;
+  calls.length = 0;
+  const fallbackEn = paint(React.createElement(Button, surfaceProps(
+    { component: 'Button', child: 'lbl', action: { event: { name: 'go', context: {} } } },
+    {},
+    (...args) => { calls.push(args); },
+    { childText: 'Go' }
+  )));
+  assert.match(fallbackEn.html, /Go/);
+  fallbackEn.nodes.find((node) => node.type === 'button')?.props.onClick?.();
+  assert.equal(calls[0]?.[2], 'Action');
+});
+
+test('svg geometry stays finite for zero, single-point, and flat series [AC:a2ui-drafts-snapshots-charts#AC-4]', () => {
+  const layoutBars = chartMod.layoutBars as (points: Array<{ label: string; value: number }>, unit?: string) => Array<{ x: number; y: number; width: number; height: number; valueText: string }>;
+  const layoutLine = chartMod.layoutLine as (points: Array<{ label: string; value: number }>) => Array<{ x: number; y: number }>;
+  const linePointsAttr = chartMod.linePointsAttr as (points: Array<{ x: number; y: number }>) => string;
+  const layoutPie = chartMod.layoutPie as (points: Array<{ label: string; value: number }>) => Array<{ fraction: number }>;
+  const pieIsCircle = chartMod.pieIsCircle as (fraction: number) => boolean;
+  const fmt = chartMod.fmt as (value: number) => string;
+  const readNumber = chartMod.readNumber as (value: unknown) => number | undefined;
+  const lineX = chartMod.lineX as (index: number, count: number) => number;
+  const chartHasValues = chartMod.chartHasValues as (kind: string, points: Array<{ label: string; value: number }>) => boolean;
+  const normalizeSeries = chartMod.normalizeSeries as (raw: unknown, xKey: string, yKey: string) => Array<{ label: string; value: number }>;
+
+  assert.equal(readNumber(Number.NaN), undefined);
+  assert.equal(readNumber(Number.POSITIVE_INFINITY), undefined);
+  assert.equal(readNumber(' 3 '), 3);
+  assert.equal(fmt(Number.NaN), '0.00');
+  assert.equal(lineX(0, 1), 178);
+  assert.equal(lineX(0, 0), 178);
+
+  const zero = layoutBars([{ label: 'Z', value: 0 }]);
+  assert.equal(zero[0]?.height, 1);
+  assert.equal(zero[0]?.y, 132);
+  assert.ok(Number.isFinite(zero[0]?.x));
+
+  const mixed = layoutBars([{ label: 'Down', value: -5 }, { label: 'Up', value: 5 }]);
+  assert.equal(mixed[0]?.y, 77);
+  assert.equal(mixed[0]?.height, 55);
+  assert.equal(mixed[1]?.y, 22);
+  assert.equal(mixed[1]?.height, 55);
+  assert.ok(mixed.every((bar) => Number.isFinite(bar.x) && Number.isFinite(bar.y) && bar.height > 0));
+
+  const flat = layoutLine([{ label: 'A', value: 5 }, { label: 'B', value: 5 }]);
+  assert.equal(flat[0]?.y, flat[1]?.y);
+  assert.equal(flat[0]?.x, 28);
+  assert.equal(flat[1]?.x, 328);
+  assert.equal(linePointsAttr(flat), '28.00,140.00 328.00,140.00');
+
+  const single = layoutLine([{ label: 'Only', value: 4 }]);
+  assert.equal(linePointsAttr(single), '178.00,140.00');
+  const full = layoutPie([{ label: 'All', value: 6 }]);
+  assert.equal(pieIsCircle(full[0]?.fraction ?? 0), true);
+  assert.equal(chartHasValues('bar', [{ label: 'Z', value: 0 }]), true);
+  assert.equal(chartHasValues('pie', [{ label: 'Z', value: 0 }]), false);
+  assert.deepEqual(normalizeSeries([{ cat: 'Q1', n: '8' }], 'cat', 'n'), [{ label: 'Q1', value: 8, color: undefined }]);
+
+  pack = zh;
+  const zeroHtml = paint(React.createElement(ChartCard, surfaceProps(
+    { component: 'ChartCard', kind: 'bar', title: '零', data: [{ label: 'Z', value: 0 }] },
+    {}
+  )));
+  assert.match(zeroHtml.html, /height="1.00"/);
+  assert.match(zeroHtml.html, /柱状图表：零/);
+  assertNoBrokenNumbers(zeroHtml.html);
+
+  const pieHtml = paint(React.createElement(ChartCard, surfaceProps(
+    { component: 'ChartCard', kind: 'pie', title: '满', data: [{ label: 'All', value: 6 }] },
+    {}
+  )));
+  assert.match(pieHtml.html, /<circle/);
+  assert.match(pieHtml.html, /合计 6/);
+  assert.match(pieHtml.html, /100%/);
+  assertNoBrokenNumbers(pieHtml.html);
+});
