@@ -6,11 +6,10 @@
 
 import type { I18nContextValue } from '@/lib/i18n';
 import { useI18n } from '@/lib/i18n';
-import type { ComponentRenderer } from '../registry';
+import type { ComponentRenderer, RenderProps } from '../registry';
 
 type TFn = I18nContextValue['t'];
 type DispatchAction = (name: string, context?: Record<string, unknown>, label?: string) => void;
-type RenderProps = Parameters<ComponentRenderer>[0];
 
 export type TableAlign = 'left' | 'center' | 'right';
 

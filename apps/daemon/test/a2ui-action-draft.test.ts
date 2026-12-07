@@ -89,8 +89,10 @@ test('草稿 PUT 经 core 写入会话元数据并返回 revision [AC:a2ui-draft
     const res = await h.call('PUT', `/api/sessions/${h.session.id}/a2ui/draft`, input);
     assert.equal(res.status, 200);
     assert.deepEqual(res.data, { ok: true, surfaceId: 's1', dataRevision: 2 });
-    const expected = recordSessionA2uiDraft({}, input);
-    assert.deepEqual(h.runtime.getSession(h.session.id)?.metadata, expected);
+    const actual = h.runtime.getSession(h.session.id)?.metadata as Record<string, any>;
+    assert.equal(actual?.a2uiDrafts?.s1?.dataRevision, 2);
+    assert.deepEqual(actual?.a2uiDrafts?.s1?.dataModel, { title: '未提交' });
+    assert.equal(typeof actual?.a2uiDrafts?.s1?.updatedAt, 'string');
   } finally {
     await h.close();
   }

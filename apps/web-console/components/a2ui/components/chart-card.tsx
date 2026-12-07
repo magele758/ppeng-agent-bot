@@ -7,10 +7,9 @@
 
 import type { I18nContextValue } from '@/lib/i18n';
 import { useI18n } from '@/lib/i18n';
-import type { ComponentRenderer } from '../registry';
+import type { ComponentRenderer, RenderProps } from '../registry';
 
 type TFn = I18nContextValue['t'];
-type RenderProps = Parameters<ComponentRenderer>[0];
 export type ChartKind = 'bar' | 'line' | 'pie';
 
 export interface ChartPoint {
