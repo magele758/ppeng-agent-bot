@@ -162,3 +162,22 @@ test('草稿与动作对不存在的会话返回 404 [AC:a2ui-drafts-snapshots-c
     await h.close();
   }
 });
+
+test('并发草稿 PUT 不丢失彼此更新且拒绝非对象 dataModel [AC:a2ui-drafts-snapshots-charts#AC-1]', async () => {
+  const h = await boot();
+  try {
+    const path = `/api/sessions/${h.session.id}/a2ui/draft`;
+    assert.equal((await h.call('PUT', path, { surfaceId: 's1', dataRevision: 0, dataModel: ['bad'] })).status, 400);
+    const [r1, r2] = await Promise.all([
+      h.call('PUT', path, { surfaceId: 's1', dataRevision: 0, dataModel: { a: 1 } }),
+      h.call('PUT', path, { surfaceId: 's2', dataRevision: 0, dataModel: { b: 2 } })
+    ]);
+    assert.equal(r1.status, 200);
+    assert.equal(r2.status, 200);
+    const drafts = (h.runtime.getSession(h.session.id)?.metadata as Record<string, any>)?.a2uiDrafts;
+    assert.deepEqual(drafts?.s1?.dataModel, { a: 1 });
+    assert.deepEqual(drafts?.s2?.dataModel, { b: 2 });
+  } finally {
+    await h.close();
+  }
+});

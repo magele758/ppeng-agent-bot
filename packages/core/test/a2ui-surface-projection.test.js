@@ -120,10 +120,15 @@ test('actions enforce declarations and tombstones while preserving callbacks for
   for (const name of ['sales.save', 'sales.inspect', 'rows.open', 'approval.approve', 'approval.deny', 'todo.save']) {
     assert.equal(action(metadata, { name }).payload.name, name);
   }
-  for (const invalid of [{ name: 'sales.unlisted' }, { name: ' ' }, { surfaceId: '', name: 'sales.save' }]) {
+  for (const invalid of [
+    { name: 'sales.unlisted' },
+    { name: ' ' },
+    { surfaceId: '', name: 'sales.save' },
+    { surfaceId: 'unknown-in-active-session', name: 'sales.save' }
+  ]) {
     assert.throws(() => action(metadata, invalid), A2uiActionValidationError);
   }
-  assert.equal(action(metadata, { surfaceId: 'a2ui-e2e', name: 'save' }).payload.surfaceId, 'a2ui-e2e');
+  assert.equal(action({}, { surfaceId: 'a2ui-e2e', name: 'save' }).payload.surfaceId, 'a2ui-e2e');
 
   const deletedMessage = message(6, 'tool', surfacePart(dismiss));
   const withDraft = drafted(metadata, 1, { notes: 'draft' });
@@ -312,4 +317,42 @@ test('persisted A2UI snapshots respect revoked shared-context history [AC:a2ui-d
   });
   const after = await prepareMessagesForModel(host, store.getSession(session.id), scoped);
   assert.equal(lastText(after.at(-1)), 'continue');
+});
+
+test('unknown or evicted surface fails closed once session has A2UI history and oversize action keeps clean stored dataModel [AC:a2ui-drafts-snapshots-charts#AC-2]', () => {
+  const meta = applyA2uiEnvelopesToSessionMetadata({}, render);
+  assert.throws(
+    () => validateAndBoundA2uiAction({
+      session: { id: 's', mode: 'chat', status: 'idle', agentId: 'general', title: 't', createdAt: '', updatedAt: '', metadata: meta },
+      messages: [],
+      body: { surfaceId: 'unknown-or-evicted', name: 'sales.save' }
+    }),
+    A2uiActionValidationError
+  );
+
+  const huge = 'x'.repeat(12_000);
+  const { payload, nextMetadata } = validateAndBoundA2uiAction({
+    session: { id: 's', mode: 'chat', status: 'idle', agentId: 'general', title: 't', createdAt: '', updatedAt: '', metadata: meta },
+    messages: [],
+    body: { surfaceId, name: 'sales.save', formState: { fields: { owner: huge, keep: 'intact', tooHuge: 'y'.repeat(20_000) } } }
+  });
+  assert.equal(payload.truncated, true);
+  assert.equal(nextMetadata.a2uiSurfaces[surfaceId].dataModel.fields.keep, 'intact');
+  assert.equal(nextMetadata.a2uiSurfaces[surfaceId].dataModel.fields.owner, huge);
+  assert.equal(nextMetadata.a2uiSurfaces[surfaceId].dataModel.fields.tooHuge, undefined);
+
+  const evictedMeta = applyA2uiEnvelopesToSessionMetadata({}, [
+    ...Array.from({ length: 25 }, (_, i) => [
+      create(`s${i}`),
+      { version: 'v0.9', updateComponents: { surfaceId: `s${i}`, components: [button] } }
+    ]).flat()
+  ]);
+  assert.throws(
+    () => validateAndBoundA2uiAction({
+      session: { id: 's', mode: 'chat', status: 'idle', agentId: 'general', title: 't', createdAt: '', updatedAt: '', metadata: evictedMeta },
+      messages: [],
+      body: { surfaceId: 's0', name: 'sales.save' }
+    }),
+    A2uiActionValidationError
+  );
 });

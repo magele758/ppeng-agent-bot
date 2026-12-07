@@ -154,10 +154,8 @@ function surfaceUpdateSources(host: PrepareViewHost, session: SessionRecord, sco
 }
 
 function persistA2uiProjection(host: PrepareViewHost, session: SessionRecord, scoped: SessionMessage[]): SessionRecord {
-  const updates = scoped.filter(hasSurfaceUpdate);
-  if (updates.length === 0 && !scoped.some(message => message.key === 'compact-summary')) return session;
-  // A run may still hold its old SessionRecord after a draft or another metadata patch was saved.
   const latest = host.store.getSession?.(session.id) ?? session;
+  const updates = scoped.filter(hasSurfaceUpdate);
   if (updates.length === 0) return latest;
   const existing = latest.metadata ?? {};
   const metadata = replaySessionA2uiMetadata(existing, surfaceUpdateSources(host, latest, updates));

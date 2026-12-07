@@ -154,10 +154,16 @@ export function seriesColor(index: number, color: string | undefined): string {
   return CHART_PALETTE[index % CHART_PALETTE.length] ?? CHART_PALETTE[0] ?? '#6ea8fe';
 }
 
+const SAFE_CHART_COLOR =
+  /^(#[0-9a-fA-F]{3,8}|(?:rgb|hsl)a?\(\s*\d{1,3}%?(?:\s*,\s*\d{1,3}%?){2}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)|var\(--[a-zA-Z0-9_-]+\)|[a-zA-Z]{3,24})$/;
+
+export function sanitizeChartColor(value: unknown): string | undefined {
+  const text = stringField(value).trim();
+  return SAFE_CHART_COLOR.test(text) ? text : undefined;
+}
+
 function optionalColor(value: unknown): string | undefined {
-  const text = stringField(value);
-  if (!text) return undefined;
-  return text;
+  return sanitizeChartColor(value);
 }
 
 function textOf(value: unknown, index: number): string {

@@ -649,13 +649,38 @@ function a2uiDraftInput(body: Record<string, unknown>): {
   dataModel: Record<string, unknown>;
 } {
   const dm = body.dataModel;
-  const dataModel =
-    dm && typeof dm === 'object' && !Array.isArray(dm) ? (dm as Record<string, unknown>) : {};
+  if (!dm || typeof dm !== 'object' || Array.isArray(dm)) {
+    throw new ValidationError('dataModel must be a plain object');
+  }
   return {
     surfaceId: String(body.surfaceId ?? '').trim(),
     dataRevision: Number(body.dataRevision),
-    dataModel
+    dataModel: dm as Record<string, unknown>
   };
+}
+
+function withSessionA2uiTx<T>(
+  runtime: RawAgentRuntime,
+  id: string,
+  fn: (latest: SessionRecord) => { nextMetadata: Record<string, unknown>; result: T }
+): T {
+  runtime.store.db.exec('SAVEPOINT a2ui_session_meta');
+  try {
+    const latest = runtime.getSession(id);
+    if (!latest) throw new NotFoundError('Session');
+    const { nextMetadata, result } = fn(latest);
+    runtime.store.updateSession(id, { metadata: nextMetadata });
+    runtime.store.db.exec('RELEASE SAVEPOINT a2ui_session_meta');
+    return result;
+  } catch (error) {
+    try {
+      runtime.store.db.exec('ROLLBACK TO SAVEPOINT a2ui_session_meta');
+      runtime.store.db.exec('RELEASE SAVEPOINT a2ui_session_meta');
+    } catch {
+      /* ignore rollback cleanup failure */
+    }
+    throw error;
+  }
 }
 
 function recordA2uiDraftOrThrow(
@@ -1212,15 +1237,16 @@ export function sessionsRoutes(runtime: RawAgentRuntime): RouteSpec[] {
       pattern: '/api/sessions/:id/a2ui/draft',
       handler: async ({ requireParam, readBody, response }) => {
         const id = requireParam('id');
-        const session = runtime.getSession(id);
-        if (!session) throw new NotFoundError('Session');
+        if (!runtime.getSession(id)) throw new NotFoundError('Session');
         const body = (await readBody()) as Record<string, unknown>;
         const input = a2uiDraftInput(body);
         if (!input.surfaceId || !Number.isInteger(input.dataRevision)) {
           throw new ValidationError('surfaceId and integer dataRevision are required');
         }
-        const nextMetadata = recordA2uiDraftOrThrow(session.metadata ?? {}, input);
-        runtime.store.updateSession(id, { metadata: nextMetadata });
+        withSessionA2uiTx(runtime, id, (latest) => ({
+          nextMetadata: recordA2uiDraftOrThrow(latest.metadata ?? {}, input),
+          result: undefined
+        }));
         json(response, 200, { ok: true, surfaceId: input.surfaceId, dataRevision: input.dataRevision });
       }
     },
@@ -1234,11 +1260,12 @@ export function sessionsRoutes(runtime: RawAgentRuntime): RouteSpec[] {
       pattern: '/api/sessions/:id/a2ui/action',
       handler: async ({ requireParam, readBody, response }) => {
         const id = requireParam('id');
-        const session = runtime.getSession(id);
-        if (!session) throw new NotFoundError('Session');
+        if (!runtime.getSession(id)) throw new NotFoundError('Session');
         const body = (await readBody()) as Record<string, unknown>;
-        const { payload, nextMetadata } = validateA2uiActionOrThrow(runtime, session, id, body);
-        runtime.store.updateSession(id, { metadata: nextMetadata });
+        const payload = withSessionA2uiTx(runtime, id, (latest) => {
+          const validated = validateA2uiActionOrThrow(runtime, latest, id, body);
+          return { nextMetadata: validated.nextMetadata, result: validated.payload };
+        });
         // Plain-text framing the agent already understands; no schema gymnastics.
         const message = `[a2ui:action ${payload.name}] ${JSON.stringify(payload)}`;
         runtime.sendUserMessage(id, message, {

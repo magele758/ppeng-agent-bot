@@ -329,4 +329,9 @@ test('svg geometry stays finite for zero, single-point, and flat series [AC:a2ui
   assert.match(pieHtml.html, /合计 6/);
   assert.match(pieHtml.html, /100%/);
   assertNoBrokenNumbers(pieHtml.html);
+
+  const sanitizeChartColor = chartMod.sanitizeChartColor as (v: unknown) => string | undefined;
+  assert.equal(sanitizeChartColor('#6ea8fe'), '#6ea8fe');
+  assert.equal(sanitizeChartColor('var(--color-accent)'), 'var(--color-accent)');
+  assert.equal(sanitizeChartColor('red; background:url(javascript:alert(1))'), undefined);
 });

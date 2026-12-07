@@ -13,6 +13,7 @@ import {
 } from './protocol.js';
 
 const MAX_SURFACES = 24;
+const MAX_CLOSED_SURFACES = 128;
 const ACTIVE_SURFACES_HEADER = '[Active A2UI surfaces]';
 const COMPACTED_RENDER = 'active state projected in [Active A2UI surfaces]';
 
@@ -120,10 +121,53 @@ function orderedEntries<T>(value: unknown, order: unknown): Map<string, T> {
   return entries;
 }
 
-function putRecent<T>(entries: Map<string, T>, key: string, value: T): void {
+function putRecent<T>(entries: Map<string, T>, key: string, value: T, max = MAX_SURFACES): string[] {
   entries.delete(key);
   entries.set(key, value);
-  if (entries.size > MAX_SURFACES) entries.delete(entries.keys().next().value!);
+  const evicted: string[] = [];
+  while (entries.size > max) {
+    const oldest = entries.keys().next().value!;
+    entries.delete(oldest);
+    evicted.push(oldest);
+  }
+  return evicted;
+}
+
+function putRecentSurface(state: SurfaceState, key: string, value: PersistedA2uiSurface): void {
+  for (const evicted of putRecent(state.active, key, value)) {
+    state.drafts.delete(evicted);
+  }
+}
+
+function addClosedTombstone(closed: Set<string>, surfaceId: string): void {
+  closed.delete(surfaceId);
+  closed.add(surfaceId);
+  while (closed.size > MAX_CLOSED_SURFACES) {
+    const oldest = closed.values().next().value!;
+    closed.delete(oldest);
+  }
+}
+
+function mergeUntruncatedLeaves(
+  current: JsonObject,
+  patch: JsonObject,
+  maxBytes: number,
+  wrap: (node: JsonObject) => JsonObject = node => node
+): JsonObject {
+  let next = current;
+  for (const [key, value] of Object.entries(patch)) {
+    const prev = ownValue(next, key);
+    if (isObject(value)) {
+      const baseChild = isObject(prev) ? prev : {};
+      const mergedChild = mergeUntruncatedLeaves(baseChild, value, maxBytes, child => wrap({ ...next, [key]: child }));
+      const candidate = { ...next, [key]: mergedChild };
+      if (jsonBytes(wrap(candidate)) <= maxBytes) next = candidate;
+      continue;
+    }
+    const candidate = { ...next, [key]: value };
+    if (jsonBytes(wrap(candidate)) <= maxBytes) next = candidate;
+  }
+  return next;
 }
 
 function readDrafts(metadata: JsonObject): Map<string, A2uiDraftEntry> {
@@ -181,13 +225,13 @@ function applyEnvelope(state: SurfaceState, envelope: A2uiMessage, seq?: number)
   if (isDeleteSurface(envelope)) {
     state.active.delete(surfaceId);
     state.drafts.delete(surfaceId);
-    state.closed.add(surfaceId);
+    addClosedTombstone(state.closed, surfaceId);
     return;
   }
   if (isCreateSurface(envelope)) {
     const { catalogId, sendDataModel } = envelope.createSurface;
     if (state.closed.delete(surfaceId) || previous) state.drafts.delete(surfaceId);
-    putRecent(state.active, surfaceId, withSource({
+    putRecentSurface(state, surfaceId, withSource({
       ...emptySurface(surfaceId, catalogId),
       sendDataModel: sendDataModel === true
     }, seq));
@@ -198,11 +242,11 @@ function applyEnvelope(state: SurfaceState, envelope: A2uiMessage, seq?: number)
     const components = Object.fromEntries(envelope.updateComponents.components
       .filter(item => item && typeof item.id === 'string' && typeof item.component === 'string')
       .map(item => [item.id, item]));
-    putRecent(state.active, surfaceId, withSource({ ...previous, components: { ...previous.components, ...components } }, seq));
+    putRecentSurface(state, surfaceId, withSource({ ...previous, components: { ...previous.components, ...components } }, seq));
   }
   if (isUpdateDataModel(envelope)) {
     const { path, value } = envelope.updateDataModel;
-    putRecent(state.active, surfaceId, withSource({
+    putRecentSurface(state, surfaceId, withSource({
       ...previous,
       dataModel: updateModel(previous.dataModel, path, value),
       dataRevision: previous.dataRevision + 1
@@ -424,22 +468,34 @@ export function validateAndBoundA2uiAction(input: {
   if (!surfaceId || !name) throw new A2uiActionValidationError('surfaceId and name are required');
   const metadata = replaySessionA2uiMetadata(session.metadata ?? {}, messages);
   const state = readState(metadata);
+  const hasA2uiHistory =
+    isObject(metadata.a2uiSurfaces) ||
+    Array.isArray(metadata.a2uiClosedSurfaces) ||
+    isObject(metadata.a2uiSurfaceCursor);
   const stored = state.active.get(surfaceId);
   const surface = foldSessionA2uiSurfaces({ ...session, metadata }, []).get(surfaceId);
   if (surface?.deleted) throw new A2uiActionValidationError('surface has been closed');
-  const components = Object.values(surface?.components ?? {});
-  if (components.length > 0 && !components.some(component => declaresAction(component, name))) {
-    throw new A2uiActionValidationError('action is not declared on this surface');
+  if (hasA2uiHistory && !stored) {
+    throw new A2uiActionValidationError('surface is unknown or no longer active');
+  }
+  if (stored) {
+    const components = Object.values(surface?.components ?? {});
+    if (!components.some(component => declaresAction(component, name))) {
+      throw new A2uiActionValidationError('action is not declared on this surface');
+    }
   }
 
   const payload = boundAction(surfaceId, name, body);
   let nextMetadata = metadata;
-  if (stored && (payload.dataModel || payload.formState)) {
-    const patch = overlayModel(payload.dataModel ?? {}, payload.formState ?? {});
-    putRecent(state.active, surfaceId, { ...stored, dataModel: overlayModel(stored.dataModel, patch) });
+  if (stored && (isObject(body.dataModel) || isObject(body.formState))) {
+    const rawPatch = overlayModel(objectOrEmpty(body.dataModel), objectOrEmpty(body.formState));
+    const merged = mergeUntruncatedLeaves(stored.dataModel, rawPatch, MAX_A2UI_DRAFT_BYTES);
+    putRecentSurface(state, surfaceId, { ...stored, dataModel: JSON.parse(JSON.stringify(merged)) });
     nextMetadata = { ...nextMetadata, ...surfaceMetadata(state.active) };
+    if (state.drafts.delete(surfaceId)) nextMetadata = { ...nextMetadata, ...draftMetadata(state.drafts) };
+  } else if (state.drafts.delete(surfaceId)) {
+    nextMetadata = { ...nextMetadata, ...draftMetadata(state.drafts) };
   }
-  if (state.drafts.delete(surfaceId)) nextMetadata = { ...nextMetadata, ...draftMetadata(state.drafts) };
   return { payload, nextMetadata };
 }
 
