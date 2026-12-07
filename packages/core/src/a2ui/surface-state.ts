@@ -72,12 +72,19 @@ function ownValue(record: JsonObject, key: string): unknown {
   return Object.hasOwn(record, key) ? record[key] : undefined;
 }
 
+const KEEP_MARKER: JsonObject = { $a2uiKeep: 1 };
+
+function isKeepMarker(value: unknown): boolean {
+  return isObject(value) && value.$a2uiKeep === 1;
+}
+
 function overlayArray(base: readonly unknown[], patch: readonly unknown[]): unknown[] {
-  if (base.length !== patch.length) return [...patch];
+  if (base.length !== patch.length) return patch.map(item => (isKeepMarker(item) ? null : item));
   return patch.map((item, idx) => overlayValue(base[idx], item));
 }
 
 function overlayValue(previous: unknown, value: unknown): unknown {
+  if (isKeepMarker(value)) return previous;
   if (isObject(previous) && isObject(value)) return overlayModel(previous, value);
   if (Array.isArray(previous) && Array.isArray(value)) return overlayArray(previous, value);
   return value;
@@ -162,69 +169,108 @@ function addClosedTombstone(closed: Set<string>, surfaceId: string): void {
   }
 }
 
-function mergeUntruncatedArray(
-  current: readonly unknown[],
-  patch: readonly unknown[],
-  maxBytes: number,
-  wrap: (node: unknown[]) => JsonObject,
-  leafLimit = MAX_A2UI_DRAFT_BYTES
-): unknown[] | undefined {
-  const next: unknown[] = [];
-  for (const [idx, item] of patch.entries()) {
-    const prevItem = idx < current.length ? current[idx] : undefined;
-    if (isObject(item)) {
-      const baseChild = isObject(prevItem) ? prevItem : {};
-      const mergedChild = mergeUntruncatedLeaves(baseChild, item, maxBytes, child => wrap([...next, child]), leafLimit);
-      const candidate = [...next, mergedChild];
-      if (jsonBytes(wrap(candidate)) > maxBytes) return undefined;
-      next.push(mergedChild);
-      continue;
-    }
-    if (Array.isArray(item)) {
-      const baseArr = Array.isArray(prevItem) ? prevItem : [];
-      const mergedArr = mergeUntruncatedArray(baseArr, item, maxBytes, child => wrap([...next, child]), leafLimit);
-      if (!mergedArr) return undefined;
-      const candidate = [...next, mergedArr];
-      if (jsonBytes(wrap(candidate)) > maxBytes) return undefined;
-      next.push(mergedArr);
-      continue;
-    }
-    if (jsonBytes(item) > leafLimit) return undefined;
-    const candidate = [...next, item];
-    if (jsonBytes(wrap(candidate)) > maxBytes) return undefined;
-    next.push(item);
+function sameSerialized(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || !a || !b) return false;
+  try {
+    return JSON.stringify(a) === JSON.stringify(b);
+  } catch {
+    return false;
   }
-  return next;
 }
 
-function mergeUntruncatedLeaves(
-  current: JsonObject,
+function arrayPlaceholder(item: unknown): unknown {
+  if (isObject(item)) return {};
+  return jsonBytes(item) <= 15 ? item : KEEP_MARKER;
+}
+
+function diffValueAgainstBase(
+  base: unknown,
+  cur: unknown,
+  inArray: boolean
+): { changed: boolean; value: unknown } {
+  if (sameSerialized(base, cur)) {
+    return { changed: false, value: inArray ? arrayPlaceholder(cur) : undefined };
+  }
+  if (isObject(base) && isObject(cur)) {
+    const diff = diffModelAgainstBase(base, cur);
+    return { changed: Object.keys(diff).length > 0, value: diff };
+  }
+  if (Array.isArray(base) && Array.isArray(cur) && base.length === cur.length) {
+    let changed = false;
+    const items = cur.map((item, idx) => {
+      const res = diffValueAgainstBase(base[idx], item, true);
+      if (res.changed) changed = true;
+      return res.value;
+    });
+    return { changed, value: changed ? items : KEEP_MARKER };
+  }
+  return { changed: true, value: cur };
+}
+
+function diffModelAgainstBase(base: JsonObject, cur: JsonObject): JsonObject {
+  const out: JsonObject = {};
+  for (const [key, val] of Object.entries(cur)) {
+    if (isKeepMarker(val)) continue;
+    const prev = ownValue(base, key);
+    const res = diffValueAgainstBase(prev, val, false);
+    if (res.changed) out[key] = res.value;
+  }
+  return out;
+}
+
+function fitPatchAny(
+  value: unknown,
+  maxBytes: number,
+  wrap: (node: unknown) => JsonObject,
+  leafLimit: number
+): unknown {
+  if (isObject(value)) return fitPatchRecord(value, maxBytes, wrap, leafLimit);
+  if (Array.isArray(value)) return fitPatchArray(value, maxBytes, wrap, leafLimit);
+  return jsonBytes(value) <= leafLimit ? value : undefined;
+}
+
+function fitPatchArray(
+  items: readonly unknown[],
+  maxBytes: number,
+  wrap: (node: unknown[]) => JsonObject,
+  leafLimit: number
+): unknown[] | undefined {
+  const out = items.map(item => arrayPlaceholder(item));
+  if (jsonBytes(wrap(out)) > maxBytes) return undefined;
+  const order = items.map((item, idx) => ({ item, idx, size: jsonBytes(item) }));
+  order.sort((a, b) => a.size - b.size);
+  for (const { item, idx } of order) {
+    const nextItem = fitPatchAny(item, maxBytes, child => {
+      const copy = [...out];
+      copy[idx] = child;
+      return wrap(copy);
+    }, leafLimit);
+    if (nextItem === undefined) continue;
+    const candidate = [...out];
+    candidate[idx] = nextItem;
+    if (jsonBytes(wrap(candidate)) <= maxBytes) out[idx] = nextItem;
+  }
+  return out;
+}
+
+function fitPatchRecord(
   patch: JsonObject,
   maxBytes: number,
   wrap: (node: JsonObject) => JsonObject = node => node,
   leafLimit = MAX_A2UI_DRAFT_BYTES
 ): JsonObject {
-  let next = current;
-  for (const [key, value] of Object.entries(patch)) {
-    const prev = ownValue(next, key);
-    if (isObject(value)) {
-      const baseChild = isObject(prev) ? prev : {};
-      const mergedChild = mergeUntruncatedLeaves(baseChild, value, maxBytes, child => wrap({ ...next, [key]: child }), leafLimit);
-      if (Object.keys(value).length > 0 && Object.keys(mergedChild).length === 0) continue;
-      const candidate = { ...next, [key]: mergedChild };
-      if (jsonBytes(wrap(candidate)) <= maxBytes) next = candidate;
+  if (isKeepMarker(patch)) return patch;
+  let next: JsonObject = {};
+  const entries = Object.entries(patch).map(([key, value]) => ({ key, value, size: jsonBytes(value) }));
+  entries.sort((a, b) => a.size - b.size);
+  for (const { key, value } of entries) {
+    const fitted = fitPatchAny(value, maxBytes, child => wrap({ ...next, [key]: child }), leafLimit);
+    if (fitted === undefined) continue;
+    if (isObject(value) && !isKeepMarker(value) && Object.keys(value).length > 0 && isObject(fitted) && Object.keys(fitted).length === 0) {
       continue;
     }
-    if (Array.isArray(value)) {
-      const baseArr = Array.isArray(prev) ? prev : [];
-      const mergedArr = mergeUntruncatedArray(baseArr, value, maxBytes, child => wrap({ ...next, [key]: child }), leafLimit);
-      if (!mergedArr) continue;
-      const candidate = { ...next, [key]: mergedArr };
-      if (jsonBytes(wrap(candidate)) <= maxBytes) next = candidate;
-      continue;
-    }
-    if (jsonBytes(value) > leafLimit) continue;
-    const candidate = { ...next, [key]: value };
+    const candidate = { ...next, [key]: fitted };
     if (jsonBytes(wrap(candidate)) <= maxBytes) next = candidate;
   }
   return next;
@@ -476,29 +522,29 @@ type Measure = (text: string) => number;
 const bytes: Measure = text => Buffer.byteLength(text);
 const chars: Measure = text => text.length;
 
-function fitJsonString(value: string, budget: number, size: Measure): string | undefined {
+function fitJsonString(value: string, budget: number, size: Measure, ellipsis = '…'): string | undefined {
   if (budget < 2) return undefined;
   // Each code point consumes at least one character/byte in JSON.
   const prefix = Array.from(value.slice(0, budget * 2));
   if (/^[\uD800-\uDBFF]$/.test(prefix.at(-1) ?? '') && value.length > budget * 2) prefix.pop();
   const full = JSON.stringify(prefix.join(''));
   if (size(full) <= budget) return full;
-  if (budget < size('"…"')) return '""';
+  if (budget < size(JSON.stringify(ellipsis))) return '""';
   let low = 0;
   let high = prefix.length;
   while (low < high) {
     const mid = Math.ceil((low + high) / 2);
-    const candidate = JSON.stringify(prefix.slice(0, mid).join('') + '…');
+    const candidate = JSON.stringify(prefix.slice(0, mid).join('') + ellipsis);
     if (size(candidate) <= budget) low = mid;
     else high = mid - 1;
   }
-  return JSON.stringify(prefix.slice(0, low).join('') + '…');
+  return JSON.stringify(prefix.slice(0, low).join('') + ellipsis);
 }
 
-function fitJson(value: unknown, budget: number, size: Measure, depth = 0): string | undefined {
-  if (typeof value === 'string') return fitJsonString(value, budget, size);
-  if (depth < 32 && Array.isArray(value)) return fitJsonEntries(value.entries(), budget, size, depth, true);
-  if (depth < 32 && isObject(value)) return fitJsonEntries(Object.entries(value), budget, size, depth, false);
+function fitJson(value: unknown, budget: number, size: Measure, depth = 0, ellipsis = '…'): string | undefined {
+  if (typeof value === 'string') return fitJsonString(value, budget, size, ellipsis);
+  if (depth < 32 && Array.isArray(value)) return fitJsonEntries(value.entries(), budget, size, depth, true, ellipsis);
+  if (depth < 32 && isObject(value)) return fitJsonEntries(Object.entries(value), budget, size, depth, false, ellipsis);
   if (value !== null && typeof value === 'object') return undefined;
   const json = JSON.stringify(value);
   return json !== undefined && size(json) <= budget ? json : undefined;
@@ -518,7 +564,8 @@ function fitJsonEntries(
   budget: number,
   size: Measure,
   depth: number,
-  array: boolean
+  array: boolean,
+  ellipsis = '…'
 ): string | undefined {
   if (budget < 2) return undefined;
   const list = [...entries];
@@ -542,8 +589,9 @@ function fitJsonEntries(
       const sibNeed = Math.min(sibling.rawSize, perSlotCap);
       if (Number.isFinite(sibNeed)) reserveLater += 1 + size(sibling.prefix) + sibNeed;
     }
-    const itemBudget = Math.max(perSlotCap, avail - reserveLater);
-    const json = fitJson(item.value, Math.min(avail, itemBudget), size, depth + 1);
+    const cappedReserve = Math.min(reserveLater, Math.floor(avail / 2));
+    const itemBudget = Math.max(perSlotCap, avail - cappedReserve);
+    const json = fitJson(item.value, Math.min(avail, itemBudget), size, depth + 1, ellipsis);
     if (json === undefined && array) break;
     if (json === undefined) continue;
     output.push(item.prefix + json);
@@ -586,7 +634,7 @@ function boundAction(surfaceId: string, name: string, body: JsonObject): Validat
   fields.sort((a, b) => a.size - b.size);
   for (const [index, { key, value }] of fields.entries()) {
     const budget = 2 + Math.floor(remaining / (fields.length - index));
-    const json = fitJson(value, budget, bytes) ?? '{}';
+    const json = fitJson(value, budget, bytes, 0, '\u200c…') ?? '{}';
     payload[key] = JSON.parse(json);
     remaining -= bytes(json) - 2;
   }
@@ -630,16 +678,13 @@ export function validateAndBoundA2uiAction(input: {
   const payload = boundAction(surfaceId, name, body);
   let nextMetadata = metadata;
   if (stored) {
-    const fittedPatch =
+    const rawCombined =
       isObject(body.dataModel) || isObject(body.formState)
-        ? mergeUntruncatedLeaves(
-            {},
-            overlayModel(objectOrEmpty(body.dataModel), objectOrEmpty(body.formState)),
-            MAX_A2UI_DRAFT_BYTES,
-            node => node,
-            MAX_A2UI_DRAFT_BYTES
-          )
+        ? diffModelAgainstBase(stored.dataModel, overlayModel(objectOrEmpty(body.dataModel), objectOrEmpty(body.formState)))
         : undefined;
+    const fittedPatch = rawCombined
+      ? fitPatchRecord(rawCombined, MAX_A2UI_DRAFT_BYTES, node => node, MAX_A2UI_DRAFT_BYTES)
+      : undefined;
     const nextDataModel = fittedPatch
       ? JSON.parse(JSON.stringify(overlayModel(stored.dataModel, fittedPatch)))
       : stored.dataModel;

@@ -118,7 +118,25 @@ test('表单快照超过上限时按字段丢弃超长项并保留嵌套有效�
   }
 
   const patch = parseA2uiActionModelPatch(
-    msg('sales.save', { surfaceId: 's1', context: {}, formState: { fields: { owner: 'submitted', cut: 'abc…' } }, truncated: true })
+    msg('sales.save', {
+      surfaceId: 's1',
+      context: {},
+      formState: { fields: { owner: 'submitted', literalEllipsis: 'approved…', cut: 'abc\u200c…' } },
+      truncated: true
+    })
   );
-  assert.deepEqual(patch, { surfaceId: 's1', patch: { fields: { owner: 'submitted' } } });
+  assert.deepEqual(patch, { surfaceId: 's1', patch: { fields: { owner: 'submitted', literalEllipsis: 'approved…' } } });
+
+  // Client fitting with multi-field large row 1 + positional 17KB row 1 preserves row 2 edits
+  const base8k9k = { rows: [{ f1: 'a'.repeat(8168), f2: 'b'.repeat(9000) }, { status: 'old' }] };
+  const edited8k9k = { rows: [{ f1: 'c'.repeat(8168), f2: 'd'.repeat(9000) }, { status: 'approved' }] };
+  const fitted8k9k = boundClientFormState(edited8k9k, 8192, base8k9k);
+  assert.equal((overlayA2uiRecords(base8k9k, fitted8k9k).rows as Array<Record<string, unknown>>)[1]?.status, 'approved');
+
+  const posBase = { rows: [['x'.repeat(17_000)], ['old']] };
+  const posEdited = { rows: [['x'.repeat(17_000)], ['approved']] };
+  const posFitted = boundClientFormState(posEdited, 8192, posBase);
+  assert.deepEqual(resolveSurfaceDataModel(posBase, 1, { dataRevision: 1, dataModel: posFitted }), {
+    rows: [['x'.repeat(17_000)], ['approved']]
+  });
 });

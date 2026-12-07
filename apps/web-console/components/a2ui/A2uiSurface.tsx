@@ -103,13 +103,14 @@ function draftPayload(
   surfaceId: string,
   dataRevision: number,
   generation: number,
-  dataModel: Record<string, unknown>
+  dataModel: Record<string, unknown>,
+  baseModel: Record<string, unknown>
 ): SurfaceDraftPayload {
   return {
     surfaceId,
     dataRevision,
     ...(generation > 0 ? { generation } : {}),
-    dataModel: boundClientFormState(dataModel, DRAFT_STATE_MAX_BYTES)
+    dataModel: boundClientFormState(dataModel, DRAFT_STATE_MAX_BYTES, baseModel)
   };
 }
 
@@ -187,7 +188,7 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
   useEffect(() => {
     if (!dirty.current || pendingSubmitRef.current) return;
     writeLocalA2uiDraft(sessionId, surfaceId, effectiveRevision, dataModel, generation);
-    const payload = draftPayload(surfaceId, effectiveRevision, generation, dataModel);
+    const payload = draftPayload(surfaceId, effectiveRevision, generation, dataModel, state.dataModel);
     timer.current = scheduleDraftPut(timer.current, inflightAbort, sessionId, payload);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dataModel]);
@@ -213,10 +214,10 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
   const persistDraftAt = useCallback(
     (rev: number, model: Record<string, unknown>) => {
       writeLocalA2uiDraft(sessionId, surfaceId, rev, model, generation);
-      const payload = draftPayload(surfaceId, rev, generation, model);
+      const payload = draftPayload(surfaceId, rev, generation, model, state.dataModel);
       timer.current = scheduleDraftPut(timer.current, inflightAbort, sessionId, payload);
     },
-    [generation, sessionId, surfaceId]
+    [generation, sessionId, state.dataModel, surfaceId]
   );
 
   const settlePostSuccess = useCallback(
@@ -278,8 +279,11 @@ function evalContext(contextDef: Record<string, unknown> | undefined, dataModel:
   return context;
 }
 
-function formStateField(dataModel: Record<string, unknown>): Pick<ActionPayload, 'formState'> {
-  const formState = boundClientFormState(dataModel);
+function formStateField(
+  dataModel: Record<string, unknown>,
+  baseModel: Record<string, unknown>
+): Pick<ActionPayload, 'formState'> {
+  const formState = boundClientFormState(dataModel, undefined, baseModel);
   return Object.keys(formState).length > 0 ? { formState } : {};
 }
 
@@ -296,7 +300,7 @@ function buildActionPayload(
     ...(label ? { label } : {}),
     generation: state.generation ?? 0,
     context,
-    ...formStateField(dataModel),
+    ...formStateField(dataModel, state.dataModel),
     ...(state.sendDataModel ? { dataModel } : {})
   };
 }

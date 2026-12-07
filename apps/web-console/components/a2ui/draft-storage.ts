@@ -97,12 +97,19 @@ export function hasMatchingLocalA2uiDraft(
   return draftMatches(readLocalA2uiDraft(sessionId, surfaceId), dataRevision, generation);
 }
 
+const KEEP_CELL = { $a2uiKeep: 1 } as const;
+
+function isKeepCell(value: unknown): boolean {
+  return isRecord(value) && value.$a2uiKeep === 1;
+}
+
 function overlayDraftArray(prev: unknown[], next: unknown[]): unknown[] {
   if (prev.length !== next.length) return next;
   return next.map((item, idx) => overlayDraftValue(prev[idx], item));
 }
 
-function overlayDraftObj(prev: unknown, val: Record<string, unknown>): Record<string, unknown> {
+function overlayDraftObj(prev: unknown, val: Record<string, unknown>): unknown {
+  if (isKeepCell(val)) return prev;
   return isRecord(prev) ? overlayDraftRecord(prev, val) : val;
 }
 
@@ -168,6 +175,81 @@ function isNonEmptyPrunedContainer(raw: unknown, fitted: unknown): boolean {
   return false;
 }
 
+function isNonNullObj(value: unknown): value is object {
+  return Boolean(value) && typeof value === 'object';
+}
+
+function sameJson(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (!isNonNullObj(a) || !isNonNullObj(b)) return false;
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+function placeholderFor(item: unknown): unknown {
+  if (isRecord(item)) return {};
+  return jsonUtf8Bytes(item) <= 15 ? item : KEEP_CELL;
+}
+
+function diffArrayAgainstBase(base: unknown[], cur: unknown[]): { changed: boolean; items: unknown[] } {
+  let changed = false;
+  const items = cur.map((item, idx) => {
+    const res = diffValueAgainstBase(base[idx], item, true);
+    if (res.changed) changed = true;
+    return res.value;
+  });
+  return { changed, items };
+}
+
+function diffSameLengthArrays(base: unknown[], cur: unknown[]): { changed: boolean; value: unknown } {
+  const arr = diffArrayAgainstBase(base, cur);
+  return { changed: arr.changed, value: arr.changed ? arr.items : KEEP_CELL };
+}
+
+function diffObjectPair(
+  base: Record<string, unknown>,
+  cur: Record<string, unknown>
+): { changed: boolean; value: Record<string, unknown> } {
+  const diff = diffRecordAgainstBase(base, cur);
+  return { changed: Object.keys(diff).length > 0, value: diff };
+}
+
+function bothRecords(a: unknown, b: unknown): boolean {
+  return isRecord(a) && isRecord(b);
+}
+
+function bothSameLengthArrays(a: unknown, b: unknown): boolean {
+  if (!Array.isArray(a) || !Array.isArray(b)) return false;
+  return a.length === b.length;
+}
+
+function unchangedDiffResult(cur: unknown, inArray: boolean): { changed: boolean; value: unknown } {
+  return { changed: false, value: inArray ? placeholderFor(cur) : undefined };
+}
+
+function diffValueAgainstBase(
+  base: unknown,
+  cur: unknown,
+  inArray: boolean
+): { changed: boolean; value: unknown } {
+  if (sameJson(base, cur)) return unchangedDiffResult(cur, inArray);
+  if (bothRecords(base, cur)) return diffObjectPair(base as Record<string, unknown>, cur as Record<string, unknown>);
+  if (bothSameLengthArrays(base, cur)) return diffSameLengthArrays(base as unknown[], cur as unknown[]);
+  return { changed: true, value: cur };
+}
+
+export function diffRecordAgainstBase(
+  base: Record<string, unknown>,
+  cur: Record<string, unknown>
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(cur)) {
+    const prev = Object.hasOwn(base, key) ? base[key] : undefined;
+    const res = diffValueAgainstBase(prev, val, false);
+    if (res.changed) out[key] = res.value;
+  }
+  return out;
+}
+
 function fitAnyValue(
   value: unknown,
   maxBytes: number,
@@ -183,15 +265,27 @@ function fitNestedArray(
   maxBytes: number,
   wrap: (node: unknown[]) => Record<string, unknown>
 ): unknown[] | undefined {
-  const out: unknown[] = [];
-  for (const item of items) {
-    const nextItem = fitAnyValue(item, maxBytes, (child) => wrap([...out, child]));
-    if (nextItem === undefined) return undefined;
-    const candidate = [...out, nextItem];
-    if (jsonUtf8Bytes(wrap(candidate)) > maxBytes) return undefined;
-    out.push(nextItem);
+  const out = items.map((item) => placeholderFor(item));
+  if (jsonUtf8Bytes(wrap(out)) > maxBytes) return undefined;
+  const order = items.map((item, idx) => ({ item, idx, size: jsonUtf8Bytes(item) }));
+  order.sort((a, b) => a.size - b.size);
+  for (const { item, idx } of order) {
+    const nextItem = fitAnyValue(item, maxBytes, (child) => {
+      const copy = [...out];
+      copy[idx] = child;
+      return wrap(copy);
+    });
+    if (nextItem === undefined) continue;
+    const candidate = [...out];
+    candidate[idx] = nextItem;
+    if (jsonUtf8Bytes(wrap(candidate)) <= maxBytes) out[idx] = nextItem;
   }
   return out;
+}
+
+function shouldSkipFittedField(raw: unknown, fitted: unknown): boolean {
+  if (fitted === undefined) return true;
+  return isNonEmptyPrunedContainer(raw, fitted);
 }
 
 function fitNestedRecord(
@@ -199,20 +293,25 @@ function fitNestedRecord(
   maxBytes: number,
   wrap: (node: Record<string, unknown>) => Record<string, unknown>
 ): Record<string, unknown> {
+  if (isKeepCell(current)) return current;
   const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(current)) {
+  const entries = Object.entries(current).map(([key, value]) => ({ key, value, size: jsonUtf8Bytes(value) }));
+  entries.sort((a, b) => a.size - b.size);
+  for (const { key, value } of entries) {
     const nextVal = fitAnyValue(value, maxBytes, (child) => wrap({ ...out, [key]: child }));
-    if (nextVal === undefined || isNonEmptyPrunedContainer(value, nextVal)) continue;
+    if (shouldSkipFittedField(value, nextVal)) continue;
     const candidate = { ...out, [key]: nextVal };
     if (jsonUtf8Bytes(wrap(candidate)) <= maxBytes) out[key] = nextVal;
   }
   return out;
 }
 
-/** Keep valid leaf fields while the serialized snapshot stays within `maxBytes`. */
+/** Keep valid leaf fields (smallest first, stripping unchanged base fields when base is given) within `maxBytes`. */
 export function boundClientFormState(
   dataModel: Record<string, unknown>,
-  maxBytes = FORM_STATE_MAX_BYTES
+  maxBytes = FORM_STATE_MAX_BYTES,
+  baseDataModel?: Record<string, unknown>
 ): Record<string, unknown> {
-  return fitNestedRecord(dataModel, maxBytes, (node) => node);
+  const source = baseDataModel ? diffRecordAgainstBase(baseDataModel, dataModel) : dataModel;
+  return fitNestedRecord(source, maxBytes, (node) => node);
 }

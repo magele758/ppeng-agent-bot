@@ -60,12 +60,19 @@ export function parseA2uiActionBubble(text: string): A2uiActionBubble | undefine
   return match && payload ? buildBubble(match[1].trim(), payload) : undefined;
 }
 
+const TRUNCATED_SUFFIX = '\u200c…';
+
+function isKeepMarker(value: unknown): boolean {
+  return isPlainObj(value) && value.$a2uiKeep === 1;
+}
+
 function overlayArrayItems(prev: unknown[], next: unknown[]): unknown[] {
   if (prev.length !== next.length) return next;
   return next.map((item, idx) => overlayA2uiValue(prev[idx], item));
 }
 
-function overlayObjectOrReplace(prev: unknown, val: Record<string, unknown>): Record<string, unknown> {
+function overlayObjectOrReplace(prev: unknown, val: Record<string, unknown>): unknown {
+  if (isKeepMarker(val)) return prev;
   return isPlainObj(prev) ? overlayA2uiRecords(prev, val) : val;
 }
 
@@ -96,11 +103,11 @@ function isPlainObj(value: unknown): value is Record<string, unknown> {
 }
 
 function isTruncatedString(value: unknown): boolean {
-  return typeof value === 'string' && value.endsWith('…');
+  return typeof value === 'string' && value.endsWith(TRUNCATED_SUFFIX);
 }
 
 function cleanTruncatedArray(items: unknown[]): unknown[] {
-  return items.filter((item) => !isTruncatedString(item)).map((item) => cleanTruncatedValue(item));
+  return items.map((item) => (isTruncatedString(item) ? { $a2uiKeep: 1 } : cleanTruncatedValue(item)));
 }
 
 function cleanTruncatedValue(value: unknown): unknown {

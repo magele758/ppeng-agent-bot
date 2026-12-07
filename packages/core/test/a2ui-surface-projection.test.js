@@ -425,4 +425,24 @@ test('unknown or evicted surface fails closed once session has A2UI history and 
   assert.equal(rowEdit.payload.dataModel.rows[1].status, 'approved');
   const projectedRows = projectA2uiMessagesForModel({ metadata: rowEdit.nextMetadata }, [user(1, 'check rows')]);
   assert.match(lastText(projectedRows[0]), /"status":"approved"/);
+
+  // 16,359-byte + 1,000-byte siblings in row 1 (even if both edited!) do not starve row 2 status=approved, nor do 1,500 trailing zeros
+  const twoFieldRowMeta = applyA2uiEnvelopesToSessionMetadata({}, [
+    create(),
+    components(button),
+    data({ rows: [{ a: 'a'.repeat(16_359), b: 'b'.repeat(1_000) }, { status: 'old' }, ...Array(1_500).fill(0)] })
+  ]);
+  const twoFieldEdit = validateAndBoundA2uiAction({
+    session: { id: 's', mode: 'chat', status: 'idle', agentId: 'general', title: 't', createdAt: '', updatedAt: '', metadata: twoFieldRowMeta },
+    messages: [],
+    body: {
+      surfaceId,
+      name: 'sales.save',
+      dataModel: { rows: [{ a: 'c'.repeat(16_359), b: 'd'.repeat(1_000) }, { status: 'approved' }, ...Array(1_500).fill(0)] }
+    }
+  });
+  assert.equal(twoFieldEdit.nextMetadata.a2uiSurfaces[surfaceId].dataModel.rows[1].status, 'approved');
+  assert.equal(twoFieldEdit.payload.dataModel.rows[1].status, 'approved');
+  const twoFieldProj = projectA2uiMessagesForModel({ metadata: twoFieldEdit.nextMetadata }, [user(1, 'check')]);
+  assert.match(lastText(twoFieldProj[0]), /"status":"approved"/);
 });

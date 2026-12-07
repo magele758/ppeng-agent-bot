@@ -274,15 +274,22 @@ export function barBox(value: number, scale: ChartScale): { y: number; height: n
   };
 }
 
+export function barGapFor(count: number): number {
+  if (count <= 1) return 0;
+  const maxGap = (CHART_LAYOUT.barPlotWidth * 0.4) / (count - 1);
+  return Math.min(CHART_LAYOUT.barGap, maxGap);
+}
+
 export function barWidth(count: number): number {
   if (count <= 0) return CHART_LAYOUT.barPlotWidth;
-  const gaps = CHART_LAYOUT.barGap * Math.max(count - 1, 0);
-  return Math.max((CHART_LAYOUT.barPlotWidth - gaps) / count, 1);
+  const gaps = barGapFor(count) * Math.max(count - 1, 0);
+  return Math.max((CHART_LAYOUT.barPlotWidth - gaps) / count, 0.5);
 }
 
 export function barSlot(index: number, count: number): { x: number; width: number } {
   const width = barWidth(count);
-  return { x: CHART_LAYOUT.barLeft + index * (width + CHART_LAYOUT.barGap), width };
+  const gap = barGapFor(count);
+  return { x: CHART_LAYOUT.barLeft + index * (width + gap), width };
 }
 
 export function valueLabelY(y: number, height: number, value: number): number {

@@ -299,6 +299,11 @@ test('svg geometry stays finite for zero, single-point, and flat series [AC:a2ui
   assert.equal(mixed[1]?.height, 55);
   assert.ok(mixed.every((bar) => Number.isFinite(bar.x) && Number.isFinite(bar.y) && bar.height > 0));
 
+  const fortyBars = layoutBars(Array.from({ length: 40 }, (_, i) => ({ label: `B${i}`, value: i + 1 })));
+  assert.equal(fortyBars.length, 40);
+  const lastBar = fortyBars.at(-1)!;
+  assert.ok(lastBar.x >= 16 && lastBar.x + lastBar.width <= 344.01);
+
   const flat = layoutLine([{ label: 'A', value: 5 }, { label: 'B', value: 5 }]);
   assert.equal(flat[0]?.y, flat[1]?.y);
   assert.equal(flat[0]?.x, 28);
