@@ -443,3 +443,74 @@ test('POST /a2ui/action 返回当次事务自己的 committedSurface (rev 2/3) �
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('稀疏 $a2uiArray 膨胀炸弹与非法索引在 draft PUT 与 action POST 均返回 400 且不污染会话状态 [AC:a2ui-drafts-snapshots-charts#AC-2]', async () => {
+  const h = await boot();
+  try {
+    h.runtime.store.appendMessage(h.session.id, 'tool', [
+      {
+        type: 'surface_update',
+        surfaceId: 's-bomb',
+        catalogId: 'https://ppeng.dev/agent-core/a2ui/v1',
+        messages: [
+          { version: 'v0.9', createSurface: { surfaceId: 's-bomb', catalogId: 'https://ppeng.dev/agent-core/a2ui/v1' } },
+          {
+            version: 'v0.9',
+            updateComponents: {
+              surfaceId: 's-bomb',
+              components: [{ id: 'btn', component: 'Button', child: 'lbl', action: { event: { name: 'todo.save' } } }]
+            }
+          },
+          { version: 'v0.9', updateDataModel: { surfaceId: 's-bomb', value: { items: ['seed'] } } }
+        ]
+      }
+    ]);
+
+    const bombPayloads = [
+      { items: { $a2uiArray: { length: 100_000_000, '0': 'x' } } },
+      { items: { $a2uiArray: { length: 5000, '0': 'x' } } },
+      { items: { $a2uiArray: { length: -1 } } },
+      { items: { $a2uiArray: { length: 2, '5': 'oob' } } },
+      {
+        grid: {
+          $a2uiArray: {
+            length: 40,
+            '0': { $a2uiArray: { length: 40, '0': 'nested-bomb' } }
+          }
+        }
+      }
+    ];
+
+    for (const badModel of bombPayloads) {
+      const putRes = await h.call('PUT', `/api/sessions/${h.session.id}/a2ui/draft`, {
+        surfaceId: 's-bomb',
+        dataRevision: 1,
+        dataModel: badModel
+      });
+      assert.equal(putRes.status, 400);
+
+      const postFormRes = await h.call('POST', `/api/sessions/${h.session.id}/a2ui/action`, {
+        surfaceId: 's-bomb',
+        name: 'todo.save',
+        formState: badModel,
+        autoRun: false
+      });
+      assert.equal(postFormRes.status, 400);
+
+      const postDataRes = await h.call('POST', `/api/sessions/${h.session.id}/a2ui/action`, {
+        surfaceId: 's-bomb',
+        name: 'todo.save',
+        dataModel: badModel,
+        autoRun: false
+      });
+      assert.equal(postDataRes.status, 400);
+    }
+
+    const meta = h.runtime.getSession(h.session.id)?.metadata as Record<string, any>;
+    assert.equal(meta?.a2uiDrafts?.['s-bomb'], undefined);
+    assert.equal(meta?.a2uiSurfaces?.['s-bomb'], undefined);
+    assert.equal(h.runtime.getSessionMessages(h.session.id).length, 1);
+  } finally {
+    await h.close();
+  }
+});

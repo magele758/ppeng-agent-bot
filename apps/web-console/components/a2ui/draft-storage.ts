@@ -114,6 +114,7 @@ export function hasMatchingLocalA2uiDraft(
 }
 
 const KEEP_CELL = { $a2uiKeep: 1 } as const;
+const MAX_SPARSE_DRAFT_PADDING = 64;
 
 function isKeepCell(value: unknown): boolean {
   return isRecord(value) && value.$a2uiKeep === 1;
@@ -139,10 +140,15 @@ function applySparseDraftSlot(out: unknown[], base: unknown[], key: string, val:
   out[idx] = overlayDraftValue(base[idx], val);
 }
 
+function clampSparseLength(baseLen: number, spec: Record<string, unknown>): number {
+  const raw = typeof spec.length === 'number' ? spec.length : baseLen;
+  const cap = baseLen + Object.keys(spec).length + MAX_SPARSE_DRAFT_PADDING;
+  return Math.max(0, Math.min(raw, cap));
+}
+
 function overlaySparseDraft(prev: unknown, spec: Record<string, unknown>): unknown[] {
   const base = Array.isArray(prev) ? prev : [];
-  const rawLen = typeof spec.length === 'number' ? spec.length : base.length;
-  const out = initSparseDraft(base, Math.max(0, rawLen));
+  const out = initSparseDraft(base, clampSparseLength(base.length, spec));
   for (const [k, v] of Object.entries(spec)) applySparseDraftSlot(out, base, k, v);
   return out;
 }
@@ -364,6 +370,31 @@ function finalizeSparseDraft(
   return totalChanged === 0 ? { $a2uiArray: nextSpec } : undefined;
 }
 
+function lastUnchangedSlotLength(items: unknown[]): number {
+  for (let idx = items.length - 1; idx >= 0; idx -= 1) {
+    if (isUnchangedDraftSlot(items[idx])) return idx + 1;
+  }
+  return 0;
+}
+
+function maxPlacedSparseLength(nextSpec: Record<string, unknown>, minLen: number): number {
+  let len = minLen;
+  for (const key of Object.keys(nextSpec)) {
+    if (key !== 'length') len = Math.max(len, Number(key) + 1);
+  }
+  return len;
+}
+
+function trimTruncatedSparseSpec(
+  nextSpec: Record<string, unknown>,
+  minLen: number,
+  totalChanged: number
+): Record<string, unknown> {
+  const placed = Object.keys(nextSpec).length - 1;
+  if (placed >= totalChanged) return nextSpec;
+  return { ...nextSpec, length: maxPlacedSparseLength(nextSpec, minLen) };
+}
+
 function fitSparseDraftArray(
   items: unknown[],
   maxBytes: number,
@@ -375,7 +406,8 @@ function fitSparseDraftArray(
   for (const { key, value } of entries) {
     nextSpec = tryPlaceSparseSlot(nextSpec, key, value, maxBytes, wrap);
   }
-  return finalizeSparseDraft(nextSpec, entries.length);
+  const trimmed = trimTruncatedSparseSpec(nextSpec, lastUnchangedSlotLength(items), entries.length);
+  return finalizeSparseDraft(trimmed, entries.length);
 }
 
 function tryPlaceArrayItem(

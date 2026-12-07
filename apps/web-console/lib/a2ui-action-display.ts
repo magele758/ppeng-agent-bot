@@ -188,14 +188,21 @@ function applySparseSlot(
   out[idx] = overlayA2uiValue(base[idx], val, preserveTail);
 }
 
+const MAX_SPARSE_OUT_PADDING = 64;
+
+function clampSparseOutLen(baseLen: number, spec: Record<string, unknown>): number {
+  const raw = typeof spec.length === 'number' ? spec.length : baseLen;
+  const cap = baseLen + Object.keys(spec).length + MAX_SPARSE_OUT_PADDING;
+  return Math.max(0, Math.min(raw, cap));
+}
+
 function overlaySparseA2ui(
   prev: unknown,
   spec: Record<string, unknown>,
   preserveTail: boolean
 ): unknown[] {
   const base = Array.isArray(prev) ? prev : [];
-  const rawLen = typeof spec.length === 'number' ? spec.length : base.length;
-  const out = initSparseOut(base, Math.max(0, rawLen));
+  const out = initSparseOut(base, clampSparseOutLen(base.length, spec));
   for (const [k, v] of Object.entries(spec)) applySparseSlot(out, base, k, v, preserveTail);
   return out;
 }

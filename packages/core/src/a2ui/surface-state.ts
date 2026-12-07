@@ -73,6 +73,8 @@ function ownValue(record: JsonObject, key: string): unknown {
 }
 
 const KEEP_MARKER: JsonObject = { $a2uiKeep: 1 };
+const MAX_SPARSE_UNPOPULATED_SLOTS = 64;
+const MAX_PATCH_VALIDATION_DEPTH = 32;
 
 function isKeepMarker(value: unknown): boolean {
   return isObject(value) && value.$a2uiKeep === 1;
@@ -80,6 +82,64 @@ function isKeepMarker(value: unknown): boolean {
 
 function isSparseArrayPatch(value: unknown): value is { $a2uiArray: JsonObject } {
   return isObject(value) && isObject(value.$a2uiArray) && Number.isInteger(value.$a2uiArray.length);
+}
+
+function validateSparsePatchTree(
+  base: unknown,
+  patch: unknown,
+  budget: { unpopulatedSlots: number; maxUnpopulatedSlots: number },
+  depth = 0
+): void {
+  if (depth > MAX_PATCH_VALIDATION_DEPTH) {
+    throw new A2uiActionValidationError('patch nesting exceeds maximum depth');
+  }
+  if (Array.isArray(patch)) {
+    const baseArr = Array.isArray(base) ? base : [];
+    for (const [idx, item] of patch.entries()) {
+      validateSparsePatchTree(idx < baseArr.length ? baseArr[idx] : undefined, item, budget, depth + 1);
+    }
+    return;
+  }
+  if (!isObject(patch)) return;
+  if (Object.hasOwn(patch, '$a2uiArray')) {
+    const spec = patch.$a2uiArray;
+    if (
+      Object.keys(patch).length !== 1 ||
+      !isObject(spec) ||
+      typeof spec.length !== 'number' ||
+      !Number.isSafeInteger(spec.length) ||
+      spec.length < 0
+    ) {
+      throw new A2uiActionValidationError('invalid $a2uiArray specification');
+    }
+    const baseArr = Array.isArray(base) ? base : [];
+    const totalNewSlots = Math.max(0, spec.length - baseArr.length);
+    if (totalNewSlots > MAX_A2UI_DRAFT_BYTES) {
+      throw new A2uiActionValidationError('sparse array expansion exceeds payload budget');
+    }
+    let populatedNewSlots = 0;
+    for (const [k, v] of Object.entries(spec)) {
+      if (k === 'length') continue;
+      if (!/^(0|[1-9]\d*)$/.test(k)) {
+        throw new A2uiActionValidationError('invalid $a2uiArray index');
+      }
+      const idx = Number(k);
+      if (!Number.isSafeInteger(idx) || idx >= spec.length) {
+        throw new A2uiActionValidationError('$a2uiArray index out of bounds');
+      }
+      if (idx >= baseArr.length) populatedNewSlots += 1;
+      validateSparsePatchTree(idx < baseArr.length ? baseArr[idx] : undefined, v, budget, depth + 1);
+    }
+    budget.unpopulatedSlots += Math.max(0, totalNewSlots - populatedNewSlots);
+    if (budget.unpopulatedSlots > budget.maxUnpopulatedSlots) {
+      throw new A2uiActionValidationError('sparse array expansion exceeds payload budget');
+    }
+    return;
+  }
+  const baseObj = isObject(base) ? base : {};
+  for (const [k, v] of Object.entries(patch)) {
+    validateSparsePatchTree(ownValue(baseObj, k), v, budget, depth + 1);
+  }
 }
 
 function sanitizeUnresolvedKeep(value: unknown): unknown {
@@ -93,7 +153,8 @@ function sanitizeUnresolvedKeep(value: unknown): unknown {
 }
 
 function overlaySparseArray(base: readonly unknown[], spec: JsonObject, preserveTail = false): unknown[] {
-  const len = Math.max(0, Number(spec.length));
+  const safeCap = base.length + Object.keys(spec).length + MAX_SPARSE_UNPOPULATED_SLOTS;
+  const len = Math.max(0, Math.min(Number(spec.length), safeCap));
   const out = Array.from({ length: len }, (_, idx) => (idx < base.length ? base[idx] : null));
   for (const [k, v] of Object.entries(spec)) {
     if (k === 'length' || !/^(0|[1-9]\d*)$/.test(k)) continue;
@@ -273,7 +334,8 @@ function fitSparseArrayPatch(
   spec: JsonObject,
   maxBytes: number,
   wrap: (node: JsonObject) => JsonObject,
-  leafLimit: number
+  leafLimit: number,
+  minPreservedLength = 0
 ): JsonObject | undefined {
   let nextSpec: JsonObject = { length: spec.length };
   if (jsonBytes(wrap({ $a2uiArray: nextSpec })) > maxBytes) return undefined;
@@ -281,6 +343,8 @@ function fitSparseArrayPatch(
     .filter(([k]) => k !== 'length')
     .map(([key, value]) => ({ key, value, size: jsonBytes(value) }));
   entries.sort((a, b) => a.size - b.size);
+  let placedCount = 0;
+  let maxPlacedLen = minPreservedLength;
   for (const { key, value } of entries) {
     const fitted = fitPatchAny(value, maxBytes, child => wrap({ $a2uiArray: { ...nextSpec, [key]: child } }), leafLimit);
     if (fitted === undefined) continue;
@@ -288,7 +352,14 @@ function fitSparseArrayPatch(
       continue;
     }
     const candidate = { ...nextSpec, [key]: fitted };
-    if (jsonBytes(wrap({ $a2uiArray: candidate })) <= maxBytes) nextSpec = candidate;
+    if (jsonBytes(wrap({ $a2uiArray: candidate })) <= maxBytes) {
+      nextSpec = candidate;
+      placedCount += 1;
+      if (/^(0|[1-9]\d*)$/.test(key)) maxPlacedLen = Math.max(maxPlacedLen, Number(key) + 1);
+    }
+  }
+  if (placedCount < entries.length) {
+    nextSpec = { ...nextSpec, length: maxPlacedLen };
   }
   return Object.keys(nextSpec).length > 1 || Object.keys(spec).length <= 1 ? { $a2uiArray: nextSpec } : undefined;
 }
@@ -332,8 +403,17 @@ function fitPatchArray(
   }
   if (jsonBytes(wrap(out)) > maxBytes) {
     if (!allowTailTrim) return undefined;
+    let preservedLen = 0;
+    for (let idx = items.length - 1; idx >= 0; idx -= 1) {
+      if (isUnchangedSlot(items[idx])) {
+        preservedLen = idx + 1;
+        break;
+      }
+    }
     const sparse = compactSparseValue(items);
-    return isSparseArrayPatch(sparse) ? fitSparseArrayPatch(sparse.$a2uiArray, maxBytes, wrap, leafLimit) : undefined;
+    return isSparseArrayPatch(sparse)
+      ? fitSparseArrayPatch(sparse.$a2uiArray, maxBytes, wrap, leafLimit, preservedLen)
+      : undefined;
   }
   const order = items
     .slice(0, out.length)
@@ -662,13 +742,12 @@ export function foldSessionA2uiSurfaces(
   return state.active;
 }
 
-export function recordSessionA2uiDraft(
-  metadata: JsonObject,
-  input: { surfaceId: string; dataRevision: number; dataModel: JsonObject; generation?: number },
-  messages: readonly SessionMessage[] = []
-): JsonObject {
-  const surfaceId = stringValue(input.surfaceId);
-  const { dataRevision, dataModel, generation } = input;
+function serializeValidatedDraftModel(
+  surfaceId: string,
+  dataRevision: number,
+  dataModel: JsonObject,
+  generation: number | undefined
+): string {
   const validGen = generation === undefined || (Number.isInteger(generation) && generation >= 0);
   if (!surfaceId || !Number.isInteger(dataRevision) || dataRevision < 0 || !validGen || !isObject(dataModel)) {
     throw new A2uiActionValidationError('surfaceId, a non-negative dataRevision and a dataModel object are required');
@@ -682,29 +761,58 @@ export function recordSessionA2uiDraft(
   if (!serialized || Buffer.byteLength(serialized) > MAX_A2UI_DRAFT_BYTES) {
     throw new A2uiActionValidationError(`draft dataModel exceeds ${MAX_A2UI_DRAFT_BYTES} bytes`);
   }
+  return serialized;
+}
+
+function hasRecordedA2uiHistory(metadata: JsonObject): boolean {
+  return (
+    isObject(metadata.a2uiSurfaces) ||
+    Array.isArray(metadata.a2uiClosedSurfaces) ||
+    isObject(metadata.a2uiSurfaceCursor)
+  );
+}
+
+function assertDraftExpandedBudget(baseDataModel: JsonObject, dataModel: JsonObject): void {
+  validateSparsePatchTree(baseDataModel, dataModel, {
+    unpopulatedSlots: 0,
+    maxUnpopulatedSlots: MAX_SPARSE_UNPOPULATED_SLOTS
+  });
+  if (jsonBytes(overlayModel(baseDataModel, dataModel)) - jsonBytes(baseDataModel) > MAX_A2UI_DRAFT_BYTES) {
+    throw new A2uiActionValidationError(`draft dataModel exceeds ${MAX_A2UI_DRAFT_BYTES} bytes`);
+  }
+}
+
+function isStaleDraftWrite(
+  active: PersistedA2uiSurface | undefined,
+  existing: A2uiDraftEntry | undefined,
+  activeGen: number,
+  inputGen: number,
+  dataRevision: number
+): boolean {
+  if (inputGen !== activeGen) return true;
+  if (active && dataRevision !== active.dataRevision) return true;
+  return Boolean(existing && (existing.generation ?? 0) === inputGen && dataRevision < existing.dataRevision);
+}
+
+export function recordSessionA2uiDraft(
+  metadata: JsonObject,
+  input: { surfaceId: string; dataRevision: number; dataModel: JsonObject; generation?: number },
+  messages: readonly SessionMessage[] = []
+): JsonObject {
+  const surfaceId = stringValue(input.surfaceId);
+  const { dataRevision, dataModel, generation } = input;
+  const serialized = serializeValidatedDraftModel(surfaceId, dataRevision, dataModel, generation);
   const synced = messages.length > 0 ? replaySessionA2uiMetadata(metadata, messages) : metadata;
   const state = readState(synced);
-  const hasA2uiHistory =
-    isObject(synced.a2uiSurfaces) ||
-    Array.isArray(synced.a2uiClosedSurfaces) ||
-    isObject(synced.a2uiSurfaceCursor);
-  if (state.closed.has(surfaceId)) {
-    throw new A2uiActionValidationError('surface has been closed');
-  }
+  if (state.closed.has(surfaceId)) throw new A2uiActionValidationError('surface has been closed');
   const active = state.active.get(surfaceId);
-  if (hasA2uiHistory && !active) {
+  if (hasRecordedA2uiHistory(synced) && !active) {
     throw new A2uiActionValidationError('surface is unknown or no longer active');
   }
+  assertDraftExpandedBudget(active?.dataModel ?? {}, dataModel);
   const activeGen = active?.generation ?? state.generations.get(surfaceId) ?? 0;
   const inputGen = generation ?? 0;
-  if (active && (inputGen !== activeGen || dataRevision !== active.dataRevision)) {
-    return synced;
-  }
-  if (!active && inputGen !== activeGen) {
-    return synced;
-  }
-  const existing = state.drafts.get(surfaceId);
-  if (existing && (existing.generation ?? 0) === inputGen && dataRevision < existing.dataRevision) {
+  if (isStaleDraftWrite(active, state.drafts.get(surfaceId), activeGen, inputGen, dataRevision)) {
     return synced;
   }
   putRecent(state.drafts, surfaceId, {
@@ -1009,6 +1117,27 @@ function computeNextStoredSurfaceModel(
   return JSON.parse(JSON.stringify(applied));
 }
 
+function validateActionSparseInputs(baseDataModel: JsonObject, body: JsonObject): void {
+  if (isObject(body.formState)) {
+    validateSparsePatchTree(baseDataModel, body.formState, {
+      unpopulatedSlots: 0,
+      maxUnpopulatedSlots: MAX_SPARSE_UNPOPULATED_SLOTS
+    });
+  }
+  if (isObject(body.dataModel)) {
+    validateSparsePatchTree(baseDataModel, body.dataModel, {
+      unpopulatedSlots: 0,
+      maxUnpopulatedSlots: MAX_SPARSE_UNPOPULATED_SLOTS
+    });
+  }
+  if (isObject(body.context)) {
+    validateSparsePatchTree({}, body.context, {
+      unpopulatedSlots: 0,
+      maxUnpopulatedSlots: MAX_SPARSE_UNPOPULATED_SLOTS
+    });
+  }
+}
+
 export function validateAndBoundA2uiAction(input: {
   session: SessionRecord;
   messages: readonly SessionMessage[];
@@ -1021,13 +1150,10 @@ export function validateAndBoundA2uiAction(input: {
   const actionGen = parseActionGeneration(body.generation);
   const metadata = replaySessionA2uiMetadata(session.metadata ?? {}, messages);
   const state = readState(metadata);
-  const hasA2uiHistory =
-    isObject(metadata.a2uiSurfaces) ||
-    Array.isArray(metadata.a2uiClosedSurfaces) ||
-    isObject(metadata.a2uiSurfaceCursor);
   const stored = state.active.get(surfaceId);
   const surface = foldSessionA2uiSurfaces({ ...session, metadata }, []).get(surfaceId);
-  assertActionSurfaceTarget(surfaceId, name, actionGen, hasA2uiHistory, state, stored, surface);
+  assertActionSurfaceTarget(surfaceId, name, actionGen, hasRecordedA2uiHistory(metadata), state, stored, surface);
+  validateActionSparseInputs(stored?.dataModel ?? {}, body);
 
   const payload = boundAction(surfaceId, name, prepareWireActionBody(body, actionGen, stored));
   let nextMetadata = metadata;

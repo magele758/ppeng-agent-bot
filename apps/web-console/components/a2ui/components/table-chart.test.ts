@@ -1484,6 +1484,279 @@ test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive wid
     assert.deepEqual(renderedF2, { status: 'closed', note: 'assistant-v4' });
     assert.equal(dirtyF2.current, false);
     assert.equal(draftMod.readLocalA2uiDraft('sess-f2', 'surf-f2'), undefined);
+
+    // Ordering H (Real useSurfaceDraft hook in exact React render-then-useEffect lifecycle order):
+    // H1 (D1): User edits at rev 1 (no submit), then assistant pushes rev 2 -> rev 2 MUST win over stale rev 1 draft!
+    // H2 (D2): Multi-field hydrated draft { a: 'draft-a', b: 'draft-b' } -> user edits only /b -> same-rev re-render MUST preserve both /a and /b!
+    // H3 (D3): Action POST submitted at rev 1 fails AFTER assistant pushed rev 2 -> late failure MUST NOT resurrect rev 1 draft onto rev 2!
+    // H4 (D4): Direct client overlay helpers cap untrusted huge $a2uiArray lengths without OOM.
+    function mountUseSurfaceDraftHarness() {
+      const cells: unknown[] = [];
+      const effectSlots: Array<{ deps?: readonly unknown[]; cleanup?: () => void }> = [];
+      let cursor = 0;
+      let pendingEffects: Array<() => void> = [];
+      let latestProps: {
+        state: {
+          surfaceId: string;
+          catalogId: string;
+          components: Map<string, unknown>;
+          dataModel: Record<string, unknown>;
+          dataRevision: number;
+          generation?: number;
+        };
+        sessionId: string;
+        serverDraft?: { dataRevision: number; generation?: number; dataModel: Record<string, unknown> };
+      } | null = null;
+      let latestResult: {
+        dataModel: Record<string, unknown>;
+        baseModelRef: { current: Record<string, unknown> };
+        setAt: (p: string, v: unknown) => void;
+        submitAction: (payload: Record<string, unknown>, snap: Record<string, unknown>) => Promise<void>;
+      } | null = null;
+      let inCycle = false;
+      let needsRerender = false;
+
+      const depsChanged = (prev: readonly unknown[] | undefined, next: readonly unknown[] | undefined) => {
+        if (!prev || !next || prev.length !== next.length) return true;
+        return next.some((item, idx) => !Object.is(item, prev[idx]));
+      };
+
+      const fakeReact = {
+        ...React,
+        useState(init: unknown) {
+          const idx = cursor++;
+          if (!(idx in cells)) {
+            cells[idx] = typeof init === 'function' ? (init as () => unknown)() : init;
+          }
+          const setState = (updater: unknown) => {
+            const next = typeof updater === 'function' ? (updater as (p: unknown) => unknown)(cells[idx]) : updater;
+            if (!Object.is(next, cells[idx])) {
+              cells[idx] = next;
+              if (inCycle) needsRerender = true;
+              else if (latestProps) runRender(latestProps);
+            }
+          };
+          return [cells[idx], setState];
+        },
+        useRef(init: unknown) {
+          const idx = cursor++;
+          if (!(idx in cells)) cells[idx] = { current: init };
+          return cells[idx];
+        },
+        useCallback(fn: unknown, deps?: readonly unknown[]) {
+          const idx = cursor++;
+          const prev = cells[idx] as { fn: unknown; deps?: readonly unknown[] } | undefined;
+          if (!prev || depsChanged(prev.deps, deps)) cells[idx] = { fn, deps };
+          return (cells[idx] as { fn: unknown }).fn;
+        },
+        useMemo(factory: () => unknown, deps?: readonly unknown[]) {
+          const idx = cursor++;
+          const prev = cells[idx] as { val: unknown; deps?: readonly unknown[] } | undefined;
+          if (!prev || depsChanged(prev.deps, deps)) cells[idx] = { val: factory(), deps };
+          return (cells[idx] as { val: unknown }).val;
+        },
+        useEffect(create: () => void | (() => void), deps?: readonly unknown[]) {
+          const idx = cursor++;
+          const slot = effectSlots[idx] ?? {};
+          effectSlots[idx] = slot;
+          if (!('deps' in slot) || depsChanged(slot.deps, deps)) {
+            slot.deps = deps;
+            pendingEffects.push(() => {
+              slot.cleanup?.();
+              const cleanup = create();
+              slot.cleanup = typeof cleanup === 'function' ? cleanup : undefined;
+            });
+          }
+        }
+      };
+
+      let mockedPostAction: (sid: string, payload: Record<string, unknown>) => Promise<unknown> = async () => ({});
+      const hookCache = new Map<string, Record<string, unknown>>();
+      const loadHookFile = (file: string): Record<string, unknown> => {
+        const hit = hookCache.get(file);
+        if (hit) return hit;
+        const compiled = ts.transpileModule(readFileSync(file, 'utf8'), {
+          compilerOptions: {
+            target: ts.ScriptTarget.ES2022,
+            module: ts.ModuleKind.CommonJS,
+            jsx: ts.JsxEmit.ReactJSX,
+            esModuleInterop: true
+          },
+          fileName: file
+        }).outputText;
+        const m = { exports: {} as Record<string, unknown> };
+        hookCache.set(file, m.exports);
+        const req = (id: string) => {
+          if (id === 'react') return fakeReact;
+          if (id === './actions') {
+            return {
+              fetchServerA2uiState: async () => undefined,
+              putA2uiDraft: async () => {},
+              postA2uiAction: (sid: string, p: Record<string, unknown>) => mockedPostAction(sid, p)
+            };
+          }
+          const mocked = resolveMockModule(id);
+          if (mocked !== undefined) return mocked;
+          if (id.startsWith('@/')) return loadHookFile(resolveFile(path.join(here, '../../..', id.slice(2)), file));
+          if (id.startsWith('.')) return loadHookFile(resolveFile(id, file));
+          return localRequire(id);
+        };
+        new Function('require', 'module', 'exports', compiled)(req, m, m.exports);
+        return m.exports;
+      };
+
+      const hookMod = loadHookFile(path.join(here, '../A2uiSurface.tsx'));
+      const useSurfaceDraftFn = hookMod.useSurfaceDraft as (
+        state: NonNullable<typeof latestProps>['state'],
+        sessionId: string,
+        serverDraft?: NonNullable<typeof latestProps>['serverDraft']
+      ) => NonNullable<typeof latestResult>;
+
+      function runRender(props: NonNullable<typeof latestProps>) {
+        latestProps = props;
+        inCycle = true;
+        try {
+          for (let guard = 0; guard < 12; guard += 1) {
+            cursor = 0;
+            pendingEffects = [];
+            needsRerender = false;
+            latestResult = useSurfaceDraftFn(props.state, props.sessionId, props.serverDraft);
+            const effects = pendingEffects.slice();
+            pendingEffects = [];
+            for (const run of effects) run();
+            if (!needsRerender) break;
+          }
+        } finally {
+          inCycle = false;
+        }
+        return latestResult!;
+      }
+
+      return {
+        render: runRender,
+        current: () => latestResult!,
+        setPostAction: (fn: typeof mockedPostAction) => {
+          mockedPostAction = fn;
+        },
+        unmount: () => {
+          for (const slot of effectSlots) slot?.cleanup?.();
+        }
+      };
+    }
+
+    // H1 (D1): Render at rev 1 -> user edits /title -> assistant pushes rev 2 -> rev 2 wins in real React render-then-effect order!
+    const h1 = mountUseSurfaceDraftHarness();
+    h1.render({
+      sessionId: 'sess-h1',
+      state: { surfaceId: 'surf-h1', catalogId: 'cat', components: new Map(), dataModel: { title: 'rev1' }, dataRevision: 1 },
+      serverDraft: { dataRevision: 1, dataModel: {} }
+    });
+    h1.current().setAt('/title', 'user-rev1-edit');
+    assert.deepEqual(h1.current().dataModel, { title: 'user-rev1-edit' });
+    assert.equal(draftMod.readLocalA2uiDraft('sess-h1', 'surf-h1')?.dataRevision, 1);
+
+    h1.render({
+      sessionId: 'sess-h1',
+      state: { surfaceId: 'surf-h1', catalogId: 'cat', components: new Map(), dataModel: { title: 'assistant-rev2' }, dataRevision: 2 },
+      serverDraft: { dataRevision: 1, dataModel: { title: 'user-rev1-edit' } }
+    });
+    assert.deepEqual(h1.current().dataModel, { title: 'assistant-rev2' });
+    assert.equal(draftMod.readLocalA2uiDraft('sess-h1', 'surf-h1'), undefined);
+    h1.unmount();
+
+    // H2 (D2): Hydrate 2-field draft { a: 'draft-a', b: 'draft-b' } over server { a: 'srv-a', b: 'srv-b' } -> edit ONLY /b -> same-rev re-render keeps BOTH /a and /b!
+    const h2 = mountUseSurfaceDraftHarness();
+    h2.render({
+      sessionId: 'sess-h2',
+      state: {
+        surfaceId: 'surf-h2',
+        catalogId: 'cat',
+        components: new Map(),
+        dataModel: { a: 'srv-a', b: 'srv-b', c: 'srv-c' },
+        dataRevision: 1
+      },
+      serverDraft: { dataRevision: 1, dataModel: { a: 'draft-a', b: 'draft-b' } }
+    });
+    assert.deepEqual(h2.current().dataModel, { a: 'draft-a', b: 'draft-b', c: 'srv-c' });
+    h2.current().setAt('/b', 'draft-b2');
+    assert.deepEqual(h2.current().dataModel, { a: 'draft-a', b: 'draft-b2', c: 'srv-c' });
+
+    // Same-revision re-render with fresh dataModel object reference
+    h2.render({
+      sessionId: 'sess-h2',
+      state: {
+        surfaceId: 'surf-h2',
+        catalogId: 'cat',
+        components: new Map(),
+        dataModel: { a: 'srv-a', b: 'srv-b', c: 'srv-c' },
+        dataRevision: 1
+      },
+      serverDraft: { dataRevision: 1, dataModel: { a: 'draft-a', b: 'draft-b' } }
+    });
+    assert.deepEqual(h2.current().dataModel, { a: 'draft-a', b: 'draft-b2', c: 'srv-c' });
+    assert.deepEqual(draftMod.readLocalA2uiDraft('sess-h2', 'surf-h2')?.dataModel, {
+      a: 'draft-a',
+      b: 'draft-b2',
+      c: 'srv-c'
+    });
+    h2.unmount();
+
+    // H3 (D3): Submit at rev 1 hangs -> assistant pushes rev 2 -> rev 1 POST rejects -> rev 2 MUST stay intact without writing a rev 2 draft!
+    const h3 = mountUseSurfaceDraftHarness();
+    let rejectRev1Post: ((err: Error) => void) | undefined;
+    h3.setPostAction(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectRev1Post = reject;
+        })
+    );
+    h3.render({
+      sessionId: 'sess-h3',
+      state: { surfaceId: 'surf-h3', catalogId: 'cat', components: new Map(), dataModel: { title: 'srv-rev1' }, dataRevision: 1 },
+      serverDraft: { dataRevision: 1, dataModel: {} }
+    });
+    h3.current().setAt('/title', 'submitting-rev1');
+    const pendingFailSubmit = h3.current().submitAction(
+      { surfaceId: 'surf-h3', name: 'save', context: {}, formState: { title: 'submitting-rev1' } },
+      h3.current().dataModel
+    );
+    for (let tick = 0; tick < 5 && !rejectRev1Post; tick += 1) {
+      await Promise.resolve();
+    }
+    assert.equal(typeof rejectRev1Post, 'function');
+
+    // Assistant pushes rev 2 while rev 1 POST is still in flight
+    h3.render({
+      sessionId: 'sess-h3',
+      state: { surfaceId: 'surf-h3', catalogId: 'cat', components: new Map(), dataModel: { title: 'assistant-rev2' }, dataRevision: 2 },
+      serverDraft: { dataRevision: 1, dataModel: {} }
+    });
+    assert.deepEqual(h3.current().dataModel, { title: 'assistant-rev2' });
+
+    // Now the stale rev 1 POST fails
+    rejectRev1Post!(new Error('network failure on rev 1 submit'));
+    await pendingFailSubmit;
+    assert.deepEqual(h3.current().dataModel, { title: 'assistant-rev2' });
+    assert.equal(draftMod.readLocalA2uiDraft('sess-h3', 'surf-h3'), undefined);
+    h3.unmount();
+
+    // H4 (D4): Client helpers clamp untrusted huge $a2uiArray lengths without OOM
+    const clampedClientDraft = draftMod.resolveSurfaceDataModel(
+      { items: ['seed'] },
+      1,
+      { dataRevision: 1, dataModel: { items: { $a2uiArray: { length: 100_000_000, '0': 'safe' } } } }
+    );
+    assert.ok((clampedClientDraft.items as unknown[]).length < 100);
+    assert.equal((clampedClientDraft.items as unknown[])[0], 'safe');
+    const displayFullMod = loadFile(path.join(here, '../../../lib/a2ui-action-display.ts')) as {
+      overlayA2uiRecords: (b: Record<string, unknown>, p: Record<string, unknown>) => Record<string, unknown>;
+    };
+    const clampedOverlay = displayFullMod.overlayA2uiRecords(
+      { items: ['seed'] },
+      { items: { $a2uiArray: { length: 100_000_000, '0': 'safe' } } }
+    );
+    assert.ok((clampedOverlay.items as unknown[]).length < 100);
+    assert.equal((clampedOverlay.items as unknown[])[0], 'safe');
   } finally {
     Reflect.deleteProperty(globalThis, 'localStorage');
   }

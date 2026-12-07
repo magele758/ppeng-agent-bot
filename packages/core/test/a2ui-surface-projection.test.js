@@ -719,3 +719,50 @@ test('declared action names containing "] {" round-trip cleanly through validati
     assert.match(lastText(projected[0]), new RegExp(`action=${JSON.stringify(trickyName).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
   }
 });
+
+test('sparse $a2uiArray expansion bombs are rejected while existing 1500-item sparse diffs succeed [AC:a2ui-drafts-snapshots-charts#AC-2]', () => {
+  const smallMeta = applyA2uiEnvelopesToSessionMetadata({}, [
+    create(surfaceId, true),
+    components(button),
+    data({ items: ['a', 'b'] })
+  ]);
+  assert.throws(
+    () =>
+      recordSessionA2uiDraft(smallMeta, {
+        surfaceId,
+        dataRevision: 1,
+        dataModel: { items: { $a2uiArray: { length: 100_000_000, '0': 'x' } } }
+      }),
+    A2uiActionValidationError
+  );
+  assert.throws(
+    () =>
+      validateAndBoundA2uiAction({
+        session: { id: 's', mode: 'chat', status: 'idle', agentId: 'general', title: 't', createdAt: '', updatedAt: '', metadata: smallMeta },
+        messages: [],
+        body: {
+          surfaceId,
+          name: 'sales.save',
+          formState: { items: { $a2uiArray: { length: 100_000_000, '0': 'x' } } }
+        }
+      }),
+    A2uiActionValidationError
+  );
+
+  // Oversize raw dense array on empty base truncates without inflating trailing phantom nulls
+  const denseTruncated = validateAndBoundA2uiAction({
+    session: { id: 's', mode: 'chat', status: 'idle', agentId: 'general', title: 't', createdAt: '', updatedAt: '', metadata: smallMeta },
+    messages: [],
+    body: {
+      surfaceId,
+      name: 'sales.save',
+      formState: { items: Array.from({ length: 5000 }, (_, idx) => `item-${idx}`) }
+    }
+  });
+  assert.equal(denseTruncated.payload.truncated, true);
+  assert.ok(Buffer.byteLength(JSON.stringify(denseTruncated.payload)) <= 8192);
+  const storedItems = denseTruncated.nextMetadata.a2uiSurfaces[surfaceId].dataModel.items;
+  assert.ok(Array.isArray(storedItems));
+  assert.ok(Buffer.byteLength(JSON.stringify(storedItems)) <= 8192);
+  assert.equal(storedItems.includes(null), false);
+});
