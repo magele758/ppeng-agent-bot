@@ -582,7 +582,7 @@ test('24 active surfaces under 4800-char snapshot budget never project empty she
         sessionId: 's',
         seq: seq++,
         role: 'assistant',
-        parts: [{ type: 'tool_call', toolCallId: `tc-${i}`, name: 'a2ui_render', input: { surfaceId: sid, catalogId: catalog, messages: envList } }],
+        parts: [{ type: 'tool_call', toolCallId: `tc-${i}`, name: 'a2ui_render', input: { surfaceId: sid, catalogId, messages: envList } }],
         createdAt: ''
       },
       {

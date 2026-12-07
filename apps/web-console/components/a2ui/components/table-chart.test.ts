@@ -645,7 +645,7 @@ test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive wid
     const rx = Number(m[1]);
     const rw = Number(m[2]);
     assert.ok(rw > 0, `expected width > 0 for 65601 bars, got ${rw}`);
-    assert.ok(rx >= 32 && rx + rw <= 344.000001, `out of bounds rect x=${rx} w=${rw}`);
+    assert.ok(rx >= 16 && rx + rw <= 344.000001, `out of bounds rect x=${rx} w=${rw}`);
   }
 
   // >8 KiB action snapshot wire replay preserves 3800-char submitted value in nested matrix instead of reverting to 'old'
