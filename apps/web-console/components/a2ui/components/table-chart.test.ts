@@ -1145,6 +1145,202 @@ test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive wid
       dataRevision: 3,
       dataModel: { note: 'new-instance-rev3-edit' }
     });
+
+    // Ordering F1 (Concurrent rev 2 & rev 3 submits where rev 3 settles first, user edits /note,
+    // then rev 2 returns with assistant's latestSurface rev 4 { status: 'approved', note: 'sub2' }):
+    // Assistant's newer rev 4 MUST win cleanly (status === 'approved', no stale status='pending' in UI/localStorage/PUT)
+    const settleTrackedPostSuccess = surfaceMod.settleTrackedPostSuccess as (
+      deps: {
+        tracker: ReturnType<typeof createDraftTracker>;
+        meta: { sessionId: string; surfaceId: string; generation: number };
+        pendingSubmitRef: { current: { seqAtSubmit: number; targetRev: number; gen: number } | null };
+        authServerRef: { current: { base: Record<string, unknown>; rev: number } };
+        submittedRef: { current: { rev: number; gen: number; model: Record<string, unknown> } | null };
+        baseModelRef: { current: Record<string, unknown> };
+        userEditedModelRef: { current: Record<string, unknown> };
+        unsubmittedOpsRef: { current: Array<{ path: string; value: unknown }> };
+        editMaxOwnRevRef: { current: number };
+        editSeqRef: { current: number };
+        dirtyRef: { current: boolean };
+        onLatestSurface?: (next: { dataRevision: number; generation: number; dataModel: Record<string, unknown> }) => void;
+        onFloorRev: (rev: number) => void;
+        setDataModel: (model: Record<string, unknown>) => void;
+        persistDraftAt: (rev: number, model: Record<string, unknown>, baseOverride?: Record<string, unknown>) => void;
+      },
+      snapshotModel: Record<string, unknown>,
+      res?: typeof parsedReq1
+    ) => void;
+    const recordDraftPointerOp = surfaceMod.recordDraftPointerOp as (
+      ops: Array<{ path: string; value: unknown }>,
+      p: string,
+      v: unknown
+    ) => Array<{ path: string; value: unknown }>;
+    const computeEditMaxOwnRev = surfaceMod.computeEditMaxOwnRev as (
+      settledRev: number,
+      pending: { seqAtSubmit: number; targetRev: number; gen: number } | null,
+      generation: number
+    ) => number;
+
+    const trackerF1 = createDraftTracker(1);
+    const pendingF1: { current: { seqAtSubmit: number; targetRev: number; gen: number } | null } = { current: null };
+    const authServerF1 = { current: { base: { status: 'pending', note: 'init' }, rev: 1 } };
+    const submittedF1: { current: { rev: number; gen: number; model: Record<string, unknown> } | null } = { current: null };
+    const baseF1 = { current: { status: 'pending', note: 'init' } };
+    const editedF1 = { current: { status: 'pending', note: 'sub2' } };
+    const opsF1: { current: Array<{ path: string; value: unknown }> } = { current: [] };
+    const editMaxF1 = { current: 1 };
+    const editSeqF1 = { current: 2 };
+    const dirtyF1 = { current: false };
+    let renderedF1: Record<string, unknown> = editedF1.current;
+    const persistedPutsF1: Array<{ rev: number; model: Record<string, unknown> }> = [];
+    const metaF1 = { sessionId: 'sess-f1', surfaceId: 'surf-f1', generation: 0 };
+
+    // Both POST #1 (rev 2) and POST #2 (rev 3) start
+    beginTrackedSubmit(trackerF1, pendingF1, 1, 1, 0);
+    beginTrackedSubmit(trackerF1, pendingF1, 2, 1, 0);
+    assert.equal(pendingF1.current?.targetRev, 3);
+
+    // POST #2 (rev 3) settles first while POST #1 is still in flight
+    trackerF1.inFlight -= 1;
+    const depsF1 = {
+      tracker: trackerF1,
+      meta: metaF1,
+      pendingSubmitRef: pendingF1,
+      authServerRef: authServerF1,
+      submittedRef: submittedF1,
+      baseModelRef: baseF1,
+      userEditedModelRef: editedF1,
+      unsubmittedOpsRef: opsF1,
+      editMaxOwnRevRef: editMaxF1,
+      editSeqRef: editSeqF1,
+      dirtyRef: dirtyF1,
+      onFloorRev: () => {},
+      setDataModel: (m: Record<string, unknown>) => {
+        renderedF1 = m;
+      },
+      persistDraftAt: (rev: number, model: Record<string, unknown>) => {
+        persistedPutsF1.push({ rev, model });
+      }
+    };
+    settleTrackedPostSuccess(
+      depsF1,
+      { status: 'pending', note: 'sub2' },
+      {
+        dataRevision: 3,
+        generation: 0,
+        dataModel: { status: 'pending', note: 'sub2' },
+        latestSurface: { dataRevision: 3, generation: 0, dataModel: { status: 'pending', note: 'sub2' } }
+      }
+    );
+
+    // User now edits ONLY /note at rev 3 while POST #1 is still awaiting runHumanSession
+    editSeqF1.current += 1;
+    dirtyF1.current = true;
+    opsF1.current = recordDraftPointerOp(opsF1.current, '/note', 'typed-at-rev3');
+    editMaxF1.current = computeEditMaxOwnRev(trackerF1.settledRev, pendingF1.current, 0);
+    editedF1.current = { status: 'pending', note: 'typed-at-rev3' };
+    draftMod.writeLocalA2uiDraft('sess-f1', 'surf-f1', trackerF1.settledRev, editedF1.current, 0);
+
+    // POST #1 (commitRev 2) now returns carrying assistant's latestSurface rev 4 { status: 'approved', note: 'sub2' }
+    trackerF1.inFlight -= 1;
+    pendingF1.current = null;
+    settleTrackedPostSuccess(
+      depsF1,
+      { status: 'pending', note: 'sub1' },
+      {
+        dataRevision: 2,
+        generation: 0,
+        dataModel: { status: 'pending', note: 'sub1' },
+        latestSurface: { dataRevision: 4, generation: 0, dataModel: { status: 'approved', note: 'sub2' } }
+      }
+    );
+
+    assert.equal(renderedF1.status, 'approved');
+    assert.deepEqual(renderedF1, { status: 'approved', note: 'sub2' });
+    assert.equal(draftMod.readLocalA2uiDraft('sess-f1', 'surf-f1'), undefined);
+    assert.equal(persistedPutsF1.length, 0);
+
+    // Ordering F2 (Within own batch <= targetRev 3: rev 2 returns first, user edits ONLY /note,
+    // then rev 3 returns with { status: 'approved', note: 'sub2' } -> /note edit is rebased onto rev 3 keeping status='approved'!)
+    const trackerF2 = createDraftTracker(1);
+    const pendingF2: { current: { seqAtSubmit: number; targetRev: number; gen: number } | null } = { current: null };
+    const authServerF2 = { current: { base: { status: 'pending', note: 'init' }, rev: 1 } };
+    const submittedF2: { current: { rev: number; gen: number; model: Record<string, unknown> } | null } = { current: null };
+    const baseF2 = { current: { status: 'pending', note: 'init' } };
+    const editedF2 = { current: { status: 'pending', note: 'sub1' } };
+    const opsF2: { current: Array<{ path: string; value: unknown }> } = { current: [] };
+    const editMaxF2 = { current: 1 };
+    const editSeqF2 = { current: 2 };
+    const dirtyF2 = { current: false };
+    let renderedF2: Record<string, unknown> = editedF2.current;
+    const persistedPutsF2: Array<{ rev: number; model: Record<string, unknown>; patch: Record<string, unknown> }> = [];
+    const metaF2 = { sessionId: 'sess-f2', surfaceId: 'surf-f2', generation: 0 };
+
+    beginTrackedSubmit(trackerF2, pendingF2, 1, 1, 0);
+    beginTrackedSubmit(trackerF2, pendingF2, 2, 1, 0);
+    trackerF2.inFlight -= 1;
+    const depsF2 = {
+      tracker: trackerF2,
+      meta: metaF2,
+      pendingSubmitRef: pendingF2,
+      authServerRef: authServerF2,
+      submittedRef: submittedF2,
+      baseModelRef: baseF2,
+      userEditedModelRef: editedF2,
+      unsubmittedOpsRef: opsF2,
+      editMaxOwnRevRef: editMaxF2,
+      editSeqRef: editSeqF2,
+      dirtyRef: dirtyF2,
+      onFloorRev: () => {},
+      setDataModel: (m: Record<string, unknown>) => {
+        renderedF2 = m;
+      },
+      persistDraftAt: (rev: number, model: Record<string, unknown>, baseOverride?: Record<string, unknown>) => {
+        const makeDraftPayload = surfaceMod.draftPayload as (
+          sid: string,
+          r: number,
+          gen: number,
+          m: Record<string, unknown>,
+          b: Record<string, unknown>
+        ) => { dataModel: Record<string, unknown> };
+        const p = makeDraftPayload('surf-f2', rev, 0, model, baseOverride ?? baseF2.current);
+        draftMod.writeLocalA2uiDraft('sess-f2', 'surf-f2', rev, model, 0);
+        persistedPutsF2.push({ rev, model, patch: p.dataModel });
+      }
+    };
+    settleTrackedPostSuccess(
+      depsF2,
+      { status: 'pending', note: 'sub1' },
+      { dataRevision: 2, generation: 0, dataModel: { status: 'pending', note: 'sub1' } }
+    );
+
+    // User edits ONLY /note while POST #2 (rev 3) is still in flight
+    editSeqF2.current += 1;
+    dirtyF2.current = true;
+    opsF2.current = recordDraftPointerOp(opsF2.current, '/note', 'rebased-note');
+    editMaxF2.current = computeEditMaxOwnRev(trackerF2.settledRev, pendingF2.current, 0);
+    editedF2.current = { status: 'pending', note: 'rebased-note' };
+
+    trackerF2.inFlight -= 1;
+    pendingF2.current = null;
+    settleTrackedPostSuccess(
+      depsF2,
+      { status: 'approved', note: 'sub2' },
+      {
+        dataRevision: 3,
+        generation: 0,
+        dataModel: { status: 'approved', note: 'sub2' },
+        latestSurface: { dataRevision: 3, generation: 0, dataModel: { status: 'approved', note: 'sub2' } }
+      }
+    );
+
+    assert.deepEqual(renderedF2, { status: 'approved', note: 'rebased-note' });
+    assert.deepEqual(draftMod.readLocalA2uiDraft('sess-f2', 'surf-f2'), {
+      dataRevision: 3,
+      dataModel: { status: 'approved', note: 'rebased-note' }
+    });
+    assert.equal(persistedPutsF2.length, 1);
+    assert.deepEqual(persistedPutsF2[0]?.patch, { note: 'rebased-note' });
   } finally {
     Reflect.deleteProperty(globalThis, 'localStorage');
   }
