@@ -1126,8 +1126,8 @@ function describeSnapshot(
   for (const [index, surface] of surfaces.entries()) {
     const prefix = `\n- surfaceId=${JSON.stringify(surface.surfaceId)} catalogId=${JSON.stringify(surface.catalogId)} components=`;
     const dataLabel = ' dataModel=';
-    const hasTail = index + 1 < surfaces.length;
-    const tailReserve = hasTail ? '\n…'.length : 0;
+    const needsEllipsis = projected.size < index || index + 1 < surfaces.length;
+    const tailReserve = needsEllipsis ? '\n…'.length : 0;
     const remaining = maxChars - text.length - tailReserve;
     const components = Object.values(surface.components).map(describeComponent);
     const hasComponents = components.length > 0;
