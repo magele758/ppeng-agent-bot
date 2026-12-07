@@ -403,17 +403,26 @@ test('unknown or evicted surface fails closed once session has A2UI history and 
   assert.equal(lateDraftMeta.a2uiDrafts?.[surfaceId], undefined);
   assert.equal(active(lateDraftMeta).dataModel.fields.owner, huge);
 
-  // Server canonical row 0 exceeding 16KB does not prevent action edits on row 1
+  // Server canonical row 0 exceeding 16KB does not prevent action edits or snapshot projection on row 1 (even with sendDataModel=true or missing baseBytes)
   const bigRowMeta = applyA2uiEnvelopesToSessionMetadata({}, [
     create(),
     components(button),
     data({ rows: [{ bio: 'x'.repeat(17_000) }, { status: 'old' }] })
   ]);
+  delete bigRowMeta.a2uiSurfaces[surfaceId].baseBytes;
   const rowEdit = validateAndBoundA2uiAction({
     session: { id: 's', mode: 'chat', status: 'idle', agentId: 'general', title: 't', createdAt: '', updatedAt: '', metadata: bigRowMeta },
     messages: [],
-    body: { surfaceId, name: 'sales.save', formState: { rows: [{}, { status: 'approved' }] } }
+    body: {
+      surfaceId,
+      name: 'sales.save',
+      formState: { rows: [{}, { status: 'approved' }] },
+      dataModel: { rows: [{ bio: 'x'.repeat(17_000) }, { status: 'approved' }] }
+    }
   });
   assert.equal(rowEdit.nextMetadata.a2uiSurfaces[surfaceId].dataModel.rows[0].bio.length, 17_000);
   assert.equal(rowEdit.nextMetadata.a2uiSurfaces[surfaceId].dataModel.rows[1].status, 'approved');
+  assert.equal(rowEdit.payload.dataModel.rows[1].status, 'approved');
+  const projectedRows = projectA2uiMessagesForModel({ metadata: rowEdit.nextMetadata }, [user(1, 'check rows')]);
+  assert.match(lastText(projectedRows[0]), /"status":"approved"/);
 });

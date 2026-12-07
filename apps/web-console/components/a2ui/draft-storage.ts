@@ -11,6 +11,7 @@ export interface A2uiDraft {
 }
 
 export const FORM_STATE_MAX_BYTES = 8192;
+export const DRAFT_STATE_MAX_BYTES = 16000;
 
 export function draftStorageKey(sessionId: string, surfaceId: string): string {
   return `a2ui.draft:${sessionId}:${surfaceId}`;
@@ -96,6 +97,37 @@ export function hasMatchingLocalA2uiDraft(
   return draftMatches(readLocalA2uiDraft(sessionId, surfaceId), dataRevision, generation);
 }
 
+function overlayDraftArray(prev: unknown[], next: unknown[]): unknown[] {
+  if (prev.length !== next.length) return next;
+  return next.map((item, idx) => overlayDraftValue(prev[idx], item));
+}
+
+function overlayDraftObj(prev: unknown, val: Record<string, unknown>): Record<string, unknown> {
+  return isRecord(prev) ? overlayDraftRecord(prev, val) : val;
+}
+
+function overlayDraftArr(prev: unknown, val: unknown[]): unknown[] {
+  return Array.isArray(prev) ? overlayDraftArray(prev, val) : val;
+}
+
+function overlayDraftValue(prev: unknown, val: unknown): unknown {
+  if (isRecord(val)) return overlayDraftObj(prev, val);
+  if (Array.isArray(val)) return overlayDraftArr(prev, val);
+  return val;
+}
+
+function overlayDraftRecord(
+  base: Record<string, unknown>,
+  patch: Record<string, unknown>
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...base };
+  for (const [key, val] of Object.entries(patch)) {
+    const prev = Object.hasOwn(base, key) ? base[key] : undefined;
+    out[key] = overlayDraftValue(prev, val);
+  }
+  return out;
+}
+
 /**
  * Pick the data model to render: a draft typed against the current revision,
  * otherwise the (newer) server state. Stale drafts are dropped.
@@ -107,11 +139,10 @@ export function resolveSurfaceDataModel(
   serverDraft?: A2uiDraft,
   generation = 0
 ): Record<string, unknown> {
-  return (
+  const matched =
     draftModelFor(localDraft, dataRevision, generation) ??
-    draftModelFor(serverDraft, dataRevision, generation) ??
-    stateDataModel
-  );
+    draftModelFor(serverDraft, dataRevision, generation);
+  return matched ? overlayDraftRecord(stateDataModel, matched) : stateDataModel;
 }
 
 const utf8 = new TextEncoder();

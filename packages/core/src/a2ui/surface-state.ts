@@ -72,10 +72,21 @@ function ownValue(record: JsonObject, key: string): unknown {
   return Object.hasOwn(record, key) ? record[key] : undefined;
 }
 
+function overlayArray(base: readonly unknown[], patch: readonly unknown[]): unknown[] {
+  if (base.length !== patch.length) return [...patch];
+  return patch.map((item, idx) => overlayValue(base[idx], item));
+}
+
+function overlayValue(previous: unknown, value: unknown): unknown {
+  if (isObject(previous) && isObject(value)) return overlayModel(previous, value);
+  if (Array.isArray(previous) && Array.isArray(value)) return overlayArray(previous, value);
+  return value;
+}
+
 function overlayModel(base: JsonObject, patch: JsonObject): JsonObject {
   const overrides = Object.entries(patch).map(([key, value]) => {
     const previous = ownValue(base, key);
-    return [key, isObject(previous) && isObject(value) ? overlayModel(previous, value) : value];
+    return [key, overlayValue(previous, value)];
   });
   return { ...base, ...Object.fromEntries(overrides) };
 }
@@ -493,6 +504,15 @@ function fitJson(value: unknown, budget: number, size: Measure, depth = 0): stri
   return json !== undefined && size(json) <= budget ? json : undefined;
 }
 
+function rawMeasuredSize(value: unknown, size: Measure): number {
+  try {
+    const raw = JSON.stringify(value);
+    return raw === undefined ? Infinity : size(raw);
+  } catch {
+    return Infinity;
+  }
+}
+
 function fitJsonEntries(
   entries: Iterable<[string | number, unknown]>,
   budget: number,
@@ -501,17 +521,33 @@ function fitJsonEntries(
   array: boolean
 ): string | undefined {
   if (budget < 2) return undefined;
+  const list = [...entries];
+  const meta = list.map(([key, value]) => ({
+    key,
+    value,
+    prefix: array ? '' : JSON.stringify(key) + ':',
+    rawSize: rawMeasuredSize(value, size)
+  }));
   const output: string[] = [];
   let remaining = budget - 2;
-  for (const [key, value] of entries) {
+  for (const [index, item] of meta.entries()) {
     if (remaining < 1) break;
-    const prefix = array ? '' : JSON.stringify(key) + ':';
     const comma = output.length === 0 ? 0 : 1;
-    const json = fitJson(value, remaining - comma - size(prefix), size, depth + 1);
+    const avail = remaining - comma - size(item.prefix);
+    const laterCount = meta.length - index - 1;
+    const perSlotCap = Math.max(4, Math.floor(avail / (laterCount + 1)));
+    let reserveLater = 0;
+    for (let j = index + 1; j < meta.length; j += 1) {
+      const sibling = meta[j]!;
+      const sibNeed = Math.min(sibling.rawSize, perSlotCap);
+      if (Number.isFinite(sibNeed)) reserveLater += 1 + size(sibling.prefix) + sibNeed;
+    }
+    const itemBudget = Math.max(perSlotCap, avail - reserveLater);
+    const json = fitJson(item.value, Math.min(avail, itemBudget), size, depth + 1);
     if (json === undefined && array) break;
     if (json === undefined) continue;
-    output.push(prefix + json);
-    remaining -= comma + size(prefix) + size(json);
+    output.push(item.prefix + json);
+    remaining -= comma + size(item.prefix) + size(json);
   }
   return array ? `[${output.join(',')}]` : `{${output.join(',')}}`;
 }
@@ -594,21 +630,19 @@ export function validateAndBoundA2uiAction(input: {
   const payload = boundAction(surfaceId, name, body);
   let nextMetadata = metadata;
   if (stored) {
-    const mergeBudget = Math.max(MAX_A2UI_DRAFT_BYTES, (stored.baseBytes ?? 0) + MAX_A2UI_SNAPSHOT_BYTES);
-    const nextDataModel =
+    const fittedPatch =
       isObject(body.dataModel) || isObject(body.formState)
-        ? JSON.parse(
-            JSON.stringify(
-              mergeUntruncatedLeaves(
-                stored.dataModel,
-                overlayModel(objectOrEmpty(body.dataModel), objectOrEmpty(body.formState)),
-                mergeBudget,
-                node => node,
-                MAX_A2UI_DRAFT_BYTES
-              )
-            )
+        ? mergeUntruncatedLeaves(
+            {},
+            overlayModel(objectOrEmpty(body.dataModel), objectOrEmpty(body.formState)),
+            MAX_A2UI_DRAFT_BYTES,
+            node => node,
+            MAX_A2UI_DRAFT_BYTES
           )
-        : stored.dataModel;
+        : undefined;
+    const nextDataModel = fittedPatch
+      ? JSON.parse(JSON.stringify(overlayModel(stored.dataModel, fittedPatch)))
+      : stored.dataModel;
     putRecentSurface(state, surfaceId, {
       ...stored,
       dataModel: nextDataModel,

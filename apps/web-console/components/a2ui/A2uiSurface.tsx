@@ -22,6 +22,7 @@ import './register-catalogs';
 import {
   boundClientFormState,
   clearLocalA2uiDraft,
+  DRAFT_STATE_MAX_BYTES,
   hasMatchingLocalA2uiDraft,
   readLocalA2uiDraft,
   resolveSurfaceDataModel,
@@ -108,7 +109,7 @@ function draftPayload(
     surfaceId,
     dataRevision,
     ...(generation > 0 ? { generation } : {}),
-    dataModel
+    dataModel: boundClientFormState(dataModel, DRAFT_STATE_MAX_BYTES)
   };
 }
 
