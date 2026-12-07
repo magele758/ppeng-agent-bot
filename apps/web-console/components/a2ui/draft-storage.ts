@@ -311,6 +311,76 @@ export function diffRecordAgainstBase(
   return out;
 }
 
+function isUnchangedDraftSlot(item: unknown): boolean {
+  if (isKeepCell(item)) return true;
+  return isRecord(item) && !isSparseDraftArray(item) && Object.keys(item).length === 0;
+}
+
+function changedArrayEntries(items: unknown[]): Array<{ key: string; value: unknown; size: number }> {
+  const entries: Array<{ key: string; value: unknown; size: number }> = [];
+  items.forEach((item, idx) => {
+    if (!isUnchangedDraftSlot(item)) {
+      entries.push({ key: String(idx), value: item, size: jsonUtf8Bytes(item) });
+    }
+  });
+  entries.sort((a, b) => a.size - b.size);
+  return entries;
+}
+
+function tryPlaceSparseSlot(
+  nextSpec: Record<string, unknown>,
+  key: string,
+  value: unknown,
+  maxBytes: number,
+  wrap: (node: unknown) => Record<string, unknown>
+): Record<string, unknown> {
+  const nextVal = fitAnyValue(value, maxBytes, (child) => wrap({ $a2uiArray: { ...nextSpec, [key]: child } }));
+  if (shouldSkipFittedField(value, nextVal)) return nextSpec;
+  const candidate = { ...nextSpec, [key]: nextVal };
+  return jsonUtf8Bytes(wrap({ $a2uiArray: candidate })) <= maxBytes ? candidate : nextSpec;
+}
+
+function finalizeSparseDraft(
+  nextSpec: Record<string, unknown>,
+  totalChanged: number
+): Record<string, unknown> | undefined {
+  if (Object.keys(nextSpec).length > 1) return { $a2uiArray: nextSpec };
+  return totalChanged === 0 ? { $a2uiArray: nextSpec } : undefined;
+}
+
+function fitSparseDraftArray(
+  items: unknown[],
+  maxBytes: number,
+  wrap: (node: unknown) => Record<string, unknown>
+): Record<string, unknown> | undefined {
+  let nextSpec: Record<string, unknown> = { length: items.length };
+  if (jsonUtf8Bytes(wrap({ $a2uiArray: nextSpec })) > maxBytes) return undefined;
+  const entries = changedArrayEntries(items);
+  for (const { key, value } of entries) {
+    nextSpec = tryPlaceSparseSlot(nextSpec, key, value, maxBytes, wrap);
+  }
+  return finalizeSparseDraft(nextSpec, entries.length);
+}
+
+function tryPlaceArrayItem(
+  out: unknown[],
+  idx: number,
+  item: unknown,
+  maxBytes: number,
+  wrap: (node: unknown) => Record<string, unknown>
+): void {
+  if (isUnchangedDraftSlot(item)) return;
+  const nextItem = fitAnyValue(item, maxBytes, (child) => {
+    const copy = [...out];
+    copy[idx] = child;
+    return wrap(copy);
+  });
+  if (nextItem === undefined) return;
+  const candidate = [...out];
+  candidate[idx] = nextItem;
+  if (jsonUtf8Bytes(wrap(candidate)) <= maxBytes) out[idx] = nextItem;
+}
+
 function fitAnyValue(
   value: unknown,
   maxBytes: number,
@@ -324,22 +394,14 @@ function fitAnyValue(
 function fitNestedArray(
   items: unknown[],
   maxBytes: number,
-  wrap: (node: unknown[]) => Record<string, unknown>
-): unknown[] | undefined {
+  wrap: (node: unknown) => Record<string, unknown>
+): unknown {
   const out = items.map((item) => placeholderFor(item));
-  if (jsonUtf8Bytes(wrap(out)) > maxBytes) return undefined;
+  if (jsonUtf8Bytes(wrap(out)) > maxBytes) return fitSparseDraftArray(items, maxBytes, wrap);
   const order = items.map((item, idx) => ({ item, idx, size: jsonUtf8Bytes(item) }));
   order.sort((a, b) => a.size - b.size);
   for (const { item, idx } of order) {
-    const nextItem = fitAnyValue(item, maxBytes, (child) => {
-      const copy = [...out];
-      copy[idx] = child;
-      return wrap(copy);
-    });
-    if (nextItem === undefined) continue;
-    const candidate = [...out];
-    candidate[idx] = nextItem;
-    if (jsonUtf8Bytes(wrap(candidate)) <= maxBytes) out[idx] = nextItem;
+    tryPlaceArrayItem(out, idx, item, maxBytes, wrap);
   }
   return out;
 }

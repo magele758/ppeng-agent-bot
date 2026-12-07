@@ -62,19 +62,28 @@ function matchesRemoteSurface(
   return remote.generation === gen && remote.dataRevision >= rev;
 }
 
+function pickAuthoritativeServer(
+  state: SurfaceState,
+  remoteSurface?: RemoteA2uiSurfaceSnapshot
+): { base: Record<string, unknown>; rev: number } {
+  const gen = state.generation ?? 0;
+  if (matchesRemoteSurface(remoteSurface, state.dataRevision, gen)) {
+    return { base: remoteSurface.dataModel, rev: remoteSurface.dataRevision };
+  }
+  return { base: state.dataModel, rev: state.dataRevision };
+}
+
 export function pickBaseModel(
   state: SurfaceState,
   submitted: { rev: number; gen: number; model: Record<string, unknown> } | null,
   remoteSurface?: RemoteA2uiSurfaceSnapshot
 ): { base: Record<string, unknown>; rev: number } {
   const gen = state.generation ?? 0;
-  if (matchesSubmitted(submitted, state.dataRevision, gen)) {
+  const server = pickAuthoritativeServer(state, remoteSurface);
+  if (matchesSubmitted(submitted, server.rev, gen)) {
     return { base: submitted.model, rev: submitted.rev };
   }
-  if (matchesRemoteSurface(remoteSurface, state.dataRevision, gen)) {
-    return { base: remoteSurface.dataModel, rev: remoteSurface.dataRevision };
-  }
-  return { base: state.dataModel, rev: state.dataRevision };
+  return server;
 }
 
 function resolveFor(
@@ -190,7 +199,7 @@ interface DraftTracker {
   batchSucceeded: number;
   lastSubmitSeq: number;
   submitOrder: number;
-  latestSettledOrder: number;
+  latestCommitRev: number;
 }
 
 export function createDraftTracker(rev: number): DraftTracker {
@@ -201,7 +210,7 @@ export function createDraftTracker(rev: number): DraftTracker {
     batchSucceeded: 0,
     lastSubmitSeq: 0,
     submitOrder: 0,
-    latestSettledOrder: 0
+    latestCommitRev: rev
   };
 }
 
@@ -217,13 +226,14 @@ function resetDraftTracker(
   tracker.batchSucceeded = 0;
   tracker.lastSubmitSeq = 0;
   tracker.submitOrder = 0;
-  tracker.latestSettledOrder = 0;
+  tracker.latestCommitRev = rev;
   submittedRef.current = null;
   pendingRef.current = null;
 }
 
 export function advanceSettledFloor(tracker: DraftTracker, rev: number): void {
   if (rev > tracker.settledRev) tracker.settledRev = rev;
+  if (rev > tracker.latestCommitRev) tracker.latestCommitRev = rev;
 }
 
 function ensureBatchBase(tracker: DraftTracker, stateRev: number): void {
@@ -254,19 +264,33 @@ function matchesServerActionGen(res: PostA2uiActionResult | void, generation: nu
   return (res.generation ?? 0) === generation ? res.dataRevision : undefined;
 }
 
+export interface SettledRevOutcome {
+  commitRev: number;
+  settledRev: number;
+}
+
+export function settleActionRevision(
+  tracker: DraftTracker,
+  authRev: number,
+  generation: number,
+  res?: PostA2uiActionResult | void
+): SettledRevOutcome {
+  tracker.batchSucceeded += 1;
+  const serverRev = matchesServerActionGen(res, generation);
+  const commitRev = serverRev ?? (tracker.batchBaseRev + tracker.batchSucceeded);
+  const settledRev = Math.max(tracker.settledRev, authRev, commitRev);
+  tracker.settledRev = settledRev;
+  if (tracker.inFlight === 0) tracker.batchSucceeded = 0;
+  return { commitRev, settledRev };
+}
+
 export function computeNextSettledRev(
   tracker: DraftTracker,
-  stateRev: number,
+  authRev: number,
   generation: number,
   res?: PostA2uiActionResult | void
 ): number {
-  tracker.batchSucceeded += 1;
-  const serverRev = matchesServerActionGen(res, generation);
-  const inferred = serverRev ?? (tracker.batchBaseRev + tracker.batchSucceeded);
-  const nextRev = Math.max(tracker.settledRev, stateRev, inferred);
-  tracker.settledRev = nextRev;
-  if (tracker.inFlight === 0) tracker.batchSucceeded = 0;
-  return nextRev;
+  return settleActionRevision(tracker, authRev, generation, res).settledRev;
 }
 
 function resGenOf(res: PostA2uiActionResult): number {
@@ -293,28 +317,35 @@ export function optimisticConfirmedModel(
   return resolveSurfaceDataModel(baseModel, 0, { dataRevision: 0, dataModel: patch });
 }
 
-export function recordSettledModel(
+function clearSupersededSubmitted(
+  commitRev: number,
+  authServer: { base: Record<string, unknown>; rev: number },
+  submittedRef: { current: { rev: number; gen: number; model: Record<string, unknown> } | null },
+  baseModelRef: { current: Record<string, unknown> }
+): boolean {
+  if (commitRev > authServer.rev) return false;
+  if (!submittedRef.current || submittedRef.current.rev <= authServer.rev) {
+    submittedRef.current = null;
+    baseModelRef.current = authServer.base;
+  }
+  return true;
+}
+
+export function applySettledActionModel(
   tracker: DraftTracker,
-  order: number,
-  nextRev: number,
-  stateRev: number,
+  commitRev: number,
+  authServer: { base: Record<string, unknown>; rev: number },
   generation: number,
   snapshotModel: Record<string, unknown>,
   submittedRef: { current: { rev: number; gen: number; model: Record<string, unknown> } | null },
   baseModelRef: { current: Record<string, unknown> },
-  stateModel?: Record<string, unknown>,
   res?: PostA2uiActionResult | void
 ): void {
-  if (order < tracker.latestSettledOrder) return;
-  tracker.latestSettledOrder = order;
-  const serverModel = readConfirmedServerModel(res, generation);
-  if (!serverModel && stateRev >= nextRev) {
-    submittedRef.current = null;
-    if (stateModel) baseModelRef.current = stateModel;
-    return;
-  }
+  if (clearSupersededSubmitted(commitRev, authServer, submittedRef, baseModelRef)) return;
+  if (commitRev < tracker.latestCommitRev) return;
+  tracker.latestCommitRev = commitRev;
   const confirmed = optimisticConfirmedModel(baseModelRef.current, snapshotModel, generation, res);
-  submittedRef.current = { rev: nextRev, gen: generation, model: confirmed };
+  submittedRef.current = { rev: commitRev, gen: generation, model: confirmed };
   baseModelRef.current = confirmed;
 }
 
@@ -410,8 +441,9 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
   const effectiveRevision = Math.max(dataRevision, floorRev, fetchedSurface?.dataRevision ?? 0);
   const stateRevRef = useRef(dataRevision);
   stateRevRef.current = dataRevision;
-  const stateModelRef = useRef(state.dataModel);
-  stateModelRef.current = state.dataModel;
+  const authServer = pickAuthoritativeServer(state, fetchedSurface);
+  const authServerRef = useRef(authServer);
+  authServerRef.current = authServer;
   const metaRef = useRef<DraftMeta>({ sessionId, surfaceId, generation });
   metaRef.current = { sessionId, surfaceId, generation };
   const trackerRef = useRef<DraftTracker>(createDraftTracker(dataRevision));
@@ -504,27 +536,26 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
   );
 
   const settlePostSuccess = useCallback(
-    (order: number, snapshotModel: Record<string, unknown>, res?: PostA2uiActionResult | void) => {
+    (snapshotModel: Record<string, unknown>, res?: PostA2uiActionResult | void) => {
       const tracker = trackerRef.current;
-      const nextRev = computeNextSettledRev(tracker, stateRevRef.current, generation, res);
-      recordSettledModel(
+      const server = authServerRef.current;
+      const { commitRev, settledRev } = settleActionRevision(tracker, server.rev, generation, res);
+      applySettledActionModel(
         tracker,
-        order,
-        nextRev,
-        stateRevRef.current,
+        commitRev,
+        server,
         generation,
         snapshotModel,
         submittedRef,
         baseModelRef,
-        stateModelRef.current,
         res
       );
-      setFloorRev((prev) => Math.max(prev, nextRev));
+      setFloorRev((prev) => Math.max(prev, settledRev));
       if (editSeqRef.current !== tracker.lastSubmitSeq) {
         finalizeEditedSuccess(
           tracker.inFlight,
           metaRef.current,
-          nextRev,
+          settledRev,
           userEditedModelRef.current,
           baseModelRef.current,
           dirty,
@@ -568,14 +599,14 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
     async (payload: ActionPayload, snapshotModel: Record<string, unknown>) => {
       const tracker = trackerRef.current;
       const wasDirty = dirty.current;
-      const order = beginTrackedSubmit(tracker, pendingSubmitRef, editSeqRef.current, stateRevRef.current, generation);
+      beginTrackedSubmit(tracker, pendingSubmitRef, editSeqRef.current, authServerRef.current.rev, generation);
       clearTimeout(timer.current);
       inflightAbort.current?.abort();
       try {
         const res = await postAction(sessionId, payload);
         tracker.inFlight = Math.max(0, tracker.inFlight - 1);
         if (tracker.inFlight === 0) pendingSubmitRef.current = null;
-        settlePostSuccess(order, snapshotModel, res);
+        settlePostSuccess(snapshotModel, res);
       } catch {
         tracker.inFlight = Math.max(0, tracker.inFlight - 1);
         if (tracker.inFlight === 0) {
@@ -826,7 +857,7 @@ function walk(model: unknown, pointer: string): unknown {
   return cursor;
 }
 
-// Lazy import to keep the "actions" module out of the SSR critical path.
+export { buildActionPayload, draftPayload };
 async function postAction(sessionId: string, payload: ActionPayload): Promise<PostA2uiActionResult> {
   const mod = await import('./actions');
   return await mod.postA2uiAction(sessionId, payload);

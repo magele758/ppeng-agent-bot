@@ -25,10 +25,81 @@ function summarizeValue(value: unknown): string {
   return text.length > MAX_VALUE_CHARS ? `${text.slice(0, MAX_VALUE_CHARS)}…` : text;
 }
 
+function isEmptyPlainRecord(value: unknown): boolean {
+  return isPlainObj(value) && Object.keys(value).length === 0;
+}
+
+function cleanSparseToRecord(spec: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(spec)) {
+    const cleaned = k === 'length' ? undefined : cleanBubbleJson(v);
+    if (cleaned !== undefined) out[`#${k}`] = cleaned;
+  }
+  return out;
+}
+
+function cleanBubbleObj(rec: Record<string, unknown>): unknown {
+  if (isKeepMarker(rec)) return undefined;
+  if (isSparseArray(rec)) return cleanSparseToRecord(rec.$a2uiArray);
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(rec)) {
+    const cleaned = cleanBubbleJson(v);
+    if (cleaned !== undefined) out[k] = cleaned;
+  }
+  return out;
+}
+
+function cleanBubbleJson(value: unknown): unknown {
+  if (isPlainObj(value)) return cleanBubbleObj(value);
+  if (Array.isArray(value)) return value.map((v) => cleanBubbleJson(v)).filter((v) => v !== undefined);
+  return value;
+}
+
+function hasArrayPatchMarkers(items: unknown[]): boolean {
+  return items.some((item) => isKeepMarker(item) || isSparseArray(item) || isEmptyPlainRecord(item));
+}
+
+function pushSparseDisplayFields(prefix: string, spec: Record<string, unknown>, out: A2uiActionField[]): void {
+  for (const [k, v] of Object.entries(spec)) {
+    if (k !== 'length') pushDisplayField(`${prefix}[${k}]`, v, out);
+  }
+}
+
+function pushRecordSubfields(prefix: string, rec: Record<string, unknown>, out: A2uiActionField[]): void {
+  for (const [k, v] of Object.entries(rec)) pushDisplayField(`${prefix}.${k}`, v, out);
+}
+
+function pushObjectDisplayField(key: string, val: Record<string, unknown>, out: A2uiActionField[]): void {
+  if (isKeepMarker(val) || isEmptyPlainRecord(val)) return;
+  if (isSparseArray(val)) {
+    pushSparseDisplayFields(key, val.$a2uiArray, out);
+    return;
+  }
+  if (key.includes('[')) {
+    pushRecordSubfields(key, val, out);
+    return;
+  }
+  out.push({ key, value: summarizeValue(cleanBubbleJson(val)) });
+}
+
+function pushDisplayField(key: string, value: unknown, out: A2uiActionField[]): void {
+  if (isPlainObj(value)) {
+    pushObjectDisplayField(key, value, out);
+    return;
+  }
+  if (Array.isArray(value) && hasArrayPatchMarkers(value)) {
+    value.forEach((item, idx) => pushDisplayField(`${key}[${idx}]`, item, out));
+    return;
+  }
+  out.push({ key, value: summarizeValue(cleanBubbleJson(value)) });
+}
+
 function fieldsOf(payload: Record<string, unknown>): A2uiActionField[] {
   const formState = asRecord(payload.formState);
   const source = Object.keys(formState).length > 0 ? formState : asRecord(payload.context);
-  return Object.entries(source).map(([key, value]) => ({ key, value: summarizeValue(value) }));
+  const out: A2uiActionField[] = [];
+  for (const [key, value] of Object.entries(source)) pushDisplayField(key, value, out);
+  return out;
 }
 
 function parsePayload(json: string): Record<string, unknown> | undefined {

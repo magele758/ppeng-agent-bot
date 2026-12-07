@@ -161,4 +161,23 @@ test('表单快照超过上限时按字段丢弃超长项并保留嵌套有效�
     truncated: false,
     patch: { picked: 'yes' }
   });
+
+  // Sparse array patch in action bubble renders clean human field paths without exposing $a2uiArray or $a2uiKeep JSON
+  const sparseWire = `[a2ui:action choice[ok]] ${JSON.stringify({
+    surfaceId: 's1',
+    name: 'choice[ok]',
+    label: 'Save Row',
+    context: {},
+    formState: {
+      items: { $a2uiArray: { length: 1500, '1499': 'edited' } },
+      matrix: [{ $a2uiKeep: 1 }, [{ $a2uiKeep: 1 }, 'cell-edit']]
+    }
+  })}`;
+  const sparseBubble = parseA2uiActionBubble(sparseWire);
+  assert.deepEqual(sparseBubble?.submittedFields, [
+    { key: 'items[1499]', value: 'edited' },
+    { key: 'matrix[1][1]', value: 'cell-edit' }
+  ]);
+  assert.equal(JSON.stringify(sparseBubble).includes('$a2uiArray'), false);
+  assert.equal(JSON.stringify(sparseBubble).includes('$a2uiKeep'), false);
 });

@@ -742,7 +742,27 @@ test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive wid
   ]);
   assert.deepEqual(replayedFourCells.states.get('m8k')?.dataModel, fourCellValidated.nextMetadata.a2uiSurfaces.m8k.dataModel);
 
-  // 1,500-item array editing only the last item (index 1499): server stored model and history replay both show 'edited'
+  // 1,500-item array editing only the last item (index 1499) THROUGH REAL CLIENT draftPayload + buildActionPayload
+  const surfaceMod = loadFile(path.join(here, '../A2uiSurface.tsx'));
+  const displayMod = loadFile(path.join(here, '../../../lib/a2ui-action-display.ts')) as {
+    parseA2uiActionBubble: (txt: string) => { submittedFields: Array<{ key: string; value: string }> } | undefined;
+  };
+  const draftPayloadFn = surfaceMod.draftPayload as (
+    surfaceId: string,
+    dataRevision: number,
+    generation: number,
+    dataModel: Record<string, unknown>,
+    baseModel: Record<string, unknown>
+  ) => { surfaceId: string; dataRevision: number; generation?: number; dataModel: Record<string, unknown> };
+  const buildActionPayloadFn = surfaceMod.buildActionPayload as (
+    state: { surfaceId: string; catalogId: string; components: Map<string, unknown>; dataModel: Record<string, unknown>; dataRevision: number; generation?: number; sendDataModel?: boolean },
+    baseModel: Record<string, unknown>,
+    name: string,
+    label: string | undefined,
+    context: Record<string, unknown>,
+    dataModel: Record<string, unknown>
+  ) => Record<string, unknown>;
+
   const arr1500 = Array.from({ length: 1500 }, (_, i) => `existing value ${i}`);
   const edited1500 = arr1500.map((v, i) => (i === 1499 ? 'edited' : v));
   const arr1500Meta = coreMod.applyA2uiEnvelopesToSessionMetadata({}, [
@@ -756,18 +776,31 @@ test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive wid
     },
     { version: 'v0.9', updateDataModel: { surfaceId: 'a1500', value: { items: arr1500 } } }
   ]);
+  const clientDraftReq = draftPayloadFn('a1500', 1, 0, { items: edited1500 }, { items: arr1500 });
+  assert.ok(Object.keys(clientDraftReq.dataModel).length > 0, 'client draft PUT must not discard 1500-item tail edit');
+  const afterDraftMeta = coreMod.recordSessionA2uiDraft(arr1500Meta, clientDraftReq);
+  const foldedAfterDraft = coreMod.foldSessionA2uiSurfaces({ id: 's', metadata: afterDraftMeta }, []);
+  assert.equal(foldedAfterDraft.get('a1500').dataModel.items[1499], 'edited');
+
+  const clientActionReq = buildActionPayloadFn(
+    { surfaceId: 'a1500', catalogId: 'cat', components: new Map(), dataModel: { items: arr1500 }, dataRevision: 1, sendDataModel: true },
+    { items: arr1500 },
+    'choice[ok]',
+    'Confirm',
+    { pad: 'P'.repeat(8100) },
+    { items: edited1500 }
+  );
+  assert.ok(clientActionReq.formState && Object.keys(clientActionReq.formState as object).length > 0, 'client action POST must not drop 1500-item tail edit');
   const arr1500Validated = coreMod.validateAndBoundA2uiAction({
     session: { id: 's', mode: 'chat', status: 'idle', agentId: 'general', title: 't', createdAt: '', updatedAt: '', metadata: arr1500Meta },
     messages: [],
-    body: {
-      surfaceId: 'a1500',
-      name: 'choice[ok]',
-      context: { pad: 'P'.repeat(8100) },
-      formState: { items: edited1500 },
-      dataModel: { items: edited1500 }
-    }
+    body: clientActionReq
   });
   assert.equal(arr1500Validated.nextMetadata.a2uiSurfaces.a1500.dataModel.items[1499], 'edited');
+  const wire1500 = `[a2ui:action choice[ok]] ${JSON.stringify(arr1500Validated.payload)}`;
+  const bubble1500 = displayMod.parseA2uiActionBubble(wire1500);
+  assert.equal(JSON.stringify(bubble1500).includes('$a2uiArray'), false);
+  assert.deepEqual(bubble1500?.submittedFields, [{ key: 'items[1499]', value: 'edited' }]);
   const replayed1500 = buildSurfaceContext([
     {
       role: 'tool',
@@ -782,14 +815,13 @@ test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive wid
     },
     {
       role: 'user',
-      parts: [{ type: 'text', text: `[a2ui:action choice[ok]] ${JSON.stringify(arr1500Validated.payload)}` }]
+      parts: [{ type: 'text', text: wire1500 }]
     }
   ]);
   assert.equal((replayed1500.states.get('a1500')?.dataModel?.items as string[])[1499], 'edited');
   assert.deepEqual(replayed1500.states.get('a1500')?.dataModel, arr1500Validated.nextMetadata.a2uiSurfaces.a1500.dataModel);
 
-  // Concurrent double action submits in BOTH orderings: (a) POSTs resolve before SSE refresh, and (b) SSE syncs 1->2->3 before POSTs return (never overshoots to 4->5 or overwrites authoritative rev 3 with unaccepted >8KiB snapshot)
-  const surfaceMod = loadFile(path.join(here, '../A2uiSurface.tsx'));
+  // Concurrent double action submits across ALL orderings + remoteSurface rev 3/4 priority + out-of-order server commits + delayed rev 3 after rev 4
   const storage = new Map<string, string>();
   Object.defineProperty(globalThis, 'localStorage', {
     value: {
@@ -807,7 +839,7 @@ test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive wid
       batchSucceeded: number;
       lastSubmitSeq: number;
       submitOrder: number;
-      latestSettledOrder: number;
+      latestCommitRev: number;
     };
     const advanceSettledFloor = surfaceMod.advanceSettledFloor as (
       t: ReturnType<typeof createDraftTracker>,
@@ -820,26 +852,26 @@ test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive wid
       stateRev: number,
       gen: number
     ) => number;
-    const computeNextSettledRev = surfaceMod.computeNextSettledRev as (
+    const settleActionRevision = surfaceMod.settleActionRevision as (
       t: ReturnType<typeof createDraftTracker>,
-      stateRev: number,
+      authRev: number,
       gen: number,
-      res?: { dataRevision?: number; generation?: number }
-    ) => number;
-    const recordSettledModel = surfaceMod.recordSettledModel as (
+      res?: { dataRevision?: number; generation?: number; dataModel?: Record<string, unknown> }
+    ) => { commitRev: number; settledRev: number };
+    const applySettledActionModel = surfaceMod.applySettledActionModel as (
       t: ReturnType<typeof createDraftTracker>,
-      order: number,
-      nextRev: number,
-      stateRev: number,
+      commitRev: number,
+      authServer: { base: Record<string, unknown>; rev: number },
       gen: number,
       snap: Record<string, unknown>,
       subRef: { current: { rev: number; gen: number; model: Record<string, unknown> } | null },
       baseRef: { current: Record<string, unknown> },
-      stateModel?: Record<string, unknown>
+      res?: { dataRevision?: number; generation?: number; dataModel?: Record<string, unknown> }
     ) => void;
     const pickBaseModel = surfaceMod.pickBaseModel as (
       state: { surfaceId: string; catalogId: string; components: Map<string, unknown>; dataModel: Record<string, unknown>; dataRevision: number; generation?: number },
-      submitted: { rev: number; gen: number; model: Record<string, unknown> } | null
+      submitted: { rev: number; gen: number; model: Record<string, unknown> } | null,
+      remoteSurface?: { dataRevision: number; generation: number; dataModel: Record<string, unknown> }
     ) => { base: Record<string, unknown>; rev: number };
     const syncDraftOnModelChange = surfaceMod.syncDraftOnModelChange as (
       isDirty: boolean,
@@ -852,7 +884,7 @@ test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive wid
       abortRef: { current: AbortController | undefined }
     ) => void;
 
-    // Ordering A: POST callbacks return before history refresh (stateRev still 1) -> settles at 3
+    // Ordering A: POST callbacks return before history refresh (authRev = 1) -> settles at 3
     const tracker = createDraftTracker(1);
     const pendingRef: { current: unknown } = { current: null };
     const submittedRef: { current: { rev: number; gen: number; model: Record<string, unknown> } | null } = { current: null };
@@ -861,8 +893,8 @@ test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive wid
     const abortRef: { current: AbortController | undefined } = { current: undefined };
     const meta = { sessionId: 'sess-c', surfaceId: 'surf-c', generation: 0 };
 
-    const order1 = beginTrackedSubmit(tracker, pendingRef, 1, 1, 0);
-    const order2 = beginTrackedSubmit(tracker, pendingRef, 1, 1, 0);
+    beginTrackedSubmit(tracker, pendingRef, 1, 1, 0);
+    beginTrackedSubmit(tracker, pendingRef, 1, 1, 0);
     assert.equal(tracker.inFlight, 2);
 
     syncDraftOnModelChange(true, tracker.inFlight, meta, tracker.settledRev, { note: 'typed-in-flight' }, baseRef.current, timerRef, abortRef);
@@ -873,15 +905,15 @@ test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive wid
     assert.equal(timerRef.current, undefined);
 
     tracker.inFlight -= 1;
-    const revAfterFirst = computeNextSettledRev(tracker, 1, 0);
-    recordSettledModel(tracker, order1, revAfterFirst, 1, 0, { note: 'sub1' }, submittedRef, baseRef);
-    assert.equal(revAfterFirst, 2);
+    const out1 = settleActionRevision(tracker, 1, 0);
+    applySettledActionModel(tracker, out1.commitRev, { base: { note: 'v1' }, rev: 1 }, 0, { note: 'sub1' }, submittedRef, baseRef);
+    assert.equal(out1.settledRev, 2);
 
     tracker.inFlight -= 1;
     pendingRef.current = null;
-    const revAfterSecond = computeNextSettledRev(tracker, 1, 0);
-    recordSettledModel(tracker, order2, revAfterSecond, 1, 0, { note: 'sub2' }, submittedRef, baseRef);
-    assert.equal(revAfterSecond, 3);
+    const out2 = settleActionRevision(tracker, 1, 0);
+    applySettledActionModel(tracker, out2.commitRev, { base: { note: 'v1' }, rev: 1 }, 0, { note: 'sub2' }, submittedRef, baseRef);
+    assert.equal(out2.settledRev, 3);
     assert.equal(tracker.settledRev, 3);
 
     syncDraftOnModelChange(true, tracker.inFlight, meta, tracker.settledRev, { note: 'draft-at-v3' }, baseRef.current, timerRef, abortRef);
@@ -890,40 +922,84 @@ test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive wid
     assert.deepEqual(localV3, { dataRevision: 3, dataModel: { note: 'draft-at-v3' } });
     assert.deepEqual(draftMod.resolveSurfaceDataModel({ note: 'sub2' }, 3, localV3), { note: 'draft-at-v3' });
 
-    // Ordering B: Chat history refreshes 1 -> 2 -> 3 ({ x: 'first', y: 'second' }) BEFORE late POST callbacks where 2nd click had oversized 9000-char x dropped by form budget
+    // Ordering B: Chat history refreshes 1 -> 2 -> 3 BEFORE late POST callbacks where 2nd click had oversized 9000-char x
     const trackerB = createDraftTracker(1);
     const pendingB: { current: unknown } = { current: null };
     const submittedB: { current: { rev: number; gen: number; model: Record<string, unknown> } | null } = { current: null };
     const baseB: { current: Record<string, unknown> } = { current: { x: 'init', y: 'init' } };
     const metaB = { sessionId: 'sess-b', surfaceId: 'surf-b', generation: 0 };
-    const b1 = beginTrackedSubmit(trackerB, pendingB, 1, 1, 0);
-    const b2 = beginTrackedSubmit(trackerB, pendingB, 1, 1, 0);
+    beginTrackedSubmit(trackerB, pendingB, 1, 1, 0);
+    beginTrackedSubmit(trackerB, pendingB, 1, 1, 0);
     syncDraftOnModelChange(true, trackerB.inFlight, metaB, trackerB.settledRev, { x: 'first', y: 'in-flight-b' }, baseB.current, timerRef, abortRef);
 
-    // Chat history syncs server revision 1 -> 2 -> 3 while both POSTs are still in flight
     const authoritativeV3 = { x: 'first', y: 'second' };
     advanceSettledFloor(trackerB, 2);
     advanceSettledFloor(trackerB, 3);
     draftMod.writeLocalA2uiDraft('sess-b', 'surf-b', trackerB.settledRev, { x: 'first', y: 'in-flight-b' }, 0);
 
-    // Late POST responses arrive: 2nd snapshot had unaccepted 9000-char x, which must NOT override authoritative rev 3 x='first'
     trackerB.inFlight -= 1;
-    const revB1 = computeNextSettledRev(trackerB, 3, 0);
-    recordSettledModel(trackerB, b1, revB1, 3, 0, { x: 'first', y: 'init' }, submittedB, baseB, authoritativeV3);
-    assert.equal(revB1, 3);
+    const outB1 = settleActionRevision(trackerB, 3, 0);
+    applySettledActionModel(trackerB, outB1.commitRev, { base: authoritativeV3, rev: 3 }, 0, { x: 'first', y: 'init' }, submittedB, baseB);
+    assert.equal(outB1.settledRev, 3);
 
     trackerB.inFlight -= 1;
     pendingB.current = null;
-    const revB2 = computeNextSettledRev(trackerB, 3, 0);
-    recordSettledModel(trackerB, b2, revB2, 3, 0, { x: 'X'.repeat(9000), y: 'second' }, submittedB, baseB, authoritativeV3);
-    assert.equal(revB2, 3);
+    const outB2 = settleActionRevision(trackerB, 3, 0);
+    applySettledActionModel(trackerB, outB2.commitRev, { base: authoritativeV3, rev: 3 }, 0, { x: 'X'.repeat(9000), y: 'second' }, submittedB, baseB);
+    assert.equal(outB2.settledRev, 3);
     assert.equal(submittedB.current, null);
     assert.deepEqual(baseB.current, authoritativeV3);
-    const pickedAtV3 = pickBaseModel(
-      { surfaceId: 'surf-b', catalogId: 'cat', components: new Map(), dataModel: authoritativeV3, dataRevision: 3 },
-      submittedB.current
+
+    // Ordering C: Click #2 commits on server first as rev 2, Click #1 commits second as rev 3 -> rev 3 wins;
+    // then history advances to rev 4 and a delayed rev 3 response arrives -> rev 4 stays authoritative!
+    const trackerC = createDraftTracker(1);
+    const pendingC: { current: unknown } = { current: null };
+    const submittedC: { current: { rev: number; gen: number; model: Record<string, unknown> } | null } = { current: null };
+    const baseC: { current: Record<string, unknown> } = { current: { val: 'v1' } };
+    beginTrackedSubmit(trackerC, pendingC, 1, 1, 0);
+    beginTrackedSubmit(trackerC, pendingC, 1, 1, 0);
+
+    // Second click lands first at server rev 2
+    trackerC.inFlight -= 1;
+    const outC2 = settleActionRevision(trackerC, 1, 0, { dataRevision: 2, dataModel: { val: 'rev2-from-click2' } });
+    applySettledActionModel(trackerC, outC2.commitRev, { base: { val: 'v1' }, rev: 1 }, 0, { val: 'click2' }, submittedC, baseC, {
+      dataRevision: 2,
+      dataModel: { val: 'rev2-from-click2' }
+    });
+    assert.deepEqual(baseC.current, { val: 'rev2-from-click2' });
+
+    // First click lands second at server rev 3 -> must NOT be discarded by click order!
+    trackerC.inFlight -= 1;
+    pendingC.current = null;
+    const outC1 = settleActionRevision(trackerC, 1, 0, { dataRevision: 3, dataModel: { val: 'rev3-from-click1' } });
+    applySettledActionModel(trackerC, outC1.commitRev, { base: { val: 'v1' }, rev: 1 }, 0, { val: 'click1' }, submittedC, baseC, {
+      dataRevision: 3,
+      dataModel: { val: 'rev3-from-click1' }
+    });
+    assert.deepEqual(baseC.current, { val: 'rev3-from-click1' });
+    assert.deepEqual(submittedC.current, { rev: 3, gen: 0, model: { val: 'rev3-from-click1' } });
+
+    // pickBaseModel prefers remoteSurface rev 3 or 4 over submitted rev 3 even when history is still at rev 1
+    const staleHistoryState = { surfaceId: 'surf-c', catalogId: 'cat', components: new Map(), dataModel: { val: 'v1' }, dataRevision: 1 };
+    assert.deepEqual(
+      pickBaseModel(staleHistoryState, submittedC.current, { dataRevision: 3, generation: 0, dataModel: { val: 'remote-rev3' } }),
+      { base: { val: 'remote-rev3' }, rev: 3 }
     );
-    assert.deepEqual(pickedAtV3, { base: authoritativeV3, rev: 3 });
+    assert.deepEqual(
+      pickBaseModel(staleHistoryState, submittedC.current, { dataRevision: 4, generation: 0, dataModel: { val: 'remote-rev4' } }),
+      { base: { val: 'remote-rev4' }, rev: 4 }
+    );
+
+    // Delayed rev 3 POST arriving after history/remote already advanced to rev 4 must NEVER overwrite rev 4
+    advanceSettledFloor(trackerC, 4);
+    const lateOut = settleActionRevision(trackerC, 4, 0, { dataRevision: 3, dataModel: { val: 'stale-rev3' } });
+    applySettledActionModel(trackerC, lateOut.commitRev, { base: { val: 'authoritative-rev4' }, rev: 4 }, 0, { val: 'stale-rev3' }, submittedC, baseC, {
+      dataRevision: 3,
+      dataModel: { val: 'stale-rev3' }
+    });
+    assert.equal(lateOut.settledRev, 4);
+    assert.equal(submittedC.current, null);
+    assert.deepEqual(baseC.current, { val: 'authoritative-rev4' });
   } finally {
     Reflect.deleteProperty(globalThis, 'localStorage');
   }
