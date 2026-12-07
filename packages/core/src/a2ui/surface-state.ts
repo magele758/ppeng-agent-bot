@@ -22,6 +22,7 @@ type SourceRange = { first: number; last: number };
 
 export interface A2uiDraftEntry {
   dataRevision: number;
+  generation?: number;
   dataModel: JsonObject;
   updatedAt: string;
 }
@@ -34,6 +35,7 @@ export interface PersistedA2uiSurface {
   sendDataModel: boolean;
   deleted?: boolean;
   dataRevision: number;
+  generation?: number;
   /** Recheck exposure before sending state once its source messages are compacted. */
   sourceRange?: SourceRange;
 }
@@ -148,6 +150,40 @@ function addClosedTombstone(closed: Set<string>, surfaceId: string): void {
   }
 }
 
+function mergeUntruncatedArray(
+  current: readonly unknown[],
+  patch: readonly unknown[],
+  maxBytes: number,
+  wrap: (node: unknown[]) => JsonObject
+): unknown[] | undefined {
+  const next: unknown[] = [];
+  for (const [idx, item] of patch.entries()) {
+    const prevItem = idx < current.length ? current[idx] : undefined;
+    if (isObject(item)) {
+      const baseChild = isObject(prevItem) ? prevItem : {};
+      const mergedChild = mergeUntruncatedLeaves(baseChild, item, maxBytes, child => wrap([...next, child]));
+      if (Object.keys(item).length > 0 && Object.keys(mergedChild).length === 0) return undefined;
+      const candidate = [...next, mergedChild];
+      if (jsonBytes(wrap(candidate)) > maxBytes) return undefined;
+      next.push(mergedChild);
+      continue;
+    }
+    if (Array.isArray(item)) {
+      const baseArr = Array.isArray(prevItem) ? prevItem : [];
+      const mergedArr = mergeUntruncatedArray(baseArr, item, maxBytes, child => wrap([...next, child]));
+      if (!mergedArr) return undefined;
+      const candidate = [...next, mergedArr];
+      if (jsonBytes(wrap(candidate)) > maxBytes) return undefined;
+      next.push(mergedArr);
+      continue;
+    }
+    const candidate = [...next, item];
+    if (jsonBytes(wrap(candidate)) > maxBytes) return undefined;
+    next.push(item);
+  }
+  return next;
+}
+
 function mergeUntruncatedLeaves(
   current: JsonObject,
   patch: JsonObject,
@@ -160,7 +196,16 @@ function mergeUntruncatedLeaves(
     if (isObject(value)) {
       const baseChild = isObject(prev) ? prev : {};
       const mergedChild = mergeUntruncatedLeaves(baseChild, value, maxBytes, child => wrap({ ...next, [key]: child }));
+      if (Object.keys(value).length > 0 && Object.keys(mergedChild).length === 0) continue;
       const candidate = { ...next, [key]: mergedChild };
+      if (jsonBytes(wrap(candidate)) <= maxBytes) next = candidate;
+      continue;
+    }
+    if (Array.isArray(value)) {
+      const baseArr = Array.isArray(prev) ? prev : [];
+      const mergedArr = mergeUntruncatedArray(baseArr, value, maxBytes, child => wrap({ ...next, [key]: child }));
+      if (!mergedArr) continue;
+      const candidate = { ...next, [key]: mergedArr };
       if (jsonBytes(wrap(candidate)) <= maxBytes) next = candidate;
       continue;
     }
@@ -195,14 +240,28 @@ function emptySurface(surfaceId: string, catalogId: string): PersistedA2uiSurfac
   return { surfaceId, catalogId, components: {}, dataModel: {}, sendDataModel: false, dataRevision: 0 };
 }
 
+function readGenerations(metadata: JsonObject): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const [k, v] of Object.entries(objectOrEmpty(metadata.a2uiSurfaceGenerations))) {
+    if (typeof v === 'number' && Number.isInteger(v) && v >= 0) out.set(k, v);
+  }
+  return out;
+}
+
 type SurfaceState = {
   active: Map<string, PersistedA2uiSurface>;
   closed: Set<string>;
   drafts: Map<string, A2uiDraftEntry>;
+  generations: Map<string, number>;
 };
 
 function readState(metadata: JsonObject): SurfaceState {
-  return { active: readSurfaces(metadata), closed: readClosed(metadata), drafts: readDrafts(metadata) };
+  return {
+    active: readSurfaces(metadata),
+    closed: readClosed(metadata),
+    drafts: readDrafts(metadata),
+    generations: readGenerations(metadata)
+  };
 }
 
 function writeState(metadata: JsonObject, state: SurfaceState): JsonObject {
@@ -210,7 +269,8 @@ function writeState(metadata: JsonObject, state: SurfaceState): JsonObject {
     ...metadata,
     ...surfaceMetadata(state.active),
     ...draftMetadata(state.drafts),
-    a2uiClosedSurfaces: [...state.closed]
+    a2uiClosedSurfaces: [...state.closed],
+    a2uiSurfaceGenerations: Object.fromEntries(state.generations)
   };
 }
 
@@ -230,10 +290,16 @@ function applyEnvelope(state: SurfaceState, envelope: A2uiMessage, seq?: number)
   }
   if (isCreateSurface(envelope)) {
     const { catalogId, sendDataModel } = envelope.createSurface;
-    if (state.closed.delete(surfaceId) || previous) state.drafts.delete(surfaceId);
+    const wasClosed = state.closed.delete(surfaceId);
+    const hadPrior = wasClosed || Boolean(previous) || state.generations.has(surfaceId);
+    if (hadPrior) state.drafts.delete(surfaceId);
+    const prevGen = previous?.generation ?? state.generations.get(surfaceId) ?? 0;
+    const generation = hadPrior ? prevGen + 1 : 0;
+    putRecent(state.generations, surfaceId, generation, MAX_CLOSED_SURFACES);
     putRecentSurface(state, surfaceId, withSource({
       ...emptySurface(surfaceId, catalogId),
-      sendDataModel: sendDataModel === true
+      sendDataModel: sendDataModel === true,
+      generation
     }, seq));
     return;
   }
@@ -321,7 +387,7 @@ export function foldSessionA2uiSurfaces(
   const state = readState(replaySessionA2uiMetadata(session.metadata ?? {}, messages));
   for (const [id, surface] of state.active) {
     const draft = state.drafts.get(id);
-    if (draft?.dataRevision === surface.dataRevision) {
+    if (draft?.dataRevision === surface.dataRevision && (draft.generation ?? 0) === (surface.generation ?? 0)) {
       state.active.set(id, { ...surface, dataModel: overlayModel(surface.dataModel, draft.dataModel) });
     }
   }
@@ -332,12 +398,13 @@ export function foldSessionA2uiSurfaces(
 
 export function recordSessionA2uiDraft(
   metadata: JsonObject,
-  input: { surfaceId: string; dataRevision: number; dataModel: JsonObject },
+  input: { surfaceId: string; dataRevision: number; dataModel: JsonObject; generation?: number },
   messages: readonly SessionMessage[] = []
 ): JsonObject {
   const surfaceId = stringValue(input.surfaceId);
-  const { dataRevision, dataModel } = input;
-  if (!surfaceId || !Number.isInteger(dataRevision) || dataRevision < 0 || !isObject(dataModel)) {
+  const { dataRevision, dataModel, generation } = input;
+  const validGen = generation === undefined || (Number.isInteger(generation) && generation >= 0);
+  if (!surfaceId || !Number.isInteger(dataRevision) || dataRevision < 0 || !validGen || !isObject(dataModel)) {
     throw new A2uiActionValidationError('surfaceId, a non-negative dataRevision and a dataModel object are required');
   }
   let serialized: string;
@@ -351,12 +418,29 @@ export function recordSessionA2uiDraft(
   }
   const synced = messages.length > 0 ? replaySessionA2uiMetadata(metadata, messages) : metadata;
   const state = readState(synced);
+  const hasA2uiHistory =
+    isObject(synced.a2uiSurfaces) ||
+    Array.isArray(synced.a2uiClosedSurfaces) ||
+    isObject(synced.a2uiSurfaceCursor);
+  if (state.closed.has(surfaceId)) {
+    throw new A2uiActionValidationError('surface has been closed');
+  }
   const active = state.active.get(surfaceId);
-  if (state.closed.has(surfaceId) || (active && dataRevision < active.dataRevision)) {
+  if (hasA2uiHistory && !active) {
+    throw new A2uiActionValidationError('surface is unknown or no longer active');
+  }
+  const activeGen = active?.generation ?? state.generations.get(surfaceId) ?? 0;
+  const inputGen = generation ?? 0;
+  if (active && (inputGen !== activeGen || dataRevision < active.dataRevision)) {
+    return synced;
+  }
+  const existing = state.drafts.get(surfaceId);
+  if (existing && (existing.generation ?? 0) === inputGen && dataRevision < existing.dataRevision) {
     return synced;
   }
   putRecent(state.drafts, surfaceId, {
     dataRevision,
+    generation: inputGen,
     dataModel: JSON.parse(serialized),
     updatedAt: new Date().toISOString()
   });

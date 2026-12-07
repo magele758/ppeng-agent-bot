@@ -646,15 +646,18 @@ function applySessionPatch(runtime: RawAgentRuntime, id: string, body: Record<st
 function a2uiDraftInput(body: Record<string, unknown>): {
   surfaceId: string;
   dataRevision: number;
+  generation?: number;
   dataModel: Record<string, unknown>;
 } {
   const dm = body.dataModel;
   if (!dm || typeof dm !== 'object' || Array.isArray(dm)) {
     throw new ValidationError('dataModel must be a plain object');
   }
+  const generation = body.generation === undefined ? undefined : Number(body.generation);
   return {
     surfaceId: String(body.surfaceId ?? '').trim(),
     dataRevision: Number(body.dataRevision),
+    ...(generation !== undefined ? { generation } : {}),
     dataModel: dm as Record<string, unknown>
   };
 }

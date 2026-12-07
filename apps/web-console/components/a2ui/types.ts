@@ -57,6 +57,8 @@ export interface SurfaceState {
   sendDataModel: boolean;
   /** Monotonic revision incremented on server createSurface / updateDataModel frames. */
   dataRevision: number;
+  /** Lifecycle generation incremented when the same surfaceId is recreated. */
+  generation?: number;
   /** Set when the latest envelope deleted this surface. */
   deleted?: boolean;
 }
@@ -73,5 +75,6 @@ export interface ActionPayload {
 export interface SurfaceDraftPayload {
   surfaceId: string;
   dataRevision: number;
+  generation?: number;
   dataModel: Record<string, unknown>;
 }

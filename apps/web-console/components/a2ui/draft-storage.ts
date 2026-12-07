@@ -6,6 +6,7 @@
 
 export interface A2uiDraft {
   dataRevision: number;
+  generation?: number;
   dataModel: Record<string, unknown>;
 }
 
@@ -23,12 +24,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+function validGeneration(gen: unknown): boolean {
+  return gen === undefined || (typeof gen === 'number' && Number.isInteger(gen) && gen >= 0);
+}
+
+function isDraftShape(parsed: Partial<A2uiDraft>): parsed is A2uiDraft {
+  if (typeof parsed.dataRevision !== 'number') return false;
+  return validGeneration(parsed.generation) && isRecord(parsed.dataModel);
+}
+
 function parseDraft(raw: string | null | undefined): A2uiDraft | undefined {
   if (!raw) return undefined;
   try {
     const parsed = JSON.parse(raw) as Partial<A2uiDraft>;
-    const ok = typeof parsed.dataRevision === 'number' && isRecord(parsed.dataModel);
-    return ok ? (parsed as A2uiDraft) : undefined;
+    return isDraftShape(parsed) ? parsed : undefined;
   } catch {
     return undefined;
   }
@@ -46,10 +55,12 @@ export function writeLocalA2uiDraft(
   sessionId: string,
   surfaceId: string,
   dataRevision: number,
-  dataModel: Record<string, unknown>
+  dataModel: Record<string, unknown>,
+  generation = 0
 ): void {
   try {
-    browserStorage()?.setItem(draftStorageKey(sessionId, surfaceId), JSON.stringify({ dataRevision, dataModel }));
+    const payload = generation > 0 ? { dataRevision, generation, dataModel } : { dataRevision, dataModel };
+    browserStorage()?.setItem(draftStorageKey(sessionId, surfaceId), JSON.stringify(payload));
   } catch {
     // Quota / privacy mode: the server draft still covers the refresh case.
   }
@@ -63,8 +74,17 @@ export function clearLocalA2uiDraft(sessionId: string, surfaceId: string): void 
   }
 }
 
-function draftModelFor(draft: A2uiDraft | undefined, dataRevision: number): Record<string, unknown> | undefined {
-  return draft && draft.dataRevision === dataRevision ? draft.dataModel : undefined;
+function draftMatches(draft: A2uiDraft | undefined, dataRevision: number, generation: number): boolean {
+  if (!draft) return false;
+  return draft.dataRevision === dataRevision && (draft.generation ?? 0) === generation;
+}
+
+function draftModelFor(
+  draft: A2uiDraft | undefined,
+  dataRevision: number,
+  generation: number
+): Record<string, unknown> | undefined {
+  return draftMatches(draft, dataRevision, generation) ? draft?.dataModel : undefined;
 }
 
 /**
@@ -75,9 +95,14 @@ export function resolveSurfaceDataModel(
   stateDataModel: Record<string, unknown>,
   dataRevision: number,
   localDraft?: A2uiDraft,
-  serverDraft?: A2uiDraft
+  serverDraft?: A2uiDraft,
+  generation = 0
 ): Record<string, unknown> {
-  return draftModelFor(localDraft, dataRevision) ?? draftModelFor(serverDraft, dataRevision) ?? stateDataModel;
+  return (
+    draftModelFor(localDraft, dataRevision, generation) ??
+    draftModelFor(serverDraft, dataRevision, generation) ??
+    stateDataModel
+  );
 }
 
 const utf8 = new TextEncoder();
@@ -87,20 +112,46 @@ function jsonUtf8Bytes(value: unknown): number {
   return encoded === undefined ? Infinity : utf8.encode(encoded).length;
 }
 
-function isNonEmptyPrunedObject(raw: unknown, fitted: unknown): boolean {
-  if (!isRecord(raw) || !isRecord(fitted)) return false;
+function isEmptyFittedRecord(raw: Record<string, unknown>, fitted: unknown): boolean {
+  if (!isRecord(fitted)) return false;
   return Object.keys(raw).length > 0 && Object.keys(fitted).length === 0;
 }
 
-function fitEntryValue(
-  out: Record<string, unknown>,
-  key: string,
+function isEmptyFittedArray(raw: unknown[], fitted: unknown): boolean {
+  if (!Array.isArray(fitted)) return false;
+  return raw.length > 0 && fitted.length === 0;
+}
+
+function isNonEmptyPrunedContainer(raw: unknown, fitted: unknown): boolean {
+  if (isRecord(raw)) return isEmptyFittedRecord(raw, fitted);
+  if (Array.isArray(raw)) return isEmptyFittedArray(raw, fitted);
+  return false;
+}
+
+function fitAnyValue(
   value: unknown,
   maxBytes: number,
-  wrap: (node: Record<string, unknown>) => Record<string, unknown>
+  wrap: (node: unknown) => Record<string, unknown>
 ): unknown {
-  if (!isRecord(value)) return value;
-  return fitNestedRecord(value, maxBytes, (child) => wrap({ ...out, [key]: child }));
+  if (isRecord(value)) return fitNestedRecord(value, maxBytes, wrap);
+  if (Array.isArray(value)) return fitNestedArray(value, maxBytes, wrap);
+  return value;
+}
+
+function fitNestedArray(
+  items: unknown[],
+  maxBytes: number,
+  wrap: (node: unknown[]) => Record<string, unknown>
+): unknown[] | undefined {
+  const out: unknown[] = [];
+  for (const item of items) {
+    const nextItem = fitAnyValue(item, maxBytes, (child) => wrap([...out, child]));
+    if (nextItem === undefined || isNonEmptyPrunedContainer(item, nextItem)) return undefined;
+    const candidate = [...out, nextItem];
+    if (jsonUtf8Bytes(wrap(candidate)) > maxBytes) return undefined;
+    out.push(nextItem);
+  }
+  return out;
 }
 
 function fitNestedRecord(
@@ -110,8 +161,8 @@ function fitNestedRecord(
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(current)) {
-    const nextVal = fitEntryValue(out, key, value, maxBytes, wrap);
-    if (isNonEmptyPrunedObject(value, nextVal)) continue;
+    const nextVal = fitAnyValue(value, maxBytes, (child) => wrap({ ...out, [key]: child }));
+    if (nextVal === undefined || isNonEmptyPrunedContainer(value, nextVal)) continue;
     const candidate = { ...out, [key]: nextVal };
     if (jsonUtf8Bytes(wrap(candidate)) <= maxBytes) out[key] = nextVal;
   }

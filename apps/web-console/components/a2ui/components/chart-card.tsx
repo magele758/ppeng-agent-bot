@@ -139,8 +139,8 @@ export function fmt(value: number): string {
 
 export function formatChartNumber(value: number): string {
   if (!Number.isFinite(value)) return '0';
-  const rounded = Math.round(value * 100) / 100;
-  return String(rounded);
+  if (Math.abs(value) >= 1e15) return value.toExponential(2);
+  return String(Math.round(value * 100) / 100);
 }
 
 export function formatChartValue(value: number, unit: string): string {
@@ -250,9 +250,15 @@ export function barExtent(values: number[]): ChartScale {
   return { min, max, span: chartSpan(min, max) };
 }
 
+function scaleRatio(value: number, scale: ChartScale): number {
+  if (scale.max <= scale.min) return 0;
+  if (Number.isFinite(scale.span)) return (value - scale.min) / scale.span;
+  return (value / 2 - scale.min / 2) / (scale.max / 2 - scale.min / 2);
+}
+
 export function axisY(value: number, scale: ChartScale): number {
   const bottom = CHART_LAYOUT.barTop + CHART_LAYOUT.barHeight;
-  return bottom - ((value - scale.min) / scale.span) * CHART_LAYOUT.barHeight;
+  return bottom - scaleRatio(value, scale) * CHART_LAYOUT.barHeight;
 }
 
 function zeroBarHeight(value: number): number {
@@ -319,7 +325,7 @@ export function lineX(index: number, count: number): number {
 }
 
 export function lineY(value: number, scale: ChartScale): number {
-  const ratio = (value - scale.min) / scale.span;
+  const ratio = scaleRatio(value, scale);
   return CHART_LAYOUT.lineTop + (1 - ratio) * CHART_LAYOUT.lineHeight;
 }
 
@@ -374,8 +380,44 @@ export function pieIsCircle(fraction: number): boolean {
   return fraction >= 0.9999;
 }
 
-function pushSlice(slices: PieSlice[], point: ChartPoint, index: number, total: number, cursor: number): number {
-  const fraction = shareOf(point.value, total);
+function maxPositivePoint(points: ChartPoint[]): number {
+  let max = 0;
+  for (const point of points) {
+    const val = positiveValue(point.value);
+    if (val > max) max = val;
+  }
+  return max;
+}
+
+function scaledPositiveSum(points: ChartPoint[], scale: number): number {
+  if (scale <= 0) return 0;
+  return points.reduce((sum, point) => sum + positiveValue(point.value) / scale, 0);
+}
+
+export function pieTotalText(points: ChartPoint[], unit: string): string {
+  const raw = positiveTotal(points);
+  if (Number.isFinite(raw)) return formatChartValue(raw, unit);
+  const max = maxPositivePoint(points);
+  const exp = Math.floor(Math.log10(max));
+  const mantissa = scaledPositiveSum(points, max) * (max / 10 ** exp);
+  const shift = Math.floor(Math.log10(mantissa));
+  const text = `${(mantissa / 10 ** shift).toFixed(2)}e+${exp + shift}`;
+  return unit ? `${text} ${unit}` : text;
+}
+
+function pieShareAt(point: ChartPoint, rawTotal: number, maxPos: number, scaledTotal: number): number {
+  if (Number.isFinite(rawTotal)) return shareOf(point.value, rawTotal);
+  if (maxPos <= 0) return 0;
+  return shareOf(positiveValue(point.value) / maxPos, scaledTotal);
+}
+
+function pushSlice(
+  slices: PieSlice[],
+  point: ChartPoint,
+  index: number,
+  fraction: number,
+  cursor: number
+): number {
   const end = cursor + fraction * Math.PI * 2;
   slices.push({
     label: point.label,
@@ -389,11 +431,14 @@ function pushSlice(slices: PieSlice[], point: ChartPoint, index: number, total: 
 }
 
 export function layoutPie(points: ChartPoint[]): PieSlice[] {
-  const total = positiveTotal(points);
+  const rawTotal = positiveTotal(points);
+  const maxPos = Number.isFinite(rawTotal) ? 0 : maxPositivePoint(points);
+  const scaledTotal = maxPos > 0 ? scaledPositiveSum(points, maxPos) : 0;
   const slices: PieSlice[] = [];
   let cursor = -Math.PI / 2;
   for (const point of points) {
-    cursor = pushSlice(slices, point, slices.length, total, cursor);
+    const fraction = pieShareAt(point, rawTotal, maxPos, scaledTotal);
+    cursor = pushSlice(slices, point, slices.length, fraction, cursor);
   }
   return slices;
 }
@@ -566,7 +611,6 @@ function ChartSvg({ view }: { view: ChartView }) {
 
 function PieLegend({ view }: { view: ChartView }) {
   const slices = layoutPie(view.points);
-  const total = positiveTotal(view.points);
   return (
     <div className="a2ui-chart-legend-wrap">
       <ul className="a2ui-chart-legend">
@@ -578,7 +622,7 @@ function PieLegend({ view }: { view: ChartView }) {
           </li>
         ))}
       </ul>
-      <p className="a2ui-chart-total">{view.totalLabel} {formatChartValue(total, view.unit)}</p>
+      <p className="a2ui-chart-total">{view.totalLabel} {pieTotalText(view.points, view.unit)}</p>
     </div>
   );
 }

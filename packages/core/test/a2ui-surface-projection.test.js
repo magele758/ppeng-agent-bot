@@ -102,13 +102,46 @@ test('draft admission validates inputs and bounds storage by UTF-8 bytes and rec
   let metadata = applyA2uiEnvelopesToSessionMetadata({}, Array.from({ length: 25 }, (_, i) => create(`s${i}`)));
   assert.equal(foldSessionA2uiSurfaces({ metadata }, []).size, 24);
   assert.equal(metadata.a2uiSurfaces.s0, undefined);
+  assert.throws(
+    () => recordSessionA2uiDraft(metadata, { surfaceId: 's0', dataRevision: 0, dataModel: {} }),
+    A2uiActionValidationError
+  );
+  assert.throws(
+    () => recordSessionA2uiDraft(metadata, { surfaceId: 'unknown', dataRevision: 0, dataModel: {} }),
+    A2uiActionValidationError
+  );
+  let draftMeta = {};
   for (let i = 0; i < 26; i++) {
     const id = i === 25 ? 's1' : `s${i}`;
-    metadata = recordSessionA2uiDraft(metadata, { surfaceId: id, dataRevision: 1, dataModel: { i } });
+    draftMeta = recordSessionA2uiDraft(draftMeta, { surfaceId: id, dataRevision: 1, dataModel: { i } });
   }
-  assert.equal(Object.keys(metadata.a2uiDrafts).length, 24);
-  assert.equal(metadata.a2uiDrafts.s0, undefined);
-  assert.equal(metadata.a2uiDrafts.s1.dataModel.i, 25);
+  assert.equal(Object.keys(draftMeta.a2uiDrafts).length, 24);
+  assert.equal(draftMeta.a2uiDrafts.s0, undefined);
+  assert.equal(draftMeta.a2uiDrafts.s1.dataModel.i, 25);
+
+  // Lower revision cannot overwrite a newer stored draft, and previous lifecycle generation is ignored after recreate
+  const newerDraft = recordSessionA2uiDraft({}, { surfaceId: 's1', dataRevision: 3, dataModel: { v: 3 } });
+  const olderAttempt = recordSessionA2uiDraft(newerDraft, { surfaceId: 's1', dataRevision: 1, dataModel: { v: 1 } });
+  assert.deepEqual(olderAttempt.a2uiDrafts.s1.dataModel, { v: 3 });
+
+  const gen0 = applyA2uiEnvelopesToSessionMetadata({}, render);
+  const recreated = applyA2uiEnvelopesToSessionMetadata(gen0, [dismiss, ...render]);
+  assert.equal(recreated.a2uiSurfaces[surfaceId].generation, 1);
+  const stalePrevLifecycle = recordSessionA2uiDraft(recreated, {
+    surfaceId,
+    dataRevision: 1,
+    generation: 0,
+    dataModel: { fields: { owner: 'from-old-instance' } }
+  });
+  assert.equal(stalePrevLifecycle.a2uiDrafts?.[surfaceId], undefined);
+  assert.equal(active(stalePrevLifecycle).dataModel.fields.owner, 'server');
+  const freshLifecycle = recordSessionA2uiDraft(recreated, {
+    surfaceId,
+    dataRevision: 1,
+    generation: 1,
+    dataModel: { fields: { owner: 'from-new-instance' } }
+  });
+  assert.equal(active(freshLifecycle).dataModel.fields.owner, 'from-new-instance');
 });
 
 test('actions enforce declarations and tombstones while preserving callbacks for unknown legacy surfaces [AC:a2ui-drafts-snapshots-charts#AC-2]', () => {

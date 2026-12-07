@@ -59,3 +59,53 @@ export function parseA2uiActionBubble(text: string): A2uiActionBubble | undefine
   const payload = match ? parsePayload(match[2]) : undefined;
   return match && payload ? buildBubble(match[1].trim(), payload) : undefined;
 }
+
+export function overlayA2uiRecords(
+  base: Record<string, unknown>,
+  patch: Record<string, unknown>
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...base };
+  for (const [key, val] of Object.entries(patch)) {
+    const prev = Object.hasOwn(base, key) ? base[key] : undefined;
+    out[key] = isPlainObj(prev) && isPlainObj(val) ? overlayA2uiRecords(prev, val) : val;
+  }
+  return out;
+}
+
+function isPlainObj(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isTruncatedString(value: unknown): boolean {
+  return typeof value === 'string' && value.endsWith('…');
+}
+
+function cleanTruncatedValue(value: unknown): unknown {
+  return isPlainObj(value) ? stripTruncatedMap(value) : value;
+}
+
+function stripTruncatedMap(patch: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(patch)) {
+    if (!isTruncatedString(val)) out[key] = cleanTruncatedValue(val);
+  }
+  return out;
+}
+
+function stripTruncatedLeaves(
+  patch: Record<string, unknown>,
+  truncated: boolean
+): Record<string, unknown> {
+  return truncated ? stripTruncatedMap(patch) : patch;
+}
+
+export function parseA2uiActionModelPatch(
+  text: string
+): { surfaceId: string; patch: Record<string, unknown> } | undefined {
+  const match = ACTION_RE.exec(text.trim());
+  const payload = match ? parsePayload(match[2]) : undefined;
+  const surfaceId = payload ? stringField(payload.surfaceId) : '';
+  if (!payload || !surfaceId) return undefined;
+  const combined = overlayA2uiRecords(asRecord(payload.dataModel), asRecord(payload.formState));
+  return { surfaceId, patch: stripTruncatedLeaves(combined, payload.truncated === true) };
+}

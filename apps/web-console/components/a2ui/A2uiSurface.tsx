@@ -40,9 +40,19 @@ interface SurfaceProps {
 
 const DRAFT_DEBOUNCE_MS = 350;
 
-function resolveFor(sessionId: string, state: SurfaceState, serverDraft?: A2uiDraft): Record<string, unknown> {
+function resolveFor(
+  sessionId: string,
+  state: SurfaceState,
+  serverDraft: A2uiDraft | undefined,
+  submitted: { rev: number; gen: number; model: Record<string, unknown> } | null
+): Record<string, unknown> {
+  const gen = state.generation ?? 0;
   const local = readLocalA2uiDraft(sessionId, state.surfaceId);
-  return resolveSurfaceDataModel(state.dataModel, state.dataRevision, local, serverDraft);
+  const base =
+    submitted && submitted.rev === state.dataRevision && submitted.gen === gen
+      ? submitted.model
+      : state.dataModel;
+  return resolveSurfaceDataModel(base, state.dataRevision, local, serverDraft, gen);
 }
 
 function applyPointer(prev: Record<string, unknown>, path: string, value: unknown): Record<string, unknown> {
@@ -74,30 +84,57 @@ function scheduleDraftPut(
   }, DRAFT_DEBOUNCE_MS);
 }
 
+async function loadRemoteDraft(
+  sessionId: string,
+  surfaceId: string,
+  signal: AbortSignal
+): Promise<A2uiDraft | undefined> {
+  try {
+    const mod = await import('./actions');
+    return await mod.fetchServerA2uiDraft(sessionId, surfaceId, signal);
+  } catch {
+    return undefined;
+  }
+}
+
 /** Local data model with draft restore (on mount / revision change) and debounced persistence. */
 function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A2uiDraft) {
   const { surfaceId, dataRevision } = state;
+  const generation = state.generation ?? 0;
   const [actionRevOffset, setActionRevOffset] = useState(0);
+  const [fetchedDraft, setFetchedDraft] = useState<A2uiDraft | undefined>(undefined);
+  const activeServerDraft = serverDraft ?? fetchedDraft;
   const effectiveRevision = dataRevision + actionRevOffset;
-  const [dataModel, setDataModel] = useState(() => resolveFor(sessionId, state, serverDraft));
+  const submittedRef = useRef<{ rev: number; gen: number; model: Record<string, unknown> } | null>(null);
+  const [dataModel, setDataModel] = useState(() => resolveFor(sessionId, state, activeServerDraft, null));
   const dirty = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const inflightAbort = useRef<AbortController | undefined>(undefined);
+
+  useEffect(() => {
+    if (serverDraft || !sessionId || readLocalA2uiDraft(sessionId, surfaceId)) return;
+    const ctrl = new AbortController();
+    void loadRemoteDraft(sessionId, surfaceId, ctrl.signal).then((remote) => {
+      if (!ctrl.signal.aborted && remote) setFetchedDraft(remote);
+    });
+    return () => ctrl.abort();
+  }, [serverDraft, sessionId, surfaceId, dataRevision, generation]);
 
   // Re-sync when the server pushes a new frame; keeps an unsubmitted draft of the same revision.
   useEffect(() => {
     dirty.current = false;
     setActionRevOffset(0);
-    setDataModel(resolveFor(sessionId, state, serverDraft));
+    setDataModel(resolveFor(sessionId, state, activeServerDraft, submittedRef.current));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state.dataModel, dataRevision, sessionId, surfaceId, serverDraft]);
+  }, [state.dataModel, dataRevision, generation, sessionId, surfaceId, activeServerDraft]);
 
   useEffect(() => {
     if (!dirty.current) return;
-    writeLocalA2uiDraft(sessionId, surfaceId, effectiveRevision, dataModel);
+    writeLocalA2uiDraft(sessionId, surfaceId, effectiveRevision, dataModel, generation);
     timer.current = scheduleDraftPut(timer.current, inflightAbort, sessionId, {
       surfaceId,
       dataRevision: effectiveRevision,
+      ...(generation > 0 ? { generation } : {}),
       dataModel
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -116,15 +153,33 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
     setDataModel((prev) => applyPointer(prev, path, value));
   }, []);
 
-  const markSubmitted = useCallback(() => {
-    clearTimeout(timer.current);
-    inflightAbort.current?.abort();
-    dirty.current = false;
-    clearLocalA2uiDraft(sessionId, surfaceId);
-    setActionRevOffset((n) => n + 1);
-  }, [sessionId, surfaceId]);
+  const submitAction = useCallback(
+    async (payload: ActionPayload, snapshotModel: Record<string, unknown>) => {
+      const wasDirty = dirty.current;
+      const snapshotRev = effectiveRevision;
+      clearTimeout(timer.current);
+      inflightAbort.current?.abort();
+      try {
+        await postAction(sessionId, payload);
+        dirty.current = false;
+        clearLocalA2uiDraft(sessionId, surfaceId);
+        submittedRef.current = { rev: snapshotRev + 1, gen: generation, model: snapshotModel };
+        setActionRevOffset((n) => n + 1);
+      } catch {
+        if (!wasDirty) return;
+        writeLocalA2uiDraft(sessionId, surfaceId, snapshotRev, snapshotModel, generation);
+        timer.current = scheduleDraftPut(timer.current, inflightAbort, sessionId, {
+          surfaceId,
+          dataRevision: snapshotRev,
+          ...(generation > 0 ? { generation } : {}),
+          dataModel: snapshotModel
+        });
+      }
+    },
+    [effectiveRevision, generation, sessionId, surfaceId]
+  );
 
-  return { dataModel, setAt, markSubmitted };
+  return { dataModel, setAt, submitAction };
 }
 
 function evalContext(contextDef: Record<string, unknown> | undefined, dataModel: Record<string, unknown>) {
@@ -159,15 +214,14 @@ function buildActionPayload(
 
 export function A2uiSurface({ state, sessionId, serverDraft }: SurfaceProps) {
   const { t } = useI18n();
-  const { dataModel, setAt, markSubmitted } = useSurfaceDraft(state, sessionId, serverDraft);
+  const { dataModel, setAt, submitAction } = useSurfaceDraft(state, sessionId, serverDraft);
 
   const dispatchAction = useCallback(
     (name: string, contextDef?: Record<string, unknown>, label?: string) => {
       const context = evalContext(contextDef, dataModel);
-      void postAction(sessionId, buildActionPayload(state, name, label, context, dataModel));
-      markSubmitted();
+      void submitAction(buildActionPayload(state, name, label, context, dataModel), dataModel);
     },
-    [dataModel, sessionId, state, markSubmitted]
+    [dataModel, state, submitAction]
   );
 
   const root = state.components.get('root');

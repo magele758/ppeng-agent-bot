@@ -64,6 +64,7 @@ function loadFile(file: string): Record<string, unknown> {
         })
       };
     }
+    if (id.startsWith('@/')) return loadFile(resolveFile(path.join(here, '../../..', id.slice(2)), file));
     if (id.startsWith('.')) return loadFile(resolveFile(id, file));
     return localRequire(id);
   };
@@ -334,4 +335,56 @@ test('svg geometry stays finite for zero, single-point, and flat series [AC:a2ui
   assert.equal(sanitizeChartColor('#6ea8fe'), '#6ea8fe');
   assert.equal(sanitizeChartColor('var(--color-accent)'), 'var(--color-accent)');
   assert.equal(sanitizeChartColor('red; background:url(javascript:alert(1))'), undefined);
+
+  // Extreme finite IEEE-754 floats (1e308 / -1e308) do not overflow to NaN / Infinity / 0%
+  pack = en;
+  const extremePie = paint(React.createElement(ChartCard, surfaceProps(
+    { component: 'ChartCard', kind: 'pie', title: 'HugePie', data: [{ label: 'A', value: 1e308 }, { label: 'B', value: 1e308 }] },
+    {}
+  )));
+  assertNoBrokenNumbers(extremePie.html);
+  assert.match(extremePie.html, /50%/);
+  assert.match(extremePie.html, /Total 2\.00e\+308/);
+
+  const extremeLine = paint(React.createElement(ChartCard, surfaceProps(
+    { component: 'ChartCard', kind: 'line', title: 'HugeLine', data: [{ label: 'Lo', value: -1e308 }, { label: 'Hi', value: 1e308 }] },
+    {}
+  )));
+  assertNoBrokenNumbers(extremeLine.html);
+  assert.match(extremeLine.html, /28\.00,140\.00 328\.00,20\.00/);
+
+  // SurfaceContext overlays submitted formState and increments dataRevision; fold increments generation on recreate
+  const foldMod = loadFile(path.join(here, '../fold.ts'));
+  const ctxMod = loadFile(path.join(here, '../SurfaceContext.tsx'));
+  const foldA2uiMessages = foldMod.foldA2uiMessages as (msgs: unknown[]) => Map<string, { generation?: number; dataRevision: number }>;
+  const buildSurfaceContext = ctxMod.buildSurfaceContext as (msgs: unknown[]) => { states: Map<string, { dataRevision: number; dataModel: Record<string, unknown> }> };
+  const folded = foldA2uiMessages([
+    { version: 'v0.9', createSurface: { surfaceId: 's1', catalogId: 'cat' } },
+    { version: 'v0.9', deleteSurface: { surfaceId: 's1' } },
+    { version: 'v0.9', createSurface: { surfaceId: 's1', catalogId: 'cat' } }
+  ]);
+  assert.equal(folded.get('s1')?.generation, 1);
+
+  const ctx = buildSurfaceContext([
+    {
+      role: 'tool',
+      parts: [{
+        type: 'surface_update',
+        surfaceId: 's1',
+        messages: [
+          { version: 'v0.9', createSurface: { surfaceId: 's1', catalogId: 'cat' } },
+          { version: 'v0.9', updateDataModel: { surfaceId: 's1', value: { fields: { owner: 'initial', region: 'west' } } } }
+        ]
+      }]
+    },
+    {
+      role: 'user',
+      parts: [{
+        type: 'text',
+        text: '[a2ui:action sales.save] {"surfaceId":"s1","name":"sales.save","context":{},"formState":{"fields":{"owner":"submitted"}}}'
+      }]
+    }
+  ]);
+  assert.equal(ctx.states.get('s1')?.dataRevision, 2);
+  assert.deepEqual(ctx.states.get('s1')?.dataModel, { fields: { owner: 'submitted', region: 'west' } });
 });

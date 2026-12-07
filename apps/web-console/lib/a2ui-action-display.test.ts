@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseA2uiActionBubble } from './a2ui-action-display.ts';
+import { parseA2uiActionBubble, parseA2uiActionModelPatch } from './a2ui-action-display.ts';
 import {
   boundClientFormState,
   clearLocalA2uiDraft,
@@ -84,4 +84,14 @@ test('表单快照超过上限时按字段丢弃超长项并保留嵌套有效�
 
   const nested = { fields: { owner: 'submitted', hugeNote: '表'.repeat(4000), region: 'west' } };
   assert.deepEqual(boundClientFormState(nested, 200), { fields: { owner: 'submitted', region: 'west' } });
+
+  const inArray = { rows: [{ id: 1, keep: 'ok', huge: '表'.repeat(4000) }, { id: 2, keep: 'ok2' }] };
+  assert.deepEqual(boundClientFormState(inArray, 200), {
+    rows: [{ id: 1, keep: 'ok' }, { id: 2, keep: 'ok2' }]
+  });
+
+  const patch = parseA2uiActionModelPatch(
+    msg('sales.save', { surfaceId: 's1', context: {}, formState: { fields: { owner: 'submitted', cut: 'abc…' } }, truncated: true })
+  );
+  assert.deepEqual(patch, { surfaceId: 's1', patch: { fields: { owner: 'submitted' } } });
 });

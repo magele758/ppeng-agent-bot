@@ -29,7 +29,24 @@ function isDelete(m: A2uiMessage): m is DeleteSurfaceMessage {
   return 'deleteSurface' in m;
 }
 
-function createInitialSurface(cs: CreateSurfaceMessage['createSurface']): SurfaceState {
+const generationMapByState = new WeakMap<Map<string, SurfaceState>, Map<string, number>>();
+
+function generationsFor(state: Map<string, SurfaceState>): Map<string, number> {
+  return new Map(generationMapByState.get(state) ?? []);
+}
+
+function withGenerations(
+  next: Map<string, SurfaceState>,
+  generations: Map<string, number>
+): Map<string, SurfaceState> {
+  generationMapByState.set(next, generations);
+  return next;
+}
+
+function createInitialSurface(
+  cs: CreateSurfaceMessage['createSurface'],
+  generation: number
+): SurfaceState {
   return {
     surfaceId: cs.surfaceId,
     catalogId: cs.catalogId,
@@ -38,8 +55,35 @@ function createInitialSurface(cs: CreateSurfaceMessage['createSurface']): Surfac
     theme: cs.theme,
     sendDataModel: cs.sendDataModel === true,
     dataRevision: 0,
+    generation,
     deleted: false
   };
+}
+
+function applyCreateSurface(
+  state: Map<string, SurfaceState>,
+  cs: CreateSurfaceMessage['createSurface']
+): Map<string, SurfaceState> {
+  const gens = generationsFor(state);
+  const hadPrior = state.has(cs.surfaceId) || gens.has(cs.surfaceId);
+  const prevGen = state.get(cs.surfaceId)?.generation ?? gens.get(cs.surfaceId) ?? 0;
+  const generation = hadPrior ? prevGen + 1 : 0;
+  gens.set(cs.surfaceId, generation);
+  const next = new Map(state);
+  next.set(cs.surfaceId, createInitialSurface(cs, generation));
+  return withGenerations(next, gens);
+}
+
+function applyDeleteSurface(
+  state: Map<string, SurfaceState>,
+  surfaceId: string
+): Map<string, SurfaceState> {
+  const gens = generationsFor(state);
+  const prev = state.get(surfaceId);
+  if (prev) gens.set(surfaceId, prev.generation ?? 0);
+  const next = new Map(state);
+  next.delete(surfaceId);
+  return withGenerations(next, gens);
 }
 
 function mergeComponents(
@@ -74,7 +118,7 @@ function applyUpdateComponents(
   if (!surface) return state;
   const next = new Map(state);
   next.set(uc.surfaceId, { ...surface, components: mergeComponents(surface.components, uc.components) });
-  return next;
+  return withGenerations(next, generationsFor(state));
 }
 
 function applyUpdateDataModel(
@@ -89,23 +133,15 @@ function applyUpdateDataModel(
     dataModel: computeNextDataModel(surface.dataModel, ud.path, ud.value),
     dataRevision: surface.dataRevision + 1
   });
-  return next;
+  return withGenerations(next, generationsFor(state));
 }
 
 export function applyA2uiMessage(
   state: Map<string, SurfaceState>,
   message: A2uiMessage
 ): Map<string, SurfaceState> {
-  if (isCreate(message)) {
-    const next = new Map(state);
-    next.set(message.createSurface.surfaceId, createInitialSurface(message.createSurface));
-    return next;
-  }
-  if (isDelete(message)) {
-    const next = new Map(state);
-    next.delete(message.deleteSurface.surfaceId);
-    return next;
-  }
+  if (isCreate(message)) return applyCreateSurface(state, message.createSurface);
+  if (isDelete(message)) return applyDeleteSurface(state, message.deleteSurface.surfaceId);
   if (isUpdate(message)) return applyUpdateComponents(state, message.updateComponents);
   if (isData(message)) return applyUpdateDataModel(state, message.updateDataModel);
   return state;
