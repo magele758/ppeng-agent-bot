@@ -35,6 +35,8 @@ import {
   ValidationError,
   normalizeContextSources,
   recordSessionA2uiDraft,
+  replaySessionA2uiMetadata,
+  resolveA2uiSourceMessages,
   validateAndBoundA2uiAction,
   applyContextSources,
   upsertGoalFromApi,
@@ -691,6 +693,48 @@ function withSessionA2uiTx<T>(
   }
 }
 
+function a2uiOrderedMessages(runtime: RawAgentRuntime, id: string, metadata: Record<string, unknown>) {
+  const cursor = metadata.a2uiSurfaceCursor as { seq?: number } | undefined;
+  const folded = runtime.store.foldMessages(id);
+  return resolveA2uiSourceMessages(folded, {
+    afterSeq: cursor?.seq ?? 0,
+    readHistoryById: (messageId) => runtime.store.readHistoryById(id, messageId),
+    listSurfaceNodes: () => runtime.store.listSurfaceNodes(id)
+  });
+}
+
+function readA2uiDraftResponse(
+  runtime: RawAgentRuntime,
+  session: SessionRecord,
+  rawSurfaceId: string | null
+): Record<string, unknown> {
+  const meta = session.metadata ?? {};
+  const synced = replaySessionA2uiMetadata(meta, a2uiOrderedMessages(runtime, session.id, meta));
+  const drafts =
+    synced.a2uiDrafts && typeof synced.a2uiDrafts === 'object' && !Array.isArray(synced.a2uiDrafts)
+      ? (synced.a2uiDrafts as Record<string, unknown>)
+      : {};
+  const surfaces =
+    synced.a2uiSurfaces && typeof synced.a2uiSurfaces === 'object' && !Array.isArray(synced.a2uiSurfaces)
+      ? (synced.a2uiSurfaces as Record<string, Record<string, unknown>>)
+      : {};
+  const surfaceId = (rawSurfaceId ?? '').trim();
+  if (!surfaceId) return { sessionId: session.id, drafts };
+  const rawSurf = surfaces[surfaceId];
+  const surface = rawSurf
+    ? {
+        surfaceId,
+        dataRevision: typeof rawSurf.dataRevision === 'number' ? rawSurf.dataRevision : 0,
+        generation: typeof rawSurf.generation === 'number' ? rawSurf.generation : 0,
+        dataModel:
+          rawSurf.dataModel && typeof rawSurf.dataModel === 'object' && !Array.isArray(rawSurf.dataModel)
+            ? rawSurf.dataModel
+            : {}
+      }
+    : null;
+  return { sessionId: session.id, surfaceId, draft: drafts[surfaceId] ?? null, surface, drafts };
+}
+
 function recordA2uiDraftOrThrow(
   runtime: RawAgentRuntime,
   id: string,
@@ -698,7 +742,7 @@ function recordA2uiDraftOrThrow(
   input: ReturnType<typeof a2uiDraftInput>
 ): Record<string, unknown> {
   try {
-    return recordSessionA2uiDraft(metadata, input, runtime.getSessionMessages(id));
+    return recordSessionA2uiDraft(metadata, input, a2uiOrderedMessages(runtime, id, metadata));
   } catch (error) {
     if (error instanceof A2uiActionValidationError) throw new ValidationError(error.message);
     throw error;
@@ -712,7 +756,8 @@ function validateA2uiActionOrThrow(
   body: Record<string, unknown>
 ): ReturnType<typeof validateAndBoundA2uiAction> {
   try {
-    return validateAndBoundA2uiAction({ session, messages: runtime.getSessionMessages(id), body });
+    const meta = session.metadata ?? {};
+    return validateAndBoundA2uiAction({ session, messages: a2uiOrderedMessages(runtime, id, meta), body });
   } catch (error) {
     if (error instanceof A2uiActionValidationError) throw new ValidationError(error.message);
     throw error;
@@ -1237,6 +1282,20 @@ export function sessionsRoutes(runtime: RawAgentRuntime): RouteSpec[] {
         const ok = runtime.dropSteerItem(id, itemId);
         if (!ok) throw new NotFoundError('Steer', itemId);
         json(response, 200, { ok: true, inbox: runtime.store.listUnclaimedInbox(id) });
+      }
+    },
+
+    // GET /api/sessions/:id/a2ui/draft
+    // Read persisted form drafts and authoritative surface snapshot for refresh hydration.
+    {
+      method: 'GET',
+      pattern: '/api/sessions/:id/a2ui/draft',
+      handler: ({ requireParam, url, response }) => {
+        const id = requireParam('id');
+        const session = runtime.getSession(id);
+        if (!session) throw new NotFoundError('Session');
+        response.setHeader('cache-control', 'no-store');
+        json(response, 200, readA2uiDraftResponse(runtime, session, url.searchParams.get('surfaceId')));
       }
     },
 

@@ -29,6 +29,7 @@ import {
   writeLocalA2uiDraft,
   type A2uiDraft
 } from './draft-storage';
+import type { RemoteA2uiState, RemoteA2uiSurfaceSnapshot } from './actions';
 import type { A2uiComponent, ActionPayload, SurfaceDraftPayload, SurfaceState } from './types';
 
 const DEFAULT_SCOPE: BindingScope = {};
@@ -42,19 +43,50 @@ interface SurfaceProps {
 
 const DRAFT_DEBOUNCE_MS = 350;
 
+function matchesSubmitted(
+  submitted: { rev: number; gen: number; model: Record<string, unknown> } | null,
+  rev: number,
+  gen: number
+): submitted is { rev: number; gen: number; model: Record<string, unknown> } {
+  if (!submitted) return false;
+  return submitted.gen === gen && submitted.rev >= rev;
+}
+
+function matchesRemoteSurface(
+  remote: RemoteA2uiSurfaceSnapshot | undefined,
+  rev: number,
+  gen: number
+): remote is RemoteA2uiSurfaceSnapshot {
+  if (!remote) return false;
+  return remote.generation === gen && remote.dataRevision >= rev;
+}
+
+function pickBaseModel(
+  state: SurfaceState,
+  submitted: { rev: number; gen: number; model: Record<string, unknown> } | null,
+  remoteSurface?: RemoteA2uiSurfaceSnapshot
+): { base: Record<string, unknown>; rev: number } {
+  const gen = state.generation ?? 0;
+  if (matchesSubmitted(submitted, state.dataRevision, gen)) {
+    return { base: submitted.model, rev: submitted.rev };
+  }
+  if (matchesRemoteSurface(remoteSurface, state.dataRevision, gen)) {
+    return { base: remoteSurface.dataModel, rev: remoteSurface.dataRevision };
+  }
+  return { base: state.dataModel, rev: state.dataRevision };
+}
+
 function resolveFor(
   sessionId: string,
   state: SurfaceState,
   serverDraft: A2uiDraft | undefined,
-  submitted: { rev: number; gen: number; model: Record<string, unknown> } | null
+  submitted: { rev: number; gen: number; model: Record<string, unknown> } | null,
+  remoteSurface?: RemoteA2uiSurfaceSnapshot
 ): Record<string, unknown> {
   const gen = state.generation ?? 0;
   const local = readLocalA2uiDraft(sessionId, state.surfaceId);
-  const base =
-    submitted && submitted.rev === state.dataRevision && submitted.gen === gen
-      ? submitted.model
-      : state.dataModel;
-  return resolveSurfaceDataModel(base, state.dataRevision, local, serverDraft, gen);
+  const picked = pickBaseModel(state, submitted, remoteSurface);
+  return resolveSurfaceDataModel(picked.base, picked.rev, local, serverDraft, gen);
 }
 
 function applyPointer(prev: Record<string, unknown>, path: string, value: unknown): Record<string, unknown> {
@@ -86,14 +118,14 @@ function scheduleDraftPut(
   }, DRAFT_DEBOUNCE_MS);
 }
 
-async function loadRemoteDraft(
+async function loadRemoteState(
   sessionId: string,
   surfaceId: string,
   signal: AbortSignal
-): Promise<A2uiDraft | undefined> {
+): Promise<RemoteA2uiState | undefined> {
   try {
     const mod = await import('./actions');
-    return await mod.fetchServerA2uiDraft(sessionId, surfaceId, signal);
+    return await mod.fetchServerA2uiState(sessionId, surfaceId, signal);
   } catch {
     return undefined;
   }
@@ -114,15 +146,28 @@ function draftPayload(
   };
 }
 
-function shouldFetchRemoteDraft(
-  serverDraft: A2uiDraft | undefined,
-  sessionId: string,
-  surfaceId: string,
-  effectiveRevision: number,
-  generation: number
-): boolean {
-  if (serverDraft || !sessionId) return false;
-  return !hasMatchingLocalA2uiDraft(sessionId, surfaceId, effectiveRevision, generation);
+function shouldFetchRemoteState(serverDraft: A2uiDraft | undefined, sessionId: string): boolean {
+  return !serverDraft && Boolean(sessionId);
+}
+
+function maybeAdoptRemoteDraft(
+  draft: A2uiDraft | undefined,
+  hasLocalDraft: boolean,
+  setFetchedDraft: (draft: A2uiDraft | undefined) => void
+): void {
+  if (!hasLocalDraft && draft) setFetchedDraft(draft);
+}
+
+function applyRemoteHydration(
+  remote: RemoteA2uiState | undefined,
+  aborted: boolean,
+  hasLocalDraft: boolean,
+  setFetchedDraft: (draft: A2uiDraft | undefined) => void,
+  setFetchedSurface: (surface: RemoteA2uiSurfaceSnapshot | undefined) => void
+): void {
+  if (aborted || !remote) return;
+  if (remote.surface) setFetchedSurface(remote.surface);
+  maybeAdoptRemoteDraft(remote.draft, hasLocalDraft, setFetchedDraft);
 }
 
 interface PendingSubmit {
@@ -147,8 +192,9 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
   const generation = state.generation ?? 0;
   const [floorRev, setFloorRev] = useState(0);
   const [fetchedDraft, setFetchedDraft] = useState<A2uiDraft | undefined>(undefined);
+  const [fetchedSurface, setFetchedSurface] = useState<RemoteA2uiSurfaceSnapshot | undefined>(undefined);
   const activeServerDraft = serverDraft ?? fetchedDraft;
-  const effectiveRevision = Math.max(dataRevision, floorRev);
+  const effectiveRevision = Math.max(dataRevision, floorRev, fetchedSurface?.dataRevision ?? 0);
   const stateRevRef = useRef(dataRevision);
   stateRevRef.current = dataRevision;
   const submittedRef = useRef<{ rev: number; gen: number; model: Record<string, unknown> } | null>(null);
@@ -163,14 +209,16 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
   useEffect(() => {
     setFloorRev(0);
     setFetchedDraft(undefined);
+    setFetchedSurface(undefined);
     pendingSubmitRef.current = null;
   }, [sessionId, surfaceId, generation]);
 
   useEffect(() => {
-    if (!shouldFetchRemoteDraft(serverDraft, sessionId, surfaceId, effectiveRevision, generation)) return;
+    if (!shouldFetchRemoteState(serverDraft, sessionId)) return;
     const ctrl = new AbortController();
-    void loadRemoteDraft(sessionId, surfaceId, ctrl.signal).then((remote) => {
-      if (!ctrl.signal.aborted && remote) setFetchedDraft(remote);
+    void loadRemoteState(sessionId, surfaceId, ctrl.signal).then((remote) => {
+      const hasLocal = hasMatchingLocalA2uiDraft(sessionId, surfaceId, effectiveRevision, generation);
+      applyRemoteHydration(remote, ctrl.signal.aborted, hasLocal, setFetchedDraft, setFetchedSurface);
     });
     return () => ctrl.abort();
   }, [serverDraft, sessionId, surfaceId, effectiveRevision, generation]);
@@ -179,11 +227,11 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
   useEffect(() => {
     if (preserveInFlightEdit(pendingSubmitRef.current, editSeqRef.current, dataRevision, generation)) return;
     dirty.current = false;
-    const resolved = resolveFor(sessionId, state, activeServerDraft, submittedRef.current);
+    const resolved = resolveFor(sessionId, state, activeServerDraft, submittedRef.current, fetchedSurface);
     userEditedModelRef.current = resolved;
     setDataModel(resolved);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state.dataModel, dataRevision, generation, sessionId, surfaceId, activeServerDraft]);
+  }, [state.dataModel, dataRevision, generation, sessionId, surfaceId, activeServerDraft, fetchedSurface]);
 
   useEffect(() => {
     if (!dirty.current || pendingSubmitRef.current) return;
@@ -287,6 +335,15 @@ function formStateField(
   return Object.keys(formState).length > 0 ? { formState } : {};
 }
 
+function dataModelField(
+  sendDataModel: boolean | undefined,
+  dataModel: Record<string, unknown>,
+  baseModel: Record<string, unknown>
+): Pick<ActionPayload, 'dataModel'> {
+  if (!sendDataModel) return {};
+  return { dataModel: boundClientFormState(dataModel, DRAFT_STATE_MAX_BYTES, baseModel) };
+}
+
 function buildActionPayload(
   state: SurfaceState,
   name: string,
@@ -301,7 +358,7 @@ function buildActionPayload(
     generation: state.generation ?? 0,
     context,
     ...formStateField(dataModel, state.dataModel),
-    ...(state.sendDataModel ? { dataModel } : {})
+    ...dataModelField(state.sendDataModel, dataModel, state.dataModel)
   };
 }
 

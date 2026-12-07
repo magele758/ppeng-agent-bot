@@ -125,7 +125,11 @@ test('表单快照超过上限时按字段丢弃超长项并保留嵌套有效�
       truncated: true
     })
   );
-  assert.deepEqual(patch, { surfaceId: 's1', patch: { fields: { owner: 'submitted', literalEllipsis: 'approved…' } } });
+  assert.deepEqual(patch, {
+    surfaceId: 's1',
+    truncated: true,
+    patch: { fields: { owner: 'submitted', literalEllipsis: 'approved…' } }
+  });
 
   // Client fitting with multi-field large row 1 + positional 17KB row 1 preserves row 2 edits
   const base8k9k = { rows: [{ f1: 'a'.repeat(8168), f2: 'b'.repeat(9000) }, { status: 'old' }] };

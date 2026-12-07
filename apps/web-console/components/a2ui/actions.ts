@@ -23,14 +23,32 @@ export async function putA2uiDraft(
   });
 }
 
+export interface RemoteA2uiSurfaceSnapshot {
+  dataRevision: number;
+  generation: number;
+  dataModel: Record<string, unknown>;
+}
+
+export interface RemoteA2uiState {
+  draft?: A2uiDraft;
+  surface?: RemoteA2uiSurfaceSnapshot;
+}
+
 function isPlainModel(value: unknown): value is Record<string, unknown> {
   if (!value || typeof value !== 'object') return false;
   return !Array.isArray(value);
 }
 
-function readRawDrafts(data: unknown): Record<string, unknown> | undefined {
+function readLegacyDrafts(data: unknown): Record<string, unknown> | undefined {
   const session = (data as { session?: { metadata?: { a2uiDrafts?: Record<string, unknown> } } } | null)?.session;
   return session?.metadata?.a2uiDrafts;
+}
+
+function readDirectDraft(data: unknown, surfaceId: string): unknown {
+  const rec = isPlainModel(data) ? data : undefined;
+  if (rec && 'draft' in rec) return rec.draft;
+  const map = isPlainModel(rec?.drafts) ? rec.drafts : readLegacyDrafts(data);
+  return map?.[surfaceId];
 }
 
 function toDraftEntry(raw: Partial<A2uiDraft> | undefined): A2uiDraft | undefined {
@@ -40,9 +58,32 @@ function toDraftEntry(raw: Partial<A2uiDraft> | undefined): A2uiDraft | undefine
   return { dataRevision: raw.dataRevision, ...gen, dataModel: raw.dataModel };
 }
 
+function toSurfaceSnapshot(raw: unknown): RemoteA2uiSurfaceSnapshot | undefined {
+  if (!isPlainModel(raw) || typeof raw.dataRevision !== 'number') return undefined;
+  if (!isPlainModel(raw.dataModel)) return undefined;
+  const generation = typeof raw.generation === 'number' ? raw.generation : 0;
+  return { dataRevision: raw.dataRevision, generation, dataModel: raw.dataModel };
+}
+
 function extractDraftEntry(data: unknown, surfaceId: string): A2uiDraft | undefined {
-  const drafts = readRawDrafts(data);
-  return toDraftEntry(drafts?.[surfaceId] as Partial<A2uiDraft> | undefined);
+  return toDraftEntry(readDirectDraft(data, surfaceId) as Partial<A2uiDraft> | undefined);
+}
+
+function extractSurfaceSnapshot(data: unknown): RemoteA2uiSurfaceSnapshot | undefined {
+  return isPlainModel(data) ? toSurfaceSnapshot(data.surface) : undefined;
+}
+
+function draftQueryUrl(sessionId: string, surfaceId: string): string {
+  return `/api/sessions/${encodeURIComponent(sessionId)}/a2ui/draft?surfaceId=${encodeURIComponent(surfaceId)}`;
+}
+
+export async function fetchServerA2uiState(
+  sessionId: string,
+  surfaceId: string,
+  signal?: AbortSignal
+): Promise<RemoteA2uiState> {
+  const data = await api(draftQueryUrl(sessionId, surfaceId), signal ? { signal } : {});
+  return { draft: extractDraftEntry(data, surfaceId), surface: extractSurfaceSnapshot(data) };
 }
 
 export async function fetchServerA2uiDraft(
@@ -50,6 +91,6 @@ export async function fetchServerA2uiDraft(
   surfaceId: string,
   signal?: AbortSignal
 ): Promise<A2uiDraft | undefined> {
-  const data = await api(`/api/sessions/${encodeURIComponent(sessionId)}`, signal ? { signal } : {});
-  return extractDraftEntry(data, surfaceId);
+  const state = await fetchServerA2uiState(sessionId, surfaceId, signal);
+  return state.draft;
 }

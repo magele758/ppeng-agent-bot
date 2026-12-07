@@ -430,4 +430,83 @@ test('svg geometry stays finite for zero, single-point, and flat series [AC:a2ui
     }
   ]);
   assert.equal(multiCtx.states.get('A')?.generation, 1);
+
+  // 512-bar dense series keeps every bar strictly inside [16, 344] of the 360-unit SVG viewBox
+  const dense512 = Array.from({ length: 512 }, (_, idx) => ({ label: `P${idx}`, value: (idx % 9) + 1 }));
+  for (let idx = 0; idx < dense512.length; idx += 1) {
+    const slot = chartMod.barSlot(idx, dense512.length) as { x: number; width: number };
+    assert.ok(slot.width > 0);
+    assert.ok(slot.x >= 16, `bar ${idx} x=${slot.x} < 16`);
+    assert.ok(slot.x + slot.width <= 344.0001, `bar ${idx} right=${slot.x + slot.width} > 344`);
+  }
+
+  // 100-row truncated wire action replay retains all 100 rows in browser buildSurfaceContext
+  const initial100 = Array.from({ length: 100 }, (_, i) => ({
+    id: `row-${i}`,
+    owner: `user-${i}-padding-alpha-beta`,
+    status: 'pending'
+  }));
+  const wire81 = Array.from({ length: 81 }, (_, i) => ({
+    id: `row-${i}`,
+    owner: `edited-${i}-padding-alpha-beta`,
+    status: 'updated'
+  }));
+  const ctx100 = buildSurfaceContext([
+    {
+      role: 'tool',
+      parts: [{
+        type: 'surface_update',
+        surfaceId: 'tbl100',
+        messages: [
+          { version: 'v0.9', createSurface: { surfaceId: 'tbl100', catalogId: 'cat' } },
+          { version: 'v0.9', updateDataModel: { surfaceId: 'tbl100', value: { rows: initial100 } } }
+        ]
+      }]
+    },
+    {
+      role: 'user',
+      parts: [{
+        type: 'text',
+        text: `[a2ui:action tbl.save] ${JSON.stringify({
+          surfaceId: 'tbl100',
+          name: 'tbl.save',
+          context: {},
+          truncated: true,
+          formState: { rows: wire81 }
+        })}`
+      }]
+    }
+  ]);
+  const replayedRows = (ctx100.states.get('tbl100')?.dataModel?.rows ?? []) as Array<Record<string, unknown>>;
+  assert.equal(replayedRows.length, 100);
+  assert.equal(replayedRows[0]?.status, 'updated');
+  assert.equal(replayedRows[80]?.status, 'updated');
+  assert.equal(replayedRows[99]?.id, 'row-99');
+  assert.equal(replayedRows[99]?.status, 'pending');
+
+  // Resized draft array never leaks literal $a2uiKeep objects and matches server null fallback
+  const draftMod = loadFile(path.join(here, '../draft-storage.ts'));
+  const resolveSurfaceDataModel = draftMod.resolveSurfaceDataModel as (
+    base: Record<string, unknown>,
+    rev: number,
+    local?: { dataRevision: number; generation?: number; dataModel: Record<string, unknown> }
+  ) => Record<string, unknown>;
+  const boundClientFormState = draftMod.boundClientFormState as (
+    dm: Record<string, unknown>,
+    maxBytes?: number,
+    base?: Record<string, unknown>
+  ) => Record<string, unknown>;
+  const baseArrModel = { items: ['keep-alpha-long-item-12345', 'keep-beta-long-item-12345'] };
+  const resizedModel = {
+    items: ['keep-alpha-long-item-12345', 'keep-beta-long-item-12345', 'z'.repeat(20_000)]
+  };
+  const fittedResized = boundClientFormState(resizedModel, 16_384, baseArrModel);
+  const restoredResized = resolveSurfaceDataModel(baseArrModel, 1, {
+    dataRevision: 1,
+    dataModel: fittedResized
+  });
+  assert.deepEqual(restoredResized, {
+    items: ['keep-alpha-long-item-12345', 'keep-beta-long-item-12345', null]
+  });
+  assert.ok(!JSON.stringify(restoredResized).includes('$a2uiKeep'));
 });

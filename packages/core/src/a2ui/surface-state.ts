@@ -78,16 +78,28 @@ function isKeepMarker(value: unknown): boolean {
   return isObject(value) && value.$a2uiKeep === 1;
 }
 
+function sanitizeUnresolvedKeep(value: unknown): unknown {
+  if (isKeepMarker(value)) return null;
+  if (Array.isArray(value)) return value.map(item => sanitizeUnresolvedKeep(item));
+  if (isObject(value)) {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, sanitizeUnresolvedKeep(v)]));
+  }
+  return value;
+}
+
 function overlayArray(base: readonly unknown[], patch: readonly unknown[]): unknown[] {
-  if (base.length !== patch.length) return patch.map(item => (isKeepMarker(item) ? null : item));
-  return patch.map((item, idx) => overlayValue(base[idx], item));
+  return patch.map((item, idx) =>
+    idx < base.length ? overlayValue(base[idx], item) : sanitizeUnresolvedKeep(item)
+  );
 }
 
 function overlayValue(previous: unknown, value: unknown): unknown {
-  if (isKeepMarker(value)) return previous;
+  if (isKeepMarker(value)) return previous === undefined ? null : previous;
   if (isObject(previous) && isObject(value)) return overlayModel(previous, value);
-  if (Array.isArray(previous) && Array.isArray(value)) return overlayArray(previous, value);
-  return value;
+  if (Array.isArray(value)) {
+    return Array.isArray(previous) ? overlayArray(previous, value) : value.map(item => sanitizeUnresolvedKeep(item));
+  }
+  return isObject(value) ? sanitizeUnresolvedKeep(value) : value;
 }
 
 function overlayModel(base: JsonObject, patch: JsonObject): JsonObject {
@@ -196,9 +208,10 @@ function diffValueAgainstBase(
     const diff = diffModelAgainstBase(base, cur);
     return { changed: Object.keys(diff).length > 0, value: diff };
   }
-  if (Array.isArray(base) && Array.isArray(cur) && base.length === cur.length) {
-    let changed = false;
+  if (Array.isArray(base) && Array.isArray(cur)) {
+    let changed = base.length !== cur.length;
     const items = cur.map((item, idx) => {
+      if (idx >= base.length) return item;
       const res = diffValueAgainstBase(base[idx], item, true);
       if (res.changed) changed = true;
       return res.value;
@@ -410,6 +423,66 @@ export function applyA2uiEnvelopesToSessionMetadata(
   return writeState(metadata, state);
 }
 
+export interface A2uiSurfaceNodeRef {
+  seq: number;
+  surfaceOp?: string;
+  replacesStart?: number;
+  replacesEnd?: number;
+}
+
+function resolveReplacementSourceSeq(nodes: ReadonlyMap<number, A2uiSurfaceNodeRef>, seq: number): number {
+  let source = seq;
+  for (;;) {
+    const node = nodes.get(source);
+    const start = node?.replacesStart;
+    if (node?.surfaceOp !== 'replace' || start === undefined || start !== node.replacesEnd || start >= source) {
+      return source;
+    }
+    source = start;
+  }
+}
+
+export function resolveA2uiSourceMessages(
+  messages: readonly SessionMessage[],
+  options?: {
+    afterSeq?: number;
+    readHistoryById?: (messageId: string) => unknown;
+    listSurfaceNodes?: () => readonly A2uiSurfaceNodeRef[];
+    isSourceSeqVisible?: (seq: number) => boolean;
+  }
+): SessionMessage[] {
+  const afterSeq = options?.afterSeq ?? 0;
+  const readHistoryById = options?.readHistoryById;
+  const listSurfaceNodes = options?.listSurfaceNodes;
+  let nodes: Map<number, A2uiSurfaceNodeRef> | undefined;
+  const indexed: Array<{ order: number; message: SessionMessage }> = [];
+  for (const [order, message] of messages.entries()) {
+    if (
+      message.seq === undefined ||
+      !readHistoryById ||
+      !listSurfaceNodes ||
+      message.replaces ||
+      message.seq <= afterSeq ||
+      readHistoryById(message.id)
+    ) {
+      indexed.push({ order, message });
+      continue;
+    }
+    nodes ??= new Map(listSurfaceNodes().map(node => [node.seq, node]));
+    const seq = resolveReplacementSourceSeq(nodes, message.seq);
+    if (options?.isSourceSeqVisible ? options.isSourceSeqVisible(seq) : true) {
+      indexed.push({ order, message: { ...message, seq } });
+    }
+  }
+  indexed.sort((a, b) => {
+    const aSeq = a.message.replaces?.endSeq ?? a.message.seq;
+    const bSeq = b.message.replaces?.endSeq ?? b.message.seq;
+    if (aSeq !== undefined && bSeq !== undefined && aSeq !== bSeq) return aSeq - bSeq;
+    return a.order - b.order;
+  });
+  return indexed.map(entry => entry.message);
+}
+
 /** Store the canonical model and advance the cursor together, including across transcript compaction. */
 export function replaySessionA2uiMetadata(
   metadata: JsonObject,
@@ -418,21 +491,35 @@ export function replaySessionA2uiMetadata(
   const cursor = objectOrEmpty(metadata.a2uiSurfaceCursor);
   const afterSeq = typeof cursor.seq === 'number' ? cursor.seq : undefined;
   const afterIndex = messages.findLastIndex(message => message.id === cursor.messageId);
+  const ordered = [...messages.entries()].sort(([ai, a], [bi, b]) => {
+    const aSeq = a.replaces?.endSeq ?? a.seq;
+    const bSeq = b.replaces?.endSeq ?? b.seq;
+    if (aSeq !== undefined && bSeq !== undefined && aSeq !== bSeq) return aSeq - bSeq;
+    return ai - bi;
+  });
+  const seenSeqs = new Set<number>();
   let state: SurfaceState | undefined;
   let lastUpdate: { messageId: string; seq: number | undefined } | undefined;
-  for (const [index, message] of messages.entries()) {
+  for (const [index, message] of ordered) {
     const seq = message.replaces?.endSeq ?? message.seq;
     if (seq === undefined ? index <= afterIndex : afterSeq !== undefined && seq <= afterSeq) continue;
+    if (seq !== undefined) {
+      if (seenSeqs.has(seq)) continue;
+      seenSeqs.add(seq);
+    }
     for (const part of message.parts) {
       if (part.type !== 'surface_update') continue;
       for (const envelope of part.messages) {
         if (!isSurfaceEnvelope(envelope)) continue;
         state ??= readState(metadata);
         applyEnvelope(state, envelope, seq);
-        lastUpdate = {
-          messageId: message.id,
-          seq: Math.max(lastUpdate?.seq ?? afterSeq ?? 0, seq ?? 0) || undefined
-        };
+        const prevMaxSeq = lastUpdate?.seq ?? afterSeq ?? 0;
+        if (seq === undefined || seq >= prevMaxSeq) {
+          lastUpdate = {
+            messageId: message.id,
+            seq: Math.max(prevMaxSeq, seq ?? 0) || undefined
+          };
+        }
       }
     }
   }
@@ -494,7 +581,10 @@ export function recordSessionA2uiDraft(
   }
   const activeGen = active?.generation ?? state.generations.get(surfaceId) ?? 0;
   const inputGen = generation ?? 0;
-  if (active && (inputGen !== activeGen || dataRevision < active.dataRevision)) {
+  if (active && (inputGen !== activeGen || dataRevision !== active.dataRevision)) {
+    return synced;
+  }
+  if (!active && inputGen !== activeGen) {
     return synced;
   }
   const existing = state.drafts.get(surfaceId);
@@ -543,6 +633,10 @@ function fitJsonString(value: string, budget: number, size: Measure, ellipsis = 
 
 function fitJson(value: unknown, budget: number, size: Measure, depth = 0, ellipsis = '…'): string | undefined {
   if (typeof value === 'string') return fitJsonString(value, budget, size, ellipsis);
+  if (isKeepMarker(value)) {
+    const keepJson = JSON.stringify(KEEP_MARKER);
+    return size(keepJson) <= budget ? keepJson : undefined;
+  }
   if (depth < 32 && Array.isArray(value)) return fitJsonEntries(value.entries(), budget, size, depth, true, ellipsis);
   if (depth < 32 && isObject(value)) return fitJsonEntries(Object.entries(value), budget, size, depth, false, ellipsis);
   if (value !== null && typeof value === 'object') return undefined;
@@ -616,6 +710,9 @@ function boundAction(surfaceId: string, name: string, body: JsonObject): Validat
   const label = actionLabel(body.label);
   const payload: ValidatedA2uiAction = { surfaceId, name, context: {} };
   if (label) payload.label = label;
+  if (typeof body.generation === 'number' && Number.isInteger(body.generation) && body.generation > 0) {
+    payload.generation = body.generation;
+  }
   payload.context = objectOrEmpty(body.context);
   if (isObject(body.formState)) payload.formState = body.formState;
   if (isObject(body.dataModel)) payload.dataModel = body.dataModel;
@@ -641,6 +738,70 @@ function boundAction(surfaceId: string, name: string, body: JsonObject): Validat
   return payload;
 }
 
+function parseActionGeneration(raw: unknown): number {
+  if (raw === undefined) return 0;
+  if (!Number.isInteger(raw) || Number(raw) < 0) {
+    throw new A2uiActionValidationError('generation must be a non-negative integer');
+  }
+  return Number(raw);
+}
+
+function assertActionSurfaceTarget(
+  surfaceId: string,
+  name: string,
+  actionGen: number,
+  hasA2uiHistory: boolean,
+  state: SurfaceState,
+  stored: PersistedA2uiSurface | undefined,
+  foldedSurface: PersistedA2uiSurface | undefined
+): void {
+  if (foldedSurface?.deleted) throw new A2uiActionValidationError('surface has been closed');
+  if (hasA2uiHistory && !stored) {
+    throw new A2uiActionValidationError('surface is unknown or no longer active');
+  }
+  if (!stored) {
+    if (actionGen !== (state.generations.get(surfaceId) ?? 0)) {
+      throw new A2uiActionValidationError('surface generation is stale');
+    }
+    return;
+  }
+  if (actionGen !== (stored.generation ?? 0)) {
+    throw new A2uiActionValidationError('surface generation is stale');
+  }
+  const components = Object.values(foldedSurface?.components ?? {});
+  if (!components.some(component => declaresAction(component, name))) {
+    throw new A2uiActionValidationError('action is not declared on this surface');
+  }
+}
+
+function prepareWireActionBody(
+  body: JsonObject,
+  actionGen: number,
+  stored: PersistedA2uiSurface | undefined
+): JsonObject {
+  const wireBody: JsonObject = actionGen > 0 ? { ...body, generation: actionGen } : body;
+  if (!stored || jsonBytes(wireBody) <= MAX_A2UI_SNAPSHOT_BYTES) return wireBody;
+  const nextWire: JsonObject = { ...wireBody };
+  if (isObject(body.formState)) {
+    nextWire.formState = diffModelAgainstBase(stored.dataModel, body.formState);
+  }
+  if (isObject(body.dataModel)) {
+    nextWire.dataModel = diffModelAgainstBase(stored.dataModel, body.dataModel);
+  }
+  return nextWire;
+}
+
+function computeNextStoredSurfaceModel(
+  stored: PersistedA2uiSurface,
+  body: JsonObject
+): JsonObject {
+  if (!isObject(body.dataModel) && !isObject(body.formState)) return stored.dataModel;
+  const combined = overlayModel(objectOrEmpty(body.dataModel), objectOrEmpty(body.formState));
+  const rawCombined = diffModelAgainstBase(stored.dataModel, combined);
+  const fittedPatch = fitPatchRecord(rawCombined, MAX_A2UI_DRAFT_BYTES, node => node, MAX_A2UI_DRAFT_BYTES);
+  return JSON.parse(JSON.stringify(overlayModel(stored.dataModel, fittedPatch)));
+}
+
 export function validateAndBoundA2uiAction(input: {
   session: SessionRecord;
   messages: readonly SessionMessage[];
@@ -650,9 +811,7 @@ export function validateAndBoundA2uiAction(input: {
   const surfaceId = stringValue(body.surfaceId);
   const name = stringValue(body.name);
   if (!surfaceId || !name) throw new A2uiActionValidationError('surfaceId and name are required');
-  if (body.generation !== undefined && (!Number.isInteger(body.generation) || Number(body.generation) < 0)) {
-    throw new A2uiActionValidationError('generation must be a non-negative integer');
-  }
+  const actionGen = parseActionGeneration(body.generation);
   const metadata = replaySessionA2uiMetadata(session.metadata ?? {}, messages);
   const state = readState(metadata);
   const hasA2uiHistory =
@@ -661,36 +820,14 @@ export function validateAndBoundA2uiAction(input: {
     isObject(metadata.a2uiSurfaceCursor);
   const stored = state.active.get(surfaceId);
   const surface = foldSessionA2uiSurfaces({ ...session, metadata }, []).get(surfaceId);
-  if (surface?.deleted) throw new A2uiActionValidationError('surface has been closed');
-  if (hasA2uiHistory && !stored) {
-    throw new A2uiActionValidationError('surface is unknown or no longer active');
-  }
-  if (stored) {
-    if (body.generation !== undefined && Number(body.generation) !== (stored.generation ?? 0)) {
-      throw new A2uiActionValidationError('surface generation is stale');
-    }
-    const components = Object.values(surface?.components ?? {});
-    if (!components.some(component => declaresAction(component, name))) {
-      throw new A2uiActionValidationError('action is not declared on this surface');
-    }
-  }
+  assertActionSurfaceTarget(surfaceId, name, actionGen, hasA2uiHistory, state, stored, surface);
 
-  const payload = boundAction(surfaceId, name, body);
+  const payload = boundAction(surfaceId, name, prepareWireActionBody(body, actionGen, stored));
   let nextMetadata = metadata;
   if (stored) {
-    const rawCombined =
-      isObject(body.dataModel) || isObject(body.formState)
-        ? diffModelAgainstBase(stored.dataModel, overlayModel(objectOrEmpty(body.dataModel), objectOrEmpty(body.formState)))
-        : undefined;
-    const fittedPatch = rawCombined
-      ? fitPatchRecord(rawCombined, MAX_A2UI_DRAFT_BYTES, node => node, MAX_A2UI_DRAFT_BYTES)
-      : undefined;
-    const nextDataModel = fittedPatch
-      ? JSON.parse(JSON.stringify(overlayModel(stored.dataModel, fittedPatch)))
-      : stored.dataModel;
     putRecentSurface(state, surfaceId, {
       ...stored,
-      dataModel: nextDataModel,
+      dataModel: computeNextStoredSurfaceModel(stored, body),
       dataRevision: stored.dataRevision + 1
     });
     nextMetadata = { ...nextMetadata, ...surfaceMetadata(state.active) };
@@ -774,25 +911,30 @@ function compactedCalls(
   projected: ReadonlySet<string>,
   surfaces: ReadonlyMap<string, PersistedA2uiSurface>
 ): Map<ToolCallPart, ToolCallPart> {
-  const latestUpdates = new Map<string, number>();
-  const pending = new Map<string, ToolCallPart>();
-  const closed: Array<{ call: ToolCallPart; resultIndex: number }> = [];
+  const latestClosedCallIndex = new Map<string, number>();
+  const pending = new Map<string, { call: ToolCallPart; callIndex: number }>();
+  const closed: Array<{ call: ToolCallPart; callIndex: number }> = [];
   for (const [index, message] of messages.entries()) {
     for (const part of message.parts) {
-      if (part.type === 'surface_update') latestUpdates.set(part.surfaceId, index);
-      if (part.type === 'tool_call') pending.set(part.toolCallId, part);
+      if (part.type === 'tool_call') pending.set(part.toolCallId, { call: part, callIndex: index });
       if (part.type !== 'tool_result') continue;
-      const call = pending.get(part.toolCallId);
+      const entry = pending.get(part.toolCallId);
       pending.delete(part.toolCallId);
-      if (call?.name === 'a2ui_render') closed.push({ call, resultIndex: index });
+      if (entry?.call.name === 'a2ui_render') {
+        closed.push(entry);
+        const sid = entry.call.input?.surfaceId;
+        if (typeof sid === 'string') {
+          latestClosedCallIndex.set(sid, Math.max(latestClosedCallIndex.get(sid) ?? -1, entry.callIndex));
+        }
+      }
     }
   }
 
   const compacted = new Map<ToolCallPart, ToolCallPart>();
-  for (const { call, resultIndex } of closed) {
+  for (const { call, callIndex } of closed) {
     const { surfaceId, catalogId, messages: envelopes } = call.input ?? {};
     if (typeof surfaceId !== 'string' || !Array.isArray(envelopes)) continue;
-    const superseded = (latestUpdates.get(surfaceId) ?? -1) > resultIndex || surfaces.get(surfaceId)?.deleted;
+    const superseded = (latestClosedCallIndex.get(surfaceId) ?? -1) > callIndex || surfaces.get(surfaceId)?.deleted;
     if (!projected.has(surfaceId) && !superseded) continue;
     compacted.set(call, {
       ...call,

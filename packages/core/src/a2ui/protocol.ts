@@ -116,6 +116,8 @@ export interface A2uiAction {
   name: string;
   /** Optional human-readable button or control label shown in chat UI. */
   label?: string;
+  /** Surface lifecycle generation counter when recreated under the same surfaceId. */
+  generation?: number;
   /** Resolved values from the action's `context` map (paths already de-referenced). */
   context: Record<string, unknown>;
   /** Current form / bound field values captured when the user triggered the action. */

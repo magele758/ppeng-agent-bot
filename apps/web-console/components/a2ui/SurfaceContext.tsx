@@ -66,10 +66,47 @@ function applySurfaceUpdatePart(
   return next;
 }
 
+export interface PersistedSurfaceMeta {
+  dataModel?: Record<string, unknown>;
+  dataRevision?: number;
+  generation?: number;
+}
+
 function applyUserActionBump(states: Map<string, SurfaceState>, text: string): Map<string, SurfaceState> {
   const parsed = parseA2uiActionModelPatch(text);
   if (!parsed) return states;
-  return applyA2uiActionModelPatch(states, parsed.surfaceId, parsed.patch);
+  return applyA2uiActionModelPatch(states, parsed.surfaceId, parsed.patch, {
+    generation: parsed.generation,
+    truncated: parsed.truncated
+  });
+}
+
+function hasPersistedModel(meta: PersistedSurfaceMeta): boolean {
+  return Boolean(meta.dataModel) && typeof meta.dataRevision === 'number';
+}
+
+function persistedGenerationMatches(surface: SurfaceState, meta: PersistedSurfaceMeta): boolean {
+  return (meta.generation ?? 0) === (surface.generation ?? 0);
+}
+
+function shouldAdoptPersisted(surface: SurfaceState, meta: PersistedSurfaceMeta): boolean {
+  if (!hasPersistedModel(meta)) return false;
+  return persistedGenerationMatches(surface, meta) && (meta.dataRevision as number) >= surface.dataRevision;
+}
+
+function overlayPersistedSurfaces(
+  states: Map<string, SurfaceState>,
+  persisted?: Record<string, PersistedSurfaceMeta>
+): Map<string, SurfaceState> {
+  if (!persisted) return states;
+  const next = new Map(states);
+  for (const [id, surface] of next) {
+    const meta = persisted[id];
+    if (meta && shouldAdoptPersisted(surface, meta)) {
+      next.set(id, { ...surface, dataModel: meta.dataModel!, dataRevision: meta.dataRevision! });
+    }
+  }
+  return next;
 }
 
 function applyMessageParts(
@@ -91,7 +128,10 @@ function applyMessageParts(
   return next;
 }
 
-export function buildSurfaceContext(messages: ChatMessage[]): SurfaceContextValue {
+export function buildSurfaceContext(
+  messages: ChatMessage[],
+  persistedSurfaces?: Record<string, PersistedSurfaceMeta>
+): SurfaceContextValue {
   let states = new Map<string, SurfaceState>();
   const latestKey = new Map<string, string>();
   for (let mi = 0; mi < messages.length; mi += 1) {
@@ -99,7 +139,7 @@ export function buildSurfaceContext(messages: ChatMessage[]): SurfaceContextValu
     if (!msg?.parts) continue;
     states = applyMessageParts(states, latestKey, msg.role, msg.parts as MessagePart[], mi);
   }
-  return { states, latestKey };
+  return { states: overlayPersistedSurfaces(states, persistedSurfaces), latestKey };
 }
 
 export function SurfaceContextProvider({

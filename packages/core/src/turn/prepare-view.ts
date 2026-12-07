@@ -23,7 +23,7 @@ import { tryCreateDynToolStore } from '../dyn-tools/store.js';
 import { microCompactMessages, type SurfaceNode } from '@ppeng/agent-loop/session';
 import { coordinatorViewOf } from '../bots/concurrent-fork.js';
 import { hasRevokedSharedContext, sealSharedExposure, sharedMessageVisible } from '../bots/shared-context-isolation.js';
-import { projectA2uiMessagesForModel, replaySessionA2uiMetadata } from '../a2ui/surface-state.js';
+import { projectA2uiMessagesForModel, replaySessionA2uiMetadata, resolveA2uiSourceMessages } from '../a2ui/surface-state.js';
 import {
   applyOptionalFoldBudget as applyOptionalFoldBudgetA,
   capRollingSummaryText,
@@ -124,33 +124,15 @@ function hasSurfaceUpdate(message: SessionMessage): boolean {
   return message.parts.some(part => part.type === 'surface_update');
 }
 
-function sourceSequence(nodes: Map<number, SurfaceNode>, seq: number): number {
-  // Tool pruning copies the same envelope while re-seating the result at a new WAL sequence.
-  let source = seq;
-  for (;;) {
-    const node = nodes.get(source);
-    const start = node?.replacesStart;
-    if (node?.surfaceOp !== 'replace' || start === undefined || start !== node.replacesEnd || start >= source) return source;
-    source = start;
-  }
-}
-
 function surfaceUpdateSources(host: PrepareViewHost, session: SessionRecord, scoped: SessionMessage[]): SessionMessage[] {
   const store = host.store;
   const cursor = session.metadata?.a2uiSurfaceCursor as { seq?: number } | undefined;
-  let nodes: Map<number, SurfaceNode> | undefined;
-  const updates = [];
-  for (const message of scoped) {
-    if (message.seq === undefined || !store.readHistoryById || !store.listSurfaceNodes || message.replaces ||
-      message.seq <= (cursor?.seq ?? 0) || store.readHistoryById(session.id, message.id)) {
-      updates.push(message);
-      continue;
-    }
-    nodes ??= new Map(store.listSurfaceNodes(session.id).map(node => [node.seq, node]));
-    const seq = sourceSequence(nodes, message.seq);
-    if (sharedMessageVisible(store, session.id, { seq })) updates.push({ ...message, seq });
-  }
-  return updates;
+  return resolveA2uiSourceMessages(scoped, {
+    afterSeq: cursor?.seq ?? 0,
+    readHistoryById: store.readHistoryById ? (messageId) => store.readHistoryById!(session.id, messageId) : undefined,
+    listSurfaceNodes: store.listSurfaceNodes ? () => store.listSurfaceNodes!(session.id) : undefined,
+    isSourceSeqVisible: (seq) => sharedMessageVisible(store, session.id, { seq })
+  });
 }
 
 function persistA2uiProjection(host: PrepareViewHost, session: SessionRecord, scoped: SessionMessage[]): SessionRecord {

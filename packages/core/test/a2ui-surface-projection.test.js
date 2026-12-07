@@ -172,7 +172,7 @@ test('actions enforce declarations and tombstones while preserving callbacks for
   assert.equal(active(closed).deleted, true);
   assert.throws(() => action(closed, { name: 'sales.save' }), A2uiActionValidationError);
   const reopened = applyA2uiEnvelopesToSessionMetadata(closed, [create(), components(button)]);
-  assert.equal(action(reopened, { name: 'sales.save' }).payload.name, 'sales.save');
+  assert.throws(() => action(reopened, { name: 'sales.save' }), A2uiActionValidationError);
   assert.throws(() => action(reopened, { name: 'sales.save', generation: 0 }), A2uiActionValidationError);
   assert.equal(action(reopened, { name: 'sales.save', generation: 1 }).payload.name, 'sales.save');
 
@@ -445,4 +445,60 @@ test('unknown or evicted surface fails closed once session has A2UI history and 
   assert.equal(twoFieldEdit.payload.dataModel.rows[1].status, 'approved');
   const twoFieldProj = projectA2uiMessagesForModel({ metadata: twoFieldEdit.nextMetadata }, [user(1, 'check')]);
   assert.match(lastText(twoFieldProj[0]), /"status":"approved"/);
+});
+
+test('first snapshot replay orders tool-pruned replacements by source sequence in SQLite [AC:a2ui-drafts-snapshots-charts#AC-2]', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { SqliteStateStore } = await import('../dist/storage.js');
+  const { prepareMessagesForModel } = await import('../dist/turn/prepare-view.js');
+  const dir = mkdtempSync(join(tmpdir(), 'a2ui-prune-order-'));
+  const store = new SqliteStateStore(join(dir, 'state.db'));
+  try {
+    const session = store.createSession({ title: 'prune-order', mode: 'chat', agentId: 'general' });
+    store.appendMessage(session.id, 'user', [{ type: 'text', text: 'render dashboard' }]);
+    const first = store.appendMessage(session.id, 'tool', [
+      { type: 'tool_result', toolCallId: 'c1', name: 'a2ui_render', content: 'ok', ok: true },
+      {
+        type: 'surface_update',
+        surfaceId,
+        messages: [create(), components(button), data({ status: 'old' })]
+      }
+    ]);
+    const second = store.appendMessage(session.id, 'tool', [
+      { type: 'tool_result', toolCallId: 'c2', name: 'a2ui_render', content: 'ok', ok: true },
+      {
+        type: 'surface_update',
+        surfaceId,
+        messages: [data({ status: 'new' })]
+      }
+    ]);
+    // Prune original render AFTER newer update before any snapshot cursor has been recorded
+    store.sessions.appendReplacement(session.id, {
+      startSeq: first.seq,
+      endSeq: first.seq,
+      role: first.role,
+      parts: first.parts
+    });
+    store.appendMessage(session.id, 'user', [{ type: 'text', text: 'what is the current status?' }]);
+    const beforeStored = JSON.stringify(store.listMessages(session.id));
+    const host = {
+      store,
+      emitTrace: () => {},
+      turnShapeBySession: new Map(),
+      promptBuilder: { lastCognitivePhaseBySession: new Map() }
+    };
+    const folded = store.foldMessages(session.id);
+    const prepared = await prepareMessagesForModel(host, store.getSession(session.id), folded);
+    const updatedSession = store.getSession(session.id);
+    assert.equal(updatedSession.metadata.a2uiSurfaces[surfaceId].dataModel.status, 'new');
+    assert.equal(updatedSession.metadata.a2uiSurfaceCursor.seq, second.seq);
+    assert.match(lastText(prepared.at(-1)), /"status":"new"/);
+    assert.doesNotMatch(lastText(prepared.at(-1)), /"status":"old"/);
+    assert.equal(JSON.stringify(store.listMessages(session.id)), beforeStored);
+  } finally {
+    store.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

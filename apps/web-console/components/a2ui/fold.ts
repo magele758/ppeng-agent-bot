@@ -148,17 +148,23 @@ export function applyA2uiMessage(
   return state;
 }
 
+function actionGenMatches(surface: SurfaceState, generation: number | undefined): boolean {
+  const expected = generation ?? 0;
+  return (surface.generation ?? 0) === expected;
+}
+
 export function applyA2uiActionModelPatch(
   state: Map<string, SurfaceState>,
   surfaceId: string,
-  patch: Record<string, unknown>
+  patch: Record<string, unknown>,
+  opts?: { generation?: number; truncated?: boolean }
 ): Map<string, SurfaceState> {
   const surface = state.get(surfaceId);
-  if (!surface) return state;
+  if (!surface || !actionGenMatches(surface, opts?.generation)) return state;
   const next = new Map(state);
   next.set(surfaceId, {
     ...surface,
-    dataModel: overlayA2uiRecords(surface.dataModel, patch),
+    dataModel: overlayA2uiRecords(surface.dataModel, patch, opts?.truncated === true),
     dataRevision: surface.dataRevision + 1
   });
   return withGenerations(next, generationsFor(state));

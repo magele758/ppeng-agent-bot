@@ -103,18 +103,32 @@ function isKeepCell(value: unknown): boolean {
   return isRecord(value) && value.$a2uiKeep === 1;
 }
 
+function sanitizeKeepObj(record: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(record)) out[k] = sanitizeKeepValue(v);
+  return out;
+}
+
+function sanitizeKeepValue(value: unknown): unknown {
+  if (isKeepCell(value)) return null;
+  if (Array.isArray(value)) return value.map((item) => sanitizeKeepValue(item));
+  if (isRecord(value)) return sanitizeKeepObj(value);
+  return value;
+}
+
 function overlayDraftArray(prev: unknown[], next: unknown[]): unknown[] {
-  if (prev.length !== next.length) return next;
-  return next.map((item, idx) => overlayDraftValue(prev[idx], item));
+  return next.map((item, idx) =>
+    idx < prev.length ? overlayDraftValue(prev[idx], item) : sanitizeKeepValue(item)
+  );
 }
 
 function overlayDraftObj(prev: unknown, val: Record<string, unknown>): unknown {
-  if (isKeepCell(val)) return prev;
-  return isRecord(prev) ? overlayDraftRecord(prev, val) : val;
+  if (isKeepCell(val)) return prev === undefined ? null : prev;
+  return isRecord(prev) ? overlayDraftRecord(prev, val) : sanitizeKeepObj(val);
 }
 
 function overlayDraftArr(prev: unknown, val: unknown[]): unknown[] {
-  return Array.isArray(prev) ? overlayDraftArray(prev, val) : val;
+  return Array.isArray(prev) ? overlayDraftArray(prev, val) : val.map((item) => sanitizeKeepValue(item));
 }
 
 function overlayDraftValue(prev: unknown, val: unknown): unknown {
@@ -190,17 +204,22 @@ function placeholderFor(item: unknown): unknown {
   return jsonUtf8Bytes(item) <= 15 ? item : KEEP_CELL;
 }
 
+function diffArrayItem(base: unknown[], item: unknown, idx: number): { changed: boolean; value: unknown } {
+  if (idx >= base.length) return { changed: true, value: item };
+  return diffValueAgainstBase(base[idx], item, true);
+}
+
 function diffArrayAgainstBase(base: unknown[], cur: unknown[]): { changed: boolean; items: unknown[] } {
-  let changed = false;
+  let changed = base.length !== cur.length;
   const items = cur.map((item, idx) => {
-    const res = diffValueAgainstBase(base[idx], item, true);
+    const res = diffArrayItem(base, item, idx);
     if (res.changed) changed = true;
     return res.value;
   });
   return { changed, items };
 }
 
-function diffSameLengthArrays(base: unknown[], cur: unknown[]): { changed: boolean; value: unknown } {
+function diffArraysPair(base: unknown[], cur: unknown[]): { changed: boolean; value: unknown } {
   const arr = diffArrayAgainstBase(base, cur);
   return { changed: arr.changed, value: arr.changed ? arr.items : KEEP_CELL };
 }
@@ -217,9 +236,8 @@ function bothRecords(a: unknown, b: unknown): boolean {
   return isRecord(a) && isRecord(b);
 }
 
-function bothSameLengthArrays(a: unknown, b: unknown): boolean {
-  if (!Array.isArray(a) || !Array.isArray(b)) return false;
-  return a.length === b.length;
+function bothArrays(a: unknown, b: unknown): boolean {
+  return Array.isArray(a) && Array.isArray(b);
 }
 
 function unchangedDiffResult(cur: unknown, inArray: boolean): { changed: boolean; value: unknown } {
@@ -233,7 +251,7 @@ function diffValueAgainstBase(
 ): { changed: boolean; value: unknown } {
   if (sameJson(base, cur)) return unchangedDiffResult(cur, inArray);
   if (bothRecords(base, cur)) return diffObjectPair(base as Record<string, unknown>, cur as Record<string, unknown>);
-  if (bothSameLengthArrays(base, cur)) return diffSameLengthArrays(base as unknown[], cur as unknown[]);
+  if (bothArrays(base, cur)) return diffArraysPair(base as unknown[], cur as unknown[]);
   return { changed: true, value: cur };
 }
 

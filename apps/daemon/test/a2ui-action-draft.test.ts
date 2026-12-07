@@ -245,6 +245,66 @@ test('动作提交推进 revision 后迟到的旧草稿 PUT 不回滚已提交�
     const afterFail = h.runtime.getSession(h.session.id)?.metadata as Record<string, any>;
     assert.equal(afterFail?.a2uiSurfaces?.s1?.dataRevision, 2);
     assert.deepEqual(afterFail?.a2uiDrafts?.s1?.dataModel, { title: '新草稿' });
+
+    // GET /api/sessions/:id/a2ui/draft reads persisted draft and authoritative surface snapshot
+    const getDraft = await h.call('GET', `/api/sessions/${h.session.id}/a2ui/draft?surfaceId=s1`);
+    assert.equal(getDraft.status, 200);
+    assert.deepEqual(getDraft.data?.draft?.dataModel, { title: '新草稿' });
+    assert.equal(getDraft.data?.surface?.dataRevision, 2);
+    assert.deepEqual(getDraft.data?.surface?.dataModel, { title: '已提交' });
+
+    // Future/speculative draft ahead of current revision is ignored and never overlays a later authoritative revision
+    const futureDraft = await h.call('PUT', `/api/sessions/${h.session.id}/a2ui/draft`, {
+      surfaceId: 's1',
+      dataRevision: 3,
+      dataModel: { title: '超前投机草稿' }
+    });
+    assert.equal(futureDraft.status, 200);
+    h.runtime.store.appendMessage(h.session.id, 'tool', [
+      {
+        type: 'surface_update',
+        surfaceId: 's1',
+        messages: [{ version: 'v0.9', updateDataModel: { surfaceId: 's1', value: { title: '权威v3' } } }]
+      }
+    ]);
+    const rev3Read = await h.call('GET', `/api/sessions/${h.session.id}/a2ui/draft?surfaceId=s1`);
+    assert.equal(rev3Read.data?.surface?.dataRevision, 3);
+    assert.deepEqual(rev3Read.data?.surface?.dataModel, { title: '权威v3' });
+    assert.notEqual(rev3Read.data?.draft?.dataRevision, 3);
+
+    // Recreating surface s1 advances generation to 1 and rejects generation-less (implied gen 0) actions
+    h.runtime.store.appendMessage(h.session.id, 'tool', [
+      {
+        type: 'surface_update',
+        surfaceId: 's1',
+        messages: [
+          { version: 'v0.9', deleteSurface: { surfaceId: 's1' } },
+          { version: 'v0.9', createSurface: { surfaceId: 's1', catalogId: 'https://ppeng.dev/agent-core/a2ui/v1' } },
+          {
+            version: 'v0.9',
+            updateComponents: {
+              surfaceId: 's1',
+              components: [{ id: 'root', component: 'Button', label: '保存', action: { event: { name: 'todo.save' } } }]
+            }
+          }
+        ]
+      }
+    ]);
+    const genlessStale = await h.call('POST', `/api/sessions/${h.session.id}/a2ui/action`, {
+      surfaceId: 's1',
+      name: 'todo.save',
+      formState: { title: '旧世代无generation请求' },
+      autoRun: false
+    });
+    assert.equal(genlessStale.status, 400);
+    const gen1Ok = await h.call('POST', `/api/sessions/${h.session.id}/a2ui/action`, {
+      surfaceId: 's1',
+      name: 'todo.save',
+      generation: 1,
+      formState: { title: '新世代合法提交' },
+      autoRun: false
+    });
+    assert.equal(gen1Ok.status, 200);
   } finally {
     await h.close();
   }
