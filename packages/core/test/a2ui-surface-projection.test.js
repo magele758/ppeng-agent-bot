@@ -1,0 +1,315 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { SqliteStateStore } from '../dist/storage.js';
+import {
+  A2uiActionValidationError,
+  applyA2uiEnvelopesToSessionMetadata,
+  foldSessionA2uiSurfaces,
+  parseA2uiActionMessageText,
+  projectA2uiMessagesForModel,
+  recordSessionA2uiDraft,
+  validateAndBoundA2uiAction
+} from '../dist/a2ui/surface-state.js';
+import { MAX_A2UI_DRAFT_BYTES, MAX_A2UI_SNAPSHOT_BYTES } from '../dist/a2ui/protocol.js';
+import { prepareMessagesForModel } from '../dist/turn/prepare-view.js';
+
+const surfaceId = 'sales';
+const catalogId = 'sales-catalog';
+const sessionId = 'session';
+const create = (id = surfaceId) => ({
+  version: 'v0.9',
+  createSurface: { surfaceId: id, catalogId, sendDataModel: true }
+});
+const components = (...list) => ({
+  version: 'v0.9',
+  updateComponents: { surfaceId, components: list }
+});
+const data = (value, path) => ({ version: 'v0.9', updateDataModel: { surfaceId, value, path } });
+const dismiss = { version: 'v0.9', deleteSurface: { surfaceId } };
+const button = {
+  id: 'save', component: 'Button', child: 'label', action: { event: { name: 'sales.save' } }
+};
+const table = {
+  id: 'tbl', component: 'Table', columns: [{ key: 'quarter', label: 'Quarter' }],
+  rows: { path: '/rows' }, rowAction: { name: 'sales.inspect' }
+};
+const render = [create(), components({ id: 'root', component: 'Card', child: 'tbl' }, table, button),
+  data({ fields: { owner: 'server', region: 'west' }, rows: [{ quarter: 'Q1', sales: 50 }] })];
+const surfacePart = (...messages) => ({ type: 'surface_update', surfaceId, catalogId, messages });
+const message = (seq, role, ...parts) => ({
+  id: `m${seq}`, seq, sessionId, role, parts, createdAt: new Date(0).toISOString()
+});
+const user = (seq, text) => message(seq, 'user', { type: 'text', text });
+const lastText = (msg) => msg.parts.at(-1).text;
+const drafted = (metadata, dataRevision, dataModel) =>
+  recordSessionA2uiDraft(metadata, { surfaceId, dataRevision, dataModel });
+const action = (metadata, body, messages = []) => validateAndBoundA2uiAction({
+  session: { id: sessionId, metadata }, messages, body: { surfaceId, ...body }
+});
+const active = (metadata, messages = []) =>
+  foldSessionA2uiSurfaces({ id: sessionId, metadata }, messages).get(surfaceId);
+
+test('matching draft overlays retained nested values and a later data revision supersedes it [AC:a2ui-drafts-snapshots-charts#AC-1]', () => {
+  const initial = applyA2uiEnvelopesToSessionMetadata({}, render);
+  const metadata = drafted(initial, 1, { fields: { owner: 'draft' } });
+  assert.equal(active(metadata).dataRevision, 1);
+  assert.deepEqual(active(metadata).dataModel.fields, { owner: 'draft', region: 'west' });
+  assert.equal(initial.a2uiSurfaces[surfaceId].dataModel.fields.owner, 'server');
+  assert.ok(Number.isFinite(Date.parse(metadata.a2uiDrafts[surfaceId].updatedAt)));
+
+  const next = [message(4, 'tool', surfacePart(data('new', '/fields/owner')))];
+  assert.equal(active(metadata, next).dataRevision, 2);
+  assert.deepEqual(active(metadata, next).dataModel.fields, { owner: 'new', region: 'west' });
+  assert.equal(active(drafted(initial, 2, { fields: { owner: 'future' } })).dataModel.fields.owner, 'server');
+});
+
+test('model updates decode JSON Pointer, edit arrays, and reset data and components on recreation [AC:a2ui-drafts-snapshots-charts#AC-1]', () => {
+  const start = applyA2uiEnvelopesToSessionMetadata({}, render);
+  const updated = applyA2uiEnvelopesToSessionMetadata(start, [
+    components({ ...table, columns: [{ key: 'sales' }] }),
+    data('escaped', '/fields/with~1slash~0suffix'),
+    data(60, '/rows/0/sales'),
+    data({ quarter: 'Q2', sales: 70 }, '/rows/-'),
+    data(undefined, '/rows/0')
+  ]);
+  assert.deepEqual(active(updated).dataModel, {
+    fields: { owner: 'server', region: 'west', 'with/slash~suffix': 'escaped' },
+    rows: [{ quarter: 'Q2', sales: 70 }]
+  });
+  assert.equal(active(updated).components.root.component, 'Card');
+  assert.deepEqual(active(updated).components.tbl.columns, [{ key: 'sales' }]);
+  assert.equal(active(start).dataModel.rows[0].sales, 50);
+
+  const reset = applyA2uiEnvelopesToSessionMetadata(drafted(updated, 0, { stale: true }), [create()]);
+  assert.equal(active(reset).dataRevision, 0);
+  assert.deepEqual(active(reset).components, {});
+  assert.deepEqual(active(reset).dataModel, {});
+  assert.equal(reset.a2uiDrafts[surfaceId], undefined);
+  assert.deepEqual(active(applyA2uiEnvelopesToSessionMetadata(reset, [data({ newRoot: true }, '/')])).dataModel, {
+    newRoot: true
+  });
+});
+
+test('draft admission validates inputs and bounds storage by UTF-8 bytes and recency [AC:a2ui-drafts-snapshots-charts#AC-1]', () => {
+  for (const invalid of [
+    { surfaceId: ' ' }, { dataRevision: -1 }, { dataRevision: 1.1 }, { dataRevision: '1' },
+    { dataModel: [] }, { dataModel: null }, { dataModel: new Date() },
+    { dataModel: { text: '表'.repeat(MAX_A2UI_DRAFT_BYTES / 3) } }
+  ]) {
+    assert.throws(() => recordSessionA2uiDraft({}, { surfaceId, dataRevision: 1, dataModel: {}, ...invalid }),
+      A2uiActionValidationError);
+  }
+  let metadata = applyA2uiEnvelopesToSessionMetadata({}, Array.from({ length: 25 }, (_, i) => create(`s${i}`)));
+  assert.equal(foldSessionA2uiSurfaces({ metadata }, []).size, 24);
+  assert.equal(metadata.a2uiSurfaces.s0, undefined);
+  for (let i = 0; i < 26; i++) {
+    const id = i === 25 ? 's1' : `s${i}`;
+    metadata = recordSessionA2uiDraft(metadata, { surfaceId: id, dataRevision: 1, dataModel: { i } });
+  }
+  assert.equal(Object.keys(metadata.a2uiDrafts).length, 24);
+  assert.equal(metadata.a2uiDrafts.s0, undefined);
+  assert.equal(metadata.a2uiDrafts.s1.dataModel.i, 25);
+});
+
+test('actions enforce declarations and tombstones while preserving callbacks for unknown legacy surfaces [AC:a2ui-drafts-snapshots-charts#AC-2]', () => {
+  const metadata = applyA2uiEnvelopesToSessionMetadata({}, [...render, components(
+    { id: 'rows', component: 'Table', rowAction: 'rows.open' },
+    { id: 'approval', component: 'ApprovalRequest' },
+    { id: 'todo', component: 'TodoEditable' }
+  )]);
+  for (const name of ['sales.save', 'sales.inspect', 'rows.open', 'approval.approve', 'approval.deny', 'todo.save']) {
+    assert.equal(action(metadata, { name }).payload.name, name);
+  }
+  for (const invalid of [{ name: 'sales.unlisted' }, { name: ' ' }, { surfaceId: '', name: 'sales.save' }]) {
+    assert.throws(() => action(metadata, invalid), A2uiActionValidationError);
+  }
+  assert.equal(action(metadata, { surfaceId: 'a2ui-e2e', name: 'save' }).payload.surfaceId, 'a2ui-e2e');
+
+  const deletedMessage = message(6, 'tool', surfacePart(dismiss));
+  const withDraft = drafted(metadata, 1, { notes: 'draft' });
+  assert.throws(() => action(withDraft, { name: 'sales.save' }, [deletedMessage]), A2uiActionValidationError);
+  const closed = applyA2uiEnvelopesToSessionMetadata(withDraft, [dismiss]);
+  assert.equal(closed.a2uiSurfaces[surfaceId], undefined);
+  assert.equal(closed.a2uiDrafts[surfaceId], undefined);
+  assert.equal(active(closed).deleted, true);
+  assert.throws(() => action(closed, { name: 'sales.save' }), A2uiActionValidationError);
+  const reopened = applyA2uiEnvelopesToSessionMetadata(closed, [create(), components(button)]);
+  assert.equal(action(reopened, { name: 'sales.save' }).payload.name, 'sales.save');
+});
+
+test('bounded action payload retains form fields, cleans the label, and clears the draft [AC:a2ui-drafts-snapshots-charts#AC-2]', () => {
+  const metadata = drafted(applyA2uiEnvelopesToSessionMetadata({}, render), 1, { abandoned: true });
+  const body = {
+    name: 'sales.save',
+    label: '\x00Save\n' + '✨'.repeat(150),
+    context: { short: 'ok', long: '表'.repeat(9000) },
+    formState: { fields: { owner: 'submitted' }, comment: '"\\'.repeat(9000) },
+    dataModel: { flag: true, rows: Array.from({ length: 2500 }, (_, i) => ({ i })) }
+  };
+  const { payload, nextMetadata } = action(metadata, body);
+  assert.deepEqual(payload, action(metadata, body).payload);
+  assert.ok(Buffer.byteLength(JSON.stringify(payload)) <= MAX_A2UI_SNAPSHOT_BYTES);
+  assert.equal(payload.truncated, true);
+  assert.ok(payload.label.startsWith('Save✨'));
+  assert.equal(Array.from(payload.label).length, 120);
+  assert.equal(payload.context.short, 'ok');
+  assert.equal(payload.formState.fields.owner, 'submitted');
+  assert.equal(payload.dataModel.flag, true);
+  assert.equal(nextMetadata.a2uiDrafts[surfaceId], undefined);
+  assert.deepEqual(active(nextMetadata).dataModel.fields, { owner: 'submitted', region: 'west' });
+
+  const wire = `[a2ui:action sales.save] ${JSON.stringify(payload)}`;
+  assert.deepEqual(parseA2uiActionMessageText(wire), payload);
+  assert.equal(parseA2uiActionMessageText('[a2ui:action sales.save] invalid JSON'), undefined);
+  assert.equal(parseA2uiActionMessageText('[a2ui:action sales.save] {"surfaceId":"sales","name":"other"}'), undefined);
+  const view = projectA2uiMessagesForModel({ metadata: {} }, [user(1, wire), user(2, 'continue')]);
+  assert.match(lastText(view[0]), /^User action: Save.*action="sales.save", surface="sales"/);
+  assert.match(lastText(view[0]), /context and form values = .*submitted/);
+  assert.doesNotMatch(lastText(view[0]), /\[a2ui:action/);
+});
+
+test('only paired render calls with projected or superseded state are compacted [AC:a2ui-drafts-snapshots-charts#AC-3]', () => {
+  const input = { surfaceId, catalogId, messages: render };
+  const toolCall = (toolCallId, args = input) => ({ type: 'tool_call', toolCallId, name: 'a2ui_render', input: args });
+  const result = (toolCallId) => ({ type: 'tool_result', toolCallId, name: 'a2ui_render', ok: true, content: 'updated' });
+  const transcript = [
+    user(1, 'Show sales'),
+    message(2, 'assistant', toolCall('call-1')),
+    message(3, 'tool', result('call-1'), surfacePart(...render)),
+    message(4, 'assistant', toolCall('untracked', { surfaceId: 'other', messages: render })),
+    message(5, 'tool', result('untracked')),
+    user(6, 'Continue editing'),
+    message(7, 'assistant', toolCall('call-1'))
+  ];
+  const original = structuredClone(transcript);
+  const view = projectA2uiMessagesForModel({ metadata: {} }, transcript);
+  assert.deepEqual(transcript, original);
+  assert.deepEqual(view[1].parts[0], {
+    ...transcript[1].parts[0],
+    input: { surfaceId, catalogId, _compacted: 'active state projected in [Active A2UI surfaces]', envelopeCount: 3 }
+  });
+  assert.deepEqual(view[2].parts[0], result('call-1'));
+  assert.equal(view[3].parts[0].input.messages.length, 3);
+  assert.equal(view[6].parts[0].input.messages.length, 3);
+  assert.equal(lastText(view[0]), 'Show sales');
+  const snapshot = lastText(view[5]);
+  assert.match(snapshot, /\[Active A2UI surfaces\]/);
+  assert.match(snapshot, /root: Card\(child=tbl\)/);
+  assert.match(snapshot, /tbl: Table\(columns=\[.*quarter/);
+  assert.match(snapshot, /"sales":50/);
+
+  const closed = projectA2uiMessagesForModel({ metadata: {} }, [
+    ...transcript,
+    message(8, 'tool', { ...result('delete'), name: 'a2ui_delete_surface' }, surfacePart(dismiss)),
+    user(9, 'Anything left?')
+  ]);
+  assert.equal(closed[1].parts[0].input.envelopeCount, 3);
+  assert.equal(lastText(closed.at(-1)), 'Anything left?');
+});
+
+test('snapshot stays within its character budget and includes current draft fields and component IDs [AC:a2ui-drafts-snapshots-charts#AC-3]', () => {
+  const metadata = drafted(applyA2uiEnvelopesToSessionMetadata({}, [
+    ...render, data('星'.repeat(7000), '/description')
+  ]), 2, { fields: { owner: 'draft' } });
+  const view = projectA2uiMessagesForModel({ metadata }, [user(1, 'continue')], { maxSnapshotChars: 400 });
+  const snapshot = lastText(view[0]);
+  assert.ok(snapshot.length <= 400);
+  assert.match(snapshot, /"sales"/);
+  assert.match(snapshot, /sales-catalog/);
+  assert.match(snapshot, /root: Card\(child=tbl\)/);
+  assert.match(snapshot, /"owner":"draft"/);
+});
+
+test('prepare-view persists canonical state before compaction and does not replay old updates across turns [AC:a2ui-drafts-snapshots-charts#AC-3]', async (t) => {
+  const store = new SqliteStateStore(':memory:');
+  t.after(() => store.db.close());
+  const session = store.createSession({ mode: 'chat', agentId: 'general', title: 'Sales', metadata: {} });
+  const host = {
+    store, emitTrace() {}, turnShapeBySession: new Map(),
+    promptBuilder: { lastCognitivePhaseBySession: new Map() }
+  };
+  const seq = (n, role, ...parts) => ({ ...message(n, role, ...parts), sessionId: session.id });
+  const request = (n, text) => seq(n, 'user', { type: 'text', text });
+  const prefix = [seq(1, 'tool', surfacePart(...render)), seq(2, 'tool', surfacePart(data(60, '/rows/0/sales')))];
+  await prepareMessagesForModel(host, session, [...prefix, request(3, 'Continue')]);
+  let latest = store.getSession(session.id);
+  assert.equal(latest.metadata.a2uiSurfaces[surfaceId].dataRevision, 2);
+  const metadata = drafted(latest.metadata, 2, { fields: { owner: 'draft' } });
+  latest = store.updateSession(session.id, { metadata: { ...metadata, unrelated: 'preserve' } });
+  const view = await prepareMessagesForModel(host, session, [...prefix, request(4, 'Continue')]);
+  assert.match(lastText(view.at(-1)), /"owner":"draft"/);
+  assert.deepEqual(store.getSession(session.id).metadata, latest.metadata);
+  const submitted = validateAndBoundA2uiAction({
+    session: latest, messages: prefix, body: { surfaceId, name: 'sales.save', formState: { fields: { owner: 'submitted' } } }
+  });
+  latest = store.updateSession(session.id, { metadata: submitted.nextMetadata });
+  const summary = { ...seq(5, 'system', { type: 'text', text: 'Earlier sales setup' }), key: 'compact-summary' };
+  const compacted = await prepareMessagesForModel(host, latest, [
+    prefix[1], request(6, 'Edit the sales table'), summary
+  ]);
+  assert.match(lastText(compacted.at(-1)), /"owner":"submitted"/);
+  assert.match(lastText(compacted.at(-1)), /"sales":60/);
+  assert.equal(store.getSession(session.id).metadata.a2uiSurfaces[surfaceId].dataRevision, 2);
+
+  const deleted = seq(7, 'tool',
+    { type: 'tool_result', toolCallId: 'delete', name: 'a2ui_delete_surface', ok: true, content: 'Dismissed' },
+    surfacePart(dismiss));
+  const afterDelete = await prepareMessagesForModel(host, latest, [prefix[1], summary, deleted, request(8, 'continue')]);
+  assert.equal(lastText(afterDelete.at(-1)), 'continue');
+  const persistedClose = store.getSession(session.id);
+  assert.equal(persistedClose.metadata.a2uiSurfaces[surfaceId], undefined);
+  assert.throws(() => action(persistedClose.metadata, { name: 'sales.save' }), A2uiActionValidationError);
+});
+
+test('tool-result replacements do not replay a processed A2UI update [AC:a2ui-drafts-snapshots-charts#AC-3]', async (t) => {
+  const store = new SqliteStateStore(':memory:');
+  t.after(() => store.db.close());
+  const session = store.createSession({ mode: 'chat', agentId: 'general', title: 'Replacement' });
+  const host = {
+    store, emitTrace() {}, turnShapeBySession: new Map(),
+    promptBuilder: { lastCognitivePhaseBySession: new Map() }
+  };
+  store.appendMessage(session.id, 'user', [{ type: 'text', text: 'Render sales' }]);
+  store.appendMessage(session.id, 'assistant', [{
+    type: 'tool_call', toolCallId: 'render', name: 'a2ui_render', input: { surfaceId, messages: render }
+  }]);
+  const result = {
+    type: 'tool_result', toolCallId: 'render', name: 'a2ui_render', ok: true, content: 'Original output'
+  };
+  const rendered = store.appendMessage(session.id, 'tool', [result, surfacePart(...render)]);
+  await prepareMessagesForModel(host, session, store.foldMessages(session.id));
+  const latest = store.getSession(session.id);
+  store.updateSession(session.id, {
+    metadata: drafted(latest.metadata, 1, { fields: { owner: 'draft' } })
+  });
+
+  const pruned = store.appendReplacement(session.id, {
+    startSeq: rendered.seq, endSeq: rendered.seq, role: 'tool',
+    parts: [{ ...result, content: 'Pruned output' }, surfacePart(...render)]
+  });
+  assert.ok(pruned.seq > rendered.seq);
+  const view = await prepareMessagesForModel(host, session, store.foldMessages(session.id));
+  assert.match(lastText(view[0]), /"owner":"draft"/);
+  assert.equal(active(store.getSession(session.id).metadata).dataRevision, 1);
+});
+
+test('persisted A2UI snapshots respect revoked shared-context history [AC:a2ui-drafts-snapshots-charts#AC-3]', async (t) => {
+  const store = new SqliteStateStore(':memory:');
+  t.after(() => store.db.close());
+  const session = store.createSession({ mode: 'chat', agentId: 'general', title: 'Exposure' });
+  const host = {
+    store, emitTrace() {}, turnShapeBySession: new Map(),
+    promptBuilder: { lastCognitivePhaseBySession: new Map() }
+  };
+  const scoped = [
+    { ...message(1, 'tool', surfacePart(...render)), sessionId: session.id },
+    { ...user(2, 'continue'), sessionId: session.id }
+  ];
+  const before = await prepareMessagesForModel(host, session, scoped);
+  assert.match(lastText(before.at(-1)), /Active A2UI surfaces/);
+  store.setDaemonControl(`bot.sharedExposure:${session.id}`, {
+    revoked: [{ fromSeq: 1, toSeq: 1, startedAt: new Date(0).toISOString(), endedAt: new Date(1).toISOString() }]
+  });
+  const after = await prepareMessagesForModel(host, store.getSession(session.id), scoped);
+  assert.equal(lastText(after.at(-1)), 'continue');
+});

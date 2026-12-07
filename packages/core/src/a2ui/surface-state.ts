@@ -1,14 +1,27 @@
-/**
- * Server-side A2UI surface state accumulator, draft storage, action validation,
- * and model send-view projection (contract stub for Wave 1 implementation).
- */
+import type { MessagePart, SessionMessage, SessionRecord, ToolCallPart } from '../types.js';
+import {
+  isCreateSurface,
+  isDeleteSurface,
+  isUpdateComponents,
+  isUpdateDataModel,
+  MAX_A2UI_DRAFT_BYTES,
+  MAX_A2UI_SNAPSHOT_BYTES,
+  surfaceIdOf,
+  type A2uiAction,
+  type A2uiComponent,
+  type A2uiMessage
+} from './protocol.js';
 
-import type { SessionMessage, SessionRecord } from '../types.js';
-import type { A2uiAction, A2uiComponent, A2uiMessage } from './protocol.js';
+const MAX_SURFACES = 24;
+const ACTIVE_SURFACES_HEADER = '[Active A2UI surfaces]';
+const COMPACTED_RENDER = 'active state projected in [Active A2UI surfaces]';
+
+type JsonObject = Record<string, unknown>;
+type SourceRange = { first: number; last: number };
 
 export interface A2uiDraftEntry {
   dataRevision: number;
-  dataModel: Record<string, unknown>;
+  dataModel: JsonObject;
   updatedAt: string;
 }
 
@@ -16,16 +29,18 @@ export interface PersistedA2uiSurface {
   surfaceId: string;
   catalogId: string;
   components: Record<string, A2uiComponent>;
-  dataModel: Record<string, unknown>;
+  dataModel: JsonObject;
   sendDataModel: boolean;
   deleted?: boolean;
   dataRevision: number;
+  /** Recheck exposure before sending state once its source messages are compacted. */
+  sourceRange?: SourceRange;
 }
 
 export interface ValidatedA2uiAction extends A2uiAction {
   surfaceId: string;
   name: string;
-  context: Record<string, unknown>;
+  context: JsonObject;
 }
 
 export class A2uiActionValidationError extends Error {
@@ -35,55 +50,532 @@ export class A2uiActionValidationError extends Error {
   }
 }
 
-export function foldSessionA2uiSurfaces(
-  _session: SessionRecord,
-  _messages: readonly SessionMessage[]
-): Map<string, PersistedA2uiSurface> {
-  return new Map();
+function isObject(value: unknown): value is JsonObject {
+  if (typeof value !== 'object' || value === null) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function objectOrEmpty(value: unknown): JsonObject {
+  return isObject(value) ? value : {};
+}
+
+function stringValue(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function ownValue(record: JsonObject, key: string): unknown {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+function overlayModel(base: JsonObject, patch: JsonObject): JsonObject {
+  const overrides = Object.entries(patch).map(([key, value]) => {
+    const previous = ownValue(base, key);
+    return [key, isObject(previous) && isObject(value) ? overlayModel(previous, value) : value];
+  });
+  return { ...base, ...Object.fromEntries(overrides) };
+}
+
+function updatePointer(node: unknown, tokens: string[], offset: number, value: unknown): unknown {
+  if (offset === tokens.length) return value;
+  const key = tokens[offset]!;
+  if (Array.isArray(node)) {
+    const at = key === '-' ? node.length : (/^(0|[1-9]\d*)$/.test(key) ? Number(key) : -1);
+    if (at < 0 || at > node.length || (at === node.length && value === undefined)) return node;
+    const next = [...node];
+    if (value === undefined && offset === tokens.length - 1) next.splice(at, 1);
+    else next[at] = updatePointer(node[at], tokens, offset + 1, value);
+    return next;
+  }
+
+  if (value === undefined && !isObject(node)) return node;
+  const record = objectOrEmpty(node);
+  const previous = ownValue(record, key);
+  const child = updatePointer(previous, tokens, offset + 1, value);
+  if (child === undefined) {
+    const next = { ...record };
+    delete next[key];
+    return next;
+  }
+  return { ...record, [key]: child };
+}
+
+function updateModel(model: JsonObject, path: string | undefined, value: unknown): JsonObject {
+  if (!path || path === '/') return objectOrEmpty(value);
+  if (!path.startsWith('/') || /~(?![01])/.test(path)) return model;
+  const tokens = path.slice(1).split('/').map(token => token.replaceAll('~1', '/').replaceAll('~0', '~'));
+  return objectOrEmpty(updatePointer(model, tokens, 0, value));
+}
+
+function orderedEntries<T>(value: unknown, order: unknown): Map<string, T> {
+  const entries = new Map(Object.entries(objectOrEmpty(value)) as [string, T][]);
+  if (Array.isArray(order)) {
+    for (const key of order) {
+      const entry = entries.get(key);
+      if (entry === undefined) continue;
+      entries.delete(key);
+      entries.set(key, entry);
+    }
+  }
+  return entries;
+}
+
+function putRecent<T>(entries: Map<string, T>, key: string, value: T): void {
+  entries.delete(key);
+  entries.set(key, value);
+  if (entries.size > MAX_SURFACES) entries.delete(entries.keys().next().value!);
+}
+
+function readDrafts(metadata: JsonObject): Map<string, A2uiDraftEntry> {
+  return orderedEntries(metadata.a2uiDrafts, metadata.a2uiDraftOrder);
+}
+
+function draftMetadata(drafts: Map<string, A2uiDraftEntry>): JsonObject {
+  return { a2uiDrafts: Object.fromEntries(drafts), a2uiDraftOrder: [...drafts.keys()] };
+}
+
+function readSurfaces(metadata: JsonObject): Map<string, PersistedA2uiSurface> {
+  return orderedEntries(metadata.a2uiSurfaces, metadata.a2uiSurfaceOrder);
+}
+
+function surfaceMetadata(surfaces: Map<string, PersistedA2uiSurface>): JsonObject {
+  return { a2uiSurfaces: Object.fromEntries(surfaces), a2uiSurfaceOrder: [...surfaces.keys()] };
+}
+
+function readClosed(metadata: JsonObject): Set<string> {
+  const closed = metadata.a2uiClosedSurfaces;
+  return new Set(Array.isArray(closed) ? closed.filter((id): id is string => typeof id === 'string') : []);
+}
+
+function emptySurface(surfaceId: string, catalogId: string): PersistedA2uiSurface {
+  return { surfaceId, catalogId, components: {}, dataModel: {}, sendDataModel: false, dataRevision: 0 };
+}
+
+type SurfaceState = {
+  active: Map<string, PersistedA2uiSurface>;
+  closed: Set<string>;
+  drafts: Map<string, A2uiDraftEntry>;
+};
+
+function readState(metadata: JsonObject): SurfaceState {
+  return { active: readSurfaces(metadata), closed: readClosed(metadata), drafts: readDrafts(metadata) };
+}
+
+function writeState(metadata: JsonObject, state: SurfaceState): JsonObject {
+  return {
+    ...metadata,
+    ...surfaceMetadata(state.active),
+    ...draftMetadata(state.drafts),
+    a2uiClosedSurfaces: [...state.closed]
+  };
+}
+
+function withSource(surface: PersistedA2uiSurface, seq: number | undefined): PersistedA2uiSurface {
+  if (seq === undefined) return surface;
+  return { ...surface, sourceRange: { first: surface.sourceRange?.first ?? seq, last: seq } };
+}
+
+function applyEnvelope(state: SurfaceState, envelope: A2uiMessage, seq?: number): void {
+  const surfaceId = surfaceIdOf(envelope);
+  const previous = state.active.get(surfaceId);
+  if (isDeleteSurface(envelope)) {
+    state.active.delete(surfaceId);
+    state.drafts.delete(surfaceId);
+    state.closed.add(surfaceId);
+    return;
+  }
+  if (isCreateSurface(envelope)) {
+    const { catalogId, sendDataModel } = envelope.createSurface;
+    if (state.closed.delete(surfaceId) || previous) state.drafts.delete(surfaceId);
+    putRecent(state.active, surfaceId, withSource({
+      ...emptySurface(surfaceId, catalogId),
+      sendDataModel: sendDataModel === true
+    }, seq));
+    return;
+  }
+  if (!previous) return;
+  if (isUpdateComponents(envelope)) {
+    const components = Object.fromEntries(envelope.updateComponents.components
+      .filter(item => item && typeof item.id === 'string' && typeof item.component === 'string')
+      .map(item => [item.id, item]));
+    putRecent(state.active, surfaceId, withSource({ ...previous, components: { ...previous.components, ...components } }, seq));
+  }
+  if (isUpdateDataModel(envelope)) {
+    const { path, value } = envelope.updateDataModel;
+    putRecent(state.active, surfaceId, withSource({
+      ...previous,
+      dataModel: updateModel(previous.dataModel, path, value),
+      dataRevision: previous.dataRevision + 1
+    }, seq));
+  }
+}
+
+function isSurfaceEnvelope(value: unknown): value is A2uiMessage {
+  if (!isObject(value)) return false;
+  if ('createSurface' in value) {
+    const create = objectOrEmpty(value.createSurface);
+    return typeof create.surfaceId === 'string' && typeof create.catalogId === 'string';
+  }
+  if ('updateComponents' in value) {
+    const update = objectOrEmpty(value.updateComponents);
+    return typeof update.surfaceId === 'string' && Array.isArray(update.components);
+  }
+  if ('updateDataModel' in value) {
+    const update = objectOrEmpty(value.updateDataModel);
+    return typeof update.surfaceId === 'string' && (update.path === undefined || typeof update.path === 'string');
+  }
+  return isObject(value.deleteSurface) && typeof value.deleteSurface.surfaceId === 'string';
 }
 
 export function applyA2uiEnvelopesToSessionMetadata(
-  metadata: Record<string, unknown>,
-  _envelopes: readonly A2uiMessage[]
-): Record<string, unknown> {
-  return { ...metadata };
+  metadata: JsonObject,
+  envelopes: readonly A2uiMessage[]
+): JsonObject {
+  if (envelopes.length === 0) return metadata;
+  const state = readState(metadata);
+  for (const envelope of envelopes) applyEnvelope(state, envelope);
+  return writeState(metadata, state);
+}
+
+/** Store the canonical model and advance the cursor together, including across transcript compaction. */
+export function replaySessionA2uiMetadata(
+  metadata: JsonObject,
+  messages: readonly SessionMessage[]
+): JsonObject {
+  const cursor = objectOrEmpty(metadata.a2uiSurfaceCursor);
+  const afterSeq = typeof cursor.seq === 'number' ? cursor.seq : undefined;
+  const afterIndex = messages.findLastIndex(message => message.id === cursor.messageId);
+  let state: SurfaceState | undefined;
+  let lastUpdate: { messageId: string; seq: number | undefined } | undefined;
+  for (const [index, message] of messages.entries()) {
+    const seq = message.replaces?.endSeq ?? message.seq;
+    if (seq === undefined ? index <= afterIndex : afterSeq !== undefined && seq <= afterSeq) continue;
+    for (const part of message.parts) {
+      if (part.type !== 'surface_update') continue;
+      for (const envelope of part.messages) {
+        if (!isSurfaceEnvelope(envelope)) continue;
+        state ??= readState(metadata);
+        applyEnvelope(state, envelope, seq);
+        lastUpdate = {
+          messageId: message.id,
+          seq: Math.max(lastUpdate?.seq ?? afterSeq ?? 0, seq ?? 0) || undefined
+        };
+      }
+    }
+  }
+  if (!state || !lastUpdate) return metadata;
+  return {
+    ...writeState(metadata, state),
+    a2uiSurfaceCursor: lastUpdate
+  };
+}
+
+export function foldSessionA2uiSurfaces(
+  session: SessionRecord,
+  messages: readonly SessionMessage[]
+): Map<string, PersistedA2uiSurface> {
+  const state = readState(replaySessionA2uiMetadata(session.metadata ?? {}, messages));
+  for (const [id, surface] of state.active) {
+    const draft = state.drafts.get(id);
+    if (draft?.dataRevision === surface.dataRevision) {
+      state.active.set(id, { ...surface, dataModel: overlayModel(surface.dataModel, draft.dataModel) });
+    }
+  }
+  // Keep only an ID for each closed surface so compacted cards still reject stale clicks.
+  for (const id of state.closed) state.active.set(id, { ...emptySurface(id, ''), deleted: true });
+  return state.active;
 }
 
 export function recordSessionA2uiDraft(
-  metadata: Record<string, unknown>,
-  _input: { surfaceId: string; dataRevision: number; dataModel: Record<string, unknown> }
-): Record<string, unknown> {
-  return { ...metadata };
+  metadata: JsonObject,
+  input: { surfaceId: string; dataRevision: number; dataModel: JsonObject }
+): JsonObject {
+  const surfaceId = stringValue(input.surfaceId);
+  const { dataRevision, dataModel } = input;
+  if (!surfaceId || !Number.isInteger(dataRevision) || dataRevision < 0 || !isObject(dataModel)) {
+    throw new A2uiActionValidationError('surfaceId, a non-negative dataRevision and a dataModel object are required');
+  }
+  let serialized: string;
+  try {
+    serialized = JSON.stringify(dataModel);
+  } catch {
+    throw new A2uiActionValidationError('draft dataModel must be JSON serializable');
+  }
+  if (!serialized || Buffer.byteLength(serialized) > MAX_A2UI_DRAFT_BYTES) {
+    throw new A2uiActionValidationError(`draft dataModel exceeds ${MAX_A2UI_DRAFT_BYTES} bytes`);
+  }
+  const drafts = readDrafts(metadata);
+  putRecent(drafts, surfaceId, { dataRevision, dataModel: JSON.parse(serialized), updatedAt: new Date().toISOString() });
+  return { ...metadata, ...draftMetadata(drafts) };
+}
+
+function declaresAction(component: A2uiComponent, name: string): boolean {
+  const event = objectOrEmpty(objectOrEmpty(component.action).event);
+  const rowAction = isObject(component.rowAction) ? component.rowAction.name : component.rowAction;
+  if (event.name === name || rowAction === name) return true;
+  if (component.component === 'ApprovalRequest') return name === 'approval.approve' || name === 'approval.deny';
+  return component.component === 'TodoEditable' && name === 'todo.save';
+}
+
+type Measure = (text: string) => number;
+const bytes: Measure = text => Buffer.byteLength(text);
+const chars: Measure = text => text.length;
+
+function fitJsonString(value: string, budget: number, size: Measure): string | undefined {
+  if (budget < 2) return undefined;
+  // Each code point consumes at least one character/byte in JSON.
+  const prefix = Array.from(value.slice(0, budget * 2));
+  if (/^[\uD800-\uDBFF]$/.test(prefix.at(-1) ?? '') && value.length > budget * 2) prefix.pop();
+  const full = JSON.stringify(prefix.join(''));
+  if (size(full) <= budget) return full;
+  if (budget < size('"…"')) return '""';
+  let low = 0;
+  let high = prefix.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    const candidate = JSON.stringify(prefix.slice(0, mid).join('') + '…');
+    if (size(candidate) <= budget) low = mid;
+    else high = mid - 1;
+  }
+  return JSON.stringify(prefix.slice(0, low).join('') + '…');
+}
+
+function fitJson(value: unknown, budget: number, size: Measure, depth = 0): string | undefined {
+  if (typeof value === 'string') return fitJsonString(value, budget, size);
+  if (depth < 32 && Array.isArray(value)) return fitJsonEntries(value.entries(), budget, size, depth, true);
+  if (depth < 32 && isObject(value)) return fitJsonEntries(Object.entries(value), budget, size, depth, false);
+  if (value !== null && typeof value === 'object') return undefined;
+  const json = JSON.stringify(value);
+  return json !== undefined && size(json) <= budget ? json : undefined;
+}
+
+function fitJsonEntries(
+  entries: Iterable<[string | number, unknown]>,
+  budget: number,
+  size: Measure,
+  depth: number,
+  array: boolean
+): string | undefined {
+  if (budget < 2) return undefined;
+  const output: string[] = [];
+  let remaining = budget - 2;
+  for (const [key, value] of entries) {
+    if (remaining < 1) break;
+    const prefix = array ? '' : JSON.stringify(key) + ':';
+    const comma = output.length === 0 ? 0 : 1;
+    const json = fitJson(value, remaining - comma - size(prefix), size, depth + 1);
+    if (json === undefined && array) break;
+    if (json === undefined) continue;
+    output.push(prefix + json);
+    remaining -= comma + size(prefix) + size(json);
+  }
+  return array ? `[${output.join(',')}]` : `{${output.join(',')}}`;
+}
+
+function actionLabel(value: unknown): string {
+  return Array.from(stringValue(value).replace(/\p{Cc}/gu, '').trim()).slice(0, 120).join('');
+}
+
+function jsonBytes(value: unknown): number {
+  try {
+    return bytes(JSON.stringify(value));
+  } catch {
+    return Infinity;
+  }
+}
+
+function boundAction(surfaceId: string, name: string, body: JsonObject): ValidatedA2uiAction {
+  const label = actionLabel(body.label);
+  const payload: ValidatedA2uiAction = { surfaceId, name, context: {} };
+  if (label) payload.label = label;
+  payload.context = objectOrEmpty(body.context);
+  if (isObject(body.formState)) payload.formState = body.formState;
+  if (isObject(body.dataModel)) payload.dataModel = body.dataModel;
+  if (body.truncated === true) payload.truncated = true;
+  if (jsonBytes(payload) <= MAX_A2UI_SNAPSHOT_BYTES) return payload;
+
+  const fields = (['context', 'formState', 'dataModel'] as const).flatMap(key => {
+    const value = payload[key];
+    return value === undefined ? [] : [{ key, value, size: jsonBytes(value) }];
+  });
+  payload.truncated = true;
+  for (const { key } of fields) payload[key] = {};
+  let remaining = MAX_A2UI_SNAPSHOT_BYTES - bytes(JSON.stringify(payload));
+  if (remaining < 0) throw new A2uiActionValidationError('action identifiers and label exceed the snapshot limit');
+
+  fields.sort((a, b) => a.size - b.size);
+  for (const [index, { key, value }] of fields.entries()) {
+    const budget = 2 + Math.floor(remaining / (fields.length - index));
+    const json = fitJson(value, budget, bytes) ?? '{}';
+    payload[key] = JSON.parse(json);
+    remaining -= bytes(json) - 2;
+  }
+  return payload;
 }
 
 export function validateAndBoundA2uiAction(input: {
   session: SessionRecord;
   messages: readonly SessionMessage[];
-  body: Record<string, unknown>;
-}): { payload: ValidatedA2uiAction; nextMetadata: Record<string, unknown> } {
-  const surfaceId = String(input.body.surfaceId ?? '').trim();
-  const name = String(input.body.name ?? '').trim();
-  if (!surfaceId || !name) {
-    throw new A2uiActionValidationError('surfaceId and name are required');
+  body: JsonObject;
+}): { payload: ValidatedA2uiAction; nextMetadata: JsonObject } {
+  const { session, messages, body } = input;
+  const surfaceId = stringValue(body.surfaceId);
+  const name = stringValue(body.name);
+  if (!surfaceId || !name) throw new A2uiActionValidationError('surfaceId and name are required');
+  const metadata = replaySessionA2uiMetadata(session.metadata ?? {}, messages);
+  const state = readState(metadata);
+  const stored = state.active.get(surfaceId);
+  const surface = foldSessionA2uiSurfaces({ ...session, metadata }, []).get(surfaceId);
+  if (surface?.deleted) throw new A2uiActionValidationError('surface has been closed');
+  const components = Object.values(surface?.components ?? {});
+  if (components.length > 0 && !components.some(component => declaresAction(component, name))) {
+    throw new A2uiActionValidationError('action is not declared on this surface');
   }
-  const context =
-    input.body.context && typeof input.body.context === 'object' && !Array.isArray(input.body.context)
-      ? (input.body.context as Record<string, unknown>)
-      : {};
+
+  const payload = boundAction(surfaceId, name, body);
+  let nextMetadata = metadata;
+  if (stored && (payload.dataModel || payload.formState)) {
+    const patch = overlayModel(payload.dataModel ?? {}, payload.formState ?? {});
+    putRecent(state.active, surfaceId, { ...stored, dataModel: overlayModel(stored.dataModel, patch) });
+    nextMetadata = { ...nextMetadata, ...surfaceMetadata(state.active) };
+  }
+  if (state.drafts.delete(surfaceId)) nextMetadata = { ...nextMetadata, ...draftMetadata(state.drafts) };
+  return { payload, nextMetadata };
+}
+
+export function parseA2uiActionMessageText(text: string): ValidatedA2uiAction | undefined {
+  if (!text.startsWith('[a2ui:action ')) return undefined;
+  const match = /^\[a2ui:action ([^\r\n]+?)\][ \t]+(\{[\s\S]*\})\s*$/.exec(text);
+  if (!match) return undefined;
+  try {
+    const body: unknown = JSON.parse(match[2]!);
+    if (!isObject(body)) return undefined;
+    const surfaceId = stringValue(body.surfaceId);
+    const name = stringValue(match[1]);
+    if (!surfaceId || !name || (body.name !== undefined && body.name !== name)) return undefined;
+    return boundAction(surfaceId, name, body);
+  } catch {
+    return undefined;
+  }
+}
+
+function projectAction(part: MessagePart): MessagePart {
+  if (part.type !== 'text') return part;
+  const action = parseA2uiActionMessageText(part.text);
+  if (!action) return part;
+  const { surfaceId, name, label, ...values } = action;
+  const title = label || name;
   return {
-    payload: { surfaceId, name, context },
-    nextMetadata: { ...(input.session.metadata ?? {}) }
+    ...part,
+    text: `User action: ${title} (action=${JSON.stringify(name)}, surface=${JSON.stringify(surfaceId)})\n`
+      + `context and form values = ${JSON.stringify(values)}`
   };
 }
 
-export function parseA2uiActionMessageText(_text: string): ValidatedA2uiAction | undefined {
-  return undefined;
+function describeComponent(component: A2uiComponent): string {
+  const description = `${component.id}: ${component.component}`;
+  const details = [];
+  if (component.child) details.push(`child=${component.child}`);
+  if (component.children) details.push(`children=${fitJson(component.children, 140, chars)}`);
+  if (component.component === 'Table' && component.columns !== undefined) {
+    const columns = Array.isArray(component.columns)
+      ? component.columns.map(column => isObject(column) ? column.key ?? column.id ?? column.label : column)
+      : component.columns;
+    details.push(`columns=${fitJson(columns, 160, chars)}`);
+  }
+  return details.length === 0 ? description : `${description}(${details.join(', ')})`;
+}
+
+function describeSnapshot(
+  surfaces: PersistedA2uiSurface[],
+  maxChars: number
+): { text: string; projected: Set<string> } {
+  const projected = new Set<string>();
+  if (surfaces.length === 0 || maxChars < ACTIVE_SURFACES_HEADER.length) return { text: '', projected };
+  let text = ACTIVE_SURFACES_HEADER;
+  for (const [index, surface] of surfaces.entries()) {
+    const prefix = `\n- surfaceId=${JSON.stringify(surface.surfaceId)} catalogId=${JSON.stringify(surface.catalogId)} components=`;
+    const dataLabel = ' dataModel=';
+    const remaining = maxChars - text.length;
+    const minLength = prefix.length + dataLabel.length + '[]{}'.length;
+    if (minLength > remaining) continue;
+    const allowance = Math.max(minLength, Math.floor(remaining / (surfaces.length - index)));
+    const valuesBudget = allowance - prefix.length - dataLabel.length;
+    const components = Object.values(surface.components).map(describeComponent);
+    const outline = fitJson(components, Math.max(2, Math.floor(valuesBudget / 2)), chars) ?? '[]';
+    const data = fitJson(surface.dataModel, valuesBudget - outline.length, chars) ?? '{}';
+    text += prefix + outline + dataLabel + data;
+    projected.add(surface.surfaceId);
+  }
+  if (projected.size < surfaces.length && text.length + '\n…'.length <= maxChars) text += '\n…';
+  return { text, projected };
+}
+
+function compactedCalls(
+  messages: readonly SessionMessage[],
+  projected: ReadonlySet<string>,
+  surfaces: ReadonlyMap<string, PersistedA2uiSurface>
+): Map<ToolCallPart, ToolCallPart> {
+  const latestUpdates = new Map<string, number>();
+  const pending = new Map<string, ToolCallPart>();
+  const closed: Array<{ call: ToolCallPart; resultIndex: number }> = [];
+  for (const [index, message] of messages.entries()) {
+    for (const part of message.parts) {
+      if (part.type === 'surface_update') latestUpdates.set(part.surfaceId, index);
+      if (part.type === 'tool_call') pending.set(part.toolCallId, part);
+      if (part.type !== 'tool_result') continue;
+      const call = pending.get(part.toolCallId);
+      pending.delete(part.toolCallId);
+      if (call?.name === 'a2ui_render') closed.push({ call, resultIndex: index });
+    }
+  }
+
+  const compacted = new Map<ToolCallPart, ToolCallPart>();
+  for (const { call, resultIndex } of closed) {
+    const { surfaceId, catalogId, messages: envelopes } = call.input ?? {};
+    if (typeof surfaceId !== 'string' || !Array.isArray(envelopes)) continue;
+    const superseded = (latestUpdates.get(surfaceId) ?? -1) > resultIndex || surfaces.get(surfaceId)?.deleted;
+    if (!projected.has(surfaceId) && !superseded) continue;
+    compacted.set(call, {
+      ...call,
+      input: {
+        surfaceId,
+        ...(typeof catalogId === 'string' && catalogId ? { catalogId } : {}),
+        _compacted: COMPACTED_RENDER,
+        envelopeCount: envelopes.length
+      }
+    });
+  }
+  return compacted;
 }
 
 export function projectA2uiMessagesForModel(
-  _session: SessionRecord,
+  session: SessionRecord,
   messages: SessionMessage[],
-  _options?: { maxSnapshotChars?: number }
+  options?: {
+    maxSnapshotChars?: number;
+    replaySurfaceUpdates?: boolean;
+    isSourceVisible?: (range: SourceRange | undefined) => boolean;
+  }
 ): SessionMessage[] {
-  return messages;
+  const surfaces = foldSessionA2uiSurfaces(session, options?.replaySurfaceUpdates === false ? [] : messages);
+  const lastUser = messages.findLastIndex(message => message.role === 'user');
+  const active = [...surfaces.values()].reverse().filter(surface =>
+    !surface.deleted && (options?.isSourceVisible?.(surface.sourceRange) ?? true)
+  );
+  const maxChars = options?.maxSnapshotChars ?? 4800;
+  const snapshot = describeSnapshot(lastUser >= 0 ? active : [], maxChars);
+  const compacted = compactedCalls(messages, snapshot.projected, surfaces);
+
+  return messages.map((message, index) => {
+    const parts = message.parts.map(part => {
+      if (message.role === 'user') return projectAction(part);
+      if (part.type === 'tool_call') return compacted.get(part) ?? part;
+      return part;
+    });
+    if (index === lastUser && snapshot.text) parts.push({ type: 'text', text: snapshot.text });
+    return parts.length === message.parts.length && parts.every((part, i) => part === message.parts[i])
+      ? message
+      : { ...message, parts };
+  });
 }
