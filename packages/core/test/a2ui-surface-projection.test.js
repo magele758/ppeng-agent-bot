@@ -368,7 +368,7 @@ test('unknown or evicted surface fails closed once session has A2UI history and 
     A2uiActionValidationError
   );
 
-  const huge = 'x'.repeat(12_000);
+  const huge = 'x'.repeat(6_000);
   const { payload, nextMetadata } = validateAndBoundA2uiAction({
     session: { id: 's', mode: 'chat', status: 'idle', agentId: 'general', title: 't', createdAt: '', updatedAt: '', metadata: meta },
     messages: [],
@@ -378,6 +378,8 @@ test('unknown or evicted surface fails closed once session has A2UI history and 
   assert.equal(nextMetadata.a2uiSurfaces[surfaceId].dataModel.fields.keep, 'intact');
   assert.equal(nextMetadata.a2uiSurfaces[surfaceId].dataModel.fields.owner, huge);
   assert.equal(nextMetadata.a2uiSurfaces[surfaceId].dataModel.fields.tooHuge, undefined);
+  assert.equal(payload.formState.fields.owner, huge);
+  assert.equal(payload.formState.fields.keep, 'intact');
 
   const evictedMeta = applyA2uiEnvelopesToSessionMetadata({}, [
     ...Array.from({ length: 25 }, (_, i) => [
@@ -546,7 +548,10 @@ test('24 active surfaces under 4800-char snapshot budget never project empty she
   const count = 24;
   const envelopes = [];
   const history = [];
+  const createCallIdx = new Map();
   let seq = 1;
+  let incCallIndex = -1;
+  const sid0 = 'card-dashboard-surface-00';
   for (let i = 0; i < count; i += 1) {
     const sid = `card-dashboard-surface-${String(i).padStart(2, '0')}`;
     const envList = [
@@ -570,12 +575,13 @@ test('24 active surfaces under 4800-char snapshot budget never project empty she
           value: {
             region: `APAC-${i}`,
             revenue: 10000 + i * 250,
-            notes: `Quarterly performance summary for surface ${i} with active details`
+            notes: `Quarterly performance summary for surface ${i} with active details and regional KPI breakdown metrics across channels`
           }
         }
       }
     ];
     envelopes.push(...envList);
+    createCallIdx.set(sid, history.length);
     history.push(
       {
         id: `a-${i}`,
@@ -594,6 +600,30 @@ test('24 active surfaces under 4800-char snapshot budget never project empty she
         createdAt: ''
       }
     );
+    if (i === 0) {
+      // Incremental /region update on card-00 before newer cards push card-00 out of the 4800-char snapshot
+      const regionPatch = [{ version: 'v0.9', updateDataModel: { surfaceId: sid0, path: '/region', value: 'EMEA-UPDATED' } }];
+      envelopes.push(...regionPatch);
+      incCallIndex = history.length;
+      history.push(
+        {
+          id: 'a-0-inc',
+          sessionId: 's',
+          seq: seq++,
+          role: 'assistant',
+          parts: [{ type: 'tool_call', toolCallId: 'tc-0-inc', name: 'a2ui_render', input: { surfaceId: sid0, catalogId, messages: regionPatch } }],
+          createdAt: ''
+        },
+        {
+          id: 't-0-inc',
+          sessionId: 's',
+          seq: seq++,
+          role: 'tool',
+          parts: [{ type: 'tool_result', toolCallId: 'tc-0-inc', name: 'a2ui_render', content: 'ok', ok: true }],
+          createdAt: ''
+        }
+      );
+    }
   }
   history.push(user(seq++, 'summarize all 24 active surfaces'));
   const meta24 = applyA2uiEnvelopesToSessionMetadata({}, envelopes);
@@ -614,18 +644,22 @@ test('24 active surfaces under 4800-char snapshot budget never project empty she
     projectedIds.add(match[1]);
   }
   assert.ok(projectedIds.size >= 8, `expected multiple cards projected, got ${projectedIds.size}`);
+  assert.equal(projectedIds.has(sid0), false, 'expected oldest card-00 to be omitted from 4800-char snapshot');
 
   for (let i = 0; i < count; i += 1) {
     const sid = `card-dashboard-surface-${String(i).padStart(2, '0')}`;
-    const callMsg = projected[i * 2];
+    const callMsg = projected[createCallIdx.get(sid)];
     const callPart = callMsg.parts[0];
     if (projectedIds.has(sid)) {
       assert.equal(typeof callPart.input._compacted, 'string');
     } else {
-      assert.equal(callPart.input._compacted, undefined, `unprojected active surface ${sid} lost its a2ui_render structure`);
+      assert.equal(callPart.input._compacted, undefined, `unprojected active surface ${sid} lost its initial create/components call`);
       assert.ok(Array.isArray(callPart.input.messages) && callPart.input.messages.length === 3);
     }
   }
+  // Both initial creation call AND incremental /region call on omitted card-00 remain uncompacted
+  assert.equal(projected[incCallIndex].parts[0].input._compacted, undefined);
+  assert.equal(projected[incCallIndex].parts[0].input.messages.length, 1);
 });
 
 test('action snapshot over 8 KiB preserves 3800-char nested matrix cell on both server and wire payload [AC:a2ui-drafts-snapshots-charts#AC-2]', () => {

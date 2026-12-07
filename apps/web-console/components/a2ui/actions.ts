@@ -2,12 +2,31 @@ import { api } from '@/lib/api';
 import type { A2uiDraft } from './draft-storage';
 import type { ActionPayload, SurfaceDraftPayload } from './types';
 
-export async function postA2uiAction(sessionId: string, payload: ActionPayload): Promise<void> {
-  await api(`/api/sessions/${encodeURIComponent(sessionId)}/a2ui/action`, {
+export interface PostA2uiActionResult {
+  dataRevision?: number;
+  generation?: number;
+}
+
+function readPostedSurfaceMeta(data: unknown, surfaceId: string): Record<string, unknown> | undefined {
+  const session = (data as { session?: { metadata?: { a2uiSurfaces?: Record<string, unknown> } } } | null)?.session;
+  const entry = session?.metadata?.a2uiSurfaces?.[surfaceId];
+  return isPlainModel(entry) ? entry : undefined;
+}
+
+function extractPostResult(data: unknown, surfaceId: string): PostA2uiActionResult {
+  const meta = readPostedSurfaceMeta(data, surfaceId);
+  const rev = typeof meta?.dataRevision === 'number' ? { dataRevision: meta.dataRevision } : {};
+  const gen = typeof meta?.generation === 'number' ? { generation: meta.generation } : {};
+  return { ...rev, ...gen };
+}
+
+export async function postA2uiAction(sessionId: string, payload: ActionPayload): Promise<PostA2uiActionResult> {
+  const data = await api(`/api/sessions/${encodeURIComponent(sessionId)}/a2ui/action`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)
   });
+  return extractPostResult(data, payload.surfaceId);
 }
 
 export async function putA2uiDraft(

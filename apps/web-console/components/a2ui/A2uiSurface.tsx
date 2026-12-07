@@ -29,7 +29,7 @@ import {
   writeLocalA2uiDraft,
   type A2uiDraft
 } from './draft-storage';
-import type { RemoteA2uiState, RemoteA2uiSurfaceSnapshot } from './actions';
+import type { PostA2uiActionResult, RemoteA2uiState, RemoteA2uiSurfaceSnapshot } from './actions';
 import type { A2uiComponent, ActionPayload, SurfaceDraftPayload, SurfaceState } from './types';
 
 const DEFAULT_SCOPE: BindingScope = {};
@@ -185,13 +185,23 @@ interface DraftMeta {
 interface DraftTracker {
   settledRev: number;
   inFlight: number;
+  batchBaseRev: number;
+  batchSucceeded: number;
   lastSubmitSeq: number;
   submitOrder: number;
   latestSettledOrder: number;
 }
 
 export function createDraftTracker(rev: number): DraftTracker {
-  return { settledRev: rev, inFlight: 0, lastSubmitSeq: 0, submitOrder: 0, latestSettledOrder: 0 };
+  return {
+    settledRev: rev,
+    inFlight: 0,
+    batchBaseRev: rev,
+    batchSucceeded: 0,
+    lastSubmitSeq: 0,
+    submitOrder: 0,
+    latestSettledOrder: 0
+  };
 }
 
 function resetDraftTracker(
@@ -202,6 +212,8 @@ function resetDraftTracker(
 ): void {
   tracker.settledRev = rev;
   tracker.inFlight = 0;
+  tracker.batchBaseRev = rev;
+  tracker.batchSucceeded = 0;
   tracker.lastSubmitSeq = 0;
   tracker.submitOrder = 0;
   tracker.latestSettledOrder = 0;
@@ -209,8 +221,14 @@ function resetDraftTracker(
   pendingRef.current = null;
 }
 
-function advanceSettledFloor(tracker: DraftTracker, rev: number): void {
+export function advanceSettledFloor(tracker: DraftTracker, rev: number): void {
   if (rev > tracker.settledRev) tracker.settledRev = rev;
+}
+
+function ensureBatchBase(tracker: DraftTracker, stateRev: number): void {
+  if (tracker.inFlight > 0) return;
+  tracker.batchBaseRev = Math.max(tracker.settledRev, stateRev);
+  tracker.batchSucceeded = 0;
 }
 
 export function beginTrackedSubmit(
@@ -220,13 +238,34 @@ export function beginTrackedSubmit(
   stateRev: number,
   generation: number
 ): number {
+  ensureBatchBase(tracker, stateRev);
   tracker.inFlight += 1;
   tracker.lastSubmitSeq = editSeq;
   tracker.submitOrder += 1;
   const seqAtSubmit = pendingRef.current ? pendingRef.current.seqAtSubmit : editSeq;
-  const targetRev = Math.max(tracker.settledRev, stateRev) + tracker.inFlight;
+  const targetRev = tracker.batchBaseRev + tracker.batchSucceeded + tracker.inFlight;
   pendingRef.current = { seqAtSubmit, targetRev, gen: generation };
   return tracker.submitOrder;
+}
+
+function matchesServerActionGen(res: PostA2uiActionResult | void, generation: number): number | undefined {
+  if (!res || typeof res.dataRevision !== 'number') return undefined;
+  return (res.generation ?? 0) === generation ? res.dataRevision : undefined;
+}
+
+export function computeNextSettledRev(
+  tracker: DraftTracker,
+  stateRev: number,
+  generation: number,
+  res?: PostA2uiActionResult | void
+): number {
+  tracker.batchSucceeded += 1;
+  const serverRev = matchesServerActionGen(res, generation);
+  const inferred = serverRev ?? (tracker.batchBaseRev + tracker.batchSucceeded);
+  const nextRev = Math.max(tracker.settledRev, stateRev, inferred);
+  tracker.settledRev = nextRev;
+  if (tracker.inFlight === 0) tracker.batchSucceeded = 0;
+  return nextRev;
 }
 
 export function recordSettledModel(
@@ -366,8 +405,12 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
 
   // Re-sync when the server pushes a new frame; preserves edits typed while an action POST is still in flight.
   useEffect(() => {
-    if (preserveInFlightEdit(pendingSubmitRef.current, editSeqRef.current, dataRevision, generation)) return;
+    if (preserveInFlightEdit(pendingSubmitRef.current, editSeqRef.current, dataRevision, generation)) {
+      writeLocalA2uiDraft(sessionId, surfaceId, trackerRef.current.settledRev, userEditedModelRef.current, generation);
+      return;
+    }
     dirty.current = false;
+    trackerRef.current.lastSubmitSeq = editSeqRef.current;
     const resolved = resolveFor(sessionId, state, activeServerDraft, submittedRef.current, fetchedSurface);
     userEditedModelRef.current = resolved;
     setDataModel(resolved);
@@ -419,10 +462,9 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
   );
 
   const settlePostSuccess = useCallback(
-    (order: number, snapshotModel: Record<string, unknown>) => {
+    (order: number, snapshotModel: Record<string, unknown>, res?: PostA2uiActionResult | void) => {
       const tracker = trackerRef.current;
-      const nextRev = Math.max(tracker.settledRev, stateRevRef.current) + 1;
-      tracker.settledRev = nextRev;
+      const nextRev = computeNextSettledRev(tracker, stateRevRef.current, generation, res);
       recordSettledModel(tracker, order, nextRev, generation, snapshotModel, submittedRef, baseModelRef);
       setFloorRev((prev) => Math.max(prev, nextRev));
       if (editSeqRef.current !== tracker.lastSubmitSeq) {
@@ -470,13 +512,16 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
       clearTimeout(timer.current);
       inflightAbort.current?.abort();
       try {
-        await postAction(sessionId, payload);
+        const res = await postAction(sessionId, payload);
         tracker.inFlight = Math.max(0, tracker.inFlight - 1);
         if (tracker.inFlight === 0) pendingSubmitRef.current = null;
-        settlePostSuccess(order, snapshotModel);
+        settlePostSuccess(order, snapshotModel, res);
       } catch {
         tracker.inFlight = Math.max(0, tracker.inFlight - 1);
-        if (tracker.inFlight === 0) pendingSubmitRef.current = null;
+        if (tracker.inFlight === 0) {
+          pendingSubmitRef.current = null;
+          tracker.batchSucceeded = 0;
+        }
         settlePostFailure(wasDirty, snapshotModel);
       }
     },
@@ -722,7 +767,7 @@ function walk(model: unknown, pointer: string): unknown {
 }
 
 // Lazy import to keep the "actions" module out of the SSR critical path.
-async function postAction(sessionId: string, payload: ActionPayload) {
+async function postAction(sessionId: string, payload: ActionPayload): Promise<PostA2uiActionResult> {
   const mod = await import('./actions');
-  await mod.postA2uiAction(sessionId, payload);
+  return await mod.postA2uiAction(sessionId, payload);
 }

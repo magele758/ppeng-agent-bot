@@ -92,39 +92,42 @@ function sanitizeUnresolvedKeep(value: unknown): unknown {
   return value;
 }
 
-function overlaySparseArray(base: readonly unknown[], spec: JsonObject): unknown[] {
+function overlaySparseArray(base: readonly unknown[], spec: JsonObject, preserveTail = false): unknown[] {
   const len = Math.max(0, Number(spec.length));
   const out = Array.from({ length: len }, (_, idx) => (idx < base.length ? base[idx] : null));
   for (const [k, v] of Object.entries(spec)) {
     if (k === 'length' || !/^(0|[1-9]\d*)$/.test(k)) continue;
     const idx = Number(k);
-    if (idx < len) out[idx] = overlayValue(idx < base.length ? base[idx] : undefined, v);
+    if (idx < len) out[idx] = overlayValue(idx < base.length ? base[idx] : undefined, v, preserveTail);
   }
   return out;
 }
 
-function overlayArray(base: readonly unknown[], patch: readonly unknown[]): unknown[] {
-  return patch.map((item, idx) =>
-    idx < base.length ? overlayValue(base[idx], item) : sanitizeUnresolvedKeep(item)
+function overlayArray(base: readonly unknown[], patch: readonly unknown[], preserveTail = false): unknown[] {
+  const head = patch.map((item, idx) =>
+    idx < base.length ? overlayValue(base[idx], item, preserveTail) : sanitizeUnresolvedKeep(item)
   );
+  return preserveTail && patch.length < base.length ? [...head, ...base.slice(patch.length)] : head;
 }
 
-function overlayValue(previous: unknown, value: unknown): unknown {
+function overlayValue(previous: unknown, value: unknown, preserveTail = false): unknown {
   if (isKeepMarker(value)) return previous === undefined ? null : previous;
   if (isSparseArrayPatch(value)) {
-    return overlaySparseArray(Array.isArray(previous) ? previous : [], value.$a2uiArray);
+    return overlaySparseArray(Array.isArray(previous) ? previous : [], value.$a2uiArray, preserveTail);
   }
-  if (isObject(previous) && isObject(value)) return overlayModel(previous, value);
+  if (isObject(previous) && isObject(value)) return overlayModel(previous, value, preserveTail);
   if (Array.isArray(value)) {
-    return Array.isArray(previous) ? overlayArray(previous, value) : value.map(item => sanitizeUnresolvedKeep(item));
+    return Array.isArray(previous)
+      ? overlayArray(previous, value, preserveTail)
+      : value.map(item => sanitizeUnresolvedKeep(item));
   }
   return isObject(value) ? sanitizeUnresolvedKeep(value) : value;
 }
 
-function overlayModel(base: JsonObject, patch: JsonObject): JsonObject {
+function overlayModel(base: JsonObject, patch: JsonObject, preserveTail = false): JsonObject {
   const overrides = Object.entries(patch).map(([key, value]) => {
     const previous = ownValue(base, key);
-    return [key, overlayValue(previous, value)];
+    return [key, overlayValue(previous, value, preserveTail)];
   });
   return { ...base, ...Object.fromEntries(overrides) };
 }
@@ -925,15 +928,85 @@ function prepareWireActionBody(
   return nextWire;
 }
 
+const WIRE_TRUNCATED_SUFFIX = '\u200c…';
+
+function isWireTruncatedString(value: unknown): boolean {
+  return typeof value === 'string' && value.endsWith(WIRE_TRUNCATED_SUFFIX);
+}
+
+function stripTruncatedServerValue(value: unknown): unknown {
+  if (isSparseArrayPatch(value)) {
+    const spec: JsonObject = {};
+    for (const [k, v] of Object.entries(value.$a2uiArray)) {
+      spec[k] = isWireTruncatedString(v) ? KEEP_MARKER : stripTruncatedServerValue(v);
+    }
+    return { $a2uiArray: spec };
+  }
+  if (isObject(value)) return stripTruncatedServerMap(value);
+  if (Array.isArray(value)) {
+    return value.map(item => (isWireTruncatedString(item) ? KEEP_MARKER : stripTruncatedServerValue(item)));
+  }
+  return value;
+}
+
+function stripTruncatedServerMap(patch: JsonObject): JsonObject {
+  const out: JsonObject = {};
+  for (const [k, v] of Object.entries(patch)) {
+    if (!isWireTruncatedString(v)) out[k] = stripTruncatedServerValue(v);
+  }
+  return out;
+}
+
+function toSparseArraySpec(items: readonly unknown[]): JsonObject {
+  const spec: JsonObject = { length: items.length };
+  items.forEach((item, idx) => {
+    spec[String(idx)] = item;
+  });
+  return spec;
+}
+
+function mergeServerPatchValue(prev: unknown, val: unknown): unknown {
+  if (isObject(val)) {
+    if (isKeepMarker(val)) return prev === undefined ? val : prev;
+    if (isSparseArrayPatch(val)) {
+      if (isSparseArrayPatch(prev)) return { $a2uiArray: mergeServerActionPatches(prev.$a2uiArray, val.$a2uiArray) };
+      if (Array.isArray(prev)) return { $a2uiArray: mergeServerActionPatches(toSparseArraySpec(prev), val.$a2uiArray) };
+      return val;
+    }
+    return isObject(prev) && !isKeepMarker(prev) && !isSparseArrayPatch(prev)
+      ? mergeServerActionPatches(prev, val)
+      : val;
+  }
+  if (Array.isArray(val)) {
+    if (Array.isArray(prev)) {
+      return val.map((item, idx) => (idx < prev.length ? mergeServerPatchValue(prev[idx], item) : item));
+    }
+    if (isSparseArrayPatch(prev)) {
+      return { $a2uiArray: mergeServerActionPatches(prev.$a2uiArray, toSparseArraySpec(val)) };
+    }
+    return val;
+  }
+  return val;
+}
+
+function mergeServerActionPatches(basePatch: JsonObject, overridePatch: JsonObject): JsonObject {
+  const out: JsonObject = { ...basePatch };
+  for (const [k, v] of Object.entries(overridePatch)) {
+    out[k] = mergeServerPatchValue(ownValue(basePatch, k), v);
+  }
+  return out;
+}
+
 function computeNextStoredSurfaceModel(
   stored: PersistedA2uiSurface,
-  body: JsonObject
+  payload: ValidatedA2uiAction
 ): JsonObject {
-  if (!isObject(body.dataModel) && !isObject(body.formState)) return stored.dataModel;
-  let combined = stored.dataModel;
-  if (isObject(body.dataModel)) combined = overlayModel(combined, body.dataModel);
-  if (isObject(body.formState)) combined = overlayModel(combined, body.formState);
-  const rawCombined = diffModelAgainstBase(stored.dataModel, combined);
+  if (!isObject(payload.dataModel) && !isObject(payload.formState)) return stored.dataModel;
+  const truncated = payload.truncated === true;
+  const merged = mergeServerActionPatches(objectOrEmpty(payload.dataModel), objectOrEmpty(payload.formState));
+  const cleanPatch = truncated ? stripTruncatedServerMap(merged) : merged;
+  const applied = overlayModel(stored.dataModel, cleanPatch, truncated);
+  const rawCombined = diffModelAgainstBase(stored.dataModel, applied);
   const fittedPatch = fitPatchRecord(rawCombined, MAX_A2UI_DRAFT_BYTES, node => node, MAX_A2UI_DRAFT_BYTES);
   return JSON.parse(JSON.stringify(overlayModel(stored.dataModel, fittedPatch)));
 }
@@ -963,7 +1036,7 @@ export function validateAndBoundA2uiAction(input: {
   if (stored) {
     putRecentSurface(state, surfaceId, {
       ...stored,
-      dataModel: computeNextStoredSurfaceModel(stored, body),
+      dataModel: computeNextStoredSurfaceModel(stored, payload),
       dataRevision: stored.dataRevision + 1
     });
     nextMetadata = { ...nextMetadata, ...surfaceMetadata(state.active) };
@@ -1095,12 +1168,22 @@ function describeSnapshot(
   return { text, projected };
 }
 
+function callResetsSurface(envelopes: unknown, surfaceId: string): boolean {
+  if (!Array.isArray(envelopes)) return false;
+  return envelopes.some(
+    env =>
+      isSurfaceEnvelope(env) &&
+      surfaceIdOf(env) === surfaceId &&
+      (isCreateSurface(env) || isDeleteSurface(env))
+  );
+}
+
 function compactedCalls(
   messages: readonly SessionMessage[],
   projected: ReadonlySet<string>,
   surfaces: ReadonlyMap<string, PersistedA2uiSurface>
 ): Map<ToolCallPart, ToolCallPart> {
-  const latestClosedCallIndex = new Map<string, number>();
+  const latestResetCallIndex = new Map<string, number>();
   const pending = new Map<string, { call: ToolCallPart; callIndex: number }>();
   const closed: Array<{ call: ToolCallPart; callIndex: number }> = [];
   for (const [index, message] of messages.entries()) {
@@ -1112,8 +1195,8 @@ function compactedCalls(
       if (entry?.call.name === 'a2ui_render') {
         closed.push(entry);
         const sid = entry.call.input?.surfaceId;
-        if (typeof sid === 'string') {
-          latestClosedCallIndex.set(sid, Math.max(latestClosedCallIndex.get(sid) ?? -1, entry.callIndex));
+        if (part.ok !== false && typeof sid === 'string' && callResetsSurface(entry.call.input?.messages, sid)) {
+          latestResetCallIndex.set(sid, Math.max(latestResetCallIndex.get(sid) ?? -1, entry.callIndex));
         }
       }
     }
@@ -1123,7 +1206,7 @@ function compactedCalls(
   for (const { call, callIndex } of closed) {
     const { surfaceId, catalogId, messages: envelopes } = call.input ?? {};
     if (typeof surfaceId !== 'string' || !Array.isArray(envelopes)) continue;
-    const superseded = (latestClosedCallIndex.get(surfaceId) ?? -1) > callIndex || surfaces.get(surfaceId)?.deleted;
+    const superseded = (latestResetCallIndex.get(surfaceId) ?? -1) > callIndex || surfaces.get(surfaceId)?.deleted;
     if (!projected.has(surfaceId) && !superseded) continue;
     compacted.set(call, {
       ...call,

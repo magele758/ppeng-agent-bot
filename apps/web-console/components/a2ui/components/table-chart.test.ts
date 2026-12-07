@@ -617,7 +617,13 @@ test('svg geometry stays finite for zero, single-point, and flat series [AC:a2ui
 test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive width [AC:a2ui-drafts-snapshots-charts#AC-1] [AC:a2ui-drafts-snapshots-charts#AC-2] [AC:a2ui-drafts-snapshots-charts#AC-4]', async () => {
   const ctxMod = loadFile(path.join(here, '../SurfaceContext.tsx'));
   const draftMod = loadFile(path.join(here, '../draft-storage.ts')) as {
+    boundClientFormState: (
+      model: Record<string, unknown>,
+      maxBytes?: number,
+      baseModel?: Record<string, unknown>
+    ) => Record<string, unknown>;
     readLocalA2uiDraft: (sid: string, surf: string) => unknown;
+    writeLocalA2uiDraft: (sid: string, surf: string, rev: number, model: Record<string, unknown>, gen?: number) => void;
     resolveSurfaceDataModel: (base: Record<string, unknown>, rev: number, local?: unknown) => Record<string, unknown>;
   };
   const buildSurfaceContext = ctxMod.buildSurfaceContext as (msgs: unknown[]) => {
@@ -648,9 +654,13 @@ test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive wid
     assert.ok(rx >= 16 && rx + rw <= 344.000001, `out of bounds rect x=${rx} w=${rw}`);
   }
 
-  // >8 KiB action snapshot wire replay preserves 3800-char submitted value in nested matrix instead of reverting to 'old'
+  // >8 KiB action snapshot wire replay preserves 3800-char submitted value in nested matrix AND keeps server===replay parity when 3800 + 3x2300 cells are edited together
   const coreMod = await import('../../../../../packages/core/dist/a2ui/surface-state.js');
   const submitted3800 = 'Z'.repeat(3800);
+  const initMat = [
+    ['old-0-0', 'old-0-1'],
+    ['old-1-0', 'old-1-1']
+  ];
   const over8kMeta = coreMod.applyA2uiEnvelopesToSessionMetadata({}, [
     { version: 'v0.9', createSurface: { surfaceId: 'm8k', catalogId: 'cat', sendDataModel: true } },
     {
@@ -660,7 +670,7 @@ test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive wid
         components: [{ id: 'btn', component: 'Button', action: { event: { name: 'm8k.save' } } }]
       }
     },
-    { version: 'v0.9', updateDataModel: { surfaceId: 'm8k', value: { matrix: [['old', 'keep1'], ['keep2', 'keep3']] } } }
+    { version: 'v0.9', updateDataModel: { surfaceId: 'm8k', value: { matrix: initMat } } }
   ]);
   const over8kValidated = coreMod.validateAndBoundA2uiAction({
     session: { id: 's', mode: 'chat', status: 'idle', agentId: 'general', title: 't', createdAt: '', updatedAt: '', metadata: over8kMeta },
@@ -669,8 +679,8 @@ test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive wid
       surfaceId: 'm8k',
       name: 'm8k.save',
       context: { blob: 'C'.repeat(5000) },
-      formState: { matrix: [[submitted3800, 'keep1'], ['keep2', 'Y'.repeat(17_000)]] },
-      dataModel: { matrix: [[submitted3800, 'keep1'], ['keep2', 'Y'.repeat(17_000)]] }
+      formState: { matrix: [[submitted3800, 'old-0-1'], ['old-1-0', 'Y'.repeat(17_000)]] },
+      dataModel: { matrix: [[submitted3800, 'old-0-1'], ['old-1-0', 'Y'.repeat(17_000)]] }
     }
   });
   assert.equal(over8kValidated.nextMetadata.a2uiSurfaces.m8k.dataModel.matrix[0][0], submitted3800);
@@ -682,7 +692,7 @@ test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive wid
         surfaceId: 'm8k',
         messages: [
           { version: 'v0.9', createSurface: { surfaceId: 'm8k', catalogId: 'cat', sendDataModel: true } },
-          { version: 'v0.9', updateDataModel: { surfaceId: 'm8k', value: { matrix: [['old', 'keep1'], ['keep2', 'keep3']] } } }
+          { version: 'v0.9', updateDataModel: { surfaceId: 'm8k', value: { matrix: initMat } } }
         ]
       }]
     },
@@ -691,9 +701,48 @@ test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive wid
       parts: [{ type: 'text', text: `[a2ui:action m8k.save] ${JSON.stringify(over8kValidated.payload)}` }]
     }
   ]);
-  assert.equal((replayedOver8k.states.get('m8k')?.dataModel?.matrix as string[][])[0]?.[0], submitted3800);
+  assert.deepEqual(replayedOver8k.states.get('m8k')?.dataModel, over8kValidated.nextMetadata.a2uiSurfaces.m8k.dataModel);
 
-  // Concurrent double action submits advance client revision 1 -> 2 -> 3 and write local draft during POST wait
+  // Production client payload with 3800-char cell + three 2300-char cells (>8 KiB): server stored state and chat history replay remain 100% identical
+  const editedFourCells = {
+    matrix: [
+      [submitted3800, 'A'.repeat(2300)],
+      ['B'.repeat(2300), 'D'.repeat(2300)]
+    ]
+  };
+  const clientForm = draftMod.boundClientFormState(editedFourCells, undefined, { matrix: initMat });
+  const clientData = draftMod.boundClientFormState(editedFourCells, 16000, { matrix: initMat });
+  const fourCellValidated = coreMod.validateAndBoundA2uiAction({
+    session: { id: 's', mode: 'chat', status: 'idle', agentId: 'general', title: 't', createdAt: '', updatedAt: '', metadata: over8kMeta },
+    messages: [],
+    body: {
+      surfaceId: 'm8k',
+      name: 'm8k.save',
+      context: {},
+      formState: clientForm,
+      dataModel: clientData
+    }
+  });
+  const replayedFourCells = buildSurfaceContext([
+    {
+      role: 'tool',
+      parts: [{
+        type: 'surface_update',
+        surfaceId: 'm8k',
+        messages: [
+          { version: 'v0.9', createSurface: { surfaceId: 'm8k', catalogId: 'cat', sendDataModel: true } },
+          { version: 'v0.9', updateDataModel: { surfaceId: 'm8k', value: { matrix: initMat } } }
+        ]
+      }]
+    },
+    {
+      role: 'user',
+      parts: [{ type: 'text', text: `[a2ui:action m8k.save] ${JSON.stringify(fourCellValidated.payload)}` }]
+    }
+  ]);
+  assert.deepEqual(replayedFourCells.states.get('m8k')?.dataModel, fourCellValidated.nextMetadata.a2uiSurfaces.m8k.dataModel);
+
+  // Concurrent double action submits in BOTH orderings: (a) POSTs resolve before SSE refresh, and (b) SSE syncs 1->2->3 before POSTs return (never overshoots to 4->5)
   const surfaceMod = loadFile(path.join(here, '../A2uiSurface.tsx'));
   const storage = new Map<string, string>();
   Object.defineProperty(globalThis, 'localStorage', {
@@ -708,16 +757,28 @@ test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive wid
     const createDraftTracker = surfaceMod.createDraftTracker as (rev: number) => {
       settledRev: number;
       inFlight: number;
+      batchBaseRev: number;
+      batchSucceeded: number;
       lastSubmitSeq: number;
       submitOrder: number;
       latestSettledOrder: number;
     };
+    const advanceSettledFloor = surfaceMod.advanceSettledFloor as (
+      t: ReturnType<typeof createDraftTracker>,
+      rev: number
+    ) => void;
     const beginTrackedSubmit = surfaceMod.beginTrackedSubmit as (
       t: ReturnType<typeof createDraftTracker>,
       p: { current: unknown },
       seq: number,
       stateRev: number,
       gen: number
+    ) => number;
+    const computeNextSettledRev = surfaceMod.computeNextSettledRev as (
+      t: ReturnType<typeof createDraftTracker>,
+      stateRev: number,
+      gen: number,
+      res?: { dataRevision?: number; generation?: number }
     ) => number;
     const recordSettledModel = surfaceMod.recordSettledModel as (
       t: ReturnType<typeof createDraftTracker>,
@@ -739,6 +800,7 @@ test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive wid
       abortRef: { current: AbortController | undefined }
     ) => void;
 
+    // Ordering A: POST callbacks return before history refresh (stateRev still 1) -> settles at 3
     const tracker = createDraftTracker(1);
     const pendingRef: { current: unknown } = { current: null };
     const submittedRef: { current: unknown } = { current: null };
@@ -751,7 +813,6 @@ test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive wid
     const order2 = beginTrackedSubmit(tracker, pendingRef, 1, 1, 0);
     assert.equal(tracker.inFlight, 2);
 
-    // Input typed while POSTs are still waiting writes local draft immediately without scheduling premature server PUT
     syncDraftOnModelChange(true, tracker.inFlight, meta, tracker.settledRev, { note: 'typed-in-flight' }, baseRef.current, timerRef, abortRef);
     assert.deepEqual(draftMod.readLocalA2uiDraft('sess-c', 'surf-c'), {
       dataRevision: 1,
@@ -759,25 +820,59 @@ test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive wid
     });
     assert.equal(timerRef.current, undefined);
 
-    // Both concurrent POSTs resolve before history refresh (stateRev still 1): client advances 1 -> 2 -> 3
     tracker.inFlight -= 1;
-    const revAfterFirst = Math.max(tracker.settledRev, 1) + 1;
-    tracker.settledRev = revAfterFirst;
+    const revAfterFirst = computeNextSettledRev(tracker, 1, 0);
     recordSettledModel(tracker, order1, revAfterFirst, 0, { note: 'sub1' }, submittedRef, baseRef);
+    assert.equal(revAfterFirst, 2);
 
     tracker.inFlight -= 1;
     pendingRef.current = null;
-    const revAfterSecond = Math.max(tracker.settledRev, 1) + 1;
-    tracker.settledRev = revAfterSecond;
+    const revAfterSecond = computeNextSettledRev(tracker, 1, 0);
     recordSettledModel(tracker, order2, revAfterSecond, 0, { note: 'sub2' }, submittedRef, baseRef);
+    assert.equal(revAfterSecond, 3);
     assert.equal(tracker.settledRev, 3);
 
-    // Unsubmitted draft typed after both concurrent POSTs writes at revision 3 and survives refresh against server rev 3
     syncDraftOnModelChange(true, tracker.inFlight, meta, tracker.settledRev, { note: 'draft-at-v3' }, baseRef.current, timerRef, abortRef);
     if (timerRef.current) clearTimeout(timerRef.current);
     const localV3 = draftMod.readLocalA2uiDraft('sess-c', 'surf-c');
     assert.deepEqual(localV3, { dataRevision: 3, dataModel: { note: 'draft-at-v3' } });
     assert.deepEqual(draftMod.resolveSurfaceDataModel({ note: 'sub2' }, 3, localV3), { note: 'draft-at-v3' });
+
+    // Ordering B: Chat history refreshes 1 -> 2 -> 3 BEFORE either POST callback returns -> settles at 3 (NOT 4 -> 5!)
+    const trackerB = createDraftTracker(1);
+    const pendingB: { current: unknown } = { current: null };
+    const submittedB: { current: unknown } = { current: null };
+    const baseB = { current: { note: 'v1' } };
+    const metaB = { sessionId: 'sess-b', surfaceId: 'surf-b', generation: 0 };
+    const b1 = beginTrackedSubmit(trackerB, pendingB, 1, 1, 0);
+    const b2 = beginTrackedSubmit(trackerB, pendingB, 1, 1, 0);
+    syncDraftOnModelChange(true, trackerB.inFlight, metaB, trackerB.settledRev, { note: 'in-flight-b' }, baseB.current, timerRef, abortRef);
+
+    // Chat history syncs server revision 1 -> 2 -> 3 while both POSTs are still in flight
+    advanceSettledFloor(trackerB, 2);
+    draftMod.writeLocalA2uiDraft('sess-b', 'surf-b', trackerB.settledRev, { note: 'in-flight-b' }, 0);
+    advanceSettledFloor(trackerB, 3);
+    draftMod.writeLocalA2uiDraft('sess-b', 'surf-b', trackerB.settledRev, { note: 'in-flight-b' }, 0);
+    assert.deepEqual(draftMod.readLocalA2uiDraft('sess-b', 'surf-b'), {
+      dataRevision: 3,
+      dataModel: { note: 'in-flight-b' }
+    });
+
+    // Now the two POST responses arrive: revision stays 3 (never 4 -> 5!)
+    trackerB.inFlight -= 1;
+    const revB1 = computeNextSettledRev(trackerB, 3, 0);
+    recordSettledModel(trackerB, b1, revB1, 0, { note: 'sub1' }, submittedB, baseB);
+    assert.equal(revB1, 3);
+
+    trackerB.inFlight -= 1;
+    pendingB.current = null;
+    const revB2 = computeNextSettledRev(trackerB, 3, 0);
+    recordSettledModel(trackerB, b2, revB2, 0, { note: 'sub2' }, submittedB, baseB);
+    assert.equal(revB2, 3);
+    assert.equal(trackerB.settledRev, 3);
+    assert.deepEqual(draftMod.resolveSurfaceDataModel({ note: 'sub2' }, 3, draftMod.readLocalA2uiDraft('sess-b', 'surf-b')), {
+      note: 'in-flight-b'
+    });
   } finally {
     Reflect.deleteProperty(globalThis, 'localStorage');
   }
