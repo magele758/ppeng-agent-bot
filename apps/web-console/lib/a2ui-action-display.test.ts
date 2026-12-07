@@ -143,4 +143,22 @@ test('表单快照超过上限时按字段丢弃超长项并保留嵌套有效�
   assert.deepEqual(resolveSurfaceDataModel(posBase, 1, { dataRevision: 1, dataModel: posFitted }), {
     rows: [['x'.repeat(17_000)], ['approved']]
   });
+
+  // Action names containing ']' (such as choice[ok]) parse cleanly in both bubble and model patch
+  const bracketWire = `[a2ui:action choice[ok]] ${JSON.stringify({
+    surfaceId: 's1',
+    name: 'choice[ok]',
+    label: 'Confirm [OK]',
+    context: {},
+    formState: { picked: 'yes' }
+  })}`;
+  const bracketBubble = parseA2uiActionBubble(bracketWire);
+  assert.equal(bracketBubble?.name, 'choice[ok]');
+  assert.equal(bracketBubble?.label, 'Confirm [OK]');
+  const bracketPatch = parseA2uiActionModelPatch(bracketWire);
+  assert.deepEqual(bracketPatch, {
+    surfaceId: 's1',
+    truncated: false,
+    patch: { picked: 'yes' }
+  });
 });

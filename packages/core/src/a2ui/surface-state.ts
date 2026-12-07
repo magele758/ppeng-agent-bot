@@ -1006,9 +1006,7 @@ function computeNextStoredSurfaceModel(
   const merged = mergeServerActionPatches(objectOrEmpty(payload.dataModel), objectOrEmpty(payload.formState));
   const cleanPatch = truncated ? stripTruncatedServerMap(merged) : merged;
   const applied = overlayModel(stored.dataModel, cleanPatch, truncated);
-  const rawCombined = diffModelAgainstBase(stored.dataModel, applied);
-  const fittedPatch = fitPatchRecord(rawCombined, MAX_A2UI_DRAFT_BYTES, node => node, MAX_A2UI_DRAFT_BYTES);
-  return JSON.parse(JSON.stringify(overlayModel(stored.dataModel, fittedPatch)));
+  return JSON.parse(JSON.stringify(applied));
 }
 
 export function validateAndBoundA2uiAction(input: {

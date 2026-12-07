@@ -5,6 +5,7 @@ import type { ActionPayload, SurfaceDraftPayload } from './types';
 export interface PostA2uiActionResult {
   dataRevision?: number;
   generation?: number;
+  dataModel?: Record<string, unknown>;
 }
 
 function readPostedSurfaceMeta(data: unknown, surfaceId: string): Record<string, unknown> | undefined {
@@ -13,11 +14,15 @@ function readPostedSurfaceMeta(data: unknown, surfaceId: string): Record<string,
   return isPlainModel(entry) ? entry : undefined;
 }
 
+function optModelField(raw: unknown): Pick<PostA2uiActionResult, 'dataModel'> {
+  return isPlainModel(raw) ? { dataModel: raw } : {};
+}
+
 function extractPostResult(data: unknown, surfaceId: string): PostA2uiActionResult {
   const meta = readPostedSurfaceMeta(data, surfaceId);
   const rev = typeof meta?.dataRevision === 'number' ? { dataRevision: meta.dataRevision } : {};
   const gen = typeof meta?.generation === 'number' ? { generation: meta.generation } : {};
-  return { ...rev, ...gen };
+  return { ...rev, ...gen, ...optModelField(meta?.dataModel) };
 }
 
 export async function postA2uiAction(sessionId: string, payload: ActionPayload): Promise<PostA2uiActionResult> {

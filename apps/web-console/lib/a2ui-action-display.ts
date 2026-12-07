@@ -13,7 +13,7 @@ export interface A2uiActionBubble {
   truncated: boolean;
 }
 
-const ACTION_RE = /^\[a2ui:action ([^\]\n]+)\]\s*(\{[\s\S]*\})\s*$/;
+const ACTION_RE = /^\[a2ui:action ([^\r\n]+?)\][ \t]+(\{[\s\S]*\})\s*$/;
 const MAX_VALUE_CHARS = 200;
 
 function asRecord(value: unknown): Record<string, unknown> {

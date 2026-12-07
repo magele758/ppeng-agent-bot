@@ -23,6 +23,7 @@ import {
   boundClientFormState,
   clearLocalA2uiDraft,
   DRAFT_STATE_MAX_BYTES,
+  FORM_STATE_MAX_BYTES,
   hasMatchingLocalA2uiDraft,
   readLocalA2uiDraft,
   resolveSurfaceDataModel,
@@ -49,7 +50,7 @@ function matchesSubmitted(
   gen: number
 ): submitted is { rev: number; gen: number; model: Record<string, unknown> } {
   if (!submitted) return false;
-  return submitted.gen === gen && submitted.rev >= rev;
+  return submitted.gen === gen && submitted.rev > rev;
 }
 
 function matchesRemoteSurface(
@@ -61,7 +62,7 @@ function matchesRemoteSurface(
   return remote.generation === gen && remote.dataRevision >= rev;
 }
 
-function pickBaseModel(
+export function pickBaseModel(
   state: SurfaceState,
   submitted: { rev: number; gen: number; model: Record<string, unknown> } | null,
   remoteSurface?: RemoteA2uiSurfaceSnapshot
@@ -268,19 +269,53 @@ export function computeNextSettledRev(
   return nextRev;
 }
 
+function resGenOf(res: PostA2uiActionResult): number {
+  return typeof res.generation === 'number' ? res.generation : 0;
+}
+
+function readConfirmedServerModel(
+  res: PostA2uiActionResult | void,
+  generation: number
+): Record<string, unknown> | undefined {
+  if (!res || !res.dataModel) return undefined;
+  return resGenOf(res) === generation ? res.dataModel : undefined;
+}
+
+export function optimisticConfirmedModel(
+  baseModel: Record<string, unknown>,
+  snapshotModel: Record<string, unknown>,
+  generation: number,
+  res?: PostA2uiActionResult | void
+): Record<string, unknown> {
+  const server = readConfirmedServerModel(res, generation);
+  if (server) return server;
+  const patch = boundClientFormState(snapshotModel, FORM_STATE_MAX_BYTES - 128, baseModel);
+  return resolveSurfaceDataModel(baseModel, 0, { dataRevision: 0, dataModel: patch });
+}
+
 export function recordSettledModel(
   tracker: DraftTracker,
   order: number,
   nextRev: number,
+  stateRev: number,
   generation: number,
   snapshotModel: Record<string, unknown>,
   submittedRef: { current: { rev: number; gen: number; model: Record<string, unknown> } | null },
-  baseModelRef: { current: Record<string, unknown> }
+  baseModelRef: { current: Record<string, unknown> },
+  stateModel?: Record<string, unknown>,
+  res?: PostA2uiActionResult | void
 ): void {
   if (order < tracker.latestSettledOrder) return;
   tracker.latestSettledOrder = order;
-  submittedRef.current = { rev: nextRev, gen: generation, model: snapshotModel };
-  baseModelRef.current = snapshotModel;
+  const serverModel = readConfirmedServerModel(res, generation);
+  if (!serverModel && stateRev >= nextRev) {
+    submittedRef.current = null;
+    if (stateModel) baseModelRef.current = stateModel;
+    return;
+  }
+  const confirmed = optimisticConfirmedModel(baseModelRef.current, snapshotModel, generation, res);
+  submittedRef.current = { rev: nextRev, gen: generation, model: confirmed };
+  baseModelRef.current = confirmed;
 }
 
 export function syncDraftOnModelChange(
@@ -322,11 +357,16 @@ function finalizeEditedSuccess(
 function finalizeCleanSuccess(
   inFlight: number,
   meta: DraftMeta,
-  dirtyRef: { current: boolean }
+  dirtyRef: { current: boolean },
+  confirmedBase: Record<string, unknown>,
+  userEditedRef: { current: Record<string, unknown> },
+  setDataModel: (model: Record<string, unknown>) => void
 ): void {
   if (inFlight > 0) return;
   dirtyRef.current = false;
   clearLocalA2uiDraft(meta.sessionId, meta.surfaceId);
+  userEditedRef.current = confirmedBase;
+  setDataModel(confirmedBase);
 }
 
 function finalizePostFailure(
@@ -370,6 +410,8 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
   const effectiveRevision = Math.max(dataRevision, floorRev, fetchedSurface?.dataRevision ?? 0);
   const stateRevRef = useRef(dataRevision);
   stateRevRef.current = dataRevision;
+  const stateModelRef = useRef(state.dataModel);
+  stateModelRef.current = state.dataModel;
   const metaRef = useRef<DraftMeta>({ sessionId, surfaceId, generation });
   metaRef.current = { sessionId, surfaceId, generation };
   const trackerRef = useRef<DraftTracker>(createDraftTracker(dataRevision));
@@ -465,7 +507,18 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
     (order: number, snapshotModel: Record<string, unknown>, res?: PostA2uiActionResult | void) => {
       const tracker = trackerRef.current;
       const nextRev = computeNextSettledRev(tracker, stateRevRef.current, generation, res);
-      recordSettledModel(tracker, order, nextRev, generation, snapshotModel, submittedRef, baseModelRef);
+      recordSettledModel(
+        tracker,
+        order,
+        nextRev,
+        stateRevRef.current,
+        generation,
+        snapshotModel,
+        submittedRef,
+        baseModelRef,
+        stateModelRef.current,
+        res
+      );
       setFloorRev((prev) => Math.max(prev, nextRev));
       if (editSeqRef.current !== tracker.lastSubmitSeq) {
         finalizeEditedSuccess(
@@ -480,7 +533,14 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
         );
         return;
       }
-      finalizeCleanSuccess(tracker.inFlight, metaRef.current, dirty);
+      finalizeCleanSuccess(
+        tracker.inFlight,
+        metaRef.current,
+        dirty,
+        baseModelRef.current,
+        userEditedModelRef,
+        setDataModel
+      );
     },
     [generation, persistDraftAt]
   );
