@@ -526,11 +526,19 @@ function BarAxis({ points }: { points: ChartPoint[] }) {
   );
 }
 
+const MIN_BAR_WIDTH = 0.01;
+
+function clampBarX(x: number, maxRight: number, minWidth: number): number {
+  const floored = Math.floor(x * 100) / 100;
+  return Math.max(CHART_LAYOUT.barLeft, Math.min(maxRight - minWidth, floored));
+}
+
 function fmtBarRect(x: number, width: number): { x: string; width: string } {
   const maxRight = CHART_LAYOUT.barLeft + CHART_LAYOUT.barPlotWidth;
-  const xClamped = Math.max(CHART_LAYOUT.barLeft, Math.min(maxRight, Math.floor(x * 100) / 100));
-  const maxWidth = Math.max(0, Math.round((maxRight - xClamped) * 100) / 100);
-  const wClamped = Math.max(0, Math.min(Math.round(width * 100) / 100, maxWidth));
+  const minWidth = width > 0 ? MIN_BAR_WIDTH : 0;
+  const xClamped = clampBarX(x, maxRight, minWidth);
+  const maxWidth = Math.max(minWidth, Math.round((maxRight - xClamped) * 100) / 100);
+  const wClamped = Math.max(minWidth, Math.min(Math.round(width * 100) / 100, maxWidth));
   return { x: fmt(xClamped), width: fmt(wClamped) };
 }
 

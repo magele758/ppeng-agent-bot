@@ -103,16 +103,49 @@ function isKeepCell(value: unknown): boolean {
   return isRecord(value) && value.$a2uiKeep === 1;
 }
 
+function isSparseDraftArray(value: unknown): value is { $a2uiArray: Record<string, unknown> } {
+  return isRecord(value) && isRecord(value.$a2uiArray);
+}
+
+function parseDraftIdx(key: string, len: number): number {
+  if (!/^(0|[1-9]\d*)$/.test(key)) return -1;
+  const idx = Number(key);
+  return idx < len ? idx : -1;
+}
+
+function initSparseDraft(base: unknown[], len: number): unknown[] {
+  return Array.from({ length: len }, (_, idx) => (idx < base.length ? base[idx] : null));
+}
+
+function applySparseDraftSlot(out: unknown[], base: unknown[], key: string, val: unknown): void {
+  const idx = parseDraftIdx(key, out.length);
+  if (idx < 0) return;
+  out[idx] = overlayDraftValue(base[idx], val);
+}
+
+function overlaySparseDraft(prev: unknown, spec: Record<string, unknown>): unknown[] {
+  const base = Array.isArray(prev) ? prev : [];
+  const rawLen = typeof spec.length === 'number' ? spec.length : base.length;
+  const out = initSparseDraft(base, Math.max(0, rawLen));
+  for (const [k, v] of Object.entries(spec)) applySparseDraftSlot(out, base, k, v);
+  return out;
+}
+
 function sanitizeKeepObj(record: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(record)) out[k] = sanitizeKeepValue(v);
   return out;
 }
 
+function sanitizeRecordOrSpecial(record: Record<string, unknown>): unknown {
+  if (isKeepCell(record)) return null;
+  if (isSparseDraftArray(record)) return overlaySparseDraft([], record.$a2uiArray);
+  return sanitizeKeepObj(record);
+}
+
 function sanitizeKeepValue(value: unknown): unknown {
-  if (isKeepCell(value)) return null;
   if (Array.isArray(value)) return value.map((item) => sanitizeKeepValue(item));
-  if (isRecord(value)) return sanitizeKeepObj(value);
+  if (isRecord(value)) return sanitizeRecordOrSpecial(value);
   return value;
 }
 
@@ -122,8 +155,13 @@ function overlayDraftArray(prev: unknown[], next: unknown[]): unknown[] {
   );
 }
 
+function resolveDraftKeep(prev: unknown): unknown {
+  return prev === undefined ? null : prev;
+}
+
 function overlayDraftObj(prev: unknown, val: Record<string, unknown>): unknown {
-  if (isKeepCell(val)) return prev === undefined ? null : prev;
+  if (isKeepCell(val)) return resolveDraftKeep(prev);
+  if (isSparseDraftArray(val)) return overlaySparseDraft(prev, val.$a2uiArray);
   return isRecord(prev) ? overlayDraftRecord(prev, val) : sanitizeKeepObj(val);
 }
 
@@ -199,7 +237,12 @@ function sameJson(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+function isSpecialPatchMarker(item: unknown): boolean {
+  return isKeepCell(item) || isSparseDraftArray(item);
+}
+
 function placeholderFor(item: unknown): unknown {
+  if (isSpecialPatchMarker(item)) return KEEP_CELL;
   if (isRecord(item)) return {};
   return jsonUtf8Bytes(item) <= 15 ? item : KEEP_CELL;
 }

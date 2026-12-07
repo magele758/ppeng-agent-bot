@@ -66,16 +66,59 @@ function isKeepMarker(value: unknown): boolean {
   return isPlainObj(value) && value.$a2uiKeep === 1;
 }
 
+function isSparseArray(value: unknown): value is { $a2uiArray: Record<string, unknown> } {
+  return isPlainObj(value) && isPlainObj(value.$a2uiArray);
+}
+
+function parseSparseIdx(key: string, len: number): number {
+  if (!/^(0|[1-9]\d*)$/.test(key)) return -1;
+  const idx = Number(key);
+  return idx < len ? idx : -1;
+}
+
+function initSparseOut(base: unknown[], len: number): unknown[] {
+  return Array.from({ length: len }, (_, idx) => (idx < base.length ? base[idx] : null));
+}
+
+function applySparseSlot(
+  out: unknown[],
+  base: unknown[],
+  key: string,
+  val: unknown,
+  preserveTail: boolean
+): void {
+  const idx = parseSparseIdx(key, out.length);
+  if (idx < 0) return;
+  out[idx] = overlayA2uiValue(base[idx], val, preserveTail);
+}
+
+function overlaySparseA2ui(
+  prev: unknown,
+  spec: Record<string, unknown>,
+  preserveTail: boolean
+): unknown[] {
+  const base = Array.isArray(prev) ? prev : [];
+  const rawLen = typeof spec.length === 'number' ? spec.length : base.length;
+  const out = initSparseOut(base, Math.max(0, rawLen));
+  for (const [k, v] of Object.entries(spec)) applySparseSlot(out, base, k, v, preserveTail);
+  return out;
+}
+
 function sanitizeKeepMap(record: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(record)) out[k] = sanitizeKeepA2ui(v);
   return out;
 }
 
+function sanitizeKeepObj(record: Record<string, unknown>): unknown {
+  if (isKeepMarker(record)) return null;
+  if (isSparseArray(record)) return overlaySparseA2ui([], record.$a2uiArray, false);
+  return sanitizeKeepMap(record);
+}
+
 function sanitizeKeepA2ui(value: unknown): unknown {
-  if (isKeepMarker(value)) return null;
   if (Array.isArray(value)) return value.map((item) => sanitizeKeepA2ui(item));
-  if (isPlainObj(value)) return sanitizeKeepMap(value);
+  if (isPlainObj(value)) return sanitizeKeepObj(value);
   return value;
 }
 
@@ -91,8 +134,13 @@ function overlayArrayItems(prev: unknown[], next: unknown[], preserveTail: boole
   return head;
 }
 
+function resolveKeepPrev(prev: unknown): unknown {
+  return prev === undefined ? null : prev;
+}
+
 function overlayObjectOrReplace(prev: unknown, val: Record<string, unknown>, preserveTail: boolean): unknown {
-  if (isKeepMarker(val)) return prev === undefined ? null : prev;
+  if (isKeepMarker(val)) return resolveKeepPrev(prev);
+  if (isSparseArray(val)) return overlaySparseA2ui(prev, val.$a2uiArray, preserveTail);
   return isPlainObj(prev) ? overlayA2uiRecords(prev, val, preserveTail) : sanitizeKeepMap(val);
 }
 
@@ -131,8 +179,21 @@ function cleanTruncatedArray(items: unknown[]): unknown[] {
   return items.map((item) => (isTruncatedString(item) ? { $a2uiKeep: 1 } : cleanTruncatedValue(item)));
 }
 
+function cleanSparseSpec(spec: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(spec)) {
+    out[k] = isTruncatedString(v) ? { $a2uiKeep: 1 } : cleanTruncatedValue(v);
+  }
+  return out;
+}
+
+function cleanPlainObj(obj: Record<string, unknown>): Record<string, unknown> {
+  if (isSparseArray(obj)) return { $a2uiArray: cleanSparseSpec(obj.$a2uiArray) };
+  return stripTruncatedMap(obj);
+}
+
 function cleanTruncatedValue(value: unknown): unknown {
-  if (isPlainObj(value)) return stripTruncatedMap(value);
+  if (isPlainObj(value)) return cleanPlainObj(value);
   if (Array.isArray(value)) return cleanTruncatedArray(value);
   return value;
 }
@@ -160,18 +221,40 @@ function mergePatchArray(prev: unknown[], next: unknown[]): unknown[] {
   return next.map((item, idx) => (idx < prev.length ? mergePatchValue(prev[idx], item) : item));
 }
 
+function arrayToSparseSpec(items: unknown[]): Record<string, unknown> {
+  const spec: Record<string, unknown> = { length: items.length };
+  items.forEach((item, idx) => {
+    spec[String(idx)] = item;
+  });
+  return spec;
+}
+
+function mergeWithSparseSpec(prev: unknown, spec: Record<string, unknown>): Record<string, unknown> {
+  if (isSparseArray(prev)) return { $a2uiArray: mergeActionPatches(prev.$a2uiArray, spec) };
+  if (Array.isArray(prev)) return { $a2uiArray: mergeActionPatches(arrayToSparseSpec(prev), spec) };
+  return { $a2uiArray: spec };
+}
+
+function mergeArrayPatch(prev: unknown, next: unknown[]): unknown {
+  if (Array.isArray(prev)) return mergePatchArray(prev, next);
+  if (isSparseArray(prev)) return { $a2uiArray: mergeActionPatches(prev.$a2uiArray, arrayToSparseSpec(next)) };
+  return next;
+}
+
 function isPlainNonKeep(value: unknown): value is Record<string, unknown> {
-  return isPlainObj(value) && !isKeepMarker(value);
+  if (!isPlainObj(value) || isKeepMarker(value)) return false;
+  return !isSparseArray(value);
 }
 
 function mergePatchObj(prev: unknown, val: Record<string, unknown>): unknown {
   if (isKeepMarker(val)) return prev === undefined ? val : prev;
+  if (isSparseArray(val)) return mergeWithSparseSpec(prev, val.$a2uiArray);
   return isPlainNonKeep(prev) ? mergeActionPatches(prev, val) : val;
 }
 
 function mergePatchValue(prev: unknown, val: unknown): unknown {
   if (isPlainObj(val)) return mergePatchObj(prev, val);
-  if (Array.isArray(val) && Array.isArray(prev)) return mergePatchArray(prev, val);
+  if (Array.isArray(val)) return mergeArrayPatch(prev, val);
   return val;
 }
 

@@ -176,6 +176,140 @@ interface PendingSubmit {
   gen: number;
 }
 
+interface DraftMeta {
+  sessionId: string;
+  surfaceId: string;
+  generation: number;
+}
+
+interface DraftTracker {
+  settledRev: number;
+  inFlight: number;
+  lastSubmitSeq: number;
+  submitOrder: number;
+  latestSettledOrder: number;
+}
+
+export function createDraftTracker(rev: number): DraftTracker {
+  return { settledRev: rev, inFlight: 0, lastSubmitSeq: 0, submitOrder: 0, latestSettledOrder: 0 };
+}
+
+function resetDraftTracker(
+  tracker: DraftTracker,
+  rev: number,
+  submittedRef: { current: { rev: number; gen: number; model: Record<string, unknown> } | null },
+  pendingRef: { current: PendingSubmit | null }
+): void {
+  tracker.settledRev = rev;
+  tracker.inFlight = 0;
+  tracker.lastSubmitSeq = 0;
+  tracker.submitOrder = 0;
+  tracker.latestSettledOrder = 0;
+  submittedRef.current = null;
+  pendingRef.current = null;
+}
+
+function advanceSettledFloor(tracker: DraftTracker, rev: number): void {
+  if (rev > tracker.settledRev) tracker.settledRev = rev;
+}
+
+export function beginTrackedSubmit(
+  tracker: DraftTracker,
+  pendingRef: { current: PendingSubmit | null },
+  editSeq: number,
+  stateRev: number,
+  generation: number
+): number {
+  tracker.inFlight += 1;
+  tracker.lastSubmitSeq = editSeq;
+  tracker.submitOrder += 1;
+  const seqAtSubmit = pendingRef.current ? pendingRef.current.seqAtSubmit : editSeq;
+  const targetRev = Math.max(tracker.settledRev, stateRev) + tracker.inFlight;
+  pendingRef.current = { seqAtSubmit, targetRev, gen: generation };
+  return tracker.submitOrder;
+}
+
+export function recordSettledModel(
+  tracker: DraftTracker,
+  order: number,
+  nextRev: number,
+  generation: number,
+  snapshotModel: Record<string, unknown>,
+  submittedRef: { current: { rev: number; gen: number; model: Record<string, unknown> } | null },
+  baseModelRef: { current: Record<string, unknown> }
+): void {
+  if (order < tracker.latestSettledOrder) return;
+  tracker.latestSettledOrder = order;
+  submittedRef.current = { rev: nextRev, gen: generation, model: snapshotModel };
+  baseModelRef.current = snapshotModel;
+}
+
+export function syncDraftOnModelChange(
+  isDirty: boolean,
+  inFlight: number,
+  meta: DraftMeta,
+  rev: number,
+  dataModel: Record<string, unknown>,
+  baseModel: Record<string, unknown>,
+  timer: { current: ReturnType<typeof setTimeout> | undefined },
+  abortRef: { current: AbortController | undefined }
+): void {
+  if (!isDirty) return;
+  writeLocalA2uiDraft(meta.sessionId, meta.surfaceId, rev, dataModel, meta.generation);
+  if (inFlight > 0) return;
+  const payload = draftPayload(meta.surfaceId, rev, meta.generation, dataModel, baseModel);
+  timer.current = scheduleDraftPut(timer.current, abortRef, meta.sessionId, payload);
+}
+
+function finalizeEditedSuccess(
+  inFlight: number,
+  meta: DraftMeta,
+  nextRev: number,
+  editedModel: Record<string, unknown>,
+  baseModel: Record<string, unknown>,
+  dirtyRef: { current: boolean },
+  setDataModel: (model: Record<string, unknown>) => void,
+  persistDraftAt: (rev: number, model: Record<string, unknown>, baseOverride?: Record<string, unknown>) => void
+): void {
+  dirtyRef.current = true;
+  setDataModel(editedModel);
+  if (inFlight > 0) {
+    writeLocalA2uiDraft(meta.sessionId, meta.surfaceId, nextRev, editedModel, meta.generation);
+    return;
+  }
+  persistDraftAt(nextRev, editedModel, baseModel);
+}
+
+function finalizeCleanSuccess(
+  inFlight: number,
+  meta: DraftMeta,
+  dirtyRef: { current: boolean }
+): void {
+  if (inFlight > 0) return;
+  dirtyRef.current = false;
+  clearLocalA2uiDraft(meta.sessionId, meta.surfaceId);
+}
+
+function finalizePostFailure(
+  inFlight: number,
+  rev: number,
+  wasDirty: boolean,
+  editedAfterSubmit: boolean,
+  editedModel: Record<string, unknown>,
+  snapshotModel: Record<string, unknown>,
+  meta: DraftMeta,
+  dirtyRef: { current: boolean },
+  persistDraftAt: (rev: number, model: Record<string, unknown>, baseOverride?: Record<string, unknown>) => void
+): void {
+  if (editedAfterSubmit) {
+    dirtyRef.current = true;
+    writeLocalA2uiDraft(meta.sessionId, meta.surfaceId, rev, editedModel, meta.generation);
+    if (inFlight === 0) persistDraftAt(rev, editedModel);
+    return;
+  }
+  if (wasDirty && inFlight === 0) persistDraftAt(rev, snapshotModel);
+}
+
 function preserveInFlightEdit(
   pending: PendingSubmit | null,
   currentEditSeq: number,
@@ -197,6 +331,10 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
   const effectiveRevision = Math.max(dataRevision, floorRev, fetchedSurface?.dataRevision ?? 0);
   const stateRevRef = useRef(dataRevision);
   stateRevRef.current = dataRevision;
+  const metaRef = useRef<DraftMeta>({ sessionId, surfaceId, generation });
+  metaRef.current = { sessionId, surfaceId, generation };
+  const trackerRef = useRef<DraftTracker>(createDraftTracker(dataRevision));
+  advanceSettledFloor(trackerRef.current, effectiveRevision);
   const submittedRef = useRef<{ rev: number; gen: number; model: Record<string, unknown> } | null>(null);
   const pendingSubmitRef = useRef<PendingSubmit | null>(null);
   const authoritativeBase = pickBaseModel(state, submittedRef.current, fetchedSurface).base;
@@ -213,14 +351,14 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
     setFloorRev(0);
     setFetchedDraft(undefined);
     setFetchedSurface(undefined);
-    pendingSubmitRef.current = null;
+    resetDraftTracker(trackerRef.current, stateRevRef.current, submittedRef, pendingSubmitRef);
   }, [sessionId, surfaceId, generation]);
 
   useEffect(() => {
     if (!shouldFetchRemoteState(serverDraft, sessionId)) return;
     const ctrl = new AbortController();
     void loadRemoteState(sessionId, surfaceId, ctrl.signal).then((remote) => {
-      const hasLocal = hasMatchingLocalA2uiDraft(sessionId, surfaceId, effectiveRevision, generation);
+      const hasLocal = hasMatchingLocalA2uiDraft(sessionId, surfaceId, trackerRef.current.settledRev, generation);
       applyRemoteHydration(remote, ctrl.signal.aborted, hasLocal, setFetchedDraft, setFetchedSurface);
     });
     return () => ctrl.abort();
@@ -237,10 +375,16 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
   }, [state.dataModel, dataRevision, generation, sessionId, surfaceId, activeServerDraft, fetchedSurface]);
 
   useEffect(() => {
-    if (!dirty.current || pendingSubmitRef.current) return;
-    writeLocalA2uiDraft(sessionId, surfaceId, effectiveRevision, dataModel, generation);
-    const payload = draftPayload(surfaceId, effectiveRevision, generation, dataModel, baseModelRef.current);
-    timer.current = scheduleDraftPut(timer.current, inflightAbort, sessionId, payload);
+    syncDraftOnModelChange(
+      dirty.current,
+      trackerRef.current.inFlight,
+      metaRef.current,
+      trackerRef.current.settledRev,
+      dataModel,
+      baseModelRef.current,
+      timer,
+      inflightAbort
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dataModel]);
 
@@ -258,6 +402,8 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
     setDataModel((prev) => {
       const next = applyPointer(prev, path, value);
       userEditedModelRef.current = next;
+      const m = metaRef.current;
+      writeLocalA2uiDraft(m.sessionId, m.surfaceId, trackerRef.current.settledRev, next, m.generation);
       return next;
     });
   }, []);
@@ -273,55 +419,71 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
   );
 
   const settlePostSuccess = useCallback(
-    (nextRev: number, editedDuringFlight: boolean, snapshotModel: Record<string, unknown>) => {
-      submittedRef.current = { rev: nextRev, gen: generation, model: snapshotModel };
-      baseModelRef.current = snapshotModel;
+    (order: number, snapshotModel: Record<string, unknown>) => {
+      const tracker = trackerRef.current;
+      const nextRev = Math.max(tracker.settledRev, stateRevRef.current) + 1;
+      tracker.settledRev = nextRev;
+      recordSettledModel(tracker, order, nextRev, generation, snapshotModel, submittedRef, baseModelRef);
       setFloorRev((prev) => Math.max(prev, nextRev));
-      if (editedDuringFlight) {
-        dirty.current = true;
-        setDataModel(userEditedModelRef.current);
-        persistDraftAt(Math.max(stateRevRef.current, nextRev), userEditedModelRef.current, snapshotModel);
+      if (editSeqRef.current !== tracker.lastSubmitSeq) {
+        finalizeEditedSuccess(
+          tracker.inFlight,
+          metaRef.current,
+          nextRev,
+          userEditedModelRef.current,
+          baseModelRef.current,
+          dirty,
+          setDataModel,
+          persistDraftAt
+        );
         return;
       }
-      dirty.current = false;
-      clearLocalA2uiDraft(sessionId, surfaceId);
+      finalizeCleanSuccess(tracker.inFlight, metaRef.current, dirty);
     },
-    [generation, persistDraftAt, sessionId, surfaceId]
+    [generation, persistDraftAt]
   );
 
   const settlePostFailure = useCallback(
-    (snapshotRev: number, wasDirty: boolean, editedDuringFlight: boolean, snapshotModel: Record<string, unknown>) => {
-      if (editedDuringFlight) {
-        dirty.current = true;
-        persistDraftAt(Math.max(stateRevRef.current, snapshotRev), userEditedModelRef.current);
-        return;
-      }
-      if (wasDirty) persistDraftAt(snapshotRev, snapshotModel);
+    (wasDirty: boolean, snapshotModel: Record<string, unknown>) => {
+      const tracker = trackerRef.current;
+      const rev = Math.max(tracker.settledRev, stateRevRef.current);
+      finalizePostFailure(
+        tracker.inFlight,
+        rev,
+        wasDirty,
+        editSeqRef.current !== tracker.lastSubmitSeq,
+        userEditedModelRef.current,
+        snapshotModel,
+        metaRef.current,
+        dirty,
+        persistDraftAt
+      );
     },
     [persistDraftAt]
   );
 
   const submitAction = useCallback(
     async (payload: ActionPayload, snapshotModel: Record<string, unknown>) => {
+      const tracker = trackerRef.current;
       const wasDirty = dirty.current;
-      const seqAtSubmit = editSeqRef.current;
-      const snapshotRev = effectiveRevision;
-      pendingSubmitRef.current = { seqAtSubmit, targetRev: snapshotRev + 1, gen: generation };
+      const order = beginTrackedSubmit(tracker, pendingSubmitRef, editSeqRef.current, stateRevRef.current, generation);
       clearTimeout(timer.current);
       inflightAbort.current?.abort();
       try {
         await postAction(sessionId, payload);
-        pendingSubmitRef.current = null;
-        settlePostSuccess(snapshotRev + 1, editSeqRef.current !== seqAtSubmit, snapshotModel);
+        tracker.inFlight = Math.max(0, tracker.inFlight - 1);
+        if (tracker.inFlight === 0) pendingSubmitRef.current = null;
+        settlePostSuccess(order, snapshotModel);
       } catch {
-        pendingSubmitRef.current = null;
-        settlePostFailure(snapshotRev, wasDirty, editSeqRef.current !== seqAtSubmit, snapshotModel);
+        tracker.inFlight = Math.max(0, tracker.inFlight - 1);
+        if (tracker.inFlight === 0) pendingSubmitRef.current = null;
+        settlePostFailure(wasDirty, snapshotModel);
       }
     },
-    [effectiveRevision, generation, sessionId, settlePostFailure, settlePostSuccess]
+    [generation, sessionId, settlePostFailure, settlePostSuccess]
   );
 
-  return { dataModel, authoritativeBase, setAt, submitAction };
+  return { dataModel, baseModelRef, setAt, submitAction };
 }
 
 function evalContext(contextDef: Record<string, unknown> | undefined, dataModel: Record<string, unknown>) {
@@ -370,14 +532,14 @@ function buildActionPayload(
 
 export function A2uiSurface({ state, sessionId, serverDraft }: SurfaceProps) {
   const { t } = useI18n();
-  const { dataModel, authoritativeBase, setAt, submitAction } = useSurfaceDraft(state, sessionId, serverDraft);
+  const { dataModel, baseModelRef, setAt, submitAction } = useSurfaceDraft(state, sessionId, serverDraft);
 
   const dispatchAction = useCallback(
     (name: string, contextDef?: Record<string, unknown>, label?: string) => {
       const context = evalContext(contextDef, dataModel);
-      void submitAction(buildActionPayload(state, authoritativeBase, name, label, context, dataModel), dataModel);
+      void submitAction(buildActionPayload(state, baseModelRef.current, name, label, context, dataModel), dataModel);
     },
-    [authoritativeBase, dataModel, state, submitAction]
+    [baseModelRef, dataModel, state, submitAction]
   );
 
   const root = state.components.get('root');

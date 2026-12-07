@@ -78,13 +78,29 @@ function isKeepMarker(value: unknown): boolean {
   return isObject(value) && value.$a2uiKeep === 1;
 }
 
+function isSparseArrayPatch(value: unknown): value is { $a2uiArray: JsonObject } {
+  return isObject(value) && isObject(value.$a2uiArray) && Number.isInteger(value.$a2uiArray.length);
+}
+
 function sanitizeUnresolvedKeep(value: unknown): unknown {
   if (isKeepMarker(value)) return null;
+  if (isSparseArrayPatch(value)) return overlaySparseArray([], value.$a2uiArray);
   if (Array.isArray(value)) return value.map(item => sanitizeUnresolvedKeep(item));
   if (isObject(value)) {
     return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, sanitizeUnresolvedKeep(v)]));
   }
   return value;
+}
+
+function overlaySparseArray(base: readonly unknown[], spec: JsonObject): unknown[] {
+  const len = Math.max(0, Number(spec.length));
+  const out = Array.from({ length: len }, (_, idx) => (idx < base.length ? base[idx] : null));
+  for (const [k, v] of Object.entries(spec)) {
+    if (k === 'length' || !/^(0|[1-9]\d*)$/.test(k)) continue;
+    const idx = Number(k);
+    if (idx < len) out[idx] = overlayValue(idx < base.length ? base[idx] : undefined, v);
+  }
+  return out;
 }
 
 function overlayArray(base: readonly unknown[], patch: readonly unknown[]): unknown[] {
@@ -95,6 +111,9 @@ function overlayArray(base: readonly unknown[], patch: readonly unknown[]): unkn
 
 function overlayValue(previous: unknown, value: unknown): unknown {
   if (isKeepMarker(value)) return previous === undefined ? null : previous;
+  if (isSparseArrayPatch(value)) {
+    return overlaySparseArray(Array.isArray(previous) ? previous : [], value.$a2uiArray);
+  }
   if (isObject(previous) && isObject(value)) return overlayModel(previous, value);
   if (Array.isArray(value)) {
     return Array.isArray(previous) ? overlayArray(previous, value) : value.map(item => sanitizeUnresolvedKeep(item));
@@ -192,6 +211,7 @@ function sameSerialized(a: unknown, b: unknown): boolean {
 }
 
 function arrayPlaceholder(item: unknown): unknown {
+  if (isKeepMarker(item) || isSparseArrayPatch(item)) return KEEP_MARKER;
   if (isObject(item)) return {};
   return jsonBytes(item) <= 15 ? item : KEEP_MARKER;
 }
@@ -201,6 +221,9 @@ function diffValueAgainstBase(
   cur: unknown,
   inArray: boolean
 ): { changed: boolean; value: unknown } {
+  if (isKeepMarker(cur)) {
+    return { changed: false, value: inArray ? arrayPlaceholder(base) : undefined };
+  }
   if (sameSerialized(base, cur)) {
     return { changed: false, value: inArray ? arrayPlaceholder(cur) : undefined };
   }
@@ -221,6 +244,52 @@ function diffValueAgainstBase(
   return { changed: true, value: cur };
 }
 
+function isUnchangedSlot(item: unknown): boolean {
+  if (isKeepMarker(item)) return true;
+  return isObject(item) && !isSparseArrayPatch(item) && Object.keys(item).length === 0;
+}
+
+function compactSparseValue(value: unknown): unknown {
+  if (isKeepMarker(value)) return value;
+  if (Array.isArray(value)) {
+    const mapped = value.map(item => compactSparseValue(item));
+    const spec: JsonObject = { length: mapped.length };
+    for (const [idx, item] of mapped.entries()) {
+      if (!isUnchangedSlot(item)) spec[String(idx)] = item;
+    }
+    const sparse = { $a2uiArray: spec };
+    return jsonBytes(sparse) + 16 < jsonBytes(mapped) ? sparse : mapped;
+  }
+  if (isObject(value) && !isSparseArrayPatch(value)) {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, compactSparseValue(v)]));
+  }
+  return value;
+}
+
+function fitSparseArrayPatch(
+  spec: JsonObject,
+  maxBytes: number,
+  wrap: (node: JsonObject) => JsonObject,
+  leafLimit: number
+): JsonObject | undefined {
+  let nextSpec: JsonObject = { length: spec.length };
+  if (jsonBytes(wrap({ $a2uiArray: nextSpec })) > maxBytes) return undefined;
+  const entries = Object.entries(spec)
+    .filter(([k]) => k !== 'length')
+    .map(([key, value]) => ({ key, value, size: jsonBytes(value) }));
+  entries.sort((a, b) => a.size - b.size);
+  for (const { key, value } of entries) {
+    const fitted = fitPatchAny(value, maxBytes, child => wrap({ $a2uiArray: { ...nextSpec, [key]: child } }), leafLimit);
+    if (fitted === undefined) continue;
+    if (isObject(value) && !isKeepMarker(value) && !isSparseArrayPatch(value) && Object.keys(value).length > 0 && isObject(fitted) && Object.keys(fitted).length === 0) {
+      continue;
+    }
+    const candidate = { ...nextSpec, [key]: fitted };
+    if (jsonBytes(wrap({ $a2uiArray: candidate })) <= maxBytes) nextSpec = candidate;
+  }
+  return Object.keys(nextSpec).length > 1 || Object.keys(spec).length <= 1 ? { $a2uiArray: nextSpec } : undefined;
+}
+
 function diffModelAgainstBase(base: JsonObject, cur: JsonObject): JsonObject {
   const out: JsonObject = {};
   for (const [key, val] of Object.entries(cur)) {
@@ -232,55 +301,99 @@ function diffModelAgainstBase(base: JsonObject, cur: JsonObject): JsonObject {
   return out;
 }
 
-function fitPatchAny(
-  value: unknown,
-  maxBytes: number,
-  wrap: (node: unknown) => JsonObject,
-  leafLimit: number
-): unknown {
-  if (isObject(value)) return fitPatchRecord(value, maxBytes, wrap, leafLimit);
-  if (Array.isArray(value)) return fitPatchArray(value, maxBytes, wrap, leafLimit);
-  return jsonBytes(value) <= leafLimit ? value : undefined;
+function trimTrailingUnchanged(
+  items: readonly unknown[],
+  placeholders: unknown[],
+  changedMask: readonly boolean[]
+): unknown[] {
+  let end = placeholders.length;
+  while (end > 0 && !changedMask[end - 1] && isUnchangedSlot(items[end - 1])) {
+    end -= 1;
+  }
+  return placeholders.slice(0, end);
 }
 
 function fitPatchArray(
   items: readonly unknown[],
   maxBytes: number,
-  wrap: (node: unknown[]) => JsonObject,
-  leafLimit: number
-): unknown[] | undefined {
-  const out = items.map(item => arrayPlaceholder(item));
-  if (jsonBytes(wrap(out)) > maxBytes) return undefined;
-  const order = items.map((item, idx) => ({ item, idx, size: jsonBytes(item) }));
+  wrap: (node: unknown) => JsonObject,
+  leafLimit: number,
+  allowTailTrim = false
+): unknown | undefined {
+  const changedMask = items.map(item => !isUnchangedSlot(item));
+  let out = items.map(item => arrayPlaceholder(item));
+  let trimmed = false;
+  if (allowTailTrim && jsonBytes(wrap(out)) > maxBytes) {
+    out = trimTrailingUnchanged(items, out, changedMask);
+    trimmed = true;
+  }
+  if (jsonBytes(wrap(out)) > maxBytes) {
+    if (!allowTailTrim) return undefined;
+    const sparse = compactSparseValue(items);
+    return isSparseArrayPatch(sparse) ? fitSparseArrayPatch(sparse.$a2uiArray, maxBytes, wrap, leafLimit) : undefined;
+  }
+  const order = items
+    .slice(0, out.length)
+    .map((item, idx) => ({ item, idx, size: jsonBytes(item) }));
   order.sort((a, b) => a.size - b.size);
+  const placed = new Array<boolean>(out.length).fill(false);
   for (const { item, idx } of order) {
+    if (isUnchangedSlot(item)) continue;
     const nextItem = fitPatchAny(item, maxBytes, child => {
       const copy = [...out];
       copy[idx] = child;
       return wrap(copy);
-    }, leafLimit);
+    }, leafLimit, allowTailTrim);
     if (nextItem === undefined) continue;
-    const candidate = [...out];
+    let candidate = [...out];
     candidate[idx] = nextItem;
-    if (jsonBytes(wrap(candidate)) <= maxBytes) out[idx] = nextItem;
+    if (allowTailTrim && !trimmed && jsonBytes(wrap(candidate)) > maxBytes) {
+      const tempPlaced = [...placed];
+      tempPlaced[idx] = true;
+      candidate = trimTrailingUnchanged(items, candidate, tempPlaced);
+      if (idx < candidate.length && jsonBytes(wrap(candidate)) <= maxBytes) {
+        out = candidate;
+        placed[idx] = true;
+        trimmed = true;
+        continue;
+      }
+    }
+    if (idx < out.length && jsonBytes(wrap(candidate)) <= maxBytes) {
+      out = candidate;
+      placed[idx] = true;
+    }
   }
   return out;
+}
+
+function fitPatchAny(
+  value: unknown,
+  maxBytes: number,
+  wrap: (node: unknown) => JsonObject,
+  leafLimit: number,
+  allowTailTrim = false
+): unknown {
+  if (isSparseArrayPatch(value)) return fitSparseArrayPatch(value.$a2uiArray, maxBytes, wrap, leafLimit);
+  if (isObject(value)) return fitPatchRecord(value, maxBytes, wrap, leafLimit, allowTailTrim);
+  if (Array.isArray(value)) return fitPatchArray(value, maxBytes, wrap, leafLimit, allowTailTrim);
+  return jsonBytes(value) <= leafLimit ? value : undefined;
 }
 
 function fitPatchRecord(
   patch: JsonObject,
   maxBytes: number,
   wrap: (node: JsonObject) => JsonObject = node => node,
-  leafLimit = MAX_A2UI_DRAFT_BYTES
+  leafLimit = MAX_A2UI_DRAFT_BYTES,
+  allowTailTrim = false
 ): JsonObject {
   if (isKeepMarker(patch)) return patch;
   let next: JsonObject = {};
   const entries = Object.entries(patch).map(([key, value]) => ({ key, value, size: jsonBytes(value) }));
   entries.sort((a, b) => a.size - b.size);
   for (const { key, value } of entries) {
-    const fitted = fitPatchAny(value, maxBytes, child => wrap({ ...next, [key]: child }), leafLimit);
+    const fitted = fitPatchAny(value, maxBytes, child => wrap({ ...next, [key]: child }), leafLimit, allowTailTrim);
     if (fitted === undefined) continue;
-    if (isObject(value) && !isKeepMarker(value) && Object.keys(value).length > 0 && isObject(fitted) && Object.keys(fitted).length === 0) {
+    if (isObject(value) && !isKeepMarker(value) && !isSparseArrayPatch(value) && Object.keys(value).length > 0 && isObject(fitted) && Object.keys(fitted).length === 0) {
       continue;
     }
     const candidate = { ...next, [key]: fitted };
@@ -719,7 +832,7 @@ function boundAction(surfaceId: string, name: string, body: JsonObject): Validat
   if (body.truncated === true) payload.truncated = true;
   if (jsonBytes(payload) <= MAX_A2UI_SNAPSHOT_BYTES) return payload;
 
-  const fields = (['context', 'formState', 'dataModel'] as const).flatMap(key => {
+  const fields = (['formState', 'dataModel', 'context'] as const).flatMap(key => {
     const value = payload[key];
     return value === undefined ? [] : [{ key, value, size: jsonBytes(value) }];
   });
@@ -728,12 +841,22 @@ function boundAction(surfaceId: string, name: string, body: JsonObject): Validat
   let remaining = MAX_A2UI_SNAPSHOT_BYTES - bytes(JSON.stringify(payload));
   if (remaining < 0) throw new A2uiActionValidationError('action identifiers and label exceed the snapshot limit');
 
-  fields.sort((a, b) => a.size - b.size);
   for (const [index, { key, value }] of fields.entries()) {
-    const budget = 2 + Math.floor(remaining / (fields.length - index));
-    const json = fitJson(value, budget, bytes, 0, '\u200c…') ?? '{}';
-    payload[key] = JSON.parse(json);
-    remaining -= bytes(json) - 2;
+    let reserveLater = 0;
+    for (let j = index + 1; j < fields.length; j += 1) {
+      reserveLater += Math.max(0, Math.min(64, fields[j]!.size - 2));
+    }
+    const budget = Math.max(2, 2 + remaining - reserveLater);
+    if (key === 'formState' || key === 'dataModel') {
+      const fitted = fitPatchRecord(value, budget, node => node, budget, true);
+      const json = JSON.stringify(fitted);
+      payload[key] = JSON.parse(json);
+      remaining -= bytes(json) - 2;
+    } else {
+      const json = fitJson(value, budget, bytes, 0, '\u200c…') ?? '{}';
+      payload[key] = JSON.parse(json);
+      remaining -= bytes(json) - 2;
+    }
   }
   return payload;
 }
@@ -780,14 +903,25 @@ function prepareWireActionBody(
   stored: PersistedA2uiSurface | undefined
 ): JsonObject {
   const wireBody: JsonObject = actionGen > 0 ? { ...body, generation: actionGen } : body;
-  if (!stored || jsonBytes(wireBody) <= MAX_A2UI_SNAPSHOT_BYTES) return wireBody;
+  if (jsonBytes(wireBody) <= MAX_A2UI_SNAPSHOT_BYTES) return wireBody;
+  const base = stored?.dataModel ?? {};
   const nextWire: JsonObject = { ...wireBody };
+  let resolvedForm: JsonObject | undefined;
+  let formDiff: JsonObject | undefined;
   if (isObject(body.formState)) {
-    nextWire.formState = diffModelAgainstBase(stored.dataModel, body.formState);
+    resolvedForm = overlayModel(base, body.formState);
+    formDiff = stored ? diffModelAgainstBase(base, resolvedForm) : body.formState;
+    nextWire.formState = formDiff;
   }
   if (isObject(body.dataModel)) {
-    nextWire.dataModel = diffModelAgainstBase(stored.dataModel, body.dataModel);
+    const resolvedData = overlayModel(base, body.dataModel);
+    nextWire.dataModel = stored ? diffModelAgainstBase(base, resolvedData) : body.dataModel;
+    if (formDiff && jsonBytes(nextWire) > MAX_A2UI_SNAPSHOT_BYTES) {
+      const afterForm = stored ? overlayModel(base, formDiff) : resolvedForm!;
+      nextWire.dataModel = diffModelAgainstBase(afterForm, resolvedData);
+    }
   }
+  if (stored && jsonBytes(nextWire) > jsonBytes(wireBody)) return wireBody;
   return nextWire;
 }
 
@@ -883,6 +1017,32 @@ function describeComponent(component: A2uiComponent): string {
   return details.length === 0 ? description : `${description}(${details.join(', ')})`;
 }
 
+function fitSurfaceSnapshotEntry(
+  components: string[],
+  dataModel: JsonObject,
+  valuesBudget: number,
+  rawOutlineLen: number,
+  rawDataLen: number,
+  minOutlineNeed: number
+): { outline: string; data: string } | undefined {
+  const hasComponents = components.length > 0;
+  const hasData = Object.keys(dataModel).length > 0;
+  let outlineBudget = !hasComponents
+    ? 2
+    : !hasData
+      ? valuesBudget - 2
+      : Math.max(minOutlineNeed, Math.min(rawOutlineLen, Math.floor(valuesBudget / 2)));
+  if (hasComponents && rawDataLen < valuesBudget - outlineBudget) {
+    outlineBudget = Math.min(valuesBudget - Math.max(2, rawDataLen), rawOutlineLen);
+  }
+  const outline = fitJson(components, Math.max(2, outlineBudget), chars) ?? '[]';
+  const data = fitJson(dataModel, Math.max(2, valuesBudget - outline.length), chars) ?? '{}';
+  if ((hasComponents && (outline === '[]' || outline === '[""]')) || (hasData && data === '{}')) {
+    return undefined;
+  }
+  return { outline, data };
+}
+
 function describeSnapshot(
   surfaces: PersistedA2uiSurface[],
   maxChars: number
@@ -893,15 +1053,42 @@ function describeSnapshot(
   for (const [index, surface] of surfaces.entries()) {
     const prefix = `\n- surfaceId=${JSON.stringify(surface.surfaceId)} catalogId=${JSON.stringify(surface.catalogId)} components=`;
     const dataLabel = ' dataModel=';
-    const remaining = maxChars - text.length;
-    const minLength = prefix.length + dataLabel.length + '[]{}'.length;
-    if (minLength > remaining) continue;
-    const allowance = Math.max(minLength, Math.floor(remaining / (surfaces.length - index)));
-    const valuesBudget = allowance - prefix.length - dataLabel.length;
+    const hasTail = index + 1 < surfaces.length;
+    const tailReserve = hasTail ? '\n…'.length : 0;
+    const remaining = maxChars - text.length - tailReserve;
     const components = Object.values(surface.components).map(describeComponent);
-    const outline = fitJson(components, Math.max(2, Math.floor(valuesBudget / 2)), chars) ?? '[]';
-    const data = fitJson(surface.dataModel, valuesBudget - outline.length, chars) ?? '{}';
-    text += prefix + outline + dataLabel + data;
+    const hasComponents = components.length > 0;
+    const hasData = Object.keys(surface.dataModel).length > 0;
+    const rawOutlineLen = rawMeasuredSize(components, chars);
+    const rawDataLen = rawMeasuredSize(surface.dataModel, chars);
+    const minOutlineNeed = hasComponents ? Math.min(rawOutlineLen, 96) : 2;
+    const minDataNeed = hasData ? Math.min(rawDataLen, 96) : 2;
+    const minUsefulLength = prefix.length + dataLabel.length + minOutlineNeed + minDataNeed;
+    if (minUsefulLength > remaining) continue;
+    const fairShare = Math.floor((maxChars - text.length) / (surfaces.length - index));
+    const allowance = Math.min(remaining, Math.max(minUsefulLength, fairShare));
+    const overhead = prefix.length + dataLabel.length;
+    let fitted = fitSurfaceSnapshotEntry(
+      components,
+      surface.dataModel,
+      allowance - overhead,
+      rawOutlineLen,
+      rawDataLen,
+      minOutlineNeed
+    );
+    if (!fitted && remaining > allowance) {
+      const expanded = Math.min(remaining, Math.max(allowance * 2, overhead + 512));
+      fitted = fitSurfaceSnapshotEntry(
+        components,
+        surface.dataModel,
+        expanded - overhead,
+        rawOutlineLen,
+        rawDataLen,
+        minOutlineNeed
+      );
+    }
+    if (!fitted) continue;
+    text += prefix + fitted.outline + dataLabel + fitted.data;
     projected.add(surface.surfaceId);
   }
   if (projected.size < surfaces.length && text.length + '\n…'.length <= maxChars) text += '\n…';

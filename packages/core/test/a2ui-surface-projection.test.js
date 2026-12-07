@@ -541,3 +541,116 @@ test('first snapshot replay orders tool-pruned replacements by source sequence i
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('24 active surfaces under 4800-char snapshot budget never project empty shells and keep unprojected render calls intact [AC:a2ui-drafts-snapshots-charts#AC-3]', () => {
+  const count = 24;
+  const envelopes = [];
+  const history = [];
+  let seq = 1;
+  for (let i = 0; i < count; i += 1) {
+    const sid = `card-dashboard-surface-${String(i).padStart(2, '0')}`;
+    const envList = [
+      create(sid, true),
+      {
+        version: 'v0.9',
+        updateComponents: {
+          surfaceId: sid,
+          components: [
+            { id: 'root', component: 'Column', children: ['hdr', 'tbl', 'btn'] },
+            { id: 'hdr', component: 'Text', text: `Metric Card ${i}` },
+            { id: 'tbl', component: 'Table', columns: ['region', 'revenue', 'status'] },
+            button
+          ]
+        }
+      },
+      {
+        version: 'v0.9',
+        updateDataModel: {
+          surfaceId: sid,
+          value: {
+            region: `APAC-${i}`,
+            revenue: 10000 + i * 250,
+            notes: `Quarterly performance summary for surface ${i} with active details`
+          }
+        }
+      }
+    ];
+    envelopes.push(...envList);
+    history.push(
+      {
+        id: `a-${i}`,
+        sessionId: 's',
+        seq: seq++,
+        role: 'assistant',
+        parts: [{ type: 'tool_call', toolCallId: `tc-${i}`, name: 'a2ui_render', input: { surfaceId: sid, catalogId: catalog, messages: envList } }],
+        createdAt: ''
+      },
+      {
+        id: `t-${i}`,
+        sessionId: 's',
+        seq: seq++,
+        role: 'tool',
+        parts: [{ type: 'tool_result', toolCallId: `tc-${i}`, name: 'a2ui_render', content: 'ok', ok: true }],
+        createdAt: ''
+      }
+    );
+  }
+  history.push(user(seq++, 'summarize all 24 active surfaces'));
+  const meta24 = applyA2uiEnvelopesToSessionMetadata({}, envelopes);
+  const projected = projectA2uiMessagesForModel({ id: 's', metadata: meta24 }, history);
+  const finalUserText = lastText(projected.at(-1));
+  const snapshotIdx = finalUserText.indexOf('[Active A2UI surfaces]');
+  assert.ok(snapshotIdx >= 0);
+  const snapshotBlock = finalUserText.slice(snapshotIdx);
+  assert.ok(snapshotBlock.length <= 4800, `snapshot length ${snapshotBlock.length} > 4800`);
+
+  const projectedIds = new Set();
+  for (const line of snapshotBlock.split('\n').slice(1)) {
+    if (line === '…' || !line.startsWith('- surfaceId=')) continue;
+    assert.equal(line.includes('components=[]'), false, `empty components projected: ${line}`);
+    assert.equal(line.includes('dataModel={}'), false, `empty dataModel projected: ${line}`);
+    const match = /surfaceId="([^"]+)"/.exec(line);
+    assert.ok(match);
+    projectedIds.add(match[1]);
+  }
+  assert.ok(projectedIds.size >= 8, `expected multiple cards projected, got ${projectedIds.size}`);
+
+  for (let i = 0; i < count; i += 1) {
+    const sid = `card-dashboard-surface-${String(i).padStart(2, '0')}`;
+    const callMsg = projected[i * 2];
+    const callPart = callMsg.parts[0];
+    if (projectedIds.has(sid)) {
+      assert.equal(typeof callPart.input._compacted, 'string');
+    } else {
+      assert.equal(callPart.input._compacted, undefined, `unprojected active surface ${sid} lost its a2ui_render structure`);
+      assert.ok(Array.isArray(callPart.input.messages) && callPart.input.messages.length === 3);
+    }
+  }
+});
+
+test('action snapshot over 8 KiB preserves 3800-char nested matrix cell on both server and wire payload [AC:a2ui-drafts-snapshots-charts#AC-2]', () => {
+  const initMatrix = [
+    ['old', 'keep-0-1'],
+    ['keep-1-0', 'keep-1-1']
+  ];
+  const submitted3800 = 'M'.repeat(3800);
+  const meta = applyA2uiEnvelopesToSessionMetadata({}, [
+    create(surfaceId, true),
+    components(button),
+    data({ matrix: initMatrix })
+  ]);
+  const res = validateAndBoundA2uiAction({
+    session: { id: 's', mode: 'chat', status: 'idle', agentId: 'general', title: 't', createdAt: '', updatedAt: '', metadata: meta },
+    messages: [],
+    body: {
+      surfaceId,
+      name: 'sales.save',
+      context: { extraContext: 'C'.repeat(5000) },
+      formState: { matrix: [[submitted3800, 'keep-0-1'], ['keep-1-0', 'X'.repeat(17_000)]] },
+      dataModel: { matrix: [[submitted3800, 'keep-0-1'], ['keep-1-0', 'X'.repeat(17_000)]] }
+    }
+  });
+  assert.equal(Buffer.byteLength(JSON.stringify(res.payload)), Buffer.byteLength(JSON.stringify(res.payload)) <= 8192 ? Buffer.byteLength(JSON.stringify(res.payload)) : -1);
+  assert.equal(res.nextMetadata.a2uiSurfaces[surfaceId].dataModel.matrix[0][0], submitted3800);
+  assert.equal(res.payload.formState.matrix[0][0], submitted3800);
+});

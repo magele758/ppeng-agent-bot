@@ -613,3 +613,172 @@ test('svg geometry stays finite for zero, single-point, and flat series [AC:a2ui
   assert.deepEqual(combMatrix[0]?.[0], { label: 'old-0-0', qty: 1 });
   assert.deepEqual(combMatrix[0]?.[1], { label: 'replaced-0-1', qty: 9 });
 });
+
+test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive width [AC:a2ui-drafts-snapshots-charts#AC-1] [AC:a2ui-drafts-snapshots-charts#AC-2] [AC:a2ui-drafts-snapshots-charts#AC-4]', async () => {
+  const ctxMod = loadFile(path.join(here, '../SurfaceContext.tsx'));
+  const draftMod = loadFile(path.join(here, '../draft-storage.ts')) as {
+    readLocalA2uiDraft: (sid: string, surf: string) => unknown;
+    resolveSurfaceDataModel: (base: Record<string, unknown>, rev: number, local?: unknown) => Record<string, unknown>;
+  };
+  const buildSurfaceContext = ctxMod.buildSurfaceContext as (msgs: unknown[]) => {
+    states: Map<string, { dataRevision: number; dataModel: Record<string, unknown> }>;
+  };
+
+  // 65,601 non-zero bars render every formatted <rect> with positive non-zero width and right edge <= 344.00
+  const htmlDense = paint(
+    React.createElement(
+      ChartCard,
+      surfaceProps(
+        {
+          component: 'ChartCard',
+          kind: 'bar',
+          data: Array.from({ length: 65_601 }, (_, idx) => ({ label: `K${idx}`, value: (idx % 5) + 1 }))
+        },
+        {},
+        () => {}
+      )
+    )
+  ).html;
+  const rects = [...htmlDense.matchAll(/<rect x="([0-9.]+)" y="[0-9.]+" width="([0-9.]+)"/g)];
+  assert.equal(rects.length, 65_601);
+  for (const m of rects) {
+    const rx = Number(m[1]);
+    const rw = Number(m[2]);
+    assert.ok(rw > 0, `expected width > 0 for 65601 bars, got ${rw}`);
+    assert.ok(rx >= 32 && rx + rw <= 344.000001, `out of bounds rect x=${rx} w=${rw}`);
+  }
+
+  // >8 KiB action snapshot wire replay preserves 3800-char submitted value in nested matrix instead of reverting to 'old'
+  const coreMod = await import('../../../../../packages/core/dist/a2ui/surface-state.js');
+  const submitted3800 = 'Z'.repeat(3800);
+  const over8kMeta = coreMod.applyA2uiEnvelopesToSessionMetadata({}, [
+    { version: 'v0.9', createSurface: { surfaceId: 'm8k', catalogId: 'cat', sendDataModel: true } },
+    {
+      version: 'v0.9',
+      updateComponents: {
+        surfaceId: 'm8k',
+        components: [{ id: 'btn', component: 'Button', action: { event: { name: 'm8k.save' } } }]
+      }
+    },
+    { version: 'v0.9', updateDataModel: { surfaceId: 'm8k', value: { matrix: [['old', 'keep1'], ['keep2', 'keep3']] } } }
+  ]);
+  const over8kValidated = coreMod.validateAndBoundA2uiAction({
+    session: { id: 's', mode: 'chat', status: 'idle', agentId: 'general', title: 't', createdAt: '', updatedAt: '', metadata: over8kMeta },
+    messages: [],
+    body: {
+      surfaceId: 'm8k',
+      name: 'm8k.save',
+      context: { blob: 'C'.repeat(5000) },
+      formState: { matrix: [[submitted3800, 'keep1'], ['keep2', 'Y'.repeat(17_000)]] },
+      dataModel: { matrix: [[submitted3800, 'keep1'], ['keep2', 'Y'.repeat(17_000)]] }
+    }
+  });
+  assert.equal(over8kValidated.nextMetadata.a2uiSurfaces.m8k.dataModel.matrix[0][0], submitted3800);
+  const replayedOver8k = buildSurfaceContext([
+    {
+      role: 'tool',
+      parts: [{
+        type: 'surface_update',
+        surfaceId: 'm8k',
+        messages: [
+          { version: 'v0.9', createSurface: { surfaceId: 'm8k', catalogId: 'cat', sendDataModel: true } },
+          { version: 'v0.9', updateDataModel: { surfaceId: 'm8k', value: { matrix: [['old', 'keep1'], ['keep2', 'keep3']] } } }
+        ]
+      }]
+    },
+    {
+      role: 'user',
+      parts: [{ type: 'text', text: `[a2ui:action m8k.save] ${JSON.stringify(over8kValidated.payload)}` }]
+    }
+  ]);
+  assert.equal((replayedOver8k.states.get('m8k')?.dataModel?.matrix as string[][])[0]?.[0], submitted3800);
+
+  // Concurrent double action submits advance client revision 1 -> 2 -> 3 and write local draft during POST wait
+  const surfaceMod = loadFile(path.join(here, '../A2uiSurface.tsx'));
+  const storage = new Map<string, string>();
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: {
+      getItem: (k: string) => storage.get(k) ?? null,
+      setItem: (k: string, v: string) => void storage.set(k, v),
+      removeItem: (k: string) => void storage.delete(k)
+    },
+    configurable: true
+  });
+  try {
+    const createDraftTracker = surfaceMod.createDraftTracker as (rev: number) => {
+      settledRev: number;
+      inFlight: number;
+      lastSubmitSeq: number;
+      submitOrder: number;
+      latestSettledOrder: number;
+    };
+    const beginTrackedSubmit = surfaceMod.beginTrackedSubmit as (
+      t: ReturnType<typeof createDraftTracker>,
+      p: { current: unknown },
+      seq: number,
+      stateRev: number,
+      gen: number
+    ) => number;
+    const recordSettledModel = surfaceMod.recordSettledModel as (
+      t: ReturnType<typeof createDraftTracker>,
+      order: number,
+      nextRev: number,
+      gen: number,
+      snap: Record<string, unknown>,
+      subRef: { current: unknown },
+      baseRef: { current: Record<string, unknown> }
+    ) => void;
+    const syncDraftOnModelChange = surfaceMod.syncDraftOnModelChange as (
+      isDirty: boolean,
+      inFlight: number,
+      meta: { sessionId: string; surfaceId: string; generation: number },
+      rev: number,
+      dataModel: Record<string, unknown>,
+      baseModel: Record<string, unknown>,
+      timer: { current: ReturnType<typeof setTimeout> | undefined },
+      abortRef: { current: AbortController | undefined }
+    ) => void;
+
+    const tracker = createDraftTracker(1);
+    const pendingRef: { current: unknown } = { current: null };
+    const submittedRef: { current: unknown } = { current: null };
+    const baseRef = { current: { note: 'v1' } };
+    const timerRef: { current: ReturnType<typeof setTimeout> | undefined } = { current: undefined };
+    const abortRef: { current: AbortController | undefined } = { current: undefined };
+    const meta = { sessionId: 'sess-c', surfaceId: 'surf-c', generation: 0 };
+
+    const order1 = beginTrackedSubmit(tracker, pendingRef, 1, 1, 0);
+    const order2 = beginTrackedSubmit(tracker, pendingRef, 1, 1, 0);
+    assert.equal(tracker.inFlight, 2);
+
+    // Input typed while POSTs are still waiting writes local draft immediately without scheduling premature server PUT
+    syncDraftOnModelChange(true, tracker.inFlight, meta, tracker.settledRev, { note: 'typed-in-flight' }, baseRef.current, timerRef, abortRef);
+    assert.deepEqual(draftMod.readLocalA2uiDraft('sess-c', 'surf-c'), {
+      dataRevision: 1,
+      dataModel: { note: 'typed-in-flight' }
+    });
+    assert.equal(timerRef.current, undefined);
+
+    // Both concurrent POSTs resolve before history refresh (stateRev still 1): client advances 1 -> 2 -> 3
+    tracker.inFlight -= 1;
+    const revAfterFirst = Math.max(tracker.settledRev, 1) + 1;
+    tracker.settledRev = revAfterFirst;
+    recordSettledModel(tracker, order1, revAfterFirst, 0, { note: 'sub1' }, submittedRef, baseRef);
+
+    tracker.inFlight -= 1;
+    pendingRef.current = null;
+    const revAfterSecond = Math.max(tracker.settledRev, 1) + 1;
+    tracker.settledRev = revAfterSecond;
+    recordSettledModel(tracker, order2, revAfterSecond, 0, { note: 'sub2' }, submittedRef, baseRef);
+    assert.equal(tracker.settledRev, 3);
+
+    // Unsubmitted draft typed after both concurrent POSTs writes at revision 3 and survives refresh against server rev 3
+    syncDraftOnModelChange(true, tracker.inFlight, meta, tracker.settledRev, { note: 'draft-at-v3' }, baseRef.current, timerRef, abortRef);
+    if (timerRef.current) clearTimeout(timerRef.current);
+    const localV3 = draftMod.readLocalA2uiDraft('sess-c', 'surf-c');
+    assert.deepEqual(localV3, { dataRevision: 3, dataModel: { note: 'draft-at-v3' } });
+    assert.deepEqual(draftMod.resolveSurfaceDataModel({ note: 'sub2' }, 3, localV3), { note: 'draft-at-v3' });
+  } finally {
+    Reflect.deleteProperty(globalThis, 'localStorage');
+  }
+});
