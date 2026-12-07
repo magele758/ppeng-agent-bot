@@ -526,11 +526,20 @@ function BarAxis({ points }: { points: ChartPoint[] }) {
   );
 }
 
+function fmtBarRect(x: number, width: number): { x: string; width: string } {
+  const maxRight = CHART_LAYOUT.barLeft + CHART_LAYOUT.barPlotWidth;
+  const xClamped = Math.max(CHART_LAYOUT.barLeft, Math.min(maxRight, Math.floor(x * 100) / 100));
+  const maxWidth = Math.max(0, Math.round((maxRight - xClamped) * 100) / 100);
+  const wClamped = Math.max(0, Math.min(Math.round(width * 100) / 100, maxWidth));
+  return { x: fmt(xClamped), width: fmt(wClamped) };
+}
+
 function BarShape({ bar }: { bar: BarGeom }) {
+  const rect = fmtBarRect(bar.x, bar.width);
   return (
     <g className="a2ui-chart__bar">
       <title>{`${bar.label} ${bar.valueText}`}</title>
-      <rect x={fmt(bar.x)} y={fmt(bar.y)} width={fmt(bar.width)} height={fmt(bar.height)} fill={bar.color} rx="3" />
+      <rect x={rect.x} y={fmt(bar.y)} width={rect.width} height={fmt(bar.height)} fill={bar.color} rx="3" />
       <text className="a2ui-chart__value" x={fmt(bar.valueX)} y={fmt(bar.valueY)} textAnchor="middle">{bar.valueText}</text>
       <text className="a2ui-chart__label" x={fmt(bar.labelX)} y="168" textAnchor="middle">{bar.label}</text>
     </g>

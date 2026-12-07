@@ -199,6 +199,9 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
   stateRevRef.current = dataRevision;
   const submittedRef = useRef<{ rev: number; gen: number; model: Record<string, unknown> } | null>(null);
   const pendingSubmitRef = useRef<PendingSubmit | null>(null);
+  const authoritativeBase = pickBaseModel(state, submittedRef.current, fetchedSurface).base;
+  const baseModelRef = useRef(authoritativeBase);
+  baseModelRef.current = authoritativeBase;
   const [dataModel, setDataModel] = useState(() => resolveFor(sessionId, state, activeServerDraft, null));
   const userEditedModelRef = useRef(dataModel);
   const editSeqRef = useRef(0);
@@ -236,7 +239,7 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
   useEffect(() => {
     if (!dirty.current || pendingSubmitRef.current) return;
     writeLocalA2uiDraft(sessionId, surfaceId, effectiveRevision, dataModel, generation);
-    const payload = draftPayload(surfaceId, effectiveRevision, generation, dataModel, state.dataModel);
+    const payload = draftPayload(surfaceId, effectiveRevision, generation, dataModel, baseModelRef.current);
     timer.current = scheduleDraftPut(timer.current, inflightAbort, sessionId, payload);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dataModel]);
@@ -262,10 +265,10 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
   const persistDraftAt = useCallback(
     (rev: number, model: Record<string, unknown>) => {
       writeLocalA2uiDraft(sessionId, surfaceId, rev, model, generation);
-      const payload = draftPayload(surfaceId, rev, generation, model, state.dataModel);
+      const payload = draftPayload(surfaceId, rev, generation, model, baseModelRef.current);
       timer.current = scheduleDraftPut(timer.current, inflightAbort, sessionId, payload);
     },
-    [generation, sessionId, state.dataModel, surfaceId]
+    [generation, sessionId, surfaceId]
   );
 
   const settlePostSuccess = useCallback(
@@ -316,7 +319,7 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
     [effectiveRevision, generation, sessionId, settlePostFailure, settlePostSuccess]
   );
 
-  return { dataModel, setAt, submitAction };
+  return { dataModel, authoritativeBase, setAt, submitAction };
 }
 
 function evalContext(contextDef: Record<string, unknown> | undefined, dataModel: Record<string, unknown>) {
@@ -346,6 +349,7 @@ function dataModelField(
 
 function buildActionPayload(
   state: SurfaceState,
+  baseModel: Record<string, unknown>,
   name: string,
   label: string | undefined,
   context: Record<string, unknown>,
@@ -357,21 +361,21 @@ function buildActionPayload(
     ...(label ? { label } : {}),
     generation: state.generation ?? 0,
     context,
-    ...formStateField(dataModel, state.dataModel),
-    ...dataModelField(state.sendDataModel, dataModel, state.dataModel)
+    ...formStateField(dataModel, baseModel),
+    ...dataModelField(state.sendDataModel, dataModel, baseModel)
   };
 }
 
 export function A2uiSurface({ state, sessionId, serverDraft }: SurfaceProps) {
   const { t } = useI18n();
-  const { dataModel, setAt, submitAction } = useSurfaceDraft(state, sessionId, serverDraft);
+  const { dataModel, authoritativeBase, setAt, submitAction } = useSurfaceDraft(state, sessionId, serverDraft);
 
   const dispatchAction = useCallback(
     (name: string, contextDef?: Record<string, unknown>, label?: string) => {
       const context = evalContext(contextDef, dataModel);
-      void submitAction(buildActionPayload(state, name, label, context, dataModel), dataModel);
+      void submitAction(buildActionPayload(state, authoritativeBase, name, label, context, dataModel), dataModel);
     },
-    [dataModel, state, submitAction]
+    [authoritativeBase, dataModel, state, submitAction]
   );
 
   const root = state.components.get('root');

@@ -445,6 +445,45 @@ test('unknown or evicted surface fails closed once session has A2UI history and 
   assert.equal(twoFieldEdit.payload.dataModel.rows[1].status, 'approved');
   const twoFieldProj = projectA2uiMessagesForModel({ metadata: twoFieldEdit.nextMetadata }, [user(1, 'check')]);
   assert.match(lastText(twoFieldProj[0]), /"status":"approved"/);
+
+  // Editing 1 cell in row 100 of a 2D matrix with keep markers preserves unchanged earlier rows and sibling cells
+  const baseMatrix = Array.from({ length: 100 }, (_, r) => [
+    `row-${r}-col-0-unchanged-long-cell`,
+    `row-${r}-col-1-unchanged-long-cell`
+  ]);
+  const matMeta = applyA2uiEnvelopesToSessionMetadata({}, [
+    create(),
+    components(button),
+    data({ matrix: baseMatrix })
+  ]);
+  const matrixFormPatch = {
+    matrix: baseMatrix.map((_, r) => (r === 99 ? [{ $a2uiKeep: 1 }, 'EDITED-R99-C1'] : { $a2uiKeep: 1 }))
+  };
+  const matRes = validateAndBoundA2uiAction({
+    session: { id: 's', mode: 'chat', status: 'idle', agentId: 'general', title: 't', createdAt: '', updatedAt: '', metadata: matMeta },
+    messages: [],
+    body: { surfaceId, name: 'sales.save', formState: matrixFormPatch }
+  });
+  const savedMatrix = matRes.nextMetadata.a2uiSurfaces[surfaceId].dataModel.matrix;
+  assert.equal(savedMatrix.length, 100);
+  assert.deepEqual(savedMatrix[0], ['row-0-col-0-unchanged-long-cell', 'row-0-col-1-unchanged-long-cell']);
+  assert.deepEqual(savedMatrix[99], ['row-99-col-0-unchanged-long-cell', 'EDITED-R99-C1']);
+
+  // Pre-creation revision-1 speculative draft is cleared when the surface is first created
+  const preCreatedDraft = recordSessionA2uiDraft({}, {
+    surfaceId: 'fresh-surf',
+    dataRevision: 1,
+    dataModel: { fields: { owner: 'speculative-before-create' } }
+  });
+  const afterFirstCreate = applyA2uiEnvelopesToSessionMetadata(preCreatedDraft, [
+    create('fresh-surf'),
+    { version: 'v0.9', updateDataModel: { surfaceId: 'fresh-surf', value: { fields: { owner: 'authoritative-rev1' } } } }
+  ]);
+  assert.equal(afterFirstCreate.a2uiDrafts?.['fresh-surf'], undefined);
+  assert.equal(
+    foldSessionA2uiSurfaces({ id: 's', metadata: afterFirstCreate }, []).get('fresh-surf').dataModel.fields.owner,
+    'authoritative-rev1'
+  );
 });
 
 test('first snapshot replay orders tool-pruned replacements by source sequence in SQLite [AC:a2ui-drafts-snapshots-charts#AC-2]', async () => {

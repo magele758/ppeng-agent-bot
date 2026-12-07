@@ -156,13 +156,40 @@ function optionalInt(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isInteger(value) ? value : undefined;
 }
 
+function mergePatchArray(prev: unknown[], next: unknown[]): unknown[] {
+  return next.map((item, idx) => (idx < prev.length ? mergePatchValue(prev[idx], item) : item));
+}
+
+function mergePatchObj(prev: unknown, val: Record<string, unknown>): unknown {
+  if (isKeepMarker(val)) return prev === undefined ? val : prev;
+  return isPlainObj(prev) ? mergeActionPatches(prev, val) : val;
+}
+
+function mergePatchValue(prev: unknown, val: unknown): unknown {
+  if (isPlainObj(val)) return mergePatchObj(prev, val);
+  if (Array.isArray(val) && Array.isArray(prev)) return mergePatchArray(prev, val);
+  return val;
+}
+
+function mergeActionPatches(
+  basePatch: Record<string, unknown>,
+  overridePatch: Record<string, unknown>
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...basePatch };
+  for (const [key, val] of Object.entries(overridePatch)) {
+    const prev = Object.hasOwn(basePatch, key) ? basePatch[key] : undefined;
+    out[key] = mergePatchValue(prev, val);
+  }
+  return out;
+}
+
 function buildActionModelPatch(
   surfaceId: string,
   payload: Record<string, unknown>
 ): { surfaceId: string; generation?: number; truncated: boolean; patch: Record<string, unknown> } {
   const truncated = payload.truncated === true;
   const generation = optionalInt(payload.generation);
-  const combined = overlayA2uiRecords(asRecord(payload.dataModel), asRecord(payload.formState));
+  const combined = mergeActionPatches(asRecord(payload.dataModel), asRecord(payload.formState));
   return {
     surfaceId,
     ...(generation !== undefined ? { generation } : {}),

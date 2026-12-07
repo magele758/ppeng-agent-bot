@@ -366,7 +366,7 @@ function applyEnvelope(state: SurfaceState, envelope: A2uiMessage, seq?: number)
     const { catalogId, sendDataModel } = envelope.createSurface;
     const wasClosed = state.closed.delete(surfaceId);
     const hadPrior = wasClosed || Boolean(previous) || state.generations.has(surfaceId);
-    if (hadPrior) state.drafts.delete(surfaceId);
+    state.drafts.delete(surfaceId);
     const prevGen = previous?.generation ?? state.generations.get(surfaceId) ?? 0;
     const generation = hadPrior ? prevGen + 1 : 0;
     putRecent(state.generations, surfaceId, generation, MAX_CLOSED_SURFACES);
@@ -796,7 +796,9 @@ function computeNextStoredSurfaceModel(
   body: JsonObject
 ): JsonObject {
   if (!isObject(body.dataModel) && !isObject(body.formState)) return stored.dataModel;
-  const combined = overlayModel(objectOrEmpty(body.dataModel), objectOrEmpty(body.formState));
+  let combined = stored.dataModel;
+  if (isObject(body.dataModel)) combined = overlayModel(combined, body.dataModel);
+  if (isObject(body.formState)) combined = overlayModel(combined, body.formState);
   const rawCombined = diffModelAgainstBase(stored.dataModel, combined);
   const fittedPatch = fitPatchRecord(rawCombined, MAX_A2UI_DRAFT_BYTES, node => node, MAX_A2UI_DRAFT_BYTES);
   return JSON.parse(JSON.stringify(overlayModel(stored.dataModel, fittedPatch)));

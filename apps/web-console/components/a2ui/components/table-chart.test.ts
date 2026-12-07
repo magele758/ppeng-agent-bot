@@ -40,6 +40,25 @@ function resolveFile(spec: string, fromFile: string): string {
   return hit;
 }
 
+function resolveMockModule(id: string): unknown {
+  if (id === 'react') return React;
+  if (id === 'react/jsx-runtime') return trackedJsx;
+  if (id === '@/lib/i18n') {
+    return {
+      useI18n: () => ({
+        t: (key: string, vars?: Record<string, string | number>) => translate(pack, key, vars)
+      })
+    };
+  }
+  return undefined;
+}
+
+function resolveRelativeOrExternal(id: string, file: string): unknown {
+  if (id.startsWith('@/')) return loadFile(resolveFile(path.join(here, '../../..', id.slice(2)), file));
+  if (id.startsWith('.')) return loadFile(resolveFile(id, file));
+  return localRequire(id);
+}
+
 function loadFile(file: string): Record<string, unknown> {
   const cached = cache.get(file);
   if (cached) return cached;
@@ -55,18 +74,8 @@ function loadFile(file: string): Record<string, unknown> {
   const mod = { exports: {} as Record<string, unknown> };
   cache.set(file, mod.exports);
   const req = (id: string) => {
-    if (id === 'react') return React;
-    if (id === 'react/jsx-runtime') return trackedJsx;
-    if (id === '@/lib/i18n') {
-      return {
-        useI18n: () => ({
-          t: (key: string, vars?: Record<string, string | number>) => translate(pack, key, vars)
-        })
-      };
-    }
-    if (id.startsWith('@/')) return loadFile(resolveFile(path.join(here, '../../..', id.slice(2)), file));
-    if (id.startsWith('.')) return loadFile(resolveFile(id, file));
-    return localRequire(id);
+    const mocked = resolveMockModule(id);
+    return mocked !== undefined ? mocked : resolveRelativeOrExternal(id, file);
   };
   new Function('require', 'module', 'exports', compiled)(req, mod, mod.exports);
   return mod.exports;
@@ -509,4 +518,61 @@ test('svg geometry stays finite for zero, single-point, and flat series [AC:a2ui
     items: ['keep-alpha-long-item-12345', 'keep-beta-long-item-12345', null]
   });
   assert.ok(!JSON.stringify(restoredResized).includes('$a2uiKeep'));
+
+  // 2,624-bar dense rendered SVG keeps every formatted <rect> right edge <= 344.00
+  const dense2624 = Array.from({ length: 2624 }, (_, idx) => ({ label: `B${idx}`, value: (idx % 7) + 1 }));
+  const html2624 = paint(
+    React.createElement(ChartCard, surfaceProps({ component: 'ChartCard', kind: 'bar', data: dense2624 }, {}, () => {}))
+  ).html;
+  const rectMatches = [...html2624.matchAll(/<rect x="([0-9.]+)" y="[0-9.]+" width="([0-9.]+)"/g)];
+  assert.equal(rectMatches.length, 2624);
+  for (const m of rectMatches) {
+    const rx = Number(m[1]);
+    const rw = Number(m[2]);
+    assert.ok(rx >= 16, `rect x=${rx} < 16`);
+    assert.ok(rx + rw <= 344.000001, `rect right=${rx + rw} > 344`);
+  }
+
+  // Editing one cell in row 100 of a 2D matrix preserves earlier rows and sibling cell in browser replay
+  const matrix100 = Array.from({ length: 100 }, (_, r) => [
+    `row-${r}-col-0-long-value-unchanged`,
+    `row-${r}-col-1-long-value-unchanged`
+  ]);
+  const editedMatrix = matrix100.map((row, r) => (r === 99 ? [row[0], 'EDITED-R99-C1'] : row));
+  const diffedPatch = boundClientFormState({ matrix: editedMatrix }, undefined, { matrix: matrix100 });
+  const matrixCtx = buildSurfaceContext([
+    {
+      role: 'tool',
+      parts: [{
+        type: 'surface_update',
+        surfaceId: 'mat100',
+        messages: [
+          { version: 'v0.9', createSurface: { surfaceId: 'mat100', catalogId: 'cat' } },
+          { version: 'v0.9', updateDataModel: { surfaceId: 'mat100', value: { matrix: matrix100 } } }
+        ]
+      }]
+    },
+    {
+      role: 'user',
+      parts: [{
+        type: 'text',
+        text: `[a2ui:action mat.save] ${JSON.stringify({
+          surfaceId: 'mat100',
+          name: 'mat.save',
+          context: {},
+          formState: diffedPatch
+        })}`
+      }]
+    }
+  ]);
+  const replayedMatrix = (matrixCtx.states.get('mat100')?.dataModel?.matrix ?? []) as string[][];
+  assert.equal(replayedMatrix.length, 100);
+  assert.deepEqual(replayedMatrix[0], ['row-0-col-0-long-value-unchanged', 'row-0-col-1-long-value-unchanged']);
+  assert.deepEqual(replayedMatrix[99], ['row-99-col-0-long-value-unchanged', 'EDITED-R99-C1']);
+
+  // Reverting a hydrated 10,000-char authoritative value back to the older transcript value produces a non-empty patch
+  const authoritative10k = { bio: 'X'.repeat(10_000) };
+  const revertedToOld = { bio: 'old-transcript-val' };
+  const revertPatch = boundClientFormState(revertedToOld, undefined, authoritative10k);
+  assert.deepEqual(revertPatch, { bio: 'old-transcript-val' });
 });
