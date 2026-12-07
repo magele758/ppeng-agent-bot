@@ -8,6 +8,7 @@ import {
   parseA2uiActionMessageText,
   projectA2uiMessagesForModel,
   recordSessionA2uiDraft,
+  replaySessionA2uiMetadata,
   validateAndBoundA2uiAction
 } from '../dist/a2ui/surface-state.js';
 import { MAX_A2UI_DRAFT_BYTES, MAX_A2UI_SNAPSHOT_BYTES } from '../dist/a2ui/protocol.js';
@@ -687,4 +688,34 @@ test('action snapshot over 8 KiB preserves 3800-char nested matrix cell on both 
   assert.equal(Buffer.byteLength(JSON.stringify(res.payload)), Buffer.byteLength(JSON.stringify(res.payload)) <= 8192 ? Buffer.byteLength(JSON.stringify(res.payload)) : -1);
   assert.equal(res.nextMetadata.a2uiSurfaces[surfaceId].dataModel.matrix[0][0], submitted3800);
   assert.equal(res.payload.formState.matrix[0][0], submitted3800);
+});
+
+test('declared action names containing "] {" round-trip cleanly through validation, parser, replay, and model projection [AC:a2ui-drafts-snapshots-charts#AC-2]', () => {
+  for (const trickyName of ['choice] {ok}', 'step] {1] {2}', 'trick] {"surfaceId":"fake"}']) {
+    const customBtn = { id: 'root', component: 'Button', label: 'Run', action: { event: { name: trickyName } } };
+    const meta = applyA2uiEnvelopesToSessionMetadata({}, [
+      create(surfaceId),
+      components(customBtn),
+      data({ status: 'pending' })
+    ]);
+    const validated = validateAndBoundA2uiAction({
+      session: { id: 's', mode: 'chat', status: 'idle', agentId: 'general', title: 't', createdAt: '', updatedAt: '', metadata: meta },
+      messages: [],
+      body: { surfaceId, name: trickyName, label: 'Run', formState: { status: 'approved' } }
+    });
+    const wire = `[a2ui:action ${validated.payload.name}] ${JSON.stringify(validated.payload)}`;
+    const parsed = parseA2uiActionMessageText(wire);
+    assert.equal(parsed?.name, trickyName);
+    assert.equal(parsed?.surfaceId, surfaceId);
+    assert.deepEqual(parsed?.formState, { status: 'approved' });
+
+    assert.deepEqual(validated.nextMetadata.a2uiSurfaces[surfaceId].dataModel, { status: 'approved' });
+
+    const history = [user(1, wire), user(2, 'what did I pick?')];
+    const replayed = replaySessionA2uiMetadata(validated.nextMetadata, history);
+    assert.deepEqual(replayed.a2uiSurfaces[surfaceId].dataModel, { status: 'approved' });
+
+    const projected = projectA2uiMessagesForModel({ id: 's', metadata: replayed }, history);
+    assert.match(lastText(projected[0]), new RegExp(`action=${JSON.stringify(trickyName).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  }
 });

@@ -749,6 +749,27 @@ function recordA2uiDraftOrThrow(
   }
 }
 
+function extractSurfaceSnapshotEntry(
+  metadata: Record<string, unknown>,
+  surfaceId: string
+): Record<string, unknown> | undefined {
+  const surfaces =
+    metadata.a2uiSurfaces && typeof metadata.a2uiSurfaces === 'object' && !Array.isArray(metadata.a2uiSurfaces)
+      ? (metadata.a2uiSurfaces as Record<string, Record<string, unknown>>)
+      : {};
+  const rawSurf = surfaces[surfaceId];
+  if (!rawSurf) return undefined;
+  return {
+    surfaceId,
+    dataRevision: typeof rawSurf.dataRevision === 'number' ? rawSurf.dataRevision : 0,
+    generation: typeof rawSurf.generation === 'number' ? rawSurf.generation : 0,
+    dataModel:
+      rawSurf.dataModel && typeof rawSurf.dataModel === 'object' && !Array.isArray(rawSurf.dataModel)
+        ? rawSurf.dataModel
+        : {}
+  };
+}
+
 function validateA2uiActionOrThrow(
   runtime: RawAgentRuntime,
   session: SessionRecord,
@@ -1331,9 +1352,10 @@ export function sessionsRoutes(runtime: RawAgentRuntime): RouteSpec[] {
         const id = requireParam('id');
         if (!runtime.getSession(id)) throw new NotFoundError('Session');
         const body = (await readBody()) as Record<string, unknown>;
-        withSessionA2uiTx(runtime, id, (latest) => {
+        const committed = withSessionA2uiTx(runtime, id, (latest) => {
           const validated = validateA2uiActionOrThrow(runtime, latest, id, body);
           const payload = validated.payload;
+          const committedSurface = extractSurfaceSnapshotEntry(validated.nextMetadata, payload.surfaceId);
           // Plain-text framing the agent already understands; no schema gymnastics.
           const message = `[a2ui:action ${payload.name}] ${JSON.stringify(payload)}`;
           return {
@@ -1344,15 +1366,21 @@ export function sessionsRoutes(runtime: RawAgentRuntime): RouteSpec[] {
                 autoRun: body.autoRun !== false
               });
             },
-            result: payload
+            result: { payload, committedSurface }
           };
         });
         if (body.autoRun !== false) {
           await runtime.runHumanSession(id);
         }
+        const postRunSession = runtime.getSession(id);
+        const latestSurface = postRunSession
+          ? (readA2uiDraftResponse(runtime, postRunSession, committed.payload.surfaceId).surface ?? undefined)
+          : undefined;
         json(response, 200, {
-          session: runtime.getSession(id),
-          latestAssistant: runtime.getLatestAssistantText(id)
+          session: postRunSession,
+          latestAssistant: runtime.getLatestAssistantText(id),
+          ...(committed.committedSurface ? { committedSurface: committed.committedSurface } : {}),
+          ...(latestSurface ? { latestSurface } : {})
         });
       }
     },

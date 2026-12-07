@@ -1045,20 +1045,33 @@ export function validateAndBoundA2uiAction(input: {
   return { payload, nextMetadata };
 }
 
+const ACTION_TEXT_PREFIX = '[a2ui:action ';
+
 export function parseA2uiActionMessageText(text: string): ValidatedA2uiAction | undefined {
-  if (!text.startsWith('[a2ui:action ')) return undefined;
-  const match = /^\[a2ui:action ([^\r\n]+?)\][ \t]+(\{[\s\S]*\})\s*$/.exec(text);
-  if (!match) return undefined;
-  try {
-    const body: unknown = JSON.parse(match[2]!);
-    if (!isObject(body)) return undefined;
-    const surfaceId = stringValue(body.surfaceId);
-    const name = stringValue(match[1]);
-    if (!surfaceId || !name || (body.name !== undefined && body.name !== name)) return undefined;
-    return boundAction(surfaceId, name, body);
-  } catch {
-    return undefined;
+  const trimmed = text.trim();
+  if (!trimmed.startsWith(ACTION_TEXT_PREFIX)) return undefined;
+  for (
+    let idx = trimmed.indexOf(']', ACTION_TEXT_PREFIX.length);
+    idx !== -1;
+    idx = trimmed.indexOf(']', idx + 1)
+  ) {
+    const rawName = trimmed.slice(ACTION_TEXT_PREFIX.length, idx);
+    const name = stringValue(rawName);
+    const rest = trimmed.slice(idx + 1);
+    if (!name || !/^[ \t]+\{/.test(rest)) continue;
+    try {
+      const body: unknown = JSON.parse(rest.trimStart());
+      if (!isObject(body)) continue;
+      const surfaceId = stringValue(body.surfaceId);
+      if (!surfaceId || (body.name !== undefined && body.name !== name && body.name !== rawName)) {
+        continue;
+      }
+      return boundAction(surfaceId, name, body);
+    } catch {
+      continue;
+    }
   }
+  return undefined;
 }
 
 function projectAction(part: MessagePart): MessagePart {

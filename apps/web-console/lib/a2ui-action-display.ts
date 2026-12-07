@@ -13,7 +13,7 @@ export interface A2uiActionBubble {
   truncated: boolean;
 }
 
-const ACTION_RE = /^\[a2ui:action ([^\r\n]+?)\][ \t]+(\{[\s\S]*\})\s*$/;
+const ACTION_PREFIX = '[a2ui:action ';
 const MAX_VALUE_CHARS = 200;
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -103,11 +103,37 @@ function fieldsOf(payload: Record<string, unknown>): A2uiActionField[] {
 }
 
 function parsePayload(json: string): Record<string, unknown> | undefined {
+  if (!/^[ \t]+\{/.test(json)) return undefined;
   try {
-    return asRecord(JSON.parse(json));
+    const parsed: unknown = JSON.parse(json.trimStart());
+    return isPlainObj(parsed) ? parsed : undefined;
   } catch {
     return undefined;
   }
+}
+
+function actionNameMatches(name: string, payloadName: unknown): boolean {
+  return payloadName === undefined || payloadName === name;
+}
+
+function trySplitActionAt(
+  trimmed: string,
+  closeIdx: number
+): { name: string; payload: Record<string, unknown> } | undefined {
+  const name = trimmed.slice(ACTION_PREFIX.length, closeIdx).trim();
+  const payload = name ? parsePayload(trimmed.slice(closeIdx + 1)) : undefined;
+  if (!payload) return undefined;
+  return actionNameMatches(name, payload.name) ? { name, payload } : undefined;
+}
+
+function splitActionEnvelope(text: string): { name: string; payload: Record<string, unknown> } | undefined {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith(ACTION_PREFIX)) return undefined;
+  for (let idx = trimmed.indexOf(']', ACTION_PREFIX.length); idx !== -1; idx = trimmed.indexOf(']', idx + 1)) {
+    const hit = trySplitActionAt(trimmed, idx);
+    if (hit) return hit;
+  }
+  return undefined;
 }
 
 function stringField(value: unknown): string {
@@ -126,9 +152,8 @@ function buildBubble(name: string, payload: Record<string, unknown>): A2uiAction
 }
 
 export function parseA2uiActionBubble(text: string): A2uiActionBubble | undefined {
-  const match = ACTION_RE.exec(text.trim());
-  const payload = match ? parsePayload(match[2]) : undefined;
-  return match && payload ? buildBubble(match[1].trim(), payload) : undefined;
+  const hit = splitActionEnvelope(text);
+  return hit ? buildBubble(hit.name, hit.payload) : undefined;
 }
 
 const TRUNCATED_SUFFIX = '\u200c…';
@@ -359,8 +384,7 @@ function buildActionModelPatch(
 export function parseA2uiActionModelPatch(
   text: string
 ): { surfaceId: string; generation?: number; truncated: boolean; patch: Record<string, unknown> } | undefined {
-  const match = ACTION_RE.exec(text.trim());
-  const payload = match ? parsePayload(match[2]) : undefined;
-  const surfaceId = payload ? stringField(payload.surfaceId) : '';
-  return payload && surfaceId ? buildActionModelPatch(surfaceId, payload) : undefined;
+  const hit = splitActionEnvelope(text);
+  const surfaceId = hit ? stringField(hit.payload.surfaceId) : '';
+  return hit && surfaceId ? buildActionModelPatch(surfaceId, hit.payload) : undefined;
 }

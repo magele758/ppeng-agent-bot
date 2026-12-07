@@ -180,4 +180,27 @@ test('表单快照超过上限时按字段丢弃超长项并保留嵌套有效�
   ]);
   assert.equal(JSON.stringify(sparseBubble).includes('$a2uiArray'), false);
   assert.equal(JSON.stringify(sparseBubble).includes('$a2uiKeep'), false);
+
+  // Action names containing `] {` delimiter sequences parse cleanly without falling back to raw protocol text
+  for (const trickyName of ['choice] {ok}', 'multi] {a] {b}', 'trick] {"surfaceId":"fake"}']) {
+    const trickyWire = `[a2ui:action ${trickyName}] ${JSON.stringify({
+      surfaceId: 's1',
+      name: trickyName,
+      label: 'Tricky OK',
+      context: {},
+      formState: { picked: trickyName }
+    })}`;
+    const trickyBubble = parseA2uiActionBubble(trickyWire);
+    assert.equal(trickyBubble?.name, trickyName);
+    assert.equal(trickyBubble?.surfaceId, 's1');
+    assert.equal(trickyBubble?.label, 'Tricky OK');
+    assert.deepEqual(trickyBubble?.submittedFields, [{ key: 'picked', value: trickyName }]);
+
+    const trickyPatch = parseA2uiActionModelPatch(trickyWire);
+    assert.deepEqual(trickyPatch, {
+      surfaceId: 's1',
+      truncated: false,
+      patch: { picked: trickyName }
+    });
+  }
 });

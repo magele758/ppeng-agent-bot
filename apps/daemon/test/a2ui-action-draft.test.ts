@@ -305,7 +305,141 @@ test('动作提交推进 revision 后迟到的旧草稿 PUT 不回滚已提交�
       autoRun: false
     });
     assert.equal(gen1Ok.status, 200);
+    assert.equal(gen1Ok.data?.committedSurface?.dataRevision, 1);
+    assert.equal(gen1Ok.data?.committedSurface?.generation, 1);
   } finally {
     await h.close();
+  }
+});
+
+test('POST /a2ui/action 返回当次事务自己的 committedSurface (rev 2/3) 及运行后的 latestSurface (rev 4)，并支持含 "] {" 的动作名 [AC:a2ui-drafts-snapshots-charts#AC-1] [AC:a2ui-drafts-snapshots-charts#AC-2]', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'a2ui-action-commitrev-'));
+  let releaseFirstTurn: (() => void) | undefined;
+  const firstTurnStarted = new Promise<void>((resolve) => {
+    let notified = false;
+    const runtime = new RawAgentRuntime({
+      repoRoot: dir,
+      stateDir: join(dir, 'state'),
+      modelAdapter: {
+        name: 'a2ui-commitrev',
+        async runTurn(input) {
+          if (!notified) {
+            notified = true;
+            resolve();
+            await new Promise<void>((r) => {
+              releaseFirstTurn = r;
+            });
+            runtime.store.appendMessage(input.sessionId, 'tool', [
+              {
+                type: 'surface_update',
+                surfaceId: 's-race',
+                messages: [{ version: 'v0.9', updateDataModel: { surfaceId: 's-race', value: { step: 'assistant-rev4' } } }]
+              }
+            ]);
+          }
+          return { stopReason: 'end' as const, assistantParts: [] };
+        },
+        async summarizeMessages() {
+          return '';
+        }
+      }
+    });
+    (globalThis as Record<string, unknown>).__testCommitRevRt = runtime;
+  });
+  const runtime = (globalThis as Record<string, unknown>).__testCommitRevRt as RawAgentRuntime;
+  delete (globalThis as Record<string, unknown>).__testCommitRevRt;
+
+  const router = new Router({
+    policy: buildRoutePolicy({ runtime, owners: new ResourceOwnerStore(runtime.store.db) }),
+    readBody: async (request) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      const text = Buffer.concat(chunks).toString();
+      return text ? JSON.parse(text) : {};
+    }
+  }).addAll(sessionsRoutes(runtime));
+  const server = createServer((request, response) => {
+    void router
+      .dispatch(request, response, new URL(request.url ?? '/', 'http://localhost'))
+      .then((found) => {
+        if (!found) {
+          response.statusCode = 404;
+          response.end();
+        }
+      })
+      .catch((error: unknown) => {
+        response.statusCode = httpStatusFromError(error);
+        response.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
+      });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const root = `http://127.0.0.1:${address.port}`;
+  const session = runtime.store.createSession({ title: 'race', mode: 'chat', agentId: 'general', metadata: {} });
+  const call = async (method: string, path: string, body?: unknown) => {
+    const res = await fetch(`${root}${path}`, {
+      method,
+      headers: body ? { 'content-type': 'application/json' } : {},
+      body: body ? JSON.stringify(body) : undefined
+    });
+    return { status: res.status, data: await res.json().catch(() => null) };
+  };
+
+  try {
+    runtime.store.appendMessage(session.id, 'tool', [
+      {
+        type: 'surface_update',
+        surfaceId: 's-race',
+        messages: [
+          { version: 'v0.9', createSurface: { surfaceId: 's-race', catalogId: 'https://ppeng.dev/agent-core/a2ui/v1' } },
+          {
+            version: 'v0.9',
+            updateComponents: {
+              surfaceId: 's-race',
+              components: [{ id: 'root', component: 'Button', label: '提交', action: { event: { name: 'choice] {ok}' } } }]
+            }
+          },
+          { version: 'v0.9', updateDataModel: { surfaceId: 's-race', value: { step: 'v1' } } }
+        ]
+      }
+    ]);
+
+    // Click #1 commits rev 2, then pauses inside runHumanSession
+    const req1Promise = call('POST', `/api/sessions/${session.id}/a2ui/action`, {
+      surfaceId: 's-race',
+      name: 'choice] {ok}',
+      label: '提交',
+      formState: { step: 'click1-rev2' },
+      autoRun: true
+    });
+    await firstTurnStarted;
+
+    // Click #2 commits rev 3 while Click #1 is still awaiting runHumanSession
+    const req2 = await call('POST', `/api/sessions/${session.id}/a2ui/action`, {
+      surfaceId: 's-race',
+      name: 'choice] {ok}',
+      label: '提交',
+      formState: { step: 'click2-rev3' },
+      autoRun: false
+    });
+    assert.equal(req2.status, 200);
+    assert.equal(req2.data?.committedSurface?.dataRevision, 3);
+    assert.deepEqual(req2.data?.committedSurface?.dataModel, { step: 'click2-rev3' });
+
+    // Now assistant turn finishes and appends rev 4 before Click #1's HTTP response returns
+    releaseFirstTurn?.();
+    const req1 = await req1Promise;
+    assert.equal(req1.status, 200);
+    // Click #1's committedSurface MUST report rev 2 (its own transaction commit!), NOT rev 4!
+    assert.equal(req1.data?.committedSurface?.dataRevision, 2);
+    assert.deepEqual(req1.data?.committedSurface?.dataModel, { step: 'click1-rev2' });
+    // While latestSurface reports the post-run authoritative rev 4!
+    assert.equal(req1.data?.latestSurface?.dataRevision, 4);
+    assert.deepEqual(req1.data?.latestSurface?.dataModel, { step: 'assistant-rev4' });
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await runtime.destroy();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

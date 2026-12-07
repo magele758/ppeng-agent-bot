@@ -21,7 +21,7 @@ import { findRenderer, type RenderProps } from './registry';
 import './register-catalogs';
 import {
   boundClientFormState,
-  clearLocalA2uiDraft,
+  clearLocalA2uiDraftUpTo,
   DRAFT_STATE_MAX_BYTES,
   FORM_STATE_MAX_BYTES,
   hasMatchingLocalA2uiDraft,
@@ -269,6 +269,43 @@ export interface SettledRevOutcome {
   settledRev: number;
 }
 
+export function activateSurfaceLife(lifeRef: { current: number }): void {
+  if (lifeRef.current <= 0) lifeRef.current = -lifeRef.current + 1;
+}
+
+export function bumpSurfaceLife(lifeRef: { current: number }): void {
+  lifeRef.current = lifeRef.current > 0 ? lifeRef.current + 1 : lifeRef.current - 1;
+}
+
+export function disposeSurfaceLife(lifeRef: { current: number }): void {
+  lifeRef.current = -Math.abs(lifeRef.current);
+}
+
+export function isLiveSubmitLife(currentLife: number, submitLife: number): boolean {
+  return submitLife > 0 && currentLife === submitLife;
+}
+
+function canAdoptLatestSurface(
+  authRev: number,
+  generation: number,
+  latest: RemoteA2uiSurfaceSnapshot | undefined
+): latest is RemoteA2uiSurfaceSnapshot {
+  if (!latest || latest.generation !== generation) return false;
+  return latest.dataRevision > authRev;
+}
+
+export function mergePostLatestServer(
+  authServer: { base: Record<string, unknown>; rev: number },
+  generation: number,
+  res?: PostA2uiActionResult | void,
+  onLatestSurface?: (next: RemoteA2uiSurfaceSnapshot) => void
+): { base: Record<string, unknown>; rev: number } {
+  const latest = res ? res.latestSurface : undefined;
+  if (!canAdoptLatestSurface(authServer.rev, generation, latest)) return authServer;
+  if (onLatestSurface) onLatestSurface(latest);
+  return { base: latest.dataModel, rev: latest.dataRevision };
+}
+
 export function settleActionRevision(
   tracker: DraftTracker,
   authRev: number,
@@ -385,9 +422,10 @@ function finalizeEditedSuccess(
   persistDraftAt(nextRev, editedModel, baseModel);
 }
 
-function finalizeCleanSuccess(
+export function finalizeCleanSuccess(
   inFlight: number,
   meta: DraftMeta,
+  settledRev: number,
   dirtyRef: { current: boolean },
   confirmedBase: Record<string, unknown>,
   userEditedRef: { current: Record<string, unknown> },
@@ -395,7 +433,7 @@ function finalizeCleanSuccess(
 ): void {
   if (inFlight > 0) return;
   dirtyRef.current = false;
-  clearLocalA2uiDraft(meta.sessionId, meta.surfaceId);
+  clearLocalA2uiDraftUpTo(meta.sessionId, meta.surfaceId, settledRev, meta.generation);
   userEditedRef.current = confirmedBase;
   setDataModel(confirmedBase);
 }
@@ -430,6 +468,78 @@ function preserveInFlightEdit(
   return currentEditSeq !== pending.seqAtSubmit && dataRevision <= pending.targetRev;
 }
 
+function effectiveDraftRevision(
+  dataRevision: number,
+  floorRev: number,
+  fetchedSurface: RemoteA2uiSurfaceSnapshot | undefined
+): number {
+  return Math.max(dataRevision, floorRev, fetchedSurface ? fetchedSurface.dataRevision : 0);
+}
+
+function cancelPendingDraftPut(
+  timer: { current: ReturnType<typeof setTimeout> | undefined },
+  abortRef: { current: AbortController | undefined }
+): void {
+  clearTimeout(timer.current);
+  abortRef.current?.abort();
+}
+
+function decrementInFlight(
+  tracker: DraftTracker,
+  pendingRef: { current: PendingSubmit | null },
+  clearSucceeded: boolean
+): void {
+  tracker.inFlight = Math.max(0, tracker.inFlight - 1);
+  if (tracker.inFlight !== 0) return;
+  pendingRef.current = null;
+  if (clearSucceeded) tracker.batchSucceeded = 0;
+}
+
+async function invokeTrackedAction(
+  sendAction: (sessionId: string, payload: ActionPayload) => Promise<PostA2uiActionResult | void>,
+  sessionId: string,
+  payload: ActionPayload
+): Promise<{ ok: true; res: PostA2uiActionResult | void } | { ok: false }> {
+  try {
+    return { ok: true, res: await sendAction(sessionId, payload) };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export interface TrackedSubmitContext {
+  sessionId: string;
+  generation: number;
+  lifeRef: { current: number };
+  tracker: DraftTracker;
+  pendingSubmitRef: { current: PendingSubmit | null };
+  editSeqRef: { current: number };
+  dirtyRef: { current: boolean };
+  authServerRef: { current: { base: Record<string, unknown>; rev: number } };
+  timer: { current: ReturnType<typeof setTimeout> | undefined };
+  inflightAbort: { current: AbortController | undefined };
+  sendAction: (sessionId: string, payload: ActionPayload) => Promise<PostA2uiActionResult | void>;
+  onSuccess: (snapshotModel: Record<string, unknown>, res?: PostA2uiActionResult | void) => void;
+  onFailure: (wasDirty: boolean, snapshotModel: Record<string, unknown>) => void;
+}
+
+export async function executeTrackedActionSubmit(
+  ctx: TrackedSubmitContext,
+  payload: ActionPayload,
+  snapshotModel: Record<string, unknown>
+): Promise<void> {
+  const submitLife = ctx.lifeRef.current;
+  if (submitLife <= 0) return;
+  const wasDirty = ctx.dirtyRef.current;
+  beginTrackedSubmit(ctx.tracker, ctx.pendingSubmitRef, ctx.editSeqRef.current, ctx.authServerRef.current.rev, ctx.generation);
+  cancelPendingDraftPut(ctx.timer, ctx.inflightAbort);
+  const outcome = await invokeTrackedAction(ctx.sendAction, ctx.sessionId, payload);
+  if (!isLiveSubmitLife(ctx.lifeRef.current, submitLife)) return;
+  decrementInFlight(ctx.tracker, ctx.pendingSubmitRef, !outcome.ok);
+  if (outcome.ok) ctx.onSuccess(snapshotModel, outcome.res);
+  else ctx.onFailure(wasDirty, snapshotModel);
+}
+
 /** Local data model with draft restore (on mount / revision change) and debounced persistence. */
 function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A2uiDraft) {
   const { surfaceId, dataRevision } = state;
@@ -438,7 +548,7 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
   const [fetchedDraft, setFetchedDraft] = useState<A2uiDraft | undefined>(undefined);
   const [fetchedSurface, setFetchedSurface] = useState<RemoteA2uiSurfaceSnapshot | undefined>(undefined);
   const activeServerDraft = serverDraft ?? fetchedDraft;
-  const effectiveRevision = Math.max(dataRevision, floorRev, fetchedSurface?.dataRevision ?? 0);
+  const effectiveRevision = effectiveDraftRevision(dataRevision, floorRev, fetchedSurface);
   const stateRevRef = useRef(dataRevision);
   stateRevRef.current = dataRevision;
   const authServer = pickAuthoritativeServer(state, fetchedSurface);
@@ -446,6 +556,7 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
   authServerRef.current = authServer;
   const metaRef = useRef<DraftMeta>({ sessionId, surfaceId, generation });
   metaRef.current = { sessionId, surfaceId, generation };
+  const lifeRef = useRef(1);
   const trackerRef = useRef<DraftTracker>(createDraftTracker(dataRevision));
   advanceSettledFloor(trackerRef.current, effectiveRevision);
   const submittedRef = useRef<{ rev: number; gen: number; model: Record<string, unknown> } | null>(null);
@@ -461,6 +572,7 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
   const inflightAbort = useRef<AbortController | undefined>(undefined);
 
   useEffect(() => {
+    bumpSurfaceLife(lifeRef);
     setFloorRev(0);
     setFetchedDraft(undefined);
     setFetchedSurface(undefined);
@@ -505,13 +617,13 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dataModel]);
 
-  useEffect(
-    () => () => {
-      clearTimeout(timer.current);
-      inflightAbort.current?.abort();
-    },
-    []
-  );
+  useEffect(() => {
+    activateSurfaceLife(lifeRef);
+    return () => {
+      disposeSurfaceLife(lifeRef);
+      cancelPendingDraftPut(timer, inflightAbort);
+    };
+  }, []);
 
   const setAt = useCallback((path: string, value: unknown) => {
     editSeqRef.current += 1;
@@ -538,7 +650,8 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
   const settlePostSuccess = useCallback(
     (snapshotModel: Record<string, unknown>, res?: PostA2uiActionResult | void) => {
       const tracker = trackerRef.current;
-      const server = authServerRef.current;
+      const server = mergePostLatestServer(authServerRef.current, generation, res, setFetchedSurface);
+      authServerRef.current = server;
       const { commitRev, settledRev } = settleActionRevision(tracker, server.rev, generation, res);
       applySettledActionModel(
         tracker,
@@ -567,6 +680,7 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
       finalizeCleanSuccess(
         tracker.inFlight,
         metaRef.current,
+        settledRev,
         dirty,
         baseModelRef.current,
         userEditedModelRef,
@@ -597,24 +711,25 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
 
   const submitAction = useCallback(
     async (payload: ActionPayload, snapshotModel: Record<string, unknown>) => {
-      const tracker = trackerRef.current;
-      const wasDirty = dirty.current;
-      beginTrackedSubmit(tracker, pendingSubmitRef, editSeqRef.current, authServerRef.current.rev, generation);
-      clearTimeout(timer.current);
-      inflightAbort.current?.abort();
-      try {
-        const res = await postAction(sessionId, payload);
-        tracker.inFlight = Math.max(0, tracker.inFlight - 1);
-        if (tracker.inFlight === 0) pendingSubmitRef.current = null;
-        settlePostSuccess(snapshotModel, res);
-      } catch {
-        tracker.inFlight = Math.max(0, tracker.inFlight - 1);
-        if (tracker.inFlight === 0) {
-          pendingSubmitRef.current = null;
-          tracker.batchSucceeded = 0;
-        }
-        settlePostFailure(wasDirty, snapshotModel);
-      }
+      await executeTrackedActionSubmit(
+        {
+          sessionId,
+          generation,
+          lifeRef,
+          tracker: trackerRef.current,
+          pendingSubmitRef,
+          editSeqRef,
+          dirtyRef: dirty,
+          authServerRef,
+          timer,
+          inflightAbort,
+          sendAction: postAction,
+          onSuccess: settlePostSuccess,
+          onFailure: settlePostFailure
+        },
+        payload,
+        snapshotModel
+      );
     },
     [generation, sessionId, settlePostFailure, settlePostSuccess]
   );

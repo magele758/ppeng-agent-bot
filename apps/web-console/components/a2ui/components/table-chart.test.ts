@@ -1000,6 +1000,151 @@ test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive wid
     assert.equal(lateOut.settledRev, 4);
     assert.equal(submittedC.current, null);
     assert.deepEqual(baseC.current, { val: 'authoritative-rev4' });
+
+    // Ordering D (Daemon HTTP response shape via extractPostResult + executeTrackedActionSubmit):
+    // Click #1 committed rev 2, Click #2 committed rev 3, assistant pushed rev 4 before Click #1's response returned
+    const actionsMod = loadFile(path.resolve(here, '../actions.ts')) as {
+      extractPostResult: (
+        data: unknown,
+        surfaceId: string
+      ) => {
+        dataRevision?: number;
+        generation?: number;
+        dataModel?: Record<string, unknown>;
+        latestSurface?: { dataRevision: number; generation: number; dataModel: Record<string, unknown> };
+      };
+    };
+    const parsedReq1 = actionsMod.extractPostResult(
+      {
+        committedSurface: { surfaceId: 'surf-d', dataRevision: 2, generation: 0, dataModel: { val: 'click1-rev2' } },
+        latestSurface: { surfaceId: 'surf-d', dataRevision: 4, generation: 0, dataModel: { val: 'assistant-rev4' } },
+        session: { metadata: { a2uiSurfaces: { 'surf-d': { dataRevision: 4, generation: 0, dataModel: { val: 'assistant-rev4' } } } } }
+      },
+      'surf-d'
+    );
+    assert.equal(parsedReq1.dataRevision, 2);
+    assert.deepEqual(parsedReq1.dataModel, { val: 'click1-rev2' });
+    assert.equal(parsedReq1.latestSurface?.dataRevision, 4);
+
+    const mergePostLatestServer = surfaceMod.mergePostLatestServer as (
+      authServer: { base: Record<string, unknown>; rev: number },
+      generation: number,
+      res?: typeof parsedReq1
+    ) => { base: Record<string, unknown>; rev: number };
+    const trackerD = createDraftTracker(1);
+    const pendingD: { current: unknown } = { current: null };
+    const submittedD: { current: { rev: number; gen: number; model: Record<string, unknown> } | null } = { current: null };
+    const baseD: { current: Record<string, unknown> } = { current: { val: 'v1' } };
+    beginTrackedSubmit(trackerD, pendingD, 0, 1, 0);
+    trackerD.inFlight -= 1;
+    pendingD.current = null;
+    const serverD = mergePostLatestServer({ base: { val: 'v1' }, rev: 1 }, 0, parsedReq1);
+    const outD1 = settleActionRevision(trackerD, serverD.rev, 0, parsedReq1);
+    applySettledActionModel(trackerD, outD1.commitRev, serverD, 0, { val: 'click1-rev2' }, submittedD, baseD, parsedReq1);
+    assert.equal(outD1.commitRev, 2);
+    assert.equal(outD1.settledRev, 4);
+    assert.equal(submittedD.current, null);
+    assert.deepEqual(baseD.current, { val: 'assistant-rev4' });
+
+    // Ordering E (Unmount / Remount race):
+    // Unmounted instance's in-flight POST callback must NEVER delete a newly mounted instance's rev 3 localStorage draft
+    const executeTrackedActionSubmit = surfaceMod.executeTrackedActionSubmit as (
+      ctx: {
+        sessionId: string;
+        generation: number;
+        lifeRef: { current: number };
+        tracker: ReturnType<typeof createDraftTracker>;
+        pendingSubmitRef: { current: unknown };
+        editSeqRef: { current: number };
+        dirtyRef: { current: boolean };
+        authServerRef: { current: { base: Record<string, unknown>; rev: number } };
+        timer: { current: ReturnType<typeof setTimeout> | undefined };
+        inflightAbort: { current: AbortController | undefined };
+        sendAction: () => Promise<typeof parsedReq1>;
+        onSuccess: (snap: Record<string, unknown>, res?: typeof parsedReq1) => void;
+        onFailure: (wasDirty: boolean, snap: Record<string, unknown>) => void;
+      },
+      payload: Record<string, unknown>,
+      snapshotModel: Record<string, unknown>
+    ) => Promise<void>;
+    const disposeSurfaceLife = surfaceMod.disposeSurfaceLife as (lifeRef: { current: number }) => void;
+    const finalizeCleanSuccess = surfaceMod.finalizeCleanSuccess as (
+      inFlight: number,
+      meta: { sessionId: string; surfaceId: string; generation: number },
+      settledRev: number,
+      dirtyRef: { current: boolean },
+      confirmedBase: Record<string, unknown>,
+      userEditedRef: { current: Record<string, unknown> },
+      setDataModel: (m: Record<string, unknown>) => void
+    ) => void;
+
+    let resolveOldPost: ((v: typeof parsedReq1) => void) | undefined;
+    const oldLife = { current: 1 };
+    const oldTracker = createDraftTracker(2);
+    const oldDirty = { current: true };
+    const oldEdited = { current: { note: 'old-submit' } };
+    let oldSuccessCalled = false;
+    const oldSubmitPromise = executeTrackedActionSubmit(
+      {
+        sessionId: 'sess-unmount',
+        generation: 0,
+        lifeRef: oldLife,
+        tracker: oldTracker,
+        pendingSubmitRef: { current: null },
+        editSeqRef: { current: 1 },
+        dirtyRef: oldDirty,
+        authServerRef: { current: { base: { note: 'v2' }, rev: 2 } },
+        timer: { current: undefined },
+        inflightAbort: { current: undefined },
+        sendAction: () =>
+          new Promise((resolve) => {
+            resolveOldPost = resolve;
+          }),
+        onSuccess: (_snap, res) => {
+          oldSuccessCalled = true;
+          finalizeCleanSuccess(
+            0,
+            { sessionId: 'sess-unmount', surfaceId: 'surf-u', generation: 0 },
+            res?.dataRevision ?? 3,
+            oldDirty,
+            { note: 'old-confirmed' },
+            oldEdited,
+            () => {}
+          );
+        },
+        onFailure: () => {}
+      },
+      { surfaceId: 'surf-u', name: 'save', context: {} },
+      { note: 'old-submit' }
+    );
+
+    // Old instance unmounts; new instance mounts at rev 3 and writes a rev 3 draft to localStorage
+    disposeSurfaceLife(oldLife);
+    draftMod.writeLocalA2uiDraft('sess-unmount', 'surf-u', 3, { note: 'new-instance-rev3-edit' }, 0);
+
+    // Old POST response finally arrives with rev 3 -> must NOT run onSuccess or delete new instance's rev 3 draft!
+    resolveOldPost?.({ dataRevision: 3, generation: 0, dataModel: { note: 'old-submit' } });
+    await oldSubmitPromise;
+    assert.equal(oldSuccessCalled, false);
+    assert.deepEqual(draftMod.readLocalA2uiDraft('sess-unmount', 'surf-u'), {
+      dataRevision: 3,
+      dataModel: { note: 'new-instance-rev3-edit' }
+    });
+
+    // Defense-in-depth: even finalizeCleanSuccess at settledRev=2 never deletes a stored rev=3 draft
+    finalizeCleanSuccess(
+      0,
+      { sessionId: 'sess-unmount', surfaceId: 'surf-u', generation: 0 },
+      2,
+      { current: true },
+      { note: 'v2' },
+      { current: { note: 'v2' } },
+      () => {}
+    );
+    assert.deepEqual(draftMod.readLocalA2uiDraft('sess-unmount', 'surf-u'), {
+      dataRevision: 3,
+      dataModel: { note: 'new-instance-rev3-edit' }
+    });
   } finally {
     Reflect.deleteProperty(globalThis, 'localStorage');
   }

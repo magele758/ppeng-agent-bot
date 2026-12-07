@@ -75,6 +75,22 @@ export function clearLocalA2uiDraft(sessionId: string, surfaceId: string): void 
   }
 }
 
+function isNewerStoredDraft(draft: A2uiDraft | undefined, maxRevision: number, generation: number): boolean {
+  if (!draft) return false;
+  const draftGen = draft.generation ?? 0;
+  return draftGen > generation || (draftGen === generation && draft.dataRevision > maxRevision);
+}
+
+export function clearLocalA2uiDraftUpTo(
+  sessionId: string,
+  surfaceId: string,
+  maxRevision: number,
+  generation = 0
+): void {
+  if (isNewerStoredDraft(readLocalA2uiDraft(sessionId, surfaceId), maxRevision, generation)) return;
+  clearLocalA2uiDraft(sessionId, surfaceId);
+}
+
 function draftMatches(draft: A2uiDraft | undefined, dataRevision: number, generation: number): boolean {
   if (!draft) return false;
   return draft.dataRevision === dataRevision && (draft.generation ?? 0) === generation;
