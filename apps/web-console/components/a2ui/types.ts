@@ -67,6 +67,7 @@ export interface ActionPayload {
   surfaceId: string;
   name: string;
   label?: string;
+  generation?: number;
   context: Record<string, unknown>;
   formState?: Record<string, unknown>;
   dataModel?: Record<string, unknown>;

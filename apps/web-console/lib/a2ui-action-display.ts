@@ -60,6 +60,25 @@ export function parseA2uiActionBubble(text: string): A2uiActionBubble | undefine
   return match && payload ? buildBubble(match[1].trim(), payload) : undefined;
 }
 
+function overlayArrayItems(prev: unknown[], next: unknown[]): unknown[] {
+  if (prev.length !== next.length) return next;
+  return next.map((item, idx) => overlayA2uiValue(prev[idx], item));
+}
+
+function overlayObjectOrReplace(prev: unknown, val: Record<string, unknown>): Record<string, unknown> {
+  return isPlainObj(prev) ? overlayA2uiRecords(prev, val) : val;
+}
+
+function overlayArrayOrReplace(prev: unknown, val: unknown[]): unknown[] {
+  return Array.isArray(prev) ? overlayArrayItems(prev, val) : val;
+}
+
+function overlayA2uiValue(prev: unknown, val: unknown): unknown {
+  if (isPlainObj(val)) return overlayObjectOrReplace(prev, val);
+  if (Array.isArray(val)) return overlayArrayOrReplace(prev, val);
+  return val;
+}
+
 export function overlayA2uiRecords(
   base: Record<string, unknown>,
   patch: Record<string, unknown>
@@ -67,7 +86,7 @@ export function overlayA2uiRecords(
   const out: Record<string, unknown> = { ...base };
   for (const [key, val] of Object.entries(patch)) {
     const prev = Object.hasOwn(base, key) ? base[key] : undefined;
-    out[key] = isPlainObj(prev) && isPlainObj(val) ? overlayA2uiRecords(prev, val) : val;
+    out[key] = overlayA2uiValue(prev, val);
   }
   return out;
 }
@@ -80,8 +99,14 @@ function isTruncatedString(value: unknown): boolean {
   return typeof value === 'string' && value.endsWith('…');
 }
 
+function cleanTruncatedArray(items: unknown[]): unknown[] {
+  return items.filter((item) => !isTruncatedString(item)).map((item) => cleanTruncatedValue(item));
+}
+
 function cleanTruncatedValue(value: unknown): unknown {
-  return isPlainObj(value) ? stripTruncatedMap(value) : value;
+  if (isPlainObj(value)) return stripTruncatedMap(value);
+  if (Array.isArray(value)) return cleanTruncatedArray(value);
+  return value;
 }
 
 function stripTruncatedMap(patch: Record<string, unknown>): Record<string, unknown> {

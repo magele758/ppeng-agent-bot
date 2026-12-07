@@ -173,6 +173,11 @@ test('actions enforce declarations and tombstones while preserving callbacks for
   assert.throws(() => action(closed, { name: 'sales.save' }), A2uiActionValidationError);
   const reopened = applyA2uiEnvelopesToSessionMetadata(closed, [create(), components(button)]);
   assert.equal(action(reopened, { name: 'sales.save' }).payload.name, 'sales.save');
+  assert.throws(() => action(reopened, { name: 'sales.save', generation: 0 }), A2uiActionValidationError);
+  assert.equal(action(reopened, { name: 'sales.save', generation: 1 }).payload.name, 'sales.save');
+
+  const deleteBeforeCreate = applyA2uiEnvelopesToSessionMetadata({}, [dismiss, create()]);
+  assert.equal(deleteBeforeCreate.a2uiSurfaces[surfaceId].generation, 1);
 });
 
 test('bounded action payload retains form fields, cleans the label, and clears the draft [AC:a2ui-drafts-snapshots-charts#AC-2]', () => {

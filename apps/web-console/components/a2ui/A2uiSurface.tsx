@@ -22,6 +22,7 @@ import './register-catalogs';
 import {
   boundClientFormState,
   clearLocalA2uiDraft,
+  hasMatchingLocalA2uiDraft,
   readLocalA2uiDraft,
   resolveSurfaceDataModel,
   writeLocalA2uiDraft,
@@ -97,6 +98,31 @@ async function loadRemoteDraft(
   }
 }
 
+function draftPayload(
+  surfaceId: string,
+  dataRevision: number,
+  generation: number,
+  dataModel: Record<string, unknown>
+): SurfaceDraftPayload {
+  return {
+    surfaceId,
+    dataRevision,
+    ...(generation > 0 ? { generation } : {}),
+    dataModel
+  };
+}
+
+function shouldFetchRemoteDraft(
+  serverDraft: A2uiDraft | undefined,
+  sessionId: string,
+  surfaceId: string,
+  effectiveRevision: number,
+  generation: number
+): boolean {
+  if (serverDraft || !sessionId) return false;
+  return !hasMatchingLocalA2uiDraft(sessionId, surfaceId, effectiveRevision, generation);
+}
+
 /** Local data model with draft restore (on mount / revision change) and debounced persistence. */
 function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A2uiDraft) {
   const { surfaceId, dataRevision } = state;
@@ -107,18 +133,21 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
   const effectiveRevision = dataRevision + actionRevOffset;
   const submittedRef = useRef<{ rev: number; gen: number; model: Record<string, unknown> } | null>(null);
   const [dataModel, setDataModel] = useState(() => resolveFor(sessionId, state, activeServerDraft, null));
+  const latestModelRef = useRef(dataModel);
+  latestModelRef.current = dataModel;
+  const editSeqRef = useRef(0);
   const dirty = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const inflightAbort = useRef<AbortController | undefined>(undefined);
 
   useEffect(() => {
-    if (serverDraft || !sessionId || readLocalA2uiDraft(sessionId, surfaceId)) return;
+    if (!shouldFetchRemoteDraft(serverDraft, sessionId, surfaceId, effectiveRevision, generation)) return;
     const ctrl = new AbortController();
     void loadRemoteDraft(sessionId, surfaceId, ctrl.signal).then((remote) => {
       if (!ctrl.signal.aborted && remote) setFetchedDraft(remote);
     });
     return () => ctrl.abort();
-  }, [serverDraft, sessionId, surfaceId, dataRevision, generation]);
+  }, [serverDraft, sessionId, surfaceId, effectiveRevision, generation]);
 
   // Re-sync when the server pushes a new frame; keeps an unsubmitted draft of the same revision.
   useEffect(() => {
@@ -131,12 +160,8 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
   useEffect(() => {
     if (!dirty.current) return;
     writeLocalA2uiDraft(sessionId, surfaceId, effectiveRevision, dataModel, generation);
-    timer.current = scheduleDraftPut(timer.current, inflightAbort, sessionId, {
-      surfaceId,
-      dataRevision: effectiveRevision,
-      ...(generation > 0 ? { generation } : {}),
-      dataModel
-    });
+    const payload = draftPayload(surfaceId, effectiveRevision, generation, dataModel);
+    timer.current = scheduleDraftPut(timer.current, inflightAbort, sessionId, payload);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dataModel]);
 
@@ -149,34 +174,51 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
   );
 
   const setAt = useCallback((path: string, value: unknown) => {
+    editSeqRef.current += 1;
     dirty.current = true;
     setDataModel((prev) => applyPointer(prev, path, value));
   }, []);
 
+  const persistDraftAt = useCallback(
+    (rev: number, model: Record<string, unknown>) => {
+      writeLocalA2uiDraft(sessionId, surfaceId, rev, model, generation);
+      const payload = draftPayload(surfaceId, rev, generation, model);
+      timer.current = scheduleDraftPut(timer.current, inflightAbort, sessionId, payload);
+    },
+    [generation, sessionId, surfaceId]
+  );
+
+  const settlePostSuccess = useCallback(
+    (nextRev: number, editedDuringFlight: boolean, snapshotModel: Record<string, unknown>) => {
+      submittedRef.current = { rev: nextRev, gen: generation, model: snapshotModel };
+      setActionRevOffset((n) => n + 1);
+      if (editedDuringFlight) {
+        persistDraftAt(nextRev, latestModelRef.current);
+        return;
+      }
+      dirty.current = false;
+      clearLocalA2uiDraft(sessionId, surfaceId);
+    },
+    [generation, persistDraftAt, sessionId, surfaceId]
+  );
+
   const submitAction = useCallback(
     async (payload: ActionPayload, snapshotModel: Record<string, unknown>) => {
       const wasDirty = dirty.current;
+      const seqAtSubmit = editSeqRef.current;
       const snapshotRev = effectiveRevision;
       clearTimeout(timer.current);
       inflightAbort.current?.abort();
       try {
         await postAction(sessionId, payload);
-        dirty.current = false;
-        clearLocalA2uiDraft(sessionId, surfaceId);
-        submittedRef.current = { rev: snapshotRev + 1, gen: generation, model: snapshotModel };
-        setActionRevOffset((n) => n + 1);
+        settlePostSuccess(snapshotRev + 1, editSeqRef.current !== seqAtSubmit, snapshotModel);
       } catch {
-        if (!wasDirty) return;
-        writeLocalA2uiDraft(sessionId, surfaceId, snapshotRev, snapshotModel, generation);
-        timer.current = scheduleDraftPut(timer.current, inflightAbort, sessionId, {
-          surfaceId,
-          dataRevision: snapshotRev,
-          ...(generation > 0 ? { generation } : {}),
-          dataModel: snapshotModel
-        });
+        if (wasDirty && editSeqRef.current === seqAtSubmit) {
+          persistDraftAt(snapshotRev, snapshotModel);
+        }
       }
     },
-    [effectiveRevision, generation, sessionId, surfaceId]
+    [effectiveRevision, persistDraftAt, sessionId, settlePostSuccess]
   );
 
   return { dataModel, setAt, submitAction };
@@ -206,6 +248,7 @@ function buildActionPayload(
     surfaceId: state.surfaceId,
     name,
     ...(label ? { label } : {}),
+    generation: state.generation ?? 0,
     context,
     ...formStateField(dataModel),
     ...(state.sendDataModel ? { dataModel } : {})

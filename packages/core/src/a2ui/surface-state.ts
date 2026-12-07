@@ -162,7 +162,6 @@ function mergeUntruncatedArray(
     if (isObject(item)) {
       const baseChild = isObject(prevItem) ? prevItem : {};
       const mergedChild = mergeUntruncatedLeaves(baseChild, item, maxBytes, child => wrap([...next, child]));
-      if (Object.keys(item).length > 0 && Object.keys(mergedChild).length === 0) return undefined;
       const candidate = [...next, mergedChild];
       if (jsonBytes(wrap(candidate)) > maxBytes) return undefined;
       next.push(mergedChild);
@@ -560,6 +559,9 @@ export function validateAndBoundA2uiAction(input: {
   const surfaceId = stringValue(body.surfaceId);
   const name = stringValue(body.name);
   if (!surfaceId || !name) throw new A2uiActionValidationError('surfaceId and name are required');
+  if (body.generation !== undefined && (!Number.isInteger(body.generation) || Number(body.generation) < 0)) {
+    throw new A2uiActionValidationError('generation must be a non-negative integer');
+  }
   const metadata = replaySessionA2uiMetadata(session.metadata ?? {}, messages);
   const state = readState(metadata);
   const hasA2uiHistory =
@@ -573,6 +575,9 @@ export function validateAndBoundA2uiAction(input: {
     throw new A2uiActionValidationError('surface is unknown or no longer active');
   }
   if (stored) {
+    if (body.generation !== undefined && Number(body.generation) !== (stored.generation ?? 0)) {
+      throw new A2uiActionValidationError('surface generation is stale');
+    }
     const components = Object.values(surface?.components ?? {});
     if (!components.some(component => declaresAction(component, name))) {
       throw new A2uiActionValidationError('action is not declared on this surface');

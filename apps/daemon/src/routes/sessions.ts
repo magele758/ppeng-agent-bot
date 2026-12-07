@@ -665,14 +665,19 @@ function a2uiDraftInput(body: Record<string, unknown>): {
 function withSessionA2uiTx<T>(
   runtime: RawAgentRuntime,
   id: string,
-  fn: (latest: SessionRecord) => { nextMetadata: Record<string, unknown>; result: T }
+  fn: (latest: SessionRecord) => {
+    nextMetadata: Record<string, unknown>;
+    afterUpdate?: () => void;
+    result: T;
+  }
 ): T {
   runtime.store.db.exec('SAVEPOINT a2ui_session_meta');
   try {
     const latest = runtime.getSession(id);
     if (!latest) throw new NotFoundError('Session');
-    const { nextMetadata, result } = fn(latest);
+    const { nextMetadata, afterUpdate, result } = fn(latest);
     runtime.store.updateSession(id, { metadata: nextMetadata });
+    afterUpdate?.();
     runtime.store.db.exec('RELEASE SAVEPOINT a2ui_session_meta');
     return result;
   } catch (error) {
@@ -1267,15 +1272,21 @@ export function sessionsRoutes(runtime: RawAgentRuntime): RouteSpec[] {
         const id = requireParam('id');
         if (!runtime.getSession(id)) throw new NotFoundError('Session');
         const body = (await readBody()) as Record<string, unknown>;
-        const payload = withSessionA2uiTx(runtime, id, (latest) => {
+        withSessionA2uiTx(runtime, id, (latest) => {
           const validated = validateA2uiActionOrThrow(runtime, latest, id, body);
-          return { nextMetadata: validated.nextMetadata, result: validated.payload };
-        });
-        // Plain-text framing the agent already understands; no schema gymnastics.
-        const message = `[a2ui:action ${payload.name}] ${JSON.stringify(payload)}`;
-        runtime.sendUserMessage(id, message, {
-          replyTo: replyToFromBody(body),
-          autoRun: body.autoRun !== false
+          const payload = validated.payload;
+          // Plain-text framing the agent already understands; no schema gymnastics.
+          const message = `[a2ui:action ${payload.name}] ${JSON.stringify(payload)}`;
+          return {
+            nextMetadata: validated.nextMetadata,
+            afterUpdate: () => {
+              runtime.sendUserMessage(id, message, {
+                replyTo: replyToFromBody(body),
+                autoRun: body.autoRun !== false
+              });
+            },
+            result: payload
+          };
         });
         if (body.autoRun !== false) {
           await runtime.runHumanSession(id);

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseA2uiActionBubble, parseA2uiActionModelPatch } from './a2ui-action-display.ts';
+import { overlayA2uiRecords, parseA2uiActionBubble, parseA2uiActionModelPatch } from './a2ui-action-display.ts';
 import {
   boundClientFormState,
   clearLocalA2uiDraft,
   draftStorageKey,
+  hasMatchingLocalA2uiDraft,
   readLocalA2uiDraft,
   resolveSurfaceDataModel,
   writeLocalA2uiDraft
@@ -89,6 +90,32 @@ test('表单快照超过上限时按字段丢弃超长项并保留嵌套有效�
   assert.deepEqual(boundClientFormState(inArray, 200), {
     rows: [{ id: 1, keep: 'ok' }, { id: 2, keep: 'ok2' }]
   });
+
+  const oversizedFirstItem = { rows: [{ huge: '表'.repeat(4000) }, { keep: 'ok2' }] };
+  const fittedRows = boundClientFormState(oversizedFirstItem, 200);
+  assert.deepEqual(fittedRows, { rows: [{}, { keep: 'ok2' }] });
+  assert.deepEqual(
+    overlayA2uiRecords({ rows: [{ huge: 'original' }, { keep: 'old' }] }, fittedRows),
+    { rows: [{ huge: 'original' }, { keep: 'ok2' }] }
+  );
+
+  const store = new Map<string, string>();
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k)
+    },
+    configurable: true
+  });
+  try {
+    writeLocalA2uiDraft('sess', 'surf', 0, { stale: 1 }, 0);
+    assert.equal(hasMatchingLocalA2uiDraft('sess', 'surf', 1, 0), false);
+    assert.equal(hasMatchingLocalA2uiDraft('sess', 'surf', 0, 1), false);
+    assert.equal(hasMatchingLocalA2uiDraft('sess', 'surf', 0, 0), true);
+  } finally {
+    Reflect.deleteProperty(globalThis, 'localStorage');
+  }
 
   const patch = parseA2uiActionModelPatch(
     msg('sales.save', { surfaceId: 's1', context: {}, formState: { fields: { owner: 'submitted', cut: 'abc…' } }, truncated: true })

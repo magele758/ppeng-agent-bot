@@ -365,6 +365,12 @@ test('svg geometry stays finite for zero, single-point, and flat series [AC:a2ui
   ]);
   assert.equal(folded.get('s1')?.generation, 1);
 
+  const deleteFirst = foldA2uiMessages([
+    { version: 'v0.9', deleteSurface: { surfaceId: 's1' } },
+    { version: 'v0.9', createSurface: { surfaceId: 's1', catalogId: 'cat' } }
+  ]);
+  assert.equal(deleteFirst.get('s1')?.generation, 1);
+
   const ctx = buildSurfaceContext([
     {
       role: 'tool',

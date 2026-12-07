@@ -79,8 +79,8 @@ function applyDeleteSurface(
   surfaceId: string
 ): Map<string, SurfaceState> {
   const gens = generationsFor(state);
-  const prev = state.get(surfaceId);
-  if (prev) gens.set(surfaceId, prev.generation ?? 0);
+  const prevGen = state.get(surfaceId)?.generation ?? gens.get(surfaceId) ?? 0;
+  gens.set(surfaceId, prevGen);
   const next = new Map(state);
   next.delete(surfaceId);
   return withGenerations(next, gens);

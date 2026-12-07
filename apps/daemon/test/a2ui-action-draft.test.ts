@@ -220,6 +220,31 @@ test('动作提交推进 revision 后迟到的旧草稿 PUT 不回滚已提交�
     assert.equal(meta?.a2uiDrafts?.s1, undefined);
     assert.equal(meta?.a2uiSurfaces?.s1?.dataRevision, 2);
     assert.deepEqual(meta?.a2uiSurfaces?.s1?.dataModel, { title: '已提交' });
+
+    // Simulated sendUserMessage admission failure rolls back SAVEPOINT (preserving draft and revision)
+    await h.call('PUT', `/api/sessions/${h.session.id}/a2ui/draft`, {
+      surfaceId: 's1',
+      dataRevision: 2,
+      dataModel: { title: '新草稿' }
+    });
+    const origSend = h.runtime.sendUserMessage.bind(h.runtime);
+    h.runtime.sendUserMessage = () => {
+      throw new Error('simulated admission failure');
+    };
+    try {
+      const failed = await h.call('POST', `/api/sessions/${h.session.id}/a2ui/action`, {
+        surfaceId: 's1',
+        name: 'todo.save',
+        formState: { title: '未入库提交' },
+        autoRun: false
+      });
+      assert.equal(failed.status, 500);
+    } finally {
+      h.runtime.sendUserMessage = origSend;
+    }
+    const afterFail = h.runtime.getSession(h.session.id)?.metadata as Record<string, any>;
+    assert.equal(afterFail?.a2uiSurfaces?.s1?.dataRevision, 2);
+    assert.deepEqual(afterFail?.a2uiDrafts?.s1?.dataModel, { title: '新草稿' });
   } finally {
     await h.close();
   }

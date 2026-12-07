@@ -87,6 +87,15 @@ function draftModelFor(
   return draftMatches(draft, dataRevision, generation) ? draft?.dataModel : undefined;
 }
 
+export function hasMatchingLocalA2uiDraft(
+  sessionId: string,
+  surfaceId: string,
+  dataRevision: number,
+  generation = 0
+): boolean {
+  return draftMatches(readLocalA2uiDraft(sessionId, surfaceId), dataRevision, generation);
+}
+
 /**
  * Pick the data model to render: a draft typed against the current revision,
  * otherwise the (newer) server state. Stale drafts are dropped.
@@ -146,7 +155,7 @@ function fitNestedArray(
   const out: unknown[] = [];
   for (const item of items) {
     const nextItem = fitAnyValue(item, maxBytes, (child) => wrap([...out, child]));
-    if (nextItem === undefined || isNonEmptyPrunedContainer(item, nextItem)) return undefined;
+    if (nextItem === undefined) return undefined;
     const candidate = [...out, nextItem];
     if (jsonUtf8Bytes(wrap(candidate)) > maxBytes) return undefined;
     out.push(nextItem);
