@@ -393,4 +393,36 @@ test('svg geometry stays finite for zero, single-point, and flat series [AC:a2ui
   ]);
   assert.equal(ctx.states.get('s1')?.dataRevision, 2);
   assert.deepEqual(ctx.states.get('s1')?.dataModel, { fields: { owner: 'submitted', region: 'west' } });
+
+  // Delete A -> Submit B -> Create A preserves generation=1 on A across B's action map clone
+  const multiCtx = buildSurfaceContext([
+    {
+      role: 'tool',
+      parts: [{
+        type: 'surface_update',
+        surfaceId: 'A',
+        messages: [
+          { version: 'v0.9', createSurface: { surfaceId: 'A', catalogId: 'cat' } },
+          { version: 'v0.9', createSurface: { surfaceId: 'B', catalogId: 'cat' } },
+          { version: 'v0.9', deleteSurface: { surfaceId: 'A' } }
+        ]
+      }]
+    },
+    {
+      role: 'user',
+      parts: [{
+        type: 'text',
+        text: '[a2ui:action b.save] {"surfaceId":"B","name":"b.save","context":{},"formState":{"ok":true}}'
+      }]
+    },
+    {
+      role: 'tool',
+      parts: [{
+        type: 'surface_update',
+        surfaceId: 'A',
+        messages: [{ version: 'v0.9', createSurface: { surfaceId: 'A', catalogId: 'cat' } }]
+      }]
+    }
+  ]);
+  assert.equal(multiCtx.states.get('A')?.generation, 1);
 });

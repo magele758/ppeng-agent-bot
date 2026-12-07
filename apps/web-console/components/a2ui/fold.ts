@@ -5,6 +5,7 @@
  * during live streaming (apply each `a2ui_message` chunk as it arrives).
  */
 
+import { overlayA2uiRecords } from '@/lib/a2ui-action-display';
 import { setAtPointer } from './bindings';
 import type {
   A2uiComponent,
@@ -145,6 +146,22 @@ export function applyA2uiMessage(
   if (isUpdate(message)) return applyUpdateComponents(state, message.updateComponents);
   if (isData(message)) return applyUpdateDataModel(state, message.updateDataModel);
   return state;
+}
+
+export function applyA2uiActionModelPatch(
+  state: Map<string, SurfaceState>,
+  surfaceId: string,
+  patch: Record<string, unknown>
+): Map<string, SurfaceState> {
+  const surface = state.get(surfaceId);
+  if (!surface) return state;
+  const next = new Map(state);
+  next.set(surfaceId, {
+    ...surface,
+    dataModel: overlayA2uiRecords(surface.dataModel, patch),
+    dataRevision: surface.dataRevision + 1
+  });
+  return withGenerations(next, generationsFor(state));
 }
 
 export function foldA2uiMessages(messages: A2uiMessage[]): Map<string, SurfaceState> {

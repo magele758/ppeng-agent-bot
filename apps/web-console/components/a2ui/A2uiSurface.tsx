@@ -123,22 +123,46 @@ function shouldFetchRemoteDraft(
   return !hasMatchingLocalA2uiDraft(sessionId, surfaceId, effectiveRevision, generation);
 }
 
+interface PendingSubmit {
+  seqAtSubmit: number;
+  targetRev: number;
+  gen: number;
+}
+
+function preserveInFlightEdit(
+  pending: PendingSubmit | null,
+  currentEditSeq: number,
+  dataRevision: number,
+  generation: number
+): boolean {
+  if (!pending || pending.gen !== generation) return false;
+  return currentEditSeq !== pending.seqAtSubmit && dataRevision <= pending.targetRev;
+}
+
 /** Local data model with draft restore (on mount / revision change) and debounced persistence. */
 function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A2uiDraft) {
   const { surfaceId, dataRevision } = state;
   const generation = state.generation ?? 0;
-  const [actionRevOffset, setActionRevOffset] = useState(0);
+  const [floorRev, setFloorRev] = useState(0);
   const [fetchedDraft, setFetchedDraft] = useState<A2uiDraft | undefined>(undefined);
   const activeServerDraft = serverDraft ?? fetchedDraft;
-  const effectiveRevision = dataRevision + actionRevOffset;
+  const effectiveRevision = Math.max(dataRevision, floorRev);
+  const stateRevRef = useRef(dataRevision);
+  stateRevRef.current = dataRevision;
   const submittedRef = useRef<{ rev: number; gen: number; model: Record<string, unknown> } | null>(null);
+  const pendingSubmitRef = useRef<PendingSubmit | null>(null);
   const [dataModel, setDataModel] = useState(() => resolveFor(sessionId, state, activeServerDraft, null));
-  const latestModelRef = useRef(dataModel);
-  latestModelRef.current = dataModel;
+  const userEditedModelRef = useRef(dataModel);
   const editSeqRef = useRef(0);
   const dirty = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const inflightAbort = useRef<AbortController | undefined>(undefined);
+
+  useEffect(() => {
+    setFloorRev(0);
+    setFetchedDraft(undefined);
+    pendingSubmitRef.current = null;
+  }, [sessionId, surfaceId, generation]);
 
   useEffect(() => {
     if (!shouldFetchRemoteDraft(serverDraft, sessionId, surfaceId, effectiveRevision, generation)) return;
@@ -149,16 +173,18 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
     return () => ctrl.abort();
   }, [serverDraft, sessionId, surfaceId, effectiveRevision, generation]);
 
-  // Re-sync when the server pushes a new frame; keeps an unsubmitted draft of the same revision.
+  // Re-sync when the server pushes a new frame; preserves edits typed while an action POST is still in flight.
   useEffect(() => {
+    if (preserveInFlightEdit(pendingSubmitRef.current, editSeqRef.current, dataRevision, generation)) return;
     dirty.current = false;
-    setActionRevOffset(0);
-    setDataModel(resolveFor(sessionId, state, activeServerDraft, submittedRef.current));
+    const resolved = resolveFor(sessionId, state, activeServerDraft, submittedRef.current);
+    userEditedModelRef.current = resolved;
+    setDataModel(resolved);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.dataModel, dataRevision, generation, sessionId, surfaceId, activeServerDraft]);
 
   useEffect(() => {
-    if (!dirty.current) return;
+    if (!dirty.current || pendingSubmitRef.current) return;
     writeLocalA2uiDraft(sessionId, surfaceId, effectiveRevision, dataModel, generation);
     const payload = draftPayload(surfaceId, effectiveRevision, generation, dataModel);
     timer.current = scheduleDraftPut(timer.current, inflightAbort, sessionId, payload);
@@ -176,7 +202,11 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
   const setAt = useCallback((path: string, value: unknown) => {
     editSeqRef.current += 1;
     dirty.current = true;
-    setDataModel((prev) => applyPointer(prev, path, value));
+    setDataModel((prev) => {
+      const next = applyPointer(prev, path, value);
+      userEditedModelRef.current = next;
+      return next;
+    });
   }, []);
 
   const persistDraftAt = useCallback(
@@ -191,9 +221,11 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
   const settlePostSuccess = useCallback(
     (nextRev: number, editedDuringFlight: boolean, snapshotModel: Record<string, unknown>) => {
       submittedRef.current = { rev: nextRev, gen: generation, model: snapshotModel };
-      setActionRevOffset((n) => n + 1);
+      setFloorRev((prev) => Math.max(prev, nextRev));
       if (editedDuringFlight) {
-        persistDraftAt(nextRev, latestModelRef.current);
+        dirty.current = true;
+        setDataModel(userEditedModelRef.current);
+        persistDraftAt(Math.max(stateRevRef.current, nextRev), userEditedModelRef.current);
         return;
       }
       dirty.current = false;
@@ -202,23 +234,36 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
     [generation, persistDraftAt, sessionId, surfaceId]
   );
 
+  const settlePostFailure = useCallback(
+    (snapshotRev: number, wasDirty: boolean, editedDuringFlight: boolean, snapshotModel: Record<string, unknown>) => {
+      if (editedDuringFlight) {
+        dirty.current = true;
+        persistDraftAt(Math.max(stateRevRef.current, snapshotRev), userEditedModelRef.current);
+        return;
+      }
+      if (wasDirty) persistDraftAt(snapshotRev, snapshotModel);
+    },
+    [persistDraftAt]
+  );
+
   const submitAction = useCallback(
     async (payload: ActionPayload, snapshotModel: Record<string, unknown>) => {
       const wasDirty = dirty.current;
       const seqAtSubmit = editSeqRef.current;
       const snapshotRev = effectiveRevision;
+      pendingSubmitRef.current = { seqAtSubmit, targetRev: snapshotRev + 1, gen: generation };
       clearTimeout(timer.current);
       inflightAbort.current?.abort();
       try {
         await postAction(sessionId, payload);
+        pendingSubmitRef.current = null;
         settlePostSuccess(snapshotRev + 1, editSeqRef.current !== seqAtSubmit, snapshotModel);
       } catch {
-        if (wasDirty && editSeqRef.current === seqAtSubmit) {
-          persistDraftAt(snapshotRev, snapshotModel);
-        }
+        pendingSubmitRef.current = null;
+        settlePostFailure(snapshotRev, wasDirty, editSeqRef.current !== seqAtSubmit, snapshotModel);
       }
     },
-    [effectiveRevision, persistDraftAt, sessionId, settlePostSuccess]
+    [effectiveRevision, generation, sessionId, settlePostFailure, settlePostSuccess]
   );
 
   return { dataModel, setAt, submitAction };

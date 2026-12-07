@@ -402,4 +402,18 @@ test('unknown or evicted surface fails closed once session has A2UI history and 
   });
   assert.equal(lateDraftMeta.a2uiDrafts?.[surfaceId], undefined);
   assert.equal(active(lateDraftMeta).dataModel.fields.owner, huge);
+
+  // Server canonical row 0 exceeding 16KB does not prevent action edits on row 1
+  const bigRowMeta = applyA2uiEnvelopesToSessionMetadata({}, [
+    create(),
+    components(button),
+    data({ rows: [{ bio: 'x'.repeat(17_000) }, { status: 'old' }] })
+  ]);
+  const rowEdit = validateAndBoundA2uiAction({
+    session: { id: 's', mode: 'chat', status: 'idle', agentId: 'general', title: 't', createdAt: '', updatedAt: '', metadata: bigRowMeta },
+    messages: [],
+    body: { surfaceId, name: 'sales.save', formState: { rows: [{}, { status: 'approved' }] } }
+  });
+  assert.equal(rowEdit.nextMetadata.a2uiSurfaces[surfaceId].dataModel.rows[0].bio.length, 17_000);
+  assert.equal(rowEdit.nextMetadata.a2uiSurfaces[surfaceId].dataModel.rows[1].status, 'approved');
 });

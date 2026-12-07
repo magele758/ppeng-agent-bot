@@ -25,9 +25,9 @@
  */
 
 import { createContext, useContext, useMemo, type ReactNode } from 'react';
-import { overlayA2uiRecords, parseA2uiActionModelPatch } from '@/lib/a2ui-action-display';
+import { parseA2uiActionModelPatch } from '@/lib/a2ui-action-display';
 import type { ChatMessage, MessagePart } from '@/lib/types';
-import { applyA2uiMessage } from './fold';
+import { applyA2uiActionModelPatch, applyA2uiMessage } from './fold';
 import type { A2uiMessage, SurfaceState } from './types';
 
 export interface SurfaceContextValue {
@@ -68,15 +68,8 @@ function applySurfaceUpdatePart(
 
 function applyUserActionBump(states: Map<string, SurfaceState>, text: string): Map<string, SurfaceState> {
   const parsed = parseA2uiActionModelPatch(text);
-  const surface = parsed ? states.get(parsed.surfaceId) : undefined;
-  if (!parsed || !surface) return states;
-  const next = new Map(states);
-  next.set(surface.surfaceId, {
-    ...surface,
-    dataModel: overlayA2uiRecords(surface.dataModel, parsed.patch),
-    dataRevision: surface.dataRevision + 1
-  });
-  return next;
+  if (!parsed) return states;
+  return applyA2uiActionModelPatch(states, parsed.surfaceId, parsed.patch);
 }
 
 function applyMessageParts(

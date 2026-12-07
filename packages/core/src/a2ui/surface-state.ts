@@ -36,6 +36,7 @@ export interface PersistedA2uiSurface {
   deleted?: boolean;
   dataRevision: number;
   generation?: number;
+  baseBytes?: number;
   /** Recheck exposure before sending state once its source messages are compacted. */
   sourceRange?: SourceRange;
 }
@@ -154,14 +155,15 @@ function mergeUntruncatedArray(
   current: readonly unknown[],
   patch: readonly unknown[],
   maxBytes: number,
-  wrap: (node: unknown[]) => JsonObject
+  wrap: (node: unknown[]) => JsonObject,
+  leafLimit = MAX_A2UI_DRAFT_BYTES
 ): unknown[] | undefined {
   const next: unknown[] = [];
   for (const [idx, item] of patch.entries()) {
     const prevItem = idx < current.length ? current[idx] : undefined;
     if (isObject(item)) {
       const baseChild = isObject(prevItem) ? prevItem : {};
-      const mergedChild = mergeUntruncatedLeaves(baseChild, item, maxBytes, child => wrap([...next, child]));
+      const mergedChild = mergeUntruncatedLeaves(baseChild, item, maxBytes, child => wrap([...next, child]), leafLimit);
       const candidate = [...next, mergedChild];
       if (jsonBytes(wrap(candidate)) > maxBytes) return undefined;
       next.push(mergedChild);
@@ -169,13 +171,14 @@ function mergeUntruncatedArray(
     }
     if (Array.isArray(item)) {
       const baseArr = Array.isArray(prevItem) ? prevItem : [];
-      const mergedArr = mergeUntruncatedArray(baseArr, item, maxBytes, child => wrap([...next, child]));
+      const mergedArr = mergeUntruncatedArray(baseArr, item, maxBytes, child => wrap([...next, child]), leafLimit);
       if (!mergedArr) return undefined;
       const candidate = [...next, mergedArr];
       if (jsonBytes(wrap(candidate)) > maxBytes) return undefined;
       next.push(mergedArr);
       continue;
     }
+    if (jsonBytes(item) > leafLimit) return undefined;
     const candidate = [...next, item];
     if (jsonBytes(wrap(candidate)) > maxBytes) return undefined;
     next.push(item);
@@ -187,14 +190,15 @@ function mergeUntruncatedLeaves(
   current: JsonObject,
   patch: JsonObject,
   maxBytes: number,
-  wrap: (node: JsonObject) => JsonObject = node => node
+  wrap: (node: JsonObject) => JsonObject = node => node,
+  leafLimit = MAX_A2UI_DRAFT_BYTES
 ): JsonObject {
   let next = current;
   for (const [key, value] of Object.entries(patch)) {
     const prev = ownValue(next, key);
     if (isObject(value)) {
       const baseChild = isObject(prev) ? prev : {};
-      const mergedChild = mergeUntruncatedLeaves(baseChild, value, maxBytes, child => wrap({ ...next, [key]: child }));
+      const mergedChild = mergeUntruncatedLeaves(baseChild, value, maxBytes, child => wrap({ ...next, [key]: child }), leafLimit);
       if (Object.keys(value).length > 0 && Object.keys(mergedChild).length === 0) continue;
       const candidate = { ...next, [key]: mergedChild };
       if (jsonBytes(wrap(candidate)) <= maxBytes) next = candidate;
@@ -202,12 +206,13 @@ function mergeUntruncatedLeaves(
     }
     if (Array.isArray(value)) {
       const baseArr = Array.isArray(prev) ? prev : [];
-      const mergedArr = mergeUntruncatedArray(baseArr, value, maxBytes, child => wrap({ ...next, [key]: child }));
+      const mergedArr = mergeUntruncatedArray(baseArr, value, maxBytes, child => wrap({ ...next, [key]: child }), leafLimit);
       if (!mergedArr) continue;
       const candidate = { ...next, [key]: mergedArr };
       if (jsonBytes(wrap(candidate)) <= maxBytes) next = candidate;
       continue;
     }
+    if (jsonBytes(value) > leafLimit) continue;
     const candidate = { ...next, [key]: value };
     if (jsonBytes(wrap(candidate)) <= maxBytes) next = candidate;
   }
@@ -311,9 +316,11 @@ function applyEnvelope(state: SurfaceState, envelope: A2uiMessage, seq?: number)
   }
   if (isUpdateDataModel(envelope)) {
     const { path, value } = envelope.updateDataModel;
+    const nextModel = updateModel(previous.dataModel, path, value);
     putRecentSurface(state, surfaceId, withSource({
       ...previous,
-      dataModel: updateModel(previous.dataModel, path, value),
+      dataModel: nextModel,
+      baseBytes: jsonBytes(nextModel),
       dataRevision: previous.dataRevision + 1
     }, seq));
   }
@@ -587,6 +594,7 @@ export function validateAndBoundA2uiAction(input: {
   const payload = boundAction(surfaceId, name, body);
   let nextMetadata = metadata;
   if (stored) {
+    const mergeBudget = Math.max(MAX_A2UI_DRAFT_BYTES, (stored.baseBytes ?? 0) + MAX_A2UI_SNAPSHOT_BYTES);
     const nextDataModel =
       isObject(body.dataModel) || isObject(body.formState)
         ? JSON.parse(
@@ -594,6 +602,8 @@ export function validateAndBoundA2uiAction(input: {
               mergeUntruncatedLeaves(
                 stored.dataModel,
                 overlayModel(objectOrEmpty(body.dataModel), objectOrEmpty(body.formState)),
+                mergeBudget,
+                node => node,
                 MAX_A2UI_DRAFT_BYTES
               )
             )
