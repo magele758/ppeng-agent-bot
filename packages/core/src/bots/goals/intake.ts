@@ -248,25 +248,40 @@ const selfContainedWork = /分析|说明|解释|看看|看下|检查|查看|总�
 const readOnlyLookupWork = /搜索|检索|查询|查一下|查下|查找|找一下|找下|筛选|推荐|盘点|列一下|列出|\b(?:search|lookup|look up|find|list|recommend)\b/i;
 const specialistExecutorWork = /调研|深度研究|浏览器|网页操作|电脑操作|桌面操作|\b(?:deep research|browser|computer use)\b/i;
 const zhExternalActionWork = /保存|存到|存成|存为|写入|写进|追加|覆盖|删除|更新|升级|执行|运行|重启|发起|启动|创建|触发|回滚|安装|发送|发到|发给|发进|发在|发往|发邮件|邮件给|发消息|发通知|发私信|私信|发群|发飞书|发钉钉|发企微|推送|通知|提醒|分享|转发|抄送|贴到|贴进|上传|下载|导入|导出|登记|入库|落库|通信|委派|委托|修改|改为|更正|预订|预定|预约|下单|买入|卖出|购买|支付|转账|合并|提交|签收|审批|批准|克隆|拉取|复制|拷贝|移动|重命名|归档|清理|清空|重置|绑定|解绑|授权|撤销|自动跟进|定时|监控/;
-const enCmdPrefix = '(?:^|[,;.\\n]\\s*|\\b(?:and|then|please)(?:\\s+(?:[a-z]+ly|also|just|please|still|next|afterwards|then)){0,2}\\s+)';
-const enStrictActionVerb = new RegExp(
-  `${enCmdPrefix}(?:save|store|persist|write|append|overwrite|delete|remove|update|upgrade|edit|modify|run|execute|restart|create|trigger|invoke|rollback|install|send|notify|remind|forward|upload|download|push|import|export|delegate|monitor|reserve|buy|sell|pay|transfer|merge|approve|reject|cancel|archive|reset|configure|bind|grant|revoke|apply|submit|rename|clone|deploy|publish)\\b`,
-  'i'
-);
-const enTransitiveNounVerb = new RegExp(
-  `${enCmdPrefix}(?:email|mail|book|order|post|share|message|dm|ping|change|schedule|commit|patch|copy|move|pull|sync|clean|clear|close|alert|start)\\s+(?:me|us|him|her|them|it|this|that|these|those|the|a|an|my|our|your|their|all|every|each|\\d|[\\w.+-]+@[\\w.-]+)\\b`,
-  'i'
-);
-const enPrepNounVerb = new RegExp(
-  `${enCmdPrefix}(?:reply|post|comment|share)\\s+(?:to|in|into|on|onto|with)\\b`,
-  'i'
-);
+const enLyAdjectives = new Set(['weekly', 'daily', 'monthly', 'yearly', 'hourly', 'quarterly', 'early', 'friendly', 'likely', 'unlikely', 'lonely', 'lovely', 'costly', 'deadly', 'ugly', 'silly', 'holy', 'lively', 'timely', 'elderly', 'orderly']);
+const enPlainAdverbs = new Set(['please', 'also', 'just', 'still', 'then', 'next', 'finally', 'afterwards', 'furthermore', 'moreover', 'very', 'quite', 'really', 'so', 'too', 'only', 'even']);
+const enStrictActionVerb = /^(?:save|store|persist|write|append|overwrite|delete|remove|upgrade|edit|modify|run|execute|restart|create|trigger|invoke|rollback|install|send|notify|alert|remind|forward|upload|download|push|import|export|delegate|monitor|reserve|buy|sell|pay|transfer|merge|approve|reject|cancel|archive|reset|configure|bind|grant|revoke|apply|submit|rename|clone|deploy|publish)\b/i;
+const enNounHead = /^(?:templates?|examples?|samples?|guides?|lists?|history|histories|logs?|notes?|servers?|clients?|addresses?|queues?|settings?|rules?|prices?|docs?|pages?|reports?|articles?|posts?|books?|items?|records?|entries|fields?|headers?|folders?|formats?|patterns?|types?|styles?|ids?|keys?|names?|titles?|counts?|metrics?|stats?|status|on|of|about|for|from|in)\b/i;
+const enTransitiveNounVerb = /^(?:email|mail|book|order|update|share|message|dm|ping|change|schedule|commit|patch|copy|move|pull|sync|clean|clear|close|start)\s+(\S+)/i;
+const enPostVerb = /^post\s+(\S+)/i;
+const enReplyCommentVerb = /^(?:reply|comment)\s+(?:to|on|in|with)\b/i;
+
+function stripLeadingEnglishAdverbs(clause: string): string {
+  const words = clause.trim().split(/\s+/);
+  let i = 0;
+  while (i < words.length) {
+    const w = words[i]!.toLowerCase();
+    const isAdverb = enPlainAdverbs.has(w) || (/^[a-z]{3,}ly$/.test(w) && !enLyAdjectives.has(w));
+    if (!isAdverb) break;
+    i += 1;
+  }
+  return words.slice(i).join(' ');
+}
+
+function englishClauseHasExternalAction(rawClause: string): boolean {
+  const clause = stripLeadingEnglishAdverbs(rawClause);
+  if (!clause) return false;
+  if (enStrictActionVerb.test(clause) || enReplyCommentVerb.test(clause)) return true;
+  const transitive = clause.match(enTransitiveNounVerb);
+  if (transitive?.[1]) return !enNounHead.test(transitive[1]);
+  const posted = clause.match(enPostVerb);
+  if (posted?.[1]) return !enNounHead.test(posted[1]);
+  return false;
+}
 
 function hasExternalActionWork(text: string): boolean {
-  return zhExternalActionWork.test(text)
-    || enStrictActionVerb.test(text)
-    || enTransitiveNounVerb.test(text)
-    || enPrepNounVerb.test(text);
+  if (zhExternalActionWork.test(text)) return true;
+  return text.split(/(?:[,;.\n]+|\b(?:and|then)\b)/i).some(englishClauseHasExternalAction);
 }
 
 /** Returning an existing deployment result is not a request to deploy again. */
