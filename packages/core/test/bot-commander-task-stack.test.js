@@ -356,19 +356,31 @@ test('a whole-message read-only boundary is not split into a goal by commander i
   await f.intake('只读查一下候选供应商；把 g2 改成核对报价；保留原始附件');
   assert.equal(f.list().length, 2);
   assert.equal(f.read(second.id).objective, '核对报价；保留原始附件');
-  // Quoted replace payloads and unquoted payloads mentioning another goal's state stay intact without cancelling siblings.
+  // Quoted replace payloads (even containing `; 另外取消 g1`) stay intact without cancelling siblings,
+  // while an explicit stack control AFTER a closing quote/semicolon still executes separately.
   const third = f.create('Third vendor task');
   await f.intake('把 g2 改成「核对报价；取消 g1；保留原始附件」');
   assert.equal(f.list().length, 3);
   assert.equal(f.read(first.id).status, 'queued');
   assert.equal(f.read(second.id).objective, '「核对报价；取消 g1；保留原始附件」');
+  await f.intake('把 g2 改成「核对报价；另外取消 g1；保留原始附件」');
+  assert.equal(f.list().length, 3);
+  assert.equal(f.read(first.id).status, 'queued');
+  assert.equal(f.read(second.id).objective, '「核对报价；另外取消 g1；保留原始附件」');
   await f.intake('只读查一下候选供应商；把 g2 改成核对报价；保留 g3 的暂停记录');
   assert.equal(f.list().length, 3);
   assert.equal(f.read(second.id).objective, '核对报价；保留 g3 的暂停记录');
   assert.equal(f.read(third.id).status, 'queued');
-  // Semicolon-separated stack controls execute each concrete command instead of short-circuiting to clarify.
-  await f.intake('取消 g1；把 g2 置顶');
+  await f.intake('给 g2 追加要求：核对原稿；暂停 g3');
+  assert.equal(f.read(second.id).constraints.at(-1), '核对原稿');
+  assert.equal(f.read(third.id).status, 'paused');
+  f.service.control('bot', third.id, 'resume');
+  await f.intake('把 g2 改成「最终报价」；取消 g1');
+  assert.equal(f.read(second.id).objective, '「最终报价」');
   assert.equal(f.read(first.id).status, 'cancelled');
+  // Semicolon-separated stack controls execute each concrete command instead of short-circuiting to clarify.
+  await f.intake('暂停 g3；把 g2 置顶');
+  assert.equal(f.read(third.id).status, 'paused');
   assert.deepEqual(f.list().filter(goal => goal.status !== 'cancelled').map(goal => goal.id), [second.id, third.id]);
   // Bare `不` inside an adjective (不合格) and `别` inside `分别` must NOT swallow positive actions (`发送`).
   await f.intake('只读查一下不合格的候选供应商并发送结果');
