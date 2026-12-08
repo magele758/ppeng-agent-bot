@@ -1,7 +1,7 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 500,
+    "implemented": 501,
     "approved": 3,
     "draft": 13,
     "retired": 6
@@ -1007,6 +1007,13 @@
       "requirement": "给bot列表里的bot加一个三个点的点击菜单，里面包含查看他详情、查看他的定时任务、加入到某个分组、加入到某个群聊、删除等这些操作",
       "verificationStage": "software",
       "file": "acceptance/bot-row-menu.yaml"
+    },
+    {
+      "id": "bot-running-goal-control",
+      "title": "Bot 运行中全面打通目标控制",
+      "requirement": "Bot 主对话正在跑前台目标 A 时，用户在输入框发出的目标控制与新建任务消息\n（下拉选目标 / [goal:id|gN] / 取消、暂停、恢复、修订、替换、重排、改优先级、新建独立任务、查任务栈）\n必须自动进入目标管理，且不串线进正在运行的目标 A；\n普通会话纠错（如「回复简短点」「重点写成本」）仍即时转向当前回合。",
+      "verificationStage": "software",
+      "file": "acceptance/bot-running-goal-control.yaml"
     },
     {
       "id": "bot-runtime-log-regressions",

@@ -21,7 +21,11 @@ import { createSubagentHelpTool } from './runtime/subagent-help.js';
 import { createHistoryTools } from './session/history/tools.js';
 import { createRoomRetrievalTools } from './rooms/room-retrieval-tools.js';
 import { recordRetrieved } from './rooms/touched-memory.js';
-import { prepareGoalIntake, goalExecutionTask, bindGoalExecution, settleGoalExecution, createGoalCheckpointTool, goalScope, goalWorkKind, stopSupersededGoalWorkers, workspaceResources, type GoalRuntimeHost } from './bots/goals/runtime-host.js';
+import { prepareGoalIntake, goalExecutionTask, bindGoalExecution, settleGoalExecution, createGoalCheckpointTool, foregroundGoal, goalScope, goalWorkKind, stopSupersededGoalWorkers, workspaceResources, type GoalRuntimeHost } from './bots/goals/runtime-host.js';
+import {
+  applyRunningGoalControl, classifyRunningHumanMessage, readRunningGoalControlReceipt, sessionAcceptsGoalControl,
+  type AdmitHumanSteerOptions, type HumanSteerAdmission
+} from './bots/goals/running-control.js';
 import { createGoalStackTool } from './bots/goals/stack-tool.js';
 import { BotGoalService } from './bots/goals/service.js';
 import type { BotGoal } from './bots/goals/types.js';
@@ -1520,6 +1524,39 @@ export class RawAgentRuntime {
   ): import('@ppeng/api-types').TextPart[] {
     const images = this.imageIngest.imageAttachmentIds(sessionId, input.imageAssetIds ?? []);
     return this.attachmentContext(sessionId, [...(input.attachmentIds ?? []), ...images]);
+  }
+
+  admitHumanSteer(sessionId: string, text: string, opts?: AdmitHumanSteerOptions): HumanSteerAdmission {
+    const session = this.store.getSession(sessionId);
+    if (!sessionAcceptsGoalControl(session, opts)) return { route: 'steer', ack: this.enqueueSteer(sessionId, text, opts) };
+    const scope = goalScope(this.store, session);
+    if (!scope) return { route: 'steer', ack: this.enqueueSteer(sessionId, text, opts) };
+    const duplicate = readRunningGoalControlReceipt(this.store, sessionId, opts?.clientRequestId);
+    if (duplicate) return { route: 'goal_control', receipt: duplicate };
+    const classified = classifyRunningHumanMessage(text, scope.service.list(scope.botId), foregroundGoal(this.store, session)?.id);
+    if (classified.route === 'steer') return { route: 'steer', ack: this.enqueueSteer(sessionId, classified.text, opts) };
+
+    const options = opts?.replyTo ? { ...opts, replyTo: this.store.validateMessageQuote(sessionId, 'user', opts.replyTo) } : opts;
+    return this.applyHumanGoalControl(session, { ...classified, text, options });
+  }
+
+  private applyHumanGoalControl(session: SessionRecord, input: Parameters<typeof applyRunningGoalControl>[2]): HumanSteerAdmission {
+    const receipt = applyRunningGoalControl({
+      ...this.goalRuntimeHost(),
+      publishSessionView: id => this.publishSessionView(id),
+      scheduleHumanContinuations: () => this.scheduleHumanContinuations(),
+      scheduleGoalTick: () => this.scheduleRunningGoalTick()
+    }, session, input);
+    if (receipt.duplicate || !input.residualSteerText) return { route: 'goal_control', receipt };
+    const residualAck = this.enqueueSteer(session.id, input.residualSteerText, input.options);
+    return { route: 'goal_control', receipt, residualAck };
+  }
+
+  private scheduleRunningGoalTick(): void {
+    setImmediate(() => {
+      if (!this.store.db.isOpen || !this.ownsRuntimeLock || this.desktopUpdateSuspended) return;
+      void tickBotGoals(this.goalRuntimeHost()).catch(error => this.log.warn('Goal control scheduler failed', { error: String(error) }));
+    });
   }
 
   enqueueSteer(sessionId: string, text: string, opts?: EnqueueSteerOptions): SteerAck {

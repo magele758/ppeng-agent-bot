@@ -14,6 +14,12 @@ test('explicit goal selection associates an interruption without replacing a com
   assert.equal(goalMessage('hello', null), 'hello');
   assert.equal(goalMessage('', 'g-login'), '');
 });
+
+test('an existing goal prefix is not applied twice [AC:bot-running-goal-control#AC-1]', () => {
+  assert.equal(goalMessage('[goal:g-login] Keep the existing styles', 'g-login'), '[goal:g-login] Keep the existing styles');
+  assert.equal(goalMessage('[GOAL:g-login] already prefixed', 'other'), '[GOAL:g-login] already prefixed');
+  assert.equal(goalMessage('  [goal:g2] keep spacing', 'g2'), '  [goal:g2] keep spacing');
+});
 test('completed and cancelled goals cannot accidentally be resumed from the panel', () => {
   assert.deepEqual(goalActions('cancelled'), []);
   assert.deepEqual(goalActions('completed'), []);

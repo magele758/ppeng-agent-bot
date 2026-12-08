@@ -6,6 +6,7 @@ import { resolveIngestionSettings } from '../ingestion/settings.js';
 
 import type { GoalSnapshot } from '../bots/goals/types.js';
 import { currentGoalExecution, historicalGoalStatus } from '../bots/goals/current-execution.js';
+import { GOAL_CONTROL_KEY_PREFIX } from '../bots/goals/running-control.js';
 import { isGoalCommand } from '../session/bot-compact-policy.js';
 import { envBool } from '../env.js';
 import { embedReplyQuotes } from '../reply-quote.js';
@@ -81,13 +82,17 @@ function annotateGoalHistory(host: PrepareViewHost,session: SessionRecord,messag
 /** Chat adapters hoist system messages, so old execution instructions must expire in the send view. */
 function foregroundNotices(host: PrepareViewHost, session: SessionRecord, messages: SessionMessage[]): SessionMessage[] {
   if (session.metadata.canonicalBotChat !== true) return messages;
-  const request = messages.findLastIndex(message => message.role === 'user' && !message.key?.startsWith('human-steer:'));
+  const request = messages.findLastIndex(isForegroundUserRequest);
   const recent = messages.filter((message, index) => index >= request || !isTurnNotice(message))
     .map(message => annotateGoalHistory(host,session,message));
   if (!session.metadata.botId || !recent.some(isGoalCommand)) return recent;
   const current = currentGoalExecution(session,host.store);
   const key = current && `goal-execution:${current.id}`;
   return recent.filter(message => !isGoalCommand(message) || message.key === key);
+}
+
+function isForegroundUserRequest(message: SessionMessage): boolean {
+  return message.role === 'user' && !message.key?.startsWith('human-steer:') && !message.key?.startsWith(GOAL_CONTROL_KEY_PREFIX);
 }
 
 function isTurnNotice(message: SessionMessage): boolean {

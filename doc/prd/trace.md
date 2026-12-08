@@ -1918,6 +1918,7 @@ Bot 主从任务栈与短编号调控
 - `apps/daemon/test/bot-stack-and-default-skills-http.test.ts`
 - `apps/web-console/lib/bot-goals.test.ts`
 - `packages/core/test/bot-commander-task-stack.test.js`
+- `packages/core/test/bot-concurrent-subagents.test.js`
 
 ### bot-completion-reliability
 
@@ -2214,6 +2215,15 @@ Bot 间通信在聊天流里显示为紧凑通信条，点击弹窗看全文
 Bot 列表操作菜单
 
 - `e2e/bot-row-menu.spec.ts`
+
+### bot-running-goal-control
+
+Bot 运行中全面打通目标控制
+
+- `apps/daemon/test/running-goal-control-http.test.ts`
+- `apps/web-console/lib/bot-goals.test.ts`
+- `apps/web-console/lib/running-goal-control.test.ts`
+- `packages/core/test/bot-running-goal-control.test.js`
 
 ### bot-runtime-log-regressions
 

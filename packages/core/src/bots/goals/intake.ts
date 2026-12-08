@@ -23,6 +23,10 @@ export interface GoalIntentJudgeInput {
 export type GoalIntentJudge = (input: GoalIntentJudgeInput) => Promise<unknown>;
 
 const targetPattern = /^\s*\[goal:([^\]\s]+)\]\s*/;
+export function stripGoalTarget(text: string): { goalRef?: string; rest: string } {
+  const target = text.match(targetPattern);
+  return target ? { goalRef: target[1], rest: text.slice(target[0].length).trim() } : { rest: text.trim() };
+}
 const courtesyRequest = /^(?:(?:可以|能不能|能否|可不可以)(?:请|帮我|麻烦)|(?:can|could|would|will)\s+you\b)/i;
 const workRequest = /(?:请|帮我|麻烦)[\s\S]{0,24}(?:修复|实现|修改|添加|开发|部署|编写|研究|调查)|^(?:修复|实现|修改|添加|开发|部署|编写)|^(?:(?:please|can you|could you|would you|will you)\s+)?(?:fix|implement|build|deploy|write|investigate|research)\b/i;
 function requestsWork(text: string): boolean {
@@ -146,7 +150,7 @@ function explicitGoalAmend(raw: string, goals: GoalIntakeContext[]): GoalIntentP
   if (!/(追加要求|补充要求|补充约束|必须额外|不要重做)/.test(raw)) return undefined;
   return { kind: 'amend_goal', goalId: named[0]!.id, text: raw.trim() };
 }
-function fallbackIntents(raw: string, goals: GoalIntakeContext[]): GoalIntentProposal[] {
+export function fallbackIntents(raw: string, goals: GoalIntakeContext[]): GoalIntentProposal[] {
   const namedAmend = explicitGoalAmend(raw, goals);
   if (namedAmend) return [namedAmend];
   if (!targetPattern.test(raw) && isExplicitReadOnlyRequest(raw)) return [classifyGoalMessage(raw)];
@@ -276,7 +280,7 @@ function hasMatchingQuote(text: string, from: number, close: string): boolean {
   return false;
 }
 
-function scanCommanderClauses(text: string): Array<{ sep: string; text: string; explicit: boolean }> {
+function scanCommanderClauses(text: string, includeCommas = false): Array<{ sep: string; text: string; explicit: boolean }> {
   const items: Array<{ sep: string; text: string; explicit: boolean }> = [];
   let start = 0, sep = '', explicit = false, open: string | undefined;
   for (let i = 0; i < text.length; i++) {
@@ -294,10 +298,16 @@ function scanCommanderClauses(text: string): Array<{ sep: string; text: string; 
     const rest = text.slice(i);
     const explicitMatch = rest.match(explicitSplitHead);
     const hardMatch = explicitMatch ? null : rest.match(hardSplitHead);
-    const match = explicitMatch ?? hardMatch;
+    const match = explicitMatch ?? hardMatch ?? (includeCommas ? rest.match(/^[，,]+\s*/) : null);
     if (!match) continue;
     const piece = text.slice(start, i);
     if (piece.trim()) items.push({ sep, text: piece, explicit });
+    else if (includeCommas && items.length) {
+      sep += piece + match[0];
+      start = i + match[0].length;
+      i = start - 1;
+      continue;
+    }
     sep = match[0];
     explicit = Boolean(explicitMatch);
     start = i + sep.length;
@@ -306,6 +316,17 @@ function scanCommanderClauses(text: string): Array<{ sep: string; text: string; 
   const tail = text.slice(start);
   if (tail.trim()) items.push({ sep, text: tail, explicit });
   return items;
+}
+
+/** Find extra running-turn comma boundaries while leaving quoted payloads intact. */
+export function splitRunningGoalClauses(text: string, split: (before: string, after: string) => boolean): string[] {
+  const clauses: string[] = [];
+  for (const item of scanCommanderClauses(text, true)) {
+    const previous = clauses.at(-1);
+    if (previous === undefined || (/^[，,]/.test(item.sep) && split(previous, item.text))) clauses.push(item.text);
+    else clauses[clauses.length - 1] = previous + item.sep + item.text;
+  }
+  return clauses;
 }
 
 function splitCommanderClauses(text: string): string[] {

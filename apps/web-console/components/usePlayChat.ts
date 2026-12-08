@@ -1,6 +1,13 @@
 'use client';
 import { messageRetryBusy, retryMessageBody, runMessageRetry, userMessageText } from '@/lib/user-message-actions';
 import { goalMessage } from '@/lib/bot-goals';
+import {
+  newClientRequestId,
+  selectionAfterSend,
+  steerSuccessStatus,
+  type GoalControlReceiptView,
+  type SteerReceiptPayload
+} from '@/lib/running-goal-control';
 import { composerMessageToSend } from '@/lib/composer-next-hint';
 import { useChatAttachments } from './useChatAttachments';
 import { composerDraftSpot } from '@/lib/composer-draft';
@@ -2223,7 +2230,11 @@ export function usePlayChat(deps: PlayChatDeps) {
       });
       const { optimistic: immediate, target } = delivery;
       const execMode = queryExecModeRef.current;
-      type Receipt = { status?: string; reason?: string; item?: SteerInboxItem };
+      type Receipt = Omit<SteerReceiptPayload, 'item'> & {
+        route?: string;
+        goalControl?: GoalControlReceiptView;
+        item?: SteerInboxItem;
+      };
 
       function restoreSteerDraft() {
         forgetPendingReply(replyMemoryRef.current);
@@ -2271,10 +2282,7 @@ export function usePlayChat(deps: PlayChatDeps) {
       }
 
       function successStatus(data: Receipt) {
-        if (immediate) return t('play.status.steered');
-        if (execMode === 'subagent') return t('play.status.queuedSubagent');
-        if (data.status !== 'queued') return t('play.status.steered');
-        return steerInterruptPolicy === 'queue' ? t('play.status.queuedEnd') : t('play.status.queuedNext');
+        return steerSuccessStatus(t, data, { immediate, execMode, interruptPolicy: steerInterruptPolicy });
       }
 
       function rejectionReason(reason?: string) {
@@ -2294,6 +2302,7 @@ export function usePlayChat(deps: PlayChatDeps) {
             target,
             attachmentIds,
             imageAssetIds,
+            clientRequestId: newClientRequestId(),
             ...modeFields,
             ...contextFields,
             ...replyFields
@@ -2310,6 +2319,7 @@ export function usePlayChat(deps: PlayChatDeps) {
           return;
         }
         clearComposerOnly();
+        setSelectedGoalId(selectionAfterSend(data, selectedGoalId));
         showReceipt(data);
         setPlayStatus({ text: successStatus(data), ok: true });
       }

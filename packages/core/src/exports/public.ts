@@ -756,6 +756,14 @@ export * from '../workspace/index.js';
 export * from '../teams/index.js';
 export * from '../a2ui/index.js';
 export * from '../bots/index.js';
+export {
+  GOAL_CONTROL_KEY_PREFIX,
+  type RunningGoalControlOutcome,
+  type RunningGoalControlIntentResult,
+  type RunningGoalControlReceipt,
+  type AdmitHumanSteerOptions,
+  type HumanSteerAdmission
+} from '../bots/goals/running-control.js';
 export * from '../durable/index.js';
 export { parseSessionMaxTurns } from '../runtime/session-max-turns.js';
 export * from '../auth/index.js';
