@@ -21,7 +21,10 @@ import { createSubagentHelpTool } from './runtime/subagent-help.js';
 import { createHistoryTools } from './session/history/tools.js';
 import { createRoomRetrievalTools } from './rooms/room-retrieval-tools.js';
 import { recordRetrieved } from './rooms/touched-memory.js';
-import { prepareGoalIntake, goalExecutionTask, bindGoalExecution, settleGoalExecution, createGoalCheckpointTool, goalScope, goalWorkKind, type GoalRuntimeHost } from './bots/goals/runtime-host.js';
+import { prepareGoalIntake, goalExecutionTask, bindGoalExecution, settleGoalExecution, createGoalCheckpointTool, goalScope, goalWorkKind, stopSupersededGoalWorkers, workspaceResources, type GoalRuntimeHost } from './bots/goals/runtime-host.js';
+import { createGoalStackTool } from './bots/goals/stack-tool.js';
+import { BotGoalService } from './bots/goals/service.js';
+import type { BotGoal } from './bots/goals/types.js';
 import { clearQueryOutputReview } from './bots/strict-output.js';
 import { clearFinishRun, noteFinishRunStart } from './bots/goals/finish-check.js';
 import { tickFinishWakes } from './bots/goals/finish-wake.js';
@@ -846,6 +849,7 @@ export class RawAgentRuntime {
       cancelSession: (id) => this.cancelSession(id)
     }));
     this.tools.push(createGoalCheckpointTool(this.store));
+    this.tools.push(createGoalStackTool({ store: this.store, cancelSession: id => this.cancelSession(id) }));
     this.tools.push(createWaitForTool(this.store));
     this.tools.push(createGoalSelfHealTool({store:this.store,selfHeal:this.selfHeal}));
     this.tools.push(createGoalFactoryDevelopmentTool({store:this.store,factory:this.factory}));
@@ -970,6 +974,22 @@ export class RawAgentRuntime {
 
   hasUnconfirmedEffects(sessionId: string, startedAt: string): boolean {
     return this.connectors.software.unconfirmedForSession(sessionId, startedAt).length > 0;
+  }
+
+  /** Human-driven replace/amend of a stack goal; a new revision stops the superseded workers. */
+  reviseBotGoal(botId: string, sessionId: string, goalRef: string, change: { kind: 'replace' | 'amend'; text: string }): BotGoal {
+    const session = this.store.getSession(sessionId);
+    if (!session) throw new NotFoundError('Session', sessionId);
+    const service = new BotGoalService(this.store, Date.now, sessionId);
+    const before = service.get(botId, goalRef);
+    if (!before) throw new Error('Goal not found in the current task stack');
+    const text = change.text.trim();
+    if (!text) throw new Error('Goal text is required');
+    const goal = change.kind === 'replace'
+      ? service.replace(botId, before.id, text, workspaceResources(session, text))
+      : service.amend(botId, before.id, text);
+    if (goal.revision !== before.revision) stopSupersededGoalWorkers(this.store, service, goal, id => this.cancelSession(id));
+    return goal;
   }
 
   cancelSession(sessionId: string, options?: { expectedWriterRunId?: string }): void {

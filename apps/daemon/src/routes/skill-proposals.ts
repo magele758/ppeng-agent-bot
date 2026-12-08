@@ -11,7 +11,7 @@
 import type { RawAgentRuntime } from '@ppeng/agent-core';
 import {
   ConflictError,
-  readBotSkillSelection, botSkillSelectionKey,
+  readBotSkillSelection, botSkillSelectionKey, BOT_SKILL_PRELOAD_MAX,
   type SkillManagementInput,
   filterSkillsByScope,
   requestedSkillNames,
@@ -43,6 +43,18 @@ function mapError(error: unknown): never {
     throw new ValidationError(error.message);
   }
   throw error;
+}
+
+/**
+ * Default-loaded skills must be strings naming skills this Bot can see, and stay within the cap.
+ * Omitted keeps saved pins that the new selection still enables; an explicit list (even empty) replaces them.
+ */
+function validatedPreloadIds(raw: unknown, visibleIds: ReadonlySet<string>, saved: readonly string[] | undefined, stillEnabled: (id: string) => boolean): string[] {
+  if (raw === undefined) return [...(saved ?? [])].filter(id => visibleIds.has(id) && stillEnabled(id));
+  if (!Array.isArray(raw) || raw.some(id => typeof id !== 'string' || !visibleIds.has(id))) throw new ValidationError('Invalid default-loaded skill selection');
+  const unique = [...new Set(raw as string[])];
+  if (unique.length > BOT_SKILL_PRELOAD_MAX) throw new ValidationError(`At most ${BOT_SKILL_PRELOAD_MAX} default-loaded skills are allowed`);
+  return unique;
 }
 
 export function skillProposalRoutes(runtime: RawAgentRuntime): RouteSpec[] {
@@ -84,7 +96,9 @@ export function skillProposalRoutes(runtime: RawAgentRuntime): RouteSpec[] {
     const effective = await runtime.promptBuilder.skillsForSession(sid);
     const allowed = runtime.promptBuilder.getAllowedSkills(sid);
     const selection = readBotSkillSelection(runtime.store,id);
-    const policy = allowed?.length ? {mode:'selected',ids:skills.filter(s=>(selection.mode==='all'||selection.ids.includes(s.id))&&allowed.some(a=>a.toLowerCase()===s.name.toLowerCase()||a===s.id)).map(s=>s.id)} : selection;
+    const legacyIds = allowed?.length ? skills.filter(s=>(selection.mode==='all'||selection.ids.includes(s.id))&&allowed.some(a=>a.toLowerCase()===s.name.toLowerCase()||a===s.id)).map(s=>s.id) : [];
+    const legacyPreload = (selection.preloadIds??[]).filter(id=>legacyIds.includes(id));
+    const policy = allowed?.length ? {mode:'selected',ids:legacyIds,...(legacyPreload.length?{preloadIds:legacyPreload}:{})} : selection;
     const legacy = runtime.listSessions().filter(s=>s.id===sid||(s.metadata?.botId===id&&s.metadata?.canonicalBotChat===true)).map(s=>[s.id,s.metadata?.allowedSkills??null]);
     const operations = runtime.skillManagement.listForBot(id);
     const captures = runtime.listSessions().filter(s=>s.metadata?.botId===id).flatMap(s=>runtime.skillCaptures.list(s.id)).filter(c=>!operations.some(o=>o.captureId===c.id)).map(c=>({id:c.id,name:c.name,ownerBotId:id,input:{action:c.kind==='new'?'create':'update'},authorization:c.status==='pending'||c.status==='rejected'?'pending':'confirmation',status:c.status,updatedAt:c.updatedAt,error:c.error}));
@@ -93,14 +107,16 @@ export function skillProposalRoutes(runtime: RawAgentRuntime): RouteSpec[] {
   return [
     {method:'GET',pattern:'/api/bots/:id/skills',handler:async({requireParam,response})=>json(response,200,await catalog(requireParam('id')))},
     {method:'PATCH',pattern:'/api/bots/:id/skills',handler:async({requireParam,readBody,response})=>{
-      const id=requireParam('id');const body=await readBody() as {policy:{mode:string;ids:string[]};revision:string};const current=await catalog(id);
+      const id=requireParam('id');const body=await readBody() as {policy:{mode:string;ids:string[];preloadIds?:unknown};revision:string};const current=await catalog(id);
       if(body.revision!==current.revision)throw new ConflictError('Skill settings changed; refresh before saving');
       if(!body.policy||!['all','selected'].includes(body.policy.mode)||!Array.isArray(body.policy.ids)||body.policy.ids.some(id=>typeof id!=='string'||!current.skills.some(s=>s.id===id)))throw new ValidationError('Invalid skill selection');
+      const preloadIds=validatedPreloadIds(body.policy.preloadIds,new Set(current.skills.map(s=>s.id)),current.policy.preloadIds,id=>body.policy.mode==='all'||body.policy.ids.includes(id));
+      const selectedIds=body.policy.mode==='all'?[]:[...new Set([...body.policy.ids,...preloadIds])];
       const save = () => {
         for (const session of runtime.listSessions()) if (session.id===botSession(id)||(session.metadata?.botId===id&&session.metadata?.canonicalBotChat===true)) {
           runtime.store.updateSession(session.id,{metadata:{...session.metadata,allowedSkills:[]}});
         }
-        runtime.store.setDaemonControl(botSkillSelectionKey(id),{mode:body.policy.mode,ids:body.policy.mode==='all'?[]:[...new Set(body.policy.ids)]});
+        runtime.store.setDaemonControl(botSkillSelectionKey(id),{mode:body.policy.mode,ids:selectedIds,...(preloadIds.length?{preloadIds}:{})});
       };
       if (runtime.store.transaction) runtime.store.transaction(save); else save();
       json(response,200,await catalog(id));
