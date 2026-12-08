@@ -999,24 +999,41 @@ function stringifyServerDynamic(value: unknown): string {
   }
 }
 
-const SERVER_ISO_DATETIME_RE =
-  /^(\d{4}-\d{2}-\d{2})(?:[Tt ](\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?)(?:([Zz])|([+-]\d{2}):?(\d{2})?)?)?$/;
+const SERVER_ISO_PARTS_RE =
+  /^(\d{4})-(\d{2})-(\d{2})(?:[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?:([Zz])|([+-])(\d{2}):?(\d{2})?)?)?$/;
 
-function canonicalizeServerIsoDate(raw: string): string | undefined {
-  const m = SERVER_ISO_DATETIME_RE.exec(raw.trim());
-  if (!m) return undefined;
-  const tz = m[3] || !m[4] ? 'Z' : `${m[4]}:${m[5] ?? '00'}`;
-  return `${m[1]}T${m[2] ?? '00:00:00'}${tz}`;
+function parseServerIsoDate(raw: string): Date | null {
+  const m = SERVER_ISO_PARTS_RE.exec(raw.trim());
+  if (!m) return null;
+  const [y, mo, day] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const [h, mi, s] = [m[4] ? Number(m[4]) : 0, m[5] ? Number(m[5]) : 0, m[6] ? Number(m[6]) : 0];
+  const ms = m[7] ? Number(m[7].slice(0, 3).padEnd(3, '0')) : 0;
+  const wall = new Date(0);
+  wall.setUTCFullYear(y, mo - 1, day);
+  wall.setUTCHours(h, mi, s, ms);
+  if (
+    wall.getUTCFullYear() !== y ||
+    wall.getUTCMonth() !== mo - 1 ||
+    wall.getUTCDate() !== day ||
+    wall.getUTCHours() !== h ||
+    wall.getUTCMinutes() !== mi ||
+    wall.getUTCSeconds() !== s
+  ) {
+    return null;
+  }
+  if (!m[9]) return wall;
+  const tzH = m[10] ? Number(m[10]) : 0;
+  const tzM = m[11] ? Number(m[11]) : 0;
+  if (tzH > 23 || tzM > 59) return null;
+  const offsetMin = m[9] === '-' ? -(tzH * 60 + tzM) : tzH * 60 + tzM;
+  return new Date(wall.getTime() - offsetMin * 60_000);
 }
 
 function formatServerDateArg(v: unknown): string {
   let d: Date | null = null;
   if (v instanceof Date) d = v;
   else if (typeof v === 'number') d = new Date(v);
-  else if (typeof v === 'string') {
-    const canonical = canonicalizeServerIsoDate(v);
-    d = canonical ? new Date(canonical) : null;
-  }
+  else if (typeof v === 'string') d = parseServerIsoDate(v);
   if (!d || Number.isNaN(d.getTime())) return '';
   return d.toISOString();
 }
@@ -1549,12 +1566,16 @@ function buildDeclarationCandidateModel(
   ignoreStaleDataModel: boolean,
   preserveStaleTail: boolean
 ): JsonModel {
+  const truncated = body.truncated === true;
   if (ignoreStaleDataModel) {
-    return isObject(body.formState) ? overlayModel(baseModel, body.formState, preserveStaleTail) : baseModel;
+    if (!isObject(body.formState)) return baseModel;
+    const cleanForm = truncated ? stripTruncatedServerMap(body.formState) : body.formState;
+    return overlayModel(baseModel, cleanForm, truncated || preserveStaleTail);
   }
   if (!isObject(body.dataModel) && !isObject(body.formState)) return baseModel;
   const merged = mergeServerActionPatches(objectOrEmpty(body.dataModel), objectOrEmpty(body.formState));
-  return overlayModel(baseModel, merged, false);
+  const cleanPatch = truncated ? stripTruncatedServerMap(merged) : merged;
+  return overlayModel(baseModel, cleanPatch, truncated);
 }
 
 export function validateAndBoundA2uiAction(input: {
@@ -1587,7 +1608,7 @@ export function validateAndBoundA2uiAction(input: {
       staleClientSnapshot,
       revIsStale
     );
-    const hasCompleteBaseDiff = baseDataRev !== undefined && body.truncated !== true;
+    const hasCompleteBaseDiff = baseDataRev !== undefined;
     assertActionDeclaredOnSurface(name, surface, postActionModel, hasCompleteBaseDiff);
   }
   const mergedForSnapshot =

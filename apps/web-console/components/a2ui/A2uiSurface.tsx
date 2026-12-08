@@ -1681,7 +1681,7 @@ function RenderNode({ component, state, dataModel, scope, setAt, dispatchAction 
   );
 
   const resolveChildText = useCallback(
-    (id: string) => childText(state.components.get(id), evalText),
+    (id: string) => childText(id, state.components, evalText, new Set()),
     [state.components, evalText]
   );
 
@@ -1719,8 +1719,41 @@ function RenderNode({ component, state, dataModel, scope, setAt, dispatchAction 
   return <Renderer {...props} />;
 }
 
-function childText(child: A2uiComponent | undefined, evalText: (value: unknown) => string): string {
-  return child?.component === 'Text' ? evalText(child.text) : '';
+function collectNestedChildTexts(
+  ids: readonly unknown[],
+  components: Map<string, A2uiComponent>,
+  evalText: (value: unknown) => string,
+  visited: Set<string>
+): string {
+  const parts: string[] = [];
+  for (const rawId of ids) {
+    const part = typeof rawId === 'string' ? childText(rawId, components, evalText, visited) : '';
+    if (part) parts.push(part);
+  }
+  return parts.join(' ');
+}
+
+function childNodeText(
+  child: A2uiComponent,
+  components: Map<string, A2uiComponent>,
+  evalText: (value: unknown) => string,
+  visited: Set<string>
+): string {
+  if (child.component === 'Text') return evalText(child.text);
+  if (Array.isArray(child.children)) return collectNestedChildTexts(child.children, components, evalText, visited);
+  return typeof child.child === 'string' ? childText(child.child, components, evalText, visited) : '';
+}
+
+function childText(
+  id: string,
+  components: Map<string, A2uiComponent>,
+  evalText: (value: unknown) => string,
+  visited: Set<string>
+): string {
+  if (visited.has(id)) return '';
+  visited.add(id);
+  const child = components.get(id);
+  return child ? childNodeText(child, components, evalText, visited) : '';
 }
 
 function UnknownChild({ id }: { id: string }) {

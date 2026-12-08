@@ -93,23 +93,51 @@ function callArg(ref: { args?: Record<string, unknown> }, key: string): unknown 
   return ref.args ? ownProp(ref.args, key) : undefined;
 }
 
-const ISO_DATETIME_RE =
-  /^(\d{4}-\d{2}-\d{2})(?:[Tt ](\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?)(?:([Zz])|([+-]\d{2}):?(\d{2})?)?)?$/;
+const ISO_PARTS_RE =
+  /^(\d{4})-(\d{2})-(\d{2})(?:[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?:([Zz])|([+-])(\d{2}):?(\d{2})?)?)?$/;
 
-function formatIsoTz(z: string | undefined, hh: string | undefined, mm: string | undefined): string {
-  if (z || !hh) return 'Z';
-  return `${hh}:${mm ?? '00'}`;
+function numOrZero(raw: string | undefined): number {
+  return raw ? Number(raw) : 0;
 }
 
-function canonicalizeIsoDate(raw: string): string | undefined {
-  const m = ISO_DATETIME_RE.exec(raw.trim());
-  if (!m) return undefined;
-  return `${m[1]}T${m[2] ?? '00:00:00'}${formatIsoTz(m[3], m[4], m[5])}`;
+function parseFractionMs(frac: string | undefined): number {
+  return frac ? Number(frac.slice(0, 3).padEnd(3, '0')) : 0;
+}
+
+function isSameUtcYmd(d: Date, y: number, mo: number, day: number): boolean {
+  return d.getUTCFullYear() === y && d.getUTCMonth() === mo - 1 && d.getUTCDate() === day;
+}
+
+function isSameUtcHms(d: Date, h: number, mi: number, s: number): boolean {
+  return d.getUTCHours() === h && d.getUTCMinutes() === mi && d.getUTCSeconds() === s;
+}
+
+function isValidTzRange(hours: number, mins: number): boolean {
+  return hours <= 23 && mins <= 59;
+}
+
+function parseTzOffsetMinutes(sign: string | undefined, hh: string | undefined, mm: string | undefined): number | null {
+  if (!sign) return 0;
+  const hours = numOrZero(hh);
+  const mins = numOrZero(mm);
+  if (!isValidTzRange(hours, mins)) return null;
+  return sign === '-' ? -(hours * 60 + mins) : hours * 60 + mins;
+}
+
+function dateFromIsoMatch(m: RegExpExecArray): Date | null {
+  const [y, mo, day] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const [h, mi, s] = [numOrZero(m[4]), numOrZero(m[5]), numOrZero(m[6])];
+  const wall = new Date(0);
+  wall.setUTCFullYear(y, mo - 1, day);
+  wall.setUTCHours(h, mi, s, parseFractionMs(m[7]));
+  if (!isSameUtcYmd(wall, y, mo, day) || !isSameUtcHms(wall, h, mi, s)) return null;
+  const offsetMin = parseTzOffsetMinutes(m[9], m[10], m[11]);
+  return offsetMin === null ? null : new Date(wall.getTime() - offsetMin * 60_000);
 }
 
 function dateFromString(raw: string): Date | null {
-  const canonical = canonicalizeIsoDate(raw);
-  return canonical ? new Date(canonical) : null;
+  const m = ISO_PARTS_RE.exec(raw.trim());
+  return m ? dateFromIsoMatch(m) : null;
 }
 
 function toDateOrNull(v: unknown): Date | null {

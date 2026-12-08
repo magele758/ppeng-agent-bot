@@ -1,4 +1,4 @@
-note: 领域包没有单独的验收规格，可选交互卡片默认关闭不单列独立核心旅程（并入平台能力条目验证）；演进不是日常入口由运维页规格证明。
+note: 领域包没有单独的验收规格，可选交互卡片默认关闭所以不进核心用例。演进不是日常入口由运维页规格证明。
 cases:
   - id: default-entry
     route: "#/bot"
@@ -95,23 +95,18 @@ cases:
       - agent-skill-management
   - id: ops-without-evolution
     route: "#/settings/ops/health"
-    aliases: [运维, 服务健康, 自愈, Magpie, 模型缓存命中率, health, 交互卡片, A2UI, 表单草稿, 卡片快照, 图表, 表格]
+    aliases: [运维, 服务健康, 自愈, Magpie, 模型缓存命中率, health]
     sources:
       - apps/web-console/components/sections/ops/OpsSection.tsx
       - apps/web-console/components/sections/ops/MagpieCacheHealth.tsx
       - apps/web-console/lib/nav.ts
-      - packages/core/src/a2ui/surface-state.ts
-      - apps/web-console/components/a2ui/A2uiSurface.tsx
-      - apps/web-console/components/a2ui/components/table-card.tsx
-      - apps/web-console/components/a2ui/components/chart-card.tsx
-    title: 运维页能看服务和自愈，没有演进入口；工具默认按层提供；可选交互卡片支持草稿恢复、活跃快照投影及原生表格与图表
+    title: 运维页能看服务和自愈，没有演进入口；工具默认按层提供，不是一次全给
     chapters:
       - 07-evolution-and-platform
     specs:
       - ops-console
       - magpie-cache-monitor
       - tool-exposure-tiers
-      - a2ui-drafts-snapshots-charts
   - id: bot-switch
     route: "#/bot"
     aliases: [左侧边栏, 切换会话, 串线, 消息错投, bot switch]

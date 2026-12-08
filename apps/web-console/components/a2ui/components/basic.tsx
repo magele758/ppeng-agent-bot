@@ -182,12 +182,14 @@ function buttonLabel(
 
 function buttonChildren(
   component: Record<string, unknown>,
+  evalText: (value: unknown) => string,
   renderChild: (id: string) => ReactNode,
   label: string
 ): ReactNode {
+  const fromText = evalText(component.text);
+  if (fromText) return fromText;
   const id = childId(component);
-  if (id) return renderChild(id);
-  return label;
+  return id ? renderChild(id) : label;
 }
 
 export function dispatchButtonAction(
@@ -210,7 +212,7 @@ const Button: ComponentRenderer = ({ component, renderChild, evalProp, evalText,
       onClick={() => dispatchButtonAction(action, label, dispatchAction)}
       disabled={!action}
     >
-      {buttonChildren(component, renderChild, label)}
+      {buttonChildren(component, evalText, renderChild, label)}
     </button>
   );
 };

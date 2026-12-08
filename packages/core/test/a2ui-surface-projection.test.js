@@ -1348,4 +1348,41 @@ test('WAL recovery across hide+replace tool-pruning before compaction, stale sen
   assert.equal(revertedClick.payload.name, 'row.open');
   assert.equal(revertedClick.nextMetadata.a2uiDrafts?.['tpl-call'], undefined);
   assert.equal(revertedClick.nextMetadata.a2uiSurfaces['tpl-call'].dataModel.verb, 'open');
+
+  // Truncated submission with baseDataRevision still uses authoritative postActionModel (rejects old draft action 'row.compact')
+  assert.throws(
+    () =>
+      validateAndBoundA2uiAction({
+        session: { id: sessionId, metadata: withCompactDraft },
+        messages: [],
+        body: {
+          surfaceId: 'tpl-call',
+          name: 'row.compact',
+          baseDataRevision: 1,
+          truncated: true,
+          context: { rowIndex: 0 }
+        }
+      }),
+    A2uiActionValidationError
+  );
+
+  // Impossible calendar date (2026-02-30T00:00:00Z) resolves to '' in Core formatDate rather than normalizing to 2026-03-02
+  const impossibleDateMeta = applyA2uiEnvelopesToSessionMetadata(dateActMeta, [
+    { version: 'v0.9', updateDataModel: { surfaceId: 'tpl-date', value: { ts: '2026-02-30T00:00:00Z' } } }
+  ]);
+  const acceptedInvalidDate = validateAndBoundA2uiAction({
+    session: { id: sessionId, metadata: impossibleDateMeta },
+    messages: [],
+    body: { surfaceId: 'tpl-date', name: 'at.', context: {} }
+  });
+  assert.equal(acceptedInvalidDate.payload.name, 'at.');
+  assert.throws(
+    () =>
+      validateAndBoundA2uiAction({
+        session: { id: sessionId, metadata: impossibleDateMeta },
+        messages: [],
+        body: { surfaceId: 'tpl-date', name: 'at.2026-03-02T00:00:00.000Z', context: {} }
+      }),
+    A2uiActionValidationError
+  );
 });

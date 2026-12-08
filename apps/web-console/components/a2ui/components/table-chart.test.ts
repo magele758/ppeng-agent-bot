@@ -255,7 +255,8 @@ test('row actions and buttons pass the readable label [AC:a2ui-drafts-snapshots-
     (...args) => { calls.push(args); },
     { childText: 'Visible', resolveChildText: () => 'Child' }
   )));
-  assert.match(byText.html, /Visible/);
+  assert.match(byText.html, /Save/);
+  assert.doesNotMatch(byText.html, /Visible/);
   byText.nodes.find((node) => node.type === 'button')?.props.onClick?.();
   assert.equal(calls[0]?.[2], 'Save');
 
@@ -2753,6 +2754,14 @@ test('TodoEditable 与 ApprovalRequest 传递可读按钮 label，Table/Chart �
     assert.equal(
       evalDynamic({ call: 'formatDate', args: { value: 'Dec 8, 2026' } }, {}),
       ''
+    );
+    assert.equal(
+      evalDynamic({ call: 'formatDate', args: { value: '2026-02-30T00:00:00Z' } }, {}),
+      ''
+    );
+    assert.equal(
+      evalDynamic({ call: 'formatDate', args: { value: '2024-02-29T00:00:00Z' } }, {}),
+      '2024-02-29T00:00:00.000Z'
     );
 
     const protoRow = JSON.parse('{"__proto__":"proto-cell-val"}') as Record<string, unknown>;
