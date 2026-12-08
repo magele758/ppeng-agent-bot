@@ -39,7 +39,7 @@ const cache = new Map<string, Record<string, unknown>>();
 
 function resolveFile(spec: string, fromFile: string): string {
   const abs = path.resolve(path.dirname(fromFile), spec);
-  const candidates = [abs, `${abs}.ts`, `${abs}.tsx`, `${abs}.js`, path.join(abs, 'index.ts')];
+  const candidates = [abs, `${abs}.ts`, `${abs}.tsx`, `${abs}.js`, path.join(abs, 'index.ts'), path.join(abs, 'index.tsx')];
   const hit = candidates.find((item) => existsSync(item));
   if (!hit) throw new Error(`cannot resolve ${spec} from ${fromFile}`);
   return hit;
@@ -48,7 +48,8 @@ function resolveFile(spec: string, fromFile: string): string {
 function resolveMockModule(id: string): unknown {
   if (id === 'react') return React;
   if (id === 'react/jsx-runtime') return trackedJsx;
-  if (id === '@/lib/i18n') {
+  if (id.endsWith('.css')) return {};
+  if (id === '@/lib/i18n' || id.startsWith('@/lib/i18n/')) {
     return {
       useI18n: () => ({
         t: (key: string, vars?: Record<string, string | number>) => translate(pack, key, vars)
@@ -2815,5 +2816,91 @@ test('TodoEditable 与 ApprovalRequest 传递可读按钮 label，Table/Chart �
     assert.doesNotMatch(nonStringBoundRowActHtml, /a2ui-table__row--action/);
   } finally {
     Reflect.deleteProperty(globalThis, 'localStorage');
+  }
+});
+
+test('persisted text-only and optimistic A2UI action user messages render clean human bubble instead of raw protocol JSON [AC:a2ui-drafts-snapshots-charts#AC-2]', () => {
+  const prevPack = pack;
+  try {
+    pack = zh;
+    const chatTurns = loadFile(path.resolve(here, '../../ChatTurns.tsx')) as {
+      ChatTurnIfVisible: React.ComponentType<Record<string, unknown>>;
+      ChatTurnFromMessage: React.ComponentType<Record<string, unknown>>;
+      ChatTurnPlain: React.ComponentType<Record<string, unknown>>;
+    };
+    const wire = `[a2ui:action sales.save] ${JSON.stringify({
+      surfaceId: 'sales',
+      name: 'sales.save',
+      label: '保存修改',
+      context: { region: 'APAC' },
+      formState: { owner: 'Ada', note: '<think>keep-field</think>' }
+    })}`;
+    const storedMsg = {
+      id: 'm-action-1',
+      role: 'user',
+      parts: [{ type: 'text', text: wire }]
+    };
+
+    for (const brief of [false, true]) {
+      const html = renderToStaticMarkup(
+        React.createElement(chatTurns.ChatTurnIfVisible, {
+          m: storedMsg,
+          sessionId: 'sess-a2ui-bubble',
+          msgIndex: 1,
+          brief
+        })
+      );
+      assert.match(html, /a2ui-action-bubble/);
+      assert.match(html, />保存修改</);
+      assert.match(html, /<details[^>]*a2ui-action-bubble__details/);
+      assert.match(html, /<dt>owner<\/dt><dd>Ada<\/dd>/);
+      assert.match(html, /<dt>note<\/dt><dd>&lt;think&gt;keep-field&lt;\/think&gt;<\/dd>/);
+      assert.doesNotMatch(html, /\[a2ui:action/);
+      assert.doesNotMatch(html, /"surfaceId"/);
+    }
+
+    const plainHtml = renderToStaticMarkup(
+      React.createElement(chatTurns.ChatTurnPlain, {
+        role: 'user',
+        text: wire
+      })
+    );
+    assert.match(plainHtml, /a2ui-action-bubble/);
+    assert.match(plainHtml, />保存修改</);
+    assert.doesNotMatch(plainHtml, /\[a2ui:action/);
+    assert.doesNotMatch(plainHtml, /"surfaceId"/);
+
+    // Model view renders underlying text rather than the chat prettifier
+    const modelHtml = renderToStaticMarkup(
+      React.createElement(chatTurns.ChatTurnFromMessage, {
+        m: storedMsg,
+        sessionId: 'sess-a2ui-bubble',
+        msgIndex: 1,
+        modelView: true
+      })
+    );
+    assert.doesNotMatch(modelHtml, /a2ui-action-bubble/);
+    assert.match(modelHtml, /\[a2ui:action sales\.save\]/);
+
+    // Locale switch when label is omitted
+    pack = en;
+    const unlabeledWire = `[a2ui:action row.inspect] ${JSON.stringify({
+      surfaceId: 'sales',
+      name: 'row.inspect',
+      context: {}
+    })}`;
+    const enHtml = renderToStaticMarkup(
+      React.createElement(chatTurns.ChatTurnIfVisible, {
+        m: { id: 'm-action-2', role: 'user', parts: [{ type: 'text', text: unlabeledWire }] },
+        sessionId: 'sess-a2ui-bubble',
+        msgIndex: 2
+      })
+    );
+    assert.match(enHtml, /a2ui-action-bubble/);
+    assert.match(enHtml, /row\.inspect/);
+    assert.doesNotMatch(enHtml, /\[a2ui:action/);
+    assert.doesNotMatch(enHtml, /"surfaceId"/);
+  } finally {
+    pack = prevPack;
   }
 });

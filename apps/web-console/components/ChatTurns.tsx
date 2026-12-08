@@ -787,10 +787,28 @@ function A2uiActionDetails({ bubble }: { bubble: A2uiActionBubble }) {
   );
 }
 
-function ChatBubbleBody({ role, text }: { role: string; text: string }) {
-  const bubble = role === 'user' ? parseA2uiActionBubble(text) : undefined;
+function ChatBubbleBody({ role, text, modelView }: { role: string; text: string; modelView?: boolean }) {
+  const bubble = !modelView && role === 'user' ? parseA2uiActionBubble(text) : undefined;
   if (bubble) return <A2uiActionBubbleBody bubble={bubble} />;
   return <MarkdownHtml className="chat-bubble__body chat-bubble__md" text={text} />;
+}
+
+function PlainTurnBody({
+  text,
+  rawText,
+  role,
+  messageKey,
+  modelView
+}: {
+  text: string;
+  rawText: string;
+  role: string;
+  messageKey?: string;
+  modelView?: boolean;
+}) {
+  const bubble = !modelView && role === 'user' ? parseA2uiActionBubble(rawText) : undefined;
+  if (bubble) return <A2uiActionBubbleBody bubble={bubble} />;
+  return <ReadableMessage text={text} role={role} messageKey={messageKey} />;
 }
 
 function StructuredBubble({
@@ -828,7 +846,7 @@ function StructuredBubble({
       );
     } else {
       nodes.push(
-        <ChatBubbleBody key={nodes.length} role={role} text={joined} />
+        <ChatBubbleBody key={nodes.length} role={role} text={joined} modelView={modelView} />
       );
     }
   };
@@ -1088,7 +1106,13 @@ export function ChatTurnFromMessage({
     ) : r === 'tool' || r === 'system' ? (
       <pre className="chat-bubble__pre">{msgPartsToText(shown.parts)}</pre>
     ) : (
-      <ReadableMessage text={msgPartsToText(shown.parts)} role={r} messageKey={(m as { key?: string }).key} />
+      <PlainTurnBody
+        text={msgPartsToText(shown.parts)}
+        rawText={msgPartsToText(m.parts)}
+        role={r}
+        messageKey={(m as { key?: string }).key}
+        modelView={modelView}
+      />
     ));
   const artifactBubble = r === 'tool' || r === 'system';
   const isSteerMessage = isSteerUserMessage(r, m);
@@ -1202,7 +1226,7 @@ export function ChatTurnPlain({
           ) : usePre ? (
             <pre className="chat-bubble__pre">{text}</pre>
           ) : (
-            <MarkdownHtml className="chat-bubble__body chat-bubble__md" text={text} />
+            <ChatBubbleBody role={role} text={text} />
           )}
           <ComposerMessageContext role={role} labels={contextLabels} />
         </div>
