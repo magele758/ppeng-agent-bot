@@ -26,8 +26,12 @@ function readPostedSurfaceMeta(data: unknown, surfaceId: string): Record<string,
   return isPlainModel(entry) ? entry : undefined;
 }
 
+function isModelContainer(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object';
+}
+
 function optModelField(raw: unknown): Pick<PostA2uiActionResult, 'dataModel'> {
-  return isPlainModel(raw) ? { dataModel: raw } : {};
+  return isModelContainer(raw) ? { dataModel: raw } : {};
 }
 
 function readLatestPostSurface(data: unknown, surfaceId: string): RemoteA2uiSurfaceSnapshot | undefined {
@@ -109,7 +113,7 @@ function toDraftEntry(raw: Partial<A2uiDraft> | undefined): A2uiDraft | undefine
 
 function toSurfaceSnapshot(raw: unknown): RemoteA2uiSurfaceSnapshot | undefined {
   if (!isPlainModel(raw) || typeof raw.dataRevision !== 'number') return undefined;
-  if (!isPlainModel(raw.dataModel)) return undefined;
+  if (!isModelContainer(raw.dataModel)) return undefined;
   const generation = typeof raw.generation === 'number' ? raw.generation : 0;
   return { dataRevision: raw.dataRevision, ...optAssistantRev(raw), generation, dataModel: raw.dataModel };
 }

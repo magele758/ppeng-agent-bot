@@ -514,3 +514,48 @@ test('稀疏 $a2uiArray 膨胀炸弹与非法索引在 draft PUT 与 action POST
     await h.close();
   }
 });
+
+test('GET /a2ui/draft 与 POST /a2ui/action 完整保留根数组 dataModel ([1, 2, 3]) [AC:a2ui-drafts-snapshots-charts#AC-1] [AC:a2ui-drafts-snapshots-charts#AC-4]', async () => {
+  const h = await boot();
+  try {
+    h.runtime.store.appendMessage(h.session.id, 'tool', [
+      {
+        type: 'surface_update',
+        surfaceId: 's-root-arr',
+        messages: [
+          { version: 'v0.9', createSurface: { surfaceId: 's-root-arr', catalogId: 'https://ppeng.dev/agent-core/a2ui/v1' } },
+          {
+            version: 'v0.9',
+            updateComponents: {
+              surfaceId: 's-root-arr',
+              components: [
+                { id: 'root', component: 'Column', children: ['chart', 'btn'] },
+                { id: 'chart', component: 'ChartCard', kind: 'line', data: { path: '/' } },
+                { id: 'btn', component: 'Button', text: '刷新', action: { event: { name: 'chart.refresh' } } }
+              ]
+            }
+          },
+          { version: 'v0.9', updateDataModel: { surfaceId: 's-root-arr', value: [1, 2, 3] } }
+        ]
+      }
+    ]);
+
+    const read1 = await h.call('GET', `/api/sessions/${h.session.id}/a2ui/draft?surfaceId=s-root-arr`);
+    assert.equal(read1.status, 200);
+    assert.ok(Array.isArray(read1.data?.surface?.dataModel));
+    assert.deepEqual(read1.data?.surface?.dataModel, [1, 2, 3]);
+
+    const actRes = await h.call('POST', `/api/sessions/${h.session.id}/a2ui/action`, {
+      surfaceId: 's-root-arr',
+      name: 'chart.refresh',
+      label: '刷新',
+      formState: {},
+      autoRun: false
+    });
+    assert.equal(actRes.status, 200);
+    assert.deepEqual(actRes.data?.committedSurface?.dataModel, [1, 2, 3]);
+    assert.deepEqual(actRes.data?.latestSurface?.dataModel, [1, 2, 3]);
+  } finally {
+    await h.close();
+  }
+});

@@ -10,6 +10,9 @@ import type { ComponentRenderer, RenderProps } from '../registry';
 
 type TFn = I18nContextValue['t'];
 type DispatchAction = (name: string, context?: Record<string, unknown>, label?: string) => void;
+type EvalProp = (value: unknown) => unknown;
+
+const identityEval: EvalProp = (value) => value;
 
 export type TableAlign = 'left' | 'center' | 'right';
 
@@ -57,8 +60,8 @@ function columnFromString(raw: string): TableColumn | undefined {
   return { key: raw, label: raw, align: 'left' };
 }
 
-function columnLabel(raw: Record<string, unknown>, key: string): string {
-  return stringField(raw.label) || key;
+function columnLabel(raw: Record<string, unknown>, key: string, evalProp: EvalProp): string {
+  return stringField(evalProp(raw.label)) || key;
 }
 
 function alignOf(value: unknown): TableAlign {
@@ -66,47 +69,74 @@ function alignOf(value: unknown): TableAlign {
   return 'left';
 }
 
-function columnFromRecord(raw: Record<string, unknown>): TableColumn | undefined {
-  const key = stringField(raw.key);
+function columnFromRecord(raw: Record<string, unknown>, evalProp: EvalProp): TableColumn | undefined {
+  const key = stringField(evalProp(raw.key));
   if (!key) return undefined;
-  return { key, label: columnLabel(raw, key), align: alignOf(raw.align) };
+  return { key, label: columnLabel(raw, key, evalProp), align: alignOf(evalProp(raw.align)) };
 }
 
-function normalizeColumn(raw: unknown): TableColumn | undefined {
-  if (typeof raw === 'string') return columnFromString(raw);
-  if (isRecord(raw)) return columnFromRecord(raw);
+function normalizeColumn(raw: unknown, evalProp: EvalProp): TableColumn | undefined {
+  const item = evalProp(raw);
+  if (typeof item === 'string') return columnFromString(item);
+  if (isRecord(item)) return columnFromRecord(item, evalProp);
   return undefined;
 }
 
-export function normalizeColumns(raw: unknown): TableColumn[] {
-  if (!Array.isArray(raw)) return [];
+export function normalizeColumns(raw: unknown, evalProp: EvalProp = identityEval): TableColumn[] {
+  const top = evalProp(raw);
+  if (!Array.isArray(top)) return [];
   const columns: TableColumn[] = [];
-  for (const item of raw) {
-    const column = normalizeColumn(item);
+  for (const item of top) {
+    const column = normalizeColumn(item, evalProp);
     if (column) columns.push(column);
   }
   return columns;
 }
 
-export function normalizeRows(raw: unknown): unknown[] {
-  if (!Array.isArray(raw)) return [];
-  return raw;
+function resolveRowRecord(row: Record<string, unknown>, evalProp: EvalProp): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(row)) out[key] = evalProp(val);
+  return out;
 }
 
-export function actionNameOf(raw: unknown): string {
-  if (typeof raw === 'string') return raw;
-  if (isRecord(raw) && typeof raw.name === 'string') return raw.name;
+function resolveRowItem(rawRow: unknown, evalProp: EvalProp): unknown {
+  const row = evalProp(rawRow);
+  if (Array.isArray(row)) return row.map((cell) => evalProp(cell));
+  if (isRecord(row)) return resolveRowRecord(row, evalProp);
+  return row;
+}
+
+export function normalizeRows(raw: unknown, evalProp: EvalProp = identityEval): unknown[] {
+  const top = evalProp(raw);
+  if (!Array.isArray(top)) return [];
+  return top.map((row) => resolveRowItem(row, evalProp));
+}
+
+export function actionNameOf(raw: unknown, evalProp: EvalProp = identityEval): string {
+  const resolved = evalProp(raw);
+  if (typeof resolved === 'string') return resolved;
+  if (isRecord(resolved)) return stringField(evalProp(resolved.name));
   return '';
 }
 
-export function cellText(row: unknown, column: TableColumn, index: number): string {
-  if (Array.isArray(row)) return renderCell(row[index]);
-  if (isRecord(row)) return renderCell(row[column.key]);
+export function cellText(
+  row: unknown,
+  column: TableColumn,
+  index: number,
+  evalProp: EvalProp = identityEval
+): string {
+  const resolved = evalProp(row);
+  if (Array.isArray(resolved)) return renderCell(evalProp(resolved[index]));
+  if (isRecord(resolved)) return renderCell(evalProp(resolved[column.key]));
   return '';
 }
 
-export function rowCells(row: unknown, columns: TableColumn[]): string[] {
-  return columns.map((column, index) => cellText(row, column, index));
+export function rowCells(
+  row: unknown,
+  columns: TableColumn[],
+  evalProp: EvalProp = identityEval
+): string[] {
+  return columns.map((column, index) => cellText(row, column, index, evalProp));
 }
 
 function alignClass(align: TableAlign | undefined): string {
@@ -125,9 +155,9 @@ function readTable(props: RenderProps, t: TFn): TableView {
     showTitle: providedTitle.length > 0,
     emptyText,
     ariaLabel: t('play.a2ui.tableAria', { title }),
-    columns: normalizeColumns(props.evalProp(props.component.columns)),
-    rows: normalizeRows(props.evalProp(props.component.rows)),
-    action: actionNameOf(props.evalProp(props.component.rowAction))
+    columns: normalizeColumns(props.component.columns, props.evalProp),
+    rows: normalizeRows(props.component.rows, props.evalProp),
+    action: actionNameOf(props.component.rowAction, props.evalProp)
   };
 }
 

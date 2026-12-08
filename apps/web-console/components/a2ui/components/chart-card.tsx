@@ -197,34 +197,53 @@ function pairLabel(item: unknown[], index: number): string {
   return textOf(item[0], index);
 }
 
-function pointFromPair(item: unknown[], index: number): ChartPoint | undefined {
-  const value = readNumber(pairValue(item));
+function pointFromPair(item: unknown[], index: number, evalProp: EvalProp): ChartPoint | undefined {
+  const resolved = item.map((cell) => evalProp(cell));
+  const value = readNumber(pairValue(resolved));
   if (value === undefined) return undefined;
-  return { label: pairLabel(item, index), value };
+  return { label: pairLabel(resolved, index), value };
 }
 
 function pointFromRecord(
   item: Record<string, unknown>,
   index: number,
   xKey: string,
-  yKey: string
+  yKey: string,
+  evalProp: EvalProp
 ): ChartPoint | undefined {
-  const value = readNumber(recordValue(item, yKey));
+  const value = readNumber(evalProp(recordValue(item, yKey)));
   if (value === undefined) return undefined;
-  return { label: textOf(recordLabel(item, xKey), index), value, color: optionalColor(item.color) };
+  const label = textOf(evalProp(recordLabel(item, xKey)), index);
+  return { label, value, color: optionalColor(evalProp(item.color)) };
 }
 
-function pointFromItem(item: unknown, index: number, xKey: string, yKey: string): ChartPoint | undefined {
-  if (Array.isArray(item)) return pointFromPair(item, index);
-  if (isRecord(item)) return pointFromRecord(item, index, xKey, yKey);
+type EvalProp = (value: unknown) => unknown;
+const identityEval: EvalProp = (value) => value;
+
+function pointFromItem(
+  rawItem: unknown,
+  index: number,
+  xKey: string,
+  yKey: string,
+  evalProp: EvalProp
+): ChartPoint | undefined {
+  const item = evalProp(rawItem);
+  if (Array.isArray(item)) return pointFromPair(item, index, evalProp);
+  if (isRecord(item)) return pointFromRecord(item, index, xKey, yKey, evalProp);
   return pointFromScalar(item, index);
 }
 
-export function normalizeSeries(raw: unknown, xKey: string, yKey: string): ChartPoint[] {
-  if (!Array.isArray(raw)) return [];
+export function normalizeSeries(
+  raw: unknown,
+  xKey: string,
+  yKey: string,
+  evalProp: EvalProp = identityEval
+): ChartPoint[] {
+  const list = evalProp(raw);
+  if (!Array.isArray(list)) return [];
   const points: ChartPoint[] = [];
-  for (const item of raw) {
-    const point = pointFromItem(item, points.length, xKey, yKey);
+  for (const item of list) {
+    const point = pointFromItem(item, points.length, xKey, yKey, evalProp);
     if (point) points.push(point);
   }
   return points;
@@ -478,7 +497,7 @@ function readChart(props: RenderProps, t: TFn): ChartView {
     showTitle: spec.title.length > 0,
     subtitle: spec.subtitle,
     unit: spec.unit,
-    points: normalizeSeries(props.evalProp(spec.data), spec.xKey, spec.yKey),
+    points: normalizeSeries(spec.data, spec.xKey, spec.yKey, props.evalProp),
     ariaLabel: t('play.a2ui.chartAria', { kind: kindText(spec.kind, t), title }),
     totalLabel: t('play.a2ui.chartTotal'),
     emptyText: t('play.a2ui.chartEmpty')

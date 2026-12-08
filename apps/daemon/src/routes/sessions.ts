@@ -728,7 +728,7 @@ function readA2uiDraftResponse(
         ...(typeof rawSurf.assistantRevision === 'number' ? { assistantRevision: rawSurf.assistantRevision } : {}),
         generation: typeof rawSurf.generation === 'number' ? rawSurf.generation : 0,
         dataModel:
-          rawSurf.dataModel && typeof rawSurf.dataModel === 'object' && !Array.isArray(rawSurf.dataModel)
+          rawSurf.dataModel && typeof rawSurf.dataModel === 'object'
             ? rawSurf.dataModel
             : {}
       }
@@ -766,7 +766,7 @@ function extractSurfaceSnapshotEntry(
     ...(typeof rawSurf.assistantRevision === 'number' ? { assistantRevision: rawSurf.assistantRevision } : {}),
     generation: typeof rawSurf.generation === 'number' ? rawSurf.generation : 0,
     dataModel:
-      rawSurf.dataModel && typeof rawSurf.dataModel === 'object' && !Array.isArray(rawSurf.dataModel)
+      rawSurf.dataModel && typeof rawSurf.dataModel === 'object'
         ? rawSurf.dataModel
         : {}
   };

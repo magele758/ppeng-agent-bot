@@ -17,7 +17,8 @@ const MAX_CLOSED_SURFACES = 128;
 const ACTIVE_SURFACES_HEADER = '[Active A2UI surfaces]';
 const COMPACTED_RENDER = 'active state projected in [Active A2UI surfaces]';
 
-type JsonObject = Record<string, unknown>;
+export type JsonObject = Record<string, unknown>;
+export type JsonModel = JsonObject | unknown[];
 type SourceRange = { first: number; last: number };
 
 export interface A2uiDraftEntry {
@@ -31,7 +32,7 @@ export interface PersistedA2uiSurface {
   surfaceId: string;
   catalogId: string;
   components: Record<string, A2uiComponent>;
-  dataModel: JsonObject;
+  dataModel: JsonModel;
   sendDataModel: boolean;
   deleted?: boolean;
   dataRevision: number;
@@ -63,6 +64,15 @@ function isObject(value: unknown): value is JsonObject {
 
 function objectOrEmpty(value: unknown): JsonObject {
   return isObject(value) ? value : {};
+}
+
+function modelOrEmpty(value: unknown): JsonModel {
+  if (Array.isArray(value)) return [...value];
+  return isObject(value) ? value : {};
+}
+
+function isModelNonEmpty(model: JsonModel): boolean {
+  return Array.isArray(model) ? model.length > 0 : Object.keys(model).length > 0;
 }
 
 function stringValue(value: unknown): string {
@@ -186,12 +196,35 @@ function overlayValue(previous: unknown, value: unknown, preserveTail = false): 
   return isObject(value) ? sanitizeUnresolvedKeep(value) : value;
 }
 
-function overlayModel(base: JsonObject, patch: JsonObject, preserveTail = false): JsonObject {
+function overlayObjectModel(base: JsonObject, patch: JsonObject, preserveTail = false): JsonObject {
   const overrides = Object.entries(patch).map(([key, value]) => {
     const previous = ownValue(base, key);
     return [key, overlayValue(previous, value, preserveTail)];
   });
   return { ...base, ...Object.fromEntries(overrides) };
+}
+
+function overlayModel(base: JsonModel, patch: JsonObject, preserveTail = false): JsonModel {
+  if (isSparseArrayPatch(patch)) {
+    return overlaySparseArray(Array.isArray(base) ? base : [], patch.$a2uiArray, preserveTail);
+  }
+  if (Array.isArray(base)) {
+    const entries = Object.entries(patch);
+    if (entries.length === 0) return [...base];
+    if (entries.every(([key]) => /^(0|[1-9]\d*)$/.test(key))) {
+      const cap = base.length + entries.length + MAX_SPARSE_UNPOPULATED_SLOTS;
+      const next = [...base];
+      for (const [key, val] of entries) {
+        const idx = Number(key);
+        if (idx >= cap) continue;
+        while (next.length <= idx) next.push(null);
+        next[idx] = overlayValue(idx < base.length ? base[idx] : undefined, val, preserveTail);
+      }
+      return next;
+    }
+    return overlayObjectModel({}, patch, preserveTail);
+  }
+  return overlayObjectModel(base, patch, preserveTail);
 }
 
 function updatePointer(node: unknown, tokens: string[], offset: number, value: unknown): unknown {
@@ -218,11 +251,11 @@ function updatePointer(node: unknown, tokens: string[], offset: number, value: u
   return { ...record, [key]: child };
 }
 
-function updateModel(model: JsonObject, path: string | undefined, value: unknown): JsonObject {
-  if (!path || path === '/') return objectOrEmpty(value);
+function updateModel(model: JsonModel, path: string | undefined, value: unknown): JsonModel {
+  if (!path || path === '/') return modelOrEmpty(value);
   if (!path.startsWith('/') || /~(?![01])/.test(path)) return model;
   const tokens = path.slice(1).split('/').map(token => token.replaceAll('~1', '/').replaceAll('~0', '~'));
-  return objectOrEmpty(updatePointer(model, tokens, 0, value));
+  return modelOrEmpty(updatePointer(model, tokens, 0, value));
 }
 
 function orderedEntries<T>(value: unknown, order: unknown): Map<string, T> {
@@ -365,11 +398,24 @@ function fitSparseArrayPatch(
   return Object.keys(nextSpec).length > 1 || Object.keys(spec).length <= 1 ? { $a2uiArray: nextSpec } : undefined;
 }
 
-function diffModelAgainstBase(base: JsonObject, cur: JsonObject): JsonObject {
+function diffModelAgainstBase(base: JsonModel, cur: JsonModel): JsonObject {
+  if (Array.isArray(cur)) {
+    if (Array.isArray(base) && sameSerialized(base, cur)) return {};
+    const baseArr = Array.isArray(base) ? base : [];
+    const items = cur.map((item, idx) =>
+      idx < baseArr.length ? diffValueAgainstBase(baseArr[idx], item, true).value : item
+    );
+    const spec: JsonObject = { length: items.length };
+    for (const [idx, item] of items.entries()) {
+      if (!isUnchangedSlot(item)) spec[String(idx)] = item;
+    }
+    return { $a2uiArray: spec };
+  }
+  const baseObj = isObject(base) ? base : {};
   const out: JsonObject = {};
   for (const [key, val] of Object.entries(cur)) {
     if (isKeepMarker(val)) continue;
-    const prev = ownValue(base, key);
+    const prev = ownValue(baseObj, key);
     const res = diffValueAgainstBase(prev, val, false);
     if (res.changed) out[key] = res.value;
   }
@@ -782,7 +828,7 @@ function hasRecordedA2uiHistory(metadata: JsonObject): boolean {
   );
 }
 
-function assertDraftExpandedBudget(baseDataModel: JsonObject, dataModel: JsonObject): void {
+function assertDraftExpandedBudget(baseDataModel: JsonModel, dataModel: JsonObject): void {
   validateSparsePatchTree(baseDataModel, dataModel, {
     unpopulatedSlots: 0,
     maxUnpopulatedSlots: MAX_SPARSE_UNPOPULATED_SLOTS
@@ -1027,7 +1073,7 @@ function prepareWireActionBody(
   if (jsonBytes(wireBody) <= MAX_A2UI_SNAPSHOT_BYTES) return wireBody;
   const base = stored?.dataModel ?? {};
   const nextWire: JsonObject = { ...wireBody };
-  let resolvedForm: JsonObject | undefined;
+  let resolvedForm: JsonModel | undefined;
   let formDiff: JsonObject | undefined;
   if (isObject(body.formState)) {
     resolvedForm = overlayModel(base, body.formState);
@@ -1118,7 +1164,7 @@ function mergeServerActionPatches(basePatch: JsonObject, overridePatch: JsonObje
 function computeNextStoredSurfaceModel(
   stored: PersistedA2uiSurface,
   payload: ValidatedA2uiAction
-): JsonObject {
+): JsonModel {
   if (!isObject(payload.dataModel) && !isObject(payload.formState)) return stored.dataModel;
   const truncated = payload.truncated === true;
   const merged = mergeServerActionPatches(objectOrEmpty(payload.dataModel), objectOrEmpty(payload.formState));
@@ -1127,7 +1173,7 @@ function computeNextStoredSurfaceModel(
   return JSON.parse(JSON.stringify(applied));
 }
 
-function validateActionSparseInputs(baseDataModel: JsonObject, body: JsonObject): void {
+function validateActionSparseInputs(baseDataModel: JsonModel, body: JsonObject): void {
   if (isObject(body.formState)) {
     validateSparsePatchTree(baseDataModel, body.formState, {
       unpopulatedSlots: 0,
@@ -1224,30 +1270,58 @@ function projectAction(part: MessagePart): MessagePart {
   };
 }
 
+function pushComponentDetail(details: string[], key: string, value: unknown, budget: number): void {
+  if (value === undefined) return;
+  const fitted = fitJson(value, budget, chars);
+  if (fitted !== undefined) details.push(`${key}=${fitted}`);
+}
+
+function describeTableDetails(component: A2uiComponent, details: string[]): void {
+  if (component.columns !== undefined) {
+    const columns = Array.isArray(component.columns)
+      ? component.columns.map(column => (isObject(column) ? column.key ?? column.id ?? column.label : column))
+      : component.columns;
+    pushComponentDetail(details, 'columns', columns, 160);
+  }
+  pushComponentDetail(details, 'rows', component.rows, 600);
+  pushComponentDetail(details, 'rowAction', component.rowAction, 80);
+}
+
+function describeChartDetails(component: A2uiComponent, details: string[]): void {
+  pushComponentDetail(details, 'kind', component.kind, 40);
+  pushComponentDetail(details, 'subtitle', component.subtitle, 80);
+  pushComponentDetail(details, 'unit', component.unit, 40);
+  pushComponentDetail(details, 'xKey', component.xKey, 40);
+  pushComponentDetail(details, 'yKey', component.yKey, 40);
+  pushComponentDetail(details, 'data', component.data, 600);
+}
+
 function describeComponent(component: A2uiComponent): string {
   const description = `${component.id}: ${component.component}`;
-  const details = [];
+  const details: string[] = [];
   if (component.child) details.push(`child=${component.child}`);
-  if (component.children) details.push(`children=${fitJson(component.children, 140, chars)}`);
-  if (component.component === 'Table' && component.columns !== undefined) {
-    const columns = Array.isArray(component.columns)
-      ? component.columns.map(column => isObject(column) ? column.key ?? column.id ?? column.label : column)
-      : component.columns;
-    details.push(`columns=${fitJson(columns, 160, chars)}`);
+  pushComponentDetail(details, 'children', component.children, 140);
+  if (component.component === 'Table') describeTableDetails(component, details);
+  if (component.component === 'ChartCard' || component.component === 'Chart') {
+    describeChartDetails(component, details);
   }
+  pushComponentDetail(details, 'title', component.title, 80);
+  pushComponentDetail(details, 'label', component.label, 80);
+  pushComponentDetail(details, 'text', component.text, 120);
+  pushComponentDetail(details, 'value', component.value, 120);
   return details.length === 0 ? description : `${description}(${details.join(', ')})`;
 }
 
 function fitSurfaceSnapshotEntry(
   components: string[],
-  dataModel: JsonObject,
+  dataModel: JsonModel,
   valuesBudget: number,
   rawOutlineLen: number,
   rawDataLen: number,
   minOutlineNeed: number
 ): { outline: string; data: string } | undefined {
   const hasComponents = components.length > 0;
-  const hasData = Object.keys(dataModel).length > 0;
+  const hasData = isModelNonEmpty(dataModel);
   let outlineBudget = !hasComponents
     ? 2
     : !hasData
@@ -1257,8 +1331,9 @@ function fitSurfaceSnapshotEntry(
     outlineBudget = Math.min(valuesBudget - Math.max(2, rawDataLen), rawOutlineLen);
   }
   const outline = fitJson(components, Math.max(2, outlineBudget), chars) ?? '[]';
-  const data = fitJson(dataModel, Math.max(2, valuesBudget - outline.length), chars) ?? '{}';
-  if ((hasComponents && (outline === '[]' || outline === '[""]')) || (hasData && data === '{}')) {
+  const emptyDataLiteral = Array.isArray(dataModel) ? '[]' : '{}';
+  const data = fitJson(dataModel, Math.max(2, valuesBudget - outline.length), chars) ?? emptyDataLiteral;
+  if ((hasComponents && (outline === '[]' || outline === '[""]')) || (hasData && (data === '{}' || data === '[]'))) {
     return undefined;
   }
   return { outline, data };
@@ -1279,7 +1354,7 @@ function describeSnapshot(
     const remaining = maxChars - text.length - tailReserve;
     const components = Object.values(surface.components).map(describeComponent);
     const hasComponents = components.length > 0;
-    const hasData = Object.keys(surface.dataModel).length > 0;
+    const hasData = isModelNonEmpty(surface.dataModel);
     const rawOutlineLen = rawMeasuredSize(components, chars);
     const rawDataLen = rawMeasuredSize(surface.dataModel, chars);
     const minOutlineNeed = hasComponents ? Math.min(rawOutlineLen, 96) : 2;

@@ -766,3 +766,102 @@ test('sparse $a2uiArray expansion bombs are rejected while existing 1500-item sp
   assert.ok(Buffer.byteLength(JSON.stringify(storedItems)) <= 8192);
   assert.equal(storedItems.includes(null), false);
 });
+
+test('inline literal Table rows and ChartCard data survive render-call compaction in [Active A2UI surfaces] [AC:a2ui-drafts-snapshots-charts#AC-3]', () => {
+  const inlineEnvelopes = [
+    create('inline-dash'),
+    {
+      version: 'v0.9',
+      updateComponents: {
+        surfaceId: 'inline-dash',
+        components: [
+          { id: 'root', component: 'Column', children: ['tbl', 'chart'] },
+          {
+            id: 'tbl',
+            component: 'Table',
+            title: 'Top Reps',
+            columns: [{ key: 'name', label: 'Name' }, { key: 'sales', label: 'Sales' }],
+            rows: [{ name: 'Ada', sales: 47 }],
+            rowAction: 'rep.open'
+          },
+          {
+            id: 'chart',
+            component: 'ChartCard',
+            kind: 'bar',
+            title: 'Quarterly',
+            unit: 'k',
+            data: [{ label: 'Q1', value: 12 }]
+          }
+        ]
+      }
+    }
+  ];
+  const callPart = {
+    type: 'tool_call',
+    toolCallId: 'inline-c1',
+    name: 'a2ui_render',
+    input: { surfaceId: 'inline-dash', catalogId, messages: inlineEnvelopes }
+  };
+  const resultPart = { type: 'tool_result', toolCallId: 'inline-c1', name: 'a2ui_render', ok: true, content: 'ok' };
+  const transcript = [
+    user(1, 'Show inline report'),
+    message(2, 'assistant', callPart),
+    message(3, 'tool', resultPart, { type: 'surface_update', surfaceId: 'inline-dash', catalogId, messages: inlineEnvelopes }),
+    user(4, 'What are Ada sales and Q1 value?')
+  ];
+  const projected = projectA2uiMessagesForModel({ id: sessionId, metadata: {} }, transcript);
+  assert.equal(projected[1].parts[0].input._compacted, 'active state projected in [Active A2UI surfaces]');
+  const snapshot = lastText(projected[3]);
+  assert.match(snapshot, /Ada/);
+  assert.match(snapshot, /47/);
+  assert.match(snapshot, /Q1/);
+  assert.match(snapshot, /12/);
+});
+
+test('root array updateDataModel preserves array container across pointer edits, actions, and snapshot projection [AC:a2ui-drafts-snapshots-charts#AC-3] [AC:a2ui-drafts-snapshots-charts#AC-4]', () => {
+  const arrEnvelopes = [
+    create('spark'),
+    {
+      version: 'v0.9',
+      updateComponents: {
+        surfaceId: 'spark',
+        components: [
+          { id: 'root', component: 'Column', children: ['chart', 'btn'] },
+          { id: 'chart', component: 'ChartCard', kind: 'line', data: { path: '/' } },
+          { id: 'btn', component: 'Button', text: 'Refresh', action: { event: { name: 'spark.refresh' } } }
+        ]
+      }
+    },
+    { version: 'v0.9', updateDataModel: { surfaceId: 'spark', value: [1, 2, 3] } }
+  ];
+  const meta1 = applyA2uiEnvelopesToSessionMetadata({}, arrEnvelopes);
+  assert.deepEqual(meta1.a2uiSurfaces.spark.dataModel, [1, 2, 3]);
+
+  const meta2 = applyA2uiEnvelopesToSessionMetadata(meta1, [
+    { version: 'v0.9', updateDataModel: { surfaceId: 'spark', path: '/1', value: 20 } },
+    { version: 'v0.9', updateDataModel: { surfaceId: 'spark', path: '/-', value: 40 } }
+  ]);
+  assert.deepEqual(meta2.a2uiSurfaces.spark.dataModel, [1, 20, 3, 40]);
+
+  const projected = projectA2uiMessagesForModel({ id: sessionId, metadata: meta2 }, [user(1, 'summarize spark')]);
+  assert.match(lastText(projected[0]), /dataModel=\[1,20,3,40\]/);
+
+  // Empty formState action keeps root array intact rather than turning it into {"0":1,...}
+  const afterNoopAction = validateAndBoundA2uiAction({
+    session: { id: sessionId, metadata: meta2 },
+    messages: [],
+    body: { surfaceId: 'spark', name: 'spark.refresh', label: 'Refresh', formState: {} }
+  });
+  assert.ok(Array.isArray(afterNoopAction.nextMetadata.a2uiSurfaces.spark.dataModel));
+  assert.deepEqual(afterNoopAction.nextMetadata.a2uiSurfaces.spark.dataModel, [1, 20, 3, 40]);
+
+  // Sparse array patch at root updates slot 0 cleanly
+  const draftedMeta = recordSessionA2uiDraft(afterNoopAction.nextMetadata, {
+    surfaceId: 'spark',
+    dataRevision: afterNoopAction.nextMetadata.a2uiSurfaces.spark.dataRevision,
+    dataModel: { $a2uiArray: { length: 4, '0': 99 } }
+  });
+  assert.deepEqual(foldSessionA2uiSurfaces({ id: sessionId, metadata: draftedMeta }, []).get('spark').dataModel, [
+    99, 20, 3, 40
+  ]);
+});

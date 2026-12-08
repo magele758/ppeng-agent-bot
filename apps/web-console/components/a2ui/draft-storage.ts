@@ -29,9 +29,13 @@ function validGeneration(gen: unknown): boolean {
   return gen === undefined || (typeof gen === 'number' && Number.isInteger(gen) && gen >= 0);
 }
 
+function isModelObjOrArray(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object';
+}
+
 function isDraftShape(parsed: Partial<A2uiDraft>): parsed is A2uiDraft {
   if (typeof parsed.dataRevision !== 'number') return false;
-  return validGeneration(parsed.generation) && isRecord(parsed.dataModel);
+  return validGeneration(parsed.generation) && isModelObjOrArray(parsed.dataModel);
 }
 
 function parseDraft(raw: string | null | undefined): A2uiDraft | undefined {
@@ -197,7 +201,7 @@ function overlayDraftValue(prev: unknown, val: unknown): unknown {
   return val;
 }
 
-function overlayDraftRecord(
+function overlayDraftObjectEntries(
   base: Record<string, unknown>,
   patch: Record<string, unknown>
 ): Record<string, unknown> {
@@ -207,6 +211,26 @@ function overlayDraftRecord(
     out[key] = overlayDraftValue(prev, val);
   }
   return out;
+}
+
+function overlayRootArrayDraft(
+  base: unknown[],
+  patch: Record<string, unknown>
+): Record<string, unknown> {
+  if (Array.isArray(patch)) return overlayDraftArray(base, patch) as unknown as Record<string, unknown>;
+  if (isSparseDraftArray(patch)) return overlaySparseDraft(base, patch.$a2uiArray) as unknown as Record<string, unknown>;
+  if (Object.keys(patch).length === 0) return [...base] as unknown as Record<string, unknown>;
+  return overlayDraftObjectEntries({}, patch);
+}
+
+function overlayDraftRecord(
+  base: Record<string, unknown>,
+  patch: Record<string, unknown>
+): Record<string, unknown> {
+  if (Array.isArray(base)) return overlayRootArrayDraft(base, patch);
+  if (Array.isArray(patch)) return overlayDraftArr(base, patch) as unknown as Record<string, unknown>;
+  if (isSparseDraftArray(patch)) return overlaySparseDraft(base, patch.$a2uiArray) as unknown as Record<string, unknown>;
+  return overlayDraftObjectEntries(base, patch);
 }
 
 /**
@@ -320,17 +344,39 @@ function diffValueAgainstBase(
   return { changed: true, value: cur };
 }
 
-export function diffRecordAgainstBase(
-  base: Record<string, unknown>,
+function toSparseRootDiff(items: unknown[]): Record<string, unknown> {
+  const spec: Record<string, unknown> = { length: items.length };
+  items.forEach((item, idx) => {
+    if (!isUnchangedDraftSlot(item)) spec[String(idx)] = item;
+  });
+  return { $a2uiArray: spec };
+}
+
+function diffRootArrayAgainstBase(base: unknown, cur: unknown[]): Record<string, unknown> {
+  const baseArr = Array.isArray(base) ? base : [];
+  const res = diffArrayAgainstBase(baseArr, cur);
+  return res.changed ? toSparseRootDiff(res.items) : {};
+}
+
+function diffRecordEntries(
+  baseObj: Record<string, unknown>,
   cur: Record<string, unknown>
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, val] of Object.entries(cur)) {
-    const prev = Object.hasOwn(base, key) ? base[key] : undefined;
+    const prev = Object.hasOwn(baseObj, key) ? baseObj[key] : undefined;
     const res = diffValueAgainstBase(prev, val, false);
     if (res.changed) out[key] = res.value;
   }
   return out;
+}
+
+export function diffRecordAgainstBase(
+  base: Record<string, unknown>,
+  cur: Record<string, unknown>
+): Record<string, unknown> {
+  if (Array.isArray(cur)) return diffRootArrayAgainstBase(base, cur);
+  return diffRecordEntries(isRecord(base) ? base : {}, cur);
 }
 
 function isUnchangedDraftSlot(item: unknown): boolean {
@@ -477,12 +523,25 @@ function fitNestedRecord(
   return out;
 }
 
+function boundRootArrayState(
+  cur: unknown[],
+  maxBytes: number,
+  baseDataModel?: Record<string, unknown>
+): Record<string, unknown> {
+  const diff = Array.isArray(baseDataModel)
+    ? diffArrayAgainstBase(baseDataModel, cur)
+    : { changed: cur.length > 0, items: cur };
+  if (!diff.changed) return {};
+  return fitSparseDraftArray(diff.items, maxBytes, (node) => node as Record<string, unknown>) ?? {};
+}
+
 /** Keep valid leaf fields (smallest first, stripping unchanged base fields when base is given) within `maxBytes`. */
 export function boundClientFormState(
   dataModel: Record<string, unknown>,
   maxBytes = FORM_STATE_MAX_BYTES,
   baseDataModel?: Record<string, unknown>
 ): Record<string, unknown> {
+  if (Array.isArray(dataModel)) return boundRootArrayState(dataModel, maxBytes, baseDataModel);
   const source = baseDataModel ? diffRecordAgainstBase(baseDataModel, dataModel) : dataModel;
   return fitNestedRecord(source, maxBytes, (node) => node);
 }

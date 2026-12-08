@@ -140,50 +140,54 @@ export function evalDynamicBoolean(value: DynamicLike, model: unknown, scope: Bi
   return Boolean(v);
 }
 
+function isRootPointer(pointer: string): boolean {
+  return pointer === '' || pointer === '/';
+}
+
+function isNonNegativeIntToken(token: string): boolean {
+  return /^(0|[1-9]\d*)$/.test(token);
+}
+
+function cloneContainer(value: unknown): Record<string, unknown> | unknown[] {
+  if (Array.isArray(value)) return [...value];
+  return isObject(value) ? { ...value } : {};
+}
+
+function readChildSlot(cursor: Record<string, unknown> | unknown[], token: string): unknown {
+  if (!Array.isArray(cursor)) return cursor[token];
+  return isNonNegativeIntToken(token) ? cursor[Number(token)] : undefined;
+}
+
+function writeChildSlot(
+  cursor: Record<string, unknown> | unknown[],
+  token: string,
+  value: unknown
+): void {
+  if (Array.isArray(cursor)) {
+    const idx = Number(token);
+    if (Number.isFinite(idx)) cursor[idx] = value;
+    return;
+  }
+  cursor[token] = value;
+}
+
 /** Set a value at a JSON Pointer, creating intermediate objects as needed. */
 export function setAtPointer(model: unknown, pointer: string, value: unknown): unknown {
-  if (pointer === '' || pointer === '/') return value;
+  if (isRootPointer(pointer)) return value;
   if (!pointer.startsWith('/')) return model;
   const tokens = pointer.slice(1).split('/').map(decodePointerToken);
-  const root = isObject(model) ? clone(model) : {};
-  let cursor: Record<string, unknown> | unknown[] = root as Record<string, unknown>;
+  const root = cloneContainer(model);
+  let cursor: Record<string, unknown> | unknown[] = root;
   for (let i = 0; i < tokens.length - 1; i += 1) {
     const token = tokens[i] as string;
-    const nextValue: unknown = (cursor as Record<string, unknown>)[token];
-    if (Array.isArray(nextValue)) {
-      const copy = [...nextValue];
-      (cursor as Record<string, unknown>)[token] = copy;
-      cursor = copy;
-    } else if (nextValue && typeof nextValue === 'object') {
-      const copy = { ...(nextValue as Record<string, unknown>) };
-      (cursor as Record<string, unknown>)[token] = copy;
-      cursor = copy;
-    } else {
-      const fresh: Record<string, unknown> = {};
-      (cursor as Record<string, unknown>)[token] = fresh;
-      cursor = fresh;
-    }
+    const nextCursor = cloneContainer(readChildSlot(cursor, token));
+    writeChildSlot(cursor, token, nextCursor);
+    cursor = nextCursor;
   }
-  const lastToken = tokens[tokens.length - 1] as string;
-  if (Array.isArray(cursor)) {
-    const idx = Number(lastToken);
-    if (Number.isFinite(idx)) (cursor as unknown[])[idx] = value;
-  } else {
-    (cursor as Record<string, unknown>)[lastToken] = value;
-  }
+  writeChildSlot(cursor, tokens[tokens.length - 1] as string, value);
   return root;
 }
 
 function isObject(v: unknown): v is Record<string, unknown> {
   return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
-}
-
-function clone<T>(value: T): T {
-  if (Array.isArray(value)) return value.map((v) => clone(v)) as unknown as T;
-  if (isObject(value)) {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value)) out[k] = clone(v);
-    return out as unknown as T;
-  }
-  return value;
 }

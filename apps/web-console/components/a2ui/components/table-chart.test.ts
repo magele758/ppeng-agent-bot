@@ -2144,3 +2144,223 @@ test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive wid
     Reflect.deleteProperty(globalThis, 'localStorage');
   }
 });
+
+test('TodoEditable 与 ApprovalRequest 传递可读按钮 label，Table/Chart 单元格支持 { path }，且根数组 dataModel ([1,2,3]) 全链路渲染一致 [AC:a2ui-drafts-snapshots-charts#AC-2] [AC:a2ui-drafts-snapshots-charts#AC-4]', () => {
+  const agentNativeMod = loadFile(path.join(here, 'agent-native.tsx')) as {
+    AGENT_NATIVE_RENDERERS: Record<
+      string,
+      (props: {
+        component: Record<string, unknown>;
+        evalProp: (v: unknown) => unknown;
+        evalText: (v: unknown) => string;
+        setAt: (p: string, v: unknown) => void;
+        dispatchAction: (name: string, context?: Record<string, unknown>, label?: string) => void;
+        renderChild: (id: string) => React.ReactNode;
+        renderChildren: () => React.ReactNode;
+      }) => React.ReactElement
+    >;
+  };
+  const tableMod = loadFile(path.join(here, 'table-card.tsx')) as {
+    Table: (props: {
+      component: Record<string, unknown>;
+      evalProp: (v: unknown) => unknown;
+      evalText: (v: unknown) => string;
+      setAt: (p: string, v: unknown) => void;
+      dispatchAction: (name: string, context?: Record<string, unknown>, label?: string) => void;
+      renderChild: (id: string) => React.ReactNode;
+      renderChildren: () => React.ReactNode;
+    }) => React.ReactElement;
+  };
+  const chartMod = loadFile(path.join(here, 'chart-card.tsx')) as {
+    ChartCard: (props: {
+      component: Record<string, unknown>;
+      evalProp: (v: unknown) => unknown;
+      evalText: (v: unknown) => string;
+      setAt: (p: string, v: unknown) => void;
+      dispatchAction: (name: string, context?: Record<string, unknown>, label?: string) => void;
+      renderChild: (id: string) => React.ReactNode;
+      renderChildren: () => React.ReactNode;
+    }) => React.ReactElement;
+  };
+  const actionDisplayMod = loadFile(path.join(here, '../../../lib/a2ui-action-display.ts')) as {
+    parseA2uiActionBubble: (text: string) => { actionName: string; label?: string } | null;
+    overlayA2uiRecords: (
+      base: Record<string, unknown> | unknown[],
+      patch: Record<string, unknown>
+    ) => unknown;
+  };
+  const actionsMod = loadFile(path.join(here, '../actions.ts')) as {
+    extractPostResult: (data: unknown, surfaceId: string) => { dataModel?: unknown };
+  };
+  const draftMod = loadFile(path.join(here, '../draft-storage.ts')) as {
+    resolveSurfaceDataModel: (
+      base: Record<string, unknown> | unknown[],
+      rev: number,
+      local?: { dataRevision: number; dataModel: Record<string, unknown> }
+    ) => unknown;
+    boundClientFormState: (
+      cur: Record<string, unknown> | unknown[],
+      maxBytes?: number,
+      base?: Record<string, unknown> | unknown[]
+    ) => Record<string, unknown>;
+  };
+  const bindingsMod = loadFile(path.join(here, '../bindings.ts')) as {
+    setAtPointer: (model: unknown, pointer: string, value: unknown) => unknown;
+  };
+  const foldMod = loadFile(path.join(here, '../fold.ts')) as {
+    foldA2uiMessages: (msgs: unknown[]) => Map<string, { dataModel: unknown }>;
+  };
+
+  // 1. F1: TodoEditable & ApprovalRequest pass localized readable label to dispatchAction
+  pack = zh;
+  opened.length = 0;
+  const todoModel = { todos: [{ content: '核对线索', status: 'pending' }] };
+  const dispatched: Array<{ name: string; context?: Record<string, unknown>; label?: string }> = [];
+  const TodoEditable = agentNativeMod.AGENT_NATIVE_RENDERERS.TodoEditable!;
+  renderToStaticMarkup(
+    React.createElement(TodoEditable, {
+      component: { id: 'todo', component: 'TodoEditable' },
+      evalProp: (v) => evalDynamic(v, todoModel),
+      evalText: (v) => evalDynamicString(v, todoModel),
+      setAt: () => {},
+      dispatchAction: (name, context, label) => dispatched.push({ name, context, label }),
+      renderChild: () => null,
+      renderChildren: () => null
+    })
+  );
+  const saveBtn = opened.find((item) => item.type === 'button');
+  assert.ok(saveBtn);
+  saveBtn.props.onClick();
+  assert.equal(dispatched[0]?.name, 'todo.save');
+  assert.equal(dispatched[0]?.label, '保存');
+  const wireTodo = `[a2ui:action todo.save] ${JSON.stringify({
+    surfaceId: 's-todo',
+    name: 'todo.save',
+    label: dispatched[0]?.label,
+    context: {}
+  })}`;
+  assert.equal(actionDisplayMod.parseA2uiActionBubble(wireTodo)?.label, '保存');
+
+  opened.length = 0;
+  dispatched.length = 0;
+  const ApprovalRequest = agentNativeMod.AGENT_NATIVE_RENDERERS.ApprovalRequest!;
+  renderToStaticMarkup(
+    React.createElement(ApprovalRequest, {
+      component: { id: 'appr', component: 'ApprovalRequest', approvalId: '' },
+      evalProp: (v) => v,
+      evalText: (v) => (typeof v === 'string' ? v : ''),
+      setAt: () => {},
+      dispatchAction: (name, context, label) => dispatched.push({ name, context, label }),
+      renderChild: () => null,
+      renderChildren: () => null
+    })
+  );
+  const apprBtns = opened.filter((item) => item.type === 'button');
+  assert.equal(apprBtns.length, 2);
+  apprBtns[0]!.props.onClick();
+  apprBtns[1]!.props.onClick();
+  assert.equal(dispatched[0]?.label, '批准');
+  assert.equal(dispatched[1]?.label, '拒绝');
+
+  // 2. F3: Table & ChartCard resolve individual cell/field { path: '/...' } bindings
+  opened.length = 0;
+  dispatched.length = 0;
+  const cellModel = {
+    colKey: 'name',
+    colLabel: '客户',
+    customer: 'Ada Lovelace',
+    amount: 47,
+    qLabel: '2026-Q1',
+    qVal: 128
+  };
+  const tableHtml = renderToStaticMarkup(
+    React.createElement(tableMod.Table, {
+      component: {
+        id: 'tbl',
+        component: 'Table',
+        columns: [{ key: { path: '/colKey' }, label: { path: '/colLabel' } }, 'sales'],
+        rows: [{ name: { path: '/customer' }, sales: { path: '/amount' } }],
+        rowAction: 'customer.open'
+      },
+      evalProp: (v) => evalDynamic(v, cellModel),
+      evalText: (v) => evalDynamicString(v, cellModel),
+      setAt: () => {},
+      dispatchAction: (name, context, label) => dispatched.push({ name, context, label }),
+      renderChild: () => null,
+      renderChildren: () => null
+    })
+  );
+  assert.match(tableHtml, /客户/);
+  assert.match(tableHtml, /Ada Lovelace/);
+  assert.doesNotMatch(tableHtml, /"path"/);
+  const rowTr = opened.find((item) => item.type === 'tr' && typeof item.props.onClick === 'function');
+  assert.ok(rowTr);
+  rowTr.props.onClick();
+  assert.deepEqual(dispatched[0]?.context, {
+    rowIndex: 0,
+    row: { name: 'Ada Lovelace', sales: 47 }
+  });
+
+  const boundChartHtml = renderToStaticMarkup(
+    React.createElement(chartMod.ChartCard, {
+      component: {
+        id: 'chart',
+        component: 'ChartCard',
+        kind: 'bar',
+        data: [{ label: { path: '/qLabel' }, value: { path: '/qVal' } }]
+      },
+      evalProp: (v) => evalDynamic(v, cellModel),
+      evalText: (v) => evalDynamicString(v, cellModel),
+      setAt: () => {},
+      dispatchAction: () => {},
+      renderChild: () => null,
+      renderChildren: () => null
+    })
+  );
+  assert.match(boundChartHtml, /2026-Q1/);
+  assert.match(boundChartHtml, /128/);
+
+  // 3. F4: Root array dataModel ([1, 2, 3]) bound via data: { path: '/' } works end-to-end
+  const foldedRootArr = foldMod.foldA2uiMessages([
+    { version: 'v0.9', createSurface: { surfaceId: 'spark', catalogId: 'basic' } },
+    { version: 'v0.9', updateDataModel: { surfaceId: 'spark', value: [1, 2, 3] } }
+  ]);
+  const rootArrModel = foldedRootArr.get('spark')?.dataModel;
+  assert.deepEqual(rootArrModel, [1, 2, 3]);
+  const postParsed = actionsMod.extractPostResult(
+    { committedSurface: { surfaceId: 'spark', dataRevision: 2, generation: 0, dataModel: [1, 2, 3] } },
+    'spark'
+  );
+  assert.deepEqual(postParsed.dataModel, [1, 2, 3]);
+  const resolvedUnchanged = draftMod.resolveSurfaceDataModel(
+    rootArrModel,
+    1,
+    { dataRevision: 1, dataModel: {} }
+  );
+  assert.deepEqual(resolvedUnchanged, [1, 2, 3]);
+
+  const editedArr = bindingsMod.setAtPointer(rootArrModel, '/0', 9);
+  assert.deepEqual(editedArr, [9, 2, 3]);
+  const arrPatch = draftMod.boundClientFormState(
+    editedArr,
+    8192,
+    rootArrModel
+  );
+  assert.deepEqual(
+    actionDisplayMod.overlayA2uiRecords(rootArrModel, arrPatch),
+    [9, 2, 3]
+  );
+
+  const rootArrChartHtml = renderToStaticMarkup(
+    React.createElement(chartMod.ChartCard, {
+      component: { id: 'spark-chart', component: 'ChartCard', kind: 'line', data: { path: '/' } },
+      evalProp: (v) => evalDynamic(v, resolvedUnchanged),
+      evalText: (v) => evalDynamicString(v, resolvedUnchanged),
+      setAt: () => {},
+      dispatchAction: () => {},
+      renderChild: () => null,
+      renderChildren: () => null
+    })
+  );
+  assert.match(rootArrChartHtml, /<svg/);
+});

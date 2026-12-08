@@ -1177,7 +1177,11 @@ export const play = {
     chartKindBar: '柱状',
     chartKindLine: '折线',
     chartKindPie: '饼图',
-    chartTotal: '合计'
+    chartTotal: '合计',
+    todoSave: '保存',
+    approvalTitle: '审批 {name}',
+    approvalApprove: '批准',
+    approvalDeny: '拒绝'
   },
 
 };

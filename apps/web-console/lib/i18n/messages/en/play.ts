@@ -1180,7 +1180,11 @@ export const play = {
     chartKindBar: 'Bar',
     chartKindLine: 'Line',
     chartKindPie: 'Pie',
-    chartTotal: 'Total'
+    chartTotal: 'Total',
+    todoSave: 'Save',
+    approvalTitle: 'Approval {name}',
+    approvalApprove: 'Approve',
+    approvalDeny: 'Deny'
   },
 
 };

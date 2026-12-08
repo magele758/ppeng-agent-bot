@@ -257,10 +257,10 @@ function overlayA2uiValue(prev: unknown, val: unknown, preserveTail: boolean): u
   return val;
 }
 
-export function overlayA2uiRecords(
+function overlayObjectEntries(
   base: Record<string, unknown>,
   patch: Record<string, unknown>,
-  preserveArrayTail = false
+  preserveArrayTail: boolean
 ): Record<string, unknown> {
   const out: Record<string, unknown> = { ...base };
   for (const [key, val] of Object.entries(patch)) {
@@ -268,6 +268,28 @@ export function overlayA2uiRecords(
     out[key] = overlayA2uiValue(prev, val, preserveArrayTail);
   }
   return out;
+}
+
+function overlayRootArrayRecords(
+  base: unknown[],
+  patch: Record<string, unknown>,
+  preserveTail: boolean
+): Record<string, unknown> {
+  if (Array.isArray(patch)) return overlayArrayItems(base, patch, preserveTail) as unknown as Record<string, unknown>;
+  if (isSparseArray(patch)) return overlaySparseA2ui(base, patch.$a2uiArray, preserveTail) as unknown as Record<string, unknown>;
+  if (Object.keys(patch).length === 0) return [...base] as unknown as Record<string, unknown>;
+  return overlayObjectEntries({}, patch, preserveTail);
+}
+
+export function overlayA2uiRecords(
+  base: Record<string, unknown>,
+  patch: Record<string, unknown>,
+  preserveArrayTail = false
+): Record<string, unknown> {
+  if (Array.isArray(base)) return overlayRootArrayRecords(base, patch, preserveArrayTail);
+  if (Array.isArray(patch)) return overlayArrayOrReplace(base, patch, preserveArrayTail) as unknown as Record<string, unknown>;
+  if (isSparseArray(patch)) return overlaySparseA2ui(base, patch.$a2uiArray, preserveArrayTail) as unknown as Record<string, unknown>;
+  return overlayObjectEntries(base, patch, preserveArrayTail);
 }
 
 function isPlainObj(value: unknown): value is Record<string, unknown> {
