@@ -177,32 +177,34 @@ function acknowledgeStackChange(host:GoalRuntimeHost,sessionId:string,sourceId:s
  const status=goals.map(goal=>({alias:goalAlias(goal.seq),id:goal.id,status:goal.status,revision:goal.revision}));
  host.store.enqueueSteer(sessionId,`[goal coordination] Applied ${action}: ${JSON.stringify(status)}. Acknowledge the change promptly. The scheduler owns further execution; do not repeat this stack operation.`,{role:'system',key:`goal-control-applied:${sourceId}`});
 }
-function announceIntake(host:GoalRuntimeHost,session:SessionRecord,sourceId:string,intent:{kind:string},result:{duplicate?:boolean;clarification?:boolean;goal?:BotGoal;goals?:BotGoal[]},service:BotGoalService):void {
- if(announceClarification(host,session.id,sourceId,result))return;
- if(intent.kind==='query'){announceQuery(host,session,sourceId,result.goals);return;}
- if(!result.goal||intent.kind==='new_goal')return;
+function announceIntake(host:GoalRuntimeHost,session:SessionRecord,sourceId:string,intent:{kind:string},result:{duplicate?:boolean;clarification?:boolean;goal?:BotGoal;goals?:BotGoal[]},service:BotGoalService):boolean {
+ if(announceClarification(host,session.id,sourceId,result))return false;
+ if(intent.kind==='query'){announceQuery(host,session,sourceId,result.goals);return false;}
+ if(!result.goal||intent.kind==='new_goal')return false;
  if(intent.kind!=='resume')stopSupersededGoalWorkers(host.store,service,result.goal,id=>host.cancel(id));
  acknowledgeStackChange(host,session.id,sourceId,intent.kind,[result.goal]);
+ return true;
 }
-function applyIntakeIntent(host:GoalRuntimeHost,session:SessionRecord,service:BotGoalService,botId:string,known:Record<string,string>,receiptId:string,intent:CommanderGoalIntent,index:number):void {
+function applyIntakeIntent(host:GoalRuntimeHost,session:SessionRecord,service:BotGoalService,botId:string,known:Record<string,string>,receiptId:string,intent:CommanderGoalIntent,index:number):boolean {
  const sourceId=index===0?receiptId:`${receiptId}:${index}`;
- if(intent.kind==='chat')return;
+ if(intent.kind==='chat')return false;
  try {
   if(intent.kind==='reorder'){
    acknowledgeStackChange(host,session.id,sourceId,intent.kind,service.reorder(botId,intent.ordered));
-   return;
+   return true;
   }
   if(intent.kind==='reprioritize'){
    const target=intent.goalId&&service.get(botId,intent.goalId);
-   if(target)acknowledgeStackChange(host,session.id,sourceId,intent.kind,[service.reprioritize(botId,target.id,intent.priority)]);
-   else announceClarification(host,session.id,sourceId,{clarification:true});
-   return;
+   if(target){acknowledgeStackChange(host,session.id,sourceId,intent.kind,[service.reprioritize(botId,target.id,intent.priority)]);return true;}
+   announceClarification(host,session.id,sourceId,{clarification:true});
+   return false;
   }
-  if(intent.kind==='clarify'){announceClarification(host,session.id,sourceId,{clarification:true});return;}
-  announceIntake(host,session,sourceId,intent,intentResult(service,session,botId,intent,known,receiptId,sourceId),service);
+  if(intent.kind==='clarify'){announceClarification(host,session.id,sourceId,{clarification:true});return false;}
+  return announceIntake(host,session,sourceId,intent,intentResult(service,session,botId,intent,known,receiptId,sourceId),service);
  } catch(error) {
   if(intent.kind==='new_goal')throw error;
   host.store.enqueueSteer(session.id,`[goal control not applied] ${String(error)}. Explain the current state and available next action; preserve the existing execution and do not create replacement work.`,{role:'system',key:`goal-control-refused:${sourceId}`});
+  return false;
  }
 }
 interface IntakeRecord {
@@ -329,29 +331,34 @@ function reopenForFollowup(service:BotGoalService,botId:string,goal:BotGoal):boo
 function reportGoalStatus(host:GoalRuntimeHost,session:SessionRecord,receiptId:string,goal:BotGoal,note:string):void {
  host.store.enqueueSteer(session.id,`[goal status] ${JSON.stringify({id:goal.id,alias:goalAlias(goal.seq),title:goal.title,status:goal.status,progress:goal.progress,nextStep:goal.nextStep,reason:goal.blockedReason})}\n${note}`,{role:'system',key:`goal-query:${receiptId}`});
 }
-function applyFollowup(host:GoalRuntimeHost,session:SessionRecord,scope:{botId:string;service:BotGoalService},known:Record<string,string>,item:ClassifiedReceipt):void {
+function applyFollowup(host:GoalRuntimeHost,session:SessionRecord,scope:{botId:string;service:BotGoalService},known:Record<string,string>,item:ClassifiedReceipt):boolean {
  const plan=item.plan!;
  const goal=scope.service.get(scope.botId,plan.goalId);
- if(!goal)return;
+ if(!goal)return false;
  if(plan.action==='attach'&&reopenForFollowup(scope.service,scope.botId,goal)){
   writeGoalAttachments(host.store,session.id,{...readGoalAttachments(host.store,session.id),[item.id]:goal.id});
   host.store.enqueueSteer(session.id,followupInstruction(plan.kind,goal),{role:'system',key:`goal-followup:${item.id}`});
   known[item.id]=`attach:${goal.id}`;
   item.record.followup={kind:plan.kind,goalId:goal.id,action:'attach',reason:plan.reason};
-  return;
+  return true;
  }
  const live=scope.service.get(scope.botId,goal.id)??goal;
  reportGoalStatus(host,session,item.id,live,'This goal is not started again by this message. Tell the user where it stands; do not start duplicate work.');
  item.record.followup={kind:plan.kind,goalId:goal.id,action:'status',reason:plan.action==='attach'?'reopen_refused':plan.reason};
+ return false;
 }
-function applyClassified(host:GoalRuntimeHost,session:SessionRecord,scope:{botId:string;service:BotGoalService},known:Record<string,string>,item:ClassifiedReceipt):void {
- if(item.plan){applyFollowup(host,session,scope,known,item);return;}
+function applyClassified(host:GoalRuntimeHost,session:SessionRecord,scope:{botId:string;service:BotGoalService},known:Record<string,string>,item:ClassifiedReceipt):boolean {
+ if(item.plan)return applyFollowup(host,session,scope,known,item);
  if(item.continueUnbound){
   host.store.enqueueSteer(session.id,CONTINUE_UNBOUND_INSTRUCTION,{role:'system',key:`goal-followup:${item.id}`});
   item.record.followup={kind:'continue_unbound',action:'none',reason:'no_recent_goal'};
-  return;
+  return false;
  }
- for(const [index,intent] of item.intents.entries())applyIntakeIntent(host,session,scope.service,scope.botId,known,item.id,intent,index);
+ let applied=false;
+ for(const [index,intent] of item.intents.entries()){
+  if(applyIntakeIntent(host,session,scope.service,scope.botId,known,item.id,intent,index))applied=true;
+ }
+ return applied;
 }
 function recordIntake(host:GoalRuntimeHost,session:SessionRecord,known:Record<string,string>,item:ClassifiedReceipt):void {
  item.record.intents=item.intents.map(intent=>({kind:intent.kind,...('goalId' in intent&&intent.goalId?{goalId:intent.goalId}:{})}));
@@ -363,7 +370,6 @@ function prunedAttachments(store:SqliteStateStore,sessionId:string,pending:Set<s
  const kept=Object.fromEntries(Object.entries(attachments).filter(([receipt])=>pending.has(receipt)));
  if(Object.keys(kept).length!==Object.keys(attachments).length)writeGoalAttachments(store,sessionId,kept);
 }
-const EXPLICIT_STACK_CHANGE_KINDS = new Set(['resume', 'amend_goal', 'replace_goal', 'cancel', 'pause', 'reorder', 'reprioritize']);
 function assistantAnsweredReceipt(messages: Map<string, ReceiptMessage>, receiptId: string): boolean {
  if (!messages.has(receiptId)) return true;
  let seen = false;
@@ -375,11 +381,15 @@ function assistantAnsweredReceipt(messages: Map<string, ReceiptMessage>, receipt
  }
  return false;
 }
-function hasExplicitStackIntent(item: ClassifiedReceipt): boolean {
- return item.intents.some(intent => EXPLICIT_STACK_CHANGE_KINDS.has(intent.kind));
+/** True while an unbound "continue" receipt has not yet received a substantive assistant reply. */
+export function isContinueUnboundActive(store: Pick<SqliteStateStore, 'foldMessages'>, session: SessionRecord): boolean {
+ const guard = typeof session.metadata[CONTINUE_UNBOUND_KEY] === 'string' ? session.metadata[CONTINUE_UNBOUND_KEY] : undefined;
+ if (!guard) return false;
+ const messages = new Map(store.foldMessages(session.id).map(message => [message.id, message]));
+ return !assistantAnsweredReceipt(messages, guard);
 }
-/** The latest human receipt owns the guard: a bare "continue" with no goal to attach to must not let goal_stack reopen an unrelated blocked goal, even if a casual greeting arrives before that turn replies. */
-function markContinueUnbound(store:SqliteStateStore,sessionId:string,classified:ClassifiedReceipt[],messages:Map<string,ReceiptMessage>):void {
+/** The latest human receipt owns the guard: a bare "continue" with no goal to attach to must not let goal_stack reopen an unrelated blocked goal until the turn replies or a validated stack mutation applies. */
+function markContinueUnbound(store:SqliteStateStore,sessionId:string,classified:ClassifiedReceipt[],messages:Map<string,ReceiptMessage>,appliedIds:ReadonlySet<string>):void {
  if(!classified.length)return;
  const current=store.getSession(sessionId);
  if(!current)return;
@@ -387,7 +397,7 @@ function markContinueUnbound(store:SqliteStateStore,sessionId:string,classified:
  if(guard&&assistantAnsweredReceipt(messages,guard))guard=undefined;
  for(const item of classified){
   if(item.continueUnbound)guard=item.id;
-  else if(hasExplicitStackIntent(item))guard=undefined;
+  else if(appliedIds.has(item.id))guard=undefined;
  }
  if(current.metadata[CONTINUE_UNBOUND_KEY]===guard)return;
  store.updateSession(sessionId,{metadata:{...current.metadata,[CONTINUE_UNBOUND_KEY]:guard}});
@@ -408,8 +418,11 @@ async function ingestPending(host:GoalRuntimeHost,session:SessionRecord,scope:{b
  }
   withSqliteBusyWait(host.store.db,GOAL_INTAKE_BUSY_WAIT_MS,()=>{
   prunedAttachments(host.store,session.id,pendingIds);
-  markContinueUnbound(host.store,session.id,classified,messages);
-  for(const item of classified)applyClassified(host,session,scope,known,item);
+  const appliedIds=new Set<string>();
+  for(const item of classified){
+   if(applyClassified(host,session,scope,known,item))appliedIds.add(item.id);
+  }
+  markContinueUnbound(host.store,session.id,classified,messages,appliedIds);
   host.store.setDaemonControl(`bot.goal-intake:${session.id}`,known);
  });
  for(const item of classified)recordIntake(host,session,known,item);

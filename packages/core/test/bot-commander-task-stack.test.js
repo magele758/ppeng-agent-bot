@@ -4,6 +4,7 @@ import test from 'node:test';
 import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { BotGoalService } from '../dist/bots/goals/service.js';
 import { bindGoalExecution, prepareGoalIntake, reviewDirectGoalBeforeEnd, settleGoalExecution } from '../dist/bots/goals/runtime-host.js';
+import { createRuntimeGoalDispatchTool } from '../dist/bots/goals/runtime-dispatch.js';
 import { classifyCommanderGoalIntents } from '../dist/bots/goals/intake.js';
 import { applyConcurrentBotForks, parseConcurrentForks } from '../dist/bots/concurrent-fork.js';
 import { tickBotGoals } from '../dist/bots/goals/scheduler.js';
@@ -339,13 +340,18 @@ test('a whole-message read-only boundary is not split into a goal by commander i
   assert.deepEqual(intents.filter(intent => intent.kind !== 'query' && intent.kind !== 'chat'), []);
   await f.intake(text);
   assert.deepEqual(f.list(), []);
-  // Negated actions from the read-only disqualifier list (e.g. 发送) stay constraints, never goals.
+  // Negated actions from the read-only disqualifier list (incl. adverbial phrases like 给任何人) stay constraints, never goals.
   await f.intake('只读查一下候选供应商，顺便查看当前任务栈，另外不要发送任何消息');
+  await f.intake('只读查一下候选供应商，顺便查看当前任务栈，另外不要给任何人发送消息');
   assert.deepEqual(f.list(), []);
-  // A positive stack mutation alongside a read-only clause executes the mutation without creating a new goal.
+  // A positive stack mutation alongside a read-only clause (comma-marker OR semicolon) executes the mutation without creating a new goal.
   const first = f.create('First vendor task');
   const second = f.create('Second vendor task');
   await f.intake('只读查一下候选供应商，顺便查看当前任务栈，另外把 g2 置顶');
+  assert.deepEqual(f.list().map(goal => goal.id), [second.id, first.id]);
+  await f.intake('只读查一下候选供应商；把 g1 置顶');
+  assert.deepEqual(f.list().map(goal => goal.id), [first.id, second.id]);
+  await f.intake('只读查一下候选供应商；把 g2 置顶');
   assert.deepEqual(f.list().map(goal => goal.id), [second.id, first.id]);
   // A positive work clause beside a negated one still splits normally.
   const mixed = classifyCommanderGoalIntents('修复登录页的崩溃问题，另外不要创建任何文件', []);
@@ -378,8 +384,17 @@ test('goal_stack resume is refused after an unbound continue until the turn answ
   assert.equal(f.store.getSession(f.parent.id).metadata.botContinueUnboundReceipt !== undefined, true);
   assert.equal((await f.call({ action: 'resume', target: 'g1' })).ok, false);
 
-  // Once the turn actually answers, a later human message clears the guard and resume works.
+  // An unvalidated/unknown stack control (`恢复 g99`) clarifies without mutating and must NOT clear the guard.
+  await f.intake('恢复 g99');
+  assert.equal(f.store.getSession(f.parent.id).metadata.botContinueUnboundReceipt !== undefined, true);
+  assert.equal((await f.call({ action: 'resume', target: 'g1' })).ok, false);
+
+  // Once the turn actually answers, resume works immediately even before another human message arrives,
+  // and the next human message also clears the persisted metadata guard.
   f.store.appendMessage(f.parent.id, 'assistant', [{ type: 'text', text: '请问您想继续哪个目标？' }]);
+  const resumedAfterAnswer = await f.call({ action: 'resume', target: 'g1' });
+  assert.equal(resumedAfterAnswer.ok, true, resumedAfterAnswer.content);
+  f.service.block('bot', first.id, 'Waiting again');
   await f.intake('好的');
   assert.equal(f.store.getSession(f.parent.id).metadata.botContinueUnboundReceipt, undefined);
   const resumed = await f.call({ action: 'resume', target: 'g1' });
@@ -473,20 +488,36 @@ test('a detached commander turn holds its dispatched child across recovery, paus
   assert.equal(drained.blockedReason, undefined);
   assert.equal(f.started.length, 1);
 
-  // Pausing a detached commander turn with an active dispatched child must also refuse resume even after lease expiry.
+  // Pausing a detached commander turn mid-dispatch via real goal_dispatch must record runRef/safeToRetry=false
+  // without throwing "Execution lease expired", and must hold the live child writer across pause + lease expiry.
   const f2 = fixture(t);
   const pausedGoal = f2.create('Paused canonical task');
   const pausedExec = f2.bind(pausedGoal, f2.parent);
+  f2.service.updateExecution('bot', pausedExec.id, { safeToRetry: true });
   const pausedChild = f2.worker(pausedGoal);
-  const live2 = f2.store.getSession(f2.parent.id);
-  f2.store.updateSession(live2.id, {
-    metadata: {
-      ...live2.metadata,
-      botGoalDispatch: { executionId: pausedExec.id, request: {}, result: { status: 'waiting' } },
-      botGoalCheckpoint: { kind: 'waiting', summary: 'Child launched', wait: { source: 'session', correlationId: pausedChild.id } },
+  const dispatchTool = createRuntimeGoalDispatchTool({
+    store: f2.store,
+    goalHost: {
+      ...f2.host,
+      capabilities: () => ({ registeredTools: ['ptc_exec'], enabledStrategies: ['direct', 'ptc'] }),
+    },
+    deps: () => ({ store: f2.store, tools: [] }),
+    filePolicy: async () => undefined,
+    authorizedTools: () => [{ name: 'ptc_exec', description: 'ptc', inputSchema: { type: 'object' }, execute: async () => ({ ok: true, content: 'ok' }) }],
+    runWorker: async () => {
+      // Simulate user pausing the goal while the child dispatch is in flight.
+      f2.service.control('bot', pausedGoal.id, 'pause');
+      return { status: 'waiting', reference: `session:${pausedChild.id}`, content: 'Child launched' };
     },
   });
-  f2.service.control('bot', pausedGoal.id, 'pause');
+  const dispatchResult = await dispatchTool.execute(
+    { session: f2.store.getSession(f2.parent.id) },
+    { preferredStrategy: 'ptc' },
+  );
+  assert.equal(dispatchResult.ok, true, dispatchResult.content);
+  const updatedExec = f2.service.executions('bot', pausedGoal.id).find(item => item.id === pausedExec.id);
+  assert.equal(updatedExec?.runRef, `session:${pausedChild.id}`);
+  assert.equal(updatedExec?.safeToRetry, false);
   f2.running.delete(f2.parent.id);
   const expiredResumeService = new BotGoalService(f2.store, () => pausedExec.leaseUntil + 1000, f2.parent.id);
   f2.store.claimWriter(pausedChild.id, 'paused-child-writer');

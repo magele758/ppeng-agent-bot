@@ -36,7 +36,7 @@ function isControlDiscussion(text: string): boolean {
     || /^(?:为什么|如何|怎么|解释|请解释|能否|是否|can\b|could\b|would\b|should\b|how\b|why\b|what\b|explain\b)/i.test(text)
     || /(?:不要|别|不能|无需|不必)\s*(?:取消|暂停|停止)|\b(?:don't|do not|never)\s+(?:cancel|pause|stop)/i.test(text));
 }
-const zhNegatedAction = /(?:不要|不得|禁止|不必|无需|不能|别|不)(?:执行|运行|读写|读取|写入|写文件|写|创建|推进|修改|更改|改动|改|保存|新增|更新|删除|部署|发布|重启|发送|外发|发|提交|安装|迁移|重构|修复|实现|添加|开发|编写|暂停|取消|恢复|继续)(?:(?!但|然后|另外|并|同时|再|而是)[^，,。；;\n])*/g;
+const zhNegatedAction = /(?:不要|不得|禁止|不必|无需|不能|别|不)(?:(?!只读|但|然后|另外|并|同时|再|而是)[^，,。；;\n]{0,16}?)?(?:执行|运行|读写|读取|写入|写文件|写|创建|推进|修改|更改|改动|改|保存|新增|更新|删除|部署|发布|重启|发送|外发|发|提交|安装|迁移|重构|修复|实现|添加|开发|编写|暂停|取消|恢复|继续)(?:(?!但|然后|另外|并|同时|再|而是)[^，,。；;\n])*/g;
 function isPureNegatedReadOnlyClause(clause: string): boolean {
   const cleaned = clause
     .replace(/^(?:(?:另外|顺便|而且|并且|同时|also\s+)\s*)+/i, '')
@@ -254,12 +254,21 @@ function releaseCommanderFallback(intent: GoalIntentProposal): CommanderGoalInte
   return releaseSelfContainedBotWork(releaseOpenInquiry(intent));
 }
 
+function splitCommanderClauses(text: string): string[] {
+  const marked = text.split(/[；;\n，,]\s*(?=另外|顺便|also\b)/i);
+  return marked.flatMap(segment => {
+    if (commanderClause(segment) || !/[；;\n]/.test(segment)) return [segment];
+    const parts = segment.split(/[；;\n]+\s*/).filter(Boolean);
+    return parts.some(part => Boolean(commanderClause(part))) ? parts : [segment];
+  });
+}
+
 /** Short aliases and reorder commands are available only in canonical Bot intake. */
 export function classifyCommanderGoalIntents(raw: string, goals: GoalIntakeContext[]): CommanderGoalIntent[] | undefined {
   const text = visibleTaskText(raw);
   // Split independent requests, but keep a correction's payload and a pairwise order together.
   const wholeReadOnly = !targetPattern.test(text) && isExplicitReadOnlyRequest(text);
-  const independent = text.split(/[；;\n，,]\s*(?=另外|顺便|also\b)/i);
+  const independent = splitCommanderClauses(text);
   const intents = independent.map(commanderClause);
   if (!intents.some(Boolean)) return undefined;
   const classified = independent.flatMap((clause, index) => {

@@ -136,7 +136,7 @@ export function createRuntimeGoalDispatchTool(host: RuntimeGoalDispatchHost): To
       }
       // Persist references even if cancellation or revision happened during dispatch: they need draining/reconciliation.
       host.store.updateSession(fresh.session.id,{metadata:{...fresh.session.metadata,botGoalDispatch:{executionId:request.executionId,request,result},botGoalAuthorizedWaits:authorized,...(checkpoint?{botGoalCheckpoint:checkpoint}:{})}});
-      if (reference && execution && (execution.status === 'running' && execution.leaseUntil > Date.now() || isDetachedCommanderExecution(execution))) scope.service.updateExecution(scope.botId,request.executionId,{runRef:`${source}:${reference}`,safeToRetry:false});
+      if (reference && execution && ((execution.status === 'running' && execution.leaseUntil > Date.now()) || (isDetachedCommanderExecution(execution) && goal.activeExecutionId === execution.id))) scope.service.updateExecution(scope.botId,request.executionId,{runRef:`${source}:${reference}`,safeToRetry:false});
     }
   });
 }
