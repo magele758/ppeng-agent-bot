@@ -94,7 +94,7 @@ function callArg(ref: { args?: Record<string, unknown> }, key: string): unknown 
 }
 
 const ISO_PARTS_RE =
-  /^(\d{4})-(\d{2})-(\d{2})(?:[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?:([Zz])|([+-])(\d{2}):?(\d{2})?)?)?$/;
+  /^(\d{4})-(\d{2})-(\d{2})(?:[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?:([Zz])|([+-])(\d{2})(?::?(\d{2}))?)?)?$/;
 
 function numOrZero(raw: string | undefined): number {
   return raw ? Number(raw) : 0;

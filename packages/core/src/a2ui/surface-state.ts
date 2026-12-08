@@ -1000,7 +1000,7 @@ function stringifyServerDynamic(value: unknown): string {
 }
 
 const SERVER_ISO_PARTS_RE =
-  /^(\d{4})-(\d{2})-(\d{2})(?:[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?:([Zz])|([+-])(\d{2}):?(\d{2})?)?)?$/;
+  /^(\d{4})-(\d{2})-(\d{2})(?:[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?:([Zz])|([+-])(\d{2})(?::?(\d{2}))?)?)?$/;
 
 function parseServerIsoDate(raw: string): Date | null {
   const m = SERVER_ISO_PARTS_RE.exec(raw.trim());
@@ -1560,24 +1560,6 @@ function validateActionSparseInputs(baseDataModel: JsonModel, body: JsonObject):
   }
 }
 
-function buildDeclarationCandidateModel(
-  baseModel: JsonModel,
-  body: JsonObject,
-  ignoreStaleDataModel: boolean,
-  preserveStaleTail: boolean
-): JsonModel {
-  const truncated = body.truncated === true;
-  if (ignoreStaleDataModel) {
-    if (!isObject(body.formState)) return baseModel;
-    const cleanForm = truncated ? stripTruncatedServerMap(body.formState) : body.formState;
-    return overlayModel(baseModel, cleanForm, truncated || preserveStaleTail);
-  }
-  if (!isObject(body.dataModel) && !isObject(body.formState)) return baseModel;
-  const merged = mergeServerActionPatches(objectOrEmpty(body.dataModel), objectOrEmpty(body.formState));
-  const cleanPatch = truncated ? stripTruncatedServerMap(merged) : merged;
-  return overlayModel(baseModel, cleanPatch, truncated);
-}
-
 export function validateAndBoundA2uiAction(input: {
   session: SessionRecord;
   messages: readonly SessionMessage[];
@@ -1601,16 +1583,6 @@ export function validateAndBoundA2uiAction(input: {
     stored !== undefined &&
     baseDataRev !== undefined &&
     (revIsStale || !isObject(body.formState));
-  if (stored) {
-    const postActionModel = buildDeclarationCandidateModel(
-      stored.dataModel,
-      body,
-      staleClientSnapshot,
-      revIsStale
-    );
-    const hasCompleteBaseDiff = baseDataRev !== undefined;
-    assertActionDeclaredOnSurface(name, surface, postActionModel, hasCompleteBaseDiff);
-  }
   const mergedForSnapshot =
     staleClientSnapshot && stored
       ? (isObject(body.formState) ? overlayModel(stored.dataModel, body.formState, revIsStale) : stored.dataModel)
@@ -1630,9 +1602,12 @@ export function validateAndBoundA2uiAction(input: {
   const payload = boundAction(surfaceId, name, prepareWireActionBody(effectiveBody, actionGen, stored));
   let nextMetadata = metadata;
   if (stored) {
+    const committedModel = computeNextStoredSurfaceModel(stored, payload, staleClientSnapshot, revIsStale);
+    const useCommittedOnly = baseDataRev !== undefined || payload.truncated === true;
+    assertActionDeclaredOnSurface(name, surface, committedModel, useCommittedOnly);
     putRecentSurface(state, surfaceId, {
       ...stored,
-      dataModel: computeNextStoredSurfaceModel(stored, payload, staleClientSnapshot, revIsStale),
+      dataModel: committedModel,
       dataRevision: stored.dataRevision + 1,
       assistantRevision: stored.assistantRevision ?? stored.dataRevision
     });

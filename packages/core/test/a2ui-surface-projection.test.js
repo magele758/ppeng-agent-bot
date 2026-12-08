@@ -1385,4 +1385,35 @@ test('WAL recovery across hide+replace tool-pruning before compaction, stale sen
       }),
     A2uiActionValidationError
   );
+
+  // Malformed offset separator without minutes (2026-01-01T00:00:00+12:) resolves to ''
+  const malformedOffsetMeta = applyA2uiEnvelopesToSessionMetadata(dateActMeta, [
+    { version: 'v0.9', updateDataModel: { surfaceId: 'tpl-date', value: { ts: '2026-01-01T00:00:00+12:' } } }
+  ]);
+  assert.equal(
+    validateAndBoundA2uiAction({
+      session: { id: sessionId, metadata: malformedOffsetMeta },
+      messages: [],
+      body: { surfaceId: 'tpl-date', name: 'at.', context: {} }
+    }).payload.name,
+    'at.'
+  );
+
+  // Action bound to an oversized (>8 KiB) dynamic field dropped by server truncation is rejected against committedModel
+  const hugeVerb = 'x'.repeat(5300);
+  assert.throws(
+    () =>
+      validateAndBoundA2uiAction({
+        session: { id: sessionId, metadata: callActionMeta },
+        messages: [],
+        body: {
+          surfaceId: 'tpl-call',
+          name: `row.${hugeVerb}`,
+          baseDataRevision: 1,
+          formState: { verb: hugeVerb, pad: 'p'.repeat(5000) },
+          context: { rowIndex: 0 }
+        }
+      }),
+    A2uiActionValidationError
+  );
 });
