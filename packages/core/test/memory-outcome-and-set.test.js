@@ -419,6 +419,17 @@ test('memory_set redacts CJK credential labels in previousContent and reports on
   assert.equal(replaced.previousContent.includes('abcd1234'), false);
   assert.match(replaced.previousContent, /REDACTED/);
 
+  for (const [key, quotedSecret, rawVal] of [
+    ['cred-quoted', '网页登录口令为 "quoted-secret-9876"', 'quoted-secret-9876'],
+    ['cred-json', '{"数据库密码":"json-db-pass-4321"}', 'json-db-pass-4321']
+  ]) {
+    readSet(await set.execute(ctx, { scope: 'scratch', key, value: quotedSecret }));
+    const next = readSet(await set.execute(ctx, { scope: 'scratch', key, value: 'cleared' }));
+    assert.equal(next.overwrote, true);
+    assert.equal(next.previousContent.includes(rawVal), false, key);
+    assert.match(next.previousContent, /REDACTED/, key);
+  }
+
   const [first, second] = await Promise.all([
     set.execute(ctx, { scope: 'scratch', key: 'race', value: 'value alpha beacon' }),
     set.execute(ctx, { scope: 'scratch', key: 'race', value: 'value beta beacon' })

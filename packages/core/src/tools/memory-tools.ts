@@ -384,7 +384,7 @@ function annotateMemoryIff(value: string, appliesWhen?: string): { value: string
   return { value: `[iff ${appliesWhen}] ${value}`, appliesWhen };
 }
 
-const CJK_SECRET = /(?:口令|密码|密钥|秘钥|令牌|凭证|私钥|密匙)\s*[:：=是为]?\s*[^\s,，;；。"']{4,}/g;
+const CJK_SECRET = /(?:口令|密码|密钥|秘钥|令牌|凭证|私钥|密匙)(?:["'”’`]?\s*[:：=是为]\s*|["'”’`]?\s+)(?:"[^"\n]{2,}"|'[^'\n]{2,}'|“[^”\n]{2,}”|‘[^’\n]{2,}’|`[^`\n]{2,}`|[^\s,，;；。"'”’`{}[\]]{4,})/g;
 
 function scrubPreviousContent(value: string): string {
   const flat = value.replace(/[\u0000-\u001f\u007f]/g, ' ');

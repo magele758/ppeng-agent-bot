@@ -63,6 +63,14 @@ const GENERIC_TOPIC = new Set([
   'user', 'prefer', 'preference', 'note', 'rule', 'use', 'using', 'manage', 'run', 'with', 'for', 'the', 'and', '所有', '回复'
 ]);
 const SCHEDULE_SOURCE = '每?星期[一二三四五六日天]|每?周[一二三四五六日天]|monday|tuesday|wednesday|thursday|friday|saturday|sunday|清晨|凌晨|上午|下午|晚上|中午|早上|傍晚|morning|afternoon|evening|night|\\d{1,2}:\\d{2}|每天|每周|每月|每日|每小时|daily|weekly|monthly|hourly';
+const SCHEDULE_ACTION_FAMILIES: Array<[string, RegExp]> = [
+  ['release', /发布|上线|部署|发版|推送|\b(?:release|deploy|ship|publish|rollout)\b/i],
+  ['archive', /归档|封存|\b(?:archive|freeze)\b/i],
+  ['backup', /备份|快照|\b(?:backup|snapshot)\b/i],
+  ['test', /测试|压测|演练|验证|核验|\b(?:test|verify|qa|benchmark)\b/i],
+  ['clean', /清理|清除|删除|回收|\b(?:clean|cleanup|prune|purge|delete)\b/i],
+  ['review', /评审|审查|巡检|复核|盘点|\b(?:review|audit|inspect)\b/i]
+];
 const PREDICATE_SLOT_SOURCE = '周[一二三四五六日天]|星期[一二三四五六日天]|monday|tuesday|wednesday|thursday|friday|saturday|sunday|上午|下午|中午|晚上|凌晨|早上|傍晚|清晨|morning|afternoon|evening|pnpm|yarn|npm|bun|简体中文|繁体中文|中文|英文|英语|日文|日语|english|chinese';
 
 function predicateSlotPattern(): RegExp {
@@ -117,6 +125,9 @@ export function classifySemanticMerge(
     const scheduleAt = matches.length === 0 && framedAt < 0 ? scheduleConflictIndex(clauses, next) : -1;
     if (scheduleAt >= 0) scheduled = true;
     if (matches.length === 0 && framedAt < 0 && scheduleAt < 0) {
+      if (clauses.some((clause) => compatibleDistinctSchedule(clause.statement, next.statement))) {
+        return { action: 'conflict', mergedContent: a, reason: 'distinct_scheduled_action' };
+      }
       const distinctSlot = Boolean(next.slot) && !clauses.some((clause) => clause.slot === next.slot);
       if (!distinctSlot && clauses.some((clause) => ambiguousOverlap(clause.statement, next.statement))) {
         return { action: 'conflict', mergedContent: a, reason: 'ambiguous_overlap' };
@@ -306,10 +317,29 @@ function scheduleTokens(text: string): string[] {
   return [...new Set((stripBroadTopicPrefix(text).match(new RegExp(SCHEDULE_SOURCE, 'gi')) ?? []).map((token) => token.toLowerCase()))];
 }
 
+function scheduleActionFamilies(text: string): string[] {
+  const body = stripBroadTopicPrefix(text);
+  return SCHEDULE_ACTION_FAMILIES.filter(([, re]) => re.test(body)).map(([family]) => family);
+}
+
+function compatibleDistinctSchedule(a: string, b: string): boolean {
+  if (scheduleTokens(a).length === 0 || scheduleTokens(b).length === 0) return false;
+  const left = scheduleActionFamilies(a);
+  const right = scheduleActionFamilies(b);
+  if (left.length === 0 || right.length === 0) return false;
+  return !left.some((family) => right.includes(family));
+}
+
 function contradictorySchedule(a: string, b: string): boolean {
   const left = scheduleTokens(a);
   const right = scheduleTokens(b);
   if (left.length === 0 || right.length === 0 || left.slice().sort().join('|') === right.slice().sort().join('|')) return false;
+  if (compatibleDistinctSchedule(a, b)) return false;
+  const leftActions = scheduleActionFamilies(a);
+  const rightActions = scheduleActionFamilies(b);
+  if (leftActions.length > 0 && rightActions.length > 0 && !leftActions.some((family) => rightActions.includes(family))) {
+    return false;
+  }
   return domainOverlapCount(a, b) >= 1;
 }
 

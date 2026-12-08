@@ -296,6 +296,20 @@ test('a reworded contradictory preview schedule supersedes instead of appending'
   assert.equal(row.value.includes('周五'), false);
   assert.equal(row.value.includes('周一'), true);
   assert.equal(store.search({ scope: 'user.memory', userId: 'user-1' }).length, 1);
+
+  const compatibleStore = memoryStore(t);
+  const releaseRow = save(compatibleStore, friday, { source: 'dialogue_extract' });
+  assert.ok(releaseRow);
+  const archive = '用户偏好通常选择周一上午归档这些预览构建';
+  const archiveDecision = semanticMerge.classifySemanticMerge(friday, archive);
+  assert.notEqual(archiveDecision.action, 'supersedes');
+  const archiveRow = save(compatibleStore, archive, { source: 'user_explicit' });
+  assert.ok(archiveRow);
+  assert.notEqual(archiveRow.id, releaseRow.id);
+  const allRows = compatibleStore.search({ scope: 'user.memory', userId: 'user-1' });
+  assert.equal(allRows.length, 2);
+  assert.equal(compatibleStore.getEntryById(releaseRow.id).value, friday);
+  assert.equal(compatibleStore.getEntryById(archiveRow.id).value, archive);
 });
 
 test('a correction about pnpm does not delete a dark-theme sentence that shares 管理', (t) => {

@@ -216,7 +216,9 @@ function saveSemanticFactInner(
     const decision = classifySemanticMerge(existing.value, input.content, {
       requireExplicitSupersession: existing.confidence === 'high' && !userSource
     });
-    return applyMerge(existing, decision);
+    if (decision.action !== 'conflict' || decision.reason !== 'distinct_scheduled_action') {
+      return applyMerge(existing, decision);
+    }
   }
 
   const identity = {

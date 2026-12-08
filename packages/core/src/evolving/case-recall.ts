@@ -51,9 +51,10 @@ function sharesSubstantiveTokens(left: string[], right: Set<string>, minimum: nu
   return false;
 }
 
-const CLAUSE_SPLIT = /[,;!?，；、。！？|\n]|\.(?=\s|$)|\s+(?:or|but|however)\s+|但是|而是/i;
+const CLAUSE_SPLIT = /[,;!?，；、。！？|\n]|\.(?=\s|$)|\s+(?:or|but|however|whereas)\s+|但是|而是|不过/i;
+const SUBORDINATE_WHILE_SPLIT = /\bwhile\s+[^,;.!?]+?\s+(?=(?:we|i|you|they|it)\s+(?:will|shall|should|must|can|are|need|have|run|execute|perform|do)\b)/i;
 const ADVISORY_LINE = /not applicable when\s*:|shadow coach|\[evolving\]/i;
-const LEADING_NEGATION = /\b(?:not|don t|never|avoid|non|without|untouched)\b|不要|不执行|切勿|禁止|避免|跳过|(?:^|[\s请就千万])(?:别|勿|非)/u;
+const LEADING_NEGATION = /\b(?:no|not|don t|do not|does not|did not|cannot|can not|cant|won t|will not|should not|must not|never|avoid|non|without|untouched)\b|不要|不做|不执行|不进行|不运行|不跑|不触碰|不操作|切勿|禁止|避免|跳过|无需|无须|(?<!特)别(?!人)|(?:^|[\s请就千万本])勿|(?:^|[\s请就千万本])非(?!常)/u;
 const TRAILING_UNTOUCHED = /^ (?:(?:should|must|will|be|stay|stays|remain|remains|left|keep|kept) )*untouched\b/;
 const ASCII_WORD_CHAR = /[a-z0-9]/;
 const ROLE_LINE = /^(system|user|assistant|tool)\s*:\s*(.*)$/i;
@@ -63,10 +64,21 @@ function cjkCount(text: string): number {
 }
 
 function splitClauses(text: string): string[] {
-  return text
-    .split(CLAUSE_SPLIT)
-    .map((part) => normalizeClause(part))
-    .filter(Boolean);
+  const out: string[] = [];
+  for (const part of text.split(CLAUSE_SPLIT)) {
+    const subMatch = SUBORDINATE_WHILE_SPLIT.exec(part);
+    if (subMatch) {
+      const splitAt = subMatch.index + subMatch[0].length;
+      const head = normalizeClause(part.slice(0, splitAt));
+      const tail = normalizeClause(part.slice(splitAt));
+      if (head) out.push(head);
+      if (tail) out.push(tail);
+      continue;
+    }
+    const normalized = normalizeClause(part);
+    if (normalized) out.push(normalized);
+  }
+  return out;
 }
 
 /**

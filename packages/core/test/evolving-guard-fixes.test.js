@@ -9,6 +9,7 @@ const {
   focusEvolvingQuery,
   formatAdvisoryFromCases,
   matchesNegativeCondition,
+  positiveApplicabilityMatches,
   recallAgentCases
 } = await import('../dist/evolving/case-recall.js');
 const { applyEvolvingPositiveFeedback } = await import('../dist/evolving/feedback.js');
@@ -161,6 +162,8 @@ test('negative recall respects word boundaries and the polarity of the matched c
     '不要执行生产环境数据库迁移',
     '非生产环境数据库迁移',
     '别执行生产环境数据库迁移',
+    '本轮别执行生产环境数据库迁移',
+    '本轮不做生产环境数据库迁移',
     '禁止执行生产环境数据库迁移',
     '勿执行生产环境数据库迁移',
     '避免执行生产环境数据库迁移',
@@ -169,9 +172,11 @@ test('negative recall respects word boundaries and the polarity of the matched c
     '不要在生产环境数据库迁移'
   ]) {
     assert.equal(matchesNegativeCondition('生产环境数据库迁移', query), false, query);
+    assert.equal(positiveApplicabilityMatches('生产环境数据库迁移', query), false, `positive: ${query}`);
   }
   for (const query of [
     'preproduction database migration',
+    'No production database migration today.',
     'Do not run a production database migration',
     "Don't run a production database migration",
     'Never run a production database migration',
@@ -180,7 +185,8 @@ test('negative recall respects word boundaries and the polarity of the matched c
     'Run a non-production database migration',
     'Plan a release without a production database migration',
     'The production database migration stays untouched.',
-    'Run a staging database migration; production stays untouched.'
+    'Run a staging database migration; production stays untouched.',
+    'While we do not touch staging we will not run the production database migration.'
   ]) {
     assert.equal(matchesNegativeCondition('production database migration', query), false, query);
   }
@@ -190,6 +196,10 @@ test('negative recall respects word boundaries and the polarity of the matched c
   );
   assert.equal(
     matchesNegativeCondition('production database migration', 'Avoid staging, then run the production database migration.'),
+    true
+  );
+  assert.equal(
+    matchesNegativeCondition('production database migration', 'While we do not touch staging we will run the production database migration.'),
     true
   );
   assert.equal(
