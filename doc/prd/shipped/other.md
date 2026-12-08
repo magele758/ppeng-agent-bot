@@ -1,5 +1,10 @@
 <!-- 本文件由 scripts/prd/build-catalog.mjs 生成，不要手改。改验收规格或技能说明后重新运行该脚本。 -->
 
+## a2ui-drafts-snapshots-charts
+A2UI 表单草稿防丢、活跃卡片快照投影与轻量原生图表表格
+
+那你实现一下1，2，3，用herdr-flow，然后部署到Ubuntu2上，记得这个是ppeng-agent-core的，他有rules
+
 ## acceptance-gate
 验收标准门禁（需求 → 可执行验收用例）
 

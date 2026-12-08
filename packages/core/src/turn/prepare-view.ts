@@ -20,9 +20,10 @@ import type { ImageAssetRecord, ModelAdapter, SessionMessage, SessionRecord } fr
 import { annotateRetiredToolParts, messagesMayNeedRetiredAnnotation } from '../dyn-tools/annotate-retired.js';
 import { readDynToolSettings } from '../dyn-tools/settings.js';
 import { tryCreateDynToolStore } from '../dyn-tools/store.js';
-import { microCompactMessages } from '@ppeng/agent-loop/session';
+import { microCompactMessages, type SurfaceNode } from '@ppeng/agent-loop/session';
 import { coordinatorViewOf } from '../bots/concurrent-fork.js';
-import { sealSharedExposure, sharedMessageVisible } from '../bots/shared-context-isolation.js';
+import { hasRevokedSharedContext, sealSharedExposure, sharedMessageVisible } from '../bots/shared-context-isolation.js';
+import { projectA2uiMessagesForModel, replaySessionA2uiMetadata, resolveA2uiSourceMessages } from '../a2ui/surface-state.js';
 import {
   applyOptionalFoldBudget as applyOptionalFoldBudgetA,
   capRollingSummaryText,
@@ -43,10 +44,13 @@ export {
 
 export interface PrepareViewHost {
   store: {
+    getSession?(sessionId: string): SessionRecord | undefined;
+    updateSession?(sessionId: string, patch: Partial<Omit<SessionRecord, 'id' | 'createdAt'>>): SessionRecord;
     getAttachment?(id: string): import('../ingestion/attachment-ingest-service.js').AttachmentRecord | undefined;
     listSentAttachments?(sessionId: string): Array<{ id: string }>;
     getImageAsset(id: string): ImageAssetRecord | undefined;
     readHistoryById?(sessionId: string, messageId: string): SessionMessage | undefined;
+    listSurfaceNodes?(sessionId: string): SurfaceNode[];
     getDaemonControl?(key: string): unknown;
     setDaemonControl?(key: string,value: unknown): void;
     agentMemory?(): unknown;
@@ -116,6 +120,38 @@ export function placeCompactSummaryBeforeHistory(messages: SessionMessage[]): Se
   return placed.every((message, index) => message === messages[index]) ? messages : placed;
 }
 
+function hasSurfaceUpdate(message: SessionMessage): boolean {
+  return message.parts.some(part => part.type === 'surface_update');
+}
+
+function surfaceUpdateSources(host: PrepareViewHost, session: SessionRecord, scoped: SessionMessage[]): SessionMessage[] {
+  const store = host.store;
+  const cursor = session.metadata?.a2uiSurfaceCursor as { seq?: number } | undefined;
+  return resolveA2uiSourceMessages(scoped, {
+    afterSeq: cursor?.seq ?? 0,
+    readHistoryById: store.readHistoryById ? (messageId) => store.readHistoryById!(session.id, messageId) : undefined,
+    listSurfaceNodes: store.listSurfaceNodes ? () => store.listSurfaceNodes!(session.id) : undefined,
+    isSourceSeqVisible: (seq) => sharedMessageVisible(store, session.id, { seq })
+  });
+}
+
+function persistA2uiProjection(host: PrepareViewHost, session: SessionRecord, scoped: SessionMessage[]): SessionRecord {
+  const latest = host.store.getSession?.(session.id) ?? session;
+  const updates = scoped.filter(hasSurfaceUpdate);
+  const hasCompacted =
+    Boolean(host.store.listSurfaceNodes) &&
+    scoped.some(message => Boolean(message.replaces) || message.key === 'compact-summary');
+  if (updates.length === 0 && !hasCompacted) return latest;
+  const candidates = hasCompacted
+    ? scoped.filter(message => hasSurfaceUpdate(message) || Boolean(message.replaces) || message.key === 'compact-summary')
+    : updates;
+  const existing = latest.metadata ?? {};
+  const metadata = replaySessionA2uiMetadata(existing, surfaceUpdateSources(host, latest, candidates));
+  if (metadata === existing) return latest;
+  host.store.updateSession?.(session.id, { metadata });
+  return { ...latest, metadata };
+}
+
 export async function prepareMessagesForModel(
   host: PrepareViewHost,
   session: SessionRecord,
@@ -126,6 +162,7 @@ export async function prepareMessagesForModel(
     dynSettings.enabled || messagesMayNeedRetiredAnnotation(messages, session);
   sealSharedExposure(host.store,session.id,messages);
   const scoped=messages.filter(message=>sharedMessageVisible(host.store,session.id,message));
+  const effectiveSession = persistA2uiProjection(host, session, scoped);
   const budget = resolveHistoryTokenBudget('RAW_AGENT_EPISODIC_TOKEN_BUDGET', host.turnShapeBySession.get(session.id) ?? {});
   const attached = withAttachmentContent(scoped, session.id, host.store, budget, {
     cardMaxTokens: resolveIngestionSettings(host.store as Parameters<typeof resolveIngestionSettings>[0]).attachmentCardMaxTokens
@@ -149,7 +186,14 @@ export async function prepareMessagesForModel(
     microCompact: resolveMicroCompactConfig({ store: host.store, env: process.env }),
     emitTrace: (sessionId, event) => host.emitTrace(sessionId, event)
   });
-  return placeCompactSummaryBeforeHistory(view);
+  const orderedView = placeCompactSummaryBeforeHistory(view);
+  const revoked = hasRevokedSharedContext(host.store, session.id);
+  return projectA2uiMessagesForModel(effectiveSession, orderedView, {
+    replaySurfaceUpdates: false,
+    isSourceVisible: range => !revoked || sharedMessageVisible(host.store, session.id, {
+      seq: range?.first, replacesEnd: range?.last
+    })
+  });
 }
 
 export function applyOptionalFoldBudget(

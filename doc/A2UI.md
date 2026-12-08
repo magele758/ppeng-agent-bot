@@ -58,8 +58,8 @@ Two catalogs are registered out of the box:
 
 | Catalog ID | Role |
 | --- | --- |
-| `https://a2ui.org/specification/v0_9/basic_catalog.json` | A2UI basic v0.9 (Text, Card, Column, Row, Button, TextField, …) |
-| `https://ppeng.dev/agent-core/a2ui/v1` | Agent-native domain components (TaskCard, TaskList, AgentBadge, MailboxThread, ApprovalRequest, SessionLink, TodoEditable, DiffView, TraceMini, KnowledgeGraph, ChartCard) |
+| `https://a2ui.org/specification/v0_9/basic_catalog.json` | A2UI basic v0.9 (Text, Card, Column, Row, Button, TextField, Table, ChartCard, Chart, …) |
+| `https://ppeng.dev/agent-core/a2ui/v1` | Agent-native domain components (TaskCard, TaskList, AgentBadge, MailboxThread, ApprovalRequest, SessionLink, TodoEditable, DiffView, TraceMini, KnowledgeGraph, Table, ChartCard, Chart) |
 
 Each catalog has a server-side spec entry (`packages/core/src/a2ui/catalog/`) used by the validator and a renderer entry (`apps/web-console/components/a2ui/components/`) used by the UI.
 
@@ -73,7 +73,7 @@ Each catalog has a server-side spec entry (`packages/core/src/a2ui/catalog/`) us
    registerCatalogRenderers(MY_CATALOG_ID, { MyComponent: MyComponentRenderer });
    ```
 
-4. Heavy deps (Cytoscape, Recharts, Three, …) should be loaded via `dynamic import` inside the renderer so they don't bloat the main bundle.
+4. `Table`, `ChartCard`, and `Chart` are native (semantic HTML and inline SVG, no chart library). Any future heavy renderer (for example Cytoscape) should load with `dynamic import` so it does not bloat the main bundle.
 
 The validator does **not** error on unknown component names by default; the renderer ships an `<UnknownComponent>` fallback with the raw JSON so partially-shipped catalogs degrade gracefully.
 
@@ -91,14 +91,39 @@ POST /api/sessions/:id/a2ui/action
 }
 ```
 
-The daemon turns this into a single user message: `[a2ui:action form.submit] {...}`. That message is persisted and triggers a `runSession`, so the agent sees the event on its next turn.
+The daemon turns this into a single user message: `[a2ui:action form.submit] {...}`. That message is persisted and triggers a `runSession`, so the agent sees the event on its next turn. The button's readable label (`text`, otherwise the child `Text`, otherwise the localized Action fallback) is sent as `label`.
+
+## Table and ChartCard
+
+Both catalogs register `Table`, `ChartCard`, and `Chart` (`Chart` aliases `ChartCard`). There is no Recharts/ECharts runtime.
+
+`Table` props: `title?`, `columns` (string array or `{ key, label?, align? }`), `rows` (objects or a matrix), `emptyText?`, `rowAction?` (action name or `{ name }`). `columns`, `rows`, and individual values accept `{ "path": "/..." }`. An empty `rows` list renders the localized empty state. A `rowAction` makes the row and its button call `dispatchAction(name, { rowIndex, row }, rowLabel)`.
+
+`ChartCard` props: `kind` (`bar` default, `line`, `pie`), `title?`, `subtitle?`, `data`, `xKey?`, `yKey?`, `unit?`. Points accept `{ label|name|x, value|y|count, color? }` or the custom keys. Empty or non-numeric series (and pie series whose positive total is 0) render the localized empty state. Otherwise the surface is an `<svg role="img">`: bars scale from zero without dividing by zero, lines keep finite coordinates for a single point or a flat series, and pies draw arcs (or one full circle) plus a legend, percents, and a total.
+
+```json
+{ "id": "tbl", "component": "Table", "title": "Scores",
+  "columns": ["Name", "Score"], "rows": { "path": "/rows" }, "rowAction": "row.open" }
+```
+
+```json
+{ "id": "chart", "component": "ChartCard", "kind": "pie", "title": "Share",
+  "data": [{ "label": "A", "value": 1 }, { "label": "B", "value": 3 }] }
+```
+
+## Form drafts
+
+Unsubmitted field edits are kept locally (keyed by session and surface) and mirrored with `PUT /api/sessions/:id/a2ui/draft` as `{ surfaceId, dataRevision, dataModel }`. A draft is restored only when its `dataRevision` equals the surface revision. A newer server data model discards the stale draft. Submitting an action sends the bounded `formState` (UTF-8 cap 8KB) with the button `label`, then clears that surface's local draft. Closed surfaces and undeclared action names are rejected.
+
+## Active card snapshots
+
+The send-view keeps live cards usable after history is trimmed. Closed `a2ui_render` tool inputs collapse to a short summary, and the latest user message gains an `[Active A2UI surfaces]` block (default cap about 4800 characters) listing each non-deleted surface: `surfaceId`, `catalogId`, a compact component outline, and the data model merged with a same-revision draft. `deleteSurface` removes that card from the snapshot. The folded state stays in session metadata, so a later turn can still project the open cards after early tool messages are summarized away.
 
 ## Future-extension hooks
 
 | Need | Path |
 | --- | --- |
 | KnowledgeGraph (Cytoscape) | drop-in `apps/web-console/components/a2ui/components/knowledge-graph.tsx` + replace placeholder; protocol layer untouched |
-| ChartCard (Recharts/ECharts) | same pattern |
 | MCP transport (`application/json+a2ui`) | wrap the same envelopes as MCP `EmbeddedResource`; the protocol module is transport-agnostic |
 | A2A binding | each envelope corresponds to a single A2A message Part |
 | Third-party catalogs | call `registerCatalog()` (server) + `registerCatalogRenderers()` (web) at boot |

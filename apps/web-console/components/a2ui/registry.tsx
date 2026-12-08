@@ -34,9 +34,13 @@ export interface RenderProps {
   /** Set value at JSON Pointer (for two-way bindings on TextField/Checkbox/…). */
   setAt: (path: string, value: unknown) => void;
   /** Dispatch a server action. `context` may be a static object or a map of Dynamic* values. */
-  dispatchAction: (name: string, context?: Record<string, unknown>) => void;
+  dispatchAction: (name: string, context?: Record<string, unknown>, label?: string) => void;
+  /** Resolve plain text from a child Text component id (used by Button label extraction). */
+  resolveChildText?: (id: string) => string;
   /** surfaceId for ARIA / debug. */
   surfaceId: string;
+  /** Active template iteration pointer (e.g. "/groups/0") when rendered inside a List template. */
+  scopePath?: string;
 }
 
 export type ComponentRenderer = ComponentType<RenderProps>;

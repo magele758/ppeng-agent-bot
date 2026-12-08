@@ -55,6 +55,12 @@ export interface SurfaceState {
   dataModel: Record<string, unknown>;
   theme?: Record<string, unknown>;
   sendDataModel: boolean;
+  /** Monotonic revision incremented on server createSurface / updateDataModel / action frames. */
+  dataRevision: number;
+  /** Monotonic revision incremented only by assistant updateDataModel frames (not user action bumps). */
+  assistantRevision?: number;
+  /** Lifecycle generation incremented when the same surfaceId is recreated. */
+  generation?: number;
   /** Set when the latest envelope deleted this surface. */
   deleted?: boolean;
 }
@@ -62,6 +68,17 @@ export interface SurfaceState {
 export interface ActionPayload {
   surfaceId: string;
   name: string;
+  label?: string;
+  generation?: number;
+  baseDataRevision?: number;
   context: Record<string, unknown>;
+  formState?: Record<string, unknown>;
   dataModel?: Record<string, unknown>;
+}
+
+export interface SurfaceDraftPayload {
+  surfaceId: string;
+  dataRevision: number;
+  generation?: number;
+  dataModel: Record<string, unknown>;
 }
