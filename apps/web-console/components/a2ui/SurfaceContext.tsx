@@ -25,8 +25,9 @@
  */
 
 import { createContext, useContext, useMemo, type ReactNode } from 'react';
+import { parseA2uiActionModelPatch } from '@/lib/a2ui-action-display';
 import type { ChatMessage, MessagePart } from '@/lib/types';
-import { applyA2uiMessage } from './fold';
+import { applyA2uiActionModelPatch, applyA2uiMessage } from './fold';
 import type { A2uiMessage, SurfaceState } from './types';
 
 export interface SurfaceContextValue {
@@ -52,22 +53,99 @@ export function surfacePartKey(msgIdx: number, partIdx: number): string {
   return `m${msgIdx}-p${partIdx}`;
 }
 
-export function buildSurfaceContext(messages: ChatMessage[]): SurfaceContextValue {
+function applySurfaceUpdatePart(
+  states: Map<string, SurfaceState>,
+  latestKey: Map<string, string>,
+  part: Extract<MessagePart, { type: 'surface_update' }>,
+  key: string
+): Map<string, SurfaceState> {
+  let next = states;
+  const envelopes = (part.messages ?? []) as A2uiMessage[];
+  for (const env of envelopes) next = applyA2uiMessage(next, env);
+  latestKey.set(part.surfaceId, key);
+  return next;
+}
+
+export interface PersistedSurfaceMeta {
+  dataModel?: Record<string, unknown>;
+  dataRevision?: number;
+  assistantRevision?: number;
+  generation?: number;
+}
+
+function applyUserActionBump(states: Map<string, SurfaceState>, text: string): Map<string, SurfaceState> {
+  const parsed = parseA2uiActionModelPatch(text);
+  if (!parsed) return states;
+  return applyA2uiActionModelPatch(states, parsed.surfaceId, parsed.patch, {
+    generation: parsed.generation,
+    truncated: parsed.truncated
+  });
+}
+
+function hasPersistedModel(meta: PersistedSurfaceMeta): boolean {
+  return Boolean(meta.dataModel) && typeof meta.dataRevision === 'number';
+}
+
+function persistedGenerationMatches(surface: SurfaceState, meta: PersistedSurfaceMeta): boolean {
+  return (meta.generation ?? 0) === (surface.generation ?? 0);
+}
+
+function shouldAdoptPersisted(surface: SurfaceState, meta: PersistedSurfaceMeta): boolean {
+  if (!hasPersistedModel(meta)) return false;
+  return persistedGenerationMatches(surface, meta) && (meta.dataRevision as number) >= surface.dataRevision;
+}
+
+function applyPersistedMeta(surface: SurfaceState, meta: PersistedSurfaceMeta): SurfaceState {
+  const assistantRevision = meta.assistantRevision ?? surface.assistantRevision;
+  return { ...surface, dataModel: meta.dataModel!, dataRevision: meta.dataRevision!, assistantRevision };
+}
+
+function overlayPersistedSurfaces(
+  states: Map<string, SurfaceState>,
+  persisted?: Record<string, PersistedSurfaceMeta>
+): Map<string, SurfaceState> {
+  if (!persisted) return states;
+  const next = new Map(states);
+  for (const [id, surface] of next) {
+    const meta = persisted[id];
+    if (meta && shouldAdoptPersisted(surface, meta)) {
+      next.set(id, applyPersistedMeta(surface, meta));
+    }
+  }
+  return next;
+}
+
+function applyMessageParts(
+  states: Map<string, SurfaceState>,
+  latestKey: Map<string, string>,
+  role: string,
+  parts: MessagePart[],
+  msgIdx: number
+): Map<string, SurfaceState> {
+  let next = states;
+  for (let pi = 0; pi < parts.length; pi += 1) {
+    const part = parts[pi];
+    if (part.type === 'surface_update') {
+      next = applySurfaceUpdatePart(next, latestKey, part, surfacePartKey(msgIdx, pi));
+    } else if (role === 'user' && part.type === 'text') {
+      next = applyUserActionBump(next, part.text);
+    }
+  }
+  return next;
+}
+
+export function buildSurfaceContext(
+  messages: ChatMessage[],
+  persistedSurfaces?: Record<string, PersistedSurfaceMeta>
+): SurfaceContextValue {
   let states = new Map<string, SurfaceState>();
   const latestKey = new Map<string, string>();
   for (let mi = 0; mi < messages.length; mi += 1) {
-    const parts = (messages[mi]?.parts ?? []) as MessagePart[];
-    for (let pi = 0; pi < parts.length; pi += 1) {
-      const part = parts[pi];
-      if (part?.type !== 'surface_update') continue;
-      const envelopes = (part.messages ?? []) as A2uiMessage[];
-      for (const env of envelopes) {
-        states = applyA2uiMessage(states, env);
-      }
-      latestKey.set(part.surfaceId, surfacePartKey(mi, pi));
-    }
+    const msg = messages[mi];
+    if (!msg?.parts) continue;
+    states = applyMessageParts(states, latestKey, msg.role, msg.parts as MessagePart[], mi);
   }
-  return { states, latestKey };
+  return { states: overlayPersistedSurfaces(states, persistedSurfaces), latestKey };
 }
 
 export function SurfaceContextProvider({

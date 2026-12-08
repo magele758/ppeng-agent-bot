@@ -23,7 +23,10 @@ const BASIC_COMPONENTS: ComponentSpec[] = [
   { name: 'Card', description: 'Padded container with a single child.', containerKind: 'single' },
   { name: 'Column', description: 'Vertical layout container.', containerKind: 'list' },
   { name: 'Row', description: 'Horizontal layout container.', containerKind: 'list' },
-  { name: 'List', description: 'Templated list (use children: { path, componentId }).', containerKind: 'list' }
+  { name: 'List', description: 'Templated list (use children: { path, componentId }).', containerKind: 'list' },
+  { name: 'Table', description: 'Data table; props: { title?, columns, rows, emptyText?, rowAction? }.', containerKind: 'leaf', requiredProps: ['columns', 'rows'] },
+  { name: 'ChartCard', description: 'Lightweight SVG chart; props: { kind?: bar|line|pie, title?, data, xKey?, yKey?, unit? }.', containerKind: 'leaf', requiredProps: ['data'] },
+  { name: 'Chart', description: 'Alias of ChartCard; props: { kind?: bar|line|pie, title?, data, xKey?, yKey?, unit? }.', containerKind: 'leaf', requiredProps: ['data'] }
 ];
 
 export const BASIC_CATALOG: CatalogSpec = {

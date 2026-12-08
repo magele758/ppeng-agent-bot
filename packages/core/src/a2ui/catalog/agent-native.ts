@@ -78,8 +78,19 @@ const NATIVE_COMPONENTS: ComponentSpec[] = [
     containerKind: 'leaf'
   },
   {
+    name: 'Table',
+    description: 'Data table; props: { title?, columns, rows, emptyText?, rowAction? }.',
+    containerKind: 'leaf',
+    requiredProps: ['columns', 'rows']
+  },
+  {
     name: 'ChartCard',
-    description: 'Chart placeholder (Recharts integration TBD); props: { kind: bar|line|pie, data, ... }.',
+    description: 'Lightweight native SVG chart; props: { kind?: bar|line|pie, title?, subtitle?, data, xKey?, yKey?, unit? }.',
+    containerKind: 'leaf'
+  },
+  {
+    name: 'Chart',
+    description: 'Alias of ChartCard; props: { kind?: bar|line|pie, title?, subtitle?, data, xKey?, yKey?, unit? }.',
     containerKind: 'leaf'
   }
 ];
