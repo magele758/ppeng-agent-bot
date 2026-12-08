@@ -238,4 +238,32 @@ test('Bot skills PATCH saves default-loaded skills, preloads them per Bot, and r
   const saveAfterRevoke = await patch(url(botA.id), { revision: afterRevoke.revision, policy: { mode: 'all', ids: [], preloadIds: [...(afterRevoke.policy.preloadIds ?? []), 'open-note'] } });
   assert.equal(saveAfterRevoke.status, 200);
   assert.deepEqual(readBotSkillSelection(runtime.store, botA.id).preloadIds, ['bro', 'open-note']);
+
+  // Two concurrent identical no-op PATCHes using the same revision still yield strictly [200, 409].
+  const beforeNoopRace = await read(botA.id);
+  const [noopA, noopB] = await Promise.all([
+    patch(url(botA.id), { revision: beforeNoopRace.revision, policy: beforeNoopRace.policy }),
+    patch(url(botA.id), { revision: beforeNoopRace.revision, policy: beforeNoopRace.policy })
+  ]);
+  assert.deepEqual([noopA.status, noopB.status].sort((a, b) => a - b), [200, 409]);
+
+  // Revoked pin in selected mode is stripped from both policy.ids and policy.preloadIds so saving another pin succeeds.
+  runtime.store.setDaemonControl(`bot_skill_selection:${botA.id}`, {
+    mode: 'selected',
+    ids: ['bro', 'revoked-ghost-skill'],
+    preloadIds: ['revoked-ghost-skill']
+  });
+  const selectedRevoke = await (await fetch(url(botA.id))).json() as { policy: { mode: string; ids: string[]; preloadIds?: string[] }; ignoredPreloadIds?: string[]; revision: string };
+  assert.deepEqual(selectedRevoke.policy, { mode: 'selected', ids: ['bro'] });
+  assert.deepEqual(selectedRevoke.ignoredPreloadIds, ['revoked-ghost-skill']);
+  const saveSelectedAfterRevoke = await patch(url(botA.id), {
+    revision: selectedRevoke.revision,
+    policy: { ...selectedRevoke.policy, preloadIds: ['open-note'] }
+  });
+  assert.equal(saveSelectedAfterRevoke.status, 200);
+  assert.deepEqual(readBotSkillSelection(runtime.store, botA.id), {
+    mode: 'selected',
+    ids: ['bro', 'open-note'],
+    preloadIds: ['open-note']
+  });
 });

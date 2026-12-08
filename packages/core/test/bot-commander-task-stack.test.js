@@ -212,16 +212,28 @@ test('explicit unknown alias overrides composer [goal:id] prefix and natural Chi
   const first = f.create('First objective');
   const second = f.create('Second objective');
   await f.intake(`[goal:${first.id}] 取消 g99`);
+  await f.intake('[goal:g1] 我想取消 g99');
+  await f.intake('[goal:g1] I want to cancel g99');
   assert.equal(f.read(first.id).status, 'queued');
   assert.equal(f.read(second.id).status, 'queued');
   assert.match(JSON.stringify(f.store.listUnclaimedInbox(f.parent.id)), /ambiguous goal reference/);
+
+  // Prefix-only commander commands still target the composer-selected goal for replace and reorder.
+  await f.intake('[goal:g2] 改成整理新报告');
+  assert.equal(f.read(second.id).objective, '整理新报告');
+  assert.equal(f.read(second.id).constraints.length, 0);
+  await f.intake('[goal:g2] 排到最前面');
+  assert.deepEqual(f.list().map(goal => goal.id), [second.id, first.id]);
+  assert.equal(f.read(second.id).constraints.length, 0);
+  await f.intake('[goal:g1] 排到 g2 前面');
+  assert.deepEqual(f.list().map(goal => goal.id), [first.id, second.id]);
 
   await f.intake('先把 g2 做完，再做 g1');
   assert.equal(f.list().length, 2);
   assert.deepEqual(f.list().map(goal => goal.id), [second.id, first.id]);
 });
 
-test('detached commander execution lease expiry releases replacement goal as queued instead of blocked [AC:bot-commander-task-stack#AC-2] [AC:bot-commander-task-stack#AC-3]', async t => {
+test('detached commander execution lease expiry releases replacement goal as queued but blocks unsafe amendments [AC:bot-commander-task-stack#AC-2] [AC:bot-commander-task-stack#AC-3]', async t => {
   const f = fixture(t);
   const first = f.create('Original canonical task');
   const execution = f.bind(first, f.parent);
@@ -240,4 +252,18 @@ test('detached commander execution lease expiry releases replacement goal as que
   const claimed = f.service.claim('bot', first.id, { strategy: 'direct' });
   assert.ok(claimed);
   assert.equal(claimed.goalRevision, recovered.revision);
+
+  // Detached amendment with safeToRetry === false must still block on lease expiry for external-effect reconciliation.
+  const f2 = fixture(t);
+  const amended = f2.create('Stateful canonical task');
+  const amendExec = f2.bind(amended, f2.parent);
+  assert.equal(amendExec.safeToRetry, false);
+  await f2.intake('给 g1 补充约束：保留原有文件');
+  assert.equal(f2.cancelled.length, 0);
+  const expiredAmendService = new BotGoalService(f2.store, () => amendExec.leaseUntil + 1000, f2.parent.id);
+  expiredAmendService.recover('bot');
+  const recoveredAmend = f2.read(amended.id);
+  assert.equal(recoveredAmend.status, 'blocked');
+  assert.match(recoveredAmend.blockedReason ?? '', /verify external effects/i);
+  assert.equal(f2.service.claim('bot', amended.id, { strategy: 'direct' }), undefined);
 });

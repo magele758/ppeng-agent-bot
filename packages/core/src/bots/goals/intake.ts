@@ -149,7 +149,7 @@ function fallbackIntents(raw: string, goals: GoalIntakeContext[]): GoalIntentPro
   });
 }
 
-const commanderRef = '(?:g[0-9]+|goal_[a-z0-9-]+)';
+const commanderRef = '(?:g[0-9]+|goal_[a-z0-9_-]+)';
 const commanderTarget = '(?:\\[goal:|\x60)?(' + commanderRef + ')(?:\\]|\x60)?';
 const commanderEdits = [
   ['replace_goal', new RegExp('^(?:(?:把|将)\\s*)?' + commanderTarget + '\\s*(?:改成|换成|替换为|重做为)\\s*[：:]?\\s*([\\s\\S]+)$', 'i')],
@@ -166,6 +166,16 @@ const stackQuery = /^(?:(?:看看?|看下|查看|列出|显示)\s*)?(?:当前)?(
 const commanderControl = /^(取消|暂停|先停|继续|恢复|cancel\b|pause\b|resume\b)\s*/i;
 const exactCommanderTarget = new RegExp('^' + commanderTarget + '$', 'i');
 const commanderReferences = new RegExp('(?<![a-z0-9_])' + commanderRef + '(?![a-z0-9_-])', 'gi');
+const embeddedControlCue = /(?:取消|暂停|先停|停一下|不用做了|别做[\s\S]{0,16}了|继续|恢复|\b(?:cancel|pause|stop|resume)\b)/i;
+const controlButtonPhrase = /(?:取消按钮|取消功能|暂停按钮|暂停功能)/;
+
+function hasEmbeddedControlCue(text: string): boolean {
+  if (isControlDiscussion(text) || controlButtonPhrase.test(text)) return false;
+  if (!embeddedControlCue.test(text)) return false;
+  const workVerb = text.search(/修复|修改|实现|开发|添加|分析|研究|检查|调查|说明|编写|设计|\b(?:fix|modify|add|build|implement|analy[sz]e|investigate)\b/i);
+  const controlVerb = text.search(embeddedControlCue);
+  return !(workVerb >= 0 && controlVerb > workVerb);
+}
 
 function commanderEdit(text: string): CommanderGoalIntent | undefined {
   for (const [kind, pattern] of commanderEdits) {
@@ -193,8 +203,12 @@ function commanderControlOrQuery(text: string): CommanderGoalIntent | undefined 
     const kind = /^(取消|cancel)$/i.test(control[1]!) ? 'cancel' : /^(暂停|先停|pause)$/i.test(control[1]!) ? 'pause' : 'resume';
     return { kind, goalId: target[1]!, text };
   }
-  if (classifyGoalMessage(text).kind === 'query') {
+  const classified = classifyGoalMessage(text);
+  if (classified.kind === 'query') {
     if (refs.length === 1) return { kind: 'query', goalId: refs[0], text };
+    return { kind: 'clarify', text };
+  }
+  if (classified.kind === 'cancel' || classified.kind === 'pause' || classified.kind === 'resume' || hasEmbeddedControlCue(text)) {
     return { kind: 'clarify', text };
   }
   return undefined;
@@ -203,10 +217,23 @@ function commanderControlOrQuery(text: string): CommanderGoalIntent | undefined 
 function commanderClause(raw: string): CommanderGoalIntent | undefined {
   const explicit = raw.match(targetPattern);
   const body = (explicit ? raw.slice(explicit[0].length) : raw).trim();
-  const text = body.replace(/^(?:(?:请|please\s+|另外|顺便|also\s+)\s*)+/i, '');
-  const command = text.replace(/[。.!！]+$/, '').trim();
-  if (stackQuery.test(command)) return { kind: 'query', text };
-  return commanderEdit(text) ?? commanderReorder(command) ?? commanderControlOrQuery(command);
+  const bodyText = body.replace(/^(?:(?:请|please\s+|另外|顺便|also\s+)\s*)+/i, '');
+  const bodyCommand = bodyText.replace(/[。.!！]+$/, '').trim();
+  if (stackQuery.test(bodyCommand)) return { kind: 'query', text: bodyText };
+  const bodyHasRef = Boolean(bodyCommand.match(commanderReferences));
+  if (bodyHasRef) {
+    const direct = commanderEdit(bodyText) ?? commanderReorder(bodyCommand) ?? commanderControlOrQuery(bodyCommand);
+    if (direct) return direct;
+    if (explicit && /^(?:排到|放到|移到|调到)\s*/.test(bodyCommand)) {
+      return commanderReorder(`${explicit[0].trim()} ${bodyCommand}`);
+    }
+    return undefined;
+  }
+  if (!explicit) return undefined;
+  // Composer prefix is the sole target (e.g. `[goal:g2] 改成整理新报告`, `[goal:g2] 排到最前面`).
+  const prefixedText = `${explicit[0].trim()} ${bodyText}`.trim();
+  const prefixedCommand = `${explicit[0].trim()} ${bodyCommand}`.trim();
+  return commanderEdit(prefixedText) ?? commanderReorder(prefixedCommand);
 }
 
 /** Short aliases and reorder commands are available only in canonical Bot intake. */

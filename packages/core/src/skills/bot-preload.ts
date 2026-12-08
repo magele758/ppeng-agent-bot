@@ -32,27 +32,52 @@ interface PreloadedPiece {
   truncated: boolean;
 }
 
+function allocateCharBudgets(needs: readonly number[], totalCap: number): number[] {
+  const budgets = new Array<number>(needs.length).fill(0);
+  const active = needs
+    .map((need, index) => ({ index, need }))
+    .filter(item => item.need > 0)
+    .sort((a, b) => a.need - b.need);
+  let remaining = totalCap;
+  for (let i = 0; i < active.length; i++) {
+    const left = active.length - i;
+    const share = Math.floor(remaining / left);
+    const { index, need } = active[i]!;
+    if (need <= share) {
+      budgets[index] = need;
+      remaining -= need;
+    } else {
+      const extra = remaining - share * left;
+      for (let j = i; j < active.length; j++) {
+        budgets[active[j]!.index] = share + (j - i < extra ? 1 : 0);
+      }
+      break;
+    }
+  }
+  return budgets;
+}
+
 function collectPreloadedPieces(skills: readonly SkillSpec[]): { pieces: PreloadedPiece[]; budgetIgnoredIds: string[] } {
+  const initial = skills.map(skill => discloseSkillBody(skill.content ?? '', { maxChars: BOT_PRELOAD_SKILL_CHAR_CAP }));
+  const budgets = allocateCharBudgets(initial.map(item => item.disclosed.length), BOT_PRELOAD_TOTAL_CHAR_CAP);
   const pieces: PreloadedPiece[] = [];
   const budgetIgnoredIds: string[] = [];
-  let used = 0;
   for (let index = 0; index < skills.length; index++) {
     const skill = skills[index]!;
-    const remaining = BOT_PRELOAD_TOTAL_CHAR_CAP - used;
-    const share = Math.floor(remaining / (skills.length - index));
-    const budget = Math.min(BOT_PRELOAD_SKILL_CHAR_CAP, remaining, share);
+    const budget = budgets[index] ?? 0;
     if (budget <= 0) {
       budgetIgnoredIds.push(skill.id);
       continue;
     }
-    const disclosed = discloseSkillBody(skill.content ?? '', { maxChars: budget });
-    const body = disclosed.disclosed;
-    if (!body) {
+    const base = initial[index]!;
+    const disclosed = budget < base.disclosed.length
+      ? discloseSkillBody(skill.content ?? '', { maxChars: budget })
+      : base;
+    if (!disclosed.disclosed) {
       budgetIgnoredIds.push(skill.id);
       continue;
     }
-    used += body.length;
-    pieces.push({ skill, body, truncated: disclosed.truncated });
+    pieces.push({ skill, body: disclosed.disclosed, truncated: disclosed.truncated });
   }
   return { pieces, budgetIgnoredIds };
 }

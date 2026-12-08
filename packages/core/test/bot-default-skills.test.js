@@ -388,4 +388,25 @@ test('skill_manage list hides unpinned manual-only skills and 3 large pinned ski
   assert.equal(res.appendix.includes('### big-b (big-b)'), true);
   assert.equal(res.appendix.includes('### big-c (big-c)'), true);
   assert.equal(rec.events.filter((e) => e.kind === 'skill_load' && e.payload?.reason === 'bot_preload').length, 3);
+
+  // Order-independent water-filling: 12k + 100 + 100 fits under 24k with zero truncation in either pin order.
+  const exact12k = 'X'.repeat(12000);
+  const small100 = (ch) => ch.repeat(100);
+  const mixed = [
+    { id: 'big-12k', name: 'big-12k', description: '12k', content: exact12k, source: 'agents' },
+    { id: 'small-1', name: 'small-1', description: '100', content: small100('A'), source: 'agents' },
+    { id: 'small-2', name: 'small-2', description: '100', content: small100('B'), source: 'agents' }
+  ];
+  const mixedBuilder = { skillsForSession: async () => mixed, getAllowedSkills: () => undefined };
+  for (const order of [['big-12k', 'small-1', 'small-2'], ['small-1', 'small-2', 'big-12k']]) {
+    const r = recorder();
+    fx.runtime.store.setDaemonControl(botSkillSelectionKey(fx.a.id), { mode: 'all', ids: [], preloadIds: order });
+    const out = await buildBotDefaultSkillsAppendix({ store: fx.runtime.store, promptBuilder: mixedBuilder, emitTrace: r.emitTrace }, sessA);
+    assert.deepEqual(out.loadedIds, order);
+    const bigTrace = r.events.find((e) => e.payload?.skillId === 'big-12k');
+    assert.equal(bigTrace.payload.charCount, 12000);
+    assert.equal(bigTrace.payload.truncated, false);
+    assert.equal(r.events.find((e) => e.payload?.skillId === 'small-1').payload.charCount, 100);
+    assert.equal(r.events.find((e) => e.payload?.skillId === 'small-2').payload.charCount, 100);
+  }
 });

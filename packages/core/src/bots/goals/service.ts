@@ -237,8 +237,9 @@ export class BotGoalService {
  }
  private resumeState(s:GoalSnapshot,g:BotGoal):void {
   if(g.status==='pending_review')throw new Error('Completion is pending verification');
-  const execution=s.executions.find(item=>item.id===g.activeExecutionId);
+  const execution: StoredExecution | undefined = s.executions.find(item=>item.id===g.activeExecutionId);
   if(execution&&isDetachedCommanderExecution(execution)&&execution.leaseUntil<=this.clock()) {
+   delete execution.commanderDetached;
    this.releaseActiveExecution(g, execution);
    g.draining=Boolean(g.wait);
   }
@@ -518,17 +519,18 @@ export class BotGoalService {
    return this.recoverExecution(state, execution);
   });
  }
- private recoverExecution(state: GoalSnapshot, execution: GoalExecution): BotGoal | undefined {
+ private recoverExecution(state: GoalSnapshot, execution: StoredExecution): BotGoal | undefined {
   const goal = state.goals.find(item => item.id === execution.goalId && this.visible(item));
   if (!goal) return undefined;
-  const detached = isDetachedCommanderExecution(execution);
-  const superseded = detached || beforeReplacement(goal, execution);
+  const replaced = beforeReplacement(goal, execution);
+  delete execution.commanderDetached;
   const wasActive = this.interruptExecution(execution, goal);
   if (wasActive) {
-   if (superseded) {
+   if (replaced) {
     this.releaseSupersededGoal(goal);
    } else {
     this.applyInterruptedStatus(goal, execution.safeToRetry);
+    if (goal.wait) goal.draining = true;
    }
   }
   this.event(state, 'recovered', goal);
