@@ -315,8 +315,7 @@ function isSpecialPatchMarker(item: unknown): boolean {
 
 function placeholderFor(item: unknown): unknown {
   if (isSpecialPatchMarker(item)) return KEEP_CELL;
-  if (isRecord(item)) return {};
-  return jsonUtf8Bytes(item) <= 15 ? item : KEEP_CELL;
+  return isRecord(item) ? {} : KEEP_CELL;
 }
 
 function diffArrayItem(base: unknown[], item: unknown, idx: number): { changed: boolean; value: unknown } {

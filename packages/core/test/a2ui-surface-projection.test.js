@@ -1107,4 +1107,57 @@ test('WAL recovery across hide+replace tool-pruning before compaction, stale sen
   assert.equal(budgeted.payload.context.detail.length, 1495);
   assert.ok(Object.keys(budgeted.payload.dataModel).length >= 25, 'unchanged 7KB dataModel must not be erased to {}');
   assert.deepEqual(budgeted.nextMetadata.a2uiSurfaces[surfaceId].dataModel, model7k);
+
+  // 5. Stale array edit (slot 0 -> 9 at baseDataRevision=1) preserves untouched server slot 1 (20) AND server-appended slot 3 (40)
+  const rootArrRev2 = applyA2uiEnvelopesToSessionMetadata(
+    applyA2uiEnvelopesToSessionMetadata({}, [
+      create('arr-stale'),
+      { version: 'v0.9', updateComponents: { surfaceId: 'arr-stale', components: [button] } },
+      { version: 'v0.9', updateDataModel: { surfaceId: 'arr-stale', value: [1, 2, 3] } }
+    ]),
+    [
+      { version: 'v0.9', updateDataModel: { surfaceId: 'arr-stale', path: '/1', value: 20 } },
+      { version: 'v0.9', updateDataModel: { surfaceId: 'arr-stale', path: '/-', value: 40 } }
+    ]
+  );
+  const staleRootArrEdit = validateAndBoundA2uiAction({
+    session: { id: sessionId, metadata: rootArrRev2 },
+    messages: [],
+    body: {
+      surfaceId: 'arr-stale',
+      name: 'sales.save',
+      baseDataRevision: 1,
+      formState: { $a2uiArray: { length: 3, '0': 9 } },
+      dataModel: { $a2uiArray: { length: 3, '0': 9, '1': 2, '2': 3 } }
+    }
+  });
+  assert.deepEqual(staleRootArrEdit.nextMetadata.a2uiSurfaces['arr-stale'].dataModel, [9, 20, 3, 40]);
+
+  // 6. Path-bound Table rowAction ({ name: { path: '/actionName' } }) is accepted by Core action declaration check
+  const boundActionMeta = applyA2uiEnvelopesToSessionMetadata({}, [
+    create('bound-tbl'),
+    {
+      version: 'v0.9',
+      updateComponents: {
+        surfaceId: 'bound-tbl',
+        components: [{ id: 'root', component: 'Table', rowAction: { name: { path: '/actionName' } } }]
+      }
+    },
+    { version: 'v0.9', updateDataModel: { surfaceId: 'bound-tbl', value: { actionName: 'row.open' } } }
+  ]);
+  const acceptedBoundRow = validateAndBoundA2uiAction({
+    session: { id: sessionId, metadata: boundActionMeta },
+    messages: [],
+    body: { surfaceId: 'bound-tbl', name: 'row.open', context: { rowIndex: 0 } }
+  });
+  assert.equal(acceptedBoundRow.payload.name, 'row.open');
+  assert.throws(
+    () =>
+      validateAndBoundA2uiAction({
+        session: { id: sessionId, metadata: boundActionMeta },
+        messages: [],
+        body: { surfaceId: 'bound-tbl', name: 'undeclared.open', context: { rowIndex: 0 } }
+      }),
+    A2uiActionValidationError
+  );
 });

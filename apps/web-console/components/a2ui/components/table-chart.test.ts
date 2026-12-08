@@ -2443,4 +2443,51 @@ test('TodoEditable 与 ApprovalRequest 传递可读按钮 label，Table/Chart �
   assert.deepEqual(splicedAndOobFold.get('spark')?.dataModel, [1, 3]);
   assert.equal(1 in (splicedAndOobFold.get('spark')?.dataModel as unknown[]), true);
   assert.equal((splicedAndOobFold.get('spark')?.dataModel as unknown[]).length, 2);
+
+  // 6. Client boundClientFormState encodes unchanged scalar array items as $a2uiKeep so stale array edits keep newer server elements
+  const nestedPatch = draftMod.boundClientFormState({ items: [9, 2, 3] }, 8192, { items: [1, 2, 3] });
+  assert.deepEqual(nestedPatch, { items: [9, { $a2uiKeep: 1 }, { $a2uiKeep: 1 }] });
+  const rootPatchKeep = draftMod.boundClientFormState([9, 2, 3], 8192, [1, 2, 3]);
+  assert.deepEqual(rootPatchKeep, { $a2uiArray: { length: 3, '0': 9 } });
+
+  // 7. Data records with a literal "path" field ({ path: '/reports/one', count: 5 }) render as data, never misclassified as Dynamic path refs
+  const literalPathModel = { rows: [{ path: '/reports/one', count: 5 }] };
+  const literalPathTableHtml = renderToStaticMarkup(
+    React.createElement(tableMod.Table, {
+      component: {
+        id: 'tbl-path-col',
+        component: 'Table',
+        columns: ['path', 'count'],
+        rows: { path: '/rows' }
+      },
+      evalProp: (v) => evalDynamic(v, literalPathModel),
+      evalText: (v) => evalDynamicString(v, literalPathModel),
+      setAt: () => {},
+      dispatchAction: () => {},
+      renderChild: () => null,
+      renderChildren: () => null
+    })
+  );
+  assert.match(literalPathTableHtml, /\/reports\/one/);
+  assert.match(literalPathTableHtml, />5</);
+
+  const literalPathChartHtml = renderToStaticMarkup(
+    React.createElement(chartMod.ChartCard, {
+      component: {
+        id: 'chart-path-col',
+        component: 'ChartCard',
+        kind: 'bar',
+        xKey: 'path',
+        yKey: 'count',
+        data: { path: '/rows' }
+      },
+      evalProp: (v) => evalDynamic(v, literalPathModel),
+      evalText: (v) => evalDynamicString(v, literalPathModel),
+      setAt: () => {},
+      dispatchAction: () => {},
+      renderChild: () => null,
+      renderChildren: () => null
+    })
+  );
+  assert.match(literalPathChartHtml, /\/reports\/one/);
 });

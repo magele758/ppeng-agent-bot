@@ -165,7 +165,9 @@ function sanitizeUnresolvedKeep(value: unknown): unknown {
 
 function overlaySparseArray(base: readonly unknown[], spec: JsonObject, preserveTail = false): unknown[] {
   const safeCap = base.length + Object.keys(spec).length + MAX_SPARSE_UNPOPULATED_SLOTS;
-  const len = Math.max(0, Math.min(Number(spec.length), safeCap));
+  const specLen = Number(spec.length);
+  const targetLen = preserveTail ? Math.max(base.length, specLen) : specLen;
+  const len = Math.max(0, Math.min(targetLen, safeCap));
   const out = Array.from({ length: len }, (_, idx) => (idx < base.length ? base[idx] : null));
   for (const [k, v] of Object.entries(spec)) {
     if (k === 'length' || !/^(0|[1-9]\d*)$/.test(k)) continue;
@@ -310,8 +312,7 @@ function sameSerialized(a: unknown, b: unknown): boolean {
 
 function arrayPlaceholder(item: unknown): unknown {
   if (isKeepMarker(item) || isSparseArrayPatch(item)) return KEEP_MARKER;
-  if (isObject(item)) return {};
-  return jsonBytes(item) <= 15 ? item : KEEP_MARKER;
+  return isObject(item) ? {} : KEEP_MARKER;
 }
 
 function diffValueAgainstBase(
@@ -952,10 +953,40 @@ export function recordSessionA2uiDraft(
   return { ...synced, ...draftMetadata(state.drafts) };
 }
 
-function declaresAction(component: A2uiComponent, name: string): boolean {
-  const event = objectOrEmpty(objectOrEmpty(component.action).event);
-  const rowAction = isObject(component.rowAction) ? component.rowAction.name : component.rowAction;
-  if (event.name === name || rowAction === name) return true;
+function resolveServerPointer(model: unknown, pointer: string): unknown {
+  if (pointer === '' || pointer === '/') return model;
+  const rawPath = pointer.startsWith('/') ? pointer : `/${pointer}`;
+  if (/~(?![01])/.test(rawPath)) return undefined;
+  const tokens = rawPath.slice(1).split('/').map(t => t.replaceAll('~1', '/').replaceAll('~0', '~'));
+  let cur: unknown = model;
+  for (const token of tokens) {
+    if (cur === null || cur === undefined) return undefined;
+    if (Array.isArray(cur)) {
+      if (!/^(0|[1-9]\d*)$/.test(token)) return undefined;
+      cur = cur[Number(token)];
+    } else if (isObject(cur)) {
+      cur = ownValue(cur, token);
+    } else {
+      return undefined;
+    }
+  }
+  return cur;
+}
+
+function resolveServerDynamic(value: unknown, model: unknown): unknown {
+  if (isObject(value) && typeof value.path === 'string' && Object.keys(value).length === 1) {
+    return resolveServerPointer(model, value.path);
+  }
+  return value;
+}
+
+function declaresAction(component: A2uiComponent, name: string, dataModel: JsonModel): boolean {
+  const rawAction = resolveServerDynamic(component.action, dataModel);
+  const event = objectOrEmpty(resolveServerDynamic(objectOrEmpty(rawAction).event, dataModel));
+  const eventName = resolveServerDynamic(event.name, dataModel);
+  const rawRowAction = resolveServerDynamic(component.rowAction, dataModel);
+  const rowAction = isObject(rawRowAction) ? resolveServerDynamic(rawRowAction.name, dataModel) : rawRowAction;
+  if (eventName === name || rowAction === name) return true;
   if (component.component === 'ApprovalRequest') return name === 'approval.approve' || name === 'approval.deny';
   return component.component === 'TodoEditable' && name === 'todo.save';
 }
@@ -1133,7 +1164,8 @@ function assertActionSurfaceTarget(
     throw new A2uiActionValidationError('surface generation is stale');
   }
   const components = Object.values(foldedSurface?.components ?? {});
-  if (!components.some(component => declaresAction(component, name))) {
+  const currentModel = foldedSurface?.dataModel ?? {};
+  if (!components.some(component => declaresAction(component, name, currentModel))) {
     throw new A2uiActionValidationError('action is not declared on this surface');
   }
 }
@@ -1253,13 +1285,14 @@ function modelToWireObject(model: JsonModel): JsonObject {
 function computeNextStoredSurfaceModel(
   stored: PersistedA2uiSurface,
   payload: ValidatedA2uiAction,
-  ignoreStaleDataModel = false
+  ignoreStaleDataModel = false,
+  preserveStaleTail = false
 ): JsonModel {
   if (ignoreStaleDataModel) {
     if (!isObject(payload.formState)) return stored.dataModel;
     const truncated = payload.truncated === true;
     const cleanForm = truncated ? stripTruncatedServerMap(payload.formState) : payload.formState;
-    return JSON.parse(JSON.stringify(overlayModel(stored.dataModel, cleanForm, truncated)));
+    return JSON.parse(JSON.stringify(overlayModel(stored.dataModel, cleanForm, truncated || preserveStaleTail)));
   }
   if (!isObject(payload.dataModel) && !isObject(payload.formState)) return stored.dataModel;
   const truncated = payload.truncated === true;
@@ -1308,25 +1341,33 @@ export function validateAndBoundA2uiAction(input: {
   validateActionSparseInputs(stored?.dataModel ?? {}, body);
 
   const baseDataRev = parseBaseDataRevision(body.baseDataRevision);
+  const revIsStale = stored !== undefined && baseDataRev !== undefined && baseDataRev < stored.dataRevision;
   const staleClientSnapshot =
     stored !== undefined &&
     baseDataRev !== undefined &&
-    (baseDataRev < stored.dataRevision || !isObject(body.formState));
+    (revIsStale || !isObject(body.formState));
   const mergedForSnapshot =
     staleClientSnapshot && stored
-      ? (isObject(body.formState) ? overlayModel(stored.dataModel, body.formState) : stored.dataModel)
+      ? (isObject(body.formState) ? overlayModel(stored.dataModel, body.formState, revIsStale) : stored.dataModel)
       : undefined;
-  const effectiveBody =
-    staleClientSnapshot && mergedForSnapshot !== undefined && isObject(body.dataModel)
-      ? { ...body, dataModel: modelToWireObject(mergedForSnapshot) }
-      : body;
+  const rebasedForm =
+    revIsStale && stored && mergedForSnapshot !== undefined && isObject(body.formState)
+      ? diffModelAgainstBase(stored.dataModel, mergedForSnapshot)
+      : undefined;
+  let effectiveBody = body;
+  if (staleClientSnapshot && mergedForSnapshot !== undefined && isObject(body.dataModel)) {
+    effectiveBody = { ...effectiveBody, dataModel: modelToWireObject(mergedForSnapshot) };
+  }
+  if (rebasedForm !== undefined) {
+    effectiveBody = { ...effectiveBody, formState: rebasedForm };
+  }
 
   const payload = boundAction(surfaceId, name, prepareWireActionBody(effectiveBody, actionGen, stored));
   let nextMetadata = metadata;
   if (stored) {
     putRecentSurface(state, surfaceId, {
       ...stored,
-      dataModel: computeNextStoredSurfaceModel(stored, payload, staleClientSnapshot),
+      dataModel: computeNextStoredSurfaceModel(stored, payload, staleClientSnapshot, revIsStale),
       dataRevision: stored.dataRevision + 1,
       assistantRevision: stored.assistantRevision ?? stored.dataRevision
     });

@@ -60,18 +60,23 @@ export function resolveScopedPath(path: string, scope: BindingScope = ROOT_SCOPE
   return `${scope.templatePath}/${path}`;
 }
 
+function hasOnlyPathKey(value: Record<string, unknown>): boolean {
+  return typeof value.path === 'string' && Object.keys(value).length === 1;
+}
+
 /** Detect a Dynamic* "{ path }" reference. */
 export function isPathRef(value: unknown): value is { path: string } {
-  return Boolean(
-    value && typeof value === 'object' && !Array.isArray(value) && typeof (value as { path?: unknown }).path === 'string'
-  );
+  return isObject(value) && hasOnlyPathKey(value);
+}
+
+function hasOnlyCallKeys(value: Record<string, unknown>): boolean {
+  if (typeof value.call !== 'string') return false;
+  return Object.keys(value).every((k) => k === 'call' || k === 'args');
 }
 
 /** Detect a Dynamic* "{ call }" reference. */
 export function isCallRef(value: unknown): value is { call: string; args?: Record<string, unknown> } {
-  return Boolean(
-    value && typeof value === 'object' && !Array.isArray(value) && typeof (value as { call?: unknown }).call === 'string'
-  );
+  return isObject(value) && hasOnlyCallKeys(value);
 }
 
 /**
