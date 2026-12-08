@@ -93,6 +93,8 @@ export interface RobustRoutingOptions {
   computeRobustness?: boolean;
   /** Number of particles for robustness estimation (default: 5) */
   particleCount?: number;
+  /** Optional Turn-0 visible tool names. See filterSkillsByVisibleTools. */
+  visibleTools?: Iterable<string>;
 }
 
 /**
@@ -106,6 +108,33 @@ export interface ToolAwareRoutingOptions {
   toolDiscovery?: import('../tools/tool-discovery.js').ToolDiscoveryProtocol;
   /** Weight for tool quality in final score (0-1, default: 0.15). */
   qualityWeight?: number;
+  /** Optional Turn-0 visible tool names. See filterSkillsByVisibleTools. */
+  visibleTools?: Iterable<string>;
+}
+
+function visibleToolNameSet(visibleTools: Iterable<string>): Set<string> {
+  const visible = new Set<string>();
+  for (const tool of visibleTools) {
+    const name = String(tool).trim().toLowerCase();
+    if (name) visible.add(name);
+  }
+  return visible;
+}
+
+function skillToolsVisible(skill: SkillSpec, visible: Set<string>): boolean {
+  const required = skill.requiresTools;
+  if (!required || required.length === 0) return true;
+  for (const tool of required) {
+    if (!visible.has(tool.trim().toLowerCase())) return false;
+  }
+  return true;
+}
+
+/** Drop skills whose Turn-0 requiresTools are not all visible. Undefined leaves the catalog unchanged. */
+export function filterSkillsByVisibleTools(skills: SkillSpec[], visibleTools?: Iterable<string>): SkillSpec[] {
+  if (visibleTools === undefined) return skills;
+  const visible = visibleToolNameSet(visibleTools);
+  return skills.filter((skill) => skillToolsVisible(skill, visible));
 }
 
 // ── Exported routing functions ─────────────────────────────────────────────────
@@ -115,10 +144,11 @@ export function buildSkillRouting(
   allSkills: SkillSpec[],
   options: { mode: SkillRoutingMode; topK: number; visibleTools?: Iterable<string> }
 ): SkillRoutingResult {
+  const skills = filterSkillsByVisibleTools(allSkills, options.visibleTools);
   const { mode, topK } = options;
 
   if (mode === 'legacy') {
-    const keywordMatched = matchSkills(userText, allSkills);
+    const keywordMatched = matchSkills(userText, skills);
     const legacyConfidence: RoutingConfidenceInfo = keywordMatched.length > 0
       ? {
           level: 'high',
@@ -134,14 +164,14 @@ export function buildSkillRouting(
         };
     return {
       mode,
-      shortlistNames: allSkills.map((s) => s.name),
+      shortlistNames: skills.map((s) => s.name),
       routed: [],
       keywordMatched,
       confidence: legacyConfidence
     };
   }
 
-  return finishSkillRouting(userText, allSkills, mode, routeSkillsLexical(userText, allSkills, topK));
+  return finishSkillRouting(userText, skills, mode, routeSkillsLexical(userText, skills, topK));
 }
 
 function finishSkillRouting(userText: string, allSkills: SkillSpec[], mode: SkillRoutingMode, routed: RoutedSkill[]): SkillRoutingResult {
@@ -175,10 +205,11 @@ export function buildSkillRoutingWithFusion(
   allSkills: SkillSpec[],
   options: SkillRoutingOptions
 ): SkillRoutingResult {
+  const skills = filterSkillsByVisibleTools(allSkills, options.visibleTools);
   const { mode, topK, useFusion = false, relationshipCache = null } = options;
 
   if (mode === 'legacy') {
-    const keywordMatched = matchSkills(userText, allSkills);
+    const keywordMatched = matchSkills(userText, skills);
     const legacyConfidence: RoutingConfidenceInfo = keywordMatched.length > 0
       ? {
           level: 'high',
@@ -194,14 +225,14 @@ export function buildSkillRoutingWithFusion(
         };
     return {
       mode,
-      shortlistNames: allSkills.map((s) => s.name),
+      shortlistNames: skills.map((s) => s.name),
       routed: [],
       keywordMatched,
       confidence: legacyConfidence
     };
   }
 
-  const keywordMatched = mode === 'hybrid' ? matchSkills(userText, allSkills) : [];
+  const keywordMatched = mode === 'hybrid' ? matchSkills(userText, skills) : [];
 
   // Use fusion routing if enabled
   let cache = relationshipCache;
@@ -209,12 +240,12 @@ export function buildSkillRoutingWithFusion(
 
   if (useFusion) {
     // Rebuild cache if needed
-    if (needsRebuild(cache, allSkills)) {
-      cache = buildSkillRelationshipCache(allSkills);
+    if (needsRebuild(cache, skills)) {
+      cache = buildSkillRelationshipCache(skills);
     }
-    routed = routeSkillsWithFusion(userText, allSkills, cache!, topK);
+    routed = routeSkillsWithFusion(userText, skills, cache!, topK);
   } else {
-    routed = routeSkillsLexical(userText, allSkills, topK);
+    routed = routeSkillsLexical(userText, skills, topK);
   }
 
   const confidence = assessRoutingConfidence(routed);
@@ -254,17 +285,18 @@ export function buildSkillRoutingWithRobustness(
   allSkills: SkillSpec[],
   options: RobustRoutingOptions
 ): SkillRoutingResult {
+  const skills = filterSkillsByVisibleTools(allSkills, options.visibleTools);
   const { mode, topK, computeRobustness = false, particleCount = 5 } = options;
 
   // Get base routing result
-  const baseResult = buildSkillRouting(userText, allSkills, { mode, topK });
+  const baseResult = buildSkillRouting(userText, skills, { mode, topK, visibleTools: options.visibleTools });
 
   // Add robustness computation if requested
   if (computeRobustness && mode !== 'legacy' && baseResult.routed.length > 0) {
     const enhancedConfidence = assessRoutingConfidenceWithRobustness(
       baseResult.routed,
       userText,
-      allSkills,
+      skills,
       { particleCount }
     );
 
@@ -296,10 +328,11 @@ export function buildSkillRoutingWithToolQuality(
   allSkills: SkillSpec[],
   options: ToolAwareRoutingOptions
 ): SkillRoutingResult {
+  const skills = filterSkillsByVisibleTools(allSkills, options.visibleTools);
   const { mode, topK, toolDiscovery, qualityWeight = 0.15 } = options;
 
   // Get base routing result
-  const baseResult = buildSkillRouting(userText, allSkills, { mode, topK });
+  const baseResult = buildSkillRouting(userText, skills, { mode, topK, visibleTools: options.visibleTools });
 
   // If no tool discovery or no routed skills, return base result
   if (!toolDiscovery || baseResult.routed.length === 0) {
@@ -372,21 +405,22 @@ export async function buildSkillRoutingCooperative(
   allSkills: SkillSpec[],
   options: SkillRoutingOptions
 ): Promise<SkillRoutingResult> {
+  const skills = filterSkillsByVisibleTools(allSkills, options.visibleTools);
   if (options.useFusion) {
     await yieldToIO();
-    return buildSkillRoutingWithFusion(userText, allSkills, options);
+    return buildSkillRoutingWithFusion(userText, skills, options);
   }
   const { mode, topK } = options;
   if (mode === 'legacy' || !userText.trim() || !Number.isFinite(topK) || topK < 1) {
-    return buildSkillRouting(userText, allSkills, options);
+    return buildSkillRouting(userText, skills, options);
   }
   const ranked: RoutedSkill[] = [];
-  for (let offset = 0; offset < allSkills.length; offset += 16) {
+  for (let offset = 0; offset < skills.length; offset += 16) {
     await yieldToIO();
-    ranked.push(...routeSkillsLexical(userText, allSkills.slice(offset, offset + 16), topK));
+    ranked.push(...routeSkillsLexical(userText, skills.slice(offset, offset + 16), topK));
   }
   ranked.sort((a, b) => b.score - a.score || a.skill.name.localeCompare(b.skill.name));
-  return finishSkillRouting(userText, allSkills, mode, ranked.slice(0, topK));
+  return finishSkillRouting(userText, skills, mode, ranked.slice(0, topK));
 }
 
 /** Catalog and load_skill share this turn's allowedSkills. Empty means every skill. */

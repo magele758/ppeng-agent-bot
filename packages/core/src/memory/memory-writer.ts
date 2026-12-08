@@ -6,12 +6,13 @@ import { MemorySuppressedError } from './deletion-suppression.js';
 import { createLogger } from '../logger.js';
 import { evaluateMemoryWrite, type MemoryWriteKind } from './memory-gate.js';
 import {
+  classifySemanticMerge,
   findSimilarSemanticFact,
-  mergeSemanticFactContent,
+  hasExplicitSemanticCorrection,
   type SemanticCategory
 } from './memory-semantic-merge.js';
 import type { AgentMemoryStore } from './store.js';
-import type { AgentMemory, MemoryScope } from './types.js';
+import { isExplicitMemorySource, memorySourceRank, type AgentMemory, type MemoryScope } from './types.js';
 
 const log = createLogger('memory-writer');
 
@@ -88,7 +89,7 @@ function saveSemanticFactInner(
     content: string;
     importance?: number;
     source?: string;
-  sourceRefs?: AgentMemory['sourceRefs'];
+    sourceRefs?: AgentMemory['sourceRefs'];
     /** When set, merge and insert stay inside this bot namespace. */
     agentId?: string;
   }
@@ -100,6 +101,9 @@ function saveSemanticFactInner(
   });
   if (!gate.allow) return null;
 
+  const source = input.source ?? 'dialogue_extract';
+  const explicitSource = isExplicitMemorySource(source);
+  const explicitFact = explicitSource || hasExplicitSemanticCorrection(input.content);
   const agentId = input.agentId?.trim() || undefined;
   store.assertNotSuppressed(
     { scope: 'user.memory', userId: input.userId, tenantId: input.tenantId, agentId, value: input.content },
@@ -144,22 +148,27 @@ function saveSemanticFactInner(
   });
 
   if (hit) {
-    const merged = mergeSemanticFactContent(hit.content, input.content);
     const existing = store.getEntryById(hit.id);
     if (!existing) return null;
+    const decision = classifySemanticMerge(existing.value, input.content, {
+      requireExplicitSupersession: existing.confidence === 'high' && !explicitSource
+    });
+    if (decision.action === 'conflict') return null;
+    const confirmsExisting = decision.action === 'duplicate' || decision.action === 'refines';
     const updated = store.set({
       scope: existing.scope,
       namespace: existing.namespace,
       key: existing.key,
-      value: merged,
+      value: decision.mergedContent,
       userId: existing.userId,
       tenantId: existing.tenantId,
-      sessionId: existing.sessionId ?? input.sessionId,
-      agentId: existing.agentId ?? agentId,
+      sessionId: existing.sessionId,
+      agentId: existing.agentId,
       importance: Math.max(existing.importance, input.importance ?? 0.7),
-      source: input.source ?? existing.source ?? 'semantic_merge',
+      source: existing.source && memorySourceRank(existing.source) >= memorySourceRank(source) ? existing.source : source,
       sourceRefs: [...(existing.sourceRefs ?? []), ...(input.sourceRefs ?? [])],
-      confidence: existing.confidence
+      confidence: explicitFact || (existing.confidence === 'medium' && confirmsExisting) ? 'high' : existing.confidence,
+      expiresAt: existing.expiresAt
     });
     return { id: updated.id, merged: true };
   }
@@ -175,9 +184,9 @@ function saveSemanticFactInner(
     sessionId: input.sessionId,
     agentId,
     importance: input.importance ?? 0.7,
-    source: input.source ?? 'dialogue_extract',
+    source,
     sourceRefs: input.sourceRefs,
-    confidence: 'medium'
+    confidence: explicitFact ? 'high' : 'medium'
   });
   return { id: created.id, merged: false };
 }

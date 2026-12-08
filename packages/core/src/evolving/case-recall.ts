@@ -18,6 +18,81 @@ function tokenizeHint(text: string): string[] {
     .slice(0, 12);
 }
 
+const NEGATIVE_STOPWORDS = new Set([
+  'a', 'about', 'after', 'all', 'also', 'an', 'and', 'any', 'are', 'as', 'at', 'be', 'been', 'before',
+  'being', 'but', 'by', 'can', 'case', 'could', 'did', 'do', 'does', 'during', 'else', 'for', 'from',
+  'had', 'has', 'have', 'here', 'how', 'if', 'in', 'into', 'is', 'it', 'its', 'just', 'may', 'might',
+  'must', 'need', 'needs', 'no', 'not', 'of', 'on', 'only', 'or', 'our', 'over', 'per', 'shall',
+  'should', 'so', 'some', 'such', 'task', 'than', 'that', 'the', 'their', 'then', 'there', 'they',
+  'this', 'to', 'under', 'use', 'used', 'user', 'using', 'very', 'via', 'was', 'we', 'were', 'what',
+  'when', 'where', 'which', 'while', 'who', 'whom', 'why', 'will', 'with', 'would', 'yes', 'you', 'your'
+]);
+
+function normalizeClause(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function substantiveTokens(normalized: string): string[] {
+  if (!normalized) return [];
+  return normalized.split(' ').filter((token) => token.length >= 3 && !NEGATIVE_STOPWORDS.has(token));
+}
+
+function sharesSubstantiveTokens(left: string[], right: Set<string>, minimum: number): boolean {
+  const seen = new Set<string>();
+  for (const token of left) {
+    if (seen.has(token) || !right.has(token)) continue;
+    seen.add(token);
+    if (seen.size >= minimum) return true;
+  }
+  return false;
+}
+
+/**
+ * True when a stored negative boundary matches the current query.
+ * Empty text, stopwords, and a single substantive token do not exclude.
+ * A hit is a multi-word clause, a meaningful phrase, or two substantive tokens.
+ */
+export function matchesNegativeCondition(
+  notApplicableWhen: string | null | undefined,
+  queryText: string
+): boolean {
+  if (!notApplicableWhen?.trim() || !queryText?.trim()) return false;
+  const conditionNorm = normalizeClause(notApplicableWhen);
+  const queryNorm = normalizeClause(queryText);
+  if (!conditionNorm || !queryNorm) return false;
+  const conditionTokens = substantiveTokens(conditionNorm);
+  if (conditionTokens.length === 0) return false;
+  const queryTokens = new Set(substantiveTokens(queryNorm));
+  if (queryNorm.includes(conditionNorm)) {
+    const words = conditionNorm.split(' ').length;
+    if (conditionTokens.length >= 2) return true;
+    if (words >= 2 && conditionTokens.length >= 1 && conditionNorm.length >= 8) return true;
+  }
+  for (let i = 0; i < conditionTokens.length - 1; i += 1) {
+    if (queryNorm.includes(`${conditionTokens[i]} ${conditionTokens[i + 1]}`)) return true;
+  }
+  return sharesSubstantiveTokens(conditionTokens, queryTokens, 2);
+}
+
+/** True when an explicit turn context shares no substantive token with a specific applicability clause. */
+export function applicableContextMismatches(
+  applicableWhen: string | null | undefined,
+  turnContext: string | null | undefined
+): boolean {
+  if (!applicableWhen?.trim() || !turnContext?.trim()) return false;
+  const applicableNorm = normalizeClause(applicableWhen);
+  const contextNorm = normalizeClause(turnContext);
+  const applicableTokens = substantiveTokens(applicableNorm);
+  const contextTokens = substantiveTokens(contextNorm);
+  if (applicableTokens.length < 2 || contextTokens.length === 0) return false;
+  if (contextNorm.includes(applicableNorm)) return false;
+  return !sharesSubstantiveTokens(applicableTokens, new Set(contextTokens), 1);
+}
+
 export function keywordsFromAbortReason(reason: string): string[] {
   return tokenizeHint(reason);
 }
@@ -78,6 +153,7 @@ export function recallAgentCases(
   queryEmbedding: number[] | null
 ): AgentCaseRecord[] {
   const kw = [...new Set([...ctx.keywords, ...tokenizeHint(ctx.queryText)])];
+  const negativeQuery = [ctx.queryText, ...kw].filter((part) => part.trim()).join('\n');
   const ftsRows = store.searchKeyword({
     agentId: ctx.agentId,
     namespace: ctx.namespace,
@@ -111,6 +187,7 @@ export function recallAgentCases(
   for (const r of rows) {
     if (seen.has(r.id)) continue;
     seen.add(r.id);
+    if (matchesNegativeCondition(r.notApplicableWhen, negativeQuery)) continue;
     out.push(r);
     if (out.length >= ctx.limit) break;
   }
@@ -129,7 +206,8 @@ export function formatAdvisoryFromCases(cases: AgentCaseRecord[], trigger: strin
       c.pivotHint ? `Pivot: ${c.pivotHint}` : '',
       c.whatWorked ? `Worked: ${c.whatWorked}` : '',
       c.whatFailed ? `Failed: ${c.whatFailed}` : '',
-      c.applicableWhen ? `When: ${c.applicableWhen}` : ''
+      c.applicableWhen ? `When: ${c.applicableWhen}` : '',
+      c.notApplicableWhen?.trim() ? `Not applicable when: ${c.notApplicableWhen.trim()}` : ''
     );
   }
   lines.push('\nUse the above only if it fits the current task; do not repeat known-bad patterns.');

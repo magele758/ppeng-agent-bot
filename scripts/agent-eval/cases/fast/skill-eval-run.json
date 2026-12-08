@@ -3,7 +3,7 @@
   "capability": "skills",
   "mode": "fast",
   "agentId": "general",
-  "description": "POST /api/eval/skills/run returns 200 with ok and summary",
+  "description": "POST /api/eval/skills/run returns an honest non-zero hybrid summary for the shipped skill catalog",
   "checks": {
     "type": "http",
     "method": "POST",
@@ -13,6 +13,16 @@
       "topK": 5
     },
     "expectedStatus": 200,
-    "bodyContainsField": "summary"
+    "bodyContainsField": "summary",
+    "bodyEquals": {
+      "ok": true,
+      "summary.mode": "hybrid",
+      "summary.topK": 5,
+      "summary.useFusion": false,
+      "summary.passRate": 1,
+      "summary.top1Precision": 1,
+      "summary.catalogCoverage.usedRealCatalogFallback": true,
+      "summary.catalogCoverage.totalDefaultCases": 10
+    }
   }
 }

@@ -8,8 +8,9 @@
  * Settings (tiny) stay in KV.
  */
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve, sep } from 'node:path';
+import { FileRejectionLedger } from '../guard/rejection-ledger.js';
 import { botSkillId } from '../skills/bot-scope.js';
 import { createId, nowIso } from '../id.js';
 import {
@@ -49,6 +50,8 @@ export interface SkillProposalRecord {
   revokeOutcome?: SkillRevokeOutcome;
   /** Path relative to stateDir, set once approved. */
   installedPath?: string;
+  /** Previous SKILL.md copied to SKILL.md.<timestamp>.prev before an overwrite. Relative to stateDir. */
+  archivedSkillPath?: string;
 }
 
 export type SkillProposalSummary = Omit<SkillProposalRecord, 'body'> & { bodyPreview: string; bodyChars: number };
@@ -121,8 +124,14 @@ function dropRevokedJournal(status: string, backup: string): void {
   if (status === 'revoked') rmSync(backup, { recursive: true, force: true });
 }
 
+export function skillRejectionLedgerPath(stateDir: string): string {
+  return join(stateDir, 'skill-rejection-ledger.jsonl');
+}
+
 export class SkillProposalStore {
+  private readonly rejections: FileRejectionLedger;
   constructor(private readonly stateDir: string) {
+    this.rejections = new FileRejectionLedger(skillRejectionLedgerPath(stateDir), 12);
     const directory = skillProposalsDir(stateDir);
     if (!existsSync(directory)) return;
     for (const file of readdirSync(directory).filter(name => /^sp_[a-f0-9]{32}\.revoking$/.test(name))) {
@@ -175,8 +184,64 @@ export class SkillProposalStore {
     }
   }
 
+  private rejectionScope(ownerBotId?: string): string {
+    return `skill:${ownerBotId || 'global'}`;
+  }
+
+  private rememberRejection(
+    record: { ownerBotId?: string; name?: string; description?: string; body?: string },
+    reason: string,
+    details?: string
+  ): void {
+    try {
+      const text = [record.name, record.description, record.body].filter((part) => typeof part === 'string' && part.trim()).join('\n');
+      this.rejections.record({
+        scope: this.rejectionScope(record.ownerBotId),
+        text: text || reason,
+        reason,
+        ...(details ? { details } : {})
+      });
+    } catch {
+      // A ledger write must not hide the original review decision.
+    }
+  }
+
+  private archiveExistingSkill(path: string): string | undefined {
+    if (!existsSync(path)) return undefined;
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    let backup = `${path}.${stamp}.prev`;
+    let n = 0;
+    while (existsSync(backup)) {
+      n += 1;
+      backup = `${path}.${stamp}-${n}.prev`;
+    }
+    try {
+      copyFileSync(path, backup);
+      return backup;
+    } catch {
+      return undefined;
+    }
+  }
+
   create(input: CreateSkillProposalInput): SkillProposalRecord {
-    const draft = validateSkillProposalDraft(input);
+    let draft: SkillProposalDraft;
+    try {
+      draft = validateSkillProposalDraft(input);
+    } catch (error) {
+      if (error instanceof SkillProposalError) {
+        this.rememberRejection(
+          {
+            ownerBotId: input.ownerBotId,
+            name: typeof input.name === 'string' ? input.name : '',
+            description: typeof input.description === 'string' ? input.description : '',
+            body: typeof input.body === 'string' ? input.body : ''
+          },
+          error.code === 'secret' ? 'secret' : 'validation_failed',
+          error.message
+        );
+      }
+      throw error;
+    }
     const pending = this.list({ status: 'pending' });
     const sameName = pending.find((p) => p.name === draft.name && p.ownerBotId === input.ownerBotId);
     if (sameName) {
@@ -223,10 +288,12 @@ export class SkillProposalStore {
     const record = this.requirePending(id);
     // Stored files can be edited out-of-band; re-check before writing anything.
     if (!isValidSkillProposalName(record.name) || basename(record.name) !== record.name) {
+      this.rememberRejection(record, 'validation_failed', 'invalid name');
       throw new SkillProposalError('stored proposal has an invalid name');
     }
     const secret = findSecretLikeContent(`${record.description}\n${record.body}`);
     if (secret) {
+      this.rememberRejection(record, 'secret', secret);
       throw new SkillProposalError(`stored proposal looks like it contains a secret (${secret})`, 'secret');
     }
     const root = resolve(userSkillsDir(this.stateDir));
@@ -244,6 +311,10 @@ export class SkillProposalStore {
     mkdirSync(dir, { recursive: true });
     const path = join(dir, 'SKILL.md');
     const previous = existsSync(path) ? readFileSync(path, 'utf8') : undefined;
+    const archivedAbsolute = this.archiveExistingSkill(path);
+    if (archivedAbsolute) {
+      decided.archivedSkillPath = join('skills', relativeDir, basename(archivedAbsolute));
+    }
     atomicWrite(path, renderSkillMarkdown(decided));
     try {
       this.write(decided);
@@ -301,6 +372,7 @@ export class SkillProposalStore {
       decidedAt: nowIso(),
       ...(trimmed ? { rejectReason: trimmed } : {})
     };
+    this.rememberRejection(record, trimmed || 'rejected', record.name);
     this.write(decided);
     return decided;
   }

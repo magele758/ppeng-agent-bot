@@ -132,6 +132,37 @@ function safeError(error: unknown): string {
   return message.replace(/sk-[A-Za-z0-9_\-]{8,}/g, '[redacted]');
 }
 
+/** Extra structured fields a tool failure may expose next to `error` (e.g. prior rejections). */
+function errorExtras(error: unknown): Record<string, unknown> {
+  const extras = (error as { extras?: unknown } | null)?.extras;
+  return extras && typeof extras === 'object' ? (extras as Record<string, unknown>) : {};
+}
+
+function coachingRuleText(profile: unknown, lessons: unknown): string {
+  const rules = Array.isArray(lessons)
+    ? lessons.map((l) => `${String(l?.id ?? '')}: ${String(l?.rule ?? '')}`.trim()).filter((t) => t !== ':')
+    : [];
+  return rules.length ? rules.join(' | ') : JSON.stringify(profile ?? {});
+}
+
+function coachingRejectionReason(message: string): string {
+  if (/changed; refresh/i.test(message)) return 'conflict';
+  if (/immutable|new candidate|Retire lessons/i.test(message)) return 'immutable-evidence';
+  return 'validation';
+}
+
+/** Run a coaching save; on failure remember the rejected rule and surface recent rejections. */
+function saveCoachingRecorded(store: SqliteStateStore, botId: string, args: Record<string, unknown>) {
+  const service = new BotCoachingService(store);
+  try {
+    return { coaching: service.save(botId, args.revision, args.profile, args.lessons) };
+  } catch (error) {
+    const message = safeError(error);
+    try { service.recordRejection(botId, coachingRuleText(args.profile, args.lessons), coachingRejectionReason(message), message); } catch { /* ledger is best-effort */ }
+    throw Object.assign(error instanceof Error ? error : new Error(message), { extras: { recentRejections: service.recentRejections(botId) } });
+  }
+}
+
 function assertWritable(session: SessionRecord): void {
   if (session.mode === 'subagent') {
     throw new ValidationError('Subagents cannot change product configuration');
@@ -296,7 +327,7 @@ function define(spec: Spec, store: SqliteStateStore): ToolContract<Record<string
         }
         return { ok: true, content: JSON.stringify(redactSecrets(await withProductAccess(store, ctx.session, spec.name, spec.write === true, input, () => spec.run(ctx, input)))) };
       } catch (error) {
-        return { ok: false, content: JSON.stringify({ error: safeError(error) }) };
+        return { ok: false, content: JSON.stringify({ error: safeError(error), ...errorExtras(error) }) };
       }
     }
   };
@@ -342,17 +373,18 @@ export function createProductAdminTools(host: ProductAdminHost): ToolContract<Re
       properties: { bot: { type: 'string' } }, required: ['bot'], approval: 'never',
       async run(ctx,args) {
         const bot=managedBot(store,principalOf(store,ctx.session),str(args,'bot'));
-        return {coaching:new BotCoachingService(store).read(bot.id)};
+        const service=new BotCoachingService(store);const recentRejections=service.recentRejections(bot.id);
+        return {coaching:service.read(bot.id),...(recentRejections.length?{recentRejections}:{})};
       }
     },
     {
       name: 'bot_coaching_save',
-      description: 'Save an authorized Bot coaching contract using the revision from bot_coaching_get. profile: role, host, executor, completion, requiredSkills (up to four visible names/IDs). lessons: id, rule, source, status (candidate|verified|retired), checks [{scenario,outcome (passed|failed|blocked),evidence}]. Only verified lessons with a latest passing check enter runtime context. Checks are append-only. Retire old lessons instead of deleting history. Preserve the full existing ledger; do not promote based on an acknowledgement or change permissions to pass a test.',
+      description: 'Save an authorized Bot coaching contract using the revision from bot_coaching_get. profile: role, host, executor, completion, requiredSkills (up to four visible names/IDs). lessons: id, rule, source, status (candidate|verified|retired), checks [{scenario,outcome (passed|failed|blocked),evidence}], optional triggerScope {condition,requiresTools,hosts,keywords,excludeKeywords} (the lesson only enters a turn that matches it; profile.requiredSkillScopes {skill: triggerScope} does the same for pinned skills; changing triggerScope of a checked lesson needs a new candidate). Rejected saves are remembered: bot_coaching_get / the error return recentRejections, do not repeat them verbatim. Only verified lessons with a latest passing check enter runtime context. Checks are append-only. Retire old lessons instead of deleting history. Preserve the full existing ledger; do not promote based on an acknowledgement or change permissions to pass a test.',
       properties: {bot:{type:'string'},revision:{type:'integer'},profile:{type:'object'},lessons:{type:'array',items:{type:'object'}}},
       required: ['bot','revision','profile','lessons'], approval: 'auto', write: true,
       async run(ctx,args) {
         const bot=managedBot(store,principalOf(store,ctx.session),str(args,'bot'));
-        return {coaching:new BotCoachingService(store).save(bot.id,args.revision,args.profile,args.lessons)};
+        return saveCoachingRecorded(store,bot.id,args);
       }
     },
     {

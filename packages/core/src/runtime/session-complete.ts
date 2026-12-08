@@ -4,9 +4,13 @@
 
 import {
   applyEvolvingPositiveFeedback,
+  backgroundCaseReviewAlreadyScheduled,
   buildEvolvingCoachAdvisory,
+  caseReviewTurnKey,
+  evolvingMasterEnabled,
   evolvingReviewerEnabled,
-  scheduleBackgroundCaseReview
+  scheduleBackgroundCaseReview,
+  type EvolvingFeedbackContext
 } from '../evolving/index.js';
 import { evolvingQueryText } from '../evolving/query-text.js';
 import {
@@ -30,10 +34,32 @@ export interface SessionCompleteHost {
   completeText?: (session: SessionRecord, input: { system: string; user: string }) => Promise<string> | undefined;
 }
 
+function feedbackContext(host: SessionCompleteHost, sessionId: string): EvolvingFeedbackContext | undefined {
+  if (!evolvingMasterEnabled(process.env)) return undefined;
+  try {
+    const queryText = evolvingQueryText(host.store, sessionId).trim();
+    return queryText ? { queryText } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function applyTurnOutcome(host: SessionCompleteHost, session: SessionRecord, nextStatus: SessionRecord['status']): SessionRecord {
   host.store.assertCurrentWriter(session.id);
-  applyEvolvingPositiveFeedback(process.env, host.store, session.id);
+  applyEvolvingPositiveFeedback(process.env, host.store, session.id, undefined, feedbackContext(host, session.id));
   return host.store.updateSession(session.id, { status: nextStatus });
+}
+
+function scheduleSuccessCaseReview(host: SessionCompleteHost, sessionId: string, agentId: string): void {
+  if (!evolvingReviewerEnabled(process.env)) return;
+  const turnKey = caseReviewTurnKey(host.store, sessionId);
+  if (backgroundCaseReviewAlreadyScheduled(sessionId, turnKey)) return;
+  scheduleBackgroundCaseReview(host.store, process.env, {
+    stateDir: host.stateDir,
+    sessionId,
+    agentId,
+    outcome: 'success'
+  });
 }
 
 function commitTurnOutcome(host: SessionCompleteHost, session: SessionRecord): SessionRecord {
@@ -74,14 +100,7 @@ export async function handleTurnCompletion(
     });
     await unblockDependentTasks(host.store, task.id);
   }
-  if (evolvingReviewerEnabled(process.env)) {
-    scheduleBackgroundCaseReview(host.store, process.env, {
-      stateDir: host.stateDir,
-      sessionId: session.id,
-      agentId: agent.id,
-      outcome: 'success'
-    });
-  }
+  scheduleSuccessCaseReview(host, session.id, agent.id);
   try {
     const visibleMessages = host.store
       .foldMessages(session.id)

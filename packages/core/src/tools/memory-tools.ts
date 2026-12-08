@@ -21,6 +21,7 @@ import type { AgentMemoryStore } from '../memory/store.js';
 import { lexicalOverlapScore } from '../memory/memory-semantic-merge.js';
 import type { AgentMemory, MemoryFilter, MemoryScope } from '../memory/types.js';
 import type { MemoryToolServices } from './runtime-tool-services.js';
+import { extractIffCondition } from '../guard/trigger-scope.js';
 import { guardMemoryRead, sourceUnavailableResult } from './memory-read-turn.js';
 
 const SESSION_SCOPES = new Set(['scratch', 'long']);
@@ -348,23 +349,127 @@ function toAgentMemory(item: MemorySearchItem): AgentMemory {
   };
 }
 
+const PREVIOUS_CONTENT_MAX = 400;
+
+function blankAppliesWhen(raw: unknown): boolean {
+  return raw === undefined || raw === null || raw === '';
+}
+
+function unwrapIffLabel(text: string): string {
+  const wrapped = /^\[iff\s+([^\]\r\n]+)\]$/i.exec(text);
+  return wrapped?.[1]?.trim() || text;
+}
+
+function appliesWhenError(text: string): string | undefined {
+  if (text.length > 300) return 'applies_when is longer than 300 characters';
+  if (/[\]\r\n]/.test(text)) return 'applies_when must be a single-line condition';
+  return undefined;
+}
+
+function normalizeAppliesWhen(raw: unknown): { error?: string; value?: string } {
+  if (blankAppliesWhen(raw)) return {};
+  if (typeof raw !== 'string') return { error: 'applies_when must be a string' };
+  const text = unwrapIffLabel(raw.trim());
+  if (!text) return {};
+  const error = appliesWhenError(text);
+  if (error) return { error };
+  return { value: text };
+}
+
+function annotateMemoryIff(value: string, appliesWhen?: string): { value: string; appliesWhen?: string } {
+  if (!appliesWhen) return { value };
+  const existing = extractIffCondition(value);
+  if (existing) return { value, appliesWhen: existing };
+  return { value: `[iff ${appliesWhen}] ${value}`, appliesWhen };
+}
+
+function scrubPreviousContent(value: string): string {
+  const flat = value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (flat.length <= PREVIOUS_CONTENT_MAX) return flat;
+  return flat.slice(0, PREVIOUS_CONTENT_MAX);
+}
+
+function attachOverwrite(body: Record<string, unknown>, overwrote: boolean, previous: string | undefined): void {
+  if (!overwrote || previous === undefined) return;
+  body.previousContent = scrubPreviousContent(previous);
+}
+
+function memorySetResult(
+  message: string,
+  stored: string,
+  previous: string | undefined,
+  appliesWhen?: string
+): { ok: true; content: string } {
+  const overwrote = previous !== undefined && previous !== stored;
+  const body: Record<string, unknown> = { message, overwrote };
+  attachOverwrite(body, overwrote, previous);
+  if (appliesWhen) body.appliesWhen = appliesWhen;
+  return { ok: true, content: JSON.stringify(body) };
+}
+
+function rowField(row: unknown, field: 'key' | 'value'): string | undefined {
+  if (!row || typeof row !== 'object') return undefined;
+  const value = (row as Record<string, unknown>)[field];
+  return typeof value === 'string' ? value : undefined;
+}
+
+function rowNamespace(row: unknown): string {
+  if (!row || typeof row !== 'object') return 'default';
+  const raw = (row as { namespace?: unknown }).namespace;
+  if (typeof raw !== 'string') return 'default';
+  return raw.trim() || 'default';
+}
+
+async function existingSessionValue(
+  services: ExtendedMemoryToolServices,
+  sessionId: string,
+  scope: 'scratch' | 'long',
+  key: string
+): Promise<string | undefined> {
+  const rows = await services.listSessionMemory(sessionId, scope);
+  for (const row of rows) {
+    if (rowField(row, 'key') === key) return rowField(row, 'value');
+  }
+  return undefined;
+}
+
+async function existingAgentValue(
+  services: ExtendedMemoryToolServices,
+  context: MemoryContext,
+  agentScope: MemoryScope,
+  namespace: string,
+  key: string
+): Promise<string | undefined> {
+  if (!services.listAgentMemory) return undefined;
+  const filter = resolveAgentMemoryFilter(context, services.botLookup);
+  const rows = await services.listAgentMemory({ scope: agentScope, ...filter, limit: 200 });
+  for (const row of rows) {
+    if (rowField(row, 'key') !== key) continue;
+    if (rowNamespace(row) !== namespace) continue;
+    return rowField(row, 'value');
+  }
+  return undefined;
+}
+
 export function createMemoryTools(services: ExtendedMemoryToolServices): ToolContract<any>[] {
   const memorySetTool: ToolContract<{
     scope: MemoryToolScope;
     key: string;
     value: string;
     namespace?: string;
+    applies_when?: string;
   }> = {
     name: 'memory_set',
     description:
-      'Store a key/value in memory. scope: scratch|long (session), or user|team|project (multi-layer AgentMemoryStore).',
+      'Store a key/value in memory. scope: scratch|long (session), or user|team|project (multi-layer AgentMemoryStore). Replacing a different value reports overwrote and previousContent. Optional applies_when stores an [iff <condition>] scope.',
     inputSchema: {
       type: 'object',
       properties: {
         scope: { type: 'string', enum: ['scratch', 'long', 'user', 'team', 'project'] },
         key: { type: 'string' },
         value: { type: 'string' },
-        namespace: { type: 'string', description: 'Optional namespace for user/team/project scopes (default: default)' }
+        namespace: { type: 'string', description: 'Optional namespace for user/team/project scopes (default: default)' },
+        applies_when: { type: 'string', description: 'Optional [iff <condition>] scope, max 300 characters. Annotated onto the stored value when that marker is not already present.' }
       },
       required: ['scope', 'key', 'value']
     },
@@ -374,10 +479,13 @@ export function createMemoryTools(services: ExtendedMemoryToolServices): ToolCon
       if(args.scope!=='scratch'&&services.currentUserText&&isTemporaryMemoryInstruction(await services.currentUserText(context.session.id))){
         return {ok:false,content:'This user instruction is temporary. Use scratch memory for this task; do not change long-term preferences.'};
       }
+      const prepared = normalizeAppliesWhen(args.applies_when);
+      if (prepared.error) return { ok: false, content: prepared.error };
+      const annotated = annotateMemoryIff(args.value, prepared.value);
       const kind =
         args.scope === 'user' || args.scope === 'team' || args.scope === 'project' ? 'semantic' : 'scratch';
       const gate = evaluateMemoryWrite({
-        value: args.value,
+        value: annotated.value,
         key: args.key,
         kind,
         metadata: { scope: args.scope }
@@ -387,14 +495,16 @@ export function createMemoryTools(services: ExtendedMemoryToolServices): ToolCon
       }
       const botAgentId = resolveBotMemoryAgentId(context.session, services.botLookup);
       if (SESSION_SCOPES.has(args.scope)) {
+        const scope = args.scope as 'scratch' | 'long';
+        const previous = await existingSessionValue(services, context.session.id, scope, args.key);
         await services.upsertSessionMemory(
           context.session.id,
-          args.scope as 'scratch' | 'long',
+          scope,
           args.key,
-          args.value,
+          annotated.value,
           botAgentId ? { agentId: botAgentId } : undefined
         );
-        return { ok: true, content: `Set ${args.scope}/${args.key}` };
+        return memorySetResult(`Set ${args.scope}/${args.key}`, annotated.value, previous, annotated.appliesWhen);
       }
       if (!services.upsertAgentMemory) {
         return {
@@ -406,19 +516,21 @@ export function createMemoryTools(services: ExtendedMemoryToolServices): ToolCon
       if (!agentScope) {
         return { ok: false, content: `Unknown scope ${args.scope}` };
       }
+      const namespace = args.namespace?.trim() || 'default';
       const access = resolveSubagentMemoryAccess(context.session, services.botLookup);
       const writeIds = resolveMemoryReadIds(context, access, botAgentId);
+      const previous = await existingAgentValue(services, context, agentScope, namespace, args.key);
       await services.upsertAgentMemory({
         scope: agentScope,
-        namespace: args.namespace?.trim() || 'default',
+        namespace,
         key: args.key,
-        value: args.value,
+        value: annotated.value,
         sessionId: context.session.id,
         userId: writeIds.userId,
         tenantId: writeIds.tenantId,
         agentId: botAgentId
       });
-      return { ok: true, content: `Set ${agentScope}/${args.namespace ?? 'default'}/${args.key}` };
+      return memorySetResult(`Set ${agentScope}/${namespace}/${args.key}`, annotated.value, previous, annotated.appliesWhen);
     }
   };
 

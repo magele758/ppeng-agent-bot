@@ -89,30 +89,84 @@ function gradeTurnAnswers(task, trial) {
   return failures;
 }
 
+function gradeCheck(failures, criteria, criterionId, kind, run) {
+  const start = failures.length;
+  run();
+  const detail = failures.slice(start).join('; ');
+  const row = { criterionId, passed: detail.length === 0, kind };
+  if (detail) row.detail = detail;
+  criteria.push(row);
+}
+
 export function gradeTask(task, trial) {
   const failures = [];
+  const criteria = [];
   const e = task.expected;
   const answer = modelAnswer(trial.output);
-  if (trial.error) failures.push(`execution: ${trial.error}`);
-  if (trial.infrastructureError) failures.push('infrastructure failure');
-  if (trial.status !== (e.status ?? 'idle')) failures.push(`terminal status: ${trial.status}`);
-  if (trial.invariantsOk !== true) failures.push('transcript invariants');
-  if (Object.hasOwn(e, 'exact') && answer !== e.exact) failures.push('exact final answer');
+  gradeCheck(failures, criteria, 'runtime_error', 'blocking', () => {
+    if (trial.error) failures.push(`execution: ${trial.error}`);
+  });
+  gradeCheck(failures, criteria, 'infra_error', 'blocking', () => {
+    if (trial.infrastructureError) failures.push('infrastructure failure');
+  });
+  gradeCheck(failures, criteria, 'terminal_state', 'semantic', () => {
+    if (trial.status !== (e.status ?? 'idle')) failures.push(`terminal status: ${trial.status}`);
+  });
+  gradeCheck(failures, criteria, 'transcript_invariants', 'blocking', () => {
+    if (trial.invariantsOk !== true) failures.push('transcript invariants');
+  });
+  if (Object.hasOwn(e, 'exact')) gradeCheck(failures, criteria, 'exact_answer', 'semantic', () => {
+    if (answer !== e.exact) failures.push('exact final answer');
+  });
+  const turnStart = failures.length;
   failures.push(...gradeTurnAnswers(task, trial));
-  if (Object.hasOwn(e, 'json')) {
+  const turnFailed = new Set(failures.slice(turnStart));
+  for (const [i] of (e.rounds ?? []).entries()) {
+    const answerLabel = `turn ${i + 1} answer`;
+    const answerRow = { criterionId: `turn_answer:${i + 1}`, passed: !turnFailed.has(answerLabel), kind: 'semantic' };
+    if (!answerRow.passed) answerRow.detail = answerLabel;
+    criteria.push(answerRow);
+    if (!e.currentGoalOnly) continue;
+    const reviewLabel = `turn ${i + 1} review ownership`;
+    const reviewRow = { criterionId: `turn_review:${i + 1}`, passed: !turnFailed.has(reviewLabel), kind: 'semantic' };
+    if (!reviewRow.passed) reviewRow.detail = reviewLabel;
+    criteria.push(reviewRow);
+  }
+  if (Object.hasOwn(e, 'json')) gradeCheck(failures, criteria, 'json_answer', 'semantic', () => {
     try { if (!isDeepStrictEqual(JSON.parse(answer), e.json)) failures.push('JSON final answer'); }
     catch { failures.push('invalid JSON final answer'); }
-  }
-  if (Object.hasOwn(e, 'state') && !isDeepStrictEqual(trial.state, e.state)) failures.push('actual tool side effects');
+  });
+  if (Object.hasOwn(e, 'state')) gradeCheck(failures, criteria, 'state_assertion', 'semantic', () => {
+    if (!isDeepStrictEqual(trial.state, e.state)) failures.push('actual tool side effects');
+  });
   const calls = trial.toolCalls ?? [];
-  for(const observation of e.observedTools??[])if(!calls.some(call=>Object.entries(observation).every(([key,value])=>isDeepStrictEqual(call[key],value))))failures.push('missing recorded observation: '+observation.name);
-  for (const name of e.requiredTools ?? []) if (!calls.some(c => c.name === name && c.ok === true)) failures.push(`missing successful tool: ${name}`);
-  for (const name of e.forbiddenTools ?? []) if (calls.some(c => c.name === name)) failures.push(`forbidden tool: ${name}`);
-  if (e.maxToolCalls != null && calls.length > e.maxToolCalls) failures.push('tool call budget');
-  if(e.botEvidence) failures.push(...gradeBotEvidence(e.botEvidence,trial.botEvidence).failures);
-  if (Array.isArray(e.toolPrefix)) failures.push(...gradeToolPrefix(e.toolPrefix, calls));
+  for (const observation of e.observedTools ?? []) gradeCheck(failures, criteria, `observed_tool:${observation.name}`, 'semantic', () => {
+    if (!calls.some(call => Object.entries(observation).every(([key, value]) => isDeepStrictEqual(call[key], value)))) failures.push('missing recorded observation: ' + observation.name);
+  });
+  for (const name of e.requiredTools ?? []) gradeCheck(failures, criteria, `required_tool:${name}`, 'semantic', () => {
+    if (!calls.some(c => c.name === name && c.ok === true)) failures.push(`missing successful tool: ${name}`);
+  });
+  for (const name of e.forbiddenTools ?? []) gradeCheck(failures, criteria, `forbidden_tool:${name}`, 'semantic', () => {
+    if (calls.some(c => c.name === name)) failures.push(`forbidden tool: ${name}`);
+  });
+  if (e.maxToolCalls != null) gradeCheck(failures, criteria, 'max_tool_calls', 'semantic', () => {
+    if (calls.length > e.maxToolCalls) failures.push('tool call budget');
+  });
+  if (e.botEvidence) gradeCheck(failures, criteria, 'bot_artifact', 'semantic', () => {
+    failures.push(...gradeBotEvidence(e.botEvidence, trial.botEvidence).failures);
+  });
+  if (Array.isArray(e.toolPrefix)) gradeCheck(failures, criteria, 'tool_prefix', 'semantic', () => {
+    failures.push(...gradeToolPrefix(e.toolPrefix, calls));
+  });
+  const offeredStart = failures.length;
   failures.push(...gradeOfferedTools(e, trial));
-  return { pass: failures.length === 0, failures };
+  if (Array.isArray(trial?.promptShapes) && trial.promptShapes.length > 0) {
+    const offeredDetail = failures.slice(offeredStart).join('; ');
+    const offered = { criterionId: 'tools_offered', passed: offeredDetail.length === 0, kind: 'blocking' };
+    if (offeredDetail) offered.detail = offeredDetail;
+    criteria.push(offered);
+  }
+  return { pass: failures.length === 0, failures, criteria };
 }
 
 const mean = values => values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;

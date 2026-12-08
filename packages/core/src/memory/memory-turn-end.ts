@@ -147,7 +147,14 @@ function recentDreamTurns(messages: SessionMessage[], sessionId: string): DreamD
   return turns.reverse();
 }
 
-interface MemoryTurnEndInput {
+export interface ScheduleMemoryTurnEndParams {
+  outcome?: 'success' | 'failure' | 'partial';
+  stopReason?: string;
+  endedWithAnswer?: boolean;
+  goalMet?: boolean;
+}
+
+interface MemoryTurnEndInput extends ScheduleMemoryTurnEndParams {
   store: AgentMemoryStore;
   settingsStore?: { getDaemonControl?(key: string): unknown };
   session: SessionRecord;
@@ -245,12 +252,52 @@ function scheduleDialogueExtract(
     });
 }
 
+const FAILURE_STOP_REASONS = new Set([
+  'error',
+  'abort',
+  'aborted',
+  'failed',
+  'timeout',
+  'max_turns',
+  'repetition_abort',
+  'tool_loop_abort'
+]);
+
+function normalizeStopReason(stopReason: string | undefined): string {
+  return typeof stopReason === 'string' ? stopReason.trim().toLowerCase() : '';
+}
+
+function isExplicitTurnOutcome(outcome: ScheduleMemoryTurnEndParams['outcome']): outcome is 'success' | 'failure' | 'partial' {
+  return outcome === 'success' || outcome === 'failure' || outcome === 'partial';
+}
+
+function turnMissed(input: ScheduleMemoryTurnEndParams): boolean {
+  if (input.goalMet === false) return true;
+  if (input.endedWithAnswer === false) return true;
+  return FAILURE_STOP_REASONS.has(normalizeStopReason(input.stopReason));
+}
+
+function maxTurnsWithAnswer(input: ScheduleMemoryTurnEndParams): boolean {
+  return normalizeStopReason(input.stopReason) === 'max_turns'
+    && input.endedWithAnswer === true
+    && input.goalMet !== false;
+}
+
+/** Explicit outcome wins. A missed goal, an unanswered turn, or a failure stop is failure; max_turns with an answer is partial. */
+export function resolveMemoryTurnOutcome(input: ScheduleMemoryTurnEndParams): 'success' | 'failure' | 'partial' {
+  if (isExplicitTurnOutcome(input.outcome)) return input.outcome;
+  if (!turnMissed(input)) return 'success';
+  if (maxTurnsWithAnswer(input)) return 'partial';
+  return 'failure';
+}
+
 function scheduleTurnCurator(
   input: MemoryTurnEndInput,
   scope: TurnMemoryScope,
   turn: VisibleMemoryTurn,
   settings: ReturnType<typeof resolveMemorySettings>
 ): void {
+  const outcome = resolveMemoryTurnOutcome(input);
   const { userId, tenantId, botAgentId, plainSubagent } = scope;
   const { userEntry, userText, assistantText, durableText, hadTemporaryClause, toolsUsed, messages, hasSharedDomain } = turn;
   const runAutoDream = (dreamUserId: string | undefined, dreamTenantId: string | undefined) => {
@@ -278,7 +325,7 @@ function scheduleTurnCurator(
       agentId: input.agentId,
       tenantId,
       taskContent: durableText.slice(0, 400),
-      outcome: 'success',
+      outcome,
       toolsUsed,
       gate: 'rejected',
       gateReason: 'gate_temporary_instruction'
@@ -296,7 +343,7 @@ function scheduleTurnCurator(
       {
         sessionId: input.session.id,
         taskContent: userText,
-        outcome: 'success',
+        outcome,
         toolsUsed,
         userId,
         agentId: input.agentId,

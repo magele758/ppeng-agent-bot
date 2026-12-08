@@ -1,6 +1,7 @@
 /** Offline evidence audit. Never changes the suite, recorded calls, or grades. */
 import { isDeepStrictEqual } from 'node:util';
 import { gradeTask } from './quality.mjs';
+import { computeDirectionalRegret, isInfraError } from './regret-diff.mjs';
 
 function firstToolMismatch(expected, calls) {
   for (const [index, step] of (expected.toolPrefix ?? []).entries()) {
@@ -29,5 +30,42 @@ export function auditTrial(task, trial) {
     failures: grade.failures,
     finalAnswerCorrect: hasAnswerOracle ? !grade.failures.some(failure => answerFailures.has(failure)) : null,
     firstToolMismatch: firstToolMismatch(task.expected, trial.toolCalls ?? []),
+  };
+}
+
+function taskIdOf(trial, task) {
+  return trial.taskId ?? trial.caseId ?? task?.id ?? null;
+}
+
+/** Classify one recorded trial. Infrastructure noise is `infra_error`, not a model miss. */
+export function auditSessionTrial(trial, task) {
+  const taskId = taskIdOf(trial, task);
+  const trialIndex = trial.trial ?? null;
+  if (isInfraError(trial)) {
+    return { taskId, trial: trialIndex, classification: 'infra_error', pass: false, failures: [...(trial.failures ?? [])], infraError: true };
+  }
+  if (task) return { taskId, trial: trialIndex, ...auditTrial(task, trial) };
+  const failures = [...(trial.failures ?? [])];
+  const harnessFailure = failures.some(label => label === 'tools not offered' || label === 'transcript invariants');
+  let classification = 'model_execution';
+  if (trial.pass === true && failures.length === 0) classification = 'pass';
+  else if (trial.pass === true) classification = 'grading_discrepancy';
+  else if (harnessFailure) classification = 'infrastructure';
+  return { taskId, trial: trialIndex, classification, pass: trial.pass === true, failures };
+}
+
+/** Pair baseline and candidate trials: per-trial class plus directional regret. */
+export function auditPairedRegret(baselineTrials, candidateTrials, tasksById) {
+  const lookup = trial => {
+    if (!tasksById) return undefined;
+    const id = taskIdOf(trial);
+    return tasksById.get?.(id) ?? tasksById[id];
+  };
+  return {
+    ...computeDirectionalRegret({ baselineTrials, candidateTrials }),
+    sessionAudits: {
+      baseline: (baselineTrials ?? []).map(trial => auditSessionTrial(trial, lookup(trial))),
+      candidate: (candidateTrials ?? []).map(trial => auditSessionTrial(trial, lookup(trial))),
+    },
   };
 }

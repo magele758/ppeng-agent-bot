@@ -1,6 +1,14 @@
 import type { SqliteStateStore } from '../storage.js';
+import type { AgentCaseRecord } from '../stores/agent-case-store.js';
 import type { SessionRecord } from '../types.js';
+import { applicableContextMismatches, matchesNegativeCondition } from './case-recall.js';
 import { evolvingMasterEnabled } from './feature-flags.js';
+
+export interface EvolvingFeedbackContext {
+  queryText?: string;
+  turnContext?: string;
+  trigger?: string;
+}
 
 function pendingCaseIds(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
@@ -24,15 +32,57 @@ function writePositiveFeedback(
   store.updateSession(sessionId, { metadata: { ...metadata, evolvingPendingCaseIds: [] } });
 }
 
+function caseApplicabilityText(row: AgentCaseRecord): string {
+  const parts = [row.applicableWhen ?? ''];
+  if (row.signalsJson) {
+    try {
+      const parsed = JSON.parse(row.signalsJson) as { trigger?: unknown };
+      if (typeof parsed.trigger === 'string') parts.push(parsed.trigger);
+    } catch {
+      /* malformed signals do not count as a trigger */
+    }
+  }
+  return parts.filter((part) => part.trim()).join('\n');
+}
+
+function joinedContext(parts: Array<string | undefined>): string {
+  return parts.filter((part) => part?.trim()).join('\n');
+}
+
+/**
+ * Keep a pending case only when it still exists, is active, and still fits the
+ * turn. Missing context preserves the historical bump for every active id.
+ */
+export function selectFeedbackCaseIds(
+  store: SqliteStateStore,
+  ids: string[],
+  context?: EvolvingFeedbackContext
+): string[] {
+  const cases = store.getAgentCaseStore();
+  const negativeQuery = context ? joinedContext([context.queryText, context.turnContext]) : '';
+  const explicitContext = context ? joinedContext([context.turnContext, context.trigger]) : '';
+  const eligible: string[] = [];
+  for (const id of ids) {
+    const row = cases.getById(id);
+    if (!row || row.status !== 'active') continue;
+    if (negativeQuery && matchesNegativeCondition(row.notApplicableWhen, negativeQuery)) continue;
+    if (explicitContext && applicableContextMismatches(caseApplicabilityText(row), explicitContext)) continue;
+    eligible.push(id);
+  }
+  return eligible;
+}
+
 /**
  * After a successful turn following an evolving coach advisory, nudge case confidence up.
  * Confidence bumps and the pending-id clear commit together, or not at all.
+ * Archived, missing, negatively excluded, and clearly mismatched cases are not bumped.
  */
 export function applyEvolvingPositiveFeedback(
   env: NodeJS.ProcessEnv,
   store: SqliteStateStore,
   sessionId: string,
-  delta?: number
+  delta?: number,
+  context?: EvolvingFeedbackContext
 ): void {
   if (!evolvingMasterEnabled(env)) return;
   const session = store.getSession(sessionId);
@@ -40,5 +90,9 @@ export function applyEvolvingPositiveFeedback(
   const ids = pendingCaseIds(session.metadata.evolvingPendingCaseIds);
   if (ids.length === 0) return;
   store.assertCurrentWriter(sessionId);
-  store.transaction(() => writePositiveFeedback(store, sessionId, ids, feedbackDelta(env, delta), session.metadata));
+  const deltaValue = feedbackDelta(env, delta);
+  store.transaction(() => {
+    const eligible = selectFeedbackCaseIds(store, ids, context);
+    writePositiveFeedback(store, sessionId, eligible, deltaValue, session.metadata);
+  });
 }

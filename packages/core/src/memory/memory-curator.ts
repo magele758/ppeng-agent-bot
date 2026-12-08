@@ -74,6 +74,18 @@ export function publishTaskEndObservation(
   return { obs, tailPromise };
 }
 
+function prefixOutcomeMarker(content: string, outcome: 'failure' | 'partial'): string {
+  const marker = `[outcome:${outcome}]`;
+  if (content.includes(marker)) return content;
+  return `${marker} ${content}`.trim();
+}
+
+/** Failed episodes stay visibly failed in recall. Success text is unchanged. */
+function episodicOutcomeValue(content: string, outcome: MemoryObservation['outcome']): string {
+  if (outcome !== 'failure' && outcome !== 'partial') return content.slice(0, 400);
+  return prefixOutcomeMarker(content, outcome).slice(0, 400);
+}
+
 export async function curateTaskEnd(
   store: AgentMemoryStore,
   obs: MemoryObservation,
@@ -117,7 +129,7 @@ export async function curateTaskEnd(
   if (!userId) return reject('missing_user');
 
   const agentId = opts?.memoryAgentId?.trim() || undefined;
-  const value = content.slice(0, 400);
+  const value = episodicOutcomeValue(content, obs.outcome);
   try {
     store.assertNotSuppressed(
       { scope: 'user.memory', userId, tenantId: obs.tenantId, sessionId: obs.sessionId, agentId, value },

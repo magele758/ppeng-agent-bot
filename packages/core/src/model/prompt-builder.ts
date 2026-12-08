@@ -1,5 +1,6 @@
 import { coachingBotId } from '../bots/coaching-scope.js';
 import { BotCoachingService, applyCoachingSkills } from '../bots/bot-coaching.js';
+import { computeToolSignature, type TriggerMatchContext } from '../guard/trigger-scope.js';
 import { defaultSkillCandidates } from '../skills/default-skill-candidates.js';
 import { RUNTIME_CAPABILITIES_KEY, runtimeCapabilityCheck } from '../config/runtime-capabilities.js';
 import { HISTORICAL_SUMMARY_NOTICE } from '../session/context-sources.js';
@@ -190,6 +191,21 @@ export interface PromptContext {
   repoRoot: string;
   workspaceRoot?: string;
   workspaceRoots?: Array<{ alias: string; path: string; primary?: boolean }>;
+  /** Optional Turn-0 observable tool names (for `[iff requires-tools]` scoping). */
+  visibleTools?: readonly string[];
+  /** Optional host/environment identifier (for `[iff host]` scoping). */
+  host?: string;
+}
+
+/** Turn-0 trigger-scope context shared by coaching injection, pinned skills and skill routing. */
+function turnTriggerContext(ctx: PromptContext, userText: string): TriggerMatchContext {
+  const visibleTools = ctx.visibleTools ? [...ctx.visibleTools] : undefined;
+  return { userText, ...(visibleTools ? { visibleTools } : {}), ...(ctx.host ? { host: ctx.host } : {}) };
+}
+
+function lastUserText(messages: SessionMessage[]): string {
+  const lastUser = [...messages].reverse().find((m) => m.role === 'user');
+  return textFromMessage(lastUser ?? { parts: [], role: 'user', id: '', sessionId: '', createdAt: '' });
 }
 
 export interface SkillSearchHit {
@@ -326,7 +342,7 @@ function buildSkillCatalogBlock(
 export interface PromptBuilderDeps {
   sharedSkills?: (sessionId: string) => SkillSpec[] | Promise<SkillSpec[]>;
   sharedMemory?: (sessionId: string, query: string) => string;
-  runtimeInstructions?: (sessionId: string) => string;
+  runtimeInstructions?: (sessionId: string, turn?: TriggerMatchContext) => string;
   store: SqliteStateStore;
   repoRoot: string;
   /** When set, approved user skills under `<stateDir>/skills` are merged in. */
@@ -738,16 +754,17 @@ export class PromptBuilder {
       profile.mode,
       resolveSkillDisclosureMode({ store: this.deps.store, env: process.env })
     );
-    const lastUser = [...messages].reverse().find((m) => m.role === 'user');
-    const userText = textFromMessage(lastUser ?? { parts: [], role: 'user', id: '', sessionId: '', createdAt: '' });
+    const userText = lastUserText(messages);
+    const turn = turnTriggerContext(ctx, userText);
     const config = this.getSkillRoutingSettings();
     const mode = config.routingMode;
     const topK = config.topK;
     const routeStarted = Date.now();
     let routing!: SkillRoutingResult;
     try {
-      routing = await buildSkillRoutingCooperative(userText, defaultSkillCandidates(skills, [...(readAllowedSkillNames(ctx.session.metadata) ?? []), ...readBotSkillSelection(this.deps.store, sessionBotId(ctx.session.metadata)).ids]), { mode, topK, useFusion: config.fusion });
-      routing = applyCoachingSkills(routing, skills, new BotCoachingService(this.deps.store).read(coachingBotId(this.deps.store, ctx.session) ?? '').profile.requiredSkills ?? []);
+      routing = await buildSkillRoutingCooperative(userText, defaultSkillCandidates(skills, [...(readAllowedSkillNames(ctx.session.metadata) ?? []), ...readBotSkillSelection(this.deps.store, sessionBotId(ctx.session.metadata)).ids]), { mode, topK, useFusion: config.fusion, ...(ctx.visibleTools ? { visibleTools: turn.visibleTools } : {}) });
+      const coachingProfile = new BotCoachingService(this.deps.store).read(coachingBotId(this.deps.store, ctx.session) ?? '').profile;
+      routing = applyCoachingSkills(routing, skills, coachingProfile.requiredSkills ?? [], coachingProfile.requiredSkillScopes, turn);
       const shortlistCandidates = [
         ...routing.routed.map((r) => ({
           id: r.skill.id,
@@ -885,7 +902,7 @@ export class PromptBuilder {
       const stable = this.buildStablePrefix(ctx);
       let sessionPhase: SessionPhase | undefined;
       const context = await this.buildDynamicContext(ctx, messages, (phase) => { sessionPhase = phase; });
-      const dynamic = [context, this.deps.runtimeInstructions?.(ctx.session.id)].filter(Boolean).join('\n\n---\n\n');
+      const dynamic = [context, this.deps.runtimeInstructions?.(ctx.session.id, turnTriggerContext(ctx, lastUserText(messages)))].filter(Boolean).join('\n\n---\n\n');
       const parts = systemPromptParts(stable, dynamic, sessionPhase);
       if (!skillSelect) {
         this.assembledBySession.set(ctx.session.id, {
@@ -937,7 +954,9 @@ export class PromptBuilder {
       String(isPtcSession(ctx.session)),
       String(chainHas(resolveJevChain(this.deps.store), 'ptcDecide')),
       String(resolveDynToolsEnabled(this.deps.store)),
-      this.deps.runtimeInstructions?.(ctx.session.id) ?? '',
+      this.deps.runtimeInstructions?.(ctx.session.id, turnTriggerContext(ctx, lastUserText(messages))) ?? '',
+      computeToolSignature(ctx.visibleTools ?? []),
+      ctx.host ?? '',
       String(compactSummaryMaxChars(process.env))
     ].join('\0');
   }
