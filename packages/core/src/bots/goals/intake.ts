@@ -248,10 +248,25 @@ const selfContainedWork = /分析|说明|解释|看看|看下|检查|查看|总�
 const readOnlyLookupWork = /搜索|检索|查询|查一下|查下|查找|找一下|找下|筛选|推荐|盘点|列一下|列出|\b(?:search|lookup|look up|find|list|recommend)\b/i;
 const specialistExecutorWork = /调研|深度研究|浏览器|网页操作|电脑操作|桌面操作|\b(?:deep research|browser|computer use)\b/i;
 const zhExternalActionWork = /保存|存到|存成|存为|写入|写进|追加|覆盖|删除|更新|升级|执行|运行|重启|发起|启动|创建|触发|回滚|安装|发送|发到|发给|发进|发在|发往|发邮件|邮件给|发消息|发通知|发私信|私信|发群|发飞书|发钉钉|发企微|推送|通知|提醒|分享|转发|抄送|贴到|贴进|上传|下载|导入|导出|登记|入库|落库|通信|委派|委托|修改|改为|更正|预订|预定|预约|下单|买入|卖出|购买|支付|转账|合并|提交|签收|审批|批准|克隆|拉取|复制|拷贝|移动|重命名|归档|清理|清空|重置|绑定|解绑|授权|撤销|自动跟进|定时|监控/;
-const enExternalActionWork = /(?:^|[,;.\n]\s*|\b(?:and|then|please)(?:\s+also)?\s+)(?:save|store|persist|write|append|overwrite|delete|remove|update|upgrade|edit|modify|patch|run|execute|restart|start|create|trigger|invoke|rollback|install|send|email|mail|notify|alert|remind|share|forward|post|reply|comment|upload|download|push|import|export|delegate|change|schedule|monitor|book|reserve|order|buy|sell|pay|transfer|merge|commit|approve|reject|cancel|close|sync|archive|clean|clear|reset|configure|bind|grant|revoke|apply|submit|copy|move|rename|clone|pull|dm|message|ping)\b/i;
+const enCmdPrefix = '(?:^|[,;.\\n]\\s*|\\b(?:and|then|please)(?:\\s+(?:[a-z]+ly|also|just|please|still|next|afterwards|then)){0,2}\\s+)';
+const enStrictActionVerb = new RegExp(
+  `${enCmdPrefix}(?:save|store|persist|write|append|overwrite|delete|remove|update|upgrade|edit|modify|run|execute|restart|create|trigger|invoke|rollback|install|send|notify|remind|forward|upload|download|push|import|export|delegate|monitor|reserve|buy|sell|pay|transfer|merge|approve|reject|cancel|archive|reset|configure|bind|grant|revoke|apply|submit|rename|clone|deploy|publish)\\b`,
+  'i'
+);
+const enTransitiveNounVerb = new RegExp(
+  `${enCmdPrefix}(?:email|mail|book|order|post|share|message|dm|ping|change|schedule|commit|patch|copy|move|pull|sync|clean|clear|close|alert|start)\\s+(?:me|us|him|her|them|it|this|that|these|those|the|a|an|my|our|your|their|all|every|each|\\d|[\\w.+-]+@[\\w.-]+)\\b`,
+  'i'
+);
+const enPrepNounVerb = new RegExp(
+  `${enCmdPrefix}(?:reply|post|comment|share)\\s+(?:to|in|into|on|onto|with)\\b`,
+  'i'
+);
 
 function hasExternalActionWork(text: string): boolean {
-  return zhExternalActionWork.test(text) || enExternalActionWork.test(text);
+  return zhExternalActionWork.test(text)
+    || enStrictActionVerb.test(text)
+    || enTransitiveNounVerb.test(text)
+    || enPrepNounVerb.test(text);
 }
 
 /** Returning an existing deployment result is not a request to deploy again. */
