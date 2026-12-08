@@ -98,6 +98,7 @@ test('read-only search stays in chat while write, send, research, or acceptance 
     'Recommend a book on distributed systems',
     'Recommend a guide and book on distributed systems',
     'Recommend an article and post on distributed systems',
+    'Recommend an article and post on distributed systems to read this weekend',
     '帮我搜索配置文件里的常用参数'
   ];
   for (const text of chats) {
@@ -135,6 +136,7 @@ test('read-only search stays in chat while write, send, research, or acceptance 
     'List findings and share in Slack',
     'List open incidents and update status',
     'List open incidents and alert the team',
+    'List open incidents and alert clients about the outage',
     'Recommend restaurants and book a table',
     'List findings and post to Slack',
     'find the latest build and download it',

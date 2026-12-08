@@ -251,10 +251,11 @@ const zhExternalActionWork = /保存|存到|存成|存为|写入|写进|追加|�
 const enLyAdjectives = new Set(['weekly', 'daily', 'monthly', 'yearly', 'hourly', 'quarterly', 'early', 'friendly', 'likely', 'unlikely', 'lonely', 'lovely', 'costly', 'deadly', 'ugly', 'silly', 'holy', 'lively', 'timely', 'elderly', 'orderly']);
 const enPlainAdverbs = new Set(['please', 'also', 'just', 'still', 'then', 'next', 'finally', 'afterwards', 'furthermore', 'moreover', 'very', 'quite', 'really', 'so', 'too', 'only', 'even']);
 const enStrictActionVerb = /^(?:save|store|persist|write|append|overwrite|delete|remove|upgrade|edit|modify|run|execute|restart|create|trigger|invoke|rollback|install|send|notify|remind|forward|upload|download|push|import|export|delegate|monitor|reserve|buy|sell|pay|transfer|merge|approve|reject|cancel|archive|reset|configure|bind|grant|revoke|apply|submit|rename|clone|deploy|publish)\b/i;
-const enNounHead = /^(?:templates?|examples?|samples?|guides?|lists?|history|histories|logs?|notes?|servers?|clients?|addresses?|queues?|settings?|rules?|prices?|docs?|pages?|reports?|articles?|posts?|books?|items?|records?|entries|fields?|headers?|folders?|formats?|patterns?|types?|styles?|ids?|keys?|names?|titles?|counts?|metrics?|stats?|on|of|about|for|from|in)\b/i;
-const enTransitiveNounVerb = /^(?:email|mail|book|order|update|alert|share|message|dm|ping|change|schedule|commit|patch|copy|move|pull|sync|clean|clear|close|start)\s+(\S+)/i;
-const enPostVerb = /^post\s+(\S+)/i;
-const enDestAction = /^(?:(?:email|mail|copy|move|sync|commit)\b[\s\S]*\b(?:to|into)\b|(?:post|share)\b[\s\S]*\b(?:to|in|into|with)\b|(?:reply|comment)\s+(?:to|on|in|with)\b)/i;
+const enHistoryNounHead = /^(?:history|histories|logs?|notes?|lists?|rules?|settings?|counts?|metrics?|stats?|on|of|about|for|from)\b/i;
+const enContentNounHead = /^(?:templates?|examples?|samples?|guides?|lists?|history|histories|logs?|notes?|servers?|clients?|addresses?|queues?|settings?|rules?|prices?|docs?|pages?|reports?|articles?|posts?|books?|items?|records?|entries|fields?|headers?|folders?|formats?|patterns?|types?|styles?|ids?|keys?|names?|titles?|counts?|metrics?|stats?|on|of|about|for|from|in)\b/i;
+const enHistoryNounVerb = /^(?:update|alert|change|schedule|commit|patch|copy|move|pull|sync|clean|clear|close|start)\s+(\S+)/i;
+const enContentNounVerb = /^(?:email|mail|book|order|post|share|message|dm|ping)\s+(\S+)/i;
+const enDestAction = /^(?:(?:email|mail|copy|move|sync|commit)\s+(?!on\b|of\b|about\b|for\b|from\b)[\s\S]*\b(?:to\s+(?!(?:read|learn|study|watch|review|check|see|know|understand|explore|try|use|compare|browse|find|search|list|inspect|analyze|summarize|explain)\b)|into\b)|(?:post|share)\s+(?!on\b|of\b|about\b|for\b|from\b)[\s\S]*\b(?:to\s+(?!(?:read|learn|study|watch|review|check|see|know|understand|explore|try|use|compare|browse|find|search|list|inspect|analyze|summarize|explain)\b)|in\b|into\b|with\b)|(?:reply|comment)\s+(?:to|on|in|with)\b)/i;
 
 function stripLeadingEnglishAdverbs(clause: string): string {
   const words = clause.trim().split(/\s+/);
@@ -272,10 +273,10 @@ function englishClauseHasExternalAction(rawClause: string): boolean {
   const clause = stripLeadingEnglishAdverbs(rawClause);
   if (!clause) return false;
   if (enStrictActionVerb.test(clause) || enDestAction.test(clause)) return true;
-  const transitive = clause.match(enTransitiveNounVerb);
-  if (transitive?.[1]) return !enNounHead.test(transitive[1]);
-  const posted = clause.match(enPostVerb);
-  if (posted?.[1]) return !enNounHead.test(posted[1]);
+  const histVerb = clause.match(enHistoryNounVerb);
+  if (histVerb?.[1]) return !enHistoryNounHead.test(histVerb[1]);
+  const contentVerb = clause.match(enContentNounVerb);
+  if (contentVerb?.[1]) return !enContentNounHead.test(contentVerb[1]);
   return false;
 }
 
