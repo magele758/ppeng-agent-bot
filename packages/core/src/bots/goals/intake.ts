@@ -158,9 +158,10 @@ const commanderEdits = [
   ['amend_goal', new RegExp('^(?:(?:给|对)\\s*)?' + commanderTarget + '\\s*(?:追加|补充|增加|添加)(?:约束|要求|条件)?\\s*[：:]?\\s*([\\s\\S]+)$', 'i')],
   ['amend_goal', new RegExp('^amend\\s+' + commanderTarget + '\\s+(?:with\\s+)?([\\s\\S]+)$', 'i')],
 ] as const;
-const reorderPair = new RegExp('^(?:先做|先处理|do)\\s*' + commanderTarget + '\\s*[，,]?\\s*(?:再做|再处理|then(?: do)?)\\s*' + commanderTarget + '$', 'i');
-const reorderFront = new RegExp('^(?:(?:把|将)\\s*)?' + commanderTarget + '\\s*(?:排到|放到|移到)(?:最前面|最前|队首|第一位)$', 'i');
-const reorderFrontEn = new RegExp('^move\\s+' + commanderTarget + '\\s+to (?:the )?front$', 'i');
+const reorderPair = new RegExp('^(?:先(?:把|将)?\\s*(?:做|处理|跑|执行|完成)?\\s*|do\\s+)' + commanderTarget + '\\s*(?:做完|完成|处理完|跑完)?\\s*[，,、]?\\s*(?:然后|接着|再|后|then(?:\\s+do)?|before)\\s*(?:把|将)?\\s*(?:做|处理|跑|执行|完成)?\\s*' + commanderTarget + '\\s*(?:做完|完成|处理完|跑完)?$', 'i');
+const reorderBefore = new RegExp('^(?:(?:把|将)\\s*)?' + commanderTarget + '\\s*(?:排到|放到|移到|调到)\\s*' + commanderTarget + '\\s*(?:前面|之前)$', 'i');
+const reorderFront = new RegExp('^(?:(?:把|将)\\s*)?' + commanderTarget + '\\s*(?:(?:排到|放到|移到|调到|提至)(?:最前面|最前|队首|第一位|顶部)|置顶)$', 'i');
+const reorderFrontEn = new RegExp('^(?:move|put)\\s+' + commanderTarget + '\\s+to (?:the )?(?:front|top)$', 'i');
 const stackQuery = /^(?:(?:看看?|看下|查看|列出|显示)\s*)?(?:当前)?(?:任务栈|任务列表)[？?]?$/;
 const commanderControl = /^(取消|暂停|先停|继续|恢复|cancel\b|pause\b|resume\b)\s*/i;
 const exactCommanderTarget = new RegExp('^' + commanderTarget + '$', 'i');
@@ -175,7 +176,7 @@ function commanderEdit(text: string): CommanderGoalIntent | undefined {
 }
 
 function commanderReorder(text: string): CommanderGoalIntent | undefined {
-  const pair = text.match(reorderPair);
+  const pair = text.match(reorderPair) ?? text.match(reorderBefore);
   if (pair) return { kind: 'reorder', ordered: [pair[1]!, pair[2]!], text };
   const front = text.match(reorderFront) ?? text.match(reorderFrontEn);
   if (front) return { kind: 'reorder', ordered: [front[1]!], text };
@@ -200,7 +201,9 @@ function commanderControlOrQuery(text: string): CommanderGoalIntent | undefined 
 }
 
 function commanderClause(raw: string): CommanderGoalIntent | undefined {
-  const text = raw.trim().replace(/^(?:(?:请|please\s+|另外|顺便|also\s+)\s*)+/i, '');
+  const explicit = raw.match(targetPattern);
+  const body = (explicit ? raw.slice(explicit[0].length) : raw).trim();
+  const text = body.replace(/^(?:(?:请|please\s+|另外|顺便|also\s+)\s*)+/i, '');
   const command = text.replace(/[。.!！]+$/, '').trim();
   if (stackQuery.test(command)) return { kind: 'query', text };
   return commanderEdit(text) ?? commanderReorder(command) ?? commanderControlOrQuery(command);

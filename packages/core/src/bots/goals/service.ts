@@ -412,6 +412,7 @@ export class BotGoalService {
   if(this.lateReport(s,goal,result))return {goal,stopped:true};
   if(beforeReplacement(goal,execution)) {
    if (result.wait) { goal.wait=result.wait;goal.draining=true; }
+   else if (!goal.wait) { goal.blockedReason=undefined; }
    this.event(s,'replaced_result',goal,result.summary);
    return {goal,stopped:true};
   }
@@ -512,7 +513,7 @@ export class BotGoalService {
  });}
  recoverInterruptedExecution(botId: string, executionId: string): BotGoal | undefined {
   return mutateGoalSnapshot(this.store, botId, state => {
-   const execution = state.executions.find(item => item.id === executionId && item.status === 'running');
+   const execution = state.executions.find(item => item.id === executionId && (item.status === 'running' || isDetachedCommanderExecution(item)));
    if (!execution) return undefined;
    return this.recoverExecution(state, execution);
   });
@@ -521,13 +522,27 @@ export class BotGoalService {
   const goal = state.goals.find(item => item.id === execution.goalId && this.visible(item));
   if (!goal) return undefined;
   const detached = isDetachedCommanderExecution(execution);
+  const superseded = detached || beforeReplacement(goal, execution);
   const wasActive = this.interruptExecution(execution, goal);
   if (wasActive) {
-   this.applyInterruptedStatus(goal, execution.safeToRetry);
-   if (detached && goal.wait) goal.draining = true;
+   if (superseded) {
+    this.releaseSupersededGoal(goal);
+   } else {
+    this.applyInterruptedStatus(goal, execution.safeToRetry);
+   }
   }
   this.event(state, 'recovered', goal);
   return goal;
+ }
+ private releaseSupersededGoal(goal: BotGoal): void {
+  if (terminal.has(goal.status) || goal.status === 'paused') {
+   if (goal.wait) goal.draining = true;
+   return;
+  }
+  goal.status = 'queued';
+  goal.resumeRequested = true;
+  goal.draining = Boolean(goal.wait);
+  goal.blockedReason = goal.wait ? 'Previous external execution must stop before the replacement starts' : undefined;
  }
  private applyInterruptedStatus(goal: BotGoal, safeToRetry: boolean): void {
   if (terminal.has(goal.status) || goal.status === 'paused') return;

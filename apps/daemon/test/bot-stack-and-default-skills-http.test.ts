@@ -49,7 +49,11 @@ async function serve(t: test.TestContext, runtime: RawAgentRuntime, routes: Retu
   const server: Server = createServer((request, response) => {
     void router.dispatch(request, response, new URL(request.url ?? '/', 'http://localhost')).then(found => {
       if (!found) { response.statusCode = 404; response.end(); }
-    }).catch(error => { response.statusCode = 400; response.end(JSON.stringify({ error: String(error) })); });
+    }).catch(error => {
+      const code = (error as { statusCode?: number; code?: string })?.statusCode ?? ((error as { name?: string })?.name === 'ConflictError' ? 409 : 400);
+      response.statusCode = code;
+      response.end(JSON.stringify({ error: String(error) }));
+    });
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => { server.close(); });
@@ -209,4 +213,29 @@ test('Bot skills PATCH saves default-loaded skills, preloads them per Bot, and r
   assert.equal(dropped.status, 200);
   assert.deepEqual(readBotSkillSelection(runtime.store, botA.id), { mode: 'selected', ids: ['open-note'] });
   assert.equal((await ask(wired, botA.canonicalSessionId)).includes(BRO_BODY), false);
+
+  // Catalog reports preloaded: true for saved pins in production RawAgentRuntime (Defect 8),
+  // concurrent PATCH with identical revision allows only one winner (Defect 4),
+  // and invisible revoked pins are stripped from GET policy so subsequent saves succeed (Defect 5).
+  const beforeRace = await read(botA.id);
+  const [raceA, raceB] = await Promise.all([
+    patch(url(botA.id), { revision: beforeRace.revision, policy: { mode: 'all', ids: [], preloadIds: ['bro'] } }),
+    patch(url(botA.id), { revision: beforeRace.revision, policy: { mode: 'all', ids: [], preloadIds: ['open-note'] } })
+  ]);
+  assert.deepEqual([raceA.status, raceB.status].sort((a, b) => a - b), [200, 409]);
+
+  const afterRace = (await fetch(url(botA.id))).json() as Promise<{ skills: Array<{ id: string; preloaded?: boolean }>; policy: { preloadIds?: string[] }; revision: string; ignoredPreloadIds?: string[] }>;
+  const raceView = await afterRace;
+  const winnerId = raceView.policy.preloadIds?.[0];
+  assert.ok(winnerId === 'bro' || winnerId === 'open-note');
+  assert.equal(raceView.skills.find(s => s.id === winnerId)?.preloaded, true);
+
+  // Inject a dead/revoked pin directly in storage and verify GET filters it out so saving another pin succeeds.
+  runtime.store.setDaemonControl(`bot_skill_selection:${botA.id}`, { mode: 'all', ids: [], preloadIds: ['bro', 'revoked-ghost-skill'] });
+  const afterRevoke = await (await fetch(url(botA.id))).json() as { policy: { mode: string; ids: string[]; preloadIds?: string[] }; ignoredPreloadIds?: string[]; revision: string };
+  assert.deepEqual(afterRevoke.policy.preloadIds, ['bro']);
+  assert.deepEqual(afterRevoke.ignoredPreloadIds, ['revoked-ghost-skill']);
+  const saveAfterRevoke = await patch(url(botA.id), { revision: afterRevoke.revision, policy: { mode: 'all', ids: [], preloadIds: [...(afterRevoke.policy.preloadIds ?? []), 'open-note'] } });
+  assert.equal(saveAfterRevoke.status, 200);
+  assert.deepEqual(readBotSkillSelection(runtime.store, botA.id).preloadIds, ['bro', 'open-note']);
 });

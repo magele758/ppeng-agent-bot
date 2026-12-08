@@ -206,3 +206,38 @@ test('goal_stack mutations and listing require the current canonical Bot session
   assert.equal(f.read(first.id).status, 'queued');
   assert.equal(f.read(first.id).constraints.at(-1), 'Preserve the output format');
 });
+
+test('explicit unknown alias overrides composer [goal:id] prefix and natural Chinese reorder creates no extra goal [AC:bot-commander-task-stack#AC-4] [AC:bot-commander-task-stack#AC-5]', async t => {
+  const f = fixture(t);
+  const first = f.create('First objective');
+  const second = f.create('Second objective');
+  await f.intake(`[goal:${first.id}] 取消 g99`);
+  assert.equal(f.read(first.id).status, 'queued');
+  assert.equal(f.read(second.id).status, 'queued');
+  assert.match(JSON.stringify(f.store.listUnclaimedInbox(f.parent.id)), /ambiguous goal reference/);
+
+  await f.intake('先把 g2 做完，再做 g1');
+  assert.equal(f.list().length, 2);
+  assert.deepEqual(f.list().map(goal => goal.id), [second.id, first.id]);
+});
+
+test('detached commander execution lease expiry releases replacement goal as queued instead of blocked [AC:bot-commander-task-stack#AC-2] [AC:bot-commander-task-stack#AC-3]', async t => {
+  const f = fixture(t);
+  const first = f.create('Original canonical task');
+  const execution = f.bind(first, f.parent);
+  await f.intake('把 g1 改成 Replacement canonical task');
+  assert.equal(f.cancelled.length, 0);
+  const afterReplace = f.read(first.id);
+  assert.equal(afterReplace.status, 'queued');
+  assert.equal(afterReplace.draining, true);
+  // Simulate detached execution lease expiring via scheduler recover() before canonical turn finishes.
+  const expiredService = new BotGoalService(f.store, () => execution.leaseUntil + 1000, f.parent.id);
+  expiredService.recover('bot');
+  const recovered = f.read(first.id);
+  assert.equal(recovered.status, 'queued');
+  assert.equal(recovered.draining, false);
+  assert.equal(recovered.blockedReason, undefined);
+  const claimed = f.service.claim('bot', first.id, { strategy: 'direct' });
+  assert.ok(claimed);
+  assert.equal(claimed.goalRevision, recovered.revision);
+});

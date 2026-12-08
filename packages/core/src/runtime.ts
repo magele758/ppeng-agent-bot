@@ -784,6 +784,7 @@ export class RawAgentRuntime {
     });
     this.skillManagement = new SkillManagementService({
       stateDir: this.stateDir, captures: this.skillCaptures,
+      settingsStore: this.store,
       listSkills: () => this.promptBuilder.allSkills(),
       getBotId: id => { const bot = this.store.getSession(id)?.metadata?.botId; return typeof bot === 'string' ? bot : undefined; },
       validateSharing: (owner, ids) => { if ([owner,...ids].some(id => !this.store.getBot(id))) throw new Error('Unknown Bot in sharing scope'); },

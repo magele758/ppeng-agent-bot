@@ -634,6 +634,7 @@ export function createSkillManageTool(
               : 20;
           const catalog = (await service.catalog(ctx.session.id))
             .filter((s) =>
+              (!s.disableModelInvocation || s.preloaded) &&
               (s.name + " " + s.description).toLowerCase().includes(query),
             )
             .sort(

@@ -32,19 +32,29 @@ interface PreloadedPiece {
   truncated: boolean;
 }
 
-function collectPreloadedPieces(skills: readonly SkillSpec[]): PreloadedPiece[] {
+function collectPreloadedPieces(skills: readonly SkillSpec[]): { pieces: PreloadedPiece[]; budgetIgnoredIds: string[] } {
   const pieces: PreloadedPiece[] = [];
+  const budgetIgnoredIds: string[] = [];
   let used = 0;
-  for (const skill of skills) {
-    const budget = Math.min(BOT_PRELOAD_SKILL_CHAR_CAP, BOT_PRELOAD_TOTAL_CHAR_CAP - used);
-    if (budget <= 0) break;
+  for (let index = 0; index < skills.length; index++) {
+    const skill = skills[index]!;
+    const remaining = BOT_PRELOAD_TOTAL_CHAR_CAP - used;
+    const share = Math.floor(remaining / (skills.length - index));
+    const budget = Math.min(BOT_PRELOAD_SKILL_CHAR_CAP, remaining, share);
+    if (budget <= 0) {
+      budgetIgnoredIds.push(skill.id);
+      continue;
+    }
     const disclosed = discloseSkillBody(skill.content ?? '', { maxChars: budget });
     const body = disclosed.disclosed;
-    if (!body) continue;
+    if (!body) {
+      budgetIgnoredIds.push(skill.id);
+      continue;
+    }
     used += body.length;
     pieces.push({ skill, body, truncated: disclosed.truncated });
   }
-  return pieces;
+  return { pieces, budgetIgnoredIds };
 }
 
 function renderPreloadAppendix(blocks: string[]): string {
@@ -90,12 +100,13 @@ export async function buildBotDefaultSkillsAppendix(
   const allowed = host.promptBuilder.getAllowedSkills(session.id);
   const { active, ignoredIds } = effectiveBotPreloadSkills(skills, selection, allowed);
   if (active.length === 0) return emptyPreload(ignoredIds);
-  const pieces = collectPreloadedPieces(active);
-  if (pieces.length === 0) return emptyPreload(ignoredIds);
+  const { pieces, budgetIgnoredIds } = collectPreloadedPieces(active);
+  const allIgnoredIds = [...ignoredIds, ...budgetIgnoredIds];
+  if (pieces.length === 0) return emptyPreload(allIgnoredIds);
   for (const piece of pieces) recordPreloadedSkill(host, session, piece);
   return {
     appendix: renderPreloadAppendix(pieces.map((piece) => `### ${piece.skill.name} (${piece.skill.id})\n${piece.body}`)),
     loadedIds: pieces.map((piece) => piece.skill.id),
-    ignoredIds
+    ignoredIds: allIgnoredIds
   };
 }

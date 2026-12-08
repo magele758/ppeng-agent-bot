@@ -340,3 +340,52 @@ test('bots without preload and ordinary sessions add no skill text or traces [AC
   assert.equal(rec.events.length, 0);
   assert.equal(scanned, false);
 });
+
+test('skill_manage list hides unpinned manual-only skills and 3 large pinned skills share budget without silent drop [AC:bot-default-skills#AC-1] [AC:bot-default-skills#AC-2]', async t => {
+  const { buildBotDefaultSkillsAppendix } = await import('../dist/skills/bot-preload.js');
+  const { botSkillSelectionKey } = await import('../dist/skills/bot-selection.js');
+  const fx = await openRuntime(t);
+  const manageTool = fx.runtime.tools.find((tool) => tool.name === 'skill_manage');
+  assert.ok(manageTool);
+  const sessA = fx.runtime.store.getSession(fx.a.canonicalSessionId);
+
+  const unpinnedList = JSON.parse((await manageTool.execute({ session: sessA }, { action: 'list', query: 'bro' })).content);
+  assert.equal(unpinnedList.skills.some((s) => s.id === 'bro'), false);
+
+  const longBody = (tag) => `${tag} `.repeat(2000);
+  const bigSkills = ['big-a', 'big-b', 'big-c'].map((id) => ({
+    id,
+    name: id,
+    description: `Large skill ${id}`,
+    content: longBody(id),
+    source: 'agents'
+  }));
+  fx.runtime.store.setDaemonControl(botSkillSelectionKey(fx.a.id), {
+    mode: 'all',
+    ids: [],
+    preloadIds: ['bro', 'big-a', 'big-b', 'big-c']
+  });
+  const pinnedList = JSON.parse((await manageTool.execute({ session: sessA }, { action: 'list', query: 'bro' })).content);
+  assert.equal(pinnedList.skills.some((s) => s.id === 'bro'), true);
+
+  const rec = recorder();
+  const fakePromptBuilder = {
+    skillsForSession: async () => bigSkills,
+    getAllowedSkills: () => undefined
+  };
+  fx.runtime.store.setDaemonControl(botSkillSelectionKey(fx.a.id), {
+    mode: 'all',
+    ids: [],
+    preloadIds: ['big-a', 'big-b', 'big-c']
+  });
+  const res = await buildBotDefaultSkillsAppendix(
+    { store: fx.runtime.store, promptBuilder: fakePromptBuilder, emitTrace: rec.emitTrace },
+    sessA
+  );
+  assert.deepEqual(res.loadedIds, ['big-a', 'big-b', 'big-c']);
+  assert.deepEqual(res.ignoredIds, []);
+  assert.equal(res.appendix.includes('### big-a (big-a)'), true);
+  assert.equal(res.appendix.includes('### big-b (big-b)'), true);
+  assert.equal(res.appendix.includes('### big-c (big-c)'), true);
+  assert.equal(rec.events.filter((e) => e.kind === 'skill_load' && e.payload?.reason === 'bot_preload').length, 3);
+});
