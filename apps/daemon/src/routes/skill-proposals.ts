@@ -98,14 +98,16 @@ export function skillProposalRoutes(runtime: RawAgentRuntime): RouteSpec[] {
   const persistedPolicyState = (id: string) => {
     const sid = botSession(id);
     const legacy = runtime.listSessions().filter(s=>s.id===sid||(s.metadata?.botId===id&&s.metadata?.canonicalBotChat===true)).map(s=>[s.id,s.metadata?.allowedSkills??null]);
-    return JSON.stringify([readSelectionVersion(id),readBotSkillSelection(runtime.store,id),legacy,runtime.promptBuilder.getAllowedSkills(sid)??null]);
+    return JSON.stringify([sid,readSelectionVersion(id),readBotSkillSelection(runtime.store,id),legacy,runtime.promptBuilder.getAllowedSkills(sid)??null]);
   };
   const catalogState = async (id: string) => {
-    const sid = botSession(id);
-    const skills = await runtime.skillManagement.catalog(sid);
+    const initialSid = botSession(id);
+    const skills = await runtime.skillManagement.catalog(initialSid);
     const blockedBySkill = await Promise.all(skills.map(s => blockedBots(s.name, s.sharedBotIds ?? [], s.id)));
-    // Derive enabled, preloaded, policy, ignoredPreloadIds, and revision in a single synchronous turn
-    // with zero awaits in between, so overlapping PATCHes never skew policy, skills[].enabled, or revision.
+    // Re-resolve the canonical session ID and derive enabled, preloaded, policy, ignoredPreloadIds,
+    // and revision in a single synchronous turn after all awaits, so overlapping PATCHes or canonical
+    // chat recreation can never skew policy, skills[].enabled, or revision.
+    const sid = botSession(id);
     const session = runtime.store.getSession(sid);
     const profile = session ? runProfileFromSession(session) : undefined;
     const allowed = runtime.promptBuilder.getAllowedSkills(sid);
