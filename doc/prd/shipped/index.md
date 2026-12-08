@@ -2,7 +2,7 @@
 
 # 已经开发的功能
 
-已实现 497 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
+已实现 498 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
 
 ## a2ui（1）
 
@@ -93,7 +93,7 @@
 
 - `bombadil-bot-stability` Bot 切换稳定性探索
 
-## bot（147）
+## bot（148）
 
 需求正文见 [bot](bot.md)。
 
@@ -155,6 +155,7 @@
 - `bot-goal-nested-approval` 目标子任务的待批准出现在主对话
 - `bot-goal-only-when-needed` Bot 只在必须时才为目标再开子任务
 - `bot-goal-result-return` 子执行结果回到原目标并收口
+- `bot-goal-review-continuation-guard` Bot 目标轮内续跑防复读、跨话题隔离与只读检索免挂后台任务
 - `bot-goals-panel-rules` 目标与进展只展示同时在做的多件事
 - `bot-goals-panel-threshold` 目标与进展少于两个目标时不展示
 - `bot-group-cleanup` 删除分组时可一并删除 Bot

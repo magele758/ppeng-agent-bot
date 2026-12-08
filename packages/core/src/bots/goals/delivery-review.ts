@@ -21,6 +21,24 @@ function checkedRows(value:unknown, packet:CompletionEvidence): CriterionReview[
  if (ordered.every(valid)) return ordered.map(({index,status,refs})=>({index,status,refs:[...new Set(refs)]}));
 }
 
+const CLOSED_INSTRUCTION_STATUSES = new Set(['fulfilled', 'superseded', 'blocked']);
+
+function instructionsClosed(raw: Row, packet: CompletionEvidence): boolean {
+ if (!packet.userInstructions.length) return true;
+ const rows = Array.isArray(raw.instructionResults) ? raw.instructionResults : [];
+ return packet.userInstructions.every(instruction => {
+  const hits = rows.filter(row => record(row) && row.id === instruction.id);
+  return hits.length === 1
+   && CLOSED_INSTRUCTION_STATUSES.has(String(hits[0]!.status))
+   && typeof hits[0]!.reason === 'string' && hits[0]!.reason.trim().length > 0;
+ });
+}
+
+function blockedRecovery(raw:Row, packet:CompletionEvidence, original:GoalReport, blocked:boolean):string|undefined {
+ if (!blocked || raw.proposal || !text(raw.recovery)) return;
+ if (packet.userInstructions.length && (original.correctionNeeded!==false || !instructionsClosed(raw, packet))) return;
+ return raw.recovery;
+}
 function planFor(value:unknown, rows:CriterionReview[], unitCost?:number) {
  if (!record(value) || !Number.isSafeInteger(value.criterion)) return;
  const criterion=Number(value.criterion);
@@ -42,8 +60,8 @@ export function reviewDelivery(raw:unknown,packet:CompletionEvidence,goal:BotGoa
  if (original.kind==='candidate_completed') return {...original,verified:false};
  // A later owner instruction may require a separate live action even if a criterion is blocked.
  const blocked=unresolved.every(row=>row.status==='blocked' && row.refs.length>0);
- if (blocked && !raw.proposal && text(raw.recovery) && !packet.userInstructions.length)
-   return {...original,kind:'blocked',nextStep:raw.recovery,advanced:false};
+ const recovery=blockedRecovery(raw,packet,original,blocked);
+ if (recovery) return {...original,kind:'blocked',nextStep:recovery,advanced:false};
  const plan=planFor(raw.proposal,rows,unitCost);
  if (!plan) return original;
  const facts=packet.observations.map(item=>JSON.stringify([item.name,item.input,item.ok,item.content]));
