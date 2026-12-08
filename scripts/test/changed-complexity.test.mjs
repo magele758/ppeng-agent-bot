@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createTempDir } from './helpers/create-temp-dir.mjs';
 import { spawnSync } from 'node:child_process';
 import {
   changedLineSet,
@@ -34,8 +34,8 @@ test('a touched function over 30 fails and an untouched one does not [AC:ci-fast
   assert.match(readFileSync('scripts/ci/quick-gate.mjs', 'utf8'), /changed-complexity\.mjs/);
 });
 
-test('a merge commit ignores complex functions that arrived from the base branch [AC:ci-fast-and-bihourly-gates#AC-9]', () => {
-  const root = mkdtempSync(join(tmpdir(), 'complexity-'));
+test('a merge commit ignores complex functions that arrived from the base branch [AC:ci-fast-and-bihourly-gates#AC-9]', (t) => {
+  const root = createTempDir(t, 'complexity-');
   git(root, ['init', '-b', 'main']);
   git(root, ['config', 'user.email', 'ci@example.com']);
   git(root, ['config', 'user.name', 'ci']);
@@ -115,8 +115,8 @@ test('overComplexTouched catches multiline JSX return edits without blaming oute
   );
 });
 
-test('web-console quick gate fails a touched complexity-6 function and growing baseline debt', () => {
-  const root = mkdtempSync(join(tmpdir(), 'complexity-console-'));
+test('web-console quick gate fails a touched complexity-6 function and growing baseline debt', (t) => {
+  const root = createTempDir(t, 'complexity-console-');
   git(root, ['init', '-b', 'main']);
   git(root, ['config', 'user.email', 'ci@example.com']);
   git(root, ['config', 'user.name', 'ci']);

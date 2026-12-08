@@ -1,17 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import { createBot } from '../dist/bots/index.js';
 import { createChatSession } from '../dist/runtime/session-facade.js';
 import { BotRoomService } from '../dist/rooms/index.js';
 import { rateLimitDecision } from '../dist/rooms/anti-storm.js';
 
-function fixture() {
-  const dir = mkdtempSync(join(tmpdir(), 'wave-room-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+function fixture(t) {
+  const store = new SqliteStateStore(':memory:');
+  t.after(() => { try { store.db.close(); } catch { /* already closed */ } });
   const facade = { store, runImageRetention: async () => {}, wakeAllAutonomousSessions: () => {}, wakeAgentSessions: () => {} };
   const bots = ['Alpha', 'Beta', 'Gamma', 'Delta'].map(name => createBot(facade, { name }));
   const principal = { userId: 'owner', tenantId: 'team' };
@@ -38,8 +35,8 @@ function replyKeys(store, roomId) {
   return store.db.prepare("SELECT idem_key FROM bot_room_messages WHERE room_id=? AND idem_key LIKE 'reply:%'").all(roomId).map(row => row.idem_key);
 }
 
-test('selected members appear in completion order and a large unnamed room stays sparse [AC:bot-room-wave-dispatch#AC-1] [AC:bot-rooms#AC-2]', async () => {
-  const f = fixture();
+test('selected members appear in completion order and a large unnamed room stays sparse [AC:bot-room-wave-dispatch#AC-1] [AC:bot-rooms#AC-2]', async (t) => {
+  const f = fixture(t);
   const [alpha, beta, gamma, delta] = f.bots;
   const room = f.rooms.create(f.principal, { title: 'Wave', botIds: f.bots.map(bot => bot.id), hostBotId: alpha.id, maxBotTurns: 8 });
   let active = 0;
@@ -67,8 +64,8 @@ test('selected members appear in completion order and a large unnamed room stays
   assert.ok(!f.runs.includes(gamma.id) && !f.runs.includes(delta.id));
 });
 
-test('a member posts once, and the host may summarize after the others [AC:bot-room-wave-dispatch#AC-2] [AC:bot-rooms#AC-2]', async () => {
-  const f = fixture();
+test('a member posts once, and the host may summarize after the others [AC:bot-room-wave-dispatch#AC-2] [AC:bot-rooms#AC-2]', async (t) => {
+  const f = fixture(t);
   const [alpha, beta] = f.bots;
   const room = f.rooms.create(f.principal, { title: 'Once', botIds: [alpha.id, beta.id], hostBotId: alpha.id, maxBotTurns: 8 });
   const sent = f.rooms.send(f.principal, room.id, { text: 'again', mentions: [alpha.id, beta.id] });
@@ -111,8 +108,8 @@ test('a member posts once, and the host may summarize after the others [AC:bot-r
   assert.equal(f.runs.filter(id => id === beta.id).length, 1);
 });
 
-test('stopping the room drops replies that have not appeared, and unconfirmed work stays unchecked [AC:bot-room-wave-dispatch#AC-3] [AC:bot-rooms#AC-2]', async () => {
-  const f = fixture();
+test('stopping the room drops replies that have not appeared, and unconfirmed work stays unchecked [AC:bot-room-wave-dispatch#AC-3] [AC:bot-rooms#AC-2]', async (t) => {
+  const f = fixture(t);
   const [alpha, beta] = f.bots;
   const room = f.rooms.create(f.principal, { title: 'Stop', botIds: [alpha.id, beta.id], hostBotId: alpha.id, maxBotTurns: 8 });
   const started = [];
@@ -149,8 +146,8 @@ test('stopping the room drops replies that have not appeared, and unconfirmed wo
   assert.equal(botPosts(f.rooms, f.principal, room.id).some(message => message.text.includes('unchecked')), false);
 });
 
-test('one member failing or leaving for private chat does not drop the other replies [AC:bot-room-wave-dispatch#AC-4]', async () => {
-  const f = fixture();
+test('one member failing or leaving for private chat does not drop the other replies [AC:bot-room-wave-dispatch#AC-4]', async (t) => {
+  const f = fixture(t);
   const [alpha, beta] = f.bots;
   const room = f.rooms.create(f.principal, { title: 'Partial', botIds: [alpha.id, beta.id], hostBotId: alpha.id, maxBotTurns: 8 });
   f.host.runSession = async id => {
@@ -190,8 +187,8 @@ test('one member failing or leaving for private chat does not drop the other rep
   assert.notEqual(handed.status, 'waiting_approval');
 });
 
-test('a host list drops outsiders and anyone past the cap, and says why [AC:bot-room-wave-dispatch#AC-5]', async () => {
-  const f = fixture();
+test('a host list drops outsiders and anyone past the cap, and says why [AC:bot-room-wave-dispatch#AC-5]', async (t) => {
+  const f = fixture(t);
   const [alpha, beta, gamma] = f.bots;
   f.rooms.writeSettings({ maxWaveSpeakers: 2 });
   const room = f.rooms.create(f.principal, { title: 'Drop', botIds: [alpha.id, beta.id, gamma.id], hostBotId: alpha.id, maxBotTurns: 8 });
@@ -212,8 +209,8 @@ test('a host list drops outsiders and anyone past the cap, and says why [AC:bot-
   assert.match(notice, new RegExp(gamma.id));
 });
 
-test('a saved per-minute reply cap pauses further speakers and still accepts messages [AC:bot-room-wave-dispatch#AC-6]', async () => {
-  const f = fixture();
+test('a saved per-minute reply cap pauses further speakers and still accepts messages [AC:bot-room-wave-dispatch#AC-6]', async (t) => {
+  const f = fixture(t);
   const [alpha, beta] = f.bots;
   f.rooms.writeSettings({ maxRepliesPerMinute: 1 });
   const room = f.rooms.create(f.principal, { title: 'Storm', botIds: [alpha.id, beta.id], hostBotId: alpha.id, maxBotTurns: 8 });
@@ -232,8 +229,8 @@ test('a saved per-minute reply cap pauses further speakers and still accepts mes
   assert.equal(later.allow, true);
 });
 
-test('a short substantive reply is still posted [AC:bot-room-wave-dispatch#AC-7]', async () => {
-  const f = fixture();
+test('a short substantive reply is still posted [AC:bot-room-wave-dispatch#AC-7]', async (t) => {
+  const f = fixture(t);
   const [alpha, beta] = f.bots;
   const room = f.rooms.create(f.principal, { title: 'Short', botIds: [alpha.id, beta.id], hostBotId: alpha.id });
   f.host.runSession = async id => {
@@ -245,8 +242,8 @@ test('a short substantive reply is still posted [AC:bot-room-wave-dispatch#AC-7]
   assert.equal(botPosts(f.rooms, f.principal, room.id).some(message => message.text === '是'), true);
 });
 
-test('task collaboration persists and starts one owner with explicit mention boundary [AC:room-task-collaboration#AC-1]', async () => {
-  const f = fixture();
+test('task collaboration persists and starts one owner with explicit mention boundary [AC:room-task-collaboration#AC-1]', async (t) => {
+  const f = fixture(t);
   const [alpha, beta] = f.bots;
   const room = f.rooms.create(f.principal, { title: 'Tasks', botIds: f.bots.map(bot => bot.id), hostBotId: alpha.id });
   f.rooms.patch(f.principal, room.id, { replyMode: 'task-collaboration' });
@@ -259,8 +256,8 @@ test('task collaboration persists and starts one owner with explicit mention bou
   assert.deepEqual(f.rooms.send(f.principal, room.id, { text: '@outsider please' }).turn.botIds, []);
 });
 
-test('task collaboration requires scoped assignments and retains evidence for owner close [AC:room-task-collaboration#AC-2] [AC:room-task-collaboration#AC-3]', async () => {
-  const f = fixture();
+test('task collaboration requires scoped assignments and retains evidence for owner close [AC:room-task-collaboration#AC-2] [AC:room-task-collaboration#AC-3]', async (t) => {
+  const f = fixture(t);
   const [alpha, beta, gamma] = f.bots;
   const room = f.rooms.create(f.principal, { title: 'Tasks', botIds: f.bots.map(bot => bot.id), hostBotId: alpha.id });
   f.rooms.patch(f.principal, room.id, { replyMode: 'task-collaboration' });
@@ -299,8 +296,8 @@ test('task collaboration requires scoped assignments and retains evidence for ow
   assert.match(board.tasks[0].summary, /evidence:/);
 });
 
-test('unreviewed and cancelled collaboration never claims completion or accepts late results [AC:room-task-collaboration#AC-3]', async () => {
-  const f = fixture();
+test('unreviewed and cancelled collaboration never claims completion or accepts late results [AC:room-task-collaboration#AC-3]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Tasks', botIds: f.bots.map(bot => bot.id) });
   f.rooms.patch(f.principal, room.id, { replyMode: 'task-collaboration' });
   const sent = f.rooms.send(f.principal, room.id, { text: 'Unverified answer' });
@@ -326,8 +323,8 @@ test('unreviewed and cancelled collaboration never claims completion or accepts 
   assert.ok(!f.rooms.messages(f.principal, room.id).messages.some(m => m.text === 'late evidence'));
 });
 
-test('solo owner publishes delivery before explicit evidence verification and retains final receipt [AC:room-task-collaboration#AC-3]', async () => {
-  const f = fixture();
+test('solo owner publishes delivery before explicit evidence verification and retains final receipt [AC:room-task-collaboration#AC-3]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Solo', botIds: f.bots.map(bot => bot.id) });
   f.rooms.patch(f.principal, room.id, { replyMode: 'task-collaboration' });
   let passes = 0;
@@ -350,8 +347,8 @@ test('solo owner publishes delivery before explicit evidence verification and re
   assert.equal(goal.evidenceMessageIds.length, 1);
 });
 
-test('removing a collaborator preserves cancelled task and rejects completion [AC:room-task-collaboration#AC-2] [AC:room-task-collaboration#AC-3]', async () => {
-  const f = fixture();
+test('removing a collaborator preserves cancelled task and rejects completion [AC:room-task-collaboration#AC-2] [AC:room-task-collaboration#AC-3]', async (t) => {
+  const f = fixture(t);
   const [owner, peer] = f.bots;
   const room = f.rooms.create(f.principal, { title: 'Member leaves', botIds: f.bots.map(bot => bot.id) });
   f.rooms.patch(f.principal, room.id, { replyMode: 'task-collaboration' });
@@ -375,8 +372,8 @@ test('removing a collaborator preserves cancelled task and rejects completion [A
   assert.equal(board.goal.status, 'paused');
 });
 
-test('owner removal cancels running execution and wrap cannot exceed one-turn budget [AC:room-task-collaboration#AC-3]', async () => {
-  const f = fixture();
+test('owner removal cancels running execution and wrap cannot exceed one-turn budget [AC:room-task-collaboration#AC-3]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Budget', botIds: f.bots.map(bot => bot.id), maxBotTurns: 1 });
   f.rooms.patch(f.principal, room.id, { replyMode: 'task-collaboration' });
   f.host.runSession = async id => {
@@ -401,8 +398,8 @@ test('owner removal cancels running execution and wrap cannot exceed one-turn bu
   assert.equal(f.rooms.turns(f.principal, room.id).at(-1).collaboration.goal.status, 'cancelled');
 });
 
-test('room contexts inherit unlimited fallback without changing the room turn budget [AC:unlimited-execution-steps#AC-1]', async () => {
-  const f = fixture();
+test('room contexts inherit unlimited fallback without changing the room turn budget [AC:unlimited-execution-steps#AC-1]', async (t) => {
+  const f = fixture(t);
   try {
     for (const bot of f.bots) {
       const metadata = { ...f.store.getSession(bot.canonicalSessionId).metadata };

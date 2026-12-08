@@ -1,8 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { tmpdir } from 'node:os';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
 import {
   closeReasonForEvent,
   createGoalRecord,
@@ -54,9 +51,8 @@ test('closeReasonForEvent', () => {
 });
 
 test('GoalStore persist + commitTransition', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'goal-store-'));
+  const sqlite = new SqliteStateStore(':memory:');
   try {
-    const sqlite = new SqliteStateStore(join(dir, 'runtime.sqlite'));
     const store = new GoalStore(sqlite.db);
     const rec = createGoalRecord({
       sessionId: 's1',
@@ -73,8 +69,7 @@ test('GoalStore persist + commitTransition', () => {
     assert.equal(replied.status, 'active');
     const done = store.commitTransition(replied, 'met');
     assert.equal(done.status, 'achieved');
-    sqlite.db.close();
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    sqlite.db.close();
   }
 });

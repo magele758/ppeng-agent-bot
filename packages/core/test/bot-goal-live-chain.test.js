@@ -1,8 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import { BotGoalService } from '../dist/bots/goals/service.js';
 import { classifyGoalIntents } from '../dist/bots/goals/intake.js';
@@ -10,9 +7,8 @@ import { announceGoalState, createGoalCheckpointTool, judgeChildCompletion } fro
 import { filterToolsForSession } from '../dist/turn/resolve-turn-tools.js';
 
 function fixture(t) {
- const dir=mkdtempSync(join(tmpdir(),'goal-chain-'));
- const store=new SqliteStateStore(join(dir,'db'));
- t.after(()=>{store.db.close();rmSync(dir,{recursive:true,force:true});});
+ const store=new SqliteStateStore(':memory:');
+ t.after(()=>{store.db.close();});
  const parent=store.createSession({title:'Bot',mode:'chat',agentId:'general',metadata:{canonicalBotChat:true,botId:'b',userId:'alice'}});
  const service=new BotGoalService(store,Date.now,parent.id);
  const goal=service.create({botId:'b',sessionId:parent.id,title:'Write',objective:'Create result using an independent subtask and verify it'});

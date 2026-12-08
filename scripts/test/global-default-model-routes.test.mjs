@@ -1,9 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from './helpers/create-temp-dir.mjs';
 import { RawAgentRuntime, ANONYMOUS_AUTH, resolveBotPrincipal, readModelCatalog, upsertProvider } from '@ppeng/agent-core';
 import { modelProviderRoutes } from '../../apps/daemon/dist/routes/model-providers.js';
 import { sessionsRoutes } from '../../apps/daemon/dist/routes/sessions.js';
@@ -17,7 +16,7 @@ async function call(rt, routes, method, pattern, body = {}, params = {}) {
   return output;
 }
 
-test('HTTP global default hot switches outgoing requests and rejects stale selections atomically [AC:global-default-model-clarity#AC-2] [AC:global-default-model-clarity#AC-3] [AC:global-default-model-clarity#AC-6]', async () => {
+test('HTTP global default hot switches outgoing requests and rejects stale selections atomically [AC:global-default-model-clarity#AC-2] [AC:global-default-model-clarity#AC-3] [AC:global-default-model-clarity#AC-6]', async (t) => {
   const calls = [];
   const streamedModels = [];
   const server = createServer(async (request, response) => {
@@ -37,8 +36,9 @@ test('HTTP global default hot switches outgoing requests and rejects stale selec
     response.end(JSON.stringify({ id: 'test-response', choices: [{ message: { role: 'assistant', content: 'Ready.' }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 } }));
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const dir = mkdtempSync(join(tmpdir(), 'global-default-wire-'));
+  const dir = createTempDir(t, 'global-default-wire-');
   const rt = new RawAgentRuntime({ repoRoot: dir, stateDir: join(dir, 'state'), modelAdapter: { name: 'no-network-fallback', async runTurn() { throw new Error('Unexpected fallback'); } } });
+  t.after(() => rt.destroy());
   try {
     const p = upsertProvider(rt.store, { name: 'Local probe', kind: 'openai-compatible', baseUrl: `http://127.0.0.1:${server.address().port}/v1`, apiKey: 'isolated-test-key', useJsonMode: false, models: [{ id: 'first', enabled: true }, { id: 'second', enabled: true }, { id: 'disabled', enabled: false }] });
     const ref = (modelId) => ({ providerId: p.id, modelId });

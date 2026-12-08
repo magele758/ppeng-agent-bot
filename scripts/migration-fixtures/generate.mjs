@@ -50,7 +50,8 @@ export const SNAPSHOT_REVISIONS = [
   { version: 38, ref: 'f704049341272a2556347a6ad3c63f8c2970fed7', note: 'page revision archive, before sidechat annotations (v39)' },
   { version: 39, ref: '602a5ca708892615e25371c51985e94bcfa9badb', note: 'sidechat annotations, before grasp and one-line notes (v40)' },
   { version: 40, ref: '3247ec33ec380cacfe2d8c666ba6ccae6f59d7fe', note: 'grasp and one-line notes, before durable control plane (v41)' },
-  { version: 41, ref: '9cc2a68cf4f3ddea83556b2562fd9f6dfa71f41e', note: 'durable control plane, before attachment sha256/head_preview/structure_json (v42)' }
+  { version: 41, ref: '9cc2a68cf4f3ddea83556b2562fd9f6dfa71f41e', note: 'durable control plane, before attachment sha256/head_preview/structure_json (v42)' },
+  { version: 42, ref: '6da762263c7df1e216700a133a5454a5b02cf8d2', note: 'attachments sha256/head_preview/structure_json, before context_snapshot_blobs deduplication (v43)' }
 ];
 
 function run(cmd, args, cwd) {

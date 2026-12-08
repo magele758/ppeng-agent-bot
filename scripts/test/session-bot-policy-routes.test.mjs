@@ -1,9 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { ANONYMOUS_AUTH, RawAgentRuntime } from '@ppeng/agent-core';
+import { createTempDir } from './helpers/create-temp-dir.mjs';
 import { sessionsRoutes } from '../../apps/daemon/dist/routes/sessions.js';
 
 const idleAdapter = {
@@ -16,12 +14,14 @@ const idleAdapter = {
   }
 };
 
-function makeRuntime() {
-  return new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'sbp-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'sbp-state-')),
+function makeRuntime(t) {
+  const runtime = new RawAgentRuntime({
+    repoRoot: createTempDir(t, 'sbp-repo-'),
+    stateDir: createTempDir(t, 'sbp-state-'),
     modelAdapter: idleAdapter
   });
+  t.after(() => runtime.destroy());
+  return runtime;
 }
 
 async function call(runtime, method, pattern, params, body) {
@@ -53,8 +53,8 @@ async function call(runtime, method, pattern, params, body) {
   return out;
 }
 
-test('POST /api/sessions with botId rejects permission / tool / skill metadata and leaves the bot untouched', async () => {
-  const rt = makeRuntime();
+test('POST /api/sessions with botId rejects permission / tool / skill metadata and leaves the bot untouched', async (t) => {
+  const rt = makeRuntime(t);
   const bot = rt.createBot({ name: 'Guarded' });
   rt.mergeSessionMetadata(bot.canonicalSessionId, { permissionMode: 'ask', allowedTools: ['TodoWrite'] });
   const before = rt.getSession(bot.canonicalSessionId).metadata;
@@ -77,8 +77,8 @@ test('POST /api/sessions with botId rejects permission / tool / skill metadata a
   assert.deepEqual(after.allowedSkills, before.allowedSkills);
 });
 
-test('POST /api/sessions with botId still accepts maxTurns and works without metadata; plain sessions are unchanged', async () => {
-  const rt = makeRuntime();
+test('POST /api/sessions with botId still accepts maxTurns and works without metadata; plain sessions are unchanged', async (t) => {
+  const rt = makeRuntime(t);
   const bot = rt.createBot({ name: 'Plain' });
   const ok = await call(rt, 'POST', '/api/sessions', {}, { botId: bot.id, autoRun: false, metadata: { maxTurns: 48 } });
   assert.equal(ok.status, 201);
@@ -98,8 +98,8 @@ test('POST /api/sessions with botId still accepts maxTurns and works without met
   assert.deepEqual(plain.body.session.metadata.allowedTools, ['bash']);
 });
 
-test('PATCH /api/sessions/:id needs confirmBypass: true to reach bypass, but not for other tiers [AC:bots#AC-5]', async () => {
-  const rt = makeRuntime();
+test('PATCH /api/sessions/:id needs confirmBypass: true to reach bypass, but not for other tiers [AC:bots#AC-5]', async (t) => {
+  const rt = makeRuntime(t);
   const session = rt.createChatSession({ title: 't', metadata: { permissionMode: 'auto' } });
   const patch = (data) => call(rt, 'PATCH', '/api/sessions/:id', { id: session.id }, data);
   const mode = () => rt.getSession(session.id).metadata.permissionMode;
@@ -128,8 +128,8 @@ test('PATCH /api/sessions/:id needs confirmBypass: true to reach bypass, but not
   assert.equal(mode(), 'bypass');
 });
 
-test('POST /api/sessions/:id/permission applies the same bypass confirmation', async () => {
-  const rt = makeRuntime();
+test('POST /api/sessions/:id/permission applies the same bypass confirmation', async (t) => {
+  const rt = makeRuntime(t);
   const session = rt.createChatSession({ title: 't', metadata: { permissionMode: 'ask' } });
   const post = (data) => call(rt, 'POST', '/api/sessions/:id/permission', { id: session.id }, data);
   assert.equal((await post({ mode: 'bypass' })).status, 400);

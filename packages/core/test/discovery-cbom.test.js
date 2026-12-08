@@ -1,8 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import { CapabilityRegistry } from '../dist/discovery/index.js';
 import {
@@ -13,7 +10,7 @@ import {
   markBindingNeedsReverify
 } from '../dist/discovery/cbom.js';
 
-test('cbom: stable hash; pin mismatch throws / check fails', () => {
+test('cbom: stable hash; pin mismatch throws / check fails', (t) => {
   const a = computeSchemaHash({ name: 'listPets', params: { limit: { type: 'integer' } } });
   const b = computeSchemaHash({ name: 'listPets', params: { limit: { type: 'integer' } } });
   assert.equal(a, b);
@@ -27,9 +24,8 @@ test('cbom: stable hash; pin mismatch throws / check fails', () => {
   );
 });
 
-test('cbom: bound tool pin drift detected via store', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'cbom-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+test('cbom: bound tool pin drift detected via store', (t) => {
+  const store = new SqliteStateStore(':memory:'); t.after(() => { try { store.db.close(); } catch { /* already closed */ } });
   const registry = new CapabilityRegistry(store.capabilities());
   const schema = { op: 'listPets', v: 1 };
   const hash = computeSchemaHash(schema);
@@ -59,5 +55,4 @@ test('cbom: bound tool pin drift detected via store', () => {
   assert.equal(checkToolBindingPin(store.capabilities(), 'unrelated_tool', {}).ok, true);
 
   store.db.close();
-  rmSync(dir, { recursive: true, force: true });
 });

@@ -1,15 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import { readModelCatalog, writeModelCatalog } from '../dist/model/provider-catalog.js';
 import { resolvePinnedRoleAdapter, selectOriginalModelPin } from '../dist/model/role-pinning.js';
 
 test('explicit handoff persists the primary catalog model and resolves the role through it', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'handoff-pin-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+  const store = new SqliteStateStore(':memory:');
   const previous = process.env.RAW_AGENT_VL_MODEL_NAME;
   process.env.RAW_AGENT_VL_MODEL_NAME = 'vl-model';
   try {
@@ -68,6 +64,5 @@ test('explicit handoff persists the primary catalog model and resolves the role 
     if (previous === undefined) delete process.env.RAW_AGENT_VL_MODEL_NAME;
     else process.env.RAW_AGENT_VL_MODEL_NAME = previous;
     store.db.close();
-    rmSync(dir, { recursive: true, force: true });
   }
 });

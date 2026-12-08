@@ -4,9 +4,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { RawAgentRuntime } from '../dist/runtime.js';
 import { saveSemanticFact } from '../dist/memory/memory-writer.js';
 import { memoryRoutes } from '../../../apps/daemon/dist/routes/memory.js';
@@ -17,8 +15,8 @@ import { PromptBuilder } from '../dist/model/prompt-builder.js';
 const ANON = { isolate: false, labProxy: false, user: null };
 const asUser = (id) => ({ isolate: true, labProxy: true, user: { id, tenantId: 'default' } });
 
-test('fast profile preview respects the same persistent memory policy as the actual prompt [AC:context-reliability#AC-9]', async () => {
-  const runtime = makeRuntime();
+test('fast profile preview respects the same persistent memory policy as the actual prompt [AC:context-reliability#AC-9]', async (t) => {
+  const runtime = makeRuntime(t);
   const session = runtime.store.createSession({ title: 'fast', mode: 'chat', agentId: 'general', metadata: { userId: 'u1', taskRunMode: 'fast' } });
   runtime.store.agentMemory().set({ scope: 'session.long', namespace: 'default', sessionId: session.id, key: 'deploy', value: 'deploy hidden in fast mode' });
   const builder = new PromptBuilder({ store: runtime.store, repoRoot: runtime.repoRoot, stateDir: runtime.stateDir });
@@ -29,8 +27,8 @@ test('fast profile preview respects the same persistent memory policy as the act
   assert.equal(preview.payload.pack.sections.length, 0);
 });
 
-test('HTTP preview matches real recall and ignores ownership overrides on an existing session [AC:context-reliability#AC-9] [AC:context-reliability#AC-8]', async () => {
-  const runtime = makeRuntime();
+test('HTTP preview matches real recall and ignores ownership overrides on an existing session [AC:context-reliability#AC-9] [AC:context-reliability#AC-8]', async (t) => {
+  const runtime = makeRuntime(t);
   const session = runtime.store.createSession({ title: 'owned', mode: 'chat', agentId: 'general', metadata: { userId: 'u1', tenantId: 't1' } });
   const am = runtime.store.agentMemory();
   for (const [userId, tenantId, value] of [['u1', 't1', 'deploy own evidence'], ['u1', 't2', 'deploy FOREIGN_TENANT'], ['u2', 't1', 'deploy FOREIGN_USER']]) {
@@ -48,12 +46,14 @@ test('HTTP preview matches real recall and ignores ownership overrides on an exi
   assert.equal(await compileTurnAppendixAsync(input), '');
 });
 
-function makeRuntime() {
-  return new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'mem-http-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'mem-http-state-')),
+function makeRuntime(t) {
+  const runtime = new RawAgentRuntime({
+    repoRoot: createTempDir(t, 'mem-http-repo-'),
+    stateDir: createTempDir(t, 'mem-http-state-'),
     modelAdapter: { name: 'noop', async runTurn() { return { stopReason: 'end', assistantParts: [] }; }, async summarizeMessages() { return ''; } }
   });
+  t.after(() => runtime.destroy());
+  return runtime;
 }
 
 async function call(runtime, method, pattern, { auth, query = '', body } = {}) {
@@ -102,8 +102,8 @@ function seed(runtime) {
   return { s1, s2 };
 }
 
-test('GET /api/memory: isolate forces the logged-in user; other modes keep the requested userId', async () => {
-  const runtime = makeRuntime();
+test('GET /api/memory: isolate forces the logged-in user; other modes keep the requested userId', async (t) => {
+  const runtime = makeRuntime(t);
   const { s2 } = seed(runtime);
 
   const own = await call(runtime, 'GET', '/api/memory', { auth: asUser('u1'), query: '?scope=user.memory' });
@@ -122,8 +122,8 @@ test('GET /api/memory: isolate forces the logged-in user; other modes keep the r
   assert.deepEqual([...new Set(all.payload.entries.map((e) => e.userId))].sort(), ['u1', 'u2']);
 });
 
-test('GET /api/memory/observations: isolate forces the user and guards the session', async () => {
-  const runtime = makeRuntime();
+test('GET /api/memory/observations: isolate forces the user and guards the session', async (t) => {
+  const runtime = makeRuntime(t);
   const { s1, s2 } = seed(runtime);
   const own = await call(runtime, 'GET', '/api/memory/observations', { auth: asUser('u1'), query: `?sessionId=${s1.id}` });
   assert.equal(own.status, 200);
@@ -133,8 +133,8 @@ test('GET /api/memory/observations: isolate forces the user and guards the sessi
   assert.equal(open.status, 200);
 });
 
-test('POST /api/memory/preview: guards the body sessionId and ignores a foreign userId under isolate', async () => {
-  const runtime = makeRuntime();
+test('POST /api/memory/preview: guards the body sessionId and ignores a foreign userId under isolate', async (t) => {
+  const runtime = makeRuntime(t);
   const { s1, s2 } = seed(runtime);
 
   const foreign = await call(runtime, 'POST', '/api/memory/preview', {

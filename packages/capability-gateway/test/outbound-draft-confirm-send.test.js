@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
-import { test, after } from 'node:test';
-import { mkdtempSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   appendOutboundDraft,
@@ -11,12 +10,10 @@ import {
 } from '../dist/outbound-drafts.js';
 import { deliverChannelText, releaseOutboundDraft } from '../dist/outbound.js';
 import { deliverToChannel } from '../dist/channels.js';
-import { cleanupGatewayTemps } from './gateway-harness.mjs';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
-after(() => cleanupGatewayTemps());
-
-test('Draft → Confirm → Send: confirm does not post; claim+settle posts once', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'dcs-'));
+test('Draft → Confirm → Send: confirm does not post; claim+settle posts once', async (t) => {
+  const dir = createTempDir(t, 'dcs-');
   const gatewayDir = join(dir, 'gateway');
   const fetched = [];
   const original = globalThis.fetch;
@@ -55,8 +52,8 @@ test('Draft → Confirm → Send: confirm does not post; claim+settle posts once
   }
 });
 
-test('deliverChannelText never silent-sends even with approval approved', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'dcs-silent-'));
+test('deliverChannelText never silent-sends even with approval approved', async (t) => {
+  const dir = createTempDir(t, 'dcs-silent-');
   const gatewayDir = join(dir, 'gateway');
   let calls = 0;
   const original = globalThis.fetch;
@@ -77,8 +74,8 @@ test('deliverChannelText never silent-sends even with approval approved', async 
   }
 });
 
-test('slack/telegram/email still draft under deliverChannelText with approval', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'dcs-human-'));
+test('slack/telegram/email still draft under deliverChannelText with approval', async (t) => {
+  const dir = createTempDir(t, 'dcs-human-');
   const gatewayDir = join(dir, 'gateway');
   let calls = 0;
   const original = globalThis.fetch;

@@ -1,9 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { RawAgentRuntime } from '../dist/runtime.js';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { createAgentLoop } from '../dist/runtime/agent-loop.js';
 import { createMemorySurfaceStore } from '../dist/session/surface-store.js';
 import { decideSteerAdmission } from '../dist/session/steer-ack.js';
@@ -30,13 +28,23 @@ class ScriptedAdapter {
   }
 }
 
-function runtimeWithAdapter(adapter) {
-  const repoRoot = mkdtempSync(join(tmpdir(), 'raw-agent-repo-'));
-  const stateDir = mkdtempSync(join(tmpdir(), 'raw-agent-state-'));
-  return new RawAgentRuntime({ repoRoot, stateDir, modelAdapter: adapter });
+function runtimeWithAdapter(t, adapter) {
+  const runtimes = [];
+  t.after(async () => {
+    for (const runtime of runtimes) {
+      try { await runtime.destroy(); } catch { /* already destroyed */ }
+    }
+  });
+  const runtime = new RawAgentRuntime({
+    repoRoot: createTempDir(t, 'raw-agent-repo-'),
+    stateDir: createTempDir(t, 'raw-agent-state-'),
+    modelAdapter: adapter
+  });
+  runtimes.push(runtime);
+  return runtime;
 }
 
-test('runOutcomeFromEnd: abort / approval wait / protocol fail / idle end', () => {
+test('runOutcomeFromEnd: abort / approval wait / protocol fail / idle end', (t) => {
   assert.equal(runOutcomeFromEnd({ reason: 'abort', sessionStatus: 'failed' }).kind, 'aborted');
   assert.equal(runOutcomeFromEnd({ reason: 'abort', sessionStatus: 'failed' }).failureStage, 'host');
   assert.equal(
@@ -55,12 +63,12 @@ test('runOutcomeFromEnd: abort / approval wait / protocol fail / idle end', () =
   assert.equal(done.kind, 'completed');
 });
 
-test('runSession end writes metadata.outcome and ended event carries it', async () => {
+test('runSession end writes metadata.outcome and ended event carries it', async (t) => {
   const adapter = new ScriptedAdapter(() => ({
     stopReason: 'end',
     assistantParts: [{ type: 'text', text: 'done' }]
   }));
-  const runtime = runtimeWithAdapter(adapter);
+  const runtime = runtimeWithAdapter(t, adapter);
   const session = runtime.createChatSession({ title: 'outcome-end', message: 'go' });
   const loop = runtime.createAgentLoop(session.id);
   let ended;
@@ -74,7 +82,7 @@ test('runSession end writes metadata.outcome and ended event carries it', async 
   assert.equal(stored.kind, 'idle');
 });
 
-test('runSession abort writes aborted outcome with host stage', async () => {
+test('runSession abort writes aborted outcome with host stage', async (t) => {
   let resolveTurn;
   const hanging = new Promise((resolve) => {
     resolveTurn = resolve;
@@ -83,7 +91,7 @@ test('runSession abort writes aborted outcome with host stage', async () => {
     await hanging;
     return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'late' }] };
   });
-  const runtime = runtimeWithAdapter(adapter);
+  const runtime = runtimeWithAdapter(t, adapter);
   const session = runtime.createChatSession({ title: 'outcome-abort', message: 'go' });
   const loop = runtime.createAgentLoop(session.id);
   const first = await loop.step();
@@ -98,7 +106,7 @@ test('runSession abort writes aborted outcome with host stage', async () => {
   assert.equal(stored.failureStage, 'host');
 });
 
-test('waiting_approval interrupt is serializable and resume-decided', () => {
+test('waiting_approval interrupt is serializable and resume-decided', (t) => {
   const interrupt = createWaitingApprovalInterrupt({
     toolCallIds: ['c1'],
     approvalIds: ['a1'],
@@ -121,7 +129,7 @@ test('waiting_approval interrupt is serializable and resume-decided', () => {
   assert.equal(parseRunInterrupt(session.metadata).writerRunId, 'run_1');
 });
 
-test('waiting_approval event carries interrupt; approve then runSession resumes tools', async () => {
+test('waiting_approval event carries interrupt; approve then runSession resumes tools', async (t) => {
   const adapter = new ScriptedAdapter((input) => {
     const sawSoftBlock = input.messages.some((m) =>
       m.parts.some(
@@ -166,7 +174,7 @@ test('waiting_approval event carries interrupt; approve then runSession resumes 
       ]
     };
   });
-  const runtime = runtimeWithAdapter(adapter);
+  const runtime = runtimeWithAdapter(t, adapter);
   const session = runtime.createChatSession({ title: 'interrupt', message: 'run bash' });
   const blocked = await runtime.runSession(session.id);
   assert.equal(blocked.status, 'waiting_approval');
@@ -187,7 +195,7 @@ test('waiting_approval event carries interrupt; approve then runSession resumes 
   assert.equal(runtime.getLatestAssistantText(session.id), 'after-tools');
 });
 
-test('createMemorySurfaceStore + createAgentLoop step/fold with mock adapter', async () => {
+test('createMemorySurfaceStore + createAgentLoop step/fold with mock adapter', async (t) => {
   const store = createMemorySurfaceStore();
   const session = store.createSession({ title: 'mem', mode: 'chat', agentId: 'general' });
   store.appendMessage(session.id, 'user', [{ type: 'text', text: 'hi' }]);

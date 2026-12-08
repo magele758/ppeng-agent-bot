@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SqliteStateStore } from '../dist/storage.js';
 import { compileTurnAppendix } from '../dist/session/context-compiler.js';
 import { saveSemanticFact } from '../dist/memory/memory-writer.js';
@@ -37,13 +37,16 @@ const FACT_A = '阿尔法维护支付网关的回滚顺序';
 const FACT_B = '贝塔只播报原油期货行情';
 const SCRATCH_A = '阿尔法回滚清单已确认';
 
-function tmpStore() {
-  const dir = mkdtempSync(join(tmpdir(), 'bot-mem-'));
-  return { dir, store: new SqliteStateStore(join(dir, 'state.db')) };
+function tmpStore(t) {
+  let store;
+  t.after(() => store.db.close());
+  const dir = createTempDir(t, 'bot-mem-');
+  store = new SqliteStateStore(join(dir, 'state.db'));
+  return { dir, store };
 }
 
-test('two bots cannot see each other or shared user.memory; plain chats still can [AC:bots#AC-3]', () => {
-  const { store } = tmpStore();
+test('two bots cannot see each other or shared user.memory; plain chats still can [AC:bots#AC-3]', (t) => {
+  const { store } = tmpStore(t);
   const now = new Date().toISOString();
   store.createBot({
     id: 'bot-gamma',
@@ -128,11 +131,10 @@ test('two bots cannot see each other or shared user.memory; plain chats still ca
   assert.equal(appendixGamma.includes('共享备忘'), false);
   assert.equal(appendixGamma.includes('阿尔法维护'), false);
 
-  store.db.close();
 });
 
-test('bot memory_set and turn-end writer stamp agentId instead of shared user.memory', async () => {
-  const { dir, store } = tmpStore();
+test('bot memory_set and turn-end writer stamp agentId instead of shared user.memory', async (t) => {
+  const { dir, store } = tmpStore(t);
   writeMemorySettings(store, { curatorMode: 'off', dreamerEnabled: false, dialogueExtract: true });
   const session = store.createSession({
     title: 'A',
@@ -238,11 +240,10 @@ test('bot memory_set and turn-end writer stamp agentId instead of shared user.me
       .find((row) => row.value.includes('阿尔法') && row.agentId === 'bot-a' && row.source === 'dialogue_extract')
   );
   assert.ok(extracted);
-  store.db.close();
 });
 
-test('bot compact writes session.long before the lossy replace; plain chats do not', async () => {
-  const { dir, store } = tmpStore();
+test('bot compact writes session.long before the lossy replace; plain chats do not', async (t) => {
+  const { dir, store } = tmpStore(t);
   const session = store.createSession({
     title: 'A',
     mode: 'chat',
@@ -318,11 +319,10 @@ test('bot compact writes session.long before the lossy replace; plain chats do n
     limit: 20
   });
   assert.equal(plainNotes.some((row) => String(row.key).startsWith('compact:')), false);
-  store.db.close();
 });
 
-test('session.long write failure does not abort compact', async () => {
-  const { dir, store } = tmpStore();
+test('session.long write failure does not abort compact', async (t) => {
+  const { dir, store } = tmpStore(t);
   const session = store.createSession({
     title: 'A',
     mode: 'chat',
@@ -360,7 +360,6 @@ test('session.long write failure does not abort compact', async () => {
   assert.equal(attempted, true);
   assert.equal(summaries, 1);
   assert.ok(result.replaced);
-  store.db.close();
 });
 
 function registerBot(store, id) {
@@ -408,8 +407,8 @@ function toolCtx(dir, session) {
   };
 }
 
-test('same-prefix agent ids and blank agent ids never cross namespaces', () => {
-  const { store } = tmpStore();
+test('same-prefix agent ids and blank agent ids never cross namespaces', (t) => {
+  const { store } = tmpStore(t);
   const am = store.agentMemory();
   saveSemanticFact(am, { userId: 'u1', category: 'fact', content: '短前缀机器人记住苹果派', agentId: 'bot-a' });
   saveSemanticFact(am, { userId: 'u1', category: 'fact', content: '长前缀机器人记住香蕉船', agentId: 'bot-ab' });
@@ -437,11 +436,10 @@ test('same-prefix agent ids and blank agent ids never cross namespaces', () => {
   assert.ok(appendix.includes('苹果派'));
   assert.equal(appendix.includes('香蕉船'), false);
   assert.equal(appendix.includes('樱桃酱'), false);
-  store.db.close();
 });
 
-test('memory_get / memory_prefetch through real tool services stay inside the bot namespace [AC:bots#AC-3]', async () => {
-  const { dir, store } = tmpStore();
+test('memory_get / memory_prefetch through real tool services stay inside the bot namespace [AC:bots#AC-3]', async (t) => {
+  const { dir, store } = tmpStore(t);
   registerBot(store, 'bot-a');
   registerBot(store, 'bot-b');
   const am = store.agentMemory();
@@ -487,11 +485,10 @@ test('memory_get / memory_prefetch through real tool services stay inside the bo
   assert.ok(fetchedPlain.content.includes('共享区'));
   assert.equal(fetchedPlain.content.includes('阿尔法'), false);
   assert.equal(fetchedPlain.content.includes('贝塔'), false);
-  store.db.close();
 });
 
-test('bot-spawned subagent and teammate sessions inherit the bot namespace', async () => {
-  const { dir, store } = tmpStore();
+test('bot-spawned subagent and teammate sessions inherit the bot namespace', async (t) => {
+  const { dir, store } = tmpStore(t);
   registerBot(store, 'bot-a');
   const botSession = store.createSession({ title: 'a', mode: 'chat', agentId: 'bot-a', metadata: { botId: 'bot-a', userId: 'u1' } });
   const plain = store.createSession({ title: 'p', mode: 'chat', agentId: 'general', metadata: { userId: 'u1' } });
@@ -544,11 +541,10 @@ test('bot-spawned subagent and teammate sessions inherit the bot namespace', asy
   const appendix = compileTurnAppendix({ session: store.getSession(mate.id), query: '', store });
   assert.ok(appendix.includes('蓝鲸'));
   assert.equal(appendix.includes('白鲸'), false);
-  store.db.close();
 });
 
-test('message_agent style delivery into another bot session keeps the target namespace', () => {
-  const { store } = tmpStore();
+test('message_agent style delivery into another bot session keeps the target namespace', (t) => {
+  const { store } = tmpStore(t);
   registerBot(store, 'bot-a');
   registerBot(store, 'bot-b');
   const sessA = store.createSession({ title: 'a', mode: 'chat', agentId: 'bot-a', metadata: { botId: 'bot-a', userId: 'u1' } });
@@ -559,11 +555,10 @@ test('message_agent style delivery into another bot session keeps the target nam
   store.appendMessage(sessB.id, 'user', [{ type: 'text', text: `来自 ${sessA.id} 的转发` }]);
   assert.equal(resolveBotMemoryAgentId(store.getSession(sessB.id), store), 'bot-b');
   assert.equal(resolveBotMemoryAgentId(store.getSession(sessA.id), store), 'bot-a');
-  store.db.close();
 });
 
-test('session scratch rows dedupe across writers with and without agentId', () => {
-  const { store } = tmpStore();
+test('session scratch rows dedupe across writers with and without agentId', (t) => {
+  const { store } = tmpStore(t);
   const session = store.createSession({ title: 'a', mode: 'chat', agentId: 'bot-a', metadata: { botId: 'bot-a' } });
   store.upsertSessionMemory({ sessionId: session.id, scope: 'scratch', key: 'k', value: 'v1', metadata: { agentId: 'bot-a' } });
   store.upsertSessionMemory({ sessionId: session.id, scope: 'scratch', key: 'k', value: 'v2' });
@@ -581,11 +576,10 @@ test('session scratch rows dedupe across writers with and without agentId', () =
   const copied = store.agentMemory().search({ sessionId: child.id, scope: 'session.scratch', limit: 10 });
   assert.equal(copied.length, 1);
   assert.equal(copied[0].agentId, 'bot-a');
-  store.db.close();
 });
 
-test('handoff_state stamps the bot agent id', async () => {
-  const { dir, store } = tmpStore();
+test('handoff_state stamps the bot agent id', async (t) => {
+  const { dir, store } = tmpStore(t);
   registerBot(store, 'bot-a');
   const session = store.createSession({ title: 'a', mode: 'chat', agentId: 'bot-a', metadata: { botId: 'bot-a', userId: 'u1' } });
   const { handoff } = realMemoryTools(store);
@@ -594,12 +588,13 @@ test('handoff_state stamps the bot agent id', async () => {
   const raw = store.agentMemory().search({ sessionId: session.id, scope: 'session.scratch', limit: 10 });
   assert.equal(raw.length, 1);
   assert.equal(raw[0].agentId, 'bot-a');
-  store.db.close();
 });
 
-test('legacy session_memory backend stays session-bound and never leaks agent ids', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'bot-mem-legacy-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+test('legacy session_memory backend stays session-bound and never leaks agent ids', (t) => {
+  let store;
+  t.after(() => store.db.close());
+  const dir = createTempDir(t, 'bot-mem-legacy-');
+  store = new SqliteStateStore(join(dir, 'state.db'));
   const bridge = new SessionMemoryBridge(store.db, 'session');
   const a = bridge.upsertSessionMemory({ sessionId: 's-a', scope: 'scratch', key: 'k', value: 'A', metadata: { agentId: 'bot-a' } });
   bridge.upsertSessionMemory({ sessionId: 's-b', scope: 'scratch', key: 'k', value: 'B', metadata: { agentId: 'bot-b' } });
@@ -612,11 +607,10 @@ test('legacy session_memory backend stays session-bound and never leaks agent id
   dual.upsertSessionMemory({ sessionId: 's-c', scope: 'long', key: 'k', value: 'C', agentId: 'bot-c' });
   assert.equal(dual.agentMemory.search({ sessionId: 's-c', scope: 'session.long', limit: 5 })[0].agentId, 'bot-c');
   assert.equal('agentId' in dual.listSessionMemory('s-c', 'long')[0].metadata, false);
-  store.db.close();
 });
 
-test('dreamer keeps bot runs, facts and journals out of the shared user pool', async () => {
-  const { dir, store } = tmpStore();
+test('dreamer keeps bot runs, facts and journals out of the shared user pool', async (t) => {
+  const { dir, store } = tmpStore(t);
   const am = store.agentMemory();
   // Identity evidence required after #527 tightened heuristicExtractDialogueFacts (no generic fallback).
   const text = 'user: 请记住我叫张三，我是软件工程师\nuser: 我的偏好是在周五复盘网关回滚流程';
@@ -639,11 +633,10 @@ test('dreamer keeps bot runs, facts and journals out of the shared user pool', a
   assert.ok(sharedDream.every((row) => !row.agentId));
   assert.ok(botADream.length > 0);
   assert.ok(botADream.every((row) => row.agentId === 'bot-a'));
-  store.db.close();
 });
 
-test('recall for a bot ignores working-journal files of the shared user', () => {
-  const { dir, store } = tmpStore();
+test('recall for a bot ignores working-journal files of the shared user', (t) => {
+  const { dir, store } = tmpStore(t);
   const am = store.agentMemory();
   const journalDir = join(dir, 'memory-journals', 'u1');
   mkdirSync(journalDir, { recursive: true });
@@ -652,11 +645,12 @@ test('recall for a bot ignores working-journal files of the shared user', () => 
   const bot = recallProgressive({ store: am, query: '灰狐计划', userId: 'u1', agentId: 'bot-a', stateDir: dir });
   assert.ok(plain.workingFile.includes('灰狐'));
   assert.equal(bot.workingFile, '');
-  store.db.close();
 });
 
-test('schema v21 adds agent_id to an existing database, is re-entrant, and keeps legacy rows shared', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'bot-mem-mig-'));
+test('schema v21 adds agent_id to an existing database, is re-entrant, and keeps legacy rows shared', (t) => {
+  let store;
+  t.after(() => store.db.close());
+  const dir = createTempDir(t, 'bot-mem-mig-');
   new SqliteStateStore(join(dir, 'old.db')).db.close();
   const db = new DatabaseSync(join(dir, 'old.db'));
   db.exec(`DROP INDEX IF EXISTS idx_agent_memory_agent_id`);
@@ -682,18 +676,17 @@ test('schema v21 adds agent_id to an existing database, is re-entrant, and keeps
   assert.equal(getCurrentSchemaVersion(db), LATEST_SCHEMA_VERSION);
   db.close();
 
-  const store = new SqliteStateStore(join(dir, 'old.db'));
+  store = new SqliteStateStore(join(dir, 'old.db'));
   const am = store.agentMemory();
   const session = store.createSession({ title: 'p', mode: 'chat', agentId: 'general', metadata: { userId: 'u1' } });
   const bot = store.createSession({ title: 'b', mode: 'chat', agentId: 'bot-a', metadata: { botId: 'bot-a', userId: 'u1' } });
   assert.ok(compileTurnAppendix({ session, query: '', store }).includes('旧库里的共享记忆'));
   assert.equal(compileTurnAppendix({ session: bot, query: '', store }).includes('旧库里的共享记忆'), false);
   assert.equal(am.search({ scope: 'user.memory', userId: 'u1', agentUnscoped: true, limit: 5 }).length, 1);
-  store.db.close();
 });
 
-test('compact note is a short, idempotent conclusion without appendix text or full transcript', async () => {
-  const { dir, store } = tmpStore();
+test('compact note is a short, idempotent conclusion without appendix text or full transcript', async (t) => {
+  const { dir, store } = tmpStore(t);
   const session = store.createSession({ title: 'A', mode: 'chat', agentId: 'bot-a', metadata: { botId: 'bot-a', userId: 'u1' } });
   const long = '很长的回复'.repeat(400);
   store.appendMessage(session.id, 'user', [
@@ -755,7 +748,6 @@ test('compact note is a short, idempotent conclusion without appendix text or fu
     shortCompactConclusion([{ id: 'x', sessionId: 's', role: 'system', parts: [{ type: 'text', text: 'sys' }], createdAt: '', seq: 1 }]),
     ''
   );
-  store.db.close();
 });
 
 function scriptedAdapter(summarize, name = 'scripted') {
@@ -780,8 +772,8 @@ function seedBotChat(store, agentId = 'bot-a', turns = 3) {
 const compactNotes = (store, sessionId) =>
   store.agentMemory().search({ sessionId, scope: 'session.long', limit: 50 }).filter((r) => String(r.key).startsWith('compact:'));
 
-test('compact note prefers the LLM summary and stays bounded', async () => {
-  const { dir, store } = tmpStore();
+test('compact note prefers the LLM summary and stays bounded', async (t) => {
+  const { dir, store } = tmpStore(t);
   const session = seedBotChat(store);
   const summary = `# 会话摘要\n- 发布窗口定在周五晚\n- 回滚负责人是阿尔法\n${'很长的细节'.repeat(200)}\n第四行\n第五行不应进入`;
   let calls = 0;
@@ -802,11 +794,10 @@ test('compact note prefers the LLM summary and stays bounded', async () => {
   assert.ok(notes[0].value.length <= 481);
   assert.equal(notes[0].agentId, 'bot-a');
   assert.equal(shortCompactSummaryConclusion('  \n  '), '');
-  store.db.close();
 });
 
-test('compact note falls back to the heuristic cut without a usable summary', async () => {
-  const { dir, store } = tmpStore();
+test('compact note falls back to the heuristic cut without a usable summary', async (t) => {
+  const { dir, store } = tmpStore(t);
   for (const [label, adapter] of [
     ['blank summary', scriptedAdapter(async () => '   ')],
     ['heuristic model', scriptedAdapter(async () => 'Summary for compact: user: 噪声 | assistant: 噪声', 'heuristic')]
@@ -821,11 +812,10 @@ test('compact note falls back to the heuristic cut without a usable summary', as
     assert.ok(notes[0].value.includes('原始问题0'), label);
     assert.equal(notes[0].value.includes('噪声'), false, label);
   }
-  store.db.close();
 });
 
-test('failed summary keeps a heuristic note, and a same-range retry replaces it with the summary', async () => {
-  const { dir, store } = tmpStore();
+test('failed summary keeps a heuristic note, and a same-range retry replaces it with the summary', async (t) => {
+  const { dir, store } = tmpStore(t);
   const session = seedBotChat(store);
   let calls = 0;
   const adapter = scriptedAdapter(async () => {
@@ -846,11 +836,10 @@ test('failed summary keeps a heuristic note, and a same-range retry replaces it 
   assert.equal(afterRetry.length, 1);
   assert.equal(afterRetry[0].key, afterFail[0].key);
   assert.ok(afterRetry[0].value.includes('重试后的真实摘要'));
-  store.db.close();
 });
 
-test('summary-based note write failure warns and still compacts; no extra model call', async () => {
-  const { dir, store } = tmpStore();
+test('summary-based note write failure warns and still compacts; no extra model call', async (t) => {
+  const { dir, store } = tmpStore(t);
   const session = seedBotChat(store);
   const am = store.agentMemory();
   const orig = am.set.bind(am);
@@ -873,7 +862,6 @@ test('summary-based note write failure warns and still compacts; no extra model 
   assert.ok(result.replaced);
   const folded = store.foldMessages(session.id);
   assert.ok(folded.some((m) => m.parts.some((p) => p.type === 'text' && p.text.includes('有摘要'))));
-  store.db.close();
 });
 
 function spawnHost(store) {
@@ -888,11 +876,11 @@ function spawnHost(store) {
   };
 }
 
-test('bot-spawned subagent and teammate inherit userId/tenantId and read the bot user memory', async () => {
+test('bot-spawned subagent and teammate inherit userId/tenantId and read the bot user memory', async (t) => {
   const saved = process.env.RAW_AGENT_DEFAULT_USER_ID;
   delete process.env.RAW_AGENT_DEFAULT_USER_ID;
   try {
-    const { dir, store } = tmpStore();
+    const { dir, store } = tmpStore(t);
     registerBot(store, 'bot-a');
     const am = store.agentMemory();
     saveSemanticFact(am, { userId: 'u1', category: 'fact', content: '机器人私有的琥珀备忘', agentId: 'bot-a', tenantId: 't1' });
@@ -928,15 +916,14 @@ test('bot-spawned subagent and teammate inherit userId/tenantId and read the bot
     await spawnSubagentOutcome(host, subCtx, '再查', 'researcher');
     const grand = store.listSessions().find((s) => s.mode === 'subagent' && s.parentSessionId === sub.id);
     assert.equal(grand.metadata.userId, 'u1');
-    store.db.close();
   } finally {
     if (saved === undefined) delete process.env.RAW_AGENT_DEFAULT_USER_ID;
     else process.env.RAW_AGENT_DEFAULT_USER_ID = saved;
   }
 });
 
-test('non-bot subagent and teammate spawn keep today metadata; bot without userId does not throw', async () => {
-  const { dir, store } = tmpStore();
+test('non-bot subagent and teammate spawn keep today metadata; bot without userId does not throw', async (t) => {
+  const { dir, store } = tmpStore(t);
   registerBot(store, 'bot-a');
   const host = spawnHost(store);
   const plain = store.createSession({ title: 'p', mode: 'chat', agentId: 'general', metadata: { userId: 'u1', tenantId: 't1' } });
@@ -957,15 +944,16 @@ test('non-bot subagent and teammate spawn keep today metadata; bot without userI
   assert.ok(anonSub);
   assert.equal('userId' in anonSub.metadata, false);
   assert.equal('tenantId' in anonSub.metadata, false);
-  store.db.close();
 });
 
-test('recall under the legacy session backend reads session_memory scratch/long', () => {
+test('recall under the legacy session backend reads session_memory scratch/long', (t) => {
   const saved = process.env.RAW_AGENT_MEMORY_BACKEND;
   process.env.RAW_AGENT_MEMORY_BACKEND = 'session';
   try {
-    const dir = mkdtempSync(join(tmpdir(), 'bot-mem-sess-'));
-    const store = new SqliteStateStore(join(dir, 'state.db'));
+    let store;
+    t.after(() => store.db.close());
+    const dir = createTempDir(t, 'bot-mem-sess-');
+    store = new SqliteStateStore(join(dir, 'state.db'));
     const session = store.createSession({ title: 'p', mode: 'chat', agentId: 'general', metadata: { userId: 'u1' } });
     store.upsertSessionMemory({ sessionId: session.id, scope: 'scratch', key: 'plan', value: '旧后端的橘子草稿' });
     store.upsertSessionMemory({ sessionId: session.id, scope: 'long', key: 'decision', value: '旧后端的柠檬结论' });
@@ -975,19 +963,20 @@ test('recall under the legacy session backend reads session_memory scratch/long'
     assert.ok(appendix.includes('橘子草稿'));
     assert.ok(appendix.includes('柠檬结论'));
     assert.equal(appendix.includes('隐藏临时值'), false);
-    store.db.close();
   } finally {
     if (saved === undefined) delete process.env.RAW_AGENT_MEMORY_BACKEND;
     else process.env.RAW_AGENT_MEMORY_BACKEND = saved;
   }
 });
 
-test('legacy session backend: bot user-level memory_set/memory_get stay in the bot namespace', async () => {
+test('legacy session backend: bot user-level memory_set/memory_get stay in the bot namespace', async (t) => {
   const saved = process.env.RAW_AGENT_MEMORY_BACKEND;
   process.env.RAW_AGENT_MEMORY_BACKEND = 'session';
   try {
-    const dir = mkdtempSync(join(tmpdir(), 'bot-mem-sess-user-'));
-    const store = new SqliteStateStore(join(dir, 'state.db'));
+    let store;
+    t.after(() => store.db.close());
+    const dir = createTempDir(t, 'bot-mem-sess-user-');
+    store = new SqliteStateStore(join(dir, 'state.db'));
     registerBot(store, 'bot-a');
     registerBot(store, 'bot-b');
     const mk = (agentId, botId) =>
@@ -1030,15 +1019,14 @@ test('legacy session backend: bot user-level memory_set/memory_get stay in the b
     const appendixB = compileTurnAppendix({ session: store.getSession(sessB.id), query: '支付网关', store });
     assert.equal(appendixB.includes('回滚清单'), false);
     assert.equal(appendixB.includes('回滚顺序'), false);
-    store.db.close();
   } finally {
     if (saved === undefined) delete process.env.RAW_AGENT_MEMORY_BACKEND;
     else process.env.RAW_AGENT_MEMORY_BACKEND = saved;
   }
 });
 
-test('teammate named after another bot gets a prefixed agent id and only its parent bot namespace', async () => {
-  const { dir, store } = tmpStore();
+test('teammate named after another bot gets a prefixed agent id and only its parent bot namespace', async (t) => {
+  const { dir, store } = tmpStore(t);
   registerBot(store, 'bot-a');
   registerBot(store, 'bot-b');
   store.upsertAgent({
@@ -1085,11 +1073,10 @@ test('teammate named after another bot gets a prefixed agent id and only its par
     title: 'nested', mode: 'teammate', agentId: 'bot-b', parentSessionId: legacy.id, metadata: { userId: 'u1' }
   });
   assert.equal(resolveBotMemoryAgentId(nested, store), 'bot-a');
-  store.db.close();
 });
 
-test('teammate naming: ordinary names keep their id; builtin / Bot agent names are prefixed', () => {
-  const { store } = tmpStore();
+test('teammate naming: ordinary names keep their id; builtin / Bot agent names are prefixed', (t) => {
+  const { store } = tmpStore(t);
   registerBot(store, 'bot-a');
   store.upsertAgent({ id: 'general', name: 'general', role: 'assistant', instructions: 'G', capabilities: [] });
   assert.equal(teammateAgentId(store, 'researcher-1'), 'researcher-1');
@@ -1106,7 +1093,6 @@ test('teammate naming: ordinary names keep their id; builtin / Bot agent names a
   assert.equal(blocked.agentId, 'teammate:general');
   assert.equal(createTeammateSession(host, { name: 'general', role: 'r', prompt: 'p' }).agentId, 'teammate:general');
   assert.equal(store.getAgent('general').instructions, 'G');
-  store.db.close();
 });
 
 async function withBackend(backend, fn) {
@@ -1134,9 +1120,9 @@ async function compactBotChat(store, dir) {
   return session;
 }
 
-test('session backend: bot compact note lands in session_memory and is readable by memory_get and the appendix', async () => {
+test('session backend: bot compact note lands in session_memory and is readable by memory_get and the appendix', async (t) => {
   await withBackend('session', async () => {
-    const { dir, store } = tmpStore();
+    const { dir, store } = tmpStore(t);
     registerBot(store, 'bot-a');
     const session = await compactBotChat(store, dir);
 
@@ -1153,13 +1139,12 @@ test('session backend: bot compact note lands in session_memory and is readable 
     assert.ok(listed.content.includes('回滚顺序已定稿'));
     const appendix = compileTurnAppendix({ session: store.getSession(session.id), query: '', store });
     assert.ok(appendix.includes('回滚顺序已定稿'));
-    store.db.close();
   });
 });
 
-test('dual backend: bot compact note is readable from both stores', async () => {
+test('dual backend: bot compact note is readable from both stores', async (t) => {
   await withBackend('dual', async () => {
-    const { dir, store } = tmpStore();
+    const { dir, store } = tmpStore(t);
     registerBot(store, 'bot-a');
     const session = await compactBotChat(store, dir);
     const notes = store.agentMemory().search({ sessionId: session.id, scope: 'session.long', limit: 20 })
@@ -1169,13 +1154,12 @@ test('dual backend: bot compact note is readable from both stores', async () => 
     const { get } = realMemoryTools(store);
     const listed = await get.execute(toolCtx(dir, store.getSession(session.id)), { scope: 'long' });
     assert.ok(listed.content.includes('回滚顺序已定稿'));
-    store.db.close();
   });
 });
 
-test('agent backend: bot compact note still goes to agent_memory, not session_memory', async () => {
+test('agent backend: bot compact note still goes to agent_memory, not session_memory', async (t) => {
   await withBackend(undefined, async () => {
-    const { dir, store } = tmpStore();
+    const { dir, store } = tmpStore(t);
     registerBot(store, 'bot-a');
     const session = await compactBotChat(store, dir);
     const notes = store.agentMemory().search({ sessionId: session.id, scope: 'session.long', limit: 20 })
@@ -1185,7 +1169,6 @@ test('agent backend: bot compact note still goes to agent_memory, not session_me
     assert.equal(notes[0].source, 'compact');
     const legacyRows = store.db.prepare('SELECT COUNT(*) AS n FROM session_memory WHERE session_id = ?').get(session.id);
     assert.equal(legacyRows.n, 0);
-    store.db.close();
   });
 });
 
@@ -1229,8 +1212,8 @@ function row(am, patch) {
   return am.set({ scope: 'user.memory', namespace: 'fact', key: 'k', value: 'v', ...patch });
 }
 
-test('memory identity: a missing owner field never matches a row that has one', () => {
-  const { store } = tmpStore();
+test('memory identity: a missing owner field never matches a row that has one', (t) => {
+  const { store } = tmpStore(t);
   const am = store.agentMemory();
   const owned = row(am, { userId: 'u1', tenantId: 't1', sessionId: 's1', agentId: 'bot-a', value: 'owned' });
   const cases = [
@@ -1250,11 +1233,10 @@ test('memory identity: a missing owner field never matches a row that has one', 
     am.get({ scope: 'user.memory', namespace: 'fact', key: 'k', userId: 'u1', tenantId: 't1', sessionId: 's1', agentId: 'bot-a' }).value,
     'updated'
   );
-  store.db.close();
 });
 
-test('memory get: misses return null and hits bump the access count', () => {
-  const { store } = tmpStore();
+test('memory get: misses return null and hits bump the access count', (t) => {
+  const { store } = tmpStore(t);
   const am = store.agentMemory();
   row(am, { userId: 'u1' });
   assert.equal(am.get({ scope: 'user.memory', namespace: 'fact', key: 'nope', userId: 'u1' }), null);
@@ -1263,11 +1245,10 @@ test('memory get: misses return null and hits bump the access count', () => {
   assert.ok(first.lastAccessAt);
   am.get({ scope: 'user.memory', namespace: 'fact', key: 'k', userId: 'u1' });
   assert.equal(am.search({ scope: 'user.memory', userId: 'u1' })[0].accessCount, 2);
-  store.db.close();
 });
 
-test('session.long, like session.scratch, is keyed by session alone, not by agent', () => {
-  const { store } = tmpStore();
+test('session.long, like session.scratch, is keyed by session alone, not by agent', (t) => {
+  const { store } = tmpStore(t);
   const am = store.agentMemory();
   for (const scope of ['session.scratch', 'session.long']) {
     const a = am.set({ scope, namespace: 'n', key: 'k', value: 'from a', sessionId: 's1', agentId: 'bot-a' });
@@ -1276,22 +1257,20 @@ test('session.long, like session.scratch, is keyed by session alone, not by agen
     assert.equal(am.get({ scope, namespace: 'n', key: 'k', sessionId: 's1' }).value, 'from b');
     assert.equal(am.get({ scope, namespace: 'n', key: 'k', sessionId: 's1', agentId: 'bot-c' }).value, 'from b');
   }
-  store.db.close();
 });
 
-test('updating a memory drops its stale embedding', () => {
-  const { store } = tmpStore();
+test('updating a memory drops its stale embedding', (t) => {
+  const { store } = tmpStore(t);
   const am = store.agentMemory();
   const first = row(am, { userId: 'u1' });
   am.putEmbedding(first.id, [0.1, 0.2]);
   assert.ok(am.getEmbedding(first.id));
   row(am, { userId: 'u1', value: 'changed' });
   assert.equal(am.getEmbedding(first.id), null);
-  store.db.close();
 });
 
-test('capacity limits evict the least important rows per scope, owner and bot namespace', () => {
-  const { store } = tmpStore();
+test('capacity limits evict the least important rows per scope, owner and bot namespace', (t) => {
+  const { store } = tmpStore(t);
   const am = new AgentMemoryStore(store.db, { 'user.memory': 2 });
   row(am, { key: 'low', importance: 0.1, userId: 'u1' });
   row(am, { key: 'high', importance: 0.9, userId: 'u1' });
@@ -1301,11 +1280,10 @@ test('capacity limits evict the least important rows per scope, owner and bot na
   const shared = am.search({ scope: 'user.memory', userId: 'u1', agentUnscoped: true }).map((m) => m.key);
   assert.deepEqual(shared.sort(), ['high', 'mid']);
   assert.deepEqual(am.search({ scope: 'user.memory', userId: 'u1', agentId: 'bot-a' }).map((m) => m.key), ['bot']);
-  store.db.close();
 });
 
-test('search filters and ordering apply to both the FTS and LIKE paths', () => {
-  const { store } = tmpStore();
+test('search filters and ordering apply to both the FTS and LIKE paths', (t) => {
+  const { store } = tmpStore(t);
   const am = store.agentMemory();
   row(am, { key: 'a', value: 'kiwi fruit alpha', importance: 0.5, userId: 'u1', tenantId: 't1', sessionId: 's1' });
   row(am, { key: 'b', value: 'kiwi fruit beta', importance: 0.2, userId: 'u1', tenantId: 't1', sessionId: 's1', namespace: 'other' });
@@ -1336,11 +1314,10 @@ test('search filters and ordering apply to both the FTS and LIKE paths', () => {
     assert.deepEqual(keys({ scope: 'user.memory', namespace: 'fact' }), ['a', 'c'], `scope+namespace ${query}`);
   }
   assert.deepEqual(am.search({ query: 'gamma' }).map((m) => m.key), ['c']);
-  store.db.close();
 });
 
-test('memory set persists source refs on insert and replaces them on update', () => {
-  const { store } = tmpStore();
+test('memory set persists source refs on insert and replaces them on update', (t) => {
+  const { store } = tmpStore(t);
   const am = store.agentMemory();
   const created = am.set({
     scope: 'user.memory',
@@ -1372,11 +1349,10 @@ test('memory set persists source refs on insert and replaces them on update', ()
     userId: 'u1'
   });
   assert.equal(kept.sourceRefs[0].messageId, 'm2');
-  store.db.close();
 });
 
-test('FTS tenantOrGlobal returns that tenant plus global rows and not other tenants', () => {
-  const { store } = tmpStore();
+test('FTS tenantOrGlobal returns that tenant plus global rows and not other tenants', (t) => {
+  const { store } = tmpStore(t);
   const am = store.agentMemory();
   row(am, { key: 'global', value: 'kiwi fruit alpha' });
   row(am, { key: 'mine', value: 'kiwi fruit beta', tenantId: 't1' });
@@ -1385,21 +1361,19 @@ test('FTS tenantOrGlobal returns that tenant plus global rows and not other tena
     am.search({ query: 'fruit kiwi', tenantOrGlobal: true, tenantId: 't1' }).map((m) => m.key).sort(),
     ['global', 'mine']
   );
-  store.db.close();
 });
 
-test('a fresh store searches through FTS: word order does not matter', () => {
-  const { store } = tmpStore();
+test('a fresh store searches through FTS: word order does not matter', (t) => {
+  const { store } = tmpStore(t);
   const am = store.agentMemory();
   row(am, { key: 'a', value: 'kiwi beta', userId: 'u1' });
   // LIKE '%beta kiwi%' finds nothing; the FTS5 MATCH of both terms does.
   assert.deepEqual(am.search({ query: 'beta kiwi' }).map((m) => m.key), ['a']);
   assert.deepEqual(am.search({ query: 'beta kiwi', userId: 'u2' }), []);
-  store.db.close();
 });
 
-test('search falls back to LIKE when the FTS table is missing [AC:schema-upgrade-safety#AC-6]', () => {
-  const { store } = tmpStore();
+test('search falls back to LIKE when the FTS table is missing [AC:schema-upgrade-safety#AC-6]', (t) => {
+  const { store } = tmpStore(t);
   store.db.exec(
     'DROP TRIGGER agent_memory_ai; DROP TRIGGER agent_memory_ad; DROP TRIGGER agent_memory_au; DROP TABLE agent_memory_fts;'
   );
@@ -1407,7 +1381,6 @@ test('search falls back to LIKE when the FTS table is missing [AC:schema-upgrade
   row(am, { key: 'a', value: 'kiwi beta', userId: 'u1' });
   assert.deepEqual(am.search({ query: 'beta kiwi' }), []);
   assert.deepEqual(am.search({ query: 'wi be' }).map((m) => m.key), ['a']);
-  store.db.close();
 });
 
 function spyPrepare(db) {
@@ -1425,18 +1398,17 @@ function assertAutocommit(db) {
   db.exec('ROLLBACK');
 }
 
-test('null user id stays separate in list and FTS search', () => {
-  const { store } = tmpStore();
+test('null user id stays separate in list and FTS search', (t) => {
+  const { store } = tmpStore(t);
   const am = store.agentMemory();
   am.set({ scope: 'user.memory', namespace: 'fact', key: 'anon', value: 'papaya solo', importance: 0.5, confidence: 'medium' });
   am.set({ scope: 'user.memory', namespace: 'fact', key: 'owned', value: 'papaya solo', userId: 'u1', importance: 0.5, confidence: 'medium' });
   assert.deepEqual(am.search({ query: 'papaya solo', userId: null }).map((m) => m.key), ['anon']);
   assert.deepEqual(am.search({ scope: 'user.memory', userId: null, limit: 20 }).map((m) => m.key), ['anon']);
-  store.db.close();
 });
 
-test('a queryless search and a missing FTS table never issue MATCH', () => {
-  const { store } = tmpStore();
+test('a queryless search and a missing FTS table never issue MATCH', (t) => {
+  const { store } = tmpStore(t);
   const live = spyPrepare(store.db);
   const am = new AgentMemoryStore(store.db);
   am.set({ scope: 'user.memory', namespace: 'fact', key: 'a', value: 'alpha row', importance: 0.5, confidence: 'medium' });
@@ -1451,11 +1423,10 @@ test('a queryless search and a missing FTS table never issue MATCH', () => {
   live.length = 0;
   assert.deepEqual(fallen.search({ query: 'alpha' }).map((m) => m.key), ['a']);
   assert.equal(live.some((sql) => sql.includes('MATCH')), false);
-  store.db.close();
 });
 
-test('exact capacity does not evict; one extra drops the lower-importance row', () => {
-  const { store } = tmpStore();
+test('exact capacity does not evict; one extra drops the lower-importance row', (t) => {
+  const { store } = tmpStore(t);
   const calls = spyPrepare(store.db);
   const am = new AgentMemoryStore(store.db, { 'user.memory': 1 });
   calls.length = 0;
@@ -1463,11 +1434,10 @@ test('exact capacity does not evict; one extra drops the lower-importance row', 
   assert.equal(calls.some((sql) => sql.includes('ORDER BY importance')), false);
   am.set({ scope: 'user.memory', namespace: 'fact', key: 'new', value: 'two', importance: 0.9, confidence: 'medium' });
   assert.deepEqual(am.search({ scope: 'user.memory', limit: 10 }).map((m) => m.key), ['new']);
-  store.db.close();
 });
 
-test('suppression blocks the rewrite, and a later write failure rolls the row back', () => {
-  const { store } = tmpStore();
+test('suppression blocks the rewrite, and a later write failure rolls the row back', (t) => {
+  const { store } = tmpStore(t);
   const am = store.agentMemory();
   const created = am.set({
     scope: 'user.memory',
@@ -1511,7 +1481,6 @@ test('suppression blocks the rewrite, and a later write failure rolls the row ba
   }));
   assert.equal(am.search({ scope: 'user.memory', userId: 'u2', limit: 10 }).length, 0);
   assertAutocommit(store.db);
-  store.db.close();
 });
 
 test('bot namespace: the bot record agent id wins over the session agent id', () => {

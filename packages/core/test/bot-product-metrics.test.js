@@ -1,14 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import * as work from '../dist/bots/bot-work.js';
 import { createBot } from '../dist/bots/bot-facade.js';
 
 test('delivery metrics distinguish unverified outcomes and missing costs from zero [AC:bot-product-p2#AC-8]', async () => {
-  const dir=mkdtempSync(join(tmpdir(),'bot-metrics-')),store=new SqliteStateStore(join(dir,'state.db'));
+  const store=new SqliteStateStore(':memory:');
   const host={store,runImageRetention:async()=>{},wakeAllAutonomousSessions(){},wakeAgentSessions(){},log:{warn(){},info(){},debug(){},error(){}},
     async runSession(id){
       store.appendMessage(id,'assistant',[{type:'text',text:'Delivered'}]);
@@ -28,5 +25,5 @@ test('delivery metrics distinguish unverified outcomes and missing costs from ze
     assert.ok(metrics.firstAcceptedDeliveryMs>=0);
     assert.throws(()=>work.reviewBotDelivery(store,{userId:'stranger'},task.id,1,true),/not found/i);
     assert.equal(work.botProductMetrics(store,{userId:'stranger'},range).tasks,0);
-  } finally {store.db.close();rmSync(dir,{recursive:true,force:true});}
+  } finally {store.db.close();}
 });

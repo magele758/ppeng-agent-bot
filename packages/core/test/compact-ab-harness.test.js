@@ -1,7 +1,6 @@
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RawAgentRuntime } from '../dist/runtime.js';
 import { writeCompactSettings } from '../dist/session/compact-settings.js';
@@ -29,7 +28,7 @@ function leakSurfaces(seed) {
   return [seed.firstUser, seed.followUp, seed.command, ...seed.tools.map((t) => t.command)];
 }
 
-test('parse lists default to keep_recent + after_text / silent', () => {
+test('parse lists default to keep_recent + after_text / silent', (t) => {
   assert.deepEqual(parsePolicyList(undefined), ['keep_recent', 'after_text_assistant']);
   assert.deepEqual(parsePolicyList('after_any_assistant,keep_recent,nope'), [
     'after_any_assistant',
@@ -39,7 +38,7 @@ test('parse lists default to keep_recent + after_text / silent', () => {
   assert.deepEqual(parseCaseList('silent,restated,silent'), ['silent', 'restated']);
 });
 
-test('seed uses ls / git status / test-stack stdout, not a diagnostic dump', () => {
+test('seed uses ls / git status / test-stack stdout, not a diagnostic dump', (t) => {
   const seed = buildCompactAbSeed({ token: FACT, caseId: 'silent', minChars: 2400 });
   assert.equal(seed.tools.length, 3);
   assert.deepEqual(
@@ -77,7 +76,7 @@ test('seed uses ls / git status / test-stack stdout, not a diagnostic dump', () 
   assert.ok(seed.dump.includes(FACT));
 });
 
-test('golden fact stays out of user prompts and bash command lines', () => {
+test('golden fact stays out of user prompts and bash command lines', (t) => {
   const seed = buildCompactAbSeed({ token: FACT, caseId: 'silent', minChars: 2400 });
   for (const surface of leakSurfaces(seed)) {
     assert.equal(surface.includes(FACT), false, `leaked fact into: ${surface.slice(0, 120)}`);
@@ -86,7 +85,7 @@ test('golden fact stays out of user prompts and bash command lines', () => {
   assert.ok(seed.tools.some((t) => t.stdout.includes(FACT)));
 });
 
-test('silent seed: after_text drops the fact, keep_recent keeps it', () => {
+test('silent seed: after_text drops the fact, keep_recent keeps it', (t) => {
   const seed = buildCompactAbSeed({ token: FACT, caseId: 'silent', minChars: 2400 });
 
   const keep = previewCompactAbView('keep_recent', seed);
@@ -111,7 +110,7 @@ test('silent seed: after_text drops the fact, keep_recent keeps it', () => {
   }
 });
 
-test('restated seed keeps the fact after after_text eviction', () => {
+test('restated seed keeps the fact after after_text eviction', (t) => {
   const seed = buildCompactAbSeed({
     token: 'ppeng-gateway-rel_restated01.tgz',
     caseId: 'restated',
@@ -126,7 +125,7 @@ test('restated seed keeps the fact after after_text eviction', () => {
   assert.equal(afterText.tokenInView, true, 'assistant restated the fact');
 });
 
-test('answerRecallsToken and report lists tool / stdout / recall / tokens', () => {
+test('answerRecallsToken and report lists tool / stdout / recall / tokens', (t) => {
   assert.equal(answerRecallsToken(FACT, FACT), true);
   assert.equal(answerRecallsToken(`listing has ${FACT}`, FACT), true);
   assert.equal(answerRecallsToken('nope', FACT), false);
@@ -207,7 +206,7 @@ test('answerRecallsToken and report lists tool / stdout / recall / tokens', () =
   assert.match(text, /chars_saved=0/);
 });
 
-test('followUpPrompt forbids re-running commands but permits history recovery', () => {
+test('followUpPrompt forbids re-running commands but permits history recovery', (t) => {
   const seed = buildCompactAbSeed({ token: FACT, caseId: 'silent' });
   const prompt = seed.followUp;
   // must NOT say "Do not use tools" (that blocked retrieve_tool_result too)
@@ -221,7 +220,7 @@ test('followUpPrompt forbids re-running commands but permits history recovery', 
   assert.match(prompt, /[Rr]eply with only/i);
 });
 
-test('formatCompactAbReport includes follow_up_tools when present', () => {
+test('formatCompactAbReport includes follow_up_tools when present', (t) => {
   const text = formatCompactAbReport({
     generatedAt: '2026-09-02T00:00:00.000Z',
     adapter: 'test',
@@ -250,15 +249,15 @@ test('formatCompactAbReport includes follow_up_tools when present', () => {
 });
 
 
-test('runtime follow-up sees stubbed dump under after_text, verbatim under keep_recent', async () => {
+test('runtime follow-up sees stubbed dump under after_text, verbatim under keep_recent', async (t) => {
   const liveToken = 'ppeng-gateway-rel_liveview01.tgz';
   const seed = buildCompactAbSeed({ token: liveToken, caseId: 'silent', minChars: 2400 });
 
   async function capturedDump(policy) {
     const seen = [];
     const runtime = new RawAgentRuntime({
-      repoRoot: mkdtempSync(join(tmpdir(), 'cab-repo-')),
-      stateDir: mkdtempSync(join(tmpdir(), 'cab-state-')),
+      repoRoot: createTempDir(t, 'cab-repo-'),
+      stateDir: createTempDir(t, 'cab-state-'),
       modelAdapter: {
         name: 'stub',
         async runTurn(input) {
@@ -274,6 +273,7 @@ test('runtime follow-up sees stubbed dump under after_text, verbatim under keep_
         }
       }
     });
+  t.after(() => runtime.destroy());
     writeCompactSettings(runtime.store, { policy, keepRecent: policy === 'keep_recent' ? 3 : 0 });
     const session = runtime.createChatSession({
       title: `plumbing ${policy}`,
@@ -294,7 +294,7 @@ test('runtime follow-up sees stubbed dump under after_text, verbatim under keep_
   assert.equal(afterView.includes(liveToken), false);
 });
 
-test('command re-execution is recalled=false; qualityRegression=true when keep_recent recalled', () => {
+test('command re-execution is recalled=false; qualityRegression=true when keep_recent recalled', (t) => {
   const tok = 'ppeng-gateway-rel_reexec01.tgz';
   // Any command tool => scoreRecall returns false regardless of answer content
   for (const tool of ['bash', 'exec', 'bg_run', 'work_evidence']) {
@@ -314,7 +314,7 @@ test('command re-execution is recalled=false; qualityRegression=true when keep_r
   assert.equal(summary.recalled, 1);
 });
 
-test('retrieve_tool_result / non-command follow-up with correct answer is recalled=true', () => {
+test('retrieve_tool_result / non-command follow-up with correct answer is recalled=true', (t) => {
   const tok = 'ppeng-gateway-rel_recall02.tgz';
   assert.equal(scoreRecall({ answer: tok, token: tok, followUpTools: ['retrieve_tool_result'] }), true);
   assert.equal(scoreRecall({ answer: tok, token: tok, followUpTools: ['history_read'] }), true);
@@ -327,7 +327,7 @@ test('retrieve_tool_result / non-command follow-up with correct answer is recall
   assert.equal(isCommandReexecution([]), false);
 });
 
-test('followUpToolCalls ignores seeded tool calls before the follow-up message', () => {
+test('followUpToolCalls ignores seeded tool calls before the follow-up message', (t) => {
   const seed = buildCompactAbSeed({ token: FACT, caseId: 'silent' });
   const msgs = seedMessages(seed);
   // seed has bash tool_calls; none are after the follow-up user message
@@ -350,13 +350,13 @@ test('followUpToolCalls ignores seeded tool calls before the follow-up message',
 });
 
 
-test('after_text_assistant stub carries msg=/part= and retrieve_tool_result recovers ls output', async () => {
+test('after_text_assistant stub carries msg=/part= and retrieve_tool_result recovers ls output', async (t) => {
   const seed = buildCompactAbSeed({ token: FACT, caseId: 'silent', minChars: 2400 });
 
   // Seed a runtime store with real messages so IDs are assigned by the store
   const runtime = new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'cab-ret-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'cab-ret-state-')),
+    repoRoot: createTempDir(t, 'cab-ret-repo-'),
+    stateDir: createTempDir(t, 'cab-ret-state-'),
     modelAdapter: {
       name: 'stub',
       async runTurn() {
@@ -365,6 +365,7 @@ test('after_text_assistant stub carries msg=/part= and retrieve_tool_result reco
       async summarizeMessages() { return 'summary'; }
     }
   });
+  t.after(() => runtime.destroy());
   const session = runtime.createChatSession({ title: 'ret-test', agentId: 'general', message: seed.firstUser });
   applyCompactAbSeedToStore(runtime.store, session.id, seed);
 

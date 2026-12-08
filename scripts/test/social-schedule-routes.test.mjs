@@ -1,10 +1,8 @@
-import test from 'node:test';
+import test, { before } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { ANONYMOUS_AUTH, RawAgentRuntime } from '@ppeng/agent-core';
 import { socialRoutes } from '../../apps/daemon/dist/routes/social.js';
+import { createTempDir } from './helpers/create-temp-dir.mjs';
 
 const idleAdapter = {
   name: 'idle',
@@ -16,13 +14,19 @@ const idleAdapter = {
   }
 };
 
-const repoRoot = mkdtempSync(join(tmpdir(), 'social-repo-'));
-const runtime = new RawAgentRuntime({
-  repoRoot,
-  stateDir: mkdtempSync(join(tmpdir(), 'social-state-')),
-  modelAdapter: idleAdapter
+let action;
+
+before((t) => {
+  const repoRoot = createTempDir(t, 'social-repo-');
+  const stateDir = createTempDir(t, 'social-state-');
+  const runtime = new RawAgentRuntime({
+    repoRoot,
+    stateDir,
+    modelAdapter: idleAdapter
+  });
+  t.after(() => runtime.destroy());
+  action = socialRoutes(runtime, repoRoot).find((r) => r.pattern === '/api/social-post-schedules/:taskId/action');
 });
-const action = socialRoutes(runtime, repoRoot).find((r) => r.pattern === '/api/social-post-schedules/:taskId/action');
 
 async function postAction(taskId, body) {
   const out = { status: 0, body: undefined };

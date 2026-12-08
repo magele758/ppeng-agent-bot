@@ -1,17 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { RawAgentRuntime } from '../dist/runtime.js';
 
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
 const text = value => ({ stopReason: 'end', assistantParts: [{ type: 'text', text: value }] });
 function fixture(t, completeText = async () => '{"cancelToolCallIds":[],"reason":"Additional information only"}') {
-  const dir = mkdtempSync(join(tmpdir(), 'steer-continuity-'));
-  const started = deferred(), release = deferred();
-  const signals = new Map(), inputs = [], outcomes = new Map();
   let rt;
+  let running;
+  const started = deferred();
+  const release = deferred();
+  t.after(async () => {
+    release.resolve();
+    await running?.catch(() => {});
+    if (rt) {
+      try { await rt.destroy(); } catch { /* already destroyed */ }
+    }
+  });
+  const dir = createTempDir(t, 'steer-continuity-');
+  const signals = new Map(), inputs = [], outcomes = new Map();
   const tools = ['download', 'inspect'].map(name => ({
     name, description: name, inputSchema: { type: 'object', properties: {} }, approvalMode: 'never', sideEffectLevel: 'none',
     async execute(ctx) {
@@ -36,9 +44,7 @@ function fixture(t, completeText = async () => '{"cancelToolCallIds":[],"reason"
   rt = new RawAgentRuntime({ repoRoot: dir, stateDir: join(dir, 'state'), modelAdapter: adapter, extraTools: tools, maxParallelToolCalls: 2 });
   rt.store.setDaemonControl('tool_exposure_settings', { mode: 'full', pinnedGroups: {} });
   const session = rt.createChatSession({ title: 'steer', message: 'download the old report and inspect the logs' });
-  let running;
   const run = () => running = rt.runSession(session.id);
-  t.after(async () => { release.resolve(); await running?.catch(() => {}); await rt.destroy(); });
   return { rt, session, started, release, signals, inputs, outcomes, run };
 }
 const messagesWith = (rt, id, value) => rt.store.foldMessages(id).filter(m => m.role === 'user' && m.parts.some(p => p.type === 'text' && p.text === value));
@@ -137,8 +143,17 @@ test('malformed context judgement cannot select arbitrary tools [AC:steer-tool-c
 
 test('interjection during an in-flight model request is immediately durable and read next [AC:steer-tool-continuity#AC-1]', { timeout: 15000 }, async t => {
   const first = deferred(), finish = deferred(), inputs = [];
-  const dir = mkdtempSync(join(tmpdir(), 'steer-model-'));
-  const rt = new RawAgentRuntime({ repoRoot: dir, stateDir: join(dir, 'state'), modelAdapter: {
+  let rt;
+  let running;
+  t.after(async () => {
+    finish.resolve();
+    await running;
+    if (rt) {
+      try { await rt.destroy(); } catch { /* already destroyed */ }
+    }
+  });
+  const dir = createTempDir(t, 'steer-model-');
+  rt = new RawAgentRuntime({ repoRoot: dir, stateDir: join(dir, 'state'), modelAdapter: {
     name: 'test', summarizeMessages: async () => '', async runTurn(input) {
       inputs.push(input);
       if (inputs.length === 1) { first.resolve(); await finish.promise; }
@@ -146,8 +161,7 @@ test('interjection during an in-flight model request is immediately durable and 
     }
   } });
   const session = rt.createChatSession({ title: 's', message: 'start' });
-  const running = rt.runSession(session.id);
-  t.after(async () => { finish.resolve(); await running; await rt.destroy(); });
+  running = rt.runSession(session.id);
   await first.promise;
   const ack = rt.enqueueSteer(session.id, 'mid-model', { target: 'next-step' });
   const persisted = rt.store.db.prepare('SELECT id, seq FROM session_messages WHERE session_id=? AND key=?').get(session.id, ack.item.key);
@@ -184,14 +198,24 @@ test('dropping a steer invalidates its pending cancellation decision [AC:steer-t
 });
 
 async function modelFlightFixture(t, judge) {
-  const dir = mkdtempSync(join(tmpdir(), 'steer-flight-'));
-  const started = deferred(), release = deferred();
+  let rt;
+  let running;
+  const started = deferred();
+  const release = deferred();
+  t.after(async () => {
+    release.resolve();
+    await running?.catch(() => {});
+    if (rt) {
+      try { await rt.destroy(); } catch { /* already destroyed */ }
+    }
+  });
+  const dir = createTempDir(t, 'steer-flight-');
   const inputs = [], executed = [];
   const tools = ['install', 'inspect'].map(name => ({
     name, description: name, inputSchema: { type: 'object', properties: {} }, approvalMode: 'never', sideEffectLevel: 'none',
     async execute() { executed.push(name); return { ok: true, content: name + ' done' }; }
   }));
-  const rt = new RawAgentRuntime({ repoRoot: dir, stateDir: join(dir, 'state'), extraTools: tools, modelAdapter: {
+  rt = new RawAgentRuntime({ repoRoot: dir, stateDir: join(dir, 'state'), extraTools: tools, modelAdapter: {
     name: 'flight', summarizeMessages: async () => '', completeText: judge,
     async runTurn(input) {
       inputs.push(input);
@@ -202,8 +226,7 @@ async function modelFlightFixture(t, judge) {
   } });
   rt.store.setDaemonControl('tool_exposure_settings', { mode: 'full', pinnedGroups: {} });
   const session = rt.createChatSession({ title: 'flight', message: 'install Scrapling and inspect logs' });
-  const running = rt.runSession(session.id);
-  t.after(async () => { release.resolve(); await running.catch(() => {}); await rt.destroy(); });
+  running = rt.runSession(session.id);
   await started.promise;
   return { rt, session, release, running, inputs, executed };
 }

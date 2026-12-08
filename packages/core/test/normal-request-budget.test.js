@@ -4,8 +4,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+
 import { join } from 'node:path';
 import { RawAgentRuntime } from '../dist/runtime.js';
 import { SqliteStateStore } from '../dist/storage.js';
@@ -22,6 +21,7 @@ import {
   normalRequestCapTokens
 } from '../dist/session/normal-request-budget.js';
 import { applyNormalSessionRequestBudget } from '../dist/runtime/normal-request-guard.js';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
 const QUESTION = 'LATEST_QUESTION';
 const APPENDIX = 'MEMORY_APPENDIX';
@@ -106,7 +106,7 @@ function joined(messages) {
     .join('\n');
 }
 
-test('default cap is 20% of the resolved window and ignores a new env name [AC:normal-session-request-budget#AC-7]', () => {
+test('default cap is 20% of the resolved window and ignores a new env name [AC:normal-session-request-budget#AC-7]', (t) => {
   const previousWindow = process.env.RAW_AGENT_MODEL_CONTEXT_TOKENS;
   const previousFake = process.env.RAW_AGENT_NORMAL_REQUEST_RATIO;
   delete process.env.RAW_AGENT_MODEL_CONTEXT_TOKENS;
@@ -126,7 +126,7 @@ test('default cap is 20% of the resolved window and ignores a new env name [AC:n
   }
 });
 
-test('under the cap the request is sent unchanged and keeps the latest question [AC:normal-session-request-budget#AC-1]', () => {
+test('under the cap the request is sent unchanged and keeps the latest question [AC:normal-session-request-budget#AC-1]', (t) => {
   const messages = [
     text('system', SYS, { id: 'sys' }),
     latestUser()
@@ -140,7 +140,7 @@ test('under the cap the request is sent unchanged and keeps the latest question 
   assert.ok(joined(fit.messages).includes(QUESTION));
 });
 
-test('over the cap, older closed tool waves drop and the appendix stays [AC:normal-session-request-budget#AC-2]', () => {
+test('over the cap, older closed tool waves drop and the appendix stays [AC:normal-session-request-budget#AC-2]', (t) => {
   const windowTokens = 1000;
   const cap = normalRequestCapTokens(windowTokens);
   const messages = [
@@ -172,7 +172,7 @@ test('over the cap, older closed tool waves drop and the appendix stays [AC:norm
   assert.notDeepEqual(fit.messages, messages.slice(-24));
 });
 
-test('still over after wave drops, the prefix is summarized and the question stays [AC:normal-session-request-budget#AC-3]', async () => {
+test('still over after wave drops, the prefix is summarized and the question stays [AC:normal-session-request-budget#AC-3]', async (t) => {
   const windowTokens = 1000;
   const messages = [
     text('system', SYS, { id: 'sys', seq: 1 }),
@@ -205,7 +205,7 @@ test('still over after wave drops, the prefix is summarized and the question sta
   assert.equal(traces.some((event) => event.kind === 'request_over_budget'), false);
 });
 
-test('summary failure does not fall back to a 24-slice [AC:normal-session-request-budget#AC-4]', async () => {
+test('summary failure does not fall back to a 24-slice [AC:normal-session-request-budget#AC-4]', async (t) => {
   const windowTokens = 800;
   const messages = [
     text('system', SYS, { id: 'sys' }),
@@ -232,7 +232,7 @@ test('summary failure does not fall back to a 24-slice [AC:normal-session-reques
   assert.equal(sent.messages.some((message) => message.id === 'f-0'), true);
 });
 
-test('pinned system prompt and latest question over the cap are sent with a trace [AC:normal-session-request-budget#AC-5]', async () => {
+test('pinned system prompt and latest question over the cap are sent with a trace [AC:normal-session-request-budget#AC-5]', async (t) => {
   const windowTokens = 1000;
   const cap = normalRequestCapTokens(windowTokens);
   const messages = [
@@ -267,7 +267,7 @@ test('pinned system prompt and latest question over the cap are sent with a trac
   assert.equal(traces.filter((event) => event.kind === 'request_over_budget').length, 1);
 });
 
-test('a canonical bot over 20% and under 50% is not shrunk by this rule [AC:normal-session-request-budget#AC-6]', async () => {
+test('a canonical bot over 20% and under 50% is not shrunk by this rule [AC:normal-session-request-budget#AC-6]', async (t) => {
   assert.equal(BOT_STRUCTURED_COMPACT_RATIO, 0.5);
   assert.equal(BOT_HYGIENE_COMPACT_RATIO, 0.85);
   const thresholds = botCompactTokenThresholds(131072);
@@ -298,9 +298,11 @@ test('a canonical bot over 20% and under 50% is not shrunk by this rule [AC:norm
   assert.ok(joined(sent.messages).includes(QUESTION));
 });
 
-test('a summarized prefix is stored with the existing compact replacement [AC:normal-session-request-budget#AC-3]', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'normal-budget-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+test('a summarized prefix is stored with the existing compact replacement [AC:normal-session-request-budget#AC-3]', async (t) => {
+  let store;
+  t.after(() => { try { store?.db.close(); } catch { /* already closed */ } });
+  const dir = createTempDir(t, 'normal-budget-');
+  store = new SqliteStateStore(join(dir, 'state.db'));
   const session = store.createSession({
     title: 'plain',
     mode: 'chat',
@@ -329,7 +331,7 @@ test('a summarized prefix is stored with the existing compact replacement [AC:no
   store.db.close();
 });
 
-test('parallel tool calls in one wave stay paired [AC:normal-session-request-budget#AC-2]', () => {
+test('parallel tool calls in one wave stay paired [AC:normal-session-request-budget#AC-2]', (t) => {
   const windowTokens = 1000;
   const messages = [
     text('system', SYS, { id: 'sys' }),
@@ -380,11 +382,13 @@ class RecordingAdapter {
   }
 }
 
-test('a live normal turn keeps the latest question inside the 20% request [AC:normal-session-request-budget#AC-1] [AC:normal-session-request-budget#AC-3]', async () => {
+test('a live normal turn keeps the latest question inside the 20% request [AC:normal-session-request-budget#AC-1] [AC:normal-session-request-budget#AC-3]', async (t) => {
   const adapter = new RecordingAdapter(() => 'LIVE_SUMMARY');
-  const runtime = new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'state-')),
+  let runtime;
+  t.after(async () => { try { await runtime?.destroy(); } catch { /* already destroyed */ } });
+  runtime = new RawAgentRuntime({
+    repoRoot: createTempDir(t, 'repo-'),
+    stateDir: createTempDir(t, 'state-'),
     modelAdapter: adapter
   });
   const session = runtime.createChatSession({ title: 'normal', message: 'seed' });
@@ -417,11 +421,13 @@ test('a live normal turn keeps the latest question inside the 20% request [AC:no
   }
 });
 
-test('a live canonical bot over 20% and under 50% still receives the old prefix [AC:normal-session-request-budget#AC-6]', async () => {
+test('a live canonical bot over 20% and under 50% still receives the old prefix [AC:normal-session-request-budget#AC-6]', async (t) => {
   const adapter = new RecordingAdapter(() => 'BOT_SHOULD_NOT_RUN');
-  const runtime = new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'state-')),
+  let runtime;
+  t.after(async () => { try { await runtime?.destroy(); } catch { /* already destroyed */ } });
+  runtime = new RawAgentRuntime({
+    repoRoot: createTempDir(t, 'repo-'),
+    stateDir: createTempDir(t, 'state-'),
     modelAdapter: adapter
   });
   const session = runtime.createChatSession({ title: 'bot', message: 'seed' });
@@ -440,7 +446,7 @@ test('a live canonical bot over 20% and under 50% still receives the old prefix 
   assert.equal(events.some((event) => event.kind === 'request_over_budget'), false);
 });
 
-test('records final model requests independently of preview and protects latest metrics [AC:bot-workspace-interaction-polish#AC-9] [AC:bot-workspace-interaction-polish#AC-10]', async () => {
+test('records final model requests independently of preview and protects latest metrics [AC:bot-workspace-interaction-polish#AC-9] [AC:bot-workspace-interaction-polish#AC-10]', async (t) => {
   const { observeModelRequests } = await import('../dist/runtime/request-metrics.js');
   const values = new Map();
   const store = { getDaemonControl: key => values.get(key), setDaemonControl: (key, value) => values.set(key, value) };
@@ -458,9 +464,11 @@ test('records final model requests independently of preview and protects latest 
   assert.equal(values.get('session.latestRequest:s').actualInputTokens,128);
 });
 
-test('runtime publishes the exact final input after budget shaping [AC:bot-workspace-interaction-polish#AC-9]', async () => {
+test('runtime publishes the exact final input after budget shaping [AC:bot-workspace-interaction-polish#AC-9]', async (t) => {
   const adapter = new RecordingAdapter(() => 'SHAPED_SUMMARY');
-  const runtime = new RawAgentRuntime({repoRoot:mkdtempSync(join(tmpdir(),'request-repo-')),stateDir:mkdtempSync(join(tmpdir(),'request-state-')),modelAdapter:adapter});
+  let runtime;
+  t.after(async () => { try { await runtime?.destroy(); } catch { /* already destroyed */ } });
+  runtime = new RawAgentRuntime({repoRoot:createTempDir(t, 'request-repo-'),stateDir:createTempDir(t, 'request-state-'),modelAdapter:adapter});
   try {
     const session = runtime.createChatSession({title:'metrics',message:'seed'});
     runtime.store.appendMessage(session.id,'user',[{type:'text',text:'old '.repeat(40000)}]);
@@ -475,7 +483,7 @@ test('runtime publishes the exact final input after budget shaping [AC:bot-works
   } finally { runtime.store.db.close(); }
 });
 
-test('upstream cumulative usage is not displayed as current request length [AC:bot-workspace-interaction-polish#AC-10]', async () => {
+test('upstream cumulative usage is not displayed as current request length [AC:bot-workspace-interaction-polish#AC-10]', async (t) => {
   const {observeModelRequests}=await import('../dist/runtime/request-metrics.js');
   const values=new Map(), store={getDaemonControl:key=>values.get(key),setDaemonControl:(key,value)=>values.set(key,value)};
   let usage=30000;
@@ -486,7 +494,7 @@ test('upstream cumulative usage is not displayed as current request length [AC:b
   assert.equal(values.get('session.latestRequest:s').actualInputTokens,30000);
 });
 
-test('budget summarizes older context before discarding an unobserved tool result [AC:normal-session-request-budget#AC-3]', async () => {
+test('budget summarizes older context before discarding an unobserved tool result [AC:normal-session-request-budget#AC-3]', async (t) => {
   const messages = [text('user', 'OLD_PREFIX '.repeat(300)), text('assistant', 'previous reply'), latestUser(), ...wave('fresh', 'fresh successful effect')];
   const input = requestOf(messages, { systemPrompt: 'prompt', maxContextTokens: 1500 });
   let summarized;
@@ -499,7 +507,7 @@ test('budget summarizes older context before discarding an unobserved tool resul
   assert.equal(hasOrphan(actual.messages), false);
 });
 
-test('retain a recoverable preview of oversized current tool evidence [AC:session-review-runtime#AC-2]', async () => {
+test('retain a recoverable preview of oversized current tool evidence [AC:session-review-runtime#AC-2]', async (t) => {
   const original = 'FIRST '+ 'middle '.repeat(4000)+' LAST';
   const messages = [latestUser(), ...wave('fresh',original)];
   messages[2].seq = 3;

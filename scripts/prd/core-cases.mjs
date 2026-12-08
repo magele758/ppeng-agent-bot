@@ -12,6 +12,8 @@
 import { spawnSync } from 'node:child_process';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { sanitizeScriptEnv } from '../spawn-utils.mjs';
+import { attachIsolatedTmp } from '../ci/test-tmpdir.mjs';
 import { loadCoreCases, planCoreRun } from './core-cases-plan.mjs';
 import { indexActiveTests, loadSpecs } from './test-index.mjs';
 
@@ -44,8 +46,13 @@ function parseArgs(argv) {
 }
 
 function runSlice(command, args, cwd) {
-  const result = spawnSync(command, args, { cwd, stdio: 'inherit' });
-  return result.status ?? 1;
+  const { env: isolatedEnv, cleanup } = attachIsolatedTmp(sanitizeScriptEnv());
+  try {
+    const result = spawnSync(command, args, { cwd, env: isolatedEnv, stdio: 'inherit' });
+    return result.status ?? 1;
+  } finally {
+    cleanup();
+  }
 }
 
 function runPlanned(byRunner) {

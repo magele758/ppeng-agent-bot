@@ -1,8 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import { writeCompactSettings } from '../dist/session/compact-settings.js';
 import { buildSessionModelView } from '../dist/session/model-view.js';
@@ -40,8 +37,7 @@ function seedConsumedBashSession(store) {
 }
 
 test('same stored session: after_text_assistant collapses more than keep_recent', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'session-model-view-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+  const store = new SqliteStateStore(':memory:');
   const { session, longDump, messages } = seedConsumedBashSession(store);
 
   writeCompactSettings(store, { policy: 'keep_recent', keepRecent: 3 });
@@ -71,7 +67,6 @@ test('same stored session: after_text_assistant collapses more than keep_recent'
   assert.equal(storedResult.parts[0].content, longDump, 'SQLite transcript stays full');
 
   store.db.close();
-  rmSync(dir, { recursive: true, force: true });
 });
 
 test('buildSessionModelView accepts an explicit config override', () => {

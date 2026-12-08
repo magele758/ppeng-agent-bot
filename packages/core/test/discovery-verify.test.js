@@ -1,15 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import { CapabilityRegistry } from '../dist/discovery/index.js';
 import { applyVerify, verifyCapability, verifySchemaBody } from '../dist/discovery/verify.js';
 
-test('verify: openapi body hash → verified; never bound', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'verify-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+test('verify: openapi body hash → verified; never bound', (t) => {
+  const store = new SqliteStateStore(':memory:');
+  t.after(() => store.db.close());
   const registry = new CapabilityRegistry(store.capabilities());
   const card = registry.create({
     kind: 'openapi',
@@ -24,7 +21,4 @@ test('verify: openapi body hash → verified; never bound', () => {
 
   const again = verifyCapability(registry.get(card.id), { body });
   assert.equal(again.ok, true);
-
-  store.db.close();
-  rmSync(dir, { recursive: true, force: true });
 });

@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
-import { dirname, join } from 'node:path';
+import { existsSync, readdirSync, statSync, unlinkSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { tryAcquireFdLock, type HeldFdLock } from '../teams/fd-lock.js';
 import type { HistoryOptions, HistoryPage, HistoryContext } from '../session/history/types.js';
 import { DatabaseSync } from 'node:sqlite';
@@ -132,6 +133,36 @@ export class SessionStore {
   releaseWriterLocks(): void {
     for (const { held } of this.writerLocks.values()) held.release();
     this.writerLocks.clear();
+  }
+
+  sweepStaleWriterLocks(options?: { maxAgeMs?: number; nowMs?: number }): { removed: number; skippedActive: number } {
+    const dbPath = this.dbPath;
+    if (!dbPath || dbPath === ':memory:') return { removed: 0, skippedActive: 0 };
+    const dir = join(dirname(dbPath), 'writer-locks');
+    return sweepWriterLockDir(dir, this.activeWriterLockNames(), writerLockSweepLimits(options));
+  }
+
+  private activeWriterLockNames(): Set<string> {
+    const names = new Set<string>();
+    this.collectMemoryLockNames(names);
+    this.collectPersistedLockNames(names);
+    return names;
+  }
+
+  private collectMemoryLockNames(names: Set<string>): void {
+    for (const [sessionId, lock] of this.writerLocks) this.rememberLockName(names, sessionId, lock.runId);
+  }
+
+  private collectPersistedLockNames(names: Set<string>): void {
+    const rows = this.db.prepare(
+      'SELECT id, active_writer_run_id FROM sessions WHERE active_writer_run_id IS NOT NULL'
+    ).all() as Array<{ id: string; active_writer_run_id: string }>;
+    for (const row of rows) this.rememberLockName(names, String(row.id), String(row.active_writer_run_id));
+  }
+
+  private rememberLockName(names: Set<string>, sessionId: string, runId: string): void {
+    const path = this.writerPath(sessionId, runId);
+    if (path) names.add(basename(path));
   }
 
   createSession(input: CreateSessionInput): SessionRecord {
@@ -834,4 +865,91 @@ export class SessionStore {
       activeWriterRunId: optionalString(row.active_writer_run_id)
     };
   }
+}
+
+const DEFAULT_WRITER_LOCK_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+function writerLockSweepLimits(options?: { maxAgeMs?: number; nowMs?: number }): { maxAgeMs: number; nowMs: number } {
+  return {
+    maxAgeMs: options?.maxAgeMs ?? DEFAULT_WRITER_LOCK_MAX_AGE_MS,
+    nowMs: options?.nowMs ?? Date.now(),
+  };
+}
+
+function sweepWriterLockDir(
+  dir: string,
+  active: Set<string>,
+  limits: { maxAgeMs: number; nowMs: number }
+): { removed: number; skippedActive: number } {
+  if (!existsSync(dir)) return { removed: 0, skippedActive: 0 };
+  const totals = { removed: 0, skippedActive: 0 };
+  for (const name of writerLockFileNames(dir)) noteLockOutcome(totals, judgeWriterLock(join(dir, name), name, active, limits));
+  return totals;
+}
+
+function noteLockOutcome(totals: { removed: number; skippedActive: number }, outcome: 'active' | 'removed' | 'skip'): void {
+  if (outcome === 'active') totals.skippedActive += 1;
+  else if (outcome === 'removed') totals.removed += 1;
+}
+
+function writerLockFileNames(dir: string): string[] {
+  try {
+    return readdirSync(dir).filter(isWriterLockName);
+  } catch {
+    return [];
+  }
+}
+
+function isWriterLockName(name: string): boolean {
+  return name.endsWith('.lock.db');
+}
+
+function judgeWriterLock(
+  fullPath: string,
+  name: string,
+  active: Set<string>,
+  limits: { maxAgeMs: number; nowMs: number }
+): 'active' | 'removed' | 'skip' {
+  if (active.has(name)) return 'active';
+  if (lockStillFresh(fullPath, limits)) return 'skip';
+  return releaseStaleLock(fullPath);
+}
+
+function lockStillFresh(fullPath: string, limits: { maxAgeMs: number; nowMs: number }): boolean {
+  const mtimeMs = fileMtimeMs(fullPath);
+  if (mtimeMs === undefined) return true;
+  return limits.nowMs - mtimeMs < limits.maxAgeMs;
+}
+
+function fileMtimeMs(fullPath: string): number | undefined {
+  try {
+    return statSync(fullPath).mtimeMs;
+  } catch {
+    return undefined;
+  }
+}
+
+function releaseStaleLock(fullPath: string): 'active' | 'removed' {
+  const probe = tryAcquireFdLock(fullPath);
+  if (!probe) return 'active';
+  probe.release();
+  unlinkLockFile(fullPath);
+  return 'removed';
+}
+
+function unlinkLockFile(fullPath: string): void {
+  try {
+    unlinkSync(fullPath);
+  } catch (err) {
+    if (lockErrno(err) !== 'ENOENT') throw err;
+  }
+}
+
+function lockErrno(err: unknown): string | undefined {
+  if (!isLockErrno(err)) return undefined;
+  return typeof err.code === 'string' ? err.code : undefined;
+}
+
+function isLockErrno(err: unknown): err is { code?: unknown } {
+  return Boolean(err) && typeof err === 'object';
 }

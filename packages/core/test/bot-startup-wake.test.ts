@@ -1,7 +1,7 @@
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire, registerHooks } from 'node:module';
@@ -33,7 +33,7 @@ registerHooks({
 
 const SECRET = 'PLANTED_WAKE_BODY_ac7_not_for_logs';
 
-test('wake records queue wait and room context without the message body [AC:bot-startup-trace#AC-7]', async () => {
+test('wake records queue wait and room context without the message body [AC:bot-startup-trace#AC-7]', async (t) => {
   // Static import is translated before registerHooks can erase parameter properties.
   const { SqliteStateStore } = await import('../src/storage.ts');
   const { createBot } = await import('../src/bots/bot-facade.ts');
@@ -42,8 +42,8 @@ test('wake records queue wait and room context without the message body [AC:bot-
   const { BotRoomService } = await import('../src/rooms/index.ts');
   const { setStartupPhaseEmitter } = await import('../src/observability/startup-phase.ts');
 
-  const dir = mkdtempSync(join(tmpdir(), 'bot-startup-wake-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+  const dir = createTempDir(t, 'bot-startup-wake-');
+  const store = new SqliteStateStore(join(dir, 'state.db')); t.after(() => { try { store.db.close(); } catch { /* already closed */ } });
   const events: Array<{ sessionId: string; payload: { phase?: string; scope?: string; durationMs?: number } }> = [];
   setStartupPhaseEmitter((sessionId, event) => {
     events.push({ sessionId, payload: event.payload });
@@ -100,7 +100,7 @@ test('wake records queue wait and room context without the message body [AC:bot-
   }
 });
 
-test('per-turn startup phases stay off the console [AC:bot-startup-trace#AC-8]', async () => {
+test('per-turn startup phases stay off the console [AC:bot-startup-trace#AC-8]', async (t) => {
   const { logStartupPhase, setStartupPhaseEmitter } = await import('../src/observability/startup-phase.ts');
   const logs: unknown[][] = [];
   const original = console.log;

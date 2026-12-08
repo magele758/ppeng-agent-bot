@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, mkdirSync } from 'node:fs';
+import { writeFileSync, readFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+
 import { SqliteStateStore } from '../dist/storage.js';
 import {
   createRegisteredMachinePort,
@@ -15,6 +15,7 @@ import {
 } from '../dist/registered-machines/index.js';
 import { createBuiltinTools } from '../dist/tools/builtin-tools.js';
 import { FactoryService } from '../dist/factory/service.js';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
 function mockHandlers(remoteDir) {
   return {
@@ -49,12 +50,14 @@ function mockHandlers(remoteDir) {
   };
 }
 
-function fixture() {
-  const dir = mkdtempSync(join(tmpdir(), 'rm-agent-'));
+function fixture(t) {
+  let store;
+  t.after(() => { try { store?.db.close(); } catch { /* already closed */ } });
+  const dir = createTempDir(t, 'rm-agent-');
   const remote = join(dir, 'remote');
   mkdirSync(remote);
   writeFileSync(join(remote, 'note.txt'), 'line1\nline2\nline3\n');
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+  store = new SqliteStateStore(join(dir, 'state.db'));
   const principal = { userId: 'owner' };
   const hub = createDesktopAgentHub();
   const backend = createDesktopAgentBackend({ hub });
@@ -69,8 +72,8 @@ function fixture() {
   return { dir, remote, store, principal, hub, backend, port, workspace, ctx };
 }
 
-test('desktop agent long-connect: attach -> list connected -> shell/read/copy [AC:registered-machine-desktop-agent#AC-1]', async () => {
-  const f = fixture();
+test('desktop agent long-connect: attach -> list connected -> shell/read/copy [AC:registered-machine-desktop-agent#AC-1]', async (t) => {
+  const f = fixture(t);
   const tools = Object.fromEntries(
     createRegisteredMachineTools(f.store, f.port).map((t) => [t.name, t])
   );
@@ -118,8 +121,8 @@ test('desktop agent long-connect: attach -> list connected -> shell/read/copy [A
   assert.match(after.content, /machine_disconnected/);
 });
 
-test('desktop agent: detach and refuse sensitive paths [AC:registered-machine-desktop-agent#AC-2]', async () => {
-  const f = fixture();
+test('desktop agent: detach and refuse sensitive paths [AC:registered-machine-desktop-agent#AC-2]', async (t) => {
+  const f = fixture(t);
   f.port.register(f.principal, { machineId: 'desk', label: 'Desk', kind: 'desktop' });
   f.hub.attach('desk', mockHandlers(f.remote));
 
@@ -134,8 +137,8 @@ test('desktop agent: detach and refuse sensitive paths [AC:registered-machine-de
   assert.match(shell.content, /machine_disconnected/);
 });
 
-test('composite backend prefers agent over SSH and never touches Factory [AC:registered-machine-desktop-agent#AC-3]', async () => {
-  const f = fixture();
+test('composite backend prefers agent over SSH and never touches Factory [AC:registered-machine-desktop-agent#AC-3]', async (t) => {
+  const f = fixture(t);
   const sshLog = join(f.dir, 'ssh.log');
   const sshBin = join(f.dir, 'ssh');
   writeFileSync(
@@ -195,8 +198,8 @@ exit 255
   assert.deepEqual(factory.settings(f.principal).machines, []);
 });
 
-test('bash/read_file machineId routes through desktop agent backend', async () => {
-  const f = fixture();
+test('bash/read_file machineId routes through desktop agent backend', async (t) => {
+  const f = fixture(t);
   const port = createRegisteredMachinePort(
     f.store,
     createDesktopAgentBackend({ hub: f.hub })
@@ -226,8 +229,8 @@ test('bash/read_file machineId routes through desktop agent backend', async () =
   assert.match(read.content, /line1/);
 });
 
-test('createDesktopAgentBackend alone stays disconnected without attach', async () => {
-  const f = fixture();
+test('createDesktopAgentBackend alone stays disconnected without attach', async (t) => {
+  const f = fixture(t);
   f.port.register(f.principal, { machineId: 'x', label: 'X', kind: 'other' });
   assert.equal(f.backend.isConnected('x'), false);
   assert.equal(await f.backend.probe({ machineId: 'x', label: 'X', kind: 'other', connected: false }), false);

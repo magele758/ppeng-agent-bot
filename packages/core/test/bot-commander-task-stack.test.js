@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { BotGoalService } from '../dist/bots/goals/service.js';
 import { bindGoalExecution, prepareGoalIntake, reviewDirectGoalBeforeEnd, settleGoalExecution } from '../dist/bots/goals/runtime-host.js';
 import { classifyCommanderGoalIntents } from '../dist/bots/goals/intake.js';
@@ -14,12 +13,10 @@ import { SqliteStateStore } from '../dist/storage.js';
 import { DurableWaitStore } from '../dist/waits/store.js';
 
 function fixture(t) {
-  const dir = mkdtempSync(join(tmpdir(), 'bot-commander-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
-  t.after(() => {
-    store.db.close();
-    rmSync(dir, { recursive: true, force: true });
-  });
+  let store;
+  t.after(() => { store?.db.close(); });
+  const dir = createTempDir(t, 'bot-commander-');
+  store = new SqliteStateStore(join(dir, 'state.db'));
   const parent = store.createSession({
     mode: 'chat', agentId: 'general', title: 'Coordinator',
     metadata: { botId: 'bot', userId: 'owner', canonicalBotChat: true },

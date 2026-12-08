@@ -4,9 +4,6 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { SwarmExecutor } from '../dist/swarm/executor.js';
 import { SwarmStore, createSwarmId, nowIso } from '../dist/swarm/store.js';
 import { SqliteStateStore } from '../dist/storage.js';
@@ -39,14 +36,15 @@ function boundEvidence(overrides = {}) {
   };
 }
 
-function openStore() {
-  const dir = mkdtempSync(join(tmpdir(), 'k3-gate-'));
-  const sqlite = new SqliteStateStore(join(dir, 'state.db'));
-  return { store: new SwarmStore(sqlite.db), close: () => sqlite.db.close() };
+function openStore(t) {
+  const sqlite = new SqliteStateStore(':memory:');
+  const close = () => { if (sqlite.db.isOpen) sqlite.db.close(); };
+  t.after(close);
+  return { store: new SwarmStore(sqlite.db), close };
 }
 
-async function completeSwarmTask({ handoffState, report, omitReview = false, entry = true }) {
-  const { store, close } = openStore();
+async function completeSwarmTask(t, { handoffState, report, omitReview = false, entry = true }) {
+  const { store, close } = openStore(t);
   const sessions = [];
   let reviews = 0;
   const executor = new SwarmExecutor({
@@ -119,19 +117,19 @@ test('kernel states including done are not delivery success by themselves', () =
   }).reason, 'gate_not_invoked');
 });
 
-test('D1 missing, unavailable, and stale evidence fail the real swarm completion', async () => {
-  const missing = await completeSwarmTask({ handoffState: 'done', report: passedReport() });
+test('D1 missing, unavailable, and stale evidence fail the real swarm completion', async (t) => {
+  const missing = await completeSwarmTask(t, { handoffState: 'done', report: passedReport() });
   assert.equal(missing.task.status, 'failed');
   assert.equal(missing.reviews, 1);
   assert.notEqual(missing.run.status, 'completed');
 
-  const unavailable = await completeSwarmTask({
+  const unavailable = await completeSwarmTask(t, {
     handoffState: 'done',
     report: passedReport({ handoffEvidence: boundEvidence({ available: false }) }),
   });
   assert.equal(unavailable.task.status, 'failed');
 
-  const stale = await completeSwarmTask({
+  const stale = await completeSwarmTask(t, {
     handoffState: 'executor_write',
     report: passedReport({ handoffEvidence: boundEvidence({ verifiedPlanVersion: 2 }) }),
   });
@@ -139,8 +137,8 @@ test('D1 missing, unavailable, and stale evidence fail the real swarm completion
   assert.equal(qualityPassed(passedReport()), true);
 });
 
-test('D2 resume then complete still runs the quality gate and can pass with bound evidence', async () => {
-  const result = await completeSwarmTask({
+test('D2 resume then complete still runs the quality gate and can pass with bound evidence', async (t) => {
+  const result = await completeSwarmTask(t, {
     handoffState: 'done',
     report: passedReport({ handoffEvidence: boundEvidence() }),
   });
@@ -150,9 +148,9 @@ test('D2 resume then complete still runs the quality gate and can pass with boun
   assert.equal(kernelStateIsDeliverySuccess('done'), false);
 });
 
-test('D3 non-success kernel states never become delivery success on the swarm path', async () => {
+test('D3 non-success kernel states never become delivery success on the swarm path', async (t) => {
   for (const state of NON_SUCCESS) {
-    const result = await completeSwarmTask({
+    const result = await completeSwarmTask(t, {
       handoffState: state,
       report: passedReport({ handoffEvidence: boundEvidence() }),
     });
@@ -160,12 +158,12 @@ test('D3 non-success kernel states never become delivery success on the swarm pa
     assert.equal(result.reviews, 1, state);
     assert.notEqual(result.run.status, 'completed', state);
   }
-  const bareDone = await completeSwarmTask({ handoffState: 'done', report: passedReport() });
+  const bareDone = await completeSwarmTask(t, { handoffState: 'done', report: passedReport() });
   assert.equal(bareDone.task.status, 'failed');
 });
 
-test('D4 a missing reviewer fails the in-progress task', async () => {
-  const missing = await completeSwarmTask({
+test('D4 a missing reviewer fails the in-progress task', async (t) => {
+  const missing = await completeSwarmTask(t, {
     handoffState: 'executor_write',
     omitReview: true,
   });
@@ -174,40 +172,40 @@ test('D4 a missing reviewer fails the in-progress task', async () => {
   assert.notEqual(missing.run.status, 'completed');
 });
 
-test('D6 evidence must match the verified plan version and task scope', async () => {
-  const wrongScope = await completeSwarmTask({
+test('D6 evidence must match the verified plan version and task scope', async (t) => {
+  const wrongScope = await completeSwarmTask(t, {
     handoffState: 'done',
     report: passedReport({ handoffEvidence: boundEvidence({ verifiedTaskScope: 'task-old' }) }),
   });
   assert.equal(wrongScope.task.status, 'failed');
-  const blankScope = await completeSwarmTask({
+  const blankScope = await completeSwarmTask(t, {
     handoffState: 'done',
     report: passedReport({ handoffEvidence: boundEvidence({ taskScope: '   ', verifiedTaskScope: '   ' }) }),
   });
   assert.equal(blankScope.task.status, 'failed');
-  const fresh = await completeSwarmTask({
+  const fresh = await completeSwarmTask(t, {
     handoffState: 'executor_write',
     report: passedReport({ handoffEvidence: boundEvidence({ planVersion: 8, verifiedPlanVersion: 8, taskScope: 'recover-1', verifiedTaskScope: 'recover-1' }) }),
   });
   assert.equal(fresh.task.status, 'done');
 });
 
-test('an active handoff without a delivery claim still uses the quality gate', async () => {
-  const active = await completeSwarmTask({ handoffState: 'planner_readonly', report: passedReport() });
+test('an active handoff without a delivery claim still uses the quality gate', async (t) => {
+  const active = await completeSwarmTask(t, { handoffState: 'planner_readonly', report: passedReport() });
   assert.equal(active.task.status, 'done');
   assert.equal(active.reviews, 1);
-  const closed = await completeSwarmTask({ handoffState: null, report: passedReport(), entry: false });
+  const closed = await completeSwarmTask(t, { handoffState: null, report: passedReport(), entry: false });
   assert.equal(closed.task.status, 'done');
   assert.equal(closed.sessions[0].metadata.handoffState, undefined);
 });
 
-test('a failing quality report does not pass just because evidence is fresh', async () => {
+test('a failing quality report does not pass just because evidence is fresh', async (t) => {
   const report = passedReport({
     handoffEvidence: boundEvidence(),
     passed: false,
     checks: [{ criterion: 'correct output', passed: false, evidence: ['read-1'] }],
   });
-  const result = await completeSwarmTask({ handoffState: 'done', report });
+  const result = await completeSwarmTask(t, { handoffState: 'done', report });
   assert.equal(result.task.status, 'failed');
   assert.equal(qualityPassed(report), false);
 });

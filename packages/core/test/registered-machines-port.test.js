@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+
 import { SqliteStateStore } from '../dist/storage.js';
 import { botPrincipalKey } from '../dist/bots/bot-identity.js';
 import {
@@ -13,17 +13,20 @@ import {
 } from '../dist/registered-machines/index.js';
 import { FactoryService } from '../dist/factory/service.js';
 import { filterFactoryTools } from '../dist/factory/tool-policy.js';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
-function fixture(backend) {
-  const path = join(mkdtempSync(join(tmpdir(), 'registered-machines-')), 'state.db');
-  const store = new SqliteStateStore(path);
+function fixture(t, backend) {
+  let store;
+  t.after(() => { try { store?.db.close(); } catch { /* already closed */ } });
+  const path = join(createTempDir(t, 'registered-machines-'), 'state.db');
+  store = new SqliteStateStore(path);
   const principal = { userId: 'owner' };
   const port = createRegisteredMachinePort(store, backend ?? createDisconnectedBackend());
   return { store, principal, port };
 }
 
-test('RegisteredMachinePort register/list/unregister uses registered.machines key only', () => {
-  const f = fixture();
+test('RegisteredMachinePort register/list/unregister uses registered.machines key only', (t) => {
+  const f = fixture(t);
   assert.deepEqual(f.port.list(f.principal), []);
   const mac = f.port.register(f.principal, {
     machineId: 'mac-1',
@@ -45,8 +48,8 @@ test('RegisteredMachinePort register/list/unregister uses registered.machines ke
   assert.deepEqual(f.port.list(f.principal), []);
 });
 
-test('RegisteredMachinePort does not read or write Factory settings rail', () => {
-  const f = fixture();
+test('RegisteredMachinePort does not read or write Factory settings rail', (t) => {
+  const f = fixture(t);
   const rooms = {
     create() {
       return { id: 'room-1', botIds: ['bot'] };
@@ -80,7 +83,7 @@ test('RegisteredMachinePort does not read or write Factory settings rail', () =>
   assert.equal(listed[0].deviceLocalTools?.[0].toolId, 'device_get_location');
 });
 
-test('machineId-gated shell/read require registered id and use backend not Factory', async () => {
+test('machineId-gated shell/read require registered id and use backend not Factory', async (t) => {
   const calls = [];
   const backend = {
     isConnected(id) {
@@ -99,7 +102,7 @@ test('machineId-gated shell/read require registered id and use backend not Facto
       return { ok: true, content: 'copied' };
     }
   };
-  const f = fixture(backend);
+  const f = fixture(t, backend);
   f.port.register(f.principal, { machineId: 'desk-1', label: 'Desk', kind: 'desktop' });
 
   const session = { metadata: { userId: 'owner' } };
@@ -138,8 +141,8 @@ test('machineId-gated shell/read require registered id and use backend not Facto
   );
 });
 
-test('list_machines tool returns registered machines only; factory filter untouched', async () => {
-  const f = fixture({
+test('list_machines tool returns registered machines only; factory filter untouched', async (t) => {
+  const f = fixture(t, {
     isConnected: () => true,
     async shell() {
       return { ok: true, content: '' };
@@ -189,8 +192,8 @@ test('list_machines tool returns registered machines only; factory filter untouc
   );
 });
 
-test('unregister_machine tool removes machine and returns not_found for unknown id', async () => {
-  const f = fixture({
+test('unregister_machine tool removes machine and returns not_found for unknown id', async (t) => {
+  const f = fixture(t, {
     isConnected: () => true,
     async shell() {
       return { ok: true, content: '' };
@@ -239,8 +242,8 @@ test('unregister_machine tool removes machine and returns not_found for unknown 
   assert.equal(f.port.list(f.principal).length, 1);
 });
 
-test('tool list includes unregister_machine after register_machine', async () => {
-  const f = fixture();
+test('tool list includes unregister_machine after register_machine', async (t) => {
+  const f = fixture(t);
   const tools = createRegisteredMachineTools(f.store, f.port);
   const names = tools.map((t) => t.name).sort();
   assert.deepEqual(names, [

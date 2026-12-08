@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
 process.env.RAW_AGENT_AGENTS_SKILLS = '0';
 
@@ -70,11 +70,15 @@ function recorder() {
 
 async function openRuntime(t) {
   const { RawAgentRuntime } = await import('../dist/runtime.js');
-  const dir = mkdtempSync(join(tmpdir(), 'bot-default-skills-'));
+  let runtime = null;
+  t.after(async () => {
+    if (runtime) await runtime.destroy().catch(() => {});
+  });
+  const dir = createTempDir(t, 'bot-default-skills-');
   const stateDir = join(dir, 'state');
   mkdirSync(stateDir, { recursive: true });
   writeBro(stateDir);
-  let runtime = new RawAgentRuntime({
+  runtime = new RawAgentRuntime({
     repoRoot: dir,
     stateDir,
     modelAdapter: {
@@ -82,10 +86,6 @@ async function openRuntime(t) {
       runTurn: async () => ({ assistantParts: [], stopReason: 'end' }),
       summarizeMessages: async () => ''
     }
-  });
-  t.after(async () => {
-    if (runtime) await runtime.destroy().catch(() => {});
-    rmSync(dir, { recursive: true, force: true });
   });
   await runtime.reloadWorkspaceSkills();
   const a = runtime.createBot({ name: 'Bot A' });

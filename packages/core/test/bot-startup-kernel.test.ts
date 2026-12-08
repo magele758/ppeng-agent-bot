@@ -1,8 +1,8 @@
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire, registerHooks } from 'node:module';
 import test from 'node:test';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -65,7 +65,7 @@ function startupEvents(events: Array<{ kind: string; payload?: Record<string, un
   return events.filter((event) => event.kind === 'startup_phase');
 }
 
-async function createHost(opts?: { throwTrace?: boolean; abort?: boolean; slowPrompt?: boolean }) {
+async function createHost(t: { after(fn: () => void): void }, opts?: { throwTrace?: boolean; abort?: boolean; slowPrompt?: boolean }) {
   const { createMemorySurfaceStore, ExtensionRegistry } = await loadKernel();
   const surface = createMemorySurfaceStore();
   const agent = {
@@ -101,8 +101,8 @@ async function createHost(opts?: { throwTrace?: boolean; abort?: boolean; slowPr
       listApprovals: () => [],
       getDaemonControl: () => undefined
     },
-    repoRoot: mkdtempSync(join(tmpdir(), 'startup-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'startup-state-')),
+    repoRoot: createTempDir(t, 'startup-repo-'),
+    stateDir: createTempDir(t, 'startup-state-'),
     tools: [],
     modelAdapter: { name: 'stub', runTurn: async () => ({ stopReason: 'end' as const, assistantParts: [] }) },
     promptBuilder: {
@@ -150,9 +150,9 @@ async function createHost(opts?: { throwTrace?: boolean; abort?: boolean; slowPr
   return { host, session, events, modelCalls: () => modelCalls };
 }
 
-test('reference kernel keeps normal and truncated saved shot identities [AC:trace-stream-retention#AC-1]', async () => {
+test('reference kernel keeps normal and truncated saved shot identities [AC:trace-stream-retention#AC-1]', async (t) => {
   const { runSessionKernel } = await loadKernel();
-  const { host, session } = await createHost();
+  const { host, session } = await createHost(t);
   let count = 0;
   host.runTurnWithRetries = async () => {
     count += 1;
@@ -177,7 +177,7 @@ test('reference kernel preserves the spin-abort shot after rewind [AC:trace-stre
   const { ReasoningSpinWatchdog } = await import('@ppeng/agent-loop');
   t.mock.method(ReasoningSpinWatchdog.prototype, 'noteParts', () => 'test spin stop');
   const { runSessionKernel } = await loadKernel();
-  const { host, session } = await createHost();
+  const { host, session } = await createHost(t);
   const ids: string[] = [];
   await runSessionKernel(host, session.id, {
     onModelStreamChunk(chunk) {
@@ -189,9 +189,9 @@ test('reference kernel preserves the spin-abort shot after rewind [AC:trace-stre
   assert.deepEqual(ids, messages.map(message => message.id));
 });
 
-test('reference kernel discards a truncated complete tool wave and retries safely [AC:trace-stream-retention#AC-1] [AC:trace-stream-retention#AC-3]', async () => {
+test('reference kernel discards a truncated complete tool wave and retries safely [AC:trace-stream-retention#AC-1] [AC:trace-stream-retention#AC-3]', async (t) => {
   const { runSessionKernel } = await loadKernel();
-  const { host, session } = await createHost();
+  const { host, session } = await createHost(t);
   let count = 0;
   host.runTurnWithRetries = async () => count++ === 0 ? {
     stopReason: 'tool_use' as const, truncated: true, finishReason: 'length',
@@ -207,9 +207,9 @@ test('reference kernel discards a truncated complete tool wave and retries safel
   assert.deepEqual(ids, messages.map(m => m.id));
 });
 
-test('reference kernel does not publish a retained shot when checkpoint persistence fails [AC:trace-stream-retention#AC-1]', async () => {
+test('reference kernel does not publish a retained shot when checkpoint persistence fails [AC:trace-stream-retention#AC-1]', async (t) => {
   const { runSessionKernel } = await loadKernel();
-  const { host, session } = await createHost();
+  const { host, session } = await createHost(t);
   host.runTurnWithRetries = async () => ({
     stopReason: 'end' as const, truncated: true,
     assistantParts: [{ type: 'text' as const, text: 'partial reply' }],
@@ -228,9 +228,9 @@ test('reference kernel does not publish a retained shot when checkpoint persiste
   assert.deepEqual(ids, []);
 });
 
-test('reference kernel rejects a refused checkpoint without announcing a save [AC:trace-stream-retention#AC-1]', async () => {
+test('reference kernel rejects a refused checkpoint without announcing a save [AC:trace-stream-retention#AC-1]', async (t) => {
   const { runSessionKernel } = await loadKernel();
-  const { host, session } = await createHost();
+  const { host, session } = await createHost(t);
   host.runTurnWithRetries = async () => ({
     stopReason: 'end' as const, truncated: true,
     assistantParts: [{ type: 'text' as const, text: 'partial reply' }],
@@ -245,9 +245,9 @@ test('reference kernel rejects a refused checkpoint without announcing a save [A
   assert.deepEqual(ids, []);
 });
 
-test('kernel records shared startup phases without message text [AC:bot-startup-trace#AC-1] [AC:bot-startup-trace#AC-5]', async () => {
+test('kernel records shared startup phases without message text [AC:bot-startup-trace#AC-1] [AC:bot-startup-trace#AC-5]', async (t) => {
   const { runSessionKernel } = await loadKernel();
-  const { host, session, events } = await createHost({ slowPrompt: true });
+  const { host, session, events } = await createHost(t, { slowPrompt: true });
   await runSessionKernel(host, session.id);
   const phases = startupEvents(events);
   const names = phases.map((event) => event.payload?.phase);
@@ -267,9 +267,9 @@ test('kernel records shared startup phases without message text [AC:bot-startup-
   assert.equal(blob.includes('http'), false);
 });
 
-test('abandoned start emits exactly one ready summary [AC:bot-startup-trace#AC-2]', async () => {
+test('abandoned start emits exactly one ready summary [AC:bot-startup-trace#AC-2]', async (t) => {
   const { runSessionKernel } = await loadKernel();
-  const { host, session, events, modelCalls } = await createHost({ abort: true });
+  const { host, session, events, modelCalls } = await createHost(t, { abort: true });
   const ended = await runSessionKernel(host, session.id);
   assert.equal(modelCalls(), 0);
   assert.equal(ended.status, 'failed');
@@ -283,9 +283,9 @@ test('abandoned start emits exactly one ready summary [AC:bot-startup-trace#AC-2
   assert.equal(JSON.stringify(ready).includes(SECRET), false);
 });
 
-test('throwing startup trace does not fail the turn [AC:bot-startup-trace#AC-6]', async () => {
+test('throwing startup trace does not fail the turn [AC:bot-startup-trace#AC-6]', async (t) => {
   const { runSessionKernel } = await loadKernel();
-  const { host, session, events, modelCalls } = await createHost({ throwTrace: true, slowPrompt: true });
+  const { host, session, events, modelCalls } = await createHost(t, { throwTrace: true, slowPrompt: true });
   const ended = await runSessionKernel(host, session.id);
   assert.equal(ended.status, 'idle');
   assert.equal(modelCalls(), 1);
@@ -297,7 +297,7 @@ test('throwing startup trace does not fail the turn [AC:bot-startup-trace#AC-6]'
   assert.ok(beforeModelMs <= 1, `before_model durationMs=${beforeModelMs}`);
 });
 
-test('fast kernel timings use the summary and long startup gets a warning [AC:session-review-runtime#AC-3]', async () => {
+test('fast kernel timings use the summary and long startup gets a warning [AC:session-review-runtime#AC-3]', async (t) => {
   const { startupTraceDisposition } = await import('../src/observability/startup-phase.ts');
   const phase = {scope:'kernel' as const,phase:'pack_turn',durationMs:3};
   assert.equal(startupTraceDisposition(phase),'summary');

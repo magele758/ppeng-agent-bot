@@ -1,8 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+function closeQuiet(db) {
+  try { db?.close(); } catch { /* already closed */ }
+}
+
+function trackOwned(t) {
+  const dbs = [];
+  t.after(() => { for (const db of dbs) closeQuiet(db); });
+  return (store) => { dbs.push(store.db); return store; };
+}
 import { SqliteStateStore } from '../dist/storage.js';
 import { createBot } from '../dist/bots/index.js';
 import { createChatSession } from '../dist/runtime/session-facade.js';
@@ -17,9 +23,9 @@ import {
 const WRITTEN_AT = '2026-10-20T01:14:00.000Z';
 const NOW = Date.parse('2026-10-26T16:30:00.000Z');
 
-function fixture() {
-  const dir = mkdtempSync(join(tmpdir(), 'room-clock-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+function fixture(t) {
+  const own = trackOwned(t);
+  const store = own(new SqliteStateStore(':memory:'));
   const facade = { store, runImageRetention: async () => {}, wakeAllAutonomousSessions: () => {}, wakeAgentSessions: () => {} };
   const a = createBot(facade, { name: 'Alpha' });
   const b = createBot(facade, { name: 'Beta' });
@@ -37,8 +43,8 @@ function fixture() {
   return { store, rooms: new BotRoomService(host), host, a, b, principal };
 }
 
-test('room history keeps the written day and does not store the live clock [AC:conversation-date-clock#AC-4]', async () => {
-  const f = fixture();
+test('room history keeps the written day and does not store the live clock [AC:conversation-date-clock#AC-4]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Dates', botIds: [f.a.id, f.b.id], hostBotId: f.a.id });
   const sent = f.rooms.send(f.principal, room.id, { text: '今天开会', mentions: [f.a.id] });
   const row = f.store.db.prepare('SELECT data FROM bot_room_messages WHERE id=?').get(sent.message.id);

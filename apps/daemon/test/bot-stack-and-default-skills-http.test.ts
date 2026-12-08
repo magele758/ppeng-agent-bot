@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, type Server } from 'node:http';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { BotGoalService, RawAgentRuntime, ResourceOwnerStore, inspectToolExposure, readBotSkillSelection } from '@ppeng/agent-core';
 import { Router } from '../dist/routing.js';
 import { buildRoutePolicy } from '../dist/access/policy.js';
@@ -33,13 +33,14 @@ function writeSkill(stateDir: string, folder: string, text: string) {
 }
 
 async function openRuntime(t: test.TestContext) {
-  const dir = mkdtempSync(join(tmpdir(), 'bot-stack-skills-http-'));
+  let runtime: RawAgentRuntime | undefined;
+  t.after(async () => { await runtime?.destroy().catch(() => {}); });
+  const dir = createTempDir(t, 'bot-stack-skills-http-');
   const stateDir = join(dir, 'state');
   writeSkill(stateDir, 'bro', `---\nname: bro\nid: bro\ndescription: Browser research operator skill\ndisable-model-invocation: true\n---\n${BRO_BODY}\n`);
   writeSkill(stateDir, 'open-note', `---\nname: open-note\nid: open-note\ndescription: An ordinary note skill\n---\nOPEN_NOTE_BODY\n`);
-  const runtime = new RawAgentRuntime({ repoRoot: dir, stateDir, modelAdapter: adapter as never });
+  runtime = new RawAgentRuntime({ repoRoot: dir, stateDir, modelAdapter: adapter as never });
   await runtime.reloadWorkspaceSkills();
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   return { dir, stateDir, runtime };
 }
 

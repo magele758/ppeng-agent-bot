@@ -1,8 +1,7 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SqliteStateStore } from '../dist/storage.js';
 import { createAgentInboxPort } from '../dist/agent-inbox/index.js';
 import {
@@ -11,16 +10,18 @@ import {
   recipientsFromEmailBody
 } from '../dist/agent-inbox/inbound.js';
 
-function fixture() {
-  const path = join(mkdtempSync(join(tmpdir(), 'agent-inbox-')), 'state.db');
-  const store = new SqliteStateStore(path);
+function fixture(t) {
+  let store;
+  t.after(() => store.db.close());
+  const path = join(createTempDir(t, 'agent-inbox-'), 'state.db');
+  store = new SqliteStateStore(path);
   const principal = { userId: 'owner' };
   const port = createAgentInboxPort(store);
   return { path, store, principal, port };
 }
 
-test('AgentInboxPort checkAvailability validates format only [AC:r5-19-agent-native-email#AC-1]', () => {
-  const f = fixture();
+test('AgentInboxPort checkAvailability validates format only [AC:r5-19-agent-native-email#AC-1]', (t) => {
+  const f = fixture(t);
   assert.deepEqual(f.port.checkAvailability('agent'), { available: true });
   assert.deepEqual(f.port.checkAvailability('a1b2'), { available: true });
   assert.deepEqual(f.port.checkAvailability('test-user'), { available: true });
@@ -32,8 +33,8 @@ test('AgentInboxPort checkAvailability validates format only [AC:r5-19-agent-nat
   assert.equal(f.port.checkAvailability('test@example').available, false);
 });
 
-test('AgentInboxPort claim requires explicit naming [AC:r5-19-agent-native-email#AC-1]', () => {
-  const f = fixture();
+test('AgentInboxPort claim requires explicit naming [AC:r5-19-agent-native-email#AC-1]', (t) => {
+  const f = fixture(t);
   assert.equal(f.port.list(f.principal), undefined);
   const inbox = f.port.claim(f.principal, 'agent1');
   assert.equal(inbox.localPart, 'agent1');
@@ -43,24 +44,24 @@ test('AgentInboxPort claim requires explicit naming [AC:r5-19-agent-native-email
   assert.equal(listed?.localPart, 'agent1');
 });
 
-test('AgentInboxPort enforces one inbox per user [AC:r5-19-agent-native-email#AC-1]', () => {
-  const f = fixture();
+test('AgentInboxPort enforces one inbox per user [AC:r5-19-agent-native-email#AC-1]', (t) => {
+  const f = fixture(t);
   f.port.claim(f.principal, 'agent1');
   assert.throws(() => f.port.claim(f.principal, 'agent2'), /Already claimed/);
   const listed = f.port.list(f.principal);
   assert.equal(listed?.localPart, 'agent1');
 });
 
-test('AgentInboxPort refuses local-part taken by another user [AC:r5-19-agent-native-email#AC-1]', () => {
-  const f = fixture();
+test('AgentInboxPort refuses local-part taken by another user [AC:r5-19-agent-native-email#AC-1]', (t) => {
+  const f = fixture(t);
   const other = { userId: 'other' };
   f.port.claim(f.principal, 'shared');
   assert.equal(f.port.checkAvailability('shared').available, false);
   assert.throws(() => f.port.claim(other, 'shared'), /already claimed/i);
 });
 
-test('AgentInboxPort release removes inbox [AC:r5-19-agent-native-email#AC-1]', () => {
-  const f = fixture();
+test('AgentInboxPort release removes inbox [AC:r5-19-agent-native-email#AC-1]', (t) => {
+  const f = fixture(t);
   f.port.claim(f.principal, 'agent1');
   assert.ok(f.port.list(f.principal));
   assert.equal(f.port.release(f.principal), true);
@@ -69,8 +70,8 @@ test('AgentInboxPort release removes inbox [AC:r5-19-agent-native-email#AC-1]', 
   assert.equal(f.port.checkAvailability('agent1').available, true);
 });
 
-test('AgentInboxPort storeInbound and search/read threads [AC:r5-19-agent-native-email#AC-2] [AC:r5-19-agent-native-email#AC-3]', () => {
-  const f = fixture();
+test('AgentInboxPort storeInbound and search/read threads [AC:r5-19-agent-native-email#AC-2] [AC:r5-19-agent-native-email#AC-3]', (t) => {
+  const f = fixture(t);
   f.port.claim(f.principal, 'agent1');
   f.port.storeInbound('agent1', {
     messageId: 'm1',
@@ -111,8 +112,8 @@ test('AgentInboxPort storeInbound and search/read threads [AC:r5-19-agent-native
   assert.equal(thread[1].messageId, 'm2');
 });
 
-test('AgentInboxPort dedupes by messageId [AC:r5-19-agent-native-email#AC-3]', () => {
-  const f = fixture();
+test('AgentInboxPort dedupes by messageId [AC:r5-19-agent-native-email#AC-3]', (t) => {
+  const f = fixture(t);
   f.port.claim(f.principal, 'agent1');
   const msg = {
     messageId: 'm1',
@@ -128,8 +129,8 @@ test('AgentInboxPort dedupes by messageId [AC:r5-19-agent-native-email#AC-3]', (
   assert.equal(f.port.readThread(f.principal, 't1').length, 1);
 });
 
-test('AgentInboxPort matchesClaimedInbox with +tag addressing [AC:r5-19-agent-native-email#AC-3]', () => {
-  const f = fixture();
+test('AgentInboxPort matchesClaimedInbox with +tag addressing [AC:r5-19-agent-native-email#AC-3]', (t) => {
+  const f = fixture(t);
   assert.equal(f.port.matchesClaimedInbox(f.principal, 'anything'), false);
   f.port.claim(f.principal, 'agent1');
   assert.equal(f.port.matchesClaimedInbox(f.principal, 'agent1'), true);
@@ -139,8 +140,8 @@ test('AgentInboxPort matchesClaimedInbox with +tag addressing [AC:r5-19-agent-na
   assert.equal(f.port.matchesClaimedInbox(f.principal, 'agent2+tag'), false);
 });
 
-test('AgentInboxPort isolates per user [AC:r5-19-agent-native-email#AC-1]', () => {
-  const f = fixture();
+test('AgentInboxPort isolates per user [AC:r5-19-agent-native-email#AC-1]', (t) => {
+  const f = fixture(t);
   const other = { userId: 'other' };
   f.port.claim(f.principal, 'user1');
   f.port.claim(other, 'user2');
@@ -148,8 +149,8 @@ test('AgentInboxPort isolates per user [AC:r5-19-agent-native-email#AC-1]', () =
   assert.equal(f.port.list(other)?.localPart, 'user2');
 });
 
-test('product-domain ingest stores without HMAC and honors +tag [AC:r5-19-agent-native-email#AC-3] [AC:r5-19-agent-native-email#AC-5]', () => {
-  const f = fixture();
+test('product-domain ingest stores without HMAC and honors +tag [AC:r5-19-agent-native-email#AC-3] [AC:r5-19-agent-native-email#AC-5]', (t) => {
+  const f = fixture(t);
   f.port.claim(f.principal, 'agent1');
   const result = ingestProductDomainEmail(f.port, {
     to: ['agent1+orders@agent.local'],
@@ -165,8 +166,8 @@ test('product-domain ingest stores without HMAC and honors +tag [AC:r5-19-agent-
   assert.equal(f.port.readThread(f.principal, 'mid-1')[0].body, 'shipped');
 });
 
-test('email/received bind matches claimed inbox +tag [AC:r5-19-agent-native-email#AC-3] [AC:r5-19-agent-native-email#AC-5]', () => {
-  const f = fixture();
+test('email/received bind matches claimed inbox +tag [AC:r5-19-agent-native-email#AC-3] [AC:r5-19-agent-native-email#AC-5]', (t) => {
+  const f = fixture(t);
   f.port.claim(f.principal, 'agent1');
   assert.equal(
     emailReceivedMatchesBind(f.port, f.principal, 'agent1', ['agent1+tag@agent.local']),
@@ -179,9 +180,9 @@ test('email/received bind matches claimed inbox +tag [AC:r5-19-agent-native-emai
   assert.deepEqual(recipientsFromEmailBody({ to: 'agent1@agent.local' }), ['agent1@agent.local']);
 });
 
-test('tools expose exact names [AC:r5-19-agent-native-email#AC-2]', async () => {
+test('tools expose exact names [AC:r5-19-agent-native-email#AC-2]', async (t) => {
   const { createAgentInboxTools } = await import('../dist/agent-inbox/tools.js');
-  const f = fixture();
+  const f = fixture(t);
   const tools = createAgentInboxTools(f.store, f.port);
   assert.deepEqual(
     tools.map((t) => t.name),
@@ -195,7 +196,7 @@ test('tools expose exact names [AC:r5-19-agent-native-email#AC-2]', async () => 
   );
 });
 
-test('outbound email identity uses channel.from [AC:r5-19-agent-native-email#AC-4]', async () => {
+test('outbound email identity uses channel.from [AC:r5-19-agent-native-email#AC-4]', async (t) => {
   const { describeOutboundIdentity } = await import('../../capability-gateway/dist/outbound-identity.js');
   const draft = { id: 'd1', channelId: 'email-1', text: 'hi', status: 'pending_approval', revision: 1, createdAt: new Date().toISOString() };
   const channels = [{ id: 'email-1', type: 'email', url: 'https://relay.example/send', target: 'user@example.com', from: 'agent1@agent.local' }];
@@ -204,7 +205,7 @@ test('outbound email identity uses channel.from [AC:r5-19-agent-native-email#AC-
   assert.equal(identity.recipient, 'user@example.com');
 });
 
-test('outbound email identity uses claimed address when channel.from empty [AC:r5-22-outbound-from-claimed#AC-1]', async () => {
+test('outbound email identity uses claimed address when channel.from empty [AC:r5-22-outbound-from-claimed#AC-1]', async (t) => {
   const { describeOutboundIdentity } = await import('../../capability-gateway/dist/outbound-identity.js');
   const draft = { id: 'd1', channelId: 'email-1', text: 'hi', status: 'pending_approval', revision: 1, createdAt: new Date().toISOString() };
   const channels = [{ id: 'email-1', type: 'email', url: 'https://relay.example/send', target: 'user@example.com' }];
@@ -215,7 +216,7 @@ test('outbound email identity uses claimed address when channel.from empty [AC:r
   assert.equal(identity.recipient, 'user@example.com');
 });
 
-test('outbound email identity prefers explicit channel.from over claimed [AC:r5-22-outbound-from-claimed#AC-2]', async () => {
+test('outbound email identity prefers explicit channel.from over claimed [AC:r5-22-outbound-from-claimed#AC-2]', async (t) => {
   const { describeOutboundIdentity, resolveEmailOutboundFrom } = await import('../../capability-gateway/dist/outbound-identity.js');
   const draft = { id: 'd1', channelId: 'email-1', text: 'hi', status: 'pending_approval', revision: 1, createdAt: new Date().toISOString() };
   const channels = [{ id: 'email-1', type: 'email', url: 'https://relay.example/send', target: 'user@example.com', from: 'explicit@other.example' }];
@@ -226,7 +227,7 @@ test('outbound email identity prefers explicit channel.from over claimed [AC:r5-
   assert.equal(resolved.from, 'explicit@other.example');
 });
 
-test('outbound email identity unresolved when no from and no claim [AC:r5-22-outbound-from-claimed#AC-3]', async () => {
+test('outbound email identity unresolved when no from and no claim [AC:r5-22-outbound-from-claimed#AC-3]', async (t) => {
   const { describeOutboundIdentity, resolveEmailOutboundFrom } = await import('../../capability-gateway/dist/outbound-identity.js');
   const draft = { id: 'd1', channelId: 'email-1', text: 'hi', status: 'pending_approval', revision: 1, createdAt: new Date().toISOString() };
   const channels = [{ id: 'email-1', type: 'email', url: 'https://relay.example/send', target: 'user@example.com' }];
@@ -237,7 +238,7 @@ test('outbound email identity unresolved when no from and no claim [AC:r5-22-out
 });
 
 
-test('no AgentMail substitute in agent-inbox sources [AC:r5-19-agent-native-email#AC-5]', async () => {
+test('no AgentMail substitute in agent-inbox sources [AC:r5-19-agent-native-email#AC-5]', async (t) => {
   const { readFileSync } = await import('node:fs');
   const src = ['port.ts', 'tools.ts', 'inbound.ts']
     .map((name) => readFileSync(new URL('../src/agent-inbox/' + name, import.meta.url), 'utf8'))
@@ -246,9 +247,9 @@ test('no AgentMail substitute in agent-inbox sources [AC:r5-19-agent-native-emai
 });
 
 
-test('check_email_inbox_availability returns available for free candidate [AC:r5-21-check-email-inbox-availability#AC-1]', async () => {
+test('check_email_inbox_availability returns available for free candidate [AC:r5-21-check-email-inbox-availability#AC-1]', async (t) => {
   const { createAgentInboxTools } = await import('../dist/agent-inbox/tools.js');
-  const f = fixture();
+  const f = fixture(t);
   const tools = createAgentInboxTools(f.store, f.port);
   const check = tools.find((t) => t.name === 'check_email_inbox_availability');
   assert.ok(check);
@@ -262,9 +263,9 @@ test('check_email_inbox_availability returns available for free candidate [AC:r5
   assert.equal(f.port.list(f.principal), undefined);
 });
 
-test('check_email_inbox_availability returns reason when taken or invalid [AC:r5-21-check-email-inbox-availability#AC-2]', async () => {
+test('check_email_inbox_availability returns reason when taken or invalid [AC:r5-21-check-email-inbox-availability#AC-2]', async (t) => {
   const { createAgentInboxTools } = await import('../dist/agent-inbox/tools.js');
-  const f = fixture();
+  const f = fixture(t);
   f.port.claim(f.principal, 'taken-name');
   const tools = createAgentInboxTools(f.store, f.port);
   const check = tools.find((t) => t.name === 'check_email_inbox_availability');
@@ -289,9 +290,9 @@ test('check_email_inbox_availability returns reason when taken or invalid [AC:r5
   assert.equal(JSON.parse(empty.content).available, false);
 });
 
-test('check_email_inbox_availability has no claim side-effect on store [AC:r5-21-check-email-inbox-availability#AC-1]', async () => {
+test('check_email_inbox_availability has no claim side-effect on store [AC:r5-21-check-email-inbox-availability#AC-1]', async (t) => {
   const { createAgentInboxTools } = await import('../dist/agent-inbox/tools.js');
-  const f = fixture();
+  const f = fixture(t);
   const tools = createAgentInboxTools(f.store, f.port);
   const check = tools.find((t) => t.name === 'check_email_inbox_availability');
   const context = { session: { id: 's1', metadata: {} } };
@@ -301,9 +302,9 @@ test('check_email_inbox_availability has no claim side-effect on store [AC:r5-21
   assert.equal(f.port.checkAvailability('never-claimed').available, true);
 });
 
-test('claim_email_inbox stays fail-closed after check tool exists [AC:r5-21-check-email-inbox-availability#AC-3]', async () => {
+test('claim_email_inbox stays fail-closed after check tool exists [AC:r5-21-check-email-inbox-availability#AC-3]', async (t) => {
   const { createAgentInboxTools } = await import('../dist/agent-inbox/tools.js');
-  const f = fixture();
+  const f = fixture(t);
   const other = { userId: 'other' };
   f.port.claim(other, 'busy');
   const tools = createAgentInboxTools(f.store, f.port);

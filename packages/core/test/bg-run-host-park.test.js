@@ -1,8 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import { DurableWaitStore } from '../dist/waits/index.js';
 import { parkBackgroundDurableWait, recordBackgroundWaitSource } from '../dist/waits/background-source.js';
@@ -10,13 +7,11 @@ import { BotGoalService } from '../dist/bots/goals/service.js';
 import { activeWaitOwner } from '../dist/waits/tool.js';
 
 function fixture(t) {
-  const dir = mkdtempSync(join(tmpdir(), 'bgpark-'));
-  const store = new SqliteStateStore(join(dir, 'db'));
+  const store = new SqliteStateStore(':memory:');
   t.after(() => {
     store.db.close();
-    rmSync(dir, { recursive: true, force: true });
   });
-  return { store, dir };
+  return { store };
 }
 
 test('parkBackgroundDurableWait host-registers background_job wait without wait_for [AC:bg-run-host-park#AC-1]', (t) => {

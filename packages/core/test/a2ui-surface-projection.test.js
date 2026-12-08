@@ -11,8 +11,10 @@ import {
   replaySessionA2uiMetadata,
   validateAndBoundA2uiAction
 } from '../dist/a2ui/surface-state.js';
+import { join } from 'node:path';
 import { MAX_A2UI_DRAFT_BYTES, MAX_A2UI_SNAPSHOT_BYTES } from '../dist/a2ui/protocol.js';
 import { prepareMessagesForModel } from '../dist/turn/prepare-view.js';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
 const surfaceId = 'sales';
 const catalogId = 'sales-catalog';
@@ -489,13 +491,8 @@ test('unknown or evicted surface fails closed once session has A2UI history and 
   );
 });
 
-test('first snapshot replay orders tool-pruned replacements by source sequence in SQLite [AC:a2ui-drafts-snapshots-charts#AC-2]', async () => {
-  const { mkdtempSync, rmSync } = await import('node:fs');
-  const { tmpdir } = await import('node:os');
-  const { join } = await import('node:path');
-  const { SqliteStateStore } = await import('../dist/storage.js');
-  const { prepareMessagesForModel } = await import('../dist/turn/prepare-view.js');
-  const dir = mkdtempSync(join(tmpdir(), 'a2ui-prune-order-'));
+test('first snapshot replay orders tool-pruned replacements by source sequence in SQLite [AC:a2ui-drafts-snapshots-charts#AC-2]', async (t) => {
+  const dir = createTempDir(t, 'a2ui-prune-order-');
   const store = new SqliteStateStore(join(dir, 'state.db'));
   try {
     const session = store.createSession({ title: 'prune-order', mode: 'chat', agentId: 'general' });
@@ -541,7 +538,6 @@ test('first snapshot replay orders tool-pruned replacements by source sequence i
     assert.equal(JSON.stringify(store.listMessages(session.id)), beforeStored);
   } finally {
     store.db.close();
-    rmSync(dir, { recursive: true, force: true });
   }
 });
 

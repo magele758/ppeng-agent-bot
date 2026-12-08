@@ -1,9 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
+
+function trackOwned(t) {
+  const dbs = [];
+  const runtimes = [];
+  t.after(async () => {
+    for (const runtime of runtimes) {
+      try { await runtime.destroy(); } catch { /* already destroyed */ }
+    }
+    for (const db of dbs) {
+      try { db.close(); } catch { /* already closed */ }
+    }
+  });
+  return {
+    db(store) { dbs.push(store.db); return store; },
+    runtime(rt) { runtimes.push(rt); return rt; }
+  };
+}
 import { RawAgentRuntime } from '../dist/runtime.js';
 import { SqliteStateStore } from '../dist/storage.js';
 import { builtinAgents } from '../dist/builtin-agents.js';
@@ -27,35 +42,43 @@ class StubAdapter {
   async summarizeMessages() { return 'summary'; }
 }
 
-function makeDirs() {
-  const repoRoot = mkdtempSync(join(tmpdir(), 'ri-repo-'));
-  const stateDir = mkdtempSync(join(tmpdir(), 'ri-state-'));
-  return { repoRoot, stateDir };
+function makeDirs(t) {
+  return {
+    repoRoot: createTempDir(t, 'ri-repo-'),
+    stateDir: createTempDir(t, 'ri-state-'),
+  };
 }
 
-function makeRuntime(overrides) {
-  const { repoRoot, stateDir } = makeDirs();
-  return new RawAgentRuntime({
+function makeRuntime(t, overrides) {
+  const owned = trackOwned(t);
+  const { repoRoot, stateDir } = makeDirs(t);
+  return owned.runtime(new RawAgentRuntime({
     repoRoot,
     stateDir,
     modelAdapter: new StubAdapter(),
     ...overrides,
-  });
+  }));
+}
+
+function makeStore(t) {
+  const owned = trackOwned(t);
+  const { stateDir } = makeDirs(t);
+  return owned.db(new SqliteStateStore(join(stateDir, 'test.sqlite')));
 }
 
 // ---------------------------------------------------------------------------
 // 1. Tool registration and discovery
 // ---------------------------------------------------------------------------
 
-test('runtime initializes with builtin tools when none provided', () => {
-  const rt = makeRuntime();
+test('runtime initializes with builtin tools when none provided', (t) => {
+  const rt = makeRuntime(t);
   assert.ok(Array.isArray(rt.tools));
   assert.ok(rt.tools.length > 0, 'should have builtin tools');
   const names = rt.tools.map((t) => t.name);
   assert.ok(names.includes('read_file'), 'builtin read_file should be present');
 });
 
-test('custom tools are available via runtime.tools', () => {
+test('custom tools are available via runtime.tools', (t) => {
   const custom = {
     name: 'my_tool',
     description: 'custom',
@@ -64,7 +87,7 @@ test('custom tools are available via runtime.tools', () => {
     sideEffectLevel: 'none',
     execute: async () => ({ ok: true, content: 'done' }),
   };
-  const rt = makeRuntime({ tools: [custom] });
+  const rt = makeRuntime(t, { tools: [custom] });
   assert.ok(
     rt.tools.some((t) => t.name === 'my_tool'),
     'custom tool should remain registered'
@@ -73,8 +96,8 @@ test('custom tools are available via runtime.tools', () => {
   assert.ok(rt.tools.some((t) => t.name === 'tool_search'));
 });
 
-test('findToolByName locates tools from runtime.tools', () => {
-  const rt = makeRuntime();
+test('findToolByName locates tools from runtime.tools', (t) => {
+  const rt = makeRuntime(t);
   const readFile = findToolByName(rt.tools, 'read_file');
   assert.ok(readFile, 'should find read_file');
   assert.equal(readFile.name, 'read_file');
@@ -83,8 +106,8 @@ test('findToolByName locates tools from runtime.tools', () => {
   assert.equal(missing, undefined);
 });
 
-test('tools have required ToolContract properties', () => {
-  const rt = makeRuntime();
+test('tools have required ToolContract properties', (t) => {
+  const rt = makeRuntime(t);
   for (const tool of rt.tools) {
     assert.ok(typeof tool.name === 'string' && tool.name.length > 0, `tool name: ${tool.name}`);
     assert.ok(typeof tool.description === 'string', `desc for ${tool.name}`);
@@ -97,8 +120,8 @@ test('tools have required ToolContract properties', () => {
 // 2. Session lifecycle (through Runtime, not just Store)
 // ---------------------------------------------------------------------------
 
-test('createChatSession sets defaults and persists', () => {
-  const rt = makeRuntime();
+test('createChatSession sets defaults and persists', (t) => {
+  const rt = makeRuntime(t);
   const session = rt.createChatSession({ title: 'Test chat' });
   assert.ok(session.id);
   assert.equal(session.title, 'Test chat');
@@ -111,8 +134,8 @@ test('createChatSession sets defaults and persists', () => {
   assert.equal(fetched.id, session.id);
 });
 
-test('createChatSession appends user message when provided', () => {
-  const rt = makeRuntime();
+test('createChatSession appends user message when provided', (t) => {
+  const rt = makeRuntime(t);
   const session = rt.createChatSession({ title: 'Hi', message: 'Hello world' });
   const msgs = rt.getSessionMessages(session.id);
   assert.ok(msgs.length >= 1);
@@ -123,14 +146,14 @@ test('createChatSession appends user message when provided', () => {
   assert.ok(textPart.text.includes('Hello world'));
 });
 
-test('createChatSession with custom agentId', () => {
-  const rt = makeRuntime();
+test('createChatSession with custom agentId', (t) => {
+  const rt = makeRuntime(t);
   const session = rt.createChatSession({ title: 'Custom', agentId: 'general' });
   assert.equal(session.agentId, 'general');
 });
 
-test('createTaskSession creates linked task and session', () => {
-  const rt = makeRuntime();
+test('createTaskSession creates linked task and session', (t) => {
+  const rt = makeRuntime(t);
   const { task, session } = rt.createTaskSession({
     title: 'Feature X',
     description: 'Implement feature X',
@@ -145,8 +168,8 @@ test('createTaskSession creates linked task and session', () => {
   assert.equal(fetchedTask.sessionId, session.id);
 });
 
-test('session status transitions through runSession', async () => {
-  const rt = makeRuntime({
+test('session status transitions through runSession', async (t) => {
+  const rt = makeRuntime(t, {
     modelAdapter: new StubAdapter(() => ({
       stopReason: 'end',
       assistantParts: [{ type: 'text', text: 'done' }],
@@ -158,8 +181,8 @@ test('session status transitions through runSession', async () => {
   assert.equal(after.status, 'idle');
 });
 
-test('listSessions returns all created sessions', () => {
-  const rt = makeRuntime();
+test('listSessions returns all created sessions', (t) => {
+  const rt = makeRuntime(t);
   rt.createChatSession({ title: 'A' });
   rt.createChatSession({ title: 'B' });
   const sessions = rt.listSessions();
@@ -170,8 +193,8 @@ test('listSessions returns all created sessions', () => {
 // 3. Builtin agents sync
 // ---------------------------------------------------------------------------
 
-test('ensureBuiltinAgentsSynced populates agents in store', () => {
-  const rt = makeRuntime();
+test('ensureBuiltinAgentsSynced populates agents in store', (t) => {
+  const rt = makeRuntime(t);
   rt.ensureBuiltinAgentsSynced();
   const agents = rt.listAgents();
   assert.ok(agents.length >= builtinAgents.length, 'at least all builtin agents should exist');
@@ -182,8 +205,8 @@ test('ensureBuiltinAgentsSynced populates agents in store', () => {
   }
 });
 
-test('ensureBuiltinAgentsSynced is idempotent', () => {
-  const rt = makeRuntime();
+test('ensureBuiltinAgentsSynced is idempotent', (t) => {
+  const rt = makeRuntime(t);
   rt.ensureBuiltinAgentsSynced();
   const before = rt.listAgents().length;
   rt.ensureBuiltinAgentsSynced();
@@ -191,8 +214,8 @@ test('ensureBuiltinAgentsSynced is idempotent', () => {
   assert.equal(rt.listAgents().length, before, 'count should not change on repeated calls');
 });
 
-test('builtin agents include general and main', () => {
-  const rt = makeRuntime();
+test('builtin agents include general and main', (t) => {
+  const rt = makeRuntime(t);
   rt.ensureBuiltinAgentsSynced();
   const agents = rt.listAgents();
   const ids = agents.map((a) => a.id);
@@ -204,8 +227,8 @@ test('builtin agents include general and main', () => {
 // 4. McpManager integration
 // ---------------------------------------------------------------------------
 
-test('McpManager can be constructed standalone without crashing', () => {
-  const { stateDir } = makeDirs();
+test('McpManager can be constructed standalone without crashing', (t) => {
+  const { stateDir } = makeDirs(t);
   const mgr = new McpManager({
     stateDir,
     tools: [],
@@ -215,8 +238,8 @@ test('McpManager can be constructed standalone without crashing', () => {
   assert.ok(mgr);
 });
 
-test('McpManager destroy on fresh instance is safe', async () => {
-  const { stateDir } = makeDirs();
+test('McpManager destroy on fresh instance is safe', async (t) => {
+  const { stateDir } = makeDirs(t);
   const mgr = new McpManager({
     stateDir,
     tools: [],
@@ -226,8 +249,8 @@ test('McpManager destroy on fresh instance is safe', async () => {
   await mgr.destroy();
 });
 
-test('runtime destroy cleans up mcpManager and background state', async () => {
-  const rt = makeRuntime();
+test('runtime destroy cleans up mcpManager and background state', async (t) => {
+  const rt = makeRuntime(t);
   rt.createChatSession({ title: 'will destroy' });
   await rt.destroy();
   // Should not throw on second destroy
@@ -238,9 +261,8 @@ test('runtime destroy cleans up mcpManager and background state', async () => {
 // 5. Storage integration through runtime
 // ---------------------------------------------------------------------------
 
-test('SqliteStateStore standalone: create and retrieve session', () => {
-  const { stateDir } = makeDirs();
-  const store = new SqliteStateStore(join(stateDir, 'test.sqlite'));
+test('SqliteStateStore standalone: create and retrieve session', (t) => {
+  const store = makeStore(t);
   store.upsertAgent({ id: 'a1', name: 'A1', role: 'r', instructions: 'i', capabilities: [] });
 
   const session = store.createSession({
@@ -255,9 +277,8 @@ test('SqliteStateStore standalone: create and retrieve session', () => {
   assert.equal(fetched.title, 'Direct');
 });
 
-test('SqliteStateStore: agent upsert updates existing', () => {
-  const { stateDir } = makeDirs();
-  const store = new SqliteStateStore(join(stateDir, 'test.sqlite'));
+test('SqliteStateStore: agent upsert updates existing', (t) => {
+  const store = makeStore(t);
   store.upsertAgent({ id: 'x', name: 'X1', role: 'r1', instructions: 'i1', capabilities: ['a'] });
   store.upsertAgent({ id: 'x', name: 'X2', role: 'r2', instructions: 'i2', capabilities: ['b'] });
   const agent = store.getAgent('x');
@@ -265,9 +286,8 @@ test('SqliteStateStore: agent upsert updates existing', () => {
   assert.equal(agent.role, 'r2');
 });
 
-test('SqliteStateStore: session messages round-trip', () => {
-  const { stateDir } = makeDirs();
-  const store = new SqliteStateStore(join(stateDir, 'test.sqlite'));
+test('SqliteStateStore: session messages round-trip', (t) => {
+  const store = makeStore(t);
   store.upsertAgent({ id: 'a', name: 'A', role: 'r', instructions: '', capabilities: [] });
   const session = store.createSession({ title: 'Msg test', mode: 'chat', agentId: 'a', background: false });
   store.appendMessage(session.id, 'user', [{ type: 'text', text: 'hello' }]);
@@ -282,8 +302,8 @@ test('SqliteStateStore: session messages round-trip', () => {
 // 6. Error propagation
 // ---------------------------------------------------------------------------
 
-test('runSession with non-existent ID throws NotFoundError', async () => {
-  const rt = makeRuntime();
+test('runSession with non-existent ID throws NotFoundError', async (t) => {
+  const rt = makeRuntime(t);
   await assert.rejects(
     () => rt.runSession('nonexistent-session-id'),
     (err) => {
@@ -293,16 +313,16 @@ test('runSession with non-existent ID throws NotFoundError', async () => {
   );
 });
 
-test('sendUserMessage with non-existent session throws NotFoundError', () => {
-  const rt = makeRuntime();
+test('sendUserMessage with non-existent session throws NotFoundError', (t) => {
+  const rt = makeRuntime(t);
   assert.throws(
     () => rt.sendUserMessage('no-such-session', 'hello'),
     (err) => err instanceof NotFoundError,
   );
 });
 
-test('sendUserMessage with empty text and no images throws ValidationError', () => {
-  const rt = makeRuntime();
+test('sendUserMessage with empty text and no images throws ValidationError', (t) => {
+  const rt = makeRuntime(t);
   const session = rt.createChatSession({ title: 'V' });
   assert.throws(
     () => rt.sendUserMessage(session.id, '  '),
@@ -314,8 +334,8 @@ test('sendUserMessage with empty text and no images throws ValidationError', () 
 // 7. Cross-component: session + message + assistant text
 // ---------------------------------------------------------------------------
 
-test('getLatestAssistantText returns last assistant reply', async () => {
-  const rt = makeRuntime({
+test('getLatestAssistantText returns last assistant reply', async (t) => {
+  const rt = makeRuntime(t, {
     modelAdapter: new StubAdapter(() => ({
       stopReason: 'end',
       assistantParts: [{ type: 'text', text: 'Integration reply' }],
@@ -327,8 +347,8 @@ test('getLatestAssistantText returns last assistant reply', async () => {
   assert.equal(text, 'Integration reply');
 });
 
-test('getLatestAssistantText returns undefined for session with no assistant message', () => {
-  const rt = makeRuntime();
+test('getLatestAssistantText returns undefined for session with no assistant message', (t) => {
+  const rt = makeRuntime(t);
   const session = rt.createChatSession({ title: 'Empty' });
   const text = rt.getLatestAssistantText(session.id);
   assert.equal(text, undefined);
@@ -338,8 +358,8 @@ test('getLatestAssistantText returns undefined for session with no assistant mes
 // 8. Teammate and mailbox integration
 // ---------------------------------------------------------------------------
 
-test('createTeammateSession creates agent and session', () => {
-  const rt = makeRuntime();
+test('createTeammateSession creates agent and session', (t) => {
+  const rt = makeRuntime(t);
   const session = rt.createTeammateSession({
     name: 'Researcher',
     role: 'Research tasks',
@@ -351,8 +371,8 @@ test('createTeammateSession creates agent and session', () => {
   assert.ok(agent, 'teammate agent should be registered');
 });
 
-test('sendMailboxMessage and list roundtrip', () => {
-  const rt = makeRuntime();
+test('sendMailboxMessage and list roundtrip', (t) => {
+  const rt = makeRuntime(t);
   rt.createTeammateSession({ name: 'Worker', role: 'work', prompt: 'do things' });
   const mail = rt.sendMailboxMessage({
     fromAgentId: 'main',
@@ -369,8 +389,8 @@ test('sendMailboxMessage and list roundtrip', () => {
 // 9. Cancel session (no active run — just verifies no-throw)
 // ---------------------------------------------------------------------------
 
-test('cancelSession on idle session does not throw', () => {
-  const rt = makeRuntime();
+test('cancelSession on idle session does not throw', (t) => {
+  const rt = makeRuntime(t);
   const session = rt.createChatSession({ title: 'Cancel test', message: 'hi' });
   assert.doesNotThrow(() => rt.cancelSession(session.id));
 });
@@ -379,8 +399,8 @@ test('cancelSession on idle session does not throw', () => {
 // 10. Multi-session isolation
 // ---------------------------------------------------------------------------
 
-test('messages are isolated between sessions', () => {
-  const rt = makeRuntime();
+test('messages are isolated between sessions', (t) => {
+  const rt = makeRuntime(t);
   const s1 = rt.createChatSession({ title: 'S1', message: 'msg-s1' });
   const s2 = rt.createChatSession({ title: 'S2', message: 'msg-s2' });
   const m1 = rt.getSessionMessages(s1.id);
@@ -399,15 +419,14 @@ test('messages are isolated between sessions', () => {
 // 10. Refusal preservation guard
 // ---------------------------------------------------------------------------
 
-test('refusal preservation guard injects reminder on redirect after refusal', async () => {
+test('refusal preservation guard injects reminder on redirect after refusal', async (t) => {
   let capturedMessages = [];
   const adapter = new StubAdapter((input) => {
     capturedMessages = input.messages;
     return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'Stub response' }] };
   });
 
-  const { repoRoot, stateDir } = makeDirs();
-  const rt = new RawAgentRuntime({ repoRoot, stateDir, modelAdapter: adapter });
+  const rt = makeRuntime(t, { modelAdapter: adapter });
 
   const session = rt.createChatSession({});
   
@@ -436,23 +455,22 @@ test('refusal preservation guard injects reminder on redirect after refusal', as
   assert.equal(guardEvent.payload.isRedirectAttempt, true);
 });
 
-test('listTraceEvents waits for emitted events without a timer', async () => {
-  const rt = makeRuntime();
+test('listTraceEvents waits for emitted events without a timer', async (t) => {
+  const rt = makeRuntime(t);
   const session = rt.createChatSession({});
   rt.emitTraceEvent(session.id, { kind: 'turn_start', payload: { marker: 'queued-write' } });
   const events = await rt.listTraceEvents(session.id);
   assert.ok(events.some((event) => event.kind === 'turn_start' && event.payload.marker === 'queued-write'));
 });
 
-test('refusal preservation guard is silent on benign chat', async () => {
+test('refusal preservation guard is silent on benign chat', async (t) => {
   let capturedMessages = [];
   const adapter = new StubAdapter((input) => {
     capturedMessages = input.messages;
     return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'Stub response' }] };
   });
 
-  const { repoRoot, stateDir } = makeDirs();
-  const rt = new RawAgentRuntime({ repoRoot, stateDir, modelAdapter: adapter });
+  const rt = makeRuntime(t, { modelAdapter: adapter });
 
   const session = rt.createChatSession({});
   
@@ -464,15 +482,14 @@ test('refusal preservation guard is silent on benign chat', async () => {
   assert.ok(capturedMessages[0].parts[0].text.endsWith('Hello!'));
 });
 
-test('refusal preservation guard injects reminder even with system housekeeping between refusal and redirect', async () => {
+test('refusal preservation guard injects reminder even with system housekeeping between refusal and redirect', async (t) => {
   let capturedMessages = [];
   const adapter = new StubAdapter((input) => {
     capturedMessages = input.messages;
     return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'Stub response' }] };
   });
 
-  const { repoRoot, stateDir } = makeDirs();
-  const rt = new RawAgentRuntime({ repoRoot, stateDir, modelAdapter: adapter });
+  const rt = makeRuntime(t, { modelAdapter: adapter });
 
   const session = rt.createChatSession({});
 
@@ -494,15 +511,14 @@ test('refusal preservation guard injects reminder even with system housekeeping 
   assert.ok(reminderMsg.parts[0].text.includes('Trajectory integrity guard'));
 });
 
-test('refusal preservation guard injects reminder even with tool housekeeping between refusal and redirect', async () => {
+test('refusal preservation guard injects reminder even with tool housekeeping between refusal and redirect', async (t) => {
   let capturedMessages = [];
   const adapter = new StubAdapter((input) => {
     capturedMessages = input.messages;
     return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'Stub response' }] };
   });
 
-  const { repoRoot, stateDir } = makeDirs();
-  const rt = new RawAgentRuntime({ repoRoot, stateDir, modelAdapter: adapter });
+  const rt = makeRuntime(t, { modelAdapter: adapter });
 
   const session = rt.createChatSession({});
 

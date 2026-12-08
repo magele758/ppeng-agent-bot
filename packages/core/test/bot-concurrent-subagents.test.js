@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import { RawAgentRuntime } from '../dist/runtime.js';
@@ -14,12 +13,15 @@ import { saveSemanticFact } from '../dist/memory/memory-writer.js';
 import { filterToolsForSession } from '../dist/turn/resolve-turn-tools.js';
 import { SUBAGENT_DENIED_TOOLS } from '../dist/runtime/subagent-policy.js';
 
-function runtimeWith(adapter) {
-  return new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'bot-fork-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'bot-fork-state-')),
+function runtimeWith(t, adapter) {
+  let runtime;
+  t.after(() => runtime.destroy());
+  runtime = new RawAgentRuntime({
+    repoRoot: createTempDir(t, 'bot-fork-repo-'),
+    stateDir: createTempDir(t, 'bot-fork-state-'),
     modelAdapter: adapter
   });
+  return runtime;
 }
 
 function adapterHolding(parentId, gate) {
@@ -108,14 +110,14 @@ test('an idle plan keeps the piece the foreground is bound to and forks the rest
   assert.equal(unknown.parentPieceId, 'a');
 });
 
-test('one in-flight bot turn does not fork a sub-agent [AC:bot-concurrent-subagents#AC-1]', async () => {
+test('one in-flight bot turn does not fork a sub-agent [AC:bot-concurrent-subagents#AC-1]', async (t) => {
   const parentId = { current: '' };
   let release = () => {};
   const gate = {};
   gate.promise = new Promise((resolve) => {
     release = resolve;
   });
-  const runtime = runtimeWith(adapterHolding(parentId, gate));
+  const runtime = runtimeWith(t, adapterHolding(parentId, gate));
   try {
     const bot = runtime.createBot({ name: 'Solo' });
     const session = runtime.getSession(runtime.openBot(bot.id).sessionId);
@@ -130,18 +132,17 @@ test('one in-flight bot turn does not fork a sub-agent [AC:bot-concurrent-subage
     assert.equal(subsOf(runtime, session.id).length, 0);
   } finally {
     release();
-    await runtime.destroy();
   }
 });
 
-test('two or more concurrent bot pieces inherit bypass and the parent stays coordinator [AC:bot-concurrent-subagents#AC-2] [AC:bot-task-permission-inheritance#AC-2]', async () => {
+test('two or more concurrent bot pieces inherit bypass and the parent stays coordinator [AC:bot-concurrent-subagents#AC-2] [AC:bot-task-permission-inheritance#AC-2]', async (t) => {
   const parentId = { current: '' };
   let release = () => {};
   const gate = {};
   gate.promise = new Promise((resolve) => {
     release = resolve;
   });
-  const runtime = runtimeWith(adapterHolding(parentId, gate));
+  const runtime = runtimeWith(t, adapterHolding(parentId, gate));
   try {
     const bot = runtime.createBot({ name: 'Coordinator' });
     const session = runtime.getSession(runtime.openBot(bot.id).sessionId);
@@ -173,18 +174,17 @@ test('two or more concurrent bot pieces inherit bypass and the parent stays coor
     await settle(runtime, session.id);
   } finally {
     release();
-    await runtime.destroy();
   }
 });
 
-test('a second piece arriving during an in-flight turn forks exactly that piece [AC:bot-concurrent-subagents#AC-1] [AC:bot-concurrent-subagents#AC-2]', async () => {
+test('a second piece arriving during an in-flight turn forks exactly that piece [AC:bot-concurrent-subagents#AC-1] [AC:bot-concurrent-subagents#AC-2]', async (t) => {
   const parentId = { current: '' };
   let release = () => {};
   const gate = {};
   gate.promise = new Promise((resolve) => {
     release = resolve;
   });
-  const runtime = runtimeWith(adapterHolding(parentId, gate));
+  const runtime = runtimeWith(t, adapterHolding(parentId, gate));
   try {
     const bot = runtime.createBot({ name: 'Busy' });
     const session = runtime.getSession(runtime.openBot(bot.id).sessionId);
@@ -205,13 +205,14 @@ test('a second piece arriving during an in-flight turn forks exactly that piece 
     await settle(runtime, session.id);
   } finally {
     release();
-    await runtime.destroy();
   }
 });
 
-function memoryStore() {
-  const dir = mkdtempSync(join(tmpdir(), 'bot-sub-mem-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+function memoryStore(t) {
+  let store;
+  t.after(() => store.db.close());
+  const dir = createTempDir(t, 'bot-sub-mem-');
+  store = new SqliteStateStore(join(dir, 'state.db'));
   const now = new Date().toISOString();
   store.createBot({
     id: 'bot-a',
@@ -238,9 +239,8 @@ function memoryStore() {
   return { dir, store };
 }
 
-test('sub-agent context and memory search reuse parent notes and global bot memory [AC:bot-concurrent-subagents#AC-3]', async () => {
-  const { dir, store } = memoryStore();
-  try {
+test('sub-agent context and memory search reuse parent notes and global bot memory [AC:bot-concurrent-subagents#AC-3]', async (t) => {
+  const { dir, store } = memoryStore(t);
     const am = store.agentMemory();
     saveSemanticFact(am, { userId: 'u1', category: 'fact', content: '全局蓝鲸备忘', agentId: 'bot-a' });
     saveSemanticFact(am, { userId: 'u1', category: 'fact', content: '贝塔白鲸备忘', agentId: 'bot-b' });
@@ -307,13 +307,10 @@ test('sub-agent context and memory search reuse parent notes and global bot memo
     assert.match(appendix, /全局蓝鲸备忘/);
     assert.doesNotMatch(appendix, /白鲸/);
     assert.doesNotMatch(appendix, /珊瑚/);
-  } finally {
-    store.db.close();
-  }
 });
 
-test('sub-agent help reaches parent and siblings only and cannot send IM, cron, or overwrite parent memory [AC:bot-concurrent-subagents#AC-4]', async () => {
-  const runtime = runtimeWith({
+test('sub-agent help reaches parent and siblings only and cannot send IM, cron, or overwrite parent memory [AC:bot-concurrent-subagents#AC-4]', async (t) => {
+  const runtime = runtimeWith(t, {
     name: 'idle',
     async runTurn() {
       return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'ok' }] };
@@ -322,7 +319,6 @@ test('sub-agent help reaches parent and siblings only and cannot send IM, cron, 
       return '';
     }
   });
-  try {
     const bot = runtime.createBot({ name: 'Family' });
     const parent = runtime.getSession(runtime.openBot(bot.id).sessionId);
     const kept = '父记忆保持不变';
@@ -414,20 +410,16 @@ test('sub-agent help reaches parent and siblings only and cannot send IM, cron, 
     });
     assert.equal(still.some((row) => row.value === kept), true);
     assert.equal(still.length, 1);
-  } finally {
-    await runtime.destroy();
-  }
 });
 
 // ── isolation guards ──────────────────────────────────────────────────────────
 
-test('subagent-help: sibling with different userId is dropped [AC:bot-concurrent-subagents#AC-4]', async () => {
-  const runtime = runtimeWith({
+test('subagent-help: sibling with different userId is dropped [AC:bot-concurrent-subagents#AC-4]', async (t) => {
+  const runtime = runtimeWith(t, {
     name: 'idle',
     async runTurn() { return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'ok' }] }; },
     async summarizeMessages() { return ''; }
   });
-  try {
     const bot = runtime.createBot({ name: 'FamilyIsolation' });
     const parent = runtime.getSession(runtime.openBot(bot.id).sessionId);
     // child belongs to userA (same as parent)
@@ -460,18 +452,14 @@ test('subagent-help: sibling with different userId is dropped [AC:bot-concurrent
     assert.equal(ids.includes(sameUserSibling.id), true, 'same-user sibling must be included');
     assert.equal(ids.includes(otherUserSibling.id), false, 'different-user sibling must be dropped');
     assert.equal(ids.includes(child.id), false, 'self must not appear');
-  } finally {
-    await runtime.destroy();
-  }
 });
 
-test('subagent-help same-owner: userId on either side must match, tenant only when neither has a user', async () => {
-  const runtime = runtimeWith({
+test('subagent-help same-owner: userId on either side must match, tenant only when neither has a user', async (t) => {
+  const runtime = runtimeWith(t, {
     name: 'idle',
     async runTurn() { return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'ok' }] }; },
     async summarizeMessages() { return ''; }
   });
-  try {
     const bot = runtime.createBot({ name: 'OwnerMatch' });
     const parent = runtime.getSession(runtime.openBot(bot.id).sessionId);
     const make = (title, extra) => runtime.store.createSession({
@@ -494,14 +482,10 @@ test('subagent-help same-owner: userId on either side must match, tenant only wh
     assert.equal(fromTenant.includes(sibTenant.id), true, 'both without userId and the same tenant match');
     assert.equal(fromTenant.includes(askerUser.id), false, '{tenantId:T} vs {userId:A,tenantId:T} is not the same owner');
     assert.equal(fromTenant.includes(sibUserB.id), false, 'different users never match');
-  } finally {
-    await runtime.destroy();
-  }
 });
 
-test('subagent-recall: tenant-only session cannot retrieve another user\'s user.memory [AC:bot-concurrent-subagents#AC-3]', async () => {
-  const { store } = memoryStore();
-  try {
+test('subagent-recall: tenant-only session cannot retrieve another user\'s user.memory [AC:bot-concurrent-subagents#AC-3]', async (t) => {
+  const { store } = memoryStore(t);
     // Store a fact owned by userX under bot-a
     const am = store.agentMemory();
     am.set({
@@ -534,14 +518,10 @@ test('subagent-recall: tenant-only session cannot retrieve another user\'s user.
     const hits = collectSubagentMemoryHits(store, store.getSession(child.id), 'userX');
     assert.equal(hits.some((h) => h.excerpt.includes('userX 的秘密记忆')), false,
       'tenant-only session must not get userX rows');
-  } finally {
-    store.db.close();
-  }
 });
 
-test('subagent-recall: ownerless legacy session still retrieves user_id IS NULL bot memory [AC:bot-concurrent-subagents#AC-3]', async () => {
-  const { store } = memoryStore();
-  try {
+test('subagent-recall: ownerless legacy session still retrieves user_id IS NULL bot memory [AC:bot-concurrent-subagents#AC-3]', async (t) => {
+  const { store } = memoryStore(t);
     // Store a fact with no userId (legacy ownerless row)
     const am = store.agentMemory();
     am.set({
@@ -571,13 +551,12 @@ test('subagent-recall: ownerless legacy session still retrieves user_id IS NULL 
     const hits = collectSubagentMemoryHits(store, store.getSession(child.id), '无主');
     assert.equal(hits.some((h) => h.excerpt.includes('无主旧记忆')), true,
       'ownerless session must still find user_id IS NULL bot memory');
-  } finally {
-    store.db.close();
-  }
 });
 
-test('pendingBotWorkPieces skips the transcript fold when no human work is waiting [hot-path]', () => {
-  const store = new SqliteStateStore(join(mkdtempSync(join(tmpdir(), 'bot-fork-pieces-')), 'state.db'));
+test('pendingBotWorkPieces skips the transcript fold when no human work is waiting [hot-path]', (t) => {
+  let store;
+  t.after(() => store.db.close());
+  store = new SqliteStateStore(join(createTempDir(t, 'bot-fork-pieces-'), 'state.db'));
   const session = store.createSession({ title: 'pieces', mode: 'chat', agentId: 'general', metadata: { canonicalBotChat: true } });
   store.appendMessage(session.id, 'user', [{ type: 'text', text: 'old ask' }]);
   let folds = 0;
@@ -585,5 +564,4 @@ test('pendingBotWorkPieces skips the transcript fold when no human work is waiti
   store.foldMessages = (id) => { folds += 1; return fold(id); };
   assert.deepEqual(pendingBotWorkPieces(store, session.id), []);
   assert.equal(folds, 0);
-  store.db.close();
 });

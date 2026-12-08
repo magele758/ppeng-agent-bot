@@ -1,15 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SqliteStateStore } from '../dist/storage.js';
 import { AuthorizationError } from '../dist/errors.js';
 import { createBot, openBot, setBotDefinitionOwner } from '../dist/bots/index.js';
 
-function tempStore() {
-  const dir = mkdtempSync(join(tmpdir(), 'unowned-bot-'));
-  return new SqliteStateStore(join(dir, 'state.db'));
+function tempStore(t) {
+  const dir = createTempDir(t, 'unowned-bot-');
+  const store = new SqliteStateStore(join(dir, 'state.db'));
+  t.after(() => { if (store.db.isOpen) store.db.close(); });
+  return store;
 }
 
 function host(store) {
@@ -54,8 +55,8 @@ function assertStillOwnerless(store, bot, userId) {
   );
 }
 
-test('opening an ownerless legacy bot does not assign it to the installer [AC:unowned-legacy-bot#AC-1]', () => {
-  const store = tempStore();
+test('opening an ownerless legacy bot does not assign it to the installer [AC:unowned-legacy-bot#AC-1]', (t) => {
+  const store = tempStore(t);
   const h = host(store);
   for (const blank of [undefined, '   ']) {
     const bot = createBot(h, { name: blank === undefined ? 'Legacy' : 'Blank owner' });
@@ -80,8 +81,8 @@ test('opening an ownerless legacy bot does not assign it to the installer [AC:un
   store.db.close();
 });
 
-test('another login cannot spawn a personal chat from an ownerless allowlist [AC:unowned-legacy-bot#AC-2]', () => {
-  const store = tempStore();
+test('another login cannot spawn a personal chat from an ownerless allowlist [AC:unowned-legacy-bot#AC-2]', (t) => {
+  const store = tempStore(t);
   const h = host(store);
   const bot = createBot(h, { name: 'Unclaimed' });
   makeOwnerless(store, bot, undefined);
@@ -95,8 +96,8 @@ test('another login cannot spawn a personal chat from an ownerless allowlist [AC
   store.db.close();
 });
 
-test('an installation-owned bot still opens a personal chat with the same allowlist [AC:unowned-legacy-bot#AC-3]', () => {
-  const store = tempStore();
+test('an installation-owned bot still opens a personal chat with the same allowlist [AC:unowned-legacy-bot#AC-3]', (t) => {
+  const store = tempStore(t);
   const h = host(store);
   const bot = createBot(h, { name: 'Shared' });
   const prior = store.getSession(bot.canonicalSessionId);
@@ -118,8 +119,8 @@ test('an installation-owned bot still opens a personal chat with the same allowl
   store.db.close();
 });
 
-test('a user-owned bot stays with that user [AC:unowned-legacy-bot#AC-4]', () => {
-  const store = tempStore();
+test('a user-owned bot stays with that user [AC:unowned-legacy-bot#AC-4]', (t) => {
+  const store = tempStore(t);
   const h = host(store);
   const bot = createBot(h, { name: 'Alice' });
   const prior = store.getSession(bot.canonicalSessionId);

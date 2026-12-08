@@ -3,17 +3,17 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { RawAgentRuntime } from '@ppeng/agent-core';
+import { createTempDir } from './helpers/create-temp-dir.mjs';
 import { cronRoutes } from '../../apps/daemon/dist/routes/cron.js';
 
-function makeRuntime() {
-  return new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'cron-route-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'cron-route-state-'))
+function makeRuntime(t) {
+  const runtime = new RawAgentRuntime({
+    repoRoot: createTempDir(t, 'cron-route-repo-'),
+    stateDir: createTempDir(t, 'cron-route-state-')
   });
+  t.after(() => runtime.destroy());
+  return runtime;
 }
 
 async function call(runtime, method, pattern, params, body) {
@@ -41,8 +41,8 @@ async function call(runtime, method, pattern, params, body) {
   return out;
 }
 
-test('PATCH /api/cron/jobs/:id 写入名称、提示、时刻、开关和预检 [AC:bot-gateway-delivery#AC-6]', async () => {
-  const rt = makeRuntime();
+test('PATCH /api/cron/jobs/:id 写入名称、提示、时刻、开关和预检 [AC:bot-gateway-delivery#AC-6]', async (t) => {
+  const rt = makeRuntime(t);
   const session = rt.createChatSession({ title: 'cron', message: 'seed', background: false });
   const created = rt.createCronJob({
     name: 'brief',
@@ -74,8 +74,8 @@ test('PATCH /api/cron/jobs/:id 写入名称、提示、时刻、开关和预检 
   assert.equal(untouched.body.job.name, 'evening');
 });
 
-test('POST/PATCH preserve, clear, and validate recurring deadlines [AC:bot-routine-lifecycle#AC-6] [AC:bot-routine-lifecycle#AC-8]',async()=>{
- const rt=makeRuntime();const session=rt.createChatSession({title:'deadline',message:'seed',background:false});const expiresAt=new Date(Date.now()+3600000).toISOString();
+test('POST/PATCH preserve, clear, and validate recurring deadlines [AC:bot-routine-lifecycle#AC-6] [AC:bot-routine-lifecycle#AC-8]',async (t)=>{
+ const rt=makeRuntime(t);const session=rt.createChatSession({title:'deadline',message:'seed',background:false});const expiresAt=new Date(Date.now()+3600000).toISOString();
  const created=await call(rt,'POST','/api/cron/jobs',{}, {sessionId:session.id,name:'r',prompt:'check',intervalMs:60000,expiresAt});assert.equal(created.body.job.expiresAt,expiresAt);const id=created.body.job.id;
  const later=new Date(Date.now()+7200000).toISOString();assert.equal((await call(rt,'PATCH','/api/cron/jobs/:id',{id},{expiresAt:later})).body.job.expiresAt,later);
  for(const expiresAt of ['bad','2000-01-01T00:00:00Z',123])await assert.rejects(()=>call(rt,'PATCH','/api/cron/jobs/:id',{id},{expiresAt}),/expiresAt/);

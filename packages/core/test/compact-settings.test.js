@@ -1,8 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import {
   COMPACT_SETTINGS_KEY,
@@ -17,8 +14,7 @@ import {
 import { microCompactMessages } from '../dist/session/micro-compact.js';
 
 test('compact settings persist policy in daemon_control KV', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'compact-settings-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+  const store = new SqliteStateStore(':memory:');
 
   assert.equal(hasPersistedCompactSettings(store), false);
   assert.equal(readCompactSettings(store).policy, 'keep_recent');
@@ -54,12 +50,10 @@ test('compact settings persist policy in daemon_control KV', () => {
   assert.equal(readCompactSettings(store).keepRecent, 2, 'policy patch keeps keepRecent');
 
   store.db.close();
-  rmSync(dir, { recursive: true, force: true });
 });
 
 test('resolved after_text policy stubs consumed results in the model view', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'compact-resolve-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+  const store = new SqliteStateStore(':memory:');
   writeCompactSettings(store, { policy: 'after_text_assistant' });
   const cfg = resolveMicroCompactConfig({ store, env: {} });
 
@@ -92,5 +86,4 @@ test('resolved after_text policy stubs consumed results in the model view', () =
   assert.match(out[0].parts[0].content, /omitted to save space/);
 
   store.db.close();
-  rmSync(dir, { recursive: true, force: true });
 });

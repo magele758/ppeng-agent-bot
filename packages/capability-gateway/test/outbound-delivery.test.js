@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { test, after } from 'node:test';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { handleGatewayHttp } from '../dist/http.js';
 import { drainGatewayTurns } from '../dist/inbound-guard.js';
@@ -20,6 +19,7 @@ import {
 } from '../dist/delivery-ledger.js';
 import { recoverGatewayOutbound, releaseOutboundDraft } from '../dist/outbound.js';
 import { call, cleanupGatewayTemps, fakeRuntime, feishuMessageEvent, makeCtx } from './gateway-harness.mjs';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
 after(() => cleanupGatewayTemps());
 
@@ -131,7 +131,7 @@ test('定时任务与 webhook 的静默回复不外发、也不发确认 [AC:bot
   }
 });
 
-test('提到静默标记的普通回复原样送达 [AC:bot-gateway-delivery#AC-4]', async () => {
+test('提到静默标记的普通回复原样送达 [AC:bot-gateway-delivery#AC-4]', async (t) => {
   const prose = 'Use [SILENT] when nothing changed';
   const decision = resolveImOutbound(prose, { origin: 'human', locale: 'en' });
   assert.equal(decision.action, 'send');
@@ -142,7 +142,7 @@ test('提到静默标记的普通回复原样送达 [AC:bot-gateway-delivery#AC-
   runtime.getLatestAssistantText = () => prose;
   await runAgentTurnAndReply({
     runtime,
-    gatewayDir: mkdtempSync(join(tmpdir(), 'gw-silent-')),
+    gatewayDir: createTempDir(t, 'gw-silent-'),
     state: { version: 1, rollingItems: [], seenLinks: [] },
     sessionKey: 'feishu:user:ou',
     userText: 'hello',
@@ -155,8 +155,8 @@ test('提到静默标记的普通回复原样送达 [AC:bot-gateway-delivery#AC-
   assert.deepEqual(sent, [prose]);
 });
 
-test('发送中重启会带重复前缀再投递，已送达的不再发 [AC:bot-gateway-delivery#AC-5]', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'gw-ledger-'));
+test('发送中重启会带重复前缀再投递，已送达的不再发 [AC:bot-gateway-delivery#AC-5]', async (t) => {
+  const dir = createTempDir(t, 'gw-ledger-');
   const target = { type: 'channel', channelId: 'out' };
   const original = 'morning brief is ready';
 
@@ -182,7 +182,7 @@ test('发送中重启会带重复前缀再投递，已送达的不再发 [AC:bot
   assert.equal(n2, 0);
   assert.deepEqual(again, []);
 
-  const done = mkdtempSync(join(tmpdir(), 'gw-ledger-ok-'));
+  const done = createTempDir(t, 'gw-ledger-ok-');
   await sendLedgered({
     gatewayDir: done,
     target,
@@ -193,7 +193,7 @@ test('发送中重启会带重复前缀再投递，已送达的不再发 [AC:bot
   assert.equal(await recoverOutboundLedger(done, async (_row, text) => afterOk.push(text)), 0);
   assert.deepEqual(afterOk, []);
 
-  const failedDir = mkdtempSync(join(tmpdir(), 'gw-ledger-fail-'));
+  const failedDir = createTempDir(t, 'gw-ledger-fail-');
   await assert.rejects(() =>
     sendLedgered({
       gatewayDir: failedDir,
@@ -214,8 +214,8 @@ test('发送中重启会带重复前缀再投递，已送达的不再发 [AC:bot
   assert.match(retry[0], /Recovered reply/);
 });
 
-test('重启后续投渠道与飞书，缺渠道或缺凭证则记失败 [AC:bot-gateway-delivery#AC-5]', async () => {
-  const channelDir = mkdtempSync(join(tmpdir(), 'gw-resend-ch-'));
+test('重启后续投渠道与飞书，缺渠道或缺凭证则记失败 [AC:bot-gateway-delivery#AC-5]', async (t) => {
+  const channelDir = createTempDir(t, 'gw-resend-ch-');
   beginOutboundAttempt(channelDir, { type: 'channel', channelId: 'out' }, 'channel body');
   const fetched = [];
   const original = globalThis.fetch;
@@ -236,7 +236,7 @@ test('重启后续投渠道与飞书，缺渠道或缺凭证则记失败 [AC:bot
     globalThis.fetch = original;
   }
 
-  const missingDir = mkdtempSync(join(tmpdir(), 'gw-resend-miss-'));
+  const missingDir = createTempDir(t, 'gw-resend-miss-');
   beginOutboundAttempt(missingDir, { type: 'channel', channelId: 'gone' }, 'nowhere');
   assert.equal(
     await recoverGatewayOutbound({
@@ -246,7 +246,7 @@ test('重启后续投渠道与飞书，缺渠道或缺凭证则记失败 [AC:bot
     0
   );
 
-  const badDir = mkdtempSync(join(tmpdir(), 'gw-resend-bad-'));
+  const badDir = createTempDir(t, 'gw-resend-bad-');
   beginOutboundAttempt(badDir, { type: 'channel', channelId: 'out' }, 'nope');
   globalThis.fetch = async () => new Response('no', { status: 500 });
   try {
@@ -261,7 +261,7 @@ test('重启后续投渠道与飞书，缺渠道或缺凭证则记失败 [AC:bot
     globalThis.fetch = original;
   }
 
-  const feishuDir = mkdtempSync(join(tmpdir(), 'gw-resend-fs-'));
+  const feishuDir = createTempDir(t, 'gw-resend-fs-');
   beginOutboundAttempt(
     feishuDir,
     { type: 'feishu', receiveId: 'ou_1', receiveIdType: 'open_id' },
@@ -273,7 +273,7 @@ test('重启后续投渠道与飞书，缺渠道或缺凭证则记失败 [AC:bot
   delete process.env.RAW_AGENT_FEISHU_APP_SECRET;
   assert.equal(await recoverGatewayOutbound({ gatewayDir: feishuDir, channels: [] }), 0);
 
-  const feishuOk = mkdtempSync(join(tmpdir(), 'gw-resend-fs-ok-'));
+  const feishuOk = createTempDir(t, 'gw-resend-fs-ok-');
   beginOutboundAttempt(
     feishuOk,
     { type: 'feishu', receiveId: 'ou_2', receiveIdType: 'chat_id' },
@@ -302,7 +302,7 @@ test('重启后续投渠道与飞书，缺渠道或缺凭证则记失败 [AC:bot
     else process.env.RAW_AGENT_FEISHU_APP_SECRET = prevSecret;
   }
 
-  const unknownDir = mkdtempSync(join(tmpdir(), 'gw-resend-unk-'));
+  const unknownDir = createTempDir(t, 'gw-resend-unk-');
   const id = beginOutboundAttempt(unknownDir, { type: 'channel', channelId: 'out' }, 'bad target');
   const ledgerPath = join(unknownDir, 'delivery-ledger.json');
   const ledger = JSON.parse(readFileSync(ledgerPath, 'utf8'));

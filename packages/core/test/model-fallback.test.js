@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+
 import { join } from 'node:path';
 import { RawAgentRuntime } from '../dist/runtime.js';
 import { waitFor } from './helpers/settle.js';
@@ -24,13 +23,17 @@ import {
   rememberServedBy
 } from '../dist/model/fallback-chain.js';
 import { setCatalogDefaultRef, upsertProvider } from '../dist/model/provider-catalog.js';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
 function httpError(status, body = 'boom') {
   return new Error(`Remote adapter request failed with ${status}: ${body}`);
 }
 
-function tempStore() {
-  return new SqliteStateStore(join(mkdtempSync(join(tmpdir(), 'model-fb-')), 'state.db'));
+function tempStore(t) {
+  let store;
+  t.after(() => { try { store?.db.close(); } catch { /* already closed */ } });
+  store = new SqliteStateStore(join(createTempDir(t, 'model-fb-'), 'state.db'));
+  return store;
 }
 
 function seedProviders(store, { backupKey = 'sk-b' } = {}) {
@@ -65,8 +68,8 @@ const A = { providerId: 'prov-a', modelId: 'alpha-1' };
 const B = { providerId: 'prov-b', modelId: 'beta-1' };
 const C = { providerId: 'prov-c', modelId: 'gamma-1' };
 
-test('saved fallback toggle retains its chain and immediately controls planning [AC:model-fallback#AC-1]', () => {
-  const store = tempStore();
+test('saved fallback toggle retains its chain and immediately controls planning [AC:model-fallback#AC-1]', (t) => {
+  const store = tempStore(t);
   try {
     seedProviders(store);
     const plan = () => planModelFallback({ store, primary: { name: 'primary' }, primaryRef: A, env: {} });
@@ -93,7 +96,7 @@ const cand = (name, ref) => ({ adapter: { name }, ref, label: name });
 const ok = (text) => ({ stopReason: 'end', assistantParts: [{ type: 'text', text }] });
 
 // The corrupt-settings warning is once per process, so this must run before any other corrupt read here.
-test('corrupt settings warn exactly once and still count as persisted', () => {
+test('corrupt settings warn exactly once and still count as persisted', (t) => {
   const broken = {
     getDaemonControl() {
       throw new SyntaxError('Unexpected token o');
@@ -113,7 +116,7 @@ test('corrupt settings warn exactly once and still count as persisted', () => {
   assert.equal(hasPersistedModelFallbackSettings({ getDaemonControl: () => undefined }), false);
 });
 
-test('classifyModelError: retryable upstream classes', () => {
+test('classifyModelError: retryable upstream classes', (t) => {
   const cases = [
     [httpError(500), 'server_error', 500],
     [httpError(502), 'server_error', 502],
@@ -139,7 +142,7 @@ test('classifyModelError: retryable upstream classes', () => {
   }
 });
 
-test('classifyModelError: non-retryable classes never qualify', () => {
+test('classifyModelError: non-retryable classes never qualify', (t) => {
   const cases = [
     [httpError(401, 'invalid api key'), 'auth'],
     [httpError(403), 'auth'],
@@ -164,7 +167,7 @@ test('classifyModelError: non-retryable classes never qualify', () => {
   assert.equal(classifyModelError(undefined).category, 'unknown');
 });
 
-test('runWithFallbackChain: retryable error switches in order and traces each switch [AC:model-fallback#AC-3]', async () => {
+test('runWithFallbackChain: retryable error switches in order and traces each switch [AC:model-fallback#AC-3]', async (t) => {
   const calls = [];
   const traces = [];
   let served;
@@ -195,7 +198,7 @@ test('runWithFallbackChain: retryable error switches in order and traces each sw
   assert.deepEqual(served, { ...C, adapter: 'c', fallback: true, attempt: 3 });
 });
 
-test('runWithFallbackChain: primary success reports fallback=false and never traces', async () => {
+test('runWithFallbackChain: primary success reports fallback=false and never traces', async (t) => {
   const traces = [];
   let served;
   await runWithFallbackChain({
@@ -210,7 +213,7 @@ test('runWithFallbackChain: primary success reports fallback=false and never tra
   assert.deepEqual(served, { ...A, adapter: 'a', fallback: false, attempt: 1 });
 });
 
-test('runWithFallbackChain: non-retryable primary errors are rethrown untouched [AC:model-fallback#AC-4]', async () => {
+test('runWithFallbackChain: non-retryable primary errors are rethrown untouched [AC:model-fallback#AC-4]', async (t) => {
   const errors = [
     httpError(401, 'bad key'),
     httpError(400, 'bad param'),
@@ -239,7 +242,7 @@ test('runWithFallbackChain: non-retryable primary errors are rethrown untouched 
   }
 });
 
-test('runWithFallbackChain: exhausted chain throws the FIRST error with attempt summary [AC:model-fallback#AC-5]', async () => {
+test('runWithFallbackChain: exhausted chain throws the FIRST error with attempt summary [AC:model-fallback#AC-5]', async (t) => {
   const first = httpError(503, 'primary down');
   const traces = [];
   await assert.rejects(
@@ -274,7 +277,7 @@ test('runWithFallbackChain: exhausted chain throws the FIRST error with attempt 
   assert.equal(traces[2].payload.attempts.length, 3);
 });
 
-test('runWithFallbackChain: abort / watchdog / refusal on a backup stops the chain', async () => {
+test('runWithFallbackChain: abort / watchdog / refusal on a backup stops the chain', async (t) => {
   for (const stopper of [
     new Error('Session aborted'),
     Object.assign(new Error('repetition loop aborted: y'), { name: 'RepetitionLoopAbortError' }),
@@ -296,7 +299,7 @@ test('runWithFallbackChain: abort / watchdog / refusal on a backup stops the cha
   }
 });
 
-test('runWithFallbackChain: user abort signal stops the chain after a retryable failure [AC:model-fallback#AC-6]', async () => {
+test('runWithFallbackChain: user abort signal stops the chain after a retryable failure [AC:model-fallback#AC-6]', async (t) => {
   const controller = new AbortController();
   const calls = [];
   const first = httpError(503);
@@ -315,8 +318,8 @@ test('runWithFallbackChain: user abort signal stops the chain after a retryable 
   assert.deepEqual(calls, ['a']);
 });
 
-test('settings: default empty, PATCH-style write validates against configured models [AC:model-fallback#AC-2]', () => {
-  const store = tempStore();
+test('settings: default empty, PATCH-style write validates against configured models [AC:model-fallback#AC-2]', (t) => {
+  const store = tempStore(t);
   seedProviders(store);
   assert.deepEqual(readModelFallbackSettings(store).chain, []);
   assert.equal(modelFallbackPayload(store, {}).effective.source, 'default');
@@ -350,8 +353,8 @@ test('settings: default empty, PATCH-style write validates against configured mo
   store.db.close();
 });
 
-test('planModelFallback: empty chain is off; order, dedupe against primary, skip + warn once', () => {
-  const store = tempStore();
+test('planModelFallback: empty chain is off; order, dedupe against primary, skip + warn once', (t) => {
+  const store = tempStore(t);
   seedProviders(store, { backupKey: '' });
   const primary = { name: 'primary-adapter' };
   const plan_ = (extra = {}) =>
@@ -400,8 +403,8 @@ test('planModelFallback: empty chain is off; order, dedupe against primary, skip
   store.db.close();
 });
 
-test('planModelFallback: modelOverride pin keeps primary and is still protected', () => {
-  const store = tempStore();
+test('planModelFallback: modelOverride pin keeps primary and is still protected', (t) => {
+  const store = tempStore(t);
   seedProviders(store);
   writeModelFallbackSettings(store, { chain: [A, C] }, {});
   const plan = planModelFallback({
@@ -417,7 +420,7 @@ test('planModelFallback: modelOverride pin keeps primary and is still protected'
   store.db.close();
 });
 
-test('attachServedByToTrace is one-shot and skips terminal turn_end', () => {
+test('attachServedByToTrace is one-shot and skips terminal turn_end', (t) => {
   rememberServedBy('s1', { adapter: 'x', fallback: true, attempt: 2 });
   const terminal = { kind: 'turn_end', payload: { terminal: true } };
   assert.equal(attachServedByToTrace('s1', terminal), terminal);
@@ -450,10 +453,12 @@ async function upstream(handler) {
   return { hits, url: `http://127.0.0.1:${server.address().port}/v1`, close: () => server.close() };
 }
 
-function runtimeForUpstreams(primary, backup) {
-  const repoRoot = mkdtempSync(join(tmpdir(), 'model-fb-repo-'));
-  const stateDir = mkdtempSync(join(tmpdir(), 'model-fb-state-'));
-  const runtime = new RawAgentRuntime({ repoRoot, stateDir });
+function runtimeForUpstreams(t, primary, backup) {
+  let runtime;
+  t.after(async () => { try { await runtime?.destroy(); } catch { /* already destroyed */ } });
+  const repoRoot = createTempDir(t, 'model-fb-repo-');
+  const stateDir = createTempDir(t, 'model-fb-state-');
+  runtime = new RawAgentRuntime({ repoRoot, stateDir });
   upsertProvider(runtime.store, {
     id: 'prov-a',
     name: 'Primary',
@@ -511,7 +516,7 @@ function lastAssistantText(runtime, sessionId) {
     .join('');
 }
 
-test('runtime: upstream 503 falls back within the turn, next turn starts on primary again [AC:model-fallback#AC-3]', async () => {
+test('runtime: upstream 503 falls back within the turn, next turn starts on primary again [AC:model-fallback#AC-3]', async (t) => {
   const primary = await upstream((_req, res) => {
     res.writeHead(503, { 'content-type': 'application/json' });
     res.end('{"error":"Service Unavailable"}');
@@ -522,7 +527,7 @@ test('runtime: upstream 503 falls back within the turn, next turn starts on prim
   });
   try {
     await withEnv({ RAW_AGENT_MODEL_MAX_RETRIES: '1', RAW_AGENT_STREAM: '0' }, async () => {
-      const { runtime } = runtimeForUpstreams(primary, backup);
+      const { runtime } = runtimeForUpstreams(t, primary, backup);
       writeModelFallbackSettings(runtime.store, { chain: [B] }, {});
       const session = runtime.createChatSession({ title: 'fb', message: 'hi' });
       const pick = (id) => {
@@ -568,7 +573,7 @@ test('runtime: upstream 503 falls back within the turn, next turn starts on prim
   }
 });
 
-test('runtime: ppeng kernel variant honors the same explicit chain', async () => {
+test('runtime: ppeng kernel variant honors the same explicit chain', async (t) => {
   const primary = await upstream((_req, res) => {
     res.writeHead(502, { 'content-type': 'text/plain' });
     res.end('bad gateway');
@@ -579,7 +584,7 @@ test('runtime: ppeng kernel variant honors the same explicit chain', async () =>
   });
   try {
     await withEnv({ RAW_AGENT_MODEL_MAX_RETRIES: '1', RAW_AGENT_STREAM: '0' }, async () => {
-      const { runtime } = runtimeForUpstreams(primary, backup);
+      const { runtime } = runtimeForUpstreams(t, primary, backup);
       runtime.store.setDaemonControl('loop_settings', { kernelVariant: 'ppeng' });
       writeModelFallbackSettings(runtime.store, { chain: [B] }, {});
       const session = runtime.createChatSession({ title: 'ppeng', message: 'hi' });
@@ -597,7 +602,7 @@ test('runtime: ppeng kernel variant honors the same explicit chain', async () =>
   }
 });
 
-test('runtime: modelOverride-pinned session is protected by the global chain', async () => {
+test('runtime: modelOverride-pinned session is protected by the global chain', async (t) => {
   const pinned = await upstream((_req, res) => {
     res.writeHead(500, { 'content-type': 'text/plain' });
     res.end('internal server error');
@@ -608,7 +613,7 @@ test('runtime: modelOverride-pinned session is protected by the global chain', a
   });
   try {
     await withEnv({ RAW_AGENT_MODEL_MAX_RETRIES: '1', RAW_AGENT_STREAM: '0' }, async () => {
-      const { runtime } = runtimeForUpstreams(pinned, backup);
+      const { runtime } = runtimeForUpstreams(t, pinned, backup);
       writeModelFallbackSettings(runtime.store, { chain: [B] }, {});
       const session = runtime.createChatSession({
         title: 'pin',
@@ -626,7 +631,7 @@ test('runtime: modelOverride-pinned session is protected by the global chain', a
   }
 });
 
-test('runtime: 401 on the primary never falls back; empty chain keeps legacy behavior [AC:model-fallback#AC-4]', async () => {
+test('runtime: 401 on the primary never falls back; empty chain keeps legacy behavior [AC:model-fallback#AC-4]', async (t) => {
   const primary = await upstream((_req, res) => {
     res.writeHead(401, { 'content-type': 'application/json' });
     res.end('{"error":"invalid api key"}');
@@ -637,7 +642,7 @@ test('runtime: 401 on the primary never falls back; empty chain keeps legacy beh
   });
   try {
     await withEnv({ RAW_AGENT_MODEL_MAX_RETRIES: '1', RAW_AGENT_STREAM: '0' }, async () => {
-      const { runtime } = runtimeForUpstreams(primary, backup);
+      const { runtime } = runtimeForUpstreams(t, primary, backup);
       writeModelFallbackSettings(runtime.store, { chain: [B] }, {});
       const session = runtime.createChatSession({ title: 'auth', message: 'hi' });
       await assert.rejects(runtime.runSession(session.id), /401/);
@@ -652,7 +657,7 @@ test('runtime: 401 on the primary never falls back; empty chain keeps legacy beh
   }
 });
 
-test('runtime: chain off -> no model_fallback trace and no servedBy on turn_end', async () => {
+test('runtime: chain off -> no model_fallback trace and no servedBy on turn_end', async (t) => {
   const primary = await upstream((_req, res) => {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(chatCompletion('plain primary'));
@@ -663,7 +668,7 @@ test('runtime: chain off -> no model_fallback trace and no servedBy on turn_end'
   });
   try {
     await withEnv({ RAW_AGENT_MODEL_MAX_RETRIES: '1', RAW_AGENT_STREAM: '0' }, async () => {
-      const { runtime } = runtimeForUpstreams(primary, backup);
+      const { runtime } = runtimeForUpstreams(t, primary, backup);
       const session = runtime.createChatSession({ title: 'off', message: 'hi' });
       await runtime.runSession(session.id);
       assert.equal(lastAssistantText(runtime, session.id), 'plain primary');
@@ -678,7 +683,7 @@ test('runtime: chain off -> no model_fallback trace and no servedBy on turn_end'
   }
 });
 
-test('runtime: exhausted chain surfaces the first error with attempt summary [AC:model-fallback#AC-5]', async () => {
+test('runtime: exhausted chain surfaces the first error with attempt summary [AC:model-fallback#AC-5]', async (t) => {
   const primary = await upstream((_req, res) => {
     res.writeHead(503, { 'content-type': 'text/plain' });
     res.end('primary unavailable');
@@ -689,7 +694,7 @@ test('runtime: exhausted chain surfaces the first error with attempt summary [AC
   });
   try {
     await withEnv({ RAW_AGENT_MODEL_MAX_RETRIES: '1', RAW_AGENT_STREAM: '0' }, async () => {
-      const { runtime } = runtimeForUpstreams(primary, backup);
+      const { runtime } = runtimeForUpstreams(t, primary, backup);
       writeModelFallbackSettings(runtime.store, { chain: [B] }, {});
       const session = runtime.createChatSession({ title: 'exhaust', message: 'hi' });
       await assert.rejects(runtime.runSession(session.id), (err) => {
@@ -707,7 +712,7 @@ test('runtime: exhausted chain surfaces the first error with attempt summary [AC
   }
 });
 
-test('classifyModelError: Responses-API / OpenAI stream faults without a status are upstream outages', () => {
+test('classifyModelError: Responses-API / OpenAI stream faults without a status are upstream outages', (t) => {
   const cases = [
     new Error('Responses stream error: {"type":"server_error","code":"server_error","message":"oops"}'),
     new Error('The server had an error while processing your request. Sorry about that!'),
@@ -726,7 +731,7 @@ test('classifyModelError: Responses-API / OpenAI stream faults without a status 
   assert.equal(fourxx.upstreamRetryable, false);
 });
 
-test('classifyModelError: outage status beats body keywords; structured signals beat status', () => {
+test('classifyModelError: outage status beats body keywords; structured signals beat status', (t) => {
   const beaten = [
     [httpError(503, 'blocked by content policy / moderation'), 'server_error', 503],
     [httpError(503, 'AbortError: upstream dropped'), 'server_error', 503],
@@ -763,7 +768,7 @@ test('classifyModelError: outage status beats body keywords; structured signals 
   assert.equal(classifyModelError(Object.assign(httpError(503, 'x'), { signal: new AbortController().signal })).category, 'server_error');
 });
 
-test('classifyModelError: invalid_request_error / bad request never read as timeout; bare terminated is a connection fault', () => {
+test('classifyModelError: invalid_request_error / bad request never read as timeout; bare terminated is a connection fault', (t) => {
   for (const text of [
     '{"error":{"type":"invalid_request_error","message":"timeout param invalid"}}',
     'Bad Request: timeout must be positive',
@@ -780,8 +785,8 @@ test('classifyModelError: invalid_request_error / bad request never read as time
   assert.equal(classifyModelError(new Error('the job terminated early by admin')).category, 'unknown');
 });
 
-test('settings: corrupt KV degrades to an empty chain, warns once, and PATCH overwrites it', () => {
-  const store = tempStore();
+test('settings: corrupt KV degrades to an empty chain, warns once, and PATCH overwrites it', (t) => {
+  const store = tempStore(t);
   seedProviders(store);
   store.db
     .prepare(`INSERT OR REPLACE INTO daemon_control (key, value_json, updated_at) VALUES (?, ?, ?)`)
@@ -804,8 +809,8 @@ test('settings: corrupt KV degrades to an empty chain, warns once, and PATCH ove
   store.db.close();
 });
 
-test('settings: heuristic models are rejected for the chain and skipped when already persisted', () => {
-  const store = tempStore();
+test('settings: heuristic models are rejected for the chain and skipped when already persisted', (t) => {
+  const store = tempStore(t);
   seedProviders(store);
   assert.throws(
     () => writeModelFallbackSettings(store, { chain: [{ providerId: 'heuristic', modelId: 'heuristic' }] }, {}),
@@ -822,8 +827,8 @@ test('settings: heuristic models are rejected for the chain and skipped when alr
   store.db.close();
 });
 
-test('planModelFallback: primary ref is dropped when its provider cannot serve (servedBy names the real adapter)', () => {
-  const store = tempStore();
+test('planModelFallback: primary ref is dropped when its provider cannot serve (servedBy names the real adapter)', (t) => {
+  const store = tempStore(t);
   seedProviders(store);
   upsertProvider(store, {
     id: 'prov-a',
@@ -846,7 +851,7 @@ test('planModelFallback: primary ref is dropped when its provider cannot serve (
   store.db.close();
 });
 
-test('runtime: empty chain + mini preset respects explicit zero retries', async () => {
+test('runtime: empty chain + mini preset respects explicit zero retries', async (t) => {
   const primary = await upstream((_req, res) => {
     res.writeHead(503, { 'content-type': 'text/plain' });
     res.end('Service Unavailable');
@@ -857,7 +862,7 @@ test('runtime: empty chain + mini preset respects explicit zero retries', async 
   });
   try {
     await withEnv({ RAW_AGENT_STREAM: '0', RAW_AGENT_MODEL_MAX_RETRIES: '0' }, async () => {
-      const { runtime } = runtimeForUpstreams(primary, backup);
+      const { runtime } = runtimeForUpstreams(t, primary, backup);
       runtime.store.setDaemonControl('loop_settings', { assemblyPreset: 'mini' });
       const session = runtime.createChatSession({ title: 'mini-empty', message: 'hi' });
       await assert.rejects(runtime.runSession(session.id), /503/);
@@ -871,7 +876,7 @@ test('runtime: empty chain + mini preset respects explicit zero retries', async 
   }
 });
 
-test('runtime: active chain respects explicit one retry on primary and backup', async () => {
+test('runtime: active chain respects explicit one retry on primary and backup', async (t) => {
   const primary = await upstream((_req, res) => {
     res.writeHead(503, { 'content-type': 'text/plain' });
     res.end('primary down');
@@ -885,7 +890,7 @@ test('runtime: active chain respects explicit one retry on primary and backup', 
       await withEnv({ RAW_AGENT_STREAM: '0', RAW_AGENT_MODEL_MAX_RETRIES: '1' }, async () => {
         primary.hits.count = 0;
         backup.hits.count = 0;
-        const { runtime } = runtimeForUpstreams(primary, backup);
+        const { runtime } = runtimeForUpstreams(t, primary, backup);
         runtime.store.setDaemonControl('loop_settings', { assemblyPreset: preset });
         writeModelFallbackSettings(runtime.store, { chain: [B] }, {});
         const session = runtime.createChatSession({ title: `cap-${preset}`, message: 'hi' });
@@ -903,7 +908,7 @@ test('runtime: active chain respects explicit one retry on primary and backup', 
 
 const HEUR = { providerId: 'heuristic', modelId: 'heuristic' };
 
-test('normalizeModelFallbackSettings: non-objects, invalid entries, duplicates and the cap', () => {
+test('normalizeModelFallbackSettings: non-objects, invalid entries, duplicates and the cap', (t) => {
   for (const raw of [null, undefined, 'chain', 42]) {
     const out = normalizeModelFallbackSettings(raw);
     assert.deepEqual(out.chain, []);
@@ -919,7 +924,7 @@ test('normalizeModelFallbackSettings: non-objects, invalid entries, duplicates a
   assert.notEqual(normalizeModelFallbackSettings({ chain: [], updatedAt: 7 }).updatedAt, 7);
 });
 
-test('validateModelFallbackChain: length cap and heuristic detection by kind or provider id', () => {
+test('validateModelFallbackChain: length cap and heuristic detection by kind or provider id', (t) => {
   const options = [
     ...Array.from({ length: MODEL_FALLBACK_MAX_CHAIN + 1 }, (_, i) => ({
       providerId: 'p',
@@ -941,8 +946,8 @@ test('validateModelFallbackChain: length cap and heuristic detection by kind or 
   );
 });
 
-test('modelFallbackPayload: unlisted models and heuristic providers are not_configured', () => {
-  const store = tempStore();
+test('modelFallbackPayload: unlisted models and heuristic providers are not_configured', (t) => {
+  const store = tempStore(t);
   seedProviders(store);
   store.setDaemonControl(MODEL_FALLBACK_SETTINGS_KEY, {
     chain: [{ providerId: 'prov-a', modelId: 'ghost' }, HEUR, B],
@@ -957,8 +962,8 @@ test('modelFallbackPayload: unlisted models and heuristic providers are not_conf
   store.db.close();
 });
 
-test('planModelFallback keeps a heuristic primary ref so the chain names it', () => {
-  const store = tempStore();
+test('planModelFallback keeps a heuristic primary ref so the chain names it', (t) => {
+  const store = tempStore(t);
   seedProviders(store);
   store.setDaemonControl(MODEL_FALLBACK_SETTINGS_KEY, { chain: [B], updatedAt: new Date().toISOString() });
   const plan = planModelFallback({ store, primary: { name: 'heuristic' }, primaryRef: HEUR, env: {} });
@@ -966,14 +971,14 @@ test('planModelFallback keeps a heuristic primary ref so the chain names it', ()
   store.db.close();
 });
 
-test('rememberServedBy(undefined) forgets the previous model', () => {
+test('rememberServedBy(undefined) forgets the previous model', (t) => {
   rememberServedBy('sess-forget', { adapter: 'a', fallback: false, attempt: 1 });
   rememberServedBy('sess-forget', undefined);
   const event = { kind: 'turn_end', payload: { n: 1 } };
   assert.deepEqual(attachServedByToTrace('sess-forget', event), event);
 });
 
-test('fallback traces label candidates by ref or adapter name and cap the message at 200 chars', async () => {
+test('fallback traces label candidates by ref or adapter name and cap the message at 200 chars', async (t) => {
   const traces = [];
   const exact = 'x'.repeat(200 - 'Remote adapter request failed with 503: '.length);
   await runWithFallbackChain({
@@ -1002,7 +1007,7 @@ function nested(depth, leaf) {
 
 const pick = (cls) => [cls.category, cls.status];
 
-test('classifyModelError: keyword-only messages without a status', () => {
+test('classifyModelError: keyword-only messages without a status', (t) => {
   const cases = [
     [new Error('repetition loop aborted after 3 repeats'), 'watchdog'],
     [new Error('reasoning spin detected'), 'watchdog'],
@@ -1018,18 +1023,18 @@ test('classifyModelError: keyword-only messages without a status', () => {
   }
 });
 
-test('classifyModelError: error code and name feed the keyword match', () => {
+test('classifyModelError: error code and name feed the keyword match', (t) => {
   assert.equal(classifyModelError(Object.assign(new Error('x'), { code: 'ECONNREFUSED' })).category, 'connection');
   assert.equal(classifyModelError(Object.assign(new Error('x'), { name: 'RateLimitError' })).category, 'rate_limited');
 });
 
-test('classifyModelError: the cause chain is followed five levels deep', () => {
+test('classifyModelError: the cause chain is followed five levels deep', (t) => {
   const leaf = () => Object.assign(new Error('x'), { code: 'ECONNRESET' });
   assert.equal(classifyModelError(nested(4, leaf())).category, 'connection');
   assert.equal(classifyModelError(nested(5, leaf())).category, 'unknown');
 });
 
-test('classifyModelError: structured status fields, string statuses and range checks', () => {
+test('classifyModelError: structured status fields, string statuses and range checks', (t) => {
   assert.deepEqual(pick(classifyModelError(Object.assign(new Error('x'), { status: '503' }))), ['server_error', 503]);
   assert.deepEqual(pick(classifyModelError(Object.assign(new Error('x'), { statusCode: 599 }))), ['server_error', 599]);
   assert.deepEqual(pick(classifyModelError(Object.assign(new Error('x'), { status: 600 }))), ['unknown', undefined]);
@@ -1040,7 +1045,7 @@ test('classifyModelError: structured status fields, string statuses and range ch
   assert.deepEqual(pick(classifyModelError(httpError(302, 'moved'))), ['unknown', 302]);
 });
 
-test('classifyModelError: structured signals keep the status but win over it', () => {
+test('classifyModelError: structured signals keep the status but win over it', (t) => {
   const timeout = Object.assign(new Error('x'), { name: 'TimeoutError', status: 503 });
   assert.deepEqual(pick(classifyModelError(timeout)), ['timeout', 503]);
   for (const field of ['code', 'type']) {
@@ -1049,13 +1054,12 @@ test('classifyModelError: structured signals keep the status but win over it', (
   }
 });
 
-test('classifyModelError: 504 and 529 are decided by status, not by body words', () => {
+test('classifyModelError: 504 and 529 are decided by status, not by body words', (t) => {
   assert.deepEqual(pick(classifyModelError(httpError(504, 'engine is currently overloaded'))), ['server_error', 504]);
   assert.deepEqual(pick(classifyModelError(httpError(529, 'boom'))), ['overloaded', 529]);
 });
 
-
-test('classifyModelError: missing AbortSignal global does not throw on ordinary errors', () => {
+test('classifyModelError: missing AbortSignal global does not throw on ordinary errors', (t) => {
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'AbortSignal');
   try {
     Object.defineProperty(globalThis, 'AbortSignal', { configurable: true, value: undefined });
@@ -1081,13 +1085,12 @@ test('classifyModelError: nullish errors return before invoking text classifiers
   }
 });
 
-
-test('runtime: default chain allows six primary and two backup requests [AC:model-retry-progress#AC-5]', async () => {
+test('runtime: default chain allows six primary and two backup requests [AC:model-retry-progress#AC-5]', async (t) => {
   const primary = await upstream((_req, res) => { res.writeHead(503); res.end('primary down'); });
   const backup = await upstream((_req, res) => { res.writeHead(503); res.end('backup down'); });
   try {
     await withEnv({ RAW_AGENT_STREAM: '0', RAW_AGENT_MODEL_MAX_RETRIES: '' }, async () => {
-      const { runtime } = runtimeForUpstreams(primary, backup);
+      const { runtime } = runtimeForUpstreams(t, primary, backup);
       try {
         writeModelFallbackSettings(runtime.store, { chain: [B] }, {});
         const session = runtime.createChatSession({ title: 'retry-defaults', message: 'hi' });
@@ -1102,13 +1105,12 @@ test('runtime: default chain allows six primary and two backup requests [AC:mode
   } finally { primary.close(); backup.close(); }
 });
 
-
-test('runtime: cancelling a backoff prevents retry and fallback [AC:model-retry-progress#AC-7]', async () => {
+test('runtime: cancelling a backoff prevents retry and fallback [AC:model-retry-progress#AC-7]', async (t) => {
   const primary = await upstream((_req, res) => { res.writeHead(503); res.end('primary down'); });
   const backup = await upstream((_req, res) => { res.writeHead(200); res.end(chatCompletion('must not run')); });
   try {
     await withEnv({ RAW_AGENT_STREAM: '0', RAW_AGENT_MODEL_MAX_RETRIES: '' }, async () => {
-      const { runtime } = runtimeForUpstreams(primary, backup);
+      const { runtime } = runtimeForUpstreams(t, primary, backup);
       try {
         writeModelFallbackSettings(runtime.store, { chain: [B] }, {});
         const session = runtime.createChatSession({ title: 'cancel-backoff', message: 'hi' });
@@ -1128,10 +1130,10 @@ test('runtime: cancelling a backoff prevents retry and fallback [AC:model-retry-
   } finally { primary.close(); backup.close(); }
 });
 
-test('fallback enable switch survives persistence and chain-only edits and suppresses planning when off', () => {
+test('fallback enable switch survives persistence and chain-only edits and suppresses planning when off', (t) => {
   for (const enabled of [true, false]) assert.equal(normalizeModelFallbackSettings({chain:[B],enabled}).enabled, enabled);
   for (const enabled of [undefined,null,'false',0]) assert.equal(Object.hasOwn(normalizeModelFallbackSettings({chain:[B],enabled}),'enabled'),false);
-  const store=tempStore();
+  const store=tempStore(t);
   try {
     seedProviders(store);
     assert.equal(writeModelFallbackSettings(store,{chain:[B],enabled:false},{}).enabled,false);

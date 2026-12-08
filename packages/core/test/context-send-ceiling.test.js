@@ -3,9 +3,8 @@
  * Task facts cannot blow the ordinary 20% pin. A saved 32768 window is real.
  */
 import test from 'node:test';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RawAgentRuntime } from '../dist/runtime.js';
 import { bindTurnKernelHost } from '../dist/runtime/l5-bindings.js';
@@ -67,7 +66,7 @@ function seedGap(store, sessionId, budget) {
   assert.ok(tokens < budget.structuredTokens, `history ${tokens} should be under half ${budget.structuredTokens}`);
 }
 
-async function sendCanonicalTurn(contextWindow) {
+async function sendCanonicalTurn(t, contextWindow) {
   let captured;
   let summaries = 0;
   const adapter = {
@@ -83,10 +82,11 @@ async function sendCanonicalTurn(contextWindow) {
     }
   };
   const rt = new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'ceiling-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'ceiling-state-')),
+    repoRoot: createTempDir(t, 'ceiling-repo-'),
+    stateDir: createTempDir(t, 'ceiling-state-'),
     modelAdapter: adapter
   });
+  t.after(() => rt.destroy());
   try {
     const bot = rt.createBot({ name: 'Ceiling bot' });
     const session = rt.getSession(rt.openBot(bot.id).sessionId);
@@ -114,14 +114,14 @@ async function sendCanonicalTurn(contextWindow) {
   }
 }
 
-test('default 131072 window compacts before the send ceiling [AC:context-send-ceiling#AC-1]', async () => {
-  const budget = await sendCanonicalTurn(131072);
+test('default 131072 window compacts before the send ceiling [AC:context-send-ceiling#AC-1]', async (t) => {
+  const budget = await sendCanonicalTurn(t, 131072);
   assert.equal(budget.contextTokens, 131072);
   assert.equal(budget.structuredTokens, 65536);
 });
 
-test('a small window compacts before the send ceiling [AC:context-send-ceiling#AC-2]', async () => {
-  const budget = await sendCanonicalTurn(8000);
+test('a small window compacts before the send ceiling [AC:context-send-ceiling#AC-2]', async (t) => {
+  const budget = await sendCanonicalTurn(t, 8000);
   assert.equal(budget.contextTokens, 8000);
   assert.equal(budget.structuredTokens, 4000);
 });
@@ -156,7 +156,7 @@ function wave(id, content) {
   ];
 }
 
-test('task facts cannot by themselves force the whole history through the 20% pin [AC:context-send-ceiling#AC-3]', async () => {
+test('task facts cannot by themselves force the whole history through the 20% pin [AC:context-send-ceiling#AC-3]', async (t) => {
   const windowTokens = 131072;
   const cap = normalRequestCapTokens(windowTokens);
   const factTail = 'KEEP_THIS_CONSTRAINT';
@@ -203,7 +203,7 @@ test('task facts cannot by themselves force the whole history through the 20% pi
   assert.ok(estimateNormalRequestTokens({ ...sent, maxContextTokens: windowTokens }) <= cap);
 });
 
-test('a saved fallback of exactly 32768 is honored [AC:context-send-ceiling#AC-4]', () => {
+test('a saved fallback of exactly 32768 is honored [AC:context-send-ceiling#AC-4]', (t) => {
   const bag = {};
   const store = {
     getDaemonControl: (key) => bag[key],
@@ -216,7 +216,7 @@ test('a saved fallback of exactly 32768 is honored [AC:context-send-ceiling#AC-4
   assert.equal(resolveBotContextTokens(store, { contextWindow: 64000 }), 64000);
 });
 
-test('an unset fallback stays on the default 131072 window [AC:context-send-ceiling#AC-5]', () => {
+test('an unset fallback stays on the default 131072 window [AC:context-send-ceiling#AC-5]', (t) => {
   const previous = process.env.RAW_AGENT_MODEL_CONTEXT_TOKENS;
   delete process.env.RAW_AGENT_MODEL_CONTEXT_TOKENS;
   try {
@@ -230,7 +230,7 @@ test('an unset fallback stays on the default 131072 window [AC:context-send-ceil
   }
 });
 
-test('ordinary 20% and bot 50/85 ratios stay unchanged [AC:context-send-ceiling#AC-6]', () => {
+test('ordinary 20% and bot 50/85 ratios stay unchanged [AC:context-send-ceiling#AC-6]', (t) => {
   assert.equal(NORMAL_SESSION_REQUEST_RATIO, 0.2);
   assert.equal(BOT_STRUCTURED_COMPACT_RATIO, 0.5);
   assert.equal(BOT_HYGIENE_COMPACT_RATIO, 0.85);

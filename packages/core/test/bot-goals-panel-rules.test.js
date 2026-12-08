@@ -1,8 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import { BotGoalService } from '../dist/bots/goals/service.js';
 import { prepareGoalIntake } from '../dist/bots/goals/runtime-host.js';
@@ -19,9 +16,8 @@ const MULTI = '请同时做完两件独立的事：把登录失败提示改成�
 const IN_PROGRESS = new Set(['queued', 'running', 'waiting', 'blocked', 'paused', 'pending_review']);
 
 function openChat(t, judge) {
-  const dir = mkdtempSync(join(tmpdir(), 'goal-panel-rules-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
-  t.after(() => { store.db.close(); rmSync(dir, { recursive: true, force: true }); });
+  const store = new SqliteStateStore(':memory:');
+  t.after(() => { store.db.close(); });
   const session = store.createSession({
     title: 'Bot',
     mode: 'chat',

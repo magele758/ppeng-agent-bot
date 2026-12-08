@@ -1,8 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import {
   acceptSuggestionResponse,
@@ -18,8 +15,7 @@ import {
 } from '../dist/session/input-suggestion.js';
 
 test('输入框在回复结束后才显示建议，开关关闭则不显示 [AC:bot-input-suggestion#AC-2]', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'input-suggestion-settings-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+  const store = new SqliteStateStore(':memory:');
   try {
     assert.equal(hasPersistedInputSuggestionSettings(store), false);
     assert.equal(defaultInputSuggestionSettings().enabled, true);
@@ -43,7 +39,6 @@ test('输入框在回复结束后才显示建议，开关关闭则不显示 [AC:
     assert.equal(suggestionVisible({ ...idle, enabled: true }), true);
   } finally {
     store.db.close();
-    rmSync(dir, { recursive: true, force: true });
   }
 });
 

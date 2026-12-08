@@ -1,8 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import { createBot } from '../dist/bots/index.js';
 import { createChatSession } from '../dist/runtime/session-facade.js';
@@ -10,9 +7,9 @@ import { BotRoomService } from '../dist/rooms/index.js';
 import { BotFunctionalGroupService } from '../dist/bots/functional-groups.js';
 import { ValidationError } from '../dist/errors.js';
 
-function fixture() {
-  const dir = mkdtempSync(join(tmpdir(), 'sparse-room-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+function fixture(t) {
+  const store = new SqliteStateStore(':memory:');
+  t.after(() => { try { store.db.close(); } catch { /* already closed */ } });
   const facade = { store, runImageRetention: async () => {}, wakeAllAutonomousSessions: () => {}, wakeAgentSessions: () => {} };
   const bots = ['Alpha', 'Beta', 'Gamma', 'Delta'].map(name => createBot(facade, { name }));
   const principal = { userId: 'owner', tenantId: 'team' };
@@ -31,8 +28,8 @@ function fixture() {
   return { store, facade, host, rooms: new BotRoomService(host), bots, runs, principal };
 }
 
-test('Lab room settings raise the roster and room caps without a restart [AC:bot-room-sparse-routing#AC-1] [AC:bot-room-sparse-routing#AC-8]', () => {
-  const f = fixture();
+test('Lab room settings raise the roster and room caps without a restart [AC:bot-room-sparse-routing#AC-1] [AC:bot-room-sparse-routing#AC-8]', (t) => {
+  const f = fixture(t);
   assert.equal(f.rooms.readSettings().rosterCap, 50);
   assert.equal(f.rooms.readSettings().maxRoomMembers, 50);
   const room = f.rooms.create(f.principal, { title: 'Kept', botIds: [f.bots[0].id, f.bots[1].id], maxBotTurns: 3 });
@@ -50,8 +47,8 @@ test('Lab room settings raise the roster and room caps without a restart [AC:bot
   assert.throws(() => f.rooms.writeSettings({ approvalMode: 'in_room' }), ValidationError);
 });
 
-test('an authorized functional group joins and an unauthorized bot is skipped with a reason [AC:bot-room-sparse-routing#AC-1]', () => {
-  const f = fixture();
+test('an authorized functional group joins and an unauthorized bot is skipped with a reason [AC:bot-room-sparse-routing#AC-1]', (t) => {
+  const f = fixture(t);
   const outsider = createBot(f.facade, { name: 'Outsider' });
   f.store.updateSession(outsider.canonicalSessionId, { metadata: { ...f.store.getSession(outsider.canonicalSessionId).metadata, ...f.principal } });
   const groups = new BotFunctionalGroupService(f.store);
@@ -74,8 +71,8 @@ test('an authorized functional group joins and an unauthorized bot is skipped wi
   assert.deepEqual(f.rooms.get(f.principal, full.id).botIds, [f.bots[0].id, f.bots[1].id, f.bots[2].id]);
 });
 
-test('an @ wakes only named members inside the cap, and silence does not summon anyone else [AC:bot-room-sparse-routing#AC-2] [AC:bot-room-sparse-routing#AC-6] [AC:bot-room-speaker-pick#AC-6] [AC:bot-room-speaker-pick#AC-7]', async () => {
-  const f = fixture();
+test('an @ wakes only named members inside the cap, and silence does not summon anyone else [AC:bot-room-sparse-routing#AC-2] [AC:bot-room-sparse-routing#AC-6] [AC:bot-room-speaker-pick#AC-6] [AC:bot-room-speaker-pick#AC-7]', async (t) => {
+  const f = fixture(t);
   f.rooms.writeSettings({ maxWaveSpeakers: 2 });
   const room = f.rooms.create(f.principal, { title: 'Named', botIds: f.bots.slice(0, 3).map(bot => bot.id), hostBotId: f.bots[0].id, maxBotTurns: 1 });
   f.host.runSession = async id => {
@@ -97,8 +94,8 @@ test('an @ wakes only named members inside the cap, and silence does not summon 
   assert.notEqual(turn.terminationReason, 'failed');
 });
 
-test('an unknown @ posts a not-found notice and does not wake the room [AC:bot-room-sparse-routing#AC-3] [AC:bot-rooms#AC-2] [AC:bot-room-speaker-pick#AC-7]', async () => {
-  const f = fixture();
+test('an unknown @ posts a not-found notice and does not wake the room [AC:bot-room-sparse-routing#AC-3] [AC:bot-rooms#AC-2] [AC:bot-room-speaker-pick#AC-7]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Missing', botIds: [f.bots[0].id, f.bots[1].id], hostBotId: f.bots[0].id });
   const sent = f.rooms.send(f.principal, room.id, { text: '@NoSuchMember hello' });
   assert.deepEqual(sent.turn.botIds, []);
@@ -110,8 +107,8 @@ test('an unknown @ posts a not-found notice and does not wake the room [AC:bot-r
   assert.equal(posted[0].sender.id, f.bots[0].id);
 });
 
-test('an unnamed message that matches nobody wakes nobody [AC:bot-room-sparse-routing#AC-4] [AC:bot-room-speaker-pick#AC-5]', async () => {
-  const f = fixture();
+test('an unnamed message that matches nobody wakes nobody [AC:bot-room-sparse-routing#AC-4] [AC:bot-room-speaker-pick#AC-5]', async (t) => {
+  const f = fixture(t);
   const ids = f.bots.slice(0, 3).map(bot => bot.id);
   f.rooms.writeSettings({ maxWaveSpeakers: 2 });
   const room = f.rooms.create(f.principal, { title: 'Open', botIds: ids, hostBotId: f.bots[0].id });
@@ -123,8 +120,8 @@ test('an unnamed message that matches nobody wakes nobody [AC:bot-room-sparse-ro
   assert.equal(f.rooms.messages(f.principal, room.id).messages.some(message => message.sender.type === 'bot'), false);
 });
 
-test('a 2-person unnamed turn that matches nobody posts nothing [AC:bot-room-sparse-routing#AC-5] [AC:bot-room-speaker-pick#AC-5]', async () => {
-  const f = fixture();
+test('a 2-person unnamed turn that matches nobody posts nothing [AC:bot-room-sparse-routing#AC-5] [AC:bot-room-speaker-pick#AC-5]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Small', botIds: [f.bots[0].id, f.bots[1].id], hostBotId: f.bots[0].id });
   f.rooms.send(f.principal, room.id, { text: 'anyone there?' });
   await f.rooms.tick();
@@ -137,8 +134,8 @@ test('a 2-person unnamed turn that matches nobody posts nothing [AC:bot-room-spa
   assert.equal(f.rooms.messages(f.principal, room.id).messages.some(message => message.text.includes('我先接住')), false);
 });
 
-test('rooms cannot be created or reduced below two members, and a member is not duplicated [AC:bot-room-sparse-routing#AC-7]', () => {
-  const f = fixture();
+test('rooms cannot be created or reduced below two members, and a member is not duplicated [AC:bot-room-sparse-routing#AC-7]', (t) => {
+  const f = fixture(t);
   assert.throws(() => f.rooms.create(f.principal, { title: 'Solo', botIds: [f.bots[0].id] }), /at least 2/);
   assert.throws(() => f.rooms.create(f.principal, { title: 'Dup', botIds: [f.bots[0].id, f.bots[0].id] }), /at least 2/);
   const room = f.rooms.create(f.principal, { title: 'Pair', botIds: [f.bots[0].id, f.bots[1].id] });

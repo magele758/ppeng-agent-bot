@@ -1,8 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { RawAgentRuntime } from '../dist/runtime.js';
 import { settleRuns } from './helpers/settle.js';
 import { ValidationError } from '../dist/errors.js';
@@ -34,19 +32,22 @@ class ScriptedAdapter {
   }
 }
 
-function makeRuntime(adapter = new ScriptedAdapter()) {
-  return new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'mi-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'mi-state-')),
+function makeRuntime(t, adapter = new ScriptedAdapter()) {
+  let runtime;
+  t.after(() => runtime.destroy());
+  runtime = new RawAgentRuntime({
+    repoRoot: createTempDir(t, 'mi-repo-'),
+    stateDir: createTempDir(t, 'mi-state-'),
     modelAdapter: adapter
   });
+  return runtime;
 }
 
 const pin = (rt, sessionId, ref) => rt.mergeSessionMetadata(sessionId, { modelOverride: ref });
 
-test('message_agent writes into the target chat without copying the sender pin', async () => {
+test('message_agent writes into the target chat without copying the sender pin', async (t) => {
   const adapter = new ScriptedAdapter();
-  const rt = makeRuntime(adapter);
+  const rt = makeRuntime(t, adapter);
   const alpha = rt.createBot({ name: 'Alpha' });
   const beta = rt.createBot({ name: 'Beta' });
   const gamma = rt.createBot({ name: 'Gamma' });
@@ -81,9 +82,9 @@ test('message_agent writes into the target chat without copying the sender pin',
   }
 });
 
-test('task_create records a task only; it creates no session that could carry a pin', async () => {
+test('task_create records a task only; it creates no session that could carry a pin', async (t) => {
   const adapter = new ScriptedAdapter();
-  const rt = makeRuntime(adapter);
+  const rt = makeRuntime(t, adapter);
   const bot = rt.createBot({ name: 'Planner' });
   pin(rt, bot.canonicalSessionId, REF_A);
   const before = rt.store.listSessions().length;
@@ -97,8 +98,8 @@ test('task_create records a task only; it creates no session that could carry a 
   assert.equal(rt.store.listSessions().length, before);
 });
 
-test('steering subagent inherits the parent pin; unpinned parents stay unpinned', async () => {
-  const rt = makeRuntime();
+test('steering subagent inherits the parent pin; unpinned parents stay unpinned', async (t) => {
+  const rt = makeRuntime(t);
   const pinned = rt.createBot({ name: 'Pinned' });
   const plain = rt.createBot({ name: 'Plain' });
   pin(rt, pinned.canonicalSessionId, REF_B);
@@ -110,8 +111,8 @@ test('steering subagent inherits the parent pin; unpinned parents stay unpinned'
   assert.ok(!('modelOverride' in rt.getSession(b.sessionId).metadata));
 });
 
-test('teammate sessions with a parent inherit its pin; explicit metadata wins; no parent is unchanged', () => {
-  const rt = makeRuntime();
+test('teammate sessions with a parent inherit its pin; explicit metadata wins; no parent is unchanged', (t) => {
+  const rt = makeRuntime(t);
   const bot = rt.createBot({ name: 'Lead' });
   pin(rt, bot.canonicalSessionId, REF_A);
 
@@ -143,7 +144,7 @@ test('teammate sessions with a parent inherit its pin; explicit metadata wins; n
   assert.ok(!('modelOverride' in underPlain.metadata));
 });
 
-test('forking a pinned session keeps the pin; unpinned forks stay unpinned', () => {
+test('forking a pinned session keeps the pin; unpinned forks stay unpinned', (t) => {
   const store = createMemorySurfaceStore();
   const pinned = store.createSession({
     title: 'src',
@@ -163,7 +164,7 @@ test('forking a pinned session keeps the pin; unpinned forks stay unpinned', () 
   assert.ok(!('modelOverride' in forkedPlain.session.metadata));
 });
 
-test('parseModelOverrideInput is a format check only', () => {
+test('parseModelOverrideInput is a format check only', (t) => {
   assert.equal(parseModelOverrideInput(null), null);
   assert.equal(parseModelOverrideInput(''), null);
   assert.deepEqual(parseModelOverrideInput(REF_A), REF_A);

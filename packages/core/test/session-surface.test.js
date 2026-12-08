@@ -3,9 +3,11 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+function trackOwned(t) {
+  const dbs = [];
+  t.after(() => { for (const db of dbs) { try { db.close(); } catch { /* already closed */ } } });
+  return (store) => { dbs.push(store.db); return store; };
+}
 import { SqliteStateStore } from '../dist/storage.js';
 import {
   SurfaceInvariantError,
@@ -14,9 +16,9 @@ import {
   unmatchedToolCallIds
 } from '../dist/session/surface-invariants.js';
 
-function tmpStore() {
-  const dir = mkdtempSync(join(tmpdir(), 'surface-'));
-  return new SqliteStateStore(join(dir, 'runtime.sqlite'));
+function tmpStore(t) {
+  const own = trackOwned(t);
+  return own(new SqliteStateStore(':memory:'));
 }
 
 function sessionOf(store) {
@@ -30,8 +32,8 @@ function sessionOf(store) {
   return store.createSession({ title: 'surface', mode: 'chat', agentId: 'general' });
 }
 
-test('append assigns strictly increasing seq and fold equals WAL', () => {
-  const store = tmpStore();
+test('append assigns strictly increasing seq and fold equals WAL', (t) => {
+  const store = tmpStore(t);
   const session = sessionOf(store);
   const a = store.appendMessage(session.id, 'user', [{ type: 'text', text: 'hi' }]);
   const b = store.appendMessage(session.id, 'assistant', [{ type: 'text', text: 'yo' }]);
@@ -46,8 +48,8 @@ test('append assigns strictly increasing seq and fold equals WAL', () => {
   store.db.close();
 });
 
-test('replace shadows a contiguous range; fold hides it; WAL keeps originals', () => {
-  const store = tmpStore();
+test('replace shadows a contiguous range; fold hides it; WAL keeps originals', (t) => {
+  const store = tmpStore(t);
   const session = sessionOf(store);
   const u = store.appendMessage(session.id, 'user', [{ type: 'text', text: 'old-user' }]);
   const a = store.appendMessage(session.id, 'assistant', [{ type: 'text', text: 'old-asst' }]);
@@ -70,8 +72,8 @@ test('replace shadows a contiguous range; fold hides it; WAL keeps originals', (
   store.db.close();
 });
 
-test('hideByKey and hideRange remove visibility without deleting WAL', () => {
-  const store = tmpStore();
+test('hideByKey and hideRange remove visibility without deleting WAL', (t) => {
+  const store = tmpStore(t);
   const session = sessionOf(store);
   store.appendMessage(session.id, 'user', [{ type: 'text', text: 'keep' }]);
   const steered = store.appendMessage(
@@ -96,8 +98,8 @@ test('hideByKey and hideRange remove visibility without deleting WAL', () => {
   store.db.close();
 });
 
-test('replace of an open tool wave is rejected', () => {
-  const store = tmpStore();
+test('replace of an open tool wave is rejected', (t) => {
+  const store = tmpStore(t);
   const session = sessionOf(store);
   store.appendMessage(session.id, 'user', [{ type: 'text', text: 'run' }]);
   const asst = store.appendMessage(session.id, 'assistant', [
@@ -117,8 +119,8 @@ test('replace of an open tool wave is rejected', () => {
   store.db.close();
 });
 
-test('replace of a closed tool wave is allowed', () => {
-  const store = tmpStore();
+test('replace of a closed tool wave is allowed', (t) => {
+  const store = tmpStore(t);
   const session = sessionOf(store);
   const u = store.appendMessage(session.id, 'user', [{ type: 'text', text: 'run' }]);
   store.appendMessage(session.id, 'assistant', [
@@ -140,8 +142,8 @@ test('replace of a closed tool wave is allowed', () => {
   store.db.close();
 });
 
-test('dangling replace range is rejected', () => {
-  const store = tmpStore();
+test('dangling replace range is rejected', (t) => {
+  const store = tmpStore(t);
   const session = sessionOf(store);
   store.appendMessage(session.id, 'user', [{ type: 'text', text: 'only' }]);
   assert.throws(
@@ -157,8 +159,8 @@ test('dangling replace range is rejected', () => {
   store.db.close();
 });
 
-test('fold is deterministic: same WAL yields byte-identical JSON', () => {
-  const store = tmpStore();
+test('fold is deterministic: same WAL yields byte-identical JSON', (t) => {
+  const store = tmpStore(t);
   const session = sessionOf(store);
   store.appendMessage(session.id, 'user', [{ type: 'text', text: 'a' }], { key: 'k' });
   store.appendMessage(session.id, 'assistant', [{ type: 'text', text: 'b' }]);
@@ -172,8 +174,8 @@ test('fold is deterministic: same WAL yields byte-identical JSON', () => {
   store.db.close();
 });
 
-test('same key overwrite via hideByKey + append: fold only sees the later node', () => {
-  const store = tmpStore();
+test('same key overwrite via hideByKey + append: fold only sees the later node', (t) => {
+  const store = tmpStore(t);
   const session = sessionOf(store);
   store.appendMessage(session.id, 'user', [{ type: 'text', text: 'first' }], { key: 'steer' });
   store.hideByKey(session.id, 'steer');

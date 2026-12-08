@@ -1,8 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import { createChatSession } from '../dist/runtime/session-facade.js';
 import { BotRoomService } from '../dist/rooms/index.js';
@@ -13,8 +10,7 @@ const MODEL_A = { providerId: 'prov-a', modelId: 'alpha-1' };
 const MODEL_B = { providerId: 'prov-b', modelId: 'beta-1' };
 
 function fixture() {
-  const dir = mkdtempSync(join(tmpdir(), 'bot-pin-permission-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+  const store = new SqliteStateStore(':memory:');
   for (const [id, model] of [['prov-a', 'alpha-1'], ['prov-b', 'beta-1']]) {
     upsertProvider(store, {
       id,
@@ -49,7 +45,6 @@ function fixture() {
     alice: as('alice'),
     close() {
       store.db.close();
-      rmSync(dir, { recursive: true, force: true });
     }
   };
 }

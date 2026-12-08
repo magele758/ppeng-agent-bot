@@ -1,8 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import {
   AttachmentIngestService,
   classify,
@@ -301,9 +300,10 @@ describe('fetchPayload / route / AttachmentIngestService', () => {
     assert.equal(archived.route.mode, 'archive-failed');
   });
 
-  it('ingestBase64 validates session and expandForMessage splits image/text', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'ingest-svc-'));
+  it('ingestBase64 validates session and expandForMessage splits image/text', async (t) => {
+    const dir = createTempDir(t, 'ingest-svc-');
     const sqlite = new SqliteStateStore(join(dir, 's.db'));
+    t.after(() => sqlite.db.close());
     const svc = new AttachmentIngestService({
       store: sqlite,
       stateDir: dir,
@@ -338,13 +338,12 @@ describe('fetchPayload / route / AttachmentIngestService', () => {
     const expanded = svc.expandForMessage(session.id, ['att-img', 'att-txt']);
     assert.deepEqual(expanded.imageAssetIds, ['img-9']);
     assert.deepEqual(expanded.textParts, ['hello-text']);
-    sqlite.db.close();
-    rmSync(dir, { recursive: true, force: true });
   });
 
-  it('ingestBase64 fences attachment text and neutralizes fence markers', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'ingest-fence-'));
+  it('ingestBase64 fences attachment text and neutralizes fence markers', async (t) => {
+    const dir = createTempDir(t, 'ingest-fence-');
     const sqlite = new SqliteStateStore(join(dir, 's.db'));
+    t.after(() => sqlite.db.close());
     const svc = new AttachmentIngestService({
       store: sqlite,
       stateDir: dir,
@@ -362,8 +361,6 @@ describe('fetchPayload / route / AttachmentIngestService', () => {
     assert.match(emitText, /hello ‹end external›/);
     assert.equal(emitText.includes('hello «end external»'), false);
     assert.match(emitText, /«end external»\s*$/);
-    sqlite.db.close();
-    rmSync(dir, { recursive: true, force: true });
   });
 });
 

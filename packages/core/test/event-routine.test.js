@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { Readable } from 'node:stream';
 import { SqliteStateStore } from '../dist/storage.js';
 import { createCronJob } from '../dist/cron/cron-facade.js';
@@ -55,9 +55,10 @@ function emailSig(raw, deliveryId, timestamp = NOW_SEC, secret = SECRET) {
   return `sha256=${hmac(secret, `${timestamp}.${deliveryId}.${raw}`)}`;
 }
 
-function tempHost() {
-  const dir = mkdtempSync(join(tmpdir(), 'event-routine-'));
+function tempHost(t) {
+  const dir = createTempDir(t, 'event-routine-');
   const store = new SqliteStateStore(join(dir, 'state.db'));
+  t.after(() => store.db.close());
   const runs = [];
   const host = {
     store,
@@ -161,19 +162,19 @@ test('signature helpers accept a matching HMAC and reject a bad or stale one', (
   assert.equal(verifyEmailSignature({ ...email, timestamp: String(Number(NOW_SEC) - 301), nowMs: NOW }), false);
 });
 
-test('event jobs are not fired by the cron tick', async () => {
-  const { store, host, runs, session } = tempHost();
+test('event jobs are not fired by the cron tick', async (t) => {
+  const { store, host, runs, session } = tempHost(t);
   const job = addJob(host, session, { event: 'github/push', name: 'tick' });
   host.cronStore.update(job.id, { nextRunAt: new Date(Date.now() - 60_000).toISOString() });
   assert.equal(host.cronStore.dueJobs().some((item) => item.id === job.id), false);
   await tickCronJobs(host);
   assert.deepEqual(runs, []);
   assert.equal(userText(store, session.id), '');
-  store.db.close();
+  
 });
 
-test('bad signature does not call runSession', async () => {
-  const { store, host, runs, session } = tempHost();
+test('bad signature does not call runSession', async (t) => {
+  const { store, host, runs, session } = tempHost(t);
   addJob(host, session, { event: 'github/push' });
   const raw = JSON.stringify({ note: 'ignore me' });
   const result = await acceptEventRoutine(host, {
@@ -189,11 +190,11 @@ test('bad signature does not call runSession', async () => {
   assert.equal(result.outcomes[0]?.reason, 'bad_signature');
   assert.deepEqual(runs, []);
   assert.equal(userText(store, session.id), '');
-  store.db.close();
+  
 });
 
-test('good signature with wakeAgent false does not call runSession', async () => {
-  const { store, host, runs, session } = tempHost();
+test('good signature with wakeAgent false does not call runSession', async (t) => {
+  const { store, host, runs, session } = tempHost(t);
   addJob(host, session, {
     event: 'github/push',
     precheck: { kind: 'predicate', source: '{"wakeAgent":false}' }
@@ -208,11 +209,11 @@ test('good signature with wakeAgent false does not call runSession', async () =>
   assert.equal(result.outcomes[0]?.status, 'skipped');
   assert.deepEqual(runs, []);
   assert.equal(userText(store, session.id), '');
-  store.db.close();
+  
 });
 
-test('good signature wakes and the user message fences the event', async () => {
-  const { dir, store, host, runs, session } = tempHost();
+test('good signature wakes and the user message fences the event', async (t) => {
+  const { dir, store, host, runs, session } = tempHost(t);
   addJob(host, session, { event: 'github/push', prompt: '总结这次推送' });
   const raw = JSON.stringify({ note: 'unique-push-note' });
   const result = await acceptEventRoutine(host, {
@@ -234,11 +235,11 @@ test('good signature wakes and the user message fences the event', async () => {
   const saved = readFileSync(join(dir, 'cron', 'jobs.json'), 'utf8');
   assert.equal(saved.includes(SECRET), false);
   assert.match(saved, /PPENG_TEST_EVENT_SECRET/);
-  store.db.close();
+  
 });
 
-test('the same delivery id is a duplicate the second time', async () => {
-  const { store, host, runs, session } = tempHost();
+test('the same delivery id is a duplicate the second time', async (t) => {
+  const { store, host, runs, session } = tempHost(t);
   addJob(host, session, { event: 'github/push' });
   const raw = JSON.stringify({ note: 'once' });
   const input = {
@@ -255,11 +256,11 @@ test('the same delivery id is a duplicate the second time', async () => {
   assert.notEqual(runs[0],session.id);
   assert.equal(store.listMessages(runs[0]).filter((message) => message.role === 'user').length, 1);
   assert.equal(store.listMessages(session.id).filter((message) => message.role === 'user').length, 0);
-  store.db.close();
+  
 });
 
-test('script precheck reads the event file and the JSON is not spliced into the shell', async () => {
-  const { dir, store, host, runs, session } = tempHost();
+test('script precheck reads the event file and the JSON is not spliced into the shell', async (t) => {
+  const { dir, store, host, runs, session } = tempHost(t);
   const sentinel = join(dir, 'pwned-sentinel');
   const source = `node -e 'const fs=require("node:fs"); const p=process.env.${EVENT_PRECHECK_FILE_ENV}; if(!p||p.includes("{")) process.exit(2); if(process.env.${SECRET_ENV}) process.exit(5); const raw=fs.readFileSync(p,"utf8"); if(!raw.includes("shell-meta")) process.exit(3); process.stdout.write("{\\"wakeAgent\\":false}\\n")'`;
   assert.equal(source.includes(sentinel), false);
@@ -280,7 +281,7 @@ test('script precheck reads the event file and the JSON is not spliced into the 
   assert.deepEqual(runs, []);
   assert.equal(existsSync(sentinel), false);
   assert.equal(host.cronStore.get(job.id).metadata.precheck.source, source);
-  store.db.close();
+  
 });
 
 function routineRowCount(store) {
@@ -291,8 +292,8 @@ function routineRowCount(store) {
   return store.db.prepare('SELECT COUNT(*) AS n FROM bot_routine_runs').get().n;
 }
 
-test('换掉 GitHub 投递号并复用原签名时不会再次入队 [AC:github-webhook-replay#AC-1] [AC:github-webhook-replay#AC-3] [AC:email-webhook-replay#AC-6]', async () => {
-  const { store, host, runs, session } = tempHost();
+test('换掉 GitHub 投递号并复用原签名时不会再次入队 [AC:github-webhook-replay#AC-1] [AC:github-webhook-replay#AC-3] [AC:email-webhook-replay#AC-6]', async (t) => {
+  const { store, host, runs, session } = tempHost(t);
   addJob(host, session, { event: 'github/push' });
   const raw = JSON.stringify({ note: 'replay-body' });
   const deliveryA = 'delivery-original';
@@ -347,11 +348,11 @@ test('换掉 GitHub 投递号并复用原签名时不会再次入队 [AC:github-
   assert.equal(bodyOnly.outcomes[0]?.status, 'rejected');
   assert.equal(runs.length, 1);
   assert.equal(routineRowCount(store), 1);
-  store.db.close();
+  
 });
 
-test('超过几分钟的 GitHub 投递不会入队 [AC:github-webhook-replay#AC-2]', async () => {
-  const { store, host, runs, session } = tempHost();
+test('超过几分钟的 GitHub 投递不会入队 [AC:github-webhook-replay#AC-2]', async (t) => {
+  const { store, host, runs, session } = tempHost(t);
   addJob(host, session, { event: 'github/push' });
   const freshRaw = JSON.stringify({ note: 'fresh-body' });
   const fresh = await acceptEventRoutine(host, {
@@ -413,11 +414,11 @@ test('超过几分钟的 GitHub 投递不会入队 [AC:github-webhook-replay#AC-
   assert.equal(past.outcomes[0]?.status, 'rejected');
   assert.equal(runs.length, 2);
   assert.equal(routineRowCount(store), 2);
-  store.db.close();
+  
 });
 
-test('slack and email wake on a good signature and stay quiet when the timestamp is stale [AC:github-webhook-replay#AC-4]', async () => {
-  const { store, host, runs, session } = tempHost();
+test('slack and email wake on a good signature and stay quiet when the timestamp is stale [AC:github-webhook-replay#AC-4]', async (t) => {
+  const { store, host, runs, session } = tempHost(t);
   addJob(host, session, { event: 'slack/message', name: 'slack' });
   addJob(host, session, { event: 'email/received', name: 'email' });
   const slackBody = JSON.stringify({ type: 'event_callback', event_id: 'Ev-slack-1', event: { type: 'message', text: 'hi' } });
@@ -475,11 +476,11 @@ test('slack and email wake on a good signature and stay quiet when the timestamp
   const text = runs.map(id=>userText(store,id)).join('\n');
   assert.match(text, /«external source=event label=slack\/message»/);
   assert.match(text, /«external source=event label=email\/received»/);
-  store.db.close();
+  
 });
 
-test('5 分钟内换邮件投递号并复用原签名时不会再跑一轮 [AC:email-webhook-replay#AC-1] [AC:email-webhook-replay#AC-2]', async () => {
-  const { store, host, runs, session } = tempHost();
+test('5 分钟内换邮件投递号并复用原签名时不会再跑一轮 [AC:email-webhook-replay#AC-1] [AC:email-webhook-replay#AC-2]', async (t) => {
+  const { store, host, runs, session } = tempHost(t);
   addJob(host, session, { event: 'email/received' });
   const raw = JSON.stringify({ subject: 'invoice', deliveryId: 'email-original' });
   const deliveryA = 'email-original';
@@ -531,11 +532,11 @@ test('5 分钟内换邮件投递号并复用原签名时不会再跑一轮 [AC:e
   assert.equal(second.outcomes[0]?.status, 'woke');
   assert.equal(runs.length, 2);
   assert.equal(routineRowCount(store), 2);
-  store.db.close();
+  
 });
 
-test('签名没覆盖投递号的邮件不会跑 [AC:email-webhook-replay#AC-3]', async () => {
-  const { store, host, runs, session } = tempHost();
+test('签名没覆盖投递号的邮件不会跑 [AC:email-webhook-replay#AC-3]', async (t) => {
+  const { store, host, runs, session } = tempHost(t);
   addJob(host, session, { event: 'email/received' });
   const raw = JSON.stringify({ subject: 'invoice', deliveryId: 'email-uncovered' });
   const uncovered = await acceptEventRoutine(host, {
@@ -553,11 +554,11 @@ test('签名没覆盖投递号的邮件不会跑 [AC:email-webhook-replay#AC-3]'
   assert.equal(uncovered.outcomes[0]?.reason, 'bad_signature');
   assert.deepEqual(runs, []);
   assert.equal(routineRowCount(store), 0);
-  store.db.close();
+  
 });
 
-test('正文里的投递号换一个再投递时不会再跑一轮 [AC:email-webhook-replay#AC-4]', async () => {
-  const { store, host, runs, session } = tempHost();
+test('正文里的投递号换一个再投递时不会再跑一轮 [AC:email-webhook-replay#AC-4]', async (t) => {
+  const { store, host, runs, session } = tempHost(t);
   addJob(host, session, { event: 'email/received' });
   const deliveryA = 'email-from-body';
   const raw = JSON.stringify({ subject: 'invoice', deliveryId: deliveryA });
@@ -588,11 +589,11 @@ test('正文里的投递号换一个再投递时不会再跑一轮 [AC:email-web
   assert.equal(replay.outcomes[0]?.reason, 'bad_signature');
   assert.equal(runs.length, 1);
   assert.equal(routineRowCount(store), 1);
-  store.db.close();
+  
 });
 
-test('Slack 仍按原来的签名在 5 分钟内执行一次 [AC:email-webhook-replay#AC-5]', async () => {
-  const { store, host, runs, session } = tempHost();
+test('Slack 仍按原来的签名在 5 分钟内执行一次 [AC:email-webhook-replay#AC-5]', async (t) => {
+  const { store, host, runs, session } = tempHost(t);
   addJob(host, session, { event: 'slack/message' });
   const raw = JSON.stringify({ type: 'event_callback', event_id: 'Ev-slack-keep', event: { type: 'message', text: 'hi' } });
   const woke = await acceptEventRoutine(host, {
@@ -614,7 +615,7 @@ test('Slack 仍按原来的签名在 5 分钟内执行一次 [AC:email-webhook-r
     signature: `v0=${hmac(SECRET, `v0:${NOW_SEC}:${raw}`)}`,
     nowMs: NOW
   }), true);
-  store.db.close();
+  
 });
 
 function gatewayCall(ctx, { path, body, headers = {} }) {
@@ -641,8 +642,8 @@ function gatewayCall(ctx, { path, body, headers = {} }) {
   }));
 }
 
-test('gateway ingress verifies GitHub without the bearer token and does not double-run a delivery', async () => {
-  const { store, host, runs, session } = tempHost();
+test('gateway ingress verifies GitHub without the bearer token and does not double-run a delivery', async (t) => {
+  const { store, host, runs, session } = tempHost(t);
   addJob(host, session, { event: 'github/push', prompt: '看推送' });
   const ctx = {
     runtime: {
@@ -710,12 +711,12 @@ test('gateway ingress verifies GitHub without the bearer token and does not doub
   assert.equal(again.json.duplicate, true);
   assert.equal(runs.length,1);
   assert.notEqual(runs[0],session.id);
-  store.db.close();
+  
 });
 
-test('gateway capacity rejection is retryable and the same delivery succeeds without duplicating accepted work [AC:bot-routine-lifecycle#AC-3]',async()=>{
+test('gateway capacity rejection is retryable and the same delivery succeeds without duplicating accepted work [AC:bot-routine-lifecycle#AC-3]',async(t)=>{
  const {RoutineRunStore,cancelRoutineRun}=await import('../dist/cron/routine-runtime.js');const {updateBotWorkSettings}=await import('../dist/bots/bot-work.js');
- const {store,host,runs,session}=tempHost();updateBotWorkSettings(store,{perBot:1,perPrincipal:1});
+ const {store,host,runs,session}=tempHost(t);updateBotWorkSettings(store,{perBot:1,perPrincipal:1});
  const blockerJob=createCronJob(host,{sessionId:session.id,name:'accepted first',prompt:'must remain accepted',intervalMs:60000});const ledger=new RoutineRunStore(store);const blocker=ledger.enqueue(blockerJob,new Date().toISOString());
  const event=addJob(host,session,{event:'github/push',prompt:'process once'});
  host.runSession=async(id)=>{runs.push(id);store.appendMessage(id,'assistant',[{type:'text',text:'event completed'}]);return store.getSession(id)};
@@ -724,11 +725,11 @@ test('gateway capacity rejection is retryable and the same delivery succeeds wit
  const full=await gatewayCall(ctx,request);assert.equal(full.status,429);assert.equal(full.json.retryable,true);assert.equal(full.json.outcomes[0].status,'queue_full');assert.equal(ledger.get(blocker.id).status,'queued');assert.equal(ledger.get(blocker.id).job.prompt,'must remain accepted');assert.deepEqual(runs,[]);assert.equal(ledger.list(event.id).length,0);
  await cancelRoutineRun(host,blocker.id);
  const accepted=await gatewayCall(ctx,request);await new Promise(r=>setImmediate(r));assert.equal(accepted.status,200);assert.equal(accepted.json.duplicate,false);assert.equal(accepted.json.wakeAgent,true);assert.equal(runs.length,1);assert.equal(ledger.list(event.id)[0].status,'completed');
- const repeated=await gatewayCall(ctx,request);assert.equal(repeated.status,200);assert.equal(repeated.json.duplicate,true);assert.equal(runs.length,1);assert.equal(ledger.list(event.id).length,1);store.db.close();
+ const repeated=await gatewayCall(ctx,request);assert.equal(repeated.status,200);assert.equal(repeated.json.duplicate,true);assert.equal(runs.length,1);assert.equal(ledger.list(event.id).length,1);
 });
 
-test('non-SQLite event hosts retain signature, precheck, dedupe and idle wake compatibility',async()=>{
- const {CronJobStore}=await import('../dist/cron/cron-store.js');const dir=mkdtempSync(join(tmpdir(),'event-legacy-'));const cronStore=new CronJobStore(dir);const sessions=new Map([['legacy',{id:'legacy',status:'idle'}]]);let calls=0;const messages=[];
+test('non-SQLite event hosts retain signature, precheck, dedupe and idle wake compatibility',async(t)=>{
+ const {CronJobStore}=await import('../dist/cron/cron-store.js');const dir=createTempDir(t,'event-legacy-');const cronStore=new CronJobStore(dir);const sessions=new Map([['legacy',{id:'legacy',status:'idle'}]]);let calls=0;const messages=[];
  const host={stateDir:dir,cronStore,setCronStore(){},log:{warn(){}},store:{getSession:id=>sessions.get(id),appendMessage:(...args)=>messages.push(args)},runSession:async()=>{calls++}};
  const base={sessionId:'legacy',agentId:'general',name:'legacy',prompt:'handle',scheduleKind:'event',scheduleValue:'github/push',metadata:{secretEnv:SECRET_ENV}};
  const job=cronStore.create(base);const raw='{"legacy":"private"}';const claimed=new Set();let delivery=0;const input=()=>({provider:'github',rawBody:raw,headers:githubHeaders(raw,String(delivery)),env:{[SECRET_ENV]:SECRET},claimDelivery(key){if(claimed.has(key))return false;claimed.add(key);return true}});
@@ -738,10 +739,10 @@ test('non-SQLite event hosts retain signature, precheck, dedupe and idle wake co
  cronStore.update(job.id,{metadata:job.metadata});sessions.delete('legacy');delivery++;assert.equal((await acceptEventRoutine(host,input())).outcomes[0].status,'missing_session');assert.equal(cronStore.get(job.id).enabled,false);
 });
 
-test('generic JSON webhook validates per-routine vault HMAC, freshness and durable replay [AC:bot-routine-lifecycle#AC-9]', async () => {
+test('generic JSON webhook validates per-routine vault HMAC, freshness and durable replay [AC:bot-routine-lifecycle#AC-9]', async (t) => {
   const { SecretVault } = await import('../dist/secrets/secret-vault.js');
   const { RoutineRunStore } = await import('../dist/cron/routine-runtime.js');
-  const { store, host, session } = tempHost();
+  const { store, host, session } = tempHost(t);
   const secretEnv = 'ROUTINE_VAULT_SECRET';
   new SecretVault(store).set(secretEnv, SECRET);
   const job = createCronJob(host, {sessionId:session.id,name:'generic',prompt:'read',event:'webhook/generic',secretEnv});
@@ -758,11 +759,11 @@ test('generic JSON webhook validates per-routine vault HMAC, freshness and durab
   assert.equal((await send('valid')).outcomes[0].status,'duplicate');
   assert.equal((await send('changed',NOW_SEC,emailSig(rawBody,'valid'))).outcomes[0].status,'rejected');
   assert.equal(new RoutineRunStore(store).list(job.id).length,1);
-  await new Promise(r=>setImmediate(r));store.db.close();
+  await new Promise(r=>setImmediate(r));
 });
 
-test('CI only accepts completed check/workflow/status events matching conclusions [AC:bot-routine-lifecycle#AC-9]', async () => {
-  const { store, host, session } = tempHost();
+test('CI only accepts completed check/workflow/status events matching conclusions [AC:bot-routine-lifecycle#AC-9]', async (t) => {
+  const { store, host, session } = tempHost(t);
   const job=createCronJob(host,{sessionId:session.id,name:'ci',prompt:'review',event:'ci/status',secretEnv:SECRET_ENV,conclusions:['failure']});
   let index=0;
   for(const event of ['check_run','workflow_run','status']){
@@ -774,12 +775,12 @@ test('CI only accepts completed check/workflow/status events matching conclusion
       await new Promise(r=>setImmediate(r));
     }
   }
-  store.db.close();
+  
 });
 
-test('daemon gateway delivers signed generic and CI routines without bearer auth [AC:bot-routine-lifecycle#AC-9]',async()=>{
+test('daemon gateway delivers signed generic and CI routines without bearer auth [AC:bot-routine-lifecycle#AC-9]',async(t)=>{
  const {SecretVault}=await import('../dist/secrets/secret-vault.js');
- const {store,host,session}=tempHost();new SecretVault(store).set('HTTP_ROUTINE_SECRET',SECRET);
+ const {store,host,session}=tempHost(t);new SecretVault(store).set('HTTP_ROUTINE_SECRET',SECRET);
  createCronJob(host,{sessionId:session.id,name:'generic HTTP',prompt:'inspect',event:'webhook/generic',secretEnv:'HTTP_ROUTINE_SECRET'});
  createCronJob(host,{sessionId:session.id,name:'CI HTTP',prompt:'inspect',event:'ci/status',secretEnv:'HTTP_ROUTINE_SECRET',conclusions:['success']});
  const ctx={runtime:{store,runSession:id=>host.runSession(id)},repoRoot:host.stateDir,stateDir:host.stateDir,env:{enabled:true,pathPrefix:'/gateway/v1',learnEnabled:false,learnDailyHourUtc:6,authToken:'gateway-token'},fileConfigRef:{current:{}}};
@@ -790,11 +791,11 @@ test('daemon gateway delivers signed generic and CI routines without bearer auth
  assert.equal((await gatewayCall(ctx,request)).json.duplicate,true);
  const ci={action:'completed',check_run:{status:'completed',conclusion:'success'}};
  assert.equal((await gatewayCall(ctx,{path:'/routines/ci',body:ci,headers:{...githubHeaders(JSON.stringify(ci),'ci-http'),'x-github-event':'check_run'}})).json.wakeAgent,true);
- await new Promise(r=>setImmediate(r));store.db.close();
+ await new Promise(r=>setImmediate(r));
 });
 
-test('generic accepts scalar/null JSON and exact freshness boundary but rejects timestamp substitution [AC:bot-routine-lifecycle#AC-9]',async()=>{
- const {store,host,session}=tempHost();
+test('generic accepts scalar/null JSON and exact freshness boundary but rejects timestamp substitution [AC:bot-routine-lifecycle#AC-9]',async(t)=>{
+ const {store,host,session}=tempHost(t);
  createCronJob(host,{sessionId:session.id,name:'any JSON',prompt:'inspect',event:'webhook/generic',secretEnv:SECRET_ENV});
  let n=0;
  for(const rawBody of ['null','42','"text"','true','{}']){
@@ -804,5 +805,5 @@ test('generic accepts scalar/null JSON and exact freshness boundary but rejects 
   assert.equal((await acceptEventRoutine(host,input)).outcomes[0].status,'woke');await new Promise(r=>setImmediate(r));
  }
  for(const rawBody of ['', 'not json'])assert.equal((await acceptEventRoutine(host,{provider:'webhook',rawBody,headers:{},claimDelivery:()=>true})).error,'invalid_json');
- store.db.close();
+ 
 });

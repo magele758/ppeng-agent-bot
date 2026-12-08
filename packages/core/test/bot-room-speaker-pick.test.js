@@ -1,16 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import { createBot } from '../dist/bots/index.js';
 import { createChatSession } from '../dist/runtime/session-facade.js';
 import { BotRoomService } from '../dist/rooms/index.js';
 
-function fixture(specs) {
-  const dir = mkdtempSync(join(tmpdir(), 'speaker-room-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+function fixture(t, specs) {
+  const store = new SqliteStateStore(':memory:');
+  t.after(() => { try { store.db.close(); } catch { /* already closed */ } });
   const facade = { store, runImageRetention: async () => {}, wakeAllAutonomousSessions: () => {}, wakeAgentSessions: () => {} };
   const bots = specs.map(spec => createBot(facade, spec));
   const principal = { userId: 'owner', tenantId: 'team' };
@@ -39,8 +36,8 @@ function userPrompt(store, sessionId) {
   return store.listMessages(sessionId).filter(message => message.role === 'user').flatMap(message => message.parts).map(part => part.text ?? '').join('\n');
 }
 
-test('an unmatched member stays quiet and the matching member answers first [AC:bot-room-speaker-pick#AC-1] [AC:bot-room-sparse-routing#AC-4]', async () => {
-  const f = fixture([
+test('an unmatched member stays quiet and the matching member answers first [AC:bot-room-speaker-pick#AC-1] [AC:bot-room-sparse-routing#AC-4]', async (t) => {
+  const f = fixture(t, [
     { name: '群主甲', title: '群主甲' },
     { name: '证书甲', title: '证书管理员', description: '负责集群证书续期' },
     { name: '闲聊乙', title: '闲聊乙' }
@@ -65,8 +62,8 @@ test('an unmatched member stays quiet and the matching member answers first [AC:
   assert.equal(posted.some(message => message.text.includes('我先接住')), false);
 });
 
-test('matching members answer together up to the cap and the host joins only when they match [AC:bot-room-speaker-pick#AC-2]', async () => {
-  const f = fixture([
+test('matching members answer together up to the cap and the host joins only when they match [AC:bot-room-speaker-pick#AC-2]', async (t) => {
+  const f = fixture(t, [
     { name: '群主甲', title: '证书值班' },
     { name: '手册乙', title: '手册乙', description: '证书续期手册' },
     { name: '值班丙', title: '证书管理员' },
@@ -101,13 +98,13 @@ test('matching members answer together up to the cap and the host joins only whe
   assert.ok(!f.runs.includes(idle.id));
 });
 
-test('the host may add one short close after an expert, and a refusal stays out [AC:bot-room-speaker-pick#AC-3]', async () => {
+test('the host may add one short close after an expert, and a refusal stays out [AC:bot-room-speaker-pick#AC-3]', async (t) => {
   const specs = [
     { name: '群主甲', title: '群主甲' },
     { name: '证书甲', title: '证书管理员', description: '负责集群证书续期' },
     { name: '闲聊乙', title: '闲聊乙' }
   ];
-  const spoken = fixture(specs);
+  const spoken = fixture(t, specs);
   const [hostBot, expert, idle] = spoken.bots;
   const room = spoken.rooms.create(spoken.principal, { title: 'Close', botIds: [hostBot.id, expert.id, idle.id], hostBotId: hostBot.id });
   spoken.host.runSession = async id => {
@@ -126,7 +123,7 @@ test('the host may add one short close after an expert, and a refusal stays out 
   const posted = botPosts(spoken.rooms, spoken.principal, room.id).map(message => message.text);
   assert.deepEqual(posted, ['先核对吊销列表', '补一句：到期前轮换']);
 
-  const quiet = fixture(specs);
+  const quiet = fixture(t, specs);
   const [quietHost, quietExpert, quietIdle] = quiet.bots;
   const quietRoom = quiet.rooms.create(quiet.principal, { title: 'No close', botIds: [quietHost.id, quietExpert.id, quietIdle.id], hostBotId: quietHost.id });
   quiet.host.runSession = async id => {
@@ -145,8 +142,8 @@ test('the host may add one short close after an expert, and a refusal stays out 
   assert.equal(quiet.rooms.turns(quiet.principal, quietRoom.id)[0].botTurns, 1);
 });
 
-test('after the host posts, one clearly closer member may add a correction and a second extra member stays quiet [AC:bot-room-speaker-pick#AC-4]', async () => {
-  const f = fixture([
+test('after the host posts, one clearly closer member may add a correction and a second extra member stays quiet [AC:bot-room-speaker-pick#AC-4]', async (t) => {
+  const f = fixture(t, [
     { name: '群主甲', title: '群主甲' },
     { name: '专家甲', title: '证书续期专家' },
     { name: '值班乙', title: '证书值班' },
@@ -175,8 +172,8 @@ test('after the host posts, one clearly closer member may add a correction and a
   assert.deepEqual(posted, ['证书要在到期前轮换', '我先记下这点', '补充：还要核对吊销列表']);
 });
 
-test('nobody above the line leaves the room with no reply and no catch-all [AC:bot-room-speaker-pick#AC-5] [AC:bot-room-sparse-routing#AC-5] [AC:bot-rooms#AC-2]', async () => {
-  const f = fixture([
+test('nobody above the line leaves the room with no reply and no catch-all [AC:bot-room-speaker-pick#AC-5] [AC:bot-room-sparse-routing#AC-5] [AC:bot-rooms#AC-2]', async (t) => {
+  const f = fixture(t, [
     { name: '群主甲', title: '群主甲' },
     { name: '闲聊乙', title: '闲聊乙' },
     { name: '闲聊丙', title: '闲聊丙' }
@@ -191,8 +188,8 @@ test('nobody above the line leaves the room with no reply and no catch-all [AC:b
   assert.equal(f.rooms.turns(f.principal, room.id)[0].status, 'completed');
 });
 
-test('a short refusal does not enter the room or use a speaking slot [AC:bot-room-speaker-pick#AC-6] [AC:bot-rooms#AC-2]', async () => {
-  const f = fixture([
+test('a short refusal does not enter the room or use a speaking slot [AC:bot-room-speaker-pick#AC-6] [AC:bot-rooms#AC-2]', async (t) => {
+  const f = fixture(t, [
     { name: '手册乙', title: '手册乙', description: '证书续期手册' },
     { name: '证书甲', title: '证书管理员' }
   ]);
@@ -214,8 +211,8 @@ test('a short refusal does not enter the room or use a speaking slot [AC:bot-roo
   assert.equal(f.rooms.turns(f.principal, room.id)[0].botTurns, 1);
 });
 
-test('quoting a bot reply wakes only that bot [AC:bot-room-speaker-pick#AC-8]', async () => {
-  const f = fixture([
+test('quoting a bot reply wakes only that bot [AC:bot-room-speaker-pick#AC-8]', async (t) => {
+  const f = fixture(t, [
     { name: '证书甲', title: '证书管理员', description: '负责集群证书续期' },
     { name: '闲聊乙', title: '闲聊乙' }
   ]);
@@ -234,8 +231,8 @@ test('quoting a bot reply wakes only that bot [AC:bot-room-speaker-pick#AC-8]', 
   assert.deepEqual(f.runs, [other.id]);
 });
 
-test('the host is the member chosen at creation, and the first member is host only when nobody was chosen [AC:bot-room-speaker-pick#AC-9]', async () => {
-  const f = fixture([
+test('the host is the member chosen at creation, and the first member is host only when nobody was chosen [AC:bot-room-speaker-pick#AC-9]', async (t) => {
+  const f = fixture(t, [
     { name: '名单第一', title: '名单第一' },
     { name: '指定群主', title: '指定群主' },
     { name: '证书甲', title: '证书管理员', description: '负责集群证书续期' }

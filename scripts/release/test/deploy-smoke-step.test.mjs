@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
+import { createTempDir } from '../../test/helpers/create-temp-dir.mjs';
 import {
   RELEASE_SMOKE_STARTUP_TIMEOUT_MS,
   compactSmoke,
@@ -236,8 +236,8 @@ test('compose parseImageTag handles registry ports, digests and untagged refs', 
 });
 
 /** Put a fake CLI on PATH that logs argv and answers from a small script. */
-function withStubBin(name, body, fn) {
-  const dir = mkdtempSync(join(tmpdir(), `stub-${name}-`));
+function withStubBin(t, name, body, fn) {
+  const dir = createTempDir(t, `stub-${name}-`);
   const log = join(dir, 'calls.log');
   writeFileSync(join(dir, name), `#!/bin/sh\necho "$*" >> "${log}"\n${body}\n`);
   chmodSync(join(dir, name), 0o755);
@@ -250,9 +250,11 @@ function withStubBin(name, body, fn) {
   }
 }
 
-const composeCfg = { composeDir: tmpdir(), composeProject: 'ppeng-test' };
+function composeCfg(t) {
+  return { composeDir: createTempDir(t, 'compose-cfg-'), composeProject: 'ppeng-test' };
+}
 
-test('compose currentStable reads exact running IDs; rollbackStable reuses them without building', { skip: process.platform === 'win32' }, () => {
+test('compose currentStable reads exact running IDs; rollbackStable reuses them without building', { skip: process.platform === 'win32' }, (t) => {
   const daemon = `sha256:${'a'.repeat(64)}`, web = `sha256:${'b'.repeat(64)}`;
   const body = [
     'case "$*" in',
@@ -262,33 +264,37 @@ test('compose currentStable reads exact running IDs; rollbackStable reuses them 
     `  *"inspect"*222*) echo ${web} ;;`,
     'esac'
   ].join('\n');
-  withStubBin('docker', body, (calls) => {
-    const prev = composeBackend.currentStable(composeCfg);
+  withStubBin(t, 'docker', body, (calls) => {
+    const cfg = composeCfg(t);
+    const prev = composeBackend.currentStable(cfg);
     assert.deepEqual(prev, { imageIds: { daemon, web } });
-    const r = composeBackend.rollbackStable(composeCfg, prev);
+    const r = composeBackend.rollbackStable(cfg, prev);
     assert.equal(r.ok, true);
     assert.match(calls(), /-p ppeng-test --profile stable up -d --no-build/);
     assert.match(calls(), /--pull never --wait/);
   });
 });
 
-test('compose currentStable is null when stable is not running', { skip: process.platform === 'win32' }, () => {
-  withStubBin('docker', 'exit 0', () => {
-    assert.equal(composeBackend.currentStable(composeCfg), null);
+test('compose currentStable is null when stable is not running', { skip: process.platform === 'win32' }, (t) => {
+  withStubBin(t, 'docker', 'exit 0', () => {
+    assert.equal(composeBackend.currentStable(composeCfg(t)), null);
   });
 });
 
-const helmCfg = { repoRoot: tmpdir(), helmReleaseStable: 'ppeng-stable', helmNamespace: 'prod' };
+function helmCfg(t) {
+  return { repoRoot: createTempDir(t, 'helm-cfg-'), helmReleaseStable: 'ppeng-stable', helmNamespace: 'prod' };
+}
 
-test('helm rollback refuses legacy snapshots without immutable image evidence', () => {
+test('helm rollback refuses legacy snapshots without immutable image evidence', (t) => {
   const calls = [];
-  const cfg = { ...helmCfg, executeCommand: (...args) => { calls.push(args); return { status: 0, stdout: '' }; } };
+  const cfg = { ...helmCfg(t), executeCommand: (...args) => { calls.push(args); return { status: 0, stdout: '' }; } };
   assert.equal(helmBackend.rollbackStable(cfg, { revision: 7 }).ok, false);
   assert.ok(!calls.some(([, args]) => args[0] === 'rollback'));
 });
 
-test('helm currentStable is null when not installed or output is garbage', { skip: process.platform === 'win32' }, () => {
-  withStubBin('helm', 'exit 1', () => assert.equal(helmBackend.currentStable(helmCfg), null));
-  withStubBin('helm', 'echo not-json', () => assert.equal(helmBackend.currentStable(helmCfg), null));
-  withStubBin('helm', 'echo \'{"version":0}\'', () => assert.equal(helmBackend.currentStable(helmCfg), null));
+test('helm currentStable is null when not installed or output is garbage', { skip: process.platform === 'win32' }, (t) => {
+  const cfg = helmCfg(t);
+  withStubBin(t, 'helm', 'exit 1', () => assert.equal(helmBackend.currentStable(cfg), null));
+  withStubBin(t, 'helm', 'echo not-json', () => assert.equal(helmBackend.currentStable(cfg), null));
+  withStubBin(t, 'helm', 'echo \'{"version":0}\'', () => assert.equal(helmBackend.currentStable(cfg), null));
 });

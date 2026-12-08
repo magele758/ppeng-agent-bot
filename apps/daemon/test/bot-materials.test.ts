@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { EventEmitter } from 'node:events';
@@ -11,6 +10,7 @@ import {
   toPublicBotMaterial,
   type DirectoryOpener
 } from '../src/bot-materials.ts';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
 function opener(): { spawn: DirectoryOpener; calls: Array<{ command: string; args: string[]; env: NodeJS.ProcessEnv }> } {
   const calls: Array<{ command: string; args: string[]; env: NodeJS.ProcessEnv }> = [];
@@ -23,8 +23,8 @@ function opener(): { spawn: DirectoryOpener; calls: Array<{ command: string; arg
   return { spawn, calls };
 }
 
-test('已登记文件会打开它的父目录 [AC:bot-detail-menu#AC-5]', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'bot-mat-home-'));
+test('已登记文件会打开它的父目录 [AC:bot-detail-menu#AC-5]', async (t) => {
+  const home = createTempDir(t, 'bot-mat-home-');
   const stateDir = join(home, 'state');
   const file = join(stateDir, 'artifacts', 'sess-a', 'note.txt');
   mkdirSync(dirname(file), { recursive: true });
@@ -74,12 +74,11 @@ test('已登记文件会打开它的父目录 [AC:bot-detail-menu#AC-5]', async 
     assert.equal(next.calls[0]?.command, command);
     assert.deepEqual(next.calls[0]?.args, [expectedParent]);
   }
-  rmSync(home, { recursive: true, force: true });
 });
 
-test('未登记、越界或家目录外的位置不会被打开 [AC:bot-detail-menu#AC-6]', () => {
-  const home = mkdtempSync(join(tmpdir(), 'bot-mat-home-'));
-  const outside = mkdtempSync(join(tmpdir(), 'bot-mat-out-'));
+test('未登记、越界或家目录外的位置不会被打开 [AC:bot-detail-menu#AC-6]', (t) => {
+  const home = createTempDir(t, 'bot-mat-home-');
+  const outside = createTempDir(t, 'bot-mat-out-');
   const stateDir = join(home, 'state');
   const file = join(stateDir, 'artifacts', 'sess-a', 'note.txt');
   const secret = join(stateDir, 'artifacts', 'sess-a', '.env');
@@ -140,8 +139,6 @@ test('未登记、越界或家目录外的位置不会被打开 [AC:bot-detail-m
     })
   );
   assert.equal(calls.length, 0);
-  rmSync(home, { recursive: true, force: true });
-  rmSync(outside, { recursive: true, force: true });
 });
 
 test('打开目录的入口挂在 Bot 资料接口上 [AC:bot-detail-menu#AC-5] [AC:bot-detail-menu#AC-6]', () => {
@@ -158,8 +155,8 @@ test('打开目录的入口挂在 Bot 资料接口上 [AC:bot-detail-menu#AC-5] 
   assert.match(app, /botMaterialRoutes/);
 });
 
-test('材料响应只留文件名，不回绝对路径 [AC:bot-detail-menu#AC-5] [AC:bot-detail-menu#AC-6]', () => {
-  const home = mkdtempSync(join(tmpdir(), 'bot-mat-home-'));
+test('材料响应只留文件名，不回绝对路径 [AC:bot-detail-menu#AC-5] [AC:bot-detail-menu#AC-6]', (t) => {
+  const home = createTempDir(t, 'bot-mat-home-');
   const stateDir = join(home, 'state');
   const file = join(stateDir, 'artifacts', 'sess-a', 'report.txt');
   mkdirSync(dirname(file), { recursive: true });
@@ -219,7 +216,6 @@ test('材料响应只留文件名，不回绝对路径 [AC:bot-detail-menu#AC-5]
   assert.equal(body.includes('absPath'), false);
   assert.equal(body.includes('.ssh'), false);
   assert.equal(body.includes('/tmp'), false);
-  rmSync(home, { recursive: true, force: true });
 });
 
 

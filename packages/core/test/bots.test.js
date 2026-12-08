@@ -1,7 +1,6 @@
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import { ConflictError, ValidationError } from '../dist/errors.js';
@@ -20,9 +19,11 @@ import {
 } from '../dist/bots/index.js';
 import { getCurrentSchemaVersion, LATEST_SCHEMA_VERSION } from '../dist/stores/migrations/index.js';
 
-function tempStore() {
-  const dir = mkdtempSync(join(tmpdir(), 'bots-'));
-  return new SqliteStateStore(join(dir, 'state.db'));
+function tempStore(t) {
+  const dir = createTempDir(t, 'bots-');
+  const store = new SqliteStateStore(join(dir, 'state.db'));
+  t.after(() => { try { store.db.close(); } catch { /* already closed */ } });
+  return store;
 }
 
 function host(store) {
@@ -34,14 +35,14 @@ function host(store) {
   };
 }
 
-test('slugifyBotName: ascii names become stable ids', () => {
+test('slugifyBotName: ascii names become stable ids', (t) => {
   assert.equal(slugifyBotName('Researcher'), 'researcher');
   assert.equal(slugifyBotName('Office Manager'), 'office-manager');
   assert.equal(slugifyBotName('调研助手'), '');
 });
 
-test('schema v15 creates bots table', () => {
-  const store = tempStore();
+test('schema v15 creates bots table', (t) => {
+  const store = tempStore(t);
   assert.equal(getCurrentSchemaVersion(store.db), LATEST_SCHEMA_VERSION);
   assert.ok(LATEST_SCHEMA_VERSION >= 15);
   const row = store.db
@@ -51,8 +52,8 @@ test('schema v15 creates bots table', () => {
   store.db.close();
 });
 
-test('createBot: agent 1:1 + canonical session [AC:bots#AC-1]', () => {
-  const store = tempStore();
+test('createBot: agent 1:1 + canonical session [AC:bots#AC-1]', (t) => {
+  const store = tempStore(t);
   const bot = createBot(host(store), {
     name: 'Researcher',
     title: '资料员',
@@ -87,8 +88,8 @@ test('createBot: agent 1:1 + canonical session [AC:bots#AC-1]', () => {
   store.db.close();
 });
 
-test('createBot: optional avatar is an emoji or image URL and can be cleared', () => {
-  const store = tempStore();
+test('createBot: optional avatar is an emoji or image URL and can be cleared', (t) => {
+  const store = tempStore(t);
   const h = host(store);
   const marked = createBot(h, { name: 'Emoji', avatar: ' 🤖 ' });
   assert.equal(marked.avatar, '🤖');
@@ -104,8 +105,8 @@ test('createBot: optional avatar is an emoji or image URL and can be cleared', (
   store.db.close();
 });
 
-test('createBot: duplicate name is conflict; hidden excluded from default list [AC:bots#AC-1]', () => {
-  const store = tempStore();
+test('createBot: duplicate name is conflict; hidden excluded from default list [AC:bots#AC-1]', (t) => {
+  const store = tempStore(t);
   const h = host(store);
   createBot(h, { name: 'Alpha' });
   assert.throws(() => createBot(h, { name: 'alpha' }), ConflictError);
@@ -119,8 +120,8 @@ test('createBot: duplicate name is conflict; hidden excluded from default list [
   store.db.close();
 });
 
-test('openBot: keeps an existing bypass session and still sets sessionCut', () => {
-  const store = tempStore();
+test('openBot: keeps an existing bypass session and still sets sessionCut', (t) => {
+  const store = tempStore(t);
   const h = host(store);
   const bot = createBot(h, { name: 'Legacy' });
   const prior = store.getSession(bot.canonicalSessionId);
@@ -135,8 +136,8 @@ test('openBot: keeps an existing bypass session and still sets sessionCut', () =
   store.db.close();
 });
 
-test('openBot: does not rewrite ask to auto, and fills a missing mode with auto', () => {
-  const store = tempStore();
+test('openBot: does not rewrite ask to auto, and fills a missing mode with auto', (t) => {
+  const store = tempStore(t);
   const h = host(store);
   const asked = createBot(h, { name: 'Asked' });
   const askedPrior = store.getSession(asked.canonicalSessionId);
@@ -155,8 +156,8 @@ test('openBot: does not rewrite ask to auto, and fills a missing mode with auto'
   store.db.close();
 });
 
-test('openBot: per-user chats do not share the canonical session', () => {
-  const store = tempStore();
+test('openBot: per-user chats do not share the canonical session', (t) => {
+  const store = tempStore(t);
   const h = host(store);
   const bot = createBot(h, { name: 'Shared' });
   const a = openBot(h, bot.id, { userId: 'user_a', tenantId: 'default' });
@@ -174,8 +175,8 @@ test('openBot: per-user chats do not share the canonical session', () => {
   store.db.close();
 });
 
-test('openBot: missing session is recreated', () => {
-  const store = tempStore();
+test('openBot: missing session is recreated', (t) => {
+  const store = tempStore(t);
   const h = host(store);
   const bot = createBot(h, { name: 'Keeper' });
   const oldId = bot.canonicalSessionId;
@@ -190,7 +191,7 @@ test('openBot: missing session is recreated', () => {
   store.db.close();
 });
 
-test('face input keeps only present fields and rejects an unknown choice', () => {
+test('face input keeps only present fields and rejects an unknown choice', (t) => {
   assert.deepEqual(readFaceInput({ name: 'A' }), {});
   assert.deepEqual(readFaceInput({ faceShape: 'bean', faceColor: null }), { faceShape: 'bean', faceColor: null });
   assert.deepEqual(faceUpdatePatch({}), {});
@@ -201,7 +202,7 @@ test('face input keeps only present fields and rejects an unknown choice', () =>
   assert.throws(() => faceUpdatePatch({ faceColor: 'gold' }), ValidationError);
 });
 
-test('face style accepts classic or soft, blank clears, garbage is rejected [AC:bot-face-soft-style#AC-5]', () => {
+test('face style accepts classic or soft, blank clears, garbage is rejected [AC:bot-face-soft-style#AC-5]', (t) => {
   assert.equal(normalizeBotFaceStyle(undefined), null);
   assert.equal(normalizeBotFaceStyle(null), null);
   assert.equal(normalizeBotFaceStyle(''), null);
@@ -253,8 +254,8 @@ test('face style accepts classic or soft, blank clears, garbage is rejected [AC:
   });
 });
 
-test('createBot stores soft style and a blank style stays classic [AC:bot-face-soft-style#AC-1] [AC:bot-face-soft-style#AC-5]', () => {
-  const store = tempStore();
+test('createBot stores soft style and a blank style stays classic [AC:bot-face-soft-style#AC-1] [AC:bot-face-soft-style#AC-5]', (t) => {
+  const store = tempStore(t);
   const h = host(store);
   const plain = createBot(h, { name: 'PlainStyle' });
   assert.equal(plain.faceStyle, null);
@@ -302,8 +303,8 @@ test('createBot stores soft style and a blank style stays classic [AC:bot-face-s
   store.db.close();
 });
 
-test('createBot stores a face choice and update can clear it', () => {
-  const store = tempStore();
+test('createBot stores a face choice and update can clear it', (t) => {
+  const store = tempStore(t);
   const h = host(store);
   const bot = createBot(h, { name: 'DeskBot', faceShape: 'circle', faceColor: 'blue' });
   assert.equal(bot.faceShape, 'circle');
@@ -326,8 +327,8 @@ test('createBot stores a face choice and update can clear it', () => {
   store.db.close();
 });
 
-test('createBot: non-slug name still works; empty name rejected', () => {
-  const store = tempStore();
+test('createBot: non-slug name still works; empty name rejected', (t) => {
+  const store = tempStore(t);
   const h = host(store);
   const bot = createBot(h, { name: '调研助手' });
   assert.match(bot.id, /^bot_/);
@@ -336,8 +337,8 @@ test('createBot: non-slug name still works; empty name rejected', () => {
   store.db.close();
 });
 
-test('createBot: roster cap is the visible roster', () => {
-  const store = tempStore();
+test('createBot: roster cap is the visible roster', (t) => {
+  const store = tempStore(t);
   const h = host(store);
   const bots = [];
   for (let i = 0; i < BOT_ROSTER_CAP; i += 1) {
@@ -356,8 +357,8 @@ function patchCanonical(store, bot, patch) {
   store.updateSession(bot.canonicalSessionId, { metadata: { ...prior.metadata, ...patch } });
 }
 
-test('openBot: a per-user chat inherits the saved turn budget only when it is a preset', () => {
-  const store = tempStore();
+test('openBot: a per-user chat inherits the saved turn budget only when it is a preset', (t) => {
+  const store = tempStore(t);
   const h = host(store);
   const cases = [
     [48, 48],
@@ -377,8 +378,8 @@ test('openBot: a per-user chat inherits the saved turn budget only when it is a 
   store.db.close();
 });
 
-test('openBot: a per-user chat inherits skill and model pins from the canonical chat', () => {
-  const store = tempStore();
+test('openBot: a per-user chat inherits skill and model pins from the canonical chat', (t) => {
+  const store = tempStore(t);
   const h = host(store);
   const pinned = createBot(h, { name: 'Pinned' });
   patchCanonical(store, pinned, {
@@ -397,8 +398,8 @@ test('openBot: a per-user chat inherits skill and model pins from the canonical 
   store.db.close();
 });
 
-test('openBot: reopening a per-user chat repairs a blank permission mode and the session cut', () => {
-  const store = tempStore();
+test('openBot: reopening a per-user chat repairs a blank permission mode and the session cut', (t) => {
+  const store = tempStore(t);
   const h = host(store);
   const bot = createBot(h, { name: 'Repair' });
   const first = openBot(h, bot.id, { userId: 'u1' });
@@ -415,8 +416,8 @@ test('openBot: reopening a per-user chat repairs a blank permission mode and the
   store.db.close();
 });
 
-test('Bloub appearance persists without altering existing styles [AC:bot-bloub-dynamic#AC-1]', () => {
-  const store = tempStore();
+test('Bloub appearance persists without altering existing styles [AC:bot-bloub-dynamic#AC-1]', (t) => {
+  const store = tempStore(t);
   try {
     const appearance = { faceStyle: 'bloub', faceShape: 'pebble', faceColor: 'peach', faceExpression: 'happy' };
     const bot = createBot(host(store), { name: 'Dynamic Bloub', ...appearance });

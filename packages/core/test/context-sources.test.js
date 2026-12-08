@@ -1,7 +1,6 @@
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   applyContextSources,
@@ -30,15 +29,16 @@ class StubAdapter {
   }
 }
 
-function makeRuntime() {
-  const repoRoot = mkdtempSync(join(tmpdir(), 'ctx-src-repo-'));
-  const stateDir = mkdtempSync(join(tmpdir(), 'ctx-src-state-'));
+function makeRuntime(t) {
+  const repoRoot = createTempDir(t, 'ctx-src-repo-');
+  const stateDir = createTempDir(t, 'ctx-src-state-');
   const adapter = new StubAdapter();
   const rt = new RawAgentRuntime({ repoRoot, stateDir, modelAdapter: adapter });
+  t.after(() => rt.destroy());
   return { rt, adapter };
 }
 
-test('normalizeContextSources drops unnamed sources and enforces limits', () => {
+test('normalizeContextSources drops unnamed sources and enforces limits', (t) => {
   const emptyName = normalizeContextSources([{ kind: 'file', name: '  ', text: 'skip' }]);
   assert.equal(emptyName.length, 0);
 
@@ -66,8 +66,8 @@ test('normalizeContextSources drops unnamed sources and enforces limits', () => 
   assert.equal(folder[0].entries[0].path, 'inner.txt');
 });
 
-test('chat send persists contextSources and model text after reload', () => {
-  const { rt } = makeRuntime();
+test('chat send persists contextSources and model text after reload', (t) => {
+  const { rt } = makeRuntime(t);
   const session = rt.createChatSession({ title: 'drag ctx' });
   const filePhrase = 'unique-drag-file-phrase-ac3';
   const folderPhrase = 'unique-drag-folder-phrase-ac3';
@@ -97,6 +97,7 @@ test('chat send persists contextSources and model text after reload', () => {
     stateDir: rt.stateDir,
     modelAdapter: new StubAdapter()
   });
+  t.after(() => reloaded.destroy());
   const again = reloaded.getSessionMessages(session.id).find((m) => m.role === 'user');
   assert.deepEqual(again.parts.find((p) => p.contextSources)?.contextSources?.map((s) => s.name), [
     'note.txt',
@@ -109,8 +110,8 @@ test('chat send persists contextSources and model text after reload', () => {
   assert.ok(contextSourceModelText(carrier.contextSources).includes(filePhrase));
 });
 
-test('contextSources stay on the sending session only', () => {
-  const { rt } = makeRuntime();
+test('contextSources stay on the sending session only', (t) => {
+  const { rt } = makeRuntime(t);
   const a = rt.createChatSession({ title: 'A' });
   const b = rt.createChatSession({ title: 'B' });
   rt.sendUserMessage(a.id, 'with ctx', {
@@ -123,9 +124,9 @@ test('contextSources stay on the sending session only', () => {
   assert.ok(!JSON.stringify(bMsgs).includes('secret-a'));
 });
 
-test('bot room message persists contextSources for members', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'ctx-room-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+test('bot room message persists contextSources for members', (t) => {
+  const dir = createTempDir(t, 'ctx-room-');
+  const store = new SqliteStateStore(join(dir, 'state.db')); t.after(() => { try { store.db.close(); } catch { /* already closed */ } });
   const facade = { store, runImageRetention: async () => {}, wakeAllAutonomousSessions: () => {}, wakeAgentSessions: () => {} };
   const bot = createBot(facade, { name: 'RoomBot' });
   const peer = createBot(facade, { name: 'RoomPeer' });
@@ -169,7 +170,7 @@ test('bot room message persists contextSources for members', () => {
   assert.equal(prompt.split(phrase).length - 1, 1, 'file body is included only once, inside its external fence');
 });
 
-test('applyContextSources skips empty model bodies but keeps names on carrier', () => {
+test('applyContextSources skips empty model bodies but keeps names on carrier', (t) => {
   const sources = normalizeContextSources([
     { kind: 'file', name: 'empty.txt', text: '' },
     { kind: 'file', name: 'real.txt', text: 'body' }
@@ -181,15 +182,15 @@ test('applyContextSources skips empty model bodies but keeps names on carrier', 
   assert.ok(texts.some((p) => p.text.includes('body')));
 });
 
-test('queued steer context survives reopening and editing before landing', async () => {
+test('queued steer context survives reopening and editing before landing', async (t) => {
   const { applyClaimedInbox } = await import('@ppeng/agent-loop');
-  const { rt } = makeRuntime();
+  const { rt } = makeRuntime(t);
   const session = rt.createChatSession({ title: 'queued context' });
   const sources = [{ kind: 'file', name: 'steer.txt', text: 'queued unique sentence' }];
   const contextParts = applyContextSources([], sources);
   const ack = enqueueSteer(rt.store, session.id, 'read this', { target: 'next-run', contextParts });
   assert.notEqual(ack.status, 'not_submitted');
-  const reopened = new SqliteStateStore(join(rt.stateDir, 'runtime.sqlite'));
+  const reopened = new SqliteStateStore(join(rt.stateDir, 'runtime.sqlite')); t.after(() => { try { reopened.db.close(); } catch { /* already closed */ } });
   reopened.updateUnclaimedInbox(session.id, ack.item.id, 'updated request');
   const items = reopened.claimInbox(session.id, 'next-run');
   assert.deepEqual(items[0].contextParts, contextParts);

@@ -1,16 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SwarmExecutor } from '../dist/swarm/executor.js';
 import { SwarmStore, createSwarmId, nowIso } from '../dist/swarm/store.js';
 import { SqliteStateStore } from '../dist/storage.js';
 import { AutonomousScheduler } from '../dist/services/autonomous-scheduler.js';
 
-test('Swarm pipeline: dispatch enqueues wake, scheduler runs session, task becomes done', async () => {
-  const stateDir = mkdtempSync(join(tmpdir(), 'swarm-sched-'));
+test('Swarm pipeline: dispatch enqueues wake, scheduler runs session, task becomes done', async (t) => {
+  const stateDir = createTempDir(t, 'swarm-sched-');
   const sqlite = new SqliteStateStore(join(stateDir, 'state.db'));
+  t.after(() => { if (sqlite.db.isOpen) sqlite.db.close(); });
   const swarmStore = new SwarmStore(sqlite.db);
 
   sqlite.upsertAgent({

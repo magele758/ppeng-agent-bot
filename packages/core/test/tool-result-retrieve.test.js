@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SqliteStateStore } from '../dist/storage.js';
 import {
   DEFAULT_MICRO_COMPACT_CONFIG,
@@ -105,9 +104,10 @@ test('collapsed model view drops full text; retrieve returns the same stored pay
   assert.equal(got.messageId, 'old');
 });
 
-test('retrieveSessionToolResult is scoped to the requested session', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'tool-result-retrieve-'));
+test('retrieveSessionToolResult is scoped to the requested session', (t) => {
+  const dir = createTempDir(t, 'tool-result-retrieve-');
   const store = new SqliteStateStore(join(dir, 'state.db'));
+  t.after(() => { if (store.db.isOpen) store.db.close(); });
   store.upsertAgent({
     id: 'general',
     name: 'General',
@@ -135,7 +135,6 @@ test('retrieveSessionToolResult is scoped to the requested session', () => {
   );
 
   store.db.close();
-  rmSync(dir, { recursive: true, force: true });
 });
 
 test('retrieve_tool_result tool only reads the current session and returns stored text', async () => {

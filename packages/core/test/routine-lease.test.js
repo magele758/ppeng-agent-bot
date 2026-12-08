@@ -1,51 +1,57 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
+
+function trackOwned(t) {
+  const dbs = [];
+  t.after(() => { for (const db of dbs) { try { db.close(); } catch { /* already closed */ } } });
+  return (store) => { dbs.push(store.db); return store; };
+}
 import { SqliteStateStore } from '../dist/storage.js';
 import { RoutineLease } from '../dist/cron/routine-lease.js';
 import { RoutineRunStore, drainRoutineRuns } from '../dist/cron/routine-runtime.js';
 import { createCronJob } from '../dist/cron/cron-facade.js';
-function fixture(){
- const stateDir=mkdtempSync(join(tmpdir(),'routine-lease-')),path=join(stateDir,'state.db');
- const a=new SqliteStateStore(path),b=new SqliteStateStore(path);
+function fixture(t){
+ const own=trackOwned(t);
+ const stateDir=createTempDir(t,'routine-lease-'),path=join(stateDir,'state.db');
+ const a=own(new SqliteStateStore(path)),b=own(new SqliteStateStore(path));
  const parent=a.createSession({title:'main',mode:'chat',agentId:'general',background:false,metadata:{userId:'alice'}});
  const host=store=>({store,stateDir,log:{warn(){},info(){}},setCronStore(s){this.cronStore=s},runImageRetention:async()=>{},wakeAllAutonomousSessions(){},wakeAgentSessions(){}});
  const h=host(a),job=createCronJob(h,{sessionId:parent.id,name:'lease',prompt:'work',intervalMs:60000});
  const runs=new RoutineRunStore(a),run=runs.enqueue(job,new Date().toISOString());
  return {a,b,h,host,runs,run};
 }
-test('two instances race one occurrence and live execution is protected [AC:bot-routine-lifecycle#AC-12]',async()=>{
- const {a,b,h,host,runs,run}=fixture();let calls=0,done;
+test('two instances race one occurrence and live execution is protected [AC:bot-routine-lifecycle#AC-12]',async(t) =>{
+ const {a,b,h,host,runs,run}=fixture(t);let calls=0,done;
  const execute=async id=>{calls++;await new Promise(r=>done=r);a.appendMessage(id,'assistant',[{type:'text',text:'done'}]);};
  await Promise.all([drainRoutineRuns({...h,runSession:execute}),drainRoutineRuns({...host(b),runSession:execute})]);
  assert.equal(calls,1);await drainRoutineRuns({...host(b),runSession:execute});assert.equal(runs.get(run.id).status,'running');
  done();await new Promise(r=>setImmediate(r));assert.equal(runs.get(run.id).status,'completed');a.db.close();b.db.close();
 });
-test('expired unstarted leases reclaim and old owners cannot renew or release successors [AC:bot-routine-lifecycle#AC-12]',()=>{
- const {a,b,run}=fixture();const first=RoutineLease.acquire(a,run.id,100,60);assert.ok(first);
+test('expired unstarted leases reclaim and old owners cannot renew or release successors [AC:bot-routine-lifecycle#AC-12]',(t) =>{
+ const {a,b,run}=fixture(t);const first=RoutineLease.acquire(a,run.id,100,60);assert.ok(first);
  assert.equal(RoutineLease.acquire(b,run.id,159,60),undefined);
  const next=RoutineLease.acquire(b,run.id,160,60);assert.ok(next);assert.equal(first.renew(161),false);first.release();assert.equal(next.renew(170),true);next.release();a.db.close();b.db.close();
 });
 test('heartbeat renews while work is pending [AC:bot-routine-lifecycle#AC-12]',async t=>{
- const {a,b,run}=fixture();t.mock.timers.enable({apis:['setInterval']});const lease=RoutineLease.acquire(a,run.id);const stop=lease.heartbeat(()=>assert.fail('lease lost'));
+ const {a,b,run}=fixture(t);t.mock.timers.enable({apis:['setInterval']});const lease=RoutineLease.acquire(a,run.id);const stop=lease.heartbeat(()=>assert.fail('lease lost'));
  a.db.prepare('UPDATE bot_routine_leases SET expires_at=? WHERE run_id=?').run(Date.now()+1000,run.id);
  t.mock.timers.tick(20_000);
  assert.ok(a.db.prepare('SELECT expires_at FROM bot_routine_leases WHERE run_id=?').get(run.id).expires_at>Date.now()+50000);
  stop();lease.release();a.db.close();b.db.close();
 });
-test('expired executing occurrence becomes unknown without replay [AC:bot-routine-lifecycle#AC-12]',async()=>{
- const {a,b,h,host,runs,run}=fixture();const lease=RoutineLease.acquire(a,run.id);runs.claim(run.id,'interrupted');
+test('expired executing occurrence becomes unknown without replay [AC:bot-routine-lifecycle#AC-12]',async(t) =>{
+ const {a,b,h,host,runs,run}=fixture(t);const lease=RoutineLease.acquire(a,run.id);runs.claim(run.id,'interrupted');
  a.db.prepare('UPDATE bot_routine_leases SET expires_at=0 WHERE run_id=?').run(run.id);
  let calls=0;await drainRoutineRuns({...host(b),runSession:async()=>{calls++;}});
  assert.equal(runs.get(run.id).status,'unknown');assert.equal(calls,0);lease.release();a.db.close();b.db.close();
 });
 
-test('separate daemon processes contend for the same SQLite occurrence [AC:bot-routine-lifecycle#AC-12] [AC:routine-failure-governance#AC-9]',async()=>{
+test('separate daemon processes contend for the same SQLite occurrence [AC:bot-routine-lifecycle#AC-12] [AC:routine-failure-governance#AC-9]',async(t) =>{
  const {spawn}=await import('node:child_process');
  const {sanitizeSpawnEnv}=await import('../dist/sandbox/env-sanitizer.js');
- const {a,b,h,runs,run}=fixture();
+ const {a,b,h,runs,run}=fixture(t);
  const source=`import {SqliteStateStore} from ${JSON.stringify(new URL('../dist/storage.js',import.meta.url).href)};
  import {drainRoutineRuns} from ${JSON.stringify(new URL('../dist/cron/routine-runtime.js',import.meta.url).href)};
  const store=new SqliteStateStore(${JSON.stringify(a.dbPath)});
@@ -60,7 +66,7 @@ test('separate daemon processes contend for the same SQLite occurrence [AC:bot-r
 });
 
 test('lease loss fences late completion and requests cancellation on heartbeat [AC:bot-routine-lifecycle#AC-12]',async t=>{
- const {a,b,h,host,runs,run}=fixture();let done,cancelled=0;
+ const {a,b,h,host,runs,run}=fixture(t);let done,cancelled=0;
  t.mock.timers.enable({apis:['setInterval']});
  await drainRoutineRuns({...h,cancelSession(){cancelled++;},runSession:async id=>{await new Promise(r=>done=r);a.appendMessage(id,'assistant',[{type:'text',text:'late'}]);}});
  a.db.prepare('UPDATE bot_routine_leases SET expires_at=0 WHERE run_id=?').run(run.id);
@@ -69,8 +75,8 @@ test('lease loss fences late completion and requests cancellation on heartbeat [
  assert.equal(runs.get(run.id).status,'unknown');a.db.close();b.db.close();
 });
 
-test('approval continuation is leased once across instances [AC:bot-routine-lifecycle#AC-12]',async()=>{
- const {a,b,h,host,runs,run}=fixture();let approval;
+test('approval continuation is leased once across instances [AC:bot-routine-lifecycle#AC-12]',async(t) =>{
+ const {a,b,h,host,runs,run}=fixture(t);let approval;
  await drainRoutineRuns({...h,runSession:async id=>{
   approval=a.createApproval({sessionId:id,toolName:'bash',reason:'gated',args:{command:'true'}});
   a.updateSession(id,{status:'waiting_approval',metadata:{...a.getSession(id).metadata,outcome:{kind:'waiting_approval'}}});
@@ -83,8 +89,8 @@ test('approval continuation is leased once across instances [AC:bot-routine-life
  assert.equal(calls,1);assert.equal(runs.get(run.id).status,'running');done();await new Promise(r=>setImmediate(r));assert.equal(runs.get(run.id).status,'completed');a.db.close();b.db.close();
 });
 
-async function stuckWaitingApproval(){
- const {a,b,h,runs,run}=fixture();
+async function stuckWaitingApproval(t){
+ const {a,b,h,runs,run}=fixture(t);
  await drainRoutineRuns({...h,runSession:async id=>{
   a.createApproval({sessionId:id,toolName:'bash',reason:'gated',args:{command:'true'}});
   a.updateSession(id,{status:'waiting_approval',metadata:{...a.getSession(id).metadata,outcome:{kind:'waiting_approval'}}});
@@ -95,31 +101,31 @@ async function stuckWaitingApproval(){
  a.db.prepare('UPDATE bot_routine_leases SET expires_at=0 WHERE run_id=?').run(run.id);
  return {a,b,h,runs,run};
 }
-test('crashed waiting_approval run with a stuck running session becomes unknown [AC:bot-routine-lifecycle#AC-12]',async()=>{
- const {a,b,h,runs,run}=await stuckWaitingApproval();
+test('crashed waiting_approval run with a stuck running session becomes unknown [AC:bot-routine-lifecycle#AC-12]',async(t) =>{
+ const {a,b,h,runs,run}=await stuckWaitingApproval(t);
  let calls=0;
  await drainRoutineRuns({...h,isSessionRunning:()=>false,runSession:async()=>{calls++;}});
  assert.equal(runs.get(run.id).status,'unknown');assert.equal(calls,0);a.db.close();b.db.close();
 });
-test('live waiting_approval session that is still running stays waiting [AC:bot-routine-lifecycle#AC-12]',async()=>{
- const {a,b,h,runs,run}=await stuckWaitingApproval();
+test('live waiting_approval session that is still running stays waiting [AC:bot-routine-lifecycle#AC-12]',async(t) =>{
+ const {a,b,h,runs,run}=await stuckWaitingApproval(t);
  const sessionId=runs.get(run.id).sessionId;let calls=0;
  await drainRoutineRuns({...h,isSessionRunning:id=>id===sessionId,runSession:async()=>{calls++;}});
  assert.equal(runs.get(run.id).status,'waiting_approval');assert.equal(calls,0);a.db.close();b.db.close();
 });
-test('crashed waiting_approval with undefined isSessionRunning recovers to unknown [AC:bot-routine-lifecycle#AC-12]',async()=>{
- const {a,b,h,runs,run}=await stuckWaitingApproval();
+test('crashed waiting_approval with undefined isSessionRunning recovers to unknown [AC:bot-routine-lifecycle#AC-12]',async(t) =>{
+ const {a,b,h,runs,run}=await stuckWaitingApproval(t);
  let calls=0;
  await drainRoutineRuns({...h,isSessionRunning:undefined,runSession:async()=>{calls++;}});
  assert.equal(runs.get(run.id).status,'unknown');assert.equal(calls,0);a.db.close();b.db.close();
 });
 
 // P0 regression: a peer must not quarantine a run whose approval continuation holds an active lease.
-test('active approval-path lease on peer protects running session from quarantine [AC:bot-routine-lifecycle#AC-12]',async()=>{
+test('active approval-path lease on peer protects running session from quarantine [AC:bot-routine-lifecycle#AC-12]',async(t) =>{
  // This test exercises the REAL approve path via resumeApprovalContinuation (not a hand-planted row).
  // resumeApprovalContinuation acquires the lease; instance B drains concurrently and must skip.
  const {resumeApprovalContinuation}=await import('../dist/cron/routine-runtime.js');
- const {a,b,h,host,runs,run}=await stuckWaitingApproval();
+ const {a,b,h,host,runs,run}=await stuckWaitingApproval(t);
  // The enqueued object has no sessionId; the claimed run does.
  const sessionId=runs.get(run.id).sessionId;
  // Simulate what the HTTP approve route does: flip session to idle with an approved approval.
@@ -147,9 +153,9 @@ test('active approval-path lease on peer protects running session from quarantin
  a.db.close();b.db.close();
 });
 
-test('running routine with a peer lease is busy and does not start a session [AC:bot-routine-lifecycle#AC-12]', async () => {
+test('running routine with a peer lease is busy and does not start a session [AC:bot-routine-lifecycle#AC-12]', async (t) => {
  const {resumeApprovalContinuation}=await import('../dist/cron/routine-runtime.js');
- const {a,b,h,runs,run}=fixture();
+ const {a,b,h,runs,run}=fixture(t);
  const session=a.createSession({title:'work',mode:'chat',agentId:'general',background:false,metadata:{userId:'alice'}});
  assert.equal(runs.claim(run.id,session.id).status,'running');
  const peer=RoutineLease.acquire(b,run.id);
@@ -162,8 +168,8 @@ test('running routine with a peer lease is busy and does not start a session [AC
 });
 
 // P1 regression: whileOwned must not clobber a cancel with 'unknown'.
-test('cancel committed before fence wins; unknown is not written over cancel [AC:bot-routine-lifecycle#AC-12]',async()=>{
- const {a,b,h,runs,run}=await stuckWaitingApproval();
+test('cancel committed before fence wins; unknown is not written over cancel [AC:bot-routine-lifecycle#AC-12]',async(t) =>{
+ const {a,b,h,runs,run}=await stuckWaitingApproval(t);
  // Cancel the run (no lease needed).
  const {cancelRoutineRun}=await import('../dist/cron/routine-runtime.js');
  await cancelRoutineRun({...h,cancelSession(){}},run.id);
@@ -176,8 +182,8 @@ test('cancel committed before fence wins; unknown is not written over cancel [AC
 });
 
 // P1 regression: two real drains share one DB; both try to recover; only one should write.
-test('two drains sharing one DB race approval recovery; only one quarantines [AC:bot-routine-lifecycle#AC-12]',async()=>{
- const {a,b,h,runs,run}=await stuckWaitingApproval();
+test('two drains sharing one DB race approval recovery; only one quarantines [AC:bot-routine-lifecycle#AC-12]',async(t) =>{
+ const {a,b,h,runs,run}=await stuckWaitingApproval(t);
  // Count the quarantine UPDATE on BOTH connections. hB opens its own DatabaseSync, so a
  // counter on `a` alone stays 0 when B wins acquire, and stays 1 when both write.
  // The write must also be the fenced CAS: inside whileOwned's BEGIN, and still predicated
@@ -217,7 +223,7 @@ test('two drains sharing one DB race approval recovery; only one quarantines [AC
 });
 
 async function stalledHeartbeat(t,heartbeatFirst){
-  const {a,b,h,runs,run}=fixture();let done,cancelled=0;
+  const {a,b,h,runs,run}=fixture(t);let done,cancelled=0;
   t.mock.timers.enable({apis:['setInterval','Date']});
   const runtime={...h,cancelSession(){cancelled++;},runSession:async id=>{await new Promise(r=>done=r);a.appendMessage(id,'assistant',[{type:'text',text:'healthy result'}]);}};
   await drainRoutineRuns(runtime);
@@ -237,7 +243,7 @@ test('stalled heartbeat without a competing owner completes normally before hear
 test('stalled heartbeat without a competing owner completes normally after heartbeat [AC:bot-routine-lifecycle#AC-12]',t=>stalledHeartbeat(t,true));
 
 test('transient SQLite busy on heartbeat retries without cancelling ownership [AC:bot-routine-lifecycle#AC-12]',async t=>{
- const {a,b,run}=fixture();let cancelled=0;
+ const {a,b,run}=fixture(t);let cancelled=0;
  t.mock.timers.enable({apis:['setInterval']});
  const lease=RoutineLease.acquire(a,run.id),stop=lease.heartbeat(()=>cancelled++);
  a.db.exec('PRAGMA busy_timeout=0');

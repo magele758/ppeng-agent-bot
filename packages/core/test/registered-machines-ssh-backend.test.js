@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+
 import { SqliteStateStore } from '../dist/storage.js';
 import {
   createRegisteredMachinePort,
@@ -12,13 +12,16 @@ import {
 import { createBuiltinTools } from '../dist/tools/builtin-tools.js';
 import { createToolServices } from '../dist/runtime/tool-services.js';
 import { FactoryService } from '../dist/factory/service.js';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
 /**
  * `ssh` stand-in: logs argv, simulates connection failure for alias "offline",
  * otherwise runs the remote command string through `sh -c` locally (what sshd does).
  */
-function fixture() {
-  const dir = mkdtempSync(join(tmpdir(), 'rm-ssh-'));
+function fixture(t) {
+  let store;
+  t.after(() => { try { store?.db.close(); } catch { /* already closed */ } });
+  const dir = createTempDir(t, 'rm-ssh-');
   const log = join(dir, 'ssh.log');
   const bin = join(dir, 'ssh');
   writeFileSync(
@@ -36,7 +39,7 @@ exec sh -c "$1"
 `
   );
   chmodSync(bin, 0o755);
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+  store = new SqliteStateStore(join(dir, 'state.db'));
   const principal = { userId: 'owner' };
   const backend = createSshRegisteredMachineBackend({ sshBin: bin });
   const port = createRegisteredMachinePort(store, backend);
@@ -60,8 +63,8 @@ function builtin(f) {
   });
 }
 
-test('live SSH backend: register -> list -> shell/read/copy on a reachable host [AC:registered-machine-live-backend#AC-1]', async () => {
-  const f = fixture();
+test('live SSH backend: register -> list -> shell/read/copy on a reachable host [AC:registered-machine-live-backend#AC-1]', async (t) => {
+  const f = fixture(t);
   const tools = Object.fromEntries(
     [...createRegisteredMachineTools(f.store, f.port), ...builtin(f)].map((t) => [t.name, t])
   );
@@ -147,8 +150,8 @@ test('live SSH backend: register -> list -> shell/read/copy on a reachable host 
   }
 });
 
-test('live SSH backend fails closed: offline, no alias, unregistered [AC:registered-machine-live-backend#AC-2]', async () => {
-  const f = fixture();
+test('live SSH backend fails closed: offline, no alias, unregistered [AC:registered-machine-live-backend#AC-2]', async (t) => {
+  const f = fixture(t);
   const marker = join(f.remote, 'ran');
   f.port.register(f.principal, { machineId: 'down', label: 'Down', kind: 'desktop', sshAlias: 'offline' });
   f.port.register(f.principal, { machineId: 'phone', label: 'Phone', kind: 'phone' });
@@ -192,8 +195,8 @@ test('live SSH backend fails closed: offline, no alias, unregistered [AC:registe
   );
 });
 
-test('registered machines never touch Factory settings or transport [AC:registered-machine-live-backend#AC-3]', async () => {
-  const f = fixture();
+test('registered machines never touch Factory settings or transport [AC:registered-machine-live-backend#AC-3]', async (t) => {
+  const f = fixture(t);
   const rooms = { create: () => ({ id: 'r', botIds: ['bot'] }), get: () => ({ id: 'r', botIds: ['bot'] }), addMember() {}, turns: () => [] };
   const factory = new FactoryService({ store: f.store, rooms });
   const before = JSON.stringify(factory.settings(f.principal));
@@ -216,8 +219,8 @@ test('registered machines never touch Factory settings or transport [AC:register
   assert.ok(services.registeredMachines, 'runtime wires the live SSH-backed port');
 });
 
-test('remote ops need approval; hardline, secret paths and escapes are refused before ssh [AC:registered-machine-live-backend#AC-4]', async () => {
-  const f = fixture();
+test('remote ops need approval; hardline, secret paths and escapes are refused before ssh [AC:registered-machine-live-backend#AC-4]', async (t) => {
+  const f = fixture(t);
   f.port.register(f.principal, { machineId: 'desk', label: 'Desk', kind: 'desktop', sshAlias: 'desk-host' });
   const tools = Object.fromEntries(
     [...createRegisteredMachineTools(f.store, f.port), ...builtin(f)].map((t) => [t.name, t])

@@ -16,6 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveBin, sanitizeScriptEnv } from '../spawn-utils.mjs';
+import { attachIsolatedTmp } from '../ci/test-tmpdir.mjs';
 import { resolveCoverageToolchain } from './coverage-toolchain.mjs';
 import {
   DEFAULT_THRESHOLD,
@@ -66,13 +67,13 @@ function run(cmd, cmdArgs, opts) {
   }
 }
 
-function collectNodeCoverage(tmp) {
+function collectNodeCoverage(tmp, env) {
   const dir = path.join(tmp, 'v8');
-  run(resolveBin('pnpm'), ['run', 'test:unit'], { cwd: ROOT, env: { ...process.env, NODE_V8_COVERAGE: dir } });
+  run(resolveBin('pnpm'), ['run', 'test:unit'], { cwd: ROOT, env: { ...env, NODE_V8_COVERAGE: dir } });
   return dir;
 }
 
-function collectVitestCoverage(tmp, cli) {
+function collectVitestCoverage(tmp, cli, env) {
   const dir = path.join(tmp, 'vitest');
   run(
     process.execPath,
@@ -81,7 +82,7 @@ function collectVitestCoverage(tmp, cli) {
       '--coverage.enabled', '--coverage.provider=v8', '--coverage.reporter=json',
       `--coverage.reportsDirectory=${dir}`,
     ],
-    { cwd: path.join(ROOT, 'packages/agent-loop') },
+    { cwd: path.join(ROOT, 'packages/agent-loop'), env },
   );
   return path.join(dir, 'coverage-final.json');
 }
@@ -236,47 +237,88 @@ function main() {
   const relaxations = compareBaselines(baseline, local);
   if (args.threshold > baseline.threshold) relaxations.push('CRAP threshold exceeds base threshold');
   if (relaxations.length) throw new Error(relaxations.join('\n'));
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crap-'));
-  const nodeCov = args.nodeCov ?? collectNodeCoverage(tmp);
-  const vitestCov = args.vitestCov ?? collectVitestCoverage(tmp, toolchain.cli);
-  if (!fs.existsSync(nodeCov)) throw new Error(`node coverage dir not found: ${nodeCov}`);
-  if (!fs.existsSync(vitestCov)) throw new Error(`vitest coverage file not found: ${vitestCov}`);
 
-  const sources = listSourceFiles();
-  const sourceSet = new Set(sources);
-  const covered = nodeCoveredLines(nodeCov, sourceSet);
-  const vitest = JSON.parse(fs.readFileSync(vitestCov, 'utf8'));
-  for (const [file, fileCov] of Object.entries(vitest)) {
-    if (sourceSet.has(file)) addLines(covered, file, coveredLinesFromIstanbul(fileCov));
-  }
-
-  const rows = [];
-  for (const abs of sources) {
-    const rel = path.relative(ROOT, abs).split(path.sep).join('/');
-    const fns = collectFunctions(abs, fs.readFileSync(abs, 'utf8'));
-    rows.push(...scoreFunctions(rel, fns, covered.get(abs)));
-  }
-
-  fs.mkdirSync(args.out, { recursive: true });
-  if (args.update) {
-    const baseline = buildBaseline(rows, args.threshold);
-    fs.writeFileSync(BASELINE_PATH, `${JSON.stringify(baseline, null, 2)}\n`);
-    console.log(`[crap] baseline updated: ${Object.keys(baseline.functions).length} function(s) over ${args.threshold}`);
-  }
-  const result = evaluateGate(rows, baseline, args.threshold);
-  const metadata = {
-    ...toolchain.metadata,
-    generatedAt: new Date().toISOString(),
-    coverageMode: args.nodeCov || args.vitestCov ? 'reused' : 'fresh'
+  // `run()` calls process.exit(2) on a failed suite, which skips `finally`.
+  // The exit hook still deletes the coverage dir (hundreds of MB of V8 JSON).
+  let crapTmp;
+  let isolatedCleanup = () => {};
+  let tempsCleaned = false;
+  const cleanupTemps = () => {
+    if (tempsCleaned) return;
+    tempsCleaned = true;
+    if (crapTmp) {
+      try { fs.rmSync(crapTmp, { recursive: true, force: true }); } catch { /* best-effort */ }
+      crapTmp = undefined;
+    }
+    const finish = isolatedCleanup;
+    isolatedCleanup = () => {};
+    try { finish(); } catch { /* best-effort */ }
   };
-  const md = renderMarkdown(result, rows, args, metadata);
-  fs.writeFileSync(path.join(args.out, 'crap-report.json'), JSON.stringify({ metadata, result, rows }, null, 2));
-  fs.writeFileSync(path.join(args.out, 'crap-summary.md'), md);
-  if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${md}\n`);
-  console.log(md);
-  console.log(`[crap] report: ${path.relative(ROOT, args.out)}/crap-report.json`);
-  fs.rmSync(tmp, { recursive: true, force: true });
-  process.exit(result.pass ? 0 : 1);
+  let signaled = false;
+  const onSignal = (code) => {
+    if (signaled) return;
+    signaled = true;
+    cleanupTemps();
+    process.exit(code);
+  };
+  process.on('exit', cleanupTemps);
+  process.on('SIGINT', () => onSignal(130));
+  process.on('SIGTERM', () => onSignal(143));
+  process.on('SIGHUP', () => onSignal(129));
+
+  let exitCode = 1;
+  try {
+    crapTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crap-'));
+    let childEnv = sanitizeScriptEnv();
+    if (!args.nodeCov || !args.vitestCov) {
+      // Own the signals here so SIGINT also removes `crap-*`, not only ppeng-t-*.
+      const isolated = attachIsolatedTmp(childEnv, { registerSignals: false });
+      isolatedCleanup = typeof isolated.cleanup === 'function' ? isolated.cleanup : () => {};
+      childEnv = isolated.env ?? childEnv;
+    }
+    const nodeCov = args.nodeCov ?? collectNodeCoverage(crapTmp, childEnv);
+    const vitestCov = args.vitestCov ?? collectVitestCoverage(crapTmp, toolchain.cli, childEnv);
+    if (!fs.existsSync(nodeCov)) throw new Error(`node coverage dir not found: ${nodeCov}`);
+    if (!fs.existsSync(vitestCov)) throw new Error(`vitest coverage file not found: ${vitestCov}`);
+
+    const sources = listSourceFiles();
+    const sourceSet = new Set(sources);
+    const covered = nodeCoveredLines(nodeCov, sourceSet);
+    const vitest = JSON.parse(fs.readFileSync(vitestCov, 'utf8'));
+    for (const [file, fileCov] of Object.entries(vitest)) {
+      if (sourceSet.has(file)) addLines(covered, file, coveredLinesFromIstanbul(fileCov));
+    }
+
+    const rows = [];
+    for (const abs of sources) {
+      const rel = path.relative(ROOT, abs).split(path.sep).join('/');
+      const fns = collectFunctions(abs, fs.readFileSync(abs, 'utf8'));
+      rows.push(...scoreFunctions(rel, fns, covered.get(abs)));
+    }
+
+    fs.mkdirSync(args.out, { recursive: true });
+    if (args.update) {
+      const baseline = buildBaseline(rows, args.threshold);
+      fs.writeFileSync(BASELINE_PATH, `${JSON.stringify(baseline, null, 2)}\n`);
+      console.log(`[crap] baseline updated: ${Object.keys(baseline.functions).length} function(s) over ${args.threshold}`);
+    }
+    const result = evaluateGate(rows, baseline, args.threshold);
+    const metadata = {
+      ...toolchain.metadata,
+      generatedAt: new Date().toISOString(),
+      coverageMode: args.nodeCov || args.vitestCov ? 'reused' : 'fresh'
+    };
+    const md = renderMarkdown(result, rows, args, metadata);
+    fs.writeFileSync(path.join(args.out, 'crap-report.json'), JSON.stringify({ metadata, result, rows }, null, 2));
+    fs.writeFileSync(path.join(args.out, 'crap-summary.md'), md);
+    if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${md}\n`);
+    console.log(md);
+    console.log(`[crap] report: ${path.relative(ROOT, args.out)}/crap-report.json`);
+    exitCode = result.pass ? 0 : 1;
+  } finally {
+    cleanupTemps();
+  }
+  process.exit(exitCode);
 }
 
 try {

@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { join } from 'node:path';
 import { RawAgentRuntime } from '../dist/runtime.js';
 import { BotGoalService } from '../dist/bots/goals/service.js';
@@ -15,9 +14,11 @@ import { SwarmStore, createSwarmId, nowIso } from '../dist/swarm/store.js';
 import { TeamDagExecutor } from '../dist/teams/executor.js';
 import { defaultTeamsDagSettings } from '../dist/teams/settings.js';
 
-function runtime(name, completeText) {
-  const root = mkdtempSync(join(tmpdir(), 'goal-conclusion-'));
-  return new RawAgentRuntime({
+function runtime(t, name, completeText) {
+  let rt;
+  t.after(() => rt.destroy());
+  const root = createTempDir(t, 'goal-conclusion-');
+  rt = new RawAgentRuntime({
     repoRoot: root,
     stateDir: join(root, 'state'),
     modelAdapter: {
@@ -37,11 +38,11 @@ function runtime(name, completeText) {
       }
     }
   });
+  return rt;
 }
 
-test('子会话结束后等待指向子会话且能读到结果 [AC:bot-goal-conclusion#AC-1]', async () => {
-  const rt = runtime('goal-child-wait');
-  try {
+test('子会话结束后等待指向子会话且能读到结果 [AC:bot-goal-conclusion#AC-1]', async (t) => {
+  const rt = runtime(t, 'goal-child-wait');
     const bot = rt.createBot({ name: 'Child wait' });
     const parentId = rt.openBot(bot.id).sessionId;
     rt.sendUserMessage(parentId, '修复登录表单');
@@ -124,16 +125,15 @@ test('子会话结束后等待指向子会话且能读到结果 [AC:bot-goal-con
     const settled = service.get(bot.id, goal.id);
     assert.notEqual(settled.status, 'blocked', JSON.stringify({status:settled.status,progress:settled.progress,reason:settled.blockedReason,evidence:settled.evidence}));
     assert.ok(settled.evidence.some((item) => item.includes('Child observed')) || settled.progress.includes(childId));
-  } finally {
-    await rt.destroy();
-  }
 });
 
-test('并发子会话跑完后目标按结果结算而不停在执行中 [AC:bot-goal-conclusion#AC-2]', async () => {
+test('并发子会话跑完后目标按结果结算而不停在执行中 [AC:bot-goal-conclusion#AC-2]', async (t) => {
   let release;
   const held = new Promise((resolve) => { release = resolve; });
-  const root = mkdtempSync(join(tmpdir(), 'goal-fork-'));
-  const rt = new RawAgentRuntime({
+  let rt;
+  t.after(() => rt.destroy());
+  const root = createTempDir(t, 'goal-fork-');
+  rt = new RawAgentRuntime({
     repoRoot: root,
     stateDir: join(root, 'state'),
     modelAdapter: {
@@ -174,13 +174,11 @@ test('并发子会话跑完后目标按结果结算而不停在执行中 [AC:bot
     assert.ok(settled.some((goal) => goal.evidence.some((item) => item.includes('Fork observed')) || goal.progress.includes('Fork observed')));
   } finally {
     release();
-    await rt.destroy();
   }
 });
 
-test('委托结束后只跟对方任务走，对方内部子会话不是原目标执行 [AC:bot-goal-conclusion#AC-3]', async () => {
-  const rt = runtime('goal-delegate', () => JSON.stringify({ intents: [] }));
-  try {
+test('委托结束后只跟对方任务走，对方内部子会话不是原目标执行 [AC:bot-goal-conclusion#AC-3]', async (t) => {
+  const rt = runtime(t, 'goal-delegate', () => JSON.stringify({ intents: [] }));
     const requester = rt.createBot({ name: 'Requester' });
     const target = rt.createBot({ name: 'Target' });
     const parentId = rt.openBot(requester.id).sessionId;
@@ -234,15 +232,13 @@ test('委托结束后只跟对方任务走，对方内部子会话不是原目�
     assert.ok(settled.evidence.some((item) => item.includes('Target reported')) || settled.progress.includes('Target reported'));
     assert.equal(internalSession.parentSessionId, claimed.id);
     assert.ok(!service.executions(requester.id, goal.id).some((item) => item.sessionId === internal.metadata.childSessionId));
-  } finally {
-    await rt.destroy();
-  }
 });
 
-test('成员失败或空群体执行进入失败终态且不误唤醒父目标 [AC:bot-goal-conclusion#AC-4]', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'goal-fanout-'));
-  const sqlite = new SqliteStateStore(join(dir, 'state.db'));
-  try {
+test('成员失败或空群体执行进入失败终态且不误唤醒父目标 [AC:bot-goal-conclusion#AC-4]', async (t) => {
+  let sqlite;
+  t.after(() => sqlite.db.close());
+  const dir = createTempDir(t, 'goal-fanout-');
+  sqlite = new SqliteStateStore(join(dir, 'state.db'));
     const plans = sqlite.teams();
     const sessions = [];
     const wakes = [];
@@ -301,18 +297,13 @@ test('成员失败或空群体执行进入失败终态且不误唤醒父目标 [
     assert.equal(runs.length, 0);
     assert.notEqual(service.get('b', goal.id).status, 'queued');
     assert.equal(wakes.length, 1);
-  } finally {
-    sqlite.db.close();
-    rmSync(dir, { recursive: true, force: true });
-  }
 });
 
-test('完成判官抛错时已完成回合保持待核对而不阻塞 [AC:bot-goal-conclusion#AC-5]', async () => {
-  const rt = runtime('goal-judge', (input) => {
+test('完成判官抛错时已完成回合保持待核对而不阻塞 [AC:bot-goal-conclusion#AC-5]', async (t) => {
+  const rt = runtime(t, 'goal-judge', (input) => {
     if (String(input.system).startsWith('Evaluate')) throw new Error('judge unavailable');
     return JSON.stringify({ intents: [{ kind: 'new_goal', text: 'Calculate two plus two' }] });
   });
-  try {
     const bot = rt.createBot({ name: 'Judge down' });
     const parentId = rt.openBot(bot.id).sessionId;
     rt.sendUserMessage(parentId, 'Calculate two plus two');
@@ -337,7 +328,4 @@ test('完成判官抛错时已完成回合保持待核对而不阻塞 [AC:bot-go
     const accepted = service.control(bot.id, goal.id, 'verify', { accepted: true });
     assert.equal(accepted.status, 'completed');
     assert.ok(accepted.evidence.length > 0);
-  } finally {
-    await rt.destroy();
-  }
 });

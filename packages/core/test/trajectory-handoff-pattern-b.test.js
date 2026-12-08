@@ -5,9 +5,8 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SwarmExecutor } from '../dist/swarm/executor.js';
 import { SwarmStore, createSwarmId, nowIso } from '../dist/swarm/store.js';
 import { SqliteStateStore } from '../dist/storage.js';
@@ -86,10 +85,12 @@ function boundaryFor(run, task, role = 'implementer') {
   };
 }
 
-function openStore() {
-  const dir = mkdtempSync(join(tmpdir(), 'pattern-b-'));
+function openStore(t) {
+  const dir = createTempDir(t, 'pattern-b-');
   const sqlite = new SqliteStateStore(join(dir, 'state.db'));
-  return { store: new SwarmStore(sqlite.db), close: () => sqlite.db.close() };
+  const close = () => { if (sqlite.db.isOpen) sqlite.db.close(); };
+  t.after(close);
+  return { store: new SwarmStore(sqlite.db), close };
 }
 
 function integrationHarness() {
@@ -338,9 +339,9 @@ test('ordinary session auto policy is unchanged by a Pattern B claim', () => {
   assert.equal(stamped.capabilityTiers.enablementSource, 'auto_policy');
 });
 
-test('swarm isolation admits only an enforced independent task and completes through fresh evidence', async () => {
+test('swarm isolation admits only an enforced independent task and completes through fresh evidence', async (t) => {
   clearHostBoundaries();
-  const { store, close } = openStore();
+  const { store, close } = openStore(t);
   const sessions = [];
   const records = { value: null };
   const lifecycles = createMemoryLifecycleStore();
@@ -415,9 +416,9 @@ test('swarm isolation admits only an enforced independent task and completes thr
   clearHostBoundaries();
 });
 
-test('missing enforcement fails closed and non-isolation work stays on the old path', async () => {
+test('missing enforcement fails closed and non-isolation work stays on the old path', async (t) => {
   clearHostBoundaries();
-  const { store, close } = openStore();
+  const { store, close } = openStore(t);
   const sessions = [];
   const executor = new SwarmExecutor({
     store,
@@ -656,8 +657,8 @@ test('flywheel host integration does not replay, overwrite, or accept stale evid
   assert.equal(expired.store.targetVersion('shared'), 'workspace');
 });
 
-test('flywheel integration records survive restart and rollback does not delete them', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'pattern-b-file-'));
+test('flywheel integration records survive restart and rollback does not delete them', (t) => {
+  const dir = createTempDir(t, 'pattern-b-file-');
   const file = join(dir, 'integrations.json');
   const input = flywheelAuth();
   const opened = createFileIntegrationStore(file, { apply() {} }, { targets: { shared: 'workspace' } });
@@ -681,9 +682,9 @@ test('flywheel integration records survive restart and rollback does not delete 
   }), 'expired');
 });
 
-test('flywheel implement execution integrates only through an authorized host seal', async () => {
+test('flywheel implement execution integrates only through an authorized host seal', async (t) => {
   clearHostBoundaries();
-  const { store, close } = openStore();
+  const { store, close } = openStore(t);
   const sessions = [];
   const records = { value: null };
   const lifecycles = createMemoryLifecycleStore();

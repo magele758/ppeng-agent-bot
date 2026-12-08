@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { test, after } from 'node:test';
-import { mkdtempSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { deliverToChannel } from '../dist/channels.js';
 import { handleGatewayHttp } from '../dist/http.js';
 import { deliverChannelText, releaseOutboundDraft } from '../dist/outbound.js';
 import { appendOutboundDraft, readOutboundDrafts, settleOutboundDraft } from '../dist/outbound-drafts.js';
 import { call, cleanupGatewayTemps, fakeRuntime, makeCtx } from './gateway-harness.mjs';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
 after(() => cleanupGatewayTemps());
 
@@ -119,8 +119,8 @@ test('unapproved slack, telegram, and email deliveries do not fetch', async () =
   }
 });
 
-test('human approve sends each channel once, strips fences, and a repeat approve does not double-send', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'gw-out-ch-'));
+test('human approve sends each channel once, strips fences, and a repeat approve does not double-send', async (t) => {
+  const dir = createTempDir(t, 'gw-out-ch-');
   const restoreTg = withEnv('TEST_TELEGRAM_BOT_TOKEN', TELEGRAM_TOKEN);
   const restoreMail = withEnv('TEST_EMAIL_HTTP_TOKEN', EMAIL_TOKEN);
   const spy = installFetch(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
@@ -243,8 +243,8 @@ test('a missing slack token does not fetch', async () => {
   }
 });
 
-test('fence-only slack text is not posted', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'gw-out-fence-'));
+test('fence-only slack text is not posted', async (t) => {
+  const dir = createTempDir(t, 'gw-out-fence-');
   const spy = installFetch(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
   try {
     const draft = await appendOutboundDraft(dir, {

@@ -1,7 +1,6 @@
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import { RawAgentRuntime } from '../dist/runtime.js';
@@ -24,9 +23,11 @@ import { parseSessionMaxTurns, resolveSessionMaxTurns } from '../dist/runtime/se
 import { isMcpToolName, normalizeAllowedToolNames, readPositiveAllowedTools } from '../dist/bots/bot-policy.js';
 import { authorizeToolsForSession, filterToolsForSession, resolveTurnTools } from '../dist/turn/resolve-turn-tools.js';
 
-function tempStore() {
-  const dir = mkdtempSync(join(tmpdir(), 'bot-policy-'));
-  return new SqliteStateStore(join(dir, 'state.db'));
+function tempStore(t) {
+  const dir = createTempDir(t, 'bot-policy-');
+  const store = new SqliteStateStore(join(dir, 'state.db'));
+  t.after(() => { try { store.db.close(); } catch { /* already closed */ } });
+  return store;
 }
 
 function facadeHost(store) {
@@ -99,8 +100,8 @@ async function spawnChild(store, session, opts) {
   return child;
 }
 
-test('bot spawn inherits permissions without copying full scratch [AC:bot-task-permission-inheritance#AC-1] [AC:bot-task-permission-inheritance#AC-2]', async () => {
-  const store = tempStore();
+test('bot spawn inherits permissions without copying full scratch [AC:bot-task-permission-inheritance#AC-1] [AC:bot-task-permission-inheritance#AC-2]', async (t) => {
+  const store = tempStore(t);
   const bypassParent = parentSession(store, {
     canonicalBotChat: true,
     botId: 'researcher',
@@ -129,8 +130,8 @@ test('bot spawn inherits permissions without copying full scratch [AC:bot-task-p
   store.db.close();
 });
 
-test('bot spawn copies scratch only through a caller-supplied key filter', async () => {
-  const store = tempStore();
+test('bot spawn copies scratch only through a caller-supplied key filter', async (t) => {
+  const store = tempStore(t);
   const parent = parentSession(store, {
     canonicalBotChat: true,
     botId: 'researcher',
@@ -144,8 +145,8 @@ test('bot spawn copies scratch only through a caller-supplied key filter', async
   store.db.close();
 });
 
-test('non-bot spawn still inherits bypass and copies scratch', async () => {
-  const store = tempStore();
+test('non-bot spawn still inherits bypass and copies scratch', async (t) => {
+  const store = tempStore(t);
   const parent = parentSession(store, { permissionMode: 'bypass' });
   const child = await spawnChild(store, parent);
   assert.equal(child.metadata.permissionMode, 'bypass');
@@ -153,7 +154,7 @@ test('non-bot spawn still inherits bypass and copies scratch', async () => {
   store.db.close();
 });
 
-test('maxTurns rejects illegal writes and keeps finite choices and fallback [AC:unlimited-execution-steps#AC-2]', () => {
+test('maxTurns rejects illegal writes and keeps finite choices and fallback [AC:unlimited-execution-steps#AC-2]', (t) => {
   for (const bad of [-24, 10, 25, 100, 9999, 'nope', 24.5, true, null, []]) {
     assert.throws(() => parseSessionMaxTurns(bad), ValidationError);
     assert.equal(resolveSessionMaxTurns({ maxTurns: bad }, 24), 24);
@@ -169,8 +170,8 @@ test('maxTurns rejects illegal writes and keeps finite choices and fallback [AC:
   assert.equal(resolveSessionMaxTurns({ maxTurns: 96 }, 7), 96);
 });
 
-test('allowedTools rejects unknown names; empty keeps the full tool set', () => {
-  const store = tempStore();
+test('allowedTools rejects unknown names; empty keeps the full tool set', (t) => {
+  const store = tempStore(t);
   const host = facadeHost(store);
   const bot = createBot(host, { name: 'Tools' });
   const catalog = [{ name: 'read_file' }, { name: 'bash' }];
@@ -220,8 +221,8 @@ test('allowedTools rejects unknown names; empty keeps the full tool set', () => 
   store.db.close();
 });
 
-test('updateBot rejects an illegal maxTurns before writing it', () => {
-  const store = tempStore();
+test('updateBot rejects an illegal maxTurns before writing it', (t) => {
+  const store = tempStore(t);
   const host = facadeHost(store);
   const bot = createBot(host, { name: 'Cap' });
   assert.throws(() => updateBot(host, bot.id, { maxTurns: 12 }), ValidationError);
@@ -256,8 +257,8 @@ async function spawnMate(store, session) {
   return child;
 }
 
-test('bot teammate retains every permission mode without scratch [AC:bot-task-permission-inheritance#AC-3]', async () => {
-  const store = tempStore();
+test('bot teammate retains every permission mode without scratch [AC:bot-task-permission-inheritance#AC-3]', async (t) => {
+  const store = tempStore(t);
   for (const [parentMode, expected] of [
     ['bypass', 'bypass'],
     ['auto', 'auto'],
@@ -276,8 +277,8 @@ test('bot teammate retains every permission mode without scratch [AC:bot-task-pe
   store.db.close();
 });
 
-test('non-bot teammate is unchanged: full scratch copy, no inherited permissionMode', async () => {
-  const store = tempStore();
+test('non-bot teammate is unchanged: full scratch copy, no inherited permissionMode', async (t) => {
+  const store = tempStore(t);
   const parent = parentSession(store, { permissionMode: 'bypass' });
   const child = await spawnMate(store, parent);
   assert.equal(child.metadata.permissionMode, undefined);
@@ -285,8 +286,8 @@ test('non-bot teammate is unchanged: full scratch copy, no inherited permissionM
   store.db.close();
 });
 
-test('openBot keeps bypass / ask / plan on the per-user branch and on an existing canonical chat', () => {
-  const store = tempStore();
+test('openBot keeps bypass / ask / plan on the per-user branch and on an existing canonical chat', (t) => {
+  const store = tempStore(t);
   const host = facadeHost(store);
   for (const mode of ['bypass', 'ask', 'plan']) {
     const bot = createBot(host, { name: `Keep ${mode}` });
@@ -307,8 +308,8 @@ test('openBot keeps bypass / ask / plan on the per-user branch and on an existin
   store.db.close();
 });
 
-test('a recreated canonical chat is auto again, and keeps the saved turn cap and allowlists', () => {
-  const store = tempStore();
+test('a recreated canonical chat is auto again, and keeps the saved turn cap and allowlists', (t) => {
+  const store = tempStore(t);
   const host = facadeHost(store);
   const bot = createBot(host, { name: 'Recreate' });
   const catalog = [{ name: 'bash' }];
@@ -327,8 +328,8 @@ test('a recreated canonical chat is auto again, and keeps the saved turn cap and
   store.db.close();
 });
 
-test('session allowlist still exposes chat attachment tools when this session has sent files [AC:unlimited-file-multiturn-extract#AC-6]', () => {
-  const store = tempStore();
+test('session allowlist still exposes chat attachment tools when this session has sent files [AC:unlimited-file-multiturn-extract#AC-6]', (t) => {
+  const store = tempStore(t);
   const stub = (name) => ({
     name,
     description: name,
@@ -377,8 +378,8 @@ test('session allowlist still exposes chat attachment tools when this session ha
   store.db.close();
 });
 
-test('allowedTools rejects non-array input and non-string entries', () => {
-  const store = tempStore();
+test('allowedTools rejects non-array input and non-string entries', (t) => {
+  const store = tempStore(t);
   const host = facadeHost(store);
   const bot = createBot(host, { name: 'Strict' });
   const catalog = [{ name: 'bash' }];
@@ -409,11 +410,11 @@ const SKILL_B = {
   source: 'workspace'
 };
 
-test('allowedSkills: validated on save, filters the shortlist and search, and gates load_skill', async () => {
+test('allowedSkills: validated on save, filters the shortlist and search, and gates load_skill', async (t) => {
   const saved = process.env.RAW_AGENT_AGENTS_SKILLS;
   process.env.RAW_AGENT_AGENTS_SKILLS = '0';
   try {
-    const store = tempStore();
+    const store = tempStore(t);
     const host = facadeHost(store);
     const bot = createBot(host, { name: 'Skilled' });
     const builder = new PromptBuilder({
@@ -487,7 +488,7 @@ test('allowedSkills: validated on save, filters the shortlist and search, and ga
   }
 });
 
-test('allowedTools warnings name missing required tools; empty and complete lists are silent', () => {
+test('allowedTools warnings name missing required tools; empty and complete lists are silent', (t) => {
   assert.deepEqual(botToolAllowlistWarnings(undefined), []);
   assert.deepEqual(botToolAllowlistWarnings([]), []);
   assert.deepEqual(botToolAllowlistWarnings(['TodoWrite', 'load_skill', 'message_agent', 'bash']), []);
@@ -499,8 +500,8 @@ test('allowedTools warnings name missing required tools; empty and complete list
   ]);
 });
 
-test('a canonical bot chat is a foreground session and is not rewritten once it is cut', () => {
-  const store = tempStore();
+test('a canonical bot chat is a foreground session and is not rewritten once it is cut', (t) => {
+  const store = tempStore(t);
   const host = facadeHost(store);
   const bot = createBot(host, { name: 'Foreground' });
   const session = store.getSession(bot.canonicalSessionId);
@@ -519,15 +520,15 @@ test('a canonical bot chat is a foreground session and is not rewritten once it 
   store.db.close();
 });
 
-test('botPolicyWarnings emits a warning for legacy bypass permission', () => {
+test('botPolicyWarnings emits a warning for legacy bypass permission', (t) => {
   assert.deepEqual(
     botPolicyWarnings({ permissionMode: 'bypass', legacyBotBypass: true }),
     [{ code: 'legacy_bypass_permission' }]
   );
 });
 
-test('botPolicyWarnings is recomputed from stored session metadata, not from the last save', () => {
-  const store = tempStore();
+test('botPolicyWarnings is recomputed from stored session metadata, not from the last save', (t) => {
+  const store = tempStore(t);
   const host = facadeHost(store);
   const bot = createBot(host, { name: 'Warn' });
   const catalog = [{ name: 'read_file' }, { name: 'TodoWrite' }, { name: 'load_skill' }];
@@ -542,8 +543,8 @@ test('botPolicyWarnings is recomputed from stored session metadata, not from the
   store.db.close();
 });
 
-test('allowedTools save accepts MCP names that are not registered yet, but still rejects unknown built-ins', () => {
-  const store = tempStore();
+test('allowedTools save accepts MCP names that are not registered yet, but still rejects unknown built-ins', (t) => {
+  const store = tempStore(t);
   const host = facadeHost(store);
   const bot = createBot(host, { name: 'Mcp' });
   const catalog = [{ name: 'read_file' }];
@@ -569,7 +570,7 @@ test('allowedTools save accepts MCP names that are not registered yet, but still
   store.db.close();
 });
 
-test('stale_allowed_tools lists names that are neither registered, MCP-shaped, nor saved dynamic tools', () => {
+test('stale_allowed_tools lists names that are neither registered, MCP-shaped, nor saved dynamic tools', (t) => {
   const ctx = { registeredToolNames: ['read_file', 'TodoWrite', 'load_skill', 'message_agent'], dynToolNames: ['live_fn'] };
   assert.deepEqual(botToolAllowlistWarnings(['read_file', 'TodoWrite', 'load_skill', 'message_agent', 'live_fn'], ctx), []);
   assert.deepEqual(
@@ -592,7 +593,7 @@ test('stale_allowed_tools lists names that are neither registered, MCP-shaped, n
   assert.deepEqual(botToolAllowlistWarnings([], ctx), []);
 });
 
-test('missing_required_tools flags unverified MCP names but stays a warning with the same tools', () => {
+test('missing_required_tools flags unverified MCP names but stays a warning with the same tools', (t) => {
   const registered = ['TodoWrite', 'mcp_h1_fetch'];
   assert.deepEqual(botToolAllowlistWarnings(['mcp_s0_search', 'mcp_invoke']), [
     {
@@ -619,11 +620,12 @@ test('missing_required_tools flags unverified MCP names but stays a warning with
   ]);
 });
 
-test('runtime.getBotPolicyWarnings drops a dynamic tool from stale once it is registered, and flags it after it is retired', () => {
+test('runtime.getBotPolicyWarnings drops a dynamic tool from stale once it is registered, and flags it after it is retired', (t) => {
   const rt = new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'bot-stale-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'bot-stale-state-'))
+    repoRoot: createTempDir(t, 'bot-stale-repo-'),
+    stateDir: createTempDir(t, 'bot-stale-state-')
   });
+  t.after(() => rt.destroy());
   const bot = rt.createBot({ name: 'Stale' });
   const dyn = tryCreateDynToolStore(rt.store);
   dyn.upsert({
@@ -652,8 +654,8 @@ test('runtime.getBotPolicyWarnings drops a dynamic tool from stale once it is re
   rt.store.db.close();
 });
 
-test('permissionMode round-trips through setPermissionMode on all five tiers and survives openBot', () => {
-  const store = tempStore();
+test('permissionMode round-trips through setPermissionMode on all five tiers and survives openBot', (t) => {
+  const store = tempStore(t);
   const host = facadeHost(store);
   const bot = createBot(host, { name: 'Tiers' });
   for (const mode of ['plan', 'ask', 'acceptEdits', 'auto', 'bypass']) {
@@ -695,8 +697,8 @@ function resolveNames(store, bot, sessionId, { tools, dynTools }) {
   }).turnTools.map((tool) => tool.name);
 }
 
-test('non-empty allowedTools also constrains MCP and PTC dynamic tools; empty keeps everything', () => {
-  const store = tempStore();
+test('non-empty allowedTools also constrains MCP and PTC dynamic tools; empty keeps everything', (t) => {
+  const store = tempStore(t);
   store.setDaemonControl('tool_exposure_settings',{mode:'full',pinnedGroups:{}});
   const host = facadeHost(store);
   const bot = createBot(host, { name: 'Gate' });
@@ -744,8 +746,8 @@ test('non-empty allowedTools also constrains MCP and PTC dynamic tools; empty ke
   store.db.close();
 });
 
-test('message_agent stays canonical-only with an allowlist that lists it, for static and dynamic tools', () => {
-  const store = tempStore();
+test('message_agent stays canonical-only with an allowlist that lists it, for static and dynamic tools', (t) => {
+  const store = tempStore(t);
   const host = facadeHost(store);
   const bot = createBot(host, { name: 'Canon' });
   updateBot(
@@ -773,8 +775,8 @@ test('message_agent stays canonical-only with an allowlist that lists it, for st
 
 const BOT_TOOLS = ['TodoWrite', 'load_skill', 'spawn_subagent', 'spawn_teammate', 'read_file'];
 
-test('bot subagent inherits allowedSkills and allowedTools; a request narrows, an empty intersection keeps the parent list', async () => {
-  const store = tempStore();
+test('bot subagent inherits allowedSkills and allowedTools; a request narrows, an empty intersection keeps the parent list', async (t) => {
+  const store = tempStore(t);
   const parent = parentSession(store, {
     canonicalBotChat: true,
     botId: 'researcher',
@@ -786,21 +788,21 @@ test('bot subagent inherits allowedSkills and allowedTools; a request narrows, a
   assert.deepEqual(plain.metadata.allowedSkills, ['alpha-skill']);
   store.db.close();
 
-  const s2 = tempStore();
+  const s2 = tempStore(t);
   const p2 = parentSession(s2, { botId: 'researcher', allowedTools: BOT_TOOLS });
   const narrowed = await spawnChild(s2, p2, { allowedTools: ['read_file', 'bash'] });
   assert.deepEqual(narrowed.metadata.allowedTools, ['read_file']);
   s2.db.close();
 
-  const s3 = tempStore();
+  const s3 = tempStore(t);
   const p3 = parentSession(s3, { botId: 'researcher', allowedTools: BOT_TOOLS });
   const disjoint = await spawnChild(s3, p3, { allowedTools: ['bash'] });
   assert.deepEqual(disjoint.metadata.allowedTools, BOT_TOOLS);
   s3.db.close();
 });
 
-test('bot subagent intersects with the child agent own allowedTools', async () => {
-  const store = tempStore();
+test('bot subagent intersects with the child agent own allowedTools', async (t) => {
+  const store = tempStore(t);
   const parent = parentSession(store, { botId: 'researcher', allowedTools: BOT_TOOLS });
   store.upsertAgent({
     id: 'general',
@@ -815,28 +817,28 @@ test('bot subagent intersects with the child agent own allowedTools', async () =
   store.db.close();
 });
 
-test('bot parent with no allowlist writes nothing; the request list is kept as before', async () => {
-  const store = tempStore();
+test('bot parent with no allowlist writes nothing; the request list is kept as before', async (t) => {
+  const store = tempStore(t);
   const parent = parentSession(store, { botId: 'researcher', allowedTools: [], allowedSkills: [] });
   const bare = await spawnChild(store, parent);
   assert.ok(!('allowedTools' in bare.metadata));
   assert.ok(!('allowedSkills' in bare.metadata));
   store.db.close();
 
-  const s2 = tempStore();
+  const s2 = tempStore(t);
   const p2 = parentSession(s2, { botId: 'researcher' });
   const asked = await spawnChild(s2, p2, { allowedTools: ['bash'] });
   assert.deepEqual(asked.metadata.allowedTools, ['bash']);
   s2.db.close();
 });
 
-test('non-bot subagent ignores parent allowlists', async () => {
-  const store = tempStore();
+test('non-bot subagent ignores parent allowlists', async (t) => {
+  const store = tempStore(t);
   const parent = parentSession(store, { allowedTools: BOT_TOOLS, allowedSkills: ['alpha-skill'] });
   const child = await spawnChild(store, parent);
   assert.ok(!('allowedTools' in child.metadata));
   assert.ok(!('allowedSkills' in child.metadata));
-  const s2 = tempStore();
+  const s2 = tempStore(t);
   const p2 = parentSession(s2, { allowedTools: BOT_TOOLS });
   const asked = await spawnChild(s2, p2, { allowedTools: ['bash'] });
   assert.deepEqual(asked.metadata.allowedTools, ['bash']);
@@ -844,8 +846,8 @@ test('non-bot subagent ignores parent allowlists', async () => {
   s2.db.close();
 });
 
-test('bot teammate inherits allowedTools and allowedSkills; non-bot teammate does not', async () => {
-  const store = tempStore();
+test('bot teammate inherits allowedTools and allowedSkills; non-bot teammate does not', async (t) => {
+  const store = tempStore(t);
   const parent = parentSession(store, {
     canonicalBotChat: true,
     botId: 'researcher',
@@ -863,7 +865,7 @@ test('bot teammate inherits allowedTools and allowedSkills; non-bot teammate doe
   store.db.close();
 });
 
-test('steering subagent inherits Bot permissions and allowlists [AC:bot-task-permission-inheritance#AC-2]', async () => {
+test('steering subagent inherits Bot permissions and allowlists [AC:bot-task-permission-inheritance#AC-2]', async (t) => {
   const adapter = {
     name: 'idle',
     async runTurn() {
@@ -874,10 +876,11 @@ test('steering subagent inherits Bot permissions and allowlists [AC:bot-task-per
     }
   };
   const rt = new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'bp-steer-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'bp-steer-state-')),
+    repoRoot: createTempDir(t, 'bp-steer-repo-'),
+    stateDir: createTempDir(t, 'bp-steer-state-'),
     modelAdapter: adapter
   });
+  t.after(() => rt.destroy());
   const bot = rt.createBot({ name: 'Steerer' });
   rt.mergeSessionMetadata(bot.canonicalSessionId, {
     permissionMode: 'bypass',
@@ -897,7 +900,7 @@ test('steering subagent inherits Bot permissions and allowlists [AC:bot-task-per
   await settleRuns(rt);
 });
 
-test('normalizeAllowedToolNames rejects a non-array allowlist', () => {
+test('normalizeAllowedToolNames rejects a non-array allowlist', (t) => {
   for (const raw of ['bash', undefined, null, { bash: true }]) {
     assert.throws(
       () => normalizeAllowedToolNames(raw, [{ name: 'bash' }]),
@@ -906,7 +909,7 @@ test('normalizeAllowedToolNames rejects a non-array allowlist', () => {
   }
 });
 
-test('normalizeAllowedToolNames skips blank names and keeps later entries', () => {
+test('normalizeAllowedToolNames skips blank names and keeps later entries', (t) => {
   const names = normalizeAllowedToolNames(['', '   ', ' bash ', 'read_file'], [
     { name: 'bash' },
     { name: 'read_file' }
@@ -914,7 +917,7 @@ test('normalizeAllowedToolNames skips blank names and keeps later entries', () =
   assert.deepEqual(names, ['bash', 'read_file']);
 });
 
-test('every fixed MCP tool name is accepted before it registers', () => {
+test('every fixed MCP tool name is accepted before it registers', (t) => {
   for (const name of ['mcp_invoke', 'mcp_list_resources', 'mcp_read_resource']) {
     assert.equal(isMcpToolName(name), true, name);
     assert.deepEqual(normalizeAllowedToolNames([name], []), [name]);
@@ -922,7 +925,7 @@ test('every fixed MCP tool name is accepted before it registers', () => {
   assert.equal(isMcpToolName('mcp_list'), false);
 });
 
-test('readPositiveAllowedTools trims names and drops blank or non-string entries', () => {
+test('readPositiveAllowedTools trims names and drops blank or non-string entries', (t) => {
   assert.deepEqual(readPositiveAllowedTools({ allowedTools: [' bash ', '', '  ', 7, 'TodoWrite'] }), [
     'bash',
     'TodoWrite'
@@ -934,13 +937,13 @@ test('readPositiveAllowedTools trims names and drops blank or non-string entries
   assert.equal(readPositiveAllowedTools(undefined), undefined);
 });
 
-test('a single-tool policy still reports missing required tools', () => {
+test('a single-tool policy still reports missing required tools', (t) => {
   const warnings = botPolicyWarnings({ allowedTools: ['bash'] });
   assert.equal(warnings.length, 1);
   assert.equal(warnings[0].code, 'missing_required_tools');
 });
 
-test('filterToolsForSession intersects agent and session allowlists; empty lists mean no limit', () => {
+test('filterToolsForSession intersects agent and session allowlists; empty lists mean no limit', (t) => {
   const stub = (name) => ({
     name,
     description: name,
@@ -964,8 +967,8 @@ test('filterToolsForSession intersects agent and session allowlists; empty lists
   assert.deepEqual(names(['bash', 'TodoWrite'], ['read_file', 'bash']), ['bash']);
 });
 
-test('nested Bot subagents preserve scoped tools skills memory and permission [AC:bot-task-permission-inheritance#AC-2] [AC:bot-task-permission-inheritance#AC-5]', async () => {
-  const store = tempStore();
+test('nested Bot subagents preserve scoped tools skills memory and permission [AC:bot-task-permission-inheritance#AC-2] [AC:bot-task-permission-inheritance#AC-5]', async (t) => {
+  const store = tempStore(t);
   try {
     const parent = parentSession(store, { botId: 'researcher', permissionMode: 'bypass', allowedTools: ['read_file'], allowedSkills: ['review'], userId: 'alice' });
     const first = await spawnChild(store, parent);
@@ -981,15 +984,15 @@ test('nested Bot subagents preserve scoped tools skills memory and permission [A
   } finally { store.db.close(); }
 });
 
-test('unlimited execution steps accept explicit zero while keeping finite choices [AC:unlimited-execution-steps#AC-2]', () => {
+test('unlimited execution steps accept explicit zero while keeping finite choices [AC:unlimited-execution-steps#AC-2]', (t) => {
   assert.equal(parseSessionMaxTurns(0), 0);
   assert.equal(parseSessionMaxTurns('0'), 0);
   assert.equal(resolveSessionMaxTurns({ maxTurns: 0 }, 24), 0);
   for (const cap of [24, 48, 96]) assert.equal(resolveSessionMaxTurns({ maxTurns: cap }, 0), cap);
 });
 
-test('new Bot chats default to unlimited and preserve a saved unlimited choice [AC:unlimited-execution-steps#AC-1] [AC:unlimited-execution-steps#AC-2]', () => {
-  const store = tempStore();
+test('new Bot chats default to unlimited and preserve a saved unlimited choice [AC:unlimited-execution-steps#AC-1] [AC:unlimited-execution-steps#AC-2]', (t) => {
+  const store = tempStore(t);
   try {
     const host = facadeHost(store);
     const bot = createBot(host, { name: 'Unlimited' });
@@ -999,14 +1002,14 @@ test('new Bot chats default to unlimited and preserve a saved unlimited choice [
   } finally { store.db.close(); }
 });
 
-test('legacy Bot chats without a saved step limit default to unlimited independently of environment [AC:unlimited-execution-steps#AC-1] [AC:unlimited-execution-steps#AC-2]', () => {
+test('legacy Bot chats without a saved step limit default to unlimited independently of environment [AC:unlimited-execution-steps#AC-1] [AC:unlimited-execution-steps#AC-2]', (t) => {
   assert.equal(resolveSessionMaxTurns({ botId: 'saved-bot' }, 24), 0);
   assert.equal(resolveSessionMaxTurns({ botId: 'saved-bot', maxTurns: 'invalid' }, 24), 0);
   assert.equal(resolveSessionMaxTurns({ botId: 'saved-bot', maxTurns: 24 }, 0), 24);
   assert.equal(resolveSessionMaxTurns({}, 48), 48);
 });
 
-test('room retrieval augments the session allowlist while retaining agent restrictions and ordinary-session isolation', () => {
+test('room retrieval augments the session allowlist while retaining agent restrictions and ordinary-session isolation', (t) => {
   const names=['read_file','bash','room_history_search','room_history_read','room_material_list','room_material_read'];
   const session={id:'room-member',mode:'chat',metadata:{roomId:'room-a',allowedTools:['read_file','room_history_read']}};
   const agent={id:'member',name:'Member',role:'general',instructions:'',capabilities:[]};

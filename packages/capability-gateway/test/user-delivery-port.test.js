@@ -1,17 +1,14 @@
 import assert from 'node:assert/strict';
-import { test, after } from 'node:test';
-import { mkdtempSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createUserDeliveryPort } from '../dist/user-delivery-port.js';
 import { deliverChannelText } from '../dist/outbound.js';
 import { deliverToChannel } from '../dist/channels.js';
-import { cleanupGatewayTemps } from './gateway-harness.mjs';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
-after(() => cleanupGatewayTemps());
-
-test('UserDeliveryPort drafts without posting and confirm approve sends once', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'user-delivery-port-'));
+test('UserDeliveryPort drafts without posting and confirm approve sends once', async (t) => {
+  const dir = createTempDir(t, 'user-delivery-port-');
   const gatewayDir = join(dir, 'gateway');
   const fetched = [];
   const original = globalThis.fetch;
@@ -41,8 +38,8 @@ test('UserDeliveryPort drafts without posting and confirm approve sends once', a
   }
 });
 
-test('deliverChannelText user-facing path goes through UserDeliveryPort draft (no silent post)', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'user-delivery-port-dct-'));
+test('deliverChannelText user-facing path goes through UserDeliveryPort draft (no silent post)', async (t) => {
+  const dir = createTempDir(t, 'user-delivery-port-dct-');
   const gatewayDir = join(dir, 'gateway');
   let calls = 0;
   const original = globalThis.fetch;

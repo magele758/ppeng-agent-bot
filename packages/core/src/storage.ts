@@ -87,6 +87,69 @@ function sqliteTableHasColumn(db: DatabaseSync, table: string, column: string): 
   return cols.some((c) => c.name === column);
 }
 
+/** 64 MiB. Caps the WAL file after a checkpoint so a quiet DB does not keep a huge -wal. */
+const JOURNAL_SIZE_LIMIT_BYTES = 67_108_864;
+const INCREMENTAL_VACUUM_DEFAULT_PAGES = 256;
+const INCREMENTAL_VACUUM_MAX_PAGES = 65_536;
+
+type WalCheckpointStats = {
+  walBusy: number;
+  walLog: number;
+  walCheckpointed: number;
+};
+
+function idleWalCheckpoint(): WalCheckpointStats {
+  return { walBusy: 0, walLog: 0, walCheckpointed: 0 };
+}
+
+function busyWalCheckpoint(): WalCheckpointStats {
+  return { walBusy: -1, walLog: 0, walCheckpointed: 0 };
+}
+
+function numberOrZero(value: number | undefined): number {
+  return value ?? 0;
+}
+
+function walStatsFromRow(
+  row: { busy?: number; log?: number; checkpointed?: number } | undefined
+): WalCheckpointStats {
+  return {
+    walBusy: numberOrZero(row?.busy),
+    walLog: numberOrZero(row?.log),
+    walCheckpointed: numberOrZero(row?.checkpointed),
+  };
+}
+
+/** Finite integer in [1, 65536]. Missing or non-finite values use the default page budget. */
+function clampIncrementalPages(value: number | undefined): number {
+  if (value == null || !Number.isFinite(value)) return INCREMENTAL_VACUUM_DEFAULT_PAGES;
+  const pages = Math.trunc(value);
+  if (pages < 1) return 1;
+  if (pages > INCREMENTAL_VACUUM_MAX_PAGES) return INCREMENTAL_VACUUM_MAX_PAGES;
+  return pages;
+}
+
+function userTableCount(db: DatabaseSync): number {
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name != 'schema_version'`
+    )
+    .get() as { n: number };
+  return row.n;
+}
+
+/**
+ * Version without creating `schema_version`. Creating that table (or switching
+ * to WAL) freezes `auto_vacuum`, so a brand-new file must be classified first.
+ */
+function schemaVersionIfPresent(db: DatabaseSync): number {
+  if (!sqliteTableExists(db, 'schema_version')) return 0;
+  const row = db.prepare(`SELECT MAX(version) AS v FROM schema_version`).get() as
+    | { v: number | null }
+    | undefined;
+  return row?.v ?? 0;
+}
+
 export class SqliteStateStore {
   readonly dbPath: string;
   readonly db: DatabaseSync;
@@ -120,11 +183,15 @@ export class SqliteStateStore {
 
   constructor(dbPath: string) {
     this.dbPath = dbPath;
-    if (!existsSync(dirname(dbPath))) {
+    // `:memory:` must not touch the filesystem. dirname(':memory:') is '.' and existsSync would.
+    if (dbPath !== ':memory:' && !existsSync(dirname(dbPath))) {
       mkdirSync(dirname(dbPath), { recursive: true });
     }
 
     this.db = new DatabaseSync(dbPath);
+    // SessionMemoryBridge creates tables in its constructor. auto_vacuum freezes on that
+    // first CREATE, so a brand-new file has to opt in before any other store touches it.
+    this.enableIncrementalAutoVacuumOnNewFile();
     this.sidechats = new SidechatStore(this.db, dbPath);
     this.memory = new SessionMemoryBridge(this.db);
     this.tasks = new TaskStore(this.db);
@@ -135,7 +202,12 @@ export class SqliteStateStore {
     this.misc = new MiscStore(this.db);
     this.sessions = new SessionStore(this.db, dbPath);
     const closeDb = this.db.close.bind(this.db);
-    this.db.close = () => { this.sessions.releaseWriterLocks(); this.sidechats.releaseWorker(); closeDb(); };
+    this.db.close = () => {
+      this.sessions.releaseWriterLocks();
+      this.sidechats.releaseWorker();
+      this.passiveCheckpointBeforeClose();
+      closeDb();
+    };
     this.inbox = new StepInboxStore(this.db);
     this.imageAssets = new ImageAssetStore(this.db);
     this.attachments = new AttachmentStore(this.db);
@@ -155,6 +227,8 @@ export class SqliteStateStore {
 
   initialize(): void {
     this.assertCompatibleLegacySchema();
+    // Before getCurrentSchemaVersion(): that call creates schema_version and freezes auto_vacuum.
+    this.enableIncrementalAutoVacuumOnNewFile();
     const existingVersion = getCurrentSchemaVersion(this.db);
     if (existingVersion > LATEST_SCHEMA_VERSION) {
       throw new Error(`Database schema v${existingVersion} is newer than supported v${LATEST_SCHEMA_VERSION}; use a compatible release or restore a verified backup. No automatic downgrade is safe.`);
@@ -168,6 +242,7 @@ export class SqliteStateStore {
     //     (avoids the bare `SQLITE_BUSY: database is locked` errors that bite
     //     concurrent test runs).
     //   - foreign_keys=ON: opt-in now so future schemas with FKs are enforced.
+    //   - journal_size_limit=64MiB: truncate leftover WAL pages after checkpoint.
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = NORMAL;
@@ -175,6 +250,7 @@ export class SqliteStateStore {
       PRAGMA mmap_size = 134217728;
       PRAGMA busy_timeout = 5000;
       PRAGMA foreign_keys = ON;
+      PRAGMA journal_size_limit = ${JOURNAL_SIZE_LIMIT_BYTES};
 
       CREATE TABLE IF NOT EXISTS agents (
         id TEXT PRIMARY KEY,
@@ -401,6 +477,56 @@ export class SqliteStateStore {
     applyMigrations(this.db);
     // Same boot, including a reopened v42 file: create auxiliary tables once and warm their memo sets.
     ensureAuxSchemas(this.db);
+  }
+
+  /**
+   * Reclaim free pages and shrink the WAL. `:memory:` and a closed handle are a no-op.
+   * `incremental_vacuum` is a no-op unless the file was created with `auto_vacuum=INCREMENTAL`.
+   */
+  compactStorage(options?: { incrementalPages?: number; truncateWal?: boolean }): WalCheckpointStats {
+    if (this.dbPath === ':memory:' || !this.db.isOpen) return idleWalCheckpoint();
+    const pages = clampIncrementalPages(options?.incrementalPages);
+    this.db.exec(`PRAGMA incremental_vacuum(${pages})`);
+    const mode = options?.truncateWal === false ? 'PASSIVE' : 'TRUNCATE';
+    const stats = this.checkpointWal(mode);
+    this.optimizeStorage();
+    return stats;
+  }
+
+  /** Brand-new file only. An existing table or a non-zero schema version is left untouched. */
+  private enableIncrementalAutoVacuumOnNewFile(): void {
+    if (this.dbPath === ':memory:') return;
+    if (userTableCount(this.db) !== 0) return;
+    if (schemaVersionIfPresent(this.db) !== 0) return;
+    this.db.exec('PRAGMA auto_vacuum = INCREMENTAL;');
+  }
+
+  private passiveCheckpointBeforeClose(): void {
+    if (this.dbPath === ':memory:' || !this.db.isOpen) return;
+    try {
+      this.db.exec('PRAGMA wal_checkpoint(PASSIVE)');
+    } catch {
+      /* ignore locked/readonly/closed */
+    }
+  }
+
+  private checkpointWal(mode: 'PASSIVE' | 'TRUNCATE'): WalCheckpointStats {
+    try {
+      const row = this.db.prepare(`PRAGMA wal_checkpoint(${mode})`).get() as
+        | { busy?: number; log?: number; checkpointed?: number }
+        | undefined;
+      return walStatsFromRow(row);
+    } catch {
+      return busyWalCheckpoint();
+    }
+  }
+
+  private optimizeStorage(): void {
+    try {
+      this.db.exec('PRAGMA optimize');
+    } catch {
+      /* best-effort */
+    }
   }
 
   private ensureSessionMessageIndexes(): void {

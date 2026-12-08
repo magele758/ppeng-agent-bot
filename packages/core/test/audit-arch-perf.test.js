@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SqliteStateStore } from '../dist/storage.js';
 import { assistantTextsFromFold } from '../dist/session/visible-assistant.js';
 import { closeOpenToolWave, TOOL_WAVE_INTERRUPTED_CONTENT } from '../dist/session/tool-wave-close.js';
@@ -10,13 +9,16 @@ import { processToolResults } from '../dist/runtime/tool-loop.js';
 import { runScheduler } from '../dist/runtime/scheduler-host.js';
 import { applyOptionalFoldBudget } from '../dist/turn/prepare-view.js';
 
-function openStore() {
-  const dir = mkdtempSync(join(tmpdir(), 'audit-arch-'));
-  return new SqliteStateStore(join(dir, 'state.db'));
+function openStore(t) {
+  let store;
+  t.after(() => store.db.close());
+  const dir = createTempDir(t, 'audit-arch-');
+  store = new SqliteStateStore(join(dir, 'state.db'));
+  return store;
 }
 
-test('folded assistant text omits a hidden row that listMessages still has', () => {
-  const store = openStore();
+test('folded assistant text omits a hidden row that listMessages still has', (t) => {
+  const store = openStore(t);
   try {
     const session = store.createSession({ title: 'fold', mode: 'chat', agentId: 'general' });
     store.appendMessage(session.id, 'assistant', [{ type: 'text', text: 'keep me' }]);
@@ -28,13 +30,15 @@ test('folded assistant text omits a hidden row that listMessages still has', () 
     assert.ok(store.listMessages(session.id).some((message) => message.parts.some((part) => part.type === 'text' && part.text === 'SECRET_OLD')));
     assert.equal(assistantTextsFromFold(store, session.id, hidden.id).includes('SECRET_OLD'), false);
   } finally {
-    store.db.close();
+    /* store closes in t.after */
   }
 });
 
-test('processToolResults does not duplicate a tool call closed by cancel', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'audit-wave-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+test('processToolResults does not duplicate a tool call closed by cancel', (t) => {
+  let store;
+  t.after(() => store.db.close());
+  const dir = createTempDir(t, 'audit-wave-');
+  store = new SqliteStateStore(join(dir, 'state.db'));
   try {
     const session = store.createSession({ title: 'wave', mode: 'chat', agentId: 'general' });
     store.appendMessage(session.id, 'assistant', [
@@ -72,12 +76,12 @@ test('processToolResults does not duplicate a tool call closed by cancel', () =>
     assert.equal(results.length, 1);
     assert.equal(results[0].content, TOOL_WAVE_INTERRUPTED_CONTENT);
   } finally {
-    store.db.close();
+    /* store closes in t.after */
   }
 });
 
-test('idle background lookup skips foreground sessions and empty mode lists', () => {
-  const store = openStore();
+test('idle background lookup skips foreground sessions and empty mode lists', (t) => {
+  const store = openStore(t);
   try {
     const idle = store.createSession({ title: 'bg', mode: 'task', agentId: 'general', background: true });
     store.createSession({ title: 'fg', mode: 'task', agentId: 'general', background: false });
@@ -89,13 +93,15 @@ test('idle background lookup skips foreground sessions and empty mode lists', ()
     assert.equal(store.hasAssistantOrToolMessage(idle.id), true);
     assert.equal(store.hasAssistantOrToolMessage('missing'), false);
   } finally {
-    store.db.close();
+    /* store closes in t.after */
   }
 });
 
-test('a failing scheduler step does not skip the later steps', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'audit-sched-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+test('a failing scheduler step does not skip the later steps', async (t) => {
+  let store;
+  t.after(() => store.db.close());
+  const dir = createTempDir(t, 'audit-sched-');
+  store = new SqliteStateStore(join(dir, 'state.db'));
   const seen = [];
   const host = {
     store,
@@ -127,12 +133,13 @@ test('a failing scheduler step does not skip the later steps', async () => {
   };
   await runScheduler(host);
   assert.deepEqual(seen, ['orchestration', 'autonomous']);
-  store.db.close();
 });
 
-test('later scheduler steps start before self-heal finishes, and the tick waits for it', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'audit-sched-join-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+test('later scheduler steps start before self-heal finishes, and the tick waits for it', async (t) => {
+  let store;
+  t.after(() => store.db.close());
+  const dir = createTempDir(t, 'audit-sched-join-');
+  store = new SqliteStateStore(join(dir, 'state.db'));
   let releaseHeal = () => {};
   const heal = new Promise((resolve) => {
     releaseHeal = resolve;
@@ -182,7 +189,7 @@ test('later scheduler steps start before self-heal finishes, and the tick waits 
     await task;
     assert.equal(settled, true);
   } finally {
-    store.db.close();
+    /* store closes in t.after */
   }
 });
 

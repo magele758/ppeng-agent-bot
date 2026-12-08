@@ -3,24 +3,25 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SqliteStateStore } from '../dist/storage.js';
 import { RawAgentRuntime } from '../dist/runtime.js';
 import { miscRoutes } from '../../../apps/daemon/dist/routes/misc.js';
 
 const ANON = { isolate: false, labProxy: false, user: null };
 
-function makeStore() {
-  const stateDir = mkdtempSync(join(tmpdir(), 'appr-cite-'));
-  const store = new SqliteStateStore(join(stateDir, 'state.sqlite'));
+function makeStore(t) {
+  let store;
+  t.after(() => store.db.close());
+  const stateDir = createTempDir(t, 'appr-cite-');
+  store = new SqliteStateStore(join(stateDir, 'state.sqlite'));
   const session = store.createSession({ title: 'cite', mode: 'chat', agentId: 'general' });
   return { store, session };
 }
 
-test('a receipt keeps cited ids through approval and a later read [AC:auto-review-authorized-by#AC-1]', () => {
-  const { store, session } = makeStore();
+test('a receipt keeps cited ids through approval and a later read [AC:auto-review-authorized-by#AC-1]', (t) => {
+  const { store, session } = makeStore(t);
   const cols = store.db.prepare(`PRAGMA table_info(approvals)`).all();
   assert.ok(cols.some((col) => col.name === 'authorized_by_json'));
   const created = store.createApproval({
@@ -41,11 +42,10 @@ test('a receipt keeps cited ids through approval and a later read [AC:auto-revie
     'tNuowner',
     'tNsMcard'
   ]);
-  store.db.close();
 });
 
-test('a pending receipt gains a citation without opening a second row [AC:auto-review-authorized-by#AC-1]', () => {
-  const { store, session } = makeStore();
+test('a pending receipt gains a citation without opening a second row [AC:auto-review-authorized-by#AC-1]', (t) => {
+  const { store, session } = makeStore(t);
   const opened = store.createApproval({
     sessionId: session.id,
     toolName: 'mcp_invoke',
@@ -75,11 +75,10 @@ test('a pending receipt gains a citation without opening a second row [AC:auto-r
   assert.equal(again.id, opened.id);
   assert.deepEqual(again.authorizedBy, ['p-parent', 'tNuowner']);
   assert.equal(store.listApprovals().filter((row) => row.idempotencyKey === 'ar:fill').length, 1);
-  store.db.close();
 });
 
-test('a receipt stays without a citation when none was given [AC:auto-review-authorized-by#AC-2]', () => {
-  const { store, session } = makeStore();
+test('a receipt stays without a citation when none was given [AC:auto-review-authorized-by#AC-2]', (t) => {
+  const { store, session } = makeStore(t);
   const created = store.createApproval({
     sessionId: session.id,
     toolName: 'bash',
@@ -93,11 +92,10 @@ test('a receipt stays without a citation when none was given [AC:auto-review-aut
   assert.equal(approved.status, 'approved');
   assert.equal(approved.authorizedBy, undefined);
   assert.equal(Object.hasOwn(approved, 'authorizedBy'), false);
-  store.db.close();
 });
 
-test('a receipt keeps at most four unique stable ids [AC:auto-review-authorized-by#AC-3]', () => {
-  const { store, session } = makeStore();
+test('a receipt keeps at most four unique stable ids [AC:auto-review-authorized-by#AC-3]', (t) => {
+  const { store, session } = makeStore(t);
   const created = store.createApproval({
     sessionId: session.id,
     toolName: 'bash',
@@ -127,13 +125,14 @@ test('a receipt keeps at most four unique stable ids [AC:auto-review-authorized-
   assert.equal(store.getApproval(created.id)?.authorizedBy, undefined);
   store.db.prepare(`UPDATE approvals SET authorized_by_json = ? WHERE id = ?`).run('   ', created.id);
   assert.equal(store.getApproval(created.id)?.authorizedBy, undefined);
-  store.db.close();
 });
 
-test('GET /api/approvals returns the citation and approve keeps it [AC:auto-review-authorized-by#AC-1]', async () => {
-  const runtime = new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'appr-cite-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'appr-cite-http-')),
+test('GET /api/approvals returns the citation and approve keeps it [AC:auto-review-authorized-by#AC-1]', async (t) => {
+  let runtime;
+  t.after(() => runtime.destroy());
+  runtime = new RawAgentRuntime({
+    repoRoot: createTempDir(t, 'appr-cite-repo-'),
+    stateDir: createTempDir(t, 'appr-cite-http-'),
     modelAdapter: {
       name: 'noop',
       async runTurn() {
@@ -200,5 +199,4 @@ test('GET /api/approvals returns the citation and approve keeps it [AC:auto-revi
   });
   assert.equal(approvedBody.approval.status, 'approved');
   assert.deepEqual(approvedBody.approval.authorizedBy, ['tNuowner', 'tNsMcard']);
-  runtime.store.db.close();
 });

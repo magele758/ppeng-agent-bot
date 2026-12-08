@@ -4,9 +4,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import {
   InMemoryParentBudgetLedger,
   applyCoordinatorResumeEvent,
@@ -371,8 +369,8 @@ test('coordinator resume event is complete before a counted executor return', ()
   assert.equal(applied.ok && applied.parentDebitedAgain, false);
 });
 
-test('C15 one expectedOldVersion accepts a single plan revision', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'k3-plan-'));
+test('C15 one expectedOldVersion accepts a single plan revision', async (t) => {
+  const dir = createTempDir(t, 'k3-plan-');
   const next = { version: 1, analysis: 'next', confirmed: true, steps: [{ id: 's1', title: 'step', status: 'pending' }] };
   const [left, right] = await Promise.all([
     commitVersionedPlan(dir, 'shared-plan', { ...next, analysis: 'left' }, { expectedOldVersion: 0, newVersion: 1 }),

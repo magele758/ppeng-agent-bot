@@ -1,8 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import { createBot } from '../dist/bots/index.js';
 import { createChatSession } from '../dist/runtime/session-facade.js';
@@ -11,9 +8,9 @@ import { BotRoomService, ensureBotRoomSchema, readRoomSettings, writeRoomSetting
 const principal = { userId: 'owner', tenantId: 'team' };
 
 /** Bots and a host whose member runs are scripted per bot name. The service is built by the caller so rows can be seeded first. */
-function fixture(names = ['Alpha', 'Beta', 'Gamma']) {
-  const dir = mkdtempSync(join(tmpdir(), 'room-budget-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+function fixture(t, names = ['Alpha', 'Beta', 'Gamma']) {
+  const store = new SqliteStateStore(':memory:');
+  t.after(() => { try { store.db.close(); } catch { /* already closed */ } });
   const facade = { store, runImageRetention: async () => {}, wakeAllAutonomousSessions: () => {}, wakeAgentSessions: () => {} };
   const bots = names.map(name => createBot(facade, { name }));
   for (const bot of bots) store.updateSession(bot.canonicalSessionId, { metadata: { ...store.getSession(bot.canonicalSessionId).metadata, ...principal } });
@@ -63,8 +60,8 @@ function gate() {
   return { wait, open };
 }
 
-test('a new room has no cost budget and no tool-call limit, and an expensive round is not stopped [AC:room-budgets-default-off#AC-1]', async () => {
-  const f = fixture();
+test('a new room has no cost budget and no tool-call limit, and an expensive round is not stopped [AC:room-budgets-default-off#AC-1]', async (t) => {
+  const f = fixture(t);
   const rooms = new BotRoomService(f.host);
   const room = rooms.create(principal, { title: 'Open', botIds: f.ids });
   assert.equal(room.maxCostUsd, 0);
@@ -84,8 +81,8 @@ test('a new room has no cost budget and no tool-call limit, and an expensive rou
   assert.equal(botReplies(f, rooms, room.id).length, 3);
 });
 
-test('rooms that still carry the old default budgets are switched off when the new version starts [AC:room-budgets-default-off#AC-2]', () => {
-  const f = fixture();
+test('rooms that still carry the old default budgets are switched off when the new version starts [AC:room-budgets-default-off#AC-2]', (t) => {
+  const f = fixture(t);
   ensureBotRoomSchema(f.store);
   seedLegacyRoom(f, 'room_flags', { maxToolCalls: 100, toolCapEnabled: true, maxCostUsd: 1, costCapEnabled: true });
   seedLegacyRoom(f, 'room_noflags', { maxToolCalls: 100, maxCostUsd: 1 });
@@ -99,8 +96,8 @@ test('rooms that still carry the old default budgets are switched off when the n
   }
 });
 
-test('budgets that differ from the old default stay as they were [AC:room-budgets-default-off#AC-3]', async () => {
-  const f = fixture();
+test('budgets that differ from the old default stay as they were [AC:room-budgets-default-off#AC-3]', async (t) => {
+  const f = fixture(t);
   ensureBotRoomSchema(f.store);
   seedLegacyRoom(f, 'room_custom', { maxToolCalls: 30, toolCapEnabled: true, maxCostUsd: 2, costCapEnabled: true });
   seedLegacyRoom(f, 'room_mixed', { maxToolCalls: 30, toolCapEnabled: true, maxCostUsd: 1, costCapEnabled: true });
@@ -118,8 +115,8 @@ test('budgets that differ from the old default stay as they were [AC:room-budget
   assert.equal(rooms.turns(principal, 'room_custom')[0].terminationReason, 'cost_budget');
 });
 
-test('a budget someone turns on after the upgrade survives the next start and is enforced [AC:room-budgets-default-off#AC-4]', async () => {
-  const f = fixture();
+test('a budget someone turns on after the upgrade survives the next start and is enforced [AC:room-budgets-default-off#AC-4]', async (t) => {
+  const f = fixture(t);
   ensureBotRoomSchema(f.store);
   seedLegacyRoom(f, 'room_old', { maxToolCalls: 100, toolCapEnabled: true, maxCostUsd: 1, costCapEnabled: true });
   const first = new BotRoomService(f.host);
@@ -136,8 +133,8 @@ test('a budget someone turns on after the upgrade survives the next start and is
   assert.equal(turn.terminationReason, 'cost_budget');
 });
 
-test('the saved default budgets for new rooms start at off and apply to rooms created afterwards [AC:room-budgets-default-off#AC-5]', async () => {
-  const f = fixture();
+test('the saved default budgets for new rooms start at off and apply to rooms created afterwards [AC:room-budgets-default-off#AC-5]', async (t) => {
+  const f = fixture(t);
   const rooms = new BotRoomService(f.host);
   assert.equal(readRoomSettings(f.store).defaultMaxCostUsd, 0);
   assert.equal(readRoomSettings(f.store).defaultMaxToolCalls, 0);
@@ -167,8 +164,8 @@ function threeWayStop(f, alpha) {
   f.scripts.set('Gamma', async api => { api.spend(0.1); await late.wait; if (!api.cancelledNow()) { api.say('reply:Gamma'); api.finish(); } });
 }
 
-test('replies already written when the cost budget stops the round still reach the room [AC:room-budgets-default-off#AC-6]', async () => {
-  const f = fixture();
+test('replies already written when the cost budget stops the round still reach the room [AC:room-budgets-default-off#AC-6]', async (t) => {
+  const f = fixture(t);
   const rooms = new BotRoomService(f.host);
   const room = rooms.create(principal, { title: 'Cost', botIds: f.ids, maxCostUsd: 1 });
   threeWayStop(f, async api => { api.spend(1.2); api.say('reply:Alpha'); await api.modelDone(0); api.finish(); });
@@ -182,8 +179,8 @@ test('replies already written when the cost budget stops the round still reach t
   assert.ok(Math.abs(turn.costUsd - 1.3) < 1e-9, `finished members are both counted, got ${turn.costUsd}`);
 });
 
-test('members still working when the cost budget stops the round are cancelled and post nothing [AC:room-budgets-default-off#AC-7]', async () => {
-  const f = fixture();
+test('members still working when the cost budget stops the round are cancelled and post nothing [AC:room-budgets-default-off#AC-7]', async (t) => {
+  const f = fixture(t);
   const rooms = new BotRoomService(f.host);
   const room = rooms.create(principal, { title: 'Cost', botIds: f.ids, maxCostUsd: 1 });
   threeWayStop(f, async api => { api.spend(1.2); api.say('reply:Alpha'); await api.modelDone(0); api.finish(); });
@@ -198,8 +195,8 @@ test('members still working when the cost budget stops the round are cancelled a
   assert.equal(turn.currentSessionId, undefined);
 });
 
-test('the tool-call limit cancels whoever is still working and keeps the reply that was already written [AC:room-budgets-default-off#AC-8]', async () => {
-  const f = fixture();
+test('the tool-call limit cancels whoever is still working and keeps the reply that was already written [AC:room-budgets-default-off#AC-8]', async (t) => {
+  const f = fixture(t);
   const rooms = new BotRoomService(f.host);
   const room = rooms.create(principal, { title: 'Tools', botIds: f.ids, maxToolCalls: 1 });
   threeWayStop(f, async api => { await api.modelDone(2); if (!api.cancelledNow()) { api.say('reply:Alpha'); api.finish(); } });
