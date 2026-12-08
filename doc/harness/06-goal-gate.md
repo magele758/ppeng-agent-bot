@@ -134,6 +134,39 @@ turn 4: not met, progress=stalled    → close（连续 2 轮无进展）
 
 ---
 
+## 运行中目标控制（Running Goal Control）
+
+主对话忙时，输入框仍只打 `POST /api/sessions/:id/steer`。服务端在 `runtime.enqueueSteer` 之前先走确定性闸门 `runtime.admitHumanSteer`（`packages/core/src/bots/goals/running-control.ts`）。闸门只用已有纯函数分类，不调判官。不新增环境变量，也没有单独开关。分不清的话按普通转向处理（转向可改，误建目标不可逆）。
+
+普通转向原样进入 `enqueueSteer`（立刻出现、最早插入、运行中的工具仍按原规则处理）。目标控制在同一事务里应用到任务栈，不写成 `human-steer:`，不调用 `steerRunningTools`。
+
+### 路由
+
+| 用户在运行中发送 | 结果 |
+|---|---|
+| 显式 `[goal:<id>]` / `[goal:gN]`，目标不是前台，或内容是追加、取消、暂停、恢复、替换 | 目标控制。追加只改被点名的那一件（修订加一） |
+| 显式目标就是前台，去掉前缀后是「回复简短点」这类纯会话话 | 去掉前缀，按普通转向交给前台；不增加修订号 |
+| 指挥官栈指令：点名 `gN` 的取消（cancel）、暂停（pause）、恢复（resume）、替换（replace）、修订（amend）、重排（reorder）、改优先级（reprioritize）、查任务栈（query） | 目标控制。引用不明则澄清，不改任何目标 |
+| 带独立新任务线索（如「另外新建独立任务：整理周报」） | `service.create({ resumeRequested: true })`，调度器另起执行者。前台回合不接手 |
+| 没有独立线索的普通请求、讨论句（「为什么要取消 g2」「不要取消 g2」）、裸「继续」（并非恰好一个暂停或受阻目标）、问进度 | 普通转向。不建目标、不改目标 |
+| 一句里既有控制又有会话话 | 控制走闸门；会话残留再 `enqueueSteer` |
+
+取消、暂停、追加或替换**前台**目标时，只经服务层摘掉绑定（`draining`），不调用 `cancelSession`。主回合不被掐断，收到回执后停止为这件目标开新工具，并简短回复。其他待处理指令照常应用。
+
+### 零串线
+
+| 保证 | 做法 |
+|---|---|
+| 控制原文不进前台回合 | user 消息键为 `goal-control:<id>`，不产生 `human-steer:`，完成证据不收这条 |
+| 模型看见的是协调提示，转写仍是原文 | `coordinatorViewOf` 遮蔽 `goal-control:` |
+| 前台自己的目标指令还在 | `foregroundNotices` 找当前请求时跳过 `goal-control:`（与 `human-steer:` 同级），`goal-execution:` 不会被挤掉 |
+| 不粗暴中止主回合 | 软摘绑，不 `cancelSession`，也不 `blockHumanContinuations` |
+| 重试只生效一次 | 独立 KV `bot.goal-control:<sid>`（不写会被整表回写的 `bot.goal-intake:<sid>`）。同一 `clientRequestId` 重放直接返回上次结果。取消和暂停不因并发上限被拒；新建目标只排队 |
+
+控制回执不进待办账本，因此不会被续跑逻辑再消费一次。
+
+---
+
 ## 验证与限制
 
 测试重点应是：无 `goalCondition` 时不介入、judge 返回非法 JSON 时 fail-open、达到 goal turn 上限时按决策器收尾、ledger metadata 可恢复。完成率和误否决率需要带任务集的 eval，不能从状态机代码推导。
@@ -153,5 +186,8 @@ turn 4: not met, progress=stalled    → close（连续 2 轮无进展）
 | `bots/goals/finish-wake.ts` | 稍后汇报的到期唤醒 |
 | `bots/goals/followup.ts` | 「继续」与进度追问接续旧目标 |
 | `bots/goals/finish-settings.ts` | 上述三项的开关与上限 |
+| `bots/goals/running-control.ts` | 运行中目标控制闸门与应用 |
+| `apps/daemon/src/routes/sessions.ts` | `POST /api/sessions/:id/steer` 进入 `admitHumanSteer` |
+| `apps/web-console/lib/running-goal-control.ts` | 回执文案与用过的目标选择一次性清除 |
 | `types.ts` `ModelAdapter.completeText?` | 判官边 |
 | [16-runtime-governance.md](16-runtime-governance.md) | 与 LoopGuard/Risk 的正交关系 |

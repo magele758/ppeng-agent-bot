@@ -18,7 +18,8 @@ export function goalSettingFieldMax(key: keyof BotGoalSettings): number | undefi
   return key === 'maxConcurrent' ? GOAL_CONCURRENCY_FIELD_MAX : undefined;
 }
 export function goalMessage(text: string, goalId: string | null): string {
-  return goalId && text.trim() && !text.trim().startsWith('/') ? `[goal:${goalId}] ${text}` : text;
+  const trimmed = text.trim();
+  return goalId && trimmed && !trimmed.startsWith('/') && !/^\[goal:/i.test(trimmed) ? `[goal:${goalId}] ${text}` : text;
 }
 const IN_PROGRESS_GOAL_STATUSES = new Set<GoalStatus>(['queued', 'running', 'waiting', 'blocked', 'paused']);
 

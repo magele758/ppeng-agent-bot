@@ -12,6 +12,7 @@ import { childPermissionMode, inheritBotAllowlists, inheritModelOverride } from 
 import { forkOpeningMessage, inheritForkRetrievalMetadata, visibleTaskText } from './fork-inheritance.js';
 import { childSessionTrace } from '../stores/trace-visible.js';
 import { boundForegroundReceiptId, goalScope, settleGoalExecution, type GoalRuntimeHost } from './goals/runtime-host.js';
+import { GOAL_CONTROL_KEY_PREFIX } from './goals/running-control.js';
 
 export interface WorkPiece {
   id: string;
@@ -164,9 +165,16 @@ export function coordinatorNote(childSessionId: string, excerpt: string): string
 
 export function coordinatorViewOf(session: SessionRecord, messages: SessionMessage[]): SessionMessage[] {
   const forks = parseConcurrentForks(session.metadata);
-  if (forks.length === 0) return messages;
+  if (forks.length === 0 && !messages.some(isGoalControlReceipt)) return messages;
   const bySource = new Map(forks.map((fork) => [fork.sourceMessageId, fork]));
   return messages.map((message) => {
+    if (isGoalControlReceipt(message)) {
+      return {
+        ...message,
+        replyTo: undefined,
+        parts: [{ type: 'text', text: '【协调】用户发来一条任务栈指令，已由任务栈处理，见 [goal coordination] 回执。这不是当前目标的新需求，不要据此改变当前工作。' }]
+      };
+    }
     const fork = bySource.get(message.id);
     if (!fork || message.role !== 'user') return message;
     return {
@@ -174,6 +182,10 @@ export function coordinatorViewOf(session: SessionRecord, messages: SessionMessa
       parts: [{ type: 'text', text: coordinatorNote(fork.childSessionId, pieceText(message)) }]
     };
   });
+}
+
+function isGoalControlReceipt(message: SessionMessage): boolean {
+  return message.role === 'user' && message.key?.startsWith(GOAL_CONTROL_KEY_PREFIX) === true;
 }
 
 export interface ConcurrentForkHost {

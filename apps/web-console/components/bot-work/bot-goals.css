@@ -5,7 +5,7 @@
 .bot-goals__list article { border-top: 1px solid var(--border, #ddd); padding: 12px 0; }
 .bot-goals__list header { display: flex; justify-content: space-between; gap: 12px; }
 .bot-goals dl { display: grid; grid-template-columns: minmax(70px, auto) 1fr; gap: 4px 12px; }
-.bot-goals dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.bot-goals dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; max-height: 4.5em; overflow: auto; }
 .bot-goals dt { opacity: .7; }
 .bot-goals ul { padding-left: 18px; margin: 0; }
 .bot-goals label { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

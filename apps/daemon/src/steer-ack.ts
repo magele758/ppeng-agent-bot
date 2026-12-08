@@ -7,7 +7,9 @@
  */
 
 import { steerAckToHttp, type SteerAck } from '@ppeng/agent-core';
-import type { NotSubmittedReason, SessionRecord } from '@ppeng/agent-core';
+import type {
+  HumanSteerAdmission, NotSubmittedReason, RunningGoalControlReceipt, SessionRecord
+} from '@ppeng/agent-core';
 
 export type SteerHttpStatus = 'queued' | 'steered' | 'rejected';
 
@@ -38,4 +40,34 @@ export function steerHttpFromCoreAck(
     item: mapped.item,
     ...(session ? { session } : {})
   };
+}
+
+export interface GoalControlHttpAck {
+  ok: true;
+  status: 'steered';
+  route: 'goal_control';
+  goalControl: RunningGoalControlReceipt;
+  session?: SessionRecord;
+}
+
+export function steerHttpFromGoalControl(
+  receipt: RunningGoalControlReceipt,
+  session?: SessionRecord | null
+): GoalControlHttpAck {
+  return {
+    ok: true,
+    status: 'steered',
+    route: 'goal_control',
+    goalControl: receipt,
+    ...(session ? { session } : {})
+  };
+}
+
+export function steerHttpFromAdmission(
+  admission: HumanSteerAdmission,
+  session?: SessionRecord | null
+): SteerHttpAck | GoalControlHttpAck {
+  return admission.route === 'goal_control'
+    ? steerHttpFromGoalControl(admission.receipt, session)
+    : steerHttpFromCoreAck(admission.ack, session);
 }

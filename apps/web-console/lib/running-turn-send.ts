@@ -2,6 +2,7 @@
  * Running-turn composer policy.
  * Canonical bot chats insert and steer immediately.
  * Ordinary sessions keep the existing ask-before-steer path.
+ * Running goal controls stay on this steer route. The server `admitHumanSteer` gate intercepts them.
  */
 
 export type RunningTurnSendAction = 'steer' | 'ask';

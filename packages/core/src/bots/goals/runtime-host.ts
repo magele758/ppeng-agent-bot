@@ -23,6 +23,7 @@ import { assertWriterClaim, WriterClaimError } from '../../session/writer-claim.
 import { readBotFinishSettings } from './finish-settings.js';
 import { CONTINUE_UNBOUND_INSTRUCTION, FOLLOWUP_JUDGE_PROMPT, followupInstruction, followupKind, isOpenGoal, mayConcernGoal, parseFollowupVerdict, planFollowup, recentOpenGoal, type FollowupKind, type FollowupPlan } from './followup.js';
 import { TURN_LIMIT_REASON } from '../../session/run-outcome.js';
+import { currentGoalExecution } from './current-execution.js';
 
 /** Trace kinds the goal runtime writes. */
 export type GoalTraceKind = 'child_session' | 'goal_eval' | 'goal_intake' | 'finish_check' | 'finish_wake';
@@ -103,6 +104,11 @@ export function resolveSessionBotGoal(store:SqliteStateStore,session:SessionReco
  if(!scope||typeof id!=='string')return undefined;
  return scope.service.get(scope.botId,id);
 }
+export function foregroundGoal(store: SqliteStateStore, session: SessionRecord): BotGoal | undefined {
+ const execution = currentGoalExecution(session, store);
+ if (!execution) return undefined;
+ return resolveSessionBotGoal(store, session);
+}
 export { goalWorkKind };
 export function goalExecutionTask(goal:BotGoal):string {
  const next=goal.nextStep?.trim();
@@ -161,21 +167,54 @@ function intentResult(service:BotGoalService,session:SessionRecord,botId:string,
  if(intent.kind==='new_goal')return {goal:applyNewGoal(service,session,botId,intent,known,receiptId,sourceId)};
  if(!known[receiptId]?.startsWith('goal_'))known[receiptId]=intent.kind;
  if(intent.kind==='chat')return {};
- const resources=intent.kind==='replace_goal'?workspaceResources(session,intent.text):undefined;
- return service.applyIntent(botId,{kind:intent.kind,goalId:intent.goalId,text:intent.text,sourceMessageId:sourceId,sessionId:session.id,resources});
+ return applyGoalStackIntent(service,session,botId,intent,sourceId);
 }
-function announceClarification(host:GoalRuntimeHost,sessionId:string,sourceId:string,result:{duplicate?:boolean;clarification?:boolean}):boolean {
+/** State changes shared by receipt intake and running-turn control. */
+export function applyGoalStackIntent(service: BotGoalService, session: SessionRecord, botId: string, intent: CommanderGoalIntent, sourceId: string): {
+ goal?: BotGoal; goals?: BotGoal[]; clarification?: boolean; duplicate?: boolean;
+} {
+ if (intent.kind === 'reorder') return { goals: service.reorder(botId, intent.ordered) };
+ if (intent.kind === 'reprioritize') return reprioritizeGoal(service, botId, intent.goalId, intent.priority);
+ if (intent.kind === 'clarify') return { clarification: true };
+ if (intent.kind === 'chat') return {};
+ const resources = intent.kind === 'replace_goal' ? workspaceResources(session, intent.text) : undefined;
+ return service.applyIntent(botId, { kind: intent.kind, goalId: intent.goalId, text: intent.text, sourceMessageId: sourceId, sessionId: session.id, resources });
+}
+function reprioritizeGoal(service: BotGoalService, botId: string, goalId: string | undefined, priority: number) {
+ const target = goalId ? service.get(botId, goalId) : undefined;
+ return target ? { goal: service.reprioritize(botId, target.id, priority) } : { clarification: true };
+}
+export function announceClarification(host:GoalRuntimeHost,sessionId:string,sourceId:string,result:{duplicate?:boolean;clarification?:boolean}):boolean {
  if(result.duplicate)return true;
  if(!result.clarification)return false;
  host.store.enqueueSteer(sessionId,'[goal coordination] The latest message has an ambiguous goal reference. Ask which goal is intended; do not modify or cancel any goal.',{role:'system',key:`goal-clarify:${sourceId}`});
  return true;
 }
-function announceQuery(host:GoalRuntimeHost,session:SessionRecord,receiptId:string,goals:BotGoal[]|undefined):void {
+export function announceQuery(host:GoalRuntimeHost,session:SessionRecord,receiptId:string,goals:BotGoal[]|undefined):void {
  host.store.enqueueSteer(session.id,`[goal status] ${JSON.stringify(goals?.map(goal=>({id:goal.id,alias:goalAlias(goal.seq),title:goal.title,status:goal.status,progress:goal.progress,nextStep:goal.nextStep,reason:goal.blockedReason,...(goal.wait&&['self_heal','factory','evolution'].includes(goal.wait.source)?{execution:host.inspectSpecialty?.(session,goal)}:{})})))}`,{role:'system',key:`goal-query:${receiptId}`});
 }
-function acknowledgeStackChange(host:GoalRuntimeHost,sessionId:string,sourceId:string,action:string,goals:BotGoal[]):void {
+const stoppedForegroundStatuses = new Set<BotGoal['status'] | undefined>(['cancelled', 'paused']);
+function foregroundControlNotice(foreground: BotGoal | undefined, changed: BotGoal | undefined): string {
+ if (!foreground) return '';
+ const alias = goalAlias(foreground.seq) ?? foreground.id;
+ if (stoppedForegroundStatuses.has(changed?.status)) {
+  return ` Goal ${alias} (your current goal) was ${changed?.status} by the user. Do not start new tool calls for it; reply with a one-sentence status and stop.`;
+ }
+ if (changed && changed.revision !== foreground.revision) {
+  return ` Goal ${alias} (your current goal) was amended to revision ${changed.revision} and will be continued by the scheduler in a worker. Do not continue it in this turn; acknowledge briefly.`;
+ }
+ return ` Your current goal ${alias} is unchanged; acknowledge briefly and continue it.`;
+}
+export function acknowledgeStackChange(host:GoalRuntimeHost,sessionId:string,sourceId:string,action:string,goals:BotGoal[],foreground?:BotGoal):void {
  const status=goals.map(goal=>({alias:goalAlias(goal.seq),id:goal.id,status:goal.status,revision:goal.revision}));
- host.store.enqueueSteer(sessionId,`[goal coordination] Applied ${action}: ${JSON.stringify(status)}. Acknowledge the change promptly. The scheduler owns further execution; do not repeat this stack operation.`,{role:'system',key:`goal-control-applied:${sourceId}`});
+ const notice = foregroundControlNotice(foreground, goals.find(goal => goal.id === foreground?.id));
+ host.store.enqueueSteer(sessionId,`[goal coordination] Applied ${action}: ${JSON.stringify(status)}. Acknowledge the change promptly. The scheduler owns further execution; do not repeat this stack operation.${notice}`,{role:'system',key:`goal-control-applied:${sourceId}`});
+}
+export function acknowledgeQueuedGoal(host: GoalRuntimeHost, sessionId: string, sourceId: string, goal: BotGoal, foreground?: BotGoal): void {
+ host.store.enqueueSteer(sessionId, `[goal coordination] Queued ${goalAlias(goal.seq) ?? goal.id}. The scheduler owns further execution; do not start the queued goal in this turn.${foregroundControlNotice(foreground, undefined)}`, { role: 'system', key: `goal-control-queued:${sourceId}` });
+}
+export function announceGoalControlRefusal(host: GoalRuntimeHost, sessionId: string, sourceId: string, error: unknown): void {
+ host.store.enqueueSteer(sessionId,`[goal control not applied] ${String(error)}. Explain the current state and available next action; preserve the existing execution and do not create replacement work.`,{role:'system',key:`goal-control-refused:${sourceId}`});
 }
 function announceIntake(host:GoalRuntimeHost,session:SessionRecord,sourceId:string,intent:{kind:string},result:{duplicate?:boolean;clarification?:boolean;goal?:BotGoal;goals?:BotGoal[]},service:BotGoalService):boolean {
  if(announceClarification(host,session.id,sourceId,result))return false;
@@ -190,12 +229,12 @@ function applyIntakeIntent(host:GoalRuntimeHost,session:SessionRecord,service:Bo
  if(intent.kind==='chat')return false;
  try {
   if(intent.kind==='reorder'){
-   acknowledgeStackChange(host,session.id,sourceId,intent.kind,service.reorder(botId,intent.ordered));
+   acknowledgeStackChange(host,session.id,sourceId,intent.kind,applyGoalStackIntent(service,session,botId,intent,sourceId).goals!);
    return true;
   }
   if(intent.kind==='reprioritize'){
-   const target=intent.goalId&&service.get(botId,intent.goalId);
-   if(target){acknowledgeStackChange(host,session.id,sourceId,intent.kind,[service.reprioritize(botId,target.id,intent.priority)]);return true;}
+   const {goal}=applyGoalStackIntent(service,session,botId,intent,sourceId);
+   if(goal){acknowledgeStackChange(host,session.id,sourceId,intent.kind,[goal]);return true;}
    announceClarification(host,session.id,sourceId,{clarification:true});
    return false;
   }
@@ -203,7 +242,7 @@ function applyIntakeIntent(host:GoalRuntimeHost,session:SessionRecord,service:Bo
   return announceIntake(host,session,sourceId,intent,intentResult(service,session,botId,intent,known,receiptId,sourceId),service);
  } catch(error) {
   if(intent.kind==='new_goal')throw error;
-  host.store.enqueueSteer(session.id,`[goal control not applied] ${String(error)}. Explain the current state and available next action; preserve the existing execution and do not create replacement work.`,{role:'system',key:`goal-control-refused:${sourceId}`});
+  announceGoalControlRefusal(host,session.id,sourceId,error);
   return false;
  }
 }
