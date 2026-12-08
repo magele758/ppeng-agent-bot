@@ -1918,6 +1918,7 @@ Bot 主从任务栈与短编号调控
 - `apps/daemon/test/bot-stack-and-default-skills-http.test.ts`
 - `apps/web-console/lib/bot-goals.test.ts`
 - `packages/core/test/bot-commander-task-stack.test.js`
+- `packages/core/test/bot-concurrent-subagents.test.js`
 
 ### bot-completion-reliability
 

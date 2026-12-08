@@ -23,10 +23,34 @@ function modelReply(body) {
   const messages = body.messages ?? [];
   const toolNames = (body.tools ?? []).map((t) => t.function?.name);
   if (!toolNames.length) return { content: 'OK' };
-  if (messages.some((m) => JSON.stringify(m.content).includes('VERIFY_FIRST_DELIVERY'))) {
-    const latest = messages.findLast((m) => m.role === 'user');
-    const hasText = JSON.stringify(latest.content).includes('code=q3d7');
-    const pictures = latest.content.filter((p) => p.image_url?.url === 'data:image/png;base64,' + png);
+  const latestUser = messages.findLast((m) => m.role === 'user');
+  // #591 prepends bot-goal-stack / reference context into the same text part as the
+  // live user speech. Only the speech after the reference marker is the seed body.
+  const liveVerifySeed = (() => {
+    if (!latestUser) return false;
+    const content = latestUser.content;
+    const texts = Array.isArray(content)
+      ? content.filter((part) => typeof part?.text === 'string').map((part) => part.text)
+      : typeof content === 'string'
+        ? [content]
+        : [];
+    const marker = '[End of reference context. The current user message follows.]';
+    return texts.some((t) => {
+      if (t.includes('<runtime_context>') || t.startsWith('[Session attachments')) return false;
+      const idx = t.indexOf(marker);
+      let body = (idx >= 0 ? t.slice(idx + marker.length) : t).trim();
+      body = body.replace(/^\[written [^\]]+\]\s*/m, '').trim();
+      // Without a marker, ignore goal-stack/working-log shells that only echo titles.
+      if (idx < 0 && (t.includes('[bot-goal-stack]') || t.includes('[working log') || t.includes('[goal '))) {
+        return false;
+      }
+      return body === 'VERIFY_FIRST_DELIVERY' || body.startsWith('VERIFY_FIRST_DELIVERY\n');
+    });
+  })();
+  if (liveVerifySeed) {
+    const parts = Array.isArray(latestUser.content) ? latestUser.content : [];
+    const hasText = JSON.stringify(latestUser.content).includes('code=q3d7');
+    const pictures = parts.filter((part) => part.image_url?.url === 'data:image/png;base64,' + png);
     return { content: 'mixed delivery ' + hasText + ' / ' + pictures.length };
   }
   const results = messages.filter((m) => m.role === 'tool');
