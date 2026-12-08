@@ -91,11 +91,18 @@ test('read-only search stays in chat while write, send, research, or acceptance 
     '查询一下最近的 GTM 线索并列出来',
     '推荐几个适合入门的美妆品牌',
     'search 10 beauty brands and list them',
+    'Filter supplier records by country',
     'Search for email templates',
-    'Search for incident alert templates for outages',
+    'Search for invoice and email templates',
+    'Search for incident playbooks and alert templates for outages',
+    'List open incidents and alert history',
     'Search for release notes and weekly update history',
     'Recommend a book on distributed systems',
-    'Recommend a blog post on distributed systems to read this weekend',
+    'Recommend a guide and book on distributed systems',
+    'Recommend an article and post on distributed systems to read this weekend',
+    'Search how to delete a branch',
+    'Find cost saving tips',
+    'Search for email sending limits',
     '帮我搜索配置文件里的常用参数'
   ];
   for (const text of chats) {
@@ -107,10 +114,14 @@ test('read-only search stays in chat while write, send, research, or acceptance 
     '把检索结果导出',
     '调研印尼美妆市场',
     '搜索品牌，验收标准是列出 10 个可核验品牌',
+    'Search for beauty brands; acceptance criteria: list 10 verified brands',
+    'Find suppliers with deliverable: a verified vendor shortlist',
     '帮我搜索并修复登录超时',
     '查找部署脚本然后部署到生产',
     'find the brands and save them',
     '帮我调研并列出竞品',
+    'Research Indonesian beauty brands and list the top 10',
+    'Deep research Indonesian beauty brands and summarize them',
     'deep research these brands and list them',
     '搜索并发邮件给我结果',
     '查一下然后发给张三',
@@ -123,6 +134,11 @@ test('read-only search stays in chat while write, send, research, or acceptance 
     '搜索并分享给同事',
     '搜索并提醒我明天',
     'search recent papers and email me',
+    'Find the latest invoices and could you email them to Alice',
+    'Search for recent outages to email to Alice',
+    'Search the logs before emailing Alice',
+    'Find the report and email',
+    'From the existing check output, return the deployed version and email Alice.',
     'Search and summarize the latest incidents, then email me the summary',
     'Search and summarize the latest incidents, then finally email me the summary',
     'Search and summarize the latest incidents, finally email me the summary',
@@ -131,6 +147,7 @@ test('read-only search stays in chat while write, send, research, or acceptance 
     'List open incidents and post incident summaries to Slack',
     'List findings and post reports to Slack',
     'List findings and post on Slack to notify the team',
+    'List findings and post on Slack',
     'List findings and share in Slack',
     'List open incidents and update status',
     'List open incidents and alert the team',
@@ -138,10 +155,7 @@ test('read-only search stays in chat while write, send, research, or acceptance 
     'Recommend restaurants and book a table',
     'List findings and post to Slack',
     'find the latest build and download it',
-    'list all open incidents and notify the team',
-    // Conservative fail-safe: clauses beginning with an English action verb/noun homograph stay new_goal
-    'Search for incident playbooks and alert templates for outages',
-    'Recommend an article and post on distributed systems to read this weekend'
+    'list all open incidents and notify the team'
   ];
   for (const text of goals) {
     assert.equal(releaseSelfContainedBotWork({ kind: 'new_goal', text }).kind, 'new_goal', text);
@@ -207,7 +221,7 @@ test('progress, turn limit, explicit resume, and non-direct work still continue 
   await tickBotGoals(lateReply.host);
   assert.equal(lateReply.runs.length, 1, 'assistant reply after execution endedAt must not count as this attempt answer');
 
-  // A goal with a stopped deferred child session must still be dispatched
+  // A goal with a newly created unrun deferred child session must still be dispatched
   const deferred = await answeredDirect(t, { source: true });
   deferred.store.createSession({
     title: 'deferred child',
@@ -218,6 +232,29 @@ test('progress, turn limit, explicit resume, and non-direct work still continue 
   });
   await tickBotGoals(deferred.host);
   assert.equal(deferred.runs.length, 1, 'deferred stopped child must not be skipped');
+
+  // A completed child from an earlier attempt must NOT bypass parking a later answered direct turn with no progress
+  const priorChildWorld = open(t);
+  const triggerMsg = priorChildWorld.store.appendMessage(priorChildWorld.parent.id, 'user', [{ type: 'text', text: '处理任务' }]);
+  const priorGoal = priorChildWorld.service.create({ botId: 'b', sessionId: priorChildWorld.parent.id, title: '旧子会话', objective: '处理任务', sourceMessageId: triggerMsg.id });
+  const priorExec = priorChildWorld.service.claim('b', priorGoal.id, { strategy: 'subagent' });
+  const doneChild = priorChildWorld.store.createSession({
+    title: 'completed earlier child',
+    mode: 'subagent',
+    agentId: 'general',
+    parentSessionId: priorChildWorld.parent.id,
+    metadata: { userId: 'owner', botId: 'b', botGoalId: priorGoal.id, botGoalScopeSessionId: priorChildWorld.parent.id, outcome: { kind: 'completed' } }
+  });
+  priorChildWorld.service.updateExecution('b', priorExec.id, { sessionId: doneChild.id });
+  priorChildWorld.service.report('b', priorExec.id, { kind: 'progress', summary: 'earlier child finished', advanced: true });
+  await delay(15);
+  const directExec = priorChildWorld.service.claim('b', priorGoal.id, { strategy: 'direct' });
+  priorChildWorld.service.updateExecution('b', directExec.id, { sessionId: priorChildWorld.parent.id });
+  priorChildWorld.store.appendMessage(priorChildWorld.parent.id, 'assistant', [{ type: 'text', text: '已在主对话直接给出完整回答。' }]);
+  priorChildWorld.service.report('b', directExec.id, { kind: 'progress', summary: 'answered directly without new progress', advanced: false });
+  await tickBotGoals(priorChildWorld.host);
+  assert.deepEqual(priorChildWorld.runs, [], 'completed child from an earlier attempt must not spawn a background continuation');
+  assert.equal(priorChildWorld.service.get('b', priorGoal.id).status, 'blocked');
 
   // Explicit messageStartSeq / messageEndSeq boundaries: seq === messageStartSeq and seq > messageEndSeq do not count,
   // while messageStartSeq < seq <= messageEndSeq does park the goal without bumping revision.

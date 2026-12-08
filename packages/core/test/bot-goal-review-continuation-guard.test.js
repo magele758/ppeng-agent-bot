@@ -56,8 +56,8 @@ function bindDirect(chat, goal) {
   return execution;
 }
 
-function observe(store, sessionId, id, name, content) {
-  store.appendMessage(sessionId, 'assistant', [{ type: 'tool_call', toolCallId: id, name, input: { q: id } }]);
+function observe(store, sessionId, id, name, content, input = { q: id }) {
+  store.appendMessage(sessionId, 'assistant', [{ type: 'tool_call', toolCallId: id, name, input }]);
   store.appendMessage(sessionId, 'tool', [{ type: 'tool_result', toolCallId: id, name, ok: name !== 'web_search' ? true : false, content }]);
 }
 
@@ -94,6 +94,8 @@ test('a steered direct goal stops rewriting when a continuation adds no tool evi
   assert.ok(first.systemMessage.endsWith(ANTI_REPEAT));
 
   observe(chat.store, chat.session.id, 'todo-1', 'TodoWrite', 'saved');
+  // Repeating the exact same failed lookup with a new call ID must also not count as new evidence
+  observe(chat.store, chat.session.id, 'search-1-dup', 'web_search', 'permission denied: channel unavailable', { q: 'search-1' });
   chat.store.appendMessage(chat.session.id, 'assistant', [{ type: 'text', text: '目录渠道没有权限。已有短名单再写一遍：甲、乙、丙。' }]);
   const second = await reviewDirectGoalBeforeEnd(chat.host, chat.session.id);
   assert.deepEqual(second, { met: true });
@@ -125,17 +127,15 @@ test('new tool evidence still stops once continuations reach the saved cap [AC:b
   assert.deepEqual(decisions.map((item) => item.decision), ['continue', 'continuation_cap']);
   assert.equal(decisions[1].continuations, 1);
 
-  // A brand-new owner steer resets the per-steer counter and gets one fresh continuation
+  // Even a new owner instruction cannot exceed the saved per-execution maxContinuations cap
   chat.store.appendMessage(chat.session.id, 'user', [{ type: 'text', text: '请改查官网目录' }], { key: 'human-steer:steer-2' });
-  const third = await reviewDirectGoalBeforeEnd(chat.host, chat.session.id);
-  assert.equal(third.action, 'continue');
   observe(chat.store, chat.session.id, 'search-3', 'web_search', 'official dir missing');
   chat.store.appendMessage(chat.session.id, 'assistant', [{ type: 'text', text: '官网目录仍不可用。' }]);
-  const fourth = await reviewDirectGoalBeforeEnd(chat.host, chat.session.id);
-  assert.deepEqual(fourth, { met: true });
-  assert.deepEqual(beforeEndDecisions(chat).map((item) => item.decision), ['continue', 'continuation_cap', 'continue', 'continuation_cap']);
+  const third = await reviewDirectGoalBeforeEnd(chat.host, chat.session.id);
+  assert.deepEqual(third, { met: true });
+  assert.deepEqual(beforeEndDecisions(chat).map((item) => item.decision), ['continue', 'continuation_cap', 'continuation_cap']);
 
-  // Multiple steers still hit the total cap (maxCont + instructions) even when a brand-new steer arrives
+  // Higher saved maxContinuations (2) allows up to 2 continuations with new evidence or new steer, then caps on the 3rd
   const capped = openChat(t, progressJudge);
   writeBotFinishSettings(capped.store, { maxContinuations: 2 });
   const cappedGoal = goalIn(capped, 'queued', '逐条核对公开目录');
@@ -144,21 +144,11 @@ test('new tool evidence still stops once continuations reach the saved cap [AC:b
   observe(capped.store, capped.session.id, 'c-1', 'web_search', 'miss 1');
   capped.store.appendMessage(capped.session.id, 'assistant', [{ type: 'text', text: '缺 1' }]);
   assert.equal((await reviewDirectGoalBeforeEnd(capped.host, capped.session.id)).action, 'continue');
-  observe(capped.store, capped.session.id, 'c-2', 'web_search', 'miss 2');
+  capped.store.appendMessage(capped.session.id, 'user', [{ type: 'text', text: '补来源 2' }], { key: 'human-steer:s2' });
   capped.store.appendMessage(capped.session.id, 'assistant', [{ type: 'text', text: '缺 2' }]);
   assert.equal((await reviewDirectGoalBeforeEnd(capped.host, capped.session.id)).action, 'continue');
-  capped.store.appendMessage(capped.session.id, 'user', [{ type: 'text', text: '补来源 2' }], { key: 'human-steer:s2' });
   observe(capped.store, capped.session.id, 'c-3', 'web_search', 'miss 3');
   capped.store.appendMessage(capped.session.id, 'assistant', [{ type: 'text', text: '缺 3' }]);
-  assert.equal((await reviewDirectGoalBeforeEnd(capped.host, capped.session.id)).action, 'continue');
-  observe(capped.store, capped.session.id, 'c-4', 'web_search', 'miss 4');
-  capped.store.appendMessage(capped.session.id, 'assistant', [{ type: 'text', text: '缺 4' }]);
-  assert.equal((await reviewDirectGoalBeforeEnd(capped.host, capped.session.id)).action, 'continue');
-  // continuations=4; lowering maxContinuations to 1 and adding steer #3 makes maxCont+instructions = 1+3 = 4 <= 4
-  writeBotFinishSettings(capped.store, { maxContinuations: 1 });
-  capped.store.appendMessage(capped.session.id, 'user', [{ type: 'text', text: '补来源 3' }], { key: 'human-steer:s3' });
-  observe(capped.store, capped.session.id, 'c-5', 'web_search', 'miss 5');
-  capped.store.appendMessage(capped.session.id, 'assistant', [{ type: 'text', text: '缺 5' }]);
   assert.deepEqual(await reviewDirectGoalBeforeEnd(capped.host, capped.session.id), { met: true });
   assert.equal(beforeEndDecisions(capped).at(-1).decision, 'continuation_cap');
 
@@ -272,9 +262,11 @@ test('a later topic keeps an old open goal from being resumed or replaced by a b
   const oldGoal = goalIn(batched, 'blocked', '修复支付超时');
   const topicMsg = batched.store.appendMessage(batched.session.id, 'user', [{ type: 'text', text: '什么是事件循环？' }]);
   requestHumanRun(batched.store, batched.session.id);
-  // Force exact timestamp equality between goal.updatedAt and topicMsg.createdAt to cover same-millisecond deterministically
+  // Force exact timestamp equality between goal.createdAt/updatedAt and topicMsg.createdAt to cover same-millisecond deterministically
   const snap = batched.store.getDaemonControl(`bot_goals:${BOT}`);
-  snap.goals.find((g) => g.id === oldGoal.id).updatedAt = topicMsg.createdAt;
+  const row = snap.goals.find((g) => g.id === oldGoal.id);
+  row.createdAt = topicMsg.createdAt;
+  row.updatedAt = topicMsg.createdAt;
   batched.store.setDaemonControl(`bot_goals:${BOT}`, snap);
   batched.store.appendMessage(batched.session.id, 'user', [{ type: 'text', text: '继续' }]);
   requestHumanRun(batched.store, batched.session.id);
@@ -282,4 +274,23 @@ test('a later topic keeps an old open goal from being resumed or replaced by a b
   assert.deepEqual(readGoalAttachments(batched.store, batched.session.id), {}, 'same-batch new topic at goal.updatedAt must block old goal attach');
   assert.equal(batched.service.list(BOT).length, 1);
   assert.equal(batched.service.get(BOT, oldGoal.id).status, 'blocked');
+
+  // An older worker later reporting a blocker (advancing goal.updatedAt past the topic switch) must not erase the topic switch
+  const lateWorker = openChat(t, async () => JSON.stringify({ related: true, reason: 'should not be called' }));
+  await lateWorker.say('修复订单支付超时并保存报告');
+  const [workerGoal] = lateWorker.service.list(BOT);
+  assert.ok(workerGoal);
+  const workerExec = lateWorker.service.claim(BOT, workerGoal.id, { strategy: 'subagent' });
+  lateWorker.store.setDaemonControl(`session.humanContinuation:${lateWorker.session.id}`, { pending: [] });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  await lateWorker.say('什么是闭包？');
+  lateWorker.store.appendMessage(lateWorker.session.id, 'assistant', [{ type: 'text', text: '闭包是函数与其词法环境的组合。' }]);
+  lateWorker.store.setDaemonControl(`session.humanContinuation:${lateWorker.session.id}`, { pending: [] });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  lateWorker.service.report(BOT, workerExec.id, { kind: 'blocked', summary: '上游凭证过期', evidence: ['401'], nextStep: '重新授权' });
+  assert.equal(lateWorker.service.get(BOT, workerGoal.id).status, 'blocked');
+  await lateWorker.say('继续');
+  assert.deepEqual(readGoalAttachments(lateWorker.store, lateWorker.session.id), {}, 'late worker report advancing updatedAt must not bypass topic switch');
+  assert.equal(lateWorker.service.get(BOT, workerGoal.id).status, 'blocked');
+  assert.equal(lateWorker.service.list(BOT).length, 1);
 });

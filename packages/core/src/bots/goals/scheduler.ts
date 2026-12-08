@@ -711,14 +711,39 @@ function wakeExternalResult(
   ...waitEvidence(host, parent, goal, status, executions),
  });
 }
-function hasDeferredContinuation(host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal): boolean {
+function endedChildSessionIds(executions: readonly GoalExecution[] | undefined, parentId: string): Set<string> {
+ const ids = new Set<string>();
+ for (const exec of executions ?? []) {
+  if (exec.status === 'running') continue;
+  if (exec.sessionId && exec.sessionId !== parentId) ids.add(exec.sessionId);
+  const ref = childRunRef(exec, parentId);
+  if (ref) ids.add(ref);
+ }
+ return ids;
+}
+function hasDeferredContinuation(
+ host: GoalRuntimeHost,
+ parent: SessionRecord,
+ goal: BotGoal,
+ executions?: readonly GoalExecution[],
+ afterTs?: string
+): boolean {
  const children = host.store.db.prepare(`
    SELECT id FROM sessions WHERE parent_session_id = ?
      AND CASE WHEN json_valid(metadata_json) THEN
        json_extract(metadata_json, '$.botGoalId') = ? AND json_extract(metadata_json, '$.botGoalScopeSessionId') = ?
      END
  `).all(parent.id, goal.id, parent.id);
- return children.some(child => !host.isRunning(String(child.id)));
+ const finished = endedChildSessionIds(executions, parent.id);
+ const minTime = afterTs ? Date.parse(afterTs) : Number.NaN;
+ return children.some(row => {
+  const id = String(row.id);
+  if (host.isRunning(id) || finished.has(id)) return false;
+  const session = host.store.getSession(id);
+  if (!session || childEnded(session)) return false;
+  if (Number.isFinite(minTime) && Date.parse(session.createdAt) < minTime) return false;
+  return true;
+ });
 }
 function skipFreshQueued(host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal): boolean {
  if (!(goal.attempts === 0 && goal.sourceMessageId)) return false;
@@ -776,11 +801,12 @@ const ANSWERED_NO_PROGRESS_REASON = 'Direct turn already answered without new pr
 /** A finished direct answer with no new progress stops queueing background work and waits for the user to continue. */
 function parkAnsweredNoProgressDirect(host: GoalRuntimeHost, parent: SessionRecord, service: GoalService, botId: string, goal: BotGoal): boolean {
  if (!stalledAnsweredDirect(goal)) return false;
- const latest = service.executions(botId, goal.id).at(-1);
+ const executions = service.executions(botId, goal.id);
+ const latest = executions.at(-1);
  if (!finishedDirectOnParent(latest, parent, goal)) return false;
  const messages = host.store.foldMessages(parent.id);
  if (turnLimitContinuationQueued(messages, goal) || !assistantDeliveredAfter(messages, goal, latest)) return false;
- if (hasDeferredContinuation(host, parent, goal)) return false;
+ if (hasDeferredContinuation(host, parent, goal, executions, latest.startedAt)) return false;
  service.block(botId, goal.id, ANSWERED_NO_PROGRESS_REASON);
  return true;
 }

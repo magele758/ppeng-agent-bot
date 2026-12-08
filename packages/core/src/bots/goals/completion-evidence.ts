@@ -118,9 +118,14 @@ export function isCompletionBookkeepingTool(name: string): boolean {
   return bookkeeping.has(name);
 }
 
-/** Count non-bookkeeping tool observations before the 23.5k evidence packet truncation. */
+/** Count distinct non-bookkeeping tool observations before the 23.5k evidence packet truncation. */
 export function countNonBookkeepingObservations(messages: readonly GoalEvidenceMessage[]): number {
-  return observationsFrom(messages).filter(item => !bookkeeping.has(item.name)).length;
+  const seen = new Set<string>();
+  for (const item of observationsFrom(messages)) {
+    if (bookkeeping.has(item.name)) continue;
+    seen.add(JSON.stringify([item.name, item.input, item.ok, item.content]));
+  }
+  return seen.size;
 }
 
 export function completionReport(raw: unknown, packet: CompletionEvidence, goal: BotGoal): GoalReport {

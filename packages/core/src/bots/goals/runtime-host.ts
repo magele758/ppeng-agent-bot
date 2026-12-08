@@ -206,15 +206,38 @@ function beforeCurrentReceipt(message:ReceiptMessage,current:ReceiptMessage|unde
  if(message.seq!==undefined&&current.seq!==undefined)return message.seq<current.seq;
  return !pending.has(message.id)&&message.createdAt<=current.createdAt;
 }
-function afterGoalMove(message:ReceiptMessage,goal:Pick<BotGoal,'updatedAt'|'sourceMessageId'>,pending:Set<string>):boolean {
- if(message.id===goal.sourceMessageId)return false;
- if(message.createdAt>goal.updatedAt)return true;
- return message.createdAt===goal.updatedAt&&pending.has(message.id);
+function isGoalHumanMessage(message:ReceiptMessage,goal:Pick<BotGoal,'id'|'sourceMessageId'>,known:Record<string,string>):boolean {
+ if(message.role!=='user'||message.key)return false;
+ if(message.id===goal.sourceMessageId)return true;
+ const mapped=known[message.id];
+ if(mapped===goal.id||mapped===`attach:${goal.id}`)return true;
+ return receiptText(message).includes(`[goal:${goal.id}]`);
 }
-/** Another human message since the goal last moved means a bare follow-up may be about that instead. */
-function humanSpokeSince(messages:Iterable<ReceiptMessage>,goal:Pick<BotGoal,'updatedAt'|'sourceMessageId'>,pending:Set<string>,current?:ReceiptMessage):boolean {
+function goalHumanAnchor(messages:Iterable<ReceiptMessage>,goal:Pick<BotGoal,'id'|'sourceMessageId'>,known:Record<string,string>,pending:Set<string>,current?:ReceiptMessage):ReceiptMessage|undefined {
+ let anchor:ReceiptMessage|undefined;
  for(const message of messages){
-  if(message.role!=='user'||message.key||!afterGoalMove(message,goal,pending)||!beforeCurrentReceipt(message,current,pending))continue;
+  if(!beforeCurrentReceipt(message,current,pending)||!isGoalHumanMessage(message,goal,known))continue;
+  if(!anchor||((message.seq!==undefined&&anchor.seq!==undefined)?message.seq>anchor.seq:message.createdAt>=anchor.createdAt))anchor=message;
+ }
+ return anchor;
+}
+function afterGoalAnchor(message:ReceiptMessage,goal:Pick<BotGoal,'createdAt'|'sourceMessageId'>,anchor:ReceiptMessage|undefined,pending:Set<string>):boolean {
+ if(message.id===goal.sourceMessageId)return false;
+ if(anchor){
+  if(message.id===anchor.id)return false;
+  if(message.seq!==undefined&&anchor.seq!==undefined)return message.seq>anchor.seq;
+  return message.createdAt>anchor.createdAt||(message.createdAt===anchor.createdAt&&pending.has(message.id));
+ }
+ if(message.createdAt>goal.createdAt)return true;
+ return message.createdAt===goal.createdAt&&pending.has(message.id);
+}
+/** Another human message since the user's last interaction with this goal means a bare follow-up may be about that instead. */
+function humanSpokeSince(messages:Iterable<ReceiptMessage>,goal:Pick<BotGoal,'id'|'createdAt'|'updatedAt'|'sourceMessageId'>,known:Record<string,string>,pending:Set<string>,current?:ReceiptMessage):boolean {
+ const list=Array.from(messages);
+ const anchor=goalHumanAnchor(list,goal,known,pending,current);
+ for(const message of list){
+  if(message.role!=='user'||message.key||!afterGoalAnchor(message,goal,anchor,pending)||!beforeCurrentReceipt(message,current,pending))continue;
+  if(isGoalHumanMessage(message,goal,known))continue;
   if(!followupKind(receiptText(message)))return true;
  }
  return false;
@@ -236,13 +259,13 @@ async function confirmedAboutGoal(host:GoalRuntimeHost,session:SessionRecord,tex
   return parseFollowupVerdict(output);
  }catch{return false;}
 }
-interface FollowupContext { host:GoalRuntimeHost; session:SessionRecord; goals:BotGoal[]; messages:Map<string,ReceiptMessage>; pending:Set<string> }
+interface FollowupContext { host:GoalRuntimeHost; session:SessionRecord; goals:BotGoal[]; messages:Map<string,ReceiptMessage>; known:Record<string,string>; pending:Set<string> }
 async function followupFor(ctx:FollowupContext,text:string,current?:ReceiptMessage):Promise<{plan?:FollowupPlan;continueUnbound?:boolean}> {
  const settings=readBotFinishSettings(ctx.host.store);
  if(!settings.followupAttachEnabled||/^\s*\[goal:/.test(text))return {};
  const kind=followupKind(text);
  const goal=recentOpenGoal(ctx.goals,Date.now(),settings.followupWindowHours*3_600_000);
- const spokeSince=goal?humanSpokeSince(ctx.messages.values(),goal,ctx.pending,current):false;
+ const spokeSince=goal?humanSpokeSince(ctx.messages.values(),goal,ctx.known,ctx.pending,current):false;
  if(kind&&goal&&!spokeSince)return {plan:planFollowup(kind,goal)};
  if(kind==='continue'&&(!goal||spokeSince||ctx.goals.filter(isOpenGoal).length!==1))return {continueUnbound:true};
  if(!kind&&goal&&!spokeSince&&mayConcernGoal(text)&&await confirmedAboutGoal(ctx.host,ctx.session,text,goal))return {plan:planFollowup('about_goal',goal)};
@@ -318,7 +341,7 @@ async function ingestPending(host:GoalRuntimeHost,session:SessionRecord,scope:{b
  const messages=new Map(host.store.foldMessages(session.id).map(message=>[message.id,message]));
  const known=host.store.getDaemonControl<Record<string,string>>(`bot.goal-intake:${session.id}`)??{};
  const pendingIds=new Set(pending.map(receipt=>receipt.id));
- const ctx:FollowupContext={host,session,goals:scope.service.list(scope.botId),messages,pending:pendingIds};
+ const ctx:FollowupContext={host,session,goals:scope.service.list(scope.botId),messages,known,pending:pendingIds};
  const classified:ClassifiedReceipt[]=[];
  for(const receipt of pending){
   const item=await classifyReceipt(ctx,scope.service,scope.botId,known,receipt);
@@ -573,7 +596,7 @@ async function verifyCompletion(host:GoalRuntimeHost,goal:BotGoal,tail:ReturnTyp
   return kept;
  }
 }
-type CompletionReview = { executionId:string; revision:number; fingerprint?:string; report?:GoalReport; continuations?:number; continuationsSinceSteer?:number; observationsAtPushback?:number; instructionsAtPushback?:number };
+type CompletionReview = { executionId:string; revision:number; fingerprint?:string; report?:GoalReport; continuations?:number; observationsAtPushback?:number; instructionsAtPushback?:number };
 type BeforeEndDecision = 'continue' | 'turn_limit' | 'no_progress' | 'continuation_cap';
 // Verified reports are process-local, never accepted from caller-editable metadata.
 const completionReviews = new WeakMap<SqliteStateStore,Map<string,CompletionReview>>();
@@ -601,11 +624,11 @@ function staleDirectReview(prior:CompletionReview|undefined,executionId:string,r
 }
 function forgetStaleReport(cache:Map<string,CompletionReview>,sessionId:string,prior:CompletionReview,fingerprint:string):void {
  if(prior.fingerprint===fingerprint)return;
- cache.set(sessionId,{executionId:prior.executionId,revision:prior.revision,continuations:prior.continuations,continuationsSinceSteer:prior.continuationsSinceSteer,observationsAtPushback:prior.observationsAtPushback,instructionsAtPushback:prior.instructionsAtPushback});
+ cache.set(sessionId,{executionId:prior.executionId,revision:prior.revision,continuations:prior.continuations,observationsAtPushback:prior.observationsAtPushback,instructionsAtPushback:prior.instructionsAtPushback});
 }
 function rememberedReview(prior:CompletionReview|undefined,executionId:string,revision:number):CompletionReview {
  if(!sameExecutionReview(prior,executionId,revision))return {executionId,revision};
- return {executionId,revision,continuations:prior.continuations,continuationsSinceSteer:prior.continuationsSinceSteer,observationsAtPushback:prior.observationsAtPushback,instructionsAtPushback:prior.instructionsAtPushback};
+ return {executionId,revision,continuations:prior.continuations,observationsAtPushback:prior.observationsAtPushback,instructionsAtPushback:prior.instructionsAtPushback};
 }
 function tryPacket(host:GoalRuntimeHost,goal:BotGoal,assistant:string):{packet:CompletionEvidence;fingerprint:string;observed:number}|undefined {
  try{
@@ -626,22 +649,18 @@ function remainingStep(report:GoalReport):string|undefined {
 function noProgressBrake(prior:CompletionReview|undefined,packet:CompletionEvidence,observed:number):boolean {
  return packet.userInstructions.length<=(prior?.instructionsAtPushback??0)&&observed<=(prior?.observationsAtPushback??0);
 }
-function continuationCapBrake(host:GoalRuntimeHost,prior:CompletionReview|undefined,instructions:number):boolean {
+function continuationCapBrake(host:GoalRuntimeHost,prior:CompletionReview|undefined):boolean {
  const maxCont=Math.max(1,readBotFinishSettings(host.store).maxContinuations);
- const steered=instructions>(prior?.instructionsAtPushback??0);
- const sinceSteer=!steered&&(prior?.continuationsSinceSteer??0)>=maxCont;
- const total=(prior?.continuations??0)>=maxCont+instructions;
- return sinceSteer||total;
+ return (prior?.continuations??0)>=maxCont;
 }
 function continuationBrake(host:GoalRuntimeHost,prior:CompletionReview|undefined,packet:CompletionEvidence,observed:number):'no_progress'|'continuation_cap'|undefined {
  if((prior?.continuations??0)<1)return undefined;
+ if(continuationCapBrake(host,prior))return 'continuation_cap';
  if(noProgressBrake(prior,packet,observed))return 'no_progress';
- if(continuationCapBrake(host,prior,packet.userInstructions.length))return 'continuation_cap';
  return undefined;
 }
-function pushedReview(prior:CompletionReview|undefined,packet:CompletionEvidence,observed:number):Pick<CompletionReview,'continuations'|'continuationsSinceSteer'|'observationsAtPushback'|'instructionsAtPushback'> {
- const steered=packet.userInstructions.length>(prior?.instructionsAtPushback??0);
- return {continuations:(prior?.continuations??0)+1,continuationsSinceSteer:steered?1:(prior?.continuationsSinceSteer??0)+1,observationsAtPushback:observed,instructionsAtPushback:packet.userInstructions.length};
+function pushedReview(prior:CompletionReview|undefined,packet:CompletionEvidence,observed:number):Pick<CompletionReview,'continuations'|'observationsAtPushback'|'instructionsAtPushback'> {
+ return {continuations:(prior?.continuations??0)+1,observationsAtPushback:observed,instructionsAtPushback:packet.userInstructions.length};
 }
 function continuationMessage(step:string):string {
  return `[completion review] The requested outcome is not complete: ${step}\nContinue within the existing turn budget until the original objective and all live user instructions are addressed. Complete only this remaining work using existing observations. Do not replay confirmed side effects or create extra records just to preserve evidence. Honor the current user's exact output requirements. If a required action is blocked, honor any user-specified failure reply or stop condition exactly, without extra explanation; otherwise report the remaining gap honestly. Do not repeat lists, tables, or sections already delivered in earlier replies unless correcting an error in them; output only the newly completed missing work, missing evidence, or a concise blocker statement.`;
