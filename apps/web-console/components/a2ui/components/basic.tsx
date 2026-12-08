@@ -26,9 +26,8 @@ function asPlainObj(value: unknown): Record<string, unknown> | undefined {
   return Array.isArray(value) ? undefined : (value as Record<string, unknown>);
 }
 
-function readActionEvent(component: Record<string, unknown>, evalProp: EvalProp): Record<string, unknown> | undefined {
-  const action = asPlainObj(evalProp(component.action));
-  return action ? asPlainObj(evalProp(action.event)) : undefined;
+function defineOwnProp(target: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(target, key, { value, enumerable: true, configurable: true, writable: true });
 }
 
 function nonEmptyActionName(value: unknown): string | undefined {
@@ -38,7 +37,7 @@ function nonEmptyActionName(value: unknown): string | undefined {
 
 function evalContextEntries(raw: Record<string, unknown>, evalProp: EvalProp): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(raw)) out[k] = evalProp(v);
+  for (const [k, v] of Object.entries(raw)) defineOwnProp(out, k, evalProp(v));
   return out;
 }
 
@@ -48,15 +47,44 @@ function resolveActionContext(ev: Record<string, unknown>, evalProp: EvalProp): 
   return inline ? evalContextEntries(inline, evalProp) : {};
 }
 
+function literalEventSpec(
+  ev: Record<string, unknown> | undefined
+): { name: string; context: Record<string, unknown> } | undefined {
+  if (!ev) return undefined;
+  const name = nonEmptyActionName(ev.name);
+  return name ? { name, context: asPlainObj(ev.context) ?? {} } : undefined;
+}
+
+function inlineEventSpec(
+  ev: Record<string, unknown> | undefined,
+  evalProp: EvalProp
+): { name: string; context: Record<string, unknown> } | undefined {
+  if (!ev) return undefined;
+  const name = nonEmptyActionName(evalProp(ev.name));
+  return name ? { name, context: resolveActionContext(ev, evalProp) } : undefined;
+}
+
+function actionFromInlineObject(
+  action: Record<string, unknown>,
+  evalProp: EvalProp
+): { name: string; context: Record<string, unknown> } | undefined {
+  if (isDynamicRef(action.event)) {
+    return literalEventSpec(asPlainObj(evalProp(action.event)));
+  }
+  return inlineEventSpec(asPlainObj(action.event), evalProp);
+}
+
 export function actionFrom(
   component: Record<string, unknown>,
   evalProp?: EvalProp
 ): { name: string; context: Record<string, unknown> } | undefined {
   const evaluate = evalProp ?? identityProp;
-  const ev = readActionEvent(component, evaluate);
-  if (!ev) return undefined;
-  const name = nonEmptyActionName(evaluate(ev.name));
-  return name ? { name, context: resolveActionContext(ev, evaluate) } : undefined;
+  if (isDynamicRef(component.action)) {
+    const bound = asPlainObj(evaluate(component.action));
+    return literalEventSpec(bound ? asPlainObj(bound.event) : undefined);
+  }
+  const action = asPlainObj(component.action);
+  return action ? actionFromInlineObject(action, evaluate) : undefined;
 }
 
 function pathFromValueRef(component: Record<string, unknown>): string | undefined {

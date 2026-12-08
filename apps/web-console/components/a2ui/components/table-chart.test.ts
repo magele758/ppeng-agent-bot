@@ -2719,6 +2719,79 @@ test('TodoEditable 与 ApprovalRequest 传递可读按钮 label，Table/Chart �
     inlineTr?.props.onClick();
     assert.equal(rowCalls[0]?.name, 'row.open');
     assert.deepEqual(rowCalls[0]?.context, { rowIndex: 0, row: { path: '/report' } });
+
+    // 10. Bound Button action/event objects do not re-evaluate resolved literal {call}/{path} context entries; formatDate produces UTC ISO-8601; inline Table preserves own "__proto__" column
+    const basicLoaded = loadFile(path.join(here, 'basic.tsx')) as {
+      actionFrom: (c: Record<string, unknown>, evalP?: (v: unknown) => unknown) => { name: string; context: Record<string, unknown> } | undefined;
+    };
+    const boundActionModel = {
+      other: 'WRONG',
+      actObj: {
+        event: {
+          name: 'btn.bound',
+          context: { litCall: { call: 'data' }, litPath: { path: '/other' } }
+        }
+      },
+      tblActObj: { name: { call: 'data' } }
+    };
+    const resolvedBtnAct = basicLoaded.actionFrom(
+      { id: 'b', component: 'Button', action: { path: '/actObj' } },
+      (v) => evalDynamic(v, boundActionModel)
+    );
+    assert.deepEqual(resolvedBtnAct, {
+      name: 'btn.bound',
+      context: { litCall: { call: 'data' }, litPath: { path: '/other' } }
+    });
+    assert.equal(
+      evalDynamic({ call: 'formatDate', args: { value: '2026-12-08T00:00:00' } }, {}),
+      '2026-12-08T00:00:00.000Z'
+    );
+
+    const protoRow = JSON.parse('{"__proto__":"proto-cell-val"}') as Record<string, unknown>;
+    opened.length = 0;
+    const protoRowCalls: Array<{ name: string; context?: Record<string, unknown> }> = [];
+    const protoHtml = renderToStaticMarkup(
+      React.createElement(tableMod.Table, {
+        component: {
+          id: 'protoTbl',
+          component: 'Table',
+          columns: ['__proto__'],
+          rows: [protoRow],
+          rowAction: 'proto.open'
+        },
+        evalProp: (v) => evalDynamic(v, boundActionModel),
+        evalText: (v) => evalDynamicString(v, boundActionModel),
+        setAt: () => {},
+        dispatchAction: (name, context) => protoRowCalls.push({ name, context }),
+        renderChild: () => null,
+        renderChildren: () => null
+      })
+    );
+    assert.match(protoHtml, />proto-cell-val</);
+    const protoTr = opened.find((item) => item.type === 'tr' && typeof item.props.onClick === 'function');
+    protoTr?.props.onClick();
+    assert.equal(Object.hasOwn(protoRowCalls[0]?.context?.row as object, '__proto__'), true);
+    assert.equal((protoRowCalls[0]?.context?.row as Record<string, unknown>)['__proto__'], 'proto-cell-val');
+
+    // Bound rowAction object with non-string nested name ({ call: 'data' }) stays empty rather than evaluating to '[fn data]'
+    const nonStringBoundRowActHtml = renderToStaticMarkup(
+      React.createElement(tableMod.Table, {
+        component: {
+          id: 'boundRowActTbl',
+          component: 'Table',
+          columns: ['a'],
+          rows: [{ a: 1 }],
+          rowAction: { path: '/tblActObj' }
+        },
+        evalProp: (v) => evalDynamic(v, boundActionModel),
+        evalText: (v) => evalDynamicString(v, boundActionModel),
+        setAt: () => {},
+        dispatchAction: () => {},
+        renderChild: () => null,
+        renderChildren: () => null
+      })
+    );
+    assert.doesNotMatch(nonStringBoundRowActHtml, /a2ui-table__row--action/);
   } finally {
     Reflect.deleteProperty(globalThis, 'localStorage');
   }

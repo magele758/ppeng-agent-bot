@@ -1470,7 +1470,12 @@ function evalDynamicContext(
 ): Record<string, unknown> {
   const context: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(contextDef)) {
-    context[k] = evalDynamic(v, dataModel, scope);
+    Object.defineProperty(context, k, {
+      value: evalDynamic(v, dataModel, scope),
+      enumerable: true,
+      configurable: true,
+      writable: true
+    });
   }
   return context;
 }

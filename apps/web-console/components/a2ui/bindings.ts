@@ -93,15 +93,24 @@ function callArg(ref: { args?: Record<string, unknown> }, key: string): unknown 
   return ref.args ? ownProp(ref.args, key) : undefined;
 }
 
+const TZ_LESS_DATETIME = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/;
+
+function normalizeDateInput(v: string | number): string | number {
+  if (typeof v !== 'string') return v;
+  const trimmed = v.trim();
+  return TZ_LESS_DATETIME.test(trimmed) ? `${trimmed.replace(' ', 'T')}Z` : trimmed;
+}
+
 function toDateOrNull(v: unknown): Date | null {
   if (v instanceof Date) return v;
-  return typeof v === 'string' || typeof v === 'number' ? new Date(v) : null;
+  if (typeof v === 'string' || typeof v === 'number') return new Date(normalizeDateInput(v));
+  return null;
 }
 
 function formatDateArg(v: unknown): string {
   const d = toDateOrNull(v);
   if (!d || Number.isNaN(d.getTime())) return '';
-  return d.toLocaleString();
+  return d.toISOString();
 }
 
 function evalConcatValues(rawValues: unknown, model: unknown, scope: BindingScope, depth: number): string {

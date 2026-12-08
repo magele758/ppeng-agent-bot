@@ -999,6 +999,21 @@ function stringifyServerDynamic(value: unknown): string {
   }
 }
 
+const SERVER_TZ_LESS_DATETIME = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/;
+
+function formatServerDateArg(v: unknown): string {
+  let d: Date | null = null;
+  if (v instanceof Date) d = v;
+  else if (typeof v === 'number') d = new Date(v);
+  else if (typeof v === 'string') {
+    const trimmed = v.trim();
+    const normalized = SERVER_TZ_LESS_DATETIME.test(trimmed) ? `${trimmed.replace(' ', 'T')}Z` : trimmed;
+    d = new Date(normalized);
+  }
+  if (!d || Number.isNaN(d.getTime())) return '';
+  return d.toISOString();
+}
+
 function evalServerCall(
   ref: { call: string; args?: JsonObject },
   model: unknown,
@@ -1016,11 +1031,13 @@ function evalServerCall(
   }
   if (ref.call === 'formatDate') {
     const v = resolveServerDynamic(rawArgs ? ownValue(rawArgs, 'value') : undefined, model, scopePrefix, depth + 1);
-    const d = typeof v === 'string' || typeof v === 'number' ? new Date(v) : v instanceof Date ? v : null;
-    if (!d || Number.isNaN(d.getTime())) return '';
-    return d.toLocaleString();
+    return formatServerDateArg(v);
   }
   return `[fn ${ref.call}]`;
+}
+
+function isServerDynamicRef(value: unknown): boolean {
+  return isServerPathRef(value) || isServerCallRef(value);
 }
 
 function resolveServerDynamic(value: unknown, model: unknown, scopePrefix = '', depth = 0): unknown {
@@ -1034,14 +1051,31 @@ function resolveServerDynamic(value: unknown, model: unknown, scopePrefix = '', 
   return value;
 }
 
+function resolveDeclaredButtonActionName(component: A2uiComponent, dataModel: JsonModel, scopePrefix: string): unknown {
+  if (isServerDynamicRef(component.action)) {
+    const bound = objectOrEmpty(resolveServerDynamic(component.action, dataModel, scopePrefix));
+    return objectOrEmpty(bound.event).name;
+  }
+  const action = objectOrEmpty(component.action);
+  if (isServerDynamicRef(action.event)) {
+    return objectOrEmpty(resolveServerDynamic(action.event, dataModel, scopePrefix)).name;
+  }
+  return resolveServerDynamic(objectOrEmpty(action.event).name, dataModel, scopePrefix);
+}
+
+function resolveDeclaredRowActionName(component: A2uiComponent, dataModel: JsonModel, scopePrefix: string): unknown {
+  if (isServerDynamicRef(component.rowAction)) {
+    const bound = resolveServerDynamic(component.rowAction, dataModel, scopePrefix);
+    return isObject(bound) ? bound.name : bound;
+  }
+  return isObject(component.rowAction)
+    ? resolveServerDynamic(component.rowAction.name, dataModel, scopePrefix)
+    : component.rowAction;
+}
+
 function declaresAction(component: A2uiComponent, name: string, dataModel: JsonModel, scopePrefix = ''): boolean {
-  const rawAction = resolveServerDynamic(component.action, dataModel, scopePrefix);
-  const event = objectOrEmpty(resolveServerDynamic(objectOrEmpty(rawAction).event, dataModel, scopePrefix));
-  const eventName = resolveServerDynamic(event.name, dataModel, scopePrefix);
-  const rawRowAction = resolveServerDynamic(component.rowAction, dataModel, scopePrefix);
-  const rowAction = isObject(rawRowAction)
-    ? resolveServerDynamic(rawRowAction.name, dataModel, scopePrefix)
-    : rawRowAction;
+  const eventName = resolveDeclaredButtonActionName(component, dataModel, scopePrefix);
+  const rowAction = resolveDeclaredRowActionName(component, dataModel, scopePrefix);
   if (eventName === name || rowAction === name) return true;
   if (component.component === 'ApprovalRequest') return name === 'approval.approve' || name === 'approval.deny';
   return component.component === 'TodoEditable' && name === 'todo.save';
@@ -1302,9 +1336,8 @@ function parseActionGeneration(raw: unknown): number {
   return Number(raw);
 }
 
-function assertActionSurfaceTarget(
+function assertActionLifecycleTarget(
   surfaceId: string,
-  name: string,
   actionGen: number,
   hasA2uiHistory: boolean,
   state: SurfaceState,
@@ -1324,9 +1357,22 @@ function assertActionSurfaceTarget(
   if (actionGen !== (stored.generation ?? 0)) {
     throw new A2uiActionValidationError('surface generation is stale');
   }
+}
+
+function assertActionDeclaredOnSurface(
+  name: string,
+  foldedSurface: PersistedA2uiSurface | undefined,
+  candidateModel?: JsonModel
+): void {
   const componentsMap = foldedSurface?.components ?? {};
   const currentModel = foldedSurface?.dataModel ?? {};
-  if (!surfaceDeclaresAction(componentsMap, currentModel, name)) {
+  const declaredNow = surfaceDeclaresAction(componentsMap, currentModel, name);
+  const declaredAfterEdit =
+    !declaredNow &&
+    candidateModel !== undefined &&
+    candidateModel !== currentModel &&
+    surfaceDeclaresAction(componentsMap, candidateModel, name);
+  if (!declaredNow && !declaredAfterEdit) {
     throw new A2uiActionValidationError('action is not declared on this surface');
   }
 }
@@ -1484,6 +1530,20 @@ function validateActionSparseInputs(baseDataModel: JsonModel, body: JsonObject):
   }
 }
 
+function buildDeclarationCandidateModel(
+  baseModel: JsonModel,
+  body: JsonObject,
+  ignoreStaleDataModel: boolean,
+  preserveStaleTail: boolean
+): JsonModel {
+  if (ignoreStaleDataModel) {
+    return isObject(body.formState) ? overlayModel(baseModel, body.formState, preserveStaleTail) : baseModel;
+  }
+  if (!isObject(body.dataModel) && !isObject(body.formState)) return baseModel;
+  const merged = mergeServerActionPatches(objectOrEmpty(body.dataModel), objectOrEmpty(body.formState));
+  return overlayModel(baseModel, merged, false);
+}
+
 export function validateAndBoundA2uiAction(input: {
   session: SessionRecord;
   messages: readonly SessionMessage[];
@@ -1498,7 +1558,7 @@ export function validateAndBoundA2uiAction(input: {
   const state = readState(metadata);
   const stored = state.active.get(surfaceId);
   const surface = foldSessionA2uiSurfaces({ ...session, metadata }, []).get(surfaceId);
-  assertActionSurfaceTarget(surfaceId, name, actionGen, hasRecordedA2uiHistory(metadata), state, stored, surface);
+  assertActionLifecycleTarget(surfaceId, actionGen, hasRecordedA2uiHistory(metadata), state, stored, surface);
   validateActionSparseInputs(stored?.dataModel ?? {}, body);
 
   const baseDataRev = parseBaseDataRevision(body.baseDataRevision);
@@ -1507,6 +1567,15 @@ export function validateAndBoundA2uiAction(input: {
     stored !== undefined &&
     baseDataRev !== undefined &&
     (revIsStale || !isObject(body.formState));
+  if (stored) {
+    const candidateDeclModel = buildDeclarationCandidateModel(
+      surface?.dataModel ?? stored.dataModel,
+      body,
+      staleClientSnapshot,
+      revIsStale
+    );
+    assertActionDeclaredOnSurface(name, surface, candidateDeclModel);
+  }
   const mergedForSnapshot =
     staleClientSnapshot && stored
       ? (isObject(body.formState) ? overlayModel(stored.dataModel, body.formState, revIsStale) : stored.dataModel)

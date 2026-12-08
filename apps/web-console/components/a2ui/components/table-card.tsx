@@ -105,9 +105,13 @@ export function normalizeColumns(raw: unknown, evalProp?: EvalProp): TableColumn
   return Array.isArray(raw) ? collectColumns(raw, evaluate) : [];
 }
 
+function defineRowProp(target: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(target, key, { value, enumerable: true, configurable: true, writable: true });
+}
+
 function resolveRowRecord(row: Record<string, unknown>, evalProp: EvalProp): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  for (const [key, val] of Object.entries(row)) out[key] = evalProp(val);
+  for (const [key, val] of Object.entries(row)) defineRowProp(out, key, evalProp(val));
   return out;
 }
 
@@ -152,11 +156,16 @@ export function normalizeRows(
   return raw.map((row) => resolveInlineRow(row, evaluate, colKeys));
 }
 
-export function actionNameOf(raw: unknown, evalProp: EvalProp = identityEval): string {
-  const resolved = evalProp(raw);
+function nameFromResolvedAction(resolved: unknown): string {
   if (typeof resolved === 'string') return resolved;
-  if (isRecord(resolved)) return stringField(evalProp(resolved.name));
-  return '';
+  return isRecord(resolved) ? stringField(resolved.name) : '';
+}
+
+export function actionNameOf(raw: unknown, evalProp?: EvalProp): string {
+  const evaluate = evalProp ?? identityEval;
+  if (isDynamicRef(raw)) return nameFromResolvedAction(evaluate(raw));
+  if (typeof raw === 'string') return raw;
+  return isRecord(raw) ? stringField(evaluate(raw.name)) : '';
 }
 
 function hasDirectColumn(row: unknown, key: string): row is Record<string, unknown> {

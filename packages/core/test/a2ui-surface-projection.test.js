@@ -1279,4 +1279,47 @@ test('WAL recovery across hide+replace tool-pruning before compaction, stale sen
     body: { surfaceId: 'tpl-call', name: 'row.open', context: { rowIndex: 0 } }
   });
   assert.equal(acceptedCallAct.payload.name, 'row.open');
+
+  // 10. Immediate click after editing a field driving a Dynamic action name (before debounced draft PUT) is accepted via formState, and formatDate uses deterministic UTC ISO-8601
+  const immediateEditAct = validateAndBoundA2uiAction({
+    session: { id: sessionId, metadata: callActionMeta },
+    messages: [],
+    body: {
+      surfaceId: 'tpl-call',
+      name: 'row.special',
+      baseDataRevision: 1,
+      formState: { verb: 'special' },
+      context: { rowIndex: 0 }
+    }
+  });
+  assert.equal(immediateEditAct.payload.name, 'row.special');
+  assert.equal(immediateEditAct.nextMetadata.a2uiSurfaces['tpl-call'].dataModel.verb, 'special');
+
+  const dateActMeta = applyA2uiEnvelopesToSessionMetadata({}, [
+    create('tpl-date'),
+    {
+      version: 'v0.9',
+      updateComponents: {
+        surfaceId: 'tpl-date',
+        components: [
+          {
+            id: 'root',
+            component: 'Button',
+            action: {
+              event: {
+                name: { call: 'concat', args: { values: ['at.', { call: 'formatDate', args: { value: { path: '/ts' } } }] } }
+              }
+            }
+          }
+        ]
+      }
+    },
+    { version: 'v0.9', updateDataModel: { surfaceId: 'tpl-date', value: { ts: '2026-12-08T00:00:00' } } }
+  ]);
+  const acceptedDateAct = validateAndBoundA2uiAction({
+    session: { id: sessionId, metadata: dateActMeta },
+    messages: [],
+    body: { surfaceId: 'tpl-date', name: 'at.2026-12-08T00:00:00.000Z', context: {} }
+  });
+  assert.equal(acceptedDateAct.payload.name, 'at.2026-12-08T00:00:00.000Z');
 });
