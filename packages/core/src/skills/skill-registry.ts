@@ -87,6 +87,18 @@ function parseFrontmatterMeta(raw: string): Record<string, SkillFrontmatterValue
   return meta;
 }
 
+const TRUE_FRONTMATTER = new Set(['true', 'yes', '1']);
+
+/** `disable-model-invocation: true|yes|1` (any case). Any other value stays unset. */
+function readDisableModelInvocation(meta: Record<string, SkillFrontmatterValue>): true | undefined {
+  for (const key of ['disable-model-invocation', 'disableModelInvocation']) {
+    const value = meta[key];
+    const text = typeof value === 'string' ? value : Array.isArray(value) ? value[0] : undefined;
+    if (text !== undefined && TRUE_FRONTMATTER.has(text.trim().toLowerCase())) return true;
+  }
+  return undefined;
+}
+
 function frontmatterString(meta: Record<string, SkillFrontmatterValue>, ...keys: string[]): string | undefined {
   for (const key of keys) {
     const value = meta[key];
@@ -212,6 +224,7 @@ async function loadSkillsFromTree(
           : undefined;
       const loadedManifest = manifestForSkillFile(dirname(file), parsed.meta as Record<string, unknown>);
       if (!loadedManifest.ok) continue;
+      const disableModelInvocation = readDisableModelInvocation(parsed.meta);
       skills.push({
         id,
         ownerBotId,
@@ -225,7 +238,8 @@ async function loadSkillsFromTree(
         aliases,
         triggerWords,
         manifest: loadedManifest.manifest,
-        requiredSkills: mergeRequiredSkills(requiredSkills, loadedManifest.manifest?.requiredSkills)
+        requiredSkills: mergeRequiredSkills(requiredSkills, loadedManifest.manifest?.requiredSkills),
+        ...(disableModelInvocation ? { disableModelInvocation: true } : {})
       });
     }
 
