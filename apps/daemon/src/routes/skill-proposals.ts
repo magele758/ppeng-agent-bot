@@ -11,7 +11,7 @@
 import type { RawAgentRuntime } from '@ppeng/agent-core';
 import {
   ConflictError,
-  readBotSkillSelection, botSkillSelectionKey, BOT_SKILL_PRELOAD_MAX,
+  readBotSkillSelection, botSkillSelectionKey, BOT_SKILL_PRELOAD_MAX, selectBotSkills,
   type SkillManagementInput,
   filterSkillsByScope,
   requestedSkillNames,
@@ -100,16 +100,14 @@ export function skillProposalRoutes(runtime: RawAgentRuntime): RouteSpec[] {
     const legacy = runtime.listSessions().filter(s=>s.id===sid||(s.metadata?.botId===id&&s.metadata?.canonicalBotChat===true)).map(s=>[s.id,s.metadata?.allowedSkills??null]);
     return JSON.stringify([readSelectionVersion(id),readBotSkillSelection(runtime.store,id),legacy,runtime.promptBuilder.getAllowedSkills(sid)??null]);
   };
-  const catalogState = async (id: string, attempt = 0): Promise<{ persisted: string; payload: { skills: Array<Record<string, unknown> & { id: string; revision: string }>; policy: { mode: string; ids: string[]; preloadIds?: string[] }; ignoredPreloadIds?: string[]; operations: unknown[]; revision: string } }> => {
+  const catalogState = async (id: string) => {
     const sid = botSession(id);
-    const beforePersisted = persistedPolicyState(id);
     const skills = await runtime.skillManagement.catalog(sid);
-    const effective = await runtime.promptBuilder.skillsForSession(sid);
     const blockedBySkill = await Promise.all(skills.map(s => blockedBots(s.name, s.sharedBotIds ?? [], s.id)));
-    const persisted = persistedPolicyState(id);
-    if (persisted !== beforePersisted && attempt < 2) return catalogState(id, attempt + 1);
-    // Compute policy, allowlist migration, preloaded flags, and revision in a single synchronous turn
-    // with zero awaits in between, so overlapping PATCHes never pair a stale policy with a new revision.
+    // Derive enabled, preloaded, policy, ignoredPreloadIds, and revision in a single synchronous turn
+    // with zero awaits in between, so overlapping PATCHes never skew policy, skills[].enabled, or revision.
+    const session = runtime.store.getSession(sid);
+    const profile = session ? runProfileFromSession(session) : undefined;
     const allowed = runtime.promptBuilder.getAllowedSkills(sid);
     const selection = readBotSkillSelection(runtime.store,id);
     const visibleIds = new Set(skills.map(s=>s.id));
@@ -121,12 +119,17 @@ export function skillProposalRoutes(runtime: RawAgentRuntime): RouteSpec[] {
     const activePreload = allowed?.length ? legacyPreload : visiblePreload;
     const ignoredPreloadIds = (selection.preloadIds??[]).filter(pid=>!activePreload.includes(pid));
     const policy = allowed?.length ? {mode:'selected',ids:legacyIds,...(legacyPreload.length?{preloadIds:legacyPreload}:{})} : visibleSelection;
+    const selectedSkills = selectBotSkills(skills, selection);
+    const scopedSkills = session && profile ? filterSkillsByScope(selectedSkills, profile.skillScope, requestedSkillNames(session.metadata)) : selectedSkills;
+    const effectiveIds = new Set(scopedSkills.map(s => s.id));
+    const savedPreload = new Set(selection.preloadIds ?? []);
     const operations = runtime.skillManagement.listForBot(id);
     const captures = runtime.listSessions().filter(s=>s.metadata?.botId===id).flatMap(s=>runtime.skillCaptures.list(s.id)).filter(c=>!operations.some(o=>o.captureId===c.id)).map(c=>({id:c.id,name:c.name,ownerBotId:id,input:{action:c.kind==='new'?'create':'update'},authorization:c.status==='pending'||c.status==='rejected'?'pending':'confirmation',status:c.status,updatedAt:c.updatedAt,error:c.error}));
+    const persisted = persistedPolicyState(id);
     const enrichedSkills = skills.map((s, index) => ({
       ...s,
-      preloaded: activePreload.includes(s.id),
-      enabled: effective.some(e => e.id === s.id) && (!allowed?.length || allowed.some(a => [s.name,s.id].includes(a))),
+      preloaded: savedPreload.has(s.id),
+      enabled: effectiveIds.has(s.id) && (!allowed?.length || allowed.some(a => [s.name,s.id].includes(a))),
       blockedBotIds: blockedBySkill[index] ?? []
     }));
     return {

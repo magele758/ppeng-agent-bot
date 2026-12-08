@@ -267,24 +267,54 @@ test('Bot skills PATCH saves default-loaded skills, preloads them per Bot, and r
     preloadIds: ['open-note']
   });
 
-  // Overlapping GET and PATCH during legacy allowlist migration never pairs a stale policy with a new revision.
+  // Overlapping GET and PATCH during legacy allowlist migration never pairs a stale policy with a new revision,
+  // and saved pins excluded by legacy allowlist still report preloaded=true alongside ignoredPreloadIds.
   const sessA = runtime.store.getSession(botA.canonicalSessionId)!;
+  runtime.store.setDaemonControl(`bot_skill_selection:${botA.id}`, { mode: 'all', ids: [], preloadIds: ['open-note'] });
   runtime.store.updateSession(sessA.id, { metadata: { ...sessA.metadata, allowedSkills: ['bro'] } });
-  const beforeOverlap = await read(botA.id);
+  const beforeOverlap = await (await fetch(url(botA.id))).json() as { skills: Array<{ id: string; enabled: boolean; preloaded?: boolean }>; policy: { mode: string; ids: string[]; preloadIds?: string[] }; ignoredPreloadIds?: string[]; revision: string };
   assert.deepEqual(beforeOverlap.policy.ids, ['bro']);
+  assert.equal(beforeOverlap.skills.find(s => s.id === 'open-note')?.preloaded, true);
+  assert.equal(beforeOverlap.skills.find(s => s.id === 'open-note')?.enabled, false);
+  assert.deepEqual(beforeOverlap.ignoredPreloadIds, ['open-note']);
   const [overlapGet, overlapPatch] = await Promise.all([
     fetch(url(botA.id)),
     patch(url(botA.id), { revision: beforeOverlap.revision, policy: { mode: 'all', ids: [], preloadIds: ['open-note'] } })
   ]);
   assert.equal(overlapGet.status, 200);
   assert.equal(overlapPatch.status, 200);
-  const overlapPayload = await overlapGet.json() as { policy: { mode: string; ids: string[]; preloadIds?: string[] }; revision: string };
+  const overlapPayload = await overlapGet.json() as { skills: Array<{ id: string; enabled: boolean; preloaded?: boolean }>; policy: { mode: string; ids: string[]; preloadIds?: string[] }; revision: string };
   if (overlapPayload.policy.mode === 'selected') {
-    // If GET captured the pre-migration policy, its revision MUST be rejected by PATCH (409), never overwrite!
     const retryStale = await patch(url(botA.id), { revision: overlapPayload.revision, policy: overlapPayload.policy });
     assert.equal(retryStale.status, 409);
   } else {
-    // Otherwise GET captured the post-migration policy cleanly.
     assert.deepEqual(overlapPayload.policy, { mode: 'all', ids: [], preloadIds: ['open-note'] });
+    assert.equal(overlapPayload.skills.find(s => s.id === 'open-note')?.enabled, true);
+    assert.equal(overlapPayload.skills.find(s => s.id === 'open-note')?.preloaded, true);
+  }
+
+  // Even when multiple sequential policy mutations occur mid-GET (before awaits resolve),
+  // GET returns skills[].enabled, policy, and revision from the exact same synchronous state.
+  const origCatalog = runtime.skillManagement.catalog.bind(runtime.skillManagement);
+  let mutatedDuringGet = false;
+  runtime.skillManagement.catalog = async (sid: string) => {
+    const rows = await origCatalog(sid);
+    if (!mutatedDuringGet) {
+      mutatedDuringGet = true;
+      runtime.store.setDaemonControl(`bot_skill_selection:${botA.id}`, { mode: 'selected', ids: ['bro'], preloadIds: ['bro'] });
+      runtime.store.setDaemonControl(`bot_skill_selection:${botA.id}`, { mode: 'all', ids: [], preloadIds: ['bro'] });
+      runtime.store.setDaemonControl(`bot_skill_selection:${botA.id}`, { mode: 'selected', ids: ['open-note'], preloadIds: ['open-note'] });
+    }
+    return rows;
+  };
+  try {
+    const consistent = await (await fetch(url(botA.id))).json() as { skills: Array<{ id: string; enabled: boolean; preloaded?: boolean }>; policy: { mode: string; ids: string[]; preloadIds?: string[] } };
+    assert.deepEqual(consistent.policy, { mode: 'selected', ids: ['open-note'], preloadIds: ['open-note'] });
+    assert.equal(consistent.skills.find(s => s.id === 'open-note')?.enabled, true);
+    assert.equal(consistent.skills.find(s => s.id === 'open-note')?.preloaded, true);
+    assert.equal(consistent.skills.find(s => s.id === 'bro')?.enabled, false);
+    assert.equal(consistent.skills.find(s => s.id === 'bro')?.preloaded, false);
+  } finally {
+    runtime.skillManagement.catalog = origCatalog;
   }
 });
