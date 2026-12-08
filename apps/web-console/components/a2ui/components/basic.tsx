@@ -11,7 +11,7 @@
 
 import { type ChangeEvent, type ReactNode } from 'react';
 import { useI18n } from '@/lib/i18n';
-import { isPathRef } from '../bindings';
+import { isDynamicRef, isPathRef } from '../bindings';
 import type { ComponentRenderer } from '../registry';
 import { Chart, ChartCard } from './chart-card';
 import { Table } from './table-card';
@@ -36,8 +36,16 @@ function nonEmptyActionName(value: unknown): string | undefined {
   return value.length > 0 ? value : undefined;
 }
 
+function evalContextEntries(raw: Record<string, unknown>, evalProp: EvalProp): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(raw)) out[k] = evalProp(v);
+  return out;
+}
+
 function resolveActionContext(ev: Record<string, unknown>, evalProp: EvalProp): Record<string, unknown> {
-  return asPlainObj(evalProp(ev.context)) ?? {};
+  if (isDynamicRef(ev.context)) return asPlainObj(evalProp(ev.context)) ?? {};
+  const inline = asPlainObj(ev.context);
+  return inline ? evalContextEntries(inline, evalProp) : {};
 }
 
 export function actionFrom(
@@ -225,18 +233,19 @@ function readChoiceOptions(
   return Array.isArray(resolved) ? (resolved as Array<{ label?: unknown; value?: unknown }>) : [];
 }
 
-function scopedControlId(surfaceId: string, componentId: string, scopePath?: string): string {
-  return scopePath ? `${surfaceId}:${scopePath}:${componentId}` : `${surfaceId}:${componentId}`;
-}
-
-function radioGroupName(baseId: string, path?: string): string {
-  return path ? `${baseId}:${path}` : baseId;
+function choiceRadioGroupName(
+  surfaceId: string,
+  componentId: string,
+  scopePath: string | undefined,
+  path: string | undefined
+): string {
+  return JSON.stringify([surfaceId, scopePath ?? '', componentId, path ?? '']);
 }
 
 const ChoicePicker: ComponentRenderer = ({ component, evalProp, setAt, evalText, surfaceId, scopePath }) => {
   const options = readChoiceOptions(component, evalProp);
   const path = pathFromValueRef(component);
-  const groupName = radioGroupName(scopedControlId(surfaceId, component.id, scopePath), path);
+  const groupName = choiceRadioGroupName(surfaceId, component.id, scopePath, path);
   const current = path ? (evalProp({ path }) as unknown) : evalProp(component.value);
   const variant = component.variant === 'mutuallyExclusive' ? 'radio' : 'select';
   if (variant === 'radio') {

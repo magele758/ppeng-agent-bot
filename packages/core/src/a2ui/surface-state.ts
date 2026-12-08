@@ -978,9 +978,58 @@ function resolveServerScopedPath(path: string, scopePrefix = ''): string {
   return scopePrefix ? `${scopePrefix}/${path}` : `/${path}`;
 }
 
-function resolveServerDynamic(value: unknown, model: unknown, scopePrefix = ''): unknown {
-  if (isObject(value) && typeof value.path === 'string' && Object.keys(value).length === 1) {
+function isServerPathRef(value: unknown): value is { path: string } {
+  return isObject(value) && typeof value.path === 'string' && Object.keys(value).length === 1;
+}
+
+function isServerCallRef(value: unknown): value is { call: string; args?: JsonObject } {
+  if (!isObject(value) || typeof value.call !== 'string') return false;
+  if (value.args !== undefined && !isObject(value.args)) return false;
+  return Object.keys(value).every(k => k === 'call' || k === 'args' || k === 'returnType');
+}
+
+function stringifyServerDynamic(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
+function evalServerCall(
+  ref: { call: string; args?: JsonObject },
+  model: unknown,
+  scopePrefix: string,
+  depth: number
+): unknown {
+  const rawArgs = ref.args;
+  if (ref.call === 'concat') {
+    const rawValues = rawArgs ? ownValue(rawArgs, 'values') : undefined;
+    if (Array.isArray(rawValues)) {
+      return rawValues.map(item => stringifyServerDynamic(resolveServerDynamic(item, model, scopePrefix, depth + 1))).join('');
+    }
+    const resolved = resolveServerDynamic(rawValues, model, scopePrefix, depth + 1);
+    return Array.isArray(resolved) ? resolved.map(stringifyServerDynamic).join('') : '';
+  }
+  if (ref.call === 'formatDate') {
+    const v = resolveServerDynamic(rawArgs ? ownValue(rawArgs, 'value') : undefined, model, scopePrefix, depth + 1);
+    const d = typeof v === 'string' || typeof v === 'number' ? new Date(v) : v instanceof Date ? v : null;
+    if (!d || Number.isNaN(d.getTime())) return '';
+    return d.toLocaleString();
+  }
+  return `[fn ${ref.call}]`;
+}
+
+function resolveServerDynamic(value: unknown, model: unknown, scopePrefix = '', depth = 0): unknown {
+  if (depth > 16) return undefined;
+  if (isServerPathRef(value)) {
     return resolveServerPointer(model, resolveServerScopedPath(value.path, scopePrefix));
+  }
+  if (isServerCallRef(value)) {
+    return evalServerCall(value, model, scopePrefix, depth);
   }
   return value;
 }
@@ -998,6 +1047,10 @@ function declaresAction(component: A2uiComponent, name: string, dataModel: JsonM
   return component.component === 'TodoEditable' && name === 'todo.save';
 }
 
+function scopeVisitKey(id: string, scope: string): string {
+  return JSON.stringify([id, scope]);
+}
+
 function enqueueTemplateScopes(
   queue: Array<{ id: string; scope: string }>,
   visited: Set<string>,
@@ -1007,7 +1060,7 @@ function enqueueTemplateScopes(
 ): void {
   if (Array.isArray(children)) {
     for (const cid of children) {
-      if (typeof cid === 'string' && !visited.has(`${cid}@${scopePrefix}`)) {
+      if (typeof cid === 'string' && !visited.has(scopeVisitKey(cid, scopePrefix))) {
         queue.push({ id: cid, scope: scopePrefix });
       }
     }
@@ -1020,7 +1073,7 @@ function enqueueTemplateScopes(
   const prefix = base === '/' ? '' : base;
   for (let i = 0; i < arr.length; i += 1) {
     const childScope = `${prefix}/${i}`;
-    if (!visited.has(`${children.componentId}@${childScope}`)) {
+    if (!visited.has(scopeVisitKey(children.componentId, childScope))) {
       queue.push({ id: children.componentId, scope: childScope });
     }
   }
@@ -1078,7 +1131,7 @@ function surfaceDeclaresAction(
   }
   for (let head = 0; head < queue.length; head += 1) {
     const current = queue[head]!;
-    const visitKey = `${current.id}@${current.scope}`;
+    const visitKey = scopeVisitKey(current.id, current.scope);
     if (visited.has(visitKey)) continue;
     visited.add(visitKey);
     const comp = componentsMap[current.id];
@@ -1088,7 +1141,7 @@ function surfaceDeclaresAction(
     if (
       (isButton || !hasChildrenListOrTemplate(comp.children)) &&
       typeof comp.child === 'string' &&
-      !visited.has(`${comp.child}@${current.scope}`)
+      !visited.has(scopeVisitKey(comp.child, current.scope))
     ) {
       queue.push({ id: comp.child, scope: current.scope });
     }

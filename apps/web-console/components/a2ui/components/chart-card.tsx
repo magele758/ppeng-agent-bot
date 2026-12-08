@@ -7,6 +7,7 @@
 
 import type { I18nContextValue } from '@/lib/i18n';
 import { useI18n } from '@/lib/i18n';
+import { isDynamicRef } from '../bindings';
 import type { ComponentRenderer, RenderProps } from '../registry';
 
 type TFn = I18nContextValue['t'];
@@ -220,6 +221,18 @@ function pointFromRecord(
 type EvalProp = (value: unknown) => unknown;
 const identityEval: EvalProp = (value) => value;
 
+function pointFromResolvedShape(
+  item: unknown,
+  index: number,
+  xKey: string,
+  yKey: string,
+  fieldEval: EvalProp
+): ChartPoint | undefined {
+  if (Array.isArray(item)) return pointFromPair(item, index, fieldEval);
+  if (isRecord(item)) return pointFromRecord(item, index, xKey, yKey, fieldEval);
+  return pointFromScalar(item, index);
+}
+
 function pointFromItem(
   rawItem: unknown,
   index: number,
@@ -227,10 +240,10 @@ function pointFromItem(
   yKey: string,
   evalProp: EvalProp
 ): ChartPoint | undefined {
-  const item = evalProp(rawItem);
-  if (Array.isArray(item)) return pointFromPair(item, index, evalProp);
-  if (isRecord(item)) return pointFromRecord(item, index, xKey, yKey, evalProp);
-  return pointFromScalar(item, index);
+  if (isDynamicRef(rawItem)) {
+    return pointFromResolvedShape(evalProp(rawItem), index, xKey, yKey, identityEval);
+  }
+  return pointFromResolvedShape(rawItem, index, xKey, yKey, evalProp);
 }
 
 function collectSeriesPoints(
@@ -254,9 +267,11 @@ export function normalizeSeries(
   evalProp?: EvalProp
 ): ChartPoint[] {
   const evaluate = evalProp ?? identityEval;
-  const list = evaluate(raw);
-  if (!Array.isArray(list)) return [];
-  return collectSeriesPoints(list, xKey, yKey, Array.isArray(raw) ? evaluate : identityEval);
+  if (isDynamicRef(raw)) {
+    const bound = evaluate(raw);
+    return Array.isArray(bound) ? collectSeriesPoints(bound, xKey, yKey, identityEval) : [];
+  }
+  return Array.isArray(raw) ? collectSeriesPoints(raw, xKey, yKey, evaluate) : [];
 }
 
 export function positiveValue(value: number): number {

@@ -1588,6 +1588,10 @@ function childTemplatePath(path: string, scope: BindingScope, index: number): st
   return base === '/' ? `/${index}` : `${base}/${index}`;
 }
 
+function hasPreResolvedContext(kind: string): boolean {
+  return kind === 'Table' || kind === 'Button';
+}
+
 interface RenderNodeProps {
   component: A2uiComponent;
   state: SurfaceState;
@@ -1664,7 +1668,7 @@ function RenderNode({ component, state, dataModel, scope, setAt, dispatchAction 
     (path: string, value: unknown) => setAt(resolveScopedPath(path, scope), value),
     [setAt, scope]
   );
-  const literalContext = component.component === 'Table';
+  const literalContext = hasPreResolvedContext(component.component);
   const scopedDispatch = useCallback(
     (name: string, context?: Record<string, unknown>, label?: string) =>
       dispatchAction(name, context, label, scope, literalContext),

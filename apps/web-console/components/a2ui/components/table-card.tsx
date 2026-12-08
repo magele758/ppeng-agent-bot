@@ -6,6 +6,7 @@
 
 import type { I18nContextValue } from '@/lib/i18n';
 import { useI18n } from '@/lib/i18n';
+import { isDynamicRef } from '../bindings';
 import type { ComponentRenderer, RenderProps } from '../registry';
 
 type TFn = I18nContextValue['t'];
@@ -75,11 +76,15 @@ function columnFromRecord(raw: Record<string, unknown>, evalProp: EvalProp): Tab
   return { key, label: columnLabel(raw, key, evalProp), align: alignOf(evalProp(raw.align)) };
 }
 
-function normalizeColumn(raw: unknown, evalProp: EvalProp): TableColumn | undefined {
-  const item = evalProp(raw);
+function normalizeResolvedColumn(item: unknown): TableColumn | undefined {
   if (typeof item === 'string') return columnFromString(item);
-  if (isRecord(item)) return columnFromRecord(item, evalProp);
-  return undefined;
+  return isRecord(item) ? columnFromRecord(item, identityEval) : undefined;
+}
+
+function normalizeColumn(raw: unknown, evalProp: EvalProp): TableColumn | undefined {
+  if (isDynamicRef(raw)) return normalizeResolvedColumn(evalProp(raw));
+  if (typeof raw === 'string') return columnFromString(raw);
+  return isRecord(raw) ? columnFromRecord(raw, evalProp) : undefined;
 }
 
 function collectColumns(top: unknown[], itemEval: EvalProp): TableColumn[] {
@@ -93,9 +98,11 @@ function collectColumns(top: unknown[], itemEval: EvalProp): TableColumn[] {
 
 export function normalizeColumns(raw: unknown, evalProp?: EvalProp): TableColumn[] {
   const evaluate = evalProp ?? identityEval;
-  const top = evaluate(raw);
-  if (!Array.isArray(top)) return [];
-  return collectColumns(top, Array.isArray(raw) ? evaluate : identityEval);
+  if (isDynamicRef(raw)) {
+    const bound = evaluate(raw);
+    return Array.isArray(bound) ? collectColumns(bound, identityEval) : [];
+  }
+  return Array.isArray(raw) ? collectColumns(raw, evaluate) : [];
 }
 
 function resolveRowRecord(row: Record<string, unknown>, evalProp: EvalProp): Record<string, unknown> {
@@ -104,42 +111,45 @@ function resolveRowRecord(row: Record<string, unknown>, evalProp: EvalProp): Rec
   return out;
 }
 
-function isRowContainer(value: unknown): boolean {
-  return Array.isArray(value) || isRecord(value);
+function columnKeySet(columns?: readonly TableColumn[]): Set<string> {
+  const set = new Set<string>();
+  for (const col of columns ?? []) set.add(col.key);
+  return set;
 }
 
-function resolveInlineRowTarget(
+function matchesDeclaredColumns(
   rawRow: unknown,
-  evalProp: EvalProp,
-  preservePathRecord: boolean
-): unknown {
-  const resolved = evalProp(rawRow);
-  if (preservePathRecord && isRecord(rawRow) && !isRowContainer(resolved)) return rawRow;
-  return resolved;
+  colKeys: ReadonlySet<string>
+): rawRow is Record<string, unknown> {
+  if (!isRecord(rawRow) || colKeys.size === 0) return false;
+  const keys = Object.keys(rawRow);
+  return keys.length > 0 && keys.every((k) => colKeys.has(k));
 }
 
-function resolveRowItem(
+function resolveInlineRow(
   rawRow: unknown,
   evalProp: EvalProp,
-  preservePathRecord: boolean
+  colKeys: ReadonlySet<string>
 ): unknown {
-  const row = resolveInlineRowTarget(rawRow, evalProp, preservePathRecord);
-  if (Array.isArray(row)) return row.map((cell) => evalProp(cell));
-  if (isRecord(row)) return resolveRowRecord(row, evalProp);
-  return row;
+  if (matchesDeclaredColumns(rawRow, colKeys)) return resolveRowRecord(rawRow, evalProp);
+  if (isDynamicRef(rawRow)) return evalProp(rawRow);
+  if (Array.isArray(rawRow)) return rawRow.map((cell) => evalProp(cell));
+  return isRecord(rawRow) ? resolveRowRecord(rawRow, evalProp) : rawRow;
 }
 
 export function normalizeRows(
   raw: unknown,
   evalProp?: EvalProp,
-  preservePathRecord?: boolean
+  columns?: readonly TableColumn[]
 ): unknown[] {
   const evaluate = evalProp ?? identityEval;
-  const top = evaluate(raw);
-  if (!Array.isArray(top)) return [];
-  if (!Array.isArray(raw)) return top;
-  const keepPath = Boolean(preservePathRecord);
-  return top.map((row) => resolveRowItem(row, evaluate, keepPath));
+  if (isDynamicRef(raw)) {
+    const bound = evaluate(raw);
+    return Array.isArray(bound) ? bound : [];
+  }
+  if (!Array.isArray(raw)) return [];
+  const colKeys = columnKeySet(columns);
+  return raw.map((row) => resolveInlineRow(row, evaluate, colKeys));
 }
 
 export function actionNameOf(raw: unknown, evalProp: EvalProp = identityEval): string {
@@ -153,11 +163,15 @@ function hasDirectColumn(row: unknown, key: string): row is Record<string, unkno
   return isRecord(row) && Object.hasOwn(row, key);
 }
 
+function readResolvedRowCell(resolved: unknown, columnKey: string, index: number): unknown {
+  if (Array.isArray(resolved)) return resolved[index];
+  return isRecord(resolved) ? resolved[columnKey] : undefined;
+}
+
 function resolvedCellValue(row: unknown, columnKey: string, index: number, evalProp: EvalProp): unknown {
   if (hasDirectColumn(row, columnKey)) return evalProp(row[columnKey]);
-  const resolved = evalProp(row);
-  if (Array.isArray(resolved)) return evalProp(resolved[index]);
-  return isRecord(resolved) ? evalProp(resolved[columnKey]) : undefined;
+  if (isDynamicRef(row)) return readResolvedRowCell(evalProp(row), columnKey, index);
+  return readResolvedRowCell(row, columnKey, index);
 }
 
 export function cellText(
@@ -189,14 +203,13 @@ function readTable(props: RenderProps, t: TFn): TableView {
   const title = providedTitle || t('play.a2ui.tableUntitled');
   const emptyText = providedEmpty || t('play.a2ui.tableEmpty');
   const columns = normalizeColumns(props.component.columns, props.evalProp);
-  const hasPathCol = columns.some((col) => col.key === 'path');
   return {
     title,
     showTitle: providedTitle.length > 0,
     emptyText,
     ariaLabel: t('play.a2ui.tableAria', { title }),
     columns,
-    rows: normalizeRows(props.component.rows, props.evalProp, hasPathCol),
+    rows: normalizeRows(props.component.rows, props.evalProp, columns),
     action: actionNameOf(props.component.rowAction, props.evalProp)
   };
 }

@@ -2618,6 +2618,107 @@ test('TodoEditable 与 ApprovalRequest 传递可读按钮 label，Table/Chart �
     );
     const restoredInput = opened.find((item) => item.type === 'input' && item.props.type === 'text');
     assert.equal(restoredInput?.props.value, 'Grace');
+
+    // 9. Colon-collision immunity in ChoicePicker radio names, inline one-column {"path":"/report"} preservation when /report exists as an object, and single-hop row/point binding inside inline arrays
+    const trickyFold = foldMod.foldA2uiMessages([
+      { version: 'v0.9', createSurface: { surfaceId: 'tpl-tricky', catalogId: 'https://a2ui.org/specification/v0_9/basic_catalog.json' } },
+      {
+        version: 'v0.9',
+        updateComponents: {
+          surfaceId: 'tpl-tricky',
+          components: [
+            { id: 'root', component: 'Column', children: ['picker', 'picker:tier', 'inlinePathTbl', 'singleHopTbl', 'singleHopChart'] },
+            {
+              id: 'picker',
+              component: 'ChoicePicker',
+              variant: 'mutuallyExclusive',
+              value: { path: 'tier:level' },
+              options: [{ label: 'A', value: 'a' }]
+            },
+            {
+              id: 'picker:tier',
+              component: 'ChoicePicker',
+              variant: 'mutuallyExclusive',
+              value: { path: 'level' },
+              options: [{ label: 'B', value: 'b' }]
+            },
+            {
+              id: 'inlinePathTbl',
+              component: 'Table',
+              columns: ['path'],
+              rows: [{ path: '/report' }],
+              rowAction: { name: { call: 'concat', args: { values: ['row.', { path: '/verb' }] } } }
+            },
+            {
+              id: 'singleHopTbl',
+              component: 'Table',
+              columns: ['name'],
+              rows: [{ path: '/boundRow' }]
+            },
+            {
+              id: 'singleHopChart',
+              component: 'ChartCard',
+              kind: 'bar',
+              data: [{ path: '/boundPoint' }]
+            }
+          ]
+        }
+      },
+      {
+        version: 'v0.9',
+        updateDataModel: {
+          surfaceId: 'tpl-tricky',
+          value: {
+            verb: 'open',
+            report: { path: '/wrong-replacement', extra: 1 },
+            boundRow: { name: { call: 'literal' } },
+            boundPoint: { label: { path: '/report' }, value: 7 }
+          }
+        }
+      }
+    ]);
+    opened.length = 0;
+    const trickyHtml = renderToStaticMarkup(
+      React.createElement(escapedSurfaceMod.A2uiSurface, {
+        state: trickyFold.get('tpl-tricky') as Record<string, unknown>,
+        sessionId: 'sess-tricky',
+        serverDraft: { dataRevision: 1, dataModel: {} }
+      })
+    );
+    const trickyRadios = opened.filter((item) => item.type === 'input' && item.props.type === 'radio');
+    assert.equal(trickyRadios.length, 2);
+    assert.notEqual(trickyRadios[0]!.props.name, trickyRadios[1]!.props.name);
+    assert.match(trickyHtml, />\/report</);
+    assert.doesNotMatch(trickyHtml, /wrong-replacement/);
+    assert.doesNotMatch(trickyHtml, /\[fn literal\]/);
+    assert.match(trickyHtml, /&quot;call&quot;:&quot;literal&quot;/);
+    assert.match(trickyHtml, /&quot;path&quot;:&quot;\/report&quot;/);
+
+    // Also verify direct Table fireRowAction on inline {"path":"/report"} preserves { path: '/report' }
+    opened.length = 0;
+    const rowCalls: Array<{ name: string; context?: Record<string, unknown> }> = [];
+    const trickyModel = (trickyFold.get('tpl-tricky') as { dataModel: Record<string, unknown> }).dataModel;
+    renderToStaticMarkup(
+      React.createElement(tableMod.Table, {
+        component: {
+          id: 'inlinePathTbl',
+          component: 'Table',
+          columns: ['path'],
+          rows: [{ path: '/report' }],
+          rowAction: { name: { call: 'concat', args: { values: ['row.', { path: '/verb' }] } } }
+        },
+        evalProp: (v) => evalDynamic(v, trickyModel),
+        evalText: (v) => evalDynamicString(v, trickyModel),
+        setAt: () => {},
+        dispatchAction: (name, context) => rowCalls.push({ name, context }),
+        renderChild: () => null,
+        renderChildren: () => null
+      })
+    );
+    const inlineTr = opened.find((item) => item.type === 'tr' && typeof item.props.onClick === 'function');
+    inlineTr?.props.onClick();
+    assert.equal(rowCalls[0]?.name, 'row.open');
+    assert.deepEqual(rowCalls[0]?.context, { rowIndex: 0, row: { path: '/report' } });
   } finally {
     Reflect.deleteProperty(globalThis, 'localStorage');
   }

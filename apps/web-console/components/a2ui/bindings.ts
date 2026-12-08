@@ -70,9 +70,13 @@ export function isPathRef(value: unknown): value is { path: string } {
   return isObject(value) && hasOnlyPathKey(value);
 }
 
+function isOptionalArgsRecord(value: unknown): boolean {
+  return value === undefined || isObject(value);
+}
+
 function hasOnlyCallKeys(value: Record<string, unknown>): boolean {
-  if (typeof value.call !== 'string') return false;
-  return Object.keys(value).every((k) => k === 'call' || k === 'args');
+  if (typeof value.call !== 'string' || !isOptionalArgsRecord(value.args)) return false;
+  return Object.keys(value).every((k) => k === 'call' || k === 'args' || k === 'returnType');
 }
 
 /** Detect a Dynamic* "{ call }" reference. */
@@ -80,44 +84,61 @@ export function isCallRef(value: unknown): value is { call: string; args?: Recor
   return isObject(value) && hasOnlyCallKeys(value);
 }
 
-/**
- * Evaluate a Dynamic* value against the model + current scope.
- * Returns the literal for raw values, the resolved data for path refs,
- * and a stringified call descriptor for unknown function calls.
- */
-export function evalDynamic(value: DynamicLike, model: unknown, scope: BindingScope = ROOT_SCOPE): unknown {
-  if (isPathRef(value)) {
-    return resolveJsonPointer(model, resolveScopedPath(value.path, scope));
+/** Detect any Dynamic* "{ path }" or "{ call }" descriptor. */
+export function isDynamicRef(value: unknown): boolean {
+  return isPathRef(value) || isCallRef(value);
+}
+
+function callArg(ref: { args?: Record<string, unknown> }, key: string): unknown {
+  return ref.args ? ownProp(ref.args, key) : undefined;
+}
+
+function toDateOrNull(v: unknown): Date | null {
+  if (v instanceof Date) return v;
+  return typeof v === 'string' || typeof v === 'number' ? new Date(v) : null;
+}
+
+function formatDateArg(v: unknown): string {
+  const d = toDateOrNull(v);
+  if (!d || Number.isNaN(d.getTime())) return '';
+  return d.toLocaleString();
+}
+
+function evalConcatValues(rawValues: unknown, model: unknown, scope: BindingScope, depth: number): string {
+  if (Array.isArray(rawValues)) {
+    return rawValues.map((item) => stringifyForRender(evalDynamicAtDepth(item, model, scope, depth + 1))).join('');
   }
-  if (isCallRef(value)) {
-    // Local function call evaluator hook — register implementations here as
-    // the catalog grows (formatDate, openUrl, etc.).
-    return evalFunctionCall(value, model, scope);
-  }
-  return value;
+  const resolved = evalDynamicAtDepth(rawValues, model, scope, depth + 1);
+  return Array.isArray(resolved) ? resolved.map(stringifyForRender).join('') : '';
 }
 
 function evalFunctionCall(
   ref: { call: string; args?: Record<string, unknown> },
   model: unknown,
-  scope: BindingScope
+  scope: BindingScope,
+  depth: number
 ): unknown {
-  const args: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(ref.args ?? {})) {
-    args[k] = evalDynamic(v, model, scope);
+  if (ref.call === 'concat') return evalConcatValues(callArg(ref, 'values'), model, scope, depth);
+  if (ref.call === 'formatDate') {
+    return formatDateArg(evalDynamicAtDepth(callArg(ref, 'value'), model, scope, depth + 1));
   }
-  switch (ref.call) {
-    case 'formatDate': {
-      const v = args.value;
-      const d = typeof v === 'string' || typeof v === 'number' ? new Date(v) : v instanceof Date ? v : null;
-      if (!d || Number.isNaN(d.getTime())) return '';
-      return d.toLocaleString();
-    }
-    case 'concat':
-      return Array.isArray(args.values) ? args.values.map(stringifyForRender).join('') : '';
-    default:
-      return `[fn ${ref.call}]`;
-  }
+  return `[fn ${ref.call}]`;
+}
+
+function evalDynamicAtDepth(value: DynamicLike, model: unknown, scope: BindingScope, depth: number): unknown {
+  if (depth > 16) return undefined;
+  if (isPathRef(value)) return resolveJsonPointer(model, resolveScopedPath(value.path, scope));
+  if (isCallRef(value)) return evalFunctionCall(value, model, scope, depth);
+  return value;
+}
+
+/**
+ * Evaluate a Dynamic* value against the model + current scope.
+ * Returns the literal for raw values, the resolved data for path refs,
+ * and a stringified call descriptor for unknown function calls.
+ */
+export function evalDynamic(value: DynamicLike, model: unknown, scope?: BindingScope): unknown {
+  return evalDynamicAtDepth(value, model, scope ?? ROOT_SCOPE, 0);
 }
 
 /** Convert any resolved value to the string A2UI's text components expect. */

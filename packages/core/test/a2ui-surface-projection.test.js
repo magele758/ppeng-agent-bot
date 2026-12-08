@@ -1255,4 +1255,28 @@ test('WAL recovery across hide+replace tool-pruning before compaction, stale sen
       }),
     A2uiActionValidationError
   );
+
+  // 9. Dynamic { call: 'concat', ... } in Table rowAction and Button action is accepted by Core action declaration check
+  const callActionMeta = applyA2uiEnvelopesToSessionMetadata({}, [
+    create('tpl-call'),
+    {
+      version: 'v0.9',
+      updateComponents: {
+        surfaceId: 'tpl-call',
+        components: [
+          { id: 'root', component: 'Table', rowAction: { name: { call: 'concat', args: { values: ['row.', { path: '/verb' }] } } } }
+        ]
+      }
+    },
+    {
+      version: 'v0.9',
+      updateDataModel: { surfaceId: 'tpl-call', value: { verb: 'open' } }
+    }
+  ]);
+  const acceptedCallAct = validateAndBoundA2uiAction({
+    session: { id: sessionId, metadata: callActionMeta },
+    messages: [],
+    body: { surfaceId: 'tpl-call', name: 'row.open', context: { rowIndex: 0 } }
+  });
+  assert.equal(acceptedCallAct.payload.name, 'row.open');
 });
