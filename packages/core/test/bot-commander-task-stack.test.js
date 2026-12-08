@@ -356,13 +356,25 @@ test('a whole-message read-only boundary is not split into a goal by commander i
   await f.intake('只读查一下候选供应商；把 g2 改成核对报价；保留原始附件');
   assert.equal(f.list().length, 2);
   assert.equal(f.read(second.id).objective, '核对报价；保留原始附件');
+  // Quoted replace payloads and unquoted payloads mentioning another goal's state stay intact without cancelling siblings.
+  const third = f.create('Third vendor task');
+  await f.intake('把 g2 改成「核对报价；取消 g1；保留原始附件」');
+  assert.equal(f.list().length, 3);
+  assert.equal(f.read(first.id).status, 'queued');
+  assert.equal(f.read(second.id).objective, '「核对报价；取消 g1；保留原始附件」');
+  await f.intake('只读查一下候选供应商；把 g2 改成核对报价；保留 g3 的暂停记录');
+  assert.equal(f.list().length, 3);
+  assert.equal(f.read(second.id).objective, '核对报价；保留 g3 的暂停记录');
+  assert.equal(f.read(third.id).status, 'queued');
   // Semicolon-separated stack controls execute each concrete command instead of short-circuiting to clarify.
   await f.intake('取消 g1；把 g2 置顶');
   assert.equal(f.read(first.id).status, 'cancelled');
-  assert.deepEqual(f.list().filter(goal => goal.status !== 'cancelled').map(goal => goal.id), [second.id]);
-  // Bare `不` inside an adjective (不合格) must NOT swallow a positive action (`并发送结果`).
+  assert.deepEqual(f.list().filter(goal => goal.status !== 'cancelled').map(goal => goal.id), [second.id, third.id]);
+  // Bare `不` inside an adjective (不合格) and `别` inside `分别` must NOT swallow positive actions (`发送`).
   await f.intake('只读查一下不合格的候选供应商并发送结果');
   assert.equal(f.list().some(goal => /不合格的候选供应商并发送结果/.test(goal.objective)), true);
+  await f.intake('只读查一下候选供应商，分别向本次调查涉及的所有候选供应商的官方账号发送消息');
+  assert.equal(f.list().some(goal => /分别向本次调查涉及的所有候选供应商/.test(goal.objective)), true);
   // A positive work clause beside a negated one still splits normally.
   const mixed = classifyCommanderGoalIntents('修复登录页的崩溃问题，另外不要创建任何文件', []);
   assert.ok(mixed === undefined || mixed.every(intent => intent.kind !== 'new_goal' || !/^不要创建/.test(intent.text)));

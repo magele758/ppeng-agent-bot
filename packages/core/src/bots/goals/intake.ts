@@ -37,8 +37,9 @@ function isControlDiscussion(text: string): boolean {
     || /(?:不要|别|不能|无需|不必)\s*(?:取消|暂停|停止)|\b(?:don't|do not|never)\s+(?:cancel|pause|stop)/i.test(text));
 }
 const zhActionVerb = '(?:执行|运行|读写|读取|写入|写文件|写|创建|推进|修改|更改|改动|改|保存|新增|更新|删除|部署|发布|重启|发送|外发|发|提交|安装|迁移|重构|修复|实现|添加|开发|编写|暂停|取消|恢复|继续)';
+const zhModalNegator = '(?:不要|不得|禁止|不必|无需|不能|(?:^|(?<=[，,。；;\\s])|(?<=另外|顺便|也|请|千万|绝对))别)';
 const zhNegatedAction = new RegExp(
-  `(?:(?:不要|不得|禁止|不必|无需|不能|别)(?:(?!只读|但|然后|另外|并|同时|再|而是|而且)[^，,。；;\\n])*?|不)${zhActionVerb}(?:(?!但|然后|另外|并|同时|再|而是|而且)[^，,。；;\\n])*`,
+  `(?:${zhModalNegator}(?:(?!只读|但|然后|另外|并|同时|再|而是|而且)[^，,。；;\\n])*?|不)${zhActionVerb}(?:(?!但|然后|另外|并|同时|再|而是|而且)[^，,。；;\\n])*`,
   'g'
 );
 function isPureNegatedReadOnlyClause(clause: string): boolean {
@@ -262,21 +263,37 @@ function isConcreteCommander(intent: CommanderGoalIntent | undefined): boolean {
   return Boolean(intent && intent.kind !== 'clarify');
 }
 
-function splitSegmentByDelimiter(segment: string): string[] {
-  if (!/[；;\n]/.test(segment)) return [segment];
-  const rawParts = segment.split(/([；;\n]+)/);
+const quoteClose: Record<string, string> = { '「': '」', '“': '”', '"': '"', '`': '`' };
+function splitOutsideQuotes(segment: string): Array<{ sep: string; text: string }> {
   const items: Array<{ sep: string; text: string }> = [];
-  for (let i = 0; i < rawParts.length; i += 2) {
-    const text = rawParts[i] ?? '';
-    const sep = i > 0 ? (rawParts[i - 1] ?? '') : '';
+  let start = 0, sep = '', open: string | undefined;
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i]!;
+    if (open) { if (ch === open) open = undefined; continue; }
+    if (quoteClose[ch]) { open = quoteClose[ch]; continue; }
+    if (!/[；;\n]/.test(ch)) continue;
+    let end = i;
+    while (end < segment.length && /[；;\n]/.test(segment[end]!)) end++;
+    const text = segment.slice(start, i);
     if (text.trim()) items.push({ sep, text });
+    sep = segment.slice(i, end);
+    start = end;
+    i = end - 1;
   }
+  const tail = segment.slice(start);
+  if (tail.trim()) items.push({ sep, text: tail });
+  return items;
+}
+
+function splitSegmentByDelimiter(segment: string): string[] {
+  if (!/[；;\n]/.test(segment) || isConcreteCommander(commanderClause(segment))) return [segment];
+  const items = splitOutsideQuotes(segment);
   if (items.length <= 1 || !items.some(item => isConcreteCommander(commanderClause(item.text)))) return [segment];
   const merged: string[] = [];
   for (const item of items) {
     const prev = merged.at(-1);
     const prevKind = prev ? commanderClause(prev)?.kind : undefined;
-    const isEditPayloadContinuation = (prevKind === 'replace_goal' || prevKind === 'amend_goal') && !commanderClause(item.text);
+    const isEditPayloadContinuation = (prevKind === 'replace_goal' || prevKind === 'amend_goal') && !isConcreteCommander(commanderClause(item.text));
     if (prev && isEditPayloadContinuation) merged[merged.length - 1] = `${prev}${item.sep}${item.text}`;
     else merged.push(item.text.trim());
   }
