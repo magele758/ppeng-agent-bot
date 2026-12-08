@@ -247,7 +247,12 @@ const isolatedHandoff = /拆成子任务|拆成并行|并行处理|分别交给|
 const selfContainedWork = /分析|说明|解释|看看|看下|检查|查看|总结|梳理|对比|模拟面试|出题|评分|改进建议|\b(?:analy[sz]e|explain|inspect|summarize|interview|quiz)\b/i;
 const readOnlyLookupWork = /搜索|检索|查询|查一下|查下|查找|找一下|找下|筛选|推荐|盘点|列一下|列出|\b(?:search|lookup|look up|find|list|recommend)\b/i;
 const specialistExecutorWork = /调研|深度研究|浏览器|网页操作|电脑操作|桌面操作|\b(?:deep research|browser|computer use)\b/i;
-const externalActionWork = /保存|存到|存成|存为|写入|写进|追加|覆盖|删除|更新|升级|执行|运行|重启|发起|启动|创建|触发|回滚|安装|发送|发到|发给|发进|发在|发往|发邮件|邮件给|发消息|发通知|发私信|私信|发群|发飞书|发钉钉|发企微|推送|通知|提醒|分享|转发|抄送|贴到|贴进|上传|下载|导入|导出|登记|入库|落库|通信|委派|委托|修改|改为|更正|预订|预定|预约|下单|买入|卖出|购买|支付|转账|合并|提交|签收|回复|评论|审批|批准|拒绝|取消|暂停|关闭|开启|同步|归档|清理|清空|重置|配置|设置|绑定|解绑|授权|撤销|申请|报名|克隆|拉取|复制|拷贝|移动|重命名|自动跟进|定时|监控|\b(?:save|store|persist|write|append|overwrite|delete|remove|update|upgrade|edit|modify|patch|run|execute|restart|start|create|trigger|invoke|rollback|install|send|email|mail|notify|alert|remind|share|forward|post|reply|comment|upload|download|push|import|export|delegate|change|schedule|monitor|book|reserve|order|buy|sell|pay|transfer|merge|commit|approve|reject|cancel|close|sync|archive|clean|clear|reset|configure|bind|grant|revoke|apply|submit|copy|move|rename|clone|pull|dm|message|ping|webhook)\b/i;
+const zhExternalActionWork = /保存|存到|存成|存为|写入|写进|追加|覆盖|删除|更新|升级|执行|运行|重启|发起|启动|创建|触发|回滚|安装|发送|发到|发给|发进|发在|发往|发邮件|邮件给|发消息|发通知|发私信|私信|发群|发飞书|发钉钉|发企微|推送|通知|提醒|分享|转发|抄送|贴到|贴进|上传|下载|导入|导出|登记|入库|落库|通信|委派|委托|修改|改为|更正|预订|预定|预约|下单|买入|卖出|购买|支付|转账|合并|提交|签收|审批|批准|克隆|拉取|复制|拷贝|移动|重命名|归档|清理|清空|重置|绑定|解绑|授权|撤销|自动跟进|定时|监控/;
+const enExternalActionWork = /(?:^|[,;.\n]\s*|\b(?:and|then|please)(?:\s+also)?\s+)(?:save|store|persist|write|append|overwrite|delete|remove|update|upgrade|edit|modify|patch|run|execute|restart|start|create|trigger|invoke|rollback|install|send|email|mail|notify|alert|remind|share|forward|post|reply|comment|upload|download|push|import|export|delegate|change|schedule|monitor|book|reserve|order|buy|sell|pay|transfer|merge|commit|approve|reject|cancel|close|sync|archive|clean|clear|reset|configure|bind|grant|revoke|apply|submit|copy|move|rename|clone|pull|dm|message|ping)\b/i;
+
+function hasExternalActionWork(text: string): boolean {
+  return zhExternalActionWork.test(text) || enExternalActionWork.test(text);
+}
 
 /** Returning an existing deployment result is not a request to deploy again. */
 function isHistoricalResultQuery(text: string): boolean {
@@ -277,7 +282,7 @@ export function isReadOnlyLookupBotWork(text: string): boolean {
   if (!readOnlyLookupWork.test(text)) return false;
   if (hasStatedOutcome(text) || isolatedHandoff.test(text) || deliveryWork.test(text)) return false;
   if (/设计方案|制定[\s\S]{0,12}规划|开发功能/.test(text)) return false;
-  if (specialistExecutorWork.test(text) || externalActionWork.test(text)) return false;
+  if (specialistExecutorWork.test(text) || hasExternalActionWork(text)) return false;
   return true;
 }
 
@@ -285,7 +290,7 @@ export function isReadOnlyLookupBotWork(text: string): boolean {
 export function isSelfContainedBotWork(text: string): boolean {
   if (hasStatedOutcome(text) || isolatedHandoff.test(text)) return false;
   if (isHistoricalResultQuery(text)) return true;
-  if (deliveryWork.test(text)) return false;
+  if (deliveryWork.test(text) || hasExternalActionWork(text)) return false;
   if (/设计方案|制定[\s\S]{0,12}规划|开发功能/.test(text)) return false;
   return selfContainedWork.test(text) || isReadOnlyLookupBotWork(text);
 }

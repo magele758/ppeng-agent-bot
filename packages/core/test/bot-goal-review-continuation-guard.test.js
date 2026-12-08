@@ -267,15 +267,19 @@ test('a later topic keeps an old open goal from being resumed or replaced by a b
   assert.equal(chat.service.list(BOT).some((item) => item.title === '继续' || item.objective === '继续'), false);
   assert.ok(chat.steers().some((steer) => steer.startsWith('[follow-up]')));
 
-  // Same pending batch: a new topic followed immediately by bare "继续" must not re-attach the old goal
+  // Same pending batch with zero delay (exact same millisecond as goal.updatedAt): new topic before bare "继续" must not re-attach
   const batched = openChat(t, async () => JSON.stringify({ related: true, reason: 'should not be called' }));
   const oldGoal = goalIn(batched, 'blocked', '修复支付超时');
-  await new Promise((resolve) => setTimeout(resolve, 5));
-  batched.store.appendMessage(batched.session.id, 'user', [{ type: 'text', text: '什么是事件循环？' }]);
+  const topicMsg = batched.store.appendMessage(batched.session.id, 'user', [{ type: 'text', text: '什么是事件循环？' }]);
+  requestHumanRun(batched.store, batched.session.id);
+  // Force exact timestamp equality between goal.updatedAt and topicMsg.createdAt to cover same-millisecond deterministically
+  const snap = batched.store.getDaemonControl(`bot_goals:${BOT}`);
+  snap.goals.find((g) => g.id === oldGoal.id).updatedAt = topicMsg.createdAt;
+  batched.store.setDaemonControl(`bot_goals:${BOT}`, snap);
   batched.store.appendMessage(batched.session.id, 'user', [{ type: 'text', text: '继续' }]);
   requestHumanRun(batched.store, batched.session.id);
   await prepareGoalIntake(batched.host, batched.store.getSession(batched.session.id));
-  assert.deepEqual(readGoalAttachments(batched.store, batched.session.id), {}, 'same-batch new topic before bare continue must block old goal attach');
+  assert.deepEqual(readGoalAttachments(batched.store, batched.session.id), {}, 'same-batch new topic at goal.updatedAt must block old goal attach');
   assert.equal(batched.service.list(BOT).length, 1);
   assert.equal(batched.service.get(BOT, oldGoal.id).status, 'blocked');
 });

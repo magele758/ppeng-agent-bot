@@ -90,7 +90,10 @@ test('read-only search stays in chat while write, send, research, or acceptance 
     '帮我找一下 10 个印尼美妆品牌',
     '查询一下最近的 GTM 线索并列出来',
     '推荐几个适合入门的美妆品牌',
-    'search 10 beauty brands and list them'
+    'search 10 beauty brands and list them',
+    'Search for email templates',
+    'Recommend a book on distributed systems',
+    '帮我搜索配置文件里的常用参数'
   ];
   for (const text of chats) {
     assert.equal(releaseSelfContainedBotWork({ kind: 'new_goal', text }).kind, 'chat', text);
@@ -117,6 +120,7 @@ test('read-only search stays in chat while write, send, research, or acceptance 
     '搜索并分享给同事',
     '搜索并提醒我明天',
     'search recent papers and email me',
+    'Search and summarize the latest incidents, then email me the summary',
     'find the latest build and download it',
     'list all open incidents and notify the team'
   ];
@@ -137,6 +141,7 @@ test('an answered direct goal with no progress does not spawn a background conti
     assert.equal(continuations(world.store).length, 0, String(source));
     const after = world.service.get('b', world.goalId);
     assert.equal(after.status, 'blocked', String(source));
+    assert.equal(after.revision, before.revision, `parking must preserve revision (${source})`);
     assert.match(after.blockedReason ?? '', /waiting for user continuation/i, String(source));
     assert.equal(after.attempts, 1, String(source));
     // Explicit resume later cleanly restarts it
@@ -194,4 +199,34 @@ test('progress, turn limit, explicit resume, and non-direct work still continue 
   });
   await tickBotGoals(deferred.host);
   assert.equal(deferred.runs.length, 1, 'deferred stopped child must not be skipped');
+
+  // Explicit messageStartSeq / messageEndSeq boundaries: seq === messageStartSeq and seq > messageEndSeq do not count,
+  // while messageStartSeq < seq <= messageEndSeq does park the goal without bumping revision.
+  for (const mode of ['at_start', 'after_end', 'inside']) {
+    const seqWorld = open(t);
+    const trigger = seqWorld.store.appendMessage(seqWorld.parent.id, 'user', [{ type: 'text', text: '处理任务' }]);
+    const preReply = seqWorld.store.appendMessage(seqWorld.parent.id, 'assistant', [{ type: 'text', text: '旧消息' }]);
+    const goal = seqWorld.service.create({ botId: 'b', sessionId: seqWorld.parent.id, title: '边界测试', objective: '处理任务', sourceMessageId: trigger.id });
+    const exec = seqWorld.service.claim('b', goal.id, { strategy: 'direct' });
+    const startSeq = preReply.seq;
+    let endSeq = startSeq;
+    if (mode === 'inside') {
+      const inReply = seqWorld.store.appendMessage(seqWorld.parent.id, 'assistant', [{ type: 'text', text: '本轮实质回复' }]);
+      endSeq = inReply.seq;
+    }
+    seqWorld.service.updateExecution('b', exec.id, { sessionId: seqWorld.parent.id, messageStartSeq: startSeq, messageEndSeq: endSeq });
+    seqWorld.service.report('b', exec.id, { kind: 'progress', summary: 'no new progress', advanced: false });
+    if (mode === 'after_end') {
+      seqWorld.store.appendMessage(seqWorld.parent.id, 'assistant', [{ type: 'text', text: '执行结束后的无关回复' }]);
+    }
+    const revBefore = seqWorld.service.get('b', goal.id).revision;
+    await tickBotGoals(seqWorld.host);
+    if (mode === 'inside') {
+      assert.equal(seqWorld.runs.length, 0, mode);
+      assert.equal(seqWorld.service.get('b', goal.id).status, 'blocked', mode);
+      assert.equal(seqWorld.service.get('b', goal.id).revision, revBefore, mode);
+    } else {
+      assert.equal(seqWorld.runs.length, 1, `${mode} must not count outside-window reply`);
+    }
+  }
 });

@@ -206,10 +206,15 @@ function beforeCurrentReceipt(message:ReceiptMessage,current:ReceiptMessage|unde
  if(message.seq!==undefined&&current.seq!==undefined)return message.seq<current.seq;
  return !pending.has(message.id)&&message.createdAt<=current.createdAt;
 }
+function afterGoalMove(message:ReceiptMessage,goal:Pick<BotGoal,'updatedAt'|'sourceMessageId'>,pending:Set<string>):boolean {
+ if(message.id===goal.sourceMessageId)return false;
+ if(message.createdAt>goal.updatedAt)return true;
+ return message.createdAt===goal.updatedAt&&pending.has(message.id);
+}
 /** Another human message since the goal last moved means a bare follow-up may be about that instead. */
-function humanSpokeSince(messages:Iterable<ReceiptMessage>,since:string,pending:Set<string>,current?:ReceiptMessage):boolean {
+function humanSpokeSince(messages:Iterable<ReceiptMessage>,goal:Pick<BotGoal,'updatedAt'|'sourceMessageId'>,pending:Set<string>,current?:ReceiptMessage):boolean {
  for(const message of messages){
-  if(message.role!=='user'||message.key||message.createdAt<=since||!beforeCurrentReceipt(message,current,pending))continue;
+  if(message.role!=='user'||message.key||!afterGoalMove(message,goal,pending)||!beforeCurrentReceipt(message,current,pending))continue;
   if(!followupKind(receiptText(message)))return true;
  }
  return false;
@@ -237,7 +242,7 @@ async function followupFor(ctx:FollowupContext,text:string,current?:ReceiptMessa
  if(!settings.followupAttachEnabled||/^\s*\[goal:/.test(text))return {};
  const kind=followupKind(text);
  const goal=recentOpenGoal(ctx.goals,Date.now(),settings.followupWindowHours*3_600_000);
- const spokeSince=goal?humanSpokeSince(ctx.messages.values(),goal.updatedAt,ctx.pending,current):false;
+ const spokeSince=goal?humanSpokeSince(ctx.messages.values(),goal,ctx.pending,current):false;
  if(kind&&goal&&!spokeSince)return {plan:planFollowup(kind,goal)};
  if(kind==='continue'&&(!goal||spokeSince||ctx.goals.filter(isOpenGoal).length!==1))return {continueUnbound:true};
  if(!kind&&goal&&!spokeSince&&mayConcernGoal(text)&&await confirmedAboutGoal(ctx.host,ctx.session,text,goal))return {plan:planFollowup('about_goal',goal)};
