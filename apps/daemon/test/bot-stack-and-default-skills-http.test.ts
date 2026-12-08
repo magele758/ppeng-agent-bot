@@ -356,4 +356,46 @@ test('Bot skills PATCH saves default-loaded skills, preloads them per Bot, and r
   } finally {
     runtime.skillManagement.catalog = origCatalog;
   }
+
+  // PATCH must still return 200 after committing even if a shared recipient's canonical chat churns
+  // across 5+ consecutive post-save catalog attempts.
+  writeSkill(stateDir, 'shared-churn', `---\nname: shared-churn\ndescription: Shared skill\nowner-bot: ${botA.id}\nshared-bots:\n  - ${botB.id}\n---\nSHARED_CHURN\n`);
+  await runtime.reloadWorkspaceSkills();
+  const beforeChurn = await read(botA.id);
+  const origSkillsForSession = runtime.promptBuilder.skillsForSession.bind(runtime.promptBuilder);
+  let postSaveChurns = 0;
+  let churnActive = false;
+  runtime.promptBuilder.skillsForSession = async (sid: string) => {
+    const out = await origSkillsForSession(sid);
+    if (churnActive && postSaveChurns < 6) {
+      postSaveChurns++;
+      const nextB = runtime.store.createSession({
+        mode: 'chat',
+        agentId: botB.agentId,
+        title: `Bot B churn ${postSaveChurns}`,
+        metadata: { botId: botB.id, canonicalBotChat: true }
+      });
+      runtime.store.db.prepare('UPDATE bots SET canonical_session_id = ? WHERE id = ?').run(nextB.id, botB.id);
+    }
+    return out;
+  };
+  const origTx = runtime.store.transaction?.bind(runtime.store);
+  if (origTx) {
+    runtime.store.transaction = (<T>(fn: () => T) => {
+      const res = origTx(fn);
+      churnActive = true;
+      return res;
+    }) as typeof runtime.store.transaction;
+  }
+  try {
+    const churnPatch = await patch(url(botA.id), {
+      revision: beforeChurn.revision,
+      policy: { mode: 'all', ids: [], preloadIds: ['bro'] }
+    });
+    assert.equal(churnPatch.status, 200);
+    assert.deepEqual(readBotSkillSelection(runtime.store, botA.id).preloadIds, ['bro']);
+  } finally {
+    runtime.promptBuilder.skillsForSession = origSkillsForSession;
+    if (origTx) runtime.store.transaction = origTx;
+  }
 });

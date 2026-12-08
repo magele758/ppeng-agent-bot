@@ -110,8 +110,7 @@ export function skillProposalRoutes(runtime: RawAgentRuntime): RouteSpec[] {
     // recipient's canonical chat) was recreated mid-flight, re-run inventory and sharing checks on the
     // new session before deriving policy, enabled/preloaded flags, and revision in one synchronous turn.
     const sid = botSession(id);
-    if (sid !== initialSid || recipientSids() !== beforeRecipients) {
-      if (attempt >= 4) throw new ConflictError('Skill settings changed; refresh before saving');
+    if ((sid !== initialSid || recipientSids() !== beforeRecipients) && attempt < 4) {
       return catalogState(id, attempt + 1);
     }
     const session = typeof runtime.store.getSession === 'function' ? runtime.store.getSession(sid) : undefined;
