@@ -952,3 +952,159 @@ test('30-point literal chart, column label/align, and pre-first-projection compa
   assert.match(lastText(view.at(-1)), /\[Active A2UI surfaces\]/);
   assert.match(lastText(view.at(-1)), /"sales":50/);
 });
+
+test('WAL recovery across hide+replace tool-pruning before compaction, stale sendDataModel protection, and 7KB+1.5KB action budgeting [AC:a2ui-drafts-snapshots-charts#AC-1] [AC:a2ui-drafts-snapshots-charts#AC-2] [AC:a2ui-drafts-snapshots-charts#AC-3]', async (t) => {
+  // 1. Open card re-seated via hideRange + appendReplacement before compaction still recovers
+  const storeOpen = new SqliteStateStore(':memory:');
+  t.after(() => storeOpen.db.close());
+  const sOpen = storeOpen.createSession({ mode: 'chat', agentId: 'general', title: 'Pruned Then Compacted Open' });
+  const o1 = storeOpen.appendMessage(sOpen.id, 'user', [{ type: 'text', text: 'run big tool and open card' }]);
+  storeOpen.appendMessage(sOpen.id, 'assistant', [
+    { type: 'tool_call', toolCallId: 'big-1', name: 'bash', input: { cmd: 'ls' } },
+    { type: 'tool_call', toolCallId: 'ui-1', name: 'a2ui_render', input: { surfaceId, catalogId, messages: render } }
+  ]);
+  const oBig = storeOpen.appendMessage(sOpen.id, 'tool', [
+    { type: 'tool_result', toolCallId: 'big-1', name: 'bash', ok: true, content: 'X'.repeat(5000) }
+  ]);
+  const oCard = storeOpen.appendMessage(sOpen.id, 'tool', [
+    { type: 'tool_result', toolCallId: 'ui-1', name: 'a2ui_render', ok: true, content: 'ok' },
+    surfacePart(...render)
+  ]);
+  // Simulate pruneToolMessagePreservingOrder: replace big tool, hide+replace suffix oCard, then compact all
+  storeOpen.appendReplacement(sOpen.id, {
+    startSeq: oBig.seq,
+    endSeq: oBig.seq,
+    role: 'tool',
+    parts: [{ type: 'tool_result', toolCallId: 'big-1', name: 'bash', ok: true, content: '[pruned]' }]
+  });
+  storeOpen.hideRange(sOpen.id, oCard.seq, oCard.seq);
+  const oReseated = storeOpen.appendReplacement(sOpen.id, {
+    startSeq: oCard.seq,
+    endSeq: oCard.seq,
+    role: oCard.role,
+    parts: oCard.parts
+  });
+  storeOpen.appendReplacement(sOpen.id, {
+    startSeq: o1.seq,
+    endSeq: oReseated.seq,
+    role: 'assistant',
+    parts: [{ type: 'text', text: 'Summary of pruned wave' }],
+    key: 'compact-summary'
+  });
+  storeOpen.appendMessage(sOpen.id, 'user', [{ type: 'text', text: 'check open card' }]);
+  const hostOpen = {
+    store: storeOpen,
+    emitTrace() {},
+    turnShapeBySession: new Map(),
+    promptBuilder: { lastCognitivePhaseBySession: new Map() }
+  };
+  const viewOpen = await prepareMessagesForModel(hostOpen, storeOpen.getSession(sOpen.id), storeOpen.foldMessages(sOpen.id));
+  assert.match(lastText(viewOpen.at(-1)), /\[Active A2UI surfaces\]/);
+  assert.match(lastText(viewOpen.at(-1)), /"sales":50/);
+
+  // 2. Same sequence PLUS a2ui_delete_surface re-seated via hide+replace before compaction leaves card CLOSED and rejects actions
+  const storeDel = new SqliteStateStore(':memory:');
+  t.after(() => storeDel.db.close());
+  const sDel = storeDel.createSession({ mode: 'chat', agentId: 'general', title: 'Pruned Delete Then Compacted' });
+  const d1 = storeDel.appendMessage(sDel.id, 'user', [{ type: 'text', text: 'open then close' }]);
+  storeDel.appendMessage(sDel.id, 'assistant', [
+    { type: 'tool_call', toolCallId: 'ui-open', name: 'a2ui_render', input: { surfaceId, catalogId, messages: render } },
+    { type: 'tool_call', toolCallId: 'ui-del', name: 'a2ui_delete_surface', input: { surfaceId } }
+  ]);
+  const dOpen = storeDel.appendMessage(sDel.id, 'tool', [
+    { type: 'tool_result', toolCallId: 'ui-open', name: 'a2ui_render', ok: true, content: 'ok' },
+    surfacePart(...render)
+  ]);
+  const dClose = storeDel.appendMessage(sDel.id, 'tool', [
+    { type: 'tool_result', toolCallId: 'ui-del', name: 'a2ui_delete_surface', ok: true, content: 'closed' },
+    surfacePart(dismiss)
+  ]);
+  storeDel.hideRange(sDel.id, dClose.seq, dClose.seq);
+  const dCloseReseated = storeDel.appendReplacement(sDel.id, {
+    startSeq: dClose.seq,
+    endSeq: dClose.seq,
+    role: dClose.role,
+    parts: dClose.parts
+  });
+  storeDel.appendReplacement(sDel.id, {
+    startSeq: d1.seq,
+    endSeq: dCloseReseated.seq,
+    role: 'assistant',
+    parts: [{ type: 'text', text: 'Compacted after close' }],
+    key: 'compact-summary'
+  });
+  storeDel.appendMessage(sDel.id, 'user', [{ type: 'text', text: 'is sales still open?' }]);
+  const hostDel = {
+    store: storeDel,
+    emitTrace() {},
+    turnShapeBySession: new Map(),
+    promptBuilder: { lastCognitivePhaseBySession: new Map() }
+  };
+  const viewDel = await prepareMessagesForModel(hostDel, storeDel.getSession(sDel.id), storeDel.foldMessages(sDel.id));
+  assert.doesNotMatch(lastText(viewDel.at(-1)), /\[Active A2UI surfaces\]/);
+  assert.throws(
+    () => action(storeDel.getSession(sDel.id).metadata, { name: 'sales.save' }),
+    A2uiActionValidationError
+  );
+  assert.ok(dOpen.seq < dClose.seq);
+
+  // 3. Stale unchanged sendDataModel click (baseDataRevision: 1 < stored.dataRevision: 2) never overwrites newer canonical status
+  let canonicalMeta = applyA2uiEnvelopesToSessionMetadata({}, [
+    create(surfaceId),
+    components(button),
+    data({ status: 'ready', note: 'initial' })
+  ]);
+  canonicalMeta = applyA2uiEnvelopesToSessionMetadata(canonicalMeta, [
+    data('approved', '/status')
+  ]);
+  assert.equal(canonicalMeta.a2uiSurfaces[surfaceId].dataRevision, 2);
+  const staleUnchangedClick = action(canonicalMeta, {
+    name: 'sales.save',
+    baseDataRevision: 1,
+    context: {},
+    dataModel: { status: 'ready', note: 'initial' }
+  });
+  assert.equal(staleUnchangedClick.nextMetadata.a2uiSurfaces[surfaceId].dataModel.status, 'approved');
+  assert.equal(staleUnchangedClick.payload.dataModel.status, 'approved');
+
+  const stalePartialEditClick = action(canonicalMeta, {
+    name: 'sales.save',
+    baseDataRevision: 1,
+    context: {},
+    formState: { note: 'user-edited' },
+    dataModel: { status: 'ready', note: 'user-edited' }
+  });
+  assert.deepEqual(stalePartialEditClick.nextMetadata.a2uiSurfaces[surfaceId].dataModel, {
+    status: 'approved',
+    note: 'user-edited'
+  });
+  assert.deepEqual(stalePartialEditClick.payload.dataModel, {
+    status: 'approved',
+    note: 'user-edited'
+  });
+
+  // 4. 7,015-byte unchanged dataModel + 1,512-byte context (> 8,192 combined) never erases payload.dataModel to {}
+  const model7k = {};
+  for (let i = 0; i < 35; i += 1) {
+    model7k[`k${String(i).padStart(2, '0')}`] = 'v'.repeat(192);
+  }
+  assert.ok(Buffer.byteLength(JSON.stringify(model7k)) >= 7000 && Buffer.byteLength(JSON.stringify(model7k)) <= 7200);
+  const meta7k = applyA2uiEnvelopesToSessionMetadata({}, [
+    create(surfaceId),
+    components(button),
+    data(model7k)
+  ]);
+  const ctx1500 = { detail: 'c'.repeat(1495) };
+  assert.ok(Buffer.byteLength(JSON.stringify(ctx1500)) >= 1505);
+  const budgeted = action(meta7k, {
+    name: 'sales.save',
+    baseDataRevision: 1,
+    context: ctx1500,
+    dataModel: model7k
+  });
+  assert.equal(budgeted.payload.truncated, true);
+  assert.ok(Buffer.byteLength(JSON.stringify(budgeted.payload)) <= MAX_A2UI_SNAPSHOT_BYTES);
+  assert.equal(budgeted.payload.context.detail.length, 1495);
+  assert.ok(Object.keys(budgeted.payload.dataModel).length >= 25, 'unchanged 7KB dataModel must not be erased to {}');
+  assert.deepEqual(budgeted.nextMetadata.a2uiSurfaces[surfaceId].dataModel, model7k);
+});

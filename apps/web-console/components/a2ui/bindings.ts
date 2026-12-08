@@ -144,55 +144,82 @@ function isRootPointer(pointer: string): boolean {
   return pointer === '' || pointer === '/';
 }
 
+function isValidPointerPath(pointer: string): boolean {
+  return pointer.startsWith('/') && !/~(?![01])/.test(pointer);
+}
+
 function isNonNegativeIntToken(token: string): boolean {
   return /^(0|[1-9]\d*)$/.test(token);
 }
 
-function cloneContainer(value: unknown): Record<string, unknown> | unknown[] {
-  if (Array.isArray(value)) return [...value];
-  return isObject(value) ? { ...value } : {};
+function resolveArrayIndex(key: string, len: number): number {
+  if (key === '-') return len;
+  return isNonNegativeIntToken(key) ? Number(key) : -1;
 }
 
-function readChildSlot(cursor: Record<string, unknown> | unknown[], token: string): unknown {
-  if (!Array.isArray(cursor)) return cursor[token];
-  return isNonNegativeIntToken(token) ? cursor[Number(token)] : undefined;
+function isOutOfArrayBounds(at: number, len: number, value: unknown): boolean {
+  if (at < 0 || at > len) return true;
+  return at === len && value === undefined;
 }
 
-function writeArraySlot(cursor: unknown[], token: string, value: unknown): void {
-  if (token === '-') {
-    cursor.push(value);
-    return;
-  }
-  if (isNonNegativeIntToken(token)) cursor[Number(token)] = value;
-}
-
-function writeChildSlot(
-  cursor: Record<string, unknown> | unknown[],
-  token: string,
+function updateArrayPointer(
+  node: unknown[],
+  tokens: string[],
+  offset: number,
   value: unknown
-): void {
-  if (Array.isArray(cursor)) {
-    writeArraySlot(cursor, token, value);
-    return;
-  }
-  cursor[token] = value;
+): unknown[] {
+  const at = resolveArrayIndex(tokens[offset] as string, node.length);
+  if (isOutOfArrayBounds(at, node.length, value)) return node;
+  const next = [...node];
+  if (value === undefined && offset === tokens.length - 1) next.splice(at, 1);
+  else next[at] = updateNodePointer(node[at], tokens, offset + 1, value);
+  return next;
+}
+
+function asPlainRecord(node: unknown): Record<string, unknown> {
+  return isObject(node) ? node : {};
+}
+
+function ownProp(record: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+function deleteRecordKey(record: Record<string, unknown>, key: string): Record<string, unknown> {
+  const next = { ...record };
+  delete next[key];
+  return next;
+}
+
+function updateRecordPointer(
+  node: unknown,
+  tokens: string[],
+  offset: number,
+  value: unknown
+): unknown {
+  if (value === undefined && !isObject(node)) return node;
+  const record = asPlainRecord(node);
+  const key = tokens[offset] as string;
+  const child = updateNodePointer(ownProp(record, key), tokens, offset + 1, value);
+  return child === undefined ? deleteRecordKey(record, key) : { ...record, [key]: child };
+}
+
+function updateNodePointer(
+  node: unknown,
+  tokens: string[],
+  offset: number,
+  value: unknown
+): unknown {
+  if (offset === tokens.length) return value;
+  if (Array.isArray(node)) return updateArrayPointer(node, tokens, offset, value);
+  return updateRecordPointer(node, tokens, offset, value);
 }
 
 /** Set a value at a JSON Pointer, creating intermediate objects as needed. */
 export function setAtPointer(model: unknown, pointer: string, value: unknown): unknown {
   if (isRootPointer(pointer)) return value;
-  if (!pointer.startsWith('/')) return model;
+  if (!isValidPointerPath(pointer)) return model;
   const tokens = pointer.slice(1).split('/').map(decodePointerToken);
-  const root = cloneContainer(model);
-  let cursor: Record<string, unknown> | unknown[] = root;
-  for (let i = 0; i < tokens.length - 1; i += 1) {
-    const token = tokens[i] as string;
-    const nextCursor = cloneContainer(readChildSlot(cursor, token));
-    writeChildSlot(cursor, token, nextCursor);
-    cursor = nextCursor;
-  }
-  writeChildSlot(cursor, tokens[tokens.length - 1] as string, value);
-  return root;
+  return updateNodePointer(model, tokens, 0, value);
 }
 
 function isObject(v: unknown): v is Record<string, unknown> {

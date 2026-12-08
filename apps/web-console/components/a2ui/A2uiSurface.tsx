@@ -1232,9 +1232,12 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
   const trackerRef = useRef<DraftTracker>(createDraftTracker(dataRevision, initialAssistantRev));
   const submittedRef = useRef<{ rev: number; gen: number; model: Record<string, unknown> } | null>(null);
   const pendingSubmitRef = useRef<PendingSubmit | null>(null);
-  const authoritativeBase = pickBaseModel(state, submittedRef.current, fetchedSurface).base;
+  const pickedBase = pickBaseModel(state, submittedRef.current, fetchedSurface);
+  const authoritativeBase = pickedBase.base;
   const baseModelRef = useRef(authoritativeBase);
   baseModelRef.current = authoritativeBase;
+  const baseRevRef = useRef(pickedBase.rev);
+  baseRevRef.current = pickedBase.rev;
   const dirtyBaseModelRef = useRef(authoritativeBase);
   const [dataModel, setDataModel] = useState(() => resolveFor(sessionId, state, activeServerDraft, null));
   const userEditedModelRef = useRef(dataModel);
@@ -1446,7 +1449,7 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
     [generation, sessionId, settlePostFailure, settlePostSuccess]
   );
 
-  return { dataModel, baseModelRef, setAt, submitAction };
+  return { dataModel, baseModelRef, baseRevRef, setAt, submitAction };
 }
 
 function evalContext(contextDef: Record<string, unknown> | undefined, dataModel: Record<string, unknown>) {
@@ -1480,13 +1483,15 @@ function buildActionPayload(
   name: string,
   label: string | undefined,
   context: Record<string, unknown>,
-  dataModel: Record<string, unknown>
+  dataModel: Record<string, unknown>,
+  baseDataRevision = state.dataRevision
 ): ActionPayload {
   return {
     surfaceId: state.surfaceId,
     name,
     ...(label ? { label } : {}),
     generation: state.generation ?? 0,
+    baseDataRevision,
     context,
     ...formStateField(dataModel, baseModel),
     ...dataModelField(state.sendDataModel, dataModel, baseModel)
@@ -1495,14 +1500,27 @@ function buildActionPayload(
 
 export function A2uiSurface({ state, sessionId, serverDraft }: SurfaceProps) {
   const { t } = useI18n();
-  const { dataModel, baseModelRef, setAt, submitAction } = useSurfaceDraft(state, sessionId, serverDraft);
+  const { dataModel, baseModelRef, baseRevRef, setAt, submitAction } = useSurfaceDraft(
+    state,
+    sessionId,
+    serverDraft
+  );
 
   const dispatchAction = useCallback(
     (name: string, contextDef?: Record<string, unknown>, label?: string) => {
       const context = evalContext(contextDef, dataModel);
-      void submitAction(buildActionPayload(state, baseModelRef.current, name, label, context, dataModel), dataModel);
+      const payload = buildActionPayload(
+        state,
+        baseModelRef.current,
+        name,
+        label,
+        context,
+        dataModel,
+        baseRevRef.current
+      );
+      void submitAction(payload, dataModel);
     },
-    [baseModelRef, dataModel, state, submitAction]
+    [baseModelRef, baseRevRef, dataModel, state, submitAction]
   );
 
   const root = state.components.get('root');

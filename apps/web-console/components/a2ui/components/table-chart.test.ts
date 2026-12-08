@@ -2410,8 +2410,9 @@ test('TodoEditable 与 ApprovalRequest 传递可读按钮 label，Table/Chart �
       name: string,
       label: string | undefined,
       context: Record<string, unknown>,
-      dataModel: Record<string, unknown>
-    ) => { formState?: Record<string, unknown>; dataModel?: Record<string, unknown> };
+      dataModel: Record<string, unknown>,
+      baseDataRevision?: number
+    ) => { baseDataRevision?: number; formState?: Record<string, unknown>; dataModel?: Record<string, unknown> };
   };
   const unchangedSendDataPayload = surfaceMod.buildActionPayload(
     {
@@ -2428,6 +2429,18 @@ test('TodoEditable 与 ApprovalRequest 传递可读按钮 label，Table/Chart �
     {},
     { status: 'ready', count: 5 }
   );
+  assert.equal(unchangedSendDataPayload.baseDataRevision, 1);
   assert.equal(unchangedSendDataPayload.formState, undefined);
   assert.deepEqual(unchangedSendDataPayload.dataModel, { status: 'ready', count: 5 });
+
+  // 5. Root/nested array pointer parity with Core: undefined splices element without hole; out-of-bounds /5 is a no-op
+  const splicedAndOobFold = foldMod.foldA2uiMessages([
+    { version: 'v0.9', createSurface: { surfaceId: 'spark', catalogId: 'basic' } },
+    { version: 'v0.9', updateDataModel: { surfaceId: 'spark', value: [1, 2, 3] } },
+    { version: 'v0.9', updateDataModel: { surfaceId: 'spark', path: '/1' } },
+    { version: 'v0.9', updateDataModel: { surfaceId: 'spark', path: '/5', value: 99 } }
+  ]);
+  assert.deepEqual(splicedAndOobFold.get('spark')?.dataModel, [1, 3]);
+  assert.equal(1 in (splicedAndOobFold.get('spark')?.dataModel as unknown[]), true);
+  assert.equal((splicedAndOobFold.get('spark')?.dataModel as unknown[]).length, 2);
 });

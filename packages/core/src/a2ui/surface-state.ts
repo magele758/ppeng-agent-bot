@@ -681,6 +681,7 @@ export interface A2uiSurfaceNodeRef {
   seq: number;
   role?: SessionMessage['role'];
   parts?: SessionMessage['parts'];
+  key?: string;
   createdAt?: string;
   surfaceOp?: string;
   replacesStart?: number;
@@ -699,24 +700,35 @@ function resolveReplacementSourceSeq(nodes: ReadonlyMap<number, A2uiSurfaceNodeR
   }
 }
 
-function isSeqHidden(nodes: Iterable<A2uiSurfaceNodeRef>, seq: number): boolean {
-  for (const node of nodes) {
-    if (
-      node.surfaceOp === 'hide' &&
-      typeof node.replacesStart === 'number' &&
-      typeof node.replacesEnd === 'number' &&
-      node.replacesStart <= seq &&
-      seq <= node.replacesEnd
-    ) {
-      return true;
-    }
+function applyWalNodeToLiveMap(
+  live: Map<number, A2uiSurfaceNodeRef>,
+  nodesMap: ReadonlyMap<number, A2uiSurfaceNodeRef>,
+  node: A2uiSurfaceNodeRef
+): void {
+  const op = node.surfaceOp;
+  const hasSurf = Array.isArray(node.parts) && node.parts.some(p => p.type === 'surface_update');
+  if (!op || op === 'append') {
+    if (hasSurf) live.set(node.seq, node);
+    return;
   }
-  return false;
+  const start = node.replacesStart;
+  const end = node.replacesEnd;
+  if (op === 'hide' && typeof start === 'number' && typeof end === 'number') {
+    for (const seq of [...live.keys()]) {
+      if (start <= seq && seq <= end) live.delete(seq);
+    }
+    return;
+  }
+  if (op === 'replace' && hasSurf) {
+    const sourceSeq =
+      start !== undefined && start === end ? resolveReplacementSourceSeq(nodesMap, node.seq) : node.seq;
+    live.set(sourceSeq, { ...node, seq: sourceSeq });
+  }
 }
 
 function collectCompactedSurfaceAppends(
   indexed: Array<{ order: number; message: SessionMessage }>,
-  allNodes: readonly A2uiSurfaceNodeRef[],
+  nodesMap: ReadonlyMap<number, A2uiSurfaceNodeRef>,
   afterSeq: number,
   isSourceSeqVisible?: (seq: number) => boolean
 ): void {
@@ -727,18 +739,19 @@ function collectCompactedSurfaceAppends(
       if (seq !== undefined) coveredSeqs.add(seq);
     }
   }
-  for (const node of allNodes) {
-    if (node.surfaceOp && node.surfaceOp !== 'append') continue;
-    if (node.seq <= afterSeq || coveredSeqs.has(node.seq)) continue;
-    if (!Array.isArray(node.parts) || !node.parts.some(p => p.type === 'surface_update')) continue;
-    if (isSeqHidden(allNodes, node.seq)) continue;
-    if (isSourceSeqVisible && !isSourceSeqVisible(node.seq)) continue;
+  const live = new Map<number, A2uiSurfaceNodeRef>();
+  for (const node of nodesMap.values()) {
+    applyWalNodeToLiveMap(live, nodesMap, node);
+  }
+  for (const [sourceSeq, node] of live) {
+    if (sourceSeq <= afterSeq || coveredSeqs.has(sourceSeq) || !Array.isArray(node.parts)) continue;
+    if (isSourceSeqVisible && !isSourceSeqVisible(sourceSeq)) continue;
     indexed.push({
       order: indexed.length,
       message: {
-        id: node.id ?? `a2ui-wal-${node.seq}`,
+        id: node.id ?? `a2ui-wal-${sourceSeq}`,
         sessionId: node.sessionId ?? '',
-        seq: node.seq,
+        seq: sourceSeq,
         role: node.role ?? 'tool',
         parts: node.parts,
         createdAt: node.createdAt ?? ''
@@ -783,7 +796,7 @@ export function resolveA2uiSourceMessages(
   }
   if (listSurfaceNodes && (hasCompactedSummary || messages.length === 0)) {
     nodes ??= new Map(listSurfaceNodes().map(node => [node.seq, node]));
-    collectCompactedSurfaceAppends(indexed, [...nodes.values()], afterSeq, options?.isSourceSeqVisible);
+    collectCompactedSurfaceAppends(indexed, nodes, afterSeq, options?.isSourceSeqVisible);
   }
   indexed.sort((a, b) => {
     const aSeq = a.message.replaces?.endSeq ?? a.message.seq;
@@ -1058,7 +1071,7 @@ function boundAction(surfaceId: string, name: string, body: JsonObject): Validat
   if (body.truncated === true) payload.truncated = true;
   if (jsonBytes(payload) <= MAX_A2UI_SNAPSHOT_BYTES) return payload;
 
-  const fields = (['formState', 'dataModel', 'context'] as const).flatMap(key => {
+  const fields = (['formState', 'context', 'dataModel'] as const).flatMap(key => {
     const value = payload[key];
     return value === undefined ? [] : [{ key, value, size: jsonBytes(value) }];
   });
@@ -1070,16 +1083,18 @@ function boundAction(surfaceId: string, name: string, body: JsonObject): Validat
   for (const [index, { key, value }] of fields.entries()) {
     let reserveLater = 0;
     for (let j = index + 1; j < fields.length; j += 1) {
-      reserveLater += Math.max(0, Math.min(64, fields[j]!.size - 2));
+      reserveLater += Math.max(0, Math.min(512, fields[j]!.size - 2));
     }
     const budget = Math.max(2, 2 + remaining - reserveLater);
     if (key === 'formState' || key === 'dataModel') {
       const fitted = fitPatchRecord(value, budget, node => node, budget, true);
-      const json = JSON.stringify(fitted);
+      const useFallback =
+        key === 'dataModel' && Object.keys(fitted).length === 0 && Object.keys(value).length > 0 && budget > 16;
+      const json = useFallback ? (fitJson(value, budget, bytes, 0, WIRE_TRUNCATED_SUFFIX) ?? '{}') : JSON.stringify(fitted);
       payload[key] = JSON.parse(json);
       remaining -= bytes(json) - 2;
     } else {
-      const json = fitJson(value, budget, bytes, 0, '\u200c…') ?? '{}';
+      const json = fitJson(value, budget, bytes, 0, WIRE_TRUNCATED_SUFFIX) ?? '{}';
       payload[key] = JSON.parse(json);
       remaining -= bytes(json) - 2;
     }
@@ -1141,10 +1156,14 @@ function prepareWireActionBody(
   }
   if (isObject(body.dataModel)) {
     const resolvedData = overlayModel(base, body.dataModel);
-    nextWire.dataModel = stored ? diffModelAgainstBase(base, resolvedData) : body.dataModel;
-    if (formDiff && jsonBytes(nextWire) > MAX_A2UI_SNAPSHOT_BYTES) {
-      const afterForm = stored ? overlayModel(base, formDiff) : resolvedForm!;
-      nextWire.dataModel = diffModelAgainstBase(afterForm, resolvedData);
+    const dataDiff = stored ? diffModelAgainstBase(base, resolvedData) : body.dataModel;
+    if (Object.keys(dataDiff).length > 0) {
+      nextWire.dataModel = dataDiff;
+      if (formDiff && jsonBytes(nextWire) > MAX_A2UI_SNAPSHOT_BYTES) {
+        const afterForm = stored ? overlayModel(base, formDiff) : resolvedForm!;
+        const afterFormDiff = diffModelAgainstBase(afterForm, resolvedData);
+        if (Object.keys(afterFormDiff).length > 0) nextWire.dataModel = afterFormDiff;
+      }
     }
   }
   if (stored && jsonBytes(nextWire) > jsonBytes(wireBody)) return wireBody;
@@ -1220,10 +1239,28 @@ function mergeServerActionPatches(basePatch: JsonObject, overridePatch: JsonObje
   return out;
 }
 
+function parseBaseDataRevision(raw: unknown): number | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 0) return undefined;
+  return raw;
+}
+
+function modelToWireObject(model: JsonModel): JsonObject {
+  if (!Array.isArray(model)) return model;
+  return { $a2uiArray: toSparseArraySpec(model) };
+}
+
 function computeNextStoredSurfaceModel(
   stored: PersistedA2uiSurface,
-  payload: ValidatedA2uiAction
+  payload: ValidatedA2uiAction,
+  ignoreStaleDataModel = false
 ): JsonModel {
+  if (ignoreStaleDataModel) {
+    if (!isObject(payload.formState)) return stored.dataModel;
+    const truncated = payload.truncated === true;
+    const cleanForm = truncated ? stripTruncatedServerMap(payload.formState) : payload.formState;
+    return JSON.parse(JSON.stringify(overlayModel(stored.dataModel, cleanForm, truncated)));
+  }
   if (!isObject(payload.dataModel) && !isObject(payload.formState)) return stored.dataModel;
   const truncated = payload.truncated === true;
   const merged = mergeServerActionPatches(objectOrEmpty(payload.dataModel), objectOrEmpty(payload.formState));
@@ -1270,12 +1307,26 @@ export function validateAndBoundA2uiAction(input: {
   assertActionSurfaceTarget(surfaceId, name, actionGen, hasRecordedA2uiHistory(metadata), state, stored, surface);
   validateActionSparseInputs(stored?.dataModel ?? {}, body);
 
-  const payload = boundAction(surfaceId, name, prepareWireActionBody(body, actionGen, stored));
+  const baseDataRev = parseBaseDataRevision(body.baseDataRevision);
+  const staleClientSnapshot =
+    stored !== undefined &&
+    baseDataRev !== undefined &&
+    (baseDataRev < stored.dataRevision || !isObject(body.formState));
+  const mergedForSnapshot =
+    staleClientSnapshot && stored
+      ? (isObject(body.formState) ? overlayModel(stored.dataModel, body.formState) : stored.dataModel)
+      : undefined;
+  const effectiveBody =
+    staleClientSnapshot && mergedForSnapshot !== undefined && isObject(body.dataModel)
+      ? { ...body, dataModel: modelToWireObject(mergedForSnapshot) }
+      : body;
+
+  const payload = boundAction(surfaceId, name, prepareWireActionBody(effectiveBody, actionGen, stored));
   let nextMetadata = metadata;
   if (stored) {
     putRecentSurface(state, surfaceId, {
       ...stored,
-      dataModel: computeNextStoredSurfaceModel(stored, payload),
+      dataModel: computeNextStoredSurfaceModel(stored, payload, staleClientSnapshot),
       dataRevision: stored.dataRevision + 1,
       assistantRevision: stored.assistantRevision ?? stored.dataRevision
     });
