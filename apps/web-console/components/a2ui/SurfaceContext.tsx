@@ -69,6 +69,7 @@ function applySurfaceUpdatePart(
 export interface PersistedSurfaceMeta {
   dataModel?: Record<string, unknown>;
   dataRevision?: number;
+  assistantRevision?: number;
   generation?: number;
 }
 
@@ -94,6 +95,11 @@ function shouldAdoptPersisted(surface: SurfaceState, meta: PersistedSurfaceMeta)
   return persistedGenerationMatches(surface, meta) && (meta.dataRevision as number) >= surface.dataRevision;
 }
 
+function applyPersistedMeta(surface: SurfaceState, meta: PersistedSurfaceMeta): SurfaceState {
+  const assistantRevision = meta.assistantRevision ?? surface.assistantRevision;
+  return { ...surface, dataModel: meta.dataModel!, dataRevision: meta.dataRevision!, assistantRevision };
+}
+
 function overlayPersistedSurfaces(
   states: Map<string, SurfaceState>,
   persisted?: Record<string, PersistedSurfaceMeta>
@@ -103,7 +109,7 @@ function overlayPersistedSurfaces(
   for (const [id, surface] of next) {
     const meta = persisted[id];
     if (meta && shouldAdoptPersisted(surface, meta)) {
-      next.set(id, { ...surface, dataModel: meta.dataModel!, dataRevision: meta.dataRevision! });
+      next.set(id, applyPersistedMeta(surface, meta));
     }
   }
   return next;

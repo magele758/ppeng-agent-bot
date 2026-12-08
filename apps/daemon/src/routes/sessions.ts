@@ -725,6 +725,7 @@ function readA2uiDraftResponse(
     ? {
         surfaceId,
         dataRevision: typeof rawSurf.dataRevision === 'number' ? rawSurf.dataRevision : 0,
+        ...(typeof rawSurf.assistantRevision === 'number' ? { assistantRevision: rawSurf.assistantRevision } : {}),
         generation: typeof rawSurf.generation === 'number' ? rawSurf.generation : 0,
         dataModel:
           rawSurf.dataModel && typeof rawSurf.dataModel === 'object' && !Array.isArray(rawSurf.dataModel)
@@ -762,6 +763,7 @@ function extractSurfaceSnapshotEntry(
   return {
     surfaceId,
     dataRevision: typeof rawSurf.dataRevision === 'number' ? rawSurf.dataRevision : 0,
+    ...(typeof rawSurf.assistantRevision === 'number' ? { assistantRevision: rawSurf.assistantRevision } : {}),
     generation: typeof rawSurf.generation === 'number' ? rawSurf.generation : 0,
     dataModel:
       rawSurf.dataModel && typeof rawSurf.dataModel === 'object' && !Array.isArray(rawSurf.dataModel)

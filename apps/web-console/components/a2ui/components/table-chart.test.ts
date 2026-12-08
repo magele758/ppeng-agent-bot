@@ -1862,6 +1862,210 @@ test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive wid
       dataModel: { a: 'sub1-a', b: 'sub2-b' }
     });
     h6.unmount();
+
+    // H7 (Finding 1): #1 edits a, #2 edits b at rev 1; #1 commits rev 2 on server and client receives session update FIRST,
+    // then #2 fails, and finally #1's HTTP response returns -> b MUST remain in UI, localStorage (rev 2), and PUT /draft!
+    const h7 = mountUseSurfaceDraftHarness();
+    const handlers7: Array<{ resolve: (v: unknown) => void; reject: (e: Error) => void }> = [];
+    h7.setPostAction(
+      () =>
+        new Promise((resolve, reject) => {
+          handlers7.push({ resolve, reject });
+        })
+    );
+    const initialFolded7 = buildSurfaceContext([
+      {
+        role: 'tool',
+        parts: [
+          {
+            type: 'surface_update',
+            surfaceId: 'surf-h7',
+            messages: [
+              { version: 'v0.9', createSurface: { surfaceId: 'surf-h7', catalogId: 'cat', sendDataModel: true } },
+              { version: 'v0.9', updateDataModel: { surfaceId: 'surf-h7', value: { a: 'v1', b: 'v1' } } }
+            ]
+          }
+        ]
+      }
+    ]).states.get('surf-h7')!;
+    assert.equal(initialFolded7.dataRevision, 1);
+    assert.equal(initialFolded7.assistantRevision, 1);
+    h7.render({ sessionId: 'sess-h7', state: initialFolded7, serverDraft: { dataRevision: 1, dataModel: {} } });
+    h7.current().setAt('/a', 'sub1-a');
+    const p7a = h7.current().submitAction(
+      { surfaceId: 'surf-h7', name: 'save', context: {}, formState: { a: 'sub1-a' } },
+      h7.current().dataModel
+    );
+    h7.current().setAt('/b', 'sub2-b');
+    const p7b = h7.current().submitAction(
+      { surfaceId: 'surf-h7', name: 'save', context: {}, formState: { a: 'sub1-a', b: 'sub2-b' } },
+      h7.current().dataModel
+    );
+    for (let tick = 0; tick < 8 && handlers7.length < 2; tick += 1) {
+      await Promise.resolve();
+    }
+    // Session update arrives with #1's [a2ui:action save] committed at rev 2 (assistantRevision stays 1!) before HTTP callbacks
+    const sessionAfterSub1 = buildSurfaceContext([
+      {
+        role: 'tool',
+        parts: [
+          {
+            type: 'surface_update',
+            surfaceId: 'surf-h7',
+            messages: [
+              { version: 'v0.9', createSurface: { surfaceId: 'surf-h7', catalogId: 'cat', sendDataModel: true } },
+              { version: 'v0.9', updateDataModel: { surfaceId: 'surf-h7', value: { a: 'v1', b: 'v1' } } }
+            ]
+          }
+        ]
+      },
+      {
+        role: 'user',
+        parts: [{ type: 'text', text: `[a2ui:action save] ${JSON.stringify({ surfaceId: 'surf-h7', name: 'save', context: {}, formState: { a: 'sub1-a' } })}` }]
+      }
+    ]).states.get('surf-h7')!;
+    assert.equal(sessionAfterSub1.dataRevision, 2);
+    assert.equal(sessionAfterSub1.assistantRevision, 1);
+    h7.render({ sessionId: 'sess-h7', state: sessionAfterSub1, serverDraft: { dataRevision: 1, dataModel: {} } });
+
+    // #2 fails BEFORE #1's HTTP response arrives
+    handlers7[1]!.reject(new Error('second submit failed while #1 still in flight'));
+    await p7b;
+    assert.deepEqual(h7.current().dataModel, { a: 'sub1-a', b: 'sub2-b' });
+    assert.deepEqual(draftMod.readLocalA2uiDraft('sess-h7', 'surf-h7'), {
+      dataRevision: 2,
+      dataModel: { a: 'sub1-a', b: 'sub2-b' }
+    });
+
+    // Now #1's HTTP response returns
+    handlers7[0]!.resolve({
+      dataRevision: 2,
+      assistantRevision: 1,
+      generation: 0,
+      dataModel: { a: 'sub1-a', b: 'v1' },
+      latestSurface: { dataRevision: 2, assistantRevision: 1, generation: 0, dataModel: { a: 'sub1-a', b: 'v1' } }
+    });
+    await p7a;
+    assert.deepEqual(h7.current().dataModel, { a: 'sub1-a', b: 'sub2-b' });
+    assert.deepEqual(draftMod.readLocalA2uiDraft('sess-h7', 'surf-h7'), {
+      dataRevision: 2,
+      dataModel: { a: 'sub1-a', b: 'sub2-b' }
+    });
+    await new Promise((r) => setTimeout(r, 380));
+    assert.equal(h7.draftPuts.length, 1);
+    assert.equal(h7.draftPuts[0]?.payload.dataRevision, 2);
+    assert.deepEqual(h7.draftPuts[0]?.payload.dataModel, { b: 'sub2-b' });
+    h7.unmount();
+
+    // H8 (Finding 2): Both submits start at rev 1, #2 fails first, assistant pushes rev 2 while #1 is still hanging,
+    // then user refreshes before #1 returns -> old fields MUST NOT be written to rev 2 localStorage or restored on refresh!
+    const h8 = mountUseSurfaceDraftHarness();
+    const handlers8: Array<{ resolve: (v: unknown) => void; reject: (e: Error) => void }> = [];
+    h8.setPostAction(
+      () =>
+        new Promise((resolve, reject) => {
+          handlers8.push({ resolve, reject });
+        })
+    );
+    h8.render({
+      sessionId: 'sess-h8',
+      state: { surfaceId: 'surf-h8', catalogId: 'cat', components: new Map(), dataModel: { a: 'v1', b: 'v1' }, dataRevision: 1, assistantRevision: 1 },
+      serverDraft: { dataRevision: 1, dataModel: {} }
+    });
+    h8.current().setAt('/a', 'old-a');
+    const p8a = h8.current().submitAction(
+      { surfaceId: 'surf-h8', name: 'save', context: {}, formState: { a: 'old-a' } },
+      h8.current().dataModel
+    );
+    h8.current().setAt('/b', 'old-b');
+    const p8b = h8.current().submitAction(
+      { surfaceId: 'surf-h8', name: 'save', context: {}, formState: { a: 'old-a', b: 'old-b' } },
+      h8.current().dataModel
+    );
+    for (let tick = 0; tick < 8 && handlers8.length < 2; tick += 1) {
+      await Promise.resolve();
+    }
+    // #2 fails first at rev 1
+    handlers8[1]!.reject(new Error('#2 fails first'));
+    await p8b;
+    // Assistant pushes rev 2 while #1 is still in flight
+    const assistantRev2State = {
+      surfaceId: 'surf-h8',
+      catalogId: 'cat',
+      components: new Map(),
+      dataModel: { a: 'assistant-a2', b: 'assistant-b2' },
+      dataRevision: 2,
+      assistantRevision: 2
+    };
+    h8.render({
+      sessionId: 'sess-h8',
+      state: assistantRev2State,
+      serverDraft: { dataRevision: 1, dataModel: {} }
+    });
+    assert.deepEqual(h8.current().dataModel, { a: 'assistant-a2', b: 'assistant-b2' });
+    assert.equal(draftMod.readLocalA2uiDraft('sess-h8', 'surf-h8'), undefined);
+
+    // Simulate page refresh (unmount old instance while #1 is still hanging; mount fresh instance at rev 2)
+    h8.unmount();
+    const h8Refreshed = mountUseSurfaceDraftHarness();
+    h8Refreshed.render({
+      sessionId: 'sess-h8',
+      state: assistantRev2State,
+      serverDraft: { dataRevision: 2, dataModel: {} }
+    });
+    assert.deepEqual(h8Refreshed.current().dataModel, { a: 'assistant-a2', b: 'assistant-b2' });
+    handlers8[0]!.reject(new Error('late #1 failure on unmounted instance'));
+    await p8a;
+    assert.deepEqual(h8Refreshed.current().dataModel, { a: 'assistant-a2', b: 'assistant-b2' });
+    assert.equal(draftMod.readLocalA2uiDraft('sess-h8', 'surf-h8'), undefined);
+    h8Refreshed.unmount();
+
+    // H9 (Finding 3): Edit ONCE at rev 1, click Submit TWICE with no edit between clicks, both fail in either order ->
+    // MUST restore local draft AND send debounced PUT /a2ui/draft at rev 1!
+    for (const reverseOrder9 of [false, true]) {
+      const h9 = mountUseSurfaceDraftHarness();
+      const sid9 = reverseOrder9 ? 'sess-h9b' : 'sess-h9a';
+      const rejects9: Array<(e: Error) => void> = [];
+      h9.setPostAction(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejects9.push(reject);
+          })
+      );
+      h9.render({
+        sessionId: sid9,
+        state: { surfaceId: 'surf-h9', catalogId: 'cat', components: new Map(), dataModel: { note: 'srv' }, dataRevision: 1, assistantRevision: 1 },
+        serverDraft: { dataRevision: 1, dataModel: {} }
+      });
+      h9.current().setAt('/note', 'edited-once');
+      const snap9 = h9.current().dataModel;
+      const p9a = h9.current().submitAction({ surfaceId: 'surf-h9', name: 'save', context: {}, formState: { note: 'edited-once' } }, snap9);
+      const p9b = h9.current().submitAction({ surfaceId: 'surf-h9', name: 'save', context: {}, formState: { note: 'edited-once' } }, snap9);
+      for (let tick = 0; tick < 8 && rejects9.length < 2; tick += 1) {
+        await Promise.resolve();
+      }
+      if (reverseOrder9) {
+        rejects9[1]!(new Error('fail #2'));
+        await p9b;
+        rejects9[0]!(new Error('fail #1'));
+        await p9a;
+      } else {
+        rejects9[0]!(new Error('fail #1'));
+        await p9a;
+        rejects9[1]!(new Error('fail #2'));
+        await p9b;
+      }
+      assert.deepEqual(h9.current().dataModel, { note: 'edited-once' });
+      assert.deepEqual(draftMod.readLocalA2uiDraft(sid9, 'surf-h9'), {
+        dataRevision: 1,
+        dataModel: { note: 'edited-once' }
+      });
+      await new Promise((r) => setTimeout(r, 380));
+      assert.equal(h9.draftPuts.length, 1);
+      assert.equal(h9.draftPuts[0]?.payload.dataRevision, 1);
+      assert.deepEqual(h9.draftPuts[0]?.payload.dataModel, { note: 'edited-once' });
+      h9.unmount();
+    }
   } finally {
     Reflect.deleteProperty(globalThis, 'localStorage');
   }

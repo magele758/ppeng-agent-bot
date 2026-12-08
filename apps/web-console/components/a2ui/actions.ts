@@ -4,6 +4,7 @@ import type { ActionPayload, SurfaceDraftPayload } from './types';
 
 export interface PostA2uiActionResult {
   dataRevision?: number;
+  assistantRevision?: number;
   generation?: number;
   dataModel?: Record<string, unknown>;
   latestSurface?: RemoteA2uiSurfaceSnapshot;
@@ -35,13 +36,17 @@ function readLatestPostSurface(data: unknown, surfaceId: string): RemoteA2uiSurf
   return toSurfaceSnapshot(readPostedSurfaceMeta(data, surfaceId));
 }
 
+function optAssistantRev(raw: Record<string, unknown> | undefined): { assistantRevision?: number } {
+  return typeof raw?.assistantRevision === 'number' ? { assistantRevision: raw.assistantRevision } : {};
+}
+
 export function extractPostResult(data: unknown, surfaceId: string): PostA2uiActionResult {
   const meta = readCommittedSurfaceMeta(data, surfaceId) ?? readPostedSurfaceMeta(data, surfaceId);
   const rev = typeof meta?.dataRevision === 'number' ? { dataRevision: meta.dataRevision } : {};
   const gen = typeof meta?.generation === 'number' ? { generation: meta.generation } : {};
   const latest = readLatestPostSurface(data, surfaceId);
   const latestField = latest ? { latestSurface: latest } : {};
-  return { ...rev, ...gen, ...optModelField(meta?.dataModel), ...latestField };
+  return { ...rev, ...optAssistantRev(meta), ...gen, ...optModelField(meta?.dataModel), ...latestField };
 }
 
 export async function postA2uiAction(sessionId: string, payload: ActionPayload): Promise<PostA2uiActionResult> {
@@ -68,6 +73,7 @@ export async function putA2uiDraft(
 
 export interface RemoteA2uiSurfaceSnapshot {
   dataRevision: number;
+  assistantRevision?: number;
   generation: number;
   dataModel: Record<string, unknown>;
 }
@@ -105,7 +111,7 @@ function toSurfaceSnapshot(raw: unknown): RemoteA2uiSurfaceSnapshot | undefined 
   if (!isPlainModel(raw) || typeof raw.dataRevision !== 'number') return undefined;
   if (!isPlainModel(raw.dataModel)) return undefined;
   const generation = typeof raw.generation === 'number' ? raw.generation : 0;
-  return { dataRevision: raw.dataRevision, generation, dataModel: raw.dataModel };
+  return { dataRevision: raw.dataRevision, ...optAssistantRev(raw), generation, dataModel: raw.dataModel };
 }
 
 function extractDraftEntry(data: unknown, surfaceId: string): A2uiDraft | undefined {

@@ -55,8 +55,10 @@ export interface SurfaceState {
   dataModel: Record<string, unknown>;
   theme?: Record<string, unknown>;
   sendDataModel: boolean;
-  /** Monotonic revision incremented on server createSurface / updateDataModel frames. */
+  /** Monotonic revision incremented on server createSurface / updateDataModel / action frames. */
   dataRevision: number;
+  /** Monotonic revision incremented only by assistant updateDataModel frames (not user action bumps). */
+  assistantRevision?: number;
   /** Lifecycle generation incremented when the same surfaceId is recreated. */
   generation?: number;
   /** Set when the latest envelope deleted this surface. */

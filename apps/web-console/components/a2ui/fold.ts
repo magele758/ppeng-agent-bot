@@ -56,6 +56,7 @@ function createInitialSurface(
     theme: cs.theme,
     sendDataModel: cs.sendDataModel === true,
     dataRevision: 0,
+    assistantRevision: 0,
     generation,
     deleted: false
   };
@@ -122,6 +123,10 @@ function applyUpdateComponents(
   return withGenerations(next, generationsFor(state));
 }
 
+function currentAssistantRevision(surface: SurfaceState): number {
+  return surface.assistantRevision ?? surface.dataRevision;
+}
+
 function applyUpdateDataModel(
   state: Map<string, SurfaceState>,
   ud: UpdateDataModelMessage['updateDataModel']
@@ -132,7 +137,8 @@ function applyUpdateDataModel(
   next.set(ud.surfaceId, {
     ...surface,
     dataModel: computeNextDataModel(surface.dataModel, ud.path, ud.value),
-    dataRevision: surface.dataRevision + 1
+    dataRevision: surface.dataRevision + 1,
+    assistantRevision: currentAssistantRevision(surface) + 1
   });
   return withGenerations(next, generationsFor(state));
 }
@@ -165,7 +171,8 @@ export function applyA2uiActionModelPatch(
   next.set(surfaceId, {
     ...surface,
     dataModel: overlayA2uiRecords(surface.dataModel, patch, opts?.truncated === true),
-    dataRevision: surface.dataRevision + 1
+    dataRevision: surface.dataRevision + 1,
+    assistantRevision: currentAssistantRevision(surface)
   });
   return withGenerations(next, generationsFor(state));
 }

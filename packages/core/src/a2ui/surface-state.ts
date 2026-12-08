@@ -35,6 +35,7 @@ export interface PersistedA2uiSurface {
   sendDataModel: boolean;
   deleted?: boolean;
   dataRevision: number;
+  assistantRevision?: number;
   generation?: number;
   baseBytes?: number;
   /** Recheck exposure before sending state once its source messages are compacted. */
@@ -507,7 +508,15 @@ function readClosed(metadata: JsonObject): Set<string> {
 }
 
 function emptySurface(surfaceId: string, catalogId: string): PersistedA2uiSurface {
-  return { surfaceId, catalogId, components: {}, dataModel: {}, sendDataModel: false, dataRevision: 0 };
+  return {
+    surfaceId,
+    catalogId,
+    components: {},
+    dataModel: {},
+    sendDataModel: false,
+    dataRevision: 0,
+    assistantRevision: 0
+  };
 }
 
 function readGenerations(metadata: JsonObject): Map<string, number> {
@@ -587,7 +596,8 @@ function applyEnvelope(state: SurfaceState, envelope: A2uiMessage, seq?: number)
       ...previous,
       dataModel: nextModel,
       baseBytes: jsonBytes(nextModel),
-      dataRevision: previous.dataRevision + 1
+      dataRevision: previous.dataRevision + 1,
+      assistantRevision: (previous.assistantRevision ?? previous.dataRevision) + 1
     }, seq));
   }
 }
@@ -1161,7 +1171,8 @@ export function validateAndBoundA2uiAction(input: {
     putRecentSurface(state, surfaceId, {
       ...stored,
       dataModel: computeNextStoredSurfaceModel(stored, payload),
-      dataRevision: stored.dataRevision + 1
+      dataRevision: stored.dataRevision + 1,
+      assistantRevision: stored.assistantRevision ?? stored.dataRevision
     });
     nextMetadata = { ...nextMetadata, ...surfaceMetadata(state.active) };
     if (state.drafts.delete(surfaceId)) nextMetadata = { ...nextMetadata, ...draftMetadata(state.drafts) };
