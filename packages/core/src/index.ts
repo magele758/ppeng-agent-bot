@@ -61,3 +61,5 @@ export { updateTaskContract, contractAppendix, type TaskContract } from './sessi
 export {LearningService} from './learning/service.js';
 export {SourceLedger} from './learning/sources.js';
 export {StepInboxStore} from './session/step-inbox.js';
+export * from './guard/trigger-scope.js';
+export * from './guard/rejection-ledger.js';
