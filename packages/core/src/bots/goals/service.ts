@@ -239,7 +239,6 @@ export class BotGoalService {
   if(g.status==='pending_review')throw new Error('Completion is pending verification');
   const execution: StoredExecution | undefined = s.executions.find(item=>item.id===g.activeExecutionId);
   if(execution&&isDetachedCommanderExecution(execution)&&execution.leaseUntil<=this.clock()) {
-   delete execution.commanderDetached;
    this.releaseActiveExecution(g, execution);
    g.draining=Boolean(g.wait);
   }
@@ -514,7 +513,9 @@ export class BotGoalService {
  });}
  recoverInterruptedExecution(botId: string, executionId: string): BotGoal | undefined {
   return mutateGoalSnapshot(this.store, botId, state => {
-   const execution = state.executions.find(item => item.id === executionId && (item.status === 'running' || isDetachedCommanderExecution(item)));
+   const execution = state.executions.find(item => item.id === executionId && (
+    item.status === 'running' || (isDetachedCommanderExecution(item) && state.goals.some(goal => goal.activeExecutionId === item.id))
+   ));
    if (!execution) return undefined;
    return this.recoverExecution(state, execution);
   });
@@ -523,7 +524,6 @@ export class BotGoalService {
   const goal = state.goals.find(item => item.id === execution.goalId && this.visible(item));
   if (!goal) return undefined;
   const replaced = beforeReplacement(goal, execution);
-  delete execution.commanderDetached;
   const wasActive = this.interruptExecution(execution, goal);
   if (wasActive) {
    if (replaced) {

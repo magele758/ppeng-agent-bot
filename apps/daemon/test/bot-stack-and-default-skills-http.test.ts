@@ -266,4 +266,25 @@ test('Bot skills PATCH saves default-loaded skills, preloads them per Bot, and r
     ids: ['bro', 'open-note'],
     preloadIds: ['open-note']
   });
+
+  // Overlapping GET and PATCH during legacy allowlist migration never pairs a stale policy with a new revision.
+  const sessA = runtime.store.getSession(botA.canonicalSessionId)!;
+  runtime.store.updateSession(sessA.id, { metadata: { ...sessA.metadata, allowedSkills: ['bro'] } });
+  const beforeOverlap = await read(botA.id);
+  assert.deepEqual(beforeOverlap.policy.ids, ['bro']);
+  const [overlapGet, overlapPatch] = await Promise.all([
+    fetch(url(botA.id)),
+    patch(url(botA.id), { revision: beforeOverlap.revision, policy: { mode: 'all', ids: [], preloadIds: ['open-note'] } })
+  ]);
+  assert.equal(overlapGet.status, 200);
+  assert.equal(overlapPatch.status, 200);
+  const overlapPayload = await overlapGet.json() as { policy: { mode: string; ids: string[]; preloadIds?: string[] }; revision: string };
+  if (overlapPayload.policy.mode === 'selected') {
+    // If GET captured the pre-migration policy, its revision MUST be rejected by PATCH (409), never overwrite!
+    const retryStale = await patch(url(botA.id), { revision: overlapPayload.revision, policy: overlapPayload.policy });
+    assert.equal(retryStale.status, 409);
+  } else {
+    // Otherwise GET captured the post-migration policy cleanly.
+    assert.deepEqual(overlapPayload.policy, { mode: 'all', ids: [], preloadIds: ['open-note'] });
+  }
 });

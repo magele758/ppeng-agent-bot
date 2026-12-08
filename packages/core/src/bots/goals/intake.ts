@@ -220,20 +220,16 @@ function commanderClause(raw: string): CommanderGoalIntent | undefined {
   const bodyText = body.replace(/^(?:(?:请|please\s+|另外|顺便|also\s+)\s*)+/i, '');
   const bodyCommand = bodyText.replace(/[。.!！]+$/, '').trim();
   if (stackQuery.test(bodyCommand)) return { kind: 'query', text: bodyText };
-  const bodyHasRef = Boolean(bodyCommand.match(commanderReferences));
-  if (bodyHasRef) {
-    const direct = commanderEdit(bodyText) ?? commanderReorder(bodyCommand) ?? commanderControlOrQuery(bodyCommand);
-    if (direct) return direct;
-    if (explicit && /^(?:排到|放到|移到|调到)\s*/.test(bodyCommand)) {
-      return commanderReorder(`${explicit[0].trim()} ${bodyCommand}`);
-    }
-    return undefined;
+  const bodyMutation = commanderEdit(bodyText) ?? commanderReorder(bodyCommand);
+  if (bodyMutation) return bodyMutation;
+  if (explicit) {
+    // Prefix-targeted edit/reorder (e.g. `[goal:g2] 改成整理 g3 的报告`, `[goal:g2] 排到 g1 前面`).
+    const prefixedText = `${explicit[0].trim()} ${bodyText}`.trim();
+    const prefixedCommand = `${explicit[0].trim()} ${bodyCommand}`.trim();
+    const prefixMutation = commanderEdit(prefixedText) ?? commanderReorder(prefixedCommand);
+    if (prefixMutation) return prefixMutation;
   }
-  if (!explicit) return undefined;
-  // Composer prefix is the sole target (e.g. `[goal:g2] 改成整理新报告`, `[goal:g2] 排到最前面`).
-  const prefixedText = `${explicit[0].trim()} ${bodyText}`.trim();
-  const prefixedCommand = `${explicit[0].trim()} ${bodyCommand}`.trim();
-  return commanderEdit(prefixedText) ?? commanderReorder(prefixedCommand);
+  return commanderControlOrQuery(bodyCommand);
 }
 
 /** Short aliases and reorder commands are available only in canonical Bot intake. */

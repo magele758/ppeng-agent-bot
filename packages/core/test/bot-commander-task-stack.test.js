@@ -218,7 +218,11 @@ test('explicit unknown alias overrides composer [goal:id] prefix and natural Chi
   assert.equal(f.read(second.id).status, 'queued');
   assert.match(JSON.stringify(f.store.listUnclaimedInbox(f.parent.id)), /ambiguous goal reference/);
 
-  // Prefix-only commander commands still target the composer-selected goal for replace and reorder.
+  // Prefix-only commander commands still target the composer-selected goal for replace and reorder,
+  // even when the replacement payload itself mentions another goal alias (e.g. `g3`).
+  await f.intake('[goal:g2] 改成整理 g3 的报告');
+  assert.equal(f.read(second.id).objective, '整理 g3 的报告');
+  assert.equal(f.read(second.id).constraints.length, 0);
   await f.intake('[goal:g2] 改成整理新报告');
   assert.equal(f.read(second.id).objective, '整理新报告');
   assert.equal(f.read(second.id).constraints.length, 0);
@@ -233,7 +237,7 @@ test('explicit unknown alias overrides composer [goal:id] prefix and natural Chi
   assert.deepEqual(f.list().map(goal => goal.id), [second.id, first.id]);
 });
 
-test('detached commander execution lease expiry releases replacement goal as queued but blocks unsafe amendments [AC:bot-commander-task-stack#AC-2] [AC:bot-commander-task-stack#AC-3]', async t => {
+test('detached commander execution lease expiry releases replacement goal as queued, preserves late wait/cost receipt, and blocks unsafe amendments [AC:bot-commander-task-stack#AC-2] [AC:bot-commander-task-stack#AC-3]', async t => {
   const f = fixture(t);
   const first = f.create('Original canonical task');
   const execution = f.bind(first, f.parent);
@@ -249,9 +253,26 @@ test('detached commander execution lease expiry releases replacement goal as que
   assert.equal(recovered.status, 'queued');
   assert.equal(recovered.draining, false);
   assert.equal(recovered.blockedReason, undefined);
+
+  // If the detached execution later reports an external wait & cost before a successor starts,
+  // both are still recorded and block claiming the replacement until that child work drains.
+  const lateWorker = f.worker(first);
+  f.service.report('bot', execution.id, {
+    kind: 'waiting',
+    summary: 'Late child work receipt',
+    costUsd: 0.25,
+    wait: { source: 'session', correlationId: lateWorker.id }
+  });
+  const afterLateReport = f.read(first.id);
+  assert.equal(afterLateReport.costUsd, 0.25);
+  assert.equal(afterLateReport.draining, true);
+  assert.equal(afterLateReport.wait?.correlationId, lateWorker.id);
+  assert.equal(f.service.claim('bot', first.id, { strategy: 'direct' }), undefined);
+  f.service.finishAmendDrain('bot', first.id, { summary: 'Drained', evidence: ['old'], costUsd: 0.125 });
   const claimed = f.service.claim('bot', first.id, { strategy: 'direct' });
   assert.ok(claimed);
   assert.equal(claimed.goalRevision, recovered.revision);
+  assert.equal(f.read(first.id).costUsd, 0.375);
 
   // Detached amendment with safeToRetry === false must still block on lease expiry for external-effect reconciliation.
   const f2 = fixture(t);
