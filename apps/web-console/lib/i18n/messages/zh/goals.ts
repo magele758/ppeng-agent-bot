@@ -11,6 +11,9 @@ export const goals = {
   usage: '已用 {cost} / 预算 {budget} 美元', priority: '优先级', pause: '暂停', resume: '恢复', cancel: '取消', verify: '核对完成',
   reject: '打回', rejectReason: '打回理由', rejectReasonPlaceholder: '可选，说明还缺什么', rejectSubmit: '确认打回', rejectDismiss: '返回',
   draining: '仍有行动正在收尾，后续工作已停止派发。', target: '下一条消息关联的目标', automatic: '自动判断',
-  setPriority: '更新优先级', status: { queued: '排队中', running: '执行中', waiting: '等待中', blocked: '已阻塞', paused: '已暂停', pending_review: '结果已返回（未自动核验）', completed: '已完成', failed: '失败', cancelled: '已取消' },
+  setPriority: '更新优先级',
+  alias: '短编号 {alias}', moveUp: '上移', moveDown: '下移', replaceText: '替换为', replaceSubmit: '替换并重做',
+  replaceHint: '保留短编号。旧执行停止后按新内容继续，其他目标不受影响。',
+  status: { queued: '排队中', running: '执行中', waiting: '等待中', blocked: '已阻塞', paused: '已暂停', pending_review: '结果已返回（未自动核验）', completed: '已完成', failed: '失败', cancelled: '已取消' },
   strategy: { browser: '浏览器操作', computer: '桌面操作', deep_research: '深度研究', auto: '自动选择', direct: '主 Bot', subagent: '子代理', bot_delegate: 'Bot 委派', ptc: '程序编排（PTC）', team_dag: '团队任务图', swarm: 'Swarm 流水线' }
 };

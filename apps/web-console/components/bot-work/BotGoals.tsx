@@ -2,7 +2,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import { goalActions, goalSettingFieldMax, goalsPanelState, type BotGoalView, type BotGoalsSnapshot, type BotGoalSettings, type GoalStrategy } from '@/lib/bot-goals';
+import { goalActions, goalSettingFieldMax, goalsPanelState, stackOrderIds, type BotGoalView, type BotGoalsSnapshot, type BotGoalSettings, type GoalStrategy } from '@/lib/bot-goals';
+import { BotGoalStackControls, GoalAlias } from './BotGoalStackControls';
 import './bot-goals.css';
 
 export function BotGoals({ botId, sessionId, selectedGoalId, onSelectGoal, initialSnapshot = null }: {
@@ -79,7 +80,7 @@ export function BotGoals({ botId, sessionId, selectedGoalId, onSelectGoal, initi
         {panel.items.map(g => <option key={g.id} value={g.id}>{g.title}</option>)}
       </select></label>}
       <div className="bot-goals__list">{panel.items.map(goal => <article key={goal.id} data-testid={`bot-goal-${goal.id}`}>
-        <header><strong>{goal.title}</strong><span>{t(`goals.status.${goal.status}`)}</span></header>
+        <header><GoalAlias seq={goal.seq} /><strong>{goal.title}</strong><span>{t(`goals.status.${goal.status}`)}</span></header>
         <dl>
           {goal.progress && <><dt>{t('goals.progress')}</dt><dd>{goal.progress}</dd></>}
           {(goal.nextStep || goal.wait) && <><dt>{t('goals.next')}</dt><dd>{goal.nextStep || goal.wait?.description || `${goal.wait?.source}: ${goal.wait?.correlationId}`}</dd></>}
@@ -93,6 +94,7 @@ export function BotGoals({ botId, sessionId, selectedGoalId, onSelectGoal, initi
         {goal.draining && <p>{t('goals.draining')}</p>}
         <div className="bot-goals__actions">{goalActions(goal.status).map(action => <button className="btn btn-sm" key={action} type="button" disabled={busy} onClick={() => void mutate(`${base}/${encodeURIComponent(goal.id)}/actions`, 'POST', { action })}>{t(`goals.${action}`)}</button>)}
         <GoalLimits goal={goal} busy={busy} attention={attention} onAction={body=>mutate(`${base}/${encodeURIComponent(goal.id)}/actions`, 'POST', body)} /></div>
+        <BotGoalStackControls goal={goal} orderedIds={stackOrderIds(panel.items)} busy={busy} onAction={(body) => { void mutate(`${base}/${encodeURIComponent(goal.id)}/actions`, 'POST', body); }} />
       </article>)}</div>
       {draft && !attention && <details><summary>{t('goals.settings')}</summary><form className="bot-goals__settings" onSubmit={e => { e.preventDefault(); void mutate(`${base}/settings`, 'PATCH', { ...draft }); }}>
         {(['maxConcurrent', 'defaultBudgetUsd', 'maxAttempts', 'maxNoProgress'] as const).map((key, index) => <label key={key}>{t((['goals.concurrency', 'goals.budget', 'goals.attempts', 'goals.noProgress'] as const)[index])}<input type="number" min={key === 'defaultBudgetUsd' ? 0.01 : 1} max={goalSettingFieldMax(key)} step={key === 'defaultBudgetUsd' ? 0.01 : 1} required value={draft[key]} onChange={e => { setSaved(false); setDraft({ ...draft, [key]: Number(e.target.value) }); }}/></label>)}
