@@ -12,7 +12,9 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameS
 import { basename, join, resolve, sep } from 'node:path';
 import { FileRejectionLedger } from '../guard/rejection-ledger.js';
 import { botSkillId } from '../skills/bot-scope.js';
+import { evaluateSkillRoutingNonRegression } from '../skills/skill-eval.js';
 import { createId, nowIso } from '../id.js';
+import type { SkillSpec } from '../types.js';
 import {
   SKILL_PROPOSAL_MAX_PENDING,
   SkillProposalError,
@@ -128,9 +130,196 @@ export function skillRejectionLedgerPath(stateDir: string): string {
   return join(stateDir, 'skill-rejection-ledger.jsonl');
 }
 
+export interface SkillRoutingAnchor {
+  query: string;
+  expectedSkill: string;
+}
+
+export interface SkillRoutingRegression {
+  code: 'routing_regression';
+  displaced: string[];
+  message: string;
+}
+
+export interface SkillProposalStoreOptions {
+  /** Catalog the install can displace. Callers that know the live catalog (capture, daydream, learning, HTTP approve) pass it here. */
+  listCatalogSkills?: () => SkillSpec[];
+  /** Test seam. Production copies with copyFileSync and aborts the install when that copy throws. */
+  copyFile?: (source: string, destination: string) => void;
+}
+
+export interface SkillProposalApproveOptions {
+  allowSectionRewrite?: boolean;
+  existingSkills?: SkillSpec[];
+}
+
+const SECTION_REWRITE_RE = /\[rewrite-sections\]/i;
+
+export function sectionRewriteRequested(summary: string | undefined, allowSectionRewrite?: boolean): boolean {
+  return allowSectionRewrite === true || SECTION_REWRITE_RE.test(summary ?? '');
+}
+
+function catalogWithCandidate(existingSkills: SkillSpec[], candidate: SkillSpec): SkillSpec[] {
+  const index = existingSkills.findIndex((skill) => skill.name === candidate.name);
+  if (index < 0) return [...existingSkills, candidate];
+  const next = existingSkills.slice();
+  next[index] = candidate;
+  return next;
+}
+
+function canDisplace(candidate: SkillSpec, skill: SkillSpec): boolean {
+  if (skill.name === candidate.name) return false;
+  if (!skill.ownerBotId || skill.ownerBotId === candidate.ownerBotId) return true;
+  return skill.source === 'workspace' || skill.source === 'builtin' || skill.source === 'agents';
+}
+
+function stripSkillName(text: string, name: string): string {
+  const trimmed = text.replace(/\s+/g, ' ').trim();
+  if (!name.trim()) return trimmed;
+  const escaped = name.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return trimmed.replace(new RegExp(escaped, 'ig'), ' ').replace(/\s+/g, ' ').trim();
+}
+
+function autoAnchorsForSkill(skill: SkillSpec): SkillRoutingAnchor[] {
+  const name = skill.name.trim().toLowerCase();
+  const triggers = [...(skill.triggerWords ?? [])]
+    .map((word) => word.replace(/\s+/g, ' ').trim())
+    .filter((word) => word.length >= 3 && !word.toLowerCase().includes(name))
+    .sort((left, right) => right.length - left.length || left.localeCompare(right));
+  const queries = triggers.slice(0, 3);
+  if (queries.length === 0) {
+    const description = stripSkillName(skill.description ?? '', skill.name);
+    if (description.length >= 3) queries.push(description);
+  }
+  return queries.map((query) => ({ query, expectedSkill: skill.name }));
+}
+
+/**
+ * Install gate. Anchors come from trigger words or a name-stripped description.
+ * Rank-1 loss and over-trigger both fail. Workspace skills and same-owner siblings are in scope.
+ */
+export function checkCandidateSkillRoutingRegression(input: {
+  candidate: SkillSpec;
+  existingSkills: SkillSpec[];
+  anchorQueries?: SkillRoutingAnchor[];
+  topK?: number;
+}): SkillRoutingRegression | undefined {
+  const existingSkills = input.existingSkills ?? [];
+  const explicit = (input.anchorQueries ?? [])
+    .filter((anchor) => anchor.query?.trim() && anchor.expectedSkill?.trim())
+    .map((anchor) => ({ query: anchor.query.trim(), expectedSkill: anchor.expectedSkill.trim() }));
+  const displaceable = existingSkills.filter((skill) => canDisplace(input.candidate, skill));
+  const anchors = [...explicit, ...displaceable.flatMap(autoAnchorsForSkill)];
+  if (anchors.length === 0) return undefined;
+  const topK = input.topK && input.topK > 0 ? Math.floor(input.topK) : 5;
+  const report = evaluateSkillRoutingNonRegression({
+    baselineSkills: existingSkills,
+    candidateSkills: catalogWithCandidate(existingSkills, input.candidate),
+    anchors,
+    topK,
+    mode: 'hybrid'
+  });
+  if (report.passed) return undefined;
+  const names = [...new Set([
+    ...report.hurtAnchors.map((anchor) => anchor.expectedSkill),
+    ...report.overTriggeredAnchors.map((anchor) => anchor.expectedSkill)
+  ])].sort();
+  if (names.length === 0) return undefined;
+  return {
+    code: 'routing_regression',
+    displaced: names,
+    message: `routing_regression: candidate "${input.candidate.name}" displaces existing shortlist skills: ${names.join(', ')}`
+  };
+}
+
+function stripFencedCode(markdown: string): string {
+  const kept: string[] = [];
+  let fenced = false;
+  for (const line of markdown.split('\n')) {
+    if (/^\s{0,3}(?:`{3,}|~{3,})/.test(line)) {
+      fenced = !fenced;
+      continue;
+    }
+    if (!fenced) kept.push(line);
+  }
+  return kept.join('\n');
+}
+
+function stemToken(token: string): string {
+  const stemmed = token.replace(/(?:ing|es|s)$/i, '');
+  return stemmed.length >= 4 ? stemmed : token;
+}
+
+function headingStems(heading: string): string[] {
+  return heading
+    .toLowerCase()
+    .split(/[^a-z0-9\u4e00-\u9fff]+/)
+    .filter((token) => token.length >= 3)
+    .map(stemToken);
+}
+
+function headingsMatch(left: string, right: string): boolean {
+  if (left.trim().toLowerCase() === right.trim().toLowerCase()) return true;
+  const existing = headingStems(left);
+  const incoming = headingStems(right);
+  for (const token of existing) {
+    for (const other of incoming) {
+      if (token === other) return true;
+      const short = token.length <= other.length ? token : other;
+      const long = short === token ? other : token;
+      if (short.length >= 5 && long.startsWith(short)) return true;
+    }
+  }
+  return false;
+}
+
+function extractMasteredHeadings(markdown: string): string[] {
+  const seen = new Set<string>();
+  const headings: string[] = [];
+  for (const match of stripFencedCode(markdown).matchAll(/^#{2,3}[ \t]+(.+?)[ \t]*$/gm)) {
+    const text = (match[1] ?? '').replace(/\s+/g, ' ').trim();
+    const key = text.toLowerCase();
+    if (!text || seen.has(key)) continue;
+    seen.add(key);
+    headings.push(text);
+  }
+  return headings;
+}
+
+/** Update-path check. Fenced examples are ignored. Verb wording is not an opt-out. */
+export function findHeadingRegression(
+  existingMarkdown: string | undefined,
+  distilledBody: string,
+  summary: string,
+  options?: { allowSectionRewrite?: boolean }
+): string | undefined {
+  if (!existingMarkdown || sectionRewriteRequested(summary, options?.allowSectionRewrite)) return undefined;
+  const existing = extractMasteredHeadings(existingMarkdown);
+  if (existing.length < 2) return undefined;
+  const incoming = extractMasteredHeadings(distilledBody);
+  const dropped = existing.filter((heading) => !incoming.some((next) => headingsMatch(heading, next))).length;
+  if (dropped / existing.length <= 0.5) return undefined;
+  return `heading_regression: distilled body drops ${dropped} of ${existing.length} mastered H2/H3 headings`;
+}
+
+function candidateFromProposal(record: SkillProposalRecord): SkillSpec {
+  return {
+    id: record.name,
+    name: record.name,
+    description: record.description,
+    content: record.body,
+    ownerBotId: record.ownerBotId,
+    source: 'user'
+  };
+}
+
 export class SkillProposalStore {
   private readonly rejections: FileRejectionLedger;
-  constructor(private readonly stateDir: string) {
+  private readonly listCatalogSkills?: () => SkillSpec[];
+  private readonly copyFile: (source: string, destination: string) => void;
+  constructor(private readonly stateDir: string, options: SkillProposalStoreOptions = {}) {
+    this.listCatalogSkills = options.listCatalogSkills;
+    this.copyFile = options.copyFile ?? copyFileSync;
     this.rejections = new FileRejectionLedger(skillRejectionLedgerPath(stateDir), 12);
     const directory = skillProposalsDir(stateDir);
     if (!existsSync(directory)) return;
@@ -216,11 +405,36 @@ export class SkillProposalStore {
       backup = `${path}.${stamp}-${n}.prev`;
     }
     try {
-      copyFileSync(path, backup);
+      this.copyFile(path, backup);
       return backup;
-    } catch {
-      return undefined;
+    } catch (error) {
+      if (error instanceof SkillProposalError) throw error;
+      const message = error instanceof Error ? error.message : String(error);
+      throw new SkillProposalError(`backup failed before replacing SKILL.md: ${message}`);
     }
+  }
+
+  private assertInstallGates(
+    record: SkillProposalRecord,
+    previous: string | undefined,
+    gate: SkillProposalApproveOptions
+  ): void {
+    const headingError = findHeadingRegression(previous, record.body, `${record.description}\n${record.body}`, {
+      allowSectionRewrite: gate.allowSectionRewrite
+    });
+    if (headingError) {
+      this.rememberRejection(record, 'heading_regression', headingError);
+      throw new SkillProposalError(headingError, 'heading_regression');
+    }
+    const catalog = gate.existingSkills ?? this.listCatalogSkills?.();
+    if (!catalog) return;
+    const routingError = checkCandidateSkillRoutingRegression({
+      candidate: candidateFromProposal(record),
+      existingSkills: catalog
+    });
+    if (!routingError) return;
+    this.rememberRejection(record, 'routing_regression', routingError.message);
+    throw new SkillProposalError(routingError.message, 'routing_regression');
   }
 
   create(input: CreateSkillProposalInput): SkillProposalRecord {
@@ -284,7 +498,7 @@ export class SkillProposalStore {
   }
 
   /** Install into stateDir/skills/<name>/SKILL.md. Never touches repo `skills/` or ~/.agents. */
-  approve(id: string): SkillProposalRecord {
+  approve(id: string, gate: SkillProposalApproveOptions = {}): SkillProposalRecord {
     const record = this.requirePending(id);
     // Stored files can be edited out-of-band; re-check before writing anything.
     if (!isValidSkillProposalName(record.name) || basename(record.name) !== record.name) {
@@ -308,9 +522,10 @@ export class SkillProposalStore {
       decidedAt: nowIso(),
       installedPath: join('skills', relativeDir, 'SKILL.md')
     };
-    mkdirSync(dir, { recursive: true });
     const path = join(dir, 'SKILL.md');
     const previous = existsSync(path) ? readFileSync(path, 'utf8') : undefined;
+    this.assertInstallGates(record, previous, gate);
+    mkdirSync(dir, { recursive: true });
     const archivedAbsolute = this.archiveExistingSkill(path);
     if (archivedAbsolute) {
       decided.archivedSkillPath = join('skills', relativeDir, basename(archivedAbsolute));

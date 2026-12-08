@@ -46,10 +46,11 @@ test('reports the replaced clause and preserves unrelated clauses', () => {
     const decision = semanticMerge.classifySemanticMerge(`${packageManager}；${secondPreference}；${role}`, incoming);
     assert.equal(decision.action, 'supersedes');
     assert.equal(decision.replacedClause, packageManager);
-    assert.equal(decision.mergedContent, `${incoming}；${secondPreference}；${role}`);
+    assert.equal(decision.mergedContent, `${yarn}；${secondPreference}；${role}`);
+    assert.equal(decision.mergedContent.includes('更正：'), false);
   }
   const correction = '修正：前端工程师';
-  assert.equal(semanticMerge.mergeSemanticFactContent(`${replyLanguage}；${role}`, correction), `${replyLanguage}；${correction}`);
+  assert.equal(semanticMerge.mergeSemanticFactContent(`${replyLanguage}；${role}`, correction), `${replyLanguage}；${frontend}`);
 });
 
 test('recognizes field labels and explicit shifts while keeping unrelated preferences', () => {
@@ -60,7 +61,11 @@ test('recognizes field labels and explicit shifts while keeping unrelated prefer
   assert.equal(semanticMerge.mergeSemanticFactContent(packageManager, 'I switched to yarn'), 'I switched to yarn');
   assert.equal(semanticMerge.mergeSemanticFactContent(packageManager, `用户偏好：${replyLanguage}`), `${packageManager}；用户偏好：${replyLanguage}`);
   const correction = '更正：用户偏好从现在起使用英文';
-  assert.equal(semanticMerge.mergeSemanticFactContent(`${replyLanguage}；${role}`, correction), `${correction}；${role}`);
+  const corrected = semanticMerge.classifySemanticMerge(`${replyLanguage}；${role}`, correction);
+  assert.equal(corrected.action, 'supersedes');
+  assert.equal(corrected.reason, 'explicit_correction');
+  assert.equal(corrected.mergedContent, `用户偏好从现在起使用英文；${role}`);
+  assert.equal(corrected.mergedContent.includes('更正：'), false);
   assert.equal(semanticMerge.mergeSemanticFactContent('https://example.com/a', 'https://example.com/b'), 'https://example.com/a；https://example.com/b');
 });
 
@@ -96,11 +101,19 @@ test('confirmation pins the same row and weaker sources cannot overwrite it', (t
   assert.equal(store.getEntryById(created.id).confidence, 'medium');
 
   assert.deepEqual(save(store, packageManager, { source: 'dream', sessionId: 'later-session' }), { id: created.id, merged: true });
-  const pinned = store.getEntryById(created.id);
-  assert.equal(pinned.confidence, 'high');
-  assert.equal(pinned.source, 'dialogue_extract');
-  for (const source of ['dream', 'dialogue_extract', 'curator']) {
+  let row = store.getEntryById(created.id);
+  assert.equal(row.confidence, 'medium');
+  assert.equal(row.source, 'dialogue_extract');
+
+  assert.deepEqual(save(store, packageManager), { id: created.id, merged: true });
+  row = store.getEntryById(created.id);
+  assert.equal(row.confidence, 'high');
+  assert.equal(row.source, 'dialogue_extract');
+  const pinned = row;
+  for (const source of ['dream', 'daydream', 'dialogue_extract', 'curator']) {
     assert.equal(save(store, yarn, { source }), null);
+    assert.equal(save(store, `更正：${yarn}`, { source }), null);
+    assert.equal(save(store, '现在用 yarn 管理依赖', { source }), null);
     assert.deepEqual(store.getEntryById(created.id), pinned);
   }
   assert.equal(store.search({ scope: 'user.memory', userId: 'user-1' }).length, 1);
@@ -112,14 +125,14 @@ test('explicit correction and shift can update a pinned multi-clause row', (t) =
   assert.ok(created);
   assert.equal(store.getEntryById(created.id).confidence, 'high');
 
-  assert.deepEqual(save(store, `更正：${frontend}`), { id: created.id, merged: true });
-  assert.equal(store.getEntryById(created.id).value, `${packageManager}；更正：${frontend}`);
+  assert.deepEqual(save(store, `更正：${frontend}`, { source: 'user_explicit' }), { id: created.id, merged: true });
+  assert.equal(store.getEntryById(created.id).value, `${packageManager}；${frontend}`);
   const shift = '现在用 yarn 管理依赖';
-  assert.deepEqual(save(store, shift), { id: created.id, merged: true });
+  assert.deepEqual(save(store, shift, { source: 'user' }), { id: created.id, merged: true });
   const updated = store.getEntryById(created.id);
-  assert.equal(updated.value, `${shift}；更正：${frontend}`);
+  assert.equal(updated.value, `${shift}；${frontend}`);
   assert.equal(updated.confidence, 'high');
-  assert.equal(updated.source, 'user_explicit');
+  assert.equal(updated.source, 'user');
 });
 
 test('a shift in one clause does not authorize a second implicit overwrite', (t) => {
@@ -144,6 +157,86 @@ test('a refined fact and a new explicit correction pin their rows', (t) => {
 
   const correction = save(store, `Correction: ${english}`);
   assert.ok(correction);
+  assert.equal(store.getEntryById(correction.id).value, english);
   assert.equal(store.getEntryById(correction.id).confidence, 'high');
   assert.equal(save(store, replyLanguage, { source: 'dream' }), null);
+});
+
+test('dream cannot rewrite a pinned user fact or keep the old user_explicit label', (t) => {
+  const store = memoryStore(t);
+  const created = save(store, replyLanguage, { source: 'user_explicit' });
+  assert.ok(created);
+  const pinned = store.getEntryById(created.id);
+  assert.equal(pinned.confidence, 'high');
+  assert.equal(pinned.source, 'user_explicit');
+  for (const source of ['dream', 'daydream', 'curator', 'dialogue_extract']) {
+    assert.equal(save(store, '现在用英文', { source }), null);
+    assert.equal(save(store, '更正：现在用英文', { source }), null);
+    assert.deepEqual(store.getEntryById(created.id), pinned);
+  }
+  assert.deepEqual(save(store, '现在用英文', { source: 'explicit_correction' }), { id: created.id, merged: true });
+  const updated = store.getEntryById(created.id);
+  assert.equal(updated.value, '现在用英文');
+  assert.equal(updated.source, 'explicit_correction');
+  assert.equal(updated.confidence, 'high');
+});
+
+test('contradictory publish schedules replace the clause instead of concatenating', (t) => {
+  const friday = '用户偏好在每周五下午发布所有预览版本';
+  const monday = '用户偏好在每周一上午发布所有预览版本';
+  const decision = semanticMerge.classifySemanticMerge(friday, monday);
+  assert.equal(decision.action, 'supersedes');
+  assert.equal(decision.mergedContent, monday);
+  assert.equal(decision.mergedContent.includes('周五'), false);
+
+  const store = memoryStore(t);
+  const created = save(store, friday);
+  assert.ok(created);
+  assert.deepEqual(save(store, monday), { id: created.id, merged: true });
+  const row = store.getEntryById(created.id);
+  assert.equal(row.value, monday);
+  assert.equal(row.confidence, 'medium');
+  assert.equal(store.search({ scope: 'user.memory', userId: 'user-1' }).length, 1);
+});
+
+test('an umbrella preference label does not delete a different topic and the correction prefix is not stored', (t) => {
+  const theme = '用户偏好：使用深色主题';
+  const incoming = '更正：用户偏好：使用 pnpm 管理依赖';
+  const decision = semanticMerge.classifySemanticMerge(theme, incoming);
+  assert.notEqual(decision.action, 'supersedes');
+  assert.match(decision.mergedContent, /深色主题/);
+  assert.match(decision.mergedContent, /pnpm/);
+  assert.equal(decision.mergedContent.includes('更正：'), false);
+
+  const named = semanticMerge.classifySemanticMerge('姓名：林明', '更正：姓名：林雨');
+  assert.equal(named.action, 'supersedes');
+  assert.equal(named.mergedContent, '姓名：林雨');
+  assert.equal(named.reason, 'explicit_correction');
+
+  const store = memoryStore(t);
+  const created = save(store, theme);
+  assert.ok(created);
+  const saved = save(store, incoming);
+  assert.ok(saved);
+  const values = store.search({ scope: 'user.memory', userId: 'user-1' }).map((row) => row.value).join('\n');
+  assert.match(values, /深色主题/);
+  assert.match(values, /使用 pnpm 管理依赖/);
+  assert.equal(values.includes('更正：'), false);
+});
+
+test('high lexical overlap without a clean slot replacement keeps the existing row', (t) => {
+  const existing = '在发布所有预览版本之前需要设计测试和值班同学一起确认记录';
+  const incoming = '在发布所有预览版本之前需要设计测试和值班同学一起确认清单';
+  const decision = semanticMerge.classifySemanticMerge(existing, incoming);
+  assert.equal(decision.action, 'conflict');
+  assert.equal(decision.mergedContent, existing);
+  assert.equal(decision.reason, 'ambiguous_overlap');
+
+  const store = memoryStore(t);
+  const created = save(store, existing);
+  assert.ok(created);
+  assert.equal(save(store, incoming), null);
+  const row = store.getEntryById(created.id);
+  assert.equal(row.value, existing);
+  assert.equal(row.confidence, 'medium');
 });

@@ -107,6 +107,32 @@ export interface ScheduleCaseReviewInput {
   agentId: string;
   outcome: 'success' | 'failure' | 'partial';
   signals?: Record<string, unknown>;
+  /** Immutable run id. Dedup key becomes `sessionId:turnRunId` instead of the live message tail. */
+  turnRunId?: string;
+  /** Messages captured when the review was scheduled. Later sends must not change a queued review. */
+  messagesSnapshot?: SessionMessage[];
+}
+
+function reviewDedupKey(
+  store: { listMessages(sessionId: string): SessionMessage[] },
+  input: ScheduleCaseReviewInput
+): string {
+  const turnRunId = input.turnRunId?.trim();
+  if (turnRunId) return `${input.sessionId}:${turnRunId}`;
+  return caseReviewTurnKey(store, input.sessionId);
+}
+
+function captureReviewMessages(
+  store: { listMessages(sessionId: string): SessionMessage[] },
+  input: ScheduleCaseReviewInput
+): SessionMessage[] | undefined {
+  if (!input.turnRunId?.trim()) return undefined;
+  if (input.messagesSnapshot) return input.messagesSnapshot.slice();
+  try {
+    return (store.listMessages(input.sessionId) ?? []).slice();
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -118,8 +144,9 @@ export function scheduleBackgroundCaseReview(
   input: ScheduleCaseReviewInput
 ): void {
   if (!evolvingReviewerEnabled(env)) return;
-  const turnKey = caseReviewTurnKey(store, input.sessionId);
+  const turnKey = reviewDedupKey(store, input);
   if (backgroundCaseReviewAlreadyScheduled(input.sessionId, turnKey)) return;
+  const capturedMessages = captureReviewMessages(store, input);
   rememberScheduledTurn(input.sessionId, turnKey, input.outcome);
 
   const timeoutMs = envInt(env, 'RAW_AGENT_EVOLVING_REVIEWER_TIMEOUT_MS', 45_000);
@@ -137,7 +164,7 @@ export function scheduleBackgroundCaseReview(
     try {
       const session = store.getSession(input.sessionId);
       if (!session) return;
-      const messages = store.listMessages(input.sessionId);
+      const messages = capturedMessages ?? store.listMessages(input.sessionId);
       if (messages.length < 2) return;
 
       const pack = sampleMessagesForReview(messages);

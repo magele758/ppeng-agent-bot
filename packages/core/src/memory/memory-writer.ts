@@ -9,10 +9,21 @@ import {
   classifySemanticMerge,
   findSimilarSemanticFact,
   hasExplicitSemanticCorrection,
+  stripSemanticCorrectionPrefix,
   type SemanticCategory
 } from './memory-semantic-merge.js';
 import type { AgentMemoryStore } from './store.js';
-import { isExplicitMemorySource, memorySourceRank, type AgentMemory, type MemoryScope } from './types.js';
+import { memorySourceRank, type AgentMemory, type MemoryScope } from './types.js';
+
+const USER_WRITE_SOURCES = new Set(['explicit_correction', 'user_explicit', 'user']);
+
+function isUserWriteSource(source: string): boolean {
+  return USER_WRITE_SOURCES.has(source);
+}
+
+function isDreamSource(source: string): boolean {
+  return source === 'dream' || source === 'daydream';
+}
 
 const log = createLogger('memory-writer');
 
@@ -102,8 +113,9 @@ function saveSemanticFactInner(
   if (!gate.allow) return null;
 
   const source = input.source ?? 'dialogue_extract';
-  const explicitSource = isExplicitMemorySource(source);
-  const explicitFact = explicitSource || hasExplicitSemanticCorrection(input.content);
+  const userSource = isUserWriteSource(source);
+  const persistedIncoming = stripSemanticCorrectionPrefix(input.content).trim();
+  if (!persistedIncoming) return null;
   const agentId = input.agentId?.trim() || undefined;
   store.assertNotSuppressed(
     { scope: 'user.memory', userId: input.userId, tenantId: input.tenantId, agentId, value: input.content },
@@ -151,23 +163,26 @@ function saveSemanticFactInner(
     const existing = store.getEntryById(hit.id);
     if (!existing) return null;
     const decision = classifySemanticMerge(existing.value, input.content, {
-      requireExplicitSupersession: existing.confidence === 'high' && !explicitSource
+      requireExplicitSupersession: existing.confidence === 'high' && !userSource
     });
     if (decision.action === 'conflict') return null;
-    const confirmsExisting = decision.action === 'duplicate' || decision.action === 'refines';
+    const verifiedConfirmation = decision.action === 'duplicate'
+      || decision.reason === 'adds_detail'
+      || decision.reason === 'empty_existing_fact';
+    const replacing = decision.action === 'supersedes';
     const updated = store.set({
       scope: existing.scope,
       namespace: existing.namespace,
       key: existing.key,
-      value: decision.mergedContent,
+      value: stripSemanticCorrectionPrefix(decision.mergedContent).trim() || persistedIncoming,
       userId: existing.userId,
       tenantId: existing.tenantId,
       sessionId: existing.sessionId,
       agentId: existing.agentId,
       importance: Math.max(existing.importance, input.importance ?? 0.7),
-      source: existing.source && memorySourceRank(existing.source) >= memorySourceRank(source) ? existing.source : source,
+      source: !replacing && existing.source && memorySourceRank(existing.source) >= memorySourceRank(source) ? existing.source : source,
       sourceRefs: [...(existing.sourceRefs ?? []), ...(input.sourceRefs ?? [])],
-      confidence: explicitFact || (existing.confidence === 'medium' && confirmsExisting) ? 'high' : existing.confidence,
+      confidence: userSource || (!isDreamSource(source) && verifiedConfirmation) ? 'high' : existing.confidence,
       expiresAt: existing.expiresAt
     });
     return { id: updated.id, merged: true };
@@ -178,7 +193,7 @@ function saveSemanticFactInner(
     scope: 'user.memory',
     namespace: 'semantic',
     key,
-    value: input.content,
+    value: persistedIncoming,
     userId: input.userId,
     tenantId: input.tenantId,
     sessionId: input.sessionId,
@@ -186,7 +201,7 @@ function saveSemanticFactInner(
     importance: input.importance ?? 0.7,
     source,
     sourceRefs: input.sourceRefs,
-    confidence: explicitFact ? 'high' : 'medium'
+    confidence: !isDreamSource(source) && (userSource || hasExplicitSemanticCorrection(input.content)) ? 'high' : 'medium'
   });
   return { id: created.id, merged: false };
 }

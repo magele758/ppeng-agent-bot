@@ -263,3 +263,64 @@ test('memory_set applies_when annotates [iff] once', async (t) => {
   assert.equal(kept.value, stored.value);
   assert.equal(kept.value.split('[iff').length - 1, 1);
 });
+
+test('memory_set rejects empty content before applies_when can make it look populated', async (t) => {
+  const { store } = openStore(t);
+  const session = chatSession(store, 'empty');
+  const set = memoryTools(store).find((tool) => tool.name === 'memory_set');
+  const ctx = toolContext(session);
+  for (const value of ['', '   ']) {
+    const rejected = await set.execute(ctx, { scope: 'scratch', key: 'empty-iff', value, applies_when: 'deploying staging' });
+    assert.equal(rejected.ok, false);
+    assert.match(rejected.content, /empty|rejected/i);
+  }
+  assert.equal(store.listSessionMemory(session.id, 'scratch').some((row) => row.key === 'empty-iff'), false);
+});
+
+test('memory_set does not treat another session with the same key as an overwrite', async (t) => {
+  const { store } = openStore(t);
+  const first = chatSession(store, 'session-a');
+  const second = chatSession(store, 'session-b');
+  const set = memoryTools(store).find((tool) => tool.name === 'memory_set');
+  const secret = 'session A private schedule token=abcdefghijklmnop';
+  const created = readSet(await set.execute(toolContext(first), { scope: 'user', key: 'handbook.window', value: secret }));
+  assert.equal(created.overwrote, false);
+  const other = readSet(await set.execute(toolContext(second), {
+    scope: 'user',
+    key: 'handbook.window',
+    value: 'session B schedule'
+  }));
+  assert.equal(other.overwrote, false);
+  assert.equal(Object.hasOwn(other, 'previousContent'), false);
+  assert.equal(JSON.stringify(other).includes(secret), false);
+  assert.equal(JSON.stringify(other).includes('session A'), false);
+  const rows = store.agentMemory().search({
+    scope: 'user.memory',
+    userId: 'outcome-user',
+    key: 'handbook.window',
+    limit: 10
+  });
+  assert.equal(rows.length, 2);
+});
+
+test('memory_set omits previousContent when the overwritten row is not visible', async (t) => {
+  const { store } = openStore(t);
+  const session = chatSession(store, 'hidden');
+  const set = memoryTools(store).find((tool) => tool.name === 'memory_set');
+  const ctx = toolContext(session);
+  const hidden = 'north beacon hidden mark';
+  readSet(await set.execute(ctx, { scope: 'scratch', key: 'beacon', value: hidden }));
+  store.setDaemonControl(`bot.sharedExposure:${session.id}`, {
+    revoked: [{
+      fromSeq: 1,
+      toSeq: 9,
+      startedAt: '2000-01-01T00:00:00.000Z',
+      endedAt: '2099-01-01T00:00:00.000Z'
+    }]
+  });
+  const replaced = readSet(await set.execute(ctx, { scope: 'scratch', key: 'beacon', value: 'south beacon visible mark' }));
+  assert.equal(replaced.overwrote, true);
+  assert.equal(Object.hasOwn(replaced, 'previousContent'), false);
+  assert.equal(JSON.stringify(replaced).includes(hidden), false);
+  assert.equal(replaced.message, 'Set scratch/beacon');
+});

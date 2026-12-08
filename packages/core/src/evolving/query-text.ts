@@ -8,6 +8,13 @@ import type { SessionMessage } from '../types.js';
 
 const DEFAULT_MAX_MESSAGES = 12;
 const DEFAULT_MAX_CHARS = 12_000;
+const ADVISORY_TEXT = /not applicable when\s*:|shadow coach|\[evolving\]/i;
+
+function excludedFromEvolvingQuery(message: SessionMessage, text: string): boolean {
+  if (ADVISORY_TEXT.test(text)) return true;
+  if (message.role !== 'system') return false;
+  return message.key !== 'compact-summary';
+}
 
 export function evolvingQueryTextFromMessages(
   messages: SessionMessage[],
@@ -18,7 +25,7 @@ export function evolvingQueryTextFromMessages(
   const lines: string[] = [];
   for (const m of msgs) {
     const sum = textSummaryFromParts(m.parts).trim();
-    if (!sum) continue;
+    if (!sum || excludedFromEvolvingQuery(m, sum)) continue;
     lines.push(`${m.role}: ${sum}`);
   }
   return lines.join('\n').slice(0, maxChars);

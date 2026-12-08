@@ -3,23 +3,64 @@
 Obedience is pass-all on the non-infra trials of a task (or of one criterion):
 1 only when every gradable trial passed. A 3/3→2/3 drop is a 1→0 reliability
 regression, priority 2, above a persistent 0→0 gap at priority 1.
+
+Harness and upstream failures share one classifier with the offline audit.
+A product turn or model step timeout stays a model failure when the trial is
+not flagged as infrastructure. Tasks with no gradable side are unpaired,
+not infrastructure errors.
 */
-export function isInfraError(trial) {
-  if (!trial || typeof trial !== 'object') return false;
-  if (trial.infraError || trial.infrastructureError) return true;
-  if (trial.classification === 'infra_error') return true;
-  const error = `${trial.error ?? ''} ${trial.reason ?? ''}`;
-  return /timeout|timed out|daemon crash/i.test(error);
+const HARNESS_LABELS = new Set([
+  'tools not offered',
+  'unoffered tool',
+  'broken transcript pairing',
+  'transcript invariants',
+  'infrastructure failure',
+]);
+
+function trialTexts(trial) {
+  const parts = [];
+  if (typeof trial.error === 'string') parts.push(trial.error);
+  if (typeof trial.reason === 'string') parts.push(trial.reason);
+  if (Array.isArray(trial.failures)) {
+    for (const label of trial.failures) if (typeof label === 'string') parts.push(label);
+  }
+  return parts;
 }
+
+function isProductExecutionTimeout(trial) {
+  if (trial.infrastructureError === true || trial.infraError === true) return false;
+  return /\bturn timeout\b|\bmodel step timeout\b|\bstep timeout\b/i.test(trialTexts(trial).join('\n'));
+}
+
+/** Deterministic harness/upstream classification shared with failure-audit.mjs. */
+export function isInfraOrHarnessFailure(trial) {
+  if (!trial || typeof trial !== 'object') return false;
+  if (trial.infrastructureError === true || trial.infraError === true) return true;
+  if (trial.classification === 'infra_error' || trial.classification === 'infrastructure') return true;
+  const labels = Array.isArray(trial.failures) ? trial.failures : [];
+  if (labels.some(label => typeof label === 'string' && HARNESS_LABELS.has(label))) return true;
+  const blob = trialTexts(trial).join('\n');
+  if (/tools not offered|unoffered tool|broken transcript pairing|transcript invariants/i.test(blob)) return true;
+  if (/daemon crash|setup crash|worker failed|cannot find module|requires explicit|outside configured model origin/i.test(blob)) return true;
+  if (/fetch failed|\bECONN\w*|\bENOTFOUND\b|\bEAI_AGAIN\b|\bHTTP[\s/]*(?:429|5\d\d)\b|\b429\b|\bstatus(?:Code)?[\s:=]+(?:429|5\d\d)\b/i.test(blob)) return true;
+  if (isProductExecutionTimeout(trial)) return false;
+  if (trial.infrastructureError === false || trial.infraError === false) return false;
+  return /timeout|timed out/i.test(blob);
+}
+
+export const isInfraError = isInfraOrHarnessFailure;
 
 function taskIdOf(trial) {
   return trial.taskId ?? trial.caseId ?? trial.id ?? 'unknown';
 }
 
 function infraReason(trial) {
-  const error = `${trial.error ?? ''} ${trial.reason ?? ''}`;
-  if (/daemon crash/i.test(error)) return 'daemon_crash';
-  if (/timeout|timed out/i.test(error)) return 'timeout';
+  const blob = trialTexts(trial).join('\n');
+  if (/tools not offered|unoffered tool/i.test(blob)) return 'tools_not_offered';
+  if (/broken transcript pairing|transcript invariants/i.test(blob)) return 'broken_transcript';
+  if (/daemon crash|setup crash|worker failed|cannot find module|requires explicit|outside configured model origin/i.test(blob)) return 'daemon_crash';
+  if (/fetch failed|\bECONN\w*|\bENOTFOUND\b|\bEAI_AGAIN\b|\bHTTP[\s/]*(?:429|5\d\d)\b|\b429\b|\bstatus(?:Code)?[\s:=]+(?:429|5\d\d)\b/i.test(blob)) return 'upstream';
+  if (/timeout|timed out/i.test(blob) && !isProductExecutionTimeout(trial)) return 'timeout';
   return 'infra_error';
 }
 
@@ -41,13 +82,13 @@ function obedience(flags) {
 }
 
 function trialObedience(trials) {
-  return obedience(trials.filter(trial => !isInfraError(trial)).map(trial => trial.pass === true));
+  return obedience(trials.filter(trial => !isInfraOrHarnessFailure(trial)).map(trial => trial.pass === true));
 }
 
 function criterionFlags(trials, criterionId) {
   const flags = [];
   for (const trial of trials) {
-    if (isInfraError(trial)) continue;
+    if (isInfraOrHarnessFailure(trial)) continue;
     const rows = (trial.criteria ?? []).filter(row => row?.criterionId === criterionId);
     if (!rows.length) continue;
     flags.push(rows.every(row => row.passed === true));
@@ -58,7 +99,7 @@ function criterionFlags(trials, criterionId) {
 function criterionIds(left, right) {
   const ids = new Set();
   for (const trial of [...left, ...right]) {
-    if (isInfraError(trial)) continue;
+    if (isInfraOrHarnessFailure(trial)) continue;
     for (const row of trial.criteria ?? []) if (typeof row?.criterionId === 'string') ids.add(row.criterionId);
   }
   return [...ids].sort();
@@ -121,17 +162,19 @@ export function computeDirectionalRegret({ baselineTrials = [], candidateTrials 
   const candidate = groupByTask(candidateTrials);
   const taskIds = [...new Set([...baseline.keys(), ...candidate.keys()])].sort();
   const infraErrors = [];
+  const unpaired = [];
   const taskRows = [];
   const criterionRows = [];
   for (const taskId of taskIds) {
     const beforeTrials = baseline.get(taskId) ?? [];
     const afterTrials = candidate.get(taskId) ?? [];
-    for (const trial of beforeTrials) if (isInfraError(trial)) infraErrors.push({ taskId, variant: 'baseline', trial: trial.trial ?? null, reason: infraReason(trial) });
-    for (const trial of afterTrials) if (isInfraError(trial)) infraErrors.push({ taskId, variant: 'candidate', trial: trial.trial ?? null, reason: infraReason(trial) });
+    for (const trial of beforeTrials) if (isInfraOrHarnessFailure(trial)) infraErrors.push({ taskId, variant: 'baseline', trial: trial.trial ?? null, reason: infraReason(trial) });
+    for (const trial of afterTrials) if (isInfraOrHarnessFailure(trial)) infraErrors.push({ taskId, variant: 'candidate', trial: trial.trial ?? null, reason: infraReason(trial) });
     const before = trialObedience(beforeTrials);
     const after = trialObedience(afterTrials);
     if (!before || !after) {
-      infraErrors.push({ taskId, variant: 'pair', trial: null, reason: 'no_gradable_trials' });
+      const variant = !before && !after ? 'pair' : !before ? 'baseline' : 'candidate';
+      unpaired.push({ taskId, variant, trial: null, reason: 'no_gradable_trials' });
       continue;
     }
     taskRows.push(scorePair(before, after, { taskId }));
@@ -142,7 +185,7 @@ export function computeDirectionalRegret({ baselineTrials = [], candidateTrials 
       criterionRows.push(scorePair(criterionBefore, criterionAfter, { taskId, criterionId }));
     }
   }
-  const tasks = { ...bucketize(taskRows), infraErrors };
+  const tasks = { ...bucketize(taskRows), infraErrors, unpaired };
   const criteria = bucketize(criterionRows);
   return {
     summary: {
@@ -152,6 +195,7 @@ export function computeDirectionalRegret({ baselineTrials = [], candidateTrials 
       mastered: tasks.mastered.length,
       solved: tasks.solved.length,
       infraErrors: infraErrors.length,
+      unpaired: unpaired.length,
     },
     tasks,
     criteria,
@@ -199,6 +243,7 @@ export function renderDirectionalRegretMarkdown(regret) {
     ...section('Criterion gaps (0→0)', criteria.gaps ?? [], '0→0'),
     '',
     `Infrastructure errors excluded: ${summary.infraErrors ?? 0}.`,
+    `Unpaired tasks excluded: ${summary.unpaired ?? 0}.`,
     '',
   ].join('\n');
 }

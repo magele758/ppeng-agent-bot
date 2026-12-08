@@ -1,7 +1,7 @@
 /** Offline evidence audit. Never changes the suite, recorded calls, or grades. */
 import { isDeepStrictEqual } from 'node:util';
 import { gradeTask } from './quality.mjs';
-import { computeDirectionalRegret, isInfraError } from './regret-diff.mjs';
+import { computeDirectionalRegret, isInfraOrHarnessFailure } from './regret-diff.mjs';
 
 function firstToolMismatch(expected, calls) {
   for (const [index, step] of (expected.toolPrefix ?? []).entries()) {
@@ -15,8 +15,7 @@ function firstToolMismatch(expected, calls) {
 function classification(trial, grade) {
   const sameLabels = isDeepStrictEqual([...(trial.failures ?? [])].sort(), [...grade.failures].sort());
   if (trial.pass !== grade.pass || !sameLabels) return 'grading_discrepancy';
-  const harnessFailure = grade.failures.some(label => ['tools not offered', 'transcript invariants'].includes(label));
-  if (trial.infrastructureError || trial.error || harnessFailure) return 'infrastructure';
+  if (isInfraOrHarnessFailure({ ...trial, failures: grade.failures })) return 'infrastructure';
   return grade.pass ? 'pass' : 'model_execution';
 }
 
@@ -41,16 +40,14 @@ function taskIdOf(trial, task) {
 export function auditSessionTrial(trial, task) {
   const taskId = taskIdOf(trial, task);
   const trialIndex = trial.trial ?? null;
-  if (isInfraError(trial)) {
+  if (isInfraOrHarnessFailure(trial)) {
     return { taskId, trial: trialIndex, classification: 'infra_error', pass: false, failures: [...(trial.failures ?? [])], infraError: true };
   }
   if (task) return { taskId, trial: trialIndex, ...auditTrial(task, trial) };
   const failures = [...(trial.failures ?? [])];
-  const harnessFailure = failures.some(label => label === 'tools not offered' || label === 'transcript invariants');
   let classification = 'model_execution';
   if (trial.pass === true && failures.length === 0) classification = 'pass';
   else if (trial.pass === true) classification = 'grading_discrepancy';
-  else if (harnessFailure) classification = 'infrastructure';
   return { taskId, trial: trialIndex, classification, pass: trial.pass === true, failures };
 }
 

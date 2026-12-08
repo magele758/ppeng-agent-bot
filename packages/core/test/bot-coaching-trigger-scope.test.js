@@ -2,7 +2,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {join} from 'node:path';
-import {BotCoachingService, coachingInstructions, applyCoachingSkills} from '../dist/bots/bot-coaching.js';
+import {BotCoachingService, coachingInstructions, coachingRejectionText, applyCoachingSkills} from '../dist/bots/bot-coaching.js';
 import {SqliteStateStore} from '../dist/storage.js';
 import {BotRoomService} from '../dist/rooms/index.js';
 import {createChatSession} from '../dist/runtime/session-facade.js';
@@ -32,7 +32,7 @@ test('unscoped lessons always pass; scoped lessons are omitted when the turn doe
   const unrelated = coachingInstructions(store, 'a', {userText: 'hello', visibleTools: ['read_file'], host: 'mac'});
   assert.match(unrelated, /ALWAYS-RULE/);
   assert.doesNotMatch(unrelated, /UBUNTU-RULE|DEPLOY-TOOL-RULE|DEPLOY-KW-RULE/);
-  const all = coachingInstructions(store, 'a', {userText: 'Please Deploy now', visibleTools: ['Bash'], host: 'Ubuntu2-box'});
+  const all = coachingInstructions(store, 'a', {userText: 'Please Deploy now', visibleTools: ['Bash'], host: 'Ubuntu2'});
   for (const r of ['ALWAYS-RULE', 'UBUNTU-RULE', 'DEPLOY-TOOL-RULE', 'DEPLOY-KW-RULE']) assert.match(all, new RegExp(r));
   const excluded = coachingInstructions(store, 'a', {userText: 'deploy dry-run', visibleTools: ['bash'], host: 'ubuntu2'});
   assert.doesNotMatch(excluded, /DEPLOY-KW-RULE/);
@@ -173,6 +173,45 @@ test('bot_coaching_save records rejections, returns them on failure, and bot_coa
   assert.equal(capped.body.recentRejections.length, 12);
   assert.match(capped.body.recentRejections.at(-1).excerpt, /BAD-14/);
   assert.equal(capped.body.coaching.lessons[0].id, 'l2');
+});
+
+test('bot_coaching_save blocks a verbatim rejected payload and scrubs secrets', async (t) => {
+  const fx = toolFixture(t);
+  const id = (await call(fx, 'bot_create', {name: 'Secret coach'})).body.bot.id;
+  const secret = `github_pat_${'a'.repeat(40)}`;
+  const connection = 'postgres://appuser:s3cr3t-pass@db.internal:5432/app';
+  const bad = {id: 'l1', rule: `never print ${secret} or ${connection}`, source: 's', status: 'verified', checks: []};
+  const first = await call(fx, 'bot_coaching_save', {bot: id, revision: 0, profile: {}, lessons: [bad]});
+  assert.equal(first.ok, false);
+  assert.doesNotMatch(JSON.stringify(first.body), new RegExp(secret));
+  assert.doesNotMatch(JSON.stringify(first.body), /s3cr3t-pass/);
+  assert.match(JSON.stringify(first.body.recentRejections), /REDACTED/);
+  const raw = fx.store.getDaemonControl(`guard_rejection_ledger:coaching:${id}`);
+  assert.doesNotMatch(JSON.stringify(raw), new RegExp(secret));
+  assert.doesNotMatch(JSON.stringify(raw), /s3cr3t-pass/);
+
+  const again = await call(fx, 'bot_coaching_save', {bot: id, revision: 0, profile: {}, lessons: [bad]});
+  assert.equal(again.ok, false);
+  assert.match(again.body.error, /Previously rejected coaching edit/);
+  assert.doesNotMatch(JSON.stringify(again.body), new RegExp(secret));
+
+  const refined = await call(fx, 'bot_coaching_save', {
+    bot: id,
+    revision: 0,
+    profile: {},
+    lessons: [{...bad, triggerScope: {hosts: ['ubuntu2']}}],
+  });
+  assert.equal(refined.ok, false);
+  assert.match(refined.body.error, /passing evidence/);
+  assert.doesNotMatch(refined.body.error, /Previously rejected/);
+  assert.doesNotMatch(JSON.stringify(refined.body), new RegExp(secret));
+  assert.doesNotMatch(JSON.stringify(refined.body), /s3cr3t-pass/);
+
+  const {service} = setup();
+  const payload = {id: 'l9', rule: 'BAD-RULE', source: 's', status: 'verified', checks: []};
+  service.recordRejection('a', coachingRejectionText({}, [payload]), 'validation', 'passing evidence');
+  assert.throws(() => service.save('a', 0, {}, [payload]), /Previously rejected coaching edit \(validation\)/);
+  assert.throws(() => service.save('a', 0, {}, [{...payload, rule: 'BAD-RULE refined'}]), /passing evidence/);
 });
 
 test('rejection ledger is Bot-scoped and persisted through the store', () => {

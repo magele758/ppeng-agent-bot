@@ -1,4 +1,5 @@
-import { BotCoachingService } from '../bots/bot-coaching.js';
+import { BotCoachingService, coachingRejectionText } from '../bots/bot-coaching.js';
+import { scrubRejectionText } from '../guard/rejection-ledger.js';
 /**
  * Chat-bot control of product features the Lab already exposes:
  * bots, group chats, groups, sessions, settings, and related records.
@@ -139,10 +140,7 @@ function errorExtras(error: unknown): Record<string, unknown> {
 }
 
 function coachingRuleText(profile: unknown, lessons: unknown): string {
-  const rules = Array.isArray(lessons)
-    ? lessons.map((l) => `${String(l?.id ?? '')}: ${String(l?.rule ?? '')}`.trim()).filter((t) => t !== ':')
-    : [];
-  return rules.length ? rules.join(' | ') : JSON.stringify(profile ?? {});
+  return coachingRejectionText(profile, lessons);
 }
 
 function coachingRejectionReason(message: string): string {
@@ -157,9 +155,11 @@ function saveCoachingRecorded(store: SqliteStateStore, botId: string, args: Reco
   try {
     return { coaching: service.save(botId, args.revision, args.profile, args.lessons) };
   } catch (error) {
-    const message = safeError(error);
+    const message = scrubRejectionText(safeError(error), 400);
+    const reported = error instanceof Error ? error : new Error(message);
+    reported.message = message;
     try { service.recordRejection(botId, coachingRuleText(args.profile, args.lessons), coachingRejectionReason(message), message); } catch { /* ledger is best-effort */ }
-    throw Object.assign(error instanceof Error ? error : new Error(message), { extras: { recentRejections: service.recentRejections(botId) } });
+    throw Object.assign(reported, { extras: { recentRejections: service.recentRejections(botId) } });
   }
 }
 

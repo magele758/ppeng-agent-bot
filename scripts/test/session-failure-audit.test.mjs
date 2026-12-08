@@ -28,3 +28,10 @@ test('broken transcript pairing is harness evidence, not model failure [AC:liter
   const bad = { ...trial, invariantsOk: false, failures: ['transcript invariants', ...trial.failures] };
   assert.equal(auditTrial(task, bad).classification, 'infrastructure');
 });
+test('product turn timeout stays model execution when infrastructureError is false', () => {
+  const timed = {
+    status: 'idle', invariantsOk: true, output: 'NO', toolCalls: task.expected.toolPrefix,
+    infrastructureError: false, reason: 'turn timeout', pass: false, failures: ['exact final answer'],
+  };
+  assert.equal(auditTrial(task, timed).classification, 'model_execution');
+});

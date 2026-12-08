@@ -6,6 +6,7 @@ import { runWithMemoryReadTurn } from '../tools/memory-read-turn.js';
  */
 
 import { createHash } from 'node:crypto';
+import { hostname } from 'node:os';
 import { NotFoundError } from '../errors.js';
 import { resolveSessionMaxTurns } from '../runtime/session-max-turns.js';
 import { envBool, envInt } from '../env.js';
@@ -129,13 +130,71 @@ import type {
   TokenUsage
 } from '../types.js';
 import type { ToolCallPart, TurnKernelHost } from './host.js';
+import { FileRejectionLedger } from '../guard/rejection-ledger.js';
 import { buildSkillProposeReminder } from '../skill-proposals/reminder.js';
+import { skillRejectionLedgerPath } from '../skill-proposals/store.js';
+import {
+  memoryFieldsForKernelReason,
+  scheduleKernelTerminalMemory,
+  type SessionCompleteHost
+} from '../runtime/session-complete.js';
 import {
   defaultWorkspaceRoots,
   resolveEffectiveWorkspace,
   workspaceBindingFromMetadata,
   type WorkspaceStoreHost
 } from '../workspace/index.js';
+
+function kernelCompleteHost(host: TurnKernelHost): SessionCompleteHost {
+  return {
+    store: host.store as unknown as SessionCompleteHost['store'],
+    stateDir: host.stateDir,
+    emitTrace: (sessionId, event) => host.emitTrace(sessionId, event),
+    mergeSessionMetadata: (sessionId, patch) => host.mergeSessionMetadata(sessionId, patch)
+  };
+}
+
+function kernelPromptHost(store: TurnKernelHost['store'], session: SessionRecord): string {
+  const botId = typeof session.metadata?.botId === 'string' ? session.metadata.botId.trim() : '';
+  const reader = store as { getDaemonControl?<T>(key: string): T | undefined };
+  if (botId && reader.getDaemonControl) {
+    const row = reader.getDaemonControl<{ profile?: { host?: string } }>(`bot_coaching:${botId}`);
+    const profileHost = row?.profile?.host;
+    if (typeof profileHost === 'string' && profileHost.trim()) return profileHost.trim();
+  }
+  const metaHost = session.metadata?.host;
+  if (typeof metaHost === 'string' && metaHost.trim()) return metaHost.trim();
+  try {
+    const name = hostname();
+    if (name.trim()) return name.trim();
+  } catch {
+    /* fall through */
+  }
+  return 'local';
+}
+
+function kernelVisibleTools(host: TurnKernelHost, session: SessionRecord, agent: AgentSpec): string[] {
+  try {
+    return filterToolsForSession({
+      env: process.env,
+      tools: host.tools,
+      agent,
+      session,
+      settingsStore: host.store as unknown as SqliteStateStore
+    }).tools.map((tool) => tool.name);
+  } catch {
+    return host.tools.map((tool) => tool.name);
+  }
+}
+
+function kernelRecentRejections(stateDir: string, session: SessionRecord) {
+  try {
+    const botId = typeof session.metadata?.botId === 'string' ? session.metadata.botId.trim() : '';
+    return new FileRejectionLedger(skillRejectionLedgerPath(stateDir), 12).list(`skill:${botId || 'global'}`, 12);
+  } catch {
+    return [];
+  }
+}
 
 function modelTraceField(modelName: string | undefined): { model?: string } {
   if (!modelName) return {};
@@ -678,6 +737,7 @@ async function runSessionKernel(
       payload: { terminal: true, reason, outcome }
     });
     await emitStep({ type: 'ended', reason, outcome });
+    scheduleKernelTerminalMemory(kernelCompleteHost(host), next, agent.id, memoryFieldsForKernelReason(reason));
     return next;
   };
   const saveClosedStep = (turn: number, label: string) => {
@@ -731,6 +791,9 @@ async function runSessionKernel(
       payload: { terminal: true, reason, outcome }
     });
     await emitStep({ type: 'ended', reason, outcome });
+    if (reason !== 'end') {
+      scheduleKernelTerminalMemory(kernelCompleteHost(host), next, agent.id, memoryFieldsForKernelReason(reason));
+    }
     return next;
   };
   const closeWaveIfOpen = () => {
@@ -929,7 +992,9 @@ context = {
         workspaceRoot,
         workspaceRoots,
         task,
-        abortSignal: signal
+        abortSignal: signal,
+        visibleTools: kernelVisibleTools(host, host.store.getSession(session.id) as SessionRecord, agent),
+        host: kernelPromptHost(host.store, host.store.getSession(session.id) as SessionRecord)
       };
 if (resumeFromInterrupt) {
 const __gateSignal = await __gate68();
@@ -953,7 +1018,8 @@ packed = await timeKernelPhase(host, sid, startup, 'pack_turn', () => prepareTur
             settingsStore: host.store,
             turn,
             agent,
-            session: sess
+            session: sess,
+            recentRejections: kernelRecentRejections(host.stateDir, sess)
           });
           if (reminder) {
             void host.emitTrace(sid, { kind: 'skill_propose_reminder', payload: { turn } });
@@ -2243,10 +2309,16 @@ if (kernelFinished !== undefined) return kernelFinished as SessionRecord;
     const rewind = rewindTail(reason);
     const current = host.store.getSession(sid);
     if (current) {
-      persistOutcome(
+      const saved = persistOutcome(
         host.store.updateSession(sid, { status: 'failed' }),
         aborted ? 'abort' : 'model_error',
         rewind
+      );
+      scheduleKernelTerminalMemory(
+        kernelCompleteHost(host),
+        saved.record,
+        agent.id,
+        memoryFieldsForKernelReason(aborted ? 'abort' : 'model_error')
       );
     }
     throw err;

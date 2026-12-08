@@ -152,6 +152,8 @@ export interface ScheduleMemoryTurnEndParams {
   stopReason?: string;
   endedWithAnswer?: boolean;
   goalMet?: boolean;
+  /** Stable id for this run. A second schedule with the same id is a no-op. */
+  turnRunId?: string;
 }
 
 interface MemoryTurnEndInput extends ScheduleMemoryTurnEndParams {
@@ -259,9 +261,32 @@ const FAILURE_STOP_REASONS = new Set([
   'failed',
   'timeout',
   'max_turns',
+  'repetition',
   'repetition_abort',
-  'tool_loop_abort'
+  'repeat_detection',
+  'model_error',
+  'tool_loop',
+  'tool_loop_abort',
+  'turn_recovery',
+  'reasoning_spin',
+  'user_abort'
 ]);
+
+const scheduledMemoryTurnKeys = new Set<string>();
+const MAX_SCHEDULED_MEMORY_TURNS = 1024;
+
+function claimMemoryTurn(sessionId: string, turnRunId: string | undefined): boolean {
+  const id = turnRunId?.trim();
+  if (!id) return true;
+  const key = `${sessionId}:${id}`;
+  if (scheduledMemoryTurnKeys.has(key)) return false;
+  scheduledMemoryTurnKeys.add(key);
+  if (scheduledMemoryTurnKeys.size > MAX_SCHEDULED_MEMORY_TURNS) {
+    const oldest = scheduledMemoryTurnKeys.values().next().value;
+    if (typeof oldest === 'string') scheduledMemoryTurnKeys.delete(oldest);
+  }
+  return true;
+}
 
 function normalizeStopReason(stopReason: string | undefined): string {
   return typeof stopReason === 'string' ? stopReason.trim().toLowerCase() : '';
@@ -360,6 +385,7 @@ function scheduleTurnCurator(
 }
 
 export function scheduleMemoryTurnEnd(input: MemoryTurnEndInput): void {
+  if (!claimMemoryTurn(input.session.id, input.turnRunId)) return;
   try {
     const settings = resolveMemorySettings(input.settingsStore);
     const visible = visibleMemoryTurn(input);

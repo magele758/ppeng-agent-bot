@@ -12,8 +12,10 @@ import {
   buildSkillRoutingWithToolQuality,
   filterSkillsByVisibleTools,
 } from '../dist/skills/skill-router.js';
+import { builtinSkills } from '../dist/skills/builtin-skills.js';
 import {
   DEFAULT_SKILL_EVAL_CASES,
+  FIXED_REAL_CATALOG_CASES,
   evaluateSkillRoutingNonRegression,
   resolveCatalogEvalCases,
   runSkillEval,
@@ -289,4 +291,97 @@ test('evaluateSkillRoutingNonRegression counts a newly unmet requiresTools skill
   assert.equal(report.hurtAnchors[0].baselineRank, 1);
   assert.equal(report.hurtAnchors[0].candidateRank, -1);
   assert.equal(report.overTriggeredAnchors.length, 0);
+});
+
+test('evaluateSkillRoutingNonRegression fails on over-trigger even when the baseline skill keeps its rank', () => {
+  const primary = {
+    id: 'alpha-ledger',
+    name: 'zqxinvoice notes',
+    description: 'other',
+    triggerWords: ['zqxinvoice'],
+    content: 'notes',
+  };
+  const secondary = {
+    id: 'beta-ledger',
+    name: 'Beta Ledger',
+    description: 'vendor book',
+    triggerWords: ['zqxinvoice'],
+    content: 'notes',
+  };
+  const intrusive = {
+    id: 'intruder',
+    name: 'zqxinvoice',
+    description: 'zqxinvoice',
+    triggerWords: ['zqxinvoice'],
+    content: 'zqxinvoice',
+  };
+  const anchors = [{ query: 'zqxinvoice', expectedSkill: 'Beta Ledger' }];
+  const baseline = evaluateSkillRoutingNonRegression({
+    baselineSkills: [primary, secondary],
+    candidateSkills: [primary, secondary],
+    anchors,
+    topK: 3,
+    mode: 'hybrid',
+  });
+  assert.equal(baseline.passed, true);
+  const report = evaluateSkillRoutingNonRegression({
+    baselineSkills: [primary, secondary],
+    candidateSkills: [primary, secondary, intrusive],
+    anchors,
+    topK: 3,
+    mode: 'hybrid',
+  });
+  assert.equal(report.hurtAnchors.length, 0);
+  assert.equal(report.overTriggeredAnchors.length, 1);
+  assert.equal(report.overTriggeredAnchors[0].intrusiveSkill, 'zqxinvoice');
+  assert.equal(report.passed, false);
+});
+
+test('real-catalog eval keeps predeclared cases even when they are not rank 1', async () => {
+  const decoy = {
+    id: 'decoy-planner',
+    name: 'Decoy Planner',
+    description: 'roadmap blocked dependency todo mailbox handoff teammate sprint contract evaluator',
+    triggerWords: ['roadmap', 'dependency', 'mailbox', 'handoff', 'sprint', 'evaluator', 'checkpoint'],
+    content: 'roadmap dependency todo mailbox handoff teammate sprint contract evaluator checkpoint '.repeat(8),
+  };
+  const skills = [...builtinSkills, decoy];
+  const resolved = resolveCatalogEvalCases(skills);
+  assert.equal(resolved.catalogCoverage.usedRealCatalogFallback, true);
+  assert.deepEqual(resolved.cases.map((item) => item.id), FIXED_REAL_CATALOG_CASES.map((item) => item.id));
+  const summary = await runSkillEval({ skills: builtinSkills, mode: 'hybrid', topK: 5 });
+  assert.equal(summary.totalCases, FIXED_REAL_CATALOG_CASES.length);
+  assert.ok(summary.totalCases > 0);
+  const negative = summary.details.find((detail) => detail.testCase.id === 'fixed-negative-unrelated');
+  assert.equal(negative.testCase.forbidRankFirst, true);
+  assert.notEqual(negative.rank, 1);
+  assert.equal(negative.passed, true);
+  for (const detail of summary.details.filter((item) => !item.testCase.forbidRankFirst)) {
+    assert.equal(detail.rank, 1, detail.testCase.id);
+    assert.equal(detail.passed, true);
+  }
+});
+
+test('skill eval scores exact names and aliases, not substrings', async () => {
+  const skills = [{
+    id: 'planning',
+    name: 'Planning',
+    aliases: ['Tasks'],
+    description: 'tracked work',
+    triggerWords: ['roadmap-unique-zz'],
+    content: 'roadmap-unique-zz',
+  }];
+  const summary = await runSkillEval({
+    skills,
+    mode: 'hybrid',
+    topK: 3,
+    testCases: [
+      { id: 'alias', query: 'roadmap-unique-zz', topShouldInclude: 'Tasks' },
+      { id: 'substring', query: 'roadmap-unique-zz', topShouldInclude: 'Plan' },
+    ],
+  });
+  assert.equal(summary.details[0].rank, 1);
+  assert.equal(summary.details[0].passed, true);
+  assert.equal(summary.details[1].rank, -1);
+  assert.equal(summary.details[1].passed, false);
 });

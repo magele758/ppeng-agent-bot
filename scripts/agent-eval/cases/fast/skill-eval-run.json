@@ -19,8 +19,7 @@
       "summary.mode": "hybrid",
       "summary.topK": 5,
       "summary.useFusion": false,
-      "summary.passRate": 1,
-      "summary.top1Precision": 1,
+      "summary.totalCases": 5,
       "summary.catalogCoverage.usedRealCatalogFallback": true,
       "summary.catalogCoverage.totalDefaultCases": 10
     }

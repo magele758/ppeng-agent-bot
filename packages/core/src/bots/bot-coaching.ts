@@ -1,6 +1,6 @@
 import type { SkillSpec } from '../types.js';
 import type { SkillRoutingResult } from '../skills/skill-router.js';
-import { DaemonControlRejectionLedger, type RejectionLedgerEntry } from '../guard/rejection-ledger.js';
+import { DaemonControlRejectionLedger, scrubRejectionText, type RejectionLedgerEntry } from '../guard/rejection-ledger.js';
 import { hasActiveTriggerConstraints, matchesTriggerScope, normalizeTriggerScope, type TriggerMatchContext, type TriggerScope } from '../guard/trigger-scope.js';
 /** Operator-managed contracts and evidence ledger. No automatic promotion from chat summaries. */
 export interface CoachingStore {
@@ -68,6 +68,15 @@ function lessonsFrom(raw: unknown): CoachingLesson[] {
   if (new Set(lessons.map(l=>l.id)).size !== lessons.length) throw Error('Duplicate lesson id');
   return lessons;
 }
+/** Canonical rejected-payload text. Includes triggerScope so a scope-only retry is not a verbatim repeat. */
+export function coachingRejectionText(profile: unknown, lessons: unknown): string {
+  const lessonRows = Array.isArray(lessons) ? lessons.map((lesson) => {
+    if (!lesson || typeof lesson !== 'object') return { id: '', rule: '', triggerScope: null };
+    const row = lesson as Record<string, unknown>;
+    return { id: row.id ?? '', rule: row.rule ?? '', triggerScope: row.triggerScope ?? null };
+  }) : [];
+  return JSON.stringify({ profile: profile ?? {}, lessons: lessonRows });
+}
 function assertSameCheckedRule(old: CoachingLesson, next: CoachingLesson): void {
   if (!old.checks.length) return;
   if (next.rule!==old.rule || next.source!==old.source || JSON.stringify(next.triggerScope??null)!==JSON.stringify(old.triggerScope??null)) throw Error('Create a new candidate for a revised rule');
@@ -87,7 +96,10 @@ export class BotCoachingService {
   /** Bot-scoped memory of refused saves so a proposer does not repeat the same invalid edit. */
   recordRejection(botId: string, ruleText: string, reason: string, details?: string): RejectionLedgerEntry {
     const scope = `coaching:${botId}`;
-    return this.rejections.record(scope, { scope, text: ruleText, reason, details });
+    const text = scrubRejectionText(ruleText, 4000);
+    const safeReason = scrubRejectionText(reason || 'rejected', 80);
+    const safeDetails = details ? scrubRejectionText(details, 240) : undefined;
+    return this.rejections.record(scope, { scope, text, reason: safeReason, ...(safeDetails ? { details: safeDetails } : {}) });
   }
   recentRejections(botId: string, limit = 12): RejectionLedgerEntry[] { return this.rejections.list(`coaching:${botId}`, limit); }
   read(botId: string): BotCoaching { return this.store.getDaemonControl?.<BotCoaching>(key(botId)) ?? {revision:0,profile:{},lessons:[]}; }
@@ -98,6 +110,11 @@ export class BotCoachingService {
   private saveCurrent(botId: string, revision: unknown, profile: unknown, lessons: unknown): BotCoaching {
     const before = this.read(botId);
     if (revision !== before.revision) throw Error('Coaching configuration changed; refresh before saving');
+    const scope = `coaching:${botId}`;
+    const prior = this.rejections.hasMatch(scope, scope, coachingRejectionText(profile, lessons));
+    if (prior && prior.reason !== 'conflict') {
+      throw Error(`Previously rejected coaching edit (${prior.reason}): ${prior.excerpt}`);
+    }
     const result = {revision:before.revision+1,updatedAt:new Date().toISOString(),profile:profileFrom(profile),lessons:lessonsFrom(lessons)};
     preserveEvidence(before.lessons,result.lessons);
     this.store.setDaemonControl(key(botId),result);

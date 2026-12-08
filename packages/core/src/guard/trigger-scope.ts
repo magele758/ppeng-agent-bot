@@ -4,12 +4,14 @@
  * to prevent cross-session over-triggering without adding LLM calls on the hot path.
  */
 
+import { createHash } from 'node:crypto';
+
 export interface TriggerScope {
-  /** Optional human-readable `[iff <condition>]` summary. */
+  /** Optional human-readable `[iff <condition>]` summary accompanying a structured constraint. */
   condition?: string;
   /** Optional tool names that MUST all be visible in the current turn (Turn-0 signature). */
   requiresTools?: string[];
-  /** Optional host/environment identifiers (case-insensitive substring match against ctx.host). */
+  /** Optional host/environment identifiers (case-insensitive delimiter match against ctx.host). */
   hosts?: string[];
   /** Optional positive keywords (at least one must match ctx.userText when keywords is non-empty). */
   keywords?: string[];
@@ -24,6 +26,7 @@ export interface TriggerMatchContext {
 }
 
 const IFF_LINE_RE = /\[iff\s+([^\]\r\n]{3,300})\]/i;
+const TOOL_NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/;
 
 function normalizeStringList(raw: unknown, field: string, maxItems = 16, maxLen = 120): string[] | undefined {
   if (raw === undefined || raw === null) return undefined;
@@ -45,6 +48,16 @@ function normalizeStringList(raw: unknown, field: string, maxItems = 16, maxLen 
   return out.length > 0 ? out : undefined;
 }
 
+function normalizeKeywords(raw: unknown, field: 'keywords' | 'excludeKeywords'): string[] | undefined {
+  const keywords = normalizeStringList(raw, field, 20);
+  for (const keyword of keywords ?? []) {
+    if (/^.$/su.test(keyword) || (/^[\x00-\x7f]{2}$/.test(keyword) && !/^[a-z0-9]{2}$/i.test(keyword))) {
+      throw new Error(`triggerScope.${field} entry too short`);
+    }
+  }
+  return keywords;
+}
+
 export function normalizeTriggerScope(raw: unknown): TriggerScope | undefined {
   if (raw === undefined || raw === null) return undefined;
   if (typeof raw !== 'object' || Array.isArray(raw)) {
@@ -62,10 +75,13 @@ export function normalizeTriggerScope(raw: unknown): TriggerScope | undefined {
   if (requiresTools) out.requiresTools = requiresTools;
   const hosts = normalizeStringList(obj.hosts, 'hosts', 12, 120);
   if (hosts) out.hosts = hosts;
-  const keywords = normalizeStringList(obj.keywords, 'keywords', 20, 120);
+  const keywords = normalizeKeywords(obj.keywords, 'keywords');
   if (keywords) out.keywords = keywords;
-  const excludeKeywords = normalizeStringList(obj.excludeKeywords, 'excludeKeywords', 20, 120);
+  const excludeKeywords = normalizeKeywords(obj.excludeKeywords, 'excludeKeywords');
   if (excludeKeywords) out.excludeKeywords = excludeKeywords;
+  if (out.condition && !hasActiveTriggerConstraints(out)) {
+    throw new Error('triggerScope.condition requires at least one structured constraint');
+  }
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
@@ -79,19 +95,22 @@ export function hasActiveTriggerConstraints(scope?: TriggerScope): boolean {
   );
 }
 
+function matchesHost(host: string, expected: string): boolean {
+  const escaped = expected.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:^|[^a-z0-9-])${escaped}(?:[^a-z0-9-]|$)`, 'i').test(host);
+}
+
 /**
  * Deterministic match check for Turn-0 trigger scoping.
- * Backward compatible: an undefined or unconstrained scope matches unconditionally.
- * Fail-safe: if a scope declares `requiresTools` / `hosts` / `keywords` and the caller
- * provides the corresponding context field (or omits it for tool/host gating), we enforce
- * strict matching so specialized rules do not fire blindly in unrelated turns.
+ * Missing context fails a structured constraint. A legacy condition-only scope also fails.
  */
 export function matchesTriggerScope(scope: TriggerScope | undefined, ctx: TriggerMatchContext = {}): boolean {
   if (!scope) return true;
-  const userLower = (ctx.userText ?? '').toLowerCase();
-  const hostLower = (ctx.host ?? '').toLowerCase();
+  if (scope.condition && !hasActiveTriggerConstraints(scope)) return false;
+  const userLower = (ctx.userText ?? '').trim().toLowerCase();
 
-  if (scope.excludeKeywords && scope.excludeKeywords.length > 0 && userLower) {
+  if (scope.excludeKeywords && scope.excludeKeywords.length > 0) {
+    if (!userLower) return false;
     for (const kw of scope.excludeKeywords) {
       if (userLower.includes(kw.toLowerCase())) return false;
     }
@@ -110,8 +129,9 @@ export function matchesTriggerScope(scope: TriggerScope | undefined, ctx: Trigge
   }
 
   if (scope.hosts && scope.hosts.length > 0) {
-    if (!hostLower) return false;
-    const matched = scope.hosts.some((h) => hostLower.includes(h.toLowerCase()));
+    const host = ctx.host ?? '';
+    if (!host) return false;
+    const matched = scope.hosts.some((h) => matchesHost(host, h));
     if (!matched) return false;
   }
 
@@ -124,10 +144,14 @@ export function matchesTriggerScope(scope: TriggerScope | undefined, ctx: Trigge
   return true;
 }
 
+/** Comparison form of a validated iff condition, preserving the full condition. */
+export function canonicalizeIffCondition(iff: string | undefined): string | undefined {
+  return iff?.replace(/\s+/g, ' ').trim().toLowerCase() || undefined;
+}
+
 export function extractIffCondition(text: string): string | undefined {
   if (typeof text !== 'string' || !text) return undefined;
-  const m = text.match(IFF_LINE_RE);
-  return m?.[1]?.trim() || undefined;
+  return text.match(IFF_LINE_RE)?.[1]?.trim() || undefined;
 }
 
 export function parseRequiresTools(raw: unknown): string[] {
@@ -136,16 +160,10 @@ export function parseRequiresTools(raw: unknown): string[] {
     return [...new Set(raw.map((x) => String(x).trim()).filter(Boolean))];
   }
   if (typeof raw === 'string') {
-    const cleaned = raw.trim().replace(/^\[/, '').replace(/\]$/, '');
-    if (!cleaned) return [];
-    return [
-      ...new Set(
-        cleaned
-          .split(/[\s,]+/)
-          .map((s) => s.trim().replace(/^['"]|['"]$/g, ''))
-          .filter(Boolean),
-      ),
-    ];
+    const cleaned = raw.trim().replace(/^\[(.*)\]$/s, '$1');
+    if (/[\[\]]/.test(cleaned)) return [];
+    const names = cleaned.split(/[\s,]+/).map((token) => token.replace(/^(['"])(.*)\1$/, '$2'));
+    return [...new Set(names.filter((name) => TOOL_NAME_RE.test(name)))];
   }
   return [];
 }
@@ -153,5 +171,5 @@ export function parseRequiresTools(raw: unknown): string[] {
 /** Deterministic Turn-0 observable tool signature (SHA-256 hex prefix) for scoping/logging. */
 export function computeToolSignature(visibleTools: Iterable<string>): string {
   const names = [...new Set([...visibleTools].map((t) => String(t).trim().toLowerCase()).filter(Boolean))].sort();
-  return names.join(',');
+  return createHash('sha256').update(names.join(',')).digest('hex').slice(0, 16);
 }

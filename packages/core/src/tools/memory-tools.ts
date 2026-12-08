@@ -21,6 +21,7 @@ import type { AgentMemoryStore } from '../memory/store.js';
 import { lexicalOverlapScore } from '../memory/memory-semantic-merge.js';
 import type { AgentMemory, MemoryFilter, MemoryScope } from '../memory/types.js';
 import type { MemoryToolServices } from './runtime-tool-services.js';
+import { scrubRejectionText } from '../guard/rejection-ledger.js';
 import { extractIffCondition } from '../guard/trigger-scope.js';
 import { guardMemoryRead, sourceUnavailableResult } from './memory-read-turn.js';
 
@@ -384,25 +385,24 @@ function annotateMemoryIff(value: string, appliesWhen?: string): { value: string
 }
 
 function scrubPreviousContent(value: string): string {
-  const flat = value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
-  if (flat.length <= PREVIOUS_CONTENT_MAX) return flat;
-  return flat.slice(0, PREVIOUS_CONTENT_MAX);
+  const flat = value.replace(/[\u0000-\u001f\u007f]/g, ' ');
+  return scrubRejectionText(flat, PREVIOUS_CONTENT_MAX);
 }
 
-function attachOverwrite(body: Record<string, unknown>, overwrote: boolean, previous: string | undefined): void {
-  if (!overwrote || previous === undefined) return;
-  body.previousContent = scrubPreviousContent(previous);
+interface PriorMemory {
+  value: string;
+  visible: boolean;
 }
 
 function memorySetResult(
   message: string,
   stored: string,
-  previous: string | undefined,
+  prior: PriorMemory | undefined,
   appliesWhen?: string
 ): { ok: true; content: string } {
-  const overwrote = previous !== undefined && previous !== stored;
+  const overwrote = prior !== undefined && prior.value !== stored;
   const body: Record<string, unknown> = { message, overwrote };
-  attachOverwrite(body, overwrote, previous);
+  if (overwrote && prior.visible) body.previousContent = scrubPreviousContent(prior.value);
   if (appliesWhen) body.appliesWhen = appliesWhen;
   return { ok: true, content: JSON.stringify(body) };
 }
@@ -420,15 +420,46 @@ function rowNamespace(row: unknown): string {
   return raw.trim() || 'default';
 }
 
+function rowText(row: unknown, field: string): string | null {
+  if (!row || typeof row !== 'object') return null;
+  const value = (row as Record<string, unknown>)[field];
+  if (value === undefined || value === null) return null;
+  return typeof value === 'string' ? value : null;
+}
+
+function exactAgentIdentity(
+  row: unknown,
+  expected: { key: string; namespace: string; sessionId: string; userId: string | null; tenantId: string | null; agentId: string | null }
+): boolean {
+  if (!row || typeof row !== 'object') return false;
+  const record = row as Record<string, unknown>;
+  if (record.key !== expected.key) return false;
+  if (rowNamespace(row) !== expected.namespace) return false;
+  if ((rowText(row, 'sessionId') ?? null) !== expected.sessionId) return false;
+  if ((rowText(row, 'userId') ?? null) !== expected.userId) return false;
+  if ((rowText(row, 'tenantId') ?? null) !== expected.tenantId) return false;
+  const agentId = rowText(row, 'agentId')?.trim() || null;
+  return agentId === expected.agentId;
+}
+
+function agentMemoryVisible(row: unknown, context: MemoryContext, services: ExtendedMemoryToolServices): boolean {
+  const filter = resolveAgentMemoryFilter(context, services.botLookup);
+  const childSessionId = isSubagentSession(context.session) ? filter.sessionId : undefined;
+  return rowInSession(row, childSessionId) && sharedMemoryVisible(services.botLookup ?? {}, row);
+}
+
 async function existingSessionValue(
   services: ExtendedMemoryToolServices,
   sessionId: string,
   scope: 'scratch' | 'long',
   key: string
-): Promise<string | undefined> {
+): Promise<PriorMemory | undefined> {
   const rows = await services.listSessionMemory(sessionId, scope);
   for (const row of rows) {
-    if (rowField(row, 'key') === key) return rowField(row, 'value');
+    if (rowField(row, 'key') !== key) continue;
+    const value = rowField(row, 'value');
+    if (value === undefined) return undefined;
+    return { value, visible: sharedMemoryVisible(services.botLookup ?? {}, row, sessionId) };
   }
   return undefined;
 }
@@ -439,14 +470,33 @@ async function existingAgentValue(
   agentScope: MemoryScope,
   namespace: string,
   key: string
-): Promise<string | undefined> {
+): Promise<PriorMemory | undefined> {
   if (!services.listAgentMemory) return undefined;
-  const filter = resolveAgentMemoryFilter(context, services.botLookup);
-  const rows = await services.listAgentMemory({ scope: agentScope, ...filter, limit: 200 });
+  const access = resolveSubagentMemoryAccess(context.session, services.botLookup);
+  const botAgentId = access?.botAgentId ?? resolveBotMemoryAgentId(context.session, services.botLookup);
+  const writeIds = resolveMemoryReadIds(context, access, botAgentId);
+  const rows = await services.listAgentMemory({
+    scope: agentScope,
+    sessionId: context.session.id,
+    userId: writeIds.userId ?? null,
+    tenantId: writeIds.tenantId,
+    ...(writeIds.tenantId === undefined ? { tenantOrGlobal: true } : {}),
+    ...(botAgentId ? { agentId: botAgentId } : { agentUnscoped: true }),
+    limit: 200
+  });
+  const expected = {
+    key,
+    namespace,
+    sessionId: context.session.id,
+    userId: writeIds.userId ?? null,
+    tenantId: writeIds.tenantId ?? null,
+    agentId: botAgentId ?? null
+  };
   for (const row of rows) {
-    if (rowField(row, 'key') !== key) continue;
-    if (rowNamespace(row) !== namespace) continue;
-    return rowField(row, 'value');
+    if (!exactAgentIdentity(row, expected)) continue;
+    const value = rowField(row, 'value');
+    if (value === undefined) return undefined;
+    return { value, visible: agentMemoryVisible(row, context, services) };
   }
   return undefined;
 }
@@ -481,11 +531,11 @@ export function createMemoryTools(services: ExtendedMemoryToolServices): ToolCon
       }
       const prepared = normalizeAppliesWhen(args.applies_when);
       if (prepared.error) return { ok: false, content: prepared.error };
-      const annotated = annotateMemoryIff(args.value, prepared.value);
+      const rawValue = typeof args.value === 'string' ? args.value : '';
       const kind =
         args.scope === 'user' || args.scope === 'team' || args.scope === 'project' ? 'semantic' : 'scratch';
       const gate = evaluateMemoryWrite({
-        value: annotated.value,
+        value: rawValue,
         key: args.key,
         kind,
         metadata: { scope: args.scope }
@@ -493,6 +543,7 @@ export function createMemoryTools(services: ExtendedMemoryToolServices): ToolCon
       if (!gate.allow) {
         return { ok: false, content: `Memory write rejected (${gate.reason})` };
       }
+      const annotated = annotateMemoryIff(rawValue, prepared.value);
       const botAgentId = resolveBotMemoryAgentId(context.session, services.botLookup);
       if (SESSION_SCOPES.has(args.scope)) {
         const scope = args.scope as 'scratch' | 'long';

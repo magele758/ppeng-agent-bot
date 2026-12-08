@@ -14,6 +14,8 @@ export interface SkillEvalTestCase {
   topShouldInclude: string;
   category?: string;
   description?: string;
+  /** Passes only when topShouldInclude is not rank 1. Used by the predeclared negative case. */
+  forbidRankFirst?: boolean;
 }
 
 export interface SkillEvalResultCase {
@@ -214,7 +216,49 @@ export function generateSyntheticTestCases(skills: SkillSpec[]): SkillEvalTestCa
 }
 
 const HONEST_CASE_CAP = 8;
-const HONEST_RANK_TOP_K = 5;
+
+/**
+ * Frozen before any call to the router. These queries are the shipped builtin
+ * intents plus one unrelated query that must not rank Planning first.
+ */
+export const FIXED_REAL_CATALOG_CASES: SkillEvalTestCase[] = [
+  {
+    id: 'fixed-planning',
+    query: 'break the work into a roadmap with todo dependencies before broad edits',
+    topShouldInclude: 'Planning',
+    category: 'real-catalog',
+    description: 'Predeclared Planning intent; not selected by rank'
+  },
+  {
+    id: 'fixed-subagents',
+    query: 'delegate bounded parallel work to a teammate through the mailbox and handoff',
+    topShouldInclude: 'Subagents',
+    category: 'real-catalog',
+    description: 'Predeclared Subagents intent; not selected by rank'
+  },
+  {
+    id: 'fixed-guided-learning',
+    query: 'teach me and walk me through this with a hint and a review checkpoint',
+    topShouldInclude: 'Guided learning',
+    category: 'real-catalog',
+    description: 'Predeclared Guided learning intent; not selected by rank'
+  },
+  {
+    id: 'fixed-harness',
+    query: 'run a long-running sprint contract with a planner and an evaluator',
+    topShouldInclude: 'Long-running harness',
+    category: 'real-catalog',
+    description: 'Predeclared Long-running harness intent; not selected by rank'
+  },
+  {
+    id: 'fixed-negative-unrelated',
+    query: 'what is the boiling point of tungsten in a vacuum furnace',
+    topShouldInclude: 'Planning',
+    forbidRankFirst: true,
+    category: 'real-catalog-negative',
+    description: 'Unrelated query must not claim Planning as top-1'
+  }
+];
 
 function normalizedSkillName(name: string): string {
   return name.trim().toLowerCase();
@@ -242,16 +286,6 @@ function queryContainsSkillName(query: string, skill: SkillSpec): boolean {
   return Boolean(name) && query.toLowerCase().includes(name);
 }
 
-function pushProbe(probes: string[], seen: Set<string>, skill: SkillSpec, raw: string | undefined): void {
-  const query = (raw ?? '').replace(/\s+/g, ' ').trim();
-  if (query.length < 3) return;
-  if (queryContainsSkillName(query, skill)) return;
-  const key = query.toLowerCase();
-  if (seen.has(key)) return;
-  seen.add(key);
-  probes.push(query.slice(0, 160));
-}
-
 function descriptionProbe(skill: SkillSpec): string {
   const description = skill.description ?? '';
   const name = skill.name.trim();
@@ -260,27 +294,19 @@ function descriptionProbe(skill: SkillSpec): string {
   return description.replace(new RegExp(escaped, 'ig'), ' ').replace(/\s+/g, ' ').trim();
 }
 
-function honestProbeList(skill: SkillSpec): string[] {
-  const probes: string[] = [];
-  const seen = new Set<string>();
-  const triggers = [...(skill.triggerWords ?? [])].sort(byDescendingLength);
-  for (const trigger of triggers) pushProbe(probes, seen, skill, trigger);
-  for (const alias of skill.aliases ?? []) pushProbe(probes, seen, skill, alias);
-  pushProbe(probes, seen, skill, descriptionProbe(skill));
-  return probes.slice(0, 4);
-}
-
 function byDescendingLength(left: string, right: string): number {
   return right.trim().length - left.trim().length;
 }
 
-function probePriority(skill: SkillSpec): number {
-  let best = 0;
-  for (const trigger of skill.triggerWords ?? []) {
-    const cleaned = trigger.trim();
-    if (cleaned.length > best && !queryContainsSkillName(cleaned, skill)) best = cleaned.length;
-  }
-  return best;
+function deterministicProbe(skill: SkillSpec): string | undefined {
+  const triggers = [...(skill.triggerWords ?? [])]
+    .map((word) => word.replace(/\s+/g, ' ').trim())
+    .filter((word) => word.length >= 3 && !queryContainsSkillName(word, skill))
+    .sort(byDescendingLength);
+  if (triggers[0]) return triggers[0].slice(0, 160);
+  const description = descriptionProbe(skill);
+  if (description.length >= 3 && !queryContainsSkillName(description, skill)) return description.slice(0, 160);
+  return undefined;
 }
 
 function shortlistRank(shortlist: string[], expected: string): number {
@@ -290,16 +316,20 @@ function shortlistRank(shortlist: string[], expected: string): number {
   return index >= 0 ? index + 1 : -1;
 }
 
-function skillRank(query: string, skills: SkillSpec[], expected: string): number {
-  const routed = buildSkillRouting(query, skills, { mode: 'hybrid', topK: HONEST_RANK_TOP_K });
-  return shortlistRank(routed.shortlistNames, expected);
+function sameSkillIdentity(observed: string, expected: string, skills: SkillSpec[]): boolean {
+  const left = observed.trim().toLowerCase();
+  const right = expected.trim().toLowerCase();
+  if (!left || !right) return false;
+  if (left === right) return true;
+  return skills.some((skill) => {
+    const names = [skill.name, ...(skill.aliases ?? [])].map((name) => name.trim().toLowerCase()).filter(Boolean);
+    return names.includes(left) && names.includes(right);
+  });
 }
 
-function bestRankOneProbe(skill: SkillSpec, skills: SkillSpec[]): string | undefined {
-  for (const query of honestProbeList(skill)) {
-    if (skillRank(query, skills, skill.name) === 1) return query;
-  }
-  return undefined;
+function rankExpectedSkill(shortlist: string[], expected: string, skills: SkillSpec[]): number {
+  const index = shortlist.findIndex((name) => sameSkillIdentity(name, expected, skills));
+  return index >= 0 ? index + 1 : -1;
 }
 
 function honestCase(skill: SkillSpec, query: string, index: number): SkillEvalTestCase {
@@ -309,20 +339,22 @@ function honestCase(skill: SkillSpec, query: string, index: number): SkillEvalTe
     query,
     topShouldInclude: skill.name,
     category: 'real-catalog',
-    description: 'Non-circular probe of a shipped skill',
+    description: 'Predeclared trigger probe; not selected by rank',
   };
 }
 
-function compareProbePriority(left: SkillSpec, right: SkillSpec): number {
-  return probePriority(right) - probePriority(left) || left.name.localeCompare(right.name);
+function catalogHasFixedSkill(skills: SkillSpec[]): boolean {
+  const names = new Set(skills.map((skill) => normalizedSkillName(skill.name)));
+  return FIXED_REAL_CATALOG_CASES.some((item) => !item.forbidRankFirst && names.has(normalizedSkillName(item.topShouldInclude)));
 }
 
 function honestCatalogCases(skills: SkillSpec[]): SkillEvalTestCase[] {
+  if (catalogHasFixedSkill(skills)) return FIXED_REAL_CATALOG_CASES.slice();
   const cases: SkillEvalTestCase[] = [];
-  const ordered = [...skills].sort(compareProbePriority);
+  const ordered = [...skills].sort((left, right) => left.name.localeCompare(right.name));
   for (const skill of ordered) {
     if (cases.length >= HONEST_CASE_CAP) break;
-    const query = bestRankOneProbe(skill, skills);
+    const query = deterministicProbe(skill);
     if (!query) continue;
     cases.push(honestCase(skill, query, cases.length));
   }
@@ -427,7 +459,7 @@ export function evaluateSkillRoutingNonRegression(
     if (judged.preserved) preservedCount += 1;
   }
   return {
-    passed: hurtAnchors.length === 0,
+    passed: hurtAnchors.length === 0 && overTriggeredAnchors.length === 0,
     hurtAnchors,
     overTriggeredAnchors,
     preservedCount,
@@ -464,14 +496,8 @@ export async function runSkillEval(options: SkillEvalOptions = {}): Promise<Skil
     totalLatencyMs += latencyMs;
 
     const shortlist = result.shortlistNames;
-    const targetNameLower = tc.topShouldInclude.toLowerCase();
-
-    const matchedIndex = shortlist.findIndex(
-      (name) => name.toLowerCase() === targetNameLower || name.toLowerCase().includes(targetNameLower) || targetNameLower.includes(name.toLowerCase())
-    );
-
-    const rank = matchedIndex >= 0 ? matchedIndex + 1 : -1;
-    const passed = rank >= 1 && rank <= topK;
+    const rank = rankExpectedSkill(shortlist, tc.topShouldInclude, skills);
+    const passed = tc.forbidRankFirst ? rank !== 1 : rank >= 1 && rank <= topK;
 
     if (passed) {
       totalPassed++;

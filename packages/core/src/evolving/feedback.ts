@@ -1,13 +1,20 @@
 import type { SqliteStateStore } from '../storage.js';
 import type { AgentCaseRecord } from '../stores/agent-case-store.js';
 import type { SessionRecord } from '../types.js';
-import { applicableContextMismatches, matchesNegativeCondition } from './case-recall.js';
+import {
+  applicableContextMismatches,
+  focusEvolvingQuery,
+  matchesNegativeCondition,
+  positiveApplicabilityMatches
+} from './case-recall.js';
 import { evolvingMasterEnabled } from './feature-flags.js';
 
 export interface EvolvingFeedbackContext {
   queryText?: string;
   turnContext?: string;
   trigger?: string;
+  /** When set, only `success` may raise confidence. `partial` and `failure` still clear pending ids. */
+  outcome?: string;
 }
 
 function pendingCaseIds(raw: unknown): string[] {
@@ -49,24 +56,44 @@ function joinedContext(parts: Array<string | undefined>): string {
   return parts.filter((part) => part?.trim()).join('\n');
 }
 
+function cleanTurnText(parts: Array<string | undefined>): string {
+  const joined = joinedContext(parts);
+  return joined ? focusEvolvingQuery(joined) : '';
+}
+
 /**
  * Keep a pending case only when it still exists, is active, and still fits the
  * turn. Missing context preserves the historical bump for every active id.
+ * A supplied outcome must be `success` before confidence moves.
  */
 export function selectFeedbackCaseIds(
   store: SqliteStateStore,
   ids: string[],
   context?: EvolvingFeedbackContext
 ): string[] {
+  if (context?.outcome && context.outcome !== 'success') return [];
   const cases = store.getAgentCaseStore();
-  const negativeQuery = context ? joinedContext([context.queryText, context.turnContext]) : '';
-  const explicitContext = context ? joinedContext([context.turnContext, context.trigger]) : '';
+  const negativeQuery = context ? cleanTurnText([context.queryText, context.turnContext]) : '';
+  const explicitContext = context ? cleanTurnText([context.turnContext, context.trigger]) : '';
+  const relevanceText = context
+    ? cleanTurnText([context.queryText, context.turnContext, context.trigger])
+    : '';
+  // A folded completion passes queryText and no outcome; that path keeps the historical bump.
+  // Explicit success, or an explicit turn context, must overlap a declared applicableWhen.
+  const judgePositive = Boolean(
+    context &&
+      (context.outcome === 'success' || context.turnContext?.trim()) &&
+      (context.queryText?.trim() || context.turnContext?.trim())
+  );
   const eligible: string[] = [];
   for (const id of ids) {
     const row = cases.getById(id);
     if (!row || row.status !== 'active') continue;
     if (negativeQuery && matchesNegativeCondition(row.notApplicableWhen, negativeQuery)) continue;
     if (explicitContext && applicableContextMismatches(caseApplicabilityText(row), explicitContext)) continue;
+    if (judgePositive && row.applicableWhen?.trim() && !positiveApplicabilityMatches(row.applicableWhen, relevanceText)) {
+      continue;
+    }
     eligible.push(id);
   }
   return eligible;

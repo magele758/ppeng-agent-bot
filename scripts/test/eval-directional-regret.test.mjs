@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_POLICY, gradeTask } from '../agent-eval/quality.mjs';
+import { DEFAULT_POLICY, gradeTask, hash } from '../agent-eval/quality.mjs';
 import { auditPairedRegret, auditSessionTrial } from '../agent-eval/failure-audit.mjs';
 import { computeDirectionalRegret, renderDirectionalRegretMarkdown } from '../agent-eval/regret-diff.mjs';
 import { sanitizeScriptEnv } from '../spawn-utils.mjs';
@@ -172,6 +172,11 @@ test('directional regret separates partial drops, gaps, mastered pins, solves, a
     { taskId: 'noisy', variant: 'candidate', trial: 2, reason: 'timeout' },
   ]);
   assert.ok(regret.tasks.infraErrors.some(item => item.taskId === 'dead' && item.reason === 'daemon_crash'));
+  assert.equal(regret.tasks.infraErrors.some(item => item.reason === 'no_gradable_trials'), false);
+  assert.deepEqual(regret.tasks.unpaired, [
+    { taskId: 'dead', variant: 'pair', trial: null, reason: 'no_gradable_trials' },
+  ]);
+  assert.equal(regret.summary.unpaired, 1);
   assert.equal(regret.summary.regressions, 2);
   assert.equal(regret.summary.gaps, 2);
   assert.equal(regret.summary.mastered, 2);
@@ -192,6 +197,7 @@ test('directional regret separates partial drops, gaps, mastered pins, solves, a
   assert.match(markdown, /0\/3→0\/3 \(0→0\)/);
   assert.match(markdown, /2\/3→3\/3 \(0→1\)/);
   assert.match(markdown, /Pinned mastered: 2/);
+  assert.match(markdown, /Unpaired tasks excluded: 1/);
   assert.ok(markdown.indexOf('exact_answer') < markdown.indexOf('json_answer'));
 
   const audited = auditPairedRegret(baseline, candidate);
@@ -201,6 +207,76 @@ test('directional regret separates partial drops, gaps, mastered pins, solves, a
   const prefixTask = { id: 'lookup', expected: { exact: 'DONE', maxToolCalls: 1, toolPrefix: [{ name: 'lookup_record', input: { key: 'sample:alpha' }, ok: true }] } };
   const prefixTrial = { taskId: 'lookup', status: 'idle', invariantsOk: true, output: 'DONE', toolCalls: [{ name: 'lookup_record', input: { key: 'alpha' }, ok: false }], pass: false, failures: ['tool prefix input', 'tool prefix result'] };
   assert.equal(auditSessionTrial(prefixTrial, prefixTask).classification, 'model_execution');
+});
+
+test('tools not offered is infra, product turn timeout stays a model failure, and unpaired is not an infra error', () => {
+  const baseline = [
+    { taskId: 'tools-hidden', trial: 0, pass: true, failures: [] },
+    { taskId: 'product-timeout', trial: 0, pass: true, failures: [] },
+    { taskId: 'step-timeout', trial: 0, pass: true, failures: [] },
+    { taskId: 'missing-side', trial: 0, pass: true, failures: [] },
+    { taskId: 'filtered-side', trial: 0, pass: true, failures: [] },
+    { taskId: 'upstream', trial: 0, pass: true, failures: [] },
+    { taskId: 'pairing', trial: 0, pass: true, failures: [] },
+  ];
+  const candidate = [
+    { taskId: 'tools-hidden', trial: 0, pass: false, infrastructureError: false, failures: ['tools not offered'] },
+    { taskId: 'product-timeout', trial: 0, pass: false, infrastructureError: false, reason: 'turn timeout', failures: ['exact final answer'] },
+    { taskId: 'step-timeout', trial: 0, pass: false, infrastructureError: false, reason: 'model step timeout', failures: ['exact final answer'] },
+    { taskId: 'filtered-side', trial: 0, pass: false, infrastructureError: true, error: 'daemon crash' },
+    { taskId: 'filtered-side', trial: 1, pass: false, error: 'setup crash' },
+    { taskId: 'upstream', trial: 0, pass: false, infrastructureError: false, error: 'HTTP 429' },
+    { taskId: 'pairing', trial: 0, pass: false, infrastructureError: false, failures: ['broken transcript pairing'] },
+    { taskId: 'pairing', trial: 1, pass: false, failures: ['unoffered tool'] },
+  ];
+  const regret = computeDirectionalRegret({ baselineTrials: baseline, candidateTrials: candidate });
+  assert.equal(regret.tasks.regressions.some(item => item.taskId === 'tools-hidden'), false);
+  assert.deepEqual(regret.tasks.infraErrors.filter(item => item.taskId === 'tools-hidden'), [
+    { taskId: 'tools-hidden', variant: 'candidate', trial: 0, reason: 'tools_not_offered' },
+  ]);
+  assert.equal(regret.tasks.unpaired.some(item => item.taskId === 'tools-hidden' && item.reason === 'no_gradable_trials'), true);
+  const timeout = row(regret.tasks.regressions, 'product-timeout');
+  const step = row(regret.tasks.regressions, 'step-timeout');
+  assert.equal(timeout.obeyBefore, 1);
+  assert.equal(timeout.obeyAfter, 0);
+  assert.equal(step.obeyAfter, 0);
+  assert.equal(regret.tasks.infraErrors.some(item => item.taskId === 'product-timeout' || item.taskId === 'step-timeout'), false);
+  assert.equal(regret.tasks.unpaired.some(item => item.taskId === 'product-timeout' || item.taskId === 'step-timeout'), false);
+  assert.deepEqual(regret.tasks.unpaired.find(item => item.taskId === 'missing-side'), {
+    taskId: 'missing-side', variant: 'candidate', trial: null, reason: 'no_gradable_trials',
+  });
+  assert.equal(regret.tasks.infraErrors.some(item => item.taskId === 'missing-side'), false);
+  assert.equal(regret.tasks.infraErrors.some(item => item.reason === 'no_gradable_trials'), false);
+  assert.equal(regret.tasks.unpaired.filter(item => item.taskId === 'filtered-side').length, 1);
+  assert.equal(regret.tasks.infraErrors.filter(item => item.taskId === 'filtered-side').length, 2);
+  assert.equal(regret.summary.unpaired, regret.tasks.unpaired.length);
+  assert.equal(regret.summary.infraErrors, regret.tasks.infraErrors.length);
+  assert.equal(regret.tasks.regressions.some(item => item.taskId === 'upstream' || item.taskId === 'pairing'), false);
+  assert.ok(regret.tasks.infraErrors.some(item => item.taskId === 'upstream' && item.reason === 'upstream'));
+  assert.ok(regret.tasks.infraErrors.some(item => item.taskId === 'pairing' && item.reason === 'broken_transcript'));
+  assert.ok(regret.tasks.infraErrors.some(item => item.taskId === 'pairing' && item.reason === 'tools_not_offered'));
+  const audited = auditPairedRegret(baseline, candidate);
+  assert.equal(audited.summary.unpaired, regret.summary.unpaired);
+  assert.equal(audited.summary.infraErrors, regret.summary.infraErrors);
+  assert.equal(audited.sessionAudits.candidate.find(item => item.taskId === 'tools-hidden').classification, 'infra_error');
+  assert.equal(audited.sessionAudits.candidate.find(item => item.taskId === 'product-timeout').classification, 'model_execution');
+  assert.equal(auditSessionTrial({
+    taskId: 'step-timeout', trial: 0, pass: false, infrastructureError: false, reason: 'model step timeout', failures: ['exact final answer'],
+  }).classification, 'model_execution');
+});
+
+test('compare driverHash changes when regret-diff.mjs changes', () => {
+  const source = readFileSync(join(root, 'scripts/agent-eval/compare.mjs'), 'utf8');
+  const match = source.match(/const driverHash=\(\)=>hash\(\[([^\]]+)\]/);
+  assert.ok(match);
+  const files = [...match[1].matchAll(/'([^']+\.mjs)'/g)].map(item => item[1]);
+  assert.ok(files.includes('regret-diff.mjs'));
+  const read = name => readFileSync(join(root, 'scripts/agent-eval', name), 'utf8');
+  const digest = hash(files.map(read));
+  const drifted = hash(files.map(name => (name === 'regret-diff.mjs' ? `${read(name)}\n// drift\n` : read(name))));
+  assert.notEqual(digest, drifted);
+  const withoutRegret = hash(files.filter(name => name !== 'regret-diff.mjs').map(read));
+  assert.notEqual(digest, withoutRegret);
 });
 
 test('compare simulation keeps the gate and records directional regret', { timeout: 180_000 }, t => {

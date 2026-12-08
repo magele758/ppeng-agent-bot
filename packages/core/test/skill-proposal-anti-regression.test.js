@@ -76,14 +76,19 @@ test('routing gate skips a lone skill, ignores other bots, and rejects a displac
     existingSkills: [skill('keeper', { ownerBotId: 'bot-b', description: 'quiet ledger notes' })]
   }), undefined);
 
-  const rivals = ['one', 'two', 'three', 'four'].map((n) => skill(`keeper-quiet-ledger-notes-${n}`, {
-    ownerBotId: 'bot-a',
-    description: `keeper quiet ledger notes rival ${n}`,
-    content: 'keeper quiet ledger notes'
-  }));
   const displaced = checkCandidateSkillRoutingRegression({
-    candidate: skill('keeper-quiet-ledger-notes-new', { ownerBotId: 'bot-a', description: 'Verify releases', content: '# Release' }),
-    existingSkills: [keeper, ...rivals]
+    candidate: skill('quiet-ledger-anchor', {
+      ownerBotId: 'bot-a',
+      description: 'quiet-ledger-anchor release verifier',
+      triggerWords: ['quiet-ledger-anchor'],
+      content: 'quiet-ledger-anchor quiet-ledger-anchor'
+    }),
+    existingSkills: [skill('keeper', {
+      ownerBotId: 'bot-a',
+      description: 'quiet ledger notes',
+      triggerWords: ['quiet-ledger-anchor'],
+      content: 'quiet-ledger-anchor notes'
+    })]
   });
   assert.equal(displaced.code, 'routing_regression');
   assert.deepEqual(displaced.displaced, ['keeper']);
@@ -100,12 +105,19 @@ test('routing gate skips a lone skill, ignores other bots, and rejects a displac
   assert.deepEqual(explicit.displaced, ['alpha']);
 });
 
-test('heading regression keeps half of the mastered sections and yields to an explicit rewrite', () => {
+test('heading regression keeps stemmed sections and ignores fenced examples', () => {
   const existing = ['## Build', '## Health', '## Rollback', '## Notify'].map((heading) => `${heading}\nKeep.`).join('\n\n');
   assert.match(findHeadingRegression(existing, '## Build\nOnly one.', 'Check the release'), /heading_regression/);
   assert.equal(findHeadingRegression(existing, '## Build\nA.\n\n## Health\nB.', 'Check the release'), undefined);
-  assert.equal(findHeadingRegression(existing, '# Rewritten\nNo sections.', 'Please rewrite the mastered sections'), undefined);
-  assert.equal(findHeadingRegression(existing, '# 新稿', '请重写这些章节'), undefined);
+  assert.match(findHeadingRegression(existing, '# Rewritten\nNo sections.', 'Please rewrite the mastered sections'), /heading_regression/);
+  assert.match(findHeadingRegression(existing, '# 新稿', '请重写这些章节'), /heading_regression/);
+  assert.match(findHeadingRegression(existing, '# Rewritten\nNo sections.', 'Please replace the example password'), /heading_regression/);
+  assert.equal(findHeadingRegression(existing, '# Rewritten\nNo sections.', 'Replace the outline [rewrite-sections]'), undefined);
+  assert.equal(findHeadingRegression(existing, '# Rewritten\nNo sections.', 'Check the release', { allowSectionRewrite: true }), undefined);
+  const refined = '## Prereqs\nShorter.\n\n## Building step\nShorter.';
+  assert.equal(findHeadingRegression('## Prerequisites\nKeep.\n\n## Build steps\nKeep.', refined, 'Tighten wording for the deploy skill'), undefined);
+  const fenced = ['## Prerequisites', '## Steps', '```', '## Fake one', '## Fake two', '## Fake three', '```'].join('\n');
+  assert.equal(findHeadingRegression(fenced, '## Prerequisites\n\n## Steps\nDone.', 'Tighten wording'), undefined);
   assert.equal(findHeadingRegression('## Only one\nStay.', '# Gone', 'Check the release'), undefined);
   assert.equal(findHeadingRegression(undefined, '# Gone', 'Check the release'), undefined);
 });
@@ -142,17 +154,17 @@ test('approve archives the previous SKILL.md and reject/secret writes land in th
 test('capture rejects routing and heading regressions and dedups cross-session repeats', async (t) => {
   const dir = createTempDir(t, 'skill-gate-');
   const owner = 'bot-a';
-  const keeper = skill('keeper', { ownerBotId: owner, description: 'quiet ledger notes', content: '# Keeper' });
-  const rivals = ['one', 'two', 'three', 'four'].map((n) => skill(`keeper-quiet-ledger-notes-${n}`, {
+  const keeper = skill('keeper', {
     ownerBotId: owner,
-    description: `keeper quiet ledger notes rival ${n}`,
-    content: 'keeper quiet ledger notes'
-  }));
+    description: 'quiet ledger notes',
+    triggerWords: ['quiet-ledger-anchor'],
+    content: 'quiet-ledger-anchor notes'
+  });
   let system = '';
   const routing = new SkillCaptureService({
     stateDir: dir,
     settingsStore: settings(),
-    listSkills: async () => [keeper, ...rivals],
+    listSkills: async () => [keeper],
     getBotId: () => owner,
     getEvidence: () => 'The keeper workflow succeeded.',
     complete: async (_session, input) => {
@@ -162,8 +174,8 @@ test('capture rejects routing and heading regressions and dedups cross-session r
     reloadSkills: async () => {}
   });
   const suggestion = {
-    name: 'keeper-quiet-ledger-notes-new',
-    description: 'Verify releases',
+    name: 'quiet-ledger-anchor',
+    description: 'quiet-ledger-anchor release verifier',
     reason: 'The keeper workflow succeeded',
     summary: 'Record the keeper release check'
   };
@@ -220,7 +232,7 @@ test('capture rejects routing and heading regressions and dedups cross-session r
     name: 'release-check',
     description: 'Verify releases',
     reason: 'The release workflow succeeded',
-    summary: 'Please rewrite the mastered sections'
+    summary: 'Please rewrite the mastered sections [rewrite-sections]'
   });
   const saved = await rewrite.confirm('s8', allowed.id);
   assert.equal(saved.status, 'saved', saved.error);
@@ -309,4 +321,105 @@ test('reminder appends the rejection ledger only when it fires, and the tool sur
     { name: 'health-check', description: 'Verify releases', reason: 'It worked', summary: 'Check health [iff the service is staging]' }
   )).content);
   assert.equal(scoped.warnings.some((warning) => /trigger precondition/.test(warning)), false);
+});
+
+test('exact [iff] repeats stay blocked when whitespace collapses or the condition exceeds 120 characters', async (t) => {
+  const dir = createTempDir(t, 'skill-iff-');
+  const service = new SkillCaptureService({
+    stateDir: dir,
+    settingsStore: settings(),
+    listSkills: async () => [],
+    getEvidence: () => 'done',
+    complete: async () => '{}',
+    reloadSkills: async () => {}
+  });
+  const spaced = {
+    name: 'ship-service',
+    description: 'Ship the service',
+    reason: 'The ship workflow succeeded',
+    summary: 'Ship the service [iff when  the host is prod]'
+  };
+  const pending = await service.suggest('s1', 'bot', spaced);
+  assert.equal(service.reject('s1', pending.id, 'too broad').status, 'rejected');
+  await assert.rejects(service.suggest('s2', 'bot', spaced), /Previously rejected suggestion/);
+  await assert.rejects(
+    service.suggest('s2', 'bot', { ...spaced, summary: 'Ship the service [iff when the host is prod]' }),
+    /Previously rejected suggestion/
+  );
+  const refined = await service.suggest('s2', 'bot', {
+    ...spaced,
+    summary: 'Ship the service [iff when the host is staging]'
+  });
+  assert.equal(refined.status, 'pending');
+
+  const marker = 'y'.repeat(180);
+  const long = { ...spaced, name: 'ship-long', summary: `Ship the service [iff ${marker}]` };
+  const longPending = await service.suggest('s3', 'bot', long);
+  service.reject('s3', longPending.id, 'too broad');
+  const longEntry = ledgerOf(dir).list('skill:global').find((entry) => entry.signature === marker);
+  assert.ok(longEntry, 'signature keeps the full 180-character condition');
+  assert.equal(longEntry.signature.length, 180);
+  await assert.rejects(service.suggest('s4', 'bot', long), /Previously rejected suggestion/);
+});
+
+test('approve enforces heading and routing gates and aborts when the backup copy fails', (t) => {
+  const dir = createTempDir(t, 'skill-approve-gate-');
+  const mastered = ['## Build', '## Health', '## Rollback', '## Notify'].map((heading) => `${heading}\nKeep.`).join('\n\n');
+  const plain = new SkillProposalStore(dir);
+  const installed = plain.approve(plain.create({
+    name: 'release-check',
+    description: 'Verify releases',
+    body: mastered,
+    sessionId: 's1'
+  }).id);
+  const before = readFileSync(join(dir, installed.installedPath), 'utf8');
+  const wipe = plain.create({
+    name: 'release-check',
+    description: 'Verify releases',
+    body: '# Release\nNo sections.',
+    sessionId: 's2'
+  });
+  assert.throws(() => plain.approve(wipe.id), /heading_regression/);
+  assert.equal(readFileSync(join(dir, installed.installedPath), 'utf8'), before);
+  assert.equal(plain.get(wipe.id).status, 'pending');
+  plain.reject(wipe.id, 'drops sections');
+
+  const rewritten = plain.approve(plain.create({
+    name: 'release-check',
+    description: 'Verify releases [rewrite-sections]',
+    body: '# Release\n\n## Ship\nNew path.',
+    sessionId: 's3'
+  }).id);
+  assert.match(readFileSync(join(dir, rewritten.installedPath), 'utf8'), /## Ship/);
+
+  const keeper = skill('keeper', {
+    source: 'workspace',
+    description: 'quiet ledger notes',
+    triggerWords: ['quiet-ledger-anchor'],
+    content: 'quiet-ledger-anchor notes'
+  });
+  const gated = new SkillProposalStore(dir, { listCatalogSkills: () => [keeper] });
+  const thief = gated.create({
+    name: 'quiet-ledger-anchor',
+    description: 'quiet-ledger-anchor release verifier',
+    body: 'quiet-ledger-anchor quiet-ledger-anchor',
+    ownerBotId: 'bot-a',
+    sessionId: 's4'
+  });
+  assert.throws(() => gated.approve(thief.id), /routing_regression/);
+  assert.equal(existsSync(join(dir, 'skills', '.bots')), false);
+  assert.equal(gated.get(thief.id).status, 'pending');
+
+  const backupDir = createTempDir(t, 'skill-backup-');
+  const fragile = new SkillProposalStore(backupDir, {
+    copyFile: () => { throw new Error('disk full'); }
+  });
+  const first = fragile.approve(fragile.create({ ...GOOD, sessionId: 's1' }).id);
+  const installedPath = join(backupDir, first.installedPath);
+  const original = readFileSync(installedPath, 'utf8');
+  const second = fragile.create({ ...GOOD, body: '# Deploy staging\n\nChanged.\n', sessionId: 's2' });
+  assert.throws(() => fragile.approve(second.id), /backup failed before replacing SKILL.md/);
+  assert.equal(readFileSync(installedPath, 'utf8'), original);
+  assert.equal(fragile.get(second.id).status, 'pending');
+  assert.equal(readdirSync(join(backupDir, 'skills', 'deploy-staging')).some((name) => name.endsWith('.prev')), false);
 });

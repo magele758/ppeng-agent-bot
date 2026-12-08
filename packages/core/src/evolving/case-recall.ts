@@ -51,31 +51,111 @@ function sharesSubstantiveTokens(left: string[], right: Set<string>, minimum: nu
   return false;
 }
 
+const CLAUSE_SPLIT = /[,;，；、|\n]|\s+or\s+/i;
+const ADVISORY_LINE = /not applicable when\s*:|shadow coach/i;
+const NEGATION_WORD = /\b(?:not|untouched|staging)\b/;
+const NEGATION_CJK = /不要|跳过|非/;
+const ROLE_LINE = /^(system|user|assistant|tool)\s*:\s*(.*)$/i;
+
+function cjkCount(text: string): number {
+  return text.match(/\p{Script=Han}/gu)?.length ?? 0;
+}
+
+function hasNegationMarker(normalizedClause: string): boolean {
+  return NEGATION_WORD.test(normalizedClause) || NEGATION_CJK.test(normalizedClause);
+}
+
+function splitClauses(text: string): string[] {
+  return text
+    .split(CLAUSE_SPLIT)
+    .map((part) => normalizeClause(part))
+    .filter(Boolean);
+}
+
+/**
+ * Negative exclusion sees the current user query and abort context.
+ * Older user lines, assistant lines, and coach advisories do not count.
+ */
+export function focusEvolvingQuery(queryText: string): string {
+  const lastUser: string[] = [];
+  const plain: string[] = [];
+  let sawRole = false;
+  for (const raw of queryText.split('\n')) {
+    const line = raw.trim();
+    if (!line || ADVISORY_LINE.test(line)) continue;
+    const role = ROLE_LINE.exec(line);
+    if (!role) {
+      plain.push(line);
+      continue;
+    }
+    sawRole = true;
+    if (role[1]!.toLowerCase() === 'user') lastUser[0] = role[2] ?? '';
+  }
+  if (!sawRole) return plain.join('\n');
+  return [lastUser[0] ?? '', ...plain].filter((part) => part.trim()).join('\n');
+}
+
+function contiguousClauseMatches(clause: string, queryClause: string): boolean {
+  if (!clause || !queryClause.includes(clause)) return false;
+  if (cjkCount(clause) >= 3) return true;
+  const words = clause.split(' ').filter(Boolean);
+  if (words.length < 2 || clause.length < 4) return false;
+  return substantiveTokens(clause).length >= 1;
+}
+
+function tokensInSameClause(clause: string, queryClause: string): boolean {
+  const tokens = substantiveTokens(clause);
+  if (tokens.length < 2 || hasNegationMarker(queryClause)) return false;
+  const queryTokens = new Set(substantiveTokens(queryClause));
+  return tokens.every((token) => queryTokens.has(token));
+}
+
 /**
  * True when a stored negative boundary matches the current query.
- * Empty text, stopwords, and a single substantive token do not exclude.
- * A hit is a multi-word clause, a meaningful phrase, or two substantive tokens.
+ * Empty text, stopwords, and a single ASCII token do not exclude.
+ * A hit is a contiguous clause (CJK length >= 3, or an ASCII phrase of length >= 4)
+ * or every substantive token of that clause inside one sentence that is not negated.
  */
 export function matchesNegativeCondition(
   notApplicableWhen: string | null | undefined,
   queryText: string
 ): boolean {
   if (!notApplicableWhen?.trim() || !queryText?.trim()) return false;
-  const conditionNorm = normalizeClause(notApplicableWhen);
-  const queryNorm = normalizeClause(queryText);
-  if (!conditionNorm || !queryNorm) return false;
-  const conditionTokens = substantiveTokens(conditionNorm);
-  if (conditionTokens.length === 0) return false;
-  const queryTokens = new Set(substantiveTokens(queryNorm));
-  if (queryNorm.includes(conditionNorm)) {
-    const words = conditionNorm.split(' ').length;
-    if (conditionTokens.length >= 2) return true;
-    if (words >= 2 && conditionTokens.length >= 1 && conditionNorm.length >= 8) return true;
+  const focused = focusEvolvingQuery(queryText);
+  if (!focused.trim()) return false;
+  const conditions = splitClauses(notApplicableWhen);
+  const queries = splitClauses(focused);
+  if (conditions.length === 0 || queries.length === 0) return false;
+  for (const condition of conditions) {
+    if (substantiveTokens(condition).length === 0 && cjkCount(condition) < 3) continue;
+    for (const query of queries) {
+      if (contiguousClauseMatches(condition, query) || tokensInSameClause(condition, query)) return true;
+    }
   }
-  for (let i = 0; i < conditionTokens.length - 1; i += 1) {
-    if (queryNorm.includes(`${conditionTokens[i]} ${conditionTokens[i + 1]}`)) return true;
-  }
-  return sharesSubstantiveTokens(conditionTokens, queryTokens, 2);
+  return false;
+}
+
+/**
+ * True when a non-empty applicability clause overlaps the clean turn context.
+ * An empty clause stays permissive. A specific clause must share a phrase or token.
+ */
+export function positiveApplicabilityMatches(
+  applicableWhen: string | null | undefined,
+  contextText: string | null | undefined
+): boolean {
+  if (!applicableWhen?.trim()) return true;
+  const focused = contextText ? focusEvolvingQuery(contextText) : '';
+  if (!focused.trim()) return false;
+  const clause = normalizeClause(applicableWhen);
+  const context = normalizeClause(focused);
+  if (!clause || !context) return false;
+  const han = clause.match(/\p{Script=Han}/gu)?.join('') ?? '';
+  if (han.length >= 3) return context.includes(han);
+  const tokens = substantiveTokens(clause);
+  if (tokens.length === 0) return true;
+  if (context.includes(clause)) return true;
+  const contextTokens = new Set(substantiveTokens(context));
+  return tokens.some((token) => contextTokens.has(token));
 }
 
 /** True when an explicit turn context shares no substantive token with a specific applicability clause. */
@@ -153,7 +233,11 @@ export function recallAgentCases(
   queryEmbedding: number[] | null
 ): AgentCaseRecord[] {
   const kw = [...new Set([...ctx.keywords, ...tokenizeHint(ctx.queryText)])];
-  const negativeQuery = [ctx.queryText, ...kw].filter((part) => part.trim()).join('\n');
+  const abortContext = ctx.keywords
+    .map((keyword) => keyword.trim())
+    .filter((keyword) => keyword.length >= 2)
+    .join(' ');
+  const negativeQuery = [ctx.queryText, abortContext].filter((part) => part.trim()).join('\n');
   const ftsRows = store.searchKeyword({
     agentId: ctx.agentId,
     namespace: ctx.namespace,

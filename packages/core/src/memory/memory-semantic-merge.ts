@@ -44,6 +44,8 @@ export interface SemanticMergeDecision {
 
 interface FactClause {
   text: string;
+  /** Prefix-stripped clause, before shift normalization. */
+  statement: string;
   body: string;
   label?: string;
   slot?: string;
@@ -54,8 +56,28 @@ interface FactClause {
   negated?: boolean;
 }
 
+const UMBRELLA_LABELS = new Set(['用户偏好', '偏好', 'preference', 'userpreference']);
+const GENERIC_TOPIC = new Set([
+  '用户', '偏好', '使用', '采用', 'user', 'prefer', 'preference', 'the', 'and', 'for', '所有', '回复'
+]);
+const PREDICATE_SLOT_SOURCE = '周[一二三四五六日天]|星期[一二三四五六日天]|monday|tuesday|wednesday|thursday|friday|saturday|sunday|上午|下午|中午|晚上|凌晨|早上|傍晚|pnpm|yarn|npm|bun|简体中文|繁体中文|中文|英文|英语|日文|日语|english|chinese';
+
+function predicateSlotPattern(): RegExp {
+  return new RegExp(PREDICATE_SLOT_SOURCE, 'gi');
+}
+
+/** Drop 更正/纠正/修正/correction markers. The marker stays on the decision, not in the stored sentence. */
+export function stripSemanticCorrectionPrefix(content: string): string {
+  return content.replace(/(^|[；;。\n])(\s*)(?:更正|纠正|修正|correction)\s*[:：]\s*/gi, '$1$2').trim();
+}
+
 export function mergeSemanticFactContent(existing: string, incoming: string): string {
-  return classifySemanticMerge(existing, incoming).mergedContent;
+  const decision = classifySemanticMerge(existing, incoming);
+  const strippedIncoming = stripSemanticCorrectionPrefix(incoming).trim();
+  // A one-clause correction used to come back as the caller's original sentence.
+  // Stored rows use the stripped decision text; this helper keeps that one surface.
+  if (hasExplicitSemanticCorrection(incoming) && decision.mergedContent === strippedIncoming) return incoming.trim();
+  return decision.mergedContent;
 }
 
 export function hasExplicitSemanticCorrection(content: string): boolean {
@@ -73,21 +95,34 @@ export function classifySemanticMerge(
   const a = sanitizeSemanticFactContent(existing);
   const b = sanitizeSemanticFactContent(incoming);
   if (!b || a === b) return { action: 'duplicate', mergedContent: a, reason: 'already_recorded' };
-  if (!a) return { action: 'refines', mergedContent: b, reason: 'empty_existing_fact' };
+  if (!a) return { action: 'refines', mergedContent: stripSemanticCorrectionPrefix(b), reason: 'empty_existing_fact' };
+  // A weak source may confirm an identical fact, but it may not change a pinned one.
+  // Correction or shift wording inside that source is not authorization.
+  if (options?.requireExplicitSupersession) {
+    return { action: 'conflict', mergedContent: a, reason: 'pinned_fact_requires_explicit_update' };
+  }
 
   let clauses = splitFactParts(a).map(parseClause);
+  const incomingClauses = splitFactParts(b).map(parseClause);
+  const corrected = incomingClauses.some((clause) => clause.correction);
   let replacedClause: string | undefined;
-  for (const [index, next] of splitFactParts(b).map(parseClause).entries()) {
-    const matches = replacementIndexes(clauses, next, index === 0 && clauses.length === 1);
-    if (matches.length === 0) {
-      if (next.correction) return { action: 'conflict', mergedContent: a, reason: 'correction_target_unclear' };
+  let framed = false;
+  for (const next of incomingClauses) {
+    const matches = replacementIndexes(clauses, next);
+    const framedAt = matches.length === 0 ? frameIndex(clauses, next) : -1;
+    if (matches.length === 0 && framedAt < 0) {
+      const distinctSlot = Boolean(next.slot) && !clauses.some((clause) => clause.slot === next.slot);
+      if (!distinctSlot && clauses.some((clause) => ambiguousOverlap(clause.statement, next.statement))) {
+        return { action: 'conflict', mergedContent: a, reason: 'ambiguous_overlap' };
+      }
+      if (next.correction && !next.slot && !clauses.some((clause) => specificTopicOverlap(clause.statement, next.statement))) {
+        return { action: 'conflict', mergedContent: a, reason: 'correction_target_unclear' };
+      }
       if (!clauses.some((clause) => equivalentSlotValue(clause, next))) clauses.push(next);
       continue;
     }
-    if (options?.requireExplicitSupersession && !next.correction && !next.shift) {
-      return { action: 'conflict', mergedContent: a, reason: 'pinned_fact_requires_explicit_update' };
-    }
-    const first = matches[0]!;
+    const first = matches.length > 0 ? matches[0]! : framedAt;
+    if (framedAt >= 0) framed = true;
     replacedClause ??= clauses[first]!.text;
     clauses = clauses.flatMap((clause, i) => {
       if (i === first) return [next];
@@ -96,11 +131,73 @@ export function classifySemanticMerge(
   }
 
   if (replacedClause !== undefined) {
-    return { action: 'supersedes', mergedContent: clauses.map((clause) => clause.text).join('；'), replacedClause, reason: 'new_value_for_slot' };
+    const reason = corrected ? 'explicit_correction' : framed ? 'common_frame_slot_diff' : 'new_value_for_slot';
+    return { action: 'supersedes', mergedContent: clauses.map(displayClause).filter(Boolean).join('；'), replacedClause, reason };
   }
-  const mergedContent = b.includes(a) ? b : mergeFactParts(clauses.map((clause) => clause.text));
-  if (mergedContent === a || a.includes(b)) return { action: 'duplicate', mergedContent: a, reason: 'already_recorded' };
-  return { action: 'refines', mergedContent, reason: 'adds_detail' };
+  const mergedContent = mergeFactParts(clauses.map(displayClause));
+  const incomingDisplay = stripSemanticCorrectionPrefix(b);
+  if (mergedContent === a || a.includes(incomingDisplay)) return { action: 'duplicate', mergedContent: a, reason: 'already_recorded' };
+  if (incomingDisplay.includes(a) || b.includes(a)) return { action: 'refines', mergedContent: incomingDisplay.includes(a) ? incomingDisplay : mergedContent, reason: 'adds_detail' };
+  return { action: 'refines', mergedContent, reason: 'appended_clause' };
+}
+
+function displayClause(clause: FactClause): string {
+  return stripSemanticCorrectionPrefix(clause.text) || clause.statement || clause.text;
+}
+
+function cjkCount(text: string): number {
+  return text.match(/[\u4e00-\u9fff]/g)?.length ?? 0;
+}
+
+function wordCount(text: string): number {
+  return text.match(/[A-Za-z0-9]+/g)?.length ?? 0;
+}
+
+function sharedFrame(a: string, b: string): boolean {
+  if (!a || !b || a === b || a.includes(b) || b.includes(a)) return false;
+  let prefix = 0;
+  const limit = Math.min(a.length, b.length);
+  while (prefix < limit && a[prefix] === b[prefix]) prefix++;
+  let suffix = 0;
+  while (suffix < limit - prefix && a[a.length - 1 - suffix] === b[b.length - 1 - suffix]) suffix++;
+  if (!a.slice(prefix, a.length - suffix) || !b.slice(prefix, b.length - suffix)) return false;
+  const prefixText = a.slice(0, prefix);
+  const suffixText = suffix > 0 ? a.slice(a.length - suffix) : '';
+  const prefixOk = cjkCount(prefixText) >= 4 || wordCount(prefixText) >= 2;
+  const suffixOk = cjkCount(suffixText) >= 3 || wordCount(suffixText) >= 1;
+  return prefixOk && suffixOk;
+}
+
+function skeleton(text: string): string {
+  return text.replace(predicateSlotPattern(), '').replace(/[\s:：,，]/g, '');
+}
+
+function samePredicateDifferentSlot(a: string, b: string): boolean {
+  const slots = (text: string) => (text.match(predicateSlotPattern()) ?? []).map((token) => token.toLowerCase());
+  const left = slots(a);
+  const right = slots(b);
+  if (left.length === 0 || right.length === 0 || left.join('\0') === right.join('\0')) return false;
+  const leftSkeleton = skeleton(a);
+  return leftSkeleton.length >= 4 && leftSkeleton === skeleton(b);
+}
+
+function tokenSetEqual(a: string, b: string): boolean {
+  const left = identityTokens(a);
+  const right = identityTokens(b);
+  if (left.length !== right.length) return false;
+  const rightSet = new Set(right);
+  return new Set(left).size === rightSet.size && left.every((token) => rightSet.has(token));
+}
+
+function ambiguousOverlap(a: string, b: string): boolean {
+  if (!a || !b || a === b || a.includes(b) || b.includes(a)) return false;
+  if (sharedFrame(a, b) || samePredicateDifferentSlot(a, b)) return false;
+  if (lexicalOverlapScore(a, b) < SEMANTIC_MERGE_SCORE_MIN) return false;
+  return !tokenSetEqual(a, b);
+}
+
+function frameIndex(clauses: FactClause[], next: FactClause): number {
+  return clauses.findIndex((clause) => sharedFrame(clause.statement, next.statement) || samePredicateDifferentSlot(clause.statement, next.statement));
 }
 
 function mergeFactParts(parts: string[]): string {
@@ -127,9 +224,11 @@ function readShift(body: string): Pick<FactClause, 'shift' | 'previousValue' | '
   if (preference) return { shift: true, body: preference[1]!, previousValue: comparisonKey(preference[2]!) };
   const replacement = body.match(/^(?:不再用\s*(.+?)\s*[，,]\s*)?(.*?)(?:改用|换成|从?现在(?:起|开始)?(?:使)?用|\bswitched\s+to\b|\bnow\s+use\b)\s*(.+)$/i);
   if (replacement) {
+    const lead = replacement[2]?.trim() ?? '';
+    const pronoun = /^(?:i|we|user|我|用户)?$/i.test(lead);
     return {
       shift: true,
-      body: replacement[2] ? `${replacement[2]}用${replacement[3]}` : replacement[3]!,
+      body: lead && !pronoun ? `${lead}用${replacement[3]}` : replacement[3]!,
       previousValue: replacement[1] ? comparisonKey(replacement[1]) : undefined
     };
   }
@@ -139,7 +238,7 @@ function readShift(body: string): Pick<FactClause, 'shift' | 'previousValue' | '
 }
 
 function parseClause(text: string): FactClause {
-  const statement = text.replace(CORRECTION_PREFIX, '');
+  const statement = text.replace(CORRECTION_PREFIX, '').trim();
   const labeled = statement.match(LABEL);
   const label = labeled && comparisonKey(labeled[1]!);
   const valueText = (labeled?.[2] ?? statement).replace(/^(?:(?:用户|我)(?:偏好(?:是|为)?|是|为)?\s*|(?:i|user)\s+)/i, '');
@@ -147,7 +246,7 @@ function parseClause(text: string): FactClause {
   const body = shift.body;
   const field = label === '偏好' ? '用户偏好' : label || undefined;
   const labeledSlot = field && field !== '用户偏好' ? SLOT_BY_LABEL.get(field) ?? field : undefined;
-  const clause = { ...shift, text, body, label: field, correction: statement !== text && Boolean(statement) };
+  const clause = { ...shift, text, statement, body, label: field, correction: statement !== text && Boolean(statement) };
   for (const [slot, pattern] of SLOT_PATTERNS) {
     if (labeledSlot && labeledSlot !== slot) continue;
     const value = body.match(pattern)?.[1];
@@ -162,12 +261,28 @@ function comparisonKey(text: string): string {
   return text.replace(/\s+/g, '').toLowerCase();
 }
 
+function isUmbrellaLabel(label: string | undefined): boolean {
+  return Boolean(label) && UMBRELLA_LABELS.has(label!.replace(/\s+/g, '').toLowerCase());
+}
+
+function topicTokens(text: string): string[] {
+  return identityTokens(text).filter((token) => !GENERIC_TOPIC.has(token));
+}
+
+function specificTopicOverlap(a: string, b: string): boolean {
+  const right = new Set(topicTokens(b));
+  return topicTokens(a).some((token) => right.has(token));
+}
+
 function slotMatch(a: FactClause, b: FactClause): number {
   if (a.slot && b.slot) return a.slot === b.slot ? 3 : 0;
   if (b.previousValue && a.value === b.previousValue) return 3;
   const similarity = lexicalOverlapScore(a.body, b.body);
-  if (a.label && a.label === b.label) return 2 + similarity / 2;
-  if ((b.correction || b.shift) && similarity >= 0.5) return similarity;
+  if (a.label && a.label === b.label) {
+    if (isUmbrellaLabel(a.label) && !specificTopicOverlap(a.body, b.body)) return 0;
+    return 2 + similarity / 2;
+  }
+  if ((b.correction || b.shift) && similarity >= 0.5 && specificTopicOverlap(a.body, b.body)) return similarity;
   return 0;
 }
 
@@ -181,8 +296,7 @@ function contradicts(a: FactClause, b: FactClause): boolean {
   return b.shift || !(a.body.includes(b.body) || b.body.includes(a.body));
 }
 
-function replacementIndexes(clauses: FactClause[], next: FactClause, singleClause: boolean): number[] {
-  if (next.correction && singleClause) return [0];
+function replacementIndexes(clauses: FactClause[], next: FactClause): number[] {
   const scores = clauses.map((clause) => slotMatch(clause, next));
   const best = Math.max(0, ...scores);
   if (best === 0) return [];

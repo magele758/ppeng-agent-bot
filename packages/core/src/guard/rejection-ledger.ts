@@ -4,8 +4,11 @@
  * do not repeat previously rejected edits verbatim while allowing refined `[iff]` scopes.
  */
 
-import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  appendFileSync, closeSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, renameSync, rmSync,
+  unlinkSync, writeFileSync, type Stats,
+} from 'node:fs';
 import { dirname } from 'node:path';
 
 export const DEFAULT_REJECTION_LEDGER_CAP = 12;
@@ -32,17 +35,23 @@ export interface RecordRejectionInput {
 }
 
 const SECRET_PATTERNS: RegExp[] = [
-  /-----BEGIN [A-Z0-9 ]+PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]+PRIVATE KEY-----/gi,
-  /\b(?:sk|pk|rk|ghp|gho|ghu|ghs|ghr|xoxb|xoxp|xoxa|AKIA|ASIA)[A-Za-z0-9_\-]{12,}\b/g,
-  /\bBearer\s+[A-Za-z0-9._\-+/=]{16,}\b/gi,
-  /(?:api[_-]?key|token|secret|password|passwd|webhook)\s*[:=]\s*['"]?[A-Za-z0-9._\-+/=:@]{8,}['"]?/gi,
+  /-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----[\s\S]*?(?:-----END \1-----|$)/gi,
+  // Start at the scheme boundary to avoid rescanning its suffix at each punctuation mark.
+  /(?<![a-z0-9+.-])[a-z0-9+.-]+:\/\/[^\s:@/]*:[^\s@/]+@[^\s/]+/gi,
+  /(?:\b[A-Za-z0-9_-]{1,96}[_-])?(?:api[_-]?key|token|secret|password|passwd|webhook)(?:_key)?["']?\s*[:=]\s*["']?[A-Za-z0-9/+_.=:@#%^&!~-]{8,}["']?/gi,
+  /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/gi,
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
+  /\b(?:github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{30,}|(?:npm|hf)_[A-Za-z0-9]{20,})/g,
+  /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
+  /\b(?:sk|pk|rk|ghp|gho|ghu|ghs|ghr|xox[abp]|AKIA|ASIA)[A-Za-z0-9_-]{12,}/g,
 ];
 
 export function scrubRejectionText(raw: string, maxChars = MAX_REJECTION_EXCERPT_CHARS): string {
-  let text = String(raw ?? '').replace(/\s+/g, ' ').trim();
+  let text = String(raw ?? '');
   for (const re of SECRET_PATTERNS) {
     text = text.replace(re, '[REDACTED]');
   }
+  text = text.replace(/\s+/g, ' ').trim();
   if (text.length > maxChars) {
     text = `${text.slice(0, Math.max(0, maxChars - 1))}…`;
   }
@@ -54,20 +63,30 @@ export function computeRuleHash(scope: string, text: string): string {
   return createHash('sha256').update(`${scope.trim().toLowerCase()}\0${normalized}`).digest('hex');
 }
 
+function scrubLedgerFields(
+  excerpt: string, reason: string, details?: string, signature?: string,
+): Pick<RejectionLedgerEntry, 'excerpt' | 'reason' | 'details' | 'signature'> {
+  const scrubbedDetails = details ? scrubRejectionText(details, MAX_REJECTION_DETAIL_CHARS) : undefined;
+  const scrubbedSignature = signature ? scrubRejectionText(signature, 300) : undefined;
+  return {
+    excerpt: scrubRejectionText(excerpt, MAX_REJECTION_EXCERPT_CHARS),
+    reason: scrubRejectionText(reason || 'rejected', 80),
+    ...(scrubbedDetails ? { details: scrubbedDetails } : {}),
+    ...(scrubbedSignature ? { signature: scrubbedSignature } : {}),
+  };
+}
+
+function scrubStoredEntry({ excerpt, reason, details, signature, ...identity }: RejectionLedgerEntry): RejectionLedgerEntry {
+  return { ...identity, ...scrubLedgerFields(excerpt, reason, details, signature) };
+}
+
 export function buildRejectionEntry(input: RecordRejectionInput): RejectionLedgerEntry {
   const scope = String(input.scope || 'global').trim();
-  const excerpt = scrubRejectionText(input.text, MAX_REJECTION_EXCERPT_CHARS);
-  const reason = scrubRejectionText(input.reason || 'rejected', 80);
-  const details = input.details ? scrubRejectionText(input.details, MAX_REJECTION_DETAIL_CHARS) : undefined;
-  const signature = input.signature ? scrubRejectionText(input.signature, 120) : undefined;
   return {
     at: input.at || new Date().toISOString(),
     scope,
     ruleHash: computeRuleHash(scope, input.text),
-    excerpt,
-    reason,
-    ...(details ? { details } : {}),
-    ...(signature ? { signature } : {}),
+    ...scrubLedgerFields(input.text, input.reason, input.details, input.signature),
   };
 }
 
@@ -123,7 +142,7 @@ export class DaemonControlRejectionLedger {
   list(namespace: string, limit = this.cap): RejectionLedgerEntry[] {
     const raw = this.store.getDaemonControl?.<RejectionLedgerEntry[]>(this.storageKey(namespace));
     if (!Array.isArray(raw)) return [];
-    return dedupeAndCapEntries(raw, limit);
+    return dedupeAndCapEntries(raw, limit).map(scrubStoredEntry);
   }
 
   record(namespace: string, input: RecordRejectionInput): RejectionLedgerEntry {
@@ -139,6 +158,112 @@ export class DaemonControlRejectionLedger {
   }
 }
 
+const MAX_LEDGER_BYTES = 512 * 1024;
+const LOCK_STALE_MS = 15_000;
+const LOCK_WAIT_MS = 300;
+const LOCK_RETRY_MS = 10;
+
+interface LedgerTail {
+  entries: RejectionLedgerEntry[];
+  lineCount: number;
+  fileSize: number;
+  needsCompaction: boolean;
+}
+
+function parseLedgerTail(raw: string, fileSize: number, truncated: boolean): LedgerTail {
+  // The first line of a tail read can start partway through an entry.
+  const lines = raw.split('\n');
+  if (truncated) lines.shift();
+  if (lines.at(-1) === '') lines.pop();
+  const entries: RejectionLedgerEntry[] = [];
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) continue;
+    try {
+      const row = JSON.parse(trimmed) as RejectionLedgerEntry;
+      if (row && typeof row.ruleHash === 'string' && typeof row.scope === 'string') entries.push(row);
+    } catch {
+      // A partial or damaged line must not hide valid entries.
+    }
+  }
+  return {
+    entries,
+    lineCount: lines.length,
+    fileSize,
+    needsCompaction: truncated || (raw.length > 0 && !raw.endsWith('\n')),
+  };
+}
+
+function readLedgerTail(filePath: string): LedgerTail {
+  let fd: number;
+  try {
+    fd = openSync(filePath, 'r');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    return { entries: [], lineCount: 0, fileSize: 0, needsCompaction: false };
+  }
+  try {
+    const { size } = fstatSync(fd);
+    const start = Math.max(0, size - MAX_LEDGER_BYTES);
+    const buffer = Buffer.allocUnsafe(size - start);
+    let offset = 0;
+    while (offset < buffer.length) {
+      const bytes = readSync(fd, buffer, offset, buffer.length - offset, start + offset);
+      if (bytes === 0) break;
+      offset += bytes;
+    }
+    return parseLedgerTail(buffer.toString('utf8', 0, offset), size, start > 0);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function unlinkLedgerLock(lockPath: string, expected: Stats): void {
+  const current = lstatSync(lockPath, { throwIfNoEntry: false });
+  if (current?.ino !== expected.ino || current.dev !== expected.dev) return;
+  try {
+    unlinkSync(lockPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+}
+
+function acquireLedgerLock(lockPath: string): number {
+  const deadline = performance.now() + LOCK_WAIT_MS;
+  const sleeper = new Int32Array(new SharedArrayBuffer(4));
+  do {
+    try {
+      return openSync(lockPath, 'wx', 0o600);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+    const lock = lstatSync(lockPath, { throwIfNoEntry: false });
+    if (lock && Date.now() - lock.mtimeMs > LOCK_STALE_MS) {
+      unlinkLedgerLock(lockPath, lock);
+    }
+    Atomics.wait(sleeper, 0, 0, LOCK_RETRY_MS);
+  } while (performance.now() < deadline);
+  throw new Error('Timed out acquiring rejection ledger lock');
+}
+
+function rewriteLedger(filePath: string, entries: RejectionLedgerEntry[]): void {
+  const lines: string[] = [];
+  let bytes = 0;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const line = `${JSON.stringify(scrubStoredEntry(entries[i]!))}\n`;
+    bytes += Buffer.byteLength(line);
+    if (bytes > MAX_LEDGER_BYTES) break;
+    lines.push(line);
+  }
+  const tmpPath = `${filePath}.tmp.${randomUUID()}`;
+  try {
+    writeFileSync(tmpPath, lines.reverse().join(''), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+    renameSync(tmpPath, filePath);
+  } finally {
+    rmSync(tmpPath, { force: true });
+  }
+}
+
 export class FileRejectionLedger {
   private readonly filePath: string;
   private readonly cap: number;
@@ -149,45 +274,54 @@ export class FileRejectionLedger {
   }
 
   list(scopeFilter?: string, limit = this.cap): RejectionLedgerEntry[] {
-    if (!existsSync(this.filePath)) return [];
-    let raw = '';
     try {
-      raw = readFileSync(this.filePath, 'utf8');
+      const { entries } = readLedgerTail(this.filePath);
+      const matching = scopeFilter ? entries.filter((entry) =>
+        entry.scope === scopeFilter || entry.scope.startsWith(`${scopeFilter}:`),
+      ) : entries;
+      return dedupeAndCapEntries(matching, limit).map(scrubStoredEntry);
     } catch {
       return [];
     }
-    const parsed: RejectionLedgerEntry[] = [];
-    for (const line of raw.split('\n')) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      try {
-        const obj = JSON.parse(trimmed) as RejectionLedgerEntry;
-        if (obj && typeof obj.ruleHash === 'string' && typeof obj.scope === 'string') {
-          if (!scopeFilter || obj.scope === scopeFilter || obj.scope.startsWith(`${scopeFilter}:`)) {
-            parsed.push(obj);
-          }
-        }
-      } catch {
-        // Ignore corrupted trailing lines so ledger never breaks runtime.
-      }
-    }
-    return dedupeAndCapEntries(parsed, limit);
   }
 
   record(input: RecordRejectionInput): RejectionLedgerEntry {
     const entry = buildRejectionEntry(input);
+    const line = `${JSON.stringify(entry)}\n`;
+    const bytes = Buffer.byteLength(line);
+    if (bytes > MAX_LEDGER_BYTES) throw new Error('Rejection ledger entry is too large');
     mkdirSync(dirname(this.filePath), { recursive: true });
-    // Compact when file grows beyond 4x cap while keeping append-only semantics on small files.
-    const existing = this.list(undefined, this.cap * 4);
-    const merged = dedupeAndCapEntries([...existing, entry], this.cap * 3);
-    if (existing.length >= this.cap * 3) {
-      const tmp = `${this.filePath}.tmp.${process.pid}`;
-      writeFileSync(tmp, `${merged.map((e) => JSON.stringify(e)).join('\n')}\n`, 'utf8');
-      renameSync(tmp, this.filePath);
-    } else {
-      appendFileSync(this.filePath, `${JSON.stringify(entry)}\n`, 'utf8');
+    const lockPath = `${this.filePath}.lock`;
+    const fd = acquireLedgerLock(lockPath);
+    try {
+      const lock = fstatSync(fd);
+      try {
+        return this.recordLocked(entry, line, bytes);
+      } finally {
+        unlinkLedgerLock(lockPath, lock);
+      }
+    } finally {
+      closeSync(fd);
     }
-    return entry;
+  }
+
+  private recordLocked(entry: RejectionLedgerEntry, line: string, bytes: number): RejectionLedgerEntry {
+    const tail = readLedgerTail(this.filePath);
+    const maxLines = this.cap * 2;
+    const last = tail.entries.at(-1);
+    const duplicate = last?.ruleHash === entry.ruleHash && last.reason === entry.reason &&
+      last.details === entry.details && last.signature === entry.signature && last.excerpt === entry.excerpt;
+    const mustCompact = tail.needsCompaction || tail.lineCount > maxLines;
+    if (duplicate && !mustCompact) return last;
+
+    const existing = tail.entries.some((row) => row.ruleHash === entry.ruleHash);
+    const retained = duplicate ? last : entry;
+    if (mustCompact || existing || tail.lineCount >= maxLines || tail.fileSize + bytes > MAX_LEDGER_BYTES) {
+      rewriteLedger(this.filePath, dedupeAndCapEntries([...tail.entries, retained], maxLines));
+    } else {
+      appendFileSync(this.filePath, line, { encoding: 'utf8', mode: 0o600 });
+    }
+    return retained;
   }
 
   hasMatch(scope: string, text: string): RejectionLedgerEntry | undefined {
