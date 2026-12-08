@@ -32,32 +32,33 @@ function decodePointerToken(raw: string): string {
   return raw.replace(/~1/g, '/').replace(/~0/g, '~');
 }
 
+function stepJsonPointer(cursor: unknown, token: string): unknown {
+  if (Array.isArray(cursor)) return isNonNegativeIntToken(token) ? cursor[Number(token)] : undefined;
+  return isObject(cursor) ? ownProp(cursor, token) : undefined;
+}
+
 /** Resolve a JSON Pointer against `model`. Returns undefined for missing keys. */
 export function resolveJsonPointer(model: unknown, pointer: string): unknown {
-  if (pointer === '' || pointer === '/') return model;
-  if (!pointer.startsWith('/')) return undefined;
-  const tokens = pointer.slice(1).split('/').map(decodePointerToken);
+  if (isRootPointer(pointer)) return model;
+  if (!isValidPointerPath(pointer)) return undefined;
   let cursor: unknown = model;
-  for (const token of tokens) {
-    if (cursor === null || cursor === undefined) return undefined;
-    if (Array.isArray(cursor)) {
-      const idx = Number(token);
-      if (!Number.isFinite(idx)) return undefined;
-      cursor = cursor[idx];
-    } else if (typeof cursor === 'object') {
-      cursor = (cursor as Record<string, unknown>)[token];
-    } else {
-      return undefined;
-    }
+  for (const raw of pointer.slice(1).split('/')) {
+    if (cursor == null) return undefined;
+    cursor = stepJsonPointer(cursor, decodePointerToken(raw));
   }
   return cursor;
 }
 
+function relativeBase(scope?: BindingScope): string {
+  return scope?.templatePath ?? '';
+}
+
 /** Compose a relative path with the current scope. Absolute paths win. */
-export function resolveScopedPath(path: string, scope: BindingScope = ROOT_SCOPE): string {
+export function resolveScopedPath(path: string, scope?: BindingScope): string {
   if (path.startsWith('/')) return path;
-  if (!scope.templatePath) return `/${path}`;
-  return `${scope.templatePath}/${path}`;
+  const base = relativeBase(scope);
+  if (!path) return base || '/';
+  return base ? `${base}/${path}` : `/${path}`;
 }
 
 function hasOnlyPathKey(value: Record<string, unknown>): boolean {

@@ -22,11 +22,15 @@ let pack: typeof zh = zh;
 const trackedJsx = {
   ...jsxRuntime,
   jsx(type: unknown, props: Record<string, unknown> | null, key?: unknown) {
-    if (props && (type === 'button' || type === 'tr' || type === 'svg')) opened.push({ type, props });
+    if (props && (type === 'button' || type === 'tr' || type === 'svg' || type === 'input')) {
+      opened.push({ type, props });
+    }
     return jsxRuntime.jsx(type, props, key);
   },
   jsxs(type: unknown, props: Record<string, unknown> | null, key?: unknown) {
-    if (props && (type === 'button' || type === 'tr' || type === 'svg')) opened.push({ type, props });
+    if (props && (type === 'button' || type === 'tr' || type === 'svg' || type === 'input')) {
+      opened.push({ type, props });
+    }
     return jsxRuntime.jsxs(type, props, key);
   }
 };
@@ -2499,4 +2503,96 @@ test('TodoEditable 与 ApprovalRequest 传递可读按钮 label，Table/Chart �
     })
   );
   assert.match(literalPathChartHtml, /\/reports\/one/);
+
+  // 8. List template bound to RFC 6901 escaped path (/report~1groups) scopes relative TextField edits, enables relative Button action-name + context bindings, and renders Table
+  const escapedSurfaceMod = loadFile(path.join(here, '../A2uiSurface.tsx')) as {
+    A2uiSurface: React.ComponentType<{
+      state: Record<string, unknown>;
+      sessionId: string;
+      serverDraft?: { dataRevision: number; dataModel: Record<string, unknown> };
+    }>;
+  };
+  const draftStorageFull = loadFile(path.join(here, '../draft-storage.ts')) as {
+    readLocalA2uiDraft: (sid: string, surfId: string) => { dataRevision: number; dataModel: Record<string, unknown> } | undefined;
+  };
+  const storeMap = new Map<string, string>();
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => void storeMap.set(k, v),
+      removeItem: (k: string) => void storeMap.delete(k)
+    }
+  });
+  try {
+    const foldedEscaped = foldMod.foldA2uiMessages([
+      { version: 'v0.9', createSurface: { surfaceId: 'tpl-esc', catalogId: 'https://a2ui.org/specification/v0_9/basic_catalog.json' } },
+      {
+        version: 'v0.9',
+        updateComponents: {
+          surfaceId: 'tpl-esc',
+          components: [
+            { id: 'root', component: 'List', children: { path: '/report~1groups', componentId: 'grpRow' } },
+            { id: 'grpRow', component: 'Column', children: ['grpOwner', 'grpBtn', 'grpTbl'] },
+            { id: 'grpOwner', component: 'TextField', label: '负责人', value: { path: 'owner' } },
+            {
+              id: 'grpBtn',
+              component: 'Button',
+              text: '打开分组',
+              action: { event: { name: { path: 'actionName' }, context: { owner: { path: 'owner' } } } }
+            },
+            { id: 'grpTbl', component: 'Table', columns: ['metric'], rows: { path: 'rows' } }
+          ]
+        }
+      },
+      {
+        version: 'v0.9',
+        updateDataModel: {
+          surfaceId: 'tpl-esc',
+          value: {
+            'report/groups': [
+              { owner: 'Ada', actionName: 'group.open', rows: [{ metric: 'M1' }] }
+            ]
+          }
+        }
+      }
+    ]);
+    opened.length = 0;
+    const html = renderToStaticMarkup(
+      React.createElement(escapedSurfaceMod.A2uiSurface, {
+        state: foldedEscaped.get('tpl-esc') as Record<string, unknown>,
+        sessionId: 'sess-esc',
+        serverDraft: { dataRevision: 1, dataModel: {} }
+      })
+    );
+    assert.match(html, /M1/);
+    const ownerInput = opened.find((item) => item.type === 'input' && item.props.type === 'text');
+    assert.ok(ownerInput);
+    assert.equal(ownerInput.props.value, 'Ada');
+    assert.equal(ownerInput.props.readOnly, false);
+
+    const relButton = opened.find((item) => item.type === 'button');
+    assert.ok(relButton);
+    assert.equal(relButton.props.disabled, false);
+
+    // Edit relative TextField ('owner' -> '/report~1groups/0/owner') and verify draft persists Grace for refresh recovery
+    ownerInput.props.onChange({ target: { value: 'Grace' } });
+    const savedDraft = draftStorageFull.readLocalA2uiDraft('sess-esc', 'tpl-esc');
+    assert.deepEqual(savedDraft?.dataModel, {
+      'report/groups': [{ owner: 'Grace', actionName: 'group.open', rows: [{ metric: 'M1' }] }]
+    });
+
+    // Re-render from persisted draft (simulating browser refresh) and verify input restores 'Grace'
+    opened.length = 0;
+    renderToStaticMarkup(
+      React.createElement(escapedSurfaceMod.A2uiSurface, {
+        state: foldedEscaped.get('tpl-esc') as Record<string, unknown>,
+        sessionId: 'sess-esc'
+      })
+    );
+    const restoredInput = opened.find((item) => item.type === 'input' && item.props.type === 'text');
+    assert.equal(restoredInput?.props.value, 'Grace');
+  } finally {
+    Reflect.deleteProperty(globalThis, 'localStorage');
+  }
 });

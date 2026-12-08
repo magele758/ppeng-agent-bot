@@ -1203,4 +1203,45 @@ test('WAL recovery across hide+replace tool-pruning before compaction, stale sen
       }),
     A2uiActionValidationError
   );
+
+  // 8. List template beyond 256 instances (instance 257 at index 256) and RFC 6901 escaped List path (/report~1groups) are accepted by Core
+  const manyGroups = Array.from({ length: 260 }, (_, idx) => ({
+    actionName: idx === 256 ? 'row.instance257' : 'row.common',
+    rows: [{ a: idx }]
+  }));
+  const largeAndEscapedMeta = applyA2uiEnvelopesToSessionMetadata({}, [
+    create('tpl-257'),
+    {
+      version: 'v0.9',
+      updateComponents: {
+        surfaceId: 'tpl-257',
+        components: [
+          { id: 'root', component: 'List', children: { path: '/report~1groups', componentId: 'grpTbl' } },
+          { id: 'grpTbl', component: 'Table', rowAction: { name: { path: 'actionName' } } }
+        ]
+      }
+    },
+    {
+      version: 'v0.9',
+      updateDataModel: {
+        surfaceId: 'tpl-257',
+        value: { actionName: 'root.unrendered', 'report/groups': manyGroups }
+      }
+    }
+  ]);
+  const accepted257 = validateAndBoundA2uiAction({
+    session: { id: sessionId, metadata: largeAndEscapedMeta },
+    messages: [],
+    body: { surfaceId: 'tpl-257', name: 'row.instance257', context: { rowIndex: 0 } }
+  });
+  assert.equal(accepted257.payload.name, 'row.instance257');
+  assert.throws(
+    () =>
+      validateAndBoundA2uiAction({
+        session: { id: sessionId, metadata: largeAndEscapedMeta },
+        messages: [],
+        body: { surfaceId: 'tpl-257', name: 'root.unrendered', context: { rowIndex: 0 } }
+      }),
+    A2uiActionValidationError
+  );
 });

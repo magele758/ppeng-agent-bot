@@ -16,7 +16,14 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useI18n } from '@/lib/i18n';
-import { evalDynamic, evalDynamicString, resolveScopedPath, setAtPointer, type BindingScope } from './bindings';
+import {
+  evalDynamic,
+  evalDynamicString,
+  resolveJsonPointer,
+  resolveScopedPath,
+  setAtPointer,
+  type BindingScope
+} from './bindings';
 import { findRenderer, type RenderProps } from './registry';
 import './register-catalogs';
 import {
@@ -1452,10 +1459,15 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
   return { dataModel, baseModelRef, baseRevRef, setAt, submitAction };
 }
 
-function evalContext(contextDef: Record<string, unknown> | undefined, dataModel: Record<string, unknown>) {
+function evalContext(
+  contextDef: Record<string, unknown> | undefined,
+  dataModel: Record<string, unknown>,
+  scope?: BindingScope
+) {
+  const activeScope = scope ?? DEFAULT_SCOPE;
   const context: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(contextDef ?? {})) {
-    context[k] = evalDynamic(v, dataModel, DEFAULT_SCOPE);
+    context[k] = evalDynamic(v, dataModel, activeScope);
   }
   return context;
 }
@@ -1507,8 +1519,8 @@ export function A2uiSurface({ state, sessionId, serverDraft }: SurfaceProps) {
   );
 
   const dispatchAction = useCallback(
-    (name: string, contextDef?: Record<string, unknown>, label?: string) => {
-      const context = evalContext(contextDef, dataModel);
+    (name: string, contextDef?: Record<string, unknown>, label?: string, scope?: BindingScope) => {
+      const context = evalContext(contextDef, dataModel, scope);
       const payload = buildActionPayload(
         state,
         baseModelRef.current,
@@ -1563,7 +1575,7 @@ interface RenderNodeProps {
   dataModel: Record<string, unknown>;
   scope: BindingScope;
   setAt: (path: string, value: unknown) => void;
-  dispatchAction: (name: string, context?: Record<string, unknown>, label?: string) => void;
+  dispatchAction: (name: string, context?: Record<string, unknown>, label?: string, scope?: BindingScope) => void;
 }
 
 function RenderNode({ component, state, dataModel, scope, setAt, dispatchAction }: RenderNodeProps) {
@@ -1623,6 +1635,14 @@ function RenderNode({ component, state, dataModel, scope, setAt, dispatchAction 
 
   const evalProp = useCallback((value: unknown) => evalDynamic(value, dataModel, scope), [dataModel, scope]);
   const evalText = useCallback((value: unknown) => evalDynamicString(value, dataModel, scope), [dataModel, scope]);
+  const scopedSetAt = useCallback(
+    (path: string, value: unknown) => setAt(resolveScopedPath(path, scope), value),
+    [setAt, scope]
+  );
+  const scopedDispatch = useCallback(
+    (name: string, context?: Record<string, unknown>, label?: string) => dispatchAction(name, context, label, scope),
+    [dispatchAction, scope]
+  );
 
   const resolveChildText = useCallback(
     (id: string) => childText(state.components.get(id), evalText),
@@ -1636,12 +1656,22 @@ function RenderNode({ component, state, dataModel, scope, setAt, dispatchAction 
       renderChildren,
       evalProp,
       evalText,
-      setAt,
-      dispatchAction,
+      setAt: scopedSetAt,
+      dispatchAction: scopedDispatch,
       resolveChildText,
       surfaceId: state.surfaceId
     }),
-    [component, renderChild, renderChildren, evalProp, evalText, setAt, dispatchAction, resolveChildText, state.surfaceId]
+    [
+      component,
+      renderChild,
+      renderChildren,
+      evalProp,
+      evalText,
+      scopedSetAt,
+      scopedDispatch,
+      resolveChildText,
+      state.surfaceId
+    ]
   );
 
   const Renderer = findRenderer(state.catalogId, component.component);
@@ -1684,27 +1714,7 @@ function UnknownComponent({
 }
 
 function resolvePath(model: unknown, scope: BindingScope, path: string): unknown {
-  if (path.startsWith('/')) return walk(model, path);
-  if (scope.templatePath) return walk(model, `${scope.templatePath}/${path}`);
-  return walk(model, `/${path}`);
-}
-
-function walk(model: unknown, pointer: string): unknown {
-  if (pointer === '' || pointer === '/') return model;
-  const tokens = pointer.slice(1).split('/');
-  let cursor: unknown = model;
-  for (const token of tokens) {
-    if (cursor === null || cursor === undefined) return undefined;
-    if (Array.isArray(cursor)) {
-      const idx = Number(token);
-      cursor = Number.isFinite(idx) ? cursor[idx] : undefined;
-    } else if (typeof cursor === 'object') {
-      cursor = (cursor as Record<string, unknown>)[token];
-    } else {
-      return undefined;
-    }
-  }
-  return cursor;
+  return resolveJsonPointer(model, resolveScopedPath(path, scope));
 }
 
 export { buildActionPayload, draftPayload, useSurfaceDraft };

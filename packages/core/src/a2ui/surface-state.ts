@@ -973,6 +973,7 @@ function resolveServerPointer(model: unknown, pointer: string): unknown {
 }
 
 function resolveServerScopedPath(path: string, scopePrefix = ''): string {
+  if (path === '') return scopePrefix || '/';
   if (path.startsWith('/')) return path;
   return scopePrefix ? `${scopePrefix}/${path}` : `/${path}`;
 }
@@ -998,17 +999,16 @@ function declaresAction(component: A2uiComponent, name: string, dataModel: JsonM
 }
 
 function enqueueTemplateScopes(
-  queue: Array<{ id: string; scope: string; depth: number }>,
+  queue: Array<{ id: string; scope: string }>,
   visited: Set<string>,
   children: unknown,
   dataModel: JsonModel,
-  scopePrefix: string,
-  nextDepth: number
+  scopePrefix: string
 ): void {
   if (Array.isArray(children)) {
     for (const cid of children) {
       if (typeof cid === 'string' && !visited.has(`${cid}@${scopePrefix}`)) {
-        queue.push({ id: cid, scope: scopePrefix, depth: nextDepth });
+        queue.push({ id: cid, scope: scopePrefix });
       }
     }
     return;
@@ -1018,13 +1018,22 @@ function enqueueTemplateScopes(
   const arr = resolveServerPointer(dataModel, base);
   if (!Array.isArray(arr)) return;
   const prefix = base === '/' ? '' : base;
-  const limit = Math.min(arr.length, 256);
-  for (let i = 0; i < limit; i += 1) {
+  for (let i = 0; i < arr.length; i += 1) {
     const childScope = `${prefix}/${i}`;
     if (!visited.has(`${children.componentId}@${childScope}`)) {
-      queue.push({ id: children.componentId, scope: childScope, depth: nextDepth });
+      queue.push({ id: children.componentId, scope: childScope });
     }
   }
+}
+
+function collectTemplateTargetIds(componentsMap: Record<string, A2uiComponent>): Set<string> {
+  const ids = new Set<string>();
+  for (const comp of Object.values(componentsMap)) {
+    if (isObject(comp?.children) && typeof comp.children.componentId === 'string') {
+      ids.add(comp.children.componentId);
+    }
+  }
+  return ids;
 }
 
 function surfaceDeclaresAction(
@@ -1032,25 +1041,25 @@ function surfaceDeclaresAction(
   dataModel: JsonModel,
   name: string
 ): boolean {
-  const queue: Array<{ id: string; scope: string; depth: number }> = [];
+  const queue: Array<{ id: string; scope: string }> = [];
   const visited = new Set<string>();
-  if (componentsMap.root) queue.push({ id: 'root', scope: '', depth: 0 });
+  const templateTargets = collectTemplateTargetIds(componentsMap);
+  if (componentsMap.root) queue.push({ id: 'root', scope: '' });
   for (const id of Object.keys(componentsMap)) {
-    if (id !== 'root') queue.push({ id, scope: '', depth: 0 });
+    if (id !== 'root' && !templateTargets.has(id)) queue.push({ id, scope: '' });
   }
-  while (queue.length > 0) {
-    const current = queue.shift()!;
+  for (let head = 0; head < queue.length; head += 1) {
+    const current = queue[head]!;
     const visitKey = `${current.id}@${current.scope}`;
     if (visited.has(visitKey)) continue;
     visited.add(visitKey);
     const comp = componentsMap[current.id];
     if (!comp) continue;
     if (declaresAction(comp, name, dataModel, current.scope)) return true;
-    if (current.depth >= 24) continue;
     if (typeof comp.child === 'string' && !visited.has(`${comp.child}@${current.scope}`)) {
-      queue.push({ id: comp.child, scope: current.scope, depth: current.depth + 1 });
+      queue.push({ id: comp.child, scope: current.scope });
     }
-    enqueueTemplateScopes(queue, visited, comp.children, dataModel, current.scope, current.depth + 1);
+    enqueueTemplateScopes(queue, visited, comp.children, dataModel, current.scope);
   }
   return false;
 }

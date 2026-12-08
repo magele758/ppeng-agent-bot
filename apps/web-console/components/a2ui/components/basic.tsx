@@ -17,19 +17,38 @@ import { Chart, ChartCard } from './chart-card';
 import { Table } from './table-card';
 
 type DispatchAction = (name: string, context?: Record<string, unknown>, label?: string) => void;
+type EvalProp = (value: unknown) => unknown;
 
-function actionFrom(component: Record<string, unknown>): { name: string; context: Record<string, unknown> } | undefined {
-  const a = component.action;
-  if (!a || typeof a !== 'object') return undefined;
-  const ev = (a as { event?: unknown }).event;
-  if (!ev || typeof ev !== 'object') return undefined;
-  const name = (ev as { name?: unknown }).name;
-  if (typeof name !== 'string' || !name) return undefined;
-  const context = (ev as { context?: unknown }).context;
-  return {
-    name,
-    context: context && typeof context === 'object' ? (context as Record<string, unknown>) : {}
-  };
+const identityProp: EvalProp = (value) => value;
+
+function asPlainObj(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  return Array.isArray(value) ? undefined : (value as Record<string, unknown>);
+}
+
+function readActionEvent(component: Record<string, unknown>, evalProp: EvalProp): Record<string, unknown> | undefined {
+  const action = asPlainObj(evalProp(component.action));
+  return action ? asPlainObj(evalProp(action.event)) : undefined;
+}
+
+function nonEmptyActionName(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  return value.length > 0 ? value : undefined;
+}
+
+function resolveActionContext(ev: Record<string, unknown>, evalProp: EvalProp): Record<string, unknown> {
+  return asPlainObj(evalProp(ev.context)) ?? {};
+}
+
+export function actionFrom(
+  component: Record<string, unknown>,
+  evalProp?: EvalProp
+): { name: string; context: Record<string, unknown> } | undefined {
+  const evaluate = evalProp ?? identityProp;
+  const ev = readActionEvent(component, evaluate);
+  if (!ev) return undefined;
+  const name = nonEmptyActionName(evaluate(ev.name));
+  return name ? { name, context: resolveActionContext(ev, evaluate) } : undefined;
 }
 
 function pathFromValueRef(component: Record<string, unknown>): string | undefined {
@@ -48,8 +67,8 @@ const Text: ComponentRenderer = ({ component, evalText }) => {
   return <span className={className}>{text}</span>;
 };
 
-const Icon: ComponentRenderer = ({ component }) => {
-  const name = typeof component.name === 'string' ? component.name : '';
+const Icon: ComponentRenderer = ({ component, evalText }) => {
+  const name = evalText(component.name);
   return (
     <span className="a2ui-icon" aria-label={name} title={name}>
       [{name}]
@@ -144,9 +163,9 @@ export function dispatchButtonAction(
   dispatchAction(action.name, action.context, label);
 }
 
-const Button: ComponentRenderer = ({ component, renderChild, evalText, dispatchAction, resolveChildText }) => {
+const Button: ComponentRenderer = ({ component, renderChild, evalProp, evalText, dispatchAction, resolveChildText }) => {
   const { t } = useI18n();
-  const action = actionFrom(component);
+  const action = actionFrom(component, evalProp);
   const label = buttonLabel(component, evalText, resolveChildText, t('play.a2ui.buttonFallback'));
   return (
     <button
@@ -198,8 +217,16 @@ const CheckBox: ComponentRenderer = ({ component, evalText, evalProp, setAt }) =
   );
 };
 
+function readChoiceOptions(
+  component: Record<string, unknown>,
+  evalProp: EvalProp
+): Array<{ label?: unknown; value?: unknown }> {
+  const resolved = evalProp(component.options);
+  return Array.isArray(resolved) ? (resolved as Array<{ label?: unknown; value?: unknown }>) : [];
+}
+
 const ChoicePicker: ComponentRenderer = ({ component, evalProp, setAt, evalText }) => {
-  const options = Array.isArray(component.options) ? (component.options as Array<{ label?: unknown; value?: unknown }>) : [];
+  const options = readChoiceOptions(component, evalProp);
   const path = pathFromValueRef(component);
   const current = path ? (evalProp({ path }) as unknown) : evalProp(component.value);
   const variant = component.variant === 'mutuallyExclusive' ? 'radio' : 'select';
@@ -207,7 +234,7 @@ const ChoicePicker: ComponentRenderer = ({ component, evalProp, setAt, evalText 
     return (
       <div className="a2ui-choice a2ui-choice--radio">
         {options.map((opt, i) => {
-          const v = opt.value;
+          const v = evalProp(opt.value);
           const checked =
             Array.isArray(current) ? current.includes(v) : current === v;
           return (
@@ -231,11 +258,14 @@ const ChoicePicker: ComponentRenderer = ({ component, evalProp, setAt, evalText 
       value={typeof current === 'string' ? current : ''}
       onChange={(e) => path && setAt(path, e.target.value)}
     >
-      {options.map((opt, i) => (
-        <option key={i} value={String(opt.value ?? '')}>
-          {evalText(opt.label) || String(opt.value ?? '')}
-        </option>
-      ))}
+      {options.map((opt, i) => {
+        const val = evalProp(opt.value);
+        return (
+          <option key={i} value={String(val ?? '')}>
+            {evalText(opt.label) || String(val ?? '')}
+          </option>
+        );
+      })}
     </select>
   );
 };
