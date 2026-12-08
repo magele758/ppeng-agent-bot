@@ -1,11 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
-import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
 function fresh(t) {
-  const store = new SqliteStateStore(join(createTempDir(t, 'feed-page-'), 'db'));
+  const store = new SqliteStateStore(':memory:');
   t.after(() => { if (store.db.isOpen) store.db.close(); });
   return store;
 }

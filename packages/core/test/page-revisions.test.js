@@ -1,20 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { createDurablePagePort } from '../dist/library/index.js';
 import { SqliteStateStore } from '../dist/storage.js';
 import { NotFoundError } from '../dist/errors.js';
 
 function withStore(fn) {
-  const dir = mkdtempSync(join(tmpdir(), 'page-rev-'));
-  const store = new SqliteStateStore(join(dir, 'state.sqlite'));
+  const store = new SqliteStateStore(':memory:');
   try {
     return fn(store);
   } finally {
     store.db.close();
-    rmSync(dir, { recursive: true, force: true });
   }
 }
 

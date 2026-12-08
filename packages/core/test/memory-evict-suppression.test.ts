@@ -1,8 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import { AgentMemoryStore } from '../dist/memory/store.js';
 import { gatedMemorySet } from '../dist/memory/memory-writer.js';
@@ -21,11 +18,9 @@ const fact = {
 };
 
 function open(t: import('node:test').TestContext, limits?: Record<string, number>) {
-  const dir = mkdtempSync(join(tmpdir(), 'memory-evict-'));
-  const store = new SqliteStateStore(join(dir, 'db'));
+  const store = new SqliteStateStore(':memory:');
   t.after(() => {
     store.db.close();
-    rmSync(dir, { recursive: true, force: true });
   });
   const am = limits ? new AgentMemoryStore(store.db, limits) : store.agentMemory();
   return { store, am };

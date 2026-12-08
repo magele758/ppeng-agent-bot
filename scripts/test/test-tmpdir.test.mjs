@@ -130,6 +130,31 @@ test('attachIsolatedTmp isolates under /tmp and cleanup is idempotent', (t) => {
   assert.equal(existsSync(dir), false);
 });
 
+test('cleanup restores exit and signal listener counts', (t) => {
+  const base = scratch('ppeng-listeners-restore');
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const events = ['exit', 'SIGINT', 'SIGTERM', 'SIGHUP'];
+  const before = Object.fromEntries(events.map((event) => [event, process.listenerCount(event)]));
+  const { dir, cleanup } = attachIsolatedTmp({}, { baseDir: base, registerSignals: true });
+  try {
+    for (const event of events) {
+      assert.equal(process.listenerCount(event), before[event] + 1, event);
+    }
+    assert.equal(existsSync(dir), true);
+    cleanup();
+    for (const event of events) {
+      assert.equal(process.listenerCount(event), before[event], event);
+    }
+    assert.equal(existsSync(dir), false);
+    cleanup();
+    for (const event of events) {
+      assert.equal(process.listenerCount(event), before[event], `${event} after second cleanup`);
+    }
+  } finally {
+    cleanup();
+  }
+});
+
 test('attachIsolatedTmp sweeps dead siblings and replaces a reused pid directory', (t) => {
   const base = scratch('ppeng-attach');
   t.after(() => rmSync(base, { recursive: true, force: true }));

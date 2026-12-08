@@ -1,16 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import { cancelSession } from '../dist/runtime/session-control.js';
 import { approve } from '../dist/runtime/session-facade.js';
 
 function fixture(t) {
-  const dir = mkdtempSync(join(tmpdir(), 'lifecycle-fix-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
-  t.after(() => { store.db.close(); rmSync(dir, { recursive: true, force: true }); });
+  const store = new SqliteStateStore(':memory:');
+  t.after(() => { store.db.close(); });
   const session = store.createSession({ title: 'test', mode: 'chat', agentId: 'general' });
   return { store, session, host: { store, sessionAbortControllers: new Map(), backgroundJobAborts: new Map(), emitTrace() {} } };
 }

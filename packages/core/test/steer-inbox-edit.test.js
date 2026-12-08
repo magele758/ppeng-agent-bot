@@ -1,14 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
-import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
 test('updateUnclaimedInbox / removeUnclaimedInbox only touch pending items', (t) => {
   const dbs = [];
   t.after(() => { for (const db of dbs) { try { db.close(); } catch { /* already closed */ } } });
-  const dir = createTempDir(t, 'steer-inbox-edit-');
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+  const store = new SqliteStateStore(':memory:');
   dbs.push(store.db);
   const session = store.createSession({ title: 'inbox-edit', mode: 'chat', agentId: 'general' });
 

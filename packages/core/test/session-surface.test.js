@@ -3,9 +3,6 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
-import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
-
 function trackOwned(t) {
   const dbs = [];
   t.after(() => { for (const db of dbs) { try { db.close(); } catch { /* already closed */ } } });
@@ -21,8 +18,7 @@ import {
 
 function tmpStore(t) {
   const own = trackOwned(t);
-  const dir = createTempDir(t, 'surface-');
-  return own(new SqliteStateStore(join(dir, 'runtime.sqlite')));
+  return own(new SqliteStateStore(':memory:'));
 }
 
 function sessionOf(store) {

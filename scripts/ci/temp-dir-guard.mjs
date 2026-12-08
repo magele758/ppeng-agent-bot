@@ -40,6 +40,9 @@ function parseDiffPath(raw) {
 }
 
 function isFileHeaderLine(rawLine, inHunk, remOld, remNew) {
+  // An added fixture line can be "++ b/..." (raw "+++ b/..."). That must stay
+  // inside the hunk until the declared old/new counts are consumed.
+  if (inHunk && (remOld > 0 || remNew > 0)) return false;
   if (!inHunk) return true;
   if (remOld <= 0 && remNew <= 0 && (rawLine.startsWith('--- ') || rawLine.startsWith('+++ '))) {
     return true;

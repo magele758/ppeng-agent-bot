@@ -1,7 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
-import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SqliteStateStore } from '../dist/storage.js';
 import { createBot } from '../dist/bots/index.js';
 import { createChatSession } from '../dist/runtime/session-facade.js';
@@ -11,8 +9,7 @@ const principal = { userId: 'owner', tenantId: 'team' };
 
 /** Bots and a host whose member runs are scripted per bot name. The service is built by the caller so rows can be seeded first. */
 function fixture(t, names = ['Alpha', 'Beta', 'Gamma']) {
-  const dir = createTempDir(t, 'room-budget-');
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+  const store = new SqliteStateStore(':memory:');
   t.after(() => { try { store.db.close(); } catch { /* already closed */ } });
   const facade = { store, runImageRetention: async () => {}, wakeAllAutonomousSessions: () => {}, wakeAgentSessions: () => {} };
   const bots = names.map(name => createBot(facade, { name }));

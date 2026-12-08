@@ -1,16 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import { createBot } from '../dist/bots/index.js';
 import { createChatSession } from '../dist/runtime/session-facade.js';
 import { BotRoomService } from '../dist/rooms/index.js';
 
 function fixture() {
-  const dir = mkdtempSync(join(tmpdir(), 'room-delete-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+  const store = new SqliteStateStore(':memory:');
   const facade = { store, runImageRetention: async () => {}, wakeAllAutonomousSessions: () => {}, wakeAgentSessions: () => {} };
   const bots = ['Alpha', 'Beta'].map(name => createBot(facade, { name }));
   const principal = { userId: 'owner', tenantId: 'team' };
@@ -22,7 +18,7 @@ function fixture() {
   const host = { store, createChatSession: input => createChatSession(facade, input), runSession: async () => {}, cancelSession: () => {} };
   const rooms = new BotRoomService(host);
   const room = rooms.create(principal, { title: 'Disposable', botIds: bots.map(bot => bot.id) });
-  return { store, bots, host, principal, rooms, room, cleanup() { store.db.close(); rmSync(dir, { recursive: true, force: true }); } };
+  return { store, bots, host, principal, rooms, room, cleanup() { store.db.close(); } };
 }
 
 test('delete a room durably while preserving member Bots and private conversations [AC:bot-functional-groups#AC-1]', () => {

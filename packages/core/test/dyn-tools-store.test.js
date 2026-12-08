@@ -1,7 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
-import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import {
   createDynToolStore,
   createDynToolStoreFromAgentMemory,
@@ -81,8 +79,7 @@ function runStoreSuite(label, makeStore) {
 runStoreSuite('in-memory', () => createDynToolStore());
 
 test('agent-memory backend: upsert/get/retire', (t) => {
-  const dir = createTempDir(t, 'dyn-am-');
-  const sqlite = new SqliteStateStore(join(dir, 'runtime.sqlite'));
+  const sqlite = new SqliteStateStore(':memory:');
   t.after(() => sqlite.db.close());
   const store = createDynToolStoreFromAgentMemory(sqlite.agentMemory());
   store.upsert(validInput('mem_add'));
@@ -92,8 +89,7 @@ test('agent-memory backend: upsert/get/retire', (t) => {
 });
 
 test('session-memory backend: upsert/get/retire', (t) => {
-  const dir = createTempDir(t, 'dyn-sm-');
-  const sqlite = new SqliteStateStore(join(dir, 'runtime.sqlite'));
+  const sqlite = new SqliteStateStore(':memory:');
   t.after(() => sqlite.db.close());
   const store = createDynToolStoreFromSessionMemory(sqlite);
   store.upsert(validInput('sess_add'));
@@ -103,8 +99,7 @@ test('session-memory backend: upsert/get/retire', (t) => {
 });
 
 test('approve promote uses tryCreateDynToolStore and emits dyn_tool_promote', async (t) => {
-  const dir = createTempDir(t, 'dyn-promote-');
-  const sqlite = new SqliteStateStore(join(dir, 'runtime.sqlite'));
+  const sqlite = new SqliteStateStore(':memory:');
   t.after(() => sqlite.db.close());
   const dyn = tryCreateDynToolStore(sqlite);
   assert.ok(dyn);
@@ -125,8 +120,7 @@ test('approve promote uses tryCreateDynToolStore and emits dyn_tool_promote', as
 });
 
 test('session-memory backend ignores dirty rows without dyn-tools namespace', (t) => {
-  const dir = createTempDir(t, 'dyn-sm-dirty-');
-  const sqlite = new SqliteStateStore(join(dir, 'runtime.sqlite'));
+  const sqlite = new SqliteStateStore(':memory:');
   t.after(() => sqlite.db.close());
   const now = new Date().toISOString();
   sqlite.upsertSessionMemory({

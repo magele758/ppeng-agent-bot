@@ -1,15 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import { BotGoalService } from '../dist/bots/goals/service.js';
 import * as projection from '../dist/bots/goals/runtime-host.js';
 
 test('bound sessions resolve the durable goal and reject unrelated links [AC:unified-bot-goal-lifecycle#AC-1]',t=>{
- const dir=mkdtempSync(join(tmpdir(),'goal-projection-'));const store=new SqliteStateStore(join(dir,'state.db'));
- t.after(()=>{store.db.close();rmSync(dir,{recursive:true,force:true});});
+ const store=new SqliteStateStore(':memory:');
+ t.after(()=>{store.db.close();});
  const parent=store.createSession({title:'Bot',mode:'chat',agentId:'general',metadata:{botId:'b',canonicalBotChat:true}});
  const service=new BotGoalService(store,Date.now,parent.id);
  const goal=service.create({botId:'b',sessionId:parent.id,title:'Task',objective:'Ship verified result'});
