@@ -6,6 +6,7 @@ import { goalScope } from '@ppeng/agent-core';
 import { readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
+  A2uiActionValidationError,
   AppError,
   applyUnboundTaskModePatch,
   applyUnboundWorkspaceBindingPatch,
@@ -33,6 +34,10 @@ import {
   storedToolResultToJson,
   ValidationError,
   normalizeContextSources,
+  recordSessionA2uiDraft,
+  replaySessionA2uiMetadata,
+  resolveA2uiSourceMessages,
+  validateAndBoundA2uiAction,
   applyContextSources,
   upsertGoalFromApi,
   type ModelStreamChunk,
@@ -640,6 +645,148 @@ function applySessionPatch(runtime: RawAgentRuntime, id: string, body: Record<st
   applySessionToolGrants(runtime, id, body);
 }
 
+function a2uiDraftInput(body: Record<string, unknown>): {
+  surfaceId: string;
+  dataRevision: number;
+  generation?: number;
+  dataModel: Record<string, unknown>;
+} {
+  const dm = body.dataModel;
+  if (!dm || typeof dm !== 'object' || Array.isArray(dm)) {
+    throw new ValidationError('dataModel must be a plain object');
+  }
+  const generation = body.generation === undefined ? undefined : Number(body.generation);
+  return {
+    surfaceId: String(body.surfaceId ?? '').trim(),
+    dataRevision: Number(body.dataRevision),
+    ...(generation !== undefined ? { generation } : {}),
+    dataModel: dm as Record<string, unknown>
+  };
+}
+
+function withSessionA2uiTx<T>(
+  runtime: RawAgentRuntime,
+  id: string,
+  fn: (latest: SessionRecord) => {
+    nextMetadata: Record<string, unknown>;
+    afterUpdate?: () => void;
+    result: T;
+  }
+): T {
+  runtime.store.db.exec('SAVEPOINT a2ui_session_meta');
+  try {
+    const latest = runtime.getSession(id);
+    if (!latest) throw new NotFoundError('Session');
+    const { nextMetadata, afterUpdate, result } = fn(latest);
+    runtime.store.updateSession(id, { metadata: nextMetadata });
+    afterUpdate?.();
+    runtime.store.db.exec('RELEASE SAVEPOINT a2ui_session_meta');
+    return result;
+  } catch (error) {
+    try {
+      runtime.store.db.exec('ROLLBACK TO SAVEPOINT a2ui_session_meta');
+      runtime.store.db.exec('RELEASE SAVEPOINT a2ui_session_meta');
+    } catch {
+      /* ignore rollback cleanup failure */
+    }
+    throw error;
+  }
+}
+
+function a2uiOrderedMessages(runtime: RawAgentRuntime, id: string, metadata: Record<string, unknown>) {
+  const cursor = metadata.a2uiSurfaceCursor as { seq?: number } | undefined;
+  const folded = runtime.store.foldMessages(id);
+  return resolveA2uiSourceMessages(folded, {
+    afterSeq: cursor?.seq ?? 0,
+    readHistoryById: (messageId) => runtime.store.readHistoryById(id, messageId),
+    listSurfaceNodes: () => runtime.store.listSurfaceNodes(id)
+  });
+}
+
+function readA2uiDraftResponse(
+  runtime: RawAgentRuntime,
+  session: SessionRecord,
+  rawSurfaceId: string | null
+): Record<string, unknown> {
+  const meta = session.metadata ?? {};
+  const synced = replaySessionA2uiMetadata(meta, a2uiOrderedMessages(runtime, session.id, meta));
+  const drafts =
+    synced.a2uiDrafts && typeof synced.a2uiDrafts === 'object' && !Array.isArray(synced.a2uiDrafts)
+      ? (synced.a2uiDrafts as Record<string, unknown>)
+      : {};
+  const surfaces =
+    synced.a2uiSurfaces && typeof synced.a2uiSurfaces === 'object' && !Array.isArray(synced.a2uiSurfaces)
+      ? (synced.a2uiSurfaces as Record<string, Record<string, unknown>>)
+      : {};
+  const surfaceId = (rawSurfaceId ?? '').trim();
+  if (!surfaceId) return { sessionId: session.id, drafts };
+  const rawSurf = surfaces[surfaceId];
+  const surface = rawSurf
+    ? {
+        surfaceId,
+        dataRevision: typeof rawSurf.dataRevision === 'number' ? rawSurf.dataRevision : 0,
+        ...(typeof rawSurf.assistantRevision === 'number' ? { assistantRevision: rawSurf.assistantRevision } : {}),
+        generation: typeof rawSurf.generation === 'number' ? rawSurf.generation : 0,
+        dataModel:
+          rawSurf.dataModel && typeof rawSurf.dataModel === 'object'
+            ? rawSurf.dataModel
+            : {}
+      }
+    : null;
+  return { sessionId: session.id, surfaceId, draft: drafts[surfaceId] ?? null, surface, drafts };
+}
+
+function recordA2uiDraftOrThrow(
+  runtime: RawAgentRuntime,
+  id: string,
+  metadata: Record<string, unknown>,
+  input: ReturnType<typeof a2uiDraftInput>
+): Record<string, unknown> {
+  try {
+    return recordSessionA2uiDraft(metadata, input, a2uiOrderedMessages(runtime, id, metadata));
+  } catch (error) {
+    if (error instanceof A2uiActionValidationError) throw new ValidationError(error.message);
+    throw error;
+  }
+}
+
+function extractSurfaceSnapshotEntry(
+  metadata: Record<string, unknown>,
+  surfaceId: string
+): Record<string, unknown> | undefined {
+  const surfaces =
+    metadata.a2uiSurfaces && typeof metadata.a2uiSurfaces === 'object' && !Array.isArray(metadata.a2uiSurfaces)
+      ? (metadata.a2uiSurfaces as Record<string, Record<string, unknown>>)
+      : {};
+  const rawSurf = surfaces[surfaceId];
+  if (!rawSurf) return undefined;
+  return {
+    surfaceId,
+    dataRevision: typeof rawSurf.dataRevision === 'number' ? rawSurf.dataRevision : 0,
+    ...(typeof rawSurf.assistantRevision === 'number' ? { assistantRevision: rawSurf.assistantRevision } : {}),
+    generation: typeof rawSurf.generation === 'number' ? rawSurf.generation : 0,
+    dataModel:
+      rawSurf.dataModel && typeof rawSurf.dataModel === 'object'
+        ? rawSurf.dataModel
+        : {}
+  };
+}
+
+function validateA2uiActionOrThrow(
+  runtime: RawAgentRuntime,
+  session: SessionRecord,
+  id: string,
+  body: Record<string, unknown>
+): ReturnType<typeof validateAndBoundA2uiAction> {
+  try {
+    const meta = session.metadata ?? {};
+    return validateAndBoundA2uiAction({ session, messages: a2uiOrderedMessages(runtime, id, meta), body });
+  } catch (error) {
+    if (error instanceof A2uiActionValidationError) throw new ValidationError(error.message);
+    throw error;
+  }
+}
+
 export function sessionsRoutes(runtime: RawAgentRuntime): RouteSpec[] {
   return wrapSessionIdRoutes(runtime, [
     ...messageSearchRoutes(runtime),
@@ -1161,6 +1308,41 @@ export function sessionsRoutes(runtime: RawAgentRuntime): RouteSpec[] {
       }
     },
 
+    // GET /api/sessions/:id/a2ui/draft
+    // Read persisted form drafts and authoritative surface snapshot for refresh hydration.
+    {
+      method: 'GET',
+      pattern: '/api/sessions/:id/a2ui/draft',
+      handler: ({ requireParam, url, response }) => {
+        const id = requireParam('id');
+        const session = runtime.getSession(id);
+        if (!session) throw new NotFoundError('Session');
+        response.setHeader('cache-control', 'no-store');
+        json(response, 200, readA2uiDraftResponse(runtime, session, url.searchParams.get('surfaceId')));
+      }
+    },
+
+    // PUT /api/sessions/:id/a2ui/draft
+    // Persist unsubmitted form values so a refresh does not lose them.
+    {
+      method: 'PUT',
+      pattern: '/api/sessions/:id/a2ui/draft',
+      handler: async ({ requireParam, readBody, response }) => {
+        const id = requireParam('id');
+        if (!runtime.getSession(id)) throw new NotFoundError('Session');
+        const body = (await readBody()) as Record<string, unknown>;
+        const input = a2uiDraftInput(body);
+        if (!input.surfaceId || !Number.isInteger(input.dataRevision)) {
+          throw new ValidationError('surfaceId and integer dataRevision are required');
+        }
+        withSessionA2uiTx(runtime, id, (latest) => ({
+          nextMetadata: recordA2uiDraftOrThrow(runtime, id, latest.metadata ?? {}, input),
+          result: undefined
+        }));
+        json(response, 200, { ok: true, surfaceId: input.surfaceId, dataRevision: input.dataRevision });
+      }
+    },
+
     // POST /api/sessions/:id/a2ui/action
     // The renderer hits this when the user interacts with an A2UI surface
     // (button click, form submit, etc.). We turn the action into a synthetic
@@ -1170,34 +1352,37 @@ export function sessionsRoutes(runtime: RawAgentRuntime): RouteSpec[] {
       pattern: '/api/sessions/:id/a2ui/action',
       handler: async ({ requireParam, readBody, response }) => {
         const id = requireParam('id');
-        const session = runtime.getSession(id);
-        if (!session) throw new NotFoundError('Session');
+        if (!runtime.getSession(id)) throw new NotFoundError('Session');
         const body = (await readBody()) as Record<string, unknown>;
-        const surfaceId = String(body.surfaceId ?? '').trim();
-        const name = String(body.name ?? '').trim();
-        if (!surfaceId || !name) {
-          throw new ValidationError('surfaceId and name are required');
-        }
-        const context =
-          body.context && typeof body.context === 'object' ? (body.context as Record<string, unknown>) : {};
-        const dataModel =
-          body.dataModel && typeof body.dataModel === 'object'
-            ? (body.dataModel as Record<string, unknown>)
-            : undefined;
-
-        const payload = { surfaceId, name, context, ...(dataModel ? { dataModel } : {}) };
-        // Plain-text framing the agent already understands; no schema gymnastics.
-        const message = `[a2ui:action ${name}] ${JSON.stringify(payload)}`;
-        runtime.sendUserMessage(id, message, {
-          replyTo: replyToFromBody(body),
-          autoRun: body.autoRun !== false
+        const committed = withSessionA2uiTx(runtime, id, (latest) => {
+          const validated = validateA2uiActionOrThrow(runtime, latest, id, body);
+          const payload = validated.payload;
+          const committedSurface = extractSurfaceSnapshotEntry(validated.nextMetadata, payload.surfaceId);
+          // Plain-text framing the agent already understands; no schema gymnastics.
+          const message = `[a2ui:action ${payload.name}] ${JSON.stringify(payload)}`;
+          return {
+            nextMetadata: validated.nextMetadata,
+            afterUpdate: () => {
+              runtime.sendUserMessage(id, message, {
+                replyTo: replyToFromBody(body),
+                autoRun: body.autoRun !== false
+              });
+            },
+            result: { payload, committedSurface }
+          };
         });
         if (body.autoRun !== false) {
           await runtime.runHumanSession(id);
         }
+        const postRunSession = runtime.getSession(id);
+        const latestSurface = postRunSession
+          ? (readA2uiDraftResponse(runtime, postRunSession, committed.payload.surfaceId).surface ?? undefined)
+          : undefined;
         json(response, 200, {
-          session: runtime.getSession(id),
-          latestAssistant: runtime.getLatestAssistantText(id)
+          session: postRunSession,
+          latestAssistant: runtime.getLatestAssistantText(id),
+          ...(committed.committedSurface ? { committedSurface: committed.committedSurface } : {}),
+          ...(latestSurface ? { latestSurface } : {})
         });
       }
     },

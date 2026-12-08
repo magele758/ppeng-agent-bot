@@ -1,12 +1,19 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 498,
+    "implemented": 499,
     "approved": 3,
     "draft": 13,
     "retired": 6
   },
   "shipped": [
+    {
+      "id": "a2ui-drafts-snapshots-charts",
+      "title": "A2UI 表单草稿防丢、活跃卡片快照投影与轻量原生图表表格",
+      "requirement": "那你实现一下1，2，3，用herdr-flow，然后部署到Ubuntu2上，记得这个是ppeng-agent-core的，他有rules",
+      "verificationStage": "software",
+      "file": "acceptance/a2ui-drafts-snapshots-charts.yaml"
+    },
     {
       "id": "acceptance-gate",
       "title": "验收标准门禁（需求 → 可执行验收用例）",

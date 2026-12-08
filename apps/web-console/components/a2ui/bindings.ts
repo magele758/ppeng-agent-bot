@@ -32,46 +32,152 @@ function decodePointerToken(raw: string): string {
   return raw.replace(/~1/g, '/').replace(/~0/g, '~');
 }
 
+function stepJsonPointer(cursor: unknown, token: string): unknown {
+  if (Array.isArray(cursor)) return isNonNegativeIntToken(token) ? cursor[Number(token)] : undefined;
+  return isObject(cursor) ? ownProp(cursor, token) : undefined;
+}
+
 /** Resolve a JSON Pointer against `model`. Returns undefined for missing keys. */
 export function resolveJsonPointer(model: unknown, pointer: string): unknown {
-  if (pointer === '' || pointer === '/') return model;
-  if (!pointer.startsWith('/')) return undefined;
-  const tokens = pointer.slice(1).split('/').map(decodePointerToken);
+  if (isRootPointer(pointer)) return model;
+  if (!isValidPointerPath(pointer)) return undefined;
   let cursor: unknown = model;
-  for (const token of tokens) {
-    if (cursor === null || cursor === undefined) return undefined;
-    if (Array.isArray(cursor)) {
-      const idx = Number(token);
-      if (!Number.isFinite(idx)) return undefined;
-      cursor = cursor[idx];
-    } else if (typeof cursor === 'object') {
-      cursor = (cursor as Record<string, unknown>)[token];
-    } else {
-      return undefined;
-    }
+  for (const raw of pointer.slice(1).split('/')) {
+    if (cursor == null) return undefined;
+    cursor = stepJsonPointer(cursor, decodePointerToken(raw));
   }
   return cursor;
 }
 
+function relativeBase(scope?: BindingScope): string {
+  return scope?.templatePath ?? '';
+}
+
 /** Compose a relative path with the current scope. Absolute paths win. */
-export function resolveScopedPath(path: string, scope: BindingScope = ROOT_SCOPE): string {
+export function resolveScopedPath(path: string, scope?: BindingScope): string {
   if (path.startsWith('/')) return path;
-  if (!scope.templatePath) return `/${path}`;
-  return `${scope.templatePath}/${path}`;
+  const base = relativeBase(scope);
+  if (!path) return base || '/';
+  return base ? `${base}/${path}` : `/${path}`;
+}
+
+function hasOnlyPathKey(value: Record<string, unknown>): boolean {
+  return typeof value.path === 'string' && Object.keys(value).length === 1;
 }
 
 /** Detect a Dynamic* "{ path }" reference. */
 export function isPathRef(value: unknown): value is { path: string } {
-  return Boolean(
-    value && typeof value === 'object' && !Array.isArray(value) && typeof (value as { path?: unknown }).path === 'string'
-  );
+  return isObject(value) && hasOnlyPathKey(value);
+}
+
+function isOptionalArgsRecord(value: unknown): boolean {
+  return value === undefined || isObject(value);
+}
+
+function hasOnlyCallKeys(value: Record<string, unknown>): boolean {
+  if (typeof value.call !== 'string' || !isOptionalArgsRecord(value.args)) return false;
+  return Object.keys(value).every((k) => k === 'call' || k === 'args' || k === 'returnType');
 }
 
 /** Detect a Dynamic* "{ call }" reference. */
 export function isCallRef(value: unknown): value is { call: string; args?: Record<string, unknown> } {
-  return Boolean(
-    value && typeof value === 'object' && !Array.isArray(value) && typeof (value as { call?: unknown }).call === 'string'
-  );
+  return isObject(value) && hasOnlyCallKeys(value);
+}
+
+/** Detect any Dynamic* "{ path }" or "{ call }" descriptor. */
+export function isDynamicRef(value: unknown): boolean {
+  return isPathRef(value) || isCallRef(value);
+}
+
+function callArg(ref: { args?: Record<string, unknown> }, key: string): unknown {
+  return ref.args ? ownProp(ref.args, key) : undefined;
+}
+
+const ISO_PARTS_RE =
+  /^(\d{4})-(\d{2})-(\d{2})(?:[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?:([Zz])|([+-])(\d{2})(?::?(\d{2}))?)?)?$/;
+
+function numOrZero(raw: string | undefined): number {
+  return raw ? Number(raw) : 0;
+}
+
+function parseFractionMs(frac: string | undefined): number {
+  return frac ? Number(frac.slice(0, 3).padEnd(3, '0')) : 0;
+}
+
+function isSameUtcYmd(d: Date, y: number, mo: number, day: number): boolean {
+  return d.getUTCFullYear() === y && d.getUTCMonth() === mo - 1 && d.getUTCDate() === day;
+}
+
+function isSameUtcHms(d: Date, h: number, mi: number, s: number): boolean {
+  return d.getUTCHours() === h && d.getUTCMinutes() === mi && d.getUTCSeconds() === s;
+}
+
+function isValidTzRange(hours: number, mins: number): boolean {
+  return hours <= 23 && mins <= 59;
+}
+
+function parseTzOffsetMinutes(sign: string | undefined, hh: string | undefined, mm: string | undefined): number | null {
+  if (!sign) return 0;
+  const hours = numOrZero(hh);
+  const mins = numOrZero(mm);
+  if (!isValidTzRange(hours, mins)) return null;
+  return sign === '-' ? -(hours * 60 + mins) : hours * 60 + mins;
+}
+
+function dateFromIsoMatch(m: RegExpExecArray): Date | null {
+  const [y, mo, day] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const [h, mi, s] = [numOrZero(m[4]), numOrZero(m[5]), numOrZero(m[6])];
+  const wall = new Date(0);
+  wall.setUTCFullYear(y, mo - 1, day);
+  wall.setUTCHours(h, mi, s, parseFractionMs(m[7]));
+  if (!isSameUtcYmd(wall, y, mo, day) || !isSameUtcHms(wall, h, mi, s)) return null;
+  const offsetMin = parseTzOffsetMinutes(m[9], m[10], m[11]);
+  return offsetMin === null ? null : new Date(wall.getTime() - offsetMin * 60_000);
+}
+
+function dateFromString(raw: string): Date | null {
+  const m = ISO_PARTS_RE.exec(raw.trim());
+  return m ? dateFromIsoMatch(m) : null;
+}
+
+function toDateOrNull(v: unknown): Date | null {
+  if (v instanceof Date) return v;
+  if (typeof v === 'number') return new Date(v);
+  return typeof v === 'string' ? dateFromString(v) : null;
+}
+
+function formatDateArg(v: unknown): string {
+  const d = toDateOrNull(v);
+  if (!d || Number.isNaN(d.getTime())) return '';
+  return d.toISOString();
+}
+
+function evalConcatValues(rawValues: unknown, model: unknown, scope: BindingScope, depth: number): string {
+  if (Array.isArray(rawValues)) {
+    return rawValues.map((item) => stringifyForRender(evalDynamicAtDepth(item, model, scope, depth + 1))).join('');
+  }
+  const resolved = evalDynamicAtDepth(rawValues, model, scope, depth + 1);
+  return Array.isArray(resolved) ? resolved.map(stringifyForRender).join('') : '';
+}
+
+function evalFunctionCall(
+  ref: { call: string; args?: Record<string, unknown> },
+  model: unknown,
+  scope: BindingScope,
+  depth: number
+): unknown {
+  if (ref.call === 'concat') return evalConcatValues(callArg(ref, 'values'), model, scope, depth);
+  if (ref.call === 'formatDate') {
+    return formatDateArg(evalDynamicAtDepth(callArg(ref, 'value'), model, scope, depth + 1));
+  }
+  return `[fn ${ref.call}]`;
+}
+
+function evalDynamicAtDepth(value: DynamicLike, model: unknown, scope: BindingScope, depth: number): unknown {
+  if (depth > 16) return undefined;
+  if (isPathRef(value)) return resolveJsonPointer(model, resolveScopedPath(value.path, scope));
+  if (isCallRef(value)) return evalFunctionCall(value, model, scope, depth);
+  return value;
 }
 
 /**
@@ -79,39 +185,8 @@ export function isCallRef(value: unknown): value is { call: string; args?: Recor
  * Returns the literal for raw values, the resolved data for path refs,
  * and a stringified call descriptor for unknown function calls.
  */
-export function evalDynamic(value: DynamicLike, model: unknown, scope: BindingScope = ROOT_SCOPE): unknown {
-  if (isPathRef(value)) {
-    return resolveJsonPointer(model, resolveScopedPath(value.path, scope));
-  }
-  if (isCallRef(value)) {
-    // Local function call evaluator hook — register implementations here as
-    // the catalog grows (formatDate, openUrl, etc.).
-    return evalFunctionCall(value, model, scope);
-  }
-  return value;
-}
-
-function evalFunctionCall(
-  ref: { call: string; args?: Record<string, unknown> },
-  model: unknown,
-  scope: BindingScope
-): unknown {
-  const args: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(ref.args ?? {})) {
-    args[k] = evalDynamic(v, model, scope);
-  }
-  switch (ref.call) {
-    case 'formatDate': {
-      const v = args.value;
-      const d = typeof v === 'string' || typeof v === 'number' ? new Date(v) : v instanceof Date ? v : null;
-      if (!d || Number.isNaN(d.getTime())) return '';
-      return d.toLocaleString();
-    }
-    case 'concat':
-      return Array.isArray(args.values) ? args.values.map(stringifyForRender).join('') : '';
-    default:
-      return `[fn ${ref.call}]`;
-  }
+export function evalDynamic(value: DynamicLike, model: unknown, scope?: BindingScope): unknown {
+  return evalDynamicAtDepth(value, model, scope ?? ROOT_SCOPE, 0);
 }
 
 /** Convert any resolved value to the string A2UI's text components expect. */
@@ -140,50 +215,88 @@ export function evalDynamicBoolean(value: DynamicLike, model: unknown, scope: Bi
   return Boolean(v);
 }
 
+function isRootPointer(pointer: string): boolean {
+  return pointer === '' || pointer === '/';
+}
+
+function isValidPointerPath(pointer: string): boolean {
+  return pointer.startsWith('/') && !/~(?![01])/.test(pointer);
+}
+
+function isNonNegativeIntToken(token: string): boolean {
+  return /^(0|[1-9]\d*)$/.test(token);
+}
+
+function resolveArrayIndex(key: string, len: number): number {
+  if (key === '-') return len;
+  return isNonNegativeIntToken(key) ? Number(key) : -1;
+}
+
+function isOutOfArrayBounds(at: number, len: number, value: unknown): boolean {
+  if (at < 0 || at > len) return true;
+  return at === len && value === undefined;
+}
+
+function updateArrayPointer(
+  node: unknown[],
+  tokens: string[],
+  offset: number,
+  value: unknown
+): unknown[] {
+  const at = resolveArrayIndex(tokens[offset] as string, node.length);
+  if (isOutOfArrayBounds(at, node.length, value)) return node;
+  const next = [...node];
+  if (value === undefined && offset === tokens.length - 1) next.splice(at, 1);
+  else next[at] = updateNodePointer(node[at], tokens, offset + 1, value);
+  return next;
+}
+
+function asPlainRecord(node: unknown): Record<string, unknown> {
+  return isObject(node) ? node : {};
+}
+
+function ownProp(record: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+function deleteRecordKey(record: Record<string, unknown>, key: string): Record<string, unknown> {
+  const next = { ...record };
+  delete next[key];
+  return next;
+}
+
+function updateRecordPointer(
+  node: unknown,
+  tokens: string[],
+  offset: number,
+  value: unknown
+): unknown {
+  if (value === undefined && !isObject(node)) return node;
+  const record = asPlainRecord(node);
+  const key = tokens[offset] as string;
+  const child = updateNodePointer(ownProp(record, key), tokens, offset + 1, value);
+  return child === undefined ? deleteRecordKey(record, key) : { ...record, [key]: child };
+}
+
+function updateNodePointer(
+  node: unknown,
+  tokens: string[],
+  offset: number,
+  value: unknown
+): unknown {
+  if (offset === tokens.length) return value;
+  if (Array.isArray(node)) return updateArrayPointer(node, tokens, offset, value);
+  return updateRecordPointer(node, tokens, offset, value);
+}
+
 /** Set a value at a JSON Pointer, creating intermediate objects as needed. */
 export function setAtPointer(model: unknown, pointer: string, value: unknown): unknown {
-  if (pointer === '' || pointer === '/') return value;
-  if (!pointer.startsWith('/')) return model;
+  if (isRootPointer(pointer)) return value;
+  if (!isValidPointerPath(pointer)) return model;
   const tokens = pointer.slice(1).split('/').map(decodePointerToken);
-  const root = isObject(model) ? clone(model) : {};
-  let cursor: Record<string, unknown> | unknown[] = root as Record<string, unknown>;
-  for (let i = 0; i < tokens.length - 1; i += 1) {
-    const token = tokens[i] as string;
-    const nextValue: unknown = (cursor as Record<string, unknown>)[token];
-    if (Array.isArray(nextValue)) {
-      const copy = [...nextValue];
-      (cursor as Record<string, unknown>)[token] = copy;
-      cursor = copy;
-    } else if (nextValue && typeof nextValue === 'object') {
-      const copy = { ...(nextValue as Record<string, unknown>) };
-      (cursor as Record<string, unknown>)[token] = copy;
-      cursor = copy;
-    } else {
-      const fresh: Record<string, unknown> = {};
-      (cursor as Record<string, unknown>)[token] = fresh;
-      cursor = fresh;
-    }
-  }
-  const lastToken = tokens[tokens.length - 1] as string;
-  if (Array.isArray(cursor)) {
-    const idx = Number(lastToken);
-    if (Number.isFinite(idx)) (cursor as unknown[])[idx] = value;
-  } else {
-    (cursor as Record<string, unknown>)[lastToken] = value;
-  }
-  return root;
+  return updateNodePointer(model, tokens, 0, value);
 }
 
 function isObject(v: unknown): v is Record<string, unknown> {
   return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
-}
-
-function clone<T>(value: T): T {
-  if (Array.isArray(value)) return value.map((v) => clone(v)) as unknown as T;
-  if (isObject(value)) {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value)) out[k] = clone(v);
-    return out as unknown as T;
-  }
-  return value;
 }

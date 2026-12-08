@@ -9,14 +9,16 @@
  * (e.g. `{ taskId: "task_123" }`) — Dynamic* refs are supported via
  * `evalText`/`evalProp` on the renderer.
  *
- * Future-extension placeholders (KnowledgeGraph, ChartCard) live here too;
- * their real implementations dynamic-import heavy deps in dedicated modules
- * (see `./knowledge-graph.tsx` follow-up).
+ * KnowledgeGraph remains a placeholder. Table / ChartCard / Chart reuse the
+ * native renderers (no Recharts or other chart runtime).
  */
 
 import { api } from '@/lib/api';
+import { useI18n } from '@/lib/i18n';
 import { useEffect, useState } from 'react';
 import type { ComponentRenderer } from '../registry';
+import { Chart, ChartCard } from './chart-card';
+import { Table } from './table-card';
 
 interface TaskShape {
   id: string;
@@ -173,31 +175,42 @@ const MailboxThread: ComponentRenderer = ({ component, evalText }) => {
   );
 };
 
+function pickApprovalTarget(
+  approvals: Array<{ id: string; toolName: string }> | undefined,
+  approvalId: string
+): string {
+  const match = (approvals ?? []).find((a) => a.id === approvalId);
+  return match?.toolName || approvalId;
+}
+
 const ApprovalRequest: ComponentRenderer = ({ component, evalText, dispatchAction }) => {
+  const { t } = useI18n();
   const approvalId = evalText(component.approvalId);
   const { data } = useFetch<{ approvals: Array<{ id: string; toolName: string; sessionId: string }> }>(
     approvalId ? '/api/approvals' : undefined
   );
-  const approval = (data?.approvals ?? []).find((a) => a.id === approvalId);
+  const approveLabel = evalText(component.approveLabel) || t('play.a2ui.approvalApprove');
+  const denyLabel = evalText(component.denyLabel) || t('play.a2ui.approvalDeny');
+  const title = t('play.a2ui.approvalTitle', { name: pickApprovalTarget(data?.approvals, approvalId) });
   return (
     <div className="a2ui-card a2ui-card--approval" data-approval-id={approvalId}>
       <header className="a2ui-card__head">
-        <span className="a2ui-card__title">Approval {approval?.toolName ?? approvalId}</span>
+        <span className="a2ui-card__title">{title}</span>
       </header>
       <div className="a2ui-row">
         <button
           type="button"
           className="a2ui-button a2ui-button--primary"
-          onClick={() => dispatchAction('approval.approve', { approvalId })}
+          onClick={() => dispatchAction('approval.approve', { approvalId }, approveLabel)}
         >
-          Approve
+          {approveLabel}
         </button>
         <button
           type="button"
           className="a2ui-button"
-          onClick={() => dispatchAction('approval.deny', { approvalId })}
+          onClick={() => dispatchAction('approval.deny', { approvalId }, denyLabel)}
         >
-          Deny
+          {denyLabel}
         </button>
       </div>
     </div>
@@ -214,24 +227,39 @@ const SessionLink: ComponentRenderer = ({ component, evalText }) => {
   );
 };
 
-const TodoEditable: ComponentRenderer = ({ evalProp, setAt, dispatchAction }) => {
-  const todos = (evalProp({ path: '/todos' }) as Array<{ content: string; status: string }> | undefined) ?? [];
+function readTodos(evalProp: (value: unknown) => unknown): Array<{ content: string; status: string }> {
+  const raw = evalProp({ path: '/todos' });
+  return Array.isArray(raw) ? (raw as Array<{ content: string; status: string }>) : [];
+}
+
+function todoDoneClass(status: string): string {
+  return status === 'completed' ? 'a2ui-todo__done' : '';
+}
+
+const TodoEditable: ComponentRenderer = ({ component, evalProp, evalText, setAt, dispatchAction }) => {
+  const { t } = useI18n();
+  const todos = readTodos(evalProp);
+  const saveLabel = evalText(component.saveLabel ?? component.label) || t('play.a2ui.todoSave');
   return (
     <div className="a2ui-todo">
-      {todos.map((t, i) => (
+      {todos.map((todo, i) => (
         <label key={i} className="a2ui-todo__row">
           <input
             type="checkbox"
-            checked={t.status === 'completed'}
+            checked={todo.status === 'completed'}
             onChange={(e) =>
               setAt(`/todos/${i}/status`, e.target.checked ? 'completed' : 'pending')
             }
           />
-          <span className={t.status === 'completed' ? 'a2ui-todo__done' : ''}>{t.content}</span>
+          <span className={todoDoneClass(todo.status)}>{todo.content}</span>
         </label>
       ))}
-      <button type="button" className="a2ui-button" onClick={() => dispatchAction('todo.save', { todos: { path: '/todos' } })}>
-        Save
+      <button
+        type="button"
+        className="a2ui-button"
+        onClick={() => dispatchAction('todo.save', { todos: { path: '/todos' } }, saveLabel)}
+      >
+        {saveLabel}
       </button>
     </div>
   );
@@ -302,21 +330,6 @@ const KnowledgeGraph: ComponentRenderer = ({ component, evalProp, evalText }) =>
   );
 };
 
-const ChartCard: ComponentRenderer = ({ component, evalText, evalProp }) => {
-  const kind = evalText(component.kind) || 'bar';
-  const title = evalText(component.title);
-  const data = (evalProp(component.data) as Array<Record<string, unknown>> | undefined) ?? [];
-  return (
-    <details className="a2ui-card a2ui-card--chart" open>
-      <summary>
-        <strong>{title || `Chart (${kind})`}</strong>
-        <span className="a2ui-muted"> · Recharts integration pending</span>
-      </summary>
-      <pre>{JSON.stringify(data, null, 2)}</pre>
-    </details>
-  );
-};
-
 export const AGENT_NATIVE_RENDERERS: Record<string, ComponentRenderer> = {
   TaskCard,
   TaskList,
@@ -328,5 +341,7 @@ export const AGENT_NATIVE_RENDERERS: Record<string, ComponentRenderer> = {
   DiffView,
   TraceMini,
   KnowledgeGraph,
-  ChartCard
+  Table,
+  ChartCard,
+  Chart
 };

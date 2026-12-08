@@ -267,6 +267,185 @@ body,
 .a2ui-unknown__hint { margin-left: 0.5rem; opacity: 0.65; }
 .a2ui-unknown__pre { margin-top: 0.4rem; max-height: 220px; overflow: auto; font-size: 12px; }
 
+/* native table */
+.a2ui-table-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  min-width: 0;
+}
+.a2ui-table-card__title {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 650;
+}
+.a2ui-table-wrap {
+  overflow-x: auto;
+  max-width: 100%;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-xs);
+}
+.a2ui-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9em;
+}
+.a2ui-table th,
+.a2ui-table td {
+  padding: 0.35rem 0.55rem;
+  border-bottom: 1px solid var(--color-border-strong);
+  vertical-align: top;
+}
+.a2ui-table th {
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  background: color-mix(in srgb, var(--color-text-primary) 4%, transparent);
+}
+.a2ui-table__cell--left { text-align: left; }
+.a2ui-table__cell--center { text-align: center; }
+.a2ui-table__cell--right { text-align: right; font-variant-numeric: tabular-nums; }
+.a2ui-table__row--action { cursor: pointer; }
+.a2ui-table__row--action:hover,
+.a2ui-table__row--action:focus-visible {
+  background: color-mix(in srgb, var(--color-text-primary) 6%, transparent);
+}
+.a2ui-table__row--action:focus-visible {
+  outline: 2px solid var(--color-text-secondary);
+  outline-offset: -2px;
+}
+.a2ui-table__row-action {
+  font-size: 0.8em;
+  padding: 0.1rem 0.45rem;
+  white-space: nowrap;
+}
+.a2ui-table-empty,
+.a2ui-chart-empty {
+  margin: 0;
+  padding: 0.65rem 0.75rem;
+  border: 1px dashed var(--color-border-strong);
+  border-radius: var(--radius-xs);
+  color: var(--color-text-secondary);
+  background: color-mix(in srgb, var(--color-text-primary) 3%, transparent);
+}
+
+/* native svg chart */
+.a2ui-chart-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 0;
+}
+.a2ui-chart-card__caption {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.6rem;
+  align-items: baseline;
+}
+.a2ui-chart-card__title { font-size: 0.95rem; }
+.a2ui-chart-card__subtitle {
+  color: var(--color-text-secondary);
+  font-size: 0.85em;
+}
+.a2ui-chart-body--pie {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(8rem, 0.9fr);
+  gap: 0.75rem;
+  align-items: center;
+}
+.a2ui-chart-wrap { min-width: 0; }
+.a2ui-chart {
+  display: block;
+  width: 100%;
+  height: auto;
+  color: var(--color-text-primary);
+}
+.a2ui-chart text {
+  fill: currentColor;
+  font-size: 10px;
+}
+.a2ui-chart__axis {
+  stroke: var(--color-border-strong);
+  stroke-width: 1;
+}
+.a2ui-chart__line {
+  fill: none;
+  stroke: var(--color-text-secondary);
+  stroke-width: 2.25;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.a2ui-chart__dot circle {
+  fill: var(--color-text-primary);
+  stroke: var(--color-surface-strong);
+  stroke-width: 1;
+}
+.a2ui-chart__slice {
+  stroke: var(--color-surface-strong);
+  stroke-width: 1;
+}
+.a2ui-chart-legend {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-size: 0.85em;
+}
+.a2ui-chart-legend li {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.a2ui-chart-legend__swatch {
+  width: 0.7rem;
+  height: 0.7rem;
+  border-radius: 2px;
+  flex: none;
+}
+.a2ui-chart-legend__label { min-width: 0; overflow-wrap: anywhere; }
+.a2ui-chart-legend__pct,
+.a2ui-chart-total {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-secondary);
+}
+.a2ui-chart-total { margin: 0.35rem 0 0; font-size: 0.85em; }
+@media (max-width: 520px) {
+  .a2ui-chart-body--pie { grid-template-columns: 1fr; }
+}
+
+/* submitted card action bubble */
+.a2ui-action-bubble {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+.a2ui-action-bubble__title { font-weight: 600; }
+.a2ui-action-bubble__details {
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-xs);
+  padding: 0.2rem 0.5rem;
+  background: color-mix(in srgb, var(--color-text-primary) 3%, transparent);
+}
+.a2ui-action-bubble__details summary { cursor: pointer; }
+.a2ui-action-bubble__field {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.15rem 0;
+  font-size: 0.85em;
+}
+.a2ui-action-bubble__field code {
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
+}
+.a2ui-action-bubble__truncated {
+  margin: 0.15rem 0 0;
+  color: var(--color-text-secondary);
+  font-size: 0.8em;
+}
+
 /* session list filter (sidebar) */
 .play-sidebar__search .input-compact:focus-visible {
   outline: 2px solid var(--color-text-secondary);

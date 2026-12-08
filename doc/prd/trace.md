@@ -1712,6 +1712,15 @@ Bot成果复用记忆纠错与持续协作
 
 ## 没有被现状章节点名的已实现规格
 
+### a2ui-drafts-snapshots-charts
+
+A2UI 表单草稿防丢、活跃卡片快照投影与轻量原生图表表格
+
+- `apps/daemon/test/a2ui-action-draft.test.ts`
+- `apps/web-console/components/a2ui/components/table-chart.test.ts`
+- `apps/web-console/lib/a2ui-action-display.test.ts`
+- `packages/core/test/a2ui-surface-projection.test.js`
+
 ### acceptance-gate
 
 验收标准门禁（需求 → 可执行验收用例）
