@@ -2,6 +2,7 @@ import type {SqliteStateStore} from '../storage.js';
 import { filterUserVaultTools } from '../secrets/user-vault-settings.js';
 import { runtimeCapabilityCheck } from '../config/runtime-capabilities.js';
 import { currentGoalExecution } from '../bots/goals/current-execution.js';
+import { GOAL_STACK_TOOL_NAME } from '../bots/goals/stack-tool.js';
 import { filterFactoryTools } from '../factory/tool-policy.js';
 import { filterRoomTools } from '../rooms/tool-policy.js';
 import { ROOM_RETRIEVAL_TOOL_NAMES } from '../rooms/room-retrieval-tools.js';
@@ -193,7 +194,7 @@ export function authorizeToolsForSession(input: {
     tools = tools.filter((tool) => !roomOnly.has(tool.name));
   }
   checkpoint(tools,'mode');
-  const finalTools=filterWaitTools(input.session,filterFactoryTools(input.session, filterRoomTools(input.session, stripSubagentDeniedTools(input.session, tools)), input.settingsStore),input.settingsStore);
+  const finalTools=filterGoalStackTool(input.session,filterWaitTools(input.session,filterFactoryTools(input.session, filterRoomTools(input.session, stripSubagentDeniedTools(input.session, tools)), input.settingsStore),input.settingsStore));
   checkpoint(finalTools,'policy');
   const visible = toolsExposedForSkillTurn(input.session, finalTools);
   checkpoint(visible, 'skill_manifest');
@@ -213,6 +214,15 @@ function executionEntryTools(session:SessionRecord,store?:WebSettingsReadStore):
  if(runs.length===1)entries.add('wait_for');
  return entries;
 }
+/** Only the canonical Bot chat commands its own task stack; goal workers and subagents never see siblings. */
+function isStackCommander(session: SessionRecord): boolean {
+  if (!isCanonicalBotChatSession(session)) return false;
+  return !session.metadata.botGoalWorker && !session.metadata.botWorkTaskId;
+}
+function filterGoalStackTool<T extends { name: string }>(session: SessionRecord, tools: T[]): T[] {
+  if (isStackCommander(session)) return tools;
+  return tools.filter(tool => tool.name !== GOAL_STACK_TOOL_NAME);
+}
 function filterWaitTools(session:SessionRecord,tools:ToolContract<any>[],store?:WebSettingsReadStore):ToolContract<any>[] {
  if(executionEntryTools(session,store).has('wait_for'))return tools;
  return tools.filter(tool=>tool.name!=='wait_for');
@@ -230,6 +240,7 @@ function partitionDeferred(
   const entries=executionEntryTools(session,settingsStore);
   if (isCanonicalBotChatSession(session)) {
     entries.add('bot_delegate');
+    entries.add(GOAL_STACK_TOOL_NAME);
     entries.add('cron_create');
     entries.add('cron_list');
   }
