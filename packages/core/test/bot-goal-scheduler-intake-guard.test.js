@@ -105,7 +105,20 @@ test('read-only search stays in chat while write, send, research, or acceptance 
     '查找部署脚本然后部署到生产',
     'find the brands and save them',
     '帮我调研并列出竞品',
-    'deep research these brands and list them'
+    'deep research these brands and list them',
+    '搜索并发邮件给我结果',
+    '查一下然后发给张三',
+    '列出所有文件并上传到网盘',
+    '搜索后通知我',
+    '推荐几家餐厅并预订',
+    '查一下股价并下单买入',
+    '搜索 pull request 并合并',
+    '搜索并把结果贴到群里',
+    '搜索并分享给同事',
+    '搜索并提醒我明天',
+    'search recent papers and email me',
+    'find the latest build and download it',
+    'list all open incidents and notify the team'
   ];
   for (const text of goals) {
     assert.equal(releaseSelfContainedBotWork({ kind: 'new_goal', text }).kind, 'new_goal', text);
@@ -123,8 +136,14 @@ test('an answered direct goal with no progress does not spawn a background conti
     assert.deepEqual(world.runs, [], String(source));
     assert.equal(continuations(world.store).length, 0, String(source));
     const after = world.service.get('b', world.goalId);
-    assert.equal(after.status, 'queued', String(source));
+    assert.equal(after.status, 'blocked', String(source));
+    assert.match(after.blockedReason ?? '', /waiting for user continuation/i, String(source));
     assert.equal(after.attempts, 1, String(source));
+    // Explicit resume later cleanly restarts it
+    world.service.control('b', world.goalId, 'resume');
+    await tickBotGoals(world.host);
+    assert.equal(world.runs.length, 1, `resume after park (${source})`);
+    assert.equal(world.service.get('b', world.goalId).attempts, 2, `resume attempts (${source})`);
   }
 });
 
@@ -156,4 +175,23 @@ test('progress, turn limit, explicit resume, and non-direct work still continue 
   secondNoReply.service.report('b', exec2.id, { kind: 'progress', summary: 'second attempt interrupted before reply', advanced: false });
   await tickBotGoals(secondNoReply.host);
   assert.equal(secondNoReply.runs.length, 1, 'second unanswered attempt must still continue');
+
+  // An unrelated assistant reply written AFTER execution endedAt/messageEndSeq must not suppress continuation
+  const lateReply = await answeredDirect(t, { source: true, reply: null });
+  await delay(15);
+  lateReply.store.appendMessage(lateReply.parent.id, 'assistant', [{ type: 'text', text: '这是另一轮无关话题的回复。' }]);
+  await tickBotGoals(lateReply.host);
+  assert.equal(lateReply.runs.length, 1, 'assistant reply after execution endedAt must not count as this attempt answer');
+
+  // A goal with a stopped deferred child session must still be dispatched
+  const deferred = await answeredDirect(t, { source: true });
+  deferred.store.createSession({
+    title: 'deferred child',
+    mode: 'subagent',
+    agentId: 'general',
+    parentSessionId: deferred.parent.id,
+    metadata: { userId: 'owner', botId: 'b', botGoalId: deferred.goalId, botGoalScopeSessionId: deferred.parent.id }
+  });
+  await tickBotGoals(deferred.host);
+  assert.equal(deferred.runs.length, 1, 'deferred stopped child must not be skipped');
 });

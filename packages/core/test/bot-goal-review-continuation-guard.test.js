@@ -134,6 +134,77 @@ test('new tool evidence still stops once continuations reach the saved cap [AC:b
   const fourth = await reviewDirectGoalBeforeEnd(chat.host, chat.session.id);
   assert.deepEqual(fourth, { met: true });
   assert.deepEqual(beforeEndDecisions(chat).map((item) => item.decision), ['continue', 'continuation_cap', 'continue', 'continuation_cap']);
+
+  // Multiple steers still hit the total cap (maxCont + instructions) even when a brand-new steer arrives
+  const capped = openChat(t, progressJudge);
+  writeBotFinishSettings(capped.store, { maxContinuations: 2 });
+  const cappedGoal = goalIn(capped, 'queued', '逐条核对公开目录');
+  bindDirect(capped, cappedGoal);
+  capped.store.appendMessage(capped.session.id, 'user', [{ type: 'text', text: '补来源 1' }], { key: 'human-steer:s1' });
+  observe(capped.store, capped.session.id, 'c-1', 'web_search', 'miss 1');
+  capped.store.appendMessage(capped.session.id, 'assistant', [{ type: 'text', text: '缺 1' }]);
+  assert.equal((await reviewDirectGoalBeforeEnd(capped.host, capped.session.id)).action, 'continue');
+  observe(capped.store, capped.session.id, 'c-2', 'web_search', 'miss 2');
+  capped.store.appendMessage(capped.session.id, 'assistant', [{ type: 'text', text: '缺 2' }]);
+  assert.equal((await reviewDirectGoalBeforeEnd(capped.host, capped.session.id)).action, 'continue');
+  capped.store.appendMessage(capped.session.id, 'user', [{ type: 'text', text: '补来源 2' }], { key: 'human-steer:s2' });
+  observe(capped.store, capped.session.id, 'c-3', 'web_search', 'miss 3');
+  capped.store.appendMessage(capped.session.id, 'assistant', [{ type: 'text', text: '缺 3' }]);
+  assert.equal((await reviewDirectGoalBeforeEnd(capped.host, capped.session.id)).action, 'continue');
+  observe(capped.store, capped.session.id, 'c-4', 'web_search', 'miss 4');
+  capped.store.appendMessage(capped.session.id, 'assistant', [{ type: 'text', text: '缺 4' }]);
+  assert.equal((await reviewDirectGoalBeforeEnd(capped.host, capped.session.id)).action, 'continue');
+  // continuations=4; lowering maxContinuations to 1 and adding steer #3 makes maxCont+instructions = 1+3 = 4 <= 4
+  writeBotFinishSettings(capped.store, { maxContinuations: 1 });
+  capped.store.appendMessage(capped.session.id, 'user', [{ type: 'text', text: '补来源 3' }], { key: 'human-steer:s3' });
+  observe(capped.store, capped.session.id, 'c-5', 'web_search', 'miss 5');
+  capped.store.appendMessage(capped.session.id, 'assistant', [{ type: 'text', text: '缺 5' }]);
+  assert.deepEqual(await reviewDirectGoalBeforeEnd(capped.host, capped.session.id), { met: true });
+  assert.equal(beforeEndDecisions(capped).at(-1).decision, 'continuation_cap');
+
+  // New executionId or revision isolates prior review counters
+  const exec2 = chat.service.claim(BOT, chat.service.create({ botId: BOT, sessionId: chat.session.id, title: '新目标', objective: '新目标' }).id, { strategy: 'direct' });
+  chat.service.updateExecution(BOT, exec2.id, { sessionId: chat.session.id });
+  const live = chat.store.getSession(chat.session.id);
+  chat.store.updateSession(chat.session.id, { metadata: { ...live.metadata, botGoalId: exec2.goalId, botGoalExecutionId: exec2.id } });
+  chat.store.appendMessage(chat.session.id, 'assistant', [{ type: 'text', text: '新执行首轮结果。' }]);
+  const freshExec = await reviewDirectGoalBeforeEnd(chat.host, chat.session.id);
+  assert.equal(freshExec.action, 'continue', 'new executionId must isolate prior review counters');
+});
+
+test('packet truncation beyond 23.5k still detects new non-bookkeeping tool calls and zero-steer stale review stops after one pushback [AC:bot-goal-review-continuation-guard#AC-1]', async (t) => {
+  const { buildCompletionEvidence } = await import('../dist/bots/goals/completion-evidence.js');
+  const { goalExecutionEvidence } = await import('../dist/bots/goals/execution-evidence.js');
+  const chat = openChat(t, progressJudge);
+  writeBotFinishSettings(chat.store, { maxContinuations: 3 });
+  const goal = goalIn(chat, 'queued', '核对 30 条外部记录并汇总');
+  bindDirect(chat, goal);
+  chat.store.appendMessage(chat.session.id, 'user', [{ type: 'text', text: '继续查完剩余记录' }], { key: 'human-steer:steer-1' });
+  for (let i = 0; i < 25; i++) {
+    observe(chat.store, chat.session.id, `bulk-${i}`, 'web_search', `entry-${i}-` + 'x'.repeat(1100));
+  }
+  chat.store.appendMessage(chat.session.id, 'assistant', [{ type: 'text', text: '先整理前 25 条。' }]);
+  const pktBefore = buildCompletionEvidence(goal, goalExecutionEvidence(chat.store, goal), '先整理前 25 条。');
+  assert.ok(pktBefore.omittedObservations > 0, 'packet must be saturated past 23.5k');
+  const first = await reviewDirectGoalBeforeEnd(chat.host, chat.session.id);
+  assert.equal(first.action, 'continue');
+
+  observe(chat.store, chat.session.id, 'bulk-26', 'web_search', 'entry-26-' + 'y'.repeat(1100));
+  chat.store.appendMessage(chat.session.id, 'assistant', [{ type: 'text', text: '又补充了第 26 条。' }]);
+  const second = await reviewDirectGoalBeforeEnd(chat.host, chat.session.id);
+  assert.equal(second.action, 'continue', 'new non-bookkeeping tool call after packet saturation must not false-trigger no_progress');
+
+  // Zero-userInstructions goal stops after one pushback without reusing stale report
+  const unsteered = openChat(t, progressJudge);
+  const g0 = goalIn(unsteered, 'queued', '核对接口返回');
+  bindDirect(unsteered, g0);
+  observe(unsteered.store, unsteered.session.id, 'u-1', 'web_search', 'partial');
+  unsteered.store.appendMessage(unsteered.session.id, 'assistant', [{ type: 'text', text: '初版结果。' }]);
+  assert.equal((await reviewDirectGoalBeforeEnd(unsteered.host, unsteered.session.id)).action, 'continue');
+  observe(unsteered.store, unsteered.session.id, 'u-2', 'web_search', 'more');
+  unsteered.store.appendMessage(unsteered.session.id, 'assistant', [{ type: 'text', text: '更新结果。' }]);
+  assert.deepEqual(await reviewDirectGoalBeforeEnd(unsteered.host, unsteered.session.id), { met: true });
+  assert.equal(unsteered.judgeCalls.length, 1);
 });
 
 test('a converged blocker with owner instructions settles as blocked instead of staying queued [AC:bot-goal-review-continuation-guard#AC-1]', async () => {
@@ -195,4 +266,16 @@ test('a later topic keeps an old open goal from being resumed or replaced by a b
   assert.equal(chat.service.get(BOT, goal.id).status, 'blocked');
   assert.equal(chat.service.list(BOT).some((item) => item.title === '继续' || item.objective === '继续'), false);
   assert.ok(chat.steers().some((steer) => steer.startsWith('[follow-up]')));
+
+  // Same pending batch: a new topic followed immediately by bare "继续" must not re-attach the old goal
+  const batched = openChat(t, async () => JSON.stringify({ related: true, reason: 'should not be called' }));
+  const oldGoal = goalIn(batched, 'blocked', '修复支付超时');
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  batched.store.appendMessage(batched.session.id, 'user', [{ type: 'text', text: '什么是事件循环？' }]);
+  batched.store.appendMessage(batched.session.id, 'user', [{ type: 'text', text: '继续' }]);
+  requestHumanRun(batched.store, batched.session.id);
+  await prepareGoalIntake(batched.host, batched.store.getSession(batched.session.id));
+  assert.deepEqual(readGoalAttachments(batched.store, batched.session.id), {}, 'same-batch new topic before bare continue must block old goal attach');
+  assert.equal(batched.service.list(BOT).length, 1);
+  assert.equal(batched.service.get(BOT, oldGoal.id).status, 'blocked');
 });

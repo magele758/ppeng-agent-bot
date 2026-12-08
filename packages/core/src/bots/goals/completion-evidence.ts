@@ -112,7 +112,16 @@ function stringList(value: unknown): string[] {
 function needsObservedAction(goal: BotGoal): boolean {
   return goal.resources.length > 0 || /修复|修改|实现|开发|部署|运行|执行|保存|创建|发送|删除|提交|发布|\b(fix|implement|build|deploy|run|execute|save|create|send|delete|commit|publish|refactor)\b/i.test([goal.objective, ...goal.completionCriteria].join('\n'));
 }
-export const completionBookkeepingTools = new Set(['goal_wait_receipt', 'TodoWrite', 'goal_checkpoint', 'goal_dispatch', 'spawn_subagent', 'bot_delegate', 'bg_run', 'lab_team_plan_start', 'lab_swarm_run_start', 'task_create', 'task_update', 'task_get', 'task_list', 'memory_set', 'record_summary', 'submit_plan']);
+const bookkeeping = new Set(['goal_wait_receipt', 'TodoWrite', 'goal_checkpoint', 'goal_dispatch', 'spawn_subagent', 'bot_delegate', 'bg_run', 'lab_team_plan_start', 'lab_swarm_run_start', 'task_create', 'task_update', 'task_get', 'task_list', 'memory_set', 'record_summary', 'submit_plan']);
+
+export function isCompletionBookkeepingTool(name: string): boolean {
+  return bookkeeping.has(name);
+}
+
+/** Count non-bookkeeping tool observations before the 23.5k evidence packet truncation. */
+export function countNonBookkeepingObservations(messages: readonly GoalEvidenceMessage[]): number {
+  return observationsFrom(messages).filter(item => !bookkeeping.has(item.name)).length;
+}
 
 export function completionReport(raw: unknown, packet: CompletionEvidence, goal: BotGoal): GoalReport {
   if (!raw || typeof raw !== 'object' || typeof (raw as { met?: unknown }).met !== 'boolean') throw new Error('Invalid completion verdict');
@@ -121,7 +130,7 @@ export function completionReport(raw: unknown, packet: CompletionEvidence, goal:
   const refs = stringList(verdict.evidenceRefs);
   const cited = refs.map(ref => packet.observations.find(item => item.ref === ref));
   const validRefs = refs.length > 0 && cited.every(Boolean);
-  const observedSuccess = validRefs && cited.some(item => item!.ok && !completionBookkeepingTools.has(item!.name));
+  const observedSuccess = validRefs && cited.some(item => item!.ok && !bookkeeping.has(item!.name));
   const grounded = needsObservedAction(goal) ? observedSuccess : evidence.some(text => packet.finalResponse.includes(text)) || observedSuccess;
   const met = verdict.met === true;
   const missing = stringList(verdict.missing).map(text => headTail(text, 500));

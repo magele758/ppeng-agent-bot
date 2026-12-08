@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { DELIVERY_REVIEW_PROMPT, reviewDelivery } from './delivery-review.js';
 import { GOAL_JUDGE_TIMEOUT_MS } from './judge-budget.js';
 import { evidenceTranscript, goalExecutionEvidence } from './execution-evidence.js';
-import { buildCompletionEvidence, completionBookkeepingTools, completionReport, COMPLETION_JUDGE_PROMPT, type CompletionEvidence } from './completion-evidence.js';
+import { buildCompletionEvidence, countNonBookkeepingObservations, completionReport, COMPLETION_JUDGE_PROMPT, type CompletionEvidence } from './completion-evidence.js';
 import type { SqliteStateStore } from '../../storage.js';
 import type { SessionRecord, ToolContract, ModelAdapter } from '../../types.js';
 import { BotGoalService } from './service.js';
@@ -199,10 +199,17 @@ function writeGoalAttachments(store:SqliteStateStore,sessionId:string,attachment
 function receiptText(message:{parts:{type:string;text?:string}[]}|undefined):string {
  return message?.parts.filter(part=>part.type==='text').map(part=>part.text).join('\n')??'';
 }
+type ReceiptMessage = {id:string;seq?:number;role:string;key?:string;createdAt:string;parts:{type:string;text?:string}[]};
+function beforeCurrentReceipt(message:ReceiptMessage,current:ReceiptMessage|undefined,pending:Set<string>):boolean {
+ if(!current)return !pending.has(message.id);
+ if(message.id===current.id)return false;
+ if(message.seq!==undefined&&current.seq!==undefined)return message.seq<current.seq;
+ return !pending.has(message.id)&&message.createdAt<=current.createdAt;
+}
 /** Another human message since the goal last moved means a bare follow-up may be about that instead. */
-function humanSpokeSince(messages:Iterable<{id:string;role:string;key?:string;createdAt:string;parts:{type:string;text?:string}[]}>,since:string,pending:Set<string>):boolean {
+function humanSpokeSince(messages:Iterable<ReceiptMessage>,since:string,pending:Set<string>,current?:ReceiptMessage):boolean {
  for(const message of messages){
-  if(message.role!=='user'||message.key||pending.has(message.id)||message.createdAt<=since)continue;
+  if(message.role!=='user'||message.key||message.createdAt<=since||!beforeCurrentReceipt(message,current,pending))continue;
   if(!followupKind(receiptText(message)))return true;
  }
  return false;
@@ -224,13 +231,13 @@ async function confirmedAboutGoal(host:GoalRuntimeHost,session:SessionRecord,tex
   return parseFollowupVerdict(output);
  }catch{return false;}
 }
-interface FollowupContext { host:GoalRuntimeHost; session:SessionRecord; goals:BotGoal[]; messages:Map<string,{id:string;role:string;key?:string;createdAt:string;parts:{type:string;text?:string}[]}>; pending:Set<string> }
-async function followupFor(ctx:FollowupContext,text:string):Promise<{plan?:FollowupPlan;continueUnbound?:boolean}> {
+interface FollowupContext { host:GoalRuntimeHost; session:SessionRecord; goals:BotGoal[]; messages:Map<string,ReceiptMessage>; pending:Set<string> }
+async function followupFor(ctx:FollowupContext,text:string,current?:ReceiptMessage):Promise<{plan?:FollowupPlan;continueUnbound?:boolean}> {
  const settings=readBotFinishSettings(ctx.host.store);
  if(!settings.followupAttachEnabled||/^\s*\[goal:/.test(text))return {};
  const kind=followupKind(text);
  const goal=recentOpenGoal(ctx.goals,Date.now(),settings.followupWindowHours*3_600_000);
- const spokeSince=goal?humanSpokeSince(ctx.messages.values(),goal.updatedAt,ctx.pending):false;
+ const spokeSince=goal?humanSpokeSince(ctx.messages.values(),goal.updatedAt,ctx.pending,current):false;
  if(kind&&goal&&!spokeSince)return {plan:planFollowup(kind,goal)};
  if(kind==='continue'&&(!goal||spokeSince||ctx.goals.filter(isOpenGoal).length!==1))return {continueUnbound:true};
  if(!kind&&goal&&!spokeSince&&mayConcernGoal(text)&&await confirmedAboutGoal(ctx.host,ctx.session,text,goal))return {plan:planFollowup('about_goal',goal)};
@@ -238,7 +245,8 @@ async function followupFor(ctx:FollowupContext,text:string):Promise<{plan?:Follo
 }
 async function classifyReceipt(ctx:FollowupContext,service:BotGoalService,botId:string,known:Record<string,string>,receipt:{id:string}):Promise<ClassifiedReceipt|undefined> {
  if(known[receipt.id])return;
- const text=receiptText(ctx.messages.get(receipt.id));
+ const current=ctx.messages.get(receipt.id);
+ const text=receiptText(current);
  if(!text.trim())return;
  const record:IntakeRecord={messageId:receipt.id,text:text.slice(0,200),intents:[],downgrades:[]};
  const request=botConversationRequest(text);
@@ -246,7 +254,7 @@ async function classifyReceipt(ctx:FollowupContext,service:BotGoalService,botId:
   record.downgrades.push('conversation_request');
   return {id:receipt.id,intents:[{kind:'chat',text}],record};
  }
- const follow=await followupFor(ctx,text);
+ const follow=await followupFor(ctx,text,current);
  if(follow.plan||follow.continueUnbound)return {id:receipt.id,intents:[{kind:'chat',text}],record,...follow};
  const raw=await classifyGoalIntents(text,service.list(botId));
  const opened=raw.map(releaseOpenInquiry);
@@ -579,9 +587,6 @@ function cachedCompletion(host:GoalRuntimeHost,goal:BotGoal,tail:ReturnType<Goal
  if(!cached?.report||cached.executionId!==executionIds(session!.metadata)?.executionId||cached.revision!==goal.revision)return undefined;
  try{return cached.fingerprint===completionFingerprint(host,verificationPacket(host,goal,assistant))?cached.report:undefined;}catch{return undefined;}
 }
-function nonBookkeepingObservations(packet:CompletionEvidence):number {
- return packet.observations.filter(item=>!completionBookkeepingTools.has(item.name)).length;
-}
 function sameExecutionReview(prior:CompletionReview|undefined,executionId:string,revision:number):prior is CompletionReview {
  return prior?.executionId===executionId&&prior.revision===revision;
 }
@@ -597,8 +602,12 @@ function rememberedReview(prior:CompletionReview|undefined,executionId:string,re
  if(!sameExecutionReview(prior,executionId,revision))return {executionId,revision};
  return {executionId,revision,continuations:prior.continuations,continuationsSinceSteer:prior.continuationsSinceSteer,observationsAtPushback:prior.observationsAtPushback,instructionsAtPushback:prior.instructionsAtPushback};
 }
-function tryPacket(host:GoalRuntimeHost,goal:BotGoal,assistant:string):{packet:CompletionEvidence;fingerprint:string}|undefined {
- try{const packet=verificationPacket(host,goal,assistant);return {packet,fingerprint:completionFingerprint(host,packet)};}catch{return undefined;}
+function tryPacket(host:GoalRuntimeHost,goal:BotGoal,assistant:string):{packet:CompletionEvidence;fingerprint:string;observed:number}|undefined {
+ try{
+  const evidence=goalExecutionEvidence(host.store,goal);
+  const packet=buildCompletionEvidence(goal,evidence,assistant);
+  return {packet,fingerprint:completionFingerprint(host,packet),observed:countNonBookkeepingObservations(evidence)};
+ }catch{return undefined;}
 }
 function directEndContext(host:GoalRuntimeHost,sessionId:string,signal?:AbortSignal) {
  const ctx=settleContext(host,sessionId);
@@ -641,8 +650,8 @@ async function storeJudgedReview(host:GoalRuntimeHost,cache:Map<string,Completio
  cache.set(sessionId,{...remembered,fingerprint:built.fingerprint,report});
  return report;
 }
-function gateContinuation(host:GoalRuntimeHost,cache:Map<string,CompletionReview>,sessionId:string,goal:BotGoal,prior:CompletionReview|undefined,packet:CompletionEvidence,step:string,finalTurn:boolean):{met:boolean;action?:'continue';systemMessage?:string} {
- const observed=nonBookkeepingObservations(packet);
+function gateContinuation(host:GoalRuntimeHost,cache:Map<string,CompletionReview>,sessionId:string,goal:BotGoal,prior:CompletionReview|undefined,built:{packet:CompletionEvidence;observed:number},step:string,finalTurn:boolean):{met:boolean;action?:'continue';systemMessage?:string} {
+ const {packet,observed}=built;
  const continuations=prior?.continuations??0;
  if(finalTurn){traceBeforeEnd(host,sessionId,goal,'turn_limit',step,continuations);return {met:true};}
  const brake=continuationBrake(host,prior,packet,observed);
@@ -669,7 +678,7 @@ export async function reviewDirectGoalBeforeEnd(host:GoalRuntimeHost,sessionId:s
  const report=await storeJudgedReview(host,cache,sessionId,ctx.ids.executionId,goal,prior,transcript,built,signal);
  const step=report&&remainingStep(report);
  if(!step)return {met:true};
- return gateContinuation(host,cache,sessionId,goal,prior,built.packet,step,finalTurn);
+ return gateContinuation(host,cache,sessionId,goal,prior,built,step,finalTurn);
 }
 function traceBeforeEnd(host:GoalRuntimeHost,sessionId:string,goal:BotGoal,decision:BeforeEndDecision,reason:string,continuations=0):void {
  host.emitTrace?.(sessionId,{kind:'goal_eval',payload:{source:'bot_goal_before_end',goalId:goal.id,title:goal.title.slice(0,120),met:false,decision,reason:reason.slice(0,400),failOpen:false,continuations}});
