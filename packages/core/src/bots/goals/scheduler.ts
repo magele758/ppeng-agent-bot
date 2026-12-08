@@ -727,9 +727,53 @@ function skipFreshQueued(host: GoalRuntimeHost, parent: SessionRecord, goal: Bot
 function atConcurrencyCap(service: GoalService, botId: string): boolean {
  return service.list(botId).filter(occupiesGoalCapacity).length >= service.readSettings().maxConcurrent;
 }
+function stalledAnsweredDirect(goal: BotGoal): boolean {
+ return !goal.resumeRequested && goal.attempts > 0 && goal.noProgress > 0;
+}
+function finishedDirectOnParent(latest: GoalExecution | undefined, parent: SessionRecord, goal: BotGoal): latest is GoalExecution {
+ return !!latest
+  && latest.status === 'finished'
+  && latest.strategy === 'direct'
+  && latest.sessionId === parent.id
+  && latest.goalRevision === goal.revision;
+}
+function turnLimitContinuationQueued(messages: ReadonlyArray<{ key?: string }>, goal: BotGoal): boolean {
+ return messages.some(message => message.key === `goal-turn-limit:${goal.id}:${goal.attempts}`);
+}
+function substantiveAssistantReply(message: { role: string; parts: MessagePart[] }): boolean {
+ return message.role === 'assistant' && message.parts.some(part => part.type === 'text' && !!part.text?.trim() && part.text.trim() !== '…');
+}
+function assistantDeliveredAfter(
+ messages: ReadonlyArray<{ id: string; seq?: number; role: string; createdAt: string; parts: MessagePart[] }>,
+ goal: BotGoal,
+ execution: GoalExecution
+): boolean {
+ const started = Date.parse(execution.startedAt);
+ const startSeq = execution.messageStartSeq;
+ const inAttempt = (message: { seq?: number; role: string; createdAt: string; parts: MessagePart[] }) => {
+  if (!substantiveAssistantReply(message)) return false;
+  if (typeof startSeq === 'number' && typeof message.seq === 'number' && message.seq < startSeq) return false;
+  return !Number.isFinite(started) || Date.parse(message.createdAt) >= started;
+ };
+ if (goal.sourceMessageId) {
+  const index = messages.findIndex(message => message.id === goal.sourceMessageId);
+  if (index >= 0) return messages.slice(index + 1).some(inAttempt);
+ }
+ return messages.some(inAttempt);
+}
+/** A finished direct answer with no new progress stays in the parent chat until the user asks to continue. */
+function skipAnsweredNoProgressDirect(host: GoalRuntimeHost, parent: SessionRecord, service: GoalService, botId: string, goal: BotGoal): boolean {
+ if (!stalledAnsweredDirect(goal)) return false;
+ const latest = service.executions(botId, goal.id).at(-1);
+ if (!finishedDirectOnParent(latest, parent, goal)) return false;
+ const messages = host.store.foldMessages(parent.id);
+ if (turnLimitContinuationQueued(messages, goal) || !assistantDeliveredAfter(messages, goal, latest)) return false;
+ return !hasDeferredContinuation(host, parent, goal);
+}
 function tickQueued(host: GoalRuntimeHost, parent: SessionRecord, service: GoalService, botId: string, goal: BotGoal): boolean {
  if (goalAlreadyHandled(host, parent, goal)) return false;
  if (skipFreshQueued(host, parent, goal)) return false;
+ if (skipAnsweredNoProgressDirect(host, parent, service, botId, goal)) return false;
  if (atConcurrencyCap(service, botId)) return true;
  spawnContinuation(host, parent, goal);
  return false;

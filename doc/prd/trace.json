@@ -2336,6 +2336,14 @@
       ]
     },
     {
+      "id": "bot-goal-review-continuation-guard",
+      "title": "Bot 目标轮内续跑防复读、跨话题隔离与只读检索免挂后台任务",
+      "tests": [
+        "packages/core/test/bot-goal-review-continuation-guard.test.js",
+        "packages/core/test/bot-goal-scheduler-intake-guard.test.js"
+      ]
+    },
+    {
       "id": "bot-group-click-no-list-refresh",
       "title": "点击 Bot 菜单群聊不刷新左侧列表",
       "tests": [

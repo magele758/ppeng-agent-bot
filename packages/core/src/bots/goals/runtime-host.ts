@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { DELIVERY_REVIEW_PROMPT, reviewDelivery } from './delivery-review.js';
 import { GOAL_JUDGE_TIMEOUT_MS } from './judge-budget.js';
 import { evidenceTranscript, goalExecutionEvidence } from './execution-evidence.js';
-import { buildCompletionEvidence, completionReport, COMPLETION_JUDGE_PROMPT, type CompletionEvidence } from './completion-evidence.js';
+import { buildCompletionEvidence, completionBookkeepingTools, completionReport, COMPLETION_JUDGE_PROMPT, type CompletionEvidence } from './completion-evidence.js';
 import type { SqliteStateStore } from '../../storage.js';
 import type { SessionRecord, ToolContract, ModelAdapter } from '../../types.js';
 import { BotGoalService } from './service.js';
@@ -230,9 +230,10 @@ async function followupFor(ctx:FollowupContext,text:string):Promise<{plan?:Follo
  if(!settings.followupAttachEnabled||/^\s*\[goal:/.test(text))return {};
  const kind=followupKind(text);
  const goal=recentOpenGoal(ctx.goals,Date.now(),settings.followupWindowHours*3_600_000);
- if(kind&&goal&&!humanSpokeSince(ctx.messages.values(),goal.updatedAt,ctx.pending))return {plan:planFollowup(kind,goal)};
- if(kind==='continue'&&ctx.goals.filter(isOpenGoal).length!==1)return {continueUnbound:true};
- if(!kind&&goal&&mayConcernGoal(text)&&await confirmedAboutGoal(ctx.host,ctx.session,text,goal))return {plan:planFollowup('about_goal',goal)};
+ const spokeSince=goal?humanSpokeSince(ctx.messages.values(),goal.updatedAt,ctx.pending):false;
+ if(kind&&goal&&!spokeSince)return {plan:planFollowup(kind,goal)};
+ if(kind==='continue'&&(!goal||spokeSince||ctx.goals.filter(isOpenGoal).length!==1))return {continueUnbound:true};
+ if(!kind&&goal&&!spokeSince&&mayConcernGoal(text)&&await confirmedAboutGoal(ctx.host,ctx.session,text,goal))return {plan:planFollowup('about_goal',goal)};
  return {};
 }
 async function classifyReceipt(ctx:FollowupContext,service:BotGoalService,botId:string,known:Record<string,string>,receipt:{id:string}):Promise<ClassifiedReceipt|undefined> {
@@ -559,7 +560,8 @@ async function verifyCompletion(host:GoalRuntimeHost,goal:BotGoal,tail:ReturnTyp
   return kept;
  }
 }
-type CompletionReview = { executionId:string; revision:number; fingerprint?:string; report?:GoalReport };
+type CompletionReview = { executionId:string; revision:number; fingerprint?:string; report?:GoalReport; continuations?:number; continuationsSinceSteer?:number; observationsAtPushback?:number; instructionsAtPushback?:number };
+type BeforeEndDecision = 'continue' | 'turn_limit' | 'no_progress' | 'continuation_cap';
 // Verified reports are process-local, never accepted from caller-editable metadata.
 const completionReviews = new WeakMap<SqliteStateStore,Map<string,CompletionReview>>();
 function reviewCache(host:GoalRuntimeHost):Map<string,CompletionReview> {
@@ -577,35 +579,100 @@ function cachedCompletion(host:GoalRuntimeHost,goal:BotGoal,tail:ReturnType<Goal
  if(!cached?.report||cached.executionId!==executionIds(session!.metadata)?.executionId||cached.revision!==goal.revision)return undefined;
  try{return cached.fingerprint===completionFingerprint(host,verificationPacket(host,goal,assistant))?cached.report:undefined;}catch{return undefined;}
 }
-function reusableCompletionReview(prior: CompletionReview | undefined, executionId: string, revision: number, packet: CompletionEvidence, fingerprint: string): boolean {
- if(prior?.executionId!==executionId||prior.revision!==revision)return false;
- return packet.userInstructions.length===0||prior.fingerprint===fingerprint;
+function nonBookkeepingObservations(packet:CompletionEvidence):number {
+ return packet.observations.filter(item=>!completionBookkeepingTools.has(item.name)).length;
+}
+function sameExecutionReview(prior:CompletionReview|undefined,executionId:string,revision:number):prior is CompletionReview {
+ return prior?.executionId===executionId&&prior.revision===revision;
+}
+function staleDirectReview(prior:CompletionReview|undefined,executionId:string,revision:number,packet:CompletionEvidence,fingerprint:string):prior is CompletionReview {
+ if(!sameExecutionReview(prior,executionId,revision))return false;
+ return (packet.userInstructions.length===0&&(prior.continuations??0)>=1)||prior.fingerprint===fingerprint;
+}
+function forgetStaleReport(cache:Map<string,CompletionReview>,sessionId:string,prior:CompletionReview,fingerprint:string):void {
+ if(prior.fingerprint===fingerprint)return;
+ cache.set(sessionId,{executionId:prior.executionId,revision:prior.revision,continuations:prior.continuations,continuationsSinceSteer:prior.continuationsSinceSteer,observationsAtPushback:prior.observationsAtPushback,instructionsAtPushback:prior.instructionsAtPushback});
+}
+function rememberedReview(prior:CompletionReview|undefined,executionId:string,revision:number):CompletionReview {
+ if(!sameExecutionReview(prior,executionId,revision))return {executionId,revision};
+ return {executionId,revision,continuations:prior.continuations,continuationsSinceSteer:prior.continuationsSinceSteer,observationsAtPushback:prior.observationsAtPushback,instructionsAtPushback:prior.instructionsAtPushback};
+}
+function tryPacket(host:GoalRuntimeHost,goal:BotGoal,assistant:string):{packet:CompletionEvidence;fingerprint:string}|undefined {
+ try{const packet=verificationPacket(host,goal,assistant);return {packet,fingerprint:completionFingerprint(host,packet)};}catch{return undefined;}
+}
+function directEndContext(host:GoalRuntimeHost,sessionId:string,signal?:AbortSignal) {
+ const ctx=settleContext(host,sessionId);
+ if(!ctx||ctx.execution.strategy!=='direct'||holdForApproval(host,sessionId,ctx.session,ctx.ids.executionId)||signal?.aborted)return undefined;
+ return ctx;
+}
+function remainingStep(report:GoalReport):string|undefined {
+ if(report.kind!=='progress'||!report.nextStep||report.correctionNeeded===false)return undefined;
+ return report.nextStep;
+}
+function noProgressBrake(prior:CompletionReview|undefined,packet:CompletionEvidence,observed:number):boolean {
+ return packet.userInstructions.length<=(prior?.instructionsAtPushback??0)&&observed<=(prior?.observationsAtPushback??0);
+}
+function continuationCapBrake(host:GoalRuntimeHost,prior:CompletionReview|undefined,instructions:number):boolean {
+ const maxCont=Math.max(1,readBotFinishSettings(host.store).maxContinuations);
+ const steered=instructions>(prior?.instructionsAtPushback??0);
+ const sinceSteer=!steered&&(prior?.continuationsSinceSteer??0)>=maxCont;
+ const total=(prior?.continuations??0)>=maxCont+instructions;
+ return sinceSteer||total;
+}
+function continuationBrake(host:GoalRuntimeHost,prior:CompletionReview|undefined,packet:CompletionEvidence,observed:number):'no_progress'|'continuation_cap'|undefined {
+ if((prior?.continuations??0)<1)return undefined;
+ if(noProgressBrake(prior,packet,observed))return 'no_progress';
+ if(continuationCapBrake(host,prior,packet.userInstructions.length))return 'continuation_cap';
+ return undefined;
+}
+function pushedReview(prior:CompletionReview|undefined,packet:CompletionEvidence,observed:number):Pick<CompletionReview,'continuations'|'continuationsSinceSteer'|'observationsAtPushback'|'instructionsAtPushback'> {
+ const steered=packet.userInstructions.length>(prior?.instructionsAtPushback??0);
+ return {continuations:(prior?.continuations??0)+1,continuationsSinceSteer:steered?1:(prior?.continuationsSinceSteer??0)+1,observationsAtPushback:observed,instructionsAtPushback:packet.userInstructions.length};
+}
+function continuationMessage(step:string):string {
+ return `[completion review] The requested outcome is not complete: ${step}\nContinue within the existing turn budget until the original objective and all live user instructions are addressed. Complete only this remaining work using existing observations. Do not replay confirmed side effects or create extra records just to preserve evidence. Honor the current user's exact output requirements. If a required action is blocked, honor any user-specified failure reply or stop condition exactly, without extra explanation; otherwise report the remaining gap honestly. Do not repeat lists, tables, or sections already delivered in earlier replies unless correcting an error in them; output only the newly completed missing work, missing evidence, or a concise blocker statement.`;
+}
+async function storeJudgedReview(host:GoalRuntimeHost,cache:Map<string,CompletionReview>,sessionId:string,executionId:string,goal:BotGoal,prior:CompletionReview|undefined,transcript:{tail:ReturnType<GoalRuntimeHost['store']['foldMessages']>;assistant:string},built:{packet:CompletionEvidence;fingerprint:string},signal?:AbortSignal):Promise<GoalReport|undefined> {
+ const remembered=rememberedReview(prior,executionId,goal.revision);
+ cache.set(sessionId,remembered);
+ const report=await verifyCompletion(host,goal,transcript.tail,transcript.assistant,baseReport(undefined,transcript.assistant,goal),sessionId,signal,built.packet,'before_end');
+ const live=settleContext(host,sessionId);
+ if(!live||live.ids.executionId!==executionId||signal?.aborted||live.scope.service.get(live.scope.botId,goal.id)?.revision!==goal.revision)return undefined;
+ cache.set(sessionId,{...remembered,fingerprint:built.fingerprint,report});
+ return report;
+}
+function gateContinuation(host:GoalRuntimeHost,cache:Map<string,CompletionReview>,sessionId:string,goal:BotGoal,prior:CompletionReview|undefined,packet:CompletionEvidence,step:string,finalTurn:boolean):{met:boolean;action?:'continue';systemMessage?:string} {
+ const observed=nonBookkeepingObservations(packet);
+ const continuations=prior?.continuations??0;
+ if(finalTurn){traceBeforeEnd(host,sessionId,goal,'turn_limit',step,continuations);return {met:true};}
+ const brake=continuationBrake(host,prior,packet,observed);
+ if(brake){traceBeforeEnd(host,sessionId,goal,brake,step,continuations);return {met:true};}
+ const next=pushedReview(prior,packet,observed);
+ const saved=cache.get(sessionId);
+ if(saved)cache.set(sessionId,{...saved,...next});
+ traceBeforeEnd(host,sessionId,goal,'continue',step,next.continuations??1);
+ return {met:false,action:'continue',systemMessage:continuationMessage(step)};
 }
 /** Recheck additive steering while progress changes; the existing run budget still bounds work. */
 export async function reviewDirectGoalBeforeEnd(host:GoalRuntimeHost,sessionId:string,signal?:AbortSignal,finalTurn=false):Promise<{met:boolean;action?:'continue';systemMessage?:string}|undefined> {
- const ctx=settleContext(host,sessionId);
- if(!ctx||ctx.execution.strategy!=='direct'||holdForApproval(host,sessionId,ctx.session,ctx.ids.executionId)||signal?.aborted)return undefined;
+ const ctx=directEndContext(host,sessionId,signal);
+ if(!ctx)return undefined;
  const goal=ctx.scope.service.get(ctx.scope.botId,ctx.ids.goalId)!;
  const cache=reviewCache(host);
- const prior=cache.get(sessionId);
- if(!prior&&cache.size>=512)return undefined;
- const {tail,assistant}=assistantTranscript(evidenceTranscript(host.store,sessionId),ctx.execution.startedAt);
- let packet:CompletionEvidence;try{packet=verificationPacket(host,goal,assistant);}catch{return undefined;}
- const fingerprint=completionFingerprint(host,packet);
- if(reusableCompletionReview(prior,ctx.ids.executionId,goal.revision,packet,fingerprint))return {met:true};
- cache.set(sessionId,{executionId:ctx.ids.executionId,revision:goal.revision});
- const report=await verifyCompletion(host,goal,tail,assistant,baseReport(undefined,assistant,goal),sessionId,signal,packet,'before_end');
- const live=settleContext(host,sessionId);
- if(!live||live.ids.executionId!==ctx.ids.executionId||signal?.aborted||live.scope.service.get(live.scope.botId,goal.id)?.revision!==goal.revision)return {met:true};
- cache.set(sessionId,{executionId:ctx.ids.executionId,revision:goal.revision,fingerprint,report});
- if(report.kind!=='progress'||!report.nextStep||report.correctionNeeded===false)return {met:true};
- // The turn limit already closed the tools. The settlement requeues the goal from this verdict.
- if(finalTurn){traceBeforeEnd(host,sessionId,goal,'turn_limit',report.nextStep);return {met:true};}
- traceBeforeEnd(host,sessionId,goal,'continue',report.nextStep);
- return {met:false,action:'continue',systemMessage:`[completion review] The requested outcome is not complete: ${report.nextStep}\nContinue within the existing turn budget until the original objective and all live user instructions are addressed. Complete only this remaining work using existing observations. Do not replay confirmed side effects or create extra records just to preserve evidence. Honor the current user's exact output requirements. If a required action is blocked, honor any user-specified failure reply or stop condition exactly, without extra explanation; otherwise report the remaining gap honestly.`};
+ const cached=cache.get(sessionId);
+ if(!cached&&cache.size>=512)return undefined;
+ const prior=sameExecutionReview(cached,ctx.ids.executionId,goal.revision)?cached:undefined;
+ const transcript=assistantTranscript(evidenceTranscript(host.store,sessionId),ctx.execution.startedAt);
+ const built=tryPacket(host,goal,transcript.assistant);
+ if(!built)return undefined;
+ if(staleDirectReview(prior,ctx.ids.executionId,goal.revision,built.packet,built.fingerprint)){forgetStaleReport(cache,sessionId,prior,built.fingerprint);return {met:true};}
+ const report=await storeJudgedReview(host,cache,sessionId,ctx.ids.executionId,goal,prior,transcript,built,signal);
+ const step=report&&remainingStep(report);
+ if(!step)return {met:true};
+ return gateContinuation(host,cache,sessionId,goal,prior,built.packet,step,finalTurn);
 }
-function traceBeforeEnd(host:GoalRuntimeHost,sessionId:string,goal:BotGoal,decision:'continue'|'turn_limit',reason:string):void {
- host.emitTrace?.(sessionId,{kind:'goal_eval',payload:{source:'bot_goal_before_end',goalId:goal.id,title:goal.title.slice(0,120),met:false,decision,reason:reason.slice(0,400),failOpen:false,continuations:decision==='continue'?1:0}});
+function traceBeforeEnd(host:GoalRuntimeHost,sessionId:string,goal:BotGoal,decision:BeforeEndDecision,reason:string,continuations=0):void {
+ host.emitTrace?.(sessionId,{kind:'goal_eval',payload:{source:'bot_goal_before_end',goalId:goal.id,title:goal.title.slice(0,120),met:false,decision,reason:reason.slice(0,400),failOpen:false,continuations}});
 }
 async function maybeVerify(host:GoalRuntimeHost,goal:BotGoal,tail:ReturnType<GoalRuntimeHost['store']['foldMessages']>,assistant:string,report:GoalReport,sessionId:string):Promise<GoalReport> {
  if(report.kind!=='candidate_completed'&&report.kind!=='progress')return report;

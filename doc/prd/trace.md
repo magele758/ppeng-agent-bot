@@ -2060,6 +2060,13 @@ Bot 只在必须时才为目标再开子任务
 
 - `packages/core/test/bot-goal-only-when-needed.test.js`
 
+### bot-goal-review-continuation-guard
+
+Bot 目标轮内续跑防复读、跨话题隔离与只读检索免挂后台任务
+
+- `packages/core/test/bot-goal-review-continuation-guard.test.js`
+- `packages/core/test/bot-goal-scheduler-intake-guard.test.js`
+
 ### bot-group-click-no-list-refresh
 
 点击 Bot 菜单群聊不刷新左侧列表

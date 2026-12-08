@@ -1,0 +1,159 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { SqliteStateStore } from '../dist/storage.js';
+import { BotGoalService } from '../dist/bots/goals/service.js';
+import { tickBotGoals } from '../dist/bots/goals/scheduler.js';
+import { releaseSelfContainedBotWork } from '../dist/bots/goals/intake.js';
+
+const TAG = '[AC:bot-goal-review-continuation-guard#AC-3]';
+
+function open(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'goal-intake-guard-'));
+  const store = new SqliteStateStore(join(dir, 'state.db'));
+  t.after(() => { store.db.close(); rmSync(dir, { recursive: true, force: true }); });
+  const parent = store.createSession({
+    title: 'Bot',
+    mode: 'chat',
+    agentId: 'general',
+    metadata: { canonicalBotChat: true, botId: 'b', userId: 'owner' }
+  });
+  const service = new BotGoalService(store, Date.now, parent.id);
+  const runs = [];
+  const host = {
+    store,
+    isRunning: () => false,
+    cancel() {},
+    run(id) { runs.push(id); return Promise.resolve(); },
+    capabilities: () => ({ registeredTools: ['read_file', 'spawn_subagent'], enabledStrategies: ['direct', 'subagent'] })
+  };
+  return { store, parent, service, host, runs };
+}
+
+function continuations(store) {
+  return store.listSessions().filter(session => session.metadata.spawnSource === 'bot-goal-continuation');
+}
+
+function markResume(store, goalId) {
+  const snap = store.getDaemonControl('bot_goals:b');
+  snap.goals.find(item => item.id === goalId).resumeRequested = true;
+  store.setDaemonControl('bot_goals:b', snap);
+}
+
+async function answeredDirect(t, options = {}) {
+  const advanced = options.advanced === true;
+  const reply = options.reply === undefined ? '这里是 10 个出海品牌：A、B、C。' : options.reply;
+  const strategy = options.strategy ?? 'direct';
+  const onParent = options.session !== 'child';
+  const world = open(t);
+  const text = '帮我搜索 10 个出海品牌并列出来';
+  const user = options.source === false
+    ? undefined
+    : world.store.appendMessage(world.parent.id, 'user', [{ type: 'text', text }]);
+  const goal = world.service.create({
+    botId: 'b',
+    sessionId: world.parent.id,
+    title: '搜索品牌',
+    objective: text,
+    ...(user ? { sourceMessageId: user.id } : {})
+  });
+  const execution = world.service.claim('b', goal.id, { strategy });
+  const target = onParent
+    ? world.parent
+    : world.store.createSession({
+      title: 'worker',
+      mode: 'subagent',
+      agentId: 'general',
+      parentSessionId: world.parent.id,
+      metadata: { userId: 'owner' }
+    });
+  world.service.updateExecution('b', execution.id, { sessionId: target.id });
+  if (options.source === false) await delay(20);
+  if (reply != null) world.store.appendMessage(world.parent.id, 'assistant', [{ type: 'text', text: reply }]);
+  world.service.report('b', execution.id, { kind: 'progress', summary: 'checked the list', advanced });
+  const saved = world.service.get('b', goal.id);
+  if (options.turnLimit) {
+    world.store.appendMessage(world.parent.id, 'system', [{ type: 'text', text: '[goal-continuing] step limit' }], {
+      key: `goal-turn-limit:${saved.id}:${saved.attempts}`
+    });
+  }
+  if (options.resume) markResume(world.store, saved.id);
+  return { ...world, goalId: saved.id };
+}
+
+test('read-only search stays in chat while write, send, research, or acceptance stays a goal [AC:bot-goal-review-continuation-guard#AC-3]', () => {
+  const chats = [
+    '帮我搜索 10 个出海品牌并列出来',
+    '帮我找一下 10 个印尼美妆品牌',
+    '查询一下最近的 GTM 线索并列出来',
+    '推荐几个适合入门的美妆品牌',
+    'search 10 beauty brands and list them'
+  ];
+  for (const text of chats) {
+    assert.equal(releaseSelfContainedBotWork({ kind: 'new_goal', text }).kind, 'chat', text);
+  }
+  const goals = [
+    '帮我搜索 10 个出海品牌并保存到文件',
+    '查询线索后发送到飞书',
+    '把检索结果导出',
+    '调研印尼美妆市场',
+    '搜索品牌，验收标准是列出 10 个可核验品牌',
+    '帮我搜索并修复登录超时',
+    '查找部署脚本然后部署到生产',
+    'find the brands and save them',
+    '帮我调研并列出竞品',
+    'deep research these brands and list them'
+  ];
+  for (const text of goals) {
+    assert.equal(releaseSelfContainedBotWork({ kind: 'new_goal', text }).kind, 'new_goal', text);
+  }
+});
+
+test('an answered direct goal with no progress does not spawn a background continuation [AC:bot-goal-review-continuation-guard#AC-3]', async (t) => {
+  for (const source of [true, false]) {
+    const world = await answeredDirect(t, { source });
+    const before = world.service.get('b', world.goalId);
+    assert.equal(before.status, 'queued', String(source));
+    assert.ok(before.noProgress > 0, String(source));
+    assert.equal(before.resumeRequested, false, String(source));
+    await tickBotGoals(world.host);
+    assert.deepEqual(world.runs, [], String(source));
+    assert.equal(continuations(world.store).length, 0, String(source));
+    const after = world.service.get('b', world.goalId);
+    assert.equal(after.status, 'queued', String(source));
+    assert.equal(after.attempts, 1, String(source));
+  }
+});
+
+test('progress, turn limit, explicit resume, and non-direct work still continue [AC:bot-goal-review-continuation-guard#AC-3]', async (t) => {
+  const cases = [
+    { advanced: true },
+    { turnLimit: true },
+    { resume: true },
+    { reply: '…' },
+    { strategy: 'subagent' },
+    { session: 'child' }
+  ];
+  for (const options of cases) {
+    const world = await answeredDirect(t, options);
+    await tickBotGoals(world.host);
+    const label = JSON.stringify(options);
+    assert.equal(world.runs.length, 1, label);
+    assert.equal(continuations(world.store).length, 1, label);
+    assert.equal(world.store.getSession(world.runs[0]).metadata.spawnSource, 'bot-goal-continuation', label);
+    assert.equal(world.service.get('b', world.goalId).attempts, 2, label);
+    assert.notEqual(world.runs[0], world.parent.id, label);
+  }
+
+  // A second direct attempt that produced no reply of its own must not inherit an earlier attempt's answer
+  const secondNoReply = await answeredDirect(t, { source: true, reply: '第一轮答复。' });
+  await delay(15);
+  const exec2 = secondNoReply.service.claim('b', secondNoReply.goalId, { strategy: 'direct' });
+  secondNoReply.service.updateExecution('b', exec2.id, { sessionId: secondNoReply.parent.id });
+  secondNoReply.service.report('b', exec2.id, { kind: 'progress', summary: 'second attempt interrupted before reply', advanced: false });
+  await tickBotGoals(secondNoReply.host);
+  assert.equal(secondNoReply.runs.length, 1, 'second unanswered attempt must still continue');
+});

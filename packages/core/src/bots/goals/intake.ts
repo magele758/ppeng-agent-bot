@@ -245,6 +245,9 @@ function hasImperativeWork(text: string): boolean {
 const deliveryWork = /完成结果(?:是|为)|验收(?:标准|条件)|交付物|(?:修复|修改|改成|实现|添加|开发|编写|部署|迁移|重构|写好|做完|提交|发布)|\b(?:fix|implement|build|deploy|migrate|refactor)\b/i;
 const isolatedHandoff = /拆成子任务|拆成并行|并行处理|分别交给|交给(?:规划|实现|验收|评估)|子代理/;
 const selfContainedWork = /分析|说明|解释|看看|看下|检查|查看|总结|梳理|对比|模拟面试|出题|评分|改进建议|\b(?:analy[sz]e|explain|inspect|summarize|interview|quiz)\b/i;
+const readOnlyLookupWork = /搜索|检索|查询|查一下|查下|查找|找一下|找下|筛选|推荐|盘点|列一下|列出|\b(?:search|lookup|look up|find|list|recommend)\b/i;
+const specialistExecutorWork = /调研|深度研究|浏览器|网页操作|电脑操作|桌面操作|\b(?:deep research|browser|computer use)\b/i;
+const externalActionWork = /保存|写入|删除|更新|升级|执行|运行|重启|发起|启动|创建|触发|回滚|安装|发送|发到|推送|导入|导出|登记|通信|委派|委托|修改|改为|更正|自动跟进|定时|监控|\b(?:save|write|delete|remove|update|upgrade|run|execute|restart|start|create|trigger|rollback|install|send|push|import|export|delegate|change|schedule|monitor)\b/i;
 
 /** Returning an existing deployment result is not a request to deploy again. */
 function isHistoricalResultQuery(text: string): boolean {
@@ -269,13 +272,22 @@ function isFactAcknowledgment(text: string): boolean {
     || /^(?:负责人|预算|期限|地点|代号|名称)(?:(?:为|是|改为|更正为)[\p{L}\d. _-]{1,40}|保持不变)$/u.test(clause));
 }
 
+/** Search, filter, recommend, or list work the current Bot can answer in this chat. */
+export function isReadOnlyLookupBotWork(text: string): boolean {
+  if (!readOnlyLookupWork.test(text)) return false;
+  if (hasStatedOutcome(text) || isolatedHandoff.test(text) || deliveryWork.test(text)) return false;
+  if (/设计方案|制定[\s\S]{0,12}规划|开发功能/.test(text)) return false;
+  if (specialistExecutorWork.test(text) || externalActionWork.test(text)) return false;
+  return true;
+}
+
 /** Analysis, explanation, or inspection the current Bot can finish in this chat. A stated delivery still stays a goal. */
 export function isSelfContainedBotWork(text: string): boolean {
   if (hasStatedOutcome(text) || isolatedHandoff.test(text)) return false;
   if (isHistoricalResultQuery(text)) return true;
   if (deliveryWork.test(text)) return false;
   if (/设计方案|制定[\s\S]{0,12}规划|开发功能/.test(text)) return false;
-  return selfContainedWork.test(text);
+  return selfContainedWork.test(text) || isReadOnlyLookupBotWork(text);
 }
 /** Asking, discussing, or checking memory without a stated deliverable. Shared room classification stays unchanged. */
 export function isUndirectedInquiry(text: string): boolean {

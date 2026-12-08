@@ -1,6 +1,6 @@
 id: bot-goal-review-continuation-guard
 title: Bot 目标轮内续跑防复读、跨话题隔离与只读检索免挂后台任务
-status: approved
+status: implemented
 notes: "assumedApproval: standing-order-2026-10-22"
 requirement: |
   怎么我这个mac上的Agent home里的，gtm-bot，行为怪怪的，问题都回答完了，好像还有任务在跑？而且内容好像还有重复，你好好分析下是否有异常，用herdr-flow
