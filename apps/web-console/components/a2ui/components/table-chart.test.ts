@@ -2444,9 +2444,18 @@ test('TodoEditable 与 ApprovalRequest 传递可读按钮 label，Table/Chart �
   assert.equal(1 in (splicedAndOobFold.get('spark')?.dataModel as unknown[]), true);
   assert.equal((splicedAndOobFold.get('spark')?.dataModel as unknown[]).length, 2);
 
-  // 6. Client boundClientFormState encodes unchanged scalar array items as $a2uiKeep so stale array edits keep newer server elements
+  // 6. Client boundClientFormState encodes unchanged scalar AND object array items as $a2uiKeep so stale array edits keep newer server elements (even when server replaced an object slot with a scalar!)
   const nestedPatch = draftMod.boundClientFormState({ items: [9, 2, 3] }, 8192, { items: [1, 2, 3] });
   assert.deepEqual(nestedPatch, { items: [9, { $a2uiKeep: 1 }, { $a2uiKeep: 1 }] });
+  const nestedObjToScalarPatch = draftMod.boundClientFormState(
+    { items: [9, { old: true }, 40] },
+    8192,
+    { items: [1, { old: true }, 40] }
+  );
+  assert.deepEqual(nestedObjToScalarPatch, { items: [9, { $a2uiKeep: 1 }, { $a2uiKeep: 1 }] });
+  assert.deepEqual(actionDisplayMod.overlayA2uiRecords({ items: [1, 20, 40] }, nestedObjToScalarPatch), {
+    items: [9, 20, 40]
+  });
   const rootPatchKeep = draftMod.boundClientFormState([9, 2, 3], 8192, [1, 2, 3]);
   assert.deepEqual(rootPatchKeep, { $a2uiArray: { length: 3, '0': 9 } });
 

@@ -1160,4 +1160,47 @@ test('WAL recovery across hide+replace tool-pruning before compaction, stale sen
       }),
     A2uiActionValidationError
   );
+
+  // 7. Table rendered inside a List template (children: { path: '/groups', componentId: 'grpTbl' }) with relative rowAction ({ name: { path: 'actionName' } }) is accepted by Core
+  const templateMeta = applyA2uiEnvelopesToSessionMetadata({}, [
+    create('tpl-list'),
+    {
+      version: 'v0.9',
+      updateComponents: {
+        surfaceId: 'tpl-list',
+        components: [
+          { id: 'root', component: 'List', children: { path: '/groups', componentId: 'grpTbl' } },
+          { id: 'grpTbl', component: 'Table', rowAction: { name: { path: 'actionName' } } }
+        ]
+      }
+    },
+    {
+      version: 'v0.9',
+      updateDataModel: {
+        surfaceId: 'tpl-list',
+        value: { groups: [{ actionName: 'row.open', rows: [{ a: 1 }] }, { actionName: 'row.inspect', rows: [] }] }
+      }
+    }
+  ]);
+  const acceptedTpl0 = validateAndBoundA2uiAction({
+    session: { id: sessionId, metadata: templateMeta },
+    messages: [],
+    body: { surfaceId: 'tpl-list', name: 'row.open', context: { rowIndex: 0 } }
+  });
+  assert.equal(acceptedTpl0.payload.name, 'row.open');
+  const acceptedTpl1 = validateAndBoundA2uiAction({
+    session: { id: sessionId, metadata: templateMeta },
+    messages: [],
+    body: { surfaceId: 'tpl-list', name: 'row.inspect', context: { rowIndex: 0 } }
+  });
+  assert.equal(acceptedTpl1.payload.name, 'row.inspect');
+  assert.throws(
+    () =>
+      validateAndBoundA2uiAction({
+        session: { id: sessionId, metadata: templateMeta },
+        messages: [],
+        body: { surfaceId: 'tpl-list', name: 'row.forbidden', context: { rowIndex: 0 } }
+      }),
+    A2uiActionValidationError
+  );
 });

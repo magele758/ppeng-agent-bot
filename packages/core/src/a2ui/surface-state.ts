@@ -310,9 +310,8 @@ function sameSerialized(a: unknown, b: unknown): boolean {
   }
 }
 
-function arrayPlaceholder(item: unknown): unknown {
-  if (isKeepMarker(item) || isSparseArrayPatch(item)) return KEEP_MARKER;
-  return isObject(item) ? {} : KEEP_MARKER;
+function arrayPlaceholder(_item: unknown): unknown {
+  return KEEP_MARKER;
 }
 
 function diffValueAgainstBase(
@@ -973,22 +972,87 @@ function resolveServerPointer(model: unknown, pointer: string): unknown {
   return cur;
 }
 
-function resolveServerDynamic(value: unknown, model: unknown): unknown {
+function resolveServerScopedPath(path: string, scopePrefix = ''): string {
+  if (path.startsWith('/')) return path;
+  return scopePrefix ? `${scopePrefix}/${path}` : `/${path}`;
+}
+
+function resolveServerDynamic(value: unknown, model: unknown, scopePrefix = ''): unknown {
   if (isObject(value) && typeof value.path === 'string' && Object.keys(value).length === 1) {
-    return resolveServerPointer(model, value.path);
+    return resolveServerPointer(model, resolveServerScopedPath(value.path, scopePrefix));
   }
   return value;
 }
 
-function declaresAction(component: A2uiComponent, name: string, dataModel: JsonModel): boolean {
-  const rawAction = resolveServerDynamic(component.action, dataModel);
-  const event = objectOrEmpty(resolveServerDynamic(objectOrEmpty(rawAction).event, dataModel));
-  const eventName = resolveServerDynamic(event.name, dataModel);
-  const rawRowAction = resolveServerDynamic(component.rowAction, dataModel);
-  const rowAction = isObject(rawRowAction) ? resolveServerDynamic(rawRowAction.name, dataModel) : rawRowAction;
+function declaresAction(component: A2uiComponent, name: string, dataModel: JsonModel, scopePrefix = ''): boolean {
+  const rawAction = resolveServerDynamic(component.action, dataModel, scopePrefix);
+  const event = objectOrEmpty(resolveServerDynamic(objectOrEmpty(rawAction).event, dataModel, scopePrefix));
+  const eventName = resolveServerDynamic(event.name, dataModel, scopePrefix);
+  const rawRowAction = resolveServerDynamic(component.rowAction, dataModel, scopePrefix);
+  const rowAction = isObject(rawRowAction)
+    ? resolveServerDynamic(rawRowAction.name, dataModel, scopePrefix)
+    : rawRowAction;
   if (eventName === name || rowAction === name) return true;
   if (component.component === 'ApprovalRequest') return name === 'approval.approve' || name === 'approval.deny';
   return component.component === 'TodoEditable' && name === 'todo.save';
+}
+
+function enqueueTemplateScopes(
+  queue: Array<{ id: string; scope: string; depth: number }>,
+  visited: Set<string>,
+  children: unknown,
+  dataModel: JsonModel,
+  scopePrefix: string,
+  nextDepth: number
+): void {
+  if (Array.isArray(children)) {
+    for (const cid of children) {
+      if (typeof cid === 'string' && !visited.has(`${cid}@${scopePrefix}`)) {
+        queue.push({ id: cid, scope: scopePrefix, depth: nextDepth });
+      }
+    }
+    return;
+  }
+  if (!isObject(children) || typeof children.path !== 'string' || typeof children.componentId !== 'string') return;
+  const base = resolveServerScopedPath(children.path, scopePrefix);
+  const arr = resolveServerPointer(dataModel, base);
+  if (!Array.isArray(arr)) return;
+  const prefix = base === '/' ? '' : base;
+  const limit = Math.min(arr.length, 256);
+  for (let i = 0; i < limit; i += 1) {
+    const childScope = `${prefix}/${i}`;
+    if (!visited.has(`${children.componentId}@${childScope}`)) {
+      queue.push({ id: children.componentId, scope: childScope, depth: nextDepth });
+    }
+  }
+}
+
+function surfaceDeclaresAction(
+  componentsMap: Record<string, A2uiComponent>,
+  dataModel: JsonModel,
+  name: string
+): boolean {
+  const queue: Array<{ id: string; scope: string; depth: number }> = [];
+  const visited = new Set<string>();
+  if (componentsMap.root) queue.push({ id: 'root', scope: '', depth: 0 });
+  for (const id of Object.keys(componentsMap)) {
+    if (id !== 'root') queue.push({ id, scope: '', depth: 0 });
+  }
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    const visitKey = `${current.id}@${current.scope}`;
+    if (visited.has(visitKey)) continue;
+    visited.add(visitKey);
+    const comp = componentsMap[current.id];
+    if (!comp) continue;
+    if (declaresAction(comp, name, dataModel, current.scope)) return true;
+    if (current.depth >= 24) continue;
+    if (typeof comp.child === 'string' && !visited.has(`${comp.child}@${current.scope}`)) {
+      queue.push({ id: comp.child, scope: current.scope, depth: current.depth + 1 });
+    }
+    enqueueTemplateScopes(queue, visited, comp.children, dataModel, current.scope, current.depth + 1);
+  }
+  return false;
 }
 
 type Measure = (text: string) => number;
@@ -1163,9 +1227,9 @@ function assertActionSurfaceTarget(
   if (actionGen !== (stored.generation ?? 0)) {
     throw new A2uiActionValidationError('surface generation is stale');
   }
-  const components = Object.values(foldedSurface?.components ?? {});
+  const componentsMap = foldedSurface?.components ?? {};
   const currentModel = foldedSurface?.dataModel ?? {};
-  if (!components.some(component => declaresAction(component, name, currentModel))) {
+  if (!surfaceDeclaresAction(componentsMap, currentModel, name)) {
     throw new A2uiActionValidationError('action is not declared on this surface');
   }
 }

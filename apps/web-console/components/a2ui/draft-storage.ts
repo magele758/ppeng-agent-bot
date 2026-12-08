@@ -313,9 +313,8 @@ function isSpecialPatchMarker(item: unknown): boolean {
   return isKeepCell(item) || isSparseDraftArray(item);
 }
 
-function placeholderFor(item: unknown): unknown {
-  if (isSpecialPatchMarker(item)) return KEEP_CELL;
-  return isRecord(item) ? {} : KEEP_CELL;
+function placeholderFor(_item: unknown): unknown {
+  return KEEP_CELL;
 }
 
 function diffArrayItem(base: unknown[], item: unknown, idx: number): { changed: boolean; value: unknown } {

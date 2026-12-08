@@ -16,7 +16,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useI18n } from '@/lib/i18n';
-import { evalDynamic, evalDynamicString, setAtPointer, type BindingScope } from './bindings';
+import { evalDynamic, evalDynamicString, resolveScopedPath, setAtPointer, type BindingScope } from './bindings';
 import { findRenderer, type RenderProps } from './registry';
 import './register-catalogs';
 import {
@@ -1552,6 +1552,11 @@ export function A2uiSurface({ state, sessionId, serverDraft }: SurfaceProps) {
   );
 }
 
+function childTemplatePath(path: string, scope: BindingScope, index: number): string {
+  const base = resolveScopedPath(path, scope);
+  return base === '/' ? `/${index}` : `${base}/${index}`;
+}
+
 interface RenderNodeProps {
   component: A2uiComponent;
   state: SurfaceState;
@@ -1596,7 +1601,7 @@ function RenderNode({ component, state, dataModel, scope, setAt, dispatchAction 
       if (!Array.isArray(arr) || !tpl) return null;
       return arr.map((_, i) => {
         const childScope: BindingScope = {
-          templatePath: path.startsWith('/') ? `${path}/${i}` : `/${path}/${i}`,
+          templatePath: childTemplatePath(path, scope, i),
           templateIndex: i
         };
         return (
