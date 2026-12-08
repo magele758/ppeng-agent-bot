@@ -80,6 +80,8 @@ export interface SkillSpec {
   /** Alternate names accepted by load_skill and considered during routing. */
   aliases?: string[];
   triggerWords?: string[];
+  /** Optional Turn-0 observable tool names required for this skill to be eligible in routing. */
+  requiresTools?: string[];
   /** Optional capability-boundary Manifest (tools/paths/network/secrets). */
   manifest?: SkillManifest;
   /**

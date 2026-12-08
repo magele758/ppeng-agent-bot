@@ -79,6 +79,8 @@ export interface SkillRoutingOptions {
   useFusion?: boolean;
   /** Pre-existing relationship cache (will be rebuilt if stale). */
   relationshipCache?: SkillRelationshipCache | null;
+  /** Optional Turn-0 visible tool names; skills with requiresTools missing from this set are filtered out. */
+  visibleTools?: Iterable<string>;
 }
 
 /**
@@ -111,7 +113,7 @@ export interface ToolAwareRoutingOptions {
 export function buildSkillRouting(
   userText: string,
   allSkills: SkillSpec[],
-  options: { mode: SkillRoutingMode; topK: number }
+  options: { mode: SkillRoutingMode; topK: number; visibleTools?: Iterable<string> }
 ): SkillRoutingResult {
   const { mode, topK } = options;
 
