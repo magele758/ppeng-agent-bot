@@ -1,16 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SwarmExecutor } from '../dist/swarm/executor.js';
 import { SwarmStore } from '../dist/swarm/store.js';
 import { SqliteStateStore } from '../dist/storage.js';
 import { createSwarmId, nowIso } from '../dist/swarm/store.js';
 
-test('SwarmExecutor: startRun seeds tasks and tick claims pipeline task', async () => {
-  const stateDir = mkdtempSync(join(tmpdir(), 'swarm-exec-'));
+test('SwarmExecutor: startRun seeds tasks and tick claims pipeline task', async (t) => {
+  const stateDir = createTempDir(t, 'swarm-exec-');
   const sqlite = new SqliteStateStore(join(stateDir, 'state.db'));
+  t.after(() => { if (sqlite.db.isOpen) sqlite.db.close(); });
   const store = new SwarmStore(sqlite.db);
   const sessions = [];
   const messages = new Map();
@@ -65,9 +65,10 @@ test('SwarmExecutor: startRun seeds tasks and tick claims pipeline task', async 
   sqlite.db.close();
 });
 
-test('SwarmExecutor: idle teammate without output does not mark task done', async () => {
-  const stateDir = mkdtempSync(join(tmpdir(), 'swarm-idle-'));
+test('SwarmExecutor: idle teammate without output does not mark task done', async (t) => {
+  const stateDir = createTempDir(t, 'swarm-idle-');
   const sqlite = new SqliteStateStore(join(stateDir, 'state.db'));
+  t.after(() => { if (sqlite.db.isOpen) sqlite.db.close(); });
   const store = new SwarmStore(sqlite.db);
   const sessions = [];
 
@@ -117,9 +118,10 @@ test('SwarmExecutor: idle teammate without output does not mark task done', asyn
   sqlite.db.close();
 });
 
-test('SwarmExecutor: an unfinished idle teammate keeps its maxTeammates slot', async () => {
-  const stateDir = mkdtempSync(join(tmpdir(), 'swarm-quota-'));
+test('SwarmExecutor: an unfinished idle teammate keeps its maxTeammates slot', async (t) => {
+  const stateDir = createTempDir(t, 'swarm-quota-');
   const sqlite = new SqliteStateStore(join(stateDir, 'state.db'));
+  t.after(() => { if (sqlite.db.isOpen) sqlite.db.close(); });
   const store = new SwarmStore(sqlite.db);
   const sessions = [];
   const runId = createSwarmId('srun');

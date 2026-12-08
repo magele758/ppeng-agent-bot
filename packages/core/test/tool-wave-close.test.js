@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { RawAgentRuntime } from '../dist/runtime.js';
 import { createMemorySurfaceStore } from '../dist/session/surface-store.js';
 import {
@@ -33,10 +33,12 @@ class ScriptedAdapter {
   }
 }
 
-function runtimeWithAdapter(adapter) {
-  const repoRoot = mkdtempSync(join(tmpdir(), 'raw-agent-repo-'));
-  const stateDir = mkdtempSync(join(tmpdir(), 'raw-agent-state-'));
-  return new RawAgentRuntime({ repoRoot, stateDir, modelAdapter: adapter });
+function runtimeWithAdapter(t, adapter) {
+  const repoRoot = createTempDir(t, 'raw-agent-repo-');
+  const stateDir = createTempDir(t, 'raw-agent-state-');
+  const runtime = new RawAgentRuntime({ repoRoot, stateDir, modelAdapter: adapter });
+  t.after(() => runtime.destroy());
+  return runtime;
 }
 
 test('closeOpenToolWave synthesizes results so unmatchedToolCallIds is empty', () => {
@@ -60,14 +62,14 @@ test('closeOpenToolWave synthesizes results so unmatchedToolCallIds is empty', (
   void TOOL_WAVE_INTERRUPTED_CONTENT;
 });
 
-test('abort() closes an open tool wave on the runtime store', async () => {
+test('abort() closes an open tool wave on the runtime store', async (t) => {
   const adapter = new ScriptedAdapter(() => ({
     stopReason: 'tool_use',
     assistantParts: [
       { type: 'tool_call', toolCallId: 'abort1', name: 'read_file', input: { path: 'package.json' } }
     ]
   }));
-  const runtime = runtimeWithAdapter(adapter);
+  const runtime = runtimeWithAdapter(t, adapter);
   const session = runtime.createChatSession({ title: 'abort-wave', message: 'read' });
   const loop = runtime.createAgentLoop(session.id);
   assert.equal((await loop.step()).type, 'turn_prepared');
@@ -175,7 +177,7 @@ test('drain tool_launch: claims input without skipping tools [AC:steer-tool-cont
   void TOOL_WAVE_SKIPPED_STEER_CONTENT;
 });
 
-test('runtime: both drain settings preserve parallel tools after ordinary steer [AC:steer-tool-continuity#AC-2]', async () => {
+test('runtime: both drain settings preserve parallel tools after ordinary steer [AC:steer-tool-continuity#AC-2]', async (t) => {
   const makeAdapter = () =>
     new ScriptedAdapter((input) => {
       const results = input.messages
@@ -193,7 +195,7 @@ test('runtime: both drain settings preserve parallel tools after ordinary steer 
       return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'done' }] };
     });
 
-  const runtimeDefault = runtimeWithAdapter(makeAdapter());
+  const runtimeDefault = runtimeWithAdapter(t, makeAdapter());
   writeFileSync(join(runtimeDefault.repoRoot, 'a.txt'), 'A');
   writeFileSync(join(runtimeDefault.repoRoot, 'b.txt'), 'B');
   const s1 = runtimeDefault.createChatSession({ title: 'par-default', message: 'read both' });
@@ -207,7 +209,7 @@ test('runtime: both drain settings preserve parallel tools after ordinary steer 
   assert.ok(defaultResults.some((p) => /B/.test(p.content)));
 
   const adapterLaunch = makeAdapter();
-  const runtimeLaunch = runtimeWithAdapter(adapterLaunch);
+  const runtimeLaunch = runtimeWithAdapter(t, adapterLaunch);
   writeFileSync(join(runtimeLaunch.repoRoot, 'a.txt'), 'A');
   writeFileSync(join(runtimeLaunch.repoRoot, 'b.txt'), 'B');
   const s2 = runtimeLaunch.createChatSession({

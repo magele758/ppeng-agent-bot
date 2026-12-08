@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SqliteStateStore } from '../dist/storage.js';
 import { BotGoalService } from '../dist/bots/goals/service.js';
 import { prepareGoalIntake, readGoalAttachments, reviewDirectGoalBeforeEnd } from '../dist/bots/goals/runtime-host.js';
@@ -13,9 +12,9 @@ const BOT = 'b';
 const ANTI_REPEAT = 'Do not repeat lists, tables, or sections already delivered in earlier replies unless correcting an error in them; output only the newly completed missing work, missing evidence, or a concise blocker statement.';
 
 function openChat(t, judge) {
-  const dir = mkdtempSync(join(tmpdir(), 'goal-guard-'));
+  const dir = createTempDir(t, 'goal-guard-');
   const store = new SqliteStateStore(join(dir, 'state.db'));
-  t.after(() => { store.db.close(); rmSync(dir, { recursive: true, force: true }); });
+  t.after(() => { store.db.close(); });
   const session = store.createSession({ title: 'Bot', mode: 'chat', agentId: 'general', metadata: { botId: BOT, canonicalBotChat: true } });
   const service = new BotGoalService(store, Date.now, session.id);
   const traces = [];

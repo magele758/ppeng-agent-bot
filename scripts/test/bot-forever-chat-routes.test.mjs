@@ -1,15 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { ANONYMOUS_AUTH, RawAgentRuntime } from '@ppeng/agent-core';
 import { sessionsRoutes } from '../../apps/daemon/dist/routes/sessions.js';
+import { createTempDir } from './helpers/create-temp-dir.mjs';
 
-function makeRuntime() {
-  return new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'bfc-route-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'bfc-route-state-')),
+function makeRuntime(t) {
+  const runtime = new RawAgentRuntime({
+    repoRoot: createTempDir(t, 'bfc-route-repo-'),
+    stateDir: createTempDir(t, 'bfc-route-state-'),
     modelAdapter: {
       name: 'stub',
       calls: 0,
@@ -22,6 +20,8 @@ function makeRuntime() {
       }
     }
   });
+  t.after(() => runtime.destroy());
+  return runtime;
 }
 
 async function call(runtime, method, pattern, params, body) {
@@ -61,8 +61,8 @@ function seedTurns(store, sessionId) {
   store.appendMessage(sessionId, 'assistant', [{ type: 'text', text: 'answer-1' }]);
 }
 
-test('Lab 向 Bot 固定对话发送 /new 不新开会话 [AC:bot-forever-chat#AC-1] [AC:bot-forever-chat#AC-4]', async () => {
-  const rt = makeRuntime();
+test('Lab 向 Bot 固定对话发送 /new 不新开会话 [AC:bot-forever-chat#AC-1] [AC:bot-forever-chat#AC-4]', async (t) => {
+  const rt = makeRuntime(t);
   const bot = rt.createBot({ name: 'LabBot' });
   const sid = bot.canonicalSessionId;
   seedTurns(rt.store, sid);
@@ -88,8 +88,8 @@ test('Lab 向 Bot 固定对话发送 /new 不新开会话 [AC:bot-forever-chat#A
   assert.match(rt.getSession(sid).summary ?? '', /COMPACTED-SUMMARY/);
 });
 
-test('未选中 Bot 时 /new 不会压缩 Bot 对话 [AC:bot-forever-chat#AC-6]', async () => {
-  const rt = makeRuntime();
+test('未选中 Bot 时 /new 不会压缩 Bot 对话 [AC:bot-forever-chat#AC-6]', async (t) => {
+  const rt = makeRuntime(t);
   const bot = rt.createBot({ name: 'Other' });
   seedTurns(rt.store, bot.canonicalSessionId);
   const plain = rt.createChatSession({ title: 'plain', message: 'hello', background: false });
@@ -101,8 +101,8 @@ test('未选中 Bot 时 /new 不会压缩 Bot 对话 [AC:bot-forever-chat#AC-6]'
   assert.ok(rt.getSessionMessages(plain.id).some((message) => message.role === 'user' && JSON.stringify(message.parts).includes('/new')));
 });
 
-test('创建会话时 /new 压缩 Bot 固定对话，普通消息写入同一会话 [AC:bot-forever-chat#AC-1]', async () => {
-  const rt = makeRuntime();
+test('创建会话时 /new 压缩 Bot 固定对话，普通消息写入同一会话 [AC:bot-forever-chat#AC-1]', async (t) => {
+  const rt = makeRuntime(t);
   const bot = rt.createBot({ name: 'Open' });
   seedTurns(rt.store, bot.canonicalSessionId);
   const before = rt.listSessions().map((session) => session.id).sort();
@@ -165,8 +165,8 @@ async function callStream(runtime, body) {
   return { status: sse.response.statusCode, chunks: sse.chunks, body: sse.chunks.join('') };
 }
 
-test('流式入口上的 Bot 命令不新开会话，缺正文会拒绝 [AC:bot-forever-chat#AC-2] [AC:bot-forever-chat#AC-3]', async () => {
-  const rt = makeRuntime();
+test('流式入口上的 Bot 命令不新开会话，缺正文会拒绝 [AC:bot-forever-chat#AC-2] [AC:bot-forever-chat#AC-3]', async (t) => {
+  const rt = makeRuntime(t);
   const bot = rt.createBot({ name: 'Stream' });
   const plain = rt.createChatSession({ title: 'plain', message: 'seed', background: false });
   const before = rt.listSessions().length;

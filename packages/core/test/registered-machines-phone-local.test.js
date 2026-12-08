@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, chmodSync } from 'node:fs';
+import { writeFileSync, readFileSync, mkdirSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+
 import { SqliteStateStore } from '../dist/storage.js';
 import {
   createRegisteredMachinePort,
@@ -16,13 +16,16 @@ import {
 } from '../dist/registered-machines/index.js';
 import { createBuiltinTools } from '../dist/tools/builtin-tools.js';
 import { FactoryService } from '../dist/factory/service.js';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
-function fixture() {
-  const dir = mkdtempSync(join(tmpdir(), 'rm-phone-'));
+function fixture(t) {
+  let store;
+  t.after(() => { try { store?.db.close(); } catch { /* already closed */ } });
+  const dir = createTempDir(t, 'rm-phone-');
   const remote = join(dir, 'remote');
   mkdirSync(remote);
   writeFileSync(join(remote, 'note.txt'), 'line1\nline2\nline3\n');
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+  store = new SqliteStateStore(join(dir, 'state.db'));
   const principal = { userId: 'owner' };
   const hub = createDeviceLocalHub();
   const desktop = createDesktopAgentHub();
@@ -72,8 +75,8 @@ function rooms() {
   };
 }
 
-test('phone kind lists deviceLocalTools and read uses device-local hub, not ssh [AC:registered-machine-phone-local#AC-1]', async () => {
-  const f = fixture();
+test('phone kind lists deviceLocalTools and read uses device-local hub, not ssh [AC:registered-machine-phone-local#AC-1]', async (t) => {
+  const f = fixture(t);
   const calls = [];
   const backend = createDeviceLocalBackend({ hub: f.hub });
   const port = createRegisteredMachinePort(f.store, backend);
@@ -112,8 +115,8 @@ test('phone kind lists deviceLocalTools and read uses device-local hub, not ssh 
   assert.equal(calls[0].op, 'read');
 });
 
-test('phone default slice refuses shell/copy and sensitive paths; detach fails closed [AC:registered-machine-phone-local#AC-2]', async () => {
-  const f = fixture();
+test('phone default slice refuses shell/copy and sensitive paths; detach fails closed [AC:registered-machine-phone-local#AC-2]', async (t) => {
+  const f = fixture(t);
   const calls = [];
   const port = createRegisteredMachinePort(f.store, createDeviceLocalBackend({ hub: f.hub }));
   port.register(f.principal, {
@@ -152,8 +155,8 @@ test('phone default slice refuses shell/copy and sensitive paths; detach fails c
   assert.match(after.content, /machine_disconnected/);
 });
 
-test('composite prefers phone device-local over SSH and never touches Factory [AC:registered-machine-phone-local#AC-3]', async () => {
-  const f = fixture();
+test('composite prefers phone device-local over SSH and never touches Factory [AC:registered-machine-phone-local#AC-3]', async (t) => {
+  const f = fixture(t);
   const calls = [];
   const sshLog = join(f.dir, 'ssh.log');
   const sshBin = join(f.dir, 'ssh');
@@ -218,8 +221,8 @@ exit 255
   assert.deepEqual(factory.settings(f.principal).machines, []);
 });
 
-test('opt-in shell still requires device_shell available and does not spawn ssh [AC:registered-machine-phone-local#AC-4]', async () => {
-  const f = fixture();
+test('opt-in shell still requires device_shell available and does not spawn ssh [AC:registered-machine-phone-local#AC-4]', async (t) => {
+  const f = fixture(t);
   const calls = [];
   const sshLog = join(f.dir, 'ssh.log');
   const sshBin = join(f.dir, 'ssh');
@@ -289,8 +292,8 @@ function phoneMachine(id = 'pixel', extra = {}) {
   return { machineId: id, label: 'Pixel', kind: 'phone', connected: true, ...extra };
 }
 
-test('device-local HTTP/SSE read completes from reply; default shell/copy stay readonly; close fails in-flight [AC:registered-machine-phone-local#AC-5]', async () => {
-  const f = fixture();
+test('device-local HTTP/SSE read completes from reply; default shell/copy stay readonly; close fails in-flight [AC:registered-machine-phone-local#AC-5]', async (t) => {
+  const f = fixture(t);
   const sshLog = join(f.dir, 'ssh.log');
   const sshBin = join(f.dir, 'ssh');
   writeFileSync(sshBin, `#!/bin/sh\nprintf 'SSH_CALLED\\n' >> "${sshLog}"\nexit 255\n`);
@@ -382,8 +385,8 @@ test('device-local HTTP/SSE read completes from reply; default shell/copy stay r
   session.close();
 });
 
-test('device-local HTTP/SSE gates unavailable tools, then delivers opted-in shell/copy, and refuses sensitive paths [AC:registered-machine-phone-local#AC-6]', async () => {
-  const f = fixture();
+test('device-local HTTP/SSE gates unavailable tools, then delivers opted-in shell/copy, and refuses sensitive paths [AC:registered-machine-phone-local#AC-6]', async (t) => {
+  const f = fixture(t);
   const sshLog = join(f.dir, 'ssh.log');
   const sshBin = join(f.dir, 'ssh');
   writeFileSync(sshBin, `#!/bin/sh\nprintf 'SSH_CALLED\\n' >> "${sshLog}"\nexit 255\n`);

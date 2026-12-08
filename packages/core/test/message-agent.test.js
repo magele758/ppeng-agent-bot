@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+
 import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import { RawAgentRuntime } from '../dist/runtime.js';
@@ -20,14 +19,17 @@ import {
   wantsWake
 } from '../dist/tools/message-agent.js';
 import { startIdleSessionRun } from '../dist/runtime/scheduler-host.js';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
-function tempStore() {
-  const dir = mkdtempSync(join(tmpdir(), 'message-agent-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+function tempStore(t) {
+  let store;
+  t.after(() => { try { store?.db.close(); } catch { /* already closed */ } });
+  const dir = createTempDir(t, 'message-agent-');
+  store = new SqliteStateStore(join(dir, 'state.db'));
   return { dir, store };
 }
 
-test('room retrieval extends session allowlists while agent restrictions remain authoritative [AC:bot-room-recall#AC-2] [AC:bot-room-recall#AC-3]', () => {
+test('room retrieval extends session allowlists while agent restrictions remain authoritative [AC:bot-room-recall#AC-2] [AC:bot-room-recall#AC-3]', (t) => {
   const retrieval = ['room_history_search', 'room_history_read', 'room_material_list', 'room_material_read'];
   const tools = ['read_file', 'bash', ...retrieval].map(name => ({ name, description: name, inputSchema: {}, approvalMode: 'never', sideEffectLevel: 'none', execute: async () => ({ ok: true, content: '' }) }));
   const agent = { id: 'general', name: 'General', role: 'assistant', instructions: '', capabilities: [] };
@@ -114,8 +116,8 @@ async function failure(promise) {
   return payload;
 }
 
-test('non-bot and subagent sessions do not see message_agent', () => {
-  const { store } = tempStore();
+test('non-bot and subagent sessions do not see message_agent', (t) => {
+  const { store } = tempStore(t);
   const bot = createBot(facadeHost(store), { name: 'Alpha' });
   const canonical = store.getSession(bot.canonicalSessionId);
   const plain = store.createSession({
@@ -175,8 +177,8 @@ test('non-bot and subagent sessions do not see message_agent', () => {
   store.db.close();
 });
 
-test('canonical bot delivers to a roster peer and starts a run [AC:bots#AC-2]', async () => {
-  const { dir, store } = tempStore();
+test('canonical bot delivers to a roster peer and starts a run [AC:bots#AC-2]', async (t) => {
+  const { dir, store } = tempStore(t);
   const host = facadeHost(store);
   const alpha = createBot(host, { name: 'Alpha' });
   const beta = createBot(host, { name: 'Beta' });
@@ -201,8 +203,8 @@ test('canonical bot delivers to a roster peer and starts a run [AC:bots#AC-2]', 
   store.db.close();
 });
 
-test('message_agent can target a roster id and a same-user canonical session', async () => {
-  const { dir, store } = tempStore();
+test('message_agent can target a roster id and a same-user canonical session', async (t) => {
+  const { dir, store } = tempStore(t);
   const host = facadeHost(store);
   const alpha = createBot(host, { name: 'Alpha' });
   const beta = createBot(host, { name: 'Beta' });
@@ -230,8 +232,8 @@ test('message_agent can target a roster id and a same-user canonical session', a
   store.db.close();
 });
 
-test('sending to yourself fails and writes nothing [AC:bots#AC-2]', async () => {
-  const { dir, store } = tempStore();
+test('sending to yourself fails and writes nothing [AC:bots#AC-2]', async (t) => {
+  const { dir, store } = tempStore(t);
   const host = facadeHost(store);
   const alpha = createBot(host, { name: 'Alpha' });
   createBot(host, { name: 'Beta' });
@@ -250,8 +252,8 @@ test('sending to yourself fails and writes nothing [AC:bots#AC-2]', async () => 
   store.db.close();
 });
 
-test('relayHop >= 3 is rejected before write', async () => {
-  const { dir, store } = tempStore();
+test('relayHop >= 3 is rejected before write', async (t) => {
+  const { dir, store } = tempStore(t);
   const host = facadeHost(store);
   const alpha = createBot(host, { name: 'Alpha' });
   const beta = createBot(host, { name: 'Beta' });
@@ -272,8 +274,8 @@ test('relayHop >= 3 is rejected before write', async () => {
   store.db.close();
 });
 
-test('running target durably accepts without parallel run [AC:bot-reliable-messaging#AC-1]', async () => {
-  const { dir, store } = tempStore();
+test('running target durably accepts without parallel run [AC:bot-reliable-messaging#AC-1]', async (t) => {
+  const { dir, store } = tempStore(t);
   const host = facadeHost(store);
   const alpha = createBot(host, { name: 'Alpha' });
   const beta = createBot(host, { name: 'Beta' });
@@ -293,8 +295,8 @@ test('running target durably accepts without parallel run [AC:bot-reliable-messa
   store.db.close();
 });
 
-test('calling message_agent outside a canonical bot chat is rejected', async () => {
-  const { dir, store } = tempStore();
+test('calling message_agent outside a canonical bot chat is rejected', async (t) => {
+  const { dir, store } = tempStore(t);
   const host = facadeHost(store);
   const alpha = createBot(host, { name: 'Alpha' });
   const beta = createBot(host, { name: 'Beta' });
@@ -316,8 +318,8 @@ test('calling message_agent outside a canonical bot chat is rejected', async () 
   store.db.close();
 });
 
-test('unknown target returns a short roster and did_you_mean', async () => {
-  const { dir, store } = tempStore();
+test('unknown target returns a short roster and did_you_mean', async (t) => {
+  const { dir, store } = tempStore(t);
   const host = facadeHost(store);
   const alpha = createBot(host, { name: 'Alpha' });
   createBot(host, { name: 'Researcher' });
@@ -335,8 +337,8 @@ test('unknown target returns a short roster and did_you_mean', async () => {
   store.db.close();
 });
 
-test('silence tokens are stored without starting a run', async () => {
-  const { dir, store } = tempStore();
+test('silence tokens are stored without starting a run', async (t) => {
+  const { dir, store } = tempStore(t);
   const host = facadeHost(store);
   const alpha = createBot(host, { name: 'Alpha' });
   const beta = createBot(host, { name: 'Beta' });
@@ -351,8 +353,8 @@ test('silence tokens are stored without starting a run', async () => {
   store.db.close();
 });
 
-test('background idle target is started by reliable work runner', async () => {
-  const { dir, store } = tempStore();
+test('background idle target is started by reliable work runner', async (t) => {
+  const { dir, store } = tempStore(t);
   const host = facadeHost(store);
   const alpha = createBot(host, { name: 'Alpha' });
   const beta = createBot(host, { name: 'Beta' });
@@ -368,8 +370,8 @@ test('background idle target is started by reliable work runner', async () => {
   store.db.close();
 });
 
-test('overlong messages are rejected', async () => {
-  const { dir, store } = tempStore();
+test('overlong messages are rejected', async (t) => {
+  const { dir, store } = tempStore(t);
   const host = facadeHost(store);
   const alpha = createBot(host, { name: 'Alpha' });
   const beta = createBot(host, { name: 'Beta' });
@@ -383,8 +385,8 @@ test('overlong messages are rejected', async () => {
   store.db.close();
 });
 
-test('hop resets once any later user message lands (no permanent lockout)', async () => {
-  const { dir, store } = tempStore();
+test('hop resets once any later user message lands (no permanent lockout)', async (t) => {
+  const { dir, store } = tempStore(t);
   const host = facadeHost(store);
   const alpha = createBot(host, { name: 'Alpha' });
   const beta = createBot(host, { name: 'Beta' });
@@ -402,8 +404,8 @@ test('hop resets once any later user message lands (no permanent lockout)', asyn
   store.db.close();
 });
 
-test('a stale hop on the target never blocks inbound delivery and is overwritten', async () => {
-  const { dir, store } = tempStore();
+test('a stale hop on the target never blocks inbound delivery and is overwritten', async (t) => {
+  const { dir, store } = tempStore(t);
   const host = facadeHost(store);
   const alpha = createBot(host, { name: 'Alpha' });
   const beta = createBot(host, { name: 'Beta' });
@@ -417,8 +419,8 @@ test('a stale hop on the target never blocks inbound delivery and is overwritten
   store.db.close();
 });
 
-test('hop accumulates across a relay chain and stops at the limit', async () => {
-  const { dir, store } = tempStore();
+test('hop accumulates across a relay chain and stops at the limit', async (t) => {
+  const { dir, store } = tempStore(t);
   const host = facadeHost(store);
   const bots = ['A', 'B', 'C', 'D', 'E'].map((name) => createBot(host, { name }));
   const { tool, runs } = harness(store);
@@ -436,7 +438,7 @@ test('hop accumulates across a relay chain and stops at the limit', async () => 
   store.db.close();
 });
 
-test('isSilenceToken only matches whole-body silence tokens; FYI wording is not special', () => {
+test('isSilenceToken only matches whole-body silence tokens; FYI wording is not special', (t) => {
   assert.equal(isSilenceToken('  no reply '), true);
   assert.equal(isSilenceToken('[SILENT]'), true);
   assert.equal(isSilenceToken('NO_REPLY'), true);
@@ -445,8 +447,8 @@ test('isSilenceToken only matches whole-body silence tokens; FYI wording is not 
   assert.equal(isSilenceToken('SILENT deploy needed'), false);
 });
 
-test('wake defaults to true: plain delegation wakes the target and the result says so', async () => {
-  const { dir, store } = tempStore();
+test('wake defaults to true: plain delegation wakes the target and the result says so', async (t) => {
+  const { dir, store } = tempStore(t);
   const host = facadeHost(store);
   const alpha = createBot(host, { name: 'Alpha' });
   const beta = createBot(host, { name: 'Beta' });
@@ -465,8 +467,8 @@ test('wake defaults to true: plain delegation wakes the target and the result sa
   store.db.close();
 });
 
-test('FYI-prefixed message that carries a task still wakes by default (no text heuristic)', async () => {
-  const { dir, store } = tempStore();
+test('FYI-prefixed message that carries a task still wakes by default (no text heuristic)', async (t) => {
+  const { dir, store } = tempStore(t);
   const host = facadeHost(store);
   const alpha = createBot(host, { name: 'Alpha' });
   const beta = createBot(host, { name: 'Beta' });
@@ -482,8 +484,8 @@ test('FYI-prefixed message that carries a task still wakes by default (no text h
   store.db.close();
 });
 
-test('wake:false stores the message without waking, whatever the wording', async () => {
-  const { dir, store } = tempStore();
+test('wake:false stores the message without waking, whatever the wording', async (t) => {
+  const { dir, store } = tempStore(t);
   const host = facadeHost(store);
   const alpha = createBot(host, { name: 'Alpha' });
   const beta = createBot(host, { name: 'Beta' });
@@ -512,8 +514,8 @@ test('wake:false stores the message without waking, whatever the wording', async
   store.db.close();
 });
 
-test('wake:false does not touch a failed target status', async () => {
-  const { dir, store } = tempStore();
+test('wake:false does not touch a failed target status', async (t) => {
+  const { dir, store } = tempStore(t);
   const host = facadeHost(store);
   const alpha = createBot(host, { name: 'Alpha' });
   const beta = createBot(host, { name: 'Beta' });
@@ -530,8 +532,8 @@ test('wake:false does not touch a failed target status', async () => {
 });
 
 for (const status of ['failed', 'completed']) {
-  test(`target in ${status} is delivered to, restarted and woken`, async () => {
-    const { dir, store } = tempStore();
+  test(`target in ${status} is delivered to, restarted and woken`, async (t) => {
+    const { dir, store } = tempStore(t);
     const host = facadeHost(store);
     const alpha = createBot(host, { name: 'Alpha' });
     const beta = createBot(host, { name: 'Beta' });
@@ -551,8 +553,8 @@ for (const status of ['failed', 'completed']) {
   });
 }
 
-test('failed background target resumes through reliable runner', async () => {
-  const { dir, store } = tempStore();
+test('failed background target resumes through reliable runner', async (t) => {
+  const { dir, store } = tempStore(t);
   const host = facadeHost(store);
   const alpha = createBot(host, { name: 'Alpha' });
   const beta = createBot(host, { name: 'Beta' });
@@ -565,8 +567,8 @@ test('failed background target resumes through reliable runner', async () => {
   store.db.close();
 });
 
-test('waiting_approval target accepts pending work without approving [AC:bot-reliable-messaging#AC-1]', async () => {
-  const { dir, store } = tempStore();
+test('waiting_approval target accepts pending work without approving [AC:bot-reliable-messaging#AC-1]', async (t) => {
+  const { dir, store } = tempStore(t);
   const host = facadeHost(store);
   const alpha = createBot(host, { name: 'Alpha' });
   const beta = createBot(host, { name: 'Beta' });
@@ -589,8 +591,8 @@ test('waiting_approval target accepts pending work without approving [AC:bot-rel
   store.db.close();
 });
 
-test('in-process running registry queues delivery before status flips to running', async () => {
-  const { dir, store } = tempStore();
+test('in-process running registry queues delivery before status flips to running', async (t) => {
+  const { dir, store } = tempStore(t);
   const host = facadeHost(store);
   const alpha = createBot(host, { name: 'Alpha' });
   const beta = createBot(host, { name: 'Beta' });
@@ -603,8 +605,8 @@ test('in-process running registry queues delivery before status flips to running
   store.db.close();
 });
 
-test('two senders racing for one idle target: exactly one write and one run', async () => {
-  const { dir, store } = tempStore();
+test('two senders racing for one idle target: exactly one write and one run', async (t) => {
+  const { dir, store } = tempStore(t);
   const host = facadeHost(store);
   const alpha = createBot(host, { name: 'Alpha' });
   const beta = createBot(host, { name: 'Beta' });
@@ -633,8 +635,8 @@ test('two senders racing for one idle target: exactly one write and one run', as
   store.db.close();
 });
 
-test('two running bots retain each others pending messages without parallel runs', async () => {
-  const { dir, store } = tempStore();
+test('two running bots retain each others pending messages without parallel runs', async (t) => {
+  const { dir, store } = tempStore(t);
   const host = facadeHost(store);
   const alpha = createBot(host, { name: 'Alpha' });
   const beta = createBot(host, { name: 'Beta' });
@@ -653,13 +655,13 @@ test('two running bots retain each others pending messages without parallel runs
   store.db.close();
 });
 
-test('hidden own bots remain explicitly addressable [AC:default-super-bot#AC-4]', async () => {
- const {dir,store}=tempStore();const host=facadeHost(store);const alpha=createBot(host,{name:'Alpha'}),ghost=createBot(host,{name:'Ghost'});store.updateBot(ghost.id,{hidden:true});const {tool}=harness(store);
+test('hidden own bots remain explicitly addressable [AC:default-super-bot#AC-4]', async (t) => {
+ const {dir,store}=tempStore(t);const host=facadeHost(store);const alpha=createBot(host,{name:'Alpha'}),ghost=createBot(host,{name:'Ghost'});store.updateBot(ghost.id,{hidden:true});const {tool}=harness(store);
  const result=await call(tool,dir,store,alpha,{target:'Ghost',message:'psst',wake:false});assert.equal(result.ok,true);assert.equal(userText(store,ghost.canonicalSessionId).length,1);store.db.close();
 });
 
-test('cross-user delivery is refused; an ownerless bot does not spawn a personal chat [AC:bots#AC-2] [AC:unowned-legacy-bot#AC-2]', async () => {
-  const { dir, store } = tempStore();
+test('cross-user delivery is refused; an ownerless bot does not spawn a personal chat [AC:bots#AC-2] [AC:unowned-legacy-bot#AC-2]', async (t) => {
+  const { dir, store } = tempStore(t);
   const host = facadeHost(store);
   const alpha = createBot(host, { name: 'Alpha' });
   const beta = createBot(host, { name: 'Beta' });
@@ -703,8 +705,8 @@ test('cross-user delivery is refused; an ownerless bot does not spawn a personal
   store.db.close();
 });
 
-test('plan permission mode blocks message_agent', async () => {
-  const { dir, store } = tempStore();
+test('plan permission mode blocks message_agent', async (t) => {
+  const { dir, store } = tempStore(t);
   const host = facadeHost(store);
   const alpha = createBot(host, { name: 'Alpha' });
   const beta = createBot(host, { name: 'Beta' });
@@ -718,8 +720,8 @@ test('plan permission mode blocks message_agent', async () => {
   store.db.close();
 });
 
-test('task-mode and forged sessions are neither exposed nor callable', async () => {
-  const { dir, store } = tempStore();
+test('task-mode and forged sessions are neither exposed nor callable', async (t) => {
+  const { dir, store } = tempStore(t);
   const host = facadeHost(store);
   const alpha = createBot(host, { name: 'Alpha' });
   const beta = createBot(host, { name: 'Beta' });
@@ -743,8 +745,8 @@ test('task-mode and forged sessions are neither exposed nor callable', async () 
     metadata: { canonicalBotChat: true, botId: beta.id }
   });
   const { tool, runs } = harness(store);
-  const t = await tool.execute(ctx(dir, taskSession, alpha), { target: 'Beta', message: 'x' });
-  assert.equal(JSON.parse(t.content).error_code, 'NOT_CANONICAL');
+  const taskSend = await tool.execute(ctx(dir, taskSession, alpha), { target: 'Beta', message: 'x' });
+  assert.equal(JSON.parse(taskSend.content).error_code, 'NOT_CANONICAL');
   for (const session of [forged, mismatched]) {
     const r = await tool.execute(ctx(dir, session, alpha), { target: 'Beta', message: 'x' });
     assert.equal(JSON.parse(r.content).error_code, 'NOT_A_BOT');
@@ -754,8 +756,8 @@ test('task-mode and forged sessions are neither exposed nor callable', async () 
   store.db.close();
 });
 
-test('empty target lists the whole roster as a structured error', async () => {
-  const { dir, store } = tempStore();
+test('empty target lists the whole roster as a structured error', async (t) => {
+  const { dir, store } = tempStore(t);
   const host = facadeHost(store);
   const alpha = createBot(host, { name: 'Alpha' });
   for (let i = 0; i < 10; i += 1) createBot(host, { name: `Peer${i}` });
@@ -769,8 +771,8 @@ test('empty target lists the whole roster as a structured error', async () => {
   store.db.close();
 });
 
-test('tool description tells the model about roster, fan-out, privacy and no reply', () => {
-  const { store } = tempStore();
+test('tool description tells the model about roster, fan-out, privacy and no reply', (t) => {
+  const { store } = tempStore(t);
   const { tool } = harness(store);
   assert.match(tool.description, /empty target/);
   assert.match(tool.description, /fan out/);
@@ -783,7 +785,7 @@ test('tool description tells the model about roster, fan-out, privacy and no rep
   store.db.close();
 });
 
-test('startIdleSessionRun: non-idle is a no-op, failures are logged not thrown', async () => {
+test('startIdleSessionRun: non-idle is a no-op, failures are logged not thrown', async (t) => {
   const warns = [];
   const calls = [];
   const enq = [];
@@ -835,10 +837,12 @@ async function settle(runtime, sessionId) {
   return s;
 }
 
-test('runtime: a failed Bot Chat re-runs on a plain user message (basis for message_agent reviving it)', async () => {
-  const runtime = new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'ma-rerun-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'ma-rerun-state-')),
+test('runtime: a failed Bot Chat re-runs on a plain user message (basis for message_agent reviving it)', async (t) => {
+  let runtime;
+  t.after(async () => { try { await runtime?.destroy(); } catch { /* already destroyed */ } });
+  runtime = new RawAgentRuntime({
+    repoRoot: createTempDir(t, 'ma-rerun-repo-'),
+    stateDir: createTempDir(t, 'ma-rerun-state-'),
     modelAdapter: new ScriptedAdapter(() => ({
       stopReason: 'end',
       assistantParts: [{ type: 'text', text: 'back again' }]
@@ -852,7 +856,7 @@ test('runtime: a failed Bot Chat re-runs on a plain user message (basis for mess
   assert.equal(runtime.getLatestAssistantText(bot.canonicalSessionId), 'back again');
 });
 
-test('runtime: message_agent revives a failed peer and its run completes', async () => {
+test('runtime: message_agent revives a failed peer and its run completes', async (t) => {
   const adapter = new ScriptedAdapter((input) => {
     const toolDone = input.messages.some((m) =>
       m.parts.some((p) => p.type === 'tool_result' && p.name === 'message_agent')
@@ -875,9 +879,11 @@ test('runtime: message_agent revives a failed peer and its run completes', async
       assistantParts: [{ type: 'text', text: `${input.agent.name} done` }]
     };
   });
-  const runtime = new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'ma-revive-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'ma-revive-state-')),
+  let runtime;
+  t.after(async () => { try { await runtime?.destroy(); } catch { /* already destroyed */ } });
+  runtime = new RawAgentRuntime({
+    repoRoot: createTempDir(t, 'ma-revive-repo-'),
+    stateDir: createTempDir(t, 'ma-revive-state-'),
     modelAdapter: adapter
   });
   const alpha = runtime.createBot({ name: 'Alpha' });
@@ -898,7 +904,7 @@ test('runtime: message_agent revives a failed peer and its run completes', async
   assert.equal(runtime.getLatestAssistantText(beta.canonicalSessionId), 'Beta done');
 });
 
-test('readRelayHop accepts finite numbers and integer strings only', () => {
+test('readRelayHop accepts finite numbers and integer strings only', (t) => {
   assert.equal(readRelayHop({ relayHop: 2.9 }), 2);
   assert.equal(readRelayHop({ relayHop: -4 }), 0);
   assert.equal(readRelayHop({ relayHop: Infinity }), 0);
@@ -912,7 +918,7 @@ test('readRelayHop accepts finite numbers and integer strings only', () => {
   assert.equal(readRelayHop(undefined), 0);
 });
 
-test('wantsWake only treats explicit opt-outs as false', () => {
+test('wantsWake only treats explicit opt-outs as false', (t) => {
   for (const off of [false, null, 0, 'false', ' NO ', '0', 'False']) {
     assert.equal(wantsWake(off), false, JSON.stringify(off));
   }
@@ -921,15 +927,15 @@ test('wantsWake only treats explicit opt-outs as false', () => {
   }
 });
 
-test('isSilenceToken matches every token regardless of spacing and case', () => {
+test('isSilenceToken matches every token regardless of spacing and case', (t) => {
   for (const body of ['SILENT', ' silent ', '[SILENT]', 'NO_REPLY', 'no   reply', 'No\tReply']) {
     assert.equal(isSilenceToken(body), true, body);
   }
   assert.equal(isSilenceToken('silently'), false);
 });
 
-test('effectiveRelayHop counts the relayed message even after assistant replies', () => {
-  const { store } = tempStore();
+test('effectiveRelayHop counts the relayed message even after assistant replies', (t) => {
+  const { store } = tempStore(t);
   const bot = createBot(facadeHost(store), { name: 'Alpha' });
   const sid = bot.canonicalSessionId;
   const relayed = store.appendMessage(sid, 'user', [{ type: 'text', text: 'relayed' }]);
@@ -940,15 +946,15 @@ test('effectiveRelayHop counts the relayed message even after assistant replies'
   store.db.close();
 });
 
-test('message_agent declares target and message as required arguments', () => {
-  const { store } = tempStore();
+test('message_agent declares target and message as required arguments', (t) => {
+  const { store } = tempStore(t);
   const { tool } = harness(store);
   assert.deepEqual(tool.inputSchema.required, ['target', 'message']);
   store.db.close();
 });
 
-test('blank message is rejected before anything is written', async () => {
-  const { dir, store } = tempStore();
+test('blank message is rejected before anything is written', async (t) => {
+  const { dir, store } = tempStore(t);
   const host = facadeHost(store);
   const alpha = createBot(host, { name: 'Alpha' });
   const beta = createBot(host, { name: 'Beta' });
@@ -962,8 +968,8 @@ test('blank message is rejected before anything is written', async () => {
   store.db.close();
 });
 
-test('a message of exactly the maximum length is delivered; one more char is refused', async () => {
-  const { dir, store } = tempStore();
+test('a message of exactly the maximum length is delivered; one more char is refused', async (t) => {
+  const { dir, store } = tempStore(t);
   const host = facadeHost(store);
   const alpha = createBot(host, { name: 'Alpha' });
   const beta = createBot(host, { name: 'Beta' });
@@ -978,8 +984,8 @@ test('a message of exactly the maximum length is delivered; one more char is ref
   store.db.close();
 });
 
-test('an idle target is woken without being reported as revived', async () => {
-  const { dir, store } = tempStore();
+test('an idle target is woken without being reported as revived', async (t) => {
+  const { dir, store } = tempStore(t);
   const host = facadeHost(store);
   const alpha = createBot(host, { name: 'Alpha' });
   createBot(host, { name: 'Beta' });
@@ -994,8 +1000,8 @@ test('an idle target is woken without being reported as revived', async () => {
   store.db.close();
 });
 
-test('targets resolve by case-insensitive id or name when the bot id differs from its name', async () => {
-  const { dir, store } = tempStore();
+test('targets resolve by case-insensitive id or name when the bot id differs from its name', async (t) => {
+  const { dir, store } = tempStore(t);
   const host = facadeHost(store);
   const alpha = createBot(host, { name: 'Alpha' });
   const office = createBot(host, { name: 'Office Manager' });
@@ -1009,8 +1015,8 @@ test('targets resolve by case-insensitive id or name when the bot id differs fro
   store.db.close();
 });
 
-test('did_you_mean falls back from names to ids and strips leading @', async () => {
-  const { dir, store } = tempStore();
+test('did_you_mean falls back from names to ids and strips leading @', async (t) => {
+  const { dir, store } = tempStore(t);
   const host = facadeHost(store);
   const alpha = createBot(host, { name: 'Alpha' });
   const cn = createBot(host, { name: '调研助手' });
@@ -1035,8 +1041,8 @@ test('did_you_mean falls back from names to ids and strips leading @', async () 
   store.db.close();
 });
 
-test('a hidden sender targeting itself gets SELF_TARGET, not UNKNOWN_TARGET', async () => {
-  const { dir, store } = tempStore();
+test('a hidden sender targeting itself gets SELF_TARGET, not UNKNOWN_TARGET', async (t) => {
+  const { dir, store } = tempStore(t);
   const host = facadeHost(store);
   const alpha = createBot(host, { name: 'Alpha' });
   createBot(host, { name: 'Beta' });
@@ -1047,13 +1053,13 @@ test('a hidden sender targeting itself gets SELF_TARGET, not UNKNOWN_TARGET', as
   store.db.close();
 });
 
-test('missing or invalid canonical binding repairs only target context [AC:bot-identity-continuity#AC-1]',async()=>{
- const {dir,store}=tempStore();const host=facadeHost(store);const alpha=createBot(host,{name:'Alpha'}),beta=createBot(host,{name:'Beta'});const {tool}=harness(store);store.deleteSession(beta.canonicalSessionId);
+test('missing or invalid canonical binding repairs only target context [AC:bot-identity-continuity#AC-1]',async(t) =>{
+ const {dir,store}=tempStore(t);const host=facadeHost(store);const alpha=createBot(host,{name:'Alpha'}),beta=createBot(host,{name:'Beta'});const {tool}=harness(store);store.deleteSession(beta.canonicalSessionId);
  const result=await call(tool,dir,store,alpha,{target:'Beta',message:'hi',wake:false});assert.equal(result.ok,true);const target=store.getSession(JSON.parse(result.content).sessionId);assert.equal(target.agentId,beta.id);assert.equal(userText(store,target.id).length,1);assert.equal(userText(store,alpha.canonicalSessionId).length,0);store.db.close();
 });
 
-test('delivery failures inside the store become a structured DELIVERY_FAILED result', async () => {
-  const { dir, store } = tempStore();
+test('delivery failures inside the store become a structured DELIVERY_FAILED result', async (t) => {
+  const { dir, store } = tempStore(t);
   const host = facadeHost(store);
   const alpha = createBot(host, { name: 'Alpha' });
   createBot(host, { name: 'Beta' });
@@ -1078,8 +1084,8 @@ test('delivery failures inside the store become a structured DELIVERY_FAILED res
   store.db.close();
 });
 
-test('refusals report ok:false for no-bot, plan mode, unknown target and owner mismatch', async () => {
-  const { dir, store } = tempStore();
+test('refusals report ok:false for no-bot, plan mode, unknown target and owner mismatch', async (t) => {
+  const { dir, store } = tempStore(t);
   const host = facadeHost(store);
   const alpha = createBot(host, { name: 'Alpha' });
   const beta = createBot(host, { name: 'Beta' });
@@ -1110,8 +1116,8 @@ test('refusals report ok:false for no-bot, plan mode, unknown target and owner m
   store.db.close();
 });
 
-test('message_agent catches early store failures as structured errors', async () => {
-  const { dir, store } = tempStore();
+test('message_agent catches early store failures as structured errors', async (t) => {
+  const { dir, store } = tempStore(t);
   try {
     const alpha = createBot(facadeHost(store), { name: 'Alpha' });
     const broken = Object.create(store);
@@ -1125,8 +1131,8 @@ test('message_agent catches early store failures as structured errors', async ()
   } finally { store.db.close(); }
 });
 
-test('an exact bot id wins over another bot whose name is that id', async () => {
-  const { dir, store } = tempStore();
+test('an exact bot id wins over another bot whose name is that id', async (t) => {
+  const { dir, store } = tempStore(t);
   const host = facadeHost(store);
   const sender = createBot(host, { name: 'Sender' });
   const byId = createBot(host, { name: 'Hello World' });
@@ -1142,8 +1148,8 @@ test('an exact bot id wins over another bot whose name is that id', async () => 
   store.db.close();
 });
 
-test('an exact bot name wins over a case-insensitive id of a different bot', async () => {
-  const { dir, store } = tempStore();
+test('an exact bot name wins over a case-insensitive id of a different bot', async (t) => {
+  const { dir, store } = tempStore(t);
   const host = facadeHost(store);
   const sender = createBot(host, { name: 'Sender' });
   const ciId = createBot(host, { name: 'foo' });
@@ -1160,8 +1166,8 @@ test('an exact bot name wins over a case-insensitive id of a different bot', asy
   store.db.close();
 });
 
-test('a hidden bot owned by someone else is an owner mismatch, not an unknown target', async () => {
-  const { dir, store } = tempStore();
+test('a hidden bot owned by someone else is an owner mismatch, not an unknown target', async (t) => {
+  const { dir, store } = tempStore(t);
   const host = facadeHost(store);
   const alpha = createBot(host, { name: 'Alpha' });
   const ghost = createBot(host, { name: 'Ghost' });
@@ -1178,8 +1184,8 @@ test('a hidden bot owned by someone else is an owner mismatch, not an unknown ta
   store.db.close();
 });
 
-test('message_agent reports queue capacity and retains already accepted work', async () => {
-  const { dir, store } = tempStore();
+test('message_agent reports queue capacity and retains already accepted work', async (t) => {
+  const { dir, store } = tempStore(t);
   try {
     const host = facadeHost(store);
     const alpha = createBot(host, { name: 'Alpha' });

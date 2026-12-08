@@ -4,9 +4,8 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SwarmExecutor } from '../dist/swarm/executor.js';
 import { SwarmStore, createSwarmId, nowIso } from '../dist/swarm/store.js';
 import { SqliteStateStore } from '../dist/storage.js';
@@ -17,10 +16,12 @@ import {
   trustedContextForSwarmRun,
 } from '../dist/trajectory-handoff/swarm-entry.js';
 
-function fixture() {
-  const dir = mkdtempSync(join(tmpdir(), 'k3-entry-'));
+function fixture(t) {
+  const dir = createTempDir(t, 'k3-entry-');
   const sqlite = new SqliteStateStore(join(dir, 'state.db'));
-  return { sqlite, store: new SwarmStore(sqlite.db), close: () => sqlite.db.close() };
+  const close = () => { if (sqlite.db.isOpen) sqlite.db.close(); };
+  t.after(close);
+  return { sqlite, store: new SwarmStore(sqlite.db), close };
 }
 
 function budget() {
@@ -119,8 +120,8 @@ test('host switch: missing opens, explicit off closes, illegal values fail close
   }
 });
 
-test('persisted explicit off closes the runtime collaborator switch', () => {
-  const { sqlite, close } = fixture();
+test('persisted explicit off closes the runtime collaborator switch', (t) => {
+  const { sqlite, close } = fixture(t);
   try {
     sqlite.setDaemonControl(SWARM_HANDOFF_ENTRY_CONTROL_KEY, { source: 'explicit_off', enabled: true });
     assert.deepEqual(readSwarmHandoffEntrySwitch(sqlite.getDaemonControl(SWARM_HANDOFF_ENTRY_CONTROL_KEY)), {
@@ -133,8 +134,8 @@ test('persisted explicit off closes the runtime collaborator switch', () => {
   }
 });
 
-test('live independent swarm dispatch stamps host handoff metadata', async () => {
-  const { store, close } = fixture();
+test('live independent swarm dispatch stamps host handoff metadata', async (t) => {
+  const { store, close } = fixture(t);
   try {
     const { executor, sessions } = host(store);
     const runId = seedRun(store);
@@ -150,8 +151,8 @@ test('live independent swarm dispatch stamps host handoff metadata', async () =>
   }
 });
 
-test('flywheel orchestration id does not enable handoff on the shared executor', async () => {
-  const { store, close } = fixture();
+test('flywheel orchestration id does not enable handoff on the shared executor', async (t) => {
+  const { store, close } = fixture(t);
   try {
     const { executor, sessions } = host(store);
     const runId = seedRun(store, { orchestrationRunId: 'flywheel-implement-1', status: 'pending' });
@@ -171,8 +172,8 @@ test('flywheel orchestration id does not enable handoff on the shared executor',
   }
 });
 
-test('worker-writable metadata cannot open a closed entry', async () => {
-  const { store, close } = fixture();
+test('worker-writable metadata cannot open a closed entry', async (t) => {
+  const { store, close } = fixture(t);
   try {
     const sessions = [];
     const executor = new SwarmExecutor({
@@ -199,8 +200,8 @@ test('worker-writable metadata cannot open a closed entry', async () => {
   }
 });
 
-test('explicit off and the runtime switch stop new admission without rewriting ordinary sessions', async () => {
-  const { store, close } = fixture();
+test('explicit off and the runtime switch stop new admission without rewriting ordinary sessions', async (t) => {
+  const { store, close } = fixture(t);
   try {
     const ordinary = { id: 'chat-1', status: 'idle', metadata: { handoffEnablement: { source: 'auto_policy' }, capabilityTiers: { enablementSource: 'auto_policy', enabled: false } } };
     const { executor, sessions } = host(store, { entryEnabled: true });
@@ -226,8 +227,8 @@ test('explicit off and the runtime switch stop new admission without rewriting o
   }
 });
 
-test('trusted explicit off wins even when the entry switch is on', async () => {
-  const { store, close } = fixture();
+test('trusted explicit off wins even when the entry switch is on', async (t) => {
+  const { store, close } = fixture(t);
   try {
     const { executor, sessions } = host(store, { entryEnabled: true, explicitOff: true });
     const runId = seedRun(store);
@@ -239,8 +240,8 @@ test('trusted explicit off wins even when the entry switch is on', async () => {
   }
 });
 
-test('non-pipeline strategies still fail closed and do not admit handoff', async () => {
-  const { store, close } = fixture();
+test('non-pipeline strategies still fail closed and do not admit handoff', async (t) => {
+  const { store, close } = fixture(t);
   try {
     for (const strategy of ['parallel-review', 'best-of-n', 'debate', 'research-implement-review']) {
       const { executor, sessions } = host(store, { entryEnabled: true });

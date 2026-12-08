@@ -3,9 +3,10 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
+
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import {
   RawAgentRuntime,
   createMockLlm,
@@ -15,20 +16,20 @@ import {
   unmatchedToolCallIds
 } from '../dist/exports/public.js';
 
-function runtimeWithMock(script) {
-  const repoRoot = mkdtempSync(join(tmpdir(), 'mock-llm-repo-'));
+function runtimeWithMock(t, script) {
+  let runtime;
+  t.after(async () => { try { await runtime?.destroy(); } catch { /* already destroyed */ } });
+  const repoRoot = createTempDir(t, 'mock-llm-repo-');
   mkdirSync(join(repoRoot, 'docs'), { recursive: true });
   writeFileSync(join(repoRoot, 'docs', 'readme.md'), 'hello');
-  const stateDir = mkdtempSync(join(tmpdir(), 'mock-llm-state-'));
+  const stateDir = createTempDir(t, 'mock-llm-state-');
   const model = createMockLlm(script);
-  return {
-    model,
-    runtime: new RawAgentRuntime({ repoRoot, stateDir, modelAdapter: model })
-  };
+  runtime = new RawAgentRuntime({ repoRoot, stateDir, modelAdapter: model });
+  return { model, runtime };
 }
 
-test('mock-llm e2e: text-only turn ends idle and records the prompt', async () => {
-  const { runtime, model } = runtimeWithMock([mockText('hello from mock')]);
+test('mock-llm e2e: text-only turn ends idle and records the prompt', async (t) => {
+  const { runtime, model } = runtimeWithMock(t, [mockText('hello from mock')]);
   const session = runtime.createChatSession({ title: 't', message: 'hi' });
   const result = await runtime.runSession(session.id);
   assert.equal(result.status, 'idle');
@@ -37,8 +38,8 @@ test('mock-llm e2e: text-only turn ends idle and records the prompt', async () =
   assertTranscriptInvariants(runtime.getSessionMessages(session.id));
 });
 
-test('mock-llm e2e: tool_use then text keeps pairing closed', async () => {
-  const { runtime } = runtimeWithMock([
+test('mock-llm e2e: tool_use then text keeps pairing closed', async (t) => {
+  const { runtime } = runtimeWithMock(t, [
     mockToolUse({ name: 'read_file', input: { path: 'docs' } }),
     mockText('listed')
   ]);
@@ -51,8 +52,8 @@ test('mock-llm e2e: tool_use then text keeps pairing closed', async () => {
   assert.equal(runtime.getLatestAssistantText(session.id), 'listed');
 });
 
-test('mock-llm e2e: unknown tool still pairs tool_call↔result', async () => {
-  const { runtime } = runtimeWithMock([
+test('mock-llm e2e: unknown tool still pairs tool_call↔result', async (t) => {
+  const { runtime } = runtimeWithMock(t, [
     mockToolUse({ name: 'not_a_real_tool', input: {} }),
     mockText('recovered')
   ]);
@@ -66,8 +67,8 @@ test('mock-llm e2e: unknown tool still pairs tool_call↔result', async () => {
   assertTranscriptInvariants(msgs);
 });
 
-test('mock-llm e2e: approval latch then resume', async () => {
-  const { runtime } = runtimeWithMock((input) => {
+test('mock-llm e2e: approval latch then resume', async (t) => {
+  const { runtime } = runtimeWithMock(t, (input) => {
     const approved = input.messages.some(
       (m) =>
         m.role === 'user' &&
@@ -104,8 +105,8 @@ test('mock-llm e2e: approval latch then resume', async () => {
   assertTranscriptInvariants(runtime.getSessionMessages(session.id));
 });
 
-test('mock-llm e2e: two user turns keep pairing closed', async () => {
-  const { runtime } = runtimeWithMock([mockText('one'), mockText('two')]);
+test('mock-llm e2e: two user turns keep pairing closed', async (t) => {
+  const { runtime } = runtimeWithMock(t, [mockText('one'), mockText('two')]);
   const session = runtime.createChatSession({ title: 'multi', message: 'first' });
   await runtime.runSession(session.id);
   runtime.sendUserMessage(session.id, 'second');

@@ -1,7 +1,6 @@
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import { createBot } from '../dist/bots/index.js';
@@ -13,9 +12,9 @@ import { saveSemanticFact } from '../dist/memory/memory-writer.js';
 import { setBotWorkControl, updateBotWorkSettings, enqueueBotMessage, botQueueUsage } from '../dist/bots/bot-work.js';
 import { waitFor } from './helpers/settle.js';
 
-function fixture() {
-  const dir = mkdtempSync(join(tmpdir(), 'bot-room-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+function fixture(t) {
+  const dir = createTempDir(t, 'bot-room-');
+  const store = new SqliteStateStore(join(dir, 'state.db')); t.after(() => { try { store.db.close(); } catch { /* already closed */ } });
   const facade = { store, runImageRetention: async () => {}, wakeAllAutonomousSessions: () => {}, wakeAgentSessions: () => {} };
   const a = createBot(facade, { name: 'Alpha' });
   const b = createBot(facade, { name: 'Beta' });
@@ -27,16 +26,16 @@ function fixture() {
   return { store, facade, host, rooms: new BotRoomService(host), a, b, runs, principal };
 }
 
-test('create and reopen a durable room with its members [AC:bot-rooms#AC-1]', () => {
-  const f = fixture();
+test('create and reopen a durable room with its members [AC:bot-rooms#AC-1]', (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Team', botIds: [f.a.id, f.b.id], hostBotId: f.a.id });
   const reopened = new BotRoomService(f.host);
   assert.deepEqual(reopened.get(f.principal, room.id).botIds, [f.a.id, f.b.id]);
   assert.equal(reopened.list(f.principal).length, 1);
 });
 
-test('mentioned members speak first and everyone else still gets a restrained turn [AC:bot-rooms#AC-2] [AC:bot-rooms#AC-3]', async () => {
-  const f = fixture();
+test('mentioned members speak first and everyone else still gets a restrained turn [AC:bot-rooms#AC-2] [AC:bot-rooms#AC-3]', async (t) => {
+  const f = fixture(t);
   f.store.appendMessage(f.a.canonicalSessionId, 'user', [{ type: 'text', text: 'PRIVATE_SECRET' }]);
   const room = f.rooms.create(f.principal, { title: 'Team', botIds: [f.a.id, f.b.id], hostBotId: f.a.id });
   const sent = f.rooms.send(f.principal, room.id, { text: `Hello @${f.b.name} @${f.a.name}` });
@@ -66,8 +65,8 @@ test('mentioned members speak first and everyone else still gets a restrained tu
   assert.deepEqual(stranger.mentionedBotIds,[f.a.id]);
 });
 
-test('a spaced display name is one mention and does not add outsiders [AC:bot-rooms#AC-2]', () => {
-  const f = fixture();
+test('a spaced display name is one mention and does not add outsiders [AC:bot-rooms#AC-2]', (t) => {
+  const f = fixture(t);
   const superBot = createBot(f.facade, { name: 'Super Bot' });
   f.store.updateSession(superBot.canonicalSessionId, { metadata: { ...f.store.getSession(superBot.canonicalSessionId).metadata, ...f.principal } });
   const room = f.rooms.create(f.principal, { title: 'Names', botIds: [f.a.id, superBot.id], hostBotId: f.a.id });
@@ -82,8 +81,8 @@ test('a spaced display name is one mention and does not add outsiders [AC:bot-ro
   assert.equal(everyone.mentionedBotIds, undefined);
 });
 
-test('budget, pause, stop, leave and resume constrain actual scheduling [AC:bot-rooms#AC-4]', async () => {
-  const f = fixture();
+test('budget, pause, stop, leave and resume constrain actual scheduling [AC:bot-rooms#AC-4]', async (t) => {
+  const f = fixture(t);
   const c = createBot(f.facade, { name: 'Gamma' });
   f.store.updateSession(c.canonicalSessionId, { metadata: { ...f.store.getSession(c.canonicalSessionId).metadata, ...f.principal } });
   const room = f.rooms.create(f.principal, { title: 'Budget', botIds: [f.a.id, f.b.id, c.id], maxBotTurns: 1 });
@@ -107,8 +106,8 @@ test('budget, pause, stop, leave and resume constrain actual scheduling [AC:bot-
   assert.equal(f.rooms.turns(f.principal, room.id).at(-1).status, 'cancelled');
 });
 
-test('concurrent input is durable; restart distinguishes queued and unconfirmed running work [AC:bot-rooms#AC-5]', async () => {
-  const f = fixture();
+test('concurrent input is durable; restart distinguishes queued and unconfirmed running work [AC:bot-rooms#AC-5]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Reliable', botIds: [f.a.id, f.b.id] });
   let release;
   f.host.runSession = id => new Promise(resolve => { release = () => { f.store.appendMessage(id, 'assistant', [{type:'text',text:'done'}]); f.store.updateSession(id, { status: 'idle' }); resolve(); }; });
@@ -129,8 +128,8 @@ test('concurrent input is durable; restart distinguishes queued and unconfirmed 
   assert.equal(restart.turns(f.principal, room.id).at(-1).status, 'unknown');
 });
 
-test('history pages remain stable and attachment refs and principal checks are enforced [AC:bot-rooms#AC-6]', () => {
-  const f = fixture();
+test('history pages remain stable and attachment refs and principal checks are enforced [AC:bot-rooms#AC-6]', (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Pages', botIds: [f.a.id, f.b.id] });
   f.store.mergeSessionMetadata?.(f.a.canonicalSessionId, { userId: f.principal.userId });
   f.store.updateSession(f.a.canonicalSessionId, { metadata: { ...f.store.getSession(f.a.canonicalSessionId).metadata, ...f.principal } });
@@ -146,8 +145,8 @@ test('history pages remain stable and attachment refs and principal checks are e
   assert.throws(()=>f.rooms.patch(f.principal,room.id,{maxBotTurns:21}), /budget/);
 });
 
-test('a member step that needs a person leaves the room for the private chat and does not fail the turn [AC:bot-rooms#AC-8]', async () => {
-  const f=fixture();
+test('a member step that needs a person leaves the room for the private chat and does not fail the turn [AC:bot-rooms#AC-8]', async (t) => {
+  const f=fixture(t);
   const room=f.rooms.create(f.principal,{title:'Approval',botIds:[f.a.id,f.b.id]});
   let calls=0;
   f.host.runSession=async id=>{
@@ -191,8 +190,8 @@ test('a member step that needs a person leaves the room for the private chat and
   assert.equal(calls,2);
 });
 
-test('stopping an in-flight member cancels and fences its late reply [AC:bot-rooms#AC-4]', async () => {
-  const f=fixture();
+test('stopping an in-flight member cancels and fences its late reply [AC:bot-rooms#AC-4]', async (t) => {
+  const f=fixture(t);
   const room=f.rooms.create(f.principal,{title:'Stop',botIds:[f.a.id,f.b.id]});
   let finish;const cancelled=[];
   f.host.runSession=id=>new Promise(resolve=>{finish=()=>{f.store.appendMessage(id,'assistant',[{type:'text',text:'late'}]);resolve();};});
@@ -207,9 +206,10 @@ test('stopping an in-flight member cancels and fences its late reply [AC:bot-roo
   assert.equal(f.rooms.turns(f.principal,room.id)[0].status,'cancelled');
 });
 
-test('real Agent runtime executes isolated Room contexts and returns shared replies [AC:bot-rooms#AC-3]', async () => {
+test('real Agent runtime executes isolated Room contexts and returns shared replies [AC:bot-rooms#AC-3]', async (t) => {
   const calls=[];
-  const rt=new RawAgentRuntime({repoRoot:mkdtempSync(join(tmpdir(),'room-runtime-repo-')),stateDir:mkdtempSync(join(tmpdir(),'room-runtime-state-')),modelAdapter:{name:'room-scripted',async runTurn(input){calls.push(input);return {stopReason:'end',assistantParts:[{type:'text',text:'Actual runtime Room result'}]};},async summarizeMessages(){return '';}}});
+  const rt=new RawAgentRuntime({repoRoot:createTempDir(t, 'room-runtime-repo-'),stateDir:createTempDir(t, 'room-runtime-state-'),modelAdapter:{name:'room-scripted',async runTurn(input){calls.push(input);return {stopReason:'end',assistantParts:[{type:'text',text:'Actual runtime Room result'}]};},async summarizeMessages(){return '';}}});
+  t.after(() => rt.destroy());
   try {
     const bot=rt.createBot({name:'RoomMember'});
     const peer=rt.createBot({name:'RoomPeer'});
@@ -236,8 +236,8 @@ test('real Agent runtime executes isolated Room contexts and returns shared repl
   } finally {rt.destroy();}
 });
 
-test('tool and cost limits stop before further member tool execution [AC:bot-rooms#AC-4]', async () => {
-  const f=fixture();let cancelled=0;
+test('tool and cost limits stop before further member tool execution [AC:bot-rooms#AC-4]', async (t) => {
+  const f=fixture(t);let cancelled=0;
   f.host.cancelSession=()=>cancelled++;
   f.host.runSession=async(id,options)=>{
     await options.onEvent({type:'model_done',stopReason:'tool_use',assistant:{parts:[{type:'tool_call',toolCallId:'x',name:'bash',input:{}},{type:'tool_call',toolCallId:'y',name:'bash',input:{}}]}});
@@ -257,8 +257,8 @@ test('tool and cost limits stop before further member tool execution [AC:bot-roo
   assert.equal(f.rooms.turns(f.principal,room.id).at(-1).terminationReason,'cost_budget');
 });
 
-test('aborted partial output is not success and reused Room contexts refresh canonical policy [AC:bot-rooms#AC-4] [AC:bot-rooms#AC-5]',async()=>{
-  const f=fixture(),seen=[];
+test('aborted partial output is not success and reused Room contexts refresh canonical policy [AC:bot-rooms#AC-4] [AC:bot-rooms#AC-5]',async (t) =>{
+  const f=fixture(t),seen=[];
   const room=f.rooms.create(f.principal,{title:'Live policy',botIds:[f.a.id,f.b.id]});
   f.host.runSession=async id=>{seen.push(f.store.getSession(id).metadata.permissionMode);f.store.appendMessage(id,'assistant',[{type:'text',text:'partial'}]);f.store.updateSession(id,{status:'idle',metadata:{...f.store.getSession(id).metadata,outcome:{kind:'aborted',reason:'user_abort'}}});};
   f.rooms.send(f.principal,room.id,{text:'first',mentions:[f.a.id]});await f.rooms.tick();
@@ -272,8 +272,8 @@ test('aborted partial output is not success and reused Room contexts refresh can
   assert.equal(f.rooms.turns(f.principal,room.id).at(-1).status,'completed');
 });
 
-test('unconfirmed software effects override assistant success and preserve the partial evidence [AC:bot-rooms#AC-5]',async()=>{
-  const f=fixture();const room=f.rooms.create(f.principal,{title:'Unconfirmed effects',botIds:[f.a.id,f.b.id]});
+test('unconfirmed software effects override assistant success and preserve the partial evidence [AC:bot-rooms#AC-5]',async (t) =>{
+  const f=fixture(t);const room=f.rooms.create(f.principal,{title:'Unconfirmed effects',botIds:[f.a.id,f.b.id]});
   const checks=[];f.host.hasUnconfirmedEffects=(id,startedAt)=>{checks.push({id,startedAt});return true;};
   f.rooms.send(f.principal,room.id,{text:'write to software',mentions:[f.a.id]});await f.rooms.tick();
   const turn=f.rooms.turns(f.principal,room.id)[0];
@@ -283,8 +283,8 @@ test('unconfirmed software effects override assistant success and preserve the p
   assert.equal(f.rooms.messages(f.principal,room.id).messages.filter(message=>message.sender.type==='bot').length,0);
 });
 
-test('Bot background pause and disable apply to Room work and preserve pending input [AC:bot-rooms#AC-4] [AC:bot-rooms#AC-5]',async()=>{
-  const f=fixture(),room=f.rooms.create(f.principal,{title:'Controlled',botIds:[f.a.id,f.b.id]});
+test('Bot background pause and disable apply to Room work and preserve pending input [AC:bot-rooms#AC-4] [AC:bot-rooms#AC-5]',async (t) =>{
+  const f=fixture(t),room=f.rooms.create(f.principal,{title:'Controlled',botIds:[f.a.id,f.b.id]});
   setBotWorkControl(f.host,f.principal,f.a.id,{paused:true,disabled:true});
   f.rooms.send(f.principal,room.id,{text:'keep pending',mentions:[f.a.id]});await f.rooms.tick();
   assert.equal(f.runs.length,0);assert.equal(f.rooms.turns(f.principal,room.id)[0].status,'queued');assert.equal(f.rooms.turns(f.principal,room.id)[0].terminationReason,'bot_disabled');
@@ -292,9 +292,10 @@ test('Bot background pause and disable apply to Room work and preserve pending i
   assert.equal(f.runs.length,1);assert.equal(f.rooms.turns(f.principal,room.id)[0].status,'completed');
 });
 
-test('approving the handed-off step in the private chat does not rerun it in the room [AC:bot-rooms#AC-8] [AC:bot-rooms#AC-3]',async()=>{
+test('approving the handed-off step in the private chat does not rerun it in the room [AC:bot-rooms#AC-8] [AC:bot-rooms#AC-3]',async (t) =>{
   let executions=0;
-  const rt=new RawAgentRuntime({repoRoot:mkdtempSync(join(tmpdir(),'room-approval-repo-')),stateDir:mkdtempSync(join(tmpdir(),'room-approval-state-')),extraTools:[{name:'room_approval_probe',description:'Approval probe',inputSchema:{type:'object',properties:{}},approvalMode:'always',sideEffectLevel:'workspace',async execute(){executions++;return {ok:true,content:'APPROVED_PROBE_RESULT'};}}],modelAdapter:{name:'room-approval-scripted',async runTurn(input){if(input.messages.some(message=>message.parts.some(part=>part.type==='tool_result'&&part.name==='room_approval_probe')))return {stopReason:'end',assistantParts:[{type:'text',text:'Verified approved work finished'}]};return {stopReason:'tool_use',assistantParts:[{type:'text',text:'Pending work, not complete'},{type:'tool_call',toolCallId:'approval-probe',name:'room_approval_probe',input:{}}]};},async summarizeMessages(){return '';}}});
+  const rt=new RawAgentRuntime({repoRoot:createTempDir(t, 'room-approval-repo-'),stateDir:createTempDir(t, 'room-approval-state-'),extraTools:[{name:'room_approval_probe',description:'Approval probe',inputSchema:{type:'object',properties:{}},approvalMode:'always',sideEffectLevel:'workspace',async execute(){executions++;return {ok:true,content:'APPROVED_PROBE_RESULT'};}}],modelAdapter:{name:'room-approval-scripted',async runTurn(input){if(input.messages.some(message=>message.parts.some(part=>part.type==='tool_result'&&part.name==='room_approval_probe')))return {stopReason:'end',assistantParts:[{type:'text',text:'Verified approved work finished'}]};return {stopReason:'tool_use',assistantParts:[{type:'text',text:'Pending work, not complete'},{type:'tool_call',toolCallId:'approval-probe',name:'room_approval_probe',input:{}}]};},async summarizeMessages(){return '';}}});
+  t.after(() => rt.destroy());
   rt.store.setDaemonControl('tool_exposure_settings',{mode:'full',pinnedGroups:{}});
   try {
     const bot=rt.createBot({name:'ApprovalMember'}),peer=rt.createBot({name:'ApprovalPeer'}),principal=resolveBotPrincipal(rt.store),room=rt.rooms.create(principal,{title:'Actual approval',botIds:[bot.id,peer.id]});
@@ -326,9 +327,10 @@ test('approving the handed-off step in the private chat does not rerun it in the
   }finally{rt.destroy();}
 });
 
-test('a busy private chat keeps the step in the room until it is idle, then runs it once there [AC:bot-rooms#AC-8]',async()=>{
+test('a busy private chat keeps the step in the room until it is idle, then runs it once there [AC:bot-rooms#AC-8]',async (t) =>{
   let executions=0;
-  const rt=new RawAgentRuntime({repoRoot:mkdtempSync(join(tmpdir(),'room-busy-repo-')),stateDir:mkdtempSync(join(tmpdir(),'room-busy-state-')),extraTools:[{name:'room_approval_probe',description:'Approval probe',inputSchema:{type:'object',properties:{}},approvalMode:'always',sideEffectLevel:'workspace',async execute(){executions++;return {ok:true,content:'APPROVED_PROBE_RESULT'};}}],modelAdapter:{name:'room-busy-scripted',async runTurn(input){if(input.messages.some(message=>message.parts.some(part=>part.type==='tool_result'&&part.name==='room_approval_probe')))return {stopReason:'end',assistantParts:[{type:'text',text:'Verified approved work finished'}]};return {stopReason:'tool_use',assistantParts:[{type:'text',text:'Pending work, not complete'},{type:'tool_call',toolCallId:'approval-probe',name:'room_approval_probe',input:{}}]};},async summarizeMessages(){return '';}}});
+  const rt=new RawAgentRuntime({repoRoot:createTempDir(t, 'room-busy-repo-'),stateDir:createTempDir(t, 'room-busy-state-'),extraTools:[{name:'room_approval_probe',description:'Approval probe',inputSchema:{type:'object',properties:{}},approvalMode:'always',sideEffectLevel:'workspace',async execute(){executions++;return {ok:true,content:'APPROVED_PROBE_RESULT'};}}],modelAdapter:{name:'room-busy-scripted',async runTurn(input){if(input.messages.some(message=>message.parts.some(part=>part.type==='tool_result'&&part.name==='room_approval_probe')))return {stopReason:'end',assistantParts:[{type:'text',text:'Verified approved work finished'}]};return {stopReason:'tool_use',assistantParts:[{type:'text',text:'Pending work, not complete'},{type:'tool_call',toolCallId:'approval-probe',name:'room_approval_probe',input:{}}]};},async summarizeMessages(){return '';}}});
+  t.after(() => rt.destroy());
   rt.store.setDaemonControl('tool_exposure_settings',{mode:'full',pinnedGroups:{}});
   try {
     const bot=rt.createBot({name:'BusyMember'}),peer=rt.createBot({name:'BusyPeer'}),principal=resolveBotPrincipal(rt.store);
@@ -360,8 +362,8 @@ test('a busy private chat keeps the step in the room until it is idle, then runs
   }finally{rt.destroy();}
 });
 
-test('a mixed assistant message keeps the paired call and moves only the pending one [AC:bot-rooms#AC-8]', async () => {
-  const f = fixture();
+test('a mixed assistant message keeps the paired call and moves only the pending one [AC:bot-rooms#AC-8]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Mixed', botIds: [f.a.id, f.b.id] });
   f.host.runSession = async id => {
     const session = f.store.getSession(id);
@@ -400,8 +402,8 @@ test('a mixed assistant message keeps the paired call and moves only the pending
   assert.equal(f.rooms.messages(f.principal, room.id).messages.at(-1).text, 'second room turn');
 });
 
-test('a private chat that still owes its own approval defers the hand-off until that approval is resolved [AC:bot-rooms#AC-8]', async () => {
-  const f = fixture();
+test('a private chat that still owes its own approval defers the hand-off until that approval is resolved [AC:bot-rooms#AC-8]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Leftover', botIds: [f.a.id, f.b.id] });
   const leftover = f.store.createApproval({ sessionId: f.a.canonicalSessionId, toolName: 'bash', reason: 'older private step', args: {} });
   const privateMeta = f.store.getSession(f.a.canonicalSessionId).metadata;
@@ -443,8 +445,8 @@ test('a private chat that still owes its own approval defers the hand-off until 
   assert.equal(f.store.getSession(member.id).status, 'idle');
 });
 
-test('a failed private chat takes the hand-off and the room continues [AC:bot-rooms#AC-8]', async () => {
-  const f = fixture();
+test('a failed private chat takes the hand-off and the room continues [AC:bot-rooms#AC-8]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Failed chat', botIds: [f.a.id, f.b.id] });
   f.store.updateSession(f.a.canonicalSessionId, { status: 'failed' });
   f.host.runSession = async id => {
@@ -474,8 +476,8 @@ test('a failed private chat takes the hand-off and the room continues [AC:bot-ro
   assert.equal(JSON.stringify(f.store.listMessages(member.id)).includes('FAILED_CHAT_SECRET'), false);
 });
 
-test('a deferred hand-off resumes the room instead of leaving the turn unknown [AC:bot-rooms#AC-8]', async () => {
-  const f = fixture();
+test('a deferred hand-off resumes the room instead of leaving the turn unknown [AC:bot-rooms#AC-8]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Deferred', botIds: [f.a.id, f.b.id] });
   f.store.updateSession(f.a.canonicalSessionId, { status: 'running' });
   f.host.runSession = async id => {
@@ -501,8 +503,8 @@ test('a deferred hand-off resumes the room instead of leaving the turn unknown [
   assert.equal(member.status, 'idle');
 });
 
-test('a failed hand-off commit leaves the in-memory turn recoverable on the next tick [AC:bot-rooms#AC-8]', async () => {
-  const f = fixture();
+test('a failed hand-off commit leaves the in-memory turn recoverable on the next tick [AC:bot-rooms#AC-8]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Atomic', botIds: [f.a.id, f.b.id] });
   const db = f.store.db;
   const originalExec = db.exec.bind(db);
@@ -543,8 +545,8 @@ test('a failed hand-off commit leaves the in-memory turn recoverable on the next
   assert.equal(f.store.getSession(member.id).status, 'idle');
 });
 
-test('room hand-off to private chat still advances the member read position like a silent turn [AC:bot-rooms#AC-8]', async () => {
-  const f = fixture();
+test('room hand-off to private chat still advances the member read position like a silent turn [AC:bot-rooms#AC-8]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Read position', botIds: [f.a.id, f.b.id] });
   const prompts = [];
   f.host.runSession = async id => {
@@ -617,8 +619,8 @@ test('room hand-off to private chat still advances the member read position like
   assert.ok(next.some(message => message.text === 'AFTER_HANDOFF' && message.sender.type === 'user'), 'the new user line is in the recent window');
 });
 
-test('Room receive observes shared private-work capacity atomically without dropping accepted input [AC:bot-rooms#AC-5]',()=>{
-  const f=fixture(),room=f.rooms.create(f.principal,{title:'Shared capacity',botIds:[f.a.id,f.b.id],maxBotTurns:1});
+test('Room receive observes shared private-work capacity atomically without dropping accepted input [AC:bot-rooms#AC-5]',(t) =>{
+  const f=fixture(t),room=f.rooms.create(f.principal,{title:'Shared capacity',botIds:[f.a.id,f.b.id],maxBotTurns:1});
   updateBotWorkSettings(f.store,{perBot:1,perPrincipal:2});
   setBotWorkControl(f.host,f.principal,f.a.id,{paused:true,disabled:false});
   const accepted=enqueueBotMessage(f.host,{principal:f.principal,senderBotId:f.b.id,targetBotId:f.a.id,message:'accepted private input',idempotencyKey:'private'});
@@ -632,8 +634,8 @@ test('Room receive observes shared private-work capacity atomically without drop
   assert.equal(f.rooms.messages(f.principal,room.id).messages[0].id,queued.message.id);
 });
 
-test('leaving a queued group preserves capacity accounting for remaining speakers within the budget [AC:bot-rooms#AC-4] [AC:bot-rooms#AC-5]',async()=>{
-  const f=fixture(),c=createBot(f.facade,{name:'Gamma'});
+test('leaving a queued group preserves capacity accounting for remaining speakers within the budget [AC:bot-rooms#AC-4] [AC:bot-rooms#AC-5]',async (t) =>{
+  const f=fixture(t),c=createBot(f.facade,{name:'Gamma'});
   const room=f.rooms.create(f.principal,{title:'Remaining members',botIds:[f.a.id,f.b.id,c.id],maxBotTurns:2});
   f.rooms.send(f.principal,room.id,{text:'all',mentions:[f.a.id,f.b.id,c.id]});
   assert.deepEqual(botQueueUsage(f.store,f.principal).byBot,{[f.a.id]:1,[f.b.id]:1});
@@ -652,8 +654,8 @@ function recordingRun(f, body) {
   f.host.runSession = async (id, options) => { f.runs.push(id); return body(id, options); };
 }
 
-test('a group turn says the reply is posted as that bot [AC:bot-room-speaker-identity#AC-1] [AC:bot-room-speaker-identity#AC-3]', async () => {
-  const f = fixture();
+test('a group turn says the reply is posted as that bot [AC:bot-room-speaker-identity#AC-1] [AC:bot-room-speaker-identity#AC-3]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Team', botIds: [f.a.id, f.b.id] });
   recordingRun(f, async (id) => {
     f.store.appendMessage(id, 'assistant', [{ type: 'text', text: 'plan from me' }]);
@@ -672,8 +674,8 @@ test('a group turn says the reply is posted as that bot [AC:bot-room-speaker-ide
   assert.equal(posted[0].text, 'plan from me');
 });
 
-test('a member replying [SILENT] posts nothing and the next member still speaks [AC:bot-rooms#AC-2]', async () => {
-  const f = fixture();
+test('a member replying [SILENT] posts nothing and the next member still speaks [AC:bot-rooms#AC-2]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Silence', botIds: [f.a.id, f.b.id] });
   recordingRun(f, async id => {
     const agentId = f.store.getSession(id).agentId;
@@ -693,8 +695,8 @@ test('a member replying [SILENT] posts nothing and the next member still speaks 
   assert.ok(!posted.some(message => message.text.includes('[SILENT]')));
 });
 
-test('an empty assistant reply stays silent instead of failing the round [AC:bot-rooms#AC-2]', async () => {
-  const f = fixture();
+test('an empty assistant reply stays silent instead of failing the round [AC:bot-rooms#AC-2]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Empty', botIds: [f.a.id, f.b.id] });
   recordingRun(f, async id => {
     const agentId = f.store.getSession(id).agentId;
@@ -711,8 +713,8 @@ test('an empty assistant reply stays silent instead of failing the round [AC:bot
   assert.deepEqual(f.rooms.messages(f.principal, room.id).messages.filter(message => message.sender.type === 'bot').map(message => message.sender.id), [f.b.id]);
 });
 
-test('scheduled members are not told this round is a wrap-up', async () => {
-  const f = fixture();
+test('scheduled members are not told this round is a wrap-up', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Wrap', botIds: [f.a.id, f.b.id] });
   f.rooms.send(f.principal, room.id, { text: 'round', mentions: [f.a.id, f.b.id] });
   await f.rooms.tick();
@@ -724,8 +726,8 @@ test('scheduled members are not told this round is a wrap-up', async () => {
   }
 });
 
-test('maxBotTurns of 1 runs only the first named member', async () => {
-  const f = fixture();
+test('maxBotTurns of 1 runs only the first named member', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Budget wrap', botIds: [f.a.id, f.b.id], maxBotTurns: 1 });
   f.rooms.send(f.principal, room.id, { text: 'both', mentions: [f.a.id, f.b.id] });
   await f.rooms.tick();
@@ -736,8 +738,8 @@ test('maxBotTurns of 1 runs only the first named member', async () => {
   assert.equal(f.store.getSession(f.runs[0]).agentId, f.a.id);
 });
 
-test('a removed later member is not scheduled [AC:bot-rooms#AC-4]', async () => {
-  const f = fixture();
+test('a removed later member is not scheduled [AC:bot-rooms#AC-4]', async (t) => {
+  const f = fixture(t);
   const c = createBot(f.facade, { name: 'GammaLeave' });
   f.store.updateSession(c.canonicalSessionId, { metadata: { ...f.store.getSession(c.canonicalSessionId).metadata, ...f.principal } });
   const room = f.rooms.create(f.principal, { title: 'Leave wrap', botIds: [f.a.id, f.b.id, c.id] });
@@ -750,8 +752,8 @@ test('a removed later member is not scheduled [AC:bot-rooms#AC-4]', async () => 
   assert.ok(!first.includes('wrap-up'));
 });
 
-test('a silent member does not spend the speaking budget [AC:bot-rooms#AC-2] [AC:bot-room-sparse-routing#AC-6]', async () => {
-  const f = fixture();
+test('a silent member does not spend the speaking budget [AC:bot-rooms#AC-2] [AC:bot-room-sparse-routing#AC-6]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Budget silence', botIds: [f.a.id, f.b.id], maxBotTurns: 1 });
   recordingRun(f, async id => {
     const agentId = f.store.getSession(id).agentId;
@@ -771,8 +773,8 @@ test('a silent member does not spend the speaking budget [AC:bot-rooms#AC-2] [AC
   assert.deepEqual(f.rooms.messages(f.principal, room.id).messages.filter(message => message.sender.type === 'bot').map(message => message.sender.id), [f.b.id]);
 });
 
-test('named members are not given a wrap-up silence hint', async () => {
-  const f = fixture();
+test('named members are not given a wrap-up silence hint', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Budget covers all', botIds: [f.a.id, f.b.id], maxBotTurns: 2 });
   f.rooms.send(f.principal, room.id, { text: 'both', mentions: [f.a.id, f.b.id] });
   await f.rooms.tick();
@@ -784,8 +786,8 @@ test('named members are not given a wrap-up silence hint', async () => {
   }
 });
 
-test('queue usage counts only budgeted member runs and drops after a silent run [AC:bot-rooms#AC-2]', async () => {
-  const f = fixture();
+test('queue usage counts only budgeted member runs and drops after a silent run [AC:bot-rooms#AC-2]', async (t) => {
+  const f = fixture(t);
   const c = createBot(f.facade, { name: 'Gamma' });
   f.store.updateSession(c.canonicalSessionId, { metadata: { ...f.store.getSession(c.canonicalSessionId).metadata, ...f.principal } });
   const room = f.rooms.create(f.principal, { title: 'Capacity silence', botIds: [f.a.id, f.b.id, c.id], maxBotTurns: 2 });
@@ -809,8 +811,8 @@ test('queue usage counts only budgeted member runs and drops after a silent run 
   assert.deepEqual(botQueueUsage(f.store, f.principal).byBot, { [f.b.id]: 1, [c.id]: 1 });
 });
 
-test('a failed or aborted member still fails the round [AC:bot-rooms#AC-2]', async () => {
-  const f = fixture();
+test('a failed or aborted member still fails the round [AC:bot-rooms#AC-2]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Still fails', botIds: [f.a.id, f.b.id] });
   recordingRun(f, async id => {
     f.store.appendMessage(id, 'assistant', [{ type: 'text', text: 'partial' }]);
@@ -833,8 +835,8 @@ test('a failed or aborted member still fails the round [AC:bot-rooms#AC-2]', asy
   assert.equal(f.runs.length, 2);
 });
 
-test('a failed room turn allows the next message to complete [AC:bot-chat-image-compatibility#AC-3]', async () => {
-  const f = fixture();
+test('a failed room turn allows the next message to complete [AC:bot-chat-image-compatibility#AC-3]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Retry', botIds: [f.a.id, f.b.id] });
   recordingRun(f, async id => { f.store.updateSession(id, { status: 'failed', metadata: { ...f.store.getSession(id).metadata, outcome: { kind: 'failed', reason: 'model_error' } } }); });
   f.rooms.send(f.principal, room.id, { text: 'first', mentions: [f.a.id] });
@@ -851,8 +853,8 @@ test('a failed room turn allows the next message to complete [AC:bot-chat-image-
   assert.match(f.rooms.messages(f.principal, room.id).messages.map(m => m.text).join('\n'), /Recovered/);
 });
 
-test('a large room where nobody matches posts nothing [AC:bot-room-sparse-routing#AC-4] [AC:bot-room-speaker-pick#AC-5]', async () => {
-  const f = fixture();
+test('a large room where nobody matches posts nothing [AC:bot-room-sparse-routing#AC-4] [AC:bot-room-speaker-pick#AC-5]', async (t) => {
+  const f = fixture(t);
   const c = createBot(f.facade, { name: 'QuietGamma' });
   const d = createBot(f.facade, { name: 'QuietDelta' });
   for (const bot of [c, d]) f.store.updateSession(bot.canonicalSessionId, { metadata: { ...f.store.getSession(bot.canonicalSessionId).metadata, ...f.principal } });
@@ -869,8 +871,8 @@ test('a large room where nobody matches posts nothing [AC:bot-room-sparse-routin
   assert.equal(f.rooms.messages(f.principal, room.id).messages.some(message => message.text.includes('我先接住')), false);
 });
 
-test('Hello @Beta schedules only Beta [AC:bot-rooms#AC-2] [AC:bot-room-sparse-routing#AC-2]', async () => {
-  const f = fixture();
+test('Hello @Beta schedules only Beta [AC:bot-rooms#AC-2] [AC:bot-room-sparse-routing#AC-2]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Order', botIds: [f.a.id, f.b.id] });
   const sent = f.rooms.send(f.principal, room.id, { text: `Hello @${f.b.name}` });
   assert.deepEqual(sent.turn.botIds, [f.b.id]);
@@ -881,8 +883,8 @@ test('Hello @Beta schedules only Beta [AC:bot-rooms#AC-2] [AC:bot-room-sparse-ro
   assert.ok(!userPrompts(f.store, f.runs[0]).at(-1).includes('not @-mentioned'));
 });
 
-test('an unmentioned member is not run [AC:bot-rooms#AC-2]', async () => {
-  const f = fixture();
+test('an unmentioned member is not run [AC:bot-rooms#AC-2]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Quiet extra', botIds: [f.a.id, f.b.id] });
   recordingRun(f, async id => {
     const agentId = f.store.getSession(id).agentId;
@@ -901,8 +903,8 @@ test('an unmentioned member is not run [AC:bot-rooms#AC-2]', async () => {
   assert.ok(!f.runs.some(id => f.store.getSession(id).agentId === f.a.id));
 });
 
-test('a message without @ that matches nobody schedules nobody [AC:bot-rooms#AC-2] [AC:bot-room-sparse-routing#AC-4]', async () => {
-  const f = fixture();
+test('a message without @ that matches nobody schedules nobody [AC:bot-rooms#AC-2] [AC:bot-room-sparse-routing#AC-4]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Open floor', botIds: [f.a.id, f.b.id], hostBotId: f.a.id });
   const sent = f.rooms.send(f.principal, room.id, { text: 'ordinary question' });
   assert.deepEqual(sent.turn.botIds, []);
@@ -911,8 +913,8 @@ test('a message without @ that matches nobody schedules nobody [AC:bot-rooms#AC-
   assert.equal(f.runs.length, 0);
 });
 
-test('an @ that matches nobody posts a notice and runs nobody [AC:bot-rooms#AC-2] [AC:bot-room-sparse-routing#AC-3]', async () => {
-  const f = fixture();
+test('an @ that matches nobody posts a notice and runs nobody [AC:bot-rooms#AC-2] [AC:bot-room-sparse-routing#AC-3]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Unknown name', botIds: [f.a.id, f.b.id], hostBotId: f.a.id });
   const sent = f.rooms.send(f.principal, room.id, { text: '@NoSuchMember do work' });
   assert.deepEqual(sent.turn.botIds, []);
@@ -927,8 +929,8 @@ test('an @ that matches nobody posts a notice and runs nobody [AC:bot-rooms#AC-2
   assert.deepEqual(none.turn.mentionedBotIds, []);
 });
 
-test('retrying the same explicit mentions returns the same receipt [AC:bot-rooms#AC-2]', () => {
-  const f = fixture();
+test('retrying the same explicit mentions returns the same receipt [AC:bot-rooms#AC-2]', (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Retry', botIds: [f.a.id, f.b.id] });
   const first = f.rooms.send(f.principal, room.id, { text: 'hello', mentions: [f.b.id], idempotencyKey: 'same' });
   assert.deepEqual(first.turn.botIds, [f.b.id]);
@@ -939,8 +941,8 @@ test('retrying the same explicit mentions returns the same receipt [AC:bot-rooms
   assert.throws(() => f.rooms.send(f.principal, room.id, { text: 'hello', mentions: [f.a.id], idempotencyKey: 'same' }), /different Room message/);
 });
 
-test('maxBotTurns of 1 lets the mentioned member post and never runs the unmentioned member [AC:bot-rooms#AC-2]', async () => {
-  const f = fixture();
+test('maxBotTurns of 1 lets the mentioned member post and never runs the unmentioned member [AC:bot-rooms#AC-2]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Mention budget', botIds: [f.a.id, f.b.id], maxBotTurns: 1 });
   f.rooms.send(f.principal, room.id, { text: `Hello @${f.b.name}` });
   await f.rooms.tick();
@@ -954,8 +956,8 @@ test('maxBotTurns of 1 lets the mentioned member post and never runs the unmenti
   assert.ok(!f.runs.some(id => f.store.getSession(id).agentId === f.a.id));
 });
 
-test('a silent mentioned member spends the only budget slot so the unmentioned member never runs [AC:bot-rooms#AC-2]', async () => {
-  const f = fixture();
+test('a silent mentioned member spends the only budget slot so the unmentioned member never runs [AC:bot-rooms#AC-2]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Silent mention budget', botIds: [f.a.id, f.b.id], maxBotTurns: 1 });
   recordingRun(f, async id => {
     f.store.appendMessage(id, 'assistant', [{ type: 'text', text: '[SILENT]' }]);
@@ -973,8 +975,8 @@ test('a silent mentioned member spends the only budget slot so the unmentioned m
   assert.equal(f.rooms.messages(f.principal, room.id).messages.filter(message => message.sender.type === 'bot').length, 0);
 });
 
-test('when maxBotTurns equals the mentioned count unmentioned members never run [AC:bot-rooms#AC-2]', async () => {
-  const f = fixture();
+test('when maxBotTurns equals the mentioned count unmentioned members never run [AC:bot-rooms#AC-2]', async (t) => {
+  const f = fixture(t);
   const c = createBot(f.facade, { name: 'Gamma' });
   f.store.updateSession(c.canonicalSessionId, { metadata: { ...f.store.getSession(c.canonicalSessionId).metadata, ...f.principal } });
   const room = f.rooms.create(f.principal, { title: 'Mentioned fill the budget', botIds: [f.a.id, f.b.id, c.id], maxBotTurns: 2 });
@@ -994,8 +996,8 @@ test('when maxBotTurns equals the mentioned count unmentioned members never run 
   assert.deepEqual(posted.map(message => message.sender.id), [f.b.id, f.a.id]);
 });
 
-test('deleted approval context becomes unknown without blocking or replaying later queued work [AC:bot-rooms#AC-5]',async()=>{
-  const f=fixture(),room=f.rooms.create(f.principal,{title:'Missing context',botIds:[f.a.id,f.b.id]});let calls=0;
+test('deleted approval context becomes unknown without blocking or replaying later queued work [AC:bot-rooms#AC-5]',async (t) =>{
+  const f=fixture(t),room=f.rooms.create(f.principal,{title:'Missing context',botIds:[f.a.id,f.b.id]});let calls=0;
   let release;
   f.host.runSession=id=>new Promise(resolve=>{calls++;release=()=>{f.store.appendMessage(id,'assistant',[{type:'text',text:'late'}]);f.store.updateSession(id,{status:'idle'});resolve();};});
   f.rooms.send(f.principal,room.id,{text:'UNCONFIRMED_OLD_WORK',mentions:[f.a.id]});
@@ -1015,14 +1017,15 @@ test('deleted approval context becomes unknown without blocking or replaying lat
   assert.equal(restarted.turns(f.principal,room.id)[0].terminationReason,'execution_context_missing');
 });
 
-test('a Room member can privately message another bot, with or without waking it, and the note stays out of the Room [AC:bot-rooms#AC-7]', async () => {
+test('a Room member can privately message another bot, with or without waking it, and the note stays out of the Room [AC:bot-rooms#AC-7]', async (t) => {
   const privateReply = 'PRIVATE_REPLY_STAYS_OUT';
   const adapter = { name: 'room-dm', nextWake: true, async summarizeMessages() { return ''; } };
   const rt = new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'room-dm-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'room-dm-state-')),
+    repoRoot: createTempDir(t, 'room-dm-repo-'),
+    stateDir: createTempDir(t, 'room-dm-state-'),
     modelAdapter: adapter
   });
+  t.after(() => rt.destroy());
   try {
     const alpha = rt.createBot({ name: 'Alpha' });
     const beta = rt.createBot({ name: 'Beta' });
@@ -1084,7 +1087,7 @@ test('a Room member can privately message another bot, with or without waking it
   } finally { rt.destroy(); }
 });
 
-test('a Room private message still stops at three hops and a full tool budget blocks another one [AC:bot-rooms#AC-7]', async () => {
+test('a Room private message still stops at three hops and a full tool budget blocks another one [AC:bot-rooms#AC-7]', async (t) => {
   const hops = [];
   const adapter = {
     name: 'room-hop',
@@ -1106,10 +1109,11 @@ test('a Room private message still stops at three hops and a full tool budget bl
     async summarizeMessages() { return ''; }
   };
   const rt = new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'room-hop-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'room-hop-state-')),
+    repoRoot: createTempDir(t, 'room-hop-repo-'),
+    stateDir: createTempDir(t, 'room-hop-state-'),
     modelAdapter: adapter
   });
+  t.after(() => rt.destroy());
   try {
     const names = ['Alpha', 'Beta', 'Gamma', 'Delta', 'Epsilon'];
     const bots = names.map(name => rt.createBot({ name }));
@@ -1137,7 +1141,7 @@ test('a Room private message still stops at three hops and a full tool budget bl
   } finally { rt.destroy(); }
 });
 
-test('a Room turn that has used its tool budget cannot send another private message [AC:bot-rooms#AC-7]', async () => {
+test('a Room turn that has used its tool budget cannot send another private message [AC:bot-rooms#AC-7]', async (t) => {
   const adapter = {
     name: 'room-budget',
     async runTurn(input) {
@@ -1154,10 +1158,11 @@ test('a Room turn that has used its tool budget cannot send another private mess
     async summarizeMessages() { return ''; }
   };
   const rt = new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'room-budget-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'room-budget-state-')),
+    repoRoot: createTempDir(t, 'room-budget-repo-'),
+    stateDir: createTempDir(t, 'room-budget-state-'),
     modelAdapter: adapter
   });
+  t.after(() => rt.destroy());
   try {
     const alpha = rt.createBot({ name: 'Alpha' });
     const beta = rt.createBot({ name: 'Beta' });
@@ -1172,14 +1177,15 @@ test('a Room turn that has used its tool budget cannot send another private mess
   } finally { rt.destroy(); }
 });
 
-test('a member that only sends a 1:1 and then answers [SILENT] posts nothing and does not put the private note in the read window [AC:bot-rooms#AC-2] [AC:bot-rooms#AC-7]', async () => {
+test('a member that only sends a 1:1 and then answers [SILENT] posts nothing and does not put the private note in the read window [AC:bot-rooms#AC-2] [AC:bot-rooms#AC-7]', async (t) => {
   const secret = 'PRIVATE_NOTE_NOT_IN_ROOM';
   const adapter = { name: 'room-silent-dm', async summarizeMessages() { return ''; } };
   const rt = new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'room-silent-dm-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'room-silent-dm-state-')),
+    repoRoot: createTempDir(t, 'room-silent-dm-repo-'),
+    stateDir: createTempDir(t, 'room-silent-dm-state-'),
     modelAdapter: adapter
   });
+  t.after(() => rt.destroy());
   try {
     const alpha = rt.createBot({ name: 'Alpha' });
     const beta = rt.createBot({ name: 'Beta' });
@@ -1260,8 +1266,8 @@ function insertUserLine(f, room, text) {
   return message;
 }
 
-test('a [SILENT] reply posts nothing, does not use a speaking slot, and the recent window keeps the triggering line', async () => {
-  const f = fixture();
+test('a [SILENT] reply posts nothing, does not use a speaking slot, and the recent window keeps the triggering line', async (t) => {
+  const f = fixture(t);
   const c = createBot(f.facade, { name: 'CursorGamma' });
   const d = createBot(f.facade, { name: 'CursorDelta' });
   for (const bot of [c, d]) f.store.updateSession(bot.canonicalSessionId, { metadata: { ...f.store.getSession(bot.canonicalSessionId).metadata, ...f.principal } });
@@ -1296,8 +1302,8 @@ test('a [SILENT] reply posts nothing, does not use a speaking slot, and the rece
   assert.deepEqual(f.rooms.messages(f.principal, room.id).messages.filter(message => message.sender.type === 'bot').map(message => message.text), ['now I speak']);
 });
 
-test('a later turn of the same bot still sees the recent room window [AC:bot-rooms#AC-3]', async () => {
-  const f = fixture();
+test('a later turn of the same bot still sees the recent room window [AC:bot-rooms#AC-3]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Incremental', botIds: [f.a.id, f.b.id] });
   const prompts = [];
   f.host.runSession = async id => {
@@ -1318,8 +1324,8 @@ test('a later turn of the same bot still sees the recent room window [AC:bot-roo
   assert.match(prompts[0], /Recent Room history \(first turn in this Room context\)/);
 });
 
-test('a later turn sees the other member reply and does not receive its own reply again [AC:bot-rooms#AC-3]', async () => {
-  const f = fixture();
+test('a later turn sees the other member reply and does not receive its own reply again [AC:bot-rooms#AC-3]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Same turn', botIds: [f.a.id, f.b.id] });
   const byBot = {};
   f.host.runSession = async id => {
@@ -1344,8 +1350,8 @@ test('a later turn sees the other member reply and does not receive its own repl
   assert.ok(again.some(message => message.text === `said:${f.a.id}` && message.sender.name === 'Alpha'));
 });
 
-test('a user message queued after the prompts are built is delivered on its own turn [AC:bot-rooms#AC-3]', async () => {
-  const f = fixture();
+test('a user message queued after the prompts are built is delivered on its own turn [AC:bot-rooms#AC-3]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Queued later', botIds: [f.a.id, f.b.id] });
   const prompts = [];
   let open;
@@ -1375,8 +1381,8 @@ test('a user message queued after the prompts are built is delivered on its own 
   assert.ok(delivered.some(message => message.text === `turn-reply:${f.a.id}` && message.sender.name === 'Alpha'));
 });
 
-test('a user message already seen still schedules its own turn and gets a reply [AC:bot-rooms#AC-3]', async () => {
-  const f = fixture();
+test('a user message already seen still schedules its own turn and gets a reply [AC:bot-rooms#AC-3]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Seen but still answered', botIds: [f.a.id, f.b.id] });
   const prompts = [];
   f.host.runSession = async id => {
@@ -1401,8 +1407,8 @@ test('a user message already seen still schedules its own turn and gets a reply 
   assert.equal(f.rooms.turns(f.principal, room.id).every(turn => turn.status === 'completed'), true);
 });
 
-test('a fresh, new-member, or replaced context session gets the recent window again [AC:bot-rooms#AC-3]', async () => {
-  const f = fixture();
+test('a fresh, new-member, or replaced context session gets the recent window again [AC:bot-rooms#AC-3]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Fresh window', botIds: [f.a.id, f.b.id] });
   const seen = [];
   f.host.runSession = async id => { seen.push({ sessionId: id, text: promptTexts(f.store, id).at(-1) }); f.store.appendMessage(id, 'assistant', [{ type: 'text', text: 'kept' }]); };
@@ -1427,8 +1433,8 @@ test('a fresh, new-member, or replaced context session gets the recent window ag
   assert.ok(historyOf(joined).some(message => message.text === 'WELCOME' && message.sender.type === 'user'));
 });
 
-test('an oversized delta keeps the newest messages and reports how many were omitted [AC:bot-rooms#AC-3]', async () => {
-  const f = fixture();
+test('an oversized delta keeps the newest messages and reports how many were omitted [AC:bot-rooms#AC-3]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Capped', botIds: [f.a.id, f.b.id] });
   let prompt = '';
   f.host.runSession = async id => { prompt = promptTexts(f.store, id).at(-1); f.store.appendMessage(id, 'assistant', [{ type: 'text', text: 'ack' }]); };
@@ -1444,8 +1450,8 @@ test('an oversized delta keeps the newest messages and reports how many were omi
   assert.ok(history.some(message => message.sender.name === f.principal.userId));
 });
 
-test('more than 200 unseen messages between two turns report the overflow outside the window [AC:bot-rooms#AC-3]', async () => {
-  const f = fixture();
+test('more than 200 unseen messages between two turns report the overflow outside the window [AC:bot-rooms#AC-3]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Busy catch-up', botIds: [f.a.id, f.b.id] });
   const prompts = [];
   f.host.runSession = async id => { prompts.push(promptTexts(f.store, id).at(-1)); f.store.appendMessage(id, 'assistant', [{ type: 'text', text: `ack:${prompts.length}` }]); };
@@ -1469,8 +1475,8 @@ test('more than 200 unseen messages between two turns report the overflow outsid
   assert.ok(f.store.getSession(sessionId).metadata.roomDelivery.extraSeqs.every(seq => seq > atPrompt), 'only the reply published after the prompt sits past the cursor');
 });
 
-test('messages dropped by the character budget are counted as omitted and not in the conversation [AC:bot-rooms#AC-3]', async () => {
-  const f = fixture();
+test('messages dropped by the character budget are counted as omitted and not in the conversation [AC:bot-rooms#AC-3]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Char budget', botIds: [f.a.id, f.b.id] });
   let prompt = '';
   f.host.runSession = async id => { prompt = promptTexts(f.store, id).at(-1); f.store.appendMessage(id, 'assistant', [{ type: 'text', text: 'ack' }]); };
@@ -1486,8 +1492,8 @@ test('messages dropped by the character budget are counted as omitted and not in
   assert.match(prompt, /older unseen Room messages were omitted and are NOT in this conversation/);
 });
 
-test('an already delivered unknown turn still warns on the next turn [AC:bot-rooms#AC-3]', async () => {
-  const f = fixture();
+test('an already delivered unknown turn still warns on the next turn [AC:bot-rooms#AC-3]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Still unknown', botIds: [f.a.id, f.b.id] });
   f.host.hasUnconfirmedEffects = () => true;
   f.rooms.send(f.principal, room.id, { text: 'RISKY_OLD', mentions: [f.a.id] });
@@ -1504,8 +1510,8 @@ test('an already delivered unknown turn still warns on the next turn [AC:bot-roo
   assert.ok(historyOf(prompt).some(message => message.text === 'RISKY_OLD'), 'the warning sits beside the recent window');
 });
 
-test('a newer turn reply is visible to an older turn member that has not built its prompt yet [AC:bot-rooms#AC-3]', async () => {
-  const f = fixture();
+test('a newer turn reply is visible to an older turn member that has not built its prompt yet [AC:bot-rooms#AC-3]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Out of order replies', botIds: [f.a.id, f.b.id] });
   const older = f.rooms.send(f.principal, room.id, { text: 'OLDER_ASK', mentions: [f.a.id, f.b.id] });
   const newer = f.rooms.send(f.principal, room.id, { text: 'NEWER_ASK', mentions: [f.b.id] });
@@ -1541,8 +1547,8 @@ test('a newer turn reply is visible to an older turn member that has not built i
   assert.equal(f.rooms.turns(f.principal, room.id).find(turn => turn.id === newer.turn.id).status, 'completed');
 });
 
-test('a message that arrives while the bot is running is delivered on its next turn [AC:bot-rooms#AC-3]', async () => {
-  const f = fixture();
+test('a message that arrives while the bot is running is delivered on its next turn [AC:bot-rooms#AC-3]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Arrives while running', botIds: [f.a.id, f.b.id] });
   const prompts = [];
   let release;
@@ -1577,15 +1583,15 @@ test('a message that arrives while the bot is running is delivered on its next t
   assert.equal(f.rooms.turns(f.principal, room.id).length, 2);
 });
 
-test('runtime exposes and executes owner delegation and evidence verification tools [AC:room-task-collaboration#AC-2] [AC:room-task-collaboration#AC-3]', async () => {
+test('runtime exposes and executes owner delegation and evidence verification tools [AC:room-task-collaboration#AC-2] [AC:room-task-collaboration#AC-3]', async (t) => {
   let owner;
   let peer;
   let room;
   let principal;
   let ownerCalls = 0;
   const rt = new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'room-task-runtime-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'room-task-runtime-state-')),
+    repoRoot: createTempDir(t, 'room-task-runtime-repo-'),
+    stateDir: createTempDir(t, 'room-task-runtime-state-'),
     modelAdapter: {
       name: 'task-runtime',
       async runTurn(input) {
@@ -1608,6 +1614,7 @@ test('runtime exposes and executes owner delegation and evidence verification to
       async summarizeMessages() { return ''; }
     }
   });
+  t.after(() => rt.destroy());
   try {
     owner = rt.createBot({ name: 'TaskOwner' });
     peer = rt.createBot({ name: 'TaskPeer' });
@@ -1624,8 +1631,8 @@ test('runtime exposes and executes owner delegation and evidence verification to
   } finally { rt.destroy(); }
 });
 
-test('a new room does not stop conversation rounds when the cap switch is off [AC:unlimited-bot-rounds#AC-1]', async () => {
-  const f = fixture();
+test('a new room does not stop conversation rounds when the cap switch is off [AC:unlimited-bot-rounds#AC-1]', async (t) => {
+  const f = fixture(t);
   const extra = [];
   for (let i = 0; i < 7; i += 1) {
     const bot = createBot(f.facade, { name: `Open${i}` });
@@ -1647,8 +1654,8 @@ test('a new room does not stop conversation rounds when the cap switch is off [A
   assert.equal(f.runs.length, ids.length);
 });
 
-test('an explicit conversation cap of 2 stops that round [AC:unlimited-bot-rounds#AC-2]', async () => {
-  const f = fixture();
+test('an explicit conversation cap of 2 stops that round [AC:unlimited-bot-rounds#AC-2]', async (t) => {
+  const f = fixture(t);
   const c = createBot(f.facade, { name: 'CapGamma' });
   f.store.updateSession(c.canonicalSessionId, { metadata: { ...f.store.getSession(c.canonicalSessionId).metadata, ...f.principal } });
   const room = f.rooms.create(f.principal, { title: 'Capped', botIds: [f.a.id, f.b.id, c.id], hostBotId: f.a.id, maxBotTurns: 2 });

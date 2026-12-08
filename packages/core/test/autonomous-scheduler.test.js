@@ -1,28 +1,30 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SqliteStateStore } from '../dist/storage.js';
 import { AutonomousScheduler } from '../dist/services/autonomous-scheduler.js';
 import { cancelSession } from '../dist/runtime/session-control.js';
 
-function openStore() {
-  const dir = mkdtempSync(join(tmpdir(), 'auto-sched-'));
-  return new SqliteStateStore(join(dir, 'state.db'));
+function openStore(t) {
+  let store;
+  t.after(() => store.db.close());
+  const dir = createTempDir(t, 'auto-sched-');
+  store = new SqliteStateStore(join(dir, 'state.db'));
+  return store;
 }
 
 function backgroundTask(store, title) {
   return store.createSession({ title, mode: 'task', agentId: 'general', background: true });
 }
 
-test('a rejected autonomous run does not reject unhandled and clears running', async () => {
+test('a rejected autonomous run does not reject unhandled and clears running', async (t) => {
   const rejections = [];
   const onRejection = (reason) => {
     rejections.push(reason);
   };
   process.on('unhandledRejection', onRejection);
-  const store = openStore();
+  const store = openStore(t);
   const warnings = [];
   const calls = [];
   try {
@@ -62,12 +64,11 @@ test('a rejected autonomous run does not reject unhandled and clears running', a
     assert.equal(calls.length, 6);
   } finally {
     process.off('unhandledRejection', onRejection);
-    store.db.close();
   }
 });
 
-test('a cancelled background task waiting for approval is not started on the next tick', async () => {
-  const store = openStore();
+test('a cancelled background task waiting for approval is not started on the next tick', async (t) => {
+  const store = openStore(t);
   try {
     const session = backgroundTask(store, 'parked-task');
     store.updateSession(session.id, { status: 'waiting_approval' });
@@ -100,6 +101,6 @@ test('a cancelled background task waiting for approval is not started on the nex
     await scheduler.whenIdle();
     assert.deepEqual(calls, []);
   } finally {
-    store.db.close();
+    /* store closes in t.after */
   }
 });

@@ -1,26 +1,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { realpathSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SqliteStateStore } from '../dist/storage.js';
 import { browseLocalDir } from '../dist/workspace/browse.js';
 import { CloudFolderPersist, MemoryCloudObjectStore, isS3Configured } from '../dist/workspace/cloud-persist.js';
 import { WorkspaceUnavailableError } from '../dist/workspace/errors.js';
 import { resolveEffectiveWorkspace } from '../dist/workspace/effective.js';
 
-function tempSqlite() {
-  const dir = mkdtempSync(join(tmpdir(), 'ws-store-'));
+function tempSqlite(t) {
+  const dir = createTempDir(t, 'ws-store-');
   const sqlite = new SqliteStateStore(join(dir, 'state.db'));
+  t.after(() => { if (sqlite.db.isOpen) sqlite.db.close(); });
   return { dir, sqlite };
 }
 
-test('ProjectStore primary / unique alias / last root stays', () => {
-  const { dir, sqlite } = tempSqlite();
+test('ProjectStore primary / unique alias / last root stays', (t) => {
+  const { sqlite } = tempSqlite(t);
   try {
     const store = sqlite.projects();
-    const a = mkdtempSync(join(tmpdir(), 'root-a-'));
-    const b = mkdtempSync(join(tmpdir(), 'root-b-'));
+    const a = createTempDir(t, 'root-a-');
+    const b = createTempDir(t, 'root-b-');
     const project = store.create({
       name: 'app',
       roots: [
@@ -45,12 +47,11 @@ test('ProjectStore primary / unique alias / last root stays', () => {
     assert.equal(store.removeRoot(project.id, other.id), false);
   } finally {
     sqlite.db.close();
-    rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('resolveEffectiveWorkspace does not fall back to repoRoot', async () => {
-  const { dir, sqlite } = tempSqlite();
+test('resolveEffectiveWorkspace does not fall back to repoRoot', async (t) => {
+  const { dir, sqlite } = tempSqlite(t);
   try {
     await assert.rejects(
       () =>
@@ -63,7 +64,7 @@ test('resolveEffectiveWorkspace does not fall back to repoRoot', async () => {
       (e) => e instanceof WorkspaceUnavailableError && e.statusCode === 422
     );
 
-    const root = realpathSync(mkdtempSync(join(tmpdir(), 'proj-ok-')));
+    const root = realpathSync(createTempDir(t, 'proj-ok-'));
     const project = sqlite.projects().create({
       name: 'ok',
       roots: [{ path: root, alias: 'fe', primary: true }]
@@ -80,7 +81,6 @@ test('resolveEffectiveWorkspace does not fall back to repoRoot', async () => {
     assert.notEqual(resolved.workspaceRoot, dir);
   } finally {
     sqlite.db.close();
-    rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -104,21 +104,21 @@ test('browseLocalDir empty path defaults to home and reports parent', async () =
   assert.ok(listed.entries.every((e) => typeof e.isDir === 'boolean' && typeof e.path === 'string'));
 });
 
-test('MemoryCloudObjectStore persist/hydrate roundtrip when configured', async () => {
+test('MemoryCloudObjectStore persist/hydrate roundtrip when configured', async (t) => {
   assert.equal(isS3Configured({}), false);
   const mem = new MemoryCloudObjectStore();
   const persist = new CloudFolderPersist(mem, true);
-  const local = mkdtempSync(join(tmpdir(), 'cloud-local-'));
+  const local = createTempDir(t, 'cloud-local-');
   writeFileSync(join(local, 'note.txt'), 'hello-cloud');
   const n = await persist.persistAll('cfl1', local);
   assert.ok(n >= 1);
-  const dest = mkdtempSync(join(tmpdir(), 'cloud-dest-'));
+  const dest = createTempDir(t, 'cloud-dest-');
   const hydrated = await persist.hydrate('cfl1', dest);
   assert.ok(hydrated >= 1);
 });
 
-test('CloudFolderStore create/update/remove', () => {
-  const { dir, sqlite } = tempSqlite();
+test('CloudFolderStore create/update/remove', (t) => {
+  const { dir, sqlite } = tempSqlite(t);
   try {
     const folders = sqlite.cloudFolders();
     const rec = folders.create({
@@ -134,6 +134,5 @@ test('CloudFolderStore create/update/remove', () => {
     assert.equal(folders.get(rec.id), undefined);
   } finally {
     sqlite.db.close();
-    rmSync(dir, { recursive: true, force: true });
   }
 });

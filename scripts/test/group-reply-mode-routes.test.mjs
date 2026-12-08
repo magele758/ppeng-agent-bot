@@ -1,10 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { RawAgentRuntime, ANONYMOUS_AUTH } from '@ppeng/agent-core';
 import { botRoomsRoutes } from '../../apps/daemon/dist/routes/bot-rooms.js';
+import { createTempDir } from './helpers/create-temp-dir.mjs';
 
 async function call(rt, method, pattern, params = {}, body = {}, auth = ANONYMOUS_AUTH, query = '') {
   const route = botRoomsRoutes(rt).find(item => item.method === method && item.pattern === pattern);
@@ -23,10 +21,11 @@ function runtime(stateDir, repoRoot) {
   });
 }
 
-test('room settings API switches replyMode between coordinator and all-members [AC:group-reply-mode#AC-5] [AC:group-reply-mode#AC-4]', async () => {
-  const stateDir = mkdtempSync(join(tmpdir(), 'reply-mode-http-state-'));
-  const repoRoot = mkdtempSync(join(tmpdir(), 'reply-mode-http-repo-'));
+test('room settings API switches replyMode between coordinator and all-members [AC:group-reply-mode#AC-5] [AC:group-reply-mode#AC-4]', async (t) => {
+  const stateDir = createTempDir(t, 'reply-mode-http-state-');
+  const repoRoot = createTempDir(t, 'reply-mode-http-repo-');
   const rt = runtime(stateDir, repoRoot);
+  t.after(() => rt.destroy());
   try {
     const bot = rt.createBot({ name: 'HTTPAlpha' });
     const peer = rt.createBot({ name: 'HTTPBeta' });
@@ -53,6 +52,7 @@ test('room settings API switches replyMode between coordinator and all-members [
   }
 
   const reopened = runtime(stateDir, repoRoot);
+  t.after(() => reopened.destroy());
   try {
     const rooms = (await call(reopened, 'GET', '/api/bot-rooms')).body.rooms;
     assert.equal(rooms.length, 1);

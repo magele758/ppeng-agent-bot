@@ -1,17 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SqliteStateStore } from '../dist/storage.js';
 import { createBot } from '../dist/bots/index.js';
 import { createChatSession } from '../dist/runtime/session-facade.js';
 import { BotRoomService } from '../dist/rooms/index.js';
 import { resolveDebatePlan, debateSpeechAt, debateFullTextBlock, DEBATE_MAX_SPEECHES } from '../dist/rooms/debate.js';
 
-function fixture(names = ['Alpha', 'Beta', 'Gamma', 'Delta']) {
-  const dir = mkdtempSync(join(tmpdir(), 'debate-room-'));
+function fixture(t, names = ['Alpha', 'Beta', 'Gamma', 'Delta']) {
+  const dir = createTempDir(t, 'debate-room-');
   const store = new SqliteStateStore(join(dir, 'state.db'));
+  t.after(() => { try { store.db.close(); } catch { /* already closed */ } });
   const facade = { store, runImageRetention: async () => {}, wakeAllAutonomousSessions: () => {}, wakeAgentSessions: () => {} };
   const bots = names.map(name => createBot(facade, { name }));
   const principal = { userId: 'owner', tenantId: 'team' };
@@ -45,8 +45,8 @@ function debateRoom(f, members, debate, extra = {}) {
   return f.rooms.patch(f.principal, room.id, { replyMode: 'debate', ...(debate ? { debate } : {}) });
 }
 
-test('debate mode and its settings are saved on the room, and bad settings are refused [AC:room-debate-mode#AC-1]', () => {
-  const f = fixture();
+test('debate mode and its settings are saved on the room, and bad settings are refused [AC:room-debate-mode#AC-1]', (t) => {
+  const f = fixture(t);
   const [alpha, beta, gamma, delta] = f.bots;
   const room = f.rooms.create(f.principal, { title: 'Saved', botIds: [alpha.id, beta.id, gamma.id], hostBotId: alpha.id });
   const debate = { rounds: 4, participants: [{ botId: gamma.id, stance: '支持远程办公' }, { botId: beta.id, stance: '反对远程办公' }], judgeBotId: alpha.id };
@@ -73,14 +73,14 @@ test('debate mode and its settings are saved on the room, and bad settings are r
   ];
   for (const [input, pattern] of bad) assert.throws(() => f.rooms.patch(f.principal, room.id, { debate: input }), pattern, JSON.stringify(input));
   assert.throws(() => f.rooms.patch(f.principal, room.id, { replyMode: 'argue' }), /replyMode must be/);
-  const big = fixture(['A', 'B', 'C', 'D', 'E']);
+  const big = fixture(t, ['A', 'B', 'C', 'D', 'E']);
   const crowd = big.rooms.create(big.principal, { title: 'Crowd', botIds: big.bots.map(bot => bot.id) });
   assert.throws(() => big.rooms.patch(big.principal, crowd.id, { debate: { rounds: 10, participants: big.bots.map(bot => ({ botId: bot.id })) } }), /at most 40/);
   assert.equal(big.rooms.patch(big.principal, crowd.id, { debate: { rounds: 8, participants: big.bots.map(bot => ({ botId: bot.id })) } }).debate.rounds, 8);
 });
 
-test('an unconfigured debate room uses the host as judge and the others as the two sides [AC:room-debate-mode#AC-2]', async () => {
-  const f = fixture();
+test('an unconfigured debate room uses the host as judge and the others as the two sides [AC:room-debate-mode#AC-2]', async (t) => {
+  const f = fixture(t);
   const [alpha, beta, gamma] = f.bots;
   const room = debateRoom(f, [alpha, beta, gamma]);
   const sent = f.rooms.send(f.principal, room.id, { text: '远程办公利大于弊吗' });
@@ -94,7 +94,7 @@ test('an unconfigured debate room uses the host as judge and the others as the t
   assert.equal(turn.status, 'completed');
   assert.equal(turn.terminationReason, 'members_completed');
 
-  const pair = fixture(['Left', 'Right']);
+  const pair = fixture(t, ['Left', 'Right']);
   const two = debateRoom(pair, pair.bots);
   const plan = pair.rooms.send(pair.principal, two.id, { text: 'topic' }).turn.debate;
   assert.equal(plan.judgeBotId, undefined);
@@ -102,8 +102,8 @@ test('an unconfigured debate room uses the host as judge and the others as the t
   assert.deepEqual(botPosts(pair, two.id).map(message => message.sender.name), ['Left', 'Right', 'Left', 'Right', 'Left', 'Right']);
 });
 
-test('debaters speak one after another for the saved rounds, then the judge closes the turn [AC:room-debate-mode#AC-3] [AC:room-debate-mode#AC-6]', async () => {
-  const f = fixture();
+test('debaters speak one after another for the saved rounds, then the judge closes the turn [AC:room-debate-mode#AC-3] [AC:room-debate-mode#AC-6]', async (t) => {
+  const f = fixture(t);
   const [alpha, beta, gamma] = f.bots;
   const room = debateRoom(f, [alpha, beta, gamma], { rounds: 2, participants: [{ botId: gamma.id, stance: '赞成' }, { botId: alpha.id, stance: '反对' }], judgeBotId: beta.id });
   let active = 0;
@@ -136,8 +136,8 @@ test('debaters speak one after another for the saved rounds, then the judge clos
   assert.equal(turn.maxBotTurns, 5);
 });
 
-test('each speaker sees every earlier speech, and the latest opposing speech is not shortened [AC:room-debate-mode#AC-4]', async () => {
-  const f = fixture();
+test('each speaker sees every earlier speech, and the latest opposing speech is not shortened [AC:room-debate-mode#AC-4]', async (t) => {
+  const f = fixture(t);
   const [alpha, beta] = f.bots;
   const room = debateRoom(f, [alpha, beta], { rounds: 2 });
   const long = n => `LONG-${n}-START ${'argument '.repeat(600)}LONG-${n}-END`;
@@ -163,8 +163,8 @@ test('each speaker sees every earlier speech, and the latest opposing speech is 
   assert.match(huge, /cut at 60000 characters/);
 });
 
-test('the speaker is told the round, stage, stance, and that silence is not allowed [AC:room-debate-mode#AC-5]', async () => {
-  const f = fixture();
+test('the speaker is told the round, stage, stance, and that silence is not allowed [AC:room-debate-mode#AC-5]', async (t) => {
+  const f = fixture(t);
   const [alpha, beta] = f.bots;
   const room = debateRoom(f, [alpha, beta], { rounds: 3, participants: [{ botId: alpha.id, stance: '猫更好' }, { botId: beta.id, stance: '狗更好' }], judgeBotId: null });
   f.rooms.send(f.principal, room.id, { text: '猫好还是狗好' });
@@ -191,8 +191,8 @@ test('the speaker is told the round, stage, stance, and that silence is not allo
   assert.equal(debateSpeechAt({ rounds: 1, participants: [{ botId: 'a', stance: 's' }, { botId: 'b', stance: 't' }], speeches: 2 }, 1).stage, 'opening');
 });
 
-test('stopping the room ends the debate at once and the speech in preparation is not posted [AC:room-debate-mode#AC-7]', async () => {
-  const f = fixture();
+test('stopping the room ends the debate at once and the speech in preparation is not posted [AC:room-debate-mode#AC-7]', async (t) => {
+  const f = fixture(t);
   const [alpha, beta] = f.bots;
   const room = debateRoom(f, [alpha, beta], { rounds: 3 });
   f.say = call => {
@@ -212,8 +212,8 @@ test('stopping the room ends the debate at once and the speech in preparation is
   assert.equal(f.calls.length, 3);
 });
 
-test('pausing the room holds the debate at its place and resuming continues it [AC:room-debate-mode#AC-7]', async () => {
-  const f = fixture();
+test('pausing the room holds the debate at its place and resuming continues it [AC:room-debate-mode#AC-7]', async (t) => {
+  const f = fixture(t);
   const [alpha, beta] = f.bots;
   const room = debateRoom(f, [alpha, beta], { rounds: 2 });
   f.say = call => {
@@ -231,8 +231,8 @@ test('pausing the room holds the debate at its place and resuming continues it [
   assert.equal(f.rooms.turns(f.principal, room.id)[0].status, 'completed');
 });
 
-test('a restart in the middle of a debate neither repeats speeches nor blocks the next topic [AC:room-debate-mode#AC-8]', async () => {
-  const f = fixture();
+test('a restart in the middle of a debate neither repeats speeches nor blocks the next topic [AC:room-debate-mode#AC-8]', async (t) => {
+  const f = fixture(t);
   const [alpha, beta] = f.bots;
   const room = debateRoom(f, [alpha, beta], { rounds: 2 });
   let release;
@@ -278,7 +278,7 @@ fixture.restart = f => {
   return { ...f, host, calls, rooms: new BotRoomService(host) };
 };
 
-test('the total number of speeches is bounded, and a reply cap keeps one reply for the judge [AC:room-debate-mode#AC-9]', async () => {
+test('the total number of speeches is bounded, and a reply cap keeps one reply for the judge [AC:room-debate-mode#AC-9]', async (t) => {
   const members = { botIds: ['h', 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'i', 'j'], hostBotId: 'h' };
   const wide = resolveDebatePlan({ rounds: 10 }, members);
   assert.equal(wide.participants.length, 8);
@@ -292,7 +292,7 @@ test('the total number of speeches is bounded, and a reply cap keeps one reply f
   assert.deepEqual(resolveDebatePlan({ participants: [{ botId: 'gone' }, { botId: 'a', stance: 'x' }], judgeBotId: 'gone' }, { botIds: ['h', 'a', 'b'], hostBotId: 'h' }).participants.map(item => item.botId), ['a', 'b']);
   assert.equal(resolveDebatePlan({ participants: [{ botId: 'h' }, { botId: 'a' }] }, { botIds: ['h', 'a', 'b'], hostBotId: 'h' }).judgeBotId, undefined);
 
-  const f = fixture();
+  const f = fixture(t);
   const [alpha, beta, gamma] = f.bots;
   const room = debateRoom(f, [alpha, beta, gamma], { rounds: 3 }, { maxBotTurns: 4 });
   f.rooms.send(f.principal, room.id, { text: 'topic' });
@@ -317,8 +317,8 @@ test('the total number of speeches is bounded, and a reply cap keeps one reply f
   assert.deepEqual(botPosts(f, costly.id).map(message => message.sender.name), ['Alpha']);
 });
 
-test('the per-minute reply cap makes the debate wait and then continue where it stopped [AC:room-debate-mode#AC-10]', async () => {
-  const f = fixture();
+test('the per-minute reply cap makes the debate wait and then continue where it stopped [AC:room-debate-mode#AC-10]', async (t) => {
+  const f = fixture(t);
   const [alpha, beta] = f.bots;
   f.rooms.writeSettings({ maxRepliesPerMinute: 2 });
   const room = debateRoom(f, [alpha, beta], { rounds: 2 });
@@ -344,8 +344,8 @@ test('the per-minute reply cap makes the debate wait and then continue where it 
   assert.equal(turn.status, 'completed');
 });
 
-test('a failed or silent speech leaves a note and the debate goes on to the verdict [AC:room-debate-mode#AC-11]', async () => {
-  const f = fixture();
+test('a failed or silent speech leaves a note and the debate goes on to the verdict [AC:room-debate-mode#AC-11]', async (t) => {
+  const f = fixture(t);
   const [alpha, beta, gamma] = f.bots;
   const room = debateRoom(f, [alpha, beta, gamma], { rounds: 2 });
   f.say = call => {
@@ -366,8 +366,8 @@ test('a failed or silent speech leaves a note and the debate goes on to the verd
   assert.equal(f.rooms.turns(f.principal, room.id)[0].status, 'completed');
 });
 
-test('a named question in a debate room is answered once, and the other modes behave as before [AC:room-debate-mode#AC-12]', async () => {
-  const f = fixture();
+test('a named question in a debate room is answered once, and the other modes behave as before [AC:room-debate-mode#AC-12]', async (t) => {
+  const f = fixture(t);
   const [alpha, beta, gamma] = f.bots;
   const room = debateRoom(f, [alpha, beta, gamma], { rounds: 2 });
   const named = f.rooms.send(f.principal, room.id, { text: `@${gamma.name} 你怎么看` });

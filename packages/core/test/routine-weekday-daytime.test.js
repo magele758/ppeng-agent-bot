@@ -1,15 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
+
+function trackOwned(t) {
+  const dbs = [];
+  t.after(() => { for (const db of dbs) { try { db.close(); } catch { /* already closed */ } } });
+  return (store) => { dbs.push(store.db); return store; };
+}
 import { SqliteStateStore } from '../dist/storage.js';
 import { createCronJob, updateCronJob } from '../dist/cron/cron-facade.js';
 import { createCronTools } from '../dist/cron/cron-store.js';
 
-function hostFor(prefix) {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+function hostFor(t, prefix) {
+  const own = trackOwned(t);
+  const dir = createTempDir(t, prefix);
+  const store = own(new SqliteStateStore(join(dir, 'state.db')));
   const host = {
     store,
     stateDir: dir,
@@ -44,8 +50,8 @@ function assertWeekdayMorning(job, timezone) {
   assert.ok(['Mon', 'Tue', 'Wed', 'Thu', 'Fri'].includes(clock.weekday), clock.weekday);
 }
 
-test('省略时间的新例行任务落在工作日白天 [AC:routine-weekday-daytime-default#AC-1]', () => {
-  const { store, host } = hostFor('weekday-default-');
+test('省略时间的新例行任务落在工作日白天 [AC:routine-weekday-daytime-default#AC-1]', (t) => {
+  const { store, host } = hostFor(t, 'weekday-default-');
   const session = store.createSession({ title: 'cron', mode: 'chat', agentId: 'general', metadata: { userId: 'alice' } });
   const omitted = createCronJob(host, { sessionId: session.id, name: 'brief', prompt: 'summarize', timezone: 'Asia/Shanghai' });
   assertWeekdayMorning(omitted, 'Asia/Shanghai');
@@ -54,8 +60,8 @@ test('省略时间的新例行任务落在工作日白天 [AC:routine-weekday-da
   store.db.close();
 });
 
-test('写明的夜间、周末、间隔和事件不会被默认窗盖掉 [AC:routine-weekday-daytime-default#AC-2]', () => {
-  const { store, host } = hostFor('weekday-explicit-');
+test('写明的夜间、周末、间隔和事件不会被默认窗盖掉 [AC:routine-weekday-daytime-default#AC-2]', (t) => {
+  const { store, host } = hostFor(t, 'weekday-explicit-');
   const session = store.createSession({ title: 'cron', mode: 'chat', agentId: 'general', metadata: { userId: 'alice' } });
   const weekend = createCronJob(host, {
     sessionId: session.id,
@@ -84,8 +90,8 @@ test('写明的夜间、周末、间隔和事件不会被默认窗盖掉 [AC:rou
   store.db.close();
 });
 
-test('已有夜间任务不会因为新建默认任务或空更新被改写 [AC:routine-weekday-daytime-default#AC-3]', () => {
-  const { store, host } = hostFor('weekday-keep-');
+test('已有夜间任务不会因为新建默认任务或空更新被改写 [AC:routine-weekday-daytime-default#AC-3]', (t) => {
+  const { store, host } = hostFor(t, 'weekday-keep-');
   const session = store.createSession({ title: 'cron', mode: 'chat', agentId: 'general', metadata: { userId: 'alice' } });
   const existing = createCronJob(host, {
     sessionId: session.id,
@@ -102,8 +108,8 @@ test('已有夜间任务不会因为新建默认任务或空更新被改写 [AC:
   store.db.close();
 });
 
-test('对话里省略时间的新例行任务也落在工作日白天 [AC:routine-weekday-daytime-default#AC-1] [AC:routine-weekday-daytime-default#AC-2]', async () => {
-  const { dir, store } = hostFor('weekday-tool-');
+test('对话里省略时间的新例行任务也落在工作日白天 [AC:routine-weekday-daytime-default#AC-1] [AC:routine-weekday-daytime-default#AC-2]', async (t) => {
+  const { dir, store } = hostFor(t, 'weekday-tool-');
   const { CronJobStore } = await import('../dist/cron/cron-store.js');
   const jobs = new CronJobStore(dir);
   const session = store.createSession({ title: 'tool', mode: 'chat', agentId: 'general', metadata: { userId: 'alice' } });

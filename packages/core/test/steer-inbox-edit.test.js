@@ -1,13 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
-test('updateUnclaimedInbox / removeUnclaimedInbox only touch pending items', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'steer-inbox-edit-'));
+test('updateUnclaimedInbox / removeUnclaimedInbox only touch pending items', (t) => {
+  const dbs = [];
+  t.after(() => { for (const db of dbs) { try { db.close(); } catch { /* already closed */ } } });
+  const dir = createTempDir(t, 'steer-inbox-edit-');
   const store = new SqliteStateStore(join(dir, 'state.db'));
+  dbs.push(store.db);
   const session = store.createSession({ title: 'inbox-edit', mode: 'chat', agentId: 'general' });
 
   const item = store.enqueueSteer(session.id, 'hello', { target: 'next-run' });
@@ -22,5 +24,4 @@ test('updateUnclaimedInbox / removeUnclaimedInbox only touch pending items', () 
   assert.equal(store.removeUnclaimedInbox(session.id, item.id), false);
 
   store.db.close();
-  rmSync(dir, { recursive: true, force: true });
 });

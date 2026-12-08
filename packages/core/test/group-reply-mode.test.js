@@ -1,16 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SqliteStateStore } from '../dist/storage.js';
 import { createBot } from '../dist/bots/index.js';
 import { createChatSession } from '../dist/runtime/session-facade.js';
 import { BotRoomService } from '../dist/rooms/index.js';
 
-function fixture(specs) {
-  const dir = mkdtempSync(join(tmpdir(), 'reply-mode-'));
+function fixture(t, specs) {
+  const dir = createTempDir(t, 'reply-mode-');
   const store = new SqliteStateStore(join(dir, 'state.db'));
+  t.after(() => store.db.close());
   const facade = { store, runImageRetention: async () => {}, wakeAllAutonomousSessions: () => {}, wakeAgentSessions: () => {} };
   const bots = specs.map(spec => createBot(facade, spec));
   const principal = { userId: 'owner', tenantId: 'team' };
@@ -35,8 +35,8 @@ function botPosts(rooms, principal, roomId) {
   return rooms.messages(principal, roomId).messages.filter(message => message.sender.type === 'bot');
 }
 
-test('unnamed coordinator messages stay on the single coordinated path [AC:group-reply-mode#AC-1]', async () => {
-  const f = fixture([
+test('unnamed coordinator messages stay on the single coordinated path [AC:group-reply-mode#AC-1]', async (t) => {
+  const f = fixture(t, [
     { name: '群主甲', title: '群主甲' },
     { name: '证书甲', title: '证书管理员', description: '负责集群证书续期' },
     { name: '闲聊乙', title: '闲聊乙' }
@@ -63,8 +63,8 @@ test('unnamed coordinator messages stay on the single coordinated path [AC:group
   assert.notEqual(new Set(senders).size, f.bots.length);
 });
 
-test('all members each post their own reply and one failure stays on that member [AC:group-reply-mode#AC-2]', async () => {
-  const f = fixture([
+test('all members each post their own reply and one failure stays on that member [AC:group-reply-mode#AC-2]', async (t) => {
+  const f = fixture(t, [
     { name: 'Super Bot', title: 'Super Bot' },
     { name: 'Alpha', title: 'Alpha' },
     { name: 'Beta', title: 'Beta' }
@@ -105,8 +105,8 @@ test('all members each post their own reply and one failure stays on that member
   assert.ok(f.runs.includes(beta.id));
 });
 
-test('an @ mention still limits who replies in both modes [AC:group-reply-mode#AC-3]', async () => {
-  const f = fixture([
+test('an @ mention still limits who replies in both modes [AC:group-reply-mode#AC-3]', async (t) => {
+  const f = fixture(t, [
     { name: 'Super Bot', title: 'Super Bot' },
     { name: 'Alpha', title: 'Alpha' },
     { name: 'Beta', title: 'Beta' }
@@ -130,8 +130,8 @@ test('an @ mention still limits who replies in both modes [AC:group-reply-mode#A
   assert.deepEqual(f.runs, [beta.id]);
 });
 
-test('reply mode is stored on the room and survives reload without reading env [AC:group-reply-mode#AC-4]', () => {
-  const f = fixture([
+test('reply mode is stored on the room and survives reload without reading env [AC:group-reply-mode#AC-4]', (t) => {
+  const f = fixture(t, [
     { name: 'Super Bot', title: 'Super Bot' },
     { name: 'Alpha', title: 'Alpha' }
   ]);
@@ -169,8 +169,8 @@ test('reply mode is stored on the room and survives reload without reading env [
   }
 });
 
-test('failed member errors do not expose private diagnostics in group messages [AC:group-reply-mode#AC-2]', async () => {
-  const f = fixture([{ name: 'One', title: 'One' }, { name: 'Two', title: 'Two' }]);
+test('failed member errors do not expose private diagnostics in group messages [AC:group-reply-mode#AC-2]', async (t) => {
+  const f = fixture(t, [{ name: 'One', title: 'One' }, { name: 'Two', title: 'Two' }]);
   const room = f.rooms.create(f.principal, { title: 'Private errors', botIds: f.bots.map(bot => bot.id) });
   f.rooms.patch(f.principal, room.id, { replyMode: 'all-members' });
   f.host.runSession = async () => { throw new Error('private-test-token-do-not-publish'); };
@@ -181,8 +181,8 @@ test('failed member errors do not expose private diagnostics in group messages [
   assert.ok(posts.every(post => !post.text.includes('private-test-token')));
 });
 
-test('all-members silence leaves a visible failure for that member [AC:group-reply-mode#AC-2]', async () => {
-  const f = fixture([{ name: 'One', title: 'One' }, { name: 'Two', title: 'Two' }]);
+test('all-members silence leaves a visible failure for that member [AC:group-reply-mode#AC-2]', async (t) => {
+  const f = fixture(t, [{ name: 'One', title: 'One' }, { name: 'Two', title: 'Two' }]);
   const room = f.rooms.create(f.principal, { title: 'No missing speakers', botIds: f.bots.map(bot => bot.id) });
   f.rooms.patch(f.principal, room.id, { replyMode: 'all-members' });
   f.host.runSession = async id => {

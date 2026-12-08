@@ -1,8 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { RawAgentRuntime } from '../dist/runtime.js';
 import { settleRuns } from './helpers/settle.js';
 
@@ -30,18 +28,20 @@ class ScriptedAdapter {
   }
 }
 
-function makeRuntime(adapter) {
-  return new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'ma-rt-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'ma-rt-state-')),
+function makeRuntime(t, adapter) {
+  const runtime = new RawAgentRuntime({
+    repoRoot: createTempDir(t, 'ma-rt-repo-'),
+    stateDir: createTempDir(t, 'ma-rt-state-'),
     modelAdapter: adapter
   });
+  t.after(() => runtime.destroy());
+  return runtime;
 }
 
 
-test('runtime exposes message_agent only on canonical bot chat turns', async () => {
+test('runtime exposes message_agent only on canonical bot chat turns', async (t) => {
   const adapter = new ScriptedAdapter();
-  const rt = makeRuntime(adapter);
+  const rt = makeRuntime(t, adapter);
   const alpha = rt.createBot({ name: 'Alpha' });
   await rt.runSession(alpha.canonicalSessionId);
   const plain = rt.createChatSession({ agentId: 'general', title: 'plain' });
@@ -60,9 +60,9 @@ test('runtime exposes message_agent only on canonical bot chat turns', async () 
   assert.ok(toolsOf(task.id) && !toolsOf(task.id).includes('message_agent'));
 });
 
-test('model tool call delivers into the peer canonical chat and wakes it through the real runtime [AC:bots#AC-2]', async () => {
+test('model tool call delivers into the peer canonical chat and wakes it through the real runtime [AC:bots#AC-2]', async (t) => {
   const adapter = new ScriptedAdapter();
-  const rt = makeRuntime(adapter);
+  const rt = makeRuntime(t, adapter);
   const alpha = rt.createBot({ name: 'Alpha' });
   const beta = rt.createBot({ name: 'Beta' });
   rt.store.appendMessage(alpha.canonicalSessionId, 'user', [{ type: 'text', text: 'ask beta' }]);
@@ -89,9 +89,9 @@ test('model tool call delivers into the peer canonical chat and wakes it through
   assert.equal(rt.store.getSession(beta.canonicalSessionId).status, 'idle');
 });
 
-test('unknown target through the runtime returns structured JSON and keeps the pairing', async () => {
+test('unknown target through the runtime returns structured JSON and keeps the pairing', async (t) => {
   const adapter = new ScriptedAdapter();
-  const rt = makeRuntime(adapter);
+  const rt = makeRuntime(t, adapter);
   const alpha = rt.createBot({ name: 'Alpha' });
   rt.createBot({ name: 'Researcher' });
   rt.store.appendMessage(alpha.canonicalSessionId, 'user', [{ type: 'text', text: 'go' }]);

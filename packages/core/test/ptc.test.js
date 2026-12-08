@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+
 import { join } from 'node:path';
 import {
   PtcIsolateError,
@@ -33,8 +32,9 @@ import {
 import { buildPtcOrchestrationBlock } from '../dist/model/prompt-builder.js';
 import { SqliteStateStore } from '../dist/storage.js';
 import { scratchKeyFilterFromInherit } from '../dist/memory/ptc-meta.js';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
-test('PTC mode follows dynamic_workflow default and explicit legacy fallback', () => {
+test('PTC mode follows dynamic_workflow default and explicit legacy fallback', (t) => {
   assert.equal(resolvePtcOrchestrationEngine(undefined, 'dynamic_workflow'), 'ptc');
   assert.equal(resolvePtcOrchestrationEngine('legacy', 'dynamic_workflow'), 'legacy');
   assert.equal(resolvePtcOrchestrationEngine('ptc', 'standard'), 'ptc');
@@ -51,7 +51,7 @@ test('PTC mode follows dynamic_workflow default and explicit legacy fallback', (
   );
 });
 
-test('PTC isolate supports async composition and final expressions', async () => {
+test('PTC isolate supports async composition and final expressions', async (t) => {
   const calls = [];
   const result = await runPtcCell(
     `
@@ -74,7 +74,7 @@ rows.map((row) => row.content).join(',')
   assert.match(wrapPtcCellSource('1 + 2'), /return \(1 \+ 2\)/);
 });
 
-test('PTC isolate rejects process access and aborts timed-out async work', async () => {
+test('PTC isolate rejects process access and aborts timed-out async work', async (t) => {
   await assert.rejects(
     () => runPtcCell('return process.env', { hooks: {} }),
     (error) => error instanceof PtcIsolateError && error.code === 'forbidden'
@@ -93,7 +93,7 @@ test('PTC isolate rejects process access and aborts timed-out async work', async
   assert.equal(controller.signal.aborted, true);
 });
 
-test('PTC isolate does not expose host constructors through injected hooks or errors', async () => {
+test('PTC isolate does not expose host constructors through injected hooks or errors', async (t) => {
   for (const code of [
     "return await agent.constructor('return process')()",
     "return await Object.getPrototypeOf(agent).constructor('return process')()",
@@ -108,7 +108,7 @@ test('PTC isolate does not expose host constructors through injected hooks or er
   }
 });
 
-test('PTC namespace only injects explicitly marked read tools', async () => {
+test('PTC namespace only injects explicitly marked read tools', async (t) => {
   const context = {
     repoRoot: '/tmp',
     stateDir: '/tmp',
@@ -198,11 +198,13 @@ class PtcScriptedAdapter {
   }
 }
 
-test('dynamic_workflow exposes ptc_exec and composes subagents end-to-end', async () => {
+test('dynamic_workflow exposes ptc_exec and composes subagents end-to-end', async (t) => {
   const adapter = new PtcScriptedAdapter();
-  const runtime = new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'ptc-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'ptc-state-')),
+  let runtime;
+  t.after(async () => { try { await runtime?.destroy(); } catch { /* already destroyed */ } });
+  runtime = new RawAgentRuntime({
+    repoRoot: createTempDir(t, 'ptc-repo-'),
+    stateDir: createTempDir(t, 'ptc-state-'),
     modelAdapter: adapter
   });
   runtime.store.setDaemonControl('tool_exposure_settings',{mode:'full',pinnedGroups:{}});
@@ -227,11 +229,13 @@ test('dynamic_workflow exposes ptc_exec and composes subagents end-to-end', asyn
   assert.match(updated.metadata.ptcLastProgram, /Promise\.all/);
 });
 
-test('standard sessions deny ptc_exec from the model tool surface', async () => {
+test('standard sessions deny ptc_exec from the model tool surface', async (t) => {
   let names = [];
-  const runtime = new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'ptc-standard-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'ptc-standard-state-')),
+  let runtime;
+  t.after(async () => { try { await runtime?.destroy(); } catch { /* already destroyed */ } });
+  runtime = new RawAgentRuntime({
+    repoRoot: createTempDir(t, 'ptc-standard-repo-'),
+    stateDir: createTempDir(t, 'ptc-standard-state-'),
     modelAdapter: {
       name: 'capture',
       async runTurn(input) {
@@ -250,7 +254,7 @@ test('standard sessions deny ptc_exec from the model tool surface', async () => 
   assert.ok(names.includes('spawn_subagent'));
 });
 
-test('hard v2 rejects out-of-order or mutated dependsOn', () => {
+test('hard v2 rejects out-of-order or mutated dependsOn', (t) => {
   const locked = [
     {
       workers: [
@@ -296,7 +300,7 @@ test('hard v2 rejects out-of-order or mutated dependsOn', () => {
   assertLockedRounds(locked, locked);
 });
 
-test('hard v3 reruns saved program without historical tool I/O', async () => {
+test('hard v3 reruns saved program without historical tool I/O', async (t) => {
   const calls = [];
   const result = await runHardReplay({
     taskRunMode: 'dynamic_workflow',
@@ -322,7 +326,7 @@ test('hard v3 reruns saved program without historical tool I/O', async () => {
   assert.match(result.synthesisContext, /program result/);
 });
 
-test('deriveReplayCapability never upgrades v2 program to hard_ready', () => {
+test('deriveReplayCapability never upgrades v2 program to hard_ready', (t) => {
   assert.equal(
     deriveReplayCapability({
       schemaVersion: 3,
@@ -343,7 +347,7 @@ test('deriveReplayCapability never upgrades v2 program to hard_ready', () => {
   );
 });
 
-test('buildReplayPromptBlock soft vs hard v3', () => {
+test('buildReplayPromptBlock soft vs hard v3', (t) => {
   const orch = {
     name: 'demo',
     schemaVersion: 3,
@@ -357,7 +361,7 @@ test('buildReplayPromptBlock soft vs hard v3', () => {
   assert.match(hard, /saved program is locked/i);
 });
 
-test('createPtcAgentHook isolates spawn failures and enforces budget', async () => {
+test('createPtcAgentHook isolates spawn failures and enforces budget', async (t) => {
   const hook = createPtcAgentHook({
     maxCalls: 1,
     spawn: async () => {
@@ -373,7 +377,7 @@ test('createPtcAgentHook isolates spawn failures and enforces budget', async () 
   assert.match(String(budget.error), /budget exceeded/);
 });
 
-test('createPtcExecTool denies non-PTC sessions', async () => {
+test('createPtcExecTool denies non-PTC sessions', async (t) => {
   const tool = createPtcExecTool({
     getAuthorizedTools: () => [],
     spawnSubagent: async () => 'ok',
@@ -457,7 +461,7 @@ function memorySessionStore() {
   };
 }
 
-test('parseScratchpadWrite keeps (key, value) as session visibility', () => {
+test('parseScratchpadWrite keeps (key, value) as session visibility', (t) => {
   const spec = parseScratchpadWrite('notes', 'secret');
   assert.equal(spec.key, 'notes');
   assert.equal(spec.value, 'secret');
@@ -477,7 +481,7 @@ test('parseScratchpadWrite keeps (key, value) as session visibility', () => {
   assert.equal(obj.value, '{"step":1}');
 });
 
-test('cell visibility stays in overlay and is gone after dispose', async () => {
+test('cell visibility stays in overlay and is gone after dispose', async (t) => {
   const store = memorySessionStore();
   const persist = createStoreScratchPersist(store, 's1');
   const pad = new PtcScratchpadSession(persist);
@@ -492,7 +496,7 @@ test('cell visibility stays in overlay and is gone after dispose', async () => {
   );
 });
 
-test('session write persists and enforces caps, delete, and reserved key', async () => {
+test('session write persists and enforces caps, delete, and reserved key', async (t) => {
   const persist = createMemoryScratchPersist();
   const pad = new PtcScratchpadSession(persist);
   await pad.write('k', 'v');
@@ -519,9 +523,11 @@ test('session write persists and enforces caps, delete, and reserved key', async
   );
 });
 
-test('store persist writes session keys and expires ttlSec 0', async () => {
-  const stateDir = mkdtempSync(join(tmpdir(), 'ptc-scratch-'));
-  const store = new SqliteStateStore(join(stateDir, 'state.db'));
+test('store persist writes session keys and expires ttlSec 0', async (t) => {
+  let store;
+  t.after(() => { try { store?.db.close(); } catch { /* already closed */ } });
+  const stateDir = createTempDir(t, 'ptc-scratch-');
+  store = new SqliteStateStore(join(stateDir, 'state.db'));
   const persist = createStoreScratchPersist(store, 's1');
   const pad = new PtcScratchpadSession(persist);
   await pad.write('k', 'v');
@@ -543,7 +549,7 @@ test('store persist writes session keys and expires ttlSec 0', async () => {
   store.db.close();
 });
 
-test('ptc_exec spills oversized return to __last_return', async () => {
+test('ptc_exec spills oversized return to __last_return', async (t) => {
   const store = memorySessionStore();
   const tool = createPtcExecTool({
     getAuthorizedTools: () => [],
@@ -567,7 +573,7 @@ test('ptc_exec spills oversized return to __last_return', async () => {
   assert.ok(stored.value.includes('z'.repeat(20_000)));
 });
 
-test('hard v3 replay uses real scratch persist', async () => {
+test('hard v3 replay uses real scratch persist', async (t) => {
   const persist = createMemoryScratchPersist();
   const written = await runHardReplay({
     taskRunMode: 'dynamic_workflow',
@@ -609,7 +615,7 @@ test('hard v3 replay uses real scratch persist', async () => {
   assert.equal(fallback.programResult.value.content, 'ok');
 });
 
-test('parsePtcAgentSpec reads inherit_scratch and summary_max_chars', () => {
+test('parsePtcAgentSpec reads inherit_scratch and summary_max_chars', (t) => {
   const spec = parsePtcAgentSpec({
     task: 'do it',
     inherit_scratch: ['plan', 'ptc.notes'],
@@ -626,7 +632,7 @@ test('parsePtcAgentSpec reads inherit_scratch and summary_max_chars', () => {
   assert.equal(scratchKeyFilterFromInherit(['plan'])('ptc.extra'), false);
 });
 
-test('PTC prompt names visibility, inherit_scratch, and delete', () => {
+test('PTC prompt names visibility, inherit_scratch, and delete', (t) => {
   const block = buildPtcOrchestrationBlock();
   assert.match(block, /visibility/);
   assert.match(block, /inherit_scratch/);
@@ -634,11 +640,13 @@ test('PTC prompt names visibility, inherit_scratch, and delete', () => {
   assert.match(block, /__last_return/);
 });
 
-test('agent() copies ptc.* only when inherit_scratch allows it', async () => {
+test('agent() copies ptc.* only when inherit_scratch allows it', async (t) => {
   const adapter = new PtcScriptedAdapter();
-  const runtime = new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'ptc-inherit-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'ptc-inherit-state-')),
+  let runtime;
+  t.after(async () => { try { await runtime?.destroy(); } catch { /* already destroyed */ } });
+  runtime = new RawAgentRuntime({
+    repoRoot: createTempDir(t, 'ptc-inherit-repo-'),
+    stateDir: createTempDir(t, 'ptc-inherit-state-'),
     modelAdapter: adapter
   });
   runtime.store.setDaemonControl('tool_exposure_settings',{mode:'full',pinnedGroups:{}});

@@ -1,22 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SqliteStateStore } from '../dist/storage.js';
 import { hybridRankIds, reciprocalRankFusion } from '../dist/memory/memory-hybrid.js';
 import { hybridOrderMemories, recallProgressive } from '../dist/memory/memory-recall.js';
 
-function tmpStore() {
-  const dir = mkdtempSync(join(tmpdir(), 'mem-hybrid-'));
-  return new SqliteStateStore(join(dir, 'state.db'));
+function tmpStore(t) {
+  const dir = createTempDir(t, 'mem-hybrid-');
+  const store = new SqliteStateStore(join(dir, 'state.db'));
+  t.after(() => store.db.close());
+  return store;
 }
 
-test('no embedding → hybrid equals lexical / FTS order', () => {
+test('no embedding → hybrid equals lexical / FTS order', (t) => {
   assert.deepEqual(hybridRankIds({ lexicalIds: ['a', 'b', 'c'] }), ['a', 'b', 'c']);
   assert.deepEqual(hybridRankIds({ lexicalIds: ['a', 'b'], semanticIds: [] }), ['a', 'b']);
 
-  const store = tmpStore();
+  const store = tmpStore(t);
   const am = store.agentMemory();
   am.set({
     scope: 'session.scratch',
@@ -44,7 +45,6 @@ test('no embedding → hybrid equals lexical / FTS order', () => {
   const idxLunch = sources.working.indexOf('lunch menu');
   assert.ok(idxDeploy >= 0);
   assert.ok(idxLunch < 0 || idxDeploy < idxLunch);
-  store.db.close();
 });
 
 test('RRF fusion order: semantic-only hit rises above lexical-only', () => {
@@ -62,8 +62,8 @@ test('RRF fusion order: semantic-only hit rises above lexical-only', () => {
   assert.equal(rrf[0].id, 'shared');
 });
 
-test('recallProgressive uses RRF when query embedding + stored vectors exist', () => {
-  const store = tmpStore();
+test('recallProgressive uses RRF when query embedding + stored vectors exist', (t) => {
+  const store = tmpStore(t);
   const am = store.agentMemory();
   const lex = am.set({
     scope: 'session.long',
@@ -103,11 +103,10 @@ test('recallProgressive uses RRF when query embedding + stored vectors exist', (
   });
   const first = sources.working.split('\n').find((line) => line.startsWith('- '));
   assert.ok(first && first.includes('omega'), `expected omega first, got ${first}`);
-  store.db.close();
 });
 
-test('recallProgressive hides unpinned ptc.* and may show pinned ones', () => {
-  const store = tmpStore();
+test('recallProgressive hides unpinned ptc.* and may show pinned ones', (t) => {
+  const store = tmpStore(t);
   store.upsertSessionMemory({
     sessionId: 's1',
     scope: 'scratch',
@@ -146,5 +145,4 @@ test('recallProgressive hides unpinned ptc.* and may show pinned ones', () => {
   });
   assert.match(shown.working, /ptc.notes/);
   assert.match(shown.working, /secret notebook/);
-  store.db.close();
 });

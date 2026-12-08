@@ -6,9 +6,9 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { createTempDir } from './helpers/create-temp-dir.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { RawAgentRuntime } from '@ppeng/agent-core';
 import { SqliteStateStore } from '../../packages/core/dist/storage.js';
@@ -30,20 +30,31 @@ const SNAPSHOTS = readdirSync(SNAPSHOT_DIR)
   .sort((a, b) => Number(a.slice(1, -4)) - Number(b.slice(1, -4)))
   .map((file) => ({ file, ...readSnapshot(file) }));
 
+function closeQuiet(db) {
+  try {
+    db.close();
+  } catch (error) {
+    if (!String(error?.message ?? error).includes('not open')) throw error;
+  }
+}
+
 /** Load a snapshot into a fresh file at its old version, then open it with the current store. */
-function restore(snapshot, dbFile = join(mkdtempSync(join(tmpdir(), 'schema-snap-')), 'runtime.sqlite')) {
+function restore(t, snapshot, dbFile = join(createTempDir(t, 'schema-snap-'), 'runtime.sqlite')) {
   const raw = new DatabaseSync(dbFile);
+  t.after(() => closeQuiet(raw));
   loadSqlDump(raw, snapshot.sql);
   const before = getCurrentSchemaVersion(raw);
   raw.close();
-  return { dbFile, before, store: new SqliteStateStore(dbFile) };
+  const store = new SqliteStateStore(dbFile);
+  t.after(() => closeQuiet(store.db));
+  return { dbFile, before, store };
 }
 
 function memoryKeys(rows) {
   return rows.map((row) => row.key).sort();
 }
 
-test('snapshots cover the last schema versions, including the one right before latest [AC:schema-upgrade-safety#AC-1]', async () => {
+test('snapshots cover the last schema versions, including the one right before latest [AC:schema-upgrade-safety#AC-1]', async (t) => {
   const versions = SNAPSHOTS.map((s) => s.ids.version);
   assert.ok(versions.length >= 4, `expected >= 4 snapshots, got ${versions.join(',')}`);
   assert.ok(versions.includes(20), 'v20 (before agent_memory.agent_id) is covered');
@@ -65,8 +76,8 @@ for (const snapshot of SNAPSHOTS) {
   const v = snapshot.ids.version;
   const { ids } = snapshot;
 
-  test(`v${v} -> latest: migrates in place and is idempotent [AC:schema-upgrade-safety#AC-1]`, () => {
-    const { dbFile, before, store } = restore(snapshot);
+  test(`v${v} -> latest: migrates in place and is idempotent [AC:schema-upgrade-safety#AC-1]`, (t) => {
+    const { dbFile, before, store } = restore(t, snapshot);
     assert.equal(before, v);
     const db = store.db;
     assert.equal(getCurrentSchemaVersion(db), LATEST_SCHEMA_VERSION);
@@ -84,6 +95,7 @@ for (const snapshot of SNAPSHOTS) {
     const first = counts();
     db.close();
     const reopened = new SqliteStateStore(dbFile);
+    t.after(() => closeQuiet(reopened.db));
     assert.equal(getCurrentSchemaVersion(reopened.db), LATEST_SCHEMA_VERSION);
     const second = Object.fromEntries(
       Object.keys(first).map((t) => [t, first[t] === -1 ? -1 : reopened.db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get().n])
@@ -92,8 +104,8 @@ for (const snapshot of SNAPSHOTS) {
     reopened.db.close();
   });
 
-  test(`v${v} -> latest: sessions, messages, tasks and approvals survive [AC:schema-upgrade-safety#AC-2]`, () => {
-    const { store } = restore(snapshot);
+  test(`v${v} -> latest: sessions, messages, tasks and approvals survive [AC:schema-upgrade-safety#AC-2]`, (t) => {
+    const { store } = restore(t, snapshot);
     const chat = store.getSession(ids.chatId);
     assert.equal(chat?.title, 'plain chat');
     assert.equal(chat.agentId, 'general');
@@ -117,8 +129,8 @@ for (const snapshot of SNAPSHOTS) {
     store.db.close();
   });
 
-  test(`v${v} -> latest: memory rows keep values, new columns default, FTS answers [AC:schema-upgrade-safety#AC-3]`, () => {
-    const { store } = restore(snapshot);
+  test(`v${v} -> latest: memory rows keep values, new columns default, FTS answers [AC:schema-upgrade-safety#AC-3]`, (t) => {
+    const { store } = restore(t, snapshot);
     const columns = store.db.prepare('PRAGMA table_info(agent_memory)').all().map((c) => c.name);
     assert.ok(columns.includes('agent_id'));
     const memory = store.agentMemory();
@@ -139,8 +151,8 @@ for (const snapshot of SNAPSHOTS) {
 
   // seed.mjs writes bot memory without agent_id; from v22 on the backfill has already run on the empty DB
   // and the real write path tags rows, so such rows only exist in pre-v22 databases.
-  if (v < 22) test(`v${v} -> latest: legacy bot memory moves into the bot namespace`, () => {
-    const { store } = restore(snapshot);
+  if (v < 22) test(`v${v} -> latest: legacy bot memory moves into the bot namespace`, (t) => {
+    const { store } = restore(t, snapshot);
     const { researcher } = ids.bots;
     assert.equal(store.getBot(researcher.id)?.canonicalSessionId, researcher.sessionId);
     const memory = store.agentMemory();
@@ -155,8 +167,8 @@ for (const snapshot of SNAPSHOTS) {
     store.db.close();
   });
 
-  test(`v${v} -> latest: a bot that got bypass by default is flagged, a user-chosen tier is not [AC:bots#AC-6]`, () => {
-    const { store } = restore(snapshot);
+  test(`v${v} -> latest: a bot that got bypass by default is flagged, a user-chosen tier is not [AC:bots#AC-6]`, (t) => {
+    const { store } = restore(t, snapshot);
     const { researcher, planner } = ids.bots;
     const researcherMeta = store.getSession(researcher.sessionId).metadata;
     const plannerMeta = store.getSession(planner.sessionId).metadata;
@@ -171,8 +183,8 @@ for (const snapshot of SNAPSHOTS) {
   });
 
   // v29 adds bots.avatar with no DEFAULT clause, so an upgraded row stays NULL.
-  if (v < 29) test(`v${v} -> latest: bots.avatar defaults to NULL [AC:schema-upgrade-safety#AC-1]`, () => {
-    const { store } = restore(snapshot);
+  if (v < 29) test(`v${v} -> latest: bots.avatar defaults to NULL [AC:schema-upgrade-safety#AC-1]`, (t) => {
+    const { store } = restore(t, snapshot);
     const { researcher, planner } = ids.bots;
     const columns = store.db.prepare('PRAGMA table_info(bots)').all();
     const avatar = columns.find((column) => column.name === 'avatar');
@@ -186,8 +198,8 @@ for (const snapshot of SNAPSHOTS) {
   });
 
   // v32 adds session_messages.reply_to_json with no DEFAULT, so a pre-existing row stays NULL.
-  if (v < 32) test(`v${v} -> latest: session_messages.reply_to_json defaults to NULL [AC:schema-upgrade-safety#AC-1]`, () => {
-    const { store } = restore(snapshot);
+  if (v < 32) test(`v${v} -> latest: session_messages.reply_to_json defaults to NULL [AC:schema-upgrade-safety#AC-1]`, (t) => {
+    const { store } = restore(t, snapshot);
     const columns = store.db.prepare('PRAGMA table_info(session_messages)').all();
     const replyTo = columns.find((column) => column.name === 'reply_to_json');
     assert.ok(replyTo, 'session_messages.reply_to_json exists after upgrade');
@@ -198,8 +210,8 @@ for (const snapshot of SNAPSHOTS) {
   });
 
   // v30 adds bot_work_messages.source_room with no DEFAULT, so a pre-existing row stays NULL.
-  if (v < 30) test(`v${v} -> latest: bot_work_messages.source_room defaults to NULL [AC:schema-upgrade-safety#AC-1]`, () => {
-    const { store } = restore(snapshot);
+  if (v < 30) test(`v${v} -> latest: bot_work_messages.source_room defaults to NULL [AC:schema-upgrade-safety#AC-1]`, (t) => {
+    const { store } = restore(t, snapshot);
     const columns = store.db.prepare('PRAGMA table_info(bot_work_messages)').all();
     const sourceRoom = columns.find((column) => column.name === 'source_room');
     assert.ok(sourceRoom, 'bot_work_messages.source_room exists after upgrade');
@@ -210,11 +222,13 @@ for (const snapshot of SNAPSHOTS) {
   });
 }
 
-test('v20 -> latest through the runtime: warning is served until the owner picks a tier [AC:bots#AC-6]', () => {
+test('v20 -> latest through the runtime: warning is served until the owner picks a tier [AC:bots#AC-6]', (t) => {
   const snapshot = SNAPSHOTS.find((s) => s.ids.version === 20);
-  const stateDir = mkdtempSync(join(tmpdir(), 'schema-snap-rt-'));
-  restore(snapshot, join(stateDir, 'runtime.sqlite')).store.db.close();
-  const runtime = new RawAgentRuntime({ repoRoot: mkdtempSync(join(tmpdir(), 'schema-snap-repo-')), stateDir });
+  const stateDir = createTempDir(t, 'schema-snap-rt-');
+  const repoRoot = createTempDir(t, 'schema-snap-repo-');
+  restore(t, snapshot, join(stateDir, 'runtime.sqlite')).store.db.close();
+  const runtime = new RawAgentRuntime({ repoRoot, stateDir });
+  t.after(() => runtime.destroy());
   const { researcher, planner } = snapshot.ids.bots;
   assert.equal(runtime.store.getSession(researcher.sessionId).metadata.permissionMode, 'bypass', 'never silently downgraded');
   assert.deepEqual(
@@ -227,9 +241,10 @@ test('v20 -> latest through the runtime: warning is served until the owner picks
   runtime.store.db.close();
 });
 
-test('fresh DB reaches latest with the same schema as an upgraded one [AC:schema-upgrade-safety#AC-5]', () => {
-  const fresh = new SqliteStateStore(join(mkdtempSync(join(tmpdir(), 'schema-fresh-')), 'runtime.sqlite'));
-  const upgraded = restore(SNAPSHOTS[SNAPSHOTS.length - 1]).store;
+test('fresh DB reaches latest with the same schema as an upgraded one [AC:schema-upgrade-safety#AC-5]', (t) => {
+  const fresh = new SqliteStateStore(join(createTempDir(t, 'schema-fresh-'), 'runtime.sqlite'));
+  t.after(() => closeQuiet(fresh.db));
+  const upgraded = restore(t, SNAPSHOTS[SNAPSHOTS.length - 1]).store;
   const shape = (db) =>
     Object.fromEntries(
       db

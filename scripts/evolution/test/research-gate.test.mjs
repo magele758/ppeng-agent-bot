@@ -6,9 +6,9 @@ import {
   parseResearchDecisionOutput,
   writeResearchDecisionFile
 } from '../research-gate.mjs';
-import { readFileSync, unlinkSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { createTempDir } from '../../test/helpers/create-temp-dir.mjs';
 
 test('computeSourceAvailability: none without signals', () => {
   assert.equal(computeSourceAvailability({ excerptText: '', sourceTitle: '', sourceUrl: '' }), 'none');
@@ -54,11 +54,10 @@ test('parseResearchDecisionOutput: availability none short-circuits', () => {
   assert.equal(p.decision, 'SKIP');
 });
 
-test('writeResearchDecisionFile round-trip shape', () => {
-  const p = join(tmpdir(), `evolution-research-gate-test-${Date.now()}.txt`);
+test('writeResearchDecisionFile round-trip shape', (t) => {
+  const p = join(createTempDir(t, 'evolution-research-gate-'), 'decision.txt');
   writeResearchDecisionFile(p, { decision: 'SKIP', skipType: 'IRRELEVANT', reason: 'n/a' });
   const body = readFileSync(p, 'utf8');
-  unlinkSync(p);
   const lines = body.trim().split('\n');
   assert.equal(lines[0], 'SKIP');
   assert.equal(lines[1], 'IRRELEVANT');

@@ -1,8 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
+
+function trackOwned(t) {
+  const dbs = [];
+  t.after(() => { for (const db of dbs) { try { db.close(); } catch { /* already closed */ } } });
+  return (store) => { dbs.push(store.db); return store; };
+}
 import { SqliteStateStore } from '../dist/storage.js';
 import { createBot } from '../dist/bots/index.js';
 import { createCronJob, updateCronJob } from '../dist/cron/cron-facade.js';
@@ -10,9 +15,10 @@ import { RoutineRunStore, drainRoutineRuns } from '../dist/cron/routine-runtime.
 import { BotRoomService, deliverBotRoomMessage } from '../dist/rooms/index.js';
 import { AuthorizationError, ValidationError } from '../dist/errors.js';
 
-function fixture(reply = 'room report') {
-  const stateDir = mkdtempSync(join(tmpdir(), 'routine-room-'));
-  const store = new SqliteStateStore(join(stateDir, 'state.db'));
+function fixture(t, reply = 'room report') {
+  const own = trackOwned(t);
+  const stateDir = createTempDir(t, 'routine-room-');
+  const store = own(new SqliteStateStore(join(stateDir, 'state.db')));
   const facade = { store, stateDir, cronStore: undefined, setCronStore(s) { this.cronStore = s; }, runImageRetention: async () => {}, wakeAllAutonomousSessions() {}, wakeAgentSessions() {} };
   const principal = { userId: 'alice', tenantId: 'team' };
   const bot = createBot(facade, { name: 'RoomBot' });
@@ -24,7 +30,7 @@ function fixture(reply = 'room report') {
   const host = { ...facade, log: { warn() {}, info() {} }, runSession: async (id) => { if (reply !== null) store.appendMessage(id, 'assistant', [{ type: 'text', text: reply }]); return store.getSession(id); } };
   const rooms = new BotRoomService({ store, createChatSession: () => { throw new Error('room turn'); }, runSession: async () => { throw new Error('room turn'); }, cancelSession() {} });
   const room = rooms.create(principal, { title: 'Standup', botIds: [bot.id, peer.id, keeper.id], hostBotId: bot.id });
-  return { store, host, principal, bot, rooms, room };
+  return { store, host, principal, bot, rooms, room, own };
 }
 
 async function finish(host, store) {
@@ -34,8 +40,8 @@ async function finish(host, store) {
   return new RoutineRunStore(store);
 }
 
-test('a completed routine posts one bot message and recovery does not duplicate it [AC:bot-routine-lifecycle#AC-14]', async () => {
-  const { store, host, principal, bot, rooms, room } = fixture('shipped the digest');
+test('a completed routine posts one bot message and recovery does not duplicate it [AC:bot-routine-lifecycle#AC-14]', async (t) => {
+  const { store, host, principal, bot, rooms, room, own } = fixture(t, 'shipped the digest');
   const job = createCronJob(host, { botId: bot.id, userId: principal.userId, tenantId: principal.tenantId, name: 'digest', prompt: 'summarize', intervalMs: 60000, roomId: room.id });
   const runs = new RoutineRunStore(store);
   const run = runs.enqueue(job, new Date().toISOString());
@@ -56,15 +62,15 @@ test('a completed routine posts one bot message and recovery does not duplicate 
   await drainRoutineRuns(host);
   const path = store.dbPath;
   store.db.close();
-  const reopened = new SqliteStateStore(path);
+  const reopened = own(new SqliteStateStore(path));
   await drainRoutineRuns({ ...host, store: reopened });
   assert.equal(new BotRoomService({ store: reopened, createChatSession() {}, runSession: async () => {}, cancelSession() {} }).messages(principal, room.id).messages.length, 1);
   reopened.db.close();
 });
 
-test('a silence token posts nothing and sends no summary [AC:bot-routine-lifecycle#AC-14]', async () => {
+test('a silence token posts nothing and sends no summary [AC:bot-routine-lifecycle#AC-14]', async (t) => {
   for (const reply of ['[SILENT]', ' [silent] ']) {
-    const silent = fixture(reply);
+    const silent = fixture(t, reply);
     const job = createCronJob(silent.host, { botId: silent.bot.id, userId: silent.principal.userId, tenantId: silent.principal.tenantId, name: 'quiet-token', prompt: 'check', intervalMs: 60000, roomId: silent.room.id });
     const run = new RoutineRunStore(silent.store).enqueue(job, new Date().toISOString());
     const ledger = await finish(silent.host, silent.store);
@@ -77,8 +83,8 @@ test('a silence token posts nothing and sends no summary [AC:bot-routine-lifecyc
   }
 });
 
-test('whitespace output posts nothing and stays failed [AC:bot-routine-lifecycle#AC-14]', async () => {
-  const blank = fixture('   \n\t  ');
+test('whitespace output posts nothing and stays failed [AC:bot-routine-lifecycle#AC-14]', async (t) => {
+  const blank = fixture(t, '   \n\t  ');
   const job = createCronJob(blank.host, { botId: blank.bot.id, userId: blank.principal.userId, tenantId: blank.principal.tenantId, name: 'spaces', prompt: 'check', intervalMs: 60000, roomId: blank.room.id });
   const run = new RoutineRunStore(blank.store).enqueue(job, new Date().toISOString());
   const ledger = await finish(blank.host, blank.store);
@@ -88,8 +94,8 @@ test('whitespace output posts nothing and stays failed [AC:bot-routine-lifecycle
   blank.store.db.close();
 });
 
-test('silence, precheck skip, failure and empty output post nothing [AC:bot-routine-lifecycle#AC-14] [AC:routine-failure-governance#AC-5]', async () => {
-  const silent = fixture('[NO_UPDATE]');
+test('silence, precheck skip, failure and empty output post nothing [AC:bot-routine-lifecycle#AC-14] [AC:routine-failure-governance#AC-5]', async (t) => {
+  const silent = fixture(t, '[NO_UPDATE]');
   const silentJob = createCronJob(silent.host, { botId: silent.bot.id, userId: silent.principal.userId, tenantId: silent.principal.tenantId, name: 'quiet', prompt: 'check', intervalMs: 60000, roomId: silent.room.id });
   const silentRun = new RoutineRunStore(silent.store).enqueue(silentJob, new Date().toISOString());
   const silentLedger = await finish(silent.host, silent.store);
@@ -98,7 +104,7 @@ test('silence, precheck skip, failure and empty output post nothing [AC:bot-rout
   assert.equal(silent.store.listMessages(silentLedger.get(silentRun.id).mainSessionId).some((message) => JSON.stringify(message).includes('[routine:')), false);
   silent.store.db.close();
 
-  const skipped = fixture('should not run');
+  const skipped = fixture(t, 'should not run');
   const skippedJob = createCronJob(skipped.host, { botId: skipped.bot.id, userId: skipped.principal.userId, tenantId: skipped.principal.tenantId, name: 'gate', prompt: 'check', intervalMs: 60000, roomId: skipped.room.id, precheck: { kind: 'predicate', source: '{"wakeAgent":false}' } });
   const skippedRun = new RoutineRunStore(skipped.store).enqueue(skippedJob, new Date().toISOString());
   const skippedLedger = await finish(skipped.host, skipped.store);
@@ -107,7 +113,7 @@ test('silence, precheck skip, failure and empty output post nothing [AC:bot-rout
   assert.ok(skipped.store.listMessages(skippedLedger.get(skippedRun.id).mainSessionId).some(message => JSON.stringify(message).includes('skipped')));
   skipped.store.db.close();
 
-  const failed = fixture('partial');
+  const failed = fixture(t, 'partial');
   failed.host.runSession = () => Promise.reject(new Error('executor rejected'));
   const failedJob = createCronJob(failed.host, { botId: failed.bot.id, userId: failed.principal.userId, tenantId: failed.principal.tenantId, name: 'boom', prompt: 'check', intervalMs: 60000, roomId: failed.room.id });
   const failedRun = new RoutineRunStore(failed.store).enqueue(failedJob, new Date().toISOString());
@@ -117,7 +123,7 @@ test('silence, precheck skip, failure and empty output post nothing [AC:bot-rout
   assert.ok(failed.store.listMessages(failedLedger.get(failedRun.id).mainSessionId).some(message => JSON.stringify(message).includes(failedRun.id)));
   failed.store.db.close();
 
-  const empty = fixture(null);
+  const empty = fixture(t, null);
   const emptyJob = createCronJob(empty.host, { botId: empty.bot.id, userId: empty.principal.userId, tenantId: empty.principal.tenantId, name: 'blank', prompt: 'check', intervalMs: 60000, roomId: empty.room.id });
   const emptyRun = new RoutineRunStore(empty.store).enqueue(emptyJob, new Date().toISOString());
   const emptyLedger = await finish(empty.host, empty.store);
@@ -126,8 +132,8 @@ test('silence, precheck skip, failure and empty output post nothing [AC:bot-rout
   empty.store.db.close();
 });
 
-test('a routine without a room keeps the private summary only [AC:bot-routine-lifecycle#AC-14]', async () => {
-  const { store, host, principal, bot, rooms, room } = fixture('private only');
+test('a routine without a room keeps the private summary only [AC:bot-routine-lifecycle#AC-14]', async (t) => {
+  const { store, host, principal, bot, rooms, room } = fixture(t, 'private only');
   const job = createCronJob(host, { botId: bot.id, userId: principal.userId, tenantId: principal.tenantId, name: 'plain', prompt: 'check', intervalMs: 60000 });
   const run = new RoutineRunStore(store).enqueue(job, new Date().toISOString());
   const ledger = await finish(host, store);
@@ -141,8 +147,8 @@ test('a routine without a room keeps the private summary only [AC:bot-routine-li
   store.db.close();
 });
 
-test('another principal, a non-member and a non-bot routine cannot target a room, and null clears it [AC:bot-routine-lifecycle#AC-14]', () => {
-  const { store, host, principal, bot, rooms, room } = fixture();
+test('another principal, a non-member and a non-bot routine cannot target a room, and null clears it [AC:bot-routine-lifecycle#AC-14]', (t) => {
+  const { store, host, principal, bot, rooms, room } = fixture(t);
   const bob = createBot(host, { name: 'BobBot' });
   const bobPeer = createBot(host, { name: 'BobPeer' });
   store.updateSession(bob.canonicalSessionId, { metadata: { ...store.getSession(bob.canonicalSessionId).metadata, userId: 'bob' } });
@@ -170,8 +176,8 @@ test('another principal, a non-member and a non-bot routine cannot target a room
   store.db.close();
 });
 
-test('a paused room or a removed member records a skipped delivery and still writes the private summary [AC:bot-routine-lifecycle#AC-14]', async () => {
-  const paused = fixture('still private');
+test('a paused room or a removed member records a skipped delivery and still writes the private summary [AC:bot-routine-lifecycle#AC-14]', async (t) => {
+  const paused = fixture(t, 'still private');
   const pausedJob = createCronJob(paused.host, { botId: paused.bot.id, userId: paused.principal.userId, tenantId: paused.principal.tenantId, name: 'paused', prompt: 'check', intervalMs: 60000, roomId: paused.room.id });
   paused.rooms.patch(paused.principal, paused.room.id, { status: 'paused' });
   const warnings = [];
@@ -185,7 +191,7 @@ test('a paused room or a removed member records a skipped delivery and still wri
   assert.ok(warnings.length > 0);
   paused.store.db.close();
 
-  const removed = fixture('after removal');
+  const removed = fixture(t, 'after removal');
   const removedJob = createCronJob(removed.host, { botId: removed.bot.id, userId: removed.principal.userId, tenantId: removed.principal.tenantId, name: 'left', prompt: 'check', intervalMs: 60000, roomId: removed.room.id });
   removed.rooms.removeMember(removed.principal, removed.room.id, removed.bot.id);
   const removedRun = new RoutineRunStore(removed.store).enqueue(removedJob, new Date().toISOString());
@@ -196,7 +202,7 @@ test('a paused room or a removed member records a skipped delivery and still wri
   assert.ok(removed.store.listMessages(removedLedger.get(removedRun.id).mainSessionId).length > 0);
   removed.store.db.close();
 
-  const orphaned = fixture('owner gone');
+  const orphaned = fixture(t, 'owner gone');
   const orphanedJob = createCronJob(orphaned.host, { botId: orphaned.bot.id, userId: orphaned.principal.userId, tenantId: orphaned.principal.tenantId, name: 'orphan', prompt: 'check', intervalMs: 60000, roomId: orphaned.room.id });
   const orphanedRun = new RoutineRunStore(orphaned.store).enqueue(orphanedJob, new Date().toISOString());
   orphaned.store.deleteSession(orphanedJob.sessionId);
@@ -209,8 +215,8 @@ test('a paused room or a removed member records a skipped delivery and still wri
   orphaned.store.db.close();
 });
 
-test('deliverBotRoomMessage is idempotent and does not start a room turn [AC:bot-routine-lifecycle#AC-14]', () => {
-  const { store, principal, bot, rooms, room } = fixture();
+test('deliverBotRoomMessage is idempotent and does not start a room turn [AC:bot-routine-lifecycle#AC-14]', (t) => {
+  const { store, principal, bot, rooms, room } = fixture(t);
   const first = deliverBotRoomMessage(store, { roomId: room.id, botId: bot.id, principal, text: '  once  ', idempotencyKey: 'routine:run:1' });
   const second = deliverBotRoomMessage(store, { roomId: room.id, botId: bot.id, principal, text: 'once', idempotencyKey: 'routine:run:1' });
   assert.equal(first.delivered, true);

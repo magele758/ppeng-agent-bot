@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+
 import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import { HeuristicModelAdapter, OpenAICompatibleAdapter } from '../dist/model/model-adapters.js';
 import { parseRemoteModelList, listRemoteModels, normalizeOpenAiCompatibleBaseUrl, baseUrlFromModelsEndpoint } from '../dist/model/list-models.js';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import {
   ENV_FALLBACK_PROVIDER_ID,
   HEURISTIC_PROVIDER_ID,
@@ -32,13 +32,15 @@ import {
   writeModelCatalog
 } from '../dist/model/provider-catalog.js';
 
-function tmpStore() {
-  const dir = mkdtempSync(join(tmpdir(), 'model-prov-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+function tmpStore(t) {
+  let store;
+  t.after(() => { try { store?.db.close(); } catch { /* already closed */ } });
+  const dir = createTempDir(t, 'model-prov-');
+  store = new SqliteStateStore(join(dir, 'state.db'));
   return { dir, store };
 }
 
-test('suggestProviderName derives a short label from Base URL', () => {
+test('suggestProviderName derives a short label from Base URL', (t) => {
   assert.equal(suggestProviderName('https://api.deepseek.com/v1'), 'Deepseek');
   assert.equal(suggestProviderName('https://openrouter.ai/api/v1'), 'Openrouter');
   assert.equal(suggestProviderName('http://127.0.0.1:11434/v1'), '本地服务');
@@ -48,7 +50,7 @@ test('suggestProviderName derives a short label from Base URL', () => {
   assert.equal(suggestProviderName('', 'openai-compatible'), 'OpenAI 兼容');
 });
 
-test('parseRemoteModelList accepts OpenAI and Anthropic shapes', () => {
+test('parseRemoteModelList accepts OpenAI and Anthropic shapes', (t) => {
   const openai = parseRemoteModelList({
     data: [
       { id: 'gpt-4o', owned_by: 'openai' },
@@ -71,7 +73,7 @@ test('parseRemoteModelList accepts OpenAI and Anthropic shapes', () => {
   );
 });
 
-test('listRemoteModels uses GET /models and Bearer auth', async () => {
+test('listRemoteModels uses GET /models and Bearer auth', async (t) => {
   const calls = [];
   const fetchImpl = async (url, init) => {
     calls.push({ url: String(url), auth: init.headers.authorization });
@@ -92,8 +94,8 @@ test('listRemoteModels uses GET /models and Bearer auth', async () => {
   assert.equal(calls[0]?.auth, 'Bearer sk-test');
 });
 
-test('catalog CRUD + picker + masked key stay in daemon_control KV', () => {
-  const { dir, store } = tmpStore();
+test('catalog CRUD + picker + masked key stay in daemon_control KV', (t) => {
+  const { dir, store } = tmpStore(t);
   assert.equal(hasPersistedModelCatalog(store), false);
   const p = upsertProvider(store, {
     name: 'DeepSeek',
@@ -122,10 +124,9 @@ test('catalog CRUD + picker + masked key stay in daemon_control KV', () => {
   assert.equal(deleteProvider(store, p.id), true);
   assert.equal(readModelCatalog(store).providers.length, 0);
   store.db.close();
-  rmSync(dir, { recursive: true, force: true });
 });
 
-test('pickerOptions omits disabled models', () => {
+test('pickerOptions omits disabled models', (t) => {
   const opts = pickerOptions(
     {
       providers: [
@@ -156,7 +157,7 @@ test('pickerOptions omits disabled models', () => {
   );
 });
 
-test('mergeScannedModels keeps enabled flags and appends leftovers', () => {
+test('mergeScannedModels keeps enabled flags and appends leftovers', (t) => {
   const merged = mergeScannedModels(
     [
       { id: 'keep-off', enabled: false },
@@ -169,8 +170,8 @@ test('mergeScannedModels keeps enabled flags and appends leftovers', () => {
   assert.ok(merged.some((m) => m.id === 'gone'));
 });
 
-test('resolveSessionModelAdapter uses session modelRef over env fallback', () => {
-  const { dir, store } = tmpStore();
+test('resolveSessionModelAdapter uses session modelRef over env fallback', (t) => {
+  const { dir, store } = tmpStore(t);
   const p = upsertProvider(store, {
     name: 'Local',
     kind: 'openai-compatible',
@@ -203,11 +204,10 @@ test('resolveSessionModelAdapter uses session modelRef over env fallback', () =>
   );
   assert.ok(heuristic instanceof HeuristicModelAdapter);
   store.db.close();
-  rmSync(dir, { recursive: true, force: true });
 });
 
-test('mergeModelRefMetadata leaves unpinned sessions following global [AC:global-default-model-clarity#AC-2]', () => {
-  const { dir, store } = tmpStore();
+test('mergeModelRefMetadata leaves unpinned sessions following global [AC:global-default-model-clarity#AC-2]', (t) => {
+  const { dir, store } = tmpStore(t);
   writeModelCatalog(store, {
     providers: [],
     defaultRef: null,
@@ -224,11 +224,10 @@ test('mergeModelRefMetadata leaves unpinned sessions following global [AC:global
   assert.deepEqual(explicit.modelRef, { providerId: 'p1', modelId: 'm1' });
   assert.equal(parseModelRef({ providerId: 'a', modelId: 'b' })?.modelId, 'b');
   store.db.close();
-  rmSync(dir, { recursive: true, force: true });
 });
 
-test('global default is hot, persistent, and explicit pins survive until cleared [AC:global-default-model-clarity#AC-2] [AC:global-default-model-clarity#AC-3]', () => {
-  const { dir, store } = tmpStore();
+test('global default is hot, persistent, and explicit pins survive until cleared [AC:global-default-model-clarity#AC-2] [AC:global-default-model-clarity#AC-3]', (t) => {
+  const { dir, store } = tmpStore(t);
   try {
     const p = upsertProvider(store, { name: 'Test', kind: 'openai-compatible', baseUrl: 'http://localhost:9999/v1', apiKey: 'test', models: [{ id: 'one', enabled: true }, { id: 'two', enabled: true }] });
     const one = { providerId: p.id, modelId: 'one' };
@@ -261,11 +260,11 @@ test('global default is hot, persistent, and explicit pins survive until cleared
     assert.deepEqual(resolveSessionPreferredRef(readModelCatalog(store), pinned, {}).ref, two);
     const restarted = new SqliteStateStore(join(dir, 'state.db'));
     try { assert.deepEqual(resolveDefaultModelRef(restarted, {}), two); } finally { restarted.db.close(); }
-  } finally { store.db.close(); rmSync(dir, { recursive: true, force: true }); }
+  } finally { store.db.close(); }
 });
 
-test('disabled or deleted default selections fail without replacing saved model [AC:global-default-model-clarity#AC-6]', () => {
-  const { dir, store } = tmpStore();
+test('disabled or deleted default selections fail without replacing saved model [AC:global-default-model-clarity#AC-6]', (t) => {
+  const { dir, store } = tmpStore(t);
   try {
     const p = upsertProvider(store, { name: 'Test', kind: 'openai-compatible', baseUrl: 'http://localhost:9999/v1', apiKey: 'test', models: [{ id: 'one', enabled: true }, { id: 'off', enabled: false }] });
     const saved = readModelCatalog(store).defaultRef;
@@ -273,10 +272,10 @@ test('disabled or deleted default selections fail without replacing saved model 
       assert.throws(() => setCatalogDefaultRef(store, { providerId: p.id, modelId }, {}), /enabled|available/i);
       assert.deepEqual(readModelCatalog(store).defaultRef, saved);
     }
-  } finally { store.db.close(); rmSync(dir, { recursive: true, force: true }); }
+  } finally { store.db.close(); }
 });
 
-test('env fallback provider is listed but keys stay masked', () => {
+test('env fallback provider is listed but keys stay masked', (t) => {
   const env = {
     RAW_AGENT_MODEL_PROVIDER: 'openai-compatible',
     RAW_AGENT_BASE_URL: 'https://api.openai.com/v1',
@@ -285,7 +284,7 @@ test('env fallback provider is listed but keys stay masked', () => {
   };
   const p = envFallbackProvider(env);
   assert.equal(p?.id, ENV_FALLBACK_PROVIDER_ID);
-  const { dir, store } = tmpStore();
+  const { dir, store } = tmpStore(t);
   const payload = publicCatalogPayload(store, env);
   const shown = payload.catalog.providers.find((x) => x.id === ENV_FALLBACK_PROVIDER_ID);
   assert.equal(shown?.hasApiKey, true);
@@ -294,14 +293,13 @@ test('env fallback provider is listed but keys stay masked', () => {
   const adapter = createAdapterFromProvider(p, 'gpt-4o-mini');
   assert.equal(adapter.name, 'openai-compatible');
   store.db.close();
-  rmSync(dir, { recursive: true, force: true });
 });
 
-test('KV key is model_providers', () => {
+test('KV key is model_providers', (t) => {
   assert.equal(MODEL_PROVIDERS_KEY, 'model_providers');
 });
 
-test('normalizeOpenAiCompatibleBaseUrl appends /v1 when missing', () => {
+test('normalizeOpenAiCompatibleBaseUrl appends /v1 when missing', (t) => {
   assert.equal(normalizeOpenAiCompatibleBaseUrl('https://api.tokenpony.cn'), 'https://api.tokenpony.cn/v1');
   assert.equal(normalizeOpenAiCompatibleBaseUrl('https://api.tokenpony.cn/'), 'https://api.tokenpony.cn/v1');
   assert.equal(normalizeOpenAiCompatibleBaseUrl('https://api.tokenpony.cn/v1'), 'https://api.tokenpony.cn/v1');
@@ -309,8 +307,8 @@ test('normalizeOpenAiCompatibleBaseUrl appends /v1 when missing', () => {
   assert.equal(baseUrlFromModelsEndpoint('https://api.tokenpony.cn/v1/models'), 'https://api.tokenpony.cn/v1');
 });
 
-test('upsertProvider stores host-only OpenAI URL with /v1', () => {
-  const { dir, store } = tmpStore();
+test('upsertProvider stores host-only OpenAI URL with /v1', (t) => {
+  const { dir, store } = tmpStore(t);
   const p = upsertProvider(store, {
     name: 'Tokenpony',
     kind: 'openai-compatible',
@@ -319,5 +317,4 @@ test('upsertProvider stores host-only OpenAI URL with /v1', () => {
   });
   assert.equal(p.baseUrl, 'https://api.tokenpony.cn/v1');
   store.db.close();
-  rmSync(dir, { recursive: true, force: true });
 });

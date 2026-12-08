@@ -1,31 +1,22 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
 const { SqliteStateStore } = await import('../dist/storage.js');
-
-function makeTempDb() {
-  const dir = join(tmpdir(), 'ppeng-test-' + Date.now() + '-' + Math.random().toString(36).slice(2));
-  mkdirSync(dir, { recursive: true });
-  const dbPath = join(dir, 'test.db');
-  return { dbPath, store: new SqliteStateStore(dbPath) };
-}
 
 describe('SqliteStateStore', () => {
   let store;
   let dbPath;
+  // Suite hooks run in registration order. Close the database before createTempDir removes it.
+  after(() => {
+    try { store?.db.close(); } catch { /* already closed */ }
+  });
+  const dir = createTempDir({ after(fn) { after(fn); } }, 'ppeng-test-');
+  dbPath = join(dir, 'test.db');
 
   before(() => {
-    const setup = makeTempDb();
-    store = setup.store;
-    dbPath = setup.dbPath;
-  });
-
-  after(() => {
-    try { store.db.close(); } catch { /* ignore */ }
-    try { unlinkSync(dbPath); } catch { /* ignore */ }
+    store = new SqliteStateStore(dbPath);
   });
 
   describe('Agent CRUD', () => {

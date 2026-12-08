@@ -1,8 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
+
+function trackOwned(t) {
+  const dbs = [];
+  t.after(() => { for (const db of dbs) { try { db.close(); } catch { /* already closed */ } } });
+  return (store) => { dbs.push(store.db); return store; };
+}
 import { ResearchPipeline } from '../dist/deepresearch/pipeline.js';
 import { ResearchStore } from '../dist/deepresearch/store.js';
 import { SqliteStateStore } from '../dist/storage.js';
@@ -18,9 +24,10 @@ import {
 } from '../dist/channels/turn-kernel.js';
 import { stableJsonHash, extractInputString } from '../dist/runtime/helpers.js';
 
-test('ResearchPipeline: search + fetch produces claims and report', async () => {
-  const stateDir = mkdtempSync(join(tmpdir(), 'research-pipe-'));
-  const sqlite = new SqliteStateStore(join(stateDir, 'state.db'));
+test('ResearchPipeline: search + fetch produces claims and report', async (t) => {
+  const own = trackOwned(t);
+  const stateDir = createTempDir(t, 'research-pipe-');
+  const sqlite = own(new SqliteStateStore(join(stateDir, 'state.db')));
   const store = new ResearchStore(sqlite.db);
   const task = store.createTask({ query: 'What is TypeScript?' });
 
@@ -56,9 +63,10 @@ test('ResearchPipeline: search + fetch produces claims and report', async () => 
   sqlite.db.close();
 });
 
-test('ResearchPipeline: fails closed when search unavailable and no scope URLs', async () => {
-  const stateDir = mkdtempSync(join(tmpdir(), 'research-fail-'));
-  const sqlite = new SqliteStateStore(join(stateDir, 'state.db'));
+test('ResearchPipeline: fails closed when search unavailable and no scope URLs', async (t) => {
+  const own = trackOwned(t);
+  const stateDir = createTempDir(t, 'research-fail-');
+  const sqlite = own(new SqliteStateStore(join(stateDir, 'state.db')));
   const store = new ResearchStore(sqlite.db);
   const task = store.createTask({ query: 'unreachable topic' });
 
@@ -73,8 +81,8 @@ test('ResearchPipeline: fails closed when search unavailable and no scope URLs',
   sqlite.db.close();
 });
 
-test('plugin-loader: discovers agents/skills from plugin.json', () => {
-  const root = mkdtempSync(join(tmpdir(), 'plugin-root-'));
+test('plugin-loader: discovers agents/skills from plugin.json', (t) => {
+  const root = createTempDir(t, 'plugin-root-');
   const pluginDir = join(root, 'demo-plugin');
   mkdirSync(join(pluginDir, 'agents'), { recursive: true });
   mkdirSync(join(pluginDir, 'skills', 'hello'), { recursive: true });

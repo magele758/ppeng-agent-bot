@@ -1,9 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { fileURLToPath } from 'node:url';
 import { SqliteStateStore } from '../dist/storage.js';
 import {
@@ -31,9 +30,10 @@ test('tailscale adapter: mock status → candidate cards', () => {
   assert.ok(nas.tags.includes('tag:server'));
 });
 
-test('tailscale tools: list/get with registry; offline not operable', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'ts-tools-'));
+test('tailscale tools: list/get with registry; offline not operable', async (t) => {
+  const dir = createTempDir(t, 'ts-tools-');
   const store = new SqliteStateStore(join(dir, 'state.db'));
+  t.after(() => store.db.close());
   const registry = new CapabilityRegistry(store.capabilities());
   const status = JSON.parse(readFileSync(FIXTURE, 'utf8'));
   for (const c of parseTailscaleStatusJson(status)) {
@@ -65,7 +65,4 @@ test('tailscale tools: list/get with registry; offline not operable', async () =
   });
   const denied = await offTools[0].execute({ sessionId: 's1' }, {});
   assert.equal(denied.ok, false);
-
-  store.db.close();
-  rmSync(dir, { recursive: true, force: true });
 });

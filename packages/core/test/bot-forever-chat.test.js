@@ -1,8 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { RawAgentRuntime } from '../dist/runtime.js';
 import { parseBotChatCommand } from '../dist/bots/index.js';
 import {
@@ -12,10 +10,12 @@ import {
   upsertProvider
 } from '../dist/model/provider-catalog.js';
 
-function makeRuntime(adapter) {
-  return new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'bfc-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'bfc-state-')),
+function makeRuntime(t, adapter) {
+  let runtime;
+  t.after(() => runtime.destroy());
+  runtime = new RawAgentRuntime({
+    repoRoot: createTempDir(t, 'bfc-repo-'),
+    stateDir: createTempDir(t, 'bfc-state-'),
     modelAdapter: adapter ?? {
       name: 'stub',
       async runTurn() {
@@ -26,6 +26,7 @@ function makeRuntime(adapter) {
       }
     }
   });
+  return runtime;
 }
 
 function seedTurns(store, sessionId, n = 3) {
@@ -42,7 +43,7 @@ function userTexts(store, sessionId) {
     .flatMap((message) => message.parts.filter((part) => part.type === 'text').map((part) => part.text));
 }
 
-test('parseBotChatCommand only accepts the whole message', () => {
+test('parseBotChatCommand only accepts the whole message', (t) => {
   assert.deepEqual(parseBotChatCommand('  /new  '), { command: 'new' });
   assert.deepEqual(parseBotChatCommand('/STOP'), { command: 'stop' });
   assert.deepEqual(parseBotChatCommand('/model beta-1'), { command: 'model', arg: 'beta-1' });
@@ -51,8 +52,8 @@ test('parseBotChatCommand only accepts the whole message', () => {
   assert.equal(parseBotChatCommand(''), null);
 });
 
-test('Bot 固定对话里 /new 压缩同一条会话且不新开 [AC:bot-forever-chat#AC-1]', async () => {
-  const rt = makeRuntime();
+test('Bot 固定对话里 /new 压缩同一条会话且不新开 [AC:bot-forever-chat#AC-1]', async (t) => {
+  const rt = makeRuntime(t);
   const bot = rt.createBot({ name: 'Keeper' });
   const sid = bot.canonicalSessionId;
   seedTurns(rt.store, sid);
@@ -74,12 +75,12 @@ test('Bot 固定对话里 /new 压缩同一条会话且不新开 [AC:bot-forever
   assert.equal(rt.openBot(bot.id).createdSession, false);
 });
 
-test('正在生成时 /stop 停掉当前回合且不新开对话 [AC:bot-forever-chat#AC-2]', async () => {
+test('正在生成时 /stop 停掉当前回合且不新开对话 [AC:bot-forever-chat#AC-2]', async (t) => {
   let entered;
   const enteredFlag = new Promise((resolve) => {
     entered = resolve;
   });
-  const rt = makeRuntime({
+  const rt = makeRuntime(t, {
     name: 'hang',
     async runTurn(input) {
       entered();
@@ -131,8 +132,8 @@ test('正在生成时 /stop 停掉当前回合且不新开对话 [AC:bot-forever
   assert.equal(userTexts(rt.store, sid).includes('/stop'), false);
 });
 
-test(' /model 切换、拒绝未知或重名，并能改回默认 [AC:bot-forever-chat#AC-3]', async () => {
-  const rt = makeRuntime();
+test(' /model 切换、拒绝未知或重名，并能改回默认 [AC:bot-forever-chat#AC-3]', async (t) => {
+  const rt = makeRuntime(t);
   const bot = rt.createBot({ name: 'Picker' });
   const sid = bot.canonicalSessionId;
   upsertProvider(rt.store, {
@@ -192,8 +193,8 @@ test(' /model 切换、拒绝未知或重名，并能改回默认 [AC:bot-foreve
   assert.equal(userTexts(rt.store, sid).some((text) => text.startsWith('/model')), false);
 });
 
-test('普通会话里的 /new 不是 Bot 命令 [AC:bot-forever-chat#AC-6]', async () => {
-  const rt = makeRuntime();
+test('普通会话里的 /new 不是 Bot 命令 [AC:bot-forever-chat#AC-6]', async (t) => {
+  const rt = makeRuntime(t);
   const bot = rt.createBot({ name: 'Untouched' });
   seedTurns(rt.store, bot.canonicalSessionId);
   const plain = rt.createChatSession({ title: 'plain', message: 'hello', background: false });

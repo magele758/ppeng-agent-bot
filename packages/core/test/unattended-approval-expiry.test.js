@@ -4,9 +4,8 @@
  */
 import { describe, test, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SqliteStateStore } from '../dist/storage.js';
 import { RawAgentRuntime } from '../dist/runtime.js';
 import { runScheduler, startIdleSessionRun } from '../dist/runtime/scheduler-host.js';
@@ -22,9 +21,10 @@ import {
 
 const TEN_MINUTES_MS = 10 * 60 * 1000;
 
-function tempStore() {
-  const dir = mkdtempSync(join(tmpdir(), 'unatt-appr-'));
+function tempStore(t) {
+  const dir = createTempDir(t, 'unatt-appr-');
   const store = new SqliteStateStore(join(dir, 'state.db'));
+  t.after(() => { if (store.db.isOpen) store.db.close(); });
   store.upsertAgent({
     id: 'general',
     name: 'General',
@@ -109,10 +109,10 @@ function withFakeClock(fn) {
 }
 
 describe('unattended approval expiry', { concurrency: false }, () => {
-  test('cron wake expires as deny at 10 minutes and a later approve does not run the tool [AC:unattended-approval-expiry#AC-1]', () => {
+  test('cron wake expires as deny at 10 minutes and a later approve does not run the tool [AC:unattended-approval-expiry#AC-1]', (t) => {
     assert.equal(UNATTENDED_APPROVAL_TTL_MS, TEN_MINUTES_MS);
     withFakeClock(() => {
-      const store = tempStore();
+      const store = tempStore(t);
       try {
         const { sessionId, approval } = parkUnattended(store, { kind: 'unattended', source: 'cron' });
         assert.equal(approval.wakeSource, 'cron');
@@ -136,9 +136,9 @@ describe('unattended approval expiry', { concurrency: false }, () => {
     });
   });
 
-  test('a scheduler sweep denies a due unattended approval after restart [AC:unattended-approval-expiry#AC-1]', () => {
+  test('a scheduler sweep denies a due unattended approval after restart [AC:unattended-approval-expiry#AC-1]', (t) => {
     return withFakeClock(() => {
-      const store = tempStore();
+      const store = tempStore(t);
       try {
         const { sessionId, approval } = parkUnattended(store, { kind: 'unattended', source: 'cron' });
         mock.timers.tick(TEN_MINUTES_MS);
@@ -165,9 +165,9 @@ describe('unattended approval expiry', { concurrency: false }, () => {
     });
   });
 
-  test('bot routine wake expires as deny without running the tool [AC:unattended-approval-expiry#AC-2]', () => {
+  test('bot routine wake expires as deny without running the tool [AC:unattended-approval-expiry#AC-2]', (t) => {
     withFakeClock(() => {
-      const store = tempStore();
+      const store = tempStore(t);
       try {
         const { sessionId, approval } = parkUnattended(store, { kind: 'unattended', source: 'routine' });
         assert.equal(approval.wakeSource, 'routine');
@@ -180,9 +180,9 @@ describe('unattended approval expiry', { concurrency: false }, () => {
     });
   });
 
-  test('other unattended wakes expire as deny without running the tool [AC:unattended-approval-expiry#AC-3]', () => {
+  test('other unattended wakes expire as deny without running the tool [AC:unattended-approval-expiry#AC-3]', (t) => {
     withFakeClock(() => {
-      const store = tempStore();
+      const store = tempStore(t);
       try {
         for (const source of ['scheduler', 'mailbox', 'message-agent']) {
           const { sessionId, approval } = parkUnattended(store, { kind: 'unattended', source });
@@ -197,9 +197,9 @@ describe('unattended approval expiry', { concurrency: false }, () => {
     });
   });
 
-  test('a human decision inside 10 minutes is kept [AC:unattended-approval-expiry#AC-4]', () => {
+  test('a human decision inside 10 minutes is kept [AC:unattended-approval-expiry#AC-4]', (t) => {
     withFakeClock(() => {
-      const store = tempStore();
+      const store = tempStore(t);
       try {
         const approved = parkUnattended(store, { kind: 'unattended', source: 'cron' });
         store.updateApproval(approved.approval.id, 'approved');
@@ -224,9 +224,9 @@ describe('unattended approval expiry', { concurrency: false }, () => {
     });
   });
 
-  test('a human sitting in Lab chat is not expired or auto-run after 10 minutes [AC:unattended-approval-expiry#AC-5]', () => {
+  test('a human sitting in Lab chat is not expired or auto-run after 10 minutes [AC:unattended-approval-expiry#AC-5]', (t) => {
     withFakeClock(() => {
-      const store = tempStore();
+      const store = tempStore(t);
       try {
         const { sessionId, approval } = parkUnattended(store, { kind: 'human', source: 'lab-chat' });
         assert.equal(approval.expiresAt, undefined);
@@ -269,10 +269,12 @@ class ScriptedAdapter {
   }
 }
 
-function runtimeWith(adapter) {
-  const repoRoot = mkdtempSync(join(tmpdir(), 'unatt-repo-'));
-  const stateDir = mkdtempSync(join(tmpdir(), 'unatt-state-'));
-  return new RawAgentRuntime({ repoRoot, stateDir, modelAdapter: adapter });
+function runtimeWith(t, adapter) {
+  const repoRoot = createTempDir(t, 'unatt-repo-');
+  const stateDir = createTempDir(t, 'unatt-state-');
+  const runtime = new RawAgentRuntime({ repoRoot, stateDir, modelAdapter: adapter });
+  t.after(() => runtime.destroy());
+  return runtime;
 }
 
 function riskyBashTurn() {
@@ -294,9 +296,9 @@ function riskyBashTurn() {
 }
 
 describe('unattended approval wake wiring', { concurrency: false }, () => {
-  test('cron and routine runs stamp a 10 minute deny deadline [AC:unattended-approval-expiry#AC-1] [AC:unattended-approval-expiry#AC-2]', async () => {
+  test('cron and routine runs stamp a 10 minute deny deadline [AC:unattended-approval-expiry#AC-1] [AC:unattended-approval-expiry#AC-2]', async (t) => {
     const adapter = new ScriptedAdapter(() => riskyBashTurn());
-    const runtime = runtimeWith(adapter);
+    const runtime = runtimeWith(t, adapter);
     try {
       const cronSession = runtime.createChatSession({ title: 'cron', message: 'tick' });
       let cronRun;
@@ -336,9 +338,9 @@ describe('unattended approval wake wiring', { concurrency: false }, () => {
     }
   });
 
-  test('a scheduler wake stamps an unattended deadline [AC:unattended-approval-expiry#AC-3]', async () => {
+  test('a scheduler wake stamps an unattended deadline [AC:unattended-approval-expiry#AC-3]', async (t) => {
     const adapter = new ScriptedAdapter(() => riskyBashTurn());
-    const runtime = runtimeWith(adapter);
+    const runtime = runtimeWith(t, adapter);
     try {
       const session = runtime.createChatSession({ title: 'mail', message: 'tick' });
       runtime.store.enqueueSchedulerWake(session.id, 'mailbox');
@@ -354,9 +356,9 @@ describe('unattended approval wake wiring', { concurrency: false }, () => {
     }
   });
 
-  test('Lab chat send keeps the approval pending with no deadline [AC:unattended-approval-expiry#AC-5]', async () => {
+  test('Lab chat send keeps the approval pending with no deadline [AC:unattended-approval-expiry#AC-5]', async (t) => {
     const adapter = new ScriptedAdapter(() => riskyBashTurn());
-    const runtime = runtimeWith(adapter);
+    const runtime = runtimeWith(t, adapter);
     try {
       const session = runtime.createChatSession({ title: 'lab' });
       runtime.sendUserMessage(session.id, 'please run the risky command');

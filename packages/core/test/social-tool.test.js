@@ -1,13 +1,18 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
+
+function makeDirs(t) {
+  return {
+    repoRoot: createTempDir(t, 'soc-tool-repo-'),
+    stateDir: createTempDir(t, 'soc-tool-state-'),
+  };
+}
 import { createBuiltinTools } from '../dist/tools/builtin-tools.js';
 import { SOCIAL_POST_SCHEDULE_METADATA_KEY, SOCIAL_POST_TASK_KIND } from '../dist/social-schedule.js';
 
 describe('schedule_social_post tool', () => {
-  it('creates a task with structured metadata', async () => {
+  it('creates a task with structured metadata', async (t) => {
     let createdTaskInput = null;
     const mockServices = {
       createTask: async (input) => {
@@ -21,8 +26,7 @@ describe('schedule_social_post tool', () => {
     const tool = tools.find(t => t.name === 'schedule_social_post');
     assert.ok(tool);
 
-    const repoRoot = mkdtempSync(join(tmpdir(), 'soc-tool-repo-'));
-    const stateDir = mkdtempSync(join(tmpdir(), 'soc-tool-state-'));
+    const { repoRoot, stateDir } = makeDirs(t);
     const context = {
       repoRoot,
       stateDir,
@@ -56,7 +60,7 @@ describe('schedule_social_post tool', () => {
     assert.equal(schedule.approval, 'pending_approval');
   });
 
-  it('ignores a model self-approval and still stores pending_approval', async () => {
+  it('ignores a model self-approval and still stores pending_approval', async (t) => {
     let createdTaskInput = null;
     const tools = createBuiltinTools({
       createTask: async (input) => {
@@ -67,8 +71,7 @@ describe('schedule_social_post tool', () => {
     const tool = tools.find((t) => t.name === 'schedule_social_post');
     assert.equal(tool.approvalMode, 'auto');
     assert.equal(tool.needsApproval({}, { approval: 'approved' }), true);
-    const repoRoot = mkdtempSync(join(tmpdir(), 'soc-tool-repo-'));
-    const stateDir = mkdtempSync(join(tmpdir(), 'soc-tool-state-'));
+    const { repoRoot, stateDir } = makeDirs(t);
     const result = await tool.execute(
       { repoRoot, stateDir, agent: { id: 'agent_1' }, session: { id: 'session_1' } },
       {
@@ -83,7 +86,7 @@ describe('schedule_social_post tool', () => {
     assert.equal(schedule.approval, 'pending_approval');
   });
 
-  it('returns error if validation fails', async () => {
+  it('returns error if validation fails', async (t) => {
     const mockServices = {
       createTask: async () => { throw new Error('Should not be called'); }
     };
@@ -91,8 +94,7 @@ describe('schedule_social_post tool', () => {
     const tools = createBuiltinTools(mockServices);
     const tool = tools.find(t => t.name === 'schedule_social_post');
 
-    const repoRoot = mkdtempSync(join(tmpdir(), 'soc-tool-repo-'));
-    const stateDir = mkdtempSync(join(tmpdir(), 'soc-tool-state-'));
+    const { repoRoot, stateDir } = makeDirs(t);
     const context = {
       repoRoot,
       stateDir,
@@ -110,14 +112,13 @@ describe('schedule_social_post tool', () => {
     assert.ok(result.content.includes('body is required'));
   });
 
-  it('rejects invalid channel with repoRoot', async () => {
+  it('rejects invalid channel with repoRoot', async (t) => {
     const mockServices = {
       createTask: async () => { throw new Error('Should not be called'); }
     };
     const tools = createBuiltinTools(mockServices);
     const tool = tools.find(t => t.name === 'schedule_social_post');
-    const repoRoot = mkdtempSync(join(tmpdir(), 'soc-tool-repo-'));
-    const stateDir = mkdtempSync(join(tmpdir(), 'soc-tool-state-'));
+    const { repoRoot, stateDir } = makeDirs(t);
     const result = await tool.execute(
       { repoRoot, stateDir, agent: { id: 'a' }, session: { id: 's' } },
       {

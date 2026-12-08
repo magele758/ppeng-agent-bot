@@ -1,8 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
+
+function trackOwned(t) {
+  const dbs = [];
+  t.after(() => { for (const db of dbs) { try { db.close(); } catch { /* already closed */ } } });
+  return (store) => { dbs.push(store.db); return store; };
+}
 import { SqliteStateStore } from '../dist/storage.js';
 import { createCronJob } from '../dist/cron/cron-facade.js';
 import { RoutineRunStore, drainRoutineRuns } from '../dist/cron/routine-runtime.js';
@@ -41,8 +46,9 @@ function bashCall() {
 }
 
 function fixture(t, permissionMode) {
-  const stateDir = mkdtempSync(join(tmpdir(), 'routine-owner-perm-'));
-  const store = new SqliteStateStore(join(stateDir, 'state.db'));
+  const own = trackOwned(t);
+  const stateDir = createTempDir(t, 'routine-owner-perm-');
+  const store = own(new SqliteStateStore(join(stateDir, 'state.db')));
   const session = store.createSession({
     title: 'bot chat',
     mode: 'chat',
@@ -97,7 +103,6 @@ function fixture(t, permissionMode) {
       return store.getSession(id);
     }
   };
-  t.after(() => store.db.close());
   return { store, session, host, seen, stateDir };
 }
 
@@ -160,9 +165,9 @@ test('auto bot routine keeps the main session auto and is not rewritten to ask',
 });
 
 test('spawned child inherits the effective bypass setting [AC:routine-owner-permission#AC-3]', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'routine-owner-spawn-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
-  t.after(() => store.db.close());
+  const own = trackOwned(t);
+  const dir = createTempDir(t, 'routine-owner-spawn-');
+  const store = own(new SqliteStateStore(join(dir, 'state.db')));
   store.upsertAgent({
     id: 'general',
     name: 'General',

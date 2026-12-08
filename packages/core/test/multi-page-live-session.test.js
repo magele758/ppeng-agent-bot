@@ -1,18 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+
 import { join } from 'node:path';
 import { RawAgentRuntime } from '../dist/runtime.js';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
-test('两个网页订阅同一场正在生成的对话，后打开的能看到后续内容且不重跑 [AC:multi-page-live-session#AC-1]', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'multi-page-live-'));
+test('两个网页订阅同一场正在生成的对话，后打开的能看到后续内容且不重跑 [AC:multi-page-live-session#AC-1]', async (t) => {
+  let runtime;
+  t.after(async () => { try { await runtime?.destroy(); } catch { /* already destroyed */ } });
+  const dir = createTempDir(t, 'multi-page-live-');
   let entered;
   let release;
   const ready = new Promise((resolve) => { entered = resolve; });
   const gate = new Promise((resolve) => { release = resolve; });
   let turns = 0;
-  const runtime = new RawAgentRuntime({
+  runtime = new RawAgentRuntime({
     repoRoot: join(dir, 'repo'),
     stateDir: join(dir, 'state'),
     modelAdapter: {
@@ -62,13 +64,15 @@ function textOf(chunks) {
   return chunks.filter((chunk) => chunk.type === 'text_delta').map((chunk) => chunk.text);
 }
 
-test('一个网页断开后，另一个网页继续收到后续内容且回合不停止 [AC:multi-page-live-session#AC-2]', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'multi-page-leave-'));
+test('一个网页断开后，另一个网页继续收到后续内容且回合不停止 [AC:multi-page-live-session#AC-2]', async (t) => {
+  let runtime;
+  t.after(async () => { try { await runtime?.destroy(); } catch { /* already destroyed */ } });
+  const dir = createTempDir(t, 'multi-page-leave-');
   let entered;
   let release;
   const ready = new Promise((resolve) => { entered = resolve; });
   const gate = new Promise((resolve) => { release = resolve; });
-  const runtime = new RawAgentRuntime({
+  runtime = new RawAgentRuntime({
     repoRoot: join(dir, 'repo'),
     stateDir: join(dir, 'state'),
     modelAdapter: {
@@ -109,9 +113,11 @@ test('一个网页断开后，另一个网页继续收到后续内容且回合�
   }
 });
 
-test('页面状态变化会通知每个正在看这场对话的网页 [AC:multi-page-live-session#AC-3]', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'multi-page-state-'));
-  const runtime = new RawAgentRuntime({
+test('页面状态变化会通知每个正在看这场对话的网页 [AC:multi-page-live-session#AC-3]', async (t) => {
+  let runtime;
+  t.after(async () => { try { await runtime?.destroy(); } catch { /* already destroyed */ } });
+  const dir = createTempDir(t, 'multi-page-state-');
+  runtime = new RawAgentRuntime({
     repoRoot: join(dir, 'repo'),
     stateDir: join(dir, 'state'),
     modelAdapter: { name: 'idle', summarizeMessages: async () => '', runTurn: async () => ({ stopReason: 'end', assistantParts: [] }) }
@@ -135,8 +141,10 @@ test('页面状态变化会通知每个正在看这场对话的网页 [AC:multi-
   }
 });
 
-test('background run admits a late follower without restarting or losing saved identity [AC:unattended-stream-observation#AC-1]', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'late-background-follower-'));
+test('background run admits a late follower without restarting or losing saved identity [AC:unattended-stream-observation#AC-1]', async (t) => {
+  let runtime;
+  t.after(async () => { try { await runtime?.destroy(); } catch { /* already destroyed */ } });
+  const dir = createTempDir(t, 'late-background-follower-');
   let entered, release;
   const ready = new Promise(resolve => { entered = resolve; });
   const gate = new Promise(resolve => { release = resolve; });
@@ -151,7 +159,7 @@ test('background run admits a late follower without restarting or losing saved i
     emit?.({ type: 'text_delta', text: ' then finish' });
     return { stopReason: 'end', assistantParts: [{ type: 'text', text: answer }] };
   };
-  const runtime = new RawAgentRuntime({ repoRoot: join(dir, 'repo'), stateDir: join(dir, 'state'),
+  runtime = new RawAgentRuntime({ repoRoot: join(dir, 'repo'), stateDir: join(dir, 'state'),
     modelAdapter: { name: 'late-background', summarizeMessages: async () => '', completeText: async () => '{"met":true}', runTurn: execute, runTurnStream: execute } });
   let running, detach = () => {};
   const received = [];
@@ -176,12 +184,14 @@ test('background run admits a late follower without restarting or losing saved i
   }
 });
 
-test('unattended model repetition is guarded in both kernels [AC:unattended-stream-observation#AC-2]', async () => {
+test('unattended model repetition is guarded in both kernels [AC:unattended-stream-observation#AC-2]', async (t) => {
   for (const kernelVariant of ['agent-loop', 'ppeng']) {
-    const dir = mkdtempSync(join(tmpdir(), 'background-repetition-'));
+    let runtime;
+    t.after(async () => { try { await runtime?.destroy(); } catch { /* already destroyed */ } });
+    const dir = createTempDir(t, 'background-repetition-');
     let streamedCalls = 0, plainCalls = 0;
     const spam = '覆'.repeat(500);
-    const runtime = new RawAgentRuntime({ repoRoot: join(dir, 'repo'), stateDir: join(dir, 'state'),
+    runtime = new RawAgentRuntime({ repoRoot: join(dir, 'repo'), stateDir: join(dir, 'state'),
       modelAdapter: { name: 'background-repetition', summarizeMessages: async () => '', completeText: async () => '{"met":true}',
         async runTurn() { plainCalls++; return { stopReason: 'end', assistantParts: [{ type: 'text', text: spam }] }; },
         async runTurnStream(input, emit) {
@@ -203,17 +213,19 @@ test('unattended model repetition is guarded in both kernels [AC:unattended-stre
   }
 });
 
-test('explicit stream-off and non-stream adapters keep their fallback [AC:unattended-stream-observation#AC-3]', async () => {
+test('explicit stream-off and non-stream adapters keep their fallback [AC:unattended-stream-observation#AC-3]', async (t) => {
   const previous = process.env.RAW_AGENT_STREAM;
   for (const mode of ['disabled', 'unsupported']) {
     if (mode === 'disabled') process.env.RAW_AGENT_STREAM = '0';
     else delete process.env.RAW_AGENT_STREAM;
-    const dir = mkdtempSync(join(tmpdir(), 'background-no-stream-'));
+    let runtime;
+    t.after(async () => { try { await runtime?.destroy(); } catch { /* already destroyed */ } });
+    const dir = createTempDir(t, 'background-no-stream-');
     let plainCalls = 0;
     const adapter = { name: 'background-fallback', summarizeMessages: async () => '',
       async runTurn() { plainCalls++; return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'saved normally' }] }; } };
     if (mode === 'disabled') adapter.runTurnStream = async () => { throw new Error('stream explicitly disabled'); };
-    const runtime = new RawAgentRuntime({ repoRoot: join(dir, 'repo'), stateDir: join(dir, 'state'), modelAdapter: adapter });
+    runtime = new RawAgentRuntime({ repoRoot: join(dir, 'repo'), stateDir: join(dir, 'state'), modelAdapter: adapter });
     try {
       const session = runtime.createChatSession({ message: 'background fallback' });
       await runtime.runSession(session.id);

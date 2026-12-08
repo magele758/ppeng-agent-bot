@@ -1,9 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { RawAgentRuntime, ANONYMOUS_AUTH, resolveBotPrincipal, setBotDefinitionOwner } from '@ppeng/agent-core';
+import { createTempDir } from './helpers/create-temp-dir.mjs';
 import { botFunctionalGroupRoutes } from '../../apps/daemon/dist/routes/bot-functional-groups.js';
 
 async function call(rt, method, pattern, params={}, body={}, auth=ANONYMOUS_AUTH, query='') {
@@ -11,10 +9,10 @@ async function call(rt, method, pattern, params={}, body={}, auth=ANONYMOUS_AUTH
  const out={}; const response={statusCode:200,setHeader(){},end(text){out.status=this.statusCode;out.body=JSON.parse(String(text));}};
  await route.handler({response,url:new URL('http://localhost/'+query),requireParam:key=>params[key],readBody:async()=>body,auth});return out;
 }
-const makeRuntime=()=>new RawAgentRuntime({repoRoot:mkdtempSync(join(tmpdir(),'fg-repo-')),stateDir:mkdtempSync(join(tmpdir(),'fg-state-')),modelAdapter:{name:'test',async runTurn(){return {stopReason:'end',assistantParts:[{type:'text',text:'ok'}]};},async summarizeMessages(){return '';}}});
+const makeRuntime=(t)=>{const rt=new RawAgentRuntime({repoRoot:createTempDir(t,'fg-repo-'),stateDir:createTempDir(t,'fg-state-'),modelAdapter:{name:'test',async runTurn(){return {stopReason:'end',assistantParts:[{type:'text',text:'ok'}]};},async summarizeMessages(){return '';}}});t.after(()=>rt.destroy());return rt;};
 
-test('functional group HTTP CRUD and move persist; scoped sharing enforces caller ownership [AC:bot-functional-groups#AC-6] [AC:bot-functional-groups#AC-7] [AC:bot-functional-groups#AC-9]',async()=>{
- const rt=makeRuntime();try {
+test('functional group HTTP CRUD and move persist; scoped sharing enforces caller ownership [AC:bot-functional-groups#AC-6] [AC:bot-functional-groups#AC-7] [AC:bot-functional-groups#AC-9]',async (t)=>{
+ const rt=makeRuntime(t);try {
  const bot=rt.createBot({name:'GroupWorker'});
  const group=(await call(rt,'POST','/api/bot-functional-groups',{}, {name:'Research'})).body.group;
  await call(rt,'PUT','/api/bots/:id/functional-group',{id:bot.id},{groupId:group.id});
@@ -33,12 +31,13 @@ test('functional group HTTP CRUD and move persist; scoped sharing enforces calle
  await call(rt,'DELETE','/api/bot-functional-groups/:id',{id:group.id});
  assert.deepEqual((await call(rt,'GET','/api/bot-functional-groups')).body.groups,[]);
  assert.ok(rt.getBot(bot.id));
- } finally {rt.destroy();}
+ } finally {await rt.destroy();}
 });
 
-test('actual model requests receive current shared facts on both kernels without storing them in private transcripts [AC:bot-functional-groups#AC-8] [AC:bot-functional-groups#AC-9] [AC:bot-functional-groups#AC-10]',async()=>{
+test('actual model requests receive current shared facts on both kernels without storing them in private transcripts [AC:bot-functional-groups#AC-8] [AC:bot-functional-groups#AC-9] [AC:bot-functional-groups#AC-10]',async (t)=>{
  const calls=[];
- const rt=new RawAgentRuntime({repoRoot:mkdtempSync(join(tmpdir(),'fg-model-repo-')),stateDir:mkdtempSync(join(tmpdir(),'fg-model-state-')),modelAdapter:{name:'shared-facts-probe',async runTurn(input){calls.push(input);return {stopReason:'end',assistantParts:[{type:'text',text:'Recorded model input'}]};},async summarizeMessages(){return '';}}});
+ const rt=new RawAgentRuntime({repoRoot:createTempDir(t,'fg-model-repo-'),stateDir:createTempDir(t,'fg-model-state-'),modelAdapter:{name:'shared-facts-probe',async runTurn(input){calls.push(input);return {stopReason:'end',assistantParts:[{type:'text',text:'Recorded model input'}]};},async summarizeMessages(){return '';}}});
+ t.after(()=>rt.destroy());
  try {
   const { BotFunctionalGroupService }=await import('@ppeng/agent-core');
   const service=new BotFunctionalGroupService(rt.store),principal=resolveBotPrincipal(rt.store);
@@ -62,14 +61,15 @@ test('actual model requests receive current shared facts on both kernels without
   service.move(principal,a.id,null);
   rt.rooms.send(principal,room.id,{text:'Check after leaving functional group',mentions:[a.id]});await rt.rooms.tick();
   assert.ok(!JSON.stringify(calls.at(-1).messages).includes('GROUP_ONLY'));
- } finally {rt.destroy();}
+ } finally {await rt.destroy();}
 });
 
-test('moving an already used bot revokes old shared answers and summaries from model input while preserving visible history [AC:bot-functional-groups#AC-8] [AC:bot-functional-groups#AC-9]',async()=>{
+test('moving an already used bot revokes old shared answers and summaries from model input while preserving visible history [AC:bot-functional-groups#AC-8] [AC:bot-functional-groups#AC-9]',async (t)=>{
  const {BotFunctionalGroupService}=await import('@ppeng/agent-core');
  for(const kernel of ['ppeng','agent-loop']) {
   const calls=[];let old=true;
-  const rt=new RawAgentRuntime({repoRoot:mkdtempSync(join(tmpdir(),'fg-revoke-repo-')),stateDir:mkdtempSync(join(tmpdir(),'fg-revoke-state-')),modelAdapter:{name:'sharing-echo',async runTurn(input){calls.push(input);return {stopReason:'end',assistantParts:[{type:'text',text:old?'old code: ALPHA_PRIVATE_CODE':'current result'}]};},async summarizeMessages(){return 'ALPHA_PRIVATE_CODE';}}});
+  const rt=new RawAgentRuntime({repoRoot:createTempDir(t,'fg-revoke-repo-'),stateDir:createTempDir(t,'fg-revoke-state-'),modelAdapter:{name:'sharing-echo',async runTurn(input){calls.push(input);return {stopReason:'end',assistantParts:[{type:'text',text:old?'old code: ALPHA_PRIVATE_CODE':'current result'}]};},async summarizeMessages(){return 'ALPHA_PRIVATE_CODE';}}});
+  t.after(()=>rt.destroy());
   try {
    rt.store.setDaemonControl('loop_settings',{kernelVariant:kernel});
    const service=new BotFunctionalGroupService(rt.store),principal=resolveBotPrincipal(rt.store),bot=rt.createBot({name:'ScopeWorker'});
@@ -92,15 +92,16 @@ test('moving an already used bot revokes old shared answers and summaries from m
    rt.store.appendMessage(bot.canonicalSessionId,'user',[{type:'text',text:'Current shared city?'}]);await rt.runSession(bot.canonicalSessionId);
    assert.match(JSON.stringify(calls.at(-1).messages),/GLOBAL_CITY/);
    assert.ok(!JSON.stringify(calls.at(-1)).includes('ALPHA_PRIVATE_CODE'));
-  } finally {rt.destroy();}
+  } finally {await rt.destroy();}
  }
 });
 
-test('an old group reply arriving after a move cannot reenter the next model request [AC:bot-functional-groups#AC-9]',async()=>{
+test('an old group reply arriving after a move cannot reenter the next model request [AC:bot-functional-groups#AC-9]',async (t)=>{
  const {BotFunctionalGroupService}=await import('@ppeng/agent-core');
  const calls=[];let release,started;
  const ready=new Promise(resolve=>{started=resolve;});const gate=new Promise(resolve=>{release=resolve;});
- const rt=new RawAgentRuntime({repoRoot:mkdtempSync(join(tmpdir(),'fg-late-repo-')),stateDir:mkdtempSync(join(tmpdir(),'fg-late-state-')),modelAdapter:{name:'late-sharing-reply',async runTurn(input){calls.push(input);if(calls.length===1){started();await gate;}return {stopReason:'end',assistantParts:[{type:'text',text:calls.length===1?'LATE_OLD_GROUP_CODE':'current result'}]};},async summarizeMessages(){return '';}}});
+ const rt=new RawAgentRuntime({repoRoot:createTempDir(t,'fg-late-repo-'),stateDir:createTempDir(t,'fg-late-state-'),modelAdapter:{name:'late-sharing-reply',async runTurn(input){calls.push(input);if(calls.length===1){started();await gate;}return {stopReason:'end',assistantParts:[{type:'text',text:calls.length===1?'LATE_OLD_GROUP_CODE':'current result'}]};},async summarizeMessages(){return '';}}});
+ t.after(()=>rt.destroy());
  try {
   const service=new BotFunctionalGroupService(rt.store),principal=resolveBotPrincipal(rt.store),bot=rt.createBot({name:'LateWorker'});
   const a=service.create(principal,'A'),b=service.create(principal,'B');
@@ -109,7 +110,7 @@ test('an old group reply arriving after a move cannot reenter the next model req
   service.move(principal,bot.id,b.id);release();await running;
   rt.store.appendMessage(bot.canonicalSessionId,'user',[{type:'text',text:'Do you still have prior group information?'}]);await rt.runSession(bot.canonicalSessionId);
   assert.ok(!JSON.stringify(calls.at(-1)).includes('LATE_OLD_GROUP_CODE'),'late old-group output must stay outside the next model request');
- }finally{release();rt.destroy();}
+ }finally{release();await rt.destroy();}
 });
 
 async function cleanupFixture(rt) {
@@ -123,8 +124,8 @@ async function cleanupFixture(rt) {
  const remove=(botIds=members.map(b=>b.id))=>call(rt,'DELETE','/api/bot-functional-groups/:id',{id:group.id},{botIds},ANONYMOUS_AUTH,'?deleteBots=1');
  return {bots,members,group,remove};
 }
-test('explicit group cleanup preserves member transcripts and other bots [AC:bot-group-cleanup#AC-1]',async()=>{
- const rt=makeRuntime();try{
+test('explicit group cleanup preserves member transcripts and other bots [AC:bot-group-cleanup#AC-1]',async (t)=>{
+ const rt=makeRuntime(t);try{
    const {bots,members,remove}=await cleanupFixture(rt);
    await remove();
    assert.deepEqual((await call(rt,'GET','/api/bot-functional-groups')).body.groups,[]);
@@ -133,21 +134,21 @@ test('explicit group cleanup preserves member transcripts and other bots [AC:bot
      assert.equal(rt.store.listMessages(bot.canonicalSessionId).at(-1).parts[0].text,'Keep history');
    }
    assert.ok(rt.getBot(bots[2].id));
- }finally{rt.destroy();}
+ }finally{await rt.destroy();}
 });
-test('busy member or stale confirmation preserves the whole group [AC:bot-group-cleanup#AC-2]',async()=>{
- const rt=makeRuntime();try{
+test('busy member or stale confirmation preserves the whole group [AC:bot-group-cleanup#AC-2]',async (t)=>{
+ const rt=makeRuntime(t);try{
    const {members,remove}=await cleanupFixture(rt);
    await assert.rejects(remove([members[0].id]));
    rt.store.updateSession(members[1].canonicalSessionId,{status:'running'});
    await assert.rejects(remove());
    for(const bot of members)assert.ok(rt.getBot(bot.id));
    assert.deepEqual((await call(rt,'GET','/api/bot-functional-groups')).body.groups[0].botIds,members.map(b=>b.id).sort());
- }finally{rt.destroy();}
+ }finally{await rt.destroy();}
 });
 
-test('group membership does not confer deletion rights [AC:bot-group-cleanup#AC-2]',async()=>{
- const rt=makeRuntime();try{
+test('group membership does not confer deletion rights [AC:bot-group-cleanup#AC-2]',async (t)=>{
+ const rt=makeRuntime(t);try{
    const auth={isolate:true,user:{id:'member-owner'}};
    const bot=rt.createBot({name:'Transferred'});
    const group=(await call(rt,'POST','/api/bot-functional-groups',{}, {name:'Personal'},auth)).body.group;
@@ -156,5 +157,5 @@ test('group membership does not confer deletion rights [AC:bot-group-cleanup#AC-
    await assert.rejects(call(rt,'DELETE','/api/bot-functional-groups/:id',{id:group.id},{botIds:[bot.id]},auth,'?deleteBots=1'));
    assert.ok(rt.getBot(bot.id));
    assert.deepEqual((await call(rt,'GET','/api/bot-functional-groups',{}, {},auth)).body.groups[0].botIds,[bot.id]);
- }finally{rt.destroy();}
+ }finally{await rt.destroy();}
 });

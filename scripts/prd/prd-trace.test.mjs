@@ -1,9 +1,9 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { createTempDir } from '../test/helpers/create-temp-dir.mjs';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { parseSpec, scanTestSource } from '../acceptance/acceptance-lib.mjs';
 import { loadCoreCases, validateCoreCases } from './core-cases-plan.mjs';
@@ -147,7 +147,7 @@ describe('产品需求与测试对照', { concurrency: 1 }, () => {
     }
   });
 
-  test('核心用例命令只列出点名规格的测试，未实现或没有测试则失败 [AC:prd-test-trace#AC-3]', () => {
+  test('核心用例命令只列出点名规格的测试，未实现或没有测试则失败 [AC:prd-test-trace#AC-3]', (t) => {
     const loaded = loadCoreCases(repoRoot);
     const specs = loadSpecs(repoRoot);
     const index = indexActiveTests(repoRoot);
@@ -192,7 +192,7 @@ describe('产品需求与测试对照', { concurrency: 1 }, () => {
     assert.equal(missingTest.ok, false);
     assert.ok(missingTest.errors.some((error) => error.includes('bots') && error.includes('no active tagged test')));
 
-    const dir = mkdtempSync(path.join(tmpdir(), 'prd-core-cases-'));
+    const dir = createTempDir(t, 'prd-core-cases-');
     const casesFile = path.join(dir, 'cases.yaml');
     const doc = parseYaml(readRepo('doc/prd/core-cases.yaml'));
     doc.cases[0].specs = [...doc.cases[0].specs, 'bot-release-readiness'];
@@ -201,7 +201,6 @@ describe('产品需求与测试对照', { concurrency: 1 }, () => {
       cwd: repoRoot,
       encoding: 'utf8',
     });
-    rmSync(dir, { recursive: true, force: true });
     assert.equal(failed.status, 1);
     assert.match(failed.stderr, /bot-release-readiness/);
     assert.equal(failed.stdout.includes('ok '), false);

@@ -1,17 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SqliteStateStore } from '../dist/storage.js';
 
-function createStore() {
-  const stateDir = mkdtempSync(join(tmpdir(), 'raw-agent-memory-'));
-  return new SqliteStateStore(join(stateDir, 'state.db'));
+function createStore(t) {
+  const stateDir = createTempDir(t, 'raw-agent-memory-');
+  const store = new SqliteStateStore(join(stateDir, 'state.db'));
+  t.after(() => store.db.close());
+  return store;
 }
 
-test('upsertSessionMemory stores importance and source', () => {
-  const store = createStore();
+test('upsertSessionMemory stores importance and source', (t) => {
+  const store = createStore(t);
   const entry = store.upsertSessionMemory({
     sessionId: 'session_1',
     scope: 'long',
@@ -27,8 +28,8 @@ test('upsertSessionMemory stores importance and source', () => {
   assert.ok(entry.lastAccessAt);
 });
 
-test('upsertSessionMemory defaults importance to 0.5', () => {
-  const store = createStore();
+test('upsertSessionMemory defaults importance to 0.5', (t) => {
+  const store = createStore(t);
   const entry = store.upsertSessionMemory({
     sessionId: 'session_1',
     scope: 'scratch',
@@ -40,8 +41,8 @@ test('upsertSessionMemory defaults importance to 0.5', () => {
   assert.equal(entry.source, 'user_provided');
 });
 
-test('touchSessionMemory increments access count', () => {
-  const store = createStore();
+test('touchSessionMemory increments access count', (t) => {
+  const store = createStore(t);
   const entry = store.upsertSessionMemory({
     sessionId: 'session_1',
     scope: 'long',
@@ -59,8 +60,8 @@ test('touchSessionMemory increments access count', () => {
   assert.equal(touched2.accessCount, 2);
 });
 
-test('listSessionMemoryByRelevance sorts by importance descending', () => {
-  const store = createStore();
+test('listSessionMemoryByRelevance sorts by importance descending', (t) => {
+  const store = createStore(t);
 
   store.upsertSessionMemory({
     sessionId: 'session_1',
@@ -93,8 +94,8 @@ test('listSessionMemoryByRelevance sorts by importance descending', () => {
   assert.equal(sorted[2].key, 'low_importance');
 });
 
-test('listSessionMemoryByRelevance respects limit', () => {
-  const store = createStore();
+test('listSessionMemoryByRelevance respects limit', (t) => {
+  const store = createStore(t);
 
   for (let i = 0; i < 10; i++) {
     store.upsertSessionMemory({
@@ -113,8 +114,8 @@ test('listSessionMemoryByRelevance respects limit', () => {
   assert.equal(top5[4].key, 'fact_5');
 });
 
-test('consolidateSessionMemory merges entries', () => {
-  const store = createStore();
+test('consolidateSessionMemory merges entries', (t) => {
+  const store = createStore(t);
 
   const entry1 = store.upsertSessionMemory({
     sessionId: 'session_1',
@@ -154,8 +155,8 @@ test('consolidateSessionMemory merges entries', () => {
   assert.equal(remaining[0].key, 'tech_preferences');
 });
 
-test('consolidateSessionMemory auto-calculates max importance', () => {
-  const store = createStore();
+test('consolidateSessionMemory auto-calculates max importance', (t) => {
+  const store = createStore(t);
 
   store.upsertSessionMemory({
     sessionId: 'session_1',
@@ -185,8 +186,8 @@ test('consolidateSessionMemory auto-calculates max importance', () => {
   assert.equal(consolidated.importance, 0.8);
 });
 
-test('copySessionMemory preserves importance and source', () => {
-  const store = createStore();
+test('copySessionMemory preserves importance and source', (t) => {
+  const store = createStore(t);
 
   store.upsertSessionMemory({
     sessionId: 'session_1',
@@ -206,8 +207,8 @@ test('copySessionMemory preserves importance and source', () => {
   assert.equal(copied[0].source, 'extracted');
 });
 
-test('update preserves existing access count', () => {
-  const store = createStore();
+test('update preserves existing access count', (t) => {
+  const store = createStore(t);
 
   const entry = store.upsertSessionMemory({
     sessionId: 'session_1',
@@ -238,8 +239,8 @@ test('update preserves existing access count', () => {
 
 // Time-decay relevance tests (inspired by arXiv:2510.03344 - time-dependent chemistry)
 
-test('calculateDecayedRelevance gives higher score to fresh memory', () => {
-  const store = createStore();
+test('calculateDecayedRelevance gives higher score to fresh memory', (t) => {
+  const store = createStore(t);
   const now = new Date();
 
   const freshEntry = store.upsertSessionMemory({
@@ -257,8 +258,8 @@ test('calculateDecayedRelevance gives higher score to fresh memory', () => {
   assert.ok(relevance > 0.4 && relevance < 0.6, `Expected ~0.5, got ${relevance}`);
 });
 
-test('calculateDecayedRelevance decays over time', () => {
-  const store = createStore();
+test('calculateDecayedRelevance decays over time', (t) => {
+  const store = createStore(t);
   const now = new Date();
 
   // Create an entry with a past timestamp
@@ -284,8 +285,8 @@ test('calculateDecayedRelevance decays over time', () => {
   assert.ok(relevance > 0.45 && relevance < 0.55, `Expected ~0.5, got ${relevance}`);
 });
 
-test('calculateDecayedRelevance reinforces with access count', () => {
-  const store = createStore();
+test('calculateDecayedRelevance reinforces with access count', (t) => {
+  const store = createStore(t);
   const now = new Date();
 
   const entry = store.upsertSessionMemory({
@@ -309,8 +310,8 @@ test('calculateDecayedRelevance reinforces with access count', () => {
   assert.ok(relevanceWithAccess > 1.5, `Expected > 1.5, got ${relevanceWithAccess}`);
 });
 
-test('listSessionMemoryByDecayedRelevance sorts by decayed score', () => {
-  const store = createStore();
+test('listSessionMemoryByDecayedRelevance sorts by decayed score', (t) => {
+  const store = createStore(t);
   const now = new Date();
 
   // Create entries with different ages and importance
@@ -347,8 +348,8 @@ test('listSessionMemoryByDecayedRelevance sorts by decayed score', () => {
   assert.ok(sorted[0].decayedRelevance > sorted[1].decayedRelevance);
 });
 
-test('listSessionMemoryByDecayedRelevance respects limit', () => {
-  const store = createStore();
+test('listSessionMemoryByDecayedRelevance respects limit', (t) => {
+  const store = createStore(t);
 
   // Create multiple entries
   for (let i = 0; i < 5; i++) {

@@ -1,14 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SwarmStore, createSwarmId, nowIso } from '../dist/swarm/store.js';
 import { SqliteStateStore } from '../dist/storage.js';
 
-test('SwarmStore: create run and claim task', () => {
-  const stateDir = mkdtempSync(join(tmpdir(), 'swarm-store-'));
+test('SwarmStore: create run and claim task', (t) => {
+  const stateDir = createTempDir(t, 'swarm-store-');
   const sqlite = new SqliteStateStore(join(stateDir, 'state.db'));
+  t.after(() => { if (sqlite.db.isOpen) sqlite.db.close(); });
   const store = new SwarmStore(sqlite.db);
 
   const runId = createSwarmId('srun');

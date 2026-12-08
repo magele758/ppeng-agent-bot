@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SqliteStateStore } from '../dist/storage.js';
 import { evaluateMemoryWrite } from '../dist/memory/memory-gate.js';
 import { findSimilarSemanticFact, identityTextOverlap, mergeSemanticFactContent } from '../dist/memory/memory-semantic-merge.js';
@@ -17,9 +16,11 @@ import {
   writeMemorySettings
 } from '../dist/memory/memory-settings.js';
 
-function tmpStore() {
-  const dir = mkdtempSync(join(tmpdir(), 'mem-family-'));
-  return new SqliteStateStore(join(dir, 'state.db'));
+function tmpStore(t) {
+  const dir = createTempDir(t, 'mem-family-');
+  const store = new SqliteStateStore(join(dir, 'state.db'));
+  t.after(() => store.db.close());
+  return store;
 }
 
 test('semantic merge prevents duplicate identity facts', () => {
@@ -36,8 +37,8 @@ test('semantic merge prevents duplicate identity facts', () => {
   assert.equal(hit.id, '1');
 });
 
-test('saveSemanticFact merges instead of duplicating', () => {
-  const store = tmpStore();
+test('saveSemanticFact merges instead of duplicating', (t) => {
+  const store = tmpStore(t);
   const am = store.agentMemory();
   const a = saveSemanticFact(am, {
     userId: 'u1',
@@ -56,7 +57,6 @@ test('saveSemanticFact merges instead of duplicating', () => {
   const semantic = rows.filter((r) => r.namespace === 'semantic');
   assert.equal(semantic.length, 1);
   assert.ok(semantic[0].value.includes('张三'));
-  store.db.close();
 });
 
 test('dialogue extract skips chitchat and catches identity', () => {
@@ -66,8 +66,8 @@ test('dialogue extract skips chitchat and catches identity', () => {
   assert.ok(facts.some((f) => f.content.includes('张三')));
 });
 
-test('curator observe_only does not write', async () => {
-  const store = tmpStore();
+test('curator observe_only does not write', async (t) => {
+  const store = tmpStore(t);
   writeMemorySettings(store, { curatorMode: 'observe_only' });
   const am = store.agentMemory();
   const { obs, tailPromise } = publishTaskEndObservation(
@@ -86,22 +86,20 @@ test('curator observe_only does not write', async () => {
   assert.equal(obs.gate, 'skipped');
   assert.equal(tailPromise, null);
   assert.equal(am.search({ scope: 'user.memory', userId: 'u1' }).length, 0);
-  store.db.close();
 });
 
-test('memory settings persist in daemon_control KV', () => {
-  const store = tmpStore();
+test('memory settings persist in daemon_control KV', (t) => {
+  const store = tmpStore(t);
   assert.equal(readMemorySettings(store).curatorMode, defaultMemorySettings().curatorMode);
   const saved = writeMemorySettings(store, { curatorMode: 'off', compilerEnabled: false, embeddingRecall: true });
   assert.equal(saved.curatorMode, 'off');
   assert.equal(readMemorySettings(store).compilerEnabled, false);
   assert.equal(readMemorySettings(store).embeddingRecall, true);
   assert.equal(defaultMemorySettings().embeddingRecall, false);
-  store.db.close();
 });
 
-test('user profile is stored independently and compiled as first slot', () => {
-  const store = tmpStore();
+test('user profile is stored independently and compiled as first slot', (t) => {
+  const store = tmpStore(t);
   const am = store.agentMemory();
   am.upsertUserProfile({
     userId: 'u1',
@@ -129,11 +127,10 @@ test('user profile is stored independently and compiled as first slot', () => {
   });
   assert.ok(appendix.includes('Ada'));
   assert.ok(appendix.includes('用户画像'));
-  store.db.close();
 });
 
-test('prompt-builder keeps memory out of system and in user appendix', async () => {
-  const store = tmpStore();
+test('prompt-builder keeps memory out of system and in user appendix', async (t) => {
+  const store = tmpStore(t);
   store.upsertSessionMemory({
     sessionId: 'sess-1',
     scope: 'scratch',
@@ -165,15 +162,14 @@ test('prompt-builder keeps memory out of system and in user appendix', async () 
   assert.ok(!sys.includes('本轮相关记忆'));
   const appendix = pb.buildMemoryAppendix(ctx, { query: 'deploy' });
   assert.ok(appendix.includes('plan'));
-  store.db.close();
 });
 
 test('evaluateMemoryWrite is the memory_set gate', () => {
   assert.equal(evaluateMemoryWrite({ value: 'hi', kind: 'scratch' }).allow, false);
 });
 
-test('curateTaskEnd rejects chitchat and accepts deep task', async () => {
-  const store = tmpStore();
+test('curateTaskEnd rejects chitchat and accepts deep task', async (t) => {
+  const store = tmpStore(t);
   const am = store.agentMemory();
   const chitchat = am.insertObservation({
     kind: 'task_end',
@@ -205,7 +201,6 @@ test('curateTaskEnd rejects chitchat and accepts deep task', async () => {
   assert.equal(accepted?.gate, 'accepted');
   const rows = am.search({ scope: 'user.memory', userId: 'u1', limit: 20 });
   assert.ok(rows.some((r) => r.namespace === 'episodic' && r.value.includes('预发')));
-  store.db.close();
 });
 
 test('deployment and tool chatter are not biographical evidence [AC:dialogue-identity-evidence#AC-1]', async () => {

@@ -1,14 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+
 import { join } from 'node:path';
 import { OrchestratorStore } from '../dist/orchestrator/store.js';
 import { SqliteStateStore } from '../dist/storage.js';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
-test('OrchestratorStore: create run, steps, events', () => {
-  const stateDir = mkdtempSync(join(tmpdir(), 'orch-store-'));
-  const sqlite = new SqliteStateStore(join(stateDir, 'state.db'));
+test('OrchestratorStore: create run, steps, events', (t) => {
+  let sqlite;
+  t.after(() => { try { sqlite?.db.close(); } catch { /* already closed */ } });
+  const stateDir = createTempDir(t, 'orch-store-');
+  sqlite = new SqliteStateStore(join(stateDir, 'state.db'));
   const store = new OrchestratorStore(sqlite.db);
 
   const run = store.createRun({

@@ -1,8 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
+
+function trackOwned(t) {
+  const dbs = [];
+  t.after(() => { for (const db of dbs) { try { db.close(); } catch { /* already closed */ } } });
+  return (store) => { dbs.push(store.db); return store; };
+}
 import { SqliteStateStore } from '../dist/storage.js';
 import { createBot } from '../dist/bots/index.js';
 import { CronJobStore } from '../dist/cron/cron-store.js';
@@ -11,9 +18,10 @@ import { evaluateRoutinePrecheck } from '../dist/cron/routine-precheck.js';
 import { RoutineRunStore } from '../dist/cron/routine-runtime.js';
 import { tickCronJobs } from '../dist/runtime/scheduler-host.js';
 
-function tempHost() {
-  const dir = mkdtempSync(join(tmpdir(), 'routine-precheck-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+function tempHost(t) {
+  const own = trackOwned(t);
+  const dir = createTempDir(t, 'routine-precheck-');
+  const store = own(new SqliteStateStore(join(dir, 'state.db')));
   const runs = [];
   const host = {
     store,
@@ -42,7 +50,7 @@ function due(host, job) {
   host.cronStore.update(job.id, { nextRunAt: new Date(Date.now() - 5_000).toISOString() });
 }
 
-test('谓词与脚本返回 wakeAgent false 时不开始模型回合 [AC:bot-gateway-delivery#AC-6]', async () => {
+test('谓词与脚本返回 wakeAgent false 时不开始模型回合 [AC:bot-gateway-delivery#AC-6]', async (t) => {
   const predicate = await evaluateRoutinePrecheck(
     { kind: 'predicate', source: '{"wakeAgent": false, "reason": "unchanged"}' },
     { cwd: tmpdir() }
@@ -55,7 +63,7 @@ test('谓词与脚本返回 wakeAgent false 时不开始模型回合 [AC:bot-gat
   );
   assert.equal(script.wakeAgent, false);
 
-  const { dir, store, host, runs } = tempHost();
+  const { dir, store, host, runs } = tempHost(t);
   const bot = createBot(host, { name: 'Quiet' });
   const sessionId = bot.canonicalSessionId;
   const before = store.listMessages(sessionId).length;
@@ -100,8 +108,8 @@ test('谓词与脚本返回 wakeAgent false 时不开始模型回合 [AC:bot-gat
   store.db.close();
 });
 
-test('预检要求唤醒、没有预检、或没有明确拒绝时仍开始模型回合 [AC:bot-gateway-delivery#AC-7]', async () => {
-  const { store, host, runs } = tempHost();
+test('预检要求唤醒、没有预检、或没有明确拒绝时仍开始模型回合 [AC:bot-gateway-delivery#AC-7]', async (t) => {
+  const { store, host, runs } = tempHost(t);
   const bot = createBot(host, { name: 'Awake' });
   const plain = createCronJob(host, {
     botId: bot.id,
@@ -150,8 +158,8 @@ test('预检要求唤醒、没有预检、或没有明确拒绝时仍开始模�
   store.db.close();
 });
 
-test('预检保存在例行任务上，重新读取后下次触发仍生效 [AC:bot-gateway-delivery#AC-8]', async () => {
-  const { dir, store, host, runs } = tempHost();
+test('预检保存在例行任务上，重新读取后下次触发仍生效 [AC:bot-gateway-delivery#AC-8]', async (t) => {
+  const { dir, store, host, runs } = tempHost(t);
   const bot = createBot(host, { name: 'Saved' });
   const job = createCronJob(host, {
     botId: bot.id,
@@ -193,7 +201,7 @@ test('预检保存在例行任务上，重新读取后下次触发仍生效 [AC:
   store.db.close();
 });
 
-test('预检失败、非零退出或抛错时不开始模型回合 [AC:routine-precheck-fail-closed#AC-1]', async () => {
+test('预检失败、非零退出或抛错时不开始模型回合 [AC:routine-precheck-fail-closed#AC-1]', async (t) => {
   const claimedWake = await evaluateRoutinePrecheck(
     { kind: 'script', source: `printf '%s\\n' '{"wakeAgent":true}'; exit 4` },
     { cwd: tmpdir() }
@@ -218,7 +226,7 @@ test('预检失败、非零退出或抛错时不开始模型回合 [AC:routine-p
   );
   assert.equal(timedOut.wakeAgent, false);
 
-  const { store, host, runs } = tempHost();
+  const { store, host, runs } = tempHost(t);
   const bot = createBot(host, { name: 'Fail closed' });
   const job = createCronJob(host, {
     botId: bot.id,
@@ -234,14 +242,14 @@ test('预检失败、非零退出或抛错时不开始模型回合 [AC:routine-p
   store.db.close();
 });
 
-test('预检输出不唤醒时，即使退出码非零也不开始模型回合 [AC:routine-precheck-fail-closed#AC-2]', async () => {
+test('预检输出不唤醒时，即使退出码非零也不开始模型回合 [AC:routine-precheck-fail-closed#AC-2]', async (t) => {
   const gate = await evaluateRoutinePrecheck(
     { kind: 'script', source: `printf '%s\\n' 'noise' '{"wakeAgent":false}'; exit 3` },
     { cwd: tmpdir() }
   );
   assert.equal(gate.wakeAgent, false);
 
-  const { store, host, runs } = tempHost();
+  const { store, host, runs } = tempHost(t);
   const bot = createBot(host, { name: 'Suppress' });
   const job = createCronJob(host, {
     botId: bot.id,
@@ -257,12 +265,12 @@ test('预检输出不唤醒时，即使退出码非零也不开始模型回合 [
   store.db.close();
 });
 
-test('预检脚本看不到守护进程环境，也不能访问公网 [AC:routine-precheck-fail-closed#AC-3] [AC:routine-strict-precheck#AC-5]', async () => {
+test('预检脚本看不到守护进程环境，也不能访问公网 [AC:routine-precheck-fail-closed#AC-3] [AC:routine-strict-precheck#AC-5]', async (t) => {
   const secret = `precheck-secret-${Date.now()}`;
   const names = ['RAW_AGENT_API_KEY', 'RAW_AGENT_AUTH_TOKEN', 'GITHUB_TOKEN'];
   const previous = new Map(names.map((name) => [name, process.env[name]]));
   for (const name of names) process.env[name] = secret;
-  const dir = mkdtempSync(join(tmpdir(), 'precheck-env-'));
+  const dir = createTempDir(t, 'precheck-env-');
   const file = join(dir, 'event.json');
   writeFileSync(file, 'visible-event');
   writeFileSync(join(dir, 'probe.mjs'), `import fs from 'node:fs';
@@ -292,14 +300,14 @@ s.setTimeout(800, () => { s.destroy(); finish(leak || !fileOk); });
   }
 });
 
-test('预检正常结束且没有明确拒绝时仍开始模型回合 [AC:routine-precheck-fail-closed#AC-4]', async () => {
+test('预检正常结束且没有明确拒绝时仍开始模型回合 [AC:routine-precheck-fail-closed#AC-4]', async (t) => {
   const gate = await evaluateRoutinePrecheck(
     { kind: 'script', source: `printf '%s\\n' hello` },
     { cwd: tmpdir() }
   );
   assert.equal(gate.wakeAgent, true);
 
-  const { store, host, runs } = tempHost();
+  const { store, host, runs } = tempHost(t);
   const bot = createBot(host, { name: 'Still wake' });
   const job = createCronJob(host, {
     botId: bot.id,

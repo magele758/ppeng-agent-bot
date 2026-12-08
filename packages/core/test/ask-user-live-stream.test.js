@@ -5,21 +5,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { RawAgentRuntime, createMockLlm } from '../dist/exports/public.js';
 import { sessionsRoutes } from '../../../apps/daemon/dist/routes/sessions.js';
 import { miscRoutes } from '../../../apps/daemon/dist/routes/misc.js';
 
 const ANON = { isolate: false, labProxy: false, user: null };
 
-function runtimeWithMock(script) {
-  return new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'ask-follow-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'ask-follow-state-')),
+function runtimeWithMock(t, script) {
+  let runtime;
+  t.after(() => runtime.destroy());
+  runtime = new RawAgentRuntime({
+    repoRoot: createTempDir(t, 'ask-follow-repo-'),
+    stateDir: createTempDir(t, 'ask-follow-state-'),
     modelAdapter: createMockLlm(script)
   });
+  return runtime;
 }
 
 function sseResponse() {
@@ -83,8 +84,8 @@ async function decideApproval(runtime, id, decision) {
   });
 }
 
-test('ask_user resume streams later tokens to a follower attached before approve [AC:ask-user-live-stream#AC-1]', async () => {
-  const runtime = runtimeWithMock((input) => {
+test('ask_user resume streams later tokens to a follower attached before approve [AC:ask-user-live-stream#AC-1]', async (t) => {
+  const runtime = runtimeWithMock(t, (input) => {
     const answered = input.messages.some((message) =>
       message.parts.some(
         (part) => part.type === 'tool_result' && String(part.content ?? '').includes('用户回复')
@@ -105,7 +106,6 @@ test('ask_user resume streams later tokens to a follower attached before approve
     }
     return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'continued-blue' }] };
   });
-  try {
     const session = runtime.createChatSession({ title: 'ask', message: 'need a color' });
     const blocked = await runtime.runSession(session.id);
     assert.equal(blocked.status, 'waiting_approval');
@@ -143,17 +143,14 @@ test('ask_user resume streams later tokens to a follower attached before approve
     assert.match(wire, /event: result/);
     assert.equal(runtime.getLatestAssistantText(session.id), 'continued-blue');
     assert.equal(runtime.getSession(session.id).status, 'idle');
-  } finally {
-    await runtime.destroy?.();
-  }
 });
 
-test('closing the follower does not cancel the ask_user continuation [AC:ask-user-live-stream#AC-1]', async () => {
+test('closing the follower does not cancel the ask_user continuation [AC:ask-user-live-stream#AC-1]', async (t) => {
   let release = () => {};
   const hold = new Promise((resolve) => {
     release = resolve;
   });
-  const runtime = runtimeWithMock(async (input) => {
+  const runtime = runtimeWithMock(t, async (input) => {
     const answered = input.messages.some((message) =>
       message.parts.some(
         (part) => part.type === 'tool_result' && String(part.content ?? '').includes('用户回复')
@@ -209,6 +206,5 @@ test('closing the follower does not cancel the ask_user continuation [AC:ask-use
     assert.equal(runtime.getSession(session.id).status, 'idle');
   } finally {
     release();
-    await runtime.destroy?.();
   }
 });

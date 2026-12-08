@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import {
   httpStatusFromError,
   RawAgentRuntime,
@@ -15,8 +15,8 @@ import { Router } from '../dist/routing.js';
 import { buildRoutePolicy } from '../dist/access/policy.js';
 import { sessionsRoutes } from '../dist/routes/sessions.js';
 
-async function boot() {
-  const dir = mkdtempSync(join(tmpdir(), 'a2ui-action-draft-'));
+async function boot(t) {
+  const dir = createTempDir(t, 'a2ui-action-draft-');
   const runtime = new RawAgentRuntime({
     repoRoot: dir,
     stateDir: join(dir, 'state'),
@@ -82,8 +82,8 @@ async function boot() {
   };
 }
 
-test('草稿 PUT 经 core 写入会话元数据并返回 revision [AC:a2ui-drafts-snapshots-charts#AC-1]', async () => {
-  const h = await boot();
+test('草稿 PUT 经 core 写入会话元数据并返回 revision [AC:a2ui-drafts-snapshots-charts#AC-1]', async (t) => {
+  const h = await boot(t);
   try {
     const input = { surfaceId: 's1', dataRevision: 2, dataModel: { title: '未提交' } };
     const res = await h.call('PUT', `/api/sessions/${h.session.id}/a2ui/draft`, input);
@@ -98,8 +98,8 @@ test('草稿 PUT 经 core 写入会话元数据并返回 revision [AC:a2ui-draft
   }
 });
 
-test('草稿缺 surfaceId 或 dataRevision 非整数返回 400 且不改元数据 [AC:a2ui-drafts-snapshots-charts#AC-1]', async () => {
-  const h = await boot();
+test('草稿缺 surfaceId 或 dataRevision 非整数返回 400 且不改元数据 [AC:a2ui-drafts-snapshots-charts#AC-1]', async (t) => {
+  const h = await boot(t);
   try {
     const path = `/api/sessions/${h.session.id}/a2ui/draft`;
     assert.equal((await h.call('PUT', path, { dataRevision: 1, dataModel: {} })).status, 400);
@@ -111,8 +111,8 @@ test('草稿缺 surfaceId 或 dataRevision 非整数返回 400 且不改元数�
   }
 });
 
-test('动作入库为 [a2ui:action name] 前缀并带 label 与表单快照 [AC:a2ui-drafts-snapshots-charts#AC-2]', async () => {
-  const h = await boot();
+test('动作入库为 [a2ui:action name] 前缀并带 label 与表单快照 [AC:a2ui-drafts-snapshots-charts#AC-2]', async (t) => {
+  const h = await boot(t);
   try {
     const body = {
       surfaceId: 's1',
@@ -138,8 +138,8 @@ test('动作入库为 [a2ui:action name] 前缀并带 label 与表单快照 [AC:
   }
 });
 
-test('动作缺 surfaceId/name 返回 400 且不产生用户消息 [AC:a2ui-drafts-snapshots-charts#AC-2]', async () => {
-  const h = await boot();
+test('动作缺 surfaceId/name 返回 400 且不产生用户消息 [AC:a2ui-drafts-snapshots-charts#AC-2]', async (t) => {
+  const h = await boot(t);
   try {
     const path = `/api/sessions/${h.session.id}/a2ui/action`;
     const before = h.runtime.getSessionMessages(h.session.id).length;
@@ -151,8 +151,8 @@ test('动作缺 surfaceId/name 返回 400 且不产生用户消息 [AC:a2ui-draf
   }
 });
 
-test('草稿与动作对不存在的会话返回 404 [AC:a2ui-drafts-snapshots-charts#AC-1]', async () => {
-  const h = await boot();
+test('草稿与动作对不存在的会话返回 404 [AC:a2ui-drafts-snapshots-charts#AC-1]', async (t) => {
+  const h = await boot(t);
   try {
     const put = await h.call('PUT', '/api/sessions/nope/a2ui/draft', { surfaceId: 's', dataRevision: 0, dataModel: {} });
     assert.equal(put.status, 404);
@@ -163,8 +163,8 @@ test('草稿与动作对不存在的会话返回 404 [AC:a2ui-drafts-snapshots-c
   }
 });
 
-test('并发草稿 PUT 不丢失彼此更新且拒绝非对象 dataModel [AC:a2ui-drafts-snapshots-charts#AC-1]', async () => {
-  const h = await boot();
+test('并发草稿 PUT 不丢失彼此更新且拒绝非对象 dataModel [AC:a2ui-drafts-snapshots-charts#AC-1]', async (t) => {
+  const h = await boot(t);
   try {
     const path = `/api/sessions/${h.session.id}/a2ui/draft`;
     assert.equal((await h.call('PUT', path, { surfaceId: 's1', dataRevision: 0, dataModel: ['bad'] })).status, 400);
@@ -182,8 +182,8 @@ test('并发草稿 PUT 不丢失彼此更新且拒绝非对象 dataModel [AC:a2u
   }
 });
 
-test('动作提交推进 revision 后迟到的旧草稿 PUT 不回滚已提交值 [AC:a2ui-drafts-snapshots-charts#AC-1]', async () => {
-  const h = await boot();
+test('动作提交推进 revision 后迟到的旧草稿 PUT 不回滚已提交值 [AC:a2ui-drafts-snapshots-charts#AC-1]', async (t) => {
+  const h = await boot(t);
   try {
     h.runtime.store.appendMessage(h.session.id, 'tool', [
       {
@@ -312,8 +312,8 @@ test('动作提交推进 revision 后迟到的旧草稿 PUT 不回滚已提交�
   }
 });
 
-test('POST /a2ui/action 返回当次事务自己的 committedSurface (rev 2/3) 及运行后的 latestSurface (rev 4)，并支持含 "] {" 的动作名 [AC:a2ui-drafts-snapshots-charts#AC-1] [AC:a2ui-drafts-snapshots-charts#AC-2]', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'a2ui-action-commitrev-'));
+test('POST /a2ui/action 返回当次事务自己的 committedSurface (rev 2/3) 及运行后的 latestSurface (rev 4)，并支持含 "] {" 的动作名 [AC:a2ui-drafts-snapshots-charts#AC-1] [AC:a2ui-drafts-snapshots-charts#AC-2]', async (t) => {
+  const dir = createTempDir(t, 'a2ui-action-commitrev-');
   let releaseFirstTurn: (() => void) | undefined;
   const firstTurnStarted = new Promise<void>((resolve) => {
     let notified = false;
@@ -444,8 +444,8 @@ test('POST /a2ui/action 返回当次事务自己的 committedSurface (rev 2/3) �
   }
 });
 
-test('稀疏 $a2uiArray 膨胀炸弹与非法索引在 draft PUT 与 action POST 均返回 400 且不污染会话状态 [AC:a2ui-drafts-snapshots-charts#AC-2]', async () => {
-  const h = await boot();
+test('稀疏 $a2uiArray 膨胀炸弹与非法索引在 draft PUT 与 action POST 均返回 400 且不污染会话状态 [AC:a2ui-drafts-snapshots-charts#AC-2]', async (t) => {
+  const h = await boot(t);
   try {
     h.runtime.store.appendMessage(h.session.id, 'tool', [
       {
@@ -515,8 +515,8 @@ test('稀疏 $a2uiArray 膨胀炸弹与非法索引在 draft PUT 与 action POST
   }
 });
 
-test('GET /a2ui/draft 与 POST /a2ui/action 完整保留根数组 dataModel ([1, 2, 3]) [AC:a2ui-drafts-snapshots-charts#AC-1] [AC:a2ui-drafts-snapshots-charts#AC-4]', async () => {
-  const h = await boot();
+test('GET /a2ui/draft 与 POST /a2ui/action 完整保留根数组 dataModel ([1, 2, 3]) [AC:a2ui-drafts-snapshots-charts#AC-1] [AC:a2ui-drafts-snapshots-charts#AC-4]', async (t) => {
+  const h = await boot(t);
   try {
     h.runtime.store.appendMessage(h.session.id, 'tool', [
       {

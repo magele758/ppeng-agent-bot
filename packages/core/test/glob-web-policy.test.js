@@ -2,13 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { globWorkspaceFiles, shouldExcludeGlobRelPath } from '../dist/tools/glob-files.js';
 import { fetchUrlText, webSearchFromEnv } from '../dist/tools/web-fetch.js';
 import { mergeApprovalPolicies, filePolicyRequiresBashApproval } from '../dist/approval/policy-loader.js';
 
-test('globWorkspaceFiles finds ts files', async () => {
-  const dir = join(tmpdir(), `raw-agent-glob-${Date.now()}`);
+test('globWorkspaceFiles finds ts files', async (t) => {
+  const dir = createTempDir(t, 'raw-agent-glob-');
   await mkdir(join(dir, 'a'), { recursive: true });
   await writeFile(join(dir, 'a', 'x.ts'), '//x', 'utf8');
   await writeFile(join(dir, 'root.md'), '#', 'utf8');
@@ -26,8 +26,8 @@ test('shouldExcludeGlobRelPath skips obsidian/git/deps segments', () => {
   assert.equal(shouldExcludeGlobRelPath('wiki/node_modules-topic.md'), false);
 });
 
-test('globWorkspaceFiles skips .obsidian and node_modules trees', async () => {
-  const dir = join(tmpdir(), `raw-agent-glob-vault-${Date.now()}`);
+test('globWorkspaceFiles skips .obsidian and node_modules trees', async (t) => {
+  const dir = createTempDir(t, 'raw-agent-glob-vault-');
   await mkdir(join(dir, 'wiki'), { recursive: true });
   await writeFile(join(dir, 'wiki', 'index.md'), '#', 'utf8');
   await mkdir(join(dir, '.obsidian'), { recursive: true });

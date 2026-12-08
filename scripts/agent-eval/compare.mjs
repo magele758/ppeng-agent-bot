@@ -2,12 +2,12 @@
 /** Paired real-harness experiments. Live mode is explicit, bounded, isolated, and fail-closed. */
 import { spawn, spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, mkdtempSync, rmSync, existsSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { config as loadDotenv } from 'dotenv';
 import { sanitizeScriptEnv } from '../spawn-utils.mjs';
+import { attachIsolatedTmp } from '../ci/test-tmpdir.mjs';
 import { hash, validateSuite, gradeTask, compareQuality } from './quality.mjs';
 import { buildBotSuite, summarizeBaseline } from './bot-quality.mjs';
 import { buildReliabilitySuite, buildCoreSuite } from './bot-reliability.mjs';
@@ -63,13 +63,80 @@ if (!options.simulation && (!process.env[model.apiKeyEnv ?? 'RAW_AGENT_API_KEY']
   throw new Error('live evaluation requires configured model name, base URL and API key; use --simulation to verify infrastructure without model calls');
 }
 const env = {};
-for (const key of ['PATH', 'SystemRoot', 'WINDIR', 'TMPDIR', 'TEMP', 'TMP', 'LANG', 'LC_ALL', 'TZ']) if (process.env[key]) env[key] = process.env[key];
+for (const key of ['PATH', 'SystemRoot', 'WINDIR', 'LANG', 'LC_ALL', 'TZ']) if (process.env[key]) env[key] = process.env[key];
 if (!options.simulation) for (const key of [model.apiKeyEnv ?? 'RAW_AGENT_API_KEY', model.baseUrlEnv ?? 'RAW_AGENT_BASE_URL', model.nameEnv ?? 'RAW_AGENT_MODEL_NAME']) {
   if (!/^[A-Z][A-Z0-9_]*$/.test(key)) throw new Error(`invalid model environment reference: ${key}`);
   if (process.env[key]) env[key] = process.env[key];
 }
 // Fixed test isolation, not product feature flags. No .env or live Lab settings are modified.
 Object.assign(env, { RAW_AGENT_AGENTS_SKILLS: '0', RAW_AGENT_E2E_ISOLATE: '1', RAW_AGENT_SELF_HEAL_AUTO_START: '0', RAW_AGENT_MAX_TURNS: String(limits.maxModelCalls) });
+
+const activeWorkers = new Set();
+let cleanupIsolatedTmp = () => {};
+let tmpCleaned = false;
+let signaled = false;
+
+function workerExited(child) {
+  return !child?.pid || child.exitCode !== null || child.signalCode !== null;
+}
+
+function killWorkersSync() {
+  for (const child of activeWorkers) {
+    if (workerExited(child)) continue;
+    try { child.kill('SIGTERM'); } catch { /* already exited */ }
+    try { child.kill('SIGKILL'); } catch { /* already exited */ }
+  }
+  activeWorkers.clear();
+}
+
+async function killWorkersAsync() {
+  const live = [...activeWorkers].filter((child) => !workerExited(child));
+  activeWorkers.clear();
+  if (!live.length) return;
+  for (const child of live) {
+    try { child.kill('SIGTERM'); } catch { /* already exited */ }
+  }
+  await Promise.all(live.map((child) => new Promise((resolveExit) => {
+    if (workerExited(child)) { resolveExit(); return; }
+    const hard = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch { /* already exited */ }
+    }, 500);
+    const done = setTimeout(resolveExit, 1500);
+    child.once('exit', () => { clearTimeout(hard); clearTimeout(done); resolveExit(); });
+  })));
+}
+
+function cleanupWorkerTmp() {
+  if (tmpCleaned) return;
+  tmpCleaned = true;
+  const finish = cleanupIsolatedTmp;
+  cleanupIsolatedTmp = () => {};
+  try { finish(); } catch { /* best-effort */ }
+}
+
+const onExit = () => {
+  killWorkersSync();
+  cleanupWorkerTmp();
+};
+const handleSignal = (code) => {
+  if (signaled) return;
+  signaled = true;
+  void killWorkersAsync().finally(() => {
+    cleanupWorkerTmp();
+    process.exit(code);
+  });
+};
+const onSigint = () => handleSignal(130);
+const onSigterm = () => handleSignal(143);
+const onSighup = () => handleSignal(129);
+// Registered before attachIsolatedTmp so worker children are killed before their temp root disappears.
+process.once('exit', onExit);
+process.on('SIGINT', onSigint);
+process.on('SIGTERM', onSigterm);
+process.on('SIGHUP', onSighup);
+
+const isolated = attachIsolatedTmp(env, { registerSignals: false });
+cleanupIsolatedTmp = typeof isolated.cleanup === 'function' ? isolated.cleanup : () => {};
 
 function identity(repo) {
   const git = args => spawnSync('git', ['-C', repo, ...args], { env: sanitizeScriptEnv(env), encoding: 'utf8' });
@@ -93,7 +160,7 @@ function identity(repo) {
 const identities = Object.fromEntries(Object.entries(variants).map(([key, value]) => [key, identity(value.repoRoot)]));
 const out = resolve(options.out ?? join(root, 'test-results', `harness-quality-${Date.now()}-${randomUUID().slice(0, 8)}`));
 mkdirSync(dirname(out), { recursive: true }); mkdirSync(out); // Never overwrite an existing run.
-const workspace = mkdtempSync(join(tmpdir(), 'ppeng-quality-'));
+const workspace = mkdtempSync(join(isolated.dir, 'ppeng-quality-'));
 const records = [];
 const driverHash=()=>hash(['compare.mjs','quality.mjs','quality-worker.mjs','bot-quality.mjs','configured-model.mjs','bot-reliability.mjs','paired-runner.mjs','completion-audit.mjs','sample-plan.mjs'].map(file=>readFileSync(join(root,'scripts/agent-eval',file),'utf8')));
 const manifest = { schemaVersion: 1, startedAt: new Date().toISOString(), node: process.version, simulation: Boolean(options.simulation),
@@ -104,6 +171,7 @@ writeFileSync(join(out, 'manifest.json'), JSON.stringify(manifest, null, 2), { m
 writeFileSync(join(out,'suite.json'),JSON.stringify(suite,null,2),{mode:0o600});
 
 async function run(task, trial, label) {
+  if (signaled) return;
   const name = `${task.id}-${trial}-${label}`, trialWorkspace = join(workspace, name);
   mkdirSync(trialWorkspace);
   const resultFile = join(out, `${name}.json`);
@@ -113,15 +181,17 @@ async function run(task, trial, label) {
     const child = spawn(process.execPath, [join(root, 'scripts/agent-eval/quality-worker.mjs'), '-', resultFile], {
       cwd: trialWorkspace, env: sanitizeScriptEnv(env), stdio: ['pipe', 'pipe', 'pipe']
     });
+    activeWorkers.add(child);
     child.stdin.on('error', error => resolveResult({ error: error.message }));
     child.stdin.end(input);
     let log = '', timedOut = false;
     child.stdout.on('data', data => { log = (log + data).slice(-8000); });
     child.stderr.on('data', data => { log = (log + data).slice(-8000); });
     const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, limits.timeoutMs);
-    child.once('error', error => { clearTimeout(timer); resolveResult({ error: error.message }); });
-    child.once('exit', code => { clearTimeout(timer); resolveResult({ code, timedOut, log }); });
+    child.once('error', error => { activeWorkers.delete(child); clearTimeout(timer); resolveResult({ error: error.message }); });
+    child.once('exit', code => { activeWorkers.delete(child); clearTimeout(timer); resolveResult({ code, timedOut, log }); });
   });
+  if (signaled) return;
   let result;
   try {
     result = JSON.parse(readFileSync(resultFile, 'utf8'));
@@ -138,31 +208,40 @@ async function run(task, trial, label) {
 
 try {
   await runPairedTasks(suite,{trials,concurrency,baselineOnly:options.baselineOnly},run);
-  const report = options.baselineOnly?summarizeBaseline(suite,records,{trials,simulation:Boolean(options.simulation)}):compareQuality(suite, records, { trials, policy: experiment.policy, simulation: Boolean(options.simulation) });
-  const interventions = label => ({ systemAppendix: variants[label].systemAppendix ?? '', daemonControl: variants[label].daemonControl ?? {}, simulationFault: variants[label].simulationFault });
-  report.control = identities.baseline.buildHash === identities.candidate.buildHash && hash(interventions('baseline')) === hash(interventions('candidate'));
-  if (report.control) report.promotionEligible = false; // A/A calibrates noise; it cannot certify a new intervention.
-  if(driverHash()!==manifest.driverHash){report.invalid.push('evaluation driver changed during run');report.verdict='invalid';report.promotionEligible=false;}
-  for (const [label, variant] of Object.entries(variants)) if (identity(variant.repoRoot).buildHash !== identities[label].buildHash) {
-    report.invalid.push(`${label} build changed while evaluation was running`); report.verdict = 'invalid'; report.promotionEligible = false;
+  if (!signaled) {
+    const report = options.baselineOnly?summarizeBaseline(suite,records,{trials,simulation:Boolean(options.simulation)}):compareQuality(suite, records, { trials, policy: experiment.policy, simulation: Boolean(options.simulation) });
+    const interventions = label => ({ systemAppendix: variants[label].systemAppendix ?? '', daemonControl: variants[label].daemonControl ?? {}, simulationFault: variants[label].simulationFault });
+    report.control = identities.baseline.buildHash === identities.candidate.buildHash && hash(interventions('baseline')) === hash(interventions('candidate'));
+    if (report.control) report.promotionEligible = false; // A/A calibrates noise; it cannot certify a new intervention.
+    if(driverHash()!==manifest.driverHash){report.invalid.push('evaluation driver changed during run');report.verdict='invalid';report.promotionEligible=false;}
+    for (const [label, variant] of Object.entries(variants)) if (identity(variant.repoRoot).buildHash !== identities[label].buildHash) {
+      report.invalid.push(`${label} build changed while evaluation was running`); report.verdict = 'invalid'; report.promotionEligible = false;
+    }
+    const liveModels = records.map(r => r.model).filter(Boolean);
+    if (!options.simulation && (liveModels.length !== records.length || new Set(liveModels.map(m => hash(m))).size !== 1)) {
+      report.invalid.push('missing or inconsistent model identity'); report.verdict = 'invalid'; report.promotionEligible = false;
+    }
+    writeFileSync(join(out, 'report.json'), JSON.stringify(report, null, 2));
+    writeFileSync(join(out,'evidence-index.json'),JSON.stringify(Object.fromEntries(readdirSync(out).filter(f=>f.endsWith('.json')).map(f=>[f,hash(readFileSync(join(out,f),'utf8'))])),null,2));
+    const md = [ '# Harness quality comparison', '', `Verdict: **${report.verdict}**; promotion eligible: **${report.promotionEligible}**.`,
+      `Evaluation: ${report.evaluationKind}. Distinct tasks: ${suite.length}; trials per variant: ${trials}.`, '',
+      '| Category | Baseline pass | Candidate pass | All-trials reliability delta interval |', '|---|---:|---:|---|',
+      ...Object.entries(report.byCategory).map(([key, value]) => value ? `| ${key} | ${(value.baselinePassRate * 100).toFixed(1)}% | ${(value.candidatePassRate * 100).toFixed(1)}% | ${value.deltaInterval.map(x => (x * 100).toFixed(1) + '%').join(' … ')} |` : `| ${key} | unavailable | unavailable | incomplete |`),
+      '', '## Gate reasons', '', ...[...report.invalid, ...report.regressions, ...report.blockers, ...report.uncertain].map(reason => `- ${reason}`), '',
+      'Repeated trials measure stability; they do not multiply the number of independent tasks. Intervals are approximate and apply only to this task distribution.',
+      'Simulation verifies the evaluator and harness wiring only. It never establishes model quality or authorizes promotion.', '' ].join('\n');
+    writeFileSync(join(out, 'report.md'), md + (options.baselineOnly ? '\nBaseline: '+report.passed+'/'+report.samples+' passed; infrastructure failures: '+report.infrastructureFailures+'; trials missing usage: '+report.missingUsageTrials+'.\n\n'+report.cases.map(r=>'- '+r.caseId+': '+(r.pass?'PASS':'FAIL')+'; '+r.failures.join('; ')).join('\n')+'\n' : ''));
+    console.log(`\n${report.verdict}: ${out}/report.md`);
+    process.exitCode = options.baselineOnly ? (report.invalid.length?2:report.failed?1:0) : options.simulation ? (report.invalid.length || report.regressions.length || report.blockers.length ? 1 : 0)
+      : report.promotionEligible ? 0 : ['regressed', 'blocked'].includes(report.verdict) ? 1 : 2;
   }
-  const liveModels = records.map(r => r.model).filter(Boolean);
-  if (!options.simulation && (liveModels.length !== records.length || new Set(liveModels.map(m => hash(m))).size !== 1)) {
-    report.invalid.push('missing or inconsistent model identity'); report.verdict = 'invalid'; report.promotionEligible = false;
-  }
-  writeFileSync(join(out, 'report.json'), JSON.stringify(report, null, 2));
-  writeFileSync(join(out,'evidence-index.json'),JSON.stringify(Object.fromEntries(readdirSync(out).filter(f=>f.endsWith('.json')).map(f=>[f,hash(readFileSync(join(out,f),'utf8'))])),null,2));
-  const md = [ '# Harness quality comparison', '', `Verdict: **${report.verdict}**; promotion eligible: **${report.promotionEligible}**.`,
-    `Evaluation: ${report.evaluationKind}. Distinct tasks: ${suite.length}; trials per variant: ${trials}.`, '',
-    '| Category | Baseline pass | Candidate pass | All-trials reliability delta interval |', '|---|---:|---:|---|',
-    ...Object.entries(report.byCategory).map(([key, value]) => value ? `| ${key} | ${(value.baselinePassRate * 100).toFixed(1)}% | ${(value.candidatePassRate * 100).toFixed(1)}% | ${value.deltaInterval.map(x => (x * 100).toFixed(1) + '%').join(' … ')} |` : `| ${key} | unavailable | unavailable | incomplete |`),
-    '', '## Gate reasons', '', ...[...report.invalid, ...report.regressions, ...report.blockers, ...report.uncertain].map(reason => `- ${reason}`), '',
-    'Repeated trials measure stability; they do not multiply the number of independent tasks. Intervals are approximate and apply only to this task distribution.',
-    'Simulation verifies the evaluator and harness wiring only. It never establishes model quality or authorizes promotion.', '' ].join('\n');
-  writeFileSync(join(out, 'report.md'), md + (options.baselineOnly ? '\nBaseline: '+report.passed+'/'+report.samples+' passed; infrastructure failures: '+report.infrastructureFailures+'; trials missing usage: '+report.missingUsageTrials+'.\n\n'+report.cases.map(r=>'- '+r.caseId+': '+(r.pass?'PASS':'FAIL')+'; '+r.failures.join('; ')).join('\n')+'\n' : ''));
-  console.log(`\n${report.verdict}: ${out}/report.md`);
-  process.exitCode = options.baselineOnly ? (report.invalid.length?2:report.failed?1:0) : options.simulation ? (report.invalid.length || report.regressions.length || report.blockers.length ? 1 : 0)
-    : report.promotionEligible ? 0 : ['regressed', 'blocked'].includes(report.verdict) ? 1 : 2;
 } finally {
-  rmSync(workspace, { recursive: true, force: true });
+  if (!signaled) {
+    rmSync(workspace, { recursive: true, force: true });
+    cleanupWorkerTmp();
+    process.off('SIGINT', onSigint);
+    process.off('SIGTERM', onSigterm);
+    process.off('SIGHUP', onSighup);
+    process.off('exit', onExit);
+  }
 }

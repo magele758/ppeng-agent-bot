@@ -3,9 +3,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { createAgentLoop } from '../dist/loop.js';
 import { RawAgentRuntime } from '../dist/index.js';
 
@@ -22,18 +20,19 @@ class ScriptedAdapter {
   }
 }
 
-test('createAgentLoop works without daemon listen or RAW_AGENT_AUTH_TOKEN', async () => {
+test('createAgentLoop works without daemon listen or RAW_AGENT_AUTH_TOKEN', async (t) => {
   const prev = process.env.RAW_AGENT_AUTH_TOKEN;
   delete process.env.RAW_AGENT_AUTH_TOKEN;
 
   const runtime = new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'embed-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'embed-state-')),
+    repoRoot: createTempDir(t, 'embed-repo-'),
+    stateDir: createTempDir(t, 'embed-state-'),
     modelAdapter: new ScriptedAdapter(() => ({
       stopReason: 'end',
       assistantParts: [{ type: 'text', text: 'pong' }]
     }))
   });
+  t.after(() => runtime.destroy());
 
   const session = runtime.createChatSession({ title: 'no-daemon', message: 'ping' });
   const loop = createAgentLoop(
@@ -58,5 +57,4 @@ test('createAgentLoop works without daemon listen or RAW_AGENT_AUTH_TOKEN', asyn
 
   if (prev === undefined) delete process.env.RAW_AGENT_AUTH_TOKEN;
   else process.env.RAW_AGENT_AUTH_TOKEN = prev;
-  await runtime.destroy();
 });

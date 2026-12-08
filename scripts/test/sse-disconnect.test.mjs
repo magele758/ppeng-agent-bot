@@ -5,10 +5,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { ANONYMOUS_AUTH, RawAgentRuntime } from '@ppeng/agent-core';
+import { createTempDir } from './helpers/create-temp-dir.mjs';
 import { setCatalogDefaultRef, upsertProvider } from '../../packages/core/dist/model/provider-catalog.js';
 import { replayApiKey, startReplayServer } from '../../packages/agent-loop/dist/testing/upstream-replay.js';
 import { sessionsRoutes } from '../../apps/daemon/dist/routes/sessions.js';
@@ -26,12 +24,13 @@ const slowAnswer = {
   events: [...Array.from({ length: 30 }, (_, i) => chatChunk(`tok${i} `)), chatChunk('', 'stop'), { data: '[DONE]' }]
 };
 
-async function setup(responses) {
+async function setup(t, responses) {
   const upstream = await startReplayServer(responses);
   const runtime = new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'sse-dc-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'sse-dc-state-'))
+    repoRoot: createTempDir(t, 'sse-dc-repo-'),
+    stateDir: createTempDir(t, 'sse-dc-state-')
   });
+  t.after(() => runtime.destroy());
   upsertProvider(runtime.store, {
     id: 'replay',
     name: 'replay',
@@ -132,8 +131,8 @@ function outcomeOf(session) {
   return session?.metadata?.outcome;
 }
 
-test('刷新或断开流式连接不会中止回合，完成后回复留在历史里 [AC:refresh-keeps-agent-run#AC-1] [AC:refresh-keeps-agent-run#AC-3] [AC:chat-basics#AC-5]', async () => {
-  const env = await setup([slowAnswer]);
+test('刷新或断开流式连接不会中止回合，完成后回复留在历史里 [AC:refresh-keeps-agent-run#AC-1] [AC:refresh-keeps-agent-run#AC-3] [AC:chat-basics#AC-5]', async (t) => {
+  const env = await setup(t, [slowAnswer]);
   try {
     const ac = new AbortController();
     const res = await postChat(env.url, 'sse-dc', ac.signal);
@@ -164,8 +163,8 @@ test('刷新或断开流式连接不会中止回合，完成后回复留在历�
   }
 });
 
-test('断开后重新跟上同一场，能看到后续输出和完成后的回复 [AC:refresh-keeps-agent-run#AC-3]', async () => {
-  const env = await setup([slowAnswer]);
+test('断开后重新跟上同一场，能看到后续输出和完成后的回复 [AC:refresh-keeps-agent-run#AC-3]', async (t) => {
+  const env = await setup(t, [slowAnswer]);
   try {
     const ac = new AbortController();
     const res = await postChat(env.url, 'sse-rejoin', ac.signal);
@@ -195,8 +194,8 @@ test('断开后重新跟上同一场，能看到后续输出和完成后的回�
   }
 });
 
-test('明确停止仍然会终止正在生成的回复 [AC:refresh-keeps-agent-run#AC-2] [AC:chat-basics#AC-5]', async () => {
-  const env = await setup([slowAnswer]);
+test('明确停止仍然会终止正在生成的回复 [AC:refresh-keeps-agent-run#AC-2] [AC:chat-basics#AC-5]', async (t) => {
+  const env = await setup(t, [slowAnswer]);
   try {
     const ac = new AbortController();
     const res = await postChat(env.url, 'sse-stop', ac.signal);
@@ -228,8 +227,8 @@ test('明确停止仍然会终止正在生成的回复 [AC:refresh-keeps-agent-r
   }
 });
 
-test('a stream that completes normally is not cancelled when the response closes', async () => {
-  const env = await setup([{ ...slowAnswer, delayMs: 0 }]);
+test('a stream that completes normally is not cancelled when the response closes', async (t) => {
+  const env = await setup(t, [{ ...slowAnswer, delayMs: 0 }]);
   try {
     const text = await (await postChat(env.url, 'sse-full')).text();
     assert.match(text, /event: result/);
@@ -244,8 +243,8 @@ test('a stream that completes normally is not cancelled when the response closes
   }
 });
 
-test('the reply reaches the client token by token before the final result, and is saved [AC:chat-basics#AC-2]', async () => {
-  const env = await setup([{ ...slowAnswer, delayMs: 20 }]);
+test('the reply reaches the client token by token before the final result, and is saved [AC:chat-basics#AC-2]', async (t) => {
+  const env = await setup(t, [{ ...slowAnswer, delayMs: 20 }]);
   try {
     const res = await postChat(env.url, 'sse-progressive');
     assert.match(res.headers.get('content-type') ?? '', /text\/event-stream/);
@@ -272,8 +271,8 @@ test('the reply reaches the client token by token before the final result, and i
   }
 });
 
-test('a caller that only joins an in-flight run cannot cancel it by aborting [AC:chat-basics#AC-5]', async () => {
-  const env = await setup([{ ...slowAnswer, delayMs: 20 }]);
+test('a caller that only joins an in-flight run cannot cancel it by aborting [AC:chat-basics#AC-5]', async (t) => {
+  const env = await setup(t, [{ ...slowAnswer, delayMs: 20 }]);
   try {
     const session = env.runtime.createChatSession({ title: 'joined', message: 'hi' });
     const owner = env.runtime.runSession(session.id, { onModelStreamChunk: () => undefined });

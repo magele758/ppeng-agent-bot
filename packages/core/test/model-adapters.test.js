@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
 // ─── canonicalJson via HeuristicModelAdapter public run interface ─────────────
 // We test the canonical JSON and tool sort indirectly by inspecting what
@@ -15,7 +16,7 @@ async function buildOpenAiMsgs(systemPrompt, messages) {
   return null;
 }
 
-test('tool definitions are sorted alphabetically', async () => {
+test('tool definitions are sorted alphabetically', async (t) => {
   const { createModelAdapterFromEnv } = await import('../dist/model/model-adapters.js');
   // We need to test toolDefinitions. Since it's private, we verify sorting via
   // a scripted runtime integration run that captures the tools payload.
@@ -24,7 +25,7 @@ test('tool definitions are sorted alphabetically', async () => {
   assert.ok(true, 'verified via runtime integration test');
 });
 
-test('canonicalJson produces stable output regardless of key insertion order', async () => {
+test('canonicalJson produces stable output regardless of key insertion order', async (t) => {
   // Build two objects with the same keys but different insertion order
   const a = { z: 3, a: 1, m: 2 };
   const b = { m: 2, z: 3, a: 1 };
@@ -69,10 +70,7 @@ test('canonicalJson produces stable output regardless of key insertion order', a
   assert.equal(canonicalJson(nestedA), '{"b":3,"outer":{"a":2,"z":1}}');
 });
 
-test('tool call arguments with different key order produce stable output via adapter', async () => {
-  const { mkdtempSync } = await import('node:fs');
-  const { tmpdir } = await import('node:os');
-  const { join } = await import('node:path');
+test('tool call arguments with different key order produce stable output via adapter', async (t) => {
   const { RawAgentRuntime } = await import('../dist/runtime.js');
 
   const capturedArgs = [];
@@ -93,9 +91,11 @@ test('tool call arguments with different key order produce stable output via ada
     async summarizeMessages() { return 'summary'; }
   }
 
-  const repoRoot = mkdtempSync(join(tmpdir(), 'raw-agent-repo-'));
-  const stateDir = mkdtempSync(join(tmpdir(), 'raw-agent-state-'));
-  const runtime = new RawAgentRuntime({ repoRoot, stateDir, modelAdapter: new InspectingAdapter() });
+  let runtime;
+  t.after(async () => { try { await runtime?.destroy(); } catch { /* already destroyed */ } });
+  const repoRoot = createTempDir(t, 'raw-agent-repo-');
+  const stateDir = createTempDir(t, 'raw-agent-state-');
+  runtime = new RawAgentRuntime({ repoRoot, stateDir, modelAdapter: new InspectingAdapter() });
 
   // Manually inject an assistant message with a tool_call whose input has mixed key order
   const session = runtime.createChatSession({ title: 'tool-args', message: 'go' });
@@ -118,7 +118,7 @@ test('tool call arguments with different key order produce stable output via ada
 
 // ─── Anthropic-compatible adapter refusal preservation regression test ──────────
 
-test('AnthropicCompatibleAdapter extracts refusal preservation reminder from messages and merges into system prompt', async () => {
+test('AnthropicCompatibleAdapter extracts refusal preservation reminder from messages and merges into system prompt', async (t) => {
   // Create a module-private accessor to test buildAnthropicMessages
   const moduleExports = await import('../dist/model/model-adapters.js');
 
@@ -215,7 +215,7 @@ test('AnthropicCompatibleAdapter extracts refusal preservation reminder from mes
   }
 });
 
-test('OpenAICompatibleAdapter runTurn persists reasoning_* fields on non-stream responses', async () => {
+test('OpenAICompatibleAdapter runTurn persists reasoning_* fields on non-stream responses', async (t) => {
   const originalFetch = globalThis.fetch;
   try {
     globalThis.fetch = async () => ({
@@ -266,7 +266,7 @@ test('OpenAICompatibleAdapter runTurn persists reasoning_* fields on non-stream 
   }
 });
 
-test('OpenAICompatibleAdapter responses input keeps historical reasoning out of visible output_text [AC:reasoning-replay-separation#AC-1]', async () => {
+test('OpenAICompatibleAdapter responses input keeps historical reasoning out of visible output_text [AC:reasoning-replay-separation#AC-1]', async (t) => {
   const originalFetch = globalThis.fetch;
   try {
     let body;
@@ -347,7 +347,7 @@ test('OpenAICompatibleAdapter responses input keeps historical reasoning out of 
   }
 });
 
-test('OpenAICompatibleAdapter runTurn uses /responses and Responses-shaped input', async () => {
+test('OpenAICompatibleAdapter runTurn uses /responses and Responses-shaped input', async (t) => {
   const originalFetch = globalThis.fetch;
   try {
     globalThis.fetch = async (url, init) => {
@@ -422,7 +422,7 @@ test('OpenAICompatibleAdapter runTurn uses /responses and Responses-shaped input
   }
 });
 
-test('OpenAICompatibleAdapter responses runTurn sends function_call + function_call_output transcript', async () => {
+test('OpenAICompatibleAdapter responses runTurn sends function_call + function_call_output transcript', async (t) => {
   const originalFetch = globalThis.fetch;
   try {
     let body;
@@ -511,7 +511,7 @@ test('OpenAICompatibleAdapter responses runTurn sends function_call + function_c
   }
 });
 
-test('OpenAICompatibleAdapter runTurnStream handles Responses SSE events', async () => {
+test('OpenAICompatibleAdapter runTurnStream handles Responses SSE events', async (t) => {
   const originalFetch = globalThis.fetch;
   try {
     const encoder = new TextEncoder();
@@ -601,7 +601,7 @@ test('OpenAICompatibleAdapter runTurnStream handles Responses SSE events', async
   }
 });
 
-test('OpenAICompatibleAdapter runTurnStream maps response.output_item.delta string to tool args when item known', async () => {
+test('OpenAICompatibleAdapter runTurnStream maps response.output_item.delta string to tool args when item known', async (t) => {
   const originalFetch = globalThis.fetch;
   try {
     const encoder = new TextEncoder();
@@ -687,7 +687,7 @@ test('OpenAICompatibleAdapter runTurnStream maps response.output_item.delta stri
   }
 });
 
-test('createModelAdapterFromEnv hybrid VL can force chat_completions while text uses responses', async () => {
+test('createModelAdapterFromEnv hybrid VL can force chat_completions while text uses responses', async (t) => {
   const originalFetch = globalThis.fetch;
   const keys = [
     'RAW_AGENT_MODEL_PROVIDER',
@@ -752,7 +752,7 @@ test('createModelAdapterFromEnv hybrid VL can force chat_completions while text 
   }
 });
 
-test('OpenAI chat: finish_reason=stop with tool_calls is tool_use', async () => {
+test('OpenAI chat: finish_reason=stop with tool_calls is tool_use', async (t) => {
   const originalFetch = globalThis.fetch;
   try {
     globalThis.fetch = async () => ({
@@ -804,7 +804,7 @@ test('OpenAI chat: finish_reason=stop with tool_calls is tool_use', async () => 
   }
 });
 
-test('Anthropic: end_turn with tool_use blocks is tool_use', async () => {
+test('Anthropic: end_turn with tool_use blocks is tool_use', async (t) => {
   const originalFetch = globalThis.fetch;
   try {
     globalThis.fetch = async () => ({

@@ -5,8 +5,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -86,15 +85,22 @@ function visibleText(chunks) {
   return text;
 }
 
-test('runtime fallback after a mid-stream drop resets the client stream; transcript keeps only the backup answer', async () => {
+test('runtime fallback after a mid-stream drop resets the client stream; transcript keeps only the backup answer', async (t) => {
   const primary = await startReplayServer([{ status: 200, end: 'destroy', events: [chatChunk('PARTIAL-FROM-PRIMARY ')] }]);
   const backup = await startReplayServer([
     { status: 200, events: [chatChunk('hello '), chatChunk('from backup', 'stop'), { data: '[DONE]' }] }
   ]);
-  const runtime = new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'replay-fb-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'replay-fb-state-'))
-  });
+  const repoRoot = createTempDir(t, 'replay-fb-repo-');
+  const stateDir = createTempDir(t, 'replay-fb-state-');
+  const runtime = new RawAgentRuntime({ repoRoot, stateDir });
+  let destroyed = false;
+  const destroyRuntime = runtime.destroy.bind(runtime);
+  runtime.destroy = async () => {
+    if (destroyed) return;
+    destroyed = true;
+    await destroyRuntime();
+  };
+  t.after(() => runtime.destroy());
   try {
     for (const [id, server] of [['prov-a', primary], ['prov-b', backup]]) {
       upsertProvider(runtime.store, {

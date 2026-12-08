@@ -1,17 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { SqliteStateStore } from '../dist/storage.js';
 import { createBot, setBotDefinitionOwner, resolveBotPrincipal } from '../dist/bots/index.js';
 import { BotRoomService } from '../dist/rooms/index.js';
 import { BotFunctionalGroupService } from '../dist/bots/functional-groups.js';
 import { bindMemoryAppendixPrompt } from '../dist/runtime/l5-bindings.js';
 
-function fixture() {
-  const path = join(mkdtempSync(join(tmpdir(), 'functional-groups-')), 'state.db');
-  const store = new SqliteStateStore(path);
+function fixture(t) {
+  let store;
+  t.after(() => store.db.close());
+  const path = join(createTempDir(t, 'functional-groups-'), 'state.db');
+  store = new SqliteStateStore(path);
   const facade = {store, runImageRetention:async()=>{},wakeAllAutonomousSessions:()=>{},wakeAgentSessions:()=>{}};
   const a = createBot(facade,{name:'Alpha'}), b=createBot(facade,{name:'Beta'}), c=createBot(facade,{name:'Gamma'});
   const principal={userId:'owner'};
@@ -21,8 +22,8 @@ function fixture() {
   return {path,store,facade,a,b,c,principal,groups,rooms};
 }
 
-test('functional groups and moves survive reopen; deleting a group preserves bots and private history [AC:bot-functional-groups#AC-6] [AC:bot-functional-groups#AC-7]',()=>{
- const f=fixture();const g=f.groups.create(f.principal,'Research');
+test('functional groups and moves survive reopen; deleting a group preserves bots and private history [AC:bot-functional-groups#AC-6] [AC:bot-functional-groups#AC-7]',(t)=>{
+ const f=fixture(t);const g=f.groups.create(f.principal,'Research');
  f.store.appendMessage(f.a.canonicalSessionId,'user',[{type:'text',text:'PRIVATE'}]);
  f.groups.move(f.principal,f.a.id,g.id);
  assert.deepEqual(new BotFunctionalGroupService(f.store).get(f.principal,g.id).botIds,[f.a.id]);
@@ -38,8 +39,8 @@ test('functional groups and moves survive reopen; deleting a group preserves bot
  assert.ok(f.store.getBot(f.a.id));assert.equal(f.store.listMessages(f.a.canonicalSessionId).length,1);
 });
 
-test('shared facts resolve room over group over global and reach the actual turn appendix [AC:bot-functional-groups#AC-8]',async()=>{
- const f=fixture(),g=f.groups.create(f.principal,'Research');f.groups.move(f.principal,f.a.id,g.id);
+test('shared facts resolve room over group over global and reach the actual turn appendix [AC:bot-functional-groups#AC-8]',async (t)=>{
+ const f=fixture(t),g=f.groups.create(f.principal,'Research');f.groups.move(f.principal,f.a.id,g.id);
  const room=f.rooms.create(f.principal,{title:'Room',botIds:[f.a.id,f.b.id]});
  f.groups.setShared(f.principal,{scope:'global'},{location:'global',fallback:'yes'});
  f.groups.setShared(f.principal,{scope:'group',id:g.id},{location:'group'});
@@ -55,8 +56,8 @@ test('shared facts resolve room over group over global and reach the actual turn
  assert.match(appendix,/room/);assert.match(appendix,/fallback/);assert.doesNotMatch(appendix,/"location":"group"/);
 });
 
-test('scope isolation and reassignment revoke old group reads without exposing private history [AC:bot-functional-groups#AC-9] [AC:bot-functional-groups#AC-10]',()=>{
- const f=fixture(),g1=f.groups.create(f.principal,'One'),g2=f.groups.create(f.principal,'Two');
+test('scope isolation and reassignment revoke old group reads without exposing private history [AC:bot-functional-groups#AC-9] [AC:bot-functional-groups#AC-10]',(t)=>{
+ const f=fixture(t),g1=f.groups.create(f.principal,'One'),g2=f.groups.create(f.principal,'Two');
  f.groups.move(f.principal,f.a.id,g1.id);f.groups.move(f.principal,f.b.id,g2.id);
  f.store.appendMessage(f.a.canonicalSessionId,'user',[{type:'text',text:'PRIVATE_SECRET'}]);
  f.groups.setShared(f.principal,{scope:'group',id:g1.id},{secret:'ONE'});
@@ -75,8 +76,8 @@ test('scope isolation and reassignment revoke old group reads without exposing p
  assert.deepEqual(f.groups.sharedForSession({...session,metadata:{...session.metadata,roomId:otherRoom.id,botId:f.a.id}}),{});
 });
 
-test('invalid names and destinations leave the prior membership intact',()=>{
- const f=fixture(),g=f.groups.create(f.principal,'One');f.groups.move(f.principal,f.a.id,g.id);
+test('invalid names and destinations leave the prior membership intact',(t)=>{
+ const f=fixture(t),g=f.groups.create(f.principal,'One');f.groups.move(f.principal,f.a.id,g.id);
  assert.throws(()=>f.groups.move(f.principal,f.a.id,'missing'));
  assert.equal(f.groups.groupIdForBot(f.principal,f.a.id),g.id);
  assert.throws(()=>f.groups.create(f.principal,'  '));
@@ -89,8 +90,8 @@ function childOf(f, parent, metadata = {}, mode = 'subagent') {
     metadata:{...f.principal,botId:f.b.id,...metadata}});
 }
 
-test('child uses parent identity and current membership despite forged bot and room metadata [AC:bot-functional-groups#AC-8] [AC:bot-functional-groups#AC-9]',()=>{
- const f=fixture(),g1=f.groups.create(f.principal,'One'),g2=f.groups.create(f.principal,'Two');
+test('child uses parent identity and current membership despite forged bot and room metadata [AC:bot-functional-groups#AC-8] [AC:bot-functional-groups#AC-9]',(t)=>{
+ const f=fixture(t),g1=f.groups.create(f.principal,'One'),g2=f.groups.create(f.principal,'Two');
  f.groups.move(f.principal,f.a.id,g1.id);f.groups.move(f.principal,f.b.id,g2.id);
  f.groups.setShared(f.principal,{scope:'global'},{fallback:'GLOBAL'});
  f.groups.setShared(f.principal,{scope:'group',id:g1.id},{secret:'ONE'});
@@ -105,22 +106,20 @@ test('child uses parent identity and current membership despite forged bot and r
  assert.deepEqual(f.groups.sharedForSession(teammate),{fallback:'GLOBAL',secret:'TWO'});
  f.groups.move(f.principal,f.a.id,null);
  assert.deepEqual(f.groups.sharedForSession(teammate),{fallback:'GLOBAL'});
- f.store.db.close();
 });
 
-test('child parent pointers cannot grant another user or tenant shared facts [AC:bot-functional-groups#AC-9]',()=>{
- const f=fixture();
+test('child parent pointers cannot grant another user or tenant shared facts [AC:bot-functional-groups#AC-9]',(t)=>{
+ const f=fixture(t);
  f.groups.setShared(f.principal,{scope:'global'},{secret:'OWNER'});
  const parent=f.store.getSession(f.a.canonicalSessionId);
  for(const identity of [{userId:'stranger'},{userId:f.principal.userId,tenantId:'other-tenant'}]) {
    const child=childOf(f,parent,identity);
    assert.deepEqual(f.groups.sharedForSession(child),{},'cross-principal parent pointer must fail closed');
  }
- f.store.db.close();
 });
 
-test('cyclic and over-limit child ancestry fails closed instead of resolving a child supplied identity [AC:bot-functional-groups#AC-9]',()=>{
- const f=fixture();
+test('cyclic and over-limit child ancestry fails closed instead of resolving a child supplied identity [AC:bot-functional-groups#AC-9]',(t)=>{
+ const f=fixture(t);
  f.groups.setShared(f.principal,{scope:'global'},{secret:'DO_NOT_LEAK'});
  const parent=f.store.getSession(f.a.canonicalSessionId);
  // The declared parent resolves back to the child itself.
@@ -130,11 +129,10 @@ test('cyclic and over-limit child ancestry fails closed instead of resolving a c
  let deepest=parent;
  for(let depth=0;depth<8;depth++) deepest=childOf(f,deepest);
  assert.deepEqual(f.groups.sharedForSession(deepest),{});
- f.store.db.close();
 });
 
-test('tenant ownership partitions moves and shared scopes even for the same user id [AC:bot-functional-groups#AC-9] [AC:bot-functional-groups#AC-10]',()=>{
- const f=fixture(),tenantA={userId:'owner',tenantId:'a'},tenantB={userId:'owner',tenantId:'b'};
+test('tenant ownership partitions moves and shared scopes even for the same user id [AC:bot-functional-groups#AC-9] [AC:bot-functional-groups#AC-10]',(t)=>{
+ const f=fixture(t),tenantA={userId:'owner',tenantId:'a'},tenantB={userId:'owner',tenantId:'b'};
  f.store.updateSession(f.a.canonicalSessionId,{metadata:{...f.store.getSession(f.a.canonicalSessionId).metadata,...tenantA}});
  setBotDefinitionOwner(f.store,f.a.id,tenantA);
  const group=f.groups.create(tenantA,'Tenant A');
@@ -152,12 +150,11 @@ test('tenant ownership partitions moves and shared scopes even for the same user
  const session=f.store.getSession(f.a.canonicalSessionId);
  assert.deepEqual(f.groups.sharedForSession({...session,metadata:{...session.metadata,...tenantB}}),{});
  assert.deepEqual(f.groups.getShared(tenantB,{scope:'global'}),{});
- f.store.db.close();
 });
 
 
-test('shared roster Bot keeps separate functional memberships and facts for each principal [AC:bot-functional-groups#AC-9]',()=>{
- const f=fixture(),other={userId:'second-user'};
+test('shared roster Bot keeps separate functional memberships and facts for each principal [AC:bot-functional-groups#AC-9]',(t)=>{
+ const f=fixture(t),other={userId:'second-user'};
  setBotDefinitionOwner(f.store,f.a.id,resolveBotPrincipal(f.store));
  const firstGroup=f.groups.create(f.principal,'First group'),secondGroup=f.groups.create(other,'Second group');
  f.groups.move(f.principal,f.a.id,firstGroup.id);
@@ -171,11 +168,10 @@ test('shared roster Bot keeps separate functional memberships and facts for each
  f.groups.move(other,f.a.id,null);
  assert.deepEqual(f.groups.sharedForSession(otherSession),{});
  assert.deepEqual(f.groups.sharedForSession(session),{secret:'FIRST'});
- f.store.db.close();
 });
 
-test('next prompt reads saved shared changes, deletes and owner isolation [AC:bot-workspace-interaction-polish#AC-6]', async () => {
- const f=fixture(), group=f.groups.create(f.principal,'Scoped');
+test('next prompt reads saved shared changes, deletes and owner isolation [AC:bot-workspace-interaction-polish#AC-6]', async (t) => {
+ const f=fixture(t), group=f.groups.create(f.principal,'Scoped');
  f.groups.move(f.principal,f.a.id,group.id);
  const prompt={lastCognitivePhaseBySession:new Map(),getRouting:()=>{},buildStablePrefix:()=>'',buildSystemPrompt:()=>'',buildMemoryAppendixAsync:async()=>''};
  const binding=bindMemoryAppendixPrompt({store:f.store,promptBuilder:prompt,stateDir:'/tmp'});
@@ -188,11 +184,10 @@ test('next prompt reads saved shared changes, deletes and owner isolation [AC:bo
  assert.match(await read(),/UPDATED/); assert.doesNotMatch(await read(),/GROUP/);
  f.groups.setShared(f.principal,{scope:'group',id:group.id},{});
  assert.match(await read(),/GLOBAL/); assert.doesNotMatch(await read(),/UPDATED/);
- f.store.db.close();
 });
 
-test('a group chat keeps its place in a functional group after reopen and does not change members or replies [AC:group-chat-sidebar-placement#AC-2] [AC:group-chat-sidebar-placement#AC-4]', () => {
- const f = fixture();
+test('a group chat keeps its place in a functional group after reopen and does not change members or replies [AC:group-chat-sidebar-placement#AC-2] [AC:group-chat-sidebar-placement#AC-4]', (t) => {
+ const f = fixture(t);
  const dev = f.groups.create(f.principal, '开发');
  const life = f.groups.create(f.principal, '生活');
  const room = f.rooms.create(f.principal, { title: 'Jarvis 开发群', botIds: [f.a.id, f.b.id] });
@@ -234,12 +229,10 @@ test('a group chat keeps its place in a functional group after reopen and does n
  assert.equal(String(f.store.db.prepare('SELECT data FROM bot_rooms WHERE id=?').get(room.id).data), rawBefore);
  assert.throws(() => f.groups.moveRoom({ userId: 'stranger' }, room.id, null));
  assert.throws(() => f.groups.moveRoom(f.principal, 'missing-room', null));
- f.store.db.close();
 });
 
 test('model background follows the current question [AC:question-context#AC-1]', async t => {
-  const f = fixture();
-  t.after(() => f.store.db.close());
+  const f = fixture(t);
   const session = f.store.getSession(f.a.canonicalSessionId);
   const { recordOwnPost } = await import('../dist/rooms/touched-memory.js');
   const { compileTurnAppendixAsync } = await import('../dist/session/context-compiler.js');

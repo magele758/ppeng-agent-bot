@@ -1,8 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
+
+function trackOwned(t) {
+  const dbs = [];
+  t.after(() => { for (const db of dbs) { try { db.close(); } catch { /* already closed */ } } });
+  return (store) => { dbs.push(store.db); return store; };
+}
+
+function openState(t, prefix) {
+  const own = trackOwned(t);
+  const stateDir = createTempDir(t, prefix);
+  const store = own(new SqliteStateStore(join(stateDir, 'state.db')));
+  return { stateDir, store };
+}
 import { SqliteStateStore } from '../dist/storage.js';
 import { createBot } from '../dist/bots/index.js';
 import { createCronJob } from '../dist/cron/cron-facade.js';
@@ -28,9 +40,8 @@ function routineSessions(store) {
   return store.listSessions().filter((session) => String(session.title).startsWith('Routine:'));
 }
 
-test('Bot 定时任务复用主会话且继承免审批 [AC:bot-routine-main-session#AC-1] [AC:bot-routine-main-session#AC-2]', async () => {
-  const stateDir = mkdtempSync(join(tmpdir(), 'routine-bot-bypass-'));
-  const store = new SqliteStateStore(join(stateDir, 'state.db'));
+test('Bot 定时任务复用主会话且继承免审批 [AC:bot-routine-main-session#AC-1] [AC:bot-routine-main-session#AC-2]', async (t) => {
+  const { stateDir, store } = openState(t, 'routine-bot-bypass-');
   const host = hostFor(store, stateDir, async (id) => {
     const work = store.getSession(id);
     assert.equal(work.metadata.permissionMode, 'bypass');
@@ -65,9 +76,8 @@ test('Bot 定时任务复用主会话且继承免审批 [AC:bot-routine-main-ses
   store.db.close();
 });
 
-test('Bot 定时任务在全程审批的主会话里仍然要批准 [AC:bot-routine-main-session#AC-3]', async () => {
-  const stateDir = mkdtempSync(join(tmpdir(), 'routine-bot-ask-'));
-  const store = new SqliteStateStore(join(stateDir, 'state.db'));
+test('Bot 定时任务在全程审批的主会话里仍然要批准 [AC:bot-routine-main-session#AC-3]', async (t) => {
+  const { stateDir, store } = openState(t, 'routine-bot-ask-');
   const host = hostFor(store, stateDir, async (id) => {
     assert.equal(store.getSession(id).metadata.permissionMode, 'ask');
     store.createApproval({ sessionId: id, toolName: 'bash', reason: 'Approval required for bash (permissionMode=ask)', args: { command: 'ssh Win4090' } });
@@ -89,9 +99,8 @@ test('Bot 定时任务在全程审批的主会话里仍然要批准 [AC:bot-rout
   store.db.close();
 });
 
-test('非 Bot 定时任务仍新建会话 [AC:bot-routine-main-session#AC-4]', async () => {
-  const stateDir = mkdtempSync(join(tmpdir(), 'routine-plain-'));
-  const store = new SqliteStateStore(join(stateDir, 'state.db'));
+test('非 Bot 定时任务仍新建会话 [AC:bot-routine-main-session#AC-4]', async (t) => {
+  const { stateDir, store } = openState(t, 'routine-plain-');
   const session = store.createSession({
     title: 'plain',
     mode: 'chat',
@@ -116,9 +125,8 @@ test('非 Bot 定时任务仍新建会话 [AC:bot-routine-main-session#AC-4]', a
   store.db.close();
 });
 
-test('主会话正在回复时 Bot 定时任务插话且不另开会话 [AC:bot-routine-main-session#AC-5]', async () => {
-  const stateDir = mkdtempSync(join(tmpdir(), 'routine-bot-steer-'));
-  const store = new SqliteStateStore(join(stateDir, 'state.db'));
+test('主会话正在回复时 Bot 定时任务插话且不另开会话 [AC:bot-routine-main-session#AC-5]', async (t) => {
+  const { stateDir, store } = openState(t, 'routine-bot-steer-');
   const started = [];
   const host = hostFor(store, stateDir, async (id) => {
     started.push(id);
@@ -150,9 +158,8 @@ test('主会话正在回复时 Bot 定时任务插话且不另开会话 [AC:bot-
   store.db.close();
 });
 
-test('忙碌时插进主会话的其他回复不算定时任务结果，空闲后会再跑一轮 [AC:bot-routine-main-session#AC-1] [AC:bot-routine-main-session#AC-5]', async () => {
-  const stateDir = mkdtempSync(join(tmpdir(), 'routine-bot-steer-answer-'));
-  const store = new SqliteStateStore(join(stateDir, 'state.db'));
+test('忙碌时插进主会话的其他回复不算定时任务结果，空闲后会再跑一轮 [AC:bot-routine-main-session#AC-1] [AC:bot-routine-main-session#AC-5]', async (t) => {
+  const { stateDir, store } = openState(t, 'routine-bot-steer-answer-');
   const started = [];
   const host = hostFor(store, stateDir, async (id) => {
     started.push(id);
@@ -197,9 +204,8 @@ test('忙碌时插进主会话的其他回复不算定时任务结果，空闲�
   store.db.close();
 });
 
-test('已删除的 Bot 定时任务不再开会话 [AC:bot-routine-main-session#AC-6]', async () => {
-  const stateDir = mkdtempSync(join(tmpdir(), 'routine-bot-removed-'));
-  const store = new SqliteStateStore(join(stateDir, 'state.db'));
+test('已删除的 Bot 定时任务不再开会话 [AC:bot-routine-main-session#AC-6]', async (t) => {
+  const { stateDir, store } = openState(t, 'routine-bot-removed-');
   const started = [];
   const host = hostFor(store, stateDir, async (id) => {
     started.push(id);

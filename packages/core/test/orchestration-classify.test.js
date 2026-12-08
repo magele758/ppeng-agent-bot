@@ -1,15 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+
 import { join } from 'node:path';
 import { OrchestrationEngine } from '../dist/orchestrator/engine.js';
 import { OrchestratorStore } from '../dist/orchestrator/store.js';
 import { SqliteStateStore } from '../dist/storage.js';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
-test('OrchestrationEngine: classify step sets riskLevel from title heuristics', async () => {
-  const stateDir = mkdtempSync(join(tmpdir(), 'orch-classify-'));
-  const sqlite = new SqliteStateStore(join(stateDir, 'state.db'));
+test('OrchestrationEngine: classify step sets riskLevel from title heuristics', async (t) => {
+  let sqlite;
+  t.after(() => { try { sqlite?.db.close(); } catch { /* already closed */ } });
+  const stateDir = createTempDir(t, 'orch-classify-');
+  sqlite = new SqliteStateStore(join(stateDir, 'state.db'));
   const orchStore = new OrchestratorStore(sqlite.db);
 
   const run = orchStore.createRun({

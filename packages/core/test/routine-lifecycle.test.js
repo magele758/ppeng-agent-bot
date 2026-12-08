@@ -1,22 +1,39 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
+
+function trackOwned(t) {
+  const dbs = [];
+  const runtimes = [];
+  t.after(async () => {
+    for (const runtime of runtimes) {
+      try { await runtime.destroy(); } catch { /* already destroyed */ }
+    }
+    for (const db of dbs) {
+      try { db.close(); } catch { /* already closed */ }
+    }
+  });
+  return {
+    db(store) { dbs.push(store.db); return store; },
+    runtime(rt) { runtimes.push(rt); return rt; }
+  };
+}
 import { SqliteStateStore } from '../dist/storage.js';
 import { createCronJob } from '../dist/cron/cron-facade.js';
 import { tickCronJobs } from '../dist/runtime/scheduler-host.js';
 import { RoutineRunStore, drainRoutineRuns, cancelRoutineRun, retryRoutineRun, materializeRoutineOccurrences, routineSettings } from '../dist/cron/routine-runtime.js';
 import { nextZonedCronRunAt, skippedZonedCronMinutes } from '../dist/cron/cron-next.js';
-function fixture() {
- const stateDir = mkdtempSync(join(tmpdir(), 'routine-life-'));
- const store = new SqliteStateStore(join(stateDir,'state.db'));
+function fixture(t) {
+ const owned = trackOwned(t);
+ const stateDir = createTempDir(t, 'routine-life-');
+ const store = owned.db(new SqliteStateStore(join(stateDir,'state.db')));
  const session = store.createSession({title:'private',mode:'chat',agentId:'general',background:false,metadata:{userId:'alice',permissionMode:'standard'}});
  const host={store,stateDir,log:{warn(){},info(){}},cronStore:undefined,setCronStore(s){this.cronStore=s},runImageRetention:async()=>{},wakeAllAutonomousSessions(){},wakeAgentSessions(){},runSession:async(id)=>{store.appendMessage(id,'assistant',[{type:'text',text:'finished report'}]);return store.getSession(id)}};
- return {store,session,host};
+ return {store,session,host,owned};
 }
-test('busy private chat does not lose one-shot independent work [AC:bot-routine-lifecycle#AC-1] [AC:bot-routine-lifecycle#AC-5]',async()=>{
- const {store,session,host}=fixture();store.updateSession(session.id,{status:'waiting_approval'});
+test('busy private chat does not lose one-shot independent work [AC:bot-routine-lifecycle#AC-1] [AC:bot-routine-lifecycle#AC-5]',async(t) =>{
+ const {store,session,host}=fixture(t);store.updateSession(session.id,{status:'waiting_approval'});
  const job=createCronJob(host,{sessionId:session.id,name:'one',prompt:'produce report',onceAt:new Date(Date.now()-1000).toISOString(),timezone:'Asia/Shanghai'});
  await tickCronJobs(host);await new Promise(resolve=>setImmediate(resolve));
  const [run]=new RoutineRunStore(store).list(job.id);
@@ -30,20 +47,20 @@ test('busy private chat does not lose one-shot independent work [AC:bot-routine-
  assert.ok(store.listMessages(session.id).some(m=>JSON.stringify(m).includes(run.id)));
  store.db.close();
 });
-test('IANA cron normalizes duplicate DST and skips missing time [AC:bot-routine-lifecycle#AC-2]',()=>{
+test('IANA cron normalizes duplicate DST and skips missing time [AC:bot-routine-lifecycle#AC-2]',(t) =>{
  assert.equal(nextZonedCronRunAt('30 1 * * *','America/New_York',new Date('2026-11-01T04:00:00Z')).toISOString(),'2026-11-01T05:30:00.000Z');
  assert.equal(nextZonedCronRunAt('30 1 * * *','America/New_York',new Date('2026-11-01T05:30:00Z')).toISOString(),'2026-11-02T06:30:00.000Z');
  assert.deepEqual(skippedZonedCronMinutes('30 2 * * *','America/New_York',new Date('2026-03-07T00:00:00Z'),new Date('2026-03-09T00:00:00Z')),[{scheduledAt:'2026-03-08T07:00:00.000Z',wallTime:'2026-03-08T02:30'}]);
  assert.equal(nextZonedCronRunAt('30 2 * * *','America/New_York',new Date('2026-03-08T06:00:00Z')).toISOString(),'2026-03-09T06:30:00.000Z');
 });
-test('settings support once interval event and default persisted dialog tools [AC:bot-routine-lifecycle#AC-4]',()=>{
- const {store,session,host}=fixture();
+test('settings support once interval event and default persisted dialog tools [AC:bot-routine-lifecycle#AC-4]',(t) =>{
+ const {store,session,host}=fixture(t);
  const job=createCronJob(host,{sessionId:session.id,name:'interval',prompt:'read',intervalMs:60000,timezone:'Asia/Shanghai',missedPolicy:'catch_up'});
  assert.equal(job.scheduleKind,'every_ms');assert.equal(job.timezone,'Asia/Shanghai');assert.equal(job.missedPolicy,'catch_up');
  store.db.close();
 });
-test('queued recovery, unknown interruption, retry and cancellation [AC:bot-routine-lifecycle#AC-3]',async()=>{
- const {store,session,host}=fixture();
+test('queued recovery, unknown interruption, retry and cancellation [AC:bot-routine-lifecycle#AC-3]',async(t) =>{
+ const {store,session,host}=fixture(t);
  const job=createCronJob(host,{sessionId:session.id,name:'r',prompt:'read',intervalMs:60000});
  const runs=new RoutineRunStore(store);
  const queued=runs.enqueue(job,new Date().toISOString());
@@ -56,8 +73,8 @@ test('queued recovery, unknown interruption, retry and cancellation [AC:bot-rout
  store.db.close();
 });
 
-test('old terminal history cannot starve newly queued work and empty output is failed [AC:bot-routine-lifecycle#AC-3]',async()=>{
- const {store,session,host}=fixture();
+test('old terminal history cannot starve newly queued work and empty output is failed [AC:bot-routine-lifecycle#AC-3]',async(t) =>{
+ const {store,session,host}=fixture(t);
  const job=createCronJob(host,{sessionId:session.id,name:'history',prompt:'read',intervalMs:60000});
  const runs=new RoutineRunStore(store);
  const insert=store.db.prepare('INSERT INTO bot_routine_runs(id,routine_id,occurrence_key,status,payload,notified) VALUES(?,?,?,?,?,1)');
@@ -67,22 +84,22 @@ test('old terminal history cannot starve newly queued work and empty output is f
  const empty=runs.enqueue(job,new Date(Date.now()+1).toISOString());await drainRoutineRuns(host);await new Promise(r=>setImmediate(r));assert.equal(runs.get(empty.id).status,'failed');assert.match(runs.get(empty.id).error,/without a result/);
  store.db.close();
 });
-test('approval waiting survives a reopened database and expiration is failed [AC:bot-routine-lifecycle#AC-3]',async()=>{
- const {store,session,host}=fixture();
+test('approval waiting survives a reopened database and expiration is failed [AC:bot-routine-lifecycle#AC-3]',async(t) =>{
+ const {store,session,host,owned}=fixture(t);
  const job=createCronJob(host,{sessionId:session.id,name:'approval',prompt:'do gated work',onceAt:new Date().toISOString()});
  let approval;
  host.runSession=async(id)=>{approval=store.createApproval({sessionId:id,toolName:'bash',reason:'gated',args:{command:'true'}});store.updateSession(id,{status:'waiting_approval'});return store.getSession(id)};
  const runs=new RoutineRunStore(store);const run=runs.enqueue(job,new Date().toISOString());await drainRoutineRuns(host);await new Promise(r=>setImmediate(r));
  assert.equal(runs.get(run.id).status,'waiting_approval');assert.equal(approval.wakeSource,'routine');assert.ok(approval.expiresAt);
- const path=store.dbPath;store.db.close();const reopened=new SqliteStateStore(path);host.store=reopened;let calls=0;host.runSession=async()=>{calls++;};
+ const path=store.dbPath;store.db.close();const reopened=owned.db(new SqliteStateStore(path));host.store=reopened;let calls=0;host.runSession=async()=>{calls++;};
  await drainRoutineRuns(host);assert.equal(calls,0);assert.equal(new RoutineRunStore(reopened).get(run.id).status,'waiting_approval');
  const {expireDueUnattendedApprovals}=await import('../dist/approval/unattended-approval.js');expireDueUnattendedApprovals(reopened,Date.parse(approval.expiresAt)+1);await drainRoutineRuns(host);
  assert.equal(new RoutineRunStore(reopened).get(run.id).status,'failed');assert.equal(calls,0);reopened.db.close();
 });
 
-test('real worker process exit recovers unstarted work and quarantines interrupted execution [AC:bot-routine-lifecycle#AC-3]',async()=>{
+test('real worker process exit recovers unstarted work and quarantines interrupted execution [AC:bot-routine-lifecycle#AC-3]',async(t) =>{
  const {execFileSync}=await import('node:child_process');const {sanitizeSpawnEnv}=await import('../dist/sandbox/env-sanitizer.js');
- const {store,session,host}=fixture();
+ const {store,session,host}=fixture(t);
  const job=createCronJob(host,{sessionId:session.id,name:'restart',prompt:'read',intervalMs:60000});
  const runs=new RoutineRunStore(store);const queued=runs.enqueue(job,new Date().toISOString());
  const source=`import {SqliteStateStore} from ${JSON.stringify(new URL('../dist/storage.js',import.meta.url).href)};import {drainRoutineRuns} from ${JSON.stringify(new URL('../dist/cron/routine-runtime.js',import.meta.url).href)};const store=new SqliteStateStore(${JSON.stringify(store.dbPath)});await drainRoutineRuns({store,stateDir:${JSON.stringify(host.stateDir)},log:{warn(){},info(){}},runSession:async(id)=>{store.updateSession(id,{status:'running'});return new Promise(()=>{});}});store.db.close();`;
@@ -99,9 +116,9 @@ test('real worker process exit recovers unstarted work and quarantines interrupt
  store.db.close();
 });
 
-test('missed schedules coalesce skip or catch up at most ten with persistent counts [AC:bot-routine-lifecycle#AC-2]',()=>{
+test('missed schedules coalesce skip or catch up at most ten with persistent counts [AC:bot-routine-lifecycle#AC-2]',(t) =>{
  for(const policy of ['coalesce','skip','catch_up']){
-  const {store,session,host}=fixture();const now=Date.now();
+  const {store,session,host}=fixture(t);const now=Date.now();
   const job=createCronJob(host,{sessionId:session.id,name:policy,prompt:'read',intervalMs:60000,missedPolicy:policy});
   const due=host.cronStore.update(job.id,{nextRunAt:new Date(now-19*60000).toISOString()});
   const created=materializeRoutineOccurrences(host,host.cronStore,due,now);
@@ -113,9 +130,9 @@ test('missed schedules coalesce skip or catch up at most ten with persistent cou
   store.db.close();
  }
 });
-test('dialog scheduling is mounted by default and its persisted setting applies without restart [AC:bot-routine-lifecycle#AC-4]',async()=>{
+test('dialog scheduling is mounted by default and its persisted setting applies without restart [AC:bot-routine-lifecycle#AC-4]',async(t) =>{
  const {assembleOptionalTools}=await import('../dist/runtime/tool-assembly.js');
- const {store,session,host}=fixture();createCronJob(host,{sessionId:session.id,name:'init',prompt:'read',intervalMs:60000});
+ const {store,session,host}=fixture(t);createCronJob(host,{sessionId:session.id,name:'init',prompt:'read',intervalMs:60000});
  const tools=assembleOptionalTools({env:{RAW_AGENT_CRON_TOOLS:'0'},store,stateDir:host.stateDir,getCronStore:()=>host.cronStore});
  const create=tools.find(t=>t.name==='cron_create');assert.ok(create);assert.equal(routineSettings(store).dialogToolsEnabled,true);
  const context={session,agent:{id:'general'},stateDir:host.stateDir,repoRoot:host.stateDir};
@@ -124,17 +141,17 @@ test('dialog scheduling is mounted by default and its persisted setting applies 
  store.db.close();
 });
 
-test('unknown retries require explicit verification and attempt history survives [AC:bot-routine-lifecycle#AC-3]',async()=>{
- const {store,session,host}=fixture();const job=createCronJob(host,{sessionId:session.id,name:'verify',prompt:'read',intervalMs:60000});const runs=new RoutineRunStore(store);
+test('unknown retries require explicit verification and attempt history survives [AC:bot-routine-lifecycle#AC-3]',async(t) =>{
+ const {store,session,host}=fixture(t);const job=createCronJob(host,{sessionId:session.id,name:'verify',prompt:'read',intervalMs:60000});const runs=new RoutineRunStore(store);
  const run=runs.enqueue(job,new Date().toISOString());runs.update(run.id,{status:'unknown',error:'possible effects'});
  assert.throws(()=>retryRoutineRun(host,run.id),/confirmUnknown/);
  retryRoutineRun(host,run.id,{confirmUnknown:true});await drainRoutineRuns(host);await new Promise(r=>setImmediate(r));
  assert.equal(runs.get(run.id).status,'completed');assert.equal(runs.get(run.id).attempt,2);assert.equal(runs.get(run.id).attempts[0].status,'completed');
  store.db.close();
 });
-test('deleted owner chat is repaired only for its explicit principal and paused bots retain work [AC:bot-routine-lifecycle#AC-1] [AC:bot-routine-lifecycle#AC-5]',async()=>{
+test('deleted owner chat is repaired only for its explicit principal and paused bots retain work [AC:bot-routine-lifecycle#AC-1] [AC:bot-routine-lifecycle#AC-5]',async(t) =>{
  const {createBot}=await import('../dist/bots/index.js');const {setBotWorkControl}=await import('../dist/bots/bot-work.js');
- const {store,host}=fixture();const bot=createBot(host,{name:'RepairRoutine'});
+ const {store,host}=fixture(t);const bot=createBot(host,{name:'RepairRoutine'});
  const job=createCronJob(host,{botId:bot.id,userId:'alice',name:'repair',prompt:'read',onceAt:new Date().toISOString()});
  const old=job.sessionId;store.deleteSession(old);
  setBotWorkControl(host,{userId:'alice'},bot.id,{paused:true,disabled:false});
@@ -144,9 +161,9 @@ test('deleted owner chat is repaired only for its explicit principal and paused 
  assert.equal(store.getSession(runs.get(waiting.id).sessionId).metadata.userId,'alice');store.db.close();
 });
 
-test('partial output with aborted or exhausted outcome cannot become completed [AC:bot-routine-lifecycle#AC-3]',async()=>{
+test('partial output with aborted or exhausted outcome cannot become completed [AC:bot-routine-lifecycle#AC-3]',async(t) =>{
  for(const outcome of [{kind:'aborted',reason:'abort'},{kind:'idle',reason:'max_turns'}]){
-  const {store,session,host}=fixture();const job=createCronJob(host,{sessionId:session.id,name:'partial',prompt:'read',intervalMs:60000});const runs=new RoutineRunStore(store);
+  const {store,session,host}=fixture(t);const job=createCronJob(host,{sessionId:session.id,name:'partial',prompt:'read',intervalMs:60000});const runs=new RoutineRunStore(store);
   host.runSession=async(id)=>{store.appendMessage(id,'assistant',[{type:'text',text:'partial work'}]);store.updateSession(id,{status:'idle',metadata:{...store.getSession(id).metadata,outcome}});return store.getSession(id)};
   const run=runs.enqueue(job,new Date().toISOString());await drainRoutineRuns(host);await new Promise(r=>setImmediate(r));
   assert.equal(runs.get(run.id).status,'failed');assert.equal(runs.get(run.id).result,'partial work');assert.match(runs.get(run.id).error,new RegExp(outcome.reason));
@@ -154,21 +171,21 @@ test('partial output with aborted or exhausted outcome cannot become completed [
  }
 });
 
-test('unconfirmed software writes retain partial output as unknown and block subsequent work [AC:bot-routine-lifecycle#AC-3]',async()=>{
- const {store,session,host}=fixture();const job=createCronJob(host,{sessionId:session.id,name:'effect',prompt:'write',intervalMs:60000});const runs=new RoutineRunStore(store);
+test('unconfirmed software writes retain partial output as unknown and block subsequent work [AC:bot-routine-lifecycle#AC-3]',async(t) =>{
+ const {store,session,host}=fixture(t);const job=createCronJob(host,{sessionId:session.id,name:'effect',prompt:'write',intervalMs:60000});const runs=new RoutineRunStore(store);
  host.hasUnconfirmedEffects=()=>true;const run=runs.enqueue(job,new Date().toISOString());await drainRoutineRuns(host);await new Promise(r=>setImmediate(r));
  assert.equal(runs.get(run.id).status,'unknown');assert.equal(runs.get(run.id).result,'finished report');assert.match(runs.get(run.id).error,/unconfirmed/);
  const next=runs.enqueue(job,new Date(Date.now()+1).toISOString());await drainRoutineRuns(host);assert.equal(runs.get(next.id).status,'queued');store.db.close();
 });
 
-test('real approve then scheduler resumes Routine before classifying its result [AC:bot-routine-lifecycle#AC-3]',async()=>{
+test('real approve then scheduler resumes Routine before classifying its result [AC:bot-routine-lifecycle#AC-3]',async(t) =>{
  const {RawAgentRuntime}=await import('../dist/runtime.js');const {existsSync}=await import('node:fs');
- const repoRoot=mkdtempSync(join(tmpdir(),'routine-approve-repo-'));const stateDir=mkdtempSync(join(tmpdir(),'routine-approve-state-'));const marker=join(repoRoot,'approved-once');
+ const owned=trackOwned(t);const repoRoot=createTempDir(t,'routine-approve-repo-');const stateDir=createTempDir(t,'routine-approve-state-');const marker=join(repoRoot,'approved-once');
  const adapter={name:'routine-approve-fixture',async summarizeMessages(){return 'summary'},async runTurn(input){
   const done=input.messages.some(m=>m.parts.some(p=>p.type==='tool_result'&&p.toolCallId==='routine_gate'&&p.ok));
   return done?{stopReason:'end',assistantParts:[{type:'text',text:'approved work completed'}]}:{stopReason:'tool_use',assistantParts:[{type:'tool_call',toolCallId:'routine_gate',name:'bash',input:{command:'touch approved-once'}}]};
  }};
- const runtime=new RawAgentRuntime({repoRoot,stateDir,modelAdapter:adapter});
+ const runtime=owned.runtime(new RawAgentRuntime({repoRoot,stateDir,modelAdapter:adapter}));
  try{
   const session=runtime.createChatSession({title:'routine owner',metadata:{permissionMode:'ask',userId:'alice'}});
   const job=runtime.createCronJob({sessionId:session.id,name:'approve',prompt:'write marker',onceAt:new Date().toISOString()});
@@ -186,16 +203,16 @@ test('real approve then scheduler resumes Routine before classifying its result 
  }finally{await runtime.destroy();}
 });
 
-test('cancelled work with a later unconfirmed write cannot bypass unknown verification [AC:bot-routine-lifecycle#AC-3]',async()=>{
- const {store,session,host}=fixture();const job=createCronJob(host,{sessionId:session.id,name:'cancel-effect',prompt:'write',intervalMs:60000});const runs=new RoutineRunStore(store);
+test('cancelled work with a later unconfirmed write cannot bypass unknown verification [AC:bot-routine-lifecycle#AC-3]',async(t) =>{
+ const {store,session,host}=fixture(t);const job=createCronJob(host,{sessionId:session.id,name:'cancel-effect',prompt:'write',intervalMs:60000});const runs=new RoutineRunStore(store);
  let resolve;const gate=new Promise(r=>{resolve=r});let unresolved=false;host.hasUnconfirmedEffects=()=>unresolved;
  host.runSession=async(id)=>{await gate;store.appendMessage(id,'assistant',[{type:'text',text:'partial cancelled output'}]);return store.getSession(id)};
  const run=runs.enqueue(job,new Date().toISOString());await drainRoutineRuns(host);await cancelRoutineRun(host,run.id);assert.equal(runs.get(run.id).status,'cancelled');
  unresolved=true;resolve();await new Promise(r=>setImmediate(r));assert.equal(runs.get(run.id).status,'unknown');assert.throws(()=>retryRoutineRun(host,run.id),/confirmUnknown/);store.db.close();
 });
 
-test('old unknown and active work remain visible while terminal history pages with a stable cursor [AC:bot-routine-lifecycle#AC-3]',()=>{
- const {store,session,host}=fixture();const job=createCronJob(host,{sessionId:session.id,name:'paged',prompt:'read',intervalMs:60000});const runs=new RoutineRunStore(store);
+test('old unknown and active work remain visible while terminal history pages with a stable cursor [AC:bot-routine-lifecycle#AC-3]',(t) =>{
+ const {store,session,host}=fixture(t);const job=createCronJob(host,{sessionId:session.id,name:'paged',prompt:'read',intervalMs:60000});const runs=new RoutineRunStore(store);
  const oldest=runs.enqueue(job,new Date().toISOString());runs.update(oldest.id,{status:'unknown',notificationSent:true});
  for(let i=1;i<=501;i++){const run=runs.enqueue(job,new Date(Date.now()+i).toISOString());runs.update(run.id,{status:'completed',result:`history ${i}`,notificationSent:true});}
  const first=runs.page(job.id,{limit:100});assert.ok(first.runs.some(r=>r.id===oldest.id));assert.ok(first.nextCursor);
@@ -205,9 +222,9 @@ test('old unknown and active work remain visible while terminal history pages wi
  assert.ok(runs.list(job.id).some(r=>r.id===oldest.id));store.db.close();
 });
 
-test('shared capacity preserves cron checkpoint and rejected event retry does not consume dedupe [AC:bot-routine-lifecycle#AC-1] [AC:bot-routine-lifecycle#AC-3]',async()=>{
+test('shared capacity preserves cron checkpoint and rejected event retry does not consume dedupe [AC:bot-routine-lifecycle#AC-1] [AC:bot-routine-lifecycle#AC-3]',async(t) =>{
  const {updateBotWorkSettings,botQueueUsage}=await import('../dist/bots/bot-work.js');const {acceptEventRoutine}=await import('../dist/cron/event-routine.js');const {createHmac}=await import('node:crypto');
- const {store,session,host}=fixture();updateBotWorkSettings(store,{perBot:1,perPrincipal:1});
+ const {store,session,host}=fixture(t);updateBotWorkSettings(store,{perBot:1,perPrincipal:1});
  const job=createCronJob(host,{sessionId:session.id,name:'full',prompt:'read',intervalMs:60000});const runs=new RoutineRunStore(store);const blocker=runs.enqueue(job,new Date(Date.now()-1000).toISOString());
  const due=host.cronStore.update(job.id,{nextRunAt:new Date(Date.now()-500).toISOString()});const checkpoint=due.nextRunAt;
  assert.equal(materializeRoutineOccurrences(host,host.cronStore,due).length,0);assert.equal(host.cronStore.get(job.id).nextRunAt,checkpoint);assert.match(host.cronStore.get(job.id).metadata.queueBlockedReason,/capacity/i);assert.equal(runs.get(blocker.id).status,'queued');
@@ -226,11 +243,11 @@ test('shared capacity preserves cron checkpoint and rejected event retry does no
  store.db.close();
 });
 
-test('HTTP run DTOs omit internal event bodies while reopened prechecks still use the durable payload [AC:bot-routine-lifecycle#AC-3] [AC:bot-routine-lifecycle#AC-5]',async()=>{
+test('HTTP run DTOs omit internal event bodies while reopened prechecks still use the durable payload [AC:bot-routine-lifecycle#AC-3] [AC:bot-routine-lifecycle#AC-5]',async(t) =>{
  const {RawAgentRuntime}=await import('../dist/runtime.js');const {cronRoutes}=await import('../../../apps/daemon/dist/routes/cron.js');
- const repoRoot=mkdtempSync(join(tmpdir(),'routine-dto-repo-')),stateDir=mkdtempSync(join(tmpdir(),'routine-dto-state-'));
+ const owned=trackOwned(t);const repoRoot=createTempDir(t,'routine-dto-repo-'),stateDir=createTempDir(t,'routine-dto-state-');
  let modelCalls=0;const options={repoRoot,stateDir,modelAdapter:{name:'dto-fixture',async summarizeMessages(){return 'summary'},async runTurn(){modelCalls++;return {stopReason:'end',assistantParts:[{type:'text',text:'unexpected model call'}]}}}};
- let runtime=new RawAgentRuntime(options);
+ let runtime=owned.runtime(new RawAgentRuntime(options));
  async function request(method,pattern,id,body={}){const route=cronRoutes(runtime).find(r=>r.method===method&&r.pattern===pattern);assert.ok(route);let payload,status;const response={statusCode:200,setHeader(){},end(text){status=this.statusCode;payload=JSON.parse(text)}};await route.handler({request:{headers:{}},response,url:new URL('http://fixture/api/cron'),parts:[],params:{id},requireParam:()=>id,readBody:async()=>body,auth:{isolate:false,labProxy:false,user:null}});assert.equal(status,200);return payload;}
  try{
   const parent=runtime.createChatSession({title:'private',metadata:{userId:'alice'}});
@@ -238,42 +255,42 @@ test('HTTP run DTOs omit internal event bodies while reopened prechecks still us
   let ledger=new RoutineRunStore(runtime.store);const raw=JSON.stringify({body:'x'.repeat(13000)+'private-event-tail'});const first=ledger.enqueue(job,new Date().toISOString(),{eventBody:raw});
   for(const payload of [await request('GET','/api/cron/jobs/:id/runs',job.id),await request('GET','/api/cron/runs/:id',first.id),await request('POST','/api/cron/runs/:id/cancel',first.id),await request('POST','/api/cron/runs/:id/retry',first.id)]){const exposed=payload.run??payload.runs[0];assert.equal(Object.hasOwn(exposed,'eventBody'),false);assert.equal(JSON.stringify(payload).includes('x'.repeat(13000)),false);}
   assert.equal(ledger.get(first.id).eventBody,raw);assert.equal(ledger.get(first.id).status,'skipped');
-  const pending=ledger.enqueue(job,new Date(Date.now()+1).toISOString(),{eventBody:raw});await runtime.destroy();runtime=new RawAgentRuntime(options);ledger=new RoutineRunStore(runtime.store);assert.equal(ledger.get(pending.id).eventBody,raw);await runtime.runScheduler();
+  const pending=ledger.enqueue(job,new Date(Date.now()+1).toISOString(),{eventBody:raw});await runtime.destroy();runtime=owned.runtime(new RawAgentRuntime(options));ledger=new RoutineRunStore(runtime.store);assert.equal(ledger.get(pending.id).eventBody,raw);await runtime.runScheduler();
   assert.equal(ledger.get(pending.id).status,'skipped');assert.equal(modelCalls,0);assert.equal(Object.hasOwn((await request('GET','/api/cron/runs/:id',pending.id)).run,'eventBody'),false);
  }finally{await runtime.destroy();}
 });
 
-test('deleted working approval context remains unknown and never resumes automatically [AC:bot-routine-lifecycle#AC-3]',async()=>{
- const {store,session,host}=fixture();let calls=0;
+test('deleted working approval context remains unknown and never resumes automatically [AC:bot-routine-lifecycle#AC-3]',async(t) =>{
+ const {store,session,host}=fixture(t);let calls=0;
  host.runSession=async(id)=>{calls++;store.createApproval({sessionId:id,toolName:'bash',reason:'gated',args:{command:'true'}});store.updateSession(id,{status:'waiting_approval'});return store.getSession(id)};
  const job=createCronJob(host,{sessionId:session.id,name:'missing context',prompt:'write',intervalMs:60000});const runs=new RoutineRunStore(store);const run=runs.enqueue(job,new Date().toISOString());
  await drainRoutineRuns(host);await new Promise(r=>setImmediate(r));const waiting=runs.get(run.id);assert.equal(waiting.status,'waiting_approval');
  assert.equal(store.deleteSession(waiting.sessionId),true);await drainRoutineRuns(host);assert.equal(runs.get(run.id).status,'unknown');assert.match(runs.get(run.id).error,/context disappeared/);assert.throws(()=>retryRoutineRun(host,run.id),/confirmUnknown/);await drainRoutineRuns(host);assert.equal(calls,1);store.db.close();
 });
 
-test('both synchronous and asynchronous executor failures retain a failed occurrence [AC:bot-routine-lifecycle#AC-3]',async()=>{
+test('both synchronous and asynchronous executor failures retain a failed occurrence [AC:bot-routine-lifecycle#AC-3]',async(t) =>{
  for(const asynchronous of [false,true]){
-  const {store,session,host}=fixture();host.runSession=()=>{if(asynchronous)return Promise.reject(new Error('executor rejected'));throw new Error('executor threw')};
+  const {store,session,host}=fixture(t);host.runSession=()=>{if(asynchronous)return Promise.reject(new Error('executor rejected'));throw new Error('executor threw')};
   const job=createCronJob(host,{sessionId:session.id,name:'throw',prompt:'read',intervalMs:60000});const runs=new RoutineRunStore(store);const run=runs.enqueue(job,new Date().toISOString());await drainRoutineRuns(host);await new Promise(r=>setImmediate(r));assert.equal(runs.get(run.id).status,'failed');assert.match(runs.get(run.id).error,asynchronous?/rejected/:/threw/);assert.ok(store.listMessages(session.id).some(m=>JSON.stringify(m).includes(run.id)));store.db.close();
  }
 });
 
-test('cancelling a recovered unknown occurrence preserves effect verification before retry [AC:bot-routine-lifecycle#AC-3]',async()=>{
- const {store,session,host}=fixture();const job=createCronJob(host,{sessionId:session.id,name:'interrupted effect',prompt:'write',intervalMs:60000});const runs=new RoutineRunStore(store);const run=runs.enqueue(job,new Date().toISOString());const working=store.createSession({title:'interrupted',mode:'chat',agentId:'general',metadata:{userId:'alice'}});store.updateSession(working.id,{status:'running'});runs.update(run.id,{status:'running',sessionId:working.id,startedAt:new Date().toISOString()});const path=store.dbPath;store.db.close();
- const reopened=new SqliteStateStore(path);let calls=0;const restored={...host,store:reopened,runSession:async()=>{calls++;}};const ledger=new RoutineRunStore(reopened);await drainRoutineRuns(restored);assert.equal(ledger.get(run.id).status,'unknown');assert.throws(()=>retryRoutineRun(restored,run.id),/confirmUnknown/);
+test('cancelling a recovered unknown occurrence preserves effect verification before retry [AC:bot-routine-lifecycle#AC-3]',async(t) =>{
+ const {store,session,host,owned}=fixture(t);const job=createCronJob(host,{sessionId:session.id,name:'interrupted effect',prompt:'write',intervalMs:60000});const runs=new RoutineRunStore(store);const run=runs.enqueue(job,new Date().toISOString());const working=store.createSession({title:'interrupted',mode:'chat',agentId:'general',metadata:{userId:'alice'}});store.updateSession(working.id,{status:'running'});runs.update(run.id,{status:'running',sessionId:working.id,startedAt:new Date().toISOString()});const path=store.dbPath;store.db.close();
+ const reopened=owned.db(new SqliteStateStore(path));let calls=0;const restored={...host,store:reopened,runSession:async()=>{calls++;}};const ledger=new RoutineRunStore(reopened);await drainRoutineRuns(restored);assert.equal(ledger.get(run.id).status,'unknown');assert.throws(()=>retryRoutineRun(restored,run.id),/confirmUnknown/);
  const cancelled=await cancelRoutineRun(restored,run.id);assert.equal(cancelled.status,'cancelled');assert.throws(()=>retryRoutineRun(restored,run.id),/confirmUnknown/);assert.equal(ledger.get(run.id).status,'cancelled');assert.equal(calls,0);const queued=retryRoutineRun(restored,run.id,{confirmUnknown:true});assert.equal(queued.status,'queued');assert.equal(queued.attempt,2);assert.equal(queued.requiresEffectVerification,false);reopened.db.close();
 });
 
-test('deadline stops admission and deletes only after in-flight completion [AC:bot-routine-lifecycle#AC-6]',async()=>{
- const {store,session,host}=fixture();let resolve;host.runSession=async id=>{await new Promise(r=>{resolve=r});store.appendMessage(id,'assistant',[{type:'text',text:'done'}]);};
+test('deadline stops admission and deletes only after in-flight completion [AC:bot-routine-lifecycle#AC-6]',async(t) =>{
+ const {store,session,host}=fixture(t);let resolve;host.runSession=async id=>{await new Promise(r=>{resolve=r});store.appendMessage(id,'assistant',[{type:'text',text:'done'}]);};
  const job=createCronJob(host,{sessionId:session.id,name:'expiry',prompt:'check',intervalMs:60000,expiresAt:new Date(Date.now()+3600000).toISOString()});
  const runs=new RoutineRunStore(store);const run=runs.enqueue(job,new Date().toISOString());await drainRoutineRuns(host);
  const expired=host.cronStore.update(job.id,{expiresAt:new Date(Date.now()-1).toISOString(),nextRunAt:new Date(Date.now()-60000).toISOString()});
  assert.deepEqual(materializeRoutineOccurrences(host,host.cronStore,expired),[]);await tickCronJobs(host);assert.ok(host.cronStore.get(job.id));assert.equal(runs.list(job.id).length,1);
  resolve();await new Promise(r=>setImmediate(r));await tickCronJobs(host);assert.equal(host.cronStore.get(job.id),undefined);assert.equal(runs.get(run.id).status,'completed');store.db.close();
 });
-test('expired routine retains unknown work until confirmed retry completes [AC:bot-routine-lifecycle#AC-6]',async()=>{
- const {store,session,host}=fixture();
+test('expired routine retains unknown work until confirmed retry completes [AC:bot-routine-lifecycle#AC-6]',async(t) =>{
+ const {store,session,host}=fixture(t);
  try{
   const job=createCronJob(host,{sessionId:session.id,name:'expired unknown',prompt:'check',intervalMs:60000,expiresAt:new Date(Date.now()+3600000).toISOString()});
   const runs=new RoutineRunStore(store);const run=runs.enqueue(job,new Date().toISOString());
@@ -289,9 +306,9 @@ test('expired routine retains unknown work until confirmed retry completes [AC:b
   assert.equal(runs.get(run.id).status,'completed');assert.equal(host.cronStore.get(job.id),undefined);assert.equal(runs.list(job.id).length,1);
  }finally{store.db.close();}
 });
-test('model silence suppresses main-chat notification [AC:bot-routine-lifecycle#AC-7]',async()=>{
+test('model silence suppresses main-chat notification [AC:bot-routine-lifecycle#AC-7]',async(t) =>{
  for(const text of ['[NO_UPDATE]','  [NO_UPDATE] no changes  ','ordinary report']){
- const {store,session,host}=fixture();host.runSession=async id=>{store.appendMessage(id,'assistant',[{type:'text',text}]);};
+ const {store,session,host}=fixture(t);host.runSession=async id=>{store.appendMessage(id,'assistant',[{type:'text',text}]);};
  const job=createCronJob(host,{sessionId:session.id,name:'silent',prompt:'check',intervalMs:60000});const runs=new RoutineRunStore(store);const run=runs.enqueue(job,new Date().toISOString());
  await drainRoutineRuns(host);await new Promise(r=>setImmediate(r));await drainRoutineRuns(host);
  const silent=text.trim().startsWith('[NO_UPDATE]');assert.equal(runs.get(run.id).status,silent?'silent':'completed');assert.equal(store.listMessages(session.id).length,silent?0:1);
@@ -299,29 +316,29 @@ test('model silence suppresses main-chat notification [AC:bot-routine-lifecycle#
  }
 });
 
-test('a sentence before [NO_UPDATE] stays out of the main chat [AC:routine-quiet-chat#AC-1]',async()=>{
+test('a sentence before [NO_UPDATE] stays out of the main chat [AC:routine-quiet-chat#AC-1]',async(t) =>{
  for(const text of ['定时任务醒了。我只核对 omp 这两分钟有没有新结论。\n[NO_UPDATE]','定时任务醒了。我只核对 omp 这两分钟有没有新结论。 [NO_UPDATE]']){
-  const {store,session,host}=fixture();host.runSession=async id=>{store.appendMessage(id,'assistant',[{type:'text',text}]);};
+  const {store,session,host}=fixture(t);host.runSession=async id=>{store.appendMessage(id,'assistant',[{type:'text',text}]);};
   const job=createCronJob(host,{sessionId:session.id,name:'盯流式重复修复',prompt:'check',intervalMs:60000});const runs=new RoutineRunStore(store);const run=runs.enqueue(job,new Date().toISOString());
   await drainRoutineRuns(host);await new Promise(r=>setImmediate(r));await drainRoutineRuns(host);
   assert.equal(runs.get(run.id).status,'silent');assert.equal(store.listMessages(session.id).some(m=>JSON.stringify(m).includes('[routine:')),false);store.db.close();
  }
  const report='流式重复已经停了。说明里出现过 [NO_UPDATE] 这个词，但这次有结论。';
- const {store,session,host}=fixture();host.runSession=async id=>{store.appendMessage(id,'assistant',[{type:'text',text:report}]);};
+ const {store,session,host}=fixture(t);host.runSession=async id=>{store.appendMessage(id,'assistant',[{type:'text',text:report}]);};
  const job=createCronJob(host,{sessionId:session.id,name:'盯流式重复修复',prompt:'check',intervalMs:60000});const runs=new RoutineRunStore(store);const run=runs.enqueue(job,new Date().toISOString());
  await drainRoutineRuns(host);await new Promise(r=>setImmediate(r));await drainRoutineRuns(host);
  assert.equal(runs.get(run.id).status,'completed');assert.equal(store.listMessages(session.id).some(m=>JSON.stringify(m).includes('这次有结论')),true);store.db.close();
 });
 
-test('expired disabled cron is removed on restart without catching up [AC:bot-routine-lifecycle#AC-6]',async()=>{
- const {store,session,host}=fixture();const job=createCronJob(host,{sessionId:session.id,name:'expired',prompt:'check',cron:'* * * * *',expiresAt:new Date(Date.now()+3600000).toISOString(),missedPolicy:'catch_up'});
+test('expired disabled cron is removed on restart without catching up [AC:bot-routine-lifecycle#AC-6]',async(t) =>{
+ const {store,session,host}=fixture(t);const job=createCronJob(host,{sessionId:session.id,name:'expired',prompt:'check',cron:'* * * * *',expiresAt:new Date(Date.now()+3600000).toISOString(),missedPolicy:'catch_up'});
  host.cronStore.update(job.id,{enabled:false,expiresAt:new Date(Date.now()-1).toISOString(),nextRunAt:new Date(Date.now()-600000).toISOString()});host.cronStore=undefined;
  await tickCronJobs(host);assert.equal(host.cronStore.get(job.id),undefined);assert.equal(new RoutineRunStore(store).list(job.id).length,0);store.db.close();
 });
 
-test('dialog run_now queues serial work through approval and runs queries enforce ownership [AC:bot-routine-lifecycle#AC-10]',async()=>{
+test('dialog run_now queues serial work through approval and runs queries enforce ownership [AC:bot-routine-lifecycle#AC-10]',async(t) =>{
  const {createCronTools}=await import('../dist/cron/cron-store.js');
- const {store,session,host}=fixture();let enabled=true;
+ const {store,session,host}=fixture(t);let enabled=true;
  host.runSession=async id=>{store.updateSession(id,{status:'waiting_approval'});return store.getSession(id)};
  const job=createCronJob(host,{sessionId:session.id,name:'manual',prompt:'read',intervalMs:60000});
  const tools=createCronTools(()=>host.cronStore,{store,isEnabled:()=>enabled,runtimeHost:host});
@@ -346,8 +363,8 @@ test('dialog run_now queues serial work through approval and runs queries enforc
  store.db.close();
 });
 
-test('routine working sessions default to unlimited execution steps [AC:unlimited-execution-steps#AC-1]', async () => {
- const {store,session,host}=fixture();
+test('routine working sessions default to unlimited execution steps [AC:unlimited-execution-steps#AC-1]', async (t) => {
+ const {store,session,host}=fixture(t);
  try {
   const job=createCronJob(host,{sessionId:session.id,name:'unlimited',prompt:'work',intervalMs:60000});
   const runs=new RoutineRunStore(store),run=runs.enqueue(job,new Date().toISOString());
@@ -356,9 +373,9 @@ test('routine working sessions default to unlimited execution steps [AC:unlimite
  } finally {store.db.close();}
 });
 
-test('dialog create confirms matching active schedule on retry [AC:bot-routine-create-receipt#AC-2]', async () => {
+test('dialog create confirms matching active schedule on retry [AC:bot-routine-create-receipt#AC-2]', async (t) => {
   const {CronJobStore, createCronTools} = await import('../dist/cron/cron-store.js');
-  const jobs = new CronJobStore(mkdtempSync(join(tmpdir(), 'routine-receipt-')));
+  const jobs = new CronJobStore(createTempDir(t, 'routine-receipt-'));
   const create = createCronTools(() => jobs).find(tool => tool.name === 'cron_create');
   const context = {session: {id: 'chat', metadata: {}}, agent: {id: 'bot'}};
   const args = {name: 'review', prompt: 'review today', every_ms: 60000};

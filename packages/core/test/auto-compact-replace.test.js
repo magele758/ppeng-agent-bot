@@ -3,9 +3,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { RawAgentRuntime } from '../dist/runtime.js';
 import {
   SurfaceInvariantError,
@@ -30,18 +28,21 @@ class ScriptedAdapter {
   }
 }
 
-function runtimeWithAdapter(adapter) {
-  const repoRoot = mkdtempSync(join(tmpdir(), 'raw-agent-repo-'));
-  const stateDir = mkdtempSync(join(tmpdir(), 'raw-agent-state-'));
-  return new RawAgentRuntime({ repoRoot, stateDir, modelAdapter: adapter });
+function runtimeWithAdapter(t, adapter) {
+  let runtime;
+  t.after(() => runtime.destroy());
+  const repoRoot = createTempDir(t, 'raw-agent-repo-');
+  const stateDir = createTempDir(t, 'raw-agent-state-');
+  runtime = new RawAgentRuntime({ repoRoot, stateDir, modelAdapter: adapter });
+  return runtime;
 }
 
-test('compact replace: WAL count does not drop, fold tokens do', async () => {
+test('compact replace: WAL count does not drop, fold tokens do', async (t) => {
   const adapter = new ScriptedAdapter(() => ({
     stopReason: 'end',
     assistantParts: [{ type: 'text', text: 'ok' }]
   }));
-  const runtime = runtimeWithAdapter(adapter);
+  const runtime = runtimeWithAdapter(t, adapter);
   const session = runtime.createChatSession({ title: 'c', message: 'hello' });
   for (let i = 0; i < 8; i++) {
     runtime.store.appendMessage(session.id, 'user', [{ type: 'text', text: `u${i} ${'x'.repeat(200)}` }]);
@@ -70,12 +71,12 @@ test('compact replace: WAL count does not drop, fold tokens do', async () => {
   assert.ok(folded.some((m) => m.parts.some((p) => p.type === 'text' && p.text === 'SUM')));
 });
 
-test('open tool wave: compact throws in strict mode and no-ops otherwise', async () => {
+test('open tool wave: compact throws in strict mode and no-ops otherwise', async (t) => {
   const adapter = new ScriptedAdapter(() => ({
     stopReason: 'end',
     assistantParts: [{ type: 'text', text: 'ok' }]
   }));
-  const runtime = runtimeWithAdapter(adapter);
+  const runtime = runtimeWithAdapter(t, adapter);
   const session = runtime.createChatSession({ title: 'open', message: 'run' });
   runtime.store.appendMessage(session.id, 'assistant', [
     { type: 'tool_call', toolCallId: 'c1', name: 'bash', input: { command: 'ls' } }
@@ -107,7 +108,7 @@ test('open tool wave: compact throws in strict mode and no-ops otherwise', async
   );
 });
 
-test('overflow 413: first mock fails, compact, second succeeds', async () => {
+test('overflow 413: first mock fails, compact, second succeeds', async (t) => {
   let calls = 0;
   const adapter = new ScriptedAdapter(() => {
     calls += 1;
@@ -116,7 +117,7 @@ test('overflow 413: first mock fails, compact, second succeeds', async () => {
     }
     return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'recovered' }] };
   });
-  const runtime = runtimeWithAdapter(adapter);
+  const runtime = runtimeWithAdapter(t, adapter);
   const session = runtime.createChatSession({ title: 'ovf', message: `pad ${'z'.repeat(800)}` });
   for (let i = 0; i < 6; i++) {
     runtime.store.appendMessage(session.id, 'user', [{ type: 'text', text: `u${i} ${'x'.repeat(120)}` }]);

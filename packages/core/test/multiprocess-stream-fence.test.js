@@ -1,12 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync} from 'node:fs';
+
 import {join} from 'node:path';
-import {tmpdir} from 'node:os';
+
 import {RawAgentRuntime} from '../dist/exports/public.js';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 const result={stopReason:'end',assistantParts:[{type:'text',text:'valid answer'}]};
-test('aborting a contender before writer admission preserves the live owner [AC:session-multiprocess-state-consistency#AC-1]', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'abort-contender-'));
+test('aborting a contender before writer admission preserves the live owner [AC:session-multiprocess-state-consistency#AC-1]', async (t) => {
+  let contender;
+  t.after(async () => { try { await contender?.destroy(); } catch { /* already destroyed */ } });
+  let owner;
+  t.after(async () => { try { await owner?.destroy(); } catch { /* already destroyed */ } });
+  const dir = createTempDir(t, 'abort-contender-');
   let entered, release;
   const ready = new Promise(resolve => { entered = resolve; });
   const gate = new Promise(resolve => { release = resolve; });
@@ -14,7 +19,7 @@ test('aborting a contender before writer admission preserves the live owner [AC:
     name: 'abort-contender', summarizeMessages: async () => '',
     runTurn: async () => { entered(); await gate; return result; }
   } };
-  const owner = new RawAgentRuntime(options), contender = new RawAgentRuntime(options);
+  owner = new RawAgentRuntime(options), contender = new RawAgentRuntime(options);
   let running;
   try {
     const session = owner.createChatSession({ message: 'hold owner' });
@@ -36,13 +41,17 @@ test('aborting a contender before writer admission preserves the live owner [AC:
     await contender.destroy(); await owner.destroy();
   }
 });
-test('revoked model cannot publish late stream content into the session [AC:session-multiprocess-state-consistency#AC-2]',async()=>{
-  const dir=mkdtempSync(join(tmpdir(),'stream-fence-'));let oldEntered,oldRelease,nextEntered,nextRelease;
+test('revoked model cannot publish late stream content into the session [AC:session-multiprocess-state-consistency#AC-2]',async(t) =>{
+  let second;
+  t.after(async () => { try { await second?.destroy(); } catch { /* already destroyed */ } });
+  let first;
+  t.after(async () => { try { await first?.destroy(); } catch { /* already destroyed */ } });
+  const dir=createTempDir(t, 'stream-fence-');let oldEntered,oldRelease,nextEntered,nextRelease;
   const entered=new Promise(r=>oldEntered=r), gate=new Promise(r=>oldRelease=r);
   const next=new Promise(r=>nextEntered=r),nextGate=new Promise(r=>nextRelease=r);
   const make=runTurn=>new RawAgentRuntime({repoRoot:join(dir,'repo'),stateDir:join(dir,'state'),modelAdapter:{name:'controlled',summarizeMessages:async()=>'',completeText:async()=>'{"met":true}',runTurn,runTurnStream:runTurn}});
-  const first=make(async(_input,stream)=>{oldEntered();await gate;stream?.({type:'text_delta',text:'late-old'});return result;});
-  const second=make(async()=>{nextEntered();await nextGate;return result;});
+  first=make(async(_input,stream)=>{oldEntered();await gate;stream?.({type:'text_delta',text:'late-old'});return result;});
+  second=make(async()=>{nextEntered();await nextGate;return result;});
   let a,b;const direct=[],follow=[];
   try{
     const session=first.createChatSession({message:'work'});first.subscribeModelStream(session.id,c=>follow.push(c));

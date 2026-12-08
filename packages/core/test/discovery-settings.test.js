@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SqliteStateStore } from '../dist/storage.js';
 import { CapabilityRegistry } from '../dist/discovery/index.js';
 import { createToolSearchTools } from '../dist/tools/tool-search.js';
@@ -32,20 +31,17 @@ async function runToolSearch(store, env) {
   return search.execute({ sessionId: 's' }, { query: 'nothing-matches' });
 }
 
-async function withStore(fn) {
-  const dir = mkdtempSync(join(tmpdir(), 'discovery-settings-'));
+async function withStore(t, fn) {
+  const dir = createTempDir(t, 'discovery-settings-');
   const store = new SqliteStateStore(join(dir, 'state.db'));
-  try {
-    await fn(store);
-  } finally {
-    store.db.close();
-    rmSync(dir, { recursive: true, force: true });
-  }
+  t.after(() => store.db.close());
+  await fn(store);
 }
 
-test('discovery settings: UI persistence wins over env', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'discovery-settings-'));
+test('discovery settings: UI persistence wins over env', (t) => {
+  const dir = createTempDir(t, 'discovery-settings-');
   const store = new SqliteStateStore(join(dir, 'state.db'));
+  t.after(() => store.db.close());
 
   assert.equal(hasPersistedDiscoverySettings(store), false);
   // No UI row and no env → on. Explicit 0/false/no/off stays off. Saved value wins after that.
@@ -78,13 +74,10 @@ test('discovery settings: UI persistence wins over env', () => {
   const s = readDiscoverySettings(store);
   assert.equal(s.enabled, false);
   assert.equal(s.tailscaleEnabled, true);
-
-  store.db.close();
-  rmSync(dir, { recursive: true, force: true });
 });
 
-test('未保存且未设置 RAW_AGENT_DISCOVERY 时 tool_search 不会因未开启被拒绝 [AC:discovery-default-on#AC-1]', async () => {
-  await withStore(async (store) => {
+test('未保存且未设置 RAW_AGENT_DISCOVERY 时 tool_search 不会因未开启被拒绝 [AC:discovery-default-on#AC-1]', async (t) => {
+  await withStore(t, async (store) => {
     assert.equal(hasPersistedDiscoverySettings(store), false);
     assert.equal(resolveDiscoveryEnabled(store, {}), true);
     const res = await runToolSearch(store, {});
@@ -95,8 +88,8 @@ test('未保存且未设置 RAW_AGENT_DISCOVERY 时 tool_search 不会因未开�
   });
 });
 
-test('已保存关闭后外部发现拒绝而本地搜索独立 [AC:discovery-default-on#AC-2]', async () => {
-  await withStore(async (store) => {
+test('已保存关闭后外部发现拒绝而本地搜索独立 [AC:discovery-default-on#AC-2]', async (t) => {
+  await withStore(t, async (store) => {
     writeDiscoverySettings(store, { enabled: false });
     const env = { RAW_AGENT_DISCOVERY: '1' };
     assert.equal(resolveDiscoveryEnabled(store, env), false);
@@ -109,8 +102,8 @@ test('已保存关闭后外部发现拒绝而本地搜索独立 [AC:discovery-de
   });
 });
 
-test('已保存开启后即使环境为关 tool_search 也不会因未开启失败 [AC:discovery-default-on#AC-3]', async () => {
-  await withStore(async (store) => {
+test('已保存开启后即使环境为关 tool_search 也不会因未开启失败 [AC:discovery-default-on#AC-3]', async (t) => {
+  await withStore(t, async (store) => {
     writeDiscoverySettings(store, { enabled: true });
     const env = { RAW_AGENT_DISCOVERY: '0' };
     assert.equal(resolveDiscoveryEnabled(store, env), true);
@@ -120,8 +113,8 @@ test('已保存开启后即使环境为关 tool_search 也不会因未开启失�
   });
 });
 
-test('安装关闭外部发现不阻止本地搜索 [AC:discovery-default-on#AC-4]', async () => {
-  await withStore(async (store) => {
+test('安装关闭外部发现不阻止本地搜索 [AC:discovery-default-on#AC-4]', async (t) => {
+  await withStore(t, async (store) => {
     assert.equal(hasPersistedDiscoverySettings(store), false);
     const env = { RAW_AGENT_DISCOVERY: '0' };
     assert.equal(resolveDiscoveryEnabled(store, env), false);

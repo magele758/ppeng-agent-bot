@@ -13,6 +13,7 @@ import { spawnSync } from 'node:child_process';
 import { discoverTests } from './test-partition.mjs';
 import { shellQuote } from './flaky-retry-lib.mjs';
 import { sanitizeScriptEnv } from '../spawn-utils.mjs';
+import { attachIsolatedTmp } from './test-tmpdir.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -63,69 +64,76 @@ function main() {
   if (!command) throw new Error(`package.json has no script "${args.script}"`);
   const { flags } = splitNodeTestCommand(command);
 
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'retry-failed-tests-'));
-  const failuresFile = path.join(tmp, 'failures.jsonl');
-  if (args.junit) fs.mkdirSync(path.dirname(args.junit), { recursive: true });
-  const junitFlags = (file) => (file ? ['--test-reporter=junit', `--test-reporter-destination=${file}`] : []);
-  const shellCommand = buildShellCommand(command, {
-    nodeBin: process.execPath,
-    extraFlags: [
-      '--test-reporter=spec',
-      '--test-reporter-destination=stdout',
-      `--test-reporter=${REPORTER}`,
-      `--test-reporter-destination=${failuresFile}`,
-      ...junitFlags(args.junit)
-    ]
-  });
+  const tmp = fs.mkdtempSync(path.join(isolatedTmp || os.tmpdir(), 'retry-failed-tests-'));
+  try {
+    const failuresFile = path.join(tmp, 'failures.jsonl');
+    if (args.junit) fs.mkdirSync(path.dirname(args.junit), { recursive: true });
+    const junitFlags = (file) => (file ? ['--test-reporter=junit', `--test-reporter-destination=${file}`] : []);
+    const shellCommand = buildShellCommand(command, {
+      nodeBin: process.execPath,
+      extraFlags: [
+        '--test-reporter=spec',
+        '--test-reporter-destination=stdout',
+        `--test-reporter=${REPORTER}`,
+        `--test-reporter-destination=${failuresFile}`,
+        ...junitFlags(args.junit)
+      ]
+    });
 
-  console.log(`[retry-failed-tests] pnpm run ${args.script} (first pass)`);
-  const first = spawnSync('sh', ['-c', shellCommand], { cwd: root, stdio: 'inherit', env: sanitizeScriptEnv() });
-  const firstExitCode = first.status ?? 1;
-  const failures = fs.existsSync(failuresFile) ? parseFailureLines(fs.readFileSync(failuresFile, 'utf8')) : [];
-  const { files, unattributed } = groupFailuresByFile(failures, root);
-  const plan = retryPlan({ exitCode: firstExitCode, files, unattributed, maxRetryFiles: args.maxRetryFiles });
+    console.log(`[retry-failed-tests] pnpm run ${args.script} (first pass)`);
+    const first = spawnSync('sh', ['-c', shellCommand], { cwd: root, stdio: 'inherit', env: isolatedEnv });
+    const firstExitCode = first.status ?? 1;
+    const failures = fs.existsSync(failuresFile) ? parseFailureLines(fs.readFileSync(failuresFile, 'utf8')) : [];
+    const { files, unattributed } = groupFailuresByFile(failures, root);
+    const plan = retryPlan({ exitCode: firstExitCode, files, unattributed, maxRetryFiles: args.maxRetryFiles });
 
-  let flaky = [];
-  let failed = plan.pass ? [] : files;
-  if (plan.retry) {
-    const retryExitCodes = {};
-    for (const [i, group] of files.entries()) {
-      console.log(`\n[retry-failed-tests] retrying in isolation: ${group.file}`);
-      // The acceptance gate reads `<name>.retry-N.xml` as another run of `<name>.xml`.
-      const retryJunit = args.junit ? args.junit.replace(/(\.xml)?$/, `.retry-${i + 1}.xml`) : null;
-      const retryFlags = [
-        ...flags,
-        ...(retryJunit ? ['--test-reporter=spec', '--test-reporter-destination=stdout', ...junitFlags(retryJunit)] : [])
-      ];
-      const r = spawnSync(process.execPath, buildRetryArgs(retryFlags, group.file), { cwd: root, stdio: 'inherit', env: sanitizeScriptEnv() });
-      retryExitCodes[group.file] = r.status ?? 1;
+    let flaky = [];
+    let failed = plan.pass ? [] : files;
+    if (plan.retry) {
+      const retryExitCodes = {};
+      for (const [i, group] of files.entries()) {
+        console.log(`\n[retry-failed-tests] retrying in isolation: ${group.file}`);
+        // The acceptance gate reads `<name>.retry-N.xml` as another run of `<name>.xml`.
+        const retryJunit = args.junit ? args.junit.replace(/(\.xml)?$/, `.retry-${i + 1}.xml`) : null;
+        const retryFlags = [
+          ...flags,
+          ...(retryJunit ? ['--test-reporter=spec', '--test-reporter-destination=stdout', ...junitFlags(retryJunit)] : [])
+        ];
+        const r = spawnSync(process.execPath, buildRetryArgs(retryFlags, group.file), { cwd: root, stdio: 'inherit', env: isolatedEnv });
+        retryExitCodes[group.file] = r.status ?? 1;
+      }
+      ({ flaky, failed } = classifyRetry(files, retryExitCodes));
+    } else if (!plan.pass) {
+      console.log(`\n::error title=${args.script} failed::${plan.reason}; not retried`);
     }
-    ({ flaky, failed } = classifyRetry(files, retryExitCodes));
-  } else if (!plan.pass) {
-    console.log(`\n::error title=${args.script} failed::${plan.reason}; not retried`);
-  }
 
-  const report = buildReport({ label: args.label, script: args.script, firstExitCode, plan, flaky, failed });
-  if (!report.pass && flaky.length) console.log('::error::Unlisted retry recovery is not a clean pass');
-  for (const line of renderAnnotations({ flaky, failed: plan.retry ? failed : [] }, args.label)) console.log(line);
-  const summary = renderSummary({ flaky, failed: plan.retry ? failed : [] }, args.label);
-  if (summary && process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summary}\n`);
-  if (args.report) {
-    fs.mkdirSync(path.dirname(path.resolve(args.report)), { recursive: true });
-    fs.writeFileSync(args.report, `${JSON.stringify(report, null, 2)}\n`);
+    const report = buildReport({ label: args.label, script: args.script, firstExitCode, plan, flaky, failed });
+    if (!report.pass && flaky.length) console.log('::error::Unlisted retry recovery is not a clean pass');
+    for (const line of renderAnnotations({ flaky, failed: plan.retry ? failed : [] }, args.label)) console.log(line);
+    const summary = renderSummary({ flaky, failed: plan.retry ? failed : [] }, args.label);
+    if (summary && process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summary}\n`);
+    if (args.report) {
+      fs.mkdirSync(path.dirname(path.resolve(args.report)), { recursive: true });
+      fs.writeFileSync(args.report, `${JSON.stringify(report, null, 2)}\n`);
+    }
+    console.log(
+      `\n[retry-failed-tests] ${report.pass ? 'PASS' : 'FAIL'}: first exit=${firstExitCode}, ` +
+        `flaky=${flaky.length}, failed=${report.pass ? 0 : failed.length}`
+    );
+    return report.pass ? 0 : 1;
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
-  fs.rmSync(tmp, { recursive: true, force: true });
-
-  console.log(
-    `\n[retry-failed-tests] ${report.pass ? 'PASS' : 'FAIL'}: first exit=${firstExitCode}, ` +
-      `flaky=${flaky.length}, failed=${report.pass ? 0 : failed.length}`
-  );
-  process.exit(report.pass ? 0 : 1);
 }
 
+const { dir: isolatedTmp, env: isolatedEnv, cleanup } = attachIsolatedTmp(sanitizeScriptEnv());
+let exitCode = 2;
 try {
-  main();
+  exitCode = main();
 } catch (err) {
   console.error(`[retry-failed-tests] ${err instanceof Error ? err.stack : err}`);
-  process.exit(2);
+  exitCode = 2;
+} finally {
+  cleanup();
 }
+process.exit(exitCode);

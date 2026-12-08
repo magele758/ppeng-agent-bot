@@ -1,8 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { RawAgentRuntime } from '../dist/runtime.js';
 import { PromptBuilder } from '../dist/model/prompt-builder.js';
 import { compileTurnAppendix } from '../dist/session/context-compiler.js';
@@ -26,18 +24,20 @@ class ScriptedAdapter {
   }
 }
 
-function runtimeWith(adapter) {
-  const runtime = new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'fork-retrieval-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'fork-retrieval-state-')),
+function runtimeWith(t, adapter) {
+  let runtime;
+  t.after(() => runtime.destroy());
+  runtime = new RawAgentRuntime({
+    repoRoot: createTempDir(t, 'fork-retrieval-repo-'),
+    stateDir: createTempDir(t, 'fork-retrieval-state-'),
     modelAdapter: adapter
   });
   runtime.store.setDaemonControl('tool_exposure_settings',{mode:'full',pinnedGroups:{}});
   return runtime;
 }
 
-function idleRuntime() {
-  return runtimeWith({
+function idleRuntime(t) {
+  return runtimeWith(t, {
     name: 'idle',
     async runTurn() {
       return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'ok' }] };
@@ -89,10 +89,10 @@ function childOf(runtime, parent, extra = {}) {
   });
 }
 
-test('forked bot child opens on the task and can look up a parent sentence [AC:bot-fork-retrievable-inheritance#AC-1]', async () => {
+test('forked bot child opens on the task and can look up a parent sentence [AC:bot-fork-retrievable-inheritance#AC-1]', async (t) => {
   const box = { parentId: '' };
   const childViews = [];
-  const runtime = runtimeWith(
+  const runtime = runtimeWith(t,
     new ScriptedAdapter((input) => {
       if (input.sessionId !== box.parentId) {
         childViews.push({
@@ -136,7 +136,6 @@ test('forked bot child opens on the task and can look up a parent sentence [AC:b
       return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'parent done' }] };
     })
   );
-  try {
     const bot = runtime.createBot({ name: 'Qinglan', description: DUTY });
     const opened = runtime.openBot(bot.id);
     box.parentId = opened.sessionId;
@@ -168,14 +167,10 @@ test('forked bot child opens on the task and can look up a parent sentence [AC:b
     assert.equal(parentResult.content.includes(PHRASE), false);
     assert.equal(parentResult.content.includes('history:'), false);
     assert.equal(parentResult.content.includes('child-final-summary'), true);
-  } finally {
-    await runtime.destroy();
-  }
 });
 
-test('bot child lists and opens parent notes, durable memory, and team or project memory [AC:bot-fork-retrievable-inheritance#AC-2]', async () => {
-  const runtime = idleRuntime();
-  try {
+test('bot child lists and opens parent notes, durable memory, and team or project memory [AC:bot-fork-retrievable-inheritance#AC-2]', async (t) => {
+  const runtime = idleRuntime(t);
     const bot = runtime.createBot({ name: 'Alpha', description: DUTY });
     const other = runtime.createBot({ name: 'Beta', description: OTHER_DUTY });
     const parent = runtime.getSession(runtime.openBot(bot.id).sessionId);
@@ -319,14 +314,10 @@ test('bot child lists and opens parent notes, durable memory, and team or projec
     const bareMiss = JSON.parse((await search.execute(bareCtx, { query: 'OTHER_USER_TOKEN' })).content);
     assert.equal(bareMiss.notice, EMPTY);
     assert.equal(JSON.stringify(bareMiss).includes('OTHER_USER_TOKEN'), false);
-  } finally {
-    await runtime.destroy();
-  }
 });
 
-test('research child can read its bot name and duties without taking another bot [AC:bot-fork-retrievable-inheritance#AC-5]', async () => {
-  const runtime = idleRuntime();
-  try {
+test('research child can read its bot name and duties without taking another bot [AC:bot-fork-retrievable-inheritance#AC-5]', async (t) => {
+  const runtime = idleRuntime(t);
     const bot = runtime.createBot({ name: 'Qinglan', description: DUTY });
     const other = runtime.createBot({ name: 'Otherbot', description: OTHER_DUTY });
     const parent = runtime.getSession(runtime.openBot(bot.id).sessionId);
@@ -365,14 +356,10 @@ test('research child can read its bot name and duties without taking another bot
     });
     assert.equal(appendix.includes(PHRASE), false);
     assert.equal(appendix.includes(DUTY), false);
-  } finally {
-    await runtime.destroy();
-  }
 });
 
-test('sibling dialogue stays unreadable while parent notes stay searchable [AC:bot-fork-retrievable-inheritance#AC-6]', async () => {
-  const runtime = idleRuntime();
-  try {
+test('sibling dialogue stays unreadable while parent notes stay searchable [AC:bot-fork-retrievable-inheritance#AC-6]', async (t) => {
+  const runtime = idleRuntime(t);
     const bot = runtime.createBot({ name: 'Family', description: DUTY });
     const parent = runtime.getSession(runtime.openBot(bot.id).sessionId);
     const siblingPhrase = 'SIBLING_PRIVATE_DIALOGUE_22';
@@ -404,14 +391,10 @@ test('sibling dialogue stays unreadable while parent notes stay searchable [AC:b
     assert.equal(delivered.filter((text) => text.includes(siblingPhrase)).length, 1);
     const notes = JSON.parse((await tool(runtime, 'memory_search').execute(childCtx, { query: 'PARENT_NOTE_TOKEN', scope: 'scratch' })).content);
     assert.ok(notes.matches.some((item) => item.excerpt.includes('PARENT_NOTE_TOKEN')));
-  } finally {
-    await runtime.destroy();
-  }
 });
 
-test('a miss stays empty and does not borrow another bot [AC:bot-fork-retrievable-inheritance#AC-8]', async () => {
-  const runtime = idleRuntime();
-  try {
+test('a miss stays empty and does not borrow another bot [AC:bot-fork-retrievable-inheritance#AC-8]', async (t) => {
+  const runtime = idleRuntime(t);
     const bot = runtime.createBot({ name: 'Alpha', description: DUTY });
     const other = runtime.createBot({ name: 'Beta', description: OTHER_DUTY });
     const parent = runtime.getSession(runtime.openBot(bot.id).sessionId);
@@ -452,7 +435,4 @@ test('a miss stays empty and does not borrow another bot [AC:bot-fork-retrievabl
     assert.equal(appendix.includes('MISSING_TOKEN_ZZ'), false);
     assert.equal(appendix.includes(DUTY), false);
     assert.equal(JSON.stringify(runtime.getSessionMessages(child.id)).includes(PHRASE), false);
-  } finally {
-    await runtime.destroy();
-  }
 });

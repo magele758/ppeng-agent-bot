@@ -1,8 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, existsSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { readFileSync, existsSync } from 'node:fs';
+import { createTempDir } from '../../test/helpers/create-temp-dir.mjs';
 import {
   createEmptyReport,
   saveReport,
@@ -12,14 +11,14 @@ import {
 } from '../report-builder.mjs';
 import { createReleaseRunId } from '../config.mjs';
 
-test('createReleaseRunId format', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'rel-test-'));
+test('createReleaseRunId format', (t) => {
+  const dir = createTempDir(t, 'rel-test-');
   const id = createReleaseRunId(dir);
   assert.match(id, /^rel_\d{8}_\d{3}$/);
 });
 
-test('save and load report roundtrip', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'rel-test-'));
+test('save and load report roundtrip', (t) => {
+  const dir = createTempDir(t, 'rel-test-');
   const report = createEmptyReport('rel_20260521_001');
   setGate(report, 'g0', 'pass', 'ok');
   const paths = saveReport(dir, report);
