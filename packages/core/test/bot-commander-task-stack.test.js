@@ -339,12 +339,20 @@ test('a whole-message read-only boundary is not split into a goal by commander i
   assert.deepEqual(intents.filter(intent => intent.kind !== 'query' && intent.kind !== 'chat'), []);
   await f.intake(text);
   assert.deepEqual(f.list(), []);
+  // Negated actions from the read-only disqualifier list (e.g. 发送) stay constraints, never goals.
+  await f.intake('只读查一下候选供应商，顺便查看当前任务栈，另外不要发送任何消息');
+  assert.deepEqual(f.list(), []);
+  // A positive stack mutation alongside a read-only clause executes the mutation without creating a new goal.
+  const first = f.create('First vendor task');
+  const second = f.create('Second vendor task');
+  await f.intake('只读查一下候选供应商，顺便查看当前任务栈，另外把 g2 置顶');
+  assert.deepEqual(f.list().map(goal => goal.id), [second.id, first.id]);
   // A positive work clause beside a negated one still splits normally.
   const mixed = classifyCommanderGoalIntents('修复登录页的崩溃问题，另外不要创建任何文件', []);
   assert.ok(mixed === undefined || mixed.every(intent => intent.kind !== 'new_goal' || !/^不要创建/.test(intent.text)));
 });
 
-test('goal_stack resume is refused after an unbound continue and works again once a later human message arrives [AC:bot-commander-task-stack#AC-5] [AC:bot-commander-task-stack#AC-6]', async t => {
+test('goal_stack resume is refused after an unbound continue until the turn answers or an explicit stack intent arrives [AC:bot-commander-task-stack#AC-5] [AC:bot-commander-task-stack#AC-6]', async t => {
   const f = fixture(t);
   const first = f.create('Quarterly vendor analysis');
   f.service.block('bot', first.id, 'Waiting on the user');
@@ -358,23 +366,69 @@ test('goal_stack resume is refused after an unbound continue and works again onc
   // Non-resume stack actions stay available.
   assert.equal((await f.call({ action: 'list' })).ok, true);
 
-  // Any later human receipt clears the guard; an explicit resume then works.
+  // A casual greeting or tool-call preamble before the assistant answers must NOT clear the guard.
   await f.intake('你好');
+  assert.equal(f.store.getSession(f.parent.id).metadata.botContinueUnboundReceipt !== undefined, true);
+  assert.equal((await f.call({ action: 'resume', target: 'g1' })).ok, false);
+  f.store.appendMessage(f.parent.id, 'assistant', [
+    { type: 'text', text: '我先查看任务栈' },
+    { type: 'tool_call', toolCallId: 'tc-1', name: 'goal_stack', input: { action: 'list' } },
+  ]);
+  await f.intake('收到');
+  assert.equal(f.store.getSession(f.parent.id).metadata.botContinueUnboundReceipt !== undefined, true);
+  assert.equal((await f.call({ action: 'resume', target: 'g1' })).ok, false);
+
+  // Once the turn actually answers, a later human message clears the guard and resume works.
+  f.store.appendMessage(f.parent.id, 'assistant', [{ type: 'text', text: '请问您想继续哪个目标？' }]);
+  await f.intake('好的');
   assert.equal(f.store.getSession(f.parent.id).metadata.botContinueUnboundReceipt, undefined);
   const resumed = await f.call({ action: 'resume', target: 'g1' });
   assert.equal(resumed.ok, true, resumed.content);
+
+  // Even if `继续` and `你好` arrive in the same intake batch, the guard holds until an explicit stack intent clears it.
+  const f2 = fixture(t);
+  const blocked = f2.create('Another blocked task');
+  f2.service.block('bot', blocked.id, 'Waiting on input');
+  await f2.intake('谢谢');
+  f2.store.appendMessage(f2.parent.id, 'user', [{ type: 'text', text: '继续' }]);
+  requestHumanRun(f2.store, f2.parent.id);
+  f2.store.appendMessage(f2.parent.id, 'user', [{ type: 'text', text: '你好' }]);
+  requestHumanRun(f2.store, f2.parent.id);
+  await prepareGoalIntake(f2.host, f2.store.getSession(f2.parent.id));
+  assert.equal(f2.store.getSession(f2.parent.id).metadata.botContinueUnboundReceipt !== undefined, true);
+  assert.equal((await f2.call({ action: 'resume', target: 'g1' })).ok, false);
+  await f2.intake('恢复 g1');
+  assert.equal(f2.store.getSession(f2.parent.id).metadata.botContinueUnboundReceipt, undefined);
+  assert.equal(f2.read(blocked.id).status, 'queued');
 });
 
-test('a detached commander turn keeps holding its dispatched child, and recovery carries the child wait into the drain [AC:bot-commander-task-stack#AC-3]', async t => {
+test('a detached commander turn holds its dispatched child across recovery, pause/resume, and drains the rev-1 wait cleanly [AC:bot-commander-task-stack#AC-3]', async t => {
   const f = fixture(t);
   const first = f.create('Original canonical task');
   const execution = f.bind(first, f.parent);
   const child = f.worker(first);
+  f.store.updateSession(child.id, {
+    metadata: {
+      ...child.metadata,
+      botGoalWorker: true,
+      botGoalWorkerRevision: execution.goalRevision,
+      botGoalWorkerExecutionId: execution.id,
+      botGoalWorkerFence: execution.fence,
+    },
+  });
   const live = f.store.getSession(f.parent.id);
   f.store.updateSession(live.id, {
     metadata: {
       ...live.metadata,
       botGoalDispatch: { executionId: execution.id, request: {}, result: { status: 'waiting' } },
+      botGoalAuthorizedWaits: [{
+        goalId: first.id,
+        executionId: execution.id,
+        source: 'session',
+        correlationId: child.id,
+        revision: execution.goalRevision,
+        fence: execution.fence,
+      }],
       botGoalCheckpoint: { kind: 'waiting', summary: 'Child launched', wait: { source: 'session', correlationId: child.id } },
     },
   });
@@ -397,7 +451,7 @@ test('a detached commander turn keeps holding its dispatched child, and recovery
     f.store.releaseWriter(child.id, 'child-writer');
   }
 
-  // Once the child writer is gone the lease-expired detached turn recovers with the child wait attached.
+  // Once the child writer is gone, lease-expired detached recovery attaches the rev 1 child wait.
   await tickBotGoals(f.host);
   const recovered = f.read(first.id);
   assert.equal(recovered.activeExecutionId, undefined);
@@ -405,6 +459,46 @@ test('a detached commander turn keeps holding its dispatched child, and recovery
   assert.equal(recovered.wait?.correlationId, child.id);
   assert.equal(f.service.claim('bot', first.id, { strategy: 'direct' }), undefined);
   assert.deepEqual(f.started, []);
+
+  // Once the rev 1 child ends, the next tick drains the rev 1 authorized wait and starts rev 2 instead of blocking.
+  f.store.updateSession(child.id, {
+    status: 'idle',
+    metadata: { ...f.store.getSession(child.id).metadata, outcome: { kind: 'completed' } },
+  });
+  await tickBotGoals(f.host);
+  const drained = f.read(first.id);
+  assert.equal(drained.status, 'running');
+  assert.equal(drained.draining, false);
+  assert.equal(drained.wait, undefined);
+  assert.equal(drained.blockedReason, undefined);
+  assert.equal(f.started.length, 1);
+
+  // Pausing a detached commander turn with an active dispatched child must also refuse resume even after lease expiry.
+  const f2 = fixture(t);
+  const pausedGoal = f2.create('Paused canonical task');
+  const pausedExec = f2.bind(pausedGoal, f2.parent);
+  const pausedChild = f2.worker(pausedGoal);
+  const live2 = f2.store.getSession(f2.parent.id);
+  f2.store.updateSession(live2.id, {
+    metadata: {
+      ...live2.metadata,
+      botGoalDispatch: { executionId: pausedExec.id, request: {}, result: { status: 'waiting' } },
+      botGoalCheckpoint: { kind: 'waiting', summary: 'Child launched', wait: { source: 'session', correlationId: pausedChild.id } },
+    },
+  });
+  f2.service.control('bot', pausedGoal.id, 'pause');
+  f2.running.delete(f2.parent.id);
+  const expiredResumeService = new BotGoalService(f2.store, () => pausedExec.leaseUntil + 1000, f2.parent.id);
+  f2.store.claimWriter(pausedChild.id, 'paused-child-writer');
+  try {
+    assert.throws(() => expiredResumeService.control('bot', pausedGoal.id, 'resume'), /Execution still draining/);
+    assert.equal(f2.read(pausedGoal.id).status, 'paused');
+    assert.equal(f2.read(pausedGoal.id).activeExecutionId, pausedExec.id);
+  } finally {
+    f2.store.releaseWriter(pausedChild.id, 'paused-child-writer');
+  }
+  // Even after the child writer releases, resuming before the carried wait drains still refuses to launch rev 2.
+  assert.throws(() => expiredResumeService.control('bot', pausedGoal.id, 'resume'), /Execution still draining/);
 });
 
 test('a reordered pending goal stays in the canonical turn and only the other receipt is forked [AC:bot-commander-task-stack#AC-4]', async t => {

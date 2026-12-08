@@ -363,13 +363,32 @@ function prunedAttachments(store:SqliteStateStore,sessionId:string,pending:Set<s
  const kept=Object.fromEntries(Object.entries(attachments).filter(([receipt])=>pending.has(receipt)));
  if(Object.keys(kept).length!==Object.keys(attachments).length)writeGoalAttachments(store,sessionId,kept);
 }
-/** The latest human receipt owns the guard: a bare "continue" with no goal to attach to must not let goal_stack reopen an unrelated blocked goal. */
-function markContinueUnbound(store:SqliteStateStore,sessionId:string,classified:ClassifiedReceipt[]):void {
- const latest=classified.at(-1);
- if(!latest)return;
+const EXPLICIT_STACK_CHANGE_KINDS = new Set(['resume', 'amend_goal', 'replace_goal', 'cancel', 'pause', 'reorder', 'reprioritize']);
+function assistantAnsweredReceipt(messages: Map<string, ReceiptMessage>, receiptId: string): boolean {
+ if (!messages.has(receiptId)) return true;
+ let seen = false;
+ for (const message of messages.values()) {
+  if (message.id === receiptId) { seen = true; continue; }
+  if (!seen || message.role !== 'assistant') continue;
+  if (message.parts.some(part => part.type === 'tool_call')) continue;
+  if (message.parts.some(substantiveText)) return true;
+ }
+ return false;
+}
+function hasExplicitStackIntent(item: ClassifiedReceipt): boolean {
+ return item.intents.some(intent => EXPLICIT_STACK_CHANGE_KINDS.has(intent.kind));
+}
+/** The latest human receipt owns the guard: a bare "continue" with no goal to attach to must not let goal_stack reopen an unrelated blocked goal, even if a casual greeting arrives before that turn replies. */
+function markContinueUnbound(store:SqliteStateStore,sessionId:string,classified:ClassifiedReceipt[],messages:Map<string,ReceiptMessage>):void {
+ if(!classified.length)return;
  const current=store.getSession(sessionId);
  if(!current)return;
- const guard=latest.continueUnbound?latest.id:undefined;
+ let guard=typeof current.metadata[CONTINUE_UNBOUND_KEY]==='string'?current.metadata[CONTINUE_UNBOUND_KEY]:undefined;
+ if(guard&&assistantAnsweredReceipt(messages,guard))guard=undefined;
+ for(const item of classified){
+  if(item.continueUnbound)guard=item.id;
+  else if(hasExplicitStackIntent(item))guard=undefined;
+ }
  if(current.metadata[CONTINUE_UNBOUND_KEY]===guard)return;
  store.updateSession(sessionId,{metadata:{...current.metadata,[CONTINUE_UNBOUND_KEY]:guard}});
 }
@@ -389,7 +408,7 @@ async function ingestPending(host:GoalRuntimeHost,session:SessionRecord,scope:{b
  }
   withSqliteBusyWait(host.store.db,GOAL_INTAKE_BUSY_WAIT_MS,()=>{
   prunedAttachments(host.store,session.id,pendingIds);
-  markContinueUnbound(host.store,session.id,classified);
+  markContinueUnbound(host.store,session.id,classified,messages);
   for(const item of classified)applyClassified(host,session,scope,known,item);
   host.store.setDaemonControl(`bot.goal-intake:${session.id}`,known);
  });

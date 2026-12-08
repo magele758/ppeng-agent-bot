@@ -46,5 +46,6 @@ export interface GoalStore {
  getDaemonControl<T>(key: string): T | undefined;
  setDaemonControl(key: string, value: unknown): void;
  isSessionWriterLive?(sessionId: string): boolean;
+ getSession?(sessionId: string): { metadata?: Record<string, unknown> } | undefined;
  db?: { exec(sql: string): unknown };
 }

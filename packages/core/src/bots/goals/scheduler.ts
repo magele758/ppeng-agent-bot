@@ -38,13 +38,15 @@ function entryNamesFence(entry: AuthorizedWait): boolean {
  return entry.revision !== undefined || entry.fence !== undefined;
 }
 function entryFenceMatches(entry: AuthorizedWait, goal: BotGoal, execution: GoalExecution): boolean {
- if (entry.revision !== undefined && entry.revision !== goal.revision) return false;
+ const expectedRevision = goal.draining ? execution.goalRevision : goal.revision;
+ if (entry.revision !== undefined && entry.revision !== expectedRevision) return false;
  if (entry.fence !== undefined && entry.fence !== execution.fence) return false;
  return entry.executionId === undefined || entry.executionId === execution.id;
 }
 function childWorkerMatches(child: SessionRecord, goal: BotGoal, execution: GoalExecution): boolean {
+ const expectedRevision = goal.draining ? execution.goalRevision : goal.revision;
  return child.metadata.botGoalId === goal.id
-  && child.metadata.botGoalWorkerRevision === goal.revision
+  && child.metadata.botGoalWorkerRevision === expectedRevision
   && child.metadata.botGoalWorkerExecutionId === execution.id
   && child.metadata.botGoalWorkerFence === execution.fence;
 }

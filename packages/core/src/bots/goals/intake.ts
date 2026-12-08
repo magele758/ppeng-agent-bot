@@ -36,15 +36,30 @@ function isControlDiscussion(text: string): boolean {
     || /^(?:为什么|如何|怎么|解释|请解释|能否|是否|can\b|could\b|would\b|should\b|how\b|why\b|what\b|explain\b)/i.test(text)
     || /(?:不要|别|不能|无需|不必)\s*(?:取消|暂停|停止)|\b(?:don't|do not|never)\s+(?:cancel|pause|stop)/i.test(text));
 }
+const zhNegatedAction = /(?:不要|不得|禁止|不必|无需|不能|别|不)(?:执行|运行|读写|读取|写入|写文件|写|创建|推进|修改|更改|改动|改|保存|新增|更新|删除|部署|发布|重启|发送|外发|发|提交|安装|迁移|重构|修复|实现|添加|开发|编写|暂停|取消|恢复|继续)(?:(?!但|然后|另外|并|同时|再|而是)[^，,。；;\n])*/g;
+function isPureNegatedReadOnlyClause(clause: string): boolean {
+  const cleaned = clause
+    .replace(/^(?:(?:另外|顺便|而且|并且|同时|also\s+)\s*)+/i, '')
+    .replace(/^(?:也|请|千万|绝对)\s*/, '')
+    .trim()
+    .replace(/[。.!！]+$/, '')
+    .trim();
+  if (!cleaned) return false;
+  const stripped = cleaned
+    .replace(zhNegatedAction, '')
+    .replace(/\b(?:do not|don't|never|must not)\b(?:(?!\b(?:but|then|also|instead|and)\b)[^.,;\n])*/gi, '')
+    .replace(/[，,、；;\s]+/g, '');
+  return stripped.length === 0;
+}
 /** An explicit read-only boundary is authoritative only without a positive work/control clause. */
 function isExplicitReadOnlyRequest(raw: string): boolean {
   const text = raw.replace(/```[\s\S]*?```|`[^`]*`|“[^”]*”|「[^」]*」|"[^"\n]*"/g, '').replace(/^\s*>.*$/gm, '');
   const positive = text
-    .replace(/(?:不要|不得|禁止|不必|无需|不能|别|不)(?:执行|运行|读写|读取|写|创建|推进|修改|更改|保存|新增|更新|删除|部署|发布|重启)(?:(?!但|然后|另外|并|同时|再|而是)[^，,。；;\n])*/g, '')
+    .replace(zhNegatedAction, '')
     .replace(/\b(?:do not|don't|never|must not)\b(?:(?!\b(?:but|then|also|instead|and)\b)[^.,;\n])*/gi, '')
     .replace(/(?:更新|部署|发布|构建)(?:后的|前的|版本|状态|结果|记录|日志)/g, '已有信息');
   if (!/只读|\bread[- ]only\b/i.test(positive)) return false;
-  return !/(?:不要|不得|禁止|别|不)只读|\bnot\s+(?:a\s+)?read[- ]only\b|追加要求|补充要求|补充约束|优先级|保存|写入|写文件|读写|创建|推进|更新|修改|修复|实现|添加|开发|编写|部署|迁移|重构|提交|发布|删除|安装|重启|发送|暂停|取消|恢复|继续|\b(?:priority|persist|edit|change|upgrade|stop|save|write|create|update|modify|fix|implement|add|build|deploy|migrate|refactor|commit|publish|delete|remove|install|restart|send|pause|cancel|resume)\b/i.test(positive);
+  return !/(?:不要|不得|禁止|别|不)只读|\bnot\s+(?:a\s+)?read[- ]only\b|追加要求|补充要求|补充约束|优先级|置顶|重排|排到|改成|换成|替换为|优先处理|调高|调低|保存|写入|写文件|读写|创建|推进|更新|修改|修复|实现|添加|开发|编写|部署|迁移|重构|提交|发布|删除|安装|重启|发送|暂停|取消|恢复|继续|\b(?:priority|reorder|persist|edit|change|upgrade|stop|save|write|create|update|modify|fix|implement|add|build|deploy|migrate|refactor|commit|publish|delete|remove|install|restart|send|pause|cancel|resume)\b/i.test(positive);
 }
 
 function shortFollowupKind(text: string, targeted: boolean): 'query' | 'chat' | undefined {
@@ -243,15 +258,16 @@ function releaseCommanderFallback(intent: GoalIntentProposal): CommanderGoalInte
 export function classifyCommanderGoalIntents(raw: string, goals: GoalIntakeContext[]): CommanderGoalIntent[] | undefined {
   const text = visibleTaskText(raw);
   // Split independent requests, but keep a correction's payload and a pairwise order together.
-  // An explicit read-only boundary is whole-message: its negated clauses ("不要创建任何文件") are constraints, never goals.
-  const independent = !targetPattern.test(text) && isExplicitReadOnlyRequest(text)
-    ? [text]
-    : text.split(/[；;\n，,]\s*(?=另外|顺便|also\b)/i);
+  const wholeReadOnly = !targetPattern.test(text) && isExplicitReadOnlyRequest(text);
+  const independent = text.split(/[；;\n，,]\s*(?=另外|顺便|also\b)/i);
   const intents = independent.map(commanderClause);
   if (!intents.some(Boolean)) return undefined;
   const classified = independent.flatMap((clause, index) => {
     const commander = intents[index];
-    return commander ? [commander] : fallbackIntents(clause, goals).map(releaseCommanderFallback);
+    if (commander) return [commander];
+    if (isPureNegatedReadOnlyClause(clause)) return [{ kind: 'chat' as const, text: clause.trim() }];
+    const items = fallbackIntents(clause, goals).map(releaseCommanderFallback);
+    return wholeReadOnly ? items.map(item => (item.kind === 'new_goal' ? { kind: 'chat' as const, text: item.text } : item)) : items;
   });
   return classified.length <= GOAL_INTAKE_SPLIT_LIMIT ? classified : [{ kind: 'clarify', text }];
 }

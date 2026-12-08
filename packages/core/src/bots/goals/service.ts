@@ -247,15 +247,30 @@ export class BotGoalService {
   goal.draining = true;
   return true;
  }
+ private detachedCheckpointWait(execution: GoalExecution, goal: BotGoal): GoalWait | undefined {
+  const sessionId = execution.sessionId ?? goal.sessionId;
+  const metadata = this.store.getSession?.(sessionId)?.metadata;
+  const dispatch = metadata?.botGoalDispatch as { executionId?: string } | undefined;
+  if (dispatch?.executionId !== execution.id) return undefined;
+  const wait = (metadata?.botGoalCheckpoint as { wait?: { source?: string; correlationId?: string } } | undefined)?.wait;
+  if (!wait?.source || !wait.correlationId) return undefined;
+  if (wait.source === 'session' && wait.correlationId === sessionId) return undefined;
+  return { source: wait.source, correlationId: wait.correlationId };
+ }
+ private detachedWaitFor(execution: GoalExecution, goal: BotGoal): GoalWait | undefined {
+  return detachedRunWait(execution, goal) ?? this.detachedCheckpointWait(execution, goal);
+ }
  private detachedExecutionExpired(execution: GoalExecution, goal: BotGoal): boolean {
-  return isDetachedCommanderExecution(execution) && goal.activeExecutionId === execution.id
-   && execution.leaseUntil <= this.clock() && !this.store.isSessionWriterLive?.(goal.sessionId);
+  if (!isDetachedCommanderExecution(execution) || goal.activeExecutionId !== execution.id) return false;
+  if (execution.leaseUntil > this.clock() || this.store.isSessionWriterLive?.(goal.sessionId)) return false;
+  const wait = goal.wait ?? this.detachedWaitFor(execution, goal);
+  return !(wait?.source === 'session' && this.store.isSessionWriterLive?.(wait.correlationId));
  }
  private resumeState(s:GoalSnapshot,g:BotGoal):void {
   if(g.status==='pending_review')throw new Error('Completion is pending verification');
   const execution: StoredExecution | undefined = s.executions.find(item=>item.id===g.activeExecutionId);
   if(execution&&this.detachedExecutionExpired(execution,g)) {
-   if(!g.wait)g.wait=detachedRunWait(execution,g);
+   if(!g.wait)g.wait=this.detachedWaitFor(execution,g);
    this.releaseActiveExecution(g, execution);
    g.draining=Boolean(g.wait);
   }
@@ -542,7 +557,7 @@ export class BotGoalService {
   if (!goal) return undefined;
   const replaced = beforeReplacement(goal, execution);
   // Losing the canonical writer must not forget child work the detached turn already launched.
-  if (isDetachedCommanderExecution(execution) && !goal.wait) goal.wait = carriedWait ?? detachedRunWait(execution, goal);
+  if (isDetachedCommanderExecution(execution) && !goal.wait) goal.wait = carriedWait ?? this.detachedWaitFor(execution, goal);
   const wasActive = this.interruptExecution(execution, goal);
   if (wasActive) {
    if (replaced) {
