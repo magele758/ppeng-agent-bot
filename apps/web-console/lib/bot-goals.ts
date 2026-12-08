@@ -1,7 +1,7 @@
 export type GoalStatus = 'queued' | 'running' | 'waiting' | 'blocked' | 'paused' | 'pending_review' | 'completed' | 'failed' | 'cancelled';
 export type GoalStrategy = 'auto' | 'direct' | 'subagent' | 'bot_delegate' | 'ptc' | 'team_dag' | 'swarm' | 'browser' | 'computer' | 'deep_research';
 export interface BotGoalView {
-  id: string; title: string; status: GoalStatus; progress: string; nextStep?: string;
+  id: string; seq?: number; title: string; status: GoalStatus; progress: string; nextStep?: string;
   blockedReason?: string; wait?: { description?: string; source: string; correlationId: string };
   strategy?: GoalStrategy; strategyReason?: string; evidence: string[]; priority: number;
   deliveryPlan?: { estimatedUsd?: number };
@@ -39,4 +39,43 @@ export function goalActions(status: GoalStatus): Array<'pause' | 'resume' | 'can
 
 export function isLiveSessionGoal(status: string): boolean {
   return !['achieved', 'unmet_closed', 'completed', 'failed', 'cancelled', 'pending_review'].includes(status);
+}
+
+/** Stable stack alias. Missing or non-positive seq stays unlabeled instead of renumbering. */
+export function stackAlias(seq: number | undefined): string | undefined {
+  if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq <= 0) return undefined;
+  return `g${seq}`;
+}
+
+export function stackOrderIds(goals: readonly { id: string }[]): string[] {
+  return goals.map((goal) => goal.id);
+}
+
+export function canMoveStackItem(ids: readonly string[], id: string, direction: 'up' | 'down'): boolean {
+  const index = ids.indexOf(id);
+  if (index < 0) return false;
+  if (direction === 'up') return index > 0;
+  return index < ids.length - 1;
+}
+
+export function moveStackItem(ids: readonly string[], id: string, direction: 'up' | 'down'): string[] | undefined {
+  if (!canMoveStackItem(ids, id, direction)) return undefined;
+  const index = ids.indexOf(id);
+  const next = direction === 'up' ? index - 1 : index + 1;
+  const copy = [...ids];
+  const neighbor = copy[next] ?? '';
+  copy[next] = copy[index] ?? '';
+  copy[index] = neighbor;
+  return copy;
+}
+
+/** POST `/api/bots/:id/goals/:goalId/actions`. Index 0 is scheduled first. */
+export function reorderGoalBody(ordered: readonly string[]): { action: 'reorder'; ordered: string[] } {
+  return { action: 'reorder', ordered: [...ordered] };
+}
+
+export function replaceGoalBody(text: string): { action: 'replace'; text: string } | undefined {
+  const trimmed = text.trim();
+  if (!trimmed) return undefined;
+  return { action: 'replace', text: trimmed };
 }

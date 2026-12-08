@@ -3,11 +3,19 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { BotSkillSharing, useSkillBots } from "./BotSkillSharing";
+import {
+  BotDetailSkillPreloadControl,
+  SKILL_PRELOAD_MAX,
+  normalizeSkillPolicy,
+  stampPolicy,
+  withSkillEnabled,
+  type SkillPolicy,
+} from "./BotDetailSkillPreloadControl";
 import styles from "./BotDetailSkills.module.css";
 type Action =
   "create" | "update" | "share" | "unshare" | "set_sharing" | "delete";
 type Status = "pending" | "processing" | "saved" | "rejected" | "failed";
-type Policy = { mode: "all" | "selected"; ids: string[] };
+type Policy = SkillPolicy;
 type Skill = {
   id: string;
   name: string;
@@ -20,6 +28,7 @@ type Skill = {
   canManage: boolean;
   enabled: boolean;
   revision: string;
+  disableModelInvocation?: boolean;
 };
 type Operation = {
   id: string;
@@ -59,7 +68,7 @@ function SkillPanel({ botId }: { botId: string }) {
   const load = useCallback(
     async (reset = false) => {
       try {
-        const result = (await api(endpoint)) as Data;
+        const result = stampPolicy((await api(endpoint)) as Data);
         if (alive.current) {
           setData(result);
           if (reset || !dirtyRef.current) setPolicy(result.policy);
@@ -97,11 +106,11 @@ function SkillPanel({ botId }: { botId: string }) {
     setError("");
     setMessage("");
     try {
-      const next = (await api(endpoint, {
+      const next = stampPolicy((await api(endpoint, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ policy, revision: data?.revision }),
-      })) as Data;
+      })) as Data);
       if (alive.current) {
         setData(next);
         setPolicy(next.policy);
@@ -144,6 +153,7 @@ function SkillPanel({ botId }: { botId: string }) {
           >
             {t("skillProposals.saveSelection")}
           </button>
+          <p>{t("skillProposals.defaultLoadHint", { max: SKILL_PRELOAD_MAX })}</p>
         </div>
       )}
       <SkillScopeHint policy={policy} busy={busy} onDisable={()=>{setPolicy({mode:'selected',ids:[]});setMessage('');}} />
@@ -198,18 +208,23 @@ function SkillPanel({ botId }: { botId: string }) {
                   policy?.mode === "all" || !!policy?.ids.includes(skill.id)
                 }
                 onChange={(e) => {
-                  if (policy)
-                    setPolicy({
-                      ...policy,
-                      ids: e.target.checked
-                        ? [...policy.ids, skill.id]
-                        : policy.ids.filter((id) => id !== skill.id),
-                    });
+                  if (policy) setPolicy(withSkillEnabled(normalizeSkillPolicy(policy), skill.id, e.target.checked));
                   setMessage("");
                 }}
               />
               {skill.name}
             </label>
+            <BotDetailSkillPreloadControl
+              policy={policy}
+              skillId={skill.id}
+              skillName={skill.name}
+              manualOnly={skill.disableModelInvocation === true}
+              disabled={busy}
+              onChange={(next) => {
+                setPolicy(next);
+                setMessage("");
+              }}
+            />
             <p>{skill.description}</p>
             <p>
               {skill.ownerBotId

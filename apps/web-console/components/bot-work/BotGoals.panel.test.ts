@@ -70,6 +70,14 @@ function loadPanel() {
       return {};
     } };
     if (id === '@/lib/bot-goals') return localRequire('../../lib/bot-goals.ts');
+    if (id === './BotGoalStackControls' || id === './BotGoalStackControls.tsx') {
+      const controls = ts.transpileModule(readFileSync(new URL('./BotGoalStackControls.tsx', import.meta.url), 'utf8'), {
+        compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
+      }).outputText;
+      const module = { exports: {} as { BotGoalStackControls?: React.ComponentType<Record<string, unknown>>; GoalAlias?: React.ComponentType<Record<string, unknown>> } };
+      new Function('require', 'module', 'exports', controls)(requireComponent, module, module.exports);
+      return module.exports;
+    }
     return localRequire(id);
   };
   new Function('require', 'module', 'exports', compiled)(requireComponent, mod, mod.exports);
