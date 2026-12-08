@@ -87,6 +87,12 @@ export interface SkillSpec {
    * (frontmatter `requiredSkills`, unioned with Manifest.requiredSkills).
    */
   requiredSkills?: string[];
+  /**
+   * Frontmatter `disable-model-invocation: true` — prevents autonomous model
+   * routing/loading unless explicitly pinned as a Bot default-loaded skill or
+   * explicitly invoked by the user.
+   */
+  disableModelInvocation?: boolean;
 }
 
 export interface ImageAssetRecord {
