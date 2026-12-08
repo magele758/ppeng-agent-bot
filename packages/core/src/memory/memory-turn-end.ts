@@ -13,7 +13,7 @@ import type { SqliteStateStore } from '../storage.js';
 
 import { createLogger } from '../logger.js';
 import { isMemoryContextAppendixText, meetsTaskExperienceDepth } from './memory-gate.js';
-import { publishTaskEndObservation } from './memory-curator.js';
+import { publishTaskEndObservation, type TurnMemoryOutcome } from './memory-curator.js';
 import {
   analyzeTemporarySentences,
   extractDialogueFacts,
@@ -148,7 +148,7 @@ function recentDreamTurns(messages: SessionMessage[], sessionId: string): DreamD
 }
 
 export interface ScheduleMemoryTurnEndParams {
-  outcome?: 'success' | 'failure' | 'partial';
+  outcome?: TurnMemoryOutcome;
   stopReason?: string;
   endedWithAnswer?: boolean;
   goalMet?: boolean;
@@ -161,6 +161,8 @@ interface MemoryTurnEndInput extends ScheduleMemoryTurnEndParams {
   settingsStore?: { getDaemonControl?(key: string): unknown };
   session: SessionRecord;
   messages: SessionMessage[];
+  /** Conversation history for the multi-turn dreamer, bounded by the current turn's start. */
+  readEarlierDreamMessages?: () => SessionMessage[];
   agentId?: string;
   /** Resolves metadata.botId / session.agentId to the bot's memory namespace. */
   botLookup?: BotMemoryLookup;
@@ -292,10 +294,6 @@ function normalizeStopReason(stopReason: string | undefined): string {
   return typeof stopReason === 'string' ? stopReason.trim().toLowerCase() : '';
 }
 
-function isExplicitTurnOutcome(outcome: ScheduleMemoryTurnEndParams['outcome']): outcome is 'success' | 'failure' | 'partial' {
-  return outcome === 'success' || outcome === 'failure' || outcome === 'partial';
-}
-
 function turnMissed(input: ScheduleMemoryTurnEndParams): boolean {
   if (input.goalMet === false) return true;
   if (input.endedWithAnswer === false) return true;
@@ -308,9 +306,11 @@ function maxTurnsWithAnswer(input: ScheduleMemoryTurnEndParams): boolean {
     && input.goalMet !== false;
 }
 
-/** Explicit outcome wins. A missed goal, an unanswered turn, or a failure stop is failure; max_turns with an answer is partial. */
-export function resolveMemoryTurnOutcome(input: ScheduleMemoryTurnEndParams): 'success' | 'failure' | 'partial' {
-  if (isExplicitTurnOutcome(input.outcome)) return input.outcome;
+/** An abort has its own outcome. A turn-limit stop with an answer is partial. */
+export function resolveMemoryTurnOutcome(input: ScheduleMemoryTurnEndParams): TurnMemoryOutcome {
+  const stopReason = normalizeStopReason(input.stopReason);
+  if (stopReason === 'abort' || stopReason === 'aborted' || stopReason === 'user_abort') return 'aborted';
+  if (input.outcome) return input.outcome;
   if (!turnMissed(input)) return 'success';
   if (maxTurnsWithAnswer(input)) return 'partial';
   return 'failure';
@@ -327,12 +327,15 @@ function scheduleTurnCurator(
   const { userEntry, userText, assistantText, durableText, hadTemporaryClause, toolsUsed, messages, hasSharedDomain } = turn;
   const runAutoDream = (dreamUserId: string | undefined, dreamTenantId: string | undefined) => {
     if (plainSubagent || !settings.dreamerEnabled || !dreamUserId) return;
+    const earlier = input.readEarlierDreamMessages?.() ?? [];
+    const exposureLookup = (input.settingsStore ?? input.botLookup) as SharedExposureLookup | undefined;
+    const visibleEarlier = earlier.filter((message) => sharedMessageVisible(exposureLookup, input.session.id, message));
     void dreamNowForUser({
       store: input.store,
       userId: dreamUserId,
       tenantId: dreamTenantId,
       sessionId: input.session.id,
-      turns: recentDreamTurns(messages, input.session.id),
+      turns: recentDreamTurns([...visibleEarlier, ...messages], input.session.id),
       settingsStore: input.settingsStore,
       // Plain-text journals cannot track per-line exposure windows, so omit them for shared domains.
       stateDir: hasSharedDomain ? undefined : input.stateDir,
@@ -341,7 +344,18 @@ function scheduleTurnCurator(
       agentId: botAgentId
     });
   };
-  if (hadTemporaryClause) {
+  if (outcome === 'aborted') {
+    publishTaskEndObservation(input.store, {
+      sessionId: input.session.id,
+      taskContent: durableText,
+      outcome,
+      toolsUsed,
+      userId,
+      agentId: input.agentId,
+      tenantId,
+      rawSummary: hadTemporaryClause ? undefined : assistantText?.slice(0, 280)
+    }, { settingsStore: input.settingsStore });
+  } else if (hadTemporaryClause) {
     // Keep temporary clauses out of observations and assistant execution echoes out of episodic memory.
     input.store.insertObservation({
       kind: 'task_end',
@@ -392,7 +406,7 @@ export function scheduleMemoryTurnEnd(input: MemoryTurnEndInput): void {
     const scope = resolveTurnMemoryScope(input.session, input.botLookup);
     const toolsUsed = collectToolsUsed(visible.messages);
     const turn = { ...visible, toolsUsed, ...analyzeTemporarySentences(visible.userText) };
-    if (settings.dialogueExtract && scope.userId && shouldAttemptDialogueExtract(turn.userText)) {
+    if (settings.dialogueExtract && scope.userId && resolveMemoryTurnOutcome(input) !== 'aborted' && shouldAttemptDialogueExtract(turn.userText)) {
       scheduleDialogueExtract(input, { ...scope, userId: scope.userId }, turn);
     }
     if (settings.curatorMode !== 'off') scheduleTurnCurator(input, scope, turn, settings);

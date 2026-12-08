@@ -93,8 +93,12 @@ test('trigger-scope: rejects condition-only and noisy keyword scopes', () => {
   );
   assert.equal(matchesTriggerScope({ condition }, { userText: 'deploy', host: 'mac' }), false);
   assert.throws(() => normalizeTriggerScope({ keywords: ['a'] }), /triggerScope\.keywords/);
+  assert.throws(() => normalizeTriggerScope({ keywords: ['to'] }), /entry too short/);
+  assert.throws(() => normalizeTriggerScope({ keywords: ['in'] }), /entry too short/);
+  assert.throws(() => normalizeTriggerScope({ excludeKeywords: ['on'] }), /entry too short/);
   assert.throws(() => normalizeTriggerScope({ excludeKeywords: ['!?'] }), /triggerScope\.excludeKeywords/);
-  assert.deepEqual(normalizeTriggerScope({ condition, keywords: ['Go', 'ts', '生产'] }).keywords, ['Go', 'ts', '生产']);
+  assert.deepEqual(normalizeTriggerScope({ condition, keywords: ['ship', 'api', '生产'] }).keywords, ['ship', 'api', '生产']);
+  assert.equal(matchesTriggerScope(normalizeTriggerScope({ keywords: ['生产'] }), { userText: '请在生产发布' }), true);
 });
 
 test('trigger-scope: exclusions require user text and hosts match delimiter boundaries', () => {

@@ -36,7 +36,10 @@ function taskIdOf(trial, task) {
   return trial.taskId ?? trial.caseId ?? task?.id ?? null;
 }
 
-/** Classify one recorded trial. Infrastructure noise is `infra_error`, not a model miss. */
+/** Classify one recorded trial. Infrastructure noise is `infra_error`, not a model miss.
+ * Product turn timeouts are decided in the shared classifier before an
+ * unchecked `transcript invariants` label. A check that ran and failed stays infra.
+ */
 export function auditSessionTrial(trial, task) {
   const taskId = taskIdOf(trial, task);
   const trialIndex = trial.trial ?? null;

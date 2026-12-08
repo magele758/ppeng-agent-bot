@@ -224,6 +224,110 @@ test('an umbrella preference label does not delete a different topic and the cor
   assert.equal(values.includes('更正：'), false);
 });
 
+test('a truncated key cannot let a weak source replace or escalate a protected fact', (t) => {
+  const store = memoryStore(t);
+  const head = '甲'.repeat(32);
+  const oldText = `${head}${'红'.repeat(40)}`;
+  const nextText = `${head}${'蓝'.repeat(40)}`;
+  assert.equal(oldText.length, nextText.length);
+  const created = save(store, oldText, {
+    source: 'user_explicit',
+    importance: 0.4,
+    sourceRefs: [{ sessionId: 'origin', messageId: 'pinned' }]
+  });
+  assert.ok(created);
+  const pinned = store.getEntryById(created.id);
+  assert.equal(pinned.confidence, 'high');
+  assert.equal(pinned.importance, 0.4);
+  for (const source of ['dream', 'daydream', 'curator']) {
+    const written = save(store, nextText, {
+      source,
+      importance: 0.99,
+      sourceRefs: [{ sessionId: 'weak', messageId: source }]
+    });
+    const row = store.getEntryById(created.id);
+    assert.equal(row.value, oldText);
+    assert.equal(row.importance, 0.4);
+    assert.equal(row.source, 'user_explicit');
+    assert.equal(row.confidence, 'high');
+    assert.deepEqual(row.sourceRefs, pinned.sourceRefs);
+    if (written) {
+      assert.notEqual(written.id, created.id);
+      const extra = store.getEntryById(written.id);
+      assert.equal(extra.confidence, 'medium');
+      assert.notEqual(extra.key, pinned.key);
+      assert.equal(extra.value, nextText);
+    }
+  }
+  for (const source of ['dream', 'daydream', 'curator']) {
+    assert.deepEqual(save(store, oldText, {
+      source,
+      importance: 0.99,
+      sourceRefs: [{ sessionId: 'weak', messageId: `dup-${source}` }]
+    }), { id: created.id, merged: true });
+    const row = store.getEntryById(created.id);
+    assert.equal(row.importance, 0.4);
+    assert.equal(row.value, oldText);
+    assert.equal(row.source, 'user_explicit');
+    assert.deepEqual(row.sourceRefs, pinned.sourceRefs);
+  }
+  const fresh = save(store, `更正：${'丙'.repeat(24)}发布记录保持独立`, { source: 'curator' });
+  assert.ok(fresh);
+  assert.equal(store.getEntryById(fresh.id).confidence, 'medium');
+  assert.deepEqual(save(store, `更正：${'丙'.repeat(24)}发布记录保持独立`, { source: 'curator', importance: 0.99 }), { id: fresh.id, merged: true });
+  assert.equal(store.getEntryById(fresh.id).confidence, 'medium');
+});
+
+test('a reworded contradictory preview schedule supersedes instead of appending', (t) => {
+  const friday = '用户偏好在每周五下午发布所有预览版本';
+  const monday = '用户偏好通常选择周一上午上线这些预览构建';
+  const decision = semanticMerge.classifySemanticMerge(friday, monday);
+  assert.equal(decision.action, 'supersedes');
+  assert.equal(decision.mergedContent, monday);
+  assert.equal(decision.mergedContent.includes('周五'), false);
+  assert.equal(decision.mergedContent.includes('下午'), false);
+
+  const store = memoryStore(t);
+  const created = save(store, friday);
+  assert.ok(created);
+  assert.deepEqual(save(store, monday, { source: 'user_explicit' }), { id: created.id, merged: true });
+  const row = store.getEntryById(created.id);
+  assert.equal(row.value, monday);
+  assert.equal(row.value.includes('周五'), false);
+  assert.equal(row.value.includes('周一'), true);
+  assert.equal(store.search({ scope: 'user.memory', userId: 'user-1' }).length, 1);
+});
+
+test('a correction about pnpm does not delete a dark-theme sentence that shares 管理', (t) => {
+  const theme = '用户偏好：使用深色主题管理界面';
+  const incoming = '更正：用户偏好：使用 pnpm 管理依赖';
+  const decision = semanticMerge.classifySemanticMerge(theme, incoming);
+  assert.notEqual(decision.action, 'supersedes');
+  assert.match(decision.mergedContent, /深色主题/);
+  assert.match(decision.mergedContent, /pnpm/);
+  assert.equal(decision.mergedContent.includes('更正：'), false);
+
+  const bare = semanticMerge.classifySemanticMerge('', incoming);
+  assert.equal(bare.mergedContent.includes('更正：'), false);
+  assert.match(bare.mergedContent, /pnpm/);
+
+  const store = memoryStore(t);
+  const created = save(store, theme);
+  assert.ok(created);
+  const saved = save(store, incoming);
+  assert.ok(saved);
+  const values = store.search({ scope: 'user.memory', userId: 'user-1' }).map((row) => row.value).join('\n');
+  assert.match(values, /深色主题管理界面/);
+  assert.match(values, /使用 pnpm 管理依赖/);
+  assert.equal(values.includes('更正：'), false);
+
+  const alone = memoryStore(t);
+  const inserted = save(alone, incoming);
+  assert.ok(inserted);
+  assert.equal(alone.getEntryById(inserted.id).value.includes('更正：'), false);
+  assert.match(alone.getEntryById(inserted.id).value, /pnpm/);
+});
+
 test('high lexical overlap without a clean slot replacement keeps the existing row', (t) => {
   const existing = '在发布所有预览版本之前需要设计测试和值班同学一起确认记录';
   const incoming = '在发布所有预览版本之前需要设计测试和值班同学一起确认清单';

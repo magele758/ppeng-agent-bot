@@ -214,6 +214,24 @@ test('bot_coaching_save blocks a verbatim rejected payload and scrubs secrets', 
   assert.throws(() => service.save('a', 0, {}, [{...payload, rule: 'BAD-RULE refined'}]), /passing evidence/);
 });
 
+test('adding passing checks is not a verbatim replay of a rejected verified lesson', async (t) => {
+  const fx = toolFixture(t);
+  const id = (await call(fx, 'bot_create', {name: 'Evidence repair'})).body.bot.id;
+  const broken = {id: 'friday', rule: 'do not ship on friday', source: 'review', status: 'verified', checks: [], triggerScope: {hosts: ['prod']}};
+  const first = await call(fx, 'bot_coaching_save', {bot: id, revision: 0, profile: {}, lessons: [broken]});
+  assert.equal(first.ok, false);
+  assert.match(first.body.error, /passing evidence/);
+  const again = await call(fx, 'bot_coaching_save', {bot: id, revision: 0, profile: {}, lessons: [broken]});
+  assert.equal(again.ok, false);
+  assert.match(again.body.error, /Previously rejected coaching edit/);
+  const repaired = {...broken, checks: [{scenario: 'friday', outcome: 'passed', evidence: 'saw rejection'}]};
+  const saved = await call(fx, 'bot_coaching_save', {bot: id, revision: 0, profile: {}, lessons: [repaired]});
+  assert.equal(saved.ok, true, JSON.stringify(saved.body));
+  assert.equal(saved.body.coaching.lessons[0].checks[0].outcome, 'passed');
+  assert.match(coachingRejectionText({}, [repaired]), /friday\|passed\|saw rejection/);
+  assert.match(fx.tools.find((tool) => tool.name === 'bot_coaching_save').description, /12-entry/);
+});
+
 test('rejection ledger is Bot-scoped and persisted through the store', () => {
   const {store, service} = setup();
   service.recordRejection('a', 'RULE-A', 'validation', 'why');

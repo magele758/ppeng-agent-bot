@@ -610,6 +610,32 @@ async function runSessionKernel(
   const { agent, controller, writerRunId } = execution;
   const signal = controller.signal;
   const sid = session.id;
+  const initialMessages = host.store.foldMessages(sid);
+  const userIndex = initialMessages.findLastIndex((message) => message.role === 'user');
+  const beforeTurn = initialMessages.slice(0, userIndex < 0 ? initialMessages.length : userIndex);
+  const beforeTurnSeq = beforeTurn.at(-1)?.seq;
+  const beforeTurnIds = new Set(beforeTurn.map((message) => message.id));
+  const captureTurnMessages = () => structuredClone(host.store.foldMessages(sid).filter((message) =>
+    beforeTurnSeq === undefined || message.seq === undefined ? !beforeTurnIds.has(message.id) : message.seq > beforeTurnSeq
+  ));
+  let preRollbackMessages: SessionMessage[] | undefined;
+  const reportOutcome = (
+    outcome: 'success' | 'failure' | 'partial',
+    signals?: Record<string, unknown>,
+    terminalMessages?: SessionMessage[]
+  ) => {
+    if (!host.onSessionOutcome) return;
+    const input = {
+      sessionId: sid,
+      agentId: agent.id,
+      outcome,
+      signals,
+      turnRunId: writerRunId,
+      messagesSnapshot: terminalMessages ?? captureTurnMessages(),
+      memoryOnly: terminalMessages !== undefined
+    };
+    host.onSessionOutcome(input);
+  };
   const loopConfig = resolveLoopConfig(
     { maxTurns: host.maxTurnsPerRun, maxContextTokens: host.maxContextTokens },
     host.loopConfig,
@@ -691,11 +717,13 @@ async function runSessionKernel(
 
   const finishFailed = async (record: SessionRecord, reason: string) => {
     emitKernelReady(startup);
+    const messages = preRollbackMessages ?? captureTurnMessages();
     const rewind = await rewindUncommitted(reason);
     await endRunTx(reason);
     finishDurableFailed(durableSession, reason);
     const current = host.store.getSession(sid) ?? record;
     const { record: next, outcome } = persistOutcome(current, reason, rewind);
+    reportOutcome('failure', { reason }, messages);
     void host.emitTrace(next.id, {
       kind: 'turn_end',
       data: { terminal: true, reason, outcome },
@@ -709,9 +737,11 @@ async function runSessionKernel(
 
   const finishEnded = async (record: SessionRecord, reason: string, answered?: boolean) => {
     emitKernelReady(startup);
+    const messages = reason === 'turn_recovery' ? captureTurnMessages() : undefined;
     await endRunTx(reason);
     finishDurableEnded(durableSession, reason);
     const { record: next, outcome } = persistOutcome(record, reason, undefined, answered);
+    if (messages) reportOutcome('failure', { reason }, messages);
     void host.emitTrace(next.id, {
       kind: 'turn_end',
       data: { terminal: true, reason, outcome },
@@ -749,6 +779,7 @@ async function runSessionKernel(
     return message;
   };
   const rollbackOpenStep = async (reason: string) => {
+    preRollbackMessages ??= captureTurnMessages();
     try {
       await host.stepTx?.rollbackUncommitted?.(reason);
     } catch {
@@ -1565,12 +1596,7 @@ if (preTurn === 'skip_goal_done') {
         if (host.waitSteeringChildrenIdle) {
           await host.waitSteeringChildrenIdle(sid);
         }
-        host.onSessionOutcome?.({
-          sessionId: session.id,
-          agentId: agent.id,
-          outcome: 'success',
-          signals: { source: 'jev-pre-turn' },
-        });
+        reportOutcome('success', { source: 'jev-pre-turn' });
         return kernelTurnSignal('return', await host.handleTurnCompletion(session, agent).then((completed) =>
           finishEnded(completed, 'end')
         ));
@@ -2028,12 +2054,7 @@ if (guardChoice === 'abort') {
             kind: 'recovery_abort',
             data: { reason: graceOut.reason, trigger: 'repetition' },
           });
-          host.onSessionOutcome?.({
-            sessionId: session.id,
-            agentId: agent.id,
-            outcome: 'failure',
-            signals: { trigger: 'repetition', reason: graceOut.reason },
-          });
+          reportOutcome('failure', { trigger: 'repetition', reason: graceOut.reason });
           if (await tryAutoFork('repetition-aborted')) return kernelTurnSignal('continue');
           return kernelTurnSignal('return', await finishFailed(
             host.store.updateSession(session.id, { status: 'idle' }),
@@ -2132,18 +2153,8 @@ async function __gate94() {
 if (steeredNow.length > 0) return kernelTurnSignal('continue');
 // The forced last turn answers because the turn limit closed the tools, not
 // because the work ended. Record that limit as the reason.
-host.onSessionOutcome?.(lastTurn
-          ? {
-              sessionId: session.id,
-              agentId: agent.id,
-              outcome: 'partial',
-              signals: { reason: 'max_turns_exhausted', maxTurns, answered: true },
-            }
-          : {
-              sessionId: session.id,
-              agentId: agent.id,
-              outcome: 'success',
-            });
+if (lastTurn) reportOutcome('partial', { reason: 'max_turns_exhausted', maxTurns, answered: true });
+else reportOutcome('success');
 return kernelTurnSignal('return', await host.handleTurnCompletion(session, agent).then((completed) =>
           lastTurn ? finishEnded(completed, TURN_LIMIT_REASON, true) : finishEnded(completed, 'end')
         ));
@@ -2493,14 +2504,9 @@ return undefined;
 if (kernelFinished !== undefined) return kernelFinished as SessionRecord;
 }
 
-    host.onSessionOutcome?.({
-      sessionId: session.id,
-      agentId: agent.id,
-      outcome: 'partial',
-      signals: {
-        reason: 'max_turns_exhausted',
-        maxTurns: Number.isFinite(maxTurns) ? maxTurns : 0,
-      },
+    reportOutcome('partial', {
+      reason: 'max_turns_exhausted',
+      maxTurns: Number.isFinite(maxTurns) ? maxTurns : 0,
     });
     return await finishEnded(
       host.store.updateSession(session.id, { status: 'idle' }),
@@ -2514,6 +2520,7 @@ if (kernelFinished !== undefined) return kernelFinished as SessionRecord;
     }
     const aborted =
       signal.aborted || (err instanceof Error && /session aborted/i.test(err.message));
+    const messages = preRollbackMessages ?? captureTurnMessages();
     closeWaveIfOpen();
     const rewindReason = aborted
       ? 'abort'
@@ -2528,6 +2535,7 @@ if (kernelFinished !== undefined) return kernelFinished as SessionRecord;
         rewind
       );
     }
+    reportOutcome('failure', { reason: aborted ? 'abort' : 'model_error' }, messages);
     emitKernelReady(startup);
     throw err;
   }

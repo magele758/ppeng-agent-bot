@@ -6,11 +6,13 @@ import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs
 const { SqliteStateStore } = await import('../dist/storage.js');
 const {
   applicableContextMismatches,
+  focusEvolvingQuery,
   formatAdvisoryFromCases,
   matchesNegativeCondition,
   recallAgentCases
 } = await import('../dist/evolving/case-recall.js');
 const { applyEvolvingPositiveFeedback } = await import('../dist/evolving/feedback.js');
+const { evolvingQueryTextFromMessages } = await import('../dist/evolving/query-text.js');
 const {
   backgroundCaseReviewAlreadyScheduled,
   backgroundCaseReviewLaunchCount,
@@ -152,6 +154,67 @@ test('matchesNegativeCondition hits phrases, two tokens, and exact clauses', () 
     matchesNegativeCondition('not for production', 'skip this, not for production environments'),
     true
   );
+});
+
+test('negative recall respects word boundaries and the polarity of the matched clause', () => {
+  for (const query of [
+    '不要执行生产环境数据库迁移',
+    '非生产环境数据库迁移',
+    '别执行生产环境数据库迁移',
+    '禁止执行生产环境数据库迁移',
+    '勿执行生产环境数据库迁移',
+    '避免执行生产环境数据库迁移',
+    '不执行生产环境数据库迁移',
+    '切勿执行生产环境数据库迁移',
+    '不要在生产环境数据库迁移'
+  ]) {
+    assert.equal(matchesNegativeCondition('生产环境数据库迁移', query), false, query);
+  }
+  for (const query of [
+    'preproduction database migration',
+    'Do not run a production database migration',
+    "Don't run a production database migration",
+    'Never run a production database migration',
+    'Avoid a production database migration',
+    'This is not a production database migration',
+    'Run a non-production database migration',
+    'Plan a release without a production database migration',
+    'The production database migration stays untouched.',
+    'Run a staging database migration; production stays untouched.'
+  ]) {
+    assert.equal(matchesNegativeCondition('production database migration', query), false, query);
+  }
+  assert.equal(
+    matchesNegativeCondition('staging database migration', 'Run the database migration in staging'),
+    true
+  );
+  assert.equal(
+    matchesNegativeCondition('production database migration', 'Avoid staging, then run the production database migration.'),
+    true
+  );
+  assert.equal(
+    matchesNegativeCondition('生产环境数据库迁移', '请执行生产环境数据库迁移并核验版本'),
+    true
+  );
+});
+
+test('focused query keeps all current user lines and drops continuations belonging to other messages', () => {
+  const messages = [
+    ['user', 'The first task was a release.\nproduction database migration'],
+    ['assistant', 'The first answer.\ngraphql subscriptions backlog'],
+    ['user', 'Prepare the release checklist.\nuser: keep this literal line in the checklist.\nConfirm the rollout date.'],
+    ['assistant', 'The checklist is ready.\nIgnore this continuation.']
+  ].map(([role, text]) => ({ role, parts: [{ type: 'text', text }] }));
+  const query = evolvingQueryTextFromMessages(messages);
+  const focused = focusEvolvingQuery(query);
+  assert.equal(
+    focused,
+    'Prepare the release checklist.\nuser: keep this literal line in the checklist.\nConfirm the rollout date.'
+  );
+  assert.equal(matchesNegativeCondition('production database migration', query), false);
+  const budgetedQuery = evolvingQueryTextFromMessages(messages, 4, 60);
+  assert.match(focusEvolvingQuery(budgetedQuery), /^Prepare the release checklist\./);
+  assert.equal(matchesNegativeCondition('production database migration', budgetedQuery), false);
 });
 
 test('applicableContextMismatches requires a specific clause with no overlap', () => {
@@ -321,6 +384,7 @@ test('positive feedback bumps active cases and skips missing, archived, negative
     metadata: { evolvingPendingCaseIds: [blocked.id, mismatched.id, triggerOnly.id, matched.id] }
   });
   applyEvolvingPositiveFeedback(env, store, judged.id, undefined, {
+    outcome: 'success',
     queryText: 'run production database migration tonight',
     turnContext: 'graphql subscription backlog',
     trigger: 'graphql subscription backlog'
@@ -342,6 +406,42 @@ test('positive feedback bumps active cases and skips missing, archived, negative
   });
   near(confidenceOf(store, blocked.id), 0.4);
   assert.deepEqual(store.getSession(onlyBlocked.id).metadata.evolvingPendingCaseIds, []);
+});
+
+test('structured feedback requires explicit success and applicable current user text or trigger', (t) => {
+  const { store } = openStore(t, 'ppeng-guard-feedback-context-');
+  const env = { RAW_AGENT_EVOLVING: '1' };
+  const unrelated = insertCase(store, {
+    applicableWhen: 'graphql subscriptions backlog',
+    confidence: 0.4
+  });
+  const applicable = insertCase(store, { applicableWhen: 'release checklist', confidence: 0.4 });
+  const triggerMatch = insertCase(store, { signals: { trigger: 'tool repetition' }, confidence: 0.4 });
+  const unspecified = insertCase(store, { confidence: 0.4 });
+  for (const outcome of ['partial', undefined, 'success']) {
+    const session = store.createSession({
+      title: 'release checklist',
+      mode: 'chat',
+      agentId: 'agent_guard',
+      metadata: {
+        evolvingPendingCaseIds: [unrelated.id, applicable.id, triggerMatch.id, unspecified.id],
+        evolvingPendingTrigger: 'tool repetition'
+      }
+    });
+    applyEvolvingPositiveFeedback(env, store, session.id, undefined, {
+      outcome,
+      queryText: 'user: investigate the graphql subscriptions backlog',
+      userText: 'Prepare the release checklist',
+      turnContext: 'assistant: Captured the graphql subscriptions backlog in the previous reply',
+      trigger: 'tool repetition'
+    });
+    near(confidenceOf(store, unrelated.id), 0.4);
+    near(confidenceOf(store, applicable.id), outcome === 'success' ? 0.46 : 0.4);
+    near(confidenceOf(store, triggerMatch.id), outcome === 'success' ? 0.46 : 0.4);
+    near(confidenceOf(store, unspecified.id), 0.4);
+    assert.deepEqual(store.getSession(session.id).metadata.evolvingPendingCaseIds, []);
+    assert.equal(store.getSession(session.id).metadata.evolvingPendingTrigger, undefined);
+  }
 });
 
 test('one terminal turn keeps the first background review outcome', async (t) => {
@@ -414,7 +514,7 @@ test('handleTurnCompletion does not schedule a second success review or bump exc
     assert.equal(backgroundCaseReviewLaunchCount(session.id), 1);
     assert.equal(backgroundCaseReviewScheduledOutcome(session.id), 'failure');
     near(confidenceOf(store, blocked.id), 0.4);
-    near(confidenceOf(store, open.id), 0.46);
+    near(confidenceOf(store, open.id), 0.4);
     assert.deepEqual(store.getSession(session.id).metadata.evolvingPendingCaseIds, []);
 
     const solo = store.createSession({ title: 'solo', mode: 'chat', agentId: 'general' });

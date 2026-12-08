@@ -48,12 +48,15 @@ function normalizeStringList(raw: unknown, field: string, maxItems = 16, maxLen 
   return out.length > 0 ? out : undefined;
 }
 
+function keywordTooShort(keyword: string): boolean {
+  if (/[\u4e00-\u9fff]/u.test(keyword)) return Array.from(keyword).length < 2;
+  return keyword.replace(/[^A-Za-z0-9]/g, '').length < 3;
+}
+
 function normalizeKeywords(raw: unknown, field: 'keywords' | 'excludeKeywords'): string[] | undefined {
   const keywords = normalizeStringList(raw, field, 20);
   for (const keyword of keywords ?? []) {
-    if (/^.$/su.test(keyword) || (/^[\x00-\x7f]{2}$/.test(keyword) && !/^[a-z0-9]{2}$/i.test(keyword))) {
-      throw new Error(`triggerScope.${field} entry too short`);
-    }
+    if (keywordTooShort(keyword)) throw new Error(`triggerScope.${field} entry too short`);
   }
   return keywords;
 }

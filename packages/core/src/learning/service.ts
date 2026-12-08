@@ -6,7 +6,7 @@ import type { ModelAdapter, SessionMessage, ToolContract, AgentSpec } from '../t
 import { createId, nowIso } from '../id.js';
 import { ValidationError, NotFoundError, ConflictError } from '../errors.js';
 import { redactToolContent } from '../sandbox/result-redaction.js';
-import { SkillProposalStore, userSkillsDir } from '../skill-proposals/store.js';
+import { SkillProposalStore, loadProposalGuardCatalog, userSkillsDir } from '../skill-proposals/store.js';
 import { validateSkillProposalDraft, findSecretLikeContent } from '../skill-proposals/validate.js';
 import { botSkillId } from '../skills/bot-scope.js';
 import { stableJson } from '../cron/notification-decision.js';
@@ -342,7 +342,7 @@ export class LearningService {
         if (current)
             this.save('version', { id: createId('version'), sessionId, name: c.name, content: current, digest: hash(current), createdAt: nowIso(), proposalId: 'previous' });
         const p = proposals.create({ sessionId, ownerBotId, name: c.name, description: c.description, body: c.body });
-        proposals.approve(p.id);
+        proposals.approve(p.id, { existingSkills: loadProposalGuardCatalog(this.stateDir) });
         const content = this.content(sessionId, c.name);
         const v: SkillVersion = { id: createId('version'), sessionId, name: c.name, content, digest: hash(content), createdAt: nowIso(), proposalId: p.id };
         this.save('version', v);

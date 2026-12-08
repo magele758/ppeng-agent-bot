@@ -2,19 +2,19 @@ import type { SqliteStateStore } from '../storage.js';
 import type { AgentCaseRecord } from '../stores/agent-case-store.js';
 import type { SessionRecord } from '../types.js';
 import {
-  applicableContextMismatches,
-  focusEvolvingQuery,
   matchesNegativeCondition,
   positiveApplicabilityMatches
 } from './case-recall.js';
 import { evolvingMasterEnabled } from './feature-flags.js';
+import { formatEvolvingQueryMessage } from './query-text.js';
 
 export interface EvolvingFeedbackContext {
   queryText?: string;
+  userText?: string;
   turnContext?: string;
   trigger?: string;
-  /** When set, only `success` may raise confidence. `partial` and `failure` still clear pending ids. */
-  outcome?: string;
+  /** Contextual feedback requires explicit success. Any outcome clears pending ids. */
+  outcome?: 'success' | 'partial' | 'failure' | 'aborted';
 }
 
 function pendingCaseIds(raw: unknown): string[] {
@@ -36,63 +36,53 @@ function writePositiveFeedback(
 ): void {
   store.assertCurrentWriter(sessionId);
   for (const id of ids) store.bumpAgentCaseConfidence(id, delta);
-  store.updateSession(sessionId, { metadata: { ...metadata, evolvingPendingCaseIds: [] } });
+  const { evolvingPendingTrigger: _trigger, ...rest } = metadata;
+  store.updateSession(sessionId, { metadata: { ...rest, evolvingPendingCaseIds: [] } });
 }
 
-function caseApplicabilityText(row: AgentCaseRecord): string {
-  const parts = [row.applicableWhen ?? ''];
-  if (row.signalsJson) {
-    try {
-      const parsed = JSON.parse(row.signalsJson) as { trigger?: unknown };
-      if (typeof parsed.trigger === 'string') parts.push(parsed.trigger);
-    } catch {
-      /* malformed signals do not count as a trigger */
-    }
+function caseTrigger(row: AgentCaseRecord): string | undefined {
+  if (!row.signalsJson) return undefined;
+  try {
+    const parsed = JSON.parse(row.signalsJson) as { trigger?: unknown } | null;
+    if (typeof parsed?.trigger === 'string') return parsed.trigger;
+  } catch {
+    /* malformed signals have no trigger */
   }
-  return parts.filter((part) => part.trim()).join('\n');
 }
 
-function joinedContext(parts: Array<string | undefined>): string {
-  return parts.filter((part) => part?.trim()).join('\n');
+function rawTurnQuery(text: string | undefined): string | undefined {
+  return text === undefined ? undefined : formatEvolvingQueryMessage('user', text);
 }
 
-function cleanTurnText(parts: Array<string | undefined>): string {
-  const joined = joinedContext(parts);
-  return joined ? focusEvolvingQuery(joined) : '';
+function turnQueries(context: EvolvingFeedbackContext): string[] {
+  const taskQueries = context.userText === undefined
+    ? [context.queryText, rawTurnQuery(context.turnContext)]
+    : [rawTurnQuery(context.userText)];
+  return [...taskQueries, rawTurnQuery(context.trigger)].filter((text): text is string => Boolean(text?.trim()));
 }
 
 /**
  * Keep a pending case only when it still exists, is active, and still fits the
- * turn. Missing context preserves the historical bump for every active id.
- * A supplied outcome must be `success` before confidence moves.
+ * turn. The legacy call without outcome or turn context retains its active-id
+ * bump. A contextual call requires an explicit success and a matching condition.
  */
 export function selectFeedbackCaseIds(
   store: SqliteStateStore,
   ids: string[],
   context?: EvolvingFeedbackContext
 ): string[] {
-  if (context?.outcome && context.outcome !== 'success') return [];
+  const contextual = context?.outcome !== undefined || context?.turnContext !== undefined;
+  if (contextual && context?.outcome !== 'success') return [];
   const cases = store.getAgentCaseStore();
-  const negativeQuery = context ? cleanTurnText([context.queryText, context.turnContext]) : '';
-  const explicitContext = context ? cleanTurnText([context.turnContext, context.trigger]) : '';
-  const relevanceText = context
-    ? cleanTurnText([context.queryText, context.turnContext, context.trigger])
-    : '';
-  // A folded completion passes queryText and no outcome; that path keeps the historical bump.
-  // Explicit success, or an explicit turn context, must overlap a declared applicableWhen.
-  const judgePositive = Boolean(
-    context &&
-      (context.outcome === 'success' || context.turnContext?.trim()) &&
-      (context.queryText?.trim() || context.turnContext?.trim())
-  );
+  const queries = context ? turnQueries(context) : [];
   const eligible: string[] = [];
   for (const id of ids) {
     const row = cases.getById(id);
     if (!row || row.status !== 'active') continue;
-    if (negativeQuery && matchesNegativeCondition(row.notApplicableWhen, negativeQuery)) continue;
-    if (explicitContext && applicableContextMismatches(caseApplicabilityText(row), explicitContext)) continue;
-    if (judgePositive && row.applicableWhen?.trim() && !positiveApplicabilityMatches(row.applicableWhen, relevanceText)) {
-      continue;
+    if (queries.some((query) => matchesNegativeCondition(row.notApplicableWhen, query))) continue;
+    if (contextual) {
+      const condition = row.applicableWhen?.trim() || caseTrigger(row);
+      if (!queries.some((query) => positiveApplicabilityMatches(condition, query))) continue;
     }
     eligible.push(id);
   }
@@ -112,14 +102,13 @@ export function applyEvolvingPositiveFeedback(
   context?: EvolvingFeedbackContext
 ): void {
   if (!evolvingMasterEnabled(env)) return;
-  const session = store.getSession(sessionId);
-  if (!session) return;
-  const ids = pendingCaseIds(session.metadata.evolvingPendingCaseIds);
-  if (ids.length === 0) return;
-  store.assertCurrentWriter(sessionId);
-  const deltaValue = feedbackDelta(env, delta);
   store.transaction(() => {
+    const session = store.getSession(sessionId);
+    if (!session) return;
+    const ids = pendingCaseIds(session.metadata.evolvingPendingCaseIds);
+    if (ids.length === 0 && session.metadata.evolvingPendingTrigger === undefined) return;
+    store.assertCurrentWriter(sessionId);
     const eligible = selectFeedbackCaseIds(store, ids, context);
-    writePositiveFeedback(store, sessionId, eligible, deltaValue, session.metadata);
+    writePositiveFeedback(store, sessionId, eligible, feedbackDelta(env, delta), session.metadata);
   });
 }

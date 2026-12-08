@@ -57,10 +57,13 @@ interface FactClause {
 }
 
 const UMBRELLA_LABELS = new Set(['用户偏好', '偏好', 'preference', 'userpreference']);
+const BROAD_TOPIC_PREFIX = /^(?:用户偏好|偏好|习惯|规则|preference|rule|note)\s*[:：]?\s*/i;
 const GENERIC_TOPIC = new Set([
-  '用户', '偏好', '使用', '采用', 'user', 'prefer', 'preference', 'the', 'and', 'for', '所有', '回复'
+  '用户', '偏好', '习惯', '规则', '使用', '采用', '管理', '进行', '处理', '执行', '支持', '需要', '通过', '方式', '系统', '设置', '功能',
+  'user', 'prefer', 'preference', 'note', 'rule', 'use', 'using', 'manage', 'run', 'with', 'for', 'the', 'and', '所有', '回复'
 ]);
-const PREDICATE_SLOT_SOURCE = '周[一二三四五六日天]|星期[一二三四五六日天]|monday|tuesday|wednesday|thursday|friday|saturday|sunday|上午|下午|中午|晚上|凌晨|早上|傍晚|pnpm|yarn|npm|bun|简体中文|繁体中文|中文|英文|英语|日文|日语|english|chinese';
+const SCHEDULE_SOURCE = '每?星期[一二三四五六日天]|每?周[一二三四五六日天]|monday|tuesday|wednesday|thursday|friday|saturday|sunday|清晨|凌晨|上午|下午|晚上|中午|早上|傍晚|morning|afternoon|evening|night|\\d{1,2}:\\d{2}|每天|每周|每月|每日|每小时|daily|weekly|monthly|hourly';
+const PREDICATE_SLOT_SOURCE = '周[一二三四五六日天]|星期[一二三四五六日天]|monday|tuesday|wednesday|thursday|friday|saturday|sunday|上午|下午|中午|晚上|凌晨|早上|傍晚|清晨|morning|afternoon|evening|pnpm|yarn|npm|bun|简体中文|繁体中文|中文|英文|英语|日文|日语|english|chinese';
 
 function predicateSlotPattern(): RegExp {
   return new RegExp(PREDICATE_SLOT_SOURCE, 'gi');
@@ -107,10 +110,13 @@ export function classifySemanticMerge(
   const corrected = incomingClauses.some((clause) => clause.correction);
   let replacedClause: string | undefined;
   let framed = false;
+  let scheduled = false;
   for (const next of incomingClauses) {
     const matches = replacementIndexes(clauses, next);
     const framedAt = matches.length === 0 ? frameIndex(clauses, next) : -1;
-    if (matches.length === 0 && framedAt < 0) {
+    const scheduleAt = matches.length === 0 && framedAt < 0 ? scheduleConflictIndex(clauses, next) : -1;
+    if (scheduleAt >= 0) scheduled = true;
+    if (matches.length === 0 && framedAt < 0 && scheduleAt < 0) {
       const distinctSlot = Boolean(next.slot) && !clauses.some((clause) => clause.slot === next.slot);
       if (!distinctSlot && clauses.some((clause) => ambiguousOverlap(clause.statement, next.statement))) {
         return { action: 'conflict', mergedContent: a, reason: 'ambiguous_overlap' };
@@ -121,7 +127,7 @@ export function classifySemanticMerge(
       if (!clauses.some((clause) => equivalentSlotValue(clause, next))) clauses.push(next);
       continue;
     }
-    const first = matches.length > 0 ? matches[0]! : framedAt;
+    const first = matches.length > 0 ? matches[0]! : framedAt >= 0 ? framedAt : scheduleAt;
     if (framedAt >= 0) framed = true;
     replacedClause ??= clauses[first]!.text;
     clauses = clauses.flatMap((clause, i) => {
@@ -131,13 +137,21 @@ export function classifySemanticMerge(
   }
 
   if (replacedClause !== undefined) {
-    const reason = corrected ? 'explicit_correction' : framed ? 'common_frame_slot_diff' : 'new_value_for_slot';
+    const reason = corrected ? 'explicit_correction' : framed ? 'common_frame_slot_diff' : scheduled ? 'conflicting_schedule' : 'new_value_for_slot';
     return { action: 'supersedes', mergedContent: clauses.map(displayClause).filter(Boolean).join('；'), replacedClause, reason };
   }
   const mergedContent = mergeFactParts(clauses.map(displayClause));
   const incomingDisplay = stripSemanticCorrectionPrefix(b);
   if (mergedContent === a || a.includes(incomingDisplay)) return { action: 'duplicate', mergedContent: a, reason: 'already_recorded' };
   if (incomingDisplay.includes(a) || b.includes(a)) return { action: 'refines', mergedContent: incomingDisplay.includes(a) ? incomingDisplay : mergedContent, reason: 'adds_detail' };
+  if (splitFactParts(a).some((part) => contradictorySchedule(part, incomingDisplay))) {
+    const kept = splitFactParts(a).filter((part) => !contradictorySchedule(part, incomingDisplay));
+    return {
+      action: 'supersedes',
+      mergedContent: mergeFactParts([...kept, incomingDisplay]),
+      reason: 'conflicting_schedule'
+    };
+  }
   return { action: 'refines', mergedContent, reason: 'appended_clause' };
 }
 
@@ -265,8 +279,42 @@ function isUmbrellaLabel(label: string | undefined): boolean {
   return Boolean(label) && UMBRELLA_LABELS.has(label!.replace(/\s+/g, '').toLowerCase());
 }
 
+function stripBroadTopicPrefix(text: string): string {
+  let rest = text.trim();
+  let next = rest.replace(BROAD_TOPIC_PREFIX, '').trim();
+  while (next && next !== rest) {
+    rest = next;
+    next = rest.replace(BROAD_TOPIC_PREFIX, '').trim();
+  }
+  return rest;
+}
+
 function topicTokens(text: string): string[] {
-  return identityTokens(text).filter((token) => !GENERIC_TOPIC.has(token));
+  return identityTokens(stripBroadTopicPrefix(text)).filter((token) => !GENERIC_TOPIC.has(token));
+}
+
+function domainOverlapCount(a: string, b: string): number {
+  const right = new Set(topicTokens(b));
+  const seen = new Set<string>();
+  for (const token of topicTokens(a)) {
+    if (right.has(token)) seen.add(token);
+  }
+  return seen.size;
+}
+
+function scheduleTokens(text: string): string[] {
+  return [...new Set((stripBroadTopicPrefix(text).match(new RegExp(SCHEDULE_SOURCE, 'gi')) ?? []).map((token) => token.toLowerCase()))];
+}
+
+function contradictorySchedule(a: string, b: string): boolean {
+  const left = scheduleTokens(a);
+  const right = scheduleTokens(b);
+  if (left.length === 0 || right.length === 0 || left.slice().sort().join('|') === right.slice().sort().join('|')) return false;
+  return domainOverlapCount(a, b) >= 1;
+}
+
+function scheduleConflictIndex(clauses: FactClause[], next: FactClause): number {
+  return clauses.findIndex((clause) => contradictorySchedule(clause.statement, next.statement));
 }
 
 function specificTopicOverlap(a: string, b: string): boolean {
@@ -303,7 +351,12 @@ function replacementIndexes(clauses: FactClause[], next: FactClause): number[] {
   const matches = scores.flatMap((score, i) => score === best ? [i] : []);
   // A broad label or overlapping terms may identify a topic but cannot resolve a tie.
   if (best < 3 && matches.length > 1) return [];
-  return matches.filter((i) => next.correction || contradicts(clauses[i]!, next));
+  return matches.filter((i) => {
+    if (!(next.correction || contradicts(clauses[i]!, next))) return false;
+    if ((scores[i] ?? 0) >= 3) return true;
+    if (next.previousValue && clauses[i]!.value === next.previousValue) return true;
+    return domainOverlapCount(clauses[i]!.body, next.body) >= 2;
+  });
 }
 
 function splitFactParts(text: string): string[] {

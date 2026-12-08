@@ -45,6 +45,41 @@ export class SessionMemoryStore {
     source?: SessionMemoryEntry['source'];
     mergedFrom?: string[];
   }): SessionMemoryEntry {
+    return this.upsertSessionMemoryWithPrevious(input).entry;
+  }
+
+  /** Same write as upsertSessionMemory, plus the row that this transaction replaced. */
+  upsertSessionMemoryWithPrevious(input: {
+    sessionId: string;
+    scope: SessionMemoryEntry['scope'];
+    key: string;
+    value: string;
+    metadata?: Record<string, unknown>;
+    importance?: number;
+    source?: SessionMemoryEntry['source'];
+    mergedFrom?: string[];
+  }): { entry: SessionMemoryEntry; previous: SessionMemoryEntry | null } {
+    this.db.exec('SAVEPOINT session_memory_write');
+    try {
+      const saved = this.writeSessionMemory(input);
+      this.db.exec('RELEASE session_memory_write');
+      return saved;
+    } catch (error) {
+      this.db.exec('ROLLBACK TO session_memory_write; RELEASE session_memory_write');
+      throw error;
+    }
+  }
+
+  private writeSessionMemory(input: {
+    sessionId: string;
+    scope: SessionMemoryEntry['scope'];
+    key: string;
+    value: string;
+    metadata?: Record<string, unknown>;
+    importance?: number;
+    source?: SessionMemoryEntry['source'];
+    mergedFrom?: string[];
+  }): { entry: SessionMemoryEntry; previous: SessionMemoryEntry | null } {
     const now = nowIso();
     const existing = this.db
       .prepare(`SELECT id, access_count FROM session_memory WHERE session_id = ? AND scope = ? AND key = ?`)
@@ -55,6 +90,7 @@ export class SessionMemoryStore {
     const source = input.source ?? 'user_provided';
 
     if (existing) {
+      const previous = this.getSessionMemoryEntry(existing.id) ?? null;
       const newAccessCount = existing.access_count ?? 0;
       this.db
         .prepare(
@@ -71,7 +107,7 @@ export class SessionMemoryStore {
           now,
           existing.id,
         );
-      return this.getSessionMemoryEntry(existing.id) as SessionMemoryEntry;
+      return { entry: this.getSessionMemoryEntry(existing.id) as SessionMemoryEntry, previous };
     }
 
     const entry: SessionMemoryEntry = {
@@ -108,7 +144,7 @@ export class SessionMemoryStore {
         entry.updatedAt,
       );
 
-    return entry;
+    return { entry, previous: null };
   }
 
   getSessionMemoryEntry(id: string): SessionMemoryEntry | undefined {

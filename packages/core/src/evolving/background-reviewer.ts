@@ -126,8 +126,8 @@ function captureReviewMessages(
   store: { listMessages(sessionId: string): SessionMessage[] },
   input: ScheduleCaseReviewInput
 ): SessionMessage[] | undefined {
-  if (!input.turnRunId?.trim()) return undefined;
   if (input.messagesSnapshot) return input.messagesSnapshot.slice();
+  if (!input.turnRunId?.trim()) return undefined;
   try {
     return (store.listMessages(input.sessionId) ?? []).slice();
   } catch {

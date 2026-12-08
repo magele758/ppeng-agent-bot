@@ -14,6 +14,13 @@ import { SessionMemoryStore } from '../stores/session-memory-store.js';
 import { decodePtcStoredValue, encodePersistedPtcValue } from './ptc-meta.js';
 import type { SessionMemoryEntry } from '../types.js';
 
+const sessionWritePrevious = new WeakMap<object, SessionMemoryEntry | null>();
+
+/** Previous row captured by the latest upsert of this returned entry, when this bridge wrote it. */
+export function readSessionMemoryWritePrevious(entry: object): SessionMemoryEntry | null | undefined {
+  return sessionWritePrevious.has(entry) ? sessionWritePrevious.get(entry) ?? null : undefined;
+}
+
 function agentToSessionEntry(m: AgentMemory): SessionMemoryEntry {
   const scope = agentScopeToSession(m.scope) ?? 'scratch';
   const decoded = decodePtcStoredValue(m.value);
@@ -66,7 +73,23 @@ export class SessionMemoryBridge {
     /** Bot namespace. Also accepted as metadata.agentId (stripped before persist). */
     agentId?: string;
   }): SessionMemoryEntry {
+    return this.upsertSessionMemoryWithPrevious(input).entry;
+  }
+
+  upsertSessionMemoryWithPrevious(input: {
+    sessionId: string;
+    scope: SessionMemoryEntry['scope'];
+    key: string;
+    value: string;
+    metadata?: Record<string, unknown>;
+    importance?: number;
+    source?: SessionMemoryEntry['source'];
+    mergedFrom?: string[];
+    /** Bot namespace. Also accepted as metadata.agentId (stripped before persist). */
+    agentId?: string;
+  }): { entry: SessionMemoryEntry; previous: SessionMemoryEntry | null } {
     let result: SessionMemoryEntry | undefined;
+    let previous: SessionMemoryEntry | null = null;
 
     const metadata = { ...(input.metadata ?? {}) };
     const fromMeta = typeof metadata.agentId === 'string' ? metadata.agentId.trim() : '';
@@ -76,7 +99,7 @@ export class SessionMemoryBridge {
     if (this.backend === 'agent' || this.backend === 'dual') {
       const expiresAt =
         typeof metadata.expiresAt === 'string' ? metadata.expiresAt : undefined;
-      const saved = this.agentMemory.set({
+      const saved = this.agentMemory.setWithPrevious({
         scope: sessionScopeToAgent(input.scope),
         namespace: 'default',
         key: input.key,
@@ -88,19 +111,25 @@ export class SessionMemoryBridge {
         confidence: 'medium',
         expiresAt
       });
+      previous = saved.previous ? agentToSessionEntry(saved.previous) : null;
       result = {
-        ...agentToSessionEntry(saved),
+        ...agentToSessionEntry(saved.entry),
         mergedFrom: input.mergedFrom,
         metadata
       };
     }
 
     if (this.backend === 'session' || this.backend === 'dual') {
-      const legacy = this.sessionMemory.upsertSessionMemory({ ...input, metadata });
-      if (this.backend === 'session') result = legacy;
+      const legacy = this.sessionMemory.upsertSessionMemoryWithPrevious({ ...input, metadata });
+      if (this.backend === 'session') {
+        result = legacy.entry;
+        previous = legacy.previous;
+      }
     }
 
-    return result as SessionMemoryEntry;
+    const entry = result as SessionMemoryEntry;
+    sessionWritePrevious.set(entry, previous);
+    return { entry, previous };
   }
 
   getSessionMemoryEntry(id: string): SessionMemoryEntry | undefined {

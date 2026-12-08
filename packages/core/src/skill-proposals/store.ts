@@ -9,10 +9,12 @@
  */
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, join, resolve, sep } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { FileRejectionLedger } from '../guard/rejection-ledger.js';
 import { botSkillId } from '../skills/bot-scope.js';
+import { builtinSkills, mergeSkillsByName, parseSkillFrontmatter } from '../skills/builtin-skills.js';
 import { evaluateSkillRoutingNonRegression } from '../skills/skill-eval.js';
+import { manifestForSkillFile } from '../skills/skill-manifest.js';
 import { createId, nowIso } from '../id.js';
 import type { SkillSpec } from '../types.js';
 import {
@@ -156,7 +158,20 @@ export interface SkillProposalApproveOptions {
 const SECTION_REWRITE_RE = /\[rewrite-sections\]/i;
 
 export function sectionRewriteRequested(summary: string | undefined, allowSectionRewrite?: boolean): boolean {
-  return allowSectionRewrite === true || SECTION_REWRITE_RE.test(summary ?? '');
+  if (allowSectionRewrite === false) return false;
+  if (allowSectionRewrite === true) return true;
+  return SECTION_REWRITE_RE.test(summary ?? '');
+}
+
+function confirmedSectionSummary(record: SkillProposalRecord): string {
+  const extra = record as SkillProposalRecord & {
+    summary?: unknown;
+    metadata?: { allowSectionRewrite?: unknown; summary?: unknown };
+  };
+  if (extra.metadata?.allowSectionRewrite === true) return '[rewrite-sections]';
+  if (typeof extra.summary === 'string') return extra.summary;
+  if (typeof extra.metadata?.summary === 'string') return extra.metadata.summary;
+  return '';
 }
 
 function catalogWithCandidate(existingSkills: SkillSpec[], candidate: SkillSpec): SkillSpec[] {
@@ -180,18 +195,51 @@ function stripSkillName(text: string, name: string): string {
   return trimmed.replace(new RegExp(escaped, 'ig'), ' ').replace(/\s+/g, ' ').trim();
 }
 
-function autoAnchorsForSkill(skill: SkillSpec): SkillRoutingAnchor[] {
+function nonNameQueries(skill: SkillSpec): string[] {
   const name = skill.name.trim().toLowerCase();
   const triggers = [...(skill.triggerWords ?? [])]
     .map((word) => word.replace(/\s+/g, ' ').trim())
     .filter((word) => word.length >= 3 && !word.toLowerCase().includes(name))
     .sort((left, right) => right.length - left.length || left.localeCompare(right));
-  const queries = triggers.slice(0, 3);
-  if (queries.length === 0) {
-    const description = stripSkillName(skill.description ?? '', skill.name);
-    if (description.length >= 3) queries.push(description);
+  if (triggers.length > 0) return triggers.slice(0, 3);
+  const description = stripSkillName(skill.description ?? '', skill.name);
+  return description.length >= 3 ? [description] : [];
+}
+
+function bodyAnchorFragments(skill: SkillSpec): string[] {
+  const source = (skill.content ?? '').trim();
+  if (!source) return [];
+  const seen = new Set<string>();
+  const fragments: string[] = [];
+  for (const piece of source.split(/\n+|(?<=[.!?。！？])\s+/)) {
+    const cleaned = piece
+      .replace(/^\s{0,3}#{1,6}\s+/, '')
+      .replace(/^\s*(?:[-*]|\d+[.)])\s+/, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const stripped = stripSkillName(cleaned, skill.name);
+    if (stripped.length < 12 || !/[a-z0-9\u4e00-\u9fff]/i.test(stripped)) continue;
+    const key = stripped.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    fragments.push(stripped.slice(0, 160));
   }
-  return queries.map((query) => ({ query, expectedSkill: skill.name }));
+  return fragments.sort((left, right) => right.length - left.length || left.localeCompare(right)).slice(0, 3);
+}
+
+function rawNameQueries(skill: SkillSpec): string[] {
+  const raw = [skill.description ?? '', ...(skill.triggerWords ?? [])]
+    .map((word) => word.replace(/\s+/g, ' ').trim())
+    .filter((word) => word.length >= 3)
+    .sort((left, right) => right.length - left.length || left.localeCompare(right));
+  return raw.length > 0 ? [raw[0]!] : [];
+}
+
+function autoAnchorsForSkill(skill: SkillSpec): SkillRoutingAnchor[] {
+  const primary = nonNameQueries(skill);
+  const queries = primary.length > 0 ? primary : bodyAnchorFragments(skill);
+  const chosen = queries.length > 0 ? queries : rawNameQueries(skill);
+  return chosen.map((query) => ({ query, expectedSkill: skill.name }));
 }
 
 /**
@@ -250,12 +298,19 @@ function stemToken(token: string): string {
   return stemmed.length >= 4 ? stemmed : token;
 }
 
+const HEADING_STOP = new Set([
+  'check', 'run', 'use', 'step', 'steps', 'note', 'notes', 'guide', 'how',
+  'make', 'set', 'get', 'list', 'verify', 'ensure', 'update', 'do', 'the',
+  'for', 'and', 'with'
+]);
+
 function headingStems(heading: string): string[] {
   return heading
     .toLowerCase()
     .split(/[^a-z0-9\u4e00-\u9fff]+/)
     .filter((token) => token.length >= 3)
-    .map(stemToken);
+    .map(stemToken)
+    .filter((token) => !HEADING_STOP.has(token));
 }
 
 function headingsMatch(left: string, right: string): boolean {
@@ -297,9 +352,23 @@ export function findHeadingRegression(
   const existing = extractMasteredHeadings(existingMarkdown);
   if (existing.length < 2) return undefined;
   const incoming = extractMasteredHeadings(distilledBody);
-  const dropped = existing.filter((heading) => !incoming.some((next) => headingsMatch(heading, next))).length;
+  const dropped = unmatchedHeadingCount(existing, incoming);
   if (dropped / existing.length <= 0.5) return undefined;
   return `heading_regression: distilled body drops ${dropped} of ${existing.length} mastered H2/H3 headings`;
+}
+
+function unmatchedHeadingCount(existing: string[], incoming: string[]): number {
+  const used = new Set<number>();
+  let dropped = 0;
+  for (const heading of existing) {
+    const index = incoming.findIndex((next, at) => !used.has(at) && headingsMatch(heading, next));
+    if (index < 0) {
+      dropped += 1;
+      continue;
+    }
+    used.add(index);
+  }
+  return dropped;
 }
 
 function candidateFromProposal(record: SkillProposalRecord): SkillSpec {
@@ -311,6 +380,94 @@ function candidateFromProposal(record: SkillProposalRecord): SkillSpec {
     ownerBotId: record.ownerBotId,
     source: 'user'
   };
+}
+
+function metaString(meta: Record<string, string | string[] | undefined>, key: string): string | undefined {
+  const value = meta[key];
+  if (typeof value === 'string' && value.trim()) return value.trim();
+  if (Array.isArray(value)) return value.find((item) => item.trim())?.trim();
+  return undefined;
+}
+
+function metaList(meta: Record<string, string | string[] | undefined>, keys: string[]): string[] | undefined {
+  const values: string[] = [];
+  for (const key of keys) {
+    const value = meta[key];
+    if (typeof value === 'string' && value.trim()) values.push(value.trim());
+    else if (Array.isArray(value)) values.push(...value.map((item) => item.trim()).filter(Boolean));
+  }
+  const deduped = [...new Set(values)];
+  return deduped.length > 0 ? deduped : undefined;
+}
+
+function collectSkillFiles(rootDir: string): string[] {
+  const files: string[] = [];
+  const seen = new Set<string>();
+  const stack = [rootDir];
+  while (stack.length > 0) {
+    const current = stack.pop() as string;
+    if (seen.has(current)) continue;
+    seen.add(current);
+    let entries;
+    try {
+      entries = readdirSync(current, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (entry.name === 'node_modules' || entry.name === '.git') continue;
+      const fullPath = join(current, entry.name);
+      if (entry.isDirectory()) stack.push(fullPath);
+      else if (entry.isFile() && entry.name === 'SKILL.md') files.push(fullPath);
+    }
+  }
+  return files;
+}
+
+function skillFromMarkdown(file: string, source: NonNullable<SkillSpec['source']>): SkillSpec | undefined {
+  let text: string;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch {
+    return undefined;
+  }
+  const parsed = parseSkillFrontmatter(text);
+  const meta = parsed.meta as Record<string, string | string[] | undefined>;
+  if (!manifestForSkillFile(dirname(file), meta as Record<string, unknown>).ok) return undefined;
+  const folder = basename(dirname(file));
+  const name = metaString(meta, 'name') ?? (folder || `${source}-skill`);
+  const ownerBotId = source === 'user' ? metaString(meta, 'owner-bot') : undefined;
+  const id = ownerBotId ? botSkillId(ownerBotId, name) : metaString(meta, 'id') ?? name;
+  return {
+    id,
+    ownerBotId,
+    name,
+    description: metaString(meta, 'description') ?? `${source} skill`,
+    content: parsed.body,
+    source,
+    triggerWords: metaList(meta, ['triggerWords', 'trigger_words', 'trigger-words', 'triggers', 'keywords'])
+  };
+}
+
+function readSkillTree(rootDir: string, source: NonNullable<SkillSpec['source']>): SkillSpec[] {
+  if (!existsSync(rootDir)) return [];
+  return collectSkillFiles(rootDir)
+    .map((file) => skillFromMarkdown(file, source))
+    .filter((skill): skill is SkillSpec => Boolean(skill))
+    .sort((left, right) => left.name.localeCompare(right.name));
+}
+
+function discoverRepoRoot(): string | undefined {
+  const cwd = process.cwd();
+  if (existsSync(join(cwd, 'packages', 'core', 'package.json')) && existsSync(join(cwd, 'skills'))) return cwd;
+  return undefined;
+}
+
+/** Builtin + workspace + on-disk user skills. Used when approve() is not given a catalog. */
+export function loadProposalGuardCatalog(stateDir: string, repoRoot = discoverRepoRoot()): SkillSpec[] {
+  const user = readSkillTree(join(stateDir, 'skills'), 'user');
+  const workspace = repoRoot ? readSkillTree(join(repoRoot, 'skills'), 'workspace') : [];
+  return mergeSkillsByName(mergeSkillsByName(builtinSkills, workspace), user);
 }
 
 export class SkillProposalStore {
@@ -419,15 +576,14 @@ export class SkillProposalStore {
     previous: string | undefined,
     gate: SkillProposalApproveOptions
   ): void {
-    const headingError = findHeadingRegression(previous, record.body, `${record.description}\n${record.body}`, {
+    const headingError = findHeadingRegression(previous, record.body, confirmedSectionSummary(record), {
       allowSectionRewrite: gate.allowSectionRewrite
     });
     if (headingError) {
       this.rememberRejection(record, 'heading_regression', headingError);
       throw new SkillProposalError(headingError, 'heading_regression');
     }
-    const catalog = gate.existingSkills ?? this.listCatalogSkills?.();
-    if (!catalog) return;
+    const catalog = gate.existingSkills ?? this.listCatalogSkills?.() ?? loadProposalGuardCatalog(this.stateDir);
     const routingError = checkCandidateSkillRoutingRegression({
       candidate: candidateFromProposal(record),
       existingSkills: catalog

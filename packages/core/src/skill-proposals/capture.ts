@@ -404,8 +404,9 @@ export class SkillCaptureService {
       const proposal = proposals.create({ ...draft, sessionId: record.sessionId, agentId: record.agentId, captureId: record.id, ownerBotId: record.ownerBotId, sharedBotIds: record.sharedBotIds,
         ...(existing ? { replaces: { name: existing.name, source: existing.source } } : {}) });
       proposalId = proposal.id;
+      const allowSectionRewrite = sectionRewriteRequested(record.summary);
       proposals.approve(proposal.id, {
-        allowSectionRewrite: sectionRewriteRequested(record.summary),
+        allowSectionRewrite,
         existingSkills: freshCatalog
       });
       const saved: StoredCapture = { ...record, status: 'saved', proposalId, updatedAt: nowIso() };

@@ -165,13 +165,13 @@ import {
 } from '../session/context-snapshots.js';
 import { autoClaimTask, ingestMailbox, unblockDependentTasks } from './scheduler-host.js';
 import {
-  beginImmutableTurnRun,
+  bindTurnMessages,
   handleTurnCompletion,
   injectEvolvingCoachBeforeRecovery,
   memoryFieldsFromSessionOutcome,
   scheduleKernelTerminalMemory,
-  sessionOutcomeSkipsCompletion,
-  turnMemoryAlreadyScheduled
+  type KernelTurnOutcome,
+  type TurnCompletionFields
 } from './session-complete.js';
 import { resolveSkillLoad, resolveSkillSearch } from './skill-load.js';
 import {
@@ -327,57 +327,6 @@ function systemPromptCtx<T extends {
   const visibleTools = Array.isArray(ctx.visibleTools) ? [...ctx.visibleTools] : exposed;
   const host = typeof ctx.host === 'string' && ctx.host.trim() ? ctx.host.trim() : promptHostFor(rt.store, session);
   return { ...ctx, session, visibleTools, host };
-}
-
-const TERMINAL_FAILURE_REASONS = new Set([
-  'abort',
-  'aborted',
-  'repetition',
-  'repeat_detection',
-  'model_error',
-  'tool_loop',
-  'turn_recovery',
-  'error',
-  'timeout',
-  'reasoning_spin',
-  'user_abort'
-]);
-
-function noteLiveTurnTrace(
-  rt: L5Bindable,
-  sessionId: string,
-  event: { kind: string; data?: Record<string, unknown>; payload?: Record<string, unknown> }
-): void {
-  if (event.kind === 'turn_start') {
-    beginImmutableTurnRun(sessionId);
-    return;
-  }
-  const data = event.data ?? event.payload ?? {};
-  let stopReason: string | undefined;
-  if (event.kind === 'model_error' && data.overflow !== true) stopReason = 'model_error';
-  else if (event.kind === 'turn_end' && data.terminal === true && typeof data.reason === 'string') {
-    if (TERMINAL_FAILURE_REASONS.has(data.reason)) {
-      stopReason = data.reason === 'abort' ? 'aborted' : data.reason === 'repeat_detection' ? 'repetition' : data.reason;
-    }
-  }
-  if (!stopReason || turnMemoryAlreadyScheduled(sessionId)) return;
-  const session = rt.store.getSession(sessionId);
-  if (!session) return;
-  scheduleKernelTerminalMemory(sessionCompleteFrom(rt), session, session.agentId, {
-    outcome: 'failure',
-    stopReason
-  });
-}
-
-function scheduleAbortMemory(rt: L5Bindable, sessionId: string | undefined, signal: AbortSignal | undefined, error: unknown): void {
-  const aborted = signal?.aborted === true || (error instanceof Error && /session aborted/i.test(error.message));
-  if (!sessionId || !aborted || turnMemoryAlreadyScheduled(sessionId)) return;
-  const session = rt.store.getSession(sessionId);
-  if (!session) return;
-  scheduleKernelTerminalMemory(sessionCompleteFrom(rt), session, session.agentId, {
-    outcome: 'failure',
-    stopReason: 'aborted'
-  });
 }
 
 export function bindMemoryAppendixPrompt(rt: Pick<L5Bindable, 'promptBuilder' | 'stateDir'> & Partial<Pick<L5Bindable, 'store' | 'tools'>>): TurnKernelHost['promptBuilder'] {
@@ -1616,21 +1565,15 @@ export function bindTurnKernelHost(rt: L5Bindable): TurnKernelHost {
         if (result.name === 'spawn_subagent' && result.ok) noteRoutineChild(rt.store, sessionId, result.content, result.metadata);
       }
     },
-    handleTurnCompletion: (session, agent, task) =>
-      handleTurnCompletion(sessionCompleteFrom(rt), session, agent, task),
+    handleTurnCompletion: (session, agent, task, fields?: TurnCompletionFields) =>
+      handleTurnCompletion(sessionCompleteFrom(rt), session, agent, task, fields),
     injectEvolvingCoachBeforeRecovery: (session, agent, trigger, reason) =>
       injectEvolvingCoachBeforeRecovery(sessionCompleteFrom(rt), session, agent, trigger, reason),
     runCaseGovernance: () => {
       runCaseGovernance(rt.store.getAgentCaseStore(), process.env);
     },
-    scheduleBackgroundCaseReview: (input) => {
-      scheduleBackgroundCaseReview(rt.store, process.env, {
-        stateDir: rt.stateDir,
-        sessionId: input.sessionId,
-        agentId: input.agentId,
-        outcome: input.outcome,
-        signals: input.signals
-      });
+    scheduleBackgroundCaseReview: (input: KernelTurnOutcome & { sessionId: string; agentId: string }) => {
+      scheduleBackgroundCaseReview(rt.store, process.env, { ...input, stateDir: rt.stateDir });
     }
   };
 }
@@ -1659,6 +1602,9 @@ function adaptFilePolicyForLoop(
 export function l5ToAssembledIo(rt: L5Bindable, sessionId?: string): AssembledLoopIo {
   const host = bindTurnKernelHost(rt);
   const toolDeps = toolLoopDepsFrom(rt);
+  const controller = sessionId ? rt.sessionAbortControllers.get(sessionId) : undefined;
+  if (sessionId && controller) bindTurnMessages(rt.store, sessionId, controller);
+  let completionFields: TurnCompletionFields | undefined;
   const toolIterations = new Set<number>();
   let lastReminderIteration = -1;
   const chainActive = planModelFallback({ store: rt.store, primary: rt.modelAdapter, env: process.env }) !== undefined;
@@ -1675,11 +1621,6 @@ export function l5ToAssembledIo(rt: L5Bindable, sessionId?: string): AssembledLo
     envApprovalPolicy: rt.envApprovalPolicy,
     sessionAbortControllers: rt.sessionAbortControllers,
     emitTrace: (sessionId, event) => {
-      try {
-        noteLiveTurnTrace(rt, sessionId, event);
-      } catch {
-        /* fail-soft */
-      }
       rt.emitTrace(sessionId, {
         kind: event.kind as TraceEvent['kind'],
         payload: event.payload ?? event.data
@@ -1723,23 +1664,11 @@ export function l5ToAssembledIo(rt: L5Bindable, sessionId?: string): AssembledLo
       part.type === 'image' ? host.resolveImageDataUrl?.(part.assetId, sessionId) : undefined,
     resolveModelAdapter: session => observeModelRequests(rt.store, host.resolveModelAdapter?.(session) ?? rt.modelAdapter, rt.cumulativeInputTokensBySession),
     runTurnWithRetries: chainActive || (sessionId && isCanonicalBotChat(rt.store.getSession(sessionId) ?? {}))
-      ? async (fitted, stream) => {
-          try {
-            return await deliverPreparedTurn(rt, fitted, stream);
-          } catch (error) {
-            scheduleAbortMemory(rt, fitted.sessionId, fitted.signal, error);
-            throw error;
-          }
-        }
-      : async (input, stream) => {
+      ? (fitted, stream) => deliverPreparedTurn(rt, fitted, stream)
+      : (input, stream) => {
         const session = input.sessionId ? rt.store.getSession(input.sessionId) : undefined;
         const adapter = session ? host.resolveModelAdapter?.(session) ?? rt.modelAdapter : rt.modelAdapter;
-        try {
-          return await invokeContextModel(rt, adapter, input, stream);
-        } catch (error) {
-          scheduleAbortMemory(rt, input.sessionId, input.signal, error);
-          throw error;
-        }
+        return invokeContextModel(rt, adapter, input, stream);
       },
     fitModelRequest: (input) => fitProductModelRequest(rt, input),
     resolveTurnTools: host.resolveTurnTools,
@@ -1748,42 +1677,33 @@ export function l5ToAssembledIo(rt: L5Bindable, sessionId?: string): AssembledLo
     beforeModelTurn: host.beforeModelTurn,
     chooseRecovery: host.chooseRecovery,
     runLifecycleHook: host.runLifecycleHook,
-    handleTurnCompletion: (session, agent) =>
-      host.handleTurnCompletion(session, { id: agent.id }, host.resolveTask?.(session)),
+    handleTurnCompletion: (session, agent) => {
+      const fields = completionFields;
+      completionFields = undefined;
+      return handleTurnCompletion(sessionCompleteFrom(rt), session, agent, host.resolveTask?.(session), fields);
+    },
     injectRecoveryCoach: ({ session, agent, trigger, reason }) =>
       host.injectEvolvingCoachBeforeRecovery(session, { id: agent.id }, trigger, reason),
-    onSessionOutcome: (input) => {
+    onSessionOutcome: (input: KernelTurnOutcome & { sessionId: string; agentId: string }) => {
       try { rt.store.assertCurrentWriter(input.sessionId); } catch { return; }
-      try {
-        host.runCaseGovernance();
-      } catch {
-        /* fail-soft */
-      }
       const fields = memoryFieldsFromSessionOutcome(input);
-      const turnRunId = beginImmutableTurnRun(input.sessionId, fields);
-      let messagesSnapshot: ReturnType<L5Bindable['store']['listMessages']> = [];
+      const completes = input.outcome === 'success' || (input.outcome === 'partial' && input.signals?.answered === true);
+      if (completes) completionFields = fields;
+      try { host.runCaseGovernance(); } catch { /* fail-soft */ }
+      if (completes) return;
       try {
-        messagesSnapshot = rt.store.listMessages(input.sessionId).slice();
+        if (!input.memoryOnly) host.scheduleBackgroundCaseReview(input);
       } catch {
-        messagesSnapshot = [];
+        /* Review is best-effort. */
       }
       try {
-        scheduleBackgroundCaseReview(rt.store, process.env, {
-          stateDir: rt.stateDir,
-          sessionId: input.sessionId,
-          agentId: input.agentId,
-          outcome: input.outcome,
-          signals: input.signals,
-          turnRunId,
-          messagesSnapshot
-        });
+        if (input.memoryOnly || input.outcome === 'partial') {
+          const session = rt.store.getSession(input.sessionId);
+          if (session) scheduleKernelTerminalMemory(sessionCompleteFrom(rt), session, input.agentId, fields);
+        }
       } catch {
-        /* fail-soft */
+        /* Memory is best-effort. */
       }
-      if (!sessionOutcomeSkipsCompletion(input)) return;
-      const session = rt.store.getSession(input.sessionId);
-      if (!session) return;
-      scheduleKernelTerminalMemory(sessionCompleteFrom(rt), session, input.agentId, fields);
     },
     waitSteeringChildrenIdle: host.waitSteeringChildrenIdle,
     ingestMailbox: host.ingestMailbox,

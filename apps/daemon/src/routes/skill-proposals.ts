@@ -202,7 +202,8 @@ export function skillProposalRoutes(runtime: RawAgentRuntime): RouteSpec[] {
       handler: async ({ requireParam, response }) => {
         const id = requireId(requireParam('id'));
         try {
-          const proposal = store().approve(id);
+          const catalog = await runtime.promptBuilder.allSkills();
+          const proposal = store().approve(id, { existingSkills: catalog });
           const skills = await runtime.reloadWorkspaceSkills();
           const shadowedBy = skills.some(
             (s) => s.source === 'agents' && s.name === (proposal.replaces?.name ?? proposal.name)

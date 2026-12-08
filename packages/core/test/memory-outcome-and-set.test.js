@@ -5,6 +5,7 @@ import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs
 import { SqliteStateStore } from '../dist/storage.js';
 import { writeMemorySettings } from '../dist/memory/memory-settings.js';
 import { resolveMemoryTurnOutcome, scheduleMemoryTurnEnd } from '../dist/memory/memory-turn-end.js';
+import { readSessionMemoryWritePrevious } from '../dist/memory/session-memory-bridge.js';
 import { createMemoryTools } from '../dist/tools/memory-tools.js';
 import { waitFor } from './helpers/settle.js';
 
@@ -79,7 +80,10 @@ async function runCurator(store, memory, title, params, tools) {
 function memoryTools(store) {
   return createMemoryTools({
     async upsertSessionMemory(sessionId, scope, key, value, metadata) {
-      store.upsertSessionMemory({ sessionId, scope, key, value, metadata });
+      const entry = store.upsertSessionMemory({ sessionId, scope, key, value, metadata });
+      const previous = readSessionMemoryWritePrevious(entry);
+      if (previous === undefined) return;
+      return { previous };
     },
     async listSessionMemory(sessionId, scope) {
       return store.listSessionMemory(sessionId, scope);
@@ -88,7 +92,7 @@ function memoryTools(store) {
       return store.deleteSessionMemory(sessionId, scope, key);
     },
     async upsertAgentMemory(input) {
-      store.agentMemory().set({
+      const saved = store.agentMemory().setWithPrevious({
         scope: input.scope,
         namespace: input.namespace,
         key: input.key,
@@ -101,6 +105,7 @@ function memoryTools(store) {
         confidence: 'medium',
         source: 'user_provided'
       });
+      return { previous: saved.previous };
     },
     async listAgentMemory(input) {
       return store.agentMemory().search({
@@ -130,18 +135,26 @@ function toolContext(session) {
 
 function readSet(result) {
   assert.equal(result.ok, true);
+  assert.match(result.content, /^Set /);
+  if (result.metadata && typeof result.metadata.overwrote === 'boolean') {
+    return { message: result.content, ...result.metadata };
+  }
   return JSON.parse(result.content);
 }
 
 test('resolveMemoryTurnOutcome prefers an explicit outcome, else failure, else partial on answered max_turns', () => {
   assert.equal(resolveMemoryTurnOutcome({}), 'success');
-  assert.equal(resolveMemoryTurnOutcome({ outcome: 'success', stopReason: 'abort', goalMet: false }), 'success');
+  assert.equal(resolveMemoryTurnOutcome({ outcome: 'success', stopReason: 'abort', goalMet: false }), 'aborted');
+  assert.equal(resolveMemoryTurnOutcome({ outcome: 'success', stopReason: 'timeout', goalMet: false }), 'success');
   assert.equal(resolveMemoryTurnOutcome({ outcome: 'failure' }), 'failure');
-  assert.equal(resolveMemoryTurnOutcome({ outcome: 'partial', stopReason: 'abort' }), 'partial');
-  for (const stopReason of ['error', 'abort', 'aborted', 'failed', 'timeout', 'repetition_abort', 'tool_loop_abort']) {
+  assert.equal(resolveMemoryTurnOutcome({ outcome: 'partial', stopReason: 'abort' }), 'aborted');
+  assert.equal(resolveMemoryTurnOutcome({ outcome: 'partial', stopReason: 'timeout' }), 'partial');
+  for (const stopReason of ['error', 'failed', 'timeout', 'repetition_abort', 'tool_loop_abort']) {
     assert.equal(resolveMemoryTurnOutcome({ stopReason }), 'failure');
   }
-  assert.equal(resolveMemoryTurnOutcome({ stopReason: ' Abort ' }), 'failure');
+  for (const stopReason of ['abort', 'aborted', 'user_abort', ' Abort ']) {
+    assert.equal(resolveMemoryTurnOutcome({ stopReason }), 'aborted');
+  }
   assert.equal(resolveMemoryTurnOutcome({ goalMet: false }), 'failure');
   assert.equal(resolveMemoryTurnOutcome({ endedWithAnswer: false }), 'failure');
   assert.equal(resolveMemoryTurnOutcome({ stopReason: 'max_turns' }), 'failure');
@@ -155,7 +168,7 @@ test('resolveMemoryTurnOutcome prefers an explicit outcome, else failure, else p
 test('failure outcome rejects a no-tool turn and stores a multi-tool failure below success importance', async (t) => {
   assert.ok(TASK.length >= 40 && TASK.length <= 280);
   const { store, memory } = openStore(t);
-  const failure = { outcome: 'failure', stopReason: 'abort', goalMet: false };
+  const failure = { outcome: 'failure', stopReason: 'timeout', goalMet: false };
 
   const missed = await runCurator(store, memory, 'no-tools', failure, []);
   assert.equal(missed.obs.outcome, 'failure');
@@ -172,7 +185,7 @@ test('failure outcome rejects a no-tool turn and stores a multi-tool failure bel
   assert.match(stored.episodes[0].value, /rollback order/);
   assert.equal(stored.episodes[0].value.includes('[outcome:failure] [outcome:failure]'), false);
 
-  const succeeded = await runCurator(store, memory, 'success', { outcome: 'success', stopReason: 'abort', goalMet: false }, []);
+  const succeeded = await runCurator(store, memory, 'success', { outcome: 'success', stopReason: 'timeout', goalMet: false }, []);
   assert.equal(succeeded.obs.outcome, 'success');
   assert.equal(succeeded.obs.gate, 'accepted');
   assert.equal(succeeded.episodes.length, 1);
@@ -183,9 +196,10 @@ test('failure outcome rejects a no-tool turn and stores a multi-tool failure bel
 test('stop reasons derive failure and answered max_turns derives partial through the curator', async (t) => {
   const { store, memory } = openStore(t);
   const aborted = await runCurator(store, memory, 'abort', { stopReason: 'abort' }, TOOLS);
-  assert.equal(aborted.obs.outcome, 'failure');
-  assert.equal(aborted.episodes[0].importance, 0.45);
-  assert.match(aborted.episodes[0].value, /^\[outcome:failure\] /);
+  assert.equal(aborted.obs.outcome, 'aborted');
+  assert.equal(aborted.obs.gate, 'skipped');
+  assert.equal(aborted.obs.gateReason, 'aborted');
+  assert.deepEqual(aborted.episodes, []);
 
   const partial = await runCurator(store, memory, 'partial', { stopReason: 'max_turns', endedWithAnswer: true }, TOOLS);
   assert.equal(partial.obs.outcome, 'partial');
@@ -323,4 +337,96 @@ test('memory_set omits previousContent when the overwritten row is not visible',
   assert.equal(Object.hasOwn(replaced, 'previousContent'), false);
   assert.equal(JSON.stringify(replaced).includes(hidden), false);
   assert.equal(replaced.message, 'Set scratch/beacon');
+});
+
+test('memory_set rejects a bare [iff] value and keeps Set text with structured overwrite metadata', async (t) => {
+  const { store } = openStore(t);
+  const session = chatSession(store, 'bare-iff');
+  const set = memoryTools(store).find((tool) => tool.name === 'memory_set');
+  const ctx = toolContext(session);
+  const rejected = await set.execute(ctx, { scope: 'scratch', key: 'bare-iff', value: '[iff deploying staging]' });
+  assert.equal(rejected.ok, false);
+  assert.match(rejected.content, /empty|rejected/i);
+  assert.equal(store.listSessionMemory(session.id, 'scratch').some((row) => row.key === 'bare-iff'), false);
+
+  const created = await set.execute(ctx, { scope: 'scratch', key: 'beacon', value: 'north beacon mark' });
+  assert.equal(created.content, 'Set scratch/beacon');
+  assert.equal(created.metadata.overwrote, false);
+});
+
+test('memory_set previous row is the exact namespace written in the same transaction', async (t) => {
+  const { store } = openStore(t);
+  const session = chatSession(store, 'namespace');
+  const set = memoryTools(store).find((tool) => tool.name === 'memory_set');
+  const ctx = toolContext(session);
+  const spaced = 'spaced namespace schedule token=abcdefghijklmnop';
+  store.agentMemory().set({
+    scope: 'user.memory',
+    namespace: ' default ',
+    key: 'handbook.window',
+    value: spaced,
+    sessionId: session.id,
+    userId: 'outcome-user',
+    tenantId: 'outcome-tenant',
+    importance: 0.5,
+    confidence: 'medium',
+    source: 'user_provided'
+  });
+  const created = readSet(await set.execute(ctx, { scope: 'user', key: 'handbook.window', value: 'plain namespace schedule' }));
+  assert.equal(created.overwrote, false);
+  assert.equal(Object.hasOwn(created, 'previousContent'), false);
+  assert.equal(JSON.stringify(created).includes(spaced), false);
+  assert.equal(JSON.stringify(created).includes('abcdefghijklmnop'), false);
+  const kept = store.agentMemory().search({
+    scope: 'user.memory',
+    namespace: ' default ',
+    key: 'handbook.window',
+    sessionId: session.id,
+    limit: 5
+  });
+  assert.equal(kept[0]?.value, spaced);
+
+  const oldest = 'oldest handbook value past the list cap';
+  readSet(await set.execute(ctx, { scope: 'user', key: 'capped.window', value: oldest }));
+  for (let i = 0; i < 200; i += 1) {
+    store.agentMemory().set({
+      scope: 'user.memory',
+      namespace: 'default',
+      key: `filler-${i}`,
+      value: `filler ${i} beacon`,
+      sessionId: session.id,
+      userId: 'outcome-user',
+      tenantId: 'outcome-tenant',
+      importance: 0.5,
+      confidence: 'medium',
+      source: 'user_provided'
+    });
+  }
+  const replaced = readSet(await set.execute(ctx, { scope: 'user', key: 'capped.window', value: 'fresh handbook value' }));
+  assert.equal(replaced.overwrote, true);
+  assert.equal(replaced.previousContent, oldest);
+});
+
+test('memory_set redacts CJK credential labels in previousContent and reports one racing overwrite', async (t) => {
+  const { store } = openStore(t);
+  const session = chatSession(store, 'secret');
+  const set = memoryTools(store).find((tool) => tool.name === 'memory_set');
+  const ctx = toolContext(session);
+  const secret = '维护口令：abcd1234 仅限值班';
+  readSet(await set.execute(ctx, { scope: 'scratch', key: 'cred', value: secret }));
+  const replaced = readSet(await set.execute(ctx, { scope: 'scratch', key: 'cred', value: 'rotated operator note' }));
+  assert.equal(replaced.overwrote, true);
+  assert.equal(replaced.previousContent.includes('abcd1234'), false);
+  assert.match(replaced.previousContent, /REDACTED/);
+
+  const [first, second] = await Promise.all([
+    set.execute(ctx, { scope: 'scratch', key: 'race', value: 'value alpha beacon' }),
+    set.execute(ctx, { scope: 'scratch', key: 'race', value: 'value beta beacon' })
+  ]);
+  const parsed = [readSet(first), readSet(second)];
+  assert.equal(parsed.filter((row) => row.overwrote).length, 1);
+  const winner = parsed.find((row) => row.overwrote);
+  assert.ok(winner.previousContent === 'value alpha beacon' || winner.previousContent === 'value beta beacon');
+  const stored = store.listSessionMemory(session.id, 'scratch').find((row) => row.key === 'race');
+  assert.ok(stored.value === 'value alpha beacon' || stored.value === 'value beta beacon');
 });

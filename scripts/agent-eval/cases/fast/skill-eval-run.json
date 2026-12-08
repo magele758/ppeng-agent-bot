@@ -20,6 +20,9 @@
       "summary.topK": 5,
       "summary.useFusion": false,
       "summary.totalCases": 5,
+      "summary.passedCases": 5,
+      "summary.passRate": 1,
+      "summary.top1Precision": 0.8,
       "summary.catalogCoverage.usedRealCatalogFallback": true,
       "summary.catalogCoverage.totalDefaultCases": 10
     }

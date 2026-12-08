@@ -6,8 +6,11 @@ regression, priority 2, above a persistent 0→0 gap at priority 1.
 
 Harness and upstream failures share one classifier with the offline audit.
 A product turn or model step timeout stays a model failure when the trial is
-not flagged as infrastructure. Tasks with no gradable side are unpaired,
-not infrastructure errors.
+not flagged as infrastructure. An unchecked catch leaves invariantsOk false, so
+gradeTask adds "transcript invariants" even when the transcript was never
+judged corrupt; that label is not an infrastructure error. A check that ran
+and failed still is. Tasks with no gradable side are unpaired, not
+infrastructure errors.
 */
 const HARNESS_LABELS = new Set([
   'tools not offered',
@@ -27,23 +30,62 @@ function trialTexts(trial) {
   return parts;
 }
 
-function isProductExecutionTimeout(trial) {
-  if (trial.infrastructureError === true || trial.infraError === true) return false;
-  return /\bturn timeout\b|\bmodel step timeout\b|\bstep timeout\b/i.test(trialTexts(trial).join('\n'));
+const PRODUCT_TURN_TIMEOUT_RE = /\bturn timeout\b|\bmax turn duration\b|\bmodel step timeout\b|\bstep timeout\b/i;
+const UPSTREAM_TEXT_RE = /fetch failed|\bECONN\w*|\bENOTFOUND\b|\bEAI_AGAIN\b|\bHTTP[\s/]*(?:401|403|429|5\d\d)\b|\b429\b|\bstatus(?:Code)?[\s:=]+(?:401|403|429|5\d\d)\b|rate[- ]?limit|socket hang up|\bUND_ERR_SOCKET\b|\bDNS\b|unauthorized|authentication failed|invalid api key|auth failure/i;
+const DAEMON_TEXT_RE = /daemon crash|setup crash|worker failed|cannot find module|requires explicit|outside configured model origin/i;
+const HARNESS_TEXT_RE = /tools not offered|unoffered tool|broken transcript pairing|transcript invariants/i;
+const HARNESS_TEXT_WITHOUT_INVARIANTS_RE = /tools not offered|unoffered tool|broken transcript pairing/i;
+
+function upstreamMarked(trial, blob = trialTexts(trial).join('\n')) {
+  if (trial.infrastructureError === true || trial.infraError === true) return true;
+  if (trial.runtimeErrorKind === 'upstream_infra') return true;
+  return UPSTREAM_TEXT_RE.test(blob);
+}
+
+/** Worker catch label. Upstream markers outrank a product turn timeout phrase. */
+export function classifyRuntimeErrorKind(message, infrastructureError = false) {
+  const text = typeof message === 'string' ? message : '';
+  if (infrastructureError === true || UPSTREAM_TEXT_RE.test(text)) return 'upstream_infra';
+  if (PRODUCT_TURN_TIMEOUT_RE.test(text)) return 'product_turn_timeout';
+  return 'runtime_error';
+}
+
+function productTurnTimeout(trial) {
+  const blob = trialTexts(trial).join('\n');
+  if (upstreamMarked(trial, blob)) return false;
+  if (trial.runtimeErrorKind === 'product_turn_timeout') return true;
+  return PRODUCT_TURN_TIMEOUT_RE.test(blob);
+}
+
+/** True when "transcript invariants" came from an unfinished timeout catch, not a failed check. */
+function suppressUncheckedInvariantLabel(trial) {
+  if (!productTurnTimeout(trial)) return false;
+  return !(trial.invariantsChecked === true && trial.invariantsOk === false);
+}
+
+function harnessLabel(trial) {
+  const labels = Array.isArray(trial.failures) ? trial.failures : [];
+  const skipInvariant = suppressUncheckedInvariantLabel(trial);
+  return labels.some(label => {
+    if (typeof label !== 'string') return false;
+    if (skipInvariant && label === 'transcript invariants') return false;
+    return HARNESS_LABELS.has(label);
+  });
 }
 
 /** Deterministic harness/upstream classification shared with failure-audit.mjs. */
 export function isInfraOrHarnessFailure(trial) {
   if (!trial || typeof trial !== 'object') return false;
   if (trial.infrastructureError === true || trial.infraError === true) return true;
+  if (trial.runtimeErrorKind === 'upstream_infra') return true;
   if (trial.classification === 'infra_error' || trial.classification === 'infrastructure') return true;
-  const labels = Array.isArray(trial.failures) ? trial.failures : [];
-  if (labels.some(label => typeof label === 'string' && HARNESS_LABELS.has(label))) return true;
   const blob = trialTexts(trial).join('\n');
-  if (/tools not offered|unoffered tool|broken transcript pairing|transcript invariants/i.test(blob)) return true;
-  if (/daemon crash|setup crash|worker failed|cannot find module|requires explicit|outside configured model origin/i.test(blob)) return true;
-  if (/fetch failed|\bECONN\w*|\bENOTFOUND\b|\bEAI_AGAIN\b|\bHTTP[\s/]*(?:429|5\d\d)\b|\b429\b|\bstatus(?:Code)?[\s:=]+(?:429|5\d\d)\b/i.test(blob)) return true;
-  if (isProductExecutionTimeout(trial)) return false;
+  if (harnessLabel(trial)) return true;
+  const harnessText = suppressUncheckedInvariantLabel(trial) ? HARNESS_TEXT_WITHOUT_INVARIANTS_RE : HARNESS_TEXT_RE;
+  if (harnessText.test(blob)) return true;
+  if (DAEMON_TEXT_RE.test(blob)) return true;
+  if (UPSTREAM_TEXT_RE.test(blob)) return true;
+  if (productTurnTimeout(trial)) return false;
   if (trial.infrastructureError === false || trial.infraError === false) return false;
   return /timeout|timed out/i.test(blob);
 }
@@ -57,10 +99,10 @@ function taskIdOf(trial) {
 function infraReason(trial) {
   const blob = trialTexts(trial).join('\n');
   if (/tools not offered|unoffered tool/i.test(blob)) return 'tools_not_offered';
-  if (/broken transcript pairing|transcript invariants/i.test(blob)) return 'broken_transcript';
-  if (/daemon crash|setup crash|worker failed|cannot find module|requires explicit|outside configured model origin/i.test(blob)) return 'daemon_crash';
-  if (/fetch failed|\bECONN\w*|\bENOTFOUND\b|\bEAI_AGAIN\b|\bHTTP[\s/]*(?:429|5\d\d)\b|\b429\b|\bstatus(?:Code)?[\s:=]+(?:429|5\d\d)\b/i.test(blob)) return 'upstream';
-  if (/timeout|timed out/i.test(blob) && !isProductExecutionTimeout(trial)) return 'timeout';
+  if (/broken transcript pairing/i.test(blob) || (/transcript invariants/i.test(blob) && !suppressUncheckedInvariantLabel(trial))) return 'broken_transcript';
+  if (DAEMON_TEXT_RE.test(blob)) return 'daemon_crash';
+  if (UPSTREAM_TEXT_RE.test(blob) || trial.runtimeErrorKind === 'upstream_infra') return 'upstream';
+  if (/timeout|timed out/i.test(blob) && !productTurnTimeout(trial)) return 'timeout';
   return 'infra_error';
 }
 

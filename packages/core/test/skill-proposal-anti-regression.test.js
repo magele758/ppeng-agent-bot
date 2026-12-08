@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { FileRejectionLedger } from '../dist/guard/rejection-ledger.js';
@@ -116,6 +116,9 @@ test('heading regression keeps stemmed sections and ignores fenced examples', ()
   assert.equal(findHeadingRegression(existing, '# Rewritten\nNo sections.', 'Check the release', { allowSectionRewrite: true }), undefined);
   const refined = '## Prereqs\nShorter.\n\n## Building step\nShorter.';
   assert.equal(findHeadingRegression('## Prerequisites\nKeep.\n\n## Build steps\nKeep.', refined, 'Tighten wording for the deploy skill'), undefined);
+  assert.equal(findHeadingRegression('## Prerequisites\nKeep.\n\n## Steps\nKeep.', '## Prereqs\nShorter.\n\n## Do this\nShorter.', 'Tighten wording'), undefined);
+  const checks = ['## Check spelling', '## Check grammar', '## Check tone'].map((heading) => `${heading}\nKeep.`).join('\n\n');
+  assert.match(findHeadingRegression(checks, '## Check spelling\nOnly one.', 'Tighten the notes'), /heading_regression/);
   const fenced = ['## Prerequisites', '## Steps', '```', '## Fake one', '## Fake two', '## Fake three', '```'].join('\n');
   assert.equal(findHeadingRegression(fenced, '## Prerequisites\n\n## Steps\nDone.', 'Tighten wording'), undefined);
   assert.equal(findHeadingRegression('## Only one\nStay.', '# Gone', 'Check the release'), undefined);
@@ -384,12 +387,23 @@ test('approve enforces heading and routing gates and aborts when the backup copy
   assert.equal(plain.get(wipe.id).status, 'pending');
   plain.reject(wipe.id, 'drops sections');
 
-  const rewritten = plain.approve(plain.create({
+  const described = plain.create({
     name: 'release-check',
     description: 'Verify releases [rewrite-sections]',
-    body: '# Release\n\n## Ship\nNew path.',
+    body: '# Release\n\n[rewrite-sections]\nNo mastered sections.',
     sessionId: 's3'
-  }).id);
+  });
+  assert.throws(() => plain.approve(described.id), /heading_regression/);
+  assert.throws(() => plain.approve(described.id, { allowSectionRewrite: false }), /heading_regression/);
+  assert.equal(readFileSync(join(dir, installed.installedPath), 'utf8'), before);
+  plain.reject(described.id, 'body token');
+
+  const rewritten = plain.approve(plain.create({
+    name: 'release-check',
+    description: 'Verify releases',
+    body: '# Release\n\n## Ship\nNew path.',
+    sessionId: 's3b'
+  }).id, { allowSectionRewrite: true });
   assert.match(readFileSync(join(dir, rewritten.installedPath), 'utf8'), /## Ship/);
 
   const keeper = skill('keeper', {
@@ -422,4 +436,51 @@ test('approve enforces heading and routing gates and aborts when the backup copy
   assert.equal(readFileSync(installedPath, 'utf8'), original);
   assert.equal(fragile.get(second.id).status, 'pending');
   assert.equal(readdirSync(join(backupDir, 'skills', 'deploy-staging')).some((name) => name.endsWith('.prev')), false);
+});
+
+test('approve loads on-disk skills and rejects a thief without an injected catalog', (t) => {
+  const dir = createTempDir(t, 'skill-disk-catalog-');
+  const keeperDir = join(dir, 'skills', 'keeper');
+  mkdirSync(keeperDir, { recursive: true });
+  writeFileSync(join(keeperDir, 'SKILL.md'), [
+    '---',
+    'name: keeper',
+    'description: "quiet ledger notes"',
+    'triggers:',
+    '- quiet-ledger-anchor',
+    '---',
+    '',
+    'quiet-ledger-anchor notes',
+    ''
+  ].join('\n'));
+  const store = new SkillProposalStore(dir);
+  const thief = store.create({
+    name: 'quiet-ledger-anchor',
+    description: 'quiet-ledger-anchor release verifier',
+    body: 'quiet-ledger-anchor quiet-ledger-anchor',
+    ownerBotId: 'bot-a',
+    sessionId: 's4'
+  });
+  assert.throws(() => store.approve(thief.id), /routing_regression:[\s\S]*keeper/);
+  assert.equal(store.get(thief.id).status, 'pending');
+  assert.equal(existsSync(join(dir, 'skills', '.bots')), false);
+});
+
+test('name-only triggers still anchor routing from the skill body', () => {
+  const sentence = 'Ship the quiet Friday release window after review';
+  const keeper = skill('deploy', {
+    description: 'deploy',
+    triggerWords: ['deploy'],
+    content: sentence
+  });
+  const thief = skill('quiet-friday-release', {
+    description: sentence,
+    content: `${sentence}\n${sentence}`
+  });
+  const guarded = checkCandidateSkillRoutingRegression({
+    candidate: thief,
+    existingSkills: [keeper]
+  });
+  assert.equal(guarded?.code, 'routing_regression');
+  assert.deepEqual(guarded?.displaced, ['deploy']);
 });

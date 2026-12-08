@@ -68,12 +68,30 @@ function lessonsFrom(raw: unknown): CoachingLesson[] {
   if (new Set(lessons.map(l=>l.id)).size !== lessons.length) throw Error('Duplicate lesson id');
   return lessons;
 }
-/** Canonical rejected-payload text. Includes triggerScope so a scope-only retry is not a verbatim repeat. */
+function checkSummary(checks: unknown): string[] {
+  if (!Array.isArray(checks)) return [];
+  return checks.map((check) => {
+    if (!check || typeof check !== 'object') return '';
+    const row = check as Record<string, unknown>;
+    return [row.scenario, row.outcome, row.evidence].map((part) => String(part ?? '')).join('|');
+  });
+}
+
+/** Canonical rejected-payload text. Status, source, and checks change the hash, so adding evidence is not a replay. */
 export function coachingRejectionText(profile: unknown, lessons: unknown): string {
   const lessonRows = Array.isArray(lessons) ? lessons.map((lesson) => {
-    if (!lesson || typeof lesson !== 'object') return { id: '', rule: '', triggerScope: null };
+    if (!lesson || typeof lesson !== 'object') {
+      return { id: '', rule: '', source: '', status: '', triggerScope: null, checks: [] as string[] };
+    }
     const row = lesson as Record<string, unknown>;
-    return { id: row.id ?? '', rule: row.rule ?? '', triggerScope: row.triggerScope ?? null };
+    return {
+      id: row.id ?? '',
+      rule: row.rule ?? '',
+      source: row.source ?? '',
+      status: row.status ?? '',
+      triggerScope: row.triggerScope ?? null,
+      checks: checkSummary(row.checks)
+    };
   }) : [];
   return JSON.stringify({ profile: profile ?? {}, lessons: lessonRows });
 }
