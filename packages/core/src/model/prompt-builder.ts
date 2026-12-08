@@ -5,7 +5,7 @@ import { RUNTIME_CAPABILITIES_KEY, runtimeCapabilityCheck } from '../config/runt
 import { HISTORICAL_SUMMARY_NOTICE } from '../session/context-sources.js';
 import { toolDirectory } from '../tools/tool-exposure.js';
 import { buildLocalCodingAgentsPromptBlock } from '../tools/external-ai-tools.js';
-import {readBotSkillSelection, selectBotSkills} from '../skills/bot-selection.js';
+import {isSkillPreloadedForBot, readBotSkillSelection, selectBotSkills} from '../skills/bot-selection.js';
 import { filterSkillsByBot, sessionBotId } from '../skills/bot-scope.js';
 /**
  * Prompt builder: constructs the stable system prefix and dynamic per-turn context.
@@ -257,12 +257,19 @@ const MODE_SKILL_HINT: Partial<Record<TaskMode, RegExp>> = {
   teams: /team|delegat/i
 };
 
+/** Skills the model may route or search. Pinned default loads stay out of this list. */
+function withoutAutonomousSkills(skills: SkillSpec[]): SkillSpec[] {
+  if (!skills.some((skill) => skill.disableModelInvocation === true)) return skills;
+  return skills.filter((skill) => skill.disableModelInvocation !== true);
+}
+
 function skillsForPrompt(skills: SkillSpec[], mode: TaskMode): SkillSpec[] {
+  const visible = withoutAutonomousSkills(skills);
   if (mode === 'fast') return [];
   const hint = MODE_SKILL_HINT[mode];
-  if (!hint) return skills;
-  const matched = skills.filter((skill) => hint.test(`${skill.name}\n${skill.description}`));
-  return matched.length > 0 ? matched : skills.slice(0, 8);
+  if (!hint) return visible;
+  const matched = visible.filter((skill) => hint.test(`${skill.name}\n${skill.description}`));
+  return matched.length > 0 ? matched : visible.slice(0, 8);
 }
 
 function buildShortlistSkillBlock(routing: SkillRoutingResult, strict: boolean): string {
@@ -394,6 +401,15 @@ export class PromptBuilder {
     return Boolean(skill.ownerBotId && skill.ownerBotId === sessionBotId(session?.metadata));
   }
 
+  /** True when this session's Bot has the skill in its saved preloadIds. */
+  isSessionSkillPreloaded(sessionId: string, skillId: string): boolean {
+    const session =
+      typeof this.deps.store.getSession === 'function'
+        ? this.deps.store.getSession(sessionId)
+        : undefined;
+    return isSkillPreloadedForBot(this.deps.store, sessionBotId(session?.metadata), skillId);
+  }
+
   getSkillRoutingSettings() {
     return resolveSkillRoutingSettings({store:this.deps.store,env:process.env});
   }
@@ -469,6 +485,7 @@ export class PromptBuilder {
         readAllowedSkillNames(session.metadata)
       );
     }
+    skills = withoutAutonomousSkills(skills);
     const routing = await buildSkillRoutingCooperative(query.trim(), skills, {
       mode: scoringModeForSearch(this.getSkillRoutingSettings().routingMode),
       useFusion: this.getSkillRoutingSettings().fusion,

@@ -43,6 +43,16 @@ export function readBotSkillSelection(
   return normalizeBotSkillSelection(raw);
 }
 
+/** Human pinned this skill as a default-loaded skill for the Bot. */
+export function isSkillPreloadedForBot(
+  store: SkillProposalSettingsStore,
+  botId: string | undefined,
+  skillId: string
+): boolean {
+  if (!botId || !skillId) return false;
+  return readBotSkillSelection(store, botId).preloadIds?.includes(skillId) ?? false;
+}
+
 export function selectBotSkills(skills: SkillSpec[], selection: BotSkillSelection) {
   return selection.mode === 'all'
     ? skills

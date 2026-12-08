@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { createId, nowIso } from "../id.js";
 import type { SkillSpec, ToolContract } from "../types.js";
 import { filterSkillsByBot } from "../skills/bot-scope.js";
+import { readBotSkillSelection } from "../skills/bot-selection.js";
 import { findSecretLikeContent, isValidSkillProposalName } from "./validate.js";
 import { SkillProposalStore } from "./store.js";
 import type { SkillCaptureService } from "./capture.js";
@@ -53,6 +54,14 @@ interface Deps {
   authorize(session: string, input: SkillManagementInput): Promise<boolean>;
   requestKey?(session: string): string;
   listBots?(): Array<{ id: string; name: string }>;
+  settingsStore?: { getDaemonControl?(key: string): unknown };
+}
+function preloadIdsForBot(
+  store: { getDaemonControl?(key: string): unknown } | undefined,
+  bot?: string,
+): string[] {
+  if (!store) return [];
+  return readBotSkillSelection(store, bot).preloadIds ?? [];
 }
 const SKILL_ACTIONS: SkillAction[] = [
   "create",
@@ -360,8 +369,11 @@ export class SkillManagementService {
   }
   async catalog(session: string) {
     const bot = this.deps.getBotId(session);
+    const preloadIds = preloadIdsForBot(this.deps.settingsStore, bot);
     return filterSkillsByBot(await this.deps.listSkills(), bot).map((s) => ({
       ...s,
+      disableModelInvocation: Boolean(s.disableModelInvocation),
+      preloaded: preloadIds.includes(s.id),
       canManage: !!bot && s.ownerBotId === bot,
       revision: skillRevision(s),
     }));
