@@ -8,6 +8,10 @@ export interface GoalMessageIntent {
   text: string;
 }
 export type GoalIntentProposal = GoalMessageIntent | { kind: 'reprioritize'; goalId?: string; text: string; priority: number };
+export type CommanderGoalIntent = GoalIntentProposal
+  | { kind: 'replace_goal'; goalId: string; text: string }
+  | { kind: 'reorder'; ordered: string[]; text: string }
+  | { kind: 'clarify'; text: string };
 export interface GoalIntakeContext { id: string; title: string; status: string; priority?: number }
 export interface GoalIntentJudgeInput {
   text: string;
@@ -143,6 +147,73 @@ function fallbackIntents(raw: string, goals: GoalIntakeContext[]): GoalIntentPro
     }
     return parsed.kind === 'new_goal' || parsed.kind === 'chat' ? parsed : { ...parsed, ...(named ? { goalId: named } : {}) };
   });
+}
+
+const commanderRef = '(?:g[0-9]+|goal_[a-z0-9-]+)';
+const commanderTarget = '(?:\\[goal:|\x60)?(' + commanderRef + ')(?:\\]|\x60)?';
+const commanderEdits = [
+  ['replace_goal', new RegExp('^(?:(?:把|将)\\s*)?' + commanderTarget + '\\s*(?:改成|换成|替换为|重做为)\\s*[：:]?\\s*([\\s\\S]+)$', 'i')],
+  ['replace_goal', new RegExp('^取消\\s*' + commanderTarget + '\\s*[，,]?\\s*(?:然后|再)?(?:重做|重新做|改做|改成)\\s*[：:]?\\s*([\\s\\S]+)$', 'i')],
+  ['replace_goal', new RegExp('^replace\\s+' + commanderTarget + '\\s+with\\s+([\\s\\S]+)$', 'i')],
+  ['amend_goal', new RegExp('^(?:(?:给|对)\\s*)?' + commanderTarget + '\\s*(?:追加|补充|增加|添加)(?:约束|要求|条件)?\\s*[：:]?\\s*([\\s\\S]+)$', 'i')],
+  ['amend_goal', new RegExp('^amend\\s+' + commanderTarget + '\\s+(?:with\\s+)?([\\s\\S]+)$', 'i')],
+] as const;
+const reorderPair = new RegExp('^(?:先做|先处理|do)\\s*' + commanderTarget + '\\s*[，,]?\\s*(?:再做|再处理|then(?: do)?)\\s*' + commanderTarget + '$', 'i');
+const reorderFront = new RegExp('^(?:(?:把|将)\\s*)?' + commanderTarget + '\\s*(?:排到|放到|移到)(?:最前面|最前|队首|第一位)$', 'i');
+const reorderFrontEn = new RegExp('^move\\s+' + commanderTarget + '\\s+to (?:the )?front$', 'i');
+const stackQuery = /^(?:(?:看看?|看下|查看|列出|显示)\s*)?(?:当前)?(?:任务栈|任务列表)[？?]?$/;
+const commanderControl = /^(取消|暂停|先停|继续|恢复|cancel\b|pause\b|resume\b)\s*/i;
+const exactCommanderTarget = new RegExp('^' + commanderTarget + '$', 'i');
+const commanderReferences = new RegExp('(?<![a-z0-9_])' + commanderRef + '(?![a-z0-9_-])', 'gi');
+
+function commanderEdit(text: string): CommanderGoalIntent | undefined {
+  for (const [kind, pattern] of commanderEdits) {
+    const match = text.match(pattern);
+    if (match?.[2]?.trim()) return { kind, goalId: match[1]!, text: match[2].trim() };
+  }
+  return undefined;
+}
+
+function commanderReorder(text: string): CommanderGoalIntent | undefined {
+  const pair = text.match(reorderPair);
+  if (pair) return { kind: 'reorder', ordered: [pair[1]!, pair[2]!], text };
+  const front = text.match(reorderFront) ?? text.match(reorderFrontEn);
+  if (front) return { kind: 'reorder', ordered: [front[1]!], text };
+  return undefined;
+}
+
+function commanderControlOrQuery(text: string): CommanderGoalIntent | undefined {
+  const refs = text.match(commanderReferences);
+  if (!refs) return undefined;
+  const control = text.match(commanderControl);
+  if (control && !isControlDiscussion(text)) {
+    const target = text.slice(control[0].length).trim().match(exactCommanderTarget);
+    if (!target) return { kind: 'clarify', text };
+    const kind = /^(取消|cancel)$/i.test(control[1]!) ? 'cancel' : /^(暂停|先停|pause)$/i.test(control[1]!) ? 'pause' : 'resume';
+    return { kind, goalId: target[1]!, text };
+  }
+  if (classifyGoalMessage(text).kind === 'query') {
+    if (refs.length === 1) return { kind: 'query', goalId: refs[0], text };
+    return { kind: 'clarify', text };
+  }
+  return undefined;
+}
+
+function commanderClause(raw: string): CommanderGoalIntent | undefined {
+  const text = raw.trim().replace(/^(?:(?:请|please\s+|另外|顺便|also\s+)\s*)+/i, '');
+  const command = text.replace(/[。.!！]+$/, '').trim();
+  if (stackQuery.test(command)) return { kind: 'query', text };
+  return commanderEdit(text) ?? commanderReorder(command) ?? commanderControlOrQuery(command);
+}
+
+/** Short aliases and reorder commands are available only in canonical Bot intake. */
+export function classifyCommanderGoalIntents(raw: string, goals: GoalIntakeContext[]): CommanderGoalIntent[] | undefined {
+  const text = visibleTaskText(raw);
+  // Split independent requests, but keep a correction's payload and a pairwise order together.
+  const independent = text.split(/[；;\n，,]\s*(?=另外|顺便|also\b)/i);
+  const intents = independent.map(commanderClause);
+  if (!intents.some(Boolean)) return undefined;
+  return independent.flatMap((clause, index) => intents[index] ? [intents[index]!] : fallbackIntents(clause, goals));
 }
 
 const JUDGE_KINDS = new Set(['new_goal', 'amend_goal', 'query', 'pause', 'resume', 'cancel', 'reprioritize', 'chat']);

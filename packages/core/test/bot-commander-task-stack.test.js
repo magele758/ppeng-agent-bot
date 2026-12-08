@@ -1,0 +1,208 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { BotGoalService } from '../dist/bots/goals/service.js';
+import { prepareGoalIntake, settleGoalExecution } from '../dist/bots/goals/runtime-host.js';
+import { tickBotGoals } from '../dist/bots/goals/scheduler.js';
+import { buildBotGoalStackAppendix, createGoalStackTool } from '../dist/bots/goals/stack-tool.js';
+import { requestHumanRun } from '../dist/session/human-continuation.js';
+import { SqliteStateStore } from '../dist/storage.js';
+import { DurableWaitStore } from '../dist/waits/store.js';
+
+function fixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'bot-commander-'));
+  const store = new SqliteStateStore(join(dir, 'state.db'));
+  t.after(() => {
+    store.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const parent = store.createSession({
+    mode: 'chat', agentId: 'general', title: 'Coordinator',
+    metadata: { botId: 'bot', userId: 'owner', canonicalBotChat: true },
+  });
+  const service = new BotGoalService(store, Date.now, parent.id);
+  const cancelled = [];
+  const running = new Set();
+  const started = [];
+  const host = {
+    store, isRunning: id => running.has(id), cancel: id => cancelled.push(id),
+    async run(id) { started.push(id); },
+    capabilities: () => ({ registeredTools: [], enabledStrategies: ['direct'] }),
+  };
+  const tool = createGoalStackTool({ store, cancelSession: host.cancel });
+  return {
+    store, parent, service, host, running, started, cancelled,
+    create: objective => service.create({ botId: 'bot', sessionId: parent.id, title: objective, objective }),
+    list: () => service.list('bot'),
+    read: id => service.get('bot', id),
+    call: (args, session = parent) => tool.execute({ session }, args),
+    worker(goal) {
+      return store.createSession({
+        mode: 'subagent', agentId: 'general', title: 'Worker', parentSessionId: parent.id,
+        metadata: { botId: 'bot', userId: 'owner', botGoalId: goal.id, botGoalScopeSessionId: parent.id },
+      });
+    },
+    bind(goal, session) {
+      const execution = service.claim('bot', goal.id, { strategy: 'direct' });
+      service.updateExecution('bot', execution.id, { sessionId: session.id });
+      store.updateSession(session.id, {
+        metadata: { ...session.metadata, botGoalId: goal.id, botGoalExecutionId: execution.id,
+          botGoalOriginalProfile: { taskRunMode: 'chat', orchestrationEngine: 'native' } },
+      });
+      running.add(session.id);
+      return execution;
+    },
+    async intake(text) {
+      store.appendMessage(parent.id, 'user', [{ type: 'text', text }]);
+      requestHumanRun(store, parent.id);
+      await prepareGoalIntake(host, store.getSession(parent.id));
+    },
+  };
+}
+
+test('legacy goals acquire stable aliases across reorder and restart [AC:bot-commander-task-stack#AC-1]', async t => {
+  const f = fixture(t);
+  const first = f.create('First objective');
+  const second = f.create('Second objective');
+  const snapshot = f.store.getDaemonControl('bot_goals:bot');
+  for (const goal of snapshot.goals) delete goal.seq;
+  f.store.setDaemonControl('bot_goals:bot', snapshot);
+  assert.deepEqual(f.list().map(goal => goal.seq), [1, 2]);
+  f.service.reorder('bot', ['g2']);
+  f.service.control('bot', first.id, 'cancel');
+  const third = f.create('Third objective');
+  const reopened = new SqliteStateStore(f.store.dbPath);
+  t.after(() => reopened.db.close());
+  const list = new BotGoalService(reopened, Date.now, f.parent.id).list('bot');
+  assert.equal(list.find(goal => goal.id === second.id).seq, 2);
+  assert.equal(list.find(goal => goal.id === third.id).seq, 3);
+  assert.match(buildBotGoalStackAppendix(reopened, f.parent), /g2.*Second objective/);
+  await f.intake('g2 进度怎么样了？');
+  assert.match(JSON.stringify(f.store.listUnclaimedInbox(f.parent.id)), /g2.*Second objective/);
+});
+
+test('replacement stops only the target worker and rejects obsolete evidence [AC:bot-commander-task-stack#AC-2]', async t => {
+  const f = fixture(t);
+  const first = f.create('First objective');
+  const second = f.create('Original objective');
+  f.service.updateSettings({ maxConcurrent: 2 });
+  const firstWorker = f.worker(first);
+  const secondWorker = f.worker(second);
+  f.bind(first, firstWorker);
+  const old = f.bind(second, secondWorker);
+  assert.equal(f.service.executions('bot', 'g2')[0].id, old.id);
+  await f.intake('取消 g2 重做新的交付物');
+  const replaced = f.read(second.id);
+  assert.equal(replaced.seq, 2);
+  assert.equal(replaced.revision, 2);
+  assert.equal(replaced.objective, '新的交付物');
+  assert.deepEqual(replaced.completionCriteria, ['新的交付物']);
+  assert.equal(replaced.status, 'queued');
+  assert.deepEqual(f.cancelled, [secondWorker.id]);
+  assert.equal(f.read(first.id).status, 'running');
+  f.service.report('bot', old.id, {
+    kind: 'candidate_completed', verified: true, evidence: ['obsolete result'], summary: 'Obsolete output',
+  });
+  assert.deepEqual(f.read(second.id).evidence, []);
+  assert.ok(f.service.claim('bot', second.id, { strategy: 'direct' }));
+});
+
+test('foreground controls acknowledge without cancelling the canonical turn [AC:bot-commander-task-stack#AC-3]', async t => {
+  for (const command of ['给 g1 补充约束：保留输出格式', '把 g1 改成新的交付物', '暂停 g1', '取消 g1']) {
+    await t.test(command, async t => {
+      const f = fixture(t);
+      const goal = f.create('Original objective');
+      f.bind(goal, f.parent);
+      await f.intake(command);
+      await tickBotGoals(f.host);
+      assert.deepEqual(f.cancelled, []);
+      assert.equal(f.read(goal.id).revision, 2);
+      assert.match(JSON.stringify(f.store.listUnclaimedInbox(f.parent.id)), /Acknowledge.*g1|g1.*Acknowledge/);
+      await settleGoalExecution(f.host, f.parent.id);
+      assert.equal(f.store.getSession(f.parent.id).metadata.taskRunMode, 'chat');
+    });
+  }
+});
+
+test('the replacement drains a checkpoint from the previous foreground revision [AC:bot-commander-task-stack#AC-2]', async t => {
+  const f = fixture(t);
+  const goal = f.create('Original objective');
+  const worker = f.worker(goal);
+  const execution = f.bind(goal, f.parent);
+  const live = f.store.getSession(f.parent.id);
+  f.store.updateSession(live.id, {
+    metadata: {
+      ...live.metadata,
+      botGoalCheckpoint: {
+        kind: 'waiting', summary: 'Prior output', wait: { source: 'session', correlationId: worker.id },
+      },
+    },
+  });
+  await f.intake('把 g1 改成另一个交付物');
+  assert.equal(f.service.claim('bot', goal.id, { strategy: 'direct' }), undefined);
+  await settleGoalExecution(f.host, f.parent.id);
+  const draining = f.read(goal.id);
+  assert.equal(draining.draining, true);
+  const wait = new DurableWaitStore(f.store).get(draining.wait.correlationId);
+  assert.equal(wait.owner.executionId, execution.id);
+  assert.equal(wait.owner.revision, 1);
+  f.service.finishAmendDrain('bot', goal.id, { summary: 'Prior output', evidence: ['obsolete'], costUsd: 0.25 });
+  const ready = f.read(goal.id);
+  assert.equal(ready.draining, false);
+  assert.equal(ready.progress, '');
+  assert.deepEqual(ready.evidence, []);
+  assert.equal(ready.costUsd, 0.25);
+});
+
+test('a pure reorder changes the next scheduler claim [AC:bot-commander-task-stack#AC-4]', async t => {
+  const f = fixture(t);
+  f.service.updateSettings({ maxConcurrent: 1, preferredStrategy: 'direct' });
+  const first = f.create('First objective');
+  const second = f.create('Second objective');
+  await f.intake('先做 g2 再做 g1');
+  assert.deepEqual(f.list().map(goal => goal.id), [second.id, first.id]);
+  assert.throws(() => f.service.reorder('bot', ['g1', 'g99']), /Goal not found/);
+  assert.throws(() => f.service.reorder('bot', ['g1', first.id]), /distinct active goals/);
+  assert.deepEqual(f.list().map(goal => goal.id), [second.id, first.id]);
+  await tickBotGoals(f.host);
+  assert.equal(f.read(second.id).status, 'running');
+  assert.equal(f.read(first.id).status, 'queued');
+});
+
+test('short controls clarify unknown and ambiguous targets [AC:bot-commander-task-stack#AC-5]', async t => {
+  const f = fixture(t);
+  const first = f.create('First objective');
+  const second = f.create('Second objective');
+  await f.intake('取消 g99');
+  await f.intake('暂停 g1 和 g2');
+  assert.deepEqual(f.list().map(goal => goal.status), ['queued', 'queued']);
+  assert.match(JSON.stringify(f.store.listUnclaimedInbox(f.parent.id)), /ambiguous goal reference/);
+  await f.intake('暂停 g2');
+  assert.equal(f.read(second.id).status, 'paused');
+  assert.equal(f.read(first.id).status, 'queued');
+  await f.intake('取消 g2');
+  assert.equal(f.read(second.id).status, 'cancelled');
+});
+
+test('goal_stack mutations and listing require the current canonical Bot session [AC:bot-commander-task-stack#AC-6]', async t => {
+  const f = fixture(t);
+  const first = f.create('First objective');
+  const worker = f.worker(first);
+  assert.equal((await f.call({ action: 'list' }, worker)).ok, false);
+  assert.equal((await f.call({ action: 'cancel', target: 'g1' }, worker)).ok, false);
+  assert.equal((await f.call({ action: 'list' }, { ...worker, metadata: f.parent.metadata })).ok, false);
+  assert.equal(buildBotGoalStackAppendix(f.store, worker), '');
+  for (const args of [
+    { action: 'list' }, { action: 'create', text: 'Second objective' },
+    { action: 'amend', target: first.id, text: 'Preserve the output format' },
+    { action: 'replace', target: 'g2', text: 'Updated objective' },
+    { action: 'reorder', ordered: ['g2', 'g1'] },
+    { action: 'priority', target: 'g1', priority: 5 },
+    { action: 'pause', target: 'g2' }, { action: 'resume', target: 'g2' },
+    { action: 'cancel', target: 'g2' },
+  ]) assert.equal((await f.call(args)).ok, true, JSON.stringify(args));
+  assert.equal(f.read(first.id).status, 'queued');
+  assert.equal(f.read(first.id).constraints.at(-1), 'Preserve the output format');
+});
