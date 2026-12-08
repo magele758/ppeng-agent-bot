@@ -36,7 +36,11 @@ function isControlDiscussion(text: string): boolean {
     || /^(?:为什么|如何|怎么|解释|请解释|能否|是否|can\b|could\b|would\b|should\b|how\b|why\b|what\b|explain\b)/i.test(text)
     || /(?:不要|别|不能|无需|不必)\s*(?:取消|暂停|停止)|\b(?:don't|do not|never)\s+(?:cancel|pause|stop)/i.test(text));
 }
-const zhNegatedAction = /(?:不要|不得|禁止|不必|无需|不能|别|不)(?:(?!只读|但|然后|另外|并|同时|再|而是)[^，,。；;\n]{0,16}?)?(?:执行|运行|读写|读取|写入|写文件|写|创建|推进|修改|更改|改动|改|保存|新增|更新|删除|部署|发布|重启|发送|外发|发|提交|安装|迁移|重构|修复|实现|添加|开发|编写|暂停|取消|恢复|继续)(?:(?!但|然后|另外|并|同时|再|而是)[^，,。；;\n])*/g;
+const zhActionVerb = '(?:执行|运行|读写|读取|写入|写文件|写|创建|推进|修改|更改|改动|改|保存|新增|更新|删除|部署|发布|重启|发送|外发|发|提交|安装|迁移|重构|修复|实现|添加|开发|编写|暂停|取消|恢复|继续)';
+const zhNegatedAction = new RegExp(
+  `(?:(?:不要|不得|禁止|不必|无需|不能|别)(?:(?!只读|但|然后|另外|并|同时|再|而是|而且)[^，,。；;\\n])*?|不)${zhActionVerb}(?:(?!但|然后|另外|并|同时|再|而是|而且)[^，,。；;\\n])*`,
+  'g'
+);
 function isPureNegatedReadOnlyClause(clause: string): boolean {
   const cleaned = clause
     .replace(/^(?:(?:另外|顺便|而且|并且|同时|also\s+)\s*)+/i, '')
@@ -254,13 +258,33 @@ function releaseCommanderFallback(intent: GoalIntentProposal): CommanderGoalInte
   return releaseSelfContainedBotWork(releaseOpenInquiry(intent));
 }
 
+function isConcreteCommander(intent: CommanderGoalIntent | undefined): boolean {
+  return Boolean(intent && intent.kind !== 'clarify');
+}
+
+function splitSegmentByDelimiter(segment: string): string[] {
+  if (!/[；;\n]/.test(segment)) return [segment];
+  const rawParts = segment.split(/([；;\n]+)/);
+  const items: Array<{ sep: string; text: string }> = [];
+  for (let i = 0; i < rawParts.length; i += 2) {
+    const text = rawParts[i] ?? '';
+    const sep = i > 0 ? (rawParts[i - 1] ?? '') : '';
+    if (text.trim()) items.push({ sep, text });
+  }
+  if (items.length <= 1 || !items.some(item => isConcreteCommander(commanderClause(item.text)))) return [segment];
+  const merged: string[] = [];
+  for (const item of items) {
+    const prev = merged.at(-1);
+    const prevKind = prev ? commanderClause(prev)?.kind : undefined;
+    const isEditPayloadContinuation = (prevKind === 'replace_goal' || prevKind === 'amend_goal') && !commanderClause(item.text);
+    if (prev && isEditPayloadContinuation) merged[merged.length - 1] = `${prev}${item.sep}${item.text}`;
+    else merged.push(item.text.trim());
+  }
+  return merged;
+}
+
 function splitCommanderClauses(text: string): string[] {
-  const marked = text.split(/[；;\n，,]\s*(?=另外|顺便|also\b)/i);
-  return marked.flatMap(segment => {
-    if (commanderClause(segment) || !/[；;\n]/.test(segment)) return [segment];
-    const parts = segment.split(/[；;\n]+\s*/).filter(Boolean);
-    return parts.some(part => Boolean(commanderClause(part))) ? parts : [segment];
-  });
+  return text.split(/[；;\n，,]\s*(?=另外|顺便|also\b)/i).flatMap(splitSegmentByDelimiter);
 }
 
 /** Short aliases and reorder commands are available only in canonical Bot intake. */

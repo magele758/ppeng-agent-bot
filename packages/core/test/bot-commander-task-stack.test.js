@@ -340,19 +340,29 @@ test('a whole-message read-only boundary is not split into a goal by commander i
   assert.deepEqual(intents.filter(intent => intent.kind !== 'query' && intent.kind !== 'chat'), []);
   await f.intake(text);
   assert.deepEqual(f.list(), []);
-  // Negated actions from the read-only disqualifier list (incl. adverbial phrases like 给任何人) stay constraints, never goals.
+  // Negated actions with arbitrary prepositional phrases stay constraints, never goals.
   await f.intake('只读查一下候选供应商，顺便查看当前任务栈，另外不要发送任何消息');
   await f.intake('只读查一下候选供应商，顺便查看当前任务栈，另外不要给任何人发送消息');
+  await f.intake('只读查一下候选供应商，顺便查看当前任务栈，另外不要以公司的任何官方账号向本次调查涉及的候选供应商发送消息');
   assert.deepEqual(f.list(), []);
-  // A positive stack mutation alongside a read-only clause (comma-marker OR semicolon) executes the mutation without creating a new goal.
+  // A positive stack mutation alongside a read-only clause (comma-marker OR semicolon) executes cleanly without creating goals,
+  // and semicolon-separated continuation clauses inside a replace payload stay attached to the replacement objective.
   const first = f.create('First vendor task');
   const second = f.create('Second vendor task');
   await f.intake('只读查一下候选供应商，顺便查看当前任务栈，另外把 g2 置顶');
   assert.deepEqual(f.list().map(goal => goal.id), [second.id, first.id]);
   await f.intake('只读查一下候选供应商；把 g1 置顶');
   assert.deepEqual(f.list().map(goal => goal.id), [first.id, second.id]);
-  await f.intake('只读查一下候选供应商；把 g2 置顶');
-  assert.deepEqual(f.list().map(goal => goal.id), [second.id, first.id]);
+  await f.intake('只读查一下候选供应商；把 g2 改成核对报价；保留原始附件');
+  assert.equal(f.list().length, 2);
+  assert.equal(f.read(second.id).objective, '核对报价；保留原始附件');
+  // Semicolon-separated stack controls execute each concrete command instead of short-circuiting to clarify.
+  await f.intake('取消 g1；把 g2 置顶');
+  assert.equal(f.read(first.id).status, 'cancelled');
+  assert.deepEqual(f.list().filter(goal => goal.status !== 'cancelled').map(goal => goal.id), [second.id]);
+  // Bare `不` inside an adjective (不合格) must NOT swallow a positive action (`并发送结果`).
+  await f.intake('只读查一下不合格的候选供应商并发送结果');
+  assert.equal(f.list().some(goal => /不合格的候选供应商并发送结果/.test(goal.objective)), true);
   // A positive work clause beside a negated one still splits normally.
   const mixed = classifyCommanderGoalIntents('修复登录页的崩溃问题，另外不要创建任何文件', []);
   assert.ok(mixed === undefined || mixed.every(intent => intent.kind !== 'new_goal' || !/^不要创建/.test(intent.text)));
