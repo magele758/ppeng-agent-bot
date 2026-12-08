@@ -100,15 +100,21 @@ export function skillProposalRoutes(runtime: RawAgentRuntime): RouteSpec[] {
     const legacy = runtime.listSessions().filter(s=>s.id===sid||(s.metadata?.botId===id&&s.metadata?.canonicalBotChat===true)).map(s=>[s.id,s.metadata?.allowedSkills??null]);
     return JSON.stringify([sid,readSelectionVersion(id),readBotSkillSelection(runtime.store,id),legacy,runtime.promptBuilder.getAllowedSkills(sid)??null]);
   };
-  const catalogState = async (id: string) => {
+  const catalogState = async (id: string, attempt = 0): Promise<{ persisted: string; payload: { skills: Array<Record<string, unknown> & { id: string; revision: string }>; policy: { mode: string; ids: string[]; preloadIds?: string[] }; ignoredPreloadIds?: string[]; operations: unknown[]; revision: string } }> => {
     const initialSid = botSession(id);
     const skills = await runtime.skillManagement.catalog(initialSid);
+    const recipientSids = () => skills.flatMap(s => (s.sharedBotIds ?? []).map(bid => `${bid}:${runtime.store.getBot(bid)?.canonicalSessionId ?? ''}`)).join(',');
+    const beforeRecipients = recipientSids();
     const blockedBySkill = await Promise.all(skills.map(s => blockedBots(s.name, s.sharedBotIds ?? [], s.id)));
-    // Re-resolve the canonical session ID and derive enabled, preloaded, policy, ignoredPreloadIds,
-    // and revision in a single synchronous turn after all awaits, so overlapping PATCHes or canonical
-    // chat recreation can never skew policy, skills[].enabled, or revision.
+    // Re-resolve canonical session IDs after all awaits: if this Bot's canonical chat (or any shared
+    // recipient's canonical chat) was recreated mid-flight, re-run inventory and sharing checks on the
+    // new session before deriving policy, enabled/preloaded flags, and revision in one synchronous turn.
     const sid = botSession(id);
-    const session = runtime.store.getSession(sid);
+    if (sid !== initialSid || recipientSids() !== beforeRecipients) {
+      if (attempt >= 4) throw new ConflictError('Skill settings changed; refresh before saving');
+      return catalogState(id, attempt + 1);
+    }
+    const session = typeof runtime.store.getSession === 'function' ? runtime.store.getSession(sid) : undefined;
     const profile = session ? runProfileFromSession(session) : undefined;
     const allowed = runtime.promptBuilder.getAllowedSkills(sid);
     const selection = readBotSkillSelection(runtime.store,id);

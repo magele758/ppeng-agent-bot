@@ -13,6 +13,8 @@ import { skillProposalRoutes } from '../dist/routes/skill-proposals.js';
 // @ts-ignore built output, no declarations needed
 import { bindTurnKernelHost, bindMemoryAppendixPrompt } from '../../../packages/core/dist/runtime/l5-bindings.js';
 // @ts-ignore built output, no declarations needed
+import { botSkillId } from '../../../packages/core/dist/skills/bot-scope.js';
+// @ts-ignore built output, no declarations needed
 import { workingLogPath } from '../../../packages/core/dist/session/working-log.js';
 
 process.env.RAW_AGENT_AGENTS_SKILLS = '0';
@@ -318,34 +320,39 @@ test('Bot skills PATCH saves default-loaded skills, preloads them per Bot, and r
     runtime.skillManagement.catalog = origCatalog;
   }
 
-  // If the Bot's canonical chat is recreated while GET is awaiting, GET re-resolves the new canonical
-  // session synchronously and returns policy, enabled flags, and revision consistent with the new session.
+  // If the Bot's old canonical chat was deleted before GET started and recreated while catalog()
+  // is awaiting, GET retries against the new canonical session so Bot-owned private skills and pins
+  // match a fresh GET identically.
+  writeSkill(stateDir, 'private-owned', `---\nname: private-owned\ndescription: Private owned skill\nowner-bot: ${botA.id}\n---\nPRIVATE_BODY\n`);
+  await runtime.reloadWorkspaceSkills();
+  const privateId = botSkillId(botA.id, 'private-owned');
+  runtime.store.setDaemonControl(`bot_skill_selection:${botA.id}`, { mode: 'selected', ids: [privateId], preloadIds: [privateId] });
+  const deadSid = runtime.store.getBot(botA.id)!.canonicalSessionId;
+  runtime.store.deleteSession(deadSid);
   const recreatedSession = runtime.store.createSession({
     mode: 'chat',
     agentId: botA.agentId,
     title: 'Recreated canonical',
-    metadata: { botId: botA.id, canonicalBotChat: true, allowedSkills: ['bro'] }
+    metadata: { botId: botA.id, canonicalBotChat: true }
   });
   let swappedCanonical = false;
   runtime.skillManagement.catalog = async (sid: string) => {
     const rows = await origCatalog(sid);
     if (!swappedCanonical) {
       swappedCanonical = true;
-      runtime.store.setDaemonControl(`bot_skill_selection:${botA.id}`, { mode: 'all', ids: [], preloadIds: ['open-note'] });
       runtime.store.db.prepare('UPDATE bots SET canonical_session_id = ? WHERE id = ?').run(recreatedSession.id, botA.id);
     }
     return rows;
   };
   try {
     const afterRecreate = await (await fetch(url(botA.id))).json() as { skills: Array<{ id: string; enabled: boolean; preloaded?: boolean }>; policy: { mode: string; ids: string[]; preloadIds?: string[] }; ignoredPreloadIds?: string[]; revision: string };
-    const freshAfterRecreate = await (await fetch(url(botA.id))).json() as { policy: { mode: string; ids: string[]; preloadIds?: string[] }; revision: string };
-    assert.deepEqual(afterRecreate.policy, { mode: 'selected', ids: ['bro'] });
+    const freshAfterRecreate = await (await fetch(url(botA.id))).json() as { skills: Array<{ id: string; enabled: boolean; preloaded?: boolean }>; policy: { mode: string; ids: string[]; preloadIds?: string[] }; ignoredPreloadIds?: string[]; revision: string };
+    assert.deepEqual(afterRecreate.policy, { mode: 'selected', ids: [privateId], preloadIds: [privateId] });
     assert.deepEqual(afterRecreate.policy, freshAfterRecreate.policy);
     assert.equal(afterRecreate.revision, freshAfterRecreate.revision);
-    assert.equal(afterRecreate.skills.find(s => s.id === 'bro')?.enabled, true);
-    assert.equal(afterRecreate.skills.find(s => s.id === 'open-note')?.enabled, false);
-    assert.equal(afterRecreate.skills.find(s => s.id === 'open-note')?.preloaded, true);
-    assert.deepEqual(afterRecreate.ignoredPreloadIds, ['open-note']);
+    assert.equal(afterRecreate.ignoredPreloadIds, undefined);
+    assert.equal(afterRecreate.skills.find(s => s.id === privateId)?.enabled, true);
+    assert.equal(afterRecreate.skills.find(s => s.id === privateId)?.preloaded, true);
   } finally {
     runtime.skillManagement.catalog = origCatalog;
   }
