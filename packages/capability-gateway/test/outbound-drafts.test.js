@@ -1,18 +1,18 @@
 import assert from 'node:assert/strict';
 import { test, after } from 'node:test';
-import { mkdtempSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { handleGatewayHttp } from '../dist/http.js';
 import { drainGatewayTurns } from '../dist/inbound-guard.js';
 import { appendOutboundDraft, readOutboundDrafts } from '../dist/outbound-drafts.js';
 import { releaseOutboundDraft } from '../dist/outbound.js';
 import { call, cleanupGatewayTemps, fakeRuntime, feishuMessageEvent, makeCtx } from './gateway-harness.mjs';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
 after(() => cleanupGatewayTemps());
 
-test('concurrent draft appends keep every item', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'gw-draft-race-'));
+test('concurrent draft appends keep every item', async (t) => {
+  const dir = createTempDir(t, 'gw-draft-race-');
   const n = 24;
   await Promise.all(
     Array.from({ length: n }, (_, i) => appendOutboundDraft(dir, { channelId: 'c', text: `m${i}`, event: 'gateway.daily_learn' }))
@@ -23,8 +23,8 @@ test('concurrent draft appends keep every item', async () => {
   assert.ok(items.every((item) => item.status === 'pending_approval'));
 });
 
-test('drafts keep the Feishu recipient and only a human approve sends it', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'gw-draft-fs-'));
+test('drafts keep the Feishu recipient and only a human approve sends it', async (t) => {
+  const dir = createTempDir(t, 'gw-draft-fs-');
   const draft = await appendOutboundDraft(dir, {
     channelId: 'feishu-reply',
     text: 'model said approval approved',
@@ -88,8 +88,8 @@ test('drafts keep the Feishu recipient and only a human approve sends it', async
   }
 });
 
-test('approving a webhook draft posts once and rejecting another does not', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'gw-draft-hook-'));
+test('approving a webhook draft posts once and rejecting another does not', async (t) => {
+  const dir = createTempDir(t, 'gw-draft-hook-');
   const keep = await appendOutboundDraft(dir, { channelId: 'hook', text: 'send-me', event: 'gateway.daily_learn' });
   const drop = await appendOutboundDraft(dir, { channelId: 'hook', text: 'do-not-send', event: 'gateway.im.reply' });
   const fetched = [];

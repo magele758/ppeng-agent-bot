@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beginOutboundAttempt, finishOutbound, LEGACY_DRAFT_MATCH_WINDOW_MS, RECOVERED_REPLY_PREFIX } from '../dist/delivery-ledger.js';
 import { createGatewayContext } from '../dist/http.js';
 import { recoverGatewayOutbound, releaseOutboundDraft } from '../dist/outbound.js';
 import { appendOutboundDraft, claimOutboundDraft, readOutboundDrafts, settleOutboundDraft } from '../dist/outbound-drafts.js';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
 const channels = [{ id: 'out', type: 'http_post', url: 'http://im.test/hook', payloadMode: 'json_text' }];
 
@@ -33,8 +33,8 @@ async function draftOf(dir, id) {
   return draft;
 }
 
-test('rejecting a failed draft cancels ledger replay', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'gw-draft-reject-'));
+test('rejecting a failed draft cancels ledger replay', async (t) => {
+  const dir = createTempDir(t, 'gw-draft-reject-');
   const draft = await appendOutboundDraft(dir, { channelId: 'out', text: 'do not send twice' });
   let fetches = 0;
   const original = globalThis.fetch;
@@ -61,8 +61,8 @@ test('rejecting a failed draft cancels ledger replay', async () => {
   }
 });
 
-test('reapproving a failed draft sends once and does not replay the old row', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'gw-draft-reapprove-'));
+test('reapproving a failed draft sends once and does not replay the old row', async (t) => {
+  const dir = createTempDir(t, 'gw-draft-reapprove-');
   const draft = await appendOutboundDraft(dir, { channelId: 'out', text: 'send once' });
   let fetches = 0;
   let fail = true;
@@ -93,8 +93,8 @@ test('reapproving a failed draft sends once and does not replay the old row', as
   }
 });
 
-test('reapprove does not send again when delivery already succeeded', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'gw-draft-delivered-'));
+test('reapprove does not send again when delivery already succeeded', async (t) => {
+  const dir = createTempDir(t, 'gw-draft-delivered-');
   const draft = await appendOutboundDraft(dir, { channelId: 'out', text: 'once only' });
   let fetches = 0;
   const original = globalThis.fetch;
@@ -117,8 +117,8 @@ test('reapprove does not send again when delivery already succeeded', async () =
   }
 });
 
-test('startup quarantines unfinished ledger rows that match a draft but have no draftId', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'gw-draft-legacy-'));
+test('startup quarantines unfinished ledger rows that match a draft but have no draftId', async (t) => {
+  const dir = createTempDir(t, 'gw-draft-legacy-');
   const draft = await appendOutboundDraft(dir, { channelId: 'out', text: 'legacy body' });
   const target = { type: 'channel', channelId: 'out' };
   beginOutboundAttempt(dir, target, draft.text);
@@ -146,8 +146,8 @@ test('startup quarantines unfinished ledger rows that match a draft but have no 
   }
 });
 
-test('reject or reapprove does not replay a pre-fix row that lacks draftId', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'gw-draft-legacy-decide-'));
+test('reject or reapprove does not replay a pre-fix row that lacks draftId', async (t) => {
+  const dir = createTempDir(t, 'gw-draft-legacy-decide-');
   const target = { type: 'channel', channelId: 'out' };
   const rejected = await appendOutboundDraft(dir, { channelId: 'out', text: 'do not replay' });
   beginOutboundAttempt(dir, target, rejected.text);
@@ -182,8 +182,8 @@ test('reject or reapprove does not replay a pre-fix row that lacks draftId', asy
   }
 });
 
-test('legacy quarantine does not abandon the same text to another recipient or outside the window', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'gw-draft-legacy-strict-'));
+test('legacy quarantine does not abandon the same text to another recipient or outside the window', async (t) => {
+  const dir = createTempDir(t, 'gw-draft-legacy-strict-');
   const draft = await appendOutboundDraft(dir, { channelId: 'out', text: 'same words' });
   const anchor = Date.parse(draft.createdAt);
   const otherId = beginOutboundAttempt(dir, { type: 'channel', channelId: 'other' }, draft.text);
@@ -221,8 +221,8 @@ test('legacy quarantine does not abandon the same text to another recipient or o
   }
 });
 
-test('legacy quarantine matches a feishu recipient and still replays a different one', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'gw-draft-legacy-feishu-'));
+test('legacy quarantine matches a feishu recipient and still replays a different one', async (t) => {
+  const dir = createTempDir(t, 'gw-draft-legacy-feishu-');
   const draft = await appendOutboundDraft(dir, {
     channelId: 'out',
     text: 'feishu words',
@@ -278,8 +278,8 @@ test('legacy quarantine matches a feishu recipient and still replays a different
   }
 });
 
-test('startup reconciles a sending draft from the ledger', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'gw-draft-crash-'));
+test('startup reconciles a sending draft from the ledger', async (t) => {
+  const dir = createTempDir(t, 'gw-draft-crash-');
   const original = globalThis.fetch;
   let fetches = 0;
   globalThis.fetch = async () => {
@@ -327,9 +327,9 @@ test('startup reconciles a sending draft from the ledger', async () => {
   }
 });
 
-test('startup reconciles a sending draft when the gateway listener is off', async () => {
-  const stateDir = mkdtempSync(join(tmpdir(), 'gw-draft-boot-'));
-  const repo = mkdtempSync(join(tmpdir(), 'gw-draft-repo-'));
+test('startup reconciles a sending draft when the gateway listener is off', async (t) => {
+  const stateDir = createTempDir(t, 'gw-draft-boot-');
+  const repo = createTempDir(t, 'gw-draft-repo-');
   const gatewayDir = join(stateDir, 'gateway');
   const draft = await appendOutboundDraft(gatewayDir, { channelId: 'out', text: 'stuck sending' });
   await claimOutboundDraft(gatewayDir, draft.id);

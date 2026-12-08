@@ -1,14 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
-const fresh = () => new SqliteStateStore(join(mkdtempSync(join(tmpdir(), 'feed-page-')), 'db'));
+function fresh(t) {
+  const store = new SqliteStateStore(join(createTempDir(t, 'feed-page-'), 'db'));
+  t.after(() => { if (store.db.isOpen) store.db.close(); });
+  return store;
+}
 
-test('visible transcript cursor returns the newest page, then the page before it, with no overlap or gap [AC:play-feed-window#AC-1] [AC:play-feed-window#AC-2]', () => {
-  const store = fresh();
+test('visible transcript cursor returns the newest page, then the page before it, with no overlap or gap [AC:play-feed-window#AC-1] [AC:play-feed-window#AC-2]', (t) => {
+  const store = fresh(t);
   try {
     const session = store.createSession({ title: 'long', mode: 'chat', agentId: 'general' });
     const rows = [];

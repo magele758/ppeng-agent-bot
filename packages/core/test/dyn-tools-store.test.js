@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import {
   createDynToolStore,
   createDynToolStoreFromAgentMemory,
@@ -81,9 +80,10 @@ function runStoreSuite(label, makeStore) {
 
 runStoreSuite('in-memory', () => createDynToolStore());
 
-test('agent-memory backend: upsert/get/retire', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'dyn-am-'));
+test('agent-memory backend: upsert/get/retire', (t) => {
+  const dir = createTempDir(t, 'dyn-am-');
   const sqlite = new SqliteStateStore(join(dir, 'runtime.sqlite'));
+  t.after(() => sqlite.db.close());
   const store = createDynToolStoreFromAgentMemory(sqlite.agentMemory());
   store.upsert(validInput('mem_add'));
   assert.equal(store.get('mem_add', { sessionId: 'sess-1' }).name, 'mem_add');
@@ -91,9 +91,10 @@ test('agent-memory backend: upsert/get/retire', () => {
   assert.equal(store.listActive('sess-1').length, 0);
 });
 
-test('session-memory backend: upsert/get/retire', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'dyn-sm-'));
+test('session-memory backend: upsert/get/retire', (t) => {
+  const dir = createTempDir(t, 'dyn-sm-');
   const sqlite = new SqliteStateStore(join(dir, 'runtime.sqlite'));
+  t.after(() => sqlite.db.close());
   const store = createDynToolStoreFromSessionMemory(sqlite);
   store.upsert(validInput('sess_add'));
   assert.equal(store.get('sess_add', { sessionId: 'sess-1' }).name, 'sess_add');
@@ -101,9 +102,10 @@ test('session-memory backend: upsert/get/retire', () => {
   assert.equal(store.listActive('sess-1').length, 0);
 });
 
-test('approve promote uses tryCreateDynToolStore and emits dyn_tool_promote', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'dyn-promote-'));
+test('approve promote uses tryCreateDynToolStore and emits dyn_tool_promote', async (t) => {
+  const dir = createTempDir(t, 'dyn-promote-');
   const sqlite = new SqliteStateStore(join(dir, 'runtime.sqlite'));
+  t.after(() => sqlite.db.close());
   const dyn = tryCreateDynToolStore(sqlite);
   assert.ok(dyn);
   dyn.upsert(validInput('add_one', { sessionId: 'sess-1' }));
@@ -122,9 +124,10 @@ test('approve promote uses tryCreateDynToolStore and emits dyn_tool_promote', as
   assert.equal(promote?.event.payload.name, 'add_one');
 });
 
-test('session-memory backend ignores dirty rows without dyn-tools namespace', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'dyn-sm-dirty-'));
+test('session-memory backend ignores dirty rows without dyn-tools namespace', (t) => {
+  const dir = createTempDir(t, 'dyn-sm-dirty-');
   const sqlite = new SqliteStateStore(join(dir, 'runtime.sqlite'));
+  t.after(() => sqlite.db.close());
   const now = new Date().toISOString();
   sqlite.upsertSessionMemory({
     sessionId: 'sess-1',

@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SqliteStateStore } from '../dist/storage.js';
 import { ValidationError } from '../dist/errors.js';
 import {
@@ -26,9 +25,12 @@ import { spawnSubagent, spawnTeammate } from '../dist/runtime/spawn-host.js';
 import { inheritModelOverride } from '../dist/runtime/spawn-policy.js';
 import { setLogLevel, resetLogLevel } from '../dist/logger.js';
 
-function tempStore() {
-  const dir = mkdtempSync(join(tmpdir(), 'bot-model-'));
-  return new SqliteStateStore(join(dir, 'state.db'));
+function tempStore(t) {
+  let store;
+  t.after(() => store.db.close());
+  const dir = createTempDir(t, 'bot-model-');
+  store = new SqliteStateStore(join(dir, 'state.db'));
+  return store;
 }
 
 function facadeHost(store) {
@@ -74,8 +76,8 @@ function modelOf(adapter) {
   return adapter.options?.model;
 }
 
-test('updateBot saves, reads back and clears modelOverride on every bot chat', () => {
-  const store = tempStore();
+test('updateBot saves, reads back and clears modelOverride on every bot chat', (t) => {
+  const store = tempStore(t);
   const host = facadeHost(store);
   const { options } = seedCatalog(store);
   const bot = createBot(host, { name: 'Pinned' });
@@ -92,11 +94,10 @@ test('updateBot saves, reads back and clears modelOverride on every bot chat', (
   updateBot(host, bot.id, { modelOverride: null }, { modelOptions: options });
   assert.ok(!('modelOverride' in store.getSession(bot.canonicalSessionId).metadata));
   assert.ok(!('modelOverride' in store.getSession(perUser.sessionId).metadata));
-  store.db.close();
 });
 
-test('updateBot rejects models outside the configured picker list and malformed values [AC:bots#AC-4]', () => {
-  const store = tempStore();
+test('updateBot rejects models outside the configured picker list and malformed values [AC:bots#AC-4]', (t) => {
+  const store = tempStore(t);
   const host = facadeHost(store);
   const { options } = seedCatalog(store);
   const bot = createBot(host, { name: 'Strict' });
@@ -118,11 +119,10 @@ test('updateBot rejects models outside the configured picker list and malformed 
   assert.throws(() => updateBot(host, bot.id, { modelOverride: REF_B }), ValidationError);
   assert.equal(store.getSession(bot.canonicalSessionId).metadata.modelOverride, undefined);
   assert.equal(normalizeBotModelOverride('', options), null);
-  store.db.close();
 });
 
-test('openBot never overwrites a saved pin, including a fresh per-user chat', () => {
-  const store = tempStore();
+test('openBot never overwrites a saved pin, including a fresh per-user chat', (t) => {
+  const store = tempStore(t);
   const host = facadeHost(store);
   const { options } = seedCatalog(store);
   const bot = createBot(host, { name: 'Sticky' });
@@ -142,11 +142,10 @@ test('openBot never overwrites a saved pin, including a fresh per-user chat', ()
   for (const s of store.listSessions().filter((x) => x.metadata?.botId === plain.id)) {
     assert.ok(!('modelOverride' in s.metadata));
   }
-  store.db.close();
 });
 
-test('runtime routing adopts modelOverride over session modelRef and the default [AC:bots#AC-4]', () => {
-  const store = tempStore();
+test('runtime routing adopts modelOverride over session modelRef and the default [AC:bots#AC-4]', (t) => {
+  const store = tempStore(t);
   seedCatalog(store);
   const session = {
     id: 's1',
@@ -167,11 +166,10 @@ test('runtime routing adopts modelOverride over session modelRef and the default
   assert.equal(modelOf(noOverride.primary), 'shared');
   const plain = resolveModelRoute({ store, session: { id: 's3', metadata: {} }, env: {} });
   assert.equal(modelOf(plain.primary), 'alpha-1');
-  store.db.close();
 });
 
-test('an unresolvable modelOverride falls back to the global default and warns once', () => {
-  const store = tempStore();
+test('an unresolvable modelOverride falls back to the global default and warns once', (t) => {
+  const store = tempStore(t);
   seedCatalog(store);
   const warnings = [];
   const origWarn = console.warn;
@@ -192,11 +190,10 @@ test('an unresolvable modelOverride falls back to the global default and warns o
     console.warn = origWarn;
     resetLogLevel();
   }
-  store.db.close();
 });
 
-test('a pinned provider without credentials is treated as unresolvable', () => {
-  const store = tempStore();
+test('a pinned provider without credentials is treated as unresolvable', (t) => {
+  const store = tempStore(t);
   seedCatalog(store);
   upsertProvider(store, {
     id: 'prov-c',
@@ -209,11 +206,10 @@ test('a pinned provider without credentials is treated as unresolvable', () => {
   const catalog = readModelCatalog(store);
   assert.equal(resolveModelOverrideRef(catalog, { providerId: 'prov-c', modelId: 'c-1' }, {}), undefined);
   assert.deepEqual(resolveModelOverrideRef(catalog, REF_B, {}), REF_B);
-  store.db.close();
 });
 
-test('string overrides (spawn_subagent model) resolve by model id, preferring the default provider', () => {
-  const store = tempStore();
+test('string overrides (spawn_subagent model) resolve by model id, preferring the default provider', (t) => {
+  const store = tempStore(t);
   seedCatalog(store);
   const catalog = readModelCatalog(store);
   assert.deepEqual(resolveModelOverrideRef(catalog, 'beta-1', {}), REF_B);
@@ -225,10 +221,9 @@ test('string overrides (spawn_subagent model) resolve by model id, preferring th
   assert.equal(resolveModelOverrideRef(catalog, undefined, {}), undefined);
   const picked = resolveSessionPreferredRef(catalog, { id: 'x', metadata: { modelOverride: 'beta-1' } }, {});
   assert.equal(picked.source, 'override');
-  store.db.close();
 });
 
-test('a pinned model bypasses the thinking-mode filter that would skip the session ref', () => {
+test('a pinned model bypasses the thinking-mode filter that would skip the session ref', (t) => {
   const catalog = {
     providers: [
       {
@@ -291,8 +286,8 @@ function parent(store, metadata) {
   return store.createSession({ title: 'parent', mode: 'chat', agentId: 'general', metadata });
 }
 
-test('subagents and teammates inherit the parent pin; explicit opts.model wins', async () => {
-  const store = tempStore();
+test('subagents and teammates inherit the parent pin; explicit opts.model wins', async (t) => {
+  const store = tempStore(t);
   const p = parent(store, { botId: 'b', canonicalBotChat: true, modelOverride: REF_B });
   await spawnSubagent(spawnHost(store), runContext(p), 'go', undefined, {});
   await spawnSubagent(spawnHost(store), runContext(p), 'go', undefined, { model: 'alpha-1' });
@@ -304,11 +299,10 @@ test('subagents and teammates inherit the parent pin; explicit opts.model wins',
   assert.ok(subs.some((m) => JSON.stringify(m) === JSON.stringify(REF_B)));
   assert.ok(subs.includes('alpha-1'));
   assert.deepEqual(byMode('teammate')[0].metadata.modelOverride, REF_B);
-  store.db.close();
 });
 
-test('children of an unpinned parent carry no modelOverride (behavior unchanged)', async () => {
-  const store = tempStore();
+test('children of an unpinned parent carry no modelOverride (behavior unchanged)', async (t) => {
+  const store = tempStore(t);
   const p = parent(store, { botId: 'b', canonicalBotChat: true });
   await spawnSubagent(spawnHost(store), runContext(p), 'go', undefined, {});
   await spawnTeammate(spawnHost(store), runContext(p), { name: 'mate-y', role: 'helper', prompt: 'hi' });
@@ -318,11 +312,10 @@ test('children of an unpinned parent carry no modelOverride (behavior unchanged)
   assert.deepEqual(inheritModelOverride({}), {});
   assert.deepEqual(inheritModelOverride({ modelOverride: '  ' }), {});
   assert.deepEqual(inheritModelOverride({ modelOverride: { providerId: 'x' } }), {});
-  store.db.close();
 });
 
-test('without any override the route is identical to before (session ref / default)', () => {
-  const store = tempStore();
+test('without any override the route is identical to before (session ref / default)', (t) => {
+  const store = tempStore(t);
   seedCatalog(store);
   const catalog = readModelCatalog(store);
   assert.equal(resolveSessionPreferredRef(catalog, undefined, {}).source, 'default');
@@ -330,11 +323,10 @@ test('without any override the route is identical to before (session ref / defau
     resolveSessionPreferredRef(catalog, { id: 'a', metadata: { modelRef: REF_B } }, {}).source,
     'session'
   );
-  store.db.close();
 });
 
-test('Bot follow default ignores legacy selection and tracks default changes [AC:bot-follow-default#AC-1]', () => {
-  const store = tempStore();
+test('Bot follow default ignores legacy selection and tracks default changes [AC:bot-follow-default#AC-1]', (t) => {
+  const store = tempStore(t);
   seedCatalog(store);
   const session = { id: 'legacy', metadata: { canonicalBotChat: true, modelRef: REF_B } };
   assert.equal(modelOf(resolveModelRoute({ store, session, env: {} }).primary), 'alpha-1');
@@ -342,11 +334,10 @@ test('Bot follow default ignores legacy selection and tracks default changes [AC
   assert.equal(modelOf(resolveModelRoute({ store, session, env: {} }).primary), 'beta-1');
   session.metadata.modelOverride = { providerId: 'prov-a', modelId: 'alpha-1' };
   assert.equal(modelOf(resolveModelRoute({ store, session, env: {} }).primary), 'alpha-1');
-  store.db.close();
 });
 
-test('saving follow default clears legacy model selections on bot chats [AC:bot-follow-default#AC-2]', () => {
-  const store = tempStore();
+test('saving follow default clears legacy model selections on bot chats [AC:bot-follow-default#AC-2]', (t) => {
+  const store = tempStore(t);
   const host = facadeHost(store);
   const { options } = seedCatalog(store);
   const bot = createBot(host, { name: 'Follow' });
@@ -359,5 +350,4 @@ test('saving follow default clears legacy model selections on bot chats [AC:bot-
   for (const id of [bot.canonicalSessionId, user.sessionId]) {
     assert.equal(store.getSession(id).metadata.modelRef, undefined);
   }
-  store.db.close();
 });

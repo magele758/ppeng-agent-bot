@@ -1,16 +1,15 @@
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import { ValidationError } from '../dist/errors.js';
 import { createBot } from '../dist/bots/index.js';
 import { createCronJob, listCronJobs, updateCronJob, deleteCronJob } from '../dist/cron/cron-facade.js';
 
-function tempHost() {
-  const dir = mkdtempSync(join(tmpdir(), 'cron-facade-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+function tempHost(t) {
+  const dir = createTempDir(t, 'cron-facade-');
+  const store = new SqliteStateStore(join(dir, 'state.db')); t.after(() => { try { store.db.close(); } catch { /* already closed */ } });
   const host = {
     store,
     stateDir: dir,
@@ -25,8 +24,8 @@ function tempHost() {
   return { store, host };
 }
 
-test('createCronJob binds bot canonical session', () => {
-  const { store, host } = tempHost();
+test('createCronJob binds bot canonical session', (t) => {
+  const { store, host } = tempHost(t);
   const bot = createBot(host, { name: 'Ticker' });
   const job = createCronJob(host, {
     botId: bot.id,
@@ -46,8 +45,8 @@ test('createCronJob binds bot canonical session', () => {
   store.db.close();
 });
 
-test('createCronJob rejects bad cron', () => {
-  const { store, host } = tempHost();
+test('createCronJob rejects bad cron', (t) => {
+  const { store, host } = tempHost(t);
   const bot = createBot(host, { name: 'BadCron' });
   assert.throws(
     () => createCronJob(host, { botId: bot.id, name: 'x', prompt: 'y', cron: 'not-cron' }),
@@ -56,8 +55,8 @@ test('createCronJob rejects bad cron', () => {
   store.db.close();
 });
 
-test('createCronJob stores an event routine without a next run', () => {
-  const { store, host } = tempHost();
+test('createCronJob stores an event routine without a next run', (t) => {
+  const { store, host } = tempHost(t);
   const bot = createBot(host, { name: 'PushBot' });
   const job = createCronJob(host, {
     botId: bot.id,
@@ -81,8 +80,8 @@ test('createCronJob stores an event routine without a next run', () => {
   store.db.close();
 });
 
-test('schedule and content updates preserve explicit policies and invalidate old catch-up plans',()=>{
- const {store,host}=tempHost();const session=store.createSession({title:'tool fixture',mode:'chat',agentId:'general',metadata:{userId:'alice'}});let job=createCronJob(host,{sessionId:session.id,name:'update',prompt:'read',intervalMs:60000});
+test('schedule and content updates preserve explicit policies and invalidate old catch-up plans',(t) =>{
+ const {store,host}=tempHost(t);const session=store.createSession({title:'tool fixture',mode:'chat',agentId:'general',metadata:{userId:'alice'}});let job=createCronJob(host,{sessionId:session.id,name:'update',prompt:'read',intervalMs:60000});
  host.cronStore.update(job.id,{metadata:{...job.metadata,catchUpPlan:{scheduledAts:['old']}}});
  job=updateCronJob(host,job.id,{onceAt:'2030-01-01T00:00:00Z',name:' once ',prompt:' act ',timezone:'Asia/Shanghai',missedPolicy:'skip',precheck:{kind:'predicate',source:'{"wakeAgent":false}'}});assert.equal(job.scheduleKind,'once_at');assert.equal(job.name,'once');assert.equal(job.prompt,'act');assert.equal(job.missedPolicy,'skip');assert.equal(job.metadata.catchUpPlan,undefined);
  job=updateCronJob(host,job.id,{intervalMs:60000,precheck:null});assert.equal(job.scheduleKind,'every_ms');assert.equal(job.metadata.precheck,undefined);
@@ -94,8 +93,8 @@ test('schedule and content updates preserve explicit policies and invalidate old
  for(const input of [{onceAt:'invalid'},{intervalMs:0},{event:'bad',secretEnv:'ENV'},{cron:'0 9 * * *',missedPolicy:'bad'}])assert.throws(()=>createCronJob(host,{sessionId:session.id,name:'bad',prompt:'bad',...input}));store.db.close();
 });
 
-test('future recurring deadlines and one-minute minimum [AC:bot-routine-lifecycle#AC-8]',()=>{
- const {store,host}=tempHost();const bot=createBot(host,{name:'deadline'});
+test('future recurring deadlines and one-minute minimum [AC:bot-routine-lifecycle#AC-8]',(t) =>{
+ const {store,host}=tempHost(t);const bot=createBot(host,{name:'deadline'});
  const input={botId:bot.id,name:'r',prompt:'check',intervalMs:60000};
  for(const intervalMs of [0,1000,59999,60000.5])assert.throws(()=>createCronJob(host,{...input,intervalMs}),/intervalMs/);
  for(const expiresAt of ['bad','2000-01-01T00:00:00Z'])assert.throws(()=>createCronJob(host,{...input,expiresAt}),/expiresAt/);

@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
-import { test, after } from 'node:test';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { test } from 'node:test';
 import { join } from 'node:path';
 import {
   appendOutboundDraft,
@@ -12,9 +10,7 @@ import {
 } from '../dist/outbound-drafts.js';
 import { describeOutboundIdentity } from '../dist/outbound-identity.js';
 import { createUserDeliveryPort } from '../dist/user-delivery-port.js';
-import { cleanupGatewayTemps } from './gateway-harness.mjs';
-
-after(() => cleanupGatewayTemps());
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
 const CHANNELS = [
   { id: 'out', type: 'http_post', url: 'http://im.test/hook?key=SECRETKEY', payloadMode: 'json_text' },
@@ -37,12 +33,12 @@ function stubFetch() {
   return { calls, restore: () => (globalThis.fetch = original) };
 }
 
-function gw(prefix) {
-  return join(mkdtempSync(join(tmpdir(), prefix)), 'gateway');
+function gw(t, prefix) {
+  return join(createTempDir(t, prefix), 'gateway');
 }
 
-test('editing a pending draft keeps it pending, posts nothing, and keeps the original text [AC:outbound-draft-edit-identity#AC-1]', async () => {
-  const gatewayDir = gw('ode-1-');
+test('editing a pending draft keeps it pending, posts nothing, and keeps the original text [AC:outbound-draft-edit-identity#AC-1]', async (t) => {
+  const gatewayDir = gw(t, 'ode-1-');
   const net = stubFetch();
   try {
     const port = createUserDeliveryPort({ gatewayDir, channels: CHANNELS });
@@ -71,8 +67,8 @@ test('editing a pending draft keeps it pending, posts nothing, and keeps the ori
   }
 });
 
-test('approve after edit sends exactly the edited text once [AC:outbound-draft-edit-identity#AC-2]', async () => {
-  const gatewayDir = gw('ode-2-');
+test('approve after edit sends exactly the edited text once [AC:outbound-draft-edit-identity#AC-2]', async (t) => {
+  const gatewayDir = gw(t, 'ode-2-');
   const net = stubFetch();
   try {
     const port = createUserDeliveryPort({ gatewayDir, channels: CHANNELS });
@@ -90,8 +86,8 @@ test('approve after edit sends exactly the edited text once [AC:outbound-draft-e
   }
 });
 
-test('approving a stale preview fails closed and sends nothing [AC:outbound-draft-edit-identity#AC-3]', async () => {
-  const gatewayDir = gw('ode-3-');
+test('approving a stale preview fails closed and sends nothing [AC:outbound-draft-edit-identity#AC-3]', async (t) => {
+  const gatewayDir = gw(t, 'ode-3-');
   const net = stubFetch();
   try {
     const port = createUserDeliveryPort({ gatewayDir, channels: CHANNELS });
@@ -116,8 +112,8 @@ test('approving a stale preview fails closed and sends nothing [AC:outbound-draf
   }
 });
 
-test('non-editable drafts and empty or oversized text are rejected [AC:outbound-draft-edit-identity#AC-4]', async () => {
-  const gatewayDir = gw('ode-4-');
+test('non-editable drafts and empty or oversized text are rejected [AC:outbound-draft-edit-identity#AC-4]', async (t) => {
+  const gatewayDir = gw(t, 'ode-4-');
   const net = stubFetch();
   try {
     const port = createUserDeliveryPort({ gatewayDir, channels: CHANNELS });
@@ -143,8 +139,8 @@ test('non-editable drafts and empty or oversized text are rejected [AC:outbound-
   }
 });
 
-test('identity bar describes who each channel sends as without secrets [AC:outbound-draft-edit-identity#AC-5]', async () => {
-  const gatewayDir = gw('ode-5-');
+test('identity bar describes who each channel sends as without secrets [AC:outbound-draft-edit-identity#AC-5]', async (t) => {
+  const gatewayDir = gw(t, 'ode-5-');
   const env = { RAW_AGENT_FEISHU_APP_ID: 'cli_a1b2c3d4e5f6', RAW_AGENT_FEISHU_APP_SECRET: 'sek', SLACK_BOT_TOKEN: 'xoxb-secret' };
   const mk = async (channelId, extra = {}) => appendOutboundDraft(gatewayDir, { channelId, text: 't', ...extra });
   const id = async (channelId, extra, e = env) => describeOutboundIdentity(await mk(channelId, extra), CHANNELS, e);

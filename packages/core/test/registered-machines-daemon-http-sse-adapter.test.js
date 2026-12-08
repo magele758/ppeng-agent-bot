@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, chmodSync } from 'node:fs';
+import { writeFileSync, readFileSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+
 import { SqliteStateStore } from '../dist/storage.js';
 import {
   createDesktopAgentHub,
@@ -11,6 +11,7 @@ import {
   createRegisteredMachinePort
 } from '../dist/registered-machines/index.js';
 import { FactoryService } from '../dist/factory/service.js';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
 function eventsSink() {
   const events = [];
@@ -26,7 +27,7 @@ function machine(id = 'desk') {
   return { machineId: id, label: 'Desk', kind: 'desktop', connected: true };
 }
 
-test('HTTP/SSE session attaches and completes shell/read/copy from replies [AC:registered-machine-desktop-agent#AC-4]', async () => {
+test('HTTP/SSE session attaches and completes shell/read/copy from replies [AC:registered-machine-desktop-agent#AC-4]', async (t) => {
   const hub = createDesktopAgentHub();
   const sink = eventsSink();
   let n = 0;
@@ -106,7 +107,7 @@ test('HTTP/SSE session attaches and completes shell/read/copy from replies [AC:r
   assert.equal(session.handleReply({ requestId: 'req-1', result: { ok: true, content: 'again' } }), false);
 });
 
-test('closing the HTTP/SSE session detaches and fails an in-flight op [AC:registered-machine-desktop-agent#AC-4]', async () => {
+test('closing the HTTP/SSE session detaches and fails an in-flight op [AC:registered-machine-desktop-agent#AC-4]', async (t) => {
   const hub = createDesktopAgentHub();
   const sink = eventsSink();
   const session = createDesktopAgentHttpSseSession({
@@ -136,7 +137,7 @@ test('closing the HTTP/SSE session detaches and fails an in-flight op [AC:regist
   assert.equal(sink.events.filter((e) => e.data.kind === 'shell').length, 1);
 });
 
-test('a new HTTP/SSE session replaces the previous attachment for the same machine [AC:registered-machine-desktop-agent#AC-4]', async () => {
+test('a new HTTP/SSE session replaces the previous attachment for the same machine [AC:registered-machine-desktop-agent#AC-4]', async (t) => {
   const hub = createDesktopAgentHub();
   const first = eventsSink();
   const second = eventsSink();
@@ -168,15 +169,17 @@ test('a new HTTP/SSE session replaces the previous attachment for the same machi
   assert.equal(hub.isAttached('desk'), false);
 });
 
-test('HTTP/SSE attach never calls ssh and never touches Factory settings [AC:registered-machine-desktop-agent#AC-4]', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'rm-sse-'));
+test('HTTP/SSE attach never calls ssh and never touches Factory settings [AC:registered-machine-desktop-agent#AC-4]', async (t) => {
+  let store;
+  t.after(() => { try { store?.db.close(); } catch { /* already closed */ } });
+  const dir = createTempDir(t, 'rm-sse-');
   const sshLog = join(dir, 'ssh.log');
   const sshBin = join(dir, 'ssh');
   writeFileSync(sshBin, `#!/bin/sh\nprintf 'SSH_CALLED\\n' >> "${sshLog}"\nexit 255\n`);
   chmodSync(sshBin, 0o755);
   writeFileSync(sshLog, '');
 
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+  store = new SqliteStateStore(join(dir, 'state.db'));
   const principal = { userId: 'owner' };
   const hub = createDesktopAgentHub();
   const backend = createCompositeRegisteredMachineBackend({ agentHub: hub, ssh: { sshBin } });

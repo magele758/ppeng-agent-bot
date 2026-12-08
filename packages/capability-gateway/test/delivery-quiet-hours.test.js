@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
-import { test, after } from 'node:test';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { test } from 'node:test';
 import { join } from 'node:path';
 import { createUserDeliveryPort } from '../dist/user-delivery-port.js';
 import {
@@ -12,9 +10,7 @@ import {
   readQuietHours,
   writeQuietHours
 } from '../dist/delivery-quiet-hours.js';
-import { cleanupGatewayTemps } from './gateway-harness.mjs';
-
-after(() => cleanupGatewayTemps());
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
 const channels = [{ id: 'out', type: 'http_post', url: 'http://im.test/hook', payloadMode: 'json_text' }];
 const policy = { enabled: true, startHour: 22, endHour: 8, timezone: 'UTC' };
@@ -34,15 +30,15 @@ async function withFetch(fn) {
   }
 }
 
-function makePort(quietHours, clock) {
-  const gatewayDir = join(mkdtempSync(join(tmpdir(), 'quiet-hours-')), 'gateway');
+function makePort(t, quietHours, clock) {
+  const gatewayDir = join(createTempDir(t, 'quiet-hours-'), 'gateway');
   return createUserDeliveryPort({ gatewayDir, channels, quietHours: () => quietHours, now: () => clock.now });
 }
 
-test('approve inside a window that wraps midnight defers instead of sending [AC:delivery-quiet-hours#AC-1]', async () => {
+test('approve inside a window that wraps midnight defers instead of sending [AC:delivery-quiet-hours#AC-1]', async (t) => {
   await withFetch(async (sent) => {
     const clock = { now: at('2026-10-29T23:30:00Z') };
-    const port = makePort(policy, clock);
+    const port = makePort(t, policy, clock);
     const draft = await port.draft({ channelId: 'out', text: 'late ping' });
     const held = await port.confirm({ id: draft.id, decision: 'approve' });
     assert.equal(held.status, 'deferred');
@@ -53,25 +49,25 @@ test('approve inside a window that wraps midnight defers instead of sending [AC:
   });
 });
 
-test('outside the window or when disabled, approve sends once [AC:delivery-quiet-hours#AC-2]', async () => {
+test('outside the window or when disabled, approve sends once [AC:delivery-quiet-hours#AC-2]', async (t) => {
   await withFetch(async (sent) => {
-    const day = makePort(policy, { now: at('2026-10-29T12:00:00Z') });
+    const day = makePort(t, policy, { now: at('2026-10-29T12:00:00Z') });
     const a = await day.draft({ channelId: 'out', text: 'daytime' });
     assert.equal((await day.confirm({ id: a.id, decision: 'approve' })).status, 'sent');
-    const off = makePort({ ...policy, enabled: false }, { now: at('2026-10-29T23:30:00Z') });
+    const off = makePort(t, { ...policy, enabled: false }, { now: at('2026-10-29T23:30:00Z') });
     const b = await off.draft({ channelId: 'out', text: 'disabled' });
     assert.equal((await off.confirm({ id: b.id, decision: 'approve' })).status, 'sent');
-    const none = makePort(undefined, { now: at('2026-10-29T23:30:00Z') });
+    const none = makePort(t, undefined, { now: at('2026-10-29T23:30:00Z') });
     const c = await none.draft({ channelId: 'out', text: 'unset' });
     assert.equal((await none.confirm({ id: c.id, decision: 'approve' })).status, 'sent');
     assert.equal(sent.length, 3);
   });
 });
 
-test('flush is a no-op in the window, then releases deferred drafts in order exactly once [AC:delivery-quiet-hours#AC-3]', async () => {
+test('flush is a no-op in the window, then releases deferred drafts in order exactly once [AC:delivery-quiet-hours#AC-3]', async (t) => {
   await withFetch(async (sent) => {
     const clock = { now: at('2026-10-29T23:30:00Z') };
-    const port = makePort(policy, clock);
+    const port = makePort(t, policy, clock);
     const first = await port.draft({ channelId: 'out', text: 'one' });
     const second = await port.draft({ channelId: 'out', text: 'two' });
     await port.confirm({ id: first.id, decision: 'approve' });
@@ -90,7 +86,7 @@ test('flush is a no-op in the window, then releases deferred drafts in order exa
   });
 });
 
-test('a failing deferred send does not block the rest and stays retryable [AC:delivery-quiet-hours#AC-3]', async () => {
+test('a failing deferred send does not block the rest and stays retryable [AC:delivery-quiet-hours#AC-3]', async (t) => {
   const original = globalThis.fetch;
   let calls = 0;
   globalThis.fetch = async () => {
@@ -99,7 +95,7 @@ test('a failing deferred send does not block the rest and stays retryable [AC:de
   };
   try {
     const clock = { now: at('2026-10-29T23:30:00Z') };
-    const port = makePort(policy, clock);
+    const port = makePort(t, policy, clock);
     const bad = await port.draft({ channelId: 'out', text: 'bad' });
     const good = await port.draft({ channelId: 'out', text: 'good' });
     await port.confirm({ id: bad.id, decision: 'approve' });
@@ -114,10 +110,10 @@ test('a failing deferred send does not block the rest and stays retryable [AC:de
   }
 });
 
-test('reject of a deferred draft is final and never sends [AC:delivery-quiet-hours#AC-4]', async () => {
+test('reject of a deferred draft is final and never sends [AC:delivery-quiet-hours#AC-4]', async (t) => {
   await withFetch(async (sent) => {
     const clock = { now: at('2026-10-29T23:30:00Z') };
-    const port = makePort(policy, clock);
+    const port = makePort(t, policy, clock);
     const draft = await port.draft({ channelId: 'out', text: 'cancel me' });
     await port.confirm({ id: draft.id, decision: 'approve' });
     assert.equal((await port.confirm({ id: draft.id, decision: 'reject' })).status, 'rejected');

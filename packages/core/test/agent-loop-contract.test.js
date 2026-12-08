@@ -4,9 +4,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { createAgentLoop } from '../dist/loop.js';
 import { RawAgentRuntime } from '../dist/runtime.js';
 
@@ -31,18 +29,21 @@ class ScriptedAdapter {
   }
 }
 
-function runtimeWithAdapter(adapter) {
-  const repoRoot = mkdtempSync(join(tmpdir(), 'raw-agent-repo-'));
-  const stateDir = mkdtempSync(join(tmpdir(), 'raw-agent-state-'));
-  return new RawAgentRuntime({ repoRoot, stateDir, modelAdapter: adapter });
+function runtimeWithAdapter(t, adapter) {
+  let runtime;
+  t.after(() => runtime.destroy());
+  const repoRoot = createTempDir(t, 'raw-agent-repo-');
+  const stateDir = createTempDir(t, 'raw-agent-state-');
+  runtime = new RawAgentRuntime({ repoRoot, stateDir, modelAdapter: adapter });
+  return runtime;
 }
 
-test('kernel-lock: async iterator yields turn_prepared then model_done then ended', async () => {
+test('kernel-lock: async iterator yields turn_prepared then model_done then ended', async (t) => {
   const adapter = new ScriptedAdapter(() => ({
     stopReason: 'end',
     assistantParts: [{ type: 'text', text: 'hi' }]
   }));
-  const runtime = runtimeWithAdapter(adapter);
+  const runtime = runtimeWithAdapter(t, adapter);
   const session = runtime.createChatSession({ title: 'iter', message: 'hello' });
   const loop = createAgentLoop(
     {
@@ -63,12 +64,12 @@ test('kernel-lock: async iterator yields turn_prepared then model_done then ende
   assert.deepEqual(types, ['turn_prepared', 'model_done', 'ended']);
 });
 
-test('kernel-lock: fold() is read-only and does not claim inbox', async () => {
+test('kernel-lock: fold() is read-only and does not claim inbox', async (t) => {
   const adapter = new ScriptedAdapter(() => ({
     stopReason: 'end',
     assistantParts: [{ type: 'text', text: 'ok' }]
   }));
-  const runtime = runtimeWithAdapter(adapter);
+  const runtime = runtimeWithAdapter(t, adapter);
   const session = runtime.createChatSession({ title: 'fold-ro', message: 'hello' });
   runtime.enqueueSteer(session.id, 'PENDING-STEER', { target: 'next-step', key: 'note' });
   const loop = runtime.createAgentLoop(session.id);
@@ -86,7 +87,7 @@ test('kernel-lock: fold() is read-only and does not claim inbox', async () => {
   assert.equal(after[0].text, 'PENDING-STEER');
 });
 
-test('kernel-lock: abort() stops an in-flight run (existing cancel semantics)', async () => {
+test('kernel-lock: abort() stops an in-flight run (existing cancel semantics)', async (t) => {
   let release;
   const gate = new Promise((resolve) => {
     release = resolve;
@@ -95,7 +96,7 @@ test('kernel-lock: abort() stops an in-flight run (existing cancel semantics)', 
     await gate;
     return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'late' }] };
   });
-  const runtime = runtimeWithAdapter(adapter);
+  const runtime = runtimeWithAdapter(t, adapter);
   const session = runtime.createChatSession({ title: 'abort', message: 'go' });
   const loop = runtime.createAgentLoop(session.id);
   const running = loop.run();
@@ -163,12 +164,12 @@ test('kernel-lock: steer() clears abort flag so the next step starts a turn', as
   await loop.abort();
 });
 
-test('kernel-lock: RawAgentRuntime.createAgentLoop.step matches createAgentLoop host', async () => {
+test('kernel-lock: RawAgentRuntime.createAgentLoop.step matches createAgentLoop host', async (t) => {
   const adapter = new ScriptedAdapter(() => ({
     stopReason: 'end',
     assistantParts: [{ type: 'text', text: 'ok' }]
   }));
-  const runtime = runtimeWithAdapter(adapter);
+  const runtime = runtimeWithAdapter(t, adapter);
   const session = runtime.createChatSession({ title: 'step-api', message: 'x' });
   const loop = runtime.createAgentLoop(session.id);
   const first = await loop.step();

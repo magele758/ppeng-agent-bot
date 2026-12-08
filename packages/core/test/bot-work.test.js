@@ -1,7 +1,6 @@
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import { RawAgentRuntime } from '../dist/runtime.js';
@@ -13,14 +12,14 @@ import { createBot, openBot } from '../dist/bots/bot-facade.js';
 import { cancelSession } from '../dist/runtime/session-control.js';
 import { resolveBotPrincipal, enqueueBotMessage, tickBotWork, dispatchBotTask, listBotTasks, ensureSuperBot, recoverBotWork, botWorkStatus, claimBotSession, releaseBotSession, cancelBotTask, updateBotWorkSettings, retryBotTask, botTaskPage, botQueueUsage, checkBotWorkCapacity } from '../dist/bots/bot-work.js';
 
-function setup() {
- const store = new SqliteStateStore(join(mkdtempSync(join(tmpdir(),'bot-work-')),'state.db'));
+function setup(t) {
+ const store = new SqliteStateStore(join(createTempDir(t, 'bot-work-'),'state.db')); t.after(() => { try { store.db.close(); } catch { /* already closed */ } });
  const runs=[];
  const host={store,runImageRetention:async()=>{},wakeAllAutonomousSessions(){},wakeAgentSessions(){},log:{warn(){},info(){},debug(){},error(){}},runSession:async(id)=>{runs.push(id);store.appendMessage(id,'assistant',[{type:'text',text:'completed result'}]);return store.getSession(id)}};
  return {store,host,runs};
 }
-test('a current unmet goal is not reported as a completed delegated task [AC:bot-product-p0#AC-2] [AC:bot-product-p0#AC-7]', async () => {
- const {store,host}=setup();const boss=createBot(host,{name:'Goal boss'}),worker=createBot(host,{name:'Goal worker'});const principal=resolveBotPrincipal(store);
+test('a current unmet goal is not reported as a completed delegated task [AC:bot-product-p0#AC-2] [AC:bot-product-p0#AC-7]', async (t) => {
+ const {store,host}=setup(t);const boss=createBot(host,{name:'Goal boss'}),worker=createBot(host,{name:'Goal worker'});const principal=resolveBotPrincipal(store);
  host.runSession=async id=>{
   store.appendMessage(id,'assistant',[{type:'text',text:'Partial work, missing the second source.'}]);
   const session=store.getSession(id);
@@ -33,16 +32,16 @@ test('a current unmet goal is not reported as a completed delegated task [AC:bot
  assert.match(task.failureReason,/Only one source collected/);
  assert.match(task.result,/Partial work/);
 });
-test('an old goal judgment cannot fail a fresh task [AC:bot-product-p0#AC-2]', async () => {
- const {store,host}=setup();const boss=createBot(host,{name:'Old goal boss'}),worker=createBot(host,{name:'Old goal worker'});const principal=resolveBotPrincipal(store);
+test('an old goal judgment cannot fail a fresh task [AC:bot-product-p0#AC-2]', async (t) => {
+ const {store,host}=setup(t);const boss=createBot(host,{name:'Old goal boss'}),worker=createBot(host,{name:'Old goal worker'});const principal=resolveBotPrincipal(store);
  const chat=openBot(host,worker.id,principal),session=store.getSession(chat.sessionId);
  store.updateSession(chat.sessionId,{metadata:{...session.metadata,goalCondition:'Old goal',goalLedger:[{met:false,reason:'Old failure',at:'2000-01-01T00:00:00Z',turn:1}]}});
  dispatchBotTask(host,{principal,requesterBotId:boss.id,targetBotId:worker.id,input:'New work'});
  await tickBotWork(host);
  assert.equal(listBotTasks(store,principal)[0].status,'completed');
 });
-test('busy recipient persists and later drains [AC:bot-reliable-messaging#AC-1]', async()=>{
- const {store,host,runs}=setup(); const a=createBot(host,{name:'A'}),b=createBot(host,{name:'B'});
+test('busy recipient persists and later drains [AC:bot-reliable-messaging#AC-1]', async (t) =>{
+ const {store,host,runs}=setup(t); const a=createBot(host,{name:'A'}),b=createBot(host,{name:'B'});
  const principal=resolveBotPrincipal(store); const target=openBot(host,b.id,principal);
  store.updateSession(target.sessionId,{status:'running'});
  const accepted=enqueueBotMessage(host,{principal,senderBotId:a.id,targetBotId:b.id,message:'work'});
@@ -50,26 +49,26 @@ test('busy recipient persists and later drains [AC:bot-reliable-messaging#AC-1]'
  store.updateSession(target.sessionId,{status:'idle'});await tickBotWork(host);
  assert.equal(runs.length,1);assert.ok(store.listMessages(target.sessionId).some(m=>JSON.stringify(m.parts).includes('work')));
 });
-test('delegate retry is one task with traceable result [AC:bot-reliable-messaging#AC-2]',async()=>{
- const {store,host}=setup();const a=createBot(host,{name:'A'}),b=createBot(host,{name:'B'});const principal=resolveBotPrincipal(store);
+test('delegate retry is one task with traceable result [AC:bot-reliable-messaging#AC-2]',async (t) =>{
+ const {store,host}=setup(t);const a=createBot(host,{name:'A'}),b=createBot(host,{name:'B'});const principal=resolveBotPrincipal(store);
  const input={principal,requesterBotId:a.id,targetBotId:b.id,input:'research',idempotencyKey:'req-1'};
  const one=dispatchBotTask(host,input),two=dispatchBotTask(host,input);assert.equal(one.id,two.id);
  await tickBotWork(host);assert.equal(listBotTasks(store,principal).length,1);assert.equal(listBotTasks(store,principal)[0].status,'completed');
 });
-test('principal persists and user chats never fallback [AC:bot-identity-continuity#AC-1] [AC:bot-identity-continuity#AC-2]',()=>{
- const {store,host}=setup();assert.deepEqual(resolveBotPrincipal(store),resolveBotPrincipal(store));const b=createBot(host,{name:'B'});
+test('principal persists and user chats never fallback [AC:bot-identity-continuity#AC-1] [AC:bot-identity-continuity#AC-2]',(t) =>{
+ const {store,host}=setup(t);assert.deepEqual(resolveBotPrincipal(store),resolveBotPrincipal(store));const b=createBot(host,{name:'B'});
  const x=openBot(host,b.id,{userId:'x',tenantId:'t'}),y=openBot(host,b.id,{userId:'y',tenantId:'t'});assert.notEqual(x.sessionId,y.sessionId);assert.equal(openBot(host,b.id,{userId:'x',tenantId:'t'}).sessionId,x.sessionId);
 });
-test('default Super is stable without overwriting settings [AC:default-super-bot#AC-1] [AC:default-super-bot#AC-2]',()=>{
- const {store,host}=setup();const principal=resolveBotPrincipal(store);const first=ensureSuperBot(host,principal);const second=ensureSuperBot(host,principal);assert.equal(first.bot.id,second.bot.id);assert.equal(first.sessionId,second.sessionId);
+test('default Super is stable without overwriting settings [AC:default-super-bot#AC-1] [AC:default-super-bot#AC-2]',(t) =>{
+ const {store,host}=setup(t);const principal=resolveBotPrincipal(store);const first=ensureSuperBot(host,principal);const second=ensureSuperBot(host,principal);assert.equal(first.bot.id,second.bot.id);assert.equal(first.sessionId,second.sessionId);
 });
-test('Super sees own bots and task status; hidden target can receive [AC:default-super-bot#AC-3] [AC:default-super-bot#AC-4]',()=>{
- const {store,host}=setup();const principal=resolveBotPrincipal(store);const boss=ensureSuperBot(host,principal);const b=createBot(host,{name:'Hidden'});store.updateBot(b.id,{hidden:true});
+test('Super sees own bots and task status; hidden target can receive [AC:default-super-bot#AC-3] [AC:default-super-bot#AC-4]',(t) =>{
+ const {store,host}=setup(t);const principal=resolveBotPrincipal(store);const boss=ensureSuperBot(host,principal);const b=createBot(host,{name:'Hidden'});store.updateBot(b.id,{hidden:true});
  const accepted=enqueueBotMessage(host,{principal,senderBotId:boss.bot.id,targetBotId:b.id,message:'hello',wake:false});assert.equal(accepted.accepted,true);
  assert.ok(botWorkStatus(host,principal).some(s=>s.bot.id===b.id));
 });
-test('concurrent delegation and replies remain associated during busy Super [AC:default-super-bot#AC-5] [AC:default-super-bot#AC-6] [AC:default-super-bot#AC-7] [AC:default-super-bot#AC-8]',async()=>{
- const {store,host}=setup();const principal=resolveBotPrincipal(store);const boss=ensureSuperBot(host,principal);const b=createBot(host,{name:'B'}),c=createBot(host,{name:'C'});
+test('concurrent delegation and replies remain associated during busy Super [AC:default-super-bot#AC-5] [AC:default-super-bot#AC-6] [AC:default-super-bot#AC-7] [AC:default-super-bot#AC-8]',async (t) =>{
+ const {store,host}=setup(t);const principal=resolveBotPrincipal(store);const boss=ensureSuperBot(host,principal);const b=createBot(host,{name:'B'}),c=createBot(host,{name:'C'});
  store.updateSession(boss.sessionId,{status:'running'});
  const bc=openBot(host,b.id,principal);store.updateSession(bc.sessionId,{status:'waiting_approval'});
  const first=dispatchBotTask(host,{principal,requesterBotId:boss.bot.id,targetBotId:b.id,input:'one'}),second=dispatchBotTask(host,{principal,requesterBotId:boss.bot.id,targetBotId:c.id,input:'two'});
@@ -77,52 +76,52 @@ test('concurrent delegation and replies remain associated during busy Super [AC:
  const pending=store.db.prepare("SELECT * FROM bot_work_messages WHERE target_bot=? AND status='pending'").all(boss.bot.id);assert.equal(pending.length,1);assert.ok(pending[0].reply_to);assert.match(pending[0].body,new RegExp(second.id));
  store.updateSession(bc.sessionId,{status:'idle'});await tickBotWork(host);assert.equal(listBotTasks(store,principal).filter(t=>t.status==='completed').length,2);
 });
-test('restart fences unconfirmed attempts and retains known results [AC:bot-reliable-messaging#AC-3] [AC:default-super-bot#AC-9]',async()=>{
- const {store,host}=setup();const principal=resolveBotPrincipal(store);const boss=ensureSuperBot(host,principal);const b=createBot(host,{name:'B'});
+test('restart fences unconfirmed attempts and retains known results [AC:bot-reliable-messaging#AC-3] [AC:default-super-bot#AC-9]',async (t) =>{
+ const {store,host}=setup(t);const principal=resolveBotPrincipal(store);const boss=ensureSuperBot(host,principal);const b=createBot(host,{name:'B'});
  host.runSession=()=>new Promise(()=>{});
  const task=dispatchBotTask(host,{principal,requesterBotId:boss.bot.id,targetBotId:b.id,input:'write'});await tickBotWork(host);
  assert.equal(listBotTasks(store,principal)[0].status,'running');recoverBotWork(store);assert.equal(listBotTasks(store,principal)[0].status,'unknown');assert.match(listBotTasks(store,principal)[0].failureReason,/verify/);
  const fence=claimBotSession(store,'isolated','one',-1);const next=claimBotSession(store,'isolated','two');assert.ok(next>fence);assert.equal(releaseBotSession(store,'isolated','one',fence),false);assert.equal(releaseBotSession(store,'isolated','two',next),true);
 });
-test('delegate preserves own permissions and never approves [AC:default-super-bot#AC-10]',async()=>{
- const {store,host}=setup();const principal=resolveBotPrincipal(store);const boss=ensureSuperBot(host,principal);const b=createBot(host,{name:'B'});const chat=openBot(host,b.id,principal);store.updateSession(chat.sessionId,{metadata:{...store.getSession(chat.sessionId).metadata,permissionMode:'ask'}});
+test('delegate preserves own permissions and never approves [AC:default-super-bot#AC-10]',async (t) =>{
+ const {store,host}=setup(t);const principal=resolveBotPrincipal(store);const boss=ensureSuperBot(host,principal);const b=createBot(host,{name:'B'});const chat=openBot(host,b.id,principal);store.updateSession(chat.sessionId,{metadata:{...store.getSession(chat.sessionId).metadata,permissionMode:'ask'}});
  host.runSession=async id=>store.updateSession(id,{status:'waiting_approval'});
  const task=dispatchBotTask(host,{principal,requesterBotId:boss.bot.id,targetBotId:b.id,input:'protected write'});await tickBotWork(host);
  assert.equal(listBotTasks(store,principal)[0].status,'waiting_approval');assert.equal(store.getSession(chat.sessionId).metadata.permissionMode,'ask');assert.equal(store.listApprovals().length,0);
 });
-test('cross tenant and private Bot cannot be read or messaged',()=>{
- const {store,host}=setup();const a=createBot(host,{name:'A'}),b=createBot(host,{name:'B'});store.updateSession(b.canonicalSessionId,{metadata:{...store.getSession(b.canonicalSessionId).metadata,userId:'other',tenantId:'other'}});
+test('cross tenant and private Bot cannot be read or messaged',(t) =>{
+ const {store,host}=setup(t);const a=createBot(host,{name:'A'}),b=createBot(host,{name:'B'});store.updateSession(b.canonicalSessionId,{metadata:{...store.getSession(b.canonicalSessionId).metadata,userId:'other',tenantId:'other'}});
  const principal={userId:'me',tenantId:'mine'};assert.throws(()=>enqueueBotMessage(host,{principal,senderBotId:a.id,targetBotId:b.id,message:'hello'}),/another principal/);assert.ok(!botWorkStatus(host,principal).some(s=>s.bot.id===b.id));
 });
-test('cancel queued work avoids execution and idempotency conflict is rejected',async()=>{
- const {store,host,runs}=setup();const principal=resolveBotPrincipal(store);const a=createBot(host,{name:'A'}),b=createBot(host,{name:'B'});const task=dispatchBotTask(host,{principal,requesterBotId:a.id,targetBotId:b.id,input:'one',idempotencyKey:'key'});
+test('cancel queued work avoids execution and idempotency conflict is rejected',async (t) =>{
+ const {store,host,runs}=setup(t);const principal=resolveBotPrincipal(store);const a=createBot(host,{name:'A'}),b=createBot(host,{name:'B'});const task=dispatchBotTask(host,{principal,requesterBotId:a.id,targetBotId:b.id,input:'one',idempotencyKey:'key'});
  assert.throws(()=>dispatchBotTask(host,{principal,requesterBotId:a.id,targetBotId:b.id,input:'different',idempotencyKey:'key'}),/Idempotency/);
  cancelBotTask(host,principal,task.id);await tickBotWork(host);assert.equal(runs.length,0);assert.equal(listBotTasks(store,principal)[0].status,'cancelled');
 });
 
-test('queue backpressure never evicts accepted work; built-in Super can initialize full roster',()=>{
- const {store,host}=setup();const principal=resolveBotPrincipal(store);const a=createBot(host,{name:'A'}),b=createBot(host,{name:'B'});const session=openBot(host,b.id,principal);store.updateSession(session.sessionId,{status:'running'});updateBotWorkSettings(store,{perBot:1,perPrincipal:2});
+test('queue backpressure never evicts accepted work; built-in Super can initialize full roster',(t) =>{
+ const {store,host}=setup(t);const principal=resolveBotPrincipal(store);const a=createBot(host,{name:'A'}),b=createBot(host,{name:'B'});const session=openBot(host,b.id,principal);store.updateSession(session.sessionId,{status:'running'});updateBotWorkSettings(store,{perBot:1,perPrincipal:2});
  const accepted=enqueueBotMessage(host,{principal,senderBotId:a.id,targetBotId:b.id,message:'first',idempotencyKey:'first'});assert.throws(()=>enqueueBotMessage(host,{principal,senderBotId:a.id,targetBotId:b.id,message:'second'}),/QUEUE_FULL/);assert.equal(enqueueBotMessage(host,{principal,senderBotId:a.id,targetBotId:b.id,message:'first',idempotencyKey:'first'}).messageId,accepted.messageId);
  for(let i=2;i<50;i++)createBot(host,{name:`Bot ${i}`});assert.ok(ensureSuperBot(host,principal).bot);assert.equal(store.listBots().length,51);assert.throws(()=>createBot(host,{name:'extra'}),/cap reached/);
 });
-test('database reopen preserves results and installation principal [AC:default-super-bot#AC-9] [AC:bot-identity-continuity#AC-2]',async()=>{
- const {store,host}=setup();const principal=resolveBotPrincipal(store);const boss=ensureSuperBot(host,principal);const worker=createBot(host,{name:'Worker'});const task=dispatchBotTask(host,{principal,requesterBotId:boss.bot.id,targetBotId:worker.id,input:'persist result'});await tickBotWork(host);assert.equal(listBotTasks(store,principal)[0].status,'completed');
- await new Promise(resolve=>setImmediate(resolve));const path=store.dbPath;store.db.close();const reopened=new SqliteStateStore(path);recoverBotWork(reopened);assert.deepEqual(resolveBotPrincipal(reopened),principal);assert.equal(listBotTasks(reopened,principal).find(t=>t.id===task.id).result,'completed result');reopened.db.close();
+test('database reopen preserves results and installation principal [AC:default-super-bot#AC-9] [AC:bot-identity-continuity#AC-2]',async (t) =>{
+ const {store,host}=setup(t);const principal=resolveBotPrincipal(store);const boss=ensureSuperBot(host,principal);const worker=createBot(host,{name:'Worker'});const task=dispatchBotTask(host,{principal,requesterBotId:boss.bot.id,targetBotId:worker.id,input:'persist result'});await tickBotWork(host);assert.equal(listBotTasks(store,principal)[0].status,'completed');
+ await new Promise(resolve=>setImmediate(resolve));const path=store.dbPath;store.db.close();const reopened=new SqliteStateStore(path); t.after(() => { try { reopened.db.close(); } catch { /* already closed */ } });recoverBotWork(reopened);assert.deepEqual(resolveBotPrincipal(reopened),principal);assert.equal(listBotTasks(reopened,principal).find(t=>t.id===task.id).result,'completed result');reopened.db.close();
 });
-test('unknown work requires explicit effect verification to retry; missing output is failed',async()=>{
- const {store,host}=setup();const principal=resolveBotPrincipal(store);const a=createBot(host,{name:'A'}),b=createBot(host,{name:'B'});host.runSession=async()=>{};const task=dispatchBotTask(host,{principal,requesterBotId:a.id,targetBotId:b.id,input:'work'});await tickBotWork(host);await new Promise(resolve=>setImmediate(resolve));assert.equal(listBotTasks(store,principal)[0].status,'failed');
+test('unknown work requires explicit effect verification to retry; missing output is failed',async (t) =>{
+ const {store,host}=setup(t);const principal=resolveBotPrincipal(store);const a=createBot(host,{name:'A'}),b=createBot(host,{name:'B'});host.runSession=async()=>{};const task=dispatchBotTask(host,{principal,requesterBotId:a.id,targetBotId:b.id,input:'work'});await tickBotWork(host);await new Promise(resolve=>setImmediate(resolve));assert.equal(listBotTasks(store,principal)[0].status,'failed');
  store.db.prepare("UPDATE bot_work_tasks SET status='unknown' WHERE id=?").run(task.id);assert.throws(()=>retryBotTask(host,principal,task.id),/Confirm/);assert.equal(retryBotTask(host,principal,task.id,true).status,'queued');
 });
-test('restart closes unconfirmed tool wave and drains new input in same canonical [AC:bot-reliable-messaging#AC-3]',async()=>{
- const {store,host}=setup();const principal=resolveBotPrincipal(store);const a=createBot(host,{name:'A'}),b=createBot(host,{name:'B'});host.runSession=id=>{store.updateSession(id,{status:'running'});store.appendMessage(id,'assistant',[{type:'tool_call',toolCallId:'unfinished',name:'bash',input:{command:'external-write'}}]);return new Promise(()=>{});};
+test('restart closes unconfirmed tool wave and drains new input in same canonical [AC:bot-reliable-messaging#AC-3]',async (t) =>{
+ const {store,host}=setup(t);const principal=resolveBotPrincipal(store);const a=createBot(host,{name:'A'}),b=createBot(host,{name:'B'});host.runSession=id=>{store.updateSession(id,{status:'running'});store.appendMessage(id,'assistant',[{type:'tool_call',toolCallId:'unfinished',name:'bash',input:{command:'external-write'}}]);return new Promise(()=>{});};
  const task=dispatchBotTask(host,{principal,requesterBotId:a.id,targetBotId:b.id,input:'uncertain write'});await tickBotWork(host);const canonical=openBot(host,b.id,principal).sessionId;
  enqueueBotMessage(host,{principal,senderBotId:a.id,targetBotId:b.id,message:'new safe read'});
- const reopened=new SqliteStateStore(store.dbPath);recoverBotWork(reopened);assert.equal(reopened.getSession(canonical).status,'idle');assert.equal(reopened.getBot(b.id).canonicalSessionId,canonical);assert.ok(!reopened.foldMessages(canonical).some(m=>m.parts.some(p=>p.type==='tool_call')));assert.ok(reopened.listMessages(canonical).some(m=>m.parts.some(p=>p.type==='tool_call'&&p.toolCallId==='unfinished')));
+ const reopened=new SqliteStateStore(store.dbPath); t.after(() => { try { reopened.db.close(); } catch { /* already closed */ } });recoverBotWork(reopened);assert.equal(reopened.getSession(canonical).status,'idle');assert.equal(reopened.getBot(b.id).canonicalSessionId,canonical);assert.ok(!reopened.foldMessages(canonical).some(m=>m.parts.some(p=>p.type==='tool_call')));assert.ok(reopened.listMessages(canonical).some(m=>m.parts.some(p=>p.type==='tool_call'&&p.toolCallId==='unfinished')));
  const recoveryHost={...host,store:reopened,runSession:async id=>{const folded=reopened.foldMessages(id);assert.ok(!folded.some(m=>m.parts.some(p=>p.type==='tool_call')));reopened.appendMessage(id,'assistant',[{type:'text',text:'safe read complete'}]);}};
  await tickBotWork(recoveryHost);assert.equal(listBotTasks(reopened,principal).find(t=>t.id===task.id).status,'unknown');assert.ok(reopened.foldMessages(canonical).some(m=>JSON.stringify(m.parts).includes('new safe read')));
 });
-test('cancelling work parked on approval shows cancelled [AC:pr152-approval-followups#AC-3]', async () => {
-  const {store, host} = setup();
+test('cancelling work parked on approval shows cancelled [AC:pr152-approval-followups#AC-3]', async (t) => {
+  const {store, host} = setup(t);
   const principal = resolveBotPrincipal(store);
   const a = createBot(host, {name: 'A'});
   const b = createBot(host, {name: 'B'});
@@ -164,21 +163,22 @@ test('cancelling work parked on approval shows cancelled [AC:pr152-approval-foll
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(listBotTasks(store, principal).find((item) => item.id === task.id).status, 'cancelled');
 });
-test('aborted task with partial output never reports completed',async()=>{
- const {store,host}=setup();const principal=resolveBotPrincipal(store),a=createBot(host,{name:'A'}),b=createBot(host,{name:'B'});
+test('aborted task with partial output never reports completed',async (t) =>{
+ const {store,host}=setup(t);const principal=resolveBotPrincipal(store),a=createBot(host,{name:'A'}),b=createBot(host,{name:'B'});
  host.runSession=async id=>{store.appendMessage(id,'assistant',[{type:'text',text:'partial progress'}]);store.updateSession(id,{status:'idle',metadata:{...store.getSession(id).metadata,outcome:{kind:'aborted',reason:'user_abort'}}});};
  dispatchBotTask(host,{principal,requesterBotId:a.id,targetBotId:b.id,input:'do work'});await tickBotWork(host);
  assert.equal(listBotTasks(store,principal)[0].status,'cancelled');assert.match(listBotTasks(store,principal)[0].failureReason,/user_abort/);
 });
-test('unconfirmed external effect overrides confident assistant completion',async()=>{
- const {store,host}=setup();const principal=resolveBotPrincipal(store),a=createBot(host,{name:'A'}),b=createBot(host,{name:'B'});
+test('unconfirmed external effect overrides confident assistant completion',async (t) =>{
+ const {store,host}=setup(t);const principal=resolveBotPrincipal(store),a=createBot(host,{name:'A'}),b=createBot(host,{name:'B'});
  const checked=[];host.hasUnconfirmedEffects=(sessionId,startedAt)=>{checked.push({sessionId,startedAt});return true;};
  dispatchBotTask(host,{principal,requesterBotId:a.id,targetBotId:b.id,input:'external write'});await tickBotWork(host);
  const task=listBotTasks(store,principal)[0];assert.equal(task.status,'unknown');assert.match(task.failureReason,/External write/);assert.match(task.result,/completed result/);assert.ok(Number.isFinite(Date.parse(checked[0].startedAt)));
 });
-test('real approval decision resumes before scheduler marks delegated terminal',async()=>{
+test('real approval decision resumes before scheduler marks delegated terminal',async (t) =>{
  let effects=0;
- const rt=new RawAgentRuntime({repoRoot:mkdtempSync(join(tmpdir(),'approval-work-repo-')),stateDir:mkdtempSync(join(tmpdir(),'approval-work-state-')),extraTools:[{name:'guarded_effect',description:'Controlled approval effect',inputSchema:{type:'object',properties:{}},approvalMode:'always',sideEffectLevel:'workspace',async execute(){effects++;return {ok:true,content:'effect confirmed'};}}],modelAdapter:{name:'approval-work',async summarizeMessages(){return '';},async runTurn(input){if(input.messages.some(m=>m.parts.some(p=>p.type==='tool_result'&&p.name==='guarded_effect'&&p.ok)))return {stopReason:'end',assistantParts:[{type:'text',text:'approved work completed'}]};return {stopReason:'tool_use',assistantParts:[{type:'tool_call',name:'guarded_effect',toolCallId:'controlled-call',input:{}}]};}}});
+ const rt=new RawAgentRuntime({repoRoot:createTempDir(t, 'approval-work-repo-'),stateDir:createTempDir(t, 'approval-work-state-'),extraTools:[{name:'guarded_effect',description:'Controlled approval effect',inputSchema:{type:'object',properties:{}},approvalMode:'always',sideEffectLevel:'workspace',async execute(){effects++;return {ok:true,content:'effect confirmed'};}}],modelAdapter:{name:'approval-work',async summarizeMessages(){return '';},async runTurn(input){if(input.messages.some(m=>m.parts.some(p=>p.type==='tool_result'&&p.name==='guarded_effect'&&p.ok)))return {stopReason:'end',assistantParts:[{type:'text',text:'approved work completed'}]};return {stopReason:'tool_use',assistantParts:[{type:'tool_call',name:'guarded_effect',toolCallId:'controlled-call',input:{}}]};}}});
+  t.after(() => rt.destroy());
  rt.store.setDaemonControl('tool_exposure_settings',{mode:'full',pinnedGroups:{}});
  try{
  const principal=resolveBotPrincipal(rt.store),boss=ensureSuperBot({store:rt.store,runSession:id=>rt.runSession(id),log:{warn(){}}},principal),worker=rt.createBot({name:'Approval Worker'});
@@ -197,36 +197,36 @@ test('real approval decision resumes before scheduler marks delegated terminal',
  for(let i=0;i<100;i++){await rt.runScheduler();const current=listBotTasks(rt.store,principal).find(t=>t.id===task.id);if(current.status==='completed'){assert.equal(effects,1);return;}assert.notEqual(current.status,'failed');await new Promise(r=>setTimeout(r,10));}assert.fail('Approved task did not finish');
  }finally{await rt.destroy();}
 });
-test('unattended delegated approval expires once and never resumes rejected work',async()=>{
- const {store,host}=setup();const principal=resolveBotPrincipal(store),a=createBot(host,{name:'A'}),b=createBot(host,{name:'B'});let runs=0;
+test('unattended delegated approval expires once and never resumes rejected work',async (t) =>{
+ const {store,host}=setup(t);const principal=resolveBotPrincipal(store),a=createBot(host,{name:'A'}),b=createBot(host,{name:'B'});let runs=0;
  host.runSession=async id=>{if(id!==b.canonicalSessionId){store.appendMessage(id,'assistant',[{type:'text',text:'Failure report received'}]);return;}runs++;store.createApproval({sessionId:id,toolName:'write_file',args:{path:'marker'},reason:'guarded'});store.updateSession(id,{status:'waiting_approval',metadata:{...store.getSession(id).metadata,outcome:{kind:'waiting_approval',reason:'waiting_approval'}}});};
  dispatchBotTask(host,{principal,requesterBotId:a.id,targetBotId:b.id,input:'unattended write'});await tickBotWork(host);await new Promise(r=>setImmediate(r));const approval=store.listApprovals()[0];assert.ok(approval.expiresAt);assert.equal(store.getSession(approval.sessionId).metadata.approvalWake.kind,'unattended');
  assert.equal(expireDueUnattendedApprovals(store,Date.parse(approval.expiresAt)+1).length,1);assert.equal(expireDueUnattendedApprovals(store,Date.parse(approval.expiresAt)+2).length,0);await tickBotWork(host);assert.equal(runs,1);assert.equal(listBotTasks(store,principal)[0].status,'failed');assert.match(listBotTasks(store,principal)[0].failureReason,/denied or expired/);
 });
-test('old unresolved work remains visible beyond terminal history and history pages do not overlap',()=>{
- const {store,host}=setup();const principal=resolveBotPrincipal(store),a=createBot(host,{name:'A'}),b=createBot(host,{name:'B'});const old=dispatchBotTask(host,{principal,requesterBotId:a.id,targetBotId:b.id,input:'old uncertain work'});store.db.prepare("UPDATE bot_work_tasks SET status='unknown' WHERE id=?").run(old.id);
+test('old unresolved work remains visible beyond terminal history and history pages do not overlap',(t) =>{
+ const {store,host}=setup(t);const principal=resolveBotPrincipal(store),a=createBot(host,{name:'A'}),b=createBot(host,{name:'B'});const old=dispatchBotTask(host,{principal,requesterBotId:a.id,targetBotId:b.id,input:'old uncertain work'});store.db.prepare("UPDATE bot_work_tasks SET status='unknown' WHERE id=?").run(old.id);
  const insert=store.db.prepare("INSERT INTO bot_work_tasks(id,principal,requester_bot,target_bot,input,status,created_at,updated_at) SELECT ?,principal,requester_bot,target_bot,'new completed work','completed',created_at,updated_at FROM bot_work_tasks WHERE id=?");for(let i=0;i<501;i++)insert.run(`new-${i}`,old.id);
  assert.ok(listBotTasks(store,principal).some(task=>task.id===old.id));const status=botWorkStatus(host,principal).find(item=>item.bot.id===b.id);assert.equal(status.taskCounts.unknown,1);assert.equal(status.taskCounts.completed,501);
  const first=botTaskPage(store,principal,{limit:20});assert.equal(first.activeTasks[0].id,old.id);assert.equal(first.historyTasks.length,20);assert.equal(first.hasMore,true);
  const second=botTaskPage(store,principal,{limit:20,cursor:first.nextCursor});assert.ok(second.historyTasks.every(task=>!first.historyTasks.some(prior=>prior.id===task.id)));assert.equal(second.activeTasks[0].id,old.id);assert.equal(second.counts.completed,501);
 });
-test('max turns with partial output is failed rather than completed',async()=>{
- const {store,host}=setup();const principal=resolveBotPrincipal(store),a=createBot(host,{name:'A'}),b=createBot(host,{name:'B'});host.runSession=async id=>{store.appendMessage(id,'assistant',[{type:'text',text:'partial progress'}]);store.updateSession(id,{status:'idle',metadata:{...store.getSession(id).metadata,outcome:{kind:'idle',reason:'max_turns'}}});};
+test('max turns with partial output is failed rather than completed',async (t) =>{
+ const {store,host}=setup(t);const principal=resolveBotPrincipal(store),a=createBot(host,{name:'A'}),b=createBot(host,{name:'B'});host.runSession=async id=>{store.appendMessage(id,'assistant',[{type:'text',text:'partial progress'}]);store.updateSession(id,{status:'idle',metadata:{...store.getSession(id).metadata,outcome:{kind:'idle',reason:'max_turns'}}});};
  dispatchBotTask(host,{principal,requesterBotId:a.id,targetBotId:b.id,input:'long work'});await tickBotWork(host);assert.equal(listBotTasks(store,principal)[0].status,'failed');assert.match(listBotTasks(store,principal)[0].failureReason,/max_turns/);
 });
-test('accepted pending work repairs a missing canonical without changing principal',async()=>{
- const {store,host}=setup();const principal=resolveBotPrincipal(store),a=createBot(host,{name:'A'}),b=createBot(host,{name:'B'});const context=openBot(host,b.id,principal);store.updateSession(context.sessionId,{status:'running'});
+test('accepted pending work repairs a missing canonical without changing principal',async (t) =>{
+ const {store,host}=setup(t);const principal=resolveBotPrincipal(store),a=createBot(host,{name:'A'}),b=createBot(host,{name:'B'});const context=openBot(host,b.id,principal);store.updateSession(context.sessionId,{status:'running'});
  const accepted=enqueueBotMessage(host,{principal,senderBotId:a.id,targetBotId:b.id,message:'accepted before deletion'});assert.equal(accepted.queued,true);store.deleteSession(context.sessionId);await tickBotWork(host);
  const repaired=store.getBot(b.id).canonicalSessionId;assert.notEqual(repaired,context.sessionId);assert.equal(store.getSession(repaired).metadata.userId,principal.userId);const row=store.db.prepare('SELECT * FROM bot_work_messages WHERE id=?').get(accepted.messageId);assert.equal(row.session_id,repaired);assert.equal(row.status,'processed');assert.ok(store.foldMessages(repaired).some(m=>JSON.stringify(m.parts).includes('accepted before deletion')));
 });
-test('Routine pending work shares Bot admission capacity and returns retryable 429',()=>{
- const {store,host}=setup();const principal=resolveBotPrincipal(store),a=createBot(host,{name:'A'}),b=createBot(host,{name:'B'});updateBotWorkSettings(store,{perBot:1,perPrincipal:1});
+test('Routine pending work shares Bot admission capacity and returns retryable 429',(t) =>{
+ const {store,host}=setup(t);const principal=resolveBotPrincipal(store),a=createBot(host,{name:'A'}),b=createBot(host,{name:'B'});updateBotWorkSettings(store,{perBot:1,perPrincipal:1});
  const routines=new RoutineRunStore(store);const time=new Date().toISOString();routines.enqueue({id:'routine',sessionId:b.canonicalSessionId,agentId:b.id,name:'queued routine',prompt:'work',scheduleKind:'once_at',scheduleValue:time,createdAt:time,updatedAt:time,enabled:false,metadata:{principal,botId:b.id}},time);
  assert.throws(()=>enqueueBotMessage(host,{principal,senderBotId:a.id,targetBotId:b.id,message:'new work'}),error=>error.statusCode===429&&error.retryable===true&&error.usage.total===1);
  assert.equal(routines.list()[0].status,'queued');assert.equal(store.db.prepare('SELECT count(*) AS n FROM bot_work_messages').get().n,0);
 });
-test('default 1000 per Bot and 10000 per principal admission boundaries retain accepted receipts',()=>{
- const {store,host}=setup();const principal=resolveBotPrincipal(store),a=createBot(host,{name:'A'}),b=createBot(host,{name:'B'});store.updateSession(b.canonicalSessionId,{status:'running'});
+test('default 1000 per Bot and 10000 per principal admission boundaries retain accepted receipts',(t) =>{
+ const {store,host}=setup(t);const principal=resolveBotPrincipal(store),a=createBot(host,{name:'A'}),b=createBot(host,{name:'B'});store.updateSession(b.canonicalSessionId,{status:'running'});
  const first=enqueueBotMessage(host,{principal,senderBotId:a.id,targetBotId:b.id,message:'original accepted work',idempotencyKey:'original'});
  const insert=store.db.prepare("INSERT INTO bot_work_messages(id,principal,sender_bot,target_bot,session_id,body,status,created_at,updated_at) SELECT ?,principal,sender_bot,?,?,'accepted workload','pending',created_at,updated_at FROM bot_work_messages WHERE id=?");
  store.db.exec('BEGIN');for(let i=1;i<1000;i++)insert.run(`per-bot-${i}`,b.id,b.canonicalSessionId,first.messageId);store.db.exec('COMMIT');
@@ -236,16 +236,16 @@ test('default 1000 per Bot and 10000 per principal admission boundaries retain a
  assert.throws(()=>enqueueBotMessage(host,{principal,senderBotId:b.id,targetBotId:a.id,message:'over principal'}),error=>error.statusCode===429&&error.limits.perPrincipal===10000&&error.usage.total===10000);
  assert.equal(store.db.prepare('SELECT count(*) AS n FROM bot_work_messages').get().n,10000);assert.equal(store.db.prepare('SELECT status FROM bot_work_messages WHERE id=?').get(first.messageId).status,'pending');
 });
-test('deleted approval-waiting execution becomes unknown and never reruns',async()=>{
- const {store,host}=setup();const principal=resolveBotPrincipal(store),a=createBot(host,{name:'A'}),b=createBot(host,{name:'B'});let runs=0;
+test('deleted approval-waiting execution becomes unknown and never reruns',async (t) =>{
+ const {store,host}=setup(t);const principal=resolveBotPrincipal(store),a=createBot(host,{name:'A'}),b=createBot(host,{name:'B'});let runs=0;
  host.runSession=async id=>{runs++;store.createApproval({sessionId:id,toolName:'guarded',args:{},reason:'approval required'});store.updateSession(id,{status:'waiting_approval',metadata:{...store.getSession(id).metadata,outcome:{kind:'waiting_approval',reason:'waiting_approval'}}});};
  const task=dispatchBotTask(host,{principal,requesterBotId:a.id,targetBotId:b.id,input:'protected work'});await tickBotWork(host);await new Promise(r=>setImmediate(r));assert.equal(listBotTasks(store,principal).find(t=>t.id===task.id).status,'waiting_approval');
  store.deleteSession(b.canonicalSessionId);recoverBotWork(store);await tickBotWork(host);assert.equal(listBotTasks(store,principal).find(t=>t.id===task.id).status,'unknown');assert.match(listBotTasks(store,principal).find(t=>t.id===task.id).failureReason,/context missing/);assert.equal(runs,1);assert.equal(botWorkStatus(host,principal).find(item=>item.bot.id===b.id).taskCounts.unknown,1);
  assert.equal(store.db.prepare('SELECT status FROM bot_work_messages WHERE task_id=? AND kind=\'task\'').get(task.id).status,'failed');
 });
 
-test('team status projects only own canonical chats amid background context growth [AC:default-super-bot#AC-3]',()=>{
- const {store,host}=setup();const installation=resolveBotPrincipal(store);const bot=createBot(host,{name:'Status worker'});const principal={userId:'viewer',tenantId:'t'};
+test('team status projects only own canonical chats amid background context growth [AC:default-super-bot#AC-3]',(t) =>{
+ const {store,host}=setup(t);const installation=resolveBotPrincipal(store);const bot=createBot(host,{name:'Status worker'});const principal={userId:'viewer',tenantId:'t'};
  const mine=openBot(host,bot.id,principal),foreign=openBot(host,bot.id,{userId:'viewer',tenantId:'foreign'});
  store.updateSession(mine.sessionId,{status:'waiting_approval'});store.updateSession(foreign.sessionId,{status:'running'});
  const background=store.createSession({title:'Routine isolated context',mode:'chat',agentId:bot.id,background:true,metadata:{userId:principal.userId,tenantId:principal.tenantId}});
@@ -258,8 +258,8 @@ test('team status projects only own canonical chats amid background context grow
  store.db.close();
 });
 
-test('human continuations and steer inbox share Bot capacity without double counting',()=>{
- const {store,host}=setup();const principal=resolveBotPrincipal(store),a=createBot(host,{name:'Human sender'}),b=createBot(host,{name:'Human queue'});const sid=b.canonicalSessionId;
+test('human continuations and steer inbox share Bot capacity without double counting',(t) =>{
+ const {store,host}=setup(t);const principal=resolveBotPrincipal(store),a=createBot(host,{name:'Human sender'}),b=createBot(host,{name:'Human queue'});const sid=b.canonicalSessionId;
  const human=store.appendMessage(sid,'user',[{type:'text',text:'accepted human'}]);
  const key='session.humanContinuation:'+sid;store.setDaemonControl(key,{pending:[{id:human.id,seq:human.seq},{id:'steer-capacity',seq:0,kind:'steer'}]});
  store.db.prepare('INSERT INTO session_inbox(id,session_id,target,role,text,key,created_at,claimed_at) VALUES(?,?,?,?,?,?,?,NULL)').run('steer-capacity',sid,'turn','user','accepted steer','steer-receipt',new Date().toISOString());
@@ -274,8 +274,8 @@ test('human continuations and steer inbox share Bot capacity without double coun
  assert.equal(botQueueUsage(store,{userId:'other',tenantId:'foreign'}).byBot[b.id],1);
 });
 
-test('overflow summary does not double count its mapped accepted steer receipts [AC:bot-human-continuation#AC-3]',()=>{
- const {store,host}=setup();const principal=resolveBotPrincipal(store),bot=createBot(host,{name:'Overflow capacity'}),sessionId=bot.canonicalSessionId;
+test('overflow summary does not double count its mapped accepted steer receipts [AC:bot-human-continuation#AC-3]',(t) =>{
+ const {store,host}=setup(t);const principal=resolveBotPrincipal(store),bot=createBot(host,{name:'Overflow capacity'}),sessionId=bot.canonicalSessionId;
  store.setDaemonControl('loop_settings',{inboxOverflowCap:2});
  for(const text of ['old a','old b','new c']){const item=store.enqueueSteer(sessionId,text,{target:'next-step'});requestSteerContinuation(store,sessionId,item);}
  const ledger=store.getDaemonControl('session.humanContinuation:'+sessionId);assert.equal(ledger.pending.length,3);assert.equal(ledger.pending.filter(request=>request.summaryId).length,2);
@@ -284,8 +284,8 @@ test('overflow summary does not double count its mapped accepted steer receipts 
  store.setDaemonControl('session.humanContinuation:'+sessionId,{pending:[]});assert.equal(botQueueUsage(store,principal).byBot[bot.id],2,'legacy unclaimed summary without mapped receipts still occupies capacity');
 });
 
-test('task deadline continues to expire while waiting for approval',async()=>{
- const {store,host}=setup();const principal=resolveBotPrincipal(store),sender=createBot(host,{name:'Deadline sender'}),worker=createBot(host,{name:'Deadline worker'});let workerRuns=0,effects=0,approval;
+test('task deadline continues to expire while waiting for approval',async (t) =>{
+ const {store,host}=setup(t);const principal=resolveBotPrincipal(store),sender=createBot(host,{name:'Deadline sender'}),worker=createBot(host,{name:'Deadline worker'});let workerRuns=0,effects=0,approval;
  host.runSession=async id=>{if(id!==worker.canonicalSessionId){store.appendMessage(id,'assistant',[{type:'text',text:'noted result'}]);return store.getSession(id);}workerRuns++;
   if(workerRuns===1){approval=store.createApproval({sessionId:id,toolName:'deadline_effect',reason:'permission',args:{}});store.updateSession(id,{status:'waiting_approval',metadata:{...store.getSession(id).metadata,outcome:{kind:'waiting_approval',reason:'waiting_approval'}}});}
   else{effects++;store.appendMessage(id,'assistant',[{type:'text',text:'write finished'}]);store.updateSession(id,{status:'idle',metadata:{...store.getSession(id).metadata,outcome:{kind:'idle',reason:'end'}}});}return store.getSession(id);};
@@ -295,27 +295,27 @@ test('task deadline continues to expire while waiting for approval',async()=>{
  assert.equal(effects,0);assert.equal(workerRuns,1);assert.equal(listBotTasks(store,principal).find(item=>item.id===task.id).status,'unknown');
 });
 
-test('unknown recovery retains fresh human raw ids in model input',async()=>{
- const {store,host}=setup();const principal=resolveBotPrincipal(store),sender=createBot(host,{name:'Recover sender'}),worker=createBot(host,{name:'Recover worker'});host.runSession=()=>new Promise(()=>{});
+test('unknown recovery retains fresh human raw ids in model input',async (t) =>{
+ const {store,host}=setup(t);const principal=resolveBotPrincipal(store),sender=createBot(host,{name:'Recover sender'}),worker=createBot(host,{name:'Recover worker'});host.runSession=()=>new Promise(()=>{});
  dispatchBotTask(host,{principal,requesterBotId:sender.id,targetBotId:worker.id,input:'old interrupted work'});await tickBotWork(host);
  const fresh=store.appendMessage(worker.canonicalSessionId,'user',[{type:'text',text:'fresh accepted human'}]);requestHumanRun(store,worker.canonicalSessionId);recoverBotWork(store);
  assert.ok(store.foldMessages(worker.canonicalSessionId).some(message=>message.id===fresh.id));assert.ok(store.listMessages(worker.canonicalSessionId).some(message=>message.id===fresh.id));assert.ok(store.getDaemonControl('session.humanContinuation:'+worker.canonicalSessionId).pending.some(receipt=>receipt.id===fresh.id));
 });
-test('cancelled approval work cannot execute an effect after later approval',async()=>{
- const {store,host}=setup();const principal=resolveBotPrincipal(store),sender=createBot(host,{name:'Cancel sender'}),worker=createBot(host,{name:'Cancel worker'});let approval,effects=0,runs=0;
+test('cancelled approval work cannot execute an effect after later approval',async (t) =>{
+ const {store,host}=setup(t);const principal=resolveBotPrincipal(store),sender=createBot(host,{name:'Cancel sender'}),worker=createBot(host,{name:'Cancel worker'});let approval,effects=0,runs=0;
  host.runSession=async id=>{if(id!==worker.canonicalSessionId){store.appendMessage(id,'assistant',[{type:'text',text:'noted'}]);return store.getSession(id);}if(++runs===1){approval=store.createApproval({sessionId:id,toolName:'cancel_effect',reason:'approval',args:{}});store.updateSession(id,{status:'waiting_approval',metadata:{...store.getSession(id).metadata,outcome:{kind:'waiting_approval',reason:'waiting_approval'}}});}else{effects++;store.appendMessage(id,'assistant',[{type:'text',text:'effect done'}]);store.updateSession(id,{status:'idle',metadata:{...store.getSession(id).metadata,outcome:{kind:'idle',reason:'end'}}});}return store.getSession(id);};
  const task=dispatchBotTask(host,{principal,requesterBotId:sender.id,targetBotId:worker.id,input:'pending guarded effect'});await tickBotWork(host);await new Promise(resolve=>setImmediate(resolve));cancelBotTask(host,principal,task.id);
  store.updateApproval(approval.id,'approved');store.updateSession(approval.sessionId,{status:'idle'});await tickBotWork(host);await new Promise(resolve=>setImmediate(resolve));assert.equal(effects,0);assert.equal(listBotTasks(store,principal).find(item=>item.id===task.id).status,'cancelled');
 });
-test('cancellation never suppresses an unknown write outcome or its retry verification',async()=>{
- const {store,host}=setup();const principal=resolveBotPrincipal(store),sender=createBot(host,{name:'Unknown cancel sender'}),worker=createBot(host,{name:'Unknown cancel worker'});let finish;host.runSession=id=>id===worker.canonicalSessionId?new Promise(resolve=>{finish=resolve;}):Promise.resolve(store.getSession(id));host.hasUnconfirmedEffects=()=>true;
+test('cancellation never suppresses an unknown write outcome or its retry verification',async (t) =>{
+ const {store,host}=setup(t);const principal=resolveBotPrincipal(store),sender=createBot(host,{name:'Unknown cancel sender'}),worker=createBot(host,{name:'Unknown cancel worker'});let finish;host.runSession=id=>id===worker.canonicalSessionId?new Promise(resolve=>{finish=resolve;}):Promise.resolve(store.getSession(id));host.hasUnconfirmedEffects=()=>true;
  const task=dispatchBotTask(host,{principal,requesterBotId:sender.id,targetBotId:worker.id,input:'unconfirmed write'});await tickBotWork(host);cancelBotTask(host,principal,task.id);finish();await new Promise(resolve=>setImmediate(resolve));await tickBotWork(host);
  assert.equal(listBotTasks(store,principal).find(item=>item.id===task.id).status,'unknown');assert.throws(()=>retryBotTask(host,principal,task.id),/verification/);
 });
 
 
-test('unknown recovery protects the pending receipt delivery alias without reappending input',async()=>{
- const {store,host}=setup();const principal=resolveBotPrincipal(store),sender=createBot(host,{name:'Alias recovery sender'}),worker=createBot(host,{name:'Alias recovery worker'});host.runSession=()=>new Promise(()=>{});
+test('unknown recovery protects the pending receipt delivery alias without reappending input',async (t) =>{
+ const {store,host}=setup(t);const principal=resolveBotPrincipal(store),sender=createBot(host,{name:'Alias recovery sender'}),worker=createBot(host,{name:'Alias recovery worker'});host.runSession=()=>new Promise(()=>{});
  dispatchBotTask(host,{principal,requesterBotId:sender.id,targetBotId:worker.id,input:'interrupted operation'});await tickBotWork(host);
  const original=store.appendMessage(worker.canonicalSessionId,'user',[{type:'text',text:'accepted original'}]);requestHumanRun(store,worker.canonicalSessionId);store.hideRange(worker.canonicalSessionId,original.seq,original.seq);
  const delivered=store.appendMessage(worker.canonicalSessionId,'user',[{type:'text',text:'accepted original'}],{key:'human-delivery:accepted'}),key='session.humanContinuation:'+worker.canonicalSessionId,ledger=store.getDaemonControl(key);
@@ -323,9 +323,10 @@ test('unknown recovery protects the pending receipt delivery alias without reapp
  assert.ok(store.foldMessages(worker.canonicalSessionId).some(message=>message.id===delivered.id));assert.equal(store.listMessages(worker.canonicalSessionId).filter(message=>message.id===delivered.id).length,1);assert.equal(store.getDaemonControl(key).pending[0].id,original.id);
 });
 
-test('real public approve and run reject an overdue paused task while fresh human input remains usable',async()=>{
+test('real public approve and run reject an overdue paused task while fresh human input remains usable',async (t) =>{
  let effects=0;
- const rt=new RawAgentRuntime({repoRoot:mkdtempSync(join(tmpdir(),'deadline-public-repo-')),stateDir:mkdtempSync(join(tmpdir(),'deadline-public-state-')),extraTools:[{name:'deadline_public_effect',description:'Deadline guarded effect',inputSchema:{type:'object',properties:{}},approvalMode:'always',sideEffectLevel:'workspace',async execute(){effects++;return {ok:true,content:'effect'};}}],modelAdapter:{name:'deadline-public',async summarizeMessages(){return '';},async runTurn(input){const latest=input.messages.filter(message=>message.role==='user').at(-1);if(latest?.parts.some(part=>part.type==='text'&&part.text.includes('perform deadline guarded action')))return {stopReason:'tool_use',assistantParts:[{type:'tool_call',name:'deadline_public_effect',toolCallId:'deadline-public-call',input:{}}]};return {stopReason:'end',assistantParts:[{type:'text',text:'Fresh human request answered'}]};}}});
+ const rt=new RawAgentRuntime({repoRoot:createTempDir(t, 'deadline-public-repo-'),stateDir:createTempDir(t, 'deadline-public-state-'),extraTools:[{name:'deadline_public_effect',description:'Deadline guarded effect',inputSchema:{type:'object',properties:{}},approvalMode:'always',sideEffectLevel:'workspace',async execute(){effects++;return {ok:true,content:'effect'};}}],modelAdapter:{name:'deadline-public',async summarizeMessages(){return '';},async runTurn(input){const latest=input.messages.filter(message=>message.role==='user').at(-1);if(latest?.parts.some(part=>part.type==='text'&&part.text.includes('perform deadline guarded action')))return {stopReason:'tool_use',assistantParts:[{type:'tool_call',name:'deadline_public_effect',toolCallId:'deadline-public-call',input:{}}]};return {stopReason:'end',assistantParts:[{type:'text',text:'Fresh human request answered'}]};}}});
+  t.after(() => rt.destroy());
  rt.store.setDaemonControl('tool_exposure_settings',{mode:'full',pinnedGroups:{}});
  try{
  const principal=resolveBotPrincipal(rt.store),sender=rt.createBot({name:'Public deadline sender'}),worker=rt.createBot({name:'Public deadline worker'}),host={store:rt.store,runSession:id=>rt.runSession(id),isSessionRunning:id=>rt.isSessionRunning(id),log:{warn(){}}};
@@ -339,8 +340,8 @@ test('real public approve and run reject an overdue paused task while fresh huma
 });
 
 
-test('retired Bot task sources no longer pin active goals or unfinished todos while fresh sources survive',async()=>{
- const {store,host}=setup();const principal=resolveBotPrincipal(store),sender=createBot(host,{name:'Pinned sender'}),worker=createBot(host,{name:'Pinned worker'}),sid=worker.canonicalSessionId;
+test('retired Bot task sources no longer pin active goals or unfinished todos while fresh sources survive',async (t) =>{
+ const {store,host}=setup(t);const principal=resolveBotPrincipal(store),sender=createBot(host,{name:'Pinned sender'}),worker=createBot(host,{name:'Pinned worker'}),sid=worker.canonicalSessionId;
  const retained=store.appendMessage(sid,'user',[{type:'text',text:'Constraint: retain the unrelated workspace rule'}]);host.runSession=()=>new Promise(()=>{});
  const task=dispatchBotTask(host,{principal,requesterBotId:sender.id,targetBotId:worker.id,input:'\nGoal: retired delegated goal\nTodo: retired delegated pending'});await tickBotWork(host);
  const source=store.db.prepare('SELECT message_ref FROM bot_work_messages WHERE task_id=?').get(task.id).message_ref;
@@ -355,8 +356,8 @@ test('retired Bot task sources no longer pin active goals or unfinished todos wh
  assert.equal(listBotTasks(store,principal).find(item=>item.id===task.id).status,'unknown');assert.throws(()=>retryBotTask(host,principal,task.id),/verification/);
 });
 
-test('boot recovery preserves live Bot work while retiring a dead peer', async () => {
- const {store,host}=setup();const principal=resolveBotPrincipal(store);const boss=ensureSuperBot(host,principal);
+test('boot recovery preserves live Bot work while retiring a dead peer', async (t) => {
+ const {store,host}=setup(t);const principal=resolveBotPrincipal(store);const boss=ensureSuperBot(host,principal);
  const live=createBot(host,{name:'live'}),dead=createBot(host,{name:'dead'});
  host.runSession=()=>new Promise(()=>{});
  const liveTask=dispatchBotTask(host,{principal,requesterBotId:boss.bot.id,targetBotId:live.id,input:'live'});
@@ -365,11 +366,11 @@ test('boot recovery preserves live Bot work while retiring a dead peer', async (
  const sid=store.db.prepare('SELECT session_id FROM bot_work_messages WHERE task_id=?').get(liveTask.id).session_id;
  store.claimWriter(sid,'live-writer');
  const deadSid=store.db.prepare('SELECT session_id FROM bot_work_messages WHERE task_id=?').get(deadTask.id).session_id;
- const departed=new SqliteStateStore(store.dbPath);
+ const departed=new SqliteStateStore(store.dbPath); t.after(() => { try { departed.db.close(); } catch { /* already closed */ } });
  departed.claimWriter(deadSid,'departed-writer');departed.db.close();
  const beforeSession=store.getSession(sid),beforeTask=listBotTasks(store,principal).find(t=>t.id===liveTask.id);
  const beforeLease=store.db.prepare('SELECT * FROM bot_work_leases WHERE session_id=?').get(sid);
- const other=new SqliteStateStore(store.dbPath);
+ const other=new SqliteStateStore(store.dbPath); t.after(() => { try { other.db.close(); } catch { /* already closed */ } });
  try {
   recoverBotWork(other);
   assert.deepEqual(store.getSession(sid),beforeSession);
@@ -381,7 +382,7 @@ test('boot recovery preserves live Bot work while retiring a dead peer', async (
 });
 
 test('delivered result is a record and does not run a reply [AC:bot-receipt-queue#AC-1]', async t => {
- const {store,host,runs}=setup(); t.after(()=>store.db.close());
+ const {store,host,runs}=setup(t); t.after(() => { try { store.db.close(); } catch { /* already closed */ } });
  const principal=resolveBotPrincipal(store), boss=createBot(host,{name:'Boss'}), worker=createBot(host,{name:'Worker'});
  const task=dispatchBotTask(host,{principal,requesterBotId:boss.id,targetBotId:worker.id,input:'review'});
  await tickBotWork(host); await tickBotWork(host); await tickBotWork(host);
@@ -392,7 +393,7 @@ test('delivered result is a record and does not run a reply [AC:bot-receipt-queu
 });
 
 test('legacy delivered receipt and older goal wait release independent incoming work [AC:bot-receipt-queue#AC-2]', async t => {
- const {store,host,runs}=setup(); t.after(()=>store.db.close());
+ const {store,host,runs}=setup(t); t.after(() => { try { store.db.close(); } catch { /* already closed */ } });
  const principal=resolveBotPrincipal(store), rsi=createBot(host,{name:'RSI'}), worker=createBot(host,{name:'Worker'});
  const old=dispatchBotTask(host,{principal,requesterBotId:rsi.id,targetBotId:worker.id,input:'old'});
  await tickBotWork(host); await tickBotWork(host);

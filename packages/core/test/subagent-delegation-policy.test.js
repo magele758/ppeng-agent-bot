@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { RawAgentRuntime } from '../dist/runtime.js';
 import { filterToolsForSession } from '../dist/turn/resolve-turn-tools.js';
 import { SUBAGENT_DENIED_TOOLS } from '../dist/runtime/subagent-policy.js';
@@ -38,12 +38,26 @@ class ScriptedAdapter {
   }
 }
 
-function runtimeWith(adapter) {
-  const rt = new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'sub-deleg-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'sub-deleg-state-')),
+function trackRuntime(t, runtime) {
+  let done = false;
+  const destroy = runtime.destroy.bind(runtime);
+  runtime.destroy = async () => {
+    if (done) return;
+    done = true;
+    await destroy();
+  };
+  t.after(() => runtime.destroy());
+  return runtime;
+}
+
+function runtimeWith(t, adapter) {
+  const repoRoot = createTempDir(t, 'sub-deleg-repo-');
+  const stateDir = createTempDir(t, 'sub-deleg-state-');
+  const rt = trackRuntime(t, new RawAgentRuntime({
+    repoRoot,
+    stateDir,
     modelAdapter: adapter
-  });
+  }));
   rt.store.setDaemonControl('tool_exposure_settings',{mode:'full',pinnedGroups:{}});
   return rt;
 }
@@ -68,10 +82,10 @@ function namesOf(tools) {
   return tools.map((tool) => tool.name);
 }
 
-test('delegated child starts without the parent transcript and returns a summary only [AC:subagent-delegation#AC-1]', async () => {
+test('delegated child starts without the parent transcript and returns a summary only [AC:subagent-delegation#AC-1]', async (t) => {
   const box = { parentId: '' };
   const childViews = [];
-  const runtime = runtimeWith(
+  const runtime = runtimeWith(t, 
     new ScriptedAdapter((input) => {
       if (input.sessionId !== box.parentId) {
         childViews.push({
@@ -152,10 +166,10 @@ test('delegated child starts without the parent transcript and returns a summary
   await runtime.destroy();
 });
 
-test('delegated child is not given memory writes, outbound IM, cron create, or clarify [AC:subagent-delegation#AC-2]', async () => {
+test('delegated child is not given memory writes, outbound IM, cron create, or clarify [AC:subagent-delegation#AC-2]', async (t) => {
   const box = { parentId: '' };
   const childToolLists = [];
-  const runtime = runtimeWith(
+  const runtime = runtimeWith(t, 
     new ScriptedAdapter((input) => {
       if (input.sessionId !== box.parentId) {
         childToolLists.push(namesOf(input.tools ?? []));
@@ -292,17 +306,17 @@ test('bot and plain parents keep their tools; a child loses the denylist even on
   assert.deepEqual([...SUBAGENT_DENIED_TOOLS], DENIED);
 });
 
-test('restart marks an in-flight subagent unknown and does not replay it as success [AC:subagent-delegation#AC-3]', async () => {
-  const repoRoot = mkdtempSync(join(tmpdir(), 'sub-restart-repo-'));
-  const stateDir = mkdtempSync(join(tmpdir(), 'sub-restart-state-'));
-  const first = new RawAgentRuntime({
+test('restart marks an in-flight subagent unknown and does not replay it as success [AC:subagent-delegation#AC-3]', async (t) => {
+  const repoRoot = createTempDir(t, 'sub-restart-repo-');
+  const stateDir = createTempDir(t, 'sub-restart-state-');
+  const first = trackRuntime(t, new RawAgentRuntime({
     repoRoot,
     stateDir,
     modelAdapter: new ScriptedAdapter(() => ({
       stopReason: 'end',
       assistantParts: [{ type: 'text', text: 'unused' }]
     }))
-  });
+  }));
   const parent = first.createChatSession({ title: 'parent', message: 'hi' });
   const runningChild = first.store.createSession({
     title: 'in flight',
@@ -339,14 +353,14 @@ test('restart marks an in-flight subagent unknown and does not replay it as succ
   await first.destroy();
 
   let calls = 0;
-  const second = new RawAgentRuntime({
+  const second = trackRuntime(t, new RawAgentRuntime({
     repoRoot,
     stateDir,
     modelAdapter: new ScriptedAdapter(() => {
       calls += 1;
       return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'replayed-as-success' }] };
     })
-  });
+  }));
   const unknown = second.getSession(runningChild.id);
   assert.equal(unknown?.status, 'unknown');
   assert.notEqual(unknown?.status, 'completed');
@@ -360,14 +374,14 @@ test('restart marks an in-flight subagent unknown and does not replay it as succ
   assert.equal(interruptedChat?.metadata?.outcome?.reason, 'process_interrupted');
   await second.destroy();
 
-  const resumed = new RawAgentRuntime({
+  const resumed = trackRuntime(t, new RawAgentRuntime({
     repoRoot,
     stateDir,
     modelAdapter: new ScriptedAdapter(() => ({
       stopReason: 'end',
       assistantParts: [{ type: 'text', text: 'unused' }]
     }))
-  });
+  }));
   const resumedParent = resumed.getSession(botParent.id);
   const resumedChild = resumed.getSession(botChild.id);
   assert.equal(resumedParent?.status, 'running');
@@ -378,14 +392,14 @@ test('restart marks an in-flight subagent unknown and does not replay it as succ
   assert.match(JSON.stringify(resumed.getSessionMessages(botParent.id)), /resumed/);
   await resumed.destroy();
 
-  const checker = new RawAgentRuntime({
+  const checker = trackRuntime(t, new RawAgentRuntime({
     repoRoot,
     stateDir,
     modelAdapter: new ScriptedAdapter(() => ({
       stopReason: 'end',
       assistantParts: [{ type: 'text', text: 'unused' }]
     }))
-  });
+  }));
   const replayed = await checker.runSession(runningChild.id);
   assert.equal(replayed.status, 'unknown');
   assert.equal(calls, 0);
@@ -398,10 +412,10 @@ test('restart marks an in-flight subagent unknown and does not replay it as succ
   await checker.destroy();
 });
 
-test('steering a subagent also starts clean and without the denied tools [AC:subagent-delegation#AC-1] [AC:subagent-delegation#AC-2]', async () => {
+test('steering a subagent also starts clean and without the denied tools [AC:subagent-delegation#AC-1] [AC:subagent-delegation#AC-2]', async (t) => {
   const box = { parentId: '' };
   const childViews = [];
-  const runtime = runtimeWith(
+  const runtime = runtimeWith(t, 
     new ScriptedAdapter((input) => {
       if (input.sessionId === box.parentId) {
         return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'parent idle' }] };

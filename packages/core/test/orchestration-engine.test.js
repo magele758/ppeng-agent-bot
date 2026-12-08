@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+
 import { join } from 'node:path';
 import { OrchestrationEngine } from '../dist/orchestrator/engine.js';
 import { OrchestratorStore } from '../dist/orchestrator/store.js';
 import { SwarmStore, createSwarmId, nowIso } from '../dist/swarm/store.js';
 import { SqliteStateStore } from '../dist/storage.js';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
 const BOUND_EVIDENCE = {
   planVersion: 1,
@@ -22,9 +22,11 @@ const GOOD_IMPLEMENT_REPORT = {
   handoffEvidence: BOUND_EVIDENCE
 };
 
-test('OrchestrationEngine: implement step stays running until swarm is terminal', async () => {
-  const stateDir = mkdtempSync(join(tmpdir(), 'orch-engine-'));
-  const sqlite = new SqliteStateStore(join(stateDir, 'state.db'));
+test('OrchestrationEngine: implement step stays running until swarm is terminal', async (t) => {
+  let sqlite;
+  t.after(() => { try { sqlite?.db.close(); } catch { /* already closed */ } });
+  const stateDir = createTempDir(t, 'orch-engine-');
+  sqlite = new SqliteStateStore(join(stateDir, 'state.db'));
   const orchStore = new OrchestratorStore(sqlite.db);
   const swarmStore = new SwarmStore(sqlite.db);
 
@@ -87,9 +89,11 @@ test('OrchestrationEngine: implement step stays running until swarm is terminal'
   sqlite.db.close();
 });
 
-test('OrchestrationEngine: research step runs pipeline and records artifact', async () => {
-  const stateDir = mkdtempSync(join(tmpdir(), 'orch-research-'));
-  const sqlite = new SqliteStateStore(join(stateDir, 'state.db'));
+test('OrchestrationEngine: research step runs pipeline and records artifact', async (t) => {
+  let sqlite;
+  t.after(() => { try { sqlite?.db.close(); } catch { /* already closed */ } });
+  const stateDir = createTempDir(t, 'orch-research-');
+  sqlite = new SqliteStateStore(join(stateDir, 'state.db'));
   const orchStore = new OrchestratorStore(sqlite.db);
 
   const run = orchStore.createRun({
@@ -119,10 +123,11 @@ test('OrchestrationEngine: research step runs pipeline and records artifact', as
   sqlite.db.close();
 });
 
-
-test('OrchestrationEngine: implement succeeds only after the evidence gate passes', async () => {
-  const stateDir = mkdtempSync(join(tmpdir(), 'orch-engine-gate-'));
-  const sqlite = new SqliteStateStore(join(stateDir, 'state.db'));
+test('OrchestrationEngine: implement succeeds only after the evidence gate passes', async (t) => {
+  let sqlite;
+  t.after(() => { try { sqlite?.db.close(); } catch { /* already closed */ } });
+  const stateDir = createTempDir(t, 'orch-engine-gate-');
+  sqlite = new SqliteStateStore(join(stateDir, 'state.db'));
   const orchStore = new OrchestratorStore(sqlite.db);
   const swarmStore = new SwarmStore(sqlite.db);
 

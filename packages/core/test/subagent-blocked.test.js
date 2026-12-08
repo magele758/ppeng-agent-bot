@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { RawAgentRuntime } from '../dist/runtime.js';
 
 class ScriptedAdapter {
@@ -18,7 +17,19 @@ class ScriptedAdapter {
   }
 }
 
-function makeRuntime(childBehavior) {
+function trackRuntime(t, runtime) {
+  let done = false;
+  const destroy = runtime.destroy.bind(runtime);
+  runtime.destroy = async () => {
+    if (done) return;
+    done = true;
+    await destroy();
+  };
+  t.after(() => runtime.destroy());
+  return runtime;
+}
+
+function makeRuntime(t, childBehavior) {
   const adapter = new ScriptedAdapter((input) => {
     if (input.agent.id === 'researcher') {
       if (childBehavior === 'bash') {
@@ -58,11 +69,11 @@ function makeRuntime(childBehavior) {
     }
     return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'parent done' }] };
   });
-  const runtime = new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'sub-blocked-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'sub-blocked-state-')),
+  const runtime = trackRuntime(t, new RawAgentRuntime({
+    repoRoot: createTempDir(t, 'sub-blocked-repo-'),
+    stateDir: createTempDir(t, 'sub-blocked-state-'),
     modelAdapter: adapter
-  });
+  }));
   runtime.store.setDaemonControl('tool_exposure_settings',{mode:'full',pinnedGroups:{}});
   return runtime;
 }
@@ -103,8 +114,8 @@ function assertBlocked(runtime, parentId) {
   return { body, child };
 }
 
-test('bot parent (auto): inherited auto still parks high-risk bash with approval id [AC:bot-task-permission-inheritance#AC-1]', async () => {
-  const runtime = makeRuntime('bash');
+test('bot parent (auto): inherited auto still parks high-risk bash with approval id [AC:bot-task-permission-inheritance#AC-1]', async (t) => {
+  const runtime = makeRuntime(t, 'bash');
   const parent = runtime.createChatSession({
     title: 'bot parent',
     message: 'go',
@@ -116,8 +127,8 @@ test('bot parent (auto): inherited auto still parks high-risk bash with approval
   assert.equal(runtime.getLatestAssistantText(parent.id), 'parent done');
 });
 
-test('non-bot parent in ask (spawn pre-approved): a blocked subagent is reported the same way', async () => {
-  const runtime = makeRuntime('bash');
+test('non-bot parent in ask (spawn pre-approved): a blocked subagent is reported the same way', async (t) => {
+  const runtime = makeRuntime(t, 'bash');
   const parent = runtime.createChatSession({
     title: 'plain parent',
     message: 'go',
@@ -133,8 +144,8 @@ test('non-bot parent in ask (spawn pre-approved): a blocked subagent is reported
   assert.equal(child.metadata.permissionMode, 'ask');
 });
 
-test('non-bot parent in auto: a high-risk child tool is parked and reported the same way', async () => {
-  const runtime = makeRuntime('bash');
+test('non-bot parent in auto: a high-risk child tool is parked and reported the same way', async (t) => {
+  const runtime = makeRuntime(t, 'bash');
   const parent = runtime.createChatSession({
     title: 'plain auto parent',
     message: 'go',
@@ -146,12 +157,12 @@ test('non-bot parent in auto: a high-risk child tool is parked and reported the 
   assert.equal(runtime.getLatestAssistantText(parent.id), 'parent done');
 });
 
-test('a subagent that finishes normally keeps the plain ok result', async () => {
+test('a subagent that finishes normally keeps the plain ok result', async (t) => {
   for (const metadata of [
     { permissionMode: 'auto' },
     { canonicalBotChat: true, botId: 'probe', permissionMode: 'auto' }
   ]) {
-    const runtime = makeRuntime('text');
+    const runtime = makeRuntime(t, 'text');
     const parent = runtime.createChatSession({ title: 'fine', message: 'go', metadata });
     await runtime.runSession(parent.id);
     const part = spawnResult(runtime, parent.id);
@@ -162,7 +173,7 @@ test('a subagent that finishes normally keeps the plain ok result', async () => 
   }
 });
 
-test('teammate parked on approval stays visible through session status, outcome metadata and the approvals list', async () => {
+test('teammate parked on approval stays visible through session status, outcome metadata and the approvals list', async (t) => {
   const adapter = new ScriptedAdapter((input) => {
     if (input.agent.id === 'mate') {
       return {
@@ -199,11 +210,11 @@ test('teammate parked on approval stays visible through session status, outcome 
     }
     return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'parent done' }] };
   });
-  const runtime = new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'mate-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'mate-state-')),
+  const runtime = trackRuntime(t, new RawAgentRuntime({
+    repoRoot: createTempDir(t, 'mate-repo-'),
+    stateDir: createTempDir(t, 'mate-state-'),
     modelAdapter: adapter
-  });
+  }));
   runtime.store.setDaemonControl('tool_exposure_settings',{mode:'full',pinnedGroups:{}});
   const parent = runtime.createChatSession({
     title: 'mate parent',
@@ -220,7 +231,7 @@ test('teammate parked on approval stays visible through session status, outcome 
   );
 });
 
-function makeTeammateRuntime(mateBehavior) {
+function makeTeammateRuntime(t, mateBehavior) {
   const adapter = new ScriptedAdapter((input) => {
     if (input.agent.id === 'mate') {
       if (mateBehavior === 'bash') {
@@ -260,11 +271,11 @@ function makeTeammateRuntime(mateBehavior) {
     }
     return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'parent done' }] };
   });
-  const runtime = new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'mate2-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'mate2-state-')),
+  const runtime = trackRuntime(t, new RawAgentRuntime({
+    repoRoot: createTempDir(t, 'mate2-repo-'),
+    stateDir: createTempDir(t, 'mate2-state-'),
     modelAdapter: adapter
-  });
+  }));
   runtime.store.setDaemonControl('tool_exposure_settings',{mode:'full',pinnedGroups:{}});
   return runtime;
 }
@@ -278,8 +289,8 @@ function teammateResult(runtime, parentId) {
   return part;
 }
 
-test('teammate parked on approval: spawn_teammate result names the blocked tool, approval id, session and remediation', async () => {
-  const runtime = makeTeammateRuntime('bash');
+test('teammate parked on approval: spawn_teammate result names the blocked tool, approval id, session and remediation', async (t) => {
+  const runtime = makeTeammateRuntime(t, 'bash');
   const parent = runtime.createChatSession({
     title: 'mate parent',
     message: 'go',
@@ -308,8 +319,8 @@ test('teammate parked on approval: spawn_teammate result names the blocked tool,
   assert.equal(runtime.getLatestAssistantText(parent.id), 'parent done');
 });
 
-test('teammate that finishes its first run keeps the plain spawned text', async () => {
-  const runtime = makeTeammateRuntime('text');
+test('teammate that finishes its first run keeps the plain spawned text', async (t) => {
+  const runtime = makeTeammateRuntime(t, 'text');
   const parent = runtime.createChatSession({
     title: 'mate parent fine',
     message: 'go',
@@ -323,12 +334,13 @@ test('teammate that finishes its first run keeps the plain spawned text', async 
   assert.equal(part.content, `Spawned teammate mate in session ${mate.id}`);
 });
 
-test('inherited bypass executes a child write without creating an approval [AC:bot-task-permission-inheritance#AC-2]', async () => {
+test('inherited bypass executes a child write without creating an approval [AC:bot-task-permission-inheritance#AC-2]', async (t) => {
   const { readFileSync } = await import('node:fs');
-  const repoRoot = mkdtempSync(join(tmpdir(), 'child-bypass-'));
-  const runtime = new RawAgentRuntime({
+  const repoRoot = createTempDir(t, 'child-bypass-');
+  const stateDir = createTempDir(t, 'child-bypass-state-');
+  const runtime = trackRuntime(t, new RawAgentRuntime({
     repoRoot,
-    stateDir: mkdtempSync(join(tmpdir(), 'child-bypass-state-')),
+    stateDir,
     modelAdapter: new ScriptedAdapter(input => {
       const child = input.agent.id === 'researcher';
       const tool = child ? 'write_file' : 'spawn_subagent';
@@ -338,7 +350,7 @@ test('inherited bypass executes a child write without creating an approval [AC:b
       return { stopReason: 'tool_use', assistantParts: [{ type: 'tool_call', toolCallId: child ? 'write-child' : 'spawn-child', name: tool,
         input: child ? { path: join(repoRoot, 'proof.txt'), content: 'child effect' } : { role: 'research', prompt: 'write proof.txt' } }] };
     })
-  });
+  }));
   runtime.store.setDaemonControl('tool_exposure_settings',{mode:'full',pinnedGroups:{}});
   try {
     const parent = runtime.createChatSession({ title: 'Bot', message: 'go', metadata: { botId: 'owner', permissionMode: 'bypass' } });

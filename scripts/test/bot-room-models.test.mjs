@@ -1,15 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync} from 'node:fs';
-import {join} from 'node:path';
-import {tmpdir} from 'node:os';
 import {RawAgentRuntime,ANONYMOUS_AUTH,resolveBotPrincipal,upsertProvider,setCatalogDefaultRef} from '@ppeng/agent-core';
 import {botRoomsRoutes} from '../../apps/daemon/dist/routes/bot-rooms.js';
-function runtime(){return new RawAgentRuntime({repoRoot:mkdtempSync(join(tmpdir(),'room-model-repo-')),stateDir:mkdtempSync(join(tmpdir(),'room-model-state-')),modelAdapter:{name:'test',async runTurn(){return {stopReason:'end',assistantParts:[]};},async summarizeMessages(){return '';}}});}
+import {createTempDir} from './helpers/create-temp-dir.mjs';
+function runtime(t){const rt=new RawAgentRuntime({repoRoot:createTempDir(t,'room-model-repo-'),stateDir:createTempDir(t,'room-model-state-'),modelAdapter:{name:'test',async runTurn(){return {stopReason:'end',assistantParts:[]};},async summarizeMessages(){return '';}}});t.after(()=>rt.destroy());return rt;}
 async function get(rt,id,auth=ANONYMOUS_AUTH){let output;const response={setHeader(){},end(value){output=JSON.parse(value);}};await botRoomsRoutes(rt).find(r=>r.method==='GET'&&r.pattern==='/api/bot-rooms/:id').handler({response,auth,requireParam:()=>id});return output;}
 
-test('Room shows each member model source and updates the global default without changing a Bot pin [AC:global-default-model-clarity#AC-4] [AC:bot-status-polling#AC-1]',async()=>{
- const rt=runtime();try{
+test('Room shows each member model source and updates the global default without changing a Bot pin [AC:global-default-model-clarity#AC-4] [AC:bot-status-polling#AC-1]',async (t)=>{
+ const rt=runtime(t);try{
  const p=upsertProvider(rt.store,{name:'Test provider',kind:'openai-compatible',baseUrl:'https://models.invalid/v1',apiKey:'dummy-not-a-real-key',models:[{id:'first',enabled:true},{id:'second',enabled:true}]});
  const ref=modelId=>({providerId:p.id,modelId});setCatalogDefaultRef(rt.store,ref('first'));
  const a=rt.createBot({name:'DefaultBot'}),b=rt.createBot({name:'PinnedBot'});rt.updateBot(b.id,{modelOverride:ref('first')});
@@ -25,15 +23,15 @@ test('Room shows each member model source and updates the global default without
  assert.equal(data.models.members.find(m=>m.botId===b.id).model.modelId,'first');
  assert.ok(!JSON.stringify(data.models).includes('dummy-not-a-real-key'));
  await assert.rejects(get(rt,room.id,{isolate:true,user:{id:'other',tenantId:'different'}}));
- }finally{rt.destroy();}
+ }finally{await rt.destroy();}
 });
 
-test('a room without a usable real model clearly reports unconfigured rather than a builtin demo [AC:global-default-model-clarity#AC-5]',async()=>{
- const rt=runtime();try{
+test('a room without a usable real model clearly reports unconfigured rather than a builtin demo [AC:global-default-model-clarity#AC-5]',async (t)=>{
+ const rt=runtime(t);try{
  const bot=rt.createBot({name:'UnconfiguredBot'}),peer=rt.createBot({name:'UnconfiguredPeer'}),room=rt.rooms.create(resolveBotPrincipal(rt.store),{title:'Empty models',botIds:[bot.id,peer.id]});
  const data=await get(rt,room.id);
  assert.equal(data.models.defaultModel,null);
  assert.equal(data.models.members[0].model,null);
  assert.equal(data.models.members[0].source,'unconfigured');
- }finally{rt.destroy();}
+ }finally{await rt.destroy();}
 });

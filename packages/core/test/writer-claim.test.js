@@ -1,15 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SqliteStateStore } from '../dist/storage.js';
 import { createMemorySurfaceStore } from '../dist/session/surface-store.js';
 import { WriterClaimError } from '../dist/session/writer-claim.js';
 
-function tmpStore() {
-  const dir = mkdtempSync(join(tmpdir(), 'writer-'));
-  return new SqliteStateStore(join(dir, 'runtime.sqlite'));
+function tmpStore(t) {
+  const dir = createTempDir(t, 'writer-');
+  const store = new SqliteStateStore(join(dir, 'runtime.sqlite'));
+  t.after(() => { if (store.db.isOpen) store.db.close(); });
+  return store;
 }
 
 function sessionOf(store) {
@@ -23,8 +24,8 @@ function sessionOf(store) {
   return store.createSession({ title: 'writer', mode: 'chat', agentId: 'general' });
 }
 
-test('empty writer claim: append without expected id still works (legacy)', () => {
-  const store = tmpStore();
+test('empty writer claim: append without expected id still works (legacy)', (t) => {
+  const store = tmpStore(t);
   const session = sessionOf(store);
   assert.equal(store.getSession(session.id).activeWriterRunId, undefined);
   const msg = store.appendMessage(session.id, 'user', [{ type: 'text', text: 'hi' }]);
@@ -32,8 +33,8 @@ test('empty writer claim: append without expected id still works (legacy)', () =
   store.db.close();
 });
 
-test('claimed writer: matching expected/bound appends; expired run is rejected', () => {
-  const store = tmpStore();
+test('claimed writer: matching expected/bound appends; expired run is rejected', (t) => {
+  const store = tmpStore(t);
   const session = sessionOf(store);
   store.claimWriter(session.id, 'run_a');
   assert.equal(store.getSession(session.id).activeWriterRunId, 'run_a');
@@ -87,8 +88,8 @@ test('MemorySurfaceStore writer claim matches SQLite semantics', () => {
   );
 });
 
-test('expired async generation cannot write into an empty or successor claim [AC:session-multiprocess-state-consistency#AC-2]', async () => {
-  const store = tmpStore(), session = sessionOf(store);
+test('expired async generation cannot write into an empty or successor claim [AC:session-multiprocess-state-consistency#AC-2]', async (t) => {
+  const store = tmpStore(t), session = sessionOf(store);
   let release;
   const gate = new Promise(resolve => { release = resolve; });
   try {
@@ -117,8 +118,9 @@ test('expired async generation cannot write into an empty or successor claim [AC
   } finally { store.db.close(); }
 });
 
-test('closing a store releases only its own OS-held writer handle [AC:session-multiprocess-state-consistency#AC-1]', () => {
-  const first=tmpStore(), session=sessionOf(first), second=new SqliteStateStore(first.dbPath);
+test('closing a store releases only its own OS-held writer handle [AC:session-multiprocess-state-consistency#AC-1]', (t) => {
+  const first=tmpStore(t), session=sessionOf(first), second=new SqliteStateStore(first.dbPath);
+  t.after(() => { if (second.db.isOpen) second.db.close(); });
   try {
     first.claimWriter(session.id,'first');
     assert.throws(()=>second.claimWriter(session.id,'second'),WriterClaimError);

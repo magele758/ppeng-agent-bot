@@ -1,9 +1,21 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { RawAgentRuntime } from '../dist/runtime.js';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
+
+function makeRuntime(t) {
+  const runtimes = [];
+  t.after(async () => {
+    for (const runtime of runtimes) {
+      try { await runtime.destroy(); } catch { /* already destroyed */ }
+    }
+  });
+  const repoRoot = createTempDir(t, 'soc-flow-repo-');
+  const stateDir = createTempDir(t, 'soc-flow-state-');
+  const rt = new RawAgentRuntime({ repoRoot, stateDir, modelAdapter: new StubAdapter() });
+  runtimes.push(rt);
+  return { rt, repoRoot, stateDir };
+}
 import { findToolByName } from '../dist/tools/tool-orchestration.js';
 import { ValidationError } from '../dist/errors.js';
 
@@ -20,10 +32,8 @@ class StubAdapter {
 }
 
 describe('social schedule operator flow', () => {
-  it('lists, approves, dispatches once, then is idempotent', async () => {
-    const repoRoot = mkdtempSync(join(tmpdir(), 'soc-flow-repo-'));
-    const stateDir = mkdtempSync(join(tmpdir(), 'soc-flow-state-'));
-    const rt = new RawAgentRuntime({ repoRoot, stateDir, modelAdapter: new StubAdapter() });
+  it('lists, approves, dispatches once, then is idempotent', async (t) => {
+    const { rt, repoRoot, stateDir } = makeRuntime(t);
 
     const tool = findToolByName(rt.tools, 'schedule_social_post');
     assert.ok(tool);
@@ -63,10 +73,8 @@ describe('social schedule operator flow', () => {
     assert.equal(t2.status, 'completed');
   });
 
-  it('task_update cannot install an approved schedule and dispatchNow rejects model provenance', async () => {
-    const repoRoot = mkdtempSync(join(tmpdir(), 'soc-flow-repo-'));
-    const stateDir = mkdtempSync(join(tmpdir(), 'soc-flow-state-'));
-    const rt = new RawAgentRuntime({ repoRoot, stateDir, modelAdapter: new StubAdapter() });
+  it('task_update cannot install an approved schedule and dispatchNow rejects model provenance', async (t) => {
+    const { rt, repoRoot, stateDir } = makeRuntime(t);
     const tool = findToolByName(rt.tools, 'schedule_social_post');
     const ctx = { repoRoot, stateDir, agent: { id: 'a' }, session: { id: 's' } };
     const exec = await tool.execute(ctx, {
@@ -113,10 +121,8 @@ describe('social schedule operator flow', () => {
     );
   });
 
-  it('run_now before approve throws', async () => {
-    const repoRoot = mkdtempSync(join(tmpdir(), 'soc-flow-repo-'));
-    const stateDir = mkdtempSync(join(tmpdir(), 'soc-flow-state-'));
-    const rt = new RawAgentRuntime({ repoRoot, stateDir, modelAdapter: new StubAdapter() });
+  it('run_now before approve throws', async (t) => {
+    const { rt, repoRoot, stateDir } = makeRuntime(t);
     const tool = findToolByName(rt.tools, 'schedule_social_post');
     const exec = await tool.execute(
       { repoRoot, stateDir, agent: { id: 'a' }, session: { id: 's' } },

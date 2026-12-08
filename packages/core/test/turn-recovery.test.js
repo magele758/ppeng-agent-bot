@@ -3,9 +3,8 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { RawAgentRuntime } from '../dist/runtime.js';
 import {
   decideTurnRecovery,
@@ -255,11 +254,13 @@ class ScriptedAdapter {
   }
 }
 
-test('runtime: truncated continues instead of ending', async () => {
+test('runtime: truncated continues instead of ending', async (t) => {
   let calls = 0;
+  const repoRoot = createTempDir(t, 'repo-');
+  const stateDir = createTempDir(t, 'state-');
   const runtime = new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'state-')),
+    repoRoot,
+    stateDir,
     modelAdapter: new ScriptedAdapter(() => {
       calls += 1;
       if (calls === 1) {
@@ -273,6 +274,7 @@ test('runtime: truncated continues instead of ending', async () => {
       return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'hello world' }] };
     })
   });
+  t.after(() => runtime.destroy());
   const session = runtime.createChatSession({ title: 'trunc', message: 'hi' });
   const result = await runtime.runSession(session.id);
   assert.equal(result.status, 'idle');
@@ -283,12 +285,14 @@ test('runtime: truncated continues instead of ending', async () => {
   );
 });
 
-test('runtime: finish_reason=stop with tool_calls still executes the tool', async () => {
+test('runtime: finish_reason=stop with tool_calls still executes the tool', async (t) => {
   const { writeFileSync } = await import('node:fs');
   let calls = 0;
+  const repoRoot = createTempDir(t, 'repo-');
+  const stateDir = createTempDir(t, 'state-');
   const runtime = new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'state-')),
+    repoRoot,
+    stateDir,
     modelAdapter: new ScriptedAdapter((input) => {
       calls += 1;
       const hasResult = input.messages.some((m) =>
@@ -311,6 +315,7 @@ test('runtime: finish_reason=stop with tool_calls still executes the tool', asyn
       return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'read ok' }] };
     })
   });
+  t.after(() => runtime.destroy());
   writeFileSync(join(runtime.repoRoot, 'note.txt'), 'hello-dsml');
   const session = runtime.createChatSession({ title: 'wrong-stop', message: 'read note' });
   const result = await runtime.runSession(session.id);
@@ -319,12 +324,14 @@ test('runtime: finish_reason=stop with tool_calls still executes the tool', asyn
   assert.equal(runtime.getLatestAssistantText(session.id), 'read ok');
 });
 
-test('runtime: DSML leak with finish_reason=stop is discarded and retried, not ended', async () => {
+test('runtime: DSML leak with finish_reason=stop is discarded and retried, not ended', async (t) => {
   const leak = '<｜DSML｜tool_calls>\n<｜DSML｜invoke name="bash">curl hn.algolia.com';
   let calls = 0;
+  const repoRoot = createTempDir(t, 'repo-');
+  const stateDir = createTempDir(t, 'state-');
   const runtime = new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'state-')),
+    repoRoot,
+    stateDir,
     modelAdapter: new ScriptedAdapter(() => {
       calls += 1;
       if (calls === 1) {
@@ -337,6 +344,7 @@ test('runtime: DSML leak with finish_reason=stop is discarded and retried, not e
       return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'ok without tools' }] };
     })
   });
+  t.after(() => runtime.destroy());
   const session = runtime.createChatSession({ title: 'dsml-leak', message: 'go' });
   const result = await runtime.runSession(session.id);
   assert.equal(result.status, 'idle');
@@ -356,16 +364,19 @@ test('runtime: DSML leak with finish_reason=stop is discarded and retried, not e
   assert.equal(runtime.getLatestAssistantText(session.id), 'ok without tools');
 });
 
-test('runtime: empty assistant retries then stops idle without rollback', async () => {
+test('runtime: empty assistant retries then stops idle without rollback', async (t) => {
   let calls = 0;
+  const repoRoot = createTempDir(t, 'repo-');
+  const stateDir = createTempDir(t, 'state-');
   const runtime = new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'state-')),
+    repoRoot,
+    stateDir,
     modelAdapter: new ScriptedAdapter(() => {
       calls += 1;
       return { stopReason: 'end', assistantParts: [] };
     })
   });
+  t.after(() => runtime.destroy());
   const session = runtime.createChatSession({ title: 'empty-stop', message: 'hi' });
   const result = await runtime.runSession(session.id);
   assert.equal(result.status, 'idle');

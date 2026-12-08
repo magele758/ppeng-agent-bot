@@ -4,9 +4,9 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { fileURLToPath } from 'node:url';
 import { SqliteStateStore } from '../dist/storage.js';
 import { foldCanonicalJson, foldSurface } from '../dist/session/index.js';
@@ -41,9 +41,10 @@ test('kernel-lock: session subpath fold + types subpath foldSurface are the same
   assert.equal(foldSurface, foldFromTypes);
 });
 
-test('kernel-lock: replace keeps WAL originals; fold hides them', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'layer-wal-'));
+test('kernel-lock: replace keeps WAL originals; fold hides them', (t) => {
+  const dir = createTempDir(t, 'layer-wal-');
   const store = new SqliteStateStore(join(dir, 'runtime.sqlite'));
+  t.after(() => store.db.close());
   store.upsertAgent({
     id: 'general',
     name: 'General',
@@ -72,7 +73,6 @@ test('kernel-lock: replace keeps WAL originals; fold hides them', () => {
   for (const method of duck) {
     assert.equal(typeof store[method], 'function', `SessionSurfaceStore.${method}`);
   }
-  store.db.close();
 });
 
 test('kernel-lock: turn barrel exports prepareTurnInput and runTurnKernel; loop barrel exports createAgentLoop', () => {

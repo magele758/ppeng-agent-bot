@@ -11,18 +11,16 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { RawAgentRuntime } from '../dist/runtime.js';
 import { BASIC_CATALOG_ID } from '../dist/a2ui/index.js';
 
 const ENV_KEY = 'RAW_AGENT_A2UI_ENABLED';
 
-function makeDirs() {
+function makeDirs(t) {
   return {
-    repoRoot: mkdtempSync(join(tmpdir(), 'a2ui-rt-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'a2ui-rt-state-'))
+    repoRoot: createTempDir(t, 'a2ui-rt-repo-'),
+    stateDir: createTempDir(t, 'a2ui-rt-state-')
   };
 }
 
@@ -75,13 +73,15 @@ class TwoCallA2uiAdapter {
   async summarizeMessages() { return ''; }
 }
 
-test('a2ui_render produces SSE chunks and SurfaceUpdatePart on the tool message', async () => {
+test('a2ui_render produces SSE chunks and SurfaceUpdatePart on the tool message', async (t) => {
   const prev = process.env[ENV_KEY];
   process.env[ENV_KEY] = '1';
   try {
-    const { repoRoot, stateDir } = makeDirs();
+    let rt;
+    t.after(() => rt.destroy());
+    const { repoRoot, stateDir } = makeDirs(t);
     const adapter = new TwoCallA2uiAdapter();
-    const rt = new RawAgentRuntime({ repoRoot, stateDir, modelAdapter: adapter });
+    rt = new RawAgentRuntime({ repoRoot, stateDir, modelAdapter: adapter });
     rt.store.setDaemonControl('tool_exposure_settings',{mode:'full',pinnedGroups:{}});
     const session = rt.createChatSession({ title: 'a2ui-rt' });
 
@@ -119,12 +119,14 @@ test('a2ui_render produces SSE chunks and SurfaceUpdatePart on the tool message'
   }
 });
 
-test('a2ui tools are absent from the available tool list when disabled', () => {
+test('a2ui tools are absent from the available tool list when disabled', (t) => {
   const prev = process.env[ENV_KEY];
   delete process.env[ENV_KEY];
   try {
-    const { repoRoot, stateDir } = makeDirs();
-    const rt = new RawAgentRuntime({ repoRoot, stateDir, modelAdapter: new TwoCallA2uiAdapter() });
+    let rt;
+    t.after(() => rt.destroy());
+    const { repoRoot, stateDir } = makeDirs(t);
+    rt = new RawAgentRuntime({ repoRoot, stateDir, modelAdapter: new TwoCallA2uiAdapter() });
     const names = rt.availableTools().map((t) => t.name);
     assert.ok(!names.includes('a2ui_render'));
     assert.ok(!names.includes('a2ui_delete_surface'));

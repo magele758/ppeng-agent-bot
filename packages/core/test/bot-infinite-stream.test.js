@@ -4,9 +4,8 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { RawAgentRuntime } from '../dist/runtime.js';
 import { SqliteStateStore } from '../dist/storage.js';
 import { createExtensionRegistry } from '../dist/extensions/extension-registry.js';
@@ -55,10 +54,12 @@ function appendWave(store, sessionId, id, resultTokens) {
   ]);
 }
 
-function makeRuntime(adapter) {
-  const rt = new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'inf-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'inf-state-')),
+function makeRuntime(t, adapter) {
+  let rt;
+  t.after(() => rt.destroy());
+  rt = new RawAgentRuntime({
+    repoRoot: createTempDir(t, 'inf-repo-'),
+    stateDir: createTempDir(t, 'inf-state-'),
     modelAdapter: adapter
   });
   return rt;
@@ -94,8 +95,10 @@ function scriptedAdapter(contextWindow, hooks = {}) {
 }
 
 function storeFixture(t, { window = 8192 } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'inf-store-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+  let store;
+  t.after(() => store.db.close());
+  const dir = createTempDir(t, 'inf-store-');
+  store = new SqliteStateStore(join(dir, 'state.db'));
   const session = store.createSession({
     title: 'bot',
     mode: 'chat',
@@ -129,7 +132,6 @@ function storeFixture(t, { window = 8192 } = {}) {
     repoRoot: dir,
     stateDir: dir
   };
-  t.after(() => { store.db.close(); rmSync(dir, { recursive: true, force: true }); });
   return { store, session, host, context, stats, release, dir };
 }
 
@@ -140,37 +142,33 @@ function assertWaveIntegrity(messages) {
 
 // ── AC-1 ────────────────────────────────────────────────────────────────
 
-test('dense history over the send ceiling is compacted in steps and still reaches the model [AC:bot-infinite-stream#AC-1]', async () => {
+test('dense history over the send ceiling is compacted in steps and still reaches the model [AC:bot-infinite-stream#AC-1]', async (t) => {
   const adapter = scriptedAdapter(8192);
-  const rt = makeRuntime(adapter);
-  try {
-    const { sid, agent } = botOf(rt);
-    rt.store.appendMessage(sid, 'user', [{ type: 'text', text: block('opening', 900) }]);
-    appendWave(rt.store, sid, 'early-1', 900);
-    rt.store.appendMessage(sid, 'assistant', [{ type: 'text', text: block('after-wave', 900) }]);
-    appendDense(rt.store, sid, 12, 900, 'body');
-    rt.store.appendMessage(sid, 'user', [{ type: 'text', text: 'LATEST_USER_QUESTION' }]);
+  const rt = makeRuntime(t, adapter);
+  const { sid, agent } = botOf(rt);
+  rt.store.appendMessage(sid, 'user', [{ type: 'text', text: block('opening', 900) }]);
+  appendWave(rt.store, sid, 'early-1', 900);
+  rt.store.appendMessage(sid, 'assistant', [{ type: 'text', text: block('after-wave', 900) }]);
+  appendDense(rt.store, sid, 12, 900, 'body');
+  rt.store.appendMessage(sid, 'user', [{ type: 'text', text: 'LATEST_USER_QUESTION' }]);
 
-    const input = { sessionId: sid, agent, systemPrompt: 'S'.repeat(400), tools: [], messages: rt.store.foldMessages(sid) };
-    const budget = resolveBotWindowBudget(rt.store, adapter, { systemPromptChars: 400, toolSchemaTokens: 0 });
-    assert.ok(estimateMessageTokens(input.messages) > budget.historyTokens * 1.5, 'history is far over the ceiling');
-    assert.ok(input.messages.length <= 18, 'few, large messages');
+  const input = { sessionId: sid, agent, systemPrompt: 'S'.repeat(400), tools: [], messages: rt.store.foldMessages(sid) };
+  const budget = resolveBotWindowBudget(rt.store, adapter, { systemPromptChars: 400, toolSchemaTokens: 0 });
+  assert.ok(estimateMessageTokens(input.messages) > budget.historyTokens * 1.5, 'history is far over the ceiling');
+  assert.ok(input.messages.length <= 18, 'few, large messages');
 
-    const host = bindTurnKernelHost(rt.l5());
-    await host.runTurnWithRetries(input);
+  const host = bindTurnKernelHost(rt.l5());
+  await host.runTurnWithRetries(input);
 
-    assert.equal(adapter.calls.turns, 1);
-    const sent = adapter.inputs[0].messages;
-    assert.ok(estimateMessageTokens(sent) <= budget.historyTokens);
-    assert.match(textOf(sent[sent.length - 1]), /LATEST_USER_QUESTION/);
-    assert.equal(sent[sent.length - 1].role, 'user');
-    assertWaveIntegrity(sent);
-    assert.ok(adapter.calls.summaries >= 1);
-    const replaced = rt.store.foldMessages(sid).find((message) => message.key === 'compact-summary');
-    assert.ok(replaced, 'summary lives in the same session');
-  } finally {
-    await rt.destroy();
-  }
+  assert.equal(adapter.calls.turns, 1);
+  const sent = adapter.inputs[0].messages;
+  assert.ok(estimateMessageTokens(sent) <= budget.historyTokens);
+  assert.match(textOf(sent[sent.length - 1]), /LATEST_USER_QUESTION/);
+  assert.equal(sent[sent.length - 1].role, 'user');
+  assertWaveIntegrity(sent);
+  assert.ok(adapter.calls.summaries >= 1);
+  const replaced = rt.store.foldMessages(sid).find((message) => message.key === 'compact-summary');
+  assert.ok(replaced, 'summary lives in the same session');
 });
 
 test('overflow compaction tightens the kept tail along the ladder instead of summarizing one message [AC:bot-infinite-stream#AC-1]', async (t) => {
@@ -229,7 +227,7 @@ test('with no summarizable prefix, oversized tool outputs are shortened oldest f
 
 // ── AC-2 ────────────────────────────────────────────────────────────────
 
-test('a real upstream context_length_exceeded is compacted on the spot and retried once [AC:bot-infinite-stream#AC-2]', async () => {
+test('a real upstream context_length_exceeded is compacted on the spot and retried once [AC:bot-infinite-stream#AC-2]', async (t) => {
   let upstreamLimit = 30_000;
   const adapter = scriptedAdapter(131072, {
     runTurn(input) {
@@ -239,25 +237,21 @@ test('a real upstream context_length_exceeded is compacted on the spot and retri
       return { assistantParts: [{ type: 'text', text: 'RECOVERED-REPLY' }], stopReason: 'end' };
     }
   });
-  const rt = makeRuntime(adapter);
-  try {
-    const { sid } = botOf(rt);
-    appendDense(rt.store, sid, 60, 700, 'old');
-    rt.store.appendMessage(sid, 'user', [{ type: 'text', text: 'LATEST_USER_QUESTION' }]);
-    assert.ok(estimateMessageTokens(rt.store.foldMessages(sid)) > upstreamLimit);
+  const rt = makeRuntime(t, adapter);
+  const { sid } = botOf(rt);
+  appendDense(rt.store, sid, 60, 700, 'old');
+  rt.store.appendMessage(sid, 'user', [{ type: 'text', text: 'LATEST_USER_QUESTION' }]);
+  assert.ok(estimateMessageTokens(rt.store.foldMessages(sid)) > upstreamLimit);
 
-    await rt.runSession(sid);
+  await rt.runSession(sid);
 
-    assert.equal(adapter.calls.turns, 2, 'one overflow, one retry');
-    assert.equal(adapter.calls.summaries, 1, 'one summary call, no spinning');
-    const folded = rt.store.foldMessages(sid);
-    assert.ok(folded.some((message) => message.key === 'compact-summary'));
-    assert.ok(folded.some((message) => textOf(message) === 'LATEST_USER_QUESTION'));
-    assert.equal(getLatestAssistantText(rt.store, sid), 'RECOVERED-REPLY');
-    assert.ok(rt.store.listMessages(sid).some((message) => textOf(message).startsWith('old-0 ')), 'original history is kept in the log');
-  } finally {
-    await rt.destroy();
-  }
+  assert.equal(adapter.calls.turns, 2, 'one overflow, one retry');
+  assert.equal(adapter.calls.summaries, 1, 'one summary call, no spinning');
+  const folded = rt.store.foldMessages(sid);
+  assert.ok(folded.some((message) => message.key === 'compact-summary'));
+  assert.ok(folded.some((message) => textOf(message) === 'LATEST_USER_QUESTION'));
+  assert.equal(getLatestAssistantText(rt.store, sid), 'RECOVERED-REPLY');
+  assert.ok(rt.store.listMessages(sid).some((message) => textOf(message).startsWith('old-0 ')), 'original history is kept in the log');
 });
 
 test('forced compaction returns the real replaced range; the non-forced call still returns at once [AC:bot-infinite-stream#AC-2]', async (t) => {
@@ -299,40 +293,36 @@ test('forced compaction with nothing running summarizes synchronously and surviv
 
 // ── AC-3 ────────────────────────────────────────────────────────────────
 
-test('after compaction the summary leads the history and the user message ends the model input [AC:bot-infinite-stream#AC-3]', async () => {
+test('after compaction the summary leads the history and the user message ends the model input [AC:bot-infinite-stream#AC-3]', async (t) => {
   const adapter = scriptedAdapter(131072);
-  const rt = makeRuntime(adapter);
-  try {
-    const { sid, context } = botOf(rt);
-    appendDense(rt.store, sid, 20, 200, 'turn');
-    rt.store.appendMessage(sid, 'assistant', [{ type: 'text', text: 'KEPT-ASSISTANT-REPLY' }]);
-    rt.store.appendMessage(sid, 'user', [{ type: 'text', text: 'FINAL_QUESTION' }]);
+  const rt = makeRuntime(t, adapter);
+  const { sid, context } = botOf(rt);
+  appendDense(rt.store, sid, 20, 200, 'turn');
+  rt.store.appendMessage(sid, 'assistant', [{ type: 'text', text: 'KEPT-ASSISTANT-REPLY' }]);
+  rt.store.appendMessage(sid, 'user', [{ type: 'text', text: 'FINAL_QUESTION' }]);
 
-    const result = await autoCompactForTurn(compactFrom(rt.l5()), context(), {
-      force: true,
-      keepRecent: 2,
-      fitHistoryTokens: 1_000_000
-    });
-    assert.ok(result.replaced);
-    const folded = rt.store.foldMessages(sid);
-    assert.equal(folded[folded.length - 1].key, 'compact-summary', 'the log writes the summary last');
-    assert.equal(folded[folded.length - 1].role, 'assistant');
-    assert.equal(getLatestAssistantText(rt.store, sid), 'KEPT-ASSISTANT-REPLY', 'summary is not the latest reply');
+  const result = await autoCompactForTurn(compactFrom(rt.l5()), context(), {
+    force: true,
+    keepRecent: 2,
+    fitHistoryTokens: 1_000_000
+  });
+  assert.ok(result.replaced);
+  const folded = rt.store.foldMessages(sid);
+  assert.equal(folded[folded.length - 1].key, 'compact-summary', 'the log writes the summary last');
+  assert.equal(folded[folded.length - 1].role, 'assistant');
+  assert.equal(getLatestAssistantText(rt.store, sid), 'KEPT-ASSISTANT-REPLY', 'summary is not the latest reply');
 
-    await rt.runSession(sid);
+  await rt.runSession(sid);
 
-    const sent = adapter.inputs[0].messages;
-    const summaryAt = sent.findIndex((message) => message.key === 'compact-summary');
-    const userAt = sent.findLastIndex((message) => message.role === 'user');
-    assert.ok(summaryAt >= 0, 'summary is sent');
-    assert.equal(sent[summaryAt].role, 'assistant');
-    assert.ok(summaryAt < userAt, 'summary comes before the latest user message');
-    assert.equal(sent[sent.length - 1].role, 'user');
-    assert.match(textOf(sent[sent.length - 1]), /FINAL_QUESTION/);
-    assert.equal(getLatestAssistantText(rt.store, sid), 'REAL-REPLY');
-  } finally {
-    await rt.destroy();
-  }
+  const sent = adapter.inputs[0].messages;
+  const summaryAt = sent.findIndex((message) => message.key === 'compact-summary');
+  const userAt = sent.findLastIndex((message) => message.role === 'user');
+  assert.ok(summaryAt >= 0, 'summary is sent');
+  assert.equal(sent[summaryAt].role, 'assistant');
+  assert.ok(summaryAt < userAt, 'summary comes before the latest user message');
+  assert.equal(sent[sent.length - 1].role, 'user');
+  assert.match(textOf(sent[sent.length - 1]), /FINAL_QUESTION/);
+  assert.equal(getLatestAssistantText(rt.store, sid), 'REAL-REPLY');
 });
 
 test('summary placement keeps leading system messages first and is a no-op when already ordered [AC:bot-infinite-stream#AC-3]', () => {
@@ -483,7 +473,7 @@ test('error-first selection brings each error result back with its tool call [AC
 
 // ── AC-6 ────────────────────────────────────────────────────────────────
 
-test('/new cancels an in-flight background summary and compacts the same session [AC:bot-infinite-stream#AC-6]', async () => {
+test('/new cancels an in-flight background summary and compacts the same session [AC:bot-infinite-stream#AC-6]', async (t) => {
   let calls = 0;
   const adapter = scriptedAdapter(8192);
   adapter.completeText = async () => {
@@ -491,32 +481,28 @@ test('/new cancels an in-flight background summary and compacts the same session
     if (calls === 1) return new Promise(() => {}); // stale background request that never answers
     return SUMMARY('NEW');
   };
-  const rt = makeRuntime(adapter);
-  try {
-    const { sid, bot, context } = botOf(rt);
-    appendDense(rt.store, sid, 8, 700, 'turn');
-    rt.store.appendMessage(sid, 'user', [{ type: 'text', text: 'short chat ask' }]);
-    const sessionsBefore = rt.listSessions().map((session) => session.id).sort();
+  const rt = makeRuntime(t, adapter);
+  const { sid, bot, context } = botOf(rt);
+  appendDense(rt.store, sid, 8, 700, 'turn');
+  rt.store.appendMessage(sid, 'user', [{ type: 'text', text: 'short chat ask' }]);
+  const sessionsBefore = rt.listSessions().map((session) => session.id).sort();
 
-    await autoCompactForTurn(compactFrom(rt.l5()), context());
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(calls, 1, 'background summary is in flight');
+  await autoCompactForTurn(compactFrom(rt.l5()), context());
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls, 1, 'background summary is in flight');
 
-    const outcome = await rt.handleBotChatCommand(sid, '/new');
+  const outcome = await rt.handleBotChatCommand(sid, '/new');
 
-    assert.equal(outcome?.code, 'compacted');
-    assert.equal(outcome?.sessionId, sid);
-    assert.equal(calls, 2);
-    assert.deepEqual(rt.listSessions().map((session) => session.id).sort(), sessionsBefore);
-    const folded = rt.store.foldMessages(sid);
-    assert.equal(folded.filter((message) => message.key === 'compact-summary').length, 1);
-    assert.match(rt.getSession(sid).summary, /DECISION-NEW/);
-    assert.ok(folded.length <= 4, 'earlier turns collapsed into the one summary');
-    await waitForBotSummary(rt.store, sid);
-    assert.equal(rt.openBot(bot.id).sessionId, sid);
-  } finally {
-    await rt.destroy();
-  }
+  assert.equal(outcome?.code, 'compacted');
+  assert.equal(outcome?.sessionId, sid);
+  assert.equal(calls, 2);
+  assert.deepEqual(rt.listSessions().map((session) => session.id).sort(), sessionsBefore);
+  const folded = rt.store.foldMessages(sid);
+  assert.equal(folded.filter((message) => message.key === 'compact-summary').length, 1);
+  assert.match(rt.getSession(sid).summary, /DECISION-NEW/);
+  assert.ok(folded.length <= 4, 'earlier turns collapsed into the one summary');
+  await waitForBotSummary(rt.store, sid);
+  assert.equal(rt.openBot(bot.id).sessionId, sid);
 });
 
 test('cancelBotSummary stops a running summary without publishing or backing off [AC:bot-infinite-stream#AC-6]', async (t) => {
@@ -683,9 +669,15 @@ test('non-fit pruning never splits tool pairs, failed bg summary still allows fo
 });
 
 function capturingRuntime(t) {
-  const dir = mkdtempSync(join(tmpdir(), 'bot-jev-view-'));
+  let runtime;
+  t.after(async () => {
+    await runtime.destroy();
+    const writes = [...runtime.pendingTraceWrites.values()].flatMap((pending) => [...pending]);
+    await Promise.allSettled(writes);
+  });
+  const dir = createTempDir(t, 'bot-jev-view-');
   const captured = { messages: [] };
-  const runtime = new RawAgentRuntime({
+  runtime = new RawAgentRuntime({
     repoRoot: dir,
     stateDir: dir,
     modelAdapter: {
@@ -698,12 +690,6 @@ function capturingRuntime(t) {
       async summarizeMessages() { return SUMMARY('JEV-BG'); },
       async completeText() { return SUMMARY('JEV-BG'); }
     }
-  });
-  t.after(async () => {
-    await runtime.destroy();
-    const writes = [...runtime.pendingTraceWrites.values()].flatMap((pending) => [...pending]);
-    await Promise.allSettled(writes);
-    rmSync(dir, { recursive: true, force: true });
   });
   return { runtime, captured };
 }
@@ -1223,10 +1209,12 @@ test('delivery tightens an oversized summary to fit the selected tail [AC:bot-in
 test('a reported upstream limit sets the fit target for the sole retry [AC:bot-infinite-stream#AC-2]', async (t) => {
   // 17. When upstream reports an explicit smaller context limit (e.g. 16,384 vs local 65,536),
   //     overflow recovery learns that limit and compacts tightly enough to succeed on the very first retry.
-  const dir17 = mkdtempSync(join(tmpdir(), 'bot-upstream-limit-'));
+  let rt17;
+  t.after(() => rt17.destroy());
+  const dir17 = createTempDir(t, 'bot-upstream-limit-');
   let turns17 = 0;
   let retryTokens17 = 0;
-  const rt17 = new RawAgentRuntime({
+  rt17 = new RawAgentRuntime({
     repoRoot: dir17,
     stateDir: dir17,
     modelAdapter: {
@@ -1245,10 +1233,6 @@ test('a reported upstream limit sets the fit target for the sole retry [AC:bot-i
       async summarizeMessages() { return SUMMARY('NARROW-16K'); },
       async completeText() { return SUMMARY('NARROW-16K'); }
     }
-  });
-  t.after(async () => {
-    await rt17.destroy();
-    rmSync(dir17, { recursive: true, force: true });
   });
   const bot17 = rt17.createBot({ name: 'Upstream 16k Bot' });
   const sess17Id = rt17.openBot(bot17.id).sessionId;
@@ -1291,9 +1275,11 @@ test('a short summary stub and oversized tool prune commit together [AC:bot-infi
 test('a failed summary shrinks the existing summary before the latest user [AC:bot-infinite-stream#AC-1]', async (t) => {
   // 19. When an existing compact-summary was written BEFORE a new large user message (no raw prefix left)
   //     and the summarizer returns 503, forced compaction shrinks the existing compact-summary in place instead of failing.
-  const dir19 = mkdtempSync(join(tmpdir(), 'bot-pre-summary-503-'));
+  let rt19;
+  t.after(() => rt19.destroy());
+  const dir19 = createTempDir(t, 'bot-pre-summary-503-');
   let sentMessages19 = [];
-  const rt19 = new RawAgentRuntime({
+  rt19 = new RawAgentRuntime({
     repoRoot: dir19,
     stateDir: dir19,
     modelAdapter: {
@@ -1306,10 +1292,6 @@ test('a failed summary shrinks the existing summary before the latest user [AC:b
       async summarizeMessages() { throw new Error('503 Service Unavailable'); },
       async completeText() { throw new Error('503 Service Unavailable'); }
     }
-  });
-  t.after(async () => {
-    await rt19.destroy();
-    rmSync(dir19, { recursive: true, force: true });
   });
   const bot19 = rt19.createBot({ name: 'Pre-Summary 503 Bot' });
   const sess19Id = rt19.openBot(bot19.id).sessionId;
@@ -1380,14 +1362,19 @@ test('summary budgeting preserves the order of two closed tool waves [AC:bot-inf
 test('prune-only recovery shrinks an existing summary without changing its span [AC:bot-infinite-stream#AC-2]', async (t) => {
   // 21. Foreground forced compaction awaiting a failed (503) background summary enters pruneOnly,
   //     and MUST still shrink an existing compact-summary in place (preserving replaces_start..end) so overflow retry succeeds.
-  const dir21 = mkdtempSync(join(tmpdir(), 'bot-bg503-pruneonly-'));
+  let rt21;
   let bgReject21;
+  t.after(async () => {
+    bgReject21?.(new Error('cleanup'));
+    await rt21.destroy();
+  });
+  const dir21 = createTempDir(t, 'bot-bg503-pruneonly-');
   let bgEntered21Resolve;
   const bgEntered21 = new Promise((r) => { bgEntered21Resolve = r; });
   let sumCalls21 = 0;
   let runCalls21 = 0;
   let retryTokens21 = 0;
-  const rt21 = new RawAgentRuntime({
+  rt21 = new RawAgentRuntime({
     repoRoot: dir21,
     stateDir: dir21,
     modelAdapter: {
@@ -1415,11 +1402,6 @@ test('prune-only recovery shrinks an existing summary without changing its span 
         return '';
       }
     }
-  });
-  t.after(async () => {
-    bgReject21?.(new Error('cleanup'));
-    await rt21.destroy();
-    rmSync(dir21, { recursive: true, force: true });
   });
   const bot21 = rt21.createBot({ name: 'Bg503 PruneOnly Shrink Bot' });
   const sess21Id = rt21.openBot(bot21.id).sessionId;
@@ -1510,12 +1492,17 @@ test('delivery counts the memory appendix after Jev drops old WAL rows [AC:bot-i
 test('a tool schema change during a failed background summary still deduplicates failure [AC:bot-infinite-stream#AC-2]', async (t) => {
   // 23. Changing ONLY toolSchemaTokens while awaiting a 503 background summary must STILL trigger pruneOnly
   //     (no duplicate 503 summarizer call) and shrink the existing compact-summary in place.
-  const dir23 = mkdtempSync(join(tmpdir(), 'bot-schema-change-503-'));
+  let rt23;
   let bgReject23;
+  t.after(async () => {
+    bgReject23?.(new Error('cleanup'));
+    await rt23.destroy();
+  });
+  const dir23 = createTempDir(t, 'bot-schema-change-503-');
   let bgEntered23Resolve;
   const bgEntered23 = new Promise((r) => { bgEntered23Resolve = r; });
   let sumCalls23 = 0;
-  const rt23 = new RawAgentRuntime({
+  rt23 = new RawAgentRuntime({
     repoRoot: dir23,
     stateDir: dir23,
     modelAdapter: {
@@ -1536,11 +1523,6 @@ test('a tool schema change during a failed background summary still deduplicates
         return '';
       }
     }
-  });
-  t.after(async () => {
-    bgReject23?.(new Error('cleanup'));
-    await rt23.destroy();
-    rmSync(dir23, { recursive: true, force: true });
   });
   const bot23 = rt23.createBot({ name: 'Schema Change 503 Bot' });
   const sess23Id = rt23.openBot(bot23.id).sessionId;
@@ -1692,7 +1674,7 @@ test('undocumented overflow compacts closed tool waves within a single turn [AC:
   //     a SINGLE overflow compaction pass must prune AND fall through to summarize Wave 1 so the single retry succeeds.
   let attempts26 = 0;
   let lastAcceptedTokens26 = 0;
-  const rt26 = makeRuntime({
+  const rt26 = makeRuntime(t, {
     name: 'undoc-6k-single-turn',
     contextWindow: 32_000,
     async runTurn({ messages }) {
@@ -1708,7 +1690,6 @@ test('undocumented overflow compacts closed tool waves within a single turn [AC:
       return SUMMARY('wave1-fallback-26');
     }
   });
-  t.after(() => rt26.destroy());
   const bot26 = rt26.createBot({ name: 'Single Turn Prune+Summary Fallback Bot 26' });
   const sess26Id = rt26.openBot(bot26.id).sessionId;
   rt26.store.appendMessage(sess26Id, 'user', [{ type: 'text', text: block('single-turn-user-26', 1400) }]);
@@ -1776,7 +1757,7 @@ test('a prior summary allows current-turn summarization after pruning misses fit
   //     prevent pickCompactRange / compactCanonicalBot from summarizing Wave 1 after in-place pruning still exceeds fit.
   let attempts28 = 0;
   let lastAcceptedTokens28 = 0;
-  const rt28 = makeRuntime({
+  const rt28 = makeRuntime(t, {
     name: 'undoc-6k-prior-summary-waves',
     contextWindow: 32_000,
     async runTurn({ messages }) {
@@ -1792,7 +1773,6 @@ test('a prior summary allows current-turn summarization after pruning misses fit
       return SUMMARY('rolled-up-28');
     }
   });
-  t.after(() => rt28.destroy());
   const bot28 = rt28.createBot({ name: 'Prior Summary Two Waves Bot 28' });
   const sess28Id = rt28.openBot(bot28.id).sessionId;
   // Seed an existing rolling compact-summary before the current turn.
@@ -1871,7 +1851,7 @@ test('overflow can summarize a raw turn alongside an existing summary [AC:bot-in
   //     a SINGLE overflow compaction call must compact the pre-user prefix AND continue onto Wave 1 so the single retry succeeds.
   let attempts30 = 0;
   let lastAcceptedTokens30 = 0;
-  const rt30 = makeRuntime({
+  const rt30 = makeRuntime(t, {
     name: 'undoc-6k-prior-summary-plus-turn-waves',
     contextWindow: 32_000,
     async runTurn({ messages }) {
@@ -1887,7 +1867,6 @@ test('overflow can summarize a raw turn alongside an existing summary [AC:bot-in
       return SUMMARY('rolled-up-30');
     }
   });
-  t.after(() => rt30.destroy());
   const bot30 = rt30.createBot({ name: 'Prior Summary Plus Uncompacted Turn Bot 30' });
   const sess30Id = rt30.openBot(bot30.id).sessionId;
   rt30.store.appendMessage(sess30Id, 'user', [{ type: 'text', text: 'old-u-30-1' }]);
@@ -1934,7 +1913,7 @@ test('two-pass recovery fits a prefix and current-turn tool waves [AC:bot-infini
   //     rejected prompt AND <= 75% of post-prune prompt so Pass 2 still triggers and recovers on single retry.
   let attempts31 = 0;
   let lastAcceptedTokens31 = 0;
-  const rt31 = makeRuntime({
+  const rt31 = makeRuntime(t, {
     name: 'undoc-6k-big-tool-outputs-31',
     contextWindow: 32_000,
     async runTurn({ messages }) {
@@ -1950,7 +1929,6 @@ test('two-pass recovery fits a prefix and current-turn tool waves [AC:bot-infini
       return SUMMARY('rolled-up-31');
     }
   });
-  t.after(() => rt31.destroy());
   const bot31 = rt31.createBot({ name: 'Big Tool Outputs Undoc Limit Bot 31' });
   const sess31Id = rt31.openBot(bot31.id).sessionId;
   rt31.store.appendMessage(sess31Id, 'user', [{ type: 'text', text: 'old-u-31-1' }]);
@@ -1997,7 +1975,7 @@ test('a large pre-user turn still triggers a second compaction pass on undocumen
   //     ALWAYS continue into Pass 2 to compact Wave 1 down to the minimal closed view (<= 6,000) on single retry.
   let attempts32 = 0;
   let lastAcceptedTokens32 = 0;
-  const rt32 = makeRuntime({
+  const rt32 = makeRuntime(t, {
     name: 'undoc-6k-large-prefix-waves-32',
     contextWindow: 32_000,
     async runTurn({ messages }) {
@@ -2013,7 +1991,6 @@ test('a large pre-user turn still triggers a second compaction pass on undocumen
       return SUMMARY('rolled-up-32');
     }
   });
-  t.after(() => rt32.destroy());
   const bot32 = rt32.createBot({ name: 'Large Prefix Plus Two Waves Undoc Limit Bot 32' });
   const sess32Id = rt32.openBot(bot32.id).sessionId;
   rt32.store.appendMessage(sess32Id, 'user', [{ type: 'text', text: 'old-u-32-1' }]);
@@ -2083,7 +2060,7 @@ test('a rate-limit response does not set the observed context window [AC:bot-inf
   );
   let calls33 = 0;
   let allow33 = false;
-  const rt33 = makeRuntime({
+  const rt33 = makeRuntime(t, {
     name: 'rate-limit-recovery-33',
     contextWindow: 32_000,
     async runTurn() {
@@ -2096,7 +2073,6 @@ test('a rate-limit response does not set the observed context window [AC:bot-inf
       return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'after-429-ok' }] };
     }
   });
-  t.after(() => rt33.destroy());
   const bot33 = rt33.createBot({ name: 'Rate Limit Safe Bot 33' });
   const sess33Id = rt33.openBot(bot33.id).sessionId;
   const kernelHost33 = bindTurnKernelHost(rt33);
@@ -2140,7 +2116,7 @@ test('undocumented overflow escalates after waiting for a normal background summ
   });
   let unblockBg34;
   const bgGate34 = new Promise((resolve) => { unblockBg34 = resolve; });
-  const rt34 = makeRuntime({
+  const rt34 = makeRuntime(t, {
     name: 'undoc-6k-bg-race-34',
     contextWindow: 64_000,
     async runTurn({ messages }) {
@@ -2165,7 +2141,6 @@ test('undocumented overflow escalates after waiting for a normal background summ
       return SUMMARY(`rolled-up-34-${summaryCalls34}`);
     }
   });
-  t.after(() => rt34.destroy());
   const bot34 = rt34.createBot({ name: 'Undoc Overflow Waits Bg Bot 34' });
   const sess34Id = rt34.openBot(bot34.id).sessionId;
   for (let i = 0; i < 6; i += 1) {
@@ -2216,7 +2191,7 @@ test('undocumented overflow recovers with two stages and one model retry [AC:bot
   //     unpruned post-summary view (~6,164 tokens) sits below the guessed fit (~7,000).
   let attempts35 = 0;
   let lastAcceptedTokens35 = 0;
-  const rt35 = makeRuntime({
+  const rt35 = makeRuntime(t, {
     name: 'undoc-6k-prune-latest-wave-35',
     contextWindow: 32_000,
     async runTurn({ messages }) {
@@ -2232,7 +2207,6 @@ test('undocumented overflow recovers with two stages and one model retry [AC:bot
       return SUMMARY('rolled-up-35');
     }
   });
-  t.after(() => rt35.destroy());
   const bot35 = rt35.createBot({ name: 'Undoc Prune Latest Wave Bot 35' });
   const sess35Id = rt35.openBot(bot35.id).sessionId;
   rt35.store.appendMessage(sess35Id, 'user', [{ type: 'text', text: block('old-u-35', 3500) }]);
@@ -2277,7 +2251,7 @@ test('overflow recovery excludes the trailing hook notice from the protected tai
   //     closed tool wave during Pass 2 of an undocumented overflow.
   let attempts36 = 0;
   let lastAcceptedTokens36 = 0;
-  const rt36 = makeRuntime({
+  const rt36 = makeRuntime(t, {
     name: 'undoc-6k-on-compact-sys-36',
     contextWindow: 32_000,
     async runTurn({ messages }) {
@@ -2293,7 +2267,6 @@ test('overflow recovery excludes the trailing hook notice from the protected tai
       return SUMMARY('rolled-up-36');
     }
   });
-  t.after(() => rt36.destroy());
   rt36.extensionRegistry.register({
     id: 'on-compact-notice-36',
     name: 'on-compact-notice-36',
@@ -2350,7 +2323,7 @@ test('forced overflow recovery tightens the oversized summary left by background
   const bgStarted37 = new Promise((resolve) => { releaseBgStarted37 = resolve; });
   let unblockBg37;
   const bgGate37 = new Promise((resolve) => { unblockBg37 = resolve; });
-  const rt37 = makeRuntime({
+  const rt37 = makeRuntime(t, {
     name: 'undoc-6k-shrink-zero-room-37',
     contextWindow: 64_000,
     async runTurn({ messages }) {
@@ -2369,7 +2342,6 @@ test('forced overflow recovery tightens the oversized summary left by background
       return block('giant-bg-summary-37', 2_500);
     }
   });
-  t.after(() => rt37.destroy());
   const bot37 = rt37.createBot({ name: 'Shrink Zero Room Bot 37' });
   const sess37Id = rt37.openBot(bot37.id).sessionId;
   rt37.store.appendMessage(sess37Id, 'user', [{ type: 'text', text: block('old-u-37-1', 4000) }]);
@@ -2396,7 +2368,7 @@ test('plain-text overflow bounds and tightens the summarizer input [AC:bot-infin
     let attempts38 = 0;
     let lastAcceptedTokens38 = 0;
     let maxSummaryTokens38 = 0;
-    const rt38 = makeRuntime({
+    const rt38 = makeRuntime(t, {
       name: `undoc-6k-plaintext-summarizer-${label38}`,
       contextWindow: 32_000,
       async runTurn({ messages }) {
@@ -2417,7 +2389,6 @@ test('plain-text overflow bounds and tightens the summarizer input [AC:bot-infin
         return SUMMARY(`plaintext-38-${label38}`);
       }
     });
-    t.after(() => rt38.destroy());
     const bot38 = rt38.createBot({ name: `Plaintext Summarizer Bound Bot 38 ${label38}` });
     const sess38Id = rt38.openBot(bot38.id).sessionId;
     for (let i = 0; i < turns38; i += 1) {
@@ -2443,7 +2414,7 @@ test('a minimal stub commits when the latest user alone exceeds the fit target [
   //     committing the minimal stub + cumulative source pointer so the single retry succeeds <= 6,000.
   let attempts39 = 0;
   let lastAcceptedTokens39 = 0;
-  const rt39 = makeRuntime({
+  const rt39 = makeRuntime(t, {
     name: 'undoc-6k-new-summary-zero-room-39',
     contextWindow: 32_000,
     async runTurn({ messages }) {
@@ -2459,7 +2430,6 @@ test('a minimal stub commits when the latest user alone exceeds the fit target [
       return SUMMARY('new-summary-zero-room-39');
     }
   });
-  t.after(() => rt39.destroy());
   const bot39 = rt39.createBot({ name: 'New Summary Zero Room Bot 39' });
   const sess39Id = rt39.openBot(bot39.id).sessionId;
   rt39.store.appendMessage(sess39Id, 'user', [{ type: 'text', text: block('old-u-39', 2_000) }]);
@@ -2486,7 +2456,7 @@ test('forced recovery retries a background overflow with bounded summary input [
   const bgStarted40 = new Promise((resolve) => { releaseBgStarted40 = resolve; });
   let unblockBg40;
   const bgGate40 = new Promise((resolve) => { unblockBg40 = resolve; });
-  const rt40 = makeRuntime({
+  const rt40 = makeRuntime(t, {
     name: 'undoc-6k-bg-overflow-plaintext-40',
     contextWindow: 128_000,
     async runTurn({ messages }) {
@@ -2512,7 +2482,6 @@ test('forced recovery retries a background overflow with bounded summary input [
       return SUMMARY(`bg-overflow-recovered-40-${completeCalls40}`);
     }
   });
-  t.after(() => rt40.destroy());
   const bot40 = rt40.createBot({ name: 'Bg Overflow Plaintext Bot 40' });
   const sess40Id = rt40.openBot(bot40.id).sessionId;
   for (let i = 0; i < 9; i += 1) {
@@ -2539,7 +2508,7 @@ test('the compact hook notice and summary precede conversation and retain the la
   let seenRoles41 = [];
   let seenLastText41 = '';
   let attempts41 = 0;
-  const rt41 = makeRuntime({
+  const rt41 = makeRuntime(t, {
     name: 'on-compact-order-41',
     contextWindow: 32_000,
     async runTurn({ messages }) {
@@ -2555,7 +2524,6 @@ test('the compact hook notice and summary precede conversation and retain the la
       return SUMMARY('ordered-41');
     }
   });
-  t.after(() => rt41.destroy());
   rt41.extensionRegistry.register({
     id: 'on-compact-order-hook-41',
     name: 'on-compact-order-hook-41',
@@ -2660,7 +2628,7 @@ test('/new cancels a background summary inside the compact hook [AC:bot-infinite
   // 44. [AC:bot-infinite-stream#AC-6] `/new` cancelling a background summary stuck inside an `on_compact`
   //     hook must unblock immediately (even if the hook never returns or resolves late) and must NEVER
   //     append the cancelled background hook's `systemMessage` into WAL or the next model view.
-  const rt44 = makeRuntime({
+  const rt44 = makeRuntime(t, {
     name: 'cancel-on-compact-hook-44',
     contextWindow: 32_000,
     async runTurn() {
@@ -2670,7 +2638,6 @@ test('/new cancels a background summary inside the compact hook [AC:bot-infinite
       return SUMMARY('new-clean-44');
     }
   });
-  t.after(() => rt44.destroy());
   let hookCalls44 = 0;
   let hookEnteredResolve44;
   const hookEntered44 = new Promise((resolve) => { hookEnteredResolve44 = resolve; });
@@ -3014,12 +2981,16 @@ test('/new preempts a shared SQLite lease from another runtime [AC:bot-infinite-
   // 49. [AC:bot-infinite-stream#AC-6] `/new` on Runtime B must preempt a background summary lease
   //     held by Runtime A on the same shared SQLite DB, commit `/new`'s summary, and cause Runtime A's
   //     older background summary to abort cleanly without overwriting WAL.
-  const repoDir49 = mkdtempSync(join(tmpdir(), 'inf-repo49-'));
-  const stateDir49 = mkdtempSync(join(tmpdir(), 'inf-state49-'));
+  let rtA49;
+  let rtB49;
+  t.after(() => rtA49.destroy());
+  t.after(() => rtB49.destroy());
+  const repoDir49 = createTempDir(t, 'inf-repo49-');
+  const stateDir49 = createTempDir(t, 'inf-state49-');
   let bgAEnter49, bgARelease49;
   const bgAEntered49 = new Promise((r) => { bgAEnter49 = r; });
   const bgAGate49 = new Promise((r) => { bgARelease49 = r; });
-  const rtA49 = new RawAgentRuntime({
+  rtA49 = new RawAgentRuntime({
     repoRoot: repoDir49,
     stateDir: stateDir49,
     modelAdapter: {
@@ -3033,7 +3004,7 @@ test('/new preempts a shared SQLite lease from another runtime [AC:bot-infinite-
       }
     }
   });
-  const rtB49 = new RawAgentRuntime({
+  rtB49 = new RawAgentRuntime({
     repoRoot: repoDir49,
     stateDir: stateDir49,
     modelAdapter: {
@@ -3044,10 +3015,6 @@ test('/new preempts a shared SQLite lease from another runtime [AC:bot-infinite-
         return SUMMARY('FRESH-NEW-RUNTIME-B-49');
       }
     }
-  });
-  t.after(async () => {
-    await rtA49.destroy();
-    await rtB49.destroy();
   });
   const bot49 = rtA49.createBot({ name: 'Cross-Runtime New Bot 49' });
   const sid49 = rtA49.openBot(bot49.id).sessionId;
@@ -3078,7 +3045,7 @@ test('/new renews its lease before the summarizer call [AC:bot-infinite-stream#A
   //     still commits cleanly instead of expiring and reporting nothing to compact.
   const origDateNow50 = Date.now;
   let virtualNow50 = origDateNow50();
-  const rt50 = makeRuntime({
+  const rt50 = makeRuntime(t, {
     name: 'slow-new-renew-50',
     contextWindow: 32_000,
     async runTurn() { return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'ok' }] }; },
@@ -3087,7 +3054,6 @@ test('/new renews its lease before the summarizer call [AC:bot-infinite-stream#A
       return SUMMARY('SLOW-NEW-RENEWED-50');
     }
   });
-  t.after(() => rt50.destroy());
   rt50.extensionRegistry.register({
     id: 'slow-on-compact-50',
     name: 'slow-on-compact-50',
@@ -3164,15 +3130,14 @@ test('forced compaction joins the other runtime on the same SQLite database [AC:
   //     an active background summary job, Runtime A's foreground forced compaction must join and
   //     wait for Runtime B's job instead of failing immediately with `lease_busy`, reusing its
   //     compacted result once Runtime B commits.
-  const dir52 = mkdtempSync(join(tmpdir(), 'inf-shared52-'));
+  let storeA52;
+  let storeB52;
+  t.after(() => storeA52.db.close());
+  t.after(() => storeB52.db.close());
+  const dir52 = createTempDir(t, 'inf-shared52-');
   const dbPath52 = join(dir52, 'state.db');
-  const storeA52 = new SqliteStateStore(dbPath52);
-  const storeB52 = new SqliteStateStore(dbPath52);
-  t.after(() => {
-    storeA52.db.close();
-    storeB52.db.close();
-    rmSync(dir52, { recursive: true, force: true });
-  });
+  storeA52 = new SqliteStateStore(dbPath52);
+  storeB52 = new SqliteStateStore(dbPath52);
   const session52 = storeA52.createSession({
     title: 'shared-bot-52',
     mode: 'chat',

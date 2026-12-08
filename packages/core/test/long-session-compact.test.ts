@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { existsSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -51,15 +51,15 @@ function scripted(summary: string) {
   };
 }
 
-test('a bot history over the send ceiling and under half the window is summarized [AC:long-session-compact#AC-1]', async () => {
+test('a bot history over the send ceiling and under half the window is summarized [AC:long-session-compact#AC-1]', async (t) => {
   const { SqliteStateStore } = await import('../src/storage.ts');
   const { autoCompactSession } = await import('../src/runtime/compact-host.ts');
   const { createExtensionRegistry } = await import('../src/extensions/extension-registry.ts');
   const { estimateMessageTokens } = await import('../src/model/token-estimate.ts');
   const { resolveBotWindowBudget } = await import('../src/session/history/window.ts');
-  const dir = mkdtempSync(join(tmpdir(), 'long-compact-'));
+  const dir = createTempDir(t, 'long-compact-');
   const store = new SqliteStateStore(join(dir, 'state.db'));
-  try {
+  t.after(() => store.db.close());
     const session = store.createSession({
       title: 'bot chat',
       mode: 'chat',
@@ -96,12 +96,9 @@ test('a bot history over the send ceiling and under half the window is summarize
     assert.ok(result.replaced);
     assert.equal(model.calls.length, 1);
     assert.match(store.getSession(session.id)?.summary ?? '', /keep the long middle/);
-  } finally {
-    store.db.close();
-  }
 });
 
-test('a long session under the token threshold still gets an LLM summary [AC:long-session-compact#AC-2]', async () => {
+test('a long session under the token threshold still gets an LLM summary [AC:long-session-compact#AC-2]', async (t) => {
   const { SqliteStateStore } = await import('../src/storage.ts');
   const { autoCompactSession, LONG_SESSION_COMPACT_MESSAGES } = await import('../src/runtime/compact-host.ts');
   const { createExtensionRegistry } = await import('../src/extensions/extension-registry.ts');
@@ -110,9 +107,9 @@ test('a long session under the token threshold still gets an LLM summary [AC:lon
   const { resolveBotWindowBudget } = await import('../src/session/history/window.ts');
   assert.equal(LONG_SESSION_COMPACT_MESSAGES, 56);
   assert.equal(resolveHistoryTokenBudget('RAW_AGENT_COMPACT_TOKEN_THRESHOLD', {}), 109072);
-  const dir = mkdtempSync(join(tmpdir(), 'long-count-'));
+  const dir = createTempDir(t, 'long-count-');
   const store = new SqliteStateStore(join(dir, 'state.db'));
-  try {
+  t.after(() => store.db.close());
     for (const kind of ['plain', 'canonical'] as const) {
       const session = store.createSession({
         title: kind,
@@ -150,9 +147,6 @@ test('a long session under the token threshold still gets an LLM summary [AC:lon
       assert.equal(model.calls.length, 1, kind);
       assert.match(store.getSession(session.id)?.summary ?? '', new RegExp(`SUMMARY ${kind}`));
     }
-  } finally {
-    store.db.close();
-  }
 });
 
 test('a bot turn inside the send ceiling does not record context_budget [AC:long-session-compact#AC-3]', async () => {

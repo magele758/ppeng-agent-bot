@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+
 import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import { createChatSession } from '../dist/runtime/session-facade.js';
@@ -11,10 +10,13 @@ import { syncBotAgentSpecs } from '../dist/bots/bot-facade.js';
 import { filterToolsForSession } from '../dist/turn/resolve-turn-tools.js';
 import { PromptBuilder } from '../dist/model/prompt-builder.js';
 import { writePromptVariantSettings } from '../dist/model/prompt-variant-settings.js';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
-function fixture(overrides = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'product-admin-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+function fixture(t, overrides = {}) {
+  let store;
+  t.after(() => { try { store?.db.close(); } catch { /* already closed */ } });
+  const dir = createTempDir(t, 'product-admin-');
+  store = new SqliteStateStore(join(dir, 'state.db'));
   const facade = {
     store,
     runImageRetention: async () => {},
@@ -65,8 +67,7 @@ const GENERAL = {
 };
 
 test('new and upgraded Bots receive the direct reply default [AC:bot-concise-replies#AC-1]', async (t) => {
-  const fx = fixture();
-  t.after(() => fx.store.db.close());
+  const fx = fixture(t);
   const { body: { bot } } = await call(fx, 'bot_create', { name: 'Reporter' });
   const session = fx.store.getSession(bot.canonicalSessionId);
   const builder = new PromptBuilder({ store: fx.store, repoRoot: fx.dir });
@@ -87,8 +88,7 @@ test('new and upgraded Bots receive the direct reply default [AC:bot-concise-rep
 });
 
 test('Bot reply guidance preserves decision-critical facts and the requested deliverable [AC:bot-concise-replies#AC-2]', async (t) => {
-  const fx = fixture();
-  t.after(() => fx.store.db.close());
+  const fx = fixture(t);
   const { body: { bot } } = await call(fx, 'bot_create', { name: 'Analyst' });
   const { instructions } = fx.store.getAgent(bot.id);
   assert.match(instructions, /interpret.*supplied facts/i);
@@ -98,8 +98,8 @@ test('Bot reply guidance preserves decision-critical facts and the requested del
   assert.match(instructions, /full deliverable/i);
 });
 
-test('create a bot and see it on the roster [AC:bot-product-admin#AC-1]', async () => {
-  const fx = fixture();
+test('create a bot and see it on the roster [AC:bot-product-admin#AC-1]', async (t) => {
+  const fx = fixture(t);
   const created = await call(fx, 'bot_create', { name: '资料员', title: '文档助手', description: '读文档' });
   assert.equal(created.ok, true);
   assert.equal(created.body.bot.name, '资料员');
@@ -110,8 +110,8 @@ test('create a bot and see it on the roster [AC:bot-product-admin#AC-1]', async 
   fx.store.db.close();
 });
 
-test('update bot name, title, description, and turn cap [AC:bot-product-admin#AC-2]', async () => {
-  const fx = fixture();
+test('update bot name, title, description, and turn cap [AC:bot-product-admin#AC-2]', async (t) => {
+  const fx = fixture(t);
   const created = await call(fx, 'bot_create', { name: 'Alpha' });
   const updated = await call(fx, 'bot_update', {
     bot: created.body.bot.id,
@@ -129,8 +129,8 @@ test('update bot name, title, description, and turn cap [AC:bot-product-admin#AC
   fx.store.db.close();
 });
 
-test('bot_update pins and clears the thinking effort, off included [AC:bot-thinking-effort#AC-1]', async () => {
-  const fx = fixture();
+test('bot_update pins and clears the thinking effort, off included [AC:bot-thinking-effort#AC-1]', async (t) => {
+  const fx = fixture(t);
   const created = await call(fx, 'bot_create', { name: 'Effort' });
   assert.equal(created.body.bot.thinkingEffort, null);
   assert.equal((await call(fx, 'bot_update', { bot: created.body.bot.id, thinkingEffort: 'off' })).ok, true);
@@ -142,8 +142,8 @@ test('bot_update pins and clears the thinking effort, off included [AC:bot-think
   fx.store.db.close();
 });
 
-test('create a group chat with members [AC:bot-product-admin#AC-3]', async () => {
-  const fx = fixture();
+test('create a group chat with members [AC:bot-product-admin#AC-3]', async (t) => {
+  const fx = fixture(t);
   const a = await call(fx, 'bot_create', { name: 'Alpha' });
   const b = await call(fx, 'bot_create', { name: 'Beta' });
   const room = await call(fx, 'bot_room_create', {
@@ -158,8 +158,8 @@ test('create a group chat with members [AC:bot-product-admin#AC-3]', async () =>
   fx.store.db.close();
 });
 
-test('update group chat title and turn budget [AC:bot-product-admin#AC-4]', async () => {
-  const fx = fixture();
+test('update group chat title and turn budget [AC:bot-product-admin#AC-4]', async (t) => {
+  const fx = fixture(t);
   const a = await call(fx, 'bot_create', { name: 'Alpha' });
   const b = await call(fx, 'bot_create', { name: 'Beta' });
   const room = await call(fx, 'bot_room_create', { title: '旧标题', botIds: [a.body.bot.id, b.body.bot.id] });
@@ -175,8 +175,8 @@ test('update group chat title and turn budget [AC:bot-product-admin#AC-4]', asyn
   fx.store.db.close();
 });
 
-test('deleting a group chat requires confirm and keeps the bots [AC:bot-product-admin#AC-5]', async () => {
-  const fx = fixture();
+test('deleting a group chat requires confirm and keeps the bots [AC:bot-product-admin#AC-5]', async (t) => {
+  const fx = fixture(t);
   const a = await call(fx, 'bot_create', { name: 'Alpha' });
   const b = await call(fx, 'bot_create', { name: 'Beta' });
   const room = await call(fx, 'bot_room_create', { title: '要删的群', botIds: [a.body.bot.id, b.body.bot.id] });
@@ -195,8 +195,8 @@ test('deleting a group chat requires confirm and keeps the bots [AC:bot-product-
   fx.store.db.close();
 });
 
-test('private chat and the group-post tool say who the speaker is [AC:bot-room-speaker-identity#AC-2]', async () => {
-  const fx = fixture();
+test('private chat and the group-post tool say who the speaker is [AC:bot-room-speaker-identity#AC-2]', async (t) => {
+  const fx = fixture(t);
   const created = await call(fx, 'bot_create', { name: 'Alpha', description: '助手' });
   const instructions = fx.store.getAgent(created.body.bot.id).instructions;
   assert.match(instructions, /posted under your own name automatically/);
@@ -214,8 +214,8 @@ test('private chat and the group-post tool say who the speaker is [AC:bot-room-s
   fx.store.db.close();
 });
 
-test('private chats can manage the product; group-chat turns cannot [AC:bot-product-admin#AC-6]', async () => {
-  const fx = fixture();
+test('private chats can manage the product; group-chat turns cannot [AC:bot-product-admin#AC-6]', async (t) => {
+  const fx = fixture(t);
   fx.store.setDaemonControl('tool_exposure_settings',{mode:'full',pinnedGroups:{}});
   const created = await call(fx, 'bot_create', { name: 'Alpha', description: '助手' });
   const botAgent = fx.store.getAgent(created.body.bot.id);
@@ -277,8 +277,8 @@ test('private chats can manage the product; group-chat turns cannot [AC:bot-prod
   fx.store.db.close();
 });
 
-test('saved settings change and secrets stay out of the result [AC:bot-product-admin#AC-7]', async () => {
-  const fx = fixture();
+test('saved settings change and secrets stay out of the result [AC:bot-product-admin#AC-7]', async (t) => {
+  const fx = fixture(t);
   const updated = await call(fx, 'lab_settings_update', {
     area: 'memory',
     patch: { curatorMode: 'observe_only' }
@@ -294,8 +294,8 @@ test('saved settings change and secrets stay out of the result [AC:bot-product-a
   fx.store.db.close();
 });
 
-test('a saved model provider key is not echoed [AC:bot-product-admin#AC-8]', async () => {
-  const fx = fixture();
+test('a saved model provider key is not echoed [AC:bot-product-admin#AC-8]', async (t) => {
+  const fx = fixture(t);
   const secret = 'sk-test-secret-value-12345678';
   const saved = await call(fx, 'lab_model_provider_upsert', {
     name: 'Example',
@@ -313,8 +313,8 @@ test('a saved model provider key is not echoed [AC:bot-product-admin#AC-8]', asy
   fx.store.db.close();
 });
 
-test('create and rename a functional group and a chat session [AC:bot-product-admin#AC-9]', async () => {
-  const fx = fixture();
+test('create and rename a functional group and a chat session [AC:bot-product-admin#AC-9]', async (t) => {
+  const fx = fixture(t);
   const group = await call(fx, 'bot_group_create', { name: '研究' });
   assert.equal(group.ok, true);
   const renamed = await call(fx, 'bot_group_rename', { groupId: group.body.group.id, name: '写作' });
@@ -332,8 +332,8 @@ test('create and rename a functional group and a chat session [AC:bot-product-ad
   fx.store.db.close();
 });
 
-test('permission mode cannot be set to bypass, including padded text', async () => {
-  const fx = fixture();
+test('permission mode cannot be set to bypass, including padded text', async (t) => {
+  const fx = fixture(t);
   const session = await call(fx, 'lab_session_create', { title: '权限' });
   assert.equal(session.ok, true);
   for (const permissionMode of ['bypass', ' bypass ', 'bypass\n']) {
@@ -349,8 +349,8 @@ test('permission mode cannot be set to bypass, including padded text', async () 
   fx.store.db.close();
 });
 
-test('product tools enforce global admin and resource ownership for private chat callers', async () => {
-  const fx = fixture();
+test('product tools enforce global admin and resource ownership for private chat callers', async (t) => {
+  const fx = fixture(t);
   const alice = {...fx.session, metadata: {userId: 'alice', tenantId: 'tenant'}};
   const bob = {...fx.session, metadata: {userId: 'bob', tenantId: 'tenant'}};
   for (const [name,args] of [
@@ -372,8 +372,8 @@ test('product tools enforce global admin and resource ownership for private chat
   fx.store.db.close();
 });
 
-test('legacy bot ownership cannot be bypassed through product tools', async () => {
-  const fx = fixture();
+test('legacy bot ownership cannot be bypassed through product tools', async (t) => {
+  const fx = fixture(t);
   const created = await call(fx,'bot_create',{name:'private'});
   fx.store.db.prepare('DELETE FROM bot_definition_owners WHERE bot_id=?').run(created.body.bot.id);
   fx.store.updateSession(created.body.bot.canonicalSessionId,{metadata:{userId:'alice',tenantId:'tenant'}});
@@ -382,8 +382,8 @@ test('legacy bot ownership cannot be bypassed through product tools', async () =
   fx.store.db.close();
 });
 
-test('admin permissions follow persisted tenant membership and revocation', async () => {
-  const fx = fixture();
+test('admin permissions follow persisted tenant membership and revocation', async (t) => {
+  const fx = fixture(t);
   const memory = fx.store.agentMemory();
   memory.upsertUser({id:'admin',status:'active'});
   memory.upsertTenant({id:'tenant',name:'Tenant'});
@@ -399,9 +399,9 @@ test('admin permissions follow persisted tenant membership and revocation', asyn
   fx.store.db.close();
 });
 
-test('team tools check the linked session owner before starting and claim newly created plans', async () => {
+test('team tools check the linked session owner before starting and claim newly created plans', async (t) => {
   let started = 0;
-  const fx = fixture({startTeamPlan(){started++;return {};}, async createTeamPlan(){return {plan:{id:'new-plan'}};}});
+  const fx = fixture(t, {startTeamPlan(){started++;return {};}, async createTeamPlan(){return {plan:{id:'new-plan'}};}});
   const alice = createChatSession(fx.facade,{agentId:'general',title:'Alice',metadata:{userId:'alice',tenantId:'t'}});
   const bob = {...fx.session,metadata:{userId:'bob',tenantId:'t'}};
   fx.store.teams().upsert({id:'private-plan',sessionId:alice.id,objective:'private',status:'drafting',tasks:[],edges:[],gates:[],workspaceSyncMode:'directory-copy',createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()});
@@ -415,9 +415,9 @@ test('team tools check the linked session owner before starting and claim newly 
   fx.store.db.close();
 });
 
-test('moving a bot out of a shared group cancels its exposed running session', async () => {
+test('moving a bot out of a shared group cancels its exposed running session', async (t) => {
   const cancelled=[];
-  const fx=fixture({cancelSession(id){cancelled.push(id);}});
+  const fx=fixture(t, {cancelSession(id){cancelled.push(id);}});
   const bot=(await call(fx,'bot_create',{name:'worker'})).body.bot;
   const group=(await call(fx,'bot_group_create',{name:'secret'})).body.group;
   assert.equal((await call(fx,'bot_group_assign',{bot:bot.id,groupId:group.id})).ok,true);
@@ -427,8 +427,8 @@ test('moving a bot out of a shared group cancels its exposed running session', a
   fx.store.db.close();
 });
 
-test('provider updates keep the saved key write-only and preserve the provider identity', async () => {
-  const fx=fixture();
+test('provider updates keep the saved key write-only and preserve the provider identity', async (t) => {
+  const fx=fixture(t);
   const first=await call(fx,'lab_model_provider_upsert',{name:'Original',modelId:'first',apiKey:'secret-original'});
   const id=first.body.provider.id;
   const updated=await call(fx,'lab_model_provider_upsert',{id,name:'Renamed',kind:'anthropic-compatible',baseUrl:'https://example.test',modelId:'second',apiKey:'secret-replaced',useJsonMode:false});
@@ -442,8 +442,8 @@ test('provider updates keep the saved key write-only and preserve the provider i
   fx.store.db.close();
 });
 
-test('bot tool and skill allowlists validate the catalog and can be cleared', async () => {
-  const fx=fixture({skillNames:async()=>['Research']});
+test('bot tool and skill allowlists validate the catalog and can be cleared', async (t) => {
+  const fx=fixture(t, {skillNames:async()=>['Research']});
   const bot=(await call(fx,'bot_create',{name:'worker'})).body.bot;
   assert.equal((await call(fx,'bot_update',{bot:bot.id,allowedTools:['missing']})).ok,false);
   const update=await call(fx,'bot_update',{bot:bot.id,allowedTools:['bot_list'],allowedSkills:['Research'],hidden:true});
@@ -458,9 +458,9 @@ test('bot tool and skill allowlists validate the catalog and can be cleared', as
   fx.store.db.close();
 });
 
-test('swarm start passes valid seed tasks only after checking ownership', async () => {
+test('swarm start passes valid seed tasks only after checking ownership', async (t) => {
   const starts=[];
-  const fx=fixture({startSwarmRun(id,tasks){starts.push({id,tasks});return {id,status:'running'};}});
+  const fx=fixture(t, {startSwarmRun(id,tasks){starts.push({id,tasks});return {id,status:'running'};}});
   const session={...fx.session,metadata:{userId:'alice',tenantId:'t'}};
   const created=await call(fx,'lab_swarm_run_create',{goal:'build'},session);
   const id=created.body.run.id;
@@ -470,8 +470,8 @@ test('swarm start passes valid seed tasks only after checking ownership', async 
   fx.store.db.close();
 });
 
-test('private chats list create_bot and create_room and the prompt says so [AC:bot-create-named-tools#AC-1]', async () => {
-  const fx = fixture();
+test('private chats list create_bot and create_room and the prompt says so [AC:bot-create-named-tools#AC-1]', async (t) => {
+  const fx = fixture(t);
   fx.store.setDaemonControl('tool_exposure_settings',{mode:'full',pinnedGroups:{}});
   const names = fx.tools.map((tool) => tool.name);
   assert.ok(names.includes('create_bot'));
@@ -519,8 +519,8 @@ test('private chats list create_bot and create_room and the prompt says so [AC:b
   fx.store.db.close();
 });
 
-test('create_bot stores profile fields and only a model reference [AC:bot-create-named-tools#AC-2]', async () => {
-  const fx = fixture({ skillNames: async () => ['Research'] });
+test('create_bot stores profile fields and only a model reference [AC:bot-create-named-tools#AC-2]', async (t) => {
+  const fx = fixture(t, { skillNames: async () => ['Research'] });
   const secret = 'sk-create-bot-should-not-store';
   const provider = await call(fx, 'lab_model_provider_upsert', {
     name: 'Lab',
@@ -565,8 +565,8 @@ test('create_bot stores profile fields and only a model reference [AC:bot-create
   fx.store.db.close();
 });
 
-test('create_room stores title, members, and host [AC:bot-create-named-tools#AC-3]', async () => {
-  const fx = fixture();
+test('create_room stores title, members, and host [AC:bot-create-named-tools#AC-3]', async (t) => {
+  const fx = fixture(t);
   const host = await call(fx, 'create_bot', { name: '主持' });
   const member = await call(fx, 'create_bot', { name: '成员' });
   const room = await call(fx, 'create_room', {
@@ -581,8 +581,8 @@ test('create_room stores title, members, and host [AC:bot-create-named-tools#AC-
   fx.store.db.close();
 });
 
-test('group-chat turns and subagents do not see create_bot or create_room [AC:bot-create-named-tools#AC-4]', async () => {
-  const fx = fixture();
+test('group-chat turns and subagents do not see create_bot or create_room [AC:bot-create-named-tools#AC-4]', async (t) => {
+  const fx = fixture(t);
   const created = await call(fx, 'bot_create', { name: 'Alpha' });
   const other = await call(fx, 'bot_create', { name: 'Beta' });
   const room = await call(fx, 'bot_room_create', { title: '群', botIds: [created.body.bot.id, other.body.bot.id] });
@@ -609,8 +609,8 @@ test('group-chat turns and subagents do not see create_bot or create_room [AC:bo
   fx.store.db.close();
 });
 
-test('create_bot refuses secrets and a model that has no lab key [AC:bot-create-named-tools#AC-5]', async () => {
-  const fx = fixture();
+test('create_bot refuses secrets and a model that has no lab key [AC:bot-create-named-tools#AC-5]', async (t) => {
+  const fx = fixture(t);
   for (const extra of [
     { apiKey: 'sk-should-not-land' },
     { token: 'tok-should-not-land' },
@@ -645,8 +645,8 @@ test('create_bot refuses secrets and a model that has no lab key [AC:bot-create-
   fx.store.db.close();
 });
 
-test('project creation validates roots before persisting and retains the selected primary directory', async () => {
-  const fx=fixture();
+test('project creation validates roots before persisting and retains the selected primary directory', async (t) => {
+  const fx=fixture(t);
   const invalid=await call(fx,'lab_project_create',{name:'bad',roots:[{path:join(fx.dir,'missing')}]});
   assert.equal(invalid.ok,false);
   assert.equal(fx.store.projects().list().length,0);
@@ -658,8 +658,8 @@ test('project creation validates roots before persisting and retains the selecte
   fx.store.db.close();
 });
 
-test('invalid creation configuration leaves no partial Bot, agent, or session [AC:bot-create-named-tools#AC-2]', async () => {
- const fx = fixture({ skillNames: async () => ['Research'] });
+test('invalid creation configuration leaves no partial Bot, agent, or session [AC:bot-create-named-tools#AC-2]', async (t) => {
+ const fx = fixture(t, { skillNames: async () => ['Research'] });
  try {
   const before = { bots: fx.store.countBots({ includeHidden: true }), sessions: fx.store.listSessions().length, agents: fx.store.listAgents().length };
   for (const extra of [{ allowedTools: ['missing_tool'] }, { allowedSkills: ['missing_skill'] }, { maxTurns: 999 }]) {
@@ -673,8 +673,8 @@ test('invalid creation configuration leaves no partial Bot, agent, or session [A
  } finally { fx.store.db.close(); }
 });
 
-test('Bot task chats snapshot trusted permissions and retain identity after restart [AC:bot-task-permission-inheritance#AC-1] [AC:bot-task-permission-inheritance#AC-2] [AC:bot-task-permission-inheritance#AC-3] [AC:bot-task-permission-inheritance#AC-7]', async () => {
-  const fx = fixture();
+test('Bot task chats snapshot trusted permissions and retain identity after restart [AC:bot-task-permission-inheritance#AC-1] [AC:bot-task-permission-inheritance#AC-2] [AC:bot-task-permission-inheritance#AC-3] [AC:bot-task-permission-inheritance#AC-7]', async (t) => {
+  const fx = fixture(t);
   const created = await call(fx, 'bot_create', { name: 'Task owner' });
   const bot = fx.store.getBot(created.body.bot.id);
   const original = fx.store.getSession(bot.canonicalSessionId);
@@ -707,6 +707,7 @@ test('Bot task chats snapshot trusted permissions and retain identity after rest
   }
   fx.store.db.close();
   const reopened = new SqliteStateStore(join(fx.dir, 'state.db'));
+  t.after(() => { try { reopened.db.close(); } catch { /* already closed */ } });
   try {
     for (const task of tasks) {
       assert.deepEqual(reopened.getSession(task.id).metadata, task.metadata);
@@ -716,8 +717,8 @@ test('Bot task chats snapshot trusted permissions and retain identity after rest
   } finally { reopened.db.close(); }
 });
 
-test('task creation ignores forged permission and Bot fields and refuses cross-Bot agent impersonation [AC:bot-task-permission-inheritance#AC-6]', async () => {
-  const fx = fixture();
+test('task creation ignores forged permission and Bot fields and refuses cross-Bot agent impersonation [AC:bot-task-permission-inheritance#AC-6]', async (t) => {
+  const fx = fixture(t);
   try {
     const a = await call(fx, 'bot_create', { name: 'Source' });
     const b = await call(fx, 'bot_create', { name: 'Target' });
@@ -736,6 +737,6 @@ test('task creation ignores forged permission and Bot fields and refuses cross-B
   } finally { fx.store.db.close(); }
 });
 
-test('coach tools persist authorized contracts but reject plan mode and foreign callers [AC:bot-coaching-loop#AC-6]',async()=>{
- const fx=fixture();fx.session={...fx.session,metadata:{...fx.session.metadata,userId:'alice'}};try{const made=await call(fx,'bot_create',{name:'Coach target'});const id=made.body.bot.id;const read=await call(fx,'bot_coaching_get',{bot:id});assert.equal(read.body.coaching.revision,0);const input={bot:id,revision:0,profile:{host:'Ubuntu2'},lessons:[]};assert.equal((await call(fx,'bot_coaching_save',input,{...fx.session,metadata:{...fx.session.metadata,permissionMode:'plan'}})).ok,false);assert.equal((await call(fx,'bot_coaching_save',input)).ok,true);assert.equal((await call(fx,'bot_coaching_save',input)).ok,false);const saved=await call(fx,'bot_coaching_get',{bot:id});assert.equal(saved.body.coaching.profile.host,'Ubuntu2');assert.equal((await call(fx,'bot_coaching_get',{bot:id},{...fx.session,metadata:{userId:'foreign'}})).ok,false);}finally{fx.store.db.close();}
+test('coach tools persist authorized contracts but reject plan mode and foreign callers [AC:bot-coaching-loop#AC-6]',async(t) =>{
+ const fx=fixture(t);fx.session={...fx.session,metadata:{...fx.session.metadata,userId:'alice'}};try{const made=await call(fx,'bot_create',{name:'Coach target'});const id=made.body.bot.id;const read=await call(fx,'bot_coaching_get',{bot:id});assert.equal(read.body.coaching.revision,0);const input={bot:id,revision:0,profile:{host:'Ubuntu2'},lessons:[]};assert.equal((await call(fx,'bot_coaching_save',input,{...fx.session,metadata:{...fx.session.metadata,permissionMode:'plan'}})).ok,false);assert.equal((await call(fx,'bot_coaching_save',input)).ok,true);assert.equal((await call(fx,'bot_coaching_save',input)).ok,false);const saved=await call(fx,'bot_coaching_get',{bot:id});assert.equal(saved.body.coaching.profile.host,'Ubuntu2');assert.equal((await call(fx,'bot_coaching_get',{bot:id},{...fx.session,metadata:{userId:'foreign'}})).ok,false);}finally{fx.store.db.close();}
 });

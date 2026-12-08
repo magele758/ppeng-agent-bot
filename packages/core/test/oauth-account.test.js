@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+
 import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import {
@@ -22,13 +21,17 @@ import {
 import { RawAgentRuntime } from '../dist/runtime.js';
 import { authRoutes } from '../../../apps/daemon/dist/routes/auth.js';
 import { requestPublicOrigin, requestSecure } from '../../../apps/daemon/dist/user-auth.js';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
-function tempStore() {
-  const dir = mkdtempSync(join(tmpdir(), 'oauth-'));
-  return new SqliteStateStore(join(dir, 'state.db'));
+function tempStore(t) {
+  let store;
+  t.after(() => { try { store?.db.close(); } catch { /* already closed */ } });
+  const dir = createTempDir(t, 'oauth-');
+  store = new SqliteStateStore(join(dir, 'state.db'));
+  return store;
 }
 
-test('oauthPublicConfig: loginRequired only when a provider pair is complete', () => {
+test('oauthPublicConfig: loginRequired only when a provider pair is complete', (t) => {
   assert.deepEqual(oauthPublicConfig({}), { loginRequired: false, providers: [] });
   assert.equal(
     oauthPublicConfig({
@@ -43,7 +46,7 @@ test('oauthPublicConfig: loginRequired only when a provider pair is complete', (
   );
 });
 
-test('buildAuthorizeUrl: google includes PKCE, github includes user email scope', () => {
+test('buildAuthorizeUrl: google includes PKCE, github includes user email scope', (t) => {
   const google = buildAuthorizeUrl({
     provider: { id: 'google', clientId: 'g-id', clientSecret: 'g-sec' },
     redirectUri: 'http://127.0.0.1:33815/api/auth/google/callback',
@@ -61,8 +64,8 @@ test('buildAuthorizeUrl: google includes PKCE, github includes user email scope'
   assert.match(github, /user%3Aemail/);
 });
 
-test('upsertUserFromOAuth: same email links google then github', () => {
-  const store = tempStore();
+test('upsertUserFromOAuth: same email links google then github', (t) => {
+  const store = tempStore(t);
   const memory = store.agentMemory();
   const auth = new AuthStore(store.db);
   const first = upsertUserFromOAuth({
@@ -93,8 +96,8 @@ test('upsertUserFromOAuth: same email links google then github', () => {
   store.db.close();
 });
 
-test('upsertUserFromOAuth: first tenant member becomes owner; re-login keeps promoted roles', () => {
-  const store = tempStore();
+test('upsertUserFromOAuth: first tenant member becomes owner; re-login keeps promoted roles', (t) => {
+  const store = tempStore(t);
   const memory = store.agentMemory();
   const auth = new AuthStore(store.db);
   const env = { RAW_AGENT_DEFAULT_TENANT_ID: 't1' };
@@ -115,8 +118,8 @@ test('upsertUserFromOAuth: first tenant member becomes owner; re-login keeps pro
   store.db.close();
 });
 
-test('auth sessions: hash lookup then expiry purge', () => {
-  const store = tempStore();
+test('auth sessions: hash lookup then expiry purge', (t) => {
+  const store = tempStore(t);
   const auth = new AuthStore(store.db);
   const token = 'plain-session-token';
   auth.createAuthSession({
@@ -131,7 +134,7 @@ test('auth sessions: hash lookup then expiry purge', () => {
   store.db.close();
 });
 
-test('filterSessionsByAuth hides other owners when isolating', () => {
+test('filterSessionsByAuth hides other owners when isolating', (t) => {
   const auth = {
     isolate: true,
     labProxy: true,
@@ -151,7 +154,7 @@ test('filterSessionsByAuth hides other owners when isolating', () => {
   assert.deepEqual(stampOwnerMetadata({ title: 'x' }, auth).userId, 'u1');
 });
 
-test('oauthPublicOrigin trusts only the configured origin, else loopback', () => {
+test('oauthPublicOrigin trusts only the configured origin, else loopback', (t) => {
   assert.equal(
     oauthPublicOrigin(
       { RAW_AGENT_OAUTH_PUBLIC_ORIGIN: 'https://lab.example/' },
@@ -175,9 +178,11 @@ function oauthEnv() {
   };
 }
 
-function startGoogle(env, headers) {
-  const dir = mkdtempSync(join(tmpdir(), 'oauth-origin-'));
-  const runtime = new RawAgentRuntime({
+function startGoogle(t, env, headers) {
+  let runtime;
+  t.after(async () => { try { await runtime?.destroy(); } catch { /* already destroyed */ } });
+  const dir = createTempDir(t, 'oauth-origin-');
+  runtime = new RawAgentRuntime({
     repoRoot: dir,
     stateDir: dir,
     modelAdapter: {
@@ -220,7 +225,7 @@ function startGoogle(env, headers) {
   return { status: response.statusCode, location, body };
 }
 
-test('OAuth start ignores forged Host and X-Forwarded-Host when public origin is unset', () => {
+test('OAuth start ignores forged Host and X-Forwarded-Host when public origin is unset', (t) => {
   const forged = {
     host: 'evil.example',
     'x-forwarded-host': 'evil.example',
@@ -235,7 +240,7 @@ test('OAuth start ignores forged Host and X-Forwarded-Host when public origin is
   assert.equal(oauthNonLocalNeedsPublicOrigin({}, ['127.0.0.1:27070', 'localhost:23000']), false);
   assert.equal(requestPublicOrigin({ headers: forged }, {}), '');
   assert.equal(requestSecure({ headers: forged }, {}), false);
-  const started = startGoogle(oauthEnv(), forged);
+  const started = startGoogle(t, oauthEnv(), forged);
   assert.equal(started.status, 400);
   assert.equal(started.location, undefined);
   assert.match(started.body, /RAW_AGENT_OAUTH_PUBLIC_ORIGIN/);
@@ -249,13 +254,13 @@ test('OAuth start ignores forged Host and X-Forwarded-Host when public origin is
   };
   assert.equal(requestPublicOrigin({ headers: loopbackHeaders }, {}), 'http://127.0.0.1:27070');
   assert.equal(requestSecure({ headers: loopbackHeaders }, {}), false);
-  const proxied = startGoogle(oauthEnv(), loopbackHeaders);
+  const proxied = startGoogle(t, oauthEnv(), loopbackHeaders);
   assert.equal(proxied.status, 400);
   assert.equal(proxied.location, undefined);
   assert.match(proxied.body, /RAW_AGENT_OAUTH_PUBLIC_ORIGIN/);
   assert.doesNotMatch(proxied.body, /evil\.example/);
 
-  const local = startGoogle(oauthEnv(), { host: '127.0.0.1:27070' });
+  const local = startGoogle(t, oauthEnv(), { host: '127.0.0.1:27070' });
   assert.equal(local.status, 302);
   assert.match(local.location, /^https:\/\/accounts\.google\.com\//);
   assert.match(local.location, /redirect_uri=http%3A%2F%2F127\.0\.0\.1%3A27070%2Fapi%2Fauth%2Fgoogle%2Fcallback/);
@@ -267,12 +272,12 @@ test('OAuth start ignores forged Host and X-Forwarded-Host when public origin is
   };
   assert.equal(requestPublicOrigin({ headers: labHeaders }, {}), 'http://127.0.0.1:23000');
   assert.equal(requestSecure({ headers: labHeaders }, {}), false);
-  const localLab = startGoogle(oauthEnv(), labHeaders);
+  const localLab = startGoogle(t, oauthEnv(), labHeaders);
   assert.equal(localLab.status, 302);
   assert.match(localLab.location, /redirect_uri=http%3A%2F%2F127\.0\.0\.1%3A23000%2Fapi%2Fauth%2Fgoogle%2Fcallback/);
   assert.doesNotMatch(localLab.location, /27070/);
 
-  const localLabHost = startGoogle(oauthEnv(), {
+  const localLabHost = startGoogle(t, oauthEnv(), {
     host: '127.0.0.1:27070',
     'x-forwarded-host': 'localhost:23000'
   });
@@ -285,7 +290,7 @@ test('OAuth start ignores forged Host and X-Forwarded-Host when public origin is
   };
   assert.equal(requestPublicOrigin({ headers: forged }, configured), 'https://lab.example');
   assert.equal(requestSecure({ headers: forged }, configured), true);
-  const remote = startGoogle(configured, forged);
+  const remote = startGoogle(t, configured, forged);
   assert.equal(remote.status, 302);
   assert.match(remote.location, /redirect_uri=https%3A%2F%2Flab\.example%2Fapi%2Fauth%2Fgoogle%2Fcallback/);
   assert.doesNotMatch(remote.location, /evil\.example/);

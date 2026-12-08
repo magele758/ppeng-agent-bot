@@ -4,8 +4,8 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readdirSync, readFileSync } from 'node:fs';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import { autoCompactSession } from '../dist/runtime/compact-host.js';
@@ -29,9 +29,12 @@ function thresholds() {
   };
 }
 
-function tmpStore() {
-  const dir = mkdtempSync(join(tmpdir(), 'bot-compact-'));
-  return { dir, store: new SqliteStateStore(join(dir, 'state.db')) };
+function tmpStore(t) {
+  let store;
+  t.after(() => store.db.close());
+  const dir = createTempDir(t, 'bot-compact-');
+  store = new SqliteStateStore(join(dir, 'state.db'));
+  return { dir, store };
 }
 
 function compactHost(store, dir, adapter, options = {}) {
@@ -156,9 +159,9 @@ test('default window fractions sit below the old compact budget [AC:bot-dual-com
   assert.ok(plainThreshold < hygieneTokens);
 });
 
-test('canonical bot at half the window gets a structured summary; a plain chat does not [AC:bot-dual-compact#AC-1]', async () => {
+test('canonical bot at half the window gets a structured summary; a plain chat does not [AC:bot-dual-compact#AC-1]', async (t) => {
   const { structuredTokens, hygieneTokens } = thresholds();
-  const { dir, store } = tmpStore();
+  const { dir, store } = tmpStore(t);
   const bot = seedTurns(store, 'canonical', structuredTokens);
   const plain = seedTurns(store, 'plain', structuredTokens);
   const botTokens = estimateMessageTokens(store.foldMessages(bot.id));
@@ -189,12 +192,11 @@ test('canonical bot at half the window gets a structured summary; a plain chat d
   for (const section of STRUCTURED_SECTIONS) assert.match(visible, new RegExp(section));
   assert.equal(foldText(store, plain.id).includes('PLAIN'), false);
   assert.equal(store.foldMessages(plain.id).length, store.listMessages(plain.id).length);
-  store.db.close();
 });
 
-test('a second half-window compact updates the existing summary [AC:bot-dual-compact#AC-2]', async () => {
+test('a second half-window compact updates the existing summary [AC:bot-dual-compact#AC-2]', async (t) => {
   const { structuredTokens, hygieneTokens } = thresholds();
-  const { dir, store } = tmpStore();
+  const { dir, store } = tmpStore(t);
   const session = seedTurns(store, 'canonical', structuredTokens);
   const first = 'Goal: ship\nConstraints: none\nProgress: started\nDecisions: sqlite\nFiles: a.ts\nNext steps: test';
   const second = 'Goal: ship\nConstraints: none\nProgress: second pass\nDecisions: sqlite\nFiles: a.ts\nNext steps: done';
@@ -224,12 +226,11 @@ test('a second half-window compact updates the existing summary [AC:bot-dual-com
   assert.equal(store.getSession(session.id).summary, second);
   assert.equal(store.getSession(session.id).summary.includes('SUMMARY stacked'), false);
   assert.equal((store.getSession(session.id).summary.match(/Goal: ship/g) ?? []).length, 1);
-  store.db.close();
 });
 
-test('at 85% a canonical bot runs hygiene and keeps less recent text [AC:bot-dual-compact#AC-3]', async () => {
+test('at 85% a canonical bot runs hygiene and keeps less recent text [AC:bot-dual-compact#AC-3]', async (t) => {
   const { structuredTokens, hygieneTokens } = thresholds();
-  const { dir, store } = tmpStore();
+  const { dir, store } = tmpStore(t);
   const structured = seedTurns(store, 'canonical', structuredTokens);
   const hygiene = seedTurns(store, 'canonical', hygieneTokens);
   assert.ok(estimateMessageTokens(store.foldMessages(structured.id)) < hygieneTokens);
@@ -259,12 +260,11 @@ test('at 85% a canonical bot runs hygiene and keeps less recent text [AC:bot-dua
   assert.match(hygieneFold, /turn-39/);
   assert.equal(hygieneFold.includes('turn-16'), false);
   assert.match(hygieneFold, /hygiene-summary/);
-  store.db.close();
 });
 
-test('open tool waves are not cut, and a boundary pair stays together [AC:bot-dual-compact#AC-4]', async () => {
+test('open tool waves are not cut, and a boundary pair stays together [AC:bot-dual-compact#AC-4]', async (t) => {
   const { structuredTokens } = thresholds();
-  const { dir, store } = tmpStore();
+  const { dir, store } = tmpStore(t);
   const open = createSession(store, 'canonical');
   store.appendMessage(open.id, 'user', [{ type: 'text', text: 'P'.repeat(structuredTokens * 4) }]);
   store.appendMessage(open.id, 'assistant', [
@@ -316,12 +316,11 @@ test('open tool waves are not cut, and a boundary pair stays together [AC:bot-du
   assert.equal(calls.length, 1);
   assert.equal(results.length, 1);
   assert.equal(results[0].content, 'paired-result');
-  store.db.close();
 });
 
-test('large old tool output is pruned before the summary, archived, and the summary stays searchable [AC:bot-dual-compact#AC-5]', async () => {
+test('large old tool output is pruned before the summary, archived, and the summary stays searchable [AC:bot-dual-compact#AC-5]', async (t) => {
   const { structuredTokens, hygieneTokens } = thresholds();
-  const { dir, store } = tmpStore();
+  const { dir, store } = tmpStore(t);
   const session = createSession(store, 'canonical');
   const oldDump = `${'h'.repeat(400)}UNIQUE_OLD_TOOL_DUMP_${'Z'.repeat(800)}`;
   const recentDump = `RECENT_TOOL_FULL_${'Q'.repeat(800)}`;
@@ -364,13 +363,12 @@ test('large old tool output is pruned before the summary, archived, and the summ
   assert.match(archiveText(dir, session.id), /UNIQUE_OLD_TOOL_DUMP/);
   const found = filterSessionsByQuery([store.getSession(session.id)], 'decision-token-orchid');
   assert.equal(found.length, 1);
-  store.db.close();
 });
 
-test('non-canonical chats keep the old compact point [AC:bot-dual-compact#AC-6]', async () => {
+test('non-canonical chats keep the old compact point [AC:bot-dual-compact#AC-6]', async (t) => {
   const { structuredTokens, plainThreshold, hygieneTokens } = thresholds();
   assert.ok(structuredTokens < plainThreshold);
-  const { dir, store } = tmpStore();
+  const { dir, store } = tmpStore(t);
   const plain = seedTurns(store, 'plain', structuredTokens);
   const other = seedTurns(store, 'bot-other', structuredTokens);
   const plainModel = scripted(() => 'PLAIN');
@@ -404,11 +402,10 @@ test('non-canonical chats keep the old compact point [AC:bot-dual-compact#AC-6]'
   assert.ok(overResult.replaced);
   assert.equal(overModel.calls.length, 1);
   assert.match(foldText(store, over.id), /old-path-summary/);
-  store.db.close();
 });
 
-test('overflow force preserves the latest user in a short canonical bot [AC:context-reliability#AC-4]', async () => {
-  const { dir, store } = tmpStore();
+test('overflow force preserves the latest user in a short canonical bot [AC:context-reliability#AC-4]', async (t) => {
+  const { dir, store } = tmpStore(t);
   const session = createSession(store, 'canonical');
   store.appendMessage(session.id, 'user', [{ type: 'text', text: 'remember the ledger' }]);
   store.appendMessage(session.id, 'assistant', [{ type: 'text', text: 'noted' }]);
@@ -426,12 +423,11 @@ test('overflow force preserves the latest user in a short canonical bot [AC:cont
   assert.equal(result.replaced, undefined);
   assert.equal(model.calls.length, 0);
   assert.match(foldText(store, session.id), /remember the ledger/);
-  store.db.close();
 });
 
-test('a canonical bot under half the window is left alone [AC:bot-dual-compact#AC-7]', async () => {
+test('a canonical bot under half the window is left alone [AC:bot-dual-compact#AC-7]', async (t) => {
   const { structuredTokens } = thresholds();
-  const { dir, store } = tmpStore();
+  const { dir, store } = tmpStore(t);
   const session = seedTurns(store, 'canonical', structuredTokens - 200);
   assert.ok(estimateMessageTokens(store.foldMessages(session.id)) < structuredTokens);
   const model = scripted(() => 'nope');
@@ -441,7 +437,6 @@ test('a canonical bot under half the window is left alone [AC:bot-dual-compact#A
   );
   assert.equal(result.replaced, undefined);
   assert.equal(model.calls.length, 0);
-  store.db.close();
 });
 
 function seedTurnsOnto(store, sessionId, target) {
@@ -460,9 +455,9 @@ function seedTurnsOnto(store, sessionId, target) {
 
 const HEAVY_SHAPE = { systemPromptChars: 8000, toolCount: 40 };
 
-test('an unmarked model window compacts at half of the default window [AC:bot-window-compact#AC-1]', async () => {
+test('an unmarked model window compacts at half of the default window [AC:bot-window-compact#AC-1]', async (t) => {
   const { structuredTokens, hygieneTokens } = thresholds();
-  const { dir, store } = tmpStore();
+  const { dir, store } = tmpStore(t);
   const below = seedTurns(store, 'canonical', 40_000);
   const belowTokens = estimateMessageTokens(store.foldMessages(below.id));
   assert.ok(belowTokens > 16_384);
@@ -489,12 +484,11 @@ test('an unmarked model window compacts at half of the default window [AC:bot-wi
   const asked = messageText(halfModel.calls[0].messages);
   assert.match(asked, /Structured compaction/);
   assert.equal(/hygiene/i.test(asked), false);
-  store.db.close();
 });
 
-test('hygiene stays at 85% of the real window when the prompt and tools are large [AC:bot-window-compact#AC-2]', async () => {
+test('hygiene stays at 85% of the real window when the prompt and tools are large [AC:bot-window-compact#AC-2]', async (t) => {
   const { hygieneTokens } = thresholds();
-  const { dir, store } = tmpStore();
+  const { dir, store } = tmpStore(t);
   const band = seedTurns(store, 'canonical', 108_000);
   const atHygiene = seedTurns(store, 'canonical', hygieneTokens);
   const bandTokens = estimateMessageTokens(store.foldMessages(band.id));
@@ -524,10 +518,9 @@ test('hygiene stays at 85% of the real window when the prompt and tools are larg
   );
   assert.ok(hygieneResult.replaced);
   assert.match(messageText(hygieneModel.calls[0].messages), /hygiene/i);
-  store.db.close();
 });
 
-test('a turn that just compacted does not also record compact skipped [AC:bot-window-compact#AC-3]', async () => {
+test('a turn that just compacted does not also record compact skipped [AC:bot-window-compact#AC-3]', async (t) => {
   const { RawAgentRuntime } = await import('../dist/runtime.js');
   const { bindTurnKernelHost } = await import('../dist/runtime/l5-bindings.js');
   let summaries = 0;
@@ -542,12 +535,13 @@ test('a turn that just compacted does not also record compact skipped [AC:bot-wi
       return 'Goal: keep going\nConstraints: preserve deadline\nNext steps: unfinished';
     }
   };
-  const rt = new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'window-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'window-state-')),
+  let rt;
+  t.after(() => rt.destroy());
+  rt = new RawAgentRuntime({
+    repoRoot: createTempDir(t, 'window-repo-'),
+    stateDir: createTempDir(t, 'window-state-'),
     modelAdapter: adapter
   });
-  try {
     const bot = rt.createBot({ name: 'Window bot' });
     const session = rt.getSession(rt.openBot(bot.id).sessionId);
     for (let n = 0; n < 40; n++) {
@@ -573,9 +567,6 @@ test('a turn that just compacted does not also record compact skipped [AC:bot-wi
       events.some((event) => event.kind === 'compact_skipped' && event.payload?.reason === 'context_budget'),
       false
     );
-  } finally {
-    rt.store.db.close();
-  }
 });
 
 test('ordinary chats stay capped at 20% of the window [AC:bot-window-compact#AC-4]', () => {
@@ -584,10 +575,9 @@ test('ordinary chats stay capped at 20% of the window [AC:bot-window-compact#AC-
   assert.equal(normalRequestCapTokens(resolveMaxContextTokens(process.env)), Math.floor(131072 * 0.2));
 });
 
-test('failed compression preserves the task and reports its reason in both modes [AC:context-reliability#AC-12]', async () => {
+test('failed compression preserves the task and reports its reason in both modes [AC:context-reliability#AC-12]', async (t) => {
   for (const kind of ['canonical', 'ordinary']) {
-    const { dir, store } = tmpStore();
-    try {
+    const { dir, store } = tmpStore(t);
       const session = createSession(store, kind);
       for (let i = 0; i < 30; i++) {
         store.appendMessage(session.id, i % 2 ? 'assistant' : 'user', [{ type: 'text', text: `history ${i}` }]);
@@ -601,6 +591,5 @@ test('failed compression preserves the task and reports its reason in both modes
       await autoCompactSession(host, runContext(dir, store.getSession(session.id)), { force: true });
       assert.deepEqual(store.foldMessages(session.id), before);
       assert.ok(events.some(event => event.kind === 'compact_skipped' && event.payload.reason === 'summary_failed'));
-    } finally { store.db.close(); }
   }
 });

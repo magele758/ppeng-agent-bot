@@ -3,9 +3,15 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
+
+function trackOwned(t) {
+  const dbs = [];
+  t.after(() => { for (const db of dbs) { try { db.close(); } catch { /* already closed */ } } });
+  return (store) => { dbs.push(store.db); return store; };
+}
 import { fileURLToPath } from 'node:url';
 import { SqliteStateStore } from '../dist/storage.js';
 import { evolvingQueryText } from '../dist/evolving/query-text.js';
@@ -15,9 +21,10 @@ import { getLatestAssistantText } from '../dist/runtime/session-facade.js';
 const here = dirname(fileURLToPath(import.meta.url));
 const coreRoot = join(here, '..');
 
-function makeStore() {
-  const dir = mkdtempSync(join(tmpdir(), 'fold-query-'));
-  const store = new SqliteStateStore(join(dir, 'runtime.sqlite'));
+function makeStore(t) {
+  const own = trackOwned(t);
+  const dir = createTempDir(t, 'fold-query-');
+  const store = own(new SqliteStateStore(join(dir, 'runtime.sqlite')));
   store.upsertAgent({
     id: 'general',
     name: 'General',
@@ -28,7 +35,7 @@ function makeStore() {
   return store;
 }
 
-test('characterization: runtime.ts and kernel.ts have zero listMessages().slice', () => {
+test('characterization: runtime.ts and kernel.ts have zero listMessages().slice', (t) => {
   const kernel = readFileSync(join(coreRoot, 'src/turn/kernel.ts'), 'utf8');
   const runtime = readFileSync(join(coreRoot, 'src/runtime.ts'), 'utf8');
   const re = /listMessages\([^)]*\)\.slice/g;
@@ -36,8 +43,8 @@ test('characterization: runtime.ts and kernel.ts have zero listMessages().slice'
   assert.equal((runtime.match(re) ?? []).length, 0);
 });
 
-test('evolvingQueryText uses fold: replaced WAL originals are hidden', () => {
-  const store = makeStore();
+test('evolvingQueryText uses fold: replaced WAL originals are hidden', (t) => {
+  const store = makeStore(t);
   const session = store.createSession({ title: 'q', mode: 'chat', agentId: 'general' });
   const u = store.appendMessage(session.id, 'user', [{ type: 'text', text: 'secret-user' }]);
   const a = store.appendMessage(session.id, 'assistant', [{ type: 'text', text: 'secret-asst' }]);
@@ -55,8 +62,8 @@ test('evolvingQueryText uses fold: replaced WAL originals are hidden', () => {
   store.db.close();
 });
 
-test('foldGoalJudgeSnapshot uses fold: replaced WAL originals are hidden', () => {
-  const store = makeStore();
+test('foldGoalJudgeSnapshot uses fold: replaced WAL originals are hidden', (t) => {
+  const store = makeStore(t);
   const session = store.createSession({ title: 'g', mode: 'chat', agentId: 'general' });
   const u = store.appendMessage(session.id, 'user', [{ type: 'text', text: 'old-user' }]);
   const a = store.appendMessage(session.id, 'assistant', [{ type: 'text', text: 'old-asst' }]);
@@ -74,8 +81,8 @@ test('foldGoalJudgeSnapshot uses fold: replaced WAL originals are hidden', () =>
   store.db.close();
 });
 
-test('getLatestAssistantText reads fold, not shadowed WAL assistant', () => {
-  const store = makeStore();
+test('getLatestAssistantText reads fold, not shadowed WAL assistant', (t) => {
+  const store = makeStore(t);
   const session = store.createSession({ title: 'a', mode: 'chat', agentId: 'general' });
   const u = store.appendMessage(session.id, 'user', [{ type: 'text', text: 'u' }]);
   const a = store.appendMessage(session.id, 'assistant', [{ type: 'text', text: 'wal-hidden' }]);

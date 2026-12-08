@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import {
   RawAgentRuntime,
   createMockLlm,
@@ -53,11 +53,11 @@ test('save_as_tool without last program and without code fails', async () => {
   assert.match(result.content, /ptc_exec|code/i);
 });
 
-test('AE1 MockLLM: save_as_tool then next turn tools[] contains name and cell runs', async () => {
-  const repoRoot = mkdtempSync(join(tmpdir(), 'dyn-save-repo-'));
+test('AE1 MockLLM: save_as_tool then next turn tools[] contains name and cell runs', async (t) => {
+  const repoRoot = createTempDir(t, 'dyn-save-repo-');
   mkdirSync(join(repoRoot, 'docs'), { recursive: true });
   writeFileSync(join(repoRoot, 'docs', 'readme.md'), 'hello');
-  const stateDir = mkdtempSync(join(tmpdir(), 'dyn-save-state-'));
+  const stateDir = createTempDir(t, 'dyn-save-state-');
   const model = createMockLlm([
     mockToolUse({
       name: 'save_as_tool',
@@ -72,6 +72,7 @@ test('AE1 MockLLM: save_as_tool then next turn tools[] contains name and cell ru
     mockText('done')
   ]);
   const runtime = new RawAgentRuntime({ repoRoot, stateDir, modelAdapter: model });
+  t.after(() => runtime.destroy());
   runtime.store.setDaemonControl('tool_exposure_settings',{mode:'full',pinnedGroups:{}});
   writeDynToolSettings(runtime.store, {
     enabled: true,

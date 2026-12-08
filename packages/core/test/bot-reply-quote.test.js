@@ -1,7 +1,6 @@
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ANONYMOUS_AUTH, RawAgentRuntime, ValidationError } from '../dist/index.js';
 import { sessionsRoutes } from '../../../apps/daemon/dist/routes/sessions.js';
@@ -14,8 +13,8 @@ import { prepareTurnInput } from '../dist/runtime/prepare-turn-input.js';
 
 const FULL_BODY = `FULL-BOT-BODY-${'q'.repeat(300)}-TAIL`;
 
-function makeRuntime(repoRoot, stateDir) {
-  return new RawAgentRuntime({
+function makeRuntime(t, repoRoot, stateDir) {
+  const runtime = new RawAgentRuntime({
     repoRoot,
     stateDir,
     modelAdapter: {
@@ -25,12 +24,15 @@ function makeRuntime(repoRoot, stateDir) {
       }
     }
   });
+  t.after(() => runtime.destroy());
+  return runtime;
 }
 
-function openRuntime() {
+function openRuntime(t) {
   return makeRuntime(
-    mkdtempSync(join(tmpdir(), 'reply-quote-repo-')),
-    mkdtempSync(join(tmpdir(), 'reply-quote-state-'))
+    t,
+    createTempDir(t, 'reply-quote-repo-'),
+    createTempDir(t, 'reply-quote-state-')
   );
 }
 
@@ -73,10 +75,10 @@ function userWithText(messages, text) {
   );
 }
 
-test('quoted user message keeps excerpt and source after reopen [AC:bot-reply-quote#AC-5]', async () => {
-  const repoRoot = mkdtempSync(join(tmpdir(), 'reply-quote-repo-'));
-  const stateDir = mkdtempSync(join(tmpdir(), 'reply-quote-state-'));
-  const runtime = makeRuntime(repoRoot, stateDir);
+test('quoted user message keeps excerpt and source after reopen [AC:bot-reply-quote#AC-5]', async (t) => {
+  const repoRoot = createTempDir(t, 'reply-quote-repo-');
+  const stateDir = createTempDir(t, 'reply-quote-state-');
+  const runtime = makeRuntime(t, repoRoot, stateDir);
   const session = runtime.createChatSession({ title: 'quotes' });
   const bot = runtime.store.appendMessage(session.id, 'assistant', [{ type: 'text', text: FULL_BODY }]);
   const excerpt = 'the part about tails';
@@ -94,7 +96,7 @@ test('quoted user message keeps excerpt and source after reopen [AC:bot-reply-qu
   const userId = user.id;
   await runtime.destroy();
 
-  const reloaded = makeRuntime(repoRoot, stateDir);
+  const reloaded = makeRuntime(t, repoRoot, stateDir);
   try {
     const got = await call(reloaded, 'GET', '/api/sessions/:id', { id: session.id });
     assert.equal(got.status, 200);
@@ -111,8 +113,8 @@ test('quoted user message keeps excerpt and source after reopen [AC:bot-reply-qu
   }
 });
 
-test('API accepts a quote of an older bot message [AC:bot-reply-quote#AC-6]', async () => {
-  const runtime = openRuntime();
+test('API accepts a quote of an older bot message [AC:bot-reply-quote#AC-6]', async (t) => {
+  const runtime = openRuntime(t);
   try {
     const session = runtime.createChatSession({ title: 'older quote' });
     const older = runtime.store.appendMessage(session.id, 'assistant', [
@@ -154,8 +156,8 @@ test('API accepts a quote of an older bot message [AC:bot-reply-quote#AC-6]', as
   }
 });
 
-test('replyTo rejects a missing message and a user message', async () => {
-  const runtime = openRuntime();
+test('replyTo rejects a missing message and a user message', async (t) => {
+  const runtime = openRuntime(t);
   try {
     const session = runtime.createChatSession({ title: 'reject quote' });
     const mine = runtime.store.appendMessage(session.id, 'user', [{ type: 'text', text: 'my own note' }]);
@@ -222,7 +224,7 @@ function sessionRecord(id) {
   };
 }
 
-test('a quoted bot reply is given in full to the answering bot [AC:bot-reply-quote#AC-1]', async () => {
+test('a quoted bot reply is given in full to the answering bot [AC:bot-reply-quote#AC-1]', async (t) => {
   assert.ok(!excerpt.includes('TAIL_MARKER_94'));
   const botReply = {
     id: 'msg_bot',
@@ -275,7 +277,7 @@ test('a quoted bot reply is given in full to the answering bot [AC:bot-reply-quo
   assert.doesNotMatch(plainShown, /msg_bot/);
 });
 
-test('prompt assembly loads the quoted reply by messageId when it is outside the fold [AC:bot-reply-quote#AC-1]', async () => {
+test('prompt assembly loads the quoted reply by messageId when it is outside the fold [AC:bot-reply-quote#AC-1]', async (t) => {
   const botReply = {
     id: 'msg_old',
     sessionId: 'sess',
@@ -312,9 +314,9 @@ test('prompt assembly loads the quoted reply by messageId when it is outside the
   assert.equal(quoted.parts[0].text, 'about that earlier reply');
 });
 
-function roomFixture() {
-  const dir = mkdtempSync(join(tmpdir(), 'bot-reply-quote-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+function roomFixture(t) {
+  const dir = createTempDir(t, 'bot-reply-quote-');
+  const store = new SqliteStateStore(join(dir, 'state.db')); t.after(() => { try { store.db.close(); } catch { /* already closed */ } });
   const facade = { store, runImageRetention: async () => {}, wakeAllAutonomousSessions: () => {}, wakeAgentSessions: () => {} };
   const alpha = createBot(facade, { name: 'Alpha' });
   const beta = createBot(facade, { name: 'Beta' });
@@ -339,8 +341,8 @@ function roomFixture() {
   return { store, rooms: new BotRoomService(host), alpha, beta, prompts, principal };
 }
 
-test('quoting one room bot addresses only that bot and keeps the full reply [AC:bot-reply-quote#AC-4]', async () => {
-  const f = roomFixture();
+test('quoting one room bot addresses only that bot and keeps the full reply [AC:bot-reply-quote#AC-4]', async (t) => {
+  const f = roomFixture(t);
   try {
     assert.ok(!excerpt.includes('TAIL_MARKER_94'));
     const room = f.rooms.create(f.principal, { title: 'Team', botIds: [f.alpha.id, f.beta.id], hostBotId: f.alpha.id });
@@ -397,8 +399,9 @@ test('quoting one room bot addresses only that bot and keeps the full reply [AC:
 });
 
 for (const kernelVariant of ['ppeng','agent-loop']) {
- test(`${kernelVariant} real runtime loads a quoted reply outside the fold [AC:bot-reply-quote#AC-1] [AC:bot-reply-quote#AC-6]`,async()=>{
-  const captured=[];const runtime=new RawAgentRuntime({repoRoot:mkdtempSync(join(tmpdir(),'quote-runtime-')),stateDir:mkdtempSync(join(tmpdir(),'quote-state-')),modelAdapter:{name:'quote-runtime',async runTurn(input){captured.push(input.messages);return {stopReason:'end',assistantParts:[{type:'text',text:'done'}]};}}});
+ test(`${kernelVariant} real runtime loads a quoted reply outside the fold [AC:bot-reply-quote#AC-1] [AC:bot-reply-quote#AC-6]`,async (t) =>{
+  const captured=[];const runtime=new RawAgentRuntime({repoRoot:createTempDir(t, 'quote-runtime-'),stateDir:createTempDir(t, 'quote-state-'),modelAdapter:{name:'quote-runtime',async runTurn(input){captured.push(input.messages);return {stopReason:'end',assistantParts:[{type:'text',text:'done'}]};}}});
+  t.after(() => runtime.destroy());
   try {
    runtime.store.setDaemonControl('loop_settings',{kernelVariant});
    const session=runtime.createChatSession({title:'real quote'});
@@ -412,8 +415,9 @@ for (const kernelVariant of ['ppeng','agent-loop']) {
    assert.equal(JSON.stringify(stored).includes('TAIL_MARKER_94'),false);
   }finally{await runtime.destroy();}
  });
- test(`${kernelVariant} HTTP steer preserves quote through inbox and actual model turn [AC:bot-reply-quote#AC-1] [AC:bot-reply-quote#AC-5]`,async()=>{
-  const captured=[];const runtime=new RawAgentRuntime({repoRoot:mkdtempSync(join(tmpdir(),'quote-steer-repo-')),stateDir:mkdtempSync(join(tmpdir(),'quote-steer-state-')),modelAdapter:{name:'quote-steer',async runTurn(input){captured.push(input.messages);return {stopReason:'end',assistantParts:[{type:'text',text:'done'}]};}}});
+ test(`${kernelVariant} HTTP steer preserves quote through inbox and actual model turn [AC:bot-reply-quote#AC-1] [AC:bot-reply-quote#AC-5]`,async (t) =>{
+  const captured=[];const runtime=new RawAgentRuntime({repoRoot:createTempDir(t, 'quote-steer-repo-'),stateDir:createTempDir(t, 'quote-steer-state-'),modelAdapter:{name:'quote-steer',async runTurn(input){captured.push(input.messages);return {stopReason:'end',assistantParts:[{type:'text',text:'done'}]};}}});
+  t.after(() => runtime.destroy());
   let sid;
   try {
    runtime.store.setDaemonControl('loop_settings',{kernelVariant});
@@ -432,8 +436,8 @@ for (const kernelVariant of ['ppeng','agent-loop']) {
  });
 }
 
-test('Room quote derives its addressee from the source and rejects forged authors [AC:bot-reply-quote#AC-4]',()=>{
- const f=roomFixture();try{
+test('Room quote derives its addressee from the source and rejects forged authors [AC:bot-reply-quote#AC-4]',(t) =>{
+ const f=roomFixture(t);try{
   const room=f.rooms.create(f.principal,{title:'bound quote',botIds:[f.alpha.id,f.beta.id],hostBotId:f.alpha.id});
   const source=deliverBotRoomMessage(f.store,{roomId:room.id,botId:f.beta.id,principal:f.principal,text:fullReply,idempotencyKey:'quote-source'}).message;
   assert.throws(()=>f.rooms.send(f.principal,room.id,{text:'forged',replyTo:{messageId:source.id,botId:f.alpha.id,excerpt}}),ValidationError);
@@ -442,16 +446,17 @@ test('Room quote derives its addressee from the source and rejects forged author
  }finally{f.store.db.close();}
 });
 
-for (const kernelVariant of ['ppeng','agent-loop']) test(`${kernelVariant} quote cannot recall revoked shared context [AC:bot-reply-quote#AC-1]`,async()=>{
- const captured=[];const runtime=new RawAgentRuntime({repoRoot:mkdtempSync(join(tmpdir(),'quote-revoked-')),stateDir:mkdtempSync(join(tmpdir(),'quote-revoked-state-')),modelAdapter:{name:'quote-revoked',async runTurn(input){captured.push(input.messages);return {stopReason:'end',assistantParts:[{type:'text',text:'done'}]};}}});
+for (const kernelVariant of ['ppeng','agent-loop']) test(`${kernelVariant} quote cannot recall revoked shared context [AC:bot-reply-quote#AC-1]`,async (t) => {
+ const captured=[];const runtime=new RawAgentRuntime({repoRoot:createTempDir(t, 'quote-revoked-'),stateDir:createTempDir(t, 'quote-revoked-state-'),modelAdapter:{name:'quote-revoked',async runTurn(input){captured.push(input.messages);return {stopReason:'end',assistantParts:[{type:'text',text:'done'}]};}}});
+  t.after(() => runtime.destroy());
  try{runtime.store.setDaemonControl('loop_settings',{kernelVariant});const s=runtime.createChatSession({title:'revoked quote'});const old=runtime.store.appendMessage(s.id,'assistant',[{type:'text',text:'REVOKED_PRIVATE_BODY_43'}]);runtime.store.setDaemonControl('bot.sharedExposure:'+s.id,{revoked:[{fromSeq:old.seq,toSeq:old.seq,startedAt:'a',endedAt:'b'}]});runtime.sendUserMessage(s.id,'explain',{replyTo:{messageId:old.id,excerpt:'old'}});await runtime.runSession(s.id);assert.ok(captured.length);assert.doesNotMatch(JSON.stringify(captured),/REVOKED_PRIVATE_BODY_43/);}finally{await runtime.destroy();}
 });
-test('quoted steer cannot be silently promoted to a child without its source [AC:bot-reply-quote#AC-5]',async()=>{
- const runtime=openRuntime();try{const s=runtime.createChatSession({title:'quote promotion'});const old=runtime.store.appendMessage(s.id,'assistant',[{type:'text',text:fullReply}]);const item=runtime.store.enqueueSteer(s.id,'explain',{replyTo:{messageId:old.id,excerpt}});assert.throws(()=>runtime.promoteSteerToSubagent(s.id,item.id),ValidationError);assert.equal(runtime.store.getUnclaimedInbox(s.id,item.id).replyTo.messageId,old.id);assert.throws(()=>runtime.enqueueSteer(s.id,'explain',{steerMode:'subagent',replyTo:{messageId:old.id,excerpt}}),ValidationError);}finally{await runtime.destroy();}
+test('quoted steer cannot be silently promoted to a child without its source [AC:bot-reply-quote#AC-5]',async (t) =>{
+ const runtime=openRuntime(t);try{const s=runtime.createChatSession({title:'quote promotion'});const old=runtime.store.appendMessage(s.id,'assistant',[{type:'text',text:fullReply}]);const item=runtime.store.enqueueSteer(s.id,'explain',{replyTo:{messageId:old.id,excerpt}});assert.throws(()=>runtime.promoteSteerToSubagent(s.id,item.id),ValidationError);assert.equal(runtime.store.getUnclaimedInbox(s.id,item.id).replyTo.messageId,old.id);assert.throws(()=>runtime.enqueueSteer(s.id,'explain',{steerMode:'subagent',replyTo:{messageId:old.id,excerpt}}),ValidationError);}finally{await runtime.destroy();}
 });
 
-test('quote of a departed Room author does not broadcast [AC:bot-reply-quote#AC-4]',()=>{
- const f=roomFixture();try{
+test('quote of a departed Room author does not broadcast [AC:bot-reply-quote#AC-4]',(t) =>{
+ const f=roomFixture(t);try{
   const facade={store:f.store,runImageRetention:async()=>{},wakeAllAutonomousSessions(){},wakeAgentSessions(){}};
   const gamma=createBot(facade,{name:'Gamma'});
   const session=f.store.getSession(gamma.canonicalSessionId);
@@ -464,14 +469,16 @@ test('quote of a departed Room author does not broadcast [AC:bot-reply-quote#AC-
   assert.equal(isRestrainedMember(sent.turn,f.alpha.id),true);
  }finally{f.store.db.close();}
 });
-for (const kernelVariant of ['ppeng','agent-loop']) test(`${kernelVariant} overflow delivers the exact quoted source to the model [AC:bot-reply-quote#AC-5]`,async()=>{
- const captured=[];const runtime=new RawAgentRuntime({repoRoot:mkdtempSync(join(tmpdir(),'quote-overflow-')),stateDir:mkdtempSync(join(tmpdir(),'quote-overflow-state-')),modelAdapter:{name:'quote-overflow',async runTurn(input){captured.push(input.messages);return {stopReason:'end',assistantParts:[{type:'text',text:'done'}]};}}});
+for (const kernelVariant of ['ppeng','agent-loop']) test(`${kernelVariant} overflow delivers the exact quoted source to the model [AC:bot-reply-quote#AC-5]`,async (t) => {
+ const captured=[];const runtime=new RawAgentRuntime({repoRoot:createTempDir(t, 'quote-overflow-'),stateDir:createTempDir(t, 'quote-overflow-state-'),modelAdapter:{name:'quote-overflow',async runTurn(input){captured.push(input.messages);return {stopReason:'end',assistantParts:[{type:'text',text:'done'}]};}}});
+  t.after(() => runtime.destroy());
  try{runtime.store.setDaemonControl('loop_settings',{kernelVariant,inboxOverflowCap:2});const s=runtime.createChatSession({title:'quote overflow'});const old=runtime.store.appendMessage(s.id,'assistant',[{type:'text',text:fullReply}],{key:'folded-source'});runtime.store.hideByKey(s.id,'folded-source');const quote={messageId:old.id,excerpt};const item=runtime.store.enqueueSteer(s.id,'quoted oldest',{replyTo:quote});for(const text of ['a','b','c','d'])runtime.store.enqueueSteer(s.id,text);assert.deepEqual(runtime.store.listUnclaimedInbox(s.id).find(i=>i.id===item.id)?.replyTo,quote);await runtime.runSession(s.id);assert.ok(captured.length);assert.match(JSON.stringify(captured),/TAIL_MARKER_94/);const delivered=runtime.store.foldMessages(s.id).find(m=>m.role==='user'&&m.parts.some(part=>part.type==='text'&&part.text==='quoted oldest'));assert.deepEqual(delivered.replyTo,{...quote,excerpt:excerpt.trim()});assert.doesNotMatch(JSON.stringify(delivered),/TAIL_MARKER_94/);}finally{await runtime.destroy();}
 });
 
-for (const kernelVariant of ['ppeng', 'agent-loop']) test(`${kernelVariant} fork resolves quotes within copied child history [AC:bot-reply-quote#AC-1] [AC:bot-reply-quote#AC-5]`, async () => {
+for (const kernelVariant of ['ppeng', 'agent-loop']) test(`${kernelVariant} fork resolves quotes within copied child history [AC:bot-reply-quote#AC-1] [AC:bot-reply-quote#AC-5]`, async (t) => {
  const captured=[];
- const runtime=new RawAgentRuntime({repoRoot:mkdtempSync(join(tmpdir(),'quote-fork-')),stateDir:mkdtempSync(join(tmpdir(),'quote-fork-state-')),modelAdapter:{name:'quote-fork',async runTurn(input){captured.push(input.messages);return {stopReason:'end',assistantParts:[{type:'text',text:'done'}]};}}});
+ const runtime=new RawAgentRuntime({repoRoot:createTempDir(t, 'quote-fork-'),stateDir:createTempDir(t, 'quote-fork-state-'),modelAdapter:{name:'quote-fork',async runTurn(input){captured.push(input.messages);return {stopReason:'end',assistantParts:[{type:'text',text:'done'}]};}}});
+  t.after(() => runtime.destroy());
  try {
   runtime.store.setDaemonControl('loop_settings',{kernelVariant});
   const parent=runtime.createChatSession({title:'quoted parent'});
@@ -492,9 +499,10 @@ for (const kernelVariant of ['ppeng', 'agent-loop']) test(`${kernelVariant} fork
  } finally {await runtime.destroy();}
 });
 
-for (const kernelVariant of ['ppeng', 'agent-loop']) for (const exposureKind of ['revoked', 'pending', 'active']) test(`${kernelVariant} fork cannot recover ${exposureKind} shared quote text [AC:bot-functional-groups#AC-9]`, async () => {
+for (const kernelVariant of ['ppeng', 'agent-loop']) for (const exposureKind of ['revoked', 'pending', 'active']) test(`${kernelVariant} fork cannot recover ${exposureKind} shared quote text [AC:bot-functional-groups#AC-9]`, async (t) => {
  const captured=[];
- const runtime=new RawAgentRuntime({repoRoot:mkdtempSync(join(tmpdir(),'quote-fork-scope-')),stateDir:mkdtempSync(join(tmpdir(),'quote-fork-scope-state-')),modelAdapter:{name:'quote-fork-scope',async runTurn(input){captured.push(input.messages);return {stopReason:'end',assistantParts:[{type:'text',text:'done'}]};}}});
+ const runtime=new RawAgentRuntime({repoRoot:createTempDir(t, 'quote-fork-scope-'),stateDir:createTempDir(t, 'quote-fork-scope-state-'),modelAdapter:{name:'quote-fork-scope',async runTurn(input){captured.push(input.messages);return {stopReason:'end',assistantParts:[{type:'text',text:'done'}]};}}});
+  t.after(() => runtime.destroy());
  try {
   runtime.store.setDaemonControl('loop_settings',{kernelVariant});
   const parent=runtime.createChatSession({title:'scoped parent'});

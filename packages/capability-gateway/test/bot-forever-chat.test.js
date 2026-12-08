@@ -1,13 +1,11 @@
 import assert from 'node:assert/strict';
 import { test, beforeEach, after } from 'node:test';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { handleGatewayHttp } from '../dist/http.js';
 import { drainGatewayTurns, resetInboundDedupe } from '../dist/inbound-guard.js';
 import { runAgentTurnAndReply } from '../dist/im-handlers.js';
 import { writeGatewaySettings } from '../dist/gateway-settings.js';
 import { call, cleanupGatewayTemps, fakeRuntime, feishuMessageEvent, makeCtx } from './gateway-harness.mjs';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
 beforeEach(() => resetInboundDedupe());
 after(() => cleanupGatewayTemps());
@@ -55,12 +53,12 @@ test('绑定 Bot 的入站 /new /stop /model 不新开会话也不跑模型 [AC:
   assert.equal(runtime.calls.ran.length, 0);
 });
 
-test('绑定 Bot 的普通文本仍在固定对话里跑一轮 [AC:bot-forever-chat#AC-5]', async () => {
+test('绑定 Bot 的普通文本仍在固定对话里跑一轮 [AC:bot-forever-chat#AC-5]', async (t) => {
   const replies = [];
   const runtime = withCommands(fakeRuntime({ bots: { alice: { id: 'alice', canonicalSessionId: 'sess_alice' } } }));
   const { sessionId } = await runAgentTurnAndReply({
     runtime,
-    gatewayDir: mkdtempSync(join(tmpdir(), 'bfc-gw-')),
+    gatewayDir: createTempDir(t, 'bfc-gw-'),
     state: {},
     sessionKey: 'feishu:user:ou_a',
     userText: 'hello',

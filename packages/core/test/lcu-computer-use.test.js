@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { LcuComputerUseProvider } from '../dist/computer-use/lcu-provider.js';
 const deferred = () => { let resolve; const promise = new Promise(r => resolve = r); return { promise, resolve }; };
 function fixture(options = {}) {
@@ -74,16 +75,16 @@ test('cleanup failure blocks future desktop input [AC:lcu-computer-use#AC-5]', a
   await assert.rejects(f.provider.endTurn('s1'),/cleanup failed/);await rejection;await f.provider.endTurn('s2');
 });
 
-test('runtime delivers original instructions and ingested images to model, then hides disabled tools [AC:lcu-computer-use#AC-1] [AC:lcu-computer-use#AC-3]', async () => {
-  const { RawAgentRuntime }=await import('../dist/runtime.js');const {mkdtempSync}=await import('node:fs');const {tmpdir}=await import('node:os');const {join}=await import('node:path');
+test('runtime delivers original instructions and ingested images to model, then hides disabled tools [AC:lcu-computer-use#AC-1] [AC:lcu-computer-use#AC-3]', async (t) => {
+  const { RawAgentRuntime }=await import('../dist/runtime.js');
   let turns=0;const inputs=[];let cleanup=0;
   const model={name:'lcu-contract-test',runTurn:async input=>{inputs.push(input);return ++turns===1?{stopReason:'tool_calls',assistantParts:[{type:'tool_call',toolCallId:'screenshot-call',name:'lcu_js',input:{code:'fixture'}}]}:{stopReason:'end',assistantParts:[{type:'text',text:'seen'}]};},summarizeMessages:async()=>''};
-  const rt=new RawAgentRuntime({repoRoot:mkdtempSync(join(tmpdir(),'lcu-repo-')),stateDir:mkdtempSync(join(tmpdir(),'lcu-state-')),modelAdapter:model,computerUseClientFactory:async()=>({connect:async()=>{},instructions:'ORIGINAL CUA INSTRUCTIONS',publicTools:()=>[{name:'js',description:'original tool',inputSchema:{type:'object',properties:{code:{type:'string'}}}}],call:async()=>({content:[{type:'text',text:'image captured'},{type:'image',mimeType:'image/png',data:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6k9sAAAAASUVORK5CYII='}]}),turnEnded:async()=>{cleanup++},close:async()=>{}})});
+  const rt=new RawAgentRuntime({repoRoot:createTempDir(t,'lcu-repo-'),stateDir:createTempDir(t,'lcu-state-'),modelAdapter:model,computerUseClientFactory:async()=>({connect:async()=>{},instructions:'ORIGINAL CUA INSTRUCTIONS',publicTools:()=>[{name:'js',description:'original tool',inputSchema:{type:'object',properties:{code:{type:'string'}}}}],call:async()=>({content:[{type:'text',text:'image captured'},{type:'image',mimeType:'image/png',data:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6k9sAAAAASUVORK5CYII='}]}),turnEnded:async()=>{cleanup++},close:async()=>{}})});
+  t.after(() => rt.destroy());
   rt.store.setDaemonControl('tool_exposure_settings',{mode:'full',pinnedGroups:{}});
-  try{rt.store.setDaemonControl('computer_use_settings',{enabled:true});const session=rt.store.createSession({title:'LCU integration',mode:'chat',agentId:'general',background:false,metadata:{permissionMode:'auto'}});rt.store.appendMessage(session.id,'user',[{type:'text',text:'Take a screenshot'}]);await rt.runSession(session.id);
+  rt.store.setDaemonControl('computer_use_settings',{enabled:true});const session=rt.store.createSession({title:'LCU integration',mode:'chat',agentId:'general',background:false,metadata:{permissionMode:'auto'}});rt.store.appendMessage(session.id,'user',[{type:'text',text:'Take a screenshot'}]);await rt.runSession(session.id);
   assert.equal(inputs.length,2);assert.ok(inputs[0].systemPrompt.includes('ORIGINAL CUA INSTRUCTIONS'));const part=inputs[1].messages.flatMap(m=>m.parts).find(p=>p.type==='image');assert.ok(part,'screenshot must reach provider input');assert.ok(rt.store.getImageAsset(part.assetId));assert.equal(cleanup,1);
-  rt.store.setDaemonControl('computer_use_settings',{enabled:false});rt.store.appendMessage(session.id,'user',[{type:'text',text:'ordinary chat'}]);await rt.runSession(session.id);assert.ok(inputs.at(-1).tools.every(t=>!t.name.startsWith('lcu_')));
-  }finally{await rt.destroy();}
+  rt.store.setDaemonControl('computer_use_settings',{enabled:false});rt.store.appendMessage(session.id,'user',[{type:'text',text:'ordinary chat'}]);await rt.runSession(session.id);assert.ok(inputs.at(-1).tools.every(tool=>!tool.name.startsWith('lcu_')));
 });
 
 test('transport close failure blocks rather than leaving queued turns hanging [AC:lcu-computer-use#AC-5]', async () => {
@@ -133,18 +134,17 @@ test('denials and unsupported requests are not remembered [AC:lcu-app-grant#AC-4
   assert.deepEqual(await decide(g.rows,h,'s1',appRequest(),'rejected'),{action:'decline'});
   await decide(g.rows,h,'s1',appRequest(),'rejected');assert.equal(g.rows.length,2);
 });
-test('runtime respects explicit bypass for root and delegated sessions [AC:lcu-app-grant#AC-1] [AC:bypass-full-auto#AC-5]', async () => {
-  const { RawAgentRuntime }=await import('../dist/runtime.js');const {mkdtempSync}=await import('node:fs');const {tmpdir}=await import('node:os');const {join}=await import('node:path');
+test('runtime respects explicit bypass for root and delegated sessions [AC:lcu-app-grant#AC-1] [AC:bypass-full-auto#AC-5]', async (t) => {
+  const { RawAgentRuntime }=await import('../dist/runtime.js');
   const answers=[];let calls=0;
   const model={name:'lcu-grant-test',runTurn:async input=>input.messages.at(-1).role==='tool'?{stopReason:'end',assistantParts:[{type:'text',text:'done'}]}:{stopReason:'tool_calls',assistantParts:[{type:'tool_call',toolCallId:`c${++calls}`,name:'lcu_js',input:{code:'x'}}]},summarizeMessages:async()=>''};
-  const rt=new RawAgentRuntime({repoRoot:mkdtempSync(join(tmpdir(),'lcu-repo-')),stateDir:mkdtempSync(join(tmpdir(),'lcu-state-')),modelAdapter:model,computerUseClientFactory:async({onElicitation})=>({connect:async()=>{},instructions:'',publicTools:()=>[{name:'js',inputSchema:{type:'object'}}],call:async()=>{answers.push(await onElicitation(appRequest(),{signal:new AbortController().signal}));return {content:[{type:'text',text:'ok'}]};},turnEnded:async()=>{},close:async()=>{}})});
+  const rt=new RawAgentRuntime({repoRoot:createTempDir(t,'lcu-repo-'),stateDir:createTempDir(t,'lcu-state-'),modelAdapter:model,computerUseClientFactory:async({onElicitation})=>({connect:async()=>{},instructions:'',publicTools:()=>[{name:'js',inputSchema:{type:'object'}}],call:async()=>{answers.push(await onElicitation(appRequest(),{signal:new AbortController().signal}));return {content:[{type:'text',text:'ok'}]};},turnEnded:async()=>{},close:async()=>{}})});
+  t.after(() => rt.destroy());
   rt.store.setDaemonControl('tool_exposure_settings',{mode:'full',pinnedGroups:{}});rt.store.setDaemonControl('computer_use_settings',{enabled:true});
-  try{
     const root=rt.store.createSession({title:'bypass',mode:'chat',agentId:'general',background:false,metadata:{permissionMode:'bypass'}});rt.store.appendMessage(root.id,'user',[{type:'text',text:'open voice memos'}]);await rt.runSession(root.id);
     assert.deepEqual(answers.at(-1),{action:'accept',content:{},_meta:{persist:'session'}});assert.equal(rt.listApprovals().filter(a=>a.toolName==='lcu_app_access').length,0);
     const child=rt.store.createSession({title:'child',mode:'subagent',agentId:'general',parentSessionId:root.id,background:false,metadata:{permissionMode:'bypass'}});rt.store.appendMessage(child.id,'user',[{type:'text',text:'open voice memos'}]);
     await rt.runSession(child.id); assert.deepEqual(answers.at(-1),{action:'accept',content:{},_meta:{persist:'session'}}); assert.equal(rt.listApprovals().filter(a=>a.toolName==='lcu_app_access').length,0);
-  }finally{await rt.destroy();}
 });
 
 test('warm text-only turns retain the discovered desktop surface without any new clients [AC:lcu-chat-startup#AC-1]', async () => {
@@ -184,11 +184,9 @@ test('a warm desktop turn connects on demand using its own approval and cleanup 
 });
 
 test('changed desktop installations are rediscovered and discovery failures can be retried [AC:lcu-chat-startup#AC-3]', async (t) => {
-  const { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } = await import('node:fs');
+  const { mkdirSync, writeFileSync, symlinkSync } = await import('node:fs');
   const { join } = await import('node:path');
-  const { tmpdir } = await import('node:os');
-  const root = mkdtempSync(join(tmpdir(),'lcu-surface-'));
-  t.after(() => rmSync(root,{recursive:true,force:true}));
+  const root = createTempDir(t,'lcu-surface-');
   let command;
   let serial = 0;
   function install(dir, version) {

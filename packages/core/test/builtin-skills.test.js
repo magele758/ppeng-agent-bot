@@ -1,11 +1,11 @@
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { builtinSkills, loadWorkspaceSkills, matchSkills, mergeSkillsByName, parseSkillFrontmatter } from '../dist/skills/builtin-skills.js';
 
-test('mergeSkillsByName: agents override workspace on same name', () => {
+test('mergeSkillsByName: agents override workspace on same name', (t) => {
   const ws = [{ id: 'a', name: 'Foo', description: 'w', source: 'workspace' }];
   const ag = [{ id: 'a', name: 'Foo', description: 'g', source: 'agents' }];
   const m = mergeSkillsByName(ws, ag);
@@ -14,7 +14,7 @@ test('mergeSkillsByName: agents override workspace on same name', () => {
   assert.equal(m[0].source, 'agents');
 });
 
-test('parseSkillFrontmatter: parses aliases and trigger word lists', () => {
+test('parseSkillFrontmatter: parses aliases and trigger word lists', (t) => {
   const parsed = parseSkillFrontmatter(`---
 name: "Calendar Helper"
 description: 'Schedules meetings'
@@ -33,8 +33,8 @@ Use this skill for planning meetings.
   assert.equal(parsed.body, 'Use this skill for planning meetings.');
 });
 
-test('loadWorkspaceSkills: maps frontmatter aliases and trigger words onto SkillSpec', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'agent-core-skills-'));
+test('loadWorkspaceSkills: maps frontmatter aliases and trigger words onto SkillSpec', async (t) => {
+  const root = createTempDir(t, 'agent-core-skills-');
   const skillDir = join(root, 'skills', 'calendar-helper');
   await mkdir(skillDir, { recursive: true });
   await writeFile(
@@ -63,14 +63,14 @@ Schedule meetings and coordinate invites.
   assert.equal(skills[0].skillPath, 'skills/calendar-helper/SKILL.md');
 });
 
-test('builtinSkills: built-in entries are loadable through load_skill content', () => {
+test('builtinSkills: built-in entries are loadable through load_skill content', (t) => {
   for (const skill of builtinSkills) {
     assert.equal(typeof skill.content, 'string', `${skill.name} should expose content`);
     assert.ok(skill.content.trim().length > 0, `${skill.name} should have non-empty content`);
   }
 });
 
-test('matchSkills: guided learning matches learning-oriented prompts', () => {
+test('matchSkills: guided learning matches learning-oriented prompts', (t) => {
   const matched = matchSkills(
     'Guide me through implementing feature X. I am learning, so keep a plan.md and give hints or review my work.',
     builtinSkills

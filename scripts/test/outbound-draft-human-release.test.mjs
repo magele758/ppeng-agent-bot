@@ -10,9 +10,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtempSync, unlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createTempDir } from './helpers/create-temp-dir.mjs';
 import { promisify } from 'node:util';
 import { randomBytes } from 'node:crypto';
 import { NextRequest } from 'next/server.js';
@@ -55,10 +55,11 @@ async function readJsonBody(request) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
-async function boot(env) {
-  const repoRoot = mkdtempSync(join(tmpdir(), 'draft-auth-repo-'));
-  const stateDir = mkdtempSync(join(tmpdir(), 'draft-auth-state-'));
+async function boot(t, env) {
+  const repoRoot = createTempDir(t, 'draft-auth-repo-');
+  const stateDir = createTempDir(t, 'draft-auth-state-');
   const runtime = new RawAgentRuntime({ repoRoot, stateDir, modelAdapter: idleAdapter });
+  t.after(() => runtime.destroy());
   const authStore = new AuthStore(runtime.store.db);
   const app = createDaemonApp({
     runtime,
@@ -96,26 +97,23 @@ async function boot(env) {
   };
 }
 
-async function modelShellApprove() {
-  const scriptPath = join(tmpdir(), `draft-shell-${randomBytes(4).toString('hex')}.mjs`);
+async function modelShellApprove(t) {
+  const dir = createTempDir(t, 'draft-shell-');
+  const scriptPath = join(dir, `draft-shell-${randomBytes(4).toString('hex')}.mjs`);
   writeFileSync(scriptPath, SHELL_SCRIPT);
   const sandbox = new SandboxManager('direct');
-  try {
-    const result = await sandbox.execute(`node ${JSON.stringify(scriptPath)}`, tmpdir(), {
-      timeoutMs: 15_000,
-      allowNetwork: true
-    });
-    assert.equal(result.code, 0, `${result.stderr}\n${result.stdout}`);
-    return JSON.parse(result.stdout);
-  } finally {
-    unlinkSync(scriptPath);
-  }
+  const result = await sandbox.execute(`node ${JSON.stringify(scriptPath)}`, dir, {
+    timeoutMs: 15_000,
+    allowNetwork: true
+  });
+  assert.equal(result.code, 0, `${result.stderr}\n${result.stdout}`);
+  return JSON.parse(result.stdout);
 }
 
 test('model shell with the inherited operator env cannot approve a draft', async (t) => {
   const token = `op-${randomBytes(8).toString('hex')}`;
   const release = `hum-${randomBytes(8).toString('hex')}`;
-  const daemon = await boot({
+  const daemon = await boot(t, {
     RAW_AGENT_AUTH_TOKEN: token,
     RAW_AGENT_HUMAN_RELEASE_SECRET: release
   });
@@ -132,7 +130,7 @@ test('model shell with the inherited operator env cannot approve a draft', async
   process.env.RAW_AGENT_HUMAN_RELEASE_SECRET = release;
   process.env.DRAFT_APPROVE_URL = approveUrl;
   try {
-    const shell = await modelShellApprove();
+    const shell = await modelShellApprove(t);
     assert.equal(shell.sawToken, false);
     assert.equal(shell.sawRelease, false);
     assert.equal(shell.status, 401);
@@ -170,7 +168,7 @@ test('model shell with the inherited operator env cannot approve a draft', async
 
 test('listing drafts does not treat an in-flight send as a crash', async (t) => {
   const token = `op-${randomBytes(8).toString('hex')}`;
-  const daemon = await boot({
+  const daemon = await boot(t, {
     RAW_AGENT_AUTH_TOKEN: token,
     RAW_AGENT_HUMAN_RELEASE_SECRET: `hum-${randomBytes(8).toString('hex')}`
   });
@@ -187,14 +185,14 @@ test('listing drafts does not treat an in-flight send as a crash', async (t) => 
 });
 
 test('with isolation off and no release secret, an unauthenticated shell still cannot approve', async (t) => {
-  const daemon = await boot({});
+  const daemon = await boot(t, {});
   t.after(() => daemon.close());
   const draft = await appendOutboundDraft(daemon.gatewayDir, { channelId: 'out', text: 'hold' });
   const approveUrl = `${daemon.base}/api/outbound-drafts/${draft.id}/approve`;
   const previous = process.env.DRAFT_APPROVE_URL;
   process.env.DRAFT_APPROVE_URL = approveUrl;
   try {
-    const shell = await modelShellApprove();
+    const shell = await modelShellApprove(t);
     assert.equal(shell.status, 403);
     assert.match(shell.body, /human_login_required/);
   } finally {
@@ -207,7 +205,7 @@ test('with isolation off and no release secret, an unauthenticated shell still c
 test('a Lab login session can approve and the release header cannot bypass login', async (t) => {
   const token = `op-${randomBytes(8).toString('hex')}`;
   const release = `hum-${randomBytes(8).toString('hex')}`;
-  const daemon = await boot({
+  const daemon = await boot(t, {
     RAW_AGENT_AUTH_TOKEN: token,
     RAW_AGENT_HUMAN_RELEASE_SECRET: release,
     RAW_AGENT_OAUTH_GITHUB_CLIENT_ID: 'draft-client',
@@ -248,7 +246,7 @@ test('a Lab login session can approve and the release header cannot bypass login
 
 test('editing a draft needs a Lab login session; a session edit shows identity and the stale revision cannot send [AC:outbound-draft-edit-identity#AC-6] [AC:outbound-draft-edit-identity#AC-3] [AC:outbound-draft-edit-identity#AC-5]', async (t) => {
   const token = `op-${randomBytes(8).toString('hex')}`;
-  const daemon = await boot({
+  const daemon = await boot(t, {
     RAW_AGENT_AUTH_TOKEN: token,
     RAW_AGENT_OAUTH_GITHUB_CLIENT_ID: 'draft-client',
     RAW_AGENT_OAUTH_GITHUB_CLIENT_SECRET: 'draft-secret'
@@ -383,7 +381,7 @@ async function curlPost(url, headers) {
 test('curl with a forged Sec-Fetch-Site against the Lab port cannot approve a draft', async (t) => {
   const token = `op-${randomBytes(8).toString('hex')}`;
   const release = `hum-${randomBytes(8).toString('hex')}`;
-  const daemon = await boot({
+  const daemon = await boot(t, {
     RAW_AGENT_AUTH_TOKEN: token,
     RAW_AGENT_HUMAN_RELEASE_SECRET: release
   });
@@ -423,7 +421,7 @@ test('curl with a forged Sec-Fetch-Site against the Lab port cannot approve a dr
 
 test('a Lab session cookie through the proxy passes the human check; forged fetch metadata does not', async (t) => {
   const token = `op-${randomBytes(8).toString('hex')}`;
-  const daemon = await boot({
+  const daemon = await boot(t, {
     RAW_AGENT_AUTH_TOKEN: token,
     RAW_AGENT_OAUTH_GITHUB_CLIENT_ID: 'draft-client',
     RAW_AGENT_OAUTH_GITHUB_CLIENT_SECRET: 'draft-secret'

@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { resolveSessionImagePath } from '../src/session-image.ts';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
-test('resolveSessionImagePath serves only that session image file', () => {
-  const stateDir = mkdtempSync(join(tmpdir(), 'session-image-'));
+test('resolveSessionImagePath serves only that session image file', (t) => {
+  const stateDir = createTempDir(t, 'session-image-');
   writeFileSync(join(stateDir, 'shot.jpg'), 'jpeg-bytes');
   const asset = {
     sessionId: 'sess-a',

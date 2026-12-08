@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import {
   applyUnboundWorkspaceBindingPatch,
   inheritWorkspaceBinding,
@@ -68,12 +68,12 @@ test('blocked paths include home secrets and /etc', () => {
   assert.equal(isBlockedPath('/tmp/ok', home), false);
 });
 
-test('validateWorkspaceRootPath rejects relative and files', async () => {
+test('validateWorkspaceRootPath rejects relative and files', async (t) => {
   const rel = await validateWorkspaceRootPath('relative/path');
   assert.equal(rel.ok, false);
   if (!rel.ok) assert.equal(rel.code, 'not_absolute');
 
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'ws-ok-')));
+  const dir = realpathSync(createTempDir(t, 'ws-ok-'));
   const ok = await validateWorkspaceRootPath(dir);
   assert.equal(ok.ok, true, ok.ok ? '' : ok.message);
 
@@ -84,7 +84,7 @@ test('validateWorkspaceRootPath rejects relative and files', async () => {
   if (!notDir.ok) assert.equal(notDir.code, 'not_directory');
 });
 
-test('alias sanitize / unique and path resolve stay inside roots', () => {
+test('alias sanitize / unique and path resolve stay inside roots', (t) => {
   assert.equal(sanitizeAlias('Front End!!'), 'front-end');
   assert.equal(uniqueAlias('app', ['app', 'app-2']), 'app-3');
   assert.deepEqual(parseWorkspacePathInput('@fe/src/a.ts'), {
@@ -93,8 +93,8 @@ test('alias sanitize / unique and path resolve stay inside roots', () => {
     rest: 'src/a.ts'
   });
 
-  const fe = realpathSync(mkdtempSync(join(tmpdir(), 'ws-fe-')));
-  const be = realpathSync(mkdtempSync(join(tmpdir(), 'ws-be-')));
+  const fe = realpathSync(createTempDir(t, 'ws-fe-'));
+  const be = realpathSync(createTempDir(t, 'ws-be-'));
   const roots = [
     { alias: 'fe', path: fe, primary: true },
     { alias: 'be', path: be }

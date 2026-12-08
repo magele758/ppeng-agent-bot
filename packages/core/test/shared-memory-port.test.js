@@ -1,17 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
+
+function trackOwned(t) {
+  const dbs = [];
+  t.after(() => { for (const db of dbs) { try { db.close(); } catch { /* already closed */ } } });
+  return (store) => { dbs.push(store.db); return store; };
+}
 import { SqliteStateStore } from '../dist/storage.js';
 import { createBot, setBotDefinitionOwner } from '../dist/bots/index.js';
 import { BotFunctionalGroupService } from '../dist/bots/functional-groups.js';
 import { createSharedMemoryPort } from '../dist/bots/shared-memory-port.js';
 import { BotRoomService } from '../dist/rooms/index.js';
 
-function fixture() {
-  const path = join(mkdtempSync(join(tmpdir(), 'shared-memory-port-')), 'state.db');
-  const store = new SqliteStateStore(path);
+function fixture(t) {
+  const own = trackOwned(t);
+  const path = join(createTempDir(t, 'shared-memory-port-'), 'state.db');
+  const store = own(new SqliteStateStore(path));
   const facade = {
     store,
     runImageRetention: async () => {},
@@ -40,8 +46,8 @@ function fixture() {
   return { store, a, b, principal, groups, rooms, port };
 }
 
-test('SharedMemoryPort is the named facade: set/get roundtrip and empty resolve by default', () => {
-  const f = fixture();
+test('SharedMemoryPort is the named facade: set/get roundtrip and empty resolve by default', (t) => {
+  const f = fixture(t);
   assert.deepEqual(f.port.get(f.principal, { scope: 'global' }), {});
   assert.deepEqual(f.port.resolveForSession(f.store.getSession(f.a.canonicalSessionId)), {});
   assert.equal(f.port.appendix(f.store.getSession(f.a.canonicalSessionId)), '');
@@ -56,8 +62,8 @@ test('SharedMemoryPort is the named facade: set/get roundtrip and empty resolve 
   assert.match(f.port.appendix(f.store.getSession(f.a.canonicalSessionId)), /explicit-shared-context/);
 });
 
-test('SharedMemoryPort resolveForSession precedence: room > group > global', () => {
-  const f = fixture();
+test('SharedMemoryPort resolveForSession precedence: room > group > global', (t) => {
+  const f = fixture(t);
   const group = f.groups.create(f.principal, 'Research');
   f.groups.move(f.principal, f.a.id, group.id);
   const room = f.rooms.create(f.principal, { title: 'War room', botIds: [f.a.id, f.b.id] });
@@ -77,8 +83,8 @@ test('SharedMemoryPort resolveForSession precedence: room > group > global', () 
   assert.deepEqual(f.port.resolveForSession(roomSession), { location: 'room', fallback: 'yes' });
 });
 
-test('SharedMemoryPort rejects invalid entries and does not leak across principals', () => {
-  const f = fixture();
+test('SharedMemoryPort rejects invalid entries and does not leak across principals', (t) => {
+  const f = fixture(t);
   assert.throws(() => f.port.set(f.principal, { scope: 'global' }, { key: 5 }));
   f.port.set(f.principal, { scope: 'global' }, { secret: 'OWNER' });
   assert.deepEqual(f.port.get({ userId: 'stranger' }, { scope: 'global' }), {});

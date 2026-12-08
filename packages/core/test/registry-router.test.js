@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+
 import { join } from 'node:path';
 import {
   shouldFallbackProviderError,
@@ -12,14 +11,15 @@ import {
 import { HEURISTIC_PROVIDER_ID, upsertProvider } from '../dist/model/provider-catalog.js';
 import { OpenAICompatibleAdapter } from '../dist/model/model-adapters.js';
 import { SqliteStateStore } from '../dist/storage.js';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
-test('shouldFallbackProviderError accepts 503 / timeout, rejects 400', () => {
+test('shouldFallbackProviderError accepts 503 / timeout, rejects 400', (t) => {
   assert.equal(shouldFallbackProviderError({ status: 503, message: 'unavailable' }), true);
   assert.equal(shouldFallbackProviderError(new Error('fetch failed ECONNRESET')), true);
   assert.equal(shouldFallbackProviderError({ status: 400, message: 'bad request' }), false);
 });
 
-test('withProviderFallback switches to the next adapter after a retryable error', async () => {
+test('withProviderFallback switches to the next adapter after a retryable error', async (t) => {
   const calls = [];
   const result = await withProviderFallback(
     [
@@ -40,7 +40,7 @@ test('withProviderFallback switches to the next adapter after a retryable error'
   assert.deepEqual(calls, ['primary', 'backup']);
 });
 
-test('resolveRouteCandidates keeps heuristic last and honors thinking_mode=off', () => {
+test('resolveRouteCandidates keeps heuristic last and honors thinking_mode=off', (t) => {
   const catalog = {
     providers: [
       {
@@ -70,9 +70,11 @@ test('resolveRouteCandidates keeps heuristic last and honors thinking_mode=off',
   assert.ok(!refs.some((r) => r.modelId === 'think-1'));
 });
 
-test('resolveModelRoute keeps heuristic adapter when fallbackAdapter is remote', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'route-heur-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+test('resolveModelRoute keeps heuristic adapter when fallbackAdapter is remote', (t) => {
+  let store;
+  t.after(() => { try { store?.db.close(); } catch { /* already closed */ } });
+  const dir = createTempDir(t, 'route-heur-');
+  store = new SqliteStateStore(join(dir, 'state.db'));
   const remote = new OpenAICompatibleAdapter({
     apiKey: 'sk-test',
     baseUrl: 'https://example.invalid/v1',
@@ -91,9 +93,11 @@ test('resolveModelRoute keeps heuristic adapter when fallbackAdapter is remote',
   assert.equal(route.candidates[0]?.name, 'heuristic');
 });
 
-test('resolveModelRoute keeps injected fallback when catalog is empty', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'route-fb-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+test('resolveModelRoute keeps injected fallback when catalog is empty', (t) => {
+  let store;
+  t.after(() => { try { store?.db.close(); } catch { /* already closed */ } });
+  const dir = createTempDir(t, 'route-fb-');
+  store = new SqliteStateStore(join(dir, 'state.db'));
   const mock = { name: 'mock-llm' };
   const route = resolveModelRoute({
     store,
@@ -105,9 +109,11 @@ test('resolveModelRoute keeps injected fallback when catalog is empty', () => {
   store.db.close();
 });
 
-test('resolveModelRoute appends heuristic last after a catalog remote', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'route-last-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+test('resolveModelRoute appends heuristic last after a catalog remote', (t) => {
+  let store;
+  t.after(() => { try { store?.db.close(); } catch { /* already closed */ } });
+  const dir = createTempDir(t, 'route-last-');
+  store = new SqliteStateStore(join(dir, 'state.db'));
   upsertProvider(store, {
     name: 'Remote',
     kind: 'openai-compatible',

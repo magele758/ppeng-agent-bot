@@ -3,9 +3,9 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { RawAgentRuntime } from '../dist/runtime.js';
 import { NotFoundError, ValidationError } from '../dist/errors.js';
 
@@ -24,20 +24,25 @@ class ScriptedAdapter {
   }
 }
 
-function runtimeWithAdapter(adapter) {
-  const repoRoot = mkdtempSync(join(tmpdir(), 'raw-agent-repo-'));
-  const stateDir = mkdtempSync(join(tmpdir(), 'raw-agent-state-'));
+function runtimeWithAdapter(t, adapter) {
+  const runtimes = [];
+  t.after(async () => {
+    for (const runtime of runtimes) {
+      try { await runtime.destroy(); } catch { /* already destroyed */ }
+    }
+  });
   const runtime = new RawAgentRuntime({
-    repoRoot,
-    stateDir,
+    repoRoot: createTempDir(t, 'raw-agent-repo-'),
+    stateDir: createTempDir(t, 'raw-agent-state-'),
     modelAdapter: adapter
   });
+  runtimes.push(runtime);
   runtime.store.setDaemonControl('tool_exposure_settings',{mode:'full',pinnedGroups:{}});
   return runtime;
 }
 
-test('chat session can do a simple reply through the raw loop', async () => {
-  const runtime = runtimeWithAdapter(
+test('chat session can do a simple reply through the raw loop', async (t) => {
+  const runtime = runtimeWithAdapter(t, 
     new ScriptedAdapter(() => ({
       stopReason: 'end',
       assistantParts: [{ type: 'text', text: 'Hello from the loop.' }]
@@ -54,8 +59,8 @@ test('chat session can do a simple reply through the raw loop', async () => {
   assert.equal(runtime.getLatestAssistantText(session.id), 'Hello from the loop.');
 });
 
-test('task sessions complete and bind an isolated workspace', async () => {
-  const runtime = runtimeWithAdapter(
+test('task sessions complete and bind an isolated workspace', async (t) => {
+  const runtime = runtimeWithAdapter(t, 
     new ScriptedAdapter(() => ({
       stopReason: 'end',
       assistantParts: [{ type: 'text', text: 'Task handled.' }]
@@ -77,8 +82,8 @@ test('task sessions complete and bind an isolated workspace', async () => {
   assert.ok(updatedSession.workspaceId);
 });
 
-test('approval blocks the session until the user approves the tool call', async () => {
-  const runtime = runtimeWithAdapter(
+test('approval blocks the session until the user approves the tool call', async (t) => {
+  const runtime = runtimeWithAdapter(t, 
     new ScriptedAdapter((input) => {
       const sawApprovalNote = input.messages.some(
         (message) =>
@@ -152,8 +157,8 @@ test('approval blocks the session until the user approves the tool call', async 
   assert.equal(runtime.getLatestAssistantText(session.id), 'Continuing after approval.');
 });
 
-test('read_file can list a directory passed by path', async () => {
-  const runtime = runtimeWithAdapter(
+test('read_file can list a directory passed by path', async (t) => {
+  const runtime = runtimeWithAdapter(t, 
     new ScriptedAdapter((input) => {
       const dirResult = input.messages
         .flatMap((message) => message.parts)
@@ -194,8 +199,8 @@ test('read_file can list a directory passed by path', async () => {
   assert.match(runtime.getLatestAssistantText(session.id) ?? '', /file note\.txt/);
 });
 
-test('tool execution errors are returned to the model instead of crashing the session', async () => {
-  const runtime = runtimeWithAdapter(
+test('tool execution errors are returned to the model instead of crashing the session', async (t) => {
+  const runtime = runtimeWithAdapter(t, 
     new ScriptedAdapter((input) => {
       const errorResult = input.messages
         .flatMap((message) => message.parts)
@@ -234,12 +239,12 @@ test('tool execution errors are returned to the model instead of crashing the se
   assert.equal(runtime.getLatestAssistantText(session.id), 'Handled tool failure gracefully.');
 });
 
-test('optional tool groups only filter sessions with explicit selection metadata', async () => {
+test('optional tool groups only filter sessions with explicit selection metadata', async (t) => {
   const prev = process.env.RAW_AGENT_OPTIONAL_TOOL_GROUPS;
   process.env.RAW_AGENT_OPTIONAL_TOOL_GROUPS = '1';
   try {
     const seenToolSets = [];
-    const runtime = runtimeWithAdapter(
+    const runtime = runtimeWithAdapter(t, 
       new ScriptedAdapter((input) => {
         seenToolSets.push(input.tools.map((tool) => tool.name));
         return {
@@ -277,8 +282,8 @@ test('optional tool groups only filter sessions with explicit selection metadata
   }
 });
 
-test('teammate sessions and mailbox messages can be created directly', async () => {
-  const runtime = runtimeWithAdapter(
+test('teammate sessions and mailbox messages can be created directly', async (t) => {
+  const runtime = runtimeWithAdapter(t, 
     new ScriptedAdapter(() => ({
       stopReason: 'end',
       assistantParts: [{ type: 'text', text: 'Teammate online.' }]
@@ -306,9 +311,9 @@ test('teammate sessions and mailbox messages can be created directly', async () 
   assert.equal(pending.byRecipientAgentId['qa-bot'], 1);
 });
 
-test('parallel tool calls execute in one assistant message', async () => {
+test('parallel tool calls execute in one assistant message', async (t) => {
   const seen = [];
-  const runtime = runtimeWithAdapter(
+  const runtime = runtimeWithAdapter(t, 
     new ScriptedAdapter((input) => {
       const results = input.messages.flatMap((m) => m.parts).filter((p) => p.type === 'tool_result' && p.name === 'read_file');
       if (results.length < 2) {
@@ -338,8 +343,8 @@ test('parallel tool calls execute in one assistant message', async () => {
   assert.match(seen[1], /B/);
 });
 
-test('scratch memory is copied to subagent session', async () => {
-  const runtime = runtimeWithAdapter(
+test('scratch memory is copied to subagent session', async (t) => {
+  const runtime = runtimeWithAdapter(t, 
     new ScriptedAdapter((input) => {
       if (input.agent.id === 'researcher') {
         return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'sub done' }] };
@@ -388,8 +393,8 @@ test('scratch memory is copied to subagent session', async () => {
   assert.equal(mem.find((m) => m.key === 'ptc.plan')?.value, 'v1');
 });
 
-test('read_file offset_line returns a window', async () => {
-  const runtime = runtimeWithAdapter(
+test('read_file offset_line returns a window', async (t) => {
+  const runtime = runtimeWithAdapter(t, 
     new ScriptedAdapter((input) => {
       const tr = input.messages
         .flatMap((m) => m.parts)
@@ -419,8 +424,8 @@ test('read_file offset_line returns a window', async () => {
   assert.match(text, /L3/);
 });
 
-test('scheduler dequeue wakes sessions enqueued on task create', async () => {
-  const runtime = runtimeWithAdapter(
+test('scheduler dequeue wakes sessions enqueued on task create', async (t) => {
+  const runtime = runtimeWithAdapter(t, 
     new ScriptedAdapter(() => ({
       stopReason: 'end',
       assistantParts: [{ type: 'text', text: 'woke' }]
@@ -439,8 +444,8 @@ test('scheduler dequeue wakes sessions enqueued on task create', async () => {
   assert.equal(runtime.getLatestAssistantText(bg.id), 'woke');
 });
 
-test('harness_write_spec writes under repo when no workspace', async () => {
-  const runtime = runtimeWithAdapter(
+test('harness_write_spec writes under repo when no workspace', async (t) => {
+  const runtime = runtimeWithAdapter(t, 
     new ScriptedAdapter((input) => {
       const hasHarness = input.messages.some((m) =>
         m.parts.some((p) => p.type === 'tool_result' && p.name === 'harness_write_spec')
@@ -470,8 +475,8 @@ test('harness_write_spec writes under repo when no workspace', async () => {
   assert.match(text, /hello/);
 });
 
-test('harness_write_spec writes requirements_backlog under repo when no workspace', async () => {
-  const runtime = runtimeWithAdapter(
+test('harness_write_spec writes requirements_backlog under repo when no workspace', async (t) => {
+  const runtime = runtimeWithAdapter(t, 
     new ScriptedAdapter((input) => {
       const hasHarness = input.messages.some((m) =>
         m.parts.some((p) => p.type === 'tool_result' && p.name === 'harness_write_spec')
@@ -501,8 +506,8 @@ test('harness_write_spec writes requirements_backlog under repo when no workspac
   assert.match(text, /smoke/);
 });
 
-test('task_update merges metadata shallowly', async () => {
-  const runtime = runtimeWithAdapter(
+test('task_update merges metadata shallowly', async (t) => {
+  const runtime = runtimeWithAdapter(t, 
     new ScriptedAdapter(() => ({ stopReason: 'end', assistantParts: [{ type: 'text', text: 'x' }] }))
   );
   const session = runtime.createChatSession({ title: 'meta', message: 'x' });
@@ -521,14 +526,14 @@ test('task_update merges metadata shallowly', async () => {
   });
   await tool.execute(ctx, { taskId: created.id, metadata: { sprint: 'a', n: 1 } });
   await tool.execute(ctx, { taskId: created.id, metadata: { n: 2, extra: true } });
-  const t = runtime.getTask(created.id);
-  assert.equal(t.metadata.sprint, 'a');
-  assert.equal(t.metadata.n, 2);
-  assert.equal(t.metadata.extra, true);
+  const task = runtime.getTask(created.id);
+  assert.equal(task.metadata.sprint, 'a');
+  assert.equal(task.metadata.n, 2);
+  assert.equal(task.metadata.extra, true);
 });
 
-test('createApproval idempotency key returns same pending row', async () => {
-  const runtime = runtimeWithAdapter(
+test('createApproval idempotency key returns same pending row', async (t) => {
+  const runtime = runtimeWithAdapter(t, 
     new ScriptedAdapter(() => ({ stopReason: 'end', assistantParts: [{ type: 'text', text: 'x' }] }))
   );
   const session = runtime.createChatSession({ title: 'idem', message: 'x' });
@@ -549,9 +554,9 @@ test('createApproval idempotency key returns same pending row', async () => {
   assert.equal(a1.id, a2.id);
 });
 
-test('external AI tools are absent unless RAW_AGENT_EXTERNAL_AI_TOOLS is set', () => {
+test('external AI tools are absent unless RAW_AGENT_EXTERNAL_AI_TOOLS is set', (t) => {
   delete process.env.RAW_AGENT_EXTERNAL_AI_TOOLS;
-  const runtime = runtimeWithAdapter(
+  const runtime = runtimeWithAdapter(t, 
     new ScriptedAdapter(() => ({ stopReason: 'end', assistantParts: [{ type: 'text', text: 'x' }] }))
   );
   const names = runtime.tools.map((t) => t.name);
@@ -560,10 +565,10 @@ test('external AI tools are absent unless RAW_AGENT_EXTERNAL_AI_TOOLS is set', (
   assert.ok(!names.includes('cursor_agent'));
 });
 
-test('external AI tools are registered when RAW_AGENT_EXTERNAL_AI_TOOLS=1', () => {
+test('external AI tools are registered when RAW_AGENT_EXTERNAL_AI_TOOLS=1', (t) => {
   process.env.RAW_AGENT_EXTERNAL_AI_TOOLS = '1';
   try {
-    const runtime = runtimeWithAdapter(
+    const runtime = runtimeWithAdapter(t, 
       new ScriptedAdapter(() => ({ stopReason: 'end', assistantParts: [{ type: 'text', text: 'x' }] }))
     );
     const names = runtime.tools.map((t) => t.name);
@@ -577,11 +582,11 @@ test('external AI tools are registered when RAW_AGENT_EXTERNAL_AI_TOOLS=1', () =
 
 // ─── External AI tool gate enforcement tests ──────────────────────────────────────────
 
-test('external AI tools: not exposed when env gate is off even if session opts in', async () => {
+test('external AI tools: not exposed when env gate is off even if session opts in', async (t) => {
   delete process.env.RAW_AGENT_EXTERNAL_AI_TOOLS;
 
   let capturedTools = [];
-  const runtime = runtimeWithAdapter(new ScriptedAdapter((input) => {
+  const runtime = runtimeWithAdapter(t, new ScriptedAdapter((input) => {
     capturedTools = input.tools.map(t => t.name);
     return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'ok' }] };
   }));
@@ -595,11 +600,11 @@ test('external AI tools: not exposed when env gate is off even if session opts i
   assert.ok(!capturedTools.includes('claude_code'), 'claude_code should be absent when env gate is off');
 });
 
-test('external AI tools: not exposed when env gate is on but session does not opt in', async () => {
+test('external AI tools: not exposed when env gate is on but session does not opt in', async (t) => {
   process.env.RAW_AGENT_EXTERNAL_AI_TOOLS = '1';
   try {
     let capturedTools = [];
-    const runtime = runtimeWithAdapter(new ScriptedAdapter((input) => {
+    const runtime = runtimeWithAdapter(t, new ScriptedAdapter((input) => {
       capturedTools = input.tools.map(t => t.name);
       return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'ok' }] };
     }));
@@ -616,11 +621,11 @@ test('external AI tools: not exposed when env gate is on but session does not op
   }
 });
 
-test('external AI tools: exposed only when both env gate and session opt-in are set', async () => {
+test('external AI tools: exposed only when both env gate and session opt-in are set', async (t) => {
   process.env.RAW_AGENT_EXTERNAL_AI_TOOLS = '1';
   try {
     let capturedTools = [];
-    const runtime = runtimeWithAdapter(new ScriptedAdapter((input) => {
+    const runtime = runtimeWithAdapter(t, new ScriptedAdapter((input) => {
       capturedTools = input.tools.map(t => t.name);
       return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'ok' }] };
     }));
@@ -637,10 +642,10 @@ test('external AI tools: exposed only when both env gate and session opt-in are 
   }
 });
 
-test('external AI tools: always require approval by default', async () => {
+test('external AI tools: always require approval by default', async (t) => {
   process.env.RAW_AGENT_EXTERNAL_AI_TOOLS = '1';
   try {
-    const runtime = runtimeWithAdapter(new ScriptedAdapter(() => {
+    const runtime = runtimeWithAdapter(t, new ScriptedAdapter(() => {
       return {
         stopReason: 'tool_use',
         assistantParts: [{
@@ -668,10 +673,10 @@ test('external AI tools: always require approval by default', async () => {
   }
 });
 
-test('external AI tools: tool result carries isExternal flag', async () => {
+test('external AI tools: tool result carries isExternal flag', async (t) => {
   process.env.RAW_AGENT_EXTERNAL_AI_TOOLS = '1';
   try {
-    const runtime = runtimeWithAdapter(new ScriptedAdapter((input) => {
+    const runtime = runtimeWithAdapter(t, new ScriptedAdapter((input) => {
       // Check if we already have the result
       const sawResult = input.messages.some(m => m.parts.some(p => p.type === 'tool_result' && p.name === 'claude_code'));
       if (sawResult) {
@@ -717,11 +722,11 @@ test('external AI tools: tool result carries isExternal flag', async () => {
   }
 });
 
-test('external AI tools: non-opted-in session emitting external tool call does not create approval', async () => {
+test('external AI tools: non-opted-in session emitting external tool call does not create approval', async (t) => {
   // Gate is ON but session has NOT opted in
   process.env.RAW_AGENT_EXTERNAL_AI_TOOLS = '1';
   try {
-    const runtime = runtimeWithAdapter(new ScriptedAdapter(() => {
+    const runtime = runtimeWithAdapter(t, new ScriptedAdapter(() => {
       // Model emits claude_code even though it wasn't in the tool list
       return {
         stopReason: 'tool_use',
@@ -759,11 +764,11 @@ test('external AI tools: non-opted-in session emitting external tool call does n
   }
 });
 
-test('external AI tools: repeated call requires approval each time', async () => {
+test('external AI tools: repeated call requires approval each time', async (t) => {
   process.env.RAW_AGENT_EXTERNAL_AI_TOOLS = '1';
   try {
     let emitCount = 0;
-    const runtime = runtimeWithAdapter(new ScriptedAdapter((input) => {
+    const runtime = runtimeWithAdapter(t, new ScriptedAdapter((input) => {
       // Count how many tool_results we have for claude_code
       const toolResults = input.messages.flatMap(m => m.parts.filter(p => p.type === 'tool_result' && p.name === 'claude_code'));
 
@@ -824,9 +829,9 @@ test('external AI tools: repeated call requires approval each time', async () =>
 
 // ─── Prompt-cache regression tests ──────────────────────────────────────────
 
-test('system prompt has stable prefix and dynamic suffix separated by ---', async () => {
+test('system prompt has stable prefix and dynamic suffix separated by ---', async (t) => {
   let capturedSystem = '';
-  const runtime = runtimeWithAdapter(
+  const runtime = runtimeWithAdapter(t, 
     new ScriptedAdapter((input) => {
       capturedSystem = input.systemPrompt;
       return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'ok' }] };
@@ -845,9 +850,9 @@ test('system prompt has stable prefix and dynamic suffix separated by ---', asyn
   assert.ok(!stablePrefix.includes('Compressed summary'), 'summary lives in dynamic context, not stable prefix');
 });
 
-test('stable prefix hash stays constant across two turns when only user message changes', async () => {
+test('stable prefix hash stays constant across two turns when only user message changes', async (t) => {
   const capturedSystems = [];
-  const runtime = runtimeWithAdapter(
+  const runtime = runtimeWithAdapter(t, 
     new ScriptedAdapter((input) => {
       capturedSystems.push(input.systemPrompt);
       return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'reply' }] };
@@ -871,8 +876,8 @@ test('stable prefix hash stays constant across two turns when only user message 
   assert.equal(prefix1, prefix2, 'stable prefix is identical across turns when only user message changes');
 });
 
-test('summary replace is visible in fold; covered range is not; WAL remains', async () => {
-  const runtime = runtimeWithAdapter(
+test('summary replace is visible in fold; covered range is not; WAL remains', async (t) => {
+  const runtime = runtimeWithAdapter(t, 
     new ScriptedAdapter((input) => {
       return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'ok' }] };
     })
@@ -911,9 +916,9 @@ test('summary replace is visible in fold; covered range is not; WAL remains', as
   );
 });
 
-test('summary from compaction appears in system prompt dynamic context only', async () => {
+test('summary from compaction appears in system prompt dynamic context only', async (t) => {
   let capturedSystem = '';
-  const runtime = runtimeWithAdapter(
+  const runtime = runtimeWithAdapter(t, 
     new ScriptedAdapter((input) => {
       capturedSystem = input.systemPrompt;
       return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'ok' }] };
@@ -933,9 +938,9 @@ test('summary from compaction appears in system prompt dynamic context only', as
   assert.ok(parts[1].includes('Compressed summary'), 'summary in dynamic context');
 });
 
-test('memory injection is capped at MAX_MEMORY_ENTRIES per scope', async () => {
+test('memory injection is capped at MAX_MEMORY_ENTRIES per scope', async (t) => {
   let capturedSystem = '';
-  const runtime = runtimeWithAdapter(
+  const runtime = runtimeWithAdapter(t, 
     new ScriptedAdapter((input) => {
       capturedSystem = input.systemPrompt;
       return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'ok' }] };
@@ -955,8 +960,8 @@ test('memory injection is capped at MAX_MEMORY_ENTRIES per scope', async () => {
 });
 
 
-test('runSession throws NotFoundError for missing session', async () => {
-  const runtime = runtimeWithAdapter(
+test('runSession throws NotFoundError for missing session', async (t) => {
+  const runtime = runtimeWithAdapter(t, 
     new ScriptedAdapter(() => ({
       stopReason: 'end',
       assistantParts: [{ type: 'text', text: 'ok' }]
@@ -968,8 +973,8 @@ test('runSession throws NotFoundError for missing session', async () => {
   );
 });
 
-test('sendUserMessage throws NotFoundError for missing session', () => {
-  const runtime = runtimeWithAdapter(
+test('sendUserMessage throws NotFoundError for missing session', (t) => {
+  const runtime = runtimeWithAdapter(t, 
     new ScriptedAdapter(() => ({
       stopReason: 'end',
       assistantParts: [{ type: 'text', text: 'ok' }]
@@ -981,8 +986,8 @@ test('sendUserMessage throws NotFoundError for missing session', () => {
   );
 });
 
-test('sendUserMessage throws ValidationError for empty message without images', () => {
-  const runtime = runtimeWithAdapter(
+test('sendUserMessage throws ValidationError for empty message without images', (t) => {
+  const runtime = runtimeWithAdapter(t, 
     new ScriptedAdapter(() => ({
       stopReason: 'end',
       assistantParts: [{ type: 'text', text: 'ok' }]
@@ -996,9 +1001,9 @@ test('sendUserMessage throws ValidationError for empty message without images', 
   );
 });
 
-test('concurrent runSession calls on same session return same promise', async () => {
+test('concurrent runSession calls on same session return same promise', async (t) => {
   let callCount = 0;
-  const runtime = runtimeWithAdapter(
+  const runtime = runtimeWithAdapter(t, 
     new ScriptedAdapter(async () => {
       callCount++;
       await new Promise((r) => setTimeout(r, 50));
@@ -1021,8 +1026,8 @@ test('concurrent runSession calls on same session return same promise', async ()
   assert.equal(callCount, 1);
 });
 
-test('destroy() cleans up without errors', async () => {
-  const runtime = runtimeWithAdapter(
+test('destroy() cleans up without errors', async (t) => {
+  const runtime = runtimeWithAdapter(t, 
     new ScriptedAdapter(() => ({
       stopReason: 'end',
       assistantParts: [{ type: 'text', text: 'ok' }]
@@ -1032,15 +1037,21 @@ test('destroy() cleans up without errors', async () => {
   await runtime.destroy();
 });
 
-test('both execution kernels run past the old default cap and finish normally [AC:unlimited-execution-steps#AC-1]', async () => {
+test('both execution kernels run past the old default cap and finish normally [AC:unlimited-execution-steps#AC-1]', async (t) => {
   const prior = process.env.RAW_AGENT_MAX_TURNS;
   delete process.env.RAW_AGENT_MAX_TURNS;
   try {
     for (const kernelVariant of ['agent-loop', 'ppeng']) {
       let calls = 0;
+      const owned = [];
+      t.after(async () => {
+        for (const runtime of owned) {
+          try { await runtime.destroy(); } catch { /* already destroyed */ }
+        }
+      });
       const runtime = new RawAgentRuntime({
-        repoRoot: mkdtempSync(join(tmpdir(), 'unlimited-steps-repo-')),
-        stateDir: mkdtempSync(join(tmpdir(), 'unlimited-steps-state-')),
+        repoRoot: createTempDir(t, 'unlimited-steps-repo-'),
+        stateDir: createTempDir(t, 'unlimited-steps-state-'),
         modelAdapter: new ScriptedAdapter(() => {
           calls++;
           return calls <= 30
@@ -1049,6 +1060,7 @@ test('both execution kernels run past the old default cap and finish normally [A
         }),
         extraTools: [{ name: 'progress_probe', description: 'Progress probe', inputSchema: { type: 'object' }, approvalMode: 'never', sideEffectLevel: 'none', execute: async (_context, input) => ({ ok: true, content: `Evidence for step ${input.step}` }) }]
       });
+      owned.push(runtime);
       try {
         runtime.store.setDaemonControl('loop_settings', { kernelVariant });
         runtime.store.setDaemonControl('tool_exposure_settings', { mode: 'full', pinnedGroups: {} });
@@ -1064,11 +1076,11 @@ test('both execution kernels run past the old default cap and finish normally [A
   }
 });
 
-test('explicit unlimited execution remains cancellable in both kernels [AC:unlimited-execution-steps#AC-2]', { timeout: 5000 }, async () => {
+test('explicit unlimited execution remains cancellable in both kernels [AC:unlimited-execution-steps#AC-2]', { timeout: 5000 }, async (t) => {
   for (const kernelVariant of ['agent-loop', 'ppeng']) {
     let started;
     const ready = new Promise(resolve => { started = resolve; });
-    const runtime = runtimeWithAdapter(new ScriptedAdapter(async input => {
+    const runtime = runtimeWithAdapter(t, new ScriptedAdapter(async input => {
       started();
       await new Promise(resolve => {
         if (input.signal.aborted) resolve();

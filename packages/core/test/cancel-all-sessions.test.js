@@ -1,23 +1,24 @@
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import { cancelAllSessions, cancelSession } from '../dist/runtime/session-control.js';
 import { RawAgentRuntime } from '../dist/runtime.js';
 
-function openStore() {
-  const dir = mkdtempSync(join(tmpdir(), 'cancel-all-'));
-  return new SqliteStateStore(join(dir, 'state.db'));
+function openStore(t) {
+  const dir = createTempDir(t, 'cancel-all-');
+  const store = new SqliteStateStore(join(dir, 'state.db'));
+  t.after(() => { try { store.db.close(); } catch { /* already closed */ } });
+  return store;
 }
 
 function session(store, title) {
   return store.createSession({ title, mode: 'chat', agentId: 'general' });
 }
 
-test('cancelAllSessions aborts two running sessions and leaves the store open', () => {
-  const store = openStore();
+test('cancelAllSessions aborts two running sessions and leaves the store open', (t) => {
+  const store = openStore(t);
   try {
     const first = session(store, 'one');
     const second = session(store, 'two');
@@ -64,8 +65,8 @@ test('cancelAllSessions aborts two running sessions and leaves the store open', 
   }
 });
 
-test('cancelAllSessions skips sessions the caller cannot access', () => {
-  const store = openStore();
+test('cancelAllSessions skips sessions the caller cannot access', (t) => {
+  const store = openStore(t);
   try {
     const owned = session(store, 'owned');
     const other = session(store, 'other');
@@ -100,9 +101,9 @@ test('cancelAllSessions skips sessions the caller cannot access', () => {
   }
 });
 
-test('runtime cancelAllSessions aborts two in-flight runs and still reads sessions', async () => {
-  const repoRoot = mkdtempSync(join(tmpdir(), 'cancel-all-repo-'));
-  const stateDir = mkdtempSync(join(tmpdir(), 'cancel-all-state-'));
+test('runtime cancelAllSessions aborts two in-flight runs and still reads sessions', async (t) => {
+  const repoRoot = createTempDir(t, 'cancel-all-repo-');
+  const stateDir = createTempDir(t, 'cancel-all-state-');
   let started = 0;
   let markStarted = () => {};
   const bothStarted = new Promise((resolve) => {
@@ -128,6 +129,7 @@ test('runtime cancelAllSessions aborts two in-flight runs and still reads sessio
     }
   };
   const runtime = new RawAgentRuntime({ repoRoot, stateDir, modelAdapter: adapter });
+  t.after(() => runtime.destroy());
   try {
     const first = runtime.createChatSession({ title: 'run-one' });
     const second = runtime.createChatSession({ title: 'run-two' });
@@ -149,8 +151,8 @@ test('runtime cancelAllSessions aborts two in-flight runs and still reads sessio
   }
 });
 
-test('cancelSession releases a parked approval and settles running cancellation', () => {
-  const store = openStore();
+test('cancelSession releases a parked approval and settles running cancellation', (t) => {
+  const store = openStore(t);
   try {
     const parked = session(store, 'parked');
     store.updateSession(parked.id, {

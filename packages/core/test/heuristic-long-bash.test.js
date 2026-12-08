@@ -1,8 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { RawAgentRuntime } from '../dist/runtime.js';
 import { writeCompactSettings } from '../dist/session/compact-settings.js';
 import { buildSessionModelView } from '../dist/session/model-view.js';
@@ -57,11 +55,12 @@ test('heuristic lists files when a conversation clock tails the user message', a
   assert.equal(result.assistantParts[0].name, 'read_file');
 });
 
-test('heuristic session: 列出文件 after 你好 stores a tool_result', async () => {
+test('heuristic session: 列出文件 after 你好 stores a tool_result', async (t) => {
   const runtime = new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'heuristic-ls-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'heuristic-ls-state-'))
+    repoRoot: createTempDir(t, 'heuristic-ls-repo-'),
+    stateDir: createTempDir(t, 'heuristic-ls-state-')
   });
+  t.after(() => runtime.destroy());
   const session = runtime.createChatSession({ title: 'ls', message: '你好' });
   await runtime.runSession(session.id);
   runtime.sendUserMessage(session.id, '列出文件');
@@ -71,7 +70,6 @@ test('heuristic session: 列出文件 after 你好 stores a tool_result', async 
     (m) => m.role === 'tool' && m.parts.some((p) => p.type === 'tool_result')
   );
   assert.ok(tool?.id, 'expected stored tool_result with message id');
-  await runtime.destroy();
 });
 
 test('heuristic fires long bash once, then replies with text', async () => {
@@ -110,14 +108,15 @@ test('heuristic fires long bash once, then replies with text', async () => {
   assert.ok(afterTool.assistantParts.some((p) => p.type === 'text' && p.text.includes('Heuristic')));
 });
 
-test('heuristic session: after_text model view stubs consumed long bash', async () => {
-  const repoRoot = mkdtempSync(join(tmpdir(), 'heuristic-bash-repo-'));
-  const stateDir = mkdtempSync(join(tmpdir(), 'heuristic-bash-state-'));
+test('heuristic session: after_text model view stubs consumed long bash', async (t) => {
+  const repoRoot = createTempDir(t, 'heuristic-bash-repo-');
+  const stateDir = createTempDir(t, 'heuristic-bash-state-');
   const runtime = new RawAgentRuntime({
     repoRoot,
     stateDir,
     modelAdapter: new HeuristicModelAdapter()
   });
+  t.after(() => runtime.destroy());
   writeCompactSettings(runtime.store, { policy: 'after_text_assistant' });
   const session = runtime.createChatSession({
     title: 'long-bash',

@@ -1,16 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { RawAgentRuntime } from '@ppeng/agent-core';
+import { createTempDir } from './helpers/create-temp-dir.mjs';
 import { cronRoutes } from '../../apps/daemon/dist/routes/cron.js';
 
-function makeRuntime() {
-  return new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'weekday-route-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'weekday-route-state-'))
+function makeRuntime(t) {
+  const runtime = new RawAgentRuntime({
+    repoRoot: createTempDir(t, 'weekday-route-repo-'),
+    stateDir: createTempDir(t, 'weekday-route-state-')
   });
+  t.after(() => runtime.destroy());
+  return runtime;
 }
 
 async function call(runtime, method, pattern, params, body) {
@@ -52,8 +52,8 @@ function localClock(iso, timezone) {
   );
 }
 
-test('POST /api/cron/jobs 省略时间时默认工作日白天，写明的周末夜间保留 [AC:routine-weekday-daytime-default#AC-1] [AC:routine-weekday-daytime-default#AC-2] [AC:routine-weekday-daytime-default#AC-3]', async () => {
-  const rt = makeRuntime();
+test('POST /api/cron/jobs 省略时间时默认工作日白天，写明的周末夜间保留 [AC:routine-weekday-daytime-default#AC-1] [AC:routine-weekday-daytime-default#AC-2] [AC:routine-weekday-daytime-default#AC-3]', async (t) => {
+  const rt = makeRuntime(t);
   const session = rt.createChatSession({ title: 'cron', message: 'seed', background: false });
   const weekend = await call(rt, 'POST', '/api/cron/jobs', {}, {
     sessionId: session.id,

@@ -4,21 +4,22 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { RawAgentRuntime } from '../dist/runtime.js';
 import { miscRoutes, shouldResumeAfterApproval } from '../../../apps/daemon/dist/routes/misc.js';
 import { unmatchedToolCallIds } from '../dist/session/surface-invariants.js';
 
 const ANON = { isolate: false, labProxy: false, user: null };
 
-function makeRuntime() {
-  return new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'appr-http-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'appr-http-state-')),
+function makeRuntime(t) {
+  let runtime;
+  t.after(() => runtime.destroy());
+  runtime = new RawAgentRuntime({
+    repoRoot: createTempDir(t, 'appr-http-repo-'),
+    stateDir: createTempDir(t, 'appr-http-state-'),
     modelAdapter: { name: 'noop', async runTurn() { return { stopReason: 'end', assistantParts: [] }; }, async summarizeMessages() { return ''; } }
   });
+  return runtime;
 }
 
 async function listApprovals(runtime, query = '') {
@@ -53,8 +54,8 @@ async function listApprovals(runtime, query = '') {
   return { status, payload };
 }
 
-test('GET /api/approvals?status=pending omits approved/rejected approvals [AC:console-tasks#AC-4]', async () => {
-  const runtime = makeRuntime();
+test('GET /api/approvals?status=pending omits approved/rejected approvals [AC:console-tasks#AC-4]', async (t) => {
+  const runtime = makeRuntime(t);
   const session = runtime.store.createSession({ title: 's', mode: 'chat', agentId: 'general' });
   const mk = (toolName) => runtime.store.createApproval({ sessionId: session.id, toolName, reason: 'r', args: {} });
   const keep = mk('bash');
@@ -73,8 +74,8 @@ test('GET /api/approvals?status=pending omits approved/rejected approvals [AC:co
   assert.deepEqual(done.payload.approvals.map((a) => a.id), [rejected.id]);
 });
 
-test('GET /api/approvals rejects an unknown status filter', async () => {
-  const runtime = makeRuntime();
+test('GET /api/approvals rejects an unknown status filter', async (t) => {
+  const runtime = makeRuntime(t);
   const res = await listApprovals(runtime, '?status=bogus');
   assert.match(String(res.error?.message), /Invalid status/);
 });
@@ -113,18 +114,20 @@ async function decideApproval(runtime, id, decision) {
   return payload;
 }
 
-test('rejecting the last approval in a wave resumes approved siblings', async () => {
-  await assertWaveResumesOnFinalReject();
+test('rejecting the last approval in a wave resumes approved siblings', async (t) => {
+  await assertWaveResumesOnFinalReject(t);
 });
 
-test('rejecting the last approval resumes approved siblings on the ppeng kernel', async () => {
-  await assertWaveResumesOnFinalReject('ppeng');
+test('rejecting the last approval resumes approved siblings on the ppeng kernel', async (t) => {
+  await assertWaveResumesOnFinalReject(t, 'ppeng');
 });
 
-async function assertWaveResumesOnFinalReject(kernelVariant) {
-  const runtime = new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'appr-wave-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'appr-wave-state-')),
+async function assertWaveResumesOnFinalReject(t, kernelVariant) {
+  let runtime;
+  t.after(() => runtime.destroy());
+  runtime = new RawAgentRuntime({
+    repoRoot: createTempDir(t, 'appr-wave-repo-'),
+    stateDir: createTempDir(t, 'appr-wave-state-'),
     modelAdapter: {
       name: 'scripted',
       async runTurn(input) {
@@ -147,8 +150,7 @@ async function assertWaveResumesOnFinalReject(kernelVariant) {
       }
     }
   });
-  try {
-    if (kernelVariant) {
+  if (kernelVariant) {
       runtime.store.setDaemonControl('loop_settings', { kernelVariant });
     }
     const session = runtime.createChatSession({
@@ -183,9 +185,6 @@ async function assertWaveResumesOnFinalReject(kernelVariant) {
     assert.equal(approvedResult.ok, true);
     assert.equal(runtime.getLatestAssistantText(session.id), 'wave-finished');
     assert.deepEqual(unmatchedToolCallIds(folded), []);
-  } finally {
-    await runtime.destroy?.();
-  }
 }
 
 test('only explicit HTTP approval grants approval [AC:ci-audit-p1-p2#AC-4]', async () => {

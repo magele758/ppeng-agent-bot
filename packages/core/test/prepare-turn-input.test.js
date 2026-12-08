@@ -3,11 +3,10 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+
 import { RawAgentRuntime } from '../dist/runtime.js';
 import { prepareTurnInput, applyClaimedInbox } from '../dist/runtime/prepare-turn-input.js';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
 class ScriptedAdapter {
   constructor(handler) {
@@ -30,18 +29,21 @@ class ScriptedAdapter {
   }
 }
 
-function runtimeWithAdapter(adapter) {
-  const repoRoot = mkdtempSync(join(tmpdir(), 'raw-agent-repo-'));
-  const stateDir = mkdtempSync(join(tmpdir(), 'raw-agent-state-'));
-  return new RawAgentRuntime({ repoRoot, stateDir, modelAdapter: adapter });
+function runtimeWithAdapter(t, adapter) {
+  let runtime;
+  t.after(async () => { try { await runtime?.destroy(); } catch { /* already destroyed */ } });
+  const repoRoot = createTempDir(t, 'raw-agent-repo-');
+  const stateDir = createTempDir(t, 'raw-agent-state-');
+  runtime = new RawAgentRuntime({ repoRoot, stateDir, modelAdapter: adapter });
+  return runtime;
 }
 
-test('prepareTurnInput claims next-step inbox then folds', async () => {
+test('prepareTurnInput claims next-step inbox then folds', async (t) => {
   const adapter = new ScriptedAdapter(() => ({
     stopReason: 'end',
     assistantParts: [{ type: 'text', text: 'ok' }]
   }));
-  const runtime = runtimeWithAdapter(adapter);
+  const runtime = runtimeWithAdapter(t, adapter);
   const session = runtime.createChatSession({ title: 'inbox', message: 'hello' });
   runtime.enqueueSteer(session.id, 'please also check tests', { target: 'next-step' });
 
@@ -58,12 +60,12 @@ test('prepareTurnInput claims next-step inbox then folds', async () => {
   assert.ok(packed.foldSeqs.length >= 2);
 });
 
-test('same steer key: fold only sees the later item', async () => {
+test('same steer key: fold only sees the later item', async (t) => {
   const adapter = new ScriptedAdapter(() => ({
     stopReason: 'end',
     assistantParts: [{ type: 'text', text: 'ok' }]
   }));
-  const runtime = runtimeWithAdapter(adapter);
+  const runtime = runtimeWithAdapter(t, adapter);
   const session = runtime.createChatSession({ title: 'key', message: 'hello' });
   runtime.enqueueSteer(session.id, 'first', { target: 'next-step', key: 'note' });
   runtime.enqueueSteer(session.id, 'second', { target: 'next-step', key: 'note' });
@@ -83,7 +85,7 @@ test('same steer key: fold only sees the later item', async () => {
   assert.ok(walKeyed.length >= 1);
 });
 
-test('step() stops at model_done; steer is not in that shot; next fold sees it', async () => {
+test('step() stops at model_done; steer is not in that shot; next fold sees it', async (t) => {
   const adapter = new ScriptedAdapter((input) => {
     const sawSteer = input.messages.some((m) =>
       m.parts.some((p) => p.type === 'text' && String(p.text).includes('STEER-NOW'))
@@ -93,7 +95,7 @@ test('step() stops at model_done; steer is not in that shot; next fold sees it',
       assistantParts: [{ type: 'text', text: sawSteer ? 'saw-steer' : 'no-steer' }]
     };
   });
-  const runtime = runtimeWithAdapter(adapter);
+  const runtime = runtimeWithAdapter(t, adapter);
   const session = runtime.createChatSession({ title: 'step', message: 'go' });
   const loop = runtime.createAgentLoop(session.id);
 
@@ -130,7 +132,7 @@ test('step() stops at model_done; steer is not in that shot; next fold sees it',
   assert.ok(saw, 'next shot fold tail includes steer');
 });
 
-test('steer during tool execution lands on the next model shot, not the current request', async () => {
+test('steer during tool execution lands on the next model shot, not the current request', async (t) => {
   let firstInput = null;
   const adapter = new ScriptedAdapter((input) => {
     const hasToolResult = input.messages.some((m) => m.parts.some((p) => p.type === 'tool_result'));
@@ -151,7 +153,7 @@ test('steer during tool execution lands on the next model shot, not the current 
       assistantParts: [{ type: 'text', text: sawSteer ? 'after-steer' : 'before-steer' }]
     };
   });
-  const runtime = runtimeWithAdapter(adapter);
+  const runtime = runtimeWithAdapter(t, adapter);
   const session = runtime.createChatSession({ title: 'tool-steer', message: 'read it' });
   const loop = runtime.createAgentLoop(session.id);
 
@@ -181,12 +183,12 @@ test('steer during tool execution lands on the next model shot, not the current 
   void secondSawInAdapter;
 });
 
-test('applyClaimedInbox hideByKey then append overwrites same key', () => {
+test('applyClaimedInbox hideByKey then append overwrites same key', (t) => {
   const adapter = new ScriptedAdapter(() => ({
     stopReason: 'end',
     assistantParts: [{ type: 'text', text: 'ok' }]
   }));
-  const runtime = runtimeWithAdapter(adapter);
+  const runtime = runtimeWithAdapter(t, adapter);
   const session = runtime.createChatSession({ title: 'claim', message: 'x' });
   applyClaimedInbox(runtime.store, session.id, [
     {

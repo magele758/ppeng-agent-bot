@@ -1,14 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RawAgentRuntime, ValidationError } from '@ppeng/agent-core';
 import { deliveryQuietHoursRoutes } from '../dist/routes/delivery-quiet-hours.js';
 import { createDaemonDeliveryPort } from '../dist/delivery-port.js';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
-function boot() {
-  const dir = mkdtempSync(join(tmpdir(), 'delivery-quiet-http-'));
+function boot(t) {
+  const dir = createTempDir(t, 'delivery-quiet-http-');
   const runtime = new RawAgentRuntime({
     repoRoot: dir,
     stateDir: join(dir, 'state'),
@@ -22,6 +21,7 @@ function boot() {
       }
     }
   });
+  t.after(() => runtime.destroy());
   return { dir, runtime, routes: deliveryQuietHoursRoutes(runtime) };
 }
 
@@ -44,8 +44,8 @@ async function call(
   return out as { status: number; body: any };
 }
 
-test('quiet-hours API saves, validates, and the daemon port enforces the saved window [AC:delivery-quiet-hours#AC-5]', async () => {
-  const { dir, runtime, routes } = boot();
+test('quiet-hours API saves, validates, and the daemon port enforces the saved window [AC:delivery-quiet-hours#AC-5]', async (t) => {
+  const { dir, runtime, routes } = boot(t);
   assert.equal((await call(routes, 'GET')).body.settings.enabled, false);
 
   await assert.rejects(() => call(routes, 'PATCH', { startHour: 99 }), ValidationError);

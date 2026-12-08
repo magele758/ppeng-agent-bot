@@ -1,7 +1,6 @@
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import { createBot } from '../dist/bots/index.js';
@@ -17,9 +16,9 @@ import { filterToolsForSession } from '../dist/turn/resolve-turn-tools.js';
 import { RawAgentRuntime } from '../dist/runtime.js';
 import { resolveBotPrincipal } from '../dist/bots/bot-identity.js';
 
-function fixture() {
-  const dir = mkdtempSync(join(tmpdir(), 'room-recall-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+function fixture(t) {
+  const dir = createTempDir(t, 'room-recall-');
+  const store = new SqliteStateStore(join(dir, 'state.db')); t.after(() => { try { store.db.close(); } catch { /* already closed */ } });
   const facade = { store, runImageRetention: async () => {}, wakeAllAutonomousSessions: () => {}, wakeAgentSessions: () => {} };
   const bots = ['Alpha', 'Beta', 'Gamma', 'Delta'].map(name => createBot(facade, { name }));
   const principal = { userId: 'owner', tenantId: 'team' };
@@ -73,8 +72,8 @@ function userPrompt(store, sessionId) {
   return message?.parts.map(part => part.text ?? '').join('\n') ?? '';
 }
 
-test('a cold member sees the conclusion summary, recent lines, and how to fetch verbatim [AC:bot-room-recall#AC-1]', async () => {
-  const f = fixture();
+test('a cold member sees the conclusion summary, recent lines, and how to fetch verbatim [AC:bot-room-recall#AC-1]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Orders', botIds: f.bots.slice(0, 3).map(bot => bot.id), hostBotId: f.bots[0].id });
   const user = { type: 'user', id: 'owner', name: 'Owner' };
   const alpha = { type: 'bot', id: f.bots[0].id, name: f.bots[0].name };
@@ -103,8 +102,8 @@ test('a cold member sees the conclusion summary, recent lines, and how to fetch 
   assert.match(found.matches[0].excerpt, /ORDER_INDEX_DECISION/);
 });
 
-test('recent messages stay when the summary has not been generated or the update fails [AC:bot-room-recall#AC-1]', async () => {
-  const f = fixture();
+test('recent messages stay when the summary has not been generated or the update fails [AC:bot-room-recall#AC-1]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Short', botIds: [f.bots[0].id, f.bots[1].id] });
   const user = { type: 'user', id: 'owner', name: 'Owner' };
   plant(f.store, room.id, user, '刚开口 RECENT_ONLY_PING');
@@ -159,8 +158,8 @@ test('recent messages stay when the summary has not been generated or the update
   assert.ok(!keptAfter.text.includes('summarizer down again'));
 });
 
-test('verbatim lookup stays inside this room [AC:bot-room-recall#AC-2]', async () => {
-  const f = fixture();
+test('verbatim lookup stays inside this room [AC:bot-room-recall#AC-2]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Here', botIds: f.bots.slice(0, 3).map(bot => bot.id) });
   const other = f.rooms.create(f.principal, { title: 'There', botIds: [f.bots[0].id, f.bots[1].id] });
   const alpha = { type: 'bot', id: f.bots[0].id, name: f.bots[0].name };
@@ -192,8 +191,8 @@ test('verbatim lookup stays inside this room [AC:bot-room-recall#AC-2]', async (
   assert.ok(!JSON.stringify(page).includes('PRIVATE_CHAT_PHRASE'));
 });
 
-test('a later member can read an earlier attachment, and an outsider cannot read the room [AC:bot-room-recall#AC-3]', async () => {
-  const f = fixture();
+test('a later member can read an earlier attachment, and an outsider cannot read the room [AC:bot-room-recall#AC-3]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Files', botIds: [f.bots[0].id, f.bots[1].id] });
   const owned = f.store.getSession(f.bots[0].canonicalSessionId);
   f.store.createAttachment({
@@ -257,8 +256,8 @@ test('a later member can read an earlier attachment, and an outsider cannot read
   );
 });
 
-test('a later member reads the archived attachment body, not only its preview [AC:bot-room-recall#AC-3]', async () => {
-  const f = fixture();
+test('a later member reads the archived attachment body, not only its preview [AC:bot-room-recall#AC-3]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Archive', botIds: [f.bots[0].id, f.bots[1].id] });
   const owned = f.store.getSession(f.bots[0].canonicalSessionId);
   const reader = roomSession(f.store, f.bots[1], room.id, f.principal);
@@ -334,8 +333,8 @@ test('a later member reads the archived attachment body, not only its preview [A
   assert.ok(!hidden.content.includes('STRANGER_ARCHIVE_TOKEN'));
 });
 
-test('a room rule survives compression and private chat is not pasted in [AC:bot-room-recall#AC-4]', async () => {
-  const f = fixture();
+test('a room rule survives compression and private chat is not pasted in [AC:bot-room-recall#AC-4]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Rules', botIds: [f.bots[0].id, f.bots[1].id] });
   f.groups.setShared(f.principal, { scope: 'room', id: room.id }, { compat: '必须保留 v1 字段 ROOM_RULE_V1' });
   f.store.appendMessage(f.bots[1].canonicalSessionId, 'user', [{ type: 'text', text: '私人对话 PRIVATE_DIALOGUE_XYZ' }]);
@@ -352,8 +351,8 @@ test('a room rule survives compression and private chat is not pasted in [AC:bot
   assert.ok(!view.recentMessages.some(message => message.text.includes('OLD_MESSAGE_FULL_TEXT')));
 });
 
-test('the same shared name uses the room, then the group, then global [AC:bot-room-recall#AC-5]', async () => {
-  const f = fixture();
+test('the same shared name uses the room, then the group, then global [AC:bot-room-recall#AC-5]', async (t) => {
+  const f = fixture(t);
   const group = f.groups.create(f.principal, 'Desk');
   f.groups.move(f.principal, f.bots[0].id, group.id);
   const room = f.rooms.create(f.principal, { title: 'Scope', botIds: [f.bots[0].id, f.bots[1].id] });
@@ -385,8 +384,8 @@ test('the same shared name uses the room, then the group, then global [AC:bot-ro
   assert.match(merged.text, /\[#1 Owner\]: 开工/);
 });
 
-test('a woken member prompt carries the rolling summary instead of the unseen JSON [AC:bot-room-recall#AC-1]', async () => {
-  const f = fixture();
+test('a woken member prompt carries the rolling summary instead of the unseen JSON [AC:bot-room-recall#AC-1]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Orders', botIds: f.bots.slice(0, 3).map(bot => bot.id), hostBotId: f.bots[0].id });
   const user = { type: 'user', id: 'owner', name: 'Owner' };
   const alpha = { type: 'bot', id: f.bots[0].id, name: f.bots[0].name };
@@ -419,8 +418,8 @@ test('a woken member prompt carries the rolling summary instead of the unseen JS
   assert.ok(!history.includes('"attachmentIds"'));
 });
 
-test('a short room turn still shows recent messages before a summary exists [AC:bot-room-recall#AC-1]', async () => {
-  const f = fixture();
+test('a short room turn still shows recent messages before a summary exists [AC:bot-room-recall#AC-1]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Short wake', botIds: [f.bots[0].id, f.bots[1].id], hostBotId: f.bots[0].id });
   let prompt = '';
   f.host.runSession = async id => {
@@ -435,8 +434,8 @@ test('a short room turn still shows recent messages before a summary exists [AC:
   assert.match(prompt, /room_history_search/);
 });
 
-test('a room rule stays in the next wake and private chat is not pasted into the room [AC:bot-room-recall#AC-4]', async () => {
-  const f = fixture();
+test('a room rule stays in the next wake and private chat is not pasted into the room [AC:bot-room-recall#AC-4]', async (t) => {
+  const f = fixture(t);
   const room = f.rooms.create(f.principal, { title: 'Rules', botIds: [f.bots[0].id, f.bots[1].id], hostBotId: f.bots[0].id });
   f.groups.setShared(f.principal, { scope: 'room', id: room.id }, { compat: '必须保留 v1 字段 ROOM_RULE_V1' });
   f.store.appendMessage(f.bots[0].canonicalSessionId, 'user', [{ type: 'text', text: '私人对话 PRIVATE_DIALOGUE_XYZ' }]);
@@ -460,8 +459,8 @@ test('a room rule stays in the next wake and private chat is not pasted into the
   assert.ok(!roomText.includes('PRIVATE_DIALOGUE_XYZ'));
 });
 
-test('a room turn uses the room shared fact, then the group, then global [AC:bot-room-recall#AC-5]', async () => {
-  const f = fixture();
+test('a room turn uses the room shared fact, then the group, then global [AC:bot-room-recall#AC-5]', async (t) => {
+  const f = fixture(t);
   const group = f.groups.create(f.principal, 'Desk');
   f.groups.move(f.principal, f.bots[0].id, group.id);
   const room = f.rooms.create(f.principal, { title: 'Scope', botIds: [f.bots[0].id, f.bots[1].id], hostBotId: f.bots[0].id });
@@ -500,10 +499,10 @@ test('a room turn uses the room shared fact, then the group, then global [AC:bot
   assert.ok(!prompts.find(item => item.botId === f.bots[1].id).text.includes('GROUP_SHIP'));
 });
 
-test('room retrieval tools are on the room turn, hidden from private chat, and refuse a non-room call [AC:bot-room-recall#AC-2] [AC:bot-room-recall#AC-3]', async () => {
+test('room retrieval tools are on the room turn, hidden from private chat, and refuse a non-room call [AC:bot-room-recall#AC-2] [AC:bot-room-recall#AC-3]', async (t) => {
   const calls = [];
-  const repoRoot = mkdtempSync(join(tmpdir(), 'recall-turn-repo-'));
-  const stateDir = mkdtempSync(join(tmpdir(), 'recall-turn-state-'));
+  const repoRoot = createTempDir(t, 'recall-turn-repo-');
+  const stateDir = createTempDir(t, 'recall-turn-state-');
   const rt = new RawAgentRuntime({
     repoRoot,
     stateDir,
@@ -516,6 +515,7 @@ test('room retrieval tools are on the room turn, hidden from private chat, and r
       async summarizeMessages() { return ''; }
     }
   });
+  t.after(() => rt.destroy());
   rt.store.setDaemonControl('tool_exposure_settings',{mode:'full',pinnedGroups:{}});
   try {
     const alpha = rt.createBot({ name: 'RecallAlpha' });

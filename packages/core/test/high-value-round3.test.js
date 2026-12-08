@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { createExtensionRegistry } from '../dist/extensions/extension-registry.js';
 import { runDoctor, formatDoctorReport } from '../dist/doctor/doctor.js';
 import {
@@ -51,8 +50,8 @@ test('ExtensionRegistry: after_tool concatenates system messages', async () => {
   assert.equal(r.systemMessage, 'logged');
 });
 
-test('doctor: reports model env warn when unset (Lab providers are primary)', () => {
-  const root = mkdtempSync(join(tmpdir(), 'doctor-'));
+test('doctor: reports model env warn when unset (Lab providers are primary)', (t) => {
+  const root = createTempDir(t, 'doctor-');
   const report = runDoctor({
     repoRoot: root,
     stateDir: join(root, 'state'),

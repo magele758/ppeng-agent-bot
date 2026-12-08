@@ -8,10 +8,8 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { RawAgentRuntime } from '../dist/runtime.js';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { mergeDomainBundles } from '../dist/domain.js';
 
 class CapturingAdapter {
@@ -28,11 +26,20 @@ class CapturingAdapter {
   }
 }
 
-function makeDirs() {
-  return {
-    repoRoot: mkdtempSync(join(tmpdir(), 'rt-extras-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'rt-extras-state-')),
-  };
+function makeRuntime(t, extra) {
+  const runtimes = [];
+  t.after(async () => {
+    for (const runtime of runtimes) {
+      try { await runtime.destroy(); } catch { /* already destroyed */ }
+    }
+  });
+  const rt = new RawAgentRuntime({
+    repoRoot: createTempDir(t, 'rt-extras-repo-'),
+    stateDir: createTempDir(t, 'rt-extras-state-'),
+    ...extra,
+  });
+  runtimes.push(rt);
+  return rt;
 }
 
 const dummyTool = (name, sideEffect = 'none') => ({
@@ -56,11 +63,8 @@ const dummyAgent = (id, allowedTools, domainId) => ({
   domainId,
 });
 
-test('extraTools append on top of builtins', () => {
-  const { repoRoot, stateDir } = makeDirs();
-  const rt = new RawAgentRuntime({
-    repoRoot,
-    stateDir,
+test('extraTools append on top of builtins', (t) => {
+  const rt = makeRuntime(t, {
     modelAdapter: new CapturingAdapter(),
     extraTools: [dummyTool('demo_tool')],
   });
@@ -69,11 +73,8 @@ test('extraTools append on top of builtins', () => {
   assert.ok(names.includes('read_file'), 'builtin tool should still be present');
 });
 
-test('extraAgents append on top of builtinAgents', () => {
-  const { repoRoot, stateDir } = makeDirs();
-  const rt = new RawAgentRuntime({
-    repoRoot,
-    stateDir,
+test('extraAgents append on top of builtinAgents', (t) => {
+  const rt = makeRuntime(t, {
     modelAdapter: new CapturingAdapter(),
     extraAgents: [dummyAgent('demo-agent', undefined, 'demo')],
   });
@@ -82,11 +83,8 @@ test('extraAgents append on top of builtinAgents', () => {
   assert.ok(ids.includes('general'), 'builtin general agent should still exist');
 });
 
-test('extraSkills appear in PromptBuilder.allSkills()', async () => {
-  const { repoRoot, stateDir } = makeDirs();
-  const rt = new RawAgentRuntime({
-    repoRoot,
-    stateDir,
+test('extraSkills appear in PromptBuilder.allSkills()', async (t) => {
+  const rt = makeRuntime(t, {
     modelAdapter: new CapturingAdapter(),
     extraSkills: [
       {
@@ -105,12 +103,9 @@ test('extraSkills appear in PromptBuilder.allSkills()', async () => {
   );
 });
 
-test('agent.allowedTools filters the per-turn tool list', async () => {
-  const { repoRoot, stateDir } = makeDirs();
+test('agent.allowedTools filters the per-turn tool list', async (t) => {
   const adapter = new CapturingAdapter();
-  const rt = new RawAgentRuntime({
-    repoRoot,
-    stateDir,
+  const rt = makeRuntime(t, {
     modelAdapter: adapter,
     extraTools: [dummyTool('only_this')],
     extraAgents: [dummyAgent('narrow', ['only_this'], 'demo')],
@@ -123,7 +118,7 @@ test('agent.allowedTools filters the per-turn tool list', async () => {
   assert.deepEqual(adapter.lastTools, ['only_this'], 'turnTools should be scoped to allowedTools');
 });
 
-test('mergeDomainBundles dedupes by agent.id and tool.name and stamps domainId', () => {
+test('mergeDomainBundles dedupes by agent.id and tool.name and stamps domainId', (t) => {
   const a = {
     id: 'foo',
     label: 'Foo',

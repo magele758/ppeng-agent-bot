@@ -1,8 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { RawAgentRuntime } from '../dist/runtime.js';
 
 function userTexts(input) {
@@ -15,10 +13,12 @@ function hasText(rows, needle) {
   return rows.some((text) => text.includes(needle));
 }
 
-function runtimeWith(adapter, extraTools = []) {
-  const runtime = new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'bot-steer-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'bot-steer-state-')),
+function runtimeWith(t, adapter, extraTools = []) {
+  let runtime;
+  t.after(() => runtime.destroy());
+  runtime = new RawAgentRuntime({
+    repoRoot: createTempDir(t, 'bot-steer-repo-'),
+    stateDir: createTempDir(t, 'bot-steer-state-'),
     modelAdapter: adapter,
     extraTools
   });
@@ -26,7 +26,7 @@ function runtimeWith(adapter, extraTools = []) {
   return runtime;
 }
 
-test('canonical bot steer during a tool wave lands on the next shot without an approval [AC:bot-immediate-steer#AC-1] [AC:bot-immediate-steer#AC-3]', async () => {
+test('canonical bot steer during a tool wave lands on the next shot without an approval [AC:bot-immediate-steer#AC-1] [AC:bot-immediate-steer#AC-3]', async (t) => {
   const inputs = [];
   let rt;
   const sidBox = { id: '' };
@@ -63,7 +63,7 @@ test('canonical bot steer during a tool wave lands on the next shot without an a
       return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'continued' }] };
     }
   };
-  rt = runtimeWith(adapter, [tool]);
+  rt = runtimeWith(t, adapter, [tool]);
   rt.store.setDaemonControl('loop_settings', { steerInterruptPolicy: 'queue' });
   const bot = rt.createBot({ name: 'Super Bot' });
   sidBox.id = bot.canonicalSessionId;
@@ -75,7 +75,7 @@ test('canonical bot steer during a tool wave lands on the next shot without an a
   assert.equal(inputs.filter((row) => hasText(row, 'bot_midturn_note')).length, 1);
 });
 
-test('ordinary session still queues a running-turn message until the run ends [AC:bot-immediate-steer#AC-2]', async () => {
+test('ordinary session still queues a running-turn message until the run ends [AC:bot-immediate-steer#AC-2]', async (t) => {
   const inputs = [];
   let rt;
   let ack;
@@ -106,7 +106,7 @@ test('ordinary session still queues a running-turn message until the run ends [A
       return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'continued' }] };
     }
   };
-  rt = runtimeWith(adapter, [tool]);
+  rt = runtimeWith(t, adapter, [tool]);
   rt.store.setDaemonControl('loop_settings', { steerInterruptPolicy: 'queue' });
   const session = rt.createChatSession({ title: 'plain', message: 'start' });
   await rt.runSession(session.id);
@@ -116,7 +116,7 @@ test('ordinary session still queues a running-turn message until the run ends [A
   assert.ok(!hasText(inputs[1], 'plain_midturn_note'), JSON.stringify(inputs));
 });
 
-test('disabled steer still accepts a running canonical bot and still rejects a normal session [AC:bot-immediate-steer#AC-2] [AC:bot-immediate-steer#AC-3]', async () => {
+test('disabled steer still accepts a running canonical bot and still rejects a normal session [AC:bot-immediate-steer#AC-2] [AC:bot-immediate-steer#AC-3]', async (t) => {
   const adapter = {
     name: 'idle',
     async summarizeMessages() {
@@ -126,7 +126,7 @@ test('disabled steer still accepts a running canonical bot and still rejects a n
       return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'ok' }] };
     }
   };
-  const rt = runtimeWith(adapter);
+  const rt = runtimeWith(t, adapter);
   rt.store.setDaemonControl('loop_settings', { steerInterruptPolicy: 'disabled' });
   const bot = rt.createBot({ name: 'Desk' });
   rt.store.updateSession(bot.canonicalSessionId, { status: 'running' });

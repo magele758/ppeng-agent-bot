@@ -1,3 +1,4 @@
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as skillSettings from '../dist/skills/skill-settings.js';
@@ -7,7 +8,7 @@ function store() {
   const kv = new Map();
   return { getDaemonControl: key => kv.get(key), setDaemonControl: (key, value) => kv.set(key, value) };
 }
-test('saved skill routing overrides env per field and rejects invalid values [AC:bot-settings-flow#AC-8]', () => {
+test('saved skill routing overrides env per field and rejects invalid values [AC:bot-settings-flow#AC-8]', (t) => {
   const db = store();
   const env = {RAW_AGENT_SKILL_ROUTING_MODE:'lexical', RAW_AGENT_SKILL_ROUTING_TOP_K:'12', RAW_AGENT_SKILL_LOAD_STRICT:'1'};
   assert.equal(typeof skillSettings.resolveSkillRoutingSettings, 'function');
@@ -22,7 +23,7 @@ test('saved skill routing overrides env per field and rejects invalid values [AC
   }
 });
 
-test('disabled interactive cards cannot enter the exposed tool set [AC:bot-settings-flow#AC-9]', () => {
+test('disabled interactive cards cannot enter the exposed tool set [AC:bot-settings-flow#AC-9]', (t) => {
   const db=store(); db.setDaemonControl('runtime_capabilities',{a2uiEnabled:false,domains:[]});
   const tool={name:'a2ui_render',description:'Card',inputSchema:{type:'object'},execute:async()=>({ok:true,content:''})};
   const session={id:'s',agentId:'a',mode:'chat',metadata:{}};
@@ -32,12 +33,10 @@ test('disabled interactive cards cannot enter the exposed tool set [AC:bot-setti
 });
 
 import { RawAgentRuntime } from '../dist/runtime.js';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 test('running Bot changes tools on the next step in both kernels [AC:bot-settings-flow#AC-1]', async (t) => {
 for (const kernelVariant of ['agent-loop','ppeng']) await t.test(kernelVariant, async () => {
-  const root=mkdtempSync(join(tmpdir(),'bot-settings-flow-'));
+  const root=createTempDir(t, 'bot-settings-flow-');
   let rt,bot,turn=0; const seen=[];
   const adapter={name:'review-test',async summarizeMessages(){return '';},async runTurn(input){
     seen.push(input.tools.map(t=>t.name)); turn++;
@@ -47,6 +46,7 @@ for (const kernelVariant of ['agent-loop','ppeng']) await t.test(kernelVariant, 
   }};
   try {
     rt=new RawAgentRuntime({repoRoot:root,stateDir:join(root,'state'),modelAdapter:adapter});
+  t.after(() => rt.destroy());
     rt.store.setDaemonControl('loop_settings',{kernelVariant,assemblyPreset:'normal'});
     bot=rt.createBot({name:'Live policy'});
     rt.updateBot(bot.id,{allowedTools:['read_file'],maxTurns:24});
@@ -64,8 +64,8 @@ import { writeRuntimeCapabilities } from '../dist/config/runtime-capabilities.js
 import { resolveSkillLoad, resolveSkillSearch } from '../dist/runtime/skill-load.js';
 import { resolveEffectiveConfig } from '../dist/config/effective-config.js';
 
-test('capabilities toggle on the same runtime including dispatch and skills [AC:bot-settings-flow#AC-9]', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'capabilities-live-'));
+test('capabilities toggle on the same runtime including dispatch and skills [AC:bot-settings-flow#AC-9]', async (t) => {
+  const root = createTempDir(t, 'capabilities-live-');
   let calls = 0;
   const bundle = {
     id: 'test-domain', label: 'Test',
@@ -74,12 +74,14 @@ test('capabilities toggle on the same runtime including dispatch and skills [AC:
     skills: [{id:'domain-skill',name:'Domain skill',description:'Test skill',content:'Test content',source:'workspace'}]
   };
   const rt = new RawAgentRuntime({repoRoot:root,stateDir:join(root,'state'),domainBundles:[bundle],modelAdapter:{name:'test'}});
+  t.after(() => rt.destroy());
   try {
     writeRuntimeCapabilities(rt.store,{domains:[],a2uiEnabled:false});
     const savedTool = rt.tools.find(tool=>tool.name==='domain_check');
     assert.equal((await savedTool.execute({},{})).ok,false);
     assert.equal(calls,0);
     const peer = new RawAgentRuntime({repoRoot:root,stateDir:join(root,'state'),modelAdapter:{name:'peer'}});
+  t.after(() => peer.destroy());
     try {
       assert.equal((await savedTool.execute({},{})).ok,false,'a peer must not erase this runtime domain ownership');
       assert.ok(!rt.availableTools().some(tool=>tool.name==='domain_check'));
@@ -108,10 +110,11 @@ test('capabilities toggle on the same runtime including dispatch and skills [AC:
   } finally {await rt.destroy();}
 });
 
-test('saved routing is used by search and strict load without rebuilding the runtime [AC:bot-settings-flow#AC-8]', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'skills-live-'));
+test('saved routing is used by search and strict load without rebuilding the runtime [AC:bot-settings-flow#AC-8]', async (t) => {
+  const root = createTempDir(t, 'skills-live-');
   const skills = Array.from({length:4},(_,i)=>({id:`xy-skill-${i}`,name:`xy-skill-${i}`,description:'xy-special zebra check',content:`Body ${i}`,source:'workspace'}));
   const rt = new RawAgentRuntime({repoRoot:root,stateDir:join(root,'state'),extraSkills:skills,modelAdapter:{name:'test'}});
+  t.after(() => rt.destroy());
   const host={promptBuilder:rt.promptBuilder,emitTrace(){}};
   try {
     skillSettings.writeSkillSettings(rt.store,{disclosureMode:'lazy',routingMode:'lexical',topK:1,strictLoad:true,fusion:false});

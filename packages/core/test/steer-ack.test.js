@@ -1,9 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { RawAgentRuntime } from '../dist/runtime.js';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { decideSteerAdmission, steerAckToHttp } from '../dist/session/steer-ack.js';
 
 class ScriptedAdapter {
@@ -19,13 +17,23 @@ class ScriptedAdapter {
   }
 }
 
-function runtimeWithAdapter(adapter) {
-  const repoRoot = mkdtempSync(join(tmpdir(), 'raw-agent-repo-'));
-  const stateDir = mkdtempSync(join(tmpdir(), 'raw-agent-state-'));
-  return new RawAgentRuntime({ repoRoot, stateDir, modelAdapter: adapter });
+function runtimeWithAdapter(t, adapter) {
+  const runtimes = [];
+  t.after(async () => {
+    for (const runtime of runtimes) {
+      try { await runtime.destroy(); } catch { /* already destroyed */ }
+    }
+  });
+  const runtime = new RawAgentRuntime({
+    repoRoot: createTempDir(t, 'raw-agent-repo-'),
+    stateDir: createTempDir(t, 'raw-agent-state-'),
+    modelAdapter: adapter
+  });
+  runtimes.push(runtime);
+  return runtime;
 }
 
-test('decideSteerAdmission: empty / missing / ended / compact / running / idle', () => {
+test('decideSteerAdmission: empty / missing / ended / compact / running / idle', (t) => {
   assert.deepEqual(decideSteerAdmission({ text: '  ' }), { admit: false, reason: 'empty' });
   assert.deepEqual(decideSteerAdmission({ text: 'hi' }), { admit: false, reason: 'no_session' });
   assert.deepEqual(
@@ -81,7 +89,7 @@ test('decideSteerAdmission: empty / missing / ended / compact / running / idle',
   );
 });
 
-test('steerAckToHttp maps Codex names onto queued|steered|rejected', () => {
+test('steerAckToHttp maps Codex names onto queued|steered|rejected', (t) => {
   const item = { id: 's1' };
   assert.deepEqual(steerAckToHttp({ status: 'started', item }), { status: 'queued', item });
   assert.deepEqual(steerAckToHttp({ status: 'steered', item }), { status: 'steered', item });
@@ -91,12 +99,12 @@ test('steerAckToHttp maps Codex names onto queued|steered|rejected', () => {
   });
 });
 
-test('enqueueSteer / loop.steer: ended session → not_submitted; running → queued; idle → started', async () => {
+test('enqueueSteer / loop.steer: ended session → not_submitted; running → queued; idle → started', async (t) => {
   const adapter = new ScriptedAdapter(() => ({
     stopReason: 'end',
     assistantParts: [{ type: 'text', text: 'ok' }]
   }));
-  const runtime = runtimeWithAdapter(adapter);
+  const runtime = runtimeWithAdapter(t, adapter);
   const session = runtime.createChatSession({ title: 'steer-ack', message: 'hello' });
 
   const started = runtime.enqueueSteer(session.id, 'note while idle');
@@ -126,12 +134,12 @@ test('enqueueSteer / loop.steer: ended session → not_submitted; running → qu
   assert.equal(ack.status, 'started');
 });
 
-test('steer disabled: running enqueue is rejected', async () => {
+test('steer disabled: running enqueue is rejected', async (t) => {
   const adapter = new ScriptedAdapter(() => ({
     stopReason: 'end',
     assistantParts: [{ type: 'text', text: 'ok' }]
   }));
-  const runtime = runtimeWithAdapter(adapter);
+  const runtime = runtimeWithAdapter(t, adapter);
   const session = runtime.createChatSession({ title: 'steer-off', message: 'hello' });
   runtime.store.setDaemonControl('loop_settings', { steerInterruptPolicy: 'disabled' });
   runtime.store.updateSession(session.id, { status: 'running' });

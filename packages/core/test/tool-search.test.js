@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SqliteStateStore } from '../dist/storage.js';
 import { CapabilityRegistry } from '../dist/discovery/index.js';
 import {
@@ -12,9 +11,10 @@ import {
   toolDisclosureBudget
 } from '../dist/tools/tool-search.js';
 
-test('tool_search: budget limits hits for ≥30 bound cards', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'tool-search-'));
+test('tool_search: budget limits hits for ≥30 bound cards', async (t) => {
+  const dir = createTempDir(t, 'tool-search-');
   const store = new SqliteStateStore(join(dir, 'state.db'));
+  t.after(() => { if (store.db.isOpen) store.db.close(); });
   const registry = new CapabilityRegistry(store.capabilities());
   for (let i = 0; i < 35; i++) {
     const card = registry.create({
@@ -65,5 +65,4 @@ test('tool_search: budget limits hits for ≥30 bound cards', async () => {
   assert.deepEqual(JSON.parse(offRes.content).hits, []);
 
   store.db.close();
-  rmSync(dir, { recursive: true, force: true });
 });

@@ -1,9 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { createBuiltinTools } from '../dist/tools/builtin-tools.js';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
 function stubServices() {
   return {
@@ -31,8 +29,8 @@ function stubServices() {
 }
 
 describe('work_evidence tool', () => {
-  it('ok:true in non-git dir without verify_command; git_is_repo false', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'work-evidence-nogit-'));
+  it('ok:true in non-git dir without verify_command; git_is_repo false', async (t) => {
+    const dir = createTempDir(t, 'work-evidence-nogit-');
     const tools = createBuiltinTools(stubServices());
     const tool = tools.find((t) => t.name === 'work_evidence');
     assert.ok(tool);
@@ -45,8 +43,8 @@ describe('work_evidence tool', () => {
     assert.equal(payload.git_is_repo, false);
   });
 
-  it('ok:false when verify_command exits 1; payload includes exit_code 1', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'work-evidence-verifyfail-'));
+  it('ok:false when verify_command exits 1; payload includes exit_code 1', async (t) => {
+    const dir = createTempDir(t, 'work-evidence-verifyfail-');
     const tools = createBuiltinTools(stubServices());
     const tool = tools.find((t) => t.name === 'work_evidence');
     const result = await tool.execute(

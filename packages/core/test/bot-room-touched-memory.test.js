@@ -1,7 +1,6 @@
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import { createBot } from '../dist/bots/index.js';
@@ -37,9 +36,9 @@ const UNPUSHED = '未推送的群消息：密码轮换计划只在群记录里';
 const ONLY_FOR_ALPHA = '只推送给阿尔法的群消息：缓存键要带租户';
 const APPROVAL_RESULT = 'PRIVATE_APPROVAL_RESULT 已在私聊里批准并执行';
 
-function fixture() {
-  const dir = mkdtempSync(join(tmpdir(), 'touched-mem-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+function fixture(t) {
+  const dir = createTempDir(t, 'touched-mem-');
+  const store = new SqliteStateStore(join(dir, 'state.db')); t.after(() => { try { store.db.close(); } catch { /* already closed */ } });
   const facade = {
     store,
     runImageRetention: async () => {},
@@ -66,8 +65,8 @@ function privateBlock(store, botId, roomId) {
   }));
 }
 
-test('群内发言能用自己的单聊事实，单聊原文不进群，其他成员看不到这份单聊 [AC:bot-room-touched-memory#AC-1]', () => {
-  const f = fixture();
+test('群内发言能用自己的单聊事实，单聊原文不进群，其他成员看不到这份单聊 [AC:bot-room-touched-memory#AC-1]', (t) => {
+  const f = fixture(t);
   try {
     const saved = saveSemanticFact(f.store.agentMemory(), {
       userId: 'owner',
@@ -130,8 +129,8 @@ test('群内发言能用自己的单聊事实，单聊原文不进群，其他�
   }
 });
 
-test('单聊能用上推送的纪要和最近消息、取回的原话和附件，以及自己发过的群消息 [AC:bot-room-touched-memory#AC-2]', () => {
-  const f = fixture();
+test('单聊能用上推送的纪要和最近消息、取回的原话和附件，以及自己发过的群消息 [AC:bot-room-touched-memory#AC-2]', (t) => {
+  const f = fixture(t);
   try {
     const pushed = {
       roomId: 'room_1',
@@ -185,8 +184,8 @@ test('单聊能用上推送的纪要和最近消息、取回的原话和附件�
   }
 });
 
-test('没推送也没查阅的群消息不进入单聊 [AC:bot-room-touched-memory#AC-3]', () => {
-  const f = fixture();
+test('没推送也没查阅的群消息不进入单聊 [AC:bot-room-touched-memory#AC-3]', (t) => {
+  const f = fixture(t);
   try {
     const roomCatalog = [
       { id: 'old-1', text: UNPUSHED },
@@ -212,8 +211,8 @@ test('没推送也没查阅的群消息不进入单聊 [AC:bot-room-touched-memo
   }
 });
 
-test('没收到某条群消息的成员，单聊里没有这条消息 [AC:bot-room-touched-memory#AC-4]', () => {
-  const f = fixture();
+test('没收到某条群消息的成员，单聊里没有这条消息 [AC:bot-room-touched-memory#AC-4]', (t) => {
+  const f = fixture(t);
   try {
     recordPushedContext(f.store.db, {
       roomId: 'room_1',
@@ -230,8 +229,8 @@ test('没收到某条群消息的成员，单聊里没有这条消息 [AC:bot-ro
   }
 });
 
-test('只在私聊里完成的审批不写进群历史，批准结果也不进群 [AC:bot-room-touched-memory#AC-5]', () => {
-  const f = fixture();
+test('只在私聊里完成的审批不写进群历史，批准结果也不进群 [AC:bot-room-touched-memory#AC-5]', (t) => {
+  const f = fixture(t);
   try {
     const roomMessages = [{ id: 'notice', text: ROOM_HUMAN_STEP_NOTICE }];
     const decision = {
@@ -250,9 +249,9 @@ test('只在私聊里完成的审批不写进群历史，批准结果也不进�
   }
 });
 
-function roomServiceFixture() {
-  const dir = mkdtempSync(join(tmpdir(), 'touched-room-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+function roomServiceFixture(t) {
+  const dir = createTempDir(t, 'touched-room-');
+  const store = new SqliteStateStore(join(dir, 'state.db')); t.after(() => { try { store.db.close(); } catch { /* already closed */ } });
   const facade = { store, runImageRetention: async () => {}, wakeAllAutonomousSessions: () => {}, wakeAgentSessions: () => {} };
   const bots = ['Alpha', 'Beta', 'Gamma', 'Delta'].map(name => createBot(facade, { name }));
   const principal = { userId: 'owner', tenantId: 'team' };
@@ -290,11 +289,11 @@ function privateAppendix(store, session) {
   return compileTurnAppendix({ session, query: '群里刚才说了什么', store });
 }
 
-test('群回合提示能用上自己的单聊事实，单聊原文不进群 [AC:bot-room-touched-memory#AC-1]', async () => {
+test('群回合提示能用上自己的单聊事实，单聊原文不进群 [AC:bot-room-touched-memory#AC-1]', async (t) => {
   const calls = [];
   const rt = new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'touch-fact-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'touch-fact-state-')),
+    repoRoot: createTempDir(t, 'touch-fact-repo-'),
+    stateDir: createTempDir(t, 'touch-fact-state-'),
     modelAdapter: {
       name: 'touch-fact',
       async runTurn(input) {
@@ -304,6 +303,7 @@ test('群回合提示能用上自己的单聊事实，单聊原文不进群 [AC:
       async summarizeMessages() { return ''; }
     }
   });
+  t.after(() => rt.destroy());
   try {
     const alpha = rt.createBot({ name: 'FactAlpha' });
     const beta = rt.createBot({ name: 'FactBeta' });
@@ -341,10 +341,10 @@ test('群回合提示能用上自己的单聊事实，单聊原文不进群 [AC:
   }
 });
 
-test('群回合记下推送、取回和自己的发言，没推送的不进单聊 [AC:bot-room-touched-memory#AC-2] [AC:bot-room-touched-memory#AC-3] [AC:bot-room-touched-memory#AC-4]', async () => {
+test('群回合记下推送、取回和自己的发言，没推送的不进单聊 [AC:bot-room-touched-memory#AC-2] [AC:bot-room-touched-memory#AC-3] [AC:bot-room-touched-memory#AC-4]', async (t) => {
   const rt = new RawAgentRuntime({
-    repoRoot: mkdtempSync(join(tmpdir(), 'touch-read-repo-')),
-    stateDir: mkdtempSync(join(tmpdir(), 'touch-read-state-')),
+    repoRoot: createTempDir(t, 'touch-read-repo-'),
+    stateDir: createTempDir(t, 'touch-read-state-'),
     modelAdapter: {
       name: 'touch-read',
       async runTurn(input) {
@@ -362,6 +362,7 @@ test('群回合记下推送、取回和自己的发言，没推送的不进单�
       async summarizeMessages() { return ''; }
     }
   });
+  t.after(() => rt.destroy());
   rt.store.setDaemonControl('tool_exposure_settings',{mode:'full',pinnedGroups:{}});
   try {
     const alpha = rt.createBot({ name: 'TouchAlpha' });
@@ -417,8 +418,8 @@ test('群回合记下推送、取回和自己的发言，没推送的不进单�
   }
 });
 
-test('静默不记成触达，推送过的消息会计 [AC:bot-room-touched-memory#AC-2]', async () => {
-  const f = roomServiceFixture();
+test('静默不记成触达，推送过的消息会计 [AC:bot-room-touched-memory#AC-2]', async (t) => {
+  const f = roomServiceFixture(t);
   try {
     const room = f.rooms.create(f.principal, { title: 'Quiet', botIds: f.bots.map(bot => bot.id), hostBotId: f.bots[0].id });
     f.host.runSession = async id => {
@@ -441,8 +442,8 @@ test('静默不记成触达，推送过的消息会计 [AC:bot-room-touched-memo
   }
 });
 
-test('私聊审批过程不写进群历史，也不记成触达 [AC:bot-room-touched-memory#AC-5]', async () => {
-  const f = roomServiceFixture();
+test('私聊审批过程不写进群历史，也不记成触达 [AC:bot-room-touched-memory#AC-5]', async (t) => {
+  const f = roomServiceFixture(t);
   try {
     const room = f.rooms.create(f.principal, { title: 'Approval', botIds: [f.bots[0].id, f.bots[1].id], hostBotId: f.bots[0].id });
     f.host.runSession = async id => {

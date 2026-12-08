@@ -12,9 +12,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createTempDir } from './helpers/create-temp-dir.mjs';
 import { randomBytes } from 'node:crypto';
 import { AuthStore, BotGoalService, hashToken, RawAgentRuntime } from '@ppeng/agent-core';
 import { createDaemonApp } from '../../apps/daemon/dist/app.js';
@@ -69,10 +69,11 @@ async function readContractResponse(response) {
  * Boots the real daemon app on an ephemeral port with users A, B (member) and admin C.
  * `gatewayPrefix` mounts the capability gateway (no `RAW_AGENT_GATEWAY_TOKEN`) at that prefix.
  */
-export async function bootDaemon(env, { gatewayPrefix } = {}) {
-  const repoRoot = mkdtempSync(join(tmpdir(), 'authz-repo-'));
-  const stateDir = mkdtempSync(join(tmpdir(), 'authz-state-'));
+export async function bootDaemon(t, env, { gatewayPrefix } = {}) {
+  const repoRoot = createTempDir(t, 'authz-repo-');
+  const stateDir = createTempDir(t, 'authz-state-');
   const runtime = new RawAgentRuntime({ repoRoot, stateDir, modelAdapter: idleAdapter });
+  t.after(() => runtime.destroy());
   const gatewayCtx = gatewayPrefix && {
     runtime,
     repoRoot,
@@ -296,7 +297,7 @@ const ownerReadRoute = {
 };
 
 test('route access contract: every route is classified, isolated, and A-owned data stays private [AC:lab-auth-and-route-access#AC-1] [AC:lab-auth-and-route-access#AC-3] [AC:lab-auth-and-route-access#AC-4]', async (t) => {
-  const d = await bootDaemon(labEnv({ RAW_AGENT_AUTH_TOKEN: DAEMON_TOKEN }));
+  const d = await bootDaemon(t, labEnv({ RAW_AGENT_AUTH_TOKEN: DAEMON_TOKEN }));
   t.after(() => d.close());
   const routes = d.app.router.list();
   const key = (r) => `${r.method} ${r.pattern}`;
@@ -460,7 +461,7 @@ test('a route missing from the access policy cannot be registered', () => {
 });
 
 test('without a daemon token, omitting the Lab header never bypasses login [AC:lab-auth-and-route-access#AC-6]', async (t) => {
-  const d = await bootDaemon(labEnv());
+  const d = await bootDaemon(t, labEnv());
   t.after(() => d.close());
   const session = (await d.call('A', 'POST', '/api/sessions', { title: 'A-only', autoRun: false })).data.session;
   const noLab = { lab: false };
@@ -475,28 +476,28 @@ test('without a daemon token, omitting the Lab header never bypasses login [AC:l
 });
 
 test('gateway prefix is reachable and never bypasses the daemon token [AC:lab-auth-and-route-access#AC-1]', async (t) => {
-  const outside = await bootDaemon(labEnv({ RAW_AGENT_AUTH_TOKEN: DAEMON_TOKEN }), { gatewayPrefix: '/gateway/v1' });
+  const outside = await bootDaemon(t, labEnv({ RAW_AGENT_AUTH_TOKEN: DAEMON_TOKEN }), { gatewayPrefix: '/gateway/v1' });
   t.after(() => outside.close());
   assert.equal((await outside.call('operator', 'GET', '/gateway/v1/health')).status, 200, 'default prefix reachable');
   assert.equal((await outside.call('raw', 'GET', '/gateway/v1/health')).status, 401);
 
-  const inside = await bootDaemon(labEnv({ RAW_AGENT_AUTH_TOKEN: DAEMON_TOKEN }), { gatewayPrefix: '/api/gateway/v1' });
+  const inside = await bootDaemon(t, labEnv({ RAW_AGENT_AUTH_TOKEN: DAEMON_TOKEN }), { gatewayPrefix: '/api/gateway/v1' });
   t.after(() => inside.close());
   assert.equal((await inside.call('raw', 'GET', '/api/gateway/v1/health')).status, 401);
   assert.equal((await inside.call('raw', 'POST', '/api/gateway/v1/chat', { message: 'anon' })).status, 401);
   assert.equal((await inside.call('operator', 'GET', '/api/gateway/v1/health')).status, 200);
 
-  const loginOnly = await bootDaemon(labEnv(), { gatewayPrefix: '/gateway/v1' });
+  const loginOnly = await bootDaemon(t, labEnv(), { gatewayPrefix: '/gateway/v1' });
   t.after(() => loginOnly.close());
   assert.equal((await loginOnly.call('raw', 'GET', '/gateway/v1/health')).status, 401, 'Lab login without any token');
 
-  const singleUser = await bootDaemon({}, { gatewayPrefix: '/gateway/v1' });
+  const singleUser = await bootDaemon(t, {}, { gatewayPrefix: '/gateway/v1' });
   t.after(() => singleUser.close());
   assert.equal((await singleUser.call('raw', 'GET', '/gateway/v1/health')).status, 200, 'single-user mode stays open');
 });
 
 test('tenant admins manage roles only inside their own tenant [AC:lab-auth-and-route-access#AC-5]', async (t) => {
-  const d = await bootDaemon(labEnv());
+  const d = await bootDaemon(t, labEnv());
   t.after(() => d.close());
   assert.equal((await d.call('B', 'GET', '/api/secrets')).status, 403);
   assert.equal((await d.call('B', 'PUT', '/api/tenants/default/members/user_b', { role: 'owner' })).status, 403);
@@ -507,7 +508,7 @@ test('tenant admins manage roles only inside their own tenant [AC:lab-auth-and-r
 
 
 test('Bot work and Room writes reject another principal over real HTTP', async t => {
-  const d = await bootDaemon(labEnv({ RAW_AGENT_AUTH_TOKEN: DAEMON_TOKEN }));
+  const d = await bootDaemon(t, labEnv({ RAW_AGENT_AUTH_TOKEN: DAEMON_TOKEN }));
   t.after(() => d.close());
   const bot = await d.call('A', 'POST', '/api/bots', {name:'Owner-only Bot'});
   assert.equal(bot.status,201);
@@ -535,7 +536,7 @@ test('Bot work and Room writes reject another principal over real HTTP', async t
 
 
 test('functional groups and explicit global/group/room facts stay isolated across real HTTP principals [AC:bot-functional-groups#AC-9] [AC:bot-functional-groups#AC-10]', async t => {
-  const d = await bootDaemon(labEnv({ RAW_AGENT_AUTH_TOKEN: DAEMON_TOKEN }));
+  const d = await bootDaemon(t, labEnv({ RAW_AGENT_AUTH_TOKEN: DAEMON_TOKEN }));
   t.after(() => d.close());
   const bot = await d.call('A','POST','/api/bots',{name:'A scoped Bot'});
   assert.equal(bot.status,201);
@@ -602,7 +603,7 @@ test('functional groups and explicit global/group/room facts stay isolated acros
 
 
 test('Bot goal reads and writes reject another owner and preserve session-scoped preferences', async t => {
-  const d = await bootDaemon(labEnv({ RAW_AGENT_AUTH_TOKEN: DAEMON_TOKEN }));
+  const d = await bootDaemon(t, labEnv({ RAW_AGENT_AUTH_TOKEN: DAEMON_TOKEN }));
   t.after(() => d.close());
   const fixtures = {};
   const sharedBot = d.runtime.createBot({ name: 'Shared goal Bot' });
@@ -642,7 +643,7 @@ test('Bot goal reads and writes reject another owner and preserve session-scoped
 });
 
 test('the host cache monitor only returns aggregate data to the local operator [AC:magpie-cache-monitor#AC-3]', async t => {
-  const d = await bootDaemon(labEnv({ RAW_AGENT_AUTH_TOKEN: DAEMON_TOKEN }));
+  const d = await bootDaemon(t, labEnv({ RAW_AGENT_AUTH_TOKEN: DAEMON_TOKEN }));
   t.after(async () => { await d.close(); await d.runtime.destroy(); });
   const url = '/api/ops/magpie-cache';
   for (const [who, status] of [['anon', 401], ['A', 403], ['C', 403]]) assert.equal((await d.call(who, 'GET', url)).status, status, who);
@@ -668,7 +669,7 @@ test('the host cache monitor only returns aggregate data to the local operator [
 
 
 test('cache health is visible in the loopback single-user Lab only [AC:magpie-cache-monitor#AC-3]', async t => {
-  const d = await bootDaemon({});
+  const d = await bootDaemon(t, {});
   t.after(async () => { await d.close(); await d.runtime.destroy(); });
   const read = (browser, bound) => d.call('anon', 'GET', '/api/ops/magpie-cache', undefined, {
     extraHeaders: { 'x-ppeng-browser-host': browser, 'x-forwarded-host': bound }
