@@ -1,6 +1,7 @@
 import { GOAL_JUDGE_TIMEOUT_MS } from './judge-budget.js';
 import { GOAL_INTAKE_SPLIT_LIMIT } from './settings.js';
 import { visibleTaskText } from '../fork-inheritance.js';
+import { followupKind } from './followup.js';
 
 export interface GoalMessageIntent {
   kind: 'new_goal' | 'amend_goal' | 'query' | 'pause' | 'resume' | 'cancel' | 'chat';
@@ -8,6 +9,10 @@ export interface GoalMessageIntent {
   text: string;
 }
 export type GoalIntentProposal = GoalMessageIntent | { kind: 'reprioritize'; goalId?: string; text: string; priority: number };
+export type CommanderGoalIntent = GoalIntentProposal
+  | { kind: 'replace_goal'; goalId: string; text: string }
+  | { kind: 'reorder'; ordered: string[]; text: string }
+  | { kind: 'clarify'; text: string };
 export interface GoalIntakeContext { id: string; title: string; status: string; priority?: number }
 export interface GoalIntentJudgeInput {
   text: string;
@@ -31,15 +36,35 @@ function isControlDiscussion(text: string): boolean {
     || /^(?:为什么|如何|怎么|解释|请解释|能否|是否|can\b|could\b|would\b|should\b|how\b|why\b|what\b|explain\b)/i.test(text)
     || /(?:不要|别|不能|无需|不必)\s*(?:取消|暂停|停止)|\b(?:don't|do not|never)\s+(?:cancel|pause|stop)/i.test(text));
 }
+const zhActionVerb = '(?:执行|运行|读写|读取|写入|写文件|写|创建|推进|修改|更改|改动|改|保存|新增|更新|删除|部署|发布|重启|发送|外发|发|提交|安装|迁移|重构|修复|实现|添加|开发|编写|暂停|取消|恢复|继续)';
+const zhModalNegator = '(?:不要|不得|禁止|不必|无需|不能|(?:^|(?<=[，,。；;\\s])|(?<=另外|顺便|也|请|千万|绝对))别)';
+const zhNegatedAction = new RegExp(
+  `(?:${zhModalNegator}(?:(?!只读|但|然后|另外|并|同时|再|而是|而且)[^，,。；;\\n])*?|不)${zhActionVerb}(?:(?!但|然后|另外|并|同时|再|而是|而且)[^，,。；;\\n])*`,
+  'g'
+);
+function isPureNegatedReadOnlyClause(clause: string): boolean {
+  const cleaned = clause
+    .replace(/^(?:(?:另外|顺便|而且|并且|同时|also\s+)\s*)+/i, '')
+    .replace(/^(?:也|请|千万|绝对)\s*/, '')
+    .trim()
+    .replace(/[。.!！]+$/, '')
+    .trim();
+  if (!cleaned) return false;
+  const stripped = cleaned
+    .replace(zhNegatedAction, '')
+    .replace(/\b(?:do not|don't|never|must not)\b(?:(?!\b(?:but|then|also|instead|and)\b)[^.,;\n])*/gi, '')
+    .replace(/[，,、；;\s]+/g, '');
+  return stripped.length === 0;
+}
 /** An explicit read-only boundary is authoritative only without a positive work/control clause. */
 function isExplicitReadOnlyRequest(raw: string): boolean {
   const text = raw.replace(/```[\s\S]*?```|`[^`]*`|“[^”]*”|「[^」]*」|"[^"\n]*"/g, '').replace(/^\s*>.*$/gm, '');
   const positive = text
-    .replace(/(?:不要|不得|禁止|不必|无需|不能|别|不)(?:执行|运行|读写|读取|写|创建|推进|修改|更改|保存|新增|更新|删除|部署|发布|重启)(?:(?!但|然后|另外|并|同时|再|而是)[^，,。；;\n])*/g, '')
+    .replace(zhNegatedAction, '')
     .replace(/\b(?:do not|don't|never|must not)\b(?:(?!\b(?:but|then|also|instead|and)\b)[^.,;\n])*/gi, '')
     .replace(/(?:更新|部署|发布|构建)(?:后的|前的|版本|状态|结果|记录|日志)/g, '已有信息');
   if (!/只读|\bread[- ]only\b/i.test(positive)) return false;
-  return !/(?:不要|不得|禁止|别|不)只读|\bnot\s+(?:a\s+)?read[- ]only\b|追加要求|补充要求|补充约束|优先级|保存|写入|写文件|读写|创建|推进|更新|修改|修复|实现|添加|开发|编写|部署|迁移|重构|提交|发布|删除|安装|重启|发送|暂停|取消|恢复|继续|\b(?:priority|persist|edit|change|upgrade|stop|save|write|create|update|modify|fix|implement|add|build|deploy|migrate|refactor|commit|publish|delete|remove|install|restart|send|pause|cancel|resume)\b/i.test(positive);
+  return !/(?:不要|不得|禁止|别|不)只读|\bnot\s+(?:a\s+)?read[- ]only\b|追加要求|补充要求|补充约束|优先级|置顶|重排|排到|改成|换成|替换为|优先处理|调高|调低|保存|写入|写文件|读写|创建|推进|更新|修改|修复|实现|添加|开发|编写|部署|迁移|重构|提交|发布|删除|安装|重启|发送|暂停|取消|恢复|继续|\b(?:priority|reorder|persist|edit|change|upgrade|stop|save|write|create|update|modify|fix|implement|add|build|deploy|migrate|refactor|commit|publish|delete|remove|install|restart|send|pause|cancel|resume)\b/i.test(positive);
 }
 
 function shortFollowupKind(text: string, targeted: boolean): 'query' | 'chat' | undefined {
@@ -142,6 +167,182 @@ function fallbackIntents(raw: string, goals: GoalIntakeContext[]): GoalIntentPro
     }
     return parsed.kind === 'new_goal' || parsed.kind === 'chat' ? parsed : { ...parsed, ...(named ? { goalId: named } : {}) };
   });
+}
+
+const commanderRef = '(?:g[0-9]+|goal_[a-z0-9_-]+)';
+const commanderTarget = '(?:\\[goal:|\x60)?(' + commanderRef + ')(?:\\]|\x60)?';
+const commanderEdits = [
+  ['replace_goal', new RegExp('^(?:(?:把|将)\\s*)?' + commanderTarget + '\\s*(?:改成|换成|替换为|重做为)\\s*[：:]?\\s*([\\s\\S]+)$', 'i')],
+  ['replace_goal', new RegExp('^取消\\s*' + commanderTarget + '\\s*[，,]?\\s*(?:然后|再)?(?:重做|重新做|改做|改成)\\s*[：:]?\\s*([\\s\\S]+)$', 'i')],
+  ['replace_goal', new RegExp('^replace\\s+' + commanderTarget + '\\s+with\\s+([\\s\\S]+)$', 'i')],
+  ['amend_goal', new RegExp('^(?:(?:给|对)\\s*)?' + commanderTarget + '\\s*(?:追加|补充|增加|添加)(?:约束|要求|条件)?\\s*[：:]?\\s*([\\s\\S]+)$', 'i')],
+  ['amend_goal', new RegExp('^amend\\s+' + commanderTarget + '\\s+(?:with\\s+)?([\\s\\S]+)$', 'i')],
+] as const;
+const reorderPair = new RegExp('^(?:先(?:把|将)?\\s*(?:做|处理|跑|执行|完成)?\\s*|do\\s+)' + commanderTarget + '\\s*(?:做完|完成|处理完|跑完)?\\s*[，,、]?\\s*(?:然后|接着|再|后|then(?:\\s+do)?|before)\\s*(?:把|将)?\\s*(?:做|处理|跑|执行|完成)?\\s*' + commanderTarget + '\\s*(?:做完|完成|处理完|跑完)?$', 'i');
+const reorderBefore = new RegExp('^(?:(?:把|将)\\s*)?' + commanderTarget + '\\s*(?:排到|放到|移到|调到)\\s*' + commanderTarget + '\\s*(?:前面|之前)$', 'i');
+const reorderFront = new RegExp('^(?:(?:把|将)\\s*)?' + commanderTarget + '\\s*(?:(?:排到|放到|移到|调到|提至)(?:最前面|最前|队首|第一位|顶部)|置顶)$', 'i');
+const reorderFrontEn = new RegExp('^(?:move|put)\\s+' + commanderTarget + '\\s+to (?:the )?(?:front|top)$', 'i');
+const stackQuery = /^(?:(?:看看?|看下|查看|列出|显示)\s*)?(?:当前)?(?:任务栈|任务列表)[？?]?$/;
+const commanderControl = /^(取消|暂停|先停|继续|恢复|cancel\b|pause\b|resume\b)\s*/i;
+const exactCommanderTarget = new RegExp('^' + commanderTarget + '$', 'i');
+const commanderReferences = new RegExp('(?<![a-z0-9_])' + commanderRef + '(?![a-z0-9_-])', 'gi');
+const embeddedControlCue = /(?:取消|暂停|先停|停一下|不用做了|别做[\s\S]{0,16}了|继续|恢复|\b(?:cancel|pause|stop|resume)\b)/i;
+const controlButtonPhrase = /(?:取消按钮|取消功能|暂停按钮|暂停功能)/;
+
+function hasEmbeddedControlCue(text: string): boolean {
+  if (isControlDiscussion(text) || controlButtonPhrase.test(text)) return false;
+  if (!embeddedControlCue.test(text)) return false;
+  const workVerb = text.search(/修复|修改|实现|开发|添加|分析|研究|检查|调查|说明|编写|设计|\b(?:fix|modify|add|build|implement|analy[sz]e|investigate)\b/i);
+  const controlVerb = text.search(embeddedControlCue);
+  return !(workVerb >= 0 && controlVerb > workVerb);
+}
+
+function commanderEdit(text: string): CommanderGoalIntent | undefined {
+  for (const [kind, pattern] of commanderEdits) {
+    const match = text.match(pattern);
+    if (match?.[2]?.trim()) return { kind, goalId: match[1]!, text: match[2].trim() };
+  }
+  return undefined;
+}
+
+function commanderReorder(text: string): CommanderGoalIntent | undefined {
+  const pair = text.match(reorderPair) ?? text.match(reorderBefore);
+  if (pair) return { kind: 'reorder', ordered: [pair[1]!, pair[2]!], text };
+  const front = text.match(reorderFront) ?? text.match(reorderFrontEn);
+  if (front) return { kind: 'reorder', ordered: [front[1]!], text };
+  return undefined;
+}
+
+function commanderControlOrQuery(text: string): CommanderGoalIntent | undefined {
+  const refs = text.match(commanderReferences);
+  if (!refs) return undefined;
+  const control = text.match(commanderControl);
+  if (control && !isControlDiscussion(text)) {
+    const target = text.slice(control[0].length).trim().match(exactCommanderTarget);
+    if (!target) return { kind: 'clarify', text };
+    const kind = /^(取消|cancel)$/i.test(control[1]!) ? 'cancel' : /^(暂停|先停|pause)$/i.test(control[1]!) ? 'pause' : 'resume';
+    return { kind, goalId: target[1]!, text };
+  }
+  const classified = classifyGoalMessage(text);
+  if (classified.kind === 'query') {
+    if (refs.length === 1) return { kind: 'query', goalId: refs[0], text };
+    return { kind: 'clarify', text };
+  }
+  if (classified.kind === 'cancel' || classified.kind === 'pause' || classified.kind === 'resume' || hasEmbeddedControlCue(text)) {
+    return { kind: 'clarify', text };
+  }
+  return undefined;
+}
+
+function commanderClause(raw: string): CommanderGoalIntent | undefined {
+  const explicit = raw.match(targetPattern);
+  const body = (explicit ? raw.slice(explicit[0].length) : raw).trim();
+  const bodyText = body.replace(/^(?:(?:请|please\s+|另外|顺便|also\s+)\s*)+/i, '');
+  const bodyCommand = bodyText.replace(/[。.!！]+$/, '').trim();
+  if (stackQuery.test(bodyCommand)) return { kind: 'query', text: bodyText };
+  const bodyMutation = commanderEdit(bodyText) ?? commanderReorder(bodyCommand);
+  if (bodyMutation) return bodyMutation;
+  if (explicit) {
+    // Prefix-targeted edit/reorder (e.g. `[goal:g2] 改成整理 g3 的报告`, `[goal:g2] 排到 g1 前面`).
+    const prefixedText = `${explicit[0].trim()} ${bodyText}`.trim();
+    const prefixedCommand = `${explicit[0].trim()} ${bodyCommand}`.trim();
+    const prefixMutation = commanderEdit(prefixedText) ?? commanderReorder(prefixedCommand);
+    if (prefixMutation) return prefixMutation;
+  }
+  return commanderControlOrQuery(bodyCommand);
+}
+
+function releaseCommanderFallback(intent: GoalIntentProposal): CommanderGoalIntent {
+  if (intent.kind === 'resume' && !intent.goalId && followupKind(intent.text) === 'continue') {
+    return { kind: 'clarify', text: intent.text };
+  }
+  return releaseSelfContainedBotWork(releaseOpenInquiry(intent));
+}
+
+function isConcreteCommander(intent: CommanderGoalIntent | undefined): boolean {
+  return Boolean(intent && intent.kind !== 'clarify');
+}
+
+const quoteClose: Record<string, string> = { '「': '」', '『': '』', '“': '”', '"': '"', '`': '`' };
+const explicitSplitHead = /^[；;\n，,]+\s*(?=另外|顺便|also\b)/i;
+const hardSplitHead = /^[；;\n]+/;
+
+function hasMatchingQuote(text: string, from: number, close: string): boolean {
+  for (let i = from; i < text.length; i++) {
+    const ch = text[i]!;
+    if ((close === '"' || close === '`') && ch === '\\' && i + 1 < text.length) { i++; continue; }
+    if (ch === close) return true;
+  }
+  return false;
+}
+
+function scanCommanderClauses(text: string): Array<{ sep: string; text: string; explicit: boolean }> {
+  const items: Array<{ sep: string; text: string; explicit: boolean }> = [];
+  let start = 0, sep = '', explicit = false, open: string | undefined;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (open) {
+      if ((open === '"' || open === '`') && ch === '\\' && i + 1 < text.length) { i++; continue; }
+      if (ch === open) open = undefined;
+      continue;
+    }
+    const close = quoteClose[ch];
+    if (close && !(ch === '"' && i > 0 && /\d/.test(text[i - 1]!)) && hasMatchingQuote(text, i + 1, close)) {
+      open = close;
+      continue;
+    }
+    const rest = text.slice(i);
+    const explicitMatch = rest.match(explicitSplitHead);
+    const hardMatch = explicitMatch ? null : rest.match(hardSplitHead);
+    const match = explicitMatch ?? hardMatch;
+    if (!match) continue;
+    const piece = text.slice(start, i);
+    if (piece.trim()) items.push({ sep, text: piece, explicit });
+    sep = match[0];
+    explicit = Boolean(explicitMatch);
+    start = i + sep.length;
+    i = start - 1;
+  }
+  const tail = text.slice(start);
+  if (tail.trim()) items.push({ sep, text: tail, explicit });
+  return items;
+}
+
+function splitCommanderClauses(text: string): string[] {
+  const items = scanCommanderClauses(text);
+  if (items.length <= 1) return [text];
+  const hasExplicit = items.some(item => item.explicit);
+  if (!hasExplicit && !items.some(item => isConcreteCommander(commanderClause(item.text)))) return [text];
+  const merged: string[] = [];
+  for (const item of items) {
+    const prev = merged.at(-1);
+    const prevCommander = prev ? commanderClause(prev) : undefined;
+    const itemCommander = commanderClause(item.text);
+    const prevIsEdit = prevCommander?.kind === 'replace_goal' || prevCommander?.kind === 'amend_goal';
+    const shouldMerge = Boolean(prev) && !item.explicit && !isConcreteCommander(itemCommander)
+      && (prevIsEdit || !isConcreteCommander(prevCommander));
+    if (shouldMerge) merged[merged.length - 1] = `${prev}${item.sep}${item.text}`;
+    else merged.push(item.text.trim());
+  }
+  return merged;
+}
+
+/** Short aliases and reorder commands are available only in canonical Bot intake. */
+export function classifyCommanderGoalIntents(raw: string, goals: GoalIntakeContext[]): CommanderGoalIntent[] | undefined {
+  const text = visibleTaskText(raw);
+  // Split independent requests, but keep a correction's payload and a pairwise order together.
+  const wholeReadOnly = !targetPattern.test(text) && isExplicitReadOnlyRequest(text);
+  const independent = splitCommanderClauses(text);
+  const intents = independent.map(commanderClause);
+  if (!intents.some(Boolean)) return undefined;
+  const classified = independent.flatMap((clause, index) => {
+    const commander = intents[index];
+    if (commander) return [commander];
+    if (isPureNegatedReadOnlyClause(clause)) return [{ kind: 'chat' as const, text: clause.trim() }];
+    const items = fallbackIntents(clause, goals).map(releaseCommanderFallback);
+    return wholeReadOnly ? items.map(item => (item.kind === 'new_goal' ? { kind: 'chat' as const, text: item.text } : item)) : items;
+  });
+  return classified.length <= GOAL_INTAKE_SPLIT_LIMIT ? classified : [{ kind: 'clarify', text }];
 }
 
 const JUDGE_KINDS = new Set(['new_goal', 'amend_goal', 'query', 'pause', 'resume', 'cancel', 'reprioritize', 'chat']);

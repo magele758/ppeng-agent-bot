@@ -4,6 +4,7 @@ import type { FileApprovalPolicy, ToolLoopDeps } from '../../runtime/tool-loop.j
 import { stableJsonHash } from '../../runtime/helpers.js';
 import { createGoalDispatchTool } from './dispatch-tool.js';
 import { goalScope, goalWorkKind, goalExecutionTask, type GoalRuntimeHost } from './runtime-host.js';
+import { isDetachedCommanderExecution } from './service.js';
 import { invokeGoalTool } from './tool-gateway.js';
 import type { GoalAdapterResult, GoalExecutionAdapterHost, GoalExecutionRequest } from './adapters.js';
 import type { GoalReport } from './types.js';
@@ -135,7 +136,7 @@ export function createRuntimeGoalDispatchTool(host: RuntimeGoalDispatchHost): To
       }
       // Persist references even if cancellation or revision happened during dispatch: they need draining/reconciliation.
       host.store.updateSession(fresh.session.id,{metadata:{...fresh.session.metadata,botGoalDispatch:{executionId:request.executionId,request,result},botGoalAuthorizedWaits:authorized,...(checkpoint?{botGoalCheckpoint:checkpoint}:{})}});
-      if (reference && execution?.status==='running' && execution.leaseUntil>Date.now()) scope.service.updateExecution(scope.botId,request.executionId,{runRef:`${source}:${reference}`,safeToRetry:false});
+      if (reference && execution && ((execution.status === 'running' && execution.leaseUntil > Date.now()) || (isDetachedCommanderExecution(execution) && goal.activeExecutionId === execution.id))) scope.service.updateExecution(scope.botId,request.executionId,{runRef:`${source}:${reference}`,safeToRetry:false});
     }
   });
 }

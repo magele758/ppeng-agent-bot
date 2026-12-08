@@ -2166,6 +2166,15 @@
       ]
     },
     {
+      "id": "bot-commander-task-stack",
+      "title": "Bot 主从任务栈与短编号调控",
+      "tests": [
+        "apps/daemon/test/bot-stack-and-default-skills-http.test.ts",
+        "apps/web-console/lib/bot-goals.test.ts",
+        "packages/core/test/bot-commander-task-stack.test.js"
+      ]
+    },
+    {
       "id": "bot-completion-reliability",
       "title": "完成验证可追溯与任务收尾可靠性",
       "tests": [
@@ -2222,6 +2231,15 @@
       "title": "Bot 每日复盘配置与治理界面",
       "tests": [
         "e2e/bot-daydream.spec.ts"
+      ]
+    },
+    {
+      "id": "bot-default-skills",
+      "title": "Bot 默认加载技能与仅手动触发技能兼容",
+      "tests": [
+        "apps/daemon/test/bot-stack-and-default-skills-http.test.ts",
+        "apps/web-console/components/BotDetailSkillPreloadControl.test.ts",
+        "packages/core/test/bot-default-skills.test.js"
       ]
     },
     {

@@ -1911,6 +1911,14 @@ Bot 识别并善用本机编程助手处理深度编码任务
 - `apps/web-console/components/ExternalAiSettingsCard.test.ts`
 - `packages/core/test/bot-coding-agent-tools.test.js`
 
+### bot-commander-task-stack
+
+Bot 主从任务栈与短编号调控
+
+- `apps/daemon/test/bot-stack-and-default-skills-http.test.ts`
+- `apps/web-console/lib/bot-goals.test.ts`
+- `packages/core/test/bot-commander-task-stack.test.js`
+
 ### bot-completion-reliability
 
 完成验证可追溯与任务收尾可靠性
@@ -1961,6 +1969,14 @@ Bot 每日独立复盘
 Bot 每日复盘配置与治理界面
 
 - `e2e/bot-daydream.spec.ts`
+
+### bot-default-skills
+
+Bot 默认加载技能与仅手动触发技能兼容
+
+- `apps/daemon/test/bot-stack-and-default-skills-http.test.ts`
+- `apps/web-console/components/BotDetailSkillPreloadControl.test.ts`
+- `packages/core/test/bot-default-skills.test.js`
 
 ### bot-delete
 

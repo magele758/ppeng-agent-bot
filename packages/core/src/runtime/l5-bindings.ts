@@ -61,6 +61,8 @@ import { runCaseGovernance } from '../evolving/case-governance.js';
 import { scheduleBackgroundCaseReview } from '../evolving/index.js';
 import { buildSkillProposeReminder } from '../skill-proposals/reminder.js';
 import { readWorkingLogAppendix } from '../session/working-log.js';
+import { buildBotGoalStackAppendix } from '../bots/goals/stack-tool.js';
+import { buildBotDefaultSkillsAppendix } from '../skills/bot-preload.js';
 import { imageBufferToDataUrl, touchImageAccess } from '../image-assets.js';
 import type {
   ModelAdapter,
@@ -255,7 +257,28 @@ function systemPromptCtx<T extends { session: { id: string; summary?: string; to
     : ctx;
 }
 
-export function bindMemoryAppendixPrompt(rt: Pick<L5Bindable, 'promptBuilder' | 'stateDir'> & Partial<Pick<L5Bindable, 'store'>>): TurnKernelHost['promptBuilder'] {
+type AppendixBindable = Pick<L5Bindable, 'promptBuilder' | 'stateDir'> & Partial<Pick<L5Bindable, 'store' | 'emitTrace'>>;
+
+/** Per-turn Bot context that rides beside the user turn: task stack, then default-loaded skills. Never fails the turn. */
+async function botTurnAppendix(rt: AppendixBindable, session: SessionRecord): Promise<string> {
+  if (!rt.store || typeof session.metadata?.botId !== 'string') return '';
+  const parts: string[] = [];
+  try { parts.push(buildBotGoalStackAppendix(rt.store, session)); } catch { /* stack context is best effort */ }
+  try {
+    const preload = await buildBotDefaultSkillsAppendix({ store: rt.store, promptBuilder: rt.promptBuilder, emitTrace: rt.emitTrace?.bind(rt) }, session);
+    parts.push(preload.appendix);
+  } catch { /* a broken pin must not fail the turn */ }
+  return parts.filter(Boolean).join('\n\n');
+}
+
+/** A nonempty appendix suppresses the kernels' working-log fallback, so carry the log forward explicitly. */
+function withBotAppendix(rt: AppendixBindable, session: SessionRecord, base: string, extra: string): string {
+  if (!extra) return base;
+  const carried = base || (rt.store ? readWorkingLogAppendix(rt.stateDir, session.id, process.env, workingLogAppendixOptions(rt.store, session)) : '');
+  return [carried, extra].filter(Boolean).join('\n\n');
+}
+
+export function bindMemoryAppendixPrompt(rt: AppendixBindable): TurnKernelHost['promptBuilder'] {
   const prompt = rt.promptBuilder;
   const sharedContext = rt.store ? new BotFunctionalGroupService(rt.store) : undefined;
   return {
@@ -274,9 +297,10 @@ export function bindMemoryAppendixPrompt(rt: Pick<L5Bindable, 'promptBuilder' | 
       const appendix=memory + (sharedContext?.appendix(ctx.session, opts?.query) ?? '');
       // A nonempty boundary also prevents either kernel's working-log fallback
       // from reintroducing unproven summaries of a departed group's context.
-      return appendix || (rt.store && hasRevokedSharedContext(rt.store,ctx.session.id)
+      const base = appendix || (rt.store && hasRevokedSharedContext(rt.store,ctx.session.id)
         ? '[sharing-domain-changed] Previous group-derived context is unavailable. Use only currently authorized shared facts and unrevoked sources.'
         : '');
+      return withBotAppendix(rt, ctx.session, base, await botTurnAppendix(rt, ctx.session));
     }
   };
 }

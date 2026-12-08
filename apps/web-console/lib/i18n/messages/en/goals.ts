@@ -11,6 +11,9 @@ export const goals = {
   usage: 'Used {cost} / budget {budget} USD', priority: 'Priority', pause: 'Pause', resume: 'Resume', cancel: 'Cancel', verify: 'Accept completion',
   reject: 'Send back', rejectReason: 'Reason', rejectReasonPlaceholder: 'Optional: what is still missing', rejectSubmit: 'Confirm send-back', rejectDismiss: 'Back',
   draining: 'Actions are still finishing. Further work is no longer being dispatched.', target: 'Goal for the next message', automatic: 'Determine automatically',
-  setPriority: 'Update priority', status: { queued: 'Queued', running: 'Running', waiting: 'Waiting', blocked: 'Blocked', paused: 'Paused', pending_review: 'Result returned (not automatically verified)', completed: 'Completed', failed: 'Failed', cancelled: 'Cancelled' },
+  setPriority: 'Update priority',
+  alias: 'Alias {alias}', moveUp: 'Move up', moveDown: 'Move down', replaceText: 'Replace with', replaceSubmit: 'Replace and rerun',
+  replaceHint: 'Keeps the alias. The old execution stops and work continues from the new text. Other goals stay as they are.',
+  status: { queued: 'Queued', running: 'Running', waiting: 'Waiting', blocked: 'Blocked', paused: 'Paused', pending_review: 'Result returned (not automatically verified)', completed: 'Completed', failed: 'Failed', cancelled: 'Cancelled' },
   strategy: { browser: 'Browser operations', computer: 'Desktop operations', deep_research: 'Deep research', auto: 'Automatic', direct: 'Main Bot', subagent: 'Subagent', bot_delegate: 'Bot delegation', ptc: 'Programmatic orchestration (PTC)', team_dag: 'Team task graph', swarm: 'Swarm pipeline' }
 };

@@ -90,6 +90,7 @@ test('a steered direct goal stops rewriting when a continuation adds no tool evi
   assert.ok(first.systemMessage.endsWith(ANTI_REPEAT));
 
   observe(chat.store, chat.session.id, 'todo-1', 'TodoWrite', 'saved');
+  observe(chat.store, chat.session.id, 'stack-1', 'goal_stack', 'g1 is running', { action: 'list' });
   // Repeating the exact same failed lookup with a new call ID must also not count as new evidence
   observe(chat.store, chat.session.id, 'search-1-dup', 'web_search', 'permission denied: channel unavailable', { q: 'search-1' });
   chat.store.appendMessage(chat.session.id, 'assistant', [{ type: 'text', text: '目录渠道没有权限。已有短名单再写一遍：甲、乙、丙。' }]);
@@ -102,6 +103,18 @@ test('a steered direct goal stops rewriting when a continuation adds no tool evi
   assert.equal(decisions[0].continuations, 1);
   assert.equal(decisions[1].continuations, 1);
   assert.equal(chat.judgeCalls.length, 2);
+});
+
+test('stack controls cannot turn a companion lookup or unbound continue into goal work [AC:bot-goal-review-continuation-guard#AC-2] [AC:bot-goal-review-continuation-guard#AC-3]', async (t) => {
+  const chat = openChat(t);
+  const target = goalIn(chat, 'queued', '实现第一个新功能');
+  const old = goalIn(chat, 'blocked', '修复旧同步任务');
+  await chat.say('为什么天空是蓝色的？');
+  await chat.say('取消 g1，顺便帮我找一下 10 个印尼美妆品牌，另外继续');
+
+  assert.equal(chat.service.get(BOT, target.id).status, 'cancelled');
+  assert.equal(chat.service.get(BOT, old.id).status, 'blocked');
+  assert.equal(chat.service.list(BOT).length, 2);
 });
 
 test('new tool evidence still stops once continuations reach the saved cap [AC:bot-goal-review-continuation-guard#AC-1]', async (t) => {

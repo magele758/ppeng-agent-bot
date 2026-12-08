@@ -101,6 +101,15 @@ test('plan keeps a single in-flight turn and forks every extra piece [AC:bot-con
   assert.deepEqual(busy.forks.map((piece) => piece.id), ['b']);
 });
 
+test('an idle plan keeps the piece the foreground is bound to and forks the rest [AC:bot-concurrent-subagents#AC-2] [AC:bot-commander-task-stack#AC-4]', () => {
+  const pending = [{ id: 'a', text: 'one' }, { id: 'b', text: 'two' }, { id: 'c', text: 'three' }];
+  const plan = planConcurrentBotForks({ inFlight: false, pending, boundPieceId: 'b' });
+  assert.equal(plan.parentPieceId, 'b');
+  assert.deepEqual(plan.forks.map((piece) => piece.id), ['a', 'c']);
+  const unknown = planConcurrentBotForks({ inFlight: false, pending, boundPieceId: 'zzz' });
+  assert.equal(unknown.parentPieceId, 'a');
+});
+
 test('one in-flight bot turn does not fork a sub-agent [AC:bot-concurrent-subagents#AC-1]', async (t) => {
   const parentId = { current: '' };
   let release = () => {};
