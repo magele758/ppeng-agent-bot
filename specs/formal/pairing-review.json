@@ -541,7 +541,7 @@
     "packages/core/src/bots/goals/execution-evidence.ts": "05398f02e85bc3430de036d60f2d5fba4dc8936ae040003248e67cb7f51f1c76",
     "packages/core/src/bots/goals/types.ts": "97b7d3b77b6eb05317e053ff06c252fa1ba6e1ad2c937dd7a387e80ce88fcd00",
     "scripts/agent-eval/goal-chain-live.mjs": "cea87ee0ef29a7ebfdc7c35d219aa944416e04eeb5fc8331eb6a2bd357f51a9a",
-    "packages/core/src/bots/goals/intake.ts": "048cf7059445ca41f8cc6a8b79bf1b026aeb33ac7604f7cf3f5d9ca118fe4866",
+    "packages/core/src/bots/goals/intake.ts": "87c3309bd781f4b83ee1e6e6cb4b4f54d15b0dfff3be9248dcb1022a64a842af",
     "packages/core/src/bots/goals/settings.ts": "d356dd1c14289de9c8f79db89558e614025f37897735d841e26e0994429007a0",
     "packages/core/src/bots/goals/completion-evidence.ts": "17b34621e4713b89bf2b1285d6d7db832c2b83ca011cbc97ac516443ccd273b6",
     "packages/core/src/runtime.ts": "64ad440276b3aeb723748d15993fff30a0ae9f9be43d8ec2d12d54620311ff81",

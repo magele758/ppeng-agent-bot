@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { SqliteStateStore } from '../dist/storage.js';
 import { BotGoalService } from '../dist/bots/goals/service.js';
 import { tickBotGoals } from '../dist/bots/goals/scheduler.js';
-import { releaseSelfContainedBotWork } from '../dist/bots/goals/intake.js';
+import { classifyGoalIntents, releaseOpenInquiry, releaseSelfContainedBotWork } from '../dist/bots/goals/intake.js';
 
 const TAG = '[AC:bot-goal-review-continuation-guard#AC-3]';
 
@@ -84,7 +84,12 @@ async function answeredDirect(t, options = {}) {
   return { ...world, goalId: saved.id };
 }
 
-test('read-only search stays in chat while write, send, research, or acceptance stays a goal [AC:bot-goal-review-continuation-guard#AC-3]', () => {
+test('read-only search stays in chat while write, send, research, or acceptance stays a goal [AC:bot-goal-review-continuation-guard#AC-3]', async () => {
+  const canonicalKind = async (text) => {
+    const intents = (await classifyGoalIntents(text, [])).map(releaseOpenInquiry).map(releaseSelfContainedBotWork);
+    assert.equal(intents.length, 1, text);
+    return intents[0].kind;
+  };
   const chats = [
     '帮我搜索 10 个出海品牌并列出来',
     '帮我找一下 10 个印尼美妆品牌',
@@ -92,6 +97,10 @@ test('read-only search stays in chat while write, send, research, or acceptance 
     '推荐几个适合入门的美妆品牌',
     'search 10 beauty brands and list them',
     'Filter supplier records by country',
+    'Search for customer research reports and list them.',
+    'Search for browser extensions and list them.',
+    'Search for budgeting and saving tips.',
+    'Search for R&D teams and list them.',
     'Search for email templates',
     'Search for invoice and email templates',
     'Search for incident playbooks and alert templates for outages',
@@ -107,6 +116,7 @@ test('read-only search stays in chat while write, send, research, or acceptance 
   ];
   for (const text of chats) {
     assert.equal(releaseSelfContainedBotWork({ kind: 'new_goal', text }).kind, 'chat', text);
+    assert.equal(await canonicalKind(text), 'chat', `canonical: ${text}`);
   }
   const goals = [
     '帮我搜索 10 个出海品牌并保存到文件',
@@ -115,6 +125,8 @@ test('read-only search stays in chat while write, send, research, or acceptance 
     '调研印尼美妆市场',
     '搜索品牌，验收标准是列出 10 个可核验品牌',
     'Search for beauty brands; acceptance criteria: list 10 verified brands',
+    'Search supplier records. Acceptance criteria: include shipment status for every supplier.',
+    'Search supplier records; acceptance criteria: include shipment status for every supplier.',
     'Find suppliers with deliverable: a verified vendor shortlist',
     '帮我搜索并修复登录超时',
     '查找部署脚本然后部署到生产',
@@ -122,6 +134,7 @@ test('read-only search stays in chat while write, send, research, or acceptance 
     '帮我调研并列出竞品',
     'Research Indonesian beauty brands and list the top 10',
     'Deep research Indonesian beauty brands and summarize them',
+    'Deep research rollouts and summarize the release status.',
     'deep research these brands and list them',
     '搜索并发邮件给我结果',
     '查一下然后发给张三',
@@ -134,6 +147,11 @@ test('read-only search stays in chat while write, send, research, or acceptance 
     '搜索并分享给同事',
     '搜索并提醒我明天',
     'search recent papers and email me',
+    'Search supplier records & send the results to Alice.',
+    'Search supplier records, sending the results to Alice.',
+    'Look up shipment status and send the result to Alice.',
+    'List open incidents and post notes on Slack.',
+    'From the existing check output, return the deployed version and post notes on Slack.',
     'Find the latest invoices and could you email them to Alice',
     'Search for recent outages to email to Alice',
     'Search the logs before emailing Alice',
@@ -159,6 +177,7 @@ test('read-only search stays in chat while write, send, research, or acceptance 
   ];
   for (const text of goals) {
     assert.equal(releaseSelfContainedBotWork({ kind: 'new_goal', text }).kind, 'new_goal', text);
+    assert.equal(await canonicalKind(text), 'new_goal', `canonical: ${text}`);
   }
 });
 
