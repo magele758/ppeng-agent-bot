@@ -999,16 +999,23 @@ function stringifyServerDynamic(value: unknown): string {
   }
 }
 
-const SERVER_TZ_LESS_DATETIME = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/;
+const SERVER_ISO_DATETIME_RE =
+  /^(\d{4}-\d{2}-\d{2})(?:[Tt ](\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?)(?:([Zz])|([+-]\d{2}):?(\d{2})?)?)?$/;
+
+function canonicalizeServerIsoDate(raw: string): string | undefined {
+  const m = SERVER_ISO_DATETIME_RE.exec(raw.trim());
+  if (!m) return undefined;
+  const tz = m[3] || !m[4] ? 'Z' : `${m[4]}:${m[5] ?? '00'}`;
+  return `${m[1]}T${m[2] ?? '00:00:00'}${tz}`;
+}
 
 function formatServerDateArg(v: unknown): string {
   let d: Date | null = null;
   if (v instanceof Date) d = v;
   else if (typeof v === 'number') d = new Date(v);
   else if (typeof v === 'string') {
-    const trimmed = v.trim();
-    const normalized = SERVER_TZ_LESS_DATETIME.test(trimmed) ? `${trimmed.replace(' ', 'T')}Z` : trimmed;
-    d = new Date(normalized);
+    const canonical = canonicalizeServerIsoDate(v);
+    d = canonical ? new Date(canonical) : null;
   }
   if (!d || Number.isNaN(d.getTime())) return '';
   return d.toISOString();
@@ -1362,16 +1369,22 @@ function assertActionLifecycleTarget(
 function assertActionDeclaredOnSurface(
   name: string,
   foldedSurface: PersistedA2uiSurface | undefined,
-  candidateModel?: JsonModel
+  postActionModel: JsonModel,
+  hasCompleteBaseDiff: boolean
 ): void {
   const componentsMap = foldedSurface?.components ?? {};
+  if (hasCompleteBaseDiff) {
+    if (!surfaceDeclaresAction(componentsMap, postActionModel, name)) {
+      throw new A2uiActionValidationError('action is not declared on this surface');
+    }
+    return;
+  }
   const currentModel = foldedSurface?.dataModel ?? {};
   const declaredNow = surfaceDeclaresAction(componentsMap, currentModel, name);
   const declaredAfterEdit =
     !declaredNow &&
-    candidateModel !== undefined &&
-    candidateModel !== currentModel &&
-    surfaceDeclaresAction(componentsMap, candidateModel, name);
+    postActionModel !== currentModel &&
+    surfaceDeclaresAction(componentsMap, postActionModel, name);
   if (!declaredNow && !declaredAfterEdit) {
     throw new A2uiActionValidationError('action is not declared on this surface');
   }
@@ -1568,13 +1581,14 @@ export function validateAndBoundA2uiAction(input: {
     baseDataRev !== undefined &&
     (revIsStale || !isObject(body.formState));
   if (stored) {
-    const candidateDeclModel = buildDeclarationCandidateModel(
-      surface?.dataModel ?? stored.dataModel,
+    const postActionModel = buildDeclarationCandidateModel(
+      stored.dataModel,
       body,
       staleClientSnapshot,
       revIsStale
     );
-    assertActionDeclaredOnSurface(name, surface, candidateDeclModel);
+    const hasCompleteBaseDiff = baseDataRev !== undefined && body.truncated !== true;
+    assertActionDeclaredOnSurface(name, surface, postActionModel, hasCompleteBaseDiff);
   }
   const mergedForSnapshot =
     staleClientSnapshot && stored

@@ -2,7 +2,7 @@
 
 # 核心用例
 
-领域包和交互卡片没有单独的验收规格，所以不进核心用例。演进不是日常入口由运维页规格证明。
+领域包没有单独的验收规格，所以不进核心用例。演进不是日常入口由运维页规格证明。
 
 这些是人能走完的路径。每条只点名已经实现、并且已有测试的功能。只跑这些测试：
 
@@ -124,13 +124,13 @@ node scripts/prd/core-cases.mjs
 - `daydream-idle-history` 每日复盘空闲时不反复读取历史
 - `agent-skill-management` Agent 在对话中管理自身技能
 
-## 运维页能看服务和自愈，没有演进入口；工具默认按层提供，不是一次全给
+## 运维页能看服务和自愈，没有演进入口；工具默认按层提供；可选交互卡片支持草稿恢复、活跃快照投影及原生表格与图表
 
 `ops-without-evolution`
 
-入口 `#/settings/ops/health` · 常用叫法 运维、服务健康、自愈、Magpie、模型缓存命中率、health
+入口 `#/settings/ops/health` · 常用叫法 运维、服务健康、自愈、Magpie、模型缓存命中率、health、交互卡片、A2UI、表单草稿、卡片快照、图表、表格
 
-实现入口 [apps/web-console/components/sections/ops/OpsSection.tsx](../../apps/web-console/components/sections/ops/OpsSection.tsx)、[apps/web-console/components/sections/ops/MagpieCacheHealth.tsx](../../apps/web-console/components/sections/ops/MagpieCacheHealth.tsx)、[apps/web-console/lib/nav.ts](../../apps/web-console/lib/nav.ts)
+实现入口 [apps/web-console/components/sections/ops/OpsSection.tsx](../../apps/web-console/components/sections/ops/OpsSection.tsx)、[apps/web-console/components/sections/ops/MagpieCacheHealth.tsx](../../apps/web-console/components/sections/ops/MagpieCacheHealth.tsx)、[apps/web-console/lib/nav.ts](../../apps/web-console/lib/nav.ts)、[packages/core/src/a2ui/surface-state.ts](../../packages/core/src/a2ui/surface-state.ts)、[apps/web-console/components/a2ui/A2uiSurface.tsx](../../apps/web-console/components/a2ui/A2uiSurface.tsx)、[apps/web-console/components/a2ui/components/table-card.tsx](../../apps/web-console/components/a2ui/components/table-card.tsx)、[apps/web-console/components/a2ui/components/chart-card.tsx](../../apps/web-console/components/a2ui/components/chart-card.tsx)
 
 回归 `node scripts/prd/core-cases.mjs --case ops-without-evolution`
 
@@ -139,6 +139,7 @@ node scripts/prd/core-cases.mjs
 - `ops-console` 运维页：系统健康总览与轨迹浏览
 - `magpie-cache-monitor` 监控本机 Lab 的实际模型缓存命中率
 - `tool-exposure-tiers` 工具三层分类与独立的渐进和全量提供方式
+- `a2ui-drafts-snapshots-charts` A2UI 表单草稿防丢、活跃卡片快照投影与轻量原生图表表格
 
 ## 流式回复期间切换 Bot，聊天记录和发送目标跟随当前会话
 

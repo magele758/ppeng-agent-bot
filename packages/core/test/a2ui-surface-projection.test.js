@@ -1322,4 +1322,30 @@ test('WAL recovery across hide+replace tool-pruning before compaction, stale sen
     body: { surfaceId: 'tpl-date', name: 'at.2026-12-08T00:00:00.000Z', context: {} }
   });
   assert.equal(acceptedDateAct.payload.name, 'at.2026-12-08T00:00:00.000Z');
+
+  // Lowercase 't' timestamp parses identically in UTC without host-TZ fallback
+  const lowerTDateMeta = applyA2uiEnvelopesToSessionMetadata(dateActMeta, [
+    { version: 'v0.9', updateDataModel: { surfaceId: 'tpl-date', value: { ts: '2026-12-08t00:00:00' } } }
+  ]);
+  const acceptedLowerTDate = validateAndBoundA2uiAction({
+    session: { id: sessionId, metadata: lowerTDateMeta },
+    messages: [],
+    body: { surfaceId: 'tpl-date', name: 'at.2026-12-08T00:00:00.000Z', context: {} }
+  });
+  assert.equal(acceptedLowerTDate.payload.name, 'at.2026-12-08T00:00:00.000Z');
+
+  // Reverting a saved server draft field ('compact' -> original 'open') and immediately clicking (omitted empty formState diff) succeeds
+  const withCompactDraft = recordSessionA2uiDraft(callActionMeta, {
+    surfaceId: 'tpl-call',
+    dataRevision: 1,
+    dataModel: { verb: 'compact' }
+  });
+  const revertedClick = validateAndBoundA2uiAction({
+    session: { id: sessionId, metadata: withCompactDraft },
+    messages: [],
+    body: { surfaceId: 'tpl-call', name: 'row.open', baseDataRevision: 1, context: { rowIndex: 0 } }
+  });
+  assert.equal(revertedClick.payload.name, 'row.open');
+  assert.equal(revertedClick.nextMetadata.a2uiDrafts?.['tpl-call'], undefined);
+  assert.equal(revertedClick.nextMetadata.a2uiSurfaces['tpl-call'].dataModel.verb, 'open');
 });

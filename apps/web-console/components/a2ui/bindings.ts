@@ -93,18 +93,29 @@ function callArg(ref: { args?: Record<string, unknown> }, key: string): unknown 
   return ref.args ? ownProp(ref.args, key) : undefined;
 }
 
-const TZ_LESS_DATETIME = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/;
+const ISO_DATETIME_RE =
+  /^(\d{4}-\d{2}-\d{2})(?:[Tt ](\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?)(?:([Zz])|([+-]\d{2}):?(\d{2})?)?)?$/;
 
-function normalizeDateInput(v: string | number): string | number {
-  if (typeof v !== 'string') return v;
-  const trimmed = v.trim();
-  return TZ_LESS_DATETIME.test(trimmed) ? `${trimmed.replace(' ', 'T')}Z` : trimmed;
+function formatIsoTz(z: string | undefined, hh: string | undefined, mm: string | undefined): string {
+  if (z || !hh) return 'Z';
+  return `${hh}:${mm ?? '00'}`;
+}
+
+function canonicalizeIsoDate(raw: string): string | undefined {
+  const m = ISO_DATETIME_RE.exec(raw.trim());
+  if (!m) return undefined;
+  return `${m[1]}T${m[2] ?? '00:00:00'}${formatIsoTz(m[3], m[4], m[5])}`;
+}
+
+function dateFromString(raw: string): Date | null {
+  const canonical = canonicalizeIsoDate(raw);
+  return canonical ? new Date(canonical) : null;
 }
 
 function toDateOrNull(v: unknown): Date | null {
   if (v instanceof Date) return v;
-  if (typeof v === 'string' || typeof v === 'number') return new Date(normalizeDateInput(v));
-  return null;
+  if (typeof v === 'number') return new Date(v);
+  return typeof v === 'string' ? dateFromString(v) : null;
 }
 
 function formatDateArg(v: unknown): string {

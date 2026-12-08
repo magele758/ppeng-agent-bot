@@ -2746,6 +2746,14 @@ test('TodoEditable 与 ApprovalRequest 传递可读按钮 label，Table/Chart �
       evalDynamic({ call: 'formatDate', args: { value: '2026-12-08T00:00:00' } }, {}),
       '2026-12-08T00:00:00.000Z'
     );
+    assert.equal(
+      evalDynamic({ call: 'formatDate', args: { value: '2026-12-08t00:00:00' } }, {}),
+      '2026-12-08T00:00:00.000Z'
+    );
+    assert.equal(
+      evalDynamic({ call: 'formatDate', args: { value: 'Dec 8, 2026' } }, {}),
+      ''
+    );
 
     const protoRow = JSON.parse('{"__proto__":"proto-cell-val"}') as Record<string, unknown>;
     opened.length = 0;
