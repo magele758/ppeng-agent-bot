@@ -25,6 +25,7 @@ function releaseOwnedDir(dir,remove){
   return true;
  };
  const onExit=()=>{if(disarm())remove();};
+ process.once('exit',onExit);
  const timer=setTimeout(()=>{if(disarm())remove();},0);
  timer.unref();
  releasedDirs.set(dir,{cancel(){disarm();}});

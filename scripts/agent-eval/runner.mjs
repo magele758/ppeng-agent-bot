@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { envForEphemeralDaemon, daemonAuthHeaders } from '../spawn-utils.mjs';
+import { attachIsolatedTmp } from '../ci/test-tmpdir.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(__dirname, '..', '..');
@@ -56,19 +57,25 @@ if (!externalBaseUrl && !existsSync(daemonEntry)) {
   process.exit(2);
 }
 
-function spawnDaemon({ port, stateDir, extraEnv = {} }) {
+function spawnDaemon({ port, stateDir, baseEnv, tmpDir, extraEnv = {} }) {
+  const env = {
+    ...(baseEnv ?? envForEphemeralDaemon()),
+    RAW_AGENT_DAEMON_HOST: '127.0.0.1',
+    RAW_AGENT_DAEMON_PORT: String(port),
+    RAW_AGENT_STATE_DIR: stateDir,
+    RAW_AGENT_E2E_ISOLATE: '1',
+    RAW_AGENT_SELF_HEAL_AUTO_START: '0',
+    RAW_AGENT_MODEL_PROVIDER: 'heuristic',
+    ...extraEnv
+  };
+  if (tmpDir) {
+    env.TMPDIR = tmpDir;
+    env.TMP = tmpDir;
+    env.TEMP = tmpDir;
+  }
   const child = spawn(process.execPath, ['apps/daemon/dist/server.js'], {
     cwd: repoRoot,
-    env: {
-      ...envForEphemeralDaemon(),
-      RAW_AGENT_DAEMON_HOST: '127.0.0.1',
-      RAW_AGENT_DAEMON_PORT: String(port),
-      RAW_AGENT_STATE_DIR: stateDir,
-      RAW_AGENT_E2E_ISOLATE: '1',
-      RAW_AGENT_SELF_HEAL_AUTO_START: '0',
-      RAW_AGENT_MODEL_PROVIDER: 'heuristic',
-      ...extraEnv
-    },
+    env,
     stdio: ['ignore', 'pipe', 'pipe']
   });
   let stderr = '';
@@ -94,10 +101,27 @@ async function waitForHealth(baseUrl, timeoutMs = 20_000) {
   throw new Error(`Health check timeout after ${timeoutMs}ms: ${lastErr?.message ?? 'unknown'}`);
 }
 
-async function killDaemon(child) {
-  child.kill('SIGTERM');
-  await new Promise(resolve => {
-    const t = setTimeout(() => { child.kill('SIGKILL'); resolve(); }, 5000);
+function daemonExited(child) {
+  return !child?.pid || child.exitCode !== null || child.signalCode !== null;
+}
+
+function killDaemonSync(child) {
+  if (daemonExited(child)) return;
+  try { child.kill('SIGTERM'); } catch { /* already exited */ }
+  try { child.kill('SIGKILL'); } catch { /* already exited */ }
+}
+
+async function killDaemon(child, timeoutMs = 5000) {
+  if (daemonExited(child)) return;
+  try { child.kill('SIGTERM'); } catch { return; }
+  const exited = await new Promise((resolve) => {
+    const t = setTimeout(() => resolve(false), timeoutMs);
+    child.once('exit', () => { clearTimeout(t); resolve(true); });
+  });
+  if (exited || daemonExited(child)) return;
+  try { child.kill('SIGKILL'); } catch { return; }
+  await new Promise((resolve) => {
+    const t = setTimeout(resolve, 1000);
     child.once('exit', () => { clearTimeout(t); resolve(); });
   });
 }
@@ -448,6 +472,103 @@ function writeResults(results) {
   console.log(`\n[eval] results written to ${outFile}`);
 }
 
+function assertRemoteSafeCases(cases) {
+  // Remote candidates may contain real state. Only explicitly read-only suites run there.
+  if (externalBaseUrl && cases.some(kase => {
+    const steps = kase.checks.type === 'sequence' ? kase.checks.steps : [kase.checks];
+    return kase.remoteSafe !== true || !steps?.length || steps.some(step =>
+      step.action || step.createSession || !['GET', 'HEAD'].includes(step.method ?? 'GET') ||
+      !step.path?.startsWith('/api/') || step.path.includes('..'));
+  })) throw new Error('remote eval requires remoteSafe read-only cases; use --suite candidate');
+}
+
+function createEvalTarget(extraEnv) {
+  if (externalBaseUrl) {
+    console.log(`[eval] probing candidate ${externalBaseUrl}`);
+    return {
+      baseUrl: externalBaseUrl,
+      getStderr: () => '',
+      isSignaled: () => false,
+      cleanup: async () => {}
+    };
+  }
+
+  let child = null;
+  let isolatedCleanup = () => {};
+  const trackedTemps = [];
+  let tempsRemoved = false;
+  let signaled = false;
+
+  function removeTrackedTemps() {
+    if (tempsRemoved) return;
+    tempsRemoved = true;
+    for (const dir of trackedTemps.splice(0, trackedTemps.length)) {
+      try { rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort */ }
+    }
+    const finish = isolatedCleanup;
+    isolatedCleanup = () => {};
+    try { finish(); } catch { /* best-effort */ }
+  }
+
+  const onExit = () => {
+    killDaemonSync(child);
+    removeTrackedTemps();
+  };
+
+  const handleSignal = (code) => {
+    if (signaled) return;
+    signaled = true;
+    void killDaemon(child, 2000).finally(() => {
+      removeTrackedTemps();
+      process.exit(code);
+    });
+  };
+  const onSigint = () => handleSignal(130);
+  const onSigterm = () => handleSignal(143);
+  const onSighup = () => handleSignal(129);
+
+  // Registered before attachIsolatedTmp so the daemon is killed before its temp root disappears.
+  process.once('exit', onExit);
+  process.on('SIGINT', onSigint);
+  process.on('SIGTERM', onSigterm);
+  process.on('SIGHUP', onSighup);
+
+  const port = 18_000 + Math.floor(Math.random() * 2000);
+  const isolated = attachIsolatedTmp(envForEphemeralDaemon(), { registerSignals: false });
+  isolatedCleanup = typeof isolated.cleanup === 'function' ? isolated.cleanup : () => {};
+  const scratchRoot = isolated.dir || tmpdir();
+  if (isolated.dir) trackedTemps.push(isolated.dir);
+  const stateDir = mkdtempSync(join(scratchRoot, 'ppeng-eval-'));
+  trackedTemps.push(stateDir);
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  console.log(`[eval] spawning daemon on port ${port} ...`);
+  const spawned = spawnDaemon({
+    port,
+    stateDir,
+    baseEnv: isolated.env,
+    tmpDir: isolated.dir || stateDir,
+    extraEnv
+  });
+  child = spawned.child;
+
+  return {
+    baseUrl,
+    getStderr: spawned.getStderr,
+    isSignaled: () => signaled,
+    async cleanup() {
+      if (child) await killDaemon(child);
+      removeTrackedTemps();
+      if (!signaled) {
+        process.off('SIGINT', onSigint);
+        process.off('SIGTERM', onSigterm);
+        process.off('SIGHUP', onSighup);
+        process.off('exit', onExit);
+      }
+    }
+  };
+}
+
 // ── main ─────────────────────────────────────────────────────────────────────
 async function main() {
   const cases = loadCases(mode, filterCase, grepFilter, suite);
@@ -456,13 +577,7 @@ async function main() {
     process.exit(1);
   }
 
-  // Remote candidates may contain real state. Only explicitly read-only suites run there.
-  if (externalBaseUrl && cases.some(kase => {
-    const steps = kase.checks.type === 'sequence' ? kase.checks.steps : [kase.checks];
-    return kase.remoteSafe !== true || !steps?.length || steps.some(step =>
-      step.action || step.createSession || !['GET', 'HEAD'].includes(step.method ?? 'GET') ||
-      !step.path?.startsWith('/api/') || step.path.includes('..'));
-  })) throw new Error('remote eval requires remoteSafe read-only cases; use --suite candidate');
+  assertRemoteSafeCases(cases);
 
   const needDiscovery = cases.some(caseNeedsDiscovery);
   const extraEnv = needDiscovery ? discoveryDaemonEnv() : {};
@@ -472,14 +587,8 @@ async function main() {
     console.log(`[eval] discovery env: RAW_AGENT_DISCOVERY=1 TAILSCALE_STATUS_JSON=${TAILSCALE_FIXTURE}`);
   }
 
-  const port = 18_000 + Math.floor(Math.random() * 2000);
-  const stateDir = externalBaseUrl ? null : mkdtempSync(join(tmpdir(), 'ppeng-eval-'));
-  const baseUrl = externalBaseUrl ?? `http://127.0.0.1:${port}`;
-
-  console.log(externalBaseUrl ? `[eval] probing candidate ${baseUrl}` : `[eval] spawning daemon on port ${port} ...`);
-  const { child, getStderr } = externalBaseUrl
-    ? { child: null, getStderr: () => '' }
-    : spawnDaemon({ port, stateDir, extraEnv });
+  const target = createEvalTarget(extraEnv);
+  const { baseUrl, getStderr } = target;
 
   const results = [];
   let daemonOk = false;
@@ -490,8 +599,10 @@ async function main() {
     console.log(`[eval] daemon ready at ${baseUrl}\n`);
 
     for (const kase of cases) {
+      if (target.isSignaled()) break;
       process.stdout.write(`  running ${kase.id} ... `);
       const r = await runCase(kase, baseUrl);
+      if (target.isSignaled()) break;
       const result = {
         case_id: kase.id,
         evaluation_kind: 'contract',
@@ -508,27 +619,30 @@ async function main() {
       process.stdout.write(`${statusLabel(r.status)} (${r.duration_ms}ms)\n`);
     }
   } catch (e) {
-    console.error(`\n[eval] fatal: ${e.message}`);
-    if (getStderr().trim()) {
-      console.error('[eval] daemon stderr:\n', getStderr().slice(-2000));
-    }
-    for (const kase of cases) {
-      if (!results.find(r => r.case_id === kase.id)) {
-        results.push({
-          case_id: kase.id,
-          capability: kase.capability,
-          mode: kase.mode,
-          status: 'skip',
-          duration_ms: 0,
-          failure_type: 'daemon_error',
-          details: e.message
-        });
+    if (!target.isSignaled()) {
+      console.error(`\n[eval] fatal: ${e.message}`);
+      if (getStderr().trim()) {
+        console.error('[eval] daemon stderr:\n', getStderr().slice(-2000));
+      }
+      for (const kase of cases) {
+        if (!results.find(r => r.case_id === kase.id)) {
+          results.push({
+            case_id: kase.id,
+            capability: kase.capability,
+            mode: kase.mode,
+            status: 'skip',
+            duration_ms: 0,
+            failure_type: 'daemon_error',
+            details: e.message
+          });
+        }
       }
     }
   } finally {
-    if (child) await killDaemon(child);
-    if (stateDir) rmSync(stateDir, { recursive: true, force: true });
+    if (!target.isSignaled()) await target.cleanup();
   }
+
+  if (target.isSignaled()) return;
 
   printTable(results);
   writeResults(results);

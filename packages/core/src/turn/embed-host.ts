@@ -3,7 +3,7 @@
  * No RawAgentRuntime, no daemon listen, no AUTH_TOKEN, no evolving/goal wiring.
  */
 
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ExtensionRegistry } from '../extensions/extension-registry.js';
@@ -49,8 +49,57 @@ export const DEFAULT_EMBED_AGENT: AgentSpec = {
 
 type SurfaceWithExtras = SessionSurfaceStore & Partial<TurnKernelStore>;
 
+export type EmbedTurnHost = TurnKernelHost & {
+  /** Remove any default temporary directories created when repoRoot/stateDir were omitted. */
+  dispose(): void;
+};
+
 function defaultTempDir(prefix: string): string {
   return mkdtempSync(join(tmpdir(), prefix));
+}
+
+function removeDirsBestEffort(dirs: string[]): void {
+  for (const dir of dirs) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      /* best-effort cleanup */
+    }
+  }
+}
+
+function createOwnedTempDir(owned: string[], prefix: string): string {
+  const dir = defaultTempDir(prefix);
+  owned.push(dir);
+  return dir;
+}
+
+function resolveEmbedTempDirs(input: {
+  repoRoot?: string;
+  stateDir?: string;
+}): { repoRoot: string; stateDir: string; dispose: () => void } {
+  const owned: string[] = [];
+  let repoRoot: string;
+  let stateDir: string;
+  try {
+    repoRoot = input.repoRoot ?? createOwnedTempDir(owned, 'ppeng-l3-repo-');
+    stateDir = input.stateDir ?? createOwnedTempDir(owned, 'ppeng-l3-state-');
+  } catch (err) {
+    removeDirsBestEffort(owned);
+    throw err;
+  }
+
+  let disposed = false;
+  const dispose = (): void => {
+    if (disposed) return;
+    disposed = true;
+    process.off('exit', dispose);
+    removeDirsBestEffort(owned);
+  };
+  if (owned.length > 0) {
+    process.once('exit', dispose);
+  }
+  return { repoRoot, stateDir, dispose };
 }
 
 export function createEmbedTurnPrompt(options?: { systemPrompt?: string }): TurnKernelPrompt {
@@ -218,140 +267,146 @@ function createEmbedApprovalBag(): {
 
 export function createEmbedTurnHost(
   input: Omit<RunTurnKernelInput, 'sessionId' | 'latch'>
-): TurnKernelHost {
-  const store = adaptTurnKernelStore(input.store, {
-    agent: input.agent,
-    agents: input.agents
-  });
-  const tools: ToolContract<any>[] = input.tools ?? [];
-  const promptBuilder = createEmbedTurnPrompt({ systemPrompt: input.systemPrompt });
-  const repoRoot = input.repoRoot ?? defaultTempDir('ppeng-l3-repo-');
-  const stateDir = input.stateDir ?? defaultTempDir('ppeng-l3-state-');
-  const turnShapeBySession = new Map<string, { systemPromptChars: number; toolCount: number }>();
-  const bag = createEmbedApprovalBag();
-  const originalListApprovals = store.listApprovals.bind(store);
-  const useBagApprovals = typeof (input.store as SurfaceWithExtras).listApprovals !== 'function';
-  if (useBagApprovals) {
-    store.listApprovals = bag.listApprovals;
-  }
-
-  const toolLoopStore: ToolLoopStore = {
-    appendMessage: (sessionId, role, parts) => store.appendMessage(sessionId, role, parts),
-    listApprovals: useBagApprovals ? bag.listApprovals : originalListApprovals,
-    createApproval: bag.createApproval,
-    deleteApproval: bag.deleteApproval,
-    getTask: (id) => store.getTask(id),
-    updateTask: () => undefined
-  };
-
-  const toolLoopDeps: ToolLoopDeps = {
-    tools,
-    store: toolLoopStore,
-    envApprovalPolicy: undefined,
-    maxParallelToolCalls: DEFAULT_PARALLEL_TOOL_CALLS,
-    modelAdapter: input.model,
-    stateDir,
-    emitTrace: () => undefined
-  };
-
-  const viewHost: PrepareViewHost = {
-    store,
-    emitTrace: () => undefined,
-    turnShapeBySession,
-    promptBuilder
-  };
-
-  return {
-    store,
-    repoRoot,
-    stateDir,
-    tools,
-    modelAdapter: input.model,
-    promptBuilder,
-    mcpManager: { ensureLoaded: async () => undefined },
-    extensionRegistry: new ExtensionRegistry(),
-    maxTurnsPerRun: input.maxTurns ?? 32,
-    turnShapeBySession,
-    cumulativeInputTokensBySession: new Map(),
-    sessionAbortControllers: new Map(),
-    emitTrace() {
-      /* embed: no daemon trace sink */
-    },
-    mergeSessionMetadata(sessionId, patch) {
-      const current = store.getSession(sessionId);
-      if (!current) {
-        throw new Error(`Session ${sessionId} not found`);
-      }
-      return store.updateSession(sessionId, {
-        metadata: { ...current.metadata, ...patch }
-      });
-    },
-    async ensureWorkspaceRoot() {
-      return undefined;
-    },
-    async ingestMailbox() {
-      /* embed: no mailbox */
-    },
-    async autoClaimTask() {
-      /* embed: no task scheduler */
-    },
-    async mergedFilePolicy() {
-      return undefined;
-    },
-    async autoCompact() {
-      return {};
-    },
-    prepareMessagesForModel(session, messages) {
-      return prepareMessagesForModel(viewHost, session, messages);
-    },
-    applyOptionalFoldBudget(session, folded) {
-      return applyOptionalFoldBudget(viewHost, session, folded);
-    },
-    async resolveImageDataUrl() {
-      return undefined;
-    },
-    runTurnWithRetries(turnInput, onStream) {
-      return runTurnWithRetries(input.model, turnInput, onStream);
-    },
-    filterValidToolCalls(toolCalls: ToolCallPart[], allowExternalAiTools, sessionId, turnTools) {
-      return filterValidToolCalls(toolLoopDeps, toolCalls, allowExternalAiTools, sessionId, turnTools);
-    },
-    checkToolApprovals(validToolCalls, context, filePolicy, session, turnTools, closure) {
-      return checkToolApprovals(toolLoopDeps, validToolCalls, context, filePolicy, session, turnTools, closure);
-    },
-    executeToolCalls(validToolCalls, context, allowExternalAiTools, sessionId, turnTools) {
-      return executeToolCalls(
-        toolLoopDeps,
-        validToolCalls,
-        context,
-        allowExternalAiTools,
-        sessionId,
-        turnTools
-      );
-    },
-    processToolResults(results, validToolCalls, session, task, sessionId, onModelStreamChunk) {
-      processToolResults(
-        toolLoopDeps,
-        results,
-        validToolCalls,
-        session,
-        task,
-        sessionId,
-        onModelStreamChunk
-      );
-    },
-    async handleTurnCompletion(session) {
-      const nextStatus = session.mode === 'task' ? 'completed' : 'idle';
-      return store.updateSession(session.id, { status: nextStatus });
-    },
-    async injectEvolvingCoachBeforeRecovery() {
-      /* embed: do not bind evolving */
-    },
-    runCaseGovernance() {
-      /* embed: do not bind case governance */
-    },
-    scheduleBackgroundCaseReview() {
-      /* embed: no background review */
+): EmbedTurnHost {
+  const dirs = resolveEmbedTempDirs(input);
+  try {
+    const store = adaptTurnKernelStore(input.store, {
+      agent: input.agent,
+      agents: input.agents
+    });
+    const tools: ToolContract<any>[] = input.tools ?? [];
+    const promptBuilder = createEmbedTurnPrompt({ systemPrompt: input.systemPrompt });
+    const { repoRoot, stateDir, dispose } = dirs;
+    const turnShapeBySession = new Map<string, { systemPromptChars: number; toolCount: number }>();
+    const bag = createEmbedApprovalBag();
+    const originalListApprovals = store.listApprovals.bind(store);
+    const useBagApprovals = typeof (input.store as SurfaceWithExtras).listApprovals !== 'function';
+    if (useBagApprovals) {
+      store.listApprovals = bag.listApprovals;
     }
-  };
+
+    const toolLoopStore: ToolLoopStore = {
+      appendMessage: (sessionId, role, parts) => store.appendMessage(sessionId, role, parts),
+      listApprovals: useBagApprovals ? bag.listApprovals : originalListApprovals,
+      createApproval: bag.createApproval,
+      deleteApproval: bag.deleteApproval,
+      getTask: (id) => store.getTask(id),
+      updateTask: () => undefined
+    };
+
+    const toolLoopDeps: ToolLoopDeps = {
+      tools,
+      store: toolLoopStore,
+      envApprovalPolicy: undefined,
+      maxParallelToolCalls: DEFAULT_PARALLEL_TOOL_CALLS,
+      modelAdapter: input.model,
+      stateDir,
+      emitTrace: () => undefined
+    };
+
+    const viewHost: PrepareViewHost = {
+      store,
+      emitTrace: () => undefined,
+      turnShapeBySession,
+      promptBuilder
+    };
+
+    return {
+      store,
+      repoRoot,
+      stateDir,
+      tools,
+      modelAdapter: input.model,
+      promptBuilder,
+      mcpManager: { ensureLoaded: async () => undefined },
+      extensionRegistry: new ExtensionRegistry(),
+      maxTurnsPerRun: input.maxTurns ?? 32,
+      turnShapeBySession,
+      cumulativeInputTokensBySession: new Map(),
+      sessionAbortControllers: new Map(),
+      dispose,
+      emitTrace() {
+        /* embed: no daemon trace sink */
+      },
+      mergeSessionMetadata(sessionId, patch) {
+        const current = store.getSession(sessionId);
+        if (!current) {
+          throw new Error(`Session ${sessionId} not found`);
+        }
+        return store.updateSession(sessionId, {
+          metadata: { ...current.metadata, ...patch }
+        });
+      },
+      async ensureWorkspaceRoot() {
+        return undefined;
+      },
+      async ingestMailbox() {
+        /* embed: no mailbox */
+      },
+      async autoClaimTask() {
+        /* embed: no task scheduler */
+      },
+      async mergedFilePolicy() {
+        return undefined;
+      },
+      async autoCompact() {
+        return {};
+      },
+      prepareMessagesForModel(session, messages) {
+        return prepareMessagesForModel(viewHost, session, messages);
+      },
+      applyOptionalFoldBudget(session, folded) {
+        return applyOptionalFoldBudget(viewHost, session, folded);
+      },
+      async resolveImageDataUrl() {
+        return undefined;
+      },
+      runTurnWithRetries(turnInput, onStream) {
+        return runTurnWithRetries(input.model, turnInput, onStream);
+      },
+      filterValidToolCalls(toolCalls: ToolCallPart[], allowExternalAiTools, sessionId, turnTools) {
+        return filterValidToolCalls(toolLoopDeps, toolCalls, allowExternalAiTools, sessionId, turnTools);
+      },
+      checkToolApprovals(validToolCalls, context, filePolicy, session, turnTools, closure) {
+        return checkToolApprovals(toolLoopDeps, validToolCalls, context, filePolicy, session, turnTools, closure);
+      },
+      executeToolCalls(validToolCalls, context, allowExternalAiTools, sessionId, turnTools) {
+        return executeToolCalls(
+          toolLoopDeps,
+          validToolCalls,
+          context,
+          allowExternalAiTools,
+          sessionId,
+          turnTools
+        );
+      },
+      processToolResults(results, validToolCalls, session, task, sessionId, onModelStreamChunk) {
+        processToolResults(
+          toolLoopDeps,
+          results,
+          validToolCalls,
+          session,
+          task,
+          sessionId,
+          onModelStreamChunk
+        );
+      },
+      async handleTurnCompletion(session) {
+        const nextStatus = session.mode === 'task' ? 'completed' : 'idle';
+        return store.updateSession(session.id, { status: nextStatus });
+      },
+      async injectEvolvingCoachBeforeRecovery() {
+        /* embed: do not bind evolving */
+      },
+      runCaseGovernance() {
+        /* embed: do not bind case governance */
+      },
+      scheduleBackgroundCaseReview() {
+        /* embed: no background review */
+      }
+    };
+  } catch (err) {
+    dirs.dispose();
+    throw err;
+  }
 }

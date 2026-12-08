@@ -60,9 +60,16 @@ export function sweepStaleTestTmpDirs(opts = {}) {
 
 function bindCleanup(dir, registerSignals) {
   let done = false;
+  let onSigint;
+  let onSigterm;
+  let onSighup;
   const cleanup = () => {
     if (done) return;
     done = true;
+    process.off('exit', cleanup);
+    if (onSigint) process.off('SIGINT', onSigint);
+    if (onSigterm) process.off('SIGTERM', onSigterm);
+    if (onSighup) process.off('SIGHUP', onSighup);
     try {
       rmSync(dir, { recursive: true, force: true });
     } catch {
@@ -75,9 +82,12 @@ function bindCleanup(dir, registerSignals) {
       cleanup();
       process.exit(code);
     };
-    process.once('SIGINT', () => stop(130));
-    process.once('SIGTERM', () => stop(143));
-    process.once('SIGHUP', () => stop(129));
+    onSigint = () => stop(130);
+    onSigterm = () => stop(143);
+    onSighup = () => stop(129);
+    process.once('SIGINT', onSigint);
+    process.once('SIGTERM', onSigterm);
+    process.once('SIGHUP', onSighup);
   }
   return cleanup;
 }
