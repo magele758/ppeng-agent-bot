@@ -490,7 +490,7 @@
     "packages/agent-loop/src/assembly/max-host.ts": "8c6e91a60b4864e085fa4d14d72cb58176feff5bd04100aced4cbfabbae27c56",
     "packages/core/src/session/writer-claim.ts": "48dbe681713d9049fc19510b61bbd99774170c7da79e496dc994ee80ac11efff",
     "packages/agent-loop/src/session/writer-claim.ts": "349510a83419f13914d10d023d64f334abeb6484b4928746262e2fcc61e34876",
-    "packages/core/src/turn/prepare-view.ts": "e9770e6925ca4a799aa6b5f1043adffdfa56461c6ef0135430644da55324143a",
+    "packages/core/src/turn/prepare-view.ts": "1292d9b45ecd8cff1a1c8d319ff87947ea9c1923f7a06264bf5d31d270dac11d",
     "scripts/formal/restart-model.mjs": "c7483dbecc5d2824676c859b48c20c17b1b6c049b4c931ceb32d5b1200a873b4",
     "scripts/formal/restart-child.mjs": "afaf472328973d6195705cda7d8fd90b58ca676488dba56b7f99dda94402db9d",
     "scripts/formal/restart-runtime.mjs": "3d8ab431f87599ad170d1d8602916dcc680e6b26c6a97f93d60e33b24cc938a3",

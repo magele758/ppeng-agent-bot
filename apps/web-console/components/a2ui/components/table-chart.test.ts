@@ -2363,4 +2363,71 @@ test('TodoEditable 与 ApprovalRequest 传递可读按钮 label，Table/Chart �
     })
   );
   assert.match(rootArrChartHtml, /<svg/);
+
+  // 4. Client fold /- append, numeric-key root-array patches {"1":9}, root $a2uiArray bubble formatting, and sendDataModel full snapshot
+  const appendedFold = foldMod.foldA2uiMessages([
+    { version: 'v0.9', createSurface: { surfaceId: 'spark', catalogId: 'basic' } },
+    { version: 'v0.9', updateDataModel: { surfaceId: 'spark', value: [1, 2, 3] } },
+    { version: 'v0.9', updateDataModel: { surfaceId: 'spark', path: '/-', value: 4 } }
+  ]);
+  assert.deepEqual(appendedFold.get('spark')?.dataModel, [1, 2, 3, 4]);
+
+  assert.deepEqual(
+    draftMod.resolveSurfaceDataModel([1, 2, 3], 1, { dataRevision: 1, dataModel: { '1': 9 } }),
+    [1, 9, 3]
+  );
+  assert.deepEqual(actionDisplayMod.overlayA2uiRecords([1, 2, 3], { '1': 9 }), [1, 9, 3]);
+
+  const rootEditPatch = draftMod.boundClientFormState([1, 9, 3], 8192, [1, 2, 3]);
+  const rootEditWire = `[a2ui:action spark.save] ${JSON.stringify({
+    surfaceId: 'spark',
+    name: 'spark.save',
+    label: '保存',
+    context: {},
+    formState: rootEditPatch
+  })}`;
+  const parsedRootBubble = actionDisplayMod.parseA2uiActionBubble(rootEditWire) as unknown as {
+    submittedFields: Array<{ key: string; value: string }>;
+  };
+  assert.equal(JSON.stringify(parsedRootBubble).includes('$a2uiArray'), false);
+  assert.equal(
+    parsedRootBubble.submittedFields.some((f) => f.key === '[1]' && f.value === '9'),
+    true
+  );
+
+  const surfaceMod = loadFile(path.join(here, '../A2uiSurface.tsx')) as {
+    buildActionPayload: (
+      state: {
+        surfaceId: string;
+        catalogId: string;
+        components: Map<string, unknown>;
+        dataModel: Record<string, unknown>;
+        dataRevision: number;
+        generation?: number;
+        sendDataModel?: boolean;
+      },
+      baseModel: Record<string, unknown>,
+      name: string,
+      label: string | undefined,
+      context: Record<string, unknown>,
+      dataModel: Record<string, unknown>
+    ) => { formState?: Record<string, unknown>; dataModel?: Record<string, unknown> };
+  };
+  const unchangedSendDataPayload = surfaceMod.buildActionPayload(
+    {
+      surfaceId: 's-full',
+      catalogId: 'basic',
+      components: new Map(),
+      dataModel: { status: 'ready', count: 5 },
+      dataRevision: 1,
+      sendDataModel: true
+    },
+    { status: 'ready', count: 5 },
+    's.submit',
+    '提交',
+    {},
+    { status: 'ready', count: 5 }
+  );
+  assert.equal(unchangedSendDataPayload.formState, undefined);
+  assert.deepEqual(unchangedSendDataPayload.dataModel, { status: 'ready', count: 5 });
 });

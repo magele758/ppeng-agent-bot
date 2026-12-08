@@ -532,7 +532,7 @@
     "packages/core/src/session/reply-quote.ts": "945f595cb0004dac6b35d66b820a5cd6ba865d41bc86f1363ecdde5dc9c42b27",
     "packages/core/src/rooms/index.ts": "40762fea04eba116c534e486a94cb524aa8fef3a1082f8426ac28b9cf5859b10",
     "packages/core/src/session/human-continuation.ts": "a1b53c228c5278b370bfcd698ef813852aa35ad3707b418a3fb906dc4b976850",
-    "packages/core/src/turn/prepare-view.ts": "e9770e6925ca4a799aa6b5f1043adffdfa56461c6ef0135430644da55324143a",
+    "packages/core/src/turn/prepare-view.ts": "1292d9b45ecd8cff1a1c8d319ff87947ea9c1923f7a06264bf5d31d270dac11d",
     "packages/core/test/bot-reply-quote.test.js": "6c3eb4dcbb1fae159d2c51979e9f2caf7c2ffff964e201ac76079dbcb5dd219a",
     "packages/core/test/human-continuation.test.js": "aa7c22e3cfae700ce93f743e764b0393644450b833fadfd866c5fe0b0421ad8a",
     "packages/agent-loop/src/session/step-inbox-context.test.ts": "3c6ab63684e0cff31ea32a1eef6408afee2a208ab74355f2e9c1f001876a84b4",

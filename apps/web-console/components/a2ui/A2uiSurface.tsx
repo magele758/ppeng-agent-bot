@@ -20,6 +20,7 @@ import { evalDynamic, evalDynamicString, setAtPointer, type BindingScope } from 
 import { findRenderer, type RenderProps } from './registry';
 import './register-catalogs';
 import {
+  boundClientDataModelSnapshot,
   boundClientFormState,
   clearLocalA2uiDraftUpTo,
   DRAFT_STATE_MAX_BYTES,
@@ -1470,7 +1471,7 @@ function dataModelField(
   baseModel: Record<string, unknown>
 ): Pick<ActionPayload, 'dataModel'> {
   if (!sendDataModel) return {};
-  return { dataModel: boundClientFormState(dataModel, DRAFT_STATE_MAX_BYTES, baseModel) };
+  return { dataModel: boundClientDataModelSnapshot(dataModel, DRAFT_STATE_MAX_BYTES, baseModel) };
 }
 
 function buildActionPayload(

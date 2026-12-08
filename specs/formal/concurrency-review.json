@@ -500,7 +500,7 @@
     "packages/agent-loop/src/runtime/tool-loop.ts": "d108a3a8f1641f8f9d0465cbeca704cd82bc4b450c6865a636d8f7ca073580cc",
     "packages/agent-loop/src/session/writer-claim.ts": "349510a83419f13914d10d023d64f334abeb6484b4928746262e2fcc61e34876",
     "packages/agent-loop/src/session/interrupt.ts": "1842240883d68a0ca20da065c9d2ba238a24a782bca5f9148f0da51026236f96",
-    "packages/core/src/turn/prepare-view.ts": "e9770e6925ca4a799aa6b5f1043adffdfa56461c6ef0135430644da55324143a",
+    "packages/core/src/turn/prepare-view.ts": "1292d9b45ecd8cff1a1c8d319ff87947ea9c1923f7a06264bf5d31d270dac11d",
     "apps/daemon/src/routes/misc.ts": "aa84ac575e5e9f9542a26994011cdb12322dba53596bca1f1120a1a025c12465",
     "scripts/formal/concurrency-cases.mjs": "4757f4b1fa528e1853572249494a7d7886d617b3d69a59117720050d656dcb65",
     "scripts/formal/concurrency-child.mjs": "c51b47924f9ed5814d18445eb02c5f6e816edcd4b45bd5acfcc4a8f828ce63e1",

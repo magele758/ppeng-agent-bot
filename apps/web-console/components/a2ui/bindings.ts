@@ -158,14 +158,21 @@ function readChildSlot(cursor: Record<string, unknown> | unknown[], token: strin
   return isNonNegativeIntToken(token) ? cursor[Number(token)] : undefined;
 }
 
+function writeArraySlot(cursor: unknown[], token: string, value: unknown): void {
+  if (token === '-') {
+    cursor.push(value);
+    return;
+  }
+  if (isNonNegativeIntToken(token)) cursor[Number(token)] = value;
+}
+
 function writeChildSlot(
   cursor: Record<string, unknown> | unknown[],
   token: string,
   value: unknown
 ): void {
   if (Array.isArray(cursor)) {
-    const idx = Number(token);
-    if (Number.isFinite(idx)) cursor[idx] = value;
+    writeArraySlot(cursor, token, value);
     return;
   }
   cursor[token] = value;

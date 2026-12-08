@@ -676,7 +676,12 @@ export function applyA2uiEnvelopesToSessionMetadata(
 }
 
 export interface A2uiSurfaceNodeRef {
+  id?: string;
+  sessionId?: string;
   seq: number;
+  role?: SessionMessage['role'];
+  parts?: SessionMessage['parts'];
+  createdAt?: string;
   surfaceOp?: string;
   replacesStart?: number;
   replacesEnd?: number;
@@ -694,6 +699,54 @@ function resolveReplacementSourceSeq(nodes: ReadonlyMap<number, A2uiSurfaceNodeR
   }
 }
 
+function isSeqHidden(nodes: Iterable<A2uiSurfaceNodeRef>, seq: number): boolean {
+  for (const node of nodes) {
+    if (
+      node.surfaceOp === 'hide' &&
+      typeof node.replacesStart === 'number' &&
+      typeof node.replacesEnd === 'number' &&
+      node.replacesStart <= seq &&
+      seq <= node.replacesEnd
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function collectCompactedSurfaceAppends(
+  indexed: Array<{ order: number; message: SessionMessage }>,
+  allNodes: readonly A2uiSurfaceNodeRef[],
+  afterSeq: number,
+  isSourceSeqVisible?: (seq: number) => boolean
+): void {
+  const coveredSeqs = new Set<number>();
+  for (const { message } of indexed) {
+    if (message.parts.some(p => p.type === 'surface_update')) {
+      const seq = message.replaces?.endSeq ?? message.seq;
+      if (seq !== undefined) coveredSeqs.add(seq);
+    }
+  }
+  for (const node of allNodes) {
+    if (node.surfaceOp && node.surfaceOp !== 'append') continue;
+    if (node.seq <= afterSeq || coveredSeqs.has(node.seq)) continue;
+    if (!Array.isArray(node.parts) || !node.parts.some(p => p.type === 'surface_update')) continue;
+    if (isSeqHidden(allNodes, node.seq)) continue;
+    if (isSourceSeqVisible && !isSourceSeqVisible(node.seq)) continue;
+    indexed.push({
+      order: indexed.length,
+      message: {
+        id: node.id ?? `a2ui-wal-${node.seq}`,
+        sessionId: node.sessionId ?? '',
+        seq: node.seq,
+        role: node.role ?? 'tool',
+        parts: node.parts,
+        createdAt: node.createdAt ?? ''
+      }
+    });
+  }
+}
+
 export function resolveA2uiSourceMessages(
   messages: readonly SessionMessage[],
   options?: {
@@ -708,7 +761,9 @@ export function resolveA2uiSourceMessages(
   const listSurfaceNodes = options?.listSurfaceNodes;
   let nodes: Map<number, A2uiSurfaceNodeRef> | undefined;
   const indexed: Array<{ order: number; message: SessionMessage }> = [];
+  let hasCompactedSummary = false;
   for (const [order, message] of messages.entries()) {
+    if (message.replaces || message.key === 'compact-summary') hasCompactedSummary = true;
     if (
       message.seq === undefined ||
       !readHistoryById ||
@@ -725,6 +780,10 @@ export function resolveA2uiSourceMessages(
     if (options?.isSourceSeqVisible ? options.isSourceSeqVisible(seq) : true) {
       indexed.push({ order, message: { ...message, seq } });
     }
+  }
+  if (listSurfaceNodes && (hasCompactedSummary || messages.length === 0)) {
+    nodes ??= new Map(listSurfaceNodes().map(node => [node.seq, node]));
+    collectCompactedSurfaceAppends(indexed, [...nodes.values()], afterSeq, options?.isSourceSeqVisible);
   }
   indexed.sort((a, b) => {
     const aSeq = a.message.replaces?.endSeq ?? a.message.seq;
@@ -1270,45 +1329,30 @@ function projectAction(part: MessagePart): MessagePart {
   };
 }
 
-function pushComponentDetail(details: string[], key: string, value: unknown, budget: number): void {
+const INLINE_PROP_FIT_CAP = MAX_A2UI_DRAFT_BYTES;
+
+function pushComponentDetail(details: string[], key: string, value: unknown, budget = INLINE_PROP_FIT_CAP): void {
   if (value === undefined) return;
   const fitted = fitJson(value, budget, chars);
   if (fitted !== undefined) details.push(`${key}=${fitted}`);
 }
 
-function describeTableDetails(component: A2uiComponent, details: string[]): void {
-  if (component.columns !== undefined) {
-    const columns = Array.isArray(component.columns)
-      ? component.columns.map(column => (isObject(column) ? column.key ?? column.id ?? column.label : column))
-      : component.columns;
-    pushComponentDetail(details, 'columns', columns, 160);
-  }
-  pushComponentDetail(details, 'rows', component.rows, 600);
-  pushComponentDetail(details, 'rowAction', component.rowAction, 80);
-}
-
-function describeChartDetails(component: A2uiComponent, details: string[]): void {
-  pushComponentDetail(details, 'kind', component.kind, 40);
-  pushComponentDetail(details, 'subtitle', component.subtitle, 80);
-  pushComponentDetail(details, 'unit', component.unit, 40);
-  pushComponentDetail(details, 'xKey', component.xKey, 40);
-  pushComponentDetail(details, 'yKey', component.yKey, 40);
-  pushComponentDetail(details, 'data', component.data, 600);
-}
-
 function describeComponent(component: A2uiComponent): string {
   const description = `${component.id}: ${component.component}`;
   const details: string[] = [];
-  if (component.child) details.push(`child=${component.child}`);
-  pushComponentDetail(details, 'children', component.children, 140);
-  if (component.component === 'Table') describeTableDetails(component, details);
-  if (component.component === 'ChartCard' || component.component === 'Chart') {
-    describeChartDetails(component, details);
+  if (component.child !== undefined) {
+    if (typeof component.child === 'string') details.push(`child=${component.child}`);
+    else pushComponentDetail(details, 'child', component.child);
   }
-  pushComponentDetail(details, 'title', component.title, 80);
-  pushComponentDetail(details, 'label', component.label, 80);
-  pushComponentDetail(details, 'text', component.text, 120);
-  pushComponentDetail(details, 'value', component.value, 120);
+  pushComponentDetail(details, 'children', component.children);
+  if (component.component === 'Table' && component.columns !== undefined) {
+    pushComponentDetail(details, 'columns', component.columns);
+  }
+  for (const [key, value] of Object.entries(component)) {
+    if (key === 'id' || key === 'component' || key === 'child' || key === 'children') continue;
+    if (component.component === 'Table' && key === 'columns') continue;
+    pushComponentDetail(details, key, value);
+  }
   return details.length === 0 ? description : `${description}(${details.join(', ')})`;
 }
 

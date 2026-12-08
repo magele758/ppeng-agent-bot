@@ -138,9 +138,15 @@ function surfaceUpdateSources(host: PrepareViewHost, session: SessionRecord, sco
 function persistA2uiProjection(host: PrepareViewHost, session: SessionRecord, scoped: SessionMessage[]): SessionRecord {
   const latest = host.store.getSession?.(session.id) ?? session;
   const updates = scoped.filter(hasSurfaceUpdate);
-  if (updates.length === 0) return latest;
+  const hasCompacted =
+    Boolean(host.store.listSurfaceNodes) &&
+    scoped.some(message => Boolean(message.replaces) || message.key === 'compact-summary');
+  if (updates.length === 0 && !hasCompacted) return latest;
+  const candidates = hasCompacted
+    ? scoped.filter(message => hasSurfaceUpdate(message) || Boolean(message.replaces) || message.key === 'compact-summary')
+    : updates;
   const existing = latest.metadata ?? {};
-  const metadata = replaySessionA2uiMetadata(existing, surfaceUpdateSources(host, latest, updates));
+  const metadata = replaySessionA2uiMetadata(existing, surfaceUpdateSources(host, latest, candidates));
   if (metadata === existing) return latest;
   host.store.updateSession?.(session.id, { metadata });
   return { ...latest, metadata };

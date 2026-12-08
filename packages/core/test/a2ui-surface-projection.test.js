@@ -865,3 +865,90 @@ test('root array updateDataModel preserves array container across pointer edits,
     99, 20, 3, 40
   ]);
 });
+
+test('30-point literal chart, column label/align, and pre-first-projection compaction preserve full active surface state [AC:a2ui-drafts-snapshots-charts#AC-3]', async (t) => {
+  const pts30 = Array.from({ length: 30 }, (_, idx) => ({ label: `D${idx + 1}`, value: (idx + 1) * 10 }));
+  const richEnvelopes = [
+    create('rich-inline'),
+    {
+      version: 'v0.9',
+      updateComponents: {
+        surfaceId: 'rich-inline',
+        components: [
+          { id: 'root', component: 'Column', children: ['tbl', 'chart'] },
+          {
+            id: 'tbl',
+            component: 'Table',
+            columns: [{ key: 'sales', label: 'Quarterly Sales', align: 'right' }],
+            rows: [{ sales: 990 }]
+          },
+          {
+            id: 'chart',
+            component: 'ChartCard',
+            kind: 'line',
+            data: pts30
+          }
+        ]
+      }
+    }
+  ];
+  const richTranscript = [
+    user(1, 'render 30 points'),
+    message(2, 'assistant', {
+      type: 'tool_call',
+      toolCallId: 'c-30',
+      name: 'a2ui_render',
+      input: { surfaceId: 'rich-inline', catalogId, messages: richEnvelopes }
+    }),
+    message(
+      3,
+      'tool',
+      { type: 'tool_result', toolCallId: 'c-30', name: 'a2ui_render', ok: true, content: 'ok' },
+      { type: 'surface_update', surfaceId: 'rich-inline', catalogId, messages: richEnvelopes }
+    ),
+    user(4, 'what is D30 and column alignment?')
+  ];
+  const richProjected = projectA2uiMessagesForModel({ id: sessionId, metadata: {} }, richTranscript);
+  const richSnap = lastText(richProjected[3]);
+  assert.match(richSnap, /D30/);
+  assert.match(richSnap, /300/);
+  assert.match(richSnap, /Quarterly Sales/);
+  assert.match(richSnap, /right/);
+
+  // Session compacted in SQLite BEFORE prepareMessagesForModel ever ran still recovers and projects the open card
+  const store = new SqliteStateStore(':memory:');
+  t.after(() => store.db.close());
+  const session = store.createSession({ mode: 'chat', agentId: 'general', title: 'Compacted Before First Projection' });
+  const m1 = store.appendMessage(session.id, 'user', [{ type: 'text', text: 'open sales card' }]);
+  store.appendMessage(session.id, 'assistant', [{
+    type: 'tool_call',
+    toolCallId: 'pre-compact-c1',
+    name: 'a2ui_render',
+    input: { surfaceId, catalogId, messages: render }
+  }]);
+  const m3 = store.appendMessage(session.id, 'tool', [
+    { type: 'tool_result', toolCallId: 'pre-compact-c1', name: 'a2ui_render', ok: true, content: 'ok' },
+    surfacePart(...render)
+  ]);
+  // Compact 1..3 into a text-only compact-summary BEFORE any prepareMessagesForModel call
+  store.appendReplacement(session.id, {
+    startSeq: m1.seq,
+    endSeq: m3.seq,
+    role: 'assistant',
+    parts: [{ type: 'text', text: 'Compacted earlier conversation' }],
+    key: 'compact-summary'
+  });
+  store.appendMessage(session.id, 'user', [{ type: 'text', text: 'What is in the open sales card?' }]);
+  const host = {
+    store,
+    emitTrace() {},
+    turnShapeBySession: new Map(),
+    promptBuilder: { lastCognitivePhaseBySession: new Map() }
+  };
+  const view = await prepareMessagesForModel(host, store.getSession(session.id), store.foldMessages(session.id));
+  const persisted = store.getSession(session.id);
+  assert.ok(persisted.metadata?.a2uiSurfaces?.[surfaceId]);
+  assert.equal(persisted.metadata.a2uiSurfaceCursor.seq, m3.seq);
+  assert.match(lastText(view.at(-1)), /\[Active A2UI surfaces\]/);
+  assert.match(lastText(view.at(-1)), /"sales":50/);
+});

@@ -59,9 +59,13 @@ function hasArrayPatchMarkers(items: unknown[]): boolean {
   return items.some((item) => isKeepMarker(item) || isSparseArray(item) || isEmptyPlainRecord(item));
 }
 
+function sparseFieldKey(prefix: string, k: string): string {
+  return prefix ? `${prefix}[${k}]` : `[${k}]`;
+}
+
 function pushSparseDisplayFields(prefix: string, spec: Record<string, unknown>, out: A2uiActionField[]): void {
   for (const [k, v] of Object.entries(spec)) {
-    if (k !== 'length') pushDisplayField(`${prefix}[${k}]`, v, out);
+    if (k !== 'length') pushDisplayField(sparseFieldKey(prefix, k), v, out);
   }
 }
 
@@ -94,11 +98,19 @@ function pushDisplayField(key: string, value: unknown, out: A2uiActionField[]): 
   out.push({ key, value: summarizeValue(cleanBubbleJson(value)) });
 }
 
+function pushRootSourceFields(source: Record<string, unknown>, out: A2uiActionField[]): void {
+  if (isSparseArray(source)) {
+    pushSparseDisplayFields('', source.$a2uiArray, out);
+    return;
+  }
+  for (const [key, value] of Object.entries(source)) pushDisplayField(key, value, out);
+}
+
 function fieldsOf(payload: Record<string, unknown>): A2uiActionField[] {
   const formState = asRecord(payload.formState);
   const source = Object.keys(formState).length > 0 ? formState : asRecord(payload.context);
   const out: A2uiActionField[] = [];
-  for (const [key, value] of Object.entries(source)) pushDisplayField(key, value, out);
+  pushRootSourceFields(source, out);
   return out;
 }
 
@@ -270,6 +282,35 @@ function overlayObjectEntries(
   return out;
 }
 
+function isNumericA2uiEntries(entries: Array<[string, unknown]>): boolean {
+  return entries.every(([key]) => /^(0|[1-9]\d*)$/.test(key));
+}
+
+function applyNumericA2uiSlot(
+  next: unknown[],
+  base: unknown[],
+  key: string,
+  val: unknown,
+  cap: number,
+  preserveTail: boolean
+): void {
+  const idx = Number(key);
+  if (idx >= cap) return;
+  while (next.length <= idx) next.push(null);
+  next[idx] = overlayA2uiValue(idx < base.length ? base[idx] : undefined, val, preserveTail);
+}
+
+function overlayNumericRootA2ui(
+  base: unknown[],
+  entries: Array<[string, unknown]>,
+  preserveTail: boolean
+): unknown[] {
+  const cap = base.length + entries.length + MAX_SPARSE_OUT_PADDING;
+  const next = [...base];
+  for (const [key, val] of entries) applyNumericA2uiSlot(next, base, key, val, cap, preserveTail);
+  return next;
+}
+
 function overlayRootArrayRecords(
   base: unknown[],
   patch: Record<string, unknown>,
@@ -277,7 +318,11 @@ function overlayRootArrayRecords(
 ): Record<string, unknown> {
   if (Array.isArray(patch)) return overlayArrayItems(base, patch, preserveTail) as unknown as Record<string, unknown>;
   if (isSparseArray(patch)) return overlaySparseA2ui(base, patch.$a2uiArray, preserveTail) as unknown as Record<string, unknown>;
-  if (Object.keys(patch).length === 0) return [...base] as unknown as Record<string, unknown>;
+  const entries = Object.entries(patch);
+  if (entries.length === 0) return [...base] as unknown as Record<string, unknown>;
+  if (isNumericA2uiEntries(entries)) {
+    return overlayNumericRootA2ui(base, entries, preserveTail) as unknown as Record<string, unknown>;
+  }
   return overlayObjectEntries({}, patch, preserveTail);
 }
 

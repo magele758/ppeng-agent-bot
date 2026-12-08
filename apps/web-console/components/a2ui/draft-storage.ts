@@ -213,13 +213,39 @@ function overlayDraftObjectEntries(
   return out;
 }
 
+function isNumericDraftEntries(entries: Array<[string, unknown]>): boolean {
+  return entries.every(([key]) => /^(0|[1-9]\d*)$/.test(key));
+}
+
+function applyNumericDraftSlot(
+  next: unknown[],
+  base: unknown[],
+  key: string,
+  val: unknown,
+  cap: number
+): void {
+  const idx = Number(key);
+  if (idx >= cap) return;
+  while (next.length <= idx) next.push(null);
+  next[idx] = overlayDraftValue(idx < base.length ? base[idx] : undefined, val);
+}
+
+function overlayNumericRootDraft(base: unknown[], entries: Array<[string, unknown]>): unknown[] {
+  const cap = base.length + entries.length + MAX_SPARSE_DRAFT_PADDING;
+  const next = [...base];
+  for (const [key, val] of entries) applyNumericDraftSlot(next, base, key, val, cap);
+  return next;
+}
+
 function overlayRootArrayDraft(
   base: unknown[],
   patch: Record<string, unknown>
 ): Record<string, unknown> {
   if (Array.isArray(patch)) return overlayDraftArray(base, patch) as unknown as Record<string, unknown>;
   if (isSparseDraftArray(patch)) return overlaySparseDraft(base, patch.$a2uiArray) as unknown as Record<string, unknown>;
-  if (Object.keys(patch).length === 0) return [...base] as unknown as Record<string, unknown>;
+  const entries = Object.entries(patch);
+  if (entries.length === 0) return [...base] as unknown as Record<string, unknown>;
+  if (isNumericDraftEntries(entries)) return overlayNumericRootDraft(base, entries) as unknown as Record<string, unknown>;
   return overlayDraftObjectEntries({}, patch);
 }
 
@@ -544,4 +570,14 @@ export function boundClientFormState(
   if (Array.isArray(dataModel)) return boundRootArrayState(dataModel, maxBytes, baseDataModel);
   const source = baseDataModel ? diffRecordAgainstBase(baseDataModel, dataModel) : dataModel;
   return fitNestedRecord(source, maxBytes, (node) => node);
+}
+
+/** Send full opt-in dataModel snapshot when it fits `maxBytes`; diff only oversized payloads. */
+export function boundClientDataModelSnapshot(
+  dataModel: Record<string, unknown>,
+  maxBytes = DRAFT_STATE_MAX_BYTES,
+  baseDataModel?: Record<string, unknown>
+): Record<string, unknown> {
+  if (jsonUtf8Bytes(dataModel) <= maxBytes) return boundClientFormState(dataModel, maxBytes);
+  return boundClientFormState(dataModel, maxBytes, baseDataModel);
 }
