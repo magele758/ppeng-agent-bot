@@ -76,6 +76,7 @@ node scripts/prd/core-cases.mjs
 - `bot-multi-goal-coordination` Bot 多目标持续执行与自动选择执行方式
 - `bot-commander-task-stack` Bot 主从任务栈与短编号调控
 - `idle-bot-goal-scheduler` 空闲 Bot 的目标历史不阻塞 Lab
+- `bot-goal-review-continuation-guard` Bot 目标轮内续跑防复读、跨话题隔离与只读检索免挂后台任务
 
 ## 群里只有被点到的才发言
 

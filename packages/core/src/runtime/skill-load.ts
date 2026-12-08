@@ -77,8 +77,8 @@ function autonomousInvocationDecision(
   sessionId: string,
   found: SkillSpec
 ): { error?: string; skipStrict: boolean } {
+  if (host.promptBuilder.isSessionSkillPreloaded?.(sessionId, found.id)) return { skipStrict: true };
   if (found.disableModelInvocation !== true) return { skipStrict: false };
-  if (host.promptBuilder.isSessionSkillPreloaded(sessionId, found.id)) return { skipStrict: true };
   void host.emitTrace(sessionId, {
     kind: 'skill_load',
     payload: {

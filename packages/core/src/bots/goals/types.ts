@@ -45,5 +45,6 @@ export interface GoalSettings { maxConcurrent: number; defaultBudgetUsd: number;
 export interface GoalStore {
  getDaemonControl<T>(key: string): T | undefined;
  setDaemonControl(key: string, value: unknown): void;
+ isSessionWriterLive?(sessionId: string): boolean;
  db?: { exec(sql: string): unknown };
 }

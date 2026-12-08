@@ -369,8 +369,9 @@ export class SkillManagementService {
   }
   async catalog(session: string) {
     const bot = this.deps.getBotId(session);
+    const skills = await this.deps.listSkills();
     const preloadIds = preloadIdsForBot(this.deps.settingsStore, bot);
-    return filterSkillsByBot(await this.deps.listSkills(), bot).map((s) => ({
+    return filterSkillsByBot(skills, bot).map((s) => ({
       ...s,
       disableModelInvocation: Boolean(s.disableModelInvocation),
       preloaded: preloadIds.includes(s.id),

@@ -1,5 +1,4 @@
 import type { PromptBuilder } from '../model/prompt-builder.js';
-import { noteLoadedSkill } from './mandatory-skill-gate.js';
 import { sessionBotId } from './bot-scope.js';
 import { effectiveBotPreloadSkills, readBotSkillSelection } from './bot-selection.js';
 import { discloseSkillBody } from './skill-disclosure.js';
@@ -85,20 +84,13 @@ function collectPreloadedPieces(skills: readonly SkillSpec[]): { pieces: Preload
 function renderPreloadAppendix(blocks: string[]): string {
   return [
     '[bot-default-skills]',
-    'These skills were configured by the user as default-loaded skills for this Bot. Follow their instructions directly. Do not call load_skill again for them.',
+    'These skills were configured by the user as default-loaded guidance for this Bot. Use the guidance directly. When a skill declares a tool policy or a tool requires skill activation, call load_skill by exact ID before using that tool.',
     ...blocks
   ].join('\n\n');
 }
 
 function recordPreloadedSkill(host: BotPreloadHost, session: SessionRecord, piece: PreloadedPiece): void {
   const { skill, body, truncated } = piece;
-  noteLoadedSkill(
-    session.id,
-    skill.name,
-    skill.requiredSkills?.length ? { requiredSkills: skill.requiredSkills } : skill.manifest,
-    session.metadata,
-    host.store
-  );
   host.emitTrace?.(session.id, {
     kind: 'skill_load',
     payload: {
@@ -119,9 +111,9 @@ export async function buildBotDefaultSkillsAppendix(
 ): Promise<BotPreloadResult> {
   const botId = sessionBotId(session.metadata);
   if (!botId) return emptyPreload();
-  const selection = readBotSkillSelection(host.store, botId);
-  if (!selection.preloadIds?.length) return emptyPreload();
+  if (!readBotSkillSelection(host.store, botId).preloadIds?.length) return emptyPreload();
   const skills = await host.promptBuilder.skillsForSession(session.id);
+  const selection = readBotSkillSelection(host.store, botId);
   const allowed = host.promptBuilder.getAllowedSkills(session.id);
   const { active, ignoredIds } = effectiveBotPreloadSkills(skills, selection, allowed);
   if (active.length === 0) return emptyPreload(ignoredIds);
@@ -130,7 +122,10 @@ export async function buildBotDefaultSkillsAppendix(
   if (pieces.length === 0) return emptyPreload(allIgnoredIds);
   for (const piece of pieces) recordPreloadedSkill(host, session, piece);
   return {
-    appendix: renderPreloadAppendix(pieces.map((piece) => `### ${piece.skill.name} (${piece.skill.id})\n${piece.body}`)),
+    appendix: renderPreloadAppendix(pieces.map(({ skill, body }) => {
+      const policy = skill.manifest ? 'Activate this skill before using its tools.\n' : '';
+      return `### ${skill.name} (${skill.id})\n${policy}${body}`;
+    })),
     loadedIds: pieces.map((piece) => piece.skill.id),
     ignoredIds: allIgnoredIds
   };

@@ -1,7 +1,7 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 499,
+    "implemented": 500,
     "approved": 3,
     "draft": 13,
     "retired": 6
@@ -594,6 +594,13 @@
       "requirement": "按「结果能不能回到父目标并正确收口」排序。依据是 grok 写在 .grok-reviews/bot-goal-conclusion.md 里的结论。\n\n子会话身份写不回父目标。 spawnSubagentOutcome 不复制 botGoalId / botGoalScopeSessionId（spawn-host.ts:235-271）。dispatch 丢掉 childSessionId，runRef 仍指向父执行会话（runtime-dispatch.ts:104、128）。收成 source: 'session' 的等待后，完成会被判 unauthorized，目标 blocked（scheduler.ts:33-39、240-243）。后面的回收都依赖这个关联。\n\n子会话结束不等于目标结算。 并发 fork 跑完只 deliverNote，不调用 settleGoalExecution（concurrent-fork.ts:203-214）。调度器对已经不在 running / waiting_approval 的 execution 不 report（scheduler.ts:214-235）。审批到达时租约过期会直接返回，恢复和 block 都跳过（scheduler.ts:189、233-234）。目标停在 running，结果留在子会话。\n\nbot_delegate 的对方子会话回不到原目标。 适配器只记下对方一个 bot_task id（adapters.ts:62-66）。调度器只读这个 task 的 status / result（scheduler.ts:41-43、103-106）。对方内部再建的子会话没有原目标的 botGoalId。status 不在终态集合里就一直 waiting；requesterBotId 对不上就 block。\n\nTeam / Swarm 扇出后，父目标可能一直 waiting，也可能被误唤醒。 Team 只 enqueueSchedulerWake，不 runSession，也没有任务失败分支（teams/executor.ts:311-328、464）。Swarm 把 idle 计入队友上限，空任务列表也不会把 run 收成终态（swarm/executor.ts:135-158）。launchTeammate 失败不把任务标失败（swarm/executor.ts:51-53）。run 记录缺失被当成 unknown 并 wake（scheduler.ts:49、256）。\n\n完成判定会把已经走完的回合收成 blocked。 candidate_completed 再交给 verifyCompletion，judge 抛错时报告变成 blocked（runtime-host.ts:327-337、345-350）。self_heal | factory | evolution 没有 inspectSpecialty 时是 unsupported 并 block（scheduler.ts:50、240-243）。factory / evolution 会话不在 externalWorkers 里，文本刮不进 evidence（scheduler.ts:54-63）。 这几个问题解决了吗？如果没解决就去解决掉",
       "verificationStage": "software",
       "file": "acceptance/bot-goal-result-return.yaml"
+    },
+    {
+      "id": "bot-goal-review-continuation-guard",
+      "title": "Bot 目标轮内续跑防复读、跨话题隔离与只读检索免挂后台任务",
+      "requirement": "怎么我这个mac上的Agent home里的，gtm-bot，行为怪怪的，问题都回答完了，好像还有任务在跑？而且内容好像还有重复，你好好分析下是否有异常，用herdr-flow\n1、走完，再来修，用herdr-flow",
+      "verificationStage": "software",
+      "file": "acceptance/bot-goal-review-continuation-guard.yaml"
     },
     {
       "id": "bot-goals-panel-rules",

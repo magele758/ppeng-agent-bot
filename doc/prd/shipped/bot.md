@@ -380,6 +380,12 @@ Team / Swarm 扇出后，父目标可能一直 waiting，也可能被误唤醒�
 
 完成判定会把已经走完的回合收成 blocked。 candidate_completed 再交给 verifyCompletion，judge 抛错时报告变成 blocked（runtime-host.ts:327-337、345-350）。self_heal | factory | evolution 没有 inspectSpecialty 时是 unsupported 并 block（scheduler.ts:50、240-243）。factory / evolution 会话不在 externalWorkers 里，文本刮不进 evidence（scheduler.ts:54-63）。 这几个问题解决了吗？如果没解决就去解决掉
 
+## bot-goal-review-continuation-guard
+Bot 目标轮内续跑防复读、跨话题隔离与只读检索免挂后台任务
+
+怎么我这个mac上的Agent home里的，gtm-bot，行为怪怪的，问题都回答完了，好像还有任务在跑？而且内容好像还有重复，你好好分析下是否有异常，用herdr-flow
+1、走完，再来修，用herdr-flow
+
 ## bot-goals-panel-rules
 目标与进展只展示同时在做的多件事
 

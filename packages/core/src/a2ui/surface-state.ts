@@ -206,26 +206,32 @@ function overlayObjectModel(base: JsonObject, patch: JsonObject, preserveTail = 
   return { ...base, ...Object.fromEntries(overrides) };
 }
 
+function overlayIndexedArray(base: unknown[], entries: [string, unknown][], preserveTail: boolean): unknown[] {
+  const cap = base.length + entries.length + MAX_SPARSE_UNPOPULATED_SLOTS;
+  const next = [...base];
+  for (const [key, val] of entries) {
+    const idx = Number(key);
+    if (idx >= cap) continue;
+    while (next.length <= idx) next.push(null);
+    next[idx] = overlayValue(idx < base.length ? base[idx] : undefined, val, preserveTail);
+  }
+  return next;
+}
+
+function overlayArrayModel(base: unknown[], patch: JsonObject, preserveTail: boolean): JsonModel {
+  const entries = Object.entries(patch);
+  if (entries.length === 0) return [...base];
+  if (entries.every(([key]) => /^(0|[1-9]\d*)$/.test(key))) {
+    return overlayIndexedArray(base, entries, preserveTail);
+  }
+  return overlayObjectModel({}, patch, preserveTail);
+}
+
 function overlayModel(base: JsonModel, patch: JsonObject, preserveTail = false): JsonModel {
   if (isSparseArrayPatch(patch)) {
     return overlaySparseArray(Array.isArray(base) ? base : [], patch.$a2uiArray, preserveTail);
   }
-  if (Array.isArray(base)) {
-    const entries = Object.entries(patch);
-    if (entries.length === 0) return [...base];
-    if (entries.every(([key]) => /^(0|[1-9]\d*)$/.test(key))) {
-      const cap = base.length + entries.length + MAX_SPARSE_UNPOPULATED_SLOTS;
-      const next = [...base];
-      for (const [key, val] of entries) {
-        const idx = Number(key);
-        if (idx >= cap) continue;
-        while (next.length <= idx) next.push(null);
-        next[idx] = overlayValue(idx < base.length ? base[idx] : undefined, val, preserveTail);
-      }
-      return next;
-    }
-    return overlayObjectModel({}, patch, preserveTail);
-  }
+  if (Array.isArray(base)) return overlayArrayModel(base, patch, preserveTail);
   return overlayObjectModel(base, patch, preserveTail);
 }
 

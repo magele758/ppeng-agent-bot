@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { BotGoalService } from '../dist/bots/goals/service.js';
-import { prepareGoalIntake, settleGoalExecution } from '../dist/bots/goals/runtime-host.js';
+import { prepareGoalIntake, reviewDirectGoalBeforeEnd, settleGoalExecution } from '../dist/bots/goals/runtime-host.js';
 import { tickBotGoals } from '../dist/bots/goals/scheduler.js';
 import { buildBotGoalStackAppendix, createGoalStackTool } from '../dist/bots/goals/stack-tool.js';
 import { requestHumanRun } from '../dist/session/human-continuation.js';
@@ -120,10 +120,44 @@ test('foreground controls acknowledge without cancelling the canonical turn [AC:
       assert.deepEqual(f.cancelled, []);
       assert.equal(f.read(goal.id).revision, 2);
       assert.match(JSON.stringify(f.store.listUnclaimedInbox(f.parent.id)), /Acknowledge.*g1|g1.*Acknowledge/);
+      f.store.appendMessage(f.parent.id, 'assistant', [{ type: 'text', text: 'Updated the task stack.' }]);
+      let judged = false;
+      f.host.judge = async () => { judged = true; return { met: false }; };
+      assert.equal(await reviewDirectGoalBeforeEnd(f.host, f.parent.id), undefined);
+      assert.equal(judged, false);
       await settleGoalExecution(f.host, f.parent.id);
       assert.equal(f.store.getSession(f.parent.id).metadata.taskRunMode, 'chat');
     });
   }
+});
+
+test('scheduler holds a detached live writer and recovers a lone cancelled goal after writer exit [AC:bot-commander-task-stack#AC-3] [AC:bot-commander-task-stack#AC-5]', async t => {
+  const f = fixture(t);
+  const goal = f.create('Original objective');
+  const execution = f.bind(goal, f.parent);
+  await f.intake('取消 g1');
+  const snapshot = f.store.getDaemonControl('bot_goals:bot');
+  snapshot.executions.find(item => item.id === execution.id).leaseUntil = Date.now() - 1000;
+  f.store.setDaemonControl('bot_goals:bot', snapshot);
+
+  await tickBotGoals(f.host);
+  assert.equal(f.read(goal.id).activeExecutionId, execution.id);
+  assert.equal(f.read(goal.id).draining, true);
+  f.running.delete(f.parent.id);
+
+  const writer = 'test-canonical-writer';
+  f.store.claimWriter(f.parent.id, writer);
+  try {
+    await tickBotGoals(f.host);
+    assert.equal(f.read(goal.id).activeExecutionId, execution.id);
+  } finally {
+    f.store.releaseWriter(f.parent.id, writer);
+  }
+
+  await tickBotGoals(f.host);
+  assert.equal(f.read(goal.id).status, 'cancelled');
+  assert.equal(f.read(goal.id).activeExecutionId, undefined);
+  assert.equal(f.read(goal.id).draining, false);
 });
 
 test('the replacement drains a checkpoint from the previous foreground revision [AC:bot-commander-task-stack#AC-2]', async t => {
@@ -184,6 +218,16 @@ test('short controls clarify unknown and ambiguous targets [AC:bot-commander-tas
   assert.equal(f.read(first.id).status, 'queued');
   await f.intake('取消 g2');
   assert.equal(f.read(second.id).status, 'cancelled');
+});
+
+test('an over-limit combined command leaves the task stack untouched [AC:bot-commander-task-stack#AC-5]', async t => {
+  const f = fixture(t);
+  const original = f.create('Original objective');
+  const extra = Array.from({ length: 32 }, (_, index) => `另外修复第 ${index + 1} 个独立问题`);
+  await f.intake(['取消 g1', ...extra].join('，'));
+
+  assert.deepEqual(f.list().map(goal => [goal.id, goal.status]), [[original.id, 'queued']]);
+  assert.match(JSON.stringify(f.store.listUnclaimedInbox(f.parent.id)), /Ask which goal/);
 });
 
 test('goal_stack mutations and listing require the current canonical Bot session [AC:bot-commander-task-stack#AC-6]', async t => {

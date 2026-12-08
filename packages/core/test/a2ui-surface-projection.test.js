@@ -1416,4 +1416,25 @@ test('WAL recovery across hide+replace tool-pruning before compaction, stale sen
       }),
     A2uiActionValidationError
   );
+
+  // Overlay indexed object patch, empty patch, cap-exceeding sparse key, and non-indexed object patch onto root array models
+  const arrMeta = applyA2uiEnvelopesToSessionMetadata({}, [
+    create('arr-overlay'),
+    { version: 'v0.9', updateDataModel: { surfaceId: 'arr-overlay', value: ['a', 'b'] } }
+  ]);
+  const emptyOverlay = foldSessionA2uiSurfaces({
+    id: sessionId,
+    metadata: recordSessionA2uiDraft(arrMeta, { surfaceId: 'arr-overlay', dataRevision: 1, dataModel: {} })
+  }, []).get('arr-overlay');
+  assert.deepEqual(emptyOverlay.dataModel, ['a', 'b']);
+  const indexedOverlay = foldSessionA2uiSurfaces({
+    id: sessionId,
+    metadata: recordSessionA2uiDraft(arrMeta, { surfaceId: 'arr-overlay', dataRevision: 1, dataModel: { '0': 'A', '3': 'd', '999999': 'ignored' } })
+  }, []).get('arr-overlay');
+  assert.deepEqual(indexedOverlay.dataModel, ['A', 'b', null, 'd']);
+  const objOverlay = foldSessionA2uiSurfaces({
+    id: sessionId,
+    metadata: recordSessionA2uiDraft(arrMeta, { surfaceId: 'arr-overlay', dataRevision: 1, dataModel: { note: 'replaced' } })
+  }, []).get('arr-overlay');
+  assert.deepEqual(objOverlay.dataModel, { note: 'replaced' });
 });

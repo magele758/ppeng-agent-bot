@@ -235,10 +235,14 @@ export class BotGoalService {
   goal.draining = true;
   return true;
  }
+ private detachedExecutionExpired(execution: GoalExecution, goal: BotGoal): boolean {
+  return isDetachedCommanderExecution(execution) && goal.activeExecutionId === execution.id
+   && execution.leaseUntil <= this.clock() && !this.store.isSessionWriterLive?.(goal.sessionId);
+ }
  private resumeState(s:GoalSnapshot,g:BotGoal):void {
   if(g.status==='pending_review')throw new Error('Completion is pending verification');
   const execution: StoredExecution | undefined = s.executions.find(item=>item.id===g.activeExecutionId);
-  if(execution&&isDetachedCommanderExecution(execution)&&execution.leaseUntil<=this.clock()) {
+  if(execution&&this.detachedExecutionExpired(execution,g)) {
    this.releaseActiveExecution(g, execution);
    g.draining=Boolean(g.wait);
   }
@@ -579,9 +583,7 @@ export class BotGoalService {
   const expired = (goals: BotGoal[], execution: GoalExecution) => {
    if (execution.leaseUntil > this.clock() || heldExecutionIds?.has(execution.id)) return false;
    const goal = owner(goals, execution);
-   return !!goal && (execution.status === 'running' || (
-    isDetachedCommanderExecution(execution) && goal.activeExecutionId === execution.id
-   ));
+   return !!goal && (execution.status === 'running' || this.detachedExecutionExpired(execution, goal));
   };
 
   const snapshot = readGoalSnapshot(this.store, botId);

@@ -1,6 +1,7 @@
 import { GOAL_JUDGE_TIMEOUT_MS } from './judge-budget.js';
 import { GOAL_INTAKE_SPLIT_LIMIT } from './settings.js';
 import { visibleTaskText } from '../fork-inheritance.js';
+import { followupKind } from './followup.js';
 
 export interface GoalMessageIntent {
   kind: 'new_goal' | 'amend_goal' | 'query' | 'pause' | 'resume' | 'cancel' | 'chat';
@@ -70,8 +71,7 @@ export function classifyGoalMessage(raw: string): GoalMessageIntent {
   const followup = shortFollowupKind(text, !!target);
   if (followup) return { kind: followup, ...base };
 
-  if (/(进度|进展|做到哪|怎么样了|状态如何|完成了吗|完成了没|跑完了没|还没好|status|progress|how.*going)/i.test(text)
-    && !requestsWork(text)) return { kind: 'query', ...base };
+  if (isStatusQueryMessage(text)) return { kind: 'query', ...base };
   const workVerb = text.search(/修复|修改|实现|开发|添加|分析|研究|检查|调查|说明|编写|设计|\b(?:fix|modify|add|build|implement|analy[sz]e|investigate)\b/i);
   const controlVerb = text.search(controlQuestion);
   if (isControlDiscussion(text) && !(requestsWork(text) && workVerb >= 0 && controlVerb > workVerb)) return { kind: 'chat', ...base };
@@ -232,6 +232,13 @@ function commanderClause(raw: string): CommanderGoalIntent | undefined {
   return commanderControlOrQuery(bodyCommand);
 }
 
+function releaseCommanderFallback(intent: GoalIntentProposal): CommanderGoalIntent {
+  if (intent.kind === 'resume' && !intent.goalId && followupKind(intent.text) === 'continue') {
+    return { kind: 'clarify', text: intent.text };
+  }
+  return releaseSelfContainedBotWork(releaseOpenInquiry(intent));
+}
+
 /** Short aliases and reorder commands are available only in canonical Bot intake. */
 export function classifyCommanderGoalIntents(raw: string, goals: GoalIntakeContext[]): CommanderGoalIntent[] | undefined {
   const text = visibleTaskText(raw);
@@ -239,7 +246,11 @@ export function classifyCommanderGoalIntents(raw: string, goals: GoalIntakeConte
   const independent = text.split(/[；;\n，,]\s*(?=另外|顺便|also\b)/i);
   const intents = independent.map(commanderClause);
   if (!intents.some(Boolean)) return undefined;
-  return independent.flatMap((clause, index) => intents[index] ? [intents[index]!] : fallbackIntents(clause, goals));
+  const classified = independent.flatMap((clause, index) => {
+    const commander = intents[index];
+    return commander ? [commander] : fallbackIntents(clause, goals).map(releaseCommanderFallback);
+  });
+  return classified.length <= GOAL_INTAKE_SPLIT_LIMIT ? classified : [{ kind: 'clarify', text }];
 }
 
 const JUDGE_KINDS = new Set(['new_goal', 'amend_goal', 'query', 'pause', 'resume', 'cancel', 'reprioritize', 'chat']);
@@ -332,16 +343,94 @@ const exploreInquiry = /看看[\s\S]{0,40}(?:有什么|哪些)[\s\S]{0,24}(?:可
 const consultInquiry = /商量一下|商量商量|讨论一下|你觉得|你怎么看|要不要先|是否应该|是不是该|你先说说|先确认一下|我先看看你|let's discuss|what do you think/i;
 
 function hasStatedOutcome(text: string): boolean {
-  return /完成结果(?:是|为)|验收(?:标准|条件)是|(?:交付物|结果)是/.test(text);
+  return /完成结果(?:是|为)|验收(?:标准|条件)(?:是|为|[:：])|(?:交付物|结果)(?:是|为|[:：])|\b(?:acceptance criteri(?:a|on)|definition of done|expected (?:outcome|output|deliverable)|deliverables?)\s*(?:is|are|:)/i.test(text);
 }
 function hasImperativeWork(text: string): boolean {
   const stripped = text.replace(/开发规则|开发规范|开发约定/g, '');
   return /(?:请|帮我|麻烦)[\s\S]{0,16}(?:分析|实现|添加|修复|编写|设计|检查|调查|改成|做完|搬到|迁移到|开发)/.test(stripped)
     || /^(?:请|帮我|麻烦)?\s*(?:分析|实现|添加|修复|编写|设计|检查|调查|改成|做完|搬到|迁移到|开发)/.test(stripped);
 }
-const deliveryWork = /完成结果(?:是|为)|验收(?:标准|条件)|交付物|(?:修复|修改|改成|实现|添加|开发|编写|部署|迁移|重构|写好|做完|提交|发布)|\b(?:fix|implement|build|deploy|migrate|refactor)\b/i;
+const deliveryWork = /完成结果(?:是|为)|验收(?:标准|条件)|交付物|(?:修复|修改|改成|实现|添加|开发|编写|部署|迁移|重构|写好|做完|提交|发布)|\b(?:fix|implement|build|deploy|migrate|refactor|acceptance criteri(?:a|on)|deliverables?)\b/i;
 const isolatedHandoff = /拆成子任务|拆成并行|并行处理|分别交给|交给(?:规划|实现|验收|评估)|子代理/;
 const selfContainedWork = /分析|说明|解释|看看|看下|检查|查看|总结|梳理|对比|模拟面试|出题|评分|改进建议|\b(?:analy[sz]e|explain|inspect|summarize|interview|quiz)\b/i;
+const readOnlyLookupWork = /搜索|检索|查询|查一下|查下|查找|找一下|找下|筛选|推荐|盘点|列一下|列出|\b(?:search|lookup|look up|find|filter|list|recommend)\b/i;
+const alwaysSpecialistWork = /调研|深度研究|浏览器|网页操作|电脑操作|桌面操作|\b(?:deep\s+research|computer\s+use|browser\s+(?:automation|task|action|control|session)|(?:use|open|in|via)\s+(?:the\s+)?browser)\b/i;
+const enClauseSpecialistVerb = /^(?:research|investigate|researching|investigating)\b/i;
+const enSpecialistInfinitive = /\bto\s+(?:research|investigate)\b/i;
+const bareStatusNoun = /^(?:部署|开发|修复|实现|更新|发布)?(?:进度|状态)[？?吗么呢\s]*$|^(?:deploy(?:ment)?|build|fix|release)\s+(?:status|progress)[?\s]*$/i;
+const zhExternalActionWork = /保存|存到|存成|存为|写入|写进|追加|覆盖|删除|更新|升级|执行|运行|重启|发起|启动|创建|触发|回滚|安装|发送|发到|发给|发进|发在|发往|发邮件|邮件给|发消息|发通知|发私信|私信|发群|发飞书|发钉钉|发企微|推送|通知|提醒|分享|转发|抄送|贴到|贴进|上传|下载|导入|导出|登记|入库|落库|通信|委派|委托|修改|改为|更正|预订|预定|预约|下单|买入|卖出|购买|支付|转账|合并|提交|签收|审批|批准|克隆|拉取|复制|拷贝|移动|重命名|归档|清理|清空|重置|绑定|解绑|授权|撤销|自动跟进|定时|监控/;
+const enLyAdjectives = new Set(['weekly', 'daily', 'monthly', 'yearly', 'hourly', 'quarterly', 'early', 'friendly', 'likely', 'unlikely', 'lonely', 'lovely', 'costly', 'deadly', 'ugly', 'silly', 'holy', 'lively', 'timely', 'elderly', 'orderly']);
+const enPlainAdverbs = new Set(['please', 'also', 'just', 'still', 'then', 'next', 'finally', 'afterwards', 'furthermore', 'moreover', 'very', 'quite', 'really', 'so', 'too', 'only', 'even', 'now', 'later', 'soon', 'always']);
+const enClausePrefix = /^(?:(?:can|could|would|will|should)\s+you|you\s+(?:can|could|should|will|need\s+to|must)|(?:please\s+)?help\s+me|(?:i\s+(?:want|need)\s+you\s+to)|(?:make\s+sure|be\s+sure|remember|don't\s+forget|do\s+not\s+forget)\s+(?:you\s+|to\s+)|(?:go\s+ahead\s+and)|(?:let's|let\s+us))\s+/i;
+const enStrictActionVerb = /^(?:save|store|persist|write|append|overwrite|delete|remove|upgrade|edit|modify|run|execute|restart|create|trigger|invoke|rollback|roll\s+back|install|send|notify|remind|forward|upload|download|push|import|export|delegate|monitor|reserve|buy|sell|pay|transfer|merge|approve|reject|cancel|archive|reset|configure|bind|grant|revoke|apply|submit|rename|clone|deploy|publish|draft)\b/i;
+const enActionGerund = /^(?:e-?mailing|mailing|sending|notifying|alerting|posting|sharing|saving|storing|persisting|writing|uploading|downloading|exporting|importing|booking|reserving|deploying|publishing|deleting|removing|updating|modifying|executing|restarting|forwarding|reminding|messaging|pinging|merging|approving|rejecting|cancelling|canceling|archiving|scheduling|committing|copying|moving|syncing|triggering|creating|installing|applying|submitting|drafting|commenting|replying)(?:\s+(\S+)|$)/i;
+const enGerundNounHead = /^(?:templates?|examples?|samples?|guides?|tips?|limits?|rules?|polic(?:y|ies)|history|histories|logs?|notes?|lists?|settings?|counts?|metrics?|stats?|docs?|articles?|tools?|features?|rates?|fees?|costs?|options?)\b/i;
+const enActionInfinitiveOrGerund = /(?:(?<!\b(?:how|guide|steps|tutorial|ways|instructions?)\s)\bto\s+(?:e-?mail|mail|send|notify|alert|post|share|save|store|persist|write|upload|download|export|import|book|reserve|order|buy|sell|pay|transfer|deploy|publish|delete|remove|update|upgrade|edit|modify|change|run|execute|restart|trigger|rollback|roll\s+back|install|forward|remind|message|dm|ping|merge|commit|approve|reject|cancel|archive|schedule|delegate|monitor|apply|submit|draft)\b|\b(?:before|after|while|by)\s+(?:e-?mailing|mailing|sending|notifying|alerting|posting|sharing|saving|uploading|downloading|exporting|importing|booking|reserving|deploying|publishing|deleting|removing|modifying|executing|restarting|forwarding|reminding|messaging|pinging|merging|approving|rejecting|cancelling|canceling|archiving)\b)/i;
+const enPlatformTarget = '(?:the\\s+)?(?:slack|teams|discord|feishu|lark|dingtalk|wechat|github|gitlab|jira|linear|notion|confluence|twitter|x\\b|reddit|linkedin|facebook|instagram|weibo|xiaohongshu|e-?mail|mail|channel|group|thread|chat|pr\\b|issue|ticket|board|feed|wall)';
+const enDestAction = new RegExp(`^(?:(?:e-?mail|mail|copy|move|sync|commit)\\s+(?!on\\b|of\\b|about\\b|for\\b|from\\b)[\\s\\S]*\\b(?:to\\s+(?!(?:read|learn|study|watch|review|check|see|know|understand|explore|try|use|compare|browse|find|search|filter|list|inspect|analyze|summarize|explain)\\b)|into\\b)|(?:post|share)\\s+(?:(?:on|in|to|into)\\s+${enPlatformTarget}\\b|(?!on\\b|of\\b|about\\b|for\\b|from\\b)[\\s\\S]*\\b(?:to\\s+(?!(?:read|learn|study|watch|review|check|see|know|understand|explore|try|use|compare|browse|find|search|filter|list|inspect|analyze|summarize|explain)\\b)|in\\b|into\\b|with\\b|on\\s+${enPlatformTarget}\\b))|(?:reply|comment)\\s+(?:to|on|in|with)\\b)`, 'i');
+const enHomographVerb = /^(?:e-?mail|mail|book|order|post|share|message|dm|ping|alert|update|change|schedule|commit|patch|copy|move|pull|sync|clean|clear|close|start)(?:\s+(\S+)|$)/i;
+const enHomographNounHead = /^(?:templates?|examples?|samples?|guides?|playbooks?|runbooks?|history|histories|logs?|notes?|lists?|rules?|settings?|counts?|metrics?|stats?|docs?|pages?|articles?|posts?|books?|of|about|for|from)\b/i;
+const enHomographOnTopic = /^on\s+/i;
+const enHomographOnPlatform = new RegExp(`^on\\s+${enPlatformTarget}\\b`, 'i');
+
+function splitEnglishClauses(text: string): string[] {
+  return text.split(/(?:[,;.\n:—–]+|\s+&\s+|\b(?:and|then|before|after)\b)/i);
+}
+
+function stripLeadingEnglishLead(rawClause: string): string {
+  let clause = rawClause.trim();
+  for (let pass = 0; pass < 3; pass += 1) {
+    const words = clause.split(/\s+/);
+    let i = 0;
+    while (i < words.length) {
+      const w = words[i]!.toLowerCase();
+      const isAdverb = enPlainAdverbs.has(w) || (/^[a-z]{3,}ly$/.test(w) && !enLyAdjectives.has(w));
+      if (!isAdverb) break;
+      i += 1;
+    }
+    const afterAdverbs = words.slice(i).join(' ');
+    const afterPrefix = afterAdverbs.replace(enClausePrefix, '').trim();
+    if (afterPrefix === clause) break;
+    clause = afterPrefix;
+  }
+  return clause;
+}
+
+function clauseStartsWithActionGerund(clause: string): boolean {
+  const match = clause.match(enActionGerund);
+  if (!match) return false;
+  return !match[1] || !enGerundNounHead.test(match[1]);
+}
+
+function hasSpecialistWork(text: string): boolean {
+  if (alwaysSpecialistWork.test(text) || enSpecialistInfinitive.test(text)) return true;
+  return splitEnglishClauses(text).some(raw => enClauseSpecialistVerb.test(stripLeadingEnglishLead(raw)));
+}
+
+function englishClauseHasExternalAction(rawClause: string): boolean {
+  const clause = stripLeadingEnglishLead(rawClause);
+  if (!clause) return false;
+  if (enStrictActionVerb.test(clause) || enDestAction.test(clause) || clauseStartsWithActionGerund(clause)) return true;
+  const match = clause.match(enHomographVerb);
+  if (!match) return false;
+  if (!match[1]) return true;
+  const rest = clause.slice(match[0].length - match[1].length);
+  if (enHomographNounHead.test(match[1])) return false;
+  if (enHomographOnTopic.test(rest) && !enHomographOnPlatform.test(rest)) return false;
+  return true;
+}
+
+function hasExternalActionWork(text: string): boolean {
+  if (zhExternalActionWork.test(text) || enActionInfinitiveOrGerund.test(text)) return true;
+  return splitEnglishClauses(text).some(englishClauseHasExternalAction);
+}
+
+function isStatusQueryMessage(text: string): boolean {
+  if (!/(进度|进展|做到哪|怎么样了|状态如何|完成了吗|完成了没|跑完了没|还没好|status|progress|how.*going)/i.test(text)) return false;
+  if (requestsWork(text)) return false;
+  if (bareStatusNoun.test(text)) return true;
+  return !hasStatedOutcome(text) && !hasSpecialistWork(text) && !hasExternalActionWork(text);
+}
 
 /** Returning an existing deployment result is not a request to deploy again. */
 function isHistoricalResultQuery(text: string): boolean {
@@ -352,6 +441,7 @@ function isHistoricalResultQuery(text: string): boolean {
     .replace(/(?:部署|发布|构建)(?:版本|状态|结果|日志|报告)/g, '历史结果')
     .replace(/\b(?:deployment|deployed|build|release)\s+(?:version|status|result|report|log)\b/gi, 'historical result');
   return !deliveryWork.test(request)
+    && !hasExternalActionWork(request)
     && !/保存|写入|删除|更新|升级|执行|运行|重启|发起|启动|创建|触发|回滚|安装|发送|重试|\b(?:publish|upgrade|update|save|write|delete|remove|run|execute|restart|start|create|trigger|rollback|roll back|install|send|retry|change)\b/i.test(request);
 }
 
@@ -366,13 +456,22 @@ function isFactAcknowledgment(text: string): boolean {
     || /^(?:负责人|预算|期限|地点|代号|名称)(?:(?:为|是|改为|更正为)[\p{L}\d. _-]{1,40}|保持不变)$/u.test(clause));
 }
 
+/** Search, filter, recommend, or list work the current Bot can answer in this chat. */
+export function isReadOnlyLookupBotWork(text: string): boolean {
+  if (!readOnlyLookupWork.test(text)) return false;
+  if (hasStatedOutcome(text) || isolatedHandoff.test(text) || deliveryWork.test(text)) return false;
+  if (/设计方案|制定[\s\S]{0,12}规划|开发功能/.test(text)) return false;
+  if (hasSpecialistWork(text) || hasExternalActionWork(text)) return false;
+  return true;
+}
+
 /** Analysis, explanation, or inspection the current Bot can finish in this chat. A stated delivery still stays a goal. */
 export function isSelfContainedBotWork(text: string): boolean {
   if (hasStatedOutcome(text) || isolatedHandoff.test(text)) return false;
   if (isHistoricalResultQuery(text)) return true;
-  if (deliveryWork.test(text)) return false;
+  if (deliveryWork.test(text) || hasSpecialistWork(text) || hasExternalActionWork(text)) return false;
   if (/设计方案|制定[\s\S]{0,12}规划|开发功能/.test(text)) return false;
-  return selfContainedWork.test(text);
+  return selfContainedWork.test(text) || isReadOnlyLookupBotWork(text);
 }
 /** Asking, discussing, or checking memory without a stated deliverable. Shared room classification stays unchanged. */
 export function isUndirectedInquiry(text: string): boolean {

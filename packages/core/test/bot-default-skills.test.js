@@ -172,8 +172,6 @@ test('saved preload injects bro for Bot A only and survives a new store [AC:bot-
   assert.equal(rec.events[0].payload.reason, 'bot_preload');
   assert.equal(rec.events[0].payload.preloaded, true);
   assert.equal(rec.events[0].payload.skillId, 'bro');
-  const saved = fx.runtime.store.getSession(session.id);
-  assert.ok(saved.metadata.loadedSkillNames.map((name) => String(name).toLowerCase()).includes('bro'));
 
   const other = recorder();
   const botB = await buildBotDefaultSkillsAppendix({
@@ -279,6 +277,43 @@ ${SHARE_BODY}
   assert.deepEqual(revoked.loadedIds, []);
   assert.ok(revoked.ignoredIds.includes(sharedId));
   assert.equal(revoked.appendix.includes(SHARE_BODY), false);
+});
+
+test('preloaded guidance leaves mandatory tool activation to explicit loading [AC:bot-default-skills#AC-2] [AC:bot-default-skills#AC-3]', async (t) => {
+  const fx = await openRuntime(t);
+  const { buildBotDefaultSkillsAppendix } = await import('../dist/skills/bot-preload.js');
+  const { botSkillSelectionKey } = await import('../dist/skills/bot-selection.js');
+  const { gateMandatorySkillsForSession } = await import('../dist/skills/mandatory-skill-gate.js');
+  writeSkill(fx.stateDir, 'send-guidance', `---
+name: send-guidance
+description: Outbound workflow guidance
+requiredSkills: [outbound-send]
+---
+Review each draft before dispatch.
+`);
+  await fx.runtime.reloadWorkspaceSkills();
+  const store = fx.runtime.store;
+  const key = botSkillSelectionKey(fx.a.id);
+  const sessionId = fx.a.canonicalSessionId;
+  const preload = (promptBuilder = fx.runtime.promptBuilder) => buildBotDefaultSkillsAppendix({ store, promptBuilder }, store.getSession(sessionId));
+
+  store.setDaemonControl(key, { mode: 'all', preloadIds: ['send-guidance'] });
+  assert.match((await preload()).appendix, /Review each draft before dispatch/);
+  const blocked = gateMandatorySkillsForSession(sessionId, store.getSession(sessionId).metadata, 'schedule_social_post', {});
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.content, /Missing: outbound-send/);
+
+  const promptBuilder = fx.runtime.promptBuilder;
+  const removedDuringCatalog = await preload({
+    getAllowedSkills: (id) => promptBuilder.getAllowedSkills(id),
+    async skillsForSession(id) {
+      const skills = await promptBuilder.skillsForSession(id);
+      store.setDaemonControl(key, { mode: 'all' });
+      return skills;
+    },
+  });
+  assert.deepEqual(removedDuringCatalog.loadedIds, []);
+  assert.equal(removedDuringCatalog.appendix, '');
 });
 
 test('bots without preload and ordinary sessions add no skill text or traces [AC:bot-default-skills#AC-6]', async (t) => {
