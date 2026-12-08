@@ -995,6 +995,25 @@ function notifyAdoptedLatestSurface(
   if (adopted && onLatestSurface) onLatestSurface(adopted);
 }
 
+function resolveRebasedPostEdit(
+  deps: PostSuccessSettleDeps,
+  priorDirtyBase: Record<string, unknown>,
+  server: AuthoritativeServerSnapshot,
+  commitRev: number,
+  settledRev: number
+): Record<string, unknown> | undefined {
+  if (!hasActiveUnsubmittedEdit(deps, server, deps.tracker.assistantRev, commitRev)) return undefined;
+  const rebased = rebaseDirtyModel(priorDirtyBase, deps.userEditedModelRef.current, deps.baseModelRef.current);
+  if (sameModelSnapshot(rebased, deps.baseModelRef.current)) {
+    clearSubmittedPointerOps(deps.unsubmittedOpsRef);
+    deps.dirtyRef.current = false;
+    deps.editSeqRef.current = deps.tracker.lastSubmitSeq;
+    return undefined;
+  }
+  updatePreservedEditRevs(deps, settledRev, deps.tracker.assistantRev);
+  return rebased;
+}
+
 export function settleTrackedPostSuccess(
   deps: PostSuccessSettleDeps,
   snapshotModel: Record<string, unknown>,
@@ -1017,10 +1036,9 @@ export function settleTrackedPostSuccess(
     deps.baseModelRef,
     res
   );
-  if (hasActiveUnsubmittedEdit(deps, server, tracker.assistantRev, commitRev)) {
-    updatePreservedEditRevs(deps, settledRev, tracker.assistantRev);
-    const rebased = rebaseDirtyModel(priorDirtyBase, deps.userEditedModelRef.current, deps.baseModelRef.current);
-    writeOptionalDirtyBase(deps.dirtyBaseModelRef, deps.baseModelRef.current);
+  const rebased = resolveRebasedPostEdit(deps, priorDirtyBase, server, commitRev, settledRev);
+  writeOptionalDirtyBase(deps.dirtyBaseModelRef, deps.baseModelRef.current);
+  if (rebased) {
     deps.userEditedModelRef.current = rebased;
     notifyAdoptedLatestSurface(adopted, deps.onLatestSurface);
     deps.onFloorRev(settledRev);
@@ -1036,7 +1054,6 @@ export function settleTrackedPostSuccess(
     );
     return;
   }
-  writeOptionalDirtyBase(deps.dirtyBaseModelRef, deps.baseModelRef.current);
   notifyAdoptedLatestSurface(adopted, deps.onLatestSurface);
   deps.onFloorRev(settledRev);
   finalizeCleanSuccess(
@@ -1133,21 +1150,26 @@ function computeFrameAssistantRev(deps: SurfaceFrameSyncDeps): number {
   return Math.max(deps.tracker.assistantRev, resolved);
 }
 
-function applyPreservedDirtyFrame(
+function tryApplyPreservedDirtyFrame(
   deps: SurfaceFrameSyncDeps,
   priorDirtyBase: Record<string, unknown>,
   picked: { base: Record<string, unknown>; rev: number },
   incomingRev: number,
   incomingAssistantRev: number,
   generation: number
-): void {
+): boolean {
   const rebased = rebaseDirtyModel(priorDirtyBase, deps.userEditedModelRef.current, picked.base);
+  if (sameModelSnapshot(rebased, picked.base)) {
+    clearLocalA2uiDraftUpTo(deps.sessionId, deps.state.surfaceId, picked.rev, generation);
+    return false;
+  }
   writeOptionalDirtyBase(deps.dirtyBaseModelRef, picked.base);
   advanceSettledFloor(deps.tracker, incomingRev);
   advanceAssistantFloor(deps.tracker, incomingAssistantRev);
   deps.userEditedModelRef.current = rebased;
   deps.setDataModel(rebased);
   writeLocalA2uiDraft(deps.sessionId, deps.state.surfaceId, picked.rev, rebased, generation);
+  return true;
 }
 
 export function syncSurfaceFrame(deps: SurfaceFrameSyncDeps): void {
@@ -1160,8 +1182,10 @@ export function syncSurfaceFrame(deps: SurfaceFrameSyncDeps): void {
     picked.rev
   );
   const incomingAssistantRev = computeFrameAssistantRev(deps);
-  if (shouldPreserveDirtyOnFrame(deps, incomingRev, generation, incomingAssistantRev)) {
-    applyPreservedDirtyFrame(deps, priorDirtyBase, picked, incomingRev, incomingAssistantRev, generation);
+  if (
+    shouldPreserveDirtyOnFrame(deps, incomingRev, generation, incomingAssistantRev) &&
+    tryApplyPreservedDirtyFrame(deps, priorDirtyBase, picked, incomingRev, incomingAssistantRev, generation)
+  ) {
     return;
   }
   deps.dirtyRef.current = false;

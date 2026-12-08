@@ -15,7 +15,8 @@ import { translate } from '../../../lib/i18n/t.ts';
 const localRequire = createRequire(import.meta.url);
 const here = path.dirname(fileURLToPath(import.meta.url));
 const jsxRuntime = localRequire('react/jsx-runtime');
-const opened: Array<{ type: unknown; props: Record<string, unknown> }> = [];
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const opened: Array<{ type: unknown; props: Record<string, any> }> = [];
 let pack: typeof zh = zh;
 
 const trackedJsx = {
@@ -99,7 +100,7 @@ function paint(node: React.ReactElement) {
 function surfaceProps(
   component: Record<string, unknown>,
   model: unknown,
-  dispatch: (...args: unknown[]) => void,
+  dispatch: (...args: unknown[]) => void = () => {},
   extra: { childText?: string; resolveChildText?: (id: string) => string } = {}
 ) {
   return {
@@ -371,7 +372,9 @@ test('svg geometry stays finite for zero, single-point, and flat series [AC:a2ui
   const foldMod = loadFile(path.join(here, '../fold.ts'));
   const ctxMod = loadFile(path.join(here, '../SurfaceContext.tsx'));
   const foldA2uiMessages = foldMod.foldA2uiMessages as (msgs: unknown[]) => Map<string, { generation?: number; dataRevision: number }>;
-  const buildSurfaceContext = ctxMod.buildSurfaceContext as (msgs: unknown[]) => { states: Map<string, { dataRevision: number; dataModel: Record<string, unknown> }> };
+  const buildSurfaceContext = ctxMod.buildSurfaceContext as (msgs: unknown[]) => {
+    states: Map<string, { dataRevision: number; assistantRevision?: number; generation?: number; dataModel: Record<string, unknown> }>;
+  };
   const folded = foldA2uiMessages([
     { version: 'v0.9', createSurface: { surfaceId: 's1', catalogId: 'cat' } },
     { version: 'v0.9', deleteSurface: { surfaceId: 's1' } },
@@ -442,8 +445,9 @@ test('svg geometry stays finite for zero, single-point, and flat series [AC:a2ui
 
   // 512-bar dense series keeps every bar strictly inside [16, 344] of the 360-unit SVG viewBox
   const dense512 = Array.from({ length: 512 }, (_, idx) => ({ label: `P${idx}`, value: (idx % 9) + 1 }));
+  const barSlot = chartMod.barSlot as (idx: number, count: number) => { x: number; width: number };
   for (let idx = 0; idx < dense512.length; idx += 1) {
-    const slot = chartMod.barSlot(idx, dense512.length) as { x: number; width: number };
+    const slot = barSlot(idx, dense512.length);
     assert.ok(slot.width > 0);
     assert.ok(slot.x >= 16, `bar ${idx} x=${slot.x} < 16`);
     assert.ok(slot.x + slot.width <= 344.0001, `bar ${idx} right=${slot.x + slot.width} > 344`);
@@ -622,12 +626,26 @@ test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive wid
       maxBytes?: number,
       baseModel?: Record<string, unknown>
     ) => Record<string, unknown>;
-    readLocalA2uiDraft: (sid: string, surf: string) => unknown;
+    readLocalA2uiDraft: (
+      sid: string,
+      surf: string
+    ) => { dataRevision: number; generation?: number; dataModel: Record<string, unknown> } | undefined;
     writeLocalA2uiDraft: (sid: string, surf: string, rev: number, model: Record<string, unknown>, gen?: number) => void;
     resolveSurfaceDataModel: (base: Record<string, unknown>, rev: number, local?: unknown) => Record<string, unknown>;
   };
   const buildSurfaceContext = ctxMod.buildSurfaceContext as (msgs: unknown[]) => {
-    states: Map<string, { dataRevision: number; dataModel: Record<string, unknown> }>;
+    states: Map<
+      string,
+      {
+        surfaceId: string;
+        catalogId: string;
+        components: Map<string, unknown>;
+        dataRevision: number;
+        assistantRevision?: number;
+        generation?: number;
+        dataModel: Record<string, unknown>;
+      }
+    >;
   };
 
   // 65,601 non-zero bars render every formatted <rect> with positive non-zero width and right edge <= 344.00
@@ -655,7 +673,8 @@ test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive wid
   }
 
   // >8 KiB action snapshot wire replay preserves 3800-char submitted value in nested matrix AND keeps server===replay parity when 3800 + 3x2300 cells are edited together
-  const coreMod = await import('../../../../../packages/core/dist/a2ui/surface-state.js');
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const coreMod: Record<string, any> = await import('../../../../../packages/core/dist/a2ui/surface-state.js');
   const submitted3800 = 'Z'.repeat(3800);
   const initMat = [
     ['old-0-0', 'old-0-1'],
@@ -1502,6 +1521,7 @@ test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive wid
           components: Map<string, unknown>;
           dataModel: Record<string, unknown>;
           dataRevision: number;
+          assistantRevision?: number;
           generation?: number;
         };
         sessionId: string;
@@ -2065,6 +2085,60 @@ test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive wid
       assert.equal(h9.draftPuts[0]?.payload.dataRevision, 1);
       assert.deepEqual(h9.draftPuts[0]?.payload.dataModel, { note: 'edited-once' });
       h9.unmount();
+    }
+
+    // H10 (Duplicate-submit one-fail-one-succeed in BOTH callback orders, including #2 fail BEFORE #1 ok):
+    // Once #1 succeeds at rev 2 with the exact same snapshot, UI stays { note: 'edited-once' }, localStorage has NO draft, and NO redundant PUT is sent!
+    for (const failSecondFirst of [true, false]) {
+      const h10 = mountUseSurfaceDraftHarness();
+      const sid10 = failSecondFirst ? 'sess-h10a' : 'sess-h10b';
+      const handlers10: Array<{ resolve: (v: unknown) => void; reject: (e: Error) => void }> = [];
+      h10.setPostAction(
+        () =>
+          new Promise((resolve, reject) => {
+            handlers10.push({ resolve, reject });
+          })
+      );
+      h10.render({
+        sessionId: sid10,
+        state: { surfaceId: 'surf-h10', catalogId: 'cat', components: new Map(), dataModel: { note: 'srv' }, dataRevision: 1, assistantRevision: 1 },
+        serverDraft: { dataRevision: 1, dataModel: {} }
+      });
+      h10.current().setAt('/note', 'edited-once');
+      const snap10 = h10.current().dataModel;
+      const p10a = h10.current().submitAction({ surfaceId: 'surf-h10', name: 'save', context: {}, formState: { note: 'edited-once' } }, snap10);
+      const p10b = h10.current().submitAction({ surfaceId: 'surf-h10', name: 'save', context: {}, formState: { note: 'edited-once' } }, snap10);
+      for (let tick = 0; tick < 8 && handlers10.length < 2; tick += 1) {
+        await Promise.resolve();
+      }
+      if (failSecondFirst) {
+        handlers10[1]!.reject(new Error('duplicate #2 fails before #1 response'));
+        await p10b;
+        handlers10[0]!.resolve({
+          dataRevision: 2,
+          assistantRevision: 1,
+          generation: 0,
+          dataModel: { note: 'edited-once' },
+          latestSurface: { dataRevision: 2, assistantRevision: 1, generation: 0, dataModel: { note: 'edited-once' } }
+        });
+        await p10a;
+      } else {
+        handlers10[0]!.resolve({
+          dataRevision: 2,
+          assistantRevision: 1,
+          generation: 0,
+          dataModel: { note: 'edited-once' },
+          latestSurface: { dataRevision: 2, assistantRevision: 1, generation: 0, dataModel: { note: 'edited-once' } }
+        });
+        await p10a;
+        handlers10[1]!.reject(new Error('duplicate #2 fails after #1 response'));
+        await p10b;
+      }
+      assert.deepEqual(h10.current().dataModel, { note: 'edited-once' });
+      assert.equal(draftMod.readLocalA2uiDraft(sid10, 'surf-h10'), undefined);
+      await new Promise((r) => setTimeout(r, 380));
+      assert.equal(h10.draftPuts.length, 0);
+      h10.unmount();
     }
   } finally {
     Reflect.deleteProperty(globalThis, 'localStorage');
