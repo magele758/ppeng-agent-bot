@@ -17,6 +17,7 @@ import {
   readFileSync,
   renameSync,
   rmdirSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -30,6 +31,9 @@ import {
 } from '@ppeng/agent-loop';
 
 export const DEFAULT_MAX_FILE_BYTES = 10 * 1024 * 1024;
+export const DEFAULT_TX_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+export const DEFAULT_TX_KEEP_LATEST_PER_SCOPE = 2;
+const TX_TMP_GRACE_MS = 60 * 60 * 1000;
 const SKIPPED_DIRS = new Set(['.git', 'node_modules', '.agent-state', '.next', 'dist']);
 
 export interface CasFileEntry {
@@ -248,6 +252,23 @@ export class CasFileJournalTx {
       removedFiles.push(rel);
     }
   }
+
+  gc(options?: { maxAgeMs?: number; keepLatestPerScope?: number; nowMs?: number }): {
+    removedManifests: number;
+    removedBlobs: number;
+    reclaimedBytes: number;
+  } {
+    const nowMs = options?.nowMs ?? Date.now();
+    const maxAgeMs = options?.maxAgeMs ?? DEFAULT_TX_MAX_AGE_MS;
+    const keepLatest = options?.keepLatestPerScope ?? DEFAULT_TX_KEEP_LATEST_PER_SCOPE;
+    const kept = retainManifests(readGcManifests(this.manifestsDir), nowMs, maxAgeMs, keepLatest);
+    const swept = sweepOrphanBlobs(this.blobsDir, digestSet(kept.surviving), nowMs);
+    return {
+      removedManifests: kept.removedManifests,
+      removedBlobs: swept.removedBlobs,
+      reclaimedBytes: kept.reclaimedBytes + swept.reclaimedBytes,
+    };
+  }
 }
 
 export function entriesEqual(a: CasFileEntry | undefined, b: CasFileEntry | undefined): boolean {
@@ -269,4 +290,238 @@ export function collectUnionPaths(
 ): string[] {
   const set = new Set<string>([...Object.keys(a), ...Object.keys(b)]);
   return [...set].sort();
+}
+
+interface GcManifest {
+  id: string;
+  scopeId: string;
+  createdAt: string;
+  createdMs: number;
+  path: string;
+  bytes: number;
+  digests: string[];
+}
+
+interface GcIdentity {
+  id: string;
+  scopeId: string;
+  createdAt: string;
+  files?: Record<string, { sha256?: string }>;
+}
+
+interface GcTally {
+  surviving: GcManifest[];
+  removedManifests: number;
+  reclaimedBytes: number;
+}
+
+function readGcManifests(dir: string): GcManifest[] {
+  const out: GcManifest[] = [];
+  for (const name of jsonNames(dir)) pushGcManifest(out, join(dir, name));
+  return out;
+}
+
+function pushGcManifest(out: GcManifest[], path: string): void {
+  const parsed = parseGcManifest(path);
+  if (parsed) out.push(parsed);
+}
+
+function jsonNames(dir: string): string[] {
+  try {
+    return readdirSync(dir).filter(isJsonName);
+  } catch {
+    return [];
+  }
+}
+
+function isJsonName(name: string): boolean {
+  return name.endsWith('.json');
+}
+
+function parseGcManifest(path: string): GcManifest | undefined {
+  try {
+    const text = readFileSync(path);
+    const parsed: unknown = JSON.parse(text.toString('utf8'));
+    if (!isGcIdentity(parsed)) return undefined;
+    return toGcManifest(path, text.length, parsed);
+  } catch {
+    return undefined;
+  }
+}
+
+function isGcIdentity(value: unknown): value is GcIdentity {
+  if (!isRecord(value)) return false;
+  return hasIdentityFields(value);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object';
+}
+
+function hasIdentityFields(value: Record<string, unknown>): boolean {
+  if (typeof value.id !== 'string') return false;
+  if (typeof value.scopeId !== 'string') return false;
+  return typeof value.createdAt === 'string';
+}
+
+function toGcManifest(path: string, bytes: number, value: GcIdentity): GcManifest {
+  return {
+    id: value.id,
+    scopeId: value.scopeId,
+    createdAt: value.createdAt,
+    createdMs: Date.parse(value.createdAt),
+    path,
+    bytes,
+    digests: manifestDigests(value.files),
+  };
+}
+
+function manifestDigests(files: GcIdentity['files']): string[] {
+  if (!files) return [];
+  return Object.values(files).map(digestOf).filter(isDigest);
+}
+
+function digestOf(entry: { sha256?: string } | undefined): string | undefined {
+  if (typeof entry?.sha256 !== 'string') return undefined;
+  if (entry.sha256.length === 0) return undefined;
+  return entry.sha256;
+}
+
+function isDigest(sha: string | undefined): sha is string {
+  return typeof sha === 'string';
+}
+
+function retainManifests(manifests: GcManifest[], nowMs: number, maxAgeMs: number, keepLatest: number): GcTally {
+  const tally: GcTally = { surviving: [], removedManifests: 0, reclaimedBytes: 0 };
+  for (const group of groupManifests(manifests).values()) mergeTally(tally, tallyGroup(group, nowMs, maxAgeMs, keepLatest));
+  return tally;
+}
+
+function mergeTally(into: GcTally, extra: GcTally): void {
+  into.surviving.push(...extra.surviving);
+  into.removedManifests += extra.removedManifests;
+  into.reclaimedBytes += extra.reclaimedBytes;
+}
+
+function groupManifests(manifests: GcManifest[]): Map<string, GcManifest[]> {
+  const groups = new Map<string, GcManifest[]>();
+  for (const manifest of manifests) pushGroup(groups, manifest);
+  return groups;
+}
+
+function pushGroup(groups: Map<string, GcManifest[]>, manifest: GcManifest): void {
+  const list = groups.get(manifest.scopeId);
+  if (list) list.push(manifest);
+  else groups.set(manifest.scopeId, [manifest]);
+}
+
+function tallyGroup(group: GcManifest[], nowMs: number, maxAgeMs: number, keepLatest: number): GcTally {
+  const ordered = [...group].sort(compareManifestNewest);
+  const tally: GcTally = { surviving: [], removedManifests: 0, reclaimedBytes: 0 };
+  for (let i = 0; i < ordered.length; i++) applyKeep(tally, ordered[i]!, i, nowMs, maxAgeMs, keepLatest);
+  return tally;
+}
+
+function applyKeep(
+  tally: GcTally,
+  item: GcManifest,
+  index: number,
+  nowMs: number,
+  maxAgeMs: number,
+  keepLatest: number
+): void {
+  if (keepManifest(index, nowMs - item.createdMs, keepLatest, maxAgeMs)) tally.surviving.push(item);
+  else dropManifest(tally, item);
+}
+
+function dropManifest(tally: GcTally, item: GcManifest): void {
+  tally.reclaimedBytes += unlinkReclaim(item.path, item.bytes);
+  tally.removedManifests += 1;
+}
+
+function keepManifest(index: number, ageMs: number, keepLatest: number, maxAgeMs: number): boolean {
+  if (index < keepLatest) return true;
+  return ageMs <= maxAgeMs;
+}
+
+function compareManifestNewest(a: GcManifest, b: GcManifest): number {
+  if (a.createdAt !== b.createdAt) return a.createdAt > b.createdAt ? -1 : 1;
+  if (a.id === b.id) return 0;
+  return a.id > b.id ? -1 : 1;
+}
+
+function digestSet(manifests: GcManifest[]): Set<string> {
+  const set = new Set<string>();
+  for (const manifest of manifests) addDigests(set, manifest.digests);
+  return set;
+}
+
+function addDigests(set: Set<string>, digests: string[]): void {
+  for (const sha of digests) set.add(sha);
+}
+
+function sweepOrphanBlobs(dir: string, referenced: Set<string>, nowMs: number): { removedBlobs: number; reclaimedBytes: number } {
+  const totals = { removedBlobs: 0, reclaimedBytes: 0 };
+  for (const name of blobNames(dir)) noteSweptBlob(totals, reclaimBlob(join(dir, name), name, referenced, nowMs));
+  return totals;
+}
+
+function noteSweptBlob(totals: { removedBlobs: number; reclaimedBytes: number }, gained: number | undefined): void {
+  if (gained === undefined) return;
+  totals.reclaimedBytes += gained;
+  totals.removedBlobs += 1;
+}
+
+function blobNames(dir: string): string[] {
+  try {
+    return readdirSync(dir);
+  } catch {
+    return [];
+  }
+}
+
+function reclaimBlob(path: string, name: string, referenced: Set<string>, nowMs: number): number | undefined {
+  if (referenced.has(name)) return undefined;
+  const st = statFile(path);
+  if (!st) return undefined;
+  if (skipRecentTmp(name, st.mtimeMs, nowMs)) return undefined;
+  return unlinkReclaim(path, st.size);
+}
+
+function statFile(path: string): { size: number; mtimeMs: number } | undefined {
+  try {
+    const st = statSync(path);
+    if (!st.isFile()) return undefined;
+    return st;
+  } catch {
+    return undefined;
+  }
+}
+
+function skipRecentTmp(name: string, mtimeMs: number, nowMs: number): boolean {
+  if (!isTxTmpName(name)) return false;
+  return nowMs - mtimeMs <= TX_TMP_GRACE_MS;
+}
+
+function isTxTmpName(name: string): boolean {
+  return name.startsWith('.tx-tmp-') || name.includes('.tx-tmp-');
+}
+
+function unlinkReclaim(path: string, bytes: number): number {
+  try {
+    unlinkSync(path);
+    return bytes;
+  } catch (err) {
+    if (txErrno(err) === 'ENOENT') return 0;
+    throw err;
+  }
+}
+
+function txErrno(err: unknown): string | undefined {
+  if (!isTxErrno(err)) return undefined;
+  return typeof err.code === 'string' ? err.code : undefined;
+}
+
+function isTxErrno(err: unknown): err is { code?: unknown } {
+  return Boolean(err) && typeof err === 'object';
 }

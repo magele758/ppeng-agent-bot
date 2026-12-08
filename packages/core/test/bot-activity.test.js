@@ -1,7 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
-import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import { createBot } from '../dist/bots/bot-facade.js';
 import { assembleBotActivity, botActivityStatus, listSessionBotActivity } from '../dist/bots/bot-activity.js';
@@ -187,7 +185,7 @@ test('assemble lists in-flight routines and background work for this bot [AC:bot
 test('listSessionBotActivity reads routine runs and background jobs [AC:bot-activity-rail#AC-1] [AC:bot-activity-rail#AC-6]', (t) => {
   let store;
   t.after(() => store.db.close());
-  store = new SqliteStateStore(join(createTempDir(t, 'bot-activity-'), 'state.db'));
+  store = new SqliteStateStore(':memory:');
   const host = {
     store,
     runImageRetention: async () => {},

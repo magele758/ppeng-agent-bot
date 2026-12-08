@@ -55,7 +55,41 @@ export function contextSnapshotFingerprint(
   return JSON.stringify(blocks.map((block) => [block.kind, block.label, block.tokens, block.text]));
 }
 
-export function parseContextSnapshotBlocks(raw: unknown): ContextSnapshotBlock[] {
+export type ContextSnapshotBlobResolver = (digest: string) => string | undefined;
+
+function resolveBlockText(row: Record<string, unknown>, resolveBlob?: ContextSnapshotBlobResolver): string {
+  if (typeof row.textRef === 'string' && row.textRef && resolveBlob) {
+    const resolved = resolveBlob(row.textRef);
+    if (resolved !== undefined) return resolved;
+  }
+  return typeof row.text === 'string' ? row.text : '';
+}
+
+function parseBlockEntry(
+  row: Record<string, unknown>,
+  index: number,
+  resolveBlob?: ContextSnapshotBlobResolver
+): ContextSnapshotBlock {
+  const text = resolveBlockText(row, resolveBlob);
+  const tokens = typeof row.tokens === 'number' && Number.isFinite(row.tokens) ? Math.max(0, row.tokens) : 0;
+  const disposition: ContextBlockDisposition =
+    row.disposition === 'summarize' || row.disposition === 'dropped' ? row.disposition : 'keep';
+  return {
+    id: typeof row.id === 'string' && row.id ? row.id : `block-${index}`,
+    kind: typeof row.kind === 'string' && row.kind ? row.kind : 'user',
+    label: typeof row.label === 'string' ? row.label : '',
+    tokens,
+    text,
+    chars: text.length,
+    pinned: row.pinned === true,
+    disposition
+  };
+}
+
+export function parseContextSnapshotBlocks(
+  raw: unknown,
+  resolveBlob?: ContextSnapshotBlobResolver
+): ContextSnapshotBlock[] {
   let value = raw;
   if (typeof raw === 'string') {
     try {
@@ -68,21 +102,7 @@ export function parseContextSnapshotBlocks(raw: unknown): ContextSnapshotBlock[]
   const blocks: ContextSnapshotBlock[] = [];
   for (const item of value) {
     if (!item || typeof item !== 'object') continue;
-    const row = item as Record<string, unknown>;
-    const text = typeof row.text === 'string' ? row.text : '';
-    const tokens = typeof row.tokens === 'number' && Number.isFinite(row.tokens) ? Math.max(0, row.tokens) : 0;
-    const disposition: ContextBlockDisposition =
-      row.disposition === 'summarize' || row.disposition === 'dropped' ? row.disposition : 'keep';
-    blocks.push({
-      id: typeof row.id === 'string' && row.id ? row.id : `block-${blocks.length}`,
-      kind: typeof row.kind === 'string' && row.kind ? row.kind : 'user',
-      label: typeof row.label === 'string' ? row.label : '',
-      tokens,
-      text,
-      chars: text.length,
-      pinned: row.pinned === true,
-      disposition
-    });
+    blocks.push(parseBlockEntry(item as Record<string, unknown>, blocks.length, resolveBlob));
   }
   return blocks;
 }

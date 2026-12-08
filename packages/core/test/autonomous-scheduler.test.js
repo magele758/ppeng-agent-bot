@@ -1,7 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
-import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SqliteStateStore } from '../dist/storage.js';
 import { AutonomousScheduler } from '../dist/services/autonomous-scheduler.js';
 import { cancelSession } from '../dist/runtime/session-control.js';
@@ -9,8 +7,7 @@ import { cancelSession } from '../dist/runtime/session-control.js';
 function openStore(t) {
   let store;
   t.after(() => store.db.close());
-  const dir = createTempDir(t, 'auto-sched-');
-  store = new SqliteStateStore(join(dir, 'state.db'));
+  store = new SqliteStateStore(':memory:');
   return store;
 }
 

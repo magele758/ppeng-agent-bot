@@ -250,6 +250,33 @@ test('multiline mkdtempSync and mkdtemp referencing tmpdir within next 3 added/c
   assert.deepEqual(checkAddedRawMkdtemp(separateHunks), []);
 });
 
+test('added fixture lines that look like +++ b/ do not end a hunk early', () => {
+  const leak = `const dir = ${MKDTEMP_SYNC}join(${TMPDIR_CALL}), 'hdr-'));`;
+  const diff = [
+    'diff --git a/scripts/test/header-lookalike.test.mjs b/scripts/test/header-lookalike.test.mjs',
+    '--- a/scripts/test/header-lookalike.test.mjs',
+    '+++ b/scripts/test/header-lookalike.test.mjs',
+    '@@ -1,1 +1,4 @@',
+    ' keep',
+    '+++ b/not-a-file-header',
+    `+${leak}`,
+    '+tail',
+    '--- a/scripts/test/next-after-counts.test.mjs',
+    '+++ b/scripts/test/next-after-counts.test.mjs',
+    '@@ -1,0 +1,1 @@',
+    `+${leak}`,
+    '',
+  ].join('\n');
+  const violations = checkAddedRawMkdtemp(diff);
+  assert.equal(violations.length, 2);
+  assert.equal(violations[0].file, 'scripts/test/header-lookalike.test.mjs');
+  assert.equal(violations[0].line, 3);
+  assert.equal(violations[0].snippet, leak);
+  assert.equal(violations[1].file, 'scripts/test/next-after-counts.test.mjs');
+  assert.equal(violations[1].line, 1);
+  assert.equal(violations[1].snippet, leak);
+});
+
 test('non-test production source files are ignored', () => {
   const rawLine = `  const dir = ${MKDTEMP_SYNC}join(${TMPDIR_CALL}), 'prod-'));`;
   const diff = [

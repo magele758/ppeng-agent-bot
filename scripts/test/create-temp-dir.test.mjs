@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { createTempDir, createTempDirs } from './helpers/create-temp-dir.mjs';
 
@@ -76,4 +76,51 @@ test('createTempDirs returns each tracked directory and removes them all', async
 
 test('createTempDirs rejects a context without t.after before creating directories', () => {
   assert.throws(() => createTempDirs(null, 'ppeng-missing-dirs'), { name: 'TypeError', message: /t\.after/ });
+});
+
+test('exit sweep removes directories a later t.after recreates', (t) => {
+  const scratch = createTempDir(t, 'ppeng-net-meta-');
+  const reportFile = join(scratch, 'report.json');
+  const script = join(scratch, 'recreate.test.mjs');
+  const helper = new URL('./helpers/create-temp-dir.mjs', import.meta.url);
+  writeFileSync(script, `import test from 'node:test';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createTempDir } from ${JSON.stringify(helper.href)};
+test('recreate', (t) => {
+  const exitBefore = process.listenerCount('exit');
+  const dir = createTempDir(t, 'ppeng-net-');
+  const afterFirst = process.listenerCount('exit');
+  const other = createTempDir(t, 'ppeng-net-b-');
+  const afterSecond = process.listenerCount('exit');
+  writeFileSync(${JSON.stringify(reportFile)}, JSON.stringify({
+    dir,
+    other,
+    exitDeltaFirst: afterFirst - exitBefore,
+    exitDeltaSecond: afterSecond - afterFirst,
+  }));
+  t.after(() => {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'recreated.txt'), 'x');
+    mkdirSync(other, { recursive: true });
+    writeFileSync(join(other, 'recreated.txt'), 'y');
+  });
+});
+`);
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('NODE_TEST') || key.startsWith('NODE_CHANNEL')) delete env[key];
+  }
+  const result = spawnSync(process.execPath, ['--test', script], { encoding: 'utf8', env });
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  const body = JSON.parse(readFileSync(reportFile, 'utf8'));
+  try {
+    assert.equal(body.exitDeltaFirst, 1);
+    assert.equal(body.exitDeltaSecond, 0);
+    assert.equal(existsSync(body.dir), false);
+    assert.equal(existsSync(body.other), false);
+  } finally {
+    rmSync(body.dir, { recursive: true, force: true });
+    rmSync(body.other, { recursive: true, force: true });
+  }
 });

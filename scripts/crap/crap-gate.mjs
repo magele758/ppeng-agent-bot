@@ -264,6 +264,7 @@ function main() {
   process.on('exit', cleanupTemps);
   process.on('SIGINT', () => onSignal(130));
   process.on('SIGTERM', () => onSignal(143));
+  process.on('SIGHUP', () => onSignal(129));
 
   let exitCode = 1;
   try {

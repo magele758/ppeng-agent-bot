@@ -1,8 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import { GoalStore, createGoalRecord } from '../dist/goal/index.js';
 import {
@@ -29,8 +26,7 @@ function kv(entityEnabled = true) {
 }
 
 test('ensureGoalEntityFromMetadata respects entityEnabled=false', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'goal-ent-'));
-  const sqlite = new SqliteStateStore(join(dir, 's.db'));
+  const sqlite = new SqliteStateStore(':memory:');
   try {
     const store = new GoalStore(sqlite.db);
     const none = ensureGoalEntityFromMetadata(
@@ -43,13 +39,11 @@ test('ensureGoalEntityFromMetadata respects entityEnabled=false', () => {
     assert.equal(store.findLatestBySession('s1'), null);
   } finally {
     sqlite.db.close();
-    rmSync(dir, { recursive: true, force: true });
   }
 });
 
 test('upsertGoalFromApi aborts previous active and waiting_user resumes', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'goal-ent-'));
-  const sqlite = new SqliteStateStore(join(dir, 's.db'));
+  const sqlite = new SqliteStateStore(':memory:');
   try {
     const store = new GoalStore(sqlite.db);
     const first = upsertGoalFromApi(store, { sessionId: 's1', condition: 'old' });
@@ -70,7 +64,6 @@ test('upsertGoalFromApi aborts previous active and waiting_user resumes', () => 
     assert.equal(resumed?.status, 'active');
   } finally {
     sqlite.db.close();
-    rmSync(dir, { recursive: true, force: true });
   }
 });
 

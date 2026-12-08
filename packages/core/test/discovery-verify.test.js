@@ -1,14 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
-import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SqliteStateStore } from '../dist/storage.js';
 import { CapabilityRegistry } from '../dist/discovery/index.js';
 import { applyVerify, verifyCapability, verifySchemaBody } from '../dist/discovery/verify.js';
 
 test('verify: openapi body hash → verified; never bound', (t) => {
-  const dir = createTempDir(t, 'verify-');
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+  const store = new SqliteStateStore(':memory:');
   t.after(() => store.db.close());
   const registry = new CapabilityRegistry(store.capabilities());
   const card = registry.create({

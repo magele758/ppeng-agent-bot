@@ -1,14 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
-import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SqliteStateStore } from '../dist/storage.js';
 import { hybridRankIds, reciprocalRankFusion } from '../dist/memory/memory-hybrid.js';
 import { hybridOrderMemories, recallProgressive } from '../dist/memory/memory-recall.js';
 
 function tmpStore(t) {
-  const dir = createTempDir(t, 'mem-hybrid-');
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+  const store = new SqliteStateStore(':memory:');
   t.after(() => store.db.close());
   return store;
 }

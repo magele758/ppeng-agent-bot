@@ -4,9 +4,6 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import {
   parseRepeatGuardMode as parseDaemonRepeatGuard,
@@ -25,8 +22,7 @@ test('repeat guard defaults to weak and the next read sees a save [AC:loop-guard
     assert.equal(parseDaemonRepeatGuard(value), parseLoopRepeatGuard(value));
   }
 
-  const dir = mkdtempSync(join(tmpdir(), 'repeat-guard-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+  const store = new SqliteStateStore(':memory:');
   try {
     assert.equal(readLoopSettings(store).repeatGuard, 'weak');
     assert.equal(resolveRepeatGuardMode(store), 'weak');
@@ -49,7 +45,6 @@ test('repeat guard defaults to weak and the next read sees a save [AC:loop-guard
     assert.equal(readLoopSettings(store).defaultTaskMode, 'fast');
   } finally {
     store.db.close();
-    rmSync(dir, { recursive: true, force: true });
   }
 });
 

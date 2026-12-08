@@ -4,8 +4,6 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
-import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SwarmExecutor } from '../dist/swarm/executor.js';
 import { SwarmStore, createSwarmId, nowIso } from '../dist/swarm/store.js';
 import { SqliteStateStore } from '../dist/storage.js';
@@ -39,8 +37,7 @@ function boundEvidence(overrides = {}) {
 }
 
 function openStore(t) {
-  const dir = createTempDir(t, 'k3-gate-');
-  const sqlite = new SqliteStateStore(join(dir, 'state.db'));
+  const sqlite = new SqliteStateStore(':memory:');
   const close = () => { if (sqlite.db.isOpen) sqlite.db.close(); };
   t.after(close);
   return { store: new SwarmStore(sqlite.db), close };

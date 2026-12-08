@@ -1,7 +1,5 @@
-import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import { CapabilityRegistry } from '../dist/discovery/index.js';
 import {
@@ -27,8 +25,7 @@ test('cbom: stable hash; pin mismatch throws / check fails', (t) => {
 });
 
 test('cbom: bound tool pin drift detected via store', (t) => {
-  const dir = createTempDir(t, 'cbom-');
-  const store = new SqliteStateStore(join(dir, 'state.db')); t.after(() => { try { store.db.close(); } catch { /* already closed */ } });
+  const store = new SqliteStateStore(':memory:'); t.after(() => { try { store.db.close(); } catch { /* already closed */ } });
   const registry = new CapabilityRegistry(store.capabilities());
   const schema = { op: 'listPets', v: 1 };
   const hash = computeSchemaHash(schema);

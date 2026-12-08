@@ -1108,6 +1108,36 @@ export const MIGRATIONS: Migration[] = [
       }
     }
   },
+  {
+    version: 43,
+    description: 'content-addressed context_snapshot_blobs deduplication and orphan GC trigger',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS context_snapshot_blobs (
+          digest TEXT PRIMARY KEY,
+          content TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS context_snapshot_blob_refs (
+          snapshot_id TEXT NOT NULL,
+          digest TEXT NOT NULL,
+          PRIMARY KEY (snapshot_id, digest)
+        );
+        CREATE INDEX IF NOT EXISTS idx_context_snapshot_blob_refs_digest
+          ON context_snapshot_blob_refs(digest);
+        CREATE TRIGGER IF NOT EXISTS context_stack_snapshots_ad
+        AFTER DELETE ON context_stack_snapshots
+        BEGIN
+          DELETE FROM context_snapshot_blob_refs WHERE snapshot_id = old.id;
+          DELETE FROM context_snapshot_blobs
+          WHERE NOT EXISTS (
+            SELECT 1 FROM context_snapshot_blob_refs r
+            WHERE r.digest = context_snapshot_blobs.digest
+          );
+        END;
+      `);
+    }
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

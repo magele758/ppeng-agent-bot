@@ -1,8 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,rmSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
 import {SqliteStateStore} from '../dist/storage.js';
 import {createBot} from '../dist/bots/index.js';
 import {createChatSession} from '../dist/runtime/session-facade.js';
@@ -10,12 +7,12 @@ import {BotRoomService} from '../dist/rooms/index.js';
 import {BotGoalService} from '../dist/bots/goals/service.js';
 import {principalFromSession} from '../dist/bots/bot-identity.js';
 function fixture(t){
- const dir=mkdtempSync(join(tmpdir(),'room-work-')),store=new SqliteStateStore(join(dir,'state.db'));t.after(()=>{store.db.close();rmSync(dir,{recursive:true,force:true});});let starts=0;
+ const store=new SqliteStateStore(':memory:');t.after(()=>{store.db.close();});let starts=0;
  const host={store,runImageRetention:async()=>{},wakeAllAutonomousSessions(){},wakeAgentSessions(){},createChatSession:input=>createChatSession(host,input),runSession:async()=>{starts++;},cancelSession:id=>store.updateSession(id,{status:'idle'})};
  const coordinator=createBot(host,{name:'Coordinator'}),worker=createBot(host,{name:'Machine worker'}),peer=createBot(host,{name:'Peer'}),rooms=new BotRoomService(host),principal=principalFromSession(store,store.getSession(worker.canonicalSessionId));
  let room=rooms.create(principal,{title:'Development',botIds:[coordinator.id,worker.id,peer.id],hostBotId:coordinator.id,maxBotTurns:1,maxCostUsd:0.00001});room=rooms.patch(principal,room.id,{replyMode:'task-collaboration'});
  const goals=new BotGoalService(store,Date.now,worker.canonicalSessionId),send=(text='请开发 microvm 接口，完成 review 并提交 PR。',key='dispatch')=>rooms.sendHumanWork(principal,room.id,{text,mentions:[worker.id],idempotencyKey:key});
- return {dir,store,host,rooms,room,worker,peer,coordinator,principal,goals,send,starts:()=>starts};
+ return {store,host,rooms,room,worker,peer,coordinator,principal,goals,send,starts:()=>starts};
 }
 test('human group work is accepted once before any model and survives discussion budget [AC:bot-room-work-continuity#AC-1] [AC:bot-room-work-continuity#AC-2] [AC:bot-watch-work-continuity#AC-5]',async t=>{
  const f=fixture(t),accepted=f.send(),repeat=f.send();assert.equal(accepted.turn.workRef.goalId,repeat.turn.workRef.goalId);assert.equal(f.goals.list(f.worker.id).length,1);assert.equal(f.starts(),0);assert.equal(accepted.turn.terminationReason,'work_accepted');

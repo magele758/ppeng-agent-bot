@@ -1,13 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 
 test('deleteSession removes the row and its messages', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'session-delete-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+  const store = new SqliteStateStore(':memory:');
   try {
     const session = store.createSession({ title: 'to-delete', mode: 'chat', agentId: 'general' });
     store.appendMessage(session.id, 'user', [{ type: 'text', text: 'hi' }]);
@@ -18,6 +14,6 @@ test('deleteSession removes the row and its messages', () => {
     assert.equal(store.listMessages(session.id).length, 0);
     assert.equal(store.deleteSession(session.id), false);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    store.db.close();
   }
 });

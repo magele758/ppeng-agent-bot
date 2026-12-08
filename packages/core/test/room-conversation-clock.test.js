@@ -1,8 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
-import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
-
 function closeQuiet(db) {
   try { db?.close(); } catch { /* already closed */ }
 }
@@ -28,8 +25,7 @@ const NOW = Date.parse('2026-10-26T16:30:00.000Z');
 
 function fixture(t) {
   const own = trackOwned(t);
-  const dir = createTempDir(t, 'room-clock-');
-  const store = own(new SqliteStateStore(join(dir, 'state.db')));
+  const store = own(new SqliteStateStore(':memory:'));
   const facade = { store, runImageRetention: async () => {}, wakeAllAutonomousSessions: () => {}, wakeAgentSessions: () => {} };
   const a = createBot(facade, { name: 'Alpha' });
   const b = createBot(facade, { name: 'Beta' });

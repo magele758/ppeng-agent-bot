@@ -4,9 +4,6 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import { AGENT_LOOP_SETTINGS_KEY, resolveSteerDrainPolicy } from '../dist/session/steer-drain.js';
 import {
@@ -26,8 +23,7 @@ import {
 import { steerHttpFromCoreAck } from '../../../apps/daemon/dist/steer-ack.js';
 
 test('loop settings default is next_shot_only and persist in daemon_control KV', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'loop-settings-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+  const store = new SqliteStateStore(':memory:');
 
   assert.equal(LOOP_SETTINGS_KEY, AGENT_LOOP_SETTINGS_KEY);
   assert.equal(hasPersistedLoopSettings(store), false);
@@ -80,7 +76,6 @@ test('loop settings default is next_shot_only and persist in daemon_control KV',
   assert.equal(readLoopSettings(store).steerInterruptPolicy, 'disabled', 'patching drain must keep interrupt');
 
   store.db.close();
-  rmSync(dir, { recursive: true, force: true });
 });
 
 test('steer HTTP ack maps core SteerAck onto {ok, queued|steered|rejected}', () => {
@@ -116,8 +111,7 @@ test('steer HTTP ack maps core SteerAck onto {ok, queued|steered|rejected}', () 
 });
 
 test('loop settings persist inboxOverflowCap; default unlimited until Lab opens it', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'loop-overflow-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+  const store = new SqliteStateStore(':memory:');
 
   assert.equal(parseInboxOverflowCap(null), null);
   assert.equal(parseInboxOverflowCap(2), 2);
@@ -147,5 +141,4 @@ test('loop settings persist inboxOverflowCap; default unlimited until Lab opens 
   assert.equal(resolveInboxOverflowCap({ store }), null);
 
   store.db.close();
-  rmSync(dir, { recursive: true, force: true });
 });

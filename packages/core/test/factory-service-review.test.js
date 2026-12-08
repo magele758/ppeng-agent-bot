@@ -1,16 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { SqliteStateStore } from "../dist/storage.js";
 import { createBot } from "../dist/bots/index.js";
 import { BotRoomService } from "../dist/rooms/index.js";
 
 async function fixture(t, capacities = [2, 2]) {
   const { FactoryService } = await import("../dist/factory/service.js");
-  const dir = mkdtempSync(join(tmpdir(), "factory-test-")),
-    store = new SqliteStateStore(join(dir, "db"));
+  const store = new SqliteStateStore(":memory:");
   const facade = {
     store,
     runImageRetention: async () => {},
@@ -116,7 +112,6 @@ async function fixture(t, capacities = [2, 2]) {
   t.after(async () => {
     await service.close();
     store.db.close();
-    rmSync(dir, { recursive: true, force: true });
   });
   return {
     service,

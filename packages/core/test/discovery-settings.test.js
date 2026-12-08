@@ -1,7 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
-import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SqliteStateStore } from '../dist/storage.js';
 import { CapabilityRegistry } from '../dist/discovery/index.js';
 import { createToolSearchTools } from '../dist/tools/tool-search.js';
@@ -32,15 +30,13 @@ async function runToolSearch(store, env) {
 }
 
 async function withStore(t, fn) {
-  const dir = createTempDir(t, 'discovery-settings-');
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+  const store = new SqliteStateStore(':memory:');
   t.after(() => store.db.close());
   await fn(store);
 }
 
 test('discovery settings: UI persistence wins over env', (t) => {
-  const dir = createTempDir(t, 'discovery-settings-');
-  const store = new SqliteStateStore(join(dir, 'state.db'));
+  const store = new SqliteStateStore(':memory:');
   t.after(() => store.db.close());
 
   assert.equal(hasPersistedDiscoverySettings(store), false);

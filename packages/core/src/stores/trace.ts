@@ -1,6 +1,11 @@
-import { appendFile, mkdir } from 'node:fs/promises';
+import { appendFile, mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
+import type { Dirent, Stats } from 'node:fs';
 import { join } from 'node:path';
 import type { EventBufferRepository } from '../storage/interfaces.js';
+
+/** Rotate `events.jsonl` once it reaches this size. `0` disables rotation. */
+export const DEFAULT_TRACE_MAX_BYTES = 5 * 1024 * 1024;
+const DEFAULT_TRACE_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 
 export type TraceEventKind =
   | 'bypass_approval_error'
@@ -130,6 +135,7 @@ export async function appendTraceEvent(
     ...event
   };
   const file = join(dir, 'events.jsonl');
+  await rotateTraceIfFull(file, resolveTraceMaxBytes());
   await appendFile(file, `${JSON.stringify(line)}\n`, 'utf8');
 
   if (cloud?.eventBuffer) {
@@ -143,4 +149,195 @@ export async function appendTraceEvent(
       })
       .catch(() => {});
   }
+}
+
+export async function pruneOldTraces(
+  stateDir: string,
+  options?: { maxAgeMs?: number; maxTotalBytes?: number; nowMs?: number }
+): Promise<{ removedDirs: number; reclaimedBytes: number }> {
+  const sessions = await listTraceSessions(join(stateDir, 'traces'));
+  const usage = await Promise.all(sessions.map((dir) => measureTraceSession(dir)));
+  const nowMs = options?.nowMs ?? Date.now();
+  const maxAgeMs = options?.maxAgeMs ?? DEFAULT_TRACE_MAX_AGE_MS;
+  const expired = usage.filter((dir) => isTraceExpired(dir, nowMs, maxAgeMs));
+  const fresh = usage.filter((dir) => !isTraceExpired(dir, nowMs, maxAgeMs));
+  const aged = await removeTraceDirs(expired);
+  const capped = await trimTraceBytes(fresh, options?.maxTotalBytes);
+  return {
+    removedDirs: aged.removedDirs + capped.removedDirs,
+    reclaimedBytes: aged.reclaimedBytes + capped.reclaimedBytes,
+  };
+}
+
+function resolveTraceMaxBytes(): number {
+  const raw = process.env['RAW_AGENT_TRACE_MAX_BYTES'];
+  if (raw === undefined) return DEFAULT_TRACE_MAX_BYTES;
+  return traceMaxFromRaw(raw);
+}
+
+function traceMaxFromRaw(raw: string): number {
+  if (raw.trim() === '') return DEFAULT_TRACE_MAX_BYTES;
+  const n = Number(raw);
+  if (!isAcceptedTraceMax(n)) return DEFAULT_TRACE_MAX_BYTES;
+  return n;
+}
+
+function isAcceptedTraceMax(n: number): boolean {
+  if (!Number.isFinite(n)) return false;
+  if (!Number.isInteger(n)) return false;
+  if (n === 0) return true;
+  return n >= 1024;
+}
+
+async function rotateTraceIfFull(file: string, maxBytes: number): Promise<void> {
+  if (maxBytes <= 0) return;
+  const size = await traceFileSize(file);
+  if (size === undefined || size < maxBytes) return;
+  await renameTraceFile(file);
+}
+
+async function traceFileSize(file: string): Promise<number | undefined> {
+  try {
+    return (await stat(file)).size;
+  } catch (err) {
+    if (errnoCode(err) === 'ENOENT') return undefined;
+    throw err;
+  }
+}
+
+async function renameTraceFile(file: string): Promise<void> {
+  try {
+    await rename(file, `${file}.1`);
+  } catch (err) {
+    if (errnoCode(err) !== 'ENOENT') throw err;
+  }
+}
+
+function errnoCode(err: unknown): string | undefined {
+  if (!isErrnoCarrier(err)) return undefined;
+  return typeof err.code === 'string' ? err.code : undefined;
+}
+
+function isErrnoCarrier(err: unknown): err is { code?: unknown } {
+  return Boolean(err) && typeof err === 'object';
+}
+
+interface TraceSessionUsage {
+  path: string;
+  newestMs: number;
+  bytes: number;
+}
+
+async function listTraceSessions(tracesDir: string): Promise<string[]> {
+  try {
+    const entries = await readdir(tracesDir, { withFileTypes: true });
+    return entries.filter(isTraceSessionDir).map((entry) => join(tracesDir, entry.name));
+  } catch (err) {
+    if (errnoCode(err) === 'ENOENT') return [];
+    throw err;
+  }
+}
+
+function isTraceSessionDir(entry: Dirent): boolean {
+  return entry.isDirectory();
+}
+
+async function measureTraceSession(dir: string): Promise<TraceSessionUsage> {
+  const acc: TraceSessionUsage = { path: dir, newestMs: 0, bytes: 0 };
+  await walkTraceTree(dir, acc);
+  return acc;
+}
+
+async function walkTraceTree(dir: string, acc: TraceSessionUsage): Promise<void> {
+  const st = await statQuiet(dir);
+  if (!st) return;
+  if (st.mtimeMs > acc.newestMs) acc.newestMs = st.mtimeMs;
+  if (!st.isDirectory()) {
+    addFileBytes(acc, st);
+    return;
+  }
+  await walkTraceChildren(dir, acc);
+}
+
+async function walkTraceChildren(dir: string, acc: TraceSessionUsage): Promise<void> {
+  for (const name of await readDirNames(dir)) await walkTraceTree(join(dir, name), acc);
+}
+
+function addFileBytes(acc: TraceSessionUsage, st: Stats): void {
+  if (st.isFile()) acc.bytes += st.size;
+}
+
+async function statQuiet(path: string): Promise<Stats | undefined> {
+  try {
+    return await stat(path);
+  } catch {
+    return undefined;
+  }
+}
+
+async function readDirNames(dir: string): Promise<string[]> {
+  try {
+    return await readdir(dir);
+  } catch {
+    return [];
+  }
+}
+
+function isTraceExpired(usage: TraceSessionUsage, nowMs: number, maxAgeMs: number): boolean {
+  return nowMs - usage.newestMs > maxAgeMs;
+}
+
+async function removeTraceDirs(dirs: TraceSessionUsage[]): Promise<{ removedDirs: number; reclaimedBytes: number }> {
+  let reclaimedBytes = 0;
+  for (const dir of dirs) reclaimedBytes += await removeTraceDir(dir);
+  return { removedDirs: dirs.length, reclaimedBytes };
+}
+
+async function removeTraceDir(usage: TraceSessionUsage): Promise<number> {
+  await rm(usage.path, { recursive: true, force: true });
+  return usage.bytes;
+}
+
+async function trimTraceBytes(
+  fresh: TraceSessionUsage[],
+  maxTotalBytes: number | undefined
+): Promise<{ removedDirs: number; reclaimedBytes: number }> {
+  const cap = traceByteCap(maxTotalBytes);
+  if (cap === undefined) return { removedDirs: 0, reclaimedBytes: 0 };
+  return dropOldestUntil([...fresh].sort(olderTraceFirst), cap);
+}
+
+function traceByteCap(maxTotalBytes: number | undefined): number | undefined {
+  if (typeof maxTotalBytes !== 'number') return undefined;
+  if (!Number.isFinite(maxTotalBytes)) return undefined;
+  if (maxTotalBytes < 0) return undefined;
+  return maxTotalBytes;
+}
+
+function olderTraceFirst(a: TraceSessionUsage, b: TraceSessionUsage): number {
+  if (a.newestMs !== b.newestMs) return a.newestMs - b.newestMs;
+  if (a.path === b.path) return 0;
+  return a.path < b.path ? -1 : 1;
+}
+
+async function dropOldestUntil(
+  ordered: TraceSessionUsage[],
+  cap: number
+): Promise<{ removedDirs: number; reclaimedBytes: number }> {
+  let total = sumTraceBytes(ordered);
+  let removedDirs = 0;
+  let reclaimedBytes = 0;
+  for (const dir of ordered) {
+    if (total <= cap) break;
+    reclaimedBytes += await removeTraceDir(dir);
+    total -= dir.bytes;
+    removedDirs += 1;
+  }
+  return { removedDirs, reclaimedBytes };
+}
+
+function sumTraceBytes(dirs: TraceSessionUsage[]): number {
+  let total = 0;
+  for (const dir of dirs) total += dir.bytes;
+  return total;
 }

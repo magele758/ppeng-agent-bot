@@ -1,8 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { SqliteStateStore } from '../dist/storage.js';
 import { CapabilityRegistry, assertTrustTransition } from '../dist/discovery/index.js';
 import {
@@ -14,13 +11,12 @@ import {
 import { getCurrentSchemaVersion, LATEST_SCHEMA_VERSION } from '../dist/stores/migrations/index.js';
 
 function tmpStore() {
-  const dir = mkdtempSync(join(tmpdir(), 'cap-reg-'));
-  const store = new SqliteStateStore(join(dir, 'state.db'));
-  return { dir, store, registry: new CapabilityRegistry(store.capabilities()) };
+  const store = new SqliteStateStore(':memory:');
+  return { store, registry: new CapabilityRegistry(store.capabilities()) };
 }
 
 test('migration v11: capabilities tables exist; schema at latest', () => {
-  const { dir, store } = tmpStore();
+  const { store } = tmpStore();
   try {
     assert.equal(getCurrentSchemaVersion(store.db), LATEST_SCHEMA_VERSION);
     assert.ok(LATEST_SCHEMA_VERSION >= 11);
@@ -31,12 +27,11 @@ test('migration v11: capabilities tables exist; schema at latest', () => {
     assert.ok(bcols.some((c) => c.name === 'schema_hash_pin'));
   } finally {
     store.db.close();
-    rmSync(dir, { recursive: true, force: true });
   }
 });
 
 test('registry: create 3 cards; filter by trust/kind; illegal transitions', () => {
-  const { dir, store, registry } = tmpStore();
+  const { store, registry } = tmpStore();
   try {
     const a = registry.create({
       kind: 'openapi',
@@ -96,7 +91,6 @@ test('registry: create 3 cards; filter by trust/kind; illegal transitions', () =
     assert.throws(() => registry.bind(revoked.id, { approved: true }), /revoked/);
   } finally {
     store.db.close();
-    rmSync(dir, { recursive: true, force: true });
   }
 });
 
