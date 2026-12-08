@@ -156,7 +156,7 @@ function SkillPanel({ botId }: { botId: string }) {
           <p>{t("skillProposals.defaultLoadHint", { max: SKILL_PRELOAD_MAX })}</p>
         </div>
       )}
-      <SkillScopeHint policy={policy} busy={busy} onDisable={()=>{setPolicy({mode:'selected',ids:[]});setMessage('');}} />
+      <SkillScopeHint policy={policy} busy={busy} onDisable={()=>{setPolicy({mode:'selected',ids:[],preloadIds:[]});setMessage('');}} />
       {dirty && <p role="status">{t("skillProposals.unsaved")}</p>}
       {error && (
         <p role="alert">

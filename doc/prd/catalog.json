@@ -1,7 +1,7 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 496,
+    "implemented": 498,
     "approved": 3,
     "draft": 13,
     "retired": 6
@@ -274,6 +274,13 @@
       "file": "acceptance/bot-coding-agent-tools.yaml"
     },
     {
+      "id": "bot-commander-task-stack",
+      "title": "Bot 主从任务栈与短编号调控",
+      "requirement": "我觉得grok BOT对话逻辑还是挺好用的。他在执行任务的时候，如果我去发一个新的会话，他会先把这个放到后stack里面去，然后回复我一下。等两个任务他都会去盯着，一起去完成, 其实它的操作逻辑就是，我在新的会话里面，如果是对之前的g2有订正或者修改的，他就直接去修改或者取消之前的g2 task，然后再去发一个新的。其实都是可以做，但是它那个就比较自然，相当于我是一个发指令的人\n它是列表一直在执行，根据新的指令来调整task列表里面的功能，以及任务的顺序或者排放，或者是取消或者是更新。它是一个主从结构的，还是用起来挺舒服的。我觉得BOT其实也可以参考这个模式",
+      "verificationStage": "software",
+      "file": "acceptance/bot-commander-task-stack.yaml"
+    },
+    {
       "id": "bot-completion-reliability",
       "title": "完成验证可追溯与任务收尾可靠性",
       "requirement": "继续修复目标已完成却停在 queued、CSV 未保存和严格输出格式的问题，补齐完成判官的原始证据，不降低门禁标准，用当前 Grok 重跑新旧版本对照，通过测试和 review 后再合并 PR #251。",
@@ -356,6 +363,13 @@
       "requirement": "按照这个开发计划，帮我分多个agent去完成开发",
       "verificationStage": "software",
       "file": "acceptance/bot-daydream-ui.yaml"
+    },
+    {
+      "id": "bot-default-skills",
+      "title": "Bot 默认加载技能与仅手动触发技能兼容",
+      "requirement": "另外，我本地有一个bro的skill，我想要给某个bot去默认加载使用，怎么搞？这种模式现在如果不支持，可以支持一下",
+      "verificationStage": "software",
+      "file": "acceptance/bot-default-skills.yaml"
     },
     {
       "id": "bot-delegation-lookup",

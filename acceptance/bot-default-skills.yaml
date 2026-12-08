@@ -1,6 +1,6 @@
 id: bot-default-skills
 title: Bot 默认加载技能与仅手动触发技能兼容
-status: approved
+status: implemented
 requirement: |
   另外，我本地有一个bro的skill，我想要给某个bot去默认加载使用，怎么搞？这种模式现在如果不支持，可以支持一下
 notes: |

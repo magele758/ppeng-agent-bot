@@ -46,7 +46,7 @@ export function botGoalsRoutes(runtime:RawAgentRuntime):RouteSpec[] {
    if(action!=='pause'&&action!=='resume'&&action!=='cancel'&&action!=='reprioritize'&&action!=='verify'&&action!=='extend')throw new ValidationError('Invalid goal action');
    try{
     const goal=action==='extend'?service.extendLimits(id,gid,{additionalBudgetUsd:input.additionalBudgetUsd as number|undefined,additionalAttempts:input.additionalAttempts as number|undefined}):action==='reprioritize'?service.reprioritize(id,gid,Number(input.priority)):action==='verify'?service.control(id,gid,'verify',{accepted:input.accepted as boolean,reason:typeof input.reason==='string'?input.reason:undefined}):service.control(id,gid,action);
-    if(action==='pause'||action==='cancel')for(const execution of service.executions(id,gid))if(execution.status==='running'&&execution.sessionId)runtime.cancelSession(execution.sessionId);
+    if(action==='pause'||action==='cancel')for(const execution of service.executions(id,gid))if(execution.status==='running'&&execution.sessionId&&execution.sessionId!==sid)runtime.cancelSession(execution.sessionId);
     json(ctx.response,200,{goal});
    }catch(error){throw new ValidationError(String(error));}
   }}

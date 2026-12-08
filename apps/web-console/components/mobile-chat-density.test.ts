@@ -139,6 +139,9 @@ function loadComponent(file: string, api: (path: string) => Promise<unknown>) {
     if (id === '@/lib/i18n') return { useI18n: () => ({ t: translate }) };
     if (id === '@/lib/api') return { api };
     if (id === '@/lib/bot-goals') return localRequire('../lib/bot-goals.ts');
+    if (id === './BotGoalStackControls' || id === './BotGoalStackControls.tsx') {
+      return loadComponent('./bot-work/BotGoalStackControls.tsx', api);
+    }
     return localRequire(id);
   };
   new Function('require', 'module', 'exports', `const React = require("react");\n${compiled}`)(requireComponent, mod, mod.exports);
