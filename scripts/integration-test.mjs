@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SkillProposalStore } from '../packages/core/dist/skill-proposals/index.js';
+import { attachIsolatedTmp } from './ci/test-tmpdir.mjs';
 import { daemonAuthHeaders, envForEphemeralDaemon } from './spawn-utils.mjs';
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -51,17 +52,24 @@ async function waitForHealth(baseUrl, timeoutMs) {
   throw new Error(`health failed: ${lastErr?.message ?? 'unknown'}`);
 }
 
-function spawnDaemon({ port, stateDir, repoRootOverride }) {
+function spawnDaemon({ port, stateDir, repoRootOverride, tmpDir }) {
+  const env = {
+    ...envForEphemeralDaemon(),
+    RAW_AGENT_DAEMON_HOST: '127.0.0.1',
+    RAW_AGENT_DAEMON_PORT: String(port),
+    RAW_AGENT_STATE_DIR: stateDir,
+    RAW_AGENT_E2E_ISOLATE: '1',
+    RAW_AGENT_SELF_HEAL_AUTO_START: '0'
+  };
+  // Short `/tmp/ppeng-t-*` when the isolator is live; otherwise the tracked stateDir.
+  if (tmpDir) {
+    env.TMPDIR = tmpDir;
+    env.TMP = tmpDir;
+    env.TEMP = tmpDir;
+  }
   const child = spawn(process.execPath, ['apps/daemon/dist/server.js'], {
     cwd: repoRootOverride ?? repoRoot,
-    env: {
-      ...envForEphemeralDaemon(),
-      RAW_AGENT_DAEMON_HOST: '127.0.0.1',
-      RAW_AGENT_DAEMON_PORT: String(port),
-      RAW_AGENT_STATE_DIR: stateDir,
-      RAW_AGENT_E2E_ISOLATE: '1',
-      RAW_AGENT_SELF_HEAL_AUTO_START: '0'
-    },
+    env,
     stdio: ['ignore', 'pipe', 'pipe']
   });
   let stderr = '';
@@ -657,17 +665,63 @@ async function main() {
   let child;
   let getStderr;
   let baseUrl;
+  const trackedTemps = [];
+  let isolatedCleanup = () => {};
+  let tempsRemoved = false;
+
+  function removeTrackedTemps() {
+    if (tempsRemoved) return;
+    tempsRemoved = true;
+    for (const dir of trackedTemps.splice(0, trackedTemps.length)) {
+      try { rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort */ }
+    }
+    const finish = isolatedCleanup;
+    isolatedCleanup = () => {};
+    try { finish(); } catch { /* best-effort */ }
+  }
+
+  function killDaemon(signal) {
+    if (!child?.pid) return;
+    try { child.kill(signal); } catch { /* already exited */ }
+  }
+
+  let signaled = false;
+  const onSignal = (code) => {
+    if (signaled) return;
+    signaled = true;
+    killDaemon('SIGTERM');
+    killDaemon('SIGKILL');
+    removeTrackedTemps();
+    process.exit(code);
+  };
+  // Registered before attachIsolatedTmp so a daemon is killed before its temp root disappears.
+  process.on('exit', () => {
+    killDaemon('SIGTERM');
+    removeTrackedTemps();
+  });
+  process.on('SIGINT', () => onSignal(130));
+  process.on('SIGTERM', () => onSignal(143));
+
   if (external) {
     baseUrl = external.replace(/\/$/, '');
     child = { kill() {} };
     getStderr = () => '';
   } else {
     port = pickPort();
-    stateDir = mkdtempSync(join(tmpdir(), 'agent-it-state-'));
-    cfgDir = mkdtempSync(join(tmpdir(), 'agent-it-cfg-'));
+    const isolated = attachIsolatedTmp(envForEphemeralDaemon(), { registerSignals: false });
+    isolatedCleanup = typeof isolated.cleanup === 'function' ? isolated.cleanup : () => {};
+    const scratchRoot = isolated.dir || tmpdir();
+    if (isolated.dir) trackedTemps.push(isolated.dir);
+    stateDir = mkdtempSync(join(scratchRoot, 'agent-it-state-'));
+    cfgDir = mkdtempSync(join(scratchRoot, 'agent-it-cfg-'));
+    trackedTemps.push(stateDir, cfgDir);
     writeTempGatewayConfig(cfgDir);
     process.env.RAW_AGENT_GATEWAY_CONFIG = join(cfgDir, 'gateway.config.json');
-    ({ child, getStderr } = spawnDaemon({ port, stateDir }));
+    ({ child, getStderr } = spawnDaemon({
+      port,
+      stateDir,
+      tmpDir: isolated.dir || stateDir
+    }));
     baseUrl = `http://127.0.0.1:${port}`;
   }
 
@@ -683,13 +737,12 @@ async function main() {
   } catch (e) {
     failures.push(e instanceof Error ? e.message : String(e));
   } finally {
-    if (!external) {
-      child.kill('SIGTERM');
+    if (!external && child) {
+      killDaemon('SIGTERM');
       const exited = await waitExit(child, 5000);
-      if (exited === 'timeout') child.kill('SIGKILL');
-      rmSync(stateDir, { recursive: true, force: true });
-      rmSync(cfgDir, { recursive: true, force: true });
+      if (exited === 'timeout') killDaemon('SIGKILL');
     }
+    removeTrackedTemps();
   }
 
   if (failures.length > 0) {

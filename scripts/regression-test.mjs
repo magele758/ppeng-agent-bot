@@ -8,6 +8,7 @@ import { readFileSync, mkdtempSync, realpathSync, rmSync, existsSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { attachIsolatedTmp } from './ci/test-tmpdir.mjs';
 import { daemonAuthHeaders, envForEphemeralDaemon } from './spawn-utils.mjs';
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -45,18 +46,25 @@ async function waitForHealth(baseUrl, timeoutMs) {
   throw new Error(`Health check failed within ${timeoutMs}ms: ${lastErr?.message ?? 'unknown'}`);
 }
 
-function spawnDaemon({ port, stateDir }) {
+function spawnDaemon({ port, stateDir, tmpDir }) {
+  const env = {
+    ...envForEphemeralDaemon(),
+    RAW_AGENT_DAEMON_HOST: '127.0.0.1',
+    RAW_AGENT_DAEMON_PORT: String(port),
+    RAW_AGENT_STATE_DIR: stateDir,
+    RAW_AGENT_E2E_ISOLATE: '1',
+    // 避免继承 .env 的 AUTO_START=1 导致自愈已占用，回归里首次 start 期望 201
+    RAW_AGENT_SELF_HEAL_AUTO_START: '0'
+  };
+  // Short `/tmp/ppeng-t-*` when the isolator is live; otherwise the tracked stateDir.
+  if (tmpDir) {
+    env.TMPDIR = tmpDir;
+    env.TMP = tmpDir;
+    env.TEMP = tmpDir;
+  }
   const child = spawn(process.execPath, ['apps/daemon/dist/server.js'], {
     cwd: repoRoot,
-    env: {
-      ...envForEphemeralDaemon(),
-      RAW_AGENT_DAEMON_HOST: '127.0.0.1',
-      RAW_AGENT_DAEMON_PORT: String(port),
-      RAW_AGENT_STATE_DIR: stateDir,
-      RAW_AGENT_E2E_ISOLATE: '1',
-      // 避免继承 .env 的 AUTO_START=1 导致自愈已占用，回归里首次 start 期望 201
-      RAW_AGENT_SELF_HEAL_AUTO_START: '0'
-    },
+    env,
     stdio: ['ignore', 'pipe', 'pipe']
   });
 
@@ -214,6 +222,44 @@ async function main() {
   let baseUrl;
   let child;
   let getStderr;
+  let scratchRoot = tmpdir();
+  const trackedTemps = [];
+  let isolatedCleanup = () => {};
+  let tempsRemoved = false;
+
+  function removeTrackedTemps() {
+    if (tempsRemoved) return;
+    tempsRemoved = true;
+    for (const dir of trackedTemps.splice(0, trackedTemps.length)) {
+      try { rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort */ }
+    }
+    const finish = isolatedCleanup;
+    isolatedCleanup = () => {};
+    try { finish(); } catch { /* best-effort */ }
+  }
+
+  function killDaemon(signal) {
+    if (!child?.pid) return;
+    try { child.kill(signal); } catch { /* already exited */ }
+  }
+
+  let signaled = false;
+  const onSignal = (code) => {
+    if (signaled) return;
+    signaled = true;
+    killDaemon('SIGTERM');
+    killDaemon('SIGKILL');
+    removeTrackedTemps();
+    process.exit(code);
+  };
+  // Registered before attachIsolatedTmp so a daemon is killed before its temp root disappears.
+  process.on('exit', () => {
+    killDaemon('SIGTERM');
+    removeTrackedTemps();
+  });
+  process.on('SIGINT', () => onSignal(130));
+  process.on('SIGTERM', () => onSignal(143));
+
   if (external) {
     baseUrl = external.replace(/\/$/, '');
     child = { kill() {} };
@@ -221,9 +267,14 @@ async function main() {
     stateDir = null;
   } else {
     port = 17_000 + Math.floor(Math.random() * 2000);
-    stateDir = mkdtempSync(join(tmpdir(), 'ppeng-regression-'));
+    const isolated = attachIsolatedTmp(envForEphemeralDaemon(), { registerSignals: false });
+    isolatedCleanup = typeof isolated.cleanup === 'function' ? isolated.cleanup : () => {};
+    scratchRoot = isolated.dir || tmpdir();
+    if (isolated.dir) trackedTemps.push(isolated.dir);
+    stateDir = mkdtempSync(join(scratchRoot, 'ppeng-regression-'));
+    trackedTemps.push(stateDir);
     baseUrl = `http://127.0.0.1:${port}`;
-    ({ child, getStderr } = spawnDaemon({ port, stateDir }));
+    ({ child, getStderr } = spawnDaemon({ port, stateDir, tmpDir: isolated.dir || stateDir }));
   }
   const failures = [];
 
@@ -985,7 +1036,8 @@ async function main() {
         }
       }
 
-      const wsRoot = realpathSync(mkdtempSync(join(tmpdir(), 'reg-ws-')));
+      const wsRoot = realpathSync(mkdtempSync(join(scratchRoot, 'reg-ws-')));
+      trackedTemps.push(wsRoot);
       const fsBad = await postJson(`${baseUrl}/api/fs/validate`, { path: 'relative' });
       if (fsBad.status !== 400 || fsBad.data.ok !== false) {
         failures.push(`fs validate relative: HTTP ${fsBad.status}`);
@@ -1039,14 +1091,12 @@ async function main() {
   } catch (e) {
     failures.push(e instanceof Error ? e.message : String(e));
   } finally {
-    if (!external) {
-      child.kill('SIGTERM');
+    if (!external && child) {
+      killDaemon('SIGTERM');
       const exited = await waitExit(child, 5000);
-      if (exited === 'timeout') {
-        child.kill('SIGKILL');
-      }
-      rmSync(stateDir, { recursive: true, force: true });
+      if (exited === 'timeout') killDaemon('SIGKILL');
     }
+    removeTrackedTemps();
   }
 
   if (failures.length > 0) {

@@ -2,20 +2,23 @@ import {spawnSync} from 'node:child_process';
 import {mkdirSync,writeFileSync} from 'node:fs';
 import {performance} from 'node:perf_hooks';
 import {sanitizeScriptEnv} from '../spawn-utils.mjs';
+import {attachIsolatedTmp} from './test-tmpdir.mjs';
 const started=performance.now(),budgetMs=90000,steps=[];
 const revision=spawnSync('git',['rev-parse','HEAD'],{env:sanitizeScriptEnv(),encoding:'utf8'});
+const {env:isolatedEnv,cleanup:cleanupTmp}=attachIsolatedTmp(sanitizeScriptEnv());
 let failed;
 function run(args){
   const remaining=Math.floor(budgetMs-(performance.now()-started));
   if(remaining<=0)throw new Error('Quick verification execution budget exhausted');
   console.log(`[quick-gate] node ${args.join(' ')}`);
-  const at=performance.now(),result=spawnSync(process.execPath,args,{env:sanitizeScriptEnv(),stdio:'inherit',timeout:remaining});
+  const at=performance.now(),result=spawnSync(process.execPath,args,{env:isolatedEnv,stdio:'inherit',timeout:remaining});
   steps.push({command:args,durationSeconds:(performance.now()-at)/1000,exitCode:result.status,error:result.error?.message});
   if(result.error||result.status!==0)throw new Error(`Quick check failed: ${args[0]} (${result.error?.message??result.status})`);
 }
 try{
   if(revision.status!==0)throw new Error('Cannot bind quick results to current candidate');
   run(['scripts/ci/changed-complexity.mjs']);
+  run(['scripts/ci/temp-dir-guard.mjs']);
   run(['scripts/ci/reviewed-verification-inputs.mjs']);
   run(['scripts/build-workspace.mjs']);
   // Schema snapshot drift used to burn a full validation unit lane (~15m).
@@ -31,6 +34,7 @@ try{
   run(['scripts/acceptance/acceptance-gate.mjs']);
 }catch(error){failed=error.message;console.error(failed);process.exitCode=1;}
 finally{
+  cleanupTmp();
   mkdirSync('test-results',{recursive:true});
   writeFileSync('test-results/quick-gate.json',JSON.stringify({schema:1,candidate:revision.stdout?.trim(),status:failed?'fail':'pass',
     failure:failed,durationSeconds:(performance.now()-started)/1000,verification:'quick-only; full verification and deployment evidence remain separately required',steps},null,2)+'\n');

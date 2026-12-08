@@ -45,6 +45,15 @@ test('the real test:unit script is a node --test command the retry wrapper can d
   assert.ok(patterns.includes('"scripts/**/*.test.mjs"'));
 });
 
+test('splitNodeTestCommand keeps the isolated tmpdir import hook on the real test:unit script', () => {
+  const pkg = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'));
+  const { flags, patterns } = splitNodeTestCommand(pkg.scripts['test:unit']);
+  assert.ok(flags.includes('--import=./scripts/ci/test-tmpdir.mjs'));
+  assert.ok(flags.includes('--test'));
+  assert.equal(patterns.includes('--import=./scripts/ci/test-tmpdir.mjs'), false);
+  assert.equal(patterns.includes('--test'), false);
+});
+
 test('buildShellCommand quotes injected values but keeps globs unquoted for sh', () => {
   const cmd = buildShellCommand('node --test x/*.test.mjs', {
     nodeBin: '/opt/my node/bin/node',
