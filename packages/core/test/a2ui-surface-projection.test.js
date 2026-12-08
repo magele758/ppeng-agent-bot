@@ -1216,8 +1216,10 @@ test('WAL recovery across hide+replace tool-pruning before compaction, stale sen
       updateComponents: {
         surfaceId: 'tpl-257',
         components: [
-          { id: 'root', component: 'List', children: { path: '/report~1groups', componentId: 'grpTbl' } },
-          { id: 'grpTbl', component: 'Table', rowAction: { name: { path: 'actionName' } } }
+          { id: 'root', component: 'List', children: { path: '/report~1groups', componentId: 'grpRow' } },
+          { id: 'grpRow', component: 'Column', children: ['grpTbl', 'grpBtn'] },
+          { id: 'grpTbl', component: 'Table', rowAction: { name: { path: 'actionName' } } },
+          { id: 'grpBtn', component: 'Button', action: { event: { name: { path: 'btnAction' } } } }
         ]
       }
     },
@@ -1225,7 +1227,7 @@ test('WAL recovery across hide+replace tool-pruning before compaction, stale sen
       version: 'v0.9',
       updateDataModel: {
         surfaceId: 'tpl-257',
-        value: { actionName: 'root.unrendered', 'report/groups': manyGroups }
+        value: { actionName: 'root.unrendered', btnAction: 'root.btnUnrendered', 'report/groups': manyGroups }
       }
     }
   ]);
@@ -1241,6 +1243,15 @@ test('WAL recovery across hide+replace tool-pruning before compaction, stale sen
         session: { id: sessionId, metadata: largeAndEscapedMeta },
         messages: [],
         body: { surfaceId: 'tpl-257', name: 'root.unrendered', context: { rowIndex: 0 } }
+      }),
+    A2uiActionValidationError
+  );
+  assert.throws(
+    () =>
+      validateAndBoundA2uiAction({
+        session: { id: sessionId, metadata: largeAndEscapedMeta },
+        messages: [],
+        body: { surfaceId: 'tpl-257', name: 'root.btnUnrendered', context: {} }
       }),
     A2uiActionValidationError
   );

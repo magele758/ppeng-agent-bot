@@ -82,15 +82,20 @@ function normalizeColumn(raw: unknown, evalProp: EvalProp): TableColumn | undefi
   return undefined;
 }
 
-export function normalizeColumns(raw: unknown, evalProp: EvalProp = identityEval): TableColumn[] {
-  const top = evalProp(raw);
-  if (!Array.isArray(top)) return [];
+function collectColumns(top: unknown[], itemEval: EvalProp): TableColumn[] {
   const columns: TableColumn[] = [];
   for (const item of top) {
-    const column = normalizeColumn(item, evalProp);
+    const column = normalizeColumn(item, itemEval);
     if (column) columns.push(column);
   }
   return columns;
+}
+
+export function normalizeColumns(raw: unknown, evalProp?: EvalProp): TableColumn[] {
+  const evaluate = evalProp ?? identityEval;
+  const top = evaluate(raw);
+  if (!Array.isArray(top)) return [];
+  return collectColumns(top, Array.isArray(raw) ? evaluate : identityEval);
 }
 
 function resolveRowRecord(row: Record<string, unknown>, evalProp: EvalProp): Record<string, unknown> {
@@ -99,17 +104,42 @@ function resolveRowRecord(row: Record<string, unknown>, evalProp: EvalProp): Rec
   return out;
 }
 
-function resolveRowItem(rawRow: unknown, evalProp: EvalProp): unknown {
-  const row = evalProp(rawRow);
+function isRowContainer(value: unknown): boolean {
+  return Array.isArray(value) || isRecord(value);
+}
+
+function resolveInlineRowTarget(
+  rawRow: unknown,
+  evalProp: EvalProp,
+  preservePathRecord: boolean
+): unknown {
+  const resolved = evalProp(rawRow);
+  if (preservePathRecord && isRecord(rawRow) && !isRowContainer(resolved)) return rawRow;
+  return resolved;
+}
+
+function resolveRowItem(
+  rawRow: unknown,
+  evalProp: EvalProp,
+  preservePathRecord: boolean
+): unknown {
+  const row = resolveInlineRowTarget(rawRow, evalProp, preservePathRecord);
   if (Array.isArray(row)) return row.map((cell) => evalProp(cell));
   if (isRecord(row)) return resolveRowRecord(row, evalProp);
   return row;
 }
 
-export function normalizeRows(raw: unknown, evalProp: EvalProp = identityEval): unknown[] {
-  const top = evalProp(raw);
+export function normalizeRows(
+  raw: unknown,
+  evalProp?: EvalProp,
+  preservePathRecord?: boolean
+): unknown[] {
+  const evaluate = evalProp ?? identityEval;
+  const top = evaluate(raw);
   if (!Array.isArray(top)) return [];
-  return top.map((row) => resolveRowItem(row, evalProp));
+  if (!Array.isArray(raw)) return top;
+  const keepPath = Boolean(preservePathRecord);
+  return top.map((row) => resolveRowItem(row, evaluate, keepPath));
 }
 
 export function actionNameOf(raw: unknown, evalProp: EvalProp = identityEval): string {
@@ -119,16 +149,24 @@ export function actionNameOf(raw: unknown, evalProp: EvalProp = identityEval): s
   return '';
 }
 
+function hasDirectColumn(row: unknown, key: string): row is Record<string, unknown> {
+  return isRecord(row) && Object.hasOwn(row, key);
+}
+
+function resolvedCellValue(row: unknown, columnKey: string, index: number, evalProp: EvalProp): unknown {
+  if (hasDirectColumn(row, columnKey)) return evalProp(row[columnKey]);
+  const resolved = evalProp(row);
+  if (Array.isArray(resolved)) return evalProp(resolved[index]);
+  return isRecord(resolved) ? evalProp(resolved[columnKey]) : undefined;
+}
+
 export function cellText(
   row: unknown,
   column: TableColumn,
   index: number,
-  evalProp: EvalProp = identityEval
+  evalProp?: EvalProp
 ): string {
-  const resolved = evalProp(row);
-  if (Array.isArray(resolved)) return renderCell(evalProp(resolved[index]));
-  if (isRecord(resolved)) return renderCell(evalProp(resolved[column.key]));
-  return '';
+  return renderCell(resolvedCellValue(row, column.key, index, evalProp ?? identityEval));
 }
 
 export function rowCells(
@@ -150,13 +188,15 @@ function readTable(props: RenderProps, t: TFn): TableView {
   const providedEmpty = props.evalText(props.component.emptyText);
   const title = providedTitle || t('play.a2ui.tableUntitled');
   const emptyText = providedEmpty || t('play.a2ui.tableEmpty');
+  const columns = normalizeColumns(props.component.columns, props.evalProp);
+  const hasPathCol = columns.some((col) => col.key === 'path');
   return {
     title,
     showTitle: providedTitle.length > 0,
     emptyText,
     ariaLabel: t('play.a2ui.tableAria', { title }),
-    columns: normalizeColumns(props.component.columns, props.evalProp),
-    rows: normalizeRows(props.component.rows, props.evalProp),
+    columns,
+    rows: normalizeRows(props.component.rows, props.evalProp, hasPathCol),
     action: actionNameOf(props.component.rowAction, props.evalProp)
   };
 }

@@ -1459,17 +1459,30 @@ function useSurfaceDraft(state: SurfaceState, sessionId: string, serverDraft?: A
   return { dataModel, baseModelRef, baseRevRef, setAt, submitAction };
 }
 
+function copyContextRecord(contextDef: Record<string, unknown> | undefined): Record<string, unknown> {
+  return contextDef ? { ...contextDef } : {};
+}
+
+function evalDynamicContext(
+  contextDef: Record<string, unknown>,
+  dataModel: Record<string, unknown>,
+  scope: BindingScope
+): Record<string, unknown> {
+  const context: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(contextDef)) {
+    context[k] = evalDynamic(v, dataModel, scope);
+  }
+  return context;
+}
+
 function evalContext(
   contextDef: Record<string, unknown> | undefined,
   dataModel: Record<string, unknown>,
-  scope?: BindingScope
-) {
-  const activeScope = scope ?? DEFAULT_SCOPE;
-  const context: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(contextDef ?? {})) {
-    context[k] = evalDynamic(v, dataModel, activeScope);
-  }
-  return context;
+  scope?: BindingScope,
+  literalContext?: boolean
+): Record<string, unknown> {
+  if (!contextDef || literalContext) return copyContextRecord(contextDef);
+  return evalDynamicContext(contextDef, dataModel, scope ?? DEFAULT_SCOPE);
 }
 
 function formStateField(
@@ -1519,8 +1532,14 @@ export function A2uiSurface({ state, sessionId, serverDraft }: SurfaceProps) {
   );
 
   const dispatchAction = useCallback(
-    (name: string, contextDef?: Record<string, unknown>, label?: string, scope?: BindingScope) => {
-      const context = evalContext(contextDef, dataModel, scope);
+    (
+      name: string,
+      contextDef?: Record<string, unknown>,
+      label?: string,
+      scope?: BindingScope,
+      literalContext?: boolean
+    ) => {
+      const context = evalContext(contextDef, dataModel, scope, literalContext);
       const payload = buildActionPayload(
         state,
         baseModelRef.current,
@@ -1575,7 +1594,13 @@ interface RenderNodeProps {
   dataModel: Record<string, unknown>;
   scope: BindingScope;
   setAt: (path: string, value: unknown) => void;
-  dispatchAction: (name: string, context?: Record<string, unknown>, label?: string, scope?: BindingScope) => void;
+  dispatchAction: (
+    name: string,
+    context?: Record<string, unknown>,
+    label?: string,
+    scope?: BindingScope,
+    literalContext?: boolean
+  ) => void;
 }
 
 function RenderNode({ component, state, dataModel, scope, setAt, dispatchAction }: RenderNodeProps) {
@@ -1639,9 +1664,11 @@ function RenderNode({ component, state, dataModel, scope, setAt, dispatchAction 
     (path: string, value: unknown) => setAt(resolveScopedPath(path, scope), value),
     [setAt, scope]
   );
+  const literalContext = component.component === 'Table';
   const scopedDispatch = useCallback(
-    (name: string, context?: Record<string, unknown>, label?: string) => dispatchAction(name, context, label, scope),
-    [dispatchAction, scope]
+    (name: string, context?: Record<string, unknown>, label?: string) =>
+      dispatchAction(name, context, label, scope, literalContext),
+    [dispatchAction, scope, literalContext]
   );
 
   const resolveChildText = useCallback(
@@ -1659,7 +1686,8 @@ function RenderNode({ component, state, dataModel, scope, setAt, dispatchAction 
       setAt: scopedSetAt,
       dispatchAction: scopedDispatch,
       resolveChildText,
-      surfaceId: state.surfaceId
+      surfaceId: state.surfaceId,
+      scopePath: scope.templatePath
     }),
     [
       component,
@@ -1670,7 +1698,8 @@ function RenderNode({ component, state, dataModel, scope, setAt, dispatchAction 
       scopedSetAt,
       scopedDispatch,
       resolveChildText,
-      state.surfaceId
+      state.surfaceId,
+      scope.templatePath
     ]
   );
 

@@ -2533,15 +2533,25 @@ test('TodoEditable 与 ApprovalRequest 传递可读按钮 label，Table/Chart �
           surfaceId: 'tpl-esc',
           components: [
             { id: 'root', component: 'List', children: { path: '/report~1groups', componentId: 'grpRow' } },
-            { id: 'grpRow', component: 'Column', children: ['grpOwner', 'grpBtn', 'grpTbl'] },
+            { id: 'grpRow', component: 'Column', children: ['grpOwner', 'grpTier', 'grpBtn', 'grpTbl'] },
             { id: 'grpOwner', component: 'TextField', label: '负责人', value: { path: 'owner' } },
+            {
+              id: 'grpTier',
+              component: 'ChoicePicker',
+              variant: 'mutuallyExclusive',
+              value: { path: 'tier' },
+              options: [
+                { label: '基础', value: 'basic' },
+                { label: '专业', value: 'pro' }
+              ]
+            },
             {
               id: 'grpBtn',
               component: 'Button',
               text: '打开分组',
               action: { event: { name: { path: 'actionName' }, context: { owner: { path: 'owner' } } } }
             },
-            { id: 'grpTbl', component: 'Table', columns: ['metric'], rows: { path: 'rows' } }
+            { id: 'grpTbl', component: 'Table', columns: ['path'], rows: { path: 'rows' } }
           ]
         }
       },
@@ -2551,7 +2561,8 @@ test('TodoEditable 与 ApprovalRequest 传递可读按钮 label，Table/Chart �
           surfaceId: 'tpl-esc',
           value: {
             'report/groups': [
-              { owner: 'Ada', actionName: 'group.open', rows: [{ metric: 'M1' }] }
+              { owner: 'Ada', tier: ['basic'], actionName: 'group.open', rows: [{ path: '/reports/one' }] },
+              { owner: 'Lin', tier: ['pro'], actionName: 'group.inspect', rows: [{ path: '/reports/two' }] }
             ]
           }
         }
@@ -2565,7 +2576,19 @@ test('TodoEditable 与 ApprovalRequest 传递可读按钮 label，Table/Chart �
         serverDraft: { dataRevision: 1, dataModel: {} }
       })
     );
-    assert.match(html, /M1/);
+    // One-column bound Table whose sole column is named "path" displays literal "/reports/one" and "/reports/two"
+    assert.match(html, /\/reports\/one/);
+    assert.match(html, /\/reports\/two/);
+
+    // Repeated mutuallyExclusive ChoicePickers inside List items get distinct HTML radio group names per item
+    const radios = opened.filter((item) => item.type === 'input' && item.props.type === 'radio');
+    assert.equal(radios.length, 4);
+    assert.equal(radios[0]!.props.name, radios[1]!.props.name);
+    assert.equal(radios[2]!.props.name, radios[3]!.props.name);
+    assert.notEqual(radios[0]!.props.name, radios[2]!.props.name);
+    assert.equal(radios[0]!.props.checked, true);
+    assert.equal(radios[3]!.props.checked, true);
+
     const ownerInput = opened.find((item) => item.type === 'input' && item.props.type === 'text');
     assert.ok(ownerInput);
     assert.equal(ownerInput.props.value, 'Ada');
@@ -2579,7 +2602,10 @@ test('TodoEditable 与 ApprovalRequest 传递可读按钮 label，Table/Chart �
     ownerInput.props.onChange({ target: { value: 'Grace' } });
     const savedDraft = draftStorageFull.readLocalA2uiDraft('sess-esc', 'tpl-esc');
     assert.deepEqual(savedDraft?.dataModel, {
-      'report/groups': [{ owner: 'Grace', actionName: 'group.open', rows: [{ metric: 'M1' }] }]
+      'report/groups': [
+        { owner: 'Grace', tier: ['basic'], actionName: 'group.open', rows: [{ path: '/reports/one' }] },
+        { owner: 'Lin', tier: ['pro'], actionName: 'group.inspect', rows: [{ path: '/reports/two' }] }
+      ]
     });
 
     // Re-render from persisted draft (simulating browser refresh) and verify input restores 'Grace'

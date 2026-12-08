@@ -225,9 +225,18 @@ function readChoiceOptions(
   return Array.isArray(resolved) ? (resolved as Array<{ label?: unknown; value?: unknown }>) : [];
 }
 
-const ChoicePicker: ComponentRenderer = ({ component, evalProp, setAt, evalText }) => {
+function scopedControlId(surfaceId: string, componentId: string, scopePath?: string): string {
+  return scopePath ? `${surfaceId}:${scopePath}:${componentId}` : `${surfaceId}:${componentId}`;
+}
+
+function radioGroupName(baseId: string, path?: string): string {
+  return path ? `${baseId}:${path}` : baseId;
+}
+
+const ChoicePicker: ComponentRenderer = ({ component, evalProp, setAt, evalText, surfaceId, scopePath }) => {
   const options = readChoiceOptions(component, evalProp);
   const path = pathFromValueRef(component);
+  const groupName = radioGroupName(scopedControlId(surfaceId, component.id, scopePath), path);
   const current = path ? (evalProp({ path }) as unknown) : evalProp(component.value);
   const variant = component.variant === 'mutuallyExclusive' ? 'radio' : 'select';
   if (variant === 'radio') {
@@ -241,7 +250,7 @@ const ChoicePicker: ComponentRenderer = ({ component, evalProp, setAt, evalText 
             <label key={i} className="a2ui-choice__option">
               <input
                 type="radio"
-                name={path ?? `choice-${i}`}
+                name={groupName}
                 checked={checked}
                 onChange={() => path && setAt(path, [v])}
               />

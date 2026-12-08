@@ -233,20 +233,30 @@ function pointFromItem(
   return pointFromScalar(item, index);
 }
 
-export function normalizeSeries(
-  raw: unknown,
+function collectSeriesPoints(
+  list: unknown[],
   xKey: string,
   yKey: string,
-  evalProp: EvalProp = identityEval
+  evalProp: EvalProp
 ): ChartPoint[] {
-  const list = evalProp(raw);
-  if (!Array.isArray(list)) return [];
   const points: ChartPoint[] = [];
   for (const item of list) {
     const point = pointFromItem(item, points.length, xKey, yKey, evalProp);
     if (point) points.push(point);
   }
   return points;
+}
+
+export function normalizeSeries(
+  raw: unknown,
+  xKey: string,
+  yKey: string,
+  evalProp?: EvalProp
+): ChartPoint[] {
+  const evaluate = evalProp ?? identityEval;
+  const list = evaluate(raw);
+  if (!Array.isArray(list)) return [];
+  return collectSeriesPoints(list, xKey, yKey, Array.isArray(raw) ? evaluate : identityEval);
 }
 
 export function positiveValue(value: number): number {

@@ -1026,12 +1026,40 @@ function enqueueTemplateScopes(
   }
 }
 
-function collectTemplateTargetIds(componentsMap: Record<string, A2uiComponent>): Set<string> {
-  const ids = new Set<string>();
-  for (const comp of Object.values(componentsMap)) {
-    if (isObject(comp?.children) && typeof comp.children.componentId === 'string') {
-      ids.add(comp.children.componentId);
+function hasChildrenListOrTemplate(children: unknown): boolean {
+  if (Array.isArray(children)) return true;
+  return isObject(children) && typeof children.path === 'string' && typeof children.componentId === 'string';
+}
+
+function pushComponentChildRefs(comp: A2uiComponent, out: string[]): void {
+  const isButton = comp.component === 'Button';
+  if ((isButton || !hasChildrenListOrTemplate(comp.children)) && typeof comp.child === 'string') {
+    out.push(comp.child);
+  }
+  if (isButton) return;
+  if (Array.isArray(comp.children)) {
+    for (const cid of comp.children) {
+      if (typeof cid === 'string') out.push(cid);
     }
+  } else if (isObject(comp.children) && typeof comp.children.componentId === 'string') {
+    out.push(comp.children.componentId);
+  }
+}
+
+function collectTemplateSubtreeIds(componentsMap: Record<string, A2uiComponent>): Set<string> {
+  const ids = new Set<string>();
+  const stack: string[] = [];
+  for (const comp of Object.values(componentsMap)) {
+    if (comp && comp.component !== 'Button' && isObject(comp.children) && typeof comp.children.componentId === 'string') {
+      stack.push(comp.children.componentId);
+    }
+  }
+  while (stack.length > 0) {
+    const id = stack.pop()!;
+    if (ids.has(id)) continue;
+    ids.add(id);
+    const comp = componentsMap[id];
+    if (comp) pushComponentChildRefs(comp, stack);
   }
   return ids;
 }
@@ -1043,10 +1071,10 @@ function surfaceDeclaresAction(
 ): boolean {
   const queue: Array<{ id: string; scope: string }> = [];
   const visited = new Set<string>();
-  const templateTargets = collectTemplateTargetIds(componentsMap);
+  const templateSubtree = collectTemplateSubtreeIds(componentsMap);
   if (componentsMap.root) queue.push({ id: 'root', scope: '' });
   for (const id of Object.keys(componentsMap)) {
-    if (id !== 'root' && !templateTargets.has(id)) queue.push({ id, scope: '' });
+    if (id !== 'root' && !templateSubtree.has(id)) queue.push({ id, scope: '' });
   }
   for (let head = 0; head < queue.length; head += 1) {
     const current = queue[head]!;
@@ -1056,10 +1084,17 @@ function surfaceDeclaresAction(
     const comp = componentsMap[current.id];
     if (!comp) continue;
     if (declaresAction(comp, name, dataModel, current.scope)) return true;
-    if (typeof comp.child === 'string' && !visited.has(`${comp.child}@${current.scope}`)) {
+    const isButton = comp.component === 'Button';
+    if (
+      (isButton || !hasChildrenListOrTemplate(comp.children)) &&
+      typeof comp.child === 'string' &&
+      !visited.has(`${comp.child}@${current.scope}`)
+    ) {
       queue.push({ id: comp.child, scope: current.scope });
     }
-    enqueueTemplateScopes(queue, visited, comp.children, dataModel, current.scope);
+    if (!isButton) {
+      enqueueTemplateScopes(queue, visited, comp.children, dataModel, current.scope);
+    }
   }
   return false;
 }

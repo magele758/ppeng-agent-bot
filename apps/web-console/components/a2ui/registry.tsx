@@ -39,6 +39,8 @@ export interface RenderProps {
   resolveChildText?: (id: string) => string;
   /** surfaceId for ARIA / debug. */
   surfaceId: string;
+  /** Active template iteration pointer (e.g. "/groups/0") when rendered inside a List template. */
+  scopePath?: string;
 }
 
 export type ComponentRenderer = ComponentType<RenderProps>;
