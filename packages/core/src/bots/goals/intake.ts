@@ -264,16 +264,33 @@ function isConcreteCommander(intent: CommanderGoalIntent | undefined): boolean {
 }
 
 const quoteClose: Record<string, string> = { '「': '」', '『': '』', '“': '”', '"': '"', '`': '`' };
-const explicitSplitHead = /^[；;\n，,]\s*(?=另外|顺便|also\b)/i;
+const explicitSplitHead = /^[；;\n，,]+\s*(?=另外|顺便|also\b)/i;
 const hardSplitHead = /^[；;\n]+/;
+
+function hasMatchingQuote(text: string, from: number, close: string): boolean {
+  for (let i = from; i < text.length; i++) {
+    const ch = text[i]!;
+    if ((close === '"' || close === '`') && ch === '\\' && i + 1 < text.length) { i++; continue; }
+    if (ch === close) return true;
+  }
+  return false;
+}
 
 function scanCommanderClauses(text: string): Array<{ sep: string; text: string; explicit: boolean }> {
   const items: Array<{ sep: string; text: string; explicit: boolean }> = [];
   let start = 0, sep = '', explicit = false, open: string | undefined;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i]!;
-    if (open) { if (ch === open) open = undefined; continue; }
-    if (quoteClose[ch]) { open = quoteClose[ch]; continue; }
+    if (open) {
+      if ((open === '"' || open === '`') && ch === '\\' && i + 1 < text.length) { i++; continue; }
+      if (ch === open) open = undefined;
+      continue;
+    }
+    const close = quoteClose[ch];
+    if (close && !(ch === '"' && i > 0 && /\d/.test(text[i - 1]!)) && hasMatchingQuote(text, i + 1, close)) {
+      open = close;
+      continue;
+    }
     const rest = text.slice(i);
     const explicitMatch = rest.match(explicitSplitHead);
     const hardMatch = explicitMatch ? null : rest.match(hardSplitHead);
@@ -299,11 +316,12 @@ function splitCommanderClauses(text: string): string[] {
   const merged: string[] = [];
   for (const item of items) {
     const prev = merged.at(-1);
-    const prevKind = prev ? commanderClause(prev)?.kind : undefined;
-    const isEditContinuation = !item.explicit
-      && (prevKind === 'replace_goal' || prevKind === 'amend_goal')
-      && !isConcreteCommander(commanderClause(item.text));
-    if (prev && isEditContinuation) merged[merged.length - 1] = `${prev}${item.sep}${item.text}`;
+    const prevCommander = prev ? commanderClause(prev) : undefined;
+    const itemCommander = commanderClause(item.text);
+    const prevIsEdit = prevCommander?.kind === 'replace_goal' || prevCommander?.kind === 'amend_goal';
+    const shouldMerge = Boolean(prev) && !item.explicit && !isConcreteCommander(itemCommander)
+      && (prevIsEdit || !isConcreteCommander(prevCommander));
+    if (shouldMerge) merged[merged.length - 1] = `${prev}${item.sep}${item.text}`;
     else merged.push(item.text.trim());
   }
   return merged;

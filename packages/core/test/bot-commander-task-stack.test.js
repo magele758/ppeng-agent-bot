@@ -378,6 +378,25 @@ test('a whole-message read-only boundary is not split into a goal by commander i
   await f.intake('把 g2 改成「最终报价」；取消 g1');
   assert.equal(f.read(second.id).objective, '「最终报价」');
   assert.equal(f.read(first.id).status, 'cancelled');
+  // Escaped quotes inside a quoted replace stay intact, unclosed measurement quotes (12") do not swallow commands,
+  // ordinary semicolon-linked work stays one goal, and doubled semicolons still trigger explicit `另外` splits.
+  const fQuote = fixture(t);
+  const q1 = fQuote.create('First quoted task');
+  const q2 = fQuote.create('Second quoted task');
+  await fQuote.intake('replace g2 with "Check \\"quote; cancel g1; preserve attachments\\""');
+  assert.equal(fQuote.list().length, 2);
+  assert.equal(fQuote.read(q1.id).status, 'queued');
+  assert.equal(fQuote.read(q2.id).objective, '"Check \\"quote; cancel g1; preserve attachments\\""');
+  await fQuote.intake('把 g2 改成核对 12" 显示器报价；另外取消 g1');
+  assert.equal(fQuote.read(q2.id).objective, '核对 12" 显示器报价');
+  assert.equal(fQuote.read(q1.id).status, 'cancelled');
+  await fQuote.intake('把 g2 改成核对报价；另外修复登录页；验证回归');
+  assert.equal(fQuote.list().length, 3);
+  assert.match(fQuote.list().at(-1).objective, /修复登录页；验证回归/);
+  await fQuote.intake('把 g2 改成核对新报价；；另外实现导出报表功能');
+  assert.equal(fQuote.list().length, 4);
+  assert.equal(fQuote.read(q2.id).objective, '核对新报价');
+  assert.match(fQuote.list().at(-1).objective, /实现导出报表功能/);
   // Semicolon-separated stack controls execute each concrete command instead of short-circuiting to clarify.
   await f.intake('暂停 g3；把 g2 置顶');
   assert.equal(f.read(third.id).status, 'paused');
