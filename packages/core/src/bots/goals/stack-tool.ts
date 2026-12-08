@@ -1,6 +1,6 @@
 import type { SqliteStateStore } from '../../storage.js';
 import type { SessionRecord, ToolContract } from '../../types.js';
-import { goalScope, stopSupersededGoalWorkers, workspaceResources } from './runtime-host.js';
+import { CONTINUE_UNBOUND_KEY, goalScope, stopSupersededGoalWorkers, workspaceResources } from './runtime-host.js';
 import { BotGoalService, isActiveStackGoal } from './service.js';
 import type { BotGoal, GoalStore } from './types.js';
 import { goalAlias } from './types.js';
@@ -50,6 +50,9 @@ function handleStackAction(host: GoalStackToolHost, session: SessionRecord, serv
       resources: workspaceResources(session, objective), resumeRequested: true,
     });
     return { goal: goalSummary(goal) };
+  }
+  if (args.action === 'resume' && session.metadata[CONTINUE_UNBOUND_KEY]) {
+    throw new Error('The latest user message was an unbound "continue", so no goal was chosen. Ask the user which goal to resume instead of reopening one.');
   }
   const target = stackTarget(service, botId, args.target);
   const goal = changeStackGoal(service, botId, session, target.id, args);

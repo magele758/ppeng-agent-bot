@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { BotGoalService } from '../dist/bots/goals/service.js';
-import { prepareGoalIntake, reviewDirectGoalBeforeEnd, settleGoalExecution } from '../dist/bots/goals/runtime-host.js';
+import { bindGoalExecution, prepareGoalIntake, reviewDirectGoalBeforeEnd, settleGoalExecution } from '../dist/bots/goals/runtime-host.js';
+import { classifyCommanderGoalIntents } from '../dist/bots/goals/intake.js';
+import { applyConcurrentBotForks, parseConcurrentForks } from '../dist/bots/concurrent-fork.js';
 import { tickBotGoals } from '../dist/bots/goals/scheduler.js';
 import { buildBotGoalStackAppendix, createGoalStackTool } from '../dist/bots/goals/stack-tool.js';
 import { requestHumanRun } from '../dist/session/human-continuation.js';
@@ -331,4 +333,101 @@ test('detached commander execution lease expiry releases replacement goal as que
   assert.equal(recoveredAmend.status, 'blocked');
   assert.match(recoveredAmend.blockedReason ?? '', /verify external effects/i);
   assert.equal(f2.service.claim('bot', amended.id, { strategy: 'direct' }), undefined);
+});
+
+test('a whole-message read-only boundary is not split into a goal by commander intake [AC:bot-commander-task-stack#AC-5]', async t => {
+  const f = fixture(t);
+  const text = '只读查一下候选供应商，顺便查看当前任务栈，另外不要创建任何文件';
+  const intents = classifyCommanderGoalIntents(text, []) ?? [];
+  assert.deepEqual(intents.filter(intent => intent.kind !== 'query' && intent.kind !== 'chat'), []);
+  await f.intake(text);
+  assert.deepEqual(f.list(), []);
+  // A positive work clause beside a negated one still splits normally.
+  const mixed = classifyCommanderGoalIntents('修复登录页的崩溃问题，另外不要创建任何文件', []);
+  assert.ok(mixed === undefined || mixed.every(intent => intent.kind !== 'new_goal' || !/^不要创建/.test(intent.text)));
+});
+
+test('goal_stack resume is refused after an unbound continue and works again once a later human message arrives [AC:bot-commander-task-stack#AC-5] [AC:bot-commander-task-stack#AC-6]', async t => {
+  const f = fixture(t);
+  const first = f.create('Quarterly vendor analysis');
+  f.service.block('bot', first.id, 'Waiting on the user');
+  await f.intake('谢谢');
+  await f.intake('继续');
+  assert.equal(f.store.getSession(f.parent.id).metadata.botContinueUnboundReceipt !== undefined, true);
+  const refused = await f.call({ action: 'resume', target: 'g1' });
+  assert.equal(refused.ok, false);
+  assert.match(refused.content, /Ask the user which goal/);
+  assert.equal(f.read(first.id).status, 'blocked');
+  // Non-resume stack actions stay available.
+  assert.equal((await f.call({ action: 'list' })).ok, true);
+
+  // Any later human receipt clears the guard; an explicit resume then works.
+  await f.intake('你好');
+  assert.equal(f.store.getSession(f.parent.id).metadata.botContinueUnboundReceipt, undefined);
+  const resumed = await f.call({ action: 'resume', target: 'g1' });
+  assert.equal(resumed.ok, true, resumed.content);
+});
+
+test('a detached commander turn keeps holding its dispatched child, and recovery carries the child wait into the drain [AC:bot-commander-task-stack#AC-3]', async t => {
+  const f = fixture(t);
+  const first = f.create('Original canonical task');
+  const execution = f.bind(first, f.parent);
+  const child = f.worker(first);
+  const live = f.store.getSession(f.parent.id);
+  f.store.updateSession(live.id, {
+    metadata: {
+      ...live.metadata,
+      botGoalDispatch: { executionId: execution.id, request: {}, result: { status: 'waiting' } },
+      botGoalCheckpoint: { kind: 'waiting', summary: 'Child launched', wait: { source: 'session', correlationId: child.id } },
+    },
+  });
+  await f.intake('把 g1 改成 Replacement canonical task');
+  assert.equal(f.read(first.id).draining, true);
+  const snapshot = f.store.getDaemonControl('bot_goals:bot');
+  snapshot.executions.find(item => item.id === execution.id).leaseUntil = Date.now() - 1000;
+  f.store.setDaemonControl('bot_goals:bot', snapshot);
+
+  // The canonical writer is gone, but the rev 1 child still holds its writer.
+  f.running.delete(f.parent.id);
+  f.store.claimWriter(child.id, 'child-writer');
+  try {
+    await tickBotGoals(f.host);
+    const held = f.read(first.id);
+    assert.equal(held.activeExecutionId, execution.id);
+    assert.equal(held.draining, true);
+    assert.deepEqual(f.started, []);
+  } finally {
+    f.store.releaseWriter(child.id, 'child-writer');
+  }
+
+  // Once the child writer is gone the lease-expired detached turn recovers with the child wait attached.
+  await tickBotGoals(f.host);
+  const recovered = f.read(first.id);
+  assert.equal(recovered.activeExecutionId, undefined);
+  assert.equal(recovered.draining, true);
+  assert.equal(recovered.wait?.correlationId, child.id);
+  assert.equal(f.service.claim('bot', first.id, { strategy: 'direct' }), undefined);
+  assert.deepEqual(f.started, []);
+});
+
+test('a reordered pending goal stays in the canonical turn and only the other receipt is forked [AC:bot-commander-task-stack#AC-4]', async t => {
+  const f = fixture(t);
+  await f.intake('修复登录页的崩溃问题');
+  await f.intake('实现导出报表功能');
+  const [g1, g2] = f.list();
+  assert.ok(g1 && g2);
+  f.service.reorder('bot', ['g2']);
+  assert.equal(bindGoalExecution(f.host, f.store.getSession(f.parent.id)), true);
+  assert.equal(f.store.getSession(f.parent.id).metadata.botGoalId, g2.id);
+
+  const forked = [];
+  const created = applyConcurrentBotForks({
+    store: f.store, log: { warn() {} },
+    runSession: async id => { forked.push(id); },
+  }, f.parent.id, false);
+  assert.equal(created.length, 1);
+  const refs = parseConcurrentForks(f.store.getSession(f.parent.id).metadata);
+  assert.deepEqual(refs.map(ref => ref.sourceMessageId), [g1.sourceMessageId]);
+  assert.notEqual(refs[0].sourceMessageId, g2.sourceMessageId);
+  assert.equal(f.store.getSession(created[0]).metadata.botGoalId, g1.id);
 });

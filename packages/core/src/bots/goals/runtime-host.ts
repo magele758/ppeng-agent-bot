@@ -88,6 +88,8 @@ export function usesDurableBotGoals(store:Pick<SqliteStateStore,'getSession'>,se
  }
  return false;
 }
+/** Session metadata: receipt id of the latest human message classified as an unbound "continue". */
+export const CONTINUE_UNBOUND_KEY='botContinueUnboundReceipt';
 export function goalScope(store:SqliteStateStore,session:SessionRecord):{botId:string;sessionId:string;service:BotGoalService}|undefined {
  if(!usesDurableBotGoals(store,session))return undefined;
  const botId=session.metadata.botId as string;
@@ -361,6 +363,16 @@ function prunedAttachments(store:SqliteStateStore,sessionId:string,pending:Set<s
  const kept=Object.fromEntries(Object.entries(attachments).filter(([receipt])=>pending.has(receipt)));
  if(Object.keys(kept).length!==Object.keys(attachments).length)writeGoalAttachments(store,sessionId,kept);
 }
+/** The latest human receipt owns the guard: a bare "continue" with no goal to attach to must not let goal_stack reopen an unrelated blocked goal. */
+function markContinueUnbound(store:SqliteStateStore,sessionId:string,classified:ClassifiedReceipt[]):void {
+ const latest=classified.at(-1);
+ if(!latest)return;
+ const current=store.getSession(sessionId);
+ if(!current)return;
+ const guard=latest.continueUnbound?latest.id:undefined;
+ if(current.metadata[CONTINUE_UNBOUND_KEY]===guard)return;
+ store.updateSession(sessionId,{metadata:{...current.metadata,[CONTINUE_UNBOUND_KEY]:guard}});
+}
 async function ingestPending(host:GoalRuntimeHost,session:SessionRecord,scope:{botId:string;sessionId:string;service:BotGoalService}):Promise<void> {
  const pending=listPendingHumanWork(host.store,session.id);
  if(!pending.length)return;
@@ -375,8 +387,9 @@ async function ingestPending(host:GoalRuntimeHost,session:SessionRecord,scope:{b
   known[receipt.id]='chat';
   classified.push(item);
  }
- withSqliteBusyWait(host.store.db,GOAL_INTAKE_BUSY_WAIT_MS,()=>{
+  withSqliteBusyWait(host.store.db,GOAL_INTAKE_BUSY_WAIT_MS,()=>{
   prunedAttachments(host.store,session.id,pendingIds);
+  markContinueUnbound(host.store,session.id,classified);
   for(const item of classified)applyClassified(host,session,scope,known,item);
   host.store.setDaemonControl(`bot.goal-intake:${session.id}`,known);
  });
@@ -438,6 +451,16 @@ function unforkedQueued(host:GoalRuntimeHost,session:SessionRecord,service:BotGo
   if(goal.sourceMessageId&&eligible.has(goal.sourceMessageId))return {goal,attached:false};
  }
  return undefined;
+}
+/** The pending receipt whose goal this canonical turn is already bound to; the idle fork planner must keep it in the foreground. */
+export function boundForegroundReceiptId(store:SqliteStateStore,session:SessionRecord,pendingIds:readonly string[]):string|undefined {
+ const goalId=session.metadata?.botGoalId,executionId=session.metadata?.botGoalExecutionId;
+ if(session.metadata?.canonicalBotChat!==true||typeof goalId!=='string'||typeof executionId!=='string')return undefined;
+ const scope=goalScope(store,session);
+ const goal=scope?.service.get(scope.botId,goalId);
+ if(!goal||goal.status!=='running'||goal.activeExecutionId!==executionId)return undefined;
+ const known=store.getDaemonControl<Record<string,string>>(`bot.goal-intake:${session.id}`)??{};
+ return pendingIds.find(id=>id===goal.sourceMessageId||known[id]===goal.id);
 }
 function queuedGoal(host:GoalRuntimeHost,session:SessionRecord,service:BotGoalService,botId:string,currentGoal:BotGoal|undefined):BotGoal|undefined {
  if(session.metadata?.canonicalBotChat!==true)return currentGoal?.status==='queued'?currentGoal:undefined;

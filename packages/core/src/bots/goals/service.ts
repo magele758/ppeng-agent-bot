@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { BotGoal, GoalExecution, GoalIntent, GoalReport, GoalSettings, GoalSnapshot, GoalStore, GoalWakeEvent } from './types.js';
+import type { BotGoal, GoalExecution, GoalIntent, GoalReport, GoalSettings, GoalSnapshot, GoalStore, GoalWait, GoalWakeEvent } from './types.js';
 import { goalAlias, parseGoalAliasSeq } from './types.js';
 import { mutateGoalSnapshot, readGoalSnapshot } from './store.js';
 import { readGoalSettings, writeGoalSettings } from './settings.js';
@@ -28,6 +28,18 @@ function beforeReplacement(goal: StoredGoal, execution: GoalExecution): boolean 
 }
 export function isDetachedCommanderExecution(execution: StoredExecution): boolean {
  return execution.status === 'interrupted' && execution.commanderDetached === true;
+}
+
+const DETACHED_WAIT_SOURCES = new Set(['session', 'bot_task', 'team_dag', 'swarm', 'self_heal', 'factory', 'evolution']);
+/** A detached commander execution that already launched work names it in runRef; that work must drain before a successor starts. */
+function detachedRunWait(execution: GoalExecution, goal: BotGoal): GoalWait | undefined {
+  const separator = execution.runRef?.indexOf(':') ?? -1;
+  if (!execution.runRef || separator <= 0) return undefined;
+  const source = execution.runRef.slice(0, separator);
+  const correlationId = execution.runRef.slice(separator + 1);
+  if (!DETACHED_WAIT_SOURCES.has(source) || !correlationId) return undefined;
+  if (source === 'session' && correlationId === goal.sessionId) return undefined;
+  return { source, correlationId };
 }
 
 export function isActiveStackGoal(goal: BotGoal): boolean {
@@ -243,6 +255,7 @@ export class BotGoalService {
   if(g.status==='pending_review')throw new Error('Completion is pending verification');
   const execution: StoredExecution | undefined = s.executions.find(item=>item.id===g.activeExecutionId);
   if(execution&&this.detachedExecutionExpired(execution,g)) {
+   if(!g.wait)g.wait=detachedRunWait(execution,g);
    this.releaseActiveExecution(g, execution);
    g.draining=Boolean(g.wait);
   }
@@ -524,10 +537,12 @@ export class BotGoalService {
    return this.recoverExecution(state, execution);
   });
  }
- private recoverExecution(state: GoalSnapshot, execution: StoredExecution): BotGoal | undefined {
+ private recoverExecution(state: GoalSnapshot, execution: StoredExecution, carriedWait?: GoalWait): BotGoal | undefined {
   const goal = state.goals.find(item => item.id === execution.goalId && this.visible(item));
   if (!goal) return undefined;
   const replaced = beforeReplacement(goal, execution);
+  // Losing the canonical writer must not forget child work the detached turn already launched.
+  if (isDetachedCommanderExecution(execution) && !goal.wait) goal.wait = carriedWait ?? detachedRunWait(execution, goal);
   const wasActive = this.interruptExecution(execution, goal);
   if (wasActive) {
    if (replaced) {
@@ -576,7 +591,7 @@ export class BotGoalService {
   if(terminal.has(goal.status)||goal.status==='paused')return;
   goal.status='queued';goal.blockedReason=undefined;goal.resumeRequested=true;goal.nextStep=nextStep;
  }
- recover(botId: string, heldExecutionIds?: ReadonlySet<string>): BotGoal[] {
+ recover(botId: string, heldExecutionIds?: ReadonlySet<string>, carriedWaits?: ReadonlyMap<string, GoalWait>): BotGoal[] {
   const timedOut = (goal: BotGoal) => this.visible(goal) && goal.status === 'waiting'
    && goal.wait?.deadline !== undefined && goal.wait.deadline <= this.clock();
   const owner = (goals: BotGoal[], execution: GoalExecution) => goals.find(goal => goal.id === execution.goalId && this.visible(goal));
@@ -593,7 +608,7 @@ export class BotGoalService {
   return mutateGoalSnapshot(this.store, botId, state => {
    const changed: BotGoal[] = [];
    for (const execution of state.executions.filter(item => expired(state.goals, item))) {
-    const goal = this.recoverExecution(state, execution);
+    const goal = this.recoverExecution(state, execution, carriedWaits?.get(execution.id));
     if (goal) changed.push(goal);
    }
    for (const goal of state.goals.filter(timedOut)) {

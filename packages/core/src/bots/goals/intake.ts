@@ -243,7 +243,10 @@ function releaseCommanderFallback(intent: GoalIntentProposal): CommanderGoalInte
 export function classifyCommanderGoalIntents(raw: string, goals: GoalIntakeContext[]): CommanderGoalIntent[] | undefined {
   const text = visibleTaskText(raw);
   // Split independent requests, but keep a correction's payload and a pairwise order together.
-  const independent = text.split(/[；;\n，,]\s*(?=另外|顺便|also\b)/i);
+  // An explicit read-only boundary is whole-message: its negated clauses ("不要创建任何文件") are constraints, never goals.
+  const independent = !targetPattern.test(text) && isExplicitReadOnlyRequest(text)
+    ? [text]
+    : text.split(/[；;\n，,]\s*(?=另外|顺便|also\b)/i);
   const intents = independent.map(commanderClause);
   if (!intents.some(Boolean)) return undefined;
   const classified = independent.flatMap((clause, index) => {
