@@ -23,10 +23,12 @@ function modelReply(body) {
   const messages = body.messages ?? [];
   const toolNames = (body.tools ?? []).map((t) => t.function?.name);
   if (!toolNames.length) return { content: 'OK' };
-  if (messages.some((m) => JSON.stringify(m.content).includes('VERIFY_FIRST_DELIVERY'))) {
-    const latest = messages.findLast((m) => m.role === 'user');
-    const hasText = JSON.stringify(latest.content).includes('code=q3d7');
-    const pictures = latest.content.filter((p) => p.image_url?.url === 'data:image/png;base64,' + png);
+  const latest = messages.findLast((m) => m.role === 'user');
+  const latestJson = JSON.stringify(latest?.content ?? '');
+  if (latestJson.includes('VERIFY_FIRST_DELIVERY') && !latestJson.includes(ask)) {
+    const hasText = latestJson.includes('code=q3d7');
+    const parts = Array.isArray(latest?.content) ? latest.content : [];
+    const pictures = parts.filter((p) => p.image_url?.url === 'data:image/png;base64,' + png);
     return { content: 'mixed delivery ' + hasText + ' / ' + pictures.length };
   }
   const results = messages.filter((m) => m.role === 'tool');
