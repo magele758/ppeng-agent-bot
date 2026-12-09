@@ -5,6 +5,7 @@ import { BotGoalService } from '../dist/bots/goals/service.js';
 import { classifyGoalIntents } from '../dist/bots/goals/intake.js';
 import { announceGoalState, createGoalCheckpointTool, judgeChildCompletion } from '../dist/bots/goals/runtime-host.js';
 import { filterToolsForSession } from '../dist/turn/resolve-turn-tools.js';
+import { withCompressedLongTimers } from './helpers/fast-backoff.js';
 
 function fixture(t) {
  const store=new SqliteStateStore(':memory:');
@@ -154,9 +155,11 @@ test('non-running and foreign executions cannot disclose or checkpoint; notice p
 });
 
 test('timeout preserves full sequential task, independent outcomes remain separate [AC:bot-goal-live-chain#AC-2]',async()=>{
- const text='Write a.json; then read it and verify the result; do not change other files';
- assert.deepEqual((await classifyGoalIntents(text,[],()=>new Promise(()=>{}))).map(i=>i.text),[text]);
- assert.equal((await classifyGoalIntents('请做两件独立的事：写 A；写 B',[])).length,2);
+ await withCompressedLongTimers(async()=>{
+  const text='Write a.json; then read it and verify the result; do not change other files';
+  assert.deepEqual((await classifyGoalIntents(text,[],()=>new Promise(()=>{}))).map(i=>i.text),[text]);
+  assert.equal((await classifyGoalIntents('请做两件独立的事：写 A；写 B',[])).length,2);
+ });
 });
 
 test('waiting continuation receives scoped tool observations before model execution [AC:bot-goal-live-chain#AC-1]',async t=>{
