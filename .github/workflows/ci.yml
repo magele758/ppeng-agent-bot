@@ -103,3 +103,36 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: node scripts/ci/main-full-health.mjs
+  pg-contract:
+    name: PG18 contract
+    if: ${{ github.event_name != 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg18-trixie
+        env:
+          POSTGRES_DB: ppeng_test
+          POSTGRES_USER: ppeng
+          POSTGRES_PASSWORD: ppeng_ci_password
+          POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale-provider=icu --icu-locale=zh-Hans-CN"
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ppeng -d ppeng_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build workspace packages
+        run: node scripts/build-workspace.mjs
+      - name: PostgreSQL 18 contract
+        run: node scripts/ci/pg-contract.mjs --required
+        env:
+          PG_CONTRACT_TEST_URL: postgres://ppeng:ppeng_ci_password@127.0.0.1:5432/ppeng_test
