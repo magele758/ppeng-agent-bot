@@ -14,11 +14,53 @@ import {
   paintToCoveredRanges,
   rangesCoverSpan,
 } from '../mutation/schemata-lib.mjs';
+import {
+  MAX_CONSECUTIVE_POISONS,
+  MAX_POISON_TOTAL,
+  VERIFY_RETRY_DELAY_MS,
+  formatSchemataSummary,
+  openVerifiedBatch,
+  routeWarmMiss,
+} from '../mutation/run-mutation.mjs';
 
 const execFileAsync = promisify(execFile);
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../..');
 const RUN_MUTATION = path.join(ROOT, 'scripts/mutation/run-mutation.mjs');
 const SCHEMATA_WORKER = path.join(ROOT, 'scripts/mutation/schemata-worker.mjs');
+const CORE_DIST_FOR_DIFF = [
+  'packages/core/dist/bots/bot-policy.js',
+  'packages/core/dist/skill-proposals/validate.js',
+  'packages/core/dist/model/fallback-chain.js',
+];
+
+function borrowedCheckoutRoot() {
+  const link = path.join(ROOT, 'node_modules');
+  if (!fs.lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink()) return null;
+  const main = path.dirname(fs.realpathSync(link));
+  return main === ROOT ? null : main;
+}
+
+function linkBorrowedPackageModules() {
+  const main = borrowedCheckoutRoot();
+  if (!main) return;
+  for (const pkg of ['packages/core', 'packages/agent-loop', 'packages/capability-gateway']) {
+    const src = path.join(main, pkg, 'node_modules');
+    const dest = path.join(ROOT, pkg, 'node_modules');
+    if (!fs.existsSync(src) || fs.existsSync(dest)) continue;
+    fs.symlinkSync(src, dest, 'dir');
+  }
+}
+
+async function ensureCoreDistForDifferential() {
+  linkBorrowedPackageModules();
+  if (CORE_DIST_FOR_DIFF.every((relPath) => fs.existsSync(path.join(ROOT, relPath)))) return;
+  const tsc = path.join(ROOT, 'node_modules/typescript/lib/tsc.js');
+  await execFileAsync(process.execPath, [tsc, '-b', 'packages/core', '--noCheck', '--force', '--pretty', 'false'], {
+    cwd: ROOT,
+    env: process.env,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+}
 
 function evalModuleExports(code) {
   const transformed = code.replace(/\bexport\s+/g, '');
@@ -378,7 +420,8 @@ test('mutable top-level const containers route enclosing functions to fallback w
   assert.match(runnerSrc, /status\s*!==\s*['"]poisoned['"]/);
 });
 
-test('differential equivalence: bot-policy, skill-proposal-validate, and stateful model-fallback-chain match --classic identically [AC:ci-gate-10x-speedup#AC-4]', async (t) => {
+test('differential equivalence: bot-policy, skill-proposal-validate, and stateful model-fallback-chain match --classic identically [AC:ci-gate-10x-speedup#AC-4] [AC:ci-gate-formal-sharding#AC-4]', async (t) => {
+  await ensureCoreDistForDifferential();
   const dir = createTempDir(t, 'mutation-diff-');
 
   const env = { ...process.env };
@@ -395,11 +438,16 @@ test('differential equivalence: bot-policy, skill-proposal-validate, and statefu
     const outSchemata = path.join(dir, `${modName}-schemata`);
     const outClassic = path.join(dir, `${modName}-classic`);
 
-    await execFileAsync(process.execPath, [RUN_MUTATION, '--module', modName, ...extraArgs, '--no-gate', '--out', outSchemata], {
+    const schemataRun = await execFileAsync(process.execPath, [RUN_MUTATION, '--module', modName, ...extraArgs, '--no-gate', '--out', outSchemata], {
       cwd: ROOT,
       env,
       maxBuffer: 10 * 1024 * 1024,
     });
+    assert.match(
+      schemataRun.stdout,
+      /schemata summary \(warm=\d+, isolated=\d+, classicFallback=\d+, noCov=\d+, batchesFailed=\d+\)/,
+      `${modName}: schemata mode must log a routing summary`,
+    );
     await execFileAsync(
       process.execPath,
       [RUN_MUTATION, '--module', modName, ...extraArgs, '--classic', '--no-gate', '--out', outClassic],
@@ -494,4 +542,363 @@ test('mutation workflow bounds concurrent slots via max-parallel <= 4 while keep
     ),
   );
   assert.ok(gate.steps.some((step) => step.with?.name === 'mutation-report'));
+});
+
+const MUTANT_LOADER = path.join(ROOT, 'scripts/mutation/mutant-loader.mjs');
+
+function freshBatch(ids) {
+  return {
+    bIdx: 3,
+    queue: ids.map((id) => ({ id })),
+    consecutivePoisons: 0,
+    poisonCount: 0,
+    consecutiveCrashes: 0,
+    failed: false,
+    started: false,
+    verified: false,
+  };
+}
+
+function warmMsg(id, status, extra = {}) {
+  return { ok: true, timedOut: false, msg: { type: 'run', id, status }, ...extra };
+}
+
+function spawnSchemataSession() {
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const child = spawn(process.execPath, [SCHEMATA_WORKER], {
+    env,
+    stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+  });
+  const send = (msg) =>
+    new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        child.kill('SIGKILL');
+        reject(new Error(`worker timeout on ${msg.type}`));
+      }, 15000);
+      child.once('message', (reply) => {
+        clearTimeout(timer);
+        resolve(reply);
+      });
+      child.once('exit', (code) => {
+        clearTimeout(timer);
+        reject(new Error(`worker exited ${code}`));
+      });
+      child.send(msg);
+    });
+  return { child, send };
+}
+
+async function withWorker(fn) {
+  const session = spawnSchemataSession();
+  try {
+    return await fn(session.send);
+  } finally {
+    try {
+      if (session.child.connected) session.child.send({ type: 'close' });
+    } catch {
+      // ignore
+    }
+    session.child.kill('SIGKILL');
+  }
+}
+
+async function runClassic(cwd, target, source, testFile) {
+  const env = { ...process.env, MUTATION_TARGET: fs.realpathSync(target), MUTATION_SOURCE: source };
+  delete env.NODE_TEST_CONTEXT;
+  try {
+    const res = await execFileAsync(process.execPath, ['--import', MUTANT_LOADER, '--test', testFile], { cwd, env });
+    return { code: 0, stdout: res.stdout, stderr: res.stderr };
+  } catch (err) {
+    return { code: err.code ?? 1, stdout: err.stdout ?? '', stderr: err.stderr ?? '' };
+  }
+}
+
+function writePoisonFixture(dir) {
+  const target = path.join(dir, 'poison.mjs');
+  const schema = path.join(dir, 'poison-schema.mjs');
+  const classicMutant = path.join(dir, 'poison-mutant.mjs');
+  const testFile = path.join(dir, 'poison.test.mjs');
+  fs.writeFileSync(
+    target,
+    ['export function check(k) {', '  return k > 0;', '}'].join('\n'),
+  );
+  fs.writeFileSync(
+    schema,
+    [
+      'const cache = new Map();',
+      'export function check(k) {',
+      '  if (globalThis.__PPENG_MUT__ === 1) { cache.set(k, true); return false; }',
+      '  if (cache.has(k)) return false;',
+      '  return k > 0;',
+      '}',
+    ].join('\n'),
+  );
+  fs.writeFileSync(
+    classicMutant,
+    ['export function check() {', '  return false;', '}'].join('\n'),
+  );
+  fs.writeFileSync(
+    testFile,
+    [
+      "import assert from 'node:assert/strict';",
+      "import test from 'node:test';",
+      "import { check } from './poison.mjs';",
+      "test('positive returns true', () => { assert.equal(check(1), true); });",
+    ].join('\n'),
+  );
+  return { target, schema, classicMutant, testFile };
+}
+
+function writeJitterFixture(dir) {
+  const target = path.join(dir, 'jitter.mjs');
+  const testFile = path.join(dir, 'jitter.test.mjs');
+  fs.writeFileSync(target, 'export function value() { return 1; }\n');
+  fs.writeFileSync(
+    testFile,
+    [
+      "import test from 'node:test';",
+      "import { value } from './jitter.mjs';",
+      'let cleanRuns = 0;',
+      "test('budget', () => {",
+      '  if (globalThis.__PPENG_MUT__ === 9 || globalThis.__PPENG_MUT__ === 8) throw new Error("mutant");',
+      '  cleanRuns += 1;',
+      '  if (cleanRuns === 2) throw new Error("cpu jitter");',
+      '  if (value() !== 1) throw new Error("value");',
+      '});',
+    ].join('\n'),
+  );
+  return { target, testFile };
+}
+
+function writePass2Fixture(dir) {
+  const target = path.join(dir, 'pass2.mjs');
+  const testFile = path.join(dir, 'pass2.test.mjs');
+  fs.writeFileSync(target, 'export function value() { return 1; }\n');
+  fs.writeFileSync(
+    testFile,
+    [
+      "import test from 'node:test';",
+      "import { value } from './pass2.mjs';",
+      'let runs = 0;',
+      "test('pass2 jitter', () => {",
+      '  runs += 1;',
+      '  if (runs === 2) throw new Error("transient-pass2");',
+      '  if (value() !== 1) throw new Error("value");',
+      '});',
+    ].join('\n'),
+  );
+  return { target, testFile };
+}
+
+function writeVerifyBoomFixture(dir) {
+  const target = path.join(dir, 'boom.mjs');
+  const testFile = path.join(dir, 'boom.test.mjs');
+  fs.writeFileSync(target, 'export function value() { return 1; }\n');
+  fs.writeFileSync(
+    testFile,
+    [
+      "import test from 'node:test';",
+      "import { value } from './boom.mjs';",
+      "test('always fails', () => { if (value() !== 1) throw new Error('value'); throw new Error('boom-verify-line'); });",
+    ].join('\n'),
+  );
+  return { target, testFile };
+}
+
+function assertIsolatedPoisonDoesNotDump() {
+  const batch = freshBatch([1, 2, 3, 4]);
+  const classic = [];
+  const firstMutant = batch.queue.shift();
+  const first = routeWarmMiss(batch, warmMsg(firstMutant.id, 'poisoned'), firstMutant, classic);
+  assert.equal(first.action, 'recheck');
+  assert.notEqual(first.action, 'record');
+  assert.deepEqual(batch.queue.map((m) => m.id), [2, 3, 4]);
+  const recordedMutant = batch.queue.shift();
+  const recorded = routeWarmMiss(batch, warmMsg(recordedMutant.id, 'killed'), recordedMutant, classic);
+  assert.equal(recorded.action, 'record');
+  assert.equal(recorded.status, 'killed');
+  assert.equal(batch.consecutivePoisons, 0);
+  const laterMutant = batch.queue.shift();
+  const later = routeWarmMiss(batch, warmMsg(laterMutant.id, 'poisoned'), laterMutant, classic);
+  assert.equal(later.action, 'recheck');
+  assert.equal(batch.failed, false);
+  assert.deepEqual(batch.queue.map((m) => m.id), [4]);
+  const timedOut = routeWarmMiss(batch, { ok: false, timedOut: true }, { id: 5 }, classic);
+  assert.equal(timedOut.action, 'recheck');
+  assert.equal(batch.failed, false);
+  assert.deepEqual(batch.queue.map((m) => m.id), [4]);
+}
+
+function assertConsecutivePoisonAbandons() {
+  const batch = freshBatch([3, 4]);
+  const classic = [];
+  routeWarmMiss(batch, warmMsg(1, 'poisoned'), { id: 1 }, classic);
+  const second = routeWarmMiss(batch, warmMsg(2, 'poisoned'), { id: 2 }, classic);
+  assert.equal(second.action, 'abandon');
+  assert.equal(second.reason, 'consecutive-poison');
+  assert.equal(batch.failed, true);
+  assert.deepEqual(batch.queue, []);
+  assert.deepEqual(classic.map((m) => m.id), [1, 2, 3, 4]);
+}
+
+function assertPoisonBudgetAbandons() {
+  const batch = freshBatch([9]);
+  const classic = [];
+  for (let i = 1; i < MAX_POISON_TOTAL; i += 1) {
+    const miss = routeWarmMiss(batch, warmMsg(i, 'poisoned'), { id: i }, classic);
+    assert.equal(miss.action, 'recheck');
+    const ok = routeWarmMiss(batch, warmMsg(100 + i, 'survived'), { id: 100 + i }, classic);
+    assert.equal(ok.action, 'record');
+  }
+  const last = routeWarmMiss(batch, warmMsg(50, 'poisoned'), { id: 50 }, classic);
+  assert.equal(last.action, 'abandon');
+  assert.equal(last.reason, 'poison-budget');
+  assert.equal(batch.failed, true);
+  assert.deepEqual(batch.queue, []);
+}
+
+test('persistent poison stays poisoned and classic recheck kills the mutant [AC:ci-gate-formal-sharding#AC-4]', async (t) => {
+  const dir = createTempDir(t, 'schemata-poison-guard-');
+  const fixture = writePoisonFixture(dir);
+  const poisoned = await withWorker((send) =>
+    send({
+      type: 'init',
+      targetUrl: pathToFileURL(fixture.target).href,
+      schemaFile: fixture.schema,
+      testFiles: [fixture.testFile],
+      mode: 'verify',
+    }).then(async (initReply) => {
+      const runReply = await send({ type: 'run', id: 1, testIndices: [0] });
+      return { initReply, runReply };
+    }),
+  );
+  assert.equal(poisoned.initReply.ok, true, poisoned.initReply.reason);
+  assert.equal(poisoned.runReply.status, 'poisoned');
+  assert.notEqual(poisoned.runReply.status, 'killed');
+
+  const mutant = await runClassic(dir, fixture.target, fixture.classicMutant, fixture.testFile);
+  const clean = await runClassic(dir, fixture.target, fixture.target, fixture.testFile);
+  assert.notEqual(mutant.code, 0, `${mutant.stdout}\n${mutant.stderr}`);
+  assert.equal(clean.code, 0, `${clean.stdout}\n${clean.stderr}`);
+
+  const batch = freshBatch([2, 3]);
+  const classic = [];
+  const miss = routeWarmMiss(batch, warmMsg(1, 'poisoned'), { id: 1 }, classic);
+  assert.equal(miss.action, 'recheck');
+  assert.equal(batch.failed, false);
+  assert.deepEqual(batch.queue.map((m) => m.id), [2, 3]);
+  assert.deepEqual(classic.map((m) => m.id), [1]);
+
+  const boomDir = createTempDir(t, 'schemata-verify-reason-');
+  const boom = writeVerifyBoomFixture(boomDir);
+  const failed = await withWorker((send) =>
+    send({
+      type: 'init',
+      targetUrl: pathToFileURL(boom.target).href,
+      schemaFile: boom.target,
+      testFiles: [boom.testFile],
+      mode: 'verify',
+    }),
+  );
+  assert.equal(failed.ok, false);
+  assert.match(failed.reason, /boom-verify-line/);
+  assert.equal(failed.reason.includes('\n'), false);
+});
+
+test('one timing miss recovers without dumping later mutants [AC:ci-gate-formal-sharding#AC-4]', async (t) => {
+  assert.equal(MAX_CONSECUTIVE_POISONS, 2);
+  assert.equal(MAX_POISON_TOTAL, 5);
+  assert.equal(VERIFY_RETRY_DELAY_MS, 100);
+
+  const dir = createTempDir(t, 'schemata-jitter-');
+  const fixture = writeJitterFixture(dir);
+  const jitter = await withWorker((send) =>
+    send({
+      type: 'init',
+      targetUrl: pathToFileURL(fixture.target).href,
+      schemaFile: fixture.target,
+      testFiles: [fixture.testFile],
+      mode: 'verify',
+    }).then(async (initReply) => {
+      const first = await send({ type: 'run', id: 9, testIndices: [0] });
+      const second = await send({ type: 'run', id: 8, testIndices: [0] });
+      return { initReply, first, second };
+    }),
+  );
+  assert.equal(jitter.initReply.ok, true, jitter.initReply.reason);
+  assert.equal(jitter.first.status, 'killed');
+  assert.equal(jitter.second.status, 'killed');
+  assert.notEqual(jitter.first.status, 'poisoned');
+  assert.notEqual(jitter.second.status, 'poisoned');
+
+  const passDir = createTempDir(t, 'schemata-pass2-');
+  const pass2 = writePass2Fixture(passDir);
+  const recovered = await withWorker((send) =>
+    send({
+      type: 'init',
+      targetUrl: pathToFileURL(pass2.target).href,
+      schemaFile: pass2.target,
+      testFiles: [pass2.testFile],
+      mode: 'full',
+    }),
+  );
+  assert.equal(recovered.ok, true, recovered.reason);
+
+  assertIsolatedPoisonDoesNotDump();
+  assertConsecutivePoisonAbandons();
+  assertPoisonBudgetAbandons();
+
+  let calls = 0;
+  const batch = freshBatch([1, 2]);
+  const classic = [];
+  const worker = await openVerifiedBatch('mod', batch, { classicFallbacks: classic }, async () => {
+    calls += 1;
+    if (calls === 1) return { worker: null, initRes: { ok: false, timedOut: true } };
+    return { worker: { id: 'warm' }, initRes: { ok: true, msg: { ok: true } } };
+  });
+  assert.equal(calls, 2);
+  assert.equal(worker.id, 'warm');
+  assert.equal(batch.verified, true);
+  assert.equal(batch.failed, false);
+  assert.equal(classic.length, 0);
+
+  const doomed = freshBatch([7, 8]);
+  const dumped = [];
+  const lines = [];
+  const orig = console.log;
+  console.log = (...args) => {
+    lines.push(args.join(' '));
+  };
+  try {
+    const none = await openVerifiedBatch('mod', doomed, { classicFallbacks: dumped }, async () => ({
+      worker: null,
+      initRes: { ok: false, msg: { reason: 'budget exceeded\nstack' } },
+    }));
+    assert.equal(none, null);
+  } finally {
+    console.log = orig;
+  }
+  assert.equal(doomed.failed, true);
+  assert.deepEqual(doomed.queue, []);
+  assert.deepEqual(dumped.map((m) => m.id), [7, 8]);
+  assert.equal(
+    lines[0],
+    '[mutation] mod: schemata batch 3 verify failed (budget exceeded); falling back 2 mutant(s) to classic',
+  );
+});
+
+test('schemata summary names warm, isolated, and classic fallback counts [AC:ci-gate-formal-sharding#AC-4]', () => {
+  const line = formatSchemataSummary('command-hardline', {
+    warm: 1379,
+    isolated: 20,
+    classic: 153,
+    noCov: 4,
+    batchesFailed: 0,
+  });
+  assert.equal(
+    line,
+    '[mutation] command-hardline: schemata summary (warm=1379, isolated=20, classicFallback=153, noCov=4, batchesFailed=0)',
+  );
+  assert.match(fs.readFileSync(RUN_MUTATION, 'utf8'), /console\.log\(formatSchemataSummary\(/);
 });

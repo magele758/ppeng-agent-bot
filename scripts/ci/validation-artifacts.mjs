@@ -41,6 +41,7 @@ export function currentIdentity(){
 function validShard(shard){
   return !!shard&&typeof shard==='object'&&Number.isSafeInteger(shard.index)&&Number.isSafeInteger(shard.count)&&shard.index>=1&&shard.index<=shard.count;
 }
+const shardable=lane=>lane==='unit'||lane==='formal';
 function artifactSuffix(lane,shard){return shard?`${lane}-shard-${shard.index}-of-${shard.count}`:lane;}
 function validateContents(directory,lane,names,shard){
   const suffix=artifactSuffix(lane,shard);
@@ -63,7 +64,7 @@ function validateContents(directory,lane,names,shard){
 export function writeBundle({directory,lane,identity,inventory,elapsedSeconds,shard}){
   if(!lanes.includes(lane)||!Array.isArray(inventory)||!inventory.length||new Set(inventory).size!==inventory.length)throw new Error('Invalid lane inventory');
   if(!Number.isFinite(elapsedSeconds)||elapsedSeconds<0)throw new Error('Invalid lane duration');
-  if(shard!==undefined&&(!validShard(shard)||lane!=='unit'))throw new Error('Invalid shard identity');
+  if(shard!==undefined&&(!validShard(shard)||!shardable(lane)))throw new Error('Invalid shard identity');
   const names=files(directory).filter(f=>f!=='manifest.json');validateContents(directory,lane,names,shard);
   const bundle={schema:1,lane,identity,inventory:[...inventory].sort(),elapsedSeconds,...(shard?{shard:{index:shard.index,count:shard.count}}:{}),files:Object.fromEntries(names.map(f=>[f,hash(readFileSync(join(directory,f)))]))};
   writeFileSync(join(directory,'manifest.json'),JSON.stringify(bundle,null,2)+'\n');return bundle;
@@ -72,7 +73,7 @@ export function writeBundle({directory,lane,identity,inventory,elapsedSeconds,sh
 function verifyBundle(dir,lane,identity){
   const b=JSON.parse(readFileSync(join(dir,'manifest.json'),'utf8'));
   if(b.schema!==1||b.lane!==lane||JSON.stringify(b.identity)!==JSON.stringify(identity))throw new Error(`${lane} identity mismatch`);
-  if(b.shard!==undefined&&(!validShard(b.shard)||lane!=='unit'))throw new Error(`${lane} shard identity invalid`);
+  if(b.shard!==undefined&&(!validShard(b.shard)||!shardable(lane)))throw new Error(`${lane} shard identity invalid`);
   if(!Array.isArray(b.inventory)||!Number.isFinite(b.elapsedSeconds)||b.elapsedSeconds<0)throw new Error('Invalid duration evidence');
   const actual=files(dir).filter(f=>f!=='manifest.json');
   if(JSON.stringify(actual.sort())!==JSON.stringify(Object.keys(b.files??{}).sort()))throw new Error('Artifact integrity: file set mismatch');
@@ -89,7 +90,7 @@ function readShardedLane(dir,lane,identity,expectedFiles){
     if(!entry.isDirectory())throw new Error(`Unexpected non-shard entry in ${lane}: ${entry.name}`);
     const b=JSON.parse(readFileSync(join(dir,entry.name,'manifest.json'),'utf8'));
     if(b.schema!==1||b.lane!==lane||JSON.stringify(b.identity)!==JSON.stringify(identity))throw new Error(`${lane} identity mismatch`);
-    if(lane!=='unit'||!validShard(b.shard)||!Array.isArray(b.inventory))throw new Error(`${lane}/${entry.name} is not a valid shard bundle`);
+    if(!shardable(lane)||!validShard(b.shard)||!Array.isArray(b.inventory))throw new Error(`${lane}/${entry.name} is not a valid shard bundle`);
     shards.push({...b,subdir:entry.name});
   }
   const count=shards.length;

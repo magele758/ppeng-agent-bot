@@ -241,7 +241,7 @@ jobs:
       - name: Download formal coverage
         uses: actions/download-artifact@v4
         with:
-          name: validation-formal
+          pattern: validation-formal-shard-*
           path: ${{ runner.temp }}/validation/formal
       - name: Download sdk coverage
         uses: actions/download-artifact@v4

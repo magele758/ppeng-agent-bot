@@ -23,6 +23,12 @@ GitHub Actions 门禁 10 倍提速（零弱化）
 
 看看当前项目的github的门禁，我想要缩短时间到十分之一，怎么优化，用herdr-flow去处理
 
+## ci-gate-formal-sharding
+Formal 闭集两路分片与 hardline 四路变异韧性
+
+Support closed multi-shard formal lane in lpt-shard, validation-lane, validation-artifacts, retry-failed-tests + acceptance spec.
+Push free GitHub-hosted 4-vCPU Full validation from ~10m down to ~5–5.5m and PR release gate (Formal only) from ~7.5–10m down to ~4.5m with zero weakened gates: (1) closed 2-way LPT formal sharding + unified formal-verify reusing same-run verification evidence, (2) warm schemata jitter resilience + zero-contention classic fallback timeout + diagnostic summary for command-hardline, (3) 4-shard command-hardline matrix (max-parallel: 5, peak concurrent jobs <= 20) and strict workflow policy tests.
+
 ## ci-http-fixture-timing
 共享持续集成 HTTP 夹具计时
 

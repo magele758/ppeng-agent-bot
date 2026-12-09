@@ -19,9 +19,13 @@ jobs:
       matrix:
         include:
           - name: hardline-1
-            args: --module command-hardline --shard 1/2
+            args: --module command-hardline --shard 1/4
           - name: hardline-2
-            args: --module command-hardline --shard 2/2
+            args: --module command-hardline --shard 2/4
+          - name: hardline-3
+            args: --module command-hardline --shard 3/4
+          - name: hardline-4
+            args: --module command-hardline --shard 4/4
           - name: message-agent
             args: --module message-agent
           - name: memory-namespace

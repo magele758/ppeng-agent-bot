@@ -1,0 +1,31 @@
+id: ci-gate-formal-sharding
+title: Formal 闭集两路分片与 hardline 四路变异韧性
+status: implemented
+requirement: |
+  Support closed multi-shard formal lane in lpt-shard, validation-lane, validation-artifacts, retry-failed-tests + acceptance spec.
+  Push free GitHub-hosted 4-vCPU Full validation from ~10m down to ~5–5.5m and PR release gate (Formal only) from ~7.5–10m down to ~4.5m with zero weakened gates: (1) closed 2-way LPT formal sharding + unified formal-verify reusing same-run verification evidence, (2) warm schemata jitter resilience + zero-contention classic fallback timeout + diagnostic summary for command-hardline, (3) 4-shard command-hardline matrix (max-parallel: 5, peak concurrent jobs <= 20) and strict workflow policy tests.
+notes: |
+  assumedApproval: standing-order-2026-10-22
+  本规格补充 ci-gate-10x-speedup 与 ci-parallel-validation，不替换或弱化任何既有门禁、覆盖率基线、Formal 故障注入/反向控制或变异测试阈值。
+  4-vCPU 实测 formal 14 个文件按 LPT 两路后约 182s 对 184s。分片只跑该片测试并保持文件串行；四份权威 verification 报告由同 run 证据合并后统一生成一次。
+criteria:
+  - id: AC-1
+    given: Formal 通道包含全部 Formal 回归测试文件，且每个文件按实测耗时参与最长处理时间分片
+    when: 以两路确定性 LPT 分片执行 Formal，并且不额外提高文件级并发
+    then: 两片并集精确覆盖全部 Formal 测试、无遗漏无重叠，并发大文件与重启/生命周期/配对文件分处两片，两片总权重比不超过 1.25，分片模式仍按文件串行执行
+  - id: AC-2
+    given: Formal 覆盖率可以是单目录封闭产物，也可以是两路分片产物；SDK 通道仍然是单目录产物
+    when: 校验并合并 Formal 分片束，或提交缺片、重复片、片数不一致、清单重叠、遗漏文件、身份漂移、摘要篡改，或试图给 SDK 分片
+    then: 完整 Formal 分片束与原有单目录 Formal 束都通过与 unit 同等严格的闭集校验并合并覆盖率且互不覆盖；上述缺损全部闭环拒绝，SDK 分片继续被拒绝
+  - id: AC-3
+    given: PR 的 Formal-only 工作流需要在 4-vCPU 上并行跑 Formal，同时仍要产出四份权威验证报告
+    when: 以两路矩阵运行 Formal 分片并上传各片校验产物、验收结果与同 run 复用证据，再由后续作业合并证据
+    then: 两路分片产物可被下游按闭集下载合并，合并后的同 run 证据只生成一次全部四份权威 Formal 验证报告，发布门禁的覆盖率作业下载全部分片而不是把它们折成单个目录
+  - id: AC-4
+    given: 命令硬拦截的变异评估在 4-vCPU 上并发跑温热批次，偶发会撞上短时延预算
+    when: 某次干净复验因瞬时抖动失败，或目标模块存在真实的持久状态污染
+    then: 单次抖动可以再做一次受控干净复验并留下可恢复诊断，真实持久污染仍判为污染并退回经典隔离复验，绝不会被记成已杀死
+  - id: AC-5
+    given: 变异工作流要把命令硬拦截拆开以缩短 4-vCPU 上的最长片，同时不能提高仓库允许的峰值并发
+    when: 检查变异矩阵与并发上限
+    then: 命令硬拦截拆成四个可独立重试的单模块分片，工作流峰值并发作业数仍不超过 20，已有门禁、基线和审查清单校验都没有被放宽

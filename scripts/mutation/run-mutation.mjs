@@ -59,6 +59,13 @@ const SCHEMATA_WORKER = path.join(ROOT, 'scripts/mutation/schemata-worker.mjs');
 const CLEAN_RUN_TIMEOUT_MS = 10 * 60 * 1000;
 const MIN_HELP_QUEUE = 12;
 const MAX_CONSECUTIVE_WORKER_CRASHES = 3;
+// One poisoned warm result is always rechecked in a classic process. Two consecutive
+// poisons, or five in one batch, mean the worker is persistently dirty. A successful
+// warm result clears the consecutive counter, so isolated 4-vCPU spikes do not dump
+// the rest of a 1500-mutant batch into classic mode.
+export const MAX_CONSECUTIVE_POISONS = 2;
+export const MAX_POISON_TOTAL = 5;
+export const VERIFY_RETRY_DELAY_MS = 100;
 
 const active = new Set();
 let tmpRoot;
@@ -259,12 +266,20 @@ function readPaint(covDir, target) {
   return merged;
 }
 
+function attachCoverageEnv(env, needCoverage, copyIndex, covDir) {
+  if (needCoverage && copyIndex === 0) env.NODE_V8_COVERAGE = covDir;
+}
+
+function readPaintIfNeeded(needCoverage, covDir, target) {
+  return needCoverage ? readPaint(covDir, target) : null;
+}
+
 /**
  * Clean run of the module's tests with the loader serving the unmodified target, `concurrency`
  * copies at once: proves the tests pass, tolerate running in parallel and really load the target.
- * Copy 0 also records V8 block coverage, so mutants in never-executed code need no test run.
+ * Copy 0 also records V8 block coverage when `needCoverage` is true.
  */
-async function cleanRun(id, mod, target, concurrency) {
+async function cleanRun(id, mod, target, concurrency, { needCoverage = true } = {}) {
   const dir = fs.mkdtempSync(path.join(tmpRoot, `${id}-clean-`));
   const sourceFile = path.join(dir, 'source.js');
   const covDir = path.join(dir, 'v8');
@@ -273,7 +288,7 @@ async function cleanRun(id, mod, target, concurrency) {
   await pool(Array.from({ length: concurrency }, (_, i) => i), concurrency, async (i) => {
     const hit = path.join(dir, `hit-${i}`);
     const env = { MUTATION_TARGET: target.file, MUTATION_SOURCE: sourceFile, MUTATION_HIT: hit };
-    if (i === 0) env.NODE_V8_COVERAGE = covDir;
+    attachCoverageEnv(env, needCoverage, i, covDir);
     const res = await runTests(mod.testFiles, env, { timeoutMs: CLEAN_RUN_TIMEOUT_MS, bail: false });
     if (classifyRun(res) !== 'survived') {
       throw new FatalError(`[${id}] clean test run failed (copy ${i + 1}/${concurrency}):\n${failureExcerpt(res)}`);
@@ -281,7 +296,7 @@ async function cleanRun(id, mod, target, concurrency) {
     if (!fs.existsSync(hit)) throw new FatalError(`[${id}] ${mod.testFiles.join(', ')} never import ${target.rel}`);
     slowest = Math.max(slowest, res.ms);
   });
-  return { cleanMs: slowest, paint: readPaint(covDir, target) };
+  return { cleanMs: slowest, paint: readPaintIfNeeded(needCoverage, covDir, target) };
 }
 
 async function runMutant(mod, target, m, dir, timeoutMs, paint) {
@@ -422,6 +437,121 @@ async function closeWorker(worker, forceKill = false) {
   });
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+function firstLineReason(res, labels) {
+  if (res?.timedOut) return labels.timeout;
+  const reason = res?.msg?.reason || res?.output || labels.fallback;
+  const line = String(reason).split('\n')[0].trim();
+  return line || labels.fallback;
+}
+
+function isWarmHit(runRes, mutantId) {
+  return Boolean(
+    runRes.ok && runRes.msg?.type === 'run' && runRes.msg.id === mutantId && runRes.msg.status !== 'poisoned',
+  );
+}
+
+function poisonTripReason(batch) {
+  batch.consecutiveCrashes = 0;
+  batch.poisonCount += 1;
+  batch.consecutivePoisons += 1;
+  if (batch.consecutivePoisons >= MAX_CONSECUTIVE_POISONS) return 'consecutive-poison';
+  if (batch.poisonCount >= MAX_POISON_TOTAL) return 'poison-budget';
+  return '';
+}
+
+function warmMissReason(batch, runRes) {
+  if (runRes.msg?.status === 'poisoned') return poisonTripReason(batch);
+  if (runRes.timedOut) {
+    batch.consecutiveCrashes = 0;
+    return '';
+  }
+  batch.consecutiveCrashes += 1;
+  if (batch.consecutiveCrashes >= MAX_CONSECUTIVE_WORKER_CRASHES) return 'worker-crash';
+  return '';
+}
+
+function noteWarmOutcome(batch, runRes, mutantId) {
+  if (isWarmHit(runRes, mutantId)) {
+    batch.consecutiveCrashes = 0;
+    batch.consecutivePoisons = 0;
+    return { action: 'record', status: runRes.msg.status, ms: runRes.msg.ms, dumped: 0, reason: '' };
+  }
+  const reason = warmMissReason(batch, runRes);
+  return { action: reason ? 'abandon' : 'recheck', reason, dumped: 0 };
+}
+
+export function routeWarmMiss(batch, runRes, mutant, classicFallbacks) {
+  const outcome = noteWarmOutcome(batch, runRes, mutant.id);
+  if (outcome.action === 'record') return outcome;
+  classicFallbacks.push(mutant);
+  if (outcome.action !== 'abandon') return outcome;
+  const dumped = batch.queue.length;
+  batch.failed = true;
+  classicFallbacks.push(...batch.queue.splice(0));
+  return { ...outcome, dumped };
+}
+
+export function formatSchemataSummary(moduleId, counts) {
+  return `[mutation] ${moduleId}: schemata summary (warm=${counts.warm}, isolated=${counts.isolated}, classicFallback=${counts.classic}, noCov=${counts.noCov}, batchesFailed=${counts.batchesFailed})`;
+}
+
+function dumpVerifyFailure(moduleId, batch, initRes, classicFallbacks) {
+  const count = batch.queue.length;
+  batch.failed = true;
+  classicFallbacks.push(...batch.queue.splice(0));
+  const reason = firstLineReason(initRes, { timeout: 'timed out', fallback: 'verify failed' });
+  console.log(
+    `[mutation] ${moduleId}: schemata batch ${batch.bIdx} verify failed (${reason}); falling back ${count} mutant(s) to classic`,
+  );
+}
+
+async function initVerifyWorker(batch, ctx) {
+  const worker = spawnSchemataWorker();
+  const initRes = await sendAndWait(
+    worker,
+    {
+      type: 'init',
+      targetUrl: ctx.targetUrl,
+      schemaFile: batch.file,
+      testFiles: ctx.testFiles,
+      mode: 'verify',
+      verifyTestIndices: batch.verifyTestIndices,
+    },
+    CLEAN_RUN_TIMEOUT_MS,
+  );
+  if (initRes.ok && initRes.msg?.ok) return { worker, initRes };
+  await closeWorker(worker, true);
+  return { worker: null, initRes };
+}
+
+export async function openVerifiedBatch(moduleId, batch, ctx, initWorker = initVerifyWorker) {
+  batch.started = true;
+  let resolveVerify = () => {};
+  batch.verifyingPromise = new Promise((resolve) => {
+    resolveVerify = resolve;
+  });
+  let lastRes = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (attempt > 0) await sleep(VERIFY_RETRY_DELAY_MS);
+    const opened = await initWorker(batch, ctx);
+    if (opened?.worker) {
+      batch.verified = true;
+      resolveVerify();
+      return opened.worker;
+    }
+    lastRes = opened?.initRes ?? null;
+  }
+  dumpVerifyFailure(moduleId, batch, lastRes, ctx.classicFallbacks);
+  resolveVerify();
+  return null;
+}
+
 async function runTargetClassic(id, mod, target, args, onResult) {
   const { cleanMs, paint } = await cleanRun(id, mod, target, args.concurrency);
   const timeoutMs = mutantTimeoutMs(cleanMs);
@@ -433,6 +563,7 @@ async function runTargetClassic(id, mod, target, args, onResult) {
 }
 
 async function runTargetSchemata(id, mod, target, args, onResult) {
+  const routed = { warm: 0, isolated: 0, classic: 0, noCov: 0, batchesFailed: 0 };
   const dir = fs.mkdtempSync(path.join(tmpRoot, `${id}-schemata-`));
   const targetUrl = pathToFileURL(target.file).href;
   const resolvedTestFiles = mod.testFiles.map((f) => path.resolve(ROOT, f));
@@ -448,9 +579,12 @@ async function runTargetSchemata(id, mod, target, args, onResult) {
   await closeWorker(probeWorker, !probeRes.ok);
 
   if (!probeRes.ok || !probeRes.msg?.ok) {
-    const reason = probeRes.msg?.reason ?? (probeRes.timedOut ? 'probe timed out' : probeRes.output || 'worker exited');
-    console.log(`[mutation] ${id}: schemata probe fallback (${reason.split('\n')[0]}); using classic mode`);
-    return runTargetClassic(id, mod, target, args, onResult);
+    const reason = firstLineReason(probeRes, { timeout: 'probe timed out', fallback: 'worker exited' });
+    console.log(`[mutation] ${id}: schemata probe fallback (${reason}); using classic mode`);
+    await runTargetClassic(id, mod, target, args, onResult);
+    routed.classic = target.mutants.length;
+    console.log(formatSchemataSummary(id, routed));
+    return;
   }
 
   const { tests, importRanges, pass2Ms, pass1Ms } = probeRes.msg;
@@ -460,7 +594,9 @@ async function runTargetSchemata(id, mod, target, args, onResult) {
   let classicTimeoutPromise = null;
   const getClassicTimeoutMs = () => {
     if (!classicTimeoutPromise) {
-      classicTimeoutPromise = cleanRun(id, mod, target, args.concurrency).then(({ cleanMs }) =>
+      // Probe Pass 1 already captured `paint`, so skip V8 coverage here and only call
+      // this after warm lanes finish so cleanMs is never inflated by double contention.
+      classicTimeoutPromise = cleanRun(id, mod, target, args.concurrency, { needCoverage: false }).then(({ cleanMs }) =>
         mutantTimeoutMs(cleanMs),
       );
     }
@@ -476,8 +612,9 @@ async function runTargetSchemata(id, mod, target, args, onResult) {
   const coveredCandidates = [];
   for (const m of target.mutants) {
     if (!isCovered(paint, m)) {
-      const valid = isSyntaxValid(target.rel, applyMutant(target.text, m));
-      onResult(formatResult(target, m, valid ? 'no-coverage' : 'error', 0));
+      const status = isSyntaxValid(target.rel, applyMutant(target.text, m)) ? 'no-coverage' : 'error';
+      if (status === 'no-coverage') routed.noCov += 1;
+      onResult(formatResult(target, m, status, 0));
       continue;
     }
     coveredCandidates.push(m);
@@ -528,8 +665,9 @@ async function runTargetSchemata(id, mod, target, args, onResult) {
         warmTimeoutMs,
       );
       if (initRes.timedOut || !initRes.ok || !initRes.msg?.ok) {
-        // Import-time throw, worker init failure, or timeout: verify via classic isolated runChild.
-        return runMutant(mod, target, m, classicDir, await getClassicTimeoutMs(), paint);
+        // Defer classic isolated verification until warm lanes exit so cleanRun runs without contention.
+        classicFallbacks.push(m);
+        return null;
       }
       const runRes = await sendAndWait(
         worker,
@@ -539,11 +677,18 @@ async function runTargetSchemata(id, mod, target, args, onResult) {
       if (runRes.ok && runRes.msg?.type === 'run' && runRes.msg.status !== 'poisoned') {
         return { status: runRes.msg.status, ms: Date.now() - started };
       }
-      return runMutant(mod, target, m, classicDir, await getClassicTimeoutMs(), paint);
+      classicFallbacks.push(m);
+      return null;
     } finally {
       await closeWorker(worker, true);
       fs.rmSync(sourceFile, { force: true });
     }
+  };
+
+  const recordIsolatedResult = (fb, res) => {
+    if (!res) return;
+    routed.isolated += 1;
+    onResult(formatResult(target, fb, res.status, res.ms));
   };
 
   if (activeBatches.length || isolatedFallbacks.length) {
@@ -568,6 +713,7 @@ async function runTargetSchemata(id, mod, target, args, onResult) {
           verifyingPromise: null,
           failed: false,
           consecutiveCrashes: 0,
+          consecutivePoisons: 0,
           poisonCount: 0,
         };
       })
@@ -601,15 +747,13 @@ async function runTargetSchemata(id, mod, target, args, onResult) {
         if (!pick) {
           const fb = isolatedFallbacks.shift();
           if (!fb) return;
-          const { status, ms } = await runIsolatedFallback(fb);
-          onResult(formatResult(target, fb, status, ms));
+          recordIsolatedResult(fb, await runIsolatedFallback(fb));
           continue;
         }
         if (pick.waitFor) {
           const fb = isolatedFallbacks.shift();
           if (fb) {
-            const { status, ms } = await runIsolatedFallback(fb);
-            onResult(formatResult(target, fb, status, ms));
+            recordIsolatedResult(fb, await runIsolatedFallback(fb));
           } else {
             await pick.waitFor;
           }
@@ -619,34 +763,12 @@ async function runTargetSchemata(id, mod, target, args, onResult) {
         let worker = null;
 
         if (mode === 'verify') {
-          batch.started = true;
-          let resolveVerify;
-          batch.verifyingPromise = new Promise((r) => {
-            resolveVerify = r;
+          worker = await openVerifiedBatch(id, batch, {
+            targetUrl,
+            testFiles: resolvedTestFiles,
+            classicFallbacks,
           });
-          worker = spawnSchemataWorker();
-          const initRes = await sendAndWait(
-            worker,
-            {
-              type: 'init',
-              targetUrl,
-              schemaFile: batch.file,
-              testFiles: resolvedTestFiles,
-              mode: 'verify',
-              verifyTestIndices: batch.verifyTestIndices,
-            },
-            CLEAN_RUN_TIMEOUT_MS,
-          );
-          if (!initRes.ok || !initRes.msg?.ok) {
-            await closeWorker(worker, true);
-            worker = null;
-            batch.failed = true;
-            classicFallbacks.push(...batch.queue.splice(0));
-            resolveVerify();
-            continue;
-          }
-          batch.verified = true;
-          resolveVerify();
+          if (!worker) continue;
         } else {
           worker = spawnSchemataWorker();
           const initRes = await sendAndWait(
@@ -667,32 +789,20 @@ async function runTargetSchemata(id, mod, target, args, onResult) {
           const testIndices = coveringById.get(m.id);
           const runTimeoutMs = timeoutForMutant(testIndices);
           const runRes = await sendAndWait(worker, { type: 'run', id: m.id, testIndices }, runTimeoutMs);
-          if (runRes.ok && runRes.msg?.type === 'run' && runRes.msg.id === m.id && runRes.msg.status !== 'poisoned') {
-            batch.consecutiveCrashes = 0;
-            onResult(formatResult(target, m, runRes.msg.status, runRes.msg.ms));
+          const outcome = routeWarmMiss(batch, runRes, m, classicFallbacks);
+          if (outcome.action === 'record') {
+            routed.warm += 1;
+            onResult(formatResult(target, m, outcome.status, outcome.ms));
             continue;
           }
           await closeWorker(worker, true);
           worker = null;
-          // Never trust a tight warm-worker timeout or poisoned kill directly: re-check via classic isolated run.
-          classicFallbacks.push(m);
-          if (runRes.msg?.status === 'poisoned') {
-            batch.consecutiveCrashes = 0;
-            batch.poisonCount += 1;
-            if (batch.poisonCount >= 2) {
-              batch.failed = true;
-              classicFallbacks.push(...batch.queue.splice(0));
-              break;
-            }
-          } else if (runRes.timedOut) {
-            batch.consecutiveCrashes = 0;
-          } else {
-            batch.consecutiveCrashes += 1;
-            if (batch.consecutiveCrashes >= MAX_CONSECUTIVE_WORKER_CRASHES) {
-              batch.failed = true;
-              classicFallbacks.push(...batch.queue.splice(0));
-              break;
-            }
+          // Poisoned, timed-out, and crashed warm results are never recorded directly.
+          if (outcome.action === 'abandon') {
+            console.log(
+              `[mutation] ${id}: schemata batch ${batch.bIdx} abandoned (${outcome.reason}); falling back ${outcome.dumped} mutant(s) to classic`,
+            );
+            break;
           }
           if (!batch.failed && batch.queue.length > 0) {
             worker = spawnSchemataWorker();
@@ -715,6 +825,7 @@ async function runTargetSchemata(id, mod, target, args, onResult) {
     };
 
     await Promise.all(Array.from({ length: laneCount }, () => runLane()));
+    routed.batchesFailed = batchStates.filter((b) => b.failed).length;
   }
 
   if (classicFallbacks.length) {
@@ -722,9 +833,11 @@ async function runTargetSchemata(id, mod, target, args, onResult) {
     const remaining = classicFallbacks.splice(0);
     await pool(remaining, args.concurrency, async (m) => {
       const { status, ms } = await runMutant(mod, target, m, classicDir, classicTimeoutMs, paint);
+      routed.classic += 1;
       onResult(formatResult(target, m, status, ms));
     });
   }
+  console.log(formatSchemataSummary(id, routed));
 }
 
 async function runTarget(id, mod, target, args, onResult) {
@@ -841,16 +954,24 @@ function cleanup() {
   if (tmpRoot) fs.rmSync(tmpRoot, { recursive: true, force: true });
 }
 
-for (const sig of ['SIGINT', 'SIGTERM']) {
-  process.on(sig, () => {
-    cleanup();
-    process.exit(130);
-  });
+function isCliEntry() {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  return pathToFileURL(entry).href === import.meta.url || pathToFileURL(fs.realpathSync(entry)).href === import.meta.url;
 }
 
-main()
-  .catch((err) => {
-    console.error(`[mutation] ${err instanceof FatalError ? err.message : (err.stack ?? err)}`);
-    process.exitCode = 2;
-  })
-  .finally(cleanup);
+if (isCliEntry()) {
+  for (const sig of ['SIGINT', 'SIGTERM']) {
+    process.on(sig, () => {
+      cleanup();
+      process.exit(130);
+    });
+  }
+
+  main()
+    .catch((err) => {
+      console.error(`[mutation] ${err instanceof FatalError ? err.message : (err.stack ?? err)}`);
+      process.exitCode = 2;
+    })
+    .finally(cleanup);
+}

@@ -6,7 +6,7 @@
  *
  * Usage: node scripts/ci/retry-failed-tests.mjs [--script test:unit] [--label unit] [--report <file.json>]
  *        [--junit <file.xml>] [--max-retry-files 10] [--cwd <dir with package.json>]
- *        [--lane unit|formal] [--shard k/N (unit lane only)] [--concurrency N]
+ *        [--lane unit|formal] [--shard k/N (unit or formal)] [--concurrency N]
  *
  * --junit writes JUnit for the first pass to <file.xml> and for each retry to <file>.retry-N.xml.
  */
@@ -19,7 +19,7 @@ import { attachIsolatedTmp } from './test-tmpdir.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   DEFAULT_MAX_RETRY_FILES,
   buildReport,
@@ -67,10 +67,10 @@ function withConcurrency(flags, concurrency) {
   return next;
 }
 
-function resolveCommand(args, root) {
+export function resolveCommand(args, root) {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   let command = pkg.scripts?.[args.script];
-  if (args.shard && args.lane !== 'unit') throw new Error('--shard is only valid with --lane unit');
+  if (args.shard && args.lane !== 'unit' && args.lane !== 'formal') throw new Error('--shard is only valid with --lane unit or formal');
   if (args.lane) {
     if (!['unit', 'formal'].includes(args.lane) || args.script !== 'test:unit') throw new Error('Invalid test partition');
     const plan = discoverTests({ root, command });
@@ -88,7 +88,7 @@ function resolveCommand(args, root) {
   return command;
 }
 
-function main() {
+function main(isolatedTmp, isolatedEnv) {
   const args = parseArgs(process.argv.slice(2));
   const root = args.cwd;
   const command = resolveCommand(args, root);
@@ -156,14 +156,21 @@ function main() {
   }
 }
 
-const { dir: isolatedTmp, env: isolatedEnv, cleanup } = attachIsolatedTmp(sanitizeScriptEnv());
-let exitCode = 2;
-try {
-  exitCode = main();
-} catch (err) {
-  console.error(`[retry-failed-tests] ${err instanceof Error ? err.stack : err}`);
-  exitCode = 2;
-} finally {
-  cleanup();
+function invokedDirectly() {
+  const entry = process.argv[1];
+  return Boolean(entry) && import.meta.url === pathToFileURL(path.resolve(entry)).href;
 }
-process.exit(exitCode);
+
+if (invokedDirectly()) {
+  const { dir: isolatedTmp, env: isolatedEnv, cleanup } = attachIsolatedTmp(sanitizeScriptEnv());
+  let exitCode = 2;
+  try {
+    exitCode = main(isolatedTmp, isolatedEnv);
+  } catch (err) {
+    console.error(`[retry-failed-tests] ${err instanceof Error ? err.stack : err}`);
+    exitCode = 2;
+  } finally {
+    cleanup();
+  }
+  process.exit(exitCode);
+}

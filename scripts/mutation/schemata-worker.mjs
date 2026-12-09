@@ -21,6 +21,8 @@
  *       Sets `globalThis.__PPENG_MUT__ = id`, executes only `testIndices` in the provided order,
  *       stops immediately on the first failing test, cleans up `t.after` + hooks + mocks + resets
  *       `globalThis.__PPENG_MUT__ = 0` in `finally`, and replies `{ type: 'run', id, status, ms }`.
+ *       A kill is re-run once with `__PPENG_MUT__ = 0`. One extra clean pass covers a single
+ *       4-vCPU timing spike; if both clean passes fail the reply status is `poisoned`.
  *   - `{ type: 'close' }`
  *       Exits cleanly.
  */
@@ -470,6 +472,21 @@ async function runCleanPass(indices, session = null) {
   return { recorded, timings, profiledFailures, durationMs: Math.round(performance.now() - started) };
 }
 
+function initFailureReason(err) {
+  const raw = err?.stack || String(err ?? 'init failed');
+  const line = String(raw).split('\n')[0].trim();
+  return line || 'init failed';
+}
+
+async function runUnprofiledPass(indices) {
+  try {
+    return await runCleanPass(indices, null);
+  } catch {
+    // One full unprofiled re-run. A broken baseline fails again and still rejects init.
+    return runCleanPass(indices, null);
+  }
+}
+
 async function handleInit({ targetUrl, schemaFile, testFiles, mode = 'full', verifyTestIndices }) {
   let session = null;
   try {
@@ -540,7 +557,7 @@ async function handleInit({ targetUrl, schemaFile, testFiles, mode = 'full', ver
     const fastestOrder = [...pass1.recorded]
       .sort((a, b) => a.ms - b.ms || a.idx - b.idx)
       .map((t) => t.idx);
-    const pass2 = await runCleanPass(fastestOrder, null);
+    const pass2 = await runUnprofiledPass(fastestOrder);
     if (pass1.profiledFailures.length) {
       await runCleanPass(pass1.profiledFailures, null);
     }
@@ -561,7 +578,7 @@ async function handleInit({ targetUrl, schemaFile, testFiles, mode = 'full', ver
       cleanMs: pass2.durationMs,
     };
   } catch (err) {
-    return { type: 'init', ok: false, reason: err?.stack ?? String(err) };
+    return { type: 'init', ok: false, reason: initFailureReason(err) };
   } finally {
     globalThis.__PPENG_MUT__ = 0;
     if (session) {
@@ -582,6 +599,12 @@ async function handleInit({ targetUrl, schemaFile, testFiles, mode = 'full', ver
       }
     }
   }
+}
+
+async function confirmCleanAfterKill(entry) {
+  if (await verifyCleanTest(entry)) return true;
+  // A scheduling spike can miss a timing budget once. Real poison fails both passes.
+  return verifyCleanTest(entry);
 }
 
 async function verifyCleanTest(entry) {
@@ -637,7 +660,7 @@ async function handleRun({ id, testIndices }) {
     return { type: 'run', id, status: 'poisoned', ms: Math.round(performance.now() - started) };
   }
   if (status === 'killed' && id !== 0 && failedIdx !== null) {
-    const cleanOk = await verifyCleanTest(collectedTests[failedIdx]);
+    const cleanOk = await confirmCleanAfterKill(collectedTests[failedIdx]);
     if (!cleanOk) {
       return { type: 'run', id, status: 'poisoned', ms: Math.round(performance.now() - started) };
     }

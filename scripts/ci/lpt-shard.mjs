@@ -28,7 +28,15 @@ export const KNOWN_SLOW_MS = {
   'packages/core/test/runtime.test.js': 6500,
   'scripts/test/dev-lab-process-cleanup.test.mjs': 6500,
   'apps/daemon/test/composer-hint.test.ts': 6000,
-  'scripts/test/bot-migration-rollback.test.mjs': 5900
+  'scripts/test/bot-migration-rollback.test.mjs': 5900,
+  // Formal lane on 4-vCPU GitHub-hosted runners (measured wall time).
+  'scripts/test/session-multiprocess-concurrency-verification.test.mjs': 148400,
+  'scripts/test/session-restart-recovery-verification.test.mjs': 97100,
+  'scripts/test/session-lifecycle-verification.test.mjs': 59900,
+  'scripts/test/session-multiprocess-state-consistency.test.mjs': 33400,
+  'scripts/test/session-restart-recovery-fix.test.mjs': 13000,
+  'scripts/test/ci-10x-formal.test.mjs': 9000,
+  'scripts/test/tool-call-pairing-verification.test.mjs': 4000
 };
 
 export const DEFAULT_WEIGHT_MS = 500;

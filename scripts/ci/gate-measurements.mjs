@@ -57,7 +57,7 @@ function collect(repo,id,schedule,out) {
   for(const name of required)if(!stepNames.includes(name))throw new Error(`${id}: missing successful mandatory step ${name}`);
   const mutationShards=schedule==='before'
     ?['hardline-1','hardline-2','hardline-3','others']
-    :['hardline-1','hardline-2','message-agent','memory-namespace','model-error-class','model-fallback-chain','bot-policy','bot-permission','skill-proposal-validate'];
+    :['hardline-1','hardline-2','hardline-3','hardline-4','message-agent','memory-namespace','model-error-class','model-fallback-chain','bot-policy','bot-permission','skill-proposal-validate'];
   for(const shard of mutationShards)if(!jobs.some(j=>j.name.startsWith(prefix)&&j.name.endsWith(`Mutate (${shard})`)&&j.conclusion==='success'))throw new Error(`${id}: missing mutation shard ${shard}`);
   const unitArtifacts=schedule==='before'?['flaky-tests-unit-coverage','acceptance-results-unit','flaky-tests-unit']:['validation-unit-shard-1-of-4','validation-unit-shard-2-of-4','validation-unit-shard-3-of-4','validation-unit-shard-4-of-4','acceptance-results-unit-1','acceptance-results-unit-2','acceptance-results-unit-3','acceptance-results-unit-4'];
   const artifacts=['gate-provenance',...unitArtifacts,'mutation-report','crap-report','acceptance-report',

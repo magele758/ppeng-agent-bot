@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createTempDir } from './helpers/create-temp-dir.mjs';
 import {
@@ -231,4 +232,131 @@ test('core-unit main fails when either parallel suite fails [AC:ci-gate-10x-spee
   await assert.rejects(() => main({ files: [] }), /scope is empty/);
   // A runner that always exits non-zero must surface as a combined failure, not a hang or a pass.
   await assert.rejects(() => main({ files: ['x.test.js'], concurrency: 2, exec: '/usr/bin/false', cli: 'vitest.mjs' }), /node tests: exit 1; agent-loop vitest: exit 1/);
+});
+
+const FORMAL_CONCURRENCY = 'scripts/test/session-multiprocess-concurrency-verification.test.mjs';
+const FORMAL_STATE = 'scripts/test/session-multiprocess-state-consistency.test.mjs';
+const FORMAL_RESTART = 'scripts/test/session-restart-recovery-verification.test.mjs';
+const FORMAL_LIFECYCLE = 'scripts/test/session-lifecycle-verification.test.mjs';
+const FORMAL_PAIRING = 'scripts/test/tool-call-pairing-verification.test.mjs';
+
+test('formal 2-way LPT covers every formal file once and keeps the heavy pair together [AC:ci-gate-formal-sharding#AC-1]', () => {
+  const { formal } = discoverTests();
+  const parts = [1, 2].map((index) => shardFilesLpt(formal, { index, count: 2 }));
+  const union = parts.flat();
+  assert.equal(new Set(union).size, union.length, 'no overlap');
+  assert.deepEqual(union.sort(), [...formal].sort(), 'no omission');
+  const weight = (list) => list.reduce((sum, file) => sum + (KNOWN_SLOW_MS[file] ?? 500), 0);
+  const totals = parts.map(weight);
+  assert.ok(Math.min(...totals) > 0 && Math.max(...totals) / Math.min(...totals) <= 1.25, `unbalanced ${totals}`);
+  const heavyShard = parts.findIndex((part) => part.includes(FORMAL_CONCURRENCY));
+  assert.ok(heavyShard >= 0);
+  assert.ok(parts[heavyShard].includes(FORMAL_STATE));
+  for (const file of [FORMAL_RESTART, FORMAL_LIFECYCLE, FORMAL_PAIRING]) assert.equal(parts[heavyShard].includes(file), false, file);
+  assert.notEqual(parts[0].includes(FORMAL_CONCURRENCY), parts[0].includes(FORMAL_RESTART));
+});
+
+test('formal shard keeps file concurrency at 1 and validation-lane accepts shard 1/2 [AC:ci-gate-formal-sharding#AC-1]', async () => {
+  const { resolveCommand } = await import('../ci/retry-failed-tests.mjs');
+  const { parseValidationLaneArgs, formalVerificationArgs } = await import('../ci/validation-lane.mjs');
+  const command = resolveCommand({ script: 'test:unit', lane: 'formal', shard: parseShardSpec('1/2') }, process.cwd());
+  assert.match(command, /--test-concurrency=1(?:\s|$)/);
+  assert.doesNotMatch(command, /--test-concurrency=(?:[2-9]|[1-9]\d+)/);
+  assert.equal(command.includes(FORMAL_CONCURRENCY), !command.includes(FORMAL_RESTART));
+  const sharded = parseValidationLaneArgs(['formal', '--out', 'fresh-out', '--shard', '1/2']);
+  assert.deepEqual(sharded.shard, { index: 1, count: 2 });
+  assert.equal(formalVerificationArgs(sharded.lane, sharded.shard), null);
+  const whole = parseValidationLaneArgs(['formal', '--out', 'fresh-out']);
+  assert.deepEqual(formalVerificationArgs(whole.lane, whole.shard), ['scripts/formal/run-formal-regression.mjs', '--verification-only']);
+  assert.throws(() => parseValidationLaneArgs(['sdk', '--out', 'fresh-out', '--shard', '1/2']), /unit or formal/);
+  assert.throws(() => parseValidationLaneArgs(['unit', '--out', 'fresh-out', '--shard', '0/2']), /Invalid shard/);
+  assert.throws(() => resolveCommand({ script: 'test:unit', shard: parseShardSpec('1/2') }, process.cwd()), /unit or formal/);
+  assert.throws(() => resolveCommand({ script: 'test:unit', lane: 'other', shard: parseShardSpec('1/2') }, process.cwd()), /unit or formal/);
+});
+
+function tempDir(t, prefix) {
+  // core-unit's isolated tmp cleanup removes this process's ppeng-t-<pid> base.
+  mkdirSync(tmpdir(), { recursive: true });
+  return createTempDir(t, prefix);
+}
+
+async function formalShardFixtures(t, fn) {
+  const lib = await library();
+  const root = tempDir(t, 'formal-shards-');
+  const formalFiles = ['formal/a.test.mjs', 'formal/b.test.mjs', 'formal/c.test.mjs'];
+  const split = [1, 2].map((index) => shardFilesLpt(formalFiles, { index, count: 2 }));
+  const expected = { unit: ['unit.test.js'], formal: formalFiles, sdk: ['sdk.test.ts'] };
+  for (const lane of ['unit', 'sdk']) {
+    const dir = join(root, lane);
+    writeLaneDir(dir, lane);
+    lib.writeBundle({ directory: dir, lane, identity, inventory: expected[lane], elapsedSeconds: 1 });
+  }
+  for (const [i, inventory] of split.entries()) {
+    const shard = { index: i + 1, count: 2 };
+    const dir = join(root, 'formal', `shard-${shard.index}`);
+    writeLaneDir(dir, 'formal', { suffix: `formal-shard-${shard.index}-of-2`, coverage: 'coverage.json' });
+    writeFileSync(join(dir, 'node', 'coverage.json'), JSON.stringify({ result: [{ url: `file:///repo/dist/formal-${shard.index}.js`, functions: [{ name: `f${shard.index}` }] }] }));
+    lib.writeBundle({ directory: dir, lane: 'formal', identity, inventory, elapsedSeconds: i + 1, shard });
+  }
+  await fn({ lib, root, identity, expected, split });
+}
+
+test('closed formal shard bundles merge without coverage collisions and keep a single formal bundle valid [AC:ci-gate-formal-sharding#AC-2]', async (t) => {
+  await formalShardFixtures(t, ({ lib, root, identity, expected }) => {
+    const bundles = lib.readBundles({ directory: root, identity, expected });
+    assert.deepEqual(bundles.formal.inventory, [...expected.formal].sort());
+    assert.equal(bundles.formal.shards.length, 2);
+    assert.equal(bundles.formal.shard, undefined);
+    const out = join(root, 'prepared');
+    lib.prepareCoverage({ directory: root, output: out, identity, expected });
+    const names = readdirSync(join(out, 'node')).sort();
+    assert.deepEqual(names, ['formal-s1-coverage.json', 'formal-s2-coverage.json', 'unit-coverage.json']);
+    assert.notEqual(readFileSync(join(out, 'node', 'formal-s1-coverage.json'), 'utf8'), readFileSync(join(out, 'node', 'formal-s2-coverage.json'), 'utf8'));
+    assert.match(readFileSync(join(out, 'node', 'formal-s1-coverage.json'), 'utf8'), /formal-1/);
+    assert.match(readFileSync(join(out, 'node', 'formal-s2-coverage.json'), 'utf8'), /formal-2/);
+  });
+  const lib = await library();
+  const root = tempDir(t, 'formal-single-');
+  const single = { unit: ['unit.test.js'], formal: ['formal.test.js'], sdk: ['sdk.test.ts'] };
+  for (const lane of lanes) {
+    writeLaneDir(join(root, lane), lane);
+    lib.writeBundle({ directory: join(root, lane), lane, identity, inventory: single[lane], elapsedSeconds: 3 });
+  }
+  const bundles = lib.readBundles({ directory: root, identity, expected: single });
+  assert.equal(bundles.formal.shards, undefined);
+  assert.deepEqual(bundles.formal.inventory, single.formal);
+});
+
+test('formal shard gaps, overlap, identity drift, digest tamper and sdk shards fail closed [AC:ci-gate-formal-sharding#AC-2]', async (t) => {
+  const cases = {
+    'missing shard': async ({ root }) => rmSync(join(root, 'formal', 'shard-2'), { recursive: true }),
+    'duplicate shard index': async ({ root }) => rewriteManifest(join(root, 'formal', 'shard-2'), (m) => { m.shard.index = 1; }),
+    'shard count drift': async ({ root }) => rewriteManifest(join(root, 'formal', 'shard-1'), (m) => { m.shard.count = 4; }),
+    'overlapping inventory': async ({ root, split }) =>
+      rewriteManifest(join(root, 'formal', 'shard-2'), (m) => { m.inventory = [...new Set([...m.inventory, split[0][0]])].sort(); }),
+    'omitted formal file': async ({ root }) => rewriteManifest(join(root, 'formal', 'shard-2'), (m) => { m.inventory = []; }),
+    'tampered digest': async ({ root }) => writeFileSync(join(root, 'formal', 'shard-1', 'node', 'coverage.json'), '{"result":[{"url":"tampered"}]}'),
+    'candidate drift': async ({ root }) => rewriteManifest(join(root, 'formal', 'shard-1'), (m) => { m.identity = { ...m.identity, candidate: 'other' }; }),
+    'attempt drift': async ({ root }) => rewriteManifest(join(root, 'formal', 'shard-1'), (m) => { m.identity = { ...m.identity, attempt: '9' }; }),
+    'inputs drift': async ({ root }) => rewriteManifest(join(root, 'formal', 'shard-1'), (m) => { m.identity = { ...m.identity, inputs: 'other-hash' }; })
+  };
+  for (const [name, mutate] of Object.entries(cases)) {
+    await formalShardFixtures(t, async (ctx) => {
+      await mutate(ctx);
+      assert.throws(() => ctx.lib.readBundles({ directory: ctx.root, identity: ctx.identity, expected: ctx.expected }), Error, name);
+    });
+  }
+  const lib = await library();
+  const sdkDir = tempDir(t, 'sdk-shard-');
+  writeLaneDir(sdkDir, 'sdk', { suffix: 'sdk-shard-1-of-2' });
+  assert.throws(() => lib.writeBundle({ directory: sdkDir, lane: 'sdk', identity, inventory: ['sdk.test.ts'], elapsedSeconds: 1, shard: { index: 1, count: 2 } }), /shard/i);
+  const nested = tempDir(t, 'sdk-nested-shard-');
+  for (const lane of ['unit', 'formal']) {
+    writeLaneDir(join(nested, lane), lane);
+    lib.writeBundle({ directory: join(nested, lane), lane, identity, inventory: [`${lane}.test`], elapsedSeconds: 1 });
+  }
+  const sdkShard = join(nested, 'sdk', 'shard-1');
+  writeLaneDir(sdkShard, 'sdk', { suffix: 'sdk-shard-1-of-1' });
+  writeFileSync(join(sdkShard, 'manifest.json'), JSON.stringify({ schema: 1, lane: 'sdk', identity, inventory: ['sdk.test.ts'], elapsedSeconds: 1, shard: { index: 1, count: 1 }, files: {} }));
+  assert.throws(() => lib.readBundles({ directory: nested, identity, expected: { unit: ['unit.test'], formal: ['formal.test'], sdk: ['sdk.test.ts'] } }), /sdk/);
 });
