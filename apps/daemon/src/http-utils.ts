@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 export function json(response: ServerResponse<IncomingMessage>, status: number, body: unknown): void {
   response.statusCode = status;
   response.setHeader('content-type', 'application/json; charset=utf-8');
-  response.end(JSON.stringify(body, null, 2));
+  response.end(JSON.stringify(body));
 }
 
 /**
