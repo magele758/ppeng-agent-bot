@@ -72,6 +72,10 @@ test('running structural retarget cancels the child and stale-fences the old exe
   assert.equal(moved.attempts, 2);
   assert.equal(moved.desiredTaskMode, 'planner');
   assert.equal(moved.draining, true);
+  const queuedSteer = service.retarget('b', goal.id, { steer: '新版优先看超时日志' });
+  assert.equal(queuedSteer.applied, 'queued');
+  assert.equal(queuedSteer.revision, 2);
+  assert.equal(service.get('b', goal.id).pendingSteer.text, '新版优先看超时日志');
   service.report('b', execution.id, { kind: 'progress', summary: 'obsolete', evidence: ['late'] });
   const events = store.getDaemonControl('bot_goals:b').events;
   assert.ok(events.some(event => event.type === 'stale_result'));
