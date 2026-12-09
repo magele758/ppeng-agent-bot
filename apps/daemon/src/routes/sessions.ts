@@ -1048,10 +1048,12 @@ export function sessionsRoutes(runtime: RawAgentRuntime): RouteSpec[] {
         } catch (error) { json(response, 400, {error: error instanceof Error ? error.message : String(error)}); return; }
         const messages = !includeMessages ? [] : page?.messages ?? runtime.getSessionMessages(id);
         // Historical results are identified by server-owned links, never by matching user text.
-        const links = runtime.store.listRoutineSummaryLinks(id);
-        if (messages.length && links.size) {
-          for (const message of messages) {
-            if (message.role === 'assistant' && !message.key && links.has(message.id)) message.key = `routine-result:${links.get(message.id)}`;
+        if (messages.length) {
+          const links = runtime.store.listRoutineSummaryLinks(id);
+          if (links.size) {
+            for (const message of messages) {
+              if (message.role === 'assistant' && !message.key && links.has(message.id)) message.key = `routine-result:${links.get(message.id)}`;
+            }
           }
         }
         const latestAssistant = page || !includeMessages
