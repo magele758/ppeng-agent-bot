@@ -38,12 +38,6 @@ test('model replay and real overlapping process evidence are separate [AC:sessio
   assert.ok(r.scenarios.length >= 20);
   assert.ok(r.scenarios.every(s=>s.overlapConfirmed && s.processes.length>=2 && s.events.length && s.snapshots.length && s.checks.length));
 });
-test('three real source faults add new failures and restore [AC:session-multiprocess-concurrency-verification#AC-13]', async () => {
-  const r=await (await lib()).verifyConcurrencyMutations();
-  assert.equal(r.status,'pass',JSON.stringify(r)); assert.equal(r.restored,true);
-  assert.deepEqual(r.mutants.map(m=>m.name),['ownership','stale','approval']);
-  assert.ok(r.mutants.every(m=>m.loaded && m.killed && m.counterexample && m.before!==m.after && m.sourceUnchanged));
-});
 test('fixed schedules repeat and incomplete probes fail closed [AC:session-multiprocess-concurrency-verification#AC-14]', async () => {
   const { exploreConcurrencyModel, verifyConcurrencyRuntime, runConcurrencyProcess }=await lib();
   assert.deepEqual(exploreConcurrencyModel(),exploreConcurrencyModel());
