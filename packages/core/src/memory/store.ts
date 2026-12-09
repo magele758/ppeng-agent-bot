@@ -225,6 +225,14 @@ export class AgentMemoryStore {
   }
 
   set(memory: Omit<AgentMemory, 'id' | 'createdAt' | 'updatedAt' | 'accessCount'> & Partial<Pick<AgentMemory, 'id' | 'createdAt' | 'updatedAt' | 'accessCount'>>): AgentMemory {
+    return this.setWithPrevious(memory).entry;
+  }
+
+  /**
+   * Insert or exact-key update inside the write savepoint.
+   * `previous` is the row locked by this statement, with the raw namespace and no search limit.
+   */
+  setWithPrevious(memory: Parameters<AgentMemoryStore['set']>[0]): { entry: AgentMemory; previous: AgentMemory | null } {
     this.db.exec('SAVEPOINT memory_write');
     try {
       const blocked = this.findSuppression(memory);
@@ -233,16 +241,39 @@ export class AgentMemoryStore {
         this.db.exec('RELEASE memory_write');
         throw new MemorySuppressedError(blocked.reason);
       }
-      const entry = this.setAllowed(memory);
+      const saved = this.setAllowed(memory);
       this.db.exec('RELEASE memory_write');
-      return entry;
+      return saved;
     } catch (error) {
       if (!(error instanceof MemorySuppressedError)) this.db.exec('ROLLBACK TO memory_write; RELEASE memory_write');
       throw error;
     }
   }
 
-  private setAllowed(memory: Parameters<AgentMemoryStore['set']>[0]): AgentMemory {
+  /** Exact owner/scope/namespace/key lookup. Does not bump access_count. Namespace is not trimmed. */
+  findExact(opts: {
+    scope: MemoryScope;
+    namespace: string;
+    key: string;
+    userId?: string;
+    tenantId?: string;
+    sessionId?: string;
+    agentId?: string;
+  }): AgentMemory | null {
+    const owner = ownerClause({
+      userId: opts.userId,
+      tenantId: opts.tenantId,
+      sessionId: opts.sessionId,
+      agentId: opts.agentId,
+      ignoreAgent: isSessionScope(opts.scope)
+    });
+    const row = this.db
+      .prepare(`SELECT * FROM agent_memory WHERE scope = ? AND namespace = ? AND key = ? AND ${owner.sql}`)
+      .get(opts.scope, opts.namespace, opts.key, ...owner.values) as Record<string, unknown> | undefined;
+    return row ? this.withSources(row) : null;
+  }
+
+  private setAllowed(memory: Parameters<AgentMemoryStore['set']>[0]): { entry: AgentMemory; previous: AgentMemory | null } {
     const now = nowIso();
     const agentId = memory.agentId?.trim() || undefined;
     const owner = ownerClause({
@@ -286,7 +317,7 @@ export class AgentMemoryStore {
         );
       this.deleteEmbedding(existing.id);
       this.saveSources(existing.id, memory.sourceRefs);
-      return this.getEntryById(existing.id)!;
+      return { entry: this.getEntryById(existing.id)!, previous };
     }
 
     const id = memory.id ?? createId('amem');
@@ -319,7 +350,7 @@ export class AgentMemoryStore {
 
     this.saveSources(id, memory.sourceRefs);
     this.enforceLimit(memory.scope, memory.userId, memory.tenantId, memory.sessionId, agentId);
-    return this.getEntryById(id)!;
+    return { entry: this.getEntryById(id)!, previous: null };
   }
 
   get(opts: {

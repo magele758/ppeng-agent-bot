@@ -34,6 +34,7 @@ import { loadForkSiblingFileFacts, recordForkSiblingWrite } from '../bots/fork-s
 import { sharedMemoryVisible } from '../bots/shared-context-isolation.js';
 import { subagentMemorySessionIds } from '../memory/bot-memory-scope.js';
 import { agentScopeToSession, memoryBackendFromEnv, sessionScopeToAgent } from '../memory/memory-backend.js';
+import { readSessionMemoryWritePrevious } from '../memory/session-memory-bridge.js';
 import { lexicalOverlapScore } from '../memory/memory-semantic-merge.js';
 import type { AgentMemory, MemoryFilter } from '../memory/types.js';
 import { resolveAgentMemoryFilter } from '../tools/memory-tools.js';
@@ -274,7 +275,12 @@ export function createToolServices(host: ToolServicesHost): RuntimeToolServices 
         mode: workspace.mode
       })),
     upsertSessionMemory: async (sessionId, scope, key, value, metadata) => {
-      void (await host.store.upsertSessionMemory({ sessionId, scope, key, value, metadata }));
+      const entry = host.store.upsertSessionMemory({ sessionId, scope, key, value, metadata });
+      if (!entry || typeof entry !== 'object') return;
+      const previous = readSessionMemoryWritePrevious(entry);
+      if (previous === undefined) return;
+      // RuntimeToolServices types this as void. memory_set reads the receipt at runtime.
+      return { previous } as unknown as void;
     },
     currentUserText: async (sessionId) => host.store.listHistory(sessionId,{role:'user',limit:1}).messages
       .flatMap(message=>message.parts.filter(part=>part.type==='text').map(part=>part.text)).join('\n'),
@@ -282,7 +288,7 @@ export function createToolServices(host: ToolServicesHost): RuntimeToolServices 
     deleteSessionMemory: async (sessionId, scope, key) =>
       host.store.deleteSessionMemory(sessionId, scope, key),
     upsertAgentMemory: async (input) => {
-      host.store.agentMemory().set({
+      const saved = host.store.agentMemory().setWithPrevious({
         scope: input.scope,
         namespace: input.namespace,
         key: input.key,
@@ -294,6 +300,8 @@ export function createToolServices(host: ToolServicesHost): RuntimeToolServices 
         importance: 0.5,
         confidence: 'medium'
       });
+      // Same void-typed host contract; the object is the atomic previous row.
+      return { previous: saved.previous } as unknown as void;
     },
     listAgentMemory: async (input) =>
       host.store.agentMemory().search({

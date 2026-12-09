@@ -1,6 +1,7 @@
 import { readdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
+import { parseRequiresTools } from '../guard/trigger-scope.js';
 import { botSkillId } from './bot-scope.js';
 import type { SkillSpec } from '../types.js';
 import { manifestForSkillFile } from './skill-manifest.js';
@@ -115,6 +116,23 @@ function frontmatterString(meta: Record<string, SkillFrontmatterValue>, ...keys:
 function mergeRequiredSkills(frontmatter: string[] | undefined, manifest: string[] | undefined): string[] | undefined {
   const merged = [...new Set([...(frontmatter ?? []), ...(manifest ?? [])].map((name) => name.trim()).filter(Boolean))];
   return merged.length > 0 ? merged : undefined;
+}
+
+function dedupedRequiresTools(meta: Record<string, SkillFrontmatterValue>): string[] | undefined {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const tool of [...parseRequiresTools(meta['requires-tools']), ...parseRequiresTools(meta.requiresTools)]) {
+    const key = tool.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(tool);
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function requiresToolsFields(meta: Record<string, SkillFrontmatterValue>): { requiresTools?: string[] } {
+  const requiresTools = dedupedRequiresTools(meta);
+  return requiresTools ? { requiresTools } : {};
 }
 
 function frontmatterList(meta: Record<string, SkillFrontmatterValue>, ...keys: string[]): string[] | undefined {
@@ -239,6 +257,7 @@ async function loadSkillsFromTree(
         triggerWords,
         manifest: loadedManifest.manifest,
         requiredSkills: mergeRequiredSkills(requiredSkills, loadedManifest.manifest?.requiredSkills),
+        ...requiresToolsFields(parsed.meta),
         ...(disableModelInvocation ? { disableModelInvocation: true } : {})
       });
     }

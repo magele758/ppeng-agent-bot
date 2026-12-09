@@ -303,7 +303,8 @@ export class DaydreamHost {
     record: SkillProposalRecord,
     proposals: SkillProposalStore,
   ) {
-    const own = (await this.runtime.promptBuilder.allSkills()).find(
+    const catalog = await this.runtime.promptBuilder.allSkills();
+    const own = catalog.find(
       (s) => s.ownerBotId === id && s.name === record.name,
     );
     if (
@@ -312,7 +313,7 @@ export class DaydreamHost {
     )
       throw Error("Skill changed since review; regenerate proposal");
     if (this.closed) throw Error("Daydream closed");
-    const approved = proposals.approve(record.id);
+    const approved = proposals.approve(record.id, { existingSkills: catalog });
     await this.runtime.reloadWorkspaceSkills();
     return approved;
   }

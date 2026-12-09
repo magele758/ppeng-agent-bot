@@ -603,6 +603,13 @@
       "file": "acceptance/bot-goal-review-continuation-guard.yaml"
     },
     {
+      "id": "bot-goals-panel-layout",
+      "title": "目标与进展面板布局与表单控件对齐",
+      "requirement": "在「目标与进展」面板里展示多个运行中/排队中的目标时，短编号与状态不要折成两行，\n优先级与替换表单不被外部通用 bot-* form 样式劫持成竖向拉伸网格，按钮、输入框和下拉框按统一高度与节奏排布。",
+      "verificationStage": "software",
+      "file": "acceptance/bot-goals-panel-layout.yaml"
+    },
+    {
       "id": "bot-goals-panel-rules",
       "title": "目标与进展只展示同时在做的多件事",
       "requirement": "“目标与进展 (3) 下一条消息关联的目标 自动判断 现在ppeng-agent-core又加了很多提交，特别是bot room这一块，看看新增的特性有什么可以搬”: 这个goal的逻辑要调整一下\n1、为什么会有阻塞？这几个内容应该是我还在询问和讨论，是否不该直接定目标？\n2、已完成的就从这里显示里去掉\n3、如果少于2个目标就不要展示目标和进展，这个是给一个会话中有多个主题同时在干准备的",

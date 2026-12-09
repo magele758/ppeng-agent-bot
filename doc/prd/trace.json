@@ -2363,6 +2363,13 @@
       ]
     },
     {
+      "id": "bot-goals-panel-layout",
+      "title": "目标与进展面板布局与表单控件对齐",
+      "tests": [
+        "apps/web-console/components/bot-work/bot-goals.layout.test.ts"
+      ]
+    },
+    {
       "id": "bot-group-click-no-list-refresh",
       "title": "点击 Bot 菜单群聊不刷新左侧列表",
       "tests": [

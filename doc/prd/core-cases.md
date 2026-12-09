@@ -65,7 +65,7 @@ node scripts/prd/core-cases.mjs
 
 入口 `#/bot` · 常用叫法 目标面板、子任务、完成判定、goals、运行中目标控制
 
-实现入口 [apps/web-console/components/bot-work/BotGoals.tsx](../../apps/web-console/components/bot-work/BotGoals.tsx)、[packages/core/src/bots/goals/service.ts](../../packages/core/src/bots/goals/service.ts)、[packages/core/src/bots/goals/running-control.ts](../../packages/core/src/bots/goals/running-control.ts)、[apps/daemon/src/routes/sessions.ts](../../apps/daemon/src/routes/sessions.ts)、[apps/web-console/lib/running-goal-control.ts](../../apps/web-console/lib/running-goal-control.ts)、[packages/core/test/bot-running-goal-control.test.js](../../packages/core/test/bot-running-goal-control.test.js)、[apps/daemon/test/running-goal-control-http.test.ts](../../apps/daemon/test/running-goal-control-http.test.ts)、[apps/web-console/lib/running-goal-control.test.ts](../../apps/web-console/lib/running-goal-control.test.ts)
+实现入口 [apps/web-console/components/bot-work/BotGoals.tsx](../../apps/web-console/components/bot-work/BotGoals.tsx)、[apps/web-console/components/bot-work/BotGoalStackControls.tsx](../../apps/web-console/components/bot-work/BotGoalStackControls.tsx)、[apps/web-console/components/bot-work/bot-goals.css](../../apps/web-console/components/bot-work/bot-goals.css)、[apps/web-console/components/bot-work/bot-work.css](../../apps/web-console/components/bot-work/bot-work.css)、[apps/web-console/components/bot-work/bot-goals.layout.test.ts](../../apps/web-console/components/bot-work/bot-goals.layout.test.ts)、[packages/core/src/bots/goals/service.ts](../../packages/core/src/bots/goals/service.ts)、[packages/core/src/bots/goals/running-control.ts](../../packages/core/src/bots/goals/running-control.ts)、[apps/daemon/src/routes/sessions.ts](../../apps/daemon/src/routes/sessions.ts)、[apps/web-console/lib/running-goal-control.ts](../../apps/web-console/lib/running-goal-control.ts)、[packages/core/test/bot-running-goal-control.test.js](../../packages/core/test/bot-running-goal-control.test.js)、[apps/daemon/test/running-goal-control-http.test.ts](../../apps/daemon/test/running-goal-control-http.test.ts)、[apps/web-console/lib/running-goal-control.test.ts](../../apps/web-console/lib/running-goal-control.test.ts)
 
 回归 `node scripts/prd/core-cases.mjs --case goal-done-means-done`
 
@@ -76,6 +76,7 @@ node scripts/prd/core-cases.mjs
 - `bot-multi-goal-coordination` Bot 多目标持续执行与自动选择执行方式
 - `bot-commander-task-stack` Bot 主从任务栈与短编号调控
 - `bot-running-goal-control` Bot 运行中全面打通目标控制
+- `bot-goals-panel-layout` 目标与进展面板布局与表单控件对齐
 - `idle-bot-goal-scheduler` 空闲 Bot 的目标历史不阻塞 Lab
 - `bot-goal-review-continuation-guard` Bot 目标轮内续跑防复读、跨话题隔离与只读检索免挂后台任务
 

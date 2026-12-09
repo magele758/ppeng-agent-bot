@@ -10,7 +10,14 @@ const NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export class SkillProposalError extends Error {
   constructor(
     message: string,
-    readonly code: 'invalid' | 'secret' | 'not_found' | 'conflict' | 'limit' = 'invalid'
+    readonly code:
+      | 'invalid'
+      | 'secret'
+      | 'not_found'
+      | 'conflict'
+      | 'limit'
+      | 'routing_regression'
+      | 'heading_regression' = 'invalid'
   ) {
     super(message);
     this.name = 'SkillProposalError';
@@ -162,4 +169,31 @@ export function validateSkillProposalDraft(raw: {
     }
   }
   return { name, description, body };
+}
+
+/** Learned bodies above this length are still valid, but the linter warns. */
+export const SKILL_PROPOSAL_LEARNED_BODY_WARN = 6_000;
+
+const TRIGGER_PRECONDITION_RE = /\[iff\s+[^\]]+\]|\bWhen\b|适用条件/i;
+
+/**
+ * Structure lint for distilled skills and propose intents.
+ * Never rejects a legacy draft: callers keep using {@link validateSkillProposalDraft} for hard failures.
+ */
+export function lintSkillProposalStructure(draft: {
+  description?: unknown;
+  body?: unknown;
+  summary?: unknown;
+}): string[] {
+  const description = typeof draft.description === 'string' ? draft.description : '';
+  const body = typeof draft.body === 'string' ? draft.body : '';
+  const summary = typeof draft.summary === 'string' ? draft.summary : '';
+  const warnings: string[] = [];
+  if (!TRIGGER_PRECONDITION_RE.test(`${description}\n${body}\n${summary}`)) {
+    warnings.push('missing trigger precondition: add [iff <condition>], a When clause, or 适用条件');
+  }
+  if (body.length > SKILL_PROPOSAL_LEARNED_BODY_WARN) {
+    warnings.push(`learned body is long (${body.length} chars); keep it under ${SKILL_PROPOSAL_LEARNED_BODY_WARN} characters`);
+  }
+  return warnings;
 }

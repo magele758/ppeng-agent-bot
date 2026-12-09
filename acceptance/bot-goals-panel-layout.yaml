@@ -1,0 +1,27 @@
+id: bot-goals-panel-layout
+title: 目标与进展面板布局与表单控件对齐
+status: implemented
+requirement: |
+  在「目标与进展」面板里展示多个运行中/排队中的目标时，短编号与状态不要折成两行，
+  优先级与替换表单不被外部通用 bot-* form 样式劫持成竖向拉伸网格，按钮、输入框和下拉框按统一高度与节奏排布。
+notes: |
+  assumedApproval: standing-order-2026-10-22
+  源于用户在 Plannotator Inbox 对 running-goal-control-verify.mp4 0:36 帧的视觉反馈（“样式都是乱的”）。
+  根因包含两处：一是 bot-work.css 的通配选择器 `[data-testid^="bot-"]:not([data-testid="bot-team-work"]) form`
+  误命中了 `bot-goals` / `bot-goal-*` 内部表单，以更高优先级覆盖了行内排版并把提交按钮拉满整行；
+  二是 `bot-goals.css` 缺少短编号/状态徽章防折行、卡片层次、统一控件高度与替换表单行内布局，
+  且 `.bot-goals label { justify-content: space-between }` 把「替换为」与输入框扯向两端。
+  本规格不改任何目标控制逻辑、data-testid、i18n 文案或毛玻璃契约（app-frosted-glass#AC-1）。
+criteria:
+  - id: AC-1
+    given: Bot 对话底部展开「目标与进展」面板，卡片内包含操作按钮、优先级表单与替换表单
+    when: 面板样式与 bot-work.css 同时加载
+    then: bot-work.css 的通用表单网格规则不会作用到 bot-goals 与 bot-goal-* 内部表单；优先级与替换表单保持行内横排且提交按钮不拉伸占满整行
+  - id: AC-2
+    given: 单个目标卡片带有短编号（如 g1）、长标题与状态（如 执行中）
+    when: 渲染目标卡片头部
+    then: 短编号和状态各自以单行不折行（white-space nowrap + flex-shrink 0）徽章展示并带 data-status 语义标识，标题占满中间弹性空间且可受控折行不挤压徽章
+  - id: AC-3
+    given: 面板在亮/暗主题与现有毛玻璃、窄屏规则下渲染
+    when: 加载 bot-goals.css 并渲染目标面板
+    then: 保留毛玻璃变量（--glass-fill / --glass-filter）、dd 4.5em 溢出滚动限高与隐藏收起规则，表单控件采用统一紧凑尺寸且不依赖硬编码内联像素宽度

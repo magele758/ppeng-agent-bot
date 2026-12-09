@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { MemorySuppressedError } from './deletion-suppression.js';
 /**
  * Gated write + semantic-merge persist. Used by memory_set, curator, extract, dreamer.
@@ -6,12 +7,43 @@ import { MemorySuppressedError } from './deletion-suppression.js';
 import { createLogger } from '../logger.js';
 import { evaluateMemoryWrite, type MemoryWriteKind } from './memory-gate.js';
 import {
+  classifySemanticMerge,
   findSimilarSemanticFact,
-  mergeSemanticFactContent,
-  type SemanticCategory
+  hasExplicitSemanticCorrection,
+  stripSemanticCorrectionPrefix,
+  type SemanticCategory,
+  type SemanticMergeDecision
 } from './memory-semantic-merge.js';
 import type { AgentMemoryStore } from './store.js';
-import type { AgentMemory, MemoryScope } from './types.js';
+import {
+  isExplicitMemorySource,
+  memorySourceRank,
+  type AgentMemory,
+  type MemoryConfidence,
+  type MemoryScope
+} from './types.js';
+
+const USER_WRITE_SOURCES = new Set(['explicit_correction', 'user_explicit', 'user']);
+const WEAK_SOURCES = new Set(['dream', 'daydream', 'curator']);
+
+function isUserWriteSource(source: string): boolean {
+  return USER_WRITE_SOURCES.has(source);
+}
+
+function isWeakSource(source: string): boolean {
+  return WEAK_SOURCES.has(source);
+}
+
+function isProtectedMemory(row: AgentMemory): boolean {
+  return row.confidence === 'high' || isExplicitMemorySource(row.source);
+}
+
+/** Dream, daydream, and curator never promote a row to high. */
+function cappedConfidence(source: string, pin: boolean, existing?: MemoryConfidence): MemoryConfidence {
+  if (isWeakSource(source)) return existing ?? 'medium';
+  if (pin) return 'high';
+  return existing ?? 'medium';
+}
 
 const log = createLogger('memory-writer');
 
@@ -88,7 +120,7 @@ function saveSemanticFactInner(
     content: string;
     importance?: number;
     source?: string;
-  sourceRefs?: AgentMemory['sourceRefs'];
+    sourceRefs?: AgentMemory['sourceRefs'];
     /** When set, merge and insert stay inside this bot namespace. */
     agentId?: string;
   }
@@ -100,6 +132,10 @@ function saveSemanticFactInner(
   });
   if (!gate.allow) return null;
 
+  const source = input.source ?? 'dialogue_extract';
+  const userSource = isUserWriteSource(source);
+  const persistedIncoming = stripSemanticCorrectionPrefix(input.content).trim();
+  if (!persistedIncoming) return null;
   const agentId = input.agentId?.trim() || undefined;
   store.assertNotSuppressed(
     { scope: 'user.memory', userId: input.userId, tenantId: input.tenantId, agentId, value: input.content },
@@ -143,43 +179,91 @@ function saveSemanticFactInner(
     candidates
   });
 
-  if (hit) {
-    const merged = mergeSemanticFactContent(hit.content, input.content);
-    const existing = store.getEntryById(hit.id);
-    if (!existing) return null;
+  const applyMerge = (existing: AgentMemory, decision: SemanticMergeDecision): { id: string; merged: boolean } | null => {
+    if (decision.action === 'conflict') return null;
+    const weak = isWeakSource(source);
+    const protectedRow = isProtectedMemory(existing);
+    if (weak && protectedRow) {
+      if (decision.action === 'duplicate') return { id: existing.id, merged: true };
+      return null;
+    }
+    const verifiedConfirmation = decision.action === 'duplicate'
+      || decision.reason === 'adds_detail'
+      || decision.reason === 'empty_existing_fact';
+    const replacing = decision.action === 'supersedes';
+    const pin = !weak && decision.reason !== 'appended_clause' && (userSource || verifiedConfirmation);
     const updated = store.set({
       scope: existing.scope,
       namespace: existing.namespace,
       key: existing.key,
-      value: merged,
+      value: stripSemanticCorrectionPrefix(decision.mergedContent).trim() || persistedIncoming,
       userId: existing.userId,
       tenantId: existing.tenantId,
-      sessionId: existing.sessionId ?? input.sessionId,
-      agentId: existing.agentId ?? agentId,
+      sessionId: existing.sessionId,
+      agentId: existing.agentId,
       importance: Math.max(existing.importance, input.importance ?? 0.7),
-      source: input.source ?? existing.source ?? 'semantic_merge',
+      source: !replacing && existing.source && memorySourceRank(existing.source) >= memorySourceRank(source) ? existing.source : source,
       sourceRefs: [...(existing.sourceRefs ?? []), ...(input.sourceRefs ?? [])],
-      confidence: existing.confidence
+      confidence: cappedConfidence(source, pin, existing.confidence),
+      expiresAt: existing.expiresAt
     });
     return { id: updated.id, merged: true };
+  };
+
+  if (hit) {
+    const existing = store.getEntryById(hit.id);
+    if (!existing) return null;
+    const decision = classifySemanticMerge(existing.value, input.content, {
+      requireExplicitSupersession: existing.confidence === 'high' && !userSource
+    });
+    if (decision.action !== 'conflict' || decision.reason !== 'distinct_scheduled_action') {
+      return applyMerge(existing, decision);
+    }
   }
 
-  const key = `${input.category}:${slugKey(input.content)}`;
+  const identity = {
+    scope: 'user.memory' as const,
+    namespace: 'semantic',
+    userId: input.userId,
+    tenantId: input.tenantId,
+    sessionId: input.sessionId,
+    agentId
+  };
+  let key = `${input.category}:${slugKey(input.content)}`;
+  let collided = store.findExact({ ...identity, key });
+  if (collided && !sameStoredFact(collided.value, persistedIncoming)) {
+    key = disambiguatedFactKey(input.category, persistedIncoming, key);
+    collided = store.findExact({ ...identity, key });
+    if (collided && !sameStoredFact(collided.value, persistedIncoming)) return null;
+  }
+  if (collided && sameStoredFact(collided.value, persistedIncoming)) {
+    return applyMerge(collided, { action: 'duplicate', mergedContent: collided.value, reason: 'already_recorded' });
+  }
+
   const created = store.set({
     scope: 'user.memory',
     namespace: 'semantic',
     key,
-    value: input.content,
+    value: persistedIncoming,
     userId: input.userId,
     tenantId: input.tenantId,
     sessionId: input.sessionId,
     agentId,
     importance: input.importance ?? 0.7,
-    source: input.source ?? 'dialogue_extract',
+    source,
     sourceRefs: input.sourceRefs,
-    confidence: 'medium'
+    confidence: cappedConfidence(source, !isWeakSource(source) && (userSource || hasExplicitSemanticCorrection(input.content)))
   });
   return { id: created.id, merged: false };
+}
+
+function sameStoredFact(stored: string, incoming: string): boolean {
+  return stored.trim() === incoming.trim();
+}
+
+function disambiguatedFactKey(category: string, content: string, base: string): string {
+  const hash = createHash('sha256').update(content).digest('hex').slice(0, 12);
+  return `${base}_${hash}`.startsWith(`${category}:`) ? `${base}_${hash}` : `${category}:${hash}`;
 }
 
 function categoryFromKey(key: string, namespace: string): string {

@@ -13,10 +13,13 @@ import type { MemoryObservation } from './types.js';
 
 const log = createLogger('memory-curator');
 
+export type TurnMemoryOutcome = NonNullable<MemoryObservation['outcome']> | 'aborted';
+type TaskEndObservation = Omit<MemoryObservation, 'outcome'> & { outcome?: TurnMemoryOutcome };
+
 export interface TaskEndObservationInput {
   sessionId: string;
   taskContent: string;
-  outcome: 'success' | 'failure' | 'partial';
+  outcome: TurnMemoryOutcome;
   toolsUsed?: string[];
   userId?: string;
   agentId?: string;
@@ -25,7 +28,7 @@ export interface TaskEndObservationInput {
 }
 
 export interface TaskEndObservationResult {
-  obs: MemoryObservation | null;
+  obs: TaskEndObservation | null;
   tailPromise: Promise<void> | null;
 }
 
@@ -43,6 +46,7 @@ export function publishTaskEndObservation(
   const mode: MemoryCuratorMode = settings.curatorMode;
   if (mode === 'off') return { obs: null, tailPromise: null };
 
+  // The SQLite outcome column accepts aborted. Widen the legacy store type at this boundary.
   const obs = store.insertObservation({
     kind: 'task_end',
     sessionId: input.sessionId,
@@ -50,12 +54,14 @@ export function publishTaskEndObservation(
     agentId: input.agentId,
     tenantId: input.tenantId,
     taskContent: input.taskContent,
-    outcome: input.outcome,
+    outcome: input.outcome as MemoryObservation['outcome'],
     toolsUsed: input.toolsUsed ?? [],
     rawSummary: input.rawSummary,
-    gate: 'pending'
+    gate: input.outcome === 'aborted' ? 'skipped' : 'pending',
+    gateReason: input.outcome === 'aborted' ? 'aborted' : undefined
   });
 
+  if (input.outcome === 'aborted') return { obs, tailPromise: null };
   if (mode === 'observe_only') {
     store.updateObservation(obs.id, { gate: 'skipped', gateReason: 'observe_only' });
     return { obs: { ...obs, gate: 'skipped', gateReason: 'observe_only' }, tailPromise: null };
@@ -72,6 +78,18 @@ export function publishTaskEndObservation(
     }
   );
   return { obs, tailPromise };
+}
+
+function prefixOutcomeMarker(content: string, outcome: 'failure' | 'partial'): string {
+  const marker = `[outcome:${outcome}]`;
+  if (content.includes(marker)) return content;
+  return `${marker} ${content}`.trim();
+}
+
+/** Failed episodes stay visibly failed in recall. Success text is unchanged. */
+function episodicOutcomeValue(content: string, outcome: MemoryObservation['outcome']): string {
+  if (outcome !== 'failure' && outcome !== 'partial') return content.slice(0, 400);
+  return prefixOutcomeMarker(content, outcome).slice(0, 400);
 }
 
 export async function curateTaskEnd(
@@ -117,7 +135,7 @@ export async function curateTaskEnd(
   if (!userId) return reject('missing_user');
 
   const agentId = opts?.memoryAgentId?.trim() || undefined;
-  const value = content.slice(0, 400);
+  const value = episodicOutcomeValue(content, obs.outcome);
   try {
     store.assertNotSuppressed(
       { scope: 'user.memory', userId, tenantId: obs.tenantId, sessionId: obs.sessionId, agentId, value },

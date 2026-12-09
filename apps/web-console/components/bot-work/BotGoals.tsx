@@ -75,12 +75,12 @@ export function BotGoals({ botId, sessionId, selectedGoalId, onSelectGoal, initi
     }}>{phoneLabel}</summary>
     <div className="bot-goals__body">
       {error && <p role="alert">{t('goals.error', { error })}</p>}
-      {onSelectGoal && !attention && <label>{t('goals.target')}<select value={selectedGoalId ?? ''} onChange={e => onSelectGoal(e.target.value || null)}>
+      {onSelectGoal && !attention && <label className="bot-goals__target"><span>{t('goals.target')}</span><select value={selectedGoalId ?? ''} onChange={e => onSelectGoal(e.target.value || null)}>
         <option value="">{t('goals.automatic')}</option>
         {panel.items.map(g => <option key={g.id} value={g.id}>{g.title}</option>)}
       </select></label>}
       <div className="bot-goals__list">{panel.items.map(goal => <article key={goal.id} data-testid={`bot-goal-${goal.id}`}>
-        <header><GoalAlias seq={goal.seq} /><strong>{goal.title}</strong><span>{t(`goals.status.${goal.status}`)}</span></header>
+        <header><GoalAlias seq={goal.seq} /><strong title={goal.title}>{goal.title}</strong><span className="bot-goals__status" data-status={goal.status}>{t(`goals.status.${goal.status}`)}</span></header>
         <dl>
           {goal.progress && <><dt>{t('goals.progress')}</dt><dd>{goal.progress}</dd></>}
           {(goal.nextStep || goal.wait) && <><dt>{t('goals.next')}</dt><dd>{goal.nextStep || goal.wait?.description || `${goal.wait?.source}: ${goal.wait?.correlationId}`}</dd></>}
@@ -89,14 +89,14 @@ export function BotGoals({ botId, sessionId, selectedGoalId, onSelectGoal, initi
           {goal.strategyReason && <><dt>{t('goals.reason')}</dt><dd>{goal.strategyReason}</dd></>}
           {goal.evidence?.length > 0 && <><dt>{t('goals.evidence')}</dt><dd><ul>{goal.evidence.map((item, index) => <li key={index}>{item}</li>)}</ul></dd></>}
         </dl>
-        <p>{t('goals.usage', { cost: (goal.costUsd ?? 0).toFixed(2), budget: goal.budgetUsd ?? 0 })}</p>
+        <p className="bot-goals__usage">{t('goals.usage', { cost: (goal.costUsd ?? 0).toFixed(2), budget: goal.budgetUsd ?? 0 })}</p>
         <GoalEstimate plan={goal.deliveryPlan} />
-        {goal.draining && <p>{t('goals.draining')}</p>}
+        {goal.draining && <p className="bot-goals__draining">{t('goals.draining')}</p>}
         <div className="bot-goals__actions">{goalActions(goal.status).map(action => <button className="btn btn-sm" key={action} type="button" disabled={busy} onClick={() => void mutate(`${base}/${encodeURIComponent(goal.id)}/actions`, 'POST', { action })}>{t(`goals.${action}`)}</button>)}
         <GoalLimits goal={goal} busy={busy} attention={attention} onAction={body=>mutate(`${base}/${encodeURIComponent(goal.id)}/actions`, 'POST', body)} /></div>
         <BotGoalStackControls goal={goal} orderedIds={stackOrderIds(panel.items)} busy={busy} onAction={(body) => { void mutate(`${base}/${encodeURIComponent(goal.id)}/actions`, 'POST', body); }} />
       </article>)}</div>
-      {draft && !attention && <details><summary>{t('goals.settings')}</summary><form className="bot-goals__settings" onSubmit={e => { e.preventDefault(); void mutate(`${base}/settings`, 'PATCH', { ...draft }); }}>
+      {draft && !attention && <details className="bot-goals__settings-disclosure"><summary>{t('goals.settings')}</summary><form className="bot-goals__settings" onSubmit={e => { e.preventDefault(); void mutate(`${base}/settings`, 'PATCH', { ...draft }); }}>
         {(['maxConcurrent', 'defaultBudgetUsd', 'maxAttempts', 'maxNoProgress'] as const).map((key, index) => <label key={key}>{t((['goals.concurrency', 'goals.budget', 'goals.attempts', 'goals.noProgress'] as const)[index])}<input type="number" min={key === 'defaultBudgetUsd' ? 0.01 : 1} max={goalSettingFieldMax(key)} step={key === 'defaultBudgetUsd' ? 0.01 : 1} required value={draft[key]} onChange={e => { setSaved(false); setDraft({ ...draft, [key]: Number(e.target.value) }); }}/></label>)}
         <label>{t('goals.preference')}<select value={draft.preferredStrategy} onChange={e => { setSaved(false); setDraft({ ...draft, preferredStrategy: e.target.value as GoalStrategy }); }}>{(['auto', 'direct', 'subagent', 'bot_delegate', 'ptc', 'team_dag', 'swarm', 'browser', 'computer', 'deep_research'] as const).map(strategy => <option key={strategy} value={strategy}>{t(`goals.strategy.${strategy}`)}</option>)}</select></label>
         <button className="btn btn-sm" disabled={busy}>{t('goals.save')}</button>
@@ -109,7 +109,7 @@ export function BotGoals({ botId, sessionId, selectedGoalId, onSelectGoal, initi
 function GoalEstimate({ plan }: { plan: BotGoalView['deliveryPlan'] }) {
   const { t } = useI18n();
   if (plan?.estimatedUsd === undefined) return null;
-  return <p>{t('goals.stageEstimate', { cost: plan.estimatedUsd.toFixed(3) })}</p>;
+  return <p className="bot-goals__usage">{t('goals.stageEstimate', { cost: plan.estimatedUsd.toFixed(3) })}</p>;
 }
 
 function needsGoalAttention(panel: ReturnType<typeof goalsPanelState>): boolean {
@@ -136,17 +136,17 @@ function useNarrowChat(): boolean {
 function GoalLimits({goal,busy,attention,onAction}:{goal:BotGoalView;busy:boolean;attention:boolean;onAction:(body:Record<string,unknown>)=>Promise<void>}) {
   const {t}=useI18n();
   return <>
-        {['blocked','paused'].includes(goal.status) && <form data-testid={`bot-goal-extend-${goal.id}`} onSubmit={e => {
+        {goalActions(goal.status).length > 0 && !attention && <form className="bot-goals__priority-form" onSubmit={e => { e.preventDefault(); const data = new FormData(e.currentTarget); void onAction( { action: 'reprioritize', priority: Number(data.get('priority')) }); }}>
+          <label>{t('goals.priority')}<input key={goal.priority} name="priority" type="number" min={-100} max={100} required defaultValue={goal.priority}/></label><button className="btn btn-sm" disabled={busy}>{t('goals.setPriority')}</button>
+        </form>}
+        {['blocked','paused'].includes(goal.status) && <form className="bot-goals__extend-form" data-testid={`bot-goal-extend-${goal.id}`} onSubmit={e => {
           e.preventDefault(); const data = new FormData(e.currentTarget);
           void onAction( {action:'extend',additionalBudgetUsd:Number(data.get('budget')),additionalAttempts:Number(data.get('attempts'))});
         }}>
           <label>{t('goals.addBudget')}<input name="budget" type="number" min="0" step="0.01" defaultValue="0" required /></label>
           <label>{t('goals.addAttempts')}<input name="attempts" type="number" min="0" step="1" defaultValue="0" required /></label>
           <button className="btn btn-sm" type="submit" disabled={busy}>{t('goals.extend')}</button>
-          <p>{t('goals.extendHint')}</p>
-        </form>}
-        {goalActions(goal.status).length > 0 && !attention && <form onSubmit={e => { e.preventDefault(); const data = new FormData(e.currentTarget); void onAction( { action: 'reprioritize', priority: Number(data.get('priority')) }); }}>
-          <label>{t('goals.priority')}<input key={goal.priority} name="priority" type="number" min={-100} max={100} required defaultValue={goal.priority}/></label><button className="btn btn-sm" disabled={busy}>{t('goals.setPriority')}</button>
+          <p className="bot-goals__form-hint">{t('goals.extendHint')}</p>
         </form>}
   </>;
 }

@@ -586,8 +586,8 @@ export class RawAgentRuntime {
       cloudSkillsLoader: options.cloudSkillsLoader,
       sharedSkills: id => this.daydream.sharedSkills(id),
       sharedMemory: (id, query) => this.daydream.sharedMemory(id, query),
-      runtimeInstructions: (sessionId) =>
-        [coachingInstructions(this.store, coachingBotId(this.store, this.store.getSession(sessionId))), this.computerUse?.instructionsForSession(sessionId) ?? '', this.connectors.instructionsForGranted(process.env)]
+      runtimeInstructions: (sessionId, turn) =>
+        [coachingInstructions(this.store, coachingBotId(this.store, this.store.getSession(sessionId)), turn), this.computerUse?.instructionsForSession(sessionId) ?? '', this.connectors.instructionsForGranted(process.env)]
           .filter(Boolean)
           .join('\n\n'),
     });
