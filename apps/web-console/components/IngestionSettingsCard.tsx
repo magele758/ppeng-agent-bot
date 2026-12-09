@@ -4,6 +4,15 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from '@/lib/api';
 import { bytesToMegabytesInput, megabytesInputToBytes } from '@/lib/attachment-upload';
 import { useI18n } from '@/lib/i18n';
+import {
+  fakeIpEnvOverrides,
+  fakeIpNoticeKey,
+  fakeIpSaveNotice,
+  knownFakeIpMode,
+  searchUrlAfterSave,
+  shownFakeIpMode,
+  type ProxyFakeIpMode
+} from './fake-ip-mode';
 import { SettingsGroup } from './ui';
 import styles from './sections/knowledge/knowledge.module.css';
 
@@ -20,8 +29,6 @@ interface BrowserSettings {
   updatedAt: string;
 }
 
-type ProxyFakeIpMode = 'auto' | 'allow' | 'deny';
-
 interface WebSettings {
   searchUrl: string;
   proxyFakeIpMode?: ProxyFakeIpMode;
@@ -33,15 +40,6 @@ interface WebEffective {
   searchUrl?: string;
   proxyFakeIpMode?: string;
   fakeIpInterfaceDetected?: boolean;
-}
-
-function knownFakeIpMode(value: string | undefined): ProxyFakeIpMode | undefined {
-  if (value === 'auto' || value === 'allow' || value === 'deny') return value;
-  return undefined;
-}
-
-function shownFakeIpMode(saved: ProxyFakeIpMode | undefined, effective: ProxyFakeIpMode | undefined): ProxyFakeIpMode {
-  return saved ?? effective ?? 'auto';
 }
 
 function nextFakeIpMode(value: string | undefined, previous: ProxyFakeIpMode | undefined): ProxyFakeIpMode | undefined {
@@ -85,6 +83,9 @@ function FakeIpModeControl(props: {
           ? t('knowledge.ingestion.proxyFakeIpDetected')
           : t('knowledge.ingestion.proxyFakeIpNotDetected')}
       </small>
+      {fakeIpEnvOverrides(props.saved, props.effective) ? (
+        <small className="muted">{t('knowledge.ingestion.proxyFakeIpEnvHint')}</small>
+      ) : null}
       <small className="muted">{t('knowledge.ingestion.proxyFakeIpHint')}</small>
     </label>
   );
@@ -290,9 +291,10 @@ export function IngestionSettingsCard() {
       })) as { settings: WebSettings; effective?: WebEffective };
       setWeb(data.settings);
       setWebSource(data.effective?.source ?? 'ui');
+      setSearchUrlDraft(searchUrlAfterSave(data.effective?.searchUrl, data.settings.searchUrl));
       setEffectiveFakeIpMode((prev) => nextFakeIpMode(data.effective?.proxyFakeIpMode, prev));
       setFakeIpDetected((prev) => nextFakeIpDetected(data.effective?.fakeIpInterfaceDetected, prev));
-      setMsg(t('knowledge.ingestion.proxyFakeIpSaved'));
+      setMsg(t(fakeIpNoticeKey(fakeIpSaveNotice(proxyFakeIpMode, data.effective?.proxyFakeIpMode))));
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {

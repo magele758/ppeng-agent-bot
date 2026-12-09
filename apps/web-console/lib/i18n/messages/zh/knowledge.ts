@@ -56,6 +56,8 @@ export const knowledge = {
     proxyFakeIpDetected: '已检测到本机 Fake-IP 虚拟网卡',
     proxyFakeIpNotDetected: '未检测到本机 Fake-IP 虚拟网卡',
     proxyFakeIpSaved: '代理 Fake-IP 策略已保存，立即生效',
+    proxyFakeIpEnvHint: '环境变量 RAW_AGENT_WEB_FETCH_ALLOW_FAKE_IP 正在覆盖面板记录，下拉框显示的是当前实际策略。',
+    proxyFakeIpEnvHold: '面板记录已保存，但环境变量 RAW_AGENT_WEB_FETCH_ALLOW_FAKE_IP 仍覆盖实际策略',
     saved: '附件设置已保存，立即生效',
     browserSaved: '浏览器设置已保存。新会话会加载浏览器工具',
     webSearchSaved: '搜索模板已保存，立即生效',

@@ -56,6 +56,8 @@ export const knowledge = {
     proxyFakeIpDetected: 'Local Fake-IP TUN interface detected',
     proxyFakeIpNotDetected: 'No local Fake-IP TUN interface detected',
     proxyFakeIpSaved: 'Proxy Fake-IP policy saved, effective immediately',
+    proxyFakeIpEnvHint: 'RAW_AGENT_WEB_FETCH_ALLOW_FAKE_IP overrides the saved panel value. The menu shows the policy that is actually in effect.',
+    proxyFakeIpEnvHold: 'Saved to the panel, but RAW_AGENT_WEB_FETCH_ALLOW_FAKE_IP still overrides the active policy',
     saved: 'Attachment settings saved, effective immediately',
     browserSaved: 'Browser settings saved. New sessions load the browser tools',
     webSearchSaved: 'Search template saved, effective immediately',

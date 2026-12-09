@@ -126,7 +126,7 @@ test('proxyFakeIpMode rejects invalid values and keeps the saved settings', () =
 
 test('RAW_AGENT_WEB_FETCH_ALLOW_FAKE_IP overrides persisted proxyFakeIpMode', () => {
   const store = memoryStore();
-  writeWebSettings(store, { proxyFakeIpMode: 'deny' });
+  writeWebSettings(store, { proxyFakeIpMode: 'deny' }, {});
   assert.equal(resolveProxyFakeIpMode(store, { RAW_AGENT_WEB_FETCH_ALLOW_FAKE_IP: 'allow' }), 'allow');
   assert.equal(resolveProxyFakeIpMode(store, { RAW_AGENT_WEB_FETCH_ALLOW_FAKE_IP: '1' }), 'allow');
   assert.equal(resolveProxyFakeIpMode(store, { RAW_AGENT_WEB_FETCH_ALLOW_FAKE_IP: 'true' }), 'allow');
@@ -137,4 +137,53 @@ test('RAW_AGENT_WEB_FETCH_ALLOW_FAKE_IP overrides persisted proxyFakeIpMode', ()
   assert.equal(resolveProxyFakeIpMode(undefined, { RAW_AGENT_WEB_FETCH_ALLOW_FAKE_IP: 'allow' }), 'allow');
   assert.equal(resolveProxyFakeIpMode(store, {}), 'deny');
   assert.equal(resolveProxyFakeIpMode(store, { RAW_AGENT_WEB_FETCH_ALLOW_FAKE_IP: 'auto' }), 'deny');
+});
+
+test('fake-ip-only patch keeps an unpersisted env search template [AC:fake-ip-settings-wiring#AC-2]', () => {
+  const store = memoryStore();
+  const env = { RAW_AGENT_WEB_SEARCH_URL: 'https://example.com/?q={query}' };
+  assert.equal(resolveWebSearchTemplate(store, env), 'https://example.com/?q={query}');
+  const saved = writeWebSettings(store, { proxyFakeIpMode: 'allow' }, env);
+  assert.equal(saved.searchUrl, 'https://example.com/?q={query}');
+  assert.equal(saved.proxyFakeIpMode, 'allow');
+  assert.equal(hasPersistedWebSettings(store), true);
+  assert.equal(resolveWebSearchTemplate(store, env), 'https://example.com/?q={query}');
+  assert.equal(resolveWebSearchTemplate(store, {}), 'https://example.com/?q={query}');
+  assert.equal(
+    resolveWebSearchTemplate(store, { RAW_AGENT_WEB_SEARCH_URL: 'https://other.example/?q={query}' }),
+    'https://example.com/?q={query}'
+  );
+});
+
+test('fake-ip-only patch reads RAW_AGENT_WEB_SEARCH_URL from process.env by default [AC:fake-ip-settings-wiring#AC-2]', () => {
+  const store = memoryStore();
+  const previous = process.env.RAW_AGENT_WEB_SEARCH_URL;
+  process.env.RAW_AGENT_WEB_SEARCH_URL = 'https://example.com/?q={query}';
+  try {
+    const saved = writeWebSettings(store, { proxyFakeIpMode: 'deny' });
+    assert.equal(saved.searchUrl, 'https://example.com/?q={query}');
+    assert.equal(saved.proxyFakeIpMode, 'deny');
+    assert.equal(resolveWebSearchTemplate(store, {}), 'https://example.com/?q={query}');
+  } finally {
+    if (previous === undefined) delete process.env.RAW_AGENT_WEB_SEARCH_URL;
+    else process.env.RAW_AGENT_WEB_SEARCH_URL = previous;
+  }
+});
+
+test('fake-ip-only patch does not restore env after the template was cleared [AC:fake-ip-settings-wiring#AC-2]', () => {
+  const store = memoryStore();
+  const env = { RAW_AGENT_WEB_SEARCH_URL: 'https://example.com/?q={query}' };
+  writeWebSettings(store, { searchUrl: '' }, env);
+  writeWebSettings(store, { proxyFakeIpMode: 'deny' }, env);
+  assert.equal(readWebSettings(store).searchUrl, '');
+  assert.equal(readWebSettings(store).proxyFakeIpMode, 'deny');
+  assert.equal(resolveWebSearchTemplate(store, env), undefined);
+});
+
+test('fake-ip-only patch does not save an invalid env search template [AC:fake-ip-settings-wiring#AC-2]', () => {
+  const store = memoryStore();
+  const env = { RAW_AGENT_WEB_SEARCH_URL: 'https://example.com/search' };
+  assert.throws(() => writeWebSettings(store, { proxyFakeIpMode: 'allow' }, env), ValidationError);
+  assert.equal(hasPersistedWebSettings(store), false);
+  assert.equal(resolveWebSearchTemplate(store, env), 'https://example.com/search');
 });

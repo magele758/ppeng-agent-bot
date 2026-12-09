@@ -1,7 +1,7 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 503,
+    "implemented": 504,
     "approved": 3,
     "draft": 13,
     "retired": 6
@@ -1868,6 +1868,13 @@
       "requirement": "我想要这个部署的服务可以被任意的agent通信、调用传递任务，比如把grok bot里的bot的任务都交接过来，这个可以做到吗？",
       "verificationStage": "software",
       "file": "acceptance/external-agent-task-handoff.yaml"
+    },
+    {
+      "id": "fake-ip-settings-wiring",
+      "title": "Fake-IP 策略与网页搜索设置接线",
+      "requirement": "修复 QA 发现的问题：有效配置要能看出实验室里已经保存的代理 Fake-IP 策略；只改这项策略时，不能把环境里已经配好的网页搜索悄悄关掉，搜索地址输入框也不能还显示旧地址；Bot 工具允许名单的端到端检查要能打开现在的权限和工具面板；环境变量覆盖 Fake-IP 策略时，设置页要显示实际生效的策略，保存后也不能说已经按面板立即生效；有效配置里这条说明要有中文和英文。",
+      "verificationStage": "software",
+      "file": "acceptance/fake-ip-settings-wiring.yaml"
     },
     {
       "id": "feed-reading-anchor-boundary",

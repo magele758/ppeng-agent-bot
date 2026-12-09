@@ -106,7 +106,7 @@ const HANDLERS: Record<string, Handler> = {
   web: {
     info: { area: 'web', description: 'Web search URL template; must contain {query} when set', fields: ['searchUrl', 'proxyFakeIpMode'] },
     read: (store) => readWebSettings(store),
-    write: (store, patch) => writeWebSettings(store, patch)
+    write: (store, patch) => writeWebSettings(store, patch, process.env)
   },
   ingestion: {
     info: {

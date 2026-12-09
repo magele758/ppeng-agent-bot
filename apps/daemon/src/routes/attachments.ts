@@ -37,6 +37,10 @@ function proxyWebEffective(runtime: RawAgentRuntime) {
   };
 }
 
+function effectiveSearchUrl(runtime: RawAgentRuntime): string {
+  return resolveWebSearchTemplate(runtime.store, process.env) ?? '';
+}
+
 async function ingestStreamUpload(runtime: RawAgentRuntime, id: string, request: IncomingMessage) {
   try {
     return await runtime.ingestAttachmentStream(id, request);
@@ -121,12 +125,13 @@ export function attachmentRoutes(runtime: RawAgentRuntime): RouteSpec[] {
       pattern: '/api/web/settings',
       handler: async ({ readBody, response }) => {
         const body = (await readBody()) as WebSettingsPatch;
-        const settings = writeWebSettings(runtime.store, body ?? {});
+        const settings = writeWebSettings(runtime.store, body ?? {}, process.env);
+        const searchUrl = effectiveSearchUrl(runtime);
         json(response, 200, {
           settings,
           effective: {
-            searchUrl: settings.searchUrl,
-            configured: Boolean(settings.searchUrl),
+            searchUrl,
+            configured: Boolean(searchUrl),
             source: 'ui',
             ...proxyWebEffective(runtime)
           }

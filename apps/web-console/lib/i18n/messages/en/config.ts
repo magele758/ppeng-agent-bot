@@ -78,6 +78,7 @@ export const configMessages = {
   notePgSchemaMissing: 'PostgreSQL is reachable but tables are missing ({tables}); fell back to local. Apply {migration} to enable.',
   noteRedisUnreachable: 'REDIS_URL is set but Redis is unreachable ({error}); the scheduler uses an in-process lock and switches back when Redis recovers.',
   noteWebSearchMissingQuery: 'The search URL template must contain {query}.',
+  noteProxyFakeIpMode: 'Proxy Fake-IP (198.18.0.0/15) policy is "{mode}" (from {source}).',
   noteMcpStdioInvalid: 'RAW_AGENT_MCP_STDIO is set but has no valid entry with a command.',
   noteMcpHttpInvalid: 'RAW_AGENT_MCP_HTTP is set but is not a JSON array of url entries.',
   noteVlMissingEndpoint: 'A VL model is set but no base URL / API key is available (RAW_AGENT_VL_BASE_URL / RAW_AGENT_VL_API_KEY, or the main model credentials).',

@@ -1,5 +1,6 @@
 /**
  * Web search URL template — Lab KV first, RAW_AGENT_WEB_SEARCH_URL as CI/bootstrap fallback.
+ * A Fake-IP-only save before Lab has stored a template keeps that fallback instead of clearing it.
  * No new env vars. Empty persisted template hides web_search from the model.
  */
 
@@ -83,9 +84,28 @@ function patchedProxyFakeIpMode(patch: WebSettingsPatch, current: ProxyFakeIpMod
   return patch.proxyFakeIpMode;
 }
 
-export function writeWebSettings(store: WebSettingsStore, patch: WebSettingsPatch): WebSettings {
+function inheritedSearchUrl(env: NodeJS.ProcessEnv): string {
+  return env.RAW_AGENT_WEB_SEARCH_URL?.trim() ?? '';
+}
+
+function searchUrlForWrite(
+  store: WebSettingsStore,
+  patch: WebSettingsPatch,
+  current: WebSettings,
+  env: NodeJS.ProcessEnv
+): string {
+  if (patch.searchUrl !== undefined) return patch.searchUrl.trim();
+  if (hasPersistedWebSettings(store)) return current.searchUrl;
+  return inheritedSearchUrl(env);
+}
+
+export function writeWebSettings(
+  store: WebSettingsStore,
+  patch: WebSettingsPatch,
+  env: NodeJS.ProcessEnv = process.env
+): WebSettings {
   const current = readWebSettings(store);
-  const searchUrl = patch.searchUrl !== undefined ? patch.searchUrl.trim() : current.searchUrl;
+  const searchUrl = searchUrlForWrite(store, patch, current, env);
   assertSearchUrlTemplate(searchUrl);
   const proxyFakeIpMode = patchedProxyFakeIpMode(patch, current.proxyFakeIpMode);
   const next = normalizeWebSettings({

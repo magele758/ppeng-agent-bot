@@ -1,4 +1,4 @@
-import { test, expect, type APIRequestContext, type Page } from '@playwright/test';
+import { test, expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 
 type ToolCatalogRow = { name: string; availability?: string };
 
@@ -15,22 +15,34 @@ function pickTwoToolNames(tools: ToolCatalogRow[]): [string, string] {
   return [pool[0]!.name, pool[1]!.name];
 }
 
-/** Bot 设置在「Bots 与 Agents → Bots」详情面板里；常用权限在基本设置，工具在能力与权限。 */
+/** 权限档在「概览」里收起的「模型与运行配置」；工具名单在「能力与权限」里收起的「允许的工具」。 */
+async function expandSummary(summary: Locator) {
+  await expect(summary).toBeVisible();
+  const closed = await summary.evaluate((el) => {
+    const details = el.closest('details');
+    return Boolean(details && !details.open);
+  });
+  if (closed) await summary.click();
+}
+
 async function openBotSettings(page: Page, name: string) {
   await page.goto('/#/agents/bots');
   await page.getByRole('listitem').filter({ hasText: name }).first().click();
   const detail = page.getByTestId('bot-detail');
-  await detail.getByRole('tab', { name: '基本设置', exact: true }).click();
+  await detail.getByRole('tab', { name: '概览', exact: true }).click();
+  await expandSummary(detail.getByText('模型与运行配置', { exact: true }));
   await expect(detail.getByLabel('Bot 权限档')).toBeVisible();
 }
 
 async function openAllowlists(page: Page) {
   const detail = page.getByTestId('bot-detail');
   await detail.getByRole('tab', { name: '能力与权限', exact: true }).click();
+  await expandSummary(detail.getByTestId('bot-tools-settings').locator('summary'));
+  await expect(detail.getByRole('group', { name: '允许使用的工具' })).toBeVisible();
 }
 
 test.describe('Bot permission settings', () => {
-  test('permission tier saves, bypass asks for confirmation, and reload shows the stored value [AC:bots#AC-5]', async ({
+  test('permission tier saves, bypass asks for confirmation, and reload shows the stored value [AC:bots#AC-5] [AC:fake-ip-settings-wiring#AC-3]', async ({
     page,
     request
   }) => {
@@ -78,7 +90,7 @@ test.describe('Bot permission settings', () => {
     await expect(page.getByLabel('Bot 权限档')).toHaveValue('bypass');
   });
 
-  test('allowlist warnings are saved, then still shown after a reload; clearing the list clears them', async ({
+  test('allowlist warnings are saved, then still shown after a reload; clearing the list clears them [AC:fake-ip-settings-wiring#AC-3]', async ({
     page,
     request
   }) => {
@@ -118,7 +130,7 @@ test.describe('Bot permission settings', () => {
     await expect(page.getByRole('alert').filter({ hasText: 'TodoWrite' })).toHaveCount(0);
   });
 
-  test('checkbox tool picker keeps prior selections across clicks and marks unconfigured web_search', async ({
+  test('checkbox tool picker keeps prior selections across clicks and marks unconfigured web_search [AC:fake-ip-settings-wiring#AC-3]', async ({
     page,
     request
   }) => {
