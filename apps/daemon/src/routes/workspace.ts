@@ -8,7 +8,6 @@ import {
   filterOwnedResources,
   NotFoundError,
   parseWorkspaceBinding,
-  ResourceOwnerStore,
   validateWorkspaceRootPath,
   ValidationError,
   type RawAgentRuntime
@@ -39,7 +38,7 @@ export function assertWorkspaceBindingRefs(runtime: RawAgentRuntime, raw: unknow
 }
 
 export function workspaceRoutes(runtime: RawAgentRuntime): RouteSpec[] {
-  const owners = new ResourceOwnerStore(runtime.store.db);
+  const owners = runtime.store.resourceOwners();
   return [
     {
       method: 'GET',

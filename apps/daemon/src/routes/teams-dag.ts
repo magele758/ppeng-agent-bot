@@ -1,5 +1,4 @@
 import {
-  ResourceOwnerStore,
   readTeamsDagSettings,
   writeTeamsDagSettings,
   type RawAgentRuntime,
@@ -18,7 +17,7 @@ function asGateName(raw: string): TeamGateName | undefined {
 }
 
 export function teamsDagRoutes(runtime: RawAgentRuntime): RouteSpec[] {
-  const owners = new ResourceOwnerStore(runtime.store.db);
+  const owners = runtime.store.resourceOwners();
   return [
     {
       method: 'GET',

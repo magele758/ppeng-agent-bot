@@ -1,6 +1,5 @@
 import {
   filterOwnedResources,
-  ResourceOwnerStore,
   NotFoundError,
   OrchestratorStore,
   type RawAgentRuntime,
@@ -16,7 +15,7 @@ import { OWNER_KIND } from '../access/owners.js';
 
 export function orchestrationRoutes(runtime: RawAgentRuntime): RouteSpec[] {
   const store = runtime.store.orchestrator();
-  const owners = new ResourceOwnerStore(runtime.store.db);
+  const owners = runtime.store.resourceOwners();
 
   return [
     {

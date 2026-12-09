@@ -1,5 +1,4 @@
 import type { RawAgentRuntime } from '@ppeng/agent-core';
-import type { MessageSearchDb } from '../message-search.js';
 import { parseMessageSearchLimit, searchSessionMessageBodies } from '../message-search.js';
 import { json } from '../http-utils.js';
 import type { RouteSpec } from '../routing.js';
@@ -14,7 +13,7 @@ export function messageSearchRoutes(runtime: RawAgentRuntime): RouteSpec[] {
       handler: (ctx) => {
         json(ctx.response, 200, {
           hits: searchSessionMessageBodies(
-            runtime.store.db as unknown as MessageSearchDb,
+            runtime.store,
             listedSessions(runtime, ctx.auth),
             ctx.url.searchParams.get('q') ?? '',
             parseMessageSearchLimit(ctx.url.searchParams.get('limit'))

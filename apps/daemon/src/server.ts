@@ -12,7 +12,6 @@ import { startDeliveryFlushTicker } from './delivery-port.js';
 import { createGatewayContext, startGatewayLearnTicker } from '@ppeng/agent-capability-gateway';
 import {
   RawAgentRuntime,
-  AuthStore,
   PayloadTooLargeError,
   errorMessage,
   httpStatusFromError,
@@ -249,7 +248,7 @@ async function readBody(request: IncomingMessage): Promise<unknown> {
   }
 }
 
-const authStore = new AuthStore(runtime.store.db);
+const authStore = runtime.store.auth();
 
 // E3: rate-limit endpoints that drive the model adapter (real $$ on remote
 // providers). Heuristic adapter is also rate-limited but it's basically free.
@@ -559,7 +558,7 @@ process.on('message', (message: unknown) => {
     desktopUpdateGate.locked = false; runtime.resumeAfterDesktopUpdateCancelled(); return;
   }
   if ((message as {type?:string}).type !== 'desktop-update-prepare') return;
-  const activeRows = runtime.store.db.prepare("SELECT count(*) AS n FROM sessions WHERE status IN ('running','queued')").get() as {n:number};
-  const ok = desktopUpdateGate.prepare(runtime.activeExecutionCount + activeRows.n, () => runtime.suspendForDesktopUpdate());
+  const activeSessions = runtime.store.countActiveSessions();
+  const ok = desktopUpdateGate.prepare(runtime.activeExecutionCount + activeSessions, () => runtime.suspendForDesktopUpdate());
   process.send?.({ type: 'desktop-update-prepared', ok });
 });
