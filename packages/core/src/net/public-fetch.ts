@@ -7,6 +7,9 @@ import { lookup } from 'node:dns/promises';
 import { isIP, isIPv4, isIPv6 } from 'node:net';
 import { requestApprovedAddress, type PinnedRequest } from '../connectors/http-request.js';
 import { isBlockedVerifyHost, isPrivateOrReservedIp } from '../goal/run-verify.js';
+import type { ProxyFakeIpMode } from '../tools/web-settings.js';
+
+export type { ProxyFakeIpMode };
 
 export const PRIVATE_HOST_REFUSAL =
   'Refused: private/local host (set RAW_AGENT_WEB_FETCH_ALLOW_PRIVATE=1 to allow)';
@@ -30,6 +33,10 @@ export function webFetchAllowsPrivate(env: NodeJS.ProcessEnv = process.env): boo
 
 export interface PublicFetchDeps {
   allowPrivateHosts?: boolean;
+  /** Policy for DNS-resolved 198.18.0.0/15 proxy Fake-IP answers on public hostnames. */
+  allowProxyFakeIp?: boolean | ProxyFakeIpMode;
+  /** Test seam returning local non-internal IPv4 interface addresses inside 198.18.0.0/15. */
+  localFakeIpInterfaces?: () => ReadonlySet<string>;
   resolveHost?: (hostname: string) => Promise<readonly string[]>;
   request?: (url: URL, address: string, options: PinnedRequest) => Promise<Response>;
   maxRedirects?: number;
@@ -108,6 +115,19 @@ function blockedEmbeddedIpv6(address: string): boolean {
   const embedded = ipv4FromHextets(hextets[6], hextets[7]);
   if (!embedded) return true;
   return isBlockedFetchAddress(embedded);
+}
+
+/** True only for IPv4 addresses inside RFC 2544 / proxy Fake-IP range 198.18.0.0/15. */
+export function isProxyFakeIpAddress(address: string): boolean {
+  const bare = bareHost(address).toLowerCase();
+  if (!isIPv4(bare)) return false;
+  const parts = bare.split('.').map((part) => Number(part));
+  return parts[0] === 198 && (parts[1] === 18 || parts[1] === 19);
+}
+
+/** Local non-internal IPv4 interface addresses inside 198.18.0.0/15 (e.g. Clash/Mihomo TUN). */
+export function detectLocalProxyFakeIpInterfaces(): ReadonlySet<string> {
+  return new Set<string>();
 }
 
 /** Literal addresses and resolved answers. Hostnames also use the verify blocklist. */

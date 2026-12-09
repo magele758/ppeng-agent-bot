@@ -8,14 +8,19 @@ import { ValidationError } from '../errors.js';
 
 export const WEB_SETTINGS_KEY = 'web_settings';
 
+export type ProxyFakeIpMode = 'auto' | 'allow' | 'deny';
+
 export interface WebSettings {
   /** GET template; must contain `{query}` when non-empty. */
   searchUrl: string;
+  /** How web_fetch/web_search handles 198.18.0.0/15 proxy Fake-IP DNS answers for public hostnames. */
+  proxyFakeIpMode: ProxyFakeIpMode;
   updatedAt: string;
 }
 
 export interface WebSettingsPatch {
   searchUrl?: string;
+  proxyFakeIpMode?: ProxyFakeIpMode;
 }
 
 export interface WebSettingsReadStore {
@@ -28,14 +33,18 @@ export interface WebSettingsStore extends WebSettingsReadStore {
 }
 
 export function defaultWebSettings(): WebSettings {
-  return { searchUrl: '', updatedAt: nowIso() };
+  return { searchUrl: '', proxyFakeIpMode: 'auto', updatedAt: nowIso() };
 }
 
 export function normalizeWebSettings(raw: Partial<WebSettings> | null | undefined): WebSettings {
   const base = defaultWebSettings();
   if (!raw || typeof raw !== 'object') return base;
+  const mode = raw.proxyFakeIpMode;
+  const proxyFakeIpMode: ProxyFakeIpMode =
+    mode === 'allow' || mode === 'deny' || mode === 'auto' ? mode : 'auto';
   return {
     searchUrl: typeof raw.searchUrl === 'string' ? raw.searchUrl.trim() : '',
+    proxyFakeIpMode,
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : base.updatedAt
   };
 }
@@ -106,6 +115,19 @@ export function resolveWebSearchTemplate(
   }
   const fallback = env.RAW_AGENT_WEB_SEARCH_URL?.trim();
   return fallback || undefined;
+}
+
+export function resolveProxyFakeIpMode(
+  store: WebSettingsReadStore | undefined,
+  env: NodeJS.ProcessEnv = process.env
+): ProxyFakeIpMode {
+  const rawEnv = env.RAW_AGENT_WEB_FETCH_ALLOW_FAKE_IP?.trim().toLowerCase();
+  if (rawEnv === '1' || rawEnv === 'true' || rawEnv === 'yes' || rawEnv === 'allow') return 'allow';
+  if (rawEnv === '0' || rawEnv === 'false' || rawEnv === 'no' || rawEnv === 'deny') return 'deny';
+  if (isReadStore(store) && hasPersistedWebSettings(store)) {
+    return readWebSettings(store).proxyFakeIpMode;
+  }
+  return 'auto';
 }
 
 export const WEB_SEARCH_NOT_CONFIGURED =
