@@ -5,7 +5,7 @@
   margin-block: 1rem;
   min-width: 0;
 }
-[data-testid^="bot-"]:not([data-testid="bot-team-work"]) form {
+[data-testid^="bot-"]:not([data-testid="bot-team-work"]):not([data-testid^="bot-goal"]) form {
   display: grid;
   gap: 0.65rem;
 }

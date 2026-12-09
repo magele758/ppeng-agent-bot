@@ -1,7 +1,7 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 501,
+    "implemented": 502,
     "approved": 3,
     "draft": 13,
     "retired": 6
@@ -601,6 +601,13 @@
       "requirement": "怎么我这个mac上的Agent home里的，gtm-bot，行为怪怪的，问题都回答完了，好像还有任务在跑？而且内容好像还有重复，你好好分析下是否有异常，用herdr-flow\n1、走完，再来修，用herdr-flow",
       "verificationStage": "software",
       "file": "acceptance/bot-goal-review-continuation-guard.yaml"
+    },
+    {
+      "id": "bot-goals-panel-layout",
+      "title": "目标与进展面板布局与表单控件对齐",
+      "requirement": "在「目标与进展」面板里展示多个运行中/排队中的目标时，短编号与状态不要折成两行，\n优先级与替换表单不被外部通用 bot-* form 样式劫持成竖向拉伸网格，按钮、输入框和下拉框按统一高度与节奏排布。",
+      "verificationStage": "software",
+      "file": "acceptance/bot-goals-panel-layout.yaml"
     },
     {
       "id": "bot-goals-panel-rules",
