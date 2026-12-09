@@ -1,4 +1,19 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type APIRequestContext, type Page } from '@playwright/test';
+
+type ToolCatalogRow = { name: string; availability?: string };
+
+async function fetchToolCatalog(request: APIRequestContext): Promise<ToolCatalogRow[]> {
+  const res = await request.get('/api/tools');
+  return ((await res.json()) as { tools: ToolCatalogRow[] }).tools;
+}
+
+function pickTwoToolNames(tools: ToolCatalogRow[]): [string, string] {
+  const available = tools.filter(
+    (tool) => tool.availability !== 'disabled' && tool.availability !== 'unconfigured'
+  );
+  const pool = available.length >= 2 ? available : tools;
+  return [pool[0]!.name, pool[1]!.name];
+}
 
 /** Bot 设置在「Bots 与 Agents → Bots」详情面板里；常用权限在基本设置，工具在能力与权限。 */
 async function openBotSettings(page: Page, name: string) {
@@ -71,15 +86,15 @@ test.describe('Bot permission settings', () => {
     const created = await request.post('/api/bots', { data: { name } });
     expect(created.status()).toBe(201);
     const { bot } = (await created.json()) as { bot: { id: string } };
-    const tools = ((await (await request.get('/api/tools')).json()) as { tools: { name: string }[] }).tools;
+    const tools = await fetchToolCatalog(request);
     const required = ['TodoWrite', 'load_skill', 'message_agent'];
     const narrow = tools.map((tool) => tool.name).find((n) => !required.includes(n))!;
 
     await openBotSettings(page, name);
     await openAllowlists(page);
     await expect(page.getByRole('alert').filter({ hasText: 'TodoWrite' })).toHaveCount(0);
-    const list = page.getByLabel('允许使用的工具');
-    await list.selectOption([narrow]);
+    const picker = page.getByRole('group', { name: '允许使用的工具' });
+    await picker.locator(`[data-tool-name="${narrow}"] input[type="checkbox"]`).check();
     await page.getByRole('button', { name: '保存工具范围' }).click();
     for (const tool of required) {
       await expect(page.getByRole('alert').filter({ hasText: tool })).toBeVisible();
@@ -101,6 +116,46 @@ test.describe('Bot permission settings', () => {
     await openBotSettings(page, name);
     await openAllowlists(page);
     await expect(page.getByRole('alert').filter({ hasText: 'TodoWrite' })).toHaveCount(0);
+  });
+
+  test('checkbox tool picker keeps prior selections across clicks and marks unconfigured web_search', async ({
+    page,
+    request
+  }) => {
+    const name = `E2E Picker ${Date.now()}`;
+    const created = await request.post('/api/bots', { data: { name } });
+    expect(created.status()).toBe(201);
+    const { bot } = (await created.json()) as { bot: { id: string; canonicalSessionId: string } };
+    const tools = await fetchToolCatalog(request);
+    const [first, second] = pickTwoToolNames(tools);
+
+    await openBotSettings(page, name);
+    await openAllowlists(page);
+    const picker = page.getByRole('group', { name: '允许使用的工具' });
+    const firstBox = picker.locator(`[data-tool-name="${first}"] input[type="checkbox"]`);
+    const secondBox = picker.locator(`[data-tool-name="${second}"] input[type="checkbox"]`);
+
+    await firstBox.check();
+    await expect(firstBox).toBeChecked();
+    await secondBox.check();
+    await expect(firstBox).toBeChecked();
+    await expect(secondBox).toBeChecked();
+
+    await page.getByRole('button', { name: '保存工具范围' }).click();
+    await expect
+      .poll(async () => {
+        const res = await request.get(`/api/sessions/${bot.canonicalSessionId}`);
+        const saved =
+          ((await res.json()) as { session: { metadata: { allowedTools?: string[] } } }).session
+            .metadata.allowedTools ?? [];
+        return [...saved].sort();
+      })
+      .toEqual([first, second].sort());
+
+    const webSearch = tools.find((tool) => tool.name === 'web_search');
+    if (webSearch?.availability === 'unconfigured') {
+      await expect(picker.locator('[data-tool-name="web_search"]')).toContainText('全局未配置');
+    }
   });
 
   test('a deleted dynamic tool left in the allowlist is flagged, and one click removes only the stale name', async ({
