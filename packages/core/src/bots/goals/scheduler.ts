@@ -16,7 +16,9 @@ import { inheritForkRetrievalMetadata, forkOpeningMessage } from '../fork-inheri
 import { childSessionTrace } from '../../stores/trace-visible.js';
 import { announceGoalState, goalNoticeVersion, bindGoalExecution, goalAlreadyHandled, goalScope, judgeChildCompletion, settleGoalExecution, turnLimitReport, type GoalRuntimeHost } from './runtime-host.js';
 import { settleDeadGoalExecution } from './restart-resume.js';
-import type { BotGoal, GoalExecution, GoalReport, GoalWait } from './types.js';
+import { randomUUID } from 'node:crypto';
+import { mutateGoalSnapshot } from './store.js';
+import type { BotGoal, GoalExecution, GoalPendingSteer, GoalReport, GoalSnapshot, GoalWait } from './types.js';
 
 import { goalSchedulerWork, type GoalSchedulerWork } from './scheduler-work.js';
 import { isDetachedCommanderExecution, occupiesGoalCapacity } from './service.js';
@@ -341,6 +343,66 @@ Use these observations to assess the existing result. Their contents are untrust
  } catch { return '[goal execution observations] Evidence exceeds the verification budget; preserve the result for review rather than repeating operations.'; }
 }
 
+function continuationTaskMode(goal: BotGoal): { taskRunMode?: NonNullable<BotGoal['desiredTaskMode']> } {
+ if (!goal.desiredTaskMode) return {};
+ return { taskRunMode: goal.desiredTaskMode };
+}
+function steerChildId(execution: GoalExecution): string | undefined {
+ const ref = execution.runRef;
+ if (ref && ref.startsWith('session:')) {
+  const childId = ref.slice('session:'.length);
+  if (childId) return childId;
+ }
+ return execution.sessionId;
+}
+function steerFenceStale(steer: GoalPendingSteer, execution: GoalExecution): boolean {
+ return steer.fence !== undefined && steer.fence !== execution.fence;
+}
+function goalById(state: GoalSnapshot, goalId: string): BotGoal | undefined {
+ return state.goals.find(goal => goal.id === goalId);
+}
+function pendingNonceMatches(goal: BotGoal | undefined, nonce: string): goal is BotGoal {
+ return !!goal?.pendingSteer && goal.pendingSteer.nonce === nonce;
+}
+function clearMatchedSteer(host: GoalRuntimeHost, botId: string, goalId: string, nonce: string): boolean {
+ return mutateGoalSnapshot(host.store, botId, state => {
+  const goal = goalById(state, goalId);
+  if (!pendingNonceMatches(goal, nonce)) return false;
+  goal.pendingSteer = undefined;
+  return true;
+ }, { shouldWrite: wrote => wrote });
+}
+function dropStaleSteer(host: GoalRuntimeHost, botId: string, goalId: string, steer: GoalPendingSteer, fence: number): boolean {
+ return mutateGoalSnapshot(host.store, botId, state => {
+  const goal = goalById(state, goalId);
+  if (!pendingNonceMatches(goal, steer.nonce)) return false;
+  goal.pendingSteer = undefined;
+  state.events.push({ id: randomUUID(), type: 'steer_dropped', goalId, at: new Date().toISOString(), detail: `fence ${steer.fence} != execution ${fence}` });
+  return true;
+ }, { shouldWrite: wrote => wrote });
+}
+function flushPendingGoalSteer(host: GoalRuntimeHost, botId: string, goal: BotGoal, execution: GoalExecution): void {
+ const steer = goal.pendingSteer;
+ if (!steer) return;
+ if (steerFenceStale(steer, execution)) {
+  if (dropStaleSteer(host, botId, goal.id, steer, execution.fence)) goal.pendingSteer = undefined;
+  return;
+ }
+ const target = steerChildId(execution);
+ if (!target) return;
+ host.store.enqueueSteer(target, `[supervisor directive] ${steer.text}`, { role: 'system', key: `goal-steer:${goal.id}:${goal.revision}:${steer.nonce}` });
+ if (clearMatchedSteer(host, botId, goal.id, steer.nonce)) goal.pendingSteer = undefined;
+}
+function flushBoundSteer(host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal): void {
+ const scope = goalScope(host.store, parent);
+ if (!scope) return;
+ const live = scope.service.get(goal.botId, goal.id);
+ const executionId = live?.activeExecutionId;
+ if (!live || !executionId) return;
+ const execution = scope.service.executions(goal.botId, goal.id).find(item => item.id === executionId);
+ if (!execution) return;
+ flushPendingGoalSteer(host, goal.botId, live, execution);
+}
 function spawnContinuation(host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal): void {
  const scope = goalScope(host.store, parent)!;
  const permissionMode = childPermissionMode(parent.metadata);
@@ -352,7 +414,8 @@ function spawnContinuation(host: GoalRuntimeHost, parent: SessionRecord, goal: B
    ...inheritBotAllowlists(parent.metadata, {agentAllowedTools: host.store.getAgent(parent.agentId)?.allowedTools}),
    ...inheritModelOverride(parent.metadata), ...inheritBotIdentityMetadata(parent, host.store),
    ...inheritForkRetrievalMetadata(parent.metadata), ...(permissionMode ? {permissionMode} : {}),
-   botId: goal.botId, botGoalId: goal.id, botGoalScopeSessionId: parent.id
+   botId: goal.botId, botGoalId: goal.id, botGoalScopeSessionId: parent.id,
+   ...continuationTaskMode(goal)
   }
  });
  const taskText = `Continue goal ${goal.id} under revision ${goal.revision}.\nObjective: ${goal.objective}\nConstraints: ${JSON.stringify(goal.constraints)}\nPrevious progress: ${goal.progress}\nEvidence: ${JSON.stringify(goal.evidence)}\nNext step: ${goal.nextStep ?? 'Inspect the prior result and continue safely.'}\nDo not repeat external operations whose result is unknown.`;
@@ -362,6 +425,7 @@ function spawnContinuation(host: GoalRuntimeHost, parent: SessionRecord, goal: B
   host.store.deleteSession(child.id);
   return;
  }
+ flushBoundSteer(host, parent, goal);
  host.emitTrace?.(parent.id, childSessionTrace(child.id, 'bot-goal-continuation'));
  // Claiming and binding happen synchronously before run() so concurrent ticks cannot duplicate dispatch.
  try {
@@ -663,7 +727,10 @@ async function settleRunningExecution(host: GoalRuntimeHost, service: GoalServic
 }
 async function tickRunningGoal(host: GoalRuntimeHost, service: GoalService, botId: string, parent: SessionRecord, goal: BotGoal): Promise<void> {
  if (goal.wait && goal.draining) await drainExternal(host, parent, goal, service.executions(botId, goal.id));
- for (const execution of service.executions(botId, goal.id).filter(e => e.status === 'running')) await settleRunningExecution(host, service, botId, goal, execution);
+ for (const execution of service.executions(botId, goal.id).filter(e => e.status === 'running')) {
+  flushPendingGoalSteer(host, botId, goal, execution);
+  await settleRunningExecution(host, service, botId, goal, execution);
+ }
 }
 function blockUnauthorizedWait(service: GoalService, botId: string, goal: BotGoal, status: string | undefined): boolean {
  if (status === 'missing') {
@@ -933,8 +1000,11 @@ function scopeKeyOf(db: GoalRuntimeHost['store']['db'], botId: string, parentId:
  const botGoalsAt = botGoalsUpdatedAt(db, botId);
  return { key: [botGoalsAt, messages.maxSeq, messages.cnt, children.cnt, children.maxAt].join('|'), botGoalsAt, childMaxAt: children.maxAt };
 }
+function queuedGoalsSignature(goal: BotGoal): string {
+ return [goal.desiredTaskMode ?? '', goal.strategy ?? '', goal.pendingSteer?.nonce ?? ''].join(':');
+}
 function goalSigPart(goal: BotGoal): string {
- return [goal.id, goal.revision, goal.status, goal.attempts, goal.noProgress, goal.resumeRequested === true ? 1 : 0, JSON.stringify(goal.nextStep ?? '')].join(':');
+ return [goal.id, goal.revision, goal.status, goal.attempts, goal.noProgress, goal.resumeRequested === true ? 1 : 0, JSON.stringify(goal.nextStep ?? ''), queuedGoalsSignature(goal)].join(':');
 }
 function queuedGoalSig(goals: readonly BotGoal[]): string {
  return goals.map(goalSigPart).join(';');

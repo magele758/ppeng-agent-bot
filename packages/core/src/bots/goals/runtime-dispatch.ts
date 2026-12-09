@@ -6,7 +6,7 @@ import { createGoalDispatchTool } from './dispatch-tool.js';
 import { goalScope, goalWorkKind, goalExecutionTask, type GoalRuntimeHost } from './runtime-host.js';
 import { isDetachedCommanderExecution } from './service.js';
 import { invokeGoalTool } from './tool-gateway.js';
-import type { GoalAdapterResult, GoalExecutionAdapterHost, GoalExecutionRequest } from './adapters.js';
+import { createGoalExecutionAdapters, steerSessionBacked, type GoalAdapterResult, type GoalExecutionAdapterHost, type GoalExecutionRequest } from './adapters.js';
 import type { GoalReport } from './types.js';
 
 export interface RuntimeGoalDispatchHost {
@@ -138,5 +138,20 @@ export function createRuntimeGoalDispatchTool(host: RuntimeGoalDispatchHost): To
       host.store.updateSession(fresh.session.id,{metadata:{...fresh.session.metadata,botGoalDispatch:{executionId:request.executionId,request,result},botGoalAuthorizedWaits:authorized,...(checkpoint?{botGoalCheckpoint:checkpoint}:{})}});
       if (reference && execution && ((execution.status === 'running' && execution.leaseUntil > Date.now()) || (isDetachedCommanderExecution(execution) && goal.activeExecutionId === execution.id))) scope.service.updateExecution(scope.botId,request.executionId,{runRef:`${source}:${reference}`,safeToRetry:false});
     }
+  });
+}
+
+type SteerStore = Pick<SqliteStateStore, 'enqueueSteer'>;
+export function sessionGoalSteerExecution(store: SteerStore): NonNullable<GoalExecutionAdapterHost['steerExecution']> {
+  return (reference, strategy, task) => Promise.resolve(steerSessionBacked(
+    (sessionId, text, opts) => store.enqueueSteer(sessionId, text, opts),
+    reference, strategy, task
+  ));
+}
+export function createSteeredGoalAdapters(host: GoalExecutionAdapterHost & { store: SteerStore }) {
+  return createGoalExecutionAdapters({
+    ...host,
+    enqueueSteer: (sessionId, text, opts) => host.store.enqueueSteer(sessionId, text, opts),
+    steerExecution: sessionGoalSteerExecution(host.store)
   });
 }
