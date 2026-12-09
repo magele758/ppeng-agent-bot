@@ -62,6 +62,12 @@ jobs:
         run: node scripts/ci/gate-provenance.mjs "$RUNNER_TEMP/gate-provenance.json"
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+      - name: Cache Next.js
+        uses: actions/cache@v4
+        with:
+          path: apps/web-console/.next/cache
+          key: nextjs-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('apps/web-console/**') }}
+          restore-keys: nextjs-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-
       - name: TypeScript build
         run: pnpm run build
       - name: Allow precheck network namespaces
@@ -99,7 +105,11 @@ jobs:
           if-no-files-found: error
           retention-days: 30
   unit:
-    name: Functional unit tests + coverage
+    name: Functional unit tests + coverage (${{ matrix.shard }}/4)
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -129,26 +139,26 @@ jobs:
       - name: Run unit coverage lane
         run: |-
           mkdir -p "$RUNNER_TEMP/validation"
-          node scripts/ci/validation-lane.mjs unit --out "$RUNNER_TEMP/validation/unit"
+          node scripts/ci/validation-lane.mjs unit --out "$RUNNER_TEMP/validation/unit-shard-${{ matrix.shard }}" --shard "${{ matrix.shard }}/4"
       - name: Preserve validation-unit
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: validation-unit
-          path: ${{ runner.temp }}/validation/unit
+          name: validation-unit-shard-${{ matrix.shard }}-of-4
+          path: ${{ runner.temp }}/validation/unit-shard-${{ matrix.shard }}
           if-no-files-found: ignore
           retention-days: 30
       - name: Preserve acceptance-results-unit
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: acceptance-results-unit
-          path: ${{ runner.temp }}/validation/unit/results
+          name: acceptance-results-unit-${{ matrix.shard }}
+          path: ${{ runner.temp }}/validation/unit-shard-${{ matrix.shard }}/results
           if-no-files-found: ignore
           retention-days: 7
       - name: Require lane artifacts
         if: success()
-        run: node scripts/ci/require-nonempty-artifacts.mjs "$RUNNER_TEMP/validation/unit" "$RUNNER_TEMP/validation/unit/results"
+        run: node scripts/ci/require-nonempty-artifacts.mjs "$RUNNER_TEMP/validation/unit-shard-${{ matrix.shard }}" "$RUNNER_TEMP/validation/unit-shard-${{ matrix.shard }}/results"
   formal:
     name: Formal + real process verification
     uses: ./.github/workflows/formal-only.yml
@@ -226,7 +236,7 @@ jobs:
       - name: Download unit coverage
         uses: actions/download-artifact@v4
         with:
-          name: validation-unit
+          pattern: validation-unit-shard-*
           path: ${{ runner.temp }}/validation/unit
       - name: Download formal coverage
         uses: actions/download-artifact@v4
@@ -267,7 +277,6 @@ jobs:
       - unit
       - formal
       - sdk
-      - crap
       - browser
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -339,7 +348,6 @@ jobs:
     timeout-minutes: 10
     needs:
       - tests
-      - crap
       - browser
       - secrets-gate
     if: ${{ github.event.repository.fork == false && needs.secrets-gate.outputs.has-key == 'true' }}
@@ -351,7 +359,7 @@ jobs:
           node-version: "22"
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm run build
+      - run: node scripts/build-workspace.mjs
       - name: Remote smoke (OpenAI-compatible)
         if: ${{ vars.RAW_AGENT_CI_PROVIDER != 'anthropic-compatible' }}
         run: pnpm run test:remote
@@ -375,7 +383,6 @@ jobs:
   harness:
     needs:
       - tests
-      - crap
       - browser
       - secrets-gate
     if: ${{ github.event.repository.fork == false && needs.secrets-gate.outputs.has-harness-key == 'true' }}
@@ -387,7 +394,6 @@ jobs:
   compact-ab:
     needs:
       - tests
-      - crap
       - browser
       - secrets-gate
     if: ${{ github.event.repository.fork == false && needs.secrets-gate.outputs.has-key == 'true' }}
@@ -439,6 +445,12 @@ jobs:
           cache: pnpm
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+      - name: Cache Next.js
+        uses: actions/cache@v4
+        with:
+          path: apps/web-console/.next/cache
+          key: nextjs-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('apps/web-console/**') }}
+          restore-keys: nextjs-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-
       - name: TypeScript build
         run: pnpm run build
       - name: Check Lab performance
