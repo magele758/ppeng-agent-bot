@@ -13,6 +13,9 @@ import { ROOT, discoverTests } from './test-partition.mjs';
 import { defaultTestConcurrency, orderLongestFirst, parseShardSpec, shardFilesLpt } from './lpt-shard.mjs';
 
 const PREFIXES = ['packages/core/test/', 'apps/web-console/lib/', 'apps/web-console/components/'];
+// Shard 1 also runs agent-loop Vitest (~38s wall across 4 workers), so seed its LPT bucket
+// to shift node tests to shard 2 and balance total wall time across both shards.
+const VITEST_HEADSTART_MS = 140_000;
 
 export function coreUnitFiles(plan = discoverTests()) {
   return orderLongestFirst(plan.unit.filter((file) => PREFIXES.some((prefix) => file.startsWith(prefix))));
@@ -21,7 +24,12 @@ export function coreUnitFiles(plan = discoverTests()) {
 /** One closed LPT slice. No shard returns the full longest-first list unchanged. */
 export function selectCoreUnitFiles(files, shard) {
   const list = files ?? coreUnitFiles();
-  return shard ? shardFilesLpt(list, shard) : list;
+  if (!shard) return list;
+  const initialTotals =
+    shard.count >= 2 && list.length > shard.count
+      ? [VITEST_HEADSTART_MS, ...Array(shard.count - 1).fill(0)]
+      : undefined;
+  return shardFilesLpt(list, shard, undefined, initialTotals);
 }
 
 /** Agent-loop Vitest is not file-sharded. Shard k>1 must not run it again. */

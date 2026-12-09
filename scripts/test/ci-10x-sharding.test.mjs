@@ -9,7 +9,8 @@ import {
   defaultTestConcurrency,
   orderLongestFirst,
   parseShardSpec,
-  shardFilesLpt
+  shardFilesLpt,
+  shardLaneFiles
 } from '../ci/lpt-shard.mjs';
 import { runNode, coreUnitFiles } from '../ci/core-unit.mjs';
 import { discoverTests } from '../ci/test-partition.mjs';
@@ -256,7 +257,7 @@ function concurrencyCriteria(file) {
 
 test('formal 2-way LPT covers every formal file once and separates concurrency from restart [AC:ci-gate-formal-sharding#AC-1]', () => {
   const { formal } = discoverTests();
-  const parts = [1, 2].map((index) => shardFilesLpt(formal, { index, count: 2 }));
+  const parts = [1, 2].map((index) => shardLaneFiles('formal', formal, { index, count: 2 }));
   assertClosedShards(parts, formal);
   const totals = parts.map(shardWeight);
   assert.ok(Math.min(...totals) > 0 && Math.max(...totals) / Math.min(...totals) <= 1.25, `unbalanced ${totals}`);
@@ -264,6 +265,7 @@ test('formal 2-way LPT covers every formal file once and separates concurrency f
   const restartShard = parts.findIndex((part) => part.includes(FORMAL_RESTART));
   assert.ok(concurrencyShard >= 0 && restartShard >= 0);
   assert.notEqual(concurrencyShard, restartShard);
+  assert.ok(parts.every((part) => part.some((file) => file.startsWith('packages/core/test/'))), 'each formal shard needs in-process package coverage');
 });
 
 test('formal 4-way LPT keeps every concurrency criterion and splits the heavy files [AC:ci-gate-tier2-10x#AC-1]', () => {
@@ -274,12 +276,19 @@ test('formal 4-way LPT keeps every concurrency criterion and splits the heavy fi
   const expected = Array.from({ length: 15 }, (_, index) => `AC-${index + 1}`);
   assert.deepEqual([...ids].sort((left, right) => Number(left.slice(3)) - Number(right.slice(3))), expected);
   assert.equal(new Set(ids).size, ids.length, 'duplicate concurrency criteria');
-  const parts = [1, 2, 3, 4].map((index) => shardFilesLpt(formal, { index, count: 4 }));
+  const parts = [1, 2, 3, 4].map((index) => shardLaneFiles('formal', formal, { index, count: 4 }));
   assertClosedShards(parts, formal);
   const homes = new Set([FORMAL_CONCURRENCY, FORMAL_RESTART, FORMAL_MUTATIONS].map((file) => parts.findIndex((part) => part.includes(file))));
   assert.equal(homes.size, 3);
   assert.equal(homes.has(-1), false);
   assert.ok(Math.max(...parts.map(shardWeight)) <= 105000);
+  // Every formal shard executes at least one in-process core test so pruned V8 coverage is non-empty.
+  assert.ok(parts.every((part) => part.some((file) => file.startsWith('packages/core/test/'))), `missing core coverage test: ${JSON.stringify(parts)}`);
+  // Order invariance: reversing input yields identical shard assignments.
+  assert.deepEqual(
+    parts,
+    [1, 2, 3, 4].map((index) => shardLaneFiles('formal', [...formal].reverse(), { index, count: 4 }))
+  );
 });
 
 test('unit 5-way LPT covers every unit file once and stays balanced [AC:ci-gate-tier2-10x#AC-3]', () => {

@@ -65,19 +65,64 @@ export function parseShardSpec(raw) {
   return { index, count };
 }
 
-export function shardFilesLpt(files, shard, weights = KNOWN_SLOW_MS) {
+function validateShard(files, shard) {
   const { index, count } = shard ?? {};
   if (!Number.isSafeInteger(index) || !Number.isSafeInteger(count) || index < 1 || count < 1 || index > count) {
     throw new Error(`Invalid shard ${JSON.stringify(shard)}: require 1 <= index <= count`);
   }
   if (new Set(files).size !== files.length) throw new Error('Duplicate files in shard input');
-  const totals = new Array(count).fill(0);
-  const buckets = Array.from({ length: count }, () => []);
+  return { index, count };
+}
+
+function seedTotals(count, initialTotals) {
+  if (!initialTotals) return new Array(count).fill(0);
+  if (!Array.isArray(initialTotals) || initialTotals.length !== count) {
+    throw new Error(`Invalid initialTotals: expected array of length ${count}`);
+  }
+  return initialTotals.map((value) => (Number.isFinite(value) && value >= 0 ? value : 0));
+}
+
+function assignLpt(files, buckets, totals, weights) {
   for (const file of orderLongestFirst(files, weights)) {
     let best = 0;
-    for (let i = 1; i < count; i++) if (totals[i] < totals[best]) best = i;
+    for (let i = 1; i < totals.length; i++) if (totals[i] < totals[best]) best = i;
     buckets[best].push(file);
     totals[best] += weightOf(file, weights);
+  }
+}
+
+export function shardFilesLpt(files, shard, weights = KNOWN_SLOW_MS, initialTotals) {
+  const { index, count } = validateShard(files, shard);
+  const totals = seedTotals(count, initialTotals);
+  const buckets = Array.from({ length: count }, () => []);
+  assignLpt(files, buckets, totals, weights);
+  return orderLongestFirst(buckets[index - 1], weights);
+}
+
+const isInProcessPackageTest = (file) => file.startsWith('packages/') || file.startsWith('apps/');
+
+/**
+ * Lane-aware LPT sharding. For sharded formal lanes, spreads in-process package/app tests
+ * one per shard per round so every shard records real repo V8 coverage in addition to
+ * child-process verifier evidence.
+ */
+export function shardLaneFiles(lane, files, shard, weights = KNOWN_SLOW_MS) {
+  const { index, count } = validateShard(files, shard);
+  if (lane !== 'formal' || count === 1) return shardFilesLpt(files, shard, weights);
+  const inProcess = files.filter(isInProcessPackageTest);
+  const rest = files.filter((file) => !isInProcessPackageTest(file));
+  const totals = new Array(count).fill(0);
+  const buckets = Array.from({ length: count }, () => []);
+  assignLpt(rest, buckets, totals, weights);
+  const sortedInProcess = orderLongestFirst(inProcess, weights);
+  for (let offset = 0; offset < sortedInProcess.length; offset += count) {
+    const order = Array.from({ length: count }, (_, i) => i).sort((a, b) => totals[a] - totals[b] || a - b);
+    const batch = sortedInProcess.slice(offset, offset + count);
+    for (let j = 0; j < batch.length; j++) {
+      const target = order[j];
+      buckets[target].push(batch[j]);
+      totals[target] += weightOf(batch[j], weights);
+    }
   }
   return orderLongestFirst(buckets[index - 1], weights);
 }

@@ -9,7 +9,7 @@ import {performance} from 'node:perf_hooks';
 import {sanitizeScriptEnv} from '../spawn-utils.mjs';
 import {ROOT,discoverTests} from './test-partition.mjs';
 import {currentIdentity,writeBundle} from './validation-artifacts.mjs';
-import {parseShardSpec,shardFilesLpt} from './lpt-shard.mjs';
+import {parseShardSpec,shardLaneFiles} from './lpt-shard.mjs';
 import {pruneV8CoverageDir} from './prune-v8-coverage.mjs';
 
 export const USAGE='Usage: validation-lane.mjs unit|formal|sdk --out <fresh-directory> [--shard k/N (unit or formal)] [--concurrency N]';
@@ -95,7 +95,7 @@ function failLane(ctx,error){
 export function executeValidationLane(argv=process.argv.slice(2)){
   const {lane,out,shard,concurrency}=parseValidationLaneArgs(argv);
   const directory=resolve(out),start=performance.now(),identity=currentIdentity(),plan=discoverTests();
-  const inventory=shard?shardFilesLpt(plan[lane],shard):plan[lane];
+  const inventory=shard?shardLaneFiles(lane,plan[lane],shard):plan[lane];
   const suffix=laneSuffix(lane,shard);
   mkdirSync(directory,{recursive:false});mkdirSync(join(directory,'results'));
   const env=sanitizeScriptEnv();

@@ -2560,11 +2560,26 @@ Formal 闭集两路分片与 hardline 四路变异韧性
 - `scripts/test/ci-review-drift-signal.test.mjs`
 - `scripts/test/mutation-schemata.test.mjs`
 
+### ci-gate-tier2-10x
+
+GitHub Actions 门禁一二档全量冲刺 10 倍提速（零弱化）
+
+- `scripts/test/bot-http-load-faults.test.mjs`
+- `scripts/test/bot-http-soak-faults.test.mjs`
+- `scripts/test/ci-10x-sharding.test.mjs`
+- `scripts/test/ci-10x-workflow-dag.test.mjs`
+- `scripts/test/ci-review-drift-signal.test.mjs`
+- `scripts/test/ci-speedup-workflow.test.mjs`
+- `scripts/test/core-unit-scope.test.mjs`
+- `scripts/test/mutation-schemata.test.mjs`
+- `scripts/test/release-workflow-policy.test.mjs`
+
 ### ci-http-fixture-timing
 
 共享持续集成 HTTP 夹具计时
 
 - `scripts/test/bot-http-fixed-window.test.mjs`
+- `scripts/test/bot-http-load-faults.test.mjs`
 - `scripts/test/bot-http-load-harness.test.mjs`
 - `scripts/test/ci-http-fixture-timing.test.mjs`
 
@@ -4077,6 +4092,7 @@ Secure Form fill-from-Vault
 
 多进程并发验证：写入占用、迟到结果与审批恢复
 
+- `scripts/test/session-multiprocess-concurrency-mutations-verification.test.mjs`
 - `scripts/test/session-multiprocess-concurrency-verification.test.mjs`
 
 ### session-multiprocess-state-consistency
