@@ -516,8 +516,22 @@
   scroll-margin-top: var(--ui-space-3);
 }
 
-.ag-panel .composer-config-group .bot-policy-tools {
-  min-height: 140px;
+.ag-panel .composer-config-group .bot-policy-tools,
+.ag-panel .composer-config-group .bot-policy-picker,
+.ag-panel .composer-config-group .bot-policy-tools-list {
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.ag-panel .composer-config-group .bot-policy-picker__toolbar input {
+  width: auto;
+  flex: 1 1 12rem;
+}
+
+.ag-panel .composer-config-group .bot-policy-tool-row input,
+.ag-panel .composer-config-group .bot-policy-picker__chip button {
+  width: auto;
 }
 
 /* 团队图可读性：放大节点文字，并给节点加序号，与右侧子任务清单一一对应 */
