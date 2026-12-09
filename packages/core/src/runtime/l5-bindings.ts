@@ -369,11 +369,12 @@ function withBotAppendix(rt: AppendixBindable, session: SessionRecord, base: str
   return [carried, extra].filter(Boolean).join('\n\n');
 }
 
-/** Prepare-cache scope for Bot turn context: saved skill selection plus catalog generation. Empty outside Bot sessions. */
+/** Prepare-cache scope for Bot turn context: saved skill selection, allowlist, and catalog generation. Empty outside Bot sessions. */
 function botAppendixCacheTag(rt: AppendixBindable, session: SessionRecord): string {
   const botId = sessionBotId(session.metadata);
   if (!rt.store || !botId) return '';
-  return `${rt.promptBuilder.skillCatalogGeneration?.() ?? 0}:${JSON.stringify(readBotSkillSelection(rt.store, botId))}`;
+  const allowed = Array.isArray(session.metadata?.allowedSkills) ? session.metadata.allowedSkills : null;
+  return `${rt.promptBuilder.skillCatalogGeneration?.() ?? 0}:${JSON.stringify(readBotSkillSelection(rt.store, botId))}:${JSON.stringify(allowed)}`;
 }
 
 export function bindMemoryAppendixPrompt(rt: AppendixBindable): TurnKernelHost['promptBuilder'] {

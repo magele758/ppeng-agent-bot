@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createAssembledLoop } from '../src/assembly/create-assembled-loop.js';
 import { resolveRunProfile } from '../src/runtime/run-profile.js';
 import { createMemorySurfaceStore } from '../src/session/surface-store.js';
 import type { AgentSpec, ModelAdapter, ModelTurnResult, SessionMessage, ToolContract } from '../src/types.js';
@@ -188,5 +189,27 @@ describe('fast-mode skill appendix and cache tag [AC:bot-skill-explicit-and-save
     await expect(runSessionKernel(host, session.id)).rejects.toThrow(/temporary failure/);
     expect(appendixCalls).toBe(2);
     expect(store.foldMessages(session.id).map((message) => message.role)).toEqual(['user']);
+  });
+
+  it('skips full-preset recallContextSources when fast mode passes skipMemory [AC:bot-skill-explicit-and-save-ux#AC-4]', async () => {
+    let recalled = 0;
+    const { store, session } = createHarness();
+    const loop = await createAssembledLoop({
+      preset: 'full',
+      io: {
+        store,
+        model: stubAdapter(() => textResult('ok')),
+        agent: agent(),
+        resolveRunProfile: () => resolveRunProfile('fast'),
+        recallContextSources: () => {
+          recalled += 1;
+          return [{ kind: 'memory', text: 'SHOULD_NOT_RECALL' }];
+        },
+      },
+    });
+
+    const out = await loop.run(session.id);
+    expect(out.status).toBe('idle');
+    expect(recalled).toBe(0);
   });
 });

@@ -89,6 +89,7 @@ export async function createFullAssembledLoop(
           }
         : {}),
       buildMemoryAppendix: (ctx, opts) => {
+        if (opts?.skipMemory) return inner.buildMemoryAppendix(ctx, opts);
         const query = opts?.query ?? '';
         const sources = io.recallContextSources!({
           session: ctx.session,
@@ -97,6 +98,9 @@ export async function createFullAssembledLoop(
         });
         return compileAppendixFromSources(sources, query) || inner.buildMemoryAppendix(ctx, opts);
       },
+      ...(inner.appendixCacheTag
+        ? { appendixCacheTag: (session: Parameters<NonNullable<typeof inner.appendixCacheTag>>[0]) => inner.appendixCacheTag!(session) }
+        : {}),
     };
   }
 

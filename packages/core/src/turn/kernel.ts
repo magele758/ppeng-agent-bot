@@ -1025,9 +1025,11 @@ packed = await timeKernelPhase(host, sid, startup, 'pack_turn', () => prepareTur
         buildAppendix: async (sess, pack) => {
           const promptCtxInner: PromptContext = { ...context, session: sess };
           const query = pack?.query ?? '';
+          const skipMemory = host.resolveRunProfile?.(sess)?.persistentMemory === 'off';
           const compiled = await host.promptBuilder.buildMemoryAppendix(promptCtxInner, {
             query,
-            stateDir: host.stateDir
+            stateDir: host.stateDir,
+            ...(skipMemory ? { skipMemory: true } : {})
           });
           const reminder = buildSkillProposeReminder({
             settingsStore: host.store,
@@ -1042,6 +1044,7 @@ packed = await timeKernelPhase(host, sid, startup, 'pack_turn', () => prepareTur
           const withReminder = (text: string) =>
             reminder ? [text.trim(), reminder].filter(Boolean).join('\n\n') : text;
           if (compiled.trim()) return withReminder(compiled);
+          if (skipMemory) return withReminder('');
           return withReminder(
             readWorkingLogAppendix(host.stateDir, sid, process.env, workingLogAppendixOptions(host.store, sess))
           );

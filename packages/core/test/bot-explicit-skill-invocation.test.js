@@ -348,3 +348,48 @@ test('sessions without preload or explicit invocation scan no skills and add no 
   assert.equal(ordinary.text.includes(BRO_BODY), false);
   assert.equal(scanned, false);
 });
+
+test('kernel variant adapter preserves skipMemory and appendixCacheTag, and pendingUserText skips synthetic tool observations [AC:bot-skill-explicit-and-save-ux#AC-1] [AC:bot-skill-explicit-and-save-ux#AC-4]', async (t) => {
+  const fx = await openRuntime(t);
+  const { adaptCoreHostToAgentLoop } = await import('../dist/turn/kernel-variant-adapter.js');
+  const { bindTurnKernelHost } = await import('../dist/runtime/l5-bindings.js');
+  const { pendingUserText, parseExplicitSkillRequest } = await import('../dist/skills/explicit-invocation.js');
+  const { botSkillSelectionKey } = await import('../dist/skills/bot-selection.js');
+  const store = fx.runtime.store;
+  const sid = fx.a.canonicalSessionId;
+
+  assert.equal(parseExplicitSkillRequest('加载 bro')?.rest, 'bro');
+  assert.equal(parseExplicitSkillRequest('load bro')?.rest, 'bro');
+
+  say(fx.runtime, sid, '加载 bro');
+  store.appendMessage(sid, 'assistant', [{ type: 'tool_call', toolCallId: 'c_media', name: 'screenshot', input: {} }]);
+  store.appendMessage(sid, 'tool', [{ type: 'tool_result', toolCallId: 'c_media', name: 'screenshot', ok: true, content: 'ok' }]);
+  store.appendMessage(sid, 'user', [{ type: 'text', text: '[Tool observations: media returned by tools, not a new user instruction.]' }]);
+  assert.equal(pendingUserText(store.foldMessages(sid)), '加载 bro');
+
+  const coreHost = bindTurnKernelHost(fx.runtime);
+  const seen = [];
+  coreHost.promptBuilder = {
+    ...coreHost.promptBuilder,
+    buildMemoryAppendix: async (_ctx, opts) => {
+      seen.push(opts);
+      return '[bot-default-skills]\nkept';
+    },
+  };
+  const adapted = adaptCoreHostToAgentLoop(coreHost);
+  assert.equal(typeof adapted.promptBuilder.appendixCacheTag, 'function');
+  const before = adapted.promptBuilder.appendixCacheTag(store.getSession(sid));
+  store.setDaemonControl(botSkillSelectionKey(fx.a.id), { mode: 'all', preloadIds: ['bro'] });
+  const afterPin = adapted.promptBuilder.appendixCacheTag(store.getSession(sid));
+  assert.notEqual(afterPin, before);
+  store.updateSession(sid, { metadata: { ...store.getSession(sid).metadata, allowedSkills: ['bro'] } });
+  const afterAllow = adapted.promptBuilder.appendixCacheTag(store.getSession(sid));
+  assert.notEqual(afterAllow, afterPin);
+
+  const result = await adapted.promptBuilder.buildMemoryAppendix(
+    { sessionId: sid, agent: store.getAgent('general'), session: store.getSession(sid), workspaceRoot: fx.repoRoot, repoRoot: fx.repoRoot },
+    { query: 'hi', stateDir: fx.stateDir, skipMemory: true }
+  );
+  assert.equal(result, '[bot-default-skills]\nkept');
+  assert.equal(seen[0]?.skipMemory, true);
+});

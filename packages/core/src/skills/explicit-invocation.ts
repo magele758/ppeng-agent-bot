@@ -96,11 +96,19 @@ function finalAssistantReply(message: SessionMessage): boolean {
   return message.parts.some((part) => part.type === 'text' && part.text.trim() !== '' && part.text.trim() !== '…');
 }
 
+function syntheticUserObservation(text: string): boolean {
+  return text.startsWith('[Tool observations:');
+}
+
 /** The latest human text until a final assistant reply answers it; a later run without a new message is another turn. */
 export function pendingUserText(messages: readonly SessionMessage[]): string {
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index]!;
-    if (message.role === 'user') return lastUserQueryFromMessages([message]);
+    if (message.role === 'user') {
+      const text = lastUserQueryFromMessages([message]);
+      if (text && !syntheticUserObservation(text)) return text;
+      continue;
+    }
     if (finalAssistantReply(message)) return '';
   }
   return '';
