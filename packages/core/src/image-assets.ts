@@ -177,6 +177,8 @@ export async function fetchImageFromUrl(
     const res = await fetchPinnedPublic(url, {
       signal: ctrl.signal,
       allowPrivateHosts: deps?.allowPrivateHosts ?? webFetchAllowsPrivate(),
+      allowProxyFakeIp: deps?.allowProxyFakeIp,
+      localFakeIpInterfaces: deps?.localFakeIpInterfaces,
       resolveHost: deps?.resolveHost,
       request: deps?.request,
       maxRedirects: deps?.maxRedirects,

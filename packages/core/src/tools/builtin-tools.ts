@@ -65,7 +65,7 @@ import { lspSendRequest, parseLspConfigFromEnv } from './lsp-client.js';
 import { fetchUrlText, webFetchAllowsPrivate, webSearchFromEnv } from './web-fetch.js';
 import { fenceExternalContent, fenceShellOutput } from '../safety/external-content.js';
 import { egressNeedsApproval } from '../safety/egress.js';
-import { resolveWebSearchTemplate, WEB_SEARCH_NOT_CONFIGURED, type WebSettingsReadStore } from './web-settings.js';
+import { resolveProxyFakeIpMode, resolveWebSearchTemplate, WEB_SEARCH_NOT_CONFIGURED, type WebSettingsReadStore } from './web-settings.js';
 import {
   HARNESS_ARTIFACT_DIR,
   HARNESS_ARTIFACT_FILES,
@@ -864,7 +864,8 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
       const r = await fetchUrlText({
         url: args.url,
         maxBytes: Number.isFinite(maxBytes) && maxBytes > 0 ? maxBytes : undefined,
-        allowPrivateHosts: webFetchAllowsPrivate()
+        allowPrivateHosts: webFetchAllowsPrivate(),
+        allowProxyFakeIp: resolveProxyFakeIpMode(services.webSearchSettingsStore, process.env)
       });
       if (!r.ok) return { ok: false, content: r.content };
       return {
@@ -894,7 +895,12 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
       if (!template) {
         return { ok: false, content: WEB_SEARCH_NOT_CONFIGURED };
       }
-      const r = await webSearchFromEnv(process.env, { query: args.query, templateUrl: template });
+      const r = await webSearchFromEnv(process.env, {
+        query: args.query,
+        templateUrl: template,
+        settingsStore: services.webSearchSettingsStore,
+        allowProxyFakeIp: resolveProxyFakeIpMode(services.webSearchSettingsStore, process.env)
+      });
       if (!r.ok) return { ok: false, content: r.content };
       return {
         ok: true,

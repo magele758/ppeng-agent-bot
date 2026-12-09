@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { fetchPinnedPublic, isBlockedFetchAddress } from '../dist/net/public-fetch.js';
+import { detectLocalProxyFakeIpInterfaces, fetchPinnedPublic, isBlockedFetchAddress, isProxyFakeIpAddress } from '../dist/net/public-fetch.js';
 import { fetchImageFromUrl } from '../dist/image-assets.js';
 import { defaultDownload } from '../dist/ingestion/ports.js';
 import {
@@ -530,4 +530,137 @@ test('caller timeout ends a body that stalls after response headers', async () =
     server.closeAllConnections?.();
     await new Promise((resolve) => server.close(() => resolve()));
   }
+});
+
+function fakeIpWeather(mode, local, addresses, request) {
+  return fetchUrlText({
+    url: 'https://wttr.in/Beijing?format=3',
+    allowProxyFakeIp: mode,
+    localFakeIpInterfaces: () => new Set(local),
+    resolveHost: async () => addresses,
+    request: request ?? (async (_url, address) => new Response(`ok ${address}`, {
+      status: 200,
+      headers: { 'content-type': 'text/plain' }
+    }))
+  });
+}
+
+test('detectLocalProxyFakeIpInterfaces only reports 198.18.0.0/15 addresses', () => {
+  const found = detectLocalProxyFakeIpInterfaces();
+  assert.ok(found instanceof Set);
+  for (const address of found) {
+    assert.equal(isProxyFakeIpAddress(address), true, address);
+    assert.equal(isBlockedFetchAddress(address), true, address);
+  }
+  assert.equal(detectLocalProxyFakeIpInterfaces(), found);
+});
+
+test('public hostname fake-ip succeeds in auto only when a local TUN interface exists', async () => {
+  const seen = [];
+  const ok = await fakeIpWeather('auto', ['198.18.0.1'], ['198.18.5.102'], async (_url, address) => {
+    seen.push(address);
+    return new Response('Sunny', { status: 200, headers: { 'content-type': 'text/plain' } });
+  });
+  assert.equal(ok.ok, true);
+  assert.match(ok.content, /Sunny/);
+  assert.deepEqual(seen, ['198.18.5.102']);
+
+  const closed = await fakeIpWeather('auto', [], ['198.18.5.102']);
+  assert.equal(closed.ok, false);
+  assert.match(closed.content, /private/);
+});
+
+test('public hostname fake-ip follows deny and allow even when TUN interfaces differ', async () => {
+  const denied = await fakeIpWeather('deny', ['198.18.0.1'], ['198.18.5.102']);
+  assert.equal(denied.ok, false);
+  assert.match(denied.content, /private/);
+
+  const allowed = await fakeIpWeather('allow', [], ['198.18.5.102']);
+  assert.equal(allowed.ok, true);
+  assert.match(allowed.content, /198\.18\.5\.102/);
+});
+
+test('resolving to the local TUN fake-ip itself stays blocked', async () => {
+  const tun = await fakeIpWeather('allow', ['198.18.0.1'], ['198.18.0.1']);
+  assert.equal(tun.ok, false);
+  assert.match(tun.content, /private/);
+});
+
+test('a fake-ip answer mixed with loopback stays blocked', async () => {
+  const mixed = await fakeIpWeather('allow', ['198.18.0.1'], ['198.18.5.102', '127.0.0.1']);
+  assert.equal(mixed.ok, false);
+  assert.match(mixed.content, /private/);
+});
+
+test('literal fake-ip URLs stay blocked before DNS even in allow mode', async () => {
+  let calls = 0;
+  const request = async () => {
+    calls += 1;
+    return new Response('no');
+  };
+  const deps = {
+    allowProxyFakeIp: 'allow',
+    localFakeIpInterfaces: () => new Set(['198.18.0.1']),
+    request,
+    resolveHost: async () => ['198.18.5.102']
+  };
+  for (const url of [
+    'http://198.18.0.1/',
+    'http://198.18.5.102/',
+    'http://198.19.255.255/',
+    'http://[64:ff9b::c612:1]/',
+    'http://127.0.0.1/',
+    'http://169.254.169.254/',
+    'http://localhost/secret',
+    'http://printer.local/',
+    'http://corp.internal/',
+    'http://metadata/'
+  ]) {
+    const result = await fetchUrlText({ url, ...deps });
+    assert.equal(result.ok, false, url);
+    assert.match(result.content, /private/, url);
+  }
+  assert.equal(calls, 0);
+  assert.equal(isBlockedFetchAddress('198.18.0.1'), true);
+  assert.equal(isBlockedFetchAddress('198.19.255.255'), true);
+});
+
+test('fake-ip allow does not accept real private, CGNAT, ULA, or NAT64 answers', async () => {
+  let calls = 0;
+  const request = async () => {
+    calls += 1;
+    return new Response('no');
+  };
+  for (const address of [
+    '127.0.0.1',
+    '10.1.2.3',
+    '172.16.0.1',
+    '192.168.1.1',
+    '169.254.169.254',
+    '100.64.0.1',
+    '::1',
+    'fc00::1',
+    'fe80::1',
+    '64:ff9b::7f00:1'
+  ]) {
+    const result = await fakeIpWeather('allow', ['198.18.0.1'], [address], request);
+    assert.equal(result.ok, false, address);
+    assert.match(result.content, /private/, address);
+  }
+  assert.equal(calls, 0);
+});
+
+test('a fake-ip hop cannot redirect to metadata or a literal fake-ip', async () => {
+  let calls = 0;
+  const redirect = (location) => async () => {
+    calls += 1;
+    return new Response(null, { status: 302, headers: { location } });
+  };
+  const metadata = await fakeIpWeather('auto', ['198.18.0.1'], ['198.18.5.102'], redirect('http://169.254.169.254/'));
+  assert.equal(metadata.ok, false);
+  assert.match(metadata.content, /private/);
+  const literal = await fakeIpWeather('allow', ['198.18.0.1'], ['198.18.5.102'], redirect('http://198.18.5.102/'));
+  assert.equal(literal.ok, false);
+  assert.match(literal.content, /private/);
+  assert.equal(calls, 2);
 });
