@@ -1,6 +1,8 @@
 // Product unit tests for a PR. No coverage, browser, soak, mutation, or formal
 // process lane. Those stay on the full validation that runs after main updates.
 // Node tests and the agent-loop Vitest suite are independent, so they run in parallel.
+// --shard k/N selects one closed LPT slice of the node tests. Vitest is one suite,
+// so only an unsharded run and shard 1 execute it.
 import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -8,12 +10,35 @@ import { createRequire } from 'node:module';
 import { sanitizeScriptEnv } from '../spawn-utils.mjs';
 import { attachIsolatedTmp } from './test-tmpdir.mjs';
 import { ROOT, discoverTests } from './test-partition.mjs';
-import { defaultTestConcurrency, orderLongestFirst } from './lpt-shard.mjs';
+import { defaultTestConcurrency, orderLongestFirst, parseShardSpec, shardFilesLpt } from './lpt-shard.mjs';
 
 const PREFIXES = ['packages/core/test/', 'apps/web-console/lib/', 'apps/web-console/components/'];
 
 export function coreUnitFiles(plan = discoverTests()) {
   return orderLongestFirst(plan.unit.filter((file) => PREFIXES.some((prefix) => file.startsWith(prefix))));
+}
+
+/** One closed LPT slice. No shard returns the full longest-first list unchanged. */
+export function selectCoreUnitFiles(files, shard) {
+  const list = files ?? coreUnitFiles();
+  return shard ? shardFilesLpt(list, shard) : list;
+}
+
+/** Agent-loop Vitest is not file-sharded. Shard k>1 must not run it again. */
+export function coreUnitIncludesVitest(shard) {
+  return !shard || shard.index === 1;
+}
+
+export function parseCoreUnitArgs(argv) {
+  let shard;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg !== '--shard') throw new Error(`Unknown argument ${arg}`);
+    if (shard) throw new Error('Duplicate --shard');
+    shard = parseShardSpec(argv[i + 1]);
+    i += 1;
+  }
+  return { shard };
 }
 
 /** Run `node <args>` asynchronously, resolving `{ label, ok, detail }` instead of throwing. */
@@ -32,16 +57,32 @@ function vitestCli() {
   return join(dirname(require.resolve('vitest/package.json')), 'vitest.mjs');
 }
 
-export async function main({ files = coreUnitFiles(), concurrency = defaultTestConcurrency(), exec = process.execPath, cli } = {}) {
-  if (!files.length) throw new Error('Core unit scope is empty');
+function logCoreUnitPlan(selected, shard, withVitest, concurrency) {
+  if (!shard) {
+    console.log(`[core-unit] ${selected.length} node tests (concurrency ${concurrency}) + agent-loop vitest in parallel`);
+    return;
+  }
+  const vitest = withVitest ? ' + agent-loop vitest' : '';
+  console.log(`[core-unit] shard ${shard.index}/${shard.count}: ${selected.length} node tests (concurrency ${concurrency})${vitest}`);
+}
+
+export async function main({ files, shard, concurrency = defaultTestConcurrency(), exec = process.execPath, cli } = {}) {
+  const selected = selectCoreUnitFiles(files, shard);
+  const withVitest = coreUnitIncludesVitest(shard);
+  if (!selected.length && (!withVitest || !shard)) throw new Error('Core unit scope is empty');
   const { env, cleanup } = attachIsolatedTmp(sanitizeScriptEnv());
   try {
-    cli ??= vitestCli();
-    console.log(`[core-unit] ${files.length} node tests (concurrency ${concurrency}) + agent-loop vitest in parallel`);
-    const results = await Promise.all([
-      runNode('node tests', ['--experimental-strip-types', '--test', `--test-concurrency=${concurrency}`, ...files], ROOT, env, exec),
-      runNode('agent-loop vitest', [cli, 'run'], join(ROOT, 'packages/agent-loop'), env, exec)
-    ]);
+    if (withVitest) cli ??= vitestCli();
+    logCoreUnitPlan(selected, shard, withVitest, concurrency);
+    const jobs = [];
+    if (selected.length) {
+      jobs.push(runNode('node tests', ['--experimental-strip-types', '--test', `--test-concurrency=${concurrency}`, ...selected], ROOT, env, exec));
+    }
+    if (withVitest) {
+      jobs.push(runNode('agent-loop vitest', [cli, 'run'], join(ROOT, 'packages/agent-loop'), env, exec));
+    }
+    if (!jobs.length) throw new Error('Core unit scope is empty');
+    const results = await Promise.all(jobs);
     const failed = results.filter((r) => !r.ok);
     if (failed.length) throw new Error(failed.map((r) => `${r.label}: ${r.detail}`).join('; '));
   } finally {
@@ -49,9 +90,16 @@ export async function main({ files = coreUnitFiles(), concurrency = defaultTestC
   }
 }
 
+function reportFailure(error) {
+  console.error(`[core-unit] ${error instanceof Error ? error.message : error}`);
+  process.exitCode = 1;
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main().catch((error) => {
-    console.error(`[core-unit] ${error instanceof Error ? error.message : error}`);
-    process.exitCode = 1;
-  });
+  try {
+    const { shard } = parseCoreUnitArgs(process.argv.slice(2));
+    main({ shard }).catch(reportFailure);
+  } catch (error) {
+    reportFailure(error);
+  }
 }
