@@ -18,7 +18,7 @@ function setup() {
 const check = [{scenario: 'probe', outcome: 'passed', evidence: 'trace:s#1'}];
 const lesson = (id, rule, extra = {}) => ({id, rule, source: 'session:s#1', status: 'verified', checks: check, ...extra});
 
-test('unscoped lessons always pass; scoped lessons are omitted when the turn does not match [AC:guard-trigger-scope#coaching]', () => {
+test('unscoped lessons always pass; scoped lessons are omitted when the turn does not match', () => {
   const {service, store} = setup();
   service.save('a', 0, {role: 'ops'}, [
     lesson('plain', 'ALWAYS-RULE'),

@@ -98,6 +98,69 @@ export function hasExplicitSemanticCorrection(content: string): boolean {
   });
 }
 
+interface ClauseReconcileOutcome {
+  clauses: FactClause[];
+  conflictReason?: string;
+  replacedClause?: string;
+  framed?: boolean;
+  scheduled?: boolean;
+}
+
+function reconcileIncomingClause(clauses: FactClause[], next: FactClause): ClauseReconcileOutcome {
+  const matches = replacementIndexes(clauses, next);
+  const framedAt = matches.length === 0 ? frameIndex(clauses, next) : -1;
+  const scheduleAt = matches.length === 0 && framedAt < 0 ? scheduleConflictIndex(clauses, next) : -1;
+  if (matches.length === 0 && framedAt < 0 && scheduleAt < 0) {
+    if (clauses.some((clause) => compatibleDistinctSchedule(clause.statement, next.statement))) {
+      return { clauses, conflictReason: 'distinct_scheduled_action' };
+    }
+    const distinctSlot = Boolean(next.slot) && !clauses.some((clause) => clause.slot === next.slot);
+    if (!distinctSlot && clauses.some((clause) => ambiguousOverlap(clause.statement, next.statement))) {
+      return { clauses, conflictReason: 'ambiguous_overlap' };
+    }
+    if (next.correction && !next.slot && !clauses.some((clause) => specificTopicOverlap(clause.statement, next.statement))) {
+      return { clauses, conflictReason: 'correction_target_unclear' };
+    }
+    const appended = clauses.some((clause) => equivalentSlotValue(clause, next)) ? clauses : [...clauses, next];
+    return { clauses: appended };
+  }
+  const first = matches.length > 0 ? matches[0]! : framedAt >= 0 ? framedAt : scheduleAt;
+  const updated = clauses.flatMap((clause, i) => {
+    if (i === first) return [next];
+    return matches.includes(i) || equivalentSlotValue(clause, next) ? [] : [clause];
+  });
+  return {
+    clauses: updated,
+    replacedClause: clauses[first]!.text,
+    framed: framedAt >= 0,
+    scheduled: scheduleAt >= 0
+  };
+}
+
+function supersedeReason(corrected: boolean, framed: boolean, scheduled: boolean): string {
+  if (corrected) return 'explicit_correction';
+  if (framed) return 'common_frame_slot_diff';
+  if (scheduled) return 'conflicting_schedule';
+  return 'new_value_for_slot';
+}
+
+function finalizeUnreplacedMerge(a: string, b: string, clauses: FactClause[]): SemanticMergeDecision {
+  const mergedContent = mergeFactParts(clauses.map(displayClause));
+  const incomingDisplay = stripSemanticCorrectionPrefix(b);
+  if (mergedContent === a || a.includes(incomingDisplay)) {
+    return { action: 'duplicate', mergedContent: a, reason: 'already_recorded' };
+  }
+  if (incomingDisplay.includes(a) || b.includes(a)) {
+    return { action: 'refines', mergedContent: incomingDisplay.includes(a) ? incomingDisplay : mergedContent, reason: 'adds_detail' };
+  }
+  const existingParts = splitFactParts(a);
+  if (existingParts.some((part) => contradictorySchedule(part, incomingDisplay))) {
+    const kept = existingParts.filter((part) => !contradictorySchedule(part, incomingDisplay));
+    return { action: 'supersedes', mergedContent: mergeFactParts([...kept, incomingDisplay]), reason: 'conflicting_schedule' };
+  }
+  return { action: 'refines', mergedContent, reason: 'appended_clause' };
+}
+
 export function classifySemanticMerge(
   existing: string,
   incoming: string,
@@ -120,50 +183,23 @@ export function classifySemanticMerge(
   let framed = false;
   let scheduled = false;
   for (const next of incomingClauses) {
-    const matches = replacementIndexes(clauses, next);
-    const framedAt = matches.length === 0 ? frameIndex(clauses, next) : -1;
-    const scheduleAt = matches.length === 0 && framedAt < 0 ? scheduleConflictIndex(clauses, next) : -1;
-    if (scheduleAt >= 0) scheduled = true;
-    if (matches.length === 0 && framedAt < 0 && scheduleAt < 0) {
-      if (clauses.some((clause) => compatibleDistinctSchedule(clause.statement, next.statement))) {
-        return { action: 'conflict', mergedContent: a, reason: 'distinct_scheduled_action' };
-      }
-      const distinctSlot = Boolean(next.slot) && !clauses.some((clause) => clause.slot === next.slot);
-      if (!distinctSlot && clauses.some((clause) => ambiguousOverlap(clause.statement, next.statement))) {
-        return { action: 'conflict', mergedContent: a, reason: 'ambiguous_overlap' };
-      }
-      if (next.correction && !next.slot && !clauses.some((clause) => specificTopicOverlap(clause.statement, next.statement))) {
-        return { action: 'conflict', mergedContent: a, reason: 'correction_target_unclear' };
-      }
-      if (!clauses.some((clause) => equivalentSlotValue(clause, next))) clauses.push(next);
-      continue;
-    }
-    const first = matches.length > 0 ? matches[0]! : framedAt >= 0 ? framedAt : scheduleAt;
-    if (framedAt >= 0) framed = true;
-    replacedClause ??= clauses[first]!.text;
-    clauses = clauses.flatMap((clause, i) => {
-      if (i === first) return [next];
-      return matches.includes(i) || equivalentSlotValue(clause, next) ? [] : [clause];
-    });
+    const step = reconcileIncomingClause(clauses, next);
+    if (step.conflictReason) return { action: 'conflict', mergedContent: a, reason: step.conflictReason };
+    clauses = step.clauses;
+    if (step.framed) framed = true;
+    if (step.scheduled) scheduled = true;
+    if (step.replacedClause !== undefined) replacedClause ??= step.replacedClause;
   }
 
   if (replacedClause !== undefined) {
-    const reason = corrected ? 'explicit_correction' : framed ? 'common_frame_slot_diff' : scheduled ? 'conflicting_schedule' : 'new_value_for_slot';
-    return { action: 'supersedes', mergedContent: clauses.map(displayClause).filter(Boolean).join('；'), replacedClause, reason };
-  }
-  const mergedContent = mergeFactParts(clauses.map(displayClause));
-  const incomingDisplay = stripSemanticCorrectionPrefix(b);
-  if (mergedContent === a || a.includes(incomingDisplay)) return { action: 'duplicate', mergedContent: a, reason: 'already_recorded' };
-  if (incomingDisplay.includes(a) || b.includes(a)) return { action: 'refines', mergedContent: incomingDisplay.includes(a) ? incomingDisplay : mergedContent, reason: 'adds_detail' };
-  if (splitFactParts(a).some((part) => contradictorySchedule(part, incomingDisplay))) {
-    const kept = splitFactParts(a).filter((part) => !contradictorySchedule(part, incomingDisplay));
     return {
       action: 'supersedes',
-      mergedContent: mergeFactParts([...kept, incomingDisplay]),
-      reason: 'conflicting_schedule'
+      mergedContent: clauses.map(displayClause).filter(Boolean).join('；'),
+      replacedClause,
+      reason: supersedeReason(corrected, framed, scheduled)
     };
   }
-  return { action: 'refines', mergedContent, reason: 'appended_clause' };
+  return finalizeUnreplacedMerge(a, b, clauses);
 }
 
 function displayClause(clause: FactClause): string {

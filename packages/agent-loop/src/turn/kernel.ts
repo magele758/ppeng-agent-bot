@@ -599,6 +599,47 @@ function kernelTurnStop(flow: unknown): 'continue' | 'break' | 'return' | undefi
   return typeof stop === 'string' && KERNEL_TURN_STOPS.has(stop) ? stop as 'continue' | 'break' | 'return' : undefined;
 }
 
+function createTurnOutcomeTracker(
+  host: TurnKernelHost,
+  sid: string,
+  agentId: string,
+  writerRunId: string
+): {
+  captureTurnMessages: () => SessionMessage[];
+  reportOutcome: (
+    outcome: 'success' | 'failure' | 'partial',
+    signals?: Record<string, unknown>,
+    terminalMessages?: SessionMessage[]
+  ) => void;
+} {
+  const initialMessages = host.store.foldMessages(sid);
+  const userIndex = initialMessages.findLastIndex((message) => message.role === 'user');
+  const beforeTurn = initialMessages.slice(0, userIndex < 0 ? initialMessages.length : userIndex);
+  const beforeTurnSeq = beforeTurn.at(-1)?.seq;
+  const beforeTurnIds = new Set(beforeTurn.map((message) => message.id));
+  const captureTurnMessages = () => structuredClone(host.store.foldMessages(sid).filter((message) =>
+    beforeTurnSeq === undefined || message.seq === undefined ? !beforeTurnIds.has(message.id) : message.seq > beforeTurnSeq
+  ));
+  const reportOutcome = (
+    outcome: 'success' | 'failure' | 'partial',
+    signals?: Record<string, unknown>,
+    terminalMessages?: SessionMessage[]
+  ) => {
+    if (!host.onSessionOutcome) return;
+    const input = {
+      sessionId: sid,
+      agentId,
+      outcome,
+      signals,
+      turnRunId: writerRunId,
+      messagesSnapshot: terminalMessages ?? captureTurnMessages(),
+      memoryOnly: terminalMessages !== undefined
+    };
+    host.onSessionOutcome(input);
+  };
+  return { captureTurnMessages, reportOutcome };
+}
+
 async function runSessionKernel(
   host: TurnKernelHost,
   sessionId: string,
@@ -610,32 +651,8 @@ async function runSessionKernel(
   const { agent, controller, writerRunId } = execution;
   const signal = controller.signal;
   const sid = session.id;
-  const initialMessages = host.store.foldMessages(sid);
-  const userIndex = initialMessages.findLastIndex((message) => message.role === 'user');
-  const beforeTurn = initialMessages.slice(0, userIndex < 0 ? initialMessages.length : userIndex);
-  const beforeTurnSeq = beforeTurn.at(-1)?.seq;
-  const beforeTurnIds = new Set(beforeTurn.map((message) => message.id));
-  const captureTurnMessages = () => structuredClone(host.store.foldMessages(sid).filter((message) =>
-    beforeTurnSeq === undefined || message.seq === undefined ? !beforeTurnIds.has(message.id) : message.seq > beforeTurnSeq
-  ));
+  const { captureTurnMessages, reportOutcome } = createTurnOutcomeTracker(host, sid, agent.id, writerRunId);
   let preRollbackMessages: SessionMessage[] | undefined;
-  const reportOutcome = (
-    outcome: 'success' | 'failure' | 'partial',
-    signals?: Record<string, unknown>,
-    terminalMessages?: SessionMessage[]
-  ) => {
-    if (!host.onSessionOutcome) return;
-    const input = {
-      sessionId: sid,
-      agentId: agent.id,
-      outcome,
-      signals,
-      turnRunId: writerRunId,
-      messagesSnapshot: terminalMessages ?? captureTurnMessages(),
-      memoryOnly: terminalMessages !== undefined
-    };
-    host.onSessionOutcome(input);
-  };
   const loopConfig = resolveLoopConfig(
     { maxTurns: host.maxTurnsPerRun, maxContextTokens: host.maxContextTokens },
     host.loopConfig,
