@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { createTempDir } from './helpers/create-temp-dir.mjs';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { parse as parseYaml } from 'yaml';
@@ -161,8 +161,7 @@ test('paintToCoveredRanges, rangesCoverSpan and coveringTestIndices sort coverin
 });
 
 test('schemata-worker collects tests, records per-test V8 coverage, isolates runs, and falls back when pass 2 fails [AC:ci-gate-10x-speedup#AC-4]', async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'schemata-worker-unit-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const dir = createTempDir(t, 'schemata-worker-unit-');
 
   const targetFile = path.join(dir, 'math.mjs');
   const origSource = [
@@ -301,8 +300,7 @@ test('schemata-worker collects tests, records per-test V8 coverage, isolates run
 });
 
 test('differential equivalence: bot-policy and skill-proposal-validate produce identical scores in schemata vs --classic [AC:ci-gate-10x-speedup#AC-4]', async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mutation-diff-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const dir = createTempDir(t, 'mutation-diff-');
 
   const env = { ...process.env };
   delete env.NODE_TEST_CONTEXT;
@@ -361,12 +359,13 @@ test('differential equivalence: bot-policy and skill-proposal-validate produce i
   }
 });
 
-test('mutation workflow consolidates matrix to <= 5 balanced jobs while covering all 8 modules and keeping gate intact [AC:ci-gate-10x-speedup#AC-4]', () => {
+test('mutation workflow bounds concurrent slots via max-parallel <= 4 while keeping every module independently retryable and gate intact [AC:ci-gate-10x-speedup#AC-4]', () => {
   const workflow = parseYaml(fs.readFileSync(path.join(ROOT, '.github/workflows/mutation.yml'), 'utf8'));
   const config = JSON.parse(fs.readFileSync(path.join(ROOT, 'scripts/mutation/mutation.config.json'), 'utf8'));
   const entries = workflow.jobs.mutate.strategy.matrix.include;
+  const maxParallel = workflow.jobs.mutate.strategy['max-parallel'];
 
-  assert.ok(Array.isArray(entries) && entries.length <= 5, `expected <= 5 matrix jobs, got ${entries?.length}`);
+  assert.ok(Number.isInteger(maxParallel) && maxParallel >= 1 && maxParallel <= 4, `expected max-parallel in 1..4, got ${maxParallel}`);
   assert.equal(workflow.jobs.mutate.strategy['fail-fast'], false);
 
   const coveredModules = new Set();
@@ -374,15 +373,14 @@ test('mutation workflow consolidates matrix to <= 5 balanced jobs while covering
   for (const entry of entries) {
     const modMatch = entry.args.match(/--module\s+(\S+)/);
     assert.ok(modMatch, `matrix entry ${entry.name} missing --module`);
-    const mods = modMatch[1].split(',').filter(Boolean);
+    assert.equal(modMatch[1].includes(','), false, `matrix entry ${entry.name} must stay single-module for independent retry`);
+    const mod = modMatch[1];
     const shardMatch = entry.args.match(/--shard\s+(\d+)\/(\d+)/);
-    for (const mod of mods) {
-      coveredModules.add(mod);
-      if (shardMatch) {
-        const list = shardsByModule.get(mod) ?? [];
-        list.push([Number(shardMatch[1]), Number(shardMatch[2])]);
-        shardsByModule.set(mod, list);
-      }
+    coveredModules.add(mod);
+    if (shardMatch) {
+      const list = shardsByModule.get(mod) ?? [];
+      list.push([Number(shardMatch[1]), Number(shardMatch[2])]);
+      shardsByModule.set(mod, list);
     }
   }
   assert.deepEqual([...coveredModules].sort(), Object.keys(config.modules).sort());

@@ -111,7 +111,7 @@ async function runCase(c,mutation,childExecutable){
 export async function runRestartCases({mutation,only,childExecutable}={}){
   const selected=CASES.filter(c=>!only||only.includes(c.name));
   if(!selected.length||only&&selected.length!==new Set(only).size)return {completed:false,status:'incomplete',reason:'Unknown or empty scenario selection',scenarios:[]};
-  const scenarios=await runIndependentScenarios(selected,c=>runCase(c,mutation,childExecutable),Math.max(4,Math.min(8,availableParallelism()*2)));
+  const scenarios=await runIndependentScenarios(selected,c=>runCase(c,mutation,childExecutable),Math.max(4,Math.min(6,Math.ceil(availableParallelism()*1.5))));
   const completed=scenarios.every(s=>s.status!=='incomplete');return {completed,engine:'sequential OS processes / RawAgentRuntime production startup+destroy / SQLite / agent-loop',status:completed?(scenarios.every(s=>s.status==='pass')?'pass':'fail'):'incomplete',scenarios};
 }
 if(process.argv[1]===fileURLToPath(import.meta.url)){

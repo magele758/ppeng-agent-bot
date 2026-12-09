@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { createTempDir } from './helpers/create-temp-dir.mjs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parse } from 'yaml';
@@ -41,8 +41,8 @@ function paintHex(entry) {
   return Buffer.from(paintV8Functions(entry.functions, 24)).toString('hex');
 }
 
-test('pruneV8CoverageDir drops source-map-cache and non-repo scripts without changing coverage [AC:ci-gate-10x-speedup#AC-2]', () => {
-  const root = mkdtempSync(path.join(tmpdir(), 'v8-prune-'));
+test('pruneV8CoverageDir drops source-map-cache and non-repo scripts without changing coverage [AC:ci-gate-10x-speedup#AC-2]', (t) => {
+  const root = createTempDir(t, 'v8-prune-');
   const cov = path.join(root, 'node');
   mkdirSync(cov);
   const keptPaths = [
@@ -94,7 +94,6 @@ test('pruneV8CoverageDir drops source-map-cache and non-repo scripts without cha
   assert.equal(keptEmpty.filesProcessed, 1);
   assert.ok(keptEmpty.bytesAfter < keptEmpty.bytesBefore);
   assert.deepEqual(JSON.parse(readFileSync(path.join(empty, 'only.json'), 'utf8')), { result: [] });
-  rmSync(root, { recursive: true, force: true });
 });
 
 test('CRAP baseline blobs come from one cat-file batch and match git show [AC:ci-gate-10x-speedup#AC-2]', () => {

@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, existsSync, cpSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, existsSync, cpSync } from 'node:fs';
 import { join, delimiter } from 'node:path';
+import { createTempDir } from './helpers/create-temp-dir.mjs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { sanitizeScriptEnv } from '../spawn-utils.mjs';
@@ -12,7 +12,6 @@ import * as concurrency from '../formal/concurrency-verifier.mjs';
 import * as restart from '../formal/restart-verifier.mjs';
 import * as lifecycle from '../formal/lifecycle-verifier.mjs';
 
-const AC = '[AC:ci-gate-10x-speedup#AC-3]';
 const STAT_CACHE = '.stat-cache-v1.dat';
 const module = fileURLToPath(new URL('../ci/verification-evidence.mjs', import.meta.url));
 const pass = () => ({ status: 'pass', completed: true, scenarios: [{ name: 'real-probe', status: 'pass' }] });
@@ -25,8 +24,7 @@ const rewrite = (file, contents) => { writeFileSync(file, contents); utimesSync(
 const statKey = file => { const s = statSync(file, { bigint: true }); return `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`; };
 
 function fixture(t) {
-  const root = mkdtempSync(join(tmpdir(), 'ci-10x-formal-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = createTempDir(t, 'ci-10x-formal-');
   const files = { source: join(root, 'input.txt'), build: join(root, 'packages', 'core', 'dist', 'runtime.js'), dependency: join(root, 'node_modules', 'dependency', 'index.js') };
   writeFileSync(join(root, '.gitignore'), 'dist/\nnode_modules/\n');
   for (const file of Object.values(files)) { mkdirSync(join(file, '..'), { recursive: true }); rewrite(file, 'good'); }
@@ -45,7 +43,7 @@ function consumeInFreshProcess(context) {
   return Number(result.stdout);
 }
 
-test(`per-run TEMP/TMP never split formal evidence identity while PATH still invalidates it ${AC}`, async t => {
+test('per-run TEMP/TMP never split formal evidence identity while PATH still invalidates it [AC:ci-gate-10x-speedup#AC-3]', async t => {
   const saved = { TEMP: process.env.TEMP, TMP: process.env.TMP, PATH: process.env.PATH };
   t.after(() => { for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
   for (const [name, verifier] of Object.entries({ concurrency, restart, lifecycle })) {
@@ -53,9 +51,9 @@ test(`per-run TEMP/TMP never split formal evidence identity while PATH still inv
     const execute = async () => { calls++; return pass(); };
     const consume = () => withVerificationEvidence({ ...context, environment: verifier.evidenceEnv() }, execute);
     process.env.PATH = saved.PATH;
-    process.env.TEMP = process.env.TMP = join(tmpdir(), `formal-lane-${name}-a`);
+    process.env.TEMP = process.env.TMP = join(context.root, `formal-lane-${name}-a`);
     const first = await consume();
-    process.env.TEMP = process.env.TMP = join(tmpdir(), `formal-regression-${name}-b`);
+    process.env.TEMP = process.env.TMP = join(context.root, `formal-regression-${name}-b`);
     assert.deepEqual(await consume(), first);
     assert.equal(calls, 1, `${name}: a different temporary directory must reuse verified evidence`);
     assert.deepEqual(events(context.directory), ['execute', 'reuse']);
@@ -71,7 +69,7 @@ test(`per-run TEMP/TMP never split formal evidence identity while PATH still inv
   }
 });
 
-test(`settled stat cache stays outside JSON evidence and still invalidates on any source, dist or dependency byte change ${AC}`, async t => {
+test('settled stat cache stays outside JSON evidence and still invalidates on any source, dist or dependency byte change [AC:ci-gate-10x-speedup#AC-3]', async t => {
   const { context, files } = fixture(t); let calls = 0;
   const execute = () => { calls++; return Object.values(files).every(file => readFileSync(file, 'utf8') === 'good') ? pass() : { status: 'fail', completed: true }; };
   await settle();
@@ -110,7 +108,7 @@ test(`settled stat cache stays outside JSON evidence and still invalidates on an
   assert.equal(readdirSync(context.directory).filter(name => name.endsWith('.json')).length, 1);
 });
 
-test(`persisted stat cache is consulted by fresh processes, tolerates corruption, and keeps identity deterministic ${AC}`, async t => {
+test('persisted stat cache is consulted by fresh processes, tolerates corruption, and keeps identity deterministic [AC:ci-gate-10x-speedup#AC-3]', async t => {
   const { context, files } = fixture(t);
   await settle();
   assert.equal(consumeInFreshProcess(context), 1);
@@ -129,7 +127,7 @@ test(`persisted stat cache is consulted by fresh processes, tolerates corruption
   assert.ok(existsSync(path));
 });
 
-test(`sliding scenario pool keeps inventory order, bounded overlap and immediate refill ${AC}`, async () => {
+test('sliding scenario pool keeps inventory order, bounded overlap and immediate refill [AC:ci-gate-10x-speedup#AC-3]', async () => {
   const releases = [], started = [];
   let active = 0, peak = 0;
   const pending = runIndependentScenarios([0, 1, 2, 3, 4, 5, 6], async item => {
@@ -153,7 +151,7 @@ test(`sliding scenario pool keeps inventory order, bounded overlap and immediate
   await assert.rejects(runIndependentScenarios([0], async item => item, 0), RangeError);
 });
 
-test(`sliding pool failure stops launches, waits for active peer cleanup and propagates the first error without retry ${AC}`, async () => {
+test('sliding pool failure stops launches, waits for active peer cleanup and propagates the first error without retry [AC:ci-gate-10x-speedup#AC-3]', async () => {
   const failure = new Error('startup failed'), started = [], release = [];
   let cleaned = 0;
   const pending = runIndependentScenarios([0, 1, 2, 3, 4, 5], async item => {
@@ -173,9 +171,8 @@ test(`sliding pool failure stops launches, waits for active peer cleanup and pro
   assert.deepEqual(started, [0, 1, 2]);
 });
 
-test(`async probe execution overlaps real processes and keeps spawnSync exit, timeout and buffer semantics ${AC}`, async t => {
-  const dir = mkdtempSync(join(tmpdir(), 'ci-10x-process-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+test('async probe execution overlaps real processes and keeps spawnSync exit, timeout and buffer semantics [AC:ci-gate-10x-speedup#AC-3]', async t => {
+  const dir = createTempDir(t, 'ci-10x-process-');
   const options = { cwd: dir, env: sanitizeScriptEnv(), timeoutMs: 20000, maxBuffer: 1e6 };
   const rendezvous = (mine, peer) => `const fs=require('fs');fs.writeFileSync(${JSON.stringify(join(dir, mine))},'');const end=Date.now()+15000;(function wait(){if(fs.existsSync(${JSON.stringify(join(dir, peer))}))process.exit(0);if(Date.now()>end)process.exit(3);setTimeout(wait,10);})();`;
   const both = await Promise.all([executeProcess(process.execPath, ['-e', rendezvous('a', 'b')], options), executeProcess(process.execPath, ['-e', rendezvous('b', 'a')], options)]);

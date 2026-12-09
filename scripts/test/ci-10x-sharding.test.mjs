@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { createTempDir } from './helpers/create-temp-dir.mjs';
 import {
   KNOWN_SLOW_MS,
   defaultTestConcurrency,
@@ -86,30 +86,26 @@ function writeLaneDir(dir, lane, { suffix = lane, coverage = 'coverage.json' } =
 }
 
 /** unit is a closed 2-shard set; formal and sdk stay single bundles. */
-async function shardedFixtures(fn) {
+async function shardedFixtures(t, fn) {
   const lib = await library();
-  const root = mkdtempSync(join(tmpdir(), 'sharded-bundles-'));
+  const root = createTempDir(t, 'sharded-bundles-');
   const expected = { unit: ['a.test.js', 'b.test.js', 'c.test.js'], formal: ['formal.test.js'], sdk: ['sdk.test.ts'] };
   const split = [shardFilesLpt(expected.unit, { index: 1, count: 2 }), shardFilesLpt(expected.unit, { index: 2, count: 2 })];
-  try {
-    for (const lane of lanes) {
-      if (lane === 'unit') {
-        for (const [i, inventory] of split.entries()) {
-          const shard = { index: i + 1, count: 2 };
-          const dir = join(root, 'unit', `shard-${shard.index}`);
-          writeLaneDir(dir, 'unit', { suffix: `unit-shard-${shard.index}-of-2`, coverage: `cov-${shard.index}.json` });
-          lib.writeBundle({ directory: dir, lane, identity, inventory, elapsedSeconds: 1 + i, shard });
-        }
-      } else {
-        const dir = join(root, lane);
-        writeLaneDir(dir, lane);
-        lib.writeBundle({ directory: dir, lane, identity, inventory: expected[lane], elapsedSeconds: 1 });
+  for (const lane of lanes) {
+    if (lane === 'unit') {
+      for (const [i, inventory] of split.entries()) {
+        const shard = { index: i + 1, count: 2 };
+        const dir = join(root, 'unit', `shard-${shard.index}`);
+        writeLaneDir(dir, 'unit', { suffix: `unit-shard-${shard.index}-of-2`, coverage: `cov-${shard.index}.json` });
+        lib.writeBundle({ directory: dir, lane, identity, inventory, elapsedSeconds: 1 + i, shard });
       }
+    } else {
+      const dir = join(root, lane);
+      writeLaneDir(dir, lane);
+      lib.writeBundle({ directory: dir, lane, identity, inventory: expected[lane], elapsedSeconds: 1 });
     }
-    await fn({ lib, root, identity, expected, split });
-  } finally {
-    rmSync(root, { recursive: true, force: true });
   }
+  await fn({ lib, root, identity, expected, split });
 }
 
 const rewriteManifest = (dir, edit) => {
@@ -119,8 +115,8 @@ const rewriteManifest = (dir, edit) => {
   writeFileSync(file, JSON.stringify(manifest, null, 2));
 };
 
-test('closed multi-shard bundles are accepted and coverage is copied without collisions [AC:ci-gate-10x-speedup#AC-1]', () =>
-  shardedFixtures(({ lib, root, identity, expected }) => {
+test('closed multi-shard bundles are accepted and coverage is copied without collisions [AC:ci-gate-10x-speedup#AC-1]', (t) =>
+  shardedFixtures(t, ({ lib, root, identity, expected }) => {
     const bundles = lib.readBundles({ directory: root, identity, expected });
     assert.deepEqual(bundles.unit.inventory, [...expected.unit].sort());
     assert.equal(bundles.unit.elapsedSeconds, 2);
@@ -135,43 +131,35 @@ test('closed multi-shard bundles are accepted and coverage is copied without col
     }
   }));
 
-test('a single shard 1/1 bundle is a closed set of one [AC:ci-gate-10x-speedup#AC-1]', async () => {
+test('a single shard 1/1 bundle is a closed set of one [AC:ci-gate-10x-speedup#AC-1]', async (t) => {
   const lib = await library();
-  const root = mkdtempSync(join(tmpdir(), 'one-shard-'));
-  try {
-    const dir = join(root, 'unit', 'only');
-    writeLaneDir(dir, 'unit', { suffix: 'unit-shard-1-of-1' });
-    lib.writeBundle({ directory: dir, lane: 'unit', identity, inventory: ['a.test.js'], elapsedSeconds: 1, shard: { index: 1, count: 1 } });
-    for (const lane of ['formal', 'sdk']) {
-      writeLaneDir(join(root, lane), lane);
-      lib.writeBundle({ directory: join(root, lane), lane, identity, inventory: [`${lane}.test`], elapsedSeconds: 1 });
-    }
-    const bundles = lib.readBundles({ directory: root, identity, expected: { unit: ['a.test.js'], formal: ['formal.test'], sdk: ['sdk.test'] } });
-    assert.equal(bundles.unit.shards.length, 1);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
+  const root = createTempDir(t, 'one-shard-');
+  const dir = join(root, 'unit', 'only');
+  writeLaneDir(dir, 'unit', { suffix: 'unit-shard-1-of-1' });
+  lib.writeBundle({ directory: dir, lane: 'unit', identity, inventory: ['a.test.js'], elapsedSeconds: 1, shard: { index: 1, count: 1 } });
+  for (const lane of ['formal', 'sdk']) {
+    writeLaneDir(join(root, lane), lane);
+    lib.writeBundle({ directory: join(root, lane), lane, identity, inventory: [`${lane}.test`], elapsedSeconds: 1 });
   }
+  const bundles = lib.readBundles({ directory: root, identity, expected: { unit: ['a.test.js'], formal: ['formal.test'], sdk: ['sdk.test'] } });
+  assert.equal(bundles.unit.shards.length, 1);
 });
 
-test('writeBundle validates shard identity and shard-named evidence [AC:ci-gate-10x-speedup#AC-1]', async () => {
+test('writeBundle validates shard identity and shard-named evidence [AC:ci-gate-10x-speedup#AC-1]', async (t) => {
   const lib = await library();
-  const root = mkdtempSync(join(tmpdir(), 'bad-shard-'));
-  try {
-    writeLaneDir(root, 'unit', { suffix: 'unit-shard-1-of-2' });
-    const base = { directory: root, lane: 'unit', identity, inventory: ['a.test.js'], elapsedSeconds: 1 };
-    for (const shard of [{ index: 0, count: 2 }, { index: 3, count: 2 }, { index: 1 }, 'x', null]) {
-      assert.throws(() => lib.writeBundle({ ...base, shard }), /shard/i);
-    }
-    // Evidence is named for shard 1/2, so claiming 2/2 or no shard must fail closed.
-    assert.throws(() => lib.writeBundle({ ...base, shard: { index: 2, count: 2 } }), /Missing unit JUnit/);
-    assert.throws(() => lib.writeBundle(base), /Missing unit JUnit/);
-    assert.equal(lib.writeBundle({ ...base, shard: { index: 1, count: 2 } }).shard.count, 2);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
+  const root = createTempDir(t, 'bad-shard-');
+  writeLaneDir(root, 'unit', { suffix: 'unit-shard-1-of-2' });
+  const base = { directory: root, lane: 'unit', identity, inventory: ['a.test.js'], elapsedSeconds: 1 };
+  for (const shard of [{ index: 0, count: 2 }, { index: 3, count: 2 }, { index: 1 }, 'x', null]) {
+    assert.throws(() => lib.writeBundle({ ...base, shard }), /shard/i);
   }
+  // Evidence is named for shard 1/2, so claiming 2/2 or no shard must fail closed.
+  assert.throws(() => lib.writeBundle({ ...base, shard: { index: 2, count: 2 } }), /Missing unit JUnit/);
+  assert.throws(() => lib.writeBundle(base), /Missing unit JUnit/);
+  assert.equal(lib.writeBundle({ ...base, shard: { index: 1, count: 2 } }).shard.count, 2);
 });
 
-test('missing, duplicate, tampered, overlapping, extra or wrong-identity shards are rejected [AC:ci-gate-10x-speedup#AC-1]', async () => {
+test('missing, duplicate, tampered, overlapping, extra or wrong-identity shards are rejected [AC:ci-gate-10x-speedup#AC-1]', async (t) => {
   const cases = {
     'missing shard': async ({ root }) => rmSync(join(root, 'unit', 'shard-2'), { recursive: true }),
     'duplicate shard index': async ({ root }) => rewriteManifest(join(root, 'unit', 'shard-2'), (m) => { m.shard.index = 1; }),
@@ -186,31 +174,31 @@ test('missing, duplicate, tampered, overlapping, extra or wrong-identity shards 
     'wrong lane': async ({ root }) => rewriteManifest(join(root, 'unit', 'shard-1'), (m) => { m.lane = 'formal'; })
   };
   for (const [name, mutate] of Object.entries(cases)) {
-    await shardedFixtures(async (ctx) => {
+    await shardedFixtures(t, async (ctx) => {
       await mutate(ctx);
       assert.throws(() => ctx.lib.readBundles({ directory: ctx.root, identity: ctx.identity, expected: ctx.expected }), Error, name);
     });
   }
-  await shardedFixtures(({ lib, root, identity, expected }) => {
+  await shardedFixtures(t, ({ lib, root, identity, expected }) => {
     assert.throws(() => lib.readBundles({ directory: root, identity: { ...identity, tree: 'wrong' }, expected }), /identity/i);
     assert.throws(() => lib.readBundles({ directory: root, identity, expected: { ...expected, unit: [...expected.unit, 'd.test.js'] } }), /inventory/i);
   });
 });
 
-test('shard failures carry clear messages [AC:ci-gate-10x-speedup#AC-1]', async () => {
-  await shardedFixtures(({ lib, root, identity, expected }) => {
+test('shard failures carry clear messages [AC:ci-gate-10x-speedup#AC-1]', async (t) => {
+  await shardedFixtures(t, ({ lib, root, identity, expected }) => {
     rmSync(join(root, 'unit', 'shard-2'), { recursive: true });
     assert.throws(() => lib.readBundles({ directory: root, identity, expected }), /shard count mismatch|Missing unit shard/);
   });
-  await shardedFixtures(({ lib, root, identity, expected }) => {
+  await shardedFixtures(t, ({ lib, root, identity, expected }) => {
     rewriteManifest(join(root, 'unit', 'shard-2'), (m) => { m.shard.index = 1; });
     assert.throws(() => lib.readBundles({ directory: root, identity, expected }), /Duplicate unit shard index 1/);
   });
-  await shardedFixtures(({ lib, root, identity, expected, split }) => {
+  await shardedFixtures(t, ({ lib, root, identity, expected, split }) => {
     rewriteManifest(join(root, 'unit', 'shard-2'), (m) => { m.inventory = [...new Set([...m.inventory, split[0][0]])].sort(); });
     assert.throws(() => lib.readBundles({ directory: root, identity, expected }), /Overlapping unit shard inventory/);
   });
-  await shardedFixtures(({ lib, root, identity, expected }) => {
+  await shardedFixtures(t, ({ lib, root, identity, expected }) => {
     writeFileSync(join(root, 'unit', 'stray.txt'), 'x');
     assert.throws(() => lib.readBundles({ directory: root, identity, expected }), /non-shard entry/);
   });

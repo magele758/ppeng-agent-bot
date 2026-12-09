@@ -79,7 +79,9 @@ function main() {
     let selected = plan[args.lane];
     if (args.shard) selected = shardFilesLpt(selected, args.shard);
     if (!selected.length) throw new Error(`Empty ${args.lane} selection${args.shard ? ` for shard ${args.shard.index}/${args.shard.count}` : ''}`);
-    const flags = withConcurrency(plan.flags, defaultTestConcurrency(args.concurrency));
+    // Formal tests already parallelize internally and reuse per-run evidence sequentially across files.
+    const concurrency = args.concurrency ?? (args.lane === 'unit' ? defaultTestConcurrency() : undefined);
+    const flags = concurrency ? withConcurrency(plan.flags, concurrency) : plan.flags;
     command = ['node', ...flags, ...orderLongestFirst(selected).map(shellQuote)].join(' ');
   } else if (args.concurrency && command) {
     const { flags, patterns } = splitNodeTestCommand(command);

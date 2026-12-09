@@ -166,8 +166,8 @@ async function scenario(c,options){
 export async function runConcurrencyRuntime(options={}){
   const selected=CASES.filter(c=>!options.only||options.only.includes(c.name));
   if(!selected.length)return {completed:false,status:'incomplete',reason:'No selected scenarios',scenarios:[]};
-  // Every scenario owns its temporary directory and process set.
-  const scenarios=await runIndependentScenarios(selected,c=>scenario(c,options),Math.max(4,Math.min(8,availableParallelism()*2)));
+  // Every scenario owns its temporary directory and process set (2-3 child processes each).
+  const scenarios=await runIndependentScenarios(selected,c=>scenario(c,options),Math.max(2,Math.min(6,availableParallelism())));
   const completed=scenarios.length===selected.length&&scenarios.every(s=>s.status!=='incomplete');
   return {completed,status:!completed?'incomplete':scenarios.every(s=>s.status==='pass')?'pass':'fail',scenarios};
 }
