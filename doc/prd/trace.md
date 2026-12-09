@@ -3012,6 +3012,16 @@ Bot 级外部 Agent 通信
 - `e2e/external-agent-handoff.spec.ts`
 - `scripts/test/external-agent-handoff.test.mjs`
 
+### fake-ip-settings-wiring
+
+Fake-IP 策略与网页搜索设置接线
+
+- `apps/daemon/test/effective-config-fakeip.test.ts`
+- `apps/web-console/components/fake-ip-mode.test.ts`
+- `apps/web-console/lib/effective-config.test.ts`
+- `e2e/bot-policy.spec.ts`
+- `packages/core/test/web-settings.test.js`
+
 ### feed-reading-anchor-boundary
 
 对话侧栏调整保留实际阅读位置

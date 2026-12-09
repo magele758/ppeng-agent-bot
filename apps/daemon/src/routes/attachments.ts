@@ -11,7 +11,9 @@ import {
   NotFoundError,
   readBrowserSettings,
   readIngestionSettings,
+  detectLocalProxyFakeIpInterfaces,
   readWebSettings,
+  resolveProxyFakeIpMode,
   resolveWebSearchTemplate,
   ValidationError,
   writeBrowserSettings,
@@ -27,6 +29,17 @@ import type { IncomingMessage } from 'node:http';
 import type { RouteSpec } from '../routing.js';
 import { json } from '../http-utils.js';
 import { wrapSessionIdRoutes } from '../session-guard.js';
+
+function proxyWebEffective(runtime: RawAgentRuntime) {
+  return {
+    proxyFakeIpMode: resolveProxyFakeIpMode(runtime.store, process.env),
+    fakeIpInterfaceDetected: detectLocalProxyFakeIpInterfaces().size > 0
+  };
+}
+
+function effectiveSearchUrl(runtime: RawAgentRuntime): string {
+  return resolveWebSearchTemplate(runtime.store, process.env) ?? '';
+}
 
 async function ingestStreamUpload(runtime: RawAgentRuntime, id: string, request: IncomingMessage) {
   try {
@@ -101,7 +114,8 @@ export function attachmentRoutes(runtime: RawAgentRuntime): RouteSpec[] {
               ? 'ui'
               : process.env.RAW_AGENT_WEB_SEARCH_URL?.trim()
                 ? 'env_or_default'
-                : 'default'
+                : 'default',
+            ...proxyWebEffective(runtime)
           }
         });
       }
@@ -111,13 +125,15 @@ export function attachmentRoutes(runtime: RawAgentRuntime): RouteSpec[] {
       pattern: '/api/web/settings',
       handler: async ({ readBody, response }) => {
         const body = (await readBody()) as WebSettingsPatch;
-        const settings = writeWebSettings(runtime.store, body ?? {});
+        const settings = writeWebSettings(runtime.store, body ?? {}, process.env);
+        const searchUrl = effectiveSearchUrl(runtime);
         json(response, 200, {
           settings,
           effective: {
-            searchUrl: settings.searchUrl,
-            configured: Boolean(settings.searchUrl),
-            source: 'ui'
+            searchUrl,
+            configured: Boolean(searchUrl),
+            source: 'ui',
+            ...proxyWebEffective(runtime)
           }
         });
       }

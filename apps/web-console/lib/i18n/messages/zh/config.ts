@@ -78,6 +78,7 @@ export const configMessages = {
   notePgSchemaMissing: 'PostgreSQL 可连接但缺表（{tables}），已回退本地；执行 {migration} 后自动启用。',
   noteRedisUnreachable: '已配置 REDIS_URL 但连不上 Redis（{error}），调度器暂用进程内锁，恢复后自动切回。',
   noteWebSearchMissingQuery: '搜索 URL 模板必须包含 {query}。',
+  noteProxyFakeIpMode: '代理 Fake-IP（198.18.0.0/15）策略为「{mode}」（来源：{source}）。',
   noteMcpStdioInvalid: 'RAW_AGENT_MCP_STDIO 已设置，但没有带 command 的有效条目。',
   noteMcpHttpInvalid: 'RAW_AGENT_MCP_HTTP 已设置，但不是带 url 的 JSON 数组。',
   noteVlMissingEndpoint: '设置了 VL 模型，但没有可用的 base URL / API key（RAW_AGENT_VL_BASE_URL / RAW_AGENT_VL_API_KEY，或主模型的凭证）。',

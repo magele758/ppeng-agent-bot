@@ -906,10 +906,27 @@ export {
   hasPersistedWebSettings,
   normalizeWebSettings,
   readWebSettings,
+  resolveProxyFakeIpMode,
   resolveWebSearchTemplate,
   writeWebSettings
 } from '../tools/web-settings.js';
-export type { WebSettings, WebSettingsPatch, WebSettingsReadStore, WebSettingsStore } from '../tools/web-settings.js';
+export type {
+  ProxyFakeIpMode,
+  WebSettings,
+  WebSettingsPatch,
+  WebSettingsReadStore,
+  WebSettingsStore
+} from '../tools/web-settings.js';
+export {
+  detectLocalProxyFakeIpInterfaces,
+  isProxyFakeIpAddress
+} from '../net/public-fetch.js';
+export { describeToolCatalogStatus } from '../tools/tool-catalog-status.js';
+export type {
+  ToolAvailability,
+  ToolCatalogEntry,
+  ToolUnavailableReason
+} from '../tools/tool-catalog-status.js';
 export {
   BROWSER_INSTALL_HINT,
   formatBrowserError,

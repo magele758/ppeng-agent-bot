@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { nowIso } from '../id.js';
 import { fenceExternalContent } from '../safety/external-content.js';
 import { fetchUrlText, webFetchAllowsPrivate, webSearchFromEnv } from '../tools/web-fetch.js';
+import { resolveProxyFakeIpMode } from '../tools/web-settings.js';
 import { ResearchStore } from './store.js';
 import type { ClaimConfidence, ResearchSource, ResearchTask, SourceKind, TrustLevel } from './types.js';
 
@@ -170,7 +171,12 @@ export class ResearchPipeline {
 
     const searchFn =
       this.deps.search ??
-      ((q: string) => webSearchFromEnv(env, { query: q, maxBytes: 200_000, timeoutMs: 25_000 }));
+      ((q: string) => webSearchFromEnv(env, {
+        query: q,
+        maxBytes: 200_000,
+        timeoutMs: 25_000,
+        allowProxyFakeIp: resolveProxyFakeIpMode(undefined, env)
+      }));
 
     let searchContent = '';
     let searchOk = false;
@@ -231,7 +237,8 @@ export class ResearchPipeline {
           url,
           maxBytes: 120_000,
           timeoutMs: 20_000,
-          allowPrivateHosts: webFetchAllowsPrivate(env)
+          allowPrivateHosts: webFetchAllowsPrivate(env),
+          allowProxyFakeIp: resolveProxyFakeIpMode(undefined, env)
         }));
 
     const evidenceRows: Array<{ id: string; quote: string; sourceTitle: string }> = [];

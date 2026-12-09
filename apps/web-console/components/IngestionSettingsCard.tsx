@@ -4,6 +4,15 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from '@/lib/api';
 import { bytesToMegabytesInput, megabytesInputToBytes } from '@/lib/attachment-upload';
 import { useI18n } from '@/lib/i18n';
+import {
+  fakeIpEnvOverrides,
+  fakeIpNoticeKey,
+  fakeIpSaveNotice,
+  knownFakeIpMode,
+  searchUrlAfterSave,
+  shownFakeIpMode,
+  type ProxyFakeIpMode
+} from './fake-ip-mode';
 import { SettingsGroup } from './ui';
 import styles from './sections/knowledge/knowledge.module.css';
 
@@ -22,7 +31,64 @@ interface BrowserSettings {
 
 interface WebSettings {
   searchUrl: string;
+  proxyFakeIpMode?: ProxyFakeIpMode;
   updatedAt: string;
+}
+
+interface WebEffective {
+  source?: string;
+  searchUrl?: string;
+  proxyFakeIpMode?: string;
+  fakeIpInterfaceDetected?: boolean;
+}
+
+function nextFakeIpMode(value: string | undefined, previous: ProxyFakeIpMode | undefined): ProxyFakeIpMode | undefined {
+  return knownFakeIpMode(value) ?? previous;
+}
+
+function nextFakeIpDetected(value: unknown, previous: boolean): boolean {
+  return typeof value === 'boolean' ? value : previous;
+}
+
+function FakeIpModeControl(props: {
+  saved: ProxyFakeIpMode | undefined;
+  effective: ProxyFakeIpMode | undefined;
+  detected: boolean;
+  busy: boolean;
+  ready: boolean;
+  onChange: (mode: ProxyFakeIpMode) => void;
+}) {
+  const { t } = useI18n();
+  const value = shownFakeIpMode(props.saved, props.effective);
+  const onSelect = (raw: string) => {
+    const next = knownFakeIpMode(raw);
+    if (next) props.onChange(next);
+  };
+  return (
+    <label className={styles.field} htmlFor="proxy-fake-ip-mode">
+      <span>{t('knowledge.ingestion.proxyFakeIpLabel')}</span>
+      <select
+        id="proxy-fake-ip-mode"
+        className="input"
+        value={value}
+        disabled={props.busy || !props.ready}
+        onChange={(event) => onSelect(event.target.value)}
+      >
+        <option value="auto">{t('knowledge.ingestion.proxyFakeIpAuto')}</option>
+        <option value="allow">{t('knowledge.ingestion.proxyFakeIpAllow')}</option>
+        <option value="deny">{t('knowledge.ingestion.proxyFakeIpDeny')}</option>
+      </select>
+      <small className="muted">
+        {props.detected
+          ? t('knowledge.ingestion.proxyFakeIpDetected')
+          : t('knowledge.ingestion.proxyFakeIpNotDetected')}
+      </small>
+      {fakeIpEnvOverrides(props.saved, props.effective) ? (
+        <small className="muted">{t('knowledge.ingestion.proxyFakeIpEnvHint')}</small>
+      ) : null}
+      <small className="muted">{t('knowledge.ingestion.proxyFakeIpHint')}</small>
+    </label>
+  );
 }
 
 function buildQuotaPatch(
@@ -106,6 +172,8 @@ export function IngestionSettingsCard() {
   const [browser, setBrowser] = useState<BrowserSettings | null>(null);
   const [web, setWeb] = useState<WebSettings | null>(null);
   const [searchUrlDraft, setSearchUrlDraft] = useState('');
+  const [effectiveFakeIpMode, setEffectiveFakeIpMode] = useState<ProxyFakeIpMode | undefined>(undefined);
+  const [fakeIpDetected, setFakeIpDetected] = useState(false);
   const [ingSource, setIngSource] = useState<string>('default');
   const [browserSource, setBrowserSource] = useState<string>('env_or_default');
   const [webSource, setWebSource] = useState<string>('default');
@@ -127,7 +195,7 @@ export function IngestionSettingsCard() {
         }>,
         api('/api/web/settings') as Promise<{
           settings: WebSettings;
-          effective?: { source?: string; searchUrl?: string };
+          effective?: WebEffective;
         }>
       ]);
       setIng(i.settings);
@@ -137,6 +205,8 @@ export function IngestionSettingsCard() {
       setWeb(w.settings);
       setWebSource(w.effective?.source ?? 'default');
       setSearchUrlDraft(w.effective?.searchUrl ?? w.settings.searchUrl ?? '');
+      setEffectiveFakeIpMode(knownFakeIpMode(w.effective?.proxyFakeIpMode));
+      setFakeIpDetected(nextFakeIpDetected(w.effective?.fakeIpInterfaceDetected, false));
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     }
@@ -195,11 +265,36 @@ export function IngestionSettingsCard() {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ searchUrl })
-      })) as { settings: WebSettings; effective?: { source?: string; searchUrl?: string } };
+      })) as { settings: WebSettings; effective?: WebEffective };
       setWeb(data.settings);
       setWebSource(data.effective?.source ?? 'ui');
       setSearchUrlDraft(data.effective?.searchUrl ?? data.settings.searchUrl ?? '');
+      setEffectiveFakeIpMode((prev) => nextFakeIpMode(data.effective?.proxyFakeIpMode, prev));
+      setFakeIpDetected((prev) => nextFakeIpDetected(data.effective?.fakeIpInterfaceDetected, prev));
       setMsg(t('knowledge.ingestion.webSearchSaved'));
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveFakeIp = async (proxyFakeIpMode: ProxyFakeIpMode) => {
+    setBusy(true);
+    setMsg(null);
+    setErr(null);
+    try {
+      const data = (await api('/api/web/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ proxyFakeIpMode })
+      })) as { settings: WebSettings; effective?: WebEffective };
+      setWeb(data.settings);
+      setWebSource(data.effective?.source ?? 'ui');
+      setSearchUrlDraft(searchUrlAfterSave(data.effective?.searchUrl, data.settings.searchUrl));
+      setEffectiveFakeIpMode((prev) => nextFakeIpMode(data.effective?.proxyFakeIpMode, prev));
+      setFakeIpDetected((prev) => nextFakeIpDetected(data.effective?.fakeIpInterfaceDetected, prev));
+      setMsg(t(fakeIpNoticeKey(fakeIpSaveNotice(proxyFakeIpMode, data.effective?.proxyFakeIpMode))));
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
@@ -303,6 +398,14 @@ export function IngestionSettingsCard() {
             {t('knowledge.ingestion.webSearchClear')}
           </button>
         </div>
+        <FakeIpModeControl
+          saved={web?.proxyFakeIpMode}
+          effective={effectiveFakeIpMode}
+          detected={fakeIpDetected}
+          busy={busy}
+          ready={web !== null}
+          onChange={(mode) => void saveFakeIp(mode)}
+        />
       </SettingsGroup>
 
       {msg ? (

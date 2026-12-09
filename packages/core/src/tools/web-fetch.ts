@@ -5,7 +5,7 @@ import {
   type PublicFetchDeps
 } from '../net/public-fetch.js';
 import { fenceExternalContent } from '../safety/external-content.js';
-import { WEB_SEARCH_NOT_CONFIGURED } from './web-settings.js';
+import { WEB_SEARCH_NOT_CONFIGURED, resolveProxyFakeIpMode, type WebSettingsReadStore } from './web-settings.js';
 
 export { webFetchAllowsPrivate };
 
@@ -134,6 +134,8 @@ export async function fetchUrlText(options: WebFetchOptions): Promise<{ ok: bool
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const transport = {
     allowPrivateHosts: options.allowPrivateHosts === true,
+    allowProxyFakeIp: options.allowProxyFakeIp,
+    localFakeIpInterfaces: options.localFakeIpInterfaces,
     resolveHost: options.resolveHost,
     request: options.request,
     maxRedirects: options.maxRedirects,
@@ -355,6 +357,9 @@ export interface WebSearchOptions {
   templateUrl?: string;
   maxBytes?: number;
   timeoutMs?: number;
+  /** DNS-resolved 198.18.0.0/15 policy. Omit to use settingsStore, then env, then auto. */
+  allowProxyFakeIp?: PublicFetchDeps['allowProxyFakeIp'];
+  settingsStore?: WebSettingsReadStore;
 }
 
 /**
@@ -376,6 +381,7 @@ export async function webSearchFromEnv(
     url,
     maxBytes: options.maxBytes,
     timeoutMs: options.timeoutMs,
-    allowPrivateHosts: webFetchAllowsPrivate(env)
+    allowPrivateHosts: webFetchAllowsPrivate(env),
+    allowProxyFakeIp: options.allowProxyFakeIp ?? resolveProxyFakeIpMode(options.settingsStore, env)
   });
 }
