@@ -1,6 +1,6 @@
 id: ci-gate-tier2-10x
 title: GitHub Actions 门禁一二档全量冲刺 10 倍提速（零弱化）
-status: approved
+status: implemented
 requirement: |
   用 herdr-flow 完成第一档与第二档零弱化门禁加速，目标在纯免费 GitHub-hosted 4-vCPU（峰值并发 <= 20）下把 Full validation 从 7m47s–9m41s 压到 ~3m30s–4m30s（相对原 35m53s 达 ~8x–10x），并把 PR CI 核心单测从 4m35s 压到 ~2m00s：
   (1) Formal 拆分 concurrency 变异探测（AC-13）至独立测试文件并将 Formal 扩为 4 路闭集 LPT 分片，保持每片 --test-concurrency=1；

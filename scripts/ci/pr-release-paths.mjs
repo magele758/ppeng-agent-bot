@@ -26,6 +26,7 @@ export const RELEASE_GATE_PATHS = [
   '.github/workflows/full-validation.yml',
   '.github/workflows/pr-release-gate.yml',
   '.github/workflows/formal-only.yml',
+  '.github/workflows/formal-verify.yml',
   '.github/workflows/release-gate.yml',
   '.github/workflows/ci.yml',
 ];

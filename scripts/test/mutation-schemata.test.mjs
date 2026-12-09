@@ -501,13 +501,13 @@ test('differential equivalence: bot-policy, skill-proposal-validate, and statefu
   }
 });
 
-test('mutation workflow bounds concurrent slots via max-parallel <= 4 while keeping every module independently retryable and gate intact [AC:ci-gate-10x-speedup#AC-4]', () => {
+test('mutation workflow bounds concurrent slots via max-parallel <= 6 while keeping every module independently retryable and gate intact [AC:ci-gate-10x-speedup#AC-4] [AC:ci-gate-tier2-10x#AC-3]', () => {
   const workflow = parseYaml(fs.readFileSync(path.join(ROOT, '.github/workflows/mutation.yml'), 'utf8'));
   const config = JSON.parse(fs.readFileSync(path.join(ROOT, 'scripts/mutation/mutation.config.json'), 'utf8'));
   const entries = workflow.jobs.mutate.strategy.matrix.include;
   const maxParallel = workflow.jobs.mutate.strategy['max-parallel'];
 
-  assert.ok(Number.isInteger(maxParallel) && maxParallel >= 1 && maxParallel <= 4, `expected max-parallel in 1..4, got ${maxParallel}`);
+  assert.ok(Number.isInteger(maxParallel) && maxParallel >= 1 && maxParallel <= 6, `expected max-parallel in 1..6, got ${maxParallel}`);
   assert.equal(workflow.jobs.mutate.strategy['fail-fast'], false);
 
   const coveredModules = new Set();
