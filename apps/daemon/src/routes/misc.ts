@@ -74,9 +74,9 @@ export function miscRoutes(runtime: RawAgentRuntime, opts: MiscOptions): RouteSp
         const dbPath = join(runtime.stateDir, 'runtime.sqlite');
         try {
           await access(dbPath, constants.R_OK | constants.W_OK);
-          const row = runtime.store.db.prepare('SELECT MAX(version) AS version FROM schema_version').get() as { version?: number } | undefined;
-          if (!Number.isInteger(row?.version)) throw new Error('schema version unavailable');
-          schemaVersion = row!.version;
+          const version = runtime.store.getSchemaVersion();
+          if (!Number.isInteger(version)) throw new Error('schema version unavailable');
+          schemaVersion = version;
           checks['sqliteReadWrite'] = true;
         } catch {
           // Runtime initialization creates the DB before the HTTP server starts.

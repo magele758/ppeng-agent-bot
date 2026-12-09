@@ -24,13 +24,23 @@ export type MessageSearchDb = {
   };
 };
 
-type HitRow = {
+export type MessageSearchBodyRow = {
   messageId: string;
   sessionId: string;
   role: string;
   partsJson: string;
   createdAt: string;
 };
+
+export type MessageSearchStore = {
+  searchSessionMessageBodies(
+    sessionIds: readonly string[],
+    needleLower: string,
+    limit: number
+  ): MessageSearchBodyRow[];
+};
+
+type HitRow = MessageSearchBodyRow;
 
 const SEARCH_SQL = `
 SELECT id AS messageId,
@@ -57,15 +67,29 @@ export function parseMessageSearchLimit(raw: string | null | undefined): number 
 }
 
 export function searchSessionMessageBodies(
-  db: MessageSearchDb,
+  source: MessageSearchStore | MessageSearchDb,
   sessions: readonly MessageSearchSession[],
   q: string,
   limit: number
 ): MessageSearchHit[] {
   const needle = q.trim().toLowerCase();
   if (!needle || sessions.length === 0) return [];
-  const rows = db.prepare(SEARCH_SQL).all(JSON.stringify(sessions.map((session) => session.id)), needle, needle, limit);
-  return rows.flatMap((row) => hitFromRow(row as HitRow, indexSessions(sessions), needle));
+  const rows = readMessageBodyRows(source, sessions.map((session) => session.id), needle, limit);
+  return rows.flatMap((row) => hitFromRow(row, indexSessions(sessions), needle));
+}
+
+function readMessageBodyRows(
+  source: MessageSearchStore | MessageSearchDb,
+  sessionIds: readonly string[],
+  needle: string,
+  limit: number
+): HitRow[] {
+  if (hasMessageSearchStore(source)) return source.searchSessionMessageBodies(sessionIds, needle, limit);
+  return source.prepare(SEARCH_SQL).all(JSON.stringify(sessionIds), needle, needle, limit) as HitRow[];
+}
+
+function hasMessageSearchStore(source: MessageSearchStore | MessageSearchDb): source is MessageSearchStore {
+  return typeof (source as MessageSearchStore).searchSessionMessageBodies === 'function';
 }
 
 function indexSessions(sessions: readonly MessageSearchSession[]): Map<string, MessageSearchSession> {

@@ -1,8 +1,8 @@
-import { LearningService, SourceLedger, StepInboxStore, ValidationError, type RawAgentRuntime } from '@ppeng/agent-core';
+import { LearningService, SourceLedger, ValidationError, type RawAgentRuntime } from '@ppeng/agent-core';
 import type { RouteSpec } from '../routing.js';
 import { json } from '../http-utils.js';
 export function learningRoutes(runtime: RawAgentRuntime): RouteSpec[] {
-    const svc = new LearningService(runtime.store, runtime.stateDir, runtime.modelAdapter), sources = new SourceLedger(runtime.store), queue = new StepInboxStore(runtime.store.db);
+    const svc = new LearningService(runtime.store, runtime.stateDir, runtime.modelAdapter), sources = new SourceLedger(runtime.store), queue = runtime.store.stepInbox();
     const busy = new Set<string>();
     return [
         { method: 'GET', pattern: '/api/sessions/:id/learning', handler: ({ requireParam, response }) => { const sid = requireParam('id'); runtime.getSession(sid); json(response, 200, { cases: svc.list(sid), reports: svc.list(sid, 'report'), candidates: svc.list(sid, 'candidate'), versions: svc.versions(sid), sources: sources.entries(sid), scope: sources.settings(sid), queue: queue.history(sid), queueSettings: queue.settings(sid) }); } },

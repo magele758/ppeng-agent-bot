@@ -77,7 +77,7 @@ export class RedisEventBufferRepository implements EventBufferRepository {
       );
       const maxRes = await client.query(
         `SELECT COALESCE(MAX(seq), -1) AS max_seq FROM ppeng_event_buffer_events
-         WHERE tenant_id = $1 AND user_id = $2 AND session_id = $3 FOR UPDATE`,
+         WHERE tenant_id = $1 AND user_id = $2 AND session_id = $3`,
         [tenantId, userId, sessionId]
       );
       nextSeq = Number(maxRes.rows[0]?.max_seq ?? -1) + 1;

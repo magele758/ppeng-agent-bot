@@ -239,9 +239,7 @@ export class SkillCaptureService {
     for (const controller of this.controllers.values()) controller.abort(new Error('Skill capture interrupted by shutdown'));
     await Promise.allSettled(this.running.values());
   }
-  async suggest(sessionId: string, agentId: string, raw: SkillCaptureSuggestion, options?: {requestKey?: string}): Promise<SkillCaptureRecord> {
-    if (this.closing) throw new SkillProposalError('Skill capture is shutting down');
-    if (!readSkillProposalSettings(this.deps.settingsStore).enabled) throw new SkillProposalError('skill_propose is disabled');
+  private validateSuggestionInput(sessionId: string, raw: SkillCaptureSuggestion): SkillCaptureSuggestion {
     const ownerForLedger = () => this.deps.getBotId?.(sessionId);
     if ('body' in raw) {
       this.rememberRejection(ownerForLedger(), typeof raw.summary === 'string' ? raw.summary : 'body submitted before confirmation', 'validation_failed', 'body');
@@ -264,6 +262,12 @@ export class SkillCaptureService {
       }
       fields[key] = value;
     }
+    return fields;
+  }
+  async suggest(sessionId: string, agentId: string, raw: SkillCaptureSuggestion, options?: {requestKey?: string}): Promise<SkillCaptureRecord> {
+    if (this.closing) throw new SkillProposalError('Skill capture is shutting down');
+    if (!readSkillProposalSettings(this.deps.settingsStore).enabled) throw new SkillProposalError('skill_propose is disabled');
+    const fields = this.validateSuggestionInput(sessionId, raw);
     // Persisted suppression survives reminders, reloads and daemon restarts.
     const matches = (r: StoredCapture) => r.sessionId === sessionId && r.name === fields.name && (options?.requestKey ? r.operationKey === options.requestKey : !r.operationKey) &&
       (r.status === 'pending' || r.status === 'processing' ||

@@ -617,6 +617,23 @@ export type {
   CoreStorageOptions,
   StorageFallbacks
 } from '../storage/repository-factory.js';
+export { createPgPool } from '../storage/cloud/pg-backend.js';
+export type { PgPoolHolder } from '../storage/cloud/pg-backend.js';
+export {
+  DEFAULT_PG_MIGRATIONS_DIR,
+  applyPgMigrations,
+  getPgSchemaVersion,
+  listAppliedPgMigrations,
+  verifyPgCapabilities
+} from '../storage/pg-migrations.js';
+export type {
+  PgMigrationRecord,
+  PgApplyMigrationsOptions,
+  PgApplyMigrationsResult,
+  PgCapabilityReport
+} from '../storage/pg-migrations.js';
+export { extractSearchableText } from '../storage/searchable-text.js';
+export type { SearchTextBackfillResult } from '../storage/searchable-text.js';
 
 export { connectRedisWithTimeout, createBestEffortRedis } from '../storage/cloud/redis-util.js';
 export type { BestEffortRedis } from '../storage/cloud/redis-util.js';

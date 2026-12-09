@@ -1,0 +1,34 @@
+id: pg18-v44-bootstrap
+title: PostgreSQL 空库引导与检索回填不破坏数据
+status: implemented
+notes: 'assumedApproval: standing-order-2026-10-22'
+requirement: |
+  Fresh PostgreSQL bootstrap fails. Both pg-migrate and the PG18 CI suite request capability verification before migration 000 creates the required extensions. A read-only probe of the frozen migrator confirmed that an empty extension catalog causes it to exit before acquiring a migration connection.
+  The v44 backfill reads rows before taking its write lock. A concurrent rewrite can commit newer parts_json and FTS text, then have its index overwritten by the stale batch. An in-memory SQLite reproduction found the updated text in the message payload, no FTS match, and zero pending rows to repair on retry.
+  The backfill performs a full FTS scan for every indexed message because it deletes by the UNINDEXED message_id column. SQLite confirmed the scan in its query plan. The CLI also loads every indexed parts_json payload into memory before applying any batch, so --batch-size does not bound peak memory.
+  The default SQLite dry run opens a writable store and applies pending migrations before checking --apply. It changes the schema of an existing v43 database and can create a database at a missing path.
+criteria:
+  - id: AC-1
+    given: 一个还没有任何扩展、也还没有完成引导迁移的 PostgreSQL 数据库
+    when: 执行迁移并要求最后核对能力
+    then: 会先连上数据库并完成引导迁移，再核对扩展与中文检索能力，而不是在连上之前就因为扩展目录为空退出
+  - id: AC-2
+    given: 引导迁移已经记录在案，但所需扩展缺失
+    when: 再次执行迁移并要求核对能力
+    then: 在取得迁移锁之前就失败，不会继续改库
+  - id: AC-3
+    given: 一条尚未回填的历史消息，在回填进入写事务时正文和检索索引已被改成更新的文本
+    when: 回填这一批
+    then: 检索索引和可检索文本都是更新后的正文，用新文本能搜到这条消息，用旧文本搜不到
+  - id: AC-4
+    given: 历史消息已经进入全文索引
+    when: 回填删除其中一条旧索引
+    then: 这条删除按行号等值定位，查询计划不是无约束的整表扫描
+  - id: AC-5
+    given: 多条已索引消息，指定的批次大小小于消息总数
+    when: 估算回填后的检索文本体积
+    then: 估算覆盖全部已索引消息，但每一页装入内存的正文条数不超过批次大小
+  - id: AC-6
+    given: 数据库路径不存在，或已有一个尚未回填的旧版本数据库
+    when: 以默认演练方式运行回填命令
+    then: 不创建缺失的数据库文件，也不改旧库的表结构或版本

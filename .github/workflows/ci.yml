@@ -103,3 +103,53 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: node scripts/ci/main-full-health.mjs
+  pg-contract:
+    name: PG18 contract
+    if: ${{ github.event_name != 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg18-trixie
+        env:
+          POSTGRES_DB: ppeng_test
+          POSTGRES_USER: ppeng
+          POSTGRES_PASSWORD: ppeng_ci_password
+          POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale-provider=icu --icu-locale=zh-Hans-CN"
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ppeng -d ppeng_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build workspace packages
+        run: node scripts/build-workspace.mjs
+      - name: Load pg_stat_statements before extension bootstrap
+        run: |
+          cid="$(docker ps -q --filter ancestor=pgvector/pgvector:0.8.7-pg18-trixie | head -n 1)"
+          test -n "$cid"
+          docker exec -e PGPASSWORD=ppeng_ci_password "$cid" \
+            psql -h 127.0.0.1 -U ppeng -d ppeng_test -v ON_ERROR_STOP=1 \
+            -c "ALTER SYSTEM SET shared_preload_libraries = 'pg_stat_statements';"
+          docker restart "$cid"
+          ready=0
+          for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
+            if docker exec "$cid" pg_isready -U ppeng -d ppeng_test; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          test "$ready" -eq 1
+      - name: PostgreSQL 18 contract
+        run: node scripts/ci/pg-contract.mjs --required
+        env:
+          PG_CONTRACT_TEST_URL: postgres://ppeng:ppeng_ci_password@127.0.0.1:5432/ppeng_test

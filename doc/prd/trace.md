@@ -3620,6 +3620,14 @@ Public library page share HTML (read-only)
 
 - `packages/core/test/payment-mandatory-skill.test.js`
 
+### pg18-v44-bootstrap
+
+PostgreSQL 空库引导与检索回填不破坏数据
+
+- `packages/core/test/pg-migrations-unit.test.js`
+- `packages/core/test/v44-search-text-fts.test.js`
+- `scripts/test/backfill-search-text.test.mjs`
+
 ### play-context-replay
 
 Play 上下文回放

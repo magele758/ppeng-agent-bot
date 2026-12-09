@@ -4109,6 +4109,15 @@
       ]
     },
     {
+      "id": "pg18-v44-bootstrap",
+      "title": "PostgreSQL 空库引导与检索回填不破坏数据",
+      "tests": [
+        "packages/core/test/pg-migrations-unit.test.js",
+        "packages/core/test/v44-search-text-fts.test.js",
+        "scripts/test/backfill-search-text.test.mjs"
+      ]
+    },
+    {
       "id": "play-context-replay",
       "title": "Play 上下文回放",
       "tests": [
