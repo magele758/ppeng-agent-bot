@@ -2369,6 +2369,10 @@ details.trace-row,
   color: var(--ui-text, inherit);
 }
 
+.bot-goal-live-strip:has(.bot-goal-directive-form) {
+  max-height: 26rem;
+}
+
 .bot-goal-live-strip__summary {
   margin: 0;
   font-size: 12px;
@@ -2418,12 +2422,21 @@ details.trace-row,
 .bot-goal-directive-form {
   flex: 1 0 100%;
   display: grid;
-  gap: 6px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 8px;
   margin: 2px 0 4px;
   padding: 8px;
   border: 1px solid var(--ui-border);
   border-radius: 8px;
   background: var(--ui-bg-subtle, transparent);
+}
+
+.bot-goal-directive-form__title,
+.bot-goal-directive-form__notice,
+.bot-goal-directive-form__actions,
+.bot-goal-directive-form__field:has(textarea),
+.bot-goal-directive-form__field:has(input) {
+  grid-column: 1 / -1;
 }
 
 .bot-goal-directive-form__title,

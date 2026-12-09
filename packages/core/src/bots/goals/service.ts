@@ -103,10 +103,11 @@ function liveRunning(execution: GoalExecution | undefined, goal: BotGoal, now: n
 }
 function staleActive(execution: GoalExecution | undefined, goal: BotGoal, now: number): boolean {
   if (!execution || execution.status !== 'running') return false;
-  return execution.goalRevision !== goal.revision || execution.leaseUntil <= now;
+  if (execution.leaseUntil <= now) return true;
+  return !goal.draining && execution.goalRevision !== goal.revision;
 }
 function steerIdle(goal: BotGoal): boolean {
-  return goal.status === 'queued' || goal.status === 'paused' || goal.status === 'blocked';
+  return goal.status === 'queued' || goal.status === 'paused' || goal.status === 'blocked' || goal.status === 'waiting' || goal.draining === true;
 }
 function writeObjective(goal: BotGoal, objective: string | undefined): void {
   if (objective === undefined) return;
