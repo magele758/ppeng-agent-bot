@@ -1,6 +1,7 @@
 'use client';
 
 import { useI18n } from '@/lib/i18n';
+import styles from './BotDetailSkills.module.css';
 
 /** Matches packages/core BOT_SKILL_PRELOAD_MAX. */
 export const SKILL_PRELOAD_MAX = 8;
@@ -26,9 +27,9 @@ export function BotDetailSkillPreloadControl({ policy, skillId, skillName, manua
   const normalized = normalizeSkillPolicy(policy);
   const checked = normalized.preloadIds.includes(skillId);
   return (
-    <div data-testid={`skill-preload-${skillId}`}>
+    <div className={styles.preloadRow} data-testid={`skill-preload-${skillId}`}>
       <ManualOnlyNote show={manualOnly} />
-      <label>
+      <label className={styles.checkLabel}>
         <input
           type="checkbox"
           aria-label={`${t('skillProposals.defaultLoad')} ${skillName}`}
@@ -46,13 +47,13 @@ export function BotDetailSkillPreloadControl({ policy, skillId, skillName, manua
 function ManualOnlyNote({ show }: { show: boolean }) {
   const { t } = useI18n();
   if (!show) return null;
-  return <p data-testid="skill-manual-only">{t('skillProposals.manualOnly')}</p>;
+  return <p className={styles.manualOnly} data-testid="skill-manual-only">{t('skillProposals.manualOnly')}</p>;
 }
 
 function PreloadMark({ show }: { show: boolean }) {
   const { t } = useI18n();
   if (!show) return null;
-  return <span data-testid="skill-default-loaded">{t('skillProposals.defaultLoaded')}</span>;
+  return <span className={styles.preloadBadge} data-testid="skill-default-loaded">{t('skillProposals.defaultLoaded')}</span>;
 }
 
 function preloadLocked(disabled: boolean, checked: boolean, count: number): boolean {

@@ -10,14 +10,19 @@ export interface ParsedGoalDirectedMessage {
   body: string;
 }
 
+function matchGoalPrefix(text: string): RegExpExecArray | null {
+  return GOAL_PREFIX_RE.exec(text);
+}
+
+function buildParsedGoalMessage(match: RegExpExecArray): ParsedGoalDirectedMessage | undefined {
+  const goalRef = (match[1] ?? '').trim();
+  return goalRef ? { goalRef, body: (match[2] ?? '').trim() } : undefined;
+}
+
 export function parseGoalDirectedMessage(text: string | null | undefined): ParsedGoalDirectedMessage | undefined {
   if (typeof text !== 'string') return undefined;
-  const match = GOAL_PREFIX_RE.exec(text);
-  if (!match) return undefined;
-  const goalRef = (match[1] ?? '').trim();
-  const body = (match[2] ?? '').trim();
-  if (!goalRef) return undefined;
-  return { goalRef, body };
+  const match = matchGoalPrefix(text);
+  return match ? buildParsedGoalMessage(match) : undefined;
 }
 
 export function stripGoalDirectedPrefix(text: string): string {
@@ -28,3 +33,18 @@ export function stripGoalDirectedPrefix(text: string): string {
 
 export const A2UI_ACTION_SUBMITTED_EVENT = 'ppeng-a2ui-action-submitted';
 export const BOT_GOALS_CHANGED_EVENT = 'ppeng-bot-goals-changed';
+
+export function readEventSessionId(event: { detail?: { sessionId?: unknown } } | null | undefined): string | undefined {
+  const sessionId = event?.detail?.sessionId;
+  return typeof sessionId === 'string' ? sessionId : undefined;
+}
+
+/** Refresh only the chat that just submitted the card action. */
+export function a2uiActionTargetsSession(detailSessionId: string | undefined, openSessionId: string | null): boolean {
+  return Boolean(detailSessionId) && detailSessionId === openSessionId;
+}
+
+/** A goals-changed event with no session id refreshes every open goals panel. */
+export function botGoalsChangeTargetsSession(detailSessionId: string | undefined, openSessionId: string): boolean {
+  return !detailSessionId || detailSessionId === openSessionId;
+}

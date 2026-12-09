@@ -3,7 +3,9 @@ import test from 'node:test';
 import {
   goalControlReceipt,
   goalControlStatusKey,
+  goalControlUiEffect,
   newClientRequestId,
+  nextStickyGoalId,
   selectionAfterSend,
   steerSuccessStatus,
   type GoalControlOutcome,
@@ -87,6 +89,32 @@ test('plain steer status matches the previous branches [AC:bot-running-goal-cont
     steerSuccessStatus(echo, { status: 'steered', route: 'goal_control' }, { immediate: false, execMode: 'steering', interruptPolicy: 'steer' }),
     'play.status.steered',
   );
+});
+
+test('goal control without a residual steer clears the optimistic bubble and refreshes goals', () => {
+  assert.deepEqual(goalControlUiEffect(controlPayload('applied', { residualSteer: false })), {
+    refreshGoals: true,
+    clearOptimistic: true,
+  });
+  assert.deepEqual(goalControlUiEffect({ status: 'steered', route: 'goal_control' }), {
+    refreshGoals: true,
+    clearOptimistic: true,
+  });
+  assert.deepEqual(goalControlUiEffect(controlPayload('queued', { residualSteer: true })), {
+    refreshGoals: true,
+    clearOptimistic: false,
+  });
+  assert.deepEqual(goalControlUiEffect({ status: 'steered' }), { refreshGoals: false, clearOptimistic: false });
+  assert.deepEqual(goalControlUiEffect(null), { refreshGoals: false, clearOptimistic: false });
+  assert.deepEqual(goalControlUiEffect(undefined), { refreshGoals: false, clearOptimistic: false });
+});
+
+test('an accepted idle bot send consumes the sticky goal once [AC:bot-running-goal-control#AC-1]', () => {
+  assert.equal(nextStickyGoalId({ surface: 'bot', selectedGoalId: 'goal-b', accepted: true }), null);
+  assert.equal(nextStickyGoalId({ surface: 'bot', selectedGoalId: 'goal-b', accepted: false }), 'goal-b');
+  assert.equal(nextStickyGoalId({ surface: 'chat', selectedGoalId: 'goal-b', accepted: true }), 'goal-b');
+  assert.equal(nextStickyGoalId({ surface: 'bot', selectedGoalId: null, accepted: true }), null);
+  assert.equal(nextStickyGoalId({ surface: 'bot', selectedGoalId: '', accepted: true }), '');
 });
 
 test('client request ids are non-empty and distinct [AC:bot-running-goal-control#AC-6]', () => {

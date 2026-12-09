@@ -1101,6 +1101,8 @@ export const play = {
     childTasksEmpty: '目前没有子任务'
   },
 
+  goalDirectedTag: '目标指令',
+
   status: {
     speechUnsupported: '当前浏览器不支持语音听写',
     speechError: '语音听写: {error}',

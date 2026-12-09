@@ -279,6 +279,10 @@ html[data-theme="light"]:is([data-skin="classic"], :not([data-skin])) .lab-shell
   position: absolute;
   inset: 10px 12px auto;
   z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   padding: 0;
   min-height: 0;
   height: auto;
@@ -290,7 +294,9 @@ html[data-theme="light"]:is([data-skin="classic"], :not([data-skin])) .lab-shell
 }
 .lab-shell .chat-panel-header--floating .chat-panel-header__text {
   flex: 0 1 auto;
-  max-width: calc(100% - 64px);
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   padding: 5px 12px 5px 6px;
   border-radius: 24px;
   background: var(--ui-surface);
@@ -299,9 +305,9 @@ html[data-theme="light"]:is([data-skin="classic"], :not([data-skin])) .lab-shell
 }
 .lab-shell .chat-panel-header--floating .chat-panel-header__actions {
   display: flex;
-  position: absolute;
-  top: 0;
-  inset-inline-end: 0;
+  align-items: center;
+  position: static;
+  flex: 0 0 auto;
   transform: none;
   gap: 2px;
   width: auto;
@@ -311,8 +317,26 @@ html[data-theme="light"]:is([data-skin="classic"], :not([data-skin])) .lab-shell
   box-shadow: 0 2px 10px rgb(0 0 0 / 0.08);
   pointer-events: auto;
 }
-.lab-shell .chat-panel-header--floating .chat-panel-header__face { width: 32px; height: 32px; }
+.lab-shell .chat-panel-header--floating .chat-panel-header__face { width: 32px; height: 32px; flex-shrink: 0; }
+.lab-shell .chat-panel-header--floating .chat-panel-title {
+  padding: 5px 6px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .lab-shell .play-main:has(> .chat-panel-header--floating) .chat-feed { padding-top: 76px; scroll-padding-top: 76px; }
+.lab-shell .play-main:has(> .chat-panel-header--floating:not(.is-mobile-open)):not(:has(> .goal-status-card)):not(:has(> .play-group-context:not(:empty))) .chat-feed {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, rgb(0 0 0 / 0.35) 28px, #000 60px);
+  mask-image: linear-gradient(to bottom, transparent 0, rgb(0 0 0 / 0.35) 28px, #000 60px);
+}
+.lab-shell .play-main:has(> .chat-panel-header--floating:not(.is-mobile-open)) > .goal-status-card {
+  margin-top: 60px;
+}
+.lab-shell .play-main:has(> .chat-panel-header--floating:not(.is-mobile-open)):has(> .goal-status-card) .chat-feed {
+  padding-top: 12px;
+  scroll-padding-top: 16px;
+}
 .lab-shell .play-main.chat-panel .session-recap {
   padding: 4px 0;
   border: 0;
@@ -330,19 +354,77 @@ html[data-theme="light"] .lab-shell .list-item.list-item--session {
   box-shadow: none;
 }
 .lab-shell .play-main:has(> .chat-panel-header--floating) .chat-panel-body:has(.goal-status-card) { padding-top: 64px; }
-@media (max-width: 760px) {
-  .lab-shell .play-main.chat-panel > .chat-panel-header--floating.is-mobile-open {
-    position: relative;
-    inset: auto;
-    margin: 10px 12px;
-    flex-shrink: 0;
-  }
-  .lab-shell .play-main:has(> .chat-panel-header--floating.is-mobile-open) .chat-panel-body { padding-top: 0; }
-}
-
-.lab-shell .chat-panel-header--floating .chat-panel-title { padding: 5px 6px; }
 .lab-shell .play-group-context { flex: 0 1 auto; min-height: 0; overflow: auto; }
 .lab-shell .play-group-context:not(:empty) { padding-top: 64px; }
 .lab-shell .play-group-context:empty { display: none; }
 .lab-shell .chat-panel-header.chat-panel-header--floating:not(.is-mobile-open) .chat-panel-header__actions { display: flex; }
-.lab-shell .chat-panel-header--floating .chat-panel-title { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 760px) {
+  .lab-shell .play-main.chat-panel > .chat-panel-header--floating {
+    inset: 8px 8px auto;
+    gap: 6px;
+    padding: 0;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .lab-shell .chat-panel-header--floating .chat-panel-header__text {
+    flex: 0 1 auto;
+    min-width: 0;
+    padding: 3px 8px 3px 5px;
+  }
+  .lab-shell .chat-panel-header--floating .chat-panel-header__face { width: 28px; height: 28px; }
+  .lab-shell .chat-panel-header--floating .chat-panel-title { padding: 2px 3px; }
+  .lab-shell .chat-panel-header--floating .chat-panel-header__title-row { gap: 4px; min-width: 0; }
+  .lab-shell .chat-panel-header--floating .chat-panel-header__title-row > :is(.btn, [data-testid="sidechat-entry"], [data-testid="sidechat-return"], .chat-panel-header__mobile-toggle) {
+    min-height: 32px;
+    padding: 0 6px;
+    font-size: 12px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .lab-shell .chat-panel-header--floating .chat-panel-header__actions {
+    padding: 3px 4px;
+    gap: 2px;
+    flex-shrink: 0;
+  }
+  .lab-shell .chat-panel-header--floating .chat-panel-header__actions :is(.btn, .btn-icon) {
+    min-height: 32px;
+    padding: 0 6px;
+    font-size: 12px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .lab-shell .play-main.chat-panel > .chat-panel-header--floating.is-mobile-open {
+    position: relative;
+    inset: auto;
+    margin: 8px;
+    flex-shrink: 0;
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+  .lab-shell .play-main.chat-panel > .chat-panel-header--floating.is-mobile-open .chat-panel-header__text {
+    flex: 1 1 100%;
+    overflow: visible;
+  }
+  .lab-shell .play-main.chat-panel > .chat-panel-header--floating.is-mobile-open .chat-panel-header__actions {
+    width: 100%;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .lab-shell .play-main:has(> .chat-panel-header--floating.is-mobile-open) .chat-panel-body { padding-top: 0; }
+  .lab-shell .play-main:has(> .chat-panel-header--floating.is-mobile-open) .chat-feed { padding-top: 12px; scroll-padding-top: 16px; }
+}
+@media (max-width: 480px) {
+  .lab-shell .play-main.chat-panel > .chat-panel-header--floating {
+    inset: 8px 6px auto;
+    gap: 4px;
+  }
+  .lab-shell .chat-panel-header--floating .chat-panel-header__text {
+    padding: 3px 6px 3px 4px;
+  }
+  .lab-shell .chat-panel-header--floating .chat-panel-header__title-row > :is(.btn, [data-testid="sidechat-entry"], [data-testid="sidechat-return"], .chat-panel-header__mobile-toggle) {
+    padding: 0 5px;
+  }
+  .lab-shell .chat-panel-header--floating .chat-panel-header__actions :is(.btn, .btn-icon) {
+    padding: 0 5px;
+  }
+}

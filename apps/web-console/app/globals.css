@@ -292,13 +292,14 @@ body,
 }
 .a2ui-table th,
 .a2ui-table td {
-  padding: 0.35rem 0.55rem;
+  padding: 0.4rem 0.7rem;
   border-bottom: 1px solid var(--color-border-strong);
   vertical-align: top;
+  white-space: nowrap;
 }
 .a2ui-table th {
   font-weight: 600;
-  color: var(--color-text-secondary);
+  color: var(--ui-text-muted, var(--muted, #5c6370));
   background: color-mix(in srgb, var(--color-text-primary) 4%, transparent);
 }
 .a2ui-table__cell--left { text-align: left; }
@@ -310,7 +311,7 @@ body,
   background: color-mix(in srgb, var(--color-text-primary) 6%, transparent);
 }
 .a2ui-table__row--action:focus-visible {
-  outline: 2px solid var(--color-text-secondary);
+  outline: 2px solid var(--ui-text-muted, var(--muted, #5c6370));
   outline-offset: -2px;
 }
 .a2ui-table__row-action {
@@ -324,7 +325,7 @@ body,
   padding: 0.65rem 0.75rem;
   border: 1px dashed var(--color-border-strong);
   border-radius: var(--radius-xs);
-  color: var(--color-text-secondary);
+  color: var(--ui-text-muted, var(--muted, #5c6370));
   background: color-mix(in srgb, var(--color-text-primary) 3%, transparent);
 }
 
@@ -343,7 +344,7 @@ body,
 }
 .a2ui-chart-card__title { font-size: 0.95rem; }
 .a2ui-chart-card__subtitle {
-  color: var(--color-text-secondary);
+  color: var(--ui-text-muted, var(--muted, #5c6370));
   font-size: 0.85em;
 }
 .a2ui-chart-body--pie {
@@ -363,13 +364,16 @@ body,
   fill: currentColor;
   font-size: 10px;
 }
+.a2ui-chart--line .a2ui-chart__label {
+  font-size: 12px;
+}
 .a2ui-chart__axis {
   stroke: var(--color-border-strong);
   stroke-width: 1;
 }
 .a2ui-chart__line {
   fill: none;
-  stroke: var(--color-text-secondary);
+  stroke: var(--ui-accent, #3b82f6);
   stroke-width: 2.25;
   stroke-linejoin: round;
   stroke-linecap: round;
@@ -408,7 +412,7 @@ body,
 .a2ui-chart-total {
   margin-left: auto;
   font-variant-numeric: tabular-nums;
-  color: var(--color-text-secondary);
+  color: var(--ui-text-muted, var(--muted, #5c6370));
 }
 .a2ui-chart-total { margin: 0.35rem 0 0; font-size: 0.85em; }
 @media (max-width: 520px) {

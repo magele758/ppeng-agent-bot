@@ -25,6 +25,7 @@ function loadModule() {
       const text = key.split('.').reduce<unknown>((node, part) => (node && typeof node === 'object' ? (node as Record<string, unknown>)[part] : undefined), zh);
       return typeof text === 'string' ? text.replace(/\{([A-Za-z0-9_]+)\}/g, (matched, name: string) => vars && name in vars ? String(vars[name]) : matched) : key;
     } }) };
+    if (id.endsWith('.module.css')) return new Proxy({}, { get: (_t, key) => (key === '__esModule' ? false : String(key)) });
     return localRequire(id);
   };
   new Function('require', 'module', 'exports', compiled)(requireComponent, mod, mod.exports);

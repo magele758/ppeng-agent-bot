@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import { goalActions, goalSettingFieldMax, goalsPanelState, stackOrderIds, type BotGoalView, type BotGoalsSnapshot, type BotGoalSettings, type GoalStrategy } from '@/lib/bot-goals';
+import { BOT_GOALS_CHANGED_EVENT, botGoalsChangeTargetsSession, goalActions, goalSettingFieldMax, goalsPanelState, readEventSessionId, stackOrderIds, type BotGoalView, type BotGoalsSnapshot, type BotGoalSettings, type GoalStrategy } from '@/lib/bot-goals';
 import { BotGoalStackControls, GoalAlias } from './BotGoalStackControls';
 import './bot-goals.css';
 
@@ -42,8 +42,20 @@ export function BotGoals({ botId, sessionId, selectedGoalId, onSelectGoal, initi
       await load(ac.signal);
       if (!ac.signal.aborted) timer = setTimeout(refresh, 5000);
     };
+    const onGoalsChanged = (event: Event) => {
+      const detailSessionId = readEventSessionId(event as CustomEvent<{ sessionId?: string }>);
+      if (!botGoalsChangeTargetsSession(detailSessionId, sessionId)) return;
+      void load();
+    };
+    window.addEventListener?.(BOT_GOALS_CHANGED_EVENT, onGoalsChanged);
     void refresh();
-    return () => { alive.current = false; revision.current++; ac.abort(); clearTimeout(timer); };
+    return () => {
+      alive.current = false;
+      revision.current++;
+      ac.abort();
+      clearTimeout(timer);
+      window.removeEventListener?.(BOT_GOALS_CHANGED_EVENT, onGoalsChanged);
+    };
   }, [base, sessionId]);
   const mutate = async (path: string, method: string, body: Record<string, unknown>) => {
     setBusy(true); setError(''); setSaved(false);

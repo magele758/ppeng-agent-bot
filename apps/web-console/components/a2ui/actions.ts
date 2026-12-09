@@ -1,4 +1,5 @@
 import { api } from '@/lib/api';
+import { A2UI_ACTION_SUBMITTED_EVENT } from '@/lib/goal-message-display';
 import type { A2uiDraft } from './draft-storage';
 import type { ActionPayload, SurfaceDraftPayload } from './types';
 
@@ -59,6 +60,11 @@ export async function postA2uiAction(sessionId: string, payload: ActionPayload):
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)
   });
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(A2UI_ACTION_SUBMITTED_EVENT, {
+      detail: { sessionId, surfaceId: payload.surfaceId, name: payload.name }
+    }));
+  }
   return extractPostResult(data, payload.surfaceId);
 }
 

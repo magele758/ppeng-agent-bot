@@ -22,7 +22,7 @@ import {
 import { collapseRepeatedLines } from '@/lib/collapse-repeated-lines';
 import { stripLeakedMonologue } from '@/lib/leaked-monologue';
 import { toolDisplayName } from '@/lib/skill-load-label';
-import { briefStreamSegments, showProcessNote, visibleBriefParts } from '@/lib/session-brief';
+import { briefStreamSegments, showProcessNote, visibleBriefPartEntries } from '@/lib/session-brief';
 import { SessionBriefDisclosure } from './SessionBriefDisclosure';
 import { parseCronUserPrompt } from '@/lib/cron';
 import { isApprovalContinueMessage } from '@/lib/approval-continue';
@@ -35,6 +35,7 @@ import { A2uiSurface } from './a2ui/A2uiSurface';
 import { ReadableMessage } from './ReadableMessage';
 import { MarkdownHtml } from './MarkdownHtml';
 import { parseA2uiActionBubble, type A2uiActionBubble } from '@/lib/a2ui-action-display';
+import { parseGoalDirectedMessage } from '@/lib/goal-message-display';
 import { ChatMarkdownHost } from './ChatMarkdownHost';
 import { foldA2uiMessages } from './a2ui/fold';
 import { surfacePartKey, useSurfaceContext } from './a2ui/SurfaceContext';
@@ -787,9 +788,41 @@ function A2uiActionDetails({ bubble }: { bubble: A2uiActionBubble }) {
   );
 }
 
+function userBubbleKind(role: string, text: string, modelView?: boolean): 'a2ui' | 'goal' | 'plain' {
+  if (modelView || role !== 'user') return 'plain';
+  if (parseA2uiActionBubble(text)) return 'a2ui';
+  if (parseGoalDirectedMessage(text)) return 'goal';
+  return 'plain';
+}
+
+function A2uiFromText({ text }: { text: string }) {
+  const bubble = parseA2uiActionBubble(text);
+  if (!bubble) return null;
+  return <A2uiActionBubbleBody bubble={bubble} />;
+}
+
+function GoalDirectedBody({ text }: { text: string }) {
+  const { t } = useI18n();
+  const parsed = parseGoalDirectedMessage(text);
+  if (!parsed) return <MarkdownHtml className="chat-bubble__body chat-bubble__md" text={text} />;
+  return (
+    <>
+      <span className="chat-tool-fold__pill chat-tool-fold__pill--steer">{t('play.goalDirectedTag')}</span>
+      <MarkdownHtml className="chat-bubble__body chat-bubble__md" text={parsed.body} />
+    </>
+  );
+}
+
+function SpecialUserBody({ role, text, modelView }: { role: string; text: string; modelView?: boolean }) {
+  const kind = userBubbleKind(role, text, modelView);
+  if (kind === 'a2ui') return <A2uiFromText text={text} />;
+  if (kind === 'goal') return <GoalDirectedBody text={text} />;
+  return null;
+}
+
 function ChatBubbleBody({ role, text, modelView }: { role: string; text: string; modelView?: boolean }) {
-  const bubble = !modelView && role === 'user' ? parseA2uiActionBubble(text) : undefined;
-  if (bubble) return <A2uiActionBubbleBody bubble={bubble} />;
+  const kind = userBubbleKind(role, text, modelView);
+  if (kind !== 'plain') return <SpecialUserBody role={role} text={text} modelView={modelView} />;
   return <MarkdownHtml className="chat-bubble__body chat-bubble__md" text={text} />;
 }
 
@@ -806,13 +839,18 @@ function PlainTurnBody({
   messageKey?: string;
   modelView?: boolean;
 }) {
-  const bubble = !modelView && role === 'user' ? parseA2uiActionBubble(rawText) : undefined;
-  if (bubble) return <A2uiActionBubbleBody bubble={bubble} />;
+  const kind = userBubbleKind(role, rawText, modelView);
+  if (kind !== 'plain') return <SpecialUserBody role={role} text={rawText} modelView={modelView} />;
   return <ReadableMessage text={text} role={role} messageKey={messageKey} />;
+}
+
+function sourcePartIndex(partIndices: readonly number[] | undefined, pi: number): number {
+  return partIndices ? (partIndices[pi] ?? pi) : pi;
 }
 
 function StructuredBubble({
   parts,
+  partIndices,
   role,
   sessionId,
   msgIndex,
@@ -821,6 +859,7 @@ function StructuredBubble({
   resolvedCallIds
 }: {
   parts: MessagePart[];
+  partIndices?: readonly number[];
   role: string;
   sessionId: string;
   msgIndex: number;
@@ -901,7 +940,7 @@ function StructuredBubble({
           key={nodes.length}
           p={p}
           call={
-            toolCallsById?.get(p.toolCallId) ?? toolCallsById?.get(toolIoPartKey(msgIndex, pi))
+            toolCallsById?.get(p.toolCallId) ?? toolCallsById?.get(toolIoPartKey(msgIndex, sourcePartIndex(partIndices, pi)))
           }
           modelView={modelView}
           sessionId={sessionId}
@@ -915,7 +954,7 @@ function StructuredBubble({
           p={p}
           sessionId={sessionId}
           msgIndex={msgIndex}
-          partIndex={pi}
+          partIndex={sourcePartIndex(partIndices, pi)}
         />
       );
     }
@@ -1039,6 +1078,15 @@ function TurnActions(p: TurnActionsProps) {
   </>;
 }
 
+function resolveBriefTurn(m: ChatMessage, brief: boolean): { shown: ChatMessage; partIndices?: readonly number[] } {
+  if (!brief) return { shown: m };
+  const entries = visibleBriefPartEntries(m.parts);
+  return {
+    shown: { ...m, parts: entries.map((entry) => entry.part) },
+    partIndices: entries.map((entry) => entry.sourceIndex)
+  };
+}
+
 export function ChatTurnFromMessage({
   m,
   sessionId = '',
@@ -1066,7 +1114,7 @@ export function ChatTurnFromMessage({
 }) {
   const { t } = useI18n();
   const assistantName = useAssistantName();
-  const shown = brief ? { ...m, parts: visibleBriefParts(m.parts) } : m;
+  const { shown, partIndices: shownPartIndices } = resolveBriefTurn(m, brief);
   const r = normalizedRole(m);
   const sidechatId = useCompletedSourceId(r, m, msgIndex);
   const storedReply = r === 'user' ? readStoredReplyTo(m) : null;
@@ -1095,6 +1143,7 @@ export function ChatTurnFromMessage({
       <div className="chat-bubble--stream-blocks">
         <StructuredBubble
           parts={shown.parts}
+          partIndices={shownPartIndices}
           role={r}
           sessionId={sessionId}
           msgIndex={msgIndex}

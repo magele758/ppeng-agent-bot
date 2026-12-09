@@ -2,12 +2,21 @@
 import { messageRetryBusy, retryMessageBody, runMessageRetry, userMessageText } from '@/lib/user-message-actions';
 import { goalMessage } from '@/lib/bot-goals';
 import {
+  goalControlUiEffect,
   newClientRequestId,
+  nextStickyGoalId,
   selectionAfterSend,
   steerSuccessStatus,
   type GoalControlReceiptView,
   type SteerReceiptPayload
 } from '@/lib/running-goal-control';
+import {
+  A2UI_ACTION_SUBMITTED_EVENT,
+  BOT_GOALS_CHANGED_EVENT,
+  a2uiActionTargetsSession,
+  readEventSessionId,
+  stripGoalDirectedPrefix
+} from '@/lib/goal-message-display';
 import { composerMessageToSend } from '@/lib/composer-next-hint';
 import { useChatAttachments } from './useChatAttachments';
 import { composerDraftSpot } from '@/lib/composer-draft';
@@ -1305,6 +1314,18 @@ export function usePlayChat(deps: PlayChatDeps) {
   }, [playSurface, selectedSessionRef, showModelView, t]);
 
   useEffect(() => {
+    const onA2uiAction = (event: Event) => {
+      const sessionId = readEventSessionId(event as CustomEvent<{ sessionId?: string }>);
+      if (!a2uiActionTargetsSession(sessionId, selectedSessionRef.current)) return;
+      // Reloads the transcript only. Does not claim, abort, or clear the live stream.
+      void refreshPlayPanel();
+      requestScrollPlayToBottom();
+    };
+    window.addEventListener(A2UI_ACTION_SUBMITTED_EVENT, onA2uiAction);
+    return () => window.removeEventListener(A2UI_ACTION_SUBMITTED_EVENT, onA2uiAction);
+  }, [refreshPlayPanel, requestScrollPlayToBottom, selectedSessionRef]);
+
+  useEffect(() => {
     const sid = selectedSessionRef.current;
     if (!sid) return;
     let cancelled = false;
@@ -2266,7 +2287,7 @@ export function usePlayChat(deps: PlayChatDeps) {
         anchorSteerSplit();
         acknowledgeLocalSendCommitted();
         requestScrollPlayToBottom();
-        setOptimisticUser(userPreviewText(text, []));
+        setOptimisticUser(userPreviewText(stripGoalDirectedPrefix(text), []));
         setOptimisticContext(contextLabels);
         clearComposerOnly();
       }
@@ -2290,6 +2311,19 @@ export function usePlayChat(deps: PlayChatDeps) {
         if (reason === 'no_session') return t('play.status.noSession');
         if (reason === 'steer_disabled') return t('play.status.steerDisabled');
         return reason || t('play.status.notAccepted');
+      }
+
+      function applyGoalControlUi(data: Receipt) {
+        const effect = goalControlUiEffect(data);
+        if (!effect.refreshGoals) return;
+        window.dispatchEvent(new CustomEvent(BOT_GOALS_CHANGED_EVENT, { detail: { sessionId: steerSessionId } }));
+        if (!effect.clearOptimistic) return;
+        pendingSteerTextRef.current = null;
+        pendingSteerSessionRef.current = null;
+        clearSteerSplit();
+        setOptimisticUser(null);
+        setOptimisticContext([]);
+        setOptimisticReply(null);
       }
 
       async function submit() {
@@ -2320,6 +2354,7 @@ export function usePlayChat(deps: PlayChatDeps) {
         }
         clearComposerOnly();
         setSelectedGoalId(selectionAfterSend(data, selectedGoalId));
+        applyGoalControlUi(data);
         showReceipt(data);
         setPlayStatus({ text: successStatus(data), ok: true });
       }
@@ -2359,7 +2394,9 @@ export function usePlayChat(deps: PlayChatDeps) {
     const generation = claimLiveTurn(liveTurnOwnerId(selectedSessionId));
     setPlaySending(true);
 
-    const preview = userPreviewText(text || t('play.attachment'), imageAssetIds);
+    const goalSnapshot = selectedGoalId;
+    const clearOneShotGoal = () => setSelectedGoalId(nextStickyGoalId({ surface: playSurface, selectedGoalId: goalSnapshot, accepted: true }));
+    const preview = userPreviewText(stripGoalDirectedPrefix(text) || t('play.attachment'), imageAssetIds);
     const beginStreamTurn = () => {
       if (playSurface === 'bot') noteBotFirstTaskSent();
       acknowledgeLocalSendCommitted();
@@ -2370,6 +2407,7 @@ export function usePlayChat(deps: PlayChatDeps) {
       consumeQuote(true);
       setStreamOverlay({ segments: [] });
       clearComposerOnly();
+      clearOneShotGoal();
     };
     const beginWaitTurn = () => {
       if (playSurface === 'bot') noteBotFirstTaskSent();
@@ -2381,6 +2419,7 @@ export function usePlayChat(deps: PlayChatDeps) {
       consumeQuote(true);
       setWaitTyping(true);
       clearComposerOnly();
+      clearOneShotGoal();
     };
 
     const commonBody = () => ({
@@ -2413,6 +2452,7 @@ export function usePlayChat(deps: PlayChatDeps) {
         beginWaitTurn();
         await postMessage(`/api/sessions/${sid}/messages`, commonBody());
       }
+      setSelectedGoalId(nextStickyGoalId({ surface: playSurface, selectedGoalId, accepted: true }));
       assertLiveTurn(generation);
       if (!useStream) finishLiveTurn(generation);
       setPlayStatus({ text: t('play.status.sent'), ok: true });
@@ -2443,12 +2483,14 @@ export function usePlayChat(deps: PlayChatDeps) {
         streamed = true;
         beginStreamTurn();
         await readSseFetch('/api/chat/stream', body, undefined, { liveGen: generation });
+        setSelectedGoalId(nextStickyGoalId({ surface: playSurface, selectedGoalId, accepted: true }));
         assertLiveTurn(generation);
         setPlayStatus({ text: t('play.status.streamDone'), ok: true });
         return;
       }
       beginWaitTurn();
       const data = await postMessage(chat ? '/api/chat' : '/api/sessions', body);
+      setSelectedGoalId(nextStickyGoalId({ surface: playSurface, selectedGoalId, accepted: true }));
       const sid = data.session.id;
       assertSessionClaim(generation, sid);
       liveOwnerRef.current = sid;
@@ -2496,6 +2538,7 @@ export function usePlayChat(deps: PlayChatDeps) {
         const persisted = e instanceof PlayStreamError && e.persisted;
         restoreComposerUnlessPersisted(persisted, () => {
           setPlayInput(draftSnapshot);
+          setSelectedGoalId(goalSnapshot);
           setPendingImageAssetIds(imageSnapshot);
           setPendingAttachmentIds(attachmentSnapshot);
           setPendingContext(contextSnapshot);

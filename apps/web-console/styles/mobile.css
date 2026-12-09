@@ -82,6 +82,7 @@
   .lab-shell .chat-panel-header__mobile-toggle {
     display: inline-flex;
     flex: none;
+    flex-shrink: 0;
     align-items: center;
     min-height: 32px;
     margin-left: auto;
@@ -91,6 +92,7 @@
     color: var(--color-text-primary);
     font-size: 12px;
     font-weight: 600;
+    white-space: nowrap;
   }
   .lab-shell .chat-panel-header:not(.is-mobile-open) .chat-panel-header__details,
   .lab-shell .chat-panel-header:not(.is-mobile-open) .chat-panel-header__actions {
@@ -113,7 +115,7 @@
     flex-wrap: wrap;
     justify-content: flex-end;
   }
-  .lab-shell .chat-panel-header__face { width: 28px; height: 28px; }
+  .lab-shell .chat-panel-header__face { width: 28px; height: 28px; flex-shrink: 0; }
   .lab-shell .chat-panel-header__title-row .chat-panel-header__permissions,
   .lab-shell .chat-panel-header__title-row .chat-panel-header__detail {
     display: none;
@@ -239,11 +241,26 @@
   .lab-shell .ui-subtabs__tab { min-height: 44px; }
   .lab-shell .chat-panel-header { max-height: none; }
   .lab-shell .chat-panel-header .rail-toggle { display: none; }
-  .lab-shell .chat-panel-header:not(.is-mobile-open) .chat-panel-header__title-row { flex-wrap: nowrap; }
+  .lab-shell .chat-panel-header:not(.is-mobile-open) .chat-panel-header__title-row { flex-wrap: nowrap; min-width: 0; }
   .lab-shell .chat-panel-header:not(.is-mobile-open) .chat-panel-header__title-row .chat-panel-title {
     flex: 1 1 auto;
     flex-basis: auto;
     min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .lab-shell .chat-panel-header:not(.is-mobile-open) .chat-panel-header__title-row .bot-title-button {
+    display: block;
+    max-width: 100%;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .lab-shell .chat-panel-header__title-row > :is(.btn, [data-testid="sidechat-entry"], [data-testid="sidechat-return"]) {
+    white-space: nowrap;
+    flex-shrink: 0;
   }
   .lab-shell .chat-panel-header.is-mobile-open .chat-panel-header__title-row { flex-wrap: wrap; }
   .lab-shell .chat-panel-header.is-mobile-open .chat-panel-header__title-row .chat-panel-title { flex-basis: auto; }

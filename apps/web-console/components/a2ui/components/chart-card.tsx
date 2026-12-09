@@ -38,12 +38,15 @@ export interface BarGeom {
   valueY: number;
 }
 
+export type LineLabelAnchor = 'start' | 'middle' | 'end';
+
 export interface LineGeom {
   x: number;
   y: number;
   label: string;
   valueText: string;
   showLabel: boolean;
+  labelAnchor: LineLabelAnchor;
 }
 
 export interface PieSlice {
@@ -386,13 +389,36 @@ export function showLineLabel(index: number, count: number): boolean {
   return index === count - 1;
 }
 
+const LINE_VIEW_W = 360;
+const LINE_LABEL_PAD = 4;
+const LINE_LABEL_MIN_Y = 14;
+const LINE_LABEL_MAX_Y = 172;
+
+export function lineLabelAnchor(index: number, count: number): LineLabelAnchor {
+  if (count <= 1) return 'middle';
+  if (index <= 0) return 'start';
+  if (index >= count - 1) return 'end';
+  return 'middle';
+}
+
+export function lineLabelX(x: number): number {
+  if (!Number.isFinite(x)) return LINE_LABEL_PAD;
+  return Math.min(LINE_VIEW_W - LINE_LABEL_PAD, Math.max(LINE_LABEL_PAD, x));
+}
+
+export function lineLabelY(y: number): number {
+  if (!Number.isFinite(y)) return LINE_LABEL_MIN_Y;
+  return Math.min(LINE_LABEL_MAX_Y, Math.max(LINE_LABEL_MIN_Y, y - 10));
+}
+
 function lineGeom(point: ChartPoint, index: number, count: number, scale: ChartScale, unit: string): LineGeom {
   return {
     x: lineX(index, count),
     y: lineY(point.value, scale),
     label: point.label,
     valueText: formatChartValue(point.value, unit),
-    showLabel: showLineLabel(index, count)
+    showLabel: showLineLabel(index, count),
+    labelAnchor: lineLabelAnchor(index, count)
   };
 }
 
@@ -613,7 +639,7 @@ function BarSvg({ view }: { view: ChartView }) {
 function LineDotLabel({ point }: { point: LineGeom }) {
   if (!point.showLabel) return null;
   return (
-    <text className="a2ui-chart__label" x={fmt(point.x)} y={fmt(point.y - 10)} textAnchor="middle">
+    <text className="a2ui-chart__label" x={fmt(lineLabelX(point.x))} y={fmt(lineLabelY(point.y))} textAnchor={point.labelAnchor}>
       {point.label} {point.valueText}
     </text>
   );

@@ -80,3 +80,9 @@ export function replaceGoalBody(text: string): { action: 'replace'; text: string
   if (!trimmed) return undefined;
   return { action: 'replace', text: trimmed };
 }
+
+export {
+  BOT_GOALS_CHANGED_EVENT,
+  botGoalsChangeTargetsSession,
+  readEventSessionId,
+} from './goal-message-display.ts';
