@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   SKILL_PROPOSAL_BODY_MAX,
+  SKILL_PROPOSAL_LEARNED_BODY_WARN,
   SKILL_PROPOSAL_MAX_PENDING,
   SkillProposalStore,
   SkillCaptureService,
@@ -12,6 +13,7 @@ import {
   createSkillProposeTool,
   defaultSkillProposalSettings,
   findSecretLikeContent,
+  lintSkillProposalStructure,
   readSkillProposalSettings,
   validateSkillProposalDraft,
   writeSkillProposalSettings
@@ -668,4 +670,31 @@ test('startup resolves interrupted revoke according to the durable approval deci
    if(decision==='approved')assert.match(readFileSync(join(target,'SKILL.md'),'utf8'),/Deploy staging/);
   });
  }
+});
+
+test('lintSkillProposalStructure checks precondition markers, non-string fields, and body length boundary', () => {
+  const missing = lintSkillProposalStructure({ description: 'plain guide', body: 'run step 1' });
+  assert.equal(missing.length, 1);
+  assert.match(missing[0], /missing trigger precondition/);
+
+  // Non-string inputs coerce safely without throwing or false-matching
+  const nonString = lintSkillProposalStructure({ description: 123, body: null, summary: ['When'] });
+  assert.equal(nonString.length, 1);
+  assert.match(nonString[0], /missing trigger precondition/);
+
+  // Precondition recognized across description, body, or summary via [iff ...], When, or 适用条件
+  assert.deepEqual(lintSkillProposalStructure({ description: 'Use [iff staging deploy]', body: 'steps' }), []);
+  assert.deepEqual(lintSkillProposalStructure({ description: 'guide', body: 'When deploying to staging, check health.' }), []);
+  assert.deepEqual(lintSkillProposalStructure({ description: 'guide', body: 'steps', summary: '适用条件：仅在灰度发布时' }), []);
+
+  // Boundary at SKILL_PROPOSAL_LEARNED_BODY_WARN: exact length passes, +1 warns
+  const prefix = '[iff prod] ';
+  const exactBody = prefix + 'a'.repeat(SKILL_PROPOSAL_LEARNED_BODY_WARN - prefix.length);
+  assert.equal(exactBody.length, SKILL_PROPOSAL_LEARNED_BODY_WARN);
+  assert.deepEqual(lintSkillProposalStructure({ description: 'ok', body: exactBody }), []);
+
+  const overBody = exactBody + 'b';
+  const longWarnings = lintSkillProposalStructure({ description: 'ok', body: overBody });
+  assert.equal(longWarnings.length, 1);
+  assert.match(longWarnings[0], /learned body is long/);
 });
