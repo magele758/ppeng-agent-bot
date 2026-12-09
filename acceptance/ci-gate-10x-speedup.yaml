@@ -1,0 +1,44 @@
+id: ci-gate-10x-speedup
+title: GitHub Actions 门禁 10 倍提速（零弱化）
+status: approved
+requirement: |
+  看看当前项目的github的门禁，我想要缩短时间到十分之一，怎么优化，用herdr-flow去处理
+notes: |
+  assumedApproval: standing-order-2026-10-22
+  本规格补充 ci-fast-and-bihourly-gates 与 ci-parallel-validation，不替换或弱化任何既有门禁、覆盖率基线、Formal 故障注入/反向控制或变异测试阈值。
+  基线实测（origin/main 494ec5d3，GitHub-hosted ubuntu-latest）：Full validation 35m53s (2153s；unit 1672s + formal 1600s + mutation hardline 868s + CRAP 140s + compact-ab 129s)；PR release gate 27m25s (1645s)；Core unit tests 14m44s–15m19s (884–919s)。
+  通过五项零弱化优化在纯 GitHub-hosted ubuntu-latest 且并发数 <= 20 的约束下逼近 10 倍提速（Full validation ~3–4m、Formal ~2m、Core unit ~2m）：
+  (1) unit 覆盖率通道 4 路 LPT 分片 + 通道内安全并发 + 封闭多片摘要校验；
+  (2) V8 覆盖率通道内去噪（去 source-map-cache 与非仓脚本）+ CRAP 门禁批量 git cat-file；
+  (3) Formal 修复 TEMP/TMP 导致的 verification-evidence 100% 缓存失配 + stat 加速 inputIdentity + concurrency/restart 场景与内存变异并发；
+  (4) Mutation 引擎引入函数内 Mutant Schemata + 单测级精准 V8 覆盖过滤 + 温热 Worker 池 + 紧凑平衡矩阵（释放 5–6 个并发槽）；
+  (5) Workflow DAG 解耦（acceptance 与 CRAP 并行、诊断性任务不等待 CRAP 且免去冗余 Next.js 构建、.next/cache 缓存）+ 4 个 60 秒纯退避等待测试提速（保持 100% 真实断言与重试次数校验）。
+criteria:
+  - id: AC-1
+    given: 完整验证 unit 覆盖率通道包含全部非 Formal 的 Node 单测文件
+    when: 按确定性 LPT 分片（--shard k/N）与安全组内并发执行并生成各分片封闭产物包，随后交由 validation-artifacts 校验合并
+    then: 全部 unit 测试文件被无遗漏、无重叠地分片执行，合并校验严格核对候选身份、树与编译摘要、分片完整性、JUnit 与首轮无 flaky，任何缺片、重叠、篡改或身份漂移均闭环拒绝
+  - id: AC-2
+    given: Node V8 覆盖率采集产生了含 source-map-cache 与 node_modules/node:internal 的原始 JSON
+    when: 在覆盖率封包前执行通道内去噪，并由 CRAP 门禁以单次 git cat-file --batch 读取基线 web-console 源码并评分
+    then: 产物包体积大幅缩减且非仓脚本不进入解析，最终全部函数 CRAP 分数与门禁通过判定与未去噪原始计算严格一致，阈值与基线零放宽
+  - id: AC-3
+    given: Formal 通道在同一候选内先后执行 Formal 测试与 run-formal-regression --verification-only，且需执行多进程并发与重启恢复场景及内存变异探测
+    when: 剔除易变 TEMP/TMP 临时目录对证据键的污染、保留 PATH/SystemRoot 与源码/dist/依赖失效校验，并在各独立隔离临时目录上并发推进场景与内存变异
+    then: 相同候选输入下第二阶段复用已验证证据不重跑，源码/dist/node_modules 任一字节变更仍强制失效重跑，场景与变异结论和默认 concurrency=2 契约保持不变
+  - id: AC-4
+    given: Mutation 门禁对关键核心模块编译产物执行变异杀伤评估
+    when: 引擎对函数内合格变异启用温热 Schemata Worker 与单测级精准 V8 覆盖映射，对顶层/不兼容/超时/崩溃变异自动隔离回退至独立子进程
+    then: 不修改磁盘源文件、不放宽 floor/tolerance/mutation-baseline.json，杀伤/存活/超时判定语义等价，且 CI 变异矩阵收口为 <= 5 个平衡分片以适配 GitHub 并发上限
+  - id: AC-5
+    given: Release gate 与 CI 工作流调度各验证与诊断作业
+    when: 检查 release-gate.yml、formal-only.yml、ci.yml、compact-ab.yml 与 mutation.yml 的依赖与构建步骤
+    then: unit/formal/sdk 保持无前置独立启动，crap 仅依赖 unit/formal/sdk，gate 保留全部既有阻塞与诊断依赖，acceptance 与 crap 并行，诊断性任务不再串行等待 crap 或重复执行 Next.js 构建，且 Lab 构建启用 .next/cache
+  - id: AC-6
+    given: PR 核心单测 core-unit 与 4 个含 60 秒真实退避/超时等待的测试文件
+    when: core-unit 按 LPT 顺序并发执行 Node 核心测试并并行运行 agent-loop Vitest，4 个高耗时测试在作用域内压缩纯等待计时器
+    then: 全部核心 Node 测试、Vitest 与原有重试次数/stream_reset/trace/超时兜底断言完整保留且零降级，端到端耗时显著下降
+  - id: AC-7
+    given: 全部 10 倍提速改动完成
+    when: 运行全部既有 CI/Formal/CRAP/Mutation/Acceptance 策略测试、全量 Formal 校验以及 reviewed-verification-inputs 预检
+    then: 全部既有策略契约测试通过，4 份 Formal review 清单指纹全部为 reviewed，无任何门禁被静默绕过或弱化
