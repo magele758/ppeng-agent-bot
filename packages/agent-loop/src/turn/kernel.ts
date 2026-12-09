@@ -599,6 +599,107 @@ function kernelTurnStop(flow: unknown): 'continue' | 'break' | 'return' | undefi
   return typeof stop === 'string' && KERNEL_TURN_STOPS.has(stop) ? stop as 'continue' | 'break' | 'return' : undefined;
 }
 
+function createTurnOutcomeTracker(
+  host: TurnKernelHost,
+  sid: string,
+  agentId: string,
+  writerRunId: string
+): {
+  captureTurnMessages: () => SessionMessage[];
+  reportOutcome: (
+    outcome: 'success' | 'failure' | 'partial',
+    signals?: Record<string, unknown>,
+    terminalMessages?: SessionMessage[]
+  ) => void;
+} {
+  const initialMessages = host.store.foldMessages(sid);
+  const userIndex = initialMessages.findLastIndex((message) => message.role === 'user');
+  const beforeTurn = initialMessages.slice(0, userIndex < 0 ? initialMessages.length : userIndex);
+  const beforeTurnSeq = beforeTurn.at(-1)?.seq;
+  const beforeTurnIds = new Set(beforeTurn.map((message) => message.id));
+  const captureTurnMessages = () => structuredClone(host.store.foldMessages(sid).filter((message) =>
+    beforeTurnSeq === undefined || message.seq === undefined ? !beforeTurnIds.has(message.id) : message.seq > beforeTurnSeq
+  ));
+  const reportOutcome = (
+    outcome: 'success' | 'failure' | 'partial',
+    signals?: Record<string, unknown>,
+    terminalMessages?: SessionMessage[]
+  ) => {
+    if (!host.onSessionOutcome) return;
+    const input = {
+      sessionId: sid,
+      agentId,
+      outcome,
+      signals,
+      turnRunId: writerRunId,
+      messagesSnapshot: terminalMessages ?? captureTurnMessages(),
+      memoryOnly: terminalMessages !== undefined
+    };
+    host.onSessionOutcome(input);
+  };
+  return { captureTurnMessages, reportOutcome };
+}
+
+function createKernelRuntimeGuards(
+  env: Record<string, string | undefined>,
+  loopConfig: ReturnType<typeof resolveLoopConfig>
+) {
+  const loopGuard =
+    loopConfig.recoveryEnabled && recoveryPolicyEnabled(env)
+      ? new SessionLoopGuard(env, loopConfig.unchangedLookupTools)
+      : null;
+  // Budget 0 makes grace a pass-through (abort stays abort), i.e. "disabled".
+  const advisoryGrace = new AdvisoryGrace(
+    loopGuard && advisoryGraceEnabled(env) ? advisoryGraceBudget(env) : 0
+  );
+  const advisoryQueue = new AdvisoryQueue();
+  const riskEngine = riskEngineEnabled(env) ? new RiskEngine(riskEngineConfigFromEnv(env)) : null;
+  const spinWatchdog = loopConfig.spinWatchdog
+    ? new ReasoningSpinWatchdog({
+        maxConsecutiveNoProgress: loopConfig.spinWatchdogMaxConsecutive,
+      })
+    : null;
+  const recoveryState = createTurnRecoveryState();
+  const progressGuard = loopGuard ?? new SessionLoopGuard(env);
+  const durableGuards = { advisoryGrace, advisoryQueue, spinWatchdog, progressGuard };
+  return { loopGuard, advisoryGrace, advisoryQueue, riskEngine, spinWatchdog, recoveryState, progressGuard, durableGuards };
+}
+
+async function rewindUncommittedTurn(
+  host: TurnKernelHost,
+  sid: string,
+  writerRunId: string,
+  reason: string
+): Promise<RunOutcomeRewind | undefined> {
+  try {
+    await host.stepTx?.rollbackUncommitted?.(reason);
+  } catch {
+    /* fail-soft */
+  }
+  try {
+    const current = host.store.getSession(sid);
+    const folded = host.store.foldMessages(sid);
+    const currentSeq = folded[folded.length - 1]?.seq ?? 0;
+    const checkpoint =
+      host.latestClosedCheckpoint?.(sid) ?? latestCheckpoint(current?.metadata);
+    const decision = decideRewindTail({
+      currentSeq,
+      checkpointSeq: checkpoint?.seq,
+    });
+    if (!decision.shouldRewind || !host.store.hideRange) return undefined;
+    host.store.hideRange(sid, decision.fromSeq, decision.toSeq, {
+      expectedWriterRunId: writerRunId,
+    });
+    return {
+      toSeq: checkpoint?.seq ?? decision.fromSeq - 1,
+      shadowedCount: decision.toSeq - decision.fromSeq + 1,
+      reason,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 async function runSessionKernel(
   host: TurnKernelHost,
   sessionId: string,
@@ -610,6 +711,8 @@ async function runSessionKernel(
   const { agent, controller, writerRunId } = execution;
   const signal = controller.signal;
   const sid = session.id;
+  const { captureTurnMessages, reportOutcome } = createTurnOutcomeTracker(host, sid, agent.id, writerRunId);
+  let preRollbackMessages: SessionMessage[] | undefined;
   const loopConfig = resolveLoopConfig(
     { maxTurns: host.maxTurnsPerRun, maxContextTokens: host.maxContextTokens },
     host.loopConfig,
@@ -659,43 +762,18 @@ async function runSessionKernel(
     }
   };
 
-  const rewindUncommitted = async (reason: string): Promise<RunOutcomeRewind | undefined> => {
-    try {
-      await host.stepTx?.rollbackUncommitted?.(reason);
-    } catch {
-      /* fail-soft */
-    }
-    try {
-      const current = host.store.getSession(sid);
-      const folded = host.store.foldMessages(sid);
-      const currentSeq = folded[folded.length - 1]?.seq ?? 0;
-      const checkpoint =
-        host.latestClosedCheckpoint?.(sid) ?? latestCheckpoint(current?.metadata);
-      const decision = decideRewindTail({
-        currentSeq,
-        checkpointSeq: checkpoint?.seq,
-      });
-      if (!decision.shouldRewind || !host.store.hideRange) return undefined;
-      host.store.hideRange(sid, decision.fromSeq, decision.toSeq, {
-        expectedWriterRunId: writerRunId,
-      });
-      return {
-        toSeq: checkpoint?.seq ?? decision.fromSeq - 1,
-        shadowedCount: decision.toSeq - decision.fromSeq + 1,
-        reason,
-      };
-    } catch {
-      return undefined;
-    }
-  };
+  const rewindUncommitted = (reason: string): Promise<RunOutcomeRewind | undefined> =>
+    rewindUncommittedTurn(host, sid, writerRunId, reason);
 
   const finishFailed = async (record: SessionRecord, reason: string) => {
     emitKernelReady(startup);
+    const messages = preRollbackMessages ?? captureTurnMessages();
     const rewind = await rewindUncommitted(reason);
     await endRunTx(reason);
     finishDurableFailed(durableSession, reason);
     const current = host.store.getSession(sid) ?? record;
     const { record: next, outcome } = persistOutcome(current, reason, rewind);
+    reportOutcome('failure', { reason }, messages);
     void host.emitTrace(next.id, {
       kind: 'turn_end',
       data: { terminal: true, reason, outcome },
@@ -709,9 +787,11 @@ async function runSessionKernel(
 
   const finishEnded = async (record: SessionRecord, reason: string, answered?: boolean) => {
     emitKernelReady(startup);
+    const messages = reason === 'turn_recovery' ? captureTurnMessages() : undefined;
     await endRunTx(reason);
     finishDurableEnded(durableSession, reason);
     const { record: next, outcome } = persistOutcome(record, reason, undefined, answered);
+    if (messages) reportOutcome('failure', { reason }, messages);
     void host.emitTrace(next.id, {
       kind: 'turn_end',
       data: { terminal: true, reason, outcome },
@@ -749,6 +829,7 @@ async function runSessionKernel(
     return message;
   };
   const rollbackOpenStep = async (reason: string) => {
+    preRollbackMessages ??= captureTurnMessages();
     try {
       await host.stepTx?.rollbackUncommitted?.(reason);
     } catch {
@@ -791,22 +872,16 @@ async function runSessionKernel(
   // Thresholds come from the host-provided env bag (RAW_AGENT_RECOVERY_* /
   // RAW_AGENT_RISK_*); an empty bag yields the documented defaults.
   const env = host.env ?? {};
-  const loopGuard =
-    loopConfig.recoveryEnabled && recoveryPolicyEnabled(env) ? new SessionLoopGuard(env, loopConfig.unchangedLookupTools) : null;
-  // Budget 0 makes grace a pass-through (abort stays abort), i.e. "disabled".
-  const advisoryGrace = new AdvisoryGrace(
-    loopGuard && advisoryGraceEnabled(env) ? advisoryGraceBudget(env) : 0
-  );
-  const advisoryQueue = new AdvisoryQueue();
-  const riskEngine = riskEngineEnabled(env) ? new RiskEngine(riskEngineConfigFromEnv(env)) : null;
-  const spinWatchdog = loopConfig.spinWatchdog
-    ? new ReasoningSpinWatchdog({
-        maxConsecutiveNoProgress: loopConfig.spinWatchdogMaxConsecutive,
-      })
-    : null;
-  const recoveryState = createTurnRecoveryState();
-  const progressGuard = loopGuard ?? new SessionLoopGuard(env);
-  const durableGuards = { advisoryGrace, advisoryQueue, spinWatchdog, progressGuard };
+  const {
+    loopGuard,
+    advisoryGrace,
+    advisoryQueue,
+    riskEngine,
+    spinWatchdog,
+    recoveryState,
+    progressGuard,
+    durableGuards,
+  } = createKernelRuntimeGuards(env, loopConfig);
   restoreDurableKernelGuards(durableSession, durableGuards, usageBySession, sid);
   const checkpointDurable = (turn: number) => {
     durableSession?.checkpoint(
@@ -1565,12 +1640,7 @@ if (preTurn === 'skip_goal_done') {
         if (host.waitSteeringChildrenIdle) {
           await host.waitSteeringChildrenIdle(sid);
         }
-        host.onSessionOutcome?.({
-          sessionId: session.id,
-          agentId: agent.id,
-          outcome: 'success',
-          signals: { source: 'jev-pre-turn' },
-        });
+        reportOutcome('success', { source: 'jev-pre-turn' });
         return kernelTurnSignal('return', await host.handleTurnCompletion(session, agent).then((completed) =>
           finishEnded(completed, 'end')
         ));
@@ -2028,12 +2098,7 @@ if (guardChoice === 'abort') {
             kind: 'recovery_abort',
             data: { reason: graceOut.reason, trigger: 'repetition' },
           });
-          host.onSessionOutcome?.({
-            sessionId: session.id,
-            agentId: agent.id,
-            outcome: 'failure',
-            signals: { trigger: 'repetition', reason: graceOut.reason },
-          });
+          reportOutcome('failure', { trigger: 'repetition', reason: graceOut.reason });
           if (await tryAutoFork('repetition-aborted')) return kernelTurnSignal('continue');
           return kernelTurnSignal('return', await finishFailed(
             host.store.updateSession(session.id, { status: 'idle' }),
@@ -2132,18 +2197,8 @@ async function __gate94() {
 if (steeredNow.length > 0) return kernelTurnSignal('continue');
 // The forced last turn answers because the turn limit closed the tools, not
 // because the work ended. Record that limit as the reason.
-host.onSessionOutcome?.(lastTurn
-          ? {
-              sessionId: session.id,
-              agentId: agent.id,
-              outcome: 'partial',
-              signals: { reason: 'max_turns_exhausted', maxTurns, answered: true },
-            }
-          : {
-              sessionId: session.id,
-              agentId: agent.id,
-              outcome: 'success',
-            });
+if (lastTurn) reportOutcome('partial', { reason: 'max_turns_exhausted', maxTurns, answered: true });
+else reportOutcome('success');
 return kernelTurnSignal('return', await host.handleTurnCompletion(session, agent).then((completed) =>
           lastTurn ? finishEnded(completed, TURN_LIMIT_REASON, true) : finishEnded(completed, 'end')
         ));
@@ -2493,14 +2548,9 @@ return undefined;
 if (kernelFinished !== undefined) return kernelFinished as SessionRecord;
 }
 
-    host.onSessionOutcome?.({
-      sessionId: session.id,
-      agentId: agent.id,
-      outcome: 'partial',
-      signals: {
-        reason: 'max_turns_exhausted',
-        maxTurns: Number.isFinite(maxTurns) ? maxTurns : 0,
-      },
+    reportOutcome('partial', {
+      reason: 'max_turns_exhausted',
+      maxTurns: Number.isFinite(maxTurns) ? maxTurns : 0,
     });
     return await finishEnded(
       host.store.updateSession(session.id, { status: 'idle' }),
@@ -2514,6 +2564,7 @@ if (kernelFinished !== undefined) return kernelFinished as SessionRecord;
     }
     const aborted =
       signal.aborted || (err instanceof Error && /session aborted/i.test(err.message));
+    const messages = preRollbackMessages ?? captureTurnMessages();
     closeWaveIfOpen();
     const rewindReason = aborted
       ? 'abort'
@@ -2528,6 +2579,7 @@ if (kernelFinished !== undefined) return kernelFinished as SessionRecord;
         rewind
       );
     }
+    reportOutcome('failure', { reason: aborted ? 'abort' : 'model_error' }, messages);
     emitKernelReady(startup);
     throw err;
   }

@@ -1,4 +1,5 @@
 import type { AgentSpec, SessionRecord } from '../types.js';
+import { formatRejectionLedgerForPrompt, type RejectionLedgerEntry } from '../guard/rejection-ledger.js';
 import { readSkillProposalSettings, type SkillProposalSettingsStore } from './settings.js';
 
 const TOOL_NAME = 'skill_propose';
@@ -24,16 +25,19 @@ export function buildSkillProposeReminder(input: {
   turn: number;
   agent: Pick<AgentSpec, 'allowedTools'>;
   session: Pick<SessionRecord, 'metadata'>;
+  /** Recent bot-scoped rejections. Appended only when a reminder actually fires. */
+  recentRejections?: RejectionLedgerEntry[];
 }): string {
   const settings = readSkillProposalSettings(input.settingsStore);
   const n = settings.remindEveryNToolCalls;
   if (!settings.enabled || n <= 0 || input.turn <= 0 || input.turn % n !== 0) return '';
   if (!toolVisible(input.agent, input.session)) return '';
-  return (
+  const base =
     `[skill-review reminder] ${input.turn} tool iterations so far in this run. ` +
     'If you have just completed a successful, non-trivial workflow worth reusing or improving an existing skill, ' +
     'call skill_propose with only the name, description, reason and summary to request human confirmation BEFORE distillation. ' +
     'After confirmation the runtime distills and saves automatically. Do not write a skill body before confirmation. ' +
-    'Never repeat a rejected suggestion. If nothing is worth recording, ignore this note and continue the task.'
-  );
+    'Never repeat a rejected suggestion. If nothing is worth recording, ignore this note and continue the task.';
+  const ledger = formatRejectionLedgerForPrompt(input.recentRejections ?? [], 12);
+  return ledger ? `${base}\n${ledger}` : base;
 }

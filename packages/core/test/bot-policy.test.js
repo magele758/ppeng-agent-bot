@@ -880,24 +880,28 @@ test('steering subagent inherits Bot permissions and allowlists [AC:bot-task-per
     stateDir: createTempDir(t, 'bp-steer-state-'),
     modelAdapter: adapter
   });
-  t.after(() => rt.destroy());
-  const bot = rt.createBot({ name: 'Steerer' });
-  rt.mergeSessionMetadata(bot.canonicalSessionId, {
-    permissionMode: 'bypass',
-    allowedTools: BOT_TOOLS,
-    allowedSkills: ['alpha-skill']
-  });
-  const spawned = rt.startSteeringSubagent(bot.canonicalSessionId, 'look into it', 'review');
-  const child = rt.getSession(spawned.sessionId);
-  assert.equal(child.metadata.permissionMode, 'bypass');
-  assert.deepEqual(child.metadata.allowedTools, BOT_TOOLS);
-  assert.deepEqual(child.metadata.allowedSkills, ['alpha-skill']);
+  try {
+    const bot = rt.createBot({ name: 'Steerer' });
+    rt.mergeSessionMetadata(bot.canonicalSessionId, {
+      permissionMode: 'bypass',
+      allowedTools: BOT_TOOLS,
+      allowedSkills: ['alpha-skill']
+    });
+    const spawned = rt.startSteeringSubagent(bot.canonicalSessionId, 'look into it', 'review');
+    const child = rt.getSession(spawned.sessionId);
+    assert.equal(child.metadata.permissionMode, 'bypass');
+    assert.deepEqual(child.metadata.allowedTools, BOT_TOOLS);
+    assert.deepEqual(child.metadata.allowedSkills, ['alpha-skill']);
 
-  const plain = rt.createChatSession({ title: 'plain', metadata: { allowedTools: BOT_TOOLS } });
-  const plainSpawn = rt.startSteeringSubagent(plain.id, 'look into it', 'review');
-  const plainChild = rt.getSession(plainSpawn.sessionId);
-  assert.ok(!('allowedTools' in plainChild.metadata));
-  await settleRuns(rt);
+    const plain = rt.createChatSession({ title: 'plain', metadata: { allowedTools: BOT_TOOLS } });
+    const plainSpawn = rt.startSteeringSubagent(plain.id, 'look into it', 'review');
+    const plainChild = rt.getSession(plainSpawn.sessionId);
+    assert.ok(!('allowedTools' in plainChild.metadata));
+    await settleRuns(rt);
+  } finally {
+    await rt.destroy();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
 });
 
 test('normalizeAllowedToolNames rejects a non-array allowlist', (t) => {

@@ -5,11 +5,12 @@ import { pathToFileURL } from 'node:url';
 import { hash, finalAssistantOutput } from './quality.mjs';
 import { readWireUsage, sourceChecksPass, wireRequestPurpose } from './bot-quality.mjs';
 import { observeTextCompletion, serializeEvidence } from './completion-audit.mjs';
+import { classifyRuntimeErrorKind } from './regret-diff.mjs';
 
 const [inputFile, outputFile] = process.argv.slice(2);
 const { task, variant, model, limits, workspace, simulation, trial } = JSON.parse(readFileSync(inputFile === '-' ? 0 : inputFile, 'utf8'));
 const outcome = { output: '', status: 'error', state: {}, toolCalls: [], promptShapes: [], modelCalls: 0,
-  tokens: null, invariantsOk: false, infrastructureError: false, modelErrors: [], auxiliaryRequests: [] };
+  tokens: null, invariantsOk: false, invariantsChecked: false, infrastructureError: false, modelErrors: [], auxiliaryRequests: [] };
 const started = Date.now();
 const wire=[]; const pendingWire=[]; let networkCalls=0;
 const checkpoint=()=>writeFileSync(outputFile,safeJson({...outcome,durationMs:Date.now()-started}),{mode:0o600});
@@ -17,8 +18,24 @@ const secret = process.env[model.apiKeyEnv ?? 'RAW_AGENT_API_KEY'];
 const safeError = error => String(error?.message ?? error).replaceAll(secret || '\0', '[REDACTED]').slice(0, 1000);
 const safeJson=value=>serializeEvidence(value,secret);
 
+let core;
+let runtime;
+let session;
+function rememberTranscriptCheck() {
+  if (!runtime || !session || typeof core?.assertTranscriptInvariants !== 'function') return;
+  let saved;
+  try { saved = runtime.getSessionMessages(session.id); }
+  catch { return; }
+  try {
+    core.assertTranscriptInvariants(saved);
+    outcome.invariantsOk = true;
+    if (!outcome.transcript) outcome.transcript = saved;
+  } catch { outcome.invariantsOk = false; }
+  outcome.invariantsChecked = true;
+}
+
 try {
-  const core = await import(pathToFileURL(join(variant.repoRoot, 'packages/core/dist/exports/public.js')).href);
+  core = await import(pathToFileURL(join(variant.repoRoot, 'packages/core/dist/exports/public.js')).href);
   const stateDir = join(workspace, 'state'); mkdirSync(stateDir, { recursive: true });
   const repoRoot = join(workspace, 'repo'); mkdirSync(repoRoot, { recursive: true });
   const artifact=join(repoRoot,'result.json');
@@ -150,7 +167,7 @@ try {
   if (adapter.completeText) measured.completeText = observeTextCompletion(async input => { usageComplete = false; return adapter.completeText(input); }, outcome.auxiliaryRequests, checkpoint);
   const general = core.builtinAgents.find(a => a.id === 'general');
   const recallBot = task.contextSeed?.mode === 'bot';
-  const runtime = new core.RawAgentRuntime({ repoRoot, stateDir, modelAdapter: measured,
+  runtime = new core.RawAgentRuntime({ repoRoot, stateDir, modelAdapter: measured,
     ...(recallBot ? {} : {agents: [{ ...general, allowedTools: task.contextSeed ? ['history_search', 'history_read', 'retrieve_tool_result'] : tools.map(t => t.name) }]}),
     ...(task.contextSeed ? {} : task.bot ? {extraTools:tools} : { tools }) });
   outcome.savedSettings = {};
@@ -159,7 +176,6 @@ try {
     outcome.savedSettings[key] = runtime.store.getDaemonControl(key);
   }
   const identity = {userId:'context-eval-user',tenantId:'context-eval-tenant'};
-  let session;
   if (recallBot || task.bot) {
     const bot = runtime.createBot({name:'quality-'+task.id});
     session = runtime.getSession(runtime.openBot(bot.id, recallBot ? identity : undefined).sessionId);
@@ -222,6 +238,7 @@ try {
   const transcript = runtime.getSessionMessages(session.id);
   core.assertTranscriptInvariants(transcript);
   outcome.invariantsOk = true;
+  outcome.invariantsChecked = true;
   // The transcript includes pre-execution rejections as well as executed calls.
   // Count each attempt once; the paired result determines execution success.
   const parts = transcript.flatMap(m => m.parts);
@@ -270,6 +287,8 @@ try {
 } catch (error) {
   outcome.error = safeError(error);
   outcome.infrastructureError ||= /fetch failed|ECONN|HTTP (429|5\d\d)|requires explicit|Cannot find module|outside configured model origin/.test(outcome.error);
+  if (outcome.invariantsChecked !== true) rememberTranscriptCheck();
+  outcome.runtimeErrorKind = classifyRuntimeErrorKind(outcome.error, outcome.infrastructureError);
 } finally {
   await Promise.allSettled(pendingWire);
   if(task.bot&&!simulation){outcome.turnCalls=outcome.modelCalls;outcome.modelCalls=networkCalls;outcome.requests=wire;outcome.tokens=wire.length&&wire.every(r=>r.usage)?wire.reduce((n,r)=>n+r.usage.inputTokens+r.usage.outputTokens,0):null;}

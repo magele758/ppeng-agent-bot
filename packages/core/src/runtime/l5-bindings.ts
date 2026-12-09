@@ -57,14 +57,18 @@ import { planModelFallback, rememberServedBy, runWithFallbackChain } from '../mo
 import { resolveModelRoute, withProviderFallback } from '../model/registry-router.js';
 import { handoffOriginalPinDue, handoffRoleRequest, resolvePinnedRoleAdapter, selectOriginalModelPin } from '../model/role-pinning.js';
 import { waitSteeringChildrenIdle } from '../session/steering-subagent.js';
+import { hostname } from 'node:os';
 import { runCaseGovernance } from '../evolving/case-governance.js';
 import { scheduleBackgroundCaseReview } from '../evolving/index.js';
+import { FileRejectionLedger } from '../guard/rejection-ledger.js';
 import { buildSkillProposeReminder } from '../skill-proposals/reminder.js';
+import { skillRejectionLedgerPath } from '../skill-proposals/store.js';
 import { readWorkingLogAppendix } from '../session/working-log.js';
 import { buildBotGoalStackAppendix } from '../bots/goals/stack-tool.js';
 import { buildBotDefaultSkillsAppendix } from '../skills/bot-preload.js';
 import { imageBufferToDataUrl, touchImageAccess } from '../image-assets.js';
 import type {
+  AgentSpec,
   ModelAdapter,
   ModelStreamChunk,
   ModelTurnResult,
@@ -162,7 +166,15 @@ import {
   type ContextSnapshotBlock
 } from '../session/context-snapshots.js';
 import { autoClaimTask, ingestMailbox, unblockDependentTasks } from './scheduler-host.js';
-import { handleTurnCompletion, injectEvolvingCoachBeforeRecovery } from './session-complete.js';
+import {
+  bindTurnMessages,
+  handleTurnCompletion,
+  injectEvolvingCoachBeforeRecovery,
+  memoryFieldsFromSessionOutcome,
+  scheduleKernelTerminalMemory,
+  type KernelTurnOutcome,
+  type TurnCompletionFields
+} from './session-complete.js';
 import { resolveSkillLoad, resolveSkillSearch } from './skill-load.js';
 import {
   ensureWorkspaceRoot,
@@ -248,16 +260,78 @@ export function fanoutKernelLatch<TEvent>(
   };
 }
 
-function systemPromptCtx<T extends { session: { id: string; summary?: string; todo?: unknown[] } }>(
-  rt: Partial<Pick<L5Bindable, 'store'>>,
-  ctx: T
-): T {
-  return rt.store && hasRevokedSharedContext(rt.store, ctx.session.id)
-    ? { ...ctx, session: { ...ctx.session, summary: undefined, todo: [] } }
-    : ctx;
+function promptHostFor(
+  store: { getDaemonControl?<T>(key: string): T | undefined } | undefined,
+  session: { metadata?: Record<string, unknown> | null }
+): string {
+  const botId = typeof session.metadata?.botId === 'string' ? session.metadata.botId.trim() : '';
+  if (botId && store?.getDaemonControl) {
+    const row = store.getDaemonControl<{ profile?: { host?: string } }>(`bot_coaching:${botId}`);
+    const profileHost = row?.profile?.host;
+    if (typeof profileHost === 'string' && profileHost.trim()) return profileHost.trim();
+  }
+  const metaHost = session.metadata?.host;
+  if (typeof metaHost === 'string' && metaHost.trim()) return metaHost.trim();
+  try {
+    const name = hostname();
+    if (name.trim()) return name.trim();
+  } catch {
+    /* fall through */
+  }
+  return 'local';
 }
 
-type AppendixBindable = Pick<L5Bindable, 'promptBuilder' | 'stateDir'> & Partial<Pick<L5Bindable, 'store' | 'emitTrace'>>;
+function exposedToolNames(
+  rt: Partial<Pick<L5Bindable, 'store' | 'tools'>>,
+  session: SessionRecord,
+  agent: AgentSpec
+): string[] {
+  const catalog = rt.tools ?? [];
+  try {
+    if (!rt.store) return catalog.map((tool) => tool.name);
+    return filterToolsForSession({
+      env: process.env,
+      tools: catalog,
+      agent,
+      session,
+      settingsStore: rt.store
+    }).tools.map((tool) => tool.name);
+  } catch {
+    return catalog.map((tool) => tool.name);
+  }
+}
+
+export function recentSkillRejections(
+  stateDir: string,
+  session: { metadata?: Record<string, unknown> | null }
+): ReturnType<FileRejectionLedger['list']> {
+  try {
+    const botId = typeof session.metadata?.botId === 'string' ? session.metadata.botId.trim() : '';
+    return new FileRejectionLedger(skillRejectionLedgerPath(stateDir), 12).list(`skill:${botId || 'global'}`, 12);
+  } catch {
+    return [];
+  }
+}
+
+function systemPromptCtx<T extends {
+  session: SessionRecord;
+  agent?: AgentSpec;
+  visibleTools?: readonly string[];
+  host?: string;
+}>(
+  rt: Partial<Pick<L5Bindable, 'store' | 'tools'>>,
+  ctx: T
+): T {
+  const session = rt.store && hasRevokedSharedContext(rt.store, ctx.session.id)
+    ? { ...ctx.session, summary: undefined, todo: [] }
+    : ctx.session;
+  const exposed = ctx.agent ? exposedToolNames(rt, session, ctx.agent) : [];
+  const visibleTools = Array.isArray(ctx.visibleTools) ? [...ctx.visibleTools] : exposed;
+  const host = typeof ctx.host === 'string' && ctx.host.trim() ? ctx.host.trim() : promptHostFor(rt.store, session);
+  return { ...ctx, session, visibleTools, host };
+}
+
+type AppendixBindable = Pick<L5Bindable, 'promptBuilder' | 'stateDir'> & Partial<Pick<L5Bindable, 'store' | 'emitTrace' | 'tools'>>;
 
 /** Per-turn Bot context that rides beside the user turn: task stack, then default-loaded skills. Never fails the turn. */
 async function botTurnAppendix(rt: AppendixBindable, session: SessionRecord): Promise<string> {
@@ -1515,21 +1589,15 @@ export function bindTurnKernelHost(rt: L5Bindable): TurnKernelHost {
         if (result.name === 'spawn_subagent' && result.ok) noteRoutineChild(rt.store, sessionId, result.content, result.metadata);
       }
     },
-    handleTurnCompletion: (session, agent, task) =>
-      handleTurnCompletion(sessionCompleteFrom(rt), session, agent, task),
+    handleTurnCompletion: (session, agent, task, fields?: TurnCompletionFields) =>
+      handleTurnCompletion(sessionCompleteFrom(rt), session, agent, task, fields),
     injectEvolvingCoachBeforeRecovery: (session, agent, trigger, reason) =>
       injectEvolvingCoachBeforeRecovery(sessionCompleteFrom(rt), session, agent, trigger, reason),
     runCaseGovernance: () => {
       runCaseGovernance(rt.store.getAgentCaseStore(), process.env);
     },
-    scheduleBackgroundCaseReview: (input) => {
-      scheduleBackgroundCaseReview(rt.store, process.env, {
-        stateDir: rt.stateDir,
-        sessionId: input.sessionId,
-        agentId: input.agentId,
-        outcome: input.outcome,
-        signals: input.signals
-      });
+    scheduleBackgroundCaseReview: (input: KernelTurnOutcome & { sessionId: string; agentId: string }) => {
+      scheduleBackgroundCaseReview(rt.store, process.env, { ...input, stateDir: rt.stateDir });
     }
   };
 }
@@ -1558,6 +1626,9 @@ function adaptFilePolicyForLoop(
 export function l5ToAssembledIo(rt: L5Bindable, sessionId?: string): AssembledLoopIo {
   const host = bindTurnKernelHost(rt);
   const toolDeps = toolLoopDepsFrom(rt);
+  const controller = sessionId ? rt.sessionAbortControllers.get(sessionId) : undefined;
+  if (sessionId && controller) bindTurnMessages(rt.store, sessionId, controller);
+  let completionFields: TurnCompletionFields | undefined;
   const toolIterations = new Set<number>();
   let lastReminderIteration = -1;
   const chainActive = planModelFallback({ store: rt.store, primary: rt.modelAdapter, env: process.env }) !== undefined;
@@ -1587,7 +1658,8 @@ export function l5ToAssembledIo(rt: L5Bindable, sessionId?: string): AssembledLo
           settingsStore: rt.store,
           turn: toolIterations.size,
           agent: ctx.agent,
-          session: ctx.session
+          session: ctx.session,
+          recentRejections: recentSkillRejections(rt.stateDir, ctx.session)
         });
         if (reminder && lastReminderIteration !== toolIterations.size) {
           lastReminderIteration = toolIterations.size;
@@ -1629,21 +1701,32 @@ export function l5ToAssembledIo(rt: L5Bindable, sessionId?: string): AssembledLo
     beforeModelTurn: host.beforeModelTurn,
     chooseRecovery: host.chooseRecovery,
     runLifecycleHook: host.runLifecycleHook,
-    handleTurnCompletion: (session, agent) =>
-      host.handleTurnCompletion(session, { id: agent.id }, host.resolveTask?.(session)),
+    handleTurnCompletion: (session, agent) => {
+      const fields = completionFields;
+      completionFields = undefined;
+      return handleTurnCompletion(sessionCompleteFrom(rt), session, agent, host.resolveTask?.(session), fields);
+    },
     injectRecoveryCoach: ({ session, agent, trigger, reason }) =>
       host.injectEvolvingCoachBeforeRecovery(session, { id: agent.id }, trigger, reason),
-    onSessionOutcome: (input) => {
+    onSessionOutcome: (input: KernelTurnOutcome & { sessionId: string; agentId: string }) => {
       try { rt.store.assertCurrentWriter(input.sessionId); } catch { return; }
+      const fields = memoryFieldsFromSessionOutcome(input);
+      const completes = input.outcome === 'success' || (input.outcome === 'partial' && input.signals?.answered === true);
+      if (completes) completionFields = fields;
+      try { host.runCaseGovernance(); } catch { /* fail-soft */ }
+      if (completes) return;
       try {
-        host.runCaseGovernance();
+        if (!input.memoryOnly) host.scheduleBackgroundCaseReview(input);
       } catch {
-        /* fail-soft */
+        /* Review is best-effort. */
       }
       try {
-        host.scheduleBackgroundCaseReview(input);
+        if (input.memoryOnly || input.outcome === 'partial') {
+          const session = rt.store.getSession(input.sessionId);
+          if (session) scheduleKernelTerminalMemory(sessionCompleteFrom(rt), session, input.agentId, fields);
+        }
       } catch {
-        /* fail-soft */
+        /* Memory is best-effort. */
       }
     },
     waitSteeringChildrenIdle: host.waitSteeringChildrenIdle,

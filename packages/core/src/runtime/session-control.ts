@@ -10,6 +10,7 @@ import { cancelDurableTreeForSession } from '../durable/recovery.js';
 import type { SqliteStateStore } from '../storage.js';
 import type { TraceEvent } from '../stores/trace.js';
 import type { SessionRecord } from '../types.js';
+import { cancelledTurnMessages, scheduleKernelTerminalMemory } from './session-complete.js';
 
 export interface SessionControlHost {
   store: SqliteStateStore;
@@ -56,11 +57,21 @@ export function cancelSession(host: SessionControlHost, sessionId: string, expec
       if (approval.sessionId === sessionId) host.store.updateApproval(approval.id, 'rejected');
     }
     const outcome = runOutcomeFromEnd({ reason: 'abort', sessionStatus: 'failed' });
-    host.store.updateSession(sessionId, {
+    const updated = host.store.updateSession(sessionId, {
       status: paused && session.status !== 'running' ? parkedCancelStatus(session) : 'failed',
       metadata: mergeInterruptMetadata(mergeOutcomeMetadata(session.metadata ?? {}, outcome), null)
     });
-    if (session.activeWriterRunId) host.store.releaseWriter(sessionId, session.activeWriterRunId);
+    if (session.activeWriterRunId) {
+      if (session.status === 'running' || (controller && !controller.signal.aborted && !paused)) {
+        scheduleKernelTerminalMemory(host, updated, session.agentId, {
+          outcome: 'aborted',
+          stopReason: 'aborted',
+          turnRunId: session.activeWriterRunId,
+          messagesSnapshot: cancelledTurnMessages(host.store, sessionId, controller)
+        });
+      }
+      host.store.releaseWriter(sessionId, session.activeWriterRunId);
+    }
     cancelled = true;
   });
   if (!cancelled) return;

@@ -6,10 +6,11 @@ import type { ModelAdapter, SessionMessage, ToolContract, AgentSpec } from '../t
 import { createId, nowIso } from '../id.js';
 import { ValidationError, NotFoundError, ConflictError } from '../errors.js';
 import { redactToolContent } from '../sandbox/result-redaction.js';
-import { SkillProposalStore, userSkillsDir } from '../skill-proposals/store.js';
+import { SkillProposalStore, loadProposalGuardCatalog, userSkillsDir } from '../skill-proposals/store.js';
 import { validateSkillProposalDraft, findSecretLikeContent } from '../skill-proposals/validate.js';
 import { botSkillId } from '../skills/bot-scope.js';
 import { stableJson } from '../cron/notification-decision.js';
+import { DaemonControlRejectionLedger, type RejectionLedgerEntry } from '../guard/rejection-ledger.js';
 const hash = (v: unknown) => createHash('sha256').update(stableJson(v)).digest('hex');
 const scrub = (s: string) => redactToolContent(s, process.env).replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, '[EMAIL]').replace(/\b(?:sk-|ghp_|gho_)[A-Za-z0-9_-]{12,}/g, '[SECRET]');
 export interface CorrectionCase {
@@ -43,6 +44,26 @@ export interface ReplayReport {
     inputTokens: number | null;
     createdAt: string;
 }
+export interface LearningReplayPass {
+    caseId: string;
+    passed: boolean;
+}
+export interface LearningReplayPriority {
+    caseId: string;
+    classification: 'hurt' | 'gap' | 'solved' | 'mastered';
+    priority: 2 | 1 | 0;
+}
+export interface LearningReplayComparison {
+    hurt: string[];
+    gap: string[];
+    solved: string[];
+    mastered: string[];
+    hurtCount: number;
+    gapCount: number;
+    solvedCount: number;
+    masteredCount: number;
+    priorityOrder: LearningReplayPriority[];
+}
 interface Candidate {
     id: string;
     sessionId: string;
@@ -55,9 +76,77 @@ interface Candidate {
     caseIds: string[];
     baseline: ReplayReport[];
     candidate: ReplayReport[];
+    comparison: LearningReplayComparison;
     passed: boolean;
     createdAt: string;
     publishedVersion?: string;
+}
+function classifyReplay(basePassed: boolean, candPassed: boolean): Pick<LearningReplayPriority, 'classification' | 'priority'> {
+    if (basePassed && !candPassed)
+        return { classification: 'hurt', priority: 2 };
+    if (!basePassed && !candPassed)
+        return { classification: 'gap', priority: 1 };
+    if (!basePassed && candPassed)
+        return { classification: 'solved', priority: 0 };
+    return { classification: 'mastered', priority: 0 };
+}
+function replaysAlign(baseline: LearningReplayPass[], candidate: LearningReplayPass[]): boolean {
+    return baseline.length === candidate.length && baseline.every((row, index) => row.caseId === candidate[index]?.caseId);
+}
+function replayPairs(baseline: LearningReplayPass[], candidate: LearningReplayPass[]): Array<{
+    caseId: string;
+    basePassed: boolean;
+    candPassed: boolean;
+}> {
+    if (replaysAlign(baseline, candidate)) {
+        const pairs = [];
+        for (let index = 0; index < baseline.length; index += 1) {
+            const base = baseline[index];
+            const cand = candidate[index];
+            if (!base || !cand)
+                continue;
+            pairs.push({ caseId: cand.caseId, basePassed: base.passed, candPassed: cand.passed });
+        }
+        return pairs;
+    }
+    const baseById = new Map<string, boolean>();
+    for (const row of baseline)
+        baseById.set(row.caseId, row.passed);
+    const seen = new Set<string>();
+    const pairs = [];
+    for (const row of candidate) {
+        seen.add(row.caseId);
+        pairs.push({ caseId: row.caseId, basePassed: baseById.get(row.caseId) ?? false, candPassed: row.passed });
+    }
+    for (const row of baseline) {
+        if (seen.has(row.caseId))
+            continue;
+        pairs.push({ caseId: row.caseId, basePassed: row.passed, candPassed: false });
+    }
+    return pairs;
+}
+/** Directional baseline→candidate diff. Hurt outranks gap; solved and mastered stay priority 0. */
+export function compareLearningReplays(baseline: LearningReplayPass[], candidate: LearningReplayPass[]): LearningReplayComparison {
+    const hurt: string[] = [];
+    const gap: string[] = [];
+    const solved: string[] = [];
+    const mastered: string[] = [];
+    const tagged: LearningReplayPriority[] = [];
+    for (const pair of replayPairs(baseline, candidate)) {
+        const kind = classifyReplay(pair.basePassed, pair.candPassed);
+        const item: LearningReplayPriority = { caseId: pair.caseId, classification: kind.classification, priority: kind.priority };
+        if (kind.classification === 'hurt')
+            hurt.push(pair.caseId);
+        else if (kind.classification === 'gap')
+            gap.push(pair.caseId);
+        else if (kind.classification === 'solved')
+            solved.push(pair.caseId);
+        else
+            mastered.push(pair.caseId);
+        tagged.push(item);
+    }
+    const priorityOrder = tagged.map((item, index) => ({ item, index })).sort((a, b) => b.item.priority - a.item.priority || a.index - b.index).map(({ item }) => item);
+    return { hurt, gap, solved, mastered, hurtCount: hurt.length, gapCount: gap.length, solvedCount: solved.length, masteredCount: mastered.length, priorityOrder };
 }
 interface SkillVersion {
     id: string;
@@ -190,6 +279,27 @@ export class LearningService {
         throw new NotFoundError('Session'); const botId = typeof s.metadata?.botId === 'string' ? s.metadata.botId : undefined; if (!botId)
         throw new ValidationError('Verified skills require a Bot-owned session'); return join(userSkillsDir(this.stateDir), '.bots', botSkillId(botId, name), 'SKILL.md'); }
     private content(sessionId: string, name: string): string { const path = this.path(sessionId, name); return existsSync(path) ? readFileSync(path, 'utf8') : ''; }
+    private rejectionLedger(): DaemonControlRejectionLedger | undefined {
+        if (typeof (this.store as { setDaemonControl?: unknown }).setDaemonControl !== 'function')
+            return undefined;
+        return new DaemonControlRejectionLedger(this.store);
+    }
+    recentRejections(botId: string): RejectionLedgerEntry[] {
+        return this.rejectionLedger()?.list(`learning:${botId}`) ?? [];
+    }
+    private recordLearningRejection(value: Candidate): void {
+        const ledger = this.rejectionLedger();
+        if (!ledger)
+            return;
+        const hurt = value.comparison.hurtCount > 0;
+        const caseIds = hurt ? value.comparison.hurt : value.comparison.gap;
+        ledger.record(`learning:${value.ownerBotId}`, {
+            scope: `skill:${value.name}`,
+            text: scrub(value.body),
+            reason: hurt ? 'learning_hurt' : 'learning_gap',
+            details: scrub(caseIds.join(',')),
+        });
+    }
     async validateSkill(sessionId: string, raw: Record<string, unknown>): Promise<Candidate> {
         const draft = validateSkillProposalDraft(raw);
         const caseIds = strings(raw.caseIds, 'caseIds');
@@ -206,8 +316,13 @@ export class LearningService {
             baseline.push(await this.replay(sessionId, id, baselineBody));
             candidate.push(await this.replay(sessionId, id, draft.body));
         }
-        const value: Candidate = { ...draft, id: createId('candidate'), sessionId, digest: hash(draft), baselineDigest: hash(baselineBody), ownerBotId: String(this.store.getSession(sessionId)!.metadata!.botId), caseIds, baseline, candidate, passed: candidate.every(r => r.passed), createdAt: nowIso() };
+        const comparison = compareLearningReplays(baseline, candidate);
+        // Strict gate: every candidate case must pass, and none may regress a baseline pass. No Soft-HURT.
+        const passed = candidate.every((r) => r.passed) && comparison.hurtCount === 0;
+        const value: Candidate = { ...draft, id: createId('candidate'), sessionId, digest: hash(draft), baselineDigest: hash(baselineBody), ownerBotId: String(this.store.getSession(sessionId)!.metadata!.botId), caseIds, baseline, candidate, comparison, passed, createdAt: nowIso() };
         this.save('candidate', value);
+        if (!passed)
+            this.recordLearningRejection(value);
         return value;
     }
     publish(sessionId: string, id: string): SkillVersion {
@@ -227,7 +342,7 @@ export class LearningService {
         if (current)
             this.save('version', { id: createId('version'), sessionId, name: c.name, content: current, digest: hash(current), createdAt: nowIso(), proposalId: 'previous' });
         const p = proposals.create({ sessionId, ownerBotId, name: c.name, description: c.description, body: c.body });
-        proposals.approve(p.id);
+        proposals.approve(p.id, { existingSkills: loadProposalGuardCatalog(this.stateDir) });
         const content = this.content(sessionId, c.name);
         const v: SkillVersion = { id: createId('version'), sessionId, name: c.name, content, digest: hash(content), createdAt: nowIso(), proposalId: p.id };
         this.save('version', v);

@@ -9,6 +9,7 @@ import { config as loadDotenv } from 'dotenv';
 import { sanitizeScriptEnv } from '../spawn-utils.mjs';
 import { attachIsolatedTmp } from '../ci/test-tmpdir.mjs';
 import { hash, validateSuite, gradeTask, compareQuality } from './quality.mjs';
+import { computeDirectionalRegret, renderDirectionalRegretMarkdown } from './regret-diff.mjs';
 import { buildBotSuite, summarizeBaseline } from './bot-quality.mjs';
 import { buildReliabilitySuite, buildCoreSuite } from './bot-reliability.mjs';
 import { runPairedTasks } from './paired-runner.mjs';
@@ -162,7 +163,7 @@ const out = resolve(options.out ?? join(root, 'test-results', `harness-quality-$
 mkdirSync(dirname(out), { recursive: true }); mkdirSync(out); // Never overwrite an existing run.
 const workspace = mkdtempSync(join(isolated.dir, 'ppeng-quality-'));
 const records = [];
-const driverHash=()=>hash(['compare.mjs','quality.mjs','quality-worker.mjs','bot-quality.mjs','configured-model.mjs','bot-reliability.mjs','paired-runner.mjs','completion-audit.mjs','sample-plan.mjs'].map(file=>readFileSync(join(root,'scripts/agent-eval',file),'utf8')));
+const driverHash=()=>hash(['compare.mjs','quality.mjs','quality-worker.mjs','bot-quality.mjs','configured-model.mjs','bot-reliability.mjs','paired-runner.mjs','completion-audit.mjs','sample-plan.mjs','regret-diff.mjs'].map(file=>readFileSync(join(root,'scripts/agent-eval',file),'utf8')));
 const manifest = { schemaVersion: 1, startedAt: new Date().toISOString(), node: process.version, simulation: Boolean(options.simulation),
   mode:options.baselineOnly?'baseline':'compare', selection:configured?.selection,
   suiteHash: hash(suite), experimentHash: hash(experiment), driverHash: driverHash(),
@@ -221,6 +222,11 @@ try {
     if (!options.simulation && (liveModels.length !== records.length || new Set(liveModels.map(m => hash(m))).size !== 1)) {
       report.invalid.push('missing or inconsistent model identity'); report.verdict = 'invalid'; report.promotionEligible = false;
     }
+    if (!options.baselineOnly) {
+      const baselineTrials = records.filter(record => record.variant === 'baseline');
+      const candidateTrials = records.filter(record => record.variant === 'candidate');
+      if (baselineTrials.length && candidateTrials.length) report.directionalRegret = computeDirectionalRegret({ baselineTrials, candidateTrials });
+    }
     writeFileSync(join(out, 'report.json'), JSON.stringify(report, null, 2));
     writeFileSync(join(out,'evidence-index.json'),JSON.stringify(Object.fromEntries(readdirSync(out).filter(f=>f.endsWith('.json')).map(f=>[f,hash(readFileSync(join(out,f),'utf8'))])),null,2));
     const md = [ '# Harness quality comparison', '', `Verdict: **${report.verdict}**; promotion eligible: **${report.promotionEligible}**.`,
@@ -230,7 +236,8 @@ try {
       '', '## Gate reasons', '', ...[...report.invalid, ...report.regressions, ...report.blockers, ...report.uncertain].map(reason => `- ${reason}`), '',
       'Repeated trials measure stability; they do not multiply the number of independent tasks. Intervals are approximate and apply only to this task distribution.',
       'Simulation verifies the evaluator and harness wiring only. It never establishes model quality or authorizes promotion.', '' ].join('\n');
-    writeFileSync(join(out, 'report.md'), md + (options.baselineOnly ? '\nBaseline: '+report.passed+'/'+report.samples+' passed; infrastructure failures: '+report.infrastructureFailures+'; trials missing usage: '+report.missingUsageTrials+'.\n\n'+report.cases.map(r=>'- '+r.caseId+': '+(r.pass?'PASS':'FAIL')+'; '+r.failures.join('; ')).join('\n')+'\n' : ''));
+    const regretMarkdown = report.directionalRegret ? `\n${renderDirectionalRegretMarkdown(report.directionalRegret)}` : '';
+    writeFileSync(join(out, 'report.md'), md + (options.baselineOnly ? '\nBaseline: '+report.passed+'/'+report.samples+' passed; infrastructure failures: '+report.infrastructureFailures+'; trials missing usage: '+report.missingUsageTrials+'.\n\n'+report.cases.map(r=>'- '+r.caseId+': '+(r.pass?'PASS':'FAIL')+'; '+r.failures.join('; ')).join('\n')+'\n' : '') + regretMarkdown);
     console.log(`\n${report.verdict}: ${out}/report.md`);
     process.exitCode = options.baselineOnly ? (report.invalid.length?2:report.failed?1:0) : options.simulation ? (report.invalid.length || report.regressions.length || report.blockers.length ? 1 : 0)
       : report.promotionEligible ? 0 : ['regressed', 'blocked'].includes(report.verdict) ? 1 : 2;

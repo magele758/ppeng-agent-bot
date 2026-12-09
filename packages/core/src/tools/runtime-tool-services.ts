@@ -6,7 +6,7 @@ export interface MemoryToolServices {
     key: string,
     value: string,
     metadata?: Record<string, unknown>
-  ): Promise<void>;
+  ): Promise<void | { previous?: unknown }>;
   listSessionMemory(sessionId: string, scope?: 'scratch' | 'long'): Promise<unknown[]>;
   deleteSessionMemory(sessionId: string, scope: 'scratch' | 'long', key: string): Promise<boolean>;
 }

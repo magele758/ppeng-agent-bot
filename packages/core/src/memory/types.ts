@@ -8,6 +8,20 @@ export type MemoryScope =
 
 export type MemoryConfidence = 'low' | 'medium' | 'high';
 
+const MEMORY_SOURCE_RANK = new Map([
+  ['explicit_correction', 3], ['user_explicit', 3], ['user_correction', 3],
+  ['dialogue_extract', 2],
+  ['dream', 1], ['daydream', 1], ['curator', 1]
+]);
+
+export function memorySourceRank(source?: string): number {
+  return source === undefined ? 0 : MEMORY_SOURCE_RANK.get(source) ?? 0;
+}
+
+export function isExplicitMemorySource(source?: string): boolean {
+  return memorySourceRank(source) === 3;
+}
+
 export interface MemorySourceRef { sessionId: string; messageId: string; seq?: number }
 
 export interface AgentMemory {
