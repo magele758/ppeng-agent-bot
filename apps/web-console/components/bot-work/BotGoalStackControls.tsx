@@ -17,7 +17,7 @@ export function GoalAlias({ seq }: { seq?: number }) {
   const { t } = useI18n();
   const alias = stackAlias(seq);
   if (!alias) return null;
-  return <span data-testid="bot-goal-alias">{t('goals.alias', { alias })}</span>;
+  return <span className="bot-goals__alias" data-testid="bot-goal-alias">{t('goals.alias', { alias })}</span>;
 }
 
 export function BotGoalStackControls({ goal, orderedIds, busy, onAction }: {
@@ -28,7 +28,7 @@ export function BotGoalStackControls({ goal, orderedIds, busy, onAction }: {
 }) {
   const { t } = useI18n();
   return (
-    <div data-testid={`bot-goal-stack-${goal.id}`}>
+    <div className="bot-goals__stack" data-testid={`bot-goal-stack-${goal.id}`}>
       <div className="bot-goals__actions">
         <StackMoveButton direction="up" goalId={goal.id} orderedIds={orderedIds} busy={busy} label={t('goals.moveUp')} onAction={onAction} />
         <StackMoveButton direction="down" goalId={goal.id} orderedIds={orderedIds} busy={busy} label={t('goals.moveDown')} onAction={onAction} />
@@ -73,13 +73,13 @@ function moveGoal(ids: readonly string[], id: string, direction: 'up' | 'down', 
 function ReplaceGoalForm({ goalId, busy, onAction }: { goalId: string; busy: boolean; onAction: StackAction }) {
   const { t } = useI18n();
   return (
-    <form data-testid={`bot-goal-replace-${goalId}`} onSubmit={(event) => submitReplace(event, onAction)}>
-      <label>
-        {t('goals.replaceText')}
-        <input name="text" required style={{ width: 'min(100%, 280px)' }} />
+    <form className="bot-goals__replace-form" data-testid={`bot-goal-replace-${goalId}`} onSubmit={(event) => submitReplace(event, onAction)}>
+      <label className="bot-goals__replace-field">
+        <span>{t('goals.replaceText')}</span>
+        <input name="text" required />
       </label>
       <button className="btn btn-sm" type="submit" disabled={busy}>{t('goals.replaceSubmit')}</button>
-      <p>{t('goals.replaceHint')}</p>
+      <p className="bot-goals__replace-hint">{t('goals.replaceHint')}</p>
     </form>
   );
 }

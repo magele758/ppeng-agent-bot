@@ -2084,6 +2084,12 @@ Bot 目标轮内续跑防复读、跨话题隔离与只读检索免挂后台任�
 - `packages/core/test/bot-goal-review-continuation-guard.test.js`
 - `packages/core/test/bot-goal-scheduler-intake-guard.test.js`
 
+### bot-goals-panel-layout
+
+目标与进展面板布局与表单控件对齐
+
+- `apps/web-console/components/bot-work/bot-goals.layout.test.ts`
+
 ### bot-group-click-no-list-refresh
 
 点击 Bot 菜单群聊不刷新左侧列表
