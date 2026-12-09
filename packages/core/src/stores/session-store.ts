@@ -23,7 +23,7 @@ import {
 } from '../session/surface-invariants.js';
 import { assertWriterClaim, WriterClaimError } from '../session/writer-claim.js';
 import type { SurfaceWriteOpts } from '../session/surface-store.js';
-import type { SearchTextBackfillResult } from '../storage/searchable-text.js';
+import { extractSearchableText, type SearchTextBackfillResult } from '../storage/searchable-text.js';
 
 export interface SessionMessageBodyHitRow {
   messageId: string;
@@ -54,6 +54,14 @@ export interface AppendReplacementInput {
   parts: SessionMessage['parts'];
   key?: string;
   expectedWriterRunId?: string;
+}
+
+function clampSearchTextBatchSize(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value)) return 500;
+  const size = Math.trunc(value);
+  if (size < 1) return 1;
+  if (size > 5000) return 5000;
+  return size;
 }
 
 function historyRole(value: string | undefined): MessageRole | undefined {
@@ -239,8 +247,47 @@ export class SessionStore {
     }));
   }
 
-  backfillSearchText(_opts?: { batchSize?: number }): SearchTextBackfillResult {
-    return { scanned: 0, updated: 0, remaining: 0 };
+  backfillSearchText(opts?: { batchSize?: number }): SearchTextBackfillResult {
+    const batchSize = clampSearchTextBatchSize(opts?.batchSize);
+    const rows = this.db.prepare(
+      `SELECT id, session_id, parts_json, surface_op FROM session_messages WHERE search_text IS NULL ORDER BY rowid ASC LIMIT ?`
+    ).all(batchSize) as Array<{ id: string; session_id: string; parts_json: string | null; surface_op: string | null }>;
+    const indexFts = this.historyFtsTablePresent();
+    let updated = 0;
+    this.transaction(() => {
+      updated = this.writeSearchTextBatch(rows, indexFts);
+    });
+    return { scanned: rows.length, updated, remaining: this.countMissingSearchText() };
+  }
+
+  private historyFtsTablePresent(): boolean {
+    return Boolean(
+      this.db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_history_fts'`).get()
+    );
+  }
+
+  private countMissingSearchText(): number {
+    const row = this.db.prepare(`SELECT COUNT(*) AS n FROM session_messages WHERE search_text IS NULL`).get() as
+      | { n?: number }
+      | undefined;
+    return Number(row?.n ?? 0);
+  }
+
+  private writeSearchTextBatch(
+    rows: ReadonlyArray<{ id: string; session_id: string; parts_json: string | null; surface_op: string | null }>,
+    indexFts: boolean
+  ): number {
+    const update = this.db.prepare(`UPDATE session_messages SET search_text = ? WHERE id = ?`);
+    let updated = 0;
+    for (const row of rows) {
+      const searchText = extractSearchableText(row.parts_json);
+      update.run(searchText, row.id);
+      if (indexFts && (row.surface_op == null || row.surface_op === 'append')) {
+        this.syncHistoryIndex(row.id, row.session_id, searchText);
+      }
+      updated += 1;
+    }
+    return updated;
   }
 
   private writerPath(sessionId: string, runId: string): string | undefined {
@@ -489,6 +536,7 @@ export class SessionStore {
    * Drop selected parts from one append row. An empty remainder deletes the row.
    * The history index has an insert and a delete trigger but no update trigger,
    * so a rewrite deletes and reinserts the FTS row for the same message id.
+   * Indexed text is the lean search_text, not the raw parts JSON.
    */
   rewriteMessageParts(sessionId: string, messageId: string, parts: SessionMessage['parts']): boolean {
     const row = this.db
@@ -499,18 +547,19 @@ export class SessionStore {
       this.db.prepare(`DELETE FROM session_messages WHERE id = ? AND session_id = ?`).run(messageId, sessionId);
     } else {
       const json = serializeJson(parts);
-      this.db.prepare(`UPDATE session_messages SET parts_json = ? WHERE id = ? AND session_id = ?`).run(json, messageId, sessionId);
-      this.syncHistoryIndex(messageId, sessionId, json);
+      const searchText = extractSearchableText(parts);
+      this.db.prepare(`UPDATE session_messages SET parts_json = ?, search_text = ? WHERE id = ? AND session_id = ?`).run(json, searchText, messageId, sessionId);
+      this.syncHistoryIndex(messageId, sessionId, searchText);
     }
     this.db.prepare(`UPDATE sessions SET updated_at = ? WHERE id = ?`).run(nowIso(), sessionId);
     return true;
   }
 
-  /** Keep session_history_fts aligned with a rewritten parts payload. Missing index is fine. */
-  private syncHistoryIndex(messageId: string, sessionId: string, partsJson: string): void {
+  /** Keep session_history_fts aligned with lean search text. Missing index is fine. */
+  private syncHistoryIndex(messageId: string, sessionId: string, text: string): void {
     try {
       this.db.prepare(`DELETE FROM session_history_fts WHERE message_id = ?`).run(messageId);
-      this.db.prepare(`INSERT INTO session_history_fts(message_id, session_id, text) VALUES(?, ?, ?)`).run(messageId, sessionId, partsJson);
+      this.db.prepare(`INSERT INTO session_history_fts(message_id, session_id, text) VALUES(?, ?, ?)`).run(messageId, sessionId, text);
     } catch (error) {
       const message = String(error);
       if (/no such (table|module)/i.test(message)) return;
@@ -830,8 +879,8 @@ export class SessionStore {
     const insert = this.db.prepare(`
       INSERT INTO session_messages (
         id, session_id, role, parts_json, created_at,
-        seq, key, surface_op, replaces_start, replaces_end, reply_to_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        seq, key, surface_op, replaces_start, replaces_end, reply_to_json, search_text
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     for (const node of nodes) {
       insert.run(
@@ -845,7 +894,8 @@ export class SessionStore {
         node.surfaceOp,
         node.replacesStart ?? null,
         node.replacesEnd ?? null,
-        node.replyTo ? serializeJson({ ...node.replyTo, messageId: copiedIds.get(node.replyTo.messageId) ?? node.replyTo.messageId }) : null
+        node.replyTo ? serializeJson({ ...node.replyTo, messageId: copiedIds.get(node.replyTo.messageId) ?? node.replyTo.messageId }) : null,
+        extractSearchableText(node.parts)
       );
     }
     if (nodes.length > 0) {
@@ -914,12 +964,13 @@ export class SessionStore {
       ...(input.replyTo ? { replyTo: input.replyTo } : {})
     };
 
+    const searchText = extractSearchableText(node.parts);
     this.db
       .prepare(`
         INSERT INTO session_messages (
           id, session_id, role, parts_json, created_at,
-          seq, key, surface_op, replaces_start, replaces_end, reply_to_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          seq, key, surface_op, replaces_start, replaces_end, reply_to_json, search_text
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       .run(
         node.id,
@@ -932,7 +983,8 @@ export class SessionStore {
         node.surfaceOp,
         node.replacesStart ?? null,
         node.replacesEnd ?? null,
-        node.replyTo ? serializeJson(node.replyTo) : null
+        node.replyTo ? serializeJson(node.replyTo) : null,
+        searchText
       );
 
     this.db.prepare(`UPDATE sessions SET updated_at = ? WHERE id = ?`).run(node.createdAt, input.sessionId);
