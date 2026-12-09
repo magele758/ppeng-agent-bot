@@ -1,5 +1,71 @@
-// In-lane V8 coverage pruner: drops source-map-cache and non-repo scripts (node_modules, node:internal)
-// before sealing validation artifacts. Preserves exact CRAP scores for all repo source files.
-export function pruneV8CoverageDir(_covDir, _root) {
-  return { filesProcessed: 0, filesRemoved: 0, bytesBefore: 0, bytesAfter: 0 };
+// In-lane V8 coverage pruner: drops source-map-cache (~60% of raw V8 bytes) and
+// non-repo scripts (node_modules, node:internal) before sealing validation artifacts.
+// Kept scripts are unchanged, so CRAP scores for repo sources stay identical.
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const SOURCE_ROOTS = [
+  ['packages', '*', 'src'],
+  ['apps', 'daemon', 'src'],
+  ['apps', 'cli', 'src'],
+  ['apps', 'web-console'],
+];
+
+function underSourceRoot(file, resolvedRoot) {
+  const rel = path.relative(resolvedRoot, file);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) return false;
+  const parts = rel.split(path.sep);
+  return SOURCE_ROOTS.some((root) => {
+    if (parts.length <= root.length) return false;
+    return root.every((segment, index) => segment === '*' || parts[index] === segment);
+  });
+}
+
+function isRepoScript(file, resolvedRoot) {
+  if (!file.startsWith(resolvedRoot + path.sep)) return false;
+  if (file.includes(`${path.sep}node_modules${path.sep}`)) return false;
+  if (file.includes(`${path.sep}dist${path.sep}`) && file.endsWith('.js')) return true;
+  if (!underSourceRoot(file, resolvedRoot)) return false;
+  if (!/\.tsx?$/.test(file) || file.endsWith('.d.ts')) return false;
+  const base = path.basename(file);
+  return !base.includes('.test.') && !base.includes('.spec.');
+}
+
+function keptScripts(data, resolvedRoot) {
+  const scripts = Array.isArray(data?.result) ? data.result : [];
+  const kept = [];
+  for (const script of scripts) {
+    if (!script || typeof script.url !== 'string' || !script.url.startsWith('file://')) continue;
+    const file = fileURLToPath(script.url);
+    if (isRepoScript(file, resolvedRoot)) kept.push(script);
+  }
+  return kept;
+}
+
+export function pruneV8CoverageDir(covDir, root = ROOT) {
+  const resolvedRoot = path.resolve(root);
+  const names = fs.readdirSync(covDir).filter((name) => name.endsWith('.json'));
+  const entries = names.map((name) => {
+    const file = path.join(covDir, name);
+    const before = fs.statSync(file).size;
+    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return { file, before, kept: keptScripts(data, resolvedRoot) };
+  });
+  const anyKept = entries.some((entry) => entry.kept.length > 0);
+  let filesRemoved = 0;
+  let bytesBefore = 0;
+  let bytesAfter = 0;
+  for (const entry of entries) {
+    bytesBefore += entry.before;
+    if (entry.kept.length === 0 && anyKept) {
+      fs.unlinkSync(entry.file);
+      filesRemoved += 1;
+      continue;
+    }
+    fs.writeFileSync(entry.file, JSON.stringify({ result: entry.kept }));
+    bytesAfter += fs.statSync(entry.file).size;
+  }
+  return { filesProcessed: entries.length, filesRemoved, bytesBefore, bytesAfter };
 }
