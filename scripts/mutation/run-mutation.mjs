@@ -457,7 +457,15 @@ async function runTargetSchemata(id, mod, target, args, onResult) {
   const paint = paintFromProbe(target.text.length, importRanges, tests);
   const unprofiledCleanMs = pass2Ms ?? pass1Ms ?? 0;
   const warmTimeoutMs = mutantTimeoutMs(unprofiledCleanMs);
-  const classicTimeoutMs = mutantTimeoutMs(unprofiledCleanMs + 1500);
+  let classicTimeoutPromise = null;
+  const getClassicTimeoutMs = () => {
+    if (!classicTimeoutPromise) {
+      classicTimeoutPromise = cleanRun(id, mod, target, args.concurrency).then(({ cleanMs }) =>
+        mutantTimeoutMs(cleanMs),
+      );
+    }
+    return classicTimeoutPromise;
+  };
   const testMsByIdx = new Map(tests.map((t) => [t.idx, t.ms]));
   const timeoutForMutant = (testIndices) => {
     let expectedMs = 0;
@@ -517,23 +525,21 @@ async function runTargetSchemata(id, mod, target, args, onResult) {
       const initRes = await sendAndWait(
         worker,
         { type: 'init', targetUrl, schemaFile: sourceFile, testFiles: resolvedTestFiles, mode: 'fast' },
-        classicTimeoutMs,
+        warmTimeoutMs,
       );
-      if (initRes.timedOut) return { status: 'timeout', ms: Date.now() - started };
-      if (!initRes.ok || !initRes.msg?.ok) {
-        // Import-time throw or worker init failure: verify via classic isolated runChild.
-        return runMutant(mod, target, m, classicDir, classicTimeoutMs, paint);
+      if (initRes.timedOut || !initRes.ok || !initRes.msg?.ok) {
+        // Import-time throw, worker init failure, or timeout: verify via classic isolated runChild.
+        return runMutant(mod, target, m, classicDir, await getClassicTimeoutMs(), paint);
       }
       const runRes = await sendAndWait(
         worker,
         { type: 'run', id: 0, testIndices: allTestIndicesFastest },
         warmTimeoutMs,
       );
-      if (runRes.timedOut) return { status: 'timeout', ms: Date.now() - started };
-      if (runRes.ok && runRes.msg?.type === 'run') {
+      if (runRes.ok && runRes.msg?.type === 'run' && runRes.msg.status !== 'poisoned') {
         return { status: runRes.msg.status, ms: Date.now() - started };
       }
-      return runMutant(mod, target, m, classicDir, classicTimeoutMs, paint);
+      return runMutant(mod, target, m, classicDir, await getClassicTimeoutMs(), paint);
     } finally {
       await closeWorker(worker, true);
       fs.rmSync(sourceFile, { force: true });
@@ -562,6 +568,7 @@ async function runTargetSchemata(id, mod, target, args, onResult) {
           verifyingPromise: null,
           failed: false,
           consecutiveCrashes: 0,
+          poisonCount: 0,
         };
       })
       .sort((a, b) => b.queue.length - a.queue.length);
@@ -660,18 +667,26 @@ async function runTargetSchemata(id, mod, target, args, onResult) {
           const testIndices = coveringById.get(m.id);
           const runTimeoutMs = timeoutForMutant(testIndices);
           const runRes = await sendAndWait(worker, { type: 'run', id: m.id, testIndices }, runTimeoutMs);
-          if (runRes.ok && runRes.msg?.type === 'run' && runRes.msg.id === m.id) {
+          if (runRes.ok && runRes.msg?.type === 'run' && runRes.msg.id === m.id && runRes.msg.status !== 'poisoned') {
             batch.consecutiveCrashes = 0;
             onResult(formatResult(target, m, runRes.msg.status, runRes.msg.ms));
             continue;
           }
           await closeWorker(worker, true);
           worker = null;
-          if (runRes.timedOut) {
+          // Never trust a tight warm-worker timeout or poisoned kill directly: re-check via classic isolated run.
+          classicFallbacks.push(m);
+          if (runRes.msg?.status === 'poisoned') {
             batch.consecutiveCrashes = 0;
-            onResult(formatResult(target, m, 'timeout', runRes.ms));
+            batch.poisonCount += 1;
+            if (batch.poisonCount >= 2) {
+              batch.failed = true;
+              classicFallbacks.push(...batch.queue.splice(0));
+              break;
+            }
+          } else if (runRes.timedOut) {
+            batch.consecutiveCrashes = 0;
           } else {
-            classicFallbacks.push(m);
             batch.consecutiveCrashes += 1;
             if (batch.consecutiveCrashes >= MAX_CONSECUTIVE_WORKER_CRASHES) {
               batch.failed = true;
@@ -703,6 +718,7 @@ async function runTargetSchemata(id, mod, target, args, onResult) {
   }
 
   if (classicFallbacks.length) {
+    const classicTimeoutMs = await getClassicTimeoutMs();
     const remaining = classicFallbacks.splice(0);
     await pool(remaining, args.concurrency, async (m) => {
       const { status, ms } = await runMutant(mod, target, m, classicDir, classicTimeoutMs, paint);

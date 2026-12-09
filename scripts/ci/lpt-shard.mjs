@@ -8,6 +8,7 @@ export const KNOWN_SLOW_MS = {
   'packages/core/test/upstream-replay.test.js': 62400,
   'packages/core/test/bot-goal-live-chain.test.js': 60400,
   'scripts/test/bot-http-load-harness.test.mjs': 58400,
+  'scripts/test/mutation-schemata.test.mjs': 35000,
   'packages/core/test/bypass-skill-write.test.js': 28300,
   'scripts/test/pnpm-dev-start.test.mjs': 26800,
   'packages/core/test/skill-capture-http.test.js': 19700,

@@ -572,10 +572,33 @@ async function handleInit({ targetUrl, schemaFile, testFiles, mode = 'full', ver
   }
 }
 
+async function verifyCleanTest(entry) {
+  const cleanSuites = new Set();
+  let ok = true;
+  globalThis.__PPENG_MUT__ = 0;
+  try {
+    await runSingleCollectedTest(entry, cleanSuites);
+  } catch {
+    ok = false;
+  } finally {
+    const cleanAfterErr = await runSuiteAfterHooks(cleanSuites);
+    if (cleanAfterErr) ok = false;
+    try {
+      realMock.restoreAll();
+    } catch {
+      // ignore
+    }
+    globalThis.__PPENG_MUT__ = 0;
+  }
+  return ok;
+}
+
 async function handleRun({ id, testIndices }) {
   const started = performance.now();
   const enteredSuites = new Set();
   let status = 'survived';
+  let failedIdx = null;
+  let afterErr = null;
   globalThis.__PPENG_MUT__ = id;
   try {
     for (const idx of testIndices) {
@@ -585,18 +608,27 @@ async function handleRun({ id, testIndices }) {
         await runSingleCollectedTest(entry, enteredSuites);
       } catch {
         status = 'killed';
+        failedIdx = idx;
         break;
       }
     }
   } finally {
-    const afterErr = await runSuiteAfterHooks(enteredSuites);
-    if (afterErr && status === 'survived') status = 'killed';
+    afterErr = await runSuiteAfterHooks(enteredSuites);
     try {
       realMock.restoreAll();
     } catch {
       // ignore
     }
     globalThis.__PPENG_MUT__ = 0;
+  }
+  if (afterErr) {
+    return { type: 'run', id, status: 'poisoned', ms: Math.round(performance.now() - started) };
+  }
+  if (status === 'killed' && id !== 0 && failedIdx !== null) {
+    const cleanOk = await verifyCleanTest(collectedTests[failedIdx]);
+    if (!cleanOk) {
+      return { type: 'run', id, status: 'poisoned', ms: Math.round(performance.now() - started) };
+    }
   }
   return { type: 'run', id, status, ms: Math.round(performance.now() - started) };
 }

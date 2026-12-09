@@ -55,21 +55,24 @@ function collect(repo,id,schedule,out) {
     'Merge shard reports and check the baseline','Require blocking checks and report diagnostic Harness outcome'];
   required.push(...(schedule==='before'?['Unit tests','Bounded pairing verification (no retries)','Session lifecycle verification (no retries)','Process restart recovery verification (no retries)','Multiprocess session verification (no retries)']:['Preserve stricter uninstrumented performance contracts']));
   for(const name of required)if(!stepNames.includes(name))throw new Error(`${id}: missing successful mandatory step ${name}`);
-  for(const shard of ['hardline-1','hardline-2','hardline-3','others'])if(!jobs.some(j=>j.name.startsWith(prefix)&&j.name.endsWith(`Mutate (${shard})`)&&j.conclusion==='success'))throw new Error(`${id}: missing mutation shard ${shard}`);
-  const artifacts=['gate-provenance','flaky-tests-unit-coverage','acceptance-results-unit','mutation-report','crap-report','acceptance-report',
+  const mutationShards=schedule==='before'
+    ?['hardline-1','hardline-2','hardline-3','others']
+    :['hardline-1','hardline-2','message-agent','memory-namespace','model-error-class','model-fallback-chain','bot-policy','bot-permission','skill-proposal-validate'];
+  for(const shard of mutationShards)if(!jobs.some(j=>j.name.startsWith(prefix)&&j.name.endsWith(`Mutate (${shard})`)&&j.conclusion==='success'))throw new Error(`${id}: missing mutation shard ${shard}`);
+  const unitArtifacts=schedule==='before'?['flaky-tests-unit-coverage','acceptance-results-unit','flaky-tests-unit']:['validation-unit-shard-1-of-4','validation-unit-shard-2-of-4','validation-unit-shard-3-of-4','validation-unit-shard-4-of-4','acceptance-results-unit-1','acceptance-results-unit-2','acceptance-results-unit-3','acceptance-results-unit-4'];
+  const artifacts=['gate-provenance',...unitArtifacts,'mutation-report','crap-report','acceptance-report',
     'tool-call-pairing-verification','session-lifecycle-verification','session-restart-recovery-verification','session-multiprocess-concurrency-verification'];
-  if(schedule==='before')artifacts.push('flaky-tests-unit');
   for(const name of artifacts) {
     const target=join(directory,name);mkdirSync(target,{recursive:true});
     gh(['run','download',String(id),'--repo',repo,'--name',name,'--dir',target]);
     if(!files(target).length)throw new Error(`${id}: empty ${name}`);
   }
-  for(const name of artifacts.filter(n=>n.startsWith('flaky-tests-'))) {
-    const reports=files(join(directory,name)).filter(f=>f.endsWith('.json')).map(f=>JSON.parse(readFileSync(f,'utf8')));
+  for(const name of artifacts.filter(n=>n.startsWith('flaky-tests-')||n.startsWith('validation-unit-shard-'))) {
+    const reports=files(join(directory,name)).filter(f=>f.endsWith('.json')&&(name.startsWith('flaky-tests-')||f.includes('/flaky/'))).map(f=>JSON.parse(readFileSync(f,'utf8')));
     if(!reports.length||reports.some(r=>!r.pass||r.failed?.length))throw new Error(`${id}: missing or failed unit result`);
     if(reports.some(r=>r.firstExitCode!==0||r.retried||r.flaky?.length))cleanUnit=false;
   }
-  for(const name of ['acceptance-results-unit']) {
+  for(const name of artifacts.filter(n=>n.startsWith('acceptance-results-unit'))) {
     const xml=files(join(directory,name)).filter(f=>f.endsWith('.xml'));
     if(!xml.length||xml.some(f=>/\b(?:failures|errors)="[1-9]|<failure\b|<error\b/.test(readFileSync(f,'utf8'))))throw new Error(`${id}: missing or failed actual JUnit evidence`);
   }

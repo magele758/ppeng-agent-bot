@@ -38,23 +38,112 @@ const SINGLE_STATEMENT_PARENTS = new Set([
   ts.SyntaxKind.DoStatement,
 ]);
 
-/** Collects module-level `let` / `var` variable names that may persist across warm worker runs. */
+const MUTATING_METHODS = new Set([
+  'set', 'add', 'delete', 'clear', 'push', 'pop', 'shift', 'unshift',
+  'splice', 'sort', 'reverse', 'fill', 'copyWithin',
+]);
+
+function unwrapParens(node) {
+  let cur = node;
+  while (cur && ts.isParenthesizedExpression(cur)) cur = cur.expression;
+  return cur;
+}
+
+/** Empty top-level containers (`new Map()`, `new Set()`, `[]`, `{}`) exist to be mutated at runtime. */
+function isEmptyMutableContainerInit(expr) {
+  const init = unwrapParens(expr);
+  if (!init) return false;
+  if (ts.isArrayLiteralExpression(init)) return init.elements.length === 0;
+  if (ts.isObjectLiteralExpression(init)) return init.properties.length === 0;
+  if (ts.isNewExpression(init) && ts.isIdentifier(init.expression)) {
+    const ctor = init.expression.text;
+    if (ctor === 'WeakMap' || ctor === 'WeakSet') return true;
+    if (ctor === 'Map' || ctor === 'Set') return !init.arguments || init.arguments.length === 0;
+  }
+  return false;
+}
+
+function rootIdentifierName(expr) {
+  let cur = unwrapParens(expr);
+  while (cur && (ts.isPropertyAccessExpression(cur) || ts.isElementAccessExpression(cur))) {
+    cur = unwrapParens(cur.expression);
+  }
+  return cur && ts.isIdentifier(cur) ? cur.text : null;
+}
+
+function isAssignmentOperator(kind) {
+  return kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment;
+}
+
+function isDirectMutationNode(node, candidates) {
+  if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+    const target = rootIdentifierName(node.expression.expression);
+    if (target && candidates.has(target) && MUTATING_METHODS.has(node.expression.name.text)) return target;
+    if (
+      ts.isIdentifier(node.expression.expression) &&
+      node.expression.expression.text === 'Object' &&
+      (node.expression.name.text === 'assign' || node.expression.name.text === 'defineProperty') &&
+      node.arguments.length > 0
+    ) {
+      const first = rootIdentifierName(node.arguments[0]);
+      if (first && candidates.has(first)) return first;
+    }
+  }
+  if (ts.isBinaryExpression(node) && isAssignmentOperator(node.operatorToken.kind)) {
+    const lhs = unwrapParens(node.left);
+    if (ts.isPropertyAccessExpression(lhs) || ts.isElementAccessExpression(lhs)) {
+      const target = rootIdentifierName(lhs);
+      if (target && candidates.has(target)) return target;
+    }
+  }
+  if (ts.isDeleteExpression(node)) {
+    const target = rootIdentifierName(node.expression);
+    if (target && candidates.has(target)) return target;
+  }
+  if (
+    (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
+    (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)
+  ) {
+    const operand = unwrapParens(node.operand);
+    if (ts.isPropertyAccessExpression(operand) || ts.isElementAccessExpression(operand)) {
+      const target = rootIdentifierName(operand);
+      if (target && candidates.has(target)) return target;
+    }
+  }
+  return null;
+}
+
+/** Collects module-level mutable bindings (`let`/`var` and mutable `const` containers) that persist across warm runs. */
 function collectTopLevelMutableNames(sf) {
   const names = new Set();
-  const addBindingName = (name) => {
+  const constCandidates = new Set();
+  const addBindingName = (name, target) => {
     if (ts.isIdentifier(name)) {
-      names.add(name.text);
+      target.add(name.text);
     } else if (ts.isObjectBindingPattern(name) || ts.isArrayBindingPattern(name)) {
       for (const el of name.elements) {
-        if (ts.isBindingElement(el)) addBindingName(el.name);
+        if (ts.isBindingElement(el)) addBindingName(el.name, target);
       }
     }
   };
   for (const stmt of sf.statements) {
     if (!ts.isVariableStatement(stmt)) continue;
     const isConst = (stmt.declarationList.flags & ts.NodeFlags.Const) !== 0;
-    if (isConst) continue;
-    for (const decl of stmt.declarationList.declarations) addBindingName(decl.name);
+    for (const decl of stmt.declarationList.declarations) {
+      if (!isConst || isEmptyMutableContainerInit(decl.initializer)) {
+        addBindingName(decl.name, names);
+      } else {
+        addBindingName(decl.name, constCandidates);
+      }
+    }
+  }
+  if (constCandidates.size) {
+    const visit = (node) => {
+      const hit = isDirectMutationNode(node, constCandidates);
+      if (hit) names.add(hit);
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
   }
   return names;
 }
@@ -120,16 +209,15 @@ function isSafeInFunctionBody(node) {
   return true;
 }
 
-/** True if `node` or an enclosing `if` guard condition touches module-level mutable state. */
+/** True if `node` or its enclosing function touches module-level mutable state. */
 function touchesTopLevelMutableState(node, topLevelMutableNames) {
   if (!topLevelMutableNames.size) return false;
   if (subtreeReferencesNames(node, topLevelMutableNames)) return true;
-  for (let cur = node.parent; cur && !ts.isFunctionLike(cur); cur = cur.parent) {
-    if (ts.isIfStatement(cur) && subtreeReferencesNames(cur.expression, topLevelMutableNames)) {
-      return true;
-    }
+  let enclosingFn = null;
+  for (let cur = node.parent; cur; cur = cur.parent) {
+    if (ts.isFunctionLike(cur)) enclosingFn = cur;
   }
-  return false;
+  return enclosingFn ? subtreeReferencesNames(enclosingFn, topLevelMutableNames) : false;
 }
 
 /** Finds the deepest AST node whose `[getStart(sf), getEnd()]` covers `[start, end]`. */

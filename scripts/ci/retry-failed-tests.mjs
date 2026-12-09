@@ -67,17 +67,14 @@ function withConcurrency(flags, concurrency) {
   return next;
 }
 
-function main() {
-  const args = parseArgs(process.argv.slice(2));
-  const root = args.cwd;
+function resolveCommand(args, root) {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   let command = pkg.scripts?.[args.script];
   if (args.shard && args.lane !== 'unit') throw new Error('--shard is only valid with --lane unit');
   if (args.lane) {
     if (!['unit', 'formal'].includes(args.lane) || args.script !== 'test:unit') throw new Error('Invalid test partition');
     const plan = discoverTests({ root, command });
-    let selected = plan[args.lane];
-    if (args.shard) selected = shardFilesLpt(selected, args.shard);
+    const selected = args.shard ? shardFilesLpt(plan[args.lane], args.shard) : plan[args.lane];
     if (!selected.length) throw new Error(`Empty ${args.lane} selection${args.shard ? ` for shard ${args.shard.index}/${args.shard.count}` : ''}`);
     // Formal tests already parallelize internally and reuse per-run evidence sequentially across files.
     const concurrency = args.concurrency ?? (args.lane === 'unit' ? defaultTestConcurrency() : undefined);
@@ -88,6 +85,13 @@ function main() {
     command = ['node', ...withConcurrency(flags, args.concurrency), ...patterns].join(' ');
   }
   if (!command) throw new Error(`package.json has no script "${args.script}"`);
+  return command;
+}
+
+function main() {
+  const args = parseArgs(process.argv.slice(2));
+  const root = args.cwd;
+  const command = resolveCommand(args, root);
   const { flags } = splitNodeTestCommand(command);
 
   const tmp = fs.mkdtempSync(path.join(isolatedTmp || os.tmpdir(), 'retry-failed-tests-'));

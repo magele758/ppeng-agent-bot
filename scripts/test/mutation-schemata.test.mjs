@@ -297,26 +297,112 @@ test('schemata-worker collects tests, records per-test V8 coverage, isolates run
     mode: 'full',
   });
   assert.equal(statefulProbe.initReply.ok, false, 'pass 2 failure must force fallback to classic mode');
+
+  // Poisoned-state detection: if a mutant leaves persistent state that causes clean code to fail,
+  // handleRun MUST return status: 'poisoned' instead of falsely claiming 'killed'.
+  const poisonTarget = path.join(dir, 'poison.mjs');
+  const poisonSrc = [
+    'const cache = new Map();',
+    'export function check(k) {',
+    '  if (cache.has(k)) return false;',
+    '  if (k > 0) return true;',
+    '  return false;',
+    '}',
+  ].join('\n');
+  fs.writeFileSync(poisonTarget, poisonSrc);
+  const poisonSchema = path.join(dir, 'poison-schema.mjs');
+  fs.writeFileSync(
+    poisonSchema,
+    [
+      'const cache = new Map();',
+      'export function check(k) {',
+      '  if (globalThis.__PPENG_MUT__ === 1) { cache.set(k, true); return false; }',
+      '  if (cache.has(k)) return false;',
+      '  if (k > 0) return true;',
+      '  return false;',
+      '}',
+    ].join('\n'),
+  );
+  const poisonTest = path.join(dir, 'poison.test.mjs');
+  fs.writeFileSync(
+    poisonTest,
+    [
+      "import assert from 'node:assert/strict';",
+      "import test from 'node:test';",
+      "import { check } from './poison.mjs';",
+      "test('positive returns true', () => { assert.equal(check(1), true); });",
+    ].join('\n'),
+  );
+  const poisoned = await runWorkerIpc(
+    {
+      type: 'init',
+      targetUrl: pathToFileURL(poisonTarget).href,
+      schemaFile: poisonSchema,
+      testFiles: [poisonTest],
+      mode: 'verify',
+    },
+    [{ type: 'run', id: 1, testIndices: [0] }],
+  );
+  assert.equal(poisoned.initReply.ok, true);
+  assert.equal(poisoned.runReplies[0].status, 'poisoned', 'clean re-check must catch poisoned worker state');
 });
 
-test('differential equivalence: bot-policy and skill-proposal-validate produce identical scores in schemata vs --classic [AC:ci-gate-10x-speedup#AC-4]', async (t) => {
+test('mutable top-level const containers route enclosing functions to fallback while read-only lookup Sets stay batched [AC:ci-gate-10x-speedup#AC-4]', () => {
+  const src = [
+    "const READONLY = new Set(['a', 'b']);",
+    'const seenCache = new Set();',
+    'const lookupMap = new Map();',
+    'const mutatedArr = [1, 2];',
+    'export function pureCheck(x) { return READONLY.has(x) && x.length > 0; }',
+    'export function statefulSet(x) { const s = seenCache; if (x > 0) { s.add(x); return true; } return false; }',
+    'export function statefulMap(k, v) { if (k) { lookupMap.set(k, v); return true; } return false; }',
+    'export function statefulArr(v) { if (v > 0) { mutatedArr.push(v); return true; } return false; }',
+  ].join('\n');
+  const mutants = generateMutants('containers.js', src);
+  const { batches, fallbackMutants } = buildSchemataBatches('containers.js', src, mutants);
+  const batchedIds = new Set(batches.flatMap((b) => b.mutants.map((m) => m.id)));
+  const fallbackIds = new Set(fallbackMutants.map((m) => m.id));
+  const byLine = (line) => mutants.filter((m) => m.line === line);
+
+  assert.ok(byLine(5).length > 0 && byLine(5).every((m) => batchedIds.has(m.id)), 'pureCheck using read-only Set stays batched');
+  for (const line of [6, 7, 8]) {
+    assert.ok(byLine(line).length > 0, `expected mutants on line ${line}`);
+    for (const m of byLine(line)) {
+      assert.ok(fallbackIds.has(m.id), `line ${line} mutant in stateful function must route to fallbackMutants`);
+    }
+  }
+
+  // Verify run-mutation.mjs never marks warm-worker timeouts as detected directly.
+  const runnerSrc = fs.readFileSync(RUN_MUTATION, 'utf8');
+  assert.doesNotMatch(runnerSrc, /formatResult\(target,\s*m,\s*['"]timeout['"]/);
+  assert.match(runnerSrc, /status\s*!==\s*['"]poisoned['"]/);
+});
+
+test('differential equivalence: bot-policy, skill-proposal-validate, and stateful model-fallback-chain match --classic identically [AC:ci-gate-10x-speedup#AC-4]', async (t) => {
   const dir = createTempDir(t, 'mutation-diff-');
 
   const env = { ...process.env };
   delete env.NODE_TEST_CONTEXT;
 
-  for (const modName of ['bot-policy', 'skill-proposal-validate']) {
+  const cases = [
+    { modName: 'bot-policy', extraArgs: ['--max-mutants', '24', '--concurrency', '2'] },
+    { modName: 'skill-proposal-validate', extraArgs: ['--max-mutants', '16', '--concurrency', '2'] },
+    // Sample evenly across pure + stateful (warnedGlobal/servedBySession) functions to stay well inside CI shard budget.
+    { modName: 'model-fallback-chain', extraArgs: ['--max-mutants', '16', '--concurrency', '2'] },
+  ];
+
+  for (const { modName, extraArgs } of cases) {
     const outSchemata = path.join(dir, `${modName}-schemata`);
     const outClassic = path.join(dir, `${modName}-classic`);
 
-    await execFileAsync(process.execPath, [RUN_MUTATION, '--module', modName, '--no-gate', '--out', outSchemata], {
+    await execFileAsync(process.execPath, [RUN_MUTATION, '--module', modName, ...extraArgs, '--no-gate', '--out', outSchemata], {
       cwd: ROOT,
       env,
       maxBuffer: 10 * 1024 * 1024,
     });
     await execFileAsync(
       process.execPath,
-      [RUN_MUTATION, '--module', modName, '--classic', '--no-gate', '--out', outClassic],
+      [RUN_MUTATION, '--module', modName, ...extraArgs, '--classic', '--no-gate', '--out', outClassic],
       {
         cwd: ROOT,
         env,
