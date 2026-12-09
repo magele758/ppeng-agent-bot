@@ -20,16 +20,147 @@ export function sessionListSummary(session: ListSession) {
 export function sessionSummaryEtag(sessions: unknown[]): string {
  return 'W/"summary-' + createHash('sha256').update(JSON.stringify(sessions)).digest('hex') + '"';
 }
+type SqliteStatement = { get(): unknown };
+type SqliteLike = { prepare(sql: string): SqliteStatement };
+export type SessionListRuntime = {
+  getStateVersion(): number;
+  store?: { db?: unknown };
+};
+type SummaryEntry = { summary: ReturnType<typeof sessionListSummary>[]; etag: string };
+type SessionListCache = { revKey: string; entries: Map<string, SummaryEntry> };
+
+const SUMMARY_CACHE_MAX_ENTRIES = 32;
+const runtimeListCache = new WeakMap<object, SessionListCache>();
+
 export function sendSessionList(ctx: RouteContext, sessions: ListSession[], version: number): void {
- if (ctx.url.searchParams.get('view') !== 'summary') { sendFullList(ctx, sessions, version); return; }
- const summary = sessions.map(sessionListSummary);
- if (sendIfNotModified(ctx.request, ctx.response, sessionSummaryEtag(summary))) return;
- json(ctx.response, 200, { sessions: summary });
+  if (ctx.url.searchParams.get('view') !== 'summary') {
+    sendFullList(ctx, sessions, version);
+    return;
+  }
+  const summary = sessions.map(sessionListSummary);
+  sendSummaryEntry(ctx, { summary, etag: sessionSummaryEtag(summary) });
 }
 
-function sendFullList(ctx: RouteContext, sessions: ListSession[], version: number) {
- if (!ctx.url.searchParams.get('q')?.trim() && sendIfNotModified(ctx.request,ctx.response,etagFromState(version))) return;
- json(ctx.response,200,{sessions});
+export function sendCachedSessionList(
+  ctx: RouteContext,
+  runtime: SessionListRuntime,
+  loadSessions: () => ListSession[]
+): void {
+  if (ctx.url.searchParams.get('view') !== 'summary') {
+    sendCachedFullList(ctx, runtime, loadSessions);
+    return;
+  }
+  sendCachedSummary(ctx, runtime, loadSessions);
+}
+
+function sqliteDbOf(runtime: SessionListRuntime): SqliteLike | null {
+  const db = runtime.store?.db as { prepare?: unknown } | undefined;
+  return typeof db?.prepare === 'function' ? (db as SqliteLike) : null;
+}
+
+function readSqliteRev(db: SqliteLike): { tc: number; dv: number } | null {
+  try {
+    const tcRow = db.prepare('SELECT total_changes() AS tc').get() as { tc?: number } | undefined;
+    const dvRow = db.prepare('PRAGMA data_version').get() as { data_version?: number } | undefined;
+    return { tc: Number(tcRow?.tc ?? 0), dv: Number(dvRow?.data_version ?? 0) };
+  } catch {
+    return null;
+  }
+}
+
+function dbRevisionKey(runtime: SessionListRuntime): string | null {
+  const db = sqliteDbOf(runtime);
+  if (!db) return null;
+  const rev = readSqliteRev(db);
+  if (!rev) return null;
+  return `${runtime.getStateVersion()}:${rev.tc}:${rev.dv}`;
+}
+
+function authRoleTag(auth: RouteContext['auth']): string {
+  const role = (auth as { role?: unknown }).role;
+  if (typeof role === 'string') return role;
+  return auth.admin ? 'admin' : '';
+}
+
+function authScopeKey(auth: RouteContext['auth'] | undefined): string {
+  if (!auth?.isolate) return 'all';
+  const tenant = auth.user?.tenantId ?? '';
+  const userId = auth.user?.id ?? '';
+  return `iso:${tenant}:${userId}:${authRoleTag(auth)}`;
+}
+
+function summaryCacheKey(ctx: RouteContext): string {
+  const scope = authScopeKey(ctx.auth);
+  const q = ctx.url.searchParams.get('q') ?? '';
+  return `${scope.length}:${scope}:${q}`;
+}
+
+function getCacheForRevision(runtime: object, revKey: string): Map<string, SummaryEntry> {
+  const existing = runtimeListCache.get(runtime);
+  if (existing && existing.revKey === revKey) return existing.entries;
+  const entries = new Map<string, SummaryEntry>();
+  runtimeListCache.set(runtime, { revKey, entries });
+  return entries;
+}
+
+function storeCacheEntry(entries: Map<string, SummaryEntry>, key: string, entry: SummaryEntry): void {
+  if (entries.size >= SUMMARY_CACHE_MAX_ENTRIES && !entries.has(key)) {
+    const oldest = entries.keys().next().value;
+    if (oldest !== undefined) entries.delete(oldest);
+  }
+  entries.set(key, entry);
+}
+
+function sendSummaryEntry(ctx: RouteContext, entry: SummaryEntry): void {
+  if (sendIfNotModified(ctx.request, ctx.response, entry.etag)) return;
+  json(ctx.response, 200, { sessions: entry.summary });
+}
+
+function sendCachedSummary(
+  ctx: RouteContext,
+  runtime: SessionListRuntime,
+  loadSessions: () => ListSession[]
+): void {
+  const revKey = dbRevisionKey(runtime);
+  if (revKey === null) {
+    const summary = loadSessions().map(sessionListSummary);
+    sendSummaryEntry(ctx, { summary, etag: sessionSummaryEtag(summary) });
+    return;
+  }
+  const entries = getCacheForRevision(runtime, revKey);
+  const cacheKey = summaryCacheKey(ctx);
+  const cached = entries.get(cacheKey);
+  if (cached) {
+    entries.delete(cacheKey);
+    entries.set(cacheKey, cached);
+    sendSummaryEntry(ctx, cached);
+    return;
+  }
+  const summary = loadSessions().map(sessionListSummary);
+  const entry: SummaryEntry = { summary, etag: sessionSummaryEtag(summary) };
+  storeCacheEntry(entries, cacheKey, entry);
+  sendSummaryEntry(ctx, entry);
+}
+
+function canPrecheckFullEtag(ctx: RouteContext): boolean {
+  return !ctx.url.searchParams.get('q')?.trim() && !ctx.auth?.isolate;
+}
+
+function sendCachedFullList(
+  ctx: RouteContext,
+  runtime: SessionListRuntime,
+  loadSessions: () => ListSession[]
+): void {
+  const version = runtime.getStateVersion();
+  if (canPrecheckFullEtag(ctx) && sendIfNotModified(ctx.request, ctx.response, etagFromState(version))) {
+    return;
+  }
+  json(ctx.response, 200, { sessions: loadSessions() });
+}
+
+function sendFullList(ctx: RouteContext, sessions: ListSession[], version: number): void {
+  if (canPrecheckFullEtag(ctx) && sendIfNotModified(ctx.request, ctx.response, etagFromState(version))) return;
+  json(ctx.response, 200, { sessions });
 }
 
 function grantSummary(raw: unknown): { sessionToolGrants?: { toolName: string; isolation: string }[] } {
