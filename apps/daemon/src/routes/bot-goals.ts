@@ -1,4 +1,4 @@
-import { BotGoalService, ValidationError, AuthorizationError, retargetGoal, type RawAgentRuntime, type GoalSettings, type GoalRetargetPatch, type GoalRetargetResult } from '@ppeng/agent-core';
+import { BotGoalService, ValidationError, AuthorizationError, deliverLiveGoalSteer, retargetGoal, type RawAgentRuntime, type GoalSettings, type GoalRetargetPatch, type GoalRetargetResult } from '@ppeng/agent-core';
 import type { RouteContext, RouteSpec } from '../routing.js';
 import { json } from '../http-utils.js';
 import { sessionVisible } from '../access/visibility.js';
@@ -40,13 +40,6 @@ function httpRetargetPatch(input:Record<string,unknown>):GoalRetargetPatch {
 function cancelRetargetSessions(runtime:RawAgentRuntime,parentId:string,ids:readonly string[]):void {
  for(const id of ids)if(id&&id!==parentId)runtime.cancelSession(id);
 }
-function flushRetargetSteer(runtime:RawAgentRuntime,result:GoalRetargetResult,patch:GoalRetargetPatch):void {
- const text=patch.steer?.trim();
- const child=result.childSessionId;
- if(!text||result.fence===undefined||!child)return;
- const nonce=result.goal.pendingSteer?.nonce??'live';
- runtime.enqueueSteer(child,text,{role:'system',key:`goal-retarget-steer:${result.goal.id}:${result.fence}:${nonce}`});
-}
 function respondRetarget(ctx:RouteContext,runtime:RawAgentRuntime,service:BotGoalService,id:string,sid:string,gid:string,input:Record<string,unknown>):void {
  const patch=httpRetargetPatch(input);
  const expectedRevision=typeof input.expectedRevision==='number'?input.expectedRevision:undefined;
@@ -57,7 +50,7 @@ function respondRetarget(ctx:RouteContext,runtime:RawAgentRuntime,service:BotGoa
  if(result.reason==='revision_conflict'){json(ctx.response,409,{goal:result.goal,result});return;}
  if(result.applied==='rejected')throw new ValidationError(result.reason??'Retarget rejected');
  cancelRetargetSessions(runtime,sid,result.cancelSessionIds);
- flushRetargetSteer(runtime,result,patch);
+ deliverLiveGoalSteer(runtime.store,id,result);
  json(ctx.response,200,{goal:result.goal,result});
 }
 

@@ -580,8 +580,9 @@ function decidedBind(host:GoalRuntimeHost,session:SessionRecord,scope:NonNullabl
  }
  return {done:false,goal};
 }
-function boundPreferredStrategy(goal:BotGoal,settingsStrategy:string):string {
- return goal.strategy||settingsStrategy;
+function boundPreferredStrategy(goal:BotGoal,settingsStrategy:string,capabilities:{enabledStrategies:readonly string[]}):string {
+ if(goal.strategy && capabilities.enabledStrategies.includes(goal.strategy))return goal.strategy;
+ return settingsStrategy;
 }
 function boundTaskRunMode(goal:BotGoal,route:{strategy?:string;taskMode:string}):string {
  if(goal.desiredTaskMode)return goal.desiredTaskMode;
@@ -589,10 +590,11 @@ function boundTaskRunMode(goal:BotGoal,route:{strategy?:string;taskMode:string})
 }
 function startBoundGoal(host:GoalRuntimeHost,session:SessionRecord,scope:NonNullable<ReturnType<typeof goalScope>>,goal:BotGoal):boolean {
  const settings=scope.service.readSettings();
- const preferred=boundPreferredStrategy(goal,settings.preferredStrategy);
+ const capabilities=host.capabilities(session,goal);
+ const preferred=boundPreferredStrategy(goal,settings.preferredStrategy,capabilities);
  const modePreference=modePreferenceOf(preferred);
  const executionTask=goalExecutionTask(goal);
- const route=selectGoalRoute({task:executionTask,workKind:modePreference??goalWorkKind(executionTask),independentWork:false,...preferredRoute(preferred,modePreference)},host.capabilities(session,goal));
+ const route=selectGoalRoute({task:executionTask,workKind:modePreference??goalWorkKind(executionTask),independentWork:false,...preferredRoute(preferred,modePreference)},capabilities);
  if(route.blocked){announceGoalState(host,scope.service.block(scope.botId,goal.id,route.reason));return false;}
  const execution=scope.service.claim(scope.botId,goal.id,{strategy:claimStrategy(session,route.strategy),strategyReason:route.reason,safeToRetry:false});
  if(!execution)return false;

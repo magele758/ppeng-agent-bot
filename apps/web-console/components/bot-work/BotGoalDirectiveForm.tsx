@@ -40,7 +40,9 @@ function errorText(payload: unknown): string {
 }
 
 function payloadSteered(payload: unknown): boolean {
-  return (payload as { applied?: unknown } | null)?.applied === 'running-fence';
+  const row = payload as { applied?: unknown; result?: { applied?: unknown } } | null;
+  const applied = row?.result?.applied ?? row?.applied;
+  return applied === 'running-fence';
 }
 
 function numberOrUndefined(value: unknown): number | undefined {
@@ -48,8 +50,8 @@ function numberOrUndefined(value: unknown): number | undefined {
 }
 
 function payloadRevision(payload: unknown): number | undefined {
-  const row = payload as { revision?: unknown; goal?: { revision?: unknown } } | null;
-  return numberOrUndefined(row?.revision) ?? numberOrUndefined(row?.goal?.revision);
+  const row = payload as { revision?: unknown; goal?: { revision?: unknown }; result?: { revision?: unknown } } | null;
+  return numberOrUndefined(row?.revision) ?? numberOrUndefined(row?.result?.revision) ?? numberOrUndefined(row?.goal?.revision);
 }
 
 function classifyPost(status: number, text: string): DirectivePost {
@@ -84,8 +86,7 @@ function failureNotice(result: DirectivePost): FormNotice | null {
 }
 
 function successNotice(result: DirectivePost, onlySteer: boolean): FormNotice {
-  const steered = result.steered || onlySteer;
-  const key: MessageKey = steered ? 'goals.directiveSteered' : 'goals.directiveSaved';
+  const key: MessageKey = onlySteer ? 'goals.directiveSteered' : 'goals.directiveSaved';
   return { key, vars: { revision: result.revision ?? '' } };
 }
 
@@ -111,6 +112,7 @@ type SendInput = {
   steer: string;
   setBusy: (busy: boolean) => void;
   setNotice: (notice: FormNotice | null) => void;
+  onReset: () => void;
   onUpdated: () => void;
 };
 
@@ -128,6 +130,7 @@ async function sendDirective(input: SendInput): Promise<void> {
   const result = await postRetarget(input.botId, input.goal.id, body).catch(failedPost);
   input.setBusy(false);
   input.setNotice(noticeFor(result, steerOnly(body)));
+  if (result.ok) input.onReset();
   if (result.ok || result.conflict) input.onUpdated();
 }
 
@@ -224,9 +227,15 @@ export function BotGoalDirectiveForm({ botId, sessionId, goal, onUpdated, onClos
   const [steer, setSteer] = useState('');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<FormNotice | null>(null);
+  const reset = () => {
+    setMode('');
+    setStrategy('');
+    setCriteria('');
+    setSteer('');
+  };
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    void sendDirective({ botId, goal, sessionId, mode, strategy, criteria, steer, setBusy, setNotice, onUpdated });
+    void sendDirective({ botId, goal, sessionId, mode, strategy, criteria, steer, setBusy, setNotice, onReset: reset, onUpdated });
   };
   return (
     <form className="bot-goal-directive-form" data-testid="bot-goal-directive-form" onSubmit={submit}>

@@ -8,7 +8,7 @@ import {
   classifyCommanderGoalIntents, classifyGoalMessage, fallbackIntents, splitRunningGoalClauses, stripGoalTarget,
   type CommanderGoalIntent, type GoalIntakeContext
 } from './intake.js';
-import { retargetGoal } from './retarget.js';
+import { deliverLiveGoalSteer, retargetGoal } from './retarget.js';
 import {
   acknowledgeQueuedGoal, acknowledgeStackChange, announceClarification, announceGoalControlRefusal, announceQuery,
   applyGoalStackIntent, foregroundGoal, goalScope, stopSupersededGoalWorkers, workspaceResources, type GoalRuntimeHost
@@ -261,13 +261,6 @@ function cancelRetargetedWorkers(ctx: IntentContext, result: GoalRetargetResult,
   }
   for (const id of result.cancelSessionIds) if (id !== ctx.session.id) ctx.workersToCancel.add(id);
 }
-function deliverRetargetSteer(ctx: IntentContext, result: GoalRetargetResult, intent: RetargetIntent): void {
-  const text = intent.retarget.steer?.trim();
-  const child = result.childSessionId;
-  if (!text || result.fence === undefined || !child) return;
-  const nonce = result.goal.pendingSteer?.nonce ?? 'live';
-  ctx.host.store.enqueueSteer(child, text, { role: 'system', key: `goal-steer:${result.goal.id}:${result.fence}:${nonce}` });
-}
 function retargetRefusal(ctx: IntentContext, intent: RetargetIntent, sourceId: string, reason: string, goal?: BotGoal): RunningGoalControlIntentResult {
   announceGoalControlRefusal(ctx.host, ctx.session.id, sourceId, new Error(reason));
   return { ...intentOutcome(intent, 'refused', goal), reason };
@@ -287,7 +280,7 @@ function commitRetarget(ctx: IntentContext, intent: RetargetIntent, sourceId: st
   if (result.applied === 'rejected') return retargetRefusal(ctx, intent, sourceId, result.reason ?? 'Retarget rejected', result.goal);
   cancelRetargetedWorkers(ctx, result, before.revision);
   ctx.host.store.enqueueSteer(ctx.session.id, retargetAckText(intent, result, foreground), { role: 'system', key: `goal-retarget:${sourceId}` });
-  deliverRetargetSteer(ctx, result, intent);
+  deliverLiveGoalSteer(ctx.host.store, ctx.scope.botId, result);
   return intentOutcome(intent, result.applied === 'queued' ? 'queued' : 'applied', result.goal);
 }
 function applyRetargetControl(ctx: IntentContext, intent: RetargetIntent, sourceId: string, foreground?: BotGoal): RunningGoalControlIntentResult {

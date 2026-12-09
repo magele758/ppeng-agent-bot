@@ -18,6 +18,7 @@ import { announceGoalState, goalNoticeVersion, bindGoalExecution, goalAlreadyHan
 import { settleDeadGoalExecution } from './restart-resume.js';
 import { randomUUID } from 'node:crypto';
 import { mutateGoalSnapshot } from './store.js';
+import { clearPendingGoalSteer, formatSupervisorSteer, goalSteerKey } from './retarget.js';
 import type { BotGoal, GoalExecution, GoalPendingSteer, GoalReport, GoalSnapshot, GoalWait } from './types.js';
 
 import { goalSchedulerWork, type GoalSchedulerWork } from './scheduler-work.js';
@@ -364,14 +365,6 @@ function goalById(state: GoalSnapshot, goalId: string): BotGoal | undefined {
 function pendingNonceMatches(goal: BotGoal | undefined, nonce: string): goal is BotGoal {
  return !!goal?.pendingSteer && goal.pendingSteer.nonce === nonce;
 }
-function clearMatchedSteer(host: GoalRuntimeHost, botId: string, goalId: string, nonce: string): boolean {
- return mutateGoalSnapshot(host.store, botId, state => {
-  const goal = goalById(state, goalId);
-  if (!pendingNonceMatches(goal, nonce)) return false;
-  goal.pendingSteer = undefined;
-  return true;
- }, { shouldWrite: wrote => wrote });
-}
 function dropStaleSteer(host: GoalRuntimeHost, botId: string, goalId: string, steer: GoalPendingSteer, fence: number): boolean {
  return mutateGoalSnapshot(host.store, botId, state => {
   const goal = goalById(state, goalId);
@@ -390,8 +383,8 @@ function flushPendingGoalSteer(host: GoalRuntimeHost, botId: string, goal: BotGo
  }
  const target = steerChildId(execution);
  if (!target) return;
- host.store.enqueueSteer(target, `[supervisor directive] ${steer.text}`, { role: 'system', key: `goal-steer:${goal.id}:${goal.revision}:${steer.nonce}` });
- if (clearMatchedSteer(host, botId, goal.id, steer.nonce)) goal.pendingSteer = undefined;
+ host.store.enqueueSteer(target, formatSupervisorSteer(steer.text), { role: 'system', key: goalSteerKey(goal.id, goal.revision, steer.nonce) });
+ if (clearPendingGoalSteer(host.store, botId, goal.id, steer.nonce)) goal.pendingSteer = undefined;
 }
 function flushBoundSteer(host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal): void {
  const scope = goalScope(host.store, parent);

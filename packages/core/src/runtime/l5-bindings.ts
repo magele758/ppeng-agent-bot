@@ -1050,14 +1050,24 @@ function userTextFrom(message: { parts: readonly { type: string; text?: string }
   return message.parts.flatMap((part) => part.type === 'text' && part.text ? [part.text] : []).join('\n');
 }
 
+function hasAssistantAfterLastUser(messages: readonly { role: string }[]): boolean {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const role = messages[i]?.role;
+    if (role === 'assistant') return true;
+    if (role === 'user') return false;
+  }
+  return false;
+}
+
 function shouldInjectPreToolAck(input: {
   canonical: boolean;
   request: string | undefined;
   userText: string;
   messageId: string;
   already: boolean;
+  replied: boolean;
 }): boolean {
-  if (!input.canonical || input.request || input.already || !input.messageId) return false;
+  if (!input.canonical || input.request || input.already || input.replied || !input.messageId) return false;
   return classifySupervisorWork(input.userText, true) !== 'exact';
 }
 
@@ -1078,7 +1088,8 @@ function ackContext(
       request: conversation?.request,
       userText,
       messageId,
-      already: messageId ? alreadyPreToolAcked(rt, messageId) : true
+      already: messageId ? alreadyPreToolAcked(rt, messageId) : true,
+      replied: hasAssistantAfterLastUser(fitted.messages)
     })
   };
 }
@@ -1164,7 +1175,9 @@ function finishPreToolAck(
   eligible: boolean
 ): ModelTurnResult {
   const text = persistedPreToolAck(state, result.assistantParts, userText, eligible);
-  if (text) rememberPreToolAck(rt, messageId);
+  if (text || (eligible && (state.sawText || visibleAssistantText(result.assistantParts)))) {
+    rememberPreToolAck(rt, messageId);
+  }
   return attachPreToolAckPart(result, text);
 }
 

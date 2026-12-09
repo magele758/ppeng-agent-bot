@@ -792,7 +792,14 @@ export {
   supervisorModelView
 } from '../bots/conversational-preface.js';
 export type { PrefaceKind, SupervisorPlan, WorkClass } from '../bots/conversational-preface.js';
-export { inspectGoal, retargetGoal } from '../bots/goals/retarget.js';
+export {
+  clearPendingGoalSteer,
+  deliverLiveGoalSteer,
+  formatSupervisorSteer,
+  goalSteerKey,
+  inspectGoal,
+  retargetGoal
+} from '../bots/goals/retarget.js';
 export type {
   GoalInspectView,
   GoalPendingSteer,

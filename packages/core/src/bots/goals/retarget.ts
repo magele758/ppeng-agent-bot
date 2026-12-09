@@ -1,7 +1,45 @@
 import { runProfileFromSession } from '../../runtime/run-profile.js';
 import type { BotGoalService } from './service.js';
+import { mutateGoalSnapshot } from './store.js';
 import type { GoalExecution, GoalInspectView, GoalRetargetPatch, GoalRetargetResult, GoalStore } from './types.js';
 import { goalAlias } from './types.js';
+
+export function goalSteerKey(goalId: string, revision: number, nonce: string): string {
+  return `goal-steer:${goalId}:${revision}:${nonce}`;
+}
+
+export function formatSupervisorSteer(text: string): string {
+  return `[supervisor directive] ${text.trim()}`;
+}
+
+export function clearPendingGoalSteer(store: GoalStore, botId: string, goalId: string, nonce: string): boolean {
+  return mutateGoalSnapshot(store, botId, state => {
+    const goal = state.goals.find(item => item.id === goalId);
+    if (!goal?.pendingSteer || goal.pendingSteer.nonce !== nonce) return false;
+    goal.pendingSteer = undefined;
+    return true;
+  }, { shouldWrite: wrote => wrote });
+}
+
+type SteerEnqueueStore = GoalStore & {
+  enqueueSteer(sessionId: string, text: string, opts?: { role?: 'system' | 'user'; key?: string }): unknown;
+};
+
+export function deliverLiveGoalSteer(
+  store: SteerEnqueueStore,
+  botId: string,
+  result: GoalRetargetResult
+): boolean {
+  const steer = result.goal.pendingSteer;
+  const child = result.childSessionId;
+  if (result.applied !== 'running-fence' || result.fence === undefined || !child || !steer?.text.trim()) return false;
+  store.enqueueSteer(child, formatSupervisorSteer(steer.text), {
+    role: 'system',
+    key: goalSteerKey(result.goal.id, result.revision, steer.nonce),
+  });
+  clearPendingGoalSteer(store, botId, result.goal.id, steer.nonce);
+  return true;
+}
 
 function executionChildId(goalSessionId: string, execution: Pick<GoalExecution, 'runRef' | 'sessionId'>): string | undefined {
   const ref = execution.runRef?.startsWith('session:') ? execution.runRef.slice('session:'.length) : undefined;

@@ -2,7 +2,14 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '@/lib/api';
-import { liveGoalItems, stackAlias, type BotGoalView } from '@/lib/bot-goals';
+import {
+  BOT_GOALS_CHANGED_EVENT,
+  botGoalsChangeTargetsSession,
+  liveGoalItems,
+  readEventSessionId,
+  stackAlias,
+  type BotGoalView,
+} from '@/lib/bot-goals';
 import { useI18n } from '@/lib/i18n';
 import type { MessageKey } from '@/lib/i18n/messages/types';
 import { BotGoalDirectiveForm } from './BotGoalDirectiveForm';
@@ -60,16 +67,22 @@ function clearGoals(setGoals: (goals: BotGoalView[]) => void): () => void {
   return () => undefined;
 }
 
-function pollGoals(query: string, setGoals: (goals: BotGoalView[]) => void): () => void {
+function pollGoals(query: string, sessionId: string, setGoals: (goals: BotGoalView[]) => void): () => void {
   let stopped = false;
   const pull = () => {
     void api(query).then((data) => rememberGoals(stopped, data, setGoals)).catch(() => undefined);
   };
+  const onChanged = (event: Event) => {
+    const target = readEventSessionId(event as CustomEvent<{ sessionId?: string }>);
+    if (botGoalsChangeTargetsSession(target, sessionId)) pull();
+  };
+  window.addEventListener?.(BOT_GOALS_CHANGED_EVENT, onChanged);
   pull();
   const timer = window.setInterval(pull, 4000);
   return () => {
     stopped = true;
     window.clearInterval(timer);
+    window.removeEventListener?.(BOT_GOALS_CHANGED_EVENT, onChanged);
   };
 }
 
@@ -79,8 +92,8 @@ function subscribeLiveGoals(
   setGoals: (goals: BotGoalView[]) => void
 ): () => void {
   const query = liveGoalQuery(botId, sessionId);
-  if (!query) return clearGoals(setGoals);
-  return pollGoals(query, setGoals);
+  if (!query || !sessionId) return clearGoals(setGoals);
+  return pollGoals(query, sessionId, setGoals);
 }
 
 function useLiveGoalFeed(botId: string | null | undefined, sessionId: string | null | undefined) {

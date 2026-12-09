@@ -183,19 +183,22 @@ test('canonical silent web_fetch streams one ack before the tool and persists it
   assert.equal(first.parts[1].name, 'web_fetch');
 });
 
-test('canonical text before web_fetch is not duplicated by a synthetic ack', async (t) => {
+test('canonical text before web_fetch is not duplicated by a synthetic ack on later steps', async (t) => {
   const opening = '我先看这个页面。';
-  const run = await runScript(t, 'ack-own', '查一下这个页面', (_input, n) => (
-    n === 1
-      ? {
+  const run = await runScript(t, 'ack-own', '查一下这个页面', (_input, n) => {
+    if (n === 1) {
+      return {
         stopReason: 'tool_use',
         assistantParts: [
           { type: 'text', text: opening },
           { type: 'tool_call', toolCallId: 'own-1', name: 'web_fetch', input: { url: 'not a url' } }
         ]
-      }
-      : { stopReason: 'end', assistantParts: [{ type: 'text', text: '查完了。' }] }
-  ), { expectAck: false });
+      };
+    }
+    if (n === 2) return toolTurn('own-2');
+    return { stopReason: 'end', assistantParts: [{ type: 'text', text: '查完了。' }] };
+  }, { expectAck: false });
+  assert.ok(run.toolStarts >= 2);
   assert.equal(ackCount(run.chunks), 0);
   assert.equal(persistedAckParts(run.runtime, run.sessionId).length, 0);
   const first = run.runtime.store.foldMessages(run.sessionId).find((message) => message.role === 'assistant');

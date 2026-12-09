@@ -7,6 +7,7 @@ import { BotGoalService } from '../dist/bots/goals/service.js';
 import { tickBotGoals } from '../dist/bots/goals/scheduler.js';
 import { createGoalExecutionAdapters } from '../dist/bots/goals/adapters.js';
 import { createSteeredGoalAdapters, sessionGoalSteerExecution } from '../dist/bots/goals/runtime-dispatch.js';
+import { createGoalStackTool } from '../dist/bots/goals/stack-tool.js';
 
 function openStore(t, prefix) {
   const dir = createTempDir(t, prefix);
@@ -162,4 +163,21 @@ test('queued idle skip notices desiredTaskMode and pendingSteer immediately', as
   assert.equal(folds, 3);
   assert.equal(runs.length, 0);
   assert.equal(service.get('b', created.id).status, 'queued');
+});
+
+test('goal_stack live steer followed by scheduler tick delivers once without duplicates', async (t) => {
+  const store = openStore(t, 'goal-stack-dedup-steer-');
+  const parent = canonicalParent(store);
+  const { host, service, running } = hostFor(store, parent);
+  const created = service.create({ botId: 'b', sessionId: parent.id, title: 'Audit', objective: 'Audit logs' });
+  const { child } = runningChild(store, parent, service, created, running);
+  const tool = createGoalStackTool({ store, cancelSession: () => {} });
+  const res = await tool.execute({ session: parent }, { action: 'retarget', target: 'g1', steer: '先查最近一小时' });
+  assert.equal(res.ok, true, res.content);
+  assert.equal(service.get('b', created.id).pendingSteer, undefined);
+  await tickBotGoals(host);
+  await tickBotGoals(host);
+  const items = store.listUnclaimedInbox(child.id).filter(item => item.text.includes('先查最近一小时'));
+  assert.equal(items.length, 1);
+  assert.equal(items[0].text, '[supervisor directive] 先查最近一小时');
 });

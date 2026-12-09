@@ -2,9 +2,9 @@ import type { TaskMode } from '../../runtime/run-profile.js';
 import type { SqliteStateStore } from '../../storage.js';
 import type { SessionRecord, ToolContract } from '../../types.js';
 import { goalScope, isContinueUnboundActive, stopSupersededGoalWorkers, workspaceResources } from './runtime-host.js';
-import { inspectGoal, retargetGoal } from './retarget.js';
+import { deliverLiveGoalSteer, inspectGoal, retargetGoal } from './retarget.js';
 import { BotGoalService, isActiveStackGoal } from './service.js';
-import type { BotGoal, GoalRetargetPatch, GoalRetargetResult, GoalStore } from './types.js';
+import type { BotGoal, GoalRetargetPatch, GoalStore } from './types.js';
 import { goalAlias } from './types.js';
 
 export const GOAL_STACK_TOOL_NAME = 'goal_stack';
@@ -98,14 +98,6 @@ function stackRetargetPatch(args: Record<string, unknown>): GoalRetargetPatch {
   return patch;
 }
 
-function deliverStackSteer(host: GoalStackToolHost, result: GoalRetargetResult, patch: GoalRetargetPatch): void {
-  const text = patch.steer?.trim();
-  const child = result.childSessionId;
-  if (!text || result.fence === undefined || !child) return;
-  const nonce = result.goal.pendingSteer?.nonce ?? 'steer';
-  host.store.enqueueSteer(child, text, { role: 'system', key: `goal-steer:${result.goal.id}:${result.fence}:${nonce}` });
-}
-
 function retargetStackGoal(host: GoalStackToolHost, service: BotGoalService, botId: string, args: Record<string, unknown>) {
   const target = stackTarget(service, botId, args.target);
   const patch = stackRetargetPatch(args);
@@ -114,7 +106,7 @@ function retargetStackGoal(host: GoalStackToolHost, service: BotGoalService, bot
   if (result.cancelSessionIds.length > 0 || result.revision !== target.revision) {
     stopSupersededGoalWorkers(host.store, service, result.goal, id => host.cancelSession(id));
   }
-  deliverStackSteer(host, result, patch);
+  deliverLiveGoalSteer(host.store, botId, result);
   return {
     goal: goalSummary(result.goal), applied: result.applied, revision: result.revision, cancelSessionIds: result.cancelSessionIds,
     ...(result.fence !== undefined ? { fence: result.fence } : {}),
