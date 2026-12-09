@@ -25,7 +25,6 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { handleGatewayHttp, type GatewayHandleContext } from '@ppeng/agent-capability-gateway';
 import {
   oauthPublicConfig,
-  ResourceOwnerStore,
   type AuthStore,
   type RawAgentRuntime
 } from '@ppeng/agent-core';
@@ -110,7 +109,7 @@ export interface DaemonAppDeps {
 
 export function buildDaemonRouter(deps: DaemonAppDeps): Router {
   const { runtime, env, repoRoot } = deps;
-  const policy = buildRoutePolicy({ runtime, owners: new ResourceOwnerStore(runtime.store.db) });
+  const policy = buildRoutePolicy({ runtime, owners: runtime.store.resourceOwners() });
   return new Router({ applyCors: deps.applyCors, readBody: deps.readBody, policy })
     .addAll(authRoutes({ runtime, authStore: deps.authStore, env }))
     .add(magpieCacheRoute(runtime.stateDir, deps.env))
