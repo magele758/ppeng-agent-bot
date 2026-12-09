@@ -18,25 +18,13 @@ jobs:
       matrix:
         include:
           - name: hardline-1
-            args: --module command-hardline --shard 1/3
+            args: --module command-hardline --shard 1/2
           - name: hardline-2
-            args: --module command-hardline --shard 2/3
-          - name: hardline-3
-            args: --module command-hardline --shard 3/3
-          - name: bot-policy
-            args: --module bot-policy
-          - name: bot-permission
-            args: --module bot-permission
-          - name: model-fallback-chain
-            args: --module model-fallback-chain
-          - name: model-error-class
-            args: --module model-error-class
-          - name: memory-namespace
-            args: --module memory-namespace
-          - name: skill-proposal-validate
-            args: --module skill-proposal-validate
-          - name: message-agent
-            args: --module message-agent
+            args: --module command-hardline --shard 2/2
+          - name: models
+            args: --module model-fallback-chain,model-error-class
+          - name: core-guards
+            args: --module bot-policy,bot-permission,memory-namespace,skill-proposal-validate,message-agent
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4

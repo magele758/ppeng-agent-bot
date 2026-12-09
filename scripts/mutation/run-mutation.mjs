@@ -11,7 +11,8 @@
  *   pnpm run test:mutation --merge <dir>          gate on every mutation-report.json under <dir>
  *
  * Other flags: --concurrency <n> (default: CPU count), --operators a,b, --max-mutants <n> (even
- * sample per file, for quick local loops), --no-gate (always exit 0 after reporting), --out <dir>.
+ * sample per file, for quick local loops), --no-gate (always exit 0 after reporting), --out <dir>,
+ * --classic (force one child process per mutant instead of warm Mutant Schemata workers).
  *
  * Mutants are generated on the compiled dist JS and served in memory by mutant-loader.mjs, so
  * nothing on disk is ever modified. Needs a current build (`node scripts/build-workspace.mjs`).
@@ -47,13 +48,17 @@ import {
   summarizeModule,
   updateBaseline,
 } from './mutation-lib.mjs';
+import { buildSchemataBatches, coveringTestIndices } from './schemata-lib.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const CONFIG_PATH = path.join(ROOT, 'scripts/mutation/mutation.config.json');
 const BASELINE_PATH = path.join(ROOT, 'scripts/mutation/mutation-baseline.json');
 const LOADER = path.join(ROOT, 'scripts/mutation/mutant-loader.mjs');
 const BAIL_REPORTER = path.join(ROOT, 'scripts/mutation/bail-reporter.mjs');
+const SCHEMATA_WORKER = path.join(ROOT, 'scripts/mutation/schemata-worker.mjs');
 const CLEAN_RUN_TIMEOUT_MS = 10 * 60 * 1000;
+const MIN_HELP_QUEUE = 12;
+const MAX_CONSECUTIVE_WORKER_CRASHES = 3;
 
 const active = new Set();
 let tmpRoot;
@@ -69,6 +74,7 @@ function parseArgs(argv) {
     update: false,
     allowDecrease: false,
     list: false,
+    classic: false,
     out: path.join(ROOT, 'coverage/mutation'),
   };
   const value = (i) => {
@@ -88,6 +94,7 @@ function parseArgs(argv) {
     else if (a === '--update-baseline') args.update = true;
     else if (a === '--allow-decrease') args.allowDecrease = true;
     else if (a === '--list') args.list = true;
+    else if (a === '--classic') args.classic = true;
     else if (a === '--help' || a === '-h') {
       console.log(fs.readFileSync(fileURLToPath(import.meta.url), 'utf8').split('*/')[0]);
       process.exit(0);
@@ -289,25 +296,425 @@ async function runMutant(mod, target, m, dir, timeoutMs, paint) {
   return { status: classifyRun(res), ms: res.ms };
 }
 
-async function runTarget(id, mod, target, args, onResult) {
-  if (!target.mutants.length) return;
+function formatResult(target, m, status, ms) {
+  return {
+    id: m.id,
+    file: target.rel,
+    where: sourceLocation(target.sm, target.rel, m),
+    distLine: m.line,
+    operator: m.operator,
+    original: m.original,
+    replacement: m.replacement,
+    status,
+    ms,
+  };
+}
+
+function paintFromProbe(length, importRanges, tests) {
+  const paint = new Uint8Array(length);
+  for (const [s, e] of importRanges ?? []) paint.fill(1, Math.min(s, length), Math.min(e, length));
+  for (const t of tests ?? []) {
+    for (const [s, e] of t.coveredRanges ?? []) paint.fill(1, Math.min(s, length), Math.min(e, length));
+  }
+  return paint;
+}
+
+function spawnSchemataWorker() {
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const child = spawn(process.execPath, [SCHEMATA_WORKER], {
+    cwd: ROOT,
+    env,
+    detached: true,
+    stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+  });
+  active.add(child);
+  const state = { child, output: '', exited: false, code: null, signal: null };
+  const collect = (chunk) => {
+    state.output = tail(state.output + String(chunk));
+  };
+  child.stdout.on('data', collect);
+  child.stderr.on('data', collect);
+  child.once('exit', (code, signal) => {
+    state.exited = true;
+    state.code = code;
+    state.signal = signal;
+    active.delete(child);
+  });
+  return state;
+}
+
+function sendAndWait(worker, payload, timeoutMs) {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    if (worker.exited || !worker.child.connected) {
+      resolve({ ok: false, crashed: true, timedOut: false, ms: 0, output: worker.output });
+      return;
+    }
+    let settled = false;
+    const finish = (res) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      worker.child.off('message', onMessage);
+      worker.child.off('exit', onExit);
+      worker.child.off('error', onError);
+      worker.child.off('disconnect', onDisconnect);
+      resolve({ ...res, ms: Date.now() - started });
+    };
+    const onMessage = (msg) => {
+      if (!msg || msg.type !== payload.type) return;
+      if (payload.type === 'run' && msg.id !== payload.id) return;
+      finish({ ok: true, timedOut: false, crashed: false, msg });
+    };
+    const onExit = (code, signal) =>
+      finish({ ok: false, timedOut: false, crashed: true, code, signal, output: worker.output });
+    const onError = (err) =>
+      finish({ ok: false, timedOut: false, crashed: true, error: err.message, output: worker.output });
+    const onDisconnect = () =>
+      finish({ ok: false, timedOut: false, crashed: true, output: worker.output });
+    const timer = setTimeout(() => {
+      killGroup(worker.child);
+      active.delete(worker.child);
+      finish({ ok: false, timedOut: true, crashed: false, output: worker.output });
+    }, timeoutMs);
+
+    worker.child.on('message', onMessage);
+    worker.child.once('exit', onExit);
+    worker.child.once('error', onError);
+    worker.child.once('disconnect', onDisconnect);
+    try {
+      worker.child.send(payload);
+    } catch (err) {
+      onError(err);
+    }
+  });
+}
+
+async function closeWorker(worker, forceKill = false) {
+  if (!worker) return;
+  if (forceKill || worker.exited || !worker.child.connected) {
+    killGroup(worker.child);
+    active.delete(worker.child);
+    return;
+  }
+  await new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      worker.child.off('exit', finish);
+      active.delete(worker.child);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      killGroup(worker.child);
+      finish();
+    }, 300);
+    worker.child.once('exit', finish);
+    try {
+      worker.child.send({ type: 'close' });
+    } catch {
+      killGroup(worker.child);
+      finish();
+    }
+  });
+}
+
+async function runTargetClassic(id, mod, target, args, onResult) {
   const { cleanMs, paint } = await cleanRun(id, mod, target, args.concurrency);
   const timeoutMs = mutantTimeoutMs(cleanMs);
   const dir = fs.mkdtempSync(path.join(tmpRoot, `${id}-`));
   await pool(target.mutants, args.concurrency, async (m) => {
     const { status, ms } = await runMutant(mod, target, m, dir, timeoutMs, paint);
-    onResult({
-      id: m.id,
-      file: target.rel,
-      where: sourceLocation(target.sm, target.rel, m),
-      distLine: m.line,
-      operator: m.operator,
-      original: m.original,
-      replacement: m.replacement,
-      status,
-      ms,
-    });
+    onResult(formatResult(target, m, status, ms));
   });
+}
+
+async function runTargetSchemata(id, mod, target, args, onResult) {
+  const dir = fs.mkdtempSync(path.join(tmpRoot, `${id}-schemata-`));
+  const targetUrl = pathToFileURL(target.file).href;
+  const resolvedTestFiles = mod.testFiles.map((f) => path.resolve(ROOT, f));
+  const origSourceFile = path.join(dir, 'orig.js');
+  fs.writeFileSync(origSourceFile, target.text);
+
+  const probeWorker = spawnSchemataWorker();
+  const probeRes = await sendAndWait(
+    probeWorker,
+    { type: 'init', targetUrl, schemaFile: origSourceFile, testFiles: resolvedTestFiles, mode: 'full' },
+    CLEAN_RUN_TIMEOUT_MS,
+  );
+  await closeWorker(probeWorker, !probeRes.ok);
+
+  if (!probeRes.ok || !probeRes.msg?.ok) {
+    const reason = probeRes.msg?.reason ?? (probeRes.timedOut ? 'probe timed out' : probeRes.output || 'worker exited');
+    console.log(`[mutation] ${id}: schemata probe fallback (${reason.split('\n')[0]}); using classic mode`);
+    return runTargetClassic(id, mod, target, args, onResult);
+  }
+
+  const { tests, importRanges, pass2Ms, pass1Ms } = probeRes.msg;
+  const paint = paintFromProbe(target.text.length, importRanges, tests);
+  const unprofiledCleanMs = pass2Ms ?? pass1Ms ?? 0;
+  const warmTimeoutMs = mutantTimeoutMs(unprofiledCleanMs);
+  const classicTimeoutMs = mutantTimeoutMs(unprofiledCleanMs + 1500);
+  const testMsByIdx = new Map(tests.map((t) => [t.idx, t.ms]));
+  const timeoutForMutant = (testIndices) => {
+    let expectedMs = 0;
+    for (const idx of testIndices) expectedMs += testMsByIdx.get(idx) ?? 0;
+    return Math.min(warmTimeoutMs, Math.max(2500, Math.ceil(expectedMs * 6) + 2000));
+  };
+
+  const coveredCandidates = [];
+  for (const m of target.mutants) {
+    if (!isCovered(paint, m)) {
+      const valid = isSyntaxValid(target.rel, applyMutant(target.text, m));
+      onResult(formatResult(target, m, valid ? 'no-coverage' : 'error', 0));
+      continue;
+    }
+    coveredCandidates.push(m);
+  }
+
+  const { batches, fallbackMutants } = buildSchemataBatches(target.rel, target.text, coveredCandidates);
+  const coveringById = new Map();
+  const isolatedFallbacks = [...fallbackMutants];
+  const activeBatches = [];
+  for (const b of batches) {
+    const queue = [];
+    for (let i = 0; i < b.mutants.length; i += 1) {
+      const m = b.mutants[i];
+      // Use the full wrapped expression/statement span (`origSpans`) so short-circuited
+      // logical operators (`&&`/`||`, where V8 attaches the operator token to the RHS block)
+      // still include every test that evaluated the LHS and reached the operator!
+      const span = b.origSpans?.[i] ?? m;
+      const indices = coveringTestIndices(tests, span.start, span.end);
+      if (!indices.length) {
+        // Executed only during top-level module import (not during any individual test).
+        isolatedFallbacks.push(m);
+      } else {
+        coveringById.set(m.id, indices);
+        queue.push(m);
+      }
+    }
+    if (queue.length) activeBatches.push({ source: b.source, mutants: queue });
+  }
+
+  const classicFallbacks = [];
+  const allTestIndicesFastest = [...tests]
+    .sort((a, b) => a.ms - b.ms || a.idx - b.idx)
+    .map((t) => t.idx);
+  const classicDir = fs.mkdtempSync(path.join(tmpRoot, `${id}-fallback-`));
+
+  const runIsolatedFallback = async (m) => {
+    const mutated = applyMutant(target.text, m);
+    if (!isSyntaxValid(target.rel, mutated)) return { status: 'error', ms: 0 };
+    if (!isCovered(paint, m)) return { status: 'no-coverage', ms: 0 };
+    const sourceFile = path.join(classicDir, `iso-${m.id}.js`);
+    fs.writeFileSync(sourceFile, mutated);
+    const worker = spawnSchemataWorker();
+    const started = Date.now();
+    try {
+      const initRes = await sendAndWait(
+        worker,
+        { type: 'init', targetUrl, schemaFile: sourceFile, testFiles: resolvedTestFiles, mode: 'fast' },
+        classicTimeoutMs,
+      );
+      if (initRes.timedOut) return { status: 'timeout', ms: Date.now() - started };
+      if (!initRes.ok || !initRes.msg?.ok) {
+        // Import-time throw or worker init failure: verify via classic isolated runChild.
+        return runMutant(mod, target, m, classicDir, classicTimeoutMs, paint);
+      }
+      const runRes = await sendAndWait(
+        worker,
+        { type: 'run', id: 0, testIndices: allTestIndicesFastest },
+        warmTimeoutMs,
+      );
+      if (runRes.timedOut) return { status: 'timeout', ms: Date.now() - started };
+      if (runRes.ok && runRes.msg?.type === 'run') {
+        return { status: runRes.msg.status, ms: Date.now() - started };
+      }
+      return runMutant(mod, target, m, classicDir, classicTimeoutMs, paint);
+    } finally {
+      await closeWorker(worker, true);
+      fs.rmSync(sourceFile, { force: true });
+    }
+  };
+
+  if (activeBatches.length || isolatedFallbacks.length) {
+    const batchStates = activeBatches
+      .map((b, bIdx) => {
+        const file = path.join(dir, `batch-${bIdx}.js`);
+        fs.writeFileSync(file, b.source);
+        const verifySet = new Set();
+        for (const m of b.mutants) {
+          for (const idx of coveringById.get(m.id) ?? []) verifySet.add(idx);
+        }
+        const verifyTestIndices = [...verifySet].sort(
+          (a, c) => (testMsByIdx.get(a) ?? 0) - (testMsByIdx.get(c) ?? 0) || a - c,
+        );
+        return {
+          bIdx,
+          file,
+          queue: [...b.mutants],
+          verifyTestIndices,
+          started: false,
+          verified: false,
+          verifyingPromise: null,
+          failed: false,
+          consecutiveCrashes: 0,
+        };
+      })
+      .sort((a, b) => b.queue.length - a.queue.length);
+
+    const pickBatch = () => {
+      const unstarted = batchStates.find((b) => !b.failed && !b.started && b.queue.length > 0);
+      if (unstarted) return { batch: unstarted, mode: 'verify' };
+      let bestHelp = null;
+      for (const b of batchStates) {
+        if (!b.failed && b.verified && b.queue.length >= MIN_HELP_QUEUE) {
+          if (!bestHelp || b.queue.length > bestHelp.queue.length) bestHelp = b;
+        }
+      }
+      if (bestHelp) return { batch: bestHelp, mode: 'fast' };
+      let pendingVerify = null;
+      for (const b of batchStates) {
+        if (!b.failed && !b.verified && b.verifyingPromise && b.queue.length >= MIN_HELP_QUEUE) {
+          if (!pendingVerify || b.queue.length > pendingVerify.queue.length) pendingVerify = b;
+        }
+      }
+      if (pendingVerify) return { waitFor: pendingVerify.verifyingPromise };
+      return null;
+    };
+
+    const totalWork = batchStates.reduce((n, b) => n + b.queue.length, 0) + isolatedFallbacks.length;
+    const laneCount = Math.min(args.concurrency, totalWork);
+    const runLane = async () => {
+      while (true) {
+        const pick = pickBatch();
+        if (!pick) {
+          const fb = isolatedFallbacks.shift();
+          if (!fb) return;
+          const { status, ms } = await runIsolatedFallback(fb);
+          onResult(formatResult(target, fb, status, ms));
+          continue;
+        }
+        if (pick.waitFor) {
+          const fb = isolatedFallbacks.shift();
+          if (fb) {
+            const { status, ms } = await runIsolatedFallback(fb);
+            onResult(formatResult(target, fb, status, ms));
+          } else {
+            await pick.waitFor;
+          }
+          continue;
+        }
+        const { batch, mode } = pick;
+        let worker = null;
+
+        if (mode === 'verify') {
+          batch.started = true;
+          let resolveVerify;
+          batch.verifyingPromise = new Promise((r) => {
+            resolveVerify = r;
+          });
+          worker = spawnSchemataWorker();
+          const initRes = await sendAndWait(
+            worker,
+            {
+              type: 'init',
+              targetUrl,
+              schemaFile: batch.file,
+              testFiles: resolvedTestFiles,
+              mode: 'verify',
+              verifyTestIndices: batch.verifyTestIndices,
+            },
+            CLEAN_RUN_TIMEOUT_MS,
+          );
+          if (!initRes.ok || !initRes.msg?.ok) {
+            await closeWorker(worker, true);
+            worker = null;
+            batch.failed = true;
+            classicFallbacks.push(...batch.queue.splice(0));
+            resolveVerify();
+            continue;
+          }
+          batch.verified = true;
+          resolveVerify();
+        } else {
+          worker = spawnSchemataWorker();
+          const initRes = await sendAndWait(
+            worker,
+            { type: 'init', targetUrl, schemaFile: batch.file, testFiles: resolvedTestFiles, mode: 'fast' },
+            CLEAN_RUN_TIMEOUT_MS,
+          );
+          if (!initRes.ok || !initRes.msg?.ok) {
+            await closeWorker(worker, true);
+            worker = null;
+            continue;
+          }
+        }
+
+        while (!batch.failed && batch.queue.length > 0) {
+          const m = batch.queue.shift();
+          if (!m) break;
+          const testIndices = coveringById.get(m.id);
+          const runTimeoutMs = timeoutForMutant(testIndices);
+          const runRes = await sendAndWait(worker, { type: 'run', id: m.id, testIndices }, runTimeoutMs);
+          if (runRes.ok && runRes.msg?.type === 'run' && runRes.msg.id === m.id) {
+            batch.consecutiveCrashes = 0;
+            onResult(formatResult(target, m, runRes.msg.status, runRes.msg.ms));
+            continue;
+          }
+          await closeWorker(worker, true);
+          worker = null;
+          if (runRes.timedOut) {
+            batch.consecutiveCrashes = 0;
+            onResult(formatResult(target, m, 'timeout', runRes.ms));
+          } else {
+            classicFallbacks.push(m);
+            batch.consecutiveCrashes += 1;
+            if (batch.consecutiveCrashes >= MAX_CONSECUTIVE_WORKER_CRASHES) {
+              batch.failed = true;
+              classicFallbacks.push(...batch.queue.splice(0));
+              break;
+            }
+          }
+          if (!batch.failed && batch.queue.length > 0) {
+            worker = spawnSchemataWorker();
+            const reInit = await sendAndWait(
+              worker,
+              { type: 'init', targetUrl, schemaFile: batch.file, testFiles: resolvedTestFiles, mode: 'fast' },
+              CLEAN_RUN_TIMEOUT_MS,
+            );
+            if (!reInit.ok || !reInit.msg?.ok) {
+              await closeWorker(worker, true);
+              worker = null;
+              batch.failed = true;
+              classicFallbacks.push(...batch.queue.splice(0));
+              break;
+            }
+          }
+        }
+        await closeWorker(worker, false);
+      }
+    };
+
+    await Promise.all(Array.from({ length: laneCount }, () => runLane()));
+  }
+
+  if (classicFallbacks.length) {
+    const remaining = classicFallbacks.splice(0);
+    await pool(remaining, args.concurrency, async (m) => {
+      const { status, ms } = await runMutant(mod, target, m, classicDir, classicTimeoutMs, paint);
+      onResult(formatResult(target, m, status, ms));
+    });
+  }
+}
+
+async function runTarget(id, mod, target, args, onResult) {
+  if (!target.mutants.length) return;
+  if (args.classic) return runTargetClassic(id, mod, target, args, onResult);
+  return runTargetSchemata(id, mod, target, args, onResult);
 }
 
 function progressLogger(id, total) {
