@@ -37,8 +37,13 @@ function acceptedCriteria(criteria: string[]): string[] {
 function stampCreateOptions(goal: BotGoal, mode: TaskMode | undefined, strategy: string | undefined): void {
   if (mode) goal.desiredTaskMode = mode;
   else delete goal.desiredTaskMode;
-  if (strategy) goal.strategy = strategy;
-  else delete goal.strategy;
+  if (strategy) {
+    goal.strategy = strategy;
+    goal.desiredStrategy = strategy;
+  } else {
+    delete goal.strategy;
+    delete goal.desiredStrategy;
+  }
 }
 function patchSteer(patch: GoalRetargetPatch): string | undefined {
   const text = patch.steer?.trim();
@@ -126,7 +131,11 @@ function writeStructural(goal: BotGoal, patch: GoalRetargetPatch): void {
   writeObjective(goal, patch.objective);
   writeCriteria(goal, patch.completionCriteria);
   appendConstraints(goal, patch.constraintsAppend);
-  if (patch.strategy !== undefined) goal.strategy = canonicalStrategy(patch.strategy);
+  if (patch.strategy !== undefined) {
+    const nextStrategy = canonicalStrategy(patch.strategy);
+    goal.strategy = nextStrategy;
+    goal.desiredStrategy = nextStrategy;
+  }
   if (patch.desiredTaskMode !== undefined) goal.desiredTaskMode = requiredTaskMode(patch.desiredTaskMode);
 }
 function queueStructural(goal: BotGoal): GoalRetargetResult {

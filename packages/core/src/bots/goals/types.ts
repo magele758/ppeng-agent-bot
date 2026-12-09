@@ -36,7 +36,7 @@ export interface BotGoal {
  resources: string[]; priority: number; revision: number; status: GoalStatus;
  progress: string; nextStep?: string; blockedReason?: string; wait?: GoalWait; evidence: string[];
  budgetUsd: number; extraAttempts?: number; costUsd: number; attempts: number; noProgress: number;
- strategy?: string; strategyReason?: string; desiredTaskMode?: TaskMode; pendingSteer?: GoalPendingSteer;
+ strategy?: string; desiredStrategy?: string; strategyReason?: string; desiredTaskMode?: TaskMode; pendingSteer?: GoalPendingSteer;
  activeExecutionId?: string; draining?: boolean; resumeRequested?: boolean; createdAt: string; updatedAt: string;
 }
 export function goalAlias(seq: number | undefined): string | undefined {
