@@ -55,11 +55,17 @@ jobs:
           path: test-results/quick-gate.json
           if-no-files-found: error
           retention-days: 30
-  core:
-    name: Core unit tests
+  # Two closed LPT slices start with Quick gate (no needs). The exact name
+  # "Core unit tests" stays the branch-protection check and only aggregates.
+  core-shard:
+    name: Core unit shard (${{ matrix.shard }}/2)
     if: ${{ github.event_name != 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -76,7 +82,19 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
       - name: Core unit tests without coverage
-        run: node scripts/ci/core-unit.mjs
+        run: node scripts/ci/core-unit.mjs --shard ${{ matrix.shard }}/2
+  core:
+    name: Core unit tests
+    needs: [core-shard]
+    if: "${{ always() && github.event_name != 'workflow_dispatch' && !cancelled() }}"
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Block unless both core unit shards succeeded
+        run: |
+          result="${{ needs.core-shard.result }}"
+          echo "core-shard result: $result"
+          test "$result" = "success"
   main-health:
     name: Main full health
     if: ${{ github.event_name == 'pull_request' }}
