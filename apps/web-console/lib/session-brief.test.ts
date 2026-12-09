@@ -12,6 +12,8 @@ import {
   SESSION_BRIEF_STORAGE_KEY,
   readBriefOpen,
   writeBriefOpen,
+  briefMessageClass,
+  visibleBriefPartEntries,
   visibleBriefParts,
   type BriefFeedRow,
   type BriefMessage,
@@ -210,6 +212,41 @@ test('刷新后已点开的过程仍展开，没点开的仍收起 [AC:session-b
   } finally {
     globalThis.window = previous;
   }
+});
+
+test('精简模式仍显示已落库的 A2UI 卡片，工具结果 JSON 保持隐藏', () => {
+  const surface = { type: 'surface_update' };
+  const toolResult = { type: 'tool_result', content: DUMP };
+  assert.deepEqual(visibleBriefParts([surface, toolResult]), [surface]);
+  assert.deepEqual(visibleBriefParts([toolResult]), []);
+  assert.equal(briefMessageClass({ role: 'tool', parts: [surface, toolResult] }), 'prose');
+  assert.equal(briefMessageClass({ role: 'tool', parts: [toolResult] }), 'process');
+  assert.equal(briefMessageClass({ role: 'assistant', parts: [surface] }), 'prose');
+  const mixed: BriefMessage[] = [
+    { role: 'tool', parts: [toolResult, surface] },
+    { role: 'tool', parts: [toolResult] }
+  ];
+  const rows = rowsForSessionBrief(true, [
+    { key: 'card', kind: 'message', messageIndex: 0 },
+    { key: 'json', kind: 'message', messageIndex: 1 }
+  ], mixed);
+  assert.deepEqual(
+    rows.map((row) => (row.type === 'note' ? `note:${row.count}` : row.slot.key)),
+    ['card', 'note:1']
+  );
+  assert.equal(JSON.stringify(visibleBriefParts(mixed[0]?.parts)).includes(DUMP), false);
+});
+
+test('visibleBriefPartEntries preserves original partIndex so SurfaceContext.latestKey matches in brief mode', () => {
+  const parts = [
+    { type: 'tool_result', name: 'a2ui_render', content: 'ok' },
+    { type: 'surface_update', surfaceId: 'form1' },
+    { type: 'tool_result', name: 'a2ui_render', content: 'ok' },
+    { type: 'surface_update', surfaceId: 'dash1' }
+  ];
+  const entries = visibleBriefPartEntries(parts);
+  assert.deepEqual(entries.map((entry) => entry.sourceIndex), [1, 3]);
+  assert.deepEqual(entries.map((entry) => entry.part.type), ['surface_update', 'surface_update']);
 });
 
 test('skill identities remain key information while ordinary tool processes stay hidden [AC:skill-load-visible#AC-1] [AC:skill-load-visible#AC-3]',()=>{

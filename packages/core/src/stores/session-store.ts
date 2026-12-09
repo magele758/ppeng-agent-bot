@@ -23,6 +23,27 @@ import {
 } from '../session/surface-invariants.js';
 import { assertWriterClaim, WriterClaimError } from '../session/writer-claim.js';
 import type { SurfaceWriteOpts } from '../session/surface-store.js';
+import { clampSearchTextBatchSize, extractSearchableText, type SearchTextBackfillResult } from '../storage/searchable-text.js';
+
+/** Per-message FTS delete. `message_id` is UNINDEXED, so equality on it scans the whole table. */
+export const HISTORY_FTS_ROW_DELETE_SQL = 'DELETE FROM session_history_fts WHERE rowid = ?';
+
+interface SearchTextBackfillRow {
+  id: string;
+  session_id: string;
+  parts_json: string | null;
+  surface_op: string | null;
+}
+
+export interface SessionMessageBodyHitRow {
+  messageId: string;
+  sessionId: string;
+  role: string;
+  partsJson: string;
+  createdAt: string;
+}
+
+const SAVEPOINT_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 export interface CreateSessionInput {
   title: string;
@@ -111,6 +132,170 @@ export class SessionStore {
     this.db.exec('BEGIN IMMEDIATE');
     try { const result = fn(); this.db.exec('COMMIT'); return result; }
     catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+
+  savepoint<T>(name: string, fn: () => T): T {
+    if (!SAVEPOINT_NAME_RE.test(name)) {
+      throw new Error(`Invalid savepoint name: ${name}`);
+    }
+    this.db.exec(`SAVEPOINT ${name}`);
+    try {
+      const result = fn();
+      this.db.exec(`RELEASE SAVEPOINT ${name}`);
+      return result;
+    } catch (error) {
+      try {
+        this.db.exec(`ROLLBACK TO SAVEPOINT ${name}`);
+        this.db.exec(`RELEASE SAVEPOINT ${name}`);
+      } catch {
+        /* ignore rollback cleanup failure */
+      }
+      throw error;
+    }
+  }
+
+  countActiveSessions(): number {
+    const row = this.db
+      .prepare(`SELECT count(*) AS n FROM sessions WHERE status IN ('running', 'queued')`)
+      .get() as { n?: number } | undefined;
+    return Number(row?.n ?? 0);
+  }
+
+  listRunningSessionIdsWithoutPendingApproval(): string[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id FROM sessions WHERE status = 'running' AND id NOT IN
+         (SELECT session_id FROM approvals WHERE status = 'pending')`
+      )
+      .all() as Array<{ id: string }>;
+    return rows.map((row) => String(row.id));
+  }
+
+  listCanonicalBotSessionIds(botIds: readonly string[]): string[] {
+    if (botIds.length === 0) return [];
+    const rows = this.db
+      .prepare(
+        `SELECT id FROM sessions
+         WHERE json_extract(metadata_json, '$.canonicalBotChat') = 1
+           AND json_extract(metadata_json, '$.botId') IN (SELECT value FROM json_each(?))
+         ORDER BY updated_at DESC`
+      )
+      .all(JSON.stringify(botIds)) as Array<{ id: string }>;
+    return rows.map((row) => String(row.id));
+  }
+
+  getVisibleAssistantTextSeq(sessionId: string, messageId: string): number | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT seq FROM session_messages
+         WHERE id = ? AND session_id = ? AND role = 'assistant'
+           AND (surface_op IS NULL OR surface_op != 'hide')
+           AND EXISTS (
+             SELECT 1 FROM json_each(parts_json) AS part
+             WHERE json_extract(part.value, '$.type') = 'text'
+               AND trim(json_extract(part.value, '$.text')) != ''
+           )`
+      )
+      .get(messageId, sessionId) as { seq?: number } | undefined;
+    return row ? Number(row.seq) : undefined;
+  }
+
+  listRoutineSummaryLinks(mainSessionId: string): Map<string, string> {
+    if (
+      !this.db
+        .prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bot_routine_summary_links'`)
+        .get()
+    ) {
+      return new Map();
+    }
+    const rows = this.db
+      .prepare(`SELECT message_id, run_id FROM bot_routine_summary_links WHERE main_session_id = ?`)
+      .all(mainSessionId) as Array<{ message_id: string; run_id: string }>;
+    return new Map(rows.map((row) => [String(row.message_id), String(row.run_id)]));
+  }
+
+  searchSessionMessageBodies(
+    sessionIds: readonly string[],
+    needleLower: string,
+    limit: number
+  ): SessionMessageBodyHitRow[] {
+    if (!needleLower || sessionIds.length === 0 || limit < 1) return [];
+    const rows = this.db
+      .prepare(
+        `SELECT id AS messageId,
+                session_id AS sessionId,
+                role,
+                parts_json AS partsJson,
+                created_at AS createdAt
+         FROM session_messages
+         WHERE session_id IN (SELECT value FROM json_each(?))
+           AND (surface_op IS NULL OR surface_op != 'hide')
+           AND EXISTS (
+             SELECT 1
+             FROM json_each(parts_json) AS part
+             WHERE instr(lower(COALESCE(CAST(json_extract(part.value, '$.text') AS TEXT), '')), ?) > 0
+                OR instr(lower(COALESCE(CAST(json_extract(part.value, '$.content') AS TEXT), '')), ?) > 0
+           )
+         ORDER BY created_at DESC, seq DESC, id DESC
+         LIMIT ?`
+      )
+      .all(JSON.stringify(sessionIds), needleLower, needleLower, limit) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      messageId: String(row.messageId),
+      sessionId: String(row.sessionId),
+      role: String(row.role),
+      partsJson: String(row.partsJson),
+      createdAt: String(row.createdAt)
+    }));
+  }
+
+  backfillSearchText(opts?: { batchSize?: number }): SearchTextBackfillResult {
+    const batchSize = clampSearchTextBatchSize(opts?.batchSize);
+    let scanned = 0;
+    let updated = 0;
+    this.transaction(() => {
+      const rows = this.selectMissingSearchText(batchSize);
+      scanned = rows.length;
+      updated = this.writeSearchTextBatch(rows, this.historyFtsTablePresent());
+    });
+    return { scanned, updated, remaining: this.countMissingSearchText() };
+  }
+
+  private selectMissingSearchText(batchSize: number): SearchTextBackfillRow[] {
+    return this.db.prepare(
+      `SELECT id, session_id, parts_json, surface_op FROM session_messages WHERE search_text IS NULL ORDER BY rowid ASC LIMIT ?`
+    ).all(batchSize) as unknown as SearchTextBackfillRow[];
+  }
+
+  private historyFtsTablePresent(): boolean {
+    return Boolean(
+      this.db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_history_fts'`).get()
+    );
+  }
+
+  private countMissingSearchText(): number {
+    const row = this.db.prepare(`SELECT COUNT(*) AS n FROM session_messages WHERE search_text IS NULL`).get() as
+      | { n?: number }
+      | undefined;
+    return Number(row?.n ?? 0);
+  }
+
+  private writeSearchTextBatch(rows: ReadonlyArray<SearchTextBackfillRow>, indexFts: boolean): number {
+    if (indexFts) this.refreshHistoryFtsRowLookup();
+    const update = this.db.prepare(
+      `UPDATE session_messages SET search_text = ? WHERE id = ? AND search_text IS NULL AND parts_json IS ?`
+    );
+    let updated = 0;
+    for (const row of rows) {
+      const searchText = extractSearchableText(row.parts_json);
+      const result = update.run(searchText, row.id, row.parts_json);
+      if (Number(result.changes) !== 1) continue;
+      if (indexFts && (row.surface_op == null || row.surface_op === 'append')) {
+        this.syncHistoryIndex(row.id, row.session_id, searchText, true);
+      }
+      updated += 1;
+    }
+    return updated;
   }
 
   private writerPath(sessionId: string, runId: string): string | undefined {
@@ -359,6 +544,7 @@ export class SessionStore {
    * Drop selected parts from one append row. An empty remainder deletes the row.
    * The history index has an insert and a delete trigger but no update trigger,
    * so a rewrite deletes and reinserts the FTS row for the same message id.
+   * Indexed text is the lean search_text, not the raw parts JSON.
    */
   rewriteMessageParts(sessionId: string, messageId: string, parts: SessionMessage['parts']): boolean {
     const row = this.db
@@ -369,18 +555,49 @@ export class SessionStore {
       this.db.prepare(`DELETE FROM session_messages WHERE id = ? AND session_id = ?`).run(messageId, sessionId);
     } else {
       const json = serializeJson(parts);
-      this.db.prepare(`UPDATE session_messages SET parts_json = ? WHERE id = ? AND session_id = ?`).run(json, messageId, sessionId);
-      this.syncHistoryIndex(messageId, sessionId, json);
+      const searchText = extractSearchableText(parts);
+      this.db.prepare(`UPDATE session_messages SET parts_json = ?, search_text = ? WHERE id = ? AND session_id = ?`).run(json, searchText, messageId, sessionId);
+      this.syncHistoryIndex(messageId, sessionId, searchText);
     }
     this.db.prepare(`UPDATE sessions SET updated_at = ? WHERE id = ?`).run(nowIso(), sessionId);
     return true;
   }
 
-  /** Keep session_history_fts aligned with a rewritten parts payload. Missing index is fine. */
-  private syncHistoryIndex(messageId: string, sessionId: string, partsJson: string): void {
+  /** One scan fills message_id → fts rowid. Later deletes use the rowid primary key. */
+  private refreshHistoryFtsRowLookup(): void {
+    this.db.exec(`
+      CREATE TEMP TABLE IF NOT EXISTS session_history_fts_rowlookup (
+        message_id TEXT NOT NULL,
+        fts_rowid INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_session_history_fts_rowlookup_message
+        ON session_history_fts_rowlookup(message_id);
+      DELETE FROM session_history_fts_rowlookup;
+      INSERT INTO session_history_fts_rowlookup(message_id, fts_rowid)
+      SELECT message_id, rowid FROM session_history_fts;
+    `);
+  }
+
+  private deleteHistoryFtsRows(messageId: string): void {
+    const rowids = this.db
+      .prepare(`SELECT fts_rowid FROM session_history_fts_rowlookup WHERE message_id = ?`)
+      .all(messageId) as unknown as Array<{ fts_rowid: number | bigint }>;
+    const remove = this.db.prepare(HISTORY_FTS_ROW_DELETE_SQL);
+    for (const row of rowids) remove.run(row.fts_rowid);
+    this.db.prepare(`DELETE FROM session_history_fts_rowlookup WHERE message_id = ?`).run(messageId);
+  }
+
+  /** Keep session_history_fts aligned with lean search text. Missing index is fine. */
+  private syncHistoryIndex(messageId: string, sessionId: string, text: string, lookupReady = false): void {
     try {
-      this.db.prepare(`DELETE FROM session_history_fts WHERE message_id = ?`).run(messageId);
-      this.db.prepare(`INSERT INTO session_history_fts(message_id, session_id, text) VALUES(?, ?, ?)`).run(messageId, sessionId, partsJson);
+      if (!lookupReady) this.refreshHistoryFtsRowLookup();
+      this.deleteHistoryFtsRows(messageId);
+      const inserted = this.db
+        .prepare(`INSERT INTO session_history_fts(message_id, session_id, text) VALUES(?, ?, ?)`)
+        .run(messageId, sessionId, text);
+      this.db
+        .prepare(`INSERT INTO session_history_fts_rowlookup(message_id, fts_rowid) VALUES(?, ?)`)
+        .run(messageId, Number(inserted.lastInsertRowid));
     } catch (error) {
       const message = String(error);
       if (/no such (table|module)/i.test(message)) return;
@@ -700,8 +917,8 @@ export class SessionStore {
     const insert = this.db.prepare(`
       INSERT INTO session_messages (
         id, session_id, role, parts_json, created_at,
-        seq, key, surface_op, replaces_start, replaces_end, reply_to_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        seq, key, surface_op, replaces_start, replaces_end, reply_to_json, search_text
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     for (const node of nodes) {
       insert.run(
@@ -715,7 +932,8 @@ export class SessionStore {
         node.surfaceOp,
         node.replacesStart ?? null,
         node.replacesEnd ?? null,
-        node.replyTo ? serializeJson({ ...node.replyTo, messageId: copiedIds.get(node.replyTo.messageId) ?? node.replyTo.messageId }) : null
+        node.replyTo ? serializeJson({ ...node.replyTo, messageId: copiedIds.get(node.replyTo.messageId) ?? node.replyTo.messageId }) : null,
+        extractSearchableText(node.parts)
       );
     }
     if (nodes.length > 0) {
@@ -784,12 +1002,13 @@ export class SessionStore {
       ...(input.replyTo ? { replyTo: input.replyTo } : {})
     };
 
+    const searchText = extractSearchableText(node.parts);
     this.db
       .prepare(`
         INSERT INTO session_messages (
           id, session_id, role, parts_json, created_at,
-          seq, key, surface_op, replaces_start, replaces_end, reply_to_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          seq, key, surface_op, replaces_start, replaces_end, reply_to_json, search_text
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       .run(
         node.id,
@@ -802,7 +1021,8 @@ export class SessionStore {
         node.surfaceOp,
         node.replacesStart ?? null,
         node.replacesEnd ?? null,
-        node.replyTo ? serializeJson(node.replyTo) : null
+        node.replyTo ? serializeJson(node.replyTo) : null,
+        searchText
       );
 
     this.db.prepare(`UPDATE sessions SET updated_at = ? WHERE id = ?`).run(node.createdAt, input.sessionId);

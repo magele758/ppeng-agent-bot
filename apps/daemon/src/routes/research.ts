@@ -1,6 +1,5 @@
 import {
   filterOwnedResources,
-  ResourceOwnerStore,
   NotFoundError,
   type RawAgentRuntime,
   type ResearchStatus,
@@ -14,7 +13,7 @@ import { OWNER_KIND } from '../access/owners.js';
 
 export function researchRoutes(runtime: RawAgentRuntime): RouteSpec[] {
   const store = runtime.store.research();
-  const owners = new ResourceOwnerStore(runtime.store.db);
+  const owners = runtime.store.resourceOwners();
 
   return [
     {

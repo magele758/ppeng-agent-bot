@@ -678,24 +678,14 @@ function withSessionA2uiTx<T>(
     result: T;
   }
 ): T {
-  runtime.store.db.exec('SAVEPOINT a2ui_session_meta');
-  try {
+  return runtime.store.savepoint('a2ui_session_meta', () => {
     const latest = runtime.getSession(id);
     if (!latest) throw new NotFoundError('Session');
     const { nextMetadata, afterUpdate, result } = fn(latest);
     runtime.store.updateSession(id, { metadata: nextMetadata });
     afterUpdate?.();
-    runtime.store.db.exec('RELEASE SAVEPOINT a2ui_session_meta');
     return result;
-  } catch (error) {
-    try {
-      runtime.store.db.exec('ROLLBACK TO SAVEPOINT a2ui_session_meta');
-      runtime.store.db.exec('RELEASE SAVEPOINT a2ui_session_meta');
-    } catch {
-      /* ignore rollback cleanup failure */
-    }
-    throw error;
-  }
+  });
 }
 
 function a2uiOrderedMessages(runtime: RawAgentRuntime, id: string, metadata: Record<string, unknown>) {
@@ -1058,10 +1048,12 @@ export function sessionsRoutes(runtime: RawAgentRuntime): RouteSpec[] {
         } catch (error) { json(response, 400, {error: error instanceof Error ? error.message : String(error)}); return; }
         const messages = !includeMessages ? [] : page?.messages ?? runtime.getSessionMessages(id);
         // Historical results are identified by server-owned links, never by matching user text.
-        if (messages.length && runtime.store.db.prepare("SELECT 1 FROM sqlite_master WHERE name='bot_routine_summary_links'").get()) {
-          const links = new Map(runtime.store.db.prepare('SELECT message_id,run_id FROM bot_routine_summary_links WHERE main_session_id=?').all(id).map(row => [String(row.message_id), String(row.run_id)]));
-          for (const message of messages) {
-            if (message.role === 'assistant' && !message.key && links.has(message.id)) message.key = `routine-result:${links.get(message.id)}`;
+        if (messages.length) {
+          const links = runtime.store.listRoutineSummaryLinks(id);
+          if (links.size) {
+            for (const message of messages) {
+              if (message.role === 'assistant' && !message.key && links.has(message.id)) message.key = `routine-result:${links.get(message.id)}`;
+            }
           }
         }
         const latestAssistant = page || !includeMessages

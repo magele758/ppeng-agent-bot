@@ -40,8 +40,7 @@ export function obsidianRoutes(runtime: RawAgentRuntime): RouteSpec[] {
     method:'GET',pattern:'/api/obsidian/notes',
     handler:({auth,response})=>{
       const visible = new Set(listedSessions(runtime,auth).map(session=>session.id));
-      const rows = runtime.store.db.prepare("SELECT value_json FROM daemon_control WHERE key GLOB 'obsidian-note:*' ORDER BY rowid DESC").all();
-      const notes = rows.map(row=>JSON.parse(String(row.value_json))).filter(note=>visible.has(note.id));
+      const notes = runtime.store.listDaemonControlByPrefix<{id:string}>('obsidian-note:').filter(note=>visible.has(note.id));
       json(response,200,{notes});
     }
   }];

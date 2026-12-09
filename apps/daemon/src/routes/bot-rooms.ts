@@ -27,14 +27,11 @@ export function botRoomsRoutes(runtime: RawAgentRuntime & { rooms: BotRoomServic
  if(text.trim().startsWith('/factory ')){
    // Room validation, durable human input and task acceptance commit together.
    // A rejected command cannot leave runnable work behind.
-   runtime.store.db.exec('BEGIN IMMEDIATE');
-   let result: ReturnType<typeof rooms.sendHandled>;
-   let task: ReturnType<typeof runtime.factory.fromRoom>;
-   try{
-     result=rooms.sendHandled(owner,roomId,messageInput);
-     task=runtime.factory.fromRoom(owner,roomId,text,result.message.id);
-     runtime.store.db.exec('COMMIT');
-   }catch(error){runtime.store.db.exec('ROLLBACK');throw error;}
+   const {result,task}=runtime.store.transaction(()=>{
+     const result=rooms.sendHandled(owner,roomId,messageInput);
+     const task=runtime.factory.fromRoom(owner,roomId,text,result.message.id);
+     return {result,task};
+   });
    if(task){runtime.factory.acknowledge(task,roomId+':'+result.message.id);void runtime.factory.tick().catch(()=>{});}
    json(ctx.response,202,{...result,task});return;
  }

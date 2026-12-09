@@ -1,7 +1,6 @@
 import {
   createSwarmId,
   filterOwnedResources,
-  ResourceOwnerStore,
   nowIso,
   type RawAgentRuntime,
   type SwarmStatus,
@@ -16,7 +15,7 @@ import { OWNER_KIND } from '../access/owners.js';
 
 export function swarmRoutes(runtime: RawAgentRuntime): RouteSpec[] {
   const store = runtime.store.swarm();
-  const owners = new ResourceOwnerStore(runtime.store.db);
+  const owners = runtime.store.resourceOwners();
 
   return [
     // ── SwarmRun ────────────────────────────────────────────────────────────

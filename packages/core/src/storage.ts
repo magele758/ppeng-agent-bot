@@ -24,6 +24,8 @@ import { CloudFolderStore } from './workspace/cloud-store.js';
 import { TeamPlanStore } from './teams/store.js';
 import { CapabilityStore } from './discovery/store.js';
 import { SidechatStore } from './sidechat/store.js';
+import { AuthStore } from './auth/store.js';
+import { ResourceOwnerStore } from './auth/resource-owners.js';
 import { SqliteDurableJournal } from '@ppeng/agent-loop/full';
 import { TaskStore } from './stores/task-store.js';
 import type { CreateTaskInput } from './stores/task-store.js';
@@ -34,7 +36,8 @@ import { BackgroundJobStore } from './stores/background-job-store.js';
 import { MiscStore } from './stores/misc-store.js';
 import type { SurfaceWriteOpts } from './session/surface-store.js';
 import { SessionStore } from './stores/session-store.js';
-import type { CreateSessionInput } from './stores/session-store.js';
+import type { CreateSessionInput, SessionMessageBodyHitRow } from './stores/session-store.js';
+import type { SearchTextBackfillResult } from './storage/searchable-text.js';
 import { ContextSnapshotStore } from './session/context-snapshot-store.js';
 import type { ContextSnapshot, ContextSnapshotBlock } from './session/context-snapshots.js';
 import { attachSnapshotRequestMetrics } from './runtime/snapshot-request-metrics.js';
@@ -638,7 +641,44 @@ export class SqliteStateStore {
   isWriterCurrent(sessionId: string, runId: string): boolean { return this.sessions.isWriterCurrent(sessionId, runId); }
   assertCurrentWriter(sessionId: string): void { this.sessions.assertCurrentWriter(sessionId); }
   isSessionWriterLive(sessionId: string): boolean { return this.sessions.isSessionWriterLive(sessionId); }
+  get isOpen(): boolean { return this.db.isOpen; }
+  getSchemaVersion(): number | undefined {
+    const row = this.db.prepare('SELECT MAX(version) AS version FROM schema_version').get() as
+      | { version?: number }
+      | undefined;
+    return Number.isInteger(row?.version) ? row!.version : undefined;
+  }
   transaction<T>(fn: () => T): T { return this.sessions.transaction(fn); }
+  savepoint<T>(name: string, fn: () => T): T { return this.sessions.savepoint(name, fn); }
+  countActiveSessions(): number { return this.sessions.countActiveSessions(); }
+  listRunningSessionIdsWithoutPendingApproval(): string[] {
+    return this.sessions.listRunningSessionIdsWithoutPendingApproval();
+  }
+  listCanonicalBotSessionIds(botIds: readonly string[]): string[] {
+    return this.sessions.listCanonicalBotSessionIds(botIds);
+  }
+  getVisibleAssistantTextSeq(sessionId: string, messageId: string): number | undefined {
+    return this.sessions.getVisibleAssistantTextSeq(sessionId, messageId);
+  }
+  listRoutineSummaryLinks(mainSessionId: string): Map<string, string> {
+    return this.sessions.listRoutineSummaryLinks(mainSessionId);
+  }
+  searchSessionMessageBodies(
+    sessionIds: readonly string[],
+    needleLower: string,
+    limit: number
+  ): SessionMessageBodyHitRow[] {
+    return this.sessions.searchSessionMessageBodies(sessionIds, needleLower, limit);
+  }
+  listRunningBackgroundJobs(): Array<{ id: string; sessionId: string }> {
+    const rows = this.db
+      .prepare(`SELECT id, session_id FROM background_jobs WHERE status = 'running'`)
+      .all() as Array<{ id: string; session_id: string }>;
+    return rows.map((row) => ({ id: String(row.id), sessionId: String(row.session_id) }));
+  }
+  backfillSearchText(opts?: { batchSize?: number }): SearchTextBackfillResult {
+    return this.sessions.backfillSearchText(opts);
+  }
 
   claimWriter(sessionId: string, runId: string): void {
     this.sessions.claimWriter(sessionId, runId);
@@ -1132,6 +1172,10 @@ export class SqliteStateStore {
     this.bumpVersion();
   }
 
+  listDaemonControlByPrefix<T>(prefix: string): T[] {
+    return this.misc.listDaemonControlByPrefix<T>(prefix);
+  }
+
   updateBackgroundJob(id: string, status: BackgroundJobStatus, result?: string): BackgroundJobRecord {
     const r = this.jobs.updateBackgroundJob(id, status, result);
     this.bumpVersion();
@@ -1236,6 +1280,46 @@ export class SqliteStateStore {
 
   capabilities(): CapabilityStore {
     return new CapabilityStore(this.db);
+  }
+
+  auth(): AuthStore {
+    return new AuthStore(this.db);
+  }
+
+  resourceOwners(): ResourceOwnerStore {
+    return new ResourceOwnerStore(this.db);
+  }
+
+  stepInbox(): StepInboxStore {
+    return this.inbox;
+  }
+
+  listBotRoomsRaw(): Array<{ id: string; data: string }> {
+    if (!sqliteTableExists(this.db, 'bot_rooms')) return [];
+    return this.db.prepare('SELECT id, data FROM bot_rooms').all() as Array<{ id: string; data: string }>;
+  }
+
+  hasActiveBotRoomTurn(roomId: string): boolean {
+    if (!sqliteTableExists(this.db, 'bot_room_turns')) return false;
+    return Boolean(
+      this.db
+        .prepare("SELECT 1 FROM bot_room_turns WHERE room_id = ? AND status IN ('queued', 'running', 'waiting_approval') LIMIT 1")
+        .get(roomId)
+    );
+  }
+
+  updateBotRoomRaw(roomId: string, dataJson: string): void {
+    this.db.prepare('UPDATE bot_rooms SET data = ? WHERE id = ?').run(dataJson, roomId);
+    this.bumpVersion();
+  }
+
+  deleteBotHard(botId: string): void {
+    if (sqliteTableExists(this.db, 'bot_functional_members')) {
+      this.db.prepare('DELETE FROM bot_functional_members WHERE bot_id = ?').run(botId);
+    }
+    this.updateBot(botId, { hidden: true });
+    this.db.prepare('DELETE FROM bots WHERE id = ?').run(botId);
+    this.bumpVersion();
   }
 
   botStore(): BotStore {

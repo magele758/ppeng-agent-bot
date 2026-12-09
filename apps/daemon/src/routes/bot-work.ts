@@ -16,20 +16,17 @@ function liveBotWork(runtime: RawAgentRuntime, principal: ReturnType<typeof reso
   if (typeof session.metadata?.botId === 'string') return session.metadata.botId;
   return session.parentSessionId ? ownedBot(session.parentSessionId, seen) : undefined;
  };
- const running = runtime.store.db.prepare(`
-  SELECT id FROM sessions WHERE status='running' AND id NOT IN
-  (SELECT session_id FROM approvals WHERE status='pending')
- `).all() as {id:string}[];
+ const running = runtime.store.listRunningSessionIdsWithoutPendingApproval();
  const countSession = (id: string) => {
   const botId = ownedBot(id);
   if (botId) counts.set(botId, (counts.get(botId) ?? 0) + 1);
  };
- for (const {id} of running) {
+ for (const id of running) {
   if (runtime.isSessionRunning(id)) countSession(id);
  }
- const jobs = runtime.store.db.prepare("SELECT id, session_id FROM background_jobs WHERE status='running'").all() as {id:string;session_id:string}[];
+ const jobs = runtime.store.listRunningBackgroundJobs();
  for (const job of jobs) {
-  if (runtime.isBackgroundJobRunning(job.id)) countSession(job.session_id);
+  if (runtime.isBackgroundJobRunning(job.id)) countSession(job.sessionId);
  }
  return rows.map(value => {
   const row = value as {bot:{id:string}; control:{paused?:boolean;disabled?:boolean}};

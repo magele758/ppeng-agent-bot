@@ -159,7 +159,7 @@ function SkillPanel({ botId }: { botId: string }) {
           <p>{t("skillProposals.defaultLoadHint", { max: SKILL_PRELOAD_MAX })}</p>
         </div>
       )}
-      {dirty && <p role="status">{t("skillProposals.unsaved")}</p>}
+      {dirty && <p role="status" className={styles.dirtyNotice}>{t("skillProposals.unsaved")}</p>}
       {error && (
         <p role="alert">
           {error}{" "}
@@ -203,7 +203,7 @@ function SkillPanel({ botId }: { botId: string }) {
             data-testid={`skill-row-${skill.id}`}
             className="skill-capture-card"
           >
-            <label>
+            <label className={styles.checkLabel}>
               <input
                 type="checkbox"
                 aria-label={`${t("skillProposals.enableSkill")} ${skill.name} ${skill.id}`}
@@ -234,41 +234,7 @@ function SkillPanel({ botId }: { botId: string }) {
               }}
             />
             <p>{skill.description}</p>
-            <p>
-              {skill.ownerBotId
-                ? botName(skill.ownerBotId)
-                : t(
-                    skill.source === "user"
-                      ? "skillProposals.legacyShared"
-                      : "skillProposals.publicSkill",
-                  )}{" "}
-              ·{" "}
-              {t(
-                skill.source === "builtin"
-                  ? "skillProposals.sourceBuiltin"
-                  : skill.source === "workspace"
-                    ? "skillProposals.sourceWorkspace"
-                    : skill.source === "user"
-                      ? "skillProposals.sourceUser"
-                      : skill.source === "agents"
-                        ? "skillProposals.sourceAgents"
-                        : "skillProposals.sourceOther",
-              )}{" "}
-              ·{" "}
-              {t(
-                skill.canManage
-                  ? "skillProposals.owned"
-                  : skill.ownerBotId
-                    ? "skillProposals.receivedReadOnly"
-                    : "skillProposals.publicSkill",
-              )}{" "}
-              ·{" "}
-              {t(
-                skill.enabled
-                  ? "skillProposals.effective"
-                  : "skillProposals.restricted",
-              )}
-            </p>
+            <p>{skillMeta(skill, t, botName)}</p>
             <small>{skill.id}</small>
             <details>
               <summary>{t("skillProposals.viewBody")}</summary>
@@ -312,6 +278,37 @@ function SkillPanel({ botId }: { botId: string }) {
     </section>
   );
 }
+type Translate = ReturnType<typeof useI18n>["t"];
+type MessageKey = Parameters<Translate>[0];
+
+const SOURCE_KEYS: Record<string, MessageKey> = {
+  builtin: "skillProposals.sourceBuiltin",
+  workspace: "skillProposals.sourceWorkspace",
+  user: "skillProposals.sourceUser",
+  agents: "skillProposals.sourceAgents",
+};
+
+function scopeLabel(skill: Skill, t: Translate, botName: (id: string) => string): string {
+  if (skill.ownerBotId) return botName(skill.ownerBotId);
+  return t(skill.source === "user" ? "skillProposals.legacyShared" : "skillProposals.publicSkill");
+}
+
+function ownershipLabel(skill: Skill, t: Translate): string {
+  if (skill.canManage) return t("skillProposals.owned");
+  return t(skill.ownerBotId ? "skillProposals.receivedReadOnly" : "skillProposals.publicSkill");
+}
+
+/** Builds `scope · source · ownership · status`, dropping repeated labels. */
+function skillMeta(skill: Skill, t: Translate, botName: (id: string) => string): string {
+  const parts = [
+    scopeLabel(skill, t, botName),
+    t(SOURCE_KEYS[skill.source ?? ""] ?? "skillProposals.sourceOther"),
+    ownershipLabel(skill, t),
+    t(skill.enabled ? "skillProposals.effective" : "skillProposals.restricted"),
+  ];
+  return parts.filter((part, index) => part && !parts.slice(0, index).includes(part)).join(" · ");
+}
+
 function SkillActions({
   skill,
   botId,

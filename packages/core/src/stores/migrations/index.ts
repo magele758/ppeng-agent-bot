@@ -1138,6 +1138,24 @@ export const MIGRATIONS: Migration[] = [
       `);
     }
   },
+  {
+    version: 44,
+    description: 'session_messages.search_text plain-text column and lean session_history_fts trigger',
+    up: (db) => {
+      if (hasTable(db, 'session_messages') && !hasColumn(db, 'session_messages', 'search_text')) {
+        db.exec(`ALTER TABLE session_messages ADD COLUMN search_text TEXT`);
+      }
+      if (hasTable(db, 'session_history_fts')) {
+        db.exec(`
+          DROP TRIGGER IF EXISTS session_history_insert;
+          CREATE TRIGGER IF NOT EXISTS session_history_insert AFTER INSERT ON session_messages
+            WHEN new.surface_op IS NULL OR new.surface_op='append' BEGIN
+              INSERT INTO session_history_fts(message_id,session_id,text) VALUES(new.id,new.session_id,COALESCE(new.search_text,new.parts_json));
+            END;
+        `);
+      }
+    }
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

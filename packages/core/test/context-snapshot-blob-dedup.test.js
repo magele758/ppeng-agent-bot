@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SqliteStateStore } from '../dist/storage.js';
+import { LATEST_SCHEMA_VERSION } from '../dist/stores/migrations/index.js';
 
 const TOOLS_CHARS = 118_000;
 const BLOB_MIN_CHARS = 2048;
@@ -88,7 +89,7 @@ test('dedupes one 118KB tools block across 31 turns', (t) => {
     store.appendContextSnapshot(row.id, blocks);
   }
 
-  assert.equal(scalar(store.db, 'SELECT MAX(version) AS n FROM schema_version'), 43);
+  assert.equal(scalar(store.db, 'SELECT MAX(version) AS n FROM schema_version'), LATEST_SCHEMA_VERSION);
   assert.equal(scalar(store.db, 'SELECT COUNT(*) AS n FROM context_snapshot_blobs'), 1);
   assert.equal(scalar(store.db, 'SELECT COUNT(*) AS n FROM context_snapshot_blob_refs'), 31);
   assert.equal(

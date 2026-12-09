@@ -26,14 +26,13 @@ function detachRooms(runtime:RawAgentRuntime,id:string,rooms:Room[]):void {
     room.botIds=room.botIds.filter(member=>member!==id);
     if(room.hostBotId===id) room.hostBotId=room.botIds[0] ?? '';
     if(room.botIds.length<2) room.status='paused';
-    runtime.store.db.prepare('UPDATE bot_rooms SET data=? WHERE id=?').run(JSON.stringify(room),room.id);
+    runtime.store.updateBotRoomRaw(room.id, JSON.stringify(room));
   }
 }
 function affectedRooms(runtime:RawAgentRuntime,id:string):Room[] {
-  const rooms=runtime.store.db.prepare('SELECT data FROM bot_rooms').all().map(row=>JSON.parse(String(row.data)) as Room).filter(room=>room.botIds.includes(id));
+  const rooms=runtime.store.listBotRoomsRaw().map(row => JSON.parse(row.data) as Room).filter(room=>room.botIds.includes(id));
   for(const room of rooms) {
-    const active=runtime.store.db.prepare("SELECT 1 FROM bot_room_turns WHERE room_id=? AND status IN ('queued','running','waiting_approval') LIMIT 1").get(room.id);
-    if(active) throw new ValidationError('Bot belongs to a running group chat. Stop the group task before deleting.');
+    if(runtime.store.hasActiveBotRoomTurn(room.id)) throw new ValidationError('Bot belongs to a running group chat. Stop the group task before deleting.');
   }
   return rooms;
 }
@@ -43,9 +42,7 @@ function removeDefinition(runtime:RawAgentRuntime,id:string,sessions:Session[],p
     for(const run of pending) runs.update(run.id,{status:'cancelled',notificationSent:true,finishedAt:new Date().toISOString()});
     preserveSessions(runtime,sessions);
     detachRooms(runtime,id,rooms);
-    runtime.store.db.prepare('DELETE FROM bot_functional_members WHERE bot_id=?').run(id);
-    runtime.store.updateBot(id,{hidden:true});
-    runtime.store.db.prepare('DELETE FROM bots WHERE id=?').run(id);
+    runtime.store.deleteBotHard(id);
   });
 }
 

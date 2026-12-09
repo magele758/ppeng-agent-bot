@@ -624,6 +624,65 @@ test('svg geometry stays finite for zero, single-point, and flat series [AC:a2ui
   assert.deepEqual(combMatrix[0]?.[1], { label: 'replaced-0-1', qty: 9 });
 });
 
+type LinePointGeom = { x: number; y: number; labelAnchor?: string };
+
+function assertLineLabelInside(point: LinePointGeom, labelX: (x: number) => number, labelY: (y: number) => number) {
+  const x = labelX(point.x);
+  const y = labelY(point.y);
+  assert.equal(Number.isFinite(x), true);
+  assert.equal(Number.isFinite(y), true);
+  assert.equal(Number.isFinite(point.x), true);
+  assert.equal(Number.isFinite(point.y), true);
+  assert.ok(x >= 0 && x <= 360);
+  assert.ok(y >= 0 && y <= 180);
+  assert.ok(point.x >= 0 && point.x <= 360);
+  assert.ok(point.y >= 0 && point.y <= 180);
+}
+
+test('line chart edge labels anchor inward and stay inside the viewBox', () => {
+  const layoutLine = chartMod.layoutLine as (points: Array<{ label: string; value: number }>, unit?: string) => LinePointGeom[];
+  const lineLabelAnchor = chartMod.lineLabelAnchor as (index: number, count: number) => string;
+  const lineLabelX = chartMod.lineLabelX as (x: number) => number;
+  const lineLabelY = chartMod.lineLabelY as (y: number) => number;
+  assert.equal(lineLabelAnchor(0, 1), 'middle');
+  assert.equal(lineLabelAnchor(0, 4), 'start');
+  assert.equal(lineLabelAnchor(1, 4), 'middle');
+  assert.equal(lineLabelAnchor(3, 4), 'end');
+  const edge = layoutLine([
+    { label: '12-06', value: 74.2 },
+    { label: '12-07', value: 80 },
+    { label: '12-08', value: 88 },
+    { label: '12-09', value: 91.8 }
+  ], '%');
+  assert.deepEqual(edge.map((point) => point.labelAnchor), ['start', 'middle', 'middle', 'end']);
+  assert.equal(edge[0]?.x, 28);
+  assert.equal(edge[3]?.x, 328);
+  for (const point of edge) assertLineLabelInside(point, lineLabelX, lineLabelY);
+  assert.equal(lineLabelX(Number.NaN), 4);
+  assert.equal(lineLabelY(Number.NaN), 14);
+  const html = paint(React.createElement(ChartCard, surfaceProps(
+    {
+      component: 'ChartCard',
+      kind: 'line',
+      title: 'Trend',
+      unit: '%',
+      data: [
+        { label: '12-06', value: 74.2 },
+        { label: '12-07', value: 80 },
+        { label: '12-09', value: 91.8 }
+      ]
+    },
+    {}
+  ))).html;
+  assert.deepEqual(
+    [...html.matchAll(/text-anchor="(start|middle|end)"/g)].map((match) => match[1]),
+    ['start', 'middle', 'end']
+  );
+  assert.match(html, /text-anchor="start"[^>]*>12-06 74\.2 %/);
+  assert.match(html, /text-anchor="end"[^>]*>12-09 91\.8 %/);
+  assertNoBrokenNumbers(html);
+});
+
 test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive width [AC:a2ui-drafts-snapshots-charts#AC-1] [AC:a2ui-drafts-snapshots-charts#AC-2] [AC:a2ui-drafts-snapshots-charts#AC-4]', async () => {
   const ctxMod = loadFile(path.join(here, '../SurfaceContext.tsx'));
   const draftMod = loadFile(path.join(here, '../draft-storage.ts')) as {

@@ -1,7 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { displayedQuestion, lastUserQuestion, sessionRowCopy, sessionWorkBotId } from './session-row.ts';
+import {
+  cleanSessionPreviewText,
+  displayedQuestion,
+  lastUserQuestion,
+  rowSubtitleText,
+  sessionRowCopy,
+  sessionWorkBotId
+} from './session-row.ts';
 import type { BotInfo } from './types.ts';
 
 function bot(over: Partial<BotInfo> & Pick<BotInfo, 'id' | 'name'>): BotInfo {
@@ -290,4 +297,100 @@ test('只有子任务会话才标归属，普通会话仍用自己的标题', ()
     unnamed
   });
   assert.deepEqual(copy, { kind: 'plain', title: '整理本周纪要' });
+});
+
+test('cleanSessionPreviewText strips a2ui action protocol envelopes and goal prefixes', () => {
+  const withLabel = `[a2ui:action release.confirm] ${JSON.stringify({
+    name: 'release.confirm',
+    surfaceId: 'surf-1',
+    label: '确认发布'
+  })}`;
+  const withoutLabel = `[a2ui:action release.confirm] ${JSON.stringify({
+    name: 'release.confirm',
+    surfaceId: 'surf-1'
+  })}`;
+  const goalDirected = '[goal:goal_ee9916a4-7d0e-4f10-9c2a-1234567890ab] 补充要求：先备份再发布';
+
+  assert.equal(cleanSessionPreviewText(withLabel), '确认发布');
+  assert.equal(cleanSessionPreviewText(withoutLabel), 'release.confirm');
+  assert.equal(cleanSessionPreviewText(goalDirected), '补充要求：先备份再发布');
+  assert.equal(cleanSessionPreviewText('普通对话消息'), '普通对话消息');
+});
+
+test('bot and plain sidebar previews never leak raw [a2ui:action ...] or [goal:uuid] prefixes', () => {
+  const withLabel = `[a2ui:action release.confirm] ${JSON.stringify({
+    name: 'release.confirm',
+    surfaceId: 'surf-1',
+    label: '确认发布'
+  })}`;
+  const withoutLabel = `[a2ui:action release.confirm] ${JSON.stringify({
+    name: 'release.confirm',
+    surfaceId: 'surf-1'
+  })}`;
+  const goalDirected = '[goal:goal_ee9916a4-7d0e-4f10-9c2a-1234567890ab] 补充要求：保留历史记录';
+
+  const botWithLabel = sessionRowCopy({
+    session: {
+      id: 'sess-bot-super',
+      title: 'Bot Chat · Super Bot',
+      agentId: 'super-bot',
+      metadata: { botId: 'super-bot', canonicalBotChat: true }
+    },
+    bots: [superBot],
+    question: withLabel,
+    emptyHint,
+    unnamed
+  });
+  assert.equal(botWithLabel.kind, 'bot');
+  if (botWithLabel.kind !== 'bot') return;
+  assert.equal(botWithLabel.subtitle, '确认发布');
+  assert.doesNotMatch(botWithLabel.subtitle, /\[a2ui:action/);
+
+  const botWithoutLabel = sessionRowCopy({
+    session: {
+      id: 'sess-bot-super',
+      title: 'Bot Chat · Super Bot',
+      agentId: 'super-bot',
+      metadata: { botId: 'super-bot', canonicalBotChat: true }
+    },
+    bots: [superBot],
+    question: withoutLabel,
+    emptyHint,
+    unnamed
+  });
+  assert.equal(botWithoutLabel.kind, 'bot');
+  if (botWithoutLabel.kind !== 'bot') return;
+  assert.equal(botWithoutLabel.subtitle, 'release.confirm');
+  assert.doesNotMatch(botWithoutLabel.subtitle, /\[a2ui:action/);
+
+  const botGoal = sessionRowCopy({
+    session: {
+      id: 'sess-bot-super',
+      title: 'Bot Chat · Super Bot',
+      agentId: 'super-bot',
+      metadata: { botId: 'super-bot', canonicalBotChat: true }
+    },
+    bots: [superBot],
+    question: goalDirected,
+    emptyHint,
+    unnamed
+  });
+  assert.equal(botGoal.kind, 'bot');
+  if (botGoal.kind !== 'bot') return;
+  assert.equal(botGoal.subtitle, '补充要求：保留历史记录');
+  assert.doesNotMatch(botGoal.subtitle, /\[goal:/);
+
+  assert.equal(rowSubtitleText('plain', '发布流程', withLabel, ''), '确认发布');
+  assert.equal(rowSubtitleText('plain', '发布流程', withoutLabel, ''), 'release.confirm');
+  assert.equal(rowSubtitleText('plain', '发布流程', goalDirected, ''), '补充要求：保留历史记录');
+  assert.equal(rowSubtitleText('bot', 'Super Bot', '', goalDirected), '补充要求：保留历史记录');
+
+  assert.equal(
+    lastUserQuestion([{ role: 'user', parts: [{ type: 'text', text: withLabel }] }]),
+    '确认发布'
+  );
+  assert.equal(
+    displayedQuestion([], goalDirected),
+    '补充要求：保留历史记录'
+  );
 });
