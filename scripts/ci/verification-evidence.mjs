@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, readdirSync, lstatSync, realpathSync, readlinkSync, appendFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, readdirSync, lstatSync, statSync, realpathSync, readlinkSync, appendFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { sanitizeScriptEnv } from '../spawn-utils.mjs';
@@ -7,22 +7,69 @@ import { sanitizeScriptEnv } from '../spawn-utils.mjs';
 const sha = value => createHash('sha256').update(value).digest('hex');
 const pending = new Map();
 
-function inputIdentity({ root, kind, environment, runId }) {
+// Content hashes of settled input files, keyed by path and validated by the
+// complete stat identity. Not `.json`: evidence records are the only JSON here.
+const STAT_CACHE = '.stat-cache-v1.dat';
+// Timestamps may be coarser than the write rate; a file is only trusted by stat
+// once both its mtime and ctime are older than any plausible timestamp tick.
+const SETTLED_NS = 2_000_000_000n;
+const statCaches = new Map();
+
+function loadStatCache(directory) {
+  const key = resolve(directory);
+  if (statCaches.has(key)) return statCaches.get(key);
+  const cache = new Map();
+  try {
+    const record = JSON.parse(readFileSync(join(directory, STAT_CACHE), 'utf8'));
+    if (record?.schema === 1 && Array.isArray(record.entries)) for (const entry of record.entries) {
+      if (Array.isArray(entry) && entry.length === 3 && entry.every(v => typeof v === 'string') && /^[a-f0-9]{64}$/.test(entry[2])) cache.set(entry[0], { stat: entry[1], sha: entry[2] });
+    }
+  } catch {}
+  statCaches.set(key, cache);
+  return cache;
+}
+
+function saveStatCache(directory, cache) {
+  statCaches.set(resolve(directory), cache);
+  const temporary = join(directory, `${STAT_CACHE}.${randomUUID()}.tmp`);
+  try {
+    writeFileSync(temporary, JSON.stringify({ schema: 1, entries: [...cache].map(([path, e]) => [path, e.stat, e.sha]) }), { flag: 'wx', mode: 0o600 });
+    renameSync(temporary, join(directory, STAT_CACHE));
+  } catch {}
+  finally { try { rmSync(temporary, { force: true }); } catch {} }
+}
+
+function inputIdentity({ root, kind, environment, runId, directory }) {
   const listed = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
     cwd: root, env: sanitizeScriptEnv(), encoding: 'utf8', maxBuffer: 16e6, timeout: 10000
   });
   if (listed.status !== 0 || listed.error) throw new Error('Cannot establish verification evidence inputs');
   const files = [...new Set(listed.stdout.split('\0').filter(Boolean))].sort();
   const digest = createHash('sha256');
+  const cached = loadStatCache(directory), seen = new Map(), nowNs = BigInt(Date.now()) * 1_000_000n;
+  let refreshed = false;
+  function contentSha(path, stat) {
+    const key = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+    const settled = nowNs - stat.mtimeNs > SETTLED_NS && nowNs - stat.ctimeNs > SETTLED_NS;
+    const entry = cached.get(path);
+    if (settled && entry?.stat === key) { seen.set(path, entry); return entry.sha; }
+    const value = sha(readFileSync(path));
+    // Only a hash read after the file settled may vouch for these stat values later.
+    if (settled) { seen.set(path, { stat: key, sha: value }); refreshed = true; }
+    return value;
+  }
   for (const file of files) {
     digest.update(file).update('\0');
-    try { digest.update(readFileSync(join(root, file))); }
-    catch (error) { if (error.code !== 'ENOENT') throw error; digest.update('<deleted>'); }
+    const path = join(root, file);
+    try {
+      const stat = statSync(path, { bigint: true });
+      digest.update(stat.isFile() ? contentSha(path, stat) : readFileSync(path));
+    } catch (error) { if (error.code !== 'ENOENT') throw error; digest.update('<deleted>'); }
     digest.update('\0');
   }
   // Verifiers execute compiled JS and real installed dependencies, not just Git
-  // source files. Recheck their bytes on every read; a matching lockfile alone
-  // cannot prove that an ignored dist or installed module has not changed.
+  // source files. Recheck their bytes (or complete settled stat) on every read; a
+  // matching lockfile alone cannot prove an ignored dist or module is unchanged.
   const visited = new Set();
   const workspaceRoots = new Set();
   const artifacts = [join(root,'node_modules'),process.execPath];
@@ -35,26 +82,28 @@ function inputIdentity({ root, kind, environment, runId }) {
       artifacts.push(join(workspace,'dist'),join(workspace,'node_modules'));
     }
   }
-  function bind(path) {
+  function bind(path,known) {
     digest.update(path).update('\0');
     let stat;
-    try { stat=lstatSync(path); } catch(error) { if(error.code!=='ENOENT')throw error; digest.update('<missing>');return; }
+    try { stat=lstatSync(path,{bigint:true}); } catch(error) { if(error.code!=='ENOENT')throw error; digest.update('<missing>');return; }
     if(stat.isSymbolicLink()) {
       digest.update(readlinkSync(path));
       const target=realpathSync(path);
       // Workspace source, dist and nested dependencies are already bound above;
       // traversing the entire workspace would also include generated reports.
       if(workspaceRoots.has(target))return;
-      bind(target);return;
+      bind(target,target);return;
     }
-    const real=realpathSync(path);
+    // A non-symlink entry of a resolved directory resolves to the same name inside it.
+    const real=known??realpathSync(path);
     if(visited.has(real))return;
     visited.add(real);
-    if(stat.isDirectory())for(const name of readdirSync(path).sort())bind(join(path,name));
-    else if(stat.isFile())digest.update(readFileSync(path));
+    if(stat.isDirectory())for(const name of readdirSync(path).sort())bind(join(path,name),join(real,name));
+    else if(stat.isFile())digest.update(contentSha(path,stat));
     digest.update('\0');
   }
   for(const artifact of artifacts)bind(artifact);
+  if(refreshed||seen.size!==cached.size)saveStatCache(directory,seen);
   return sha(JSON.stringify({ schema: 1, root: resolve(root), kind, runId,
     node: process.versions, executable: process.execPath, platform: process.platform, arch: process.arch,
     environment: Object.fromEntries(Object.entries(environment ?? {}).filter(([, v]) => v !== undefined).sort()),
@@ -104,8 +153,8 @@ export async function withVerificationEvidence(context, execute) {
   if (!directory || Object.keys(options).length) return execute();
   if (!/^[a-z][a-z0-9-]*$/.test(kind)) throw new Error('Invalid verification evidence kind');
   if (!runId) throw new Error('Verification evidence requires a candidate run identity');
-  const identity = inputIdentity({ root, kind, environment, runId });
   mkdirSync(directory, { recursive: true });
+  const identity = inputIdentity({ root, kind, environment, runId, directory });
   const file = join(directory, `${kind}-${identity}.json`);
   const event=type=>appendFileSync(join(directory,'events.jsonl'),JSON.stringify({type,kind,identity,pid:process.pid,at:Date.now()})+'\n',{mode:0o600});
   const key = resolve(file);
@@ -127,7 +176,7 @@ export async function withVerificationEvidence(context, execute) {
         || sha(JSON.stringify(record.report)) !== record.digest || !isPass(record.report) || !validate(record.report)) {
         throw new Error('Verification evidence integrity failure: inputs/report mismatch');
       }
-      if(inputIdentity({root,kind,environment,runId})!==identity)throw new Error('Verification evidence inputs changed during read');
+      if(inputIdentity({root,kind,environment,runId,directory})!==identity)throw new Error('Verification evidence inputs changed during read');
       event('reuse');
       return record.report;
     }
@@ -135,7 +184,7 @@ export async function withVerificationEvidence(context, execute) {
     const report = await execute();
     if (report?.status !== 'pass') return report;
     if (!isPass(report) || !validate(report)) throw new Error('Incomplete verification evidence cannot report pass');
-    if (inputIdentity({ root, kind, environment, runId }) !== identity) throw new Error('Verification evidence inputs changed during probe');
+    if (inputIdentity({ root, kind, environment, runId, directory }) !== identity) throw new Error('Verification evidence inputs changed during probe');
     const temporary = `${file}.${randomUUID()}.tmp`;
     try {
       writeFileSync(temporary, JSON.stringify({ schema: 1, kind, identity,
