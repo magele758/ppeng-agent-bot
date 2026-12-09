@@ -591,7 +591,7 @@
     "packages/core/src/memory/deletion-suppression.ts": "15c82f8254341de3076e1f14764643891d90998c2fbc8164588342a2442a3849",
     "packages/core/src/bots/bot-delivery.ts": "c7011280fd6fdefca91da9a1756d96694ddf7132e133c649f5c7dddd09ce44b2",
     "packages/core/src/runtime/request-metrics.ts": "d845f4bdb25095aea99b5f8e7b24ed2536f5540845731c7de9a7673a47fe80d0",
-    "packages/core/src/skill-proposals/capture.ts": "6a90af7f935150a4b43fea05ab8575fcfb93222517bc77a462757d9602d0a86e",
+    "packages/core/src/skill-proposals/capture.ts": "f4aa6f707cd3d26b3d2522f588ecf44681a408fd3ac02bcd1b692d26a8cfbb08",
     "packages/core/src/skill-proposals/management.ts": "8be9c2488dfba89122ac4a682532a0dbd9f9b9688d852113ee487deed70ea8fd",
     "packages/core/src/runtime/spawn-policy.ts": "5d11fc2b7d42a1d818db046bf50e00a3e4893e40d004b48047ee391024e668f7",
     "packages/core/src/memory/bot-memory-scope.ts": "8b1c3745f14036738c3325fdeb345f6cbc92bde635a3994aa74816ef730b07cf",
