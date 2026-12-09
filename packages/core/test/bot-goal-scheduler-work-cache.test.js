@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SqliteStateStore } from '../dist/storage.js';
 import { BotGoalService } from '../dist/bots/goals/service.js';
 import { goalNoticeVersion } from '../dist/bots/goals/runtime-host.js';
@@ -12,14 +11,13 @@ const STAMP_SQL = `SELECT COUNT(*) AS cnt, MAX(updated_at) AS maxAt, COALESCE(SU
  FROM daemon_control WHERE key GLOB 'bot_goals:*' OR key GLOB 'bot.goal-notice:*'`;
 
 function openStore(t) {
- const dir = mkdtempSync(join(tmpdir(), 'goal-work-cache-'));
+ const dir = createTempDir(t, 'goal-work-cache-');
  const path = join(dir, 'state.sqlite');
  const store = new SqliteStateStore(path);
  const peers = [];
  t.after(() => {
   for (const peer of peers) closeStore(peer);
   closeStore(store);
-  rmSync(dir, { recursive: true, force: true });
  });
  return { path, store, peer() { const next = new SqliteStateStore(path); peers.push(next); return next; } };
 }

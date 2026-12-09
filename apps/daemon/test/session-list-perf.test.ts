@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SqliteStateStore } from '../../../packages/core/dist/storage.js';
 import { json } from '../dist/http-utils.js';
 import { sessionsRoutes } from '../dist/routes/sessions.js';
@@ -157,8 +156,8 @@ test('GET /api/sessions?view=summary caches by SQLite revision, isolates per use
   }
 });
 
-test('GET /api/sessions?view=summary invalidates when another SQLite connection writes (PRAGMA data_version)', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'session-list-perf-'));
+test('GET /api/sessions?view=summary invalidates when another SQLite connection writes (PRAGMA data_version)', async (t) => {
+  const dir = createTempDir(t, 'session-list-perf-');
   const dbPath = join(dir, 'state.sqlite');
   const store = new SqliteStateStore(dbPath);
   const externalDb = new DatabaseSync(dbPath);
@@ -183,7 +182,6 @@ test('GET /api/sessions?view=summary invalidates when another SQLite connection 
   } finally {
     externalDb.close();
     store.db.close();
-    await rm(dir, { recursive: true, force: true });
   }
 });
 
@@ -284,6 +282,34 @@ test('summary cache caps query variants at 32 entries while keeping active unfil
     const evicted = await call('?view=summary&q=query-0');
     assert.equal(evicted.status, 200);
     assert.equal(getListCalls(), callsAfterStorm + 1);
+  } finally {
+    store.db.close();
+  }
+});
+
+test('unrelated table writes (daemon_control) preserve summary cache hit after 50ms stamp window', async () => {
+  const store = new SqliteStateStore(':memory:');
+  try {
+    const s = store.createSession({ title: 'Stable chat', mode: 'chat', agentId: 'general' });
+    // Backdate updated_at past the 50ms same-millisecond safety guard.
+    store.db.prepare("UPDATE sessions SET updated_at = '2026-01-01T00:00:00.000Z' WHERE id = ?").run(s.id);
+    const { call, getListCalls } = makeSqliteRuntime(store);
+
+    const first = await call('?view=summary');
+    assert.equal(first.status, 200);
+    assert.equal(getListCalls(), 1);
+
+    // Mutate unrelated daemon_control table (bumps total_changes without touching sessions).
+    store.setDaemonControl('unrelated:heartbeat', { tick: 1 });
+    const afterUnrelated = await call('?view=summary', { etag: first.headers.etag });
+    assert.equal(afterUnrelated.status, 304);
+    assert.equal(getListCalls(), 1);
+
+    // Mutating sessions itself invalidates immediately.
+    store.updateSession(s.id, { title: 'Renamed chat' });
+    const afterRename = await call('?view=summary', { etag: first.headers.etag });
+    assert.equal(afterRename.status, 200);
+    assert.equal(getListCalls(), 2);
   } finally {
     store.db.close();
   }

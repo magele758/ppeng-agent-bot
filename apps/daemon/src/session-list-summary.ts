@@ -27,9 +27,13 @@ export type SessionListRuntime = {
   store?: { db?: unknown };
 };
 type SummaryEntry = { summary: ReturnType<typeof sessionListSummary>[]; etag: string };
-type SessionListCache = { revKey: string; entries: Map<string, SummaryEntry> };
+type SessionsStamp = { cnt: number; maxAt: string | null; bytes: number };
+type SessionListCache = { revKey: string; stamp: SessionsStamp | null; entries: Map<string, SummaryEntry> };
 
 const SUMMARY_CACHE_MAX_ENTRIES = 32;
+const SESSIONS_STAMP_WINDOW_MS = 50;
+const SESSIONS_STAMP_SQL =
+  'SELECT COUNT(*) AS cnt, MAX(updated_at) AS maxAt, COALESCE(SUM(length(title) + length(status) + length(metadata_json)), 0) AS bytes FROM sessions';
 const runtimeListCache = new WeakMap<object, SessionListCache>();
 
 export function sendSessionList(ctx: RouteContext, sessions: ListSession[], version: number): void {
@@ -95,11 +99,38 @@ function summaryCacheKey(ctx: RouteContext): string {
   return `${scope.length}:${scope}:${q}`;
 }
 
-function getCacheForRevision(runtime: object, revKey: string): Map<string, SummaryEntry> {
+function readSessionsStamp(db: SqliteLike): SessionsStamp | null {
+  try {
+    const row = db.prepare(SESSIONS_STAMP_SQL).get() as { cnt?: number; maxAt?: string | null; bytes?: number } | undefined;
+    if (!row) return null;
+    return { cnt: Number(row.cnt ?? 0), maxAt: row.maxAt ?? null, bytes: Number(row.bytes ?? 0) };
+  } catch {
+    return null;
+  }
+}
+
+function isRecentStamp(maxAt: string | null, now: number): boolean {
+  if (maxAt == null) return false;
+  const at = Date.parse(maxAt);
+  if (!Number.isFinite(at)) return true;
+  return now - at <= SESSIONS_STAMP_WINDOW_MS;
+}
+
+function sameSessionsStamp(a: SessionsStamp | null, b: SessionsStamp | null): boolean {
+  if (!a || !b) return false;
+  return a.cnt === b.cnt && a.maxAt === b.maxAt && a.bytes === b.bytes;
+}
+
+function getCacheForRevision(runtime: object, db: SqliteLike, revKey: string): Map<string, SummaryEntry> {
   const existing = runtimeListCache.get(runtime);
   if (existing && existing.revKey === revKey) return existing.entries;
+  const stamp = readSessionsStamp(db);
+  if (existing && sameSessionsStamp(existing.stamp, stamp) && !isRecentStamp(stamp?.maxAt ?? null, Date.now())) {
+    existing.revKey = revKey;
+    return existing.entries;
+  }
   const entries = new Map<string, SummaryEntry>();
-  runtimeListCache.set(runtime, { revKey, entries });
+  runtimeListCache.set(runtime, { revKey, stamp, entries });
   return entries;
 }
 
@@ -121,13 +152,14 @@ function sendCachedSummary(
   runtime: SessionListRuntime,
   loadSessions: () => ListSession[]
 ): void {
-  const revKey = dbRevisionKey(runtime);
-  if (revKey === null) {
+  const db = sqliteDbOf(runtime);
+  const revKey = db ? dbRevisionKey(runtime) : null;
+  if (!db || revKey === null) {
     const summary = loadSessions().map(sessionListSummary);
     sendSummaryEntry(ctx, { summary, etag: sessionSummaryEtag(summary) });
     return;
   }
-  const entries = getCacheForRevision(runtime, revKey);
+  const entries = getCacheForRevision(runtime, db, revKey);
   const cacheKey = summaryCacheKey(ctx);
   const cached = entries.get(cacheKey);
   if (cached) {

@@ -1,16 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SqliteStateStore } from '../dist/storage.js';
 import { BotGoalService } from '../dist/bots/goals/service.js';
 import { tickBotGoals } from '../dist/bots/goals/scheduler.js';
 
 function world(t) {
-  const dir = mkdtempSync(join(tmpdir(), 'goal-tick-queued-'));
+  const dir = createTempDir(t, 'goal-tick-queued-');
   const store = new SqliteStateStore(join(dir, 'db'));
-  t.after(() => { store.db.close(); rmSync(dir, { recursive: true, force: true }); });
+  t.after(() => { store.db.close(); });
   const parent = store.createSession({
     title: 'Bot', mode: 'chat', agentId: 'general',
     metadata: { canonicalBotChat: true, botId: 'b', permissionMode: 'ask', allowedTools: ['read_file'], userId: 'owner' },

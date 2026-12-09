@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SqliteStateStore } from '../dist/storage.js';
 import { createBot } from '../dist/bots/bot-facade.js';
 import { resolveBotPrincipal, dispatchBotTask, tickBotWork } from '../dist/bots/bot-work.js';
@@ -14,11 +13,10 @@ const log = { warn() {}, info() {}, debug() {}, error() {} };
 const ACTIVE_WAIT_SQL = "SELECT payload FROM agent_waits WHERE status IN ('waiting', 'ready', 'blocked')";
 
 function openStore(t) {
-  const dir = mkdtempSync(join(tmpdir(), 'bot-work-wait-perf-'));
+  const dir = createTempDir(t, 'bot-work-wait-perf-');
   const store = new SqliteStateStore(join(dir, 'state.db'));
   t.after(() => {
     try { store.db.close(); } catch { /* already closed */ }
-    rmSync(dir, { recursive: true, force: true });
   });
   return { dir, store };
 }
