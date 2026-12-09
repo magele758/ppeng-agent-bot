@@ -9,6 +9,7 @@ import {
 } from '../config/effective-config.js';
 import type { AssetStorage, EventBufferRepository } from './interfaces.js';
 import { createPgPool } from './cloud/pg-backend.js';
+import { applyPgMigrations } from './pg-migrations.js';
 import { RedisEventBufferRepository } from './cloud/redis-event-buffer-repository.js';
 import { PgSkillRegistryClient } from './cloud/pg-skill-registry-client.js';
 import type { ProviderConfig } from './provider-config.js';
@@ -39,6 +40,8 @@ export type CoreStorageOptions = {
   stateDir?: string;
   pgConnectTimeoutMs?: number;
   log?: { warn(message: string): void };
+  /** Apply `migrations/pg` before the reachability probe. Unset follows `RAW_AGENT_PG_AUTO_MIGRATE=1`. */
+  autoMigrate?: boolean;
 };
 
 function errText(e: unknown): string {
@@ -138,7 +141,34 @@ export async function createCoreStorageContext(
     pool = holder.pool;
     closers.push(holder.end);
 
-    const autoOnes = pgFeatures.filter((f) => !isExplicit(f));
+    const autoMigrate = options.autoMigrate ?? env.RAW_AGENT_PG_AUTO_MIGRATE === '1';
+    if (autoMigrate) {
+      try {
+        await applyPgMigrations(pool);
+      } catch (e) {
+        if (pgFeatures.some((f) => isExplicit(f))) {
+          const end = closers.pop();
+          try {
+            await end?.();
+          } catch {
+            // Keep the migration failure as the surfaced error.
+          }
+          throw e;
+        }
+        const n: ConfigNote = {
+          code: 'pg_migration_failed',
+          message: `PostgreSQL schema migration failed (${errText(e)}); using local mode.`,
+          params: { error: errText(e) }
+        };
+        for (const f of pgFeatures) {
+          fallbacks[f] = n;
+          warnings.push(n);
+          log?.warn(`[config] storage.${f}: ${n.message}`);
+        }
+      }
+    }
+
+    const autoOnes = pgFeatures.filter((f) => !isExplicit(f) && !fallbacks[f]);
     if (autoOnes.length > 0) {
       const failed = await probeAutoPostgres(pool, autoOnes);
       for (const f of autoOnes) {
