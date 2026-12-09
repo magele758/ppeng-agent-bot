@@ -93,6 +93,8 @@ import { GrokHistorySource } from './GrokHistorySource';
 import { SessionListRow } from './SessionListRow';
 import { MessageSearch } from './MessageSearch';
 import { BotGoals } from './bot-work/BotGoals';
+import { BotGoalLiveStrip } from './bot-work/BotGoalLiveStrip';
+import { shouldShowParentThinkingMood } from '@/lib/bot-goals';
 import { BotWorkSummary } from './bot-work/BotWorkSummary';
 import { BotFirstTask } from './bot-work/BotFirstTask';
 import { useBotFirstTask } from './bot-work/useBotFirstTask';
@@ -347,6 +349,17 @@ function PlaySidebarToggle({ collapsed, onToggle }: { collapsed: boolean; onTogg
       <PlaySidebarToggleIcon collapsed={collapsed} />
     </button>
   );
+}
+
+function mainChatIsLive(overlay: unknown, sending: boolean, waiting: boolean): boolean {
+  return overlay != null || sending || waiting;
+}
+
+function parentChatFaceMood(workMood: string, live: boolean, segments: readonly { kind: string }[] | undefined) {
+  return resolveLivingFaceMood({
+    live: shouldShowParentThinkingMood(live, workMood),
+    segments,
+  });
 }
 
 export function PlayPanel({
@@ -702,8 +715,8 @@ export function PlayPanel({
   const botDetailVisible = botDetailIsVisible(botDetailOpen, headerBotId, openGroupId);
   const headerWorkMood = useBotWorkMood(headerBotId);
   const pickerWorkMood = useBotWorkMood(chat.botId);
-  const headerFaceMood = resolveLivingFaceMood({live:headerWorkMood!=='idle',segments:chat.streamOverlay?.segments});
-  const pickerFaceMood = resolveLivingFaceMood({live:pickerWorkMood!=='idle',segments:chat.streamOverlay?.segments});
+  const headerFaceMood = parentChatFaceMood(headerWorkMood, mainChatIsLive(chat.streamOverlay, chat.playSending, chat.waitTyping), chat.streamOverlay?.segments);
+  const pickerFaceMood = parentChatFaceMood(pickerWorkMood, mainChatIsLive(chat.streamOverlay, chat.playSending, chat.waitTyping), chat.streamOverlay?.segments);
 
   const selectedSession = useMemo(
     () => sessions.find((s) => s.id === selectedSessionId) ?? null,
@@ -1479,6 +1492,7 @@ export function PlayPanel({
 
   const renderComposerLead = () => (
     <>
+                <BotGoalLiveStrip botId={headerBotId} sessionId={selectedSessionId} />
                 {headerBotId && selectedSessionId && <DebugOnly><BotGoals key={`${headerBotId}:${selectedSessionId}`} botId={headerBotId} sessionId={selectedSessionId} selectedGoalId={chat.selectedGoalId} onSelectGoal={chat.setSelectedGoalId} /></DebugOnly>}
                 {(firstTask.phase === 'visible' || firstTask.storageFailed) && headerBotId &&
                   <BotFirstTask key={headerBotId} storageFailed={firstTask.storageFailed} onDismiss={() => { firstTask.dismiss(); chat.playInputRef.current?.focus({ preventScroll: true }); }} botId={headerBotId} needsModel={chat.needsModelSetup} onChoose={chat.setPlayInput} onConfigureModel={onOpenModelSetup} />}

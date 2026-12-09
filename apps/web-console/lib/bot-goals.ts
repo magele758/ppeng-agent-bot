@@ -6,6 +6,7 @@ export interface BotGoalView {
   strategy?: GoalStrategy; strategyReason?: string; evidence: string[]; priority: number;
   deliveryPlan?: { estimatedUsd?: number };
   budgetUsd: number; extraAttempts?: number; costUsd: number; attempts: number; draining?: boolean;
+  objective?: string; completionCriteria?: string[]; revision?: number; desiredTaskMode?: string;
 }
 export interface BotGoalSettings {
   maxConcurrent: number; defaultBudgetUsd: number; maxAttempts: number;
@@ -79,6 +80,104 @@ export function replaceGoalBody(text: string): { action: 'replace'; text: string
   const trimmed = text.trim();
   if (!trimmed) return undefined;
   return { action: 'replace', text: trimmed };
+}
+
+export const LIVE_GOAL_STRATEGIES = ['subagent', 'bot_delegate', 'ptc', 'team_dag', 'swarm', 'orchestrator', 'self_heal', 'factory'] as const;
+export const LIVE_TASK_MODES = ['auto', 'fast', 'planner', 'deep_research', 'browser', 'computer', 'teams', 'dynamic_workflow'] as const;
+
+const LIVE_GOAL_STATUSES = new Set<GoalStatus>(['queued', 'running', 'waiting', 'paused', 'blocked']);
+
+function isListedLiveGoal(goal: BotGoalView): boolean {
+  return LIVE_GOAL_STATUSES.has(goal.status);
+}
+
+function liveSeqKey(goal: BotGoalView): number {
+  return typeof goal.seq === 'number' ? goal.seq : Number.MAX_SAFE_INTEGER;
+}
+
+function compareLiveGoal(a: BotGoalView, b: BotGoalView): number {
+  const bySeq = liveSeqKey(a) - liveSeqKey(b);
+  return bySeq === 0 ? a.priority - b.priority : bySeq;
+}
+
+/** Active child goals, stable by seq then priority. */
+export function liveGoalItems(goals: readonly BotGoalView[]): BotGoalView[] {
+  return goals.filter(isListedLiveGoal).slice().sort(compareLiveGoal);
+}
+
+export interface RetargetGoalInput {
+  sessionId: string;
+  expectedRevision?: number;
+  desiredTaskMode?: string;
+  strategy?: string;
+  criteriaText?: string;
+  steer?: string;
+}
+
+export interface RetargetGoalBody {
+  sessionId: string;
+  action: 'retarget';
+  expectedRevision?: number;
+  desiredTaskMode?: string;
+  strategy?: string;
+  completionCriteria?: string[];
+  steer?: string;
+}
+
+function trimmed(value: string | undefined): string {
+  return (value ?? '').trim();
+}
+
+function presentText(value: string | undefined): string | undefined {
+  const text = trimmed(value);
+  return text.length > 0 ? text : undefined;
+}
+
+function completionCriteriaFromText(text: string | undefined): string[] | undefined {
+  const lines = trimmed(text).split('\n').map((line) => line.trim()).filter((line) => line.length > 0);
+  return lines.length > 0 ? lines : undefined;
+}
+
+function assignText(patch: RetargetGoalBody, key: 'desiredTaskMode' | 'strategy' | 'steer', value: string | undefined): void {
+  const text = presentText(value);
+  if (!text) return;
+  patch[key] = text;
+}
+
+function assignCriteria(patch: RetargetGoalBody, text: string | undefined): void {
+  const lines = completionCriteriaFromText(text);
+  if (!lines) return;
+  patch.completionCriteria = lines;
+}
+
+function hasRetargetPatch(patch: RetargetGoalBody): boolean {
+  return patch.desiredTaskMode != null || patch.strategy != null || patch.completionCriteria != null || patch.steer != null;
+}
+
+function withRevision(body: RetargetGoalBody, revision: number | undefined): RetargetGoalBody {
+  if (revision == null) return body;
+  return { ...body, expectedRevision: revision };
+}
+
+/** Blank fields are omitted. No mode, strategy, criteria, or steer means no request. */
+export function retargetGoalBody(input: RetargetGoalInput): RetargetGoalBody | null {
+  const patch: RetargetGoalBody = { sessionId: trimmed(input.sessionId), action: 'retarget' };
+  assignText(patch, 'desiredTaskMode', input.desiredTaskMode);
+  assignText(patch, 'strategy', input.strategy);
+  assignCriteria(patch, input.criteriaText);
+  assignText(patch, 'steer', input.steer);
+  if (!hasRetargetPatch(patch)) return null;
+  return withRevision(patch, input.expectedRevision);
+}
+
+/** Background child work must not put the idle main-chat face into thinking. */
+export function shouldShowParentThinkingMood(hasLiveStream: boolean, _workMood: string): boolean {
+  return hasLiveStream;
+}
+
+/** Keep the optimistic user bubble until history actually contains it. */
+export function shouldKeepOptimisticUserOnClear(hasPendingSteer: boolean, userLanded: boolean): boolean {
+  return hasPendingSteer || !userLanded;
 }
 
 export {

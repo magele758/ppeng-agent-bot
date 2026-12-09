@@ -2,6 +2,7 @@
 import { BotCoachingPanel } from '../../BotCoachingPanel';
 import { BotOverviewInfo, revealBotSetting } from '../../BotOverviewInfo';
 import { BotGoals } from '../../bot-work/BotGoals';
+import { BotGoalLiveStrip } from '../../bot-work/BotGoalLiveStrip';
 import { BotDaydreamTab, BotDaydreamPage } from '../../daydream/BotDaydream';
 import { BotDetailSkills } from '../../BotDetailSkills';
 
@@ -441,6 +442,7 @@ export function BotDetail({ bot, onOpenChat, records, embedded = false }: BotDet
 
       </details>
       {sessionId && <BotGoals key={`${bot.id}:${sessionId}`} botId={bot.id} sessionId={sessionId}/>}
+      <BotGoalLiveStrip botId={bot.id} sessionId={sessionId} />
       </div>
       <div role="tabpanel" id={`${panelId}-page-history`} aria-labelledby={`${panelId}-tab-history`} hidden={detailTab !== 'history'}>
       <a className="btn btn-ghost btn-sm" href={`#/tasks/flows?bot=${encodeURIComponent(bot.id)}`}>{t('tasks.flow.page')}</a>
