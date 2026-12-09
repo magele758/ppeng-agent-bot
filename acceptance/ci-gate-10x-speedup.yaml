@@ -29,7 +29,7 @@ criteria:
   - id: AC-4
     given: Mutation 门禁对关键核心模块编译产物执行变异杀伤评估
     when: 引擎对函数内合格变异启用温热 Schemata Worker 与单测级精准 V8 覆盖映射，对顶层/不兼容/超时/崩溃变异自动隔离回退至独立子进程
-    then: 不修改磁盘源文件、不放宽 floor/tolerance/mutation-baseline.json，杀伤/存活/超时判定语义等价，且 CI 变异矩阵保持每模块独立可重试（兼容 ci-action-reliability#AC-6）同时通过 max-parallel <= 4 收口并发槽占用以适配 GitHub 并发上限
+    then: 不修改磁盘源文件、不放宽 floor/tolerance/mutation-baseline.json，杀伤/存活/超时判定语义等价，且 CI 变异矩阵保持每模块独立可重试（兼容 ci-action-reliability#AC-6）同时通过 max-parallel <= 6 收口并发槽占用以保证整体峰值并发 <= 20 适配 GitHub 并发上限
   - id: AC-5
     given: Release gate 与 CI 工作流调度各验证与诊断作业
     when: 检查 release-gate.yml、formal-only.yml、ci.yml、compact-ab.yml 与 mutation.yml 的依赖与构建步骤

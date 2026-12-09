@@ -1,0 +1,40 @@
+id: ci-gate-tier2-10x
+title: GitHub Actions 门禁一二档全量冲刺 10 倍提速（零弱化）
+status: approved
+requirement: |
+  用 herdr-flow 完成第一档与第二档零弱化门禁加速，目标在纯免费 GitHub-hosted 4-vCPU（峰值并发 <= 20）下把 Full validation 从 7m47s–9m41s 压到 ~3m30s–4m30s（相对原 35m53s 达 ~8x–10x），并把 PR CI 核心单测从 4m35s 压到 ~2m00s：
+  (1) Formal 拆分 concurrency 变异探测（AC-13）至独立测试文件并将 Formal 扩为 4 路闭集 LPT 分片，保持每片 --test-concurrency=1；
+  (2) 抽离可复用 formal-verify.yml，使 release-gate 中 formal-verify 与 CRAP / Acceptance 并行，Main release gate 闭环依赖 formal 与 formal-verify；
+  (3) Unit 扩为 5 路 LPT 分片并按实测重新校准 KNOWN_SLOW_MS，Mutation 提至 max-parallel: 6 并按 LPT 排序（峰值并发 5+4+5+6=20 <= 20）；
+  (4) sdk 上传 workspace-dist 供 CRAP 与 formal-verify 复用，严格受 validation-artifacts 字节级 SHA-256 绑定；
+  (5) 并行化 mutation-schemata 三模块等价检查并拆分 soak/load 故障注入用例至独立文件，保留延迟用例隔离且零断言弱化；
+  (6) PR CI 的 core-unit 支持 --shard k/N 两路并行，并保留同名聚合门禁 "Core unit tests" 兼容分支保护。
+notes: |
+  assumedApproval: standing-order-2026-10-22
+  基线实测（main 7a16a6d2，免费 4-vCPU）：Full validation 7m47s (467s，run 48331215268；原 main 35m53s)；CI 4m35s (275s，run 48331215448)。
+  严禁弱化任何覆盖率阈值、CRAP 基线、Mutation 基线、Formal 场景/变异/负对照、或既有 acceptance 标准。
+criteria:
+  - id: AC-1
+    given: Formal 通道包含并发多进程验证的运行时场景与三项源码变异探测，且需要四路闭集 LPT 分片
+    when: 将并发变异探测（AC-13）拆分至独立 Formal 测试文件，并以四路确定性 LPT 分片（每片 --test-concurrency=1）运行 Formal
+    then: 全部既有并发验收标准 AC-1..AC-15 完整保留且无场景/变异/负对照删减，四片并集精确覆盖全部 Formal 文件且最重单文件不超过 ~100s 级别，verify 仍复用同 run 证据产出四份权威报告
+  - id: AC-2
+    given: Release gate 调用 Formal 分片并同时需要产出四份权威 Formal 报告、CRAP 评分与 Acceptance 门禁
+    when: 抽离共享可复用 formal-verify.yml，PR Formal-only 默认串联 verify，而 Release gate 关闭内嵌 verify 并将 formal-verify 与 CRAP、Acceptance 并行调度
+    then: CRAP 与 Acceptance 在 Formal 四片完成后立即启动而不再等待 verify，Main release gate 闭环要求 formal 与 formal-verify 均成功，缺失或失败均阻断发布
+  - id: AC-3
+    given: 免费 GitHub 公开仓并发上限为 20 槽位，且 Unit 与 Mutation 需进一步压缩尾延迟
+    when: 将 Unit 扩为 5 路闭集 LPT 分片并按实测校准 KNOWN_SLOW_MS，同时将 Mutation 设为 LPT 排序且 max-parallel=6
+    then: Release gate 第一波峰值并发精确保持 <= 20（5+4+5+6=20），所有 11 个单模块变异项保持独立可重试与门禁完整，Unit 5 片无遗漏无重叠
+  - id: AC-4
+    given: 下游 CRAP 与 formal-verify 作业与上游同 run 分片共享完全一致的源码与编译产物
+    when: sdk 作业上传 workspace-dist 编译产物供 CRAP 与 formal-verify 下载复用（缺失时仍回退本地构建）
+    then: 下游跳过重复全量 TypeScript 编译，且 validation-artifacts 仍对 dist 逐字节做 SHA-256 身份绑定，任一字节漂移均闭环拒绝
+  - id: AC-5
+    given: mutation-schemata 三模块等价验证串行耗时超 100s，且 HTTP soak/load 故障注入与通过性延迟用例同文件串行
+    when: 并行运行三模块等价检查并将 soak/load 故障注入用例拆至独立测试文件
+    then: 全部原有等价、故障注入、退出码、信号与延迟协议断言完整保留且延迟用例不与故障守护进程争抢 CPU，单文件尾延迟大幅下降
+  - id: AC-6
+    given: GitHub 分支保护要求 PR CI 上存在精确名为 "Core unit tests" 的必需检查，且需将 PR 核心单测提速至 ~2 分钟
+    when: 为 core-unit.mjs 增加闭集 LPT --shard k/N 支持并在 ci.yml 中以两路并行 core-shard 接续 "Core unit tests" 聚合门禁
+    then: 两片并集精确覆盖全部核心单测且 Vitest 仅运行一次不重不漏，ci.yml 保留无前置并行启动的两路分片与精确名为 "Core unit tests" 的阻断聚合门禁，Quick gate 2 分钟预算与无覆盖率/无浏览器约束不变
