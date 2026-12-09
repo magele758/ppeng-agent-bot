@@ -1104,6 +1104,8 @@ export const play = {
     childTasksEmpty: 'No child tasks right now'
   },
 
+  goalDirectedTag: 'Goal instruction',
+
   status: {
     speechUnsupported: 'This browser does not support voice dictation',
     speechError: 'Dictation: {error}',

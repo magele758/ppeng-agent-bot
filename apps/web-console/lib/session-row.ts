@@ -1,4 +1,6 @@
+import { parseA2uiActionBubble } from './a2ui-action-display.ts';
 import { botForCanonicalSession, isSidebarForkChild } from './bots.ts';
+import { stripGoalDirectedPrefix } from './goal-message-display.ts';
 import type { BotInfo } from './types.ts';
 
 /** Memory appendix is injected beside the user turn; it is not the question they asked. */
@@ -14,7 +16,7 @@ function partText(part: { type?: string; text?: string } | undefined): string {
 function questionLine(part: { type?: string; text?: string } | undefined): string {
   const text = partText(part).replace(EXTERNAL_FENCE, ' ');
   if (!text.trim() || text.includes(MEMORY_APPENDIX_MARK)) return '';
-  return oneLineQuestion(text);
+  return oneLineQuestion(cleanSessionPreviewText(text));
 }
 
 export type QuestionMessage = {
@@ -54,6 +56,12 @@ export type ChildTaskSessionRowCopy = {
 
 export function oneLineQuestion(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
+}
+
+export function cleanSessionPreviewText(raw: string): string {
+  const bubble = parseA2uiActionBubble(raw);
+  if (bubble) return bubble.label || bubble.name;
+  return stripGoalDirectedPrefix(raw);
 }
 
 export function stripBotChatPrefix(title: string): string {
@@ -96,7 +104,7 @@ function childTaskTitle(session: SessionRowSession, unnamed: string): string {
   const title = stripBotChatPrefix(session.title ?? '');
   const botId = metadataString(session.metadata, 'botId');
   if (!title || title === botId || title === session.id) return unnamed;
-  return title;
+  return cleanSessionPreviewText(title);
 }
 
 function childTaskOwnerName(session: SessionRowSession, bots: readonly BotInfo[], unnamed: string): string {
@@ -145,20 +153,20 @@ export function displayedQuestion(
   messages: readonly QuestionMessage[],
   pending: string | null | undefined
 ): string {
-  const pendingLine = oneLineQuestion(pending ?? '');
+  const pendingLine = oneLineQuestion(cleanSessionPreviewText(pending ?? ''));
   if (pendingLine && pendingLine !== '…' && pendingLine !== '...') return pendingLine;
   return lastUserQuestion(messages);
 }
 
 /** Preview line for an ordinary session. Hidden when it repeats the title. */
 export function rowSubtitleText(kind: string, title: string, question: string, fallback: string): string {
-  if (kind !== 'plain') return fallback;
+  if (kind !== 'plain') return oneLineQuestion(cleanSessionPreviewText(fallback));
   return plainRowSubtitle(title, question);
 }
 
 export function plainRowSubtitle(title: string | undefined, question: string): string {
-  const line = oneLineQuestion(question);
-  const heading = oneLineQuestion(title ?? '');
+  const line = oneLineQuestion(cleanSessionPreviewText(question));
+  const heading = oneLineQuestion(cleanSessionPreviewText(title ?? ''));
   if (!line || line === heading) return '';
   return line;
 }
@@ -183,9 +191,14 @@ export function botSessionSubtitle(
   question: string,
   emptyHint: string
 ): { subtitle: string; hasQuestion: boolean } {
-  const line = oneLineQuestion(question);
+  const line = oneLineQuestion(cleanSessionPreviewText(question));
   if (!line) return { subtitle: emptyHint, hasQuestion: false };
   return { subtitle: line, hasQuestion: true };
+}
+
+function plainRowTitle(title: string | undefined, unnamed: string): string {
+  const cleaned = oneLineQuestion(cleanSessionPreviewText(title ?? ''));
+  return cleaned || unnamed;
 }
 
 export function sessionRowCopy(input: {
@@ -203,7 +216,7 @@ export function sessionRowCopy(input: {
     };
   }
   if (!isSingleBotChat(input.session, input.bots)) {
-    return { kind: 'plain', title: input.session.title || input.unnamed };
+    return { kind: 'plain', title: plainRowTitle(input.session.title, input.unnamed) };
   }
   const faceName = botRowTitle(input.session, input.bots);
   const { subtitle, hasQuestion } = botSessionSubtitle(input.question, input.emptyHint);

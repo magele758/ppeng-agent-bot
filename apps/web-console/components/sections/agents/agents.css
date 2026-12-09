@@ -55,6 +55,16 @@
   .ag-split--detail {
     grid-template-columns: minmax(0, 1fr) minmax(320px, 400px);
   }
+
+  /* Desktop master-detail: both columns scroll independently so the Bot cards stay visible. */
+  .ag-split--detail > * {
+    position: sticky;
+    top: var(--ui-space-2, 8px);
+    max-height: calc(100vh - 140px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    min-width: 0;
+  }
 }
 
 .ag-grid {

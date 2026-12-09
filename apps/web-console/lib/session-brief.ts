@@ -10,8 +10,7 @@ export const SESSION_BRIEF_OPEN_KEY = 'lab.sessionBriefOpen';
 const PROCESS_PART: Record<string, true> = {
   tool_call: true,
   tool_result: true,
-  reasoning: true,
-  surface_update: true
+  reasoning: true
 };
 
 const COLLAPSE_KIND: Record<string, true> = {
@@ -93,8 +92,17 @@ function briefTextPart<T extends BriefPart>(part: T): T[] {
   return text === part.text ? [part] : [{ ...part, text }];
 }
 
+export interface IndexedBriefPart<T extends BriefPart> {
+  part: T;
+  sourceIndex: number;
+}
+
+export function visibleBriefPartEntries<T extends BriefPart>(parts: readonly T[] | undefined): Array<IndexedBriefPart<T>> {
+  return (parts ?? []).flatMap((part, sourceIndex) => visibleBriefPart(part).map((shown) => ({ part: shown, sourceIndex })));
+}
+
 export function visibleBriefParts<T extends BriefPart>(parts: readonly T[] | undefined): T[] {
-  return (parts ?? []).flatMap(visibleBriefPart);
+  return visibleBriefPartEntries(parts).map((entry) => entry.part);
 }
 
 export function briefMessageClass(message: BriefMessage | undefined): 'prose' | 'process' | 'noise' {
@@ -177,13 +185,18 @@ function visibleBriefPart<T extends BriefPart>(part: T): T[] {
 }
 
 function ordinaryBriefPart<T extends BriefPart>(part: T): T[] {
+  if (part.type === 'surface_update') return [part];
   if (part.type === 'image') return part.assetId?.trim() ? [part] : [];
   if (part.type !== 'text') return [];
   return briefTextPart(part);
 }
 
+function briefToolProsePart(part: BriefPart): boolean {
+  return isSkillLoadPart(part) || part.type === 'surface_update';
+}
+
 function briefToolMessageClass(message: BriefMessage): 'prose' | 'process' {
-  return message.parts?.some(isSkillLoadPart) ? 'prose' : 'process';
+  return message.parts?.some(briefToolProsePart) ? 'prose' : 'process';
 }
 
 function keepsBriefSegment(segment: {kind: string; name?: string}): boolean {

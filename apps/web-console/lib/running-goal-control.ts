@@ -91,3 +91,25 @@ export function selectionAfterSend(data: SteerReceiptPayload | null | undefined,
   if (goalControlReceipt(data)?.usedExplicitTarget === true) return null;
   return current;
 }
+
+/** Mid-run goal control refreshes the goals panel. A pure control leaves no foreground ghost bubble. */
+export function goalControlUiEffect(data: SteerReceiptPayload | null | undefined): {
+  refreshGoals: boolean;
+  clearOptimistic: boolean;
+} {
+  if (data?.route !== 'goal_control') return { refreshGoals: false, clearOptimistic: false };
+  return { refreshGoals: true, clearOptimistic: data.goalControl?.residualSteer !== true };
+}
+
+/**
+ * An idle Bot send that used 「下一条消息关联的目标」 consumes that pick once.
+ * A send that throws before acceptance keeps the selection.
+ */
+export function nextStickyGoalId(input: {
+  surface: string;
+  selectedGoalId: string | null;
+  accepted: boolean;
+}): string | null {
+  if (input.surface === 'bot' && Boolean(input.selectedGoalId) && input.accepted) return null;
+  return input.selectedGoalId;
+}
