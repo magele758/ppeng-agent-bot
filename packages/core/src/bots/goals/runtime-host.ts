@@ -580,16 +580,25 @@ function decidedBind(host:GoalRuntimeHost,session:SessionRecord,scope:NonNullabl
  }
  return {done:false,goal};
 }
+function boundPreferredStrategy(goal:BotGoal,settingsStrategy:string):string {
+ return goal.desiredStrategy||(goal.attempts===0?goal.strategy:undefined)||settingsStrategy;
+}
+function boundTaskRunMode(goal:BotGoal,route:{strategy?:string;taskMode:string}):string {
+ if(goal.desiredTaskMode)return goal.desiredTaskMode;
+ return route.strategy==='direct'?route.taskMode:'auto';
+}
 function startBoundGoal(host:GoalRuntimeHost,session:SessionRecord,scope:NonNullable<ReturnType<typeof goalScope>>,goal:BotGoal):boolean {
  const settings=scope.service.readSettings();
- const modePreference=modePreferenceOf(settings.preferredStrategy);
+ const capabilities=host.capabilities(session,goal);
+ const preferred=boundPreferredStrategy(goal,settings.preferredStrategy);
+ const modePreference=modePreferenceOf(preferred);
  const executionTask=goalExecutionTask(goal);
- const route=selectGoalRoute({task:executionTask,workKind:modePreference??goalWorkKind(executionTask),independentWork:false,...preferredRoute(settings.preferredStrategy,modePreference)},host.capabilities(session,goal));
+ const route=selectGoalRoute({task:executionTask,workKind:modePreference??goalWorkKind(executionTask),independentWork:false,...preferredRoute(preferred,modePreference)},capabilities);
  if(route.blocked){announceGoalState(host,scope.service.block(scope.botId,goal.id,route.reason));return false;}
  const execution=scope.service.claim(scope.botId,goal.id,{strategy:claimStrategy(session,route.strategy),strategyReason:route.reason,safeToRetry:false});
  if(!execution)return false;
  scope.service.updateExecution(scope.botId,execution.id,{sessionId:session.id,messageStartSeq:host.store.listSurfaceNodes(session.id).at(-1)?.seq??0,runRef:`session:${session.id}`});
- host.store.updateSession(session.id,{metadata:{...session.metadata,botGoalId:goal.id,botGoalExecutionId:execution.id,botGoalScopeSessionId:scope.sessionId,botGoalCostStart:Number(session.metadata.usageCostUsd??0),botGoalCheckpoint:undefined,botGoalOriginalProfile:originalProfile(session.metadata),taskRunMode:route.strategy==='direct'?route.taskMode:'auto',orchestrationEngine:'legacy'}});
+ host.store.updateSession(session.id,{metadata:{...session.metadata,botGoalId:goal.id,botGoalExecutionId:execution.id,botGoalScopeSessionId:scope.sessionId,botGoalCostStart:Number(session.metadata.usageCostUsd??0),botGoalCheckpoint:undefined,botGoalOriginalProfile:originalProfile(session.metadata),taskRunMode:boundTaskRunMode(goal,route),orchestrationEngine:'legacy'}});
  host.store.enqueueSteer(session.id,goalInstructions(goal,route.strategy!,route.reason),{role:'system',key:`goal-execution:${execution.id}`});
  return true;
 }

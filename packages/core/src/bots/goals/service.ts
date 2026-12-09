@@ -1,9 +1,164 @@
 import { randomUUID } from 'node:crypto';
-import type { BotGoal, GoalExecution, GoalIntent, GoalReport, GoalSettings, GoalSnapshot, GoalStore, GoalWait, GoalWakeEvent } from './types.js';
+import type { BotGoal, GoalExecution, GoalIntent, GoalReport, GoalRetargetPatch, GoalRetargetResult, GoalSettings, GoalSnapshot, GoalStore, GoalWait, GoalWakeEvent } from './types.js';
 import { goalAlias, parseGoalAliasSeq } from './types.js';
 import { mutateGoalSnapshot, readGoalSnapshot } from './store.js';
 import { readGoalSettings, writeGoalSettings } from './settings.js';
+import { parseTaskMode } from '../../runtime/run-profile.js';
+import type { TaskMode } from '../../runtime/run-profile.js';
 const terminal = new Set(['completed', 'cancelled', 'failed']);
+const CORE_STRATEGIES = new Set(['subagent', 'bot_delegate', 'ptc', 'team_dag', 'swarm', 'orchestrator', 'self_heal', 'evolution', 'factory']);
+const RETARGET_DRAIN_REASON = 'Goal retargeted; waiting for previous execution to settle at safe boundary';
+
+function acceptedTaskMode(mode: TaskMode | undefined): TaskMode | undefined {
+  if (mode === undefined) return undefined;
+  const parsed = parseTaskMode(mode);
+  if (!parsed) throw new Error('Invalid desiredTaskMode');
+  return parsed;
+}
+function requiredTaskMode(mode: TaskMode): TaskMode {
+  const parsed = acceptedTaskMode(mode);
+  if (!parsed) throw new Error('Invalid desiredTaskMode');
+  return parsed;
+}
+function canonicalStrategy(strategy: string): string {
+  const value = strategy.trim();
+  if (!CORE_STRATEGIES.has(value)) throw new Error('Invalid strategy');
+  return value;
+}
+function acceptedStrategy(strategy: string | undefined): string | undefined {
+  if (strategy === undefined) return undefined;
+  return canonicalStrategy(strategy);
+}
+function acceptedCriteria(criteria: string[]): string[] {
+  const cleaned = criteria.map(item => typeof item === 'string' ? item.trim() : '');
+  if (!cleaned.length || cleaned.some(item => !item)) throw new Error('Invalid completionCriteria');
+  return cleaned;
+}
+function stampCreateOptions(goal: BotGoal, mode: TaskMode | undefined, strategy: string | undefined): void {
+  if (mode) goal.desiredTaskMode = mode;
+  else delete goal.desiredTaskMode;
+  if (strategy) {
+    goal.strategy = strategy;
+    goal.desiredStrategy = strategy;
+  } else {
+    delete goal.strategy;
+    delete goal.desiredStrategy;
+  }
+}
+function patchSteer(patch: GoalRetargetPatch): string | undefined {
+  const text = patch.steer?.trim();
+  return text ? text : undefined;
+}
+function meaningfulConstraints(extra: string[] | undefined): boolean {
+  return !!extra?.some(item => typeof item === 'string' && !!item.trim());
+}
+function structuralPatchKeys(patch: GoalRetargetPatch): string[] {
+  const keys: string[] = [];
+  if (patch.objective !== undefined) keys.push('objective');
+  if (patch.completionCriteria !== undefined) keys.push('completionCriteria');
+  if (patch.strategy !== undefined) keys.push('strategy');
+  if (patch.desiredTaskMode !== undefined) keys.push('desiredTaskMode');
+  if (meaningfulConstraints(patch.constraintsAppend)) keys.push('constraintsAppend');
+  return keys;
+}
+function assertPatchValues(patch: GoalRetargetPatch): void {
+  if (patch.strategy !== undefined) canonicalStrategy(patch.strategy);
+  if (patch.desiredTaskMode !== undefined) requiredTaskMode(patch.desiredTaskMode);
+}
+function assertRetargetShape(goal: BotGoal, patch: GoalRetargetPatch, keys: string[]): void {
+  if (!keys.length && !patchSteer(patch)) throw new Error('Empty retarget patch');
+  if (terminal.has(goal.status)) throw new Error('Cannot retarget terminal goal');
+  if (keys.length && goal.status === 'pending_review') throw new Error('Completion is pending verification');
+}
+function assertRetargetAllowed(goal: BotGoal, patch: GoalRetargetPatch, keys: string[]): void {
+  assertPatchValues(patch);
+  assertRetargetShape(goal, patch, keys);
+}
+function retargetKey(goal: BotGoal, sourceMessageId: string): string {
+  return `retarget:${goal.sessionId}:${goal.id}:${sourceMessageId}`;
+}
+function revisionConflict(goal: BotGoal, expected: number | undefined): GoalRetargetResult | undefined {
+  if (expected === undefined || goal.revision === expected) return undefined;
+  return { goal, applied: 'rejected', revision: goal.revision, cancelSessionIds: [], reason: 'revision_conflict' };
+}
+function duplicateRetarget(state: GoalSnapshot, goal: BotGoal, sourceMessageId?: string): GoalRetargetResult | undefined {
+  if (!sourceMessageId || !state.processed.includes(retargetKey(goal, sourceMessageId))) return undefined;
+  return { goal, applied: 'duplicate', revision: goal.revision, cancelSessionIds: [] };
+}
+function rememberRetarget(state: GoalSnapshot, goal: BotGoal, sourceMessageId?: string): void {
+  if (!sourceMessageId) return;
+  state.processed.push(retargetKey(goal, sourceMessageId));
+}
+function executionFor(state: GoalSnapshot, goal: BotGoal): GoalExecution | undefined {
+  return state.executions.find(item => item.id === goal.activeExecutionId);
+}
+function childSessionOf(goal: BotGoal, execution: GoalExecution | undefined): string | undefined {
+  if (!execution) return undefined;
+  const ref = execution.runRef?.startsWith('session:') ? execution.runRef.slice('session:'.length) : undefined;
+  if (ref && ref !== goal.sessionId) return ref;
+  return execution.sessionId;
+}
+function liveRunning(execution: GoalExecution | undefined, goal: BotGoal, now: number): boolean {
+  return !!execution && execution.status === 'running' && execution.goalRevision === goal.revision && execution.leaseUntil > now;
+}
+function staleActive(execution: GoalExecution | undefined, goal: BotGoal, now: number): boolean {
+  if (!execution || execution.status !== 'running') return false;
+  return execution.goalRevision !== goal.revision || execution.leaseUntil <= now;
+}
+function steerIdle(goal: BotGoal): boolean {
+  return goal.status === 'queued' || goal.status === 'paused' || goal.status === 'blocked';
+}
+function writeObjective(goal: BotGoal, objective: string | undefined): void {
+  if (objective === undefined) return;
+  const text = objective.trim();
+  if (!text) throw new Error('Goal objective required');
+  goal.objective = text;
+  goal.title = text.slice(0, 120);
+}
+function writeCriteria(goal: BotGoal, criteria: string[] | undefined): void {
+  if (criteria === undefined) return;
+  goal.completionCriteria = acceptedCriteria(criteria);
+}
+function appendConstraints(goal: BotGoal, extra: string[] | undefined): void {
+  if (!extra) return;
+  for (const item of extra) {
+    if (typeof item !== 'string') continue;
+    const text = item.trim();
+    if (text) goal.constraints.push(text);
+  }
+}
+function writeStructural(goal: BotGoal, patch: GoalRetargetPatch): void {
+  writeObjective(goal, patch.objective);
+  writeCriteria(goal, patch.completionCriteria);
+  appendConstraints(goal, patch.constraintsAppend);
+  if (patch.strategy !== undefined) {
+    const nextStrategy = canonicalStrategy(patch.strategy);
+    goal.strategy = nextStrategy;
+    goal.desiredStrategy = nextStrategy;
+  }
+  if (patch.desiredTaskMode !== undefined) goal.desiredTaskMode = requiredTaskMode(patch.desiredTaskMode);
+}
+function queueStructural(goal: BotGoal): GoalRetargetResult {
+  if (goal.status !== 'paused') {
+    goal.status = 'queued';
+    goal.resumeRequested = true;
+    goal.blockedReason = undefined;
+  }
+  return { goal, applied: 'queued', revision: goal.revision, cancelSessionIds: [] };
+}
+function addForeign(ids: Set<string>, id: string | undefined, parent: string): void {
+  if (id && id !== parent) ids.add(id);
+}
+function cancelIdsFor(goal: BotGoal, execution: GoalExecution | undefined): string[] {
+  const ids = new Set<string>();
+  addForeign(ids, childSessionOf(goal, execution), goal.sessionId);
+  const waited = goal.wait?.source === 'session' ? goal.wait.correlationId : undefined;
+  addForeign(ids, waited, goal.sessionId);
+  return [...ids];
+}
+function retargetWrites(result: GoalRetargetResult): boolean {
+  return result.applied === 'queued' || result.applied === 'running-fence';
+}
 type StoredGoal = BotGoal & { replacementRevision?: number; replacementResources?: string[] };
 type StoredExecution = GoalExecution & { commanderDetached?: true };
 type StackIntent = GoalIntent & { resources?: string[] };
@@ -123,15 +278,19 @@ export class BotGoalService {
   return goal ? state.executions.filter(execution => execution.goalId === goal.id) : [];
  }
  findBySource(botId: string, sourceMessageId: string): BotGoal | undefined { return this.list(botId).find(g => g.sourceMessageId === sourceMessageId); }
- create(input: { botId: string; sessionId: string; title: string; objective: string; sourceMessageId?: string; constraints?: string[]; completionCriteria?: string[]; resources?: string[]; priority?: number; parentGoalId?: string; resumeRequested?: boolean }): BotGoal {
+ create(input: { botId: string; sessionId: string; title: string; objective: string; sourceMessageId?: string; constraints?: string[]; completionCriteria?: string[]; resources?: string[]; priority?: number; parentGoalId?: string; resumeRequested?: boolean; desiredTaskMode?: TaskMode; strategy?: string }): BotGoal {
   if (this.scopeSessionId && input.sessionId !== this.scopeSessionId) throw new Error('Goal session mismatch');
   if (!input.objective.trim()) throw new Error('Goal objective required');
+  const desiredTaskMode = acceptedTaskMode(input.desiredTaskMode);
+  const strategy = acceptedStrategy(input.strategy);
+  const completionCriteria = input.completionCriteria === undefined ? undefined : acceptedCriteria(input.completionCriteria);
   return mutateGoalSnapshot(this.store,input.botId,s => {
    const lastSeq = assignGoalSequences(s.goals);
    const existing = input.sourceMessageId && s.goals.find(g => g.sessionId === input.sessionId && g.sourceMessageId === input.sourceMessageId); if (existing) return existing;
    const parentGoalId = input.parentGoalId ? this.find(s, input.parentGoalId).id : undefined;
    if (!Number.isSafeInteger(lastSeq + 1)) throw new Error('Goal sequence exhausted');
-   const g: BotGoal = { ...input, parentGoalId, id: `goal_${randomUUID()}`, seq: lastSeq + 1, constraints: input.constraints ?? [], completionCriteria: input.completionCriteria ?? [input.objective], resources: input.resources ?? [], priority: input.priority ?? 0, revision: 1, status: 'queued', progress: '', evidence: [], budgetUsd: this.readSettings().defaultBudgetUsd, costUsd: 0, attempts: 0, noProgress: 0, createdAt: this.date(), updatedAt: this.date() };
+   const g: BotGoal = { ...input, parentGoalId, id: `goal_${randomUUID()}`, seq: lastSeq + 1, constraints: input.constraints ?? [], completionCriteria: completionCriteria ?? [input.objective], resources: input.resources ?? [], priority: input.priority ?? 0, revision: 1, status: 'queued', progress: '', evidence: [], budgetUsd: this.readSettings().defaultBudgetUsd, costUsd: 0, attempts: 0, noProgress: 0, createdAt: this.date(), updatedAt: this.date() };
+   stampCreateOptions(g, desiredTaskMode, strategy);
    s.goals.push(g);this.event(s,'created',g);return g;
   });
  }
@@ -206,6 +365,62 @@ export class BotGoalService {
    this.replaceState(state, goal, objective, resources);
    return goal;
   });
+ }
+ retarget(botId: string, id: string, patch: GoalRetargetPatch, opts?: { expectedRevision?: number; sourceMessageId?: string }): GoalRetargetResult {
+  return mutateGoalSnapshot(this.store, botId, state => this.retargetState(state, id, patch, opts), { shouldWrite: retargetWrites });
+ }
+ private retargetState(state: GoalSnapshot, id: string, patch: GoalRetargetPatch, opts?: { expectedRevision?: number; sourceMessageId?: string }): GoalRetargetResult {
+  const goal = this.find(state, id);
+  const keys = structuralPatchKeys(patch);
+  assertRetargetAllowed(goal, patch, keys);
+  const conflict = revisionConflict(goal, opts?.expectedRevision);
+  if (conflict) return conflict;
+  const duplicate = duplicateRetarget(state, goal, opts?.sourceMessageId);
+  if (duplicate) return duplicate;
+  if (!keys.length) return this.steerResult(state, goal, patchSteer(patch)!, opts?.sourceMessageId);
+  return this.applyStructural(state, goal, patch, keys, opts?.sourceMessageId);
+ }
+ private steerResult(state: GoalSnapshot, goal: BotGoal, text: string, sourceMessageId?: string): GoalRetargetResult {
+  const execution = executionFor(state, goal);
+  if (staleActive(execution, goal, this.clock())) return { goal, applied: 'rejected', revision: goal.revision, cancelSessionIds: [], reason: 'stale_execution' };
+  if (liveRunning(execution, goal, this.clock())) return this.steerLive(state, goal, execution!, text, sourceMessageId);
+  if (steerIdle(goal)) return this.steerQueued(state, goal, text, sourceMessageId);
+  throw new Error('Cannot steer goal');
+ }
+ private steerLive(state: GoalSnapshot, goal: BotGoal, execution: GoalExecution, text: string, sourceMessageId?: string): GoalRetargetResult {
+  const childSessionId = childSessionOf(goal, execution);
+  goal.pendingSteer = { text, fence: execution.fence, nonce: randomUUID(), createdAt: this.date() };
+  this.event(state, 'steered', goal, JSON.stringify({ actor: 'commander', fence: execution.fence, childSessionId: childSessionId ?? null }));
+  rememberRetarget(state, goal, sourceMessageId);
+  return { goal, applied: 'running-fence', revision: goal.revision, fence: execution.fence, cancelSessionIds: [], ...(childSessionId ? { childSessionId } : {}) };
+ }
+ private steerQueued(state: GoalSnapshot, goal: BotGoal, text: string, sourceMessageId?: string): GoalRetargetResult {
+  goal.pendingSteer = { text, nonce: randomUUID(), createdAt: this.date() };
+  this.event(state, 'steered', goal, JSON.stringify({ actor: 'commander' }));
+  rememberRetarget(state, goal, sourceMessageId);
+  return { goal, applied: 'queued', revision: goal.revision, cancelSessionIds: [] };
+ }
+ private applyStructural(state: GoalSnapshot, goal: BotGoal, patch: GoalRetargetPatch, keys: string[], sourceMessageId?: string): GoalRetargetResult {
+  const previousRevision = goal.revision;
+  writeStructural(goal, patch);
+  goal.revision += 1;
+  delete goal.criteriaReview;
+  delete goal.deliveryPlan;
+  const steer = patchSteer(patch);
+  if (steer) goal.pendingSteer = { text: steer, nonce: randomUUID(), createdAt: this.date() };
+  this.event(state, 'retargeted', goal, JSON.stringify({ actor: 'commander', keys, previousRevision, nextRevision: goal.revision }));
+  rememberRetarget(state, goal, sourceMessageId);
+  return this.finishStructural(state, goal);
+ }
+ private finishStructural(state: GoalSnapshot, goal: BotGoal): GoalRetargetResult {
+  if (!goal.activeExecutionId && !goal.draining && goal.status !== 'waiting') return queueStructural(goal);
+  return this.fenceStructural(state, goal);
+ }
+ private fenceStructural(state: GoalSnapshot, goal: BotGoal): GoalRetargetResult {
+  const execution = executionFor(state, goal);
+  if (execution?.sessionId === goal.sessionId) this.detachCommanderExecution(state, goal);
+  else { goal.draining = true; goal.blockedReason = RETARGET_DRAIN_REASON; }
+  return { goal, applied: 'running-fence', revision: goal.revision, cancelSessionIds: cancelIdsFor(goal, execution) };
  }
  private replaceState(state: GoalSnapshot, goal: StoredGoal, text: string, resources?: string[]): void {
   const objective = text.trim();

@@ -1,4 +1,4 @@
-import { BotGoalService, ValidationError, AuthorizationError, type RawAgentRuntime, type GoalSettings } from '@ppeng/agent-core';
+import { BotGoalService, ValidationError, AuthorizationError, deliverLiveGoalSteer, retargetGoal, type RawAgentRuntime, type GoalSettings, type GoalRetargetPatch, type GoalRetargetResult } from '@ppeng/agent-core';
 import type { RouteContext, RouteSpec } from '../routing.js';
 import { json } from '../http-utils.js';
 import { sessionVisible } from '../access/visibility.js';
@@ -16,6 +16,42 @@ function stackAction(runtime:RawAgentRuntime,service:BotGoalService,{id,sid,gid,
  if(!text)throw new ValidationError('text is required');
  const goal=runtime.reviseBotGoal(id,sid,gid,{kind:action,text});
  return {goal,goals:service.list(id)};
+}
+function copyHttpText(patch:GoalRetargetPatch,input:Record<string,unknown>):void {
+ if(typeof input.objective==='string')patch.objective=input.objective;
+ if(typeof input.strategy==='string')patch.strategy=input.strategy;
+ if(typeof input.desiredTaskMode==='string')patch.desiredTaskMode=input.desiredTaskMode as GoalRetargetPatch['desiredTaskMode'];
+ if(typeof input.steer==='string')patch.steer=input.steer;
+}
+function copyHttpLists(patch:GoalRetargetPatch,input:Record<string,unknown>):void {
+ if(Array.isArray(input.completionCriteria))patch.completionCriteria=input.completionCriteria.filter((item):item is string=>typeof item==='string');
+ if(Array.isArray(input.constraintsAppend))patch.constraintsAppend=input.constraintsAppend.filter((item):item is string=>typeof item==='string');
+}
+function hasRetargetField(patch:GoalRetargetPatch):boolean {
+ return patch.objective!==undefined||patch.strategy!==undefined||patch.desiredTaskMode!==undefined||patch.steer!==undefined||patch.completionCriteria!==undefined||patch.constraintsAppend!==undefined;
+}
+function httpRetargetPatch(input:Record<string,unknown>):GoalRetargetPatch {
+ const patch:GoalRetargetPatch={};
+ copyHttpText(patch,input);
+ copyHttpLists(patch,input);
+ if(!hasRetargetField(patch))throw new ValidationError('Empty retarget patch');
+ return patch;
+}
+function cancelRetargetSessions(runtime:RawAgentRuntime,parentId:string,ids:readonly string[]):void {
+ for(const id of ids)if(id&&id!==parentId)runtime.cancelSession(id);
+}
+function respondRetarget(ctx:RouteContext,runtime:RawAgentRuntime,service:BotGoalService,id:string,sid:string,gid:string,input:Record<string,unknown>):void {
+ const patch=httpRetargetPatch(input);
+ const expectedRevision=typeof input.expectedRevision==='number'?input.expectedRevision:undefined;
+ const sourceMessageId=typeof input.sourceMessageId==='string'?input.sourceMessageId:undefined;
+ let result:GoalRetargetResult;
+ try{result=retargetGoal(service,id,gid,patch,{expectedRevision,sourceMessageId});}
+ catch(error){throw new ValidationError(error instanceof Error?error.message:String(error));}
+ if(result.reason==='revision_conflict'){json(ctx.response,409,{goal:result.goal,result});return;}
+ if(result.applied==='rejected')throw new ValidationError(result.reason??'Retarget rejected');
+ cancelRetargetSessions(runtime,sid,result.cancelSessionIds);
+ deliverLiveGoalSteer(runtime.store,id,result);
+ json(ctx.response,200,{goal:result.goal,result});
 }
 
 export function botGoalsRoutes(runtime:RawAgentRuntime):RouteSpec[] {
@@ -43,6 +79,7 @@ export function botGoalsRoutes(runtime:RawAgentRuntime):RouteSpec[] {
     try{json(ctx.response,200,stackAction(runtime,service,{id,sid,gid,action,input}));}catch(error){throw new ValidationError(String(error));}
     return;
    }
+   if(action==='retarget'){respondRetarget(ctx,runtime,service,id,sid,gid,input);return;}
    if(action!=='pause'&&action!=='resume'&&action!=='cancel'&&action!=='reprioritize'&&action!=='verify'&&action!=='extend')throw new ValidationError('Invalid goal action');
    try{
     const goal=action==='extend'?service.extendLimits(id,gid,{additionalBudgetUsd:input.additionalBudgetUsd as number|undefined,additionalAttempts:input.additionalAttempts as number|undefined}):action==='reprioritize'?service.reprioritize(id,gid,Number(input.priority)):action==='verify'?service.control(id,gid,'verify',{accepted:input.accepted as boolean,reason:typeof input.reason==='string'?input.reason:undefined}):service.control(id,gid,action);
