@@ -19,7 +19,7 @@ import { settleDeadGoalExecution } from './restart-resume.js';
 import type { BotGoal, GoalExecution, GoalReport, GoalWait } from './types.js';
 
 import { goalSchedulerWork, type GoalSchedulerWork } from './scheduler-work.js';
-import { occupiesGoalCapacity } from './service.js';
+import { isDetachedCommanderExecution, occupiesGoalCapacity } from './service.js';
 import { GOAL_JUDGE_TIMEOUT_MS } from './judge-budget.js';
 import { WriterClaimError } from '../../session/writer-claim.js';
 const ticking = new WeakSet<object>();
@@ -38,13 +38,15 @@ function entryNamesFence(entry: AuthorizedWait): boolean {
  return entry.revision !== undefined || entry.fence !== undefined;
 }
 function entryFenceMatches(entry: AuthorizedWait, goal: BotGoal, execution: GoalExecution): boolean {
- if (entry.revision !== undefined && entry.revision !== goal.revision) return false;
+ const expectedRevision = goal.draining ? execution.goalRevision : goal.revision;
+ if (entry.revision !== undefined && entry.revision !== expectedRevision) return false;
  if (entry.fence !== undefined && entry.fence !== execution.fence) return false;
  return entry.executionId === undefined || entry.executionId === execution.id;
 }
 function childWorkerMatches(child: SessionRecord, goal: BotGoal, execution: GoalExecution): boolean {
+ const expectedRevision = goal.draining ? execution.goalRevision : goal.revision;
  return child.metadata.botGoalId === goal.id
-  && child.metadata.botGoalWorkerRevision === goal.revision
+  && child.metadata.botGoalWorkerRevision === expectedRevision
   && child.metadata.botGoalWorkerExecutionId === execution.id
   && child.metadata.botGoalWorkerFence === execution.fence;
 }
@@ -826,8 +828,38 @@ function tickQueuedGoals(host: GoalRuntimeHost, parent: SessionRecord, service: 
 function tickWaitingGoals(host: GoalRuntimeHost, parent: SessionRecord, service: GoalService, botId: string): void {
  for (const goal of service.list(botId).filter(g => g.status === 'waiting')) wakeFinishedWait(host, parent, service, botId, goal);
 }
+type DispatchCheckpoint = {kind?: string; wait?: {source?: string; correlationId?: string}};
+/** The persisted dispatch checkpoint of a detached commander turn names the child it launched, even when runRef was never updated. */
+function dispatchedChildId(host: GoalRuntimeHost, execution: GoalExecution): string | undefined {
+ const session = executionSession(host, execution);
+ const dispatch = session?.metadata.botGoalDispatch as GoalDispatch | undefined;
+ if (!session || dispatch?.executionId !== execution.id) return undefined;
+ const wait = (session.metadata.botGoalCheckpoint as DispatchCheckpoint | undefined)?.wait;
+ return wait?.source === 'session' && wait.correlationId && wait.correlationId !== session.id ? wait.correlationId : undefined;
+}
+function dispatchedChildLive(host: GoalRuntimeHost, execution: GoalExecution): boolean {
+ const childId = dispatchedChildId(host, execution);
+ return !!childId && sessionWriterActive(host, childId);
+}
+/** Waits recorded by a detached commander's dispatch checkpoint; recovery attaches them so a successor cannot claim the same workspace. */
+function detachedDispatchWaits(host: GoalRuntimeHost, service: GoalService, goals: BotGoal[]): Map<string, GoalWait> {
+ const waits = new Map<string, GoalWait>();
+ for (const goal of goals) {
+  for (const execution of service.executions(goal.botId, goal.id).filter(isDetachedCommanderExecution)) {
+   const session = executionSession(host, execution);
+   const dispatch = session?.metadata.botGoalDispatch as GoalDispatch | undefined;
+   const wait = (session?.metadata.botGoalCheckpoint as DispatchCheckpoint | undefined)?.wait;
+   if (dispatch?.executionId === execution.id && wait?.source && wait.correlationId) waits.set(execution.id, {source: wait.source, correlationId: wait.correlationId});
+  }
+ }
+ return waits;
+}
 function executionHeld(host: GoalRuntimeHost, goal: BotGoal, execution: GoalExecution): boolean {
- if (goal.status !== 'running') return false;
+ if (isDetachedCommanderExecution(execution)) {
+  return goal.activeExecutionId === execution.id
+   && (sessionWriterActive(host, goal.sessionId) || childWriterLive(host, execution) || dispatchedChildLive(host, execution));
+ }
+ if (execution.status !== 'running' || goal.status !== 'running') return false;
  if (childWriterLive(host, execution)) return true;
  const session = executionSession(host, execution);
  return !!session && dispatchNeedsApprovalHold(host, session, execution);
@@ -837,7 +869,7 @@ function heldExecutionIds(host: GoalRuntimeHost, parent: SessionRecord, service:
  const held = goals.flatMap(goal => {
   const waitingApproval = heldForApproval(host, parent, goal);
   return service.executions(goal.botId, goal.id).filter(execution =>
-   execution.status === 'running' && (waitingApproval || executionHeld(host, goal, execution)));
+   (execution.status === 'running' && waitingApproval) || executionHeld(host, goal, execution));
  });
  return new Set(held.map(execution => execution.id));
 }
@@ -857,7 +889,7 @@ async function tickActiveParent(host: GoalRuntimeHost, work: GoalSchedulerWork, 
  const running = service.list(botId).filter(goal => work.runningOrDraining.has(goal.id));
  const held = heldExecutionIds(host, parent, service, running);
  for (const goal of running) await tickRunningGoal(host, service, botId, parent, goal);
- service.recover(botId, held);
+ service.recover(botId, held, detachedDispatchWaits(host, service, running));
  tickWaitingGoals(host, parent, service, botId);
  tickQueuedGoals(host, parent, service, botId);
 }

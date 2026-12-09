@@ -467,9 +467,28 @@ function turnLimitRuntime(t, options) {
   const sid = rt.openBot(bot.id).sessionId;
   rt.store.setDaemonControl('tool_exposure_settings', { mode: 'full', pinnedGroups: {} });
   rt.mergeSessionMetadata(sid, { allowedTools: ['fixture_step'], allowedSkillNames: [], permissionMode: 'auto', maxTurns: 24 });
-  const traces = () => readFileSync(join(root, 'state', 'traces', sid, 'events.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  const traces = () => {
+    try {
+      return readFileSync(join(root, 'state', 'traces', sid, 'events.jsonl'), 'utf8')
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+    } catch {
+      return [];
+    }
+  };
+  const waitForTraces = async (predicate, timeoutMs = 5_000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const current = traces();
+      if (predicate(current)) return current;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    return traces();
+  };
   const goals = () => rt.store.getDaemonControl(`bot_goals:${bot.id}`)?.goals ?? [];
-  return { rt, bot, sid, traces, goals, lastTurns };
+  return { rt, bot, sid, traces, waitForTraces, goals, lastTurns };
 }
 
 test('a bound goal cut by the turn limit goes back to the queue and the chat says it is still working [AC:bot-finish-follow-through#AC-11] [AC:bot-finish-follow-through#AC-12] [AC:bot-finish-follow-through#AC-13]', { timeout: 60_000 }, async (t) => {
@@ -491,8 +510,12 @@ test('a bound goal cut by the turn limit goes back to the queue and the chat say
   const notices = fixture.rt.store.foldMessages(fixture.sid).filter((message) => message.role === 'system').flatMap((message) => message.parts.map((part) => part.text ?? ''));
   assert.ok(notices.some((text) => text.startsWith('[goal-continuing] ') && text.includes('step limit') && text.includes('attempt 1 of 20')), notices.join('\n'));
 
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  const traces = fixture.traces();
+  const traces = await fixture.waitForTraces(
+    (items) =>
+      items.some((trace) => trace.kind === 'goal_eval' && trace.payload.source === 'bot_goal_completion')
+      && items.some((trace) => trace.kind === 'goal_eval' && trace.payload.source === 'bot_goal_before_end' && trace.payload.decision === 'turn_limit')
+      && items.some((trace) => trace.kind === 'goal_intake' && trace.payload.createdGoalId === goal.id)
+  );
   const verdicts = traces.filter((trace) => trace.kind === 'goal_eval' && trace.payload.source === 'bot_goal_completion');
   assert.ok(verdicts.length >= 1);
   assert.equal(verdicts[0].payload.met, false);
@@ -514,8 +537,10 @@ test('a completion judge that fails is traced as let through and a turn-limit re
   assert.equal(goal.blockedReason, 'Attempt limit reached');
   const notices = fixture.rt.store.foldMessages(fixture.sid).filter((message) => message.role === 'system').flatMap((message) => message.parts.map((part) => part.text ?? ''));
   assert.ok(notices.some((text) => text.startsWith('[goal update] Blocked:') && text.includes('Attempt limit reached')), notices.join('\n'));
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  const failed = fixture.traces().filter((trace) => trace.kind === 'goal_eval' && trace.payload.source === 'bot_goal_completion');
+  const traces = await fixture.waitForTraces(
+    (items) => items.some((trace) => trace.kind === 'goal_eval' && trace.payload.source === 'bot_goal_completion')
+  );
+  const failed = traces.filter((trace) => trace.kind === 'goal_eval' && trace.payload.source === 'bot_goal_completion');
   assert.ok(failed.length >= 1);
   assert.equal(failed[0].payload.failOpen, true);
   assert.match(failed[0].payload.error, /judge down/);

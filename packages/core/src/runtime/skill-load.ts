@@ -71,6 +71,30 @@ function requiresSkillDiscovery(host: SkillLoadHost, skill: SkillSpec, sessionId
   return !names.includes(skill.id) && !names.includes(skill.name);
 }
 
+function autonomousInvocationDecision(
+  host: SkillLoadHost,
+  name: string,
+  sessionId: string,
+  found: SkillSpec
+): { error?: string; skipStrict: boolean } {
+  if (host.promptBuilder.isSessionSkillPreloaded?.(sessionId, found.id)) return { skipStrict: true };
+  if (found.disableModelInvocation !== true) return { skipStrict: false };
+  void host.emitTrace(sessionId, {
+    kind: 'skill_load',
+    payload: {
+      name,
+      rejected: true,
+      reason: 'model_invocation_disabled',
+      skillId: found.id,
+      skillName: found.name
+    }
+  });
+  return {
+    error: `Skill "${found.name}" disables autonomous model invocation. Ask the user to enable it as a default-loaded skill in Bot settings or invoke it explicitly.`,
+    skipStrict: false
+  };
+}
+
 function strictSkillDiscovery(host: SkillLoadHost, skill: SkillSpec, sessionId: string): boolean {
   const disclosure = host.promptBuilder.getSkillDisclosure();
   const settings = host.promptBuilder.getSkillRoutingSettings();
@@ -143,6 +167,8 @@ export async function resolveSkillLoad(
     return { error: allowedDecision.error };
   }
 
+  const invocation = autonomousInvocationDecision(host, name, sessionId, found);
+  if (invocation.error) return invocation;
   const disclosure = host.promptBuilder.getSkillDisclosure();
   const settings = host.promptBuilder.getSkillRoutingSettings();
   const mode = settings.routingMode;
@@ -154,7 +180,7 @@ export async function resolveSkillLoad(
       ? true
       : shortlist.has(found.name) || shortlist.has(found.id);
   const inSearch = searchNames.has(found.name) || searchNames.has(found.id);
-  const isStrict = strictSkillDiscovery(host, found, sessionId);
+  const isStrict = !invocation.skipStrict && strictSkillDiscovery(host, found, sessionId);
 
   if (isStrict && disclosure === 'lazy') {
     if (searchNames.size === 0) {

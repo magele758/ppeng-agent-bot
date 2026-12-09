@@ -11,7 +11,8 @@ import { inheritBotIdentityMetadata } from '../memory/bot-memory-scope.js';
 import { childPermissionMode, inheritBotAllowlists, inheritModelOverride } from '../runtime/spawn-policy.js';
 import { forkOpeningMessage, inheritForkRetrievalMetadata, visibleTaskText } from './fork-inheritance.js';
 import { childSessionTrace } from '../stores/trace-visible.js';
-import { goalScope, settleGoalExecution, type GoalRuntimeHost } from './goals/runtime-host.js';
+import { boundForegroundReceiptId, goalScope, settleGoalExecution, type GoalRuntimeHost } from './goals/runtime-host.js';
+import { GOAL_CONTROL_KEY_PREFIX } from './goals/running-control.js';
 
 export interface WorkPiece {
   id: string;
@@ -40,9 +41,13 @@ export function planConcurrentBotForks(input: {
   inFlight: boolean;
   activePieceId?: string;
   pending: readonly WorkPiece[];
+  /** Pending piece whose goal the foreground turn is already bound to; kept in the foreground when idle. */
+  boundPieceId?: string;
 }): ConcurrentForkPlan {
   const pending = input.pending.filter((piece) => piece.id && (piece.text.trim() || piece.hasAttachment));
   if (!input.inFlight) {
+    const bound = pending.find((piece) => piece.id === input.boundPieceId);
+    if (bound) return { parentPieceId: bound.id, forks: pending.filter((piece) => piece !== bound) };
     if (pending.length <= 1) return { parentPieceId: pending[0]?.id, forks: [] };
     return { parentPieceId: pending[0]!.id, forks: pending.slice(1) };
   }
@@ -160,9 +165,16 @@ export function coordinatorNote(childSessionId: string, excerpt: string): string
 
 export function coordinatorViewOf(session: SessionRecord, messages: SessionMessage[]): SessionMessage[] {
   const forks = parseConcurrentForks(session.metadata);
-  if (forks.length === 0) return messages;
+  if (forks.length === 0 && !messages.some(isGoalControlReceipt)) return messages;
   const bySource = new Map(forks.map((fork) => [fork.sourceMessageId, fork]));
   return messages.map((message) => {
+    if (isGoalControlReceipt(message)) {
+      return {
+        ...message,
+        replyTo: undefined,
+        parts: [{ type: 'text', text: '【协调】用户发来一条任务栈指令，已由任务栈处理，见 [goal coordination] 回执。这不是当前目标的新需求，不要据此改变当前工作。' }]
+      };
+    }
     const fork = bySource.get(message.id);
     if (!fork || message.role !== 'user') return message;
     return {
@@ -170,6 +182,10 @@ export function coordinatorViewOf(session: SessionRecord, messages: SessionMessa
       parts: [{ type: 'text', text: coordinatorNote(fork.childSessionId, pieceText(message)) }]
     };
   });
+}
+
+function isGoalControlReceipt(message: SessionMessage): boolean {
+  return message.role === 'user' && message.key?.startsWith(GOAL_CONTROL_KEY_PREFIX) === true;
 }
 
 export interface ConcurrentForkHost {
@@ -181,8 +197,10 @@ export interface ConcurrentForkHost {
   goalHost?(): GoalRuntimeHost;
 }
 
-function forkPlan(sessionId: string, inFlight: boolean, pending: readonly WorkPiece[]): ConcurrentForkPlan {
-  const plan = planConcurrentBotForks({ inFlight, activePieceId: activeWorkPieceId(sessionId), pending });
+function forkPlan(store: SqliteStateStore, session: SessionRecord, inFlight: boolean, pending: readonly WorkPiece[]): ConcurrentForkPlan {
+  const sessionId = session.id;
+  const boundPieceId = inFlight ? undefined : boundForegroundReceiptId(store, session, pending.map((piece) => piece.id));
+  const plan = planConcurrentBotForks({ inFlight, activePieceId: activeWorkPieceId(sessionId), pending, boundPieceId });
   if (!inFlight) rememberActiveWorkPiece(sessionId, plan.parentPieceId ?? pending[0]?.id);
   return plan;
 }
@@ -191,7 +209,7 @@ export function applyConcurrentBotForks(host: ConcurrentForkHost, sessionId: str
   const session = host.store.getSession(sessionId);
   if (!isCanonicalBotChat(session)) return [];
   const pending = pendingBotWorkPieces(host.store, sessionId);
-  const plan = forkPlan(sessionId, inFlight, pending);
+  const plan = forkPlan(host.store, session, inFlight, pending);
   const known = parseConcurrentForks(session.metadata);
   const knownSources = new Set(known.map((fork) => fork.sourceMessageId));
   const created: ConcurrentForkRef[] = [];

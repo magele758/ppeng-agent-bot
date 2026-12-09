@@ -52,7 +52,7 @@ import { readBotPinInput } from './bots.js';
 import { guardBotChatCommand, guardBotPins, guardBotTaggedMetadata } from '../bot-pin-guard.js';
 import type { RouteSpec } from '../routing.js';
 import { etagFromState, json, sendIfNotModified, sseInit, sseSend } from '../http-utils.js';
-import { steerHttpFromCoreAck } from '../steer-ack.js';
+import { steerHttpFromAdmission } from '../steer-ack.js';
 import { appliedLoopEngine, readLoopSettings } from '../loop-settings.js';
 import { steerRequestOptions } from '../steer-request.js';
 import { assertWorkspaceBindingRefs } from './workspace.js';
@@ -70,6 +70,11 @@ function imageAssetIdsFromBody(body: Record<string, unknown>): string[] {
 function steerPlaceholder(attachmentCount: number, imageCount: number): string {
   if (attachmentCount) return '(attachment)';
   return imageCount ? '(image)' : '';
+}
+
+function steerClientRequestId(value: unknown): string | undefined {
+  const id = typeof value === 'string' ? value.trim() : '';
+  return id.length > 0 && id.length <= 64 ? id : undefined;
 }
 
 function attachmentIdsFromBody(body: Record<string, unknown>): string[] {
@@ -1256,8 +1261,9 @@ export function sessionsRoutes(runtime: RawAgentRuntime): RouteSpec[] {
         ];
         const replyTo = replyToFromBody(body);
         if (typeof replyTo === 'string') throw new ValidationError('Quoted steering requires a message pointer');
-        const ack = runtime.enqueueSteer(id, text, { ...steerRequestOptions(body), contextParts, replyTo });
-        json(response, 200, steerHttpFromCoreAck(ack, runtime.getSession(id)));
+        const clientRequestId = steerClientRequestId(body.clientRequestId);
+        const admission = runtime.admitHumanSteer(id, text, { ...steerRequestOptions(body), contextParts, replyTo, clientRequestId });
+        json(response, 200, steerHttpFromAdmission(admission, runtime.getSession(id)));
       }
     },
 

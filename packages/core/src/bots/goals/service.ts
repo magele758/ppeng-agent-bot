@@ -1,8 +1,51 @@
 import { randomUUID } from 'node:crypto';
-import type { BotGoal, GoalExecution, GoalIntent, GoalReport, GoalSettings, GoalSnapshot, GoalStore, GoalWakeEvent } from './types.js';
+import type { BotGoal, GoalExecution, GoalIntent, GoalReport, GoalSettings, GoalSnapshot, GoalStore, GoalWait, GoalWakeEvent } from './types.js';
+import { goalAlias, parseGoalAliasSeq } from './types.js';
 import { mutateGoalSnapshot, readGoalSnapshot } from './store.js';
 import { readGoalSettings, writeGoalSettings } from './settings.js';
 const terminal = new Set(['completed', 'cancelled', 'failed']);
+type StoredGoal = BotGoal & { replacementRevision?: number; replacementResources?: string[] };
+type StoredExecution = GoalExecution & { commanderDetached?: true };
+type StackIntent = GoalIntent & { resources?: string[] };
+
+function assignGoalSequences(goals: BotGoal[]): number {
+ let last = goals.reduce((max, goal) => Math.max(max, goalAlias(goal.seq) ? goal.seq! : 0), 0);
+ // Snapshots append in creation order and retain terminal goals.
+ for (const goal of goals) if (!goalAlias(goal.seq)) goal.seq = ++last;
+ return last;
+}
+
+function goalMatches(goal: BotGoal, target: string): boolean {
+ return goal.id === target || (goal.seq !== undefined && goal.seq === parseGoalAliasSeq(target));
+}
+
+function goalOrder(a: BotGoal, b: BotGoal): number {
+ return b.priority - a.priority || a.createdAt.localeCompare(b.createdAt);
+}
+
+function beforeReplacement(goal: StoredGoal, execution: GoalExecution): boolean {
+ return execution.goalRevision < (goal.replacementRevision ?? 0);
+}
+export function isDetachedCommanderExecution(execution: StoredExecution): boolean {
+ return execution.status === 'interrupted' && execution.commanderDetached === true;
+}
+
+const DETACHED_WAIT_SOURCES = new Set(['session', 'bot_task', 'team_dag', 'swarm', 'self_heal', 'factory', 'evolution']);
+/** A detached commander execution that already launched work names it in runRef; that work must drain before a successor starts. */
+function detachedRunWait(execution: GoalExecution, goal: BotGoal): GoalWait | undefined {
+  const separator = execution.runRef?.indexOf(':') ?? -1;
+  if (!execution.runRef || separator <= 0) return undefined;
+  const source = execution.runRef.slice(0, separator);
+  const correlationId = execution.runRef.slice(separator + 1);
+  if (!DETACHED_WAIT_SOURCES.has(source) || !correlationId) return undefined;
+  if (source === 'session' && correlationId === goal.sessionId) return undefined;
+  return { source, correlationId };
+}
+
+export function isActiveStackGoal(goal: BotGoal): boolean {
+ return !terminal.has(goal.status);
+}
+
 export function occupiesGoalCapacity(goal: BotGoal): boolean {
  return Boolean(goal.activeExecutionId || goal.draining || goal.wait);
 }
@@ -47,7 +90,12 @@ export class BotGoalService {
  constructor(private readonly store: GoalStore, private readonly clock: () => number = Date.now, private readonly scopeSessionId?: string) {}
  private date(): string { return new Date(this.clock()).toISOString(); }
  private visible(g: BotGoal): boolean { return !this.scopeSessionId || g.sessionId === this.scopeSessionId; }
- private find(state: GoalSnapshot, id: string): BotGoal { const goal = state.goals.find(g => g.id === id && this.visible(g)); if (!goal) throw new Error('Goal not found'); return goal; }
+ private find(state: GoalSnapshot, id: string): BotGoal {
+  if (parseGoalAliasSeq(id) !== undefined) assignGoalSequences(state.goals);
+  const goal = state.goals.find(g => this.visible(g) && goalMatches(g, id));
+  if (!goal) throw new Error('Goal not found');
+  return goal;
+ }
  private event(s: GoalSnapshot, type: string, goal?: BotGoal, detail?: string): void { s.events.push({ id: randomUUID(), type, goalId: goal?.id, at: this.date(), detail }); if (goal) goal.updatedAt = this.date(); }
  extendLimits(botId:string,id:string,patch:{additionalBudgetUsd?:number;additionalAttempts?:number}):BotGoal {
   return mutateGoalSnapshot(this.store,botId,s=>{
@@ -62,21 +110,28 @@ export class BotGoalService {
  }
  readSettings(): GoalSettings { return readGoalSettings(this.store, this.scopeSessionId); }
  updateSettings(patch: Partial<GoalSettings>): GoalSettings { return writeGoalSettings(this.store, patch, this.scopeSessionId); }
- list(botId: string): BotGoal[] { return readGoalSnapshot(this.store, botId).goals.filter(g => this.visible(g)).sort((a,b) => b.priority-a.priority || a.createdAt.localeCompare(b.createdAt)); }
- get(botId: string, id: string): BotGoal | undefined { return this.list(botId).find(g => g.id === id); }
+ list(botId: string): BotGoal[] {
+  const goals = readGoalSnapshot(this.store, botId).goals.map(goal => ({ ...goal }));
+  assignGoalSequences(goals);
+  return goals.filter(goal => this.visible(goal)).sort(goalOrder);
+ }
+ get(botId: string, id: string): BotGoal | undefined { return this.list(botId).find(goal => goalMatches(goal, id)); }
  executions(botId: string, goalId: string): GoalExecution[] {
   const state = readGoalSnapshot(this.store, botId);
-  if (!state.goals.some(goal => goal.id === goalId && this.visible(goal))) return [];
-  return state.executions.filter(execution => execution.goalId === goalId);
+  if (parseGoalAliasSeq(goalId) !== undefined) assignGoalSequences(state.goals);
+  const goal = state.goals.find(item => this.visible(item) && goalMatches(item, goalId));
+  return goal ? state.executions.filter(execution => execution.goalId === goal.id) : [];
  }
  findBySource(botId: string, sourceMessageId: string): BotGoal | undefined { return this.list(botId).find(g => g.sourceMessageId === sourceMessageId); }
  create(input: { botId: string; sessionId: string; title: string; objective: string; sourceMessageId?: string; constraints?: string[]; completionCriteria?: string[]; resources?: string[]; priority?: number; parentGoalId?: string; resumeRequested?: boolean }): BotGoal {
   if (this.scopeSessionId && input.sessionId !== this.scopeSessionId) throw new Error('Goal session mismatch');
   if (!input.objective.trim()) throw new Error('Goal objective required');
   return mutateGoalSnapshot(this.store,input.botId,s => {
+   const lastSeq = assignGoalSequences(s.goals);
    const existing = input.sourceMessageId && s.goals.find(g => g.sessionId === input.sessionId && g.sourceMessageId === input.sourceMessageId); if (existing) return existing;
-   if (input.parentGoalId) this.find(s,input.parentGoalId);
-   const g: BotGoal = { ...input, id: `goal_${randomUUID()}`, constraints: input.constraints ?? [], completionCriteria: input.completionCriteria ?? [input.objective], resources: input.resources ?? [], priority: input.priority ?? 0, revision: 1, status: 'queued', progress: '', evidence: [], budgetUsd: this.readSettings().defaultBudgetUsd, costUsd: 0, attempts: 0, noProgress: 0, createdAt: this.date(), updatedAt: this.date() };
+   const parentGoalId = input.parentGoalId ? this.find(s, input.parentGoalId).id : undefined;
+   if (!Number.isSafeInteger(lastSeq + 1)) throw new Error('Goal sequence exhausted');
+   const g: BotGoal = { ...input, parentGoalId, id: `goal_${randomUUID()}`, seq: lastSeq + 1, constraints: input.constraints ?? [], completionCriteria: input.completionCriteria ?? [input.objective], resources: input.resources ?? [], priority: input.priority ?? 0, revision: 1, status: 'queued', progress: '', evidence: [], budgetUsd: this.readSettings().defaultBudgetUsd, costUsd: 0, attempts: 0, noProgress: 0, createdAt: this.date(), updatedAt: this.date() };
    s.goals.push(g);this.event(s,'created',g);return g;
   });
  }
@@ -88,29 +143,32 @@ export class BotGoalService {
  private applyIntentControl(s: GoalSnapshot, goal: BotGoal, intent: GoalIntent): void {
   if (intent.kind === 'pause' || intent.kind === 'resume' || intent.kind === 'cancel') this.controlState(s, goal, intent.kind);
  }
- private applyIntentChange(s: GoalSnapshot, goal: BotGoal, intent: GoalIntent): void {
+ private applyIntentChange(s: GoalSnapshot, goal: BotGoal, intent: StackIntent): void {
   if (intent.kind === 'amend_goal') { this.amendState(s, goal, intent.text ?? ''); return; }
+  if (intent.kind === 'replace_goal') { this.replaceState(s, goal, intent.text ?? '', intent.resources); return; }
   this.applyIntentControl(s, goal, intent);
  }
  private rememberIntent(s: GoalSnapshot, goal: BotGoal, intent: GoalIntent): void {
   if (!intent.sourceMessageId) return;
   s.processed.push(`intent:${goal.sessionId}:${goal.id}:${intent.kind}:${intent.sourceMessageId}`);
  }
- private commitIntent(s: GoalSnapshot, goal: BotGoal, intent: GoalIntent): { goal: BotGoal; duplicate?: true } {
+ private commitIntent(s: GoalSnapshot, goal: BotGoal, intent: StackIntent): { goal: BotGoal; duplicate?: true } {
   const duplicate = this.duplicateIntent(s, goal, intent);
   if (duplicate) return duplicate;
   this.applyIntentChange(s, goal, intent);
   this.rememberIntent(s, goal, intent);
   return { goal };
  }
- applyIntent(botId: string, intent: GoalIntent): { goal?: BotGoal; goals?: BotGoal[]; clarification?: boolean; duplicate?: boolean } {
+ applyIntent(botId: string, intent: StackIntent): { goal?: BotGoal; goals?: BotGoal[]; clarification?: boolean; duplicate?: boolean } {
   if (intent.kind === 'query') {
    const goals = this.list(botId);
-   return { goals: intent.goalId ? goals.filter(goal => goal.id === intent.goalId) : goals };
+   const selected = intent.goalId ? goals.filter(goal => goalMatches(goal, intent.goalId!)) : goals;
+   return intent.goalId && !selected.length ? { clarification: true } : { goals: selected };
   }
   if (intent.kind === 'new_goal') return { goal: this.createIntentGoal(botId, intent) };
   return mutateGoalSnapshot(this.store, botId, state => {
-   const candidates = state.goals.filter(goal => this.visible(goal) && (intent.goalId ? goal.id === intent.goalId : !terminal.has(goal.status)));
+   assignGoalSequences(state.goals);
+   const candidates = state.goals.filter(goal => this.visible(goal) && (intent.goalId ? goalMatches(goal, intent.goalId) : isActiveStackGoal(goal)));
    if (candidates.length !== 1) return { clarification: true };
    return this.commitIntent(state, candidates[0]!, intent);
   }, { shouldWrite: result => 'goal' in result && !result.duplicate });
@@ -124,7 +182,8 @@ export class BotGoalService {
   if (!constraint.trim()) throw new Error('Constraint required');
   if (terminal.has(g.status)) throw new Error('Cannot amend terminal goal');
   delete g.criteriaReview;delete g.deliveryPlan;g.constraints.push(constraint);g.revision++;g.nextStep='Apply updated constraints; reconcile previous actions';
-  if (g.activeExecutionId) {
+  const detached = this.detachCommanderExecution(s, g);
+  if (g.activeExecutionId && !detached) {
    g.draining = true;
    g.blockedReason = 'Constraints changed; current execution must reconcile at a safe boundary';
   } else this.queueAmendedGoal(g);
@@ -141,8 +200,80 @@ export class BotGoalService {
   }
  }
  amend(botId:string,id:string,constraint:string): BotGoal { return mutateGoalSnapshot(this.store,botId,s=>{const g=this.find(s,id);this.amendState(s,g,constraint);return g;}); }
- private resumeState(g:BotGoal):void {
+ replace(botId: string, id: string, objective: string, resources?: string[]): BotGoal {
+  return mutateGoalSnapshot(this.store, botId, state => {
+   const goal = this.find(state, id);
+   this.replaceState(state, goal, objective, resources);
+   return goal;
+  });
+ }
+ private replaceState(state: GoalSnapshot, goal: StoredGoal, text: string, resources?: string[]): void {
+  const objective = text.trim();
+  if (!objective) throw new Error('Goal objective required');
+  if (!isActiveStackGoal(goal)) throw new Error('Cannot replace terminal goal');
+  goal.revision++;
+  goal.replacementRevision = goal.revision;
+  this.detachCommanderExecution(state, goal);
+  // Existing resource claims stay in place until the old work has drained.
+  this.replaceResources(goal, resources);
+  Object.assign(goal, {
+   objective, title: objective.slice(0, 120), constraints: [], completionCriteria: [objective],
+   progress: '', evidence: [], attempts: 0, noProgress: 0, status: 'queued',
+   nextStep: undefined, criteriaReview: undefined, deliveryPlan: undefined,
+   strategy: undefined, strategyReason: undefined, resumeRequested: true,
+   draining: occupiesGoalCapacity(goal),
+  });
+  goal.blockedReason = goal.draining ? 'Previous execution must stop before the replacement starts' : undefined;
+  this.event(state, 'replaced', goal);
+ }
+ private replaceResources(goal: StoredGoal, resources: string[] | undefined): void {
+  if (!resources) return;
+  if (occupiesGoalCapacity(goal)) {
+   goal.replacementResources = resources;
+   goal.resources = [...new Set([...goal.resources, ...resources])];
+  } else {
+   goal.resources = resources;
+   delete goal.replacementResources;
+  }
+ }
+ private detachCommanderExecution(state: GoalSnapshot, goal: BotGoal): boolean {
+  const execution: StoredExecution | undefined = state.executions.find(item => item.id === goal.activeExecutionId);
+  if (execution?.sessionId !== goal.sessionId) return false;
+  // The canonical turn still owns its chat writer. End only its goal binding
+  // and hold capacity until the old turn settles its cost and dispatch receipt.
+  execution.status = 'interrupted';
+  execution.endedAt = this.date();
+  execution.commanderDetached = true;
+  goal.draining = true;
+  return true;
+ }
+ private detachedCheckpointWait(execution: GoalExecution, goal: BotGoal): GoalWait | undefined {
+  const sessionId = execution.sessionId ?? goal.sessionId;
+  const metadata = this.store.getSession?.(sessionId)?.metadata;
+  const dispatch = metadata?.botGoalDispatch as { executionId?: string } | undefined;
+  if (dispatch?.executionId !== execution.id) return undefined;
+  const wait = (metadata?.botGoalCheckpoint as { wait?: { source?: string; correlationId?: string } } | undefined)?.wait;
+  if (!wait?.source || !wait.correlationId) return undefined;
+  if (wait.source === 'session' && wait.correlationId === sessionId) return undefined;
+  return { source: wait.source, correlationId: wait.correlationId };
+ }
+ private detachedWaitFor(execution: GoalExecution, goal: BotGoal): GoalWait | undefined {
+  return detachedRunWait(execution, goal) ?? this.detachedCheckpointWait(execution, goal);
+ }
+ private detachedExecutionExpired(execution: GoalExecution, goal: BotGoal): boolean {
+  if (!isDetachedCommanderExecution(execution) || goal.activeExecutionId !== execution.id) return false;
+  if (execution.leaseUntil > this.clock() || this.store.isSessionWriterLive?.(goal.sessionId)) return false;
+  const wait = goal.wait ?? this.detachedWaitFor(execution, goal);
+  return !(wait?.source === 'session' && this.store.isSessionWriterLive?.(wait.correlationId));
+ }
+ private resumeState(s:GoalSnapshot,g:BotGoal):void {
   if(g.status==='pending_review')throw new Error('Completion is pending verification');
+  const execution: StoredExecution | undefined = s.executions.find(item=>item.id===g.activeExecutionId);
+  if(execution&&this.detachedExecutionExpired(execution,g)) {
+   if(!g.wait)g.wait=this.detachedWaitFor(execution,g);
+   this.releaseActiveExecution(g, execution);
+   g.draining=Boolean(g.wait);
+  }
   if(g.activeExecutionId||g.draining)throw new Error('Execution still draining');
   if(g.status==='waiting')throw new Error('Goal is waiting for its existing execution');
   if(g.status!=='paused'&&g.status!=='blocked')throw new Error('Only paused or blocked goals can resume');
@@ -151,8 +282,13 @@ export class BotGoalService {
  }
  private controlState(s:GoalSnapshot,g:BotGoal,action:'pause'|'resume'|'cancel'): void {
   if (terminal.has(g.status)) throw new Error('Cannot control terminal goal');
-  if(action==='resume')this.resumeState(g);
-  else {g.status=action==='pause'?'paused':'cancelled';g.revision++;g.draining=Boolean(g.activeExecutionId||g.wait);}
+  if(action==='resume')this.resumeState(s,g);
+  else {
+   g.status=action==='pause'?'paused':'cancelled';
+   g.revision++;
+   this.detachCommanderExecution(s, g);
+   g.draining=Boolean(g.activeExecutionId||g.wait);
+  }
   this.event(s,action,g);
  }
  control(botId:string,id:string,action:'pause'|'resume'|'cancel'|'verify',decision?:{accepted:boolean;reason?:string}):BotGoal{return mutateGoalSnapshot(this.store,botId,s=>{const g=this.find(s,id);if(action==='verify'){this.verifyState(s,g,decision);return g;}this.controlState(s,g,action);return g;});}
@@ -163,22 +299,70 @@ export class BotGoalService {
   g.status='queued';g.blockedReason=undefined;g.resumeRequested=true;g.nextStep=decision.reason?.trim()||'Recorded completion was rejected; continue the remaining work without repeating confirmed effects';this.event(s,'verification_rejected',g,decision.reason);
  }
  setDraining(botId:string,id:string,draining:boolean,reason?:string):BotGoal{return mutateGoalSnapshot(this.store,botId,s=>{const g=this.find(s,id);g.draining=draining;if(!draining)g.wait=undefined;g.blockedReason=reason;this.event(s,'draining',g,reason);return g;});}
- finishAmendDrain(botId:string,id:string,result:{summary:string;evidence:string[];costUsd:number}):void{mutateGoalSnapshot(this.store,botId,s=>{const g=this.find(s,id);if(g.status!=='queued'||!g.wait)return;g.draining=false;g.wait=undefined;g.blockedReason=undefined;g.nextStep='Reconcile partial previous actions against the updated constraints before continuing';this.applyWakeData(s,g,result);this.event(s,'revision_drained',g);});}
+ finishAmendDrain(botId:string,id:string,result:{summary:string;evidence:string[];costUsd:number}):void {
+  mutateGoalSnapshot(this.store,botId,state=>{
+   const goal=this.find(state,id);
+   if(goal.status!=='queued'||!goal.wait)return;
+   goal.draining=false;goal.wait=undefined;goal.blockedReason=undefined;
+   const previous = state.executions.findLast(execution => execution.goalId === goal.id);
+   if (previous && beforeReplacement(goal, previous)) this.addGoalCost(state, goal, result.costUsd);
+   else {
+    goal.nextStep='Reconcile partial previous actions against the updated constraints before continuing';
+    this.applyWakeData(state,goal,result);
+   }
+   this.event(state,'revision_drained',goal);
+  });
+ }
+ /** Move the listed active goals to the front, preserving the relative order of the rest. */
+ reorder(botId: string, ordered: readonly string[]): BotGoal[] {
+  if (!ordered.length) throw new Error('At least one goal is required');
+  return mutateGoalSnapshot(this.store, botId, state => {
+   assignGoalSequences(state.goals);
+   const specified = ordered.map(target => this.find(state, target));
+   const selected = new Set(specified.map(goal => goal.id));
+   if (selected.size !== specified.length || specified.some(goal => !isActiveStackGoal(goal))) {
+    throw new Error('Reorder requires distinct active goals');
+   }
+   const rest = state.goals.filter(goal => this.visible(goal) && isActiveStackGoal(goal) && !selected.has(goal.id));
+   const goals = [...specified, ...rest.sort(goalOrder)];
+   goals.forEach((goal, index) => {
+    const priority = goals.length - index;
+    if (goal.priority !== priority) {
+     goal.priority = priority;
+     this.event(state, 'reordered', goal);
+    }
+   });
+   return goals;
+  });
+ }
  reprioritize(botId:string,id:string,priority:number):BotGoal{if(!Number.isSafeInteger(priority))throw new Error('Priority must be an integer');return mutateGoalSnapshot(this.store,botId,s=>{const g=this.find(s,id);g.priority=priority;this.event(s,'reprioritized',g);return g;});}
  block(botId:string,id:string,reason:string):BotGoal{return mutateGoalSnapshot(this.store,botId,s=>{const g=this.find(s,id);if(!terminal.has(g.status)&&g.status!=='paused'&&g.status!=='pending_review'){g.status='blocked';g.blockedReason=reason;this.event(s,'blocked',g,reason);}return g;});}
  claim(botId:string,id:string,options:{strategy:string;strategyReason?:string;owner?:string;leaseMs?:number;safeToRetry?:boolean}):GoalExecution|undefined {
   return mutateGoalSnapshot(this.store,botId,s=>{
-   const g=this.find(s,id);if(g.status!=='queued'||g.activeExecutionId||g.draining)return undefined;
+   const g:StoredGoal=this.find(s,id);if(g.status!=='queued'||g.activeExecutionId||g.draining)return undefined;
+   if(g.replacementResources){
+    g.resources=g.replacementResources;
+    delete g.replacementResources;
+   }
    const settings=this.readSettings();if(this.limit(g,settings))return undefined;
    const active=s.goals.filter(other=>other.sessionId===g.sessionId&&occupiesGoalCapacity(other));
    if(active.length>=settings.maxConcurrent){g.blockedReason='Waiting for concurrency capacity';return undefined;}
-   const conflicts=s.goals.find(other=>other.id!==id&&(other.activeExecutionId||(other.wait&&(other.status==='waiting'||other.draining)))&&other.resources.some(r=>g.resources.includes(r)));
+   const conflicts=s.goals.find(other=>other.id!==g.id&&(other.activeExecutionId||(other.wait&&(other.status==='waiting'||other.draining)))&&other.resources.some(r=>g.resources.includes(r)));
    if(conflicts){g.blockedReason='Waiting for resource held by another active goal';return undefined;}
-   const e:GoalExecution={id:`exec_${randomUUID()}`,goalId:id,goalRevision:g.revision,strategy:options.strategy,owner:options.owner??'runtime',fence:++s.fence,leaseUntil:this.clock()+(options.leaseMs??settings.leaseMs),safeToRetry:options.safeToRetry??false,status:'running',startedAt:this.date()};
+   const e:GoalExecution={id:`exec_${randomUUID()}`,goalId:g.id,goalRevision:g.revision,strategy:options.strategy,owner:options.owner??'runtime',fence:++s.fence,leaseUntil:this.clock()+(options.leaseMs??settings.leaseMs),safeToRetry:options.safeToRetry??false,status:'running',startedAt:this.date()};
    s.executions.push(e);g.activeExecutionId=e.id;g.status='running';g.resumeRequested=false;g.strategy=options.strategy;g.strategyReason=options.strategyReason;g.attempts++;g.blockedReason=undefined;this.event(s,'claimed',g);return e;
   });
  }
- updateExecution(botId:string,id:string,patch:{runRef?:string;sessionId?:string;safeToRetry?:boolean;leaseUntil?:number;messageStartSeq?:number;messageEndSeq?:number}):void {mutateGoalSnapshot(this.store,botId,s=>{const e=s.executions.find(x=>x.id===id);if(!e)throw new Error('Execution not found');this.find(s,e.goalId);if(e.status!=='running'||e.leaseUntil<=this.clock())throw new Error('Execution lease expired');Object.assign(e,patch);});}
+ updateExecution(botId:string,id:string,patch:{runRef?:string;sessionId?:string;safeToRetry?:boolean;leaseUntil?:number;messageStartSeq?:number;messageEndSeq?:number}):void {
+  mutateGoalSnapshot(this.store,botId,s=>{
+   const e: StoredExecution | undefined = s.executions.find(x=>x.id===id);
+   if(!e)throw new Error('Execution not found');
+   const goal=this.find(s,e.goalId);
+   const detachedReceipt = isDetachedCommanderExecution(e) && goal.activeExecutionId === e.id && patch.leaseUntil === undefined && patch.sessionId === undefined;
+   if(!detachedReceipt && (e.status!=='running'||e.leaseUntil<=this.clock()))throw new Error('Execution lease expired');
+   Object.assign(e,patch);
+  });
+ }
  renewRunningLease(botId:string,id:string,leaseUntil:number):void {mutateGoalSnapshot(this.store,botId,s=>{const e=s.executions.find(x=>x.id===id);if(!e)throw new Error('Execution not found');const goal=this.find(s,e.goalId);if(e.status!=='running'||goal.status!=='running'||goal.activeExecutionId!==e.id)throw new Error('Execution lease expired');e.leaseUntil=leaseUntil;});}
  private limit(g:BotGoal,settings:GoalSettings,waiting=false):boolean {
   if(terminal.has(g.status)||g.status==='pending_review')return false;
@@ -201,11 +385,28 @@ export class BotGoalService {
   const execution=this.requireExecution(s,id);
   const goal=this.find(s,execution.goalId);
   this.assertReportFence(execution,result);
+  if(isDetachedCommanderExecution(execution)){
+   this.finishDetachedCommander(s,goal,execution,result);
+   return {goal,stopped:true};
+  }
   if(this.duplicateReport(s,id,result,execution))return {goal,stopped:true};
   const wasActive = this.acceptReport(s, id, execution, goal, result);
   if (wasActive) return this.settleReportGuards(s, execution, goal, result);
   this.event(s, 'superseded_result', goal, result.summary);
   return { goal, stopped: true };
+ }
+ private finishDetachedCommander(s: GoalSnapshot, goal: BotGoal, execution: StoredExecution, result: GoalReport): void {
+  // A late checkpoint can name work launched just before the control arrived.
+  // Preserve the drain receipt only while there is no successor execution.
+  delete execution.commanderDetached;
+  if (this.releaseActiveExecution(goal, execution)) goal.draining = Boolean(goal.wait);
+  this.addGoalCost(s, goal, result.costUsd);
+  const latest = s.executions.findLast(item => item.goalId === goal.id);
+  if (result.wait && latest?.id === execution.id && !goal.wait) {
+   goal.wait = result.wait;
+   goal.draining = true;
+  }
+  this.event(s, 'commander_detached', goal, result.summary);
  }
  private requireExecution(s:GoalSnapshot,id:string):GoalExecution {
   const execution=s.executions.find(item=>item.id===id);
@@ -223,7 +424,7 @@ export class BotGoalService {
   execution.status='finished';execution.summary=result.summary;execution.endedAt=this.date();
   const wasActive = this.releaseActiveExecution(goal, execution);
   this.addGoalCost(s, goal, result.costUsd);
-  goal.evidence.push(...(result.evidence??[]));
+  if (!beforeReplacement(goal, execution)) goal.evidence.push(...(result.evidence??[]));
   return wasActive;
  }
  private releaseActiveExecution(goal: BotGoal, execution: GoalExecution): boolean {
@@ -250,6 +451,12 @@ export class BotGoalService {
  }
  private settleReportGuards(s:GoalSnapshot,execution:GoalExecution,goal:BotGoal,result:GoalReport):{goal:BotGoal;stopped:boolean} {
   if(this.lateReport(s,goal,result))return {goal,stopped:true};
+  if(beforeReplacement(goal,execution)) {
+   if (result.wait) { goal.wait=result.wait;goal.draining=true; }
+   else if (!goal.wait) { goal.blockedReason=undefined; }
+   this.event(s,'replaced_result',goal,result.summary);
+   return {goal,stopped:true};
+  }
   if(this.expiredReport(s,execution,goal,result))return {goal,stopped:true};
   if(this.staleReport(s,execution,goal,result))return {goal,stopped:true};
   return {goal,stopped:false};
@@ -347,18 +554,40 @@ export class BotGoalService {
  });}
  recoverInterruptedExecution(botId: string, executionId: string): BotGoal | undefined {
   return mutateGoalSnapshot(this.store, botId, state => {
-   const execution = state.executions.find(item => item.id === executionId && item.status === 'running');
+   const execution = state.executions.find(item => item.id === executionId && (
+    item.status === 'running' || (isDetachedCommanderExecution(item) && state.goals.some(goal => goal.activeExecutionId === item.id))
+   ));
    if (!execution) return undefined;
    return this.recoverExecution(state, execution);
   });
  }
- private recoverExecution(state: GoalSnapshot, execution: GoalExecution): BotGoal | undefined {
+ private recoverExecution(state: GoalSnapshot, execution: StoredExecution, carriedWait?: GoalWait): BotGoal | undefined {
   const goal = state.goals.find(item => item.id === execution.goalId && this.visible(item));
   if (!goal) return undefined;
+  const replaced = beforeReplacement(goal, execution);
+  // Losing the canonical writer must not forget child work the detached turn already launched.
+  if (isDetachedCommanderExecution(execution) && !goal.wait) goal.wait = carriedWait ?? this.detachedWaitFor(execution, goal);
   const wasActive = this.interruptExecution(execution, goal);
-  if (wasActive) this.applyInterruptedStatus(goal, execution.safeToRetry);
+  if (wasActive) {
+   if (replaced) {
+    this.releaseSupersededGoal(goal);
+   } else {
+    this.applyInterruptedStatus(goal, execution.safeToRetry);
+    if (goal.wait) goal.draining = true;
+   }
+  }
   this.event(state, 'recovered', goal);
   return goal;
+ }
+ private releaseSupersededGoal(goal: BotGoal): void {
+  if (terminal.has(goal.status) || goal.status === 'paused') {
+   if (goal.wait) goal.draining = true;
+   return;
+  }
+  goal.status = 'queued';
+  goal.resumeRequested = true;
+  goal.draining = Boolean(goal.wait);
+  goal.blockedReason = goal.wait ? 'Previous external execution must stop before the replacement starts' : undefined;
  }
  private applyInterruptedStatus(goal: BotGoal, safeToRetry: boolean): void {
   if (terminal.has(goal.status) || goal.status === 'paused') return;
@@ -386,21 +615,24 @@ export class BotGoalService {
   if(terminal.has(goal.status)||goal.status==='paused')return;
   goal.status='queued';goal.blockedReason=undefined;goal.resumeRequested=true;goal.nextStep=nextStep;
  }
- recover(botId: string, heldExecutionIds?: ReadonlySet<string>): BotGoal[] {
-  const expired = (execution: GoalExecution) => execution.status === 'running'
-   && !(execution.leaseUntil > this.clock()) && !heldExecutionIds?.has(execution.id);
+ recover(botId: string, heldExecutionIds?: ReadonlySet<string>, carriedWaits?: ReadonlyMap<string, GoalWait>): BotGoal[] {
   const timedOut = (goal: BotGoal) => this.visible(goal) && goal.status === 'waiting'
    && goal.wait?.deadline !== undefined && goal.wait.deadline <= this.clock();
   const owner = (goals: BotGoal[], execution: GoalExecution) => goals.find(goal => goal.id === execution.goalId && this.visible(goal));
+  const expired = (goals: BotGoal[], execution: GoalExecution) => {
+   if (execution.leaseUntil > this.clock() || heldExecutionIds?.has(execution.id)) return false;
+   const goal = owner(goals, execution);
+   return !!goal && (execution.status === 'running' || this.detachedExecutionExpired(execution, goal));
+  };
 
   const snapshot = readGoalSnapshot(this.store, botId);
-  if (!snapshot.executions.some(execution => expired(execution) && owner(snapshot.goals, execution)) && !snapshot.goals.some(timedOut)) return [];
+  if (!snapshot.executions.some(execution => expired(snapshot.goals, execution)) && !snapshot.goals.some(timedOut)) return [];
 
   // A different connection can renew a lease after the read-only check. Decide again under the writer lock.
   return mutateGoalSnapshot(this.store, botId, state => {
    const changed: BotGoal[] = [];
-   for (const execution of state.executions.filter(expired)) {
-    const goal = this.recoverExecution(state, execution);
+   for (const execution of state.executions.filter(item => expired(state.goals, item))) {
+    const goal = this.recoverExecution(state, execution, carriedWaits?.get(execution.id));
     if (goal) changed.push(goal);
    }
    for (const goal of state.goals.filter(timedOut)) {

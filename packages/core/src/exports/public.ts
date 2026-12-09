@@ -756,6 +756,14 @@ export * from '../workspace/index.js';
 export * from '../teams/index.js';
 export * from '../a2ui/index.js';
 export * from '../bots/index.js';
+export {
+  GOAL_CONTROL_KEY_PREFIX,
+  type RunningGoalControlOutcome,
+  type RunningGoalControlIntentResult,
+  type RunningGoalControlReceipt,
+  type AdmitHumanSteerOptions,
+  type HumanSteerAdmission
+} from '../bots/goals/running-control.js';
 export * from '../durable/index.js';
 export { parseSessionMaxTurns } from '../runtime/session-max-turns.js';
 export * from '../auth/index.js';
@@ -969,7 +977,22 @@ export { botCollaborations } from "../bots/bot-work.js";
 
 export { decideRoutinePublication } from "../cron/routine-runtime.js";
 
-export {readBotSkillSelection, botSkillSelectionKey, selectBotSkills} from '../skills/bot-selection.js';
+export {
+  BOT_SKILL_PRELOAD_MAX,
+  readBotSkillSelection,
+  botSkillSelectionKey,
+  selectBotSkills,
+  normalizeBotSkillSelection,
+  effectiveBotPreloadSkills,
+  type BotSkillSelection
+} from '../skills/bot-selection.js';
+export {
+  BOT_PRELOAD_SKILL_CHAR_CAP,
+  BOT_PRELOAD_TOTAL_CHAR_CAP,
+  buildBotDefaultSkillsAppendix,
+  type BotPreloadHost,
+  type BotPreloadResult
+} from '../skills/bot-preload.js';
 export type {SkillManagementInput} from '../skill-proposals/management.js';
 
 export { TOOL_GROUPS, readToolExposure, writeToolExposure, clearToolExposure } from '../tools/tool-exposure.js';

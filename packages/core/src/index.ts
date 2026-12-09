@@ -53,7 +53,17 @@ export type { FactoryMachine, FactoryTask, FactorySettings, FactoryTransport } f
 
 export type { DevelopmentPolicy, DevelopmentSpec, DevelopmentState, DevelopmentPreflight } from './factory/development-types.js';
 export { BotGoalService } from './bots/goals/service.js';
+export { goalAlias, parseGoalAliasSeq } from './bots/goals/types.js';
+export {
+  GOAL_CONTROL_KEY_PREFIX,
+  type RunningGoalControlOutcome,
+  type RunningGoalControlIntentResult,
+  type RunningGoalControlReceipt,
+  type AdmitHumanSteerOptions,
+  type HumanSteerAdmission
+} from './exports/public.js';
 export type { BotGoal, GoalSettings, GoalReport } from './bots/goals/types.js';
+export { GOAL_STACK_TOOL_NAME, createGoalStackTool, buildBotGoalStackAppendix, type GoalStackToolHost } from './bots/goals/stack-tool.js';
 export { DEFAULT_BOT_FINISH_SETTINGS, readBotFinishSettings, writeBotFinishSettings, type BotFinishSettings } from './bots/goals/finish-settings.js';
 
 export { updateTaskContract, contractAppendix, type TaskContract } from './session/task-contract.js';

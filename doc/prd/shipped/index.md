@@ -2,7 +2,7 @@
 
 # 已经开发的功能
 
-已实现 498 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
+已实现 501 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
 
 ## a2ui（1）
 
@@ -93,7 +93,7 @@
 
 - `bombadil-bot-stability` Bot 切换稳定性探索
 
-## bot（148）
+## bot（151）
 
 需求正文见 [bot](bot.md)。
 
@@ -112,6 +112,7 @@
 - `bot-coaching-loop` Bot 行为契约与有证据的经验沉淀
 - `bot-coaching-playbook` 项目内置 Bot 调教流程
 - `bot-coding-agent-tools` Bot 识别并善用本机编程助手处理深度编码任务
+- `bot-commander-task-stack` Bot 主从任务栈与短编号调控
 - `bot-completion-reliability` 完成验证可追溯与任务收尾可靠性
 - `bot-composer-next-hint` Bot 输入框推荐下一句
 - `bot-concise-replies` Bot 回复默认直说结果
@@ -124,6 +125,7 @@
 - `bot-daydream-local` Bot 每日独立复盘
 - `bot-daydream-missing-session` 缺少固定对话时每日复盘继续
 - `bot-daydream-ui` Bot 每日复盘配置与治理界面
+- `bot-default-skills` Bot 默认加载技能与仅手动触发技能兼容
 - `bot-delegation-lookup` Bot 对话直接委派并打断重复查询
 - `bot-delete` 删除 Bot 并保留对话历史
 - `bot-detail-child-tasks-tab` 子任务改到详情页签
@@ -214,6 +216,7 @@
 - `bot-routine-lifecycle` Bot 可靠例行任务
 - `bot-routine-main-session` Bot 定时任务跟自己的会话走
 - `bot-row-menu` Bot 列表操作菜单
+- `bot-running-goal-control` Bot 运行中全面打通目标控制
 - `bot-runtime-log-regressions` Bot 实际运行日志回归
 - `bot-scoped-skill-sharing` Bot 私有技能沉淀与指定 Bot 共享
 - `bot-session-decisions` Bot 在同一身份的会话间找回决定

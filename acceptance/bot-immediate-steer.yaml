@@ -3,6 +3,7 @@ title: Bot 回合中直接插入并转向
 status: implemented
 notes: |
   实现任务已给出完成标准并要求直接合入。标准按用户可观察行为书写。
+  运行中发出的显式/自然语言目标控制与独立新任务由 bot-running-goal-control 在 steer 之前拦截处理，普通会话转向语义不变。
 requirement: |
   Bot 模式默认支持 steering。Bot 回合还在跑时，在对话输入框里发出的消息必须立刻出现在对话列表里，并在循环能接收的最早点插入对话，不要询问用户是否 steering。普通会话保持原来的先询问再转向。只有规范 Bot 对话会立刻插入。Bot 不能因为插入一条 steering 消息而再要一次批准。这不是工具审批。
 criteria:

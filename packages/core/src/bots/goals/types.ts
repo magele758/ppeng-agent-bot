@@ -5,12 +5,21 @@ export interface DeliveryPlan { evidenceKey?:string; criterion:number; missingFa
 export interface BotGoal {
  deliveryPlan?: DeliveryPlan;
  criteriaReview?: CriterionReview[];
- id: string; botId: string; sessionId: string; title: string; objective: string;
+ id: string; seq?: number; botId: string; sessionId: string; title: string; objective: string;
  sourceMessageId?: string; parentGoalId?: string; constraints: string[]; completionCriteria: string[];
  resources: string[]; priority: number; revision: number; status: GoalStatus;
  progress: string; nextStep?: string; blockedReason?: string; wait?: GoalWait; evidence: string[];
  budgetUsd: number; extraAttempts?: number; costUsd: number; attempts: number; noProgress: number;
  strategy?: string; strategyReason?: string; activeExecutionId?: string; draining?: boolean; resumeRequested?: boolean; createdAt: string; updatedAt: string;
+}
+export function goalAlias(seq: number | undefined): string | undefined {
+ return typeof seq === 'number' && Number.isSafeInteger(seq) && seq > 0 ? `g${seq}` : undefined;
+}
+export function parseGoalAliasSeq(token: string): number | undefined {
+ const match = token.trim().match(/^g(\d+)$/i);
+ if (!match) return undefined;
+ const seq = Number(match[1]);
+ return Number.isSafeInteger(seq) && seq > 0 ? seq : undefined;
 }
 export interface GoalExecution {
  id: string; goalId: string; goalRevision: number; strategy: string; owner: string; fence: number;
@@ -26,7 +35,7 @@ export interface GoalReport {
  eventId?: string; nextStep?: string; advanced?: boolean; correctionNeeded?: boolean; owner?: string; fence?: number;
 }
 export interface GoalIntent {
- kind: 'new_goal' | 'amend_goal' | 'query' | 'pause' | 'resume' | 'cancel';
+ kind: 'new_goal' | 'amend_goal' | 'replace_goal' | 'query' | 'pause' | 'resume' | 'cancel';
  goalId?: string; text?: string; sourceMessageId?: string; sessionId?: string;
 }
 export interface GoalEvent { id: string; type: string; goalId?: string; at: string; detail?: string }
@@ -36,5 +45,7 @@ export interface GoalSettings { maxConcurrent: number; defaultBudgetUsd: number;
 export interface GoalStore {
  getDaemonControl<T>(key: string): T | undefined;
  setDaemonControl(key: string, value: unknown): void;
+ isSessionWriterLive?(sessionId: string): boolean;
+ getSession?(sessionId: string): { metadata?: Record<string, unknown> } | undefined;
  db?: { exec(sql: string): unknown };
 }

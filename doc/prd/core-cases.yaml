@@ -42,10 +42,16 @@ cases:
       - session-recap
   - id: goal-done-means-done
     route: "#/bot"
-    aliases: [目标面板, 子任务, 完成判定, goals]
+    aliases: [目标面板, 子任务, 完成判定, goals, 运行中目标控制]
     sources:
       - apps/web-console/components/bot-work/BotGoals.tsx
       - packages/core/src/bots/goals/service.ts
+      - packages/core/src/bots/goals/running-control.ts
+      - apps/daemon/src/routes/sessions.ts
+      - apps/web-console/lib/running-goal-control.ts
+      - packages/core/test/bot-running-goal-control.test.js
+      - apps/daemon/test/running-goal-control-http.test.ts
+      - apps/web-console/lib/running-goal-control.test.ts
     title: 目标没达到不能显示完成，子任务结果回到原来的目标
     chapters:
       - 04-goals-and-collaboration
@@ -53,6 +59,8 @@ cases:
       - unified-bot-goal-lifecycle
       - bot-goal-result-return
       - bot-multi-goal-coordination
+      - bot-commander-task-stack
+      - bot-running-goal-control
       - idle-bot-goal-scheduler
       - bot-goal-review-continuation-guard
   - id: room-speaks-when-picked
@@ -91,6 +99,7 @@ cases:
       - 05-memory-skills-routines
     specs:
       - bot-scoped-skill-sharing
+      - bot-default-skills
       - bot-routine-main-session
       - daydream-idle-history
       - agent-skill-management
