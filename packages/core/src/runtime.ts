@@ -402,6 +402,77 @@ function assertFreshSessionAttachments(input: {attachmentIds?: string[]; imageAs
   }
 }
 
+function workerTaskRunMode(goal: { desiredTaskMode?: string }, requested: string): string {
+  return goal.desiredTaskMode ?? requested;
+}
+
+function stackActionWakes(action: unknown): boolean {
+  return action === 'create' || action === 'resume';
+}
+
+function wakeGoalStackTool(tool: ToolContract<Record<string, unknown>>, wake: () => void): ToolContract<Record<string, unknown>> {
+  const execute = tool.execute.bind(tool);
+  return {
+    ...tool,
+    async execute(context, args) {
+      const result = await execute(context, args);
+      if (result.ok && stackActionWakes(args.action)) wake();
+      return result;
+    }
+  };
+}
+
+interface LiveRetarget { childSessionId: string; text: string; nonce: string; goalId: string; revision: number }
+interface RetargetShape {
+  childSessionId?: string;
+  revision?: number;
+  goalId?: string;
+  pendingSteer?: { text?: string; nonce?: string };
+  goal?: { id?: string; revision?: number; pendingSteer?: { text?: string; nonce?: string } };
+}
+
+function steerTextOf(value: { text?: string; nonce?: string } | undefined): { text: string; nonce: string } | undefined {
+  if (!value?.text || !value.nonce) return undefined;
+  return { text: value.text, nonce: value.nonce };
+}
+
+function retargetSteerPayload(retarget: RetargetShape): { text: string; nonce: string } | undefined {
+  return steerTextOf(retarget.pendingSteer) ?? steerTextOf(retarget.goal?.pendingSteer);
+}
+
+function retargetGoalId(retarget: RetargetShape): string {
+  return retarget.goalId || retarget.goal?.id || '';
+}
+
+function retargetRevision(retarget: RetargetShape): number {
+  if (typeof retarget.revision === 'number') return retarget.revision;
+  if (typeof retarget.goal?.revision === 'number') return retarget.goal.revision;
+  return 0;
+}
+
+function liveRetarget(receipt: { retarget?: RetargetShape }): LiveRetarget | undefined {
+  const retarget = receipt.retarget;
+  if (!retarget) return undefined;
+  const steer = retargetSteerPayload(retarget);
+  if (!retarget.childSessionId || !steer) return undefined;
+  return { childSessionId: retarget.childSessionId, text: steer.text, nonce: steer.nonce, goalId: retargetGoalId(retarget), revision: retargetRevision(retarget) };
+}
+
+function sessionHasPendingSteer(store: SqliteStateStore, session: SessionRecord): boolean {
+  const scope = goalScope(store, session);
+  if (!scope) return false;
+  return scope.service.list(scope.botId).some(goal => goal.pendingSteer !== undefined);
+}
+
+function writeSteerNote(store: SqliteStateStore, sessionId: string, nonce: string): void {
+  const text = '[goal update] Steering the running worker now.';
+  try {
+    store.appendMessage(sessionId, 'system', [{ type: 'text', text }], { key: `goal-steer-note:${nonce}` });
+  } catch (error) {
+    if (!(error instanceof WriterClaimError)) throw error;
+  }
+}
+
 export class RawAgentRuntime {
   private readonly log = createLogger('runtime');
   readonly repoRoot: string;
@@ -854,7 +925,7 @@ export class RawAgentRuntime {
       cancelSession: (id) => this.cancelSession(id)
     }));
     this.tools.push(createGoalCheckpointTool(this.store));
-    this.tools.push(createGoalStackTool({ store: this.store, cancelSession: id => this.cancelSession(id) }));
+    this.tools.push(wakeGoalStackTool(createGoalStackTool({ store: this.store, cancelSession: id => this.cancelSession(id) }), () => this.scheduleRunningGoalTick()));
     this.tools.push(createWaitForTool(this.store));
     this.tools.push(createGoalSelfHealTool({store:this.store,selfHeal:this.selfHeal}));
     this.tools.push(createGoalFactoryDevelopmentTool({store:this.store,factory:this.factory}));
@@ -886,7 +957,7 @@ export class RawAgentRuntime {
             ...inheritBotIdentityMetadata(context.session,this.store),...inheritForkRetrievalMetadata(context.session.metadata),permissionMode:childPermissionMode(context.session.metadata),
             botId:scope.botId,botGoalId:request.goalId,botGoalScopeSessionId:scope.sessionId,botGoalWorker:true,
             botGoalWorkerRevision:request.revision,botGoalWorkerExecutionId:request.executionId,botGoalWorkerFence:execution.fence,
-            taskRunMode:request.taskMode,...(request.strategy==='ptc'?{orchestrationEngine:'ptc'}:{})}});
+            taskRunMode:workerTaskRunMode(goal, request.taskMode),...(request.strategy==='ptc'?{orchestrationEngine:'ptc'}:{})}});
         this.store.appendMessage(child.id,'user',forkOpeningMessage({store:this.store,parentSessionId:context.session.id,childSessionId:child.id,taskText:request.task}));
         this.store.enqueueSteer(child.id,'[goal worker] You are the isolated executor already launched for this objective. The parent has fulfilled the request to delegate to an independent subtask. Perform the concrete deliverable and verify it yourself; do not delegate the same objective again. Preserve every artifact, constraint and completion condition in the task.',{role:'system',key:'goal-worker-role'});
         this.emitTrace(context.session.id, childSessionTrace(child.id, 'bot-goal-worker'));
@@ -1540,6 +1611,21 @@ export class RawAgentRuntime {
     return this.applyHumanGoalControl(session, { ...classified, text, options });
   }
 
+  private confirmRetargetSteer(session: SessionRecord, receipt: { retarget?: RetargetShape }): void {
+    const retarget = liveRetarget(receipt);
+    if (retarget) this.deliverSupervisorDirective(session, retarget);
+    else if (sessionHasPendingSteer(this.store, session)) this.scheduleRunningGoalTick();
+  }
+
+  private deliverSupervisorDirective(session: SessionRecord, retarget: LiveRetarget): void {
+    this.enqueueSteer(retarget.childSessionId, `[supervisor directive] ${retarget.text}`, {
+      role: 'system',
+      key: `goal-steer:${retarget.goalId}:${retarget.revision}:${retarget.nonce}`
+    });
+    writeSteerNote(this.store, session.id, retarget.nonce);
+    this.scheduleRunningGoalTick();
+  }
+
   private applyHumanGoalControl(session: SessionRecord, input: Parameters<typeof applyRunningGoalControl>[2]): HumanSteerAdmission {
     const receipt = applyRunningGoalControl({
       ...this.goalRuntimeHost(),
@@ -1547,6 +1633,7 @@ export class RawAgentRuntime {
       scheduleHumanContinuations: () => this.scheduleHumanContinuations(),
       scheduleGoalTick: () => this.scheduleRunningGoalTick()
     }, session, input);
+    this.confirmRetargetSteer(session, receipt as { retarget?: RetargetShape });
     if (receipt.duplicate || !input.residualSteerText) return { route: 'goal_control', receipt };
     const residualAck = this.enqueueSteer(session.id, input.residualSteerText, input.options);
     return { route: 'goal_control', receipt, residualAck };
