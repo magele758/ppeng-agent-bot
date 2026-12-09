@@ -481,18 +481,26 @@ function currentGoalOf(service:BotGoalService,botId:string,session:SessionRecord
 function substantiveText(part:{type:string;text?:string}):boolean {
  return part.type==='text'&&!!part.text?.trim()&&part.text.trim()!=='…';
 }
-function answeredInChat(host:GoalRuntimeHost,session:SessionRecord,goal:BotGoal):boolean {
- const messages=host.store.foldMessages(session.id);
+type FoldedMessages = ReturnType<GoalRuntimeHost['store']['foldMessages']>;
+function answeredInChat(host:GoalRuntimeHost,session:SessionRecord,goal:BotGoal,getMessages?:()=>FoldedMessages):boolean {
+ const messages=getMessages?getMessages():host.store.foldMessages(session.id);
  const sourceAt=goal.sourceMessageId?messages.find(message=>message.id===goal.sourceMessageId)?.createdAt:undefined;
  return messages.some(message=>message.role==='assistant'&&message.parts.some(substantiveText)&&(!sourceAt||message.createdAt>=sourceAt));
 }
-/** A goal the current chat already answered, with no unfinished next step and no request for another executor. */
-export function goalAlreadyHandled(host:GoalRuntimeHost,session:SessionRecord,goal:BotGoal):boolean {
- if(session.metadata?.canonicalBotChat!==true||goal.attempts>0||goal.evidence.length>0)return false;
- if(goal.nextStep?.trim()||goal.resumeRequested)return false;
+function chatHandledGate(session:SessionRecord,goal:BotGoal):boolean {
+ if(session.metadata?.canonicalBotChat!==true||goal.attempts>0||goal.evidence.length>0)return true;
+ return !!(goal.nextStep?.trim()||goal.resumeRequested);
+}
+function foregroundGeneralGoal(goal:BotGoal):boolean {
  const task=goalExecutionTask(goal);
- if(goalWorkKind(task)!=='general'||!isSelfContainedBotWork(task)||goalNeedsIsolatedExecutor(task)||goalSpecialist(task))return false;
- return answeredInChat(host,session,goal);
+ if(goalWorkKind(task)!=='general'||!isSelfContainedBotWork(task))return false;
+ return !goalNeedsIsolatedExecutor(task)&&!goalSpecialist(task);
+}
+/** A goal the current chat already answered, with no unfinished next step and no request for another executor. */
+export function goalAlreadyHandled(host:GoalRuntimeHost,session:SessionRecord,goal:BotGoal,getMessages?:()=>FoldedMessages):boolean {
+ if(chatHandledGate(session,goal))return false;
+ if(!foregroundGeneralGoal(goal))return false;
+ return answeredInChat(host,session,goal,getMessages);
 }
 function executionStillRunning(service:BotGoalService,botId:string,session:SessionRecord,goal:BotGoal,currentId:string):boolean {
  const active=service.executions(botId,goal.id).find(execution=>execution.id===currentId);
