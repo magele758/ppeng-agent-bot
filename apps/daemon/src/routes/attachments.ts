@@ -11,7 +11,9 @@ import {
   NotFoundError,
   readBrowserSettings,
   readIngestionSettings,
+  detectLocalProxyFakeIpInterfaces,
   readWebSettings,
+  resolveProxyFakeIpMode,
   resolveWebSearchTemplate,
   ValidationError,
   writeBrowserSettings,
@@ -27,6 +29,13 @@ import type { IncomingMessage } from 'node:http';
 import type { RouteSpec } from '../routing.js';
 import { json } from '../http-utils.js';
 import { wrapSessionIdRoutes } from '../session-guard.js';
+
+function proxyWebEffective(runtime: RawAgentRuntime) {
+  return {
+    proxyFakeIpMode: resolveProxyFakeIpMode(runtime.store, process.env),
+    fakeIpInterfaceDetected: detectLocalProxyFakeIpInterfaces().size > 0
+  };
+}
 
 async function ingestStreamUpload(runtime: RawAgentRuntime, id: string, request: IncomingMessage) {
   try {
@@ -101,7 +110,8 @@ export function attachmentRoutes(runtime: RawAgentRuntime): RouteSpec[] {
               ? 'ui'
               : process.env.RAW_AGENT_WEB_SEARCH_URL?.trim()
                 ? 'env_or_default'
-                : 'default'
+                : 'default',
+            ...proxyWebEffective(runtime)
           }
         });
       }
@@ -117,7 +127,8 @@ export function attachmentRoutes(runtime: RawAgentRuntime): RouteSpec[] {
           effective: {
             searchUrl: settings.searchUrl,
             configured: Boolean(settings.searchUrl),
-            source: 'ui'
+            source: 'ui',
+            ...proxyWebEffective(runtime)
           }
         });
       }
