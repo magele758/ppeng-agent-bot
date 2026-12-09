@@ -1,23 +1,31 @@
 # Formal + real process verification only (coverage lane).
 # Called by PR release gate for core-path PRs (CI layering A), and by
 # release-gate.yml so Formal steps stay a single source of truth.
-# Two formal shards upload lane artifacts; verify merges same-run evidence
-# and emits the four authoritative coverage/formal reports.
+# Four formal shards upload lane artifacts. verify (default on) calls
+# formal-verify.yml to merge same-run evidence into the four authoritative
+# coverage/formal reports. Release gate passes run_verify: false and schedules
+# formal-verify beside CRAP instead.
 # Does NOT run unit-coverage, CRAP, mutation, or the rest of the Release pack.
 name: Formal only
 on:
-  workflow_call: null
+  workflow_call:
+    inputs:
+      run_verify:
+        description: Merge shard evidence into the four authoritative formal reports
+        type: boolean
+        required: false
+        default: true
 permissions:
   contents: read
 jobs:
   formal:
-    name: Formal + real process verification (${{ matrix.shard }}/2)
+    name: Formal + real process verification (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     env:
       CI_VERIFICATION_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
     steps:
@@ -47,14 +55,14 @@ jobs:
       - name: Run formal coverage lane
         run: |-
           mkdir -p "$RUNNER_TEMP/validation"
-          node scripts/ci/validation-lane.mjs formal --out "$RUNNER_TEMP/validation/formal-shard-${{ matrix.shard }}" --shard "${{ matrix.shard }}/2"
+          node scripts/ci/validation-lane.mjs formal --out "$RUNNER_TEMP/validation/formal-shard-${{ matrix.shard }}" --shard "${{ matrix.shard }}/4"
         env:
           CI_VERIFICATION_EVIDENCE_DIR: ${{ runner.temp }}/verification-evidence
       - name: Preserve validation-formal
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: validation-formal-shard-${{ matrix.shard }}-of-2
+          name: validation-formal-shard-${{ matrix.shard }}-of-4
           path: ${{ runner.temp }}/validation/formal-shard-${{ matrix.shard }}
           if-no-files-found: ignore
           retention-days: 30
@@ -78,82 +86,6 @@ jobs:
         if: success()
         run: node scripts/ci/require-nonempty-artifacts.mjs "$RUNNER_TEMP/validation/formal-shard-${{ matrix.shard }}" "$RUNNER_TEMP/validation/formal-shard-${{ matrix.shard }}/results"
   verify:
-    name: Formal verification reports (merged evidence)
     needs: formal
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      CI_VERIFICATION_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: pnpm/action-setup@v4
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version-file: .nvmrc
-          cache: pnpm
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-      - name: TypeScript build (workspace packages)
-        run: node scripts/build-workspace.mjs
-      - name: Allow precheck network namespaces
-        run: |
-          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          fi
-      - name: Download shard verification evidence
-        uses: actions/download-artifact@v4
-        with:
-          pattern: verification-reuse-evidence-*
-          merge-multiple: true
-          path: ${{ runner.temp }}/verification-evidence
-      - name: Run formal verification reports
-        run: node scripts/formal/run-formal-regression.mjs --verification-only
-        env:
-          CI_VERIFICATION_EVIDENCE_DIR: ${{ runner.temp }}/verification-evidence
-      - name: Upload pairing verification evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: tool-call-pairing-verification
-          path: coverage/formal/pairing/
-          if-no-files-found: ignore
-          retention-days: 30
-      - name: Upload lifecycle verification evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: session-lifecycle-verification
-          path: coverage/formal/lifecycle/
-          if-no-files-found: ignore
-          retention-days: 30
-      - name: Upload restart verification evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: session-restart-recovery-verification
-          path: coverage/formal/restart/
-          if-no-files-found: ignore
-          retention-days: 30
-      - name: Upload concurrency verification evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: session-multiprocess-concurrency-verification
-          path: coverage/formal/concurrency/
-          if-no-files-found: ignore
-          retention-days: 30
-      - name: Preserve verification reuse records
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: verification-reuse-evidence
-          path: ${{ runner.temp }}/verification-evidence/
-          if-no-files-found: ignore
-          retention-days: 30
-      - name: Require formal verification reports
-        if: success()
-        run: node scripts/ci/require-nonempty-artifacts.mjs coverage/formal/pairing coverage/formal/lifecycle coverage/formal/restart coverage/formal/concurrency
+    if: ${{ inputs.run_verify }}
+    uses: ./.github/workflows/formal-verify.yml
