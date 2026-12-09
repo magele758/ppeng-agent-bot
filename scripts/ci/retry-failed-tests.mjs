@@ -6,11 +6,13 @@
  *
  * Usage: node scripts/ci/retry-failed-tests.mjs [--script test:unit] [--label unit] [--report <file.json>]
  *        [--junit <file.xml>] [--max-retry-files 10] [--cwd <dir with package.json>]
+ *        [--lane unit|formal] [--shard k/N (unit lane only)] [--concurrency N]
  *
  * --junit writes JUnit for the first pass to <file.xml> and for each retry to <file>.retry-N.xml.
  */
 import { spawnSync } from 'node:child_process';
 import { discoverTests } from './test-partition.mjs';
+import { defaultTestConcurrency, orderLongestFirst, parseShardSpec, shardFilesLpt } from './lpt-shard.mjs';
 import { shellQuote } from './flaky-retry-lib.mjs';
 import { sanitizeScriptEnv } from '../spawn-utils.mjs';
 import { attachIsolatedTmp } from './test-tmpdir.mjs';
@@ -46,9 +48,23 @@ function parseArgs(argv) {
     else if (a === '--report') args.report = argv[++i];
     else if (a === '--max-retry-files') args.maxRetryFiles = Number(argv[++i]);
     else if (a === '--cwd') args.cwd = path.resolve(argv[++i]);
+    else if (a === '--shard') args.shard = parseShardSpec(argv[++i]);
+    else if (a === '--concurrency') {
+      const raw = argv[++i];
+      if (!/^[1-9]\d*$/.test(String(raw))) throw new Error(`Invalid --concurrency "${raw}": expected a positive integer`);
+      args.concurrency = Number(raw);
+    }
     else throw new Error(`unknown argument: ${a}`);
   }
   return args;
+}
+
+/** Replace (or add) the `--test-concurrency=` flag; every other flag is kept as is. */
+function withConcurrency(flags, concurrency) {
+  const next = flags.filter((f) => !f.startsWith('--test-concurrency='));
+  const at = next.indexOf('--test');
+  next.splice(at + 1, 0, `--test-concurrency=${concurrency}`);
+  return next;
 }
 
 function main() {
@@ -56,10 +72,18 @@ function main() {
   const root = args.cwd;
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   let command = pkg.scripts?.[args.script];
-  if(args.lane){
-    if(!['unit','formal'].includes(args.lane)||args.script!=='test:unit')throw new Error('Invalid test partition');
-    const plan=discoverTests({root,command});
-    command=['node',...plan.flags,...plan[args.lane].map(shellQuote)].join(' ');
+  if (args.shard && args.lane !== 'unit') throw new Error('--shard is only valid with --lane unit');
+  if (args.lane) {
+    if (!['unit', 'formal'].includes(args.lane) || args.script !== 'test:unit') throw new Error('Invalid test partition');
+    const plan = discoverTests({ root, command });
+    let selected = plan[args.lane];
+    if (args.shard) selected = shardFilesLpt(selected, args.shard);
+    if (!selected.length) throw new Error(`Empty ${args.lane} selection${args.shard ? ` for shard ${args.shard.index}/${args.shard.count}` : ''}`);
+    const flags = withConcurrency(plan.flags, defaultTestConcurrency(args.concurrency));
+    command = ['node', ...flags, ...orderLongestFirst(selected).map(shellQuote)].join(' ');
+  } else if (args.concurrency && command) {
+    const { flags, patterns } = splitNodeTestCommand(command);
+    command = ['node', ...withConcurrency(flags, args.concurrency), ...patterns].join(' ');
   }
   if (!command) throw new Error(`package.json has no script "${args.script}"`);
   const { flags } = splitNodeTestCommand(command);

@@ -1,0 +1,76 @@
+// Longest-processing-time-first unit sharding. Deterministic and disjoint: the same
+// file list and weights always produce the same partition on every shard runner.
+import os from 'node:os';
+
+export const KNOWN_SLOW_MS = {
+  'scripts/test/bot-http-soak-harness.test.mjs': 95400,
+  'packages/core/test/model-fallback.test.js': 85300,
+  'packages/core/test/upstream-replay.test.js': 62400,
+  'packages/core/test/bot-goal-live-chain.test.js': 60400,
+  'scripts/test/bot-http-load-harness.test.mjs': 58400,
+  'packages/core/test/bypass-skill-write.test.js': 28300,
+  'scripts/test/pnpm-dev-start.test.mjs': 26800,
+  'packages/core/test/skill-capture-http.test.js': 19700,
+  'packages/core/test/factory-development-worker-security.test.js': 16300,
+  'packages/core/test/routine-strict-precheck.test.js': 15800,
+  'packages/core/test/routine-precheck.test.js': 15700,
+  'scripts/test/eval-directional-regret.test.mjs': 15500,
+  'packages/core/test/daydream-runtime.test.js': 15200,
+  'packages/core/test/bot-scoped-skills.test.js': 14800,
+  'packages/core/test/fd-lock.test.js': 12800,
+  'scripts/test/harness-quality.test.mjs': 10900,
+  'scripts/test/sse-disconnect.test.mjs': 9900,
+  'packages/core/test/steer-tool-continuity.test.js': 9300,
+  'packages/core/test/bot-forever-chat.test.js': 8600,
+  'packages/core/test/cancel-all-sessions.test.js': 8600,
+  'scripts/test/release-workflow-policy.test.mjs': 6600,
+  'packages/core/test/runtime.test.js': 6500,
+  'scripts/test/dev-lab-process-cleanup.test.mjs': 6500,
+  'apps/daemon/test/composer-hint.test.ts': 6000,
+  'scripts/test/bot-migration-rollback.test.mjs': 5900
+};
+
+export const DEFAULT_WEIGHT_MS = 500;
+
+const weightOf = (file, weights) => {
+  const w = weights?.[file];
+  return Number.isFinite(w) && w >= 0 ? w : DEFAULT_WEIGHT_MS;
+};
+
+export function orderLongestFirst(files, weights = KNOWN_SLOW_MS) {
+  return [...files].sort((a, b) => weightOf(b, weights) - weightOf(a, weights) || (a < b ? -1 : a > b ? 1 : 0));
+}
+
+export function parseShardSpec(raw) {
+  const match = /^(\d+)\/(\d+)$/.exec(String(raw ?? '').trim());
+  if (!match) throw new Error(`Invalid shard "${raw}": expected k/N with positive integers`);
+  const index = Number(match[1]);
+  const count = Number(match[2]);
+  if (!Number.isSafeInteger(index) || !Number.isSafeInteger(count) || index < 1 || count < 1 || index > count) {
+    throw new Error(`Invalid shard "${raw}": require 1 <= k <= N`);
+  }
+  return { index, count };
+}
+
+export function shardFilesLpt(files, shard, weights = KNOWN_SLOW_MS) {
+  const { index, count } = shard ?? {};
+  if (!Number.isSafeInteger(index) || !Number.isSafeInteger(count) || index < 1 || count < 1 || index > count) {
+    throw new Error(`Invalid shard ${JSON.stringify(shard)}: require 1 <= index <= count`);
+  }
+  if (new Set(files).size !== files.length) throw new Error('Duplicate files in shard input');
+  const totals = new Array(count).fill(0);
+  const buckets = Array.from({ length: count }, () => []);
+  for (const file of orderLongestFirst(files, weights)) {
+    let best = 0;
+    for (let i = 1; i < count; i++) if (totals[i] < totals[best]) best = i;
+    buckets[best].push(file);
+    totals[best] += weightOf(file, weights);
+  }
+  return orderLongestFirst(buckets[index - 1], weights);
+}
+
+export function defaultTestConcurrency(override) {
+  const n = typeof override === 'string' && /^\d+$/.test(override.trim()) ? Number(override) : override;
+  if (Number.isSafeInteger(n) && n > 0) return n;
+  return Math.max(2, Math.min(6, os.availableParallelism()));
+}
