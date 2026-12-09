@@ -95,6 +95,40 @@ async function probeAutoPostgres(
   return out;
 }
 
+async function runAutoMigratePostgres(
+  pool: Pool,
+  pgFeatures: ReadonlyArray<'eventBuffer' | 'skillRegistry'>,
+  isExplicit: (feature: StorageFeature) => boolean,
+  closers: Array<() => Promise<void>>,
+  fallbacks: StorageFallbacks,
+  warnings: ConfigNote[],
+  log?: { warn(message: string): void }
+): Promise<void> {
+  try {
+    await applyPgMigrations(pool);
+  } catch (e) {
+    if (pgFeatures.some((f) => isExplicit(f))) {
+      const end = closers.pop();
+      try {
+        await end?.();
+      } catch {
+        // Keep the migration failure as the surfaced error.
+      }
+      throw e;
+    }
+    const n: ConfigNote = {
+      code: 'pg_migration_failed',
+      message: `PostgreSQL schema migration failed (${errText(e)}); using local mode.`,
+      params: { error: errText(e) }
+    };
+    for (const f of pgFeatures) {
+      fallbacks[f] = n;
+      warnings.push(n);
+      log?.warn(`[config] storage.${f}: ${n.message}`);
+    }
+  }
+}
+
 /**
  * Async wiring for cloud providers. Local defaults return immediately without opening PG/Redis.
  *
@@ -141,31 +175,8 @@ export async function createCoreStorageContext(
     pool = holder.pool;
     closers.push(holder.end);
 
-    const autoMigrate = options.autoMigrate ?? env.RAW_AGENT_PG_AUTO_MIGRATE === '1';
-    if (autoMigrate) {
-      try {
-        await applyPgMigrations(pool);
-      } catch (e) {
-        if (pgFeatures.some((f) => isExplicit(f))) {
-          const end = closers.pop();
-          try {
-            await end?.();
-          } catch {
-            // Keep the migration failure as the surfaced error.
-          }
-          throw e;
-        }
-        const n: ConfigNote = {
-          code: 'pg_migration_failed',
-          message: `PostgreSQL schema migration failed (${errText(e)}); using local mode.`,
-          params: { error: errText(e) }
-        };
-        for (const f of pgFeatures) {
-          fallbacks[f] = n;
-          warnings.push(n);
-          log?.warn(`[config] storage.${f}: ${n.message}`);
-        }
-      }
+    if (options.autoMigrate ?? env.RAW_AGENT_PG_AUTO_MIGRATE === '1') {
+      await runAutoMigratePostgres(pool, pgFeatures, isExplicit, closers, fallbacks, warnings, log);
     }
 
     const autoOnes = pgFeatures.filter((f) => !isExplicit(f) && !fallbacks[f]);
