@@ -18,6 +18,7 @@ function loadModule() {
     normalizeSkillPolicy: (raw: unknown) => { mode: 'all' | 'selected'; ids: string[]; preloadIds: string[] };
     withSkillEnabled: (policy: { mode: 'all' | 'selected'; ids: string[]; preloadIds: string[] }, skillId: string, enabled: boolean) => { mode: 'all' | 'selected'; ids: string[]; preloadIds: string[] };
     withSkillPreload: (policy: { mode: 'all' | 'selected'; ids: string[]; preloadIds: string[] }, skillId: string, enabled: boolean) => { mode: 'all' | 'selected'; ids: string[]; preloadIds: string[] } | 'limit';
+    saveResultMessage: (next: { ignoredPreloadIds?: string[] }, submitted: readonly string[], t: (key: string, vars?: Record<string, string | number>) => string) => string;
     BotDetailSkillPreloadControl: React.ComponentType<Record<string, unknown>>;
   } };
   const requireComponent = (id: string) => {
@@ -96,4 +97,76 @@ test('preload lists ignore blanks and stop at the cap [AC:bot-default-skills#AC-
   assert.match(skills, /<SkillPanel key=\{botId\}/);
   assert.match(skills, /withSkillEnabled/);
   assert.match(skills, /JSON\.stringify\(\{ policy, revision: data\?\.revision \}\)/);
+});
+
+function zhText(key: string, vars?: Record<string, string | number>) {
+  const text = key.split('.').reduce<unknown>((node, part) => (node && typeof node === 'object' ? (node as Record<string, unknown>)[part] : undefined), zh);
+  return typeof text === 'string' ? text.replace(/\{([A-Za-z0-9_]+)\}/g, (_matched, name: string) => vars && name in vars ? String(vars[name]) : _matched) : key;
+}
+
+function renderPreload(props: Record<string, unknown>) {
+  return renderToStaticMarkup(React.createElement(api.BotDetailSkillPreloadControl, {
+    skillId: 'bro',
+    skillName: 'bro',
+    manualOnly: false,
+    disabled: false,
+    onChange: () => undefined,
+    ...props,
+  }));
+}
+
+test('unsaved default load stays pending with an inline save until the server accepts it [AC:bot-skill-explicit-and-save-ux#AC-3]', () => {
+  const unsaved = renderPreload({
+    policy: { mode: 'all', ids: [], preloadIds: ['bro'] },
+    savedPreloadIds: [],
+    onSave: () => undefined,
+  });
+  assert.doesNotMatch(unsaved, /已设为默认加载/);
+  assert.match(unsaved, /data-testid="skill-preload-unsaved"/);
+  assert.match(unsaved, /待保存：默认加载尚未写入/);
+  assert.match(unsaved, /data-testid="skill-preload-inline-save"/);
+  assert.match(unsaved, /保存/);
+
+  const stored = renderPreload({
+    policy: { mode: 'all', ids: [], preloadIds: ['bro'] },
+    savedPreloadIds: ['bro'],
+    onSave: () => undefined,
+    saveError: 'should stay off a saved row',
+  });
+  assert.match(stored, /已设为默认加载/);
+  assert.doesNotMatch(stored, /data-testid="skill-preload-unsaved"/);
+  assert.doesNotMatch(stored, /data-testid="skill-preload-inline-save"/);
+  assert.doesNotMatch(stored, /data-testid="skill-preload-error"/);
+
+  const removal = renderPreload({
+    policy: { mode: 'all', ids: [], preloadIds: [] },
+    savedPreloadIds: ['bro'],
+    onSave: () => undefined,
+    saving: true,
+    saveError: 'revision conflict',
+  });
+  assert.doesNotMatch(removal, /已设为默认加载/);
+  assert.match(removal, /data-testid="skill-preload-unsaved"/);
+  assert.match(removal, /待保存：已取消默认加载/);
+  assert.match(removal, /data-testid="skill-preload-inline-save"[^>]*disabled/);
+  assert.match(removal, /data-testid="skill-preload-error"/);
+  assert.match(removal, /revision conflict/);
+
+  const warned = api.saveResultMessage({ ignoredPreloadIds: ['other', 'bro'] }, ['planning', 'bro'], zhText);
+  assert.equal(warned, zhText('skillProposals.preloadIgnoredWarn', { ids: 'bro' }));
+  assert.equal(
+    api.saveResultMessage({ ignoredPreloadIds: ['b', 'a'] }, ['a', 'b'], zhText),
+    zhText('skillProposals.preloadIgnoredWarn', { ids: 'a, b' }),
+  );
+  assert.equal(api.saveResultMessage({ ignoredPreloadIds: ['other'] }, ['bro'], zhText), zhText('botSettings.nextStep'));
+  assert.equal(api.saveResultMessage({}, ['bro'], zhText), zhText('botSettings.nextStep'));
+
+  const skills = readFileSync(new URL('./BotDetailSkills.tsx', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('./BotDetailSkills.module.css', import.meta.url), 'utf8');
+  assert.match(skills, /saveResultMessage\(next, submittedPins\(policy\), t\)/);
+  assert.match(skills, /savedPreloadIds=\{data\?\.policy\.preloadIds\}/);
+  assert.match(skills, /className=\{styles\.stickyBar\}/);
+  assert.match(css, /position:\s*sticky/);
+  assert.match(css, /top:\s*0/);
+  assert.match(css, /z-index:\s*2/);
 });

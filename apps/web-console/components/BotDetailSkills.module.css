@@ -1,4 +1,15 @@
 .root { display: grid; gap: 16px; min-width: 0; overflow-wrap: anywhere; }
+.stickyBar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: grid;
+  gap: 8px;
+  background: var(--ui-home-panel, var(--surface, var(--bg, #fff)));
+  padding: 6px 0 8px;
+  border-bottom: 1px solid var(--ui-home-line, var(--border, rgba(128,128,128,0.2)));
+}
+.stickyBar > p { margin: 0; }
 .root > h4, .root > p { margin: 0; }
 .controls { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 8px; min-width: 0; }
 .controls > label { display: flex; flex-direction: column; gap: 6px; flex: 1 1 200px; min-width: 0; }
