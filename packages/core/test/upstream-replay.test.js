@@ -20,6 +20,7 @@ import { classifyModelError, isUpstreamRetryableCategory } from '../dist/model/e
 import { RawAgentRuntime } from '../dist/runtime.js';
 import { writeModelFallbackSettings } from '../dist/model/fallback-chain.js';
 import { setCatalogDefaultRef, upsertProvider } from '../dist/model/provider-catalog.js';
+import { withCompressedLongTimers } from './helpers/fast-backoff.js';
 
 const FIXTURE_DIR = join(dirname(fileURLToPath(import.meta.url)), '../../agent-loop/src/testing/upstream-fixtures');
 const fixtures = loadReplayFixtures(FIXTURE_DIR);
@@ -86,6 +87,7 @@ function visibleText(chunks) {
 }
 
 test('runtime fallback after a mid-stream drop resets the client stream; transcript keeps only the backup answer', async (t) => {
+  await withCompressedLongTimers(async () => {
   const primary = await startReplayServer([{ status: 200, end: 'destroy', events: [chatChunk('PARTIAL-FROM-PRIMARY ')] }]);
   const backup = await startReplayServer([
     { status: 200, events: [chatChunk('hello '), chatChunk('from backup', 'stop'), { data: '[DONE]' }] }
@@ -148,4 +150,5 @@ test('runtime fallback after a mid-stream drop resets the client stream; transcr
     await primary.close();
     await backup.close();
   }
+  });
 });
