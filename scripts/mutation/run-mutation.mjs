@@ -657,7 +657,7 @@ async function runTargetSchemata(id, mod, target, args, onResult) {
           if (!initRes.ok || !initRes.msg?.ok) {
             await closeWorker(worker, true);
             worker = null;
-            continue;
+            return;
           }
         }
 

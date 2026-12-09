@@ -434,12 +434,21 @@ async function runCleanPass(indices, session = null) {
   const enteredSuites = new Set();
   const recorded = [];
   const timings = new Map();
+  const profiledFailures = [];
   const started = performance.now();
   try {
     for (const idx of indices) {
       const entry = collectedTests[idx];
       const t0 = performance.now();
-      await runSingleCollectedTest(entry, enteredSuites);
+      try {
+        await runSingleCollectedTest(entry, enteredSuites);
+      } catch (err) {
+        // Pass 1 runs with V8 precise coverage enabled (2-3x slower on tight loops), which can
+        // trip timing-budget assertions. Capture coverage anyway and enforce strict pass in
+        // unprofiled Pass 2 (and a clean re-check).
+        if (!session) throw err;
+        profiledFailures.push(entry.idx);
+      }
       const ms = Math.round((performance.now() - t0) * 1000) / 1000;
       timings.set(entry.idx, ms);
       if (session) {
@@ -458,7 +467,7 @@ async function runCleanPass(indices, session = null) {
     const afterErr = await runSuiteAfterHooks(enteredSuites);
     if (afterErr) throw afterErr;
   }
-  return { recorded, timings, durationMs: Math.round(performance.now() - started) };
+  return { recorded, timings, profiledFailures, durationMs: Math.round(performance.now() - started) };
 }
 
 async function handleInit({ targetUrl, schemaFile, testFiles, mode = 'full', verifyTestIndices }) {
@@ -532,6 +541,9 @@ async function handleInit({ targetUrl, schemaFile, testFiles, mode = 'full', ver
       .sort((a, b) => a.ms - b.ms || a.idx - b.idx)
       .map((t) => t.idx);
     const pass2 = await runCleanPass(fastestOrder, null);
+    if (pass1.profiledFailures.length) {
+      await runCleanPass(pass1.profiledFailures, null);
+    }
 
     // Replace Pass 1 (profiler-inflated) per-test durations with true unprofiled Pass 2 durations.
     const tests = pass1.recorded.map((t) => ({
