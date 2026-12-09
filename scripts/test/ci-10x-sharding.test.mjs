@@ -209,7 +209,7 @@ test('core-unit scope is longest-first and still excludes formal tests [AC:ci-ga
   const files = coreUnitFiles();
   assert.deepEqual(files, orderLongestFirst(files));
   assert.ok(files.includes('packages/core/test/model-fallback.test.js'));
-  assert.equal(files[0], 'packages/core/test/model-fallback.test.js');
+  assert.equal(files[0], 'packages/core/test/fd-lock.test.js');
   const plan = { unit: ['packages/core/test/a.test.js', 'scripts/test/x.test.mjs', 'packages/core/test/model-fallback.test.js'], formal: [] };
   assert.deepEqual(coreUnitFiles(plan), ['packages/core/test/model-fallback.test.js', 'packages/core/test/a.test.js']);
 });
@@ -235,25 +235,60 @@ test('core-unit main fails when either parallel suite fails [AC:ci-gate-10x-spee
 });
 
 const FORMAL_CONCURRENCY = 'scripts/test/session-multiprocess-concurrency-verification.test.mjs';
-const FORMAL_STATE = 'scripts/test/session-multiprocess-state-consistency.test.mjs';
+const FORMAL_MUTATIONS = 'scripts/test/session-multiprocess-concurrency-mutations-verification.test.mjs';
 const FORMAL_RESTART = 'scripts/test/session-restart-recovery-verification.test.mjs';
-const FORMAL_LIFECYCLE = 'scripts/test/session-lifecycle-verification.test.mjs';
-const FORMAL_PAIRING = 'scripts/test/tool-call-pairing-verification.test.mjs';
 
-test('formal 2-way LPT covers every formal file once and keeps the heavy pair together [AC:ci-gate-formal-sharding#AC-1]', () => {
-  const { formal } = discoverTests();
-  const parts = [1, 2].map((index) => shardFilesLpt(formal, { index, count: 2 }));
+function shardWeight(list) {
+  return list.reduce((sum, file) => sum + (KNOWN_SLOW_MS[file] ?? 500), 0);
+}
+
+function assertClosedShards(parts, files) {
   const union = parts.flat();
   assert.equal(new Set(union).size, union.length, 'no overlap');
-  assert.deepEqual(union.sort(), [...formal].sort(), 'no omission');
-  const weight = (list) => list.reduce((sum, file) => sum + (KNOWN_SLOW_MS[file] ?? 500), 0);
-  const totals = parts.map(weight);
+  assert.deepEqual([...union].sort(), [...files].sort(), 'no omission');
+  for (const part of parts) assert.ok(part.length > 0, 'empty shard');
+}
+
+function concurrencyCriteria(file) {
+  const pattern = /\[AC:session-multiprocess-concurrency-verification#(AC-\d+)\]/g;
+  return [...readFileSync(file, 'utf8').matchAll(pattern)].map((match) => match[1]);
+}
+
+test('formal 2-way LPT covers every formal file once and separates concurrency from restart [AC:ci-gate-formal-sharding#AC-1]', () => {
+  const { formal } = discoverTests();
+  const parts = [1, 2].map((index) => shardFilesLpt(formal, { index, count: 2 }));
+  assertClosedShards(parts, formal);
+  const totals = parts.map(shardWeight);
   assert.ok(Math.min(...totals) > 0 && Math.max(...totals) / Math.min(...totals) <= 1.25, `unbalanced ${totals}`);
-  const heavyShard = parts.findIndex((part) => part.includes(FORMAL_CONCURRENCY));
-  assert.ok(heavyShard >= 0);
-  assert.ok(parts[heavyShard].includes(FORMAL_STATE));
-  for (const file of [FORMAL_RESTART, FORMAL_LIFECYCLE, FORMAL_PAIRING]) assert.equal(parts[heavyShard].includes(file), false, file);
-  assert.notEqual(parts[0].includes(FORMAL_CONCURRENCY), parts[0].includes(FORMAL_RESTART));
+  const concurrencyShard = parts.findIndex((part) => part.includes(FORMAL_CONCURRENCY));
+  const restartShard = parts.findIndex((part) => part.includes(FORMAL_RESTART));
+  assert.ok(concurrencyShard >= 0 && restartShard >= 0);
+  assert.notEqual(concurrencyShard, restartShard);
+});
+
+test('formal 4-way LPT keeps every concurrency criterion and splits the heavy files [AC:ci-gate-tier2-10x#AC-1]', () => {
+  const { formal } = discoverTests();
+  assert.ok(formal.includes(FORMAL_CONCURRENCY));
+  assert.ok(formal.includes(FORMAL_MUTATIONS));
+  const ids = [...concurrencyCriteria(FORMAL_CONCURRENCY), ...concurrencyCriteria(FORMAL_MUTATIONS)];
+  const expected = Array.from({ length: 15 }, (_, index) => `AC-${index + 1}`);
+  assert.deepEqual([...ids].sort((left, right) => Number(left.slice(3)) - Number(right.slice(3))), expected);
+  assert.equal(new Set(ids).size, ids.length, 'duplicate concurrency criteria');
+  const parts = [1, 2, 3, 4].map((index) => shardFilesLpt(formal, { index, count: 4 }));
+  assertClosedShards(parts, formal);
+  const homes = new Set([FORMAL_CONCURRENCY, FORMAL_RESTART, FORMAL_MUTATIONS].map((file) => parts.findIndex((part) => part.includes(file))));
+  assert.equal(homes.size, 3);
+  assert.equal(homes.has(-1), false);
+  assert.ok(Math.max(...parts.map(shardWeight)) <= 105000);
+});
+
+test('unit 5-way LPT covers every unit file once and stays balanced [AC:ci-gate-tier2-10x#AC-3]', () => {
+  const { unit } = discoverTests();
+  const parts = [1, 2, 3, 4, 5].map((index) => shardFilesLpt(unit, { index, count: 5 }));
+  assertClosedShards(parts, unit);
+  const totals = parts.map(shardWeight);
+  const heaviest = Math.max(...unit.map((file) => KNOWN_SLOW_MS[file] ?? 500));
+  assert.ok(Math.max(...totals) - Math.min(...totals) <= heaviest, `unbalanced ${totals}`);
 });
 
 test('formal shard keeps file concurrency at 1 and validation-lane accepts shard 1/2 [AC:ci-gate-formal-sharding#AC-1]', async () => {
