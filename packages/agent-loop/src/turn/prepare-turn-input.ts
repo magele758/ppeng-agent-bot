@@ -66,7 +66,10 @@ export interface PrepareTurnInputDeps {
   ) => void;
   /**
    * Separates appendix cache entries for the same view. Overflow retries that
-   * skip the appendix use `skip`; a normal pack uses `normal`.
+   * skip the appendix use `skip`. Fast mode (`persistentMemory: 'off'`) uses
+   * `fast`. A normal pack uses `normal`. A cache tag may follow a NUL
+   * (`fast\0<tag>`) so a hot preload or catalog change invalidates this entry
+   * when the fold and `session.updatedAt` are unchanged.
    */
   appendixCacheScope?: string;
   /** Do not read or write the prepare slice. Keeps a skip from erasing the normal appendix. */
