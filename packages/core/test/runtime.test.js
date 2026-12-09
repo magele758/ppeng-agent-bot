@@ -312,7 +312,7 @@ test('teammate sessions and mailbox messages can be created directly', async (t)
 });
 
 test('parallel tool calls execute in one assistant message', async (t) => {
-  const seen = [];
+  const seen = new Map();
   const runtime = runtimeWithAdapter(t, 
     new ScriptedAdapter((input) => {
       const results = input.messages.flatMap((m) => m.parts).filter((p) => p.type === 'tool_result' && p.name === 'read_file');
@@ -325,7 +325,7 @@ test('parallel tool calls execute in one assistant message', async (t) => {
           ]
         };
       }
-      seen.push(...results.map((r) => r.content));
+      for (const r of results) seen.set(r.toolCallId, r.content);
       return {
         stopReason: 'end',
         assistantParts: [{ type: 'text', text: 'done' }]
@@ -338,9 +338,9 @@ test('parallel tool calls execute in one assistant message', async (t) => {
 
   const session = runtime.createChatSession({ title: 'parallel', message: 'read both' });
   await runtime.runSession(session.id);
-  assert.equal(seen.length, 2);
-  assert.match(seen[0], /A/);
-  assert.match(seen[1], /B/);
+  assert.equal(seen.size, 2);
+  assert.match(seen.get('a') ?? '', /A/);
+  assert.match(seen.get('b') ?? '', /B/);
 });
 
 test('scratch memory is copied to subagent session', async (t) => {

@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { RawAgentRuntime } from '../dist/runtime.js';
 import { waitFor } from './helpers/settle.js';
+import { withCompressedLongTimers } from './helpers/fast-backoff.js';
 import { SqliteStateStore } from '../dist/storage.js';
 import { ValidationError } from '../dist/errors.js';
 import { classifyModelError } from '../dist/model/error-class.js';
@@ -517,6 +518,7 @@ function lastAssistantText(runtime, sessionId) {
 }
 
 test('runtime: upstream 503 falls back within the turn, next turn starts on primary again [AC:model-fallback#AC-3]', async (t) => {
+  await withCompressedLongTimers(async () => {
   const primary = await upstream((_req, res) => {
     res.writeHead(503, { 'content-type': 'application/json' });
     res.end('{"error":"Service Unavailable"}');
@@ -571,9 +573,11 @@ test('runtime: upstream 503 falls back within the turn, next turn starts on prim
     primary.close();
     backup.close();
   }
+  });
 });
 
 test('runtime: ppeng kernel variant honors the same explicit chain', async (t) => {
+  await withCompressedLongTimers(async () => {
   const primary = await upstream((_req, res) => {
     res.writeHead(502, { 'content-type': 'text/plain' });
     res.end('bad gateway');
@@ -600,9 +604,11 @@ test('runtime: ppeng kernel variant honors the same explicit chain', async (t) =
     primary.close();
     backup.close();
   }
+  });
 });
 
 test('runtime: modelOverride-pinned session is protected by the global chain', async (t) => {
+  await withCompressedLongTimers(async () => {
   const pinned = await upstream((_req, res) => {
     res.writeHead(500, { 'content-type': 'text/plain' });
     res.end('internal server error');
@@ -629,6 +635,7 @@ test('runtime: modelOverride-pinned session is protected by the global chain', a
     pinned.close();
     backup.close();
   }
+  });
 });
 
 test('runtime: 401 on the primary never falls back; empty chain keeps legacy behavior [AC:model-fallback#AC-4]', async (t) => {
@@ -684,6 +691,7 @@ test('runtime: chain off -> no model_fallback trace and no servedBy on turn_end'
 });
 
 test('runtime: exhausted chain surfaces the first error with attempt summary [AC:model-fallback#AC-5]', async (t) => {
+  await withCompressedLongTimers(async () => {
   const primary = await upstream((_req, res) => {
     res.writeHead(503, { 'content-type': 'text/plain' });
     res.end('primary unavailable');
@@ -710,6 +718,7 @@ test('runtime: exhausted chain surfaces the first error with attempt summary [AC
     primary.close();
     backup.close();
   }
+  });
 });
 
 test('classifyModelError: Responses-API / OpenAI stream faults without a status are upstream outages', (t) => {
@@ -877,6 +886,7 @@ test('runtime: empty chain + mini preset respects explicit zero retries', async 
 });
 
 test('runtime: active chain respects explicit one retry on primary and backup', async (t) => {
+  await withCompressedLongTimers(async () => {
   const primary = await upstream((_req, res) => {
     res.writeHead(503, { 'content-type': 'text/plain' });
     res.end('primary down');
@@ -904,6 +914,7 @@ test('runtime: active chain respects explicit one retry on primary and backup', 
     primary.close();
     backup.close();
   }
+  });
 });
 
 const HEUR = { providerId: 'heuristic', modelId: 'heuristic' };
@@ -1085,24 +1096,50 @@ test('classifyModelError: nullish errors return before invoking text classifiers
   }
 });
 
-test('runtime: default chain allows six primary and two backup requests [AC:model-retry-progress#AC-5]', async (t) => {
-  const primary = await upstream((_req, res) => { res.writeHead(503); res.end('primary down'); });
-  const backup = await upstream((_req, res) => { res.writeHead(503); res.end('backup down'); });
-  try {
-    await withEnv({ RAW_AGENT_STREAM: '0', RAW_AGENT_MODEL_MAX_RETRIES: '' }, async () => {
-      const { runtime } = runtimeForUpstreams(t, primary, backup);
+test('withCompressedLongTimers restores setTimeout when the body throws [AC:ci-gate-10x-speedup#AC-6]', async () => {
+  const original = globalThis.setTimeout;
+  await assert.rejects(
+    () => withCompressedLongTimers(() => {
+      const long = setTimeout(() => {}, 60_000);
+      const short = setTimeout(() => {}, 40);
       try {
-        writeModelFallbackSettings(runtime.store, { chain: [B] }, {});
-        const session = runtime.createChatSession({ title: 'retry-defaults', message: 'hi' });
-        const chunks = [];
-        await assert.rejects(runtime.runSession(session.id, { onModelStreamChunk: c => chunks.push(c) }), /503/);
-        assert.equal(primary.hits.count, 6);
-        assert.equal(backup.hits.count, 2);
-        assert.equal(chunks.at(-1)?.requests, 8);
-        assert.equal(runtime.store.getSession(session.id).status, 'failed');
-      } finally { await runtime.destroy(); }
-    });
-  } finally { primary.close(); backup.close(); }
+        assert.equal(long._idleTimeout, 5);
+        assert.equal(short._idleTimeout, 40);
+        assert.equal(typeof long.unref, 'function');
+        assert.equal(typeof long.ref, 'function');
+        clearTimeout(long);
+        assert.equal(long._idleTimeout, -1);
+      } finally {
+        clearTimeout(long);
+        clearTimeout(short);
+      }
+      throw new Error('restore-me');
+    }),
+    /restore-me/
+  );
+  assert.equal(globalThis.setTimeout, original);
+});
+
+test('runtime: default chain allows six primary and two backup requests [AC:model-retry-progress#AC-5]', async (t) => {
+  await withCompressedLongTimers(async () => {
+    const primary = await upstream((_req, res) => { res.writeHead(503); res.end('primary down'); });
+    const backup = await upstream((_req, res) => { res.writeHead(503); res.end('backup down'); });
+    try {
+      await withEnv({ RAW_AGENT_STREAM: '0', RAW_AGENT_MODEL_MAX_RETRIES: '' }, async () => {
+        const { runtime } = runtimeForUpstreams(t, primary, backup);
+        try {
+          writeModelFallbackSettings(runtime.store, { chain: [B] }, {});
+          const session = runtime.createChatSession({ title: 'retry-defaults', message: 'hi' });
+          const chunks = [];
+          await assert.rejects(runtime.runSession(session.id, { onModelStreamChunk: c => chunks.push(c) }), /503/);
+          assert.equal(primary.hits.count, 6);
+          assert.equal(backup.hits.count, 2);
+          assert.equal(chunks.at(-1)?.requests, 8);
+          assert.equal(runtime.store.getSession(session.id).status, 'failed');
+        } finally { await runtime.destroy(); }
+      });
+    } finally { primary.close(); backup.close(); }
+  });
 });
 
 test('runtime: cancelling a backoff prevents retry and fallback [AC:model-retry-progress#AC-7]', async (t) => {

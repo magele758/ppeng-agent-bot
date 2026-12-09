@@ -6,18 +6,20 @@
  *
  * Usage: node scripts/ci/retry-failed-tests.mjs [--script test:unit] [--label unit] [--report <file.json>]
  *        [--junit <file.xml>] [--max-retry-files 10] [--cwd <dir with package.json>]
+ *        [--lane unit|formal] [--shard k/N (unit or formal)] [--concurrency N]
  *
  * --junit writes JUnit for the first pass to <file.xml> and for each retry to <file>.retry-N.xml.
  */
 import { spawnSync } from 'node:child_process';
 import { discoverTests } from './test-partition.mjs';
+import { defaultTestConcurrency, orderLongestFirst, parseShardSpec, shardFilesLpt } from './lpt-shard.mjs';
 import { shellQuote } from './flaky-retry-lib.mjs';
 import { sanitizeScriptEnv } from '../spawn-utils.mjs';
 import { attachIsolatedTmp } from './test-tmpdir.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   DEFAULT_MAX_RETRY_FILES,
   buildReport,
@@ -46,22 +48,50 @@ function parseArgs(argv) {
     else if (a === '--report') args.report = argv[++i];
     else if (a === '--max-retry-files') args.maxRetryFiles = Number(argv[++i]);
     else if (a === '--cwd') args.cwd = path.resolve(argv[++i]);
+    else if (a === '--shard') args.shard = parseShardSpec(argv[++i]);
+    else if (a === '--concurrency') {
+      const raw = argv[++i];
+      if (!/^[1-9]\d*$/.test(String(raw))) throw new Error(`Invalid --concurrency "${raw}": expected a positive integer`);
+      args.concurrency = Number(raw);
+    }
     else throw new Error(`unknown argument: ${a}`);
   }
   return args;
 }
 
-function main() {
-  const args = parseArgs(process.argv.slice(2));
-  const root = args.cwd;
+/** Replace (or add) the `--test-concurrency=` flag; every other flag is kept as is. */
+function withConcurrency(flags, concurrency) {
+  const next = flags.filter((f) => !f.startsWith('--test-concurrency='));
+  const at = next.indexOf('--test');
+  next.splice(at + 1, 0, `--test-concurrency=${concurrency}`);
+  return next;
+}
+
+export function resolveCommand(args, root) {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   let command = pkg.scripts?.[args.script];
-  if(args.lane){
-    if(!['unit','formal'].includes(args.lane)||args.script!=='test:unit')throw new Error('Invalid test partition');
-    const plan=discoverTests({root,command});
-    command=['node',...plan.flags,...plan[args.lane].map(shellQuote)].join(' ');
+  if (args.shard && args.lane !== 'unit' && args.lane !== 'formal') throw new Error('--shard is only valid with --lane unit or formal');
+  if (args.lane) {
+    if (!['unit', 'formal'].includes(args.lane) || args.script !== 'test:unit') throw new Error('Invalid test partition');
+    const plan = discoverTests({ root, command });
+    const selected = args.shard ? shardFilesLpt(plan[args.lane], args.shard) : plan[args.lane];
+    if (!selected.length) throw new Error(`Empty ${args.lane} selection${args.shard ? ` for shard ${args.shard.index}/${args.shard.count}` : ''}`);
+    // Formal tests already parallelize internally and reuse per-run evidence sequentially across files.
+    const concurrency = args.concurrency ?? (args.lane === 'unit' ? defaultTestConcurrency() : undefined);
+    const flags = concurrency ? withConcurrency(plan.flags, concurrency) : plan.flags;
+    command = ['node', ...flags, ...orderLongestFirst(selected).map(shellQuote)].join(' ');
+  } else if (args.concurrency && command) {
+    const { flags, patterns } = splitNodeTestCommand(command);
+    command = ['node', ...withConcurrency(flags, args.concurrency), ...patterns].join(' ');
   }
   if (!command) throw new Error(`package.json has no script "${args.script}"`);
+  return command;
+}
+
+function main(isolatedTmp, isolatedEnv) {
+  const args = parseArgs(process.argv.slice(2));
+  const root = args.cwd;
+  const command = resolveCommand(args, root);
   const { flags } = splitNodeTestCommand(command);
 
   const tmp = fs.mkdtempSync(path.join(isolatedTmp || os.tmpdir(), 'retry-failed-tests-'));
@@ -126,14 +156,21 @@ function main() {
   }
 }
 
-const { dir: isolatedTmp, env: isolatedEnv, cleanup } = attachIsolatedTmp(sanitizeScriptEnv());
-let exitCode = 2;
-try {
-  exitCode = main();
-} catch (err) {
-  console.error(`[retry-failed-tests] ${err instanceof Error ? err.stack : err}`);
-  exitCode = 2;
-} finally {
-  cleanup();
+function invokedDirectly() {
+  const entry = process.argv[1];
+  return Boolean(entry) && import.meta.url === pathToFileURL(path.resolve(entry)).href;
 }
-process.exit(exitCode);
+
+if (invokedDirectly()) {
+  const { dir: isolatedTmp, env: isolatedEnv, cleanup } = attachIsolatedTmp(sanitizeScriptEnv());
+  let exitCode = 2;
+  try {
+    exitCode = main(isolatedTmp, isolatedEnv);
+  } catch (err) {
+    console.error(`[retry-failed-tests] ${err instanceof Error ? err.stack : err}`);
+    exitCode = 2;
+  } finally {
+    cleanup();
+  }
+  process.exit(exitCode);
+}

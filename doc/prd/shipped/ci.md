@@ -18,6 +18,17 @@ Remaining CI P1/P2 items from the earlier ppeng-agent-core audit: retry-pass mus
 全量检查仍不放进每次提交。代码合入主分支后立刻跑与两小时定时相同的完整验证，定时任务保留。
 主分支最新完整验证失败时暂停再合并；这个分支自己已经完整验证通过时可以合并，避免修复被挡住。
 
+## ci-gate-10x-speedup
+GitHub Actions 门禁 10 倍提速（零弱化）
+
+看看当前项目的github的门禁，我想要缩短时间到十分之一，怎么优化，用herdr-flow去处理
+
+## ci-gate-formal-sharding
+Formal 闭集两路分片与 hardline 四路变异韧性
+
+Support closed multi-shard formal lane in lpt-shard, validation-lane, validation-artifacts, retry-failed-tests + acceptance spec.
+Push free GitHub-hosted 4-vCPU Full validation from ~10m down to ~5–5.5m and PR release gate (Formal only) from ~7.5–10m down to ~4.5m with zero weakened gates: (1) closed 2-way LPT formal sharding + unified formal-verify reusing same-run verification evidence, (2) warm schemata jitter resilience + zero-contention classic fallback timeout + fresh-isolate Pass-2 probe + diagnostic summary for command-hardline, (3) 4-shard command-hardline matrix (max-parallel: 4, peak concurrent jobs <= 20) and strict workflow policy tests.
+
 ## ci-http-fixture-timing
 共享持续集成 HTTP 夹具计时
 

@@ -1,7 +1,7 @@
 // Coverage transfer is a closed bundle: source/toolchain/run identity + complete
 // inventory + per-file digests. Consumers must validate before scoring or reuse.
 import {createHash} from 'node:crypto';
-import {readdirSync,readFileSync,writeFileSync,mkdirSync,lstatSync,copyFileSync} from 'node:fs';
+import {readdirSync,readFileSync,writeFileSync,mkdirSync,lstatSync,copyFileSync,existsSync} from 'node:fs';
 import {resolve,join,dirname,relative} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {spawnSync} from 'node:child_process';
@@ -38,8 +38,14 @@ export function currentIdentity(){
   return {candidate:git(['rev-parse','HEAD']),tree:git(['rev-parse','HEAD^{tree}']),runId:process.env.GITHUB_RUN_ID,attempt:process.env.GITHUB_RUN_ATTEMPT,
     inputs:digest.digest('hex'),root:resolve(ROOT),node:coverageNode(),platform:process.platform,arch:process.arch};
 }
-function validateContents(directory,lane,names){
-  const result=`results/${lane}.xml`;if(!names.includes(result))throw new Error(`Missing ${lane} JUnit evidence`);
+function validShard(shard){
+  return !!shard&&typeof shard==='object'&&Number.isSafeInteger(shard.index)&&Number.isSafeInteger(shard.count)&&shard.index>=1&&shard.index<=shard.count;
+}
+const shardable=lane=>lane==='unit'||lane==='formal';
+function artifactSuffix(lane,shard){return shard?`${lane}-shard-${shard.index}-of-${shard.count}`:lane;}
+function validateContents(directory,lane,names,shard){
+  const suffix=artifactSuffix(lane,shard);
+  const result=`results/${suffix}.xml`;if(!names.includes(result))throw new Error(`Missing ${lane} JUnit evidence`);
   const xml=readFileSync(join(directory,result),'utf8');
   const cases=parseJUnit(xml);
   if(!/<\/testsuites?>\s*$/.test(xml)||!cases.length||cases.some(c=>c.outcome==='failed')
@@ -50,31 +56,69 @@ function validateContents(directory,lane,names){
     if(lane==='sdk'?!data||Array.isArray(data)||!Object.keys(data).length:!Array.isArray(data.result)||!data.result.length)throw new Error('Invalid coverage evidence');
   }
   if(lane!=='sdk'){
-    const file=`flaky/${lane}.json`;if(!names.includes(file))throw new Error('Missing first-pass evidence');
+    const file=`flaky/${suffix}.json`;if(!names.includes(file))throw new Error('Missing first-pass evidence');
     const report=JSON.parse(readFileSync(join(directory,file),'utf8'));
     if(report.pass!==true||report.firstExitCode!==0||report.flaky?.length||report.failed?.length)throw new Error('Failed or flaky first-pass evidence');
   }
 }
-export function writeBundle({directory,lane,identity,inventory,elapsedSeconds}){
+export function writeBundle({directory,lane,identity,inventory,elapsedSeconds,shard}){
   if(!lanes.includes(lane)||!Array.isArray(inventory)||!inventory.length||new Set(inventory).size!==inventory.length)throw new Error('Invalid lane inventory');
   if(!Number.isFinite(elapsedSeconds)||elapsedSeconds<0)throw new Error('Invalid lane duration');
-  const names=files(directory).filter(f=>f!=='manifest.json');validateContents(directory,lane,names);
-  const bundle={schema:1,lane,identity,inventory:[...inventory].sort(),elapsedSeconds,files:Object.fromEntries(names.map(f=>[f,hash(readFileSync(join(directory,f)))]))};
+  if(shard!==undefined&&(!validShard(shard)||!shardable(lane)))throw new Error('Invalid shard identity');
+  const names=files(directory).filter(f=>f!=='manifest.json');validateContents(directory,lane,names,shard);
+  const bundle={schema:1,lane,identity,inventory:[...inventory].sort(),elapsedSeconds,...(shard?{shard:{index:shard.index,count:shard.count}}:{}),files:Object.fromEntries(names.map(f=>[f,hash(readFileSync(join(directory,f)))]))};
   writeFileSync(join(directory,'manifest.json'),JSON.stringify(bundle,null,2)+'\n');return bundle;
+}
+/** Verify one closed bundle directory: manifest identity, file set, digests and contents. */
+function verifyBundle(dir,lane,identity){
+  const b=JSON.parse(readFileSync(join(dir,'manifest.json'),'utf8'));
+  if(b.schema!==1||b.lane!==lane||JSON.stringify(b.identity)!==JSON.stringify(identity))throw new Error(`${lane} identity mismatch`);
+  if(b.shard!==undefined&&(!validShard(b.shard)||!shardable(lane)))throw new Error(`${lane} shard identity invalid`);
+  if(!Array.isArray(b.inventory)||!Number.isFinite(b.elapsedSeconds)||b.elapsedSeconds<0)throw new Error('Invalid duration evidence');
+  const actual=files(dir).filter(f=>f!=='manifest.json');
+  if(JSON.stringify(actual.sort())!==JSON.stringify(Object.keys(b.files??{}).sort()))throw new Error('Artifact integrity: file set mismatch');
+  for(const name of actual)if(hash(readFileSync(join(dir,name)))!==b.files[name])throw new Error(`Artifact digest integrity failure: ${lane}/${name}`);
+  validateContents(dir,lane,actual,b.shard);
+  return b;
+}
+/** A lane without its own manifest must be a closed, gap-free set of shard bundles. */
+function readShardedLane(dir,lane,identity,expectedFiles){
+  const entries=readdirSync(dir,{withFileTypes:true}).sort((a,b)=>a.name.localeCompare(b.name));
+  if(!entries.length)throw new Error(`Missing ${lane} shard bundles`);
+  const shards=[];
+  for(const entry of entries){
+    if(!entry.isDirectory())throw new Error(`Unexpected non-shard entry in ${lane}: ${entry.name}`);
+    const b=JSON.parse(readFileSync(join(dir,entry.name,'manifest.json'),'utf8'));
+    if(b.schema!==1||b.lane!==lane||JSON.stringify(b.identity)!==JSON.stringify(identity))throw new Error(`${lane} identity mismatch`);
+    if(!shardable(lane)||!validShard(b.shard)||!Array.isArray(b.inventory))throw new Error(`${lane}/${entry.name} is not a valid shard bundle`);
+    shards.push({...b,subdir:entry.name});
+  }
+  const count=shards.length;
+  for(const s of shards)if(s.shard.count!==count)throw new Error(`${lane} shard count mismatch: expected ${count}, shard declares ${s.shard.count}`);
+  const indices=shards.map(s=>s.shard.index).sort((a,b)=>a-b);
+  for(let i=0;i<count;i++){
+    if(indices[i]===indices[i+1])throw new Error(`Duplicate ${lane} shard index ${indices[i]}`);
+    if(indices[i]!==i+1)throw new Error(`Missing ${lane} shard ${i+1} of ${count}`);
+  }
+  for(const s of shards)verifyBundle(join(dir,s.subdir),lane,identity);
+  const union=shards.flatMap(s=>s.inventory);
+  if(new Set(union).size!==union.length)throw new Error(`Overlapping ${lane} shard inventory`);
+  if(JSON.stringify([...union].sort())!==JSON.stringify([...expectedFiles].sort()))throw new Error(`${lane} inventory mismatch`);
+  shards.sort((a,b)=>a.shard.index-b.shard.index);
+  return {schema:1,lane,identity,inventory:[...expectedFiles].sort(),elapsedSeconds:Math.max(...shards.map(s=>s.elapsedSeconds)),shards};
 }
 export function readBundles({directory,identity,expected}){
   const bundles={};const owners=new Set();
   for(const lane of lanes){
     if(!Array.isArray(expected[lane])||!expected[lane].length)throw new Error('Missing expected scope');
     for(const file of expected[lane]){if(owners.has(file))throw new Error('Overlapping inventory scope');owners.add(file);}
-    const dir=join(directory,lane);const b=JSON.parse(readFileSync(join(dir,'manifest.json'),'utf8'));
-    if(b.schema!==1||b.lane!==lane||JSON.stringify(b.identity)!==JSON.stringify(identity))throw new Error(`${lane} identity mismatch`);
-    if(JSON.stringify(b.inventory)!==JSON.stringify([...expected[lane]].sort()))throw new Error(`${lane} inventory mismatch`);
-    if(!Number.isFinite(b.elapsedSeconds)||b.elapsedSeconds<0)throw new Error('Invalid duration evidence');
-    const actual=files(dir).filter(f=>f!=='manifest.json');
-    if(JSON.stringify(actual.sort())!==JSON.stringify(Object.keys(b.files??{}).sort()))throw new Error('Artifact integrity: file set mismatch');
-    for(const name of actual)if(hash(readFileSync(join(dir,name)))!==b.files[name])throw new Error(`Artifact digest integrity failure: ${lane}/${name}`);
-    validateContents(dir,lane,actual);bundles[lane]=b;
+    const dir=join(directory,lane);
+    if(existsSync(join(dir,'manifest.json'))){
+      const b=verifyBundle(dir,lane,identity);
+      if(b.shard)throw new Error(`${lane} shard bundle is not a closed shard set`);
+      if(JSON.stringify(b.inventory)!==JSON.stringify([...expected[lane]].sort()))throw new Error(`${lane} inventory mismatch`);
+      bundles[lane]=b;
+    }else bundles[lane]=readShardedLane(dir,lane,identity,expected[lane]);
   }
   return bundles;
 }
@@ -82,8 +126,14 @@ export function prepareCoverage({directory,output,identity=currentIdentity(),exp
   const bundles=readBundles({directory,identity,expected});
   // Fresh destination only: stale coverage from another invocation must not enter the merge.
   mkdirSync(output,{recursive:false});mkdirSync(join(output,'node'));
-  for(const lane of ['unit','formal'])for(const name of Object.keys(bundles[lane].files).filter(n=>n.startsWith('node/')&&n.endsWith('.json'))){
-    copyFileSync(join(directory,lane,name),join(output,'node',`${lane}-${name.slice(5).replaceAll('/','-')}`));
+  const isNode=n=>n.startsWith('node/')&&n.endsWith('.json');
+  for(const lane of ['unit','formal']){
+    const flat=name=>name.slice(5).replaceAll('/','-');
+    if(bundles[lane].shards){
+      for(const s of bundles[lane].shards)for(const name of Object.keys(s.files).filter(isNode))
+        copyFileSync(join(directory,lane,s.subdir,name),join(output,'node',`${lane}-s${s.shard.index}-${flat(name)}`));
+    }else for(const name of Object.keys(bundles[lane].files).filter(isNode))
+      copyFileSync(join(directory,lane,name),join(output,'node',`${lane}-${flat(name)}`));
   }
   copyFileSync(join(directory,'sdk','vitest','coverage-final.json'),join(output,'vitest.json'));
   writeFileSync(join(output,'verified-inputs.json'),JSON.stringify(bundles,null,2)+'\n');
