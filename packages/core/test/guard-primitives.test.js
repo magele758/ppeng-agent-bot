@@ -303,6 +303,7 @@ test('rejection-ledger: concurrent processes retain their entries through compac
     const ledger = new FileRejectionLedger(file, 12);
     for (let i = 0; i < 30; i++) {
       ledger.record({ scope: 'skill:writer', text: \`edit \${writer} \${i % 3}\`, reason: \`attempt \${i}\` });
+      await new Promise((r) => setTimeout(r, 2));
     }
   `;
   const run = promisify(execFile);

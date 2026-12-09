@@ -136,6 +136,7 @@ function nodeCoveredLines(covDir, sourceSet) {
     for (const script of data.result ?? []) {
       if (!script.url.startsWith('file://')) continue;
       const file = fileURLToPath(script.url);
+      if (file.includes(`${path.sep}node_modules${path.sep}`)) continue;
       const isDist = file.includes(`${path.sep}dist${path.sep}`) && file.endsWith('.js');
       if (!file.startsWith(ROOT) || (!isDist && !sourceSet.has(file))) continue;
       if (!texts.has(file)) {
@@ -166,6 +167,41 @@ function nodeCoveredLines(covDir, sourceSet) {
     }
   }
   return covered;
+}
+
+/** One `git cat-file --batch` round trip. `.trimEnd()` matches `git show`. */
+function readBlobs(rev, files) {
+  if (files.length === 0) return [];
+  const result = spawnSync('git', ['cat-file', '--batch'], {
+    cwd: ROOT,
+    input: files.map((file) => `${rev}:${file}\n`).join(''),
+    maxBuffer: 1 << 30,
+    env: sanitizeScriptEnv(),
+  });
+  if (result.error || result.status !== 0) {
+    const stderr = Buffer.isBuffer(result.stderr) ? result.stderr.toString('utf8').trim() : '';
+    throw new Error(`git cat-file --batch: ${stderr || result.error?.message || result.status}`);
+  }
+  const buf = result.stdout;
+  const texts = [];
+  let offset = 0;
+  for (const file of files) {
+    const newline = buf.indexOf(0x0a, offset);
+    if (newline < 0) throw new Error(`git cat-file --batch: truncated header for ${file}`);
+    const header = buf.toString('utf8', offset, newline);
+    if (header.endsWith(' missing')) throw new Error(`git cat-file --batch: ${header}`);
+    const size = Number(header.split(' ')[2]);
+    if (!Number.isInteger(size) || size < 0) throw new Error(`git cat-file --batch: bad header for ${file}: ${header}`);
+    offset = newline + 1;
+    const end = offset + size;
+    if (end > buf.length) throw new Error(`git cat-file --batch: truncated blob for ${file}`);
+    texts.push(buf.toString('utf8', offset, end).trimEnd());
+    offset = end;
+    if (buf[offset] !== 0x0a) throw new Error(`git cat-file --batch: missing trailer for ${file}`);
+    offset += 1;
+  }
+  if (offset !== buf.length) throw new Error('git cat-file --batch: trailing bytes');
+  return texts;
 }
 
 function fmtPct(cov) {
@@ -228,8 +264,10 @@ function main() {
   // Bootstrap newly scanned web code from the BASE tree, never from candidate scores.
   const baseWeb = git(ROOT, ['ls-tree', '-r', '--name-only', base, '--', 'apps/web-console']).split('\n')
     .filter(f => /\.tsx?$/.test(f) && !/\.(test|spec)\.tsx?$/.test(f) && !f.endsWith('.d.ts'));
-  for (const file of baseWeb) {
-    const source = git(ROOT, ['show', base + ':' + file]);
+  const baseSources = readBlobs(base, baseWeb);
+  for (let i = 0; i < baseWeb.length; i++) {
+    const file = baseWeb[i];
+    const source = baseSources[i];
     const debt = buildBaseline(scoreFunctions(file, collectFunctions(file, source)), baseline.threshold);
     for (const [key, entry] of Object.entries(debt.functions)) baseline.functions[key] ??= entry;
   }

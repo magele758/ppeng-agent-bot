@@ -204,13 +204,17 @@ test('索引很多文件时会在文件之间让出事件循环 [AC:library-inde
     for (let i = 0; i < total; i += 1) writeFileSync(join(dir, `n${i}.md`), `yieldquartz${i} note`);
     writeIngestionSettings(env.store, { libraryDirs: [dir] });
     const pending = syncLibraryIndex(env.store);
+    let done = false;
+    const tracked = pending.finally(() => {
+      done = true;
+    });
     const seen = new Set();
-    for (let turn = 0; turn < total + 10; turn += 1) {
+    while (!done) {
       await new Promise((resolve) => setImmediate(resolve));
       seen.add(env.store.agentMemory().search({ scope: 'library', limit: 100 }).length);
       if (seen.has(total)) break;
     }
-    await pending;
+    await tracked;
     assert.equal(env.store.agentMemory().search({ scope: 'library', limit: 100 }).length, total);
     assert.equal([...seen].some((count) => count > 0 && count < total), true);
   } finally {

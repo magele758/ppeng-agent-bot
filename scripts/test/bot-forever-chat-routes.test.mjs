@@ -173,7 +173,7 @@ test('流式入口上的 Bot 命令不新开会话，缺正文会拒绝 [AC:bot-
 
   const stopped = await callStream(rt, { botId: bot.id, message: '/stop' });
   assert.equal(stopped.status, 200);
-  assert.match(stopped.body, /"code": "stopped"/);
+  assert.match(stopped.body, /"code":\s*"stopped"/);
   assert.match(stopped.body, new RegExp(bot.canonicalSessionId));
 
   const continued = await callStream(rt, { sessionId: plain.id, message: 'follow up' });

@@ -1,8 +1,9 @@
 import{mkdtempSync,mkdirSync,rmSync}from'node:fs';
-import{tmpdir}from'node:os';
+import{availableParallelism,tmpdir}from'node:os';
 import{join}from'node:path';
 import{CASES}from'./concurrency-cases.mjs';
 import{service}from'./concurrency-process.mjs';
+import{runIndependentScenarios}from'./independent-scenarios.mjs';
 const parts=s=>s.messages.flatMap(m=>m.parts);
 const tools=s=>s.ledger.filter(e=>e.sid===s.sid&&e.kind==='tool').map(e=>e.id);
 const models=s=>s.ledger.filter(e=>e.sid===s.sid&&e.kind==='model');
@@ -165,7 +166,8 @@ async function scenario(c,options){
 export async function runConcurrencyRuntime(options={}){
   const selected=CASES.filter(c=>!options.only||options.only.includes(c.name));
   if(!selected.length)return {completed:false,status:'incomplete',reason:'No selected scenarios',scenarios:[]};
-  const scenarios=[];for(const c of selected){const row=await scenario(c,options);scenarios.push(row);if(row.status==='incomplete')break;}
+  // Every scenario owns its temporary directory and process set (2-3 child processes each).
+  const scenarios=await runIndependentScenarios(selected,c=>scenario(c,options),Math.max(2,Math.min(6,availableParallelism())));
   const completed=scenarios.length===selected.length&&scenarios.every(s=>s.status!=='incomplete');
   return {completed,status:!completed?'incomplete':scenarios.every(s=>s.status==='pass')?'pass':'fail',scenarios};
 }
