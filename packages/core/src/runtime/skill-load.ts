@@ -71,13 +71,28 @@ function requiresSkillDiscovery(host: SkillLoadHost, skill: SkillSpec, sessionId
   return !names.includes(skill.id) && !names.includes(skill.name);
 }
 
-function autonomousInvocationDecision(
+interface InvocationDecision {
+  error?: string;
+  skipStrict: boolean;
+  trace?: Record<string, unknown>;
+}
+
+async function explicitlyInvoked(host: SkillLoadHost, sessionId: string, found: SkillSpec): Promise<boolean> {
+  try {
+    return (await host.promptBuilder.explicitSkillInvocation?.(sessionId))?.skill.id === found.id;
+  } catch {
+    return false;
+  }
+}
+
+async function autonomousInvocationDecision(
   host: SkillLoadHost,
   name: string,
   sessionId: string,
   found: SkillSpec
-): { error?: string; skipStrict: boolean } {
+): Promise<InvocationDecision> {
   if (host.promptBuilder.isSessionSkillPreloaded?.(sessionId, found.id)) return { skipStrict: true };
+  if (await explicitlyInvoked(host, sessionId, found)) return { skipStrict: true, trace: { explicitInvocation: true } };
   if (found.disableModelInvocation !== true) return { skipStrict: false };
   void host.emitTrace(sessionId, {
     kind: 'skill_load',
@@ -90,7 +105,7 @@ function autonomousInvocationDecision(
     }
   });
   return {
-    error: `Skill "${found.name}" disables autonomous model invocation. Ask the user to enable it as a default-loaded skill in Bot settings or invoke it explicitly.`,
+    error: `Skill "${found.name}" disables autonomous model invocation. Ask the user to enable it as a default-loaded skill in Bot settings or invoke it explicitly in their message (for example 「使用 ${found.name}」 or 「/${found.name}」).`,
     skipStrict: false
   };
 }
@@ -167,7 +182,7 @@ export async function resolveSkillLoad(
     return { error: allowedDecision.error };
   }
 
-  const invocation = autonomousInvocationDecision(host, name, sessionId, found);
+  const invocation = await autonomousInvocationDecision(host, name, sessionId, found);
   if (invocation.error) return invocation;
   const disclosure = host.promptBuilder.getSkillDisclosure();
   const settings = host.promptBuilder.getSkillRoutingSettings();
@@ -240,7 +255,8 @@ export async function resolveSkillLoad(
           : disclosure === 'full'
             ? false
             : !inShortlist && mode !== 'legacy',
-      confidence: routing?.confidence.level
+      confidence: routing?.confidence.level,
+      ...invocation.trace
     }
   });
   const progressive = envBool(process.env, 'RAW_AGENT_SKILL_PROGRESSIVE', true);

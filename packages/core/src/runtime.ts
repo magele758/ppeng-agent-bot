@@ -158,6 +158,7 @@ import type { EnqueueSteerOptions } from './session/step-inbox.js';
 import { decideSteerAdmission, type SteerAck } from './session/steer-ack.js';
 import { resolveSteerInterruptPolicy } from './session/steer-interrupt.js';
 import { beginSkillTask } from './skills/skill-task-scope.js';
+import { resolveExplicitSkillInvocation } from './skills/explicit-invocation.js';
 import { requestHumanRun, requestSteerContinuation, dropHumanSteerContinuation, withHumanContinuationAdmission, createHumanContinuationObserver, drainHumanContinuations, blockHumanContinuations, releaseHumanModelInput, runAnsweredHumanSession } from './session/human-continuation.js';
 import { type SteerDrainPolicy } from './session/steer-drain.js';
 import { runSessionKernel as runSessionKernelPpeng } from './turn/kernel.js';
@@ -2153,6 +2154,7 @@ export class RawAgentRuntime {
       isRunning: id => this.runningSessions.has(id),
       executionInterrupted: id => { const session = this.store.getSession(id); return !session || (!this.runningSessions.has(id) && !this.store.isSessionWriterLive(id) && (session.status === 'running' || session.status === 'unknown')); },
       hasUnconfirmedEffects: (id, since) => this.hasUnconfirmedEffects(id, since),
+      isPureSkillInvocation: async (session, text) => (await resolveExplicitSkillInvocation(this.promptBuilder, session, text))?.pure === true,
       cancel: id => this.cancelSession(id),
       run: id => this.runSession(id),
       judge: this.modelAdapter.completeText?.bind(this.modelAdapter),

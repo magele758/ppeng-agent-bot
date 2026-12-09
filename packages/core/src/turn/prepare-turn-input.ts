@@ -44,6 +44,8 @@ export interface PrepareTurnInputDeps {
   ) => string | Promise<string>;
   applyFoldBudget?: (session: SessionRecord, folded: SessionMessage[]) => SessionMessage[];
   emitTrace?: (sessionId: string, event: { kind: string; payload: Record<string, unknown> }) => void;
+  /** Host settings that change the appendix without touching the view, e.g. a Bot's saved default skills. */
+  appendixCacheTag?: (session: SessionRecord) => string;
 }
 
 export interface PreparedTurnInput {
@@ -163,7 +165,7 @@ export async function prepareTurnInput(
     });
   }
   const query = lastUserQueryFromMessages(prepared);
-  const appendixKey = `${viewKey}\0${query}\0${session.summary ?? ''}\0${session.updatedAt}`;
+  const appendixKey = `${viewKey}\0${query}\0${session.summary ?? ''}\0${session.updatedAt}\0${deps.appendixCacheTag?.(session) ?? ''}`;
   let appendix: string;
   if (cached?.appendixKey === appendixKey) {
     appendix = cached.appendix;

@@ -1047,6 +1047,7 @@ packed = await timeKernelPhase(host, sid, startup, 'pack_turn', () => prepareTur
           );
         },
         applyFoldBudget: (sess, foldedMsgs) => host.applyOptionalFoldBudget(sess, foldedMsgs),
+        appendixCacheTag: host.promptBuilder.appendixCacheTag?.bind(host.promptBuilder),
         emitTrace: (sessionId, event) => {
           try {
             void host.emitTrace(sessionId, event as Parameters<typeof host.emitTrace>[1]);

@@ -43,6 +43,8 @@ export interface GoalRuntimeHost {
  executionInterrupted?(sessionId: string): boolean;
  /** Missing means the external effect is unverified and must not be resumed. */
  hasUnconfirmedEffects?(sessionId: string, startedAt: string): boolean;
+ /** True when the message only invokes a skill this Bot chat can see, e.g.「使用 bro」or「/bro」. */
+ isPureSkillInvocation?(session: SessionRecord, text: string): boolean | Promise<boolean>;
 }
 /** Short terminal notice — keep the chat quiet; Lab surfaces still hold full state. */
 export function formatQuietGoalNotice(goal:BotGoal):string {
@@ -338,6 +340,14 @@ async function followupFor(ctx:FollowupContext,text:string,current?:ReceiptMessa
  if(!kind&&goal&&!spokeSince&&mayConcernGoal(text)&&await confirmedAboutGoal(ctx.host,ctx.session,text,goal))return {plan:planFollowup('about_goal',goal)};
  return {};
 }
+/** A bare skill invocation is a chat turn that uses the skill, never durable goal work. */
+async function pureSkillInvocation(ctx:FollowupContext,text:string,record:IntakeRecord):Promise<boolean> {
+ try{
+  if(await ctx.host.isPureSkillInvocation?.(ctx.session,text)!==true)return false;
+ }catch{return false;}
+ record.downgrades.push('explicit_skill_invocation');
+ return true;
+}
 async function classifyReceipt(ctx:FollowupContext,service:BotGoalService,botId:string,known:Record<string,string>,receipt:{id:string}):Promise<ClassifiedReceipt|undefined> {
  if(known[receipt.id])return;
  const current=ctx.messages.get(receipt.id);
@@ -346,6 +356,7 @@ async function classifyReceipt(ctx:FollowupContext,service:BotGoalService,botId:
  const record:IntakeRecord={messageId:receipt.id,text:text.slice(0,200),intents:[],downgrades:[]};
  const commander=classifyCommanderGoalIntents(text,ctx.goals);
  if(commander)return {id:receipt.id,intents:commander,record};
+ if(await pureSkillInvocation(ctx,text,record))return {id:receipt.id,intents:[{kind:'chat',text}],record};
  const request=botConversationRequest(text);
  if(request && request!=='format-receipt'){
   record.downgrades.push('conversation_request');
