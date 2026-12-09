@@ -24,6 +24,7 @@ before(async () => {
   if (!DSN) return;
   holder = await createPgPool(DSN);
   try {
+    // Migration 000 creates extensions. The capability gate runs after that on a fresh database.
     await applyPgMigrations(holder.pool, { verifyCapabilities: true });
   } catch (error) {
     await holder.end();

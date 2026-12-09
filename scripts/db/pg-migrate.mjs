@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
  * Apply ppeng PostgreSQL migrations, then verify Stage 1 capabilities.
+ * On a fresh database the capability gate waits until migration 000 has created extensions.
  *
  *   node scripts/db/pg-migrate.mjs --url <dsn> [--verify-only] [--json]
  *   DATABASE_URL=postgresql://... node scripts/db/pg-migrate.mjs
@@ -50,6 +51,7 @@ Usage:
 Options:
   --url <dsn>     Postgres connection string. Falls back to DATABASE_URL.
   --verify-only   Skip migrations and only run verifyPgCapabilities.
+                  A normal run migrates first (000 creates extensions), then verifies.
   --json          Print one JSON object on stdout.
   --help          Show this help.
 

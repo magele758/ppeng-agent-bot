@@ -2,13 +2,16 @@
 /**
  * Backfill session_messages.search_text and rebuild the lean session_history_fts rows.
  *
- * Opening SqliteStateStore applies pending migrations (including v44) but does not
- * rewrite historical FTS bodies. Dry-run is the default. Pass --apply to fill
- * search_text and replace indexed text.
+ * Dry-run is the default. It opens the file read-only and does not create a missing
+ * database or apply migrations. Pass --apply to migrate, fill search_text, and
+ * replace indexed text. --batch-size bounds each page of parts_json kept in memory.
  */
+import { existsSync, realpathSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { SqliteStateStore } from '../../packages/core/dist/storage.js';
-import { extractSearchableText } from '../../packages/core/dist/storage/searchable-text.js';
+import { clampSearchTextBatchSize, extractSearchableText } from '../../packages/core/dist/storage/searchable-text.js';
 
 const USAGE = `Usage: node scripts/db/backfill-search-text.mjs --db <path> [options]
 
@@ -17,9 +20,12 @@ Options:
   --batch-size <n>    Rows per backfill batch (default 500, clamped 1..5000)
   --apply             Fill search_text and rebuild lean FTS rows until none remain
   --compact           After --apply, run store.compactStorage()
-  --verify            PRAGMA quick_check plus random listHistory spot checks
+  --verify            With --apply, PRAGMA quick_check plus random listHistory spot checks.
+                      Dry-run runs quick_check only and does not migrate.
   --json              Print one JSON object on stdout
   --help              Show this help
+
+Dry-run is the default. It does not create a missing database or apply migrations.
 `;
 
 function parseArgs(argv) {
@@ -58,12 +64,26 @@ function parseArgs(argv) {
   return opts;
 }
 
+export function openBackfillReadOnly(dbPath) {
+  if (!existsSync(dbPath)) throw new Error(`database does not exist: ${dbPath}`);
+  return new DatabaseSync(dbPath, { readOnly: true });
+}
+
 function tableExists(db, name) {
   return Boolean(db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`).get(name));
 }
 
+function columnExists(db, table, column) {
+  const rows = db.prepare(`PRAGMA table_info(${table})`).all();
+  return rows.some((row) => row.name === column);
+}
+
 function pendingRows(db) {
-  const row = db.prepare(`SELECT COUNT(*) AS n FROM session_messages WHERE search_text IS NULL`).get();
+  if (!tableExists(db, 'session_messages')) return 0;
+  const sql = columnExists(db, 'session_messages', 'search_text')
+    ? `SELECT COUNT(*) AS n FROM session_messages WHERE search_text IS NULL`
+    : `SELECT COUNT(*) AS n FROM session_messages`;
+  const row = db.prepare(sql).get();
   return Number(row?.n ?? 0);
 }
 
@@ -73,25 +93,43 @@ function ftsTextBytes(db) {
   return Number(row?.n ?? 0);
 }
 
-function estimatedSearchTextBytes(db) {
-  if (!tableExists(db, 'session_history_fts')) return 0;
-  const rows = db.prepare(
-    `SELECT parts_json FROM session_messages
-     WHERE id IN (SELECT message_id FROM session_history_fts)`
-  ).all();
+export function estimateIndexedSearchTextBytes(db, batchSize) {
+  const limit = clampSearchTextBatchSize(batchSize);
+  if (!tableExists(db, 'session_messages') || !tableExists(db, 'session_history_fts')) {
+    return { bytes: 0, maxLoaded: 0 };
+  }
+  const stmt = db.prepare(`
+    SELECT rowid AS messageRowid, parts_json
+    FROM session_messages
+    WHERE rowid > ?
+      AND id IN (SELECT message_id FROM session_history_fts)
+    ORDER BY rowid ASC
+    LIMIT ?
+  `);
   let bytes = 0;
-  for (const row of rows) bytes += extractSearchableText(row.parts_json == null ? '' : String(row.parts_json)).length;
-  return bytes;
+  let maxLoaded = 0;
+  let lastRowid = 0;
+  for (;;) {
+    const rows = stmt.all(lastRowid, limit);
+    if (rows.length === 0) break;
+    maxLoaded = Math.max(maxLoaded, rows.length);
+    for (const row of rows) {
+      bytes += extractSearchableText(row.parts_json == null ? '' : String(row.parts_json)).length;
+      lastRowid = Number(row.messageRowid);
+    }
+    if (rows.length < limit) break;
+  }
+  return { bytes, maxLoaded };
 }
 
-function estimate(db) {
+function estimate(db, batchSize) {
   const ftsBytes = ftsTextBytes(db);
-  const leanBytes = estimatedSearchTextBytes(db);
+  const lean = estimateIndexedSearchTextBytes(db, batchSize);
   return {
     pendingRows: pendingRows(db),
     ftsTextBytes: ftsBytes,
-    estimatedSearchTextBytes: leanBytes,
-    estimatedSavingsBytes: ftsBytes - leanBytes
+    estimatedSearchTextBytes: lean.bytes,
+    estimatedSavingsBytes: ftsBytes - lean.bytes
   };
 }
 
@@ -179,6 +217,11 @@ function emit(report, asJson) {
   process.stdout.write(`${lines.join('\n')}\n`);
 }
 
+function verifyReadOnly(db) {
+  const check = quickCheck(db);
+  return { quickCheck: check, samples: 0, failures: [], ok: check === 'ok' };
+}
+
 function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help) {
@@ -190,15 +233,25 @@ function main() {
     return 1;
   }
 
-  const store = new SqliteStateStore(resolve(opts.db));
-  try {
-    const before = estimate(store.db);
-    const report = { mode: opts.apply ? 'apply' : 'dry-run', db: resolve(opts.db), ...before };
-    if (opts.apply) {
-      report.apply = applyBackfill(store, opts.batchSize);
-      if (opts.compact) report.compact = store.compactStorage();
-      report.after = estimate(store.db);
+  const dbPath = resolve(opts.db);
+  if (!opts.apply) {
+    const db = openBackfillReadOnly(dbPath);
+    try {
+      const report = { mode: 'dry-run', db: dbPath, ...estimate(db, opts.batchSize) };
+      if (opts.verify) report.verify = verifyReadOnly(db);
+      emit(report, opts.json);
+      return report.verify && report.verify.ok === false ? 1 : 0;
+    } finally {
+      if (db.isOpen) db.close();
     }
+  }
+
+  const store = new SqliteStateStore(dbPath);
+  try {
+    const before = estimate(store.db, opts.batchSize);
+    const report = { mode: 'apply', db: dbPath, ...before, apply: applyBackfill(store, opts.batchSize) };
+    if (opts.compact) report.compact = store.compactStorage();
+    report.after = estimate(store.db, opts.batchSize);
     if (opts.verify) {
       const check = quickCheck(store.db);
       const spots = spotCheck(store);
@@ -211,9 +264,21 @@ function main() {
   }
 }
 
-try {
-  process.exitCode = main();
-} catch (error) {
-  process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-  process.exitCode = 1;
+function invokedAsCli() {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (invokedAsCli()) {
+  try {
+    process.exitCode = main();
+  } catch (error) {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    process.exitCode = 1;
+  }
 }

@@ -16,6 +16,15 @@ export interface SearchTextBackfillResult {
   remaining: number;
 }
 
+/** Bound a backfill page to 1..5000. Missing or non-finite values use 500. */
+export function clampSearchTextBatchSize(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value)) return 500;
+  const size = Math.trunc(value);
+  if (size < 1) return 1;
+  if (size > 5000) return 5000;
+  return size;
+}
+
 function appendScalarOrJson(out: string[], value: unknown, allowObjectJson: boolean): void {
   if (typeof value === 'string') {
     if (value.length > 0) out.push(value);

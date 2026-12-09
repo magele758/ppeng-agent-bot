@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SqliteStateStore } from '../dist/storage.js';
 import { extractSearchableText } from '../dist/storage/searchable-text.js';
+import { HISTORY_FTS_ROW_DELETE_SQL, SessionStore } from '../dist/stores/session-store.js';
 
 function open() {
   const store = new SqliteStateStore(':memory:');
@@ -199,6 +200,68 @@ test('backfillSearchText drains batches, shrinks FTS, and keeps listHistory reca
     }
     assert.equal(fx.store.listHistory(session.id, { query: fatArg.slice(0, 24) }).messages.length, 0);
     assert.equal(fx.store.listHistory(session.id, { query: imagePayload.slice(0, 24) }).messages.length, 0);
+  } finally {
+    fx.close();
+  }
+});
+
+test('backfill reads pending rows inside the write transaction and indexes the fresher body [AC:pg18-v44-bootstrap#AC-3]', () => {
+  const fx = open();
+  const original = SessionStore.prototype.transaction;
+  let sawSelectInTransaction = false;
+  try {
+    const session = fx.store.createSession({ title: 'race', mode: 'chat', agentId: 'bot' });
+    const id = rawAppend(fx.store, session.id, 1, [{ type: 'text', text: 'stale-body-marker' }]);
+    const originalPrepare = fx.store.db.prepare.bind(fx.store.db);
+    fx.store.db.prepare = (sql, ...rest) => {
+      const stmt = originalPrepare(sql, ...rest);
+      if (typeof sql === 'string' && sql.includes('WHERE search_text IS NULL ORDER BY rowid')) {
+        const originalAll = stmt.all.bind(stmt);
+        stmt.all = (...args) => {
+          if (fx.store.db.isTransaction) sawSelectInTransaction = true;
+          return originalAll(...args);
+        };
+      }
+      return stmt;
+    };
+    SessionStore.prototype.transaction = function (fn) {
+      return original.call(this, () => {
+        const parts = [{ type: 'text', text: 'fresh-body-marker' }];
+        this.db.prepare(`UPDATE session_messages SET parts_json = ? WHERE id = ?`).run(JSON.stringify(parts), id);
+        this.db.prepare(`DELETE FROM session_history_fts WHERE message_id = ?`).run(id);
+        this.db.prepare(`INSERT INTO session_history_fts(message_id, session_id, text) VALUES(?, ?, ?)`)
+          .run(id, session.id, extractSearchableText(parts));
+        return fn();
+      });
+    };
+    const result = fx.store.backfillSearchText({ batchSize: 10 });
+    assert.equal(sawSelectInTransaction, true);
+    assert.equal(result.updated, 1);
+    assert.equal(result.remaining, 0);
+    assert.equal(searchText(fx.store.db, id), 'fresh-body-marker');
+    assert.equal(ftsText(fx.store.db, id), 'fresh-body-marker');
+    const payload = fx.store.db.prepare(`SELECT parts_json FROM session_messages WHERE id = ?`).get(id).parts_json;
+    assert.equal(String(payload).includes('fresh-body-marker'), true);
+    assert.equal(fx.store.listHistory(session.id, { query: 'fresh-body-marker' }).messages[0].id, id);
+    assert.equal(fx.store.listHistory(session.id, { query: 'stale-body-marker' }).messages.length, 0);
+    assert.equal(fx.store.backfillSearchText().remaining, 0);
+  } finally {
+    SessionStore.prototype.transaction = original;
+    fx.close();
+  }
+});
+
+test('indexed message delete uses a rowid equality plan [AC:pg18-v44-bootstrap#AC-4]', () => {
+  const fx = open();
+  try {
+    const detail = fx.store.db.prepare(`EXPLAIN QUERY PLAN ${HISTORY_FTS_ROW_DELETE_SQL}`).all()
+      .map((row) => row.detail)
+      .join('\n');
+    const scan = fx.store.db.prepare(`EXPLAIN QUERY PLAN DELETE FROM session_history_fts WHERE message_id = ?`).all()
+      .map((row) => row.detail)
+      .join('\n');
+    assert.equal(detail, 'SCAN session_history_fts VIRTUAL TABLE INDEX 0:=');
+    assert.equal(scan, 'SCAN session_history_fts VIRTUAL TABLE INDEX 0:');
   } finally {
     fx.close();
   }

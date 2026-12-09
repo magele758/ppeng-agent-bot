@@ -206,6 +206,23 @@ async function applyOne(client: PoolClient, file: PgMigrationFile): Promise<PgMi
   }
 }
 
+async function migrationZeroRecorded(pool: Pool): Promise<boolean> {
+  try {
+    const result = await pool.query('SELECT version FROM pg_schema_migrations');
+    return result.rows.some((row) => Number((row as { version?: unknown }).version) === 0);
+  } catch (err) {
+    if (isUndefinedTable(err)) return false;
+    throw err;
+  }
+}
+
+async function assertPgCapabilities(pool: Pool): Promise<void> {
+  const report = await verifyPgCapabilities(pool);
+  if (!report.ok) {
+    throw new Error(`PostgreSQL capability check failed (missing: ${report.missing.join(', ')})`);
+  }
+}
+
 async function releaseMigrationClient(client: PoolClient, locked: boolean, lockKey: number): Promise<void> {
   try {
     if (!locked) return;
@@ -223,18 +240,17 @@ export async function applyPgMigrations(
   pool: Pool,
   options?: PgApplyMigrationsOptions
 ): Promise<PgApplyMigrationsResult> {
-  if (options?.verifyCapabilities === true) {
-    const report = await verifyPgCapabilities(pool);
-    if (!report.ok) {
-      throw new Error(`PostgreSQL capability check failed (missing: ${report.missing.join(', ')})`);
-    }
-  }
+  // Migration 000 creates the extensions. An empty catalog before that point is a
+  // fresh database, not a failed gate. Gate first only after 000 is already recorded.
+  const gateBeforeLock = options?.verifyCapabilities === true && (await migrationZeroRecorded(pool));
+  if (gateBeforeLock) await assertPgCapabilities(pool);
 
   const dir = options?.migrationsDir ?? DEFAULT_PG_MIGRATIONS_DIR;
   const files = discoverPgMigrations(dir);
   const lockKey = options?.lockKey ?? DEFAULT_PG_ADVISORY_LOCK_KEY;
   const client = await pool.connect();
   let locked = false;
+  let result: PgApplyMigrationsResult;
   try {
     await client.query('SELECT pg_advisory_lock($1)', [lockKey]);
     locked = true;
@@ -248,7 +264,7 @@ export async function applyPgMigrations(
       applied.push(await applyOne(client, file));
     }
     const alreadyApplied = files.filter((file) => have.has(file.version)).length;
-    return {
+    result = {
       applied,
       alreadyApplied,
       currentVersion: maxVersion([...existing, ...applied])
@@ -256,6 +272,8 @@ export async function applyPgMigrations(
   } finally {
     await releaseMigrationClient(client, locked, lockKey);
   }
+  if (options?.verifyCapabilities === true && !gateBeforeLock) await assertPgCapabilities(pool);
+  return result;
 }
 
 export async function getPgSchemaVersion(pool: Pool): Promise<number> {

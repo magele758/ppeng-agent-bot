@@ -1,7 +1,7 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 501,
+    "implemented": 502,
     "approved": 3,
     "draft": 13,
     "retired": 6
@@ -2547,6 +2547,13 @@
       "requirement": "Repo ships skills/payment (SKILL.md + sibling Manifest). load_skill(payment)\nunlocks secure_form/vault_fill when touching cardNumber/CVV/card; without load\nthey stay fail-closed. Secrets NEVER enter the model; separate from login Secure Form.",
       "verificationStage": "software",
       "file": "acceptance/payment-mandatory-skill.yaml"
+    },
+    {
+      "id": "pg18-v44-bootstrap",
+      "title": "PostgreSQL 空库引导与检索回填不破坏数据",
+      "requirement": "Fresh PostgreSQL bootstrap fails. Both pg-migrate and the PG18 CI suite request capability verification before migration 000 creates the required extensions. A read-only probe of the frozen migrator confirmed that an empty extension catalog causes it to exit before acquiring a migration connection.\nThe v44 backfill reads rows before taking its write lock. A concurrent rewrite can commit newer parts_json and FTS text, then have its index overwritten by the stale batch. An in-memory SQLite reproduction found the updated text in the message payload, no FTS match, and zero pending rows to repair on retry.\nThe backfill performs a full FTS scan for every indexed message because it deletes by the UNINDEXED message_id column. SQLite confirmed the scan in its query plan. The CLI also loads every indexed parts_json payload into memory before applying any batch, so --batch-size does not bound peak memory.\nThe default SQLite dry run opens a writable store and applies pending migrations before checking --apply. It changes the schema of an existing v43 database and can create a database at a missing path.",
+      "verificationStage": "software",
+      "file": "acceptance/pg18-v44-bootstrap.yaml"
     },
     {
       "id": "play-bot-group",

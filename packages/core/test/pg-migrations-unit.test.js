@@ -413,15 +413,48 @@ test('verifyPgCapabilities passes only when required extensions and cjk trigrams
   assert.equal(zeroReport.cjkTrigramCount, 0);
 });
 
-test('capability verification failure stops before the advisory lock', async () => {
-  const dir = writeMigrations({ '001_first.sql': 'SELECT 1;\n' });
+test('empty extension catalog applies migration 000 before the capability gate [AC:pg18-v44-bootstrap#AC-1]', async () => {
+  const dir = writeMigrations({
+    '000_extensions.sql': 'SELECT 0;\n',
+    '001_next.sql': 'SELECT 1;\n'
+  });
   try {
     const harness = createHarness();
     await assert.rejects(
       () => applyPgMigrations(harness.pool, { migrationsDir: dir, verifyCapabilities: true }),
       /PostgreSQL capability check failed/
     );
+    assert.equal(harness.pool.connectCalls, 1);
+    assert.deepEqual(
+      harness.rows.map((row) => row.version),
+      [0, 1]
+    );
+    const order = texts(harness.calls);
+    const lockAt = order.findIndex((sql) => sql.includes('pg_advisory_lock('));
+    const versionAt = order.findIndex((sql) => sql.includes('version()'));
+    assert.ok(lockAt >= 0, 'migration connection acquired the advisory lock');
+    assert.ok(versionAt > lockAt, 'capability probe runs after the migration lock');
+    assert.ok(order.indexOf('SELECT 0;\n') > lockAt && order.indexOf('SELECT 0;\n') < versionAt);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('recorded bootstrap migration still rejects missing capabilities before the advisory lock [AC:pg18-v44-bootstrap#AC-2]', async () => {
+  const dir = writeMigrations({ '000_extensions.sql': 'SELECT 0;\n' });
+  try {
+    const harness = createHarness([
+      { version: 0, name: 'extensions', checksum: sha256('SELECT 0;\n'), applied_at: '2026-02-02T00:00:00.000Z' }
+    ]);
+    await assert.rejects(
+      () => applyPgMigrations(harness.pool, { migrationsDir: dir, verifyCapabilities: true }),
+      /PostgreSQL capability check failed/
+    );
     assert.equal(harness.pool.connectCalls, 0);
+    assert.equal(
+      harness.calls.some((call) => call.text.includes('pg_advisory_lock(')),
+      false
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -522,13 +555,20 @@ test('autoMigrate stays off unless opted in, and then only explicit postgres err
   );
 });
 
-test('default migrations apply through the real sql file on a mock pool', async () => {
+test('default migrations apply through the real sql files on a mock pool', async () => {
   const harness = createHarness();
   const result = await applyPgMigrations(harness.pool);
-  assert.equal(result.applied.length, 1);
-  assert.equal(result.applied[0].version, 1);
-  assert.equal(result.applied[0].name, 'initial');
-  const sql = readFileSync(join(DEFAULT_PG_MIGRATIONS_DIR, '001_initial.sql'), 'utf8');
-  assert.equal(result.applied[0].checksum, sha256(sql));
+  assert.deepEqual(
+    result.applied.map((row) => row.version),
+    [0, 1]
+  );
+  assert.deepEqual(
+    result.applied.map((row) => row.name),
+    ['extensions', 'initial']
+  );
+  const extensions = readFileSync(join(DEFAULT_PG_MIGRATIONS_DIR, '000_extensions.sql'), 'utf8');
+  const initial = readFileSync(join(DEFAULT_PG_MIGRATIONS_DIR, '001_initial.sql'), 'utf8');
+  assert.equal(result.applied[0].checksum, sha256(extensions));
+  assert.equal(result.applied[1].checksum, sha256(initial));
   assert.equal(result.currentVersion, 1);
 });

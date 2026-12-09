@@ -760,6 +760,14 @@ Repo ships skills/payment (SKILL.md + sibling Manifest). load_skill(payment)
 unlocks secure_form/vault_fill when touching cardNumber/CVV/card; without load
 they stay fail-closed. Secrets NEVER enter the model; separate from login Secure Form.
 
+## pg18-v44-bootstrap
+PostgreSQL 空库引导与检索回填不破坏数据
+
+Fresh PostgreSQL bootstrap fails. Both pg-migrate and the PG18 CI suite request capability verification before migration 000 creates the required extensions. A read-only probe of the frozen migrator confirmed that an empty extension catalog causes it to exit before acquiring a migration connection.
+The v44 backfill reads rows before taking its write lock. A concurrent rewrite can commit newer parts_json and FTS text, then have its index overwritten by the stale batch. An in-memory SQLite reproduction found the updated text in the message payload, no FTS match, and zero pending rows to repair on retry.
+The backfill performs a full FTS scan for every indexed message because it deletes by the UNINDEXED message_id column. SQLite confirmed the scan in its query plan. The CLI also loads every indexed parts_json payload into memory before applying any batch, so --batch-size does not bound peak memory.
+The default SQLite dry run opens a writable store and applies pending migrations before checking --apply. It changes the schema of an existing v43 database and can create a database at a missing path.
+
 ## pm2-service
 用 PM2 启动并管理服务
 
