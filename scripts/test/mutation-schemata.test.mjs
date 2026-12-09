@@ -429,11 +429,10 @@ async function assertSchemataMatchesClassic(dir, env, modName, extraArgs) {
       [RUN_MUTATION, '--module', modName, ...extraArgs, ...(classic ? ['--classic'] : []), '--no-gate', '--out', outDir],
       { cwd: ROOT, env, maxBuffer: 10 * 1024 * 1024 },
     );
-  // Same module, disjoint out dirs. Overlap schemata and --classic so both see one load window.
-  const [schemataRes, classicRes] = await Promise.allSettled([runMutation(outSchemata, false), runMutation(outClassic, true)]);
-  const rejected = [schemataRes, classicRes].filter((result) => result.status === 'rejected');
-  if (rejected.length) throw new AggregateError(rejected.map((result) => result.reason), `${modName}: differential run failed`);
-  const schemataRun = schemataRes.value;
+  // Same module, disjoint out dirs. Run schemata then --classic sequentially per module
+  // with --concurrency 1 so the 3 parallel modules cap active workers at 3 (safe on 4-vCPU).
+  const schemataRun = await runMutation(outSchemata, false);
+  await runMutation(outClassic, true);
   assert.match(
     schemataRun.stdout,
     /schemata summary \(warm=\d+, isolated=\d+, classicFallback=\d+, noCov=\d+, batchesFailed=\d+\)/,
@@ -482,10 +481,10 @@ test('differential equivalence: bot-policy, skill-proposal-validate, and statefu
   delete env.NODE_TEST_CONTEXT;
 
   const cases = [
-    { modName: 'bot-policy', extraArgs: ['--max-mutants', '24', '--concurrency', '2'] },
-    { modName: 'skill-proposal-validate', extraArgs: ['--max-mutants', '16', '--concurrency', '2'] },
+    { modName: 'bot-policy', extraArgs: ['--max-mutants', '24', '--concurrency', '1'] },
+    { modName: 'skill-proposal-validate', extraArgs: ['--max-mutants', '16', '--concurrency', '1'] },
     // Sample evenly across pure + stateful (warnedGlobal/servedBySession) functions to stay well inside CI shard budget.
-    { modName: 'model-fallback-chain', extraArgs: ['--max-mutants', '16', '--concurrency', '2'] },
+    { modName: 'model-fallback-chain', extraArgs: ['--max-mutants', '16', '--concurrency', '1'] },
   ];
 
   // Three modules use disjoint mutant targets and report directories.

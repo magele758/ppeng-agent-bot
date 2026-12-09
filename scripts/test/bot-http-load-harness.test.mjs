@@ -4,10 +4,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {runHttpLoad, untrackedFingerprintInput} from '../bot-release/http-load.mjs';
-import {completionGraceMs} from '../bot-release/http-fixture-timing.mjs';
-// Covered smoke has been observed near 23s before grace. Both phases may then consume the
-// 15s smoke grace, and the daemon still has a 15s shutdown budget plus a 5s forced kill.
-const SHUTDOWN_HANG_PARENT_BOUND_MS = 90_000;
+import {completionGraceMs, SHUTDOWN_HANG_PARENT_BOUND_MS} from '../bot-release/http-fixture-timing.mjs';
 import {controlledOperation,preferUnansweredCron} from '../bot-release/http-controlled-operation.mjs';
 test('dirty fingerprint records vanished files but preserves non-ENOENT errors', () => {
  const missing = Object.assign(new Error('deleted by concurrent test'), { code: 'ENOENT' });

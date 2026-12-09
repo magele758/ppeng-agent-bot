@@ -6,7 +6,7 @@ export const KNOWN_SLOW_MS = {
   // Unit lane on 4-vCPU GitHub-hosted runners (measured wall time).
   'scripts/test/pnpm-dev-start.test.mjs': 77300,
   'scripts/test/bot-http-soak-faults.test.mjs': 55000,
-  'scripts/test/bot-http-load-faults.test.mjs': 48000,
+  'scripts/test/bot-http-load-faults.test.mjs': 49500,
   'scripts/test/bot-http-soak-harness.test.mjs': 47000,
   'scripts/test/eval-directional-regret.test.mjs': 46700,
   'scripts/test/mutation-schemata.test.mjs': 45000,

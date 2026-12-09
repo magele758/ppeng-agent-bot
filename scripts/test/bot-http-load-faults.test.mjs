@@ -6,9 +6,7 @@ import {execFileSync} from 'node:child_process';
 import {createTempDir} from './helpers/create-temp-dir.mjs';
 import {sanitizeSpawnEnv} from '../../packages/core/dist/sandbox/env-sanitizer.js';
 import {runHttpLoad} from '../bot-release/http-load.mjs';
-// Covered smoke has been observed near 23s before grace. Both phases may then consume the
-// 15s smoke grace, and the daemon still has a 15s shutdown budget plus a 5s forced kill.
-const SHUTDOWN_HANG_PARENT_BOUND_MS = 90_000;
+import {SHUTDOWN_HANG_PARENT_BOUND_MS} from '../bot-release/http-fixture-timing.mjs';
 test('HTTP load fault daemons stay outside the latency harness [AC:ci-gate-tier2-10x#AC-5]',()=>{
  const harness=readFileSync(new URL('./bot-http-load-harness.test.mjs',import.meta.url),'utf8');
  assert.equal(harness.includes('fixtureFault'),false);
