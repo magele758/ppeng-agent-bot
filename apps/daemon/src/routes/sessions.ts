@@ -1,7 +1,7 @@
 import { flowSessionView } from './flow-session-view.js';
 import { applySessionFavorite } from '../session-favorite.js';
 import { sessionToolGrantPatch } from '../session-tool-grant.js';
-import { sendSessionList } from '../session-list-summary.js';
+import { sendCachedSessionList } from '../session-list-summary.js';
 import { goalScope } from '@ppeng/agent-core';
 import { readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -791,8 +791,9 @@ export function sessionsRoutes(runtime: RawAgentRuntime): RouteSpec[] {
       pattern: '/api/sessions',
       handler: (ctx) => {
         const q = ctx.url.searchParams.get('q') ?? '';
-        const sessions = filterSessionsByQuery(listedSessions(runtime, ctx.auth), q);
-        sendSessionList(ctx, sessions, runtime.getStateVersion());
+        sendCachedSessionList(ctx, runtime, () =>
+          filterSessionsByQuery(listedSessions(runtime, ctx.auth), q)
+        );
       }
     },
 
