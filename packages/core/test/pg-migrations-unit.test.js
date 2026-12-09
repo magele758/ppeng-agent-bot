@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { createCoreStorageContext } from '../dist/storage/repository-factory.js';
 import { createPgPool, pgPoolConfigWithDefaults } from '../dist/storage/cloud/pg-backend.js';
 import {
@@ -24,8 +24,8 @@ function pgError(message, code) {
   return err;
 }
 
-function writeMigrations(files) {
-  const dir = mkdtempSync(join(tmpdir(), 'pg-mig-'));
+function writeMigrations(t, files) {
+  const dir = createTempDir(t, 'pg-mig-');
   for (const [name, sql] of Object.entries(files)) {
     writeFileSync(join(dir, name), sql);
   }
@@ -125,8 +125,8 @@ test('default migrations dir resolves from dist back to the checked-in sql', () 
   assert.equal(existsSync(join(DEFAULT_PG_MIGRATIONS_DIR, '001_initial.sql')), true);
 });
 
-test('discovers sql files, sorts by numeric version, and hashes utf8 contents', async () => {
-  const dir = writeMigrations({
+test('discovers sql files, sorts by numeric version, and hashes utf8 contents', async (t) => {
+  const dir = writeMigrations(t, {
     '010_later.sql': 'SELECT 10;\n',
     '002_second.sql': 'SELECT 2;\n',
     '001_first.sql': 'SELECT 1;\n',
@@ -161,12 +161,12 @@ test('discovers sql files, sorts by numeric version, and hashes utf8 contents', 
       true
     );
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    // cleaned up by createTempDir
   }
 });
 
-test('advisory unlock runs after a migration failure and the transaction rolls back', async () => {
-  const dir = writeMigrations({
+test('advisory unlock runs after a migration failure and the transaction rolls back', async (t) => {
+  const dir = writeMigrations(t, {
     '001_ok.sql': 'SELECT 1;\n',
     '002_bad.sql': 'BAD SQL;\n'
   });
@@ -190,12 +190,12 @@ test('advisory unlock runs after a migration failure and the transaction rolls b
     assert.equal(harness.calls[0].params[0], 84291731);
     assert.equal(harness.client.released, 1);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    // cleaned up by createTempDir
   }
 });
 
-test('commit failure rolls the inserted migration row back', async () => {
-  const dir = writeMigrations({ '003_third.sql': 'SELECT 3;\n' });
+test('commit failure rolls the inserted migration row back', async (t) => {
+  const dir = writeMigrations(t, { '003_third.sql': 'SELECT 3;\n' });
   try {
     const harness = createHarness();
     harness.state.failCommit = true;
@@ -207,12 +207,12 @@ test('commit failure rolls the inserted migration row back', async () => {
     assert.equal(texts(harness.calls).includes('ROLLBACK'), true);
     assert.equal(harness.client.released, 1);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    // cleaned up by createTempDir
   }
 });
 
-test('a broken unlock does not hide the migration error', async () => {
-  const dir = writeMigrations({ '001_bad.sql': 'BAD SQL;\n' });
+test('a broken unlock does not hide the migration error', async (t) => {
+  const dir = writeMigrations(t, { '001_bad.sql': 'BAD SQL;\n' });
   try {
     const harness = createHarness();
     harness.state.failSql = 'BAD SQL';
@@ -223,12 +223,12 @@ test('a broken unlock does not hide the migration error', async () => {
     );
     assert.equal(harness.client.released, 1);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    // cleaned up by createTempDir
   }
 });
 
-test('releases the client when the advisory lock itself fails', async () => {
-  const dir = writeMigrations({ '001_first.sql': 'SELECT 1;\n' });
+test('releases the client when the advisory lock itself fails', async (t) => {
+  const dir = writeMigrations(t, { '001_first.sql': 'SELECT 1;\n' });
   try {
     const harness = createHarness();
     harness.state.failLock = true;
@@ -237,12 +237,12 @@ test('releases the client when the advisory lock itself fails', async () => {
     assert.equal(harness.client.released, 1);
     assert.deepEqual(harness.rows, []);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    // cleaned up by createTempDir
   }
 });
 
-test('re-running applied migrations is idempotent', async () => {
-  const dir = writeMigrations({
+test('re-running applied migrations is idempotent', async (t) => {
+  const dir = writeMigrations(t, {
     '001_first.sql': 'SELECT 1;\n',
     '002_second.sql': 'SELECT 2;\n'
   });
@@ -259,13 +259,13 @@ test('re-running applied migrations is idempotent', async () => {
     assert.equal(insertsAfter, insertsBefore);
     assert.equal(harness.client.released, 2);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    // cleaned up by createTempDir
   }
 });
 
-test('checksum mismatch throws before any new migration runs', async () => {
+test('checksum mismatch throws before any new migration runs', async (t) => {
   const sql = 'SELECT 1;\n';
-  const dir = writeMigrations({
+  const dir = writeMigrations(t, {
     '001_first.sql': sql,
     '002_second.sql': 'SELECT 2;\n'
   });
@@ -283,12 +283,12 @@ test('checksum mismatch throws before any new migration runs', async () => {
     assert.equal(harness.rows.length, 1);
     assert.equal(harness.client.released, 1);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    // cleaned up by createTempDir
   }
 });
 
-test('duplicate version files are rejected', async () => {
-  const dir = writeMigrations({
+test('duplicate version files are rejected', async (t) => {
+  const dir = writeMigrations(t, {
     '001_a.sql': 'SELECT 1;\n',
     '1_b.sql': 'SELECT 1;\n'
   });
@@ -300,7 +300,7 @@ test('duplicate version files are rejected', async () => {
     );
     assert.equal(harness.pool.connectCalls, 0);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    // cleaned up by createTempDir
   }
 });
 
@@ -413,8 +413,8 @@ test('verifyPgCapabilities passes only when required extensions and cjk trigrams
   assert.equal(zeroReport.cjkTrigramCount, 0);
 });
 
-test('empty extension catalog applies migration 000 before the capability gate [AC:pg18-v44-bootstrap#AC-1]', async () => {
-  const dir = writeMigrations({
+test('empty extension catalog applies migration 000 before the capability gate [AC:pg18-v44-bootstrap#AC-1]', async (t) => {
+  const dir = writeMigrations(t, {
     '000_extensions.sql': 'SELECT 0;\n',
     '001_next.sql': 'SELECT 1;\n'
   });
@@ -436,12 +436,12 @@ test('empty extension catalog applies migration 000 before the capability gate [
     assert.ok(versionAt > lockAt, 'capability probe runs after the migration lock');
     assert.ok(order.indexOf('SELECT 0;\n') > lockAt && order.indexOf('SELECT 0;\n') < versionAt);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    // cleaned up by createTempDir
   }
 });
 
-test('recorded bootstrap migration still rejects missing capabilities before the advisory lock [AC:pg18-v44-bootstrap#AC-2]', async () => {
-  const dir = writeMigrations({ '000_extensions.sql': 'SELECT 0;\n' });
+test('recorded bootstrap migration still rejects missing capabilities before the advisory lock [AC:pg18-v44-bootstrap#AC-2]', async (t) => {
+  const dir = writeMigrations(t, { '000_extensions.sql': 'SELECT 0;\n' });
   try {
     const harness = createHarness([
       { version: 0, name: 'extensions', checksum: sha256('SELECT 0;\n'), applied_at: '2026-02-02T00:00:00.000Z' }
@@ -456,7 +456,7 @@ test('recorded bootstrap migration still rejects missing capabilities before the
       false
     );
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    // cleaned up by createTempDir
   }
 });
 

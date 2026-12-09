@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import { createTempDir } from './helpers/create-temp-dir.mjs';
 import { estimateIndexedSearchTextBytes } from '../db/backfill-search-text.mjs';
 
 const script = fileURLToPath(new URL('../db/backfill-search-text.mjs', import.meta.url));
@@ -65,8 +65,8 @@ function seedV43(dbPath) {
   db.close();
 }
 
-test('search text estimate pages parts_json by batch size [AC:pg18-v44-bootstrap#AC-5]', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'backfill-bytes-'));
+test('search text estimate pages parts_json by batch size [AC:pg18-v44-bootstrap#AC-5]', (t) => {
+  const dir = createTempDir(t, 'backfill-bytes-');
   const dbPath = join(dir, 'v43.sqlite');
   seedV43(dbPath);
   const db = new DatabaseSync(dbPath, { readOnly: true });
@@ -82,8 +82,8 @@ test('search text estimate pages parts_json by batch size [AC:pg18-v44-bootstrap
   }
 });
 
-test('default dry-run does not create a missing database or migrate v43 [AC:pg18-v44-bootstrap#AC-6]', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'backfill-dry-'));
+test('default dry-run does not create a missing database or migrate v43 [AC:pg18-v44-bootstrap#AC-6]', (t) => {
+  const dir = createTempDir(t, 'backfill-dry-');
   const missing = join(dir, 'missing.sqlite');
   const missingRun = runCli(['--db', missing, '--json']);
   assert.equal(missingRun.status, 1);
