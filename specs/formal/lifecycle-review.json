@@ -472,7 +472,7 @@
     "packages/core/src/runtime/session-control.ts": "cf789cbfbbabdcbfc1ceac05998ce868efee9d1c1cd88b7a78f1b1530b55ce6f",
     "packages/core/src/runtime/session-facade.ts": "b9b89d7d86fe970133287163fec108e29396d962ba1d17078057ec369cb7bef6",
     "packages/core/src/runtime/session-complete.ts": "61b652a2c838e2e37067b746388261deb514e49f65bb3a7b924a95eaef7fc066",
-    "packages/agent-loop/src/turn/kernel.ts": "90d15d451457ea5915061994483cb86485295e6baa220043120493f31f49eab1",
+    "packages/agent-loop/src/turn/kernel.ts": "b99712e23b9ad3d3edfe0649c39ea43e4d8913d09a1e7851225edbb7d6df87e6",
     "packages/agent-loop/src/runtime/tool-loop.ts": "d108a3a8f1641f8f9d0465cbeca704cd82bc4b450c6865a636d8f7ca073580cc",
     "packages/agent-loop/src/session/interrupt.ts": "1842240883d68a0ca20da065c9d2ba238a24a782bca5f9148f0da51026236f96",
     "packages/agent-loop/src/session/run-outcome.ts": "1386c49b291410f0d888ee0b02afa8c145ec11396268b334f5813ac3ffe849ea",

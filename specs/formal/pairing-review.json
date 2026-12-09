@@ -451,7 +451,7 @@
     "packages/agent-loop/src/streaming/reasoning-spin-watchdog.ts": "f13e17253171d2b9c0e28e5b675cc792173dbccbef05373e954cce7d262b8e2d",
     "packages/agent-loop/src/streaming/repetition-watchdog.ts": "0d37a5211c897e42a492b3a925bf40208d3a1d0887e50fda11eea26d6c8b0d80",
     "packages/agent-loop/src/streaming/stream-reset.ts": "bc5dbc516241d4d2740a07f98aec6cbc08862ff78857071f23089709644a163e",
-    "packages/agent-loop/src/turn/kernel.ts": "90d15d451457ea5915061994483cb86485295e6baa220043120493f31f49eab1",
+    "packages/agent-loop/src/turn/kernel.ts": "b99712e23b9ad3d3edfe0649c39ea43e4d8913d09a1e7851225edbb7d6df87e6",
     "packages/core/src/runtime/tool-loop.ts": "0381289235c12a6c4d8636b6f897678efc755a97e4df54d389c9ce373ff16da3",
     "scripts/formal/pairing-verifier.mjs": "1e6231655bb707d4bf7c29285a786eeefcafe98d42502538e6c63fcefe957e98",
     "scripts/formal/pairing-worker.mjs": "eea60aa4a4399261d6d589da3c6e6a53d24640bf9f13985557982efcbdccffe1",

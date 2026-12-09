@@ -477,7 +477,7 @@
     "packages/core/src/runtime/session-control.ts": "cf789cbfbbabdcbfc1ceac05998ce868efee9d1c1cd88b7a78f1b1530b55ce6f",
     "packages/core/src/runtime/session-facade.ts": "b9b89d7d86fe970133287163fec108e29396d962ba1d17078057ec369cb7bef6",
     "apps/daemon/src/server.ts": "92551e14378f7dccfb48643f2fb3cc25e43d426fe9f3da566cb2ac451be5cf4a",
-    "packages/agent-loop/src/turn/kernel.ts": "90d15d451457ea5915061994483cb86485295e6baa220043120493f31f49eab1",
+    "packages/agent-loop/src/turn/kernel.ts": "b99712e23b9ad3d3edfe0649c39ea43e4d8913d09a1e7851225edbb7d6df87e6",
     "packages/agent-loop/src/session/surface-store.ts": "b49bf08ee2fff9e3d92f340ea2933315cebb4d7a6ab01f4d693a234416275fd4",
     "packages/agent-loop/src/session/interrupt.ts": "1842240883d68a0ca20da065c9d2ba238a24a782bca5f9148f0da51026236f96",
     "packages/agent-loop/src/session/run-outcome.ts": "1386c49b291410f0d888ee0b02afa8c145ec11396268b334f5813ac3ffe849ea",

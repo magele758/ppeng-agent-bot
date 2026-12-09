@@ -640,6 +640,66 @@ function createTurnOutcomeTracker(
   return { captureTurnMessages, reportOutcome };
 }
 
+function createKernelRuntimeGuards(
+  env: Record<string, string | undefined>,
+  loopConfig: ReturnType<typeof resolveLoopConfig>
+) {
+  const loopGuard =
+    loopConfig.recoveryEnabled && recoveryPolicyEnabled(env)
+      ? new SessionLoopGuard(env, loopConfig.unchangedLookupTools)
+      : null;
+  // Budget 0 makes grace a pass-through (abort stays abort), i.e. "disabled".
+  const advisoryGrace = new AdvisoryGrace(
+    loopGuard && advisoryGraceEnabled(env) ? advisoryGraceBudget(env) : 0
+  );
+  const advisoryQueue = new AdvisoryQueue();
+  const riskEngine = riskEngineEnabled(env) ? new RiskEngine(riskEngineConfigFromEnv(env)) : null;
+  const spinWatchdog = loopConfig.spinWatchdog
+    ? new ReasoningSpinWatchdog({
+        maxConsecutiveNoProgress: loopConfig.spinWatchdogMaxConsecutive,
+      })
+    : null;
+  const recoveryState = createTurnRecoveryState();
+  const progressGuard = loopGuard ?? new SessionLoopGuard(env);
+  const durableGuards = { advisoryGrace, advisoryQueue, spinWatchdog, progressGuard };
+  return { loopGuard, advisoryGrace, advisoryQueue, riskEngine, spinWatchdog, recoveryState, progressGuard, durableGuards };
+}
+
+async function rewindUncommittedTurn(
+  host: TurnKernelHost,
+  sid: string,
+  writerRunId: string,
+  reason: string
+): Promise<RunOutcomeRewind | undefined> {
+  try {
+    await host.stepTx?.rollbackUncommitted?.(reason);
+  } catch {
+    /* fail-soft */
+  }
+  try {
+    const current = host.store.getSession(sid);
+    const folded = host.store.foldMessages(sid);
+    const currentSeq = folded[folded.length - 1]?.seq ?? 0;
+    const checkpoint =
+      host.latestClosedCheckpoint?.(sid) ?? latestCheckpoint(current?.metadata);
+    const decision = decideRewindTail({
+      currentSeq,
+      checkpointSeq: checkpoint?.seq,
+    });
+    if (!decision.shouldRewind || !host.store.hideRange) return undefined;
+    host.store.hideRange(sid, decision.fromSeq, decision.toSeq, {
+      expectedWriterRunId: writerRunId,
+    });
+    return {
+      toSeq: checkpoint?.seq ?? decision.fromSeq - 1,
+      shadowedCount: decision.toSeq - decision.fromSeq + 1,
+      reason,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 async function runSessionKernel(
   host: TurnKernelHost,
   sessionId: string,
@@ -702,35 +762,8 @@ async function runSessionKernel(
     }
   };
 
-  const rewindUncommitted = async (reason: string): Promise<RunOutcomeRewind | undefined> => {
-    try {
-      await host.stepTx?.rollbackUncommitted?.(reason);
-    } catch {
-      /* fail-soft */
-    }
-    try {
-      const current = host.store.getSession(sid);
-      const folded = host.store.foldMessages(sid);
-      const currentSeq = folded[folded.length - 1]?.seq ?? 0;
-      const checkpoint =
-        host.latestClosedCheckpoint?.(sid) ?? latestCheckpoint(current?.metadata);
-      const decision = decideRewindTail({
-        currentSeq,
-        checkpointSeq: checkpoint?.seq,
-      });
-      if (!decision.shouldRewind || !host.store.hideRange) return undefined;
-      host.store.hideRange(sid, decision.fromSeq, decision.toSeq, {
-        expectedWriterRunId: writerRunId,
-      });
-      return {
-        toSeq: checkpoint?.seq ?? decision.fromSeq - 1,
-        shadowedCount: decision.toSeq - decision.fromSeq + 1,
-        reason,
-      };
-    } catch {
-      return undefined;
-    }
-  };
+  const rewindUncommitted = (reason: string): Promise<RunOutcomeRewind | undefined> =>
+    rewindUncommittedTurn(host, sid, writerRunId, reason);
 
   const finishFailed = async (record: SessionRecord, reason: string) => {
     emitKernelReady(startup);
@@ -839,22 +872,16 @@ async function runSessionKernel(
   // Thresholds come from the host-provided env bag (RAW_AGENT_RECOVERY_* /
   // RAW_AGENT_RISK_*); an empty bag yields the documented defaults.
   const env = host.env ?? {};
-  const loopGuard =
-    loopConfig.recoveryEnabled && recoveryPolicyEnabled(env) ? new SessionLoopGuard(env, loopConfig.unchangedLookupTools) : null;
-  // Budget 0 makes grace a pass-through (abort stays abort), i.e. "disabled".
-  const advisoryGrace = new AdvisoryGrace(
-    loopGuard && advisoryGraceEnabled(env) ? advisoryGraceBudget(env) : 0
-  );
-  const advisoryQueue = new AdvisoryQueue();
-  const riskEngine = riskEngineEnabled(env) ? new RiskEngine(riskEngineConfigFromEnv(env)) : null;
-  const spinWatchdog = loopConfig.spinWatchdog
-    ? new ReasoningSpinWatchdog({
-        maxConsecutiveNoProgress: loopConfig.spinWatchdogMaxConsecutive,
-      })
-    : null;
-  const recoveryState = createTurnRecoveryState();
-  const progressGuard = loopGuard ?? new SessionLoopGuard(env);
-  const durableGuards = { advisoryGrace, advisoryQueue, spinWatchdog, progressGuard };
+  const {
+    loopGuard,
+    advisoryGrace,
+    advisoryQueue,
+    riskEngine,
+    spinWatchdog,
+    recoveryState,
+    progressGuard,
+    durableGuards,
+  } = createKernelRuntimeGuards(env, loopConfig);
   restoreDurableKernelGuards(durableSession, durableGuards, usageBySession, sid);
   const checkpointDurable = (turn: number) => {
     durableSession?.checkpoint(
