@@ -18,6 +18,11 @@ Remaining CI P1/P2 items from the earlier ppeng-agent-core audit: retry-pass mus
 全量检查仍不放进每次提交。代码合入主分支后立刻跑与两小时定时相同的完整验证，定时任务保留。
 主分支最新完整验证失败时暂停再合并；这个分支自己已经完整验证通过时可以合并，避免修复被挡住。
 
+## ci-gate-10x-speedup
+GitHub Actions 门禁 10 倍提速（零弱化）
+
+看看当前项目的github的门禁，我想要缩短时间到十分之一，怎么优化，用herdr-flow去处理
+
 ## ci-http-fixture-timing
 共享持续集成 HTTP 夹具计时
 

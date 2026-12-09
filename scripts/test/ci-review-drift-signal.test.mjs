@@ -11,7 +11,7 @@ import { directoryHasFile, missingRequiredArtifacts } from '../ci/require-nonemp
 const workflow = name => parse(readFileSync(new URL(`../../.github/workflows/${name}.yml`, import.meta.url), 'utf8'));
 const script = fileURLToPath(new URL('../ci/require-nonempty-artifacts.mjs', import.meta.url));
 const REQUIRED = {
-  unit: ['${{ runner.temp }}/validation/unit', '${{ runner.temp }}/validation/unit/results'],
+  unit: ['${{ runner.temp }}/validation/unit-shard-${{ matrix.shard }}', '${{ runner.temp }}/validation/unit-shard-${{ matrix.shard }}/results'],
   sdk: ['${{ runner.temp }}/validation/sdk', '${{ runner.temp }}/validation/sdk/results'],
   formal: [
     '${{ runner.temp }}/validation/formal',
@@ -56,7 +56,7 @@ function uploadPaths(step) {
 function checkerPaths(step) {
   const run = String(step.run ?? '');
   if (!run.includes('require-nonempty-artifacts.mjs')) return null;
-  const tokens = run.split(/\s+/).flatMap(token => {
+  const tokens = (run.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).flatMap(token => {
     const cleaned = token.replace(/\\$/, '').replace(/^['"]|['"]$/g, '');
     return cleaned && cleaned !== '\\' ? [norm(cleaned)] : [];
   });

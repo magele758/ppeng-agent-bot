@@ -2540,6 +2540,16 @@ CI audit P1/P2 release gate hardening
 - `scripts/test/core-unit-scope.test.mjs`
 - `scripts/test/main-full-health.test.mjs`
 
+### ci-gate-10x-speedup
+
+GitHub Actions 门禁 10 倍提速（零弱化）
+
+- `packages/core/test/model-fallback.test.js`
+- `scripts/test/ci-10x-formal.test.mjs`
+- `scripts/test/ci-10x-sharding.test.mjs`
+- `scripts/test/ci-10x-workflow-dag.test.mjs`
+- `scripts/test/mutation-schemata.test.mjs`
+
 ### ci-http-fixture-timing
 
 共享持续集成 HTTP 夹具计时
