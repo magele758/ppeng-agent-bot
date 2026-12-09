@@ -105,11 +105,11 @@ jobs:
           if-no-files-found: error
           retention-days: 30
   unit:
-    name: Functional unit tests + coverage (${{ matrix.shard }}/4)
+    name: Functional unit tests + coverage (${{ matrix.shard }}/5)
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -139,12 +139,12 @@ jobs:
       - name: Run unit coverage lane
         run: |-
           mkdir -p "$RUNNER_TEMP/validation"
-          node scripts/ci/validation-lane.mjs unit --out "$RUNNER_TEMP/validation/unit-shard-${{ matrix.shard }}" --shard "${{ matrix.shard }}/4"
+          node scripts/ci/validation-lane.mjs unit --out "$RUNNER_TEMP/validation/unit-shard-${{ matrix.shard }}" --shard "${{ matrix.shard }}/5"
       - name: Preserve validation-unit
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: validation-unit-shard-${{ matrix.shard }}-of-4
+          name: validation-unit-shard-${{ matrix.shard }}-of-5
           path: ${{ runner.temp }}/validation/unit-shard-${{ matrix.shard }}
           if-no-files-found: ignore
           retention-days: 30
@@ -162,6 +162,16 @@ jobs:
   formal:
     name: Formal + real process verification
     uses: ./.github/workflows/formal-only.yml
+    with:
+      run_verify: false
+  formal-verify:
+    name: Formal verification reports
+    needs:
+      - formal
+      - sdk
+    uses: ./.github/workflows/formal-verify.yml
+    with:
+      use_workspace_dist: true
   sdk:
     name: agent-loop SDK tests + coverage
     runs-on: ubuntu-latest
@@ -185,6 +195,17 @@ jobs:
         run: pnpm run test:crap --preflight
       - name: TypeScript build (workspace packages)
         run: node scripts/build-workspace.mjs
+      - name: Upload workspace-dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: workspace-dist
+          path: |
+            packages/*/dist/
+            apps/*/dist/
+            packages/*/tsconfig.tsbuildinfo
+            apps/*/tsconfig.tsbuildinfo
+          if-no-files-found: error
+          retention-days: 1
       - name: Run sdk coverage lane
         run: |-
           mkdir -p "$RUNNER_TEMP/validation"
@@ -231,8 +252,11 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Verify coverage toolchain
         run: pnpm run test:crap --preflight
-      - name: TypeScript build (workspace packages)
-        run: node scripts/build-workspace.mjs
+      - name: Download pre-built workspace dist
+        uses: actions/download-artifact@v4
+        with:
+          name: workspace-dist
+          path: .
       - name: Download unit coverage
         uses: actions/download-artifact@v4
         with:
@@ -415,6 +439,7 @@ jobs:
       - compact-ab
       - unit
       - formal
+      - formal-verify
       - sdk
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -15,7 +15,7 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 6
       matrix:
         include:
           - name: hardline-1
@@ -26,18 +26,18 @@ jobs:
             args: --module command-hardline --shard 3/4
           - name: hardline-4
             args: --module command-hardline --shard 4/4
+          - name: model-fallback-chain
+            args: --module model-fallback-chain
+          - name: bot-permission
+            args: --module bot-permission
           - name: message-agent
             args: --module message-agent
           - name: memory-namespace
             args: --module memory-namespace
           - name: model-error-class
             args: --module model-error-class
-          - name: model-fallback-chain
-            args: --module model-fallback-chain
           - name: bot-policy
             args: --module bot-policy
-          - name: bot-permission
-            args: --module bot-permission
           - name: skill-proposal-validate
             args: --module skill-proposal-validate
     steps:

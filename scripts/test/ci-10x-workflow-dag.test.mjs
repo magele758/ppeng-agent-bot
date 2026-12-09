@@ -127,23 +127,24 @@ function cacheBeforeBuild(steps, buildName) {
   return step;
 }
 
-test('unit shards run beside CRAP and diagnostics reuse the workspace build cache [AC:ci-gate-10x-speedup#AC-5] [AC:ci-gate-10x-speedup#AC-7]', () => {
+test('unit shards run beside CRAP and diagnostics reuse the workspace build cache [AC:ci-gate-10x-speedup#AC-5] [AC:ci-gate-10x-speedup#AC-7] [AC:ci-gate-tier2-10x#AC-2] [AC:ci-gate-tier2-10x#AC-4]', () => {
   const jobs = workflow('release-gate').jobs;
   for (const lane of ['unit', 'formal', 'sdk']) assert.equal(jobs[lane].needs, undefined, lane);
   assert.equal(jobs.formal.uses, './.github/workflows/formal-only.yml');
+  assert.equal(jobs.formal.with.run_verify, false);
   assert.equal(jobs.unit.strategy['fail-fast'], false);
-  assert.deepEqual(jobs.unit.strategy.matrix.shard, [1, 2, 3, 4]);
-  assert.equal(jobs.unit.name, 'Functional unit tests + coverage (${{ matrix.shard }}/4)');
+  assert.deepEqual(jobs.unit.strategy.matrix.shard, [1, 2, 3, 4, 5]);
+  assert.equal(jobs.unit.name, 'Functional unit tests + coverage (${{ matrix.shard }}/5)');
   const steps = jobs.unit.steps;
   const preflight = steps.findIndex((step) => (step.run ?? '').includes('reviewed-verification-inputs.mjs'));
   const lane = steps.findIndex((step) => step.name === 'Run unit coverage lane');
   assert.ok(preflight >= 0 && preflight < lane);
   assert.match(steps[lane].run, /mkdir -p "\$RUNNER_TEMP\/validation"/);
-  assert.match(steps[lane].run, /validation-lane\.mjs unit --out "\$RUNNER_TEMP\/validation\/unit-shard-\$\{\{ matrix\.shard \}\}" --shard "\$\{\{ matrix\.shard \}\}\/4"/);
+  assert.match(steps[lane].run, /validation-lane\.mjs unit --out "\$RUNNER_TEMP\/validation\/unit-shard-\$\{\{ matrix\.shard \}\}" --shard "\$\{\{ matrix\.shard \}\}\/5"/);
   const runs = Object.values(jobs).flatMap((job) => job.steps ?? []).map((step) => step.run ?? '');
   assert.equal(runs.filter((run) => run.includes('validation-lane.mjs unit --out')).length, 1);
   const uploads = steps.filter((step) => String(step.uses ?? '').startsWith('actions/upload-artifact@'));
-  assert.equal(uploads[0].with.name, 'validation-unit-shard-${{ matrix.shard }}-of-4');
+  assert.equal(uploads[0].with.name, 'validation-unit-shard-${{ matrix.shard }}-of-5');
   assert.equal(uploads[0].with.path, '${{ runner.temp }}/validation/unit-shard-${{ matrix.shard }}');
   assert.equal(uploads[1].with.name, 'acceptance-results-unit-${{ matrix.shard }}');
   assert.equal(uploads[1].with.path, '${{ runner.temp }}/validation/unit-shard-${{ matrix.shard }}/results');
@@ -163,7 +164,41 @@ test('unit shards run beside CRAP and diagnostics reuse the workspace build cach
   for (const name of ['remote-model-smoke', 'harness', 'compact-ab']) {
     assert.deepEqual(jobs[name].needs, ['tests', 'browser', 'secrets-gate'], name);
   }
-  assert.deepEqual([...jobs.gate.needs].sort(), ['acceptance', 'browser', 'compact-ab', 'crap', 'formal', 'harness', 'mutation', 'remote-model-smoke', 'sdk', 'secrets-gate', 'soak-performance', 'tests', 'unit']);
+  assert.deepEqual([...jobs.gate.needs].sort(), ['acceptance', 'browser', 'compact-ab', 'crap', 'formal', 'formal-verify', 'harness', 'mutation', 'remote-model-smoke', 'sdk', 'secrets-gate', 'soak-performance', 'tests', 'unit']);
+  assert.deepEqual(jobs['formal-verify'].needs, ['formal', 'sdk']);
+  assert.equal(jobs['formal-verify'].uses, './.github/workflows/formal-verify.yml');
+  assert.equal(jobs['formal-verify'].with.use_workspace_dist, true);
+  assert.equal(jobs['formal-verify'].needs.includes('crap'), false);
+  assert.equal(jobs.crap.needs.includes('formal-verify'), false);
+  assert.equal(jobs.acceptance.needs.includes('formal-verify'), false);
+  const sdkSteps = jobs.sdk.steps;
+  const sdkBuildAt = sdkSteps.findIndex((step) => step.name === 'TypeScript build (workspace packages)');
+  const distUploadAt = sdkSteps.findIndex((step) => step.name === 'Upload workspace-dist');
+  const sdkLaneAt = sdkSteps.findIndex((step) => step.name === 'Run sdk coverage lane');
+  assert.ok(sdkBuildAt >= 0 && distUploadAt > sdkBuildAt && sdkLaneAt > distUploadAt);
+  assert.equal(String(sdkSteps[distUploadAt].uses), 'actions/upload-artifact@v4');
+  assert.equal(sdkSteps[distUploadAt].with.name, 'workspace-dist');
+  assert.equal(sdkSteps[distUploadAt].with['if-no-files-found'], 'error');
+  assert.match(sdkSteps[distUploadAt].with.path, /packages\/\*\/dist\//);
+  assert.match(sdkSteps[distUploadAt].with.path, /apps\/\*\/dist\//);
+  const crapDist = jobs.crap.steps.find((step) => step.name === 'Download pre-built workspace dist');
+  assert.equal(crapDist.uses, 'actions/download-artifact@v4');
+  assert.equal(crapDist.with.name, 'workspace-dist');
+  assert.equal(crapDist.with.path, '.');
+  assert.equal(crapDist['continue-on-error'], undefined);
+  assert.equal(jobs.crap.steps.some((step) => String(step.run ?? '').includes('build-workspace.mjs')), false);
+  const reusable = workflow('formal-verify');
+  assert.equal(reusable.on.workflow_call.inputs.use_workspace_dist.type, 'boolean');
+  assert.equal(reusable.on.workflow_call.inputs.use_workspace_dist.default, false);
+  const reusableSteps = reusable.jobs.verify.steps;
+  const reusableDist = reusableSteps.find((step) => step.name === 'Download pre-built workspace dist');
+  const reusableBuild = reusableSteps.find((step) => step.name === 'TypeScript build (workspace packages)');
+  assert.equal(reusableDist.if, '${{ inputs.use_workspace_dist }}');
+  assert.equal(reusableDist.with.name, 'workspace-dist');
+  assert.equal(reusableDist.with.path, '.');
+  assert.equal(reusableDist['continue-on-error'], undefined);
+  assert.equal(reusableBuild.if, '${{ !inputs.use_workspace_dist }}');
+  assert.equal(reusableBuild.run, 'node scripts/build-workspace.mjs');
   assert.equal(jobs.gate.if, '${{ !cancelled() }}');
   const smoke = jobs['remote-model-smoke'].steps.map((step) => step.run ?? '').join('\n');
   assert.match(smoke, /node scripts\/build-workspace\.mjs/);
@@ -185,23 +220,24 @@ test('unit shards run beside CRAP and diagnostics reuse the workspace build cach
 
   const formal = workflow('formal-only').jobs.formal;
   assert.equal(formal.strategy['fail-fast'], false);
-  assert.deepEqual(formal.strategy.matrix.shard, [1, 2]);
+  assert.deepEqual(formal.strategy.matrix.shard, [1, 2, 3, 4]);
   assert.match(formal.steps.map((step) => step.run ?? '').join('\n'), /validation-lane\.mjs formal --out/);
+  assert.equal(workflow('formal-only').on.workflow_call.inputs.run_verify.default, true);
 });
 
-test('formal shards merge in verify and hardline stays a 4-way single-module matrix [AC:ci-gate-formal-sharding#AC-3] [AC:ci-gate-formal-sharding#AC-5]', () => {
+test('formal shards merge in verify and hardline stays a 4-way single-module matrix [AC:ci-gate-formal-sharding#AC-3] [AC:ci-gate-formal-sharding#AC-5] [AC:ci-gate-tier2-10x#AC-3]', () => {
   const formalJobs = workflow('formal-only').jobs;
   const formal = formalJobs.formal;
-  assert.equal(formal.name, 'Formal + real process verification (${{ matrix.shard }}/2)');
+  assert.equal(formal.name, 'Formal + real process verification (${{ matrix.shard }}/4)');
   assert.equal(formal.strategy['fail-fast'], false);
-  assert.deepEqual(formal.strategy.matrix.shard, [1, 2]);
+  assert.deepEqual(formal.strategy.matrix.shard, [1, 2, 3, 4]);
   assert.doesNotMatch(JSON.stringify(formal.env ?? {}), /runner\./);
   const lane = formal.steps.find((step) => step.name === 'Run formal coverage lane');
   assert.match(lane.run, /mkdir -p "\$RUNNER_TEMP\/validation"/);
-  assert.match(lane.run, /validation-lane\.mjs formal --out "\$RUNNER_TEMP\/validation\/formal-shard-\$\{\{ matrix\.shard \}\}" --shard "\$\{\{ matrix\.shard \}\}\/2"/);
+  assert.match(lane.run, /validation-lane\.mjs formal --out "\$RUNNER_TEMP\/validation\/formal-shard-\$\{\{ matrix\.shard \}\}" --shard "\$\{\{ matrix\.shard \}\}\/4"/);
   assert.match(String(lane.env?.CI_VERIFICATION_EVIDENCE_DIR ?? ''), /runner\.temp/);
   const uploads = formal.steps.filter((step) => String(step.uses ?? '').startsWith('actions/upload-artifact@'));
-  assert.equal(uploads[0].with.name, 'validation-formal-shard-${{ matrix.shard }}-of-2');
+  assert.equal(uploads[0].with.name, 'validation-formal-shard-${{ matrix.shard }}-of-4');
   assert.equal(uploads[0].with.path, '${{ runner.temp }}/validation/formal-shard-${{ matrix.shard }}');
   assert.equal(uploads[1].with.name, 'acceptance-results-formal-${{ matrix.shard }}');
   assert.equal(uploads[1].with.path, '${{ runner.temp }}/validation/formal-shard-${{ matrix.shard }}/results');
@@ -212,8 +248,12 @@ test('formal shards merge in verify and hardline stays a 4-way single-module mat
   assert.match(requireLane.run, /"\$RUNNER_TEMP\/validation\/formal-shard-\$\{\{ matrix\.shard \}\}\/results"/);
   assert.doesNotMatch(requireLane.run, /coverage\/formal/);
 
-  const verify = formalJobs.verify;
-  assert.equal(verify.needs, 'formal');
+  const caller = formalJobs.verify;
+  assert.equal(caller.needs, 'formal');
+  assert.equal(caller.uses, './.github/workflows/formal-verify.yml');
+  assert.match(String(caller.if), /inputs\.run_verify/);
+  assert.equal(caller.with, undefined);
+  const verify = workflow('formal-verify').jobs.verify;
   assert.equal(verify.name, 'Formal verification reports (merged evidence)');
   assert.equal(verify.steps.some((step) => String(step.run ?? '').includes('reviewed-verification-inputs.mjs')), false);
   const download = verify.steps.find((step) => step.name === 'Download shard verification evidence');
@@ -247,7 +287,20 @@ test('formal shards merge in verify and hardline stays a 4-way single-module mat
 
   const mutate = workflow('mutation').jobs.mutate;
   assert.equal(mutate.strategy['fail-fast'], false);
-  assert.equal(mutate.strategy['max-parallel'], 4);
+  assert.equal(mutate.strategy['max-parallel'], 6);
+  assert.deepEqual(mutate.strategy.matrix.include.map((entry) => entry.name), [
+    'hardline-1',
+    'hardline-2',
+    'hardline-3',
+    'hardline-4',
+    'model-fallback-chain',
+    'bot-permission',
+    'message-agent',
+    'memory-namespace',
+    'model-error-class',
+    'bot-policy',
+    'skill-proposal-validate',
+  ]);
   const hardline = mutate.strategy.matrix.include.filter((entry) => String(entry.name).startsWith('hardline-'));
   assert.deepEqual(hardline.map((entry) => [entry.name, entry.args]), [
     ['hardline-1', '--module command-hardline --shard 1/4'],
@@ -260,6 +313,6 @@ test('formal shards merge in verify and hardline stays a 4-way single-module mat
   const rootFanout = ['unit', 'sdk', 'tests', 'browser', 'soak-performance', 'secrets-gate']
     .reduce((total, name) => total + (Array.isArray(release[name].strategy?.matrix?.shard) ? release[name].strategy.matrix.shard.length : 1), 0);
   const peak = rootFanout + formal.strategy.matrix.shard.length + mutate.strategy['max-parallel'];
-  assert.equal(peak, 15);
+  assert.equal(peak, 20);
   assert.ok(peak <= 20);
 });

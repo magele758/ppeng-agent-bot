@@ -45,7 +45,7 @@ test('npm and Docker publication require a successful release gate, including fo
 
 test('release gate retains deterministic test layers and does not tolerate failures', () => {
   const doc = workflow('release-gate');
-  assert.deepEqual(needs(doc.jobs.gate).sort(), ['acceptance', 'browser', 'compact-ab', 'crap', 'formal', 'harness', 'mutation', 'remote-model-smoke', 'sdk', 'secrets-gate', 'soak-performance', 'tests', 'unit']);
+  assert.deepEqual(needs(doc.jobs.gate).sort(), ['acceptance', 'browser', 'compact-ab', 'crap', 'formal', 'formal-verify', 'harness', 'mutation', 'remote-model-smoke', 'sdk', 'secrets-gate', 'soak-performance', 'tests', 'unit']);
   assert.equal(doc.jobs.gate.if, '${{ !cancelled() }}');
   // remote-model-smoke is a local job; harness/compact-ab are reusable callers
   // (continue-on-error must live inside those reusable workflows, not on the caller).
@@ -141,7 +141,7 @@ test('actual gate summary script accepts only success/success/success; failure, 
         for (const acceptance of states) {
           const child = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', step.run], {
             env: sanitizeScriptEnv({
-              ...process.env, RESULTS: JSON.stringify({unit:{result:'success'},formal:{result:'success'},sdk:{result:'success'}, tests: {result: tests}, crap: {result: crap}, acceptance: {result: acceptance}, browser: {result:'success'}, mutation: {result: 'success'}, 'secrets-gate': {result: 'success'}, 'soak-performance': {result: 'success'}, harness: {result: 'failure'} }), GITHUB_STEP_SUMMARY: join(dir, 'summary.md')
+              ...process.env, RESULTS: JSON.stringify({unit:{result:'success'},formal:{result:'success'},'formal-verify':{result:'success'},sdk:{result:'success'}, tests: {result: tests}, crap: {result: crap}, acceptance: {result: acceptance}, browser: {result:'success'}, mutation: {result: 'success'}, 'secrets-gate': {result: 'success'}, 'soak-performance': {result: 'success'}, harness: {result: 'failure'} }), GITHUB_STEP_SUMMARY: join(dir, 'summary.md')
             }),
             encoding: 'utf8', timeout: 5_000
           });
@@ -156,4 +156,38 @@ test('actual gate summary script accepts only success/success/success; failure, 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('formal-verify failure or absence blocks the release gate [AC:ci-gate-tier2-10x#AC-2]', () => {
+  const step = workflow('release-gate').jobs.gate.steps.find((s) => s.env?.RESULTS);
+  const base = {
+    unit: { result: 'success' },
+    formal: { result: 'success' },
+    sdk: { result: 'success' },
+    tests: { result: 'success' },
+    crap: { result: 'success' },
+    acceptance: { result: 'success' },
+    browser: { result: 'success' },
+    mutation: { result: 'success' },
+    'secrets-gate': { result: 'success' },
+    'soak-performance': { result: 'success' },
+    harness: { result: 'failure' },
+  };
+  const run = (needs) => spawnSync('bash', ['-e', '-o', 'pipefail', '-c', step.run], {
+    env: sanitizeScriptEnv({
+      ...process.env,
+      RESULTS: JSON.stringify(needs),
+      GITHUB_STEP_SUMMARY: join(tmpdir(), 'formal-verify-gate-summary.md'),
+    }),
+    encoding: 'utf8',
+    timeout: 5_000,
+  });
+  const missing = run(base);
+  assert.equal(missing.status, 1);
+  assert.match(missing.stdout, /formal-verify/);
+  const failed = run({ ...base, 'formal-verify': { result: 'failure' } });
+  assert.equal(failed.status, 1);
+  assert.match(failed.stdout, /formal-verify/);
+  const held = run({ ...base, 'formal-verify': { result: 'success' } });
+  assert.equal(held.status, 0);
 });

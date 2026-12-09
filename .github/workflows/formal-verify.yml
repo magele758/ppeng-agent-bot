@@ -1,0 +1,102 @@
+# Reusable formal verification reports. Merges same-run shard evidence and
+# emits the four authoritative coverage/formal reports.
+# Release gate runs this beside CRAP (use_workspace_dist: true).
+# Formal-only defaults to a local workspace build (use_workspace_dist: false).
+name: Formal verification reports
+on:
+  workflow_call:
+    inputs:
+      use_workspace_dist:
+        description: Download the sdk workspace-dist artifact instead of rebuilding
+        type: boolean
+        required: false
+        default: false
+permissions:
+  contents: read
+jobs:
+  verify:
+    name: Formal verification reports (merged evidence)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CI_VERIFICATION_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Download pre-built workspace dist
+        if: ${{ inputs.use_workspace_dist }}
+        uses: actions/download-artifact@v4
+        with:
+          name: workspace-dist
+          path: .
+      - name: TypeScript build (workspace packages)
+        if: ${{ !inputs.use_workspace_dist }}
+        run: node scripts/build-workspace.mjs
+      - name: Allow precheck network namespaces
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      - name: Download shard verification evidence
+        uses: actions/download-artifact@v4
+        with:
+          pattern: verification-reuse-evidence-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/verification-evidence
+      - name: Run formal verification reports
+        run: node scripts/formal/run-formal-regression.mjs --verification-only
+        env:
+          CI_VERIFICATION_EVIDENCE_DIR: ${{ runner.temp }}/verification-evidence
+      - name: Upload pairing verification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tool-call-pairing-verification
+          path: coverage/formal/pairing/
+          if-no-files-found: ignore
+          retention-days: 30
+      - name: Upload lifecycle verification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: session-lifecycle-verification
+          path: coverage/formal/lifecycle/
+          if-no-files-found: ignore
+          retention-days: 30
+      - name: Upload restart verification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: session-restart-recovery-verification
+          path: coverage/formal/restart/
+          if-no-files-found: ignore
+          retention-days: 30
+      - name: Upload concurrency verification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: session-multiprocess-concurrency-verification
+          path: coverage/formal/concurrency/
+          if-no-files-found: ignore
+          retention-days: 30
+      - name: Preserve verification reuse records
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verification-reuse-evidence
+          path: ${{ runner.temp }}/verification-evidence/
+          if-no-files-found: ignore
+          retention-days: 30
+      - name: Require formal verification reports
+        if: success()
+        run: node scripts/ci/require-nonempty-artifacts.mjs coverage/formal/pairing coverage/formal/lifecycle coverage/formal/restart coverage/formal/concurrency
