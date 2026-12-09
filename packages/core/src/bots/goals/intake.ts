@@ -1,3 +1,5 @@
+import { parseTaskMode } from '../../runtime/run-profile.js';
+import type { GoalRetargetPatch } from './types.js';
 import { GOAL_JUDGE_TIMEOUT_MS } from './judge-budget.js';
 import { GOAL_INTAKE_SPLIT_LIMIT } from './settings.js';
 import { visibleTaskText } from '../fork-inheritance.js';
@@ -12,7 +14,8 @@ export type GoalIntentProposal = GoalMessageIntent | { kind: 'reprioritize'; goa
 export type CommanderGoalIntent = GoalIntentProposal
   | { kind: 'replace_goal'; goalId: string; text: string }
   | { kind: 'reorder'; ordered: string[]; text: string }
-  | { kind: 'clarify'; text: string };
+  | { kind: 'clarify'; text: string }
+  | { kind: 'retarget_goal'; goalId: string; text: string; retarget: GoalRetargetPatch };
 export interface GoalIntakeContext { id: string; title: string; status: string; priority?: number }
 export interface GoalIntentJudgeInput {
   text: string;
@@ -190,6 +193,17 @@ const stackQuery = /^(?:(?:看看?|看下|查看|列出|显示)\s*)?(?:当前)?(
 const commanderControl = /^(取消|暂停|先停|继续|恢复|cancel\b|pause\b|resume\b)\s*/i;
 const exactCommanderTarget = new RegExp('^' + commanderTarget + '$', 'i');
 const commanderReferences = new RegExp('(?<![a-z0-9_])' + commanderRef + '(?![a-z0-9_-])', 'gi');
+const retargetMode = 'computer|browser|auto|deep_research|planner|teams|fast|dynamic_workflow|standard';
+const retargetStrategy = 'subagent|bot_delegate|ptc|team_dag|swarm|orchestrator|self_heal|evolution|factory|direct';
+const zhModeRetarget = new RegExp('^(?:(?:把|将)\\s*)?' + commanderTarget + '\\s*(?:改成|换成|切换成|切换为|设为|设置为)\\s*(' + retargetMode + ')\\s*模式$', 'i');
+const enModeRetarget = new RegExp('^(?:switch|set|change)\\s+' + commanderTarget + '\\s+(?:to|into)\\s+(' + retargetMode + ')\\s+mode$', 'i');
+const zhStrategyRetarget = new RegExp('^(?:(?:把|将)\\s*)?' + commanderTarget + '\\s*(?:的)?策略\\s*(?:改成|换成|设为|设置为)\\s*(' + retargetStrategy + ')$', 'i');
+const enStrategyRetarget = new RegExp('^(?:switch|set|change)\\s+' + commanderTarget + '\\s+strategy\\s+to\\s+(' + retargetStrategy + ')$', 'i');
+const zhSteerRetarget = new RegExp('^(?:告诉|跟)\\s*' + commanderTarget + '\\s*(?:说|去)?\\s*[:：]?\\s*(\\S[\\s\\S]*)$');
+const enSteerRetarget = new RegExp('^tell\\s+' + commanderTarget + '\\s+to\\s+(\\S[\\s\\S]*)$', 'i');
+const modeCueRe = new RegExp('(?:改成|换成|切换成|切换为|设为|设置为|switch|set|change)[\\s\\S]{0,48}(?:' + retargetMode + ')\\s*(?:模式|(?:mode)\\b)', 'i');
+const strategyCueRe = /策略\s*(?:改成|换成|设为|设置为)|\bstrategy\s+to\s+/i;
+const goalRefRe = /(?<![a-z0-9_])(?:g[0-9]+|goal_[a-z0-9_-]+)(?![a-z0-9_-])/gi;
 const embeddedControlCue = /(?:取消|暂停|先停|停一下|不用做了|别做[\s\S]{0,16}了|继续|恢复|\b(?:cancel|pause|stop|resume)\b)/i;
 const controlButtonPhrase = /(?:取消按钮|取消功能|暂停按钮|暂停功能)/;
 
@@ -201,7 +215,52 @@ function hasEmbeddedControlCue(text: string): boolean {
   return !(workVerb >= 0 && controlVerb > workVerb);
 }
 
+function referencedGoals(text: string): string[] {
+  goalRefRe.lastIndex = 0;
+  return text.match(goalRefRe) ?? [];
+}
+function retargetCue(text: string): boolean {
+  return modeCueRe.test(text) || strategyCueRe.test(text) || /^(?:告诉|跟)(?!\s*(?:g\d+|goal_))/i.test(text) || /^tell\b(?!\s+(?:g\d+|goal_))/i.test(text);
+}
+function untargetedRetarget(text: string): boolean {
+  const refs = referencedGoals(text);
+  if (refs.length > 1) return retargetCue(text) || /告诉|\btell\b/i.test(text);
+  if (refs.length === 1) return false;
+  return retargetCue(text);
+}
+function modeRetarget(text: string): CommanderGoalIntent | undefined {
+  const match = text.match(zhModeRetarget) ?? text.match(enModeRetarget);
+  const mode = match?.[2] ? parseTaskMode(match[2].toLowerCase()) : undefined;
+  if (!match?.[1] || !mode) return undefined;
+  return { kind: 'retarget_goal', goalId: match[1], text, retarget: { desiredTaskMode: mode } };
+}
+function strategyRetarget(text: string): CommanderGoalIntent | undefined {
+  const match = text.match(zhStrategyRetarget) ?? text.match(enStrategyRetarget);
+  if (!match?.[1] || !match[2]) return undefined;
+  return { kind: 'retarget_goal', goalId: match[1], text, retarget: { strategy: match[2].toLowerCase() } };
+}
+function steerBodyOk(body: string): boolean {
+  return !/^(?:取消|暂停|继续|恢复|cancel|pause|resume)\b/i.test(body.trim());
+}
+function steerRetarget(text: string): CommanderGoalIntent | undefined {
+  const match = text.match(zhSteerRetarget) ?? text.match(enSteerRetarget);
+  const body = match?.[2]?.trim();
+  if (!match?.[1] || !body || !steerBodyOk(body)) return undefined;
+  return { kind: 'retarget_goal', goalId: match[1], text, retarget: { steer: body } };
+}
+function directedRetarget(text: string): CommanderGoalIntent | undefined {
+  return modeRetarget(text) ?? strategyRetarget(text) ?? steerRetarget(text);
+}
+function matchRetarget(text: string): CommanderGoalIntent | undefined {
+  const clean = text.replace(/[。.!！?\s]+$/g, '').trim();
+  const directed = directedRetarget(clean);
+  if (directed) return directed;
+  if (!untargetedRetarget(clean)) return undefined;
+  return { kind: 'clarify', text: clean };
+}
 function commanderEdit(text: string): CommanderGoalIntent | undefined {
+  const retarget = matchRetarget(text);
+  if (retarget) return retarget;
   for (const [kind, pattern] of commanderEdits) {
     const match = text.match(pattern);
     if (match?.[2]?.trim()) return { kind, goalId: match[1]!, text: match[2].trim() };
