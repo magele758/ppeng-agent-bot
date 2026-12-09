@@ -29,16 +29,7 @@ export function messageText(message: Pick<SessionMessage, 'parts'> | undefined):
 
 /** Resolve the same transcript as the Lab, including visible assistant replacement summaries. */
 export function sidechatSourceSeq(runtime: RawAgentRuntime, sessionId: string, messageId: string): number | undefined {
-  const row = runtime.store.db
-    .prepare(
-      `SELECT seq FROM session_messages
-    WHERE id = ? AND session_id = ? AND role = 'assistant'
-      AND (surface_op IS NULL OR surface_op != 'hide')
-      AND EXISTS (SELECT 1 FROM json_each(parts_json) AS part
-        WHERE json_extract(part.value, '$.type') = 'text' AND trim(json_extract(part.value, '$.text')) != '')`
-    )
-    .get(messageId, sessionId);
-  return row && Number(row.seq);
+  return runtime.store.getVisibleAssistantTextSeq(sessionId, messageId);
 }
 
 /** Only the annotated assistant message and the preceding question enter the new conversation. */

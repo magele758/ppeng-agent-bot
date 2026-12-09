@@ -57,15 +57,10 @@ function settingsView(runtime: RawAgentRuntime, id: string) {
   } };
 }
 function saveSettings(runtime: RawAgentRuntime, id: string, body: Record<string, unknown>) {
-  const db = runtime.store.db;
-  db.exec('SAVEPOINT daydream_settings');
-  try {
+  runtime.store.savepoint('daydream_settings', () => {
     if (body.settings !== undefined) runtime.daydream.local.patchSettings(id, objectBody(body.settings) as Partial<DaydreamSettings>);
     if (body.policy !== undefined) savePolicy(runtime, id, objectBody(body.policy));
-    db.exec('RELEASE daydream_settings');
-  } catch (error) {
-    db.exec('ROLLBACK TO daydream_settings'); db.exec('RELEASE daydream_settings'); throw error;
-  }
+  });
 }
 function stringArray(value: unknown): value is string[] { return Array.isArray(value) && value.every(item => typeof item === 'string'); }
 function savePolicy(runtime: RawAgentRuntime, id: string, policy: Record<string, unknown>) {
