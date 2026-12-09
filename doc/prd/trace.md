@@ -2268,6 +2268,14 @@ Bot 列表同一区域内拖拽排序
 
 - `apps/web-console/lib/sidebar-order.test.ts`
 
+### bot-skill-explicit-and-save-ux
+
+Bot 默认技能保存反馈与明文显式调用仅手动技能
+
+- `apps/web-console/components/BotDetailSkillPreloadControl.test.ts`
+- `packages/agent-loop/test/turn-kernel-skill-appendix.test.ts`
+- `packages/core/test/bot-explicit-skill-invocation.test.js`
+
 ### bot-soft-create-runtime
 
 软萌头像可正常创建和保存

@@ -1,7 +1,7 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 502,
+    "implemented": 503,
     "approved": 3,
     "draft": 13,
     "retired": 6
@@ -1084,6 +1084,13 @@
       "requirement": "怎么现在有的bot，点击是进入一个会话列表了？这个是怎么回事？排查和修复一下",
       "verificationStage": "software",
       "file": "acceptance/bot-sidebar-routing.yaml"
+    },
+    {
+      "id": "bot-skill-explicit-and-save-ux",
+      "title": "Bot 默认技能保存反馈与明文显式调用仅手动技能",
+      "requirement": "不对啊，我设置了bro的默认加载，然后看起来没生效，我又明文说要用bro，还是没生效，我是在gtm-bot里对话的，你去排查下，用herdr-flow",
+      "verificationStage": "software",
+      "file": "acceptance/bot-skill-explicit-and-save-ux.yaml"
     },
     {
       "id": "bot-skill-panel-layout",

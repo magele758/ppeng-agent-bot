@@ -37,8 +37,8 @@ export interface ExplicitSkillHost {
 }
 
 const QUOTE_LINE = /^[>＞]/;
-const CJK_LEAD = /^(?:请|麻烦|帮我)?\s*(?:使用|调用|启用|用)\s*(?:一下)?\s*(?:技能\s*[:：]?)?\s*/;
-const EN_LEAD = /^(?:please\s+)?(?:use|invoke)\s+(?:the\s+)?(?:skill\s*[:：]?\s+)?/i;
+const CJK_LEAD = /^(?:请|麻烦|帮我)?\s*(?:使用|调用|启用|加载|用)\s*(?:一下)?\s*(?:技能\s*[:：]?)?\s*/;
+const EN_LEAD = /^(?:please\s+)?(?:use|invoke|load)\s+(?:the\s+)?(?:skill\s*[:：]?\s+)?/i;
 const OPEN_QUOTE = /^[「『“"'`]/;
 const CLOSE_QUOTE = /^[」』”"'`]/;
 const KEY_CONTINUES = /^(?:[A-Za-z0-9_\-/]|\.[A-Za-z0-9])/;
