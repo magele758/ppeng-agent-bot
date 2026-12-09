@@ -1,7 +1,33 @@
+import type { TaskMode } from '../../runtime/run-profile.js';
+
 export type GoalStatus = 'queued' | 'running' | 'waiting' | 'blocked' | 'paused' | 'pending_review' | 'completed' | 'failed' | 'cancelled';
 export interface GoalWait { source: string; correlationId: string; deadline?: number; description?: string }
 export interface CriterionReview { index:number; status:'fulfilled'|'open'|'blocked'; refs:string[] }
 export interface DeliveryPlan { evidenceKey?:string; criterion:number; missingFact:string; action:string; impact:string; estimatedUsd?:number }
+export interface GoalPendingSteer { text: string; fence?: number; nonce: string; createdAt?: string }
+export interface GoalRetargetPatch {
+ objective?: string;
+ completionCriteria?: string[];
+ constraintsAppend?: string[];
+ strategy?: string;
+ desiredTaskMode?: TaskMode;
+ steer?: string;
+}
+export interface GoalRetargetResult {
+ goal: BotGoal;
+ applied: 'queued' | 'running-fence' | 'rejected' | 'duplicate';
+ revision: number;
+ fence?: number;
+ cancelSessionIds: string[];
+ childSessionId?: string;
+ reason?: string;
+}
+export interface GoalInspectView {
+ goal: BotGoal;
+ alias?: string;
+ activeExecution?: Pick<GoalExecution, 'id' | 'fence' | 'strategy' | 'sessionId' | 'runRef' | 'leaseUntil' | 'status' | 'goalRevision'>;
+ childRunProfile?: { mode: TaskMode; skillScope?: string; orchestrationEngine?: string };
+}
 export interface BotGoal {
  deliveryPlan?: DeliveryPlan;
  criteriaReview?: CriterionReview[];
@@ -10,7 +36,8 @@ export interface BotGoal {
  resources: string[]; priority: number; revision: number; status: GoalStatus;
  progress: string; nextStep?: string; blockedReason?: string; wait?: GoalWait; evidence: string[];
  budgetUsd: number; extraAttempts?: number; costUsd: number; attempts: number; noProgress: number;
- strategy?: string; strategyReason?: string; activeExecutionId?: string; draining?: boolean; resumeRequested?: boolean; createdAt: string; updatedAt: string;
+ strategy?: string; strategyReason?: string; desiredTaskMode?: TaskMode; pendingSteer?: GoalPendingSteer;
+ activeExecutionId?: string; draining?: boolean; resumeRequested?: boolean; createdAt: string; updatedAt: string;
 }
 export function goalAlias(seq: number | undefined): string | undefined {
  return typeof seq === 'number' && Number.isSafeInteger(seq) && seq > 0 ? `g${seq}` : undefined;
@@ -35,8 +62,9 @@ export interface GoalReport {
  eventId?: string; nextStep?: string; advanced?: boolean; correctionNeeded?: boolean; owner?: string; fence?: number;
 }
 export interface GoalIntent {
- kind: 'new_goal' | 'amend_goal' | 'replace_goal' | 'query' | 'pause' | 'resume' | 'cancel';
+ kind: 'new_goal' | 'amend_goal' | 'replace_goal' | 'retarget_goal' | 'query' | 'pause' | 'resume' | 'cancel';
  goalId?: string; text?: string; sourceMessageId?: string; sessionId?: string;
+ retarget?: GoalRetargetPatch;
 }
 export interface GoalEvent { id: string; type: string; goalId?: string; at: string; detail?: string }
 export interface GoalWakeEvent { completionCandidate?: boolean; goalId?: string; executionId?: string; revision?: number; fence?: number; summary?: string; evidence?: string[]; costUsd?: number; eventId: string; source: string; correlationId: string; sessionId?: string; consumedBy: string[] }
