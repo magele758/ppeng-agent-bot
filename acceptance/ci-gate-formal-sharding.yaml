@@ -3,7 +3,7 @@ title: Formal 闭集两路分片与 hardline 四路变异韧性
 status: implemented
 requirement: |
   Support closed multi-shard formal lane in lpt-shard, validation-lane, validation-artifacts, retry-failed-tests + acceptance spec.
-  Push free GitHub-hosted 4-vCPU Full validation from ~10m down to ~5–5.5m and PR release gate (Formal only) from ~7.5–10m down to ~4.5m with zero weakened gates: (1) closed 2-way LPT formal sharding + unified formal-verify reusing same-run verification evidence, (2) warm schemata jitter resilience + zero-contention classic fallback timeout + diagnostic summary for command-hardline, (3) 4-shard command-hardline matrix (max-parallel: 5, peak concurrent jobs <= 20) and strict workflow policy tests.
+  Push free GitHub-hosted 4-vCPU Full validation from ~10m down to ~5–5.5m and PR release gate (Formal only) from ~7.5–10m down to ~4.5m with zero weakened gates: (1) closed 2-way LPT formal sharding + unified formal-verify reusing same-run verification evidence, (2) warm schemata jitter resilience + zero-contention classic fallback timeout + fresh-isolate Pass-2 probe + diagnostic summary for command-hardline, (3) 4-shard command-hardline matrix (max-parallel: 4, peak concurrent jobs <= 20) and strict workflow policy tests.
 notes: |
   assumedApproval: standing-order-2026-10-22
   本规格补充 ci-gate-10x-speedup 与 ci-parallel-validation，不替换或弱化任何既有门禁、覆盖率基线、Formal 故障注入/反向控制或变异测试阈值。

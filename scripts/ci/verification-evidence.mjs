@@ -7,6 +7,22 @@ import { sanitizeScriptEnv } from '../spawn-utils.mjs';
 const sha = value => createHash('sha256').update(value).digest('hex');
 const pending = new Map();
 
+const PNPM_MODULES_RE = /(?:^|[\\/])node_modules[\\/]\.modules\.yaml$/;
+const PNPM_STATE_RE = /(?:^|[\\/])node_modules[\\/]\.pnpm-workspace-state-v1\.json$/;
+
+/** Normalize only pnpm's per-install wall-clock timestamps; every dependency byte stays strictly bound. */
+export function canonicalArtifactBytes(filePath, raw) {
+  if (PNPM_MODULES_RE.test(filePath)) {
+    const text = raw.toString('utf8');
+    return Buffer.from(text.replace(/^(\s*"?prunedAt"?:\s*).+?(,?)\r?$/m, '$1"<ephemeral>"$2'), 'utf8');
+  }
+  if (PNPM_STATE_RE.test(filePath)) {
+    const text = raw.toString('utf8');
+    return Buffer.from(text.replace(/^(\s*"lastValidatedTimestamp":\s*)\d+(,?)$/m, '$10$2'), 'utf8');
+  }
+  return raw;
+}
+
 // Content hashes of settled input files, keyed by path and validated by the
 // complete stat identity. Not `.json`: evidence records are the only JSON here.
 const STAT_CACHE = '.stat-cache-v1.dat';
@@ -53,7 +69,7 @@ function inputIdentity({ root, kind, environment, runId, directory }) {
     const settled = nowNs - stat.mtimeNs > SETTLED_NS && nowNs - stat.ctimeNs > SETTLED_NS;
     const entry = cached.get(path);
     if (settled && entry?.stat === key) { seen.set(path, entry); return entry.sha; }
-    const value = sha(readFileSync(path));
+    const value = sha(canonicalArtifactBytes(path, readFileSync(path)));
     // Only a hash read after the file settled may vouch for these stat values later.
     if (settled) { seen.set(path, { stat: key, sha: value }); refreshed = true; }
     return value;

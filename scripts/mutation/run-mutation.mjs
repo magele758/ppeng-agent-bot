@@ -562,6 +562,52 @@ async function runTargetClassic(id, mod, target, args, onResult) {
   });
 }
 
+async function runSchemataProbe(targetUrl, origSourceFile, resolvedTestFiles) {
+  const profileWorker = spawnSchemataWorker();
+  const profileRes = await sendAndWait(
+    profileWorker,
+    { type: 'init', targetUrl, schemaFile: origSourceFile, testFiles: resolvedTestFiles, mode: 'profile' },
+    CLEAN_RUN_TIMEOUT_MS,
+  );
+  await closeWorker(profileWorker, !profileRes.ok);
+  if (!profileRes.ok || !profileRes.msg?.ok) return profileRes;
+
+  // Run unprofiled Pass 2 in a fresh V8 isolate that has never attached V8 Profiler,
+  // avoiding persistent coverage/deopt overhead on tight latency-budget tests.
+  const fastestOrder = [...profileRes.msg.tests]
+    .sort((a, b) => a.ms - b.ms || a.idx - b.idx)
+    .map((t) => t.idx);
+  const verifyWorker = spawnSchemataWorker();
+  const verifyRes = await sendAndWait(
+    verifyWorker,
+    {
+      type: 'init',
+      targetUrl,
+      schemaFile: origSourceFile,
+      testFiles: resolvedTestFiles,
+      mode: 'verify',
+      verifyTestIndices: fastestOrder,
+    },
+    CLEAN_RUN_TIMEOUT_MS,
+  );
+  await closeWorker(verifyWorker, !verifyRes.ok);
+  if (!verifyRes.ok || !verifyRes.msg?.ok) return verifyRes;
+
+  const unprofiledTimings = verifyRes.msg.timings ?? {};
+  const tests = profileRes.msg.tests.map((t) => ({ ...t, ms: unprofiledTimings[t.idx] ?? t.ms }));
+  return {
+    ok: true,
+    msg: {
+      ok: true,
+      tests,
+      importRanges: profileRes.msg.importRanges,
+      pass1Ms: profileRes.msg.pass1Ms,
+      pass2Ms: verifyRes.msg.cleanMs,
+      cleanMs: verifyRes.msg.cleanMs,
+    },
+  };
+}
+
 async function runTargetSchemata(id, mod, target, args, onResult) {
   const routed = { warm: 0, isolated: 0, classic: 0, noCov: 0, batchesFailed: 0 };
   const dir = fs.mkdtempSync(path.join(tmpRoot, `${id}-schemata-`));
@@ -570,13 +616,7 @@ async function runTargetSchemata(id, mod, target, args, onResult) {
   const origSourceFile = path.join(dir, 'orig.js');
   fs.writeFileSync(origSourceFile, target.text);
 
-  const probeWorker = spawnSchemataWorker();
-  const probeRes = await sendAndWait(
-    probeWorker,
-    { type: 'init', targetUrl, schemaFile: origSourceFile, testFiles: resolvedTestFiles, mode: 'full' },
-    CLEAN_RUN_TIMEOUT_MS,
-  );
-  await closeWorker(probeWorker, !probeRes.ok);
+  const probeRes = await runSchemataProbe(targetUrl, origSourceFile, resolvedTestFiles);
 
   if (!probeRes.ok || !probeRes.msg?.ok) {
     const reason = firstLineReason(probeRes, { timeout: 'probe timed out', fallback: 'worker exited' });

@@ -6,7 +6,7 @@ import { createTempDir } from './helpers/create-temp-dir.mjs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { sanitizeScriptEnv } from '../spawn-utils.mjs';
-import { withVerificationEvidence } from '../ci/verification-evidence.mjs';
+import { withVerificationEvidence, canonicalArtifactBytes } from '../ci/verification-evidence.mjs';
 import { runIndependentScenarios, executeProcess } from '../formal/independent-scenarios.mjs';
 import * as concurrency from '../formal/concurrency-verifier.mjs';
 import * as restart from '../formal/restart-verifier.mjs';
@@ -188,4 +188,34 @@ test('async probe execution overlaps real processes and keeps spawnSync exit, ti
   assert.equal(flooded.error?.code, 'ENOBUFS');
   const missing = await executeProcess(join(dir, 'missing-node'), [], options);
   assert.deepEqual([missing.error?.code, missing.status], ['ENOENT', null]);
+});
+
+test('pnpm ephemeral install timestamps do not break cross-runner evidence reuse while 1-byte dependency edits still invalidate [AC:ci-gate-formal-sharding#AC-3]', async t => {
+  const { files, context } = fixture(t);
+  const modulesYaml = join(context.root, 'node_modules', '.modules.yaml');
+  const wsState = join(context.root, 'node_modules', '.pnpm-workspace-state-v1.json');
+  writeFileSync(modulesYaml, '{\n  "hoistedDependencies": { "a@1.0.0": { "a": "private" } },\n  "prunedAt": "Wed, 09 Dec 2026 08:18:04 GMT",\n  "virtualStoreDir": ".pnpm"\n}\n');
+  writeFileSync(wsState, '{\n  "lastValidatedTimestamp": 1796804284767,\n  "projects": { "/repo": { "name": "app", "version": "0.1.0" } }\n}\n');
+
+  let calls = 0;
+  await withVerificationEvidence(context, () => { calls++; return pass(); });
+  assert.equal(calls, 1);
+
+  // Simulate a second runner running `pnpm install --frozen-lockfile` at a later wall-clock time.
+  writeFileSync(modulesYaml, '{\n  "hoistedDependencies": { "a@1.0.0": { "a": "private" } },\n  "prunedAt": "Thu, 10 Dec 2026 14:22:59 GMT",\n  "virtualStoreDir": ".pnpm"\n}\n');
+  writeFileSync(wsState, '{\n  "lastValidatedTimestamp": 1796912579999,\n  "projects": { "/repo": { "name": "app", "version": "0.1.0" } }\n}\n');
+  assert.equal(consumeInFreshProcess(context), 0, 'fresh runner with only different pnpm install timestamps must reuse evidence');
+  assert.equal(events(context.directory).at(-1), 'reuse');
+
+  // Changing any non-timestamp field in .modules.yaml must invalidate.
+  writeFileSync(modulesYaml, '{\n  "hoistedDependencies": { "a@1.0.1": { "a": "private" } },\n  "prunedAt": "Thu, 10 Dec 2026 14:22:59 GMT",\n  "virtualStoreDir": ".pnpm"\n}\n');
+  assert.equal(consumeInFreshProcess(context), 1, 'dependency version change in .modules.yaml must invalidate');
+
+  // Changing 1 byte in an installed dependency file must still invalidate.
+  writeFileSync(files.dependency, 'tampered');
+  assert.equal(consumeInFreshProcess(context), 1, '1-byte dependency edit must invalidate');
+
+  // Unrelated files are returned verbatim without stripping timestamps.
+  const raw = Buffer.from('{"prunedAt":"2026","lastValidatedTimestamp":123}');
+  assert.equal(canonicalArtifactBytes(join(context.root, 'packages/core/dist/app.js'), raw), raw);
 });

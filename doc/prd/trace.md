@@ -2554,6 +2554,7 @@ GitHub Actions 门禁 10 倍提速（零弱化）
 
 Formal 闭集两路分片与 hardline 四路变异韧性
 
+- `scripts/test/ci-10x-formal.test.mjs`
 - `scripts/test/ci-10x-sharding.test.mjs`
 - `scripts/test/ci-10x-workflow-dag.test.mjs`
 - `scripts/test/ci-review-drift-signal.test.mjs`

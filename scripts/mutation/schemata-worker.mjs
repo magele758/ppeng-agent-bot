@@ -487,6 +487,19 @@ async function runUnprofiledPass(indices) {
   }
 }
 
+function needsProfiler(mode) {
+  return mode === 'full' || mode === 'profile';
+}
+
+async function finishProfilePass(session, allIndices) {
+  const importRanges = await takeTargetRanges(session);
+  const pass1 = await runCleanPass(allIndices, session);
+  await session.post('Profiler.stopPreciseCoverage');
+  await session.post('Profiler.disable');
+  session.disconnect();
+  return { importRanges, pass1 };
+}
+
 async function handleInit({ targetUrl, schemaFile, testFiles, mode = 'full', verifyTestIndices }) {
   let session = null;
   try {
@@ -507,7 +520,7 @@ async function handleInit({ targetUrl, schemaFile, testFiles, mode = 'full', ver
 
     installHooks();
 
-    if (mode === 'full') {
+    if (needsProfiler(mode)) {
       session = new Session();
       session.connect();
       await session.post('Profiler.enable');
@@ -540,19 +553,29 @@ async function handleInit({ targetUrl, schemaFile, testFiles, mode = 'full', ver
     if (mode === 'verify') {
       const indices =
         Array.isArray(verifyTestIndices) && verifyTestIndices.length ? verifyTestIndices : allIndices;
-      const pass = await runCleanPass(indices, null);
-      return { type: 'init', ok: true, testsCount: collectedTests.length, cleanMs: pass.durationMs };
+      const pass = await runUnprofiledPass(indices);
+      return {
+        type: 'init',
+        ok: true,
+        testsCount: collectedTests.length,
+        cleanMs: pass.durationMs,
+        timings: Object.fromEntries(pass.timings),
+      };
     }
 
-    // mode === 'full': flush import-time coverage, run Pass 1 with per-test V8 coverage, then
-    // disable Profiler and confirm Pass 2 passes cleanly in fastest-first order.
-    const importRanges = await takeTargetRanges(session);
-    const pass1 = await runCleanPass(allIndices, session);
-
-    await session.post('Profiler.stopPreciseCoverage');
-    await session.post('Profiler.disable');
-    session.disconnect();
+    // mode === 'profile' or 'full': flush import-time coverage and run Pass 1 with per-test V8 coverage.
+    const { importRanges, pass1 } = await finishProfilePass(session, allIndices);
     session = null;
+    if (mode === 'profile') {
+      return {
+        type: 'init',
+        ok: true,
+        tests: pass1.recorded,
+        importRanges,
+        pass1Ms: pass1.durationMs,
+        profiledFailures: pass1.profiledFailures,
+      };
+    }
 
     const fastestOrder = [...pass1.recorded]
       .sort((a, b) => a.ms - b.ms || a.idx - b.idx)
