@@ -145,6 +145,16 @@ export class MiscStore {
     this.db.prepare(`DELETE FROM daemon_control WHERE key = ?`).run(key);
   }
 
+  listDaemonControlByPrefix<T>(prefix: string): T[] {
+    const escaped = prefix.replace(/[\\%_]/g, '\\$&') + '%';
+    const rows = this.db
+      .prepare(
+        `SELECT value_json FROM daemon_control WHERE key LIKE ? ESCAPE '\\' ORDER BY rowid DESC`
+      )
+      .all(escaped) as Array<{ value_json: string }>;
+    return rows.map((row) => parseJson<T>(row.value_json));
+  }
+
   private mapWorkspaceRow(row: Record<string, unknown>): WorkspaceRecord {
     return {
       id: String(row.id),

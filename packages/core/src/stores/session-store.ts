@@ -23,6 +23,17 @@ import {
 } from '../session/surface-invariants.js';
 import { assertWriterClaim, WriterClaimError } from '../session/writer-claim.js';
 import type { SurfaceWriteOpts } from '../session/surface-store.js';
+import type { SearchTextBackfillResult } from '../storage/searchable-text.js';
+
+export interface SessionMessageBodyHitRow {
+  messageId: string;
+  sessionId: string;
+  role: string;
+  partsJson: string;
+  createdAt: string;
+}
+
+const SAVEPOINT_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 export interface CreateSessionInput {
   title: string;
@@ -111,6 +122,125 @@ export class SessionStore {
     this.db.exec('BEGIN IMMEDIATE');
     try { const result = fn(); this.db.exec('COMMIT'); return result; }
     catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+
+  savepoint<T>(name: string, fn: () => T): T {
+    if (!SAVEPOINT_NAME_RE.test(name)) {
+      throw new Error(`Invalid savepoint name: ${name}`);
+    }
+    this.db.exec(`SAVEPOINT ${name}`);
+    try {
+      const result = fn();
+      this.db.exec(`RELEASE SAVEPOINT ${name}`);
+      return result;
+    } catch (error) {
+      try {
+        this.db.exec(`ROLLBACK TO SAVEPOINT ${name}`);
+        this.db.exec(`RELEASE SAVEPOINT ${name}`);
+      } catch {
+        /* ignore rollback cleanup failure */
+      }
+      throw error;
+    }
+  }
+
+  countActiveSessions(): number {
+    const row = this.db
+      .prepare(`SELECT count(*) AS n FROM sessions WHERE status IN ('running', 'queued')`)
+      .get() as { n?: number } | undefined;
+    return Number(row?.n ?? 0);
+  }
+
+  listRunningSessionIdsWithoutPendingApproval(): string[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id FROM sessions WHERE status = 'running' AND id NOT IN
+         (SELECT session_id FROM approvals WHERE status = 'pending')`
+      )
+      .all() as Array<{ id: string }>;
+    return rows.map((row) => String(row.id));
+  }
+
+  listCanonicalBotSessionIds(botIds: readonly string[]): string[] {
+    if (botIds.length === 0) return [];
+    const rows = this.db
+      .prepare(
+        `SELECT id FROM sessions
+         WHERE json_extract(metadata_json, '$.canonicalBotChat') = 1
+           AND json_extract(metadata_json, '$.botId') IN (SELECT value FROM json_each(?))
+         ORDER BY updated_at DESC`
+      )
+      .all(JSON.stringify(botIds)) as Array<{ id: string }>;
+    return rows.map((row) => String(row.id));
+  }
+
+  getVisibleAssistantTextSeq(sessionId: string, messageId: string): number | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT seq FROM session_messages
+         WHERE id = ? AND session_id = ? AND role = 'assistant'
+           AND (surface_op IS NULL OR surface_op != 'hide')
+           AND EXISTS (
+             SELECT 1 FROM json_each(parts_json) AS part
+             WHERE json_extract(part.value, '$.type') = 'text'
+               AND trim(json_extract(part.value, '$.text')) != ''
+           )`
+      )
+      .get(messageId, sessionId) as { seq?: number } | undefined;
+    return row ? Number(row.seq) : undefined;
+  }
+
+  listRoutineSummaryLinks(mainSessionId: string): Map<string, string> {
+    if (
+      !this.db
+        .prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bot_routine_summary_links'`)
+        .get()
+    ) {
+      return new Map();
+    }
+    const rows = this.db
+      .prepare(`SELECT message_id, run_id FROM bot_routine_summary_links WHERE main_session_id = ?`)
+      .all(mainSessionId) as Array<{ message_id: string; run_id: string }>;
+    return new Map(rows.map((row) => [String(row.message_id), String(row.run_id)]));
+  }
+
+  searchSessionMessageBodies(
+    sessionIds: readonly string[],
+    needleLower: string,
+    limit: number
+  ): SessionMessageBodyHitRow[] {
+    if (!needleLower || sessionIds.length === 0 || limit < 1) return [];
+    const rows = this.db
+      .prepare(
+        `SELECT id AS messageId,
+                session_id AS sessionId,
+                role,
+                parts_json AS partsJson,
+                created_at AS createdAt
+         FROM session_messages
+         WHERE session_id IN (SELECT value FROM json_each(?))
+           AND (surface_op IS NULL OR surface_op != 'hide')
+           AND EXISTS (
+             SELECT 1
+             FROM json_each(parts_json) AS part
+             WHERE instr(lower(COALESCE(CAST(json_extract(part.value, '$.text') AS TEXT), '')), ?) > 0
+                OR instr(lower(COALESCE(CAST(json_extract(part.value, '$.content') AS TEXT), '')), ?) > 0
+           )
+         ORDER BY created_at DESC, seq DESC, id DESC
+         LIMIT ?`
+      )
+      .all(JSON.stringify(sessionIds), needleLower, needleLower, limit) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      messageId: String(row.messageId),
+      sessionId: String(row.sessionId),
+      role: String(row.role),
+      partsJson: String(row.partsJson),
+      createdAt: String(row.createdAt)
+    }));
+  }
+
+  backfillSearchText(_opts?: { batchSize?: number }): SearchTextBackfillResult {
+    return { scanned: 0, updated: 0, remaining: 0 };
   }
 
   private writerPath(sessionId: string, runId: string): string | undefined {
