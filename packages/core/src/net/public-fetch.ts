@@ -5,9 +5,10 @@
  */
 import { lookup } from 'node:dns/promises';
 import { isIP, isIPv4, isIPv6 } from 'node:net';
+import { networkInterfaces, type NetworkInterfaceInfo } from 'node:os';
 import { requestApprovedAddress, type PinnedRequest } from '../connectors/http-request.js';
 import { isBlockedVerifyHost, isPrivateOrReservedIp } from '../goal/run-verify.js';
-import type { ProxyFakeIpMode } from '../tools/web-settings.js';
+import { resolveProxyFakeIpMode, type ProxyFakeIpMode } from '../tools/web-settings.js';
 
 export type { ProxyFakeIpMode };
 
@@ -125,9 +126,54 @@ export function isProxyFakeIpAddress(address: string): boolean {
   return parts[0] === 198 && (parts[1] === 18 || parts[1] === 19);
 }
 
+const FAKE_IP_IFACE_TTL_MS = 10_000;
+const NO_FAKE_IP_IFACES: ReadonlySet<string> = new Set();
+
+let fakeIpIfaceCache: { at: number; value: ReadonlySet<string> } | undefined;
+
+function listNetworkInterfaces(): ReturnType<typeof networkInterfaces> {
+  try {
+    return networkInterfaces();
+  } catch {
+    return {};
+  }
+}
+
+function takeFakeIpAddress(info: NetworkInterfaceInfo): string | undefined {
+  if (info.internal || info.family !== 'IPv4') return undefined;
+  if (!isProxyFakeIpAddress(info.address)) return undefined;
+  return info.address;
+}
+
+function addInterfaceFakeIps(addrs: readonly NetworkInterfaceInfo[] | undefined, found: Set<string>): void {
+  if (!addrs) return;
+  for (const info of addrs) {
+    const address = takeFakeIpAddress(info);
+    if (address) found.add(address);
+  }
+}
+
+function collectLocalProxyFakeIpInterfaces(): ReadonlySet<string> {
+  const found = new Set<string>();
+  for (const addrs of Object.values(listNetworkInterfaces())) {
+    addInterfaceFakeIps(addrs, found);
+  }
+  return found;
+}
+
+function cachedFakeIpIfaces(now: number): ReadonlySet<string> | undefined {
+  if (!fakeIpIfaceCache) return undefined;
+  if (now - fakeIpIfaceCache.at >= FAKE_IP_IFACE_TTL_MS) return undefined;
+  return fakeIpIfaceCache.value;
+}
+
 /** Local non-internal IPv4 interface addresses inside 198.18.0.0/15 (e.g. Clash/Mihomo TUN). */
-export function detectLocalProxyFakeIpInterfaces(): ReadonlySet<string> {
-  return new Set<string>();
+export function detectLocalProxyFakeIpInterfaces(now = Date.now()): ReadonlySet<string> {
+  const cached = cachedFakeIpIfaces(now);
+  if (cached) return cached;
+  const value = collectLocalProxyFakeIpInterfaces();
+  fakeIpIfaceCache = { at: now, value };
+  return value;
 }
 
 /** Literal addresses and resolved answers. Hostnames also use the verify blocklist. */
@@ -200,6 +246,63 @@ function resolveBounded(
   });
 }
 
+function modeFromBooleanFlag(value: boolean | ProxyFakeIpMode | undefined): ProxyFakeIpMode | undefined {
+  if (value === true) return 'allow';
+  if (value === false) return 'deny';
+  return undefined;
+}
+
+function modeFromName(value: boolean | ProxyFakeIpMode | undefined): ProxyFakeIpMode | undefined {
+  if (value === 'auto' || value === 'allow' || value === 'deny') return value;
+  return undefined;
+}
+
+function explicitFakeIpMode(value: boolean | ProxyFakeIpMode | undefined): ProxyFakeIpMode | undefined {
+  return modeFromBooleanFlag(value) ?? modeFromName(value);
+}
+
+function resolveFakeIpPolicy(deps: PublicFetchDeps, env?: NodeJS.ProcessEnv): ProxyFakeIpMode {
+  const explicit = explicitFakeIpMode(deps.allowProxyFakeIp);
+  if (explicit) return explicit;
+  return resolveProxyFakeIpMode(undefined, env ?? process.env);
+}
+
+function hostnameFakeIpAnswer(address: string, bareHostname: string, localIfaces: ReadonlySet<string>): boolean {
+  if (isIP(bareHostname)) return false;
+  if (!isProxyFakeIpAddress(address)) return false;
+  if (localIfaces.has(address)) return false;
+  return true;
+}
+
+function policyAllowsFakeIp(policy: ProxyFakeIpMode, localIfaces: ReadonlySet<string>): boolean {
+  if (policy === 'allow') return true;
+  if (policy === 'auto') return localIfaces.size > 0;
+  return false;
+}
+
+function isApprovedResolvedAddress(
+  address: string,
+  bareHostname: string,
+  policy: ProxyFakeIpMode,
+  localIfaces: ReadonlySet<string>
+): boolean {
+  if (!isBlockedFetchAddress(address)) return true;
+  if (!hostnameFakeIpAnswer(address, bareHostname, localIfaces)) return false;
+  return policyAllowsFakeIp(policy, localIfaces);
+}
+
+function fakeIpLocalInterfaces(addresses: readonly string[], deps: PublicFetchDeps): ReadonlySet<string> {
+  if (!addresses.some(isProxyFakeIpAddress)) return NO_FAKE_IP_IFACES;
+  const detect = deps.localFakeIpInterfaces ?? detectLocalProxyFakeIpInterfaces;
+  return detect();
+}
+
+function deniesResolvedAddress(addresses: readonly string[], bare: string, deps: PublicFetchDeps): boolean {
+  const policy = resolveFakeIpPolicy(deps);
+  const localIfaces = fakeIpLocalInterfaces(addresses, deps);
+  return addresses.some((address) => !isApprovedResolvedAddress(address, bare, policy, localIfaces));
+}
+
 /** Addresses the connection may use, in resolver order. Throws before any socket when one is private. */
 async function approvedPublicAddresses(
   url: URL,
@@ -227,7 +330,7 @@ async function approvedPublicAddresses(
     }
   }
   if (addresses.length === 0) throw new Error('DNS lookup failed: no addresses');
-  if (!allow && addresses.some((address) => isBlockedFetchAddress(address))) throw new PrivateNetworkDenied();
+  if (!allow && deniesResolvedAddress(addresses, bare, deps)) throw new PrivateNetworkDenied();
   return addresses;
 }
 

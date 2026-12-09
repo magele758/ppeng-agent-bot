@@ -72,13 +72,26 @@ export function assertSearchUrlTemplate(url: string): void {
   }
 }
 
+export function assertProxyFakeIpMode(mode: unknown): asserts mode is ProxyFakeIpMode {
+  if (mode === 'auto' || mode === 'allow' || mode === 'deny') return;
+  throw new ValidationError('proxyFakeIpMode must be auto, allow, or deny');
+}
+
+function patchedProxyFakeIpMode(patch: WebSettingsPatch, current: ProxyFakeIpMode): ProxyFakeIpMode {
+  if (patch.proxyFakeIpMode === undefined) return current;
+  assertProxyFakeIpMode(patch.proxyFakeIpMode);
+  return patch.proxyFakeIpMode;
+}
+
 export function writeWebSettings(store: WebSettingsStore, patch: WebSettingsPatch): WebSettings {
   const current = readWebSettings(store);
   const searchUrl = patch.searchUrl !== undefined ? patch.searchUrl.trim() : current.searchUrl;
   assertSearchUrlTemplate(searchUrl);
+  const proxyFakeIpMode = patchedProxyFakeIpMode(patch, current.proxyFakeIpMode);
   const next = normalizeWebSettings({
     ...current,
     searchUrl,
+    proxyFakeIpMode,
     updatedAt: nowIso()
   });
   store.setDaemonControl(WEB_SETTINGS_KEY, next);

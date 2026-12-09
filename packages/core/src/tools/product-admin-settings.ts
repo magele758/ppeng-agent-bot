@@ -104,7 +104,7 @@ const HANDLERS: Record<string, Handler> = {
     write: (store, patch) => writeExternalAiSettings(store, patch, process.env)
   },
   web: {
-    info: { area: 'web', description: 'Web search URL template; must contain {query} when set', fields: ['searchUrl'] },
+    info: { area: 'web', description: 'Web search URL template; must contain {query} when set', fields: ['searchUrl', 'proxyFakeIpMode'] },
     read: (store) => readWebSettings(store),
     write: (store, patch) => writeWebSettings(store, patch)
   },

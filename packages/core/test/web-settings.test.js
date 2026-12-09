@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  assertProxyFakeIpMode,
   assertSearchUrlTemplate,
   defaultWebSettings,
   hasPersistedWebSettings,
   readWebSettings,
+  resolveProxyFakeIpMode,
   resolveWebSearchTemplate,
   WEB_SEARCH_NOT_CONFIGURED,
   writeWebSettings
@@ -88,4 +90,51 @@ test('filterToolsForSession drops web_search when no template', () => {
     settingsStore: memoryStore()
   });
   assert.ok(shown.tools.some((t) => t.name === 'web_search'));
+});
+
+test('proxyFakeIpMode defaults to auto', () => {
+  const store = memoryStore();
+  assert.equal(defaultWebSettings().proxyFakeIpMode, 'auto');
+  assert.equal(readWebSettings(store).proxyFakeIpMode, 'auto');
+  assert.equal(resolveProxyFakeIpMode(store, {}), 'auto');
+  assert.equal(resolveProxyFakeIpMode(undefined, {}), 'auto');
+});
+
+test('proxyFakeIpMode persists without clobbering searchUrl', () => {
+  const store = memoryStore();
+  writeWebSettings(store, { searchUrl: 'https://example.com/?q={query}' });
+  assert.equal(readWebSettings(store).searchUrl, 'https://example.com/?q={query}');
+  assert.equal(readWebSettings(store).proxyFakeIpMode, 'auto');
+  writeWebSettings(store, { proxyFakeIpMode: 'deny' });
+  assert.equal(readWebSettings(store).searchUrl, 'https://example.com/?q={query}');
+  assert.equal(readWebSettings(store).proxyFakeIpMode, 'deny');
+  writeWebSettings(store, { searchUrl: 'https://searx.example/?q={query}' });
+  assert.equal(readWebSettings(store).proxyFakeIpMode, 'deny');
+  assert.equal(readWebSettings(store).searchUrl, 'https://searx.example/?q={query}');
+  assert.equal(resolveProxyFakeIpMode(store, {}), 'deny');
+});
+
+test('proxyFakeIpMode rejects invalid values and keeps the saved settings', () => {
+  const store = memoryStore();
+  writeWebSettings(store, { searchUrl: 'https://example.com/?q={query}', proxyFakeIpMode: 'allow' });
+  assert.throws(() => assertProxyFakeIpMode('yes'), ValidationError);
+  assert.throws(() => writeWebSettings(store, { proxyFakeIpMode: 'yes' }), ValidationError);
+  assert.throws(() => writeWebSettings(store, { proxyFakeIpMode: '' }), ValidationError);
+  assert.equal(readWebSettings(store).proxyFakeIpMode, 'allow');
+  assert.equal(readWebSettings(store).searchUrl, 'https://example.com/?q={query}');
+});
+
+test('RAW_AGENT_WEB_FETCH_ALLOW_FAKE_IP overrides persisted proxyFakeIpMode', () => {
+  const store = memoryStore();
+  writeWebSettings(store, { proxyFakeIpMode: 'deny' });
+  assert.equal(resolveProxyFakeIpMode(store, { RAW_AGENT_WEB_FETCH_ALLOW_FAKE_IP: 'allow' }), 'allow');
+  assert.equal(resolveProxyFakeIpMode(store, { RAW_AGENT_WEB_FETCH_ALLOW_FAKE_IP: '1' }), 'allow');
+  assert.equal(resolveProxyFakeIpMode(store, { RAW_AGENT_WEB_FETCH_ALLOW_FAKE_IP: 'true' }), 'allow');
+  assert.equal(resolveProxyFakeIpMode(store, { RAW_AGENT_WEB_FETCH_ALLOW_FAKE_IP: 'yes' }), 'allow');
+  assert.equal(resolveProxyFakeIpMode(store, { RAW_AGENT_WEB_FETCH_ALLOW_FAKE_IP: '0' }), 'deny');
+  assert.equal(resolveProxyFakeIpMode(store, { RAW_AGENT_WEB_FETCH_ALLOW_FAKE_IP: 'false' }), 'deny');
+  assert.equal(resolveProxyFakeIpMode(store, { RAW_AGENT_WEB_FETCH_ALLOW_FAKE_IP: 'no' }), 'deny');
+  assert.equal(resolveProxyFakeIpMode(undefined, { RAW_AGENT_WEB_FETCH_ALLOW_FAKE_IP: 'allow' }), 'allow');
+  assert.equal(resolveProxyFakeIpMode(store, {}), 'deny');
+  assert.equal(resolveProxyFakeIpMode(store, { RAW_AGENT_WEB_FETCH_ALLOW_FAKE_IP: 'auto' }), 'deny');
 });
