@@ -31,7 +31,7 @@ test('HTTP soak performance runs independently with preserved evidence [AC:compo
 });
 
 test('missing or failed performance evidence blocks the release [AC:composer-drop-retirement-soak-isolation#AC-7]', () => {
-  const green = Object.fromEntries(['tests','unit','formal','sdk','crap','browser','acceptance','mutation','secrets-gate'].map(name => [name, { result: 'success' }]));
+  const green = Object.fromEntries(['tests','unit','formal','formal-verify','sdk','crap','browser','acceptance','mutation','secrets-gate'].map(name => [name, { result: 'success' }]));
   assert.ok(releaseFailures(green).includes('soak-performance'));
   for (const result of [undefined, 'failure', 'cancelled', 'skipped']) {
     assert.ok(releaseFailures({ ...green, 'soak-performance': { result } }).includes('soak-performance'));
@@ -65,7 +65,7 @@ test('performance measurement refuses instrumentation and missing/slow samples w
 
 test('core verification lanes remain mandatory without failure bypasses [AC:composer-drop-retirement-soak-isolation#AC-8]', () => {
   const { jobs } = workflow();
-  for (const name of ['tests','unit','formal','sdk','crap','browser','acceptance','mutation']) {
+  for (const name of ['tests','unit','formal','formal-verify','sdk','crap','browser','acceptance','mutation']) {
     assert.ok(jobs.gate.needs.includes(name));
     assert.notEqual(jobs[name]['continue-on-error'], true);
     assert.ok(releaseFailures({ [name]: { result: 'failure' } }).includes(name));

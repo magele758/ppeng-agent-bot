@@ -53,7 +53,7 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
-      - run: pnpm run build
+      - run: node scripts/build-workspace.mjs
 
       - name: Compact A/B (OpenAI-compatible)
         if: ${{ vars.RAW_AGENT_CI_PROVIDER != 'anthropic-compatible' }}

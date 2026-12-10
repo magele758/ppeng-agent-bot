@@ -79,6 +79,8 @@ function publicFetchInit(signal: AbortSignal, deps?: PublicFetchDeps) {
   return {
     signal,
     allowPrivateHosts: deps?.allowPrivateHosts ?? webFetchAllowsPrivate(),
+    allowProxyFakeIp: deps?.allowProxyFakeIp,
+    localFakeIpInterfaces: deps?.localFakeIpInterfaces,
     resolveHost: deps?.resolveHost,
     request: deps?.request,
     maxRedirects: deps?.maxRedirects,

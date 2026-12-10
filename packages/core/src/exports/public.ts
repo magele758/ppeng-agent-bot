@@ -781,6 +781,31 @@ export {
   type AdmitHumanSteerOptions,
   type HumanSteerAdmission
 } from '../bots/goals/running-control.js';
+export {
+  SUPERVISOR_ACK_KEY_PREFIX,
+  classifySupervisorWork,
+  isSlowUserFacingTool,
+  isSupervisorAckMessage,
+  planSupervisorTurn,
+  preToolAckForToolCall,
+  supervisorAckKey,
+  supervisorModelView
+} from '../bots/conversational-preface.js';
+export type { PrefaceKind, SupervisorPlan, WorkClass } from '../bots/conversational-preface.js';
+export {
+  clearPendingGoalSteer,
+  deliverLiveGoalSteer,
+  formatSupervisorSteer,
+  goalSteerKey,
+  inspectGoal,
+  retargetGoal
+} from '../bots/goals/retarget.js';
+export type {
+  GoalInspectView,
+  GoalPendingSteer,
+  GoalRetargetPatch,
+  GoalRetargetResult
+} from '../bots/goals/types.js';
 export * from '../durable/index.js';
 export { parseSessionMaxTurns } from '../runtime/session-max-turns.js';
 export * from '../auth/index.js';
@@ -906,10 +931,27 @@ export {
   hasPersistedWebSettings,
   normalizeWebSettings,
   readWebSettings,
+  resolveProxyFakeIpMode,
   resolveWebSearchTemplate,
   writeWebSettings
 } from '../tools/web-settings.js';
-export type { WebSettings, WebSettingsPatch, WebSettingsReadStore, WebSettingsStore } from '../tools/web-settings.js';
+export type {
+  ProxyFakeIpMode,
+  WebSettings,
+  WebSettingsPatch,
+  WebSettingsReadStore,
+  WebSettingsStore
+} from '../tools/web-settings.js';
+export {
+  detectLocalProxyFakeIpInterfaces,
+  isProxyFakeIpAddress
+} from '../net/public-fetch.js';
+export { describeToolCatalogStatus } from '../tools/tool-catalog-status.js';
+export type {
+  ToolAvailability,
+  ToolCatalogEntry,
+  ToolUnavailableReason
+} from '../tools/tool-catalog-status.js';
 export {
   BROWSER_INSTALL_HINT,
   formatBrowserError,

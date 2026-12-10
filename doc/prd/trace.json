@@ -2891,10 +2891,48 @@
       ]
     },
     {
+      "id": "ci-gate-10x-speedup",
+      "title": "GitHub Actions 门禁 10 倍提速（零弱化）",
+      "tests": [
+        "packages/core/test/model-fallback.test.js",
+        "scripts/test/ci-10x-formal.test.mjs",
+        "scripts/test/ci-10x-sharding.test.mjs",
+        "scripts/test/ci-10x-workflow-dag.test.mjs",
+        "scripts/test/mutation-schemata.test.mjs"
+      ]
+    },
+    {
+      "id": "ci-gate-formal-sharding",
+      "title": "Formal 闭集两路分片与 hardline 四路变异韧性",
+      "tests": [
+        "scripts/test/ci-10x-formal.test.mjs",
+        "scripts/test/ci-10x-sharding.test.mjs",
+        "scripts/test/ci-10x-workflow-dag.test.mjs",
+        "scripts/test/ci-review-drift-signal.test.mjs",
+        "scripts/test/mutation-schemata.test.mjs"
+      ]
+    },
+    {
+      "id": "ci-gate-tier2-10x",
+      "title": "GitHub Actions 门禁一二档全量冲刺 10 倍提速（零弱化）",
+      "tests": [
+        "scripts/test/bot-http-load-faults.test.mjs",
+        "scripts/test/bot-http-soak-faults.test.mjs",
+        "scripts/test/ci-10x-sharding.test.mjs",
+        "scripts/test/ci-10x-workflow-dag.test.mjs",
+        "scripts/test/ci-review-drift-signal.test.mjs",
+        "scripts/test/ci-speedup-workflow.test.mjs",
+        "scripts/test/core-unit-scope.test.mjs",
+        "scripts/test/mutation-schemata.test.mjs",
+        "scripts/test/release-workflow-policy.test.mjs"
+      ]
+    },
+    {
       "id": "ci-http-fixture-timing",
       "title": "共享持续集成 HTTP 夹具计时",
       "tests": [
         "scripts/test/bot-http-fixed-window.test.mjs",
+        "scripts/test/bot-http-load-faults.test.mjs",
         "scripts/test/bot-http-load-harness.test.mjs",
         "scripts/test/ci-http-fixture-timing.test.mjs"
       ]
@@ -3401,6 +3439,17 @@
       "tests": [
         "e2e/external-agent-handoff.spec.ts",
         "scripts/test/external-agent-handoff.test.mjs"
+      ]
+    },
+    {
+      "id": "fake-ip-settings-wiring",
+      "title": "Fake-IP 策略与网页搜索设置接线",
+      "tests": [
+        "apps/daemon/test/effective-config-fakeip.test.ts",
+        "apps/web-console/components/fake-ip-mode.test.ts",
+        "apps/web-console/lib/effective-config.test.ts",
+        "e2e/bot-policy.spec.ts",
+        "packages/core/test/web-settings.test.js"
       ]
     },
     {
@@ -4604,6 +4653,7 @@
       "id": "session-multiprocess-concurrency-verification",
       "title": "多进程并发验证：写入占用、迟到结果与审批恢复",
       "tests": [
+        "scripts/test/session-multiprocess-concurrency-mutations-verification.test.mjs",
         "scripts/test/session-multiprocess-concurrency-verification.test.mjs"
       ]
     },

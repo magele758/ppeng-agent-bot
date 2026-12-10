@@ -18,6 +18,28 @@ Remaining CI P1/P2 items from the earlier ppeng-agent-core audit: retry-pass mus
 全量检查仍不放进每次提交。代码合入主分支后立刻跑与两小时定时相同的完整验证，定时任务保留。
 主分支最新完整验证失败时暂停再合并；这个分支自己已经完整验证通过时可以合并，避免修复被挡住。
 
+## ci-gate-10x-speedup
+GitHub Actions 门禁 10 倍提速（零弱化）
+
+看看当前项目的github的门禁，我想要缩短时间到十分之一，怎么优化，用herdr-flow去处理
+
+## ci-gate-formal-sharding
+Formal 闭集两路分片与 hardline 四路变异韧性
+
+Support closed multi-shard formal lane in lpt-shard, validation-lane, validation-artifacts, retry-failed-tests + acceptance spec.
+Push free GitHub-hosted 4-vCPU Full validation from ~10m down to ~5–5.5m and PR release gate (Formal only) from ~7.5–10m down to ~4.5m with zero weakened gates: (1) closed 2-way LPT formal sharding + unified formal-verify reusing same-run verification evidence, (2) warm schemata jitter resilience + zero-contention classic fallback timeout + fresh-isolate Pass-2 probe + diagnostic summary for command-hardline, (3) 4-shard command-hardline matrix (max-parallel: 4, peak concurrent jobs <= 20) and strict workflow policy tests.
+
+## ci-gate-tier2-10x
+GitHub Actions 门禁一二档全量冲刺 10 倍提速（零弱化）
+
+用 herdr-flow 完成第一档与第二档零弱化门禁加速，目标在纯免费 GitHub-hosted 4-vCPU（峰值并发 <= 20）下把 Full validation 从 7m47s–9m41s 压到 ~3m30s–4m30s（相对原 35m53s 达 ~8x–10x），并把 PR CI 核心单测从 4m35s 压到 ~2m00s：
+(1) Formal 拆分 concurrency 变异探测（AC-13）至独立测试文件并将 Formal 扩为 4 路闭集 LPT 分片，保持每片 --test-concurrency=1；
+(2) 抽离可复用 formal-verify.yml，使 release-gate 中 formal-verify 与 CRAP / Acceptance 并行，Main release gate 闭环依赖 formal 与 formal-verify；
+(3) Unit 扩为 5 路 LPT 分片并按实测重新校准 KNOWN_SLOW_MS，Mutation 提至 max-parallel: 6 并按 LPT 排序（峰值并发 5+4+5+6=20 <= 20）；
+(4) sdk 上传 workspace-dist 供 CRAP 与 formal-verify 复用，严格受 validation-artifacts 字节级 SHA-256 绑定；
+(5) 并行化 mutation-schemata 三模块等价检查并拆分 soak/load 故障注入用例至独立文件，保留延迟用例隔离且零断言弱化；
+(6) PR CI 的 core-unit 支持 --shard k/N 两路并行，并保留同名聚合门禁 "Core unit tests" 兼容分支保护。
+
 ## ci-http-fixture-timing
 共享持续集成 HTTP 夹具计时
 

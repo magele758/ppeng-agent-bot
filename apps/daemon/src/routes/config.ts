@@ -42,6 +42,7 @@ export interface ConfigRoutesDeps {
 export function buildEffectiveConfigInput(runtime: RawAgentRuntime, deps: ConfigRoutesDeps): EffectiveConfigInput {
   const store = runtime.store;
   const catalog = readModelCatalog(store);
+  const web = readWebSettings(store);
   return {
     env: deps.env,
     stateDir: runtime.stateDir,
@@ -49,7 +50,8 @@ export function buildEffectiveConfigInput(runtime: RawAgentRuntime, deps: Config
       runtimeCapabilities: store.getDaemonControl(RUNTIME_CAPABILITIES_KEY) as Partial<RuntimeCapabilities> | undefined,
       webSearch: {
         persisted: hasPersistedWebSettings(store),
-        template: readWebSettings(store).searchUrl
+        template: web.searchUrl,
+        proxyFakeIpMode: web.proxyFakeIpMode
       },
       memory: {
         persisted: hasPersistedMemorySettings(store),

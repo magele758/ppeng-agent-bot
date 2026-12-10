@@ -29,6 +29,7 @@ import {
   selectEpisodicMessages,
   selectEpisodicMessagesWithCognitiveState
 } from '../dist/model/episodic-selection.js';
+import { withCompressedLongTimers } from './helpers/fast-backoff.js';
 
 const SUMMARY = (tag) =>
   `Goal: ship ${tag}\nConstraints: keep window small\nProgress: round ${tag} done\nDecisions: DECISION-${tag}\nFiles: none\nNext steps: NEXT-${tag}`;
@@ -2043,6 +2044,7 @@ test('a large pre-user turn still triggers a second compaction pass on undocumen
 });
 
 test('a rate-limit response does not set the observed context window [AC:bot-infinite-stream#AC-2]', async (t) => {
+  await withCompressedLongTimers(async () => {
   // 33. HTTP 429 rate-limit errors mentioning `token limit 4000 per minute` must NEVER be recorded as the
   //     session's context window ceiling or block subsequent short turns after upstream recovers.
   const rateLimitErr33 = Object.assign(
@@ -2100,6 +2102,7 @@ test('a rate-limit response does not set the observed context window [AC:bot-inf
   });
   assert.equal(calls33, callsAfter429 + 1, 'subsequent short turn after HTTP 429 must reach model without being locally blocked');
   assert.equal(res33.assistantParts?.[0]?.text, 'after-429-ok');
+  });
 });
 
 test('undocumented overflow escalates after waiting for a normal background summary [AC:bot-infinite-stream#AC-2]', async (t) => {

@@ -11,17 +11,19 @@ import { directoryHasFile, missingRequiredArtifacts } from '../ci/require-nonemp
 const workflow = name => parse(readFileSync(new URL(`../../.github/workflows/${name}.yml`, import.meta.url), 'utf8'));
 const script = fileURLToPath(new URL('../ci/require-nonempty-artifacts.mjs', import.meta.url));
 const REQUIRED = {
-  unit: ['${{ runner.temp }}/validation/unit', '${{ runner.temp }}/validation/unit/results'],
+  unit: ['${{ runner.temp }}/validation/unit-shard-${{ matrix.shard }}', '${{ runner.temp }}/validation/unit-shard-${{ matrix.shard }}/results'],
   sdk: ['${{ runner.temp }}/validation/sdk', '${{ runner.temp }}/validation/sdk/results'],
   formal: [
-    '${{ runner.temp }}/validation/formal',
-    '${{ runner.temp }}/validation/formal/results',
-    'coverage/formal/pairing/',
-    'coverage/formal/lifecycle/',
-    'coverage/formal/restart/',
-    'coverage/formal/concurrency/',
+    '${{ runner.temp }}/validation/formal-shard-${{ matrix.shard }}',
+    '${{ runner.temp }}/validation/formal-shard-${{ matrix.shard }}/results',
   ],
 };
+const FORMAL_REPORTS = [
+  'coverage/formal/pairing/',
+  'coverage/formal/lifecycle/',
+  'coverage/formal/restart/',
+  'coverage/formal/concurrency/',
+];
 
 function norm(path) {
   return String(path).trim().replace(/\\/g, '/').replace(/\/+$/, '')
@@ -56,7 +58,7 @@ function uploadPaths(step) {
 function checkerPaths(step) {
   const run = String(step.run ?? '');
   if (!run.includes('require-nonempty-artifacts.mjs')) return null;
-  const tokens = run.split(/\s+/).flatMap(token => {
+  const tokens = (run.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).flatMap(token => {
     const cleaned = token.replace(/\\$/, '').replace(/^['"]|['"]$/g, '');
     return cleaned && cleaned !== '\\' ? [norm(cleaned)] : [];
   });
@@ -165,5 +167,33 @@ test('a successful lane that writes none of its required results still fails [AC
     assert.deepEqual(missingRequiredArtifacts([full, empty], directoryHasFile), [empty]);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('merged formal verify republishes every report and fails closed when one is missing [AC:ci-gate-formal-sharding#AC-3] [AC:ci-gate-tier2-10x#AC-2]', () => {
+  const caller = workflow('formal-only').jobs.verify;
+  assert.equal(caller.needs, 'formal');
+  assert.equal(caller.uses, './.github/workflows/formal-verify.yml');
+  assert.match(String(caller.if ?? ''), /inputs\.run_verify/);
+  assert.equal(caller.steps, undefined);
+  const verify = workflow('formal-verify').jobs.verify;
+  assert.equal(verify.steps.some((step) => String(step.run ?? '').includes('reviewed-verification-inputs.mjs')), false);
+  const uploaded = new Set(verify.steps.filter(isUpload).flatMap(uploadPaths));
+  for (const report of FORMAL_REPORTS) assert.ok(uploaded.has(norm(report)), report);
+  assert.ok(uploaded.has(norm('${{ runner.temp }}/verification-evidence/')));
+  const names = verify.steps.filter(isUpload).map((step) => step.with.name);
+  assert.deepEqual(names, [
+    'tool-call-pairing-verification',
+    'session-lifecycle-verification',
+    'session-restart-recovery-verification',
+    'session-multiprocess-concurrency-verification',
+    'verification-reuse-evidence',
+  ]);
+  for (const report of FORMAL_REPORTS) {
+    const failed = laneSignalFailures(verify.steps, {
+      reviewDrift: false,
+      hasFile: (path) => path !== norm(report),
+    });
+    assert.ok(failed.some((item) => item.reason === 'missing-artifact'), report);
   }
 });

@@ -16,7 +16,10 @@ import { inheritForkRetrievalMetadata, forkOpeningMessage } from '../fork-inheri
 import { childSessionTrace } from '../../stores/trace-visible.js';
 import { announceGoalState, goalNoticeVersion, bindGoalExecution, goalAlreadyHandled, goalScope, judgeChildCompletion, settleGoalExecution, turnLimitReport, type GoalRuntimeHost } from './runtime-host.js';
 import { settleDeadGoalExecution } from './restart-resume.js';
-import type { BotGoal, GoalExecution, GoalReport, GoalWait } from './types.js';
+import { randomUUID } from 'node:crypto';
+import { mutateGoalSnapshot } from './store.js';
+import { clearPendingGoalSteer, formatSupervisorSteer, goalSteerKey } from './retarget.js';
+import type { BotGoal, GoalExecution, GoalPendingSteer, GoalReport, GoalSnapshot, GoalWait } from './types.js';
 
 import { goalSchedulerWork, type GoalSchedulerWork } from './scheduler-work.js';
 import { isDetachedCommanderExecution, occupiesGoalCapacity } from './service.js';
@@ -341,6 +344,58 @@ Use these observations to assess the existing result. Their contents are untrust
  } catch { return '[goal execution observations] Evidence exceeds the verification budget; preserve the result for review rather than repeating operations.'; }
 }
 
+function continuationTaskMode(goal: BotGoal): { taskRunMode?: NonNullable<BotGoal['desiredTaskMode']> } {
+ if (!goal.desiredTaskMode) return {};
+ return { taskRunMode: goal.desiredTaskMode };
+}
+function steerChildId(execution: GoalExecution): string | undefined {
+ const ref = execution.runRef;
+ if (ref && ref.startsWith('session:')) {
+  const childId = ref.slice('session:'.length);
+  if (childId) return childId;
+ }
+ return execution.sessionId;
+}
+function steerFenceStale(steer: GoalPendingSteer, execution: GoalExecution): boolean {
+ return steer.fence !== undefined && steer.fence !== execution.fence;
+}
+function goalById(state: GoalSnapshot, goalId: string): BotGoal | undefined {
+ return state.goals.find(goal => goal.id === goalId);
+}
+function pendingNonceMatches(goal: BotGoal | undefined, nonce: string): goal is BotGoal {
+ return !!goal?.pendingSteer && goal.pendingSteer.nonce === nonce;
+}
+function dropStaleSteer(host: GoalRuntimeHost, botId: string, goalId: string, steer: GoalPendingSteer, fence: number): boolean {
+ return mutateGoalSnapshot(host.store, botId, state => {
+  const goal = goalById(state, goalId);
+  if (!pendingNonceMatches(goal, steer.nonce)) return false;
+  goal.pendingSteer = undefined;
+  state.events.push({ id: randomUUID(), type: 'steer_dropped', goalId, at: new Date().toISOString(), detail: `fence ${steer.fence} != execution ${fence}` });
+  return true;
+ }, { shouldWrite: wrote => wrote });
+}
+function flushPendingGoalSteer(host: GoalRuntimeHost, botId: string, goal: BotGoal, execution: GoalExecution): void {
+ const steer = goal.pendingSteer;
+ if (!steer) return;
+ if (steerFenceStale(steer, execution)) {
+  if (dropStaleSteer(host, botId, goal.id, steer, execution.fence)) goal.pendingSteer = undefined;
+  return;
+ }
+ const target = steerChildId(execution);
+ if (!target) return;
+ host.store.enqueueSteer(target, formatSupervisorSteer(steer.text), { role: 'system', key: goalSteerKey(goal.id, goal.revision, steer.nonce) });
+ if (clearPendingGoalSteer(host.store, botId, goal.id, steer.nonce)) goal.pendingSteer = undefined;
+}
+function flushBoundSteer(host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal): void {
+ const scope = goalScope(host.store, parent);
+ if (!scope) return;
+ const live = scope.service.get(goal.botId, goal.id);
+ const executionId = live?.activeExecutionId;
+ if (!live || !executionId) return;
+ const execution = scope.service.executions(goal.botId, goal.id).find(item => item.id === executionId);
+ if (!execution) return;
+ flushPendingGoalSteer(host, goal.botId, live, execution);
+}
 function spawnContinuation(host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal): void {
  const scope = goalScope(host.store, parent)!;
  const permissionMode = childPermissionMode(parent.metadata);
@@ -352,7 +407,8 @@ function spawnContinuation(host: GoalRuntimeHost, parent: SessionRecord, goal: B
    ...inheritBotAllowlists(parent.metadata, {agentAllowedTools: host.store.getAgent(parent.agentId)?.allowedTools}),
    ...inheritModelOverride(parent.metadata), ...inheritBotIdentityMetadata(parent, host.store),
    ...inheritForkRetrievalMetadata(parent.metadata), ...(permissionMode ? {permissionMode} : {}),
-   botId: goal.botId, botGoalId: goal.id, botGoalScopeSessionId: parent.id
+   botId: goal.botId, botGoalId: goal.id, botGoalScopeSessionId: parent.id,
+   ...continuationTaskMode(goal)
   }
  });
  const taskText = `Continue goal ${goal.id} under revision ${goal.revision}.\nObjective: ${goal.objective}\nConstraints: ${JSON.stringify(goal.constraints)}\nPrevious progress: ${goal.progress}\nEvidence: ${JSON.stringify(goal.evidence)}\nNext step: ${goal.nextStep ?? 'Inspect the prior result and continue safely.'}\nDo not repeat external operations whose result is unknown.`;
@@ -362,6 +418,7 @@ function spawnContinuation(host: GoalRuntimeHost, parent: SessionRecord, goal: B
   host.store.deleteSession(child.id);
   return;
  }
+ flushBoundSteer(host, parent, goal);
  host.emitTrace?.(parent.id, childSessionTrace(child.id, 'bot-goal-continuation'));
  // Claiming and binding happen synchronously before run() so concurrent ticks cannot duplicate dispatch.
  try {
@@ -663,7 +720,10 @@ async function settleRunningExecution(host: GoalRuntimeHost, service: GoalServic
 }
 async function tickRunningGoal(host: GoalRuntimeHost, service: GoalService, botId: string, parent: SessionRecord, goal: BotGoal): Promise<void> {
  if (goal.wait && goal.draining) await drainExternal(host, parent, goal, service.executions(botId, goal.id));
- for (const execution of service.executions(botId, goal.id).filter(e => e.status === 'running')) await settleRunningExecution(host, service, botId, goal, execution);
+ for (const execution of service.executions(botId, goal.id).filter(e => e.status === 'running')) {
+  flushPendingGoalSteer(host, botId, goal, execution);
+  await settleRunningExecution(host, service, botId, goal, execution);
+ }
 }
 function blockUnauthorizedWait(service: GoalService, botId: string, goal: BotGoal, status: string | undefined): boolean {
  if (status === 'missing') {
@@ -723,33 +783,108 @@ function endedChildSessionIds(executions: readonly GoalExecution[] | undefined, 
  }
  return ids;
 }
-function hasDeferredContinuation(
- host: GoalRuntimeHost,
- parent: SessionRecord,
- goal: BotGoal,
- executions?: readonly GoalExecution[],
- afterTs?: string
-): boolean {
- const children = host.store.db.prepare(`
+type FoldedMessages = ReturnType<GoalRuntimeHost['store']['foldMessages']>;
+type MessageGetter = () => FoldedMessages;
+interface ParentChildRow {
+ id: string; status: string; createdAt: string;
+ botGoalId?: string; botGoalScopeSessionId?: string; outcomeKind?: string;
+}
+type ChildGetter = () => readonly ParentChildRow[];
+interface QueuedIdleMemo {
+ tc: number; dv: number; goalSig: string; parentRunning: boolean; atCap: boolean;
+ runningChildren: string; scopeKey: string; botGoalsAt: string; childMaxAt: string;
+ childIds: readonly string[];
+}
+const queuedIdleMemos = new WeakMap<object, Map<string, QueuedIdleMemo>>();
+const IDLE_FRESH_MS = 50;
+function parseMetaObject(raw: unknown): Record<string, unknown> | undefined {
+ try { return metaRecord(JSON.parse(String(raw ?? ''))); } catch { return undefined; }
+}
+function metaRecord(value: unknown): Record<string, unknown> | undefined {
+ if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+ return value as Record<string, unknown>;
+}
+function outcomeKindOf(outcome: unknown): string | undefined {
+ if (!outcome || typeof outcome !== 'object') return undefined;
+ const kind = (outcome as { kind?: unknown }).kind;
+ return typeof kind === 'string' ? kind : undefined;
+}
+function pickedChildMeta(meta: Record<string, unknown>): Pick<ParentChildRow, 'botGoalId' | 'botGoalScopeSessionId' | 'outcomeKind'> {
+ return {
+  botGoalId: typeof meta.botGoalId === 'string' ? meta.botGoalId : undefined,
+  botGoalScopeSessionId: typeof meta.botGoalScopeSessionId === 'string' ? meta.botGoalScopeSessionId : undefined,
+  outcomeKind: outcomeKindOf(meta.outcome),
+ };
+}
+function childGoalMeta(raw: unknown): Pick<ParentChildRow, 'botGoalId' | 'botGoalScopeSessionId' | 'outcomeKind'> {
+ const meta = parseMetaObject(raw);
+ if (!meta) return {};
+ return pickedChildMeta(meta);
+}
+function mapParentChild(row: { id?: unknown; status?: unknown; created_at?: unknown; metadata_json?: unknown }): ParentChildRow {
+ return { id: String(row.id), status: String(row.status), createdAt: String(row.created_at), ...childGoalMeta(row.metadata_json) };
+}
+function loadParentChildren(store: GoalRuntimeHost['store'], parentId: string): ParentChildRow[] {
+ const rows = store.db.prepare('SELECT id, status, created_at, metadata_json FROM sessions WHERE parent_session_id = ?').all(parentId) as Array<{ id?: unknown; status?: unknown; created_at?: unknown; metadata_json?: unknown }>;
+ return rows.map(mapParentChild);
+}
+function lazyParentMessages(host: GoalRuntimeHost, parent: SessionRecord): MessageGetter {
+ let messages: FoldedMessages | undefined;
+ return () => messages ?? (messages = host.store.foldMessages(parent.id));
+}
+function terminalChildStatus(status: string): boolean {
+ return status === 'failed' || status === 'unknown' || status === 'completed';
+}
+function idleOutcomeEnded(kind: string | undefined): boolean {
+ return kind === 'aborted' || kind === 'cancelled' || kind === 'completed' || kind === 'idle' || kind === 'failed';
+}
+function childRowEnded(status: string, kind: string | undefined): boolean {
+ if (terminalChildStatus(status)) return true;
+ return status === 'idle' && idleOutcomeEnded(kind);
+}
+function createdAfter(createdAt: string, minTime: number): boolean {
+ if (!Number.isFinite(minTime)) return true;
+ return Date.parse(createdAt) >= minTime;
+}
+function liveDeferredChild(host: GoalRuntimeHost, id: string, finished: ReadonlySet<string>, minTime: number): boolean {
+ if (host.isRunning(id) || finished.has(id)) return false;
+ const session = host.store.getSession(id);
+ if (!session || childEnded(session)) return false;
+ return createdAfter(session.createdAt, minTime);
+}
+function deferredFromStore(host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal, executions?: readonly GoalExecution[], afterTs?: string): boolean {
+ const finished = endedChildSessionIds(executions, parent.id);
+ const minTime = afterTs ? Date.parse(afterTs) : Number.NaN;
+ const rows = host.store.db.prepare(`
    SELECT id FROM sessions WHERE parent_session_id = ?
      AND CASE WHEN json_valid(metadata_json) THEN
        json_extract(metadata_json, '$.botGoalId') = ? AND json_extract(metadata_json, '$.botGoalScopeSessionId') = ?
      END
- `).all(parent.id, goal.id, parent.id);
+ `).all(parent.id, goal.id, parent.id) as { id?: unknown }[];
+ return rows.some(row => liveDeferredChild(host, String(row.id), finished, minTime));
+}
+function goalChildRow(parentId: string, goalId: string, row: ParentChildRow): boolean {
+ return row.botGoalId === goalId && row.botGoalScopeSessionId === parentId;
+}
+function indexedDeferredLive(host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal, row: ParentChildRow, finished: ReadonlySet<string>, minTime: number): boolean {
+ if (!goalChildRow(parent.id, goal.id, row)) return false;
+ if (host.isRunning(row.id) || finished.has(row.id)) return false;
+ if (childRowEnded(row.status, row.outcomeKind)) return false;
+ return createdAfter(row.createdAt, minTime);
+}
+function deferredInIndex(host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal, children: readonly ParentChildRow[], executions?: readonly GoalExecution[], afterTs?: string): boolean {
  const finished = endedChildSessionIds(executions, parent.id);
  const minTime = afterTs ? Date.parse(afterTs) : Number.NaN;
- return children.some(row => {
-  const id = String(row.id);
-  if (host.isRunning(id) || finished.has(id)) return false;
-  const session = host.store.getSession(id);
-  if (!session || childEnded(session)) return false;
-  if (Number.isFinite(minTime) && Date.parse(session.createdAt) < minTime) return false;
-  return true;
- });
+ return children.some(row => indexedDeferredLive(host, parent, goal, row, finished, minTime));
 }
-function skipFreshQueued(host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal): boolean {
+function hasDeferredContinuation(host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal, executions?: readonly GoalExecution[], afterTs?: string, getChildren?: ChildGetter): boolean {
+ const children = getChildren?.();
+ if (children) return deferredInIndex(host, parent, goal, children, executions, afterTs);
+ return deferredFromStore(host, parent, goal, executions, afterTs);
+}
+function skipFreshQueued(host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal, getChildren?: ChildGetter): boolean {
  if (!(goal.attempts === 0 && goal.sourceMessageId)) return false;
- return !goal.resumeRequested && !hasDeferredContinuation(host, parent, goal);
+ return !goal.resumeRequested && !hasDeferredContinuation(host, parent, goal, undefined, undefined, getChildren);
 }
 function atConcurrencyCap(service: GoalService, botId: string): boolean {
  return service.list(botId).filter(occupiesGoalCapacity).length >= service.readSettings().maxConcurrent;
@@ -801,29 +936,156 @@ function assistantDeliveredAfter(
 }
 const ANSWERED_NO_PROGRESS_REASON = 'Direct turn already answered without new progress; waiting for user continuation';
 /** A finished direct answer with no new progress stops queueing background work and waits for the user to continue. */
-function parkAnsweredNoProgressDirect(host: GoalRuntimeHost, parent: SessionRecord, service: GoalService, botId: string, goal: BotGoal): boolean {
+function parentMessages(host: GoalRuntimeHost, parent: SessionRecord, getMessages?: MessageGetter): FoldedMessages {
+ return getMessages ? getMessages() : host.store.foldMessages(parent.id);
+}
+function finishedDirectAnswer(service: GoalService, botId: string, parent: SessionRecord, goal: BotGoal): GoalExecution | undefined {
+ const latest = service.executions(botId, goal.id).at(-1);
+ return finishedDirectOnParent(latest, parent, goal) ? latest : undefined;
+}
+function keepsDirectAnswerOpen(messages: FoldedMessages, goal: BotGoal, latest: GoalExecution): boolean {
+ return turnLimitContinuationQueued(messages, goal) || !assistantDeliveredAfter(messages, goal, latest);
+}
+function answeredWithoutDeferral(host: GoalRuntimeHost, parent: SessionRecord, service: GoalService, botId: string, goal: BotGoal, latest: GoalExecution, getMessages?: MessageGetter, getChildren?: ChildGetter): boolean {
+ const messages = parentMessages(host, parent, getMessages);
+ if (keepsDirectAnswerOpen(messages, goal, latest)) return false;
+ return !hasDeferredContinuation(host, parent, goal, service.executions(botId, goal.id), latest.startedAt, getChildren);
+}
+function parkAnsweredNoProgressDirect(host: GoalRuntimeHost, parent: SessionRecord, service: GoalService, botId: string, goal: BotGoal, getMessages?: MessageGetter, getChildren?: ChildGetter): boolean {
  if (!stalledAnsweredDirect(goal)) return false;
- const executions = service.executions(botId, goal.id);
- const latest = executions.at(-1);
- if (!finishedDirectOnParent(latest, parent, goal)) return false;
- const messages = host.store.foldMessages(parent.id);
- if (turnLimitContinuationQueued(messages, goal) || !assistantDeliveredAfter(messages, goal, latest)) return false;
- if (hasDeferredContinuation(host, parent, goal, executions, latest.startedAt)) return false;
+ const latest = finishedDirectAnswer(service, botId, parent, goal);
+ if (!latest) return false;
+ if (!answeredWithoutDeferral(host, parent, service, botId, goal, latest, getMessages, getChildren)) return false;
  service.block(botId, goal.id, ANSWERED_NO_PROGRESS_REASON);
  return true;
 }
-function tickQueued(host: GoalRuntimeHost, parent: SessionRecord, service: GoalService, botId: string, goal: BotGoal): boolean {
- if (goalAlreadyHandled(host, parent, goal)) return false;
- if (skipFreshQueued(host, parent, goal)) return false;
- if (parkAnsweredNoProgressDirect(host, parent, service, botId, goal)) return false;
+function tickQueued(host: GoalRuntimeHost, parent: SessionRecord, service: GoalService, botId: string, goal: BotGoal, getMessages?: MessageGetter, getChildren?: ChildGetter): boolean {
+ if (goalAlreadyHandled(host, parent, goal, getMessages)) return false;
+ if (skipFreshQueued(host, parent, goal, getChildren)) return false;
+ if (parkAnsweredNoProgressDirect(host, parent, service, botId, goal, getMessages, getChildren)) return false;
  if (atConcurrencyCap(service, botId)) return true;
  spawnContinuation(host, parent, goal);
  return false;
 }
-function tickQueuedGoals(host: GoalRuntimeHost, parent: SessionRecord, service: GoalService, botId: string): void {
- for (const goal of service.list(botId).filter(g => g.status === 'queued' && !g.activeExecutionId && !g.draining)) {
-  if (tickQueued(host, parent, service, botId, goal)) break;
+function readTc(db: GoalRuntimeHost['store']['db']): number {
+ const row = db.prepare('SELECT total_changes() AS tc').get() as { tc?: number } | undefined;
+ return Number(row?.tc ?? 0);
+}
+function readDataVersion(db: GoalRuntimeHost['store']['db']): number {
+ const row = db.prepare('PRAGMA data_version').get() as { data_version?: number } | undefined;
+ return Number(row?.data_version ?? 0);
+}
+function botGoalsUpdatedAt(db: GoalRuntimeHost['store']['db'], botId: string): string {
+ const row = db.prepare('SELECT updated_at FROM daemon_control WHERE key = ?').get(`bot_goals:${botId}`) as { updated_at?: string } | undefined;
+ return String(row?.updated_at ?? '');
+}
+function parentMessageStamp(db: GoalRuntimeHost['store']['db'], parentId: string): { maxSeq: number; cnt: number } {
+ const row = db.prepare('SELECT COALESCE(MAX(seq), 0) AS maxSeq, COUNT(*) AS cnt FROM session_messages WHERE session_id = ?').get(parentId) as { maxSeq?: number; cnt?: number } | undefined;
+ return { maxSeq: Number(row?.maxSeq ?? 0), cnt: Number(row?.cnt ?? 0) };
+}
+function childTableStamp(db: GoalRuntimeHost['store']['db'], parentId: string): { cnt: number; maxAt: string } {
+ const row = db.prepare('SELECT COUNT(*) AS cnt, MAX(updated_at) AS maxAt FROM sessions WHERE parent_session_id = ?').get(parentId) as { cnt?: number; maxAt?: string | null } | undefined;
+ return { cnt: Number(row?.cnt ?? 0), maxAt: String(row?.maxAt ?? '') };
+}
+function scopeKeyOf(db: GoalRuntimeHost['store']['db'], botId: string, parentId: string): { key: string; botGoalsAt: string; childMaxAt: string } {
+ const messages = parentMessageStamp(db, parentId);
+ const children = childTableStamp(db, parentId);
+ const botGoalsAt = botGoalsUpdatedAt(db, botId);
+ return { key: [botGoalsAt, messages.maxSeq, messages.cnt, children.cnt, children.maxAt].join('|'), botGoalsAt, childMaxAt: children.maxAt };
+}
+function queuedGoalsSignature(goal: BotGoal): string {
+ return [goal.desiredTaskMode ?? '', goal.strategy ?? '', goal.pendingSteer?.nonce ?? ''].join(':');
+}
+function goalSigPart(goal: BotGoal): string {
+ return [goal.id, goal.revision, goal.status, goal.attempts, goal.noProgress, goal.resumeRequested === true ? 1 : 0, JSON.stringify(goal.nextStep ?? ''), queuedGoalsSignature(goal)].join(':');
+}
+function queuedGoalSig(goals: readonly BotGoal[]): string {
+ return goals.map(goalSigPart).join(';');
+}
+function runningChildSig(host: GoalRuntimeHost, childIds: readonly string[]): string {
+ return childIds.filter(id => host.isRunning(id)).sort().join(',');
+}
+function queuedScopeStamp(host: GoalRuntimeHost, service: GoalService, botId: string, parentId: string, queued: readonly BotGoal[], childIds: readonly string[]): QueuedIdleMemo {
+ const scope = scopeKeyOf(host.store.db, botId, parentId);
+ return {
+  tc: readTc(host.store.db), dv: readDataVersion(host.store.db), goalSig: queuedGoalSig(queued),
+  parentRunning: host.isRunning(parentId), atCap: atConcurrencyCap(service, botId),
+  runningChildren: runningChildSig(host, childIds), scopeKey: scope.key,
+  botGoalsAt: scope.botGoalsAt, childMaxAt: scope.childMaxAt, childIds,
+ };
+}
+function idleMemoMap(db: object): Map<string, QueuedIdleMemo> {
+ let map = queuedIdleMemos.get(db);
+ if (!map) { map = new Map(); queuedIdleMemos.set(db, map); }
+ return map;
+}
+function idleScopeId(botId: string, parentId: string): string {
+ return `${botId}:${parentId}`;
+}
+function idleIdentityMatches(memo: QueuedIdleMemo, stamp: QueuedIdleMemo): boolean {
+ return memo.goalSig === stamp.goalSig && memo.parentRunning === stamp.parentRunning && memo.atCap === stamp.atCap && memo.runningChildren === stamp.runningChildren;
+}
+function stampWithin(updatedAt: string, now: number): boolean {
+ const at = Date.parse(updatedAt);
+ return Number.isFinite(at) && now - at <= IDLE_FRESH_MS;
+}
+function idleScopeMatches(memo: QueuedIdleMemo, stamp: QueuedIdleMemo, now: number): boolean {
+ if (memo.scopeKey !== stamp.scopeKey) return false;
+ if (stampWithin(stamp.botGoalsAt, now)) return false;
+ return !stampWithin(stamp.childMaxAt, now);
+}
+function queuedIdleHit(memo: QueuedIdleMemo, stamp: QueuedIdleMemo, now: number): boolean {
+ if (!idleIdentityMatches(memo, stamp)) return false;
+ if (memo.tc === stamp.tc && memo.dv === stamp.dv) return true;
+ return idleScopeMatches(memo, stamp, now);
+}
+function queuedIdleSkip(host: GoalRuntimeHost, service: GoalService, botId: string, parent: SessionRecord, queued: readonly BotGoal[]): boolean {
+ const memo = idleMemoMap(host.store.db).get(idleScopeId(botId, parent.id));
+ if (!memo) return false;
+ return queuedIdleHit(memo, queuedScopeStamp(host, service, botId, parent.id, queued, memo.childIds), Date.now());
+}
+function rememberQueuedIdle(db: object, botId: string, parentId: string, stamp: QueuedIdleMemo | undefined, mutated: boolean): void {
+ const map = idleMemoMap(db);
+ const key = idleScopeId(botId, parentId);
+ if (mutated || !stamp) { map.delete(key); return; }
+ map.set(key, stamp);
+}
+function childIdsFrom(loaded: ParentChildRow[] | undefined, store: GoalRuntimeHost['store'], parentId: string): string[] {
+ const rows = loaded ?? loadParentChildren(store, parentId);
+ return rows.map(row => row.id);
+}
+function connectionChanged(db: GoalRuntimeHost['store']['db'], tcBefore: number): boolean {
+ return readTc(db) !== tcBefore;
+}
+function finishQueuedIdle(host: GoalRuntimeHost, service: GoalService, botId: string, parent: SessionRecord, queued: readonly BotGoal[], tcBefore: number, loaded?: ParentChildRow[]): void {
+ if (connectionChanged(host.store.db, tcBefore)) { rememberQueuedIdle(host.store.db, botId, parent.id, undefined, true); return; }
+ const stamp = queuedScopeStamp(host, service, botId, parent.id, queued, childIdsFrom(loaded, host.store, parent.id));
+ rememberQueuedIdle(host.store.db, botId, parent.id, stamp, false);
+}
+function queuedForTick(goal: BotGoal): boolean {
+ return goal.status === 'queued' && !goal.activeExecutionId && !goal.draining;
+}
+function listTickQueued(service: GoalService, botId: string): BotGoal[] {
+ return service.list(botId).filter(queuedForTick);
+}
+function cachedChildren(store: GoalRuntimeHost['store'], parentId: string, cache: { rows?: ParentChildRow[] }): ParentChildRow[] {
+ if (!cache.rows) cache.rows = loadParentChildren(store, parentId);
+ return cache.rows;
+}
+function runTickQueued(host: GoalRuntimeHost, parent: SessionRecord, service: GoalService, botId: string, queued: readonly BotGoal[]): ParentChildRow[] | undefined {
+ const getMessages = lazyParentMessages(host, parent);
+ const cache: { rows?: ParentChildRow[] } = {};
+ const getChildren = () => cachedChildren(host.store, parent.id, cache);
+ for (const goal of queued) {
+  if (tickQueued(host, parent, service, botId, goal, getMessages, getChildren)) break;
  }
+ return cache.rows;
+}
+function tickQueuedGoals(host: GoalRuntimeHost, parent: SessionRecord, service: GoalService, botId: string): void {
+ const queued = listTickQueued(service, botId);
+ if (queuedIdleSkip(host, service, botId, parent, queued)) return;
+ const tcBefore = readTc(host.store.db);
+ finishQueuedIdle(host, service, botId, parent, queued, tcBefore, runTickQueued(host, parent, service, botId, queued));
 }
 function tickWaitingGoals(host: GoalRuntimeHost, parent: SessionRecord, service: GoalService, botId: string): void {
  for (const goal of service.list(botId).filter(g => g.status === 'waiting')) wakeFinishedWait(host, parent, service, botId, goal);

@@ -16,6 +16,7 @@ const NOTE_CODES = [
   'pg_schema_missing',
   'redis_unreachable',
   'web_search_missing_query',
+  'proxy_fake_ip_mode',
   'mcp_stdio_invalid',
   'mcp_http_invalid',
   'vl_missing_endpoint',
@@ -75,6 +76,17 @@ const ITEM_IDS = [
   'manual.a2ui',
   'manual.discovery'
 ];
+
+test('proxy_fake_ip_mode note has zh and en copy [AC:fake-ip-settings-wiring#AC-5]', () => {
+  assert.equal(noteKey('proxy_fake_ip_mode'), 'config.noteProxyFakeIpMode');
+  const zhCopy = getMessage(zh, 'config.noteProxyFakeIpMode');
+  const enCopy = getMessage(en, 'config.noteProxyFakeIpMode');
+  assert.equal(typeof zhCopy, 'string');
+  assert.equal(typeof enCopy, 'string');
+  assert.notEqual(zhCopy, enCopy);
+  assert.match(String(zhCopy), /Fake-IP/);
+  assert.match(String(enCopy), /\{mode\}/);
+});
 
 test('code → i18n key mapping', () => {
   assert.equal(noteKey('partial_s3'), 'config.notePartialS3');

@@ -6,6 +6,7 @@ import {
   attachExecutionFindings,
   buildOptionalToolGroupsPayload,
   canAccessSession,
+  describeToolCatalogStatus,
   loadOptionalToolGroupsFromEnv,
   optionalToolGroupsFeatureEnabled,
   stampOwnerMetadata,
@@ -112,7 +113,11 @@ export function miscRoutes(runtime: RawAgentRuntime, opts: MiscOptions): RouteSp
       pattern: '/api/tools',
       handler: ({ response }) => {
         json(response, 200, {
-          tools: runtime.availableTools().map((tool) => ({ name: tool.name }))
+          tools: describeToolCatalogStatus({
+            tools: runtime.availableTools(),
+            settingsStore: runtime.store,
+            env: process.env
+          })
         });
       }
     },

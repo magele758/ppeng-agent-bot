@@ -1,4 +1,5 @@
 import { botConversationRequest, deliverConversationTurn } from '../bots/conversation-reply.js';
+import { classifySupervisorWork, isSlowUserFacingTool, preToolAckForToolCall, supervisorModelView } from '../bots/conversational-preface.js';
 import { recordWireShape } from '../session/request-wire-diagnostics.js';
 import { cleanRequestContext, prepareRequestContext } from '../session/request-context-events.js';
 import { restoreTaskContract, type TaskContract } from '../session/task-contract.js';
@@ -1046,34 +1047,223 @@ function conversationRequestForInput(rt: L5Bindable, input: Parameters<ModelTurn
   return session.metadata?.botGoalExecutionId && request !== 'format-receipt' ? undefined : { request, text };
 }
 
+const preToolAckIds = new WeakMap<object, Set<string>>();
+const PRE_TOOL_ACK_CAP = 256;
+
+interface PreToolAckState {
+  sawText: boolean;
+  ack: string;
+}
+
+function preToolAckIdsFor(rt: object): Set<string> {
+  let ids = preToolAckIds.get(rt);
+  if (!ids) {
+    ids = new Set();
+    preToolAckIds.set(rt, ids);
+  }
+  return ids;
+}
+
+function alreadyPreToolAcked(rt: object, messageId: string): boolean {
+  return preToolAckIds.get(rt)?.has(messageId) === true;
+}
+
+function rememberPreToolAck(rt: object, messageId: string): void {
+  if (!messageId) return;
+  const ids = preToolAckIdsFor(rt);
+  if (ids.has(messageId)) return;
+  if (ids.size >= PRE_TOOL_ACK_CAP) ids.delete(ids.values().next().value ?? '');
+  ids.add(messageId);
+}
+
+function userTextFrom(message: { parts: readonly { type: string; text?: string }[] } | undefined): string {
+  if (!message) return '';
+  return message.parts.flatMap((part) => part.type === 'text' && part.text ? [part.text] : []).join('\n');
+}
+
+function hasAssistantAfterLastUser(messages: readonly { role: string }[]): boolean {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const role = messages[i]?.role;
+    if (role === 'assistant') return true;
+    if (role === 'user') return false;
+  }
+  return false;
+}
+
+function shouldInjectPreToolAck(input: {
+  canonical: boolean;
+  request: string | undefined;
+  userText: string;
+  messageId: string;
+  already: boolean;
+  replied: boolean;
+}): boolean {
+  if (!input.canonical || input.request || input.already || input.replied || !input.messageId) return false;
+  return classifySupervisorWork(input.userText, true) !== 'exact';
+}
+
+function ackContext(
+  rt: L5Bindable,
+  fitted: Parameters<ModelTurnCall>[0],
+  conversation: ReturnType<typeof conversationRequestForInput>
+) {
+  const session = fitted.sessionId ? rt.store.getSession(fitted.sessionId) : undefined;
+  const user = fitted.messages.findLast((message) => message.role === 'user');
+  const messageId = user?.id ?? '';
+  const userText = conversation?.text ?? userTextFrom(user);
+  return {
+    messageId,
+    userText,
+    eligible: shouldInjectPreToolAck({
+      canonical: Boolean(session && isCanonicalBotChat(session)),
+      request: conversation?.request,
+      userText,
+      messageId,
+      already: messageId ? alreadyPreToolAcked(rt, messageId) : true,
+      replied: hasAssistantAfterLastUser(fitted.messages)
+    })
+  };
+}
+
+function prefaceFitted<T extends { messages: readonly { key?: string }[] }>(fitted: T): T {
+  const viewed = supervisorModelView(fitted.messages);
+  if (viewed === fitted.messages) return fitted;
+  return { ...fitted, messages: viewed as T['messages'] };
+}
+
+function resetAckOnStreamReset(state: PreToolAckState, chunk: ModelStreamChunk): void {
+  if (chunk.type !== 'stream_reset') return;
+  state.sawText = false;
+  state.ack = '';
+}
+
+function noteAckText(state: PreToolAckState, chunk: ModelStreamChunk): void {
+  if (chunk.type === 'text_delta' && chunk.text.trim()) state.sawText = true;
+}
+
+function slowStreamTool(chunk: ModelStreamChunk): string {
+  if (chunk.type !== 'tool_call_start') return '';
+  return isSlowUserFacingTool(chunk.name) ? chunk.name : '';
+}
+
+function ackForSlowChunk(state: PreToolAckState, chunk: ModelStreamChunk, userText: string): string {
+  const name = slowStreamTool(chunk);
+  if (state.ack || state.sawText || !name) return '';
+  state.ack = preToolAckForToolCall(name, userText);
+  return state.ack;
+}
+
+function wrapPreToolAckStream(
+  onStream: Parameters<ModelTurnCall>[1],
+  userText: string,
+  state: PreToolAckState,
+  eligible: boolean
+): Parameters<ModelTurnCall>[1] {
+  if (!onStream || !eligible) return onStream;
+  const emit = onStream;
+  return (chunk) => {
+    resetAckOnStreamReset(state, chunk);
+    noteAckText(state, chunk);
+    const ack = ackForSlowChunk(state, chunk, userText);
+    if (ack) emit({ type: 'text_delta', text: `${ack}\n\n` });
+    emit(chunk);
+  };
+}
+
+function visibleAssistantText(parts: readonly { type: string; text?: string }[]): boolean {
+  return parts.some((part) => part.type === 'text' && Boolean(part.text?.trim()));
+}
+
+function firstSlowToolName(parts: readonly { type: string; name?: string }[]): string {
+  const found = parts.find((part) => part.type === 'tool_call' && !!part.name && isSlowUserFacingTool(part.name));
+  return found?.name ?? '';
+}
+
+function persistedPreToolAck(
+  state: PreToolAckState,
+  parts: ModelTurnResult['assistantParts'],
+  userText: string,
+  eligible: boolean
+): string {
+  if (state.ack) return state.ack;
+  if (!eligible || visibleAssistantText(parts)) return '';
+  const name = firstSlowToolName(parts);
+  return name ? preToolAckForToolCall(name, userText) : '';
+}
+
+function attachPreToolAckPart(result: ModelTurnResult, ack: string): ModelTurnResult {
+  if (!ack) return result;
+  if (result.assistantParts.some((part) => part.type === 'text' && part.text?.includes(ack))) return result;
+  return { ...result, assistantParts: [{ type: 'text', text: ack }, ...result.assistantParts] };
+}
+
+function finishPreToolAck(
+  rt: L5Bindable,
+  messageId: string,
+  state: PreToolAckState,
+  result: ModelTurnResult,
+  userText: string,
+  eligible: boolean
+): ModelTurnResult {
+  const text = persistedPreToolAck(state, result.assistantParts, userText, eligible);
+  if (text || (eligible && (state.sawText || visibleAssistantText(result.assistantParts)))) {
+    rememberPreToolAck(rt, messageId);
+  }
+  return attachPreToolAckPart(result, text);
+}
+
+function writeCacheDiagnostic(
+  rt: L5Bindable,
+  session: SessionRecord,
+  fitted: Parameters<ModelTurnCall>[0],
+  result: ModelTurnResult
+): void {
+  const previous = session.metadata?.cacheDiagnostics;
+  const history: CacheDiagnostic[] = Array.isArray(previous) ? previous : [];
+  const stable = JSON.stringify({
+    model: session.metadata?.modelOverride ?? null,
+    messages: fitted.messages.filter((message) => message.role === 'system').map((message) => message.parts)
+  });
+  const record = diagnosePrompt(history.at(-1), {
+    system: fitted.systemPrompt,
+    tools: fitted.tools.map((tool) => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema })),
+    stable
+  }, result.usage?.cachedInputTokens, result.usage?.inputTokens);
+  rt.store.updateSession(session.id, { metadata: { ...session.metadata, cacheDiagnostics: [...history.slice(-29), record] } });
+}
+
+function rememberCacheDiagnostics(
+  rt: L5Bindable,
+  fitted: Parameters<ModelTurnCall>[0],
+  result: ModelTurnResult
+): ModelTurnResult {
+  try {
+    const session = fitted.sessionId && rt.store.getSession(fitted.sessionId);
+    if (session) writeCacheDiagnostic(rt, session, fitted, result);
+  } catch { /* Diagnostics are best effort after a successful response. */ }
+  return result;
+}
+
 async function deliverPreparedTurn(
   rt: L5Bindable,
   fitted: Parameters<ModelTurnCall>[0],
   onStream: Parameters<ModelTurnCall>[1]
 ): Promise<ModelTurnResult> {
   const conversation = conversationRequestForInput(rt, fitted);
+  const ack = ackContext(rt, fitted, conversation);
+  const state: PreToolAckState = { sawText: false, ack: '' };
   const result = await deliverConversationTurn(
-    conversation?.request, fitted, onStream,
-    (request, stream) => routePreparedTurn(rt, request, stream), conversation?.text
+    conversation?.request,
+    prefaceFitted(fitted),
+    wrapPreToolAckStream(onStream, ack.userText, state, ack.eligible),
+    (request, stream) => routePreparedTurn(rt, request, stream),
+    conversation?.text
   );
-  try {
-    const session = fitted.sessionId && rt.store.getSession(fitted.sessionId);
-    if (session) {
-      const previous = session.metadata?.cacheDiagnostics;
-      const history: CacheDiagnostic[] = Array.isArray(previous) ? previous : [];
-      const stable = JSON.stringify({
-        model: session.metadata?.modelOverride ?? null,
-        messages: fitted.messages.filter(message => message.role === 'system').map(message => message.parts)
-      });
-      const record = diagnosePrompt(history.at(-1), {
-        system: fitted.systemPrompt,
-        tools: fitted.tools.map(tool => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema })),
-        stable
-      }, result.usage?.cachedInputTokens, result.usage?.inputTokens);
-      rt.store.updateSession(session.id, { metadata: { ...session.metadata, cacheDiagnostics: [...history.slice(-29), record] } });
-    }
-  } catch { /* Diagnostics are best effort after a successful response. */ }
-  return result;
+  return rememberCacheDiagnostics(
+    rt,
+    fitted,
+    finishPreToolAck(rt, ack.messageId, state, result, ack.userText, ack.eligible)
+  );
 }
 
 

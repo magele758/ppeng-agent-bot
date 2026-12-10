@@ -7,7 +7,7 @@ const durableWaitSchemas = new WeakSet<object>();
 /** Idempotent durable-wait DDL. One exec per database object, including across later stores. */
 export function ensureDurableWaitSchema(db: DatabaseSync): void {
   if (durableWaitSchemas.has(db)) return;
-  db.exec('CREATE TABLE IF NOT EXISTS agent_waits(id TEXT PRIMARY KEY,owner_key TEXT NOT NULL,status TEXT NOT NULL,payload TEXT NOT NULL); CREATE INDEX IF NOT EXISTS idx_agent_wait_owner ON agent_waits(owner_key,status)');
+  db.exec('CREATE TABLE IF NOT EXISTS agent_waits(id TEXT PRIMARY KEY,owner_key TEXT NOT NULL,status TEXT NOT NULL,payload TEXT NOT NULL); CREATE INDEX IF NOT EXISTS idx_agent_wait_owner ON agent_waits(owner_key,status); CREATE INDEX IF NOT EXISTS idx_agent_wait_status ON agent_waits(status)');
   durableWaitSchemas.add(db);
 }
 import {botPrincipalKey,principalFromSession} from '../bots/bot-identity.js';

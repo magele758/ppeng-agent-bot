@@ -16,6 +16,13 @@
  */
 
 import { parseMcpHttpConfig } from '../mcp/mcp-http-config.js';
+import {
+  WEB_SETTINGS_KEY,
+  resolveProxyFakeIpMode,
+  type ProxyFakeIpMode,
+  type WebSettings,
+  type WebSettingsReadStore
+} from '../tools/web-settings.js';
 import type {
   AssetStorageProvider,
   DeploymentMode,
@@ -59,7 +66,7 @@ export interface EffectiveConfigInput {
   /** 仅用于推导 tiered 资产缓存目录默认值。 */
   stateDir?: string;
   lab?: {
-    webSearch?: { persisted: boolean; template: string };
+    webSearch?: { persisted: boolean; template: string; proxyFakeIpMode?: ProxyFakeIpMode };
     runtimeCapabilities?: { a2uiEnabled?: boolean; domains?: string[] };
     memory?: { persisted: boolean; embeddingRecallMode: MemoryEmbeddingMode };
     browser?: { persisted: boolean; enabled: boolean };
@@ -482,9 +489,43 @@ export function resolveEmbeddingRecall(
 
 // ── 聚合 ──────────────────────────────────────────────────────────────────────
 
+const FAKE_IP_ENV_VALUES = new Set(['1', 'true', 'yes', 'allow', '0', 'false', 'no', 'deny']);
+
+function isProxyFakeIpEnvOverride(env: NodeJS.ProcessEnv): boolean {
+  return FAKE_IP_ENV_VALUES.has(val(env, 'RAW_AGENT_WEB_FETCH_ALLOW_FAKE_IP').toLowerCase());
+}
+
+function webSettingsStoreFromInput(
+  lab: NonNullable<EffectiveConfigInput['lab']>['webSearch']
+): WebSettingsReadStore | undefined {
+  if (!lab || !lab.persisted) return undefined;
+  const saved: Partial<WebSettings> = {
+    searchUrl: lab.template,
+    proxyFakeIpMode: lab.proxyFakeIpMode
+  };
+  return {
+    getDaemonControl: (key: string) => (key === WEB_SETTINGS_KEY ? saved : undefined)
+  };
+}
+
+function proxyFakeIpHints(mode: ProxyFakeIpMode, env: NodeJS.ProcessEnv): ConfigNote[] {
+  if (mode === 'auto') return [];
+  const source = isProxyFakeIpEnvOverride(env) ? 'RAW_AGENT_WEB_FETCH_ALLOW_FAKE_IP' : 'web_settings';
+  return [
+    note(
+      'proxy_fake_ip_mode',
+      `Proxy Fake-IP (198.18.0.0/15) policy is "${mode}" (from ${source}).`,
+      { mode, source }
+    )
+  ];
+}
+
 function resolveWebSearch(input: EffectiveConfigInput): EffectiveItem {
   const lab = input.lab?.webSearch;
   const envTemplate = val(input.env, 'RAW_AGENT_WEB_SEARCH_URL');
+  const proxyFakeIpMode = resolveProxyFakeIpMode(webSettingsStoreFromInput(lab), input.env);
+  const params = { proxyFakeIpMode };
+  const hints = proxyFakeIpHints(proxyFakeIpMode, input.env);
   const checkTemplate = (tpl: string): ConfigNote[] =>
     tpl.includes('{query}')
       ? []
@@ -493,17 +534,17 @@ function resolveWebSearch(input: EffectiveConfigInput): EffectiveItem {
     const tpl = lab.template.trim();
     if (tpl) {
       return item('capability.webSearch', 'capability', true, 'url_template', 'lab', 'lab_template',
-        'A search URL template is saved in Lab.', { warnings: checkTemplate(tpl) });
+        'A search URL template is saved in Lab.', { params, warnings: checkTemplate(tpl), hints });
     }
     return item('capability.webSearch', 'capability', false, 'off', 'lab', 'lab_cleared',
-      'The search URL template was cleared in Lab.');
+      'The search URL template was cleared in Lab.', { params, hints });
   }
   if (envTemplate) {
     return item('capability.webSearch', 'capability', true, 'url_template', 'auto-detected', 'env_template',
-      'RAW_AGENT_WEB_SEARCH_URL is set.', { warnings: checkTemplate(envTemplate) });
+      'RAW_AGENT_WEB_SEARCH_URL is set.', { params, warnings: checkTemplate(envTemplate), hints });
   }
   return item('capability.webSearch', 'capability', false, 'off', 'local-fallback', 'not_configured',
-    'No search URL template; web_search is not exposed.');
+    'No search URL template; web_search is not exposed.', { params, hints });
 }
 
 /** 与 `mcp/mcp-stdio.ts#parseMcpStdioConfigs` 同口径：JSON 数组里带 command 的项才算。 */

@@ -16,6 +16,11 @@ export const SHARED_RUNNER_SMOKE_READ_QUEUE_CAP = 80;
 export const PERFORMANCE_SPAWN_TIMEOUT_MS = 180_000;
 /** Warmup, measurement, the 90s drain, and shutdown slack. */
 export const COVERED_SMOKE_HARNESS_TIMEOUT_MS = 180_000;
+/**
+ * Covered smoke has been observed near 23s before grace. Both phases may then consume the
+ * 15s smoke grace, and the daemon still has a 15s shutdown budget plus a 5s forced kill.
+ */
+export const SHUTDOWN_HANG_PARENT_BOUND_MS = 90_000;
 
 export function smokeCoverageActive(env = process.env) {
   const value = env.NODE_V8_COVERAGE;
