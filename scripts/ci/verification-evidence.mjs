@@ -10,14 +10,41 @@ const pending = new Map();
 const PNPM_MODULES_RE = /(?:^|[\\/])node_modules[\\/]\.modules\.yaml$/;
 const PNPM_STATE_RE = /(?:^|[\\/])node_modules[\\/]\.pnpm-workspace-state-v1\.json$/;
 
-/** Normalize only pnpm's per-install wall-clock timestamps; every dependency byte stays strictly bound. */
+function canonicalizeJsonObjectKeys(value) {
+  if (Array.isArray(value)) return value.map(canonicalizeJsonObjectKeys);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.keys(value)
+        .sort()
+        .map((key) => [key, canonicalizeJsonObjectKeys(value[key])])
+    );
+  }
+  return value;
+}
+
+function canonicalizePnpmJson(text, ephemeralKey, placeholder) {
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      if (Object.prototype.hasOwnProperty.call(parsed, ephemeralKey)) parsed[ephemeralKey] = placeholder;
+      return Buffer.from(JSON.stringify(canonicalizeJsonObjectKeys(parsed)), 'utf8');
+    }
+  } catch {}
+  return null;
+}
+
+/** Normalize only pnpm's per-install timestamps and non-deterministic JSON key order; every dependency byte stays strictly bound. */
 export function canonicalArtifactBytes(filePath, raw) {
   if (PNPM_MODULES_RE.test(filePath)) {
     const text = raw.toString('utf8');
+    const canonical = canonicalizePnpmJson(text, 'prunedAt', '<ephemeral>');
+    if (canonical) return canonical;
     return Buffer.from(text.replace(/^(\s*"?prunedAt"?:\s*).+?(,?)\r?$/m, '$1"<ephemeral>"$2'), 'utf8');
   }
   if (PNPM_STATE_RE.test(filePath)) {
     const text = raw.toString('utf8');
+    const canonical = canonicalizePnpmJson(text, 'lastValidatedTimestamp', 0);
+    if (canonical) return canonical;
     return Buffer.from(text.replace(/^(\s*"lastValidatedTimestamp":\s*)\d+(,?)$/m, '$10$2'), 'utf8');
   }
   return raw;
