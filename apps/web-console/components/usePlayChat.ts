@@ -1,6 +1,6 @@
 'use client';
 import { messageRetryBusy, retryMessageBody, runMessageRetry, userMessageText } from '@/lib/user-message-actions';
-import { goalMessage } from '@/lib/bot-goals';
+import { goalMessage, shouldKeepOptimisticUserOnClear } from '@/lib/bot-goals';
 import {
   goalControlUiEffect,
   newClientRequestId,
@@ -39,7 +39,7 @@ import {
   steerPrefixCount,
   type FeedScrollIntent
 } from '@/lib/feed-window';
-import { prependHistoryPage, unpersistedAssistantText } from '@/lib/history-window';
+import { optimisticUserLanded, prependHistoryPage, unpersistedAssistantText } from '@/lib/history-window';
 import { api, pollApi } from '@/lib/api';
 import { startPollTimer } from '@/lib/poll-timer';
 import { noteLocalSending, noteSessionStatus, sessionPollPace } from '@/lib/session-activity';
@@ -160,6 +160,29 @@ import {
   type InputSuggestion
 } from '@/lib/input-suggestion';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+
+function userBubbleLanded(messages: readonly unknown[], optimistic: string | null): boolean {
+  if (!optimistic) return true;
+  return optimisticUserLanded(messages, optimistic);
+}
+
+function releaseOptimisticShell(pending: string | null, optimistic: string | null, messages: readonly unknown[]): boolean {
+  return !shouldKeepOptimisticUserOnClear(Boolean(pending), userBubbleLanded(messages, optimistic));
+}
+
+function optimisticStillPending(steerLanded: boolean, messages: readonly unknown[], raw: string | null): boolean {
+  return shouldKeepOptimisticUserOnClear(false, steerLanded || optimisticUserLanded(messages, raw));
+}
+
+function visibleOptimisticUser(shown: string | null, raw: string | null, bound: boolean, pending: boolean): string | null {
+  if (shown) return shown;
+  if (!bound || !pending) return null;
+  return raw;
+}
+
+function replyBesideOptimisticUser<T>(user: string | null, reply: T | null): T | null {
+  return user ? reply : null;
+}
 
 /** Stream already persisted the user turn; do not put the draft back in the composer. */
 class PlayStreamError extends Error {
@@ -574,12 +597,15 @@ export function usePlayChat(deps: PlayChatDeps) {
     heldSegmentsRef.current = pending ? segments : null;
     setHeldAssistantText(pending);
   };
+  const dropOptimisticShell = () => {
+    setOptimisticUser(null);
+    setOptimisticContext([]);
+    setOptimisticReply(null);
+    clearSteerSplit();
+  };
   const clearStreamingShell = () => {
-    if (!pendingSteerTextRef.current) {
-      setOptimisticUser(null);
-      setOptimisticContext([]);
-      setOptimisticReply(null);
-      clearSteerSplit();
+    if (releaseOptimisticShell(pendingSteerTextRef.current, optimisticUser, historyMessagesRef.current)) {
+      dropOptimisticShell();
     }
     streamSegmentsRef.current = [];
     modelShotOpenRef.current = false;
@@ -691,6 +717,7 @@ export function usePlayChat(deps: PlayChatDeps) {
     pendingSteerTextRef.current = null;
     pendingSteerSessionRef.current = null;
     clearHeldAssistant();
+    dropOptimisticShell();
     clearStreamingShell();
     setPlaySending(false);
   }, [selectedSessionId]);
@@ -2543,6 +2570,8 @@ export function usePlayChat(deps: PlayChatDeps) {
           setPendingAttachmentIds(attachmentSnapshot);
           setPendingContext(contextSnapshot);
           forgetPendingReply(replyMemoryRef.current);
+          setOptimisticUser(null);
+          setOptimisticContext([]);
           setOptimisticReply(null);
           setReplyQuote(quoteSnapshot);
         });
@@ -2598,12 +2627,19 @@ export function usePlayChat(deps: PlayChatDeps) {
     waitTyping,
     playSending,
   });
+  const shownOptimisticUser = visibleOptimisticUser(
+    screen.optimisticUser,
+    optimisticUser,
+    screen.bound,
+    optimisticStillPending(steerLanded, sessionMessages, optimisticUser)
+  );
 
   return {
     stopLiveTurn: () => {
       liveGenRef.current += 1;
       liveOwnerRef.current = null;
       clearHeldAssistant();
+      dropOptimisticShell();
       clearStreamingShell();
       setPlaySending(false);
       setPlayStatus({ text: t('play.retry.stopped') });
@@ -2666,13 +2702,13 @@ export function usePlayChat(deps: PlayChatDeps) {
     sessionFileArtifacts,
     playStatus,
     setPlayStatus,
-    optimisticUser: screen.optimisticUser,
+    optimisticUser: shownOptimisticUser,
     steerStreamPrefix: steerPrefixCount({
       show: Boolean(screen.optimisticUser),
       split: steerSplit,
       segmentCount: streamOverlay?.segments.length ?? 0
     }),
-    optimisticReply: screen.optimisticUser ? optimisticReply : null,
+    optimisticReply: replyBesideOptimisticUser(shownOptimisticUser, optimisticReply),
     replyQuote,
     quoteReply,
     cancelReplyQuote,

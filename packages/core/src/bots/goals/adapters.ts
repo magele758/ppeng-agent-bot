@@ -27,6 +27,25 @@ export interface GoalExecutionAdapterHost {
   inspectExecution?(reference: string, strategy: GoalStrategy): Promise<GoalAdapterResult>;
   cancelExecution?(reference: string, strategy: GoalStrategy): Promise<boolean>;
   steerExecution?(reference: string, strategy: GoalStrategy, task: string): Promise<boolean>;
+  enqueueSteer?(sessionId: string, text: string, opts?: { role?: 'system' | 'user'; key?: string }): unknown;
+}
+const sessionSteerStrategies = new Set<GoalStrategy>(['direct', 'subagent', 'orchestrator']);
+export function steerSessionBacked(
+  enqueue: (sessionId: string, text: string, opts?: { role?: 'system' | 'user'; key?: string }) => unknown,
+  reference: string,
+  strategy: GoalStrategy,
+  task: string
+): boolean {
+  if (!sessionSteerStrategies.has(strategy)) return false;
+  const sessionId = reference.startsWith('session:') ? reference.slice('session:'.length) : reference;
+  if (!sessionId) return false;
+  enqueue(sessionId, task, { role: 'system', key: `goal-adapter-steer:${sessionId}` });
+  return true;
+}
+function adapterSteer(host: GoalExecutionAdapterHost, reference: string, strategy: GoalStrategy, task: string): Promise<boolean> {
+  if (host.steerExecution) return host.steerExecution(reference, strategy, task);
+  if (!host.enqueueSteer) return Promise.resolve(false);
+  return Promise.resolve(steerSessionBacked(host.enqueueSteer, reference, strategy, task));
 }
 function referenceFrom(content: string, wrapper?: string): string | undefined {
   try {
@@ -75,7 +94,7 @@ export function createGoalExecutionAdapters(host: GoalExecutionAdapterHost) {
       return host.inspectExecution ? host.inspectExecution(reference,strategy) : {status:'blocked',reference,content:'This adapter does not support state inspection; reconcile before retrying'};
     },
     async cancel(reference: string, strategy: GoalStrategy): Promise<boolean> { return host.cancelExecution ? host.cancelExecution(reference,strategy) : false; },
-    async steer(reference: string, strategy: GoalStrategy, task: string): Promise<boolean> { return host.steerExecution ? host.steerExecution(reference,strategy,task) : false; }
+    async steer(reference: string, strategy: GoalStrategy, task: string): Promise<boolean> { return adapterSteer(host, reference, strategy, task); }
   };
 }
 

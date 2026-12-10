@@ -8,12 +8,13 @@ import {
   classifyCommanderGoalIntents, classifyGoalMessage, fallbackIntents, splitRunningGoalClauses, stripGoalTarget,
   type CommanderGoalIntent, type GoalIntakeContext
 } from './intake.js';
+import { deliverLiveGoalSteer, retargetGoal } from './retarget.js';
 import {
   acknowledgeQueuedGoal, acknowledgeStackChange, announceClarification, announceGoalControlRefusal, announceQuery,
   applyGoalStackIntent, foregroundGoal, goalScope, stopSupersededGoalWorkers, workspaceResources, type GoalRuntimeHost
 } from './runtime-host.js';
 import { withSqliteBusyWait, GOAL_INTAKE_BUSY_WAIT_MS } from './store.js';
-import { goalAlias, type BotGoal } from './types.js';
+import { goalAlias, type BotGoal, type GoalRetargetResult } from './types.js';
 
 export const GOAL_CONTROL_KEY_PREFIX = 'goal-control:';
 export type RunningGoalControlOutcome = 'applied' | 'queued' | 'refused' | 'clarify' | 'status';
@@ -229,6 +230,71 @@ function intentOutcome(intent: CommanderGoalIntent, outcome: RunningGoalControlO
   return { kind: intent.kind, outcome, ...(goalId ? { goalId } : {}), ...(alias ? { alias } : {}) };
 }
 
+function controlBeforeStack(ctx: IntentContext, intent: CommanderGoalIntent, sourceId: string, foreground?: BotGoal): RunningGoalControlIntentResult | undefined {
+  if (intent.kind === 'new_goal') return queueGoal(ctx, intent, sourceId, foreground);
+  if (intent.kind === 'retarget_goal') return applyRetargetControl(ctx, intent, sourceId, foreground);
+  return undefined;
+}
+function retargetBits(intent: RetargetIntent, goal: BotGoal): string {
+  const bits = [
+    goal.desiredTaskMode ? `mode=${goal.desiredTaskMode}` : '',
+    intent.retarget.strategy ? `strategy=${intent.retarget.strategy}` : '',
+    intent.retarget.steer ? 'steer recorded' : '',
+    intent.retarget.objective ? 'objective updated' : '',
+  ];
+  return bits.filter(Boolean).join(' ');
+}
+function retargetNotice(alias: string, result: GoalRetargetResult, foreground?: BotGoal): string {
+  if (!foreground || foreground.id !== result.goal.id || result.revision === foreground.revision) return '';
+  return ` Goal ${alias} (your current goal) was retargeted to revision ${result.revision}. Do not continue it in this turn; acknowledge briefly.`;
+}
+function retargetAckText(intent: RetargetIntent, result: GoalRetargetResult, foreground?: BotGoal): string {
+  const alias = goalAlias(result.goal.seq) ?? result.goal.id;
+  const bits = retargetBits(intent, result.goal);
+  const detail = bits ? ` ${bits}` : '';
+  return `[goal coordination] Retargeted ${alias} revision ${result.revision}${detail}. Acknowledge the change promptly. The scheduler owns further execution; do not repeat this stack operation.${retargetNotice(alias, result, foreground)}`;
+}
+function cancelRetargetedWorkers(ctx: IntentContext, result: GoalRetargetResult, previousRevision: number | undefined): void {
+  const changed = previousRevision !== undefined && result.revision !== previousRevision;
+  if (changed || result.cancelSessionIds.length > 0) {
+    stopSupersededGoalWorkers(ctx.host.store, ctx.scope.service, result.goal, id => ctx.workersToCancel.add(id));
+  }
+  for (const id of result.cancelSessionIds) if (id !== ctx.session.id) ctx.workersToCancel.add(id);
+}
+function retargetRefusal(ctx: IntentContext, intent: RetargetIntent, sourceId: string, reason: string, goal?: BotGoal): RunningGoalControlIntentResult {
+  announceGoalControlRefusal(ctx.host, ctx.session.id, sourceId, new Error(reason));
+  return { ...intentOutcome(intent, 'refused', goal), reason };
+}
+function retargetFailure(ctx: IntentContext, intent: RetargetIntent, sourceId: string, error: unknown): RunningGoalControlIntentResult {
+  if (!(error instanceof Error)) throw error;
+  if (error.message === 'Goal not found') {
+    announceClarification(ctx.host, ctx.session.id, sourceId, { clarification: true });
+    return { ...intentOutcome(intent, 'clarify'), reason: 'Ambiguous or unknown goal reference' };
+  }
+  if (!domainRefusal.test(error.message)) throw error;
+  return retargetRefusal(ctx, intent, sourceId, error.message);
+}
+function commitRetarget(ctx: IntentContext, intent: RetargetIntent, sourceId: string, foreground: BotGoal | undefined, before: BotGoal): RunningGoalControlIntentResult {
+  const result = retargetGoal(ctx.scope.service, ctx.scope.botId, before.id, intent.retarget, { sourceMessageId: sourceId });
+  if (result.applied === 'duplicate') return intentOutcome(intent, 'applied', result.goal);
+  if (result.applied === 'rejected') return retargetRefusal(ctx, intent, sourceId, result.reason ?? 'Retarget rejected', result.goal);
+  cancelRetargetedWorkers(ctx, result, before.revision);
+  ctx.host.store.enqueueSteer(ctx.session.id, retargetAckText(intent, result, foreground), { role: 'system', key: `goal-retarget:${sourceId}` });
+  deliverLiveGoalSteer(ctx.host.store, ctx.scope.botId, result);
+  return intentOutcome(intent, result.applied === 'queued' ? 'queued' : 'applied', result.goal);
+}
+function applyRetargetControl(ctx: IntentContext, intent: RetargetIntent, sourceId: string, foreground?: BotGoal): RunningGoalControlIntentResult {
+  const before = ctx.scope.service.get(ctx.scope.botId, intent.goalId);
+  if (!before) {
+    announceClarification(ctx.host, ctx.session.id, sourceId, { clarification: true });
+    return { ...intentOutcome(intent, 'clarify'), reason: 'Ambiguous or unknown goal reference' };
+  }
+  try {
+    return commitRetarget(ctx, intent, sourceId, foreground, before);
+  } catch (error) {
+    return retargetFailure(ctx, intent, sourceId, error);
+  }
+}
 function queueGoal(ctx: IntentContext, intent: CommanderGoalIntent, sourceId: string, foreground?: BotGoal): RunningGoalControlIntentResult {
   const { host, session, scope } = ctx;
   const goal = scope.service.create({
@@ -241,7 +307,8 @@ function queueGoal(ctx: IntentContext, intent: CommanderGoalIntent, sourceId: st
 
 // Domain refusals from BotGoalService leave the rest of a compound request applicable.
 // Storage or runtime failures must escape so the outer transaction rolls back.
-const domainRefusal = /^(?:Cannot (?:control|amend|replace) terminal goal|Completion is pending verification|Execution still draining|Goal is waiting for its existing execution|Only paused or blocked goals can resume|External wait requires reconciliation before resuming|Reorder requires distinct active goals|At least one goal is required|Priority must be an integer|Constraint required|Goal objective required)$/;
+const domainRefusal = /^(?:Cannot (?:control|amend|replace|retarget) terminal goal|Completion is pending verification|Invalid desiredTaskMode|Invalid strategy|Empty retarget patch|Cannot steer goal|Invalid completionCriteria|Execution still draining|Goal is waiting for its existing execution|Only paused or blocked goals can resume|External wait requires reconciliation before resuming|Reorder requires distinct active goals|At least one goal is required|Priority must be an integer|Constraint required|Goal objective required)$/;
+type RetargetIntent = Extract<CommanderGoalIntent, { kind: 'retarget_goal' }>;
 
 function mutateStack(ctx: IntentContext, intent: CommanderGoalIntent, sourceId: string) {
   const { host, session, scope } = ctx;
@@ -259,7 +326,8 @@ function mutateStack(ctx: IntentContext, intent: CommanderGoalIntent, sourceId: 
 function runControlIntent(ctx: IntentContext, intent: CommanderGoalIntent, sourceId: string): RunningGoalControlIntentResult {
   const { host, session } = ctx;
   const foreground = foregroundGoal(host.store, session);
-  if (intent.kind === 'new_goal') return queueGoal(ctx, intent, sourceId, foreground);
+  const early = controlBeforeStack(ctx, intent, sourceId, foreground);
+  if (early) return early;
   const result = mutateStack(ctx, intent, sourceId);
   if ('refusal' in result) return refusedIntent(ctx.scope, intent, result.refusal);
   if (result.clarification) {

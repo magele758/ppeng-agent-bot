@@ -781,6 +781,31 @@ export {
   type AdmitHumanSteerOptions,
   type HumanSteerAdmission
 } from '../bots/goals/running-control.js';
+export {
+  SUPERVISOR_ACK_KEY_PREFIX,
+  classifySupervisorWork,
+  isSlowUserFacingTool,
+  isSupervisorAckMessage,
+  planSupervisorTurn,
+  preToolAckForToolCall,
+  supervisorAckKey,
+  supervisorModelView
+} from '../bots/conversational-preface.js';
+export type { PrefaceKind, SupervisorPlan, WorkClass } from '../bots/conversational-preface.js';
+export {
+  clearPendingGoalSteer,
+  deliverLiveGoalSteer,
+  formatSupervisorSteer,
+  goalSteerKey,
+  inspectGoal,
+  retargetGoal
+} from '../bots/goals/retarget.js';
+export type {
+  GoalInspectView,
+  GoalPendingSteer,
+  GoalRetargetPatch,
+  GoalRetargetResult
+} from '../bots/goals/types.js';
 export * from '../durable/index.js';
 export { parseSessionMaxTurns } from '../runtime/session-max-turns.js';
 export * from '../auth/index.js';
