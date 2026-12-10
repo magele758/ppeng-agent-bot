@@ -420,7 +420,60 @@ test('mutable top-level const containers route enclosing functions to fallback w
   assert.match(runnerSrc, /status\s*!==\s*['"]poisoned['"]/);
 });
 
-test('differential equivalence: bot-policy, skill-proposal-validate, and stateful model-fallback-chain match --classic identically [AC:ci-gate-10x-speedup#AC-4] [AC:ci-gate-formal-sharding#AC-4]', async (t) => {
+async function assertSchemataMatchesClassic(dir, env, modName, extraArgs) {
+  const outSchemata = path.join(dir, `${modName}-schemata`);
+  const outClassic = path.join(dir, `${modName}-classic`);
+  const runMutation = (outDir, classic) =>
+    execFileAsync(
+      process.execPath,
+      [RUN_MUTATION, '--module', modName, ...extraArgs, ...(classic ? ['--classic'] : []), '--no-gate', '--out', outDir],
+      { cwd: ROOT, env, maxBuffer: 10 * 1024 * 1024 },
+    );
+  // Same module, disjoint out dirs. Run schemata then --classic sequentially per module
+  // with --concurrency 1 so the 3 parallel modules cap active workers at 3 (safe on 4-vCPU).
+  const schemataRun = await runMutation(outSchemata, false);
+  await runMutation(outClassic, true);
+  assert.match(
+    schemataRun.stdout,
+    /schemata summary \(warm=\d+, isolated=\d+, classicFallback=\d+, noCov=\d+, batchesFailed=\d+\)/,
+    `${modName}: schemata mode must log a routing summary`,
+  );
+
+  const schemataReport = JSON.parse(fs.readFileSync(path.join(outSchemata, 'mutation-report.json'), 'utf8'));
+  const classicReport = JSON.parse(fs.readFileSync(path.join(outClassic, 'mutation-report.json'), 'utf8'));
+  const sm = schemataReport.modules.find((m) => m.id === modName);
+  const cm = classicReport.modules.find((m) => m.id === modName);
+
+  assert.ok(sm && cm, `missing module report for ${modName}`);
+  assert.deepEqual(
+    {
+      total: sm.total,
+      killed: sm.killed,
+      timeout: sm.timeout,
+      survived: sm.survived,
+      noCoverage: sm.noCoverage,
+      error: sm.error,
+      score: sm.score,
+    },
+    {
+      total: cm.total,
+      killed: cm.killed,
+      timeout: cm.timeout,
+      survived: cm.survived,
+      noCoverage: cm.noCoverage,
+      error: cm.error,
+      score: cm.score,
+    },
+    `${modName}: schemata and --classic must be 100% equivalent`,
+  );
+  assert.deepEqual(
+    sm.survivors.map((s) => [s.file, s.distLine, s.id, s.status]),
+    cm.survivors.map((s) => [s.file, s.distLine, s.id, s.status]),
+    `${modName}: undetected mutant sets must match identically`,
+  );
+}
+
+test('differential equivalence: bot-policy, skill-proposal-validate, and stateful model-fallback-chain match --classic identically [AC:ci-gate-10x-speedup#AC-4] [AC:ci-gate-formal-sharding#AC-4] [AC:ci-gate-tier2-10x#AC-5]', async (t) => {
   await ensureCoreDistForDifferential();
   const dir = createTempDir(t, 'mutation-diff-');
 
@@ -428,78 +481,32 @@ test('differential equivalence: bot-policy, skill-proposal-validate, and statefu
   delete env.NODE_TEST_CONTEXT;
 
   const cases = [
-    { modName: 'bot-policy', extraArgs: ['--max-mutants', '24', '--concurrency', '2'] },
-    { modName: 'skill-proposal-validate', extraArgs: ['--max-mutants', '16', '--concurrency', '2'] },
+    { modName: 'bot-policy', extraArgs: ['--max-mutants', '24', '--concurrency', '1'] },
+    { modName: 'skill-proposal-validate', extraArgs: ['--max-mutants', '16', '--concurrency', '1'] },
     // Sample evenly across pure + stateful (warnedGlobal/servedBySession) functions to stay well inside CI shard budget.
-    { modName: 'model-fallback-chain', extraArgs: ['--max-mutants', '16', '--concurrency', '2'] },
+    { modName: 'model-fallback-chain', extraArgs: ['--max-mutants', '16', '--concurrency', '1'] },
   ];
 
-  for (const { modName, extraArgs } of cases) {
-    const outSchemata = path.join(dir, `${modName}-schemata`);
-    const outClassic = path.join(dir, `${modName}-classic`);
-
-    const schemataRun = await execFileAsync(process.execPath, [RUN_MUTATION, '--module', modName, ...extraArgs, '--no-gate', '--out', outSchemata], {
-      cwd: ROOT,
-      env,
-      maxBuffer: 10 * 1024 * 1024,
-    });
-    assert.match(
-      schemataRun.stdout,
-      /schemata summary \(warm=\d+, isolated=\d+, classicFallback=\d+, noCov=\d+, batchesFailed=\d+\)/,
-      `${modName}: schemata mode must log a routing summary`,
-    );
-    await execFileAsync(
-      process.execPath,
-      [RUN_MUTATION, '--module', modName, ...extraArgs, '--classic', '--no-gate', '--out', outClassic],
-      {
-        cwd: ROOT,
-        env,
-        maxBuffer: 10 * 1024 * 1024,
-      },
-    );
-
-    const schemataReport = JSON.parse(fs.readFileSync(path.join(outSchemata, 'mutation-report.json'), 'utf8'));
-    const classicReport = JSON.parse(fs.readFileSync(path.join(outClassic, 'mutation-report.json'), 'utf8'));
-    const sm = schemataReport.modules.find((m) => m.id === modName);
-    const cm = classicReport.modules.find((m) => m.id === modName);
-
-    assert.ok(sm && cm, `missing module report for ${modName}`);
-    assert.deepEqual(
-      {
-        total: sm.total,
-        killed: sm.killed,
-        timeout: sm.timeout,
-        survived: sm.survived,
-        noCoverage: sm.noCoverage,
-        error: sm.error,
-        score: sm.score,
-      },
-      {
-        total: cm.total,
-        killed: cm.killed,
-        timeout: cm.timeout,
-        survived: cm.survived,
-        noCoverage: cm.noCoverage,
-        error: cm.error,
-        score: cm.score,
-      },
-      `${modName}: schemata and --classic must be 100% equivalent`,
-    );
-    assert.deepEqual(
-      sm.survivors.map((s) => [s.file, s.distLine, s.id, s.status]),
-      cm.survivors.map((s) => [s.file, s.distLine, s.id, s.status]),
-      `${modName}: undetected mutant sets must match identically`,
+  // Three modules use disjoint mutant targets and report directories.
+  const settled = await Promise.allSettled(
+    cases.map(({ modName, extraArgs }) => assertSchemataMatchesClassic(dir, env, modName, extraArgs)),
+  );
+  const rejected = settled.filter((result) => result.status === 'rejected');
+  if (rejected.length) {
+    throw new AggregateError(
+      rejected.map((result) => result.reason),
+      `${rejected.length} differential module(s) failed`,
     );
   }
 });
 
-test('mutation workflow bounds concurrent slots via max-parallel <= 4 while keeping every module independently retryable and gate intact [AC:ci-gate-10x-speedup#AC-4]', () => {
+test('mutation workflow bounds concurrent slots via max-parallel <= 6 while keeping every module independently retryable and gate intact [AC:ci-gate-10x-speedup#AC-4] [AC:ci-gate-tier2-10x#AC-3]', () => {
   const workflow = parseYaml(fs.readFileSync(path.join(ROOT, '.github/workflows/mutation.yml'), 'utf8'));
   const config = JSON.parse(fs.readFileSync(path.join(ROOT, 'scripts/mutation/mutation.config.json'), 'utf8'));
   const entries = workflow.jobs.mutate.strategy.matrix.include;
   const maxParallel = workflow.jobs.mutate.strategy['max-parallel'];
 
-  assert.ok(Number.isInteger(maxParallel) && maxParallel >= 1 && maxParallel <= 4, `expected max-parallel in 1..4, got ${maxParallel}`);
+  assert.ok(Number.isInteger(maxParallel) && maxParallel >= 1 && maxParallel <= 6, `expected max-parallel in 1..6, got ${maxParallel}`);
   assert.equal(workflow.jobs.mutate.strategy['fail-fast'], false);
 
   const coveredModules = new Set();

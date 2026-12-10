@@ -170,9 +170,13 @@ test('a successful lane that writes none of its required results still fails [AC
   }
 });
 
-test('merged formal verify republishes every report and fails closed when one is missing [AC:ci-gate-formal-sharding#AC-3]', () => {
-  const verify = workflow('formal-only').jobs.verify;
-  assert.equal(verify.needs, 'formal');
+test('merged formal verify republishes every report and fails closed when one is missing [AC:ci-gate-formal-sharding#AC-3] [AC:ci-gate-tier2-10x#AC-2]', () => {
+  const caller = workflow('formal-only').jobs.verify;
+  assert.equal(caller.needs, 'formal');
+  assert.equal(caller.uses, './.github/workflows/formal-verify.yml');
+  assert.match(String(caller.if ?? ''), /inputs\.run_verify/);
+  assert.equal(caller.steps, undefined);
+  const verify = workflow('formal-verify').jobs.verify;
   assert.equal(verify.steps.some((step) => String(step.run ?? '').includes('reviewed-verification-inputs.mjs')), false);
   const uploaded = new Set(verify.steps.filter(isUpload).flatMap(uploadPaths));
   for (const report of FORMAL_REPORTS) assert.ok(uploaded.has(norm(report)), report);

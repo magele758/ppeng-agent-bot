@@ -19,6 +19,7 @@ test('core paths trigger Formal-only on PR [AC:ci-action-reliability#AC-9]', () 
     '.github/workflows/ci.yml',
     '.github/workflows/pr-release-gate.yml',
     '.github/workflows/formal-only.yml',
+    '.github/workflows/formal-verify.yml',
     '.github/workflows/release-gate.yml',
     '.github/workflows/full-validation.yml',
   ]) assert.equal(touchesReleaseGatePaths([file]), true, file);
@@ -48,5 +49,5 @@ test('one core file among non-core files triggers the gate [AC:ci-action-reliabi
 });
 
 test('include list is the approved set [AC:ci-action-reliability#AC-9]', () => {
-  assert.equal(RELEASE_GATE_PATHS.length, 21);
+  assert.equal(RELEASE_GATE_PATHS.length, 22);
 });

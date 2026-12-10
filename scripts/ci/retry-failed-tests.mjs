@@ -12,7 +12,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import { discoverTests } from './test-partition.mjs';
-import { defaultTestConcurrency, orderLongestFirst, parseShardSpec, shardFilesLpt } from './lpt-shard.mjs';
+import { defaultTestConcurrency, orderLongestFirst, parseShardSpec, shardLaneFiles } from './lpt-shard.mjs';
 import { shellQuote } from './flaky-retry-lib.mjs';
 import { sanitizeScriptEnv } from '../spawn-utils.mjs';
 import { attachIsolatedTmp } from './test-tmpdir.mjs';
@@ -74,7 +74,7 @@ export function resolveCommand(args, root) {
   if (args.lane) {
     if (!['unit', 'formal'].includes(args.lane) || args.script !== 'test:unit') throw new Error('Invalid test partition');
     const plan = discoverTests({ root, command });
-    const selected = args.shard ? shardFilesLpt(plan[args.lane], args.shard) : plan[args.lane];
+    const selected = args.shard ? shardLaneFiles(args.lane, plan[args.lane], args.shard) : plan[args.lane];
     if (!selected.length) throw new Error(`Empty ${args.lane} selection${args.shard ? ` for shard ${args.shard.index}/${args.shard.count}` : ''}`);
     // Formal tests already parallelize internally and reuse per-run evidence sequentially across files.
     const concurrency = args.concurrency ?? (args.lane === 'unit' ? defaultTestConcurrency() : undefined);
