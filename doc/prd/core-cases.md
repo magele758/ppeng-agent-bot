@@ -125,6 +125,7 @@ node scripts/prd/core-cases.mjs
 
 - `bot-scoped-skill-sharing` Bot 私有技能沉淀与指定 Bot 共享
 - `bot-default-skills` Bot 默认加载技能与仅手动触发技能兼容
+- `bot-skill-explicit-and-save-ux` Bot 默认技能保存反馈与明文显式调用仅手动技能
 - `bot-routine-main-session` Bot 定时任务跟自己的会话走
 - `daydream-idle-history` 每日复盘空闲时不反复读取历史
 - `agent-skill-management` Agent 在对话中管理自身技能

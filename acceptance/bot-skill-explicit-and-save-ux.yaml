@@ -1,0 +1,27 @@
+id: bot-skill-explicit-and-save-ux
+title: Bot 默认技能保存反馈与明文显式调用仅手动技能
+status: implemented
+requirement: |
+  不对啊，我设置了bro的默认加载，然后看起来没生效，我又明文说要用bro，还是没生效，我是在gtm-bot里对话的，你去排查下，用herdr-flow
+notes: |
+  assumedApproval: standing-order-2026-10-22
+  Wave 1 四路并行取证确认两个叠加根因：
+  1. 前端 Bot 技能管理面板在勾选「默认加载」后未点保存即提前显示「已设为默认加载」，且保存按钮滚出 300px 侧栏视口并命名为「保存使用范围」，导致用户以为已保存实际未发 PATCH 落库（gtm-bot 数据库 0 条 bot_skill_selection 记录）。
+  2. 运行时在收到用户明文「使用 bro」时，既将其建成了持久化目标 g13，又在 load_skill("bro") 时因 disable-model-invocation: true 拒绝（尽管提示语声称「或由你显式调用」），且严格模式与 gtm-bot 禁用 search_skills 也会阻断加载；另外 agent-loop 快速模式与 prepareTurnInput 缓存存在边界漏注入。
+criteria:
+  - id: AC-1
+    given: 某 Bot 可见一个带 disable-model-invocation 标记的技能（如本地 bro），且该技能尚未设为默认加载
+    when: 用户在对话中明文发送顶层调用指令（如「使用 bro」「用 bro」「/bro」或附带说明「用 bro 把上一句重说一遍」）
+    then: 本轮自动注入该技能正文并放行本轮 load_skill（绕过自主调用拒绝与严格 shortlist 限制），对不存在/他 Bot 私有/被白名单禁用/引用文本中的同名文字不授权，且授权仅限当轮不泄漏到下一轮或其他 Bot/子任务
+  - id: AC-2
+    given: 某 Bot 主对话可见技能 bro
+    when: 用户发送纯显式技能调用（如「使用 bro」「用 bro」「/bro」）
+    then: "目标分类将该消息识别为普通对话轮次（chat），不将其建成类似「g13: 使用 bro」的持久化目标，也不影响带明确独立交付任务的正常建目标行为"
+  - id: AC-3
+    given: 用户在 Lab 的 Bot 技能管理面板勾选或取消某技能（含 bro）的「默认加载」
+    when: 尚未点击保存，或保存请求失败，或服务端返回 ignoredPreloadIds
+    then: 未保存前不显示「已设为默认加载」，改为明确显示「待保存」状态并在该行旁提供就近保存按钮与顶部吸顶保存条；请求失败时就近展示错误而不假报成功；服务端忽略某项预加载时给出明确提示
+  - id: AC-4
+    given: 某 Bot 在运行时热保存或取消了默认加载技能，或处于快速模式（persistentMemory=off）
+    when: 同一会话紧接着进入下一轮模型准备与执行
+    then: 缓存随 Bot 技能选择与代次即时失效，快速模式下仍保留 Bot 默认加载技能与本轮显式技能正文（仅跳过持久化记忆召回），且未配置默认加载与无显式调用的会话继续保持零额外开销

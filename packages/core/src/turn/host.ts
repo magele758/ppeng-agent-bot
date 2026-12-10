@@ -65,8 +65,10 @@ export interface TurnKernelPrompt {
   } | undefined;
   buildMemoryAppendix(
     ctx: PromptContext,
-    opts?: { query?: string; stateDir?: string }
+    opts?: { query?: string; stateDir?: string; skipMemory?: boolean }
   ): string | Promise<string>;
+  /** Optional cache-scope fingerprint for the turn appendix so prepare caching invalidates on hot Bot skill changes. */
+  appendixCacheTag?(session: SessionRecord): string;
   buildStablePrefix(ctx: PromptContext): string;
   buildSystemPrompt(ctx: PromptContext, messages: SessionMessage[]): Promise<string>;
   /** Stable block plus the dynamic remainder. `text` matches `buildSystemPrompt`. */

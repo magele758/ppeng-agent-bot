@@ -41,7 +41,7 @@ import {
 import type { FileApprovalPolicy } from '../approval/policy-loader.js';
 import type { ExtensionRegistry } from '../extensions/extension-registry.js';
 import type { Logger } from '../logger.js';
-import type { PromptBuilder } from '../model/prompt-builder.js';
+import type { PromptBuilder, PromptContext } from '../model/prompt-builder.js';
 import type { AgentSandbox } from '../sandbox/agent-sandbox-types.js';
 import type { AutonomousScheduler } from '../services/autonomous-scheduler.js';
 import type { ImageIngestService } from '../services/image-ingest-service.js';
@@ -67,6 +67,9 @@ import { skillRejectionLedgerPath } from '../skill-proposals/store.js';
 import { readWorkingLogAppendix } from '../session/working-log.js';
 import { buildBotGoalStackAppendix } from '../bots/goals/stack-tool.js';
 import { buildBotDefaultSkillsAppendix } from '../skills/bot-preload.js';
+import { explicitSkillAppendix } from '../skills/explicit-invocation.js';
+import { readBotSkillSelection } from '../skills/bot-selection.js';
+import { sessionBotId } from '../skills/bot-scope.js';
 import { imageBufferToDataUrl, touchImageAccess } from '../image-assets.js';
 import type {
   AgentSpec,
@@ -334,28 +337,57 @@ function systemPromptCtx<T extends {
 
 type AppendixBindable = Pick<L5Bindable, 'promptBuilder' | 'stateDir'> & Partial<Pick<L5Bindable, 'store' | 'emitTrace' | 'tools'>>;
 
-/** Per-turn Bot context that rides beside the user turn: task stack, then default-loaded skills. Never fails the turn. */
-async function botTurnAppendix(rt: AppendixBindable, session: SessionRecord): Promise<string> {
+/** Default-loaded skills, then the skill this turn's message explicitly invokes. */
+async function botSkillAppendix(rt: AppendixBindable, store: SqliteStateStore, session: SessionRecord, query?: string): Promise<string[]> {
+  const host = { store, promptBuilder: rt.promptBuilder, emitTrace: rt.emitTrace?.bind(rt) };
+  const parts: string[] = [];
+  let loadedIds: string[] = [];
+  try {
+    const preload = await buildBotDefaultSkillsAppendix(host, session);
+    parts.push(preload.appendix);
+    loadedIds = preload.loadedIds;
+  } catch { /* a broken pin must not fail the turn */ }
+  try {
+    const invocation = await rt.promptBuilder.explicitSkillInvocation?.(session.id, query);
+    parts.push(explicitSkillAppendix(host, session, invocation, loadedIds));
+  } catch { /* an unreadable invocation must not fail the turn */ }
+  return parts;
+}
+
+/** Per-turn Bot context that rides beside the user turn: task stack, default-loaded skills, then the explicitly invoked skill. Never fails the turn. */
+async function botTurnAppendix(rt: AppendixBindable, session: SessionRecord, query?: string): Promise<string> {
   if (!rt.store || typeof session.metadata?.botId !== 'string') return '';
   const parts: string[] = [];
   try { parts.push(buildBotGoalStackAppendix(rt.store, session)); } catch { /* stack context is best effort */ }
-  try {
-    const preload = await buildBotDefaultSkillsAppendix({ store: rt.store, promptBuilder: rt.promptBuilder, emitTrace: rt.emitTrace?.bind(rt) }, session);
-    parts.push(preload.appendix);
-  } catch { /* a broken pin must not fail the turn */ }
+  parts.push(...await botSkillAppendix(rt, rt.store, session, query));
   return parts.filter(Boolean).join('\n\n');
 }
 
 /** A nonempty appendix suppresses the kernels' working-log fallback, so carry the log forward explicitly. */
-function withBotAppendix(rt: AppendixBindable, session: SessionRecord, base: string, extra: string): string {
+function withBotAppendix(rt: AppendixBindable, session: SessionRecord, base: string, extra: string, skipMemory = false): string {
   if (!extra) return base;
-  const carried = base || (rt.store ? readWorkingLogAppendix(rt.stateDir, session.id, process.env, workingLogAppendixOptions(rt.store, session)) : '');
+  const carried = base || (rt.store && !skipMemory ? readWorkingLogAppendix(rt.stateDir, session.id, process.env, workingLogAppendixOptions(rt.store, session)) : '');
   return [carried, extra].filter(Boolean).join('\n\n');
+}
+
+/** Prepare-cache scope for Bot turn context: saved skill selection, allowlist, and catalog generation. Empty outside Bot sessions. */
+function botAppendixCacheTag(rt: AppendixBindable, session: SessionRecord): string {
+  const botId = sessionBotId(session.metadata);
+  if (!rt.store || !botId) return '';
+  const allowed = Array.isArray(session.metadata?.allowedSkills) ? session.metadata.allowedSkills : null;
+  return `${rt.promptBuilder.skillCatalogGeneration?.() ?? 0}:${JSON.stringify(readBotSkillSelection(rt.store, botId))}:${JSON.stringify(allowed)}`;
 }
 
 export function bindMemoryAppendixPrompt(rt: AppendixBindable): TurnKernelHost['promptBuilder'] {
   const prompt = rt.promptBuilder;
   const sharedContext = rt.store ? new BotFunctionalGroupService(rt.store) : undefined;
+  const recalled = async (ctx: PromptContext, opts?: { query?: string; stateDir?: string }): Promise<string> => {
+    const memory = await prompt.buildMemoryAppendixAsync(ctx, {
+      query: opts?.query,
+      stateDir: opts?.stateDir ?? rt.stateDir
+    });
+    return memory + (sharedContext?.appendix(ctx.session, opts?.query) ?? '');
+  };
   return {
     get lastCognitivePhaseBySession() {
       return prompt.lastCognitivePhaseBySession;
@@ -365,18 +397,17 @@ export function bindMemoryAppendixPrompt(rt: AppendixBindable): TurnKernelHost['
     buildSystemPrompt: (ctx, messages) => prompt.buildSystemPrompt(systemPromptCtx(rt, ctx), messages),
     buildSystemPromptParts: (ctx, messages) => prompt.buildSystemPromptParts(systemPromptCtx(rt, ctx), messages),
     buildMemoryAppendix: async (ctx, opts) => {
-      const memory = await prompt.buildMemoryAppendixAsync(ctx, {
-        query: opts?.query,
-        stateDir: opts?.stateDir ?? rt.stateDir
-      });
-      const appendix=memory + (sharedContext?.appendix(ctx.session, opts?.query) ?? '');
+      // Fast mode skips persistent recall only; Bot turn context below still rides along.
+      const skipMemory = opts?.skipMemory === true;
+      const appendix = skipMemory ? '' : await recalled(ctx, opts);
       // A nonempty boundary also prevents either kernel's working-log fallback
       // from reintroducing unproven summaries of a departed group's context.
       const base = appendix || (rt.store && hasRevokedSharedContext(rt.store,ctx.session.id)
         ? '[sharing-domain-changed] Previous group-derived context is unavailable. Use only currently authorized shared facts and unrevoked sources.'
         : '');
-      return withBotAppendix(rt, ctx.session, base, await botTurnAppendix(rt, ctx.session));
-    }
+      return withBotAppendix(rt, ctx.session, base, await botTurnAppendix(rt, ctx.session, opts?.query), skipMemory);
+    },
+    appendixCacheTag: (session) => botAppendixCacheTag(rt, session)
   };
 }
 
@@ -1857,7 +1888,7 @@ export function l5ToAssembledIo(rt: L5Bindable, sessionId?: string): AssembledLo
         }
         const appendix =
           memory ||
-          (reminder
+          (reminder && !opts?.skipMemory
             ? readWorkingLogAppendix(
                 rt.stateDir,
                 ctx.sessionId,

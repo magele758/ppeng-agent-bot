@@ -24,12 +24,16 @@ export function adaptCoreHostToAgentLoop(core: CoreHost): LoopHost {
           }
         : {}),
       buildMemoryAppendix: (ctx, opts) => {
-        const bound = opts as { query?: string; stateDir?: string } | undefined;
+        const bound = opts as { query?: string; stateDir?: string; skipMemory?: boolean } | undefined;
         return core.promptBuilder.buildMemoryAppendix(ctx, {
           query: bound?.query,
-          stateDir: bound?.stateDir ?? core.stateDir
+          stateDir: bound?.stateDir ?? core.stateDir,
+          ...(bound?.skipMemory ? { skipMemory: true } : {})
         });
-      }
+      },
+      ...(core.promptBuilder.appendixCacheTag
+        ? { appendixCacheTag: (session: Parameters<NonNullable<CoreHost['promptBuilder']['appendixCacheTag']>>[0]) => core.promptBuilder.appendixCacheTag!(session) }
+        : {})
     },
     maxTurnsPerRun: core.maxTurnsPerRun,
     loopConfig: core.loopConfig,

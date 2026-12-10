@@ -118,6 +118,7 @@ import type {
   CheckToolApprovalsExtras,
   KernelStepInfo,
   TurnKernelHost,
+  TurnKernelPrompt,
 } from './host.js';
 
 // ============================================================================
@@ -700,6 +701,34 @@ async function rewindUncommittedTurn(
   }
 }
 
+/** Overflow skips the whole appendix. Fast mode skips persistent memory only. */
+function resolveAppendixPack(input: {
+  skipAppendix?: boolean;
+  persistentMemory?: string;
+  cacheTag?: string;
+}): {
+  skipAll: boolean;
+  skipMemoryOnly: boolean;
+  appendixCacheScope: string;
+  skipWorkingLog: boolean;
+} {
+  const skipAll = Boolean(input.skipAppendix);
+  const skipMemoryOnly = input.persistentMemory === 'off';
+  const mode = skipAll ? 'skip' : skipMemoryOnly ? 'fast' : 'normal';
+  const tag = input.cacheTag ?? '';
+  return {
+    skipAll,
+    skipMemoryOnly,
+    appendixCacheScope: tag ? `${mode}\0${tag}` : mode,
+    skipWorkingLog: skipAll || skipMemoryOnly,
+  };
+}
+
+function readAppendixCacheTag(prompt: TurnKernelPrompt, session: SessionRecord | undefined): string {
+  if (!session) return '';
+  return prompt.appendixCacheTag?.(session) ?? '';
+}
+
 async function runSessionKernel(
   host: TurnKernelHost,
   sessionId: string,
@@ -898,7 +927,11 @@ async function runSessionKernel(
   }) => {
     const current = host.store.getSession(sid);
     const profile = current ? host.resolveRunProfile?.(current) : undefined;
-    const skipMemory = Boolean(input.skipAppendix || profile?.persistentMemory === 'off');
+    const appendixPack = resolveAppendixPack({
+      skipAppendix: input.skipAppendix,
+      persistentMemory: profile?.persistentMemory,
+      cacheTag: readAppendixCacheTag(host.promptBuilder, current),
+    });
     return prepareTurnInput(sid, {
       store: host.store,
       autoCompact: async () => {
@@ -929,7 +962,12 @@ async function runSessionKernel(
               defaultPrepareView(msgs, { refusalPreservation: loopConfig.refusalPreservation })
             ),
       buildAppendix: async (sess, pack) => {
-        if (skipMemory) return '';
+        if (appendixPack.skipAll) return '';
+        const appendixOpts = {
+          query: pack?.query,
+          stateDir: host.stateDir,
+          ...(appendixPack.skipMemoryOnly ? { skipMemory: true } : {}),
+        };
         return host.promptBuilder.buildMemoryAppendix(
           {
             sessionId: sid,
@@ -938,7 +976,7 @@ async function runSessionKernel(
             workspaceRoot: input.workspaceRoot ?? host.repoRoot,
             repoRoot: host.repoRoot,
           },
-          { query: pack?.query, stateDir: host.stateDir }
+          appendixOpts
         );
       },
       applyFoldBudget: (sess, foldedMsgs) => {
@@ -956,11 +994,11 @@ async function runSessionKernel(
         });
       },
       readWorkingLogTail:
-        skipMemory || !host.readWorkingLogAppendix
+        appendixPack.skipWorkingLog || !host.readWorkingLogAppendix
           ? undefined
           : (id) => host.readWorkingLogAppendix!(id),
       emitTrace: (id, event) => host.emitTrace?.(id, event),
-      appendixCacheScope: skipMemory ? 'skip' : 'normal',
+      appendixCacheScope: appendixPack.appendixCacheScope,
       skipCache: input.skipCache,
     });
   };

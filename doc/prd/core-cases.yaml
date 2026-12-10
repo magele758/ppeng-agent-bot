@@ -105,6 +105,7 @@ cases:
     specs:
       - bot-scoped-skill-sharing
       - bot-default-skills
+      - bot-skill-explicit-and-save-ux
       - bot-routine-main-session
       - daydream-idle-history
       - agent-skill-management

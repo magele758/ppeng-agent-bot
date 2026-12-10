@@ -138,11 +138,19 @@ export interface TurnKernelPrompt {
   /**
    * Optional memory appendix injected at the end of the last user message.
    * Return empty string when memory is not available. May be async (host I/O).
+   * When `skipMemory` is true (e.g. fast mode with persistentMemory=off), skip persistent memory
+   * recall while still allowing host-level dynamic turn context (such as Bot default/explicit skills).
    */
   buildMemoryAppendix(
     ctx: PromptContext,
-    opts?: { query?: string; stateDir?: string }
+    opts?: { query?: string; stateDir?: string; skipMemory?: boolean }
   ): string | Promise<string>;
+
+  /**
+   * Optional cache-scope fingerprint for the turn appendix (e.g. Bot skill preload revision + catalog generation)
+   * so prepare-turn caching invalidates immediately when hot runtime settings change.
+   */
+  appendixCacheTag?(session: SessionRecord): string;
 }
 
 // ============================================================================

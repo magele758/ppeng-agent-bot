@@ -8,6 +8,13 @@ import { toolDirectory } from '../tools/tool-exposure.js';
 import { buildLocalCodingAgentsPromptBlock } from '../tools/external-ai-tools.js';
 import {isSkillPreloadedForBot, readBotSkillSelection, selectBotSkills} from '../skills/bot-selection.js';
 import { filterSkillsByBot, sessionBotId } from '../skills/bot-scope.js';
+import {
+  explicitInvocationEligible,
+  parseExplicitSkillRequest,
+  pendingUserText,
+  resolveExplicitSkillInvocation,
+  type ExplicitSkillInvocation
+} from '../skills/explicit-invocation.js';
 /**
  * Prompt builder: constructs the stable system prefix and dynamic per-turn context.
  *
@@ -424,6 +431,25 @@ export class PromptBuilder {
         ? this.deps.store.getSession(sessionId)
         : undefined;
     return isSkillPreloadedForBot(this.deps.store, sessionBotId(session?.metadata), skillId);
+  }
+
+  /** Changes whenever the skill catalog is reloaded. */
+  skillCatalogGeneration(): number {
+    return this.skillGeneration;
+  }
+
+  /**
+   * Skill the session's pending human message explicitly invokes this turn (「使用 bro」「/bro」).
+   * `hint` is the caller's copy of that message; a hint that is not an invocation skips the store read.
+   */
+  async explicitSkillInvocation(sessionId: string, hint?: string): Promise<ExplicitSkillInvocation | undefined> {
+    if (hint !== undefined && !parseExplicitSkillRequest(hint)) return undefined;
+    const session =
+      typeof this.deps.store.getSession === 'function'
+        ? this.deps.store.getSession(sessionId)
+        : undefined;
+    if (!explicitInvocationEligible(session)) return undefined;
+    return resolveExplicitSkillInvocation(this, session, pendingUserText(this.deps.store.foldMessages?.(sessionId) ?? []));
   }
 
   getSkillRoutingSettings() {
@@ -867,8 +893,8 @@ export class PromptBuilder {
    * Memory appendix for the *user* side of the turn (not system).
    * Four-slot compiler output; empty slots omitted. Never enters system prefix.
    */
-  buildMemoryAppendix(ctx: PromptContext, opts?: { query?: string; stateDir?: string }): string {
-    if (runProfileFromSession(ctx.session).persistentMemory === 'off') return '';
+  buildMemoryAppendix(ctx: PromptContext, opts?: { query?: string; stateDir?: string; skipMemory?: boolean }): string {
+    if (opts?.skipMemory || runProfileFromSession(ctx.session).persistentMemory === 'off') return '';
     const local = compileTurnAppendix({
       session: ctx.session,
       query: opts?.query ?? '',
@@ -881,9 +907,9 @@ export class PromptBuilder {
   /** Turn packing path: includes optional Jev memorySelect on appendix slots. */
   async buildMemoryAppendixAsync(
     ctx: PromptContext,
-    opts?: { query?: string; stateDir?: string }
+    opts?: { query?: string; stateDir?: string; skipMemory?: boolean }
   ): Promise<string> {
-    if (runProfileFromSession(ctx.session).persistentMemory === 'off') return '';
+    if (opts?.skipMemory || runProfileFromSession(ctx.session).persistentMemory === 'off') return '';
     const local = await compileTurnAppendixAsync({
       session: ctx.session,
       query: opts?.query ?? '',

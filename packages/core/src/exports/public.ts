@@ -1052,6 +1052,18 @@ export {
   type BotPreloadHost,
   type BotPreloadResult
 } from '../skills/bot-preload.js';
+export {
+  parseExplicitSkillRequest,
+  matchExplicitSkillInvocation,
+  explicitInvocationEligible,
+  pendingUserText,
+  resolveExplicitSkillInvocation,
+  explicitSkillAppendix,
+  type ExplicitSkillRequest,
+  type ExplicitSkillInvocation,
+  type ExplicitSkillSource,
+  type ExplicitSkillHost
+} from '../skills/explicit-invocation.js';
 export type {SkillManagementInput} from '../skill-proposals/management.js';
 
 export { TOOL_GROUPS, readToolExposure, writeToolExposure, clearToolExposure } from '../tools/tool-exposure.js';

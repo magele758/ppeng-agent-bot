@@ -2573,6 +2573,15 @@
       ]
     },
     {
+      "id": "bot-skill-explicit-and-save-ux",
+      "title": "Bot 默认技能保存反馈与明文显式调用仅手动技能",
+      "tests": [
+        "apps/web-console/components/BotDetailSkillPreloadControl.test.ts",
+        "packages/agent-loop/test/turn-kernel-skill-appendix.test.ts",
+        "packages/core/test/bot-explicit-skill-invocation.test.js"
+      ]
+    },
+    {
       "id": "bot-soft-create-runtime",
       "title": "软萌头像可正常创建和保存",
       "tests": [

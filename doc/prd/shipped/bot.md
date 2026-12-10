@@ -799,6 +799,11 @@ Bot 名册入口与主对话一致
 
 怎么现在有的bot，点击是进入一个会话列表了？这个是怎么回事？排查和修复一下
 
+## bot-skill-explicit-and-save-ux
+Bot 默认技能保存反馈与明文显式调用仅手动技能
+
+不对啊，我设置了bro的默认加载，然后看起来没生效，我又明文说要用bro，还是没生效，我是在gtm-bot里对话的，你去排查下，用herdr-flow
+
 ## bot-skill-panel-layout
 Bot 技能面板布局清晰且适应窄屏
 

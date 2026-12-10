@@ -7,6 +7,7 @@ import {
   BotDetailSkillPreloadControl,
   SKILL_PRELOAD_MAX,
   normalizeSkillPolicy,
+  saveResultMessage,
   stampPolicy,
   withSkillEnabled,
   type SkillPolicy,
@@ -45,6 +46,7 @@ type Data = {
   policy: Policy;
   revision: string;
   operations: Operation[];
+  ignoredPreloadIds?: string[];
 };
 export function BotDetailSkills({ botId }: { botId: string }) {
   return <SkillPanel key={botId} botId={botId} />;
@@ -114,7 +116,7 @@ function SkillPanel({ botId }: { botId: string }) {
       if (alive.current) {
         setData(next);
         setPolicy(next.policy);
-        setMessage(t("botSettings.nextStep"));
+        setMessage(saveResultMessage(next, submittedPins(policy), t));
       }
     } catch (e) {
       if (alive.current) setError(e instanceof Error ? e.message : String(e));
@@ -126,6 +128,7 @@ function SkillPanel({ botId }: { botId: string }) {
   return (
     <section className={styles.root} data-testid="bot-detail-skills">
       <h4>{t("skillProposals.detailTitle")}</h4>
+      <div className={styles.stickyBar}>
       {policy && (
         <div className={styles.controls}>
           <label>
@@ -156,7 +159,6 @@ function SkillPanel({ botId }: { botId: string }) {
           <p>{t("skillProposals.defaultLoadHint", { max: SKILL_PRELOAD_MAX })}</p>
         </div>
       )}
-      <SkillScopeHint policy={policy} busy={busy} onDisable={()=>{setPolicy({mode:'selected',ids:[],preloadIds:[]});setMessage('');}} />
       {dirty && <p role="status" className={styles.dirtyNotice}>{t("skillProposals.unsaved")}</p>}
       {error && (
         <p role="alert">
@@ -167,6 +169,8 @@ function SkillPanel({ botId }: { botId: string }) {
         </p>
       )}
       {message && <p role="status">{message}</p>}
+      </div>
+      <SkillScopeHint policy={policy} busy={busy} onDisable={()=>{setPolicy({mode:'selected',ids:[],preloadIds:[]});setMessage('');}} />
       <div className={styles.controls}>
       <label>
         {t("skillProposals.search")}{" "}
@@ -220,6 +224,10 @@ function SkillPanel({ botId }: { botId: string }) {
               skillName={skill.name}
               manualOnly={skill.disableModelInvocation === true}
               disabled={busy}
+              savedPreloadIds={data?.policy.preloadIds}
+              onSave={() => void save()}
+              saving={busy}
+              saveError={error}
               onChange={(next) => {
                 setPolicy(next);
                 setMessage("");
@@ -398,6 +406,11 @@ function SkillActions({
       {message && <p role="status">{message}</p>}
     </>
   );
+}
+
+function submittedPins(policy: Policy | undefined): readonly string[] {
+  if (!policy) return [];
+  return policy.preloadIds;
 }
 
 function SkillScopeHint({policy, busy, onDisable}: {policy?: Policy; busy: boolean; onDisable: () => void}) {
