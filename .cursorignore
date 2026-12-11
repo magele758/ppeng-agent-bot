@@ -1,0 +1,8 @@
+# Evolution 流水线落盘目录，本地未跟踪文件很多，排除出 Cursor 检索。
+doc/evolution/no-op/
+doc/evolution/inbox/
+doc/evolution/runs/
+doc/evolution/success/
+doc/evolution/failure/
+doc/evolution/superseded/
+doc/evolution/skip/
