@@ -12,10 +12,36 @@
  * allowlist keep legitimate repetition (markdown rules, indentation) safe.
  */
 
-import { envBool, envInt } from '../helpers.js';
+import { envInt } from '../helpers.js';
 
+/** Explicit off values. Anything else non-empty keeps the watchdog on. */
+const WATCHDOG_OFF = new Set(['0', 'false', 'no', 'off']);
+
+/**
+ * Read one watchdog flag.
+ * Missing or empty means "not set", so the other name (or the default) can apply.
+ */
+function explicitWatchdogFlag(
+  env: Record<string, string | undefined>,
+  key: string,
+): boolean | undefined {
+  const raw = env[key];
+  if (raw == null || raw === '') return undefined;
+  return !WATCHDOG_OFF.has(raw.toLowerCase());
+}
+
+/**
+ * Stream repetition watchdog switch. On unless explicitly disabled.
+ *
+ * `RAW_AGENT_STREAM_WATCHDOG` wins when both names have a non-empty value.
+ * `REPETITION_WATCHDOG_ENABLED` remains as the legacy alias.
+ */
 export function repetitionWatchdogEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return envBool(env, 'RAW_AGENT_STREAM_WATCHDOG', true);
+  const canonical = explicitWatchdogFlag(env, 'RAW_AGENT_STREAM_WATCHDOG');
+  if (canonical !== undefined) return canonical;
+  const legacy = explicitWatchdogFlag(env, 'REPETITION_WATCHDOG_ENABLED');
+  if (legacy !== undefined) return legacy;
+  return true;
 }
 
 /** Tail window examined; O(window) per call so per-chunk invocation stays cheap. */

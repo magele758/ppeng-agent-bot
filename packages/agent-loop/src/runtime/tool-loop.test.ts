@@ -997,6 +997,46 @@ describe('session trace tool_end payload', () => {
       runTurnWithRetries(h, adapter as never, { sessionId: 's1', messages: [], tools: [] } as never, () => {})
     ).rejects.toMatchObject({ sample: repeated });
   });
+
+  it('[AC:simplify-hotpath-and-cleanup#AC-6] either watchdog name disables the stream guard, and the canonical name wins', async () => {
+    const repeated = 'a'.repeat(80);
+    const adapter = {
+      name: 'script',
+      async runTurn() {
+        throw new Error('unused');
+      },
+      async runTurnStream(input: { signal?: AbortSignal }, onChunk: (chunk: { type: 'text_delta'; text: string }) => void) {
+        onChunk({ type: 'text_delta', text: repeated });
+        if (input.signal?.aborted) throw new Error('aborted');
+        return { stopReason: 'end' as const, assistantParts: [{ type: 'text' as const, text: 'kept' }] };
+      },
+    };
+    const turn = { sessionId: 's1', messages: [], tools: [] } as never;
+    for (const env of [
+      { REPETITION_WATCHDOG_ENABLED: '0' },
+      { RAW_AGENT_STREAM_WATCHDOG: '0', REPETITION_WATCHDOG_ENABLED: '1' },
+      { RAW_AGENT_STREAM_WATCHDOG: 'false' },
+      { RAW_AGENT_STREAM_WATCHDOG: 'off' },
+      { REPETITION_WATCHDOG_ENABLED: 'no' },
+    ]) {
+      const h = host({ env: { ...env, RAW_AGENT_MODEL_MAX_RETRIES: '0' } });
+      await expect(runTurnWithRetries(h, adapter as never, turn, () => {})).resolves.toMatchObject({
+        stopReason: 'end',
+      });
+    }
+    const stillOn = host({
+      env: {
+        RAW_AGENT_STREAM_WATCHDOG: '1',
+        REPETITION_WATCHDOG_ENABLED: '0',
+        RAW_AGENT_STREAM_WATCHDOG_MIN_LEN: '20',
+        RAW_AGENT_STREAM_WATCHDOG_CHAR_RUN: '10',
+        RAW_AGENT_MODEL_MAX_RETRIES: '0',
+      },
+    });
+    await expect(runTurnWithRetries(stillOn, adapter as never, turn, () => {})).rejects.toMatchObject({
+      sample: repeated,
+    });
+  });
 });
 
 describe('execution log can tell calls apart', () => {
