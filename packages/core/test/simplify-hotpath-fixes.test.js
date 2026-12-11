@@ -99,6 +99,31 @@ test('blocked recovery and self-heal do not hold or repeat later scheduler ticks
   assert.equal(recoveryCalls, 2);
 });
 
+test('runtime releases a background tick while self-heal is still running [AC:simplify-hotpath-and-cleanup#AC-2]', async (t) => {
+  let runtime;
+  t.after(() => runtime?.destroy());
+  const dir = createTempDir(t, 'hotpath-runtime-scheduler');
+  runtime = new RawAgentRuntime({ repoRoot: dir, stateDir: dir });
+  runtime.setEditionProfile({ profile: 'standard', enabledModules: ['self-heal'] });
+  const blocker = Promise.withResolvers();
+  const processRuns = t.mock.method(runtime.selfHeal, 'processRuns', () => blocker.promise).mock;
+  const backgroundTick = runtime.runScheduler({ background: true });
+  let awaitingTick;
+  try {
+    assert.equal(await Promise.race([backgroundTick.then(() => true), setImmediate(false)]), true,
+      'background tick must return before self-heal completes');
+    assert.equal(processRuns.callCount(), 1);
+
+    awaitingTick = runtime.runScheduler({ background: false });
+    assert.equal(await Promise.race([awaitingTick.then(() => true), setImmediate(false)]), false,
+      'awaited tick must wait for in-flight self-heal');
+    assert.equal(processRuns.callCount(), 1);
+  } finally {
+    blocker.resolve();
+    await Promise.all([backgroundTick, awaitingTick]);
+  }
+});
+
 test('cold Daydream probe waits for an eligible Bot and window or pending work [AC:simplify-hotpath-and-cleanup#AC-2]', (t) => {
   const store = stateStore(t);
   const before = Date.parse('2026-12-11T02:59:00Z');

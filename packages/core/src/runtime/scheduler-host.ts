@@ -212,7 +212,7 @@ function multiAgentSteps(store: SqliteStateStore, edition?: ResolvedEditionProfi
   return store.db.prepare(`
     SELECT EXISTS(SELECT 1 FROM swarm_runs WHERE status IN ('planning', 'running', 'reviewing')) AS swarm,
            EXISTS(SELECT 1 FROM team_plans WHERE status = 'running') AS teamDag,
-           EXISTS(SELECT 1 FROM orchestration_runs WHERE status = 'running') AS orchestration
+           EXISTS(SELECT 1 FROM orchestration_runs WHERE status IN ('pending', 'running')) AS orchestration
   `).get() as { swarm: number; teamDag: number; orchestration: number };
 }
 
