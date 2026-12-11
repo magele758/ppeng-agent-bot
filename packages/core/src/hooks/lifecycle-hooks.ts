@@ -2,12 +2,8 @@ import { spawn } from 'node:child_process';
 import { sanitizeSpawnEnv } from '../sandbox/env-sanitizer.js';
 import { terminateProcessTree, treeKillSpawnOptions } from '../sandbox/process-tree.js';
 import { envInt } from '../env.js';
-import { runToolHook, type ToolHookPayload, type ToolHookResult } from '../tools/tool-hooks.js';
 
-/**
- * Lifecycle hook phases aligned with Claude Code-style extension surface.
- * Tool phases reuse {@link runToolHook}; others use RAW_AGENT_HOOK_<PHASE> env scripts.
- */
+/** Lifecycle hook phases aligned with the Claude Code-style extension surface. */
 export type LifecycleHookPhase =
   | 'session_start'
   | 'user_prompt_submit'
@@ -31,14 +27,25 @@ export interface LifecycleHookPayload {
   context?: Record<string, unknown>;
 }
 
-export interface LifecycleHookResult {
-  /** Legacy block flag (pre_tool_use / user_prompt_submit) */
+export interface ToolHookPayload {
+  phase: 'pre_tool_use' | 'post_tool_use';
+  tool: string;
+  sessionId: string;
+  input: unknown;
+  ok?: boolean;
+  content?: string;
+}
+
+export interface ToolHookResult {
   block?: boolean;
   message?: string;
-  systemMessage?: string;
   /** Replace tool input (pre_tool_use only) */
   input?: unknown;
+}
+
+interface HookSpecificOutput {
   updatedInput?: unknown;
+  systemMessage?: string;
   /**
    * Claude-style permission decision.
    * - allow: proceed
@@ -48,38 +55,59 @@ export interface LifecycleHookResult {
   permissionDecision?: PermissionDecision;
 }
 
-const PHASE_ENV: Record<Exclude<LifecycleHookPhase, 'pre_tool_use' | 'post_tool_use'>, string> = {
+export interface LifecycleHookResult extends ToolHookResult, HookSpecificOutput {
+  hookSpecificOutput?: HookSpecificOutput;
+}
+
+const PHASE_ENV: Record<LifecycleHookPhase, string> = {
   session_start: 'RAW_AGENT_HOOK_SESSION_START',
   user_prompt_submit: 'RAW_AGENT_HOOK_USER_PROMPT_SUBMIT',
+  pre_tool_use: 'RAW_AGENT_HOOK_PRE_TOOL',
+  post_tool_use: 'RAW_AGENT_HOOK_POST_TOOL',
   pre_compact: 'RAW_AGENT_HOOK_PRE_COMPACT',
   stop: 'RAW_AGENT_HOOK_STOP',
   subagent_stop: 'RAW_AGENT_HOOK_SUBAGENT_STOP'
 };
 
-function parseLifecycleOutput(text: string): LifecycleHookResult {
-  const t = text.trim();
-  if (!t) return {};
+const FAIL_CLOSED_PHASES = new Set<LifecycleHookPhase>(['pre_tool_use', 'user_prompt_submit', 'pre_compact']);
+
+function isToolPhase(phase: LifecycleHookPhase): phase is ToolHookPayload['phase'] {
+  return phase === 'pre_tool_use' || phase === 'post_tool_use';
+}
+
+function parseHookOutput(stdout: string, toolPhase: boolean): LifecycleHookResult {
+  const message = stdout.trim();
+  if (!message) return {};
   try {
-    const parsed = JSON.parse(t) as LifecycleHookResult & {
-      hookSpecificOutput?: {
-        permissionDecision?: PermissionDecision;
-        updatedInput?: unknown;
-        systemMessage?: string;
-      };
-    };
-    const nested = parsed.hookSpecificOutput;
-    if (nested) {
-      return {
-        ...parsed,
-        permissionDecision: parsed.permissionDecision ?? nested.permissionDecision,
-        updatedInput: parsed.updatedInput ?? nested.updatedInput,
-        systemMessage: parsed.systemMessage ?? nested.systemMessage
-      };
+    const result: unknown = JSON.parse(message);
+    if (typeof result === 'object' && result !== null && !Array.isArray(result)) {
+      return result as LifecycleHookResult;
     }
-    return parsed;
   } catch {
-    return { message: t, systemMessage: t };
+    // Hooks may also emit plain text.
   }
+  return toolPhase ? { message } : { message, systemMessage: message };
+}
+
+function flattenHookOutput(result: LifecycleHookResult): LifecycleHookResult {
+  const nested = result.hookSpecificOutput;
+  if (!nested) return result;
+  return {
+    ...result,
+    permissionDecision: result.permissionDecision ?? nested.permissionDecision,
+    updatedInput: result.updatedInput ?? nested.updatedInput,
+    systemMessage: result.systemMessage ?? nested.systemMessage
+  };
+}
+
+function normalizeInput(result: LifecycleHookResult, toolPhase: boolean): LifecycleHookResult {
+  if (result.updatedInput !== undefined && result.input === undefined) {
+    return { ...result, input: result.updatedInput };
+  }
+  if (toolPhase && result.input !== undefined && result.updatedInput === undefined) {
+    return { ...result, updatedInput: result.input };
+  }
+  return result;
 }
 
 function normalizeDecision(result: LifecycleHookResult): LifecycleHookResult {
@@ -89,43 +117,32 @@ function normalizeDecision(result: LifecycleHookResult): LifecycleHookResult {
   if (result.permissionDecision === 'allow' && result.block === undefined) {
     return { ...result, block: false };
   }
-  if (result.updatedInput !== undefined && result.input === undefined) {
-    return { ...result, input: result.updatedInput };
-  }
   return result;
 }
 
 async function runScriptHook(
   env: NodeJS.ProcessEnv,
-  envKey: string,
-  payload: LifecycleHookPayload,
-  failClosed: boolean
+  payload: LifecycleHookPayload
 ): Promise<LifecycleHookResult> {
-  const scriptPath = env[envKey]?.trim();
+  const scriptPath = env[PHASE_ENV[payload.phase]]?.trim();
   if (!scriptPath) {
     return {};
   }
 
+  const toolPhase = isToolPhase(payload.phase);
+  const failClosed = FAIL_CLOSED_PHASES.has(payload.phase);
   const body = `${JSON.stringify(payload)}\n`;
-  const useNode =
-    scriptPath.endsWith('.mjs') ||
-    scriptPath.endsWith('.cjs') ||
-    scriptPath.endsWith('.js') ||
-    scriptPath.endsWith('.ts');
+  const useNode = /\.(?:[cm]?js|ts)$/.test(scriptPath);
+  const command = useNode ? process.execPath : scriptPath;
+  const args = useNode ? [scriptPath] : [];
 
   return new Promise((resolve) => {
-    const child = useNode
-      ? spawn(process.execPath, [scriptPath], {
-          env: sanitizeSpawnEnv({ overrides: env }),
-          stdio: ['pipe', 'pipe', 'pipe'],
-          ...treeKillSpawnOptions()
-        })
-      : spawn(scriptPath, [], {
-          env: sanitizeSpawnEnv({ overrides: env }),
-          stdio: ['pipe', 'pipe', 'pipe'],
-          shell: false,
-          ...treeKillSpawnOptions()
-        });
+    const child = spawn(command, args, {
+      env: sanitizeSpawnEnv({ overrides: env }),
+      stdio: ['pipe', 'pipe', 'pipe'],
+      shell: false,
+      ...treeKillSpawnOptions()
+    });
 
     let out = '';
     let err = '';
@@ -133,16 +150,16 @@ async function runScriptHook(
       terminateProcessTree(child);
     }, envInt(env, 'RAW_AGENT_HOOK_TIMEOUT_MS', 30_000));
 
-    child.stdout?.on('data', (d: Buffer) => {
-      out += d.toString('utf8');
+    child.stdout.setEncoding('utf8').on('data', (data: string) => {
+      out += data;
     });
-    child.stderr?.on('data', (d: Buffer) => {
-      err += d.toString('utf8');
+    child.stderr.setEncoding('utf8').on('data', (data: string) => {
+      err += data;
     });
     child.on('error', (e) => {
       clearTimeout(timer);
       resolve({
-        block: failClosed,
+        block: failClosed && !toolPhase,
         message: `hook spawn error: ${e instanceof Error ? e.message : String(e)}`
       });
     });
@@ -158,43 +175,29 @@ async function runScriptHook(
         });
         return;
       }
-      resolve(normalizeDecision(parseLifecycleOutput(out)));
+      resolve(parseHookOutput(out, toolPhase));
     });
-    child.stdin?.write(body);
-    child.stdin?.end();
+    // The child's error/exit result also covers early exits that close stdin.
+    child.stdin.on('error', () => {});
+    child.stdin.end(body);
   });
 }
 
-/**
- * Run a lifecycle hook. Tool phases delegate to {@link runToolHook} then normalize
- * Claude-style `permissionDecision` / `updatedInput` fields.
- */
+/** Compatibility entry point for callers that use the raw tool hook result. */
+export function runToolHook(env: NodeJS.ProcessEnv, payload: ToolHookPayload): Promise<ToolHookResult> {
+  return runScriptHook(env, payload);
+}
+
+/** Run a lifecycle hook and normalize Claude-style output for runtime consumers. */
 export async function runLifecycleHook(
   env: NodeJS.ProcessEnv,
   payload: LifecycleHookPayload
 ): Promise<LifecycleHookResult> {
-  if (payload.phase === 'pre_tool_use' || payload.phase === 'post_tool_use') {
-    const toolPayload: ToolHookPayload = {
-      phase: payload.phase,
-      tool: payload.tool ?? 'unknown',
-      sessionId: payload.sessionId,
-      input: payload.input,
-      ok: payload.ok,
-      content: payload.content
-    };
-    const raw: ToolHookResult = await runToolHook(env, toolPayload);
-    return normalizeDecision({
-      block: raw.block,
-      message: raw.message,
-      input: raw.input,
-      updatedInput: raw.input,
-      ...(raw as LifecycleHookResult)
-    });
-  }
-
-  const envKey = PHASE_ENV[payload.phase];
-  const failClosed = payload.phase === 'user_prompt_submit' || payload.phase === 'pre_compact';
-  return runScriptHook(env, envKey, payload, failClosed);
+  const { phase, tool, sessionId, input, ok, content } = payload;
+  const toolPhase = isToolPhase(phase);
+  const scriptPayload = toolPhase ? { phase, tool: tool ?? 'unknown', sessionId, input, ok, content } : payload;
+  const result = await runScriptHook(env, scriptPayload);
+  return normalizeDecision(normalizeInput(flattenHookOutput(result), toolPhase));
 }
 
 /** Map lifecycle result to approval / block decisions for the tool gate. */

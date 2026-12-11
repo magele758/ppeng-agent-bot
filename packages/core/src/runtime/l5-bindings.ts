@@ -50,7 +50,7 @@ import type { TraceEvent } from '../stores/trace.js';
 import { artifactIndexFromManifest } from '../artifact/durable-artifact-port.js';
 import { envInt } from '../env.js';
 import { checkToolBindingPin, markBindingNeedsReverify } from '../discovery/cbom.js';
-import { resolveDiscoveryEnabled } from '../discovery/settings.js';
+import { resolveDiscoveryPinChecksEnabled } from '../discovery/settings.js';
 import { readModelCatalog, resolveSessionModelAdapter, type ModelRef } from '../model/provider-catalog.js';
 import { applyThinkingEffortToTurn } from '../model/thinking-effort-settings.js';
 import { readBotThinkingEffort } from '../bots/bot-thinking-effort.js';
@@ -60,7 +60,7 @@ import { handoffOriginalPinDue, handoffRoleRequest, resolvePinnedRoleAdapter, se
 import { waitSteeringChildrenIdle } from '../session/steering-subagent.js';
 import { hostname } from 'node:os';
 import { runCaseGovernance } from '../evolving/case-governance.js';
-import { scheduleBackgroundCaseReview } from '../evolving/index.js';
+import { evolvingMasterEnabled, scheduleBackgroundCaseReview } from '../evolving/index.js';
 import { FileRejectionLedger } from '../guard/rejection-ledger.js';
 import { buildSkillProposeReminder } from '../skill-proposals/reminder.js';
 import { skillRejectionLedgerPath } from '../skill-proposals/store.js';
@@ -651,7 +651,15 @@ export function prepareViewFrom(rt: L5Bindable): PrepareViewHost {
   };
 }
 
+function prepareCapabilityPinChecks(store: SqliteStateStore) {
+  resolveDiscoveryPinChecksEnabled(store);
+  const capabilities = store.capabilities();
+  capabilities.warmToolBindingPins();
+  return capabilities;
+}
+
 export function toolLoopDepsFrom(rt: L5Bindable): ToolLoopDeps {
+  const capabilityPins = prepareCapabilityPinChecks(rt.store);
   return {
     tools: rt.tools,
     store: rt.store,
@@ -699,14 +707,13 @@ export function toolLoopDepsFrom(rt: L5Bindable): ToolLoopDeps {
       controller.abort();
     },
     checkCapabilityPin: (toolName, inputSchema) => {
-      if (!resolveDiscoveryEnabled(rt.store, process.env)) {
+      if (!resolveDiscoveryPinChecksEnabled(rt.store)) {
         return { ok: true };
       }
-      const store = rt.store.capabilities();
-      const result = checkToolBindingPin(store, toolName, inputSchema);
-      if (!result.ok && result.bindingId) {
+      const result = checkToolBindingPin(capabilityPins, toolName, inputSchema);
+      if (!result.ok && result.bindingId && capabilityPins.getToolBindingPin(toolName)?.status === 'active') {
         try {
-          markBindingNeedsReverify(store, result.bindingId);
+          markBindingNeedsReverify(capabilityPins, result.bindingId);
         } catch {
           /* best-effort */
         }
@@ -722,6 +729,7 @@ export function toolsStoppingThisTurn(rt: L5Bindable, tools: ToolContract<any>[]
 }
 
 export function createRuntimeToolServices(rt: L5Bindable) {
+  prepareCapabilityPinChecks(rt.store);
   return buildToolServices({
     store: rt.store,
     stateDir: rt.stateDir,
@@ -1815,6 +1823,7 @@ export function bindTurnKernelHost(rt: L5Bindable): TurnKernelHost {
     injectEvolvingCoachBeforeRecovery: (session, agent, trigger, reason) =>
       injectEvolvingCoachBeforeRecovery(sessionCompleteFrom(rt), session, agent, trigger, reason),
     runCaseGovernance: () => {
+      if (!evolvingMasterEnabled(process.env)) return;
       runCaseGovernance(rt.store.getAgentCaseStore(), process.env);
     },
     scheduleBackgroundCaseReview: (input: KernelTurnOutcome & { sessionId: string; agentId: string }) => {

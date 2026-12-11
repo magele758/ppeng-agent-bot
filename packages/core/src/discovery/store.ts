@@ -59,8 +59,52 @@ function mapBinding(row: Record<string, unknown>): CapabilityBinding {
   };
 }
 
+type ToolBindingPin = {
+  id: string;
+  capabilityId: string;
+  toolName: string;
+  schemaHashPin: string;
+  status: 'active' | 'needs-reverify';
+};
+
+// SqliteStateStore hands out new CapabilityStore wrappers for one connection.
+const toolBindingPins = new WeakMap<DatabaseSync, Map<string, ToolBindingPin>>();
+
 export class CapabilityStore {
   constructor(private readonly db: DatabaseSync) {}
+
+  warmToolBindingPins(): void {
+    this.getToolBindingPins();
+  }
+
+  getToolBindingPin(toolName: string): ToolBindingPin | undefined {
+    return this.getToolBindingPins().get(toolName);
+  }
+
+  private getToolBindingPins(): Map<string, ToolBindingPin> {
+    const cached = toolBindingPins.get(this.db);
+    if (cached) return cached;
+    const rows = this.db.prepare(
+      `SELECT b.id, b.capability_id AS capabilityId, b.tool_name AS toolName,
+              b.schema_hash_pin AS schemaHashPin, b.status
+       FROM capabilities c
+       JOIN capability_bindings b ON b.capability_id = c.id
+       WHERE c.trust = 'bound' AND b.status IN ('active', 'needs-reverify')
+       ORDER BY b.status = 'active' DESC, c.updated_at DESC, c.rowid, b.bound_at, b.rowid`
+    ).all() as ToolBindingPin[];
+    const lookup = new Map<string, ToolBindingPin>();
+    for (const pin of rows) {
+      if (!lookup.has(pin.toolName)) lookup.set(pin.toolName, pin);
+    }
+    if (!this.db.isTransaction) toolBindingPins.set(this.db, lookup);
+    return lookup;
+  }
+
+  private refreshToolBindingPinsIfWarm(): void {
+    // Never retain a snapshot of uncommitted changes if the caller rolls back.
+    const wasWarm = toolBindingPins.delete(this.db);
+    if (wasWarm && !this.db.isTransaction) this.warmToolBindingPins();
+  }
 
   create(input: CreateCapabilityInput): CapabilityCard {
     const id = createId('cap');
@@ -176,6 +220,7 @@ export class CapabilityStore {
         now,
         id
       );
+    if (cur.trust === 'bound') this.refreshToolBindingPinsIfWarm();
     return this.get(id)!;
   }
 
@@ -185,6 +230,7 @@ export class CapabilityStore {
     this.db
       .prepare(`UPDATE capabilities SET trust = ?, updated_at = ? WHERE id = ?`)
       .run(trust, nowIso(), id);
+    if (cur.trust === 'bound' || trust === 'bound') this.refreshToolBindingPinsIfWarm();
     return this.get(id)!;
   }
 
@@ -206,6 +252,7 @@ export class CapabilityStore {
         now,
         input.metadata ? serializeJson(input.metadata) : null
       );
+    this.refreshToolBindingPinsIfWarm();
     return this.getBinding(id)!;
   }
 
@@ -231,6 +278,7 @@ export class CapabilityStore {
     this.db
       .prepare(`UPDATE capability_bindings SET status = ?, updated_at = ? WHERE id = ?`)
       .run(status, nowIso(), id);
+    if (cur.status !== status) this.refreshToolBindingPinsIfWarm();
     return this.getBinding(id)!;
   }
 }

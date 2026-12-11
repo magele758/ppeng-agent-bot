@@ -1,4 +1,4 @@
-import { principalFromSession } from '../bots/bot-identity.js';
+import { principalFromSession, sameBotPrincipal } from '../bots/bot-identity.js';
 import {
   hasRevokedSharedContext,
   sharedExposureState,
@@ -12,6 +12,8 @@ import type { SqliteStateStore } from '../storage.js';
  */
 
 import { createLogger } from '../logger.js';
+import { readDaydreamSettings } from '../daydream/settings.js';
+import { tryBotDaydreamPrincipal } from '../runtime/daydream-evidence.js';
 import { isMemoryContextAppendixText, meetsTaskExperienceDepth } from './memory-gate.js';
 import { publishTaskEndObservation, type TurnMemoryOutcome } from './memory-curator.js';
 import {
@@ -198,11 +200,25 @@ function resolveTurnMemoryScope(session: SessionRecord, botLookup?: BotMemoryLoo
     ? session.metadata.tenantId.trim() || undefined : undefined;
   const tenantId = plainSubagent ? undefined
     : metaTenantId ?? (process.env.RAW_AGENT_DEFAULT_TENANT_ID?.trim() || undefined);
-  return { userId, tenantId, botAgentId, plainSubagent };
+  return { userId, tenantId, botAgentId, plainSubagent, principal };
 }
 
 type TurnMemoryScope = ReturnType<typeof resolveTurnMemoryScope>;
 type VisibleMemoryTurn = ReturnType<typeof visibleMemoryTurn> & ReturnType<typeof analyzeTemporarySentences> & { toolsUsed: string[] };
+
+function daydreamCoversMemoryTurn(input: MemoryTurnEndInput, scope: TurnMemoryScope): boolean {
+  const store = input.botLookup as SqliteStateStore | undefined;
+  if (!scope.principal || !store?.db) return false;
+  const session = input.session;
+  // Match Daydream's evidence scope: an explicit Bot session or its canonical session.
+  const botId = typeof session.metadata?.botId === 'string'
+    ? session.metadata.botId
+    : store.getBotByCanonicalSessionId(session.id)?.id;
+  if (!botId) return false;
+  const owner = tryBotDaydreamPrincipal(store, botId);
+  if (!owner || !sameBotPrincipal(owner, scope.principal)) return false;
+  return readDaydreamSettings({ settingsStore: store }, botId).enabled;
+}
 
 function scheduleDialogueExtract(
   input: MemoryTurnEndInput,
@@ -327,6 +343,7 @@ function scheduleTurnCurator(
   const { userEntry, userText, assistantText, durableText, hadTemporaryClause, toolsUsed, messages, hasSharedDomain } = turn;
   const runAutoDream = (dreamUserId: string | undefined, dreamTenantId: string | undefined) => {
     if (plainSubagent || !settings.dreamerEnabled || !dreamUserId) return;
+    if (daydreamCoversMemoryTurn(input, scope)) return;
     const earlier = input.readEarlierDreamMessages?.() ?? [];
     const exposureLookup = (input.settingsStore ?? input.botLookup) as SharedExposureLookup | undefined;
     const visibleEarlier = earlier.filter((message) => sharedMessageVisible(exposureLookup, input.session.id, message));

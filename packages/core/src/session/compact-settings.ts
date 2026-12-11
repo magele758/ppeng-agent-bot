@@ -3,8 +3,8 @@
  * Persisted in daemon_control KV. UI / PATCH /api/compact/settings is the
  * control plane — no new RAW_AGENT_* switch for policy.
  *
- * Env still supplies enabled / minChars / hardMaxChars (and keepRecent only
- * when the UI has never saved).
+ * Env supplies bootstrap values before the first save. Old saves without an
+ * explicit enabled flag still use RAW_AGENT_MICRO_COMPACT.
  */
 
 import { nowIso } from '../id.js';
@@ -27,6 +27,9 @@ export interface CompactSettings {
   policy: MicroCompactPolicy;
   /** Verbatim tool results kept under `keep_recent`. Ignored by after_* policies. */
   keepRecent: number;
+  /** Tool output size thresholds in characters. */
+  minChars: number;
+  hardMaxChars: number;
   /**
    * Master switch. When set, overrides `RAW_AGENT_MICRO_COMPACT`.
    * Absent means the env flag still decides, so older saves do not change behavior.
@@ -39,6 +42,8 @@ export interface CompactSettingsPatch {
   policy?: MicroCompactPolicy;
   keepRecent?: number;
   enabled?: boolean;
+  minChars?: number;
+  hardMaxChars?: number;
 }
 
 export interface CompactSettingsStore {
@@ -68,8 +73,15 @@ export function defaultCompactSettings(): CompactSettings {
   return {
     policy: DEFAULT_MICRO_COMPACT_CONFIG.policy ?? 'keep_recent',
     keepRecent: DEFAULT_MICRO_COMPACT_CONFIG.keepRecent,
+    minChars: DEFAULT_MICRO_COMPACT_CONFIG.minChars,
+    hardMaxChars: DEFAULT_MICRO_COMPACT_CONFIG.hardMaxChars,
     updatedAt: nowIso()
   };
+}
+
+function parseCharLimit(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return value;
+  return undefined;
 }
 
 export function normalizeCompactSettings(
@@ -81,6 +93,8 @@ export function normalizeCompactSettings(
   return {
     policy: parseCompactPolicy(raw.policy) ?? base.policy,
     keepRecent: parseKeepRecent(raw.keepRecent) ?? base.keepRecent,
+    minChars: parseCharLimit(raw.minChars) ?? base.minChars,
+    hardMaxChars: parseCharLimit(raw.hardMaxChars) ?? base.hardMaxChars,
     ...(enabled === undefined ? {} : { enabled }),
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : base.updatedAt
   };
@@ -122,23 +136,23 @@ export function writeCompactSettings(
 
 /**
  * Effective micro-compact config for the model view.
- * Persisted Lab policy/keepRecent win when the UI has saved once.
+ * After a save, persisted policy and thresholds drive the model view.
  */
 export function resolveMicroCompactConfig(input: {
   store?: { getDaemonControl?(key: string): unknown };
   env?: NodeJS.ProcessEnv;
 }): MicroCompactConfig {
   const envCfg = microCompactConfigFromEnv(input.env);
-  if (!hasPersistedCompactSettings(input.store) || !input.store?.getDaemonControl) {
+  const raw = input.store?.getDaemonControl?.(COMPACT_SETTINGS_KEY) as Partial<CompactSettings> | undefined;
+  if (!raw) {
     return { ...envCfg, policy: envCfg.policy ?? 'keep_recent' };
   }
-  const saved = readCompactSettings({
-    getDaemonControl: (key) => input.store!.getDaemonControl!(key)
-  });
+  const saved = normalizeCompactSettings(raw);
   return {
-    ...envCfg,
+    enabled: saved.enabled ?? envCfg.enabled,
     policy: saved.policy,
     keepRecent: saved.keepRecent,
-    ...(typeof saved.enabled === 'boolean' ? { enabled: saved.enabled } : {})
+    minChars: saved.minChars,
+    hardMaxChars: saved.hardMaxChars
   };
 }

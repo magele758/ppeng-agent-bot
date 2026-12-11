@@ -307,13 +307,7 @@ async function maybeReconcileUnknownSteps(host: DurableSchedulerHost, run: Durab
   return outcome.unresolvedStepIds.length === 0;
 }
 
-/**
- * Scheduler tick:
- * 1. Finish any crash-interrupted `rolling_back` Sagas (highest priority).
- * 2. Wake any `waiting_park` runs whose signal arrived or deadline elapsed.
- * 3. Reconcile `unknown` steps with tool probes and auto-resume eligible runs.
- */
-export async function tickDurableRecovery(host: DurableSchedulerHost): Promise<number> {
+async function recoverDurableRuns(host: DurableSchedulerHost): Promise<number> {
   const settings = readDurableSettings(host.store);
   if (settings.mode === 'off') return 0;
 
@@ -338,4 +332,23 @@ export async function tickDurableRecovery(host: DurableSchedulerHost): Promise<n
     }
   }
   return acted;
+}
+
+const recoveryInFlight = new WeakMap<SqliteStateStore, Promise<number>>();
+
+/** Resume rollbacks, wake parked runs and resume eligible chats once per store. */
+export function tickDurableRecovery(host: DurableSchedulerHost): Promise<number> {
+  const running = recoveryInFlight.get(host.store);
+  if (running) return running;
+  const work = Promise.resolve()
+    .then(() => recoverDurableRuns(host))
+    .catch((error: unknown) => {
+      host.log?.warn('durable-recovery tick failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return 0;
+    })
+    .finally(() => recoveryInFlight.delete(host.store));
+  recoveryInFlight.set(host.store, work);
+  return work;
 }
