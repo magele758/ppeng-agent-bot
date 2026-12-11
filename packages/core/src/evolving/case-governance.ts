@@ -5,12 +5,16 @@
 
 import { envBool, envInt } from '../env.js';
 import type { AgentCaseRecord, AgentCaseStore } from '../stores/agent-case-store.js';
+import { evolvingMasterEnabled } from './feature-flags.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MIN_ACTIVE_CONFIDENCE = 0.05;
 
 export function caseGovernanceEnabled(env: NodeJS.ProcessEnv): boolean {
-  return envBool(env, 'RAW_AGENT_CASE_GOVERNANCE', true);
+  const evolving = evolvingMasterEnabled(env);
+  if (!evolving && env.RAW_AGENT_EVOLVING !== undefined) return false;
+  // Standalone maintenance callers can explicitly opt in without a master flag.
+  return envBool(env, 'RAW_AGENT_CASE_GOVERNANCE', evolving);
 }
 
 export function defaultHalfLifeDays(env: NodeJS.ProcessEnv): number {

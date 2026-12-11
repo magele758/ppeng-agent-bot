@@ -151,3 +151,26 @@ test('hook receives payload on stdin as JSON', async (t) => {
   );
   assert.equal(r.message, 'tool=my_tool');
 });
+
+test('post_tool_use normalizes nested output while preserving explicit top-level fields', async (t) => {
+  const { runLifecycleHook } = await import('../dist/hooks/lifecycle-hooks.js');
+  const script = join(createTempDir(t, 'post-hook-'), 'hook.js');
+  const hookSpecificOutput = {
+    permissionDecision: 'allow',
+    updatedInput: { changed: true },
+    systemMessage: 'nested message'
+  };
+  const output = JSON.stringify({ hookSpecificOutput, systemMessage: 'explicit message' });
+  writeFileSync(script, `process.stdout.write(${JSON.stringify(output)});\n`);
+  const result = await runLifecycleHook(
+    { RAW_AGENT_HOOK_POST_TOOL: script },
+    { phase: 'post_tool_use', tool: 'my_tool', sessionId: 's1', input: {}, ok: true }
+  );
+
+  assert.deepEqual(result.hookSpecificOutput, hookSpecificOutput);
+  assert.equal(result.permissionDecision, 'allow');
+  assert.equal(result.block, false);
+  assert.deepEqual(result.updatedInput, { changed: true });
+  assert.deepEqual(result.input, { changed: true });
+  assert.equal(result.systemMessage, 'explicit message');
+});

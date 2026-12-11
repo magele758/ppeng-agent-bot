@@ -1,4 +1,33 @@
 import type { DaydreamSettings, DaydreamDeps } from './types.js';
+
+export const DEFAULT_DAYDREAM_TIMEZONE = 'UTC';
+export const DEFAULT_DAYDREAM_DAILY_AT = '03:00';
+
+type DaydreamReadDeps = Pick<DaydreamDeps, 'defaultTimezone' | 'now'> & {
+  settingsStore: Pick<DaydreamDeps['settingsStore'], 'getDaemonControl'> & {
+    getBot?(botId: string): { createdAt?: string } | undefined;
+  };
+};
+
+// Standalone services without Bot timestamps keep the first read as their default start.
+const standaloneStarts = new WeakMap<DaydreamReadDeps['settingsStore'], Map<string, string>>();
+
+function defaultEffectiveFrom(deps: DaydreamReadDeps, botId: string): string {
+  const createdAt = deps.settingsStore.getBot?.(botId)?.createdAt;
+  if (createdAt) return createdAt;
+  let starts = standaloneStarts.get(deps.settingsStore);
+  if (!starts) {
+    starts = new Map();
+    standaloneStarts.set(deps.settingsStore, starts);
+  }
+  let start = starts.get(botId);
+  if (!start) {
+    start = new Date(deps.now?.() ?? Date.now()).toISOString();
+    starts.set(botId, start);
+  }
+  return start;
+}
+
 const localDates = new Map<string, Intl.DateTimeFormat>();
 const localTimes = new Map<string, Intl.DateTimeFormat>();
 function localFormatter(cache: Map<string, Intl.DateTimeFormat>, timezone: string, locale: string, options: Intl.DateTimeFormatOptions) {
@@ -18,22 +47,25 @@ export function shiftDay(date: string, offset: number): string {
 export function daydreamLocalTime(now: number, timezone: string): string {
   return localFormatter(localTimes, timezone, 'en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(now);
 }
-export function readDaydreamSettings(deps: DaydreamDeps, botId: string): DaydreamSettings {
+export function readDaydreamSettings(deps: DaydreamReadDeps, botId: string): DaydreamSettings {
   const key = `bot_daydream:${botId}`;
   const stored = deps.settingsStore.getDaemonControl(key) as Partial<DaydreamSettings> | undefined;
   if (stored) {
-    if ('maxChunks' in stored) {
-      delete stored.maxChunks;
-      deps.settingsStore.setDaemonControl(key, stored);
-    }
-    return stored as DaydreamSettings;
+    const { maxChunks: _legacyQuota, ...settings } = stored as DaydreamSettings & { maxChunks?: unknown };
+    return settings;
   }
   const legacy = deps.settingsStore.getDaemonControl('memory_settings') as {
     dreamerEnabled?: boolean;
   } | undefined;
-  const initial: DaydreamSettings = { enabled: legacy?.dreamerEnabled !== false, timezone: deps.defaultTimezone ?? 'UTC', dailyAt: '03:00', memoryPolicy: 'auto', skillPolicy: 'propose', collaborationEnabled: true, effectiveFrom: new Date(deps.now?.() ?? Date.now()).toISOString() };
-  deps.settingsStore.setDaemonControl(key, initial);
-  return initial;
+  return {
+    enabled: legacy?.dreamerEnabled !== false,
+    timezone: deps.defaultTimezone ?? DEFAULT_DAYDREAM_TIMEZONE,
+    dailyAt: DEFAULT_DAYDREAM_DAILY_AT,
+    memoryPolicy: 'auto',
+    skillPolicy: 'propose',
+    collaborationEnabled: true,
+    effectiveFrom: defaultEffectiveFrom(deps, botId)
+  };
 }
 export function updateDaydreamSettings(deps: DaydreamDeps, botId: string, patch: Partial<DaydreamSettings>): DaydreamSettings {
   const old = readDaydreamSettings(deps, botId);

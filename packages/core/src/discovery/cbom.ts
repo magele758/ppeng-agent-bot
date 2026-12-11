@@ -61,24 +61,16 @@ export function assertPinOrThrow(expectedHash: string, actualSchema: unknown): v
   }
 }
 
-/** Look up active binding pin for a tool name; return mismatch if current schema drifts. */
+/** Look up a bound pin for a tool name and reject schema drift, including pending reverify. */
 export function checkToolBindingPin(
   store: CapabilityStore,
   toolName: string,
   actualSchema: unknown
 ): PinCheckResult & { bindingId?: string; capabilityId?: string } {
-  // Scan bound cards' bindings — MVP: list all capabilities with trust=bound
-  const bound = store.list({ trust: 'bound', limit: 500 });
-  for (const card of bound) {
-    for (const b of store.listBindings(card.id)) {
-      if (b.status !== 'active') continue;
-      if (b.toolName !== toolName) continue;
-      const check = checkSchemaPin(b.schemaHashPin, actualSchema);
-      return { ...check, bindingId: b.id, capabilityId: card.id };
-    }
-  }
-  // No pin registered for this tool — allow (not all tools are discovery-bound)
-  return { ok: true };
+  const pin = store.getToolBindingPin(toolName);
+  if (!pin) return { ok: true };
+  const check = checkSchemaPin(pin.schemaHashPin, actualSchema);
+  return { ...check, bindingId: pin.id, capabilityId: pin.capabilityId };
 }
 
 export function markBindingNeedsReverify(store: CapabilityStore, bindingId: string): void {

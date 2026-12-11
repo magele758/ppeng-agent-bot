@@ -66,7 +66,7 @@ const HANDLERS: Record<string, Handler> = {
     write: (store, patch) => writeSandboxSettings(store, patch)
   },
   compact: {
-    info: { area: 'compact', description: 'Tool-result micro-compact policy', fields: ['policy', 'keepRecent'] },
+    info: { area: 'compact', description: 'Tool-result micro-compact policy', fields: ['policy', 'keepRecent', 'minChars', 'hardMaxChars'] },
     read: (store) => readCompactSettings(store),
     write: (store, patch) => writeCompactSettings(store, patch)
   },
@@ -173,7 +173,7 @@ const HANDLERS: Record<string, Handler> = {
     write: (store, patch) => publicLangfuseSettings(writeLangfuseSettings(store, patch), process.env)
   },
   goals: {
-    info: { area: 'goals', description: 'Goal gate settings', fields: ['enabled', 'entityEnabled', 'defaultMaxTurns'] },
+    info: { area: 'goals', description: 'Goal gate settings', fields: ['entityEnabled', 'defaultMaxTurns', 'allowHttpVerify', 'allowCommandVerify'] },
     read: (store) => readGoalSettings(store),
     write: (store, patch) => writeGoalSettings(store, patch)
   },
