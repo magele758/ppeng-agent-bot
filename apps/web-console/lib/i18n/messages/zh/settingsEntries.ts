@@ -418,7 +418,7 @@ export const settingsEntries = {
   },
   discovery: {
     title: '外部服务发现',
-    keywords: '发现 discovery 探查 白名单 tailscale 主动扫描 局域网 网络扫描 端口 设备',
+    keywords: '能力发现 discovery 探查 白名单 tailscale 主动扫描 局域网 网络扫描 端口 设备',
     desc: '让 Agent 发现网络里可用的外部能力（例如 Tailscale 设备上的服务）。总开关默认开启；读取设备列表和主动扫描仍默认关闭。',
     fields: {
       enabled: { label: '启用外部服务发现', hint: '仅控制外部服务发现，默认开启；不控制本地工具搜索或全量提供方式。' },

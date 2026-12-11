@@ -6,12 +6,13 @@ import type { SettingsEntry } from '../registry';
 
 export const integrationsEntries: SettingsEntry[] = [
   {
-    id: 'obsidian', category: 'integrations', titleKey: 'knowledge.vault.title',
+    id: 'obsidian', category: 'integrations', tier: 'standard', titleKey: 'knowledge.vault.title',
     keywordsKey: 'knowledge.vault.help', render: () => <ObsidianSettings />
   },
   {
     id: 'externalAgents',
     category: 'integrations',
+    tier: 'lab',
     titleKey: 'externalAgents.title',
     keywordsKey: 'externalAgents.keywords',
     render: () => <><ExternalAgentSettingsCard /><ExternalAgentConnectionsCard /></>
@@ -19,6 +20,7 @@ export const integrationsEntries: SettingsEntry[] = [
   {
     id: 'eventLog',
     category: 'integrations',
+    tier: 'lab',
     titleKey: 'settingsEntries.eventLog.title',
     keywordsKey: 'settingsEntries.eventLog.keywords',
     render: () => <EventLogSettingsCard />

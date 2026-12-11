@@ -5,6 +5,7 @@ export const safetyEntries: SettingsEntry[] = [
   {
     id: 'sandbox',
     category: 'safety',
+    tier: 'standard',
     titleKey: 'settingsEntries.sandbox.title',
     keywordsKey: 'settingsEntries.sandbox.keywords',
     render: () => <SandboxSettingsCard />

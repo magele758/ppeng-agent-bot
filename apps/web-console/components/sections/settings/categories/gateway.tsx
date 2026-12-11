@@ -6,6 +6,7 @@ export const gatewayEntries: SettingsEntry[] = [
   {
     id: 'gateway',
     category: 'integrations',
+    tier: 'standard',
     titleKey: 'settings.entries.gateway.title',
     keywordsKey: 'settings.entries.gateway.keywords',
     render: () => <GatewaySettingsCard />
