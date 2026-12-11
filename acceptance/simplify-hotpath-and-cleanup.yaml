@@ -1,0 +1,45 @@
+id: simplify-hotpath-and-cleanup
+title: 热路径暗雷修复、假功能清理与配置瘦身
+status: approved
+notes: |
+  assumedApproval: standing-order-2026-10-22
+  用户于 2026-12-11 明确确认：清理已识别的假功能与死壳、修复热路径性能与配置漂移暗雷、领域包默认不装，保留 daydream / a2ui / sidechat / Obsidian。
+requirement: |
+  修复审计发现的热路径性能泄漏与配置 Bug，物理清理确认无用的纯转发壳与假功能（social-schedule、deepresearch 等），并收敛 .env 与默认领域包装配，确保核心 Agent 能力不降级。
+criteria:
+  - id: AC-1
+    given: 默认配置下未配置 bound capability pin
+    when: Agent 执行工具调用
+    then: 不再在每次工具调用时无条件全表扫描 capability_registry（checkCapabilityPin 走缓存/短路），显式绑定后立即生效
+  - id: AC-2
+    given: Daemon 运行 1.5s 主调度循环
+    when: 触发自愈或 durable 恢复任务
+    then: 主调度 tick 以非阻塞方式派发长任务并防止重入，不会卡死其他 cron / Bot / Room 调度；无启用 daydream 的 Bot 或未到窗口时不在首次 tick 强行唤醒建表
+  - id: AC-3
+    given: 配置了 PreToolUse / PostToolUse 生命周期脚本钩子
+    when: 脚本输出 Claude 风格的 hookSpecificOutput（如 permissionDecision / updatedInput / systemMessage）
+    then: lifecycle-hooks 完整保留并传递该输出，不再因委托旧 tool-hooks 而静默丢弃
+  - id: AC-4
+    given: Bot 开启了 Daydream 夜间巩固
+    when: 对话轮次结束触发记忆后处理
+    then: 实时 dialogue_extract 照常运行，memory-dreamer 自动跳过对该 Bot 的重复蒸馏，不再与 Daydream 双写 user.memory
+  - id: AC-5
+    given: RAW_AGENT_EVOLVING 保持默认关闭
+    when: 轮次内核执行每轮检查
+    then: case-governance 跳过空池扫描，不产生无意义的 agent_cases SQL 查询
+  - id: AC-6
+    given: 环境中设置了 RAW_AGENT_STREAM_WATCHDOG=0 或 REPETITION_WATCHDOG_ENABLED=0
+    when: 解析流式复读看门狗配置
+    then: 两个变量名统一解析且默认开启，不存在文档与代码双名漂移
+  - id: AC-7
+    given: 用户已在 Lab 保存了自定义的 loop_settings
+    when: Daemon 重启启动
+    then: 已保存的 loop_settings 原样保留，不会被启动逻辑无条件覆写回默认值
+  - id: AC-8
+    given: 新启动的 Daemon 未在配置中启用任何领域包（sre/stock/erp/homeiot）
+    when: 构造运行时与加载默认 Agent 名册
+    then: 领域包角色与工具默认不注入，仅当显式启用后才按需挂载
+  - id: AC-9
+    given: 已确认无定时器/无后端的 social-schedule 与不调 LLM 的 deepresearch 假流水线
+    when: 清理完成后构建并运行核心测试与路由契约测试
+    then: 对应假代码、工具与路由彻底移除，存量 SQLite 迁移仍可无损打开，构建、单测、路由契约与 fast 评估全部通过

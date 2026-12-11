@@ -1074,6 +1074,7 @@ export type {WaitSpec,WaitCondition,WaitSource,Observation} from '../waits/index
 export { resolveSkillRoutingSettings } from '../skills/skill-settings.js';
 
 export * from '../config/runtime-capabilities.js';
+export * from '../config/edition-profile.js';
 
 export {
   resolveMicrovmRemoteUrl,
