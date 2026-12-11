@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { enableLabConsoleMode } from "./helpers/console-mode";
 const initial = {
   environment: "local",
   host: "",
@@ -22,6 +23,7 @@ const initial = {
   publicConfirmed: false,
 };
 async function setup(page: Page, loseFirstCreate = false) {
+  await enableLabConsoleMode(page);
   const createRequests: { requestKey: string; revision: string }[] = [];
   let settings = { ...initial, revision: "r1" },
     runs: any[] = [];

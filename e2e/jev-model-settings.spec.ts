@@ -1,6 +1,8 @@
 import { test, expect } from '@playwright/test';
+import { enableLabConsoleMode } from './helpers/console-mode';
 
 test.beforeEach(async ({ page, request }) => {
+  await enableLabConsoleMode(page);
   await page.addInitScript(() => {
     localStorage.setItem('lab.locale', 'zh');
     localStorage.removeItem('lab.settings.advanced');

@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { enableLabConsoleMode } from './helpers/console-mode';
 
 test.describe('Agent Lab console', () => {
   test('loads home and title [AC:console-navigation#AC-1] [AC:single-host-bot-completion#AC-4]', async ({ page }) => {
@@ -68,6 +69,7 @@ test.describe('Agent Lab console', () => {
   });
 
   test('switching sections updates the URL and survives reload [AC:console-navigation#AC-2]', async ({ page }) => {
+    await enableLabConsoleMode(page);
     await page.goto('/');
     await page.getByRole('link', { name: '设置' }).click();
     await page.locator('#settings-cat-ops').click();

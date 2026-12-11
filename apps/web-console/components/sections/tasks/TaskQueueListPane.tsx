@@ -2,18 +2,17 @@
 
 import { useState, type ReactNode } from 'react';
 import { useI18n, type MessageKey } from '@/lib/i18n';
-import { QUEUE_BAND_ORDER, type QueuePriorityBand, type QueueScope } from '@/lib/task-queue-view';
-import type { BotInfo, SocialPostScheduleItem } from '@/lib/types';
+import { QUEUE_BAND_ORDER, type QueuePriorityBand } from '@/lib/task-queue-view';
+import type { BotInfo } from '@/lib/types';
 import type { LabListState } from '@/lib/list-load';
-import type { JobRow } from '../../shell/LabProvider';
 import { ListFallback } from './ListFallback';
 import { StatusFilterBar } from './StatusFilterBar';
 import { TASK_STATUSES, type StatusFilter } from './task-filters';
-import { TaskQueueJobRow, TaskQueueScheduleRow, TaskQueueTaskRow } from './TaskQueueRow';
+import { TaskQueueJobRow, TaskQueueTaskRow } from './TaskQueueRow';
 import {
   BAND_LABEL_KEYS,
-  scheduleRowKey,
   scopeVisibility,
+  type ActiveQueueScope,
   type IndexedJob,
   type IndexedTask
 } from './task-queue-ui-helpers';
@@ -21,14 +20,13 @@ import styles from './task-queue.module.css';
 
 export type TaskStatusId = (typeof TASK_STATUSES)[number];
 
-type BandDotTone = QueuePriorityBand | 'schedule' | 'job';
+type BandDotTone = QueuePriorityBand | 'job';
 
 const BAND_DOT_CLASS: Readonly<Record<BandDotTone, string>> = {
   attention: styles.bandDotAttention,
   active: styles.bandDotActive,
   pending: styles.bandDotPending,
   done: styles.bandDotDone,
-  schedule: styles.bandDotSchedule,
   job: styles.bandDotJob
 };
 
@@ -37,15 +35,14 @@ function ScopeTabs({
   counts,
   onChange
 }: {
-  scope: QueueScope;
-  counts: { all: number; tasks: number; schedules: number; jobs: number };
-  onChange: (scope: QueueScope) => void;
+  scope: ActiveQueueScope;
+  counts: { all: number; tasks: number; jobs: number };
+  onChange: (scope: ActiveQueueScope) => void;
 }) {
   const { t } = useI18n();
-  const tabs: ReadonlyArray<{ id: QueueScope; label: string; count: number }> = [
+  const tabs: ReadonlyArray<{ id: ActiveQueueScope; label: string; count: number }> = [
     { id: 'all', label: t('tasks.queue.scopeAll'), count: counts.all },
     { id: 'tasks', label: t('tasks.queue.scopeTasks'), count: counts.tasks },
-    { id: 'schedules', label: t('tasks.queue.scopeSchedules'), count: counts.schedules },
     { id: 'jobs', label: t('tasks.queue.scopeJobs'), count: counts.jobs }
   ];
 
@@ -218,65 +215,6 @@ function TaskBandSection({
   );
 }
 
-function ScheduleBandSection({
-  totalCount,
-  schedules,
-  error,
-  selectedKey,
-  collapsed,
-  onToggle,
-  onSelect
-}: {
-  totalCount: number;
-  schedules: readonly SocialPostScheduleItem[];
-  error: boolean;
-  selectedKey: string | null;
-  collapsed: boolean;
-  onToggle: () => void;
-  onSelect: (key: string) => void;
-}) {
-  const { t } = useI18n();
-
-  return (
-    <section className={styles.sectionBlock} aria-label={t('tasks.queue.schedulesTitle')}>
-      <BandHeader
-        label={t('tasks.queue.schedulesTitle')}
-        count={schedules.length}
-        tone="schedule"
-        collapsed={collapsed}
-        onToggle={onToggle}
-      />
-      {collapsed ? null : (
-        <ListFallback
-          error={error}
-          count={totalCount}
-          empty={
-            <BandEmpty title={t('tasks.queue.schedulesEmptyTitle')} description={t('tasks.queue.schedulesEmptyDesc')} />
-          }
-        >
-          {schedules.length === 0 ? (
-            <p className={styles.mutedNote}>{t('tasks.queue.noMatchDesc')}</p>
-          ) : (
-            <div id="listSchedules" className={styles.bandList}>
-              {schedules.map((schedule) => {
-                const key = scheduleRowKey(schedule);
-                return (
-                  <TaskQueueScheduleRow
-                    key={key}
-                    schedule={schedule}
-                    selected={selectedKey === key}
-                    onSelect={() => onSelect(key)}
-                  />
-                );
-              })}
-            </div>
-          )}
-        </ListFallback>
-      )}
-    </section>
-  );
-}
-
 function JobBandSection({
   totalCount,
   jobs,
@@ -332,17 +270,16 @@ function JobBandSection({
 }
 
 export interface TaskQueueListPaneProps {
-  scope: QueueScope;
-  onScopeChange: (scope: QueueScope) => void;
+  scope: ActiveQueueScope;
+  onScopeChange: (scope: ActiveQueueScope) => void;
   query: string;
   onQueryChange: (query: string) => void;
   status: StatusFilter<TaskStatusId>;
   onStatusChange: (status: StatusFilter<TaskStatusId>) => void;
   statusCounts: Record<StatusFilter<TaskStatusId>, number>;
-  totalCounts: { tasks: number; schedules: number; jobs: number };
+  totalCounts: { tasks: number; jobs: number };
   visibleTaskCount: number;
   groupedTasks: Record<QueuePriorityBand, IndexedTask[]>;
-  schedules: readonly SocialPostScheduleItem[];
   jobs: readonly IndexedJob[];
   bots: readonly BotInfo[];
   listState: LabListState;
@@ -377,17 +314,6 @@ function ListScrollBody({
           onClearFilters={props.onClearFilters}
         />
       ) : null}
-      {show.schedules ? (
-        <ScheduleBandSection
-          totalCount={props.totalCounts.schedules}
-          schedules={props.schedules}
-          error={props.listState.socialSchedules.error}
-          selectedKey={props.selectedKey}
-          collapsed={Boolean(collapsedMap.schedules)}
-          onToggle={() => onToggleBand('schedules')}
-          onSelect={props.onSelect}
-        />
-      ) : null}
       {show.jobs ? (
         <JobBandSection
           totalCount={props.totalCounts.jobs}
@@ -416,7 +342,7 @@ export function TaskQueueListPane(props: TaskQueueListPaneProps) {
         <ScopeTabs
           scope={props.scope}
           counts={{
-            all: props.totalCounts.tasks + props.totalCounts.schedules + props.totalCounts.jobs,
+            all: props.totalCounts.tasks + props.totalCounts.jobs,
             ...props.totalCounts
           }}
           onChange={props.onScopeChange}

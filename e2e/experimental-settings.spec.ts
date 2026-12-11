@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { enableLabConsoleMode } from './helpers/console-mode';
 
 const EXPERIMENTAL = [
   'modelFallback',
@@ -14,6 +15,7 @@ const EXPERIMENTAL = [
 test('experimental menu is visible without show-advanced [AC:experimental-settings#AC-1] [AC:experimental-settings#AC-2] [AC:experimental-settings#AC-3]', async ({
   page
 }) => {
+  await enableLabConsoleMode(page);
   await page.addInitScript(() => window.localStorage.removeItem('lab.settings.advanced'));
   await page.goto('/#/settings/models');
   const nav = page.getByRole('navigation', { name: '设置分类' });

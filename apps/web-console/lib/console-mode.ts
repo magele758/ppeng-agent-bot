@@ -26,19 +26,6 @@ export interface EditionProfileState {
 export const BEHAVIOR_PRESET_IDS = ['steady', 'frugal', 'explore'] as const;
 export type BehaviorPresetId = (typeof BEHAVIOR_PRESET_IDS)[number];
 
-export interface BehaviorPresetSpec {
-  id: BehaviorPresetId;
-  thinkingEffort: 'low' | 'medium' | 'high';
-  maxTurns: number;
-  maxToolCallsPerTurn: number;
-}
-
-export const BEHAVIOR_PRESETS: readonly BehaviorPresetSpec[] = [
-  { id: 'steady', thinkingEffort: 'medium', maxTurns: 16, maxToolCallsPerTurn: 12 },
-  { id: 'frugal', thinkingEffort: 'low', maxTurns: 8, maxToolCallsPerTurn: 6 },
-  { id: 'explore', thinkingEffort: 'high', maxTurns: 32, maxToolCallsPerTurn: 24 }
-] as const;
-
 const LAB_MODE_ALIASES = new Set(['lab', 'experimental', 'full']);
 
 export function parseConsoleMode(raw: unknown): ConsoleMode {

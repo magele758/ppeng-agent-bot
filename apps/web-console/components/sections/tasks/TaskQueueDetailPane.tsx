@@ -4,7 +4,6 @@ import { useI18n } from '@/lib/i18n';
 import { extractJobDisplayTitle } from '@/lib/task-queue-view';
 import type { BotInfo } from '@/lib/types';
 import { TaskQueueJobDetail } from './TaskQueueJobDetail';
-import { TaskQueueScheduleDetail } from './TaskQueueScheduleDetail';
 import { TaskQueueStatusBadge } from './TaskQueueStatusBadge';
 import { TaskQueueTaskDetail } from './TaskQueueTaskDetail';
 import type { ResolvedQueueItem } from './task-queue-ui-helpers';
@@ -17,9 +16,6 @@ function headerMetaOf(
   if (item.kind === 'task') {
     return { badge: t('tasks.queue.taskTypeBadge'), title: item.task.title, status: item.task.status };
   }
-  if (item.kind === 'schedule') {
-    return { badge: t('tasks.queue.scheduleTypeBadge'), title: item.schedule.title, status: item.schedule.status };
-  }
   return {
     badge: t('tasks.queue.jobTypeBadge'),
     title: extractJobDisplayTitle(item.job.command, t('tasks.queue.unnamedJob')),
@@ -30,26 +26,14 @@ function headerMetaOf(
 function DetailBody({
   item,
   bots,
-  onOpenSession,
-  onRefresh
+  onOpenSession
 }: {
   item: ResolvedQueueItem;
   bots: readonly BotInfo[];
   onOpenSession: (sessionId: string) => void;
-  onRefresh: () => Promise<void>;
 }) {
   if (item.kind === 'task') {
     return <TaskQueueTaskDetail key={item.key} task={item.task} bots={bots} onOpenSession={onOpenSession} />;
-  }
-  if (item.kind === 'schedule') {
-    return (
-      <TaskQueueScheduleDetail
-        key={item.key}
-        schedule={item.schedule}
-        onOpenSession={onOpenSession}
-        onRefresh={onRefresh}
-      />
-    );
   }
   return <TaskQueueJobDetail key={item.key} job={item.job} onOpenSession={onOpenSession} />;
 }
@@ -62,7 +46,6 @@ export interface TaskQueueDetailPaneProps {
   onStep: (delta: -1 | 1) => void;
   onClose: () => void;
   onOpenSession: (sessionId: string) => void;
-  onRefresh: () => Promise<void>;
 }
 
 export function TaskQueueDetailPane({
@@ -72,8 +55,7 @@ export function TaskQueueDetailPane({
   hasNext,
   onStep,
   onClose,
-  onOpenSession,
-  onRefresh
+  onOpenSession
 }: TaskQueueDetailPaneProps) {
   const { t } = useI18n();
 
@@ -132,7 +114,7 @@ export function TaskQueueDetailPane({
           </button>
         </div>
       </header>
-      <DetailBody item={item} bots={bots} onOpenSession={onOpenSession} onRefresh={onRefresh} />
+      <DetailBody item={item} bots={bots} onOpenSession={onOpenSession} />
     </aside>
   );
 }

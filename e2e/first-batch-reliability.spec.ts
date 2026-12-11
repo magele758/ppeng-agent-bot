@@ -1,4 +1,5 @@
 import { test, expect, type APIRequestContext } from '@playwright/test';
+import { enableLabConsoleMode } from './helpers/console-mode';
 
 const ownedJobs: string[] = [];
 // These checks need a Bot that already exists, so they use the built-in Super Bot.
@@ -47,6 +48,7 @@ test('Lab explicitly upgrades a legacy precheck [AC:routine-strict-precheck#AC-1
 });
 
 test('private task center saves policy and explicitly resumes [AC:routine-failure-governance#AC-1] [AC:routine-failure-governance#AC-8]',async({page,request})=>{
+ await enableLabConsoleMode(page);
  await page.addInitScript(()=>localStorage.setItem('lab.locale','zh'));
  const bot=await reliabilityBot(request);
  const {job}=await(await request.post('/api/cron/jobs',{data:{botId:bot.id,name:'health policy',prompt:'inspect',intervalMs:60000}})).json();

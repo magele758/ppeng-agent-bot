@@ -1,6 +1,8 @@
 import { test, expect } from '@playwright/test';
+import { enableLabConsoleMode } from './helpers/console-mode';
 
 test('聊天宽度与留白可保存 [AC:chat-width#AC-1]', async ({ page }) => {
+  await enableLabConsoleMode(page);
   let values: Record<string,string> = {};
   await page.route('**/api/user/preferences', async route => {
     if (route.request().method() === 'PATCH') Object.assign(values, route.request().postDataJSON().values);

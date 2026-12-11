@@ -1,25 +1,9 @@
 'use client';
 
 import { useState } from 'react';
-import { api } from '@/lib/api';
-import { CONSOLE_MODE_KEY, nextConsoleMode, type ConsoleMode } from '@/lib/console-mode';
+import { nextConsoleMode, type ConsoleMode } from '@/lib/console-mode';
 import { useI18n } from '@/lib/i18n';
-import { createPreferenceSync } from '@/lib/user-preference-sync';
-import { acknowledgePreferences } from '@/lib/user-preference-storage';
 import { SettingsGroup, useConsoleMode } from './ui';
-
-async function saveModePreference(next: ConsoleMode, setMode: (mode: ConsoleMode) => void) {
-  const values = { [CONSOLE_MODE_KEY]: next };
-  try {
-    // Save before switching so an immediate reload cannot restore an older server preference.
-    await createPreferenceSync(api).save(values);
-  } catch {
-    setMode(next);
-    return;
-  }
-  setMode(next);
-  acknowledgePreferences(values);
-}
 
 export function EditionModeSwitchButton({ next, label }: { next: ConsoleMode; label?: string }) {
   const { t } = useI18n();
@@ -29,7 +13,7 @@ export function EditionModeSwitchButton({ next, label }: { next: ConsoleMode; la
   const switchMode = async () => {
     setSaving(true);
     try {
-      await saveModePreference(next, setMode);
+      await setMode(next);
     } finally {
       setSaving(false);
     }

@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { enableLabConsoleMode } from "./helpers/console-mode";
 const machines = [
   {
     id: "u0",
@@ -32,6 +33,7 @@ const policy = {
   downstream: { confirmed: true, deploys: false },
 };
 async function setup(page: Page, tasks: unknown[] = []) {
+  await enableLabConsoleMode(page);
   await page.route("**/api/bots", (r) =>
     r.fulfill({ json: { bots: [{ id: "bot", name: "Coordinator" }] } }),
   );

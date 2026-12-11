@@ -12,7 +12,12 @@ import {
   writeStoredConsoleMode,
   type ConsoleMode
 } from '@/lib/console-mode';
-import { PREFERENCES_CHANGED, preferenceStorage } from '@/lib/user-preference-storage';
+import {
+  acknowledgePreferences,
+  PREFERENCES_CHANGED,
+  preferenceStorage
+} from '@/lib/user-preference-storage';
+import { createPreferenceSync } from '@/lib/user-preference-sync';
 
 const listeners = new Set<() => void>();
 let hydratedFromServer = false;
@@ -45,12 +50,18 @@ function extractServerProfile(body: unknown): ConsoleMode | null {
   return null;
 }
 
-function syncEditionProfileToServer(next: ConsoleMode): void {
-  void api(EDITION_PROFILE_ENDPOINT, {
+async function flushConsoleModePreference(next: ConsoleMode): Promise<void> {
+  const values = { [CONSOLE_MODE_KEY]: next };
+  await createPreferenceSync(api).save(values);
+  acknowledgePreferences(values);
+}
+
+async function syncEditionProfileToServer(next: ConsoleMode): Promise<void> {
+  await api(EDITION_PROFILE_ENDPOINT, {
     method: 'PATCH',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ profile: next })
-  }).catch(() => undefined);
+  });
 }
 
 function cacheHydratedMode(remote: ConsoleMode): void {
@@ -107,15 +118,18 @@ function subscribe(cb: () => void): () => void {
 }
 
 /** 全局控制台模式偏好（standard / lab）；SSR 恒为 standard，挂载后读取本地存储并按需从服务端补水 */
-export function useConsoleMode(): readonly [ConsoleMode, (next: ConsoleMode) => void] {
+export function useConsoleMode(): readonly [ConsoleMode, (next: ConsoleMode) => Promise<void>] {
   const mode = useSyncExternalStore(subscribe, readCurrentMode, () => DEFAULT_CONSOLE_MODE);
   useEffect(() => {
     hydrateFromServerOnce();
   }, []);
-  const setMode = useCallback((next: ConsoleMode) => {
+  const setMode = useCallback(async (next: ConsoleMode): Promise<void> => {
     writeStoredConsoleMode(preferenceStorage, next);
     notifyListeners(next);
-    syncEditionProfileToServer(next);
+    await Promise.allSettled([
+      flushConsoleModePreference(next),
+      syncEditionProfileToServer(next)
+    ]);
   }, []);
   return [mode, setMode] as const;
 }

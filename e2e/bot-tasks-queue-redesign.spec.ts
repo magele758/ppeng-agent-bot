@@ -10,7 +10,6 @@ async function mockQueueOverview(page: Page, overrides: Record<string, unknown> 
   const data: Record<string, unknown> = {
     bots: { bots: [] },
     tasks: { tasks: [] },
-    'social-post-schedules': { items: [] },
     approvals: { approvals: [] },
     'background-jobs': { jobs: [] },
     'orchestration/runs': { runs: [] },
@@ -43,7 +42,6 @@ test.describe('Task Queue master-detail redesign (#/tasks/queue)', () => {
           { id: 'task-failed', title: 'Deploy production', status: 'failed', ownerAgentId: 'coder', updatedAt: now },
         ],
       },
-      'social-post-schedules': { items: [] },
       'background-jobs': { jobs: [] },
     });
 
@@ -84,9 +82,8 @@ test.describe('Task Queue master-detail redesign (#/tasks/queue)', () => {
     await listPane.getByRole('button', { name: '清除筛选', exact: true }).click();
     await expect(page.locator('#listTasks .list-item')).toHaveCount(4);
 
-    // Scope switching surfaces schedules & jobs empty states cleanly
-    await page.getByTestId('queue-scope-schedules').click();
-    await expect(listPane.getByText('没有定时发布')).toBeVisible();
+    // Scope switching surfaces jobs empty state cleanly; retired schedules tab is gone
+    await expect(page.getByTestId('queue-scope-schedules')).toHaveCount(0);
     await page.getByTestId('queue-scope-jobs').click();
     await expect(listPane.getByText('没有后台任务')).toBeVisible();
   });
@@ -182,12 +179,11 @@ test.describe('Task Queue master-detail redesign (#/tasks/queue)', () => {
     await expect(detailPane).toContainText('All 42 checks passed without warnings.');
   });
 
-  test('loads task detail dependencies and folded timeline events, steps items, and runs schedule actions [AC:bot-tasks-queue-redesign#AC-7]', async ({
+  test('loads task detail dependencies and folded timeline events, and steps items [AC:bot-tasks-queue-redesign#AC-7]', async ({
     page,
   }) => {
     const now = Date.now();
     const iso = (minsAgo: number) => new Date(now - minsAgo * 60_000).toISOString();
-    const postedActions: Array<{ url: string; action: string }> = [];
 
     await mockQueueOverview(page, {
       tasks: {
@@ -212,21 +208,6 @@ test.describe('Task Queue master-detail redesign (#/tasks/queue)', () => {
             sessionId: 'sess-task-2',
             createdAt: iso(20),
             updatedAt: iso(5),
-          },
-        ],
-      },
-      'social-post-schedules': {
-        items: [
-          {
-            taskId: 'sched-1',
-            title: '发布新版本公告',
-            status: 'pending',
-            sessionId: 'sess-sched-1',
-            publishAt: '2026-11-26T09:00:00Z',
-            channels: ['feishu', 'x'],
-            approval: 'pending',
-            dispatchState: 'queued',
-            idempotencyKey: 'idem-sched-1',
           },
         ],
       },
@@ -274,11 +255,6 @@ test.describe('Task Queue master-detail redesign (#/tasks/queue)', () => {
         })
       )
     );
-    await page.route('**/api/social-post-schedules/sched-1/action', (route) => {
-      const body = route.request().postDataJSON() as { action: string };
-      postedActions.push({ url: route.request().url(), action: body.action });
-      return route.fulfill(json({ task: { id: 'sched-1', status: 'in_progress' } }));
-    });
 
     await page.goto('/#/tasks/queue');
 
@@ -300,20 +276,6 @@ test.describe('Task Queue master-detail redesign (#/tasks/queue)', () => {
     await detailPane.getByRole('button', { name: '下一项', exact: true }).click();
     await expect(detailPane).toContainText('补充文档变更说明');
     await expect(detailPane).toContainText('同步更新 CHANGELOG。');
-
-    // Selecting scheduled post displays channels, schedule metadata, and dispatches approve action
-    await page.locator('#listSchedules .list-item').first().click();
-    await expect(detailPane).toContainText('发布新版本公告');
-    await expect(detailPane).toContainText('feishu');
-    await expect(detailPane).toContainText('2026-11-26T09:00:00Z');
-    await expect(detailPane.getByTestId('schedule-action-approve')).toBeVisible();
-    await expect(detailPane.getByTestId('schedule-action-reject')).toBeVisible();
-    await expect(detailPane.getByTestId('schedule-action-run_now')).toBeVisible();
-    await expect(detailPane.getByTestId('schedule-action-cancel')).toBeVisible();
-
-    await detailPane.getByTestId('schedule-action-approve').click();
-    await expect.poll(() => postedActions.map((entry) => entry.action)).toEqual(['approve']);
-    await expect(detailPane).toContainText('操作已完成');
   });
 });
 

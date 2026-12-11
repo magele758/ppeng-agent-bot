@@ -1,4 +1,9 @@
 import { test, expect } from "@playwright/test";
+import { enableLabConsoleMode } from "./helpers/console-mode";
+
+test.beforeEach(async ({ page }) => {
+  await enableLabConsoleMode(page);
+});
 
 test("factory Lab saves configuration, probes and shows unified task progress [AC:multi-machine-readonly-pilot#AC-1] [AC:multi-machine-readonly-pilot#AC-13]", async ({
   page,

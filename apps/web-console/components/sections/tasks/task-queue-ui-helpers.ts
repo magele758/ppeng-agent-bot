@@ -4,11 +4,12 @@ import {
   extractJobDisplayTitle,
   groupQueueTasks,
   type QueuePriorityBand,
-  type QueueScope,
-  type ScheduleAction
+  type QueueScope
 } from '@/lib/task-queue-view';
-import type { SocialPostScheduleItem, TaskSummary } from '@/lib/types';
+import type { TaskSummary } from '@/lib/types';
 import type { JobRow } from '../../shell/LabProvider';
+
+export type ActiveQueueScope = Exclude<QueueScope, 'schedules'>;
 
 export type StatusTone = 'danger' | 'active' | 'warn' | 'ok' | 'neutral';
 
@@ -26,7 +27,6 @@ export interface IndexedJob {
 
 export type ResolvedQueueItem =
   | { kind: 'task'; key: string; task: TaskSummary }
-  | { kind: 'schedule'; key: string; schedule: SocialPostScheduleItem }
   | { kind: 'job'; key: string; job: JobRow };
 
 const STATUS_TONE_MAP: Readonly<Record<string, StatusTone>> = {
@@ -63,15 +63,6 @@ export const BAND_LABEL_KEYS: Readonly<Record<QueuePriorityBand, MessageKey>> = 
   done: 'tasks.queue.bandDone'
 };
 
-export const SCHEDULE_ACTION_META: Readonly<
-  Record<ScheduleAction, { labelKey: MessageKey; tone: 'primary' | 'danger' | 'neutral' }>
-> = {
-  approve: { labelKey: 'tasks.queue.actionApprove', tone: 'primary' },
-  run_now: { labelKey: 'tasks.queue.actionRunNow', tone: 'primary' },
-  reject: { labelKey: 'tasks.queue.actionReject', tone: 'danger' },
-  cancel: { labelKey: 'tasks.queue.actionCancel', tone: 'neutral' }
-};
-
 export function statusToneOf(status: string | undefined): StatusTone {
   return (status && STATUS_TONE_MAP[status]) || 'neutral';
 }
@@ -84,19 +75,8 @@ export function taskRowKey(task: TaskSummary, index: number): string {
   return `task:${task.id ? task.id : `idx-${index}`}`;
 }
 
-export function scheduleRowKey(schedule: SocialPostScheduleItem): string {
-  return `schedule:${schedule.taskId}`;
-}
-
 export function jobRowKey(job: JobRow, index: number): string {
   return `job:${job.id ? job.id : `idx-${index}`}`;
-}
-
-export function matchesScheduleQuery(item: SocialPostScheduleItem, query: string): boolean {
-  const needle = query.trim().toLowerCase();
-  if (!needle) return true;
-  const hay = [item.title, item.taskId, item.status, ...item.channels].join(' ').toLowerCase();
-  return hay.includes(needle);
 }
 
 export function matchesJobQuery(job: JobRow, query: string, fallback: string): boolean {
@@ -136,33 +116,27 @@ function collectTaskItems(grouped: Record<QueuePriorityBand, IndexedTask[]>): Re
 
 export interface ScopeVisibility {
   tasks: boolean;
-  schedules: boolean;
   jobs: boolean;
 }
 
-const SCOPE_VISIBILITY: Readonly<Record<QueueScope, ScopeVisibility>> = {
-  all: { tasks: true, schedules: true, jobs: true },
-  tasks: { tasks: true, schedules: false, jobs: false },
-  schedules: { tasks: false, schedules: true, jobs: false },
-  jobs: { tasks: false, schedules: false, jobs: true }
+const SCOPE_VISIBILITY: Readonly<Record<ActiveQueueScope, ScopeVisibility>> = {
+  all: { tasks: true, jobs: true },
+  tasks: { tasks: true, jobs: false },
+  jobs: { tasks: false, jobs: true }
 };
 
-export function scopeVisibility(scope: QueueScope): ScopeVisibility {
+export function scopeVisibility(scope: ActiveQueueScope): ScopeVisibility {
   return SCOPE_VISIBILITY[scope];
 }
 
 export function buildVisibleQueueItems(
-  scope: QueueScope,
+  scope: ActiveQueueScope,
   groupedTasks: Record<QueuePriorityBand, IndexedTask[]>,
-  schedules: readonly SocialPostScheduleItem[],
   jobs: readonly IndexedJob[]
 ): ResolvedQueueItem[] {
   const show = scopeVisibility(scope);
   return [
     ...(show.tasks ? collectTaskItems(groupedTasks) : []),
-    ...(show.schedules
-      ? schedules.map((schedule): ResolvedQueueItem => ({ kind: 'schedule', key: scheduleRowKey(schedule), schedule }))
-      : []),
     ...(show.jobs ? jobs.map((entry): ResolvedQueueItem => ({ kind: 'job', key: entry.key, job: entry.job })) : [])
   ];
 }

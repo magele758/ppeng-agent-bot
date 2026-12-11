@@ -1,6 +1,8 @@
 import { test, expect } from '@playwright/test';
+import { enableLabConsoleMode } from './helpers/console-mode';
 
 test('Lab saves external Agent grants and executor changes take effect immediately [AC:external-agent-task-handoff#AC-5]', async ({ page, request }) => {
+  await enableLabConsoleMode(page);
   const path = '/api/external-agents/settings';
   const before = await request.get(path);
   expect(before.ok()).toBeTruthy();
