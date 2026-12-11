@@ -6,6 +6,7 @@ import { DaydreamHost } from './runtime/daydream-host.js';
 import { reconcileBypassApprovals } from './runtime/bypass-approvals.js';
 import {createWaitForTool} from './waits/tool.js';
 import { mergeDomainBundles, type DomainBundle } from './domain.js';
+import { isLabModuleActive, resolveEditionProfile, writeEditionProfile, type ResolvedEditionProfile } from './config/edition-profile.js';
 import { registerDomainCatalog, domainCatalog, readRuntimeCapabilities, writeRuntimeCapabilities, runtimeCapabilityCheck, guardRuntimeCapability } from './config/runtime-capabilities.js';
 import { ExternalAgentConnections } from './external-agents/connections.js';
 import { invalidateSteerToolDecision, steerRunningTools } from './runtime/steer-tools.js';
@@ -213,6 +214,7 @@ import { resolveSessionMaxTurns } from './runtime/session-max-turns.js';
 import type { BotRecord, CreateBotInput, ListBotsOptions, OpenBotResult, UpdateBotInput } from './bots/types.js';
 import {
   runScheduler as runSchedulerFn,
+  shouldStartDaydream,
   tickCronJobs as tickCronJobsFn
 } from './runtime/scheduler-host.js';
 import { cancelAllSessions as cancelAllSessionsFn, cancelSession as cancelSessionFn, destroyRuntime } from './runtime/session-control.js';
@@ -480,6 +482,7 @@ export class RawAgentRuntime {
   readonly modelAdapter: ModelAdapter;
   readonly selfHeal: SelfHealScheduler;
   readonly promptBuilder: PromptBuilder;
+  private readonly interviewBotId: string;
   private daydreamHost?: DaydreamHost;
   get daydream(): DaydreamHost { return this.daydreamHost ??= new DaydreamHost(this); }
   readonly skillCaptures: SkillCaptureService;
@@ -490,7 +493,15 @@ export class RawAgentRuntime {
   readonly rooms: BotRoomService;
   private libraryIndex?: LibraryIndexWatcher;
   private libraryIndexKick?: NodeJS.Immediate;
-  readonly factory: FactoryService;
+  private factoryService?: FactoryService;
+  private factorySchemaInTransaction?: string;
+  get factory(): FactoryService {
+    if (!this.factoryService || this.factorySchemaRolledBack()) {
+      this.factoryService = new FactoryService({ store: this.store, rooms: this.rooms });
+      this.factorySchemaInTransaction = this.store.db.isTransaction ? this.factoryTableSchema() : undefined;
+    }
+    return this.factoryService;
+  }
   private loadedPlugins: LoadedPlugin[] = [];
   private connectorToolNames = new Set<string>();
   readonly secretVault: SecretVault;
@@ -542,6 +553,7 @@ export class RawAgentRuntime {
   private readonly attachmentIngest: AttachmentIngestService;
   private cronStore: CronJobStore | undefined;
   private readonly extensionRegistry: ExtensionRegistry;
+  private extensionsRegistered: boolean;
   private readonly traceCloudOptions: {
     eventBuffer: EventBufferRepository;
     tenantId: string;
@@ -623,6 +635,7 @@ export class RawAgentRuntime {
     this.maxTurnsPerRun = runtimeEnv.maxTurnsPerRun;
     this.envApprovalPolicy = runtimeEnv.approvalPolicy;
     this.extensionRegistry = createExtensionRegistry(options.extensions);
+    this.extensionsRegistered = Boolean(options.extensions?.length);
 
     const pluginStarted = Date.now();
     this.loadedPlugins = discoverPlugins(pluginDirsFromEnv(process.env));
@@ -906,8 +919,7 @@ export class RawAgentRuntime {
       runSession: (id, options) => this.runSession(id, options), cancelSession: (id) => this.cancelSession(id),
       isSessionRunning: (id) => this.runningSessions.has(id),
       hasUnconfirmedEffects: (id, since) => this.hasUnconfirmedEffects(id, since) });
-    this.factory = new FactoryService({store:this.store,rooms:this.rooms});
-    this.tools.push(...createFactoryTools(this.store,this.rooms,this.factory));
+    this.tools.push(...createFactoryTools(this.store, this.rooms, this.factoryToolService()));
     this.tools.push(...createProductAdminTools({
       store: this.store,
       facade: sessionFacadeFrom(this.l5()),
@@ -924,7 +936,7 @@ export class RawAgentRuntime {
     this.tools.push(wakeGoalStackTool(createGoalStackTool({ store: this.store, cancelSession: id => this.cancelSession(id) }), () => this.scheduleRunningGoalTick()));
     this.tools.push(createWaitForTool(this.store));
     this.tools.push(createGoalSelfHealTool({store:this.store,selfHeal:this.selfHeal}));
-    this.tools.push(createGoalFactoryDevelopmentTool({store:this.store,factory:this.factory}));
+    this.tools.push(createGoalFactoryDevelopmentTool(this.goalSpecialtyHost()));
     this.tools.push(createRuntimeGoalDispatchTool({
       store: this.store, goalHost: this.goalRuntimeHost(), deps: () => toolLoopDepsFrom(this.l5()),
       filePolicy: () => this.mergedFilePolicy(),
@@ -961,7 +973,7 @@ export class RawAgentRuntime {
         return {status:'waiting',reference:`session:${child.id}`,content:'Isolated execution started; await and verify its result.'};
       }
     }));
-    ensureInterviewBot(sessionFacadeFrom(this.l5()));
+    this.interviewBotId = ensureInterviewBot(sessionFacadeFrom(this.l5())).id;
     syncBotAgentSpecs(this.store);
     this.computerUse = new LcuComputerUseProvider({
       clientFactory: options.computerUseClientFactory,
@@ -1088,6 +1100,14 @@ export class RawAgentRuntime {
     this.syncExternalAiTools();
     const enabled = runtimeCapabilityCheck(this.store);
     return this.tools.filter(tool => enabled('tools', tool.name));
+  }
+
+  getEditionProfile(): ResolvedEditionProfile {
+    return resolveEditionProfile(this.store);
+  }
+
+  setEditionProfile(patch: Record<string, unknown>): ResolvedEditionProfile {
+    return writeEditionProfile(this.store, patch);
   }
 
   listAgents(): AgentSpec[] {
@@ -1283,6 +1303,7 @@ export class RawAgentRuntime {
 
   registerExtension(ext: ExtensionSpec): void {
     this.extensionRegistry.register(ext);
+    this.extensionsRegistered = true;
   }
 
   listExtensions(): Array<{ id: string; name?: string; phases: string[] }> {
@@ -1940,16 +1961,33 @@ export class RawAgentRuntime {
       }
       return;
     }
+    const edition = this.getEditionProfile();
     sweepOrphanBackgroundJobs(this.store, this.liveBackgroundJobIds());
-    void this.daydream.tick().catch(error => this.log.warn('Daydream failed', { error: String(error) }));
+    this.tickDaydream();
     await reconcileBypassApprovals(this);
-    await this.factory.tick().catch(error => this.log.warn('Factory scheduler failed', {error:String(error)}));
+    await this.tickFactory(edition);
     await tickBotWork(this.botWorkRuntimeHost());
     await tickBotGoals(this.goalRuntimeHost());
     tickFinishWakes(this.goalRuntimeHost());
     await this.rooms.tick().catch((error) => this.log.warn('Room scheduler failed', { error: String(error) }));
-    await runSchedulerFn(schedulerFrom(this.l5()));
+    await runSchedulerFn(schedulerFrom(this.l5()), { edition });
     await this.drainHumanContinuations();
+  }
+
+  private tickDaydream(): void {
+    if (!this.daydreamHost && !this.hasDaydreamWork()) return;
+    void this.daydream.tick().catch(error => this.log.warn('Daydream failed', { error: String(error) }));
+  }
+
+  private hasDaydreamWork(): boolean {
+    // A fresh installation seeds the interview Bot. Wake it when there is work due.
+    const otherBot = this.store.db.prepare('SELECT 1 FROM bots WHERE id <> ? LIMIT 1').get(this.interviewBotId);
+    return Boolean(otherBot) || shouldStartDaydream(this.store);
+  }
+
+  private async tickFactory(edition: ResolvedEditionProfile): Promise<void> {
+    if (!this.factoryService && !isLabModuleActive(edition, 'factory')) return;
+    await this.factory.tick().catch(error => this.log.warn('Factory scheduler failed', { error: String(error) }));
   }
 
   private botWorkRuntimeHost(): BotWorkHost {
@@ -2233,8 +2271,42 @@ export class RawAgentRuntime {
     return [...filterToolsForSession(input).tools,...hiddenDeferredToolsForSession(input)];
   }
 
+  private factoryToolService(): FactoryService {
+    // The tool catalog needs its bindings at startup, but uses Factory only at execution.
+    return new Proxy({} as FactoryService, {
+      get: (_target, key) => {
+        const service = this.factory;
+        const value: unknown = Reflect.get(service, key);
+        return typeof value === 'function' ? value.bind(service) : value;
+      }
+    });
+  }
+
+  private factorySchemaRolledBack(): boolean {
+    // Room commands can first access Factory inside their acceptance transaction.
+    if (this.factorySchemaInTransaction === undefined) return false;
+    if (this.factorySchemaInTransaction !== this.factoryTableSchema()) return true;
+    if (!this.store.db.isTransaction) this.factorySchemaInTransaction = undefined;
+    return false;
+  }
+
+  private factoryTableSchema(): string {
+    const row = this.store.db.prepare(`
+      SELECT group_concat(sql ORDER BY name) AS schema
+      FROM sqlite_schema WHERE type = 'table' AND name GLOB 'factory_*'
+    `).get() as { schema: string | null };
+    return row.schema ?? '';
+  }
+
   private goalSpecialtyHost() {
-    return {store:this.store,selfHeal:this.selfHeal,factory:this.factory,cancelSession:(id:string)=>this.cancelSession(id),isRunning:(id:string)=>this.runningSessions.has(id)};
+    const runtime = this;
+    return {
+      store: this.store,
+      selfHeal: this.selfHeal,
+      get factory() { return runtime.factory; },
+      cancelSession: (id: string) => this.cancelSession(id),
+      isRunning: (id: string) => this.runningSessions.has(id)
+    };
   }
 
   goalRuntimeHost(): GoalRuntimeHost {
@@ -2540,7 +2612,7 @@ export class RawAgentRuntime {
     await this.daydreamHost?.close();
     await this.skillCaptures.close();
     await this.skillManagement.close();
-    await this.factory.close();
+    await this.factoryService?.close();
     await this.computerUse.close();
     // Writes still queued must land before the store closes, or replay loses them.
     // Turns aborted below can queue one more prepare; beforeClose flushes that too.
@@ -2638,6 +2710,7 @@ export class RawAgentRuntime {
       promptBuilder: this.promptBuilder,
       mcpManager: this.mcpManager,
       extensionRegistry: this.extensionRegistry,
+      hasRegisteredExtensions: () => this.extensionsRegistered,
       maxTurnsPerRun: this.maxTurnsPerRun,
       maxParallelToolCalls: this.maxParallelToolCalls,
       envApprovalPolicy: this.envApprovalPolicy,

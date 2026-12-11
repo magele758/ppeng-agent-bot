@@ -32,6 +32,7 @@ import type {
   SessionStoreProvider,
   SkillRegistryProvider
 } from '../storage/provider-config.js';
+import { resolveEditionProfile, type ResolvedEditionProfile } from './edition-profile.js';
 
 export type ConfigSource = 'explicit-env' | 'lab' | 'auto-detected' | 'local-fallback';
 export type ConfigGroup = 'storage' | 'capability' | 'manual';
@@ -63,6 +64,7 @@ export type MemoryEmbeddingMode = 'auto' | 'on' | 'off';
 
 export interface EffectiveConfigInput {
   env: NodeJS.ProcessEnv;
+  store?: Parameters<typeof resolveEditionProfile>[0];
   /** 仅用于推导 tiered 资产缓存目录默认值。 */
   stateDir?: string;
   lab?: {
@@ -91,6 +93,7 @@ export interface EffectiveConfigInput {
 
 export interface EffectiveConfig {
   generatedAt: string;
+  edition: ResolvedEditionProfile;
   /** local = 全本地；hybrid = 至少一项外部服务生效；cloud = 显式指定。 */
   mode: DeploymentMode;
   summary: {
@@ -799,6 +802,7 @@ export function resolveEffectiveConfig(input: EffectiveConfigInput): EffectiveCo
 
   return {
     generatedAt: new Date().toISOString(),
+    edition: resolveEditionProfile(input.store, input.env),
     mode,
     summary: { externalServices, autoEnabled, partial },
     items,
