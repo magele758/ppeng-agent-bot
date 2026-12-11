@@ -381,13 +381,12 @@ const server = createServer(async (request, response) => {
 server.requestTimeout = 0;
 server.headersTimeout = 60_000;
 
-/** Explicit 0/false/no stays off. Otherwise skip only when the flag is not 1 and standard has not activated self-heal. */
+/** Require explicit RAW_AGENT_SELF_HEAL_AUTO_START=1|true|yes so switching to lab mode never unexpectedly auto-starts self-heal. */
 function selfHealAutoStartSkipped(): boolean {
   const flag = String(env.RAW_AGENT_SELF_HEAL_AUTO_START ?? '').trim().toLowerCase();
-  if (['0', 'false', 'no'].includes(flag)) return true;
-  if (['1', 'true', 'yes'].includes(flag)) return false;
+  if (!['1', 'true', 'yes'].includes(flag)) return true;
   const edition = resolveEditionProfile(runtime.store, env);
-  return edition.profile === 'standard' && !edition.activeModules.includes('self-heal');
+  return edition.profile === 'standard' && !edition.activeModules.includes('self-heal') && !flag;
 }
 
 function maybeAutoStartSelfHeal(): void {
