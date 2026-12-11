@@ -23,7 +23,6 @@ import {
   EVOLUTION_DISABLED_CODE,
   oauthStartupNeedsPublicOrigin,
   OAUTH_PUBLIC_ORIGIN_STARTUP_WARNING,
-  resolveEditionProfile,
   type CoreStorageContext,
 } from '@ppeng/agent-core';
 import { availableDomainIds, installedDomainBundles, loadDomainBundles } from './domain-loader.js';
@@ -384,9 +383,7 @@ server.headersTimeout = 60_000;
 /** Require explicit RAW_AGENT_SELF_HEAL_AUTO_START=1|true|yes so switching to lab mode never unexpectedly auto-starts self-heal. */
 function selfHealAutoStartSkipped(): boolean {
   const flag = String(env.RAW_AGENT_SELF_HEAL_AUTO_START ?? '').trim().toLowerCase();
-  if (!['1', 'true', 'yes'].includes(flag)) return true;
-  const edition = resolveEditionProfile(runtime.store, env);
-  return edition.profile === 'standard' && !edition.activeModules.includes('self-heal') && !flag;
+  return !['1', 'true', 'yes'].includes(flag);
 }
 
 function maybeAutoStartSelfHeal(): void {
@@ -450,7 +447,8 @@ schedulerTimer.unref();
 async function schedulerTick(): Promise<void> {
   const tickBody = async () => {
     try {
-      await runtime.runScheduler();
+      // Keep the Redis lease held until self-heal and recovery finish.
+      await runtime.runScheduler({ background: !dispatchLockWantsRedis });
     } catch (error) {
       log.error('scheduler loop failed', error);
     }

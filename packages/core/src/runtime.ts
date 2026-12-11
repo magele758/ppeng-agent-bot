@@ -1952,7 +1952,7 @@ export class RawAgentRuntime {
     this.emitTrace(sessionId, event);
   }
 
-  async runScheduler(): Promise<void> {
+  async runScheduler(options?: { background?: boolean }): Promise<void> {
     if (this.desktopUpdateSuspended) return;
     if (!this.ownsRuntimeLock) {
       if (!this.loggedUnownedScheduler) {
@@ -1970,7 +1970,7 @@ export class RawAgentRuntime {
     await tickBotGoals(this.goalRuntimeHost());
     tickFinishWakes(this.goalRuntimeHost());
     await this.rooms.tick().catch((error) => this.log.warn('Room scheduler failed', { error: String(error) }));
-    await runSchedulerFn(schedulerFrom(this.l5()), { edition });
+    await runSchedulerFn(schedulerFrom(this.l5()), { edition, background: options?.background });
     await this.drainHumanContinuations();
   }
 

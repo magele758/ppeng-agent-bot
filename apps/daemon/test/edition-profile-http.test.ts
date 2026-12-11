@@ -1,11 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtempSync, rmSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LAB_MODULE_IDS, RawAgentRuntime } from '@ppeng/agent-core';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { Router } from '../dist/routing.js';
 import { buildRoutePolicy } from '../dist/access/policy.js';
 import { configRoutes } from '../dist/routes/config.js';
@@ -97,8 +96,8 @@ async function request(url: string, body?: unknown): Promise<{ status: number; d
   return { status: response.status, data };
 }
 
-test('default edition is standard and heavy modules stay inactive [AC:edition-profile-standard-lab#AC-1]', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'edition-profile-http-'));
+test('default edition is standard and heavy modules stay inactive [AC:edition-profile-standard-lab#AC-1]', async (t) => {
+  const dir = createTempDir(t, 'edition-profile-http-');
   const runtime = new RawAgentRuntime({ repoRoot: dir, stateDir: join(dir, 'state'), modelAdapter: modelAdapter() });
   const server = listen(runtime);
   try {
@@ -119,12 +118,11 @@ test('default edition is standard and heavy modules stay inactive [AC:edition-pr
   } finally {
     await close(server);
     await runtime.destroy();
-    rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('edition profile switches, validates one module, mirrors effective config, and survives restart [AC:edition-profile-standard-lab#AC-4]', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'edition-profile-restart-'));
+test('edition profile switches, validates one module, mirrors effective config, and survives restart [AC:edition-profile-standard-lab#AC-4]', async (t) => {
+  const dir = createTempDir(t, 'edition-profile-restart-');
   const stateDir = join(dir, 'state');
   const open = () => new RawAgentRuntime({ repoRoot: dir, stateDir, modelAdapter: modelAdapter() });
   let runtime = open();
@@ -191,6 +189,5 @@ test('edition profile switches, validates one module, mirrors effective config, 
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await runtime.destroy().catch(() => undefined);
-    rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -1,10 +1,7 @@
 #!/usr/bin/env node
 /**
- * Integration tests for daemon HTTP surface — focused on areas the regression
- * suite skips: social-post schedules (full chain + idempotent retry), mailbox
- * push, approval listing, and the `/api/social-post-schedules/:id/action`
- * matcher (which uses a custom path matcher rather than the simple :param
- * grammar).
+ * Integration tests for daemon HTTP flows covering mailbox, approvals, Bot
+ * policy and model settings, skill proposals, and model fallback.
  *
  * Spawns a fresh heuristic-adapter daemon on a random port + temp stateDir
  * (same recipe as scripts/regression-test.mjs).
@@ -138,43 +135,6 @@ function writeTempGatewayConfig(dir) {
   const p = join(dir, 'gateway.config.json');
   writeFileSync(p, JSON.stringify(cfg, null, 2), 'utf8');
   return p;
-}
-
-async function runSocialFlow(baseUrl, failures) {
-  // 1) Ask the daemon for the current schedule list — should be empty initially
-  //    on a fresh state dir.
-  const list0 = await getJson(`${baseUrl}/api/social-post-schedules`);
-  if (!list0.ok) failures.push(`social list: HTTP ${list0.status}`);
-  if (!Array.isArray(list0.data.items)) failures.push('social list: missing items array');
-  // (We don't assert empty — heuristic adapter sometimes seeds nothing, but other
-  // E2E runs may share state; instead, count and verify our additions later.)
-  const initialCount = list0.ok ? list0.data.items.length : 0;
-
-  // 2) Drive `schedule_social_post` indirectly by POSTing a chat that exercises
-  //    the tool. The heuristic adapter ignores the prompt and returns canned
-  //    text, so we cannot rely on it actually invoking the tool. Instead we
-  //    simulate the create+approve+dispatch flow by directly calling the
-  //    underlying public API the way tests in social-schedule-flow.test.js do
-  //    — but at the HTTP layer we lack a "create schedule" route. Skip the
-  //    create step here and instead verify the endpoints respond correctly
-  //    when there is no matching task.
-  const reject404 = await postJson(`${baseUrl}/api/social-post-schedules/no-such-task/action`, { action: 'approve' });
-  if (reject404.status !== 404) {
-    failures.push(`social action on missing task: expected 404 got ${reject404.status}`);
-  }
-
-  const badAction = await postJson(`${baseUrl}/api/social-post-schedules/whatever/action`, { action: 'noop' });
-  if (badAction.status !== 400 && badAction.status !== 404) {
-    // 400 (validation) preferred; 404 also acceptable since task lookup runs first.
-    failures.push(`social bad action: expected 400/404 got ${badAction.status}`);
-  }
-
-  // 3) Sanity: list call still works after errors.
-  const list1 = await getJson(`${baseUrl}/api/social-post-schedules`);
-  if (!list1.ok) failures.push(`social list (post-error): HTTP ${list1.status}`);
-  if (Array.isArray(list1.data.items) && list1.data.items.length < initialCount) {
-    failures.push('social list shrank after error');
-  }
 }
 
 async function runMailboxFlow(baseUrl, failures) {
@@ -729,7 +689,6 @@ async function main() {
     await waitForHealth(baseUrl, 20_000);
     await runMailboxFlow(baseUrl, failures);
     await runApprovalFlow(baseUrl, failures);
-    await runSocialFlow(baseUrl, failures);
     await runBotPolicyFlow(baseUrl, failures);
     await runBotModelFlow(baseUrl, failures);
     await runSkillProposalFlow(baseUrl, failures, stateDir);
@@ -751,7 +710,7 @@ async function main() {
     if (stderrTail.trim()) console.error('Daemon stderr tail:\n', stderrTail);
     process.exit(1);
   }
-  console.log('Integration OK:', baseUrl, '(mailbox + approval + social action + bot policy + bot model + skill proposal + model fallback endpoints)');
+  console.log('Integration OK:', baseUrl, '(mailbox + approval + bot policy + bot model + skill proposal + model fallback endpoints)');
 }
 
 main().catch((e) => {

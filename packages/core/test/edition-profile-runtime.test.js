@@ -145,6 +145,29 @@ test('standard still dispatches experiments with persisted work or explicit self
   }
 });
 
+test('standard skips idle orchestration, starts pending work, and advances running work [AC:edition-profile-standard-lab#AC-1]', async (t) => {
+  const tick = t.mock.method(OrchestrationEngine.prototype, 'tick').mock;
+  const runtime = new RawAgentRuntime(runtimeOptions(t));
+  try {
+    assert.deepEqual(runtime.getEditionProfile(), noModules);
+    const orchestrator = runtime.store.orchestrator();
+    await runtime.runScheduler();
+    assert.equal(tick.callCount(), 0);
+
+    const run = orchestrator.createRun({ title: 'Finish orchestration' });
+    assert.equal(run.status, 'pending');
+
+    await runtime.runScheduler();
+    assert.equal(orchestrator.getRun(run.id)?.status, 'running');
+    assert.equal(orchestrator.listSteps(run.id).find(({ stage }) => stage === 'classify')?.status, 'completed');
+
+    await runtime.runScheduler();
+    assert.equal(orchestrator.listSteps(run.id).find(({ stage }) => stage === 'research')?.status, 'completed');
+  } finally {
+    await runtime.destroy();
+  }
+});
+
 async function assertHotActivation(t, patch, expected) {
   const ticks = monitorExperimentalTicks(t);
   const options = runtimeOptions(t);
