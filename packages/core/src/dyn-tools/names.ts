@@ -1,5 +1,5 @@
 import { isDelegatedProductAdminTool } from '../tools/product-admin-names.js';
-import { isPtcReservedIdentifier, PTC_NAMESPACE_BLOCKED_NAMES } from '../ptc/hooks.js';
+import { isPtcReservedIdentifier, PTC_NAMESPACE_BLOCKED_NAMES } from '@ppeng/agent-loop/ptc';
 import { DYN_META_TOOL_NAMES } from './types.js';
 
 const EXTRA_RESERVED = new Set<string>([

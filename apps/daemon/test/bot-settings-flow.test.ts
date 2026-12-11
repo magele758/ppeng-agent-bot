@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { skillProposalRoutes } from '../dist/routes/skill-proposals.js';
 import { runtimeCapabilitiesRoutes } from '../dist/routes/runtime-capabilities.js';
-import { readBotSkillSelection, readRuntimeCapabilities, registerDomainCatalog } from '@ppeng/agent-core';
+import { RawAgentRuntime, readBotSkillSelection, readRuntimeCapabilities } from '@ppeng/agent-core';
 
 test('unified skill policy preserves legacy limits until explicitly saved and checks revision [AC:bot-settings-flow#AC-2]',async()=>{
  const values=new Map<string,unknown>();
@@ -28,16 +30,26 @@ test('unified skill policy preserves legacy limits until explicitly saved and ch
  assert.deepEqual(sessions[2].metadata.allowedSkills,['alpha']);
 });
 
-test('capability panel persists enable/disable and rejects unknown domains [AC:bot-settings-flow#AC-9]',async()=>{
- const values=new Map<string,unknown>();const store={getDaemonControl:(key:string)=>values.get(key),setDaemonControl:(key:string,value:unknown)=>values.set(key,value)};
- registerDomainCatalog(store,[{id:'stock',label:'Stock',agents:[],tools:[]}]);
- const routes=runtimeCapabilitiesRoutes({store} as never);let body:any;
- const response={setHeader(){},end(text:string){body=JSON.parse(text);}};
- const patch=routes.find(r=>r.method==='PATCH')!;
- await patch.handler({response,readBody:async()=>({domains:['stock'],a2uiEnabled:true})} as never);
- assert.deepEqual(body.settings,{domains:['stock'],a2uiEnabled:true});assert.equal(body.effective.applyAt,'next-step');
- await assert.rejects(patch.handler({response,readBody:async()=>({domains:['missing']})} as never),/Unknown domain/);
- assert.deepEqual(readRuntimeCapabilities(store),{domains:['stock'],a2uiEnabled:true});
+test('capability panel persists enable/disable and rejects unknown domains [AC:bot-settings-flow#AC-9]', async (t) => {
+  const root = createTempDir(t, 'capability-panel');
+  const runtime = new RawAgentRuntime({
+    repoRoot: root,
+    stateDir: join(root, 'state'),
+    domainBundles: [{ id: 'stock', label: 'Stock', agents: [], tools: [] }],
+    modelAdapter: { name: 'test', async runTurn() { throw new Error('no turns expected'); } }
+  });
+  try {
+    const patch = runtimeCapabilitiesRoutes(runtime).find(route => route.method === 'PATCH')!;
+    let body: any;
+    const response = { setHeader() {}, end(text: string) { body = JSON.parse(text); } };
+    await patch.handler({ response, readBody: async () => ({ domains: ['stock'], a2uiEnabled: true }) } as never);
+    assert.deepEqual(body.settings, { domains: ['stock'], a2uiEnabled: true });
+    assert.equal(body.effective.applyAt, 'next-step');
+    await assert.rejects(patch.handler({ response, readBody: async () => ({ domains: ['missing'] }) } as never), /Unknown domain/);
+    assert.deepEqual(readRuntimeCapabilities(runtime.store), { domains: ['stock'], a2uiEnabled: true });
+  } finally {
+    await runtime.destroy();
+  }
 });
 
 import { skillSettingsRoutes } from '../dist/routes/skill-settings.js';

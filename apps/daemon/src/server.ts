@@ -35,7 +35,7 @@ import {
 } from './rate-limit.js';
 import { createDaemonApp } from './app.js';
 import { markListenReady, timeBootPhase } from './boot-timeline.js';
-import { writeLoopSettings } from './loop-settings.js';
+import { hasPersistedLoopSettings, readLoopSettings, writeLoopSettings } from './loop-settings.js';
 import { connectRedisWithTimeout, createBestEffortRedis, type BestEffortRedis } from '@ppeng/agent-core';
 
 const SCHEDULER_REDIS_LOCK_KEY = 'ppeng:lock:daemon_scheduler_tick';
@@ -185,10 +185,9 @@ const runtime = await timeBootPhase('runtime_construct', () => new RawAgentRunti
   tieredAssetStorage: storageCtx.tieredAssets,
 }));
 
-const loopOn = writeLoopSettings(runtime.store, {
-  kernelVariant: 'agent-loop',
-  assemblyPreset: 'max'
-});
+const loopOn = runtime.store.transaction(() => hasPersistedLoopSettings(runtime.store)
+  ? readLoopSettings(runtime.store)
+  : writeLoopSettings(runtime.store, {}));
 log.info(`loop kernel=${loopOn.kernelVariant} assembly=${loopOn.assemblyPreset}`);
 
 const gatewayCtx = await timeBootPhase('gateway_context', () =>

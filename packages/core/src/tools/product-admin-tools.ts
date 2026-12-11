@@ -51,7 +51,6 @@ import { GOAL_CONDITION_META, GOAL_ENABLED_META, GOAL_MAX_TURNS_META } from '../
 import { goalWirePayload, upsertGoalFromApi } from '../goal/entity.js';
 import { createSwarmId } from '../swarm/store.js';
 import type { SwarmRole, SwarmStrategy } from '../swarm/types.js';
-import type { ResearchStatus } from '../deepresearch/types.js';
 import type { OrchestrationStatus, RiskLevel } from '../orchestrator/types.js';
 import { validateWorkspaceRootPath } from '../workspace/validate.js';
 import { listSettingsAreas, readSettingsArea, writeSettingsArea } from './product-admin-settings.js';
@@ -81,7 +80,6 @@ export interface ProductAdminHost {
 const SECRET_FIELD = /^(apiKey|api_key|apiKeyMasked|secretKey|secret|token|password|accessToken|refreshToken|authorization|privateKey|publicKey)$/i;
 const LAB_MODEL_NOTICE = '用实验室里已配置的模型。不要读取 API key、token 或 secret。';
 const SWARM_STRATEGIES = new Set<SwarmStrategy>(['pipeline', 'parallel-review', 'best-of-n', 'debate', 'research-implement-review']);
-const RESEARCH_STATUSES = new Set<ResearchStatus>(['pending', 'searching', 'extracting', 'synthesizing', 'critiquing', 'completed', 'failed']);
 const ORCH_STATUSES = new Set<OrchestrationStatus>(['pending', 'running', 'waiting_approval', 'completed', 'failed', 'blocked']);
 const RISK = new Set<RiskLevel>(['low', 'medium', 'high']);
 
@@ -1266,38 +1264,6 @@ export function createProductAdminTools(host: ProductAdminHost): ToolContract<Re
         const run = host.startSwarmRun(str(args, 'runId'), tasks);
         if (!run) throw new ValidationError('Run not found or not pending');
         return { run };
-      }
-    },
-    {
-      name: 'lab_research_task_list',
-      description: 'List research tasks. You can create one with lab_research_task_create.',
-      approval: 'never',
-      async run() {
-        return { tasks: store.research().listTasks({ limit: 50 }) };
-      }
-    },
-    {
-      name: 'lab_research_task_create',
-      description: 'Create a research task. You can do this. Required: query.',
-      properties: { query: { type: 'string' }, scope: { type: 'string' } },
-      required: ['query'],
-      approval: 'auto',
-      write: true,
-      async run(_ctx, args) {
-        return { task: store.research().createTask({ query: str(args, 'query'), scope: str(args, 'scope') || undefined }) };
-      }
-    },
-    {
-      name: 'lab_research_task_update',
-      description: 'Update a research task status. You can do this.',
-      properties: { taskId: { type: 'string' }, status: { type: 'string' } },
-      required: ['taskId', 'status'],
-      approval: 'auto',
-      write: true,
-      async run(_ctx, args) {
-        const status = str(args, 'status');
-        if (!RESEARCH_STATUSES.has(status as ResearchStatus)) throw new ValidationError('Invalid research status');
-        return { task: store.research().updateTaskStatus(str(args, 'taskId'), status as ResearchStatus) };
       }
     },
     {

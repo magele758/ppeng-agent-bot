@@ -50,11 +50,14 @@ import { compileTurnAppendix, compileTurnAppendixAsync } from '../session/contex
 import { emitStartupPhase } from '../observability/startup-phase.js';
 import { applyJevSkillSelect } from '../jev/apply.js';
 import { chainHas, resolveJevChain } from '../jev/settings.js';
-import { isPtcSession, orchestrationReplayFromSession } from '../ptc/mode.js';
+import {
+  buildReplayPromptBlock,
+  isPtcSession,
+  normalizeSavedOrchestration,
+  orchestrationReplayFromSession
+} from '@ppeng/agent-loop/ptc';
 import { resolveDynToolsEnabled } from '../dyn-tools/settings.js';
 import { resolvePromptVariant } from './prompt-variant-settings.js';
-import { buildReplayPromptBlock } from '../ptc/prompt.js';
-import { normalizeSavedOrchestration } from '../ptc/orchestration.js';
 import {
   filterSkillsByScope,
   requestedSkillNames,

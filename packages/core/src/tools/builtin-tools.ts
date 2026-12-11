@@ -64,7 +64,6 @@ import { readFileLineRange, shouldStreamReadFile } from './read-file-range.js';
 import { lspSendRequest, parseLspConfigFromEnv } from './lsp-client.js';
 import { fetchUrlText, webFetchAllowsPrivate, webSearchFromEnv } from './web-fetch.js';
 import { fenceExternalContent, fenceShellOutput } from '../safety/external-content.js';
-import { egressNeedsApproval } from '../safety/egress.js';
 import { resolveProxyFakeIpMode, resolveWebSearchTemplate, WEB_SEARCH_NOT_CONFIGURED, type WebSettingsReadStore } from './web-settings.js';
 import {
   HARNESS_ARTIFACT_DIR,
@@ -83,7 +82,6 @@ import {
 import { retrieveStoredToolResult, resolveToolResultLookup } from '../session/tool-result-retrieve.js';
 import { createArtifactTools } from './artifact-tools.js';
 import { createCompactContextTool } from './compact-context-tool.js';
-import { loadGatewayChannelIdsSync } from '../gateway-config-channels.js';
 import type { BotMemoryLookup } from '../memory/bot-memory-scope.js';
 import { createMemoryTools, type ExtendedMemoryToolServices } from './memory-tools.js';
 import { createPlanTools } from './plan-tools.js';
@@ -91,13 +89,6 @@ import { createInteractionTools } from './interaction-tools.js';
 import { getBoundUserVault } from '../secrets/user-vault.js';
 import { SECURE_FORM_META } from '../secrets/secure-form.js';
 import { createSecureFormTool, secureFormPortFor } from './secure-form-tools.js';
-import {
-  SOCIAL_POST_SCHEDULE_METADATA_KEY,
-  SOCIAL_POST_TASK_KIND,
-  buildSocialPostSchedule,
-  taskTitleForSocialSchedule,
-  type SocialPostApprovalState
-} from '../social-schedule.js';
 import {
   A2UI_PROTOCOL_VERSION,
   AGENT_NATIVE_CATALOG_ID,
@@ -1505,84 +1496,6 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
     }
   };
 
-  const scheduleSocialPostTool: ToolContract<{
-    body: string;
-    channels: string[];
-    publish_at: string;
-    approval?: SocialPostApprovalState;
-    first_comment?: string;
-    follow_up_hint?: string;
-    idempotency_key?: string;
-  }> = {
-    name: 'schedule_social_post',
-    description:
-      'Queue a multi-channel social post as a task with structured metadata (approval + publish time + optional first comment). Channels must be built-in labels (x, linkedin, …) or webhook:<id> where <id> exists in gateway.config.json channels. Operators use GET/POST /api/social-post-schedules and the Ops panel. idempotency_key prevents duplicate publishes after a successful dispatch.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        body: { type: 'string', description: 'Post body / main text' },
-        channels: {
-          type: 'array',
-          items: { type: 'string' },
-          description: 'Targets e.g. x, linkedin, webhook:<gateway channel id>'
-        },
-        publish_at: { type: 'string', description: 'ISO 8601 UTC time to publish' },
-        approval: {
-          type: 'string',
-          enum: ['draft', 'pending_approval', 'approved', 'rejected'],
-          description: 'Defaults to pending_approval'
-        },
-        first_comment: { type: 'string', description: 'Optional first comment (e.g. X reply)' },
-        follow_up_hint: { type: 'string', description: 'Optional note for future auto-reply' },
-        idempotency_key: { type: 'string', description: 'Omit to auto-generate' }
-      },
-      required: ['body', 'channels', 'publish_at']
-    },
-    approvalMode: 'auto',
-    sideEffectLevel: 'none',
-    needsApproval: (_context, args) => egressNeedsApproval('schedule_social_post', args),
-    async execute(context, args) {
-      const gatewayChannelIds = loadGatewayChannelIdsSync(context.repoRoot);
-      const built = buildSocialPostSchedule({
-        body: args.body,
-        channels: args.channels,
-        publishAt: args.publish_at,
-        approval: 'pending_approval',
-        firstComment: args.first_comment,
-        followUpHint: args.follow_up_hint,
-        idempotencyKey: args.idempotency_key,
-        gatewayChannelIds
-      });
-      if (!built.ok) {
-        return { ok: false, content: built.error };
-      }
-      const schedule = built.schedule;
-      const task = await services.createTask({
-        title: taskTitleForSocialSchedule(schedule.body),
-        description: schedule.body,
-        ownerAgentId: context.agent.id,
-        sessionId: context.session.id,
-        parentTaskId: context.task?.id,
-        metadata: {
-          kind: SOCIAL_POST_TASK_KIND,
-          [SOCIAL_POST_SCHEDULE_METADATA_KEY]: schedule
-        }
-      });
-      return {
-        ok: true,
-        content: JSON.stringify(
-          {
-            taskId: task.id,
-            schedule,
-            note: 'Use POST /api/social-post-schedules/:taskId/action (approve | reject | cancel | run_now); list via GET /api/social-post-schedules.'
-          },
-          null,
-          2
-        )
-      };
-    }
-  };
-
   const spawnSubagentTool: ToolContract<{
     prompt: string;
     role?: string;
@@ -2132,7 +2045,6 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
     taskGetTool,
     taskUpdateTool,
     taskListTool,
-    scheduleSocialPostTool,
     harnessWriteSpecTool,
     spawnSubagentTool,
     spawnTeammateTool,
@@ -2194,7 +2106,7 @@ const BUILTIN_ACCESS: Record<string, NonNullable<ToolContract['access']>> = {
   secure_form: 'edit', register_machine: 'edit', unregister_machine: 'edit', copy_to_machine: 'edit',
   copy_from_machine: 'edit', claim_email_inbox: 'edit', room_route_turn: 'delegate', compact_context: 'edit',
   bash: 'bash', bg_run: 'bash', work_evidence: 'bash',
-  web_fetch: 'network', web_search: 'network', vision_analyze: 'network', schedule_social_post: 'network',
+  web_fetch: 'network', web_search: 'network', vision_analyze: 'network',
   send_message: 'network',
   spawn_subagent: 'delegate', spawn_teammate: 'delegate', a2ui_render: 'delegate', a2ui_delete_surface: 'delegate',
   claude_code: 'delegate', codex_exec: 'delegate', cursor_agent: 'delegate'

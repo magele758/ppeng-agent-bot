@@ -23,7 +23,6 @@ const CATALOG_NAMES = [
   'skill_propose',
   'tailscale_list_devices',
   'cron_create',
-  'schedule_social_post',
   'a2ui_render',
   'bash'
 ] as const;
@@ -150,7 +149,6 @@ test('global gates report disabled tools until daemon_control enables them', () 
   assertAvailable(pick(listed, 'web_fetch'), 'network');
   assertAvailable(pick(listed, 'bash'), 'execution');
   assertAvailable(pick(listed, 'cron_create'), 'schedule');
-  assertAvailable(pick(listed, 'schedule_social_post'), 'schedule');
   assertAvailable(pick(listed, 'browser_custom'), 'extensions');
   assertDisabled(pick(listed, 'lcu_js'), 'computer_use_disabled', 'computer');
   assertDisabled(pick(listed, 'browser_navigate'), 'browser_tools_disabled', 'browser');
@@ -185,7 +183,7 @@ test('routine dialogToolsEnabled false disables only cron_ tools', () => {
   store.setDaemonControl('routine.settings', { dialogToolsEnabled: false });
   const listed = rows(store, {});
   assertDisabled(pick(listed, 'cron_create'), 'routine_dialog_disabled', 'schedule');
-  assertAvailable(pick(listed, 'schedule_social_post'), 'schedule');
+  assertAvailable(pick(listed, 'web_fetch'), 'network');
 });
 
 test('browser and tailscale persisted settings win over env', () => {

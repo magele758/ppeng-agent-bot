@@ -58,9 +58,6 @@ Commands:
   send <sessionId> <message>
   attach <sessionId> <message>   same as send (attach-friendly alias)
   stream <sessionId> <message>   POST /api/sessions/:id/stream (SSE text)
-  research create <query...>
-  research run <taskId>
-  research show <taskId>
   swarm create <goal...>
   swarm start <runId>
   swarm show <runId>
@@ -277,37 +274,8 @@ async function runStream(subcommand: string | undefined, rest: string[]): Promis
   await streamTurn(sessionId, message);
 }
 
-async function createResearch(rest: string[]): Promise<void> {
-  const query = rest.join(' ').trim();
-  if (!query) throw new Error('Usage: research create <query...>');
-  const data = (await request('/api/research/tasks', {
-    method: 'POST',
-    body: JSON.stringify({ query })
-  })) as { task: { id: string; status: string } };
-  console.log(`${data.task.id} ${data.task.status}`);
-}
-
-async function runResearchTask(rest: string[]): Promise<void> {
-  const taskId = rest[0];
-  if (!taskId) throw new Error('Usage: research run <taskId>');
-  const data = await request(`/api/research/tasks/${taskId}/run`, { method: 'POST' });
-  console.log(JSON.stringify(data, null, 2));
-}
-
-async function showResearch(rest: string[]): Promise<void> {
-  const taskId = rest[0];
-  if (!taskId) throw new Error('Usage: research show <taskId>');
-  const data = await request(`/api/research/tasks/${taskId}`);
-  console.log(JSON.stringify(data, null, 2));
-}
-
-async function runResearch(subcommand: string | undefined, rest: string[]): Promise<void> {
-  const handled = await runSubcommand(
-    { create: createResearch, run: runResearchTask, show: showResearch },
-    subcommand,
-    rest
-  );
-  if (!handled) usage();
+async function retiredResearch(): Promise<void> {
+  throw new Error('The research command has been retired.');
 }
 
 async function createSwarm(rest: string[]): Promise<void> {
@@ -725,7 +693,7 @@ const commandHandlers: Record<string, CliHandler> = {
   send: (subcommand, rest) => runSessionMessage('send', subcommand, rest),
   attach: (subcommand, rest) => runSessionMessage('attach', subcommand, rest),
   stream: runStream,
-  research: runResearch,
+  research: retiredResearch,
   swarm: runSwarm,
   team: runTeam,
   session: runSession,
