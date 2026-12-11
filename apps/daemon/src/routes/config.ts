@@ -17,6 +17,7 @@ import {
   readMemorySettings,
   readModelCatalog,
   readWebSettings,
+  resolveEditionProfile,
   resolveEffectiveConfig,
   type CoreStorageContext,
   type EffectiveConfigInput,
@@ -96,7 +97,10 @@ export function configRoutes(runtime: RawAgentRuntime, deps: ConfigRoutesDeps): 
       method: 'GET',
       pattern: '/api/config/effective',
       handler: ({ response }) => {
-        json(response, 200, resolveEffectiveConfig(buildEffectiveConfigInput(runtime, deps)));
+        json(response, 200, {
+          ...resolveEffectiveConfig(buildEffectiveConfigInput(runtime, deps)),
+          edition: resolveEditionProfile(runtime.store, deps.env)
+        });
       }
     }
   ];

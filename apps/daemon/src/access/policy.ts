@@ -125,6 +125,8 @@ export function buildRoutePolicy(l: OwnerLookups): Map<string, RouteAccess> {
     ['GET /api/daemon/restart-request', ADMIN],
     ['POST /api/daemon/restart-request/ack', ADMIN],
     ['GET /api/config/effective', ADMIN],
+    ['GET /api/edition/profile', AUTHENTICATED],
+    ['PATCH /api/edition/profile', ADMIN],
 
     ['GET /api/factory/development/:machine/:repository', selfFiltered('factory')],
     ['PATCH /api/factory/development/:machine/:repository', ADMIN],
