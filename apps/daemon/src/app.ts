@@ -43,6 +43,7 @@ import { capabilitiesRoutes } from './routes/capabilities.js';
 import { compactRoutes } from './routes/compact.js';
 import { gatewaySettingsRoutes } from './routes/gateway-settings.js';
 import { configRoutes, type ConfigRoutesDeps } from './routes/config.js';
+import { editionProfileRoutes } from './routes/edition-profile.js';
 import { cronRoutes } from './routes/cron.js';
 import { dynToolRoutes } from './routes/dyn-tools.js';
 import { promptVariantRoutes } from './routes/prompt-variant.js';
@@ -131,6 +132,7 @@ export function buildDaemonRouter(deps: DaemonAppDeps): Router {
     .addAll(botHistoryRoutes(runtime))
     .addAll(cronRoutes(runtime))
     .addAll(configRoutes(runtime, { ...deps.config, env, repoRoot }))
+    .addAll(editionProfileRoutes(runtime, env))
     .addAll(loopRoutes(runtime))
     .addAll(durableRoutes(runtime))
     .addAll(inputSuggestionRoutes(runtime))

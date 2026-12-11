@@ -23,6 +23,7 @@ import {
   EVOLUTION_DISABLED_CODE,
   oauthStartupNeedsPublicOrigin,
   OAUTH_PUBLIC_ORIGIN_STARTUP_WARNING,
+  resolveEditionProfile,
   type CoreStorageContext,
 } from '@ppeng/agent-core';
 import { availableDomainIds, installedDomainBundles, loadDomainBundles } from './domain-loader.js';
@@ -380,9 +381,17 @@ const server = createServer(async (request, response) => {
 server.requestTimeout = 0;
 server.headersTimeout = 60_000;
 
+/** Explicit 0/false/no stays off. Otherwise skip only when the flag is not 1 and standard has not activated self-heal. */
+function selfHealAutoStartSkipped(): boolean {
+  const flag = String(env.RAW_AGENT_SELF_HEAL_AUTO_START ?? '').trim().toLowerCase();
+  if (['0', 'false', 'no'].includes(flag)) return true;
+  if (['1', 'true', 'yes'].includes(flag)) return false;
+  const edition = resolveEditionProfile(runtime.store, env);
+  return edition.profile === 'standard' && !edition.activeModules.includes('self-heal');
+}
+
 function maybeAutoStartSelfHeal(): void {
-  const v = String(env.RAW_AGENT_SELF_HEAL_AUTO_START ?? '').trim().toLowerCase();
-  if (!['1', 'true', 'yes'].includes(v)) return;
+  if (selfHealAutoStartSkipped()) return;
   try {
     const run = runtime.startSelfHealRun();
     log.info(`self-heal auto-start: run ${run.id} (policy from RAW_AGENT_SELF_HEAL_* env)`);
