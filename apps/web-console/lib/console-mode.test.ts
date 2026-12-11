@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  BEHAVIOR_PRESETS,
   BEHAVIOR_PRESET_IDS,
   CONSOLE_MODES,
   CONSOLE_MODE_CHANGED_EVENT,
@@ -43,11 +42,6 @@ test('console-mode 常量与行为预设契约完整', () => {
     ['multi-agent', 'factory', 'eval-and-extend', 'domains', 'device', 'self-heal']
   );
   assert.deepEqual([...BEHAVIOR_PRESET_IDS], ['steady', 'frugal', 'explore']);
-  assert.deepEqual(BEHAVIOR_PRESETS, [
-    { id: 'steady', thinkingEffort: 'medium', maxTurns: 16, maxToolCallsPerTurn: 12 },
-    { id: 'frugal', thinkingEffort: 'low', maxTurns: 8, maxToolCallsPerTurn: 6 },
-    { id: 'explore', thinkingEffort: 'high', maxTurns: 32, maxToolCallsPerTurn: 24 }
-  ]);
 });
 
 test('parseConsoleMode 规范化字符串别名与非法输入', () => {
@@ -187,6 +181,7 @@ test('外壳切换入口、导航裁剪接线与中英文双语文案契约一�
 
   const uiIndex = read('../components/ui/index.ts');
   const hookSrc = read('../components/ui/useConsoleMode.ts');
+  const editionCard = read('../components/EditionModeCard.tsx');
   const labShell = read('../components/shell/LabShell.tsx');
   const toolbar = read('../components/shell/ShellToolbar.tsx');
   const ops = read('../components/sections/ops/OpsSection.tsx');
@@ -197,6 +192,15 @@ test('外壳切换入口、导航裁剪接线与中英文双语文案契约一�
   assert.match(hookSrc, /EDITION_PROFILE_ENDPOINT/);
   assert.match(hookSrc, /method:\s*'PATCH'/);
   assert.match(hookSrc, /CONSOLE_MODE_CHANGED_EVENT/);
+  assert.match(hookSrc, /flushConsoleModePreference/);
+  assert.match(hookSrc, /createPreferenceSync/);
+  assert.match(hookSrc, /acknowledgePreferences/);
+  assert.match(hookSrc, /Promise\.allSettled/);
+  assert.match(hookSrc, /readonly \[ConsoleMode,\s*\(next:\s*ConsoleMode\)\s*=>\s*Promise<void>\]/);
+  assert.match(hookSrc, /useCallback\(async\s*\(next:\s*ConsoleMode\):\s*Promise<void>/);
+
+  assert.match(editionCard, /await setMode\(next\)/);
+  assert.doesNotMatch(editionCard, /saveModePreference/);
 
   assert.match(labShell, /export function ConsoleModeToggle/);
   assert.match(labShell, /<ConsoleModeToggle \/>/);

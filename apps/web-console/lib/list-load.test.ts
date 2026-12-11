@@ -19,3 +19,8 @@ test('settleList replaces rows after a successful response, including an empty l
   assert.deepEqual(next.items, []);
   assert.deepEqual(next.state, { loaded: true, error: false });
 });
+
+test('idleLabListState omits retired socialSchedules list key', () => {
+  const state = idleLabListState();
+  assert.equal('socialSchedules' in state, false);
+});

@@ -1,5 +1,6 @@
 import {test,expect} from '@playwright/test';
 import {allocateBot} from './helpers/bot-first-task';
+import {enableLabConsoleMode} from './helpers/console-mode';
 
 test('Bot basics save, fail and report effect without losing input [AC:bot-settings-flow#AC-4] [AC:bot-settings-flow#AC-7]',async({page,request})=>{
  const {bot,release}=await allocateBot(request);
@@ -61,6 +62,7 @@ test('create Bot opens its conversation with optional appearance collapsed [AC:b
 });
 
 test('global panel saves routing and live capabilities with honest status [AC:bot-settings-flow#AC-8] [AC:bot-settings-flow#AC-9] [AC:bot-settings-flow#AC-7]',async({page,request})=>{
+ await enableLabConsoleMode(page);
  const priorSkills=(await(await request.get('/api/skills/settings')).json()).effective;
  const priorCapabilities=(await(await request.get('/api/runtime-capabilities')).json()).settings;
  try {

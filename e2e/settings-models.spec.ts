@@ -1,4 +1,5 @@
 import { test, expect, type Page, type Route } from '@playwright/test';
+import { enableLabConsoleMode } from './helpers/console-mode';
 
 type Provider = {
   id: string;
@@ -235,36 +236,43 @@ test.describe('Settings: search, saved states, gateway, theme', () => {
     await expect(page.locator('#setting-language')).toBeVisible();
   });
 
-  test('fallback card flags unsaved edits and confirms saves [AC:settings-models-onboarding#AC-7]', async ({ page }) => {
+  test('fallback card flags unsaved edits and confirms saves [AC:settings-models-onboarding#AC-7]', async ({ page, request }) => {
+    await enableLabConsoleMode(page);
     await page.addInitScript(() => window.localStorage.setItem('lab.settings.advanced', '1'));
-    let chain: Array<{ providerId: string; modelId: string }> = [];
-    const view = () => ({
-      settings: { chain, enabled: true, updatedAt: NOW },
-      options: [{ providerId: 'p1', providerName: 'Prov', modelId: 'm1', kind: 'openai-compatible' }],
-      chainStatus: chain.map((c) => ({ ...c, usable: true })),
-      effective: { enabled: chain.length > 0, source: chain.length ? 'ui' : 'default' }
-    });
-    await page.route('**/api/model-fallback/settings', async (route) => {
-      if (route.request().method() === 'PATCH') {
-        chain = (route.request().postDataJSON() as { chain: typeof chain }).chain;
-      }
-      await fulfillJson(route, view());
-    });
-    await mockModelCatalog(page);
-    await page.goto('/#/settings/experimental');
-    const card = page.locator('#card-model-fallback');
-    await expect(card.getByRole('button', { name: '保存备选链' })).toBeDisabled({ timeout: 15_000 });
-    await expect(card.getByText('有未保存的修改')).toHaveCount(0);
+    try {
+      let chain: Array<{ providerId: string; modelId: string }> = [];
+      const view = () => ({
+        settings: { chain, enabled: true, updatedAt: NOW },
+        options: [{ providerId: 'p1', providerName: 'Prov', modelId: 'm1', kind: 'openai-compatible' }],
+        chainStatus: chain.map((c) => ({ ...c, usable: true })),
+        effective: { enabled: chain.length > 0, source: chain.length ? 'ui' : 'default' }
+      });
+      await page.route('**/api/model-fallback/settings', async (route) => {
+        if (route.request().method() === 'PATCH') {
+          chain = (route.request().postDataJSON() as { chain: typeof chain }).chain;
+        }
+        await fulfillJson(route, view());
+      });
+      await mockModelCatalog(page);
+      await page.goto('/#/settings/experimental');
+      const card = page.locator('#card-model-fallback');
+      await expect(card.getByRole('button', { name: '保存备选链' })).toBeDisabled({ timeout: 15_000 });
+      await expect(card.getByText('有未保存的修改')).toHaveCount(0);
 
-    await card.getByLabel('添加备选模型').selectOption({ label: 'Prov / m1' });
-    await card.getByRole('button', { name: '添加', exact: true }).click();
-    await expect(card.getByText('有未保存的修改')).toBeVisible();
-    await expect(card.getByRole('button', { name: '保存备选链' })).toBeEnabled();
+      await card.getByLabel('添加备选模型').selectOption({ label: 'Prov / m1' });
+      await card.getByRole('button', { name: '添加', exact: true }).click();
+      await expect(card.getByText('有未保存的修改')).toBeVisible();
+      await expect(card.getByRole('button', { name: '保存备选链' })).toBeEnabled();
 
-    await card.getByRole('button', { name: '保存备选链' }).click();
-    await expect(card.getByRole('status').filter({ hasText: '已保存' })).toBeVisible();
-    await expect(card.getByText('有未保存的修改')).toHaveCount(0);
-    await expect(card.getByRole('button', { name: '保存备选链' })).toBeDisabled();
+      await card.getByRole('button', { name: '保存备选链' }).click();
+      await expect(card.getByRole('status').filter({ hasText: '已保存' })).toBeVisible();
+      await expect(card.getByText('有未保存的修改')).toHaveCount(0);
+      await expect(card.getByRole('button', { name: '保存备选链' })).toBeDisabled();
+    } finally {
+      await request.patch('/api/user/preferences', {
+        data: { values: { 'lab.settings.advanced': null }, initialize: false }
+      });
+    }
   });
 
   test('gateway card never shows secrets and only sends what changed [AC:settings-models-onboarding#AC-7] [AC:settings-models-onboarding#AC-8]', async ({

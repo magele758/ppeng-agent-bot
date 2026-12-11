@@ -1,18 +1,29 @@
 import { test, expect } from '@playwright/test';
+import { enableLabConsoleMode } from './helpers/console-mode';
 
 test.describe('Lab new surfaces', () => {
-  test('settings and knowledge pages keep goal / sandbox / event-log / ingestion cards [AC:console-navigation#AC-3]', async ({ page }) => {
+  test.beforeEach(async ({ page }) => {
+    await enableLabConsoleMode(page);
+  });
+
+  test('settings and knowledge pages keep goal / sandbox / event-log / ingestion cards [AC:console-navigation#AC-3]', async ({ page, request }) => {
     await page.addInitScript(() => window.localStorage.setItem('lab.settings.advanced', '1'));
-    await page.goto('/#/settings/behavior');
-    const settings = page.locator('#section-settings');
-    await expect(settings).toBeVisible();
-    await expect(settings.getByRole('heading', { name: '目标（Goal）' })).toBeVisible({ timeout: 15_000 });
-    await page.locator('#settings-cat-safety').click();
-    await expect(settings.getByRole('heading', { name: '命令沙箱' })).toBeVisible();
-    await page.locator('#settings-cat-integrations').click();
-    await expect(settings.getByRole('heading', { name: 'EventLog / Saga' })).toBeVisible();
-    await page.goto('/#/knowledge/ingestion');
-    await expect(page.locator('#section-knowledge').getByRole('heading', { name: '附件与浏览器' })).toBeVisible();
+    try {
+      await page.goto('/#/settings/behavior');
+      const settings = page.locator('#section-settings');
+      await expect(settings).toBeVisible();
+      await expect(settings.getByRole('heading', { name: '目标（Goal）' })).toBeVisible({ timeout: 15_000 });
+      await page.locator('#settings-cat-safety').click();
+      await expect(settings.getByRole('heading', { name: '命令沙箱' })).toBeVisible();
+      await page.locator('#settings-cat-integrations').click();
+      await expect(settings.getByRole('heading', { name: 'EventLog / Saga' })).toBeVisible();
+      await page.goto('/#/knowledge/ingestion');
+      await expect(page.locator('#section-knowledge').getByRole('heading', { name: '附件与浏览器' })).toBeVisible();
+    } finally {
+      await request.patch('/api/user/preferences', {
+        data: { values: { 'lab.settings.advanced': null }, initialize: false }
+      });
+    }
   });
 
   test('Teams tab shows DAG planner [AC:console-navigation#AC-3]', async ({ page }) => {

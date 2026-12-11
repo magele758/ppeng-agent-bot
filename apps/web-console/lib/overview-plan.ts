@@ -16,7 +16,7 @@ export interface OverviewLocation {
 const ALWAYS: readonly LabListKey[] = ['approvals'];
 
 const BY_PAGE: Record<string, readonly LabListKey[]> = {
-  'tasks/queue': ['tasks', 'socialSchedules', 'jobs'],
+  'tasks/queue': ['tasks', 'jobs'],
   'tasks/runs': ['orchestrationRuns', 'swarmRuns'],
   'tasks/inbox': ['workspaces', 'mail', 'outboundDrafts'],
   'agents/teams': ['mail', 'swarmRuns']

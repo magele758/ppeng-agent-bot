@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { settleList, type LabListKey } from './list-load.ts';
 import { AGENTS_REFRESH_MS, META_REFRESH_MS, createOverviewCadence, overviewListsFor, refreshForPage } from './overview-plan.ts';
 
-const ALL: LabListKey[] = ['tasks', 'socialSchedules', 'approvals', 'outboundDrafts', 'jobs', 'workspaces', 'mail', 'swarmRuns', 'orchestrationRuns'];
+const ALL: LabListKey[] = ['tasks', 'approvals', 'outboundDrafts', 'jobs', 'workspaces', 'mail', 'swarmRuns', 'orchestrationRuns'];
 const chat = { section: 'bot', sub: null };
 const queue = { section: 'tasks', sub: 'queue' };
 
@@ -44,7 +44,7 @@ test('on a chat page only pending approvals are read; lists shown elsewhere are 
 
 test('each page reads the lists it displays [AC:lab-startup-request-load#AC-8]', () => {
   const lists = (section: string, sub: string | null) => [...overviewListsFor({ section, sub })].sort();
-  assert.deepEqual(lists('tasks', 'queue'), ['approvals', 'jobs', 'socialSchedules', 'tasks']);
+  assert.deepEqual(lists('tasks', 'queue'), ['approvals', 'jobs', 'tasks']);
   assert.deepEqual(lists('tasks', null), lists('tasks', 'queue'), 'the tasks section opens on the queue');
   assert.deepEqual(lists('tasks', 'runs'), ['approvals', 'orchestrationRuns', 'swarmRuns']);
   assert.deepEqual(lists('tasks', 'inbox'), ['approvals', 'mail', 'outboundDrafts', 'workspaces']);
@@ -77,7 +77,7 @@ test('arriving on a page loads its lists, and timer refreshes keep them current 
 
   h.cadence.markTimer();
   const onTimer = await h.refresh(queue);
-  assert.deepEqual(onTimer.requested.sort(), ['approvals', 'jobs', 'socialSchedules', 'tasks']);
+  assert.deepEqual(onTimer.requested.sort(), ['approvals', 'jobs', 'tasks']);
 });
 
 test('version, health and agents are re-read by the timer at most every thirty seconds [AC:lab-startup-request-load#AC-9]', async () => {

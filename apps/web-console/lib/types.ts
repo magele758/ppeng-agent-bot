@@ -11,7 +11,6 @@ export type {
   ApiAgentInfo as AgentInfo,
   ApiBotInfo as BotInfo,
   ApiTaskSummary as TaskSummary,
-  ApiSocialPostScheduleItem as SocialPostScheduleItem,
   ApiApprovalItem as ApprovalItem,
   ApiMailItem as MailItem,
 } from '@ppeng/api-types';

@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { enableLabConsoleMode } from './helpers/console-mode';
 
 test('Bot tasks retain existing history and dispatch work from Tasks [AC:bot-entry-simplification#AC-5]', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('lab.locale', 'zh'));
@@ -22,6 +23,7 @@ test('Bot tasks retain existing history and dispatch work from Tasks [AC:bot-ent
 });
 
 test('Bot global limits live in Settings with save and failure feedback [AC:bot-entry-simplification#AC-6]', async ({ page }) => {
+  await enableLabConsoleMode(page);
   await page.addInitScript(() => localStorage.setItem('lab.locale', 'zh'));
   let context = 65536; let perBot = 20; let fail = false;
   await page.route('**/api/bot-context-settings', async route => {

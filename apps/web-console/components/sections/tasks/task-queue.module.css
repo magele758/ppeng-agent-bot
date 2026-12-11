@@ -235,10 +235,6 @@
   background: var(--ui-home-text-tertiary, var(--ui-text-muted));
 }
 
-.bandDotSchedule {
-  background: var(--ui-home-info, var(--ui-accent));
-}
-
 .bandDotJob {
   background: var(--ui-home-text-secondary, var(--ui-text-muted));
 }

@@ -53,7 +53,7 @@ export function ConsoleModeToggle() {
             aria-pressed={active}
             aria-label={hint}
             title={hint}
-            onClick={() => setMode(option)}
+            onClick={() => void setMode(option)}
           >
             {label}
           </button>

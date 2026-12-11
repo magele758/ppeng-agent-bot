@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { enableLabConsoleMode } from './helpers/console-mode';
 
 type FallbackBody = { settings: { chain: Array<{ providerId: string; modelId: string }> } };
 
@@ -25,10 +26,14 @@ test.describe('Model fallback card', () => {
 
   test.afterAll(async ({ request }) => {
     await request.patch('/api/model-fallback/settings', { data: { chain: [], enabled: false } });
+    await request.patch('/api/user/preferences', {
+      data: { values: { 'lab.settings.advanced': null }, initialize: false }
+    });
     if (providerId) await request.delete(`/api/model-providers/${providerId}`);
   });
 
   test('build an ordered chain, save, and keep it after reload [AC:model-fallback#AC-1]', async ({ page, request }) => {
+    await enableLabConsoleMode(page);
     await page.addInitScript(() => window.localStorage.setItem('lab.settings.advanced', '1'));
     await page.goto('/#/settings/experimental');
     const card = page.locator('#card-model-fallback');

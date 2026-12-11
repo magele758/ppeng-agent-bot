@@ -1,4 +1,5 @@
 import { test, expect, type APIRequestContext } from '@playwright/test';
+import { enableLabConsoleMode } from './helpers/console-mode';
 
 const LOOP_DEFAULTS = {
   defaultTaskMode: 'auto',
@@ -18,7 +19,8 @@ async function resetSettings(request: APIRequestContext) {
 }
 
 test.describe('Settings categories: behavior / safety / tools / integrations', () => {
-  test.beforeEach(async ({ request }) => {
+  test.beforeEach(async ({ page, request }) => {
+    await enableLabConsoleMode(page);
     await resetSettings(request);
   });
   test.afterEach(async ({ request }) => {
@@ -155,6 +157,14 @@ test.describe('Settings categories: behavior / safety / tools / integrations', (
   test('English locale renders all four categories without Chinese text [AC:settings-categories#AC-8]', async ({
     page
   }) => {
+    await page.route('**/api/user/preferences', (route) =>
+      route.fulfill({
+        json: {
+          scope: 'settings-categories-en',
+          values: { 'lab.locale': 'en', 'lab.settings.advanced': '1', 'lab.consoleMode': 'lab' }
+        }
+      })
+    );
     await page.addInitScript(() => {
       window.localStorage.setItem('lab.locale', 'en');
       window.localStorage.setItem('lab.settings.advanced', '1');

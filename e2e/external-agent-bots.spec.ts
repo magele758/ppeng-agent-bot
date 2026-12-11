@@ -1,6 +1,8 @@
 import {test,expect} from '@playwright/test';
+import {enableLabConsoleMode} from './helpers/console-mode';
 
 test('Lab configures inbound Bot grants and scoped remote connections in both languages [AC:external-agent-bots#AC-3]',async({page,request})=>{
+ await enableLabConsoleMode(page);
  const inboundPath='/api/external-agents/settings', remotePath='/api/external-agents/connections';
  const before=(await (await request.get(inboundPath)).json()).settings;
  const remoteBefore=(await (await request.get(remotePath)).json()).settings;
@@ -35,9 +37,13 @@ test('Lab configures inbound Bot grants and scoped remote connections in both la
   await expect(card.locator('[data-external-agent-connection]').last().getByLabel('服务地址',{exact:true})).toHaveValue('https://peer.example.com');
   const saved=(await (await request.get(remotePath)).json()).settings;
   expect(JSON.stringify(saved)).not.toContain(token);
+  await request.patch('/api/user/preferences',{data:{values:{'lab.locale':'en'},initialize:false}});
   await page.evaluate(()=>localStorage.setItem('lab.locale','en'));
   await page.reload();
   await expect(card.getByRole('button',{name:'Add remote connection',exact:true})).toBeVisible();
   await expect(inbound.getByLabel('Allowed Bots',{exact:true}).last()).toHaveValue(bot.id);
- } finally {await request.patch(inboundPath,{data:before});await request.patch(remotePath,{data:remoteBefore});}
+ } finally {
+  await request.patch('/api/user/preferences',{data:{values:{'lab.locale':null},initialize:false}});
+  await request.patch(inboundPath,{data:before});await request.patch(remotePath,{data:remoteBefore});
+ }
 });

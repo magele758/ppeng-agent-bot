@@ -3,7 +3,7 @@
 import { formatRelativeTime, getBotInitials, relativeTimeLabelsFrom } from '@/lib/bot-tasks-view';
 import { useI18n } from '@/lib/i18n';
 import { extractJobDisplayTitle, extractQueueTaskPreview, resolveAgentLabel } from '@/lib/task-queue-view';
-import type { BotInfo, SocialPostScheduleItem, TaskSummary } from '@/lib/types';
+import type { BotInfo, TaskSummary } from '@/lib/types';
 import type { JobRow } from '../../shell/LabProvider';
 import { TaskQueueStatusBadge } from './TaskQueueStatusBadge';
 import { firstLineSnippet } from './task-queue-ui-helpers';
@@ -55,38 +55,6 @@ export function TaskQueueTaskRow({
       <span className={styles.rowLine3}>
         <span className={styles.rowPreview}>{preview}</span>
         <TaskQueueStatusBadge status={task.status} />
-      </span>
-    </button>
-  );
-}
-
-export function TaskQueueScheduleRow({
-  schedule,
-  selected,
-  onSelect
-}: {
-  schedule: SocialPostScheduleItem;
-  selected: boolean;
-  onSelect: () => void;
-}) {
-  const { t } = useI18n();
-  const channelText = schedule.channels.join(' · ') || t('tasks.queue.scheduleTypeBadge');
-
-  return (
-    <button {...rowProps(selected, onSelect)}>
-      <span className={styles.rowLine1}>
-        <span className={styles.rowActor}>
-          <span className={styles.avatar} aria-hidden="true">
-            {getBotInitials(channelText)}
-          </span>
-          <span className={styles.actorName}>{channelText}</span>
-        </span>
-        <RowTimestamp iso={schedule.publishAt} />
-      </span>
-      <span className={styles.rowTitle}>{schedule.title}</span>
-      <span className={styles.rowLine3}>
-        <span className={styles.rowPreview}>{schedule.publishAt}</span>
-        <TaskQueueStatusBadge status={schedule.status} />
       </span>
     </button>
   );
