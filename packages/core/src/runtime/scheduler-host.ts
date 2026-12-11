@@ -4,6 +4,7 @@ import {SourceLedger} from '../learning/sources.js';
  */
 
 import { stampSessionWake, wakeFromSchedulerReason, expireDueUnattendedApprovals } from '../approval/unattended-approval.js';
+import { isLabModuleActive, type ResolvedEditionProfile } from '../config/edition-profile.js';
 import { RoutineRunStore, drainRoutineRuns, materializeRoutineOccurrences, repairRoutineOwnerSession } from '../cron/routine-runtime.js';
 import { CronJobStore } from '../cron/cron-store.js';
 import {
@@ -43,6 +44,8 @@ export interface SchedulerTickHost {
 export interface SchedulerTickOptions {
   /** Timer callers can release the tick while self-heal and recovery finish. */
   background?: boolean;
+  /** The runtime's resolved profile for this tick. */
+  edition?: ResolvedEditionProfile;
 }
 
 function hasSavedDaydreamWork(db: SqliteStateStore['db'], enabledBots: string[]): boolean {
@@ -179,23 +182,50 @@ async function runSchedulerStep(host: SchedulerTickHost, name: string, fn: () =>
 
 const selfHealInFlight = new WeakMap<SqliteStateStore, Promise<void>>();
 
-function tickSelfHeal(host: SchedulerTickHost): Promise<void> {
+function shouldTickSelfHeal(store: SqliteStateStore, edition?: ResolvedEditionProfile): boolean {
+  if (!edition || isLabModuleActive(edition, 'self-heal')) return true;
+  const autoStart = process.env.RAW_AGENT_SELF_HEAL_AUTO_START?.trim().toLowerCase();
+  if (autoStart === '1' || autoStart === 'true' || autoStart === 'yes') return true;
+  return Boolean(store.db.prepare(`
+    SELECT 1 FROM self_heal_runs WHERE stopped = 0
+    AND status IN ('pending', 'running_tests', 'fixing', 'tests_passed', 'merging', 'restart_pending')
+    LIMIT 1
+  `).get());
+}
+
+function tickSelfHeal(host: SchedulerTickHost, edition?: ResolvedEditionProfile): Promise<void> | undefined {
   const running = selfHealInFlight.get(host.store);
   if (running) return running;
+  if (!shouldTickSelfHeal(host.store, edition)) return undefined;
   const work = runSchedulerStep(host, 'self-heal', () => host.selfHeal.processRuns())
     .finally(() => selfHealInFlight.delete(host.store));
   selfHealInFlight.set(host.store, work);
   return work;
 }
 
+function multiAgentSteps(store: SqliteStateStore, edition?: ResolvedEditionProfile): {
+  swarm: number; teamDag: number; orchestration: number;
+} {
+  if (!edition || isLabModuleActive(edition, 'multi-agent')) {
+    return { swarm: 1, teamDag: 1, orchestration: 1 };
+  }
+  return store.db.prepare(`
+    SELECT EXISTS(SELECT 1 FROM swarm_runs WHERE status IN ('planning', 'running', 'reviewing')) AS swarm,
+           EXISTS(SELECT 1 FROM team_plans WHERE status = 'running') AS teamDag,
+           EXISTS(SELECT 1 FROM orchestration_runs WHERE status = 'running') AS orchestration
+  `).get() as { swarm: number; teamDag: number; orchestration: number };
+}
+
 export async function runScheduler(host: SchedulerTickHost, options: SchedulerTickOptions = {}): Promise<void> {
   expireDueUnattendedApprovals(host.store);
-  const selfHeal = tickSelfHeal(host);
-  await runSchedulerStep(host, 'swarm', () => host.swarmExecutor.tick());
-  if (host.teamDagExecutor) {
-    await runSchedulerStep(host, 'team-dag', () => host.teamDagExecutor!.tick());
+  const selfHeal = tickSelfHeal(host, options.edition);
+  const { swarm, teamDag, orchestration } = multiAgentSteps(host.store, options.edition);
+  if (swarm) await runSchedulerStep(host, 'swarm', () => host.swarmExecutor.tick());
+  const teamDagExecutor = host.teamDagExecutor;
+  if (teamDag && teamDagExecutor) {
+    await runSchedulerStep(host, 'team-dag', () => teamDagExecutor.tick());
   }
-  await runSchedulerStep(host, 'orchestration', () => host.orchestrationEngine.tick());
+  if (orchestration) await runSchedulerStep(host, 'orchestration', () => host.orchestrationEngine.tick());
   await runSchedulerStep(host, 'cron', () => tickCronJobs(host));
   const recovery = tickDurableRecovery(host);
   if (!options.background) await recovery;

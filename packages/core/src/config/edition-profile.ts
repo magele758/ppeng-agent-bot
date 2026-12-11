@@ -91,10 +91,10 @@ export function writeEditionProfile(
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new ValidationError('Expected an edition profile settings object');
   }
-  const previous = store.getDaemonControl?.(EDITION_PROFILE_KEY) as Partial<EditionProfileSettings> | undefined;
+  const previous = resolveEditionProfile(store, env);
   const next: EditionProfileSettings = {
-    profile: parseEditionProfile(previous?.profile) ?? 'standard',
-    enabledModules: normalizeLabModules(previous?.enabledModules)
+    profile: previous.profile,
+    enabledModules: previous.enabledModules
   };
   if ('profile' in raw) {
     const parsed = parseEditionProfile(raw.profile);

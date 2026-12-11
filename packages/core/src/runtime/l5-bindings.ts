@@ -208,6 +208,7 @@ export interface L5Bindable {
   promptBuilder: PromptBuilder;
   mcpManager: { ensureLoaded(sessionId: string): Promise<void> };
   extensionRegistry: ExtensionRegistry;
+  hasRegisteredExtensions?(): boolean;
   maxTurnsPerRun: number;
   maxParallelToolCalls: number;
   envApprovalPolicy: ApprovalPolicy | undefined;
@@ -658,6 +659,12 @@ function prepareCapabilityPinChecks(store: SqliteStateStore) {
   return capabilities;
 }
 
+function hasRegisteredExtensions(rt: L5Bindable): boolean {
+  return rt.hasRegisteredExtensions?.() ?? Boolean(rt.extensionRegistry?.list().length);
+}
+
+const skippedAfterToolExtension = Promise.resolve(undefined);
+
 export function toolLoopDepsFrom(rt: L5Bindable): ToolLoopDeps {
   const capabilityPins = prepareCapabilityPinChecks(rt.store);
   return {
@@ -674,15 +681,15 @@ export function toolLoopDepsFrom(rt: L5Bindable): ToolLoopDeps {
         payload: event.payload
       });
     },
-    runAfterToolExtension: async (ctx) => {
-      const r = await rt.extensionRegistry.run('after_tool', {
+    runAfterToolExtension: (ctx) => {
+      if (!hasRegisteredExtensions(rt)) return skippedAfterToolExtension;
+      return rt.extensionRegistry.run('after_tool', {
         sessionId: ctx.sessionId,
         tool: ctx.tool,
         input: ctx.input,
         ok: ctx.ok,
         content: ctx.content
-      });
-      return r.systemMessage ? { systemMessage: r.systemMessage } : undefined;
+      }).then((result) => result.systemMessage ? { systemMessage: result.systemMessage } : undefined);
     },
     settingsStore: rt.store,
     durableJournal: rt.store.durableJournal,
@@ -1743,9 +1750,9 @@ export function bindTurnKernelHost(rt: L5Bindable): TurnKernelHost {
         }
         systemMessage = script.systemMessage;
       }
-      const extPhase = phase === 'subagent_stop' ? 'stop' : phase;
-      if (extPhase === 'session_start' || extPhase === 'before_turn' || extPhase === 'stop') {
-        const ext = await rt.extensionRegistry.run(extPhase, {
+      if (!hasRegisteredExtensions(rt)) return { systemMessage };
+      if (scriptPhase === 'session_start' || scriptPhase === 'before_turn' || scriptPhase === 'stop') {
+        const ext = await rt.extensionRegistry.run(scriptPhase, {
           sessionId,
           agentId,
           meta: { turn, ...meta }
