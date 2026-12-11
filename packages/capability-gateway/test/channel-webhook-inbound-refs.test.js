@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseGenericWebhookInbound } from '../dist/channels/turn-kernel.js';
+import { parseGenericWebhookInbound } from '../dist/channels/channel-turn.js';
 
 test('parseGenericWebhookInbound carries references and inReplyTo aliases [AC:r5-26-inbound-refs#AC-1] [AC:r5-26-inbound-refs#AC-4]', () => {
   const inbound = parseGenericWebhookInbound('mail', 'email', {

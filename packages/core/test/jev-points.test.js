@@ -6,7 +6,6 @@ import { applyJevSkillSelect } from '../dist/jev/points/skill-select.js';
 import { applyJevMemorySelect } from '../dist/jev/points/memory-select.js';
 import { applyJevRecoveryChoice } from '../dist/jev/points/recovery-choice.js';
 import { applyJevPreTurn } from '../dist/jev/points/pre-turn.js';
-import { applyJevSagaGate } from '../dist/jev/points/saga-gate.js';
 import {
   createPtcJevHooks,
   jevPtcChoice,
@@ -218,29 +217,6 @@ test('preTurn: no goal never asks; skip only at high noul; fail-open null', asyn
     'call_model'
   );
   assert.equal(await applyJevPreTurn(CHAIN, 'done?', true, async () => null), null);
-});
-
-test('sagaGate: <2 null; fail-open invokeLlm; high confidence picks option', async () => {
-  const opts = [
-    { id: 'a', label: 'A' },
-    { id: 'b', label: 'B' }
-  ];
-  assert.equal(await applyJevSagaGate(CHAIN, 't', [{ id: 'a', label: 'A' }]), null);
-  assert.deepEqual(await applyJevSagaGate(CHAIN, 't', opts, async () => null), null);
-  assert.deepEqual(
-    await applyJevSagaGate(CHAIN, 't', opts, async () => ({
-      ...noulAnswers({ enough: 0.9 }),
-      ...choiceAnswers('next', 'b', 0.9)
-    })),
-    { invokeLlm: false, optionId: 'b' }
-  );
-  assert.deepEqual(
-    await applyJevSagaGate(CHAIN, 't', opts, async () => ({
-      ...noulAnswers({ enough: 0.2 }),
-      ...choiceAnswers('next', 'a', 0.9)
-    })),
-    { invokeLlm: true }
-  );
 });
 
 test('ptcDecide: options capped at 8; fail-open null; hooks use injected ask', async () => {

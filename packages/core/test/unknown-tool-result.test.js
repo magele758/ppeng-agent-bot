@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { findSimilarToolName } from '../dist/recovery/find-similar-tool-name.js';
-import { buildUnknownToolResultContent } from '../dist/recovery/unknown-tool-result.js';
+import { buildUnknownToolResultContent, findSimilarToolName } from '@ppeng/agent-loop';
 
 test('findSimilarToolName: exact after normalize', () => {
   assert.equal(findSimilarToolName('Read_File', ['read_file', 'bash']), 'read_file');

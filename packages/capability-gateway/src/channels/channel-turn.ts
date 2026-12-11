@@ -98,6 +98,26 @@ export async function processChannelTurn(
   }
 }
 
+function trimmedString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed || undefined;
+}
+
+function extractWebhookThreadingFields(
+  body: Record<string, unknown>
+): Pick<ChannelInboundEnvelope, 'messageId' | 'subject' | 'inReplyTo' | 'references'> {
+  const fields: Pick<ChannelInboundEnvelope, 'messageId' | 'subject' | 'inReplyTo' | 'references'> = {};
+  const messageId = trimmedString(body.messageId) ?? trimmedString(body.message_id);
+  if (messageId) fields.messageId = messageId;
+  if (typeof body.subject === 'string') fields.subject = body.subject;
+  const inReplyTo = trimmedString(body.inReplyTo) ?? trimmedString(body.in_reply_to);
+  if (inReplyTo) fields.inReplyTo = inReplyTo;
+  const references = trimmedString(body.references);
+  if (references) fields.references = references;
+  return fields;
+}
+
 /** Parse a generic webhook JSON body into an inbound envelope (Telegram-ish / custom). */
 export function parseGenericWebhookInbound(
   channelId: string,
@@ -108,23 +128,7 @@ export function parseGenericWebhookInbound(
   const message = (body.message ?? body.edited_message) as
     | { text?: string; chat?: { id?: number | string }; from?: { id?: number | string } }
     | undefined;
-  const messageId =
-    typeof body.messageId === 'string' && body.messageId.trim()
-      ? body.messageId.trim()
-      : typeof body.message_id === 'string' && body.message_id.trim()
-        ? body.message_id.trim()
-        : undefined;
-  const subject = typeof body.subject === 'string' ? body.subject : undefined;
-  const inReplyTo =
-    typeof body.inReplyTo === 'string' && body.inReplyTo.trim()
-      ? body.inReplyTo.trim()
-      : typeof body.in_reply_to === 'string' && body.in_reply_to.trim()
-        ? body.in_reply_to.trim()
-        : undefined;
-  const references =
-    typeof body.references === 'string' && body.references.trim()
-      ? body.references.trim()
-      : undefined;
+  const threading = extractWebhookThreadingFields(body);
 
   if (message?.text && message.chat?.id != null) {
     return {
@@ -134,10 +138,7 @@ export function parseGenericWebhookInbound(
       conversationKey: String(message.chat.id),
       senderId: message.from?.id != null ? String(message.from.id) : undefined,
       text: message.text,
-      ...(messageId ? { messageId } : {}),
-      ...(subject !== undefined ? { subject } : {}),
-      ...(inReplyTo ? { inReplyTo } : {}),
-      ...(references ? { references } : {}),
+      ...threading,
       raw: body
     };
   }
@@ -151,10 +152,7 @@ export function parseGenericWebhookInbound(
       conversationKey: String(body.conversationKey ?? body.chatId ?? body.senderId ?? 'default'),
       senderId: body.senderId != null ? String(body.senderId) : undefined,
       text: body.text,
-      ...(messageId ? { messageId } : {}),
-      ...(subject !== undefined ? { subject } : {}),
-      ...(inReplyTo ? { inReplyTo } : {}),
-      ...(references ? { references } : {}),
+      ...threading,
       raw: body
     };
   }

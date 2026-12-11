@@ -1,4 +1,12 @@
 export { deliverToChannel } from './channels.js';
+export { processChannelTurn, parseGenericWebhookInbound } from './channels/channel-turn.js';
+export type {
+  ChannelInboundKind,
+  ChannelInboundEnvelope,
+  ChannelOutboundEnvelope,
+  ChannelTurnResult,
+  ChannelTurnKernelDeps
+} from './channels/channel-turn.js';
 export {
   resolveEmailReplySubject,
   buildEmailReplyReferences,

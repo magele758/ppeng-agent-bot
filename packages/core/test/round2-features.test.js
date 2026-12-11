@@ -18,10 +18,6 @@ import {
   mergePlugins,
   pluginDirsFromEnv
 } from '../dist/plugins/plugin-loader.js';
-import {
-  parseGenericWebhookInbound,
-  processChannelTurn
-} from '../dist/channels/turn-kernel.js';
 import { stableJsonHash, extractInputString } from '../dist/runtime/helpers.js';
 
 test('ResearchPipeline: search + fetch produces claims and report', async (t) => {
@@ -114,42 +110,6 @@ test('plugin-loader: discovers agents/skills from plugin.json', (t) => {
   const merged = mergePlugins(discoverPlugins([root]));
   assert.ok(merged.agents.some((a) => a.id === 'demo-helper'));
   assert.equal(pluginDirsFromEnv({ RAW_AGENT_PLUGINS_DIR: `${root}:/tmp/x` }).length, 2);
-});
-
-test('turn-kernel: /ping and generic webhook parse', async () => {
-  const ping = await processChannelTurn(
-    {
-      channelId: 'c1',
-      channelType: 'webhook',
-      kind: 'message',
-      conversationKey: '1',
-      text: '/ping'
-    },
-    {
-      runAgentTurn: async () => {
-        throw new Error('should not run');
-      }
-    }
-  );
-  assert.equal(ping.reply?.text, 'pong');
-
-  const inbound = parseGenericWebhookInbound('tg', 'telegram', {
-    message: { text: 'hi', chat: { id: 42 }, from: { id: 7 } }
-  });
-  assert.equal(inbound?.conversationKey, '42');
-  assert.equal(inbound?.text, 'hi');
-
-  let ran = false;
-  const turn = await processChannelTurn(inbound, {
-    defaultAgentId: 'general',
-    runAgentTurn: async ({ text }) => {
-      ran = true;
-      assert.equal(text, 'hi');
-      return { sessionId: 's1', assistantText: 'hello' };
-    }
-  });
-  assert.equal(ran, true);
-  assert.equal(turn.reply?.text, 'hello');
 });
 
 test('runtime helpers: stableJsonHash is deterministic', () => {

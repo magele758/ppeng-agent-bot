@@ -5,7 +5,7 @@ import {
   advisoryGraceBudget,
   advisoryGraceEnabled,
   formatRecoveryAdvisory
-} from '../dist/recovery/advisory-grace.js';
+} from '@ppeng/agent-loop';
 
 test('advisoryGraceEnabled defaults on', () => {
   assert.equal(advisoryGraceEnabled({}), true);

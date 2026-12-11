@@ -7,7 +7,7 @@ import {
   RepetitionLoopAbortError,
   repetitionWatchdogEnabled,
   RepetitionStreamGuard
-} from '../dist/streaming/repetition-watchdog.js';
+} from '@ppeng/agent-loop';
 
 test('repetitionWatchdogEnabled defaults on', () => {
   assert.equal(repetitionWatchdogEnabled({}), true);

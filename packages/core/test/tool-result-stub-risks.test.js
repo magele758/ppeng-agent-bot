@@ -4,8 +4,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { AdvisoryGrace } from '../dist/recovery/advisory-grace.js';
-import { SessionLoopGuard } from '../dist/recovery/session-loop-guard.js';
+import { AdvisoryGrace, SessionLoopGuard } from '@ppeng/agent-loop';
 import {
   DEFAULT_MICRO_COMPACT_CONFIG,
   microCompactMessages

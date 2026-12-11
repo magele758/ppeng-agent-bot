@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { AdvisoryQueue } from '../dist/recovery/advisory-queue.js';
-import { formatRiskAdvisory, RiskEngine } from '../dist/recovery/risk-engine.js';
+import { AdvisoryQueue, formatRiskAdvisory, RiskEngine } from '@ppeng/agent-loop';
 
 test('RiskEngine: tool error streak triggers advise', () => {
   const eng = new RiskEngine({
