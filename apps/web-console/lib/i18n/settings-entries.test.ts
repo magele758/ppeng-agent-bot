@@ -64,3 +64,15 @@ test('大白话同义词写进了搜索关键词 [AC:settings-categories#AC-7]',
   assert.match(zh.settingsEntries.eventLog.keywords, /审计/);
   assert.match(zh.settingsEntries.langfuse.keywords, /追踪/);
 });
+
+test('控制台模式和行为预设有双语标题、关键词与说明', () => {
+  for (const messages of [zh, en]) {
+    for (const entry of [messages.editionMode, messages.behaviorPresets]) {
+      assert.ok(entry.title.trim());
+      assert.ok(entry.keywords.trim());
+      assert.ok(entry.desc.trim());
+    }
+  }
+  assert.match(zh.behaviorPresets.keywords, /稳健 省钱 强探索/);
+  assert.match(en.behaviorPresets.keywords, /steady frugal explore/);
+});

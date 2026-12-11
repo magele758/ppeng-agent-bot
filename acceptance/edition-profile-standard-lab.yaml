@@ -1,6 +1,6 @@
 id: edition-profile-standard-lab
 title: 精简默认版（Standard）与高级实验版（Lab）双模式分层
-status: approved
+status: implemented
 notes: |
   assumedApproval: standing-order-2026-10-22
   用户于 2026-12-11 明确确认：做精简版与高级实验版区分，daydream / a2ui / sidechat / Obsidian 留在日常精简版，领域包与重型实验模块归入高级实验版。

@@ -421,7 +421,7 @@ export const settingsEntries = {
   },
   discovery: {
     title: 'External service discovery',
-    keywords: 'discovery probe allowlist tailscale active scan lan network scan port devices',
+    keywords: 'capability discovery probe allowlist tailscale active scan lan network scan port devices',
     desc: 'Let the agent discover external capabilities on your network (for example services on Tailscale devices). The master switch is on by default; reading the device list and active scanning stay off by default.',
     fields: {
       enabled: { label: 'Enable external service discovery', hint: 'Controls external discovery only, on by default. Local tool search and tool delivery mode are independent.' },

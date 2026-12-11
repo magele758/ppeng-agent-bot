@@ -92,3 +92,12 @@ test('主导航与设置分类在中英文都有文案 [AC:console-navigation#AC
   assert.equal(en.settings.categories.ops, 'Ops');
   assert.deepEqual(Object.keys(zh.settings.categories), Object.keys(en.settings.categories));
 });
+
+test('实验项搜索和直达提示均提供双语模式切换文案 [AC:edition-profile-standard-lab#AC-3]', () => {
+  assert.match(zh.consoleMode.searchLabBadge, /实验/);
+  assert.match(zh.consoleMode.searchSwitchToLab, /启用高级实验模式/);
+  assert.match(zh.consoleMode.hiddenCategoryHint, /精简模式.*高级实验模式/);
+  assert.match(en.consoleMode.searchLabBadge, /Lab/);
+  assert.match(en.consoleMode.searchSwitchToLab, /Switch to Lab/);
+  assert.match(en.consoleMode.hiddenCategoryHint, /Standard mode.*Lab mode/);
+});

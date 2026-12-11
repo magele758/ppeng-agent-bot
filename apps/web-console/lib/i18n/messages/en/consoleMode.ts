@@ -12,41 +12,42 @@ export const consoleMode = {
   searchLabBadge: 'Lab only',
   searchLabBanner: 'Search matched experimental settings. Switch to Lab mode to enable and manage them.',
   searchLabEntryHint: 'This setting belongs to Lab mode',
-  searchSwitchToLab: 'Switch to Lab mode'
+  searchSwitchToLab: 'Switch to Lab to show all experimental settings',
+  hiddenCategoryHint: 'You’re in Standard mode. Switch to Lab mode to view this category.'
 };
 
 export const behaviorPresets = {
   title: 'Behavior presets',
-  keywords: 'behavior preset steady frugal explore balanced cost deep turns thinking effort',
-  desc: 'Pick an Agent working style without tuning low-level knobs; changes take effect immediately.',
+  keywords: 'behavior preset steady frugal explore balanced cost reasoning context skills recap suggestions',
+  desc: 'Adjust the Agent’s reasoning effort, retained context, skill catalog, and automatic suggestions in one step.',
   apply: 'Apply preset',
   applying: 'Applying…',
-  applied: 'Applied "{name}" preset',
+  applied: 'Saved the “{name}” preset',
   active: 'Active',
   custom: 'Custom',
   customHint: 'Low-level settings were customized manually. Pick a preset anytime to reapply.',
-  saveFailed: 'Could not apply preset. Please try again.',
+  saveFailed: 'Some preset settings could not be saved. Try again.',
   steady: {
-    name: 'Steady',
-    tagline: 'Balanced and reliable for everyday work',
-    desc: 'Uses moderate thinking depth and turn limits to balance quality, speed, and cost for daily chat and routine tasks.'
+    name: 'Steady · Recommended',
+    tagline: 'Moderate reasoning with a shortlist of relevant skills',
+    desc: 'Uses moderate reasoning and context retention, with automatic recaps and input suggestions enabled.'
   },
   frugal: {
     name: 'Frugal',
-    tagline: 'Tighter turns and thinking to save tokens',
-    desc: 'Caps turn counts and context budget to cut unnecessary tool round-trips, ideal for quick Q&A and cost-sensitive work.'
+    tagline: 'Shorter context, with automatic recaps and input suggestions off',
+    desc: 'Lowers reasoning effort, compacts older tool results, and limits repeated tool calls.'
   },
   explore: {
     name: 'Deep explore',
-    tagline: 'Deeper reasoning and wider step limits for hard problems',
-    desc: 'Raises reasoning effort, tool exploration, and turn budgets so the Agent can investigate thoroughly on complex debugging and research.'
+    tagline: 'Deeper reasoning, more tool results retained, and a full skill catalog',
+    desc: 'Raises reasoning effort, retains more tool results, and exposes the full skill catalog to the Agent.'
   }
 };
 
 export const editionMode = {
-  title: 'Edition & modules',
+  title: 'Console mode',
   keywords: 'standard lab edition profile mode module factory multi-agent domains self-heal device',
-  desc: 'Switch between Standard and Lab editions, or opt into individual experimental modules while staying in Standard mode.',
+  desc: 'Standard shows everyday features, while Lab adds all experimental settings and advanced operations tools.',
   profileLabel: 'Active edition',
   standardTitle: 'Standard edition',
   standardDesc: 'Runs core chat, Bots, Obsidian, Daydream, Sidechat, and A2UI without idle experimental schedulers.',

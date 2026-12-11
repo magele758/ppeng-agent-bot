@@ -12,41 +12,42 @@ export const consoleMode = {
   searchLabBadge: '高级实验项',
   searchLabBanner: '搜索结果包含高级实验项，切换至高级实验版即可启用与管理。',
   searchLabEntryHint: '该项属于高级实验模式',
-  searchSwitchToLab: '一键切到高级实验版'
+  searchSwitchToLab: '启用高级实验模式以展开全部实验设置',
+  hiddenCategoryHint: '当前为精简模式，切换到高级实验模式即可查看此分类。'
 };
 
 export const behaviorPresets = {
   title: '行为预设',
-  keywords: '行为 预设 稳健 省钱 强探索 思考 轮数 工具 调用 preset steady frugal explore',
-  desc: '无需逐项微调底层参数，一键选择符合日常习惯的 Agent 行动风格；保存后立即生效。',
+  keywords: '行为 预设 稳健 省钱 强探索 思考 上下文 技能 回顾 输入建议 preset steady frugal explore',
+  desc: '一键调整 Agent 的思考深度、上下文保留、技能目录和自动建议。',
   apply: '应用预设',
   applying: '正在应用…',
-  applied: '已应用「{name}」预设',
+  applied: '已保存「{name}」预设',
   active: '当前使用',
   custom: '自定义参数',
   customHint: '当前底层参数已手动调整，可随时重新选择预设覆盖。',
-  saveFailed: '应用预设失败，请重试。',
+  saveFailed: '预设未全部保存，请重试。',
   steady: {
-    name: '稳健',
-    tagline: '均衡可靠，适合绝大多数日常任务',
-    desc: '保持适中的思考深度与行动轮数，平衡回复质量、速度与消耗，适合日常问答、协作与常规开发。'
+    name: '稳健 · 推荐',
+    tagline: '适中思考，按需列出相关技能',
+    desc: '使用适中的思考深度和上下文保留，开启自动回顾与输入建议。'
   },
   frugal: {
     name: '省钱',
-    tagline: '精简轮数与思考，控制 Token 消耗',
-    desc: '收紧单次任务的行动轮数与上下文预算，减少非必要工具往返，适合高频轻问答与成本敏感场景。'
+    tagline: '精简上下文，关闭自动回顾和输入建议',
+    desc: '降低思考深度，压缩较早的工具结果，限制重复工具调用。'
   },
   explore: {
     name: '强探索',
-    tagline: '更深思考与更宽步数，攻克复杂难题',
-    desc: '放宽思考投入、工具探索与最大轮数上限，让 Agent 充分查证并多步拆解，适合复杂排障与深度调研。'
+    tagline: '加深思考，保留更多工具结果，展开技能目录',
+    desc: '提高思考深度与工具结果保留数量，向 Agent 提供完整技能目录。'
   }
 };
 
 export const editionMode = {
-  title: '运行版本与模块',
+  title: '控制台模式',
   keywords: '精简版 实验版 版本 档位 standard lab edition profile 模块 module 按需 启用 领域 工厂',
-  desc: '控制精简日常版与高级实验版切换，也可在精简版下按需单独启用某个高级实验模块。',
+  desc: '精简日常版保留常用功能，高级实验版展开全部实验设置与高级运维工具。',
   profileLabel: '当前档位',
   standardTitle: '精简日常版（Standard）',
   standardDesc: '仅运行核心对话、Bot、Obsidian、Daydream、Sidechat 与 A2UI，关闭未启用实验模块的后台调度。',
