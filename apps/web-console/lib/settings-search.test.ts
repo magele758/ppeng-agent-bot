@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { filterSettingsEntries, matchesQuery } from './settings-search.ts';
+import {
+  filterSettingsEntries,
+  isEntryVisibleInMode,
+  isLabTierEntry,
+  matchesQuery,
+  type SearchableSettingsEntry
+} from './settings-search.ts';
 import { readStoredAdvanced, writeStoredAdvanced } from './advanced-mode.ts';
 
 const entries = [
@@ -45,4 +51,71 @@ test('标题命中的条目排在仅关键词命中的前面 [AC:settings-models
     { id: 'c', title: '主题', haystack: '主题 theme 语言设置' }
   ];
   assert.deepEqual(filterSettingsEntries(ranked, '语言', false).map((e) => e.id), ['b', 'a', 'c']);
+});
+
+test('tier 与 consoleMode 控制实验项可见性，consoleMode 默认回退 lab', () => {
+  const tiered: readonly SearchableSettingsEntry[] = [
+    { id: 'lang', haystack: '语言 language', tier: 'standard' },
+    { id: 'sandbox', haystack: '沙箱 sandbox', advanced: true },
+    { id: 'langfuse', haystack: 'Langfuse 追踪', tier: 'lab' },
+    { id: 'jev', haystack: 'Jev 评估', advanced: true, tier: 'lab' }
+  ];
+
+  assert.equal(isLabTierEntry(tiered[0]), false);
+  assert.equal(isLabTierEntry(tiered[1]), false);
+  assert.equal(isLabTierEntry(tiered[2]), true);
+  assert.equal(isLabTierEntry(tiered[3]), true);
+
+  assert.equal(isEntryVisibleInMode(tiered[2], true), true);
+  assert.equal(isEntryVisibleInMode(tiered[2], true, 'standard'), false);
+  assert.equal(isEntryVisibleInMode(tiered[3], true, 'standard'), false);
+  assert.equal(isEntryVisibleInMode(tiered[1], true, 'standard'), true);
+  assert.equal(isEntryVisibleInMode(tiered[1], false, 'standard'), false);
+
+  assert.deepEqual(
+    filterSettingsEntries(tiered, '', false).map((e) => e.id),
+    ['lang', 'langfuse']
+  );
+  assert.deepEqual(
+    filterSettingsEntries(tiered, '', true).map((e) => e.id),
+    ['lang', 'sandbox', 'langfuse', 'jev']
+  );
+  assert.deepEqual(
+    filterSettingsEntries(tiered, '', true, 'standard').map((e) => e.id),
+    ['lang', 'sandbox']
+  );
+  assert.deepEqual(
+    filterSettingsEntries(tiered, '   ', true, 'standard').map((e) => e.id),
+    ['lang', 'sandbox']
+  );
+});
+
+test('standard 模式下非空搜索穿透 tier=lab 与 advanced=true 并保留标题优先排序 [AC:edition-profile-standard-lab#AC-3]', () => {
+  const tiered: readonly SearchableSettingsEntry[] = [
+    { id: 'obs-doc', title: '日志导出', haystack: '日志导出 langfuse 指南', tier: 'standard' },
+    { id: 'langfuse', title: 'Langfuse', haystack: 'Langfuse tracing 可观测性', tier: 'lab' },
+    { id: 'jev', title: 'Jev', haystack: 'Jev eval 评估', advanced: true, tier: 'lab' },
+    { id: 'discovery', title: '能力发现', haystack: '能力发现 discovery 动态工具', tier: 'lab' }
+  ];
+
+  const langfuseHits = filterSettingsEntries(tiered, 'langfuse', false, 'standard');
+  assert.deepEqual(
+    langfuseHits.map((e) => e.id),
+    ['langfuse', 'obs-doc']
+  );
+  assert.equal(isLabTierEntry(langfuseHits[0]), true);
+
+  const jevHits = filterSettingsEntries(tiered, 'jev', false, 'standard');
+  assert.deepEqual(
+    jevHits.map((e) => e.id),
+    ['jev']
+  );
+  assert.equal(isLabTierEntry(jevHits[0]), true);
+
+  const discoveryHits = filterSettingsEntries(tiered, '动态工具', false, 'standard');
+  assert.deepEqual(
+    discoveryHits.map((e) => e.id),
+    ['discovery']
+  );
+  assert.equal(isLabTierEntry(discoveryHits[0]), true);
 });

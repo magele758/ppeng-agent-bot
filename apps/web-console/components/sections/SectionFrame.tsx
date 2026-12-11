@@ -10,6 +10,8 @@ import './console-sections.css';
 export interface SectionFrameProps {
   section: Exclude<SectionId, 'chat' | 'settings' | 'bot'>;
   active: boolean;
+  /** 可选：限制可见子页列表 */
+  visibleSubs?: readonly string[];
   /** 可选：覆盖某个子页的徽标 */
   badges?: Partial<Record<string, number>>;
   actions?: ReactNode;
@@ -17,12 +19,26 @@ export interface SectionFrameProps {
   renderSub: (sub: string) => ReactNode;
 }
 
+function pickVisibleSubs(
+  visibleSubs: readonly string[] | undefined,
+  fallback: readonly string[]
+): readonly string[] {
+  return visibleSubs ?? fallback;
+}
+
+function resolveActiveSub(subs: readonly string[], current: string | null): string | null {
+  if (current && subs.includes(current)) return current;
+  return subs[0] ?? null;
+}
+
 /** 带子页签的 section 外框。对话与 Bot 走 Play 面板，设置自有布局。 */
-export function SectionFrame({ section, active, badges, actions, renderSub }: SectionFrameProps) {
+export function SectionFrame({ section, active, visibleSubs, badges, actions, renderSub }: SectionFrameProps) {
   const { t } = useI18n();
   const { sub, select, subs } = useSectionNav(section);
   if (!active) return null;
-  const items: SubTabItem[] = subs.map((id) => ({
+  const shownSubs = pickVisibleSubs(visibleSubs, subs);
+  const activeSub = resolveActiveSub(shownSubs, sub);
+  const items: SubTabItem[] = shownSubs.map((id) => ({
     id,
     label: t(`shell.sub.${section}.${id}` as MessageKey),
     badge: badges?.[id]
@@ -34,9 +50,9 @@ export function SectionFrame({ section, active, badges, actions, renderSub }: Se
         title={t(`shell.nav.${section}`)}
         description={t(`shell.desc.${section}`)}
         actions={actions}
-        nav={<SubTabs items={items} active={sub} onSelect={select} ariaLabel={t('shell.nav.subPages')} idPrefix={`section-${section}`} />}
+        nav={<SubTabs items={items} active={activeSub} onSelect={select} ariaLabel={t('shell.nav.subPages')} idPrefix={`section-${section}`} />}
       >
-        {sub ? <div id={`section-${section}-${sub}`}>{renderSub(sub)}</div> : null}
+        {activeSub ? <div id={`section-${section}-${activeSub}`}>{renderSub(activeSub)}</div> : null}
       </Section>
     </div>
   );

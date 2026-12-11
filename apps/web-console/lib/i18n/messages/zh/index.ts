@@ -28,6 +28,7 @@ import { play } from './play.ts';
 import { chatPage } from './chatPage.ts';
 import { skillProposals } from './skillProposals.ts';
 import { teams } from './teams.ts';
+import { behaviorPresets, consoleMode, editionMode } from './consoleMode.ts';
 
 export const zh = {
   sidechatSource,
@@ -59,5 +60,8 @@ export const zh = {
   settingsEntries,
   agents,
   tasks,
-  knowledge
+  knowledge,
+  consoleMode,
+  behaviorPresets,
+  editionMode
 } as const;

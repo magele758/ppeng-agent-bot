@@ -2,11 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_LOCATION,
+  OPS_PANES,
   SECTION_IDS,
   SUB_PAGES,
   canonicalOpsHash,
   formatHash,
-  parseHash
+  parseHash,
+  visibleOpsPanes,
+  visibleSettingsCategories,
+  visibleSubPages
 } from './nav.ts';
 import { parseRailCollapsed } from './rail-collapsed.ts';
 
@@ -75,4 +79,66 @@ test('single host opens Bot by default and retains explicit conversation routes 
  assert.equal(parseHash('#/invalid').section,'bot');
  assert.equal(parseHash('#/chat').section,'chat');
  assert.equal(parseHash('#/settings/models').section,'settings');
+});
+
+test('visibleSettingsCategories 与 visibleOpsPanes 按 standard 与 lab 模式过滤', () => {
+  assert.deepEqual([...visibleSettingsCategories('standard')], [
+    'general',
+    'models',
+    'behavior',
+    'safety',
+    'tools',
+    'integrations',
+    'ops'
+  ]);
+  assert.deepEqual([...visibleSettingsCategories('lab')], [...SUB_PAGES.settings]);
+  assert.deepEqual([...visibleOpsPanes('standard')], ['trajectory', 'health']);
+  assert.deepEqual([...visibleOpsPanes('lab')], [...OPS_PANES]);
+});
+
+test('visibleSubPages 在 standard 隐藏 teams/runs/experimental 并保留其余分组，deep link 仍可解析', () => {
+  assert.deepEqual([...visibleSubPages('agents', 'standard')], ['bots', 'agents', 'skills']);
+  assert.deepEqual([...visibleSubPages('tasks', 'standard')], ['queue', 'bots', 'flows', 'inbox']);
+  assert.deepEqual([...visibleSubPages('settings', 'standard')], [
+    'general',
+    'models',
+    'behavior',
+    'safety',
+    'tools',
+    'integrations',
+    'ops'
+  ]);
+  assert.deepEqual([...visibleSubPages('knowledge', 'standard')], [...SUB_PAGES.knowledge]);
+  assert.deepEqual([...visibleSubPages('bot', 'standard')], []);
+  assert.deepEqual([...visibleSubPages('chat', 'standard')], []);
+
+  for (const section of SECTION_IDS) {
+    assert.deepEqual([...visibleSubPages(section, 'lab')], [...SUB_PAGES[section]]);
+  }
+
+  assert.deepEqual(parseHash('#/settings/experimental'), {
+    section: 'settings',
+    sub: 'experimental',
+    pane: null
+  });
+  assert.deepEqual(parseHash('#/settings/ops/factory'), {
+    section: 'settings',
+    sub: 'ops',
+    pane: 'factory'
+  });
+  assert.deepEqual(parseHash('#/ops/factory'), {
+    section: 'settings',
+    sub: 'ops',
+    pane: 'factory'
+  });
+  assert.deepEqual(parseHash('#/agents/teams'), {
+    section: 'agents',
+    sub: 'teams',
+    pane: null
+  });
+  assert.deepEqual(parseHash('#/tasks/runs'), {
+    section: 'tasks',
+    sub: 'runs',
+    pane: null
+  });
 });

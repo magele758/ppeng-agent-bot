@@ -1,8 +1,10 @@
 'use client';
 
 import { api } from '@/lib/api';
+import { visibleSubPages } from '@/lib/nav';
 import { BotTeamWork } from '../../bot-work/BotTeamWork';
 import { useLab } from '../../shell/LabProvider';
+import { useConsoleMode } from '../../ui';
 import { SectionFrame } from '../SectionFrame';
 import { InboxView } from './InboxView';
 import { BotFlowView } from './BotFlowView';
@@ -11,10 +13,13 @@ import { TaskQueueView } from './TaskQueueView';
 
 export function TasksSection({ active }: { active: boolean }) {
   const lab = useLab();
+  const [mode] = useConsoleMode();
+  const subs = visibleSubPages('tasks', mode);
   return (
     <SectionFrame
       section="tasks"
       active={active}
+      visibleSubs={subs}
       badges={{ inbox: lab.approvals.length }}
       renderSub={(sub) => {
         switch (sub) {
