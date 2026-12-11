@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { filterSessionsByQuery } from '../dist/session-query.js';
+import { filterSessionsByQuery } from '@ppeng/api-types';
 
 const base = {
   id: 'sess-abc-123',

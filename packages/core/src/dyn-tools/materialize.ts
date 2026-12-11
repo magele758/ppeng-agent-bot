@@ -3,20 +3,23 @@
  * args are frozen onto isolate hooks — never concatenated into source.
  */
 
-import { linkAbortParent } from '@ppeng/agent-loop';
+import {
+  buildPtcNamespace,
+  clampPtcTimeoutMs,
+  createMemoryScratchPersist,
+  createPtcAgentHook,
+  isPtcNamespaceTool,
+  linkAbortParent,
+  PtcIsolateError,
+  PtcScratchpadSession,
+  resultJson,
+  runPtcCell,
+  type PtcAgentSpec,
+  type PtcScratchPersist
+} from '@ppeng/agent-loop/ptc';
 import { parseGoalVerifySpec } from '../goal/verify-spec.js';
 import { runGoalVerify } from '../goal/run-verify.js';
 import { readGoalSettings } from '../goal/settings.js';
-import { createPtcAgentHook } from '../ptc/agent-hook.js';
-import { buildPtcNamespace, isPtcNamespaceTool } from '../ptc/hooks.js';
-import { clampPtcTimeoutMs, PtcIsolateError, runPtcCell } from '../ptc/isolate.js';
-import { resultJson } from '../ptc/ptc-exec-tool.js';
-import {
-  createMemoryScratchPersist,
-  PtcScratchpadSession,
-  type PtcScratchPersist
-} from '../ptc/scratchpad.js';
-import type { PtcAgentSpec } from '../ptc/types.js';
 import type { ApprovalMode, RunContext, SideEffectLevel, ToolContract, ToolExecutionResult } from '../types.js';
 import { DynToolError, type DynToolRecord } from './types.js';
 

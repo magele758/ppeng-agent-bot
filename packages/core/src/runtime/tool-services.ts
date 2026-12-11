@@ -24,7 +24,6 @@ import {
   type BackgroundJobRecord,
   type RunContext
 } from '../types.js';
-import { protectModelSocialScheduleMetadata } from '../social-schedule.js';
 import { approvalGrantsDirectIsolation } from '../sandbox/model-isolation.js';
 import type { SqliteStateStore } from '../storage.js';
 import { persistActiveSkillManifest } from '../skills/skill-manifest-gate.js';
@@ -213,8 +212,7 @@ export function createToolServices(host: ToolServicesHost): RuntimeToolServices 
       const mergedPatch = { ...patch };
       if (patch.metadata) {
         const existing = host.store.getTask(taskId);
-        const incoming = protectModelSocialScheduleMetadata(patch.metadata);
-        mergedPatch.metadata = { ...(existing?.metadata ?? {}), ...incoming };
+        mergedPatch.metadata = { ...existing?.metadata, ...patch.metadata };
       }
       const task = host.store.updateTask(taskId, mergedPatch);
       if (patch.status === 'completed') {

@@ -12,7 +12,7 @@ import { autoCompactSession } from '../dist/runtime/compact-host.js';
 import { createExtensionRegistry } from '../dist/extensions/extension-registry.js';
 import { estimateMessageTokens } from '../dist/model/token-estimate.js';
 import { resolveHistoryTokenBudget, resolveMaxContextTokens } from '../dist/session/session-budget.js';
-import { filterSessionsByQuery } from '../dist/session-query.js';
+import { filterSessionsByQuery } from '@ppeng/api-types';
 import { unmatchedToolCallIds } from '../dist/session/surface-invariants.js';
 import { normalRequestCapTokens, NORMAL_SESSION_REQUEST_RATIO } from '../dist/session/normal-request-budget.js';
 

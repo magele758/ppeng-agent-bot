@@ -6,7 +6,7 @@ import { DaydreamHost } from './runtime/daydream-host.js';
 import { reconcileBypassApprovals } from './runtime/bypass-approvals.js';
 import {createWaitForTool} from './waits/tool.js';
 import { mergeDomainBundles, type DomainBundle } from './domain.js';
-import { registerDomainCatalog, domainCatalog, readRuntimeCapabilities, runtimeCapabilityCheck, guardRuntimeCapability } from './config/runtime-capabilities.js';
+import { registerDomainCatalog, domainCatalog, readRuntimeCapabilities, writeRuntimeCapabilities, runtimeCapabilityCheck, guardRuntimeCapability } from './config/runtime-capabilities.js';
 import { ExternalAgentConnections } from './external-agents/connections.js';
 import { invalidateSteerToolDecision, steerRunningTools } from './runtime/steer-tools.js';
 import { createGoalFactoryDevelopmentTool, createGoalSelfHealTool, specialtyStatus, cancelSpecialty } from './bots/goals/specialty-services.js';
@@ -114,16 +114,13 @@ import type {
   TaskRecord,
   ToolContract
 } from './types.js';
-import type { ApiSocialPostScheduleItem } from './api-types.js';
-import { type SocialPostDeliverFn } from './social-schedule.js';
-import { SocialScheduleService, type SocialScheduleAction } from './services/social-schedule-service.js';
 import { AutonomousScheduler } from './services/autonomous-scheduler.js';
 import { SwarmExecutor } from './swarm/executor.js';
 import { TeamDagExecutor } from './teams/executor.js';
 import type { TeamGateName, TeamPlan } from './teams/types.js';
 import { loadRuntimeEnvConfig } from './runtime-env.js';
 import { OrchestrationEngine } from './orchestrator/engine.js';
-import { createPtcExecTool } from './ptc/ptc-exec-tool.js';
+import { createPtcExecTool, createStoreScratchPersist } from '@ppeng/agent-loop/ptc';
 import { createPtcJevHooks } from './jev/points/ptc-decide.js';
 import { runWithJevTrace } from './jev/client.js';
 import { chainHas, resolveJevChain } from './jev/settings.js';
@@ -131,14 +128,12 @@ import { mirrorTraceToLangfuse } from './langfuse/export.js';
 import { createDynMetaTools, tryCreateDynToolStore } from './dyn-tools/index.js';
 import { SkillManagementService, createSkillManageTool, createSkillProposeTool, SkillCaptureService, captureEvidenceFromMessages } from './skill-proposals/index.js';
 import { authorizeRuntimeSkillWrite } from './skill-proposals/authorize-skill.js';
-import { createStoreScratchPersist } from './ptc/scratchpad.js';
 import { inheritBotIdentityMetadata } from './memory/bot-memory-scope.js';
 import { botTeammatePermission, childPermissionMode, inheritBotAllowlists, inheritModelOverride } from './runtime/spawn-policy.js';
 import { scratchKeyFilterFromInherit } from './memory/ptc-meta.js';
 import { runGoalVerify } from './goal/run-verify.js';
 import { filterToolsForSession, hiddenDeferredToolsForSession } from './turn/resolve-turn-tools.js';
 import { markInterruptedSubagentsUnknown } from './runtime/subagent-policy.js';
-import { ResearchPipeline } from './deepresearch/pipeline.js';
 import { ImageIngestService } from './services/image-ingest-service.js';
 import { AttachmentIngestService } from './ingestion/attachment-ingest-service.js';
 import type { AttachmentRecord } from './ingestion/attachment-ingest-service.js';
@@ -539,7 +534,6 @@ export class RawAgentRuntime {
   private readonly mcpManager: McpManager;
   readonly computerUse: LcuComputerUseProvider;
   private filePolicyCache: FileApprovalPolicy | undefined | null = null;
-  private readonly socialSchedule: SocialScheduleService;
   private readonly autonomousScheduler: AutonomousScheduler;
   private readonly swarmExecutor: SwarmExecutor;
   private readonly teamDagExecutor: TeamDagExecutor;
@@ -561,6 +555,7 @@ export class RawAgentRuntime {
   private desktopUpdateSuspended = false;
   private pendingSessionAdmissions = 0;
   private readonly customToolsProvided: boolean;
+  private pendingDomainAgents: AgentSpec[];
 
   get activeExecutionCount(): number {
     return this.runningSessions.size + this.backgroundJobAborts.size + this.pendingSessionAdmissions;
@@ -570,10 +565,7 @@ export class RawAgentRuntime {
   resumeAfterDesktopUpdateCancelled(): void { this.desktopUpdateSuspended = false; }
 
   constructor(options: RuntimeOptions) {
-    if (options.domainBundles) {
-      const domains = mergeDomainBundles(options.domainBundles);
-      options = {...options, extraAgents:[...(options.extraAgents??[]),...domains.agents],extraTools:[...(options.extraTools??[]),...domains.tools],extraSkills:[...(options.extraSkills??[]),...domains.skills]};
-    }
+    const domains = mergeDomainBundles(options.domainBundles ?? []);
     setStartupPhaseEmitter((sessionId, event) => {
       this.emitTrace(sessionId, { kind: event.kind, payload: { ...event.payload } });
     });
@@ -654,7 +646,7 @@ export class RawAgentRuntime {
       store: this.store,
       repoRoot: this.repoRoot,
       stateDir: this.stateDir,
-      extraSkills: [...(options.extraSkills ?? []), ...visiblePluginSkills],
+      extraSkills: [...(options.extraSkills ?? []), ...domains.skills, ...visiblePluginSkills],
       cloudSkillsLoader: options.cloudSkillsLoader,
       sharedSkills: id => this.daydream.sharedSkills(id),
       sharedMemory: (id, query) => this.daydream.sharedMemory(id, query),
@@ -698,7 +690,6 @@ export class RawAgentRuntime {
       emitTrace: (sessionId, event) => this.emitTrace(sessionId, event)
     });
     this.selfHeal = collab.selfHeal;
-    this.socialSchedule = collab.socialSchedule;
     this.autonomousScheduler = collab.autonomousScheduler;
     this.swarmExecutor = collab.swarmExecutor;
     this.teamDagExecutor = collab.teamDagExecutor;
@@ -715,6 +706,9 @@ export class RawAgentRuntime {
     for (const agent of mergedPlugins.agents) {
       this.store.upsertAgent(agent);
     }
+    const pluginAgentIds = new Set(mergedPlugins.agents.map(agent => agent.id));
+    this.pendingDomainAgents = domains.agents.filter(agent => !pluginAgentIds.has(agent.id));
+    this.syncEnabledDomainAgents(runtimeCapabilityCheck(this.store));
 
     this.secretVault = new SecretVault(this.store);
     bindSecretVault(this.secretVault);
@@ -765,7 +759,8 @@ export class RawAgentRuntime {
       ...createBotManagementTools({ store: this.store, runSession: (id) => this.runSession(id),
         isSessionRunning: (id) => this.runningSessions.has(id), cancelSession: (id) => this.cancelSession(id),
         hasUnconfirmedEffects: (id, since) => this.hasUnconfirmedEffects(id, since), log: this.log }),
-      ...(options.extraTools ?? [])
+      ...(options.extraTools ?? []),
+      ...domains.tools
     ].map(tool => guardRuntimeCapability(this.store, tool));
     const ptcExec = createPtcExecTool({
       getAuthorizedTools: (context) =>
@@ -1097,7 +1092,34 @@ export class RawAgentRuntime {
 
   listAgents(): AgentSpec[] {
     const enabled = runtimeCapabilityCheck(this.store);
+    this.syncEnabledDomainAgents(enabled);
     return this.store.listAgents().filter(agent => enabled('agents', agent.id));
+  }
+
+  updateRuntimeCapabilities(patch: Record<string, unknown>): void {
+    this.mountDomainAgents(() => {
+      writeRuntimeCapabilities(this.store, patch);
+      return this.enabledPendingDomainAgents(runtimeCapabilityCheck(this.store));
+    });
+  }
+
+  private enabledPendingDomainAgents(enabled: ReturnType<typeof runtimeCapabilityCheck>): AgentSpec[] {
+    return this.pendingDomainAgents.filter(agent => enabled('agents', agent.id));
+  }
+
+  private syncEnabledDomainAgents(enabled: ReturnType<typeof runtimeCapabilityCheck>): void {
+    const agents = this.enabledPendingDomainAgents(enabled);
+    if (agents.length > 0) this.mountDomainAgents(() => agents);
+  }
+
+  private mountDomainAgents(select: () => AgentSpec[]): void {
+    const mounted = this.store.transaction(() => {
+      const agents = select();
+      for (const agent of agents) this.store.upsertAgent(agent);
+      return agents;
+    });
+    // Keep persisted personas available for existing sessions when a pack is disabled.
+    this.pendingDomainAgents = this.pendingDomainAgents.filter(agent => !mounted.includes(agent));
   }
 
   /**
@@ -1306,18 +1328,6 @@ export class RawAgentRuntime {
 
   getTask(taskId: string): TaskRecord | undefined {
     return this.store.getTask(taskId);
-  }
-
-  listSocialPostScheduleSummaries(): ApiSocialPostScheduleItem[] {
-    return this.socialSchedule.list();
-  }
-
-  applySocialPostScheduleAction(taskId: string, action: SocialScheduleAction): TaskRecord {
-    return this.socialSchedule.applyAction(taskId, action);
-  }
-
-  async dispatchSocialPostScheduleNow(taskId: string, deliver: SocialPostDeliverFn): Promise<TaskRecord> {
-    return this.socialSchedule.dispatchNow(taskId, deliver);
   }
 
   getTaskEvents(taskId: string) {
@@ -1946,14 +1956,6 @@ export class RawAgentRuntime {
     return { store: this.store, runSession: (id: string) => this.runSession(id),
       isSessionRunning: (id) => this.runningSessions.has(id), cancelSession: (id) => this.cancelSession(id),
       hasUnconfirmedEffects: (id, since) => this.hasUnconfirmedEffects(id, since), log: this.log };
-  }
-
-  runResearchTask(taskId: string) {
-    return new ResearchPipeline({
-      store: this.store.research(),
-      stateDir: this.stateDir,
-      env: process.env
-    }).runTask(taskId);
   }
 
   startSwarmRun(

@@ -38,7 +38,7 @@ import { readDisclosedToolNames, splitDeferredTools } from '../tools/deferred-di
 import { DYN_META_TOOL_NAMES, SEARCH_DYN_TOOLS_NAME } from '../dyn-tools/types.js';
 import { readDynToolSettings } from '../dyn-tools/settings.js';
 import { tryCreateDynToolStore } from '../dyn-tools/store.js';
-import { isPtcSession } from '../ptc/mode.js';
+import { isPtcSession } from '@ppeng/agent-loop/ptc';
 import { readSkillProposalSettings } from '../skill-proposals/settings.js';
 import { APP_CONTROL_TOOL_NAMES, readAppControlSettings } from '../app-control/settings.js';
 import { SKILL_PROPOSE_TOOL_NAME } from '../skill-proposals/tool.js';

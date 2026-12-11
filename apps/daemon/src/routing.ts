@@ -12,8 +12,7 @@
  *   '/api/sessions/:id'            single segment param → ctx.params.id
  *   '/api/sessions/:id/messages'   nested
  *
- * A route may also use `match` for cases that don't fit the simple grammar
- * (e.g. trailing-suffix paths like `/api/social-post-schedules/:taskId/action`).
+ * A route may also use `match` for cases that don't fit the simple grammar.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { RequestAuth } from '@ppeng/agent-core';

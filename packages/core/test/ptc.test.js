@@ -3,23 +3,22 @@ import assert from 'node:assert/strict';
 
 import { join } from 'node:path';
 import {
-  PtcIsolateError,
-  runPtcCell,
-  wrapPtcCellSource
-} from '../dist/ptc/isolate.js';
-import {
+  assertLockedRounds,
+  buildPtcNamespace,
+  buildReplayPromptBlock,
+  createPtcAgentHook,
+  createPtcExecTool,
+  deriveReplayCapability,
   isPtcSession,
+  parsePtcAgentSpec,
+  PTC_EXEC_TOOL_NAME,
+  PtcIsolateError,
+  PtcReplayError,
   ptcMetadataPatchFromInput,
-  resolvePtcOrchestrationEngine
-} from '../dist/ptc/mode.js';
-import { buildPtcNamespace } from '../dist/ptc/hooks.js';
-import { RawAgentRuntime } from '../dist/runtime.js';
-import { assertLockedRounds, PtcReplayError, runHardReplay } from '../dist/ptc/replay.js';
-import { createPtcAgentHook, parsePtcAgentSpec } from '../dist/ptc/agent-hook.js';
-import { createPtcExecTool, PTC_EXEC_TOOL_NAME } from '../dist/ptc/ptc-exec-tool.js';
-import { deriveReplayCapability } from '../dist/ptc/orchestration.js';
-import { buildReplayPromptBlock } from '../dist/ptc/prompt.js';
-import {
+  resolvePtcOrchestrationEngine,
+  runHardReplay,
+  runPtcCell,
+  wrapPtcCellSource,
   PTC_LAST_RETURN_KEY,
   PTC_SCRATCH_MAX_KEYS,
   PTC_SCRATCH_MAX_VALUE_CHARS,
@@ -28,7 +27,8 @@ import {
   createMemoryScratchPersist,
   createStoreScratchPersist,
   parseScratchpadWrite
-} from '../dist/ptc/scratchpad.js';
+} from '@ppeng/agent-loop/ptc';
+import { RawAgentRuntime } from '../dist/runtime.js';
 import { buildPtcOrchestrationBlock } from '../dist/model/prompt-builder.js';
 import { SqliteStateStore } from '../dist/storage.js';
 import { scratchKeyFilterFromInherit } from '../dist/memory/ptc-meta.js';

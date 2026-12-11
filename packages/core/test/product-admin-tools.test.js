@@ -359,7 +359,6 @@ test('product tools enforce global admin and resource ownership for private chat
     ['lab_project_create', {name:'Foreign'}]
   ]) assert.equal((await call(fx,name,args,alice)).ok, false, name);
   for (const [create,list,update,args,idKey,resultKey,listKey] of [
-    ['lab_research_task_create','lab_research_task_list','lab_research_task_update',{query:'private'},'taskId','task','tasks'],
     ['lab_orchestration_run_create','lab_orchestration_run_list','lab_orchestration_run_status',{title:'private'},'runId','run','runs'],
     ['lab_swarm_run_create','lab_swarm_run_list','lab_swarm_run_start',{goal:'private'},'runId','run','runs']
   ]) {
@@ -391,8 +390,9 @@ test('admin permissions follow persisted tenant membership and revocation', asyn
   const session = {...fx.session, metadata:{userId:'admin',tenantId:'tenant'}};
   assert.equal((await call(fx,'lab_project_create',{name:'allowed'},session)).ok,true);
   assert.equal((await call(fx,'lab_settings_update',{area:'discovery',patch:{enabled:false}},session)).ok,true);
-  const foreign = await call(fx,'lab_research_task_create',{query:'private'}, {...session,metadata:{userId:'other',tenantId:'tenant'}});
-  assert.equal((await call(fx,'lab_research_task_update',{taskId:` ${foreign.body.task.id} `,status:'completed'},session)).ok,false);
+  const foreign = await call(fx,'lab_orchestration_run_create',{title:'private'}, {...session,metadata:{userId:'other',tenantId:'tenant'}});
+  assert.equal(foreign.ok,true);
+  assert.equal((await call(fx,'lab_orchestration_run_status',{runId:` ${foreign.body.run.id} `,status:'completed'},session)).ok,false);
   memory.addMembership({userId:'admin',tenantId:'tenant',role:'member'});
   assert.equal((await call(fx,'lab_project_list',{},session)).ok,true);
   assert.equal((await call(fx,'lab_project_create',{name:'denied'},session)).ok,false);

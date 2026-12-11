@@ -6,7 +6,6 @@ import type { OwnerRef } from './types.js';
 export const OWNER_KIND = {
   teamPlan: 'team-plan',
   swarmRun: 'swarm-run',
-  researchTask: 'research-task',
   orchestrationRun: 'orchestration-run',
   cloudFolder: 'cloud-folder'
 } as const;
