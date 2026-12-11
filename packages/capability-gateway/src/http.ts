@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { RawAgentRuntime } from '@ppeng/agent-core';
-import { NotFoundError, parseGenericWebhookInbound, processChannelTurn } from '@ppeng/agent-core';
+import { NotFoundError } from '@ppeng/agent-core';
+import { parseGenericWebhookInbound, processChannelTurn } from './channels/channel-turn.js';
 import { loadGatewayFileConfig, parseGatewayEnv } from './config.js';
 import { maybeRunScheduledLearn, runLearnCycle } from './learn.js';
 import {

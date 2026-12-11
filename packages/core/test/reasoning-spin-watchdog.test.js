@@ -5,7 +5,7 @@ import {
   loadReasoningSpinWatchdogConfig,
   ReasoningSpinWatchdog,
   reasoningSpinWatchdogEnabled
-} from '../dist/streaming/reasoning-spin-watchdog.js';
+} from '@ppeng/agent-loop';
 
 test('reasoningSpinWatchdogEnabled defaults on', () => {
   assert.equal(reasoningSpinWatchdogEnabled({}), true);

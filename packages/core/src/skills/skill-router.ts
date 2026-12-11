@@ -12,7 +12,6 @@ import {
   assessRoutingConfidence,
   assessRoutingConfidenceWithRobustness,
   buildSkillRelationshipCache,
-  computeParticleRobustness,
   needsRebuild,
   routeSkillsLexical,
   routeSkillsWithFusion,
@@ -99,13 +98,18 @@ export interface RobustRoutingOptions {
 
 /**
  * Tool-quality-aware routing options.
- * Integrates ToolDiscoveryProtocol performance learning with skill routing.
+ * Integrates learned tool performance metrics with skill routing.
  */
 export interface ToolAwareRoutingOptions {
   mode: SkillRoutingMode;
   topK: number;
-  /** Tool discovery protocol instance with learned performance metrics. */
-  toolDiscovery?: import('../tools/tool-discovery.js').ToolDiscoveryProtocol;
+  /** Tool quality estimator with learned performance metrics. */
+  toolDiscovery?: {
+    estimateQuality(
+      skillName: string,
+      queryTokens: readonly string[]
+    ): { quality: number; confidence: number };
+  };
   /** Weight for tool quality in final score (0-1, default: 0.15). */
   qualityWeight?: number;
   /** Optional Turn-0 visible tool names. See filterSkillsByVisibleTools. */
@@ -312,7 +316,7 @@ export function buildSkillRoutingWithRobustness(
 /**
  * Route skills with tool performance quality factored into rankings.
  *
- * This integrates the ToolDiscoveryProtocol with skill routing, allowing
+ * This integrates learned tool quality estimates with skill routing, allowing
  * skills associated with better-performing tools to receive a quality boost.
  *
  * The quality boost is computed from:

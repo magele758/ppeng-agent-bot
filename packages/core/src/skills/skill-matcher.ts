@@ -1,7 +1,7 @@
 /**
  * Skill matching and scoring primitives.
  * Lexical shortlist (name + description + body prefix), FusionRAG context fusion,
- * particle-based robustness, and holonomy-aware normalization.
+ * and particle-based robustness.
  *
  * Extracted from skill-router.ts — this module handles low-level scoring;
  * see skill-router.ts for high-level routing orchestration.
@@ -15,12 +15,6 @@ const MIN_RELATIONSHIP_SCORE = 0.15;
 
 /** Maximum number of related skills to track per skill. */
 const MAX_RELATED_SKILLS = 5;
-
-/** Maximum cycle length to detect for holonomy computation. */
-const MAX_CYCLE_LENGTH = 4;
-
-/** Minimum boost inflation ratio to trigger holonomy normalization. */
-const HOLONOMY_INFLATION_THRESHOLD = 1.5;
 
 export function tokenize(text: string): string[] {
   const lower = text.toLowerCase();
@@ -152,7 +146,6 @@ function extractSkillTokens(skill: SkillSpec): Set<string> {
 /**
  * Build a relationship cache for all skills.
  * This is the "offline preprocessing" phase that embeds cross-skill context.
- * Also detects cycles in the relationship graph for holonomy-aware normalization.
  */
 export function buildSkillRelationshipCache(skills: SkillSpec[]): SkillRelationshipCache {
   const relationships = new Map<string, SkillRelationship[]>();
@@ -195,17 +188,13 @@ export function buildSkillRelationshipCache(skills: SkillSpec[]): SkillRelations
     relationships.set(skillA.name, related.slice(0, MAX_RELATED_SKILLS));
   }
 
-  // Detect cycles for holonomy-aware normalization
-  const cycles = detectSkillCycles(relationships);
-
   // Create hash for cache validation
   const skillHash = skills.map(skillRelationshipFingerprint).sort().join('\n');
 
   return {
     relationships,
     builtAt: Date.now(),
-    skillHash,
-    cycles
+    skillHash
   };
 }
 
@@ -214,124 +203,6 @@ export function needsRebuild(cache: SkillRelationshipCache | null, currentSkills
   if (!cache) return true;
   const currentHash = currentSkills.map(skillRelationshipFingerprint).sort().join('\n');
   return cache.skillHash !== currentHash;
-}
-
-/**
- * Detect cycles in the skill relationship graph using DFS.
- * Inspired by the paper's "holonomy computation on the factor nerve" -
- * cycles represent potential score inflation paths where skills mutually boost each other.
- */
-function detectSkillCycles(
-  relationships: Map<string, SkillRelationship[]>,
-  maxCycleLength: number = MAX_CYCLE_LENGTH
-): SkillCycle[] {
-  const cycles: SkillCycle[] = [];
-  const visited = new Set<string>();
-  const skillNames = Array.from(relationships.keys());
-
-  function dfs(
-    start: string,
-    current: string,
-    path: string[],
-    pathSet: Set<string>,
-    productSimilarity: number
-  ): void {
-    if (path.length > maxCycleLength) return;
-    if (pathSet.has(current)) {
-      // Found a cycle back to start
-      if (current === start && path.length >= 3) {
-        // Compute holonomy score: product of similarities around the cycle
-        // High holonomy (> 0.1) means the cycle can cause significant score inflation
-        cycles.push({
-          nodes: [...path, current],
-          holonomyScore: productSimilarity,
-          isInflationary: productSimilarity > 0.1
-        });
-      }
-      return;
-    }
-
-    const related = relationships.get(current) ?? [];
-    for (const rel of related) {
-      if (path.length === 1 && rel.skillName !== start) {
-        // First step: only follow edges that could lead back to start
-        pathSet.add(current);
-        dfs(start, rel.skillName, [...path, current], pathSet, productSimilarity * rel.similarity);
-        pathSet.delete(current);
-      } else if (path.length > 1) {
-        // Subsequent steps: can explore more freely
-        pathSet.add(current);
-        dfs(start, rel.skillName, [...path, current], pathSet, productSimilarity * rel.similarity);
-        pathSet.delete(current);
-      }
-    }
-  }
-
-  // Start DFS from each skill to find cycles
-  for (const name of skillNames) {
-    if (!visited.has(name)) {
-      dfs(name, name, [], new Set(), 1);
-      visited.add(name);
-    }
-  }
-
-  // Deduplicate cycles (same cycle starting from different nodes)
-  const seenCycles = new Set<string>();
-  return cycles.filter(cycle => {
-    // Normalize cycle for comparison (start from smallest node)
-    const normalized = normalizeCycle(cycle.nodes);
-    const key = normalized.join('→');
-    if (seenCycles.has(key)) return false;
-    seenCycles.add(key);
-    return true;
-  });
-}
-
-/**
- * Normalize a cycle representation for deduplication.
- * Rotates the cycle to start from the lexicographically smallest node.
- */
-function normalizeCycle(nodes: string[]): string[] {
-  if (nodes.length === 0) return nodes;
-  const inner = nodes.slice(0, -1); // Remove the repeated end node
-  let minIdx = 0;
-  for (let i = 1; i < inner.length; i++) {
-    if (inner[i]! < inner[minIdx]!) minIdx = i;
-  }
-  // Rotate to start from minimum
-  return [...inner.slice(minIdx), ...inner.slice(0, minIdx), inner[minIdx]!];
-}
-
-/**
- * Compute the holonomy correction factor for a skill based on detected cycles.
- * Skills involved in inflationary cycles receive a penalty proportional to
- * the holonomy score of the cycle.
- *
- * Inspired by the paper's insight that "non-trivial holonomy" indicates
- * inconsistencies that need to be "compiled into mode variables" for exact inference.
- */
-function computeHolonomyCorrection(
-  skillName: string,
-  cycles: SkillCycle[]
-): { correction: number; cycleCount: number } {
-  let totalCorrection = 0;
-  let cycleCount = 0;
-
-  for (const cycle of cycles) {
-    if (!cycle.isInflationary) continue;
-    if (!cycle.nodes.includes(skillName)) continue;
-
-    // Each inflationary cycle contributes a small penalty
-    // The penalty increases with the number of cycles the skill participates in
-    totalCorrection += cycle.holonomyScore * 0.5;
-    cycleCount++;
-  }
-
-  // Normalize correction to avoid over-penalizing
-  // Max correction is capped to prevent negative scores
-  const correction = Math.min(totalCorrection, 10);
-
-  return { correction, cycleCount };
 }
 
 interface LexicalDocument {
@@ -674,12 +545,6 @@ export function assessRoutingConfidenceWithRobustness(
  * This addresses the "cross-chunk context" problem from the FusionRAG paper:
  * queries may match one skill's keywords but the user's intent is better
  * served by a related skill with different terminology.
- *
- * ## Holonomy-Aware Normalization
- * Inspired by "Categorical Belief Propagation" (arXiv:2601.04456), this function
- * applies holonomy corrections to prevent score inflation from mutual boosting
- * cycles. Skills in inflationary cycles receive a small penalty proportional
- * to the cycle's holonomy score.
  */
 export function routeSkillsWithFusion(
   query: string,
@@ -695,7 +560,6 @@ export function routeSkillsWithFusion(
   const queryTokens = uniqueTokens(tokenize(q));
   const fullQ = queryTokens.join(' ').trim();
   const queryTokenSet = new Set(queryTokens);
-  const skillByName = new Map(skills.map(s => [s.name, s]));
 
   // First pass: compute base lexical scores
   const baseScores = new Map<string, { score: number; hits: string[] }>();
@@ -729,41 +593,18 @@ export function routeSkillsWithFusion(
     }
   }
 
-  // Third pass: apply holonomy corrections for inflationary cycles
-  const cycles = cache.cycles ?? [];
-  const holonomyCorrections = new Map<string, { correction: number; cycleCount: number }>();
-  for (const skill of skills) {
-    const result = computeHolonomyCorrection(skill.name, cycles);
-    if (result.correction > 0) {
-      holonomyCorrections.set(skill.name, result);
-    }
-  }
-
-  // Combine base scores with fusion boosts and holonomy corrections
+  // Combine base scores with fusion boosts
   const results: RoutedSkill[] = skills.map((skill) => {
     const base = baseScores.get(skill.name)!;
     const fusion = fusionBoosts.get(skill.name);
-    const holonomy = holonomyCorrections.get(skill.name);
 
     // Apply fusion boost
-    let finalScore = base.score + (fusion?.boost ?? 0);
-
-    // Apply holonomy correction (penalty for inflationary cycles)
-    let holonomyNote = '';
-    if (holonomy && finalScore > 0) {
-      const correction = Math.min(holonomy.correction, finalScore * 0.3); // Cap at 30% of score
-      finalScore = Math.max(0, finalScore - correction);
-      holonomyNote = `; holonomy:-${correction.toFixed(1)} (${holonomy.cycleCount} cycle${holonomy.cycleCount > 1 ? 's' : ''})`;
-    }
+    const finalScore = base.score + (fusion?.boost ?? 0);
 
     let reason = base.hits.length ? base.hits.slice(0, 4).join(', ') : 'no-hit';
 
     if (fusion && fusion.boost > 0) {
       reason += `; fusion:+${fusion.boost} from ${fusion.sources.slice(0, 2).join(', ')}`;
-    }
-
-    if (holonomyNote) {
-      reason += holonomyNote;
     }
 
     return { skill, score: Math.round(finalScore * 10) / 10, reason };

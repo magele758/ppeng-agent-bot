@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { SessionLoopGuard } from '../dist/recovery/session-loop-guard.js';
+import { SessionLoopGuard } from '@ppeng/agent-loop';
 
 test('afterToolRound aborts on consecutive tool failures', () => {
   const g = new SessionLoopGuard({

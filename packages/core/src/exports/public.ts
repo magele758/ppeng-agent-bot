@@ -720,15 +720,7 @@ export type {
   ResolvedOptionalToolGroups
 } from '../tools/optional-tool-groups.js';
 
-// --- IM channel kernel + gateway config ---
-export { processChannelTurn, parseGenericWebhookInbound } from '../channels/channel-turn.js';
-export type {
-  ChannelInboundKind,
-  ChannelInboundEnvelope,
-  ChannelOutboundEnvelope,
-  ChannelTurnResult,
-  ChannelTurnKernelDeps
-} from '../channels/channel-turn.js';
+// --- Gateway config ---
 export {
   gatewayConfigPath,
   findGatewayConfigPath,
