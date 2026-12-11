@@ -9,12 +9,12 @@
 ```bash
 git clone --depth 1 https://github.com/magele758/ppeng-agent-bot
 cd ppeng-agent-bot
-corepack enable
-corepack prepare pnpm@10.29.2 --activate
+corepack enable && corepack prepare pnpm@10.29.2 --activate
 pnpm install
-pnpm run build
-pnpm run dev
+pnpm dev
 ```
+
+默认是 **Standard 精简版**（日常对话、A2UI、侧聊、Obsidian）。**Lab 高级实验版**才打开多智能体、工厂、评测扩展、领域包、设备与自愈。`.env` 里用 `RAW_AGENT_PROFILE=standard` 或 `lab`；在 Lab 里保存过的版本优先。不要在新手路径里跑 `pnpm run build`，它会盖掉正在运行的 `apps/web-console/.next`。
 
 ## 诚实对比（/vs）
 
@@ -179,12 +179,12 @@ Prerequisites: **Node.js 22+** (with built-in `node:sqlite` FTS5 support) and **
 ### 1. Launch Agent Lab in 60 Seconds (UI-First, Zero `.env` Copy Needed)
 
 ```bash
-corepack enable
-corepack prepare pnpm@10.29.2 --activate
+corepack enable && corepack prepare pnpm@10.29.2 --activate
 pnpm install
-pnpm run build
-pnpm run dev
+pnpm dev
 ```
+
+Default is the **Standard** edition (everyday chat, A2UI, sidechat, Obsidian). The **Lab** edition is the advanced experimental profile: it also turns on multi-agent, factory, eval-and-extend, domain bundles, device, and self-heal. Set `RAW_AGENT_PROFILE=standard` or `lab` in `.env`; a profile saved in Lab wins. Skip `pnpm run build` on this path — it overwrites a live `apps/web-console/.next`.
 
 1. Open the **Agent Lab URL printed in your terminal** (prefers `23000` for Lab and `27070` for Daemon, auto-probing upward on port conflicts and writing `.agent-state/dev-lab.ports.json`; `Ctrl+C` cleanly tears down all child process groups).
 2. Click **Configure Model** in the chat composer, enter any OpenAI- (Chat / Responses) or Anthropic-compatible Base URL & API Key, auto-discover models, and send your first goal—**no `.env` file needed** (demo: [doc/lab/lab-model-setup-autodiscover.mp4](doc/lab/lab-model-setup-autodiscover.mp4)).

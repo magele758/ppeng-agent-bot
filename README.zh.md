@@ -135,12 +135,12 @@
 ### 1. 60 秒启动 Agent Lab（零 `.env` 界面优先配置）
 
 ```bash
-corepack enable
-corepack prepare pnpm@10.29.2 --activate
+corepack enable && corepack prepare pnpm@10.29.2 --activate
 pnpm install
-pnpm run build
-pnpm run dev
+pnpm dev
 ```
+
+默认是 **Standard 精简版**（日常对话、A2UI、侧聊、Obsidian）。**Lab 高级实验版**才额外打开多智能体、工厂、评测扩展、领域包、设备与自愈。在 `.env` 里设 `RAW_AGENT_PROFILE=standard` 或 `lab`；Lab 里保存过的版本优先。这条上手路径不要跑 `pnpm run build`，它会盖掉正在运行的 `apps/web-console/.next`。
 
 1. 打开**终端打印的 Agent Lab 地址**（默认首选 Lab `23000` / Daemon `27070`，端口冲突自动顺延并记录于 `.agent-state/dev-lab.ports.json`；`Ctrl+C` 退出时自动清理全部子进程组）。
 2. 在对话区点击「**配置模型**」，填入任意 OpenAI（Chat / Responses）或 Anthropic 兼容服务商的 Base URL 与 API Key，一键自动发现模型即可开聊——**无需手动复制 `.env`**（演示：[doc/lab/lab-model-setup-autodiscover.mp4](doc/lab/lab-model-setup-autodiscover.mp4)）。
