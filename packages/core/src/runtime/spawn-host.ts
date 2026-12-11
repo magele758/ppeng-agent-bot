@@ -3,7 +3,6 @@
  */
 
 import { builtinAgents } from '../builtin-agents.js';
-import { ResearchPipeline } from '../deepresearch/pipeline.js';
 import { NotFoundError } from '../errors.js';
 import { fenceShellOutput } from '../safety/external-content.js';
 import { redactToolContent } from '../sandbox/result-redaction.js';
@@ -34,7 +33,6 @@ import type {
 } from '../types.js';
 import { forkOpeningMessage, inheritForkRetrievalMetadata, latestUserTriggerParts } from '../bots/fork-inheritance.js';
 import { inheritWorkspaceBinding, resolveEffectiveWorkspace, workspaceBindingFromMetadata } from '../workspace/index.js';
-import type { OrchestrationRun } from '../orchestrator/types.js';
 import {
   botTeammatePermission,
   childModelInheritance,
@@ -101,24 +99,6 @@ export async function ensureWorkspaceRoot(
     }
   });
   return workspace.rootPath;
-}
-
-export async function runOrchestrationResearch(
-  host: SpawnHost,
-  run: OrchestrationRun
-): Promise<string> {
-  const researchStore = host.store.research();
-  const task = researchStore.createTask({
-    query: run.title,
-    scope: run.sourceRef,
-    capabilityTags: [...run.capabilityTags]
-  });
-  await new ResearchPipeline({
-    store: researchStore,
-    stateDir: host.stateDir,
-    env: process.env
-  }).runTask(task.id);
-  return `research:${task.id}`;
 }
 
 export { checkOrchestrationStage as runOrchestrationSubagentStage } from './quality-gates.js';

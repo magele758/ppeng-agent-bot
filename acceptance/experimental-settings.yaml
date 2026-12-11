@@ -4,6 +4,7 @@ status: implemented
 notes: |
   assumedApproval: standing-order-2026-10-22
   后续用户要求 Jev 移入模型且始终显示连接配置，见 jev-model-settings；其余实验项不变。
+  默认进入 standard 精简模式。切换到 lab 模式后，既有实验设置菜单完整保留，且无需开启「显示高级」。
 requirement: |
   用户刚得知 Jev 评估藏在「设置 → 集成与可观测 → 显示高级」里，说这样太深了。要求：把这些高级配置单独抽一个配置菜单，名字叫「实验特性」。
 

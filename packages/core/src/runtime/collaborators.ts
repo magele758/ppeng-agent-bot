@@ -5,7 +5,6 @@ import { reviewSwarmTask } from './quality-gates.js';
 
 import { SelfHealScheduler, type SelfHealContext } from '../self-heal/self-heal-scheduler.js';
 import type { Logger } from '../logger.js';
-import { SocialScheduleService } from '../services/social-schedule-service.js';
 import { AutonomousScheduler } from '../services/autonomous-scheduler.js';
 import { SwarmExecutor } from '../swarm/executor.js';
 import {
@@ -36,11 +35,7 @@ import type { SqliteStateStore } from '../storage.js';
 import type { SessionRecord, TaskRecord, WorkspaceRecord } from '../types.js';
 import { sessionTeammateFinished } from './scheduler-host.js';
 import { textPart } from './session-facade.js';
-import {
-  runOrchestrationResearch,
-  runOrchestrationSubagentStage,
-  type SpawnHost
-} from './spawn-host.js';
+import { runOrchestrationSubagentStage, type SpawnHost } from './spawn-host.js';
 
 function implementQualityReportFromReviews(store: SqliteStateStore, swarmId: string): unknown | null {
   const reviews = store.swarm().listReviews(swarmId);
@@ -85,7 +80,6 @@ export function createRuntimeCollaborators(input: {
   emitTrace?: SelfHealContext['emitTrace'];
 }): {
   selfHeal: SelfHealScheduler;
-  socialSchedule: SocialScheduleService;
   autonomousScheduler: AutonomousScheduler;
   swarmExecutor: SwarmExecutor;
   teamDagExecutor: TeamDagExecutor;
@@ -102,7 +96,6 @@ export function createRuntimeCollaborators(input: {
     emitTrace: input.emitTrace,
   };
   const selfHeal = new SelfHealScheduler(selfHealCtx);
-  const socialSchedule = new SocialScheduleService(input.store);
   const autonomousScheduler = new AutonomousScheduler({
     store: input.store,
     runSession: (sid) => input.runSession(sid),
@@ -215,7 +208,6 @@ export function createRuntimeCollaborators(input: {
     shouldCancelInFlightFlywheel: () => flywheelInFlightShouldCancel(
       input.store.getDaemonControl(FLYWHEEL_HANDOFF_ENTRY_CONTROL_KEY)
     ),
-    runResearch: (run) => runOrchestrationResearch(input.spawnHost(), run),
     runReview: (run) => runOrchestrationSubagentStage(input.spawnHost(), run, 'review'),
     runTest: (run) => runOrchestrationSubagentStage(input.spawnHost(), run, 'test')
   });
@@ -233,7 +225,6 @@ export function createRuntimeCollaborators(input: {
   });
   return {
     selfHeal,
-    socialSchedule,
     autonomousScheduler,
     swarmExecutor,
     teamDagExecutor,

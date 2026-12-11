@@ -1,6 +1,6 @@
 # Agent Loop 模块清单与 I/O 契约参考
 
-本文档提供 `@ppeng/agent-loop` 的 26 个分层模块矩阵及 `AssembledLoopIo` 注入端口详细定义。
+本文档提供 `@ppeng/agent-loop` 的 28 个分层模块矩阵及 `AssembledLoopIo` 注入端口详细定义。
 
 ---
 

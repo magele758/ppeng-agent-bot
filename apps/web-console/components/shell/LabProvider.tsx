@@ -43,7 +43,6 @@ import type {
   BotInfo,
   MailItem,
   SessionSummary,
-  SocialPostScheduleItem,
   TaskSummary
 } from '@/lib/types';
 import type { SwarmRunRow } from '../SwarmPanel';
@@ -53,7 +52,6 @@ const LIST_SCROLL_IDS = [
   'listSessions',
   'sessionListMini',
   'listTasks',
-  'listSocialSchedules',
   'listApprovals',
   'listOutboundDrafts',
   'listJobs',
@@ -141,7 +139,6 @@ export interface LabContextValue {
   setBots: React.Dispatch<React.SetStateAction<BotInfo[]>>;
   upsertBot: (bot: BotInfo) => void;
   tasks: TaskSummary[];
-  socialSchedules: SocialPostScheduleItem[];
   approvals: ApprovalItem[];
   outboundDrafts: OutboundDraftItem[];
   jobs: JobRow[];
@@ -189,7 +186,6 @@ export function LabProvider({ children }: { children: ReactNode }) {
   const [agents, setAgents] = useState<AgentInfo[]>([]);
   const [bots, setBots] = useState<BotInfo[]>([]);
   const [tasks, setTasks] = useState<TaskSummary[]>([]);
-  const [socialSchedules, setSocialSchedules] = useState<SocialPostScheduleItem[]>([]);
   const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
   const [outboundDrafts, setOutboundDrafts] = useState<OutboundDraftItem[]>([]);
   const [jobs, setJobs] = useState<JobRow[]>([]);
@@ -208,7 +204,6 @@ export function LabProvider({ children }: { children: ReactNode }) {
   const listStateRef = useRef(listState);
   const listsRef = useRef({
     tasks,
-    socialSchedules,
     approvals,
     outboundDrafts,
     jobs,
@@ -220,7 +215,6 @@ export function LabProvider({ children }: { children: ReactNode }) {
   listStateRef.current = listState;
   listsRef.current = {
     tasks,
-    socialSchedules,
     approvals,
     outboundDrafts,
     jobs,
@@ -285,16 +279,12 @@ export function LabProvider({ children }: { children: ReactNode }) {
     const listScroll = scrollSnapshot(LIST_SCROLL_IDS);
     const sidNow = selectedSessionRef.current;
     const plan = cadence.plan(locationRef.current);
-    const [sess, tasksRes, socialRes, appr, draftRes, ag, ws, jobsRes, swarmRes, orchRes, botsRes, mailRes] =
+    const [sess, tasksRes, appr, draftRes, ag, ws, jobsRes, swarmRes, orchRes, botsRes, mailRes] =
       await Promise.all([
       plan.read('/api/sessions?view=summary').catch(() => ({ sessions: undefined })),
       plan.list('tasks', async () => {
         const r = (await plan.read('/api/tasks')) as { tasks?: TaskSummary[] };
         return r.tasks ?? [];
-      }),
-      plan.list('socialSchedules', async () => {
-        const r = (await plan.read('/api/social-post-schedules')) as { items?: SocialPostScheduleItem[] };
-        return r.items ?? [];
       }),
       plan.list('approvals', async () => {
         const r = (await plan.read('/api/approvals?status=pending')) as { approvals?: ApprovalItem[] };
@@ -351,7 +341,6 @@ export function LabProvider({ children }: { children: ReactNode }) {
       commit((prev) => (sameData(prev, settled.items) ? prev : settled.items));
     };
     keep('tasks', snap.tasks, tasksRes, setTasks);
-    keep('socialSchedules', snap.socialSchedules, socialRes, setSocialSchedules);
     keep('approvals', snap.approvals, appr, setApprovals);
     keep('outboundDrafts', snap.outboundDrafts, draftRes, setOutboundDrafts);
     keep('workspaces', snap.workspaces, ws, setWorkspaces);
@@ -468,7 +457,6 @@ export function LabProvider({ children }: { children: ReactNode }) {
       setBots,
       upsertBot,
       tasks,
-      socialSchedules,
       approvals,
       outboundDrafts,
       jobs,
@@ -501,7 +489,6 @@ export function LabProvider({ children }: { children: ReactNode }) {
       bots,
       upsertBot,
       tasks,
-      socialSchedules,
       approvals,
       outboundDrafts,
       jobs,

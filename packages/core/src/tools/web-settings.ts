@@ -1,7 +1,7 @@
 /**
  * Web search URL template — Lab KV first, RAW_AGENT_WEB_SEARCH_URL as CI/bootstrap fallback.
  * A Fake-IP-only save before Lab has stored a template keeps that fallback instead of clearing it.
- * No new env vars. Empty persisted template hides web_search from the model.
+ * Empty persisted template hides web_search. The Fake-IP env override is independent of search.
  */
 
 import { nowIso } from '../id.js';
@@ -51,9 +51,11 @@ export function normalizeWebSettings(raw: Partial<WebSettings> | null | undefine
 }
 
 export function readWebSettings(store: WebSettingsReadStore): WebSettings {
-  const saved = store.getDaemonControl?.(WEB_SETTINGS_KEY) as Partial<WebSettings> | undefined;
-  if (!saved) return defaultWebSettings();
-  return normalizeWebSettings(saved);
+  return normalizeWebSettings(readSavedWebSettings(store));
+}
+
+function readSavedWebSettings(store?: WebSettingsReadStore): Partial<WebSettings> | undefined {
+  return store?.getDaemonControl?.(WEB_SETTINGS_KEY) as Partial<WebSettings> | undefined;
 }
 
 export function assertSearchUrlTemplate(url: string): void {
@@ -88,15 +90,9 @@ function inheritedSearchUrl(env: NodeJS.ProcessEnv): string {
   return env.RAW_AGENT_WEB_SEARCH_URL?.trim() ?? '';
 }
 
-function searchUrlForWrite(
-  store: WebSettingsStore,
-  patch: WebSettingsPatch,
-  current: WebSettings,
-  env: NodeJS.ProcessEnv
-): string {
-  if (patch.searchUrl !== undefined) return patch.searchUrl.trim();
-  if (hasPersistedWebSettings(store)) return current.searchUrl;
-  return inheritedSearchUrl(env);
+function savedSearchUrl(saved: Partial<WebSettings> | undefined): string | undefined {
+  if (typeof saved?.searchUrl === 'string') return saved.searchUrl.trim();
+  return undefined;
 }
 
 export function writeWebSettings(
@@ -104,8 +100,9 @@ export function writeWebSettings(
   patch: WebSettingsPatch,
   env: NodeJS.ProcessEnv = process.env
 ): WebSettings {
-  const current = readWebSettings(store);
-  const searchUrl = searchUrlForWrite(store, patch, current, env);
+  const saved = readSavedWebSettings(store);
+  const current = normalizeWebSettings(saved);
+  const searchUrl = patch.searchUrl?.trim() ?? savedSearchUrl(saved) ?? inheritedSearchUrl(env);
   assertSearchUrlTemplate(searchUrl);
   const proxyFakeIpMode = patchedProxyFakeIpMode(patch, current.proxyFakeIpMode);
   const next = normalizeWebSettings({
@@ -118,36 +115,21 @@ export function writeWebSettings(
   return next;
 }
 
-function isReadStore(store: unknown): store is WebSettingsReadStore {
-  return !!store && typeof (store as WebSettingsReadStore).getDaemonControl === 'function';
-}
-
-function isStore(store: unknown): store is WebSettingsStore {
-  return (
-    isReadStore(store) &&
-    typeof (store as WebSettingsStore).setDaemonControl === 'function'
-  );
-}
-
 export function hasPersistedWebSettings(store: WebSettingsReadStore | undefined): boolean {
-  return isReadStore(store) && store.getDaemonControl?.(WEB_SETTINGS_KEY) != null;
+  return readSavedWebSettings(store) != null;
 }
 
 /**
  * Effective search URL template.
- * Persisted Lab settings win when present (empty string disables the tool).
- * Otherwise CI/bootstrap env fallback.
+ * A saved template wins (empty string disables the tool). Legacy Fake-IP-only
+ * records continue to inherit the bootstrap search URL.
  */
 export function resolveWebSearchTemplate(
   store: WebSettingsReadStore | undefined,
   env: NodeJS.ProcessEnv = process.env
 ): string | undefined {
-  if (isReadStore(store) && hasPersistedWebSettings(store)) {
-    const url = readWebSettings(store).searchUrl.trim();
-    return url || undefined;
-  }
-  const fallback = env.RAW_AGENT_WEB_SEARCH_URL?.trim();
-  return fallback || undefined;
+  const url = savedSearchUrl(readSavedWebSettings(store)) ?? inheritedSearchUrl(env);
+  return url || undefined;
 }
 
 export function resolveProxyFakeIpMode(
@@ -157,10 +139,7 @@ export function resolveProxyFakeIpMode(
   const rawEnv = env.RAW_AGENT_WEB_FETCH_ALLOW_FAKE_IP?.trim().toLowerCase();
   if (rawEnv === '1' || rawEnv === 'true' || rawEnv === 'yes' || rawEnv === 'allow') return 'allow';
   if (rawEnv === '0' || rawEnv === 'false' || rawEnv === 'no' || rawEnv === 'deny') return 'deny';
-  if (isReadStore(store) && hasPersistedWebSettings(store)) {
-    return readWebSettings(store).proxyFakeIpMode;
-  }
-  return 'auto';
+  return normalizeWebSettings(readSavedWebSettings(store)).proxyFakeIpMode;
 }
 
 export const WEB_SEARCH_NOT_CONFIGURED =

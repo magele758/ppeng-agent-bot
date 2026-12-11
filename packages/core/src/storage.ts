@@ -16,7 +16,6 @@ import { readApprovalWake, unattendedApprovalDeadline } from './approval/unatten
 import { SessionMemoryBridge } from './memory/session-memory-bridge.js';
 import type { AgentMemoryStore } from './memory/store.js';
 import { OrchestratorStore } from './orchestrator/store.js';
-import { ResearchStore } from './deepresearch/store.js';
 import { SwarmStore } from './swarm/store.js';
 import { GoalStore } from './goal/goal-store.js';
 import { ProjectStore } from './workspace/project-store.js';
@@ -1272,10 +1271,6 @@ export class SqliteStateStore {
 
   teams(): TeamPlanStore {
     return new TeamPlanStore(this.db);
-  }
-
-  research(): ResearchStore {
-    return new ResearchStore(this.db);
   }
 
   capabilities(): CapabilityStore {

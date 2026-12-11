@@ -1,11 +1,11 @@
 import { test, expect, type Page } from '@playwright/test';
+import { enableLabConsoleMode } from './helpers/console-mode';
 
 const json = (body: unknown) => ({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
 
 async function mockOverview(page: Page, overrides: Record<string, unknown> = {}) {
   const data: Record<string, unknown> = {
     tasks: { tasks: [] },
-    'social-post-schedules': { items: [] },
     approvals: { approvals: [] },
     'background-jobs': { jobs: [] },
     'orchestration/runs': { runs: [] },
@@ -62,7 +62,6 @@ test.describe('Tasks section', () => {
     await page.goto('/#/tasks/queue');
     const queue = page.locator('#section-tasks-queue');
     await expect(queue.getByText('还没有任务')).toBeVisible();
-    await expect(queue.getByText('没有定时发布')).toBeVisible();
     await expect(queue.getByText('没有后台任务')).toBeVisible();
   });
 
@@ -109,6 +108,7 @@ test.describe('Tasks section', () => {
   });
 
   test('runs filter by status and show an empty state [AC:console-tasks#AC-6]', async ({ page }) => {
+    await enableLabConsoleMode(page);
     await mockOverview(page, {
       'orchestration/runs': {
         runs: [
@@ -129,6 +129,7 @@ test.describe('Tasks section', () => {
   });
 
   test('runs empty state explains how runs appear [AC:console-tasks#AC-6]', async ({ page }) => {
+    await enableLabConsoleMode(page);
     await mockOverview(page);
     await page.goto('/#/tasks/runs');
     await expect(page.locator('#section-tasks-runs').getByText('还没有编排运行')).toBeVisible();

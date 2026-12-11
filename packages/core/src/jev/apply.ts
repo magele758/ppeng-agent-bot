@@ -9,7 +9,6 @@ import { applyJevContextSelect as applyJevContextSelectPoint } from './points/co
 import { applyJevMemorySelect as applyJevMemorySelectPoint } from './points/memory-select.js';
 import { applyJevPreTurn as applyJevPreTurnPoint } from './points/pre-turn.js';
 import { applyJevRecoveryChoice as applyJevRecoveryChoicePoint } from './points/recovery-choice.js';
-import { applyJevSagaGate as applyJevSagaGatePoint } from './points/saga-gate.js';
 import { applyJevSkillSelect as applyJevSkillSelectPoint } from './points/skill-select.js';
 import { applyJevToolSelect as applyJevToolSelectPoint } from './points/tool-select.js';
 import { chainHas, resolveJevChain, type JevSettingsStore } from './settings.js';
@@ -388,16 +387,13 @@ export async function applyJevPreTurn(
 }
 
 /**
- * sagaGate only when the product step already has ≥2 discrete options.
- * Callers with free-text plans must not invoke this.
+ * @deprecated The `sagaGate` point module was removed (zero production callers);
+ * kept as a no-op export solely for `jev/index.ts` barrel compatibility.
  */
 export async function applyJevSagaGate(
-  store: JevSettingsStore,
-  taskText: string,
-  options: readonly { id: string; label: string }[]
+  _store: JevSettingsStore,
+  _taskText: string,
+  _options: readonly { id: string; label: string }[]
 ): Promise<{ invokeLlm: boolean; optionId?: string } | null> {
-  const chain = resolveJevChain(store);
-  if (!chainHas(chain, 'sagaGate')) return null;
-  if (options.length < 2) return null;
-  return applyJevSagaGatePoint(chain!, taskText, options);
+  return null;
 }

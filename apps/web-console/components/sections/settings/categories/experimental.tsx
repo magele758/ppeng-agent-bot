@@ -13,6 +13,7 @@ export const experimentalEntries: SettingsEntry[] = [
   {
     id: 'modelFallback',
     category: 'experimental',
+    tier: 'lab',
     titleKey: 'settings.entries.modelFallback.title',
     keywordsKey: 'settings.entries.modelFallback.keywords',
     render: () => <ModelFallbackCard />
@@ -20,6 +21,7 @@ export const experimentalEntries: SettingsEntry[] = [
   {
     id: 'compact',
     category: 'experimental',
+    tier: 'lab',
     titleKey: 'settingsEntries.compact.title',
     keywordsKey: 'settingsEntries.compact.keywords',
     render: () => <CompactSettingsCard />
@@ -27,6 +29,7 @@ export const experimentalEntries: SettingsEntry[] = [
   {
     id: 'goalVerify',
     category: 'experimental',
+    tier: 'lab',
     titleKey: 'settingsEntries.goalVerify.title',
     keywordsKey: 'settingsEntries.goalVerify.keywords',
     render: () => <GoalVerifySettingsCard />
@@ -34,6 +37,7 @@ export const experimentalEntries: SettingsEntry[] = [
   {
     id: 'agentLoopEngine',
     category: 'experimental',
+    tier: 'lab',
     titleKey: 'settingsEntries.agentLoopEngine.title',
     keywordsKey: 'settingsEntries.agentLoopEngine.keywords',
     render: () => <AgentLoopEngineSettingsCard />
@@ -41,6 +45,7 @@ export const experimentalEntries: SettingsEntry[] = [
   {
     id: 'sandboxCloudflare',
     category: 'experimental',
+    tier: 'lab',
     titleKey: 'settingsEntries.sandboxCloudflare.title',
     keywordsKey: 'settingsEntries.sandboxCloudflare.keywords',
     render: () => <SandboxCloudflareSettingsCard />
@@ -48,6 +53,7 @@ export const experimentalEntries: SettingsEntry[] = [
   {
     id: 'dynTools',
     category: 'experimental',
+    tier: 'lab',
     titleKey: 'settingsEntries.dynTools.title',
     keywordsKey: 'settingsEntries.dynTools.keywords',
     render: ({ sessionId }) => <DynToolsSettingsCard sessionId={sessionId} />
@@ -55,6 +61,7 @@ export const experimentalEntries: SettingsEntry[] = [
   {
     id: 'discovery',
     category: 'experimental',
+    tier: 'lab',
     titleKey: 'settingsEntries.discovery.title',
     keywordsKey: 'settingsEntries.discovery.keywords',
     render: () => <DiscoverySettingsCard />
@@ -62,6 +69,7 @@ export const experimentalEntries: SettingsEntry[] = [
   {
     id: 'langfuse',
     category: 'experimental',
+    tier: 'lab',
     titleKey: 'settingsEntries.langfuse.title',
     keywordsKey: 'settingsEntries.langfuse.keywords',
     render: () => <LangfuseSettingsCard />

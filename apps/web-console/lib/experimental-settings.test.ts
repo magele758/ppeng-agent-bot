@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SUB_PAGES, parseHash, formatHash } from './nav.ts';
+import { SUB_PAGES, parseHash, formatHash, visibleSettingsCategories } from './nav.ts';
+import type { ConsoleMode } from './console-mode.ts';
 import { filterSettingsEntries } from './settings-search.ts';
 import { en } from './i18n/messages/en/index.ts';
 import { zh } from './i18n/messages/zh/index.ts';
+import { getMessage } from './i18n/t.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const categoriesDir = path.resolve(here, '../components/sections/settings/categories');
@@ -29,10 +31,12 @@ interface EntryFact {
   id: string;
   category: string;
   advanced: boolean;
-  file: string;
+  tier?: ConsoleMode;
+  titleKey: string;
+  keywordsKey: string;
 }
 
-function parseEntries(source: string, file: string): EntryFact[] {
+function parseEntries(source: string): EntryFact[] {
   const out: EntryFact[] = [];
   const re = /\bid\s*:\s*['"]([^'"]+)['"]/g;
   for (const match of source.matchAll(re)) {
@@ -44,7 +48,9 @@ function parseEntries(source: string, file: string): EntryFact[] {
       id: match[1] ?? '',
       category: category[1] ?? '',
       advanced: /\badvanced\s*:\s*true\b/.test(head),
-      file
+      tier: head.match(/\btier\s*:\s*['"](standard|lab)['"]/)?.[1] as ConsoleMode | undefined,
+      titleKey: head.match(/\btitleKey\s*:\s*['"]([^'"]+)['"]/)?.[1] ?? '',
+      keywordsKey: head.match(/\bkeywordsKey\s*:\s*['"]([^'"]+)['"]/)?.[1] ?? ''
     });
   }
   return out;
@@ -52,10 +58,18 @@ function parseEntries(source: string, file: string): EntryFact[] {
 
 function allEntries(): EntryFact[] {
   const files = readdirSync(categoriesDir).filter((name) => name.endsWith('.tsx'));
-  return files.flatMap((name) => parseEntries(readFileSync(path.join(categoriesDir, name), 'utf8'), name));
+  return files.flatMap((name) => parseEntries(readFileSync(path.join(categoriesDir, name), 'utf8')));
 }
 
-test('未开显示高级也能从设置进入实验特性 [AC:experimental-settings#AC-1]', () => {
+function searchableEntries(entries: readonly EntryFact[], messages = zh) {
+  return entries.map(({ id, advanced, tier, category, titleKey, keywordsKey }) => {
+    const title = getMessage(messages, titleKey);
+    const haystack = [title, getMessage(messages, keywordsKey), getMessage(messages, `settings.categories.${category}`), id].join(' ');
+    return { id, haystack, title, advanced, tier };
+  });
+}
+
+test('实验特性在精简版导航中隐藏，实验版无需显示高级即可进入 [AC:experimental-settings#AC-1] [AC:edition-profile-standard-lab#AC-2]', () => {
   assert.equal(zh.settings.categories.experimental, '实验特性');
   assert.equal(en.settings.categories.experimental, 'Experimental');
   assert.equal(SUB_PAGES.settings.includes('models'), true);
@@ -66,14 +80,13 @@ test('未开显示高级也能从设置进入实验特性 [AC:experimental-setti
   assert.equal(formatHash(loc), '#/settings/experimental');
 
   const section = readFileSync(settingsSectionPath, 'utf8');
-  assert.match(section, /SUB_PAGES\.settings\.map/);
-  assert.doesNotMatch(section, /experimental[\s\S]{0,80}advanced/);
+  assert.match(section, /visibleSettingsCategories\(/);
+  assert.equal(visibleSettingsCategories('standard').includes('experimental'), false);
+  assert.equal(visibleSettingsCategories('lab').includes('experimental'), true);
   const listed = allEntries().filter((entry) => entry.category === 'experimental');
-  const visible = filterSettingsEntries(
-    listed.map((entry) => ({ id: entry.id, haystack: entry.id, advanced: entry.advanced })),
-    '',
-    false
-  );
+  const searchable = searchableEntries(listed);
+  assert.deepEqual(filterSettingsEntries(searchable, '', true, 'standard'), []);
+  const visible = filterSettingsEntries(searchable, '', false, 'lab');
   assert.deepEqual(
     visible.map((entry) => entry.id),
     listed.map((entry) => entry.id)
@@ -87,8 +100,41 @@ test('实验特性里有其余原高级项，Jev 独立归入模型 [AC:experime
     [...EXPERIMENTAL_IDS]
   );
   assert.equal(listed.every((entry) => entry.advanced === false), true);
+  assert.equal(listed.every((entry) => entry.tier === 'lab'), true);
   assert.equal(zh.settingsEntries.jev.title, 'Jev 评估');
   assert.equal(en.settingsEntries.jev.title, 'Jev evaluation');
+});
+
+test('精简版只展示日常设置，所有更深入的设置仍可搜索 [AC:edition-profile-standard-lab#AC-2] [AC:edition-profile-standard-lab#AC-3]', () => {
+  const entries = allEntries();
+  const searchable = searchableEntries(entries);
+  const standardIds = [
+    'editionMode', 'language', 'theme', 'font-size', 'desktop-notices',
+    'modelProviders', 'behaviorPresets', 'agentLoop', 'sandbox', 'runtimeCapabilities',
+    'skills', 'connectors', 'gateway', 'obsidian'
+  ];
+  assert.ok(entries.every((entry) => entry.tier !== undefined));
+  assert.deepEqual(
+    filterSettingsEntries(searchable, '', false, 'standard').map((entry) => entry.id).sort(),
+    standardIds.sort()
+  );
+  const labSearches = [
+    ['Jev', 'Jev', 'jev'],
+    ['Langfuse', 'Langfuse', 'langfuse'],
+    ['动态工具', 'dynamic tools', 'dynTools'],
+    ['能力发现', 'capability discovery', 'discovery']
+  ] as const;
+  const english = searchableEntries(entries, en);
+  for (const [zhQuery, enQuery, id] of labSearches) {
+    const zhHits = filterSettingsEntries(searchable, zhQuery, false, 'standard');
+    const enHits = filterSettingsEntries(english, enQuery, false, 'standard');
+    assert.equal(zhHits.find((entry) => entry.id === id)?.tier, 'lab', zhQuery);
+    assert.equal(enHits.find((entry) => entry.id === id)?.tier, 'lab', enQuery);
+  }
+  const source = readFileSync(settingsSectionPath, 'utf8');
+  assert.match(source, /consoleMode\.searchLabBadge/);
+  assert.match(source, /consoleMode\.searchSwitchToLab/);
+  assert.match(source, /consoleMode\.hiddenCategoryHint/);
 });
 
 test('原分类不再重复这些项，显示高级仍只管其余分组 [AC:experimental-settings#AC-3]', () => {

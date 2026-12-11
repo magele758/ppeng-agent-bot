@@ -36,6 +36,8 @@ export interface DiscoverySettingsStore {
   setDaemonControl(key: string, value: unknown): void;
 }
 
+const pinCheckSettings = new WeakMap<DiscoverySettingsStore, { enabled?: boolean }>();
+
 export function defaultDiscoverySettings(): DiscoverySettings {
   return {
     enabled: true,
@@ -95,6 +97,7 @@ export function writeDiscoverySettings(
     updatedAt: nowIso()
   });
   store.setDaemonControl(DISCOVERY_SETTINGS_KEY, next);
+  pinCheckSettings.set(store, { enabled: next.enabled });
   return next;
 }
 
@@ -111,6 +114,11 @@ export function hasPersistedDiscoverySettings(store: DiscoverySettingsStore | un
   return store.getDaemonControl(DISCOVERY_SETTINGS_KEY) != null;
 }
 
+function persistedDiscoveryEnabled(store: DiscoverySettingsStore): boolean | undefined {
+  const saved = store.getDaemonControl<Partial<DiscoverySettings>>(DISCOVERY_SETTINGS_KEY);
+  return saved == null ? undefined : normalizeDiscoverySettings(saved).enabled;
+}
+
 /**
  * Effective discovery master switch.
  * Persisted UI/API settings win when present.
@@ -120,10 +128,21 @@ export function resolveDiscoveryEnabled(
   store: DiscoverySettingsStore | undefined,
   env: NodeJS.ProcessEnv = process.env
 ): boolean {
-  if (isSettingsStore(store) && hasPersistedDiscoverySettings(store)) {
-    return readDiscoverySettings(store).enabled;
+  const saved = isSettingsStore(store) ? persistedDiscoveryEnabled(store) : undefined;
+  return saved ?? envBool(env, 'RAW_AGENT_DISCOVERY', true);
+}
+
+/** Cache the master switch for tool calls. The settings writer refreshes it synchronously. */
+export function resolveDiscoveryPinChecksEnabled(
+  store: DiscoverySettingsStore,
+  env: NodeJS.ProcessEnv = process.env
+): boolean {
+  let cached = pinCheckSettings.get(store);
+  if (!cached) {
+    cached = { enabled: persistedDiscoveryEnabled(store) };
+    pinCheckSettings.set(store, cached);
   }
-  return envBool(env, 'RAW_AGENT_DISCOVERY', true);
+  return cached.enabled ?? envBool(env, 'RAW_AGENT_DISCOVERY', true);
 }
 
 /**

@@ -43,6 +43,7 @@ import { capabilitiesRoutes } from './routes/capabilities.js';
 import { compactRoutes } from './routes/compact.js';
 import { gatewaySettingsRoutes } from './routes/gateway-settings.js';
 import { configRoutes, type ConfigRoutesDeps } from './routes/config.js';
+import { editionProfileRoutes } from './routes/edition-profile.js';
 import { cronRoutes } from './routes/cron.js';
 import { dynToolRoutes } from './routes/dyn-tools.js';
 import { promptVariantRoutes } from './routes/prompt-variant.js';
@@ -68,7 +69,6 @@ import { deliveryQuietHoursRoutes } from './routes/delivery-quiet-hours.js';
 import { desktopAgentRoutes } from './routes/desktop-agent.js';
 import { deviceLocalRoutes } from './routes/device-local.js';
 import { outboundDraftRoutes } from './routes/outbound-drafts.js';
-import { researchRoutes } from './routes/research.js';
 import { sandboxRoutes } from './routes/sandbox.js';
 import { secretsRoutes } from './routes/secrets.js';
 import { userVaultRoutes } from './routes/user-vault.js';
@@ -78,7 +78,6 @@ import { composerHintRoutes } from './routes/composer-hint.js';
 import { skillEvalRoutes } from './routes/skill-eval.js';
 import { skillProposalRoutes } from './routes/skill-proposals.js';
 import { skillSettingsRoutes } from './routes/skill-settings.js';
-import { socialRoutes } from './routes/social.js';
 import { swarmRoutes } from './routes/swarm.js';
 import { tasksRoutes } from './routes/tasks.js';
 import { teamsDagRoutes } from './routes/teams-dag.js';
@@ -133,6 +132,7 @@ export function buildDaemonRouter(deps: DaemonAppDeps): Router {
     .addAll(botHistoryRoutes(runtime))
     .addAll(cronRoutes(runtime))
     .addAll(configRoutes(runtime, { ...deps.config, env, repoRoot }))
+    .addAll(editionProfileRoutes(runtime, env))
     .addAll(loopRoutes(runtime))
     .addAll(durableRoutes(runtime))
     .addAll(inputSuggestionRoutes(runtime))
@@ -144,13 +144,11 @@ export function buildDaemonRouter(deps: DaemonAppDeps): Router {
     .addAll(gatewaySettingsRoutes(runtime))
     .addAll(tasksRoutes(runtime))
     .addAll(externalAgentRoutes(runtime))
-    .addAll(socialRoutes(runtime, repoRoot))
     .addAll(outboundDraftRoutes(runtime, repoRoot, env))
     .addAll(deliveryQuietHoursRoutes(runtime))
     .addAll(selfHealRoutes(runtime))
     .addAll(mailboxRoutes(runtime))
     .addAll(orchestrationRoutes(runtime))
-    .addAll(researchRoutes(runtime))
     .addAll(memoryRoutes(runtime))
     .addAll(swarmRoutes(runtime))
     .addAll(goalRoutes(runtime))

@@ -5,3 +5,4 @@ export { ExperimentRow } from './ExperimentRow';
 export { SettingsGroup, type SettingsGroupProps } from './SettingsGroup';
 export { SubTabs, type SubTabItem, type SubTabsProps } from './SubTabs';
 export { useAdvancedMode } from './useAdvancedMode';
+export { useConsoleMode } from './useConsoleMode';

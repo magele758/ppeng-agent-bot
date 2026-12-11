@@ -1,4 +1,9 @@
 import { test, expect, type APIRequestContext } from "@playwright/test";
+import { enableLabConsoleMode } from "./helpers/console-mode";
+
+test.beforeEach(async ({ page }) => {
+  await enableLabConsoleMode(page);
+});
 
 // These tests exercise factory admission, not Bot creation. The shared E2E
 // daemon may already have a full roster; hidden Bots still count toward it.

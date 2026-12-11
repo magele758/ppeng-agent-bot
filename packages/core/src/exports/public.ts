@@ -37,8 +37,7 @@ export type {
   ApiApprovalItem,
   ApiMailItem
 } from '../api-types.js';
-export { filterSessionsByQuery } from '../session-query.js';
-export type { SessionSearchable } from '../session-query.js';
+export { filterSessionsByQuery, type SessionSearchable } from '@ppeng/api-types';
 
 // --- L1/L2 session algebra + L3 turn + L4 loop (also `@ppeng/agent-core/{session,turn,loop}`) ---
 export * from '../session/index.js';
@@ -80,7 +79,7 @@ export {
   PtcReplayError,
   deriveReplayCapability,
   normalizeSavedOrchestration
-} from '../ptc/index.js';
+} from '@ppeng/agent-loop/ptc';
 export type {
   TaskRunMode,
   PtcOrchestrationEngine,
@@ -91,7 +90,7 @@ export type {
   SavedOrchestration,
   ReplayRound,
   OrchestrationReplay
-} from '../ptc/index.js';
+} from '@ppeng/agent-loop/ptc';
 
 export {
   DYN_TOOLS_NAMESPACE,
@@ -721,51 +720,18 @@ export type {
   ResolvedOptionalToolGroups
 } from '../tools/optional-tool-groups.js';
 
-// --- IM channel kernel + gateway config ---
-export { processChannelTurn, parseGenericWebhookInbound } from '../channels/channel-turn.js';
-export type {
-  ChannelInboundKind,
-  ChannelInboundEnvelope,
-  ChannelOutboundEnvelope,
-  ChannelTurnResult,
-  ChannelTurnKernelDeps
-} from '../channels/channel-turn.js';
+// --- Gateway config ---
 export {
   gatewayConfigPath,
   findGatewayConfigPath,
   loadGatewayChannelIdsSync
 } from '../gateway-config-channels.js';
 
-// --- Social schedule (daemon routes use the type; runtime owns delivery) ---
-export {
-  SOCIAL_POST_SCHEDULE_METADATA_KEY,
-  SOCIAL_POST_TASK_KIND,
-  BUILTIN_SOCIAL_CHANNELS,
-  normalizePublishAtToUtc,
-  isValidIsoInstant,
-  normalizeSocialChannels,
-  validateNormalizedSocialChannels,
-  buildSocialPostSchedule,
-  readSocialPostSchedule,
-  taskTitleForSocialSchedule,
-  runSocialPostScheduleDelivery
-} from '../social-schedule.js';
-export type {
-  SocialPostApprovalState,
-  SocialPostDispatchState,
-  SocialPostChannelDispatch,
-  SocialPostScheduleV1,
-  BuildSocialScheduleInput,
-  SocialScheduleBuildResult,
-  SocialPostDeliverFn
-} from '../social-schedule.js';
-
 // --- Product subsystems (types + stores used as daemon route APIs) ---
 export * from '../discovery/index.js';
 export * from '../swarm/index.js';
 export * from '../memory/index.js';
 export * from '../orchestrator/index.js';
-export * from '../deepresearch/index.js';
 export * from '../goal/index.js';
 export * from '../jev/index.js';
 export * from '../langfuse/index.js';
@@ -1074,6 +1040,7 @@ export type {WaitSpec,WaitCondition,WaitSource,Observation} from '../waits/index
 export { resolveSkillRoutingSettings } from '../skills/skill-settings.js';
 
 export * from '../config/runtime-capabilities.js';
+export * from '../config/edition-profile.js';
 
 export {
   resolveMicrovmRemoteUrl,

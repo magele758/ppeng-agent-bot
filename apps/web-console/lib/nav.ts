@@ -1,3 +1,5 @@
+import type { ConsoleMode } from './console-mode.ts';
+
 export const SECTION_IDS = ['bot', 'chat', 'agents', 'tasks', 'knowledge', 'settings'] as const;
 export type SectionId = (typeof SECTION_IDS)[number];
 
@@ -89,4 +91,29 @@ export function canonicalOpsHash(hash: string): string | null {
 
 export function sameLocation(a: NavLocation, b: NavLocation): boolean {
   return a.section === b.section && a.sub === b.sub && a.pane === b.pane;
+}
+
+const STANDARD_HIDDEN_SUB_PAGES: Partial<Record<SectionId, ReadonlySet<string>>> = {
+  agents: new Set(['teams']),
+  tasks: new Set(['runs']),
+  settings: new Set(['experimental'])
+};
+
+const STANDARD_OPS_PANES: readonly OpsPane[] = ['trajectory', 'health'];
+
+export function visibleSettingsCategories(mode: ConsoleMode): readonly SubPageId<'settings'>[] {
+  if (mode === 'lab') return SUB_PAGES.settings;
+  return SUB_PAGES.settings.filter((sub) => sub !== 'experimental');
+}
+
+export function visibleOpsPanes(mode: ConsoleMode): readonly OpsPane[] {
+  return mode === 'lab' ? OPS_PANES : STANDARD_OPS_PANES;
+}
+
+export function visibleSubPages(section: SectionId, mode: ConsoleMode): readonly string[] {
+  const subs = SUB_PAGES[section];
+  if (mode === 'lab') return subs;
+  const hidden = STANDARD_HIDDEN_SUB_PAGES[section];
+  if (!hidden) return subs;
+  return subs.filter((sub) => !hidden.has(sub));
 }

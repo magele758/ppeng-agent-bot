@@ -2,9 +2,9 @@
 
 /**
  * Per-process ETag cache for GET requests. The daemon emits `ETag: W/"<n>"`
- * on poll-friendly list endpoints (sessions, tasks, approvals, social-post-
- * schedules, mailbox/all). When the server responds 304 we reuse the cached
- * payload instead of triggering a re-render.
+ * on poll-friendly list endpoints (sessions, tasks, approvals, mailbox/all).
+ * When the server responds 304 we reuse the cached payload instead of
+ * triggering a re-render.
  *
  * Cache is best-effort and process-local (cleared on full reload).
  */

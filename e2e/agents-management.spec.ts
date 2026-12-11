@@ -1,4 +1,5 @@
 import { test, expect, type APIRequestContext, type Page } from '@playwright/test';
+import { enableLabConsoleMode } from './helpers/console-mode';
 
 const uniq = (label: string) => `E2E ${label} ${Date.now()}${Math.floor(Math.random() * 1000)}`;
 
@@ -192,6 +193,10 @@ test.describe('Bots page', () => {
 });
 
 test.describe('Teams page', () => {
+  test.beforeEach(async ({ page }) => {
+    await enableLabConsoleMode(page);
+  });
+
   test('empty state guides the user; only a goal is needed and strategy is under advanced [AC:agents-management#AC-8]', async ({
     page
   }) => {

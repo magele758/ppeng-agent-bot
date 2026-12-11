@@ -4,9 +4,15 @@ import {SourceLedger} from '../learning/sources.js';
  */
 
 import { stampSessionWake, wakeFromSchedulerReason, expireDueUnattendedApprovals } from '../approval/unattended-approval.js';
+import { isLabModuleActive, type ResolvedEditionProfile } from '../config/edition-profile.js';
 import { RoutineRunStore, drainRoutineRuns, materializeRoutineOccurrences, repairRoutineOwnerSession } from '../cron/routine-runtime.js';
 import { CronJobStore } from '../cron/cron-store.js';
-import { considerEvolutionSchedule, type EvolutionScheduleReason } from '../evolution/surface.js';
+import {
+  DEFAULT_DAYDREAM_DAILY_AT,
+  DEFAULT_DAYDREAM_TIMEZONE,
+  daydreamLocalDate,
+  daydreamLocalTime
+} from '../daydream/settings.js';
 import type { Logger } from '../logger.js';
 import type { AutonomousScheduler } from '../services/autonomous-scheduler.js';
 import type { SqliteStateStore } from '../storage.js';
@@ -33,11 +39,61 @@ export interface SchedulerTickHost {
   cancelSession?(sessionId: string): unknown;
   isSessionRunning?(sessionId: string): boolean;
   hasUnconfirmedEffects?(sessionId: string, startedAt: string): boolean;
-  /**
-   * Optional injector. The product tick does not set this, so a timer never
-   * spawns Evolution. While the surface switch is off, even an injector is ignored.
-   */
-  launchEvolution?(reason: EvolutionScheduleReason): void;
+}
+
+export interface SchedulerTickOptions {
+  /** Timer callers can release the tick while self-heal and recovery finish. */
+  background?: boolean;
+  /** The runtime's resolved profile for this tick. */
+  edition?: ResolvedEditionProfile;
+}
+
+function hasSavedDaydreamWork(db: SqliteStateStore['db'], enabledBots: string[]): boolean {
+  const tables = db.prepare(`
+    SELECT name FROM sqlite_schema WHERE type = 'table'
+    AND name IN ('bot_daydream_runs', 'bot_daydream_poll_outputs', 'daydream_knowledge_records')
+  `).all().map((row) => row.name);
+  const ids = JSON.stringify(enabledBots);
+  if (tables.includes('bot_daydream_runs') && db.prepare(`
+    SELECT 1 FROM bot_daydream_runs
+    WHERE bot_id IN (SELECT value FROM json_each(?))
+    AND json_extract(body, '$.status') IN ('queued', 'running', 'partial', 'failed')
+    LIMIT 1
+  `).get(ids)) return true;
+  if (tables.includes('bot_daydream_poll_outputs') && db.prepare(`
+    SELECT 1 FROM bot_daydream_poll_outputs
+    WHERE status = 'pending' AND bot_id IN (SELECT value FROM json_each(?)) LIMIT 1
+  `).get(ids)) return true;
+  return tables.includes('daydream_knowledge_records') && Boolean(db.prepare(`
+    SELECT 1 FROM daydream_knowledge_records
+    WHERE bucket = 'policy' AND json_extract(value, '$.superBotId') IN (SELECT value FROM json_each(?))
+    LIMIT 1
+  `).get(ids));
+}
+
+/** Cold scheduler probe. Read existing rows without loading Daydream or installing its schema. */
+export function shouldStartDaydream(store: SqliteStateStore, now = Date.now()): boolean {
+  const bots = store.db.prepare(`
+    SELECT bots.id,
+      coalesce(json_extract(settings.value_json, '$.timezone'), json_extract(instance.value_json, '$'), ?) AS timezone,
+      coalesce(json_extract(settings.value_json, '$.dailyAt'), ?) AS dailyAt,
+      coalesce(json_extract(settings.value_json, '$.effectiveFrom'), bots.created_at) AS effectiveFrom
+    FROM bots JOIN sessions ON sessions.id = bots.canonical_session_id
+    LEFT JOIN daemon_control AS settings ON settings.key = 'bot_daydream:' || bots.id
+    LEFT JOIN daemon_control AS instance ON instance.key = 'daydream.instanceTimezone'
+    LEFT JOIN daemon_control AS legacy ON legacy.key = 'memory_settings'
+    WHERE CASE WHEN settings.key IS NULL
+      THEN coalesce(json_extract(legacy.value_json, '$.dreamerEnabled'), 1)
+      ELSE json_extract(settings.value_json, '$.enabled') END = 1
+  `).all(DEFAULT_DAYDREAM_TIMEZONE, DEFAULT_DAYDREAM_DAILY_AT) as {
+    id: string; timezone: string; dailyAt: string; effectiveFrom: string;
+  }[];
+  if (!bots.length) return false;
+  for (const { dailyAt, timezone, effectiveFrom } of bots) {
+    if (daydreamLocalTime(now, timezone) >= dailyAt
+      && daydreamLocalDate(Date.parse(effectiveFrom), timezone) < daydreamLocalDate(now, timezone)) return true;
+  }
+  return hasSavedDaydreamWork(store.db, bots.map(({ id }) => id));
 }
 
 /**
@@ -124,27 +180,57 @@ async function runSchedulerStep(host: SchedulerTickHost, name: string, fn: () =>
   }
 }
 
-export async function runScheduler(host: SchedulerTickHost): Promise<void> {
-  expireDueUnattendedApprovals(host.store);
-  considerEvolutionSchedule({
-    reason: 'timer',
-    launch: host.launchEvolution
-  });
-  // Start self-heal first so a long npm test does not block the other steps,
-  // then join it before returning. The daemon refuses to overlap ticks, and
-  // returning early would start the same work again 1.5s later.
-  const selfHeal = host.selfHeal.processRuns().catch((error: unknown) => {
-    warnSchedulerStep(host, 'self-heal', error);
-  });
-  await runSchedulerStep(host, 'swarm', () => host.swarmExecutor.tick());
-  if (host.teamDagExecutor) {
-    await runSchedulerStep(host, 'team-dag', () => host.teamDagExecutor!.tick());
+const selfHealInFlight = new WeakMap<SqliteStateStore, Promise<void>>();
+
+function shouldTickSelfHeal(store: SqliteStateStore, edition?: ResolvedEditionProfile): boolean {
+  if (!edition || isLabModuleActive(edition, 'self-heal')) return true;
+  const autoStart = process.env.RAW_AGENT_SELF_HEAL_AUTO_START?.trim().toLowerCase();
+  if (autoStart === '1' || autoStart === 'true' || autoStart === 'yes') return true;
+  return Boolean(store.db.prepare(`
+    SELECT 1 FROM self_heal_runs WHERE stopped = 0
+    AND status IN ('pending', 'running_tests', 'fixing', 'tests_passed', 'merging', 'restart_pending')
+    LIMIT 1
+  `).get());
+}
+
+function tickSelfHeal(host: SchedulerTickHost, edition?: ResolvedEditionProfile): Promise<void> | undefined {
+  const running = selfHealInFlight.get(host.store);
+  if (running) return running;
+  if (!shouldTickSelfHeal(host.store, edition)) return undefined;
+  const work = runSchedulerStep(host, 'self-heal', () => host.selfHeal.processRuns())
+    .finally(() => selfHealInFlight.delete(host.store));
+  selfHealInFlight.set(host.store, work);
+  return work;
+}
+
+function multiAgentSteps(store: SqliteStateStore, edition?: ResolvedEditionProfile): {
+  swarm: number; teamDag: number; orchestration: number;
+} {
+  if (!edition || isLabModuleActive(edition, 'multi-agent')) {
+    return { swarm: 1, teamDag: 1, orchestration: 1 };
   }
-  await runSchedulerStep(host, 'orchestration', () => host.orchestrationEngine.tick());
+  return store.db.prepare(`
+    SELECT EXISTS(SELECT 1 FROM swarm_runs WHERE status IN ('planning', 'running', 'reviewing')) AS swarm,
+           EXISTS(SELECT 1 FROM team_plans WHERE status = 'running') AS teamDag,
+           EXISTS(SELECT 1 FROM orchestration_runs WHERE status IN ('pending', 'running')) AS orchestration
+  `).get() as { swarm: number; teamDag: number; orchestration: number };
+}
+
+export async function runScheduler(host: SchedulerTickHost, options: SchedulerTickOptions = {}): Promise<void> {
+  expireDueUnattendedApprovals(host.store);
+  const selfHeal = tickSelfHeal(host, options.edition);
+  const { swarm, teamDag, orchestration } = multiAgentSteps(host.store, options.edition);
+  if (swarm) await runSchedulerStep(host, 'swarm', () => host.swarmExecutor.tick());
+  const teamDagExecutor = host.teamDagExecutor;
+  if (teamDag && teamDagExecutor) {
+    await runSchedulerStep(host, 'team-dag', () => teamDagExecutor.tick());
+  }
+  if (orchestration) await runSchedulerStep(host, 'orchestration', () => host.orchestrationEngine.tick());
   await runSchedulerStep(host, 'cron', () => tickCronJobs(host));
-  await runSchedulerStep(host, 'durable-recovery', () => tickDurableRecovery(host));
+  const recovery = tickDurableRecovery(host);
+  if (!options.background) await recovery;
   await runSchedulerStep(host, 'autonomous', () => host.autonomousScheduler.tick());
-  await selfHeal;
+  if (!options.background) await selfHeal;
 }
 
 export async function ingestMailbox(store: SqliteStateStore, session: SessionRecord): Promise<void> {

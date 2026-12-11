@@ -180,7 +180,6 @@ async function seedFixtures(d) {
     await call('A', 'POST', `/api/swarm/runs/${f['swarm-run']}/tasks`, { title: 'A-swarm-task' }),
     'swarm task'
   ).task.id;
-  f['research-task'] = ok(await call('A', 'POST', '/api/research/tasks', { query: 'A-RESEARCH' }), 'research').task.id;
   f['orchestration-run'] = ok(await call('A', 'POST', '/api/orchestration/runs', { title: 'A-ORCH' }), 'orch').run.id;
   f['cloud-folder'] = ok(await call('A', 'POST', '/api/cloud-folders', { name: 'A-folder' }), 'folder').folder.id;
 
@@ -239,7 +238,6 @@ function selfFilteredWriteCases(f) {
     'POST /api/memory/dream-now': { userId: 'user_a', messagesText: 'B wants A memory' },
     'POST /api/tasks': { title: 'B-task', autoRun: false },
     'POST /api/bots': { name: 'B Bot' },
-    'POST /api/research/tasks': { query: 'B' },
     'POST /api/orchestration/runs': { title: 'B' },
     'POST /api/cloud-folders': { name: 'B-folder' },
     'POST /api/factory/development/:machine/:repository/preflight': {baseline:'a'.repeat(40)},
@@ -291,7 +289,6 @@ const ownerReadRoute = {
   user: '/api/users/:id',
   'team-plan': '/api/teams/plans/:id',
   'swarm-run': '/api/swarm/runs/:id',
-  'research-task': '/api/research/tasks/:id',
   'orchestration-run': '/api/orchestration/runs/:id',
   'cloud-folder': '/api/cloud-folders/:id'
 };
@@ -301,6 +298,22 @@ test('route access contract: every route is classified, isolated, and A-owned da
   t.after(() => d.close());
   const routes = d.app.router.list();
   const key = (r) => `${r.method} ${r.pattern}`;
+
+  await t.test('retired research and social scheduling routes are unavailable [AC:simplify-hotpath-and-cleanup#AC-9]', async () => {
+    const retiredRoutes = routes.filter(({ pattern }) => /^\/api\/(research|social-post-schedules)(\/|$)/.test(pattern));
+    assert.deepEqual(retiredRoutes.map(key), []);
+
+    for (const [method, path, body] of [
+      ['GET', '/api/research/tasks'],
+      ['POST', '/api/research/tasks', { query: 'retired route' }],
+      ['GET', '/api/social-post-schedules'],
+      ['POST', '/api/social-post-schedules/retired/action', { action: 'approve' }]
+    ]) {
+      const response = await d.call('C', method, path, body);
+      assert.equal(response.status, 404, `${method} ${path}`);
+      assert.deepEqual(response.data, { error: 'Route not found' });
+    }
+  });
 
   await t.test('registry and policy table match exactly', () => {
     const kinds = new Set(['public', 'authenticated', 'self-filtered', 'owner', 'admin', 'external-agent']);

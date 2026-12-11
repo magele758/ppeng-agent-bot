@@ -5,7 +5,6 @@ export interface ListLoadState {
 
 export type LabListKey =
   | 'tasks'
-  | 'socialSchedules'
   | 'approvals'
   | 'outboundDrafts'
   | 'jobs'
@@ -21,7 +20,6 @@ const IDLE: ListLoadState = { loaded: false, error: false };
 export function idleLabListState(): LabListState {
   return {
     tasks: { ...IDLE },
-    socialSchedules: { ...IDLE },
     approvals: { ...IDLE },
     outboundDrafts: { ...IDLE },
     jobs: { ...IDLE },

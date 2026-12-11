@@ -1,9 +1,11 @@
 import { test, expect } from "@playwright/test";
+import { enableLabConsoleMode } from "./helpers/console-mode";
 
 test("real Lab proxy persists a frozen production plan and exposes local-only assessment without deployment [AC:multi-machine-local-foundation#AC-2] [AC:multi-machine-local-foundation#AC-3] [AC:multi-machine-local-foundation#AC-4]", async ({
   page,
   request,
 }) => {
+  await enableLabConsoleMode(page);
   const settingsResponse = await request.get(
     "/api/factory/production/settings",
   );

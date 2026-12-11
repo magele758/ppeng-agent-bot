@@ -2,9 +2,19 @@
 
 import type { CSSProperties } from 'react';
 import { useI18n } from '@/lib/i18n';
-import { SettingsGroup } from './ui';
+import { isLabMode } from '@/lib/console-mode';
+import { SettingsGroup, useConsoleMode } from './ui';
 import { LoadGate, StatusLine } from './sections/settings/categories/kit/fields';
-import { useSettingsResource } from './sections/settings/categories/kit/settings-store';
+import { useSettingsResource, type SettingsResource } from './sections/settings/categories/kit/settings-store';
+
+interface RuntimeSettings {
+  a2uiEnabled: boolean;
+  domains: string[];
+}
+
+interface RuntimeEffective {
+  availableDomains: { id: string; label: string }[];
+}
 
 const DOMAINS_FIELDSET_STYLE: CSSProperties = {
   borderRadius: 'var(--ui-radius-md, 8px)',
@@ -24,13 +34,39 @@ function toggleDomain(current: readonly string[], domainId: string, enabled: boo
   return enabled ? [...current, domainId] : current.filter((id) => id !== domainId);
 }
 
+function DomainPackFields({ resource }: { resource: SettingsResource<RuntimeSettings, RuntimeEffective> }) {
+  const { t } = useI18n();
+  const [mode] = useConsoleMode();
+  const editable = isLabMode(mode);
+  const domains = resource.settings?.domains ?? [];
+  const available = resource.effective?.availableDomains ?? [];
+  const visible = editable ? available : available.filter(({ id }) => domains.includes(id));
+
+  if (visible.length === 0) return null;
+
+  return (
+    <fieldset style={DOMAINS_FIELDSET_STYLE}>
+      <legend style={DOMAINS_LEGEND_STYLE}>{t('botSettings.domains')}</legend>
+      <div className="settings-check-list">
+        {visible.map(({ id, label }) => editable ? (
+          <label key={id} className="settings-switch">
+            <input
+              type="checkbox"
+              checked={domains.includes(id)}
+              disabled={resource.busy}
+              onChange={(e) => void resource.save({ domains: toggleDomain(domains, id, e.target.checked) })}
+            />
+            <span>{label}</span>
+          </label>
+        ) : <span key={id}>{label}</span>)}
+      </div>
+    </fieldset>
+  );
+}
+
 export function RuntimeCapabilitiesCard() {
   const { t } = useI18n();
-  const r = useSettingsResource<
-    { a2uiEnabled: boolean; domains: string[] },
-    { availableDomains: { id: string; label: string }[] }
-  >('/api/runtime-capabilities');
-  const domains = r.settings?.domains ?? [];
+  const r = useSettingsResource<RuntimeSettings, RuntimeEffective>('/api/runtime-capabilities');
 
   return (
     <SettingsGroup
@@ -48,22 +84,7 @@ export function RuntimeCapabilitiesCard() {
           />
           <span>{t('botSettings.a2ui')}</span>
         </label>
-        <fieldset style={DOMAINS_FIELDSET_STYLE}>
-          <legend style={DOMAINS_LEGEND_STYLE}>{t('botSettings.domains')}</legend>
-          <div className="settings-check-list">
-            {r.effective?.availableDomains.map((d) => (
-              <label key={d.id} className="settings-switch">
-                <input
-                  type="checkbox"
-                  checked={domains.includes(d.id)}
-                  disabled={r.busy}
-                  onChange={(e) => void r.save({ domains: toggleDomain(domains, d.id, e.target.checked) })}
-                />
-                <span>{d.label}</span>
-              </label>
-            ))}
-          </div>
-        </fieldset>
+        <DomainPackFields resource={r} />
         <StatusLine status={r.status} />
       </LoadGate>
     </SettingsGroup>

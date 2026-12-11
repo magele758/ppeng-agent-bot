@@ -1,0 +1,26 @@
+id: edition-profile-standard-lab
+title: 精简默认版（Standard）与高级实验版（Lab）双模式分层
+status: implemented
+notes: |
+  assumedApproval: standing-order-2026-10-22
+  用户于 2026-12-11 明确确认：做精简版与高级实验版区分，daydream / a2ui / sidechat / Obsidian 留在日常精简版，领域包与重型实验模块归入高级实验版。
+  如与历史实验设置/导航验收存在默认可见性冲突，以本规格为准并同步更新对应测试与说明。
+requirement: |
+  通过正交的后端运行档位（standard / lab）与前端控制台模式（standard / lab），让项目默认呈现清爽、零调优的精简日常版，同时一键可切回包含全部高级/实验能力的 Lab 版，核心对话与工具能力零降级。
+criteria:
+  - id: AC-1
+    given: 新部署未保存过 edition_profile 与 RAW_AGENT_PROFILE
+    when: Daemon 与 Web Console 启动
+    then: 默认进入 standard（精简日常版），daydream / a2ui / sidechat / Obsidian 全部可用，未启用的重型实验模块（factory / multi-agent / eval-and-extend / domains / device / self-heal）不空转调度
+  - id: AC-2
+    given: 用户处于 standard 模式
+    when: 打开 Web Console 设置页与侧边栏
+    then: 默认只呈现日常高频设置分组与行为预设（稳健/省钱/强探索），实验特性分类、软件工厂、Swarm/Orchestration 与领域包噪点默认隐藏；通过左下角或设置开关一键切到 lab 模式后，全部实验设置与高级运维页面立即可用并持久化
+  - id: AC-3
+    given: 用户处于 standard 模式并在设置页搜索实验项（如 Jev、Langfuse、动态工具、能力发现）
+    when: 输入关键词搜索
+    then: 搜索结果明确提示该项属于高级实验模式并提供一键切换入口，不会让用户迷路
+  - id: AC-4
+    given: 用户在设置中将 edition_profile 切换为 lab 或单独启用某个实验模块
+    when: 刷新页面或查询 GET /api/config/effective
+    then: 生效配置准确反映当前 profile 与 activeModules，持久化走 daemon_control KV，无需新增一堆功能开关环境变量

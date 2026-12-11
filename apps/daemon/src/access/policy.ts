@@ -76,12 +76,6 @@ export function buildRoutePolicy(l: OwnerLookups): Map<string, RouteAccess> {
     byParam('id', (id) => registryRef(l, OWNER_KIND.swarmRun, id, Boolean(l.runtime.store.swarm().getRun(id))))
   );
   const swarmTask = owner('swarm-task', byParam('taskId', (id) => swarmTaskRef(l, id)));
-  const research = owner(
-    'research-task',
-    byParam('id', (id) =>
-      registryRef(l, OWNER_KIND.researchTask, id, Boolean(l.runtime.store.research().getTask(id)))
-    )
-  );
   const orchestration = owner(
     'orchestration-run',
     byParam('id', (id) =>
@@ -131,6 +125,8 @@ export function buildRoutePolicy(l: OwnerLookups): Map<string, RouteAccess> {
     ['GET /api/daemon/restart-request', ADMIN],
     ['POST /api/daemon/restart-request/ack', ADMIN],
     ['GET /api/config/effective', ADMIN],
+    ['GET /api/edition/profile', AUTHENTICATED],
+    ['PATCH /api/edition/profile', ADMIN],
 
     ['GET /api/factory/development/:machine/:repository', selfFiltered('factory')],
     ['PATCH /api/factory/development/:machine/:repository', ADMIN],
@@ -426,7 +422,7 @@ export function buildRoutePolicy(l: OwnerLookups): Map<string, RouteAccess> {
     ['POST /api/tenants', ADMIN],
     ['PUT /api/tenants/:id/members/:userId', ADMIN],
 
-    // swarm / research / orchestration
+    // swarm / orchestration
     ['GET /api/swarm/runs', selfFiltered('swarm-run')],
     [
       'POST /api/swarm/runs',
@@ -449,17 +445,6 @@ export function buildRoutePolicy(l: OwnerLookups): Map<string, RouteAccess> {
     ['POST /api/swarm/tasks/:taskId/claim', swarmTask],
     ['GET /api/swarm/runs/:id/reviews', swarmRun],
     ['POST /api/swarm/runs/:id/reviews', swarmRun],
-    ['GET /api/research/tasks', selfFiltered('research-task')],
-    ['POST /api/research/tasks', selfFiltered('research-task')],
-    ['GET /api/research/tasks/:id', research],
-    ['PATCH /api/research/tasks/:id/status', research],
-    ['POST /api/research/tasks/:id/run', research],
-    ['GET /api/research/tasks/:id/sources', research],
-    ['POST /api/research/tasks/:id/sources', research],
-    ['GET /api/research/tasks/:id/evidence', research],
-    ['POST /api/research/tasks/:id/evidence', research],
-    ['GET /api/research/tasks/:id/claims', research],
-    ['POST /api/research/tasks/:id/claims', research],
     ['GET /api/orchestration/runs', selfFiltered('orchestration-run')],
     ['POST /api/orchestration/runs', selfFiltered('orchestration-run')],
     ['GET /api/orchestration/runs/:id', orchestration],
@@ -488,8 +473,6 @@ export function buildRoutePolicy(l: OwnerLookups): Map<string, RouteAccess> {
     ['GET /api/mailbox', ADMIN],
     ['GET /api/mailbox/all', ADMIN],
     ['POST /api/mailbox', ADMIN],
-    ['GET /api/social-post-schedules', ADMIN],
-    ['POST /api/social-post-schedules/:taskId/action', ADMIN],
     ['GET /api/delivery/quiet-hours', ADMIN],
     ['PATCH /api/delivery/quiet-hours', ADMIN],
     ['GET /api/outbound-drafts', ADMIN],

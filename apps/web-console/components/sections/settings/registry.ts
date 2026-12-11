@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import type { ConsoleMode } from '@/lib/console-mode';
 import type { MessageKey } from '@/lib/i18n';
 import type { SUB_PAGES } from '@/lib/nav';
 import { behaviorEntries } from './categories/behavior';
@@ -20,6 +21,7 @@ export interface SettingsEntry {
   /** 全局唯一，DOM id 为 `setting-<id>` */
   id: string;
   category: SettingsCategoryId;
+  tier: ConsoleMode;
   titleKey: MessageKey;
   /** 额外搜索关键词（i18n，空格分隔多个同义词） */
   keywordsKey?: MessageKey;

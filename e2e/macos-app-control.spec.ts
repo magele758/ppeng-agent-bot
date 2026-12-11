@@ -1,6 +1,8 @@
 import { test, expect } from '@playwright/test';
+import { enableLabConsoleMode } from './helpers/console-mode';
 
 test('macOS app control switch persists and rejects unknown fields [AC:macos-app-control#AC-1]', async ({ page, request }) => {
+  await enableLabConsoleMode(page);
   const initial = await request.patch('/api/app-control/settings', { data: { enabled: false } });
   expect(initial.ok()).toBeTruthy();
   await page.goto('/#/settings/tools');

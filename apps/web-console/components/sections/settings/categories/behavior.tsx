@@ -1,4 +1,5 @@
 import { AgentLoopSettingsCard } from '../../../AgentLoopSettingsCard';
+import { BehaviorPresetsCard } from '../../../BehaviorPresetsCard';
 import { PromptVariantSettingsCard } from '../../../PromptVariantSettingsCard';
 import { ThinkingEffortSettingsCard } from '../../../ThinkingEffortSettingsCard';
 import { InputSuggestionSettingsCard } from '../../../InputSuggestionSettingsCard';
@@ -12,22 +13,33 @@ import type { SettingsEntry } from '../registry';
 
 export const behaviorEntries: SettingsEntry[] = [
   {
-    id: 'botLimits',
+    id: 'behaviorPresets',
     category: 'behavior',
-    titleKey: 'botWork.globalLimits',
-    keywordsKey: 'botWork.globalLimitsKeywords',
-    render: () => <BotLimits />
+    tier: 'standard',
+    titleKey: 'behaviorPresets.title',
+    keywordsKey: 'behaviorPresets.keywords',
+    render: () => <BehaviorPresetsCard />
   },
   {
     id: 'agentLoop',
     category: 'behavior',
+    tier: 'standard',
     titleKey: 'settingsEntries.agentLoop.title',
     keywordsKey: 'settingsEntries.agentLoop.keywords',
     render: () => <AgentLoopSettingsCard />
   },
   {
+    id: 'botLimits',
+    category: 'behavior',
+    tier: 'lab',
+    titleKey: 'botWork.globalLimits',
+    keywordsKey: 'botWork.globalLimitsKeywords',
+    render: () => <BotLimits />
+  },
+  {
     id: 'promptVariant',
     category: 'behavior',
+    tier: 'lab',
     titleKey: 'settingsEntries.promptVariant.title',
     keywordsKey: 'settingsEntries.promptVariant.keywords',
     render: () => <PromptVariantSettingsCard />
@@ -35,6 +47,7 @@ export const behaviorEntries: SettingsEntry[] = [
   {
     id: 'thinkingEffort',
     category: 'behavior',
+    tier: 'lab',
     titleKey: 'settingsEntries.thinkingEffort.title',
     keywordsKey: 'settingsEntries.thinkingEffort.keywords',
     render: () => <ThinkingEffortSettingsCard />
@@ -42,6 +55,7 @@ export const behaviorEntries: SettingsEntry[] = [
   {
     id: 'inputSuggestion',
     category: 'behavior',
+    tier: 'lab',
     titleKey: 'settingsEntries.inputSuggestion.title',
     keywordsKey: 'settingsEntries.inputSuggestion.keywords',
     render: () => <InputSuggestionSettingsCard />
@@ -49,6 +63,7 @@ export const behaviorEntries: SettingsEntry[] = [
   {
     id: 'sessionRecap',
     category: 'behavior',
+    tier: 'lab',
     titleKey: 'settingsEntries.sessionRecap.title',
     keywordsKey: 'settingsEntries.sessionRecap.keywords',
     render: () => <SessionRecapSettingsCard />
@@ -56,6 +71,7 @@ export const behaviorEntries: SettingsEntry[] = [
   {
     id: 'goal',
     category: 'behavior',
+    tier: 'lab',
     titleKey: 'settingsEntries.goal.title',
     keywordsKey: 'settingsEntries.goal.keywords',
     render: () => <GoalSettingsCard />
@@ -63,6 +79,7 @@ export const behaviorEntries: SettingsEntry[] = [
   {
     id: 'botFinish',
     category: 'behavior',
+    tier: 'lab',
     titleKey: 'settingsEntries.botFinish.title',
     keywordsKey: 'settingsEntries.botFinish.keywords',
     render: () => <BotFinishSettingsCard />
@@ -70,6 +87,7 @@ export const behaviorEntries: SettingsEntry[] = [
   {
     id: 'durable',
     category: 'behavior',
+    tier: 'lab',
     titleKey: 'settingsEntries.durable.title',
     keywordsKey: 'settingsEntries.durable.keywords',
     render: () => <DurableSettingsCard />
@@ -77,6 +95,7 @@ export const behaviorEntries: SettingsEntry[] = [
   {
     id: 'deliveryQuietHours',
     category: 'behavior',
+    tier: 'lab',
     titleKey: 'settingsEntries.deliveryQuietHours.title',
     keywordsKey: 'settingsEntries.deliveryQuietHours.keywords',
     render: () => <DeliveryQuietHoursSettingsCard />

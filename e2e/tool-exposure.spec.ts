@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test';
+import { enableLabConsoleMode } from './helpers/console-mode';
 test('tool settings distinguish modes, persist and explain visibility [AC:tool-exposure-tiers#AC-10] [AC:tool-exposure-tiers#AC-13] [AC:tool-exposure-tiers#AC-11]', async ({ page, request }) => {
+    await enableLabConsoleMode(page);
     const r = await request.get('/api/tool-exposure/settings');
     expect(r.status()).toBe(200);
     await page.addInitScript(() => { if (!localStorage.getItem('lab.locale'))
@@ -45,6 +47,7 @@ test('session detail and clear route preserve messages [AC:tool-exposure-tiers#A
     expect(after.messages).toEqual(before.messages);
 });
 test('pinning is saved for one agent and invalid settings are rejected [AC:tool-exposure-tiers#AC-6] [AC:tool-exposure-tiers#AC-11]', async ({ page, request }) => {
+    await enableLabConsoleMode(page);
     await page.addInitScript(() => localStorage.setItem('lab.locale', 'zh'));
     await page.goto('/#/settings/tools');
     await page.getByTestId('rail-foot-trigger').click();
@@ -68,6 +71,7 @@ test('pinning is saved for one agent and invalid settings are rejected [AC:tool-
 });
 
 test('search experiment selector persists and explains both strategies in both languages [AC:tool-search-experiment#AC-5]', async ({page,request}) => {
+    await enableLabConsoleMode(page);
     const previous = (await (await request.get('/api/tool-exposure/settings')).json()).settings;
     try {
         await page.addInitScript(() => { if (!localStorage.getItem('lab.locale')) localStorage.setItem('lab.locale','zh'); });

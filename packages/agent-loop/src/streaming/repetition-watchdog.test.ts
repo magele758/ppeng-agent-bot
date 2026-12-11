@@ -4,7 +4,57 @@ import {
   RepetitionStreamGuard,
   RepetitionLoopAbortError,
   isRepetitionAbort,
+  repetitionWatchdogEnabled,
 } from './repetition-watchdog.js';
+
+describe('unified stream watchdog switch [AC:simplify-hotpath-and-cleanup#AC-6]', () => {
+  const offValues = ['0', 'false', 'off', 'no', 'FALSE', 'Off'];
+
+  it('stays on when neither name is set [AC:simplify-hotpath-and-cleanup#AC-6]', () => {
+    expect(repetitionWatchdogEnabled({})).toBe(true);
+    expect(repetitionWatchdogEnabled({ RAW_AGENT_STREAM_WATCHDOG: '', REPETITION_WATCHDOG_ENABLED: '' })).toBe(true);
+  });
+
+  it.each(offValues)('RAW_AGENT_STREAM_WATCHDOG=%s turns it off [AC:simplify-hotpath-and-cleanup#AC-6]', (value) => {
+    expect(repetitionWatchdogEnabled({ RAW_AGENT_STREAM_WATCHDOG: value })).toBe(false);
+  });
+
+  it.each(['0', 'false', 'off', 'no'])(
+    'legacy REPETITION_WATCHDOG_ENABLED=%s turns it off when the canonical name is absent [AC:simplify-hotpath-and-cleanup#AC-6]',
+    (value) => {
+      expect(repetitionWatchdogEnabled({ REPETITION_WATCHDOG_ENABLED: value })).toBe(false);
+    },
+  );
+
+  it('prefers RAW_AGENT_STREAM_WATCHDOG when both names are set [AC:simplify-hotpath-and-cleanup#AC-6]', () => {
+    expect(repetitionWatchdogEnabled({
+      RAW_AGENT_STREAM_WATCHDOG: '1',
+      REPETITION_WATCHDOG_ENABLED: '0',
+    })).toBe(true);
+    expect(repetitionWatchdogEnabled({
+      RAW_AGENT_STREAM_WATCHDOG: '0',
+      REPETITION_WATCHDOG_ENABLED: '1',
+    })).toBe(false);
+    expect(repetitionWatchdogEnabled({
+      RAW_AGENT_STREAM_WATCHDOG: 'false',
+      REPETITION_WATCHDOG_ENABLED: 'yes',
+    })).toBe(false);
+  });
+
+  it('keeps other explicit values on [AC:simplify-hotpath-and-cleanup#AC-6]', () => {
+    expect(repetitionWatchdogEnabled({ RAW_AGENT_STREAM_WATCHDOG: '1' })).toBe(true);
+    expect(repetitionWatchdogEnabled({ RAW_AGENT_STREAM_WATCHDOG: 'true' })).toBe(true);
+    expect(repetitionWatchdogEnabled({ REPETITION_WATCHDOG_ENABLED: 'yes' })).toBe(true);
+    expect(repetitionWatchdogEnabled({ REPETITION_WATCHDOG_ENABLED: 'on' })).toBe(true);
+  });
+
+  it('treats an empty canonical name as unset and reads the legacy name [AC:simplify-hotpath-and-cleanup#AC-6]', () => {
+    expect(repetitionWatchdogEnabled({
+      RAW_AGENT_STREAM_WATCHDOG: '',
+      REPETITION_WATCHDOG_ENABLED: '0',
+    })).toBe(false);
+  });
+});
 
 describe('streaming/repetition-watchdog', () => {
   describe('detectRepetitionLoop', () => {

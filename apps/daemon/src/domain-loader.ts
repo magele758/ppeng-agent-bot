@@ -129,4 +129,7 @@ export function availableDomainIds(): string[] {
   return [...KNOWN_DOMAINS];
 }
 
-export function installedDomainBundles(): DomainBundle[] { return KNOWN_DOMAINS.map(id=>REGISTRY[id]!); }
+/** Catalog of bundles eligible for hot activation through runtime capabilities. */
+export function installedDomainBundles(): DomainBundle[] {
+  return KNOWN_DOMAINS.map(id => REGISTRY[id]!);
+}

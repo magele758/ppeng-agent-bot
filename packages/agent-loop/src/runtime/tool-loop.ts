@@ -31,6 +31,7 @@ import { buildUnknownToolResultContent } from '../recovery/unknown-tool-result.j
 import { beginTrajectoryWrite, denyTrajectoryTool, finishTrajectoryWrite } from '../trajectory-handoff/tool-entry.js';
 import {
   loadRepetitionWatchdogConfig,
+  repetitionWatchdogEnabled,
   RepetitionLoopAbortError,
   RepetitionStreamGuard,
   createStreamResetTracker,
@@ -1677,7 +1678,7 @@ async function runStreamTurnWithRepetitionGuard(
   signal: AbortSignal | undefined,
   onStream: (chunk: ModelStreamChunk) => void
 ): Promise<ModelTurnResult> {
-  const enabled = envBool(host.env, 'REPETITION_WATCHDOG_ENABLED', true);
+  const enabled = repetitionWatchdogEnabled(host.env);
   if (!enabled) {
     return modelAdapter.runTurnStream!({ ...turnInput, signal }, onStream);
   }

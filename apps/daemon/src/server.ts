@@ -35,7 +35,7 @@ import {
 } from './rate-limit.js';
 import { createDaemonApp } from './app.js';
 import { markListenReady, timeBootPhase } from './boot-timeline.js';
-import { writeLoopSettings } from './loop-settings.js';
+import { hasPersistedLoopSettings, readLoopSettings, writeLoopSettings } from './loop-settings.js';
 import { connectRedisWithTimeout, createBestEffortRedis, type BestEffortRedis } from '@ppeng/agent-core';
 
 const SCHEDULER_REDIS_LOCK_KEY = 'ppeng:lock:daemon_scheduler_tick';
@@ -185,10 +185,9 @@ const runtime = await timeBootPhase('runtime_construct', () => new RawAgentRunti
   tieredAssetStorage: storageCtx.tieredAssets,
 }));
 
-const loopOn = writeLoopSettings(runtime.store, {
-  kernelVariant: 'agent-loop',
-  assemblyPreset: 'max'
-});
+const loopOn = runtime.store.transaction(() => hasPersistedLoopSettings(runtime.store)
+  ? readLoopSettings(runtime.store)
+  : writeLoopSettings(runtime.store, {}));
 log.info(`loop kernel=${loopOn.kernelVariant} assembly=${loopOn.assemblyPreset}`);
 
 const gatewayCtx = await timeBootPhase('gateway_context', () =>
@@ -381,9 +380,14 @@ const server = createServer(async (request, response) => {
 server.requestTimeout = 0;
 server.headersTimeout = 60_000;
 
+/** Require explicit RAW_AGENT_SELF_HEAL_AUTO_START=1|true|yes so switching to lab mode never unexpectedly auto-starts self-heal. */
+function selfHealAutoStartSkipped(): boolean {
+  const flag = String(env.RAW_AGENT_SELF_HEAL_AUTO_START ?? '').trim().toLowerCase();
+  return !['1', 'true', 'yes'].includes(flag);
+}
+
 function maybeAutoStartSelfHeal(): void {
-  const v = String(env.RAW_AGENT_SELF_HEAL_AUTO_START ?? '').trim().toLowerCase();
-  if (!['1', 'true', 'yes'].includes(v)) return;
+  if (selfHealAutoStartSkipped()) return;
   try {
     const run = runtime.startSelfHealRun();
     log.info(`self-heal auto-start: run ${run.id} (policy from RAW_AGENT_SELF_HEAL_* env)`);
@@ -443,7 +447,8 @@ schedulerTimer.unref();
 async function schedulerTick(): Promise<void> {
   const tickBody = async () => {
     try {
-      await runtime.runScheduler();
+      // Keep the Redis lease held until self-heal and recovery finish.
+      await runtime.runScheduler({ background: !dispatchLockWantsRedis });
     } catch (error) {
       log.error('scheduler loop failed', error);
     }

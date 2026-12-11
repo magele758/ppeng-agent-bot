@@ -1,3 +1,5 @@
+import type { ConsoleMode } from './console-mode.ts';
+
 export interface SearchableSettingsEntry {
   id: string;
   /** 已翻译的标题 + 关键词，全部拼接 */
@@ -5,6 +7,20 @@ export interface SearchableSettingsEntry {
   /** 已翻译的标题；传入后标题命中的条目排在仅关键词命中的前面 */
   title?: string;
   advanced?: boolean;
+  tier?: ConsoleMode;
+}
+
+export function isLabTierEntry(entry: Pick<SearchableSettingsEntry, 'tier'>): boolean {
+  return entry.tier === 'lab';
+}
+
+export function isEntryVisibleInMode(
+  entry: Pick<SearchableSettingsEntry, 'advanced' | 'tier'>,
+  showAdvanced: boolean,
+  consoleMode: ConsoleMode = 'lab'
+): boolean {
+  if (consoleMode === 'standard' && entry.tier === 'lab') return false;
+  return showAdvanced || !entry.advanced;
 }
 
 function normalize(s: string): string {
@@ -20,13 +36,14 @@ export function matchesQuery(haystack: string, query: string): boolean {
 }
 
 /**
- * 可见条目：有搜索词时按搜索过滤并忽略 advanced（命中的高级项自动展示）；
- * 无搜索词时仅在 showAdvanced 为真时包含高级项。
+ * 可见条目：有搜索词时按搜索过滤并忽略 advanced 与 tier（命中的高级/实验项自动展示）；
+ * 无搜索词时按 consoleMode 与 showAdvanced 共同过滤。
  */
 export function filterSettingsEntries<T extends SearchableSettingsEntry>(
   entries: readonly T[],
   query: string,
-  showAdvanced: boolean
+  showAdvanced: boolean,
+  consoleMode: ConsoleMode = 'lab'
 ): T[] {
   const q = query.trim();
   if (q) {
@@ -39,5 +56,5 @@ export function filterSettingsEntries<T extends SearchableSettingsEntry>(
       .sort((a, b) => a.r - b.r || a.i - b.i)
       .map((x) => x.e);
   }
-  return entries.filter((e) => showAdvanced || !e.advanced);
+  return entries.filter((e) => isEntryVisibleInMode(e, showAdvanced, consoleMode));
 }

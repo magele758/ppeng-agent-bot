@@ -17,7 +17,6 @@ export type OwnerResource =
   | 'team-plan'
   | 'swarm-run'
   | 'swarm-task'
-  | 'research-task'
   | 'orchestration-run'
   | 'cloud-folder';
 

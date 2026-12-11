@@ -32,7 +32,7 @@ SDK 提供 4 个组装档位（高档位包含所有低档位模块）：
 | **`full`** | Node.js | + 审计事件流（event-log/stepTx）、working-log、富文本视图裁剪（prepare-view）、上下文附录、L4 句柄。 | `@ppeng/agent-loop/full` |
 | **`max`** | Node.js (产品默认) | + PTC（动态代码编排/vm）、Shell 策略守护、超长工具结果拦截归档（guardian）、Vault/OTel/CBOM。 | `@ppeng/agent-loop/max` |
 
-> 完整 26 个模块矩阵与 `AssembledLoopIo` 注入端口定义见 [modules-and-ports.md](references/modules-and-ports.md)。
+> 完整 28 个模块矩阵与 `AssembledLoopIo` 注入端口定义见 [modules-and-ports.md](references/modules-and-ports.md)。
 
 ### 开发者红线（Hard Constraints）
 
@@ -48,6 +48,7 @@ SDK 提供 4 个组装档位（高档位包含所有低档位模块）：
 - **类型单一切实来源（SSOT）**：循环层的类型以 `src/types.ts` 为唯一真源，上层（如 `packages/core`）只做 re-export，禁止重复声明导致类型分叉。
 - **后台流式宿主**：轮内复读保护只包裹 `runTurnWithRetries` 的流式路径。宿主应在后台启动时也连接 `onModelStreamChunk`（可没有外部消费者），再把后加入的观察者接到同一 dispatcher；不要根据“启动时有没有网页”决定是否给回调。显式关闭流式或 adapter 没有 `runTurnStream` 时仍用原非流式路径，无法获得逐 token 中断保护。JSON 来源不可用缓存的信号、writer 隔离及有界回收由 SDK 直接集成测试覆盖，不依赖 core 转译测试的覆盖率。
 - **Watchdog 守卫正交性**：轮内复读（repetition）与思考空转（reasoning-spin）Watchdog 统一包裹在 `runtime/tool-loop.ts` 的 `runTurnWithRetries` 外层，**严禁将 Watchdog 逻辑塞进各具体的 ModelAdapter 中**。复读中止抛出的 `RepetitionLoopAbortError` 可带第二参 `sample`（已累计的流文本），供轨迹记下复读内容；省略时 `sample` 为空串。
+- **复读看门狗开关**：默认开启。唯一解析函数是 `repetitionWatchdogEnabled(env)`，`runTurnWithRetries` 的流式路径调用它。`RAW_AGENT_STREAM_WATCHDOG` 优先于旧名 `REPETITION_WATCHDOG_ENABLED`；两个名字都有非空值时只看前者。任一名字被显式设为 `0` / `false` / `off` / `no` 即关闭，空字符串视为未设置，其它显式值保持开启。阈值仍是 `RAW_AGENT_STREAM_WATCHDOG_WINDOW` / `_MIN_LEN` / `_CHAR_RUN` / `_MAX_NGRAM` / `_NGRAM_RATIO` / `_NGRAM_MIN_REPEATS`。
   - 长句检测保留短重复规则，另外检查最近 32768 个 UTF-16 代码单元中的最多 256 个完整长句或行；至少 32 个长单元、同单元至少 8 次且覆盖近期字符 80% 才触发。流式长检查每新增至少 256 字符运行一次，代码围栏、表格和常见代码行不计为长重复证据。这是有界启发式，更分散或不完整的循环仍可能漏检。
 - **保存身份通知**：`assistant_saved` 只能在对应助手消息持久提交后发送。正常模型步骤保持 append → `commitStep` → 通知；截断续写、思考空转及重复中止时需要保留的消息也执行独立的 `beginStep` → append → `commitStep` → 通知。append 或 commit 抛错时不发送通知，未提交尾部按原回滚机制撤销。`done` 不是持久化确认。
   - 截断响应只要带有工具调用，即使现有调用的参数已能解析，也按整次未确认工具波处理：不保存、不执行，使用相同输入在既有 `MAX_PROTOCOL_RETRIES` 限额内重试。只有不带工具调用的截断正文可保存后继续生成。保留消息若无法闭合检查点，不发送保存通知，而走原有错误回滚流程。

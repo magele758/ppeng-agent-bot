@@ -3,7 +3,7 @@
 import { useMemo, useState } from 'react';
 import { stepItemId } from '@/lib/bot-tasks-view';
 import { useI18n } from '@/lib/i18n';
-import { buildBotNameMap, matchesQueueQuery, type QueueScope } from '@/lib/task-queue-view';
+import { buildBotNameMap, matchesQueueQuery } from '@/lib/task-queue-view';
 import type { TaskSummary } from '@/lib/types';
 import { useLab } from '../../shell/LabProvider';
 import { TASK_STATUSES, countByStatus, type StatusFilter } from './task-filters';
@@ -14,9 +14,9 @@ import {
   groupIndexedTasks,
   jobRowKey,
   matchesJobQuery,
-  matchesScheduleQuery,
   resolveActiveSelectionKey,
   taskRowKey,
+  type ActiveQueueScope,
   type IndexedJob,
   type IndexedTask
 } from './task-queue-ui-helpers';
@@ -36,8 +36,8 @@ function filterTaskEntries(
 
 export function TaskQueueView() {
   const { t } = useI18n();
-  const { tasks, socialSchedules, jobs, bots, listState, openSession, loadOverview } = useLab();
-  const [scope, setScope] = useState<QueueScope>('all');
+  const { tasks, jobs, bots, listState, openSession } = useLab();
+  const [scope, setScope] = useState<ActiveQueueScope>('all');
   const [status, setStatus] = useState<StatusFilter<TaskStatusId>>('all');
   const [query, setQuery] = useState('');
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
@@ -50,10 +50,6 @@ export function TaskQueueView() {
     [tasks, status, query, botNameMap]
   );
   const groupedTasks = useMemo(() => groupIndexedTasks(visibleTasks), [visibleTasks]);
-  const visibleSchedules = useMemo(
-    () => socialSchedules.filter((item) => matchesScheduleQuery(item, query)),
-    [socialSchedules, query]
-  );
   const visibleJobs = useMemo<IndexedJob[]>(() => {
     const fallback = t('tasks.queue.unnamedJob');
     return jobs
@@ -62,8 +58,8 @@ export function TaskQueueView() {
   }, [jobs, query, t]);
 
   const visibleItems = useMemo(
-    () => buildVisibleQueueItems(scope, groupedTasks, visibleSchedules, visibleJobs),
-    [scope, groupedTasks, visibleSchedules, visibleJobs]
+    () => buildVisibleQueueItems(scope, groupedTasks, visibleJobs),
+    [scope, groupedTasks, visibleJobs]
   );
   const visibleKeys = useMemo(() => visibleItems.map((item) => item.key), [visibleItems]);
   const activeKey = useMemo(
@@ -108,10 +104,9 @@ export function TaskQueueView() {
         status={status}
         onStatusChange={setStatus}
         statusCounts={statusCounts}
-        totalCounts={{ tasks: tasks.length, schedules: socialSchedules.length, jobs: jobs.length }}
+        totalCounts={{ tasks: tasks.length, jobs: jobs.length }}
         visibleTaskCount={visibleTasks.length}
         groupedTasks={groupedTasks}
-        schedules={visibleSchedules}
         jobs={visibleJobs}
         bots={bots}
         listState={listState}
@@ -127,7 +122,6 @@ export function TaskQueueView() {
         onStep={handleStep}
         onClose={handleClose}
         onOpenSession={handleOpenSession}
-        onRefresh={loadOverview}
       />
     </div>
   );

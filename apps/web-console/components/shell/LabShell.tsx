@@ -1,5 +1,6 @@
 'use client';
 
+import { CONSOLE_MODES, type ConsoleMode } from '@/lib/console-mode';
 import { useI18n } from '@/lib/i18n';
 import { isPlaySection } from '@/lib/nav';
 import type { AuthUser } from '@/lib/auth';
@@ -13,9 +14,54 @@ import { ChatSection } from '../sections/chat/ChatSection';
 import { KnowledgeSection } from '../sections/knowledge/KnowledgeSection';
 import { SettingsSection } from '../sections/settings/SettingsSection';
 import { TasksSection } from '../sections/tasks/TasksSection';
+import { useConsoleMode } from '../ui';
 import { useLab } from './LabProvider';
 import { Rail } from './Rail';
 import { ShellToolbar } from './ShellToolbar';
+
+function consoleModeOptionLabel(option: ConsoleMode, t: ReturnType<typeof useI18n>['t']): string {
+  return option === 'lab' ? t('consoleMode.lab') : t('consoleMode.standard');
+}
+
+function consoleModeOptionHint(option: ConsoleMode, t: ReturnType<typeof useI18n>['t']): string {
+  return option === 'lab' ? t('consoleMode.switchToLab') : t('consoleMode.switchToStandard');
+}
+
+export function ConsoleModeToggle() {
+  const { t } = useI18n();
+  const [mode, setMode] = useConsoleMode();
+
+  return (
+    <div
+      className="console-mode-toggle"
+      data-testid="console-mode-toggle"
+      data-console-mode={mode}
+      role="group"
+      aria-label={t('consoleMode.label')}
+      style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}
+    >
+      {CONSOLE_MODES.map((option) => {
+        const active = mode === option;
+        const label = consoleModeOptionLabel(option, t);
+        const hint = consoleModeOptionHint(option, t);
+        return (
+          <button
+            key={option}
+            type="button"
+            data-testid={`console-mode-${option}`}
+            className={active ? 'btn btn-sm btn-primary' : 'btn btn-sm btn-ghost'}
+            aria-pressed={active}
+            aria-label={hint}
+            title={hint}
+            onClick={() => void setMode(option)}
+          >
+            {label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 
 export function LabShell({ authUser }: { authUser: AuthUser | null }) {
   const { t } = useI18n();
@@ -52,6 +98,7 @@ export function LabShell({ authUser }: { authUser: AuthUser | null }) {
                 </span>
                 <span className="lab-rail__label">{t('nav.configureModel')}</span>
               </button>
+              <ConsoleModeToggle />
               <LanguageToggle compact={collapsed} />
               <SkinToggle />
               <ThemeToggle />

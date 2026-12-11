@@ -1,6 +1,8 @@
 import { test, expect } from '@playwright/test';
+import { enableLabConsoleMode } from './helpers/console-mode';
 
 test('LCU switch persists and settings API validates input [AC:lcu-computer-use#AC-1] [AC:lcu-computer-use#AC-6]', async ({ page, request }) => {
+  await enableLabConsoleMode(page);
   const initial = await request.patch('/api/computer-use/settings', { data: { enabled: false } });
   expect(initial.ok()).toBeTruthy();
   await page.goto('/#/settings/tools');
