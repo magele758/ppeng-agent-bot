@@ -1,6 +1,6 @@
 id: simplify-hotpath-and-cleanup
 title: 热路径暗雷修复、假功能清理与配置瘦身
-status: approved
+status: implemented
 notes: |
   assumedApproval: standing-order-2026-10-22
   用户于 2026-12-11 明确确认：清理已识别的假功能与死壳、修复热路径性能与配置漂移暗雷、领域包默认不装，保留 daydream / a2ui / sidechat / Obsidian。
