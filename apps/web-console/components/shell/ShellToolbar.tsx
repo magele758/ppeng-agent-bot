@@ -1,13 +1,16 @@
 'use client';
 
 import { api } from '@/lib/api';
+import { isLabMode } from '@/lib/console-mode';
 import { useI18n } from '@/lib/i18n';
 import { GlobalStatusBar } from '../GlobalStatusBar';
+import { useConsoleMode } from '../ui';
 import { useLab } from './LabProvider';
 
 /** 非对话页顶部的薄状态条：服务端信息 + 全局状态 + 刷新/自动刷新/调度 */
 export function ShellToolbar() {
   const { t } = useI18n();
+  const [mode] = useConsoleMode();
   const { serverMeta, autoRefresh, setAutoRefresh, tick } = useLab();
   return (
     <div className="lab-toolbar" id="serverMeta">
@@ -30,13 +33,15 @@ export function ShellToolbar() {
       <button type="button" className="btn btn-ghost btn-sm" onClick={() => void tick({ includePlayPanel: true })}>
         {t('common.refresh')}
       </button>
-      <button
-        type="button"
-        className="btn btn-ghost btn-sm"
-        onClick={() => void api('/api/scheduler/run', { method: 'POST' }).then(() => tick())}
-      >
-        {t('nav.scheduler')}
-      </button>
+      {isLabMode(mode) ? (
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          onClick={() => void api('/api/scheduler/run', { method: 'POST' }).then(() => tick())}
+        >
+          {t('nav.scheduler')}
+        </button>
+      ) : null}
     </div>
   );
 }
