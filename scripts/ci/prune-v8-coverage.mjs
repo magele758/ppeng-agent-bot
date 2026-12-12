@@ -44,21 +44,42 @@ function keptScripts(data, resolvedRoot) {
   return kept;
 }
 
+function readV8Entry(covDir, name, resolvedRoot) {
+  const file = path.join(covDir, name);
+  const before = fs.statSync(file).size;
+  try {
+    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return { file, name, before, kept: keptScripts(data, resolvedRoot), truncated: false, error: null };
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      return { file, name, before, kept: [], truncated: true, error };
+    }
+    throw error;
+  }
+}
+
 export function pruneV8CoverageDir(covDir, root = ROOT) {
   const resolvedRoot = path.resolve(root);
   const names = fs.readdirSync(covDir).filter((name) => name.endsWith('.json'));
-  const entries = names.map((name) => {
-    const file = path.join(covDir, name);
-    const before = fs.statSync(file).size;
-    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return { file, before, kept: keptScripts(data, resolvedRoot) };
-  });
-  const anyKept = entries.some((entry) => entry.kept.length > 0);
+  const entries = names.map((name) => readV8Entry(covDir, name, resolvedRoot));
+  const anyKept = entries.some((entry) => !entry.truncated && entry.kept.length > 0);
+  if (!anyKept) {
+    const failed = entries.find((entry) => entry.truncated);
+    if (failed) throw failed.error;
+  }
   let filesRemoved = 0;
+  let truncatedRemoved = 0;
   let bytesBefore = 0;
   let bytesAfter = 0;
   for (const entry of entries) {
     bytesBefore += entry.before;
+    if (entry.truncated) {
+      fs.unlinkSync(entry.file);
+      filesRemoved += 1;
+      truncatedRemoved += 1;
+      console.warn(`[prune-v8-coverage] removed truncated V8 file: ${entry.name} (${entry.before} bytes)`);
+      continue;
+    }
     if (entry.kept.length === 0 && anyKept) {
       fs.unlinkSync(entry.file);
       filesRemoved += 1;
@@ -67,5 +88,5 @@ export function pruneV8CoverageDir(covDir, root = ROOT) {
     fs.writeFileSync(entry.file, JSON.stringify({ result: entry.kept }));
     bytesAfter += fs.statSync(entry.file).size;
   }
-  return { filesProcessed: entries.length, filesRemoved, bytesBefore, bytesAfter };
+  return { filesProcessed: entries.length, filesRemoved, truncatedRemoved, bytesBefore, bytesAfter };
 }
