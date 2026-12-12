@@ -96,6 +96,29 @@ test('pruneV8CoverageDir drops source-map-cache and non-repo scripts without cha
   assert.deepEqual(JSON.parse(readFileSync(path.join(empty, 'only.json'), 'utf8')), { result: [] });
 });
 
+test('pruneV8CoverageDir removes truncated V8 files when valid repo coverage exists and fails closed otherwise [AC:ci-gate-10x-speedup#AC-2]', (t) => {
+  const root = createTempDir(t, 'v8-prune-truncated-');
+  const mixed = path.join(root, 'mixed');
+  mkdirSync(mixed);
+  const keptUrl = pathToFileURL(path.join(root, 'packages/core/dist/index.js')).href;
+  writeFileSync(path.join(mixed, 'valid.json'), JSON.stringify({ result: [script(keptUrl, 2)] }));
+  writeFileSync(path.join(mixed, 'killed-empty.json'), '');
+  writeFileSync(path.join(mixed, 'killed-partial.json'), '{"result":[{"url":"file:///broken');
+
+  const stats = pruneV8CoverageDir(mixed, root);
+  assert.equal(stats.filesProcessed, 3);
+  assert.equal(stats.filesRemoved, 2);
+  assert.equal(stats.truncatedRemoved, 2);
+  assert.equal(readdirSync(mixed).sort().join(','), 'valid.json');
+  const remaining = JSON.parse(readFileSync(path.join(mixed, 'valid.json'), 'utf8'));
+  assert.deepEqual(remaining.result.map((entry) => entry.url), [keptUrl]);
+
+  const onlyTruncated = path.join(root, 'only-truncated');
+  mkdirSync(onlyTruncated);
+  writeFileSync(path.join(onlyTruncated, 'killed-empty.json'), '');
+  assert.throws(() => pruneV8CoverageDir(onlyTruncated, root), SyntaxError);
+});
+
 test('CRAP baseline blobs come from one cat-file batch and match git show [AC:ci-gate-10x-speedup#AC-2]', () => {
   assert.match(crapSource, /const SOURCE_ROOTS = \['packages\/\*\/src', 'apps\/daemon\/src', 'apps\/cli\/src', 'apps\/web-console'\]/);
   assert.match(crapSource, /compareBaselines/);

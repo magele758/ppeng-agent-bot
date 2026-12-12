@@ -23,6 +23,8 @@ try{
   run(['scripts/build-workspace.mjs']);
   // Schema snapshot drift used to burn a full validation unit lane (~15m).
   run(['--test','scripts/test/schema-snapshot-freshness.test.mjs']);
+  // PRD catalog drift must fail in quick-gate before merging to main.
+  run(['--test','scripts/prd/prd-catalog.test.mjs','scripts/prd/prd-trace.test.mjs']);
   run(['node_modules/typescript/bin/tsc','-p','apps/web-console','--noEmit']);
   run(['--experimental-strip-types','--test','packages/core/test/domain-stores.test.js','packages/core/test/session-fork.test.js','packages/core/test/bot-reply-quote.test.js',
     'packages/core/test/bots.test.js','packages/core/test/bot-goal-result-return.test.js','scripts/test/ci-action-reliability.test.mjs','scripts/test/settings-route-contracts.test.mjs','scripts/test/e2e-suite.test.mjs','apps/web-console/lib/feed-window.test.ts',

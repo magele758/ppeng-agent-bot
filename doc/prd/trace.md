@@ -2996,6 +2996,18 @@ Durable WorkspaceTx physical atomic rollback and cognitive-preservation folding
 
 - `packages/core/test/durable-workspace-rollback.test.js`
 
+### edition-profile-standard-lab
+
+精简默认版（Standard）与高级实验版（Lab）双模式分层
+
+- `apps/daemon/test/edition-profile-http.test.ts`
+- `apps/web-console/lib/behavior-presets.test.ts`
+- `apps/web-console/lib/console-mode.test.ts`
+- `apps/web-console/lib/experimental-settings.test.ts`
+- `apps/web-console/lib/i18n/messages.test.ts`
+- `apps/web-console/lib/settings-search.test.ts`
+- `packages/core/test/edition-profile-runtime.test.js`
+
 ### email-webhook-replay
 
 邮件事件不能靠换投递号重放
@@ -3806,16 +3818,16 @@ Outbound email reply threading (inReplyTo / Re subject)
 Reply draft ingress + Lab thread preview
 
 - `apps/web-console/components/sections/tasks/OutboundDraftCard.render.test.ts`
+- `packages/capability-gateway/test/channel-webhook-inbound-thread.test.js`
 - `packages/capability-gateway/test/reply-draft-ingress.test.js`
-- `packages/core/test/channel-webhook-inbound-thread.test.js`
 
 ### r5-26-inbound-refs
 
 Inbound References/In-Reply-To persist + auto-draft References chain
 
+- `packages/capability-gateway/test/channel-webhook-inbound-refs.test.js`
 - `packages/capability-gateway/test/inbound-refs-draft.test.js`
 - `packages/core/test/agent-inbox-inbound-refs.test.js`
-- `packages/core/test/channel-webhook-inbound-refs.test.js`
 
 ### rail-foot-menu
 
@@ -4235,6 +4247,16 @@ Secure Form fill-from-Vault
 - `apps/web-console/lib/sidechat-learning.test.ts`
 - `e2e/sidechat-learning.spec.ts`
 - `packages/core/test/sidechat-store.test.js`
+
+### simplify-hotpath-and-cleanup
+
+热路径暗雷修复、假功能清理与配置瘦身
+
+- `apps/daemon/test/startup-settings.test.ts`
+- `packages/agent-loop/src/runtime/tool-loop.test.ts`
+- `packages/agent-loop/src/streaming/repetition-watchdog.test.ts`
+- `packages/core/test/simplify-daemon-cleanup.test.js`
+- `packages/core/test/simplify-hotpath-fixes.test.js`
 
 ### single-host-bot-completion
 
