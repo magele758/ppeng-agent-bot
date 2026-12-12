@@ -1,7 +1,7 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 508,
+    "implemented": 510,
     "approved": 3,
     "draft": 13,
     "retired": 6
@@ -1863,6 +1863,13 @@
       "file": "acceptance/durable-workspace-rollback.yaml"
     },
     {
+      "id": "edition-profile-standard-lab",
+      "title": "精简默认版（Standard）与高级实验版（Lab）双模式分层",
+      "requirement": "通过正交的后端运行档位（standard / lab）与前端控制台模式（standard / lab），让项目默认呈现清爽、零调优的精简日常版，同时一键可切回包含全部高级/实验能力的 Lab 版，核心对话与工具能力零降级。",
+      "verificationStage": "software",
+      "file": "acceptance/edition-profile-standard-lab.yaml"
+    },
+    {
       "id": "email-webhook-replay",
       "title": "邮件事件不能靠换投递号重放",
       "requirement": "Fix: email webhook HMAC must cover X-Ppeng-Delivery (or equivalent delivery id) the same way GitHub now covers delivery id. Replaying within 5 minutes with the same signature and a new delivery id must not wake a second routine. Do not weaken Slack or the GitHub format from #114. No new env vars. Acceptance-first, user asked to fix now, tests first. Open a PR and merge when the relevant checks are green. Do not publish npm. Do not edit browser, cron secretEnv, compact, or the web console.",
@@ -3191,6 +3198,13 @@
       "requirement": "你参考下 open-chrome-ai针对侧聊新增的哪些能力，都补齐一下，那边的产品功能推进的更多点，你可以参考下",
       "verificationStage": "software",
       "file": "acceptance/sidechat-learning.yaml"
+    },
+    {
+      "id": "simplify-hotpath-and-cleanup",
+      "title": "热路径暗雷修复、假功能清理与配置瘦身",
+      "requirement": "修复审计发现的热路径性能泄漏与配置 Bug，物理清理确认无用的纯转发壳与假功能（social-schedule、deepresearch 等），并收敛 .env 与默认领域包装配，确保核心 Agent 能力不降级。",
+      "verificationStage": "software",
+      "file": "acceptance/simplify-hotpath-and-cleanup.yaml"
     },
     {
       "id": "single-host-bot-completion",

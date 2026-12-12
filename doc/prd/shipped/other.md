@@ -289,6 +289,11 @@ Card reads/writes only through the existing quiet-hours API. i18n zh+en.
 
 能力发现 / tool_search 的总开关要默认开启。
 
+## edition-profile-standard-lab
+精简默认版（Standard）与高级实验版（Lab）双模式分层
+
+通过正交的后端运行档位（standard / lab）与前端控制台模式（standard / lab），让项目默认呈现清爽、零调优的精简日常版，同时一键可切回包含全部高级/实验能力的 Lab 版，核心对话与工具能力零降级。
+
 ## email-webhook-replay
 邮件事件不能靠换投递号重放
 
@@ -1079,6 +1084,11 @@ commerce UI clone; separate from login Secure Form track.
 侧聊的掌握、一句话批注和引用回主线
 
 你参考下 open-chrome-ai针对侧聊新增的哪些能力，都补齐一下，那边的产品功能推进的更多点，你可以参考下
+
+## simplify-hotpath-and-cleanup
+热路径暗雷修复、假功能清理与配置瘦身
+
+修复审计发现的热路径性能泄漏与配置 Bug，物理清理确认无用的纯转发壳与假功能（social-schedule、deepresearch 等），并收敛 .env 与默认领域包装配，确保核心 Agent 能力不降级。
 
 ## single-host-bot-completion
 单机 Bot 工作收尾与默认入口

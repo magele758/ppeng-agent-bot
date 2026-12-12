@@ -2,7 +2,7 @@
 
 # 已经开发的功能
 
-已实现 508 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
+已实现 510 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
 
 ## a2ui（1）
 
@@ -482,6 +482,12 @@
 - `durable-tx-tree-and-ui` Durable ownership tree, orphan abandonment, and Lab settings & time-travel UI
 - `durable-wait-default` Durable wait is the default Goal/Routine park path
 - `durable-workspace-rollback` Durable WorkspaceTx physical atomic rollback and cognitive-preservation folding
+
+## edition（1）
+
+需求正文见 [other](other.md)。
+
+- `edition-profile-standard-lab` 精简默认版（Standard）与高级实验版（Lab）双模式分层
 
 ## email（1）
 
@@ -1123,6 +1129,12 @@
 - `sidechat-concurrency` 侧聊凝练和删除期间保持用户的最新操作
 - `sidechat-delete` 删除会话中的侧聊批注
 - `sidechat-learning` 侧聊的掌握、一句话批注和引用回主线
+
+## simplify（1）
+
+需求正文见 [other](other.md)。
+
+- `simplify-hotpath-and-cleanup` 热路径暗雷修复、假功能清理与配置瘦身
 
 ## single（1）
 

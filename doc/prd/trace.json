@@ -3398,6 +3398,19 @@
       ]
     },
     {
+      "id": "edition-profile-standard-lab",
+      "title": "精简默认版（Standard）与高级实验版（Lab）双模式分层",
+      "tests": [
+        "apps/daemon/test/edition-profile-http.test.ts",
+        "apps/web-console/lib/behavior-presets.test.ts",
+        "apps/web-console/lib/console-mode.test.ts",
+        "apps/web-console/lib/experimental-settings.test.ts",
+        "apps/web-console/lib/i18n/messages.test.ts",
+        "apps/web-console/lib/settings-search.test.ts",
+        "packages/core/test/edition-profile-runtime.test.js"
+      ]
+    },
+    {
       "id": "email-webhook-replay",
       "title": "邮件事件不能靠换投递号重放",
       "tests": [
@@ -4318,17 +4331,17 @@
       "title": "Reply draft ingress + Lab thread preview",
       "tests": [
         "apps/web-console/components/sections/tasks/OutboundDraftCard.render.test.ts",
-        "packages/capability-gateway/test/reply-draft-ingress.test.js",
-        "packages/core/test/channel-webhook-inbound-thread.test.js"
+        "packages/capability-gateway/test/channel-webhook-inbound-thread.test.js",
+        "packages/capability-gateway/test/reply-draft-ingress.test.js"
       ]
     },
     {
       "id": "r5-26-inbound-refs",
       "title": "Inbound References/In-Reply-To persist + auto-draft References chain",
       "tests": [
+        "packages/capability-gateway/test/channel-webhook-inbound-refs.test.js",
         "packages/capability-gateway/test/inbound-refs-draft.test.js",
-        "packages/core/test/agent-inbox-inbound-refs.test.js",
-        "packages/core/test/channel-webhook-inbound-refs.test.js"
+        "packages/core/test/agent-inbox-inbound-refs.test.js"
       ]
     },
     {
@@ -4805,6 +4818,17 @@
         "apps/web-console/lib/sidechat-learning.test.ts",
         "e2e/sidechat-learning.spec.ts",
         "packages/core/test/sidechat-store.test.js"
+      ]
+    },
+    {
+      "id": "simplify-hotpath-and-cleanup",
+      "title": "热路径暗雷修复、假功能清理与配置瘦身",
+      "tests": [
+        "apps/daemon/test/startup-settings.test.ts",
+        "packages/agent-loop/src/runtime/tool-loop.test.ts",
+        "packages/agent-loop/src/streaming/repetition-watchdog.test.ts",
+        "packages/core/test/simplify-daemon-cleanup.test.js",
+        "packages/core/test/simplify-hotpath-fixes.test.js"
       ]
     },
     {
