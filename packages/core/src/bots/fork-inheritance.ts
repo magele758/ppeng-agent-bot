@@ -8,6 +8,7 @@
 import { createId } from '../id.js';
 import type { ImageAssetRecord, ImagePart, MessagePart, SessionMessage, TextPart } from '../types.js';
 import { requestedSkillNames, skillScopeFromMetadata } from '../runtime/run-profile.js';
+import { PARENT_CONTEXT_GRAPH_ID_KEY } from '../session/bot-context-graph.js';
 import { inheritWorkspaceBinding } from '../workspace/index.js';
 
 const FENCE_BLOCK = /«external [\s\S]*?«end external»/g;
@@ -45,6 +46,10 @@ export function inheritForkRetrievalMetadata(
           .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
           .map((item) => item.trim())
       : [];
+  }
+  const parentContextGraphId = metadata[PARENT_CONTEXT_GRAPH_ID_KEY];
+  if (typeof parentContextGraphId === 'string' && parentContextGraphId.trim()) {
+    patch[PARENT_CONTEXT_GRAPH_ID_KEY] = parentContextGraphId;
   }
   return patch;
 }
