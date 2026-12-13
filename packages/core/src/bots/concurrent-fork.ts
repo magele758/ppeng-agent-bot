@@ -9,6 +9,7 @@ import { listPendingHumanWork } from '../session/human-continuation.js';
 import { assertWriterClaim, WriterClaimError } from '../session/writer-claim.js';
 import { inheritBotIdentityMetadata } from '../memory/bot-memory-scope.js';
 import { childPermissionMode, inheritBotAllowlists, inheritModelOverride } from '../runtime/spawn-policy.js';
+import { inheritForkContextGraphMetadata, syncForkArtifactsToParentGraph } from '../session/bot-context-graph.js';
 import { forkOpeningMessage, inheritForkRetrievalMetadata, visibleTaskText } from './fork-inheritance.js';
 import { childSessionTrace } from '../stores/trace-visible.js';
 import { boundForegroundReceiptId, goalScope, settleGoalExecution, type GoalRuntimeHost } from './goals/runtime-host.js';
@@ -192,7 +193,7 @@ export interface ConcurrentForkHost {
   store: SqliteStateStore;
   runSession(sessionId: string): Promise<unknown>;
   log: { warn(message: string, details?: unknown): void };
-  emitTrace?(sessionId: string, event: { kind: 'child_session'; payload: Record<string, unknown> }): void;
+  emitTrace?(sessionId: string, event: { kind: 'child_session' | 'cg_compaction'; payload: Record<string, unknown> }): void;
   /** Settle a forked child that carries a durable goal. Absent hosts only deliver the note. */
   goalHost?(): GoalRuntimeHost;
 }
@@ -245,6 +246,16 @@ async function finishSuccessfulFork(host: ConcurrentForkHost, sessionId: string,
       deliverNote(host.store, sessionId, `bot-fork-result:${childId}`, `【子代理完成】${childId}\n${summary.slice(0, 4000)}`);
     }
     finishFork(host.store, sessionId, childId, 'idle');
+    try {
+      await syncForkArtifactsToParentGraph({
+        store: host.store,
+        parentSessionId: sessionId,
+        childSessionId: childId,
+        emitTrace: host.emitTrace ? (sid, ev) => host.emitTrace?.(sid, ev) : undefined
+      });
+    } catch {
+      /* Context Graph sync is strictly fail-open */
+    }
   } finally {
     await settleForkGoal(host, childId);
   }
@@ -336,7 +347,8 @@ function spawnWorkChild(host: ConcurrentForkHost, parent: SessionRecord, piece: 
       }),
       ...inheritModelOverride(parent.metadata),
       ...inheritBotIdentityMetadata(parent, host.store),
-      ...inheritForkRetrievalMetadata(parent.metadata)
+      ...inheritForkRetrievalMetadata(parent.metadata),
+      ...inheritForkContextGraphMetadata(host.store, parent)
     }
   });
   const source = host.store.foldMessages(parent.id).find((message) => message.id === piece.id);
