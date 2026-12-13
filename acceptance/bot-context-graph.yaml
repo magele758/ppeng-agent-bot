@@ -1,6 +1,6 @@
 id: bot-context-graph
 title: Bot 模式全链路 Context Graph 接入与可视化配置
-status: approved
+status: implemented
 notes: "assumedApproval: standing-order-2026-10-22; zero changes to packages/agent-loop; zero new RAW_AGENT_* env vars (uses existing CONTEXT_GRAPH_URL/CONTEXT_GRAPH_TOKEN upstream connection plus daemon_control KV context_graph_settings and Lab UI toggle card); strictly fail-open with zero overhead on cold sessions."
 requirement: |
   在保持 packages/agent-loop 零改动与零新增环境变量的前提下，将外部 Context Graph 服务从单一的压缩期摘要外挂扩展至 Bot 模式全链路（大工具输出瘦身前入图、Bot 轮次按焦点按需编译召回、并发子代理分叉继承与完成汇合入父图、Bot 群聊滚动摘要同步与唤醒视图注入），并提供持久化 Lab 设置开关、Daemon HTTP API/RBAC 与只读图预览。

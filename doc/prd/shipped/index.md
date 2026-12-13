@@ -2,7 +2,7 @@
 
 # 已经开发的功能
 
-已实现 511 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
+已实现 512 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
 
 ## a2ui（1）
 
@@ -93,7 +93,7 @@
 
 - `bombadil-bot-stability` Bot 切换稳定性探索
 
-## bot（153）
+## bot（154）
 
 需求正文见 [bot](bot.md)。
 
@@ -118,6 +118,7 @@
 - `bot-concise-replies` Bot 回复默认直说结果
 - `bot-concurrent-subagents` Bot 并发工作时派生子代理，并允许子代理复用记忆与互助
 - `bot-console-selection` 切换 Bot 时显示当前会话，开发态仍能载入默认 Bot
+- `bot-context-graph` Bot 模式全链路 Context Graph 接入与可视化配置
 - `bot-create-named-tools` 对话里能用 create_bot 和 create_room 创建
 - `bot-daydream-http` 每日复盘与共享治理真实 HTTP 通路
 - `bot-daydream-integration` 每日复盘共享成果进入后续 Bot 任务

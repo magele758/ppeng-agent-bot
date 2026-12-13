@@ -117,6 +117,11 @@ A sub-agent’s context search and memory search must be able to reuse the paren
 Switching bots must reset the displayed session/history to the newly selected bot. A late /open response for a previous bot must not overwrite the current selection (generation or abort).
 In next dev Strict Mode, default-bot loading must not get stuck cancelled: the loading guard must reset on cleanup so the second effect run still loads.
 
+## bot-context-graph
+Bot 模式全链路 Context Graph 接入与可视化配置
+
+在保持 packages/agent-loop 零改动与零新增环境变量的前提下，将外部 Context Graph 服务从单一的压缩期摘要外挂扩展至 Bot 模式全链路（大工具输出瘦身前入图、Bot 轮次按焦点按需编译召回、并发子代理分叉继承与完成汇合入父图、Bot 群聊滚动摘要同步与唤醒视图注入），并提供持久化 Lab 设置开关、Daemon HTTP API/RBAC 与只读图预览。
+
 ## bot-create-named-tools
 对话里能用 create_bot 和 create_room 创建
 

@@ -1934,6 +1934,16 @@ Bot 回复默认直说结果
 
 - `packages/core/test/product-admin-tools.test.js`
 
+### bot-context-graph
+
+Bot 模式全链路 Context Graph 接入与可视化配置
+
+- `apps/daemon/test/context-graph-http.test.ts`
+- `apps/web-console/lib/context-graph.test.ts`
+- `packages/core/test/bot-context-graph-client.test.ts`
+- `packages/core/test/bot-context-graph-fork-room.test.ts`
+- `packages/core/test/bot-context-graph-runtime.test.ts`
+
 ### bot-daydream-http
 
 每日复盘与共享治理真实 HTTP 通路
