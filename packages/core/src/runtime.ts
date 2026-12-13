@@ -235,6 +235,7 @@ import { flushPreparedContextSnapshots,
   toolsStoppingThisTurn,
   type L5Bindable
 } from './runtime/l5-bindings.js';
+import { createSessionGitCheckpointHooks } from './git-checkpoints/index.js';
 import { autoCompactSession, type CompactTurnShape } from './runtime/compact-host.js';
 import { cancelBotSummary, scheduleSummaryAfterTurn, stopBotSummaries } from './runtime/bot-summary-background.js';
 import { preemptSummaryLease, releaseSummaryLease, renewSummaryLease, summaryLeaseCurrent } from './runtime/bot-summary-lease.js';
@@ -2371,6 +2372,30 @@ export class RawAgentRuntime {
     return createRuntimeToolServices(this.l5()).loadSkill(name,sessionId);
   }
 
+  private resolveSessionCheckpointDir(sessionId: string): string {
+    const session = this.store.getSession(sessionId);
+    if (session?.workspaceId) {
+      return this.sessionWorkspaceRootPath(session.workspaceId) ?? this.repoRoot;
+    }
+    return this.repoRoot;
+  }
+
+  private sessionWorkspaceRootPath(workspaceId: string): string | undefined {
+    const manager = this.workspaceManager as {
+      get?(id: string): { rootPath?: string } | undefined;
+    };
+    return manager.get?.(workspaceId)?.rootPath ?? this.store.getWorkspace(workspaceId)?.rootPath;
+  }
+
+  private sessionGitCheckpointHooks(sessionId: string) {
+    return createSessionGitCheckpointHooks({
+      sessionId,
+      store: this.store,
+      resolveWorkDir: () => this.resolveSessionCheckpointDir(sessionId),
+      emitTrace: (sid, ev) => this.emitTrace(sid, ev)
+    });
+  }
+
   async runSession(
     sessionId: string,
     options?: {
@@ -2488,7 +2513,7 @@ export class RawAgentRuntime {
         this.store.getSession(sessionId)?.metadata,
         this.maxTurnsPerRun
       );
-      const hooks = mergeKernelHookRegistries(this.hooks, options?.hooks);
+      const hooks = mergeKernelHookRegistries(this.hooks, options?.hooks, this.sessionGitCheckpointHooks(sessionId));
       const agentLoopOptions = {
         ...runOptions,
         hooks,

@@ -4455,6 +4455,15 @@ Slack Events 入站按线程唤醒例行任务
 - `packages/agent-loop/src/turn/repeat-guard-kernel.test.ts`
 - `packages/core/test/session-loop-guard.test.js`
 
+### tool-step-git-checkpoints
+
+外部宿主级每步工具调用隐藏 Git 快照与安全回滚
+
+- `apps/daemon/test/git-checkpoints-http.test.ts`
+- `apps/web-console/lib/git-checkpoints.test.ts`
+- `packages/core/test/git-checkpoints-runtime.test.js`
+- `packages/core/test/git-checkpoints.test.js`
+
 ### trace-stream-retention
 
 恢复路径消息身份与长句复读保护
