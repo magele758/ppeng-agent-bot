@@ -6,6 +6,7 @@ import { InputSuggestionSettingsCard } from '../../../InputSuggestionSettingsCar
 import { SessionRecapSettingsCard } from '../../../SessionRecapSettingsCard';
 import { GoalSettingsCard } from '../../../GoalSettingsCard';
 import { BotFinishSettingsCard } from '../../../BotFinishSettingsCard';
+import { GitCheckpointSettingsCard } from '../../../GitCheckpointSettingsCard';
 import { DurableSettingsCard } from '../../../DurableSettingsCard';
 import { DeliveryQuietHoursSettingsCard } from '../../../DeliveryQuietHoursSettingsCard';
 import { BotLimits } from '../../../bot-work/BotLimits';
@@ -99,5 +100,13 @@ export const behaviorEntries: SettingsEntry[] = [
     titleKey: 'settingsEntries.deliveryQuietHours.title',
     keywordsKey: 'settingsEntries.deliveryQuietHours.keywords',
     render: () => <DeliveryQuietHoursSettingsCard />
+  },
+  {
+    id: 'gitCheckpoints',
+    category: 'behavior',
+    tier: 'lab',
+    titleKey: 'settingsEntries.gitCheckpoints.title',
+    keywordsKey: 'settingsEntries.gitCheckpoints.keywords',
+    render: () => <GitCheckpointSettingsCard />
   }
 ];

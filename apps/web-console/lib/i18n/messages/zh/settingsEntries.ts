@@ -247,6 +247,25 @@ export const settingsEntries = {
       }
     }
   },
+  gitCheckpoints: {
+    title: '工具步骤 Git 检查点',
+    keywords: 'git 检查点 快照 回退 工具步骤 隐藏引用 shadow agent-loop 还原',
+    desc: '每完成一步工具调用，宿主可以在 agent-loop 之外的隐藏 Git 引用里保存一份影子快照。默认关闭。保存后下一次运行立即生效。',
+    fields: {
+      enabled: {
+        label: '每个工具步骤后保存 Git 检查点',
+        hint: '默认关闭。快照写在 agent-loop 之外的隐藏 Git 引用里，保存后下一次运行生效。'
+      },
+      capturePreRewindSnapshot: {
+        label: '回退前先保存一份安全快照',
+        hint: '开启检查点时默认打开。还原文件之前，先把当前工作区记在 agent-loop 之外的隐藏 Git 引用里。下一次运行生效。'
+      },
+      maxCheckpointsPerSession: {
+        label: '每个会话保留的快照数',
+        hint: '超出后先丢掉最旧的快照。快照留在 agent-loop 之外的隐藏 Git 引用里，新的上限下一次运行生效。'
+      }
+    }
+  },
   sessionRecap: {
     title: '会话回顾',
     keywords: '回顾 recap 离开 回来 摘要 进度 做到哪 会话末尾 开关',

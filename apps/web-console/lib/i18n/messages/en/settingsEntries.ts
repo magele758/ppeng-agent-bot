@@ -250,6 +250,25 @@ export const settingsEntries = {
       }
     }
   },
+  gitCheckpoints: {
+    title: 'Tool-step Git checkpoints',
+    keywords: 'git checkpoint snapshot rewind tool step hidden ref shadow agent-loop restore',
+    desc: 'After each tool step, the host can save a shadow snapshot in a hidden Git ref outside agent-loop. Off by default. A saved change takes effect on the next run.',
+    fields: {
+      enabled: {
+        label: 'Save a Git checkpoint after each tool step',
+        hint: 'Off by default. Snapshots are stored in hidden Git refs outside agent-loop and take effect on the next run.'
+      },
+      capturePreRewindSnapshot: {
+        label: 'Save a safety snapshot before rewind',
+        hint: 'On by default while checkpoints are enabled. Before files are restored, the current tree is stored in a hidden Git ref outside agent-loop. Applies on the next run.'
+      },
+      maxCheckpointsPerSession: {
+        label: 'Snapshots kept per session',
+        hint: 'Oldest snapshots are dropped first. They stay in hidden Git refs outside agent-loop. The new limit takes effect on the next run.'
+      }
+    }
+  },
   sessionRecap: {
     title: 'Session recap',
     keywords: 'recap away return summary progress where I left off end of session switch',
