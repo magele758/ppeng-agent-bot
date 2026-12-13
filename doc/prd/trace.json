@@ -2891,6 +2891,13 @@
       ]
     },
     {
+      "id": "ci-changed-tests-flake-guard",
+      "title": "新增或改动单元测试的快速门禁重复压测防抖守卫",
+      "tests": [
+        "scripts/test/changed-tests-flake-guard.test.mjs"
+      ]
+    },
+    {
       "id": "ci-fast-and-bihourly-gates",
       "title": "两分钟快速门禁与每两小时完整验证",
       "tests": [

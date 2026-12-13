@@ -1,6 +1,6 @@
 id: ci-changed-tests-flake-guard
 title: 新增或改动单元测试的快速门禁重复压测防抖守卫
-status: approved
+status: implemented
 notes: "assumedApproval: standing-order-2026-10-22; catches async waitUntil races, env leaks, and flaky cleanup in newly added/modified unit tests inside quick-gate.mjs before merge to main."
 requirement: |
   在 scripts/ci/quick-gate.mjs 中接入新增或改动单元测试文件的重复压测守卫（scripts/ci/changed-tests-flake-guard.mjs），对本次变更触及的快速单元测试文件自动连续执行多轮（默认 3 轮，受时间与文件上限约束），在合入 main 前暴露异步竞态、环境污染或偶发抖动；未改动测试文件时零开销跳过。

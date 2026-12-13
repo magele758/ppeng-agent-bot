@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { once } from 'node:events';
+import { createServer, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import test, { type TestContext } from 'node:test';
 import { gunzipSync } from 'node:zlib';
@@ -15,7 +16,7 @@ import {
   CONTEXT_GRAPH_ARTIFACT_HEADING,
   sessionContextGraphId,
 } from '../dist/session/context-graph-client.js';
-import { writeContextGraphSettings } from '../dist/session/context-graph-settings.js';
+import { MAX_CG_SETTINGS_TIMEOUT_MS, writeContextGraphSettings } from '../dist/session/context-graph-settings.js';
 import { createExtensionRegistry } from '../dist/extensions/extension-registry.js';
 import { SqliteStateStore } from '../dist/storage.js';
 import type { SessionMessage, SessionRecord } from '../dist/types.js';
@@ -87,36 +88,39 @@ async function startMockServer(t: TestContext, failStatus: () => number | undefi
       }));
     });
   });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const listening = once(server, 'listening');
+  server.listen(0, '127.0.0.1');
+  await listening;
   t.after(async () => {
+    const closed = once(server, 'close');
+    server.close();
     server.closeAllConnections();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await closed;
   });
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   return { baseUrl, requests };
 }
 
-function withCgEnv(patch: Record<string, string | undefined>, fn: () => Promise<void>): Promise<void> {
-  const saved: Record<string, string | undefined> = {};
-  for (const key of CG_ENV_KEYS) {
-    saved[key] = process.env[key];
-    delete process.env[key];
-  }
-  for (const [key, value] of Object.entries(patch)) {
-    if (value === undefined) delete process.env[key];
-    else process.env[key] = value;
-  }
-  return fn().finally(() => {
-    for (const key of CG_ENV_KEYS) {
-      if (saved[key] === undefined) delete process.env[key];
-      else process.env[key] = saved[key];
+async function withCgEnv(baseUrl: string, fn: () => Promise<void>): Promise<void> {
+  const saved = new Map(CG_ENV_KEYS.map((key) => [key, process.env[key]]));
+  try {
+    for (const key of CG_ENV_KEYS) delete process.env[key];
+    process.env.CONTEXT_GRAPH_URL = baseUrl;
+    process.env.CONTEXT_GRAPH_TOKEN = 'cg-token';
+    await fn();
+  } finally {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
     }
-  });
+  }
 }
 
 function openStore(t: TestContext): SqliteStateStore {
   const store = new SqliteStateStore(':memory:');
   t.after(() => store.db.close());
+  // Give loopback requests room to settle when CI runs suites concurrently.
+  writeContextGraphSettings(store, { timeoutMs: MAX_CG_SETTINGS_TIMEOUT_MS });
   return store;
 }
 
@@ -219,7 +223,7 @@ test('[AC:bot-context-graph#AC-3] Bot pruneOnly ingests the oversized tool artif
   const original = appendOversizedTool(store, session.id, 'read-1', 'KEEP_ME');
   const host = makeHost(store, stateDir, traces);
 
-  await withCgEnv({ CONTEXT_GRAPH_URL: baseUrl, CONTEXT_GRAPH_TOKEN: 'cg-token' }, async () => {
+  await withCgEnv(baseUrl, async () => {
     const result = await autoCompactSession(host, runContext(stateDir, store.getSession(session.id)!), {
       force: true,
       pruneOnly: true,
@@ -257,7 +261,7 @@ test('[AC:bot-context-graph#AC-3] pruneOnly still succeeds when the Context Grap
   const original = appendOversizedTool(store, session.id, 'read-500', 'STILL_PRUNED');
   const host = makeHost(store, stateDir, traces);
 
-  await withCgEnv({ CONTEXT_GRAPH_URL: baseUrl, CONTEXT_GRAPH_TOKEN: 'cg-token' }, async () => {
+  await withCgEnv(baseUrl, async () => {
     const result = await autoCompactSession(host, runContext(stateDir, store.getSession(session.id)!), {
       force: true,
       pruneOnly: true,
@@ -282,7 +286,7 @@ test('[AC:bot-context-graph#AC-3] enabled false and botPruneIngest false skip pr
   const traces: TraceRecord[] = [];
   const host = makeHost(store, stateDir, traces);
 
-  await withCgEnv({ CONTEXT_GRAPH_URL: baseUrl, CONTEXT_GRAPH_TOKEN: 'cg-token' }, async () => {
+  await withCgEnv(baseUrl, async () => {
     for (const patch of [{ enabled: false }, { enabled: true, botPruneIngest: false }] as const) {
       writeContextGraphSettings(store, patch);
       const session = seedBot(store, `prune-${String(patch.enabled)}-${String('botPruneIngest' in patch && patch.botPruneIngest)}`);
@@ -330,7 +334,7 @@ test('[AC:bot-context-graph#AC-3] enabled false suppresses runContextGraphCompac
   }
   const host = makeHost(store, stateDir, traces);
 
-  await withCgEnv({ CONTEXT_GRAPH_URL: baseUrl, CONTEXT_GRAPH_TOKEN: 'cg-token' }, async () => {
+  await withCgEnv(baseUrl, async () => {
     const result = await autoCompactSession(host, runContext(stateDir, store.getSession(session.id)!), { force: true });
     assert.ok(result.replaced);
     assert.equal(requests.length, 0);
@@ -351,7 +355,7 @@ test('[AC:bot-context-graph#AC-3] pruneToolResultsToFit ingests every shortened 
   const second = appendOversizedTool(store, session.id, 'read-b', 'TWO');
   const host = makeHost(store, stateDir, traces);
 
-  await withCgEnv({ CONTEXT_GRAPH_URL: baseUrl, CONTEXT_GRAPH_TOKEN: 'cg-token' }, async () => {
+  await withCgEnv(baseUrl, async () => {
     const result = await autoCompactSession(host, runContext(stateDir, store.getSession(session.id)!), {
       force: true,
       pruneOnly: true,
@@ -395,7 +399,7 @@ test('[AC:bot-context-graph#AC-4] buildMemoryAppendixAsync injects Active Artifa
     repoRoot: stateDir,
   });
 
-  await withCgEnv({ CONTEXT_GRAPH_URL: baseUrl, CONTEXT_GRAPH_TOKEN: 'cg-token' }, async () => {
+  await withCgEnv(baseUrl, async () => {
     const cold = seedBot(store, 'cold');
     const coldAppendix = await builder.buildMemoryAppendixAsync(promptContext(store.getSession(cold.id)!), { query });
     assert.equal(coldAppendix.includes(CONTEXT_GRAPH_ARTIFACT_HEADING), false);

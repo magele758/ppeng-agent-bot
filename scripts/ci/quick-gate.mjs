@@ -21,6 +21,8 @@ try{
   run(['scripts/ci/temp-dir-guard.mjs']);
   run(['scripts/ci/reviewed-verification-inputs.mjs']);
   run(['scripts/build-workspace.mjs']);
+  // Touched unit tests repeat here, after dist/ exists and before the rest of the 90s budget.
+  run(['scripts/ci/changed-tests-flake-guard.mjs']);
   // Schema snapshot drift used to burn a full validation unit lane (~15m).
   run(['--test','scripts/test/schema-snapshot-freshness.test.mjs']);
   // PRD catalog drift must fail in quick-gate before merging to main.
@@ -29,7 +31,7 @@ try{
   run(['--experimental-strip-types','--test','packages/core/test/domain-stores.test.js','packages/core/test/session-fork.test.js','packages/core/test/bot-reply-quote.test.js',
     'packages/core/test/bots.test.js','packages/core/test/bot-goal-result-return.test.js','scripts/test/ci-action-reliability.test.mjs','scripts/test/settings-route-contracts.test.mjs','scripts/test/e2e-suite.test.mjs','apps/web-console/lib/feed-window.test.ts',
     'scripts/test/ci-parallel-validation.test.mjs','packages/core/test/approval-policy.test.js','packages/core/test/permission-mode.test.js',
-    'scripts/test/ci-fast-bihourly.test.mjs','scripts/test/changed-complexity.test.mjs','scripts/test/main-full-health.test.mjs','scripts/test/core-unit-scope.test.mjs','scripts/test/ci-audit.test.mjs','scripts/test/ci-verification-evidence.test.mjs',
+    'scripts/test/ci-fast-bihourly.test.mjs','scripts/test/changed-complexity.test.mjs','scripts/test/changed-tests-flake-guard.test.mjs','scripts/test/main-full-health.test.mjs','scripts/test/core-unit-scope.test.mjs','scripts/test/ci-audit.test.mjs','scripts/test/ci-verification-evidence.test.mjs',
     'scripts/test/ci-evidence-review-drift.test.mjs','scripts/test/ci-performance-clock.test.mjs','scripts/test/ci-gate-measurements.test.mjs','scripts/test/lab-performance-gate.test.mjs',
     'scripts/test/ci-speedup-workflow.test.mjs','scripts/test/release-workflow-policy.test.mjs','scripts/test/acceptance-lib.test.mjs','scripts/test/acceptance-stages.test.mjs']);
   run(['scripts/integration-test.mjs']);

@@ -207,7 +207,7 @@ test('snapshots exclude secret files and retain legitimate source names [AC:tool
   assert.doesNotMatch(parent.patch, /historically tracked|fixture secret/);
 });
 
-test('capture ignores an inherited Git context and operates on the requested repository [AC:tool-step-git-checkpoints#AC-2]', async (t) => {
+test('capture ignores an inherited Git context and operates on the requested repository [AC:tool-step-git-checkpoints#AC-2]', { concurrency: false }, async (t) => {
   const workDir = seedRepo(t);
   const unrelated = seedRepo(t);
   const unrelatedState = realGitState(unrelated);
