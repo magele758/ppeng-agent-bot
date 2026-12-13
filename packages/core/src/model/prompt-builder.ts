@@ -46,6 +46,7 @@ import {
   type SkillDisclosureMode
 } from '../skills/skill-settings.js';
 import type { SqliteStateStore } from '../storage.js';
+import { compileBotTurnContextGraphBlock } from '../session/bot-context-graph.js';
 import { compileTurnAppendix, compileTurnAppendixAsync } from '../session/context-compiler.js';
 import { emitStartupPhase } from '../observability/startup-phase.js';
 import { applyJevSkillSelect } from '../jev/apply.js';
@@ -919,7 +920,18 @@ export class PromptBuilder {
       store: this.deps.store,
       stateDir: opts?.stateDir
     });
-    return [local, this.deps.sharedMemory?.(ctx.session.id, opts?.query ?? '')].filter(Boolean).join('\n\n');
+    let cgBlock = '';
+    try {
+      cgBlock = await compileBotTurnContextGraphBlock({
+        store: this.deps.store,
+        session: ctx.session,
+        query: opts?.query ?? ''
+      });
+    } catch {
+      // A graph failure must not drop the user-side memory appendix.
+      cgBlock = '';
+    }
+    return [local, this.deps.sharedMemory?.(ctx.session.id, opts?.query ?? ''), cgBlock].filter(Boolean).join('\n\n');
   }
 
   /** Full system prompt = stable prefix + dynamic context (memory excluded). */

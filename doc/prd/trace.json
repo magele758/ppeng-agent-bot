@@ -2192,6 +2192,17 @@
       ]
     },
     {
+      "id": "bot-context-graph",
+      "title": "Bot 模式全链路 Context Graph 接入与可视化配置",
+      "tests": [
+        "apps/daemon/test/context-graph-http.test.ts",
+        "apps/web-console/lib/context-graph.test.ts",
+        "packages/core/test/bot-context-graph-client.test.ts",
+        "packages/core/test/bot-context-graph-fork-room.test.ts",
+        "packages/core/test/bot-context-graph-runtime.test.ts"
+      ]
+    },
+    {
       "id": "bot-daydream-http",
       "title": "每日复盘与共享治理真实 HTTP 通路",
       "tests": [

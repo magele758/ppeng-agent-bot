@@ -1,10 +1,8 @@
 /**
- * Ultra-thin, strictly opt-in, fail-open HTTP client for Context Graph v0.2.4
- * artifact compaction (`POST /v1/graphs/:id/ingest-artifacts`).
+ * Opt-in, fail-open HTTP client for Context Graph artifact compaction, Bot graph sync,
+ * focused recall, and read-only previews.
  *
- * Zero external runtime dependencies (`node:http`, `node:https`, `node:crypto` only).
- * Performs zero work on module import, adds 0 bytes of model tool schema,
- * and contains zero duplicated excerption/slicing/versioning logic.
+ * Uses Node's built-in HTTP transports and adds no model tool schema.
  */
 
 import { createHash } from 'node:crypto';
@@ -531,9 +529,11 @@ export function applyPrunedEventsToMessages(
   });
 }
 
-type HttpJsonResult =
-  | { ok: true; statusCode: number; body: Record<string, unknown> }
+type HttpResult<T> =
+  | { ok: true; statusCode: number; body: T }
   | { ok: false; statusCode?: number; reason: string };
+
+type HttpJsonResult = HttpResult<Record<string, unknown>>;
 
 function safeNetworkReason(err: unknown): string {
   const code = (err as NodeJS.ErrnoException | undefined)?.code;
@@ -633,17 +633,72 @@ function postJson(
     return Promise.resolve({ ok: false, reason: 'serialize_error' });
   }
 
-  const bodyBuffer = encoded.body;
+  return requestContextGraph(config, path, {
+    method: 'POST',
+    headers: buildPostHeaders(encoded.body.length, config.token, encoded.contentEncoding),
+    body: encoded.body,
+    timeoutMs,
+    signal
+  }, parseJsonObjectResponse);
+}
+
+function buildGetHeaders(accept: string, token?: string): Record<string, string> {
+  const headers: Record<string, string> = { accept };
+  if (token) headers.authorization = `Bearer ${token}`;
+  return headers;
+}
+
+function getJson(
+  config: ResolvedContextGraphConfig,
+  path: string,
+  signal?: AbortSignal
+): Promise<HttpJsonResult> {
+  return requestContextGraph(config, path, {
+    method: 'GET',
+    headers: buildGetHeaders('application/json', config.token),
+    timeoutMs: config.timeoutMs,
+    signal
+  }, parseJsonObjectResponse);
+}
+
+function getText(
+  config: ResolvedContextGraphConfig,
+  path: string,
+  signal?: AbortSignal
+): Promise<HttpResult<string>> {
+  return requestContextGraph(config, path, {
+    method: 'GET',
+    headers: buildGetHeaders('text/plain', config.token),
+    timeoutMs: config.timeoutMs,
+    signal
+  }, (chunks, statusCode) => ({ ok: true, statusCode, body: Buffer.concat(chunks).toString('utf8') }));
+}
+
+function requestContextGraph<T>(
+  config: ResolvedContextGraphConfig,
+  path: string,
+  options: {
+    method: 'GET' | 'POST';
+    headers: Record<string, string>;
+    body?: Buffer;
+    timeoutMs: number;
+    signal?: AbortSignal;
+  },
+  parseResponse: (chunks: Buffer[], statusCode: number) => HttpResult<T>
+): Promise<HttpResult<T>> {
+  const { method, headers, body, timeoutMs, signal } = options;
+  if (signal?.aborted) return Promise.resolve({ ok: false, reason: 'aborted' });
+
   const targetUrl = new URL(path.replace(/^\/+/, ''), `${config.baseUrl.replace(/\/+$/, '')}/`);
   const isHttps = targetUrl.protocol === 'https:';
   const reqOptions: RequestOptions = {
-    method: 'POST',
+    method,
     agent: getKeepAliveAgent(isHttps),
-    headers: buildPostHeaders(bodyBuffer.length, config.token, encoded.contentEncoding)
+    headers
   };
   const transport = isHttps ? httpsRequest : httpRequest;
 
-  return new Promise<HttpJsonResult>((resolve) => {
+  return new Promise<HttpResult<T>>((resolve) => {
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let activeRes: IncomingMessage | undefined;
@@ -656,7 +711,7 @@ function postJson(
       if (signal) signal.removeEventListener('abort', onAbort);
     };
 
-    const finish = (result: HttpJsonResult): void => {
+    const finish = (result: HttpResult<T>): void => {
       if (settled) return;
       settled = true;
       cleanup();
@@ -666,6 +721,7 @@ function postJson(
     const req = transport(targetUrl, reqOptions, (res) => {
       activeRes = res;
       const statusCode = res.statusCode ?? 0;
+      res.on('error', (err) => finish({ ok: false, statusCode, reason: safeNetworkReason(err) }));
       if (statusCode < 200 || statusCode >= 300) {
         res.resume();
         finish({ ok: false, statusCode, reason: `http_${statusCode}` });
@@ -695,12 +751,11 @@ function postJson(
       });
 
       res.on('end', () => {
-        if (!settled) finish(parseJsonObjectResponse(chunks, statusCode));
+        if (!settled) finish(parseResponse(chunks, statusCode));
       });
       res.on('close', () => {
         if (!settled && !res.complete) finish({ ok: false, statusCode, reason: 'network_aborted' });
       });
-      res.on('error', (err) => finish({ ok: false, statusCode, reason: safeNetworkReason(err) }));
     });
 
     const onAbort = (): void => {
@@ -718,7 +773,7 @@ function postJson(
     req.on('error', (err) => finish({ ok: false, reason: safeNetworkReason(err) }));
 
     try {
-      req.write(bodyBuffer);
+      if (body) req.write(body);
       req.end();
     } catch (err) {
       req.destroy();
@@ -882,16 +937,17 @@ async function postIngestWithAutoCreate(
   graphId: string,
   requestBody: Record<string, unknown>,
   deadlineMs: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  target = { route: 'ingest-artifacts', graphName: 'ppeng-session' }
 ): Promise<HttpJsonResult> {
-  const ingestPath = `/v1/graphs/${encodeURIComponent(graphId)}/ingest-artifacts`;
+  const ingestPath = `/v1/graphs/${encodeURIComponent(graphId)}/${target.route}`;
   const first = await postJson(config, ingestPath, requestBody, deadlineMs - Date.now(), signal);
   if (first.ok || first.statusCode !== 404) return first;
 
   const createRes = await postJson(
     config,
     '/v1/graphs',
-    { id: graphId, name: 'ppeng-session' },
+    { id: graphId, name: target.graphName },
     deadlineMs - Date.now(),
     signal
   );
@@ -949,5 +1005,346 @@ export async function ingestAndCompileSessionArtifacts(
     };
   } catch {
     return { applied: false, fallbackReason: 'unexpected_error', durationMs: elapsed() };
+  }
+}
+
+export interface ContextGraphIngestOnlyApplied {
+  applied: true;
+  graphId: string;
+  ingestedCount: number;
+  skippedCount: number;
+  durationMs: number;
+  fallbackReason?: undefined;
+}
+
+export interface ContextGraphIngestOnlyFallback {
+  applied: false;
+  fallbackReason: string;
+  durationMs: number;
+  graphId?: undefined;
+  ingestedCount?: undefined;
+  skippedCount?: undefined;
+}
+
+export type ContextGraphIngestOnlyOutcome =
+  | ContextGraphIngestOnlyApplied
+  | ContextGraphIngestOnlyFallback;
+
+export interface IngestSessionArtifactsOnlyInput {
+  sessionId: string;
+  /** Optional explicit graphId (e.g. parent session graph on concurrent fork join). */
+  graphId?: string;
+  messages: readonly SessionMessage[];
+  env?: NodeJS.ProcessEnv | Record<string, string | undefined>;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+export interface ContextGraphCompileApplied {
+  applied: true;
+  graphId: string;
+  promptText: string;
+  durationMs: number;
+  fallbackReason?: undefined;
+}
+
+export interface ContextGraphCompileFallback {
+  applied: false;
+  fallbackReason: string;
+  durationMs: number;
+  graphId?: undefined;
+  promptText?: undefined;
+}
+
+export type ContextGraphCompileOutcome =
+  | ContextGraphCompileApplied
+  | ContextGraphCompileFallback;
+
+export interface CompileGraphContextInput {
+  graphId: string;
+  focusQuery?: string;
+  activeScope?: string;
+  maxOutputChars?: number;
+  env?: NodeJS.ProcessEnv | Record<string, string | undefined>;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+export interface IngestRoomSummaryTurnInput {
+  roomId: string;
+  turn: number;
+  summaryMd: string;
+  keyDecisions: readonly string[];
+  recentExcerpts?: readonly string[];
+  env?: NodeJS.ProcessEnv | Record<string, string | undefined>;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+export interface ContextGraphIngestTurnOutcome {
+  applied: boolean;
+  graphId?: string;
+  durationMs: number;
+  fallbackReason?: string;
+}
+
+export interface ContextGraphHealthStatus {
+  configured: boolean;
+  reachable: boolean;
+  endpointHost: string | null;
+  service: string | null;
+  version: string | null;
+  latencyMs: number | null;
+  error?: string;
+}
+
+export interface ContextGraphPreview {
+  configured: boolean;
+  graphId: string;
+  exists: boolean;
+  nodeCount: number;
+  edgeCount: number;
+  mermaid: string | null;
+  compiledPreview: string | null;
+  error?: string;
+}
+
+/** Deterministic URL-safe graph ID for a bot room (`room_<24 hex chars>`). */
+export function roomContextGraphId(roomId: string): string {
+  return `room_${createHash('sha256').update(roomId).digest('hex').slice(0, 24)}`;
+}
+
+function requireAcceptedJson(response: HttpJsonResult): HttpJsonResult {
+  if (response.ok && response.body.ok === false) {
+    return { ok: false, statusCode: response.statusCode, reason: 'server_rejected' };
+  }
+  return response;
+}
+
+function readIngestCounts(body: Record<string, unknown>): { ingestedCount: number; skippedCount: number } | null {
+  const payload = body.ingestedSummary === undefined && body.ingested === undefined
+    ? plainObjectOrUndefined(body.data) ?? body
+    : body;
+  const stats = plainObjectOrUndefined(payload.ingestedSummary) ?? plainObjectOrUndefined(payload.ingested);
+  const ingestedCount = readFiniteNumber(stats, 'ingestedCount');
+  const skippedCount = readFiniteNumber(stats, 'skippedCount');
+  if (ingestedCount === undefined || skippedCount === undefined || ingestedCount < 0 || skippedCount < 0) {
+    return null;
+  }
+  return { ingestedCount, skippedCount };
+}
+
+export async function ingestSessionArtifactsOnly(
+  input: IngestSessionArtifactsOnlyInput
+): Promise<ContextGraphIngestOnlyOutcome | null> {
+  const config = resolveContextGraphConfig(input.env, input.timeoutMs);
+  if (!config) return null;
+
+  const startedAt = Date.now();
+  const elapsed = (): number => Math.max(0, Date.now() - startedAt);
+  try {
+    const events = extractToolTrajectoryEvents(input.messages).slice(-MAX_TOOL_EVENTS_PER_BATCH);
+    if (events.length === 0) return null;
+
+    const graphId = input.graphId ?? sessionContextGraphId(input.sessionId);
+    const body = {
+      events,
+      autoCreate: true,
+      graphName: 'ppeng-session',
+      responseMode: 'slim',
+      prune: false,
+      compile: false
+    };
+    const response = requireAcceptedJson(await postIngestWithAutoCreate(
+      config, graphId, body, startedAt + config.timeoutMs, input.signal
+    ));
+    if (!response.ok) return { applied: false, fallbackReason: response.reason, durationMs: elapsed() };
+    const counts = readIngestCounts(response.body);
+    if (!counts) return { applied: false, fallbackReason: 'invalid_response', durationMs: elapsed() };
+    return { applied: true, graphId, ...counts, durationMs: elapsed() };
+  } catch {
+    return { applied: false, fallbackReason: 'unexpected_error', durationMs: elapsed() };
+  }
+}
+
+export async function compileGraphContext(
+  input: CompileGraphContextInput
+): Promise<ContextGraphCompileOutcome | null> {
+  const config = resolveContextGraphConfig(input.env, input.timeoutMs);
+  if (!config || !input.graphId.trim()) return null;
+
+  const startedAt = Date.now();
+  const elapsed = (): number => Math.max(0, Date.now() - startedAt);
+  try {
+    const focusQuery = input.focusQuery?.trim();
+    const activeScope = input.activeScope?.trim();
+    const maxOutputChars = input.maxOutputChars;
+    const body = {
+      format: 'compact_markdown',
+      ...(focusQuery ? { focusQuery: focusQuery.slice(0, 600) } : {}),
+      ...(activeScope ? { activeScope } : {}),
+      ...(typeof maxOutputChars === 'number' && Number.isFinite(maxOutputChars) && maxOutputChars > 0
+        ? { maxOutputChars: Math.floor(maxOutputChars) }
+        : {})
+    };
+    const response = requireAcceptedJson(await postJson(
+      config, `/v1/graphs/${encodeURIComponent(input.graphId)}/compile`, body, config.timeoutMs, input.signal
+    ));
+    if (!response.ok) {
+      const fallbackReason = response.statusCode === 404 ? 'graph_not_found' : response.reason;
+      return { applied: false, fallbackReason, durationMs: elapsed() };
+    }
+    const { body: result } = response;
+    const promptText = typeof result.promptText === 'string'
+      ? result.promptText
+      : plainObjectOrUndefined(result.data)?.promptText;
+    if (typeof promptText !== 'string') {
+      return { applied: false, fallbackReason: 'invalid_response', durationMs: elapsed() };
+    }
+    return { applied: true, graphId: input.graphId, promptText, durationMs: elapsed() };
+  } catch {
+    return { applied: false, fallbackReason: 'unexpected_error', durationMs: elapsed() };
+  }
+}
+
+export async function ingestRoomSummaryTurn(
+  input: IngestRoomSummaryTurnInput
+): Promise<ContextGraphIngestTurnOutcome | null> {
+  const config = resolveContextGraphConfig(input.env, input.timeoutMs);
+  if (!config) return null;
+
+  const startedAt = Date.now();
+  const elapsed = (): number => Math.max(0, Date.now() - startedAt);
+  try {
+    const graphId = roomContextGraphId(input.roomId);
+    const excerpts = input.recentExcerpts?.slice(-8).map((text) => text.slice(0, 320)).join('\n').trim();
+    const body = {
+      turn: Math.max(1, Math.floor(input.turn)),
+      scope: 'room',
+      userMessage: excerpts || input.summaryMd.slice(0, 2_000),
+      assistantMessage: input.summaryMd.slice(0, 4_000),
+      decisions: input.keyDecisions.slice(0, 20).map((content, index) => ({
+        id: `dec_${input.turn}_${index}`,
+        content: content.slice(0, 320)
+      }))
+    };
+    const response = requireAcceptedJson(await postIngestWithAutoCreate(
+      config, graphId, body, startedAt + config.timeoutMs, input.signal,
+      { route: 'ingest', graphName: 'ppeng-room' }
+    ));
+    if (!response.ok) return { applied: false, fallbackReason: response.reason, durationMs: elapsed() };
+    if (response.body.ok !== true && response.body.graphId !== graphId) {
+      return { applied: false, fallbackReason: 'invalid_response', durationMs: elapsed() };
+    }
+    return { applied: true, graphId, durationMs: elapsed() };
+  } catch {
+    return { applied: false, fallbackReason: 'unexpected_error', durationMs: elapsed() };
+  }
+}
+
+function readHealthLabel(value: unknown, token?: string): string | null {
+  if (typeof value !== 'string' || (token && value.includes(token))) return null;
+  return value;
+}
+
+export async function probeContextGraphHealth(
+  env?: NodeJS.ProcessEnv | Record<string, string | undefined>,
+  timeoutMs = 1_500
+): Promise<ContextGraphHealthStatus> {
+  const config = resolveContextGraphConfig(env, timeoutMs);
+  const health: ContextGraphHealthStatus = {
+    configured: config !== null,
+    reachable: false,
+    endpointHost: config ? new URL(config.baseUrl).host : null,
+    service: null,
+    version: null,
+    latencyMs: null
+  };
+  if (!config) return health;
+
+  const startedAt = Date.now();
+  try {
+    const response = requireAcceptedJson(await getJson(config, '/health'));
+    health.latencyMs = Math.max(0, Date.now() - startedAt);
+    if (!response.ok) return { ...health, error: response.reason };
+    health.reachable = true;
+    health.service = readHealthLabel(response.body.service, config.token);
+    health.version = readHealthLabel(response.body.version, config.token);
+    return health;
+  } catch {
+    return { ...health, latencyMs: Math.max(0, Date.now() - startedAt), error: 'unexpected_error' };
+  }
+}
+
+function readGraphCounts(body: Record<string, unknown>): { nodeCount: number; edgeCount: number } | null {
+  const snapshot = Array.isArray(body.nodes) ? body : plainObjectOrUndefined(body.data) ?? body;
+  const graph = plainObjectOrUndefined(snapshot.graph);
+  const nodes = snapshot.nodes ?? graph?.nodes;
+  const edges = snapshot.edges ?? graph?.edges;
+  if (!Array.isArray(nodes) || !Array.isArray(edges)) return null;
+  return { nodeCount: nodes.length, edgeCount: edges.length };
+}
+
+function redactPreviewToken(value: string, token?: string): string {
+  return token ? value.replaceAll(token, '[REDACTED]') : value;
+}
+
+export async function fetchGraphPreview(
+  input: {
+    graphId: string;
+    includeMermaid?: boolean;
+    includeCompiled?: boolean;
+    maxOutputChars?: number;
+    env?: NodeJS.ProcessEnv | Record<string, string | undefined>;
+    signal?: AbortSignal;
+    timeoutMs?: number;
+  }
+): Promise<ContextGraphPreview> {
+  const config = resolveContextGraphConfig(input.env, input.timeoutMs);
+  const preview: ContextGraphPreview = {
+    configured: config !== null,
+    graphId: input.graphId,
+    exists: false,
+    nodeCount: 0,
+    edgeCount: 0,
+    mermaid: null,
+    compiledPreview: null
+  };
+  if (!config) return preview;
+
+  try {
+    const graphPath = `/v1/graphs/${encodeURIComponent(input.graphId)}`;
+    const response = requireAcceptedJson(await getJson(config, graphPath, input.signal));
+    if (!response.ok) {
+      return response.statusCode === 404 ? preview : { ...preview, error: response.reason };
+    }
+    const counts = readGraphCounts(response.body);
+    if (!counts) return { ...preview, error: 'invalid_response' };
+    Object.assign(preview, counts, { exists: true });
+
+    const requestedLimit = input.maxOutputChars;
+    const maxOutputChars = typeof requestedLimit === 'number' && Number.isFinite(requestedLimit)
+      ? Math.max(0, Math.floor(requestedLimit))
+      : 800;
+    const [mermaid, compiled] = await Promise.all([
+      input.includeMermaid === false ? undefined : getText(config, `${graphPath}/mermaid?format=text`, input.signal),
+      input.includeCompiled === false ? undefined : compileGraphContext({
+        graphId: input.graphId,
+        maxOutputChars,
+        env: input.env,
+        signal: input.signal,
+        timeoutMs: config.timeoutMs
+      })
+    ]);
+    if (mermaid?.ok) preview.mermaid = redactPreviewToken(mermaid.body, config.token);
+    else if (mermaid) preview.error = mermaid.reason;
+    if (compiled?.applied) {
+      preview.compiledPreview = redactPreviewToken(compiled.promptText, config.token).slice(0, maxOutputChars);
+    } else if (compiled) {
+      preview.error ??= compiled.fallbackReason;
+    }
+    return preview;
+  } catch {
+    return { ...preview, error: 'unexpected_error' };
   }
 }

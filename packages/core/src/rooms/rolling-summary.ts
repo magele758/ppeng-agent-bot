@@ -4,6 +4,7 @@ import { BotFunctionalGroupService } from '../bots/functional-groups.js';
 import { botPrincipalKey, principalFromSession, type BotPrincipal } from '../bots/bot-identity.js';
 import type { SqliteStateStore } from '../storage.js';
 import type { SessionRecord } from '../types.js';
+import { compileRoomWakeContextGraphBlock, syncRoomSummaryToContextGraph } from '../session/bot-context-graph.js';
 import { buildRoomContextView, type RoomContextView } from './context-view.js';
 
 /** New room messages required before another summary fold. */
@@ -283,6 +284,18 @@ export async function refreshRoomSummary(
       updatedAt: nowIso()
     };
     writeSummary(store, record);
+    try {
+      await syncRoomSummaryToContextGraph({
+        store,
+        roomId,
+        throughSeq: record.throughSeq,
+        messages: pending.map(m => ({ seq: m.seq, senderName: m.sender.name, senderType: m.sender.type, text: m.text })),
+        keyDecisions: record.keyDecisions,
+        summaryMd: record.summaryMd
+      });
+    } catch {
+      /* fail-open */
+    }
     return { record, failed: false, refreshed: true };
   } catch {
     return { record: previous, failed: true, refreshed: false };
@@ -316,10 +329,16 @@ export async function prepareRoomContextView(input: PrepareRoomContextInput): Pr
     senderName: message.sender.name,
     text: message.text
   }));
+  const contextGraphBlock = await compileRoomWakeContextGraphBlock({
+    store: input.store,
+    roomId: input.roomId,
+    recentMessages: messages.slice(-8)
+  }).catch(() => '');
   return buildRoomContextView({
     summary,
     summaryUnavailable: refreshed.failed || !summary,
     sharedFacts,
-    messages
+    messages,
+    ...(contextGraphBlock ? { contextGraphBlock } : {})
   });
 }

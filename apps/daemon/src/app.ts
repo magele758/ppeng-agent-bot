@@ -13,6 +13,7 @@ import { botWorkRoutes } from './routes/bot-work.js';
 import { botGoalsRoutes } from './routes/bot-goals.js';
 import { botFinishRoutes } from './routes/bot-finish.js';
 import { gitCheckpointRoutes } from './routes/git-checkpoints.js';
+import { contextGraphRoutes } from './routes/context-graph.js';
 import { botHistoryRoutes } from './routes/bot-history.js';
 import { computerUseRoutes } from './routes/computer-use.js';
 import { appControlRoutes } from './routes/app-control.js';
@@ -129,6 +130,7 @@ export function buildDaemonRouter(deps: DaemonAppDeps): Router {
     .addAll(botGoalsRoutes(runtime))
     .addAll(botFinishRoutes(runtime))
     .addAll(gitCheckpointRoutes(runtime))
+    .addAll(contextGraphRoutes(runtime, env))
     .addAll(botRoomsRoutes(runtime))
     .addAll(factoryRoutes(runtime))
     .addAll(botHistoryRoutes(runtime))

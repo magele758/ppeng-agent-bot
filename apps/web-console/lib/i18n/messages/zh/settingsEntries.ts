@@ -266,6 +266,53 @@ export const settingsEntries = {
       }
     }
   },
+  contextGraph: {
+    title: 'Bot 上下文图谱',
+    keywords: 'context graph 上下文图谱 图谱 bot 记忆 召回 工具输出 瘦身 裁剪 群聊 分叉 子代理 CONTEXT_GRAPH_URL',
+    desc: '把 Bot 会话接入外部 Context Graph 服务：大工具输出在裁剪前先入图，Bot 每轮按需召回，群聊和子代理分叉共用一张图。需要配置 CONTEXT_GRAPH_URL。所有调用失败都不影响对话，从未入图的会话不会发请求。保存后立即生效。',
+    fields: {
+      enabled: {
+        label: '启用上下文图谱',
+        hint: '默认开启。关掉后不再发出任何 Context Graph 请求，压缩期的那次也不发。'
+      },
+      botPruneIngest: {
+        label: '裁剪前把工具输出存入图谱',
+        hint: 'Bot 对话里过大的工具结果被裁剪前，先在后台送进图谱。裁剪不会等图谱服务。'
+      },
+      botTurnRecall: {
+        label: 'Bot 每轮从图谱召回',
+        hint: '只对已经入过图的 Bot 会话生效。按当轮问题编译一段简短状态，放进用户侧记忆附录，不进系统提示。'
+      },
+      botRoomSync: {
+        label: '同步群聊摘要',
+        hint: '群聊滚动摘要和关键决定写进共享的群图谱，群成员 Bot 被唤醒时附上一段简短的图谱状态。'
+      },
+      botForkSync: {
+        label: '子代理分叉共用图谱',
+        hint: '分叉出的子代理继承父会话的图谱，完成后把工具轨迹汇合回去。'
+      },
+      turnRecallMaxChars: {
+        label: '每轮召回长度（字符）',
+        hint: '每轮加入的图谱状态上限。短一点省上下文，长一点保留更多细节。'
+      },
+      timeoutMs: {
+        label: '请求超时（毫秒）',
+        hint: '单次 Context Graph 请求超过这个时间就跳过，对话照常继续。'
+      }
+    },
+    connection: {
+      unknown: '还没拿到连接状态，可以点「检查连接」探测一下。',
+      notConfigured: '未设置 CONTEXT_GRAPH_URL，上下文图谱不会工作。',
+      configured: '已设置 CONTEXT_GRAPH_URL。',
+      configuredWithHost: '已设置 CONTEXT_GRAPH_URL：{host}'
+    },
+    health: {
+      check: '检查连接',
+      reachable: '上下文图谱可以连通（{latency} 毫秒）。',
+      unreachable: '上下文图谱连不上：{error}',
+      notConfigured: '未设置 CONTEXT_GRAPH_URL，无需检查。'
+    }
+  },
   sessionRecap: {
     title: '会话回顾',
     keywords: '回顾 recap 离开 回来 摘要 进度 做到哪 会话末尾 开关',

@@ -269,6 +269,53 @@ export const settingsEntries = {
       }
     }
   },
+  contextGraph: {
+    title: 'Bot Context Graph',
+    keywords: 'context graph bot memory recall artifact tool output prune room group chat fork subagent graph CONTEXT_GRAPH_URL',
+    desc: 'Connects bot sessions to the external Context Graph service: large tool outputs go into the graph before they are pruned, bot turns recall what they need, and group chats and sub-agent forks share one graph. Requires CONTEXT_GRAPH_URL. Every call fails open, and sessions never synced to the graph make no requests. Changes apply right away.',
+    fields: {
+      enabled: {
+        label: 'Use Context Graph',
+        hint: 'On by default. When off, no Context Graph call is made at all, including the one during compaction.'
+      },
+      botPruneIngest: {
+        label: 'Save pruned tool output to the graph',
+        hint: 'Before oversized tool results are trimmed from a bot conversation, they are sent to the graph in the background. Trimming never waits for the service.'
+      },
+      botTurnRecall: {
+        label: 'Recall from the graph on each bot turn',
+        hint: 'Only for bot sessions already synced to the graph. The current question is used to compile a short state block into the user-side memory appendix, never into the system prompt.'
+      },
+      botRoomSync: {
+        label: 'Sync group chat summaries',
+        hint: 'Rolling group chat summaries and key decisions go into a shared room graph, and a short graph state is added when a member bot wakes up.'
+      },
+      botForkSync: {
+        label: 'Share the graph with sub-agent forks',
+        hint: 'Forked sub-agents inherit the parent graph, and their tool work is merged back into it when they finish.'
+      },
+      turnRecallMaxChars: {
+        label: 'Recall length per turn (characters)',
+        hint: 'Upper limit for the graph state added to one turn. Shorter saves context; longer keeps more detail.'
+      },
+      timeoutMs: {
+        label: 'Request timeout (ms)',
+        hint: 'How long one Context Graph request may take before it is skipped. The conversation continues either way.'
+      }
+    },
+    connection: {
+      unknown: 'Connection status not reported yet. Use the check button to probe the service.',
+      notConfigured: 'CONTEXT_GRAPH_URL is not set, so Context Graph stays idle.',
+      configured: 'CONTEXT_GRAPH_URL is set.',
+      configuredWithHost: 'CONTEXT_GRAPH_URL is set: {host}'
+    },
+    health: {
+      check: 'Check connection',
+      reachable: 'Context Graph is reachable ({latency} ms).',
+      unreachable: 'Context Graph is not reachable: {error}',
+      notConfigured: 'CONTEXT_GRAPH_URL is not set; nothing to check.'
+    }
+  },
   sessionRecap: {
     title: 'Session recap',
     keywords: 'recap away return summary progress where I left off end of session switch',
