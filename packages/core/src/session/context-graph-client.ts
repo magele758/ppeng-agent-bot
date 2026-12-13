@@ -951,3 +951,163 @@ export async function ingestAndCompileSessionArtifacts(
     return { applied: false, fallbackReason: 'unexpected_error', durationMs: elapsed() };
   }
 }
+
+export interface ContextGraphIngestOnlyApplied {
+  applied: true;
+  graphId: string;
+  ingestedCount: number;
+  skippedCount: number;
+  durationMs: number;
+  fallbackReason?: undefined;
+}
+
+export interface ContextGraphIngestOnlyFallback {
+  applied: false;
+  fallbackReason: string;
+  durationMs: number;
+  graphId?: undefined;
+  ingestedCount?: undefined;
+  skippedCount?: undefined;
+}
+
+export type ContextGraphIngestOnlyOutcome =
+  | ContextGraphIngestOnlyApplied
+  | ContextGraphIngestOnlyFallback;
+
+export interface IngestSessionArtifactsOnlyInput {
+  sessionId: string;
+  /** Optional explicit graphId (e.g. parent session graph on concurrent fork join). */
+  graphId?: string;
+  messages: readonly SessionMessage[];
+  env?: NodeJS.ProcessEnv | Record<string, string | undefined>;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+export interface ContextGraphCompileApplied {
+  applied: true;
+  graphId: string;
+  promptText: string;
+  durationMs: number;
+  fallbackReason?: undefined;
+}
+
+export interface ContextGraphCompileFallback {
+  applied: false;
+  fallbackReason: string;
+  durationMs: number;
+  graphId?: undefined;
+  promptText?: undefined;
+}
+
+export type ContextGraphCompileOutcome =
+  | ContextGraphCompileApplied
+  | ContextGraphCompileFallback;
+
+export interface CompileGraphContextInput {
+  graphId: string;
+  focusQuery?: string;
+  activeScope?: string;
+  maxOutputChars?: number;
+  env?: NodeJS.ProcessEnv | Record<string, string | undefined>;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+export interface IngestRoomSummaryTurnInput {
+  roomId: string;
+  turn: number;
+  summaryMd: string;
+  keyDecisions: readonly string[];
+  recentExcerpts?: readonly string[];
+  env?: NodeJS.ProcessEnv | Record<string, string | undefined>;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+export interface ContextGraphIngestTurnOutcome {
+  applied: boolean;
+  graphId?: string;
+  durationMs: number;
+  fallbackReason?: string;
+}
+
+export interface ContextGraphHealthStatus {
+  configured: boolean;
+  reachable: boolean;
+  endpointHost: string | null;
+  service: string | null;
+  version: string | null;
+  latencyMs: number | null;
+  error?: string;
+}
+
+export interface ContextGraphPreview {
+  configured: boolean;
+  graphId: string;
+  exists: boolean;
+  nodeCount: number;
+  edgeCount: number;
+  mermaid: string | null;
+  compiledPreview: string | null;
+  error?: string;
+}
+
+/** Deterministic URL-safe graph ID for a bot room (`room_<24 hex chars>`). */
+export function roomContextGraphId(roomId: string): string {
+  return `room_${createHash('sha256').update(roomId).digest('hex').slice(0, 24)}`;
+}
+
+export async function ingestSessionArtifactsOnly(
+  _input: IngestSessionArtifactsOnlyInput
+): Promise<ContextGraphIngestOnlyOutcome | null> {
+  return null;
+}
+
+export async function compileGraphContext(
+  _input: CompileGraphContextInput
+): Promise<ContextGraphCompileOutcome | null> {
+  return null;
+}
+
+export async function ingestRoomSummaryTurn(
+  _input: IngestRoomSummaryTurnInput
+): Promise<ContextGraphIngestTurnOutcome | null> {
+  return null;
+}
+
+export async function probeContextGraphHealth(
+  _env?: NodeJS.ProcessEnv | Record<string, string | undefined>,
+  _timeoutMs?: number
+): Promise<ContextGraphHealthStatus> {
+  return {
+    configured: false,
+    reachable: false,
+    endpointHost: null,
+    service: null,
+    version: null,
+    latencyMs: null
+  };
+}
+
+export async function fetchGraphPreview(
+  input: {
+    graphId: string;
+    includeMermaid?: boolean;
+    includeCompiled?: boolean;
+    maxOutputChars?: number;
+    env?: NodeJS.ProcessEnv | Record<string, string | undefined>;
+    signal?: AbortSignal;
+    timeoutMs?: number;
+  }
+): Promise<ContextGraphPreview> {
+  return {
+    configured: false,
+    graphId: input.graphId,
+    exists: false,
+    nodeCount: 0,
+    edgeCount: 0,
+    mermaid: null,
+    compiledPreview: null
+  };
+}

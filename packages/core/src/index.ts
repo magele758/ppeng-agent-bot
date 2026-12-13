@@ -88,6 +88,42 @@ export {
   type GitCheckpointStore,
 } from './git-checkpoints/index.js';
 
+export {
+  CONTEXT_GRAPH_SETTINGS_KEY,
+  DEFAULT_CONTEXT_GRAPH_SETTINGS,
+  MIN_TURN_RECALL_MAX_CHARS,
+  MAX_TURN_RECALL_MAX_CHARS,
+  MIN_CG_SETTINGS_TIMEOUT_MS,
+  MAX_CG_SETTINGS_TIMEOUT_MS,
+  describeContextGraphConnection,
+  normalizeContextGraphSettings,
+  readContextGraphSettings,
+  writeContextGraphSettings,
+  type ContextGraphConnectionInfo,
+  type ContextGraphSettings,
+  type ContextGraphSettingsStore
+} from './session/context-graph-settings.js';
+export {
+  fetchGraphPreview,
+  probeContextGraphHealth,
+  roomContextGraphId,
+  sessionContextGraphId,
+  type ContextGraphHealthStatus,
+  type ContextGraphPreview
+} from './session/context-graph-client.js';
+export {
+  CONTEXT_GRAPH_GRAPH_ID_KEY,
+  CONTEXT_GRAPH_SYNCED_AT_KEY,
+  PARENT_CONTEXT_GRAPH_ID_KEY,
+  ROOM_CONTEXT_GRAPH_SYNC_PREFIX,
+  isBotContextGraphSession,
+  isSessionContextGraphSynced,
+  markSessionContextGraphSynced,
+  readRoomContextGraphSync,
+  resolveSessionTargetGraphId,
+  type ContextGraphRoomSyncRecord
+} from './session/bot-context-graph.js';
+
 export { updateTaskContract, contractAppendix, type TaskContract } from './session/task-contract.js';
 
 export {LearningService} from './learning/service.js';

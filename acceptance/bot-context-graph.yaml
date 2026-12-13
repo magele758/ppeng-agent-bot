@@ -1,0 +1,35 @@
+id: bot-context-graph
+title: Bot 模式全链路 Context Graph 接入与可视化配置
+status: approved
+notes: "assumedApproval: standing-order-2026-10-22; zero changes to packages/agent-loop; zero new RAW_AGENT_* env vars (uses existing CONTEXT_GRAPH_URL/CONTEXT_GRAPH_TOKEN upstream connection plus daemon_control KV context_graph_settings and Lab UI toggle card); strictly fail-open with zero overhead on cold sessions."
+requirement: |
+  在保持 packages/agent-loop 零改动与零新增环境变量的前提下，将外部 Context Graph 服务从单一的压缩期摘要外挂扩展至 Bot 模式全链路（大工具输出瘦身前入图、Bot 轮次按焦点按需编译召回、并发子代理分叉继承与完成汇合入父图、Bot 群聊滚动摘要同步与唤醒视图注入），并提供持久化 Lab 设置开关、Daemon HTTP API/RBAC 与只读图预览。
+criteria:
+  - id: AC-1
+    given: 宿主机已存在 daemon_control 持久化存储，且不允许新增功能开关环境变量
+    when: 读取或更新 context_graph_settings（包含 enabled、botPruneIngest、botTurnRecall、botRoomSync、botForkSync、turnRecallMaxChars、timeoutMs）并切换总开关为关闭
+    then: 默认值与边界裁剪行为确定且持久化；总开关关闭时包括压缩期在内的全部 Context Graph 调用返回空并产生零次 HTTP 请求，且 packages/agent-loop 保持零改动
+  - id: AC-2
+    given: 已配置可用的外部 Context Graph HTTP 服务（或服务不可达/返回异常/超时）
+    when: 调用扩展客户端原语（roomContextGraphId、ingestSessionArtifactsOnly、compileGraphContext、ingestRoomSummaryTurn、probeContextGraphHealth、fetchGraphPreview）
+    then: 正常路径支持自动建图、指定 graphId 跨会话入图、focusQuery 按需 compact_markdown 编译、健康探测与只读图预览；任何网络错误、超时或畸形响应均 fail-open 不抛错
+  - id: AC-3
+    given: Bot 主对话在压缩期触发大工具输出瘦身（pruneOnly 或 pruneToolResultsToFit），且 Context Graph 与 botPruneIngest 已开启
+    when: 系统裁剪超大工具结果消息（含配对 assistant tool_call）或完成摘要压缩
+    then: 裁剪出的工具产物自动异步/有界入图并在会话 metadata 记录 contextGraphSyncedAt 与 cg_compaction trace；服务异常或开关关闭时仍正常完成裁剪不阻塞对话
+  - id: AC-4
+    given: Bot 会话已具备同步过的 Context Graph（或继承了父图 parentContextGraphId）对比从未入图的冷会话
+    when: PromptBuilder 执行 buildMemoryAppendixAsync 拼装当轮用户侧记忆附录
+    then: 仅在已同步的 Bot 会话且开启 botTurnRecall 时按当轮用户问题调用编译接口，将 Active Artifact State 注入用户侧记忆附录（绝不进入 system 前缀，不破坏 KV-Cache）；若 session.summary 已含相同块则去重跳过；冷会话产生零次 HTTP 请求
+  - id: AC-5
+    given: Bot 主会话（已同步 Context Graph）并发分叉出子代理执行任务，且子代理完成带有工具调用的工作
+    when: applyConcurrentBotForks 创建子代理并在 finishSuccessfulFork 结算子代理
+    then: 分叉时在开启 botForkSync 条件下把父图标识 parentContextGraphId 透传给子代理；子代理完成后 fail-open 将子代理工具轨迹入图回父会话 Context Graph 并更新父图同步标记，任何图服务故障均不阻断结果投递或目标结算
+  - id: AC-6
+    given: 多 Bot 群聊触发 refreshRoomSummary 滚动摘要与 prepareRoomContextView 唤醒视图组装
+    when: 群消息达到摘要阈值且开启 botRoomSync，随后群成员 Bot 被唤醒
+    then: refreshRoomSummary fail-open 将本批群消息与 keyDecisions 同步到确定性群图 room_<hash> 且绝不因图服务失败阻断摘要落盘或 throughSeq 推进；prepareRoomContextView 在群图已同步时 fail-open 注入有界 [Room Context Graph State] 区块，并由 roomContextStoredText 避免污染落盘历史
+  - id: AC-7
+    given: 管理员或会话所有者通过 Daemon HTTP API 与 Lab 行为设置页管理并观测 Context Graph
+    when: 访问 GET/PATCH /api/context-graph/settings、GET /api/context-graph/health、GET /api/sessions/:id/context-graph 及 Lab 设置卡片
+    then: 配置与健康接口遵循 AUTHENTICATED/ADMIN 权限，会话图预览校验会话归属，所有响应绝不泄露 CONTEXT_GRAPH_TOKEN；Lab 设置卡片完整支持中英文 i18n、保存即生效且无 CRAP 复杂度违规
