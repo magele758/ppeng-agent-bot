@@ -65,6 +65,28 @@ export {
 export type { BotGoal, GoalSettings, GoalReport } from './bots/goals/types.js';
 export { GOAL_STACK_TOOL_NAME, createGoalStackTool, buildBotGoalStackAppendix, type GoalStackToolHost } from './bots/goals/stack-tool.js';
 export { DEFAULT_BOT_FINISH_SETTINGS, readBotFinishSettings, writeBotFinishSettings, type BotFinishSettings } from './bots/goals/finish-settings.js';
+export {
+  DEFAULT_GIT_CHECKPOINT_SETTINGS,
+  GIT_CHECKPOINT_REF_PREFIX,
+  GIT_CHECKPOINT_SETTINGS_KEY,
+  captureGitCheckpoint,
+  clearGitCheckpoints,
+  createSessionGitCheckpointHooks,
+  diffGitCheckpoint,
+  listGitCheckpoints,
+  readGitCheckpointSettings,
+  rewindGitCheckpoint,
+  safeCheckpointSessionSegment,
+  writeGitCheckpointSettings,
+  type GitCheckpointCaptureInput,
+  type GitCheckpointCaptureResult,
+  type GitCheckpointDiff,
+  type GitCheckpointHookHost,
+  type GitCheckpointRecord,
+  type GitCheckpointRewindResult,
+  type GitCheckpointSettings,
+  type GitCheckpointStore,
+} from './git-checkpoints/index.js';
 
 export { updateTaskContract, contractAppendix, type TaskContract } from './session/task-contract.js';
 

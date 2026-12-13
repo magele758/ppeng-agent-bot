@@ -1,0 +1,23 @@
+id: tool-step-git-checkpoints
+title: 外部宿主级每步工具调用隐藏 Git 快照与安全回滚
+status: approved
+notes: "assumedApproval: standing-order-2026-10-22; strictly outside packages/agent-loop via KernelHookRegistry so downstream @ppeng/agent-loop consumers are unaffected; persisted in daemon_control KV (default off, zero RAW_AGENT_* env vars)"
+requirement: |
+  在 packages/agent-loop 外部实现可选的每步工具调用自动存隐藏 Git 快照、差异查看与安全回滚能力，默认关闭、通过 Lab 设置热开关持久化控制，不污染正常 Git 分支历史，也不影响复用 @ppeng/agent-loop 的其他项目。
+criteria:
+  - id: AC-1
+    given: 系统刚启动或未在设置中开启 Git 步骤快照，且多个下游项目复用 @ppeng/agent-loop
+    when: 会话执行包含文件写入或命令调用的工具轮次
+    then: packages/agent-loop 保持零改动；默认配置 enabled 为 false；关闭状态下不执行任何 Git 快照子进程，也不创建 refs/agent-checkpoints/* 引用
+  - id: AC-2
+    given: 管理员已通过持久化配置开启 Git 步骤快照，会话绑定了一个 Git 工作区
+    when: 助手完成修改文件的工具调用步骤，或执行未改变文件树的只读工具调用，或在非 Git 目录执行工具调用
+    then: 变更文件的步骤在隐藏引用 refs/agent-checkpoints/<safeSessionId>/<seq> 下原子写入快照，不移动 HEAD、不改写工作区 .git/index、不创建可见分支，且自动剔除 .env* 与密钥文件；只读无变更步骤不产生重复快照；非 Git 目录安全跳过不中断会话
+  - id: AC-3
+    given: 会话已产生多条隐藏 Git 快照且工作区又被继续修改或新增了文件
+    when: 查询快照列表、对比快照差异（相对父快照或当前工作区）、执行回滚到指定快照、超过保留上限或清理会话快照
+    then: 可列出带元数据与变更文件数的快照并读取受控大小的 diff；回滚前自动先存一条 pre-rewind 安全快照再恢复目标快照内容，不移动 HEAD、不删除 .gitignore 忽略文件或 .env* 密钥；超出 maxCheckpointsPerSession 自动裁剪最旧快照；清理后会话隐藏引用归零
+  - id: AC-4
+    given: 管理员或会话所有者通过 Daemon HTTP API 与 Lab 行为设置页管理 Git 步骤快照
+    when: 调用配置读写接口、会话快照/差异/回滚/清理接口，或在 Lab 中英文界面切换开关与保留上限
+    then: 配置读写遵循 AUTHENTICATED/ADMIN 权限，会话快照接口遵循会话归属校验；Lab 设置卡片完整支持中英文 i18n 且保存后立即生效、无新增环境变量
