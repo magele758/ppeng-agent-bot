@@ -65,6 +65,11 @@ import {
   HISTORICAL_SUMMARY_NOTICE
 } from '../session/context-sources.js';
 import {
+  ingestBotPrunedToolResults,
+  markSessionContextGraphSynced
+} from '../session/bot-context-graph.js';
+import { readContextGraphSettings } from '../session/context-graph-settings.js';
+import {
   applyPrunedEventsToMessages,
   attachContextGraphArtifactBlock,
   computeContextGraphBodyBudget,
@@ -102,12 +107,15 @@ async function runContextGraphCompaction(
   budget: ContextGraphBodyBudget,
   signal?: AbortSignal
 ): Promise<ContextGraphCompactionOutcome | null> {
+  const cgSettings = readContextGraphSettings(host.store);
+  if (!cgSettings.enabled) return null;
   const cg = await ingestAndCompileSessionArtifacts({
     sessionId,
     messages,
     signal,
     maxOutputChars: budget.maxOutputChars
   });
+  if (cg?.applied) markSessionContextGraphSynced(host.store, sessionId, cg.graphId);
   emitContextGraphTrace(host, sessionId, cg);
   return cg;
 }
@@ -1457,6 +1465,7 @@ async function pruneToolResultsToFit(
   quiet = false,
   opts?: Pick<CompactOptions, 'summarySignal' | 'summaryIsCurrent' | 'onAfterWalCommit' | 'compactPostUserWaves'>
 ): Promise<{ replaced?: { startSeq: number; endSeq: number } }> {
+  const prePruneFold = host.store.foldMessages(session.id);
   const originals: Array<SessionMessage & { seq: number }> = [];
   for (;;) {
     if (opts?.summarySignal?.aborted || opts?.summaryIsCurrent?.() === false) break;
@@ -1474,6 +1483,16 @@ async function pruneToolResultsToFit(
   }
   // WAL replacement is already committed; archive/trace failures must never hide `{ replaced }`.
   try { await archiveMessages(host.stateDir, session.id, originals); } catch { /* fail-soft */ }
+  try {
+    await ingestBotPrunedToolResults({
+      store: host.store,
+      sessionId: session.id,
+      contextMessages: prePruneFold,
+      prunedMessages: originals,
+      signal: opts?.summarySignal,
+      emitTrace: (sid, ev) => host.emitTrace(sid, ev)
+    });
+  } catch { /* fail-soft */ }
   const replaced = { startSeq: originals[0]!.seq, endSeq: originals[originals.length - 1]!.seq };
   try {
     void host.emitTrace(session.id, {
@@ -1490,6 +1509,7 @@ async function pruneOneLargeToolResult(
   sessionId: string,
   opts?: Pick<CompactOptions, 'summarySignal' | 'summaryIsCurrent' | 'onAfterWalCommit'>
 ): Promise<{ replaced?: { startSeq: number; endSeq: number } }> {
+  const prePruneFold = host.store.foldMessages(sessionId);
   const prunable = pruneOneTrailingToolResultAtomic(host, sessionId, opts);
   if (!prunable) {
     void host.emitTrace(sessionId, {
@@ -1500,6 +1520,16 @@ async function pruneOneLargeToolResult(
   }
   try { opts?.onAfterWalCommit?.(); } catch { /* fail-soft */ }
   try { await archiveMessages(host.stateDir, sessionId, [prunable]); } catch { /* fail-soft */ }
+  try {
+    await ingestBotPrunedToolResults({
+      store: host.store,
+      sessionId,
+      contextMessages: prePruneFold,
+      prunedMessages: [prunable],
+      signal: opts?.summarySignal,
+      emitTrace: (sid, ev) => host.emitTrace(sid, ev)
+    });
+  } catch { /* fail-soft */ }
   try {
     void host.emitTrace(sessionId, {
       kind: 'compact',
