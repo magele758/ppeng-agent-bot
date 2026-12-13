@@ -1,7 +1,7 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 510,
+    "implemented": 511,
     "approved": 3,
     "draft": 13,
     "retired": 6
@@ -3443,6 +3443,13 @@
       "requirement": "那你用配置来配合，帮我完成这个功能开发吧，搞好了，我去实验下效果",
       "verificationStage": "software",
       "file": "acceptance/tool-search-experiment.yaml"
+    },
+    {
+      "id": "tool-step-git-checkpoints",
+      "title": "外部宿主级每步工具调用隐藏 Git 快照与安全回滚",
+      "requirement": "在 packages/agent-loop 外部实现可选的每步工具调用自动存隐藏 Git 快照、差异查看与安全回滚能力，默认关闭、通过 Lab 设置热开关持久化控制，不污染正常 Git 分支历史，也不影响复用 @ppeng/agent-loop 的其他项目。",
+      "verificationStage": "software",
+      "file": "acceptance/tool-step-git-checkpoints.yaml"
     },
     {
       "id": "trace-stream-retention",

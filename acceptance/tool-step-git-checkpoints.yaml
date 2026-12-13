@@ -1,6 +1,6 @@
 id: tool-step-git-checkpoints
 title: 外部宿主级每步工具调用隐藏 Git 快照与安全回滚
-status: approved
+status: implemented
 notes: "assumedApproval: standing-order-2026-10-22; strictly outside packages/agent-loop via KernelHookRegistry so downstream @ppeng/agent-loop consumers are unaffected; persisted in daemon_control KV (default off, zero RAW_AGENT_* env vars)"
 requirement: |
   在 packages/agent-loop 外部实现可选的每步工具调用自动存隐藏 Git 快照、差异查看与安全回滚能力，默认关闭、通过 Lab 设置热开关持久化控制，不污染正常 Git 分支历史，也不影响复用 @ppeng/agent-loop 的其他项目。
