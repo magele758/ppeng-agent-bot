@@ -110,32 +110,58 @@ async function startRuntime(t, workDir, script) {
     stateDir,
     modelAdapter: scriptedAdapter(script),
   });
-  t.after(() => runtime.destroy());
-  runtime.store.setDaemonControl('tool_exposure_settings', { mode: 'full', pinnedGroups: {} });
-  const session = runtime.createChatSession({ title: 'git-cp-rt', message: 'edit the workspace file' });
-  runtime.mergeSessionMetadata(session.id, { permissionMode: 'bypass' });
-  await bindGitWorkspace(runtime, workDir, session.id);
-  return { runtime, session };
+  // createTempDir registers rmSync on t.after (FIFO). Destroy must finish in the
+  // test body before those hooks run, otherwise SQLite/workspace files disappear
+  // while destroy() is still closing the store.
+  try {
+    runtime.store.setDaemonControl('tool_exposure_settings', { mode: 'full', pinnedGroups: {} });
+    const session = runtime.createChatSession({ title: 'git-cp-rt', message: 'edit the workspace file' });
+    runtime.mergeSessionMetadata(session.id, { permissionMode: 'bypass' });
+    await bindGitWorkspace(runtime, workDir, session.id);
+    return { runtime, session };
+  } catch (error) {
+    await runtime.destroy();
+    throw error;
+  }
 }
 
-async function waitForCheckpointCount(workDir, sessionId, expected, timeoutMs = 4000) {
-  const deadline = Date.now() + timeoutMs;
+async function waitForCheckpointCount(workDir, sessionId, expected, timeoutMs = 15_000) {
+  const started = Date.now();
+  const deadline = started + timeoutMs;
   let list = await listGitCheckpoints(workDir, sessionId);
   while (list.length !== expected && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 40));
     list = await listGitCheckpoints(workDir, sessionId);
   }
+  if (list.length !== expected) {
+    throw new Error(
+      `timed out waiting for ${expected} git checkpoint(s); saw ${list.length} after ${Date.now() - started}ms`,
+    );
+  }
   return list;
 }
 
-async function settleCheckpoints(workDir, sessionId, timeoutMs = 400) {
-  const deadline = Date.now() + timeoutMs;
+async function assertNoCheckpointsSettled(workDir, sessionId, settleMs = 5_000) {
+  const deadline = Date.now() + settleMs;
   while (Date.now() < deadline) {
     const list = await listGitCheckpoints(workDir, sessionId);
-    if (list.length > 0) return list;
+    assert.equal(list.length, 0, 'disabled runtime must not create git checkpoints');
+    assert.deepEqual(checkpointRefs(workDir), []);
     await new Promise((resolve) => setTimeout(resolve, 40));
   }
-  return listGitCheckpoints(workDir, sessionId);
+}
+
+async function assertCheckpointCountStable(workDir, sessionId, expected, settleMs = 5_000) {
+  const deadline = Date.now() + settleMs;
+  let list = await listGitCheckpoints(workDir, sessionId);
+  while (Date.now() < deadline) {
+    list = await listGitCheckpoints(workDir, sessionId);
+    if (list.length !== expected) {
+      throw new Error(`checkpoint count changed to ${list.length}, expected stable ${expected}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  return list;
 }
 
 test('default-off runtime turns create no hidden Git checkpoint refs [AC:tool-step-git-checkpoints#AC-1]', async (t) => {
@@ -146,12 +172,17 @@ test('default-off runtime turns create no hidden Git checkpoint refs [AC:tool-st
     endTurn('wrote file'),
   ]);
 
-  await runtime.runSession(session.id);
-  const checkpoints = await settleCheckpoints(workDir, session.id);
-  assert.equal(checkpoints.length, 0);
-  assert.deepEqual(checkpointRefs(workDir), []);
-  assert.equal(readFileSync(join(workDir, 'app.txt'), 'utf8'), 'runtime edit\n');
-  assert.deepEqual(realGitState(workDir), before);
+  try {
+    await runtime.runSession(session.id);
+    // runSession can return before fire-and-forget kernel hooks finish. Keep
+    // watching the client-side refs so a late capture fails the test instead of
+    // racing t.after cleanup.
+    await assertNoCheckpointsSettled(workDir, session.id);
+    assert.equal(readFileSync(join(workDir, 'app.txt'), 'utf8'), 'runtime edit\n');
+    assert.deepEqual(realGitState(workDir), before);
+  } finally {
+    await runtime.destroy();
+  }
 });
 
 test('enabled runtime snapshots mutating tool steps and skips unchanged read-only turns [AC:tool-step-git-checkpoints#AC-2]', async (t) => {
@@ -163,27 +194,34 @@ test('enabled runtime snapshots mutating tool steps and skips unchanged read-onl
     toolTurn('read-1', 'read_file', { path: 'app.txt' }),
     endTurn('read file'),
   ]);
-  writeGitCheckpointSettings(runtime.store, { enabled: true });
+  try {
+    writeGitCheckpointSettings(runtime.store, { enabled: true });
+    await runtime.runSession(session.id);
+    // mergeKernelHookRegistries does not await child onEvent, so the checkpoint
+    // ref is the client-side settlement signal — not runSession() resolving.
+    const first = await waitForCheckpointCount(workDir, session.id, 1);
+    assert.equal(first.length, 1);
+    const [checkpoint] = first;
+    assert.match(checkpoint.ref, /^refs\/agent-checkpoints\/.+\/\d{6}$/);
+    assert.equal(checkpoint.reason, 'tools_done');
+    assert.ok(checkpoint.toolNames.includes('write_file'));
+    assert.equal(git(workDir, 'rev-parse', checkpoint.ref), checkpoint.commitSha);
+    assert.equal(git(workDir, 'show', `${checkpoint.ref}:app.txt`), 'checkpointed edit');
+    assert.equal(git(workDir, 'rev-parse', 'HEAD'), before.head);
+    assert.deepEqual(git(workDir, 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads'), before.branches);
+    assert.deepEqual(readFileSync(join(workDir, '.git', 'index')), before.index);
+    assert.equal(readFileSync(join(workDir, 'app.txt'), 'utf8'), 'checkpointed edit\n');
 
-  await runtime.runSession(session.id);
-  const first = await waitForCheckpointCount(workDir, session.id, 1);
-  assert.equal(first.length, 1);
-  const [checkpoint] = first;
-  assert.match(checkpoint.ref, /^refs\/agent-checkpoints\/.+\/\d{6}$/);
-  assert.equal(checkpoint.reason, 'tools_done');
-  assert.ok(checkpoint.toolNames.includes('write_file'));
-  assert.equal(git(workDir, 'rev-parse', checkpoint.ref), checkpoint.commitSha);
-  assert.equal(git(workDir, 'show', `${checkpoint.ref}:app.txt`), 'checkpointed edit');
-  assert.equal(git(workDir, 'rev-parse', 'HEAD'), before.head);
-  assert.deepEqual(git(workDir, 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads'), before.branches);
-  assert.deepEqual(readFileSync(join(workDir, '.git', 'index')), before.index);
-  assert.equal(readFileSync(join(workDir, 'app.txt'), 'utf8'), 'checkpointed edit\n');
-
-  runtime.sendUserMessage(session.id, 'read the file without changing it');
-  await runtime.runSession(session.id);
-  const afterRead = await waitForCheckpointCount(workDir, session.id, 1);
-  assert.deepEqual(afterRead, first);
-  assert.deepEqual(checkpointRefs(workDir), [checkpoint.ref]);
-  assert.equal(git(workDir, 'rev-parse', 'HEAD'), before.head);
-  assert.deepEqual(readFileSync(join(workDir, '.git', 'index')), before.index);
+    runtime.sendUserMessage(session.id, 'read the file without changing it');
+    await runtime.runSession(session.id);
+    // Count is already 1 before this turn, so waiting for length===1 is a
+    // pre-true predicate. Hold a settle window and require the count to stay 1.
+    const afterRead = await assertCheckpointCountStable(workDir, session.id, 1);
+    assert.deepEqual(afterRead, first);
+    assert.deepEqual(checkpointRefs(workDir), [checkpoint.ref]);
+    assert.equal(git(workDir, 'rev-parse', 'HEAD'), before.head);
+    assert.deepEqual(readFileSync(join(workDir, '.git', 'index')), before.index);
+  } finally {
+    await runtime.destroy();
+  }
 });

@@ -1,0 +1,19 @@
+id: ci-changed-tests-flake-guard
+title: 新增或改动单元测试的快速门禁重复压测防抖守卫
+status: implemented
+notes: "assumedApproval: standing-order-2026-10-22; catches async waitUntil races, env leaks, and flaky cleanup in newly added/modified unit tests inside quick-gate.mjs before merge to main."
+requirement: |
+  在 scripts/ci/quick-gate.mjs 中接入新增或改动单元测试文件的重复压测守卫（scripts/ci/changed-tests-flake-guard.mjs），对本次变更触及的快速单元测试文件自动连续执行多轮（默认 3 轮，受时间与文件上限约束），在合入 main 前暴露异步竞态、环境污染或偶发抖动；未改动测试文件时零开销跳过。
+criteria:
+  - id: AC-1
+    given: 代码变更未触及任何单元测试文件，或仅触及慢速形式化/E2E 验证测试
+    when: 运行 scripts/ci/changed-tests-flake-guard.mjs
+    then: 仅筛选快速单元测试文件（排除 formal/verification/e2e/soak 等慢速套件），无匹配文件时零开销快速通过并输出清晰跳过摘要
+  - id: AC-2
+    given: 某新增或改动的单元测试存在异步竞态或跨轮状态污染（第 1 轮通过、后续轮次失败）
+    when: 运行 scripts/ci/changed-tests-flake-guard.mjs --repeats 3
+    then: 重复执行在同一门禁内暴露出偶发失败并立即以非零退出码阻断，明确打印失败文件与轮次；稳定的测试文件全部轮次通过并返回 0
+  - id: AC-3
+    given: 仓库执行 scripts/ci/quick-gate.mjs 且 bot-context-graph-fork-room.test.ts 等新增异步测试已消除服务端收包与客户端落盘/trace 的竞态
+    when: 在快速门禁或高频并发重复执行中运行这些测试
+    then: quick-gate.mjs 在构建后自动调用 changed-tests-flake-guard.mjs 并保持总耗时处于 90 秒预算内，修复后的并发分叉异步测试连续多轮稳定通过

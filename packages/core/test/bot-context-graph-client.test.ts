@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import test, { type TestContext } from 'node:test';
@@ -85,12 +86,14 @@ async function startMockServer(t: TestContext, handler: MockHandler) {
       handler(recorded, response);
     });
   });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const listening = once(server, 'listening');
+  server.listen(0, '127.0.0.1');
+  await listening;
   t.after(async () => {
+    const closed = once(server, 'close');
+    server.close();
     server.closeAllConnections();
-    await new Promise<void>((resolve, reject) => {
-      server.close((error) => error ? reject(error) : resolve());
-    });
+    await closed;
   });
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const env = { CONTEXT_GRAPH_URL: baseUrl, CONTEXT_GRAPH_TOKEN: TEST_TOKEN };
@@ -318,12 +321,15 @@ test('[AC:bot-context-graph#AC-2] artifact-only ingest keeps the last bounded ba
   assert.ok(failed?.fallbackReason);
 });
 
-test('[AC:bot-context-graph#AC-2] compile fails open on graph miss, malformed payload, timeout and abort', async (t) => {
+test('[AC:bot-context-graph#AC-2] compile fails open on graph miss, malformed payload, timeout and abort', { timeout: 20_000 }, async (t) => {
+  const slowRequest = Promise.withResolvers<ServerResponse>();
   const { env, requests } = await startMockServer(t, (request, response) => {
     if (request.path === '/v1/graphs/missing/compile') {
       json(response, 404, { error: 'not_found' });
     } else if (request.path === '/v1/graphs/invalid/compile') {
       json(response, 200, { data: { promptText: { unexpected: true } } });
+    } else if (request.path === '/v1/graphs/slow/compile') {
+      slowRequest.resolve(response);
     }
   });
   assert.equal(await compileGraphContext({ graphId: '', env }), null);
@@ -338,7 +344,17 @@ test('[AC:bot-context-graph#AC-2] compile fails open on graph miss, malformed pa
   const malformed = await compileGraphContext({ graphId: 'invalid', env });
   assert.equal(malformed?.applied, false);
   assert.ok(malformed?.fallbackReason);
-  const timedOut = await compileGraphContext({ graphId: 'slow', env, timeoutMs: 200 });
+
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const timeoutMs = 200;
+  const pending = compileGraphContext({ graphId: 'slow', env, timeoutMs });
+  const slowResponse = await Promise.race([slowRequest.promise, pending.then(() => null)]);
+  assert.ok(slowResponse, 'slow compile must reach the mock server');
+  t.mock.timers.tick(timeoutMs);
+  // Let a missing deadline settle as a successful response so the timeout assertion fails.
+  json(slowResponse, 200, { promptText: 'Late response' });
+  const timedOut = await pending;
+  t.mock.timers.reset();
   assert.equal(timedOut?.applied, false);
   assert.equal(timedOut?.fallbackReason, 'timeout');
 

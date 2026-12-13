@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
@@ -6,7 +7,7 @@ import test, { type TestContext } from 'node:test';
 import { gunzipSync } from 'node:zlib';
 import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { createBot } from '../dist/bots/index.js';
-import { applyConcurrentBotForks, parseConcurrentForks } from '../dist/bots/concurrent-fork.js';
+import { applyConcurrentBotForks, parseConcurrentForks, type ConcurrentForkHost } from '../dist/bots/concurrent-fork.js';
 import { inheritForkRetrievalMetadata } from '../dist/bots/fork-inheritance.js';
 import { createChatSession } from '../dist/runtime/session-facade.js';
 import { BotRoomService } from '../dist/rooms/index.js';
@@ -20,7 +21,7 @@ import {
   readRoomContextGraphSync,
 } from '../dist/session/bot-context-graph.js';
 import { roomContextGraphId, sessionContextGraphId } from '../dist/session/context-graph-client.js';
-import { writeContextGraphSettings } from '../dist/session/context-graph-settings.js';
+import { MAX_CG_SETTINGS_TIMEOUT_MS, writeContextGraphSettings } from '../dist/session/context-graph-settings.js';
 import { requestHumanRun } from '../dist/session/human-continuation.js';
 import { SqliteStateStore } from '../dist/storage.js';
 
@@ -33,6 +34,7 @@ interface RecordedRequest {
 
 type MockHandler = (request: RecordedRequest, response: ServerResponse) => void;
 const TEST_TOKEN = 'test-context-graph-token';
+const PREVIOUS_SYNCED_AT = '2000-01-01T00:00:00.000Z';
 
 function json(response: ServerResponse, status: number, body: unknown): void {
   response.writeHead(status, { 'content-type': 'application/json' });
@@ -61,28 +63,28 @@ async function startMockServer(t: TestContext, handler: MockHandler) {
       handler(recorded, response);
     });
   });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const listening = once(server, 'listening');
+  server.listen(0, '127.0.0.1');
+  await listening;
   t.after(async () => {
+    const closed = once(server, 'close');
+    server.close();
     server.closeAllConnections();
-    await new Promise<void>((resolve, reject) => {
-      server.close((error) => error ? reject(error) : resolve());
-    });
+    await closed;
   });
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  return { baseUrl, env: { CONTEXT_GRAPH_URL: baseUrl, CONTEXT_GRAPH_TOKEN: TEST_TOKEN }, requests };
+  return { env: { RAW_AGENT_CONTEXT_GRAPH_URL: baseUrl, RAW_AGENT_CONTEXT_GRAPH_TOKEN: TEST_TOKEN }, requests };
 }
 
-function bindCgEnv(t: TestContext, env: { CONTEXT_GRAPH_URL: string; CONTEXT_GRAPH_TOKEN: string }): void {
-  const previousUrl = process.env.CONTEXT_GRAPH_URL;
-  const previousToken = process.env.CONTEXT_GRAPH_TOKEN;
-  process.env.CONTEXT_GRAPH_URL = env.CONTEXT_GRAPH_URL;
-  process.env.CONTEXT_GRAPH_TOKEN = env.CONTEXT_GRAPH_TOKEN;
-  t.after(() => {
-    if (previousUrl === undefined) delete process.env.CONTEXT_GRAPH_URL;
-    else process.env.CONTEXT_GRAPH_URL = previousUrl;
-    if (previousToken === undefined) delete process.env.CONTEXT_GRAPH_TOKEN;
-    else process.env.CONTEXT_GRAPH_TOKEN = previousToken;
-  });
+function bindCgEnv(t: TestContext, env: Record<string, string>): void {
+  for (const [key, value] of Object.entries(env)) {
+    const previous = process.env[key];
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+    process.env[key] = value;
+  }
 }
 
 function openStore(t: TestContext, file?: string): SqliteStateStore {
@@ -90,6 +92,7 @@ function openStore(t: TestContext, file?: string): SqliteStateStore {
   t.after(() => {
     try { store.db.close(); } catch { /* already closed */ }
   });
+  writeContextGraphSettings(store, { timeoutMs: MAX_CG_SETTINGS_TIMEOUT_MS });
   return store;
 }
 
@@ -100,10 +103,11 @@ function parentNotes(store: SqliteStateStore, sessionId: string): string {
     .join('\n');
 }
 
-async function waitUntil(predicate: () => boolean, label: string, timeoutMs = 3_000): Promise<void> {
-  const started = Date.now();
-  while (Date.now() - started < timeoutMs) {
+async function waitUntil(predicate: () => boolean, label: string, timeoutMs = 15_000): Promise<void> {
+  const deadline = performance.now() + timeoutMs;
+  while (true) {
     if (predicate()) return;
+    if (performance.now() >= deadline) break;
     await new Promise((resolve) => setTimeout(resolve, 15));
   }
   throw new Error(`timed out waiting for ${label}`);
@@ -116,16 +120,34 @@ function queueConcurrentWork(store: SqliteStateStore, sessionId: string): void {
   requestHumanRun(store, sessionId);
 }
 
+function createSyncedParent(store: SqliteStateStore) {
+  const parent = store.createSession({
+    title: 'Bot', mode: 'chat', agentId: 'general',
+    metadata: { canonicalBotChat: true, botId: 'b', userId: 'owner' },
+  });
+  const graphId = sessionContextGraphId(parent.id);
+  store.updateSession(parent.id, {
+    metadata: {
+      ...parent.metadata,
+      [CONTEXT_GRAPH_SYNCED_AT_KEY]: PREVIOUS_SYNCED_AT,
+      [CONTEXT_GRAPH_GRAPH_ID_KEY]: graphId,
+    },
+  });
+  return { parent, graphId };
+}
+
 function spawnForks(
   store: SqliteStateStore,
   parentId: string,
   runSession: (childId: string) => Promise<unknown>,
-  traces?: Array<{ sessionId: string; kind: string; payload: Record<string, unknown> }>
+  traces?: Array<{ sessionId: string; kind: string; payload: Record<string, unknown> }>,
+  goalHost?: ConcurrentForkHost['goalHost']
 ): string[] {
   return applyConcurrentBotForks({
     store,
     log: { warn() {} },
     runSession,
+    goalHost,
     emitTrace(sessionId, event) {
       traces?.push({ sessionId, kind: event.kind, payload: event.payload });
     },
@@ -244,11 +266,7 @@ test('[AC:bot-context-graph#AC-5] finishSuccessfulFork ingests child tool artifa
   bindCgEnv(t, env);
   const store = openStore(t);
   writeContextGraphSettings(store, { enabled: true, botForkSync: true });
-  const parent = store.createSession({
-    title: 'Bot', mode: 'chat', agentId: 'general',
-    metadata: { canonicalBotChat: true, botId: 'b', userId: 'owner' },
-  });
-  markSessionContextGraphSynced(store, parent.id);
+  const { parent, graphId } = createSyncedParent(store);
   queueConcurrentWork(store, parent.id);
   const traces: Array<{ sessionId: string; kind: string; payload: Record<string, unknown> }> = [];
   const created = spawnForks(store, parent.id, async (childId) => {
@@ -265,38 +283,40 @@ test('[AC:bot-context-graph#AC-5] finishSuccessfulFork ingests child tool artifa
   assert.equal(created.length, 1);
   const childId = created[0]!;
   await waitUntil(
-    () => parentNotes(store, parent.id).includes('【子代理完成】')
-      && typeof store.getSession(parent.id)?.metadata?.[CONTEXT_GRAPH_SYNCED_AT_KEY] === 'string'
-      && requests.some((request) => request.path?.includes('/ingest-artifacts')),
-    'fork join ingest'
+    () => traces.some((event) => event.sessionId === parent.id
+      && event.kind === 'cg_compaction'
+      && event.payload.phase === 'fork_join'
+      && event.payload.childSessionId === childId
+      && event.payload.applied === true)
+      && parseConcurrentForks(store.getSession(parent.id)?.metadata)[0]?.status === 'idle'
+      && parentNotes(store, parent.id).includes('【子代理完成】'),
+    'fork join trace, idle status, and coordinator note'
   );
-  const graphId = sessionContextGraphId(parent.id);
   assert.equal(store.getSession(childId)?.metadata?.[PARENT_CONTEXT_GRAPH_ID_KEY], graphId);
-  assert.equal(store.getSession(parent.id)?.metadata?.[CONTEXT_GRAPH_GRAPH_ID_KEY], graphId);
-  assert.ok(store.getSession(parent.id)?.metadata?.[CONTEXT_GRAPH_SYNCED_AT_KEY]);
+  const parentMetadata = store.getSession(parent.id)?.metadata;
+  assert.equal(parentMetadata?.[CONTEXT_GRAPH_GRAPH_ID_KEY], graphId);
+  const syncedAt = parentMetadata?.[CONTEXT_GRAPH_SYNCED_AT_KEY];
+  assert.ok(typeof syncedAt === 'string' && Date.parse(syncedAt) > Date.parse(PREVIOUS_SYNCED_AT));
+  assert.equal(syncedAt, new Date(syncedAt).toISOString());
   assert.equal(store.getSession(childId)?.metadata?.[CONTEXT_GRAPH_SYNCED_AT_KEY], undefined);
   const ingest = requests.find((request) => request.path === `/v1/graphs/${graphId}/ingest-artifacts`);
   assert.ok(ingest);
   assert.deepEqual((ingest.body as { events: Array<{ callId: string; tool: string }> }).events.map((event) => event.callId), ['read-1']);
   assert.match(parentNotes(store, parent.id), /child finished with tools/);
-  assert.equal(parseConcurrentForks(store.getSession(parent.id)?.metadata)[0]?.status, 'idle');
-  assert.ok(traces.some((event) => event.kind === 'cg_compaction' && event.payload.phase === 'fork_join' && event.payload.childSessionId === childId));
 });
 
 test('[AC:bot-context-graph#AC-5] finishSuccessfulFork still delivers the coordinator note when the graph server returns 500', async (t) => {
+  let sendErrorResponse: (() => void) | undefined;
   const { env, requests } = await startMockServer(t, (_request, response) => {
-    json(response, 500, { error: 'graph down' });
+    sendErrorResponse = () => json(response, 500, { error: 'graph down' });
   });
   bindCgEnv(t, env);
   const store = openStore(t);
   writeContextGraphSettings(store, { enabled: true, botForkSync: true });
-  const parent = store.createSession({
-    title: 'Bot', mode: 'chat', agentId: 'general',
-    metadata: { canonicalBotChat: true, botId: 'b', userId: 'owner' },
-  });
-  markSessionContextGraphSynced(store, parent.id);
-  const syncedAt = store.getSession(parent.id)?.metadata?.[CONTEXT_GRAPH_SYNCED_AT_KEY];
+  const { parent, graphId } = createSyncedParent(store);
   queueConcurrentWork(store, parent.id);
+  const traces: Array<{ sessionId: string; kind: string; payload: Record<string, unknown> }> = [];
+  let reachedGoalSettlement = false;
   const created = spawnForks(store, parent.id, async (childId) => {
     store.appendMessage(childId, 'assistant', [{
       type: 'tool_call', toolCallId: 'read-500', name: 'read_file', input: { path: 'src/app.ts' },
@@ -305,18 +325,41 @@ test('[AC:bot-context-graph#AC-5] finishSuccessfulFork still delivers the coordi
       type: 'tool_result', toolCallId: 'read-500', name: 'read_file', ok: true, content: 'still deliver',
     }]);
     store.appendMessage(childId, 'assistant', [{ type: 'text', text: 'note survives graph 500' }]);
-    store.updateSession(childId, { status: 'idle' });
+    const child = store.getSession(childId)!;
+    store.updateSession(childId, {
+      status: 'idle',
+      metadata: { ...child.metadata, botGoalScopeSessionId: parent.id },
+    });
     return store.getSession(childId);
+  }, traces, () => {
+    // Fork join traces cover successful ingests. This hook runs after the graph sync returns.
+    reachedGoalSettlement = true;
+    return {
+      store,
+      isRunning: () => false,
+      cancel: () => {},
+      run: async () => {},
+      capabilities: () => ({ registeredTools: [], enabledStrategies: [] }),
+    };
   });
   assert.equal(created.length, 1);
+  await waitUntil(() => sendErrorResponse !== undefined, 'fork join ingest request');
+  assert.equal(reachedGoalSettlement, false);
+  sendErrorResponse!();
+
   await waitUntil(
-    () => parentNotes(store, parent.id).includes('note survives graph 500')
+    () => reachedGoalSettlement
       && parseConcurrentForks(store.getSession(parent.id)?.metadata)[0]?.status === 'idle'
-      && requests.length > 0,
-    'fail-open fork note'
+      && parentNotes(store, parent.id).includes('【子代理完成】'),
+    'fork join after HTTP 500, idle status, and coordinator note'
   );
-  assert.match(parentNotes(store, parent.id), /【子代理完成】/);
-  assert.equal(store.getSession(parent.id)?.metadata?.[CONTEXT_GRAPH_SYNCED_AT_KEY], syncedAt);
+  assert.deepEqual(requests.map((request) => request.path), [`/v1/graphs/${graphId}/ingest-artifacts`]);
+  assert.match(parentNotes(store, parent.id), /note survives graph 500/);
+  const parentMetadata = store.getSession(parent.id)?.metadata;
+  assert.equal(parentMetadata?.[CONTEXT_GRAPH_SYNCED_AT_KEY], PREVIOUS_SYNCED_AT);
+  assert.equal(parentMetadata?.[CONTEXT_GRAPH_GRAPH_ID_KEY], graphId);
+  assert.ok(!traces.some((event) => event.kind === 'cg_compaction'
+    && event.payload.phase === 'fork_join' && event.payload.applied === true));
 });
 
 test('[AC:bot-context-graph#AC-6] refreshRoomSummary syncs folded messages to the deterministic room graph', async (t) => {

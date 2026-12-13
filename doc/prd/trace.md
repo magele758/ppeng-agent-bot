@@ -2548,6 +2548,12 @@ CI audit P1/P2 release gate hardening
 - `scripts/test/base-revision.test.mjs`
 - `scripts/test/ci-audit.test.mjs`
 
+### ci-changed-tests-flake-guard
+
+新增或改动单元测试的快速门禁重复压测防抖守卫
+
+- `scripts/test/changed-tests-flake-guard.test.mjs`
+
 ### ci-fast-and-bihourly-gates
 
 两分钟快速门禁与每两小时完整验证

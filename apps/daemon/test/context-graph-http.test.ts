@@ -21,6 +21,7 @@ import { contextGraphRoutes } from '../dist/routes/context-graph.js';
 import { Router } from '../dist/routing.js';
 
 const SECRET_TOKEN = 'cg_test_secret_token_never_leak_987654';
+const pendingByServer = new WeakMap<Server, Set<Promise<void>>>();
 
 interface SettingsResponseBody {
   error?: string;
@@ -62,23 +63,33 @@ function listenDaemon(runtime: RawAgentRuntime, env: NodeJS.ProcessEnv): Server 
       return text ? JSON.parse(text) : {};
     }
   }).addAll(contextGraphRoutes(runtime, env));
-  return createServer((request, response) => {
+  const pending = new Set<Promise<void>>();
+  const server = createServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://127.0.0.1');
-    void router.dispatch(request, response, url).then((found) => {
-      if (!found) {
-        response.statusCode = 404;
-        response.end();
+    const task = (async () => {
+      try {
+        const found = await router.dispatch(request, response, url);
+        if (!found) {
+          response.statusCode = 404;
+          response.end();
+        }
+      } catch (error: unknown) {
+        const status = error instanceof Error && 'statusCode' in error && typeof error.statusCode === 'number'
+          ? error.statusCode
+          : 500;
+        const message = error instanceof Error ? error.message : String(error);
+        if (!response.headersSent) {
+          response.statusCode = status;
+          response.setHeader('content-type', 'application/json; charset=utf-8');
+        }
+        if (!response.writableEnded) response.end(JSON.stringify({ error: message }));
       }
-    }).catch((error: unknown) => {
-      const status = error instanceof Error && 'statusCode' in error && typeof error.statusCode === 'number'
-        ? error.statusCode
-        : 500;
-      const message = error instanceof Error ? error.message : String(error);
-      response.statusCode = status;
-      response.setHeader('content-type', 'application/json; charset=utf-8');
-      response.end(JSON.stringify({ error: message }));
-    });
+    })();
+    pending.add(task);
+    void task.finally(() => pending.delete(task));
   });
+  pendingByServer.set(server, pending);
+  return server;
 }
 
 async function startServer(server: Server): Promise<{ url: string; host: string }> {
@@ -90,6 +101,8 @@ async function startServer(server: Server): Promise<{ url: string; host: string 
 }
 
 async function closeServer(server: Server): Promise<void> {
+  const pending = pendingByServer.get(server);
+  if (pending && pending.size > 0) await Promise.allSettled([...pending]);
   server.closeAllConnections();
   await new Promise<void>((resolve) => server.close(() => resolve()));
 }
@@ -268,6 +281,14 @@ test('context graph health endpoint handles reachable, leaking, failing, unreach
     assert.equal(failing.data.reachable, false);
     assert.equal(failing.data.error, 'http_503');
     assert.equal(failing.rawText.includes(SECRET_TOKEN), false);
+
+    // Keep-alive sockets to a closed mock can stall until the upstream timeout.
+    // Clamp to the legal floor so fail-open still settles quickly on slow CI.
+    const clampedTimeout = await callJson<SettingsResponseBody>(`${root}/api/context-graph/settings`, 'PATCH', {
+      timeoutMs: 200
+    });
+    assert.equal(clampedTimeout.status, 200);
+    assert.equal(clampedTimeout.data.settings?.timeoutMs, 200);
 
     await closeServer(mockCg);
     const unreachable = await callJson<HealthResponseBody>(`${root}/api/context-graph/health`);
