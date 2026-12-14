@@ -674,18 +674,18 @@ export function createMemoryTools(services: ExtendedMemoryToolServices): ToolCon
   }> = {
     name: 'memory_set',
     description:
-      'Store a key/value in memory. scope: scratch|long (session), or user|team|project (multi-layer AgentMemoryStore). Replacing a different value reports overwrote and previousContent. Optional applies_when stores an [iff <condition>] scope; verification_state and verification_evidence track hypothesis/verified/refuted status; expected_updated_at guards against concurrent overwrites.',
+      'Store a memory key/value (scope: scratch|long|user|team|project). Optional applies_when, verification_state/verification_evidence, expected_updated_at.',
     inputSchema: {
       type: 'object',
       properties: {
         scope: { type: 'string', enum: ['scratch', 'long', 'user', 'team', 'project'] },
         key: { type: 'string' },
         value: { type: 'string' },
-        namespace: { type: 'string', description: 'Optional namespace for user/team/project scopes (default: default)' },
-        applies_when: { type: 'string', description: 'Optional [iff <condition>] scope, max 300 characters. Annotated onto the stored value when that marker is not already present.' },
-        verification_state: { type: 'string', enum: ['unverified', 'verified', 'refuted'], description: 'Optional verification status for long-term memory.' },
-        verification_evidence: { type: 'string', description: 'Optional verification evidence summary (max 400 characters).' },
-        expected_updated_at: { type: 'string', description: 'Optional optimistic concurrency guard (prior updatedAt). Returns CONCURRENCY_CONFLICT if the row changed.' }
+        namespace: { type: 'string', description: 'Optional namespace (default: default)' },
+        applies_when: { type: 'string', description: 'Optional [iff <condition>] scope (<=300 chars)' },
+        verification_state: { type: 'string', enum: ['unverified', 'verified', 'refuted'] },
+        verification_evidence: { type: 'string', description: 'Evidence summary (<=400 chars)' },
+        expected_updated_at: { type: 'string', description: 'Optimistic lock timestamp' }
       },
       required: ['scope', 'key', 'value']
     },
@@ -843,14 +843,13 @@ export function createMemoryTools(services: ExtendedMemoryToolServices): ToolCon
     namespace?: string;
   }> = {
     name: 'memory_delete',
-    description:
-      'Delete one memory key in session scope (scratch|long) or owned long-term scope (user|team|project). Long-term deletion enforces user/tenant/bot ownership and is forbidden for subagents.',
+    description: 'Delete a memory key in scratch|long or owned user|team|project scope (subagents cannot delete long-term memory).',
     inputSchema: {
       type: 'object',
       properties: {
         scope: { type: 'string', enum: ['scratch', 'long', 'user', 'team', 'project'] },
         key: { type: 'string' },
-        namespace: { type: 'string', description: 'Optional namespace for user/team/project scopes (default: default)' }
+        namespace: { type: 'string' }
       },
       required: ['scope', 'key']
     },
@@ -960,7 +959,7 @@ export function createMemoryTools(services: ExtendedMemoryToolServices): ToolCon
   const memorySearchTool: ToolContract<{ query: string; scope?: MemoryToolScope; limit?: number }> = {
     name: 'memory_search',
     description:
-      'Search memories and return the top matching keys with short excerpts. scope: scratch|long|user|team|project|library|wiki; omit to search every scope visible to this session, including the Markdown memory wiki and document library indexed from folders saved in Knowledge. A bot sub-agent also searches the parent bot\'s notes, team and project memory, and the parent working log. No match is an explicit empty result and does not fall back to other bots or the shared pool. Does not dump the memory store. Excerpts keep existing «external …» «end external» fences intact. Library and wiki hits open with memory_read.',
+      'Search visible memories (scratch|long|user|team|project|library|wiki; omit for all) and return ranked refs with excerpts for memory_read. Never falls back to other users, tenants, or bots.',
     inputSchema: {
       type: 'object',
       properties: {

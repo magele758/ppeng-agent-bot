@@ -78,11 +78,8 @@ import type {
 
 const EXACT_RECORD_EVIDENCE_RULE = 'Preserve the complete identifier verbatim, including its namespace and punctuation. Example of an exact record identifier: if the request says “Read inventory:blue.”, the lookup argument is {"key":"inventory:blue"}. The colon belongs to the key. A successful lookup supplies the evidence for the answer or write. A failed lookup is not evidence: when the task requires a read before a write, do not guess a value and save it. Values 0, false, and an empty string are present when returned by a successful lookup.';
 
-const MEMORY_SYSTEM_GUIDANCE = [
-  'Memory is for durable cross-session context: verified rules with evidence, key decisions, user preferences, and known traps — not ephemeral on-screen state or secrets.',
-  'Use memory_search/memory_read and history_search/history_read to drill down from compact indexes or verify claims against prior transcripts.',
-  'Use memory_set/memory_get/memory_delete to maintain scratch and long-term notes (record verification evidence when confirmed, and remove stale or refuted entries); use handoff_state to pass scratch state to subagents.'
-].join(' ');
+const MEMORY_SYSTEM_GUIDANCE =
+  'Store durable cross-session context (verified rules with evidence, decisions, preferences, known traps; not ephemeral state or secrets). Drill down via memory_search/memory_read and history_search/history_read; maintain notes with memory_set/memory_get/memory_delete; use handoff_state for subagents.';
 
 const { HARNESS_ARTIFACT_DIR, HARNESS_ARTIFACT_FILES } = await import('../types.js');
 function timePromptSlice<T>(sessionId: string, phase: string, run: () => T, extra?: { skillCount?: number }): T {

@@ -576,7 +576,7 @@
     "packages/core/src/learning/sources.ts": "dc39b94026833c515e560607af9e241d0ed0aca11a929fbb41c6289bfdb93a29",
     "packages/core/src/memory/bot-memory-scope.ts": "8b1c3745f14036738c3325fdeb345f6cbc92bde635a3994aa74816ef730b07cf",
     "packages/core/src/memory/deletion-suppression.ts": "15c82f8254341de3076e1f14764643891d90998c2fbc8164588342a2442a3849",
-    "packages/core/src/model/prompt-builder.ts": "e9ea9cb9e53dc6954100a812618f86de14741bbc276808da7dcb72bf4fb1321f",
+    "packages/core/src/model/prompt-builder.ts": "f0643296fcb2bb31000e2f7b0d2112303d67a31466b766a83523b155690fa04b",
     "packages/core/src/orchestrator/engine.ts": "88a4217e5351af690f1a71e5f7f4500dc969355d20e0d755d6e95ddaa2504f22",
     "packages/core/src/quality/gate.ts": "3087e0b9ce18721ed4ae9749458cffb84b5769ad93097649d03ac92eebdc2e98",
     "packages/core/src/reply-quote.ts": "e3551eb81ae046f631824c896a67b231052314068ef84c7d472c7a5069084234",
