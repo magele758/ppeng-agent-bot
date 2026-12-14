@@ -105,6 +105,38 @@ export function liveGoalItems(goals: readonly BotGoalView[]): BotGoalView[] {
   return goals.filter(isListedLiveGoal).slice().sort(compareLiveGoal);
 }
 
+export interface LiveStripSummary {
+  key: 'goals.liveStripActive' | 'goals.liveStripMixed' | 'goals.liveStripBlocked' | 'goals.liveStripOpen';
+  vars: { count: number; active: number; blocked: number };
+}
+
+function isRunningStripGoal(goal: BotGoalView): boolean {
+  return goal.status === 'running' || goal.status === 'queued' || goal.status === 'waiting';
+}
+
+function isBlockedStripGoal(goal: BotGoalView): boolean {
+  return goal.status === 'blocked';
+}
+
+function liveStripSummaryKey(active: number, blocked: number): LiveStripSummary['key'] {
+  if (active > 0) return blocked > 0 ? 'goals.liveStripMixed' : 'goals.liveStripActive';
+  return blocked > 0 ? 'goals.liveStripBlocked' : 'goals.liveStripOpen';
+}
+
+/** Honest summary counts for the debug live-goal strip (never mislabels blocked goals as running). */
+export function liveGoalStripSummary(goals: readonly BotGoalView[]): LiveStripSummary {
+  const active = goals.filter(isRunningStripGoal).length;
+  const blocked = goals.filter(isBlockedStripGoal).length;
+  return {
+    key: liveStripSummaryKey(active, blocked),
+    vars: { count: goals.length, active, blocked },
+  };
+}
+
+export function cancelGoalBody(sessionId: string): { sessionId: string; action: 'cancel' } {
+  return { sessionId: trimmed(sessionId), action: 'cancel' };
+}
+
 export interface RetargetGoalInput {
   sessionId: string;
   expectedRevision?: number;

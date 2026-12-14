@@ -3,7 +3,9 @@ import test from 'node:test';
 import {
   LIVE_GOAL_STRATEGIES,
   LIVE_TASK_MODES,
+  cancelGoalBody,
   liveGoalItems,
+  liveGoalStripSummary,
   retargetGoalBody,
   shouldKeepOptimisticUserOnClear,
   shouldShowParentThinkingMood,
@@ -107,4 +109,30 @@ test('live strip catalogs exclude the main-bot direct strategy', () => {
   assert.equal(LIVE_GOAL_STRATEGIES.includes('direct' as never), false);
   assert.deepEqual(LIVE_TASK_MODES[0], 'auto');
   assert.equal(LIVE_GOAL_STRATEGIES.includes('factory'), true);
+});
+
+test('liveGoalStripSummary classifies active, mixed, blocked, and paused goals accurately', () => {
+  assert.deepEqual(liveGoalStripSummary([goal({ id: 'a', status: 'running' })]), {
+    key: 'goals.liveStripActive',
+    vars: { count: 1, active: 1, blocked: 0 },
+  });
+  assert.deepEqual(liveGoalStripSummary([
+    goal({ id: 'a', status: 'running' }),
+    goal({ id: 'b', status: 'blocked' }),
+  ]), {
+    key: 'goals.liveStripMixed',
+    vars: { count: 2, active: 1, blocked: 1 },
+  });
+  assert.deepEqual(liveGoalStripSummary([
+    goal({ id: 'a', status: 'blocked' }),
+    goal({ id: 'b', status: 'paused' }),
+  ]), {
+    key: 'goals.liveStripBlocked',
+    vars: { count: 2, active: 0, blocked: 1 },
+  });
+  assert.deepEqual(liveGoalStripSummary([goal({ id: 'a', status: 'paused' })]), {
+    key: 'goals.liveStripOpen',
+    vars: { count: 1, active: 0, blocked: 0 },
+  });
+  assert.deepEqual(cancelGoalBody('  sess-9  '), { sessionId: 'sess-9', action: 'cancel' });
 });

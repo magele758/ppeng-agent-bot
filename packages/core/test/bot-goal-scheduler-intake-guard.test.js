@@ -180,6 +180,40 @@ test('read-only search stays in chat while write, send, research, or acceptance 
   }
 });
 
+test('read-only status inventory, capability checks, and how-to questions stay in chat without creating goals [AC:bot-goal-live-strip-cleanup#AC-3]', async () => {
+  const canonicalKind = async (text) => {
+    const intents = (await classifyGoalIntents(text, [])).map(releaseOpenInquiry).map(releaseSelfContainedBotWork);
+    assert.equal(intents.length, 1, text);
+    return intents[0].kind;
+  };
+  const chats = [
+    '哪些正在干活，哪些需要我指示，如果我想要herdr里完成或者等待指令的时候，给你发消息，怎么搞',
+    '请列出需要我协助或决定的 Herdr 会话，逐个说明卡点和需要我给出的指令，再核对 hc 能否在任务完成或等待指令时给我发消息。',
+    '列出正在运行的 Herdr 会话并说明卡点',
+    '查看已发送的通知记录',
+    '盘点待审批的外部请求',
+    '能从网络上搜下吗',
+    '帮我看这周六上午11点，以及下周一晚上19:30哪个时间适合面试',
+    '看看 hc 是否支持在任务完成时发通知',
+    '如果我想让构建失败时自动发邮件，怎么配置'
+  ];
+  for (const text of chats) {
+    assert.equal(releaseSelfContainedBotWork({ kind: 'new_goal', text }).kind, 'chat', text);
+    assert.equal(await canonicalKind(text), 'chat', `canonical: ${text}`);
+  }
+  const goals = [
+    '能不能帮我把结果发送到飞书',
+    '帮我配置好在任务完成时自动给我发消息',
+    '请列出需要我协助的 Herdr 会话并把报告保存到 docs/herdr.md',
+    '查一下然后发消息给张三',
+    '请修复发消息失败的 bug'
+  ];
+  for (const text of goals) {
+    assert.equal(releaseSelfContainedBotWork({ kind: 'new_goal', text }).kind, 'new_goal', text);
+    assert.equal(await canonicalKind(text), 'new_goal', `canonical: ${text}`);
+  }
+});
+
 test('an answered direct goal with no progress does not spawn a background continuation [AC:bot-goal-review-continuation-guard#AC-3]', async (t) => {
   for (const source of [true, false]) {
     const world = await answeredDirect(t, { source });

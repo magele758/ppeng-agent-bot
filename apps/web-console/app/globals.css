@@ -2380,6 +2380,13 @@ details.trace-row,
   color: var(--ui-text-muted);
 }
 
+.bot-goal-live-strip__error {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--ui-danger, #c62828);
+}
+
 .bot-goal-live-strip__pills {
   display: flex;
   flex-wrap: wrap;
@@ -2415,15 +2422,28 @@ details.trace-row,
   white-space: nowrap;
 }
 
-.bot-goal-pill__direct {
+.bot-goal-pill__reason {
+  max-width: 16rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ui-danger, #c62828);
+}
+
+.bot-goal-pill__direct,
+.bot-goal-pill__cancel {
   padding-inline: 6px;
+}
+
+.bot-goal-pill__cancel:hover:not(:disabled) {
+  color: var(--ui-danger, #c62828);
 }
 
 .bot-goal-directive-form {
   flex: 1 0 100%;
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px 8px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
   margin: 2px 0 4px;
   padding: 8px;
   border: 1px solid var(--ui-border);

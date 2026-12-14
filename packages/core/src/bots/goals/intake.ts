@@ -524,13 +524,19 @@ function hasImperativeWork(text: string): boolean {
 }
 const deliveryWork = /完成结果(?:是|为)|验收(?:标准|条件)|交付物|(?:修复|修改|改成|实现|添加|开发|编写|部署|迁移|重构|写好|做完|提交|发布)|\b(?:fix|implement|build|deploy|migrate|refactor|acceptance criteri(?:a|on)|deliverables?)\b/i;
 const isolatedHandoff = /拆成子任务|拆成并行|并行处理|分别交给|交给(?:规划|实现|验收|评估)|子代理/;
-const selfContainedWork = /分析|说明|解释|看看|看下|检查|查看|总结|梳理|对比|模拟面试|出题|评分|改进建议|\b(?:analy[sz]e|explain|inspect|summarize|interview|quiz)\b/i;
-const readOnlyLookupWork = /搜索|检索|查询|查一下|查下|查找|找一下|找下|筛选|推荐|盘点|列一下|列出|\b(?:search|lookup|look up|find|filter|list|recommend)\b/i;
+const selfContainedWork = /分析|说明|解释|看看|看下|看一下|帮我看|检查|查看|核对|总结|梳理|对比|模拟面试|出题|评分|改进建议|\b(?:analy[sz]e|explain|inspect|summarize|interview|quiz)\b/i;
+const readOnlyLookupWork = /搜索|搜一下|搜下|检索|查询|查一下|查下|查找|找一下|找下|筛选|推荐|盘点|列一下|列出|\b(?:search|lookup|look up|find|filter|list|recommend)\b/i;
+const zhReadOnlyInquiry = /(?:哪些(?:正在|还在|目前|当前|需要|有)|(?:怎么(?:搞|弄|做|办|配|配置|设置)|如何(?:搞|弄|做|配|配置|设置))[？?。.!！\s]*$|哪个[^，,。；;\n]{0,16}(?:适合|合适|更好|推荐)[？?。.!！\s]*$)/;
 const alwaysSpecialistWork = /调研|深度研究|浏览器|网页操作|电脑操作|桌面操作|\b(?:deep\s+research|computer\s+use|browser\s+(?:automation|task|action|control|session)|(?:use|open|in|via)\s+(?:the\s+)?browser)\b/i;
 const enClauseSpecialistVerb = /^(?:research|investigate|researching|investigating)\b/i;
 const enSpecialistInfinitive = /\bto\s+(?:research|investigate)\b/i;
 const bareStatusNoun = /^(?:部署|开发|修复|实现|更新|发布)?(?:进度|状态)[？?吗么呢\s]*$|^(?:deploy(?:ment)?|build|fix|release)\s+(?:status|progress)[?\s]*$/i;
 const zhExternalActionWork = /保存|存到|存成|存为|写入|写进|追加|覆盖|删除|更新|升级|执行|运行|重启|发起|启动|创建|触发|回滚|安装|发送|发到|发给|发进|发在|发往|发邮件|邮件给|发消息|发通知|发私信|私信|发群|发飞书|发钉钉|发企微|推送|通知|提醒|分享|转发|抄送|贴到|贴进|上传|下载|导入|导出|登记|入库|落库|通信|委派|委托|修改|改为|更正|预订|预定|预约|下单|买入|卖出|购买|支付|转账|合并|提交|签收|审批|批准|克隆|拉取|复制|拷贝|移动|重命名|归档|清理|清空|重置|绑定|解绑|授权|撤销|自动跟进|定时|监控/;
+const zhHypotheticalHowTo = /(?:如果(?:我)?想(?:要)?|要是想|想让)[^。；;\n]{0,80}?(?:怎么(?:搞|弄|做|办|配|配置|实现|设置)|如何(?:搞|弄|做|配|配置|实现|设置))/g;
+const zhCapabilityCheck = /(?:核对|确认|检查|看看|看下|看一下|查一下|查下|了解|问一下|问下|说明|判断)[^，,。；;\n]{0,24}(?:能否|能不能|可不可以|是否(?:可以|能|支持|会)|支不支持|会不会)(?!\s*(?:帮我|替我|请|麻烦))[^，,。；;\n]{0,48}/g;
+const zhSupportCheck = /[^，,。；;\n]{0,20}(?:是否支持|支不支持)[^，,。；;\n]{0,36}/g;
+const zhParticipialStatus = /(?:正在|已|已经|未|待|可|能)?(?:运行|执行|启动|等待|挂起|阻塞|更新|发布|部署|推送|发送|同步|监控|审批|批准)(?:中|后|前)?的/g;
+const zhActionNounCompound = /(?:通知|发送|审批|批准|运行|执行|部署|更新|发布|推送|监控|告警)(?:记录|日志|历史|面板|指标)/g;
 const enLyAdjectives = new Set(['weekly', 'daily', 'monthly', 'yearly', 'hourly', 'quarterly', 'early', 'friendly', 'likely', 'unlikely', 'lonely', 'lovely', 'costly', 'deadly', 'ugly', 'silly', 'holy', 'lively', 'timely', 'elderly', 'orderly']);
 const enPlainAdverbs = new Set(['please', 'also', 'just', 'still', 'then', 'next', 'finally', 'afterwards', 'furthermore', 'moreover', 'very', 'quite', 'really', 'so', 'too', 'only', 'even', 'now', 'later', 'soon', 'always']);
 const enClausePrefix = /^(?:(?:can|could|would|will|should)\s+you|you\s+(?:can|could|should|will|need\s+to|must)|(?:please\s+)?help\s+me|(?:i\s+(?:want|need)\s+you\s+to)|(?:make\s+sure|be\s+sure|remember|don't\s+forget|do\s+not\s+forget)\s+(?:you\s+|to\s+)|(?:go\s+ahead\s+and)|(?:let's|let\s+us))\s+/i;
@@ -592,8 +598,17 @@ function englishClauseHasExternalAction(rawClause: string): boolean {
   return true;
 }
 
+function stripZhNonImperativeExternalMentions(text: string): string {
+  return text
+    .replace(zhHypotheticalHowTo, ' ')
+    .replace(zhCapabilityCheck, ' ')
+    .replace(zhSupportCheck, ' ')
+    .replace(zhParticipialStatus, ' ')
+    .replace(zhActionNounCompound, ' ');
+}
+
 function hasExternalActionWork(text: string): boolean {
-  if (zhExternalActionWork.test(text) || enActionInfinitiveOrGerund.test(text)) return true;
+  if (zhExternalActionWork.test(stripZhNonImperativeExternalMentions(text)) || enActionInfinitiveOrGerund.test(text)) return true;
   return splitEnglishClauses(text).some(englishClauseHasExternalAction);
 }
 
@@ -643,7 +658,7 @@ export function isSelfContainedBotWork(text: string): boolean {
   if (isHistoricalResultQuery(text)) return true;
   if (deliveryWork.test(text) || hasSpecialistWork(text) || hasExternalActionWork(text)) return false;
   if (/设计方案|制定[\s\S]{0,12}规划|开发功能/.test(text)) return false;
-  return selfContainedWork.test(text) || isReadOnlyLookupBotWork(text);
+  return selfContainedWork.test(text) || isReadOnlyLookupBotWork(text) || zhReadOnlyInquiry.test(text);
 }
 /** Asking, discussing, or checking memory without a stated deliverable. Shared room classification stays unchanged. */
 export function isUndirectedInquiry(text: string): boolean {
