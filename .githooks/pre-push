@@ -1,0 +1,11 @@
+#!/bin/sh
+if [ "${SKIP_PRE_PUSH:-}" = "1" ]; then
+  echo "[pre-push] SKIP_PRE_PUSH=1 emergency hatch. Do not set this from an agent. CI will still run the quick gate." >&2
+  exit 0
+fi
+if [ "${CI:-}" = "true" ] || [ "${CI:-}" = "1" ]; then
+  exit 0
+fi
+root=$(git rev-parse --show-toplevel) || exit 0
+cd "$root" || exit 0
+exec node scripts/ci/pre-push-check.mjs
