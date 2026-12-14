@@ -45,6 +45,9 @@ export {
 };
 export type { CompiledContextPack, RecallSources };
 
+export const STRICT_MEMORY_STEERING_NUDGE =
+  'Strict memory check: before answering, query `memory_search` / `history_search` for relevant prior context and verify any unconfirmed hypotheses against tool or transcript evidence.';
+
 export function lastUserQueryFromMessages(messages: SessionMessage[]): string {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]!;
@@ -83,6 +86,8 @@ export interface CompileTurnAppendixInput {
   };
   stateDir?: string;
   sources?: RecallSources;
+  /** Optional pre-rendered compact Wiki index forwarded when compilerMode === 'index'. */
+  wikiIndex?: string;
   embedQuery?: (text: string) => Promise<number[] | null>;
   onDiagnostic?: (diagnostic: RecallDiagnostic) => void;
 }
@@ -253,7 +258,9 @@ function recallInput(input: CompileTurnAppendixInput): RecallContext | RecallSou
       ? workingLogPath(input.stateDir, input.session.id) : undefined,
     stateDir: input.stateDir && !hasRevokedSharedContext(input.store ?? {}, input.session.id)
       ? input.stateDir : undefined,
-    embeddings: (id) => am.getEmbedding(id)
+    embeddings: (id) => am.getEmbedding(id),
+    compilerMode: settings.compilerMode,
+    wikiIndex: input.wikiIndex
   };
 }
 
@@ -311,6 +318,23 @@ function turnMemoryExtras(input: CompileTurnAppendixInput): string {
   }
 }
 
+function shouldAppendStrictSteeringNudge(input: CompileTurnAppendixInput): boolean {
+  try {
+    if (runProfileFromSession(input.session).persistentMemory === 'off') return false;
+    if (input.session.mode === 'subagent' && !resolveSubagentMemoryAccess(input.session, input.store)) return false;
+    const settings = resolveMemorySettings(input.store);
+    return settings.compilerEnabled && settings.steeringMode === 'strict';
+  } catch {
+    return false;
+  }
+}
+
+function appendStrictSteeringNudge(appendix: string, input: CompileTurnAppendixInput): string {
+  if (!shouldAppendStrictSteeringNudge(input)) return appendix;
+  if (!appendix) return `${MEMORY_CONTEXT_APPENDIX_PREFIX}\n${STRICT_MEMORY_STEERING_NUDGE}`;
+  return `${appendix}\n\n${STRICT_MEMORY_STEERING_NUDGE}`;
+}
+
 function joinAppendix(base: string, extra: string): string {
   if (!extra) return base;
   if (!base) return extra;
@@ -325,7 +349,8 @@ export function compileTurnAppendix(input: CompileTurnAppendixInput): string {
   } catch {
     base = '';
   }
-  return joinAppendix(base, turnMemoryExtras(input));
+  const steered = appendStrictSteeringNudge(base, input);
+  return joinAppendix(steered, turnMemoryExtras(input));
 }
 
 /** Shared real-turn and preview pipeline: identity, settings, embeddings, logs and Jev. */
@@ -361,7 +386,8 @@ export async function compileTurnAppendixAsync(input: CompileTurnAppendixInput):
       try { input.store?.updateSession?.(input.session.id, { metadata }); } catch { /* best-effort observation */ }
     }
   }
-  return joinAppendix(formatCompiledContextPack(pack), turnMemoryExtras(input));
+  const steered = appendStrictSteeringNudge(formatCompiledContextPack(pack), input);
+  return joinAppendix(steered, turnMemoryExtras(input));
 }
 
 /** Legacy synchronous API uses the same identity/settings inputs, without network retrieval. */
