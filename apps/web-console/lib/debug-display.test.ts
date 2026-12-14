@@ -9,12 +9,13 @@ test('debug display is opt-in [AC:global-debug-visibility#AC-1]', () => {
 });
 test('all chat diagnostics share the debug gate [AC:global-debug-visibility#AC-1] [AC:bot-goal-live-strip-cleanup#AC-1]', () => {
   const source = readFileSync(new URL('../components/PlayPanel.tsx', import.meta.url), 'utf8');
-  for (const name of ['GoalStatusCard', 'GoalHistory', 'BotGoals', 'BotGoalLiveStrip', 'ChatStopReasonFooter']) {
+  for (const name of ['GoalStatusCard', 'GoalHistory', 'BotGoals', 'ChatStopReasonFooter']) {
     assert.match(source, new RegExp(`<DebugOnly><${name}\\b[^]*?</DebugOnly>`));
   }
   assert.match(source, /<DebugOnly><button[^]*?onClick=\{onOpenTrace\}[^]*?<\/button><\/DebugOnly>/);
+  assert.doesNotMatch(source, /<BotGoalLiveStrip\b/);
   const detailSource = readFileSync(new URL('../components/sections/agents/BotDetail.tsx', import.meta.url), 'utf8');
-  assert.match(detailSource, /<DebugOnly><BotGoalLiveStrip\b[^]*?<\/DebugOnly>/);
+  assert.doesNotMatch(detailSource, /<BotGoalLiveStrip\b/);
 });
 
 test('successful saves update all subscribers; failures preserve visibility [AC:global-debug-visibility#AC-2]', async () => {

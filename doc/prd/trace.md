@@ -2076,9 +2076,9 @@ Bot 默认配置完整执行与证据回流
 
 ### bot-goal-live-strip-cleanup
 
-后台目标条纳入调试开关、去重型配置、补一键取消并收紧只读误建目标
+合并重复目标条至单一「目标与进展」面板、精简交互并收紧只读误建目标
 
-- `apps/web-console/components/bot-work/BotGoalLiveStrip.test.ts`
+- `apps/web-console/components/bot-work/BotGoals.unified.test.ts`
 - `apps/web-console/lib/debug-display.test.ts`
 - `packages/core/test/bot-goal-scheduler-intake-guard.test.js`
 

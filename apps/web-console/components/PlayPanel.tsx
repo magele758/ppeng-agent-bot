@@ -94,7 +94,6 @@ import { ModelOnboardingBanner } from './ModelOnboardingBanner';
 import { SessionListRow } from './SessionListRow';
 import { MessageSearch } from './MessageSearch';
 import { BotGoals } from './bot-work/BotGoals';
-import { BotGoalLiveStrip } from './bot-work/BotGoalLiveStrip';
 import { shouldShowParentThinkingMood } from '@/lib/bot-goals';
 import { BotWorkSummary } from './bot-work/BotWorkSummary';
 import { BotFirstTask } from './bot-work/BotFirstTask';
@@ -1563,7 +1562,6 @@ export function PlayPanel({
                   error={defaultBotError}
                   onRetry={onRetryDefaultBot}
                 />
-                <DebugOnly><BotGoalLiveStrip botId={headerBotId} sessionId={selectedSessionId} /></DebugOnly>
                 {headerBotId && selectedSessionId && <DebugOnly><BotGoals key={`${headerBotId}:${selectedSessionId}`} botId={headerBotId} sessionId={selectedSessionId} selectedGoalId={chat.selectedGoalId} onSelectGoal={chat.setSelectedGoalId} /></DebugOnly>}
                 {(firstTask.phase === 'visible' || firstTask.storageFailed) && headerBotId &&
                   <BotFirstTask key={headerBotId} storageFailed={firstTask.storageFailed} onDismiss={() => { firstTask.dismiss(); chat.playInputRef.current?.focus({ preventScroll: true }); }} botId={headerBotId} needsModel={chat.needsModelSetup} onChoose={(prompt) => chooseFirstTaskExample(chat.playInput, prompt, chat.setPlayInput, chat.playInputRef.current)} onConfigureModel={onOpenModelSetup} />}
