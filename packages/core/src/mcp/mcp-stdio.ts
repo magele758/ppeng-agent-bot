@@ -110,16 +110,31 @@ export class McpStdioSession {
   async listResources(): Promise<McpResourceInfo[]> {
     await this.connect();
     try {
-      const r = await this.client!.listResources();
-      return (r.resources ?? []).map((res) => ({
-        uri: res.uri,
-        name: res.name,
-        description: res.description,
-        mimeType: res.mimeType
-      }));
+      return this.resourceInfos(await this.client!.listResources());
     } catch {
       return [];
     }
+  }
+
+  async listResourcesStrict(): Promise<McpResourceInfo[]> {
+    await this.connect();
+    try {
+      return this.resourceInfos(await this.client!.listResources());
+    } catch (error) {
+      const raw = error instanceof Error ? error.message : String(error);
+      throw new Error(redactStdioFailure(raw, this.config.env));
+    }
+  }
+
+  private resourceInfos(listed: {
+    resources?: Array<{ uri: string; name?: string; description?: string; mimeType?: string }>;
+  }): McpResourceInfo[] {
+    return (listed.resources ?? []).map((res) => ({
+      uri: res.uri,
+      name: res.name,
+      description: res.description,
+      mimeType: res.mimeType
+    }));
   }
 
   async readResource(uri: string): Promise<{ text: string; mimeType?: string }> {

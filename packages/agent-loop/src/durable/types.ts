@@ -7,6 +7,7 @@
  */
 
 import { nowIso } from '../helpers.js';
+import type { SessionLoopGuardSnapshot } from '../recovery/session-loop-guard.js';
 
 export const DURABLE_SETTINGS_KEY = 'durable_settings';
 
@@ -93,6 +94,7 @@ export interface KernelCheckpointState {
   sameToolStreak: number;
   loopFailureCount: number;
   riskScore: number;
+  loopGuardSnapshot?: SessionLoopGuardSnapshot;
 }
 
 export interface DurableRunRecord {

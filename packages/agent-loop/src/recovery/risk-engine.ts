@@ -5,6 +5,8 @@
 
 import { envBool, envInt } from '../helpers.js';
 
+const MAX_ERROR_BUCKETS = 32;
+
 export type RiskSignalType =
   | 'tool_repeat'
   | 'output_repeat'
@@ -65,7 +67,7 @@ export class RiskEngine {
   private coachTriggered = 0;
   private lastCoachIter = -1_000_000;
   private lastUserInterventionIter = -1_000_000;
-  private currentErrorBucket: { errorSignature: string; count: number } | null = null;
+  private readonly errorBuckets = new Map<string, number>();
 
   constructor(config: Partial<RiskEngineConfig> = {}) {
     this.config = { ...DEFAULT_RISK_CONFIG, ...config };
@@ -75,7 +77,7 @@ export class RiskEngine {
     this.coachTriggered = 0;
     this.lastCoachIter = -1_000_000;
     this.lastUserInterventionIter = -1_000_000;
-    this.currentErrorBucket = null;
+    this.errorBuckets.clear();
   }
 
   noteUserIntervention(iteration: number): void {
@@ -84,14 +86,31 @@ export class RiskEngine {
 
   observeTool(input: { toolName: string; success: boolean; errorMessage?: string }): void {
     if (input.success) {
-      this.currentErrorBucket = null;
+      this.clearToolErrors(input.toolName);
       return;
     }
-    const sig = `${input.toolName}::${(input.errorMessage ?? '').slice(0, 80)}`;
-    if (this.currentErrorBucket?.errorSignature === sig) {
-      this.currentErrorBucket.count++;
-    } else {
-      this.currentErrorBucket = { errorSignature: sig, count: 1 };
+    const normalizedMsg = (input.errorMessage ?? '').replace(/\s+/g, ' ').trim();
+    const signature = `${input.toolName}::${normalizedMsg.slice(0, 80)}`;
+    const count = (this.errorBuckets.get(signature) ?? 0) + 1;
+    this.errorBuckets.delete(signature);
+    this.errorBuckets.set(signature, count);
+    if (this.errorBuckets.size > MAX_ERROR_BUCKETS) {
+      const oldest = this.errorBuckets.keys().next();
+      if (!oldest.done) this.errorBuckets.delete(oldest.value);
+    }
+  }
+
+  private clearToolErrors(toolName: string): void {
+    const prefix = `${toolName}::`;
+    for (const signature of this.errorBuckets.keys()) {
+      if (signature.startsWith(prefix)) this.errorBuckets.delete(signature);
+    }
+  }
+
+  private collectErrorSignals(signals: RiskSnapshot[]): void {
+    for (const [signature, count] of this.errorBuckets) {
+      if (count < this.config.toolErrorStreakThreshold) continue;
+      signals.push({ type: 'tool_error_streak', magnitude: count, meta: { signature } });
     }
   }
 
@@ -131,16 +150,7 @@ export class RiskEngine {
       });
     }
 
-    if (
-      this.currentErrorBucket &&
-      this.currentErrorBucket.count >= this.config.toolErrorStreakThreshold
-    ) {
-      signals.push({
-        type: 'tool_error_streak',
-        magnitude: this.currentErrorBucket.count,
-        meta: { signature: this.currentErrorBucket.errorSignature }
-      });
-    }
+    this.collectErrorSignals(signals);
 
     const remaining = input.iterationLimit - input.iteration;
     if (remaining <= this.config.iterationNearLimitGap) {
@@ -186,13 +196,17 @@ export class RiskEngine {
     return {
       shouldAdvise: true,
       signals,
-      reason: signals.map((s) => s.type).join(',')
+      reason: [...new Set(signals.map((s) => s.type))].join(',')
     };
   }
 }
 
 export function formatRiskAdvisory(signals: RiskSnapshot[]): string {
-  const lines = signals.map((s) => `- ${s.type} (magnitude=${s.magnitude})`);
+  const magnitudesByType = new Map<RiskSignalType, number>();
+  for (const { type, magnitude } of signals) {
+    magnitudesByType.set(type, Math.max(magnitude, magnitudesByType.get(type) ?? -Infinity));
+  }
+  const lines = Array.from(magnitudesByType, ([type, magnitude]) => `- ${type} (magnitude=${magnitude})`);
   return (
     `[risk-advisory]\n` +
     `Risk signals detected:\n${lines.join('\n')}\n` +

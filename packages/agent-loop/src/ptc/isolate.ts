@@ -28,6 +28,7 @@ export interface PtcIsolateOptions {
 
 const MAX_CONSOLE_LINE = 500;
 const MAX_CONSOLE_LINES = 80;
+const MAX_SANDBOX_DEPTH = 64;
 const STATEMENT_LAST =
   /^(const|let|var|if|for|while|switch|try|throw|class|function|async\s+function|do|break|continue|debugger|return)\b/;
 
@@ -94,7 +95,7 @@ const BLOCKED_FUNCTION_PROPERTIES = new Set([
   'arguments'
 ]);
 
-function sandboxValue(value: unknown, seen = new WeakSet<object>()): unknown {
+function sandboxValue(value: unknown, seen = new WeakSet<object>(), depth = 0): unknown {
   if (
     value == null ||
     typeof value === 'string' ||
@@ -106,19 +107,24 @@ function sandboxValue(value: unknown, seen = new WeakSet<object>()): unknown {
   if (typeof value === 'bigint') return value.toString();
   if (typeof value === 'function' || typeof value === 'symbol') return String(value);
   if (typeof value !== 'object') return String(value);
+  if (depth >= MAX_SANDBOX_DEPTH) return '[MaxDepth]';
   if (seen.has(value)) return '[Circular]';
   seen.add(value);
-  if (Array.isArray(value)) {
-    const items = value.map((item) => sandboxValue(item, seen));
-    Object.setPrototypeOf(items, null);
-    return Object.freeze(items);
+  try {
+    if (Array.isArray(value)) {
+      const items = value.map((item) => sandboxValue(item, seen, depth + 1));
+      Object.setPrototypeOf(items, null);
+      return Object.freeze(items);
+    }
+    const out: Record<string, unknown> = Object.create(null);
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+      out[key] = sandboxValue(item, seen, depth + 1);
+    }
+    return Object.freeze(out);
+  } finally {
+    seen.delete(value);
   }
-  const out: Record<string, unknown> = Object.create(null);
-  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
-    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
-    out[key] = sandboxValue(item, seen);
-  }
-  return Object.freeze(out);
 }
 
 function safeCallable(fn: (...args: unknown[]) => unknown): (...args: unknown[]) => unknown {
@@ -152,9 +158,15 @@ function safeThenable(promise: Promise<unknown>): Record<string, unknown> {
     const onResolve = typeof resolve === 'function' ? resolve : () => undefined;
     const onReject = typeof reject === 'function' ? reject : () => undefined;
     promise.then(
-      (value) => onResolve(sandboxValue(value)),
+      (value) => {
+        try {
+          onResolve(sandboxValue(value));
+        } catch (error) {
+          onReject(error instanceof Error ? error.message : String(error));
+        }
+      },
       (error) => onReject(error instanceof Error ? error.message : String(error))
-    );
+    ).catch(() => undefined);
   });
   return Object.freeze(thenable);
 }
@@ -165,14 +177,21 @@ function safeHook(fn: (...args: unknown[]) => unknown): (...args: unknown[]) => 
   );
 }
 
-function safeHookValue(value: unknown): unknown {
+function safeHookValue(value: unknown, seen = new WeakSet<object>(), depth = 0): unknown {
   if (typeof value === 'function') return safeHook(value as (...args: unknown[]) => unknown);
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return sandboxValue(value);
-  const out: Record<string, unknown> = Object.create(null);
-  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
-    out[key] = safeHookValue(item);
+  if (depth >= MAX_SANDBOX_DEPTH && value && typeof value === 'object') return '[MaxDepth]';
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return sandboxValue(value, seen, depth);
+  if (seen.has(value)) return '[Circular]';
+  seen.add(value);
+  try {
+    const out: Record<string, unknown> = Object.create(null);
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      out[key] = safeHookValue(item, seen, depth + 1);
+    }
+    return Object.freeze(out);
+  } finally {
+    seen.delete(value);
   }
-  return Object.freeze(out);
 }
 
 function createSandbox(hooks: Record<string, unknown>, logs: string[]): Record<string, unknown> {

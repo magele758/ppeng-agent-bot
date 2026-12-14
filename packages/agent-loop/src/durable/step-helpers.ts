@@ -10,6 +10,8 @@ import type {
   WaveRollbackPolicy,
 } from './types.js';
 import type { ToolCallPart, ToolContract } from '../types.js';
+import { safeCanonicalJson } from '../recovery/safe-json.js';
+import type { SessionLoopGuardSnapshot } from '../recovery/session-loop-guard.js';
 
 /** Portable 64-bit FNV-1a hex digest (no node:crypto needed in mini). */
 export function portableHash(text: string): string {
@@ -24,11 +26,7 @@ export function portableHash(text: string): string {
 }
 
 export function canonicalStableString(value: unknown): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(canonicalStableString).join(',')}]`;
-  const rec = value as Record<string, unknown>;
-  const keys = Object.keys(rec).sort();
-  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalStableString(rec[k])}`).join(',')}}`;
+  return safeCanonicalJson(value);
 }
 
 export function deriveStepIdempotencyKey(input: {
@@ -101,10 +99,83 @@ function stringArrayOr(value: unknown): string[] {
   return value.filter((item): item is string => typeof item === 'string');
 }
 
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function nonNegInt(value: number): number {
+  return Math.max(0, Math.floor(value));
+}
+
+function toStringNumberTuple(item: unknown): [string, number] | undefined {
+  if (!Array.isArray(item)) return undefined;
+  if (typeof item[0] !== 'string' || !isFiniteNumber(item[1])) return undefined;
+  return [item[0], nonNegInt(item[1])];
+}
+
+function parseStringNumberTuples(raw: unknown): [string, number][] {
+  if (!Array.isArray(raw)) return [];
+  const out: [string, number][] = [];
+  for (const item of raw) {
+    const parsed = toStringNumberTuple(item);
+    if (parsed) out.push(parsed);
+  }
+  return out;
+}
+
+function toRoundTuple(item: unknown): [string, number, string[]] | undefined {
+  if (!Array.isArray(item)) return undefined;
+  if (typeof item[0] !== 'string' || !isFiniteNumber(item[1])) return undefined;
+  return [item[0], nonNegInt(item[1]), stringArrayOr(item[2])];
+}
+
+function parseRoundTuples(raw: unknown): [string, number, string[]][] {
+  if (!Array.isArray(raw)) return [];
+  const out: [string, number, string[]][] = [];
+  for (const item of raw) {
+    const parsed = toRoundTuple(item);
+    if (parsed) out.push(parsed);
+  }
+  return out;
+}
+
+function toLookupTuple(item: unknown): [string, string, number] | undefined {
+  if (!Array.isArray(item)) return undefined;
+  if (typeof item[0] !== 'string' || typeof item[1] !== 'string') return undefined;
+  if (!isFiniteNumber(item[2])) return undefined;
+  return [item[0], item[1], nonNegInt(item[2])];
+}
+
+function parseLookupTuples(raw: unknown): [string, string, number][] {
+  if (!Array.isArray(raw)) return [];
+  const out: [string, string, number][] = [];
+  for (const item of raw) {
+    const parsed = toLookupTuple(item);
+    if (parsed) out.push(parsed);
+  }
+  return out;
+}
+
+export function normalizeLoopGuardSnapshot(raw: unknown): SessionLoopGuardSnapshot | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const o = raw as Record<string, unknown>;
+  const snapshot: SessionLoopGuardSnapshot = {
+    sameCallStreak: nonNegInt(numOr(o.sameCallStreak, 0)),
+    epochs: parseStringNumberTuples(o.epochs),
+    rounds: parseRoundTuples(o.rounds),
+    toolFailStreak: parseStringNumberTuples(o.toolFailStreak),
+    contentHashes: stringArrayOr(o.contentHashes),
+    lookups: parseLookupTuples(o.lookups),
+  };
+  if (Array.isArray(o.lookupTail)) snapshot.lookupTail = stringArrayOr(o.lookupTail);
+  return snapshot;
+}
+
 export function normalizeDurableKernelState(raw: unknown): KernelCheckpointState {
   const base = createInitialDurableKernelState();
   if (!raw || typeof raw !== 'object') return base;
   const o = raw as Record<string, unknown>;
+  const loopGuardSnapshot = normalizeLoopGuardSnapshot(o.loopGuardSnapshot);
   return {
     turn: numOr(o.turn, base.turn),
     stepCursor: numOr(o.stepCursor, base.stepCursor),
@@ -115,6 +186,7 @@ export function normalizeDurableKernelState(raw: unknown): KernelCheckpointState
     sameToolStreak: numOr(o.sameToolStreak, base.sameToolStreak),
     loopFailureCount: numOr(o.loopFailureCount, base.loopFailureCount),
     riskScore: numOr(o.riskScore, base.riskScore),
+    ...(loopGuardSnapshot ? { loopGuardSnapshot } : {}),
   };
 }
 

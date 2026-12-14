@@ -1029,6 +1029,11 @@ at RawAgentRuntime.runScheduler
 
 升级到新版本后，旧版本留下的数据库能自动升级并继续使用，会话、记忆等数据一条不丢。
 
+## semantic-tool-repeat-guard
+共享内核与核心运行时的语义工具重复检测、防僵尸熔断与深层序列化加固
+
+修复 packages/agent-loop（@mage-ai-lab/agent-loop）与 packages/core 中工具重复检测误判/漏判、旧失败僵尸闩、随机归档句柄击穿防重、告警晚一轮、ReasoningSpinWatchdog 死代码、max-host shell-policy 自计当前波与参数撞车、深层嵌套 JSON 栈溢出崩溃、持久续跑失忆、Teams 把熔断当成功以及静默 ok:true 失败等 P0/P1 问题。
+
 ## settings-categories
 设置页「行为 / 安全 / 工具 / 集成」分类易用化
 

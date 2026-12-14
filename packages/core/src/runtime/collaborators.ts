@@ -176,7 +176,8 @@ export function createRuntimeCollaborators(input: {
     },
     runSession: (sid) => input.runSession(sid),
     enqueueSchedulerWake: (sid, reason) => input.store.enqueueSchedulerWake(sid, reason),
-    sessionTeammateFinished: (sid) => sessionTeammateFinished(input.store, sid)
+    sessionTeammateFinished: (sid) => sessionTeammateFinished(input.store, sid),
+    listMessages: (sid) => input.store.listMessages(sid)
   });
   const orchestrationEngine = new OrchestrationEngine({
     store: input.store.orchestrator(),

@@ -2,8 +2,16 @@
  * L1: Recovery — re-exports from separate modules.
  */
 
-export { recoveryPolicyEnabled, SessionLoopGuard } from './session-loop-guard.js';
-export type { LoopGuardToolCall } from './session-loop-guard.js';
+export { inferToolDomain, inferToolMutates, recoveryPolicyEnabled, SessionLoopGuard } from './session-loop-guard.js';
+export type { LoopGuardToolCall, SessionLoopGuardSnapshot } from './session-loop-guard.js';
+export {
+  boundJsonDepth,
+  MAX_SAFE_DEPTH,
+  MAX_SAFE_NODES,
+  normalizeBoundedValue,
+  safeCanonicalJson,
+  safeJsonStringify,
+} from './safe-json.js';
 export {
   applyRepeatGuard,
   classifyModelTier,

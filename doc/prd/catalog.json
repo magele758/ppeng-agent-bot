@@ -1,7 +1,7 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 516,
+    "implemented": 517,
     "approved": 3,
     "draft": 13,
     "retired": 6
@@ -3051,6 +3051,13 @@
       "requirement": "Lab Secure Form card can pick a saved UserVault login or card entry and map fields\nby match (username/password/otp, cardNumber/cvv). Daemon POST /secure-form accepts\nvaultEntryId (and entryId alias) while keeping legacy value/values. Port resolves\nuvref: server-side; receipts stay fillRefs; plaintext never enters the model or\ntranscript. Separate track from browser vault_fill.",
       "verificationStage": "software",
       "file": "acceptance/secure-form-vault.yaml"
+    },
+    {
+      "id": "semantic-tool-repeat-guard",
+      "title": "共享内核与核心运行时的语义工具重复检测、防僵尸熔断与深层序列化加固",
+      "requirement": "修复 packages/agent-loop（@mage-ai-lab/agent-loop）与 packages/core 中工具重复检测误判/漏判、旧失败僵尸闩、随机归档句柄击穿防重、告警晚一轮、ReasoningSpinWatchdog 死代码、max-host shell-policy 自计当前波与参数撞车、深层嵌套 JSON 栈溢出崩溃、持久续跑失忆、Teams 把熔断当成功以及静默 ok:true 失败等 P0/P1 问题。",
+      "verificationStage": "software",
+      "file": "acceptance/semantic-tool-repeat-guard.yaml"
     },
     {
       "id": "session-brief",

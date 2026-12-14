@@ -212,18 +212,30 @@ export class McpHttpSession {
     return this.guard(async () => {
       await this.connect();
       try {
-        const listed = await this.client!.listResources();
-        const secrets = this.secrets();
-        return (listed.resources ?? []).map((resource) => ({
-          uri: resource.uri,
-          name: resource.name,
-          description: resource.description ? redactSecrets(resource.description, secrets) : undefined,
-          mimeType: resource.mimeType ? redactSecrets(resource.mimeType, secrets) : undefined
-        }));
+        return this.resourceInfos(await this.client!.listResources());
       } catch {
         return [];
       }
     });
+  }
+
+  async listResourcesStrict(): Promise<McpResourceInfo[]> {
+    return this.guard(async () => {
+      await this.connect();
+      return this.resourceInfos(await this.client!.listResources());
+    });
+  }
+
+  private resourceInfos(listed: {
+    resources?: Array<{ uri: string; name?: string; description?: string; mimeType?: string }>;
+  }): McpResourceInfo[] {
+    const secrets = this.secrets();
+    return (listed.resources ?? []).map((resource) => ({
+      uri: resource.uri,
+      name: resource.name,
+      description: resource.description ? redactSecrets(resource.description, secrets) : undefined,
+      mimeType: resource.mimeType ? redactSecrets(resource.mimeType, secrets) : undefined
+    }));
   }
 
   async readResource(uri: string): Promise<{ text: string; mimeType?: string }> {

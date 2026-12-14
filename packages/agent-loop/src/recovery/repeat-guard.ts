@@ -13,7 +13,7 @@
  * Unknown defaults to strong so a model the user is actually running is not cut off.
  *
  * `loop_settings.repeatGuard`: `weak` (default) | `all` | `off`.
- * Read on every tool round. No RAW_AGENT_* switch.
+ * A host-supplied mode takes precedence over the saved setting.
  * When inactive, identical tool-content aborts, repeated assistant prose, and
  * shell directory-browse / code-search caps are skipped. Same-call failure
  * streaks, GUI launch, unbounded walks, sandbox, approvals, and sensitive-path
@@ -56,9 +56,12 @@ export function parseRepeatGuardMode(raw: unknown): RepeatGuardMode | undefined 
   }
 }
 
-export function resolveRepeatGuardMode(store?: {
-  getDaemonControl?(key: string): unknown;
-}): RepeatGuardMode {
+export function resolveRepeatGuardMode(
+  store?: { getDaemonControl?(key: string): unknown },
+  overrideMode?: RepeatGuardMode
+): RepeatGuardMode {
+  const override = parseRepeatGuardMode(overrideMode);
+  if (override !== undefined) return override;
   const saved = store?.getDaemonControl?.(LOOP_SETTINGS_KEY);
   if (!saved || typeof saved !== 'object') return DEFAULT_REPEAT_GUARD_MODE;
   return (
@@ -146,7 +149,7 @@ export function loopGuardStopReason(reason: string | undefined): 'repeat_detecti
 }
 
 /**
- * Drop identical tool-content and assistant-prose aborts when the saved mode
+ * Drop identical tool-content and assistant-prose aborts when the effective mode
  * does not apply to this model. Same-call failure streaks are unchanged.
  * The guard still counts the streak, so flipping the mode takes effect on the
  * next tool round.
@@ -155,6 +158,7 @@ export function applyRepeatGuard(input: {
   store?: { getDaemonControl?(key: string): unknown };
   identity: ModelIdentityInput;
   decision: { abort: true; reason: string } | { abort: false; reason?: string };
+  overrideMode?: RepeatGuardMode;
 }): { abort: true; reason: string } | { abort: false; reason?: string } {
   if (!input.decision.abort) return input.decision;
   const assistantRepeat = typeof input.decision.reason === 'string' && input.decision.reason.startsWith('repeated model output');
@@ -162,7 +166,7 @@ export function applyRepeatGuard(input: {
     return input.decision;
   }
   const active = repeatLimitsActive(
-    resolveRepeatGuardMode(input.store),
+    resolveRepeatGuardMode(input.store, input.overrideMode),
     classifyModelTier(input.identity)
   );
   if (active) return input.decision;

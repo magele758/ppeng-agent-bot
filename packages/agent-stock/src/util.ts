@@ -34,6 +34,23 @@ export interface JsonRequestOptions {
   timeoutMs?: number;
 }
 
+const ALPHA_VANTAGE_ERROR_KEYS = ['Note', 'Information', 'Error Message'] as const;
+
+function alphaVantageErrorBody(parsed: unknown): boolean {
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return false;
+  const body = parsed as Record<string, unknown>;
+  for (const key of ALPHA_VANTAGE_ERROR_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(body, key)) return true;
+  }
+  return false;
+}
+
+function jsonToolResult(parsed: unknown): ToolExecutionResult {
+  const content = truncate(JSON.stringify(parsed, null, 2));
+  if (!alphaVantageErrorBody(parsed)) return { ok: true, content };
+  return { ok: false, content };
+}
+
 export async function httpJson(opts: JsonRequestOptions): Promise<ToolExecutionResult> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
@@ -58,7 +75,7 @@ export async function httpJson(opts: JsonRequestOptions): Promise<ToolExecutionR
     } catch {
       return { ok: true, content: truncate(text) };
     }
-    return { ok: true, content: truncate(JSON.stringify(parsed, null, 2)) };
+    return jsonToolResult(parsed);
   } catch (error) {
     if ((error as { name?: string }).name === 'AbortError') {
       return { ok: false, content: `Request timed out after ${opts.timeoutMs ?? DEFAULT_TIMEOUT_MS}ms: ${opts.url}` };
