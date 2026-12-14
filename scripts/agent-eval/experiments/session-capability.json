@@ -2,7 +2,7 @@
   "suiteRole": "capability",
   "suite": "scripts/agent-eval/quality-cases/capability.json",
   "trials": 3,
-  "concurrency": 4,
+  "concurrency": 12,
   "baseline": {
     "repoRoot": ".",
     "systemAppendix": "",

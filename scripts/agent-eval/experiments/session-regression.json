@@ -2,7 +2,7 @@
   "suiteRole": "regression",
   "suite": "scripts/agent-eval/quality-cases/regression.json",
   "trials": 3,
-  "concurrency": 4,
+  "concurrency": 12,
   "baseline": {
     "repoRoot": ".",
     "systemAppendix": "",
