@@ -81,7 +81,7 @@ export const agents = {
     faceHint: '不选就按名字决定。保存后，选择器、会话和群里都用这张脸。',
     bloubHint: '工作时持续运动，空闲时悬停可互动。遵循系统的“减少动态效果”设置。',
     faceStyle: {
-      bloub: 'Bloub 动态',
+      bloub: '软萌动态',
       classic: '经典',
       soft: '软萌机器人'
     },

@@ -81,7 +81,7 @@ export const agents = {
     faceHint: 'Leave these unset to follow the name. After you save, the picker, sessions and groups use this face.',
     bloubHint: 'Animates while working; hover to interact when idle. Respects your system’s reduced-motion preference.',
     faceStyle: {
-      bloub: 'Bloub animated',
+      bloub: 'Soft animated',
       classic: 'Classic',
       soft: 'Soft robot'
     },

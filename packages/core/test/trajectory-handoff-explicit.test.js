@@ -376,7 +376,7 @@ test('runTurnWithRetries answers from the pinned heuristic model', async () => {
       tools: [],
     });
     const text = result.assistantParts.filter((part) => part.type === 'text').map((part) => part.text).join('');
-    assert.match(text, /裸 agent runtime/);
+    assert.match(text, /本地演示模式/);
   } finally {
     if (previous === undefined) delete process.env.RAW_AGENT_VL_MODEL_NAME;
     else process.env.RAW_AGENT_VL_MODEL_NAME = previous;

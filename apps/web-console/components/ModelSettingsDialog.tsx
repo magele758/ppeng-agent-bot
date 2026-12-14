@@ -40,7 +40,9 @@ export function ModelSettingsDialog({ open, onClose, onCatalogChange }: ModelSet
             {t('common.close')}
           </button>
         </div>
-        <ModelProvidersCard heading={t('nav.modelProviders')} onCatalogChange={onCatalogChange} />
+        <div className="model-setup-dialog__body">
+          <ModelProvidersCard heading={t('nav.modelProviders')} inDialog onDone={onClose} onCatalogChange={onCatalogChange} />
+        </div>
       </div>
     </div>
   );

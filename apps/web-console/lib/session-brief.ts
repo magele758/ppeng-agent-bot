@@ -170,6 +170,11 @@ export function showProcessNote(brief: boolean, count: number): boolean {
   return !brief && count > 0;
 }
 
+/** 零消息空态不显示「过程已收起」横幅。 */
+export function shouldShowSessionBriefBanner(brief: boolean, empty: boolean): boolean {
+  return brief && !empty;
+}
+
 export function briefStreamSegments<T extends { kind: string; name?: string }>(segments: readonly T[]): { segments: T[]; hidden: T[] } {
   const kept: T[] = [];
   const hidden: T[] = [];

@@ -21,7 +21,17 @@ import './sections/settings/settings.css';
 export type ModelProvidersCardProps = {
   onCatalogChange?: (data: ModelProvidersResponse) => void;
   heading?: string;
+  inDialog?: boolean;
+  onDone?: () => void;
 };
+
+function showEmptyConfigureHint(loadState: 'loading' | 'ready' | 'failed', count: number, adding: boolean): boolean {
+  return loadState === 'ready' && count === 0 && !adding;
+}
+
+function showModelAddBar(inDialog: boolean | undefined, uiCount: number, adding: boolean): boolean {
+  return !(inDialog && uiCount === 0 && adding);
+}
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
 
@@ -34,7 +44,7 @@ function providerStatus(p: PublicModelProvider): 'error' | 'ok' | 'unchecked' | 
   return 'unchecked';
 }
 
-export function ModelProvidersCard({ onCatalogChange, heading }: ModelProvidersCardProps) {
+export function ModelProvidersCard({ onCatalogChange, heading, inDialog, onDone }: ModelProvidersCardProps) {
   const { t } = useI18n();
   const [advanced] = useAdvancedMode();
   const [data, setData] = useState<ModelProvidersResponse | null>(null);
@@ -212,7 +222,7 @@ export function ModelProvidersCard({ onCatalogChange, heading }: ModelProvidersC
 
         <GlobalDefaultModelSelect grouped={grouped} defaultRef={defaultRef} defaultLabel={defaultLabel} busy={busy} setDefault={setDefault} />
         <p className="muted small">{t('settings.model.globalDefault.description')}</p>
-        {loadState === 'ready' && !defaultOptions.length ? (
+        {showEmptyConfigureHint(loadState, defaultOptions.length, adding) ? (
           <div className="empty-hint">
             {t('settings.model.globalDefault.empty')}
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => setAdding(true)}>
@@ -221,21 +231,24 @@ export function ModelProvidersCard({ onCatalogChange, heading }: ModelProvidersC
           </div>
         ) : null}
 
-        <div className="model-add-bar">
-          <button
-            type="button"
-            className={`btn btn-sm${adding ? ' btn-ghost' : ' btn-primary'}`}
-            aria-expanded={adding}
-            onClick={() => setAdding((v) => !v)}
-          >
-            {adding ? t('more.collapseAdd') : t('more.addProvider')}
-          </button>
-        </div>
+        {showModelAddBar(inDialog, uiProviders.length, adding) ? (
+          <div className="model-add-bar">
+            <button
+              type="button"
+              className={`btn btn-sm${adding ? ' btn-ghost' : ' btn-primary'}`}
+              aria-expanded={adding}
+              onClick={() => setAdding((v) => !v)}
+            >
+              {adding ? t('more.collapseAdd') : t('more.addProvider')}
+            </button>
+          </div>
+        ) : null}
         {adding ? (
           <div className="model-add-panel">
             <ModelSetupForm
               onSaved={(next) => apply(next)}
               onCancel={() => setAdding(false)}
+              onDone={onDone}
             />
           </div>
         ) : null}

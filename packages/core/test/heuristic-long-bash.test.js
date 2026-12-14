@@ -105,7 +105,7 @@ test('heuristic fires long bash once, then replies with text', async () => {
     tools: []
   });
   assert.equal(afterTool.stopReason, 'end');
-  assert.ok(afterTool.assistantParts.some((p) => p.type === 'text' && p.text.includes('Heuristic')));
+  assert.ok(afterTool.assistantParts.some((p) => p.type === 'text' && p.text.includes('本地演示模式')));
 });
 
 test('heuristic session: after_text model view stubs consumed long bash', async (t) => {

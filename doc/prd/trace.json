@@ -3509,6 +3509,15 @@
       ]
     },
     {
+      "id": "ftue-wave1-onboarding-and-modals",
+      "title": "新用户首次体验第一批修复（模型首配、首屏演示与核心弹窗）",
+      "tests": [
+        "apps/web-console/lib/ftue-wave1.test.ts",
+        "packages/agent-loop/src/model/heuristic-demo-reply.test.ts",
+        "packages/core/test/anthropic-v1-normalize.test.js"
+      ]
+    },
+    {
       "id": "gateway-im-security",
       "title": "IM 网关入站安全（验签、去重、白名单、Bot 路由）",
       "tests": [

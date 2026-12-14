@@ -116,6 +116,9 @@ export function BotCreateForm({ existingNames, onCreated, onCancel }: BotCreateF
           <h3 className="ag-panel__title">{t('agents.bots.createTitle')}</h3>
           <p className="ag-panel__lead">{t('botSettings.createHint')}</p>
         </div>
+        <button type="button" className="btn btn-ghost btn-sm" data-testid="bot-create-close" aria-label={t('common.close')} onClick={onCancel} disabled={busy}>
+          {t('common.close')}
+        </button>
       </header>
       <form
         className="ag-form"

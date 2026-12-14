@@ -96,6 +96,45 @@
   gap: var(--ui-space-2);
 }
 
+.onboarding-banner--play {
+  margin-bottom: var(--ui-space-2);
+  padding: var(--ui-space-2) var(--ui-space-3);
+  gap: var(--ui-space-2);
+}
+.onboarding-banner--play .onboarding-banner__text {
+  flex: 1 1 220px;
+}
+.onboarding-banner--play .onboarding-banner__text p {
+  font-size: var(--ui-text-xs);
+}
+
+/* model setup dialog sticky header/body/footer */
+.model-setup-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(760px, 100%);
+  max-height: min(86vh, calc(100dvh - 56px));
+  overflow: hidden;
+  background: var(--ui-surface, var(--color-surface-base));
+  border: 1px solid var(--ui-border, var(--color-border-strong));
+  border-radius: var(--ui-radius-lg, 12px);
+}
+.model-setup-dialog__bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ui-space-2);
+  padding: var(--ui-space-3) var(--ui-space-4);
+  border-bottom: 1px solid var(--ui-border, var(--color-border-strong));
+}
+.model-setup-dialog__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 /* model wizard */
 .model-wizard {
   display: flex;
@@ -168,8 +207,13 @@
   gap: var(--ui-space-2);
 }
 .model-wizard__footer {
-  padding-top: var(--ui-space-2);
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  padding: var(--ui-space-3) 0;
+  margin-top: var(--ui-space-2);
   border-top: 1px solid var(--ui-border);
+  background: var(--ui-surface, var(--color-surface-base));
 }
 .wizard-advanced__body {
   margin-top: var(--ui-space-2);

@@ -1,7 +1,7 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 513,
+    "implemented": 514,
     "approved": 3,
     "draft": 13,
     "retired": 6
@@ -1945,6 +1945,13 @@
       "requirement": "Under the token budget, do NOT hard-slice history to MAX_VISIBLE_MESSAGES (24).\nCount cap must not drop the latest user message.\nAlways keep the original system prompt and the latest user message.\nWhen a cut is required, cut only on a closed tool wave (assistant tool_calls plus\nmatching tool results). Never leave a leading orphan tool message whose assistant\ntool_calls was dropped.\nIf a prefix must be dropped because the token budget is exceeded, use the existing\nautoCompact summary path; if summary fails, fall back to pin-user + closed-wave,\nnever the old blind slice.",
       "verificationStage": "software",
       "file": "acceptance/fold-visible-history.yaml"
+    },
+    {
+      "id": "ftue-wave1-onboarding-and-modals",
+      "title": "新用户首次体验第一批修复（模型首配、首屏演示与核心弹窗）",
+      "requirement": "分三批按顺序全修完。第一批是见效最快的首屏与配模型修复（Claude 地址、首页按钮样式与演示提醒、发送图标、两个弹窗固定底栏、清掉串台文字）。",
+      "verificationStage": "software",
+      "file": "acceptance/ftue-wave1-onboarding-and-modals.yaml"
     },
     {
       "id": "functional-group-disclosure",

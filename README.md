@@ -9,7 +9,8 @@
 ```bash
 git clone --depth 1 https://github.com/magele758/ppeng-agent-bot
 cd ppeng-agent-bot
-corepack enable && corepack prepare pnpm@10.29.2 --activate
+# Check pnpm first; if missing (or Node >=25 without Corepack), install via npm:
+pnpm --version || (command -v corepack >/dev/null && corepack enable && corepack prepare pnpm@10.29.2 --activate) || npm install -g pnpm@10.29.2
 pnpm install
 pnpm dev
 ```
@@ -179,7 +180,8 @@ Prerequisites: **Node.js 22+** (with built-in `node:sqlite` FTS5 support) and **
 ### 1. Launch Agent Lab in 60 Seconds (UI-First, Zero `.env` Copy Needed)
 
 ```bash
-corepack enable && corepack prepare pnpm@10.29.2 --activate
+# Check pnpm first; if missing (or Node >=25 without Corepack), install via npm:
+pnpm --version || (command -v corepack >/dev/null && corepack enable && corepack prepare pnpm@10.29.2 --activate) || npm install -g pnpm@10.29.2
 pnpm install
 pnpm dev
 ```

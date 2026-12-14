@@ -1314,16 +1314,15 @@ export class HeuristicModelAdapter implements ModelAdapter {
     }
 
     if (
-      lastUtterance.includes('hello') ||
       lastUtterance.includes('你好') ||
-      lastUtterance.includes('hi')
+      /\b(?:hello|hi)\b/i.test(lastUtterance)
     ) {
       return {
         stopReason: 'end',
         assistantParts: [
           {
             type: 'text',
-            text: '你好，我现在已经是一个基于工具循环的裸 agent runtime 了。你可以直接聊天，也可以让我读文件、跑命令、建任务。'
+            text: '你好！当前是本地演示模式（还没有连接真实大模型）。你可以先体验对话和界面；点击页面上的「去配置模型」填入 API Key 后，即可开始真实回答、读文件和执行任务。'
           }
         ]
       };
@@ -1350,7 +1349,7 @@ export class HeuristicModelAdapter implements ModelAdapter {
       assistantParts: [
         {
           type: 'text',
-          text: `Heuristic adapter reply: ${lastUserSummaryText(input.messages)}`
+          text: `【本地演示模式】当前尚未连接真实大模型，这里只是原样回显你的消息：「${lastUserSummaryText(input.messages)}」。请点击页面上的「去配置模型」填入 API Key（或连接本机 Ollama）后体验完整回答。`
         }
       ]
     };

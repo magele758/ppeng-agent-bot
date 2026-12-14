@@ -358,6 +358,11 @@ If a prefix must be dropped because the token budget is exceeded, use the existi
 autoCompact summary path; if summary fails, fall back to pin-user + closed-wave,
 never the old blind slice.
 
+## ftue-wave1-onboarding-and-modals
+新用户首次体验第一批修复（模型首配、首屏演示与核心弹窗）
+
+分三批按顺序全修完。第一批是见效最快的首屏与配模型修复（Claude 地址、首页按钮样式与演示提醒、发送图标、两个弹窗固定底栏、清掉串台文字）。
+
 ## functional-group-disclosure
 Bot 侧栏功能分组折叠与展开
 

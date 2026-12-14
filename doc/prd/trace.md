@@ -3095,6 +3095,14 @@ Fake-IP 策略与网页搜索设置接线
 
 - `packages/agent-loop/src/session/fold-budget.test.ts`
 
+### ftue-wave1-onboarding-and-modals
+
+新用户首次体验第一批修复（模型首配、首屏演示与核心弹窗）
+
+- `apps/web-console/lib/ftue-wave1.test.ts`
+- `packages/agent-loop/src/model/heuristic-demo-reply.test.ts`
+- `packages/core/test/anthropic-v1-normalize.test.js`
+
 ### gateway-im-security
 
 IM 网关入站安全（验签、去重、白名单、Bot 路由）

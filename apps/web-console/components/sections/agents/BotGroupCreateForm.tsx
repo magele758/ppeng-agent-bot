@@ -63,6 +63,9 @@ export function BotGroupCreateForm({ bots, onCreated, onCancel }: BotGroupCreate
           <h3 className="ag-panel__title">{t('agents.bots.groupTitle')}</h3>
           <p className="ag-panel__lead">{t('agents.bots.groupDesc')}</p>
         </div>
+        <button type="button" className="btn btn-ghost btn-sm" data-testid="bot-group-close" aria-label={t('common.close')} onClick={onCancel} disabled={busy}>
+          {t('common.close')}
+        </button>
       </header>
       {groupCreateNeedsRoster(bots.length) ? (
         <GroupCreateEmpty onCancel={onCancel} />
