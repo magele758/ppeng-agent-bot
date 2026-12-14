@@ -294,12 +294,26 @@ function applySecurityHeaders(response: ServerResponse<IncomingMessage>, isHtml:
   }
 }
 
-export function resolveStubLabUrl(sourceEnv: NodeJS.ProcessEnv = env): string {
+function isValidTcpPort(port: number): boolean {
+  return Number.isInteger(port) && port > 0 && port <= 65535;
+}
+
+function readExplicitLabUrl(sourceEnv: NodeJS.ProcessEnv): string | null {
   const explicit = String(sourceEnv.RAW_AGENT_LAB_URL ?? '').trim();
-  if (/^https?:\/\/[^\s"'<>]+$/i.test(explicit)) return explicit.replace(/\/+$/, '');
-  const port = Number(sourceEnv.RAW_AGENT_WEB_PORT ?? sourceEnv.PORT ?? '');
-  if (Number.isInteger(port) && port > 0 && port <= 65535) return `http://127.0.0.1:${port}`;
-  return 'http://127.0.0.1:33815';
+  return /^https?:\/\/[^\s"'<>]+$/i.test(explicit) ? explicit.replace(/\/+$/, '') : null;
+}
+
+function readStubPort(sourceEnv: NodeJS.ProcessEnv): number | null {
+  const raw = sourceEnv.RAW_AGENT_WEB_PORT || sourceEnv.PORT || '';
+  const port = Number(raw);
+  return isValidTcpPort(port) ? port : null;
+}
+
+export function resolveStubLabUrl(sourceEnv: NodeJS.ProcessEnv = env): string {
+  const explicit = readExplicitLabUrl(sourceEnv);
+  if (explicit) return explicit;
+  const port = readStubPort(sourceEnv);
+  return port ? `http://127.0.0.1:${port}` : 'http://127.0.0.1:33815';
 }
 
 function renderWebStubHtml(raw: Buffer, sourceEnv: NodeJS.ProcessEnv = env): Buffer {
@@ -312,6 +326,11 @@ function renderWebStubHtml(raw: Buffer, sourceEnv: NodeJS.ProcessEnv = env): Buf
     .replaceAll('http://127.0.0.1:33815', labUrl)
     .replaceAll(':33815', portSuffix);
   return Buffer.from(html, 'utf8');
+}
+
+function maybeRenderWebStubHtml(relative: string, raw: Buffer, sourceEnv: NodeJS.ProcessEnv): Buffer {
+  if (relative !== 'index.html') return raw;
+  return renderWebStubHtml(raw, sourceEnv);
 }
 
 async function serveStatic(pathname: string, response: ServerResponse<IncomingMessage>) {
@@ -340,7 +359,7 @@ async function serveStatic(pathname: string, response: ServerResponse<IncomingMe
   try {
     const raw = await readFile(sourcePath);
     const ct = typeMap[extname(sourcePath)] ?? 'text/plain; charset=utf-8';
-    const content = relative === 'index.html' ? renderWebStubHtml(raw, env) : raw;
+    const content = maybeRenderWebStubHtml(relative, raw, env);
     response.statusCode = 200;
     response.setHeader('content-type', ct);
     applySecurityHeaders(response, ct.startsWith('text/html'));

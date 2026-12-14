@@ -113,6 +113,61 @@ import { BotCreateForm } from './sections/agents/BotCreateForm';
 import { BotGroupCreateForm } from './sections/agents/BotGroupCreateForm';
 import { useLab } from './shell/LabProvider';
 import { approvalsForChat } from '@/lib/goal-chat-approvals';
+import { botSurfaceSendGuard, mergeFirstTaskExample, type DefaultBotLoadState } from '@/lib/ftue-wave2';
+
+function DefaultBotErrorBanner({
+  botSurface,
+  selectedSessionId,
+  botId,
+  state,
+  error,
+  onRetry
+}: {
+  botSurface: boolean;
+  selectedSessionId: string | null;
+  botId: string;
+  state?: DefaultBotLoadState;
+  error?: string;
+  onRetry?: () => void;
+}) {
+  const { t } = useI18n();
+  const guard = botSurfaceSendGuard({
+    playSurface: botSurface ? 'bot' : 'chat',
+    selectedSessionId,
+    botId,
+    botLoadState: state
+  });
+  if (guard !== 'error') return null;
+  return (
+    <div className="model-setup-banner" role="alert" data-testid="default-bot-load-error">
+      <span>{error || t('play.status.botLoadFailedRetry')}</span>
+      {onRetry ? (
+        <button type="button" className="btn btn-primary btn-sm" onClick={onRetry}>
+          {t('play.botHome.retry')}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+function handleCreatedGroupOpen(
+  closeDialog: () => void,
+  openGroup: (roomId: string) => void,
+  roomId?: string
+): void {
+  closeDialog();
+  if (roomId) openGroup(roomId);
+}
+
+function chooseFirstTaskExample(
+  currentDraft: string,
+  examplePrompt: string,
+  setDraft: (value: string) => void,
+  inputEl: HTMLTextAreaElement | null
+): void {
+  setDraft(mergeFirstTaskExample(currentDraft, examplePrompt));
+  inputEl?.focus({ preventScroll: true });
+}
 
 function isCoreExecAgent(id: string): boolean {
   return id === 'general' || id === 'main';
@@ -155,6 +210,9 @@ export interface PlayPanelProps {
   accountMenu?: ReactNode;
   /** Full session catalog. The sidebar `sessions` list omits bot child tasks. */
   catalogSessions?: SessionSummary[];
+  defaultBotLoadState?: DefaultBotLoadState;
+  defaultBotError?: string;
+  onRetryDefaultBot?: () => void;
 }
 
 function statusDotClass(status: string): string {
@@ -388,7 +446,10 @@ export function PlayPanel({
   onSessionFavorite,
   onOpenModelSetup,
   accountMenu,
-  catalogSessions
+  catalogSessions,
+  defaultBotLoadState,
+  defaultBotError,
+  onRetryDefaultBot
 }: PlayPanelProps) {
   const { t, locale } = useI18n();
   const [mobileSessionsOpen, setMobileSessionsOpen] = useState(false);
@@ -1100,7 +1161,7 @@ export function PlayPanel({
 
   const renderCreateDialog = () => (
     createKind ? <BotEntryDialog label={createKind === 'bot' ? t('play.newBot') : t('play.group.create')}>
-        {createKind === 'bot' ? <BotCreateForm existingNames={bots.map(bot => bot.name)} onCreated={bot => { upsertBot(bot); setCreateKind(null); void chat.selectBot(bot.id); void tick({ includePlayPanel: false }); }} onCancel={() => setCreateKind(null)} /> : <BotGroupCreateForm bots={botRoster} onCreated={() => setCreateKind(null)} onCancel={() => setCreateKind(null)} />}
+        {createKind === 'bot' ? <BotCreateForm existingNames={bots.map(bot => bot.name)} onCreated={bot => { upsertBot(bot); setCreateKind(null); void chat.selectBot(bot.id); void tick({ includePlayPanel: false }); }} onCancel={() => setCreateKind(null)} /> : <BotGroupCreateForm bots={botRoster} onCreated={(_title, roomId) => handleCreatedGroupOpen(() => setCreateKind(null), (id) => setOpenGroupId(id), roomId)} onCancel={() => setCreateKind(null)} />}
       </BotEntryDialog> : null
   );
 
@@ -1494,10 +1555,18 @@ export function PlayPanel({
   const renderComposerLead = () => (
     <>
                 <ModelOnboardingBanner compact onConfigure={onOpenModelSetup} />
+                <DefaultBotErrorBanner
+                  botSurface={botSurface}
+                  selectedSessionId={selectedSessionId}
+                  botId={chat.botId}
+                  state={defaultBotLoadState}
+                  error={defaultBotError}
+                  onRetry={onRetryDefaultBot}
+                />
                 <BotGoalLiveStrip botId={headerBotId} sessionId={selectedSessionId} />
                 {headerBotId && selectedSessionId && <DebugOnly><BotGoals key={`${headerBotId}:${selectedSessionId}`} botId={headerBotId} sessionId={selectedSessionId} selectedGoalId={chat.selectedGoalId} onSelectGoal={chat.setSelectedGoalId} /></DebugOnly>}
                 {(firstTask.phase === 'visible' || firstTask.storageFailed) && headerBotId &&
-                  <BotFirstTask key={headerBotId} storageFailed={firstTask.storageFailed} onDismiss={() => { firstTask.dismiss(); chat.playInputRef.current?.focus({ preventScroll: true }); }} botId={headerBotId} needsModel={chat.needsModelSetup} onChoose={chat.setPlayInput} onConfigureModel={onOpenModelSetup} />}
+                  <BotFirstTask key={headerBotId} storageFailed={firstTask.storageFailed} onDismiss={() => { firstTask.dismiss(); chat.playInputRef.current?.focus({ preventScroll: true }); }} botId={headerBotId} needsModel={chat.needsModelSetup} onChoose={(prompt) => chooseFirstTaskExample(chat.playInput, prompt, chat.setPlayInput, chat.playInputRef.current)} onConfigureModel={onOpenModelSetup} />}
                 {chat.needsModelSetup && selectedSessionId ? (
                   <div className="model-setup-banner" role="status">
                     <span>{t('play.chrome.needsModel')}</span>
@@ -1685,10 +1754,10 @@ export function PlayPanel({
   );
 
   const renderComposerDock = () => (
-                <div className={`chat-composer-dock${botSurface && !composerStatusText ? ' chat-composer-dock--empty' : ''}`}>
+                <div className="chat-composer-dock">
                   <div className="chat-composer-dock__left">
-                    {!botSurface ? <>
                     <div className="chat-composer-dock__pickers">
+                    {!botSurface ? <>
                     <ComposerModelPicker
                       options={enabledModelOptions}
                       modelRef={chat.modelRef}
@@ -1722,6 +1791,7 @@ export function PlayPanel({
                         ▾
                       </span>
                     </button>
+                    </> : null}
                     <WorkspacePicker
                       binding={chat.workspaceBinding}
                       bound={chat.workspaceBindingBound}
@@ -1729,7 +1799,6 @@ export function PlayPanel({
                       onAvailabilityChange={chat.setWorkspaceAvailability}
                     />
                     </div>
-                    </> : null}
                   </div>
                   <p
                     id="playStatus"

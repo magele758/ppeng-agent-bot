@@ -23,6 +23,14 @@ import { composerDraftSpot } from '@/lib/composer-draft';
 import { useComposerDraftScope } from './useComposerDraftScope';
 import { recapCommandShouldSend } from '@/lib/session-recap';
 import { noteBotFirstTaskSent } from '@/lib/bot-first-task';
+import {
+  botSurfaceSendGuard,
+  formatActionError,
+  isTerminalSseEvent,
+  resolveStreamFinishedStatus,
+  workspacePatchRevertsOnFailure,
+  type DefaultBotLoadState
+} from '@/lib/ftue-wave2';
 import { resolvePlayStatusForSession, type PlayStatusMessage } from '@/lib/play-status';
 
 import { botComposerStatusText, planBotComposerSend } from '@/lib/bot-chat-commands';
@@ -312,6 +320,85 @@ export interface PlayChatDeps {
   tick: (opts?: { includePlayPanel?: boolean }) => Promise<void>;
   /** Status from the shared session list, so a page that did not send can still follow. */
   sharedSessionStatus?: string;
+  defaultBotLoadState?: DefaultBotLoadState;
+}
+
+function nextTerminalSseFlag(current: boolean, event: string): boolean {
+  return current || isTerminalSseEvent(event);
+}
+
+function acknowledgeBotFirstTask(surface: PlaySurface): void {
+  if (surface === 'bot') noteBotFirstTaskSent();
+}
+
+function resolveBotBlockText(
+  botGuard: 'loading' | 'error' | null,
+  t: ReturnType<typeof useI18n>['t']
+): string | null {
+  if (botGuard === 'error') return t('play.status.botLoadFailedRetry');
+  if (botGuard === 'loading') return t('play.status.botNotReady');
+  return null;
+}
+
+function resolvePreSendBlock(input: {
+  workspaceBlocked: boolean;
+  workspaceReason?: string | null;
+  workspaceSaving: boolean;
+  botGuard: 'loading' | 'error' | null;
+  t: ReturnType<typeof useI18n>['t'];
+}): string | null {
+  if (input.workspaceSaving) return input.t('play.status.workspaceSaving');
+  if (input.workspaceBlocked) return input.workspaceReason || input.t('play.composer.workspaceBlocked');
+  return resolveBotBlockText(input.botGuard, input.t);
+}
+
+function finishWorkspacePatchError(input: {
+  error: unknown;
+  previous: WorkspaceBinding;
+  seq: number;
+  seqRef: React.MutableRefObject<number>;
+  setBinding: (binding: WorkspaceBinding) => void;
+  setStatus: (status: PlayStatusMessage) => void;
+}): void {
+  if (workspacePatchRevertsOnFailure(input.seq, input.seqRef.current)) {
+    input.setBinding(input.previous);
+  }
+  input.setStatus({ text: formatActionError(input.error), err: true });
+}
+
+async function persistWorkspaceBindingUpdate(input: {
+  next: WorkspaceBinding;
+  previous: WorkspaceBinding;
+  sid: string | null;
+  seqRef: React.MutableRefObject<number>;
+  savingRef: React.MutableRefObject<boolean>;
+  setBinding: (binding: WorkspaceBinding) => void;
+  setSaving: (saving: boolean) => void;
+  setStatus: (status: PlayStatusMessage) => void;
+  refresh: () => Promise<void>;
+}): Promise<void> {
+  input.setBinding(input.next);
+  if (!input.sid) return;
+  const seq = input.seqRef.current + 1;
+  input.seqRef.current = seq;
+  input.savingRef.current = true;
+  input.setSaving(true);
+  try {
+    await api(`/api/sessions/${encodeURIComponent(input.sid)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(workspaceBindingBody(input.next))
+    });
+    await input.refresh();
+  } catch (error) {
+    finishWorkspacePatchError({ error, previous: input.previous, seq, seqRef: input.seqRef, setBinding: input.setBinding, setStatus: input.setStatus });
+    await input.refresh();
+  } finally {
+    if (workspacePatchRevertsOnFailure(seq, input.seqRef.current)) {
+      input.savingRef.current = false;
+      input.setSaving(false);
+    }
+  }
 }
 
 function activeFollowMatches(follow: { sessionId: string; controller: AbortController; ready: Promise<void> } | null,
@@ -411,6 +498,11 @@ export function usePlayChat(deps: PlayChatDeps) {
   const [skillScope, setSkillScope] = useState<LabSkillScope>('full');
   const [taskModeBound, setTaskModeBound] = useState(false);
   const [workspaceBinding, setWorkspaceBinding] = useState<WorkspaceBinding>(defaultWorkspaceBinding);
+  const workspaceBindingRef = useRef(workspaceBinding);
+  workspaceBindingRef.current = workspaceBinding;
+  const [workspaceSaving, setWorkspaceSaving] = useState(false);
+  const workspaceSavingRef = useRef(false);
+  const workspaceSaveSeqRef = useRef(0);
   const [workspaceBindingBound, setWorkspaceBindingBound] = useState(false);
   const [workspaceAvailability, setWorkspaceAvailability] = useState<WorkspaceAvailability>(
     emptyWorkspaceAvailability
@@ -1528,20 +1620,17 @@ export function usePlayChat(deps: PlayChatDeps) {
 
   const saveWorkspaceBinding = useCallback(
     async (next: WorkspaceBinding) => {
-      setWorkspaceBinding(next);
-      const sid = selectedSessionRef.current;
-      if (!sid) return;
-      try {
-        await api(`/api/sessions/${encodeURIComponent(sid)}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(workspaceBindingBody(next))
-        });
-        await refreshPlayPanel();
-      } catch (e) {
-        setPlayStatus({ text: e instanceof Error ? e.message : String(e), err: true });
-        await refreshPlayPanel();
-      }
+      await persistWorkspaceBindingUpdate({
+        next,
+        previous: workspaceBindingRef.current,
+        sid: selectedSessionRef.current,
+        seqRef: workspaceSaveSeqRef,
+        savingRef: workspaceSavingRef,
+        setBinding: setWorkspaceBinding,
+        setSaving: setWorkspaceSaving,
+        setStatus: setPlayStatus,
+        refresh: refreshPlayPanel
+      });
     },
     [refreshPlayPanel, selectedSessionRef]
   );
@@ -1818,9 +1907,10 @@ export function usePlayChat(deps: PlayChatDeps) {
     };
 
     const reader = res.body?.getReader();
-    if (!reader) return;
+    if (!reader) return { endedCleanly: false };
     const dec = new TextDecoder();
     let buf = '';
+    let sawTerminal = false;
         type SseEventPayload = {
           type?: string;
           messageId?: string;
@@ -1974,12 +2064,14 @@ export function usePlayChat(deps: PlayChatDeps) {
       buf = feedSseBuffer(buf, value, dec, (event, payload) => {
         const p = payload as SseEventPayload;
         if (!liveTurnOnScreen(streamGeneration)) return;
+        sawTerminal = nextTerminalSseFlag(sawTerminal, event);
         applySseControl(event, p);
         applySseSaved(event, p);
         applySseModelText(event, p);
         applySseModelTools(event, p);
       });
     }
+    return { endedCleanly: sawTerminal };
   };
 
   /**
@@ -2178,7 +2270,6 @@ export function usePlayChat(deps: PlayChatDeps) {
   }, sessionId, message);
 
   const sendBotCommand = async (commandBotId: string, text: string) => {
-      noteBotFirstTaskSent();
       stopSpeechDictation();
       const generation = claimLiveTurn(liveTurnOwnerId(selectedSessionRef.current));
       setPlaySending(true);
@@ -2201,6 +2292,7 @@ export function usePlayChat(deps: PlayChatDeps) {
           };
         };
         assertLiveTurn(generation);
+        acknowledgeBotFirstTask(playSurface);
         acknowledgeLocalSendCommitted();
         clearComposerOnly();
         clearStreamingShell();
@@ -2261,11 +2353,20 @@ export function usePlayChat(deps: PlayChatDeps) {
       await sendBotCommand(commandBotId, text);
       return;
     }
-    if (workspaceAvailability.blocked) {
-      setPlayStatus({
-        text: workspaceAvailability.reason || t('play.composer.workspaceBlocked'),
-        err: true
-      });
+    const preSendBlock = resolvePreSendBlock({
+      workspaceBlocked: workspaceAvailability.blocked,
+      workspaceReason: workspaceAvailability.reason,
+      workspaceSaving: workspaceSavingRef.current,
+      botGuard: botSurfaceSendGuard({
+        playSurface,
+        selectedSessionId: selectedSessionRef.current,
+        botId: botIdRef.current,
+        botLoadState: deps.defaultBotLoadState
+      }),
+      t
+    });
+    if (preSendBlock) {
+      setPlayStatus({ text: preSendBlock, err: true });
       return;
     }
     const running = liveTurnRunning(liveOwnerRef.current, selectedSessionRef.current, playSending, Boolean(streamOverlay), waitTyping);
@@ -2426,7 +2527,6 @@ export function usePlayChat(deps: PlayChatDeps) {
     const clearOneShotGoal = () => setSelectedGoalId(nextStickyGoalId({ surface: playSurface, selectedGoalId: goalSnapshot, accepted: true }));
     const preview = userPreviewText(stripGoalDirectedPrefix(text) || t('play.attachment'), imageAssetIds);
     const beginStreamTurn = () => {
-      if (playSurface === 'bot') noteBotFirstTaskSent();
       acknowledgeLocalSendCommitted();
       requestScrollPlayToBottom();
       clearHeldAssistant();
@@ -2438,7 +2538,6 @@ export function usePlayChat(deps: PlayChatDeps) {
       clearOneShotGoal();
     };
     const beginWaitTurn = () => {
-      if (playSurface === 'bot') noteBotFirstTaskSent();
       acknowledgeLocalSendCommitted();
       requestScrollPlayToBottom();
       clearHeldAssistant();
@@ -2472,18 +2571,25 @@ export function usePlayChat(deps: PlayChatDeps) {
     }
 
     async function sendToSession(sid: string) {
+      let streamClean = true;
       if (useStream) {
         streamed = true;
         beginStreamTurn();
-        await readSseFetch(`/api/sessions/${sid}/stream`, commonBody(), undefined, { liveGen: generation });
+        const streamOutcome = await readSseFetch(`/api/sessions/${sid}/stream`, commonBody(), undefined, { liveGen: generation });
+        streamClean = streamOutcome.endedCleanly;
       } else {
         beginWaitTurn();
         await postMessage(`/api/sessions/${sid}/messages`, commonBody());
       }
       setSelectedGoalId(nextStickyGoalId({ surface: playSurface, selectedGoalId, accepted: true }));
       assertLiveTurn(generation);
+      acknowledgeBotFirstTask(playSurface);
       if (!useStream) finishLiveTurn(generation);
-      setPlayStatus({ text: t('play.status.sent'), ok: true, sessionId: sid });
+      const doneStatus = resolveStreamFinishedStatus(streamClean, {
+        okText: t('play.status.sent'),
+        interruptedText: t('play.status.streamInterruptedSynced')
+      });
+      setPlayStatus({ ...doneStatus, sessionId: sid });
       if (
         shouldRefreshSuggestion({
           botChat: playSurface === 'bot',
@@ -2510,14 +2616,20 @@ export function usePlayChat(deps: PlayChatDeps) {
       if (chat && useStream) {
         streamed = true;
         beginStreamTurn();
-        await readSseFetch('/api/chat/stream', body, undefined, { liveGen: generation });
+        const streamOutcome = await readSseFetch('/api/chat/stream', body, undefined, { liveGen: generation });
         setSelectedGoalId(nextStickyGoalId({ surface: playSurface, selectedGoalId, accepted: true }));
         assertLiveTurn(generation);
-        setPlayStatus({ text: t('play.status.streamDone'), ok: true, sessionId: selectedSessionRef.current });
+        acknowledgeBotFirstTask(playSurface);
+        const doneStatus = resolveStreamFinishedStatus(streamOutcome.endedCleanly, {
+          okText: t('play.status.streamDone'),
+          interruptedText: t('play.status.streamInterruptedSynced')
+        });
+        setPlayStatus({ ...doneStatus, sessionId: selectedSessionRef.current });
         return;
       }
       beginWaitTurn();
       const data = await postMessage(chat ? '/api/chat' : '/api/sessions', body);
+      acknowledgeBotFirstTask(playSurface);
       setSelectedGoalId(nextStickyGoalId({ surface: playSurface, selectedGoalId, accepted: true }));
       const sid = data.session.id;
       assertSessionClaim(generation, sid);
@@ -2731,6 +2843,7 @@ export function usePlayChat(deps: PlayChatDeps) {
     saveTaskMode,
     workspaceBinding,
     workspaceBindingBound,
+    workspaceSaving,
     workspaceAvailability,
     setWorkspaceAvailability,
     saveWorkspaceBinding,
@@ -2796,7 +2909,12 @@ export function usePlayChat(deps: PlayChatDeps) {
     cancelFileUpload: uploads.cancelUpload,
     attachmentUploading: uploads.uploading,
     attachmentLabels: uploads.labels,
-    composerUnavailable: [workspaceAvailability.blocked, uploads.uploading].includes(true),
+    composerUnavailable: [
+      workspaceAvailability.blocked,
+      workspaceSaving,
+      uploads.uploading,
+      Boolean(botSurfaceSendGuard({ playSurface, selectedSessionId, botId, botLoadState: deps.defaultBotLoadState }))
+    ].includes(true),
     handleUrlFetch,
     setPlayTitle,
     setPlayMeta,

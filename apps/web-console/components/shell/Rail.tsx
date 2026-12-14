@@ -193,6 +193,19 @@ function useRailFoot(children: ReactNode) {
   );
 }
 
+function MobileToolsIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <line x1="4" y1="6" x2="20" y2="6" />
+      <circle cx="9" cy="6" r="2" fill="currentColor" />
+      <line x1="4" y1="12" x2="20" y2="12" />
+      <circle cx="15" cy="12" r="2" fill="currentColor" />
+      <line x1="4" y1="18" x2="20" y2="18" />
+      <circle cx="10" cy="18" r="2" fill="currentColor" />
+    </svg>
+  );
+}
+
 export function Rail({ footer }: { footer?: ReactNode | ((collapsed: boolean) => ReactNode) }) {
   const { t } = useI18n();
   const { location, navigate, approvals } = useLab();
@@ -285,7 +298,7 @@ export function Rail({ footer }: { footer?: ReactNode | ((collapsed: boolean) =>
         })}
       </nav>
       {footNode}
-      <button type="button" className="mobile-tools-toggle btn btn-ghost" data-testid="mobile-tools-toggle" aria-label={t('mobile.tools')} aria-haspopup="dialog" onClick={() => setToolsOpen(true)}>•••</button>
+      <button type="button" className="mobile-tools-toggle btn btn-ghost" data-testid="mobile-tools-toggle" aria-label={t('mobile.tools')} aria-haspopup="dialog" onClick={() => setToolsOpen(true)}><MobileToolsIcon /></button>
       {toolsOpen ? <dialog ref={dialogRef} className="mobile-tools-dialog" aria-labelledby="mobile-tools-title" onClose={() => setToolsOpen(false)} onClick={e => { if (e.target === e.currentTarget) dialogRef.current?.close(); }}>
         <div className="mobile-tools-dialog__body">
           <header><h2 id="mobile-tools-title">{t('mobile.tools')}</h2><button type="button" className="btn btn-ghost" onClick={() => dialogRef.current?.close()}>{t('mobile.close')}</button></header>

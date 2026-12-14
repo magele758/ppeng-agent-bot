@@ -9,6 +9,7 @@ import { pickDefaultAgentId } from '@/lib/default-agent';
 import { useI18n } from '@/lib/i18n';
 import { leaveCancelsRun } from '@/lib/run-leave';
 import { createDefaultBotLoadGuard, defaultBotLoadMaySelect, startDefaultBotLoadEffect } from '@/lib/bot-console-selection';
+import { formatActionError, type DefaultBotLoadState } from '@/lib/ftue-wave2';
 import {
   visibleBotForSession,
   sessionsForPlaySurface,
@@ -29,6 +30,43 @@ function readOpeningBot(surface: PlaySurface, sessionId: string | null) {
 
 function openedDefault(data: OpenBotResponse) {
   return data.sessionId || data.session?.id ? data : undefined;
+}
+
+async function tryOpenSavedBot(
+  openingBotId: string,
+  maySelect: () => boolean,
+  selectInitialBot: (id: string, opened?: OpenBotResponse) => Promise<void>
+): Promise<boolean> {
+  if (!openingBotId) return false;
+  try {
+    const opened = await api(`/api/bots/${encodeURIComponent(openingBotId)}/open`, { method: 'POST' }) as OpenBotResponse;
+    if (!maySelect()) return true;
+    await selectInitialBot(openingBotId, opened);
+    return true;
+  } catch {
+    return !maySelect();
+  }
+}
+
+async function openOpeningOrDefaultBot(openingBotId: string, maySelect: () => boolean, selectInitialBot: (id: string, opened?: OpenBotResponse) => Promise<void>) {
+  if (await tryOpenSavedBot(openingBotId, maySelect, selectInitialBot)) return;
+  const data = (await api('/api/bot-work/default')) as OpenBotResponse & { bot: BotInfo };
+  if (!maySelect()) return;
+  await selectInitialBot(data.bot.id, openedDefault(data));
+}
+
+function cancelSessionWithReceipt(params: {
+  selectedSessionId: string | null;
+  stopLiveTurn: () => void;
+  tick: () => Promise<void>;
+  onFailed: (error: string) => void;
+}): void {
+  if (!leaveCancelsRun('stop')) return;
+  params.stopLiveTurn();
+  if (!params.selectedSessionId) return;
+  void api(`/api/sessions/${params.selectedSessionId}/cancel`, { method: 'POST' })
+    .then(() => params.tick())
+    .catch((cause) => params.onFailed(formatActionError(cause)));
 }
 
 /**
@@ -60,6 +98,9 @@ export function ChatSection({ active }: { active: boolean }) {
   const [sessionSidebarFilter, setSessionSidebarFilter] = useState('');
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [playSurface, setPlaySurfaceState] = useState<PlaySurface>('chat');
+  const [defaultBotLoadState, setDefaultBotLoadState] = useState<DefaultBotLoadState>('idle');
+  const [defaultBotError, setDefaultBotError] = useState('');
+  const [defaultBotRetryNonce, setDefaultBotRetryNonce] = useState(0);
   const lastChatSessionRef = useRef<string | null>(null);
   const lastBotSessionRef = useRef<string | null>(null);
   const playSurfaceRef = useRef<PlaySurface>(playSurface);
@@ -114,7 +155,8 @@ export function ChatSection({ active }: { active: boolean }) {
     openingBotId,
     onPlaySurfaceChange: setPlaySurface,
     tick,
-    sharedSessionStatus
+    sharedSessionStatus,
+    defaultBotLoadState
   });
 
   const defaultBotGuardRef = useRef<ReturnType<typeof createDefaultBotLoadGuard> | null>(null);
@@ -129,28 +171,23 @@ export function ChatSection({ active }: { active: boolean }) {
         const intentAtStart = chat.getBotSelectionVersion();
         const maySelect = () =>
           defaultBotLoadMaySelect(selectionAtStart, selectedSessionRef.current, isCancelled() || intentAtStart !== chat.getBotSelectionVersion());
+        setDefaultBotLoadState('loading');
+        setDefaultBotError('');
         try {
-          if (openingBotId) {
-            try {
-              const opened = await api(`/api/bots/${encodeURIComponent(openingBotId)}/open`, { method: 'POST' }) as OpenBotResponse;
-              if (!maySelect()) return;
-              await chat.selectInitialBot(openingBotId, opened);
-              return;
-            } catch {
-              if (!maySelect()) return;
-            }
-          }
-          if (!maySelect()) return;
-          const data = (await api('/api/bot-work/default')) as OpenBotResponse & { bot: BotInfo };
-          if (!maySelect()) return;
-          await chat.selectInitialBot(data.bot.id, openedDefault(data));
+          await openOpeningOrDefaultBot(openingBotId, maySelect, chat.selectInitialBot);
+          if (maySelect()) setDefaultBotLoadState('ready');
         } catch (e) {
-          if (maySelect()) chat.setPlayStatus({ text: String(e), err: true });
+          if (maySelect()) {
+            const msg = formatActionError(e);
+            setDefaultBotLoadState('error');
+            setDefaultBotError(msg);
+            chat.setPlayStatus({ text: msg, err: true });
+          }
         }
       }
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps -- chat callbacks are unstable; rerunning cancels the load that selects the bot.
-  }, [defaultBotGuard, playSurface, openingBotId, selectedSessionId]);
+  }, [defaultBotGuard, playSurface, openingBotId, selectedSessionId, defaultBotRetryNonce]);
 
   // Bot 表面锁定 bot.agentId；否则跟随会话 / 默认 Agent。
   // 必须在绘制前写上：目录按 id 排序，第一项是没有 bash 的 capability-prober，
@@ -319,16 +356,21 @@ export function ChatSection({ active }: { active: boolean }) {
           tick({ includePlayPanel: true })
         )
       }
-      onCancelSession={() => {
-        if (!leaveCancelsRun('stop')) return;
-        chat.stopLiveTurn();
-        if (!selectedSessionId) return;
-        void api(`/api/sessions/${selectedSessionId}/cancel`, { method: 'POST' }).then(() => tick());
-      }}
+      onCancelSession={() =>
+        cancelSessionWithReceipt({
+          selectedSessionId,
+          stopLiveTurn: chat.stopLiveTurn,
+          tick,
+          onFailed: (error) => chat.setPlayStatus({ text: t('play.status.stopFailed', { error }), err: true })
+        })
+      }
       onOpenTrace={() => navigate('settings', 'ops', 'trajectory')}
       onApprovalsChanged={() => void tick({ includePlayPanel: true })}
       onAttachStream={(sessionId) => chat.armLiveSessionStream(sessionId)}
       chat={chat}
+      defaultBotLoadState={defaultBotLoadState}
+      defaultBotError={defaultBotError}
+      onRetryDefaultBot={() => setDefaultBotRetryNonce((n) => n + 1)}
       sessionFilter={sessionSidebarFilter}
       onSessionFilterChange={setSessionSidebarFilter}
       favoritesOnly={favoritesOnly}

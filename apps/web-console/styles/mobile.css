@@ -27,23 +27,36 @@
     gap: 2px;
   }
   .lab-shell .lab-rail__link {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
     min-width: 0;
     min-height: 56px;
-    padding: 5px 2px;
+    padding: 6px 2px 4px;
     position: relative;
     justify-content: flex-start;
-    font-size: 11px;
+    font-size: 10.5px;
     text-align: center;
-    gap: 4px;
+    gap: 3px;
+  }
+  .lab-shell .lab-rail__icon {
+    flex: 0 0 20px;
+    width: 20px;
+    height: 20px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
   .lab-shell .lab-rail .lab-rail__label {
     position: static;
     clip: auto;
     width: auto;
+    max-width: 100%;
     height: auto;
     margin: 0;
-    overflow: visible;
+    overflow: hidden;
     white-space: normal;
+    word-break: keep-all;
     line-height: 1.15;
     flex: none;
   }
@@ -96,6 +109,9 @@
   }
   .lab-shell .chat-panel-header:not(.is-mobile-open) .chat-panel-header__details,
   .lab-shell .chat-panel-header:not(.is-mobile-open) .chat-panel-header__actions {
+    display: none;
+  }
+  .lab-shell .chat-panel-header.chat-panel-header--floating:has(.chat-panel-header__mobile-toggle):not(.is-mobile-open) .chat-panel-header__actions {
     display: none;
   }
   .lab-shell .chat-panel-header.is-mobile-open {
@@ -176,6 +192,25 @@
   .lab-shell .chat-feed { padding-inline: 12px; }
   .lab-shell .chat-bubble { max-width: 100%; overflow-wrap: anywhere; }
   .lab-shell .chat-bubble pre { max-width: 100%; overflow-x: auto; }
+  .lab-shell .chat-turn__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 6px;
+  }
+  .lab-shell .chat-turn__actions :is(button, a, .btn) {
+    white-space: nowrap;
+    min-height: 36px;
+    flex-shrink: 0;
+  }
+  .lab-shell .chat-send-btn,
+  .lab-shell .chat-mic-btn {
+    width: 40px;
+    height: 40px;
+    min-width: 40px;
+    min-height: 40px;
+  }
   .lab-shell .chat-composer-outer { padding: 8px 12px; }
   .lab-shell .chat-composer-input { font-size: 16px; max-height: min(160px, 25dvh); }
   .lab-shell .chat-composer-dock__left { min-width: 0; max-width: 100%; }

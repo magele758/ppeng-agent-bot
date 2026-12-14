@@ -3103,6 +3103,12 @@ Fake-IP 策略与网页搜索设置接线
 - `packages/agent-loop/src/model/heuristic-demo-reply.test.ts`
 - `packages/core/test/anthropic-v1-normalize.test.js`
 
+### ftue-wave2-workspace-races-mobile
+
+新用户首次体验第二批修复（工作区入口、竞态漏洞、手机端布局与审批群聊反馈）
+
+- `apps/web-console/lib/ftue-wave2.test.ts`
+
 ### gateway-im-security
 
 IM 网关入站安全（验签、去重、白名单、Bot 路由）

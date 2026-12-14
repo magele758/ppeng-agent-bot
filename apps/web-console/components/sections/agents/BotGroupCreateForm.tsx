@@ -10,13 +10,20 @@ import {
   toggleGroupMember,
   type BotGroupCreateBody
 } from '@/lib/bot-group';
+import { createdGroupRoomId } from '@/lib/ftue-wave2';
 import { useI18n } from '@/lib/i18n';
 import type { BotInfo } from '@/lib/types';
 
 interface BotGroupCreateFormProps {
   bots: readonly BotInfo[];
-  onCreated: (title: string) => void;
+  onCreated: (title: string, roomId?: string) => void;
   onCancel: () => void;
+}
+
+function GroupHostBadge({ isHost }: { isHost: boolean }) {
+  const { t } = useI18n();
+  if (!isHost) return null;
+  return <span className="chip chip-muted">{t('agents.bots.groupHostBadge')}</span>;
 }
 
 /** Create a group chat from bots that already exist. Does not create a Bot. */
@@ -43,12 +50,12 @@ export function BotGroupCreateForm({ bots, onCreated, onCancel }: BotGroupCreate
     setBusy(true);
     setError(null);
     try {
-      await api('/api/bot-rooms', {
+      const created = await api('/api/bot-rooms', {
         method: 'POST',
         body: JSON.stringify(body)
       });
       window.dispatchEvent(new CustomEvent(BOT_GROUPS_CHANGED_EVENT));
-      onCreated(body.title);
+      onCreated(body.title, createdGroupRoomId(created));
     } catch (err) {
       setError(groupCreateError(err, (error) => t('agents.bots.groupFailed', { error })));
     } finally {
@@ -107,6 +114,7 @@ export function BotGroupCreateForm({ bots, onCreated, onCancel }: BotGroupCreate
                       onChange={() => toggle(bot.id)}
                     />
                     <span>{bot.name}</span>
+                    <GroupHostBadge isHost={memberIds[0] === bot.id} />
                   </label>
                 </li>
               ))}

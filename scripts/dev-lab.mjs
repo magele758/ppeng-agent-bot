@@ -95,9 +95,7 @@ export async function launchDevLab({
     });
     const httpsAbort = new AbortController();
     let output = '';
-    const publishPorts = (ready) => {
-      portsInfo.at = new Date().toISOString();
-      writePorts(join(labRoot, '.agent-state', 'dev-lab.ports.json'), portsInfo);
+    const publishReadyBanner = (ready) => {
       log.log('');
       log.log('[dev-lab] ────────────────────────────────────────');
       log.log(`[dev-lab] Agent Lab  → ${portsInfo.labUrl}${ready ? ' (ready)' : ' (starting…)'}`);
@@ -114,10 +112,12 @@ export async function launchDevLab({
         { name: 'web', command: resolveBin('pnpm'), args: ['--filter', '@ppeng/agent-lab-web', 'run', 'dev', '-p', String(webPort), '-H', devWebHost(labRoot)], env: childEnv }
       ],
       onReady: () => {
+        portsInfo.at = new Date().toISOString();
+        writePorts(join(labRoot, '.agent-state', 'dev-lab.ports.json'), portsInfo);
         log.log(`[dev-lab] waiting for Agent Lab (${portsInfo.labUrl}) to respond…`);
         void waitReady({ labUrl: portsInfo.labUrl, signal: httpsAbort.signal }).then((ready) => {
           if (httpsAbort.signal.aborted) return;
-          publishPorts(ready);
+          publishReadyBanner(ready);
           void syncDevHttps({ root: labRoot, webPort, signal: httpsAbort.signal });
         });
       },
