@@ -408,7 +408,8 @@ export const play = {
     save: 'Save this reply',
     hint: 'Save this reply to Obsidian',
     saved: 'Saved to {path}',
-    vault: 'Open one Obsidian vault on the computer running Lab, then retry.',
+    vault: 'Open or configure an Obsidian vault on the computer running Lab, then retry.',
+    configureVault: 'Configure Obsidian vault',
     empty: 'This conversation has no text to save yet.',
     failed: 'Could not save the note: {detail}'
   },

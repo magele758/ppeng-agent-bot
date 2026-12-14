@@ -67,6 +67,7 @@ export function FieldRow({ id, label, hint, defaultText, isDefault = true, onRes
 export interface ChoiceOption<V extends string> {
   value: V;
   label: string;
+  disabled?: boolean;
 }
 
 export function SelectField<V extends string>({
@@ -92,7 +93,7 @@ export function SelectField<V extends string>({
         onChange={(e) => onChange(e.target.value as V)}
       >
         {options.map((o) => (
-          <option key={o.value} value={o.value}>
+          <option key={o.value} value={o.value} disabled={o.disabled}>
             {o.label}
           </option>
         ))}

@@ -560,3 +560,10 @@ html:is(:not([data-skin]), [data-skin="classic"]) body.lab-root .lab-rail.is-col
   padding: 0;
   justify-content: center;
 }
+
+html:is(:not([data-skin]), [data-skin="classic"]) body.lab-root .chip.is-on,
+html:is(:not([data-skin]), [data-skin="classic"]) body.lab-root .seg-option.is-on {
+  background: var(--ui-home-accent);
+  color: var(--ui-home-on-accent);
+  border-color: var(--ui-home-accent);
+}

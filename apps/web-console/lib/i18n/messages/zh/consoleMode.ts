@@ -11,8 +11,8 @@ export const consoleMode = {
   currentBadge: '当前：{mode}',
   searchLabBadge: '高级实验项',
   searchLabBanner: '搜索结果包含高级实验项，切换至高级实验版即可启用与管理。',
-  searchLabEntryHint: '该项属于高级实验模式',
-  searchSwitchToLab: '启用高级实验模式以展开全部实验设置',
+  searchLabEntryHint: '该项属于高级实验版（开启后可在设置中查看和配置此能力）',
+  searchSwitchToLab: '启用高级实验模式',
   hiddenCategoryHint: '当前为精简模式，切换到高级实验模式即可查看此分类。'
 };
 
@@ -27,6 +27,7 @@ export const behaviorPresets = {
   custom: '自定义参数',
   customHint: '当前底层参数已手动调整，可随时重新选择预设覆盖。',
   saveFailed: '预设未全部保存，请重试。',
+  partialFailed: '部分参数未保存（已保存 {ok} 项，失败 {failed} 项），已恢复原值，请重试。',
   steady: {
     name: '稳健 · 推荐',
     tagline: '适中思考，按需列出相关技能',

@@ -18,9 +18,10 @@ export const shell = {
   desc: {
     agents: '管理 Agent、Bot、团队协作与技能。',
     tasks: '任务队列、编排运行、审批与收件箱。',
+    tasksStandard: '任务队列、Bot 任务、工作流与审批收件箱。',
     knowledge: '查看与管理 Agent 的长期记忆、库页面与摄取配置。',
     ops: '会话轨迹、系统健康与诊断。',
-    settings: '常用项在前；实验特性单独成组。仍有少量分组需打开「显示高级」。可用搜索快速定位。'
+    settings: '常用项在前；勾选右上角「本页技术参数」可看更多细节，或切到高级实验版展开全部模块。'
   },
   sub: {
     agents: { agents: 'Agents', bots: 'Bots', teams: 'Teams', skills: '技能' },
@@ -29,8 +30,8 @@ export const shell = {
     ops: { trajectory: '会话轨迹', health: '系统健康' }
   },
   ui: {
-    advanced: '显示高级',
-    advancedHint: '显示不常用的高级设置',
+    advanced: '本页技术参数',
+    advancedHint: '仅展开当前页面内的低频技术选项（不影响全局控制台档位）',
     toggleGroup: '展开或收起：{title}'
   }
 };

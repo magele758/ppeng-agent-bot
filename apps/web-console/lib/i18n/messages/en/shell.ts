@@ -18,9 +18,10 @@ export const shell = {
   desc: {
     agents: 'Manage agents, bots, team collaboration and skills.',
     tasks: 'Task queue, orchestration runs, approvals and inbox.',
+    tasksStandard: 'Task queue, Bot tasks, workflows, and approvals inbox.',
     knowledge: 'Browse and manage long-term agent memory, library pages, and ingestion.',
     ops: 'Session trajectory, system health and diagnostics.',
-    settings: 'Common options come first; experimental options have their own group. A few groups still need Show advanced. Use search to jump.'
+    settings: 'Common options come first. Toggle Technical options for per-page tuning, or switch to Lab mode for experimental modules.'
   },
   sub: {
     agents: { agents: 'Agents', bots: 'Bots', teams: 'Teams', skills: 'Skills' },
@@ -29,8 +30,8 @@ export const shell = {
     ops: { trajectory: 'Trajectory', health: 'System health' }
   },
   ui: {
-    advanced: 'Show advanced',
-    advancedHint: 'Show less common advanced settings',
+    advanced: 'Technical options',
+    advancedHint: 'Reveal less-common technical options on this page only (separate from Standard/Lab mode)',
     toggleGroup: 'Toggle: {title}'
   }
 };

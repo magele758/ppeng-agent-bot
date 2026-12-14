@@ -18,7 +18,8 @@ export const memory = {
     project: { label: 'Project memory', desc: 'Background, rules and conclusions for one project, used by all of its agents.' }
   },
   searchLabel: 'Search memories',
-  searchPh: 'Search memories by key or content',
+  searchPh: 'Search memories by name or content',
+  listTitle: 'Saved memories',
   clearSearch: 'Clear search',
   noMatchTitle: 'No matching memories',
   noMatchDesc: 'Try a different keyword, or clear the search to see everything.',
@@ -26,7 +27,7 @@ export const memory = {
   emptyDesc: 'What agents learn in conversations shows up here automatically, and you can add one by hand below.',
   count: '{n}',
   addTitle: 'Add a memory',
-  keyLabel: 'Key',
+  keyLabel: 'Name (key)',
   keyPh: 'e.g. favorite_language',
   valueLabel: 'Content',
   valuePh: 'e.g. Prefers TypeScript',

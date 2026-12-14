@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { MemorySuppressions } from './MemorySuppressions';
 import { api } from '@/lib/api';
+import { buildMemoryQueryParams } from '@/lib/ftue-wave3';
 import { useI18n, type MessageKey } from '@/lib/i18n';
 import { useLab } from './shell/LabProvider';
 import { EmptyState, SettingsGroup } from './ui';
@@ -85,7 +86,7 @@ export function MemoryPanel() {
 
   const loadEntries = useCallback(async () => {
     try {
-      const q = new URLSearchParams({ scope, limit: '200' });
+      const q = buildMemoryQueryParams(scope, selectedSessionId);
       const res = (await api(`/api/memory?${q}`)) as { entries?: MemoryEntryRow[]; items?: MemoryEntryRow[] };
       setRows(res.entries ?? res.items ?? []);
       setErr(null);
@@ -94,7 +95,7 @@ export function MemoryPanel() {
     } finally {
       setLoaded(true);
     }
-  }, [scope]);
+  }, [scope, selectedSessionId]);
 
   const loadSettings = useCallback(async () => {
     const data = (await api('/api/memory/settings')) as { settings: MemorySettings; source?: string };
@@ -223,6 +224,39 @@ export function MemoryPanel() {
         </div>
 
         <MemorySuppressions revision={rows} onRestore={loadEntries} />
+      </SettingsGroup>
+
+      <SettingsGroup
+        title={t('memory.addTitle')}
+        description={scopeMeta ? t(`memory.scopes.${scopeMeta.slug}.label` as MessageKey) : undefined}
+        collapsible
+        defaultOpen
+      >
+        <div className={styles.addGrid}>
+          <label className={styles.field}>
+            <span>{t('memory.keyLabel')}</span>
+            <input id="memoryKey" className="input" placeholder={t('memory.keyPh')} value={draft.key} onChange={(e) => setDraft({ ...draft, key: e.target.value })} />
+          </label>
+          <label className={styles.field}>
+            <span>{t('memory.valueLabel')}</span>
+            <input id="memoryValue" className="input" placeholder={t('memory.valuePh')} value={draft.value} onChange={(e) => setDraft({ ...draft, value: e.target.value })} />
+          </label>
+        </div>
+        {sessionBlocked ? <p className="muted">{t('memory.needsSession')}</p> : null}
+        <div className={styles.actions}>
+          <button
+            type="button"
+            id="btnMemoryAdd"
+            className="btn btn-primary"
+            disabled={busy || sessionBlocked || !canAddMemory(draft)}
+            onClick={() => void addEntry()}
+          >
+            {t('memory.add')}
+          </button>
+        </div>
+      </SettingsGroup>
+
+      <SettingsGroup title={t('memory.listTitle')}>
         <div className={styles.toolbar}>
           <input
             id="memorySearch"
@@ -323,35 +357,6 @@ export function MemoryPanel() {
             ))}
           </div>
         )}
-      </SettingsGroup>
-
-      <SettingsGroup
-        title={t('memory.addTitle')}
-        description={scopeMeta ? t(`memory.scopes.${scopeMeta.slug}.label` as MessageKey) : undefined}
-        collapsible
-      >
-        <div className={styles.addGrid}>
-          <label className={styles.field}>
-            <span>{t('memory.keyLabel')}</span>
-            <input id="memoryKey" className="input" placeholder={t('memory.keyPh')} value={draft.key} onChange={(e) => setDraft({ ...draft, key: e.target.value })} />
-          </label>
-          <label className={styles.field}>
-            <span>{t('memory.valueLabel')}</span>
-            <input id="memoryValue" className="input" placeholder={t('memory.valuePh')} value={draft.value} onChange={(e) => setDraft({ ...draft, value: e.target.value })} />
-          </label>
-        </div>
-        {sessionBlocked ? <p className="muted">{t('memory.needsSession')}</p> : null}
-        <div className={styles.actions}>
-          <button
-            type="button"
-            id="btnMemoryAdd"
-            className="btn btn-primary"
-            disabled={busy || sessionBlocked || !canAddMemory(draft)}
-            onClick={() => void addEntry()}
-          >
-            {t('memory.add')}
-          </button>
-        </div>
       </SettingsGroup>
 
       <SettingsGroup

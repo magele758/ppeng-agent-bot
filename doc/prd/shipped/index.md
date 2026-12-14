@@ -2,7 +2,7 @@
 
 # 已经开发的功能
 
-已实现 515 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
+已实现 516 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
 
 ## a2ui（1）
 
@@ -540,12 +540,13 @@
 
 - `fold-visible-history` 折叠历史保留用户问题
 
-## ftue（2）
+## ftue（3）
 
 需求正文见 [other](other.md)。
 
 - `ftue-wave1-onboarding-and-modals` 新用户首次体验第一批修复（模型首配、首屏演示与核心弹窗）
 - `ftue-wave2-workspace-races-mobile` 新用户首次体验第二批修复（工作区入口、竞态漏洞、手机端布局与审批群聊反馈）
+- `ftue-wave3-settings-emptystates-copy` 新用户首次体验第三批修复（设置页精简、配色统一、空白页引导与文案去黑话）
 
 ## functional（1）
 
