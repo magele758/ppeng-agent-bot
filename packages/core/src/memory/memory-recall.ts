@@ -15,7 +15,13 @@ import { DREAM_SCOPE_MARKER_RE, dreamRunKey, memoryJournalDirectory } from './me
 import { fetchMemoryQueryEmbedding, memoryEmbeddingRequested } from './memory-embedding.js';
 import { hybridRankIds, rankByCosine } from './memory-hybrid.js';
 import { formatCoreRecallSection } from './memory-gate.js';
-import { defaultMemorySettings, type MemorySettings } from './memory-settings.js';
+import {
+  computeMemoryTier,
+  renderCompactDashboard,
+  type CompactDashboardInput,
+  type CompactDashboardOutput
+} from './memory-dashboard.js';
+import { defaultMemorySettings, type MemoryCompilerMode, type MemorySettings } from './memory-settings.js';
 import { lexicalOverlapScore } from './memory-semantic-merge.js';
 import type { AgentMemoryStore } from './store.js';
 import type { AgentMemory, MemoryFilter, UserProfile } from './types.js';
@@ -66,6 +72,10 @@ export interface RecallContext {
   queryEmbedding?: number[] | null;
   /** Stored item vectors (SQLite JSON). Function or map. */
   embeddings?: Map<string, number[]> | ((id: string) => number[] | null);
+  /** Top-layer compilation mode: 'full' (default four-slot) or 'index' (compact dashboard + pointers). */
+  compilerMode?: MemoryCompilerMode;
+  /** Optional pre-rendered compact Wiki index for 'index' mode. */
+  wikiIndex?: string;
 }
 
 function recencyScore(updatedAt: string, now = Date.now()): number {
@@ -159,11 +169,14 @@ function userRecallRows(ctx: RecallContext, query: string, botAgentId?: string):
   // single kind of user memory fills the general importance ranking.
   const semantic = ctx.store.search({ ...filter, namespace: 'semantic', orderBy: 'importance' });
   const episodic = ctx.store.search({ ...filter, namespace: 'episodic', limit: 20 });
+  const frequent = ctx.compilerMode === 'index'
+    ? ctx.store.search({ ...filter, orderBy: 'access_count', limit: 20 })
+    : [];
   // Legacy user-wide memories have no tenant. A concrete foreign tenant never
   // participates, including when the current session has no tenant metadata.
   const allowedTenant = (memory: AgentMemory) => !memory.tenantId || memory.tenantId === ctx.tenantId;
   const allowedOwner = (memory: AgentMemory) => memory.userId === ctx.userId && (memory.agentId || undefined) === botAgentId;
-  return [...new Map([...matches, ...important, ...semantic, ...episodic]
+  return [...new Map([...matches, ...important, ...semantic, ...episodic, ...frequent]
     .filter(allowedTenant)
     .filter(allowedOwner)
     .map((row) => [row.id, row])).values()];
@@ -245,7 +258,77 @@ function renderWorkingRecall(rows: AgentMemory[], query: string, ctx: RecallCont
   return raw.length > WORKING_RECALL_MAX ? `${raw.slice(0, WORKING_RECALL_MAX)}\n...[工作记忆已截断]` : raw;
 }
 
-export { filterSuppressedJournalText, isJournalLineSuppressed, suppressedFactKeysForScope };
+export {
+  computeMemoryTier,
+  filterSuppressedJournalText,
+  isJournalLineSuppressed,
+  renderCompactDashboard,
+  suppressedFactKeysForScope,
+  type CompactDashboardInput,
+  type CompactDashboardOutput
+};
+
+const ACTIVE_CONCLUSION_KEY_RE = /^(?:compact:|goal:|plan:|conclusion:|objective:|todo:|summary:)/i;
+
+function isNotRefuted(row: AgentMemory): boolean {
+  return row.verificationState !== 'refuted';
+}
+
+function isActiveWorkingConclusion(row: AgentMemory): boolean {
+  if (isSessionContinuityRow(row)) return true;
+  return ACTIVE_CONCLUSION_KEY_RE.test(row.key) || row.importance >= 0.75 || row.confidence === 'high';
+}
+
+function hasSafeWorkingLog(ctx: RecallContext): boolean {
+  if (!ctx.workingLogPath) return false;
+  try {
+    return existsSync(ctx.workingLogPath);
+  } catch {
+    return false;
+  }
+}
+
+function recallCompactIndexMode(
+  ctx: RecallContext,
+  query: string,
+  userProfile: string,
+  userRows: AgentMemory[]
+): RecallSources {
+  const eligibleUsers = hybridOrderMemories(
+    userRows.filter((row) => isNotRefuted(row) && isWorkingRecallEligible(row)),
+    query,
+    ctx
+  );
+  const promotedCore: AgentMemory[] = [];
+  const indexEntries: AgentMemory[] = [];
+  for (const row of eligibleUsers) {
+    const tier = computeMemoryTier(row);
+    if (tier === 'core') promotedCore.push(row);
+    else if (tier === 'index') indexEntries.push(row);
+  }
+
+  const eligibleSessions = hybridOrderMemories(
+    sessionRecallRows(ctx).filter((row) => isNotRefuted(row) && isWorkingRecallEligible(row)),
+    query,
+    ctx
+  );
+  const workingConclusions: AgentMemory[] = [];
+  for (const row of eligibleSessions) {
+    if (computeMemoryTier(row) === 'archive') continue;
+    if (isActiveWorkingConclusion(row)) workingConclusions.push(row);
+    else indexEntries.push(row);
+  }
+
+  const dashboard = renderCompactDashboard({
+    userProfile,
+    promotedCore,
+    indexEntries,
+    workingConclusions,
+    wikiIndex: ctx.wikiIndex,
+    hasWorkingLogs: hasSafeWorkingLog(ctx)
+  });
+  return { userProfile, core: dashboard.core, working: dashboard.working, workingFile: dashboard.workingFile };
+}
 
 export function recallProgressive(ctx: RecallContext): RecallSources {
   const query = (ctx.query || '').trim();
@@ -253,13 +336,17 @@ export function recallProgressive(ctx: RecallContext): RecallSources {
   const userProfile = ctx.userId && !botAgentId?.startsWith('room:')
     ? renderUserProfile(ctx.store.getUserProfile(ctx.userId)) : '';
   const userRows = userRecallRows(ctx, query, botAgentId);
-  const semantic = hybridOrderMemories(userRows.filter(isSemanticRecallRow), query, ctx);
+  if (ctx.compilerMode === 'index') {
+    return recallCompactIndexMode(ctx, query, userProfile, userRows);
+  }
+
+  const semantic = hybridOrderMemories(userRows.filter((row) => isNotRefuted(row) && isSemanticRecallRow(row)), query, ctx);
   const core = formatCoreRecallSection(semantic.map((row) => ({
     category: categoryOf(row),
     content: row.value,
     importance: row.importance
   })), CORE_RECALL_MAX);
-  const workingRows = [...sessionRecallRows(ctx), ...userRows.filter(isEpisodicRecallRow)];
+  const workingRows = [...sessionRecallRows(ctx), ...userRows.filter(isEpisodicRecallRow)].filter(isNotRefuted);
   const working = renderWorkingRecall(workingRows, query, ctx);
 
   const workingFile = grepWorkingFile({
@@ -308,12 +395,13 @@ export async function recallProgressiveAsync(
       ctx.onDiagnostic?.({ code: 'stored_embeddings_unavailable', mode: 'lexical', reason: 'Stored embeddings unavailable; using lexical recall.' });
     }
   }
+  const compilerMode = ctx.compilerMode ?? settings.compilerMode;
   try {
-    return recallProgressive({ ...ctx, queryEmbedding, embeddings });
+    return recallProgressive({ ...ctx, compilerMode, queryEmbedding, embeddings });
   } catch (error) {
     if (!queryEmbedding?.length) throw error;
     ctx.onDiagnostic?.({ code: 'stored_embeddings_unavailable', mode: 'lexical', reason: 'Hybrid retrieval unavailable; using lexical recall.' });
-    return recallProgressive({ ...ctx, queryEmbedding: null, embeddings: undefined });
+    return recallProgressive({ ...ctx, compilerMode, queryEmbedding: null, embeddings: undefined });
   }
 }
 
