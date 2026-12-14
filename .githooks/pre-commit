@@ -1,0 +1,8 @@
+#!/bin/sh
+# git commit --no-verify skips this file. There is no second skip switch.
+if [ "${CI:-}" = "true" ] || [ "${CI:-}" = "1" ]; then
+  exit 0
+fi
+root=$(git rev-parse --show-toplevel) || exit 0
+cd "$root" || exit 0
+exec node scripts/ci/pre-commit-check.mjs
