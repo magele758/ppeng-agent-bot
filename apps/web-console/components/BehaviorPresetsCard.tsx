@@ -39,22 +39,33 @@ function reloadPresetResources(resources: PresetResources) {
   return Promise.all(Object.values(resources).map((resource) => resource.reload()));
 }
 
-async function writePreset(resources: PresetResources, id: BehaviorPresetId): Promise<boolean> {
+async function writePreset(resources: PresetResources, id: BehaviorPresetId): Promise<{ ok: number; failed: number }> {
   const results = await Promise.allSettled(behaviorPresetUpdates(id).map(({ setting, patch }) =>
     resources[setting].save(patch)
   ));
-  const saved = results.every((result) => result.status === 'fulfilled' && result.value);
-  if (!saved) await reloadPresetResources(resources);
-  return saved;
+  const ok = results.filter((result) => result.status === 'fulfilled' && result.value).length;
+  const failed = results.length - ok;
+  if (failed > 0) await reloadPresetResources(resources);
+  return { ok, failed };
 }
 
 // A category change can remount the card while requests from the previous instance are pending.
 let presetSaveQueue = Promise.resolve();
 
 function savePreset(resources: PresetResources, id: BehaviorPresetId) {
-  const saved = presetSaveQueue.then(() => writePreset(resources, id));
-  presetSaveQueue = saved.then(() => undefined, () => undefined);
-  return saved;
+  const outcome = presetSaveQueue.then(() => writePreset(resources, id));
+  presetSaveQueue = outcome.then(() => undefined, () => undefined);
+  return outcome;
+}
+
+function CustomPresetNotice({ show }: { show: boolean }) {
+  const { t } = useI18n();
+  if (!show) return null;
+  return (
+    <p className="muted" data-testid="behavior-preset-custom" style={{ margin: '0 0 8px' }}>
+      <strong>{t('behaviorPresets.custom')}</strong> · {t('behaviorPresets.customHint')}
+    </p>
+  );
 }
 
 function PresetButton({ id, active, busy, onApply }: {
@@ -74,14 +85,25 @@ function PresetButton({ id, active, busy, onApply }: {
       onClick={() => onApply(id)}
       style={{
         display: 'flex', flexDirection: 'column', justifyContent: 'start', alignItems: 'start',
-        gap: 6, padding: 12, height: '100%', textAlign: 'start', whiteSpace: 'normal'
+        gap: 6, padding: '12px 14px', height: '100%', textAlign: 'start', whiteSpace: 'normal',
+        lineHeight: 1.45
       }}
     >
-      <strong>{t(`behaviorPresets.${id}.name`)}</strong>
-      <span>{t(`behaviorPresets.${id}.tagline`)}</span>
-      {active ? <small>{t('behaviorPresets.active')}</small> : null}
+      <strong style={{ fontWeight: 600 }}>{t(`behaviorPresets.${id}.name`)}</strong>
+      <span style={{ fontWeight: 400, opacity: 0.9 }}>{t(`behaviorPresets.${id}.tagline`)}</span>
+      {active ? <small style={{ fontWeight: 500, opacity: 0.85 }}>{t('behaviorPresets.active')}</small> : null}
     </button>
   );
+}
+
+function presetSaveStatus(
+  outcome: { ok: number; failed: number },
+  id: BehaviorPresetId,
+  t: ReturnType<typeof useI18n>['t']
+): SettingsStatus {
+  if (outcome.failed === 0) return { kind: 'ok', text: t('behaviorPresets.applied', { name: t(`behaviorPresets.${id}.name`) }) };
+  if (outcome.ok > 0) return { kind: 'err', text: t('behaviorPresets.partialFailed', { ok: outcome.ok, failed: outcome.failed }) };
+  return { kind: 'err', text: t('behaviorPresets.saveFailed') };
 }
 
 export function BehaviorPresetsCard() {
@@ -96,12 +118,11 @@ export function BehaviorPresetsCard() {
   const apply = async (id: BehaviorPresetId) => {
     setBusy(true);
     setStatus({ kind: 'ok', text: t('behaviorPresets.applying') });
-    const failed: SettingsStatus = { kind: 'err', text: t('behaviorPresets.saveFailed') };
     try {
-      const saved = await savePreset(resources, id);
-      setStatus(saved ? { kind: 'ok', text: t('behaviorPresets.applied', { name: t(`behaviorPresets.${id}.name`) }) } : failed);
+      const outcome = await savePreset(resources, id);
+      setStatus(presetSaveStatus(outcome, id, t));
     } catch {
-      setStatus(failed);
+      setStatus({ kind: 'err', text: t('behaviorPresets.saveFailed') });
     } finally {
       setBusy(false);
     }
@@ -110,7 +131,8 @@ export function BehaviorPresetsCard() {
   return (
     <SettingsGroup id="card-behavior-presets" title={t('behaviorPresets.title')} description={t('behaviorPresets.desc')}>
       <LoadGate ready={states.every((resource) => resource.settings !== null)} error={error} onRetry={() => void reloadPresetResources(resources)}>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 10rem), 1fr))', gap: 8 }}>
+        <CustomPresetNotice show={active === null} />
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 12rem), 1fr))', gap: 10 }}>
           {BEHAVIOR_PRESET_IDS.map((id) => (
             <PresetButton key={id} id={id} active={id === active} busy={busy} onApply={apply} />
           ))}

@@ -35,6 +35,8 @@ export const agents = {
     searchPh: 'Search by name, title or description',
     searchAria: 'Search bots',
     agentChip: 'Agent: {agent}',
+    agentDefault: 'Dedicated Bot',
+    defaultCardDesc: 'Click to inspect settings or start chatting',
     createTitle: 'New Bot',
     createDesc: 'Give your Bot a name and choose a face and color. Leave them unselected to generate its look from the name.',
     nameLabel: 'Name',

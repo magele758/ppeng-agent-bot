@@ -51,7 +51,9 @@ function LabSearchPreview({ title }: { title: string }) {
   const { t } = useI18n();
   return (
     <SettingsGroup title={title} description={t('consoleMode.searchLabEntryHint')}>
-      <EditionModeSwitchButton next="lab" label={t('consoleMode.searchSwitchToLab')} />
+      <div className="settings-lab-preview">
+        <EditionModeSwitchButton next="lab" label={t('consoleMode.searchSwitchToLab')} />
+      </div>
     </SettingsGroup>
   );
 }

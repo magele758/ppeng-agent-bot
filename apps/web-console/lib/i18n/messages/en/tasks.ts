@@ -89,6 +89,8 @@ export const tasks = {
     bandDone: 'Completed & cancelled',
     selectItemPrompt: 'Select an item to inspect',
     selectItemHint: 'Pick a task, scheduled post, or background job on the left to inspect its details, timeline, and actions.',
+    queueEmptyCta: 'Start a task with your Bot',
+    queueEmptyBotTasks: 'View Bot tasks',
     descriptionHeading: 'Description',
     blockedByHeading: 'Blocked by',
     timelineHeading: 'Timeline',

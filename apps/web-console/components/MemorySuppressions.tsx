@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { api } from '@/lib/api';
+import { shouldHideEmptySuppressions } from '@/lib/ftue-wave3';
 import { useI18n } from '@/lib/i18n';
 
 type Suppression = { id: string; memory: {key: string; value: string}; blockedCount: number };
@@ -18,11 +19,13 @@ export function MemorySuppressions({ agentId, revision, onRestore }: {agentId?: 
       .catch(e => {if (!controller.signal.aborted) setError(String(e));});
     return () => controller.abort();
   }, [agentId, revision, reload]);
-  return <section data-testid="memory-suppressions">
+  const visibleRows = data.owner === agentId ? data.rows : [];
+  const emptyHidden = shouldHideEmptySuppressions(visibleRows.length, error);
+  return <section data-testid="memory-suppressions" hidden={emptyHidden}>
     <h3>{t('memory.suppressionTitle')}</h3>
     <p>{t('memory.suppressionHint')}</p>
     {error && <p role="alert">{error}</p>}
-    {(data.owner === agentId ? data.rows : []).map(row => <article key={row.id}>
+    {visibleRows.map(row => <article key={row.id}>
       <strong>{row.memory.key}</strong><p>{row.memory.value}</p>
       <p>{t('memory.suppressionReason', {count: row.blockedCount})}</p>
       <button disabled={busy} onClick={() => {

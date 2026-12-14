@@ -35,6 +35,8 @@ export const agents = {
     searchPh: '按名称、标题或描述搜索',
     searchAria: '搜索 Bot',
     agentChip: 'Agent：{agent}',
+    agentDefault: '专属 Bot',
+    defaultCardDesc: '点击打开详情或开始对话',
     createTitle: '新建 Bot',
     createDesc: '起一个名字，选择喜欢的脸型和颜色。不选则按名称自动生成。',
     nameLabel: '名称',

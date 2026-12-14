@@ -18,7 +18,8 @@ export const memory = {
     project: { label: '项目记忆', desc: '与某个项目相关的背景、规范与结论，供该项目的所有 Agent 使用。' }
   },
   searchLabel: '搜索记忆',
-  searchPh: '按键或内容搜索记忆',
+  searchPh: '按名称或内容搜索记忆',
+  listTitle: '已保存的记忆',
   clearSearch: '清除搜索',
   noMatchTitle: '没有匹配的记忆',
   noMatchDesc: '换个关键词试试，或清除搜索查看全部。',
@@ -26,7 +27,7 @@ export const memory = {
   emptyDesc: 'Agent 在对话中学到的内容会自动出现在这里，你也可以在下方手动添加一条。',
   count: '{n} 条',
   addTitle: '添加记忆',
-  keyLabel: '键',
+  keyLabel: '名称（键）',
   keyPh: '例如：favorite_language',
   valueLabel: '内容',
   valuePh: '例如：偏好 TypeScript',

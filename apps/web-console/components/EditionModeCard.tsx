@@ -5,24 +5,35 @@ import { nextConsoleMode, type ConsoleMode } from '@/lib/console-mode';
 import { useI18n } from '@/lib/i18n';
 import { SettingsGroup, useConsoleMode } from './ui';
 
+function switchButtonClass(next: ConsoleMode): string {
+  return next === 'standard' ? 'btn btn-secondary btn-sm' : 'btn btn-primary btn-sm';
+}
+
 export function EditionModeSwitchButton({ next, label }: { next: ConsoleMode; label?: string }) {
   const { t } = useI18n();
   const [, setMode] = useConsoleMode();
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
   const defaultLabel = next === 'lab' ? t('consoleMode.switchToLab') : t('consoleMode.switchToStandard');
   const switchMode = async () => {
     setSaving(true);
+    setError('');
     try {
       await setMode(next);
+    } catch {
+      setError(t('editionMode.saveFailed'));
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <button type="button" className="btn btn-primary btn-sm" disabled={saving} onClick={switchMode}>
-      {label ?? defaultLabel}
-    </button>
+    <span className="edition-switch-wrap">
+      <button type="button" className={switchButtonClass(next)} disabled={saving} onClick={switchMode}>
+        {label ?? defaultLabel}
+      </button>
+      {error ? <p className="ag-field__error" role="alert">{error}</p> : null}
+    </span>
   );
 }
 

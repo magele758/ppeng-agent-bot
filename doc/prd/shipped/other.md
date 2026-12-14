@@ -368,6 +368,11 @@ never the old blind slice.
 
 分三批按顺序全修完。第二批修核心交互卡点（Bot 页也能选工作目录、4 个消息/状态竞态漏洞、审批预览与重试反馈、建群直达与手机端 390px 排版）。
 
+## ftue-wave3-settings-emptystates-copy
+新用户首次体验第三批修复（设置页精简、配色统一、空白页引导与文案去黑话）
+
+分三批按顺序全修完。第三批打磨设置页、配色统一、空白页引导、记忆与复盘体验，以及全站中文人话化。
+
 ## functional-group-disclosure
 Bot 侧栏功能分组折叠与展开
 

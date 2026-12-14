@@ -101,6 +101,7 @@ export const ops = {
     aria: '系统状态',
     checking: '检测中',
     ok: '系统正常',
+    demo: '演示模式（未配模型）',
     warn: '需要关注',
     fail: '存在异常',
     healRunning: '自愈运行中 · {n}',

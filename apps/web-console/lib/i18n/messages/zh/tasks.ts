@@ -89,6 +89,8 @@ export const tasks = {
     bandDone: '已完成 / 已取消',
     selectItemPrompt: '选择一项查看详情',
     selectItemHint: '点击左侧任务、定时发布或后台命令，在这里查看完整说明、时间线与操作。',
+    queueEmptyCta: '去 Bot 分派第一件事',
+    queueEmptyBotTasks: '查看 Bot 任务',
     descriptionHeading: '任务说明',
     blockedByHeading: '前置依赖',
     timelineHeading: '执行时间线',

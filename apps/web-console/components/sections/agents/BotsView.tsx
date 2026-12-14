@@ -7,6 +7,7 @@ import { readBotGroupCreate, readBotPermissionsTarget } from '@/lib/bot-chat-hea
 import { readBotConnectionsTarget } from '@/lib/bot-recovery-link';
 import { filterBots } from '@/lib/agents-view';
 import { applyBotsHash, botCardSelected, botCardSubtitle, botsPane, showBotsEmpty, visibleBotRoster } from '@/lib/bots';
+import { formatBotAgentBadge, formatBotCardDescription } from '@/lib/ftue-wave3';
 import { useI18n } from '@/lib/i18n';
 import type { BotInfo } from '@/lib/types';
 import { BotFace } from '../../BotFace';
@@ -144,7 +145,8 @@ export function BotsView() {
                 key={b.id}
                 bot={b}
                 selected={botCardSelected(b.id, selectedId, paneOpen)}
-                agentLabel={t('agents.bots.agentChip', { agent: b.agentId })}
+                agentLabel={formatBotAgentBadge(b.agentId, lab.agents, t('agents.bots.agentDefault'))}
+                description={formatBotCardDescription(b.description, t('agents.bots.defaultCardDesc'))}
                 onOpen={() => {
                   setSelectedId(b.id);
                   setCreating(false);
@@ -196,11 +198,13 @@ function BotRosterCard({
   bot,
   selected,
   agentLabel,
+  description,
   onOpen
 }: {
   bot: BotInfo;
   selected: boolean;
   agentLabel: string;
+  description: string;
   onOpen: () => void;
 }) {
   const subtitle = botCardSubtitle(bot.name, bot.title);
@@ -218,7 +222,7 @@ function BotRosterCard({
         <span className="ag-card__title">{bot.name}</span>
       </span>
       {subtitle ? <span className="ag-card__sub">{subtitle}</span> : null}
-      {bot.description ? <p className="ag-card__desc">{bot.description}</p> : null}
+      {description ? <p className="ag-card__desc">{description}</p> : null}
       <span className="ag-card__agent" title={agentLabel}>{agentLabel}</span>
     </button>
   );

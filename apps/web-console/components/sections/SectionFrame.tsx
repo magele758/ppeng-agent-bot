@@ -10,6 +10,8 @@ import './console-sections.css';
 export interface SectionFrameProps {
   section: Exclude<SectionId, 'chat' | 'settings' | 'bot'>;
   active: boolean;
+  /** 可选：覆盖该 section 副标题 */
+  description?: string;
   /** 可选：限制可见子页列表 */
   visibleSubs?: readonly string[];
   /** 可选：覆盖某个子页的徽标 */
@@ -32,7 +34,7 @@ function resolveActiveSub(subs: readonly string[], current: string | null): stri
 }
 
 /** 带子页签的 section 外框。对话与 Bot 走 Play 面板，设置自有布局。 */
-export function SectionFrame({ section, active, visibleSubs, badges, actions, renderSub }: SectionFrameProps) {
+export function SectionFrame({ section, active, description, visibleSubs, badges, actions, renderSub }: SectionFrameProps) {
   const { t } = useI18n();
   const { sub, select, subs } = useSectionNav(section);
   if (!active) return null;
@@ -48,7 +50,7 @@ export function SectionFrame({ section, active, visibleSubs, badges, actions, re
       <Section
         id={`section-${section}`}
         title={t(`shell.nav.${section}`)}
-        description={t(`shell.desc.${section}`)}
+        description={description ?? t(`shell.desc.${section}`)}
         actions={actions}
         nav={<SubTabs items={items} active={activeSub} onSelect={select} ariaLabel={t('shell.nav.subPages')} idPrefix={`section-${section}`} />}
       >

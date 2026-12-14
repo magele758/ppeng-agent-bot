@@ -11,8 +11,8 @@ export const consoleMode = {
   currentBadge: 'Current: {mode}',
   searchLabBadge: 'Lab only',
   searchLabBanner: 'Search matched experimental settings. Switch to Lab mode to enable and manage them.',
-  searchLabEntryHint: 'This setting belongs to Lab mode',
-  searchSwitchToLab: 'Switch to Lab to show all experimental settings',
+  searchLabEntryHint: 'This setting belongs to Lab mode (switch to Lab mode to inspect and configure it).',
+  searchSwitchToLab: 'Switch to Lab mode',
   hiddenCategoryHint: 'You’re in Standard mode. Switch to Lab mode to view this category.'
 };
 
@@ -27,6 +27,7 @@ export const behaviorPresets = {
   custom: 'Custom',
   customHint: 'Low-level settings were customized manually. Pick a preset anytime to reapply.',
   saveFailed: 'Some preset settings could not be saved. Try again.',
+  partialFailed: 'Partially saved ({ok} saved, {failed} failed). Reloaded previous values — please retry.',
   steady: {
     name: 'Steady · Recommended',
     tagline: 'Moderate reasoning with a shortlist of relevant skills',
