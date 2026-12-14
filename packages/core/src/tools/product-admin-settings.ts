@@ -3,6 +3,9 @@
  * console uses. Secret fields are write-only; reads go through public views.
  */
 
+import { realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { resolve } from 'node:path';
 import { ValidationError } from '../errors.js';
 import type { SqliteStateStore } from '../storage.js';
 import { writeAppControlSettings, readAppControlSettings } from '../app-control/settings.js';
@@ -14,7 +17,16 @@ import { readGoalSettings, writeGoalSettings } from '../goal/settings.js';
 import { readIngestionSettings, writeIngestionSettings } from '../ingestion/settings.js';
 import { publicJevSettings, readJevSettings, writeJevSettings } from '../jev/settings.js';
 import { publicLangfuseSettings, readLangfuseSettings, writeLangfuseSettings } from '../langfuse/settings.js';
-import { parseCuratorMode, readMemorySettings, writeMemorySettings } from '../memory/memory-settings.js';
+import {
+  parseCompilerMode,
+  parseCuratorMode,
+  parseSteeringMode,
+  parseWikiDir,
+  readMemorySettings,
+  writeMemorySettings,
+  type MemorySettingsPatch
+} from '../memory/memory-settings.js';
+import { isBlockedPath } from '../workspace/blocked.js';
 import { readModelFallbackSettings, writeModelFallbackSettings } from '../model/fallback-chain.js';
 import { readSandboxSettings, writeSandboxSettings } from '../sandbox/sandbox-settings.js';
 import { readCompactSettings, writeCompactSettings } from '../session/compact-settings.js';
@@ -41,19 +53,89 @@ type Handler = {
   write: (store: SqliteStateStore, patch: Patch) => unknown;
 };
 
+const SENSITIVE_WIKI_SEGMENTS = new Set(['.ssh', '.aws', '.gnupg']);
+
+function expandWikiPath(value: string, home: string): string {
+  if (value === '~') return home;
+  if (value.startsWith('~/') || value.startsWith('~\\')) {
+    return resolve(home, value.slice(2));
+  }
+  return resolve(value);
+}
+
+function validateWikiDir(raw: unknown): string | null {
+  if (raw === null) return null;
+  if (typeof raw !== 'string') {
+    throw new ValidationError('wikiDir must be a string or null');
+  }
+  if (raw.includes('\0')) {
+    throw new ValidationError('wikiDir must not contain null bytes');
+  }
+  const parsed = parseWikiDir(raw);
+  if (!parsed) return null;
+  const home = homedir();
+  const expanded = expandWikiPath(parsed, home);
+  const segments = parsed.split(/[/\\]+/).map((s) => s.toLowerCase());
+  if (isBlockedPath(expanded, home) || segments.some((s) => SENSITIVE_WIKI_SEGMENTS.has(s))) {
+    throw new ValidationError('wikiDir cannot point to a sensitive system or credential directory');
+  }
+  try {
+    const real = realpathSync(expanded);
+    if (isBlockedPath(real, home)) {
+      throw new ValidationError('wikiDir cannot point to a sensitive system or credential directory');
+    }
+  } catch (err) {
+    if (err instanceof ValidationError) throw err;
+  }
+  return parsed;
+}
+
 const HANDLERS: Record<string, Handler> = {
   memory: {
     info: {
       area: 'memory',
       description: 'Memory curator and recall',
-      fields: ['curatorMode', 'dialogueExtract', 'dreamerEnabled', 'compilerEnabled', 'embeddingRecallMode', 'minTaskTools']
+      fields: [
+        'curatorMode',
+        'dialogueExtract',
+        'dreamerEnabled',
+        'compilerEnabled',
+        'compilerMode',
+        'steeringMode',
+        'wikiEnabled',
+        'wikiDir',
+        'embeddingRecallMode',
+        'minTaskTools'
+      ]
     },
     read: (store) => readMemorySettings(store),
     write: (store, patch) => {
-      if ('curatorMode' in patch && !parseCuratorMode(patch.curatorMode)) {
-        throw new ValidationError('curatorMode must be inline, observe_only, or off');
+      const normalized: MemorySettingsPatch = { ...patch };
+      if ('curatorMode' in patch) {
+        const parsed = parseCuratorMode(patch.curatorMode);
+        if (!parsed) throw new ValidationError('curatorMode must be inline, observe_only, or off');
+        normalized.curatorMode = parsed;
       }
-      return writeMemorySettings(store, patch);
+      if ('compilerMode' in patch) {
+        const parsed = parseCompilerMode(patch.compilerMode);
+        if (!parsed) throw new ValidationError('compilerMode must be full or index');
+        normalized.compilerMode = parsed;
+      }
+      if ('steeringMode' in patch) {
+        const parsed = parseSteeringMode(patch.steeringMode);
+        if (!parsed) throw new ValidationError('steeringMode must be auto, light, or strict');
+        normalized.steeringMode = parsed;
+      }
+      if ('wikiEnabled' in patch) {
+        if (typeof patch.wikiEnabled !== 'boolean') {
+          throw new ValidationError('wikiEnabled must be a boolean');
+        }
+        normalized.wikiEnabled = patch.wikiEnabled;
+      }
+      if ('wikiDir' in patch) {
+        normalized.wikiDir = validateWikiDir(patch.wikiDir);
+      }
+      return writeMemorySettings(store, normalized);
     }
   },
   sandbox: {

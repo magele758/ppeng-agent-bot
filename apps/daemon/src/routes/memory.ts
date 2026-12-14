@@ -1,6 +1,15 @@
-import { AuthorizationError, NotFoundError, ValidationError } from '@ppeng/agent-core';
+import { realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { resolve } from 'node:path';
+import { AuthorizationError, NotFoundError, ValidationError, isBlockedPath } from '@ppeng/agent-core';
 import { AgentMemoryStore } from '@ppeng/agent-core';
-import type { MemoryFilter, MemoryScope, MemorySettingsPatch } from '@ppeng/agent-core';
+import type {
+  MemoryFilter,
+  MemoryScope,
+  MemorySettingsPatch,
+  MemoryTier,
+  MemoryVerificationState
+} from '@ppeng/agent-core';
 import {
   previewContextPackAsync,
   dreamNowForUser,
@@ -8,9 +17,12 @@ import {
   filterJournalForScope,
   formatCompiledContextPack,
   hasPersistedMemorySettings,
+  parseCompilerMode,
   parseCuratorMode,
   parseMemoryEmbeddingMode,
   parseMinTaskTools,
+  parseSteeringMode,
+  parseWikiDir,
   readMemorySettings,
   suppressedFactKeysForScope,
   writeMemorySettings
@@ -59,6 +71,68 @@ function assertMemoryOwner(runtime: RawAgentRuntime, auth: RequestAuth, entry: {
 }
 
 const MEMBER_ROLES = new Set(['owner', 'admin', 'member', 'viewer']);
+const SENSITIVE_WIKI_SEGMENTS = new Set(['.ssh', '.aws', '.gnupg']);
+const VERIFICATION_STATES = new Set<MemoryVerificationState>(['unverified', 'verified', 'refuted']);
+const MEMORY_TIERS = new Set<MemoryTier>(['core', 'index', 'archive']);
+
+function expandWikiPath(value: string, home: string): string {
+  if (value === '~') return home;
+  if (value.startsWith('~/') || value.startsWith('~\\')) {
+    return resolve(home, value.slice(2));
+  }
+  return resolve(value);
+}
+
+function validateWikiDir(raw: unknown): string | null {
+  if (raw === null) return null;
+  if (typeof raw !== 'string') {
+    throw new ValidationError('wikiDir must be a string or null');
+  }
+  if (raw.includes('\0')) {
+    throw new ValidationError('wikiDir must not contain null bytes');
+  }
+  const parsed = parseWikiDir(raw);
+  if (!parsed) return null;
+  const home = homedir();
+  const expanded = expandWikiPath(parsed, home);
+  const segments = parsed.split(/[/\\]+/).map((s) => s.toLowerCase());
+  if (isBlockedPath(expanded, home) || segments.some((s) => SENSITIVE_WIKI_SEGMENTS.has(s))) {
+    throw new ValidationError('wikiDir cannot point to a sensitive system or credential directory');
+  }
+  try {
+    const real = realpathSync(expanded);
+    if (isBlockedPath(real, home)) {
+      throw new ValidationError('wikiDir cannot point to a sensitive system or credential directory');
+    }
+  } catch (err) {
+    if (err instanceof ValidationError) throw err;
+  }
+  return parsed;
+}
+
+function parseVerificationState(raw: unknown): MemoryVerificationState | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string' || !VERIFICATION_STATES.has(raw as MemoryVerificationState)) {
+    throw new ValidationError('verificationState must be unverified, verified, or refuted');
+  }
+  return raw as MemoryVerificationState;
+}
+
+function parseVerificationEvidence(raw: unknown): string | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'string') {
+    throw new ValidationError('verificationEvidence must be a string');
+  }
+  return raw;
+}
+
+function parseMemoryTier(raw: unknown): MemoryTier | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string' || !MEMORY_TIERS.has(raw as MemoryTier)) {
+    throw new ValidationError('tier must be core, index, or archive');
+  }
+  return raw as MemoryTier;
+}
 
 export function memoryRoutes(runtime: RawAgentRuntime): RouteSpec[] {
   return [
@@ -108,6 +182,25 @@ export function memoryRoutes(runtime: RawAgentRuntime): RouteSpec[] {
         if (body && 'dialogueExtract' in body) patch.dialogueExtract = Boolean(body.dialogueExtract);
         if (body && 'dreamerEnabled' in body) patch.dreamerEnabled = Boolean(body.dreamerEnabled);
         if (body && 'compilerEnabled' in body) patch.compilerEnabled = Boolean(body.compilerEnabled);
+        if (body && 'compilerMode' in body) {
+          const parsed = parseCompilerMode(body.compilerMode);
+          if (!parsed) throw new ValidationError('compilerMode must be full or index');
+          patch.compilerMode = parsed;
+        }
+        if (body && 'steeringMode' in body) {
+          const parsed = parseSteeringMode(body.steeringMode);
+          if (!parsed) throw new ValidationError('steeringMode must be auto, light, or strict');
+          patch.steeringMode = parsed;
+        }
+        if (body && 'wikiEnabled' in body) {
+          if (typeof body.wikiEnabled !== 'boolean') {
+            throw new ValidationError('wikiEnabled must be a boolean');
+          }
+          patch.wikiEnabled = body.wikiEnabled;
+        }
+        if (body && 'wikiDir' in body) {
+          patch.wikiDir = validateWikiDir(body.wikiDir);
+        }
         if (body && 'embeddingRecallMode' in body) {
           const parsed = parseMemoryEmbeddingMode(body.embeddingRecallMode);
           if (!parsed) throw new ValidationError('embeddingRecallMode must be auto, on, or off');
@@ -316,6 +409,9 @@ export function memoryRoutes(runtime: RawAgentRuntime): RouteSpec[] {
           if (!message || message.id !== ref.messageId) throw new ValidationError('Memory source message not found');
           return {sessionId: ref.sessionId, messageId: message.id, seq: message.seq};
         }) : undefined;
+        const verificationState = parseVerificationState(body.verificationState);
+        const verificationEvidence = parseVerificationEvidence(body.verificationEvidence);
+        const tier = parseMemoryTier(body.tier);
         const entry = store.set({
           scope: String(body.scope) as MemoryScope,
           namespace: String(body.namespace ?? 'default'),
@@ -328,6 +424,9 @@ export function memoryRoutes(runtime: RawAgentRuntime): RouteSpec[] {
           source: body.source != null ? String(body.source) : undefined,
           sourceRefs,
           confidence: (body.confidence as 'low' | 'medium' | 'high' | undefined) ?? 'medium',
+          verificationState,
+          verificationEvidence,
+          tier,
           expiresAt: body.expiresAt != null ? String(body.expiresAt) : undefined
         });
         json(response, 201, { entry });

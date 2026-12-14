@@ -2,6 +2,7 @@
 import { useI18n } from '@/lib/i18n';
 import { useSkillBots } from '../BotSkillSharing';
 import type { SettingsResponse } from './types';
+import { DaydreamAdvancedFields } from './DaydreamAdvancedFields';
 import styles from './Daydream.module.css';
 export function DaydreamSettingsForm({ data, onChange, busy, onSave }: {
     data: SettingsResponse;
@@ -19,6 +20,7 @@ export function DaydreamSettingsForm({ data, onChange, busy, onSave }: {
  <label className={styles.field}>{t('daydream.memory')}<select value={settings.memoryPolicy} onChange={e => setSettings({ memoryPolicy: e.target.value as 'auto' | 'review' })}><option value="auto">{t('daydream.memoryAuto')}</option><option value="review">{t('daydream.memoryReview')}</option></select></label>
  <label className={styles.field}>{t('daydream.skill')}<select value={settings.skillPolicy} onChange={e => setSettings({ skillPolicy: e.target.value as 'propose' | 'autoPrivate' })}><option value="propose">{t('daydream.skillPropose')}</option><option value="autoPrivate">{t('daydream.skillAuto')}</option></select></label>
  <label><input type="checkbox" checked={settings.collaborationEnabled} onChange={e => setSettings({ collaborationEnabled: e.target.checked })}/>{t('daydream.collaboration')}</label>
+ <DaydreamAdvancedFields settings={settings} onChange={setSettings}/>
  </fieldset><SharingSettings eligibleBotIds={data.eligibleBotIds} policy={policy} busy={busy} onChange={next => onChange({ ...data, policy: next })}/></details>
  <button type="button" disabled={busy} onClick={onSave}>{t('daydream.save')}</button></div>;
 }

@@ -5,6 +5,10 @@ export interface DaydreamSettings {
     memoryPolicy: 'auto' | 'review';
     skillPolicy: 'propose' | 'autoPrivate';
     collaborationEnabled: boolean;
+    focusGoal?: string;
+    verbatimRules?: string[];
+    auditEnabled?: boolean;
+    wikiEnabled?: boolean;
 }
 export interface KnowledgePolicy {
     superBotId: string;
@@ -24,6 +28,8 @@ export interface Evidence {
 export interface Output {
     conflict?: boolean;
     kind: string;
+    action?: 'create' | 'revise' | 'deprecate';
+    targetMemoryId?: string;
     status: string;
     summary: string;
     evidenceRefs?: Evidence[];

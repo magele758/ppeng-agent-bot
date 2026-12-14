@@ -5,7 +5,8 @@ import { guardSession } from '../session-guard.js';
 
 function runView(run: DaydreamRun) {
   return { ...run, inputs: undefined, logicalDate: run.date, summary: run.error ?? '', outputs: run.outputs.map(output => ({
-    kind: output.candidate.kind, conflict: output.candidate.conflict, status: output.status, summary: output.candidate.content,
+    kind: output.candidate.kind, action: output.candidate.action ?? 'create', targetMemoryId: output.candidate.targetMemoryId,
+    conflict: output.candidate.conflict, status: output.status, summary: output.candidate.content,
     artifactId: output.artifactId, evidenceRefs: output.candidate.evidenceRefs?.map(e => ({ sessionId: e.sessionId, messageId: e.messageId })), error: output.error
   })) };
 }
@@ -56,9 +57,15 @@ function settingsView(runtime: RawAgentRuntime, id: string) {
     superBotId: policy?.superBotId ?? '', publishPolicy: policy?.publishPolicy ?? 'review', sharedBotIds: policy?.allowedRecipientBotIds ?? []
   } };
 }
+function validateSettingsPatch(raw: Record<string, unknown>): Partial<DaydreamSettings> {
+  if ('verbatimRules' in raw && raw.verbatimRules !== undefined && !stringArray(raw.verbatimRules)) {
+    throw new ValidationError('Invalid verbatimRules');
+  }
+  return raw as Partial<DaydreamSettings>;
+}
 function saveSettings(runtime: RawAgentRuntime, id: string, body: Record<string, unknown>) {
   runtime.store.savepoint('daydream_settings', () => {
-    if (body.settings !== undefined) runtime.daydream.local.patchSettings(id, objectBody(body.settings) as Partial<DaydreamSettings>);
+    if (body.settings !== undefined) runtime.daydream.local.patchSettings(id, validateSettingsPatch(objectBody(body.settings)));
     if (body.policy !== undefined) savePolicy(runtime, id, objectBody(body.policy));
   });
 }
