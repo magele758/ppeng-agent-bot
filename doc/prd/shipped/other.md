@@ -299,6 +299,11 @@ Card reads/writes only through the existing quiet-hours API. i18n zh+en.
 
 Fix: email webhook HMAC must cover X-Ppeng-Delivery (or equivalent delivery id) the same way GitHub now covers delivery id. Replaying within 5 minutes with the same signature and a new delivery id must not wake a second routine. Do not weaken Slack or the GitHub format from #114. No new env vars. Acceptance-first, user asked to fix now, tests first. Open a PR and merge when the relevant checks are green. Do not publish npm. Do not edit browser, cron secretEnv, compact, or the web console.
 
+## eval-paired-throughput
+成对会话能力评估去栅栏与有界高并发加速
+
+优化 scripts/agent-eval 成对评估调度与并发上限，使 session-regression（30 题 × 3 次）与 session-capability（13 题 × 3 次）双套件实机配对评估可在 300 秒 closeout 门禁预算内完整跑通，同时严格保持全部题目、重复次数、默认门禁阈值、进程隔离与同题 AB/BA 交错顺序不变。
+
 ## execution-log-analysis
 执行日志能查出问题并指到具体调用
 

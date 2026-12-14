@@ -1,0 +1,25 @@
+id: eval-paired-throughput
+title: 成对会话能力评估去栅栏与有界高并发加速
+status: implemented
+requirement: |
+  优化 scripts/agent-eval 成对评估调度与并发上限，使 session-regression（30 题 × 3 次）与 session-capability（13 题 × 3 次）双套件实机配对评估可在 300 秒 closeout 门禁预算内完整跑通，同时严格保持全部题目、重复次数、默认门禁阈值、进程隔离与同题 AB/BA 交错顺序不变。
+notes: |
+  assumedApproval: standing-order-2026-10-22
+  禁止删减题目、下调 trials 或 DEFAULT_POLICY 阈值、或修改/绕过 ~/.herdr/hflow 门禁。
+criteria:
+  - id: AC-1
+    given: 包含多轮重复且某一轮存在慢长尾任务的成对评估任务集
+    when: 通过 runPairedTasks 以多 lane 并发调度全部 (task, trial) 对
+    then: 跨重复共享同一有界工作队列、不再在每轮重复末尾全局等待慢长尾任务；空闲 lane 立即推进下一轮重复，同时每个 (task, trial) 对在同一 lane 上仍按 (trial + index) % 2 严格串行交错执行 baseline 与 candidate
+  - id: AC-2
+    given: 包含多轮对话、多步工具前缀、瞬态重试或上下文种子等不同复杂度的任务集
+    when: 调度器生成成对任务队列
+    then: 静态复杂度更高的任务确定性优先派发，短单轮任务填补尾部，全部 suite.length * trials * 2 次试验完整覆盖且保持原索引的交替顺序
+  - id: AC-3
+    given: compare.mjs 与 runPairedTasks 的并发参数校验
+    when: 配置 1..16 范围内的整数并发（含 CLI --concurrency 覆盖）或传入越界/非法并发值
+    then: 1..16 内正常执行并记录到 manifest.concurrency，<=0、>16（如 17 或 50）与非整数继续严格拒绝
+  - id: AC-4
+    given: session-regression.json、session-capability.json 与 starter.json 实验配置
+    when: 检查并发设置与默认质量门禁策略
+    then: session-regression 与 session-capability 的 concurrency 提升至 8..16 有界区间（starter >= 4），同时 trials=3、tool_exposure=full、全部题目与 DEFAULT_POLICY（minCases=30, minTrials=3, minBaselinePassRate=0.8, nonInferiorityMargin=0.05, maxCategoryDrop=0.05, maxTokenRatio=1.2, maxLatencyRatio=1.5, requireUsage=true）保持不变

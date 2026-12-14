@@ -1,7 +1,7 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 518,
+    "implemented": 519,
     "approved": 3,
     "draft": 13,
     "retired": 6
@@ -1889,6 +1889,13 @@
       "requirement": "Fix: email webhook HMAC must cover X-Ppeng-Delivery (or equivalent delivery id) the same way GitHub now covers delivery id. Replaying within 5 minutes with the same signature and a new delivery id must not wake a second routine. Do not weaken Slack or the GitHub format from #114. No new env vars. Acceptance-first, user asked to fix now, tests first. Open a PR and merge when the relevant checks are green. Do not publish npm. Do not edit browser, cron secretEnv, compact, or the web console.",
       "verificationStage": "software",
       "file": "acceptance/email-webhook-replay.yaml"
+    },
+    {
+      "id": "eval-paired-throughput",
+      "title": "成对会话能力评估去栅栏与有界高并发加速",
+      "requirement": "优化 scripts/agent-eval 成对评估调度与并发上限，使 session-regression（30 题 × 3 次）与 session-capability（13 题 × 3 次）双套件实机配对评估可在 300 秒 closeout 门禁预算内完整跑通，同时严格保持全部题目、重复次数、默认门禁阈值、进程隔离与同题 AB/BA 交错顺序不变。",
+      "verificationStage": "software",
+      "file": "acceptance/eval-paired-throughput.yaml"
     },
     {
       "id": "execution-log-analysis",

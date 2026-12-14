@@ -3030,6 +3030,12 @@ Durable WorkspaceTx physical atomic rollback and cognitive-preservation folding
 
 - `packages/core/test/event-routine.test.js`
 
+### eval-paired-throughput
+
+成对会话能力评估去栅栏与有界高并发加速
+
+- `scripts/test/eval-paired-throughput.test.mjs`
+
 ### execution-log-analysis
 
 执行日志能查出问题并指到具体调用
