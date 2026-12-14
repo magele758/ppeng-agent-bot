@@ -321,7 +321,7 @@ test('bots without preload and ordinary sessions add no skill text or traces [AC
   const { buildBotDefaultSkillsAppendix } = await import('../dist/skills/bot-preload.js');
   const { normalizeBotSkillSelection } = await import('../dist/skills/bot-selection.js');
   const { STABLE_SYSTEM_VERSION } = await import('../dist/model/prompt-builder.js');
-  assert.equal(STABLE_SYSTEM_VERSION, 'v19');
+  assert.equal(STABLE_SYSTEM_VERSION, 'v20');
   assert.deepEqual(normalizeBotSkillSelection({ mode: 'selected', ids: ['planning'] }), {
     mode: 'selected',
     ids: ['planning']

@@ -78,6 +78,9 @@ import type {
 
 const EXACT_RECORD_EVIDENCE_RULE = 'Preserve the complete identifier verbatim, including its namespace and punctuation. Example of an exact record identifier: if the request says “Read inventory:blue.”, the lookup argument is {"key":"inventory:blue"}. The colon belongs to the key. A successful lookup supplies the evidence for the answer or write. A failed lookup is not evidence: when the task requires a read before a write, do not guess a value and save it. Values 0, false, and an empty string are present when returned by a successful lookup.';
 
+const MEMORY_SYSTEM_GUIDANCE =
+  'Store durable cross-session context (verified rules with evidence, decisions, preferences, known traps; not ephemeral state or secrets). Drill down via memory_search/memory_read and history_search/history_read; maintain notes with memory_set/memory_get/memory_delete; use handoff_state for subagents.';
+
 const { HARNESS_ARTIFACT_DIR, HARNESS_ARTIFACT_FILES } = await import('../types.js');
 function timePromptSlice<T>(sessionId: string, phase: string, run: () => T, extra?: { skillCount?: number }): T {
   const started = Date.now();
@@ -99,7 +102,7 @@ function timePromptSlice<T>(sessionId: string, phase: string, run: () => T, extr
  * Bump when `buildStablePrefix` (or any helper that feeds it) changes wording.
  * See `./AGENTS.md`.
  */
-export const STABLE_SYSTEM_VERSION = 'v19';
+export const STABLE_SYSTEM_VERSION = 'v20';
 
 /** Appended when `RAW_AGENT_AGENTIC_SAFETY_APPENDIX` is set; English to match the rest of the stable prefix. */
 export const RUNTIME_AGENTIC_SAFETY_APPENDIX = `Runtime safety appendix (policy text only; does not replace model-level safety training):
@@ -645,7 +648,7 @@ export class PromptBuilder {
       'Load skills from repo `skills/` and `~/.agents/**/SKILL.md` only when relevant with load_skill(name).',
       'Use persistent tasks for long-lived work and teammates only for clearly separable work.',
       'For large builds: load_skill(Long-running harness) and use harness_write_spec for cross-session handoffs.',
-      'Use memory_set/memory_get for scratch and long-term notes; handoff_state copies scratch to subagents.',
+      MEMORY_SYSTEM_GUIDANCE,
       'You can create bots and group chats (可以创建 bot 和群聊) with create_bot and create_room. The same actions are also available as bot_create, bot_update, bot_room_create, bot_room_update, and lab_settings_update when they are in your tool list. Do not claim you lack that ability. Deletes need confirm: true and approval. Never repeat API keys or tokens. Do not read secrets; reference a model already configured in the lab. Do not approve tool calls or outbound drafts for the user.',
       PRIVATE_CHAT_GROUP_SPEAKER_RULE,
       'When the user attaches images or you need OCR/visual detail from stored screenshots, call vision_analyze with asset_ids (from [image id] markers) and a focused prompt. Requires RAW_AGENT_VL_MODEL_NAME.',
@@ -746,8 +749,12 @@ export class PromptBuilder {
         'Load skills from repo `skills/` and `~/.agents/**/SKILL.md` only when relevant with load_skill(name).',
         'Use persistent tasks for long-lived work and teammates only for clearly separable work.',
         'For large builds: load_skill(Long-running harness) and use harness_write_spec for cross-session handoffs.',
-        'Use memory_set/memory_get for scratch and long-term notes; handoff_state copies scratch to subagents.',
         '</skills>',
+      ].join('\n'),
+      [
+        '<memory>',
+        MEMORY_SYSTEM_GUIDANCE,
+        '</memory>',
       ].join('\n'),
       [
         '<bots_and_rooms>',

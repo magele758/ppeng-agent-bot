@@ -30,6 +30,7 @@ import {
   type RecallDiagnostic
 } from '../memory/memory-recall.js';
 import { resolveMemorySettings } from '../memory/memory-settings.js';
+import { renderWikiIndex, resolveWikiRoot } from '../memory/memory-wiki.js';
 import { decodePtcStoredValue, encodePersistedPtcValue, isPtcAppendixEligible } from '../memory/ptc-meta.js';
 import type { AgentMemoryStore } from '../memory/store.js';
 import type { AgentMemory } from '../memory/types.js';
@@ -44,6 +45,9 @@ export {
   MEMORY_CONTEXT_APPENDIX_PREFIX
 };
 export type { CompiledContextPack, RecallSources };
+
+export const STRICT_MEMORY_STEERING_NUDGE =
+  'Strict memory check: before answering, query `memory_search` / `history_search` for relevant prior context and verify any unconfirmed hypotheses against tool or transcript evidence.';
 
 export function lastUserQueryFromMessages(messages: SessionMessage[]): string {
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -83,6 +87,8 @@ export interface CompileTurnAppendixInput {
   };
   stateDir?: string;
   sources?: RecallSources;
+  /** Optional pre-rendered compact Wiki index forwarded when compilerMode === 'index'. */
+  wikiIndex?: string;
   embedQuery?: (text: string) => Promise<number[] | null>;
   onDiagnostic?: (diagnostic: RecallDiagnostic) => void;
 }
@@ -199,6 +205,28 @@ export function workingLogAppendixOptions(
   return { filterLine: (line) => !isJournalLineSuppressed(line, keys) };
 }
 
+function resolveAutoWikiIndex(
+  input: CompileTurnAppendixInput,
+  settings: ReturnType<typeof resolveMemorySettings>,
+  identity: Pick<RecallContext, 'userId' | 'tenantId'>,
+  botAgentId?: string
+): string | undefined {
+  if (input.wikiIndex !== undefined) return input.wikiIndex;
+  if (settings.compilerMode !== 'index' || settings.wikiEnabled === false) return undefined;
+  if (hasRevokedSharedContext(input.store ?? {}, input.session.id)) return undefined;
+  if (!input.stateDir && !settings.wikiDir) return undefined;
+  try {
+    const wikiRoot = resolveWikiRoot({
+      stateDir: input.stateDir,
+      wikiDir: settings.wikiDir,
+      scope: { userId: identity.userId, tenantId: identity.tenantId, agentId: botAgentId }
+    });
+    return renderWikiIndex(wikiRoot, 900) || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function recallInput(input: CompileTurnAppendixInput): RecallContext | RecallSources | null {
   if (runProfileFromSession(input.session).persistentMemory === 'off') return null;
   const settings = resolveMemorySettings(input.store);
@@ -231,6 +259,7 @@ function recallInput(input: CompileTurnAppendixInput): RecallContext | RecallSou
   const botAgentId = resolveBotMemoryAgentId(input.session, input.store);
   const parentSessionId = resolveSubagentMemoryAccess(input.session, input.store)?.parentSessionId;
   const sessionIds = parentSessionId ? [input.session.id, parentSessionId] : [input.session.id];
+  const identity = recallIdentity(input.session, input.store, botAgentId);
   return {
     // Filter the raw persisted rows before recall ranking, excerpts or embeddings
     // can reuse facts derived from a group whose access has since been revoked.
@@ -244,7 +273,7 @@ function recallInput(input: CompileTurnAppendixInput): RecallContext | RecallSou
       }
     }),
     query: input.query,
-    ...recallIdentity(input.session, input.store, botAgentId),
+    ...identity,
     sessionId: input.session.id,
     sessionRows: legacyRowsForSession(input.store, sessionIds),
     alsoSessionIds: parentSessionId ? [parentSessionId] : undefined,
@@ -253,7 +282,9 @@ function recallInput(input: CompileTurnAppendixInput): RecallContext | RecallSou
       ? workingLogPath(input.stateDir, input.session.id) : undefined,
     stateDir: input.stateDir && !hasRevokedSharedContext(input.store ?? {}, input.session.id)
       ? input.stateDir : undefined,
-    embeddings: (id) => am.getEmbedding(id)
+    embeddings: (id) => am.getEmbedding(id),
+    compilerMode: settings.compilerMode,
+    wikiIndex: resolveAutoWikiIndex(input, settings, identity, botAgentId)
   };
 }
 
@@ -311,6 +342,23 @@ function turnMemoryExtras(input: CompileTurnAppendixInput): string {
   }
 }
 
+function shouldAppendStrictSteeringNudge(input: CompileTurnAppendixInput): boolean {
+  try {
+    if (runProfileFromSession(input.session).persistentMemory === 'off') return false;
+    if (input.session.mode === 'subagent' && !resolveSubagentMemoryAccess(input.session, input.store)) return false;
+    const settings = resolveMemorySettings(input.store);
+    return settings.compilerEnabled && settings.steeringMode === 'strict';
+  } catch {
+    return false;
+  }
+}
+
+function appendStrictSteeringNudge(appendix: string, input: CompileTurnAppendixInput): string {
+  if (!shouldAppendStrictSteeringNudge(input)) return appendix;
+  if (!appendix) return `${MEMORY_CONTEXT_APPENDIX_PREFIX}\n${STRICT_MEMORY_STEERING_NUDGE}`;
+  return `${appendix}\n\n${STRICT_MEMORY_STEERING_NUDGE}`;
+}
+
 function joinAppendix(base: string, extra: string): string {
   if (!extra) return base;
   if (!base) return extra;
@@ -325,7 +373,8 @@ export function compileTurnAppendix(input: CompileTurnAppendixInput): string {
   } catch {
     base = '';
   }
-  return joinAppendix(base, turnMemoryExtras(input));
+  const steered = appendStrictSteeringNudge(base, input);
+  return joinAppendix(steered, turnMemoryExtras(input));
 }
 
 /** Shared real-turn and preview pipeline: identity, settings, embeddings, logs and Jev. */
@@ -361,7 +410,8 @@ export async function compileTurnAppendixAsync(input: CompileTurnAppendixInput):
       try { input.store?.updateSession?.(input.session.id, { metadata }); } catch { /* best-effort observation */ }
     }
   }
-  return joinAppendix(formatCompiledContextPack(pack), turnMemoryExtras(input));
+  const steered = appendStrictSteeringNudge(formatCompiledContextPack(pack), input);
+  return joinAppendix(steered, turnMemoryExtras(input));
 }
 
 /** Legacy synchronous API uses the same identity/settings inputs, without network retrieval. */

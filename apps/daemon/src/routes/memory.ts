@@ -1,18 +1,34 @@
 import { AuthorizationError, NotFoundError, ValidationError } from '@ppeng/agent-core';
 import { AgentMemoryStore } from '@ppeng/agent-core';
-import type { MemoryFilter, MemoryScope, MemorySettingsPatch } from '@ppeng/agent-core';
+import type {
+  MemoryFilter,
+  MemoryScope,
+  MemorySettingsPatch,
+  MemoryTier,
+  MemoryVerificationState
+} from '@ppeng/agent-core';
 import {
+  consolidateWikiPages,
+  getWikiPage,
+  listWikiPages,
   previewContextPackAsync,
   dreamNowForUser,
   dreamRunKey,
   filterJournalForScope,
   formatCompiledContextPack,
   hasPersistedMemorySettings,
+  parseCompilerMode,
   parseCuratorMode,
   parseMemoryEmbeddingMode,
   parseMinTaskTools,
+  parseSteeringMode,
+  parseWikiDir,
   readMemorySettings,
+  renderWikiIndex,
+  repairWikiLinks,
+  resolveWikiRoot,
   suppressedFactKeysForScope,
+  validateWikiDir as validateCoreWikiDir,
   writeMemorySettings
 } from '@ppeng/agent-core';
 import type { RawAgentRuntime, RequestAuth } from '@ppeng/agent-core';
@@ -59,6 +75,70 @@ function assertMemoryOwner(runtime: RawAgentRuntime, auth: RequestAuth, entry: {
 }
 
 const MEMBER_ROLES = new Set(['owner', 'admin', 'member', 'viewer']);
+const VERIFICATION_STATES = new Set<MemoryVerificationState>(['unverified', 'verified', 'refuted']);
+const MEMORY_TIERS = new Set<MemoryTier>(['core', 'index', 'archive']);
+
+function validateWikiDir(raw: unknown): string | null {
+  if (raw === null) return null;
+  if (typeof raw !== 'string') {
+    throw new ValidationError('wikiDir must be a string or null');
+  }
+  if (raw.includes('\0')) {
+    throw new ValidationError('wikiDir must not contain null bytes');
+  }
+  const parsed = parseWikiDir(raw);
+  if (!parsed) return null;
+  try {
+    validateCoreWikiDir(parsed);
+  } catch (err) {
+    throw new ValidationError(err instanceof Error ? err.message : 'wikiDir cannot point to a sensitive directory');
+  }
+  return parsed;
+}
+
+function parseVerificationState(raw: unknown): MemoryVerificationState | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string' || !VERIFICATION_STATES.has(raw as MemoryVerificationState)) {
+    throw new ValidationError('verificationState must be unverified, verified, or refuted');
+  }
+  return raw as MemoryVerificationState;
+}
+
+function parseVerificationEvidence(raw: unknown): string | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'string') {
+    throw new ValidationError('verificationEvidence must be a string');
+  }
+  return raw;
+}
+
+function parseMemoryTier(raw: unknown): MemoryTier | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string' || !MEMORY_TIERS.has(raw as MemoryTier)) {
+    throw new ValidationError('tier must be core, index, or archive');
+  }
+  return raw as MemoryTier;
+}
+
+function resolveScopedWikiRoot(
+  runtime: RawAgentRuntime,
+  auth: RequestAuth,
+  params: { userId?: string; tenantId?: string; agentId?: string }
+): string {
+  const settings = readMemorySettings(runtime.store);
+  const userId = effectiveUserId(auth, params.userId)?.trim() || undefined;
+  const tenantId = (auth.isolate ? auth.user?.tenantId : params.tenantId)?.trim() || undefined;
+  const agentId = params.agentId?.trim() || undefined;
+  try {
+    return resolveWikiRoot({
+      stateDir: runtime.stateDir,
+      wikiDir: settings.wikiDir,
+      scope: { userId, tenantId, agentId }
+    });
+  } catch (error) {
+    throw new ValidationError(error instanceof Error ? error.message : String(error));
+  }
+}
 
 export function memoryRoutes(runtime: RawAgentRuntime): RouteSpec[] {
   return [
@@ -108,6 +188,25 @@ export function memoryRoutes(runtime: RawAgentRuntime): RouteSpec[] {
         if (body && 'dialogueExtract' in body) patch.dialogueExtract = Boolean(body.dialogueExtract);
         if (body && 'dreamerEnabled' in body) patch.dreamerEnabled = Boolean(body.dreamerEnabled);
         if (body && 'compilerEnabled' in body) patch.compilerEnabled = Boolean(body.compilerEnabled);
+        if (body && 'compilerMode' in body) {
+          const parsed = parseCompilerMode(body.compilerMode);
+          if (!parsed) throw new ValidationError('compilerMode must be full or index');
+          patch.compilerMode = parsed;
+        }
+        if (body && 'steeringMode' in body) {
+          const parsed = parseSteeringMode(body.steeringMode);
+          if (!parsed) throw new ValidationError('steeringMode must be auto, light, or strict');
+          patch.steeringMode = parsed;
+        }
+        if (body && 'wikiEnabled' in body) {
+          if (typeof body.wikiEnabled !== 'boolean') {
+            throw new ValidationError('wikiEnabled must be a boolean');
+          }
+          patch.wikiEnabled = body.wikiEnabled;
+        }
+        if (body && 'wikiDir' in body) {
+          patch.wikiDir = validateWikiDir(body.wikiDir);
+        }
         if (body && 'embeddingRecallMode' in body) {
           const parsed = parseMemoryEmbeddingMode(body.embeddingRecallMode);
           if (!parsed) throw new ValidationError('embeddingRecallMode must be auto, on, or off');
@@ -122,6 +221,67 @@ export function memoryRoutes(runtime: RawAgentRuntime): RouteSpec[] {
         }
         const settings = writeMemorySettings(runtime.store, patch);
         json(response, 200, { settings, source: 'ui' as const });
+      }
+    },
+    {
+      method: 'GET',
+      pattern: '/api/memory/wiki',
+      handler: ({ auth, url, response }) => {
+        if (auth.isolate && !auth.user) throw new AuthorizationError('Authentication required');
+        const wikiRoot = resolveScopedWikiRoot(runtime, auth, {
+          userId: url.searchParams.get('userId') ?? undefined,
+          tenantId: url.searchParams.get('tenantId') ?? undefined,
+          agentId: url.searchParams.get('agentId') ?? undefined
+        });
+        const slug = url.searchParams.get('slug')?.trim();
+        if (slug) {
+          const page = getWikiPage(wikiRoot, slug);
+          if (!page) throw new NotFoundError('Wiki page');
+          json(response, 200, { wikiRoot, page });
+          return;
+        }
+        const pages = listWikiPages(wikiRoot);
+        const indexMarkdown = renderWikiIndex(wikiRoot);
+        json(response, 200, { wikiRoot, pages, indexMarkdown });
+      }
+    },
+    {
+      method: 'POST',
+      pattern: '/api/memory/wiki/repair',
+      handler: async ({ auth, readBody, response }) => {
+        if (auth.isolate && !auth.user) throw new AuthorizationError('Authentication required');
+        const body = (await readBody().catch(() => ({}))) as Record<string, unknown>;
+        const userId = effectiveUserId(auth, optionalString(body.userId))?.trim() || undefined;
+        const tenantId = (auth.isolate ? auth.user?.tenantId : optionalString(body.tenantId))?.trim() || undefined;
+        const agentId = optionalString(body.agentId)?.trim() || undefined;
+        const wikiRoot = resolveScopedWikiRoot(runtime, auth, { userId, tenantId, agentId });
+        let consolidate: ReturnType<typeof consolidateWikiPages> | undefined;
+        if (body.consolidate === true) {
+          const rows = getStore(runtime).search({
+            scope: 'user.memory',
+            userId,
+            tenantId,
+            agentId,
+            ...(agentId ? {} : { agentUnscoped: true }),
+            limit: 120
+          }).filter((row) =>
+            (row.tenantId ?? undefined) === tenantId &&
+            row.verificationState !== 'refuted' &&
+            row.tier !== 'archive'
+          );
+          consolidate = consolidateWikiPages({
+            wikiRoot,
+            items: rows.map((row) => ({
+              id: row.id,
+              topic: row.key.split(':')[0]?.trim() || row.namespace || 'general',
+              content: row.value,
+              sourceChars: row.value.length,
+              sourceRef: row.sourceRefs?.[0] ? `${row.sourceRefs[0].sessionId}:${row.sourceRefs[0].messageId}` : row.id
+            }))
+          });
+        }
+        const repair = repairWikiLinks(wikiRoot);
+        json(response, 200, { wikiRoot, ...(consolidate ? { consolidate } : {}), repair });
       }
     },
     {
@@ -316,6 +476,9 @@ export function memoryRoutes(runtime: RawAgentRuntime): RouteSpec[] {
           if (!message || message.id !== ref.messageId) throw new ValidationError('Memory source message not found');
           return {sessionId: ref.sessionId, messageId: message.id, seq: message.seq};
         }) : undefined;
+        const verificationState = parseVerificationState(body.verificationState);
+        const verificationEvidence = parseVerificationEvidence(body.verificationEvidence);
+        const tier = parseMemoryTier(body.tier);
         const entry = store.set({
           scope: String(body.scope) as MemoryScope,
           namespace: String(body.namespace ?? 'default'),
@@ -328,6 +491,9 @@ export function memoryRoutes(runtime: RawAgentRuntime): RouteSpec[] {
           source: body.source != null ? String(body.source) : undefined,
           sourceRefs,
           confidence: (body.confidence as 'low' | 'medium' | 'high' | undefined) ?? 'medium',
+          verificationState,
+          verificationEvidence,
+          tier,
           expiresAt: body.expiresAt != null ? String(body.expiresAt) : undefined
         });
         json(response, 201, { entry });

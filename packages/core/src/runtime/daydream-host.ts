@@ -14,6 +14,7 @@ import {
   botPrincipalKey,
   principalFromSession,
   sameBotPrincipal,
+  type BotPrincipal,
 } from "../bots/bot-identity.js";
 import {
   botDaydreamPrincipal,
@@ -21,14 +22,26 @@ import {
   tryBotDaydreamPrincipal,
 } from "./daydream-evidence.js";
 import { resolveSessionModelAdapter } from "../model/provider-catalog.js";
+import { MemorySuppressedError } from "../memory/deletion-suppression.js";
 import { saveSemanticFact } from "../memory/memory-writer.js";
+import type { MemoryProvider } from "../memory/provider.js";
+import { isExplicitMemorySource, type AgentMemory } from "../memory/types.js";
+import { redactToolContent } from "../sandbox/result-redaction.js";
 import {
   SkillProposalStore,
   type SkillProposalRecord,
 } from "../skill-proposals/store.js";
 import { BotFunctionalGroupService } from "../bots/functional-groups.js";
 import { resolveMemorySettings } from "../memory/memory-settings.js";
-import type { SkillSpec } from "../types.js";
+import { consolidateWikiPages, repairWikiLinks, resolveWikiRoot } from "../memory/memory-wiki.js";
+import type { WikiConsolidateItem } from "../memory/wiki-types.js";
+import type { SessionMessage, SkillSpec } from "../types.js";
+const CONTEXT_TOTAL_BUDGET = 18000;
+const CONTEXT_SKILLS_BUDGET = 4500;
+const CONTEXT_SHARED_BUDGET = 4500;
+const CONTEXT_SNIPPET_TOTAL_BUDGET = 3600;
+const CONTEXT_SNIPPET_PER_ITEM_MAX = 240;
+const CONTEXT_SNIPPETS_PER_MEMORY = 2;
 const versionOf = (content: string) =>
   parseInt(createHash("sha256").update(content).digest("hex").slice(0, 12), 16);
 const digest = (value: unknown) =>
@@ -66,6 +79,9 @@ export class DaydreamHost {
         readBotDaydreamEvidence(runtime.store, id, date, tz),
       complete: (id, input) => this.complete(id, input),
       saveMemory: (id, c, key) => this.saveMemory(id, c, key),
+      reviseMemory: (id, c, key) => this.reviseMemory(id, c, key),
+      deprecateMemory: (id, c, key) => this.deprecateMemory(id, c, key),
+      updateWiki: (id) => this.updateWiki(id),
       captureSkill: (id, c, key, auto) => this.captureSkill(id, c, key, auto),
       rejectSkill: async (_id, artifactId) => {
         new SkillProposalStore(runtime.stateDir).reject(
@@ -87,6 +103,41 @@ export class DaydreamHost {
         runtime.store.getDaemonControl<string>("daydream.instanceTimezone") ??
         "UTC",
     });
+  }
+  private memoryToWikiItem(m: AgentMemory): WikiConsolidateItem {
+    const topic = m.key.split(":")[0]?.trim() || m.namespace || "general";
+    return {
+      id: m.id,
+      topic,
+      content: redactToolContent(m.value),
+      sourceChars: m.value.length,
+      sourceRef: m.sourceRefs?.[0] ? `${m.sourceRefs[0].sessionId}:${m.sourceRefs[0].messageId}` : m.id,
+    };
+  }
+  private async updateWiki(botId: string): Promise<void> {
+    const memorySettings = resolveMemorySettings(this.runtime.store);
+    if (memorySettings.wikiEnabled === false) return;
+    if (!this.runtime.stateDir && !memorySettings.wikiDir) return;
+    const bot = this.runtime.getBot(botId);
+    const p = botDaydreamPrincipal(this.runtime.store, botId);
+    const rows = this.runtime.store
+      .agentMemory()
+      .search({
+        scope: "user.memory",
+        userId: p.userId,
+        tenantId: p.tenantId,
+        agentId: bot.agentId,
+        limit: 120,
+      })
+      .filter((m) => m.tenantId === p.tenantId && m.verificationState !== "refuted" && m.tier !== "archive");
+    if (!rows.length) return;
+    const wikiRoot = resolveWikiRoot({
+      stateDir: this.runtime.stateDir,
+      wikiDir: memorySettings.wikiDir,
+      scope: { userId: p.userId, tenantId: p.tenantId, agentId: bot.agentId },
+    });
+    consolidateWikiPages({ wikiRoot, items: rows.map((m) => this.memoryToWikiItem(m)) });
+    repairWikiLinks(wikiRoot);
   }
   actor(botId: string, admin = false): KnowledgeActor {
     const p = botDaydreamPrincipal(this.runtime.store, botId);
@@ -201,12 +252,118 @@ export class DaydreamHost {
     const p = new SkillProposalStore(this.runtime.stateDir).get(id);
     return p ? digest(p.body) : null;
   }
+  private selectPrioritizedMemories(
+    principal: BotPrincipal,
+    agentId: string,
+  ): AgentMemory[] {
+    const memStore = this.runtime.store.agentMemory();
+    const baseFilter = {
+      userId: principal.userId,
+      ...(principal.tenantId !== undefined
+        ? { tenantId: principal.tenantId }
+        : { tenantOrGlobal: true }),
+      agentId,
+      limit: 30,
+    };
+    const byAccess = memStore.search({ ...baseFilter, orderBy: "access_count" });
+    const byRecent = memStore.search({ ...baseFilter, orderBy: "recency" });
+    const deduped = new Map<string, AgentMemory>();
+    for (const row of [...byAccess, ...byRecent]) {
+      if (
+        row.agentId === agentId &&
+        row.userId === principal.userId &&
+        (row.tenantId ?? undefined) === (principal.tenantId ?? undefined) &&
+        row.tier !== "archive" &&
+        row.verificationState !== "refuted" &&
+        !deduped.has(row.id)
+      ) {
+        deduped.set(row.id, row);
+      }
+    }
+    return [...deduped.values()]
+      .sort(
+        (a, b) =>
+          b.accessCount - a.accessCount ||
+          b.updatedAt.localeCompare(a.updatedAt),
+      )
+      .slice(0, 30);
+  }
+  private isOwnedBotSession(
+    botId: string,
+    canonicalSessionId: string,
+    principal: BotPrincipal,
+    sessionId: string,
+    cache: Map<string, boolean>,
+  ): boolean {
+    const cached = cache.get(sessionId);
+    if (cached !== undefined) return cached;
+    const session = this.runtime.store.getSession(sessionId);
+    const owned = Boolean(
+      session &&
+        (session.metadata?.botId === botId || session.id === canonicalSessionId) &&
+        sameBotPrincipal(
+          principalFromSession(this.runtime.store, session),
+          principal,
+        ),
+    );
+    cache.set(sessionId, owned);
+    return owned;
+  }
+  private resolveSourceSnippets(
+    botId: string,
+    canonicalSessionId: string,
+    principal: BotPrincipal,
+    sourceRefs: AgentMemory["sourceRefs"],
+    sessionCache: Map<string, boolean>,
+    budget: { remaining: number },
+  ) {
+    if (!sourceRefs?.length || budget.remaining <= 0) return [];
+    const snippets: Array<{
+      sessionId: string;
+      messageId: string;
+      role: string;
+      createdAt: string;
+      snippet: string;
+    }> = [];
+    for (const ref of pickSourceRefs(sourceRefs, CONTEXT_SNIPPETS_PER_MEMORY)) {
+      if (budget.remaining <= 0) break;
+      if (
+        !this.isOwnedBotSession(
+          botId,
+          canonicalSessionId,
+          principal,
+          ref.sessionId,
+          sessionCache,
+        )
+      ) {
+        continue;
+      }
+      const msg = this.runtime.store.readHistoryById(
+        ref.sessionId,
+        ref.messageId,
+      );
+      if (!msg || msg.hidden) continue;
+      const snippet = formatMessageSnippet(
+        msg,
+        Math.min(CONTEXT_SNIPPET_PER_ITEM_MAX, budget.remaining),
+      );
+      if (!snippet) continue;
+      budget.remaining -= snippet.length;
+      snippets.push({
+        sessionId: ref.sessionId,
+        messageId: ref.messageId,
+        role: msg.role,
+        createdAt: msg.createdAt,
+        snippet,
+      });
+    }
+    return snippets;
+  }
   private async context(id: string): Promise<string> {
     const p = botDaydreamPrincipal(this.runtime.store, id);
+    const bot = this.runtime.getBot(id);
     const skills = (
-      await this.runtime.promptBuilder.skillsForSession(
-        this.runtime.getBot(id).canonicalSessionId,
-      )
+      await this.runtime.promptBuilder.skillsForSession(bot.canonicalSessionId)
     )
       .slice(0, 30)
       .map((s) => ({
@@ -214,16 +371,27 @@ export class DaydreamHost {
         name: s.name,
         description: s.description.slice(0, 300),
       }));
-    const memory = this.runtime.store
-      .agentMemory()
-      .search({
-        userId: p.userId,
-        tenantId: p.tenantId,
-        agentId: this.runtime.getBot(id).agentId,
-        limit: 30,
-      })
-      .filter((m) => m.tenantId === p.tenantId)
-      .map((m) => ({ id: m.id, value: m.value.slice(0, 1200) }));
+    const sessionCache = new Map<string, boolean>();
+    const snippetBudget = { remaining: CONTEXT_SNIPPET_TOTAL_BUDGET };
+    const memory = this.selectPrioritizedMemories(p, bot.agentId).map((m) => {
+      const sourceSnippets = this.resolveSourceSnippets(
+        id,
+        bot.canonicalSessionId,
+        p,
+        m.sourceRefs,
+        sessionCache,
+        snippetBudget,
+      );
+      return {
+        id: m.id,
+        value: redactToolContent(m.value).slice(0, 1200),
+        source: m.source ?? null,
+        confidence: m.confidence,
+        accessCount: m.accessCount,
+        verificationState: m.verificationState ?? "unverified",
+        ...(sourceSnippets.length ? { sourceSnippets } : {}),
+      };
+    });
     const shared = this.visibleArtifacts(this.actor(id))
       .slice(0, 20)
       .map((a) => ({
@@ -232,20 +400,151 @@ export class DaydreamHost {
         summary: a.summary.slice(0, 300),
         content: a.content.slice(0, 1200),
       }));
-    const entries = [
-      ...skills.map((value) => ({ type: "skill", value })),
-      ...memory.map((value) => ({ type: "memory", value })),
-      ...shared.map((value) => ({ type: "shared", value })),
-    ];
-    const bounded = [];
-    let size = 0;
-    for (const entry of entries) {
-      const cost = JSON.stringify(entry).length;
-      if (size + cost > 18000) break;
-      bounded.push(entry);
-      size += cost;
+    const boundedSkills = takeWithinBudget(
+      skills.map((value) => ({ type: "skill", value })),
+      CONTEXT_SKILLS_BUDGET,
+    );
+    const boundedShared = takeWithinBudget(
+      shared.map((value) => ({ type: "shared", value })),
+      CONTEXT_SHARED_BUDGET,
+    );
+    const memoryBudget = Math.max(
+      0,
+      CONTEXT_TOTAL_BUDGET - 4 - boundedSkills.used - boundedShared.used,
+    );
+    const boundedMemory = takeWithinBudget(
+      memory.map((value) => ({ type: "memory", value })),
+      memoryBudget,
+    );
+    return JSON.stringify([
+      ...boundedSkills.items,
+      ...boundedMemory.items,
+      ...boundedShared.items,
+    ]);
+  }
+  private resolveOwnedMemory(
+    botId: string,
+    targetMemoryId: string | undefined,
+  ): AgentMemory | null {
+    const targetId = targetMemoryId?.trim();
+    if (!targetId) return null;
+    const bot = this.runtime.getBot(botId);
+    const p = botDaydreamPrincipal(this.runtime.store, botId);
+    const existing = this.runtime.store.agentMemory().getEntryById(targetId);
+    if (!existing) return null;
+    if (existing.agentId !== bot.agentId) return null;
+    if (existing.userId !== p.userId) return null;
+    if ((existing.tenantId ?? undefined) !== (p.tenantId ?? undefined))
+      return null;
+    return existing;
+  }
+  private applyMemoryRevision(
+    existing: AgentMemory,
+    c: DaydreamCandidate,
+    humanApproved: boolean,
+  ): AgentMemory | null {
+    const memoryStore = this.runtime.store.agentMemory();
+    const incomingRefs = c.evidenceRefs?.map((e) => ({
+      sessionId: e.sessionId,
+      messageId: e.messageId,
+      seq: e.seq,
+    }));
+    const mergedRefs = mergeSourceRefs(existing.sourceRefs, incomingRefs);
+    const nextSource = humanApproved
+      ? isExplicitMemorySource(existing.source)
+        ? existing.source
+        : "explicit_correction"
+      : "daydream";
+    memoryStore.assertNotSuppressed(
+      {
+        scope: existing.scope,
+        userId: existing.userId,
+        tenantId: existing.tenantId,
+        sessionId: existing.sessionId,
+        agentId: existing.agentId,
+        value: c.content,
+      },
+      { matchSubstrings: true },
+    );
+    const provider = memoryStore as Partial<MemoryProvider>;
+    if (typeof provider.reviseEntry === "function") {
+      return provider.reviseEntry(existing.id, {
+        value: c.content,
+        source: nextSource,
+        sourceRefs: mergedRefs,
+        confidence: existing.confidence,
+        verificationState: c.verificationState ?? "verified",
+        verificationEvidence: c.reason || undefined,
+        reason: c.reason || "daydream_revision",
+      });
     }
-    return JSON.stringify(bounded);
+    return memoryStore.set({
+      scope: existing.scope,
+      namespace: existing.namespace,
+      key: existing.key,
+      value: c.content,
+      userId: existing.userId,
+      tenantId: existing.tenantId,
+      sessionId: existing.sessionId,
+      agentId: existing.agentId,
+      importance: existing.importance,
+      source: nextSource,
+      sourceRefs: mergedRefs,
+      confidence: existing.confidence,
+      expiresAt: existing.expiresAt,
+    });
+  }
+  private async reviseMemory(
+    id: string,
+    c: DaydreamCandidate,
+    key: string,
+  ): Promise<{ artifactId: string | null; requiresReview?: boolean }> {
+    const { humanApproved, baseKey } = parseApprovalKey(key);
+    const receiptKey = "daydream.revise:" + baseKey;
+    const remembered = this.runtime.store.getDaemonControl<string>(receiptKey);
+    if (remembered) return { artifactId: remembered };
+    const existing = this.resolveOwnedMemory(id, c.targetMemoryId);
+    if (!existing) return { artifactId: null };
+    if (isProtectedMemoryRow(existing) && !humanApproved) {
+      return { artifactId: null, requiresReview: true };
+    }
+    let updated: AgentMemory | null;
+    try {
+      updated = this.applyMemoryRevision(existing, c, humanApproved);
+    } catch (error) {
+      if (error instanceof MemorySuppressedError) return { artifactId: null };
+      throw error;
+    }
+    if (!updated) return { artifactId: null };
+    this.runtime.store.setDaemonControl(receiptKey, updated.id);
+    this.proof(id, updated.id, c);
+    return { artifactId: updated.id };
+  }
+  private async deprecateMemory(
+    id: string,
+    c: DaydreamCandidate,
+    key: string,
+  ): Promise<{ artifactId: string | null; requiresReview?: boolean }> {
+    const { humanApproved, baseKey } = parseApprovalKey(key);
+    const receiptKey = "daydream.deprecate:" + baseKey;
+    const remembered = this.runtime.store.getDaemonControl<string>(receiptKey);
+    if (remembered) return { artifactId: remembered };
+    const existing = this.resolveOwnedMemory(id, c.targetMemoryId);
+    if (!existing) return { artifactId: null };
+    if (isProtectedMemoryRow(existing) && !humanApproved) {
+      return { artifactId: null, requiresReview: true };
+    }
+    const memoryStore = this.runtime.store.agentMemory();
+    const provider = memoryStore as Partial<MemoryProvider>;
+    const reason = c.reason || c.content || "daydream_deprecated";
+    if (typeof provider.deprecateEntry === "function") {
+      if (!provider.deprecateEntry(existing.id, reason))
+        return { artifactId: null };
+    } else {
+      memoryStore.delete(existing.id);
+    }
+    this.runtime.store.setDaemonControl(receiptKey, existing.id);
+    return { artifactId: existing.id };
   }
   private async saveMemory(id: string, c: DaydreamCandidate, key: string) {
     const remembered = this.runtime.store.getDaemonControl<string>(
@@ -555,6 +854,72 @@ export class DaydreamHost {
       this.activeTick ?? Promise.resolve(),
     ]);
   }
+}
+function isProtectedMemoryRow(existing: AgentMemory): boolean {
+  return existing.confidence === "high" || isExplicitMemorySource(existing.source);
+}
+function parseApprovalKey(key: string): { humanApproved: boolean; baseKey: string } {
+  const humanApproved = key.startsWith("approved:");
+  return {
+    humanApproved,
+    baseKey: humanApproved ? key.slice("approved:".length) : key,
+  };
+}
+function mergeSourceRefs(
+  existing: AgentMemory["sourceRefs"],
+  incoming: AgentMemory["sourceRefs"],
+): AgentMemory["sourceRefs"] {
+  const combined = [...(existing ?? []), ...(incoming ?? [])];
+  if (!combined.length) return undefined;
+  const seen = new Set<string>();
+  const unique: NonNullable<AgentMemory["sourceRefs"]> = [];
+  for (const ref of combined) {
+    const k = `${ref.sessionId}:${ref.messageId}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    unique.push(ref);
+  }
+  return unique;
+}
+function pickSourceRefs(
+  refs: NonNullable<AgentMemory["sourceRefs"]>,
+  max: number,
+): NonNullable<AgentMemory["sourceRefs"]> {
+  const candidates = refs.length <= max ? refs : [refs[0]!, refs[refs.length - 1]!];
+  const seen = new Set<string>();
+  const out: NonNullable<AgentMemory["sourceRefs"]> = [];
+  for (const ref of candidates) {
+    const k = `${ref.sessionId}:${ref.messageId}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(ref);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+function formatMessageSnippet(msg: SessionMessage, maxChars: number): string {
+  if (maxChars <= 0) return "";
+  const raw = msg.parts
+    .map((part) => (part.type === "text" ? part.text : JSON.stringify(part)))
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!raw) return "";
+  return redactToolContent(raw).slice(0, maxChars);
+}
+function takeWithinBudget<T>(
+  entries: T[],
+  maxBytes: number,
+): { items: T[]; used: number } {
+  const items: T[] = [];
+  let used = 0;
+  for (const entry of entries) {
+    const cost = JSON.stringify(entry).length + (items.length ? 1 : 0);
+    if (used + cost > maxBytes) break;
+    items.push(entry);
+    used += cost;
+  }
+  return { items, used };
 }
 function daydreamBotRecord(store: RawAgentRuntime["store"], bot: { id: string }): DaydreamBot {
   const principal = tryBotDaydreamPrincipal(store, bot.id);

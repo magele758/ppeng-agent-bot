@@ -416,6 +416,8 @@ export function buildRoutePolicy(l: OwnerLookups): Map<string, RouteAccess> {
     ['POST /api/memory/suppressions/:id/restore', selfFiltered('memory-entry')],
     ['GET /api/memory/settings', AUTHENTICATED],
     ['PATCH /api/memory/settings', ADMIN],
+    ['GET /api/memory/wiki', selfFiltered('memory-entry')],
+    ['POST /api/memory/wiki/repair', selfFiltered('memory-entry')],
     ['GET /api/memory/observations', selfFiltered('memory-entry')],
     ['POST /api/memory/preview', selfFiltered('memory-entry')],
     ['POST /api/memory/dream-now', selfFiltered('memory-entry')],

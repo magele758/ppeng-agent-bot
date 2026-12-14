@@ -7,7 +7,7 @@ import { createLogger } from '../logger.js';
 import { MemorySuppressedError } from './deletion-suppression.js';
 import { stripTemporarySentences } from './memory-dialogue-extract.js';
 import { evaluateMemoryWrite, isTrivialChitchat, meetsTaskExperienceDepth } from './memory-gate.js';
-import { resolveMemorySettings, type MemoryCuratorMode } from './memory-settings.js';
+import { resolveMemorySettings, type MemoryCuratorMode, type MemorySteeringMode } from './memory-settings.js';
 import type { AgentMemoryStore } from './store.js';
 import type { MemoryObservation } from './types.js';
 
@@ -37,6 +37,7 @@ export function publishTaskEndObservation(
   input: TaskEndObservationInput,
   opts?: {
     settingsStore?: { getDaemonControl?(key: string): unknown };
+    steeringMode?: MemorySteeringMode;
     afterAccept?: (obs: MemoryObservation) => void | Promise<void>;
     /** Bot namespace for accepted episodic memory. Omit for shared user.memory. */
     memoryAgentId?: string;
@@ -69,6 +70,7 @@ export function publishTaskEndObservation(
 
   const tailPromise = curateTaskEnd(store, obs, {
     minTaskTools: settings.minTaskTools,
+    steeringMode: opts?.steeringMode ?? settings.steeringMode,
     afterAccept: opts?.afterAccept,
     memoryAgentId: opts?.memoryAgentId
   }).then(
@@ -97,6 +99,7 @@ export async function curateTaskEnd(
   obs: MemoryObservation,
   opts?: {
     minTaskTools?: number;
+    steeringMode?: MemorySteeringMode;
     afterAccept?: (obs: MemoryObservation) => void | Promise<void>;
     /** Bot namespace for the written episodic row. Omit for shared user.memory. */
     memoryAgentId?: string;
@@ -117,7 +120,14 @@ export async function curateTaskEnd(
   const task = durableTask;
   const content = (durableSummary || durableTask).trim();
   if (isTrivialChitchat(task)) return reject('gate_trivial_chitchat');
-  if (!meetsTaskExperienceDepth({ toolsUsed: obs.toolsUsed, minTaskTools: opts?.minTaskTools })) {
+  if (
+    !meetsTaskExperienceDepth({
+      toolsUsed: obs.toolsUsed,
+      minTaskTools: opts?.minTaskTools,
+      steeringMode: opts?.steeringMode,
+      content
+    })
+  ) {
     return reject('gate_shallow_execution');
   }
 
@@ -127,6 +137,7 @@ export async function curateTaskEnd(
     kind: 'task',
     toolsUsed: obs.toolsUsed,
     minTaskTools: opts?.minTaskTools,
+    steeringMode: opts?.steeringMode,
     outcome: obs.outcome
   });
   if (!gate.allow) return reject(gate.reason);

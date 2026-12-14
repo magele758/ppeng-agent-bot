@@ -3500,6 +3500,19 @@ macOS 应用控制（外层宿主）
 
 - `packages/core/test/mandatory-skill-gate.test.js`
 
+### memory-components-upgrade
+
+Agent 记忆组件全面升级（FTS 原始检索、Daydream 纠错、增量 Wiki、紧凑索引与学习闭环）
+
+- `apps/daemon/test/memory-components-routes.test.ts`
+- `apps/web-console/components/sections/knowledge/memory-settings-controls.test.ts`
+- `packages/core/test/daydream-audit-and-goal.test.ts`
+- `packages/core/test/memory-components-e2e.test.ts`
+- `packages/core/test/memory-dashboard-and-steering.test.ts`
+- `packages/core/test/memory-history-fts-search.test.ts`
+- `packages/core/test/memory-learning-loop-and-concurrency.test.ts`
+- `packages/core/test/memory-wiki.test.ts`
+
 ### memory-deletion-suppression
 
 删除记忆后阻止自动写回

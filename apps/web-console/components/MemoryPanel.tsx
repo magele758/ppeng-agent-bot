@@ -14,6 +14,11 @@ import {
   scopeNeedsSession,
   type MemoryScopeId
 } from './sections/knowledge/memory-model';
+import {
+  MemoryAdvancedSettingsControls,
+  type CompilerMode,
+  type SteeringMode
+} from './sections/knowledge/memory-settings-controls';
 import styles from './sections/knowledge/knowledge.module.css';
 
 export type MemoryEntryRow = {
@@ -37,9 +42,17 @@ type MemorySettings = {
   dialogueExtract: boolean;
   dreamerEnabled: boolean;
   compilerEnabled: boolean;
+  compilerMode?: CompilerMode;
+  steeringMode?: SteeringMode;
+  wikiEnabled?: boolean;
+  wikiDir?: string;
   embeddingRecallMode: EmbeddingMode;
   minTaskTools: number;
   updatedAt: string;
+};
+
+type MemorySettingsPatch = Partial<Omit<MemorySettings, 'wikiDir'>> & {
+  wikiDir?: string | null;
 };
 
 type ObservationRow = {
@@ -134,7 +147,7 @@ export function MemoryPanel() {
     }
   };
 
-  const saveSettings = (patch: Partial<MemorySettings>) =>
+  const saveSettings = (patch: MemorySettingsPatch) =>
     run(async () => {
       const data = (await api('/api/memory/settings', {
         method: 'PATCH',
@@ -442,6 +455,7 @@ export function MemoryPanel() {
               </select>
               <small className="muted">{t('memory.embeddingHint')}</small>
             </label>
+            <MemoryAdvancedSettingsControls settings={settings} busy={busy} onSave={saveSettings} />
           </>
         ) : null}
 

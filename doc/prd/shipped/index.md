@@ -2,7 +2,7 @@
 
 # 已经开发的功能
 
-已实现 517 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
+已实现 518 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
 
 ## a2ui（1）
 
@@ -753,10 +753,11 @@
 
 - `mandatory-skill-gate` 高危面必须先加载对应技能
 
-## memory（2）
+## memory（3）
 
 需求正文见 [other](other.md)。
 
+- `memory-components-upgrade` Agent 记忆组件全面升级（FTS 原始检索、Daydream 纠错、增量 Wiki、紧凑索引与学习闭环）
 - `memory-deletion-suppression` 删除记忆后阻止自动写回
 - `memory-read-source-unavailable` 读不到的记忆来源一轮只说明一次
 

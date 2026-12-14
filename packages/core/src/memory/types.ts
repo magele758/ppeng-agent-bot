@@ -7,6 +7,23 @@ export type MemoryScope =
   | 'library';
 
 export type MemoryConfidence = 'low' | 'medium' | 'high';
+export type MemoryVerificationState = 'unverified' | 'verified' | 'refuted';
+export type MemoryTier = 'core' | 'index' | 'archive';
+
+export class MemoryConcurrencyConflictError extends Error {
+  readonly code = 'MEMORY_CONCURRENCY_CONFLICT';
+  readonly currentUpdatedAt: string;
+  readonly expectedUpdatedAt: string;
+  readonly memoryId: string;
+
+  constructor(memoryId: string, expectedUpdatedAt: string, currentUpdatedAt: string) {
+    super(`Memory concurrency conflict for ${memoryId}: expected ${expectedUpdatedAt}, found ${currentUpdatedAt}`);
+    this.name = 'MemoryConcurrencyConflictError';
+    this.memoryId = memoryId;
+    this.expectedUpdatedAt = expectedUpdatedAt;
+    this.currentUpdatedAt = currentUpdatedAt;
+  }
+}
 
 const MEMORY_SOURCE_RANK = new Map([
   ['explicit_correction', 3], ['user_explicit', 3], ['user_correction', 3],
@@ -42,6 +59,12 @@ export interface AgentMemory {
   importance: number;
   source?: string;
   confidence: MemoryConfidence;
+  /** Learning-loop verification status (hypothesis vs verified rule vs refuted). */
+  verificationState?: MemoryVerificationState;
+  /** How the agent verified or refuted this memory (evidence summary). */
+  verificationEvidence?: string;
+  /** Placement tier in the memory hierarchy (promoted core, on-demand index, or archived). */
+  tier?: MemoryTier;
   expiresAt?: string;
   accessCount: number;
   lastAccessAt?: string;

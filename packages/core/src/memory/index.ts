@@ -1,4 +1,6 @@
 export * from './types.js';
+export * from './provider.js';
+export * from './wiki-types.js';
 export * from './store.js';
 export * from './memory-backend.js';
 export * from './session-memory-bridge.js';
@@ -10,6 +12,8 @@ export * from './memory-writer.js';
 export * from './memory-curator.js';
 export * from './memory-dreamer.js';
 export * from './memory-recall.js';
+export * from './memory-dashboard.js';
+export * from './memory-wiki.js';
 export * from './bot-memory-scope.js';
 export * from './memory-hybrid.js';
 export * from './memory-embedding.js';

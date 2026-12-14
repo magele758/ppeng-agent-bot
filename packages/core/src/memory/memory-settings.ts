@@ -9,6 +9,8 @@ import { nowIso } from '../id.js';
 export const MEMORY_SETTINGS_KEY = 'memory_settings';
 
 export type MemoryCuratorMode = 'inline' | 'observe_only' | 'off';
+export type MemoryCompilerMode = 'full' | 'index';
+export type MemorySteeringMode = 'auto' | 'light' | 'strict';
 
 export interface MemorySettings {
   /** inline = async curate; observe_only = record only; off = skip curator. */
@@ -19,6 +21,23 @@ export interface MemorySettings {
   dreamerEnabled: boolean;
   /** Compile four-slot appendix by query in prepareTurnInput. */
   compilerEnabled: boolean;
+  /**
+   * Context compiler top-layer mode:
+   * - `full`: classic four-slot prose pack (default for backward compatibility).
+   * - `index`: compact dashboard + on-demand index pointers with tier promotion/demotion.
+   */
+  compilerMode: MemoryCompilerMode;
+  /**
+   * Model-aware memory steering:
+   * - `auto`: adaptive balance.
+   * - `light`: frontier models judge salience freely (safety guardrails still enforced).
+   * - `strict`: explicit check-memory-before-answering nudge + strict depth gates.
+   */
+  steeringMode: MemorySteeringMode;
+  /** Maintain incremental Markdown memory wiki pages + link repair. */
+  wikiEnabled: boolean;
+  /** Optional external Markdown/Obsidian root directory for memory wiki mount. */
+  wikiDir?: string;
   /**
    * Embedding recall mode (RRF with FTS). `auto` follows config: on when a dedicated
    * `RAW_AGENT_EMBEDDING_*` upstream is configured, otherwise lexical FTS. `on` / `off` are explicit.
@@ -36,6 +55,10 @@ export interface MemorySettingsPatch {
   dialogueExtract?: boolean;
   dreamerEnabled?: boolean;
   compilerEnabled?: boolean;
+  compilerMode?: MemoryCompilerMode;
+  steeringMode?: MemorySteeringMode;
+  wikiEnabled?: boolean;
+  wikiDir?: string | null;
   embeddingRecall?: boolean;
   embeddingRecallMode?: MemoryEmbeddingMode;
   minTaskTools?: number;
@@ -47,11 +70,32 @@ export interface MemorySettingsStore {
 }
 
 const CURATOR_MODES: readonly MemoryCuratorMode[] = ['inline', 'observe_only', 'off'];
+const COMPILER_MODES: readonly MemoryCompilerMode[] = ['full', 'index'];
+const STEERING_MODES: readonly MemorySteeringMode[] = ['auto', 'light', 'strict'];
 
 export function parseCuratorMode(raw: unknown): MemoryCuratorMode | undefined {
   if (typeof raw !== 'string') return undefined;
   const v = raw.trim().toLowerCase();
   return (CURATOR_MODES as readonly string[]).includes(v) ? (v as MemoryCuratorMode) : undefined;
+}
+
+export function parseCompilerMode(raw: unknown): MemoryCompilerMode | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const v = raw.trim().toLowerCase();
+  return (COMPILER_MODES as readonly string[]).includes(v) ? (v as MemoryCompilerMode) : undefined;
+}
+
+export function parseSteeringMode(raw: unknown): MemorySteeringMode | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const v = raw.trim().toLowerCase();
+  return (STEERING_MODES as readonly string[]).includes(v) ? (v as MemorySteeringMode) : undefined;
+}
+
+export function parseWikiDir(raw: unknown): string | undefined {
+  if (raw === null || raw === '') return undefined;
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  return trimmed ? trimmed : undefined;
 }
 
 export function parseMinTaskTools(raw: unknown): number | undefined {
@@ -66,6 +110,10 @@ export function defaultMemorySettings(): MemorySettings {
     dialogueExtract: true,
     dreamerEnabled: true,
     compilerEnabled: true,
+    compilerMode: 'full',
+    steeringMode: 'auto',
+    wikiEnabled: true,
+    wikiDir: undefined,
     embeddingRecallMode: 'auto',
     embeddingRecall: false,
     minTaskTools: 3,
@@ -94,6 +142,10 @@ export function normalizeMemorySettings(raw: Partial<MemorySettings> | null | un
     dialogueExtract: raw.dialogueExtract !== undefined ? Boolean(raw.dialogueExtract) : base.dialogueExtract,
     dreamerEnabled: raw.dreamerEnabled !== undefined ? Boolean(raw.dreamerEnabled) : base.dreamerEnabled,
     compilerEnabled: raw.compilerEnabled !== undefined ? Boolean(raw.compilerEnabled) : base.compilerEnabled,
+    compilerMode: parseCompilerMode(raw.compilerMode) ?? base.compilerMode,
+    steeringMode: parseSteeringMode(raw.steeringMode) ?? base.steeringMode,
+    wikiEnabled: raw.wikiEnabled !== undefined ? Boolean(raw.wikiEnabled) : base.wikiEnabled,
+    wikiDir: raw.wikiDir === undefined ? base.wikiDir : parseWikiDir(raw.wikiDir),
     embeddingRecallMode,
     embeddingRecall: embeddingRecallMode === 'on',
     minTaskTools: parseMinTaskTools(raw.minTaskTools) ?? base.minTaskTools,
@@ -123,12 +175,13 @@ export function writeMemorySettings(store: MemorySettingsStore, patch: MemorySet
     throw new Error('memory settings store cannot persist');
   }
   const current = readMemorySettings(store);
-  const { embeddingRecall: legacyEmbedding, embeddingRecallMode: patchMode, ...rest } = patch;
+  const { embeddingRecall: legacyEmbedding, embeddingRecallMode: patchMode, wikiDir: patchWikiDir, ...rest } = patch;
   const embeddingRecallMode: MemoryEmbeddingMode =
     patchMode ?? (legacyEmbedding === undefined ? current.embeddingRecallMode : legacyEmbedding ? 'on' : 'off');
   const next = normalizeMemorySettings({
     ...current,
     ...rest,
+    wikiDir: patchWikiDir === undefined ? current.wikiDir : parseWikiDir(patchWikiDir),
     embeddingRecallMode,
     updatedAt: nowIso()
   });

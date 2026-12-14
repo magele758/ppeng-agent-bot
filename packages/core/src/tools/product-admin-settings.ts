@@ -14,7 +14,16 @@ import { readGoalSettings, writeGoalSettings } from '../goal/settings.js';
 import { readIngestionSettings, writeIngestionSettings } from '../ingestion/settings.js';
 import { publicJevSettings, readJevSettings, writeJevSettings } from '../jev/settings.js';
 import { publicLangfuseSettings, readLangfuseSettings, writeLangfuseSettings } from '../langfuse/settings.js';
-import { parseCuratorMode, readMemorySettings, writeMemorySettings } from '../memory/memory-settings.js';
+import {
+  parseCompilerMode,
+  parseCuratorMode,
+  parseSteeringMode,
+  parseWikiDir,
+  readMemorySettings,
+  writeMemorySettings,
+  type MemorySettingsPatch
+} from '../memory/memory-settings.js';
+import { validateWikiDir as validateCoreWikiDir } from '../memory/memory-wiki.js';
 import { readModelFallbackSettings, writeModelFallbackSettings } from '../model/fallback-chain.js';
 import { readSandboxSettings, writeSandboxSettings } from '../sandbox/sandbox-settings.js';
 import { readCompactSettings, writeCompactSettings } from '../session/compact-settings.js';
@@ -41,19 +50,70 @@ type Handler = {
   write: (store: SqliteStateStore, patch: Patch) => unknown;
 };
 
+function validateWikiDir(raw: unknown): string | null {
+  if (raw === null) return null;
+  if (typeof raw !== 'string') {
+    throw new ValidationError('wikiDir must be a string or null');
+  }
+  if (raw.includes('\0')) {
+    throw new ValidationError('wikiDir must not contain null bytes');
+  }
+  const parsed = parseWikiDir(raw);
+  if (!parsed) return null;
+  try {
+    validateCoreWikiDir(parsed);
+  } catch (err) {
+    throw new ValidationError(err instanceof Error ? err.message : 'wikiDir cannot point to a sensitive directory');
+  }
+  return parsed;
+}
+
 const HANDLERS: Record<string, Handler> = {
   memory: {
     info: {
       area: 'memory',
       description: 'Memory curator and recall',
-      fields: ['curatorMode', 'dialogueExtract', 'dreamerEnabled', 'compilerEnabled', 'embeddingRecallMode', 'minTaskTools']
+      fields: [
+        'curatorMode',
+        'dialogueExtract',
+        'dreamerEnabled',
+        'compilerEnabled',
+        'compilerMode',
+        'steeringMode',
+        'wikiEnabled',
+        'wikiDir',
+        'embeddingRecallMode',
+        'minTaskTools'
+      ]
     },
     read: (store) => readMemorySettings(store),
     write: (store, patch) => {
-      if ('curatorMode' in patch && !parseCuratorMode(patch.curatorMode)) {
-        throw new ValidationError('curatorMode must be inline, observe_only, or off');
+      const normalized: MemorySettingsPatch = { ...patch };
+      if ('curatorMode' in patch) {
+        const parsed = parseCuratorMode(patch.curatorMode);
+        if (!parsed) throw new ValidationError('curatorMode must be inline, observe_only, or off');
+        normalized.curatorMode = parsed;
       }
-      return writeMemorySettings(store, patch);
+      if ('compilerMode' in patch) {
+        const parsed = parseCompilerMode(patch.compilerMode);
+        if (!parsed) throw new ValidationError('compilerMode must be full or index');
+        normalized.compilerMode = parsed;
+      }
+      if ('steeringMode' in patch) {
+        const parsed = parseSteeringMode(patch.steeringMode);
+        if (!parsed) throw new ValidationError('steeringMode must be auto, light, or strict');
+        normalized.steeringMode = parsed;
+      }
+      if ('wikiEnabled' in patch) {
+        if (typeof patch.wikiEnabled !== 'boolean') {
+          throw new ValidationError('wikiEnabled must be a boolean');
+        }
+        normalized.wikiEnabled = patch.wikiEnabled;
+      }
+      if ('wikiDir' in patch) {
+        normalized.wikiDir = validateWikiDir(patch.wikiDir);
+      }
+      return writeMemorySettings(store, normalized);
     }
   },
   sandbox: {

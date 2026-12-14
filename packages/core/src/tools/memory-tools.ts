@@ -17,10 +17,23 @@ import {
   isJournalLineSuppressed,
   suppressedFactKeysForScope
 } from '../memory/memory-recall.js';
+import { resolveMemorySettings } from '../memory/memory-settings.js';
+import { readWikiPage, resolveWikiRoot, searchWikiPages } from '../memory/memory-wiki.js';
 import type { AgentMemoryStore } from '../memory/store.js';
 import { lexicalOverlapScore } from '../memory/memory-semantic-merge.js';
-import type { AgentMemory, MemoryFilter, MemoryScope } from '../memory/types.js';
-import type { MemoryToolServices } from './runtime-tool-services.js';
+import {
+  MemoryConcurrencyConflictError,
+  type AgentMemory,
+  type MemoryFilter,
+  type MemoryScope,
+  type MemoryVerificationState
+} from '../memory/types.js';
+import type {
+  DeleteAgentMemoryInput,
+  MemoryToolServices,
+  UpsertAgentMemoryInput,
+  UpsertAgentMemoryReceipt
+} from './runtime-tool-services.js';
 import { scrubRejectionText } from '../guard/rejection-ledger.js';
 import { extractIffCondition } from '../guard/trigger-scope.js';
 import { guardMemoryRead, sourceUnavailableResult } from './memory-read-turn.js';
@@ -35,20 +48,12 @@ const AGENT_SCOPE_MAP: Record<string, MemoryScope> = {
   project: 'project.memory'
 };
 
-export type MemoryToolScope = 'scratch' | 'long' | 'user' | 'team' | 'project' | 'library';
+export type MemoryToolScope = 'scratch' | 'long' | 'user' | 'team' | 'project' | 'library' | 'wiki';
 
 export interface ExtendedMemoryToolServices extends MemoryToolServices {
   /** Optional multi-layer AgentMemoryStore path (user/team/project). */
-  upsertAgentMemory?: (input: {
-    scope: MemoryScope;
-    namespace: string;
-    key: string;
-    value: string;
-    sessionId?: string;
-    userId?: string;
-    tenantId?: string;
-    agentId?: string;
-  }) => Promise<void | { previous?: unknown }>;
+  upsertAgentMemory?: (input: UpsertAgentMemoryInput) => Promise<void | UpsertAgentMemoryReceipt>;
+  deleteAgentMemory?: (input: DeleteAgentMemoryInput) => Promise<boolean>;
   listAgentMemory?: (input: {
     scope: MemoryScope;
     sessionId?: string;
@@ -69,6 +74,7 @@ export interface ExtendedMemoryToolServices extends MemoryToolServices {
     agentId?: string;
   }) => Promise<unknown[]>;
   getAgentMemoryById?: (id: string) => Promise<AgentMemory | null>;
+  settingsStore?: { getDaemonControl?(key: string): unknown };
   botLookup?: BotMemoryLookup;
 }
 
@@ -237,7 +243,7 @@ function resolveSearchLimit(raw: unknown): number {
 }
 
 function toolScopeOf(raw: unknown, fallback: MemoryToolScope): MemoryToolScope {
-  if (raw === 'scratch' || raw === 'long' || raw === 'user' || raw === 'team' || raw === 'project' || raw === 'library') return raw;
+  if (raw === 'scratch' || raw === 'long' || raw === 'user' || raw === 'team' || raw === 'project' || raw === 'library' || raw === 'wiki') return raw;
   if (raw === 'session.scratch') return 'scratch';
   if (raw === 'session.long') return 'long';
   if (raw === 'user.memory') return 'user';
@@ -277,7 +283,7 @@ interface AgentIdentityRow {
   sessionId?: string;
 }
 
-function agentRowReadable(
+export function agentRowReadable(
   row: AgentIdentityRow,
   session: BotMemorySession,
   filter: AgentMemoryFilter
@@ -292,6 +298,75 @@ function agentRowReadable(
 function agentRowTenantMatches(row: AgentIdentityRow, filter: AgentMemoryFilter): boolean {
   if (filter.tenantOrGlobal && !row.tenantId) return true;
   return row.tenantId === filter.tenantId;
+}
+
+function resolveToolWikiRoot(
+  context: { stateDir?: string; session: BotMemorySession & { id: string } },
+  services: ExtendedMemoryToolServices,
+  filter: AgentMemoryFilter
+): string | undefined {
+  if (isSubagentSession(context.session) && !filter.agentId) return undefined;
+  if (hasRevokedSharedContext(services.botLookup ?? {}, context.session.id)) return undefined;
+  const settings = resolveMemorySettings(services.botLookup as { getDaemonControl?(key: string): unknown } | undefined);
+  if (settings.wikiEnabled === false) return undefined;
+  if (!context.stateDir && !settings.wikiDir) return undefined;
+  try {
+    return resolveWikiRoot({
+      stateDir: context.stateDir,
+      wikiDir: settings.wikiDir,
+      scope: {
+        userId: typeof filter.userId === 'string' ? filter.userId : undefined,
+        tenantId: filter.tenantId,
+        agentId: filter.agentId
+      }
+    });
+  } catch {
+    return undefined;
+  }
+}
+
+function collectWikiSearchMatches(
+  context: { stateDir?: string; session: BotMemorySession & { id: string } },
+  services: ExtendedMemoryToolServices,
+  filter: AgentMemoryFilter,
+  query: string,
+  limit: number
+): Array<{ scope: 'wiki'; key: string; ref: string; excerpt: string; links: string[] }> {
+  const wikiRoot = resolveToolWikiRoot(context, services, filter);
+  if (!wikiRoot) return [];
+  return searchWikiPages(wikiRoot, query, limit).map((hit) => ({
+    scope: 'wiki',
+    key: hit.title || hit.slug,
+    ref: hit.ref,
+    excerpt: excerptPreservingFences(hit.excerpt),
+    links: hit.links
+  }));
+}
+
+function readWikiMemorySource(
+  context: { stateDir?: string; session: BotMemorySession & { id: string } },
+  services: ExtendedMemoryToolServices,
+  filter: AgentMemoryFilter,
+  slug: string,
+  args: { ref: string; offset?: number; limit?: number }
+) {
+  const wikiRoot = resolveToolWikiRoot(context, services, filter);
+  if (!wikiRoot) return sourceUnavailableResult(args.ref, false);
+  const page = readWikiPage(wikiRoot, slug, args.offset, args.limit);
+  if (!page) return sourceUnavailableResult(args.ref, false);
+  return {
+    ok: true,
+    content: JSON.stringify({
+      ref: page.ref,
+      scope: 'wiki',
+      key: page.title || page.slug,
+      links: page.links,
+      text: page.text,
+      offset: page.offset,
+      nextOffset: page.nextOffset,
+      totalChars: page.totalChars
+    })
+  };
 }
 
 function readFilteredParentWorkingLog(
@@ -377,6 +452,72 @@ function normalizeAppliesWhen(raw: unknown): { error?: string; value?: string } 
   return { value: text };
 }
 
+const VERIFICATION_STATES = new Set<MemoryVerificationState>(['unverified', 'verified', 'refuted']);
+
+function normalizeVerificationState(raw: unknown): { error?: string; value?: MemoryVerificationState } {
+  if (blankAppliesWhen(raw)) return {};
+  if (typeof raw !== 'string' || !VERIFICATION_STATES.has(raw as MemoryVerificationState)) {
+    return { error: 'verification_state must be one of unverified, verified, refuted' };
+  }
+  return { value: raw as MemoryVerificationState };
+}
+
+function normalizeVerificationEvidence(raw: unknown): { error?: string; value?: string } {
+  if (blankAppliesWhen(raw)) return {};
+  if (typeof raw !== 'string') return { error: 'verification_evidence must be a string' };
+  const text = raw.trim();
+  if (!text) return {};
+  if (text.length > 400) return { error: 'verification_evidence is longer than 400 characters' };
+  return { value: text };
+}
+
+function normalizeExpectedUpdatedAt(raw: unknown): { error?: string; value?: string } {
+  if (blankAppliesWhen(raw)) return {};
+  if (typeof raw !== 'string') return { error: 'expected_updated_at must be a string' };
+  const text = raw.trim();
+  return text ? { value: text } : {};
+}
+
+function conflictFromWrite(result: unknown): { currentUpdatedAt?: string; memoryId?: string } | undefined {
+  if (!result || typeof result !== 'object') return undefined;
+  const receipt = result as UpsertAgentMemoryReceipt;
+  if (!receipt.conflict) return undefined;
+  const entry = receipt.entry && typeof receipt.entry === 'object' ? (receipt.entry as { id?: unknown; updatedAt?: unknown }) : undefined;
+  const currentUpdatedAt =
+    typeof receipt.currentUpdatedAt === 'string'
+      ? receipt.currentUpdatedAt
+      : typeof entry?.updatedAt === 'string'
+      ? entry.updatedAt
+      : undefined;
+  const memoryId = typeof entry?.id === 'string' ? entry.id : undefined;
+  return { currentUpdatedAt, memoryId };
+}
+
+function updatedAtFromWrite(result: unknown): string | undefined {
+  if (!result || typeof result !== 'object') return undefined;
+  const entry = (result as UpsertAgentMemoryReceipt).entry;
+  if (!entry || typeof entry !== 'object') return undefined;
+  const updatedAt = (entry as { updatedAt?: unknown }).updatedAt;
+  return typeof updatedAt === 'string' ? updatedAt : undefined;
+}
+
+function concurrencyConflictResult(
+  expectedUpdatedAt: string | undefined,
+  currentUpdatedAt: string | undefined,
+  memoryId?: string
+): { ok: false; content: string } {
+  return {
+    ok: false,
+    content: JSON.stringify({
+      error_code: 'CONCURRENCY_CONFLICT',
+      ...(memoryId ? { memoryId } : {}),
+      ...(expectedUpdatedAt ? { expectedUpdatedAt } : {}),
+      ...(currentUpdatedAt ? { currentUpdatedAt } : {}),
+      message: 'Memory entry changed since last read; re-read before retrying.'
+    })
+  };
+}
+
 function annotateMemoryIff(value: string, appliesWhen?: string): { value: string; appliesWhen?: string } {
   if (!appliesWhen) return { value };
   const existing = extractIffCondition(value);
@@ -401,12 +542,15 @@ function memorySetResult(
   message: string,
   stored: string,
   prior: PriorMemory | undefined,
-  appliesWhen?: string
+  appliesWhen?: string,
+  extra?: { verificationState?: MemoryVerificationState; updatedAt?: string }
 ): { ok: true; content: string; metadata: Record<string, unknown> } {
   const overwrote = prior !== undefined && prior.value !== stored;
   const metadata: Record<string, unknown> = { overwrote };
   if (overwrote && prior.visible) metadata.previousContent = scrubPreviousContent(prior.value);
   if (appliesWhen) metadata.appliesWhen = appliesWhen;
+  if (extra?.verificationState) metadata.verificationState = extra.verificationState;
+  if (extra?.updatedAt) metadata.updatedAt = extra.updatedAt;
   return { ok: true, content: message, metadata };
 }
 
@@ -524,37 +668,53 @@ export function createMemoryTools(services: ExtendedMemoryToolServices): ToolCon
     value: string;
     namespace?: string;
     applies_when?: string;
+    verification_state?: MemoryVerificationState;
+    verification_evidence?: string;
+    expected_updated_at?: string;
   }> = {
     name: 'memory_set',
     description:
-      'Store a key/value in memory. scope: scratch|long (session), or user|team|project (multi-layer AgentMemoryStore). Replacing a different value reports overwrote and previousContent. Optional applies_when stores an [iff <condition>] scope.',
+      'Store a memory key/value (scope: scratch|long|user|team|project). Optional applies_when, verification_state/verification_evidence, expected_updated_at.',
     inputSchema: {
       type: 'object',
       properties: {
         scope: { type: 'string', enum: ['scratch', 'long', 'user', 'team', 'project'] },
         key: { type: 'string' },
         value: { type: 'string' },
-        namespace: { type: 'string', description: 'Optional namespace for user/team/project scopes (default: default)' },
-        applies_when: { type: 'string', description: 'Optional [iff <condition>] scope, max 300 characters. Annotated onto the stored value when that marker is not already present.' }
+        namespace: { type: 'string', description: 'Optional namespace (default: default)' },
+        applies_when: { type: 'string', description: 'Optional [iff <condition>] scope (<=300 chars)' },
+        verification_state: { type: 'string', enum: ['unverified', 'verified', 'refuted'] },
+        verification_evidence: { type: 'string', description: 'Evidence summary (<=400 chars)' },
+        expected_updated_at: { type: 'string', description: 'Optimistic lock timestamp' }
       },
       required: ['scope', 'key', 'value']
     },
     approvalMode: 'never',
     sideEffectLevel: 'none',
     async execute(context, args) {
-      if(args.scope!=='scratch'&&services.currentUserText&&isTemporaryMemoryInstruction(await services.currentUserText(context.session.id))){
-        return {ok:false,content:'This user instruction is temporary. Use scratch memory for this task; do not change long-term preferences.'};
+      if (args.scope !== 'scratch' && services.currentUserText && isTemporaryMemoryInstruction(await services.currentUserText(context.session.id))) {
+        return { ok: false, content: 'This user instruction is temporary. Use scratch memory for this task; do not change long-term preferences.' };
       }
       const prepared = normalizeAppliesWhen(args.applies_when);
       if (prepared.error) return { ok: false, content: prepared.error };
+      const verState = normalizeVerificationState(args.verification_state);
+      if (verState.error) return { ok: false, content: verState.error };
+      const verEvidence = normalizeVerificationEvidence(args.verification_evidence);
+      if (verEvidence.error) return { ok: false, content: verEvidence.error };
+      const expectedAt = normalizeExpectedUpdatedAt(args.expected_updated_at);
+      if (expectedAt.error) return { ok: false, content: expectedAt.error };
       const rawValue = typeof args.value === 'string' ? args.value : '';
       if (!substantiveMemoryValue(rawValue)) return { ok: false, content: 'Memory write rejected (empty)' };
       const kind =
         args.scope === 'user' || args.scope === 'team' || args.scope === 'project' ? 'semantic' : 'scratch';
+      const settings = resolveMemorySettings(services.settingsStore ?? services.botLookup);
       const gate = evaluateMemoryWrite({
         value: rawValue,
         key: args.key,
         kind,
+        steeringMode: settings.steeringMode,
+        verificationState: verState.value,
+        verificationEvidence: verEvidence.value,
         metadata: { scope: args.scope }
       });
       if (!gate.allow) {
@@ -590,19 +750,40 @@ export function createMemoryTools(services: ExtendedMemoryToolServices): ToolCon
       const access = resolveSubagentMemoryAccess(context.session, services.botLookup);
       const writeIds = resolveMemoryReadIds(context, access, botAgentId);
       const fallback = await existingAgentValue(services, context, agentScope, namespace, args.key);
-      const written = await services.upsertAgentMemory?.({
-        scope: agentScope,
-        namespace,
-        key: args.key,
-        value: annotated.value,
-        sessionId: context.session.id,
-        userId: writeIds.userId,
-        tenantId: writeIds.tenantId,
-        agentId: botAgentId
-      });
+      let written: void | UpsertAgentMemoryReceipt;
+      try {
+        written = await services.upsertAgentMemory({
+          scope: agentScope,
+          namespace,
+          key: args.key,
+          value: annotated.value,
+          sessionId: context.session.id,
+          userId: writeIds.userId,
+          tenantId: writeIds.tenantId,
+          agentId: botAgentId,
+          verificationState: verState.value,
+          verificationEvidence: verEvidence.value,
+          expectedUpdatedAt: expectedAt.value
+        });
+      } catch (error) {
+        if (error instanceof MemoryConcurrencyConflictError) {
+          return concurrencyConflictResult(error.expectedUpdatedAt, error.currentUpdatedAt, error.memoryId);
+        }
+        throw error;
+      }
+      const conflict = conflictFromWrite(written);
+      if (conflict) {
+        return concurrencyConflictResult(expectedAt.value, conflict.currentUpdatedAt, conflict.memoryId);
+      }
       const resolved = priorFromWrite(written, (row) => agentMemoryVisible(row, context, services) && sharedMemoryVisible(services.botLookup ?? {}, row, context.session.id));
       const previous = resolved.known ? resolved.prior : fallback;
-      return memorySetResult(`Set ${agentScope}/${namespace}/${args.key}`, annotated.value, previous, annotated.appliesWhen);
+      return memorySetResult(
+        `Set ${agentScope}/${namespace}/${args.key}`,
+        annotated.value,
+        previous,
+        annotated.appliesWhen,
+        { verificationState: verState.value, updatedAt: updatedAtFromWrite(written) }
+      );
     }
   };
 
@@ -656,22 +837,57 @@ export function createMemoryTools(services: ExtendedMemoryToolServices): ToolCon
     }
   };
 
-  const memoryDeleteTool: ToolContract<{ scope: 'scratch' | 'long'; key: string }> = {
+  const memoryDeleteTool: ToolContract<{
+    scope: 'scratch' | 'long' | 'user' | 'team' | 'project';
+    key: string;
+    namespace?: string;
+  }> = {
     name: 'memory_delete',
-    description: 'Delete one session memory key (scratch|long only).',
+    description: 'Delete a memory key in scratch|long or owned user|team|project scope (subagents cannot delete long-term memory).',
     inputSchema: {
       type: 'object',
       properties: {
-        scope: { type: 'string', enum: ['scratch', 'long'] },
-        key: { type: 'string' }
+        scope: { type: 'string', enum: ['scratch', 'long', 'user', 'team', 'project'] },
+        key: { type: 'string' },
+        namespace: { type: 'string' }
       },
       required: ['scope', 'key']
     },
     approvalMode: 'never',
     sideEffectLevel: 'none',
     async execute(context, args) {
-      const ok = await services.deleteSessionMemory(context.session.id, args.scope, args.key);
-      return { ok, content: ok ? `Deleted ${args.scope}/${args.key}` : 'Key not found' };
+      if (SESSION_SCOPES.has(args.scope)) {
+        const ok = await services.deleteSessionMemory(context.session.id, args.scope as 'scratch' | 'long', args.key);
+        return { ok, content: ok ? `Deleted ${args.scope}/${args.key}` : 'Key not found' };
+      }
+      const agentScope = AGENT_SCOPE_MAP[args.scope];
+      if (!agentScope) return { ok: false, content: `Unknown scope ${args.scope}` };
+      if (services.botLookup?.getSession) {
+        const fresh = services.botLookup.getSession(context.session.id);
+        if (!fresh) return { ok: false, content: 'Session not found' };
+        context = { ...context, session: { ...context.session, ...fresh } as typeof context.session };
+      }
+      if (isSubagentSession(context.session)) {
+        return { ok: false, content: 'Subagents are not allowed to delete long-term memories.' };
+      }
+      if (!services.deleteAgentMemory) {
+        return { ok: false, content: 'Multi-layer memory backend not available in this runtime.' };
+      }
+      const key = typeof args.key === 'string' ? args.key.trim() : '';
+      if (!key) return { ok: false, content: 'key is required' };
+      const namespace = args.namespace?.trim() || 'default';
+      const filter = resolveAgentMemoryFilter(context, services.botLookup);
+      const ok = await services.deleteAgentMemory({
+        scope: agentScope,
+        namespace,
+        key,
+        session: context.session,
+        ...filter
+      });
+      return {
+        ok,
+        content: ok ? `Deleted ${agentScope}/${namespace}/${key}` : 'Key not found or not authorized'
+      };
     }
   };
 
@@ -743,12 +959,12 @@ export function createMemoryTools(services: ExtendedMemoryToolServices): ToolCon
   const memorySearchTool: ToolContract<{ query: string; scope?: MemoryToolScope; limit?: number }> = {
     name: 'memory_search',
     description:
-      'Search memories and return the top matching keys with short excerpts. scope: scratch|long|user|team|project|library; omit to search every scope visible to this session, including the document library indexed from folders saved in Knowledge. A bot sub-agent also searches the parent bot\'s notes, team and project memory, and the parent working log. No match is an explicit empty result and does not fall back to other bots or the shared pool. Does not dump the memory store. Excerpts keep existing «external …» «end external» fences intact. Library hits use scope library; open one with memory_read.',
+      'Search visible memories (scratch|long|user|team|project|library|wiki; omit for all) and return ranked refs with excerpts for memory_read. Never falls back to other users, tenants, or bots.',
     inputSchema: {
       type: 'object',
       properties: {
         query: { type: 'string', description: 'What to look for in memory keys and values' },
-        scope: { type: 'string', enum: ['scratch', 'long', 'user', 'team', 'project', 'library'] },
+        scope: { type: 'string', enum: ['scratch', 'long', 'user', 'team', 'project', 'library', 'wiki'] },
         limit: { type: 'number', description: 'Maximum hits to return (default 5, max 20)' }
       },
       required: ['query']
@@ -765,19 +981,24 @@ export function createMemoryTools(services: ExtendedMemoryToolServices): ToolCon
       const query = typeof args.query === 'string' ? args.query.trim() : '';
       if (!query) return { ok: false, content: 'query is required' };
       const requested = args.scope;
-      if (requested !== undefined && requested !== 'library' && !AGENT_SCOPE_MAP[requested]) {
+      if (requested !== undefined && requested !== 'library' && requested !== 'wiki' && !AGENT_SCOPE_MAP[requested]) {
         return { ok: false, content: `Unknown scope ${requested}` };
+      }
+      const limit = resolveSearchLimit(args.limit);
+      const filter = resolveAgentMemoryFilter(context, services.botLookup);
+      if (requested === 'wiki') {
+        const matches = collectWikiSearchMatches(context, services, filter, query, limit);
+        const explicitEmpty = matches.length === 0 && resolveSubagentMemoryAccess(context.session, services.botLookup);
+        return { ok: true, content: JSON.stringify(explicitEmpty ? { matches, found: false, notice: EMPTY_NOTICE } : { matches }, null, 2) };
       }
       if (requested && !SESSION_SCOPES.has(requested) && !services.listAgentMemory) {
         return { ok: false, content: 'Multi-layer memory backend not available.' };
       }
-      const limit = resolveSearchLimit(args.limit);
       const scopes: MemoryToolScope[] = requested
         ? [requested]
         : ['scratch', 'long', 'user', 'team', 'project', 'library'];
       const items: MemorySearchItem[] = [];
       const seen = new Set<string>();
-      const filter = resolveAgentMemoryFilter(context, services.botLookup);
       const childSessionId = isSubagentSession(context.session) ? filter.sessionId : undefined;
       const pushRows = (rows: unknown[], scope: MemoryToolScope, fallbackSessionId?: string) => {
         for (const row of rows) {
@@ -832,7 +1053,7 @@ export function createMemoryTools(services: ExtendedMemoryToolServices): ToolCon
         query,
         {}
       );
-      const matches = ranked.slice(0, limit).map((item) => {
+      const memoryMatches = ranked.slice(0, limit).map((item) => {
         const row = byId.get(item.id)!;
         return {
           scope: row.scope,
@@ -841,6 +1062,8 @@ export function createMemoryTools(services: ExtendedMemoryToolServices): ToolCon
           excerpt: excerptPreservingFences(row.value)
         };
       });
+      const wikiMatches = requested ? [] : collectWikiSearchMatches(context, services, filter, query, limit);
+      const matches = [...memoryMatches, ...wikiMatches].slice(0, limit);
       const explicitEmpty = matches.length === 0 && resolveSubagentMemoryAccess(context.session, services.botLookup);
       const body = explicitEmpty ? { matches, found: false, notice: EMPTY_NOTICE } : { matches };
       return { ok: true, content: JSON.stringify(body, null, 2) };
@@ -873,6 +1096,9 @@ export function createMemoryTools(services: ExtendedMemoryToolServices): ToolCon
       if (!reference) return unavailable;
       const { scope, id } = reference;
       const filter = resolveAgentMemoryFilter(context, services.botLookup);
+      if (scope === 'wiki') {
+        return readWikiMemorySource(context, services, filter, id, args);
+      }
       if (scope === 'library') {
         const childSessionId = isSubagentSession(context.session) ? filter.sessionId : undefined;
         return readLibraryMemorySource(id, args, childSessionId);
@@ -912,7 +1138,7 @@ export function createMemoryTools(services: ExtendedMemoryToolServices): ToolCon
 }
 
 function parseMemoryReadReference(ref: unknown): {scope: MemoryToolScope; id: string} | undefined {
- const match = typeof ref === 'string' ? /^memory:(scratch|long|user|team|project|library):(.+)$/.exec(ref) : null;
+ const match = typeof ref === 'string' ? /^memory:(scratch|long|user|team|project|library|wiki):(.+)$/.exec(ref) : null;
  if (!match) return undefined;
  try { return {scope: match[1] as MemoryToolScope, id: decodeURIComponent(match[2]!)}; } catch { return undefined; }
 }
