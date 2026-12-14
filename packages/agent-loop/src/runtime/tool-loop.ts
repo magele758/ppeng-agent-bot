@@ -28,6 +28,7 @@ import { isContextOverflowError, retryAfterMsOf } from '../model/upstream-error.
 import { turnAbortSignal } from './abort-lineage.js';
 import { gateDirtyToolInput } from './dirty-input-gate.js';
 import { buildUnknownToolResultContent } from '../recovery/unknown-tool-result.js';
+import { safeCanonicalJson } from '../recovery/safe-json.js';
 import { beginTrajectoryWrite, denyTrajectoryTool, finishTrajectoryWrite } from '../trajectory-handoff/tool-entry.js';
 import {
   loadRepetitionWatchdogConfig,
@@ -247,7 +248,7 @@ function extractInputString(input: unknown, key: string): string {
 }
 
 function stableJsonHash(toolName: string, input: unknown): string {
-  const payload = JSON.stringify({ tool: toolName, input });
+  const payload = `{"tool":${JSON.stringify(toolName)},"input":${safeCanonicalJson(input)}}`;
   let h = 0;
   for (let i = 0; i < payload.length; i++) {
     h = (Math.imul(31, h) + payload.charCodeAt(i)) | 0;
@@ -354,9 +355,10 @@ function traceToolEndPayload(
 
 function stableJson(value: unknown): string {
   try {
-    return JSON.stringify(value) ?? '';
+    const serialized = safeCanonicalJson(value);
+    return serialized || '{}';
   } catch {
-    return '';
+    return '{}';
   }
 }
 

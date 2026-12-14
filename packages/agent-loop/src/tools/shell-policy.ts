@@ -6,6 +6,8 @@
  * Prevents agent from spinning in low-value exploration.
  */
 
+import { safeCanonicalJson } from '../recovery/safe-json.js';
+
 export interface ShellPolicyConfig {
   repeatToolLimit: number;
   dirBrowseLimit: number;
@@ -196,10 +198,56 @@ export function isCodeSearchCommand(cmd: string): boolean {
   return SEARCH_BIN_RE.test(String(cmd ?? ''));
 }
 
+const SEARCH_FLAGS_WITH_ARG = new Set(['--glob', '-g', '-t', '-C', '-A', '-B']);
+
+/** Quote-aware argv split so `rg -n "alpha beta" src` keeps the pattern intact. */
+function tokenizeSearchArgs(src: string): string[] {
+  const tokens: string[] = [];
+  let i = 0;
+  const n = src.length;
+  while (i < n) {
+    while (i < n && (src[i] === ' ' || src[i] === '\t' || src[i] === '\n' || src[i] === '\r')) i += 1;
+    if (i >= n) break;
+    const ch = src[i]!;
+    if (ch === "'" || ch === '"') {
+      const close = src.indexOf(ch, i + 1);
+      if (close !== -1) {
+        tokens.push(src.slice(i + 1, close));
+        i = close + 1;
+        continue;
+      }
+    }
+    const start = i;
+    while (i < n && src[i] !== ' ' && src[i] !== '\t' && src[i] !== '\n' && src[i] !== '\r') i += 1;
+    tokens.push(src.slice(start, i));
+  }
+  return tokens;
+}
+
+function flagTakesFollowingArg(token: string): boolean {
+  if (SEARCH_FLAGS_WITH_ARG.has(token)) return true;
+  return false;
+}
+
 export function searchKeywords(cmd: string): string[] {
-  const match = /(?:rg|grep|ag|ack)\s+(?:['"](.*?)['"]|(\S+))/.exec(cmd);
-  if (!match) return [];
-  const kw = match[1] ?? match[2] ?? '';
+  const match = /(?:rg|grep|ag|ack)\s+/.exec(cmd);
+  if (!match || match.index === undefined) return [];
+  const tokens = tokenizeSearchArgs(cmd.slice(match.index + match[0].length));
+  let i = 0;
+  while (i < tokens.length) {
+    const token = tokens[i]!;
+    if (token === '--') {
+      i += 1;
+      break;
+    }
+    if (token.startsWith('-')) {
+      i += 1;
+      if (flagTakesFollowingArg(token) && i < tokens.length) i += 1;
+      continue;
+    }
+    break;
+  }
+  const kw = tokens[i] ?? '';
   return kw ? [kw.toLowerCase()] : [];
 }
 
@@ -215,14 +263,7 @@ export function searchesAreSimilar(a: string, b: string): boolean {
 // ============================================================================
 
 export function toolCallSignature(name: string, args: Record<string, unknown>): string {
-  try {
-    const sorted = Object.keys(args)
-      .sort()
-      .reduce<Record<string, unknown>>((acc, k) => { acc[k] = args[k]; return acc; }, {});
-    return `${name}:${JSON.stringify(sorted)}`;
-  } catch {
-    return `${name}:{}`;
-  }
+  return `${name}:${safeCanonicalJson(args)}`;
 }
 
 // ============================================================================
@@ -241,6 +282,7 @@ export function countCompletedToolRuns(
 
 export function countDirectoryBrowseRuns(history: HistoryEntry[]): number {
   return history.filter((h) => {
+    if (h.ok !== true) return false;
     const cmd = String(h.args?.['command'] ?? '');
     return isDirectoryBrowseCommand(cmd);
   }).length;
@@ -248,6 +290,7 @@ export function countDirectoryBrowseRuns(history: HistoryEntry[]): number {
 
 export function countCodeSearchRuns(history: HistoryEntry[]): number {
   return history.filter((h) => {
+    if (h.ok !== true) return false;
     const cmd = String(h.args?.['command'] ?? '');
     return isCodeSearchCommand(cmd);
   }).length;
@@ -255,27 +298,52 @@ export function countCodeSearchRuns(history: HistoryEntry[]): number {
 
 export function countSimilarSearchRuns(history: HistoryEntry[], currentCmd: string): number {
   return history.filter((h) => {
+    if (h.ok !== true) return false;
     const cmd = String(h.args?.['command'] ?? '');
     return isCodeSearchCommand(cmd) && searchesAreSimilar(cmd, currentCmd);
   }).length;
 }
 
+export type ShellHistoryFoldPart = {
+  type: string;
+  name?: string;
+  input?: Record<string, unknown>;
+  toolCallId?: string;
+  ok?: boolean;
+};
+
 /** Fold bash/exec tool_call parts into shell-policy history. */
 export function shellHistoryFromFold(
-  messages: Array<{ parts: ReadonlyArray<{ type: string; name?: string; input?: Record<string, unknown> }> }>
+  messages: Array<{ parts: ReadonlyArray<ShellHistoryFoldPart> }>,
+  excludeToolCallIds?: ReadonlySet<string>
 ): HistoryEntry[] {
-  const out: HistoryEntry[] = [];
+  const parts: ShellHistoryFoldPart[] = [];
   for (const message of messages) {
-    for (const part of message.parts) {
-      if (part.type !== 'tool_call') continue;
-      const name = part.name ?? '';
-      if (name !== 'bash' && name !== 'exec') continue;
-      out.push({
-        name,
-        args: part.input ?? {},
-        ok: true,
-      });
+    for (const part of message.parts) parts.push(part);
+  }
+
+  const out: HistoryEntry[] = [];
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i]!;
+    if (part.type !== 'tool_call') continue;
+    const name = part.name ?? '';
+    if (name !== 'bash' && name !== 'exec') continue;
+    const id = part.toolCallId;
+    if (id && excludeToolCallIds?.has(id)) continue;
+
+    let result: ShellHistoryFoldPart | undefined;
+    if (id) {
+      for (let j = i + 1; j < parts.length; j += 1) {
+        const later = parts[j]!;
+        if (later.type === 'tool_result' && later.toolCallId === id) result = later;
+      }
     }
+
+    out.push({
+      name,
+      args: part.input ?? {},
+      ok: result?.ok ?? false,
+    });
   }
   return out;
 }

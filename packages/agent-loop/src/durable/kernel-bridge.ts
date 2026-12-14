@@ -4,7 +4,8 @@
  * Zero Node I/O (mini-safe), every helper kept at CC <= 5.
  */
 
-import { createInitialDurableKernelState } from './step-helpers.js';
+import { createInitialDurableKernelState, normalizeLoopGuardSnapshot } from './step-helpers.js';
+import type { SessionLoopGuardSnapshot } from '../recovery/session-loop-guard.js';
 import type {
   DurableJournalPort,
   DurableRunRecord,
@@ -37,7 +38,43 @@ export interface RestorableKernelGuards {
   advisoryGrace: { restoreUsedCount(used: number): void; usedCount: number };
   advisoryQueue: { enqueue(text: string, source: 'risk' | 'recovery' | 'evolving' | 'goal'): unknown; peek(): Array<{ text: string }> };
   spinWatchdog: { restoreStreak(n: number): void; streak: number } | null;
-  progressGuard: { restoreCounters(input: { sameToolStreak?: number }): void; sameToolStreak: number; totalFailureCount: number };
+  progressGuard: {
+    restoreCounters(input: { sameToolStreak?: number }): void;
+    exportSnapshot?(): SessionLoopGuardSnapshot;
+    restoreSnapshot?(snapshot: SessionLoopGuardSnapshot | undefined): void;
+    sameToolStreak: number;
+    totalFailureCount: number;
+  };
+}
+
+function restoreProgressGuard(
+  guard: RestorableKernelGuards['progressGuard'],
+  state: KernelCheckpointState
+): void {
+  if (state.loopGuardSnapshot && guard.restoreSnapshot) {
+    guard.restoreSnapshot(state.loopGuardSnapshot);
+    return;
+  }
+  guard.restoreCounters({ sameToolStreak: state.sameToolStreak });
+}
+
+function attachLoopGuardSnapshot(
+  state: KernelCheckpointState,
+  guard: RestorableKernelGuards['progressGuard']
+): KernelCheckpointState {
+  const snapshot = guard.exportSnapshot?.();
+  if (!snapshot) return state;
+  return { ...state, loopGuardSnapshot: snapshot };
+}
+
+function cloneRestoredKernelState(state: KernelCheckpointState): KernelCheckpointState {
+  const { loopGuardSnapshot: rawSnapshot, ...rest } = state;
+  const loopGuardSnapshot = normalizeLoopGuardSnapshot(rawSnapshot);
+  return {
+    ...rest,
+    pendingAdvisories: [...state.pendingAdvisories],
+    ...(loopGuardSnapshot ? { loopGuardSnapshot } : {}),
+  };
 }
 
 export function restoreDurableKernelGuards(
@@ -51,7 +88,7 @@ export function restoreDurableKernelGuards(
   guards.advisoryGrace.restoreUsedCount(s.advisoryGraceUsed);
   for (const adv of s.pendingAdvisories) guards.advisoryQueue.enqueue(adv, 'recovery');
   guards.spinWatchdog?.restoreStreak(s.spinNoProgressStreak);
-  guards.progressGuard.restoreCounters({ sameToolStreak: s.sameToolStreak });
+  restoreProgressGuard(guards.progressGuard, s);
   if (s.cumulativeInputTokens > 0) {
     usageBySession.set(sessionId, { cumulative: s.cumulativeInputTokens, sticky: false });
   }
@@ -64,17 +101,20 @@ export function snapshotDurableKernelState(input: {
   usageBySession: Map<string, { cumulative: number; sticky: boolean }>;
   sessionId: string;
 }): KernelCheckpointState {
-  return {
-    turn: input.turn,
-    stepCursor: input.stepCursor,
-    advisoryGraceUsed: input.guards.advisoryGrace.usedCount,
-    pendingAdvisories: input.guards.advisoryQueue.peek().map((d) => d.text),
-    spinNoProgressStreak: input.guards.spinWatchdog?.streak ?? 0,
-    cumulativeInputTokens: input.usageBySession.get(input.sessionId)?.cumulative ?? 0,
-    sameToolStreak: input.guards.progressGuard.sameToolStreak,
-    loopFailureCount: input.guards.progressGuard.totalFailureCount,
-    riskScore: 0,
-  };
+  return attachLoopGuardSnapshot(
+    {
+      turn: input.turn,
+      stepCursor: input.stepCursor,
+      advisoryGraceUsed: input.guards.advisoryGrace.usedCount,
+      pendingAdvisories: input.guards.advisoryQueue.peek().map((d) => d.text),
+      spinNoProgressStreak: input.guards.spinWatchdog?.streak ?? 0,
+      cumulativeInputTokens: input.usageBySession.get(input.sessionId)?.cumulative ?? 0,
+      sameToolStreak: input.guards.progressGuard.sameToolStreak,
+      loopFailureCount: input.guards.progressGuard.totalFailureCount,
+      riskScore: 0,
+    },
+    input.guards.progressGuard
+  );
 }
 
 export function firstParkedToolResult(
@@ -209,7 +249,7 @@ function makeSession(
   resumed: boolean,
   blockedByRestartLimit: boolean
 ): DurableRunSession {
-  const restored = { ...run.kernelState, pendingAdvisories: [...run.kernelState.pendingAdvisories] };
+  const restored = cloneRestoredKernelState(run.kernelState);
   return {
     run,
     resumed,

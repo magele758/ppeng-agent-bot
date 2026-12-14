@@ -6,8 +6,9 @@
 import { createId } from '../helpers.js';
 import { NotFoundError } from '../errors.js';
 import { ReasoningSpinWatchdog, RepetitionLoopAbortError } from '../streaming/index.js';
-import { recoveryPolicyEnabled, SessionLoopGuard } from '../recovery/session-loop-guard.js';
+import { recoveryPolicyEnabled, SessionLoopGuard, type SessionLoopGuardSnapshot } from '../recovery/session-loop-guard.js';
 import { applyRepeatGuard, loopGuardStopReason, modelIdentity } from '../recovery/repeat-guard.js';
+import { normalizeBoundedValue, safeJsonStringify } from '../recovery/safe-json.js';
 import {
   AdvisoryGrace,
   advisoryGraceBudget,
@@ -34,6 +35,7 @@ import {
   discardedAssistant,
   noteCriticalHit,
   toolCallParts,
+  type TurnRecoveryState,
 } from './turn-recovery.js';
 import { turnStartTraceData } from './turn-start-trace.js';
 import {
@@ -314,8 +316,8 @@ function messageListChars(messages: readonly SessionMessage[]): number {
     for (const part of msg.parts) {
       if (part.type === 'text' || part.type === 'reasoning') total += part.text.length;
       else if (part.type === 'tool_result') total += part.content.length;
-      else if (part.type === 'tool_call') total += part.name.length + JSON.stringify(part.input ?? '').length;
-      else total += JSON.stringify(part).length;
+      else if (part.type === 'tool_call') total += part.name.length + safeJsonStringify(part.input ?? '').length;
+      else total += safeJsonStringify(part).length;
     }
   }
   return total;
@@ -600,6 +602,68 @@ function kernelTurnStop(flow: unknown): 'continue' | 'break' | 'return' | undefi
   return typeof stop === 'string' && KERNEL_TURN_STOPS.has(stop) ? stop as 'continue' | 'break' | 'return' : undefined;
 }
 
+function resolvedGuardModelName(
+  adapter: { modelName?: string },
+  loopConfig: { modelName?: string }
+): string | undefined {
+  return adapter.modelName?.trim() || loopConfig.modelName;
+}
+
+function shallowCopyMessage(message: SessionMessage): SessionMessage {
+  return {
+    ...message,
+    parts: Array.isArray(message.parts) ? message.parts.map((part) => ({ ...part })) : [],
+  };
+}
+
+function cloneMessagesSafely(messages: SessionMessage[]): SessionMessage[] {
+  try {
+    return structuredClone(messages);
+  } catch {
+    try {
+      const normalized = normalizeBoundedValue(messages, { sortKeys: false });
+      if (Array.isArray(normalized)) return normalized as SessionMessage[];
+    } catch {
+      /* fall through to shallow copy */
+    }
+    return messages.map(shallowCopyMessage);
+  }
+}
+
+function emptyLoopGuardSnapshot(): SessionLoopGuardSnapshot {
+  return {
+    sameCallStreak: 0,
+    epochs: [],
+    rounds: [],
+    toolFailStreak: [],
+    contentHashes: [],
+    lookups: [],
+    lookupTail: [],
+  };
+}
+
+function resetRecoveryState(state: TurnRecoveryState): void {
+  state.truncatedContinues = 0;
+  state.protocolRetries = 0;
+  state.emptyRetries = 0;
+  state.criticalHits = 0;
+}
+
+function canRetainSpinAssistant(parts: readonly MessagePart[], discarded: boolean): boolean {
+  if (discarded || parts.length === 0) return false;
+  return !parts.some((part) => part.type === 'tool_call');
+}
+
+function selectFailureMessages(
+  beforeRewind: SessionMessage[],
+  hasPreRollback: boolean,
+  hasRewind: boolean,
+  capture: () => SessionMessage[]
+): SessionMessage[] {
+  if (hasPreRollback || hasRewind) return beforeRewind;
+  return capture();
+}
+
 function createTurnOutcomeTracker(
   host: TurnKernelHost,
   sid: string,
@@ -618,7 +682,7 @@ function createTurnOutcomeTracker(
   const beforeTurn = initialMessages.slice(0, userIndex < 0 ? initialMessages.length : userIndex);
   const beforeTurnSeq = beforeTurn.at(-1)?.seq;
   const beforeTurnIds = new Set(beforeTurn.map((message) => message.id));
-  const captureTurnMessages = () => structuredClone(host.store.foldMessages(sid).filter((message) =>
+  const captureTurnMessages = () => cloneMessagesSafely(host.store.foldMessages(sid).filter((message) =>
     beforeTurnSeq === undefined || message.seq === undefined ? !beforeTurnIds.has(message.id) : message.seq > beforeTurnSeq
   ));
   const reportOutcome = (
@@ -649,10 +713,9 @@ function createKernelRuntimeGuards(
     loopConfig.recoveryEnabled && recoveryPolicyEnabled(env)
       ? new SessionLoopGuard(env, loopConfig.unchangedLookupTools)
       : null;
+  const graceBudget = loopGuard && advisoryGraceEnabled(env) ? advisoryGraceBudget(env) : 0;
   // Budget 0 makes grace a pass-through (abort stays abort), i.e. "disabled".
-  const advisoryGrace = new AdvisoryGrace(
-    loopGuard && advisoryGraceEnabled(env) ? advisoryGraceBudget(env) : 0
-  );
+  const advisoryGrace = new AdvisoryGrace(graceBudget);
   const advisoryQueue = new AdvisoryQueue();
   const riskEngine = riskEngineEnabled(env) ? new RiskEngine(riskEngineConfigFromEnv(env)) : null;
   const spinWatchdog = loopConfig.spinWatchdog
@@ -663,7 +726,17 @@ function createKernelRuntimeGuards(
   const recoveryState = createTurnRecoveryState();
   const progressGuard = loopGuard ?? new SessionLoopGuard(env);
   const durableGuards = { advisoryGrace, advisoryQueue, spinWatchdog, progressGuard };
-  return { loopGuard, advisoryGrace, advisoryQueue, riskEngine, spinWatchdog, recoveryState, progressGuard, durableGuards };
+  return {
+    loopGuard,
+    graceBudget,
+    advisoryGrace,
+    advisoryQueue,
+    riskEngine,
+    spinWatchdog,
+    recoveryState,
+    progressGuard,
+    durableGuards,
+  };
 }
 
 async function rewindUncommittedTurn(
@@ -794,10 +867,21 @@ async function runSessionKernel(
   const rewindUncommitted = (reason: string): Promise<RunOutcomeRewind | undefined> =>
     rewindUncommittedTurn(host, sid, writerRunId, reason);
 
-  const finishFailed = async (record: SessionRecord, reason: string) => {
+  const finishFailed = async (
+    record: SessionRecord,
+    reason: string,
+    afterRewind?: () => void | Promise<void>
+  ) => {
     emitKernelReady(startup);
-    const messages = preRollbackMessages ?? captureTurnMessages();
+    const beforeRewind = preRollbackMessages ?? captureTurnMessages();
     const rewind = await rewindUncommitted(reason);
+    if (afterRewind) await afterRewind();
+    const messages = selectFailureMessages(
+      beforeRewind,
+      preRollbackMessages !== undefined,
+      rewind !== undefined,
+      captureTurnMessages
+    );
     await endRunTx(reason);
     finishDurableFailed(durableSession, reason);
     const current = host.store.getSession(sid) ?? record;
@@ -866,6 +950,39 @@ async function runSessionKernel(
     }
   };
 
+  // Thresholds come from the host-provided env bag (RAW_AGENT_RECOVERY_* /
+  // RAW_AGENT_RISK_*); an empty bag yields the documented defaults.
+  const env = host.env ?? {};
+  const runtimeGuards = createKernelRuntimeGuards(env, loopConfig);
+  const {
+    loopGuard,
+    graceBudget,
+    advisoryQueue,
+    riskEngine,
+    spinWatchdog,
+    recoveryState,
+    progressGuard,
+    durableGuards,
+  } = runtimeGuards;
+  let advisoryGrace = runtimeGuards.advisoryGrace;
+  const resetGuardsAfterAutoFork = () => {
+    loopGuard?.restoreSnapshot(emptyLoopGuardSnapshot());
+    if (progressGuard !== loopGuard) progressGuard.restoreSnapshot(emptyLoopGuardSnapshot());
+    advisoryGrace = new AdvisoryGrace(graceBudget);
+    durableGuards.advisoryGrace = advisoryGrace;
+    advisoryQueue.drainCombined();
+    resetRecoveryState(recoveryState);
+    spinWatchdog?.reset();
+    riskEngine?.reset();
+  };
+  restoreDurableKernelGuards(durableSession, durableGuards, usageBySession, sid);
+  const checkpointDurable = (turn: number) => {
+    durableSession?.checkpoint(
+      snapshotDurableKernelState({ turn, stepCursor, guards: durableGuards, usageBySession, sessionId: sid })
+    );
+  };
+  let durableResumeWaveChecked = durableInitialResumeChecked(durableSession);
+
   const tryAutoFork = async (
     trigger: 'repetition-aborted' | 'deadloop-exhausted'
   ): Promise<boolean> => {
@@ -892,32 +1009,12 @@ async function runSessionKernel(
       });
       if (applied && applied.applied === false) return false;
       host.mergeSessionMetadata(sid, { autoForkUsed: true });
+      resetGuardsAfterAutoFork();
       return true;
     } catch {
       return false;
     }
   };
-
-  // Thresholds come from the host-provided env bag (RAW_AGENT_RECOVERY_* /
-  // RAW_AGENT_RISK_*); an empty bag yields the documented defaults.
-  const env = host.env ?? {};
-  const {
-    loopGuard,
-    advisoryGrace,
-    advisoryQueue,
-    riskEngine,
-    spinWatchdog,
-    recoveryState,
-    progressGuard,
-    durableGuards,
-  } = createKernelRuntimeGuards(env, loopConfig);
-  restoreDurableKernelGuards(durableSession, durableGuards, usageBySession, sid);
-  const checkpointDurable = (turn: number) => {
-    durableSession?.checkpoint(
-      snapshotDurableKernelState({ turn, stepCursor, guards: durableGuards, usageBySession, sessionId: sid })
-    );
-  };
-  let durableResumeWaveChecked = durableInitialResumeChecked(durableSession);
 
   const packTurn = async (input: {
     workspaceRoot?: string;
@@ -1104,6 +1201,7 @@ let promptCacheKey: any;
 let turnInput: any;
 let preTurn: any;
 let turnResult: any;
+let rawAssistantParts: MessagePart[] = [];
 let promoted: any;
 let stopFix: any;
 let turnCostUsd: any;
@@ -1156,9 +1254,14 @@ startHook = await timeOptionalKernelPhase(
         );
 if (startHook?.block) {
           const msg = startHook.message ?? startHook.systemMessage ?? 'blocked by session_start hook';
-          host.store.appendMessage(sid, 'system', [textPart(msg)]);
           emitKernelReady(startup);
-          return kernelTurnSignal('return', await finishFailed(host.store.updateSession(session.id, { status: 'failed' }), 'session_start_blocked'));
+          return kernelTurnSignal('return', await finishFailed(
+            host.store.updateSession(session.id, { status: 'failed' }),
+            'session_start_blocked',
+            () => {
+              host.store.appendMessage(sid, 'system', [textPart(msg)]);
+            }
+          ));
         }
 return undefined;
 }
@@ -1267,6 +1370,25 @@ ensureFoldToolCallsPaired({
         foldMessages: () => host.store.foldMessages(sid),
         appendMessage: (role, parts) => host.store.appendMessage(sid, role, parts),
       });
+return undefined;
+}
+async function __gatePrePack() {
+drainedAdvisory = advisoryQueue.drainCombined();
+if (drainedAdvisory) {
+        host.store.appendMessage(sid, 'system', [textPart(drainedAdvisory)]);
+      }
+if (turn === 0) {
+const __gateSignal = await __gate146();
+if (__gateSignal) return __gateSignal;
+}
+const __beforeSignal = await __gate151();
+if (__beforeSignal) return __beforeSignal;
+if (beforeHook?.systemMessage) {
+        host.store.appendMessage(sid, 'system', [textPart(beforeHook.systemMessage)]);
+      }
+return undefined;
+}
+async function __gate150() {
 packed = await timeKernelPhase(startup, 'pack_turn', () => packTurn({ workspaceRoot }));
 context = { ...context, session: packed.session };
 visibleMessages = packed.messages;
@@ -1277,9 +1399,6 @@ await emitStep({
         messages: visibleMessages,
         foldSeqs: packed.foldSeqs,
       });
-return undefined;
-}
-async function __gate150() {
 promptCtx = {
         sessionId: sid,
         agent,
@@ -1287,10 +1406,6 @@ promptCtx = {
         workspaceRoot: workspaceRoot ?? host.repoRoot,
         repoRoot: host.repoRoot,
       };
-drainedAdvisory = advisoryQueue.drainCombined();
-if (drainedAdvisory) {
-        host.store.appendMessage(sid, 'system', [textPart(drainedAdvisory)]);
-      }
 systemPrompt = await timeKernelPhase(startup, 'build_system_prompt', async () => {
         if (host.promptBuilder.buildSystemPromptParts) {
           const parts = await host.promptBuilder.buildSystemPromptParts(promptCtx, rawVisible);
@@ -1302,10 +1417,6 @@ systemPrompt = await timeKernelPhase(startup, 'build_system_prompt', async () =>
         sessionPhase = undefined;
         return host.promptBuilder.buildSystemPrompt(promptCtx, rawVisible);
       });
-if (turn === 0) {
-const __gateSignal = await __gate146();
-if (__gateSignal) return __gateSignal;
-}
 return undefined;
 }
 async function __gate151() {
@@ -1323,15 +1434,17 @@ beforeHook = await timeOptionalKernelPhase(
       );
 if (beforeHook?.block) {
         const msg = beforeHook.message ?? beforeHook.systemMessage ?? 'blocked by before_turn hook';
-        host.store.appendMessage(sid, 'system', [textPart(msg)]);
-        return kernelTurnSignal('return', await finishFailed(host.store.updateSession(session.id, { status: 'failed' }), 'before_turn_blocked'));
+        return kernelTurnSignal('return', await finishFailed(
+          host.store.updateSession(session.id, { status: 'failed' }),
+          'before_turn_blocked',
+          () => {
+            host.store.appendMessage(sid, 'system', [textPart(msg)]);
+          }
+        ));
       }
 return undefined;
 }
 async function __gate152() {
-if (beforeHook?.systemMessage) {
-        host.store.appendMessage(sid, 'system', [textPart(beforeHook.systemMessage)]);
-      }
 lastTurn = isLastAnswerTurn(turn, maxTurns, loopConfig.forceAnswerOnLastTurn);
 picked = await timeKernelPhase(startup, 'pick_turn_tools', () => pickTurnTools(
         context.session,
@@ -1392,12 +1505,12 @@ preTurn = await timeOptionalKernelPhase(
 return undefined;
 }
 async function __gateGrp154() {
-const __gateSignal = await (await __gate147() ?? await __gate148() ?? await __gate149() ?? await __gate150());
+const __gateSignal = await (await __gate147() ?? await __gate148() ?? await __gate149() ?? await __gatePrePack());
 if (__gateSignal) return __gateSignal;
 return undefined;
 }
 async function __gateGrp155() {
-const __gateSignal = await (await __gate151() ?? await __gate152() ?? await __gate153());
+const __gateSignal = await (await __gate150() ?? await __gate152() ?? await __gate153());
 if (__gateSignal) return __gateSignal;
 return undefined;
 }
@@ -1443,15 +1556,17 @@ repChoice = await maybeChooseRecovery(
             'retry'
           );
 if (repChoice === 'stop') {
-            host.store.appendMessage(sid, 'system', [
-              textPart(
-                `[recovery] Stopped: model output degenerated into repetition (${error.reason})`
-              ),
-            ]);
             if (await tryAutoFork('repetition-aborted')) return kernelTurnSignal('continue');
             return kernelTurnSignal('return', await finishFailed(
               host.store.updateSession(session.id, { status: 'idle' }),
-              'repetition'
+              'repetition',
+              () => {
+                host.store.appendMessage(sid, 'system', [
+                  textPart(
+                    `[recovery] Stopped: model output degenerated into repetition (${error.reason})`
+                  ),
+                ]);
+              }
             ));
           }
 return undefined;
@@ -1468,15 +1583,17 @@ try {
               kind: 'repetition_abort',
               data: { reason, retry: false },
             });
-            host.store.appendMessage(sid, 'system', [
-              textPart(
-                `[recovery] Stopped: model output degenerated into repetition (${reason})`
-              ),
-            ]);
             if (await tryAutoFork('repetition-aborted')) return kernelTurnSignal('continue');
             return kernelTurnSignal('return', await finishFailed(
               host.store.updateSession(session.id, { status: 'idle' }),
-              'repetition'
+              'repetition',
+              () => {
+                host.store.appendMessage(sid, 'system', [
+                  textPart(
+                    `[recovery] Stopped: model output degenerated into repetition (${reason})`
+                  ),
+                ]);
+              }
             ));
           }
 return undefined;
@@ -1693,6 +1810,7 @@ if (__gateSignal) return __gateSignal;
 const __gateSignal = await __gate140(error);
 if (__gateSignal) return __gateSignal;
 }
+rawAssistantParts = turnResult.assistantParts;
 promoted = promoteAssistantReasoning(turnResult.assistantParts);
 if (promoted.promoted) {
         turnResult = { ...turnResult, assistantParts: promoted.parts };
@@ -2018,6 +2136,7 @@ if (recovery.action === 'abort' && recovery.reason === 'user_abort') {
         ));
       }
 if (recovery.action === 'retry-same-input') {
+        spinWatchdog?.noteParts(rawAssistantParts);
         host.store.appendMessage(sid, 'system', [
           textPart(
             '[recovery] Truncated/incomplete tool_call discarded; retrying the same input.'
@@ -2028,16 +2147,6 @@ if (recovery.action === 'retry-same-input') {
 return undefined;
 }
 async function __gate113() {
-if (recovery.action === 'retry-after-nudge') {
-        if (!recovery.discardAssistant && turnResult.assistantParts.length > 0) {
-          await saveRetainedAssistant(turn, turnResult.assistantParts);
-        }
-        host.store.appendMessage(sid, 'system', [textPart(recovery.nudge)]);
-        return kernelTurnSignal('continue');
-      }
-return undefined;
-}
-async function __gate114() {
 if (recovery.action === 'abort') {
         const reason = recovery.reason;
         host.store.appendMessage(sid, 'system', [
@@ -2053,6 +2162,33 @@ if (recovery.action === 'abort') {
         });
         return kernelTurnSignal('return', await finishEnded(host.store.updateSession(session.id, { status: 'idle' }), reason));
       }
+spinReason = spinWatchdog?.noteParts(rawAssistantParts);
+if (spinReason) {
+        if (canRetainSpinAssistant(turnResult.assistantParts, discardedAssistant(recovery))) {
+          await saveRetainedAssistant(turn, turnResult.assistantParts);
+        }
+        void host.emitTrace(sid, {
+          kind: 'reasoning_spin_abort',
+          data: { reason: spinReason, streak: spinWatchdog?.streak },
+        });
+        return kernelTurnSignal('return', await finishFailed(
+          host.store.updateSession(session.id, { status: 'idle' }),
+          'reasoning_spin',
+          () => {
+            host.store.appendMessage(sid, 'system', [textPart(`[recovery] Stopped: ${spinReason}`)]);
+          }
+        ));
+      }
+return undefined;
+}
+async function __gate114() {
+if (recovery.action === 'retry-after-nudge') {
+        if (!recovery.discardAssistant && turnResult.assistantParts.length > 0) {
+          await saveRetainedAssistant(turn, turnResult.assistantParts);
+        }
+        host.store.appendMessage(sid, 'system', [textPart(recovery.nudge)]);
+        return kernelTurnSignal('continue');
+      }
 if (turnResult.assistantParts.length === 0) {
         host.store.appendMessage(sid, 'system', [
           textPart(
@@ -2064,19 +2200,6 @@ if (turnResult.assistantParts.length === 0) {
           'empty_assistant'
         ));
       }
-spinReason = spinWatchdog?.noteParts(turnResult.assistantParts);
-if (spinReason) {
-        await saveRetainedAssistant(turn, turnResult.assistantParts);
-        host.store.appendMessage(sid, 'system', [textPart(`[recovery] Stopped: ${spinReason}`)]);
-        void host.emitTrace(sid, {
-          kind: 'reasoning_spin_abort',
-          data: { reason: spinReason, streak: spinWatchdog?.streak },
-        });
-        return kernelTurnSignal('return', await finishFailed(
-          host.store.updateSession(session.id, { status: 'idle' }),
-          'reasoning_spin'
-        ));
-      }
 return undefined;
 }
 function __gate115() {
@@ -2086,11 +2209,12 @@ repAdapter = adapterOf(repSession);
 rep = applyRepeatGuard({
         store: host.store,
         identity: modelIdentity({
-          modelName: repAdapter.modelName,
+          modelName: resolvedGuardModelName(repAdapter, loopConfig),
           adapterName: repAdapter.name,
           metadata: repSession.metadata,
         }),
         decision: rawRep,
+        overrideMode: loopConfig.repeatGuard,
       });
 return undefined;
 }
@@ -2123,15 +2247,6 @@ guardChoice = await maybeChooseRecovery(
         );
 if (guardChoice === 'abort') {
           await saveRetainedAssistant(turn, turnResult.assistantParts);
-          await host.injectRecoveryCoach?.({
-            session,
-            agent,
-            trigger: 'repetition',
-            reason: graceOut.reason,
-          });
-          host.store.appendMessage(session.id, 'system', [
-            textPart(`[recovery] Stopped: ${graceOut.reason}`),
-          ]);
           void host.emitTrace(sid, {
             kind: 'recovery_abort',
             data: { reason: graceOut.reason, trigger: 'repetition' },
@@ -2140,7 +2255,18 @@ if (guardChoice === 'abort') {
           if (await tryAutoFork('repetition-aborted')) return kernelTurnSignal('continue');
           return kernelTurnSignal('return', await finishFailed(
             host.store.updateSession(session.id, { status: 'idle' }),
-            'repetition'
+            'repetition',
+            async () => {
+              await host.injectRecoveryCoach?.({
+                session,
+                agent,
+                trigger: 'repetition',
+                reason: graceOut.reason,
+              });
+              host.store.appendMessage(session.id, 'system', [
+                textPart(`[recovery] Stopped: ${graceOut.reason}`),
+              ]);
+            }
           ));
         }
 return undefined;
@@ -2150,13 +2276,15 @@ if (guardChoice === 'advise') {
           const strike = noteCriticalHit(recoveryState);
           if (strike.action === 'abort') {
             await saveRetainedAssistant(turn, turnResult.assistantParts);
-            host.store.appendMessage(session.id, 'system', [
-              textPart(`[recovery] Stopped: ${graceOut.reason} (critical strike)`),
-            ]);
             if (await tryAutoFork('repetition-aborted')) return kernelTurnSignal('continue');
             return kernelTurnSignal('return', await finishFailed(
               host.store.updateSession(session.id, { status: 'idle' }),
-              'repetition'
+              'repetition',
+              () => {
+                host.store.appendMessage(session.id, 'system', [
+                  textPart(`[recovery] Stopped: ${graceOut.reason} (critical strike)`),
+                ]);
+              }
             ));
           }
           pendingRecoveryAdvisory =
@@ -2463,6 +2591,7 @@ progressDecision = progressGuard.afterToolRound(
         executable,
         results
       );
+checkpointDurable(turn + 1);
 return stopUnassignedGoalCheckpoint();
 }
 function __gate81() {
@@ -2483,6 +2612,7 @@ if (riskEngine) {
         });
         if (tick.shouldAdvise) {
           const draft = advisoryQueue.enqueue(formatRiskAdvisory(tick.signals), 'risk');
+          checkpointDurable(turn + 1);
           void host.emitTrace(sid, {
             kind: 'risk_advisory',
             data: { reason: tick.reason, signals: tick.signals, advisoryId: draft.id },
@@ -2498,11 +2628,12 @@ adapter = adapterOf(live);
 guarded = applyRepeatGuard({
         store: host.store,
         identity: modelIdentity({
-          modelName: adapter.modelName,
+          modelName: resolvedGuardModelName(adapter, loopConfig),
           adapterName: adapter.name,
           metadata: live.metadata,
         }),
         decision: toolRep,
+        overrideMode: loopConfig.repeatGuard,
       });
 toolRepDecision = guarded.abort
         ? { abort: true, reason: guarded.reason }
@@ -2514,16 +2645,19 @@ async function __gate83() {
 if (toolGraceOut.action === 'advise') {
         const strike = noteCriticalHit(recoveryState);
         if (strike.action === 'abort') {
-          host.store.appendMessage(session.id, 'system', [
-            textPart(`[recovery] Stopped: ${toolGraceOut.reason} (critical strike)`),
-          ]);
           if (await tryAutoFork('deadloop-exhausted')) return kernelTurnSignal('continue');
           return kernelTurnSignal('return', await finishFailed(
             host.store.updateSession(session.id, { status: 'idle' }),
-            loopGuardStopReason(toolGraceOut.reason)
+            loopGuardStopReason(toolGraceOut.reason),
+            () => {
+              host.store.appendMessage(session.id, 'system', [
+                textPart(`[recovery] Stopped: ${toolGraceOut.reason} (critical strike)`),
+              ]);
+            }
           ));
         }
         host.store.appendMessage(session.id, 'system', [textPart(toolGraceOut.advisory)]);
+        checkpointDurable(turn + 1);
         void host.emitTrace(sid, {
           kind: 'recovery_advisory',
           data: { reason: toolGraceOut.reason, trigger: 'tools' },
@@ -2534,15 +2668,6 @@ return undefined;
 }
 async function __gate84() {
 if (toolGraceOut.action === 'abort') {
-        await host.injectRecoveryCoach?.({
-          session,
-          agent,
-          trigger: 'tools',
-          reason: toolGraceOut.reason,
-        });
-        host.store.appendMessage(session.id, 'system', [
-          textPart(`[recovery] Stopped: ${toolGraceOut.reason}`),
-        ]);
         void host.emitTrace(sid, {
           kind: 'recovery_abort',
           data: { reason: toolGraceOut.reason, trigger: 'tools' },
@@ -2550,7 +2675,18 @@ if (toolGraceOut.action === 'abort') {
         if (await tryAutoFork('deadloop-exhausted')) return kernelTurnSignal('continue');
         return kernelTurnSignal('return', await finishFailed(
           host.store.updateSession(session.id, { status: 'idle' }),
-          loopGuardStopReason(toolGraceOut.reason)
+          loopGuardStopReason(toolGraceOut.reason),
+          async () => {
+            await host.injectRecoveryCoach?.({
+              session,
+              agent,
+              trigger: 'tools',
+              reason: toolGraceOut.reason,
+            });
+            host.store.appendMessage(session.id, 'system', [
+              textPart(`[recovery] Stopped: ${toolGraceOut.reason}`),
+            ]);
+          }
         ));
       }
 return undefined;

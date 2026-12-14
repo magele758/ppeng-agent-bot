@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { SessionLoopGuard } from './session-loop-guard.js';
+import { formatToolArchivePreview } from '../tools/tool-result-guardian.js';
 import type { MessagePart } from '../types.js';
 
 describe('recovery/session-loop-guard', () => {
@@ -155,5 +156,255 @@ describe('progress evidence boundaries', () => {
       ]).abort).toBe(false);
     }
     expect(guard.afterToolRound(calls, [{ name: 'read', toolCallId: 'a', ok: true, content: 'new but incomplete' }]).abort).toBe(true);
+  });
+});
+
+describe('semantic tool repeat guard', () => {
+  const read = { name: 'read_file', input: { path: 'report.txt' } };
+  const missing = { name: read.name, ok: false, content: 'ENOENT' };
+  const readOk = { name: read.name, ok: true, content: 'report ready' };
+  const isolatedFailures = {
+    RAW_AGENT_RECOVERY_TOOL_FAIL_STREAK: '2',
+    RAW_AGENT_RECOVERY_SAME_TOOL_STREAK: '99',
+  };
+
+  it('checks only current failures and clears failed reads on a successful same-domain write [AC:semantic-tool-repeat-guard#AC-1]', () => {
+    const guard = new SessionLoopGuard(isolatedFailures);
+    expect(guard.afterToolRound([read], [missing]).abort).toBe(false);
+    expect(guard.afterToolRound([read], [missing]).abort).toBe(true);
+    expect(guard.afterToolRound([{ name: 'memory_get' }], [{ name: 'memory_get', ok: true }]).abort).toBe(false);
+    expect(guard.afterToolRound([read], [missing]).abort).toBe(true);
+    expect(guard.afterToolRound([{ name: 'write_file' }], [{ name: 'write_file', ok: true }]).abort).toBe(false);
+    expect(guard.afterToolRound([read], [missing]).abort).toBe(false);
+  });
+
+  it('retains only recent failure signatures and prunes a successful call [AC:semantic-tool-repeat-guard#AC-1]', () => {
+    const guard = new SessionLoopGuard({ RAW_AGENT_RECOVERY_TOOL_FAIL_STREAK: '3' });
+    const readPage = (page: number) => ({ name: 'read_file', input: { page } });
+    for (let page = 0; page < 256; page++) guard.afterToolRound([readPage(page)], [missing]);
+    guard.afterToolRound([readPage(0)], [missing]);
+    guard.afterToolRound([readPage(256)], [missing]);
+    expect(guard.totalFailureCount).toBe(257);
+    expect(guard.afterToolRound([readPage(0)], [missing]).abort).toBe(true);
+    expect(guard.afterToolRound([readPage(1)], [missing]).abort).toBe(false);
+    guard.afterToolRound([readPage(0)], [readOk]);
+    expect(guard.exportSnapshot().toolFailStreak).toHaveLength(255);
+    expect(guard.totalFailureCount).toBe(255);
+  });
+
+  it('recognizes filesystem shell commands and honors explicit mutation metadata [AC:semantic-tool-repeat-guard#AC-1]', () => {
+    const guard = new SessionLoopGuard(isolatedFailures);
+    const shell = (command: string) => guard.afterToolRound(
+      [{ name: 'bash', input: { command }, sideEffectLevel: 'workspace' }],
+      [{ name: 'bash', ok: true }],
+    );
+    guard.afterToolRound([read], [missing]);
+    for (const command of ['git diff -- report.txt', "rg 'alpha|beta' report.txt", "echo 'a > b'"]) {
+      expect(shell(command).abort).toBe(false);
+    }
+    expect(guard.afterToolRound([read], [missing]).abort).toBe(true);
+    expect(shell("echo 'updated' > report.txt").abort).toBe(false);
+    expect(guard.afterToolRound([read], [missing]).abort).toBe(false);
+    expect(shell('touch report.txt').abort).toBe(false);
+    expect(guard.afterToolRound([read], [missing]).abort).toBe(false);
+    const repair = { name: 'repair_report', domain: 'fs', isMutating: true };
+    expect(guard.afterToolRound([repair], [{ name: repair.name, ok: true }]).abort).toBe(false);
+    expect(guard.afterToolRound([read], [missing]).abort).toBe(false);
+  });
+
+  it('invalidates browser and memory failures after known mutations [AC:semantic-tool-repeat-guard#AC-1]', () => {
+    const guard = new SessionLoopGuard(isolatedFailures);
+    for (const [lookup, write, sideEffectLevel] of [
+      ['browser_snapshot', 'browser_click', 'system'],
+      ['memory_get', 'memory_set', 'none'],
+    ] as const) {
+      guard.afterToolRound([{ name: lookup }], []);
+      expect(guard.afterToolRound([{ name: lookup }], []).abort).toBe(true);
+      guard.afterToolRound([{ name: write, sideEffectLevel }], [{ name: write, ok: true }]);
+      expect(guard.afterToolRound([{ name: lookup }], []).abort).toBe(false);
+    }
+  });
+
+  it('normalizes volatile archive handle copies and preserves changes in the preview [AC:semantic-tool-repeat-guard#AC-2]', () => {
+    const wrappers: ((handle: string, preview: string) => string)[] = [
+      (handle, preview) => [
+        '【工具结果 · 已归档为分页 artifact】',
+        `Artifact Handle: \`${handle}\`（共 2 页 / 2000 字符）`,
+        `  • search_artifact_content(handle="${handle}", query="...")`,
+        `  • read_artifact_page(handle="${handle}", page=1)`,
+        '',
+        '预览：',
+        preview,
+      ].join('\n'),
+      (handle, preview) => formatToolArchivePreview({
+        handle,
+        sourceTool: read.name,
+        totalPages: 2,
+        totalChars: 2000,
+        sessionId: 'session',
+        createdAt: '2026-10-23T12:00:00Z',
+      }, preview),
+      (handle, preview) => `Handle: ${handle}\n\nPreview:\n${preview}`,
+      (handle, preview) => `[Tool output archived as ${handle}]\n\nPreview:\n${preview}`,
+    ];
+    for (const wrapper of wrappers) {
+      const guard = new SessionLoopGuard({ RAW_AGENT_RECOVERY_SAME_TOOL_STREAK: '2' });
+      const archivedRead = (handle: string, preview: string) => guard.afterToolRound([read], [
+        { ...readOk, content: wrapper(handle, preview) },
+      ]);
+      expect(archivedRead('art-first_1', 'deployed at 2026-10-23T12:00:00Z').abort).toBe(false);
+      expect(archivedRead('art-second-2', 'deployed at 2026-10-23T12:00:00Z').abort).toBe(true);
+      expect(archivedRead('art-third_3', 'deployed at 2026-10-23T12:00:01Z').abort).toBe(false);
+    }
+    const underscoreHandle = new SessionLoopGuard({ RAW_AGENT_RECOVERY_SAME_TOOL_STREAK: '2' });
+    expect(underscoreHandle.afterToolRound([read], [{ ...readOk, content: '[Tool output archived as art_first]' }]).abort).toBe(false);
+    expect(underscoreHandle.afterToolRound([read], [{ ...readOk, content: '[Tool output archived as art_second]' }]).abort).toBe(true);
+  });
+
+  it('keeps ordinary artifact identifiers in business evidence [AC:semantic-tool-repeat-guard#AC-2]', () => {
+    const guard = new SessionLoopGuard({ RAW_AGENT_RECOVERY_SAME_TOOL_STREAK: '2' });
+    for (const content of ['Build references art-release_1', 'Build references art-release_2']) {
+      expect(guard.afterToolRound([read], [{ ...readOk, content }]).abort).toBe(false);
+    }
+  });
+
+  it('keeps independent evidence histories and refreshes reads after mutation [AC:semantic-tool-repeat-guard#AC-2]', () => {
+    const guard = new SessionLoopGuard({ RAW_AGENT_RECOVERY_SAME_TOOL_STREAK: '3' });
+    expect(guard.afterToolRound([read], [readOk]).abort).toBe(false);
+    expect(guard.afterToolRound([read], [readOk]).abort).toBe(false);
+    for (const [name, sideEffectLevel] of [['memory_get', 'none'], ['web_search', 'system']] as const) {
+      expect(guard.afterToolRound([{ name, sideEffectLevel }], [{ name, ok: true, content: 'new evidence' }]).abort).toBe(false);
+    }
+    expect(guard.afterToolRound([read], [readOk]).abort).toBe(true);
+    expect(guard.afterToolRound([{ name: 'edit_file' }], [{ name: 'edit_file', ok: true }]).abort).toBe(false);
+    expect(guard.afterToolRound([read], [readOk]).abort).toBe(false);
+    expect(guard.sameToolStreak).toBe(1);
+  });
+
+  it('records advancing evidence alongside a silent successful sibling [AC:semantic-tool-repeat-guard#AC-2]', () => {
+    const guard = new SessionLoopGuard({ RAW_AGENT_RECOVERY_SAME_TOOL_STREAK: '2' });
+    const calls = [read, { name: 'notify' }];
+    const wave = (content: string) => guard.afterToolRound(calls, [{ ...readOk, content }, { name: 'notify', ok: true, content: '' }]);
+    expect(wave('draft').abort).toBe(false);
+    expect(wave('review').abort).toBe(false);
+    expect(wave('review').abort).toBe(true);
+  });
+
+  it('keeps distinct deep, cyclic, BigInt and own __proto__ arguments as separate signatures [AC:semantic-tool-repeat-guard#AC-2]', () => {
+    const nested = (leaf: string) => {
+      let value: unknown = leaf;
+      for (let depth = 0; depth < 6000; depth++) value = [value];
+      return value;
+    };
+    const cycle = (id: string) => {
+      const value = { id, self: {} };
+      value.self = value;
+      return value;
+    };
+    const cases = [
+      [nested('v1'), nested('v2')],
+      [cycle('v1'), cycle('v2')],
+      [{ offset: 1n }, { offset: 2n }],
+      [JSON.parse('{"__proto__":{"revision":1}}'), JSON.parse('{"__proto__":{"revision":2}}')],
+    ];
+    for (const [first, second] of cases) {
+      const guard = new SessionLoopGuard(isolatedFailures);
+      const fail = (input: unknown) => guard.afterToolRound([{ ...read, input }], [missing]);
+      expect(fail(first).abort).toBe(false);
+      expect(fail(second).abort).toBe(false);
+      expect(fail(first).abort).toBe(true);
+    }
+  });
+
+  it('fingerprints 6000 nested arrays in tool evidence and preserves own __proto__ keys [AC:semantic-tool-repeat-guard#AC-2]', () => {
+    const guard = new SessionLoopGuard({ RAW_AGENT_RECOVERY_SAME_TOOL_STREAK: '2' });
+    const wave = (revision: number, leaf: number) => guard.afterToolRound([read], [{
+      ...readOk,
+      content: `{"__proto__":{"revision":${revision}},"deep":${'['.repeat(6000)}${leaf}${']'.repeat(6000)}}`,
+    }]);
+    expect(wave(1, 0).abort).toBe(false);
+    expect(wave(1, 1).abort).toBe(false);
+    expect(wave(2, 1).abort).toBe(false);
+    expect(wave(2, 1).abort).toBe(true);
+  });
+
+  const lookup = (guard: SessionLoopGuard, task: string, requestId: string, status = 'running') => guard.afterToolRound(
+    [{ name: 'bot_get', input: { task } }],
+    [{ name: 'bot_get', ok: true, content: JSON.stringify({ task, status, requestId }) }],
+  );
+  const createLookupGuard = () => new SessionLoopGuard(isolatedFailures, ['bot_get']);
+
+  it('detects unchanged one-step and alternating lookups despite observation noise [AC:semantic-tool-repeat-guard#AC-2]', () => {
+    const consecutive = createLookupGuard();
+    expect(lookup(consecutive, 'A', '1').abort).toBe(false);
+    expect(lookup(consecutive, 'A', '2').abort).toBe(false);
+    expect(lookup(consecutive, 'A', '3')).toMatchObject({ abort: true, reason: expect.stringMatching(/^unchanged lookup:/) });
+    const alternating = createLookupGuard();
+    expect(lookup(alternating, 'A', '1').abort).toBe(false);
+    expect(lookup(alternating, 'B', '2').abort).toBe(false);
+    expect(lookup(alternating, 'A', '3').abort).toBe(false);
+    const resumed = createLookupGuard();
+    resumed.restoreSnapshot(alternating.exportSnapshot());
+    expect(lookup(resumed, 'B', '4')).toMatchObject({ abort: true, reason: expect.stringMatching(/^unchanged lookup:/) });
+  });
+
+  it('allows alternating lookups when one observes real progress [AC:semantic-tool-repeat-guard#AC-2]', () => {
+    const guard = createLookupGuard();
+    expect(lookup(guard, 'A', '1').abort).toBe(false);
+    expect(lookup(guard, 'B', '2').abort).toBe(false);
+    expect(lookup(guard, 'A', '3', 'done').abort).toBe(false);
+    expect(lookup(guard, 'B', '4').abort).toBe(false);
+  });
+
+  it('matches homogeneous lookup waves by call ID [AC:semantic-tool-repeat-guard#AC-2]', () => {
+    const guard = createLookupGuard();
+    for (let round = 0; round < 3; round++) {
+      const calls = ['A', 'B'].map(task => ({ name: 'bot_get', input: { task }, toolCallId: `${task}-${round}` }));
+      const results = calls.map(call => ({
+        name: call.name,
+        toolCallId: call.toolCallId,
+        ok: true,
+        content: JSON.stringify({ task: call.input.task, status: 'running', requestId: call.toolCallId }),
+      }));
+      expect(guard.afterToolRound(calls, results.reverse()).abort).toBe(round === 2);
+    }
+  });
+
+  it('evicts old lookup signatures after 16 slots [AC:semantic-tool-repeat-guard#AC-2]', () => {
+    const guard = createLookupGuard();
+    lookup(guard, 'A', '1');
+    lookup(guard, 'A', '2');
+    for (let index = 0; index < 16; index++) lookup(guard, String(index), '1');
+    expect(lookup(guard, 'A', '3').abort).toBe(false);
+    expect(lookup(guard, 'A', '4').abort).toBe(false);
+    expect(lookup(guard, 'A', '5').abort).toBe(true);
+  });
+
+  it('restores counters, epochs and the full history from a JSON checkpoint [AC:semantic-tool-repeat-guard#AC-2]', () => {
+    const env = { RAW_AGENT_RECOVERY_TOOL_FAIL_STREAK: '2', RAW_AGENT_RECOVERY_SAME_TOOL_STREAK: '3' };
+    const original = new SessionLoopGuard(env, ['bot_get']);
+    original.afterToolRound([read], [readOk]);
+    original.afterToolRound([{ name: 'edit_file' }], [{ name: 'edit_file', ok: true }]);
+    original.afterToolRound([read], [readOk]);
+    original.afterToolRound([read], [readOk]);
+    const failed = { name: 'browser_get', ok: false };
+    original.afterToolRound([{ name: failed.name }], [failed]);
+    lookup(original, 'A', '1');
+    lookup(original, 'A', '2');
+    const narration: MessagePart[] = [{ type: 'text', text: 'Working on your report' }];
+    for (let i = 0; i < 3; i++) original.checkAssistantRepetition(narration);
+    const snapshot = original.exportSnapshot();
+    original.afterToolRound([read], [{ ...readOk, content: 'updated after checkpoint' }]);
+
+    const resumed = new SessionLoopGuard(env, ['bot_get']);
+    resumed.restoreSnapshot(JSON.parse(JSON.stringify(snapshot)));
+    expect(resumed.exportSnapshot()).toEqual(snapshot);
+    expect(resumed.totalFailureCount).toBe(1);
+    expect(resumed.checkAssistantRepetition(narration).abort).toBe(true);
+    expect(lookup(resumed, 'A', '3')).toMatchObject({ abort: true, reason: expect.stringMatching(/^unchanged lookup:/) });
+    expect(resumed.afterToolRound([read], [readOk])).toMatchObject({ abort: true, reason: expect.stringMatching(/^repeat detection:/) });
+    expect(resumed.afterToolRound([{ name: failed.name }], [failed])).toMatchObject({ abort: true, reason: expect.stringMatching(/failed 2 times/) });
+    resumed.restoreCounters({ sameToolStreak: 7 });
+    expect(resumed.sameToolStreak).toBe(7);
   });
 });

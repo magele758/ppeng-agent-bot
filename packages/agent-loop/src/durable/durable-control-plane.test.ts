@@ -15,6 +15,7 @@ import {
   INTERRUPTED_UNSAFE_RESULT,
   MemoryDurableJournal,
   canReplayUnknownStep,
+  canonicalStableString,
   defaultDurableSettings,
   normalizeDurableSettings,
   openStandaloneSqliteDurableJournal,
@@ -22,6 +23,11 @@ import {
   shouldTriggerWaveCompensation,
   writeDurableSettings,
 } from '../index.js';
+import { normalizeLoopGuardSnapshot } from './step-helpers.js';
+import { restoreDurableKernelGuards, startOrResumeDurableRun } from './kernel-bridge.js';
+import { SessionLoopGuard } from '../recovery/session-loop-guard.js';
+import { AdvisoryGrace } from '../recovery/advisory-grace.js';
+import { AdvisoryQueue } from '../recovery/advisory-queue.js';
 import type { ModelAdapter, ModelTurnInput, ModelTurnResult, ToolContract } from '../types.js';
 
 function createSeededMemoryStore(userPrompt: string) {
@@ -525,5 +531,281 @@ describe('Phase 1 Durable Control Plane', () => {
     expect(readDurableSettings(kvStore).mode).toBe('off');
     expect(readDurableSettings(kvStore).restartLimit).toBe(7);
     expect(normalizeDurableSettings({ restartLimit: -1 }).restartLimit).toBe(5);
+  });
+
+  it('persists and restores loopGuardSnapshot across SQLite reopen and live crash resume [AC:semantic-tool-repeat-guard#AC-4]', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'durable-loop-snap-'));
+    const dbPath = join(dir, 'durable.db');
+    try {
+      const opened1 = await openStandaloneSqliteDurableJournal(dbPath);
+      const { store, session } = createSeededMemoryStore('poll the same file repeatedly');
+      let toolExecutions = 0;
+      const readTool = makeTool('read_file', {
+        sideEffectLevel: 'none',
+        effectClass: 'read',
+        replay: 'safe',
+        onExecute: async () => {
+          toolExecutions += 1;
+          return { ok: true, content: 'identical content' };
+        },
+      });
+
+      // Run 1 executes 2 identical rounds (streak reaches 2, threshold is 3), then crashes on turn 2 before answering
+      let run1Shots = 0;
+      const crashAdapter: ModelAdapter = {
+        name: 'crash-adapter',
+        async runTurn() {
+          run1Shots += 1;
+          if (run1Shots <= 2) {
+            return {
+              stopReason: 'tool_use',
+              assistantParts: [
+                { type: 'tool_call', toolCallId: `r1-${run1Shots}`, name: 'read_file', input: { path: 'same.txt' } },
+              ],
+            };
+          }
+          throw Object.assign(new Error('simulated_crash_before_turn_2'), { status: 400 });
+        },
+        async summarizeMessages() {
+          return 'summary';
+        },
+      };
+
+      const loop1 = await createAssembledLoop({
+        preset: 'normal',
+        io: {
+          store,
+          model: crashAdapter,
+          tools: [readTool],
+          env: {
+            RAW_AGENT_RECOVERY_SAME_TOOL_STREAK: '3',
+            RAW_AGENT_RECOVERY_ADVISORY_GRACE_BUDGET: '0',
+            RAW_AGENT_RISK_ENGINE: '0',
+          },
+          loopConfig: {
+            repeatGuard: 'all',
+            forceAnswerOnLastTurn: false,
+            compactEveryTurn: false,
+            spinWatchdog: false,
+          },
+          durable: { journal: opened1.journal, restartLimit: 5 },
+        },
+      });
+
+      await expect(loop1.run(session.id)).rejects.toThrow('simulated_crash_before_turn_2');
+      expect(toolExecutions).toBe(2);
+
+      const savedRun = opened1.journal.getLatestRunForSession(session.id)!;
+      // afterToolRound updated progressGuard and checkpointDurable persisted the fresh snapshot (not 1 round stale!)
+      expect(savedRun.kernelState.sameToolStreak).toBe(2);
+      expect(savedRun.kernelState.loopGuardSnapshot?.sameCallStreak).toBe(2);
+      expect(savedRun.kernelState.loopGuardSnapshot?.rounds.length).toBeGreaterThan(0);
+
+      // Mark resumable and close/reopen SQLite to simulate a fresh process restart
+      opened1.journal.updateRun(savedRun.runId, { status: 'resumable', restarts: 1 });
+      opened1.close();
+
+      const opened2 = await openStandaloneSqliteDurableJournal(dbPath);
+      const reloadedRun = opened2.journal.getRun(savedRun.runId)!;
+      expect(reloadedRun.kernelState.loopGuardSnapshot).toEqual(savedRun.kernelState.loopGuardSnapshot);
+
+      // Run 2 starts with a fresh SessionLoopGuard; after restoring loopGuardSnapshot,
+      // just 1 more identical tool round must immediately trip repeat_detection (2 + 1 = 3).
+      let run2Shots = 0;
+      const resumeAdapter: ModelAdapter = {
+        name: 'resume-adapter',
+        async runTurn() {
+          run2Shots += 1;
+          return {
+            stopReason: 'tool_use',
+            assistantParts: [
+              { type: 'tool_call', toolCallId: `r2-${run2Shots}`, name: 'read_file', input: { path: 'same.txt' } },
+            ],
+          };
+        },
+        async summarizeMessages() {
+          return 'summary';
+        },
+      };
+
+      const loop2 = await createAssembledLoop({
+        preset: 'normal',
+        io: {
+          store,
+          model: resumeAdapter,
+          tools: [readTool],
+          env: {
+            RAW_AGENT_RECOVERY_SAME_TOOL_STREAK: '3',
+            RAW_AGENT_RECOVERY_ADVISORY_GRACE_BUDGET: '0',
+            RAW_AGENT_RISK_ENGINE: '0',
+          },
+          loopConfig: {
+            repeatGuard: 'all',
+            forceAnswerOnLastTurn: false,
+            compactEveryTurn: false,
+            spinWatchdog: false,
+          },
+          durable: { journal: opened2.journal, restartLimit: 5 },
+        },
+      });
+
+      const finished = await loop2.run(session.id);
+      expect(run2Shots).toBe(1);
+      expect(toolExecutions).toBe(3);
+      expect(finished.metadata?.outcome).toMatchObject({ reason: 'repeat_detection' });
+
+      // Legacy checkpoint without loopGuardSnapshot still restores cleanly via restoreCounters fallback
+      const legacyMem = createSeededMemoryStore('legacy resume');
+      const legacyRun = opened2.journal.beginRun({ runId: 'drun_legacy', sessionId: legacyMem.session.id });
+      opened2.journal.updateRun(legacyRun.runId, {
+        status: 'resumable',
+        restarts: 1,
+        kernelState: {
+          turn: 1,
+          stepCursor: 2,
+          advisoryGraceUsed: 0,
+          pendingAdvisories: [],
+          spinNoProgressStreak: 0,
+          cumulativeInputTokens: 0,
+          sameToolStreak: 2,
+          loopFailureCount: 0,
+          riskScore: 0,
+        },
+      });
+      const legacyModel = createScriptedModel([
+        () => ({ stopReason: 'end', assistantParts: [{ type: 'text', text: 'legacy ok' }] }),
+      ]);
+      const legacyLoop = await createAssembledLoop({
+        preset: 'normal',
+        io: {
+          store: legacyMem.store,
+          model: legacyModel.adapter,
+          durable: { journal: opened2.journal, restartLimit: 5 },
+        },
+      });
+      const legacyDone = await legacyLoop.run(legacyMem.session.id);
+      expect(legacyDone.status).toBe('idle');
+
+      // Direct verification: legacy checkpoint without loopGuardSnapshot restores sameToolStreak via restoreCounters,
+      // and malformed truthy loopGuardSnapshot from a custom journal is stripped safely instead of throwing.
+      const legacySession = startOrResumeDurableRun({
+        config: {
+          journal: {
+            ...opened2.journal,
+            getLatestRunForSession: () => ({
+              ...opened2.journal.getRun(legacyRun.runId)!,
+              status: 'resumable',
+              restarts: 1,
+              kernelState: {
+                turn: 1,
+                stepCursor: 2,
+                advisoryGraceUsed: 0,
+                pendingAdvisories: [],
+                spinNoProgressStreak: 0,
+                cumulativeInputTokens: 0,
+                sameToolStreak: 2,
+                loopFailureCount: 0,
+                riskScore: 0,
+                loopGuardSnapshot: 'corrupt-non-object' as unknown as undefined,
+              },
+            }),
+            updateRun: (_id, patch) => ({
+              ...opened2.journal.getRun(legacyRun.runId)!,
+              ...patch,
+              kernelState: {
+                turn: 1,
+                stepCursor: 2,
+                advisoryGraceUsed: 0,
+                pendingAdvisories: [],
+                spinNoProgressStreak: 0,
+                cumulativeInputTokens: 0,
+                sameToolStreak: 2,
+                loopFailureCount: 0,
+                riskScore: 0,
+                loopGuardSnapshot: 'corrupt-non-object' as unknown as undefined,
+              },
+            }),
+          },
+          restartLimit: 5,
+        },
+        sessionId: legacyMem.session.id,
+        writerRunId: 'w-corrupt',
+      });
+      expect(legacySession.restoredState.loopGuardSnapshot).toBeUndefined();
+      const restoredGuard = new SessionLoopGuard({});
+      restoreDurableKernelGuards(
+        legacySession,
+        {
+          advisoryGrace: new AdvisoryGrace(1),
+          advisoryQueue: new AdvisoryQueue(),
+          spinWatchdog: null,
+          progressGuard: restoredGuard,
+        },
+        new Map(),
+        legacyMem.session.id
+      );
+      expect(restoredGuard.sameToolStreak).toBe(2);
+
+      // Verify normalizeLoopGuardSnapshot clamps negative/fractional counters and SQLite preserves all 7 snapshot fields
+      expect(normalizeLoopGuardSnapshot({ sameCallStreak: -5, epochs: [['fs', 2.9], ['bad', 'x']], rounds: [['fs:2|abc', -1, ['h1', 42]]], toolFailStreak: [['fs:k', 3.7]], contentHashes: ['c1', 99], lookups: [['k', 'ev', 2.4]], lookupTail: ['k', 123] })).toEqual({
+        sameCallStreak: 0,
+        epochs: [['fs', 2]],
+        rounds: [['fs:2|abc', 0, ['h1']]],
+        toolFailStreak: [['fs:k', 3]],
+        contentHashes: ['c1'],
+        lookups: [['k', 'ev', 2]],
+        lookupTail: ['k'],
+      });
+      expect(normalizeLoopGuardSnapshot({ sameCallStreak: 2.9 })).toEqual({
+        sameCallStreak: 2,
+        epochs: [],
+        rounds: [],
+        toolFailStreak: [],
+        contentHashes: [],
+        lookups: [],
+      });
+      expect(normalizeLoopGuardSnapshot('bad')).toBeUndefined();
+      expect(normalizeLoopGuardSnapshot([])).toBeUndefined();
+
+      const fullSnap = {
+        sameCallStreak: 2,
+        epochs: [['fs', 1] as [string, number]],
+        rounds: [['fs:1|fp', 2, ['ev1']] as [string, number, string[]]],
+        toolFailStreak: [['fs:fp', 1] as [string, number]],
+        contentHashes: ['h1', 'h2'],
+        lookups: [['fs:1|fp', 'ev1', 2] as [string, string, number]],
+        lookupTail: ['fs:1|fp'],
+      };
+      const fullRun = opened2.journal.beginRun({ runId: 'drun_full_snap', sessionId: 'sess_full_snap' });
+      opened2.journal.updateRun(fullRun.runId, {
+        kernelState: { ...fullRun.kernelState, loopGuardSnapshot: fullSnap },
+      });
+      opened2.close();
+
+      const opened3 = await openStandaloneSqliteDurableJournal(dbPath);
+      expect(opened3.journal.getRun(fullRun.runId)?.kernelState.loopGuardSnapshot).toEqual(fullSnap);
+      opened3.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('canonicalStableString avoids deep stack overflow, invalid undefined JSON, and Date/RegExp/Map/Set collapse [AC:semantic-tool-repeat-guard#AC-4]', () => {
+    let deep: unknown = 1;
+    for (let i = 0; i < 6000; i += 1) deep = { child: deep };
+    const deepStr = canonicalStableString(deep);
+    expect(deepStr).toContain('[MaxDepth]');
+    expect(() => JSON.parse(deepStr)).not.toThrow();
+
+    const withUndef = canonicalStableString({ b: undefined, a: 1 });
+    expect(withUndef).toBe('{"a":1}');
+    expect(() => JSON.parse(withUndef)).not.toThrow();
+
+    expect(canonicalStableString(new Date('2026-01-01T00:00:00.000Z'))).not.toBe(
+      canonicalStableString(new Date('2026-01-02T00:00:00.000Z'))
+    );
+    expect(canonicalStableString(/alpha/i)).not.toBe(canonicalStableString(/beta/g));
+    expect(canonicalStableString(new Map([['k', 1]]))).not.toBe(canonicalStableString(new Map([['k', 2]])));
+    expect(canonicalStableString(new Set([1]))).not.toBe(canonicalStableString(new Set([2])));
   });
 });

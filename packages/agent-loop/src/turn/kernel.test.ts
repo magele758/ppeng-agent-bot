@@ -21,6 +21,7 @@ import { runSessionKernel } from './kernel.js';
 import { WORKING_LOG_APPENDIX_HEAD } from './prepare-turn-input.js';
 import { ReasoningSpinWatchdog } from '../streaming/reasoning-spin-watchdog.js';
 import { createEventLogStepTx } from '../session/event-log-saga.js';
+import { messageViewKey } from './startup-input-cache.js';
 
 function agent(): AgentSpec {
   return {
@@ -2260,4 +2261,267 @@ it('continues after a completed tool wave without replaying it [AC:model-retry-p
     expect(store.foldMessages(session.id).filter(m => m.role === 'user')).toHaveLength(1);
     expect(store.foldMessages(session.id).at(-1)?.parts).toEqual([{ type: 'text', text: 'recovered after tool' }]);
   } finally { vi.useRealTimers(); }
+});
+
+describe('kernel runtime safety regressions [AC:semantic-tool-repeat-guard#AC-4]', () => {
+  it('delivers [risk-advisory] on the immediate next turn (including lastTurn) and hook systemMessage on the same turn [AC:semantic-tool-repeat-guard#AC-4]', async () => {
+    const seenByTurn: string[][] = [];
+    let callCount = 0;
+    const { host, session } = createHarness({
+      host: {
+        maxTurnsPerRun: 2,
+        env: {
+          RAW_AGENT_RISK_ENGINE: '1',
+          RAW_AGENT_RISK_ITERATION_NEAR_GAP: '2',
+          RAW_AGENT_RECOVERY_TOOL_FAIL_STREAK: '99',
+          RAW_AGENT_RECOVERY_SAME_TOOL_STREAK: '99',
+        },
+        loopConfig: {
+          forceAnswerOnLastTurn: true,
+          compactEveryTurn: false,
+          spinWatchdog: false,
+          hitlLatch: false,
+        },
+        runLifecycleHook: async ({ phase, turn }) => {
+          if (phase === 'session_start') return { systemMessage: '[hook] session-start-visible' };
+          if (phase === 'before_turn') return { systemMessage: `[hook] before-turn-${turn}` };
+          return {};
+        },
+        runTurnWithRetries: async (input) => {
+          const texts = input.messages.flatMap((m) =>
+            m.parts.filter((p) => p.type === 'text').map((p) => (p.type === 'text' ? p.text : ''))
+          );
+          seenByTurn.push(texts);
+          callCount += 1;
+          if (callCount === 1) return toolResult('echo', 'c-risk-1');
+          return textResult('final answer');
+        },
+      },
+    });
+
+    const out = await runSessionKernel(host, session.id);
+    expect(out.status).toBe('idle');
+    expect(seenByTurn).toHaveLength(2);
+    // Turn 0 must immediately see both session_start and before_turn systemMessages
+    expect(seenByTurn[0]?.some((t) => t.includes('[hook] session-start-visible'))).toBe(true);
+    expect(seenByTurn[0]?.some((t) => t.includes('[hook] before-turn-0'))).toBe(true);
+    // Turn 1 (which is also lastTurn) must immediately see [risk-advisory] enqueued at end of turn 0 + before-turn-1
+    expect(seenByTurn[1]?.some((t) => t.includes('[risk-advisory]'))).toBe(true);
+    expect(seenByTurn[1]?.some((t) => t.includes('[hook] before-turn-1'))).toBe(true);
+  });
+
+  it('fires ReasoningSpinWatchdog on real consecutive reasoning-only turns without mocking noteParts [AC:semantic-tool-repeat-guard#AC-4]', async () => {
+    let turns = 0;
+    const traces: Array<{ kind: string; data?: Record<string, unknown> }> = [];
+    const { host, session, store } = createHarness({
+      model: () => {
+        turns += 1;
+        return {
+          stopReason: 'end',
+          assistantParts: [{ type: 'reasoning', text: `unique thinking step ${turns}` }],
+        };
+      },
+      host: {
+        maxTurnsPerRun: 6,
+        loopConfig: {
+          spinWatchdog: true,
+          spinWatchdogMaxConsecutive: 3,
+          forceAnswerOnLastTurn: false,
+          compactEveryTurn: false,
+        },
+        evaluateGoalGate: async () => ({ met: false, reason: 'still thinking' }),
+        emitTrace: (_id, event) => {
+          traces.push({ kind: event.kind, data: event.data });
+        },
+      },
+    });
+
+    const out = await runSessionKernel(host, session.id);
+    expect(turns).toBe(3);
+    expect(out.metadata?.outcome).toMatchObject({ reason: 'reasoning_spin' });
+    expect(traces.some((t) => t.kind === 'reasoning_spin_abort')).toBe(true);
+    const systemTexts = store
+      .foldMessages(session.id)
+      .filter((m) => m.role === 'system')
+      .flatMap((m) => m.parts)
+      .filter((p) => p.type === 'text')
+      .map((p) => (p.type === 'text' ? p.text : ''));
+    expect(systemTexts.some((t) => t.includes('[recovery] Stopped:') && t.includes('reasoning'))).toBe(true);
+
+    // A legitimate 1-turn reasoning-only reply still promotes to text and ends normally without tripping spin abort.
+    const single = createHarness({
+      model: () => ({
+        stopReason: 'end',
+        assistantParts: [{ type: 'reasoning', text: 'concise final answer in reasoning channel' }],
+      }),
+      host: {
+        maxTurnsPerRun: 3,
+        loopConfig: {
+          spinWatchdog: true,
+          spinWatchdogMaxConsecutive: 3,
+          forceAnswerOnLastTurn: false,
+          compactEveryTurn: false,
+        },
+      },
+    });
+    const singleOut = await runSessionKernel(single.host, single.session.id);
+    expect(singleOut.status).toBe('idle');
+    expect(singleOut.metadata?.outcome).toMatchObject({ reason: 'end' });
+    const singleAssistant = single.store.foldMessages(single.session.id).find((m) => m.role === 'assistant');
+    expect(singleAssistant?.parts.some((p) => p.type === 'text' && p.text.includes('concise final answer'))).toBe(true);
+  });
+
+  it('safely recovers captureTurnMessages on deeply nested or non-cloneable objects without stranding session running [AC:semantic-tool-repeat-guard#AC-4]', async () => {
+    let deep: unknown = 'leaf';
+    for (let i = 0; i < 6000; i += 1) deep = { next: deep };
+
+    const outcomes: Array<{ outcome: string; messagesSnapshot?: unknown }> = [];
+    const { host, session, store } = createHarness({
+      host: {
+        runTurnWithRetries: async () => {
+          throw new Error('upstream boom');
+        },
+        onSessionOutcome: (input) => {
+          outcomes.push(input as { outcome: string; messagesSnapshot?: unknown });
+        },
+      },
+    });
+    // Append a tool call containing a 6000-deep object and a non-cloneable function
+    store.appendMessage(session.id, 'assistant', [
+      {
+        type: 'tool_call',
+        toolCallId: 'deep-call',
+        name: 'echo',
+        input: { deep, fn: (() => 'nope') as unknown } as Record<string, unknown>,
+      },
+    ]);
+    store.appendMessage(session.id, 'tool', [
+      { type: 'tool_result', toolCallId: 'deep-call', name: 'echo', ok: true, content: 'ok' },
+    ]);
+
+    // messageViewKey must also survive deep/non-cloneable parts
+    expect(() => messageViewKey(store.foldMessages(session.id))).not.toThrow();
+
+    await expect(runSessionKernel(host, session.id)).rejects.toThrow('upstream boom');
+    // Session MUST transition to failed rather than stranding in running
+    expect(store.getSession(session.id)?.status).toBe('failed');
+    expect(outcomes).toHaveLength(1);
+    expect(outcomes[0]?.outcome).toBe('failure');
+    expect(Array.isArray(outcomes[0]?.messagesSnapshot)).toBe(true);
+  });
+
+  it('preserves [recovery] Stopped and coach notices in foldMessages under stepTx on finishFailed [AC:semantic-tool-repeat-guard#AC-4]', async () => {
+    // 1) Assistant-repetition abort under EventLog stepTx
+    const rep = createHarness({
+      model: () => textResult('same repeated answer'),
+      host: {
+        maxTurnsPerRun: 8,
+        env: { RAW_AGENT_RECOVERY_ADVISORY_GRACE_BUDGET: '0' },
+        loopConfig: { forceAnswerOnLastTurn: false, compactEveryTurn: false, spinWatchdog: false },
+        evaluateGoalGate: async () => ({ met: false, reason: 'keep going' }),
+      },
+    });
+    rep.host.modelAdapter = { ...rep.host.modelAdapter, name: 'heuristic' };
+    rep.host.stepTx = createEventLogStepTx(rep.surface);
+    rep.host.injectRecoveryCoach = async ({ session: s }) => {
+      rep.store.appendMessage(s.id, 'system', [{ type: 'text', text: '[coach] repetition diagnostic' }]);
+    };
+
+    await runSessionKernel(rep.host, rep.session.id);
+    const repFoldTexts = rep.store
+      .foldMessages(rep.session.id)
+      .filter((m) => m.role === 'system')
+      .flatMap((m) => m.parts)
+      .filter((p) => p.type === 'text')
+      .map((p) => (p.type === 'text' ? p.text : ''));
+    expect(repFoldTexts.some((t) => t.includes('[coach] repetition diagnostic'))).toBe(true);
+    expect(repFoldTexts.some((t) => t.includes('[recovery] Stopped: repeated model output'))).toBe(true);
+
+    // 2) Tool-loop abort under EventLog stepTx
+    let toolShot = 0;
+    const toolLoop = createHarness({
+      model: () => {
+        toolShot += 1;
+        return {
+          stopReason: 'tool_use',
+          assistantParts: [{ type: 'tool_call', toolCallId: `c-${toolShot}`, name: 'echo', input: { q: 'same' } }],
+        };
+      },
+      host: {
+        maxTurnsPerRun: 6,
+        env: {
+          RAW_AGENT_RECOVERY_SAME_TOOL_STREAK: '2',
+          RAW_AGENT_RECOVERY_ADVISORY_GRACE_BUDGET: '0',
+          RAW_AGENT_RISK_ENGINE: '0',
+        },
+        loopConfig: {
+          repeatGuard: 'all',
+          forceAnswerOnLastTurn: false,
+          compactEveryTurn: false,
+          spinWatchdog: false,
+        },
+      },
+    });
+    toolLoop.host.stepTx = createEventLogStepTx(toolLoop.surface);
+    toolLoop.host.injectRecoveryCoach = async ({ session: s }) => {
+      toolLoop.store.appendMessage(s.id, 'system', [{ type: 'text', text: '[coach] tool-loop diagnostic' }]);
+    };
+
+    await runSessionKernel(toolLoop.host, toolLoop.session.id);
+    const toolFoldTexts = toolLoop.store
+      .foldMessages(toolLoop.session.id)
+      .filter((m) => m.role === 'system')
+      .flatMap((m) => m.parts)
+      .filter((p) => p.type === 'text')
+      .map((p) => (p.type === 'text' ? p.text : ''));
+    expect(toolFoldTexts.some((t) => t.includes('[coach] tool-loop diagnostic'))).toBe(true);
+    expect(toolFoldTexts.some((t) => t.includes('[recovery] Stopped: repeat detection:'))).toBe(true);
+  });
+
+  it('resets loopGuard, advisoryGrace, and recoveryState after tryAutoFork so the forked turn does not immediately re-abort [AC:semantic-tool-repeat-guard#AC-4]', async () => {
+    let turns = 0;
+    let forkCalls = 0;
+    const { host, session, store } = createHarness({
+      model: () => {
+        turns += 1;
+        // Turns 1-2 trigger repeat detection (streak=2) -> auto-fork fires and resets guards.
+        // Turn 3 repeats the same tool ONCE -> must NOT immediately re-abort because streak reset to 0->1.
+        // Turn 4 completes cleanly.
+        if (turns <= 3) {
+          return {
+            stopReason: 'tool_use',
+            assistantParts: [{ type: 'tool_call', toolCallId: `af-${turns}`, name: 'echo', input: { k: 'same' } }],
+          };
+        }
+        return textResult('recovered after fork');
+      },
+      host: {
+        maxTurnsPerRun: 6,
+        env: {
+          RAW_AGENT_RECOVERY_SAME_TOOL_STREAK: '2',
+          RAW_AGENT_RECOVERY_ADVISORY_GRACE_BUDGET: '0',
+          RAW_AGENT_RISK_ENGINE: '0',
+        },
+        loopConfig: {
+          repeatGuard: 'all',
+          forceAnswerOnLastTurn: false,
+          compactEveryTurn: false,
+          spinWatchdog: false,
+        },
+        latestClosedCheckpoint: () => ({ seq: 1 }),
+        applyAutoFork: async ({ session: s, guidance }) => {
+          forkCalls += 1;
+          store.appendMessage(s.id, 'system', [{ type: 'text', text: guidance }]);
+          return { applied: true };
+        },
+      },
+    });
+
+    const out = await runSessionKernel(host, session.id);
+    expect(forkCalls).toBe(1);
+    expect(turns).toBe(4);
+    expect(out.status).toBe('idle');
+    expect(out.metadata?.outcome).toMatchObject({ reason: 'end' });
+    expect(out.metadata?.autoForkUsed).toBe(true);
+  });
 });

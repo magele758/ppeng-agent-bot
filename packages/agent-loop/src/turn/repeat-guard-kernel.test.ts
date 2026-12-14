@@ -3,6 +3,8 @@ import { createMemorySurfaceStore } from '../session/surface-store.js';
 import type { AgentSpec, MessagePart, ModelAdapter, ModelTurnResult, ToolContract } from '../types.js';
 import type { TurnKernelHost, TurnKernelStore } from './host.js';
 import { runSessionKernel } from './kernel.js';
+import { resolveLoopConfig } from './config.js';
+import type { RepeatGuardMode } from '../recovery/repeat-guard.js';
 
 function agent(): AgentSpec {
   return {
@@ -380,4 +382,110 @@ it('streams the durable assistant identity after its step commits [AC:night-runt
   order.push('saved');
  }});
  expect(order).toContain('saved');
+});
+
+describe('LoopConfig.repeatGuard and loopConfig.modelName overrides [AC:semantic-tool-repeat-guard#AC-3] [AC:semantic-tool-repeat-guard#AC-4]', () => {
+  it('resolveLoopConfig skips undefined keys when merging sources [AC:semantic-tool-repeat-guard#AC-3] [AC:semantic-tool-repeat-guard#AC-4]', () => {
+    const resolved = resolveLoopConfig(
+      { modelName: 'gpt-4o-mini', repeatGuard: 'all', maxTurns: 6, budgetTokens: 1000, compactEveryTurn: false },
+      undefined,
+      { modelName: undefined, repeatGuard: undefined, maxTurns: undefined, budgetTokens: undefined, compactEveryTurn: undefined }
+    );
+    expect(resolved.modelName).toBe('gpt-4o-mini');
+    expect(resolved.repeatGuard).toBe('all');
+    expect(resolved.maxTurns).toBe(6);
+    expect(resolved.budgetTokens).toBe(1000);
+    expect(resolved.compactEveryTurn).toBe(false);
+
+    const overridden = resolveLoopConfig(resolved, { repeatGuard: 'off', maxTurns: 0, budgetTokens: 0, compactEveryTurn: true });
+    expect(overridden.repeatGuard).toBe('off');
+    expect(overridden.maxTurns).toBe(0);
+    expect(overridden.budgetTokens).toBeUndefined();
+    expect(overridden.compactEveryTurn).toBe(true);
+  });
+
+  it('uses LoopConfig.repeatGuard override ahead of saved loop_settings and falls back to loopConfig.modelName when adapter.modelName is missing [AC:semantic-tool-repeat-guard#AC-3] [AC:semantic-tool-repeat-guard#AC-4]', async () => {
+    async function runWithConfig(opts: {
+      kvMode?: RepeatGuardMode;
+      configRepeatGuard?: RepeatGuardMode;
+      configModelName?: string;
+      adapterModelName?: string;
+      adapterName?: string;
+    }) {
+      const { host, store, session, calls } = createHarness();
+      if (opts.kvMode) {
+        store.getDaemonControl = (key: string) =>
+          key === 'loop_settings' ? { repeatGuard: opts.kvMode } : undefined;
+      }
+      host.env = {
+        RAW_AGENT_RECOVERY_SAME_TOOL_STREAK: '2',
+        RAW_AGENT_RECOVERY_ADVISORY_GRACE_BUDGET: '0',
+        RAW_AGENT_RECOVERY_TOOL_FAIL_STREAK: '99',
+        RAW_AGENT_RISK_ENGINE: '0',
+      };
+      host.loopConfig = {
+        forceAnswerOnLastTurn: false,
+        compactEveryTurn: false,
+        spinWatchdog: false,
+        hitlLatch: false,
+        modelName: opts.configModelName,
+        repeatGuard: opts.configRepeatGuard,
+      };
+      host.maxTurnsPerRun = 4;
+      let shot = 0;
+      host.modelAdapter = {
+        name: opts.adapterName ?? 'openai-compatible',
+        ...(opts.adapterModelName ? { modelName: opts.adapterModelName } : {}),
+        async runTurn(): Promise<ModelTurnResult> {
+          shot += 1;
+          return {
+            stopReason: 'tool_use',
+            assistantParts: [
+              { type: 'tool_call', toolCallId: `r-${shot}`, name: 'read_file', input: { path: 'a.ts' } },
+            ],
+          };
+        },
+        async summarizeMessages() {
+          return '';
+        },
+      };
+      // Pass options.config with undefined repeatGuard/modelName to also prove no undefined-clobbering
+      await runSessionKernel(host, session.id, {
+        config: { repeatGuard: undefined, modelName: undefined },
+      });
+      return { waves: calls.execute, reason: outcomeOf(store, session.id).reason };
+    }
+
+    // Strong model with KV='off', but LoopConfig.repeatGuard='all' overrides KV and stops at wave 2
+    const forcedAll = await runWithConfig({
+      kvMode: 'off',
+      configRepeatGuard: 'all',
+      adapterModelName: 'claude-sonnet-4',
+    });
+    expect(forcedAll.reason).toBe('repeat_detection');
+    expect(forcedAll.waves).toBe(2);
+
+    // Weak model with KV='all', but LoopConfig.repeatGuard='off' overrides KV and does NOT stop
+    const forcedOff = await runWithConfig({
+      kvMode: 'all',
+      configRepeatGuard: 'off',
+      adapterName: 'heuristic',
+    });
+    expect(forcedOff.reason).not.toBe('repeat_detection');
+    expect(forcedOff.waves).toBe(4);
+
+    // adapter.modelName missing -> falls back to loopConfig.modelName ('gpt-4o-mini' => weak tier => stops)
+    const fallbackWeak = await runWithConfig({
+      configModelName: 'gpt-4o-mini',
+    });
+    expect(fallbackWeak.reason).toBe('repeat_detection');
+    expect(fallbackWeak.waves).toBe(2);
+
+    // adapter.modelName missing -> falls back to loopConfig.modelName ('gpt-4o' => strong tier => does not stop)
+    const fallbackStrong = await runWithConfig({
+      configModelName: 'gpt-4o',
+    });
+    expect(fallbackStrong.reason).not.toBe('repeat_detection');
+    expect(fallbackStrong.waves).toBe(4);
+  });
 });
