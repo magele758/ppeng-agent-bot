@@ -778,6 +778,10 @@ export class SqliteStateStore {
     return this.sessions.readHistoryById(sessionId, messageId);
   }
 
+  searchHistoryMessages(opts: { sessionIds: string[]; query: string; limit: number }) {
+    return this.sessions.searchHistoryMessages(opts);
+  }
+
   validateMessageQuote(sessionId: string, role: MessageRole, raw: unknown) { return this.sessions.quoteForAppend(sessionId, role, raw); }
 
   enqueueSteer(sessionId: string, text: string, opts?: EnqueueSteerOptions): InboxItem {

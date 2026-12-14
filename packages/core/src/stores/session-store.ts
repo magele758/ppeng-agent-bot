@@ -23,6 +23,10 @@ import {
 } from '../session/surface-invariants.js';
 import { assertWriterClaim, WriterClaimError } from '../session/writer-claim.js';
 import type { SurfaceWriteOpts } from '../session/surface-store.js';
+import {
+  tokenizeHistoryQuery,
+  type HistorySearchCandidate
+} from '../session/history-retrieval.js';
 import { clampSearchTextBatchSize, extractSearchableText, type SearchTextBackfillResult } from '../storage/searchable-text.js';
 
 /** Per-message FTS delete. `message_id` is UNINDEXED, so equality on it scans the whole table. */
@@ -895,6 +899,143 @@ export class SessionStore {
     return row ? this.surfaceToMessage(this.mapSurfaceRow(row)) : undefined;
   }
 
+  /**
+   * Indexed cross-session transcript search over authorized `sessionIds` only.
+   * Uses `session_history_fts` trigram index for exact phrases and multi-term
+   * queries when available, with safe parameterized LIKE fallback when FTS is
+   * absent or tokens are shorter than 3 codepoints.
+   */
+  searchHistoryMessages(opts: {
+    sessionIds: string[];
+    query: string;
+    limit: number;
+  }): HistorySearchCandidate[] {
+    const sessionIds = uniqueNonEmptyStrings(opts.sessionIds);
+    const query = typeof opts.query === 'string' ? opts.query.trim() : '';
+    const limit = clampHistoryCandidateLimit(opts.limit);
+    if (sessionIds.length === 0 || !query || limit < 1) return [];
+
+    const sessionIdsJson = JSON.stringify(sessionIds);
+    const hasFts = this.historyFtsTablePresent();
+    const seen = new Set<string>();
+    const candidates: HistorySearchCandidate[] = [];
+    const appendRows = (rows: Array<Record<string, unknown>>) => {
+      for (const row of rows) {
+        const node = this.mapSurfaceRow(row);
+        if (seen.has(node.id)) continue;
+        seen.add(node.id);
+        candidates.push({ sessionId: node.sessionId, message: node });
+        if (candidates.length >= limit) break;
+      }
+    };
+
+    appendRows(this.queryHistoryExact(sessionIdsJson, query, limit, hasFts));
+    if (candidates.length >= limit) return candidates;
+
+    const tokens = tokenizeHistoryQuery(query);
+    if (tokens.length <= 1) return candidates;
+
+    const phaseLimit = Math.min(500, limit + seen.size);
+    appendRows(this.queryHistoryAllTokens(sessionIdsJson, tokens, phaseLimit, hasFts));
+    if (candidates.length >= limit) return candidates;
+
+    const orLimit = Math.min(500, limit + seen.size);
+    appendRows(this.queryHistoryAnyToken(sessionIdsJson, tokens, orLimit, hasFts));
+    return candidates;
+  }
+
+  private queryHistoryExact(
+    sessionIdsJson: string,
+    query: string,
+    limit: number,
+    hasFts: boolean
+  ): Array<Record<string, unknown>> {
+    if (hasFts && canUseFtsTrigramTerm(query)) {
+      const ftsRows = this.runHistoryFtsQuery(quoteFtsLiteral(query), sessionIdsJson, [], limit, false);
+      if (ftsRows !== null) return ftsRows;
+    }
+    return this.runHistoryLikeQuery(sessionIdsJson, [query], 'AND', limit);
+  }
+
+  private queryHistoryAllTokens(
+    sessionIdsJson: string,
+    tokens: readonly string[],
+    limit: number,
+    hasFts: boolean
+  ): Array<Record<string, unknown>> {
+    const ftsTokens = hasFts ? tokens.filter(canUseFtsTrigramTerm) : [];
+    if (ftsTokens.length > 0) {
+      const shortTokens = tokens.filter((token) => !canUseFtsTrigramTerm(token));
+      const matchExpr = ftsTokens.map(quoteFtsLiteral).join(' ');
+      const ftsRows = this.runHistoryFtsQuery(matchExpr, sessionIdsJson, shortTokens, limit, false);
+      if (ftsRows !== null) return ftsRows;
+    }
+    return this.runHistoryLikeQuery(sessionIdsJson, tokens, 'AND', limit);
+  }
+
+  private queryHistoryAnyToken(
+    sessionIdsJson: string,
+    tokens: readonly string[],
+    limit: number,
+    hasFts: boolean
+  ): Array<Record<string, unknown>> {
+    const ftsTokens = hasFts ? tokens.filter(canUseFtsTrigramTerm) : [];
+    const shortTokens = hasFts ? tokens.filter((token) => !canUseFtsTrigramTerm(token)) : [...tokens];
+    const rows: Array<Record<string, unknown>> = [];
+    if (ftsTokens.length > 0) {
+      const matchExpr = ftsTokens.map(quoteFtsLiteral).join(' OR ');
+      const ftsRows = this.runHistoryFtsQuery(matchExpr, sessionIdsJson, [], limit, true);
+      if (ftsRows === null) return this.runHistoryLikeQuery(sessionIdsJson, tokens, 'OR', limit);
+      rows.push(...ftsRows);
+    }
+    if (shortTokens.length > 0 && rows.length < limit) {
+      rows.push(...this.runHistoryLikeQuery(sessionIdsJson, shortTokens, 'OR', limit));
+    }
+    return rows;
+  }
+
+  private runHistoryFtsQuery(
+    matchExpr: string,
+    sessionIdsJson: string,
+    extraLikeTokens: readonly string[],
+    limit: number,
+    rankByRelevance: boolean
+  ): Array<Record<string, unknown>> | null {
+    const extraWhere: string[] = [];
+    const args: Array<string | number> = [matchExpr, sessionIdsJson, sessionIdsJson];
+    for (const token of extraLikeTokens) {
+      extraWhere.push(HISTORY_LIKE_TERM_SQL);
+      const pattern = escapeLikePattern(token);
+      args.push(pattern, pattern, pattern);
+    }
+    const extraClause = extraWhere.length > 0 ? ` AND ${extraWhere.join(' AND ')}` : '';
+    const baseSql = rankByRelevance ? HISTORY_FTS_RANKED_SQL : HISTORY_FTS_RECENCY_SQL;
+    const orderSql = rankByRelevance ? HISTORY_RANKED_ORDER_LIMIT : HISTORY_RECENCY_ORDER_LIMIT;
+    try {
+      return this.db.prepare(`${baseSql}${extraClause} ${orderSql}`).all(...args, limit) as Array<Record<string, unknown>>;
+    } catch {
+      return null;
+    }
+  }
+
+  private runHistoryLikeQuery(
+    sessionIdsJson: string,
+    tokens: readonly string[],
+    combinator: 'AND' | 'OR',
+    limit: number
+  ): Array<Record<string, unknown>> {
+    if (tokens.length === 0) return [];
+    const clauses: string[] = [];
+    const args: Array<string | number> = [sessionIdsJson];
+    for (const token of tokens) {
+      clauses.push(HISTORY_LIKE_TERM_SQL);
+      const pattern = escapeLikePattern(token);
+      args.push(pattern, pattern, pattern);
+    }
+    const sql = `SELECT session_messages.* FROM session_messages WHERE ${HISTORY_APPEND_WHERE} AND (${clauses.join(` ${combinator} `)}) ${HISTORY_RECENCY_ORDER_LIMIT}`;
+    return this.db.prepare(sql).all(...args, limit) as Array<Record<string, unknown>>;
+  }
+
   listSurfaceNodes(sessionId: string): SurfaceNode[] {
     const rows = this.db
       .prepare(
@@ -1088,6 +1229,88 @@ export class SessionStore {
 }
 
 const DEFAULT_WRITER_LOCK_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+const HISTORY_APPEND_WHERE =
+  `session_messages.session_id IN (SELECT value FROM json_each(?)) AND (session_messages.surface_op IS NULL OR session_messages.surface_op = 'append')`;
+
+const HISTORY_FTS_RECENCY_SQL = `
+  SELECT session_messages.*
+  FROM (
+    SELECT DISTINCT message_id
+    FROM session_history_fts
+    WHERE session_history_fts MATCH ?
+      AND session_id IN (SELECT value FROM json_each(?))
+  ) AS candidate
+  CROSS JOIN session_messages ON session_messages.id = candidate.message_id
+  WHERE ${HISTORY_APPEND_WHERE}
+`;
+
+const HISTORY_FTS_RANKED_SQL = `
+  SELECT session_messages.*
+  FROM (
+    SELECT message_id, MIN(rank) AS best_rank
+    FROM session_history_fts
+    WHERE session_history_fts MATCH ?
+      AND session_id IN (SELECT value FROM json_each(?))
+    GROUP BY message_id
+  ) AS candidate
+  CROSS JOIN session_messages ON session_messages.id = candidate.message_id
+  WHERE ${HISTORY_APPEND_WHERE}
+`;
+
+const HISTORY_RECENCY_ORDER_LIMIT =
+  `ORDER BY session_messages.created_at DESC, session_messages.seq DESC, session_messages.id DESC LIMIT ?`;
+
+const HISTORY_RANKED_ORDER_LIMIT =
+  `ORDER BY candidate.best_rank ASC, session_messages.created_at DESC, session_messages.seq DESC, session_messages.id DESC LIMIT ?`;
+
+const HISTORY_LIKE_TERM_SQL = `(
+  (session_messages.search_text IS NOT NULL AND session_messages.search_text LIKE ? ESCAPE '\\')
+  OR (
+    session_messages.search_text IS NULL
+    AND EXISTS (
+      SELECT 1 FROM json_each(session_messages.parts_json) AS part
+      WHERE json_extract(part.value, '$.text') LIKE ? ESCAPE '\\'
+         OR json_extract(part.value, '$.content') LIKE ? ESCAPE '\\'
+    )
+  )
+)`;
+
+function uniqueNonEmptyStrings(values: readonly string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const value of values) {
+    if (typeof value !== 'string' || value.length === 0 || seen.has(value)) continue;
+    seen.add(value);
+    out.push(value);
+  }
+  return out;
+}
+
+function clampHistoryCandidateLimit(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  const n = Math.floor(value);
+  if (n < 1) return 0;
+  return Math.min(500, n);
+}
+
+function ftsCodePointLength(text: string): number {
+  let count = 0;
+  for (const _ of text) count += 1;
+  return count;
+}
+
+function canUseFtsTrigramTerm(term: string): boolean {
+  return ftsCodePointLength(term) >= 3 && !term.includes('\0');
+}
+
+function quoteFtsLiteral(term: string): string {
+  return `"${term.replaceAll('"', '""')}"`;
+}
+
+function escapeLikePattern(term: string): string {
+  return `%${term.replace(/[\\%_]/g, '\\$&')}%`;
+}
 
 function writerLockSweepLimits(options?: { maxAgeMs?: number; nowMs?: number }): { maxAgeMs: number; nowMs: number } {
   return {

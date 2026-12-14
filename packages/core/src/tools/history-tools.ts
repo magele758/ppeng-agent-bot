@@ -6,7 +6,7 @@ export function createHistoryTools(services: { historyStore?: HistoryStore }): T
   const store = services.historyStore;
   return [{
     name: 'history_search',
-    description: 'Find original text and tool results, including compressed history, in sessions visible to your current identity. Search by exact keyword or phrase; returns excerpts and references for history_read. Does not search other users, tenants, or Bot namespaces.',
+    description: 'Indexed full-text search across original text and tool results (including compressed history) in sessions visible to your current identity. Supports exact phrases and multi-term queries (even non-contiguous), returning ranked excerpts and references for history_read. Never searches other users, tenants, or Bot namespaces.',
     inputSchema: { type: 'object', properties: { query: { type: 'string' }, limit: { type: 'number' }, session_id: { type: 'string' } }, required: ['query'] },
     approvalMode: 'never', sideEffectLevel: 'none', ptc: { kind: 'read' },
     async execute(context, args) {
