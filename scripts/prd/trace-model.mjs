@@ -2,11 +2,12 @@
  * Joins the seven current chapters to implemented specs and the tests that tag them.
  * build-catalog.mjs is the only caller that writes the generated pages.
  */
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadCoreCases, validateCoreCases } from './core-cases-plan.mjs';
 import { validateLocations } from './feature-map-model.mjs';
 import { indexActiveTests } from './test-index.mjs';
+import { writeIfChanged } from './write-if-changed.mjs';
 
 const GENERATED = '<!-- 本文件由 scripts/prd/build-catalog.mjs 生成，不要手改。改验收规格、现状章节的依据或核心用例后重新运行该脚本。 -->';
 
@@ -227,8 +228,8 @@ export function writeTraceAndCoreCases(root, specs) {
     chapters: trace.chapters,
     unassigned: trace.unassigned,
   };
-  writeFileSync(join(prd, 'trace.json'), `${JSON.stringify(body, null, 2)}\n`);
-  writeFileSync(join(prd, 'trace.md'), renderTrace(trace));
-  writeFileSync(join(prd, 'core-cases.md'), renderCoreCases(root, doc, specsById));
+  writeIfChanged(join(prd, 'trace.json'), `${JSON.stringify(body, null, 2)}\n`);
+  writeIfChanged(join(prd, 'trace.md'), renderTrace(trace));
+  writeIfChanged(join(prd, 'core-cases.md'), renderCoreCases(root, doc, specsById));
   return [];
 }

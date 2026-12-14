@@ -824,6 +824,11 @@ Assert that cancelling a parked session also rejects the pending approval record
 Add a comment noting that the createdAt >= string compare relies on ISO 8601 lexicographic ordering.
 Run the packages/agent-loop tests and build, plus packages/core bot-work test. Report per item.
 
+## prd-catalog-concurrent-idempotency
+PRD 目录生成并发幂等且不制造误报脏文件
+
+修复 quick-gate 与并行单测同时运行 prd-catalog.test.mjs 和 prd-trace.test.mjs 时，build-catalog.mjs 无条件截断覆写未变化的 doc/prd/* 文件导致 git status 偶发报 stale（M doc/prd/core-cases.md / trace.json）的竞态缺陷。
+
 ## prd-test-trace
 产品需求与测试对照
 

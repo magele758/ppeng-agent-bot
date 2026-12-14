@@ -3809,6 +3809,12 @@ Consistent approval decisions and cancelled parked work
 - `packages/agent-loop/src/runtime/tool-loop.test.ts`
 - `packages/core/test/bot-work.test.js`
 
+### prd-catalog-concurrent-idempotency
+
+PRD 目录生成并发幂等且不制造误报脏文件
+
+- `scripts/prd/prd-catalog-concurrency.test.mjs`
+
 ### prd-test-trace
 
 产品需求与测试对照

@@ -3,11 +3,12 @@
  * Project acceptance specs and repo skills into the product PRD catalog.
  * This script is the only writer of the generated catalog files.
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseSpec } from '../acceptance/acceptance-lib.mjs';
 import { writeTraceAndCoreCases } from './trace-model.mjs';
+import { writeIfChanged } from './write-if-changed.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const GENERATED = '<!-- 本文件由 scripts/prd/build-catalog.mjs 生成，不要手改。改验收规格或技能说明后重新运行该脚本。 -->';
@@ -325,15 +326,15 @@ function writeCatalog(catalog, groups, pending, retired, skills) {
   const keep = new Set(['index.md']);
   for (const group of groups) {
     keep.add(`${group.name}.md`);
-    writeFileSync(join(shippedDir, `${group.name}.md`), renderShippedGroup(group.specs));
+    writeIfChanged(join(shippedDir, `${group.name}.md`), renderShippedGroup(group.specs));
   }
-  writeFileSync(join(shippedDir, 'index.md'), renderIndex(catalog.shipped.map((entry) => ({ id: entry.id, title: entry.title }))));
+  writeIfChanged(join(shippedDir, 'index.md'), renderIndex(catalog.shipped.map((entry) => ({ id: entry.id, title: entry.title }))));
   for (const name of readdirSync(shippedDir)) {
-    if (name.endsWith('.md') && !keep.has(name)) rmSync(join(shippedDir, name));
+    if (name.endsWith('.md') && !keep.has(name)) rmSync(join(shippedDir, name), { force: true });
   }
-  writeFileSync(join(prd, 'catalog.json'), `${JSON.stringify(catalog, null, 2)}\n`);
-  writeFileSync(join(prd, 'backlog/from-acceptance.md'), renderBacklog(pending, retired));
-  writeFileSync(join(prd, 'current/skills.md'), renderSkills(skills));
+  writeIfChanged(join(prd, 'catalog.json'), `${JSON.stringify(catalog, null, 2)}\n`);
+  writeIfChanged(join(prd, 'backlog/from-acceptance.md'), renderBacklog(pending, retired));
+  writeIfChanged(join(prd, 'current/skills.md'), renderSkills(skills));
 }
 
 const { errors, specs, skills } = loadInputs();

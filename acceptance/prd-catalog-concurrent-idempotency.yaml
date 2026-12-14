@@ -1,0 +1,17 @@
+id: prd-catalog-concurrent-idempotency
+title: PRD 目录生成并发幂等且不制造误报脏文件
+status: implemented
+requirement: |
+  修复 quick-gate 与并行单测同时运行 prd-catalog.test.mjs 和 prd-trace.test.mjs 时，build-catalog.mjs 无条件截断覆写未变化的 doc/prd/* 文件导致 git status 偶发报 stale（M doc/prd/core-cases.md / trace.json）的竞态缺陷。
+notes: |
+  assumedApproval: standing-order-2026-10-22
+  不放松任何 PRD 漂移检查；真正过期时仍必须更新文件并由 git status 检出。
+criteria:
+  - id: AC-1
+    given: 磁盘上已存在与目标内容逐字节一致的生成文件，或文件缺失/内容已过时
+    when: 调用 writeIfChanged(filePath, content)
+    then: 内容一致时不写盘也不改 mtime/inode；内容变化或文件缺失时通过同目录临时文件原子 rename 落盘且不残留临时文件
+  - id: AC-2
+    given: doc/prd/ 已与当前提交同步
+    when: 并发运行多路 build-catalog.mjs 与 git status --porcelain -- doc/prd/ 校验（模拟 quick-gate 并行执行 prd-catalog.test.mjs 与 prd-trace.test.mjs）
+    then: 全部并发校验均稳定通过、不改写未变化文件的 inode/mtime、不出现竞态导致的误报 M doc/prd/*

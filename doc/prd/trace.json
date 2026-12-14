@@ -4321,6 +4321,13 @@
       ]
     },
     {
+      "id": "prd-catalog-concurrent-idempotency",
+      "title": "PRD 目录生成并发幂等且不制造误报脏文件",
+      "tests": [
+        "scripts/prd/prd-catalog-concurrency.test.mjs"
+      ]
+    },
+    {
       "id": "prd-test-trace",
       "title": "产品需求与测试对照",
       "tests": [
