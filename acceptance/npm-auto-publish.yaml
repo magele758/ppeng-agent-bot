@@ -4,6 +4,8 @@ status: implemented
 notes: |
   user pre-authorized start.
   2026-10-10 补充：Cursor 项目里的 GitHub App 不能 workflow_dispatch，改为推送 npm-v* tag 发布已提交的版本。AC-1 到 AC-5 不改含义，新增 AC-6。
+  GH006：手动 patch/minor/major 且 dry_run 为 false 时不再向受保护 main 推版本提交；选择步骤立刻失败并提示先开 PR 再推 tag。dry_run 预览和 republish 仍可继续。tag 与版本不一致须在长时间发布门禁前失败。npm-v* tag 发布成功后记下带 tgz 的 GitHub pre-release。
+  assumedApproval: standing-order-2026-10-22
 requirement: |
   增加自动 npm 发布的 GitHub Action，对照 hyper-vibe-kanban。能在仓库里做完的都做完，并列出必须由维护者自己完成的事（npm 登录、trusted publisher、secrets、第一次手动发布）。只发布已经公开的包。不要在这次改动里自己改版本号或真的执行 npm publish。
 criteria:
@@ -18,7 +20,7 @@ criteria:
   - id: AC-3
     given: 维护者手动运行发布，或把 GitHub Release 标成正式版
     when: 流程判断要不要发布
-    then: 手动运行会继续；正式版且 tag 以 npm-v 开头会继续；预发布、桌面用的其它 tag、普通推送不会发布
+    then: 手动 dry_run 预览和 republish 会继续；手动 patch、minor 或 major 且未勾选 dry_run 会立刻失败，并提示先开 PR 合入版本再推 npm-v tag，不会靠推受保护的 main 来发布；正式版且 tag 以 npm-v 开头会继续；预发布、桌面用的其它 tag、普通推送不会发布
   - id: AC-4
     given: 工作区里还有未公开的包
     when: 发布流程选择要上传的包
@@ -26,8 +28,16 @@ criteria:
   - id: AC-5
     given: 两个公开包的当前版本已经在 npm 上
     when: 维护者选择 patch、minor 或 major
-    then: 版本会在仓库版本和 npm 已发布版本中较高的那个之上递增后再发布，并带 provenance；同一个版本不会再传一次
+    then: dry_run 预览仍会在仓库版本和 npm 已发布版本中较高的那个之上递增；未勾选 dry_run 时不会靠推 main 发布新版本，真正发新版本要先把递增后的版本合进仓库再推 npm-v tag。同一个版本不会再传一次
   - id: AC-6
     given: 两个公开包要发的版本已经写在仓库里
     when: 有人推送名为 npm-v 加该版本的 tag
     then: 按仓库里这个版本发布这两个包；这个版本已经在 npm 上就跳过而不是失败。推送到分支的普通提交、桌面用的其它 tag 不会因此发布
+  - id: AC-7
+    given: 两个公开包的版本已经写在仓库里
+    when: 有人推送的 npm-v tag 和这两个包的版本对不上
+    then: 在长时间的发布检查开始之前就失败，不会上传
+  - id: AC-8
+    given: 两个公开包要发的版本已经写在仓库里
+    when: 有人推送名为 npm-v 加该版本的 tag 并且这次发布跑完
+    then: 会留下一个带打包产物的 GitHub 预发布，这个预发布不会再次把包发到 npm
