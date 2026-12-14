@@ -32,7 +32,22 @@ const ORIGINAL_HOOKS = gitAllow(REPO_ROOT, ['config', '--get', 'core.hooksPath']
 
 function gitEnv(overrides = {}) {
   const env = { ...process.env };
-  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'NODE_TEST_CONTEXT']) {
+  for (const key of [
+    'CI',
+    'GITHUB_ACTIONS',
+    'GITHUB_EVENT_NAME',
+    'CI_PUSH_BEFORE',
+    'CI_PR_BASE_SHA',
+    'CHANGED_COMPLEXITY_BASE',
+    'TEMP_DIR_GUARD_BASE',
+    'GIT_DIR',
+    'GIT_WORK_TREE',
+    'GIT_INDEX_FILE',
+    'GIT_PREFIX',
+    'GIT_COMMON_DIR',
+    'GIT_OBJECT_DIRECTORY',
+    'NODE_TEST_CONTEXT',
+  ]) {
     delete env[key];
   }
   return { ...env, ...overrides };
