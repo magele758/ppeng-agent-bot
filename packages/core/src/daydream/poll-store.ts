@@ -2,10 +2,16 @@ import type { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import type { DaydreamCandidate } from './types.js';
 
-type EffectCandidate = Pick<DaydreamCandidate, 'kind' | 'content' | 'evidenceIds'>;
+type EffectCandidate = Pick<DaydreamCandidate, 'kind' | 'content' | 'evidenceIds' | 'action' | 'targetMemoryId'>;
 
 export function daydreamEffectKey(tenantId: string | undefined, botId: string, candidate: EffectCandidate): string {
-  return createHash('sha256').update(JSON.stringify([tenantId, botId, candidate.kind, candidate.content, candidate.evidenceIds.slice().sort()])).digest('hex');
+  const parts: unknown[] = [tenantId, botId, candidate.kind, candidate.content, candidate.evidenceIds.slice().sort()];
+  const action = candidate.action && candidate.action !== 'create' ? candidate.action : undefined;
+  const targetMemoryId = candidate.targetMemoryId?.trim() || undefined;
+  if (action || targetMemoryId) {
+    parts.push(action ?? 'create', targetMemoryId ?? null);
+  }
+  return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 }
 
 export interface SkillReview {
