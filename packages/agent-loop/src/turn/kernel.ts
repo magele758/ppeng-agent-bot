@@ -644,14 +644,32 @@ function cloneOptionalRecord<T>(value: unknown): T | undefined {
   return cloned && typeof cloned === 'object' && !Array.isArray(cloned) ? (cloned as T) : undefined;
 }
 
-function normalizeSpecialPartFields(out: Record<string, unknown>): void {
-  if (out.type === 'tool_call' && (!out.input || typeof out.input !== 'object' || Array.isArray(out.input))) {
+function isPlainRecord(value: unknown): boolean {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function normalizeToolCallPart(out: Record<string, unknown>): void {
+  if (!isPlainRecord(out.input)) {
     out.input = out.input === undefined ? {} : { value: out.input };
-  } else if (out.type === 'surface_update' && !Array.isArray(out.messages)) {
+  }
+}
+
+function normalizeSurfaceUpdatePart(out: Record<string, unknown>): void {
+  if (!Array.isArray(out.messages)) {
     out.messages = out.messages === undefined ? [] : [out.messages];
-  } else if ((out.type === 'text' || out.type === 'reasoning') && typeof out.text !== 'string') {
+  }
+}
+
+function normalizeTextLikePart(out: Record<string, unknown>): void {
+  if (typeof out.text !== 'string') {
     out.text = out.text === undefined ? '' : String(out.text);
   }
+}
+
+function normalizeSpecialPartFields(out: Record<string, unknown>): void {
+  if (out.type === 'tool_call') return normalizeToolCallPart(out);
+  if (out.type === 'surface_update') return normalizeSurfaceUpdatePart(out);
+  if (out.type === 'text' || out.type === 'reasoning') return normalizeTextLikePart(out);
 }
 
 function safeCloneMessagePart(part: MessagePart): MessagePart {

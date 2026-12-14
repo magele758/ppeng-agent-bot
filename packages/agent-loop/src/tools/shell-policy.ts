@@ -273,18 +273,19 @@ function flagTakesFollowingArg(token: string, isRg: boolean): boolean {
   return isRg && token === '-r';
 }
 
+function shortEAttachedPattern(token: string): string | null {
+  if (!token.startsWith('-e') || token.startsWith('--') || token.length <= 2) return null;
+  if (token === '-encoding') return null;
+  const value = token.slice(2);
+  return value.startsWith('=') ? (value.slice(1) || null) : value;
+}
+
 /** `--regexp=PATTERN` or `-ePATTERN` carry the search pattern on the flag token. */
 function attachedSearchPattern(token: string): string | null {
   if (token.startsWith('--regexp=')) {
-    const value = token.slice('--regexp='.length);
-    return value || null;
+    return token.slice('--regexp='.length) || null;
   }
-  if (token.startsWith('-e') && !token.startsWith('--') && token.length > 2 && token !== '-encoding') {
-    const value = token.slice(2);
-    if (value.startsWith('=')) return value.slice(1) || null;
-    return value;
-  }
-  return null;
+  return shortEAttachedPattern(token);
 }
 
 export function searchKeywords(cmd: string): string[] {

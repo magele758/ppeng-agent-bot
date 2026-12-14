@@ -83,27 +83,38 @@ function* objectEntries(value: object, opts: NormalizeSettings): Generator<[stri
 type FingerprintToken = string | { value: unknown };
 type FingerprintFrame = { children: Iterator<FingerprintToken>; container?: object };
 
-function* fingerprintChildren(value: object, opts: NormalizeSettings): Generator<FingerprintToken> {
-  if (Array.isArray(value)) {
-    yield 'array';
-    for (let i = 0; i < value.length; i += 1) yield { value: readProperty(value, i) };
-  } else if (value instanceof Map) {
-    yield 'map';
-    for (const [key, item] of value.entries()) {
-      yield 'entry';
-      yield { value: key };
-      yield { value: item };
-    }
-  } else if (value instanceof Set) {
-    yield 'set';
-    for (const item of value.values()) yield { value: item };
-  } else {
-    yield 'object';
-    for (const [key, prop] of objectEntries(value, opts)) {
-      yield `key:${JSON.stringify(key)}`;
-      yield { value: prop };
-    }
+function* fingerprintArrayChildren(value: readonly unknown[]): Generator<FingerprintToken> {
+  yield 'array';
+  for (let i = 0; i < value.length; i += 1) yield { value: readProperty(value, i) };
+}
+
+function* fingerprintMapChildren(value: Map<unknown, unknown>): Generator<FingerprintToken> {
+  yield 'map';
+  for (const [key, item] of value.entries()) {
+    yield 'entry';
+    yield { value: key };
+    yield { value: item };
   }
+}
+
+function* fingerprintSetChildren(value: Set<unknown>): Generator<FingerprintToken> {
+  yield 'set';
+  for (const item of value.values()) yield { value: item };
+}
+
+function* fingerprintObjectChildren(value: object, opts: NormalizeSettings): Generator<FingerprintToken> {
+  yield 'object';
+  for (const [key, prop] of objectEntries(value, opts)) {
+    yield `key:${JSON.stringify(key)}`;
+    yield { value: prop };
+  }
+}
+
+function fingerprintChildren(value: object, opts: NormalizeSettings): Generator<FingerprintToken> {
+  if (Array.isArray(value)) return fingerprintArrayChildren(value);
+  if (value instanceof Map) return fingerprintMapChildren(value);
+  if (value instanceof Set) return fingerprintSetChildren(value);
+  return fingerprintObjectChildren(value, opts);
 }
 
 function fingerprintBeyondDepth(
