@@ -118,51 +118,35 @@ test('different arguments of the same tool do not share a failure streak [AC:too
   assert.equal(third.abort, false);
 });
 
-test('checkAssistantRepetition preserves nested tool arguments in fingerprint', () => {
+test('afterToolRound keeps nested tool args distinct and clears a stale failure after a same-domain write', () => {
   const g = new SessionLoopGuard({
-    RAW_AGENT_RECOVERY_REPEAT_WINDOW: '8',
-    RAW_AGENT_RECOVERY_REPEAT_RATIO: '0.75'
+    RAW_AGENT_RECOVERY_TOOL_FAIL_STREAK: '2',
+    RAW_AGENT_RECOVERY_SAME_TOOL_STREAK: '99'
   });
-  const base = {
-    type: 'tool_call',
-    name: 'bash',
-    toolCallId: 'call_1'
-  };
+  const fail = (command) => g.afterToolRound(
+    [{
+      name: 'bash',
+      input: { payload: { command, options: { timeout_ms: 1000 } } }
+    }],
+    [{ name: 'bash', ok: false }]
+  );
+
+  assert.equal(fail('echo one').abort, false);
+  assert.equal(fail('echo two').abort, false);
+  const repeated = fail('echo one');
+  assert.equal(repeated.abort, true);
+  assert.match(repeated.reason, /failed 2 times/);
+  assert.match(repeated.reason, /bash/);
 
   assert.equal(
-    g.checkAssistantRepetition([
-      {
-        ...base,
-        input: { payload: { command: 'echo one', options: { timeout_ms: 1000 } } }
-      }
-    ]).abort,
+    g.afterToolRound(
+      [{ name: 'write_file', input: { path: 'a.txt' } }],
+      [{ name: 'write_file', ok: true }]
+    ).abort,
     false
   );
-  assert.equal(
-    g.checkAssistantRepetition([
-      {
-        ...base,
-        input: { payload: { command: 'echo two', options: { timeout_ms: 1000 } } }
-      }
-    ]).abort,
-    false
-  );
-  assert.equal(
-    g.checkAssistantRepetition([
-      {
-        ...base,
-        input: { payload: { command: 'echo three', options: { timeout_ms: 1000 } } }
-      }
-    ]).abort,
-    false
-  );
-  assert.equal(
-    g.checkAssistantRepetition([
-      {
-        ...base,
-        input: { payload: { command: 'echo four', options: { timeout_ms: 1000 } } }
-      }
-    ]).abort,
-    false
-  );
+  assert.equal(fail('echo one').abort, false);
+  const again = fail('echo one');
+  assert.equal(again.abort, true);
+  assert.match(again.reason, /failed 2 times/);
 });

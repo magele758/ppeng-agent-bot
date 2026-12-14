@@ -62,7 +62,58 @@ export interface TeamDagExecutorDeps {
   runSession: (sessionId: string) => Promise<void>;
   enqueueSchedulerWake: (sessionId: string, reason: string) => void;
   sessionTeammateFinished: (sessionId: string) => boolean;
+  listMessages?: (sessionId: string) => ReadonlyArray<TeamTranscriptMessage>;
   completeText?: (input: { system: string; user: string }) => Promise<string>;
+}
+
+interface TeamTranscriptMessage {
+  role?: string;
+  parts?: ReadonlyArray<{ type?: string; text?: string }>;
+}
+
+const IDLE_ABORT_REASONS = new Set([
+  'repeat_detection',
+  'tool_loop',
+  'reasoning_spin',
+  'repetition',
+  'recovery_stopped'
+]);
+
+function readOutcomeReason(metadata: Record<string, unknown> | undefined): string | undefined {
+  if (!metadata) return undefined;
+  const bags = [metadata.outcome, metadata.lastRunOutcome];
+  for (const bag of bags) {
+    if (!bag || typeof bag !== 'object') continue;
+    const reason = (bag as { reason?: unknown }).reason;
+    if (typeof reason === 'string' && reason.length > 0) return reason;
+  }
+  return undefined;
+}
+
+function transcriptText(messages: ReadonlyArray<TeamTranscriptMessage> | undefined): string | undefined {
+  if (!messages) return undefined;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message?.role !== 'system') continue;
+    return (message.parts ?? [])
+      .filter((part) => part.type === 'text' && typeof part.text === 'string')
+      .map((part) => part.text ?? '')
+      .join('\n');
+  }
+  return undefined;
+}
+
+/** Idle teammate stopped by a loop/recovery abort. Success outcomes stay unset. */
+export function idleTeammateAbortReason(
+  session: { status?: string; metadata?: Record<string, unknown> } | undefined,
+  lastSystemText?: string
+): string | undefined {
+  if (session?.status !== 'idle') return undefined;
+  const reason = readOutcomeReason(session.metadata);
+  if (reason && IDLE_ABORT_REASONS.has(reason)) return reason;
+  if (reason === 'end' || reason === 'max_turns') return undefined;
+  if (!lastSystemText?.includes('[recovery] Stopped:')) return undefined;
+  return reason ?? 'recovery_stopped';
 }
 
 const ROLE_PROMPT: Record<TeamDagRole, string> = {
@@ -314,13 +365,24 @@ export class TeamDagExecutor {
       if (task.status !== 'running' || !task.sessionId) continue;
       const member = this.deps.getSession(task.sessionId);
       // Failed members fail the task even when the host also reports them finished.
-      // Idle or completed members stay on the success path below.
       if (member?.status === 'failed') {
         task.status = 'failed';
         task.error = 'Teammate session failed';
         continue;
       }
-      if (!this.deps.sessionTeammateFinished(task.sessionId)) continue;
+      // The host may record a transcript-only abort onto session metadata.
+      const finished = this.deps.sessionTeammateFinished(task.sessionId);
+      const current = this.deps.getSession(task.sessionId) ?? member;
+      const abortReason = idleTeammateAbortReason(
+        current,
+        transcriptText(this.deps.listMessages?.(task.sessionId))
+      );
+      if (abortReason) {
+        task.status = 'failed';
+        task.error = abortReason;
+        continue;
+      }
+      if (!finished) continue;
       if (task.workspacePath) {
         try {
           await syncWorkerResultToPlan(

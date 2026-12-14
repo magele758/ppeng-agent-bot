@@ -591,6 +591,21 @@ export async function continueResumedToolWave(input: {
   return endResumedGoalCheckpoint(input.host, input.sessionId, results, input.finish);
 }
 
+function resolvedGuardModelName(
+  adapter: { modelName?: string },
+  loopConfig: { modelName?: string } | undefined
+): string | undefined {
+  const named = adapter.modelName?.trim();
+  if (named) return named;
+  return loopConfig?.modelName;
+}
+
+function repeatGuardMode(
+  loopConfig: { repeatGuard?: 'weak' | 'all' | 'off' } | undefined
+): 'weak' | 'all' | 'off' | undefined {
+  return loopConfig?.repeatGuard;
+}
+
 interface KernelRunOptions {
   onModelStreamChunk?: (chunk: ModelStreamChunk) => void;
   latch?: AgentLoopLatch;
@@ -1015,6 +1030,10 @@ if (resumeFromInterrupt) {
 const __gateSignal = await __gate68();
 if (__gateSignal) return __gateSignal;
 }
+drainedAdvisory = advisoryQueue.drainCombined();
+if (drainedAdvisory) {
+        host.store.appendMessage(sid, 'system', [textPart(drainedAdvisory)]);
+      }
 packed = await timeKernelPhase(host, sid, startup, 'pack_turn', () => prepareTurnInput(sid, {
         store: host.store,
         autoCompact: async () => {
@@ -1068,13 +1087,9 @@ await emitStep({
         foldSeqs: packed.foldSeqs
       });
 promptCtx = context;
-drainedAdvisory = advisoryQueue.drainCombined();
 return undefined;
 }
 async function __gate71() {
-if (drainedAdvisory) {
-        host.store.appendMessage(sid, 'system', [textPart(drainedAdvisory)]);
-      }
 systemPrompt = await timeKernelPhase(host, sid, startup, 'build_system_prompt', async () => {
         if (host.promptBuilder.buildSystemPromptParts) {
           const parts = await host.promptBuilder.buildSystemPromptParts(promptCtx, rawVisible);
@@ -1733,11 +1748,12 @@ repAdapter = adapterOf(repSession);
 rep = applyRepeatGuard({
           store: host.store,
           identity: modelIdentity({
-            modelName: repAdapter.modelName,
+            modelName: resolvedGuardModelName(repAdapter, host.loopConfig),
             adapterName: repAdapter.name,
             metadata: repSession.metadata,
           }),
           decision: rawRep,
+          overrideMode: repeatGuardMode(host.loopConfig),
         });
 graceOut = advisoryGrace ? advisoryGrace.apply(rep.abort ? { abort: true, reason: rep.reason } : { abort: false }) : rep.abort
           ? { action: 'abort' as const, reason: rep.reason }
@@ -2127,11 +2143,12 @@ adapter = adapterOf(live);
 guarded = applyRepeatGuard({
           store: host.store,
           identity: modelIdentity({
-            modelName: adapter.modelName,
+            modelName: resolvedGuardModelName(adapter, host.loopConfig),
             adapterName: adapter.name,
             metadata: live.metadata,
           }),
           decision: ar,
+          overrideMode: repeatGuardMode(host.loopConfig),
         });
 graceOut = advisoryGrace ? advisoryGrace.apply(guarded) : guarded.abort
           ? { action: 'abort' as const, reason: guarded.reason }

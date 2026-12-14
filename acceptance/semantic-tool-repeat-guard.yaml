@@ -1,6 +1,6 @@
 id: semantic-tool-repeat-guard
 title: 共享内核与核心运行时的语义工具重复检测、防僵尸熔断与深层序列化加固
-status: approved
+status: implemented
 notes: |
   assumedApproval: standing-order-2026-10-22
 requirement: |

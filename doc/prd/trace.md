@@ -4104,6 +4104,20 @@ Secure Form fill-from-Vault
 - `apps/web-console/lib/secure-form-card.test.ts`
 - `packages/core/test/secure-form-vault.test.js`
 
+### semantic-tool-repeat-guard
+
+共享内核与核心运行时的语义工具重复检测、防僵尸熔断与深层序列化加固
+
+- `packages/agent-loop/src/assembly/max-host.test.ts`
+- `packages/agent-loop/src/durable/durable-control-plane.test.ts`
+- `packages/agent-loop/src/recovery/repeat-guard.test.ts`
+- `packages/agent-loop/src/recovery/safe-json.test.ts`
+- `packages/agent-loop/src/recovery/session-loop-guard.test.ts`
+- `packages/agent-loop/src/tools/shell-policy.test.ts`
+- `packages/agent-loop/src/turn/kernel.test.ts`
+- `packages/agent-loop/src/turn/repeat-guard-kernel.test.ts`
+- `packages/core/test/team-repeat-abort-status.test.js`
+
 ### session-brief
 
 会话可以只看关键信息

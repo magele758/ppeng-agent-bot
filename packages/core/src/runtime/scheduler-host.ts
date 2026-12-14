@@ -17,6 +17,7 @@ import type { Logger } from '../logger.js';
 import type { AutonomousScheduler } from '../services/autonomous-scheduler.js';
 import type { SqliteStateStore } from '../storage.js';
 import type { SessionRecord } from '../types.js';
+import { idleTeammateAbortReason } from '../teams/executor.js';
 import { tickDurableRecovery } from '../durable/recovery.js';
 import { textPart } from './session-facade.js';
 
@@ -292,11 +293,39 @@ export async function unblockDependentTasks(
   }
 }
 
+function lastSystemText(store: SqliteStateStore, sessionId: string): string {
+  const messages = store.listMessages(sessionId);
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message?.role !== 'system') continue;
+    return (message.parts ?? [])
+      .map((part) => (part.type === 'text' ? part.text : ''))
+      .filter((text) => text.length > 0)
+      .join('\n');
+  }
+  return '';
+}
+
+function rememberIdleAbort(store: SqliteStateStore, session: SessionRecord): void {
+  const reason = idleTeammateAbortReason(session, lastSystemText(store, session.id));
+  if (!reason) return;
+  if (idleTeammateAbortReason(session)) return;
+  const metadata = session.metadata ?? {};
+  store.updateSession(session.id, {
+    metadata: {
+      ...metadata,
+      outcome: { kind: 'idle', reason },
+      lastRunOutcome: { kind: 'idle', reason }
+    }
+  });
+}
+
 /** Swarm teammate is done when completed, or idle after at least one assistant/tool WAL turn. */
 export function sessionTeammateFinished(store: SqliteStateStore, sessionId: string): boolean {
   const session = store.getSession(sessionId);
   if (!session) return false;
   if (session.status === 'completed') return true;
   if (session.status !== 'idle') return false;
+  rememberIdleAbort(store, session);
   return store.hasAssistantOrToolMessage(sessionId);
 }
