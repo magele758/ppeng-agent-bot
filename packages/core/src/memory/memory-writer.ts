@@ -14,13 +14,16 @@ import {
   type SemanticCategory,
   type SemanticMergeDecision
 } from './memory-semantic-merge.js';
+import type { MemorySteeringMode } from './memory-settings.js';
 import type { AgentMemoryStore } from './store.js';
 import {
   isExplicitMemorySource,
   memorySourceRank,
   type AgentMemory,
   type MemoryConfidence,
-  type MemoryScope
+  type MemoryScope,
+  type MemoryTier,
+  type MemoryVerificationState
 } from './types.js';
 
 const USER_WRITE_SOURCES = new Set(['explicit_correction', 'user_explicit', 'user']);
@@ -62,6 +65,11 @@ export interface GatedWriteInput {
   taskContent?: string;
   toolsUsed?: string[];
   minTaskTools?: number;
+  steeringMode?: MemorySteeringMode;
+  verificationState?: MemoryVerificationState;
+  verificationEvidence?: string;
+  tier?: MemoryTier;
+  expectedUpdatedAt?: string;
   outcome?: 'success' | 'failure' | 'partial';
   metadata?: Record<string, unknown>;
   /** Bot namespace. Omit to keep the shared (agent_id IS NULL) pool. */
@@ -86,6 +94,9 @@ function gatedMemorySetInner(store: AgentMemoryStore, input: GatedWriteInput): G
     taskContent: input.taskContent,
     toolsUsed: input.toolsUsed,
     minTaskTools: input.minTaskTools,
+    steeringMode: input.steeringMode,
+    verificationState: input.verificationState,
+    verificationEvidence: input.verificationEvidence,
     outcome: input.outcome,
     metadata: input.metadata
   });
@@ -105,7 +116,11 @@ function gatedMemorySetInner(store: AgentMemoryStore, input: GatedWriteInput): G
     importance: input.importance ?? 0.5,
     source: input.source ?? 'gated',
     sourceRefs: input.sourceRefs,
-    confidence: 'medium'
+    confidence: 'medium',
+    verificationState: input.verificationState,
+    verificationEvidence: input.verificationEvidence,
+    tier: input.tier,
+    expectedUpdatedAt: input.expectedUpdatedAt
   });
   return { ok: true, reason: gate.reason, entry };
 }
@@ -121,6 +136,10 @@ function saveSemanticFactInner(
     importance?: number;
     source?: string;
     sourceRefs?: AgentMemory['sourceRefs'];
+    steeringMode?: MemorySteeringMode;
+    verificationState?: MemoryVerificationState;
+    verificationEvidence?: string;
+    tier?: MemoryTier;
     /** When set, merge and insert stay inside this bot namespace. */
     agentId?: string;
   }
@@ -128,7 +147,10 @@ function saveSemanticFactInner(
   const gate = evaluateMemoryWrite({
     value: input.content,
     kind: 'semantic',
-    key: `${input.category}:`
+    key: `${input.category}:`,
+    steeringMode: input.steeringMode,
+    verificationState: input.verificationState,
+    verificationEvidence: input.verificationEvidence
   });
   if (!gate.allow) return null;
 
@@ -205,6 +227,9 @@ function saveSemanticFactInner(
       source: !replacing && existing.source && memorySourceRank(existing.source) >= memorySourceRank(source) ? existing.source : source,
       sourceRefs: [...(existing.sourceRefs ?? []), ...(input.sourceRefs ?? [])],
       confidence: cappedConfidence(source, pin, existing.confidence),
+      verificationState: input.verificationState ?? existing.verificationState,
+      verificationEvidence: input.verificationEvidence ?? existing.verificationEvidence,
+      tier: input.tier ?? existing.tier,
       expiresAt: existing.expiresAt
     });
     return { id: updated.id, merged: true };
@@ -252,7 +277,10 @@ function saveSemanticFactInner(
     importance: input.importance ?? 0.7,
     source,
     sourceRefs: input.sourceRefs,
-    confidence: cappedConfidence(source, !isWeakSource(source) && (userSource || hasExplicitSemanticCorrection(input.content)))
+    confidence: cappedConfidence(source, !isWeakSource(source) && (userSource || hasExplicitSemanticCorrection(input.content))),
+    verificationState: input.verificationState,
+    verificationEvidence: input.verificationEvidence,
+    tier: input.tier
   });
   return { id: created.id, merged: false };
 }

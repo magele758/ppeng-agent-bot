@@ -155,6 +155,76 @@ export class BotFunctionalGroupService {
     this.store.db.prepare('INSERT INTO bot_shared_context VALUES(?,?,?,?) ON CONFLICT(principal_id,scope,scope_id) DO UPDATE SET entries=excluded.entries').run(botPrincipalKey(principal),target.scope,id,JSON.stringify(normalized));
     return normalized;
   }
+  private validateSharedKey(key: unknown): string {
+    if (typeof key !== 'string' || !key.trim() || key.length > 120) {
+      throw new ValidationError('Each shared fact needs a short key and text value');
+    }
+    const trimmed = key.trim();
+    if (['__proto__', 'constructor', 'prototype'].includes(key) || ['__proto__', 'constructor', 'prototype'].includes(trimmed)) {
+      throw new ValidationError('Each shared fact needs a short key and text value');
+    }
+    return trimmed;
+  }
+  patchKey(principal: BotPrincipal, target: BotSharedScope, key: string, value: string): Record<string, string> {
+    const trimmedKey = this.validateSharedKey(key);
+    if (typeof value !== 'string' || value.length > 4000) {
+      throw new ValidationError('Each shared fact needs a short key and text value');
+    }
+    const id = this.scopeId(principal, target);
+    const principalKey = botPrincipalKey(principal);
+    this.store.db.exec('SAVEPOINT bot_shared_patch');
+    try {
+      const row = this.store.db
+        .prepare('SELECT entries FROM bot_shared_context WHERE principal_id=? AND scope=? AND scope_id=?')
+        .get(principalKey, target.scope, id) as { entries?: string } | undefined;
+      const current = row ? (JSON.parse(String(row.entries)) as Record<string, string>) : {};
+      const next: Record<string, string> = { ...current, [trimmedKey]: value };
+      const serialized = JSON.stringify(next);
+      if (Object.keys(next).length > 100 || serialized.length > 24000) {
+        throw new ValidationError('Shared facts must be an object with up to 100 entries and 24000 characters');
+      }
+      this.store.db
+        .prepare(
+          'INSERT INTO bot_shared_context VALUES(?,?,?,?) ON CONFLICT(principal_id,scope,scope_id) DO UPDATE SET entries=excluded.entries'
+        )
+        .run(principalKey, target.scope, id, serialized);
+      this.store.db.exec('RELEASE bot_shared_patch');
+      return next;
+    } catch (error) {
+      this.store.db.exec('ROLLBACK TO bot_shared_patch; RELEASE bot_shared_patch');
+      throw error;
+    }
+  }
+  deleteKey(principal: BotPrincipal, target: BotSharedScope, key: string): Record<string, string> {
+    const trimmedKey = this.validateSharedKey(key);
+    const id = this.scopeId(principal, target);
+    const principalKey = botPrincipalKey(principal);
+    this.store.db.exec('SAVEPOINT bot_shared_delete_key');
+    try {
+      const row = this.store.db
+        .prepare('SELECT entries FROM bot_shared_context WHERE principal_id=? AND scope=? AND scope_id=?')
+        .get(principalKey, target.scope, id) as { entries?: string } | undefined;
+      const current = row ? (JSON.parse(String(row.entries)) as Record<string, string>) : {};
+      if (!Object.hasOwn(current, trimmedKey)) {
+        this.store.db.exec('RELEASE bot_shared_delete_key');
+        return current;
+      }
+      const next: Record<string, string> = {};
+      for (const [k, v] of Object.entries(current)) {
+        if (k !== trimmedKey) next[k] = v;
+      }
+      this.store.db
+        .prepare(
+          'INSERT INTO bot_shared_context VALUES(?,?,?,?) ON CONFLICT(principal_id,scope,scope_id) DO UPDATE SET entries=excluded.entries'
+        )
+        .run(principalKey, target.scope, id, JSON.stringify(next));
+      this.store.db.exec('RELEASE bot_shared_delete_key');
+      return next;
+    } catch (error) {
+      this.store.db.exec('ROLLBACK TO bot_shared_delete_key; RELEASE bot_shared_delete_key');
+      throw error;
+    }
+  }
   private subject(input: Pick<SessionRecord,'id'|'agentId'|'metadata'|'mode'|'parentSessionId'>): {session: typeof input;botId:string} | undefined {
     // Caller-influenced child identities may not widen the spawning parent's scope.
     let session=input;

@@ -3,6 +3,9 @@
  * Algorithms absorbed from ai-agent-node memory-gate (not a file copy).
  */
 
+import type { MemorySteeringMode } from './memory-settings.js';
+import type { MemoryVerificationState } from './types.js';
+
 export const MEMORY_CONTEXT_APPENDIX_PREFIX =
   '本轮相关记忆与用户背景（仅供参考；如与用户最新指令冲突，以最新指令为准）：';
 
@@ -40,13 +43,46 @@ const BARE_FAIL_SUMMARY_RE = /^任务[「"'].{0,60}[」"']执行失败/;
 const TRIVIAL_TASK_RE =
   /^(hi|hello|hey|嗨|哈喽|早上好|下午好|晚上好|你好|您好|你好呀|在吗|测试|test|debug|ping|哈哈|嗯+|哦+|谢谢|thanks|thank you)\s*[!！.。?？~～]*$/i;
 
+const PLACEHOLDER_GUARD =
+  '(?!(?:your|my|example|placeholder|changeme|change-me|dummy|redacted|replace|x{3,}|\\*{3,}|\\.{3})(?![a-z]))';
+
+const SECRET_PATTERNS: readonly RegExp[] = [
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+  /\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}/,
+  /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/,
+  /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/,
+  /\bxox[abprs]-[A-Za-z0-9-]{10,}/,
+  /\bAIza[0-9A-Za-z_-]{30,}/,
+  /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/,
+  /\bBearer\s+[A-Za-z0-9._~+/=-]{24,}/i,
+  /\bsk_(?:live|test)_[A-Za-z0-9]{16,}/,
+  /\b(?:npm|hf)_[A-Za-z0-9]{20,}/,
+  new RegExp(
+    `(?:SECRET_KEY|API_KEY|_SECRET|_TOKEN|_PASSWORD)\\b["']?[ \\t]{0,3}=[ \\t]{0,3}["']?${PLACEHOLDER_GUARD}[A-Za-z0-9/+_.=@#%^&!~-]{8,}`
+  ),
+  new RegExp(
+    `\\btoken["']?[ \\t]{0,3}[:=][ \\t]{0,3}["']${PLACEHOLDER_GUARD}[A-Za-z0-9/+_.=@#%^&!~-]{16,}`,
+    'i'
+  ),
+  /\b(?:api[_-]?key|secret|access[_-]?token|auth[_-]?token|password|passwd|client[_-]?secret)\b["']?\s*[:=]\s*["']?[A-Za-z0-9/+_.=-]{16,}/i,
+  /(?:密钥|秘钥|私钥|API\s*密钥)["'”’`]?\s*[:：=是为]\s*["'”’`]?[A-Za-z0-9/+_.=@#%^&!~-]{8,}/i
+];
+
+const TEMPORARY_INSTRUCTION_RE =
+  /(?:仅|只)(?:限|在)?(?:这次|本次|本轮|这轮|这一轮|这一次|当前)|(?:这次|本次|本轮|这轮|这一轮|这一次|当前轮次)(?:[^，,；;。！？!?\n]{0,8}(?:只|仅|先)|任务|对话|回复|验证|测试|执行)|临时(?:要求|偏好|使用|方案|安排)|不(?:要|用|必)(?:保存|记住)|(?:for|in)\s+this\s+(?:task|turn|round|time)\s+only|\bthis\s+(?:task|turn|round|time)\s+only\b|do\s+not\s+(?:remember|save)/i;
+
+const SUBSTANTIVE_RULE_RE =
+  /策略|避坑|注意|教训|根因|原因|规范|约定|步骤|原则|务必|必须|不要|禁止|避免|优先|先.{1,12}再|验证|实测|确认|排查|回滚|规则|经验|清单|陷阱|坑|\b(?:strategy|pitfall|gotcha|caveat|rule|always|never|avoid|must|prefer|before|after|verified|evidence|root\s+cause|workaround|checklist|rollback|lesson|warning|trap)\b/i;
+
 const SEMANTIC_NOISE_PATTERN =
   String.raw`sidecar\s*(新增)?测试[-_]?\d*|(新增)?测试[-_]?\d{6,}|\b(test|debug|ping|smoke|canary)[-_]?\d{4,}\b|联调测试|压测标记|dummy|placeholder|lorem\s*ipsum|随便测|测一下|测试一下|hello\s*world|^[-_]?\d{6,}$`;
 const SEMANTIC_NOISE_PART_RE = new RegExp(SEMANTIC_NOISE_PATTERN, 'i');
 const SEMANTIC_NOISE_STRIP_RE = new RegExp(SEMANTIC_NOISE_PATTERN, 'gi');
 
 const MIN_FALLBACK_BODY = 40;
+const MIN_LIGHT_RULE_BODY = 16;
 const MAX_FALLBACK_BODY = 280;
+const MAX_LIGHT_RULE_BODY = 600;
 
 export type MemoryWriteKind = 'scratch' | 'semantic' | 'task' | 'correction';
 
@@ -58,6 +94,42 @@ export interface MemoryGateDecision {
 export interface TaskMemoryDepthOpts {
   toolsUsed?: string[];
   minTaskTools?: number;
+  steeringMode?: MemorySteeringMode;
+  verificationState?: MemoryVerificationState;
+  verificationEvidence?: string;
+  content?: string;
+}
+
+export function isSecretMemoryContent(content: string): boolean {
+  if (!content) return false;
+  return SECRET_PATTERNS.some((re) => re.test(content));
+}
+
+export function isTemporaryInstructionContent(content: string): boolean {
+  if (!content) return false;
+  return TEMPORARY_INSTRUCTION_RE.test(content);
+}
+
+export function hasSubstantiveStrategyOrEvidence(
+  content: string,
+  opts?: {
+    verificationState?: MemoryVerificationState;
+    verificationEvidence?: string;
+    metadata?: Record<string, unknown>;
+  }
+): boolean {
+  const text = (content || '').trim();
+  if (text.length < MIN_LIGHT_RULE_BODY) return false;
+  if (isSystemTemplateContent(text) || TOOL_CALL_LEAK_RE.test(text) || isSecretMemoryContent(text)) return false;
+  if (isTrivialChitchat(text) || isLowValueSemanticContent(text)) return false;
+  if (text.includes('无任何工具') || BARE_FAIL_SUMMARY_RE.test(text)) return false;
+  if (LOW_VALUE_SUMMARY_MARKERS.some((m) => text.includes(m))) return false;
+  const verState = opts?.verificationState ?? (opts?.metadata?.verificationState as MemoryVerificationState | undefined);
+  const verEvidence =
+    opts?.verificationEvidence ?? (typeof opts?.metadata?.verificationEvidence === 'string' ? opts.metadata.verificationEvidence : undefined);
+  if (verState === 'verified' || Boolean(verEvidence?.trim())) return true;
+  if (SUBSTANTIVE_RULE_RE.test(text)) return true;
+  return text.length >= MIN_FALLBACK_BODY;
 }
 
 export function isSystemTemplateContent(content: string): boolean {
@@ -70,9 +142,18 @@ export function isTrivialChitchat(task: string): boolean {
   return t.length > 0 && t.length <= 24 && TRIVIAL_TASK_RE.test(t);
 }
 
+function isLightRelaxedRule(opts?: TaskMemoryDepthOpts): boolean {
+  if (opts?.steeringMode !== 'light') return false;
+  if (typeof opts.content !== 'string') return false;
+  return hasSubstantiveStrategyOrEvidence(opts.content, {
+    verificationState: opts.verificationState,
+    verificationEvidence: opts.verificationEvidence
+  });
+}
+
 export function meetsTaskExperienceDepth(opts?: TaskMemoryDepthOpts): boolean {
   if (!Array.isArray(opts?.toolsUsed)) return true;
-  const min = opts?.minTaskTools ?? MIN_TASK_MEMORY_TOOLS;
+  const min = isLightRelaxedRule(opts) ? 0 : (opts?.minTaskTools ?? MIN_TASK_MEMORY_TOOLS);
   const toolCount = [...new Set(opts!.toolsUsed!.map((t) => String(t || '').trim()).filter(Boolean))].length;
   return toolCount >= min;
 }
@@ -119,16 +200,18 @@ export function isLowValueTaskMemoryContent(
   const task = (taskContent || '').trim();
   if (!summary && !task) return true;
   if (TOOL_CALL_LEAK_RE.test(summary)) return true;
+  if (isSecretMemoryContent(summary) || isSecretMemoryContent(task)) return true;
   if (summary.includes('无任何工具')) return true;
   if (isTrivialChitchat(task)) return true;
-  if (!meetsTaskExperienceDepth(opts)) return true;
+  const depthOpts: TaskMemoryDepthOpts = { ...opts, content: opts?.content ?? (summary || task) };
+  if (!meetsTaskExperienceDepth(depthOpts)) return true;
 
   const noTools = Array.isArray(opts?.toolsUsed) && opts!.toolsUsed!.length === 0;
   const toolCount = Array.isArray(opts?.toolsUsed) ? opts!.toolsUsed!.length : undefined;
   const weakSummary = LOW_VALUE_SUMMARY_MARKERS.some((m) => summary.includes(m));
   if (weakSummary && (noTools || toolCount === 1)) return true;
-  if (noTools && opts?.outcome === 'failure') return true;
   if (noTools && BARE_FAIL_SUMMARY_RE.test(summary)) return true;
+  if (noTools && opts?.outcome === 'failure' && !isLightRelaxedRule(depthOpts)) return true;
   return false;
 }
 
@@ -141,7 +224,9 @@ export function shouldPersistTaskMemory(
   }
 ): boolean {
   if (isSystemTemplateContent(content) || isSystemTemplateContent(taskContent)) return false;
-  if (isLowValueTaskMemoryContent(content, taskContent, opts)) return false;
+  if (isSecretMemoryContent(content) || isSecretMemoryContent(taskContent)) return false;
+  const depthOpts = { ...opts, content: opts?.content ?? ((content || taskContent).trim()) };
+  if (isLowValueTaskMemoryContent(content, taskContent, depthOpts)) return false;
   if (opts?.hasLlmSummary) {
     const summary = content.trim();
     if (summary.length < 20) return false;
@@ -149,8 +234,11 @@ export function shouldPersistTaskMemory(
     return true;
   }
   const body = (content || taskContent).trim();
-  if (body.length < MIN_FALLBACK_BODY) return false;
-  if (body.length > MAX_FALLBACK_BODY) return false;
+  const lightRelaxed = isLightRelaxedRule(depthOpts);
+  const minLen = lightRelaxed ? MIN_LIGHT_RULE_BODY : MIN_FALLBACK_BODY;
+  const maxLen = lightRelaxed ? MAX_LIGHT_RULE_BODY : MAX_FALLBACK_BODY;
+  if (body.length < minLen) return false;
+  if (body.length > maxLen) return false;
   if (/^用户任务\s*:/.test(body)) return false;
   return true;
 }
@@ -162,9 +250,34 @@ export function shouldPersistUserCorrection(content: string, metadata?: Record<s
   return CORRECTION_KEYWORDS.some((kw) => text.includes(kw));
 }
 
+function isDurableWrite(kind: MemoryWriteKind, metadata?: Record<string, unknown>): boolean {
+  if (kind !== 'scratch') return true;
+  const scope = metadata?.scope;
+  return typeof scope === 'string' && scope !== 'scratch';
+}
+
+function evaluateHardGuardrails(
+  value: string,
+  task: string,
+  kind: MemoryWriteKind,
+  metadata?: Record<string, unknown>
+): MemoryGateDecision | null {
+  if (!value) return { allow: false, reason: 'empty' };
+  if (isSystemTemplateContent(value) || isSystemTemplateContent(task)) {
+    return { allow: false, reason: 'system_template' };
+  }
+  if (TOOL_CALL_LEAK_RE.test(value)) return { allow: false, reason: 'tool_call_leak' };
+  if (isSecretMemoryContent(value)) return { allow: false, reason: 'secret_credential' };
+  if (isDurableWrite(kind, metadata) && isTemporaryInstructionContent(value)) {
+    return { allow: false, reason: 'temporary_instruction' };
+  }
+  return null;
+}
+
 /**
  * Unified write gate for memory_set / auto-write.
- * scratch notes are allowed unless they are chitchat / template / tool-leak.
+ * Safety guardrails (secrets, temp instructions, system templates, tool-call leaks)
+ * stay unconditionally enforced across all steering modes.
  */
 export function evaluateMemoryWrite(input: {
   value: string;
@@ -173,6 +286,9 @@ export function evaluateMemoryWrite(input: {
   taskContent?: string;
   toolsUsed?: string[];
   minTaskTools?: number;
+  steeringMode?: MemorySteeringMode;
+  verificationState?: MemoryVerificationState;
+  verificationEvidence?: string;
   outcome?: 'success' | 'failure' | 'partial';
   metadata?: Record<string, unknown>;
 }): MemoryGateDecision {
@@ -180,11 +296,8 @@ export function evaluateMemoryWrite(input: {
   const task = (input.taskContent || value).trim();
   const kind = input.kind ?? inferWriteKind(input.key, value, input.metadata);
 
-  if (!value) return { allow: false, reason: 'empty' };
-  if (isSystemTemplateContent(value) || isSystemTemplateContent(task)) {
-    return { allow: false, reason: 'system_template' };
-  }
-  if (TOOL_CALL_LEAK_RE.test(value)) return { allow: false, reason: 'tool_call_leak' };
+  const blocked = evaluateHardGuardrails(value, task, kind, input.metadata);
+  if (blocked) return blocked;
 
   if (kind === 'correction' || shouldPersistUserCorrection(value, input.metadata)) {
     return { allow: true, reason: 'user_correction' };
@@ -195,14 +308,17 @@ export function evaluateMemoryWrite(input: {
   }
 
   if (kind === 'task') {
-    if (
-      !shouldPersistTaskMemory(value, task, {
-        toolsUsed: input.toolsUsed,
-        minTaskTools: input.minTaskTools,
-        outcome: input.outcome
-      })
-    ) {
-      if (!meetsTaskExperienceDepth({ toolsUsed: input.toolsUsed, minTaskTools: input.minTaskTools })) {
+    const taskOpts: TaskMemoryDepthOpts & { outcome?: 'success' | 'failure' | 'partial' } = {
+      toolsUsed: input.toolsUsed,
+      minTaskTools: input.minTaskTools,
+      steeringMode: input.steeringMode,
+      verificationState: input.verificationState,
+      verificationEvidence: input.verificationEvidence,
+      content: value,
+      outcome: input.outcome
+    };
+    if (!shouldPersistTaskMemory(value, task, taskOpts)) {
+      if (!meetsTaskExperienceDepth(taskOpts)) {
         return { allow: false, reason: 'shallow_execution' };
       }
       return { allow: false, reason: 'low_value' };

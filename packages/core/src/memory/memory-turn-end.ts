@@ -22,7 +22,7 @@ import {
   shouldAttemptDialogueExtract
 } from './memory-dialogue-extract.js';
 import { dreamNowForUser, type DreamDialogueTurn } from './memory-dreamer.js';
-import { resolveMemorySettings } from './memory-settings.js';
+import { resolveMemorySettings, type MemorySteeringMode } from './memory-settings.js';
 import { resolveBotMemoryAgentId, type BotMemoryLookup } from './bot-memory-scope.js';
 import { saveSemanticFact } from './memory-writer.js';
 import type { AgentMemoryStore } from './store.js';
@@ -223,7 +223,8 @@ function daydreamCoversMemoryTurn(input: MemoryTurnEndInput, scope: TurnMemorySc
 function scheduleDialogueExtract(
   input: MemoryTurnEndInput,
   scope: TurnMemoryScope & { userId: string },
-  turn: VisibleMemoryTurn
+  turn: VisibleMemoryTurn,
+  steeringMode?: MemorySteeringMode
 ): void {
   const { userId, tenantId, botAgentId } = scope;
   const { userEntry, assistantEntry, userText, assistantText, durableText, hadTemporaryClause, toolsUsed } = turn;
@@ -252,6 +253,7 @@ function scheduleDialogueExtract(
           importance: fact.importance,
           source: 'dialogue_extract',
           sourceRefs,
+          steeringMode,
           agentId: botAgentId
         });
       }
@@ -389,7 +391,12 @@ function scheduleTurnCurator(
     if (
       durableText &&
       settings.curatorMode === 'inline' &&
-      meetsTaskExperienceDepth({ toolsUsed, minTaskTools: settings.minTaskTools })
+      meetsTaskExperienceDepth({
+        toolsUsed,
+        minTaskTools: settings.minTaskTools,
+        steeringMode: settings.steeringMode,
+        content: durableText
+      })
     ) {
       runAutoDream(userId, tenantId);
     }
@@ -408,6 +415,7 @@ function scheduleTurnCurator(
       },
       {
         settingsStore: input.settingsStore,
+        steeringMode: settings.steeringMode,
         memoryAgentId: botAgentId,
         afterAccept: (obs) => runAutoDream(obs.userId, obs.tenantId)
       }
@@ -424,7 +432,7 @@ export function scheduleMemoryTurnEnd(input: MemoryTurnEndInput): void {
     const toolsUsed = collectToolsUsed(visible.messages);
     const turn = { ...visible, toolsUsed, ...analyzeTemporarySentences(visible.userText) };
     if (settings.dialogueExtract && scope.userId && resolveMemoryTurnOutcome(input) !== 'aborted' && shouldAttemptDialogueExtract(turn.userText)) {
-      scheduleDialogueExtract(input, { ...scope, userId: scope.userId }, turn);
+      scheduleDialogueExtract(input, { ...scope, userId: scope.userId }, turn, settings.steeringMode);
     }
     if (settings.curatorMode !== 'off') scheduleTurnCurator(input, scope, turn, settings);
   } catch (e) {
