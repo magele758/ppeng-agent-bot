@@ -283,6 +283,54 @@ test('CLI probe against local 401 server soft-skips and unknown stays red', asyn
   assert.equal(boundary.kind, 'auth');
   assert.equal(boundary.detail.includes('sk-boundary'), false, `partial key leaked: ${boundary.detail}`);
   assert.equal(boundary.detail.includes(key.slice(0, 12)), false, `key prefix leaked: ${boundary.detail}`);
+
+  let sawRedirectMode = '';
+  const redirected = await probeLiveModel({
+    env: isolatedEnv(dir, {
+      RAW_AGENT_MODEL_PROVIDER: 'anthropic-compatible',
+      RAW_AGENT_API_KEY: 'k123',
+      RAW_AGENT_ANTHROPIC_URL: 'https://secret-host.internal/token-path'
+    }),
+    fetchImpl: async (_url, init) => {
+      sawRedirectMode = init.redirect;
+      return { ok: false, status: 302, text: async () => '' };
+    },
+    timeoutMs: 2000
+  });
+  assert.equal(sawRedirectMode, 'manual');
+  assert.equal(redirected.usable, false);
+  assert.equal(redirected.kind, 'upstream');
+
+  const shortAndUrl = await probeLiveModel({
+    env: isolatedEnv(dir, {
+      RAW_AGENT_API_KEY: 'k123',
+      RAW_AGENT_BASE_URL: 'https://user:pass@secret.example/v1'
+    }),
+    fetchImpl: async () => ({
+      ok: false,
+      status: 401,
+      text: async () => 'auth failed for k123 at https://user:pass@secret.example/v1'
+    }),
+    timeoutMs: 2000
+  });
+  assert.equal(shortAndUrl.detail.includes('k123'), false, shortAndUrl.detail);
+  assert.equal(shortAndUrl.detail.includes('secret.example'), false, shortAndUrl.detail);
+
+  const origLog = console.log;
+  const captured = [];
+  console.log = (...args) => captured.push(args.join(' '));
+  try {
+    emitLiveModelSkip({
+      kind: 'auth',
+      detail: 'bad key\n::error::injected-command\r\nline3',
+      env: isolatedEnv(dir)
+    });
+  } finally {
+    console.log = origLog;
+  }
+  assert.equal(captured.length, 1);
+  assert.equal(captured[0].includes('\n'), false, 'annotation must stay single-line');
+  assert.equal(captured[0].includes('\r'), false, 'annotation must strip carriage returns');
 });
 
 test('remote-smoke and compact-ab-eval share probe skip contract', () => {

@@ -323,23 +323,36 @@ async function releasePlanLock(lockPath: string, handle: FileHandle): Promise<vo
   }
 }
 
-async function withPlanLock<T>(stateDir: string, sessionId: string, body: () => Promise<T>): Promise<T> {
+async function assertPlanLockStillHeld(lockPath: string, expected: Stats): Promise<void> {
+  const current = await readPlanLock(lockPath);
+  if (!planLockSameFile(current, expected)) {
+    throw new Error('plan file lock lost before commit');
+  }
+}
+
+async function withPlanLock<T>(
+  stateDir: string,
+  sessionId: string,
+  body: (verifyLock: () => Promise<void>) => Promise<T>,
+): Promise<T> {
   const lock = `${planStatePath(stateDir, sessionId)}.lock`;
   await mkdir(dirname(lock), { recursive: true });
   const handle = await acquirePlanLock(lock);
   try {
-    return await body();
+    const owned = await handle.stat();
+    return await body(() => assertPlanLockStillHeld(lock, owned));
   } finally {
     await releasePlanLock(lock, handle);
   }
 }
 
 export async function savePlanState(stateDir: string, sessionId: string, state: PlanState): Promise<void> {
-  await withPlanLock(stateDir, sessionId, async () => {
+  await withPlanLock(stateDir, sessionId, async (verifyLock) => {
     const existing = await loadPlanState(stateDir, sessionId);
     if (existing && typeof existing.version === 'number') {
       throw new Error('refusing to replace a versioned plan without expectedOldVersion');
     }
+    await verifyLock();
     await writePlanFile(stateDir, sessionId, state);
   });
 }
@@ -351,7 +364,7 @@ export async function commitVersionedPlan(
   next: PlanState,
   versions: { expectedOldVersion: number; newVersion: number }
 ): Promise<{ ok: true; plan: PlanState } | { ok: false; conflict: true; currentVersion: number }> {
-  return withPlanLock(stateDir, sessionId, async () => {
+  return withPlanLock(stateDir, sessionId, async (verifyLock) => {
     const current = await loadPlanState(stateDir, sessionId);
     const committed = commitPlanRevision({
       current,
@@ -360,6 +373,7 @@ export async function commitVersionedPlan(
       next,
     });
     if (!committed.ok) return { ok: false, conflict: true, currentVersion: committed.currentVersion };
+    await verifyLock();
     await writePlanFile(stateDir, sessionId, committed.plan);
     return { ok: true, plan: committed.plan };
   });

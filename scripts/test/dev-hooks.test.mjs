@@ -340,6 +340,9 @@ test('[AC:dev-time-ci-guardrails#AC-2] formal drift prints WHY and HOW; refreshe
   assert.match(text, /reviewed-verification-inputs\.mjs/);
 
   writeReviews(root, sha256(v2));
+  // Unstaged manifest updates on disk must NOT hide formal drift in the staged index.
+  const unstagedManifest = checkCommit(root);
+  assert.equal(unstagedManifest.ok, false, 'unstaged manifest refresh must not pass pre-commit');
   for (const gate of GATES) stage(root, `specs/formal/${gate}-review.json`);
   const refreshed = checkCommit(root);
   assert.equal(refreshed.ok, true, joined(refreshed));

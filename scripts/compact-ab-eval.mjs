@@ -192,10 +192,11 @@ async function writeReport(report) {
 }
 
 async function writeSkippedReport(skipReason) {
+  const safeReason = redactLiveModelSecrets(skipReason ?? '', process.env);
   const report = {
     generatedAt: new Date().toISOString(),
     skipped: true,
-    skipReason,
+    skipReason: safeReason,
     runs: [],
     summary: summarizeCompactAbRuns([])
   };

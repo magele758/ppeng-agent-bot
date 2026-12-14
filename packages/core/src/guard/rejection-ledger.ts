@@ -391,6 +391,29 @@ function rewriteLedger(filePath: string, entries: RejectionLedgerEntry[]): void 
   }
 }
 
+function assertLedgerLockStillHeld(lockPath: string, expected: Stats): void {
+  const current = lstatSync(lockPath, { throwIfNoEntry: false });
+  if (!isSameLockFile(current, expected)) {
+    throw new Error('Rejection ledger lock lost before write');
+  }
+}
+
+function writeLedgerLocked(
+  filePath: string,
+  lockPath: string,
+  lock: Stats,
+  entries: RejectionLedgerEntry[],
+  line: string,
+  compact: boolean,
+): void {
+  assertLedgerLockStillHeld(lockPath, lock);
+  if (compact) {
+    rewriteLedger(filePath, entries);
+  } else {
+    appendFileSync(filePath, line, { encoding: 'utf8', mode: 0o600 });
+  }
+}
+
 export class FileRejectionLedger {
   private readonly filePath: string;
   private readonly cap: number;
@@ -427,7 +450,7 @@ export class FileRejectionLedger {
     try {
       const lock = fstatSync(fd);
       try {
-        return this.recordLocked(entry, line, bytes);
+        return this.recordLocked(entry, line, bytes, lockPath, lock);
       } finally {
         unlinkLedgerLock(lockPath, lock);
       }
@@ -436,7 +459,13 @@ export class FileRejectionLedger {
     }
   }
 
-  private recordLocked(entry: RejectionLedgerEntry, line: string, bytes: number): RejectionLedgerEntry {
+  private recordLocked(
+    entry: RejectionLedgerEntry,
+    line: string,
+    bytes: number,
+    lockPath: string,
+    lock: Stats,
+  ): RejectionLedgerEntry {
     const tail = readLedgerTail(this.filePath);
     const maxLines = this.cap * 2;
     const last = tail.entries.at(-1);
@@ -447,11 +476,9 @@ export class FileRejectionLedger {
 
     const existing = tail.entries.some((row) => row.ruleHash === entry.ruleHash);
     const retained = duplicate ? last : entry;
-    if (mustCompact || existing || tail.lineCount >= maxLines || tail.fileSize + bytes > MAX_LEDGER_BYTES) {
-      rewriteLedger(this.filePath, dedupeAndCapEntries([...tail.entries, retained], maxLines));
-    } else {
-      appendFileSync(this.filePath, line, { encoding: 'utf8', mode: 0o600 });
-    }
+    const compact = mustCompact || existing || tail.lineCount >= maxLines || tail.fileSize + bytes > MAX_LEDGER_BYTES;
+    const nextEntries = compact ? dedupeAndCapEntries([...tail.entries, retained], maxLines) : [];
+    writeLedgerLocked(this.filePath, lockPath, lock, nextEntries, line, compact);
     return retained;
   }
 

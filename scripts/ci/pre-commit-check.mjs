@@ -79,13 +79,18 @@ function ownGitDirs(cwd) {
   return entry;
 }
 
+function isForeignGitPath(idxPath, dirs) {
+  const real = safeRealpath(idxPath);
+  if (isInsideDir(real, dirs.gitDir) || isInsideDir(real, dirs.commonDir)) return false;
+  return /(?:^|\/)\.git(?:\/|$)/.test(real.replaceAll('\\', '/'));
+}
+
 function shouldKeepIndexFile(cwd, env) {
   if (!env?.GIT_INDEX_FILE) return false;
   const dirs = ownGitDirs(cwd);
   if (!dirs) return false;
   if (env.GIT_DIR && safeRealpath(resolve(cwd, env.GIT_DIR)) !== dirs.gitDir) return false;
-  const idxPath = resolve(cwd, env.GIT_INDEX_FILE);
-  return isInsideDir(idxPath, dirs.gitDir) || isInsideDir(idxPath, dirs.commonDir) || isInsideDir(idxPath, cwd);
+  return !isForeignGitPath(resolve(cwd, env.GIT_INDEX_FILE), dirs);
 }
 
 function scrubGitEnv(env, cwd = '') {
@@ -128,7 +133,7 @@ function nulSplit(text) {
 }
 
 export function stagedNames(cwd, env = process.env) {
-  const result = gitOutput(cwd, ['diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z'], env);
+  const result = gitOutput(cwd, ['diff', '--cached', '--name-only', '--diff-filter=ACMRD', '-z'], env);
   if (result.status !== 0) return [];
   return nulSplit(result.stdout);
 }
@@ -301,11 +306,10 @@ function blobUtf8(buf) {
   return buf ? buf.toString('utf8') : null;
 }
 
-function loadManifestText(cwd, gate, env, staged, rev) {
+function loadManifestText(cwd, gate, env, _staged, rev) {
   const rel = manifestRel(gate);
   if (rev) return blobUtf8(readGitBlob(cwd, `${rev}:${rel}`, env));
-  if (staged?.has(rel)) return blobUtf8(readGitBlob(cwd, `:${rel}`, env));
-  return readUtf8(join(cwd, rel));
+  return blobUtf8(readGitBlob(cwd, `:${rel}`, env));
 }
 
 function parseManifest(text) {
@@ -396,7 +400,6 @@ function commandDetail(result) {
   return `${result.stdout ?? ''}\n${result.stderr ?? ''}\n${result.error?.message ?? ''}`.trim();
 }
 
-const PRD_WATCH_PATHS = ['acceptance', 'doc/prd', 'skills', 'apps/web-console/lib/nav.ts'];
 const I18N_WATCH_PATHS = ['apps/web-console/lib/i18n'];
 
 function isCustomIndex(cwd, env) {
@@ -408,9 +411,13 @@ function isCustomIndex(cwd, env) {
 
 function pathsDifferFromIndex(cwd, env, paths) {
   if (isCustomIndex(cwd, env)) return true;
-  const diff = gitOutput(cwd, ['diff', '--name-only', '--', ...paths], env);
+  const diffArgs = paths.length ? ['diff', '--name-only', '--', ...paths] : ['diff', '--name-only'];
+  const diff = gitOutput(cwd, diffArgs, env);
   if (diff.status === 0 && diff.stdout.trim()) return true;
-  const untracked = gitOutput(cwd, ['ls-files', '--others', '--exclude-standard', '--', ...paths], env);
+  const untrackArgs = paths.length
+    ? ['ls-files', '--others', '--exclude-standard', '--', ...paths]
+    : ['ls-files', '--others', '--exclude-standard'];
+  const untracked = gitOutput(cwd, untrackArgs, env);
   return untracked.status === 0 && Boolean(untracked.stdout.trim());
 }
 
@@ -428,7 +435,13 @@ function withIndexSnapshot(cwd, env, paths, body) {
   const snap = mkdtempSync(join(tmpdir(), 'ppeng-staged-snap-'));
   try {
     const out = gitOutput(cwd, ['checkout-index', '--all', '--force', `--prefix=${snap}/`], env);
-    if (out.status !== 0) return body(cwd);
+    if (out.status !== 0) {
+      return {
+        status: 1,
+        stdout: '',
+        stderr: `[pre-commit] failed to materialize staged index snapshot: ${out.stderr.trim() || `exit ${out.status}`}`,
+      };
+    }
     linkIfPresent(join(cwd, 'node_modules'), join(snap, 'node_modules'));
     return body(snap);
   } finally {
@@ -438,15 +451,17 @@ function withIndexSnapshot(cwd, env, paths, body) {
 
 function collectPrdFailures(cwd, env, files, spawn) {
   if (!files.some(isPrdInput)) return [];
-  const script = join(SCRIPT_DIR, '../prd/build-catalog.mjs');
-  const result = withIndexSnapshot(cwd, env, PRD_WATCH_PATHS, (rootDir) =>
-    spawn(process.execPath, [script, '--check', '--root', rootDir], {
+  const fallbackScript = join(SCRIPT_DIR, '../prd/build-catalog.mjs');
+  const result = withIndexSnapshot(cwd, env, [], (rootDir) => {
+    const snapScript = join(rootDir, 'scripts/prd/build-catalog.mjs');
+    const script = existsSync(snapScript) ? snapScript : fallbackScript;
+    return spawn(process.execPath, [script, '--check', '--root', rootDir], {
       cwd: rootDir,
       env: stripAllGitEnv(env),
       encoding: 'utf8',
       maxBuffer: 8 * 1024 * 1024,
-    }),
-  );
+    });
+  });
   if ((result.status ?? 1) === 0) return [];
   const detail = commandDetail(result);
   const lines = [];

@@ -110,9 +110,16 @@ export function shouldSoftSkipLiveModel(env = process.env, argv = process.argv) 
 }
 
 function secretValues(env) {
-  return ['RAW_AGENT_API_KEY', 'RAW_AGENT_VL_API_KEY']
+  return [
+    'RAW_AGENT_API_KEY',
+    'RAW_AGENT_VL_API_KEY',
+    'RAW_AGENT_BASE_URL',
+    'RAW_AGENT_ANTHROPIC_URL',
+    'RAW_AGENT_VL_BASE_URL'
+  ]
     .map((key) => String(env?.[key] ?? '').trim())
-    .filter((value) => value.length >= 8);
+    .filter((value) => value.length >= 4)
+    .sort((a, b) => b.length - a.length);
 }
 
 export function redactLiveModelSecrets(text, env = process.env) {
@@ -121,14 +128,19 @@ export function redactLiveModelSecrets(text, env = process.env) {
   return out;
 }
 
+function sanitizeAnnotationText(text) {
+  return String(text ?? '').replace(/[\r\n]+/g, ' ').replace(/%/g, '%25').trim();
+}
+
 export function emitLiveModelSkip({ kind, detail, env = process.env } = {}) {
   const safe = redactLiveModelSecrets(detail ?? '', env);
-  console.log(`::warning title=Live model credential unusable::${kind ?? 'unknown'}: ${safe}`);
+  const oneLine = sanitizeAnnotationText(safe);
+  console.log(`::warning title=Live model credential unusable::${kind ?? 'unknown'}: ${oneLine}`);
   const summary = String(env?.GITHUB_STEP_SUMMARY ?? '').trim();
   if (!summary) return;
   appendFileSync(
     summary,
-    `### Live model credential unusable\n\n- kind: ${kind ?? 'unknown'}\n- ${safe}\n`
+    `### Live model credential unusable\n\n- kind: ${kind ?? 'unknown'}\n- ${oneLine}\n`
   );
 }
 
@@ -212,11 +224,15 @@ export async function probeLiveModel({ env = process.env, fetchImpl, timeoutMs =
     const response = await fetchFn(endpoint, {
       method: 'GET',
       headers: probeHeaders(target),
+      redirect: 'manual',
       signal: AbortSignal.timeout(timeoutMs)
     });
     const status = numericStatus(response?.status);
     if (response?.ok || (status >= 200 && status < 300)) {
       return { usable: true, kind: 'ok', detail: 'ok', status, endpoint };
+    }
+    if (status >= 300 && status < 400) {
+      return { usable: false, kind: 'upstream', detail: `HTTP ${status} redirect blocked`, status, endpoint };
     }
     // Some OpenAI-compatible gateways omit GET /models. Continue to the real eval.
     if (status === 404 || status === 405) {

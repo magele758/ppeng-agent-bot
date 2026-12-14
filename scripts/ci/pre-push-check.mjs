@@ -66,8 +66,8 @@ function nulSplit(text) {
 
 function namesBetween(cwd, env, base, tip) {
   const args = base
-    ? ['diff', '--name-only', '--diff-filter=ACMR', '-z', base, tip]
-    : ['diff-tree', '--root', '--no-commit-id', '--name-only', '--diff-filter=ACMR', '-r', '-z', tip];
+    ? ['diff', '--name-only', '--diff-filter=ACMRD', '-z', base, tip]
+    : ['diff-tree', '--root', '--no-commit-id', '--name-only', '--diff-filter=ACMRD', '-r', '-z', tip];
   const result = gitOutput(cwd, args, env);
   if (result.status !== 0) return { error: result.stderr.trim() || 'git diff failed', files: [] };
   return { error: '', files: nulSplit(result.stdout) };
@@ -237,13 +237,20 @@ function linkIfPresent(from, to) {
   }
 }
 
-function linkWorkspaceDists(cwd, snap, parentDir) {
+function linkWorkspaceSubdirs(cwd, snap, parentDir, leafDir) {
   const absParent = join(cwd, parentDir);
   if (!existsSync(absParent)) return;
   for (const entry of readdirSync(absParent, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
-    linkIfPresent(join(absParent, entry.name, 'dist'), join(snap, parentDir, entry.name, 'dist'));
+    linkIfPresent(join(absParent, entry.name, leafDir), join(snap, parentDir, entry.name, leafDir));
   }
+}
+
+function distMatchesTip(cwd, env, tip) {
+  const head = gitOutput(cwd, ['rev-parse', 'HEAD'], env);
+  if (head.status !== 0 || head.stdout.trim() !== tip) return false;
+  const dirtySrc = gitOutput(cwd, ['diff', '--name-only', '--', 'packages', 'apps'], env);
+  return dirtySrc.status === 0 && !dirtySrc.stdout.trim();
 }
 
 function withTipWorktree(cwd, env, tip, body) {
@@ -252,11 +259,17 @@ function withTipWorktree(cwd, env, tip, body) {
   let added = false;
   try {
     const add = gitOutput(cwd, ['worktree', 'add', '--detach', snap, tip], env);
-    if (add.status !== 0) return body(cwd);
+    if (add.status !== 0) {
+      return [`[pre-push] failed to materialize detached snapshot for ${tip}: ${add.stderr.trim() || `exit ${add.status}`}`];
+    }
     added = true;
     linkIfPresent(join(cwd, 'node_modules'), join(snap, 'node_modules'));
-    linkWorkspaceDists(cwd, snap, 'packages');
-    linkWorkspaceDists(cwd, snap, 'apps');
+    linkWorkspaceSubdirs(cwd, snap, 'packages', 'node_modules');
+    linkWorkspaceSubdirs(cwd, snap, 'apps', 'node_modules');
+    if (distMatchesTip(cwd, env, tip)) {
+      linkWorkspaceSubdirs(cwd, snap, 'packages', 'dist');
+      linkWorkspaceSubdirs(cwd, snap, 'apps', 'dist');
+    }
     return body(snap);
   } finally {
     if (added) gitOutput(cwd, ['worktree', 'remove', '--force', snap], env);
@@ -268,7 +281,13 @@ function needsWorktreeChecks(cwd, env, range, files) {
   if (acceptanceNeeded(cwd, env, range, files)) return true;
   if (files.some((file) => isEligibleUnitTestFile(file))) return true;
   if (tscSources(files).length > 0) return true;
-  return files.some((file) => file.endsWith('.css') || file.startsWith('apps/web-console/lib/i18n/') || /^scripts\/dev-lab/.test(file));
+  return files.some(
+    (file) =>
+      file.endsWith('.css') ||
+      file.startsWith('apps/web-console/lib/i18n/') ||
+      file === 'scripts/port-utils.mjs' ||
+      /^scripts\/dev-lab/.test(file),
+  );
 }
 
 function runWorktreeChecks(targetCwd, env, range, files, wantAcceptance, spawn) {

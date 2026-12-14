@@ -330,4 +330,30 @@ test('rejection-ledger: concurrent processes retain their entries through compac
   assert.equal(rows.length, 12);
   assert.equal(new Set(rows.map(({ ruleHash }) => ruleHash)).size, 12);
   assert.deepEqual(new Set(rows.map(({ reason }) => reason)), new Set(['attempt 27', 'attempt 28', 'attempt 29']));
+  assert.equal(statSync(`${file}.lock`, { throwIfNoEntry: false }), undefined);
+  assert.equal(statSync(`${file}.lock.evict`, { throwIfNoEntry: false }), undefined);
+});
+
+test('rejection-ledger: concurrent stale-lock evictors retain all entries without leaving lock artifacts', async (t) => {
+  const file = join(createTempDir(t, 'guard-stale-evict-race-'), 'rejections.jsonl');
+  const lock = `${file}.lock`;
+  writeFileSync(lock, '');
+  const stale = new Date(Date.now() - 20_000);
+  utimesSync(lock, stale, stale);
+  const moduleUrl = new URL('../dist/guard/rejection-ledger.js', import.meta.url).href;
+  const script = `
+    import { FileRejectionLedger } from ${JSON.stringify(moduleUrl)};
+    const [file, writer] = process.argv.slice(1);
+    const ledger = new FileRejectionLedger(file, 12);
+    ledger.record({ scope: 'skill:evict', text: \`evictor-\${writer}\`, reason: 'stale-race' });
+  `;
+  const run = promisify(execFile);
+  await Promise.all(Array.from({ length: 4 }, (_, writer) => run(process.execPath, [
+    '--input-type=module', '-e', script, file, String(writer),
+  ])));
+  const rows = readFileSync(file, 'utf8').trimEnd().split('\n').map((line) => JSON.parse(line));
+  assert.equal(rows.length, 4);
+  assert.equal(new Set(rows.map(({ excerpt }) => excerpt)).size, 4);
+  assert.equal(statSync(lock, { throwIfNoEntry: false }), undefined);
+  assert.equal(statSync(`${lock}.evict`, { throwIfNoEntry: false }), undefined);
 });
