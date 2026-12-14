@@ -2,8 +2,6 @@
 
 import { useState, type FormEvent } from 'react';
 import {
-  LIVE_GOAL_STRATEGIES,
-  LIVE_TASK_MODES,
   retargetGoalBody,
   stackAlias,
   type BotGoalView,
@@ -74,26 +72,16 @@ async function postRetarget(botId: string, goalId: string, body: RetargetGoalBod
   return classifyPost(res.status, await res.text());
 }
 
-function steerOnly(body: RetargetGoalBody): boolean {
-  if (!body.steer) return false;
-  return body.desiredTaskMode == null && body.strategy == null && body.completionCriteria == null;
-}
-
 function failureNotice(result: DirectivePost): FormNotice | null {
   if (result.conflict) return { key: 'goals.directiveConflict', vars: {} };
   if (!result.ok) return { key: 'goals.error', vars: { error: result.error || 'HTTP' } };
   return null;
 }
 
-function successNotice(result: DirectivePost, onlySteer: boolean): FormNotice {
-  const key: MessageKey = onlySteer ? 'goals.directiveSteered' : 'goals.directiveSaved';
-  return { key, vars: { revision: result.revision ?? '' } };
-}
-
-function noticeFor(result: DirectivePost, onlySteer: boolean): FormNotice {
+function noticeFor(result: DirectivePost): FormNotice {
   const failed = failureNotice(result);
   if (failed) return failed;
-  return successNotice(result, onlySteer);
+  return { key: 'goals.directiveSteered', vars: { revision: result.revision ?? '' } };
 }
 
 function formAlias(goal: BotGoalView): string {
@@ -106,9 +94,6 @@ type SendInput = {
   botId: string;
   goal: BotGoalView;
   sessionId: string;
-  mode: string;
-  strategy: string;
-  criteria: string;
   steer: string;
   setBusy: (busy: boolean) => void;
   setNotice: (notice: FormNotice | null) => void;
@@ -116,69 +101,24 @@ type SendInput = {
   onUpdated: () => void;
 };
 
-async function sendDirective(input: SendInput): Promise<void> {
+async function sendSteerDirective(input: SendInput): Promise<void> {
   const body = retargetGoalBody({
     sessionId: input.sessionId,
     expectedRevision: input.goal.revision,
-    desiredTaskMode: input.mode,
-    strategy: input.strategy,
-    criteriaText: input.criteria,
     steer: input.steer,
   });
   if (!body) return;
   input.setBusy(true);
   const result = await postRetarget(input.botId, input.goal.id, body).catch(failedPost);
   input.setBusy(false);
-  input.setNotice(noticeFor(result, steerOnly(body)));
+  input.setNotice(noticeFor(result));
   if (result.ok) input.onReset();
   if (result.ok || result.conflict) input.onUpdated();
 }
 
 function FormTitle({ goal }: { goal: BotGoalView }) {
   const { t } = useI18n();
-  return <p className="bot-goal-directive-form__title">{t('goals.directiveTitle', { alias: formAlias(goal) })}</p>;
-}
-
-function ModeField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
-  const { t } = useI18n();
-  return (
-    <label className="bot-goal-directive-form__field">
-      <span>{t('goals.directiveMode')}</span>
-      <select value={value} data-testid="bot-goal-directive-mode" onChange={(event) => onChange(event.target.value)}>
-        <option value="">{t('goals.directiveKeepCurrent')}</option>
-        {LIVE_TASK_MODES.map((mode) => <option key={mode} value={mode}>{t(`goals.taskMode.${mode}`)}</option>)}
-      </select>
-    </label>
-  );
-}
-
-function StrategyField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
-  const { t } = useI18n();
-  return (
-    <label className="bot-goal-directive-form__field">
-      <span>{t('goals.directiveStrategy')}</span>
-      <select value={value} data-testid="bot-goal-directive-strategy" onChange={(event) => onChange(event.target.value)}>
-        <option value="">{t('goals.directiveKeepCurrent')}</option>
-        {LIVE_GOAL_STRATEGIES.map((strategy) => <option key={strategy} value={strategy}>{t(`goals.strategy.${strategy}`)}</option>)}
-      </select>
-    </label>
-  );
-}
-
-function CriteriaField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
-  const { t } = useI18n();
-  return (
-    <label className="bot-goal-directive-form__field">
-      <span>{t('goals.directiveCriteria')}</span>
-      <textarea
-        value={value}
-        rows={2}
-        placeholder={t('goals.directiveCriteriaPh')}
-        data-testid="bot-goal-directive-criteria"
-        onChange={(event) => onChange(event.target.value)}
-      />
-    </label>
-  );
+  return <p className="bot-goal-directive-form__title">{t('goals.directiveSteerTitle', { alias: formAlias(goal) })}</p>;
 }
 
 function SteerField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
@@ -198,7 +138,7 @@ function SteerField({ value, onChange }: { value: string; onChange: (value: stri
 
 function SubmitButton({ busy }: { busy: boolean }) {
   const { t } = useI18n();
-  const label = busy ? t('goals.directiveSaving') : t('goals.directiveSubmit');
+  const label = busy ? t('goals.directiveSaving') : t('goals.directiveSteerSubmit');
   return <button className="btn btn-sm" type="submit" disabled={busy}>{label}</button>;
 }
 
@@ -221,28 +161,17 @@ export function BotGoalDirectiveForm({ botId, sessionId, goal, onUpdated, onClos
   onUpdated: () => void;
   onClose?: () => void;
 }) {
-  const [mode, setMode] = useState('');
-  const [strategy, setStrategy] = useState('');
-  const [criteria, setCriteria] = useState('');
   const [steer, setSteer] = useState('');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<FormNotice | null>(null);
-  const reset = () => {
-    setMode('');
-    setStrategy('');
-    setCriteria('');
-    setSteer('');
-  };
+  const reset = () => setSteer('');
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    void sendDirective({ botId, goal, sessionId, mode, strategy, criteria, steer, setBusy, setNotice, onReset: reset, onUpdated });
+    void sendSteerDirective({ botId, goal, sessionId, steer, setBusy, setNotice, onReset: reset, onUpdated });
   };
   return (
     <form className="bot-goal-directive-form" data-testid="bot-goal-directive-form" onSubmit={submit}>
       <FormTitle goal={goal} />
-      <ModeField value={mode} onChange={setMode} />
-      <StrategyField value={strategy} onChange={setStrategy} />
-      <CriteriaField value={criteria} onChange={setCriteria} />
       <SteerField value={steer} onChange={setSteer} />
       <div className="bot-goal-directive-form__actions">
         <SubmitButton busy={busy} />

@@ -1,6 +1,7 @@
 'use client';
 import { BotCoachingPanel } from '../../BotCoachingPanel';
 import { BotOverviewInfo, revealBotSetting } from '../../BotOverviewInfo';
+import { DebugOnly } from '../../DebugDisplay';
 import { BotGoals } from '../../bot-work/BotGoals';
 import { BotGoalLiveStrip } from '../../bot-work/BotGoalLiveStrip';
 import { BotDaydreamTab, BotDaydreamPage } from '../../daydream/BotDaydream';
@@ -442,7 +443,7 @@ export function BotDetail({ bot, onOpenChat, records, embedded = false }: BotDet
 
       </details>
       {sessionId && <BotGoals key={`${bot.id}:${sessionId}`} botId={bot.id} sessionId={sessionId}/>}
-      <BotGoalLiveStrip botId={bot.id} sessionId={sessionId} />
+      <DebugOnly><BotGoalLiveStrip botId={bot.id} sessionId={sessionId} /></DebugOnly>
       </div>
       <div role="tabpanel" id={`${panelId}-page-history`} aria-labelledby={`${panelId}-tab-history`} hidden={detailTab !== 'history'}>
       <a className="btn btn-ghost btn-sm" href={`#/tasks/flows?bot=${encodeURIComponent(bot.id)}`}>{t('tasks.flow.page')}</a>

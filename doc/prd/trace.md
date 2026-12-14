@@ -2074,6 +2074,14 @@ Bot 默认配置完整执行与证据回流
 - `packages/core/test/bot-goal-routing-runtime.test.js`
 - `packages/core/test/deferred-tool-load.test.js`
 
+### bot-goal-live-strip-cleanup
+
+后台目标条纳入调试开关、去重型配置、补一键取消并收紧只读误建目标
+
+- `apps/web-console/components/bot-work/BotGoalLiveStrip.test.ts`
+- `apps/web-console/lib/debug-display.test.ts`
+- `packages/core/test/bot-goal-scheduler-intake-guard.test.js`
+
 ### bot-goal-nested-approval
 
 目标子任务的待批准出现在主对话

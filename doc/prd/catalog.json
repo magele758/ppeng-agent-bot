@@ -1,7 +1,7 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 520,
+    "implemented": 521,
     "approved": 3,
     "draft": 13,
     "retired": 6
@@ -580,6 +580,13 @@
       "requirement": "按优先级把这次实测发现的四个卡点完整修掉，补齐回归，再用真实模型跑通默认配置下的完整链路，不要靠手动绕行。审查和验收通过后提交 PR 合并，更新本地并重启服务。",
       "verificationStage": "software",
       "file": "acceptance/bot-goal-live-chain.yaml"
+    },
+    {
+      "id": "bot-goal-live-strip-cleanup",
+      "title": "后台目标条纳入调试开关、去重型配置、补一键取消并收紧只读误建目标",
+      "requirement": "这个又删不掉，又不知道干嘛的，怎么处理比较好\n这个也是异常诡异，怎么有这么多配置，谁来决定用什么？模型自己判断的？还是非要人去选择的\n1 + 2 + 3， 修复好了之后先开启，不然我还不知道搞这么多问题",
+      "verificationStage": "software",
+      "file": "acceptance/bot-goal-live-strip-cleanup.yaml"
     },
     {
       "id": "bot-goal-nested-approval",

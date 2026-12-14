@@ -2,7 +2,7 @@
 
 # 已经开发的功能
 
-已实现 520 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
+已实现 521 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
 
 ## a2ui（1）
 
@@ -93,7 +93,7 @@
 
 - `bombadil-bot-stability` Bot 切换稳定性探索
 
-## bot（154）
+## bot（155）
 
 需求正文见 [bot](bot.md)。
 
@@ -155,6 +155,7 @@
 - `bot-goal-context-boundary` 聊天隐藏内部摘要，历史 Goal 仅供回顾
 - `bot-goal-lifecycle-boundaries` Bot 目标跨用户与执行生命周期闭环
 - `bot-goal-live-chain` Bot 默认配置完整执行与证据回流
+- `bot-goal-live-strip-cleanup` 后台目标条纳入调试开关、去重型配置、补一键取消并收紧只读误建目标
 - `bot-goal-nested-approval` 目标子任务的待批准出现在主对话
 - `bot-goal-only-when-needed` Bot 只在必须时才为目标再开子任务
 - `bot-goal-result-return` 子执行结果回到原目标并收口

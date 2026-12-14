@@ -1563,7 +1563,7 @@ export function PlayPanel({
                   error={defaultBotError}
                   onRetry={onRetryDefaultBot}
                 />
-                <BotGoalLiveStrip botId={headerBotId} sessionId={selectedSessionId} />
+                <DebugOnly><BotGoalLiveStrip botId={headerBotId} sessionId={selectedSessionId} /></DebugOnly>
                 {headerBotId && selectedSessionId && <DebugOnly><BotGoals key={`${headerBotId}:${selectedSessionId}`} botId={headerBotId} sessionId={selectedSessionId} selectedGoalId={chat.selectedGoalId} onSelectGoal={chat.setSelectedGoalId} /></DebugOnly>}
                 {(firstTask.phase === 'visible' || firstTask.storageFailed) && headerBotId &&
                   <BotFirstTask key={headerBotId} storageFailed={firstTask.storageFailed} onDismiss={() => { firstTask.dismiss(); chat.playInputRef.current?.focus({ preventScroll: true }); }} botId={headerBotId} needsModel={chat.needsModelSetup} onChoose={(prompt) => chooseFirstTaskExample(chat.playInput, prompt, chat.setPlayInput, chat.playInputRef.current)} onConfigureModel={onOpenModelSetup} />}

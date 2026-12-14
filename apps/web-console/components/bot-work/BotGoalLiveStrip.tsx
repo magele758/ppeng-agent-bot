@@ -5,7 +5,9 @@ import { api } from '@/lib/api';
 import {
   BOT_GOALS_CHANGED_EVENT,
   botGoalsChangeTargetsSession,
+  cancelGoalBody,
   liveGoalItems,
+  liveGoalStripSummary,
   readEventSessionId,
   stackAlias,
   type BotGoalView,
@@ -31,22 +33,16 @@ const STRATEGY_KEY: Record<string, MessageKey> = {
   evolution: 'goals.strategy.evolution',
 };
 
-const TASK_MODE_KEY: Record<string, MessageKey> = {
-  auto: 'goals.taskMode.auto',
-  fast: 'goals.taskMode.fast',
-  planner: 'goals.taskMode.planner',
-  deep_research: 'goals.taskMode.deep_research',
-  browser: 'goals.taskMode.browser',
-  computer: 'goals.taskMode.computer',
-  teams: 'goals.taskMode.teams',
-  dynamic_workflow: 'goals.taskMode.dynamic_workflow',
-};
-
 const PILL_TITLE_MAX = 36;
+const PILL_REASON_MAX = 64;
 
 function liveGoalQuery(botId: string | null | undefined, sessionId: string | null | undefined): string | null {
   if (!botId || !sessionId) return null;
   return `/api/bots/${encodeURIComponent(botId)}/goals?sessionId=${encodeURIComponent(sessionId)}`;
+}
+
+function goalActionPath(botId: string, goalId: string): string {
+  return `/api/bots/${encodeURIComponent(botId)}/goals/${encodeURIComponent(goalId)}/actions`;
 }
 
 function goalsFromPayload(data: unknown): BotGoalView[] | null {
@@ -96,26 +92,73 @@ function subscribeLiveGoals(
   return pollGoals(query, sessionId, setGoals);
 }
 
-function useLiveGoalFeed(botId: string | null | undefined, sessionId: string | null | undefined) {
-  const [goals, setGoals] = useState<BotGoalView[]>([]);
+function useLiveGoalFeed(
+  botId: string | null | undefined,
+  sessionId: string | null | undefined,
+  initialGoals: BotGoalView[]
+) {
+  const [goals, setGoals] = useState<BotGoalView[]>(initialGoals);
   const [nonce, setNonce] = useState(0);
   const reload = useCallback(() => setNonce((value) => value + 1), []);
   useEffect(() => subscribeLiveGoals(botId, sessionId, setGoals), [botId, sessionId, nonce]);
   return { goals, reload };
 }
 
-function clippedId(id: string): string {
-  if (id.length <= 8) return id;
-  return `${id.slice(0, 7)}…`;
+function parseJson(text: string): unknown {
+  try {
+    return text ? JSON.parse(text) : null;
+  } catch {
+    return null;
+  }
+}
+
+function readError(payload: unknown): string {
+  const error = (payload as { error?: unknown } | null)?.error;
+  return typeof error === 'string' ? error : '';
+}
+
+function dispatchGoalsChanged(sessionId: string): void {
+  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
+  window.dispatchEvent(new CustomEvent(BOT_GOALS_CHANGED_EVENT, { detail: { sessionId } }));
+}
+
+async function parseCancelResponse(res: Response, sessionId: string): Promise<{ ok: boolean; error: string }> {
+  const payload = parseJson(await res.text());
+  if (!res.ok) return { ok: false, error: readError(payload) || 'HTTP' };
+  dispatchGoalsChanged(sessionId);
+  return { ok: true, error: '' };
+}
+
+function cancelErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : 'HTTP';
+}
+
+export async function cancelLiveGoal(input: {
+  botId: string;
+  goalId: string;
+  sessionId: string;
+  fetcher?: typeof fetch;
+}): Promise<{ ok: boolean; error: string }> {
+  const runFetch = input.fetcher ?? fetch;
+  try {
+    const res = await runFetch(goalActionPath(input.botId, input.goalId), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(cancelGoalBody(input.sessionId)),
+    });
+    return await parseCancelResponse(res, input.sessionId);
+  } catch (error) {
+    return { ok: false, error: cancelErrorMessage(error) };
+  }
+}
+
+function clippedText(text: string, max: number): string {
+  if (text.length <= max) return text;
+  return `${text.slice(0, max - 1)}…`;
 }
 
 function pillAlias(goal: BotGoalView): string {
-  return stackAlias(goal.seq) ?? clippedId(goal.id);
-}
-
-function pillTitle(title: string): string {
-  if (title.length <= PILL_TITLE_MAX) return title;
-  return `${title.slice(0, PILL_TITLE_MAX - 1)}…`;
+  return stackAlias(goal.seq) ?? clippedText(goal.id, 8);
 }
 
 function labeledKey(map: Record<string, MessageKey>, value: string | undefined): MessageKey | undefined {
@@ -135,16 +178,45 @@ function PillBadge({ map, value }: { map: Record<string, MessageKey>; value?: st
   return <Badge label={t(key)} />;
 }
 
-function LiveStripHeader({ count }: { count: number }) {
-  const { t } = useI18n();
-  return <p className="bot-goal-live-strip__summary">{t('goals.liveStripCount', { count })}</p>;
+function BlockedReason({ goal }: { goal: BotGoalView }) {
+  const reason = goal.status === 'blocked' ? goal.blockedReason?.trim() : '';
+  if (!reason) return null;
+  return <span className="bot-goal-pill__reason" title={reason}>{clippedText(reason, PILL_REASON_MAX)}</span>;
 }
 
-function DirectButton({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+function LiveStripHeader({ goals }: { goals: BotGoalView[] }) {
   const { t } = useI18n();
-  const label = open ? t('goals.liveStripHide') : t('goals.liveStripDirect');
+  const summary = liveGoalStripSummary(goals);
+  return <p className="bot-goal-live-strip__summary">{t(summary.key, summary.vars)}</p>;
+}
+
+function LiveStripError({ error }: { error: string }) {
+  const { t } = useI18n();
+  if (!error) return null;
+  return <p className="bot-goal-live-strip__error" role="alert">{t('goals.error', { error })}</p>;
+}
+
+function SteerButton({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+  const { t } = useI18n();
+  const label = open ? t('goals.liveStripHide') : t('goals.liveStripSteer');
   return (
     <button type="button" className="btn btn-ghost btn-sm bot-goal-pill__direct" aria-expanded={open} onClick={onToggle}>
+      {label}
+    </button>
+  );
+}
+
+function CancelButton({ busy, onCancel }: { busy: boolean; onCancel: () => void }) {
+  const { t } = useI18n();
+  const label = busy ? t('goals.cancelling') : t('goals.cancel');
+  return (
+    <button
+      type="button"
+      className="btn btn-ghost btn-sm bot-goal-pill__cancel"
+      data-testid="bot-goal-pill-cancel"
+      disabled={busy}
+      onClick={onCancel}
+    >
       {label}
     </button>
   );
@@ -170,18 +242,52 @@ function DirectiveSlot(props: {
   );
 }
 
-function GoalPill(props: { goal: BotGoalView; botId: string; sessionId: string; onUpdated: () => void }) {
+async function runCancel(props: {
+  botId: string;
+  goalId: string;
+  sessionId: string;
+  setBusy: (busy: boolean) => void;
+  onUpdated: () => void;
+  onError: (error: string) => void;
+}): Promise<void> {
+  props.setBusy(true);
+  props.onError('');
+  const result = await cancelLiveGoal({ botId: props.botId, goalId: props.goalId, sessionId: props.sessionId });
+  props.setBusy(false);
+  if (result.ok) props.onUpdated();
+  else props.onError(result.error);
+}
+
+function GoalPill(props: {
+  goal: BotGoalView;
+  botId: string;
+  sessionId: string;
+  onUpdated: () => void;
+  onError: (error: string) => void;
+}) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const { goal } = props;
+  const handleCancel = () => {
+    void runCancel({
+      botId: props.botId,
+      goalId: goal.id,
+      sessionId: props.sessionId,
+      setBusy: setCancelling,
+      onUpdated: props.onUpdated,
+      onError: props.onError,
+    });
+  };
   return (
     <article className="bot-goal-pill" data-testid="bot-goal-pill" data-goal-id={goal.id}>
       <span className="bot-goal-pill__alias">{pillAlias(goal)}</span>
-      <span className="bot-goal-pill__title" title={goal.title}>{pillTitle(goal.title)}</span>
+      <span className="bot-goal-pill__title" title={goal.title}>{clippedText(goal.title, PILL_TITLE_MAX)}</span>
       <span className="bot-goal-pill__badge" data-status={goal.status}>{t(`goals.status.${goal.status}`)}</span>
       <PillBadge map={STRATEGY_KEY} value={goal.strategy} />
-      <PillBadge map={TASK_MODE_KEY} value={goal.desiredTaskMode} />
-      <DirectButton open={open} onToggle={() => setOpen((value) => !value)} />
+      <BlockedReason goal={goal} />
+      <SteerButton open={open} onToggle={() => setOpen((value) => !value)} />
+      <CancelButton busy={cancelling} onCancel={handleCancel} />
       <DirectiveSlot
         open={open}
         botId={props.botId}
@@ -195,21 +301,38 @@ function GoalPill(props: { goal: BotGoalView; botId: string; sessionId: string; 
 }
 
 function LiveGoalStrip(props: { goals: BotGoalView[]; botId: string; sessionId: string; onUpdated: () => void }) {
+  const [error, setError] = useState('');
   const active = liveGoalItems(props.goals);
   if (active.length === 0) return null;
   return (
     <section className="bot-goal-live-strip" data-testid="bot-goal-live-strip">
-      <LiveStripHeader count={active.length} />
+      <LiveStripHeader goals={active} />
+      <LiveStripError error={error} />
       <div className="bot-goal-live-strip__pills">
         {active.map((goal) => (
-          <GoalPill key={goal.id} goal={goal} botId={props.botId} sessionId={props.sessionId} onUpdated={props.onUpdated} />
+          <GoalPill
+            key={goal.id}
+            goal={goal}
+            botId={props.botId}
+            sessionId={props.sessionId}
+            onUpdated={props.onUpdated}
+            onError={setError}
+          />
         ))}
       </div>
     </section>
   );
 }
 
-export function BotGoalLiveStrip({ botId, sessionId }: { botId: string | null | undefined; sessionId: string | null | undefined }) {
-  const feed = useLiveGoalFeed(botId, sessionId);
+export function BotGoalLiveStrip({
+  botId,
+  sessionId,
+  initialGoals = [],
+}: {
+  botId: string | null | undefined;
+  sessionId: string | null | undefined;
+  initialGoals?: BotGoalView[];
+}) {
+  const feed = useLiveGoalFeed(botId, sessionId, initialGoals);
   return <LiveGoalStrip goals={feed.goals} botId={botId ?? ''} sessionId={sessionId ?? ''} onUpdated={feed.reload} />;
 }
