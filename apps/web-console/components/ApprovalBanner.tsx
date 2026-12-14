@@ -11,6 +11,7 @@ import {
   approvalPostPlan,
   approvalSendAskReply
 } from '@/lib/approval-item-view';
+import { formatActionError } from '@/lib/ftue-wave2';
 import { secureFormCardFace, type SecureFormCardFace } from '@/lib/secure-form-card';
 import { connectorGrantApprovalCard } from '@/lib/connectors-grant-card';
 import { attachBeforeAskUserDecision, type LiveStreamArm } from '@/lib/live-stream-attach';
@@ -21,6 +22,12 @@ import { ApprovalActionPreview } from './ApprovalActionPreview';
 import { SessionAllowButton } from './SessionAllowButton';
 import { ConnectorGrantApproval } from './ConnectorGrantCard';
 import { ApprovalReasonLine } from './AutoReviewMarks';
+
+function ApprovalBannerTitle({ count }: { count: number }) {
+  const { t } = useI18n();
+  const text = count > 1 ? t('play.approval.titleCount', { count }) : t('play.approval.title');
+  return <div className="approval-banner__title">{text}</div>;
+}
 
 export function ApprovalBanner({
   approvals,
@@ -36,7 +43,7 @@ export function ApprovalBanner({
 
   return (
     <div className="approval-banner" role="region" aria-label={t('play.approval.aria')}>
-      <div className="approval-banner__title">{t('play.approval.title')}</div>
+      <ApprovalBannerTitle count={approvals.length} />
       {approvals.map((a) => (
         <ApprovalItemRow
           key={a.id}
@@ -78,6 +85,94 @@ function ApprovalItemBody({
   return <ApprovalGrantBody kind={kind} args={args} />;
 }
 
+function ApprovalErrorAlert({ message }: { message: string | null }) {
+  if (!message) return null;
+  return <p className="ag-field__error" role="alert">{message}</p>;
+}
+
+function approvalPrimaryLabel(submitting: boolean, isAsk: boolean, t: ReturnType<typeof useI18n>['t']): string {
+  if (submitting) return t('play.approval.submitting');
+  return isAsk ? t('play.approval.replyContinue') : t('play.approval.approveContinue');
+}
+
+function ApprovalActionButtons({
+  approval,
+  isAsk,
+  reply,
+  submitting,
+  onDecision
+}: {
+  approval: ApprovalItem;
+  isAsk: boolean;
+  reply: string;
+  submitting: boolean;
+  onDecision: (decision: 'approve' | 'reject', sessionGrant?: boolean) => void;
+}) {
+  const { t } = useI18n();
+  const approveBlocked = submitting || approvalApproveDisabled(isAsk, reply);
+  return (
+    <div className="approval-banner__actions">
+      <button
+        type="button"
+        className="btn btn-primary btn-sm"
+        disabled={approveBlocked}
+        onClick={() => onDecision('approve')}
+      >
+        {approvalPrimaryLabel(submitting, isAsk, t)}
+      </button>
+      <button
+        type="button"
+        className="btn btn-ghost btn-sm"
+        disabled={submitting}
+        onClick={() => onDecision('reject')}
+      >
+        {t('play.approval.reject')}
+      </button>
+      <SessionAllowButton
+        approval={approval}
+        disabled={approveBlocked}
+        onAllow={() => onDecision('approve', true)}
+      />
+    </div>
+  );
+}
+
+async function submitApprovalDecision(params: {
+  approval: ApprovalItem;
+  decision: 'approve' | 'reject';
+  sessionGrant: boolean;
+  isAsk: boolean;
+  reply: string;
+  otherPendingCount: number;
+  onAttachStream?: (sessionId: string) => LiveStreamArm;
+}): Promise<boolean> {
+  const { approval: a, decision, sessionGrant, isAsk, reply, otherPendingCount, onAttachStream } = params;
+  const plan = approvalPostPlan({ decision, isAsk, reply, hasSession: Boolean(a.sessionId) });
+  const flow = approvalDecisionFlow({ plan, hasAttachStream: Boolean(onAttachStream) });
+  if (flow === 'stop') return false;
+  await approvalSendAskReply({
+    plan,
+    sessionId: a.sessionId,
+    post: (path, body) =>
+      api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+  });
+  const path = decision === 'approve' ? 'approve' : 'reject';
+  const send = () => api(`/api/approvals/${a.id}/${path}`, approvalPostInit(sessionGrant)).then(() => undefined);
+  if (flow === 'attach') {
+    await attachBeforeAskUserDecision({
+      toolName: a.toolName,
+      decision,
+      otherPendingCount,
+      sessionId: a.sessionId,
+      arm: onAttachStream!,
+      postDecision: send
+    });
+  } else {
+    await send();
+  }
+  return true;
+}
+
 function ApprovalItemRow({
   approval: a,
   otherPendingCount,
@@ -91,6 +186,8 @@ function ApprovalItemRow({
 }) {
   const { t } = useI18n();
   const [reply, setReply] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const isAsk = a.toolName === 'ask_user';
   const secureForm = secureFormCardFace(a);
   const connectorGrant = connectorGrantApprovalCard(a);
@@ -102,40 +199,22 @@ function ApprovalItemRow({
     hasQuestion: Boolean(shown.question)
   });
 
-  const postDecision = async (decision: 'approve' | 'reject', sessionGrant = false) => {
-    const plan = approvalPostPlan({
+  const handleDecision = (decision: 'approve' | 'reject', sessionGrant = false) => {
+    if (submitting) return;
+    setSubmitting(true);
+    setError(null);
+    void submitApprovalDecision({
+      approval: a,
       decision,
+      sessionGrant,
       isAsk,
       reply,
-      hasSession: Boolean(a.sessionId)
-    });
-    const flow = approvalDecisionFlow({ plan, hasAttachStream: Boolean(onAttachStream) });
-    if (flow === 'stop') return;
-    await approvalSendAskReply({
-      plan,
-      sessionId: a.sessionId,
-      post: (path, body) =>
-        api(path, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body)
-        })
-    });
-    const path = decision === 'approve' ? 'approve' : 'reject';
-    const send = () => api(`/api/approvals/${a.id}/${path}`, approvalPostInit(sessionGrant)).then(() => undefined);
-    if (flow === 'attach') {
-      await attachBeforeAskUserDecision({
-        toolName: a.toolName,
-        decision,
-        otherPendingCount,
-        sessionId: a.sessionId,
-        arm: onAttachStream!,
-        postDecision: send
-      });
-    } else {
-      await send();
-    }
-    onDone();
+      otherPendingCount,
+      onAttachStream
+    })
+      .then((submitted) => { if (submitted) onDone(); })
+      .catch((cause) => setError(t('play.approval.submitFailed', { error: formatActionError(cause) })))
+      .finally(() => setSubmitting(false));
   };
 
   return (
@@ -159,28 +238,14 @@ function ApprovalItemRow({
           onChange={(e) => setReply(e.target.value)}
         />
       ) : null}
-      <div className="approval-banner__actions">
-        <button
-          type="button"
-          className="btn btn-primary btn-sm"
-          disabled={approvalApproveDisabled(isAsk, reply)}
-          onClick={() => void postDecision('approve').catch(() => undefined)}
-        >
-          {isAsk ? t('play.approval.replyContinue') : t('play.approval.approveContinue')}
-        </button>
-        <button
-          type="button"
-          className="btn btn-ghost btn-sm"
-          onClick={() => void postDecision('reject').catch(() => undefined)}
-        >
-          {t('play.approval.reject')}
-        </button>
-        <SessionAllowButton
-          approval={a}
-          disabled={approvalApproveDisabled(isAsk, reply)}
-          onAllow={() => void postDecision('approve', true).catch(() => undefined)}
-        />
-      </div>
+      <ApprovalErrorAlert message={error} />
+      <ApprovalActionButtons
+        approval={a}
+        isAsk={isAsk}
+        reply={reply}
+        submitting={submitting}
+        onDecision={handleDecision}
+      />
     </div>
   );
 }

@@ -3518,6 +3518,13 @@
       ]
     },
     {
+      "id": "ftue-wave2-workspace-races-mobile",
+      "title": "新用户首次体验第二批修复（工作区入口、竞态漏洞、手机端布局与审批群聊反馈）",
+      "tests": [
+        "apps/web-console/lib/ftue-wave2.test.ts"
+      ]
+    },
+    {
       "id": "gateway-im-security",
       "title": "IM 网关入站安全（验签、去重、白名单、Bot 路由）",
       "tests": [

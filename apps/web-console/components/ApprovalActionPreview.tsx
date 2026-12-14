@@ -1,6 +1,6 @@
 'use client';
 
-import { approvalPreview } from '@/lib/approval-preview';
+import { approvalPreview, type ApprovalEditSnippet } from '@/lib/approval-preview';
 import { useI18n } from '@/lib/i18n';
 
 export function ApprovalActionPreview({ args }: { args?: Record<string, unknown> }) {
@@ -10,13 +10,25 @@ export function ApprovalActionPreview({ args }: { args?: Record<string, unknown>
     {preview.target && <p>{t('botWork.affectedTarget', { target: preview.target })}</p>}
     {preview.content && <div>
       <strong>{t('botWork.actualContent')}</strong>
-      <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{preview.content}</pre>
+      <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '12rem', overflowY: 'auto' }}>{preview.content}</pre>
     </div>}
+    <ApprovalEditPreview snippet={preview.editSnippet} />
     <ApprovalCommandPreview details={preview.details} />
     <details>
       <summary>{t('botWork.proposedArguments')}</summary>
       <ApprovalArguments details={preview.details} />
     </details>
+  </div>;
+}
+
+function ApprovalEditPreview({ snippet }: { snippet: ApprovalEditSnippet | null }) {
+  const { t } = useI18n();
+  if (!snippet) return null;
+  return <div className="approval-edit-preview" data-testid="approval-edit-preview">
+    <strong>{t('botWork.editBefore')}</strong>
+    <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '8rem', overflowY: 'auto' }}>{snippet.before}</pre>
+    <strong>{t('botWork.editAfter')}</strong>
+    <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '8rem', overflowY: 'auto' }}>{snippet.after}</pre>
   </div>;
 }
 

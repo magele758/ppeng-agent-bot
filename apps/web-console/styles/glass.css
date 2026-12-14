@@ -359,6 +359,9 @@ html[data-theme="light"] .lab-shell .list-item.list-item--session {
 .lab-shell .play-group-context:empty { display: none; }
 .lab-shell .chat-panel-header.chat-panel-header--floating:not(.is-mobile-open) .chat-panel-header__actions { display: flex; }
 @media (max-width: 760px) {
+  .lab-shell .chat-panel-header.chat-panel-header--floating:has(.chat-panel-header__mobile-toggle):not(.is-mobile-open) .chat-panel-header__actions {
+    display: none;
+  }
   .lab-shell .play-main.chat-panel > .chat-panel-header--floating {
     inset: 8px 8px auto;
     gap: 6px;
