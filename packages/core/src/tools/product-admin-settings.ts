@@ -3,9 +3,6 @@
  * console uses. Secret fields are write-only; reads go through public views.
  */
 
-import { realpathSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { resolve } from 'node:path';
 import { ValidationError } from '../errors.js';
 import type { SqliteStateStore } from '../storage.js';
 import { writeAppControlSettings, readAppControlSettings } from '../app-control/settings.js';
@@ -26,7 +23,7 @@ import {
   writeMemorySettings,
   type MemorySettingsPatch
 } from '../memory/memory-settings.js';
-import { isBlockedPath } from '../workspace/blocked.js';
+import { validateWikiDir as validateCoreWikiDir } from '../memory/memory-wiki.js';
 import { readModelFallbackSettings, writeModelFallbackSettings } from '../model/fallback-chain.js';
 import { readSandboxSettings, writeSandboxSettings } from '../sandbox/sandbox-settings.js';
 import { readCompactSettings, writeCompactSettings } from '../session/compact-settings.js';
@@ -53,16 +50,6 @@ type Handler = {
   write: (store: SqliteStateStore, patch: Patch) => unknown;
 };
 
-const SENSITIVE_WIKI_SEGMENTS = new Set(['.ssh', '.aws', '.gnupg']);
-
-function expandWikiPath(value: string, home: string): string {
-  if (value === '~') return home;
-  if (value.startsWith('~/') || value.startsWith('~\\')) {
-    return resolve(home, value.slice(2));
-  }
-  return resolve(value);
-}
-
 function validateWikiDir(raw: unknown): string | null {
   if (raw === null) return null;
   if (typeof raw !== 'string') {
@@ -73,19 +60,10 @@ function validateWikiDir(raw: unknown): string | null {
   }
   const parsed = parseWikiDir(raw);
   if (!parsed) return null;
-  const home = homedir();
-  const expanded = expandWikiPath(parsed, home);
-  const segments = parsed.split(/[/\\]+/).map((s) => s.toLowerCase());
-  if (isBlockedPath(expanded, home) || segments.some((s) => SENSITIVE_WIKI_SEGMENTS.has(s))) {
-    throw new ValidationError('wikiDir cannot point to a sensitive system or credential directory');
-  }
   try {
-    const real = realpathSync(expanded);
-    if (isBlockedPath(real, home)) {
-      throw new ValidationError('wikiDir cannot point to a sensitive system or credential directory');
-    }
+    validateCoreWikiDir(parsed);
   } catch (err) {
-    if (err instanceof ValidationError) throw err;
+    throw new ValidationError(err instanceof Error ? err.message : 'wikiDir cannot point to a sensitive directory');
   }
   return parsed;
 }

@@ -279,7 +279,13 @@ export class AgentMemoryStore implements MemoryProvider {
         ? input.verificationEvidence.trim() || undefined
         : previous?.verificationEvidence;
     const tier = input.tier ?? previous?.tier;
-    if (verificationState === undefined && verificationEvidence === undefined && tier === undefined) return;
+    if (verificationState === undefined && verificationEvidence === undefined && tier === undefined) {
+      if (previous?.verificationState !== undefined || previous?.verificationEvidence !== undefined || previous?.tier !== undefined || input.verificationEvidence !== undefined) {
+        this.ensureMeta();
+        this.db.prepare('DELETE FROM agent_memory_meta WHERE memory_id = ?').run(id);
+      }
+      return;
+    }
     this.ensureMeta();
     this.db
       .prepare(
@@ -379,20 +385,20 @@ export class AgentMemoryStore implements MemoryProvider {
     };
     try {
       const existing = this.findExistingForWrite(memory);
-      if (
-        existing &&
+      const versionMismatch =
         memory.expectedUpdatedAt !== undefined &&
-        existing.updatedAt !== memory.expectedUpdatedAt
-      ) {
+        (!existing || existing.updatedAt !== memory.expectedUpdatedAt);
+      if (versionMismatch) {
         release();
+        const currentUpdatedAt = existing?.updatedAt ?? '';
         if (conflictMode === 'throw') {
-          throw new MemoryConcurrencyConflictError(existing.id, memory.expectedUpdatedAt, existing.updatedAt);
+          throw new MemoryConcurrencyConflictError(existing?.id ?? memory.key, memory.expectedUpdatedAt!, currentUpdatedAt);
         }
         return {
           ok: false,
           conflict: true,
-          currentUpdatedAt: existing.updatedAt,
-          entry: existing
+          currentUpdatedAt: existing?.updatedAt,
+          entry: existing ?? undefined
         };
       }
       const blocked = this.findSuppression(memory);

@@ -596,6 +596,12 @@ are unchanged. After the skill is loaded, the tool still goes through
 Auto-review and any active Manifest allowTools ceiling (and URL refuse for
 browser_navigate).
 
+## memory-components-upgrade
+Agent 记忆组件全面升级（FTS 原始检索、Daydream 纠错、增量 Wiki、紧凑索引与学习闭环）
+
+https://www.anthropic.com/research/components-of-agent-memory ， 这个文章对我的记忆模块有什么启发吗？现在ppeng-agent-core的记忆模块是内置的，还是已经外置了？
+/swarm ，直接把发现的问题都做了
+
 ## memory-deletion-suppression
 删除记忆后阻止自动写回
 

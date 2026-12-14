@@ -450,6 +450,10 @@ test('GET /api/memory/wiki and POST /api/memory/wiki/repair consolidate and repa
 
     const missingRes = await f.request('/api/memory/wiki?userId=wiki-user&slug=nonexistent-page');
     assert.equal(missingRes.status, 404);
+
+    // Rejects /System and / via PATCH /api/memory/settings using canonical validateWikiDir
+    assert.equal((await f.request('/api/memory/settings', 'PATCH', { wikiDir: '/System' })).status, 400);
+    assert.equal((await f.request('/api/memory/settings', 'PATCH', { wikiDir: '/' })).status, 400);
   } finally {
     await f.close();
   }

@@ -1,7 +1,7 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 516,
+    "implemented": 517,
     "approved": 3,
     "draft": 13,
     "retired": 6
@@ -2421,6 +2421,13 @@
       "requirement": "Shopping, login, outbound-send, payment, and site-playbooks tools fail closed\nunless this session has successfully load_skill'd the matching skill (or a\nloaded skill Manifest declares that name in requiredSkills). Ungated tools\nare unchanged. After the skill is loaded, the tool still goes through\nAuto-review and any active Manifest allowTools ceiling (and URL refuse for\nbrowser_navigate).",
       "verificationStage": "software",
       "file": "acceptance/mandatory-skill-gate.yaml"
+    },
+    {
+      "id": "memory-components-upgrade",
+      "title": "Agent 记忆组件全面升级（FTS 原始检索、Daydream 纠错、增量 Wiki、紧凑索引与学习闭环）",
+      "requirement": "https://www.anthropic.com/research/components-of-agent-memory ， 这个文章对我的记忆模块有什么启发吗？现在ppeng-agent-core的记忆模块是内置的，还是已经外置了？\n/swarm ，直接把发现的问题都做了",
+      "verificationStage": "software",
+      "file": "acceptance/memory-components-upgrade.yaml"
     },
     {
       "id": "memory-deletion-suppression",

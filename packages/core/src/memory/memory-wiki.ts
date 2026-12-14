@@ -5,7 +5,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, join, parse, resolve, sep } from 'node:path';
 import { nowIso } from '../id.js';
@@ -106,17 +106,58 @@ function isSystemBlockedDir(absPath: string): boolean {
   return false;
 }
 
+const SENSITIVE_WIKI_SEGMENTS = new Set(['.ssh', '.aws', '.gnupg']);
+
+function canonicalizeIfExists(target: string): string {
+  try {
+    return existsSync(target) ? realpathSync(target) : resolve(target);
+  } catch {
+    return resolve(target);
+  }
+}
+
+function hasSensitiveSegment(absPath: string): boolean {
+  return absPath.split(/[/\\]+/).some((seg) => SENSITIVE_WIKI_SEGMENTS.has(seg.toLowerCase()));
+}
+
+function findExistingAncestor(absPath: string): string | null {
+  let current = resolve(absPath);
+  for (;;) {
+    if (existsSync(current)) return current;
+    const parent = dirname(current);
+    if (parent === current) return null;
+    current = parent;
+  }
+}
+
 function isUnsafeWikiPath(absPath: string, home: string): boolean {
+  if (hasSensitiveSegment(absPath)) return true;
   if (sensitiveReadRefusal(absPath, home, 'directory')) return true;
+  const canonicalHome = canonicalizeIfExists(home);
+  if (canonicalHome !== home && sensitiveReadRefusal(absPath, canonicalHome, 'directory')) return true;
   return isSystemBlockedDir(absPath);
 }
 
 function assertSafeRealTarget(absPath: string, home: string, label: string): void {
-  if (!existsSync(absPath)) return;
-  const real = realpathSync(absPath);
-  if (isUnsafeWikiPath(real, home)) {
+  const ancestor = findExistingAncestor(absPath);
+  if (!ancestor) return;
+  const realAncestor = realpathSync(ancestor);
+  const relTail = absPath.slice(ancestor.length);
+  const effectiveReal = relTail ? resolve(realAncestor, relTail.replace(/^[/\\]+/, '')) : realAncestor;
+  if (isUnsafeWikiPath(realAncestor, home) || isUnsafeWikiPath(effectiveReal, home)) {
     throw new Error(`Refused unsafe wiki directory target: ${label}`);
   }
+}
+
+function writeFileNoSymlink(filePath: string, content: string): void {
+  try {
+    if (lstatSync(filePath).isSymbolicLink()) {
+      throw new Error(`Refused to write through wiki symlink: ${basename(filePath)}`);
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+  }
+  writeFileSync(filePath, content, 'utf8');
 }
 
 export function validateWikiDir(wikiDir: string, homeDir = homedir()): string {
@@ -150,10 +191,26 @@ function appendScopeSegments(parts: string[], scope?: WikiScope): void {
   if (projectId) parts.push(`project-${wikiPathComponent(projectId)}`);
 }
 
+function hasAnyScope(scope?: WikiScope): boolean {
+  return Boolean(
+    scope?.userId?.trim() ||
+    scope?.tenantId?.trim() ||
+    scope?.agentId?.trim() ||
+    scope?.projectId?.trim()
+  );
+}
+
 export function resolveWikiRoot(options: ResolveWikiRootOptions): string {
   const home = options.homeDir ?? homedir();
   if (options.wikiDir?.trim()) {
-    return validateWikiDir(options.wikiDir, home);
+    const base = validateWikiDir(options.wikiDir, home);
+    if (!hasAnyScope(options.scope)) return base;
+    const userSeg = wikiPathComponent(options.scope?.userId?.trim() || 'default');
+    const parts = [base, userSeg];
+    appendScopeSegments(parts, options.scope);
+    const scoped = join(...parts);
+    assertSafeRealTarget(scoped, home, options.wikiDir);
+    return scoped;
   }
   const stateDir = options.stateDir?.trim();
   if (!stateDir || stateDir.includes('\0')) {
@@ -457,7 +514,7 @@ function writeWikiIndexFile(wikiRoot: string, pages: Map<string, WikiMarkdownDoc
     lines.push(formatIndexLine(toWikiPageSummary(doc, serializeWikiMarkdown(doc).length)));
   }
   const indexPath = join(wikiRoot, 'index.md');
-  writeFileSync(indexPath, `${lines.join('\n')}\n`, 'utf8');
+  writeFileNoSymlink(indexPath, `${lines.join('\n')}\n`);
   return indexPath;
 }
 
@@ -781,7 +838,7 @@ export function consolidateWikiPages(options: ConsolidateWikiOptions): WikiConso
   );
   for (const slug of dirtySlugs) {
     const doc = pages.get(slug);
-    if (doc) writeFileSync(join(wikiRoot, `${slug}.md`), serializeWikiMarkdown(doc), 'utf8');
+    if (doc) writeFileNoSymlink(join(wikiRoot, `${slug}.md`), serializeWikiMarkdown(doc));
   }
   const indexPath = writeWikiIndexFile(wikiRoot, pages);
   return {
@@ -1131,7 +1188,7 @@ export function repairWikiLinks(wikiRoot: string): WikiRepairReport {
   }
   for (const slug of dirtySlugs) {
     const doc = pages.get(slug);
-    if (doc) writeFileSync(join(safeRoot, `${slug}.md`), serializeWikiMarkdown(doc), 'utf8');
+    if (doc) writeFileNoSymlink(join(safeRoot, `${slug}.md`), serializeWikiMarkdown(doc));
   }
   writeWikiIndexFile(safeRoot, pages);
   return {

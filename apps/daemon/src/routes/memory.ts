@@ -1,7 +1,4 @@
-import { realpathSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { resolve } from 'node:path';
-import { AuthorizationError, NotFoundError, ValidationError, isBlockedPath } from '@ppeng/agent-core';
+import { AuthorizationError, NotFoundError, ValidationError } from '@ppeng/agent-core';
 import { AgentMemoryStore } from '@ppeng/agent-core';
 import type {
   MemoryFilter,
@@ -31,6 +28,7 @@ import {
   repairWikiLinks,
   resolveWikiRoot,
   suppressedFactKeysForScope,
+  validateWikiDir as validateCoreWikiDir,
   writeMemorySettings
 } from '@ppeng/agent-core';
 import type { RawAgentRuntime, RequestAuth } from '@ppeng/agent-core';
@@ -77,17 +75,8 @@ function assertMemoryOwner(runtime: RawAgentRuntime, auth: RequestAuth, entry: {
 }
 
 const MEMBER_ROLES = new Set(['owner', 'admin', 'member', 'viewer']);
-const SENSITIVE_WIKI_SEGMENTS = new Set(['.ssh', '.aws', '.gnupg']);
 const VERIFICATION_STATES = new Set<MemoryVerificationState>(['unverified', 'verified', 'refuted']);
 const MEMORY_TIERS = new Set<MemoryTier>(['core', 'index', 'archive']);
-
-function expandWikiPath(value: string, home: string): string {
-  if (value === '~') return home;
-  if (value.startsWith('~/') || value.startsWith('~\\')) {
-    return resolve(home, value.slice(2));
-  }
-  return resolve(value);
-}
 
 function validateWikiDir(raw: unknown): string | null {
   if (raw === null) return null;
@@ -99,19 +88,10 @@ function validateWikiDir(raw: unknown): string | null {
   }
   const parsed = parseWikiDir(raw);
   if (!parsed) return null;
-  const home = homedir();
-  const expanded = expandWikiPath(parsed, home);
-  const segments = parsed.split(/[/\\]+/).map((s) => s.toLowerCase());
-  if (isBlockedPath(expanded, home) || segments.some((s) => SENSITIVE_WIKI_SEGMENTS.has(s))) {
-    throw new ValidationError('wikiDir cannot point to a sensitive system or credential directory');
-  }
   try {
-    const real = realpathSync(expanded);
-    if (isBlockedPath(real, home)) {
-      throw new ValidationError('wikiDir cannot point to a sensitive system or credential directory');
-    }
+    validateCoreWikiDir(parsed);
   } catch (err) {
-    if (err instanceof ValidationError) throw err;
+    throw new ValidationError(err instanceof Error ? err.message : 'wikiDir cannot point to a sensitive directory');
   }
   return parsed;
 }
@@ -284,7 +264,11 @@ export function memoryRoutes(runtime: RawAgentRuntime): RouteSpec[] {
             agentId,
             ...(agentId ? {} : { agentUnscoped: true }),
             limit: 120
-          }).filter((row) => row.verificationState !== 'refuted' && row.tier !== 'archive');
+          }).filter((row) =>
+            (row.tenantId ?? undefined) === tenantId &&
+            row.verificationState !== 'refuted' &&
+            row.tier !== 'archive'
+          );
           consolidate = consolidateWikiPages({
             wikiRoot,
             items: rows.map((row) => ({

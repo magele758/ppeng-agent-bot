@@ -3972,6 +3972,20 @@
       ]
     },
     {
+      "id": "memory-components-upgrade",
+      "title": "Agent 记忆组件全面升级（FTS 原始检索、Daydream 纠错、增量 Wiki、紧凑索引与学习闭环）",
+      "tests": [
+        "apps/daemon/test/memory-components-routes.test.ts",
+        "apps/web-console/components/sections/knowledge/memory-settings-controls.test.ts",
+        "packages/core/test/daydream-audit-and-goal.test.ts",
+        "packages/core/test/memory-components-e2e.test.ts",
+        "packages/core/test/memory-dashboard-and-steering.test.ts",
+        "packages/core/test/memory-history-fts-search.test.ts",
+        "packages/core/test/memory-learning-loop-and-concurrency.test.ts",
+        "packages/core/test/memory-wiki.test.ts"
+      ]
+    },
+    {
       "id": "memory-deletion-suppression",
       "title": "删除记忆后阻止自动写回",
       "tests": [

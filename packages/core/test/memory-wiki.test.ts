@@ -436,10 +436,32 @@ test('[AC:memory-components-upgrade#AC-3] resolveWikiRoot supports external Obsi
   assert.throws(() => resolveWikiRoot({ wikiDir: '/System', homeDir: fakeHome }), /unsafe/i);
   assert.throws(() => resolveWikiRoot({ wikiDir: '/', homeDir: fakeHome }), /unsafe/i);
 
-  // Symlink pointing to sensitive directory MUST also be rejected
+  // Symlink pointing to sensitive directory (and non-existent nested child under it) MUST also be rejected
   const evilLink = join(base, 'innocent-link');
   symlinkSync(join(fakeHome, '.ssh'), evilLink);
   assert.throws(() => resolveWikiRoot({ wikiDir: evilLink, homeDir: fakeHome }), /unsafe/i);
+  assert.throws(() => resolveWikiRoot({ wikiDir: join(evilLink, 'nested-wiki'), homeDir: fakeHome }), /unsafe/i);
+
+  // Scoped wikiDir MUST isolate distinct users, tenants, and bots into separate subdirectories
+  const aliceMounted = resolveWikiRoot({ wikiDir: obsidianVault, scope: { userId: 'alice', tenantId: 't1' }, homeDir: fakeHome });
+  const bobMounted = resolveWikiRoot({ wikiDir: obsidianVault, scope: { userId: 'bob', tenantId: 't1' }, homeDir: fakeHome });
+  const botMounted = resolveWikiRoot({ wikiDir: obsidianVault, scope: { userId: 'alice', tenantId: 't1', agentId: 'bot-a' }, homeDir: fakeHome });
+  assert.notEqual(aliceMounted, resolve(obsidianVault));
+  assert.notEqual(aliceMounted, bobMounted);
+  assert.notEqual(aliceMounted, botMounted);
+  assert.ok(aliceMounted.startsWith(resolve(obsidianVault) + '/'));
+
+  // Refuse writing through a pre-existing symlink .md file inside a vault
+  const symVault = join(base, 'sym-vault');
+  mkdirSync(symVault, { recursive: true });
+  const targetOutside = join(base, 'do-not-clobber.txt');
+  writeFileSync(targetOutside, 'ORIGINAL', 'utf8');
+  symlinkSync(targetOutside, join(symVault, 'index.md'));
+  assert.throws(() => consolidateWikiPages({
+    wikiRoot: symVault,
+    items: [{ id: 's1', topic: 'notes', content: 'hello', sourceChars: 10 }]
+  }), /symlink/i);
+  assert.equal(readFileSync(targetOutside, 'utf8'), 'ORIGINAL');
 
   // Direct list/search calls against sensitive directories fail closed
   assert.deepEqual(listWikiPages('/etc'), []);
