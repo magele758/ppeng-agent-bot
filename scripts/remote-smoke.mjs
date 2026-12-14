@@ -2,6 +2,7 @@
 /**
  * 可选「真模型」冒烟：需配置 OpenAI 兼容或 Anthropic 兼容环境变量。
  * CI 中仅在配置了对应 Secrets 时运行。
+ * Skippable credential failures emit ::warning title=Live model credential unusable::
  */
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,9 +12,29 @@ import {
   formatRemoteEnvInspection,
   inspectRemoteEnv
 } from '../packages/core/dist/model/remote-env.js';
+import {
+  classifyLiveModelError,
+  emitLiveModelSkip,
+  isSkippableLiveModelFailure,
+  probeLiveModel,
+  redactLiveModelSecrets,
+  shouldSoftSkipLiveModel
+} from './ci/live-model-probe.mjs';
 
 /** 未设置时跳过（避免本地误跑）；CI 里会显式设为 openai-compatible / anthropic-compatible */
 const provider = process.env.RAW_AGENT_MODEL_PROVIDER ?? 'heuristic';
+const argv = process.argv;
+
+function requiredEnvNames() {
+  if (provider === 'anthropic-compatible') {
+    return ['RAW_AGENT_API_KEY', 'RAW_AGENT_MODEL_NAME', 'RAW_AGENT_ANTHROPIC_URL'];
+  }
+  return ['RAW_AGENT_API_KEY', 'RAW_AGENT_MODEL_NAME', 'RAW_AGENT_BASE_URL'];
+}
+
+function missingRequiredEnv() {
+  return requiredEnvNames().filter((name) => !process.env[name]?.trim());
+}
 
 function requireEnv(name) {
   const v = process.env[name]?.trim();
@@ -21,6 +42,30 @@ function requireEnv(name) {
     throw new Error(`Missing ${name} for remote smoke (${provider})`);
   }
   return v;
+}
+
+function softSkipEnabled() {
+  return shouldSoftSkipLiveModel(process.env, argv);
+}
+
+function skipLiveModel(kind, detail) {
+  emitLiveModelSkip({ kind, detail, env: process.env });
+  process.exit(0);
+}
+
+function maybeSoftSkipError(err) {
+  const kind = classifyLiveModelError(err);
+  if (softSkipEnabled() && isSkippableLiveModelFailure(kind)) {
+    skipLiveModel(kind, err instanceof Error ? err.message : String(err));
+  }
+}
+
+async function probeOrSkip() {
+  const probe = await probeLiveModel({ env: process.env });
+  if (probe.usable) return;
+  if (softSkipEnabled() && isSkippableLiveModelFailure(probe.kind)) {
+    skipLiveModel(probe.kind, probe.detail);
+  }
 }
 
 async function main() {
@@ -33,17 +78,14 @@ async function main() {
     process.env.RAW_AGENT_USE_JSON_MODE = '0';
   }
 
-  if (provider === 'anthropic-compatible') {
-    requireEnv('RAW_AGENT_API_KEY');
-    requireEnv('RAW_AGENT_MODEL_NAME');
-    requireEnv('RAW_AGENT_ANTHROPIC_URL');
-  } else {
-    requireEnv('RAW_AGENT_API_KEY');
-    requireEnv('RAW_AGENT_MODEL_NAME');
-    requireEnv('RAW_AGENT_BASE_URL');
+  const missing = missingRequiredEnv();
+  if (missing.length) {
+    if (softSkipEnabled()) skipLiveModel('auth', `missing ${missing.join(', ')}`);
+    for (const name of missing) requireEnv(name);
   }
 
   console.log('remote-smoke: env', formatRemoteEnvInspection(inspectRemoteEnv(process.env)));
+  await probeOrSkip();
 
   const repoRoot = mkdtempSync(join(tmpdir(), 'ppeng-remote-repo-'));
   const stateDir = mkdtempSync(join(tmpdir(), 'ppeng-remote-state-'));
@@ -66,6 +108,7 @@ async function main() {
 }
 
 main().catch((e) => {
-  console.error(e);
+  maybeSoftSkipError(e);
+  console.error(redactLiveModelSecrets(e instanceof Error ? e.stack ?? e.message : e));
   process.exit(1);
 });

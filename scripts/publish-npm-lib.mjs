@@ -7,8 +7,6 @@ export const PUBLIC_NPM_NAMES = ["@mage-ai-lab/api-types", "@mage-ai-lab/agent-l
 export const PUBLIC_VERSION_FILES = [
   "packages/api-types/package.json",
   "packages/agent-loop/package.json",
-  "packages/core/package.json",
-  "apps/web-console/package.json",
 ];
 const NPM_TOKEN_ENV_KEYS = [
   "NPM_TOKEN",

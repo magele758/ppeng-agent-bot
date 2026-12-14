@@ -35,11 +35,20 @@ function stripOidcNpmrc(env) {
   }
 }
 
+function assertAgentLoopSkillSynced(repoRoot) {
+  const packaged = readFileSync(join(repoRoot, 'packages/agent-loop/SKILL.md'), 'utf8');
+  const source = readFileSync(join(repoRoot, 'skills/agent-loop/SKILL.md'), 'utf8');
+  if (packaged !== source) {
+    throw new Error('packages/agent-loop/SKILL.md must match skills/agent-loop/SKILL.md before packing.');
+  }
+}
+
 const staging = mkdtempSync(join(tmpdir(), 'ppeng-npm-artifacts-'));
 try {
   const versions = Object.fromEntries(['api-types', 'agent-loop'].map(name => [name, JSON.parse(readFileSync(join(root, 'packages', name, 'package.json'), 'utf8')).version]));
   const mismatch = tagMismatchMessage(versionRequiredByRef(process.env.GITHUB_REF_TYPE, process.env.GITHUB_REF_NAME), versions);
   if (mismatch) throw new Error(mismatch);
+  assertAgentLoopSkillSynced(root);
   runArtifactCommand(process.execPath, [join(root, 'node_modules/typescript/bin/tsc'), '-b', 'packages/api-types', 'packages/agent-loop'], root);
   const artifacts = packPublicArtifacts(root, staging);
   for (const artifact of artifacts) assertPublishablePackage({ name: artifact.name, version: artifact.version });

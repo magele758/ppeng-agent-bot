@@ -1,5 +1,6 @@
 # 真模型压缩 A/B：支持手动触发；release gate 有密钥时调用。
 # Actions → Compact A/B → Run workflow
+# Missing/expired live-model credentials are probed after checkout and soft-skipped.
 
 name: Compact A/B
 
@@ -33,15 +34,6 @@ jobs:
     timeout-minutes: 15
     if: ${{ github.event.repository.fork == false }}
     steps:
-      - name: Require RAW_AGENT_API_KEY
-        env:
-          RAW_AGENT_API_KEY: ${{ secrets.RAW_AGENT_API_KEY }}
-        run: |
-          if [ -z "$RAW_AGENT_API_KEY" ]; then
-            echo "Missing repository secret RAW_AGENT_API_KEY"
-            exit 1
-          fi
-
       - uses: actions/checkout@v4
 
       - uses: pnpm/action-setup@v4
@@ -51,12 +43,25 @@ jobs:
           node-version: '22'
           cache: pnpm
 
+      - name: Probe live model credentials
+        id: probe
+        run: node scripts/ci/live-model-probe.mjs --soft-skip-auth
+        env:
+          RAW_AGENT_MODEL_PROVIDER: ${{ vars.RAW_AGENT_CI_PROVIDER == 'anthropic-compatible' && 'anthropic-compatible' || 'openai-compatible' }}
+          RAW_AGENT_API_KEY: ${{ secrets.RAW_AGENT_API_KEY }}
+          RAW_AGENT_BASE_URL: ${{ secrets.RAW_AGENT_BASE_URL }}
+          RAW_AGENT_ANTHROPIC_URL: ${{ secrets.RAW_AGENT_ANTHROPIC_URL }}
+          RAW_AGENT_MODEL_NAME: ${{ secrets.RAW_AGENT_MODEL_NAME }}
+          RAW_AGENT_USE_JSON_MODE: ${{ vars.RAW_AGENT_USE_JSON_MODE }}
+
       - run: pnpm install --frozen-lockfile
+        if: ${{ steps.probe.outputs.usable != 'false' }}
 
       - run: node scripts/build-workspace.mjs
+        if: ${{ steps.probe.outputs.usable != 'false' }}
 
       - name: Compact A/B (OpenAI-compatible)
-        if: ${{ vars.RAW_AGENT_CI_PROVIDER != 'anthropic-compatible' }}
+        if: ${{ steps.probe.outputs.usable != 'false' && vars.RAW_AGENT_CI_PROVIDER != 'anthropic-compatible' }}
         run: pnpm run test:compact-ab
         env:
           RAW_AGENT_MODEL_PROVIDER: openai-compatible
@@ -70,7 +75,7 @@ jobs:
           COMPACT_AB_OUT_DIR: ${{ runner.temp }}/compact-ab
 
       - name: Compact A/B (Anthropic-compatible)
-        if: ${{ vars.RAW_AGENT_CI_PROVIDER == 'anthropic-compatible' }}
+        if: ${{ steps.probe.outputs.usable != 'false' && vars.RAW_AGENT_CI_PROVIDER == 'anthropic-compatible' }}
         run: pnpm run test:compact-ab
         env:
           RAW_AGENT_MODEL_PROVIDER: anthropic-compatible
