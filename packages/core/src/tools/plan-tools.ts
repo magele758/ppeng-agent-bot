@@ -222,14 +222,20 @@ async function readPlanLock(lockPath: string): Promise<Stats | undefined> {
   }
 }
 
-async function unlinkPlanLockIfSame(lockPath: string, expected: Stats): Promise<void> {
-  const current = await readPlanLock(lockPath);
-  if (!planLockSameFile(current, expected)) return;
+const PLAN_EVICT_SUFFIX = '.evict';
+
+async function unlinkPlanPathQuietly(filePath: string): Promise<void> {
   try {
-    await unlink(lockPath);
+    await unlink(filePath);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
+}
+
+async function unlinkPlanLockIfSame(lockPath: string, expected: Stats): Promise<void> {
+  const current = await readPlanLock(lockPath);
+  if (!planLockSameFile(current, expected)) return;
+  await unlinkPlanPathQuietly(lockPath);
 }
 
 async function tryOpenPlanLock(lockPath: string): Promise<FileHandle | undefined> {
@@ -241,11 +247,34 @@ async function tryOpenPlanLock(lockPath: string): Promise<FileHandle | undefined
   }
 }
 
+async function tryAcquirePlanEvict(evictPath: string): Promise<FileHandle | undefined> {
+  const opened = await tryOpenPlanLock(evictPath);
+  if (opened) return opened;
+  const stale = await readPlanLock(evictPath);
+  if (!stale || Date.now() - stale.mtimeMs <= PLAN_LOCK_STALE_MS) return undefined;
+  await unlinkPlanLockIfSame(evictPath, stale);
+  return tryOpenPlanLock(evictPath);
+}
+
+async function evictStalePlanLock(lockPath: string, expected: Stats): Promise<FileHandle | undefined> {
+  const evictPath = `${lockPath}${PLAN_EVICT_SUFFIX}`;
+  const evictHandle = await tryAcquirePlanEvict(evictPath);
+  if (!evictHandle) return undefined;
+  try {
+    const current = await readPlanLock(lockPath);
+    if (!planLockSameFile(current, expected)) return undefined;
+    await unlinkPlanPathQuietly(lockPath);
+    return await tryOpenPlanLock(lockPath);
+  } finally {
+    await releasePlanLock(evictPath, evictHandle);
+  }
+}
+
 async function evictOrTrackPlanLock(lockPath: string, lock: Stats, state: PlanLockWait): Promise<FileHandle | undefined> {
   if (Date.now() - lock.mtimeMs > PLAN_LOCK_STALE_MS) {
-    await unlinkPlanLockIfSame(lockPath, lock);
-    resetPlanLockBackoff(state);
-    return tryOpenPlanLock(lockPath);
+    const acquired = await evictStalePlanLock(lockPath, lock);
+    if (acquired) resetPlanLockBackoff(state);
+    return acquired;
   }
   const key = planLockKey(lock);
   if (key !== state.lastKey) {

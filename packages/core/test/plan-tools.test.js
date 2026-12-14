@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { closeSync, mkdirSync, openSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
-import { applyPlanEvent, loadPlanState, planStatePath, savePlanState } from '../dist/tools/plan-tools.js';
+import { applyPlanEvent, commitVersionedPlan, loadPlanState, planStatePath, savePlanState } from '../dist/tools/plan-tools.js';
 
 test('plan: submit → confirm → start → complete', () => {
   const submitted = applyPlanEvent(null, { type: 'submit', analysis: 'do it', steps: ['a', 'b'] });
@@ -93,4 +93,31 @@ test('plan lock: evicts a stale lock and serializes concurrent writes', async (t
   assert.match(raced.analysis, /^writer-[0-3]$/);
   assert.equal(raced.steps.length, 2);
   assert.equal(statSync(`${planStatePath(raceDir, sessionId)}.lock`, { throwIfNoEntry: false }), undefined);
+});
+
+test('plan lock: concurrent stale-lock evictors admit exactly one versioned winner', async (t) => {
+  const sessionId = 'session-evict-race';
+  for (let round = 0; round < 5; round += 1) {
+    const dir = createTempDir(t, `plan-evict-race-${round}-`);
+    const lock = `${planStatePath(dir, sessionId)}.lock`;
+    mkdirSync(join(dir, 'plans'), { recursive: true });
+    writeFileSync(lock, '');
+    const staleAt = new Date(Date.now() - 20_000);
+    utimesSync(lock, staleAt, staleAt);
+    const results = await Promise.all(
+      [0, 1, 2, 3, 4, 5].map((writer) =>
+        commitVersionedPlan(dir, sessionId, pendingPlan(`evictor-${writer}`), {
+          expectedOldVersion: 0,
+          newVersion: 1,
+        }),
+      ),
+    );
+    const winners = results.filter((entry) => entry.ok);
+    const conflicts = results.filter((entry) => !entry.ok);
+    assert.equal(winners.length, 1, `round ${round}: expected 1 winner, got ${winners.length}`);
+    assert.equal(conflicts.length, 5);
+    assert.ok(conflicts.every((entry) => entry.conflict && entry.currentVersion === 1));
+    assert.equal(statSync(lock, { throwIfNoEntry: false }), undefined);
+    assert.equal(statSync(`${lock}.evict`, { throwIfNoEntry: false }), undefined);
+  }
 });

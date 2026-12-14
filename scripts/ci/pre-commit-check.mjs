@@ -2,8 +2,9 @@
 // Staged-only developer gate. Reads index blobs, never dirty worktree edits.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { changedLineSet, evaluateSnapshot } from './changed-complexity.mjs';
 import { checkAddedRawMkdtemp } from './temp-dir-guard.mjs';
@@ -40,16 +41,63 @@ Run: node packages/agent-loop/scripts/sync-skill.mjs
 Then git add skills/agent-loop/SKILL.md packages/agent-loop/SKILL.md. Do not copy the file inside the hook.`;
 const SKILL_REMINDER = '[pre-commit] packages/agent-loop/src changed without an export-line change. Skill sync is not required for comments or unexported edits.';
 
-function scrubGitEnv(env) {
+const ownGitDirsCache = new Map();
+
+function safeRealpath(target) {
+  try {
+    return realpathSync(target);
+  } catch {
+    return resolve(target);
+  }
+}
+
+function isInsideDir(child, parent) {
+  if (!child || !parent) return false;
+  const rel = relative(safeRealpath(parent), safeRealpath(child));
+  return rel === '' || (!rel.startsWith('..') && !rel.startsWith('/'));
+}
+
+function stripAllGitEnv(env) {
   const next = { ...env };
   for (const key of GIT_ENV_KEYS) delete next[key];
+  return next;
+}
+
+function ownGitDirs(cwd) {
+  const key = safeRealpath(cwd);
+  if (ownGitDirsCache.has(key)) return ownGitDirsCache.get(key);
+  const res = spawnSync('git', ['rev-parse', '--absolute-git-dir', '--git-common-dir'], {
+    cwd,
+    env: stripAllGitEnv(process.env),
+    encoding: 'utf8',
+  });
+  const lines = (res.stdout ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
+  const entry = res.status === 0 && lines.length >= 2
+    ? { gitDir: safeRealpath(lines[0]), commonDir: safeRealpath(resolve(cwd, lines[1])) }
+    : null;
+  ownGitDirsCache.set(key, entry);
+  return entry;
+}
+
+function shouldKeepIndexFile(cwd, env) {
+  if (!env?.GIT_INDEX_FILE) return false;
+  const dirs = ownGitDirs(cwd);
+  if (!dirs) return false;
+  if (env.GIT_DIR && safeRealpath(resolve(cwd, env.GIT_DIR)) !== dirs.gitDir) return false;
+  const idxPath = resolve(cwd, env.GIT_INDEX_FILE);
+  return isInsideDir(idxPath, dirs.gitDir) || isInsideDir(idxPath, dirs.commonDir) || isInsideDir(idxPath, cwd);
+}
+
+function scrubGitEnv(env, cwd = '') {
+  const next = stripAllGitEnv(env);
+  if (cwd && shouldKeepIndexFile(cwd, env)) next.GIT_INDEX_FILE = resolve(cwd, env.GIT_INDEX_FILE);
   return next;
 }
 
 export function gitOutput(cwd, args, env = process.env) {
   const result = spawnSync('git', args, {
     cwd,
-    env: scrubGitEnv(env),
+    env: scrubGitEnv(env, cwd),
     encoding: 'utf8',
     maxBuffer: 32 * 1024 * 1024,
   });
@@ -63,7 +111,7 @@ export function gitOutput(cwd, args, env = process.env) {
 export function readGitBlob(cwd, spec, env = process.env) {
   const result = spawnSync('git', ['show', '--no-textconv', spec], {
     cwd,
-    env: scrubGitEnv(env),
+    env: scrubGitEnv(env, cwd),
     encoding: 'buffer',
     maxBuffer: 32 * 1024 * 1024,
   });
@@ -348,15 +396,57 @@ function commandDetail(result) {
   return `${result.stdout ?? ''}\n${result.stderr ?? ''}\n${result.error?.message ?? ''}`.trim();
 }
 
+const PRD_WATCH_PATHS = ['acceptance', 'doc/prd', 'skills', 'apps/web-console/lib/nav.ts'];
+const I18N_WATCH_PATHS = ['apps/web-console/lib/i18n'];
+
+function isCustomIndex(cwd, env) {
+  if (!shouldKeepIndexFile(cwd, env)) return false;
+  const dirs = ownGitDirs(cwd);
+  if (!dirs) return false;
+  return safeRealpath(resolve(cwd, env.GIT_INDEX_FILE)) !== safeRealpath(join(dirs.gitDir, 'index'));
+}
+
+function pathsDifferFromIndex(cwd, env, paths) {
+  if (isCustomIndex(cwd, env)) return true;
+  const diff = gitOutput(cwd, ['diff', '--name-only', '--', ...paths], env);
+  if (diff.status === 0 && diff.stdout.trim()) return true;
+  const untracked = gitOutput(cwd, ['ls-files', '--others', '--exclude-standard', '--', ...paths], env);
+  return untracked.status === 0 && Boolean(untracked.stdout.trim());
+}
+
+function linkIfPresent(from, to) {
+  if (!existsSync(from) || existsSync(to)) return;
+  try {
+    symlinkSync(from, to);
+  } catch {
+    // Best-effort symlink for node_modules in ephemeral snapshot.
+  }
+}
+
+function withIndexSnapshot(cwd, env, paths, body) {
+  if (!pathsDifferFromIndex(cwd, env, paths)) return body(cwd);
+  const snap = mkdtempSync(join(tmpdir(), 'ppeng-staged-snap-'));
+  try {
+    const out = gitOutput(cwd, ['checkout-index', '--all', '--force', `--prefix=${snap}/`], env);
+    if (out.status !== 0) return body(cwd);
+    linkIfPresent(join(cwd, 'node_modules'), join(snap, 'node_modules'));
+    return body(snap);
+  } finally {
+    rmSync(snap, { recursive: true, force: true });
+  }
+}
+
 function collectPrdFailures(cwd, env, files, spawn) {
   if (!files.some(isPrdInput)) return [];
   const script = join(SCRIPT_DIR, '../prd/build-catalog.mjs');
-  const result = spawn(process.execPath, [script, '--check', '--root', cwd], {
-    cwd,
-    env: scrubGitEnv(env),
-    encoding: 'utf8',
-    maxBuffer: 8 * 1024 * 1024,
-  });
+  const result = withIndexSnapshot(cwd, env, PRD_WATCH_PATHS, (rootDir) =>
+    spawn(process.execPath, [script, '--check', '--root', rootDir], {
+      cwd: rootDir,
+      env: stripAllGitEnv(env),
+      encoding: 'utf8',
+      maxBuffer: 8 * 1024 * 1024,
+    }),
+  );
   if ((result.status ?? 1) === 0) return [];
   const detail = commandDetail(result);
   const lines = [];
@@ -368,17 +458,20 @@ function collectPrdFailures(cwd, env, files, spawn) {
 
 function collectI18nFailures(cwd, env, files, spawn) {
   if (!files.some((file) => file.startsWith('apps/web-console/lib/i18n/'))) return [];
-  const result = spawn(process.execPath, [
-    '--experimental-strip-types',
-    '--import=./scripts/ci/test-tmpdir.mjs',
-    '--test',
-    'apps/web-console/lib/i18n/messages.test.ts',
-  ], {
-    cwd,
-    env: scrubGitEnv(env),
-    encoding: 'utf8',
-    maxBuffer: 8 * 1024 * 1024,
-  });
+  const tmpHelper = join(SCRIPT_DIR, 'test-tmpdir.mjs');
+  const result = withIndexSnapshot(cwd, env, I18N_WATCH_PATHS, (rootDir) =>
+    spawn(process.execPath, [
+      '--experimental-strip-types',
+      `--import=${tmpHelper}`,
+      '--test',
+      'apps/web-console/lib/i18n/messages.test.ts',
+    ], {
+      cwd: rootDir,
+      env: stripAllGitEnv(env),
+      encoding: 'utf8',
+      maxBuffer: 8 * 1024 * 1024,
+    }),
+  );
   if ((result.status ?? 1) === 0) return [];
   const detail = commandDetail(result);
   return [detail, I18N_GUIDE].filter(Boolean);

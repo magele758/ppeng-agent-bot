@@ -243,14 +243,20 @@ function isSameLockFile(current: Stats | undefined, expected: Stats): boolean {
   return Boolean(current && lockFileKeyMatches(current, expected));
 }
 
-function unlinkLedgerLock(lockPath: string, expected: Stats): void {
-  const current = lstatSync(lockPath, { throwIfNoEntry: false });
-  if (!isSameLockFile(current, expected)) return;
+const LEDGER_EVICT_SUFFIX = '.evict';
+
+function unlinkQuietly(filePath: string): void {
   try {
-    unlinkSync(lockPath);
+    unlinkSync(filePath);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
+}
+
+function unlinkLedgerLock(lockPath: string, expected: Stats): void {
+  const current = lstatSync(lockPath, { throwIfNoEntry: false });
+  if (!isSameLockFile(current, expected)) return;
+  unlinkQuietly(lockPath);
 }
 
 function tryOpenLedgerLock(lockPath: string): number | undefined {
@@ -262,14 +268,35 @@ function tryOpenLedgerLock(lockPath: string): number | undefined {
   }
 }
 
-function inspectLockState(lockPath: string, lockStaleMs: number): { retryNow: boolean; lockKey?: string } {
-  const lock = lstatSync(lockPath, { throwIfNoEntry: false });
-  if (!lock) return { retryNow: true };
-  if (Date.now() - lock.mtimeMs > lockStaleMs) {
-    unlinkLedgerLock(lockPath, lock);
-    return { retryNow: true };
+function tryAcquireLedgerEvict(evictPath: string, lockStaleMs: number): number | undefined {
+  const fd = tryOpenLedgerLock(evictPath);
+  if (fd !== undefined) return fd;
+  const stale = lstatSync(evictPath, { throwIfNoEntry: false });
+  if (!stale || Date.now() - stale.mtimeMs <= lockStaleMs) return undefined;
+  unlinkLedgerLock(evictPath, stale);
+  return tryOpenLedgerLock(evictPath);
+}
+
+function releaseEvictFd(evictPath: string, fd: number): void {
+  try {
+    unlinkLedgerLock(evictPath, fstatSync(fd));
+  } finally {
+    closeSync(fd);
   }
-  return { retryNow: false, lockKey: `${lock.dev}:${lock.ino}:${lock.mtimeMs}` };
+}
+
+function evictStaleLedgerLock(lockPath: string, expected: Stats, lockStaleMs: number): number | undefined {
+  const evictPath = `${lockPath}${LEDGER_EVICT_SUFFIX}`;
+  const evictFd = tryAcquireLedgerEvict(evictPath, lockStaleMs);
+  if (evictFd === undefined) return undefined;
+  try {
+    const current = lstatSync(lockPath, { throwIfNoEntry: false });
+    if (!isSameLockFile(current, expected)) return undefined;
+    unlinkQuietly(lockPath);
+    return tryOpenLedgerLock(lockPath);
+  } finally {
+    releaseEvictFd(evictPath, evictFd);
+  }
 }
 
 function nextLockSleepMs(backoffMs: number, remainingMs: number): number {
@@ -282,17 +309,27 @@ function resetLockBackoff(state: LedgerLockWait): void {
   state.backoffMs = LOCK_RETRY_INITIAL_MS;
 }
 
-function advanceLockWait(lockPath: string, lockStaleMs: number, state: LedgerLockWait): number | undefined {
-  const inspected = inspectLockState(lockPath, lockStaleMs);
-  if (inspected.retryNow) {
-    resetLockBackoff(state);
-    return tryOpenLedgerLock(lockPath);
-  }
-  if (inspected.lockKey !== state.lastLockKey) {
-    state.lastLockKey = inspected.lockKey;
+function trackLockWaitKey(lock: Stats, state: LedgerLockWait): undefined {
+  const lockKey = `${lock.dev}:${lock.ino}:${lock.mtimeMs}`;
+  if (lockKey !== state.lastLockKey) {
+    state.lastLockKey = lockKey;
     state.backoffMs = LOCK_RETRY_INITIAL_MS;
   }
   return undefined;
+}
+
+function advanceLockWait(lockPath: string, lockStaleMs: number, state: LedgerLockWait): number | undefined {
+  const lock = lstatSync(lockPath, { throwIfNoEntry: false });
+  if (!lock) {
+    resetLockBackoff(state);
+    return tryOpenLedgerLock(lockPath);
+  }
+  if (Date.now() - lock.mtimeMs > lockStaleMs) {
+    const acquired = evictStaleLedgerLock(lockPath, lock, lockStaleMs);
+    if (acquired !== undefined) resetLockBackoff(state);
+    return acquired;
+  }
+  return trackLockWaitKey(lock, state);
 }
 
 function probeLedgerLock(lockPath: string, lockStaleMs: number, state: LedgerLockWait): number | undefined {

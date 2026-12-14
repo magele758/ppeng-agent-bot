@@ -31,11 +31,11 @@ const GATES = ['pairing', 'lifecycle', 'restart', 'concurrency'];
 const ORIGINAL_HOOKS = gitAllow(REPO_ROOT, ['config', '--get', 'core.hooksPath']).stdout.trim();
 
 function gitEnv(overrides = {}) {
-  const env = { ...process.env, ...overrides };
-  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY']) {
+  const env = { ...process.env };
+  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'NODE_TEST_CONTEXT']) {
     delete env[key];
   }
-  return env;
+  return { ...env, ...overrides };
 }
 
 function gitAllow(cwd, args) {
@@ -116,7 +116,7 @@ function cleanTempSource() {
   ].join('\n');
 }
 
-function checkCommit(root, env = process.env) {
+function checkCommit(root, env = gitEnv()) {
   return runPreCommitCheck({ cwd: root, env, silent: true });
 }
 
@@ -348,6 +348,8 @@ test('[AC:dev-time-ci-guardrails#AC-2] formal drift prints WHY and HOW; refreshe
 test('[AC:dev-time-ci-guardrails#AC-2] stale PRD --check fails with zero disk writes', (t) => {
   const root = initRepo(t, 'hooks-prd-');
   writeRepoFile(root, 'README.md', 'base\n');
+  writeRepoFile(root, 'skills/demo/SKILL.md', '---\nname: demo\ndescription: fixture skill\n---\n\n# demo\n');
+  writeRepoFile(root, 'doc/prd/core-cases.yaml', 'cases: []\n');
   commitAll(root, 'init');
   writeRepoFile(root, 'acceptance/foo.yaml', [
     'id: foo',
@@ -361,8 +363,6 @@ test('[AC:dev-time-ci-guardrails#AC-2] stale PRD --check fails with zero disk wr
     '    then: it fails without writing',
     '',
   ].join('\n'));
-  writeRepoFile(root, 'skills/demo/SKILL.md', '---\nname: demo\ndescription: fixture skill\n---\n\n# demo\n');
-  writeRepoFile(root, 'doc/prd/core-cases.yaml', 'cases: []\n');
   stage(root, 'acceptance/foo.yaml');
   const before = listFiles(root);
   const catalog = join(REPO_ROOT, 'doc/prd/catalog.json');
@@ -616,4 +616,98 @@ test('[AC:dev-time-ci-guardrails#AC-4] pre-commit on one tsx stays under 2s', (t
   assert.equal(result.status, 0, result.stderr);
   assert.ok(elapsed < 2000, `pre-commit wall-clock ${elapsed}ms`);
   console.log(`[dev-hooks] pre-commit wall-clock ${elapsed}ms`);
+});
+
+test('[AC:dev-time-ci-guardrails#AC-2] pre-commit honors GIT_INDEX_FILE and isolates dirty i18n edits', (t) => {
+  const root = initRepo(t, 'hooks-index-iso-');
+  writeRepoFile(root, 'README.md', 'base\n');
+  writeRepoFile(root, 'apps/web-console/lib/i18n/messages.test.ts', [
+    "import test from 'node:test';",
+    "import assert from 'node:assert/strict';",
+    "import { readFileSync } from 'node:fs';",
+    "test('parity', () => {",
+    "  const zh = readFileSync('apps/web-console/lib/i18n/zh.txt', 'utf8');",
+    "  const en = readFileSync('apps/web-console/lib/i18n/en.txt', 'utf8');",
+    "  assert.equal(zh.trim(), en.trim());",
+    '});',
+    '',
+  ].join('\n'));
+  writeRepoFile(root, 'apps/web-console/lib/i18n/zh.txt', 'ok\n');
+  writeRepoFile(root, 'apps/web-console/lib/i18n/en.txt', 'ok\n');
+  commitAll(root, 'init');
+
+  // Stage matching zh+en, then leave a dirty broken zh in the working tree: index must still pass.
+  writeRepoFile(root, 'apps/web-console/lib/i18n/zh.txt', 'v2\n');
+  writeRepoFile(root, 'apps/web-console/lib/i18n/en.txt', 'v2\n');
+  stage(root, 'apps/web-console/lib/i18n/zh.txt');
+  stage(root, 'apps/web-console/lib/i18n/en.txt');
+  writeRepoFile(root, 'apps/web-console/lib/i18n/zh.txt', 'dirty-broken\n');
+  const cleanIndex = checkCommit(root);
+  assert.equal(cleanIndex.ok, true, joined(cleanIndex));
+
+  // Reverse: stage broken zh!=en, then fix zh only in dirty working tree: index must STILL FAIL!
+  writeRepoFile(root, 'apps/web-console/lib/i18n/zh.txt', 'staged-broken\n');
+  stage(root, 'apps/web-console/lib/i18n/zh.txt');
+  writeRepoFile(root, 'apps/web-console/lib/i18n/zh.txt', 'v2\n');
+  const brokenIndex = checkCommit(root);
+  assert.equal(brokenIndex.ok, false, 'staged i18n mismatch must fail even when working tree is fixed');
+  assert.match(joined(brokenIndex), /zh\/en leaf keys diverged/);
+
+  // Verify GIT_INDEX_FILE inside .git is preserved (e.g. git commit -o partial commit).
+  const altIndex = join(root, '.git/alt-index');
+  const envWithAlt = gitEnv({ GIT_INDEX_FILE: altIndex });
+  const readTree = spawnSync('git', ['read-tree', 'HEAD'], { cwd: root, env: envWithAlt, encoding: 'utf8' });
+  assert.equal(readTree.status, 0, readTree.stderr);
+  writeRepoFile(root, STRIP, stripFile(5));
+  const addAlt = spawnSync('git', ['add', '--', STRIP], { cwd: root, env: envWithAlt, encoding: 'utf8' });
+  assert.equal(addAlt.status, 0, addAlt.stderr);
+  const altResult = runPreCommitCheck({ cwd: root, env: envWithAlt, silent: true });
+  assert.equal(altResult.ok, false);
+  assert.match(joined(altResult), /complexity 6/);
+});
+
+test('[AC:dev-time-ci-guardrails#AC-4] pre-push isolates committed checks from dirty working-tree edits', (t) => {
+  const root = initRepo(t, 'hooks-push-iso-');
+  writeRepoFile(root, 'README.md', 'base\n');
+  writeRepoFile(root, 'scripts/ci/test-tmpdir.mjs', 'export {};\n');
+  writeRepoFile(root, 'apps/web-console/lib/i18n/messages.test.ts', [
+    "import test from 'node:test';",
+    "import assert from 'node:assert/strict';",
+    "import { readFileSync } from 'node:fs';",
+    "test('parity', () => {",
+    "  const zh = readFileSync('apps/web-console/lib/i18n/zh.txt', 'utf8');",
+    "  const en = readFileSync('apps/web-console/lib/i18n/en.txt', 'utf8');",
+    "  assert.equal(zh.trim(), en.trim());",
+    '});',
+    '',
+  ].join('\n'));
+  writeRepoFile(root, 'apps/web-console/lib/i18n/zh.txt', 'v1\n');
+  writeRepoFile(root, 'apps/web-console/lib/i18n/en.txt', 'v1\n');
+  commitAll(root, 'init');
+  setOriginMain(root);
+
+  // Commit valid matching v2, then break zh only in dirty working tree: hook push must pass!
+  writeRepoFile(root, 'apps/web-console/lib/i18n/zh.txt', 'v2\n');
+  writeRepoFile(root, 'apps/web-console/lib/i18n/en.txt', 'v2\n');
+  commitAll(root, 'v2');
+  const goodHead = git(root, ['rev-parse', 'HEAD']);
+  writeRepoFile(root, 'apps/web-console/lib/i18n/zh.txt', 'dirty-uncommitted-mismatch\n');
+  const pushedGood = runPrePushCheck({
+    cwd: root,
+    env: gitEnv(),
+    stdin: `refs/heads/topic ${goodHead} refs/heads/topic ${'0'.repeat(40)}\n`,
+  });
+  assert.equal(pushedGood.ok, true, joined(pushedGood));
+
+  // Reverse: commit broken zh!=en, then fix zh only in dirty working tree: hook push must STILL FAIL!
+  writeRepoFile(root, 'apps/web-console/lib/i18n/zh.txt', 'committed-broken\n');
+  commitAll(root, 'broken');
+  const brokenHead = git(root, ['rev-parse', 'HEAD']);
+  writeRepoFile(root, 'apps/web-console/lib/i18n/zh.txt', 'v2\n');
+  const pushedBad = runPrePushCheck({
+    cwd: root,
+    env: gitEnv(),
+    stdin: `refs/heads/topic ${brokenHead} refs/heads/topic ${'0'.repeat(40)}\n`,
+  });
+  assert.equal(pushedBad.ok, false, 'broken committed i18n must fail pre-push even when working tree is fixed');
 });

@@ -12,7 +12,7 @@ import { attachIsolatedTmp } from './test-tmpdir.mjs';
 import { ROOT, discoverTests } from './test-partition.mjs';
 import { defaultTestConcurrency, orderLongestFirst, parseShardSpec, shardFilesLpt } from './lpt-shard.mjs';
 
-const PREFIXES = ['packages/core/test/', 'apps/web-console/lib/', 'apps/web-console/components/'];
+const PREFIXES = ['packages/core/test/', 'apps/web-console/lib/', 'apps/web-console/components/', 'apps/web-console/styles/'];
 // Shard 1 also runs agent-loop Vitest (~38s wall across 4 workers), so seed its LPT bucket
 // to shift node tests to shard 2 and balance total wall time across both shards.
 const VITEST_HEADSTART_MS = 140_000;

@@ -7,6 +7,9 @@
     "node": ">=22"
   },
   "scripts": {
+    "prepare": "node scripts/ci/install-hooks.mjs",
+    "hooks:install": "node scripts/ci/install-hooks.mjs",
+    "preflight": "node scripts/ci/pre-push-check.mjs --preflight",
     "build": "node scripts/build-workspace.mjs && pnpm run build:web-console",
     "test": "pnpm run build && pnpm run test:unit",
     "test:unit": "node --experimental-strip-types --import=./scripts/ci/test-tmpdir.mjs --test --test-concurrency=1 \"packages/core/test/**/*.test.js\" \"packages/core/test/**/*.test.ts\" \"packages/capability-gateway/test/**/*.test.js\" \"packages/agent-sre/test/**/*.test.js\" \"packages/agent-stock/test/**/*.test.js\" \"packages/agent-homeiot/test/**/*.test.js\" \"packages/agent-erp/test/**/*.test.js\" \"apps/web-console/lib/**/*.test.ts\" \"apps/web-console/components/**/*.test.ts\" \"apps/web-console/styles/**/*.test.ts\" \"apps/daemon/test/**/*.test.ts\" \"scripts/**/*.test.mjs\" \"apps/desktop/src/**/*.test.ts\"",

@@ -274,6 +274,11 @@ Card reads/writes only through the existing quiet-hours API. i18n zh+en.
 
 把 HTTPS 和 Tailscale 访问整合到项目启动流程里，以后 pnpm run dev 启动就能直接访问，端口变化也自动更新转发地址。别泄露隐私
 
+## dev-time-ci-guardrails
+开发期提交前与推送前防呆钩子在本地拦住高频 CI 红灯
+
+不能在开发的时候加固或者提醒吗？现在天天 action 都在报错，根本没起到保护的作用，要在提交和推送阶段就把高频 CI 失败拦在本地并给出明确修复指引。
+
 ## diagnostic-safety-scope
 远程诊断与后台通知保持正确权限边界
 

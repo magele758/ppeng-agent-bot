@@ -189,7 +189,7 @@ function missingCredentialResult(target) {
 async function readBodySnippet(response, env) {
   try {
     const text = typeof response?.text === 'function' ? await response.text() : '';
-    return redactLiveModelSecrets(String(text ?? '').slice(0, 240), env);
+    return redactLiveModelSecrets(String(text ?? ''), env).slice(0, 240);
   } catch {
     return '';
   }

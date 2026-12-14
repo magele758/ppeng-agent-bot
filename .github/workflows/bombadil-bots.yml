@@ -48,8 +48,8 @@ jobs:
           code=$?
           set -e
           if [ "$code" -eq 2 ]; then
-            echo "::error title=Bot transcript ownership violated::Clean Bot exploration found a transcript ownership violation. Traces are under test-results/bombadil. Reproduce with --reproduce."
-            echo "Bot transcript ownership violated. Inspect traces under \`test-results/bombadil\` and reproduce with \`--reproduce\`." >> "$GITHUB_STEP_SUMMARY"
+            echo "::error title=Bot transcript ownership violated::Clean Bot exploration found a transcript ownership violation. Inspect traces under test-results/bombadil and re-run locally with: pnpm run test:stability:bots -- --time-limit 90s"
+            echo "Bot transcript ownership violated. Inspect traces under \`test-results/bombadil\` and re-run locally with \`pnpm run test:stability:bots -- --time-limit 90s\`." >> "$GITHUB_STEP_SUMMARY"
             exit 2
           fi
           exit "$code"

@@ -264,6 +264,25 @@ test('CLI probe against local 401 server soft-skips and unknown stays red', asyn
     timeoutMs: 2000
   });
   assert.equal(missingModels.usable, true);
+
+  const key = 'sk-boundary-secret-0123456789abcdef';
+  const straddlingBody = `${'x'.repeat(230)}${key}-tail`;
+  const boundary = await probeLiveModel({
+    env: isolatedEnv(dir, {
+      RAW_AGENT_API_KEY: key,
+      RAW_AGENT_BASE_URL: 'https://example.test/v1'
+    }),
+    fetchImpl: async () => ({
+      ok: false,
+      status: 401,
+      text: async () => straddlingBody
+    }),
+    timeoutMs: 2000
+  });
+  assert.equal(boundary.usable, false);
+  assert.equal(boundary.kind, 'auth');
+  assert.equal(boundary.detail.includes('sk-boundary'), false, `partial key leaked: ${boundary.detail}`);
+  assert.equal(boundary.detail.includes(key.slice(0, 12)), false, `key prefix leaked: ${boundary.detail}`);
 });
 
 test('remote-smoke and compact-ab-eval share probe skip contract', () => {

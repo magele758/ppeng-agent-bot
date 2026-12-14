@@ -294,6 +294,9 @@ test('npm-v tag 与包版本不一致时在 release gate 前失败 [AC:npm-auto-
   assert.match(mismatch.stderr, /npm-v0\.0\.0/);
   assert.match(mismatch.stderr, /does not match/);
   assert.equal(workflow.jobs.select.outputs.publish, '${{ steps.decide.outputs.publish }}');
+  const decideStep = workflow.jobs.select.steps.find((step) => step.id === 'decide');
+  assert.equal(decideStep.shell, 'bash');
+  assert.match(decideStep.run, /set -euo pipefail/);
   assert.match(workflow.jobs['release-gate'].if, /needs\.select\.outputs\.publish == 'true'/);
   assert.match(selectScript, /tagMismatchMessage/);
   assert.match(selectScript, /versionRequiredByRef/);

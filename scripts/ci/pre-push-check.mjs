@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Bounded pre-push / preflight gate. Reads committed blobs, never dirty WIP.
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -221,6 +221,64 @@ function tscForRange(cwd, env, files, spawn) {
   return tscOutcome(result, sources, cwd, command);
 }
 
+function headMatchesCleanTip(cwd, env, tip) {
+  const head = gitOutput(cwd, ['rev-parse', 'HEAD'], env);
+  if (head.status !== 0 || head.stdout.trim() !== tip) return false;
+  const status = gitOutput(cwd, ['status', '--porcelain', '--untracked-files=normal'], env);
+  return status.status === 0 && !status.stdout.trim();
+}
+
+function linkIfPresent(from, to) {
+  if (!existsSync(from) || existsSync(to)) return;
+  try {
+    symlinkSync(from, to);
+  } catch {
+    // Best-effort symlink for build/deps inside ephemeral worktree.
+  }
+}
+
+function linkWorkspaceDists(cwd, snap, parentDir) {
+  const absParent = join(cwd, parentDir);
+  if (!existsSync(absParent)) return;
+  for (const entry of readdirSync(absParent, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    linkIfPresent(join(absParent, entry.name, 'dist'), join(snap, parentDir, entry.name, 'dist'));
+  }
+}
+
+function withTipWorktree(cwd, env, tip, body) {
+  if (headMatchesCleanTip(cwd, env, tip)) return body(cwd);
+  const snap = mkdtempSync(join(tmpdir(), 'ppeng-pre-push-wt-'));
+  let added = false;
+  try {
+    const add = gitOutput(cwd, ['worktree', 'add', '--detach', snap, tip], env);
+    if (add.status !== 0) return body(cwd);
+    added = true;
+    linkIfPresent(join(cwd, 'node_modules'), join(snap, 'node_modules'));
+    linkWorkspaceDists(cwd, snap, 'packages');
+    linkWorkspaceDists(cwd, snap, 'apps');
+    return body(snap);
+  } finally {
+    if (added) gitOutput(cwd, ['worktree', 'remove', '--force', snap], env);
+    rmSync(snap, { recursive: true, force: true });
+  }
+}
+
+function needsWorktreeChecks(cwd, env, range, files) {
+  if (acceptanceNeeded(cwd, env, range, files)) return true;
+  if (files.some((file) => isEligibleUnitTestFile(file))) return true;
+  if (tscSources(files).length > 0) return true;
+  return files.some((file) => file.endsWith('.css') || file.startsWith('apps/web-console/lib/i18n/') || /^scripts\/dev-lab/.test(file));
+}
+
+function runWorktreeChecks(targetCwd, env, range, files, wantAcceptance, spawn) {
+  const failures = [...affectedForRange(targetCwd, env, files, spawn)];
+  if (wantAcceptance) failures.push(...acceptanceForRange(targetCwd, env, spawn));
+  failures.push(...flakeForRange(targetCwd, env, range, files, spawn));
+  failures.push(...tscForRange(targetCwd, env, files, spawn));
+  return failures;
+}
+
 function checkRange(cwd, env, range, spawn) {
   const listed = namesBetween(cwd, env, range.base, range.tip);
   if (listed.error) return { failures: [`[pre-push] ${listed.error}`], notes: [] };
@@ -230,11 +288,11 @@ function checkRange(cwd, env, range, spawn) {
     ...complexity.failures,
     ...collectTempDirFailures(rangeDiff(cwd, range.base, range.tip, env), '[pre-push]'),
     ...formalForRange(cwd, env, range),
-    ...affectedForRange(cwd, env, files, spawn),
   ];
-  if (acceptanceNeeded(cwd, env, range, files)) failures.push(...acceptanceForRange(cwd, env, spawn));
-  failures.push(...flakeForRange(cwd, env, range, files, spawn));
-  failures.push(...tscForRange(cwd, env, files, spawn));
+  const wantAcceptance = acceptanceNeeded(cwd, env, range, files);
+  if (needsWorktreeChecks(cwd, env, range, files)) {
+    failures.push(...withTipWorktree(cwd, env, range.tip, (snap) => runWorktreeChecks(snap, env, range, files, wantAcceptance, spawn)));
+  }
   return { failures, notes: complexity.notes };
 }
 

@@ -2942,6 +2942,12 @@ Kernel handoff states must not map to implement delivery success
 - `scripts/test/dev-tailnet-https.test.mjs`
 - `scripts/test/dev-tailnet-start.test.mjs`
 
+### dev-time-ci-guardrails
+
+开发期提交前与推送前防呆钩子在本地拦住高频 CI 红灯
+
+- `scripts/test/dev-hooks.test.mjs`
+
 ### diagnostic-safety-scope
 
 远程诊断与后台通知保持正确权限边界

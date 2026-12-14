@@ -9,6 +9,7 @@
 - Python 相关任务优先用 conda 创建独立虚拟环境再执行，避免污染全局。
 - **前端用户可见文案走 i18n**：禁止硬编码中英文；必须 `const { t } = useI18n();` + `t('namespace.key')`（`apps/web-console/lib/i18n`）。新增能力同步改 zh/en 同一套 key。语言偏好走 Lab UI + 数据库用户配置（`localStorage` 仅缓存与旧数据迁移），禁止 `RAW_AGENT_LANG` 等语言 env。详见下方「前端 i18n」。
 - **`apps/web-console` 的 CRAP 按 0% 覆盖棘轮，不要往已超标函数里加分支**：计分范围含 `apps/web-console` 的 `.ts`/`.tsx`（`scripts/crap/crap-gate.mjs` 的 `SOURCE_ROOTS`），但覆盖率只来自 `test:unit` 的 V8（`dist` + source map，或测试直接执行的源文件）和 agent-loop vitest。`ts.transpileModule` 再 `new Function` 的组件测试记在内存脚本上，**不算**源文件覆盖。因此这些函数覆盖率是 0。`allowedCrap` 在覆盖率为 0 时等于基线分，没有 `× 1.05 + 1`。圈复杂度每多一个 `if` / `?:` / `&&` / `||` / `??` / 循环，CRAP = `C² + C`。已超过阈值 30 的函数（0% 时复杂度 ≥ 6）禁止再加判断；新判断放进复杂度 ≤ 5 的新函数（0% 时 CRAP ≤ 30，不会变成新违规）。基线按 PR 基线提交的源码现算，不是当前分数。日常快捷门禁 `scripts/ci/changed-complexity.mjs` 已按同样零覆盖棘轮拦控制台非测试源码改动（新增/新超标复杂度 ≥ 6 或已超标函数增分支即失败），不必等合进主干或定时 Full validation。详见 `doc/CRAP_GATE.md`。
+- **提交前钩子（开发时加固）**：`pnpm install` 的 `prepare` 会把 `core.hooksPath` 设为 `.githooks`（worktree 安全；`CI=true` 不改 git config）。`pre-commit` 只检查暂存文件：web-console 复杂度（0% 覆盖时 C≥6 失败，含 `BotGoalLiveStrip.tsx` 这类已接近上限的函数）、测试里新增的 `mkdtempSync(tmpdir())`、落在 `specs/formal/*-review.json` 里的文件的 SHA-256、`acceptance/*.yaml` / `doc/prd/core-cases.yaml` / `skills/**/SKILL.md` 引起的 PRD 目录、`apps/web-console/lib/i18n/` 的中英 key、`packages/agent-loop` 导出与 `skills/agent-loop/SKILL.md`。不要 `git commit --no-verify`。推送前钩子跑有界的 changed-scope 检查；紧急情况只有人可以设 `SKIP_PRE_PUSH=1` 或 `git push --no-verify`，Agent 禁止自己使用。等价本地命令：`pnpm run preflight`。formal 指纹禁止为了过门禁批量刷新。
 - **验收优先（核心指令）：禁止停下来等批准。** 新需求 / 行为变更当轮写 [`acceptance/<id>.yaml`](skills/acceptance-first/SKILL.md)（直接 `approved`，`notes` 含 `assumedApproval: standing-order-2026-10-22`），接着写标题带 `[AC:<id>#<AC-n>]` 的失败测试并实现，通过后改 `implemented`。禁止把 Given/When/Then 贴出来问「是否正确完整」，禁止说「确认后我再改」，禁止派「只起草标准」的子任务。改已有标准、和旧规格冲突、两种做法都说得通，都同一轮做完，回复里用一句话说明。只有用户原话明确说先看标准或先别写代码时才停。禁止删/弱化标准来过门禁（用 `retired` + `retiredReason`）。门禁 `pnpm run test:acceptance`。详见 `skills/acceptance-first/SKILL.md`、`doc/ACCEPTANCE_GATE.md`。
 - **做完先审查再合并（核心指令）：** 功能或修复做完后先 review。没问题就 commit、开 PR、合并，不要等用户再说「合并 PR」。review 有问题先改到通过再提交。不要 force push，不要跳过 hooks。用户明确说先别提交或先别合并时才停。
 - **合并冲突不要停下来等（核心指令）：** PR 和 main 冲突，或两个修复 PR 改到同一处时，当轮解开并合并。用 merge 接上 main，不要 force push。生成的产品目录冲突跑 `node scripts/prd/build-catalog.mjs` 重写，不要手改。已经合进 main 的实现留下来，只把还没有的测试或缺口补上去。冲突不是关掉 PR、也不是停下来等用户的理由。只有用户原话明确说先别合并时才停。
@@ -19,6 +20,7 @@
 ## Learned Workspace Facts
 
 - 完整产品文档与规格入口是 `pnpm feature-map` 和 `doc/prd/README.md`。定位产品行为用 `pnpm feature-map <用户叫法>`（如「串线」「左侧边栏」）。机器读取用 `node scripts/prd/feature-map.mjs --json <词>`。入口、实现和验证映射维护在 `doc/prd/core-cases.yaml`，改动后运行 `node scripts/prd/build-catalog.mjs`。
+- **本地防呆速查**：测试临时目录一律用 `createTempDir(t, prefix)`（禁止裸 `mkdtempSync(tmpdir())`）；formal 预检命令是 `node scripts/ci/reviewed-verification-inputs.mjs`；PRD 目录过期时运行 `node scripts/prd/build-catalog.mjs` 并提交生成物，不要手改。
 
 - **手册目录**：专题文档见 [`doc/README.md`](doc/README.md)；项目入口为根目录 `README.md` / `README.zh.md`
 - 模型通过 `.env` 配置，支持 `openai-compatible`，需 `RAW_AGENT_BASE_URL`、`RAW_AGENT_API_KEY`、`RAW_AGENT_MODEL_NAME`
