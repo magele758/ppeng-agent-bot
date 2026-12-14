@@ -713,4 +713,17 @@ test('[AC:dev-time-ci-guardrails#AC-4] pre-push isolates committed checks from d
     stdin: `refs/heads/topic ${brokenHead} refs/heads/topic ${'0'.repeat(40)}\n`,
   });
   assert.equal(pushedBad.ok, false, 'broken committed i18n must fail pre-push even when working tree is fixed');
+
+  // Verify outer GIT_DIR from real `git push` hook env is stripped before spawning child tests.
+  let seenGitDir = 'unset';
+  runPrePushCheck({
+    cwd: root,
+    env: gitEnv({ GIT_DIR: join(root, '.git') }),
+    stdin: `refs/heads/topic ${goodHead} refs/heads/topic ${'0'.repeat(40)}\n`,
+    spawnSync: (_cmd, _args, opts) => {
+      seenGitDir = opts?.env?.GIT_DIR ?? '';
+      return { status: 0, stdout: '', stderr: '' };
+    },
+  });
+  assert.equal(seenGitDir, '', 'pre-push must strip GIT_DIR before spawning child checks');
 });

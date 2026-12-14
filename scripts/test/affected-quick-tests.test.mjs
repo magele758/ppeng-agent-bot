@@ -27,8 +27,16 @@ function writeRel(root, rel, text) {
   writeFileSync(abs, text);
 }
 
+const GIT_ENV_KEYS = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY'];
+
+function cleanGitEnv(base = process.env) {
+  const env = { ...base };
+  for (const key of GIT_ENV_KEYS) delete env[key];
+  return env;
+}
+
 function git(cwd, args) {
-  const result = spawnSync('git', args, { cwd, encoding: 'utf8' });
+  const result = spawnSync('git', args, { cwd, env: cleanGitEnv(), encoding: 'utf8' });
   if (result.status !== 0) throw new Error(`git ${args.join(' ')}: ${result.stderr}`);
   return result.stdout.trim();
 }
@@ -40,7 +48,7 @@ function initRepo(root) {
 }
 
 function cliEnv(extra = {}) {
-  const env = { ...process.env, ...extra };
+  const env = { ...cleanGitEnv(), ...extra };
   if (!Object.hasOwn(extra, 'GITHUB_EVENT_NAME')) delete env.GITHUB_EVENT_NAME;
   if (!Object.hasOwn(extra, 'CI_PUSH_BEFORE')) delete env.CI_PUSH_BEFORE;
   if (!Object.hasOwn(extra, 'CI_PR_BASE_SHA')) delete env.CI_PR_BASE_SHA;

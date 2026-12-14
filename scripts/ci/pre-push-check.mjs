@@ -290,11 +290,20 @@ function needsWorktreeChecks(cwd, env, range, files) {
   );
 }
 
+const CHILD_GIT_ENV_KEYS = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY'];
+
+function cleanChildEnv(env) {
+  const next = { ...env };
+  for (const key of CHILD_GIT_ENV_KEYS) delete next[key];
+  return next;
+}
+
 function runWorktreeChecks(targetCwd, env, range, files, wantAcceptance, spawn) {
-  const failures = [...affectedForRange(targetCwd, env, files, spawn)];
-  if (wantAcceptance) failures.push(...acceptanceForRange(targetCwd, env, spawn));
-  failures.push(...flakeForRange(targetCwd, env, range, files, spawn));
-  failures.push(...tscForRange(targetCwd, env, files, spawn));
+  const childEnv = cleanChildEnv(env);
+  const failures = [...affectedForRange(targetCwd, childEnv, files, spawn)];
+  if (wantAcceptance) failures.push(...acceptanceForRange(targetCwd, childEnv, spawn));
+  failures.push(...flakeForRange(targetCwd, childEnv, range, files, spawn));
+  failures.push(...tscForRange(targetCwd, childEnv, files, spawn));
   return failures;
 }
 
