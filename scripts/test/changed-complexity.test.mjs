@@ -4,10 +4,14 @@ import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createTempDir } from './helpers/create-temp-dir.mjs';
 import { spawnSync } from 'node:child_process';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { allowedCrap, crapScore } from '../crap/crap-lib.mjs';
 import {
   changedLineSet,
   comparisonBase,
   complexityLimitFor,
+  evaluateSnapshot,
   isWebConsoleCrapSource,
   isWebConsolePath,
   maxComplexityAtZeroCoverage,
@@ -16,6 +20,38 @@ import {
   zeroCoverageCrap,
   COMPLEXITY_LIMIT,
 } from '../ci/changed-complexity.mjs';
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const COMPLEXITY_CLI = join(REPO_ROOT, 'scripts/ci/changed-complexity.mjs');
+
+function fnSource(name, ifs, note = '') {
+  return `export function ${name}(x: number) {\n${note ? `  const tag = '${note}';\n` : ''}${Array.from({ length: ifs }, () => '  if (x) return 1;\n').join('')}  return 0;\n}\n`;
+}
+
+function initRepo(t, prefix) {
+  const root = createTempDir(t, prefix);
+  git(root, ['init', '-b', 'main']);
+  git(root, ['config', 'user.email', 'ci@example.com']);
+  git(root, ['config', 'user.name', 'ci']);
+  return root;
+}
+
+function requiredCoveragePct(complexity, threshold = 30) {
+  if (complexity <= 0) return 0;
+  const room = threshold - complexity;
+  if (room <= 0) return 100;
+  return Math.ceil((1 - Math.cbrt(room / (complexity * complexity))) * 100);
+}
+
+function runComplexityCli(cwd, args = [], envOverrides = {}) {
+  const env = { ...process.env };
+  delete env.GITHUB_EVENT_NAME;
+  delete env.CI_PUSH_BEFORE;
+  delete env.CI_PR_BASE_SHA;
+  delete env.CHANGED_COMPLEXITY_BASE;
+  Object.assign(env, envOverrides);
+  return spawnSync(process.execPath, [COMPLEXITY_CLI, ...args], { cwd, encoding: 'utf8', env });
+}
 
 function git(cwd, args) {
   const result = spawnSync('git', args, { cwd, encoding: 'utf8' });
@@ -175,4 +211,93 @@ test('web-console quick gate fails a touched complexity-6 function and growing b
   assert.ok(!found.some((fn) => fn.file === 'apps/web-console/lib/shrunk.ts'), 'shrinking baseline debt must pass ratchet');
   assert.ok(!found.some((fn) => fn.file === 'apps/web-console/components/JsxPanel.test.ts'), 'web-console test files are not scored by CRAP');
   assert.ok(!found.some((fn) => fn.file === 'packages/core/src/svc.ts'), 'backend under hard cap must not be zero-coverage-killed');
+});
+
+test('evaluateSnapshot flags a web-console complexity-6 function', () => {
+  const { hits, warnings } = evaluateSnapshot('apps/web-console/lib/bad.ts', fnSource('bad', 5), '', { changedLines: null });
+  assert.ok(hits.some((fn) => fn.name === 'bad' && fn.complexity === 6 && fn.rule === 'web-console-zero-coverage'));
+  assert.deepEqual(warnings, []);
+});
+
+test('daemon serveStatic-like growth 9 to 10 with coverage 0 baseline fails', () => {
+  const file = 'apps/daemon/src/server.ts';
+  const priorText = fnSource('serveStatic', 8);
+  const nextText = fnSource('serveStatic', 9);
+  const baselineMap = {
+    [`${file}::serveStatic`]: { crap: 90, complexity: 9, coverage: 0 },
+  };
+  const { hits } = evaluateSnapshot(file, nextText, priorText, { baselineMap, changedLines: null });
+  assert.ok(hits.some((fn) => fn.name === 'serveStatic' && fn.rule === 'baseline-zero-coverage-growth' && fn.complexity === 10));
+});
+
+test('new daemon function C>=6 in an uncovered file fails', () => {
+  const file = 'apps/daemon/src/server.ts';
+  const priorText = fnSource('serveStatic', 8);
+  const nextText = `${priorText}${fnSource('fresh', 5)}`;
+  const baselineMap = {
+    [`${file}::serveStatic`]: { crap: 90, complexity: 9, coverage: 0 },
+  };
+  const { hits } = evaluateSnapshot(file, nextText, priorText, { baselineMap, changedLines: null });
+  assert.ok(hits.some((fn) => fn.name === 'fresh' && fn.complexity === 6 && fn.rule === 'uncovered-file-new-function'));
+});
+
+test('packages/core C=6 without baseline warns with required coverage and does not hit', () => {
+  const { hits, warnings } = evaluateSnapshot('packages/core/src/bad.ts', fnSource('bad', 5), '', { changedLines: null });
+  assert.deepEqual(hits, []);
+  assert.ok(warnings.length > 0);
+  assert.equal(warnings[0].name, 'bad');
+  assert.equal(warnings[0].complexity, 6);
+  assert.equal(warnings[0].requiredCoveragePct, requiredCoveragePct(6));
+  assert.match(String(warnings[0].requiredCoveragePct), /^\d+$/);
+});
+
+test('packages function with coverage>0 whose proxy CRAP exceeds allowedCrap fails', () => {
+  const file = 'packages/core/src/svc.ts';
+  const priorCrap = crapScore(10, 0.5);
+  const baselineMap = {
+    [`${file}::svc`]: { crap: priorCrap, complexity: 10, coverage: 0.5 },
+  };
+  assert.ok(crapScore(12, 0.5) > allowedCrap(priorCrap, 0.5));
+  const { hits } = evaluateSnapshot(file, fnSource('svc', 11), fnSource('svc', 9), { baselineMap, changedLines: null });
+  assert.ok(hits.some((fn) => fn.name === 'svc' && fn.rule === 'baseline-crap-proxy' && fn.complexity === 12));
+});
+
+test('untracked new web-console source with C>=6 is caught by overComplexChanges', (t) => {
+  const root = initRepo(t, 'complexity-untracked-');
+  writeFileSync(join(root, 'README.md'), 'root\n');
+  git(root, ['add', '.']);
+  git(root, ['commit', '-m', 'root']);
+  mkdirSync(join(root, 'apps/web-console/lib'), { recursive: true });
+  writeFileSync(join(root, 'apps/web-console/lib/fresh.ts'), fnSource('fresh', 5));
+  const found = overComplexChanges(root);
+  assert.ok(found.some((fn) => fn.file === 'apps/web-console/lib/fresh.ts' && fn.complexity === 6));
+});
+
+test('dirty unstaged complexity growth is caught', (t) => {
+  const root = initRepo(t, 'complexity-dirty-');
+  mkdirSync(join(root, 'packages/core/src'), { recursive: true });
+  writeFileSync(join(root, 'packages/core/src/hot.ts'), fnSource('hot', 29));
+  git(root, ['add', '.']);
+  git(root, ['commit', '-m', 'base']);
+  writeFileSync(join(root, 'packages/core/src/hot.ts'), fnSource('hot', 30));
+  const found = overComplexChanges(root);
+  assert.ok(found.some((fn) => fn.file === 'packages/core/src/hot.ts' && fn.name === 'hot' && fn.complexity === 31));
+});
+
+test('CLI exits 1 when GITHUB_EVENT_NAME=push and CI_PUSH_BEFORE missing or all-zero', (t) => {
+  const root = initRepo(t, 'complexity-push-closed-');
+  writeFileSync(join(root, 'README.md'), 'root\n');
+  git(root, ['add', '.']);
+  git(root, ['commit', '-m', 'root']);
+
+  const missing = runComplexityCli(root, [], { GITHUB_EVENT_NAME: 'push' });
+  assert.equal(missing.status, 1, missing.stderr);
+  assert.match(`${missing.stderr}${missing.stdout}`, /CI_PUSH_BEFORE|refusing to shrink/);
+
+  const zero = runComplexityCli(root, [], {
+    GITHUB_EVENT_NAME: 'push',
+    CI_PUSH_BEFORE: '0000000000000000000000000000000000000000',
+  });
+  assert.equal(zero.status, 1, zero.stderr);
+  assert.match(`${zero.stderr}${zero.stdout}`, /CI_PUSH_BEFORE|refusing to shrink/);
 });

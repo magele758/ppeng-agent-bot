@@ -20,6 +20,10 @@ const accepted = [
   'apps/daemon/test/nested/bot.test.ts',
   'apps/web-console/lib/baz.test.ts',
   'apps/web-console/lib/nested/view.test.mjs',
+  'apps/web-console/components/foo.test.ts',
+  'apps/web-console/styles/glass.test.ts',
+  'packages/agent-loop/src/runtime/agent-loop.test.ts',
+  'scripts/prd/prd-catalog.test.mjs',
   'scripts/test/qux.test.mjs',
   'packages\\core\\test\\foo.test.js',
 ];
@@ -38,9 +42,10 @@ const rejected = [
   'scripts/test/helpers/create-temp-dir.test.mjs',
   'scripts/test/helpers/util.mjs',
   'packages/core/src/foo.test.js',
-  'apps/web-console/components/foo.test.ts',
   'apps/daemon/src/foo.test.js',
   'packages/core/test/foo.test.tsx',
+  'packages/core/test/formal/foo.test.js',
+  'scripts/test/integration-foo.test.mjs',
   'README.md',
 ];
 
