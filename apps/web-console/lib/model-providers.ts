@@ -33,7 +33,7 @@ export const MODEL_PROVIDER_PRESETS: ModelProviderPreset[] = [
     baseUrl: 'http://127.0.0.1:11434/v1',
     apiKeyHint: 'ollama'
   },
-  { id: 'anthropic', label: 'Anthropic', kind: 'anthropic-compatible', baseUrl: 'https://api.anthropic.com' },
+  { id: 'anthropic', label: 'Anthropic', kind: 'anthropic-compatible', baseUrl: 'https://api.anthropic.com/v1' },
   { id: 'custom', label: 'Custom', kind: 'openai-compatible', baseUrl: '' }
 ];
 
@@ -202,6 +202,15 @@ function normalizeProviderUrl(url: string): string {
 /** Chips in the setup row: saved custom (UI) providers only. */
 export function providersForPresetRow(providers: readonly PublicModelProvider[]): PublicModelProvider[] {
   return providers.filter((p) => p.source === 'ui' && p.kind !== 'heuristic');
+}
+
+export function shouldApplyDerivedModelsBaseUrl(kind: ModelProviderKind): boolean {
+  return kind === 'openai-compatible' || kind === 'anthropic-compatible';
+}
+
+/** Switching provider presets always clears a previous provider's key and applies the next preset hint. */
+export function apiKeyAfterPresetSwitch(_currentKey: string, nextApiKeyHint: string | undefined): string {
+  return nextApiKeyHint ?? '';
 }
 
 export function baseUrlFromModelsEndpoint(endpoint: string): string | undefined {

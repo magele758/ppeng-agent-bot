@@ -348,6 +348,20 @@ function normalizeModels(raw: unknown): CatalogModel[] {
   return out;
 }
 
+function normalizeAnthropicCompatibleBaseUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    const isOfficialRoot =
+      parsed.hostname.toLowerCase() === 'api.anthropic.com' && (parsed.pathname === '' || parsed.pathname === '/');
+    if (isOfficialRoot) return `${parsed.origin}/v1`;
+  } catch {
+    return trimmed;
+  }
+  return trimmed;
+}
+
 export function normalizeProvider(raw: Partial<ModelProvider> | null | undefined): ModelProvider | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const kind = parseProviderKind(raw.kind) ?? 'openai-compatible';
@@ -371,9 +385,11 @@ export function normalizeProvider(raw: Partial<ModelProvider> | null | undefined
     baseUrl:
       kind === 'openai-compatible'
         ? normalizeOpenAiCompatibleBaseUrl(typeof raw.baseUrl === 'string' ? raw.baseUrl : '')
-        : typeof raw.baseUrl === 'string'
-          ? raw.baseUrl.trim()
-          : '',
+        : kind === 'anthropic-compatible'
+          ? normalizeAnthropicCompatibleBaseUrl(typeof raw.baseUrl === 'string' ? raw.baseUrl : '')
+          : typeof raw.baseUrl === 'string'
+            ? raw.baseUrl.trim()
+            : '',
     apiKey: typeof raw.apiKey === 'string' ? raw.apiKey : '',
     useJsonMode: raw.useJsonMode !== false,
     httpKind,

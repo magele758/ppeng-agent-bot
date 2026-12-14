@@ -35,13 +35,37 @@ async function pickAvoiding(pick, preferred, span, banned) {
   throw new Error(`No free port outside occupied set near ${preferred}`);
 }
 
+export async function waitForLabReady({
+  labUrl,
+  signal,
+  timeoutMs = 20_000,
+  intervalMs = 350,
+  probe = async (url, abortSignal) => {
+    const res = await fetch(`${url}/api/auth/me`, { signal: abortSignal });
+    return res.status < 500;
+  }
+}) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (signal?.aborted) return false;
+    try {
+      if (await probe(labUrl, signal)) return true;
+    } catch {
+      /* keep polling until timeout or abort */
+    }
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+  return false;
+}
+
 export async function launchDevLab({
   env = process.env,
   run = runDevProcesses,
   pick = pickPort,
   log = console,
   writePorts = writeDevLabPortsFile,
-  labRoot = root
+  labRoot = root,
+  waitReady = waitForLabReady
 } = {}) {
   const preferredDaemon = Number(env.RAW_AGENT_DAEMON_PORT ?? 27070);
   const preferredWeb = Number(env.RAW_AGENT_WEB_PORT ?? env.PORT ?? 23000);
@@ -65,17 +89,18 @@ export async function launchDevLab({
     const childEnv = sanitizeScriptEnv({
       ...env,
       RAW_AGENT_DAEMON_PORT: String(daemonPort),
+      RAW_AGENT_LAB_URL: portsInfo.labUrl,
       DAEMON_PROXY_TARGET: proxyTarget,
       PORT: String(webPort)
     });
     const httpsAbort = new AbortController();
     let output = '';
-    const publishPorts = () => {
+    const publishPorts = (ready) => {
       portsInfo.at = new Date().toISOString();
       writePorts(join(labRoot, '.agent-state', 'dev-lab.ports.json'), portsInfo);
       log.log('');
       log.log('[dev-lab] ────────────────────────────────────────');
-      log.log(`[dev-lab] Agent Lab  → ${portsInfo.labUrl}`);
+      log.log(`[dev-lab] Agent Lab  → ${portsInfo.labUrl}${ready ? ' (ready)' : ' (starting…)'}`);
       log.log(`[dev-lab] Daemon API → ${portsInfo.daemonUrl}`);
       log.log('[dev-lab] ports file → .agent-state/dev-lab.ports.json');
       log.log('[dev-lab] ────────────────────────────────────────');
@@ -89,8 +114,12 @@ export async function launchDevLab({
         { name: 'web', command: resolveBin('pnpm'), args: ['--filter', '@ppeng/agent-lab-web', 'run', 'dev', '-p', String(webPort), '-H', devWebHost(labRoot)], env: childEnv }
       ],
       onReady: () => {
-        publishPorts();
-        void syncDevHttps({ root: labRoot, webPort, signal: httpsAbort.signal });
+        log.log(`[dev-lab] waiting for Agent Lab (${portsInfo.labUrl}) to respond…`);
+        void waitReady({ labUrl: portsInfo.labUrl, signal: httpsAbort.signal }).then((ready) => {
+          if (httpsAbort.signal.aborted) return;
+          publishPorts(ready);
+          void syncDevHttps({ root: labRoot, webPort, signal: httpsAbort.signal });
+        });
       },
       onStop: () => httpsAbort.abort(),
       onOutput: (_name, chunk) => { output += chunk; }

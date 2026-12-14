@@ -90,6 +90,7 @@ import { plainAgentName } from '@/lib/chat-page-redesign';
 import { PlayBotGroupChat } from './play-group/PlayBotGroupChat';
 import { PlayBotGroupList, type SidebarRoom } from './play-group/PlayBotGroupList';
 import { GrokHistorySource } from './GrokHistorySource';
+import { ModelOnboardingBanner } from './ModelOnboardingBanner';
 import { SessionListRow } from './SessionListRow';
 import { MessageSearch } from './MessageSearch';
 import { BotGoals } from './bot-work/BotGoals';
@@ -1230,7 +1231,6 @@ export function PlayPanel({
 
           </div>
           <div className="list-scroll play-sidebar__list" id="sessionListMini">
-            <GrokHistorySource surface={playSurface} />
               <BotPinArea
                 active={botSurface}
                 bots={botRoster}
@@ -1288,6 +1288,7 @@ export function PlayPanel({
                 </section>
               ))
             ) : null}
+            <GrokHistorySource surface={playSurface} />
           </div>
         </aside>
   );
@@ -1492,6 +1493,7 @@ export function PlayPanel({
 
   const renderComposerLead = () => (
     <>
+                <ModelOnboardingBanner compact onConfigure={onOpenModelSetup} />
                 <BotGoalLiveStrip botId={headerBotId} sessionId={selectedSessionId} />
                 {headerBotId && selectedSessionId && <DebugOnly><BotGoals key={`${headerBotId}:${selectedSessionId}`} botId={headerBotId} sessionId={selectedSessionId} selectedGoalId={chat.selectedGoalId} onSelectGoal={chat.setSelectedGoalId} /></DebugOnly>}
                 {(firstTask.phase === 'visible' || firstTask.storageFailed) && headerBotId &&
@@ -1642,7 +1644,7 @@ export function PlayPanel({
                       <span className="chat-send-btn__steer-icon" title={t('play.composer.steerGuide')}>⚡</span>
                     ) : (
                       <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                        <path d="M3.478 2.404a.75.75 0 0 0-.476.784l1.3 7.547a.75.75 0 0 0 .75.615h4.138a.25.25 0 0 1 .158.444l-3.25 2.5a.75.75 0 0 0-.116 1.14l5.9 5.9a.75.75 0 0 0 1.28-.53V4.302a.75.75 0 0 0-1.084-.672l-9.036 3.774z" />
+                        <path d="M3.478 2.404a.75.75 0 0 0-.926.941l2.432 7.905H13.5a.75.75 0 0 1 0 1.5H4.984l-2.432 7.905a.75.75 0 0 0 .926.94 60.519 60.519 0 0 0 18.445-8.986.75.75 0 0 0 0-1.218A60.517 60.517 0 0 0 3.478 2.404Z" />
                       </svg>
                     )}
                   </button>

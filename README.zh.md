@@ -135,7 +135,8 @@
 ### 1. 60 秒启动 Agent Lab（零 `.env` 界面优先配置）
 
 ```bash
-corepack enable && corepack prepare pnpm@10.29.2 --activate
+# 先检查是否已装 pnpm；缺少时（或新版本 Node 不带 Corepack 时）直接用 npm 安装：
+pnpm --version || (command -v corepack >/dev/null && corepack enable && corepack prepare pnpm@10.29.2 --activate) || npm install -g pnpm@10.29.2
 pnpm install
 pnpm dev
 ```

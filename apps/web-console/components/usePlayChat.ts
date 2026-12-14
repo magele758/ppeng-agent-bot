@@ -23,6 +23,7 @@ import { composerDraftSpot } from '@/lib/composer-draft';
 import { useComposerDraftScope } from './useComposerDraftScope';
 import { recapCommandShouldSend } from '@/lib/session-recap';
 import { noteBotFirstTaskSent } from '@/lib/bot-first-task';
+import { resolvePlayStatusForSession, type PlayStatusMessage } from '@/lib/play-status';
 
 import { botComposerStatusText, planBotComposerSend } from '@/lib/bot-chat-commands';
 import { parseBotModelOverride, resolveLoadedComposerModelRef } from '@/lib/bot-model';
@@ -389,7 +390,7 @@ export function usePlayChat(deps: PlayChatDeps) {
   const [sessionFileArtifacts, setSessionFileArtifacts] = useState<
     Array<{ id: string; title?: string; handle?: string }>
   >([]);
-  const [playStatus, setPlayStatus] = useState<{ text: string; ok?: boolean; err?: boolean }>({ text: '' });
+  const [playStatus, setPlayStatus] = useState<PlayStatusMessage>({ text: '' });
   const [optimisticUser, setOptimisticUser] = useState<string | null>(null);
   const [optimisticContext, setOptimisticContext] = useState<ContextLabel[]>([]);
   const [optimisticReply, setOptimisticReply] = useState<ReplyQuote | null>(null);
@@ -2482,7 +2483,7 @@ export function usePlayChat(deps: PlayChatDeps) {
       setSelectedGoalId(nextStickyGoalId({ surface: playSurface, selectedGoalId, accepted: true }));
       assertLiveTurn(generation);
       if (!useStream) finishLiveTurn(generation);
-      setPlayStatus({ text: t('play.status.sent'), ok: true });
+      setPlayStatus({ text: t('play.status.sent'), ok: true, sessionId: sid });
       if (
         shouldRefreshSuggestion({
           botChat: playSurface === 'bot',
@@ -2512,7 +2513,7 @@ export function usePlayChat(deps: PlayChatDeps) {
         await readSseFetch('/api/chat/stream', body, undefined, { liveGen: generation });
         setSelectedGoalId(nextStickyGoalId({ surface: playSurface, selectedGoalId, accepted: true }));
         assertLiveTurn(generation);
-        setPlayStatus({ text: t('play.status.streamDone'), ok: true });
+        setPlayStatus({ text: t('play.status.streamDone'), ok: true, sessionId: selectedSessionRef.current });
         return;
       }
       beginWaitTurn();
@@ -2700,7 +2701,7 @@ export function usePlayChat(deps: PlayChatDeps) {
     removePendingContext,
     optimisticContext,
     sessionFileArtifacts,
-    playStatus,
+    playStatus: resolvePlayStatusForSession(playStatus, selectedSessionId),
     setPlayStatus,
     optimisticUser: shownOptimisticUser,
     steerStreamPrefix: steerPrefixCount({

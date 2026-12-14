@@ -128,8 +128,8 @@ function GrokHistoryBrowser() {
     return <SessionChoices catalog={catalog} select={select} />;
   }
 
-  return <>
-    <button type="button" className="btn btn-ghost" onClick={openSource}>{t('play.grok.source')}</button>
+  return <div className="grok-history-source">
+    <button type="button" className="btn btn-ghost btn-sm grok-history-source__btn" onClick={openSource}>{t('play.grok.source')}</button>
     <dialog ref={dialog} className="grok-history" aria-label={t('play.grok.source')}>
       <header><h3>{selected?.title ?? t('play.grok.source')}</h3>
         <button className="btn btn-ghost" onClick={() => dialog.current?.close()}>{t('common.close')}</button></header>
@@ -143,5 +143,5 @@ function GrokHistoryBrowser() {
           }} /></div>}
       {renderContent()}
     </dialog>
-  </>;
+  </div>;
 }

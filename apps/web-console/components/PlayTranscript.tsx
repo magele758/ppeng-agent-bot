@@ -13,7 +13,7 @@ import { liveReplyHoldIndex } from '@/lib/reply-end-actions';
 import { groupReplySlots } from '@/lib/reply-hover-run';
 import { continuedAssistantIndexes } from '@/lib/assistant-label-run';
 import { buildFeedSlots, steerStreamPlacement, type FeedSlot } from '@/lib/feed-window';
-import { rowsForSessionBrief, showProcessNote } from '@/lib/session-brief';
+import { rowsForSessionBrief, shouldShowSessionBriefBanner, showProcessNote } from '@/lib/session-brief';
 import { SessionBriefDisclosure } from './SessionBriefDisclosure';
 import { formatHash } from '@/lib/nav';
 import { useI18n } from '@/lib/i18n';
@@ -76,7 +76,7 @@ export function PlayTranscript(props: {
         olderLoading={props.chat.historyLoading}
         onStickScroll={props.chat.handlePlayMessagesScroll}
         onRequestOlder={(reason) => void props.chat.loadOlderHistory(reason)}
-        header={<>{brief ? <BriefBanner /> : null}<FeedHeader view={view} {...props} /></>}
+        header={<>{shouldShowSessionBriefBanner(brief, view.empty) ? <BriefBanner /> : null}<FeedHeader view={view} {...props} /></>}
         footer={<>{props.selectedSessionId ? <SkillCaptureCards
           key={props.selectedSessionId}
           sessionId={props.selectedSessionId}

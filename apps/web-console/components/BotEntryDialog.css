@@ -28,16 +28,36 @@ html body .bot-entry-backdrop .bot-entry-dialog[role="dialog"] {
 }
 
 .bot-entry-dialog > .ag-panel:has(.ag-form__scroll) {
-  display: contents;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  padding: 0;
+  gap: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
 }
 
 .bot-entry-dialog .ag-panel__head {
   flex: 0 0 auto;
-  padding: var(--ui-space-4) var(--ui-space-4) 0;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--ui-space-3);
+  padding: var(--ui-space-4) var(--ui-space-4) var(--ui-space-3);
+  border-bottom: 1px solid var(--ui-border);
 }
 
 .bot-entry-dialog .ag-form:has(.ag-form__scroll) {
-  display: contents;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  gap: 0;
 }
 
 .ag-form__scroll {
