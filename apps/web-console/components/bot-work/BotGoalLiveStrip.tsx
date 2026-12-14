@@ -122,6 +122,17 @@ function dispatchGoalsChanged(sessionId: string): void {
   window.dispatchEvent(new CustomEvent(BOT_GOALS_CHANGED_EVENT, { detail: { sessionId } }));
 }
 
+async function parseCancelResponse(res: Response, sessionId: string): Promise<{ ok: boolean; error: string }> {
+  const payload = parseJson(await res.text());
+  if (!res.ok) return { ok: false, error: readError(payload) || 'HTTP' };
+  dispatchGoalsChanged(sessionId);
+  return { ok: true, error: '' };
+}
+
+function cancelErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : 'HTTP';
+}
+
 export async function cancelLiveGoal(input: {
   botId: string;
   goalId: string;
@@ -135,12 +146,9 @@ export async function cancelLiveGoal(input: {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(cancelGoalBody(input.sessionId)),
     });
-    const payload = parseJson(await res.text());
-    if (!res.ok) return { ok: false, error: readError(payload) || 'HTTP' };
-    dispatchGoalsChanged(input.sessionId);
-    return { ok: true, error: '' };
+    return await parseCancelResponse(res, input.sessionId);
   } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : 'HTTP' };
+    return { ok: false, error: cancelErrorMessage(error) };
   }
 }
 
