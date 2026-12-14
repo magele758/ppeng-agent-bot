@@ -256,6 +256,61 @@ function stableJsonHash(toolName: string, input: unknown): string {
   return Math.abs(h).toString(36);
 }
 
+/** Pre-upgrade hash: JSON.stringify insertion order, no canonical sort. */
+function legacyApprovalHash(toolName: string, input: unknown): string | undefined {
+  try {
+    const payload = JSON.stringify({ tool: toolName, input });
+    if (typeof payload !== 'string') return undefined;
+    let h = 0;
+    for (let i = 0; i < payload.length; i++) {
+      h = (Math.imul(31, h) + payload.charCodeAt(i)) | 0;
+    }
+    return Math.abs(h).toString(36);
+  } catch {
+    return undefined;
+  }
+}
+
+function autoReviewStoredPrefix(key: string): 'ar:' | 'auto_review:' | undefined {
+  if (key.startsWith('ar:')) return 'ar:';
+  if (key.startsWith('auto_review:')) return 'auto_review:';
+  return undefined;
+}
+
+function hookAskStoredPrefix(key: string): string | undefined {
+  if (autoReviewStoredPrefix(key)) return undefined;
+  const colon = key.lastIndexOf(':');
+  if (colon <= 0 || colon === key.length - 1) return undefined;
+  return key.slice(0, colon);
+}
+
+function putNewestApproval(
+  index: Map<string, ApprovalRecord>,
+  key: string,
+  row: ApprovalRecord
+): void {
+  const prev = index.get(key);
+  // ISO 8601 timestamps in the same UTC format sort chronologically via lexicographic >=.
+  // On equal timestamps, the last listed record wins, matching the hook-ask path.
+  if (!prev || row.createdAt >= prev.createdAt) index.set(key, row);
+}
+
+function newestApprovalAcrossKeys(
+  approvalFor: (key: string) => ApprovalRecord | undefined,
+  keys: Array<string | undefined>
+): ApprovalRecord | undefined {
+  let best: ApprovalRecord | undefined;
+  const seen = new Set<string>();
+  for (const key of keys) {
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const row = approvalFor(key);
+    if (!row) continue;
+    if (!best || row.createdAt >= best.createdAt) best = row;
+  }
+  return best;
+}
+
 export const DEFAULT_TOOL_RESULT_MAX_CHARS = 120_000;
 
 /**
@@ -545,7 +600,11 @@ export function checkToolApprovals(
     });
     const fingerprintInput = stripAutoReviewFlags(tc.input);
     const idemKey = autoReviewIdempotencyKey(tool.name, fingerprintInput, stableJsonHash);
-    const existing = approvalFor(idemKey);
+    const legacyHash = legacyApprovalHash(tool.name, fingerprintInput);
+    const existing = newestApprovalAcrossKeys(approvalFor, [
+      idemKey,
+      legacyHash !== undefined ? `ar:${legacyHash}` : undefined,
+    ]);
     if (existing?.status === 'rejected') {
       autoReviewHandled.add(tc.toolCallId);
       closure?.ids.push(tc.toolCallId);
@@ -598,7 +657,10 @@ export function checkToolApprovals(
     const tool = findToolByName(tools, tc.name);
     if (!tool) continue;
     const idemKey = stableJsonHash(tool.name, tc.input);
-    const existing = approvalFor(idemKey);
+    const existing = newestApprovalAcrossKeys(approvalFor, [
+      idemKey,
+      legacyApprovalHash(tool.name, tc.input),
+    ]);
     if (existing?.status === 'approved') continue;
     if (existing?.status === 'rejected') {
       closure?.ids.push(tc.toolCallId);
@@ -674,10 +736,23 @@ function approvalIndexForSession(
   const index = new Map<string, ApprovalRecord>();
   for (const row of host.listApprovals()) {
     if (row.sessionId !== sessionId || !row.idempotencyKey) continue;
-    const prev = index.get(row.idempotencyKey);
-    // ISO 8601 timestamps in the same UTC format sort chronologically via lexicographic >=.
-    // On equal timestamps, the last listed record wins, matching the hook-ask path.
-    if (!prev || row.createdAt >= prev.createdAt) index.set(row.idempotencyKey, row);
+    putNewestApproval(index, row.idempotencyKey, row);
+    if (row.args === undefined) continue;
+    const stored = row.idempotencyKey;
+    const autoPrefix = autoReviewStoredPrefix(stored);
+    if (autoPrefix) {
+      const canonical = `${autoPrefix}${stableJsonHash(row.toolName, stripAutoReviewFlags(row.args))}`;
+      if (canonical !== stored) putNewestApproval(index, canonical, row);
+      continue;
+    }
+    const hookPrefix = hookAskStoredPrefix(stored);
+    if (hookPrefix) {
+      const canonical = `${hookPrefix}:${stableJsonHash(row.toolName, row.args)}`;
+      if (canonical !== stored) putNewestApproval(index, canonical, row);
+      continue;
+    }
+    const canonical = stableJsonHash(row.toolName, row.args);
+    if (canonical !== stored) putNewestApproval(index, canonical, row);
   }
   return index;
 }
@@ -1552,13 +1627,15 @@ export function processToolResults(
     paired.add(r.toolCallId);
 
     if (r.isExternal) {
-      const idemKey = stableJsonHash(
-        r.name,
-        validToolCalls.find((tc) => tc.toolCallId === r.toolCallId)?.input ?? {}
-      );
+      const input = validToolCalls.find((tc) => tc.toolCallId === r.toolCallId)?.input ?? {};
+      const idemKey = stableJsonHash(r.name, input);
+      const legacyKey = legacyApprovalHash(r.name, input);
       const matchingApproval = host
         .listApprovals({ status: 'approved' })
-        .find((a) => a.sessionId === sessionId && a.idempotencyKey === idemKey);
+        .find((a) => a.sessionId === sessionId && (
+          a.idempotencyKey === idemKey ||
+          (legacyKey !== undefined && a.idempotencyKey === legacyKey)
+        ));
       if (matchingApproval) host.deleteApproval(matchingApproval.id);
     }
 

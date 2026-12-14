@@ -1030,10 +1030,59 @@ if (resumeFromInterrupt) {
 const __gateSignal = await __gate68();
 if (__gateSignal) return __gateSignal;
 }
+return undefined;
+}
+async function __gateSessionStart() {
+await timeKernelPhase(host, sid, startup, 'session_start_hook', async () => {
+        const startHook = await runLifecycleHook(process.env, {
+          phase: 'session_start',
+          sessionId: sid,
+          context: { agentId: agent.id, mode: context.session.mode }
+        });
+        if (startHook.systemMessage || startHook.message) {
+          host.store.appendMessage(sid, 'system', [
+            textPart(startHook.systemMessage ?? startHook.message ?? '')
+          ]);
+        }
+        const startExt = await host.extensionRegistry.run('session_start', {
+          sessionId: sid,
+          agentId: agent.id,
+          meta: { mode: context.session.mode }
+        });
+        if (startExt.systemMessage || startExt.message) {
+          host.store.appendMessage(sid, 'system', [
+            textPart(startExt.systemMessage ?? startExt.message ?? '')
+          ]);
+        }
+      });
+}
+async function __gatePrePack() {
 drainedAdvisory = advisoryQueue.drainCombined();
 if (drainedAdvisory) {
         host.store.appendMessage(sid, 'system', [textPart(drainedAdvisory)]);
       }
+if (turn === 0) {
+        await __gateSessionStart();
+      }
+beforeTurn = await timeKernelPhase(host, sid, startup, 'before_turn_hook', () =>
+        host.extensionRegistry.run('before_turn', {
+          sessionId: sid,
+          agentId: agent.id,
+          meta: { turn }
+        })
+      );
+if (beforeTurn.block) {
+        host.store.appendMessage(sid, 'system', [
+          textPart(beforeTurn.message ?? beforeTurn.systemMessage ?? 'blocked by before_turn extension')
+        ]);
+        return kernelTurnSignal('return', await finishFailed(host.store.updateSession(session.id, { status: 'failed' }), 'before_turn_blocked'));
+      }
+if (beforeTurn.systemMessage) {
+        host.store.appendMessage(sid, 'system', [textPart(beforeTurn.systemMessage)]);
+      }
+return undefined;
+}
+async function __gatePack() {
 packed = await timeKernelPhase(host, sid, startup, 'pack_turn', () => prepareTurnInput(sid, {
         store: host.store,
         autoCompact: async () => {
@@ -1156,60 +1205,6 @@ if (selectedTools.drifted) {
           payload: { fingerprint: selectedTools.fingerprint, reason: 'toolset_drift' }
         });
       }
-if (turn === 0) {
-        await timeKernelPhase(host, sid, startup, 'session_start_hook', async () => {
-let startHook: any;
-let startExt: any;
-async function __gate1() {
-startHook = await runLifecycleHook(process.env, {
-            phase: 'session_start',
-            sessionId: sid,
-            context: { agentId: agent.id, mode: context.session.mode }
-          });
-if (startHook.systemMessage || startHook.message) {
-            host.store.appendMessage(sid, 'system', [
-              textPart(startHook.systemMessage ?? startHook.message ?? '')
-            ]);
-          }
-startExt = await host.extensionRegistry.run('session_start', {
-            sessionId: sid,
-            agentId: agent.id,
-            meta: { mode: context.session.mode }
-          });
-return undefined;
-}
-function __gate2() {
-if (startExt.systemMessage || startExt.message) {
-            host.store.appendMessage(sid, 'system', [
-              textPart(startExt.systemMessage ?? startExt.message ?? '')
-            ]);
-          }
-return undefined;
-}
-const __gateSignal = await (await __gate1() ?? __gate2());
-if (__gateSignal) return __gateSignal;
-return undefined;
-});
-      }
-beforeTurn = await timeKernelPhase(host, sid, startup, 'before_turn_hook', () =>
-        host.extensionRegistry.run('before_turn', {
-          sessionId: sid,
-          agentId: agent.id,
-          meta: { turn }
-        })
-      );
-return undefined;
-}
-async function __gate73() {
-if (beforeTurn.block) {
-        host.store.appendMessage(sid, 'system', [
-          textPart(beforeTurn.message ?? beforeTurn.systemMessage ?? 'blocked by before_turn extension')
-        ]);
-        return kernelTurnSignal('return', await finishFailed(host.store.updateSession(session.id, { status: 'failed' }), 'before_turn_blocked'));
-      }
-if (beforeTurn.systemMessage) {
-        host.store.appendMessage(sid, 'system', [textPart(beforeTurn.systemMessage)]);
-      }
 return undefined;
 }
 async function __gate74() {
@@ -1249,12 +1244,12 @@ if (pre === 'skip_done' && hasGoal) {
 return undefined;
 }
 async function __gateGrp75() {
-const __gateSignal = await (await __gate69() ?? await __gate70() ?? await __gate71() ?? await __gate72());
+const __gateSignal = await (await __gate69() ?? await __gate70() ?? await __gatePrePack() ?? await __gatePack());
 if (__gateSignal) return __gateSignal;
 return undefined;
 }
 async function __gateGrp76() {
-const __gateSignal = await (await __gate73() ?? await __gate74());
+const __gateSignal = await (await __gate71() ?? await __gate72() ?? await __gate74());
 if (__gateSignal) return __gateSignal;
 return undefined;
 }

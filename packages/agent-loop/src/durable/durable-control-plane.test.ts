@@ -808,4 +808,216 @@ describe('Phase 1 Durable Control Plane', () => {
     expect(canonicalStableString(new Map([['k', 1]]))).not.toBe(canonicalStableString(new Map([['k', 2]])));
     expect(canonicalStableString(new Set([1]))).not.toBe(canonicalStableString(new Set([2])));
   });
+
+  it('checkpoints updated loopGuardSnapshot before advancing durable cursor on normal tool waves [AC:semantic-tool-repeat-guard#AC-4]', async () => {
+    const baseJournal = new MemoryDurableJournal();
+    const recordedStates: Array<{
+      turn: number;
+      sameToolStreak: number;
+      snapshotStreak?: number;
+      roundsCount: number;
+    }> = [];
+    const spyingJournal = Object.assign(Object.create(Object.getPrototypeOf(baseJournal)), baseJournal, {
+      updateRun(runId: string, patch: Parameters<MemoryDurableJournal['updateRun']>[1]) {
+        if (patch.kernelState) {
+          recordedStates.push({
+            turn: patch.kernelState.turn,
+            sameToolStreak: patch.kernelState.sameToolStreak,
+            snapshotStreak: patch.kernelState.loopGuardSnapshot?.sameCallStreak,
+            roundsCount: patch.kernelState.loopGuardSnapshot?.rounds.length ?? 0,
+          });
+        }
+        return baseJournal.updateRun(runId, patch);
+      },
+    }) as MemoryDurableJournal;
+
+    const { store, session } = createSeededMemoryStore('normal wave checkpoint ordering');
+    const readTool = makeTool('read_file', {
+      effectClass: 'read',
+      replay: 'safe',
+      onExecute: async () => ({ ok: true, content: 'same-content' }),
+    });
+    const { adapter } = createScriptedModel([
+      () => ({
+        stopReason: 'tool_use',
+        assistantParts: [
+          { type: 'tool_call', toolCallId: 'ord-1', name: 'read_file', input: { path: 'a.txt' } },
+        ],
+      }),
+      () => ({
+        stopReason: 'end',
+        assistantParts: [{ type: 'text', text: 'done' }],
+      }),
+    ]);
+
+    const loop = await createAssembledLoop({
+      preset: 'normal',
+      io: {
+        store,
+        model: adapter,
+        tools: [readTool],
+        env: {
+          RAW_AGENT_RECOVERY_SAME_TOOL_STREAK: '5',
+          RAW_AGENT_RECOVERY_ADVISORY_GRACE_BUDGET: '0',
+          RAW_AGENT_RISK_ENGINE: '0',
+        },
+        loopConfig: {
+          repeatGuard: 'all',
+          forceAnswerOnLastTurn: false,
+          compactEveryTurn: false,
+          spinWatchdog: false,
+        },
+        durable: { journal: spyingJournal, restartLimit: 5 },
+      },
+    });
+
+    const out = await loop.run(session.id);
+    expect(out.status).toBe('idle');
+
+    // Every checkpoint that advances the durable cursor past turn 0 must ALREADY include wave 0's loopGuardSnapshot.
+    const postWave = recordedStates.filter((s) => s.turn >= 1);
+    expect(postWave.length).toBeGreaterThanOrEqual(1);
+    expect(postWave[0]).toEqual({
+      turn: 1,
+      sameToolStreak: 1,
+      snapshotStreak: 1,
+      roundsCount: 1,
+    });
+    expect(postWave.every((s) => s.sameToolStreak >= 1 && (s.snapshotStreak ?? 0) >= 1)).toBe(true);
+  });
+
+  it('updates loopGuardSnapshot before checkpointing on durable open-wave resume [AC:semantic-tool-repeat-guard#AC-4]', async () => {
+    const journal = new MemoryDurableJournal();
+    const { store, session } = createSeededMemoryStore('open wave resume loop guard');
+
+    let toolExecutions = 0;
+    const readTool = makeTool('read_file', {
+      effectClass: 'read',
+      replay: 'safe',
+      onExecute: async () => {
+        toolExecutions += 1;
+        return { ok: true, content: 'identical-file-body' };
+      },
+    });
+
+    // Run 1 completes wave 0 (streak = 1), then crashes before wave 1's model finishes.
+    let run1Shots = 0;
+    const run1Adapter: ModelAdapter = {
+      name: 'run1-open-wave',
+      async runTurn() {
+        run1Shots += 1;
+        if (run1Shots === 1) {
+          return {
+            stopReason: 'tool_use',
+            assistantParts: [
+              { type: 'tool_call', toolCallId: 'ow-1', name: 'read_file', input: { path: 'same.txt' } },
+            ],
+          };
+        }
+        throw Object.assign(new Error('simulated_crash_after_wave_0'), { status: 400 });
+      },
+      async summarizeMessages() {
+        return 'summary';
+      },
+    };
+
+    const loop1 = await createAssembledLoop({
+      preset: 'normal',
+      io: {
+        store,
+        model: run1Adapter,
+        tools: [readTool],
+        env: {
+          RAW_AGENT_RECOVERY_SAME_TOOL_STREAK: '3',
+          RAW_AGENT_RECOVERY_ADVISORY_GRACE_BUDGET: '0',
+          RAW_AGENT_RISK_ENGINE: '0',
+        },
+        loopConfig: {
+          repeatGuard: 'all',
+          forceAnswerOnLastTurn: false,
+          compactEveryTurn: false,
+          spinWatchdog: false,
+        },
+        durable: { journal, restartLimit: 5 },
+      },
+    });
+
+    await expect(loop1.run(session.id)).rejects.toThrow('simulated_crash_after_wave_0');
+    expect(toolExecutions).toBe(1);
+
+    const saved = journal.getLatestRunForSession(session.id)!;
+    expect(saved.kernelState.loopGuardSnapshot?.sameCallStreak).toBe(1);
+
+    // Seed an open tool wave from turn 1 (as if Run 1 crashed right after model_done before executing ow-2).
+    store.appendMessage(session.id, 'assistant', [
+      { type: 'tool_call', toolCallId: 'ow-2', name: 'read_file', input: { path: 'same.txt' } },
+    ]);
+    journal.updateRun(saved.runId, { status: 'resumable', restarts: 1 });
+
+    // Spy on every checkpoint written during Run 2.
+    const run2Checkpoints: Array<{ turn: number; sameToolStreak: number; snapshotStreak?: number }> = [];
+    const origUpdateRun = journal.updateRun.bind(journal);
+    journal.updateRun = (runId, patch) => {
+      if (patch.kernelState) {
+        run2Checkpoints.push({
+          turn: patch.kernelState.turn,
+          sameToolStreak: patch.kernelState.sameToolStreak,
+          snapshotStreak: patch.kernelState.loopGuardSnapshot?.sameCallStreak,
+        });
+      }
+      return origUpdateRun(runId, patch);
+    };
+
+    // Run 2 resumes ow-2 (streak 1 -> 2), then emits a 3rd identical read_file which must immediately trip repeat_detection (2 -> 3).
+    let run2Shots = 0;
+    const run2Adapter: ModelAdapter = {
+      name: 'run2-open-wave',
+      async runTurn() {
+        run2Shots += 1;
+        return {
+          stopReason: 'tool_use',
+          assistantParts: [
+            { type: 'tool_call', toolCallId: `ow-r2-${run2Shots}`, name: 'read_file', input: { path: 'same.txt' } },
+          ],
+        };
+      },
+      async summarizeMessages() {
+        return 'summary';
+      },
+    };
+
+    const loop2 = await createAssembledLoop({
+      preset: 'normal',
+      io: {
+        store,
+        model: run2Adapter,
+        tools: [readTool],
+        env: {
+          RAW_AGENT_RECOVERY_SAME_TOOL_STREAK: '3',
+          RAW_AGENT_RECOVERY_ADVISORY_GRACE_BUDGET: '0',
+          RAW_AGENT_RISK_ENGINE: '0',
+        },
+        loopConfig: {
+          repeatGuard: 'all',
+          forceAnswerOnLastTurn: false,
+          compactEveryTurn: false,
+          spinWatchdog: false,
+        },
+        durable: { journal, restartLimit: 5 },
+      },
+    });
+
+    const finished = await loop2.run(session.id);
+
+    // First checkpoint on Run 2 comes from maybeResumeDurableOpenWave and MUST already reflect streak = 2.
+    expect(run2Checkpoints.length).toBeGreaterThanOrEqual(1);
+    expect(run2Checkpoints[0]).toMatchObject({
+      sameToolStreak: 2,
+      snapshotStreak: 2,
+    });
+    // Only 1 model shot on Run 2 is needed to reach streak = 3 and trip repeat_detection.
+    expect(run2Shots).toBe(1);
+    expect(toolExecutions).toBe(3);
+    expect(finished.metadata?.outcome).toMatchObject({ reason: 'repeat_detection' });
+  });
 });

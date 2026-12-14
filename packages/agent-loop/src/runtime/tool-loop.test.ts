@@ -380,6 +380,92 @@ describe('checkToolApprovals', () => {
   const always = (name: string) =>
     tool(name, async () => ({ ok: true, content: '' }), { approvalMode: 'always' });
 
+  function legacyApprovalHash(toolName: string, input: unknown): string {
+    const payload = JSON.stringify({ tool: toolName, input });
+    let h = 0;
+    for (let i = 0; i < payload.length; i++) h = (Math.imul(31, h) + payload.charCodeAt(i)) | 0;
+    return Math.abs(h).toString(36);
+  }
+
+  it('finds a pre-upgrade approval hashed from unsorted JSON.stringify keys', () => {
+    const unsorted = { b: 2, a: 1 };
+    const sorted = { a: 1, b: 2 };
+    const tools = [always('write_file')];
+    expect(legacyApprovalHash('write_file', unsorted)).not.toBe(legacyApprovalHash('write_file', sorted));
+
+    const persist = (status: ApprovalRecord['status']) => {
+      const approvals: ApprovalRecord[] = [{
+        id: 'legacy',
+        sessionId: 's1',
+        toolName: 'write_file',
+        status,
+        reason: 'pre-upgrade',
+        args: unsorted,
+        idempotencyKey: legacyApprovalHash('write_file', unsorted),
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }];
+      const created: string[] = [];
+      const h = host({
+        listApprovals: () => approvals,
+        createApproval: (input) => {
+          created.push(input.idempotencyKey ?? '');
+          const row = {
+            ...input,
+            id: 'new',
+            status: 'pending' as const,
+            createdAt: '2026-02-01T00:00:00.000Z',
+            updatedAt: '2026-02-01T00:00:00.000Z',
+          };
+          approvals.push(row as ApprovalRecord);
+          return row as never;
+        },
+      });
+      return { h, created };
+    };
+
+    for (const input of [unsorted, sorted]) {
+      const approved = persist('approved');
+      expect(checkToolApprovals(approved.h, tools, [call('write_file', input, 'ok')], ctx, undefined, session, undefined)).toBe('proceed');
+      expect(approved.created).toEqual([]);
+      expect(approved.h.appended).toEqual([]);
+
+      const pending = persist('pending');
+      expect(checkToolApprovals(pending.h, tools, [call('write_file', input, 'wait')], ctx, undefined, session, undefined)).toBe('waiting');
+      expect(pending.created).toEqual([]);
+
+      const rejected = persist('rejected');
+      expect(checkToolApprovals(rejected.h, tools, [call('write_file', input, 'no')], ctx, undefined, session, undefined)).not.toBe('waiting');
+      expect(rejected.created).toEqual([]);
+      expect(rejected.h.appended.length).toBeGreaterThan(0);
+    }
+
+    const createdKeys: string[] = [];
+    const stored: ApprovalRecord[] = [];
+    const fresh = host({
+      listApprovals: () => stored,
+      createApproval: (input) => {
+        createdKeys.push(input.idempotencyKey ?? '');
+        const row = {
+          ...input,
+          id: 'canon',
+          status: 'pending' as const,
+          createdAt: '2026-03-01T00:00:00.000Z',
+          updatedAt: '2026-03-01T00:00:00.000Z',
+        };
+        stored.push(row as ApprovalRecord);
+        return row as never;
+      },
+    });
+    expect(checkToolApprovals(fresh, tools, [call('write_file', unsorted, 'n1')], ctx, undefined, session, undefined)).toBe('waiting');
+    expect(createdKeys).toHaveLength(1);
+    expect(createdKeys[0]).toBeTruthy();
+    expect(createdKeys[0]).not.toBe(legacyApprovalHash('write_file', unsorted));
+    expect(checkToolApprovals(fresh, tools, [call('write_file', sorted, 'n2')], ctx, undefined, session, undefined)).toBe('waiting');
+    expect(createdKeys).toHaveLength(1);
+    expect(stored[0]?.idempotencyKey).toBe(createdKeys[0]);
+  });
+
   it('honors the newest permission decision regardless of row order [AC:pr152-approval-followups#AC-1]', () => {
     const session = { id: 's1', metadata: { permissionMode: 'ask' } } as unknown as SessionRecord;
     const approvals: ApprovalRecord[] = [];

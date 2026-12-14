@@ -96,6 +96,47 @@ function adapter(): OpenAICompatibleAdapter {
   });
 }
 
+function responsesAdapter(): OpenAICompatibleAdapter {
+  return new OpenAICompatibleAdapter({
+    model: 'text',
+    baseUrl: 'https://example.test/v1',
+    apiKey: 'test',
+    useJsonMode: false,
+    httpKind: 'responses',
+  });
+}
+
+function userTurn(): ModelTurnInput {
+  return {
+    agent: { id: 'a', name: 'A', role: 'test', instructions: '', capabilities: [] },
+    systemPrompt: 'STABLE',
+    tools: [],
+    messages: [
+      {
+        id: '1',
+        sessionId: 's',
+        role: 'user',
+        createdAt: '2026-01-01T00:00:00Z',
+        parts: [{ type: 'text', text: 'go' }],
+      },
+    ],
+  };
+}
+
+/** postJson reads text() then JSON.parse. json() returns the already-parsed body so the mock never serializes the deep object. */
+function stubParsedJsonFetch(parsedBody: unknown, bodyText: string): void {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => parsedBody,
+      text: async () => bodyText,
+    }))
+  );
+}
+
 function turnWithToolInput(input: unknown): ModelTurnInput {
   return {
     agent: { id: 'a', name: 'A', role: 'test', instructions: '', capabilities: [] },
@@ -179,6 +220,32 @@ describe('safe-json serialization bounds [AC:semantic-tool-repeat-guard#AC-5]', 
     const deepArgs = sent[2]?.messages.find((m) => m.tool_calls)?.tool_calls?.[0]?.function.arguments ?? '';
     expect(deepArgs).toContain('[MaxDepth]');
     expect(() => JSON.parse(deepArgs)).not.toThrow();
+  });
+
+  it('Responses runTurn bounds object-valued 6000-nested arguments without RangeError [AC:semantic-tool-repeat-guard#AC-5]', async () => {
+    const deep = nestedArrays(6000);
+    const parsedBody = {
+      status: 'completed',
+      output: [
+        {
+          type: 'function_call',
+          id: 'fc1',
+          call_id: 'c1',
+          name: 'bash',
+          arguments: deep,
+        },
+      ],
+    };
+    const bodyText = `{"status":"completed","output":[{"type":"function_call","id":"fc1","call_id":"c1","name":"bash","arguments":${nestedArrayJson(6000)}}]}`;
+    stubParsedJsonFetch(parsedBody, bodyText);
+
+    const result = await responsesAdapter().runTurn(userTurn());
+    const call = result.assistantParts.find((part): part is ToolCallPart => part.type === 'tool_call');
+    expect(result.stopReason).toBe('tool_use');
+    expect(call?.name).toBe('bash');
+    expect(call?.toolCallId).toBe('c1');
+    expect(() => JSON.stringify(call?.input)).not.toThrow();
+    expect(JSON.stringify(call?.input)).toContain('[MaxDepth]');
   });
 });
 

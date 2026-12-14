@@ -2410,6 +2410,88 @@ describe('kernel runtime safety regressions [AC:semantic-tool-repeat-guard#AC-4]
     expect(Array.isArray(outcomes[0]?.messagesSnapshot)).toBe(true);
   });
 
+  it('returns structurally valid SessionMessage[] and MessagePart[] when structuredClone fails on a large over-budget message array [AC:semantic-tool-repeat-guard#AC-4]', async () => {
+    let deep: unknown = 'leaf';
+    for (let i = 0; i < 6000; i += 1) deep = { next: deep };
+
+    const outcomes: Array<{ outcome: string; messagesSnapshot?: unknown }> = [];
+    const { host, session, store } = createHarness({
+      host: {
+        runTurnWithRetries: async () => {
+          throw new Error('upstream boom large');
+        },
+        onSessionOutcome: (input) => {
+          outcomes.push(input as { outcome: string; messagesSnapshot?: unknown });
+        },
+      },
+    });
+
+    // Build 25 messages totaling >15,000 nodes (exceeds MAX_SAFE_NODES=10,000) plus non-cloneable fn and deep nesting.
+    for (let i = 0; i < 25; i += 1) {
+      const items = Array.from({ length: 650 }, (_, j) => ({ idx: j, label: `m${i}-${j}` }));
+      store.appendMessage(session.id, 'assistant', [
+        {
+          type: 'tool_call',
+          toolCallId: `big-call-${i}`,
+          name: 'echo',
+          input: {
+            items,
+            ...(i === 0 ? { deep, fn: (() => 'uncloneable') as unknown } : {}),
+          } as Record<string, unknown>,
+        },
+      ]);
+      store.appendMessage(session.id, 'tool', [
+        {
+          type: 'tool_result',
+          toolCallId: `big-call-${i}`,
+          name: 'echo',
+          ok: true,
+          content: `ok-${i}`,
+        },
+      ]);
+    }
+    store.appendMessage(session.id, 'assistant', [
+      {
+        type: 'surface_update',
+        surfaceId: 'surf-1',
+        catalogId: 'cat-1',
+        messages: [{ kind: 'createSurface', fn: () => 'strip' }],
+      },
+    ]);
+
+    await expect(runSessionKernel(host, session.id)).rejects.toThrow('upstream boom large');
+    expect(store.getSession(session.id)?.status).toBe('failed');
+    expect(outcomes).toHaveLength(1);
+
+    const snapshot = outcomes[0]?.messagesSnapshot;
+    expect(Array.isArray(snapshot)).toBe(true);
+    const messages = snapshot as Array<Record<string, unknown>>;
+    expect(messages.length).toBeGreaterThanOrEqual(51);
+
+    // Every single element MUST be a structurally valid SessionMessage with valid MessagePart objects (never bare strings like '[MaxNodes]').
+    for (const msg of messages) {
+      expect(typeof msg).toBe('object');
+      expect(msg).not.toBeNull();
+      expect(typeof msg.id).toBe('string');
+      expect(typeof msg.role).toBe('string');
+      expect(Array.isArray(msg.parts)).toBe(true);
+      for (const part of msg.parts as Array<Record<string, unknown>>) {
+        expect(typeof part).toBe('object');
+        expect(part).not.toBeNull();
+        expect(typeof part.type).toBe('string');
+        if (part.type === 'tool_call') {
+          expect(typeof part.input).toBe('object');
+          expect(part.input).not.toBeNull();
+          expect(Array.isArray(part.input)).toBe(false);
+        }
+        if (part.type === 'surface_update') {
+          expect(Array.isArray(part.messages)).toBe(true);
+        }
+      }
+    }
+    expect(() => JSON.stringify(messages)).not.toThrow();
+  });
+
   it('preserves [recovery] Stopped and coach notices in foldMessages under stepTx on finishFailed [AC:semantic-tool-repeat-guard#AC-4]', async () => {
     // 1) Assistant-repetition abort under EventLog stepTx
     const rep = createHarness({

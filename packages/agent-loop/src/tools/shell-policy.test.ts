@@ -181,6 +181,38 @@ describe('shell-policy helpers', () => {
     expect(searchesAreSimilar('rg -C 3 gamma src', 'rg -- delta')).toBe(false);
   });
 
+  it('searchKeywords skips rg value flags so distinct --type searches are not similar repeats', () => {
+    expect(searchKeywords('rg --type ts alpha src')).toEqual(['alpha']);
+    expect(searchKeywords('rg --type-not json beta')).toEqual(['beta']);
+    expect(searchKeywords("rg --iglob '*.ts' gamma")).toEqual(['gamma']);
+    expect(searchKeywords('rg --max-depth 3 delta')).toEqual(['delta']);
+    expect(searchKeywords('rg --context 2 eps')).toEqual(['eps']);
+    expect(searchKeywords('rg --after-context 2 zeta')).toEqual(['zeta']);
+    expect(searchKeywords('rg --before-context 2 eta')).toEqual(['eta']);
+    expect(searchKeywords('rg --max-count 5 theta')).toEqual(['theta']);
+    expect(searchKeywords('rg --color never iota')).toEqual(['iota']);
+    expect(searchKeywords('rg --encoding utf-8 kappa')).toEqual(['kappa']);
+    expect(searchKeywords('rg -T py lambda')).toEqual(['lambda']);
+    expect(searchKeywords('rg -m 5 mu')).toEqual(['mu']);
+
+    const first = 'rg --type ts pat1 src';
+    const second = 'rg --type ts pat2 src';
+    const third = 'rg --type ts pat3 src';
+    expect(searchKeywords(first)).toEqual(['pat1']);
+    expect(searchKeywords(second)).toEqual(['pat2']);
+    expect(searchKeywords(third)).toEqual(['pat3']);
+    expect(searchesAreSimilar(first, second)).toBe(false);
+    expect(searchesAreSimilar(first, third)).toBe(false);
+    expect(searchesAreSimilar(second, third)).toBe(false);
+
+    const history = [bash(first), bash(second)];
+    expect(checkShellPolicy(third, history)).toEqual({ blocked: false });
+
+    expect(searchKeywords('rg -e PATTERN src')).toEqual(['pattern']);
+    expect(searchKeywords('rg --regexp PATTERN src')).toEqual(['pattern']);
+    expect(searchKeywords('grep -e PATTERN src')).toEqual(['pattern']);
+  });
+
   it('toolCallSignature is key-order independent', () => {
     expect(toolCallSignature('bash', { b: 1, a: 2 })).toBe(toolCallSignature('bash', { a: 2, b: 1 }));
     expect(toolCallSignature('bash', { a: 1 })).not.toBe(toolCallSignature('exec', { a: 1 }));

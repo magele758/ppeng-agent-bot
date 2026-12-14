@@ -32,7 +32,7 @@ import {
   upstreamHttpError
 } from './upstream-error.js';
 import { createLogger } from '../logger.js';
-import { safeCanonicalJson } from '../recovery/safe-json.js';
+import { safeCanonicalJson, safeJsonStringify } from '../recovery/safe-json.js';
 
 const responsesStreamLog = createLogger('openai-responses-stream');
 
@@ -186,6 +186,11 @@ function canonicalJson(value: unknown): string {
   return safeCanonicalJson(value);
 }
 
+/** Responses `arguments` may arrive as a JSON string or an already-parsed object. Bound objects before stringify. */
+function responsesArgsString(rawArgs: unknown): string {
+  return typeof rawArgs === 'string' ? rawArgs : safeJsonStringify(rawArgs ?? {});
+}
+
 /**
  * Builds the tool definitions array for the model, sorted by name for stable order.
  * Consistent ordering ensures the tools payload doesn't change between turns when
@@ -281,7 +286,7 @@ function parseResponsesOutputToTurnResult(body: Record<string, unknown>): ModelT
         const callId = String(it.call_id ?? it.id ?? createToolCallId());
         const name = String(it.name ?? 'unknown_tool');
         const rawArgs = it.arguments;
-        const argsStr = typeof rawArgs === 'string' ? rawArgs : JSON.stringify(rawArgs ?? {});
+        const argsStr = responsesArgsString(rawArgs);
         assistantParts.push({
           type: 'tool_call',
           toolCallId: callId,
@@ -404,7 +409,7 @@ function functionCallFields(rec: Record<string, unknown>): FunctionCallFields {
 /** `output_item.done` / `function_call_arguments.done`: final name + full arguments for a call. */
 function finalizeFunctionCall(ctx: ResponsesEventContext, f: FunctionCallFields): void {
   const { agg } = ctx;
-  const argsStr = typeof f.rawArgs === 'string' ? f.rawArgs : JSON.stringify(f.rawArgs ?? {});
+  const argsStr = responsesArgsString(f.rawArgs);
   let slot = (f.itemId && agg.funcByItemId.get(f.itemId)) || (f.callId && agg.funcByItemId.get(f.callId));
   if (!slot) {
     slot = { callId: f.callId || createToolCallId(), name: f.name, args: argsStr, announced: false };
@@ -1457,7 +1462,7 @@ export class OpenAICompatibleAdapter implements ModelAdapter {
             id: string;
             function?: {
               name?: string;
-              arguments?: string;
+              arguments?: unknown;
             };
           }>;
         };
@@ -1545,11 +1550,16 @@ export class OpenAICompatibleAdapter implements ModelAdapter {
     }
 
     for (const toolCall of choice?.message?.tool_calls ?? []) {
+      const rawChatArgs = toolCall.function?.arguments;
       assistantParts.push({
         type: 'tool_call',
         toolCallId: toolCall.id,
         name: toolCall.function?.name ?? 'unknown_tool',
-        input: parseModelToolArguments(toolCall.function?.arguments)
+        input: parseModelToolArguments(
+          rawChatArgs == null || typeof rawChatArgs === 'string'
+            ? rawChatArgs
+            : safeJsonStringify(rawChatArgs)
+        )
       });
     }
 

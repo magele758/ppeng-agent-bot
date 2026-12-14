@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { SessionLoopGuard } from '@ppeng/agent-loop';
+import { createMemorySurfaceStore } from '../dist/session/index.js';
+import { createEmbedTurnHost, runSessionKernel } from '../dist/turn/index.js';
 
 test('afterToolRound aborts on consecutive tool failures', () => {
   const g = new SessionLoopGuard({
@@ -149,4 +151,69 @@ test('afterToolRound keeps nested tool args distinct and clears a stale failure 
   const again = fail('echo one');
   assert.equal(again.abort, true);
   assert.match(again.reason, /failed 2 times/);
+});
+
+test('core kernel delivers session_start and before_turn systemMessage inside turnInput.messages on turn 0 of a 1-turn run', async () => {
+  const store = createMemorySurfaceStore();
+  const session = store.createSession({
+    title: 'core-lifecycle-notices',
+    mode: 'chat',
+    agentId: 'general'
+  });
+  store.appendMessage(session.id, 'user', [{ type: 'text', text: 'hello core' }]);
+
+  const capturedMessagesByTurn = [];
+  const adapter = {
+    name: 'scripted-core-notices',
+    async runTurn(input) {
+      capturedMessagesByTurn.push(input.messages);
+      return {
+        stopReason: 'end',
+        assistantParts: [{ type: 'text', text: 'done on turn 0' }]
+      };
+    },
+    async summarizeMessages() {
+      return 'summary';
+    }
+  };
+
+  const host = createEmbedTurnHost({
+    store,
+    model: adapter,
+    tools: [],
+    maxTurns: 1
+  });
+  host.extensionRegistry.register({
+    id: 'core-lifecycle-notice-ext',
+    name: 'core-lifecycle-notice-ext',
+    handlers: {
+      session_start: async () => ({ systemMessage: '[ext] core-session-start-visible-turn-0' }),
+      before_turn: async (ctx) => ({ systemMessage: `[ext] core-before-turn-${ctx.meta?.turn ?? 'x'}` })
+    }
+  });
+
+  try {
+    const record = await runSessionKernel(host, session.id);
+    assert.equal(record.status, 'idle');
+    assert.equal(capturedMessagesByTurn.length, 1);
+
+    const turn0SystemTexts = capturedMessagesByTurn[0]
+      .filter((msg) => msg.role === 'system')
+      .flatMap((msg) => msg.parts)
+      .filter((part) => part.type === 'text')
+      .map((part) => part.text);
+
+    assert.equal(
+      turn0SystemTexts.some((text) => text.includes('[ext] core-session-start-visible-turn-0')),
+      true,
+      `expected session_start notice in turn 0 turnInput.messages, got: ${JSON.stringify(turn0SystemTexts)}`
+    );
+    assert.equal(
+      turn0SystemTexts.some((text) => text.includes('[ext] core-before-turn-0')),
+      true,
+      `expected before_turn notice in turn 0 turnInput.messages, got: ${JSON.stringify(turn0SystemTexts)}`
+    );
+  } finally {
+    host.dispose();
+  }
 });

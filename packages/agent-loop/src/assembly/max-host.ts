@@ -15,32 +15,23 @@ import { DEFAULT_SHELL_POLICY_CONFIG, checkShellPolicy, shellHistoryFromFold } f
 import { interceptToolOutput } from '../tools/tool-result-guardian.js';
 import type { ToolExecResult } from '../turn/host.js';
 
+const ARCHIVE_HEAD_CHARS = 400;
+const ARCHIVE_PREVIEW_CUE = /共\s*(?:\d+|N)\s*页|read_artifact_page|read_tool_page|search_artifact_content|search_tool_artifact|Preview:|预览|archived/;
+const ARCHIVE_HANDLE_LINE_ART = /^[ \t]*(?:Artifact )?Handle:[ \t]*`?art[-_]/m;
+const ARTIFACT_HANDLE_THEN_ART = /Artifact Handle:[\s\S]*?art[-_]/;
+
 function isAlreadyArchivedToolResult(content: string): boolean {
-  const trimmed = content.trimStart();
+  const head = content.trimStart().slice(0, ARCHIVE_HEAD_CHARS);
   if (
-    trimmed.startsWith('[Tool output archived') ||
-    trimmed.startsWith('[Tool result archived') ||
-    trimmed.startsWith('Artifact Handle:') ||
-    trimmed.startsWith('Handle: art') ||
-    trimmed.startsWith('Handle: `art') ||
-    trimmed.startsWith('【工具结果 · 已归档') ||
-    trimmed.startsWith('【文件分析结果 · 已归档】')
+    head.startsWith('[Tool output archived') ||
+    head.startsWith('[Tool result archived') ||
+    head.startsWith('【工具结果 · 已归档') ||
+    head.startsWith('【文件分析结果 · 已归档】')
   ) {
     return true;
   }
-  const head = trimmed.slice(0, 400);
-  if (
-    head.includes('[Tool output archived') ||
-    head.includes('[Tool result archived') ||
-    head.includes('Artifact Handle:')
-  ) {
-    return true;
-  }
-  for (const line of head.split('\n')) {
-    const start = line.trimStart();
-    if (start.startsWith('Handle: art') || start.startsWith('Handle: `art')) return true;
-  }
-  return false;
+  if (!ARCHIVE_PREVIEW_CUE.test(head)) return false;
+  return ARTIFACT_HANDLE_THEN_ART.test(head) || head.includes('Output too large') || ARCHIVE_HANDLE_LINE_ART.test(head);
 }
 
 function mergeWaveResults(
@@ -117,7 +108,7 @@ export async function createMaxAssembledLoop(
       resolveRepeatGuardMode(assembled.host.store),
       classifyModelTier(
         modelIdentity({
-          modelName: adapter.modelName ?? input.config?.modelName,
+          modelName: adapter.modelName?.trim() || input.config?.modelName?.trim() || io.loopConfig?.modelName?.trim(),
           adapterName: adapter.name,
           metadata: session.metadata,
         })

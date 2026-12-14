@@ -199,6 +199,7 @@ async function maybeResumeDurableOpenWave(input: {
   emitStep: (ev: AgentStepEvent) => Promise<void>;
   onModelStreamChunk?: (chunk: ModelStreamChunk) => void;
   checkpointDurable: (turn: number) => void;
+  progressGuard: SessionLoopGuard;
 }): Promise<boolean> {
   const folded = input.host.store.foldMessages(input.sid);
   const openCalls = findOpenDurableToolCalls(folded);
@@ -225,7 +226,8 @@ async function maybeResumeDurableOpenWave(input: {
     type: 'tools_done',
     results: results.map((r) => ({ ok: r.ok, content: r.content, name: r.name })),
   });
-  input.checkpointDurable(input.turn);
+  input.progressGuard.afterToolRound(openCalls, results);
+  input.checkpointDurable(input.turn + 1);
   return true;
 }
 
@@ -430,6 +432,8 @@ async function continueResumedToolWave(input: {
   emitStep: (ev: AgentStepEvent) => Promise<void>;
   onModelStreamChunk?: (chunk: ModelStreamChunk) => void;
   finish?: (record: SessionRecord, reason: string) => Promise<SessionRecord>;
+  progressGuard?: SessionLoopGuard;
+  checkpointDurable?: (turn: number) => void;
 }): Promise<SessionRecord | undefined> {
   const folded = input.host.store.foldMessages(input.sid);
   const picked = await input.pickTurnTools(input.context.session, folded, 0, false);
@@ -489,6 +493,8 @@ async function continueResumedToolWave(input: {
     type: 'tools_done',
     results: results.map((result) => ({ ok: result.ok, content: result.content, name: result.name })),
   });
+  input.progressGuard?.afterToolRound(executable, results);
+  input.checkpointDurable?.(input.turn + 1);
   return endResumedGoalCheckpoint(input.host, input.sessionId, results, input.finish);
 }
 
@@ -609,24 +615,100 @@ function resolvedGuardModelName(
   return adapter.modelName?.trim() || loopConfig.modelName;
 }
 
-function shallowCopyMessage(message: SessionMessage): SessionMessage {
-  return {
-    ...message,
-    parts: Array.isArray(message.parts) ? message.parts.map((part) => ({ ...part })) : [],
+const SAFE_CLONE_FIELD_MAX_NODES = 1_000;
+const SAFE_CLONE_MAX_MESSAGES = 2_000;
+const SAFE_CLONE_MAX_PARTS = 512;
+
+function readOwnField(record: Record<string, unknown>, key: string): unknown {
+  try {
+    return record[key];
+  } catch {
+    return '[Unreadable]';
+  }
+}
+
+function boundCloneField(value: unknown): unknown {
+  if (value === null || value === undefined) return value;
+  const kind = typeof value;
+  if (kind === 'string' || kind === 'number' || kind === 'boolean') return value;
+  try {
+    return normalizeBoundedValue(value, { sortKeys: false, maxNodes: SAFE_CLONE_FIELD_MAX_NODES });
+  } catch {
+    return '[Unserializable]';
+  }
+}
+
+function cloneOptionalRecord<T>(value: unknown): T | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const cloned = boundCloneField(value);
+  return cloned && typeof cloned === 'object' && !Array.isArray(cloned) ? (cloned as T) : undefined;
+}
+
+function normalizeSpecialPartFields(out: Record<string, unknown>): void {
+  if (out.type === 'tool_call' && (!out.input || typeof out.input !== 'object' || Array.isArray(out.input))) {
+    out.input = out.input === undefined ? {} : { value: out.input };
+  } else if (out.type === 'surface_update' && !Array.isArray(out.messages)) {
+    out.messages = out.messages === undefined ? [] : [out.messages];
+  } else if ((out.type === 'text' || out.type === 'reasoning') && typeof out.text !== 'string') {
+    out.text = out.text === undefined ? '' : String(out.text);
+  }
+}
+
+function safeCloneMessagePart(part: MessagePart): MessagePart {
+  if (!part || typeof part !== 'object') {
+    return { type: 'text', text: String(part ?? '') };
+  }
+  const record = part as unknown as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(record)) {
+    if (key === 'type' || key === '__proto__') continue;
+    const cloned = boundCloneField(readOwnField(record, key));
+    if (cloned !== undefined) out[key] = cloned;
+  }
+  const rawType = readOwnField(record, 'type');
+  out.type = typeof rawType === 'string' && rawType.length > 0 ? rawType : 'text';
+  normalizeSpecialPartFields(out);
+  return out as unknown as MessagePart;
+}
+
+function safeCloneSessionMessage(message: SessionMessage): SessionMessage {
+  const record = (message && typeof message === 'object' ? message : {}) as unknown as Record<string, unknown>;
+  const rawParts = readOwnField(record, 'parts');
+  const parts = Array.isArray(rawParts)
+    ? rawParts.slice(0, SAFE_CLONE_MAX_PARTS).map((part) => safeCloneMessagePart(part as MessagePart))
+    : [];
+  const out: SessionMessage = {
+    id: String(readOwnField(record, 'id') ?? ''),
+    sessionId: String(readOwnField(record, 'sessionId') ?? ''),
+    role: (readOwnField(record, 'role') ?? 'assistant') as SessionMessage['role'],
+    parts,
+    createdAt: String(readOwnField(record, 'createdAt') ?? ''),
   };
+  const seq = readOwnField(record, 'seq');
+  if (typeof seq === 'number') out.seq = seq;
+  const key = readOwnField(record, 'key');
+  if (typeof key === 'string') out.key = key;
+  const hidden = readOwnField(record, 'hidden');
+  if (typeof hidden === 'boolean') out.hidden = hidden;
+  const replyTo = cloneOptionalRecord<SessionMessage['replyTo']>(readOwnField(record, 'replyTo'));
+  if (replyTo) out.replyTo = replyTo;
+  const replaces = cloneOptionalRecord<SessionMessage['replaces']>(readOwnField(record, 'replaces'));
+  if (replaces) out.replaces = replaces;
+  return out;
+}
+
+function safeCloneSessionMessages(messages: SessionMessage[]): SessionMessage[] {
+  const bounded = messages.length > SAFE_CLONE_MAX_MESSAGES
+    ? messages.slice(-SAFE_CLONE_MAX_MESSAGES)
+    : messages;
+  return bounded.map(safeCloneSessionMessage);
 }
 
 function cloneMessagesSafely(messages: SessionMessage[]): SessionMessage[] {
   try {
     return structuredClone(messages);
   } catch {
-    try {
-      const normalized = normalizeBoundedValue(messages, { sortKeys: false });
-      if (Array.isArray(normalized)) return normalized as SessionMessage[];
-    } catch {
-      /* fall through to shallow copy */
-    }
-    return messages.map(shallowCopyMessage);
+    return safeCloneSessionMessages(messages);
   }
 }
 
@@ -1339,6 +1421,8 @@ if (resumeFromInterrupt) {
             emitStep,
             onModelStreamChunk: options?.onModelStreamChunk,
             finish: finishEnded,
+            progressGuard,
+            checkpointDurable,
           });
           if (parked) {
             emitKernelReady(startup);
@@ -1363,6 +1447,7 @@ if (!durableResumeWaveChecked) {
           emitStep,
           onModelStreamChunk: options?.onModelStreamChunk,
           checkpointDurable,
+          progressGuard,
         });
         if (resumedWave) return kernelTurnSignal('continue');
       }
@@ -2569,6 +2654,10 @@ await emitStep({
         results: results.map((r: { ok: boolean; content: string; name: string }) => ({ ok: r.ok, content: r.content, name: r.name })),
       });
 await host.stepTx?.commitStep?.(toolsStep);
+progressDecision = progressGuard.afterToolRound(
+        executable,
+        results
+      );
 checkpointDurable(turn + 1);
 return undefined;
 }
@@ -2587,11 +2676,6 @@ if (stopAt.size > 0) {
           ));
         }
       }
-progressDecision = progressGuard.afterToolRound(
-        executable,
-        results
-      );
-checkpointDurable(turn + 1);
 return stopUnassignedGoalCheckpoint();
 }
 function __gate81() {

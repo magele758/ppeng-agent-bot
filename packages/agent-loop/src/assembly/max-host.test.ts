@@ -108,6 +108,7 @@ async function runWave(opts: {
   name?: string;
   modelName?: string;
   configModelName?: string;
+  loopConfigModelName?: string;
   commands: string[];
   prior?: Array<{ command: string; result?: 'ok' | 'fail' | 'none' }>;
   archivePreview?: string;
@@ -156,6 +157,7 @@ async function runWave(opts: {
     io: {
       store,
       tools: [bash],
+      ...(opts.loopConfigModelName ? { loopConfig: { modelName: opts.loopConfigModelName } } : {}),
       ...(opts.archivePreview
         ? {
             archiveToolResult: () => {
@@ -299,6 +301,19 @@ describe('max-host', () => {
     expect(String(wave.results[0]?.content ?? '')).not.toMatch(/Directory browse limit/);
   });
 
+  it('falls back to io.loopConfig.modelName when adapter.modelName is blank [AC:semantic-tool-repeat-guard#AC-5]', async () => {
+    const wave = await runWave({
+      name: 'openai-compatible',
+      modelName: '   ',
+      loopConfigModelName: 'gpt-4o-mini',
+      prior: eightLists.map((command) => ({ command, result: 'ok' as const })),
+      commands: ['ls src extra'],
+    });
+    expect(wave.ran).toEqual([]);
+    expect(wave.results[0]?.ok).toBe(false);
+    expect(String(wave.results[0]?.content ?? '')).toMatch(/Directory browse limit/);
+  });
+
   it('does not archive a tool result that is already an archive preview [AC:semantic-tool-repeat-guard#AC-5]', async () => {
     const preview = [
       '[Tool result archived — context protected]',
@@ -337,5 +352,16 @@ describe('max-host', () => {
     expect(productPersisted.startsWith('【工具结果 · 已归档为分页 artifact】')).toBe(true);
     expect(productPersisted.split('【工具结果 · 已归档为分页 artifact】').length - 1).toBe(1);
     expect(productPersisted).toContain('Artifact Handle: `art-2`');
+  });
+
+  it('archives ordinary long business output that contains a Handle line [AC:semantic-tool-repeat-guard#AC-5]', async () => {
+    const bashContent = `Status: ok\nHandle: art-1\n${'x'.repeat(1800)}`;
+    expect(bashContent.length).toBeGreaterThan(1800);
+    const wave = await runWave({
+      commands: ['echo long'],
+      bashContent,
+      archivePreview: '[Tool result archived]\nHandle: `art-archived`\nPreview:\nok',
+    });
+    expect(wave.archiveCalls).toBe(1);
   });
 });

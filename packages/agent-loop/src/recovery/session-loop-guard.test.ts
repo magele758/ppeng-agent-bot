@@ -268,6 +268,27 @@ describe('semantic tool repeat guard', () => {
     }
   });
 
+  it('treats ordinary Handle lines as distinct business evidence [AC:semantic-tool-repeat-guard#AC-2]', () => {
+    const guard = new SessionLoopGuard({ RAW_AGENT_RECOVERY_SAME_TOOL_STREAK: '2' });
+    expect(guard.afterToolRound([read], [{ ...readOk, content: 'Status: ok\nHandle: art-1' }]).abort).toBe(false);
+    expect(guard.afterToolRound([read], [{ ...readOk, content: 'Status: ok\nHandle: art-2' }]).abort).toBe(false);
+    const order = new SessionLoopGuard({ RAW_AGENT_RECOVERY_SAME_TOOL_STREAK: '2' });
+    expect(order.afterToolRound([read], [{ ...readOk, content: 'Handle: art-order-1' }]).abort).toBe(false);
+    expect(order.afterToolRound([read], [{ ...readOk, content: 'Handle: art-order-2' }]).abort).toBe(false);
+  });
+
+  it('recognizes genuine archive wrappers with different handles as the same preview [AC:semantic-tool-repeat-guard#AC-2]', () => {
+    const wrappers = [
+      (handle: string) => `【工具结果 · 已归档为分页 artifact】\nArtifact Handle: \`${handle}\`（共 2 页 / 2000 字符）\n预览：\nsame preview`,
+      (handle: string) => `[Tool output archived as ${handle}]\n\nPreview:\nsame preview`,
+    ];
+    for (const wrapper of wrappers) {
+      const guard = new SessionLoopGuard({ RAW_AGENT_RECOVERY_SAME_TOOL_STREAK: '2' });
+      expect(guard.afterToolRound([read], [{ ...readOk, content: wrapper('art-1') }]).abort).toBe(false);
+      expect(guard.afterToolRound([read], [{ ...readOk, content: wrapper('art-2') }]).abort).toBe(true);
+    }
+  });
+
   it('keeps independent evidence histories and refreshes reads after mutation [AC:semantic-tool-repeat-guard#AC-2]', () => {
     const guard = new SessionLoopGuard({ RAW_AGENT_RECOVERY_SAME_TOOL_STREAK: '3' });
     expect(guard.afterToolRound([read], [readOk]).abort).toBe(false);

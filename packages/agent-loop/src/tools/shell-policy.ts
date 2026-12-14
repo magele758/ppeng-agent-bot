@@ -198,7 +198,50 @@ export function isCodeSearchCommand(cmd: string): boolean {
   return SEARCH_BIN_RE.test(String(cmd ?? ''));
 }
 
-const SEARCH_FLAGS_WITH_ARG = new Set(['--glob', '-g', '-t', '-C', '-A', '-B']);
+const SEARCH_FLAGS_WITH_ARG = new Set([
+  '--glob',
+  '-g',
+  '-t',
+  '-C',
+  '-A',
+  '-B',
+  '--type',
+  '--type-not',
+  '-T',
+  '--iglob',
+  '--max-depth',
+  '--context',
+  '--after-context',
+  '--before-context',
+  '--max-count',
+  '-m',
+  '--color',
+  '--colour',
+  '--encoding',
+  '--max-columns',
+  '-M',
+  '--threads',
+  '-j',
+  '--replace',
+  '--file',
+  '-f',
+  '--pre',
+  '--pre-glob',
+  '--engine',
+  '--sort',
+  '--sortr',
+  '--path-separator',
+  '--context-separator',
+  '--max-filesize',
+  '--ignore-file',
+  '--type-add',
+  '--dfa-size-limit',
+  '--regex-size-limit',
+  '--include',
+  '--exclude',
+  '--exclude-dir',
+  '--label',
+]);
 
 /** Quote-aware argv split so `rg -n "alpha beta" src` keeps the pattern intact. */
 function tokenizeSearchArgs(src: string): string[] {
@@ -224,14 +267,30 @@ function tokenizeSearchArgs(src: string): string[] {
   return tokens;
 }
 
-function flagTakesFollowingArg(token: string): boolean {
+function flagTakesFollowingArg(token: string, isRg: boolean): boolean {
   if (SEARCH_FLAGS_WITH_ARG.has(token)) return true;
-  return false;
+  // grep -r is recursive (boolean). rg -r is --replace and takes a value.
+  return isRg && token === '-r';
+}
+
+/** `--regexp=PATTERN` or `-ePATTERN` carry the search pattern on the flag token. */
+function attachedSearchPattern(token: string): string | null {
+  if (token.startsWith('--regexp=')) {
+    const value = token.slice('--regexp='.length);
+    return value || null;
+  }
+  if (token.startsWith('-e') && !token.startsWith('--') && token.length > 2 && token !== '-encoding') {
+    const value = token.slice(2);
+    if (value.startsWith('=')) return value.slice(1) || null;
+    return value;
+  }
+  return null;
 }
 
 export function searchKeywords(cmd: string): string[] {
-  const match = /(?:rg|grep|ag|ack)\s+/.exec(cmd);
+  const match = /(rg|grep|ag|ack)\s+/.exec(cmd);
   if (!match || match.index === undefined) return [];
+  const isRg = match[1] === 'rg';
   const tokens = tokenizeSearchArgs(cmd.slice(match.index + match[0].length));
   let i = 0;
   while (i < tokens.length) {
@@ -240,9 +299,15 @@ export function searchKeywords(cmd: string): string[] {
       i += 1;
       break;
     }
+    const attached = attachedSearchPattern(token);
+    if (attached) return [attached.toLowerCase()];
+    if (token === '-e' || token === '--regexp') {
+      const pattern = tokens[i + 1] ?? '';
+      return pattern ? [pattern.toLowerCase()] : [];
+    }
     if (token.startsWith('-')) {
       i += 1;
-      if (flagTakesFollowingArg(token) && i < tokens.length) i += 1;
+      if (flagTakesFollowingArg(token, isRg) && i < tokens.length) i += 1;
       continue;
     }
     break;

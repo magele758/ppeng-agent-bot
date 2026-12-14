@@ -138,8 +138,27 @@ const ARCHIVE_HANDLE_LINE = /^([ \t]*(?:Artifact )?Handle:[ \t]*)`?(art[-_][a-zA
 const ARCHIVE_HEADER = /\[Tool (?:output|result) archived\b[^\]\r\n]*\]/gi;
 const ARCHIVE_HANDLE_TOKEN = /`?\bart[-_][a-zA-Z0-9_-]+`?/g;
 const ARCHIVE_HELPER_HANDLE = /((?:search_artifact_content|read_artifact_page|search_tool_artifact|read_tool_page)\([^\r\n)]*?\bhandle[ \t]*=[ \t]*["'])(art[-_][a-zA-Z0-9_-]+)(?=["'])/g;
+const ARCHIVE_HEAD_CHARS = 400;
+const ARCHIVE_PREVIEW_CUE = /共\s*(?:\d+|N)\s*页|read_artifact_page|read_tool_page|search_artifact_content|search_tool_artifact|Preview:|预览|archived/;
+const ARCHIVE_HANDLE_LINE_ART = /^[ \t]*(?:Artifact )?Handle:[ \t]*`?art[-_]/m;
+const ARTIFACT_HANDLE_THEN_ART = /Artifact Handle:[\s\S]*?art[-_]/;
+
+function isArchivePreviewWrapper(content: string): boolean {
+  const head = content.trimStart().slice(0, ARCHIVE_HEAD_CHARS);
+  if (
+    head.startsWith('[Tool output archived') ||
+    head.startsWith('[Tool result archived') ||
+    head.startsWith('【工具结果 · 已归档') ||
+    head.startsWith('【文件分析结果 · 已归档】')
+  ) {
+    return true;
+  }
+  if (!ARCHIVE_PREVIEW_CUE.test(head)) return false;
+  return ARTIFACT_HANDLE_THEN_ART.test(head) || head.includes('Output too large') || ARCHIVE_HANDLE_LINE_ART.test(head);
+}
 
 function normalizeArchiveHandles(content: string): string {
+  if (!isArchivePreviewWrapper(content)) return content;
   const previewBoundary = /^[ \t]*(?:Preview(?:[ \t]*\([^\r\n]*\))?|预览(?:（[^\r\n]*）)?)[：:]/im.exec(content);
   const wrapper = previewBoundary ? content.slice(0, previewBoundary.index) : content;
   const handles = new Set<string>();
