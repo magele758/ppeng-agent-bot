@@ -53,27 +53,19 @@ function loadSpecs() {
   return specs;
 }
 
-function buildCatalog() {
-  const result = spawnSync(process.execPath, ['scripts/prd/build-catalog.mjs'], {
-    cwd: repoRoot,
-    encoding: 'utf8',
-  });
+let catalogFreshResult;
+
+function checkCatalogFresh() {
+  if (!catalogFreshResult) {
+    catalogFreshResult = spawnSync(process.execPath, ['scripts/prd/build-catalog.mjs', '--check'], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+    });
+  }
   assert.equal(
-    result.status,
+    catalogFreshResult.status,
     0,
-    result.stderr || result.stdout || result.error?.message || 'build-catalog failed',
-  );
-  // Regenerate must be a no-op against committed docs. A dirty tree here used to
-  // pass unit assertions on the rewritten files, then fail validation-lane identity.
-  const dirty = spawnSync('git', ['status', '--porcelain', '--', 'doc/prd/'], {
-    cwd: repoRoot,
-    encoding: 'utf8',
-  });
-  assert.equal(dirty.status, 0, dirty.stderr || dirty.error?.message || 'git status failed');
-  assert.equal(
-    dirty.stdout.trim(),
-    '',
-    `doc/prd generated files are stale; run: node scripts/prd/build-catalog.mjs\n${dirty.stdout}`,
+    catalogFreshResult.stderr || catalogFreshResult.stdout || catalogFreshResult.error?.message || 'build-catalog --check failed',
   );
 }
 
@@ -181,7 +173,7 @@ describe('product prd catalog', { concurrency: false }, () => {
   });
 
   test('已开发清单只收录已经实现的验收规格 [AC:product-prd#AC-2]', () => {
-    buildCatalog();
+    checkCatalogFresh();
     const catalog = readCatalog();
     const specs = loadSpecs();
     const implemented = new Set(specs.filter((spec) => spec.status === 'implemented').map((spec) => spec.id));
@@ -212,7 +204,7 @@ describe('product prd catalog', { concurrency: false }, () => {
   });
 
   test('未实现规格和方向与已交付功能分开 [AC:product-prd#AC-3]', () => {
-    buildCatalog();
+    checkCatalogFresh();
     const catalog = readCatalog();
     const specs = loadSpecs();
     const implemented = specs.filter((spec) => spec.status === 'implemented').map((spec) => spec.id);
@@ -243,7 +235,7 @@ describe('product prd catalog', { concurrency: false }, () => {
     assert.match(productPrd, /而不是只改 README/);
     assert.match(readRepo('skills/ppeng-agent-core-workspace/SKILL.md'), /product-prd/);
     assert.match(readRepo('skills/acceptance-first/SKILL.md'), /product-prd/);
-    buildCatalog();
+    checkCatalogFresh();
     const catalog = readCatalog();
     assert.ok(Array.isArray(catalog.skills), 'catalog.skills must be an array');
     const expected = diskSkills();

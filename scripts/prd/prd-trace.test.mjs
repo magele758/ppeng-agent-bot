@@ -5,7 +5,7 @@ import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createTempDir } from '../test/helpers/create-temp-dir.mjs';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
-import { parseSpec, scanTestSource } from '../acceptance/acceptance-lib.mjs';
+import { scanTestSource } from '../acceptance/acceptance-lib.mjs';
 import { loadCoreCases, validateCoreCases } from './core-cases-plan.mjs';
 import { indexActiveTests, loadSpecs } from './test-index.mjs';
 
@@ -15,27 +15,19 @@ function readRepo(rel) {
   return readFileSync(path.join(repoRoot, rel), 'utf8');
 }
 
-function buildCatalog() {
-  const result = spawnSync(process.execPath, ['scripts/prd/build-catalog.mjs'], {
-    cwd: repoRoot,
-    encoding: 'utf8',
-  });
+let catalogFreshResult;
+
+function checkCatalogFresh() {
+  if (!catalogFreshResult) {
+    catalogFreshResult = spawnSync(process.execPath, ['scripts/prd/build-catalog.mjs', '--check'], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+    });
+  }
   assert.equal(
-    result.status,
+    catalogFreshResult.status,
     0,
-    result.stderr || result.stdout || result.error?.message || 'build-catalog failed',
-  );
-  // Regenerate must be a no-op against committed docs. A dirty tree here used to
-  // pass unit assertions on the rewritten files, then fail validation-lane identity.
-  const dirty = spawnSync('git', ['status', '--porcelain', '--', 'doc/prd/'], {
-    cwd: repoRoot,
-    encoding: 'utf8',
-  });
-  assert.equal(dirty.status, 0, dirty.stderr || dirty.error?.message || 'git status failed');
-  assert.equal(
-    dirty.stdout.trim(),
-    '',
-    `doc/prd generated files are stale; run: node scripts/prd/build-catalog.mjs\n${dirty.stdout}`,
+    catalogFreshResult.stderr || catalogFreshResult.stdout || catalogFreshResult.error?.message || 'build-catalog --check failed',
   );
 }
 
@@ -102,7 +94,7 @@ function assertActiveTag(file, id) {
 
 describe('产品需求与测试对照', { concurrency: 1 }, () => {
   test('对照表列出章节点名的已实现规格和测试 [AC:prd-test-trace#AC-1]', () => {
-    buildCatalog();
+    checkCatalogFresh();
     const trace = JSON.parse(readRepo('doc/prd/trace.json'));
     const page = readRepo('doc/prd/trace.md');
     const specs = loadSpecs(repoRoot);
@@ -136,7 +128,7 @@ describe('产品需求与测试对照', { concurrency: 1 }, () => {
   });
 
   test('核心用例是八到十条已经实现且有测试的路径 [AC:prd-test-trace#AC-2]', () => {
-    buildCatalog();
+    checkCatalogFresh();
     const { note, cases } = loadCoreCases(repoRoot);
     const specs = new Map(loadSpecs(repoRoot).map((spec) => [spec.id, spec]));
     const tests = indexActiveTests(repoRoot).testsBySpec;

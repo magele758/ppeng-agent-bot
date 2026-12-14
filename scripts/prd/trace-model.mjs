@@ -3,7 +3,7 @@
  * build-catalog.mjs is the only caller that writes the generated pages.
  */
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { loadCoreCases, validateCoreCases } from './core-cases-plan.mjs';
 import { validateLocations } from './feature-map-model.mjs';
 import { indexActiveTests } from './test-index.mjs';
@@ -187,49 +187,72 @@ function renderCoreCases(root, doc, specsById) {
   return `${lines.join('\n').replace(/\n+$/, '')}\n`;
 }
 
-export function writeTraceAndCoreCases(root, specs) {
-  const errors = [];
-  let doc;
-  try {
-    doc = loadCoreCases(root);
-    validateLocations(root, doc.cases);
-  } catch (error) {
-    return [error.message];
-  }
-  for (const item of doc.cases) {
+function validateChapterRefs(root, cases, errors) {
+  for (const item of cases) {
     for (const stem of item.chapters) {
       if (!/^0[1-9]-[a-z0-9-]+$/.test(stem) || !existsSync(join(root, 'doc/prd/current', `${stem}.md`))) {
         errors.push(`${item.id || '(missing id)'} cites missing chapter ${stem}`);
       }
     }
   }
+}
+
+function collectUntestedSpecs(trace, errors) {
+  for (const row of [...trace.chapters.flatMap((chapter) => chapter.specs), ...trace.unassigned]) {
+    if (!row.tests.length) errors.push(`${row.id} is implemented but has no active tagged test`);
+  }
+}
+
+/**
+ * Pure in-memory validation and rendering for trace.json, trace.md, and core-cases.md.
+ * Performs zero disk writes so callers can validate everything before writing or run --check.
+ */
+export function prepareTraceAndCoreCases(root, specs) {
+  const absRoot = resolve(root);
+  const errors = [];
+  const empty = (list) => ({ files: new Map(), errors: list });
+  let doc;
+  try {
+    doc = loadCoreCases(absRoot);
+    validateLocations(absRoot, doc.cases);
+  } catch (error) {
+    return empty([error.message]);
+  }
+  validateChapterRefs(absRoot, doc.cases, errors);
   let indexed;
   try {
-    indexed = indexActiveTests(root);
+    indexed = indexActiveTests(absRoot);
   } catch (error) {
-    return [...errors, error.message];
+    return empty([...errors, error.message]);
   }
   const specsById = new Map(specs.map((spec) => [spec.id, spec]));
   const checked = validateCoreCases(doc.cases, { specsById, testsBySpec: indexed.testsBySpec });
   if (!checked.ok) errors.push(...checked.errors);
   let trace;
   try {
-    trace = buildTrace(root, specs, indexed.testsBySpec);
+    trace = buildTrace(absRoot, specs, indexed.testsBySpec);
   } catch (error) {
-    return [...errors, error.message];
+    return empty([...errors, error.message]);
   }
-  for (const row of [...trace.chapters.flatMap((chapter) => chapter.specs), ...trace.unassigned]) {
-    if (!row.tests.length) errors.push(`${row.id} is implemented but has no active tagged test`);
-  }
-  if (errors.length) return errors;
-  const prd = join(root, 'doc/prd');
+  collectUntestedSpecs(trace, errors);
+  if (errors.length) return empty(errors);
+  const prd = join(absRoot, 'doc/prd');
   const body = {
     generatedFrom: 'doc/prd/current chapters → doc/bot/01-09 + acceptance status + runnable tests',
     chapters: trace.chapters,
     unassigned: trace.unassigned,
   };
-  writeIfChanged(join(prd, 'trace.json'), `${JSON.stringify(body, null, 2)}\n`);
-  writeIfChanged(join(prd, 'trace.md'), renderTrace(trace));
-  writeIfChanged(join(prd, 'core-cases.md'), renderCoreCases(root, doc, specsById));
+  const files = new Map([
+    [join(prd, 'trace.json'), `${JSON.stringify(body, null, 2)}\n`],
+    [join(prd, 'trace.md'), renderTrace(trace)],
+    [join(prd, 'core-cases.md'), renderCoreCases(absRoot, doc, specsById)],
+  ]);
+  return { files, errors: [] };
+}
+
+export function writeTraceAndCoreCases(root, specs) {
+  const { files, errors } = prepareTraceAndCoreCases(root, specs);
+  if (errors.length) return errors;
+  for (const [filePath, content] of files) writeIfChanged(filePath, content);
   return [];
 }

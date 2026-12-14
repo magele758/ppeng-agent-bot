@@ -3,16 +3,17 @@
  * Project acceptance specs and repo skills into the product PRD catalog.
  * This script is the only writer of the generated catalog files.
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
-import { dirname, join, relative, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseSpec } from '../acceptance/acceptance-lib.mjs';
-import { writeTraceAndCoreCases } from './trace-model.mjs';
+import { prepareTraceAndCoreCases } from './trace-model.mjs';
 import { writeIfChanged } from './write-if-changed.mjs';
 
-const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const defaultRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const GENERATED = '<!-- 本文件由 scripts/prd/build-catalog.mjs 生成，不要手改。改验收规格或技能说明后重新运行该脚本。 -->';
 const STATUS_LABEL = { draft: '草稿', approved: '已批准未实现' };
+const STALE_HINT = 'doc/prd generated files are stale; run: node scripts/prd/build-catalog.mjs';
 
 function cmp(a, b) {
   if (a < b) return -1;
@@ -20,8 +21,8 @@ function cmp(a, b) {
   return 0;
 }
 
-function posixRel(full) {
-  return relative(root, full).split(sep).join('/');
+function posixRel(targetRoot, full) {
+  return relative(targetRoot, full).split(sep).join('/');
 }
 
 function finish(lines) {
@@ -41,8 +42,8 @@ function fileForPrefix(prefix, count) {
   return prefix;
 }
 
-function listYamlSpecs() {
-  const dir = join(root, 'acceptance');
+function listYamlSpecs(targetRoot) {
+  const dir = join(targetRoot, 'acceptance');
   return readdirSync(dir, { withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.endsWith('.yaml'))
     .map((entry) => entry.name)
@@ -121,8 +122,8 @@ function frontmatterFields(block) {
   return { fields };
 }
 
-function readSkill(full) {
-  const where = posixRel(full);
+function readSkill(targetRoot, full) {
+  const where = posixRel(targetRoot, full);
   const split = frontmatterBlock(readFileSync(full, 'utf8'));
   if (split.error) return { error: `${where}: ${split.error}` };
   const parsed = frontmatterFields(split.block);
@@ -136,23 +137,27 @@ function readSkill(full) {
   return { skill: { name, description, path: where } };
 }
 
-function loadInputs() {
+function loadInputs(targetRoot) {
   const errors = [];
   const specs = [];
-  for (const name of listYamlSpecs()) {
-    const parsed = parseSpec(readFileSync(join(root, 'acceptance', name), 'utf8'), name);
-    if (parsed.errors.length || !parsed.spec) {
-      errors.push(...(parsed.errors.length ? parsed.errors : [`acceptance/${name}: parseSpec returned no spec`]));
-      continue;
+  const acceptanceDir = join(targetRoot, 'acceptance');
+  if (!existsSync(acceptanceDir)) errors.push('acceptance: directory not found');
+  else {
+    for (const name of listYamlSpecs(targetRoot)) {
+      const parsed = parseSpec(readFileSync(join(acceptanceDir, name), 'utf8'), name);
+      if (parsed.errors.length || !parsed.spec) {
+        errors.push(...(parsed.errors.length ? parsed.errors : [`acceptance/${name}: parseSpec returned no spec`]));
+        continue;
+      }
+      specs.push(parsed.spec);
     }
-    specs.push(parsed.spec);
   }
-  const skillsDir = join(root, 'skills');
+  const skillsDir = join(targetRoot, 'skills');
   const skills = [];
   if (!existsSync(skillsDir)) errors.push('skills: directory not found');
   else {
     for (const full of listSkillFiles(skillsDir)) {
-      const read = readSkill(full);
+      const read = readSkill(targetRoot, full);
       if (read.error) errors.push(read.error);
       else skills.push(read.skill);
     }
@@ -313,42 +318,178 @@ function renderSkills(skills) {
   return finish(lines);
 }
 
-function writeCatalog(catalog, groups, pending, retired, skills) {
-  const prd = join(root, 'doc/prd');
+function buildCatalogFiles(targetRoot, catalog, groups, pending, retired, skills) {
+  const prd = join(targetRoot, 'doc/prd');
   const shippedDir = join(prd, 'shipped');
-  mkdirSync(shippedDir, { recursive: true });
-  mkdirSync(join(prd, 'backlog'), { recursive: true });
-  mkdirSync(join(prd, 'current'), { recursive: true });
-  if (groups.some((group) => group.name === 'index')) {
-    console.error('group name "index" collides with doc/prd/shipped/index.md');
-    process.exit(1);
-  }
-  const keep = new Set(['index.md']);
+  const shippedKeep = new Set(['index.md']);
+  const files = new Map();
   for (const group of groups) {
-    keep.add(`${group.name}.md`);
-    writeIfChanged(join(shippedDir, `${group.name}.md`), renderShippedGroup(group.specs));
+    shippedKeep.add(`${group.name}.md`);
+    files.set(join(shippedDir, `${group.name}.md`), renderShippedGroup(group.specs));
   }
-  writeIfChanged(join(shippedDir, 'index.md'), renderIndex(catalog.shipped.map((entry) => ({ id: entry.id, title: entry.title }))));
-  for (const name of readdirSync(shippedDir)) {
-    if (name.endsWith('.md') && !keep.has(name)) rmSync(join(shippedDir, name), { force: true });
-  }
-  writeIfChanged(join(prd, 'catalog.json'), `${JSON.stringify(catalog, null, 2)}\n`);
-  writeIfChanged(join(prd, 'backlog/from-acceptance.md'), renderBacklog(pending, retired));
-  writeIfChanged(join(prd, 'current/skills.md'), renderSkills(skills));
+  files.set(join(shippedDir, 'index.md'), renderIndex(catalog.shipped.map((entry) => ({ id: entry.id, title: entry.title }))));
+  files.set(join(prd, 'catalog.json'), `${JSON.stringify(catalog, null, 2)}\n`);
+  files.set(join(prd, 'backlog/from-acceptance.md'), renderBacklog(pending, retired));
+  files.set(join(prd, 'current/skills.md'), renderSkills(skills));
+  return { files, shippedDir, shippedKeep };
 }
 
-const { errors, specs, skills } = loadInputs();
-if (errors.length) {
-  for (const error of errors) console.error(error);
-  process.exit(1);
+/**
+ * Validate both catalog and trace/core-cases completely in memory before any disk write.
+ */
+export function prepareCatalogPlan(targetRoot = defaultRoot) {
+  const absRoot = resolve(targetRoot);
+  const prd = join(absRoot, 'doc/prd');
+  const shippedDir = join(prd, 'shipped');
+  const fail = (errors, counts = null, skillsCount = 0) => ({
+    ok: false,
+    errors,
+    files: new Map(),
+    shippedDir,
+    shippedKeep: new Set(),
+    counts,
+    skillsCount,
+  });
+
+  const { errors, specs, skills } = loadInputs(absRoot);
+  if (errors.length) return fail(errors);
+
+  skills.sort((a, b) => cmp(a.path, b.path));
+  const { counts, shipped, pending, retired } = partition(specs);
+  const groups = buildGroups(shipped);
+  if (groups.some((group) => group.name === 'index')) {
+    return fail(['group name "index" collides with doc/prd/shipped/index.md'], counts, skills.length);
+  }
+
+  const catalog = catalogOf({ counts, shipped, pending, retired, skills });
+  const planned = buildCatalogFiles(absRoot, catalog, groups, pending, retired, skills);
+  const tracePlan = prepareTraceAndCoreCases(absRoot, specs);
+  if (tracePlan.errors.length) return fail(tracePlan.errors, counts, skills.length);
+
+  for (const [filePath, content] of tracePlan.files) {
+    planned.files.set(filePath, content);
+  }
+  return {
+    ok: true,
+    errors: [],
+    files: planned.files,
+    shippedDir: planned.shippedDir,
+    shippedKeep: planned.shippedKeep,
+    counts,
+    skillsCount: skills.length,
+  };
 }
-skills.sort((a, b) => cmp(a.path, b.path));
-const { counts, shipped, pending, retired } = partition(specs);
-const groups = buildGroups(shipped);
-writeCatalog(catalogOf({ counts, shipped, pending, retired, skills }), groups, pending, retired, skills);
-const traceErrors = writeTraceAndCoreCases(root, specs);
-if (traceErrors.length) {
-  for (const error of traceErrors) console.error(error);
-  process.exit(1);
+
+/**
+ * Compare planned generated files against disk with zero writes, directory creation,
+ * or cleanup mutations. Returns sorted repo-relative stale/missing/extra paths.
+ */
+export function findStaleCatalogFiles(targetRoot, plan) {
+  const absRoot = resolve(targetRoot);
+  const stale = [];
+  for (const [filePath, expected] of plan.files) {
+    let actual = null;
+    try {
+      actual = readFileSync(filePath, 'utf8');
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
+    if (actual !== expected) stale.push(posixRel(absRoot, filePath));
+  }
+  if (existsSync(plan.shippedDir)) {
+    for (const name of readdirSync(plan.shippedDir)) {
+      if (name.endsWith('.md') && !plan.shippedKeep.has(name)) {
+        stale.push(posixRel(absRoot, join(plan.shippedDir, name)));
+      }
+    }
+  }
+  return [...new Set(stale)].sort(cmp);
 }
-console.log(`implemented ${counts.implemented}, approved ${counts.approved}, draft ${counts.draft}, retired ${counts.retired}, skills ${skills.length}`);
+
+export function applyCatalogPlan(targetRoot, plan) {
+  if (!plan?.ok) throw new Error('cannot apply invalid catalog plan');
+  const absRoot = resolve(targetRoot);
+  const prd = join(absRoot, 'doc/prd');
+  mkdirSync(plan.shippedDir, { recursive: true });
+  mkdirSync(join(prd, 'backlog'), { recursive: true });
+  mkdirSync(join(prd, 'current'), { recursive: true });
+  for (const [filePath, content] of plan.files) {
+    writeIfChanged(filePath, content);
+  }
+  for (const name of readdirSync(plan.shippedDir)) {
+    if (name.endsWith('.md') && !plan.shippedKeep.has(name)) {
+      rmSync(join(plan.shippedDir, name), { force: true });
+    }
+  }
+}
+
+function parseCliArgs(argv) {
+  const args = { check: false, root: defaultRoot, help: false };
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i];
+    if (token === '--check') args.check = true;
+    else if (token === '--root') {
+      const value = argv[++i];
+      if (!value || value.startsWith('-')) throw new Error('--root needs a directory');
+      args.root = resolve(process.cwd(), value);
+    } else if (token.startsWith('--root=')) {
+      const value = token.slice('--root='.length);
+      if (!value) throw new Error('--root needs a directory');
+      args.root = resolve(process.cwd(), value);
+    } else if (token === '--help' || token === '-h') {
+      args.help = true;
+    } else {
+      throw new Error(`unknown argument: ${token}`);
+    }
+  }
+  return args;
+}
+
+function formatSummary(plan) {
+  return `implemented ${plan.counts.implemented}, approved ${plan.counts.approved}, draft ${plan.counts.draft}, retired ${plan.counts.retired}, skills ${plan.skillsCount}`;
+}
+
+function main(argv = process.argv.slice(2)) {
+  let args;
+  try {
+    args = parseCliArgs(argv);
+  } catch (error) {
+    console.error(error.message);
+    process.exit(1);
+  }
+  if (args.help) {
+    console.log('node scripts/prd/build-catalog.mjs [--check] [--root <dir>]');
+    return;
+  }
+
+  const plan = prepareCatalogPlan(args.root);
+  if (!plan.ok) {
+    for (const error of plan.errors) console.error(error);
+    process.exit(1);
+  }
+
+  if (args.check) {
+    const stale = findStaleCatalogFiles(args.root, plan);
+    if (stale.length) {
+      console.error(STALE_HINT);
+      for (const rel of stale) console.error(`  ${rel}`);
+      process.exit(1);
+    }
+    console.log(formatSummary(plan));
+    return;
+  }
+
+  applyCatalogPlan(args.root, plan);
+  console.log(formatSummary(plan));
+}
+
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(process.argv[1]));
+  } catch {
+    return import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
+  }
+}
+
+if (isMainModule()) main();
