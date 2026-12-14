@@ -16,6 +16,8 @@ import {
   computeRuleHash,
   scrubRejectionText,
   DaemonControlRejectionLedger,
+  DEFAULT_REJECTION_LOCK_STALE_MS,
+  DEFAULT_REJECTION_LOCK_WAIT_MS,
   FileRejectionLedger,
   formatRejectionLedgerForPrompt,
 } from '../dist/index.js';
@@ -280,18 +282,33 @@ test('rejection-ledger: reads the bounded tail, compacts physical duplicates and
 });
 
 test('rejection-ledger: stale lock is evicted and a fresh lock still excludes writers', (t) => {
+  assert.equal(DEFAULT_REJECTION_LOCK_WAIT_MS, 5_000);
+  assert.equal(DEFAULT_REJECTION_LOCK_STALE_MS, 15_000);
   const file = join(createTempDir(t, 'guard-lock-'), 'rejections.jsonl');
   const lock = `${file}.lock`;
-  const ledger = new FileRejectionLedger(file);
+  const ledger = new FileRejectionLedger(file, 12, { lockWaitMs: 100 });
   const input = { scope: 'skill:bot1', text: 'rejected edit', reason: 'validation_failed' };
   writeFileSync(lock, '');
+  const started = performance.now();
   assert.throws(() => ledger.record(input), /lock/);
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 1_000, `fresh lock wait took ${elapsed}ms`);
   assert.equal(statSync(file, { throwIfNoEntry: false }), undefined);
   assert.ok(statSync(lock));
   const stale = new Date(Date.now() - 20_000);
   utimesSync(lock, stale, stale);
   assert.ok(ledger.record(input).ruleHash);
   assert.equal(statSync(lock, { throwIfNoEntry: false }), undefined);
+
+  const zeroFile = join(createTempDir(t, 'guard-lock-zero-'), 'rejections.jsonl');
+  const zeroLock = `${zeroFile}.lock`;
+  writeFileSync(zeroLock, '');
+  utimesSync(zeroLock, stale, stale);
+  const zeroLedger = new FileRejectionLedger(zeroFile, 12, { lockWaitMs: 0 });
+  const zeroStarted = performance.now();
+  assert.ok(zeroLedger.record(input).ruleHash);
+  assert.ok(performance.now() - zeroStarted < 500, 'stale eviction must not wait out lockWaitMs 0');
+  assert.equal(statSync(zeroLock, { throwIfNoEntry: false }), undefined);
 });
 
 test('rejection-ledger: concurrent processes retain their entries through compaction', async (t) => {
@@ -303,7 +320,6 @@ test('rejection-ledger: concurrent processes retain their entries through compac
     const ledger = new FileRejectionLedger(file, 12);
     for (let i = 0; i < 30; i++) {
       ledger.record({ scope: 'skill:writer', text: \`edit \${writer} \${i % 3}\`, reason: \`attempt \${i}\` });
-      await new Promise((r) => setTimeout(r, 2));
     }
   `;
   const run = promisify(execFile);
@@ -314,4 +330,30 @@ test('rejection-ledger: concurrent processes retain their entries through compac
   assert.equal(rows.length, 12);
   assert.equal(new Set(rows.map(({ ruleHash }) => ruleHash)).size, 12);
   assert.deepEqual(new Set(rows.map(({ reason }) => reason)), new Set(['attempt 27', 'attempt 28', 'attempt 29']));
+  assert.equal(statSync(`${file}.lock`, { throwIfNoEntry: false }), undefined);
+  assert.equal(statSync(`${file}.lock.evict`, { throwIfNoEntry: false }), undefined);
+});
+
+test('rejection-ledger: concurrent stale-lock evictors retain all entries without leaving lock artifacts', async (t) => {
+  const file = join(createTempDir(t, 'guard-stale-evict-race-'), 'rejections.jsonl');
+  const lock = `${file}.lock`;
+  writeFileSync(lock, '');
+  const stale = new Date(Date.now() - 20_000);
+  utimesSync(lock, stale, stale);
+  const moduleUrl = new URL('../dist/guard/rejection-ledger.js', import.meta.url).href;
+  const script = `
+    import { FileRejectionLedger } from ${JSON.stringify(moduleUrl)};
+    const [file, writer] = process.argv.slice(1);
+    const ledger = new FileRejectionLedger(file, 12);
+    ledger.record({ scope: 'skill:evict', text: \`evictor-\${writer}\`, reason: 'stale-race' });
+  `;
+  const run = promisify(execFile);
+  await Promise.all(Array.from({ length: 4 }, (_, writer) => run(process.execPath, [
+    '--input-type=module', '-e', script, file, String(writer),
+  ])));
+  const rows = readFileSync(file, 'utf8').trimEnd().split('\n').map((line) => JSON.parse(line));
+  assert.equal(rows.length, 4);
+  assert.equal(new Set(rows.map(({ excerpt }) => excerpt)).size, 4);
+  assert.equal(statSync(lock, { throwIfNoEntry: false }), undefined);
+  assert.equal(statSync(`${lock}.evict`, { throwIfNoEntry: false }), undefined);
 });

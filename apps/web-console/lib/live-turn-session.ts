@@ -1,7 +1,17 @@
+import { shouldKeepOptimisticUserOnClear } from './bot-goals.ts';
+import type { ContextLabel } from './composer-context.ts';
 import { optimisticUserLanded } from './history-window.ts';
+import type { ReplyQuote } from './reply-quote.ts';
 
 /** Live composer turn that has not been bound to a saved session yet. */
 export const UNBOUND_LIVE_TURN = '*unbound-live-turn*';
+
+export type PendingOptimistic = {
+  sessionId: string;
+  text: string;
+  context?: ContextLabel[] | null;
+  reply?: ReplyQuote | null;
+};
 
 /** True when this in-progress turn should be drawn on the selected session. */
 export function liveTurnBelongsToSelection(
@@ -11,6 +21,39 @@ export function liveTurnBelongsToSelection(
   if (liveSessionId == null) return false;
   if (liveSessionId === UNBOUND_LIVE_TURN) return selectedSessionId == null;
   return liveSessionId === selectedSessionId;
+}
+
+export function optimisticForSelection(
+  pending: PendingOptimistic | null,
+  selectedSessionId: string | null,
+): PendingOptimistic | null {
+  if (!pending) return null;
+  return liveTurnBelongsToSelection(pending.sessionId, selectedSessionId) ? pending : null;
+}
+
+export function bindOptimisticToSession(
+  pending: PendingOptimistic | null,
+  sessionId: string,
+): PendingOptimistic | null {
+  return pending?.sessionId === UNBOUND_LIVE_TURN ? { ...pending, sessionId } : pending;
+}
+
+export function pendingSteerTextForSelection(
+  text: string,
+  ownerSessionId: string | null,
+  selectedSessionId: string | null,
+): string {
+  return ownerSessionId === selectedSessionId ? text : '';
+}
+
+export function optimisticStillPending(steerLanded: boolean, messages: readonly unknown[], raw: string | null): boolean {
+  return shouldKeepOptimisticUserOnClear(false, steerLanded || optimisticUserLanded(messages, raw));
+}
+
+export function visibleOptimisticUser(shown: string | null, raw: string | null, bound: boolean, pending: boolean): string | null {
+  if (shown) return shown;
+  if (!bound || !pending) return null;
+  return raw;
 }
 
 export function shouldDetachLiveTurn(

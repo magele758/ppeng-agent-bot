@@ -6,6 +6,7 @@
  *
  * Policy is written to daemon_control KV (same path as Lab). No new RAW_AGENT_*
  * feature switch. Does not print API keys or env dumps.
+ * Skippable credential failures emit ::warning title=Live model credential unusable::
  *
  * COMPACT_AB_POLICIES=keep_recent,after_text_assistant
  * COMPACT_AB_CASES=silent
@@ -40,8 +41,28 @@ import {
   summarizeCompactAbRuns,
   summarizeSeedTools
 } from '../packages/core/dist/session/compact-ab-harness.js';
+import {
+  classifyLiveModelError,
+  emitLiveModelSkip,
+  isSkippableLiveModelFailure,
+  probeLiveModel,
+  redactLiveModelSecrets,
+  shouldSoftSkipLiveModel
+} from './ci/live-model-probe.mjs';
 
 const provider = process.env.RAW_AGENT_MODEL_PROVIDER ?? 'heuristic';
+const argv = process.argv;
+
+function requiredEnvNames() {
+  if (provider === 'anthropic-compatible') {
+    return ['RAW_AGENT_API_KEY', 'RAW_AGENT_MODEL_NAME', 'RAW_AGENT_ANTHROPIC_URL'];
+  }
+  return ['RAW_AGENT_API_KEY', 'RAW_AGENT_MODEL_NAME', 'RAW_AGENT_BASE_URL'];
+}
+
+function missingRequiredEnv() {
+  return requiredEnvNames().filter((name) => !process.env[name]?.trim());
+}
 
 function requireEnv(name) {
   const value = process.env[name]?.trim();
@@ -49,6 +70,10 @@ function requireEnv(name) {
     throw new Error(`Missing ${name} for compact-ab (${provider})`);
   }
   return value;
+}
+
+function softSkipEnabled() {
+  return shouldSoftSkipLiveModel(process.env, argv);
 }
 
 function dropTrailingAssistant(messages) {
@@ -66,6 +91,27 @@ function usageFromSession(session) {
     totalTokens: Number(totals.totalTokens) || 0,
     requests: Number(totals.requests) || 0
   };
+}
+
+function skippableKindFromRow(row) {
+  if (!row?.error) return null;
+  const kind = classifyLiveModelError(row.error);
+  return isSkippableLiveModelFailure(kind) ? kind : null;
+}
+
+function isSemanticRecallFailure(row) {
+  if (skippableKindFromRow(row)) return false;
+  return row?.recalled !== true || Boolean(row?.error);
+}
+
+function skippableOnlyFailure(runs) {
+  if (!Array.isArray(runs) || runs.length === 0) return false;
+  let sawSkip = false;
+  for (const row of runs) {
+    if (isSemanticRecallFailure(row)) return false;
+    if (skippableKindFromRow(row)) sawSkip = true;
+  }
+  return sawSkip;
 }
 
 async function runOne(runtime, policy, caseId) {
@@ -103,7 +149,7 @@ async function runOne(runtime, policy, caseId) {
   try {
     await runtime.runSession(session.id);
   } catch (err) {
-    row.error = err instanceof Error ? err.message : String(err);
+    row.error = redactLiveModelSecrets(err instanceof Error ? err.message : String(err));
     row.elapsedMs = Date.now() - started;
     return row;
   }
@@ -145,6 +191,69 @@ async function writeReport(report) {
   await writeFile(join(outDir, 'compact-ab-report.txt'), `${formatCompactAbReport(report)}\n`);
 }
 
+async function writeSkippedReport(skipReason) {
+  const safeReason = redactLiveModelSecrets(skipReason ?? '', process.env);
+  const report = {
+    generatedAt: new Date().toISOString(),
+    skipped: true,
+    skipReason: safeReason,
+    runs: [],
+    summary: summarizeCompactAbRuns([])
+  };
+  console.log(formatCompactAbReport(report));
+  await writeReport(report);
+  return report;
+}
+
+async function skipUnusableCredentials(kind, detail) {
+  await writeSkippedReport(`live model ${kind}: ${detail}`);
+  emitLiveModelSkip({ kind, detail, env: process.env });
+  process.exit(0);
+}
+
+async function probeOrSkipCredentials() {
+  const missing = missingRequiredEnv();
+  if (missing.length) {
+    if (softSkipEnabled()) await skipUnusableCredentials('auth', `missing ${missing.join(', ')}`);
+    for (const name of missing) requireEnv(name);
+  }
+  const probe = await probeLiveModel({ env: process.env });
+  if (probe.usable) return;
+  if (softSkipEnabled() && isSkippableLiveModelFailure(probe.kind)) {
+    await skipUnusableCredentials(probe.kind, probe.detail);
+  }
+}
+
+async function runPolicyCaseLoop(runtime, policies, cases) {
+  const runs = [];
+  // Short-circuit remaining policy/case runs after the first skippable live-model failure.
+  outer: for (const policy of policies) {
+    for (const caseId of cases) {
+      console.log(`compact-ab: running ${policy}/${caseId}`);
+      const row = await runOne(runtime, policy, caseId);
+      runs.push(row);
+      if (skippableKindFromRow(row)) break outer;
+    }
+  }
+  return runs;
+}
+
+async function finishCompactAbReport(report) {
+  console.log(formatCompactAbReport(report));
+  await writeReport(report);
+  if (compactRecallPassed(report)) return;
+  if (softSkipEnabled() && skippableOnlyFailure(report.runs)) {
+    const failed = report.runs.find((row) => skippableKindFromRow(row));
+    emitLiveModelSkip({
+      kind: skippableKindFromRow(failed),
+      detail: failed?.error ?? 'skippable live-model failure',
+      env: process.env
+    });
+    return;
+  }
+  process.exit(1);
+}
+
 async function main() {
   if (provider === 'heuristic') {
     const report = {
@@ -160,20 +269,12 @@ async function main() {
     return;
   }
 
-  if (provider === 'anthropic-compatible') {
-    requireEnv('RAW_AGENT_API_KEY');
-    requireEnv('RAW_AGENT_MODEL_NAME');
-    requireEnv('RAW_AGENT_ANTHROPIC_URL');
-  } else {
-    requireEnv('RAW_AGENT_API_KEY');
-    requireEnv('RAW_AGENT_MODEL_NAME');
-    requireEnv('RAW_AGENT_BASE_URL');
-  }
-
   // Third-party OpenAI-compatible APIs often reject response_format.
   if (!process.env.RAW_AGENT_USE_JSON_MODE?.trim()) {
     process.env.RAW_AGENT_USE_JSON_MODE = '0';
   }
+
+  await probeOrSkipCredentials();
 
   console.log('compact-ab: env', formatRemoteEnvInspection(inspectRemoteEnv(process.env)));
 
@@ -184,35 +285,33 @@ async function main() {
   const runtime = new RawAgentRuntime({ repoRoot, stateDir });
   const adapterName = runtime.modelAdapter.name;
 
-  const runs = [];
+  let runs = [];
   try {
-    for (const policy of policies) {
-      for (const caseId of cases) {
-        console.log(`compact-ab: running ${policy}/${caseId}`);
-        runs.push(await runOne(runtime, policy, caseId));
-      }
-    }
+    runs = await runPolicyCaseLoop(runtime, policies, cases);
   } finally {
     await runtime.destroy();
   }
 
-  const report = {
+  await finishCompactAbReport({
     generatedAt: new Date().toISOString(),
     adapter: adapterName,
     model: process.env.RAW_AGENT_MODEL_NAME,
     runs,
     summary: summarizeCompactAbRuns(runs)
-  };
-
-  console.log(formatCompactAbReport(report));
-  await writeReport(report);
-
-  if (!compactRecallPassed(report)) {
-    process.exit(1);
-  }
+  });
 }
 
-main().catch((err) => {
-  console.error(err instanceof Error ? err.message : err);
+main().catch(async (err) => {
+  const kind = classifyLiveModelError(err);
+  if (softSkipEnabled() && isSkippableLiveModelFailure(kind)) {
+    await writeSkippedReport(`live model ${kind}: ${err instanceof Error ? err.message : String(err)}`);
+    emitLiveModelSkip({
+      kind,
+      detail: err instanceof Error ? err.message : String(err),
+      env: process.env
+    });
+    process.exit(0);
+  }
+  console.error(redactLiveModelSecrets(err instanceof Error ? err.message : err));
   process.exit(1);
 });

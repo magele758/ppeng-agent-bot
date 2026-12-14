@@ -10,12 +10,20 @@ on:
       - 'apps/web-console/components/PlayPanel.tsx'
       - 'e2e/bot-switch-live-turn.spec.ts'
       - 'scripts/e2e-run.mjs'
+      - 'apps/web-console/lib/live-turn-session.ts'
+      - 'apps/web-console/components/PlayTranscript.tsx'
+      - 'apps/web-console/components/sections/chat/ChatSection.tsx'
+      - 'apps/web-console/components/shell/LabProvider.tsx'
+      - 'apps/web-console/components/SessionListRow.tsx'
+concurrency:
+  group: bombadil-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
   bot-switch:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -33,7 +41,18 @@ jobs:
       - name: Detect seeded transcript contamination
         run: pnpm run test:stability:bots --canary --time-limit 45s
       - name: Explore clean Bot sessions
-        run: pnpm run test:stability:bots --time-limit 90s
+        shell: bash
+        run: |
+          set +e
+          pnpm run test:stability:bots --time-limit 90s
+          code=$?
+          set -e
+          if [ "$code" -eq 2 ]; then
+            echo "::error title=Bot transcript ownership violated::Clean Bot exploration found a transcript ownership violation. Inspect traces under test-results/bombadil and re-run locally with: pnpm run test:stability:bots --time-limit 90s"
+            echo "Bot transcript ownership violated. Inspect traces under \`test-results/bombadil\` and re-run locally with \`pnpm run test:stability:bots --time-limit 90s\`." >> "$GITHUB_STEP_SUMMARY"
+            exit 2
+          fi
+          exit "$code"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

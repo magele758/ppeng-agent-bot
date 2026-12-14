@@ -1,7 +1,7 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 521,
+    "implemented": 522,
     "approved": 3,
     "draft": 13,
     "retired": 6
@@ -1805,6 +1805,13 @@
       "requirement": "把 HTTPS 和 Tailscale 访问整合到项目启动流程里，以后 pnpm run dev 启动就能直接访问，端口变化也自动更新转发地址。别泄露隐私",
       "verificationStage": "software",
       "file": "acceptance/dev-tailnet-https.yaml"
+    },
+    {
+      "id": "dev-time-ci-guardrails",
+      "title": "开发期提交前与推送前防呆钩子在本地拦住高频 CI 红灯",
+      "requirement": "不能在开发的时候加固或者提醒吗？现在天天 action 都在报错，根本没起到保护的作用，要在提交和推送阶段就把高频 CI 失败拦在本地并给出明确修复指引。",
+      "verificationStage": "software",
+      "file": "acceptance/dev-time-ci-guardrails.yaml"
     },
     {
       "id": "diagnostic-safety-scope",

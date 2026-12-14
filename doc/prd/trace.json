@@ -3336,6 +3336,13 @@
       ]
     },
     {
+      "id": "dev-time-ci-guardrails",
+      "title": "开发期提交前与推送前防呆钩子在本地拦住高频 CI 红灯",
+      "tests": [
+        "scripts/test/dev-hooks.test.mjs"
+      ]
+    },
+    {
       "id": "diagnostic-safety-scope",
       "title": "远程诊断与后台通知保持正确权限边界",
       "tests": [

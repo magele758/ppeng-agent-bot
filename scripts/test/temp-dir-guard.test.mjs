@@ -62,6 +62,7 @@ function runGuardCli(cwd, args = [], envOverrides = {}) {
   delete env.CI_PUSH_BEFORE;
   delete env.CI_PR_BASE_SHA;
   delete env.TEMP_DIR_GUARD_BASE;
+  delete env.CHANGED_COMPLEXITY_BASE;
   Object.assign(env, envOverrides);
   return spawnSync(process.execPath, [GUARD_CLI, ...args], {
     cwd,
@@ -347,6 +348,8 @@ test('CLI exits 0 on clean branch commit and 1 with file:line on raw mkdtemp vio
   assert.equal(failRes.status, 1);
   assert.match(failRes.stderr, /scripts\/test\/leaky\.test\.mjs:2:/);
   assert.match(failRes.stderr, /createTempDir\(t, prefix\)/);
+  assert.match(failRes.stderr, /FIFO/);
+  assert.match(failRes.stderr, /t\.after/);
 });
 
 test('CLI checks staged and unstaged working tree changes without blaming pre-existing origin/main commits', (t) => {
@@ -459,4 +462,48 @@ test('non-git directory exits 0 gracefully', (t) => {
   const nonGitDir = createTempDir(t, 'temp-dir-guard-nogit-');
   const res = runGuardCli(nonGitDir);
   assert.equal(res.status, 0, res.stderr);
+});
+
+test('CLI catches untracked brand-new test file with raw mkdtempSync before git add', (t) => {
+  const root = initRepo(t, 'temp-dir-guard-untracked-');
+  writeRepoFile(root, 'README.md', 'root\n');
+  git(root, ['add', '.']);
+  git(root, ['commit', '-m', 'root']);
+  const baseSha = git(root, ['rev-parse', 'HEAD']);
+  git(root, ['update-ref', 'refs/remotes/origin/main', baseSha]);
+
+  writeRepoFile(
+    root,
+    'scripts/test/untracked.test.mjs',
+    `export const d = ${MKDTEMP_SYNC}join(${TMPDIR_CALL}), 'untracked-'));\n`,
+  );
+
+  const res = runGuardCli(root);
+  assert.equal(res.status, 1);
+  assert.match(res.stderr, /scripts\/test\/untracked\.test\.mjs/);
+  assert.match(res.stderr, /createTempDir\(t, prefix\)/);
+  assert.match(res.stderr, /FIFO/);
+  assert.match(res.stderr, /t\.after/);
+});
+
+test('CLI exits 1 when push event is missing or zero CI_PUSH_BEFORE', (t) => {
+  const root = initRepo(t, 'temp-dir-guard-push-closed-');
+  writeRepoFile(root, 'README.md', 'root\n');
+  git(root, ['add', '.']);
+  git(root, ['commit', '-m', 'root']);
+
+  const missing = runGuardCli(root, [], { GITHUB_EVENT_NAME: 'push' });
+  assert.equal(missing.status, 1, missing.stderr);
+
+  const zero = runGuardCli(root, [], {
+    GITHUB_EVENT_NAME: 'push',
+    CI_PUSH_BEFORE: '0000000000000000000000000000000000000000',
+  });
+  assert.equal(zero.status, 1, zero.stderr);
+
+  const unresolved = runGuardCli(root, [], {
+    GITHUB_EVENT_NAME: 'push',
+    CI_PUSH_BEFORE: 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef',
+  });
+  assert.equal(unresolved.status, 1, unresolved.stderr);
 });

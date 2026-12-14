@@ -40,8 +40,8 @@ export const explore = actions(() => {
   const state = view.current;
   const selected = botNames.find(name => state.title.includes(name));
   const choices = botNames.filter(name => name !== selected && state.choices.includes(name)).map(name => selectBot(name));
-  if (!selected) return choices.length ? choices : ['Wait'];
-  if (!state.feed.includes(historyMarker(selected))) return ['Wait'];
+  // The history seed can leave the DOM while the sidebar is still selectable.
+  if (!selected || !state.feed.includes(historyMarker(selected))) return choices.length ? choices : ['Wait'];
   const probe = sendMarker(selected);
   if (state.draft === probe && state.canSend) return [send()];
   const nextDraft = state.editable && !state.draft ? [draft(probe)] : [];

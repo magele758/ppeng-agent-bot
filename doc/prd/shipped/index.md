@@ -2,7 +2,7 @@
 
 # 已经开发的功能
 
-已实现 521 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
+已实现 522 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
 
 ## a2ui（1）
 
@@ -448,12 +448,13 @@
 - `desktop-preload-typecheck` 桌面预加载脚本通过类型检查
 - `desktop-safe-update` 客户端手动一键更新、备份与失败回滚
 
-## dev（2）
+## dev（3）
 
 需求正文见 [other](other.md)。
 
 - `dev-lab-process-cleanup` 开发启动器退出时完整清理子进程
 - `dev-tailnet-https` 本地启动自动同步 Tailnet HTTPS
+- `dev-time-ci-guardrails` 开发期提交前与推送前防呆钩子在本地拦住高频 CI 红灯
 
 ## diagnostic（1）
 

@@ -1,0 +1,23 @@
+id: dev-time-ci-guardrails
+title: 开发期提交前与推送前防呆钩子在本地拦住高频 CI 红灯
+status: implemented
+requirement: 不能在开发的时候加固或者提醒吗？现在天天 action 都在报错，根本没起到保护的作用，要在提交和推送阶段就把高频 CI 失败拦在本地并给出明确修复指引。
+notes: |
+  assumedApproval: standing-order-2026-10-22
+criteria:
+  - id: AC-1
+    given: 开发者在主仓库或 linked worktree 执行依赖安装或安装脚本，且当前不在 CI 环境中
+    when: 运行钩子安装器 scripts/ci/install-hooks.mjs
+    then: 仅通过 git config core.hooksPath .githooks 启用版本化钩子（不触碰 .git/hooks、不覆盖用户自定义 hooksPath、在 CI 中零写入跳过）
+  - id: AC-2
+    given: 开发者在暂存区修改了控制台高复杂度代码、测试裸临时目录、formal 评审指纹文件、PRD 规格、i18n 词条或 agent-loop 公开导出
+    when: 触发 .githooks/pre-commit 检查暂存快照
+    then: 仅按暂存区（含 GIT_INDEX_FILE）与基线拦截违规并一次性输出原因与修复命令，不受未暂存脏改动干扰，且 PRD 校验零落盘
+  - id: AC-3
+    given: 开发者设置了 SKIP_PRE_PUSH=1 或在 CI 环境中触发版本化钩子
+    when: 分别执行 .githooks/pre-commit 与 .githooks/pre-push
+    then: CI 环境静默跳过；SKIP_PRE_PUSH=1 仅作为 pre-push 紧急逃生舱口并打印告警，绝不能绕过 pre-commit
+  - id: AC-4
+    given: 开发者准备推送分支或手动执行 pnpm run preflight
+    when: 触发有界的 pre-push / preflight 检查
+    then: 基于已提交快照执行复杂度、临时目录、formal 指纹、受影响契约单测、静态验收和增量类型检查，忽略未提交 WIP、不拉起全量重型门禁，且单文件 pre-commit 控制在 2 秒内

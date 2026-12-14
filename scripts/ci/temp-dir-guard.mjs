@@ -1,10 +1,12 @@
 // Fail the quick gate when a diff adds raw mkdtemp/mkdtempSync(..., tmpdir())
 // calls in test files instead of using createTempDir(t, prefix).
 // Untouched legacy lines and deleted lines are ignored so adoption is ratchet-safe.
-import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { sanitizeScriptEnv } from '../spawn-utils.mjs';
-import { git } from './base-revision.mjs';
+import {
+  collectGuardDiff,
+  parseCliBase as parseSharedCliBase,
+  resolveDiffTarget as resolveSharedDiffTarget,
+} from './diff-target.mjs';
 
 export const EXEMPT_FILES = new Set([
   'scripts/test/helpers/create-temp-dir.mjs',
@@ -17,10 +19,12 @@ const MKDTEMP_RE = /\bmkdtemp(?:Sync)?\s*\(/;
 const TMPDIR_RE = /\btmpdir\s*\(/;
 const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 const LOOKAHEAD_LINES = 3;
-const MAX_DIFF_BUFFER = 64 * 1024 * 1024;
 
 const VIOLATION_REASON =
   'Avoid raw mkdtemp/mkdtempSync with tmpdir() in tests; use createTempDir(t, prefix) from scripts/test/helpers/create-temp-dir.mjs instead.';
+
+const REMEDIATION_FOOTER =
+  'Use createTempDir(t, prefix) from scripts/test/helpers/create-temp-dir.mjs. node:test t.after is FIFO — close SQLite before the temp dir is removed.';
 
 /** True when a repo-relative path is a guarded test file or test helper. */
 export function isTestFile(file) {
@@ -156,103 +160,18 @@ export function checkAddedRawMkdtemp(diffText) {
   return violations;
 }
 
-function tryGit(root, args) {
-  try {
-    return git(root, args);
-  } catch {
-    return null;
-  }
-}
-
-function mergeParents(root) {
-  const line = tryGit(root, ['rev-list', '--parents', '-n', '1', 'HEAD']);
-  return line ? line.split(/\s+/).slice(1) : [];
-}
-
-function verifyCommit(root, ref) {
-  if (!ref || /^0+$/.test(ref)) return null;
-  return tryGit(root, ['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`]);
-}
-
-function hasWorkingTreeChanges(root) {
-  const status = tryGit(root, ['status', '--porcelain']);
-  return Boolean(status && status.trim().length > 0);
-}
-
-function resolveCiEventTarget(root, env, parents) {
-  if (env.GITHUB_EVENT_NAME === 'pull_request') {
-    // On PR merge refs (refs/pull/N/merge), HEAD^1 is the actual merged base.
-    if (parents.length >= 2) return { base: parents[0], target: 'HEAD' };
-    const prBase = verifyCommit(root, env.CI_PR_BASE_SHA);
-    return prBase ? { base: prBase, target: 'HEAD' } : null;
-  }
-  if (env.GITHUB_EVENT_NAME === 'push') {
-    const pushBase = verifyCommit(root, env.CI_PUSH_BEFORE);
-    return pushBase ? { base: pushBase, target: 'HEAD' } : null;
-  }
-  return null;
-}
-
 /**
- * Resolve the comparison base and diff target for a repository, modeled on
- * changed-complexity.mjs / base-revision.mjs while also supporting local
- * staged + unstaged working tree checks when no CI event base is set.
+ * Resolve the comparison base and diff target for a repository.
+ * Thin wrapper around the shared helper so the exported signature stays
+ * `(root, env = process.env, explicitBase = null)`.
  */
 export function resolveDiffTarget(root, env = process.env, explicitBase = null) {
-  if (tryGit(root, ['rev-parse', '--show-toplevel']) === null) return null;
-
-  const override = explicitBase || env.TEMP_DIR_GUARD_BASE || null;
-  if (override) {
-    const rev = git(root, ['rev-parse', '--verify', '--end-of-options', `${override}^{commit}`]);
-    return { base: rev, target: hasWorkingTreeChanges(root) ? null : 'HEAD' };
-  }
-
-  const parents = mergeParents(root);
-  const ciTarget = resolveCiEventTarget(root, env, parents);
-  if (ciTarget) return ciTarget;
-
-  const head = tryGit(root, ['rev-parse', 'HEAD']);
-  if (!head) return { base: null, target: 'INDEX' };
-
-  const dirty = hasWorkingTreeChanges(root);
-  const diffTarget = dirty ? null : 'HEAD';
-  const mergeBase = tryGit(root, ['merge-base', 'HEAD', 'origin/main']);
-  if (mergeBase) {
-    if (mergeBase !== head) return { base: mergeBase, target: diffTarget };
-    // Sitting directly on origin/main with uncommitted local edits: check working tree against HEAD.
-    if (dirty) return { base: 'HEAD', target: null };
-  }
-
-  if (parents.length >= 2) return { base: parents[0], target: diffTarget };
-  const parent = tryGit(root, ['rev-parse', 'HEAD^']);
-  return parent ? { base: parent, target: diffTarget } : { base: 'HEAD', target: null };
+  return resolveSharedDiffTarget(root, env, explicitBase);
 }
 
-function runGitDiff(root, args) {
-  const result = spawnSync('git', args, {
-    cwd: root,
-    encoding: 'utf8',
-    env: sanitizeScriptEnv(),
-    maxBuffer: MAX_DIFF_BUFFER,
-  });
-  if (result.error) throw result.error;
-  if (result.status !== 0) throw new Error(`git ${args.join(' ')}: ${result.stderr.trim()}`);
-  return result.stdout;
-}
-
-/** Collect unified diff text (3 lines of context) for the resolved base/target. */
+/** Collect unified diff text (3 lines of context) plus untracked guarded test files. */
 export function collectDiff(root = process.cwd(), env = process.env, explicitBase = null) {
-  const spec = resolveDiffTarget(root, env, explicitBase);
-  if (!spec) return '';
-  const args = ['diff', '--unified=3', '--no-color', '--no-ext-diff'];
-  if (spec.target === 'INDEX') {
-    args.push('--cached');
-  } else if (spec.target === 'HEAD') {
-    args.push(spec.base, 'HEAD');
-  } else {
-    args.push(spec.base);
-  }
-  return runGitDiff(root, args);
+  return collectGuardDiff(root, env, explicitBase);
 }
 
 /** Run the diff guard against a repository directory. */
@@ -261,29 +180,36 @@ export function checkRepoTempDirGuard(root = process.cwd(), env = process.env, e
 }
 
 function parseCliBase(argv) {
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (arg === '--base' && argv[i + 1]) return argv[i + 1];
-    if (arg.startsWith('--base=')) return arg.slice('--base='.length);
-  }
-  return null;
+  return parseSharedCliBase(argv);
 }
 
-function main(argv = process.argv.slice(2)) {
-  const explicitBase = parseCliBase(argv);
-  const violations = checkRepoTempDirGuard(process.cwd(), process.env, explicitBase);
-  if (!violations.length) {
-    console.log('[temp-dir-guard] no added raw mkdtemp/mkdtempSync(tmpdir()) calls in guarded test files');
-    return;
-  }
+function reportCliError(err) {
+  const message = err instanceof Error ? err.message : String(err);
+  console.error(`[temp-dir-guard] ${message}`);
+  process.exitCode = 1;
+}
+
+function reportViolations(violations) {
   for (const v of violations) {
     console.error(`[temp-dir-guard] ${v.file}:${v.line}: ${v.reason}`);
     console.error(`  ${v.snippet}`);
   }
-  console.error(
-    `[temp-dir-guard] ${violations.length} violation(s) found. Use createTempDir(t, prefix) from scripts/test/helpers/create-temp-dir.mjs.`,
-  );
+  console.error(`[temp-dir-guard] ${violations.length} violation(s) found. ${REMEDIATION_FOOTER}`);
   process.exitCode = 1;
+}
+
+function main(argv = process.argv.slice(2)) {
+  try {
+    const explicitBase = parseCliBase(argv);
+    const violations = checkRepoTempDirGuard(process.cwd(), process.env, explicitBase);
+    if (!violations.length) {
+      console.log('[temp-dir-guard] no added raw mkdtemp/mkdtempSync(tmpdir()) calls in guarded test files');
+      return;
+    }
+    reportViolations(violations);
+  } catch (err) {
+    reportCliError(err);
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();

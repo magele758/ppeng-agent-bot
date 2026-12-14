@@ -5,6 +5,8 @@
 # tag 路径发布 package.json 里已经提交的版本，不读 workflow_dispatch 输入；该版本已在 npm 上则跳过。
 # 本仓库的 v* 已用于桌面安装包，所以 npm 不用 v*，避免桌面 Release 把包发到 npm。
 # 普通分支 push / PR 不发布。publish 必须等 release gate 成功，dry run 也不绕过。
+# 手动 patch/minor/major 且 dry_run 为 false 时在 select 失败：受保护 main 不能由本工作流推送（GH006）。
+# 先在 PR 里 bump 并合入，再推 npm-v* tag。dry_run true 只预览 bump；republish 发布已提交版本。
 
 name: Publish npm
 
@@ -24,7 +26,7 @@ on:
           - major
           - republish
       dry_run:
-        description: Pack only, do not publish or push a version commit
+        description: Pack only, do not publish. Preview a version bump without writing main.
         type: boolean
         default: false
   release:
@@ -60,7 +62,12 @@ jobs:
           NPM_PUBLISH_TAG: ${{ github.event.release.tag_name }}
           NPM_PUBLISH_REF_TYPE: ${{ github.ref_type }}
           NPM_PUBLISH_REF_NAME: ${{ github.ref_name }}
-        run: node scripts/npm-publish-select.mjs | tee -a "$GITHUB_STEP_SUMMARY"
+          NPM_PUBLISH_VERSION_TYPE: ${{ inputs.version_type }}
+          NPM_PUBLISH_DRY_RUN: ${{ inputs.dry_run }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/npm-publish-select.mjs | tee -a "$GITHUB_STEP_SUMMARY"
 
   # Fail closed: the same revision must pass the reusable gate before publishing.
   release-gate:
@@ -130,21 +137,8 @@ jobs:
           node scripts/bump-public-packages.mjs --type "$VERSION_TYPE" --registry-version "$api" --registry-version "$loop"
 
       - name: Refresh pnpm lock after version bump
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.version_type != 'republish' }}
         run: pnpm install --lockfile-only --ignore-scripts
-
-      - name: Commit version bump and push npm tag
-        if: ${{ github.event_name == 'workflow_dispatch' && steps.bump.outputs.changed == 'true' && inputs.dry_run == false }}
-        env:
-          VERSION: ${{ steps.bump.outputs.version }}
-        run: |
-          set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add packages/api-types/package.json packages/agent-loop/package.json packages/core/package.json apps/web-console/package.json pnpm-lock.yaml
-          git commit -m "chore: bump public npm packages to ${VERSION}"
-          git tag -a "npm-v${VERSION}" -m "npm ${VERSION}"
-          git push origin "HEAD:${GITHUB_REF_NAME}"
-          git push origin "npm-v${VERSION}"
 
       - name: Upgrade npm for OIDC trusted publishing
         run: |
@@ -160,11 +154,11 @@ jobs:
         run: node scripts/publish-npm-packages.mjs
 
       - name: Record GitHub pre-release
-        if: ${{ github.event_name == 'workflow_dispatch' && steps.bump.outputs.changed == 'true' && inputs.dry_run == false }}
+        if: ${{ (github.event_name == 'push' && startsWith(github.ref_name, 'npm-v')) || (github.event_name == 'workflow_dispatch' && steps.bump.outputs.changed == 'true' && inputs.dry_run == false) }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: npm-v${{ steps.bump.outputs.version }}
-          name: npm ${{ steps.bump.outputs.version }}
+          tag_name: ${{ github.event_name == 'push' && github.ref_name || format('npm-v{0}', steps.bump.outputs.version) }}
+          name: ${{ github.event_name == 'push' && github.ref_name || format('npm {0}', steps.bump.outputs.version) }}
           prerelease: true
           generate_release_notes: true
           fail_on_unmatched_files: true
