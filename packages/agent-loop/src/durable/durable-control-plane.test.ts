@@ -5,10 +5,12 @@
  * reused toolCallId across turns, waveRollbackPolicy default, and Prompt Cache zero degradation.
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+// @ts-expect-error workspace JS test helper outside package rootDir
+import { createTempDir } from '../../../../scripts/test/helpers/create-temp-dir.mjs';
 import { createAssembledLoop } from '../assembly/create-assembled-loop.js';
 import { createDefaultMemoryStore } from '../assembly/store-adapter.js';
 import {
@@ -534,7 +536,7 @@ describe('Phase 1 Durable Control Plane', () => {
   });
 
   it('persists and restores loopGuardSnapshot across SQLite reopen and live crash resume [AC:semantic-tool-repeat-guard#AC-4]', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'durable-loop-snap-'));
+    const dir = createTempDir({ after: onTestFinished }, 'durable-loop-snap-');
     const dbPath = join(dir, 'durable.db');
     try {
       const opened1 = await openStandaloneSqliteDurableJournal(dbPath);

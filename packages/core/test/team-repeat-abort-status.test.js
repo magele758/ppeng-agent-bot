@@ -1,18 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SqliteStateStore } from '../dist/storage.js';
 import { TeamDagExecutor } from '../dist/teams/executor.js';
 import { defaultTeamsDagSettings } from '../dist/teams/settings.js';
 import { sessionTeammateFinished } from '../dist/runtime/scheduler-host.js';
 import { McpManager } from '../dist/mcp/mcp-manager.js';
 import { httpJson } from '../../agent-stock/dist/util.js';
-
-function tempDir(prefix) {
-  return mkdtempSync(join(tmpdir(), prefix));
-}
 
 function teamHarness(dir, sqlite, session, extras = {}) {
   const plans = sqlite.teams();
@@ -46,8 +41,8 @@ async function settleOneTask(executor, plans) {
   return plans.get(created.plan.id);
 }
 
-test('Teams advanceFinished fails a teammate stopped by repeat_detection or tool_loop [AC:semantic-tool-repeat-guard#AC-6]', async () => {
-  const dir = tempDir('team-abort-');
+test('Teams advanceFinished fails a teammate stopped by repeat_detection or tool_loop [AC:semantic-tool-repeat-guard#AC-6]', async (t) => {
+  const dir = createTempDir(t, 'team-abort-');
   const sqlite = new SqliteStateStore(join(dir, 'state.db'));
   try {
     for (const reason of ['repeat_detection', 'tool_loop']) {
@@ -77,12 +72,11 @@ test('Teams advanceFinished fails a teammate stopped by repeat_detection or tool
     assert.equal(finished.tasks[0].reviewPassed, true);
   } finally {
     sqlite.db.close();
-    rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('Teams advanceFinished fails an idle teammate whose last system line is a recovery stop [AC:semantic-tool-repeat-guard#AC-6]', async () => {
-  const dir = tempDir('team-recovery-');
+test('Teams advanceFinished fails an idle teammate whose last system line is a recovery stop [AC:semantic-tool-repeat-guard#AC-6]', async (t) => {
+  const dir = createTempDir(t, 'team-recovery-');
   const sqlite = new SqliteStateStore(join(dir, 'state.db'));
   try {
     const session = sqlite.createSession({
@@ -120,7 +114,6 @@ test('Teams advanceFinished fails an idle teammate whose last system line is a r
     assert.equal(stored.metadata.outcome.reason, 'recovery_stopped');
   } finally {
     sqlite.db.close();
-    rmSync(dir, { recursive: true, force: true });
   }
 });
 
