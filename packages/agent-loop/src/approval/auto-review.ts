@@ -79,10 +79,19 @@ export function isAutoReviewSubject(toolName: string): boolean {
 
 export function stripAutoReviewFlags(input: unknown): Record<string, unknown> {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
-  const out: Record<string, unknown> = {};
+  const out: Record<string, unknown> = Object.create(null);
   for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
     if (FLAG_KEY_SET.has(key)) continue;
-    out[key] = value;
+    if (key === '__proto__') {
+      Object.defineProperty(out, key, {
+        value,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    } else {
+      out[key] = value;
+    }
   }
   return out;
 }

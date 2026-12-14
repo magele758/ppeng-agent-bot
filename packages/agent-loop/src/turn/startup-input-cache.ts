@@ -4,6 +4,7 @@
  */
 
 import type { SessionMessage } from '../types.js';
+import { safeJsonStringify } from '../recovery/safe-json.js';
 
 const CACHE_MAX = 512;
 
@@ -36,7 +37,7 @@ export function messageViewKey(messages: readonly SessionMessage[]): string {
     hash = mixText(hash, message.id);
     hash = mixText(hash, message.role);
     hash = mixText(hash, message.key ?? '');
-    for (const part of message.parts) hash = mixText(hash, JSON.stringify(part));
+    for (const part of message.parts) hash = mixText(hash, safeJsonStringify(part));
   }
   return (hash >>> 0).toString(16);
 }

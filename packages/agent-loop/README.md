@@ -84,3 +84,7 @@ Import `readMediaFile` from `@mage-ai-lab/agent-loop/model` to turn an authorize
 ### Trajectory Handoff & Pattern B isolation
 
 The root entrypoint exports Trajectory Handoff v2.3 primitives (default-off capability-tier config parser, state machine, immutable plan revisions, single tool gate, crash-conserving recovery, and parent budget ledger). The dedicated subpath `@mage-ai-lab/agent-loop/pattern-b` exports fail-closed write-boundary isolation primitives for trusted Swarm hosts (`PATTERN_B_PRODUCTION_ENTRY = 'closed'`). See [SDK skill](SKILL.md#trajectory-handoff-v23-与-pattern-b-隔离) for contracts and invariants.
+
+### Recovery, repeat guard, and safe JSON
+
+Import loop-guard snapshots and bounded JSON helpers from `@mage-ai-lab/agent-loop/recovery`. `LoopConfig.repeatGuard` (`weak` | `all` | `off`) overrides saved `loop_settings.repeatGuard`. `adapter.modelName` falls back to `loopConfig.modelName` when classifying the model tier. `SessionLoopGuard.exportSnapshot()` / `restoreSnapshot()` persist domain epochs, round history, failure streaks, and lookup tails; durable kernels store that object as `loopGuardSnapshot`. Archive preview wrappers normalize random `art-…` handles so identical business content still counts as a repeat. `safeCanonicalJson`, `safeJsonStringify`, and `boundJsonDepth` serialize deep, cyclic, BigInt, and `__proto__` values without throwing. See [SDK skill](SKILL.md) for the full contract.

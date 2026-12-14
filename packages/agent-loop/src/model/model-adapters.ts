@@ -32,6 +32,7 @@ import {
   upstreamHttpError
 } from './upstream-error.js';
 import { createLogger } from '../logger.js';
+import { safeCanonicalJson, safeJsonStringify } from '../recovery/safe-json.js';
 
 const responsesStreamLog = createLogger('openai-responses-stream');
 
@@ -179,35 +180,15 @@ function createToolCallId(): string {
   return `call_${toolCallSeq}_${Date.now()}`;
 }
 
-function isPlainObject(value: unknown): boolean {
-  if (value === null || typeof value !== 'object') return false;
-  if (Array.isArray(value)) return false;
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
-/**
- * Deep-clone plain objects with sorted keys at every nesting level; arrays preserve order
- * but elements are canonicalized. Used so JSON.stringify yields stable bytes for nested args.
- */
-function canonicalize(value: unknown): unknown {
-  if (value === null) return null;
-  if (typeof value !== 'object') return value;
-  if (value instanceof Date) return value;
-  if (Array.isArray(value)) return value.map((v) => canonicalize(v));
-  if (!isPlainObject(value)) return value;
-  const obj = value as Record<string, unknown>;
-  return Object.keys(obj)
-    .sort()
-    .reduce<Record<string, unknown>>((acc, key) => {
-      acc[key] = canonicalize(obj[key]);
-      return acc;
-    }, {});
-}
-
 /** Returns a canonical JSON string with object keys sorted at every depth for stable serialization. */
 function canonicalJson(value: unknown): string {
-  return JSON.stringify(canonicalize(value));
+  if (value === undefined) return '{}';
+  return safeCanonicalJson(value);
+}
+
+/** Responses `arguments` may arrive as a JSON string or an already-parsed object. Bound objects before stringify. */
+function responsesArgsString(rawArgs: unknown): string {
+  return typeof rawArgs === 'string' ? rawArgs : safeJsonStringify(rawArgs ?? {});
 }
 
 /**
@@ -305,7 +286,7 @@ function parseResponsesOutputToTurnResult(body: Record<string, unknown>): ModelT
         const callId = String(it.call_id ?? it.id ?? createToolCallId());
         const name = String(it.name ?? 'unknown_tool');
         const rawArgs = it.arguments;
-        const argsStr = typeof rawArgs === 'string' ? rawArgs : JSON.stringify(rawArgs ?? {});
+        const argsStr = responsesArgsString(rawArgs);
         assistantParts.push({
           type: 'tool_call',
           toolCallId: callId,
@@ -428,7 +409,7 @@ function functionCallFields(rec: Record<string, unknown>): FunctionCallFields {
 /** `output_item.done` / `function_call_arguments.done`: final name + full arguments for a call. */
 function finalizeFunctionCall(ctx: ResponsesEventContext, f: FunctionCallFields): void {
   const { agg } = ctx;
-  const argsStr = typeof f.rawArgs === 'string' ? f.rawArgs : JSON.stringify(f.rawArgs ?? {});
+  const argsStr = responsesArgsString(f.rawArgs);
   let slot = (f.itemId && agg.funcByItemId.get(f.itemId)) || (f.callId && agg.funcByItemId.get(f.callId));
   if (!slot) {
     slot = { callId: f.callId || createToolCallId(), name: f.name, args: argsStr, announced: false };
@@ -1481,7 +1462,7 @@ export class OpenAICompatibleAdapter implements ModelAdapter {
             id: string;
             function?: {
               name?: string;
-              arguments?: string;
+              arguments?: unknown;
             };
           }>;
         };
@@ -1569,11 +1550,16 @@ export class OpenAICompatibleAdapter implements ModelAdapter {
     }
 
     for (const toolCall of choice?.message?.tool_calls ?? []) {
+      const rawChatArgs = toolCall.function?.arguments;
       assistantParts.push({
         type: 'tool_call',
         toolCallId: toolCall.id,
         name: toolCall.function?.name ?? 'unknown_tool',
-        input: parseModelToolArguments(toolCall.function?.arguments)
+        input: parseModelToolArguments(
+          rawChatArgs == null || typeof rawChatArgs === 'string'
+            ? rawChatArgs
+            : safeJsonStringify(rawChatArgs)
+        )
       });
     }
 

@@ -4,6 +4,7 @@
  */
 
 import { MAX_VISIBLE_MESSAGES } from '../session/fold-budget.js';
+import type { RepeatGuardMode } from '../recovery/repeat-guard.js';
 
 export interface LoopConfig {
   maxTurns?: number;
@@ -31,6 +32,8 @@ export interface LoopConfig {
    */
   overflowReprepare?: boolean;
   modelName?: string;
+  /** Override repeat guard mode ('weak' | 'all' | 'off'). Takes precedence over saved loop_settings. */
+  repeatGuard?: RepeatGuardMode;
   refusalPreservation?: boolean;
   /** Successful tool names that end the run (`stop_at:<name>`). */
   stopAtToolNames?: string[];
@@ -67,6 +70,7 @@ export interface ResolvedLoopConfig {
   spinWatchdogMaxConsecutive: number;
   overflowReprepare: boolean;
   modelName?: string;
+  repeatGuard?: RepeatGuardMode;
   refusalPreservation: boolean;
   stopAtToolNames: string[];
   unchangedLookupTools: string[];
@@ -110,13 +114,19 @@ export function resolveTurnCap(maxTurns: number | undefined): number {
   return Math.floor(maxTurns);
 }
 
+function mergeDefinedConfig(target: Record<string, unknown>, source: LoopConfig): void {
+  for (const [key, value] of Object.entries(source)) {
+    if (value !== undefined) target[key] = value;
+  }
+}
+
 export function resolveLoopConfig(
   ...sources: Array<LoopConfig | undefined>
 ): ResolvedLoopConfig {
   const merged: LoopConfig = {};
   for (const source of sources) {
     if (!source) continue;
-    Object.assign(merged, source);
+    mergeDefinedConfig(merged as Record<string, unknown>, source);
   }
   const budget =
     typeof merged.budgetTokens === 'number' && merged.budgetTokens > 0
@@ -135,6 +145,7 @@ export function resolveLoopConfig(
       merged.spinWatchdogMaxConsecutive ?? DEFAULT_LOOP_CONFIG.spinWatchdogMaxConsecutive,
     overflowReprepare: merged.overflowReprepare ?? DEFAULT_LOOP_CONFIG.overflowReprepare,
     modelName: merged.modelName,
+    repeatGuard: merged.repeatGuard,
     refusalPreservation: merged.refusalPreservation ?? DEFAULT_LOOP_CONFIG.refusalPreservation,
     unchangedLookupTools: [...(merged.unchangedLookupTools ?? [])],
     stopAtToolNames: merged.stopAtToolNames ? [...merged.stopAtToolNames] : [],

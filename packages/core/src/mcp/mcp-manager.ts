@@ -400,7 +400,7 @@ export class McpManager {
             const session = httpSessions[index];
             if (!session) return { ok: false, content: 'Invalid URL index' };
             try {
-              const listed = await session.listResources();
+              const listed = await session.listResourcesStrict();
               return { ok: true, content: presentResourceList(listed) };
             } catch (error) {
               const message = error instanceof Error ? error.message : String(error);
@@ -410,7 +410,7 @@ export class McpManager {
           const stdio = mgr.mcpStdioSessions[index - httpSessions.length];
           if (!stdio) return { ok: false, content: 'Stdio server not connected' };
           try {
-            const listed = await stdio.listResources();
+            const listed = await stdio.listResourcesStrict();
             return { ok: true, content: presentResourceList(listed) };
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error);

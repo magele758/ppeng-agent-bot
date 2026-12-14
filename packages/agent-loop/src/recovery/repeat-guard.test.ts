@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   applyRepeatGuard,
   classifyModelTier,
@@ -8,7 +8,9 @@ import {
   parseRepeatGuardMode,
   repeatLimitsActive,
   resolveRepeatGuardMode,
+  type RepeatGuardMode,
 } from './repeat-guard.js';
+import { formatRiskAdvisory, RiskEngine } from './risk-engine.js';
 
 const CONTENT =
   'repeat detection: same tool-call content in 2 consecutive tool rounds (read_file, grep_files)';
@@ -111,6 +113,29 @@ describe('repeat guard model tier', () => {
     expect(repeatLimitsActive('off', 'weak')).toBe(false);
   });
 
+  it('honors an explicit repeat mode without reading daemon settings [AC:semantic-tool-repeat-guard#AC-3]', () => {
+    const store = { getDaemonControl: vi.fn(() => ({ repeatGuard: 'off' })) };
+    const decision = { abort: true, reason: CONTENT } as const;
+    const identity = { modelName: 'gpt-4o' };
+    expect(resolveRepeatGuardMode(store, 'weak')).toBe('weak');
+    expect(applyRepeatGuard({ store, identity, decision, overrideMode: 'all' })).toEqual(decision);
+    store.getDaemonControl.mockReturnValue({ repeatGuard: 'all' });
+    expect(applyRepeatGuard({ store, identity, decision, overrideMode: 'weak' })).toEqual({ abort: false });
+    expect(applyRepeatGuard({
+      store,
+      identity: { modelName: 'gpt-4o-mini' },
+      decision,
+      overrideMode: 'off',
+    })).toEqual({ abort: false });
+    expect(store.getDaemonControl).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the saved or default repeat mode after an invalid override [AC:semantic-tool-repeat-guard#AC-3]', () => {
+    const invalidMode = 'invalid' as RepeatGuardMode;
+    expect(resolveRepeatGuardMode({ getDaemonControl: () => ({ repeatGuard: 'all' }) }, invalidMode)).toBe('all');
+    expect(resolveRepeatGuardMode(undefined, invalidMode)).toBe('weak');
+  });
+
   it('drops repeated assistant prose when repeat detection is off [AC:tool-loop-same-call#AC-3]', () => {
     const decision = applyRepeatGuard({
       store: { getDaemonControl: () => ({ repeatGuard: 'off' }) },
@@ -130,5 +155,55 @@ describe('repeat guard model tier', () => {
     });
     expect(decision.abort).toBe(true);
     expect(loopGuardStopReason(decision.abort ? decision.reason : '')).toBe('tool_loop');
+  });
+});
+
+describe('risk engine error buckets', () => {
+  it('tracks alternating failures and clears only the successful tool’s signatures [AC:semantic-tool-repeat-guard#AC-3]', () => {
+    const engine = new RiskEngine({ toolErrorStreakThreshold: 2 });
+    const tick = { iteration: 1, iterationLimit: 20 };
+
+    for (let count = 0; count < 2; count++) {
+      engine.observeTool({ toolName: 'read', success: false, errorMessage: 'permission denied' });
+      engine.observeTool({ toolName: 'read_more', success: false, errorMessage: 'not found' });
+      engine.observeTool({ toolName: 'read', success: false, errorMessage: 'not found' });
+    }
+
+    const errorSignal = (signature: string) => ({
+      type: 'tool_error_streak',
+      magnitude: 2,
+      meta: { signature },
+    });
+    expect(engine.tick(tick).signals).toEqual(expect.arrayContaining([
+      errorSignal('read::permission denied'),
+      errorSignal('read_more::not found'),
+      errorSignal('read::not found'),
+    ]));
+
+    engine.observeTool({ toolName: 'read', success: true });
+    expect(engine.tick(tick).signals).toEqual([errorSignal('read_more::not found')]);
+    engine.reset();
+    expect(engine.tick(tick).signals).toEqual([]);
+  });
+
+  it('bounds error buckets to 32 recent signatures and normalizes whitespace [AC:semantic-tool-repeat-guard#AC-3]', () => {
+    const engine = new RiskEngine({ toolErrorStreakThreshold: 1 });
+    const message = 'x'.repeat(78);
+    for (let count = 0; count < 32; count++) {
+      engine.observeTool({ toolName: `tool_${count}`, success: false, errorMessage: `  ${message}\n  12` });
+    }
+    engine.observeTool({ toolName: 'tool_0', success: false, errorMessage: `${message} 13` });
+    engine.observeTool({ toolName: 'tool_32', success: false, errorMessage: 'bad input' });
+
+    const { reason, signals } = engine.tick({ iteration: 1, iterationLimit: 20 });
+    expect(signals).toHaveLength(32);
+    expect(signals).toContainEqual({
+      type: 'tool_error_streak',
+      magnitude: 2,
+      meta: { signature: `tool_0::${message} 1` },
+    });
+    expect(signals.some((signal) => signal.meta?.signature === `tool_1::${message} 1`)).toBe(false);
+    expect(reason).toBe('tool_error_streak');
+    expect(formatRiskAdvisory(signals)).toContain('Change strategy first');
   });
 });

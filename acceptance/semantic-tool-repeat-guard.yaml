@@ -1,0 +1,32 @@
+id: semantic-tool-repeat-guard
+title: 共享内核与核心运行时的语义工具重复检测、防僵尸熔断与深层序列化加固
+status: implemented
+notes: |
+  assumedApproval: standing-order-2026-10-22
+requirement: |
+  修复 packages/agent-loop（@mage-ai-lab/agent-loop）与 packages/core 中工具重复检测误判/漏判、旧失败僵尸闩、随机归档句柄击穿防重、告警晚一轮、ReasoningSpinWatchdog 死代码、max-host shell-policy 自计当前波与参数撞车、深层嵌套 JSON 栈溢出崩溃、持久续跑失忆、Teams 把熔断当成功以及静默 ok:true 失败等 P0/P1 问题。
+criteria:
+  - id: AC-1
+    given: 某个工具调用连续失败达到阈值并触发恢复宽限提示后，模型遵从建议切换为另一个成功工具调用或执行写操作修复缺失资源
+    when: SessionLoopGuard.afterToolRound 评估切换后的成功工具波
+    then: 不再因历史失败 Map 中的旧条目误杀当前成功轮次，且同域写入成功后允许重新验证原先 ENOENT 的读取调用
+  - id: AC-2
+    given: 模型反复调用同一工具返回超过归档阈值的相同业务内容，或在不同状态域间穿插无关读调用，或在同一状态域内发生真实写入变更后重读
+    when: SessionLoopGuard 计算证据指纹与状态域纪元
+    then: 归档预览中的随机 art 句柄不再将重复结果误判为新证据，跨状态域的无关读不重置其他域的循环计数，而同域写入推进纪元允许合法重读；未变的多槽 lookup 交替重复也能被识别，并支持 exportSnapshot/restoreSnapshot 完整保留计数与历史
+  - id: AC-3
+    given: 模型在同一轮或跨轮交替产生不同工具的失败，或由宿主通过 LoopConfig 显式配置 repeatGuard 与 modelName
+    when: RiskEngine 与 applyRepeatGuard 评估当前波次与模型档位
+    then: RiskEngine 按签名桶跟踪错误不因交替失败归零，applyRepeatGuard 支持 LoopConfig.repeatGuard 覆盖且在 adapter.modelName 缺省时回退 loopConfig.modelName
+  - id: AC-4
+    given: 内核运行中触发 RiskEngine 告警、纯 reasoning 空转、stepTx 下的循环熔断、或持久检查点恢复
+    when: runSessionKernel 准备下一轮请求、处理模型响应、执行 finishFailed 或从检查点续跑
+    then: risk-advisory 与 hook systemMessage 在 packTurn 之前入历史并立即可见于下一轮请求，ReasoningSpinWatchdog 在 reasoning 提升为 text 之前计数，finishFailed 不会回滚隐藏停机提示，captureTurnMessages 遇到超深对象不打断收尾清理，且检查点恢复保留 SessionLoopGuard 状态
+  - id: AC-5
+    given: max-host 启用 shell-policy 且模型单轮并行发起带标志参数的搜索（如 rg -n alpha 与 rg -n beta），或模型/工具/PTC 传入 6000 层深嵌套 JSON、循环引用、BigInt 或含 __proto__ 键的对象
+    when: 执行 checkShellPolicy、parseModelToolArguments、stableJsonHash、canonicalJson 与 PTC sandboxValue
+    then: shell-policy 不把当前未执行波次自计为历史且跳过 CLI 标志不误撞，审批哈希对键序无关，全链路序列化与参数解析限深防环防原型污染且绝不抛未捕获 RangeError/TypeError 或未处理拒绝
+  - id: AC-6
+    given: Teams 队友因 repeat_detection 或 tool_loop 中止而回到 idle 状态，或 Stock/MCP 工具遇到 HTTP 200 业务限流与 listResources 失败
+    when: Teams 调度器检查已完成队友，或工具执行返回结果
+    then: Teams 不把循环/失败熔断误标为 done 与 reviewPassed，Stock HTTP 200 限流错误体与 MCP listResources 异常返回 ok:false 而非静默成功
