@@ -406,8 +406,8 @@ export const settingsEntries = {
         auto: { label: 'Auto', desc: 'The agent can choose per command. An omitted choice uses the strongest isolation on this machine, so a command may still use the OS sandbox. It is not switched to a direct run for ssh.' },
         os: { label: 'OS-level isolation', desc: 'Uses seatbelt on macOS and bwrap on Linux; commands cannot read key folders such as ~/.ssh. After this is saved, one command cannot switch to a direct run, and the conversation says why.' },
         direct: { label: 'Run directly (no isolation)', desc: 'No OS sandbox, only environment scrubbing. The ssh client runs this way.' },
-        container: { label: 'Container', desc: 'Not available. Saving this does not run the command, and does not switch it to a direct run or the OS sandbox.' },
-        'cloudflare-computer': { label: 'Cloudflare remote sandbox', desc: 'Commands go to a connected remote computer. If it is not connected, the command does not run and is not pulled back to this machine.' }
+        container: { label: 'Container (coming soon)', desc: 'Not available. Saving this does not run the command, and does not switch it to a direct run or the OS sandbox.' },
+        'cloudflare-computer': { label: 'Cloudflare remote sandbox (setup required)', desc: 'Commands go to a connected remote computer. If it is not connected, the command does not run and is not pulled back to this machine.' }
       }
     },
     risk: {

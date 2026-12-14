@@ -1,6 +1,7 @@
 'use client';
 
 import { useMemo } from 'react';
+import { sandboxOptionDisabled } from '@/lib/ftue-wave3';
 import { useI18n, type MessageKey } from '@/lib/i18n';
 import { buildPatch, parseIntInRange } from '@/lib/settings-fields';
 import { ExperimentRow, SettingsGroup } from './ui';
@@ -44,6 +45,10 @@ function cloudflareOn(settings: SandboxSettings, effectiveEndpoint?: string): bo
   return settings.cfEndpoint.length > 0 || Boolean(effectiveEndpoint);
 }
 
+function cloudflareReady(settings: SandboxSettings | null, effectiveEndpoint?: string): boolean {
+  return settings !== null && cloudflareOn(settings, effectiveEndpoint);
+}
+
 const SANDBOX_PATH = '/api/sandbox/settings';
 const MODES: readonly SandboxMode[] = ['auto', 'os', 'direct', 'container', 'cloudflare-computer'];
 const BACKENDS: readonly CfBackend[] = ['', 'worker-shell', 'container-shell'];
@@ -60,7 +65,12 @@ export function SandboxSettingsCard() {
   const base = 'settingsEntries.sandbox';
   const label = (path: string) => t(`${base}.${path}` as MessageKey);
   const mode = s?.mode ?? DEFAULT_MODE;
-  const modeOptions = MODES.map((v) => ({ value: v, label: label(`options.mode.${v}.label`) }));
+  const cfReady = cloudflareReady(s, r.effective?.cfEndpoint);
+  const modeOptions = MODES.map((v) => ({
+    value: v,
+    label: label(`options.mode.${v}.label`),
+    disabled: sandboxOptionDisabled(v, mode, cfReady)
+  }));
 
   return (
     <SettingsGroup id="card-sandbox" title={label('title')} description={label('desc')}>

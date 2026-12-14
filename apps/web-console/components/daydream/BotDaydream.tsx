@@ -1,6 +1,7 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
+import { localIsoDate } from '@/lib/ftue-wave3';
 import { useI18n, type MessageKey } from '@/lib/i18n';
 import type { Knowledge, Run, SettingsResponse } from './types';
 import { DaydreamSettingsForm } from './DaydreamSettings';
@@ -66,5 +67,5 @@ function BotDaydream({ botId }: {
         setData(saved as SettingsResponse); }, t('daydream.saved'));
     const act = (path: string, body: unknown) => void perform(async () => { await api(endpoint + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); await loadRecords(); }, t(actionMessage(path)));
     return <section className={styles.panel} data-testid="bot-daydream"><h3>{t('daydream.title')}</h3>{error && <p role="alert" className={styles.error}>{t('daydream.failed', { error })}</p>}{message && <p role="status">{message}</p>}{data ? <DaydreamSettingsForm data={data} onChange={setData} busy={busy} onSave={save}/> : <p>{t('daydream.loading')}</p>}
- <div className={styles.actions}><label className={styles.field}>{t('daydream.date')}<input type="date" value={date} onChange={e => setDate(e.target.value)}/></label><button type="button" disabled={busy} onClick={() => act('/runs', date ? { date } : {})}>{t('daydream.run')}</button><button type="button" disabled={busy} onClick={() => void perform(loadRecords, '')}>{t('daydream.refresh')}</button></div><DaydreamRuns runs={runs} busy={busy} act={act}/><DaydreamKnowledge knowledge={knowledge} busy={busy} act={act}/></section>;
+ <div className={styles.actions}><label className={styles.field}>{t('daydream.date')}<input type="date" value={date} onChange={e => setDate(e.target.value)}/><small className="muted">{t('daydream.dateHint')}</small></label><button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => act('/runs', { date: localIsoDate() })}>{t('daydream.runToday')}</button><button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => act('/runs', date ? { date } : {})}>{t('daydream.run')}</button><button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => void perform(loadRecords, '')}>{t('daydream.refresh')}</button></div><DaydreamRuns runs={runs} busy={busy} act={act}/><DaydreamKnowledge knowledge={knowledge} busy={busy} act={act}/></section>;
 }

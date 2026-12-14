@@ -40,31 +40,67 @@ function DetailBody({
 
 export interface TaskQueueDetailPaneProps {
   item: ResolvedQueueItem | null;
+  totalCount?: number;
   bots: readonly BotInfo[];
   hasPrev: boolean;
   hasNext: boolean;
   onStep: (delta: -1 | 1) => void;
   onClose: () => void;
   onOpenSession: (sessionId: string) => void;
+  onGoBot?: () => void;
+  onGoBotTasks?: () => void;
+}
+
+function EmptyQueueActions({
+  totalCount,
+  onGoBot,
+  onGoBotTasks
+}: {
+  totalCount?: number;
+  onGoBot?: () => void;
+  onGoBotTasks?: () => void;
+}) {
+  const { t } = useI18n();
+  if (totalCount !== 0) return null;
+  return (
+    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'center', marginTop: 12 }}>
+      {onGoBot ? (
+        <button type="button" className="btn btn-primary btn-sm" onClick={onGoBot}>
+          {t('tasks.queue.queueEmptyCta')}
+        </button>
+      ) : null}
+      {onGoBotTasks ? (
+        <button type="button" className="btn btn-ghost btn-sm" onClick={onGoBotTasks}>
+          {t('tasks.queue.queueEmptyBotTasks')}
+        </button>
+      ) : null}
+    </div>
+  );
 }
 
 export function TaskQueueDetailPane({
   item,
+  totalCount,
   bots,
   hasPrev,
   hasNext,
   onStep,
   onClose,
-  onOpenSession
+  onOpenSession,
+  onGoBot,
+  onGoBotTasks
 }: TaskQueueDetailPaneProps) {
   const { t } = useI18n();
 
   if (!item) {
+    const emptyTitle = totalCount === 0 ? t('tasks.queue.emptyTitle') : t('tasks.queue.selectItemPrompt');
+    const emptyHint = totalCount === 0 ? t('tasks.queue.emptyDesc') : t('tasks.queue.selectItemHint');
     return (
       <aside className={styles.detailPane} data-testid="task-queue-detail-pane">
         <div className={styles.detailEmpty}>
-          <h3 className={styles.detailEmptyTitle}>{t('tasks.queue.selectItemPrompt')}</h3>
-          <p className={styles.detailEmptyHint}>{t('tasks.queue.selectItemHint')}</p>
+          <h3 className={styles.detailEmptyTitle}>{emptyTitle}</h3>
+          <p className={styles.detailEmptyHint}>{emptyHint}</p>
+          <EmptyQueueActions totalCount={totalCount} onGoBot={onGoBot} onGoBotTasks={onGoBotTasks} />
         </div>
       </aside>
     );

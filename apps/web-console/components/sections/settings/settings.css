@@ -306,9 +306,18 @@
 /* theme segmented control */
 .seg-group {
   display: inline-flex;
+  width: fit-content;
+  max-width: 100%;
+  flex-wrap: wrap;
   border: 1px solid var(--ui-border);
   border-radius: var(--ui-radius-md);
   overflow: hidden;
+}
+.settings-lab-preview {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--ui-space-2);
 }
 .seg-option {
   position: relative;

@@ -3109,6 +3109,12 @@ Fake-IP 策略与网页搜索设置接线
 
 - `apps/web-console/lib/ftue-wave2.test.ts`
 
+### ftue-wave3-settings-emptystates-copy
+
+新用户首次体验第三批修复（设置页精简、配色统一、空白页引导与文案去黑话）
+
+- `apps/web-console/lib/ftue-wave3.test.ts`
+
 ### gateway-im-security
 
 IM 网关入站安全（验签、去重、白名单、Bot 路由）

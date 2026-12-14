@@ -36,7 +36,7 @@ function filterTaskEntries(
 
 export function TaskQueueView() {
   const { t } = useI18n();
-  const { tasks, jobs, bots, listState, openSession } = useLab();
+  const { tasks, jobs, bots, listState, openSession, navigate } = useLab();
   const [scope, setScope] = useState<ActiveQueueScope>('all');
   const [status, setStatus] = useState<StatusFilter<TaskStatusId>>('all');
   const [query, setQuery] = useState('');
@@ -116,12 +116,15 @@ export function TaskQueueView() {
       />
       <TaskQueueDetailPane
         item={selectedItem}
+        totalCount={tasks.length + jobs.length}
         bots={bots}
         hasPrev={Boolean(prevKey)}
         hasNext={Boolean(nextKey)}
         onStep={handleStep}
         onClose={handleClose}
         onOpenSession={handleOpenSession}
+        onGoBot={() => navigate('bot')}
+        onGoBotTasks={() => navigate('tasks', 'bots')}
       />
     </div>
   );

@@ -403,8 +403,8 @@ export const settingsEntries = {
         auto: { label: '自动', desc: 'Agent 可以自选。没指定时用本机最强隔离，命令仍可能走系统沙箱，不会为了 ssh 改成直接执行。' },
         os: { label: '系统级隔离', desc: 'macOS 使用 seatbelt、Linux 使用 bwrap，禁止命令读取 ~/.ssh 等密钥目录。保存后单次命令不能改成直接执行，对话里会说明原因。' },
         direct: { label: '直接执行（无隔离）', desc: '不套系统沙箱，只做环境变量脱敏。ssh 客户端按这个方式运行。' },
-        container: { label: '容器', desc: '还没有做。保存后命令不会运行，也不会改成直接执行或系统沙箱。' },
-        'cloudflare-computer': { label: 'Cloudflare 远程沙箱', desc: '命令发到已接通的远程电脑。没接通则不运行，不会拉回本机。' }
+        container: { label: '容器（暂未开放）', desc: '还没有做。保存后命令不会运行，也不会改成直接执行或系统沙箱。' },
+        'cloudflare-computer': { label: 'Cloudflare 远程沙箱（需先配置）', desc: '命令发到已接通的远程电脑。没接通则不运行，不会拉回本机。' }
       }
     },
     risk: {

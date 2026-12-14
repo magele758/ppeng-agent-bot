@@ -1,6 +1,8 @@
 'use client';
 
 import { api } from '@/lib/api';
+import { isLabMode } from '@/lib/console-mode';
+import { useI18n } from '@/lib/i18n';
 import { visibleSubPages } from '@/lib/nav';
 import { BotTeamWork } from '../../bot-work/BotTeamWork';
 import { useLab } from '../../shell/LabProvider';
@@ -12,13 +14,16 @@ import { RunsView } from './RunsView';
 import { TaskQueueView } from './TaskQueueView';
 
 export function TasksSection({ active }: { active: boolean }) {
+  const { t } = useI18n();
   const lab = useLab();
   const [mode] = useConsoleMode();
   const subs = visibleSubPages('tasks', mode);
+  const description = isLabMode(mode) ? t('shell.desc.tasks') : t('shell.desc.tasksStandard');
   return (
     <SectionFrame
       section="tasks"
       active={active}
+      description={description}
       visibleSubs={subs}
       badges={{ inbox: lab.approvals.length }}
       renderSub={(sub) => {

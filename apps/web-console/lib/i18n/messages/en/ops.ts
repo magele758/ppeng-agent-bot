@@ -101,6 +101,7 @@ export const ops = {
     aria: 'System status',
     checking: 'Checking',
     ok: 'System OK',
+    demo: 'Demo mode (no model)',
     warn: 'Needs attention',
     fail: 'Problem detected',
     healRunning: 'Self-heal running · {n}',
