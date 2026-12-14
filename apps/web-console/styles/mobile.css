@@ -108,7 +108,9 @@
     white-space: nowrap;
   }
   .lab-shell .chat-panel-header:not(.is-mobile-open) .chat-panel-header__details,
-  .lab-shell .chat-panel-header:not(.is-mobile-open) .chat-panel-header__actions,
+  .lab-shell .chat-panel-header:not(.is-mobile-open) .chat-panel-header__actions {
+    display: none;
+  }
   .lab-shell .chat-panel-header.chat-panel-header--floating:has(.chat-panel-header__mobile-toggle):not(.is-mobile-open) .chat-panel-header__actions {
     display: none;
   }
