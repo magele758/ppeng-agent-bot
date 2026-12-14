@@ -1,7 +1,7 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 519,
+    "implemented": 520,
     "approved": 3,
     "draft": 13,
     "retired": 6
@@ -2722,6 +2722,13 @@
       "requirement": "Implement these 4 small follow-ups in this repo worktree. Do not commit or push, no env-var flags, do not deploy or restart anything.\nMake the permissionMode approval path use latest-record-wins consistently with the hook path (createdAt ordering), preserving existing test expectations where they encode intended behavior; add a test where a later approval after a rejection is honored.\nCache latestMatchingApproval once per wave the way sessionApprovals is.\nAssert that cancelling a parked session also rejects the pending approval record.\nAdd a comment noting that the createdAt >= string compare relies on ISO 8601 lexicographic ordering.\nRun the packages/agent-loop tests and build, plus packages/core bot-work test. Report per item.",
       "verificationStage": "software",
       "file": "acceptance/pr152-approval-followups.yaml"
+    },
+    {
+      "id": "prd-catalog-concurrent-idempotency",
+      "title": "PRD 目录生成并发幂等且不制造误报脏文件",
+      "requirement": "修复 quick-gate 与并行单测同时运行 prd-catalog.test.mjs 和 prd-trace.test.mjs 时，build-catalog.mjs 无条件截断覆写未变化的 doc/prd/* 文件导致 git status 偶发报 stale（M doc/prd/core-cases.md / trace.json）的竞态缺陷。",
+      "verificationStage": "software",
+      "file": "acceptance/prd-catalog-concurrent-idempotency.yaml"
     },
     {
       "id": "prd-test-trace",
