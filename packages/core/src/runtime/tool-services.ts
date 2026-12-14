@@ -35,8 +35,9 @@ import { subagentMemorySessionIds } from '../memory/bot-memory-scope.js';
 import { agentScopeToSession, memoryBackendFromEnv, sessionScopeToAgent } from '../memory/memory-backend.js';
 import { readSessionMemoryWritePrevious } from '../memory/session-memory-bridge.js';
 import { lexicalOverlapScore } from '../memory/memory-semantic-merge.js';
-import type { AgentMemory, MemoryFilter } from '../memory/types.js';
-import { resolveAgentMemoryFilter } from '../tools/memory-tools.js';
+import type { AgentMemory, MemoryFilter, MemoryScope } from '../memory/types.js';
+import { agentRowReadable, resolveAgentMemoryFilter } from '../tools/memory-tools.js';
+import type { DeleteAgentMemoryInput, UpsertAgentMemoryInput } from '../tools/runtime-tool-services.js';
 
 export interface ToolServicesHost {
   store: SqliteStateStore;
@@ -181,7 +182,47 @@ function prefetchMemory(
   return [...distinct.values()].slice(0, limit);
 }
 
-export function createToolServices(host: ToolServicesHost): RuntimeToolServices {
+const LONG_TERM_DELETE_SCOPES = new Set<MemoryScope>(['user.memory', 'team.memory', 'project.memory']);
+
+function canDeleteAgentMemoryRow(
+  row: AgentMemory,
+  liveSession: Parameters<typeof agentRowReadable>[1],
+  filter: ReturnType<typeof resolveAgentMemoryFilter>,
+  input: DeleteAgentMemoryInput,
+  store: SqliteStateStore
+): boolean {
+  if (row.scope !== input.scope || row.namespace !== input.namespace || row.key !== input.key) return false;
+  if (!agentRowReadable(row, liveSession, filter)) return false;
+  if (!sharedMemoryVisible(store, row)) return false;
+  if (filter.userId === undefined || filter.userId === null) return row.userId == null;
+  return row.userId === filter.userId;
+}
+
+function deleteOwnedAgentMemory(store: SqliteStateStore, input: DeleteAgentMemoryInput): boolean {
+  if (!LONG_TERM_DELETE_SCOPES.has(input.scope)) return false;
+  if (input.session.mode === 'subagent') return false;
+  const liveSession = store.getSession(input.session.id);
+  if (!liveSession || liveSession.mode === 'subagent') return false;
+  const filter = resolveAgentMemoryFilter({ session: liveSession }, store);
+  const am = store.agentMemory();
+  const candidates = am.search({
+    scope: input.scope,
+    namespace: input.namespace,
+    key: input.key,
+    ...filter,
+    limit: 50
+  });
+  const owned = candidates.filter((row) => canDeleteAgentMemoryRow(row, liveSession, filter, input, store));
+  if (owned.length === 0) return false;
+  for (const row of owned) am.delete(row.id);
+  return true;
+}
+
+export type CreatedToolServices = RuntimeToolServices & {
+  deleteAgentMemory: (input: DeleteAgentMemoryInput) => Promise<boolean>;
+};
+
+export function createToolServices(host: ToolServicesHost): CreatedToolServices {
   return {
     stateStore: host.store,
     registeredMachines: createRegisteredMachinePort(
@@ -285,8 +326,34 @@ export function createToolServices(host: ToolServicesHost): RuntimeToolServices 
     listSessionMemory: async (sessionId, scope) => host.store.listSessionMemory(sessionId, scope),
     deleteSessionMemory: async (sessionId, scope, key) =>
       host.store.deleteSessionMemory(sessionId, scope, key),
-    upsertAgentMemory: async (input) => {
-      const saved = host.store.agentMemory().setWithPrevious({
+    upsertAgentMemory: async (input: UpsertAgentMemoryInput) => {
+      const am = host.store.agentMemory();
+      if (input.expectedUpdatedAt !== undefined) {
+        const result = am.setIfUnchanged({
+          scope: input.scope,
+          namespace: input.namespace,
+          key: input.key,
+          value: input.value,
+          sessionId: input.sessionId,
+          userId: input.userId,
+          tenantId: input.tenantId,
+          agentId: input.agentId,
+          importance: 0.5,
+          confidence: 'medium',
+          verificationState: input.verificationState,
+          verificationEvidence: input.verificationEvidence,
+          expectedUpdatedAt: input.expectedUpdatedAt
+        });
+        if (!result.ok && result.conflict) {
+          return {
+            conflict: true,
+            currentUpdatedAt: result.currentUpdatedAt,
+            entry: result.entry
+          } as unknown as void;
+        }
+        return { previous: result.previous, entry: result.entry } as unknown as void;
+      }
+      const saved = am.setWithPrevious({
         scope: input.scope,
         namespace: input.namespace,
         key: input.key,
@@ -296,11 +363,14 @@ export function createToolServices(host: ToolServicesHost): RuntimeToolServices 
         tenantId: input.tenantId,
         agentId: input.agentId,
         importance: 0.5,
-        confidence: 'medium'
+        confidence: 'medium',
+        verificationState: input.verificationState,
+        verificationEvidence: input.verificationEvidence
       });
       // Same void-typed host contract; the object is the atomic previous row.
-      return { previous: saved.previous } as unknown as void;
+      return { previous: saved.previous, entry: saved.entry } as unknown as void;
     },
+    deleteAgentMemory: async (input: DeleteAgentMemoryInput) => deleteOwnedAgentMemory(host.store, input),
     listAgentMemory: async (input) =>
       host.store.agentMemory().search({
         scope: input.scope,

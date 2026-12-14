@@ -1,20 +1,64 @@
 import { EVICTED_SUPPRESSION_TTL_MS, EXPIRED_SUPPRESSION_TTL_MS, MemorySuppressedError, ensureMemorySuppressionSchema, readSuppressions, sameSuppressionScope, suppressionFactKey, type MemorySuppression, type MemorySuppressionReason } from './deletion-suppression.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { createId, nowIso } from '../id.js';
-import type {
-  AgentMemory,
-  MemoryConfidence,
-  MemoryDreamRun,
-  MemoryFilter,
-  MemoryGateStatus,
-  MemoryObservation,
-  MemoryObservationKind,
-  MemoryScope,
-  Membership,
-  Tenant,
-  User,
-  UserProfile
+import {
+  MemoryConcurrencyConflictError,
+  type AgentMemory,
+  type MemoryConfidence,
+  type MemoryDreamRun,
+  type MemoryFilter,
+  type MemoryGateStatus,
+  type MemoryObservation,
+  type MemoryObservationKind,
+  type MemoryScope,
+  type MemoryTier,
+  type MemoryVerificationState,
+  type Membership,
+  type Tenant,
+  type User,
+  type UserProfile
 } from './types.js';
+import type {
+  MemoryOptimisticWriteResult,
+  MemoryProvider,
+  MemoryRevisionPatch,
+  MemoryWritePayload
+} from './provider.js';
+
+export type AgentMemoryWriteInput = MemoryWritePayload & Partial<Pick<AgentMemory, 'updatedAt' | 'accessCount'>>;
+
+export interface MemoryRevisionRecord extends Pick<AgentMemory, 'value' | 'source' | 'updatedAt' | 'sourceRefs'> {
+  deprecated?: boolean;
+  deprecatedAt?: string;
+  reason?: string;
+  verificationState?: MemoryVerificationState;
+  verificationEvidence?: string;
+  tier?: MemoryTier;
+}
+
+function nextUpdatedAt(previousUpdatedAt?: string): string {
+  const now = nowIso();
+  if (!previousUpdatedAt || now > previousUpdatedAt) return now;
+  const prevMs = Date.parse(previousUpdatedAt);
+  return Number.isFinite(prevMs) ? new Date(prevMs + 1).toISOString() : now;
+}
+
+function mergeSourceRefs(
+  existing: AgentMemory['sourceRefs'],
+  incoming: AgentMemory['sourceRefs']
+): AgentMemory['sourceRefs'] {
+  if (!incoming || incoming.length === 0) return existing;
+  const merged = [...(existing ?? [])];
+  const seen = new Set(merged.map((ref) => `${ref.sessionId}:${ref.messageId}:${ref.seq ?? ''}`));
+  for (const ref of incoming) {
+    if (!ref || typeof ref.sessionId !== 'string' || typeof ref.messageId !== 'string') continue;
+    const key = `${ref.sessionId}:${ref.messageId}:${ref.seq ?? ''}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(ref);
+  }
+  return merged;
+}
 
 // Capacity limits per scope (configurable via constructor)
 const DEFAULT_LIMITS: Record<MemoryScope, number> = {
@@ -150,7 +194,7 @@ function pushAgentFilter(
   if (filter.agentUnscoped) conditions.push(`${column} IS NULL`);
 }
 
-export class AgentMemoryStore {
+export class AgentMemoryStore implements MemoryProvider {
   private readonly limits: Record<MemoryScope, number>;
   /**
    * Whether the FTS virtual table exists. Probed on first search, not in the constructor:
@@ -187,6 +231,16 @@ export class AgentMemoryStore {
     this.sourceTableReady = true;
   }
 
+  private ensureMeta(): void {
+    this.db.exec(`CREATE TABLE IF NOT EXISTS agent_memory_meta (
+      memory_id TEXT PRIMARY KEY,
+      verification_state TEXT,
+      verification_evidence TEXT,
+      tier TEXT,
+      updated_at TEXT NOT NULL
+    );`);
+  }
+
   private withSources(row: Record<string, unknown>): AgentMemory {
     const memory = mapMemoryRow(row);
     this.ensureSources();
@@ -197,7 +251,47 @@ export class AgentMemoryStore {
       const seqs = memory.sourceRefs!.flatMap(ref => ref.seq === undefined ? [] : [ref.seq]);
       if (seqs.length) { memory.sourceSeqStart = Math.min(...seqs); memory.sourceSeqEnd = Math.max(...seqs); }
     }
+    this.ensureMeta();
+    const meta = this.db
+      .prepare('SELECT verification_state, verification_evidence, tier FROM agent_memory_meta WHERE memory_id = ?')
+      .get(memory.id) as { verification_state?: string | null; verification_evidence?: string | null; tier?: string | null } | undefined;
+    if (meta) {
+      if (meta.verification_state) memory.verificationState = meta.verification_state as MemoryVerificationState;
+      if (meta.verification_evidence) memory.verificationEvidence = String(meta.verification_evidence);
+      if (meta.tier) memory.tier = meta.tier as MemoryTier;
+    }
     return memory;
+  }
+
+  private saveMeta(
+    id: string,
+    input: {
+      verificationState?: MemoryVerificationState;
+      verificationEvidence?: string;
+      tier?: MemoryTier;
+    },
+    now: string,
+    previous?: AgentMemory | null
+  ): void {
+    const verificationState = input.verificationState ?? previous?.verificationState;
+    const verificationEvidence =
+      input.verificationEvidence !== undefined
+        ? input.verificationEvidence.trim() || undefined
+        : previous?.verificationEvidence;
+    const tier = input.tier ?? previous?.tier;
+    if (verificationState === undefined && verificationEvidence === undefined && tier === undefined) return;
+    this.ensureMeta();
+    this.db
+      .prepare(
+        `INSERT INTO agent_memory_meta (memory_id, verification_state, verification_evidence, tier, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(memory_id) DO UPDATE SET
+           verification_state = excluded.verification_state,
+           verification_evidence = excluded.verification_evidence,
+           tier = excluded.tier,
+           updated_at = excluded.updated_at`
+      )
+      .run(id, verificationState ?? null, verificationEvidence ?? null, tier ?? null, now);
   }
 
   private saveSources(id: string, refs: AgentMemory['sourceRefs']): void {
@@ -216,36 +310,111 @@ export class AgentMemoryStore {
       CREATE INDEX IF NOT EXISTS idx_memory_revision_id ON agent_memory_revisions(memory_id,seq);`);
   }
 
+  private recordRevision(id: string, payload: MemoryRevisionRecord): void {
+    this.ensureRevisions();
+    this.db.prepare('INSERT INTO agent_memory_revisions(memory_id,payload) VALUES(?,?)').run(id, JSON.stringify(payload));
+    this.db
+      .prepare(
+        'DELETE FROM agent_memory_revisions WHERE memory_id=? AND seq NOT IN (SELECT seq FROM agent_memory_revisions WHERE memory_id=? ORDER BY seq DESC LIMIT 50)'
+      )
+      .run(id, id);
+  }
+
   /** Audit-only: old values are never included in normal recall/search results. */
-  revisions(id: string): Array<Pick<AgentMemory, 'value'|'source'|'updatedAt'|'sourceRefs'>> {
+  revisions(id: string): MemoryRevisionRecord[] {
     this.ensureRevisions();
     const rows = this.db.prepare('SELECT payload FROM agent_memory_revisions WHERE memory_id=? ORDER BY seq DESC LIMIT 50')
       .all(id) as { payload: string }[];
     return rows.map(row => JSON.parse(row.payload));
   }
 
-  set(memory: Omit<AgentMemory, 'id' | 'createdAt' | 'updatedAt' | 'accessCount'> & Partial<Pick<AgentMemory, 'id' | 'createdAt' | 'updatedAt' | 'accessCount'>>): AgentMemory {
+  set(memory: AgentMemoryWriteInput): AgentMemory {
     return this.setWithPrevious(memory).entry;
   }
 
   /**
    * Insert or exact-key update inside the write savepoint.
    * `previous` is the row locked by this statement, with the raw namespace and no search limit.
+   * Throws `MemoryConcurrencyConflictError` if `expectedUpdatedAt` is supplied and differs.
    */
-  setWithPrevious(memory: Parameters<AgentMemoryStore['set']>[0]): { entry: AgentMemory; previous: AgentMemory | null } {
+  setWithPrevious(memory: AgentMemoryWriteInput): { entry: AgentMemory; previous: AgentMemory | null } {
+    const result = this.writeInsideSavepoint(memory, 'throw');
+    return { entry: result.entry!, previous: result.previous ?? null };
+  }
+
+  /**
+   * Optimistic concurrency write: returns `{ ok: false, conflict: true, currentUpdatedAt, entry }`
+   * without overwriting when an existing row's `updatedAt` differs from `memory.expectedUpdatedAt`.
+   */
+  setIfUnchanged(memory: AgentMemoryWriteInput): MemoryOptimisticWriteResult {
+    return this.writeInsideSavepoint(memory, 'return');
+  }
+
+  private findExistingForWrite(memory: AgentMemoryWriteInput): AgentMemory | null {
+    const agentId = memory.agentId?.trim() || undefined;
+    return this.findExact({
+      scope: memory.scope,
+      namespace: memory.namespace,
+      key: memory.key,
+      userId: memory.userId,
+      tenantId: memory.tenantId,
+      sessionId: memory.sessionId,
+      agentId
+    });
+  }
+
+  private writeInsideSavepoint(
+    memory: AgentMemoryWriteInput,
+    conflictMode: 'throw' | 'return'
+  ): MemoryOptimisticWriteResult {
+    this.ensureMeta();
+    this.ensureSources();
+    this.ensureRevisions();
     this.db.exec('SAVEPOINT memory_write');
+    let open = true;
+    const release = () => {
+      if (!open) return;
+      open = false;
+      this.db.exec('RELEASE memory_write');
+    };
     try {
+      const existing = this.findExistingForWrite(memory);
+      if (
+        existing &&
+        memory.expectedUpdatedAt !== undefined &&
+        existing.updatedAt !== memory.expectedUpdatedAt
+      ) {
+        release();
+        if (conflictMode === 'throw') {
+          throw new MemoryConcurrencyConflictError(existing.id, memory.expectedUpdatedAt, existing.updatedAt);
+        }
+        return {
+          ok: false,
+          conflict: true,
+          currentUpdatedAt: existing.updatedAt,
+          entry: existing
+        };
+      }
       const blocked = this.findSuppression(memory);
       if (blocked) {
         this.db.prepare('UPDATE memory_suppressions SET blocked_count=blocked_count+1,last_blocked_at=? WHERE id=?').run(nowIso(), blocked.id);
-        this.db.exec('RELEASE memory_write');
+        release();
         throw new MemorySuppressedError(blocked.reason);
       }
-      const saved = this.setAllowed(memory);
-      this.db.exec('RELEASE memory_write');
-      return saved;
+      const saved = this.setAllowed(memory, existing);
+      release();
+      return {
+        ok: true,
+        conflict: false,
+        entry: saved.entry,
+        previous: saved.previous,
+        currentUpdatedAt: saved.entry?.updatedAt
+      };
     } catch (error) {
-      if (!(error instanceof MemorySuppressedError)) this.db.exec('ROLLBACK TO memory_write; RELEASE memory_write');
+      if (open) {
+        open = false;
+        this.db.exec('ROLLBACK TO memory_write; RELEASE memory_write');
+      }
       throw error;
     }
   }
@@ -273,32 +442,24 @@ export class AgentMemoryStore {
     return row ? this.withSources(row) : null;
   }
 
-  private setAllowed(memory: Parameters<AgentMemoryStore['set']>[0]): { entry: AgentMemory; previous: AgentMemory | null } {
-    const now = nowIso();
+  private setAllowed(
+    memory: AgentMemoryWriteInput,
+    existing: AgentMemory | null
+  ): { entry: AgentMemory; previous: AgentMemory | null } {
     const agentId = memory.agentId?.trim() || undefined;
-    const owner = ownerClause({
-      userId: memory.userId,
-      tenantId: memory.tenantId,
-      sessionId: memory.sessionId,
-      agentId,
-      ignoreAgent: isSessionScope(memory.scope)
-    });
-
-    const existing = this.db
-      .prepare(
-        `SELECT id FROM agent_memory WHERE scope = ? AND namespace = ? AND key = ? AND ${owner.sql}`
-      )
-      .get(memory.scope, memory.namespace, memory.key, ...owner.values) as
-      | { id: string }
-      | undefined;
 
     if (existing) {
-      const previous = this.getEntryById(existing.id)!;
-      if (previous.value !== memory.value) {
-        this.ensureRevisions();
-        this.db.prepare('INSERT INTO agent_memory_revisions(memory_id,payload) VALUES(?,?)').run(existing.id,
-          JSON.stringify({ value: previous.value, source: previous.source, updatedAt: previous.updatedAt, sourceRefs: previous.sourceRefs }));
-        this.db.prepare('DELETE FROM agent_memory_revisions WHERE memory_id=? AND seq NOT IN (SELECT seq FROM agent_memory_revisions WHERE memory_id=? ORDER BY seq DESC LIMIT 50)').run(existing.id,existing.id);
+      const now = nextUpdatedAt(existing.updatedAt);
+      if (existing.value !== memory.value) {
+        this.recordRevision(existing.id, {
+          value: existing.value,
+          source: existing.source,
+          updatedAt: existing.updatedAt,
+          sourceRefs: existing.sourceRefs,
+          ...(existing.verificationState ? { verificationState: existing.verificationState } : {}),
+          ...(existing.verificationEvidence ? { verificationEvidence: existing.verificationEvidence } : {}),
+          ...(existing.tier ? { tier: existing.tier } : {})
+        });
       }
       this.db
         .prepare(
@@ -317,9 +478,20 @@ export class AgentMemoryStore {
         );
       this.deleteEmbedding(existing.id);
       this.saveSources(existing.id, memory.sourceRefs);
-      return { entry: this.getEntryById(existing.id)!, previous };
+      this.saveMeta(
+        existing.id,
+        {
+          verificationState: memory.verificationState,
+          verificationEvidence: memory.verificationEvidence,
+          tier: memory.tier
+        },
+        now,
+        existing
+      );
+      return { entry: this.getEntryById(existing.id)!, previous: existing };
     }
 
+    const now = nowIso();
     const id = memory.id ?? createId('amem');
     this.db
       .prepare(
@@ -349,8 +521,108 @@ export class AgentMemoryStore {
       );
 
     this.saveSources(id, memory.sourceRefs);
+    this.saveMeta(
+      id,
+      {
+        verificationState: memory.verificationState,
+        verificationEvidence: memory.verificationEvidence,
+        tier: memory.tier
+      },
+      now
+    );
     this.enforceLimit(memory.scope, memory.userId, memory.tenantId, memory.sessionId, agentId);
     return { entry: this.getEntryById(id)!, previous: null };
+  }
+
+  /** Revise an existing entry in place inside a savepoint, recording revision history and clearing stale embeddings. */
+  reviseEntry(id: string, patch: MemoryRevisionPatch): AgentMemory | null {
+    this.ensureMeta();
+    this.ensureSources();
+    this.ensureRevisions();
+    this.db.exec('SAVEPOINT memory_revise');
+    try {
+      const previous = this.getEntryById(id);
+      if (!previous) {
+        this.db.exec('RELEASE memory_revise');
+        return null;
+      }
+      this.recordRevision(id, {
+        value: previous.value,
+        source: previous.source,
+        updatedAt: previous.updatedAt,
+        sourceRefs: previous.sourceRefs,
+        ...(previous.verificationState ? { verificationState: previous.verificationState } : {}),
+        ...(previous.verificationEvidence ? { verificationEvidence: previous.verificationEvidence } : {}),
+        ...(previous.tier ? { tier: previous.tier } : {}),
+        ...(patch.reason ? { reason: patch.reason } : {})
+      });
+      const now = nextUpdatedAt(previous.updatedAt);
+      this.db
+        .prepare(`UPDATE agent_memory SET value = ?, source = ?, confidence = ?, updated_at = ? WHERE id = ?`)
+        .run(
+          patch.value,
+          patch.source ?? previous.source ?? null,
+          patch.confidence ?? previous.confidence,
+          now,
+          id
+        );
+      if (patch.sourceRefs && patch.sourceRefs.length > 0) {
+        this.saveSources(id, mergeSourceRefs(previous.sourceRefs, patch.sourceRefs));
+      }
+      this.saveMeta(
+        id,
+        {
+          verificationState: patch.verificationState,
+          verificationEvidence: patch.verificationEvidence,
+          tier: patch.tier
+        },
+        now,
+        previous
+      );
+      this.deleteEmbedding(id);
+      const updated = this.getEntryById(id);
+      this.db.exec('RELEASE memory_revise');
+      return updated;
+    } catch (error) {
+      this.db.exec('ROLLBACK TO memory_revise; RELEASE memory_revise');
+      throw error;
+    }
+  }
+
+  /** Record a deprecation audit revision and remove the active entry without disturbing sibling rows. */
+  deprecateEntry(id: string, reason?: string): boolean {
+    this.ensureMeta();
+    this.ensureSources();
+    this.ensureRevisions();
+    this.db.exec('SAVEPOINT memory_deprecate');
+    try {
+      const previous = this.getEntryById(id);
+      if (!previous) {
+        this.db.exec('RELEASE memory_deprecate');
+        return false;
+      }
+      this.recordRevision(id, {
+        value: previous.value,
+        source: previous.source,
+        updatedAt: previous.updatedAt,
+        sourceRefs: previous.sourceRefs,
+        deprecated: true,
+        deprecatedAt: nowIso(),
+        ...(reason ? { reason } : {}),
+        ...(previous.verificationState ? { verificationState: previous.verificationState } : {}),
+        ...(previous.verificationEvidence ? { verificationEvidence: previous.verificationEvidence } : {}),
+        ...(previous.tier ? { tier: previous.tier } : {})
+      });
+      this.db.prepare('DELETE FROM agent_memory_sources WHERE memory_id = ?').run(id);
+      this.db.prepare('DELETE FROM agent_memory_meta WHERE memory_id = ?').run(id);
+      this.deleteEmbedding(id);
+      this.db.prepare('DELETE FROM agent_memory WHERE id = ?').run(id);
+      this.db.exec('RELEASE memory_deprecate');
+      return true;
+    } catch (error) {
+      this.db.exec('ROLLBACK TO memory_deprecate; RELEASE memory_deprecate');
+      throw error;
+    }
   }
 
   get(opts: {
@@ -470,8 +742,10 @@ export class AgentMemoryStore {
   delete(id: string): void {
     this.ensureSources();
     this.ensureRevisions();
+    this.ensureMeta();
     this.db.prepare('DELETE FROM agent_memory_revisions WHERE memory_id=?').run(id);
     this.db.prepare('DELETE FROM agent_memory_sources WHERE memory_id = ?').run(id);
+    this.db.prepare('DELETE FROM agent_memory_meta WHERE memory_id = ?').run(id);
     this.deleteEmbedding(id);
     this.db.prepare(`DELETE FROM agent_memory WHERE id = ?`).run(id);
   }
@@ -587,7 +861,9 @@ export class AgentMemoryStore {
     return scoped;
   }
 
-  search(filter: MemoryFilter): AgentMemory[] {
+  search(filter?: MemoryFilter): AgentMemory[];
+  search(filter: MemoryFilter): AgentMemory[];
+  search(filter: MemoryFilter = {}): AgentMemory[] {
     const limit = filter.limit ?? 20;
 
     if (filter.query && this.hasFts()) {

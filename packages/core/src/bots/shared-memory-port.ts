@@ -17,6 +17,10 @@ export interface SharedMemoryPort {
   get(principal: BotPrincipal, target: BotSharedScope): Record<string, string>;
   /** Replace facts for one scope (full object write). */
   set(principal: BotPrincipal, target: BotSharedScope, entries: Record<string, string>): Record<string, string>;
+  /** Atomically set/update one key inside a SQLite SAVEPOINT without clobbering sibling keys. */
+  patchKey(principal: BotPrincipal, target: BotSharedScope, key: string, value: string): Record<string, string>;
+  /** Atomically remove one key inside a SQLite SAVEPOINT without clobbering sibling keys. */
+  deleteKey?(principal: BotPrincipal, target: BotSharedScope, key: string): Record<string, string>;
   /**
    * Merge for the session's bot: room > group > global.
    * Empty when the session cannot authorize a principal/bot subject.
@@ -33,6 +37,12 @@ export function createSharedMemoryPort(groups: BotFunctionalGroupService): Share
     },
     set(principal, target, entries) {
       return groups.setShared(principal, target, entries);
+    },
+    patchKey(principal, target, key, value) {
+      return groups.patchKey(principal, target, key, value);
+    },
+    deleteKey(principal, target, key) {
+      return groups.deleteKey(principal, target, key);
     },
     resolveForSession(session) {
       return groups.sharedForSession(session);
