@@ -1,9 +1,10 @@
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { rmSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import {
   RawAgentRuntime,
   ResourceOwnerStore,
@@ -19,8 +20,8 @@ import { buildRoutePolicy } from '../dist/access/policy.js';
 import { memoryRoutes } from '../dist/routes/memory.js';
 import { botDaydreamRoutes } from '../dist/routes/bot-daydream.js';
 
-async function fixture() {
-  const dir = mkdtempSync(join(tmpdir(), 'memory-components-routes-'));
+async function fixture(t: TestContext) {
+  const dir = createTempDir(t, 'memory-components-routes-');
   let sourceId = '';
   let nextCandidates: Array<Record<string, unknown>> = [];
   const runtime = new RawAgentRuntime({
@@ -128,8 +129,8 @@ async function fixture() {
   };
 }
 
-test('GET/PATCH /api/memory/settings validates and persists new memory component controls [AC:memory-components-upgrade#AC-7]', async () => {
-  const f = await fixture();
+test('GET/PATCH /api/memory/settings validates and persists new memory component controls [AC:memory-components-upgrade#AC-7]', async (t) => {
+  const f = await fixture(t);
   try {
     const initialRes = await f.request('/api/memory/settings');
     assert.equal(initialRes.status, 200);
@@ -202,8 +203,8 @@ test('GET/PATCH /api/memory/settings validates and persists new memory component
   }
 });
 
-test('POST /api/memory accepts optional verificationState, verificationEvidence, and tier and validates them [AC:memory-components-upgrade#AC-7]', async () => {
-  const f = await fixture();
+test('POST /api/memory accepts optional verificationState, verificationEvidence, and tier and validates them [AC:memory-components-upgrade#AC-7]', async (t) => {
+  const f = await fixture(t);
   try {
     const okRes = await f.request('/api/memory', 'POST', {
       scope: 'user.memory',
@@ -256,8 +257,8 @@ test('POST /api/memory accepts optional verificationState, verificationEvidence,
   }
 });
 
-test('product-admin-settings memory area exposes and validates new memory fields [AC:memory-components-upgrade#AC-7]', async () => {
-  const f = await fixture();
+test('product-admin-settings memory area exposes and validates new memory fields [AC:memory-components-upgrade#AC-7]', async (t) => {
+  const f = await fixture(t);
   try {
     const memoryArea = listSettingsAreas().find((area) => area.area === 'memory');
     assert.ok(memoryArea);
@@ -290,8 +291,8 @@ test('product-admin-settings memory area exposes and validates new memory fields
   }
 });
 
-test('GET/PATCH /api/bots/:id/daydream/settings persists custom fields and runView exposes action/targetMemoryId [AC:memory-components-upgrade#AC-7]', async () => {
-  const f = await fixture();
+test('GET/PATCH /api/bots/:id/daydream/settings persists custom fields and runView exposes action/targetMemoryId [AC:memory-components-upgrade#AC-7]', async (t) => {
+  const f = await fixture(t);
   try {
     const bot = f.runtime.createBot({ name: 'DaydreamTester' });
 
@@ -409,8 +410,8 @@ test('GET/PATCH /api/bots/:id/daydream/settings persists custom fields and runVi
   }
 });
 
-test('GET /api/memory/wiki and POST /api/memory/wiki/repair consolidate and repair scoped wiki [AC:memory-components-upgrade#AC-7]', async () => {
-  const f = await fixture();
+test('GET /api/memory/wiki and POST /api/memory/wiki/repair consolidate and repair scoped wiki [AC:memory-components-upgrade#AC-7]', async (t) => {
+  const f = await fixture(t);
   try {
     f.runtime.store.agentMemory().set({
       scope: 'user.memory',

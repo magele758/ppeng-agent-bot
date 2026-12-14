@@ -1,10 +1,9 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { RawAgentRuntime } from '../dist/runtime.js';
 import { BotDaydreamService } from '../dist/daydream/index.js';
 import {
@@ -25,7 +24,7 @@ interface RuntimeHarness {
 }
 
 function setupRuntime(t: TestContext): RuntimeHarness {
-  const dir = mkdtempSync(join(tmpdir(), 'daydream-audit-'));
+  const dir = createTempDir(t, 'daydream-audit-');
   const capturedPrompts: Array<{ system: string; user: string }> = [];
   let answer: (input: { system: string; user: string }) => Promise<string> | string = () =>
     JSON.stringify({ candidates: [] });
@@ -45,7 +44,6 @@ function setupRuntime(t: TestContext): RuntimeHarness {
   runtime.emitTrace = () => {};
   t.after(async () => {
     await runtime.destroy();
-    rmSync(dir, { recursive: true, force: true });
   });
 
   const botA = runtime.createBot({ name: 'Alpha' });

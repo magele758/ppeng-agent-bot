@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import {
   consolidateWikiPages,
   extractWikiLinks,
@@ -20,11 +20,7 @@ import {
 } from '../dist/memory/memory-wiki.js';
 
 function makeTempDir(t: import('node:test').TestContext, prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  t.after(() => {
-    rmSync(dir, { recursive: true, force: true });
-  });
-  return dir;
+  return createTempDir(t, prefix);
 }
 
 test('[AC:memory-components-upgrade#AC-3] slugifyWikiTopic handles ASCII, CJK, reserved names, and long topics deterministically without collisions', () => {

@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SqliteStateStore } from '../dist/storage.js';
 import {
   computeMemoryTier,
@@ -45,11 +45,10 @@ function makeMemory(overrides: Partial<AgentMemory> = {}): AgentMemory {
 }
 
 function openFixture(t: import('node:test').TestContext) {
-  const dir = mkdtempSync(join(tmpdir(), 'memory-dashboard-'));
+  const dir = createTempDir(t, 'memory-dashboard-');
   const store = new SqliteStateStore(join(dir, 'state.db'));
   t.after(() => {
     store.db.close();
-    rmSync(dir, { recursive: true, force: true });
   });
   const session = store.createSession({
     title: 'dashboard-session',
