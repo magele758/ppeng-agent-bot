@@ -4,6 +4,7 @@ status: implemented
 requirement: |
   我在一个 bot 里会话，切换别的 bot，ui 会话没切换过去，新的 bot 里展示的是正在对话的 UI，不过从历史信息看，数据是对的。
   在一个 bot 吐文字的时候，切换其他 bot，还是会话有问题。
+notes: 'assumedApproval: standing-order-2026-10-22'
 criteria:
   - id: AC-1
     given: 用户正在某个 Bot 的会话里对话，画面上有这场进行中的回合（流式占位、刚发出的气泡或「…」）
@@ -21,3 +22,7 @@ criteria:
     given: Bot A 正在吐字，主画面上已经有这场回合写出的文字、占位或「…」
     when: 用户切到 Bot B，B 自己的会话内容还没装上画面
     then: 主画面不再显示 A 已写出的文字、占位、「…」以及之后新吐出的字
+  - id: AC-5
+    given: Bot A 的回合已结束，A 的插话仍作为待落库的气泡显示
+    when: 用户切到 Bot B，B 的历史随后加载，A 的插话确认晚到
+    then: B 标题显示期间始终只展示 B 自己的对话内容，晚到的 A 确认也不影响 B 新发出的消息
