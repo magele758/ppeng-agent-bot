@@ -159,9 +159,21 @@ export class DaemonControlRejectionLedger {
 }
 
 const MAX_LEDGER_BYTES = 512 * 1024;
-const LOCK_STALE_MS = 15_000;
-const LOCK_WAIT_MS = 300;
-const LOCK_RETRY_MS = 10;
+export const DEFAULT_REJECTION_LOCK_STALE_MS = 15_000;
+export const DEFAULT_REJECTION_LOCK_WAIT_MS = 5_000;
+const LOCK_RETRY_INITIAL_MS = 2;
+const LOCK_RETRY_MAX_MS = 25;
+
+export interface FileRejectionLedgerOptions {
+  lockWaitMs?: number;
+  lockStaleMs?: number;
+}
+
+interface LedgerLockWait {
+  backoffMs: number;
+  lastLockKey?: string;
+  sleeper?: Int32Array;
+}
 
 interface LedgerTail {
   entries: RejectionLedgerEntry[];
@@ -218,9 +230,22 @@ function readLedgerTail(filePath: string): LedgerTail {
   }
 }
 
+function normalizeLockMs(value: number | undefined, fallback: number, min: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= min ? value : fallback;
+}
+
+/** ino+dev alone misses inode reuse after a stale unlink; mtimeMs closes that ABA window. */
+function lockFileKeyMatches(current: Stats, expected: Stats): boolean {
+  return current.ino === expected.ino && current.dev === expected.dev && current.mtimeMs === expected.mtimeMs;
+}
+
+function isSameLockFile(current: Stats | undefined, expected: Stats): boolean {
+  return Boolean(current && lockFileKeyMatches(current, expected));
+}
+
 function unlinkLedgerLock(lockPath: string, expected: Stats): void {
   const current = lstatSync(lockPath, { throwIfNoEntry: false });
-  if (current?.ino !== expected.ino || current.dev !== expected.dev) return;
+  if (!isSameLockFile(current, expected)) return;
   try {
     unlinkSync(lockPath);
   } catch (error) {
@@ -228,21 +253,84 @@ function unlinkLedgerLock(lockPath: string, expected: Stats): void {
   }
 }
 
-function acquireLedgerLock(lockPath: string): number {
-  const deadline = performance.now() + LOCK_WAIT_MS;
-  const sleeper = new Int32Array(new SharedArrayBuffer(4));
-  do {
-    try {
-      return openSync(lockPath, 'wx', 0o600);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-    }
-    const lock = lstatSync(lockPath, { throwIfNoEntry: false });
-    if (lock && Date.now() - lock.mtimeMs > LOCK_STALE_MS) {
-      unlinkLedgerLock(lockPath, lock);
-    }
-    Atomics.wait(sleeper, 0, 0, LOCK_RETRY_MS);
-  } while (performance.now() < deadline);
+function tryOpenLedgerLock(lockPath: string): number | undefined {
+  try {
+    return openSync(lockPath, 'wx', 0o600);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return undefined;
+    throw error;
+  }
+}
+
+function inspectLockState(lockPath: string, lockStaleMs: number): { retryNow: boolean; lockKey?: string } {
+  const lock = lstatSync(lockPath, { throwIfNoEntry: false });
+  if (!lock) return { retryNow: true };
+  if (Date.now() - lock.mtimeMs > lockStaleMs) {
+    unlinkLedgerLock(lockPath, lock);
+    return { retryNow: true };
+  }
+  return { retryNow: false, lockKey: `${lock.dev}:${lock.ino}:${lock.mtimeMs}` };
+}
+
+function nextLockSleepMs(backoffMs: number, remainingMs: number): number {
+  const jittered = Math.ceil(backoffMs * (0.5 + Math.random() * 0.5));
+  return Math.max(1, Math.min(jittered, Math.ceil(remainingMs)));
+}
+
+function resetLockBackoff(state: LedgerLockWait): void {
+  state.lastLockKey = undefined;
+  state.backoffMs = LOCK_RETRY_INITIAL_MS;
+}
+
+function advanceLockWait(lockPath: string, lockStaleMs: number, state: LedgerLockWait): number | undefined {
+  const inspected = inspectLockState(lockPath, lockStaleMs);
+  if (inspected.retryNow) {
+    resetLockBackoff(state);
+    return tryOpenLedgerLock(lockPath);
+  }
+  if (inspected.lockKey !== state.lastLockKey) {
+    state.lastLockKey = inspected.lockKey;
+    state.backoffMs = LOCK_RETRY_INITIAL_MS;
+  }
+  return undefined;
+}
+
+function probeLedgerLock(lockPath: string, lockStaleMs: number, state: LedgerLockWait): number | undefined {
+  return tryOpenLedgerLock(lockPath) ?? advanceLockWait(lockPath, lockStaleMs, state);
+}
+
+function ledgerSleeper(state: LedgerLockWait): Int32Array {
+  const existing = state.sleeper;
+  if (existing) return existing;
+  const created = new Int32Array(new SharedArrayBuffer(4));
+  state.sleeper = created;
+  return created;
+}
+
+function sleepLockWait(state: LedgerLockWait, remainingMs: number): void {
+  Atomics.wait(ledgerSleeper(state), 0, 0, nextLockSleepMs(state.backoffMs, remainingMs));
+  state.backoffMs = Math.min(LOCK_RETRY_MAX_MS, state.backoffMs * 2);
+}
+
+function waitForLedgerLock(state: LedgerLockWait, deadline: number): boolean {
+  const remaining = deadline - performance.now();
+  if (remaining <= 0) return false;
+  sleepLockWait(state, remaining);
+  return true;
+}
+
+function acquireLedgerLock(
+  lockPath: string,
+  lockWaitMs = DEFAULT_REJECTION_LOCK_WAIT_MS,
+  lockStaleMs = DEFAULT_REJECTION_LOCK_STALE_MS,
+): number {
+  const deadline = performance.now() + lockWaitMs;
+  const state: LedgerLockWait = { backoffMs: LOCK_RETRY_INITIAL_MS };
+  for (;;) {
+    const fd = probeLedgerLock(lockPath, lockStaleMs, state);
+    if (fd !== undefined) return fd;
+    if (!waitForLedgerLock(state, deadline)) break;
+  }
   throw new Error('Timed out acquiring rejection ledger lock');
 }
 
@@ -256,21 +344,27 @@ function rewriteLedger(filePath: string, entries: RejectionLedgerEntry[]): void 
     lines.push(line);
   }
   const tmpPath = `${filePath}.tmp.${randomUUID()}`;
+  let renamed = false;
   try {
     writeFileSync(tmpPath, lines.reverse().join(''), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
     renameSync(tmpPath, filePath);
+    renamed = true;
   } finally {
-    rmSync(tmpPath, { force: true });
+    if (!renamed) rmSync(tmpPath, { force: true });
   }
 }
 
 export class FileRejectionLedger {
   private readonly filePath: string;
   private readonly cap: number;
+  private readonly lockWaitMs: number;
+  private readonly lockStaleMs: number;
 
-  constructor(filePath: string, cap = DEFAULT_REJECTION_LEDGER_CAP) {
+  constructor(filePath: string, cap = DEFAULT_REJECTION_LEDGER_CAP, options?: FileRejectionLedgerOptions) {
     this.filePath = filePath;
     this.cap = cap;
+    this.lockWaitMs = normalizeLockMs(options?.lockWaitMs, DEFAULT_REJECTION_LOCK_WAIT_MS, 0);
+    this.lockStaleMs = normalizeLockMs(options?.lockStaleMs, DEFAULT_REJECTION_LOCK_STALE_MS, 0);
   }
 
   list(scopeFilter?: string, limit = this.cap): RejectionLedgerEntry[] {
@@ -292,7 +386,7 @@ export class FileRejectionLedger {
     if (bytes > MAX_LEDGER_BYTES) throw new Error('Rejection ledger entry is too large');
     mkdirSync(dirname(this.filePath), { recursive: true });
     const lockPath = `${this.filePath}.lock`;
-    const fd = acquireLedgerLock(lockPath);
+    const fd = acquireLedgerLock(lockPath, this.lockWaitMs, this.lockStaleMs);
     try {
       const lock = fstatSync(fd);
       try {

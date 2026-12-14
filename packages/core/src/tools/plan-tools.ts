@@ -1,5 +1,6 @@
 import { commitPlanRevision, handoffRuntimeEnabled, resolveResumeCursor } from '@ppeng/agent-loop';
-import { mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import type { Stats } from 'node:fs';
+import { lstat, mkdir, open, readFile, rename, unlink, writeFile, type FileHandle } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { RunContext, ToolContract } from '../types.js';
 
@@ -174,27 +175,134 @@ async function writePlanFile(stateDir: string, sessionId: string, state: PlanSta
   await rename(tmp, file);
 }
 
+const PLAN_LOCK_STALE_MS = 15_000;
+const PLAN_LOCK_WAIT_MS = 2_000;
+const PLAN_LOCK_RETRY_INITIAL_MS = 2;
+const PLAN_LOCK_RETRY_MAX_MS = 25;
+
+interface PlanLockWait {
+  backoffMs: number;
+  lastKey?: string;
+}
+
+function planLockIdentity(current: Stats, expected: Stats): boolean {
+  return current.ino === expected.ino && current.dev === expected.dev && current.mtimeMs === expected.mtimeMs;
+}
+
+function planLockSameFile(current: Stats | undefined, expected: Stats): boolean {
+  return Boolean(current && planLockIdentity(current, expected));
+}
+
+function planLockKey(lock: Stats): string {
+  return `${lock.dev}:${lock.ino}:${lock.mtimeMs}`;
+}
+
+function nextPlanLockSleepMs(backoffMs: number, remainingMs: number): number {
+  const jittered = Math.ceil(backoffMs * (0.5 + Math.random() * 0.5));
+  return Math.max(1, Math.min(jittered, Math.ceil(remainingMs)));
+}
+
+function resetPlanLockBackoff(state: PlanLockWait): void {
+  state.backoffMs = PLAN_LOCK_RETRY_INITIAL_MS;
+  state.lastKey = undefined;
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+async function readPlanLock(lockPath: string): Promise<Stats | undefined> {
+  try {
+    return await lstat(lockPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
+  }
+}
+
+async function unlinkPlanLockIfSame(lockPath: string, expected: Stats): Promise<void> {
+  const current = await readPlanLock(lockPath);
+  if (!planLockSameFile(current, expected)) return;
+  try {
+    await unlink(lockPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+}
+
+async function tryOpenPlanLock(lockPath: string): Promise<FileHandle | undefined> {
+  try {
+    return await open(lockPath, 'wx');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return undefined;
+    throw error;
+  }
+}
+
+async function evictOrTrackPlanLock(lockPath: string, lock: Stats, state: PlanLockWait): Promise<FileHandle | undefined> {
+  if (Date.now() - lock.mtimeMs > PLAN_LOCK_STALE_MS) {
+    await unlinkPlanLockIfSame(lockPath, lock);
+    resetPlanLockBackoff(state);
+    return tryOpenPlanLock(lockPath);
+  }
+  const key = planLockKey(lock);
+  if (key !== state.lastKey) {
+    state.lastKey = key;
+    state.backoffMs = PLAN_LOCK_RETRY_INITIAL_MS;
+  }
+  return undefined;
+}
+
+async function claimOrEvictPlanLock(lockPath: string, state: PlanLockWait): Promise<FileHandle | undefined> {
+  const opened = await tryOpenPlanLock(lockPath);
+  if (opened) return opened;
+  const lock = await readPlanLock(lockPath);
+  if (!lock) {
+    resetPlanLockBackoff(state);
+    return tryOpenPlanLock(lockPath);
+  }
+  return evictOrTrackPlanLock(lockPath, lock, state);
+}
+
+async function waitForPlanLock(state: PlanLockWait, deadline: number): Promise<boolean> {
+  const remaining = deadline - performance.now();
+  if (remaining <= 0) return false;
+  await sleepMs(nextPlanLockSleepMs(state.backoffMs, remaining));
+  state.backoffMs = Math.min(PLAN_LOCK_RETRY_MAX_MS, state.backoffMs * 2);
+  return true;
+}
+
+async function acquirePlanLock(lockPath: string): Promise<FileHandle> {
+  const deadline = performance.now() + PLAN_LOCK_WAIT_MS;
+  const state: PlanLockWait = { backoffMs: PLAN_LOCK_RETRY_INITIAL_MS };
+  for (;;) {
+    const handle = await claimOrEvictPlanLock(lockPath, state);
+    if (handle) return handle;
+    if (!(await waitForPlanLock(state, deadline))) break;
+  }
+  throw new Error('plan file lock timed out');
+}
+
+async function releasePlanLock(lockPath: string, handle: FileHandle): Promise<void> {
+  try {
+    const stat = await handle.stat();
+    await unlinkPlanLockIfSame(lockPath, stat);
+  } finally {
+    await handle.close();
+  }
+}
+
 async function withPlanLock<T>(stateDir: string, sessionId: string, body: () => Promise<T>): Promise<T> {
   const lock = `${planStatePath(stateDir, sessionId)}.lock`;
   await mkdir(dirname(lock), { recursive: true });
-  for (let attempt = 0; attempt < 40; attempt += 1) {
-    try {
-      const handle = await open(lock, 'wx');
-      try {
-        return await body();
-      } finally {
-        await handle.close();
-        await rm(lock, { force: true });
-      }
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== 'EEXIST') throw error;
-      await new Promise<void>((resolve) => {
-        setTimeout(resolve, 5);
-      });
-    }
+  const handle = await acquirePlanLock(lock);
+  try {
+    return await body();
+  } finally {
+    await releasePlanLock(lock, handle);
   }
-  throw new Error('plan file lock timed out');
 }
 
 export async function savePlanState(stateDir: string, sessionId: string, state: PlanState): Promise<void> {
