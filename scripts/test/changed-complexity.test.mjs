@@ -43,18 +43,35 @@ function requiredCoveragePct(complexity, threshold = 30) {
   return Math.ceil((1 - Math.cbrt(room / (complexity * complexity))) * 100);
 }
 
-function runComplexityCli(cwd, args = [], envOverrides = {}) {
+const STRIPPED_ENV_KEYS = [
+  'CI',
+  'GITHUB_ACTIONS',
+  'GITHUB_EVENT_NAME',
+  'CI_PUSH_BEFORE',
+  'CI_PR_BASE_SHA',
+  'CHANGED_COMPLEXITY_BASE',
+  'TEMP_DIR_GUARD_BASE',
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_PREFIX',
+  'GIT_COMMON_DIR',
+  'GIT_OBJECT_DIRECTORY',
+];
+
+function cleanEnv(envOverrides = {}) {
   const env = { ...process.env };
-  delete env.GITHUB_EVENT_NAME;
-  delete env.CI_PUSH_BEFORE;
-  delete env.CI_PR_BASE_SHA;
-  delete env.CHANGED_COMPLEXITY_BASE;
+  for (const key of STRIPPED_ENV_KEYS) delete env[key];
   Object.assign(env, envOverrides);
-  return spawnSync(process.execPath, [COMPLEXITY_CLI, ...args], { cwd, encoding: 'utf8', env });
+  return env;
+}
+
+function runComplexityCli(cwd, args = [], envOverrides = {}) {
+  return spawnSync(process.execPath, [COMPLEXITY_CLI, ...args], { cwd, encoding: 'utf8', env: cleanEnv(envOverrides) });
 }
 
 function git(cwd, args) {
-  const result = spawnSync('git', args, { cwd, encoding: 'utf8' });
+  const result = spawnSync('git', args, { cwd, encoding: 'utf8', env: cleanEnv() });
   if (result.status !== 0) throw new Error(result.stderr);
 }
 
@@ -89,8 +106,8 @@ test('a merge commit ignores complex functions that arrived from the base branch
   git(root, ['commit', '-m', 'main moves the complex function']);
   git(root, ['checkout', 'pr']);
   git(root, ['merge', 'main', '-m', 'merge']);
-  assert.equal(comparisonBase(root), spawnSync('git', ['rev-parse', 'HEAD^1'], { cwd: root, encoding: 'utf8' }).stdout.trim());
-  assert.deepEqual(overComplexChanges(root), []);
+  assert.equal(comparisonBase(root, cleanEnv()), spawnSync('git', ['rev-parse', 'HEAD^1'], { cwd: root, encoding: 'utf8', env: cleanEnv() }).stdout.trim());
+  assert.deepEqual(overComplexChanges(root, cleanEnv()), []);
 });
 
 test('web-console uses zero-coverage CRAP: complexity 6 fails, 5 passes, test files stay on hard cap', () => {
@@ -202,7 +219,7 @@ test('web-console quick gate fails a touched complexity-6 function and growing b
   git(root, ['add', '.']);
   git(root, ['commit', '-m', 'touch console debt, jsx, tests, and core']);
 
-  const found = overComplexChanges(root);
+  const found = overComplexChanges(root, cleanEnv());
   assert.ok(found.some((fn) => fn.file === 'apps/web-console/lib/panel.ts' && fn.grewOnDebt));
   assert.ok(found.some((fn) => fn.file === 'apps/web-console/lib/fresh.ts' && fn.complexity === 6));
   assert.ok(found.some((fn) => fn.file === 'apps/web-console/components/JsxPanel.tsx' && fn.complexity === 6));
@@ -269,7 +286,7 @@ test('untracked new web-console source with C>=6 is caught by overComplexChanges
   git(root, ['commit', '-m', 'root']);
   mkdirSync(join(root, 'apps/web-console/lib'), { recursive: true });
   writeFileSync(join(root, 'apps/web-console/lib/fresh.ts'), fnSource('fresh', 5));
-  const found = overComplexChanges(root);
+  const found = overComplexChanges(root, cleanEnv());
   assert.ok(found.some((fn) => fn.file === 'apps/web-console/lib/fresh.ts' && fn.complexity === 6));
 });
 
@@ -280,7 +297,7 @@ test('dirty unstaged complexity growth is caught', (t) => {
   git(root, ['add', '.']);
   git(root, ['commit', '-m', 'base']);
   writeFileSync(join(root, 'packages/core/src/hot.ts'), fnSource('hot', 30));
-  const found = overComplexChanges(root);
+  const found = overComplexChanges(root, cleanEnv());
   assert.ok(found.some((fn) => fn.file === 'packages/core/src/hot.ts' && fn.name === 'hot' && fn.complexity === 31));
 });
 
