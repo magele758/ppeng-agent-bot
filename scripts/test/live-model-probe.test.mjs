@@ -110,11 +110,14 @@ test('probeLiveModel uses fake fetchImpl for ok 401 and timeout', async () => {
     timeoutMs: 20,
     fetchImpl: (_url, init) =>
       new Promise((_, reject) => {
+        // Node 22 AbortSignal.timeout() is unref'd; keep the loop alive until it fires.
+        const keepAlive = setTimeout(() => {}, 500);
         init.signal.addEventListener('abort', () => {
+          clearTimeout(keepAlive);
           const err = new Error('The operation was aborted due to timeout');
           err.name = 'AbortError';
           reject(err);
-        });
+        }, { once: true });
       })
   });
   assert.equal(timeout.usable, false);
