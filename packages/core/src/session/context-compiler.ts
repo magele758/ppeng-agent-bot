@@ -30,6 +30,7 @@ import {
   type RecallDiagnostic
 } from '../memory/memory-recall.js';
 import { resolveMemorySettings } from '../memory/memory-settings.js';
+import { renderWikiIndex, resolveWikiRoot } from '../memory/memory-wiki.js';
 import { decodePtcStoredValue, encodePersistedPtcValue, isPtcAppendixEligible } from '../memory/ptc-meta.js';
 import type { AgentMemoryStore } from '../memory/store.js';
 import type { AgentMemory } from '../memory/types.js';
@@ -204,6 +205,28 @@ export function workingLogAppendixOptions(
   return { filterLine: (line) => !isJournalLineSuppressed(line, keys) };
 }
 
+function resolveAutoWikiIndex(
+  input: CompileTurnAppendixInput,
+  settings: ReturnType<typeof resolveMemorySettings>,
+  identity: Pick<RecallContext, 'userId' | 'tenantId'>,
+  botAgentId?: string
+): string | undefined {
+  if (input.wikiIndex !== undefined) return input.wikiIndex;
+  if (settings.compilerMode !== 'index' || settings.wikiEnabled === false) return undefined;
+  if (hasRevokedSharedContext(input.store ?? {}, input.session.id)) return undefined;
+  if (!input.stateDir && !settings.wikiDir) return undefined;
+  try {
+    const wikiRoot = resolveWikiRoot({
+      stateDir: input.stateDir,
+      wikiDir: settings.wikiDir,
+      scope: { userId: identity.userId, tenantId: identity.tenantId, agentId: botAgentId }
+    });
+    return renderWikiIndex(wikiRoot, 900) || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function recallInput(input: CompileTurnAppendixInput): RecallContext | RecallSources | null {
   if (runProfileFromSession(input.session).persistentMemory === 'off') return null;
   const settings = resolveMemorySettings(input.store);
@@ -236,6 +259,7 @@ function recallInput(input: CompileTurnAppendixInput): RecallContext | RecallSou
   const botAgentId = resolveBotMemoryAgentId(input.session, input.store);
   const parentSessionId = resolveSubagentMemoryAccess(input.session, input.store)?.parentSessionId;
   const sessionIds = parentSessionId ? [input.session.id, parentSessionId] : [input.session.id];
+  const identity = recallIdentity(input.session, input.store, botAgentId);
   return {
     // Filter the raw persisted rows before recall ranking, excerpts or embeddings
     // can reuse facts derived from a group whose access has since been revoked.
@@ -249,7 +273,7 @@ function recallInput(input: CompileTurnAppendixInput): RecallContext | RecallSou
       }
     }),
     query: input.query,
-    ...recallIdentity(input.session, input.store, botAgentId),
+    ...identity,
     sessionId: input.session.id,
     sessionRows: legacyRowsForSession(input.store, sessionIds),
     alsoSessionIds: parentSessionId ? [parentSessionId] : undefined,
@@ -260,7 +284,7 @@ function recallInput(input: CompileTurnAppendixInput): RecallContext | RecallSou
       ? input.stateDir : undefined,
     embeddings: (id) => am.getEmbedding(id),
     compilerMode: settings.compilerMode,
-    wikiIndex: input.wikiIndex
+    wikiIndex: resolveAutoWikiIndex(input, settings, identity, botAgentId)
   };
 }
 

@@ -12,6 +12,8 @@ export * from './memory-writer.js';
 export * from './memory-curator.js';
 export * from './memory-dreamer.js';
 export * from './memory-recall.js';
+export * from './memory-dashboard.js';
+export * from './memory-wiki.js';
 export * from './bot-memory-scope.js';
 export * from './memory-hybrid.js';
 export * from './memory-embedding.js';

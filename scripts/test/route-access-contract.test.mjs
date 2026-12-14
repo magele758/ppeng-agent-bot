@@ -236,6 +236,7 @@ function selfFilteredWriteCases(f) {
     'POST /api/memory/suppressions/:id/restore': {},
     'POST /api/memory/preview': { query: 'secret memory', userId: 'user_a' },
     'POST /api/memory/dream-now': { userId: 'user_a', messagesText: 'B wants A memory' },
+    'POST /api/memory/wiki/repair': { userId: 'user_a', consolidate: true },
     'POST /api/tasks': { title: 'B-task', autoRun: false },
     'POST /api/bots': { name: 'B Bot' },
     'POST /api/orchestration/runs': { title: 'B' },

@@ -33,6 +33,8 @@ import {
 } from "../skill-proposals/store.js";
 import { BotFunctionalGroupService } from "../bots/functional-groups.js";
 import { resolveMemorySettings } from "../memory/memory-settings.js";
+import { consolidateWikiPages, repairWikiLinks, resolveWikiRoot } from "../memory/memory-wiki.js";
+import type { WikiConsolidateItem } from "../memory/wiki-types.js";
 import type { SessionMessage, SkillSpec } from "../types.js";
 const CONTEXT_TOTAL_BUDGET = 18000;
 const CONTEXT_SKILLS_BUDGET = 4500;
@@ -79,6 +81,7 @@ export class DaydreamHost {
       saveMemory: (id, c, key) => this.saveMemory(id, c, key),
       reviseMemory: (id, c, key) => this.reviseMemory(id, c, key),
       deprecateMemory: (id, c, key) => this.deprecateMemory(id, c, key),
+      updateWiki: (id) => this.updateWiki(id),
       captureSkill: (id, c, key, auto) => this.captureSkill(id, c, key, auto),
       rejectSkill: async (_id, artifactId) => {
         new SkillProposalStore(runtime.stateDir).reject(
@@ -100,6 +103,41 @@ export class DaydreamHost {
         runtime.store.getDaemonControl<string>("daydream.instanceTimezone") ??
         "UTC",
     });
+  }
+  private memoryToWikiItem(m: AgentMemory): WikiConsolidateItem {
+    const topic = m.key.split(":")[0]?.trim() || m.namespace || "general";
+    return {
+      id: m.id,
+      topic,
+      content: redactToolContent(m.value),
+      sourceChars: m.value.length,
+      sourceRef: m.sourceRefs?.[0] ? `${m.sourceRefs[0].sessionId}:${m.sourceRefs[0].messageId}` : m.id,
+    };
+  }
+  private async updateWiki(botId: string): Promise<void> {
+    const memorySettings = resolveMemorySettings(this.runtime.store);
+    if (memorySettings.wikiEnabled === false) return;
+    if (!this.runtime.stateDir && !memorySettings.wikiDir) return;
+    const bot = this.runtime.getBot(botId);
+    const p = botDaydreamPrincipal(this.runtime.store, botId);
+    const rows = this.runtime.store
+      .agentMemory()
+      .search({
+        scope: "user.memory",
+        userId: p.userId,
+        tenantId: p.tenantId,
+        agentId: bot.agentId,
+        limit: 120,
+      })
+      .filter((m) => m.tenantId === p.tenantId && m.verificationState !== "refuted" && m.tier !== "archive");
+    if (!rows.length) return;
+    const wikiRoot = resolveWikiRoot({
+      stateDir: this.runtime.stateDir,
+      wikiDir: memorySettings.wikiDir,
+      scope: { userId: p.userId, tenantId: p.tenantId, agentId: bot.agentId },
+    });
+    consolidateWikiPages({ wikiRoot, items: rows.map((m) => this.memoryToWikiItem(m)) });
+    repairWikiLinks(wikiRoot);
   }
   actor(botId: string, admin = false): KnowledgeActor {
     const p = botDaydreamPrincipal(this.runtime.store, botId);

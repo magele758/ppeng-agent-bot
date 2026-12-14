@@ -11,6 +11,9 @@ import type {
   MemoryVerificationState
 } from '@ppeng/agent-core';
 import {
+  consolidateWikiPages,
+  getWikiPage,
+  listWikiPages,
   previewContextPackAsync,
   dreamNowForUser,
   dreamRunKey,
@@ -24,6 +27,9 @@ import {
   parseSteeringMode,
   parseWikiDir,
   readMemorySettings,
+  renderWikiIndex,
+  repairWikiLinks,
+  resolveWikiRoot,
   suppressedFactKeysForScope,
   writeMemorySettings
 } from '@ppeng/agent-core';
@@ -134,6 +140,26 @@ function parseMemoryTier(raw: unknown): MemoryTier | undefined {
   return raw as MemoryTier;
 }
 
+function resolveScopedWikiRoot(
+  runtime: RawAgentRuntime,
+  auth: RequestAuth,
+  params: { userId?: string; tenantId?: string; agentId?: string }
+): string {
+  const settings = readMemorySettings(runtime.store);
+  const userId = effectiveUserId(auth, params.userId)?.trim() || undefined;
+  const tenantId = (auth.isolate ? auth.user?.tenantId : params.tenantId)?.trim() || undefined;
+  const agentId = params.agentId?.trim() || undefined;
+  try {
+    return resolveWikiRoot({
+      stateDir: runtime.stateDir,
+      wikiDir: settings.wikiDir,
+      scope: { userId, tenantId, agentId }
+    });
+  } catch (error) {
+    throw new ValidationError(error instanceof Error ? error.message : String(error));
+  }
+}
+
 export function memoryRoutes(runtime: RawAgentRuntime): RouteSpec[] {
   return [
     {
@@ -215,6 +241,63 @@ export function memoryRoutes(runtime: RawAgentRuntime): RouteSpec[] {
         }
         const settings = writeMemorySettings(runtime.store, patch);
         json(response, 200, { settings, source: 'ui' as const });
+      }
+    },
+    {
+      method: 'GET',
+      pattern: '/api/memory/wiki',
+      handler: ({ auth, url, response }) => {
+        if (auth.isolate && !auth.user) throw new AuthorizationError('Authentication required');
+        const wikiRoot = resolveScopedWikiRoot(runtime, auth, {
+          userId: url.searchParams.get('userId') ?? undefined,
+          tenantId: url.searchParams.get('tenantId') ?? undefined,
+          agentId: url.searchParams.get('agentId') ?? undefined
+        });
+        const slug = url.searchParams.get('slug')?.trim();
+        if (slug) {
+          const page = getWikiPage(wikiRoot, slug);
+          if (!page) throw new NotFoundError('Wiki page');
+          json(response, 200, { wikiRoot, page });
+          return;
+        }
+        const pages = listWikiPages(wikiRoot);
+        const indexMarkdown = renderWikiIndex(wikiRoot);
+        json(response, 200, { wikiRoot, pages, indexMarkdown });
+      }
+    },
+    {
+      method: 'POST',
+      pattern: '/api/memory/wiki/repair',
+      handler: async ({ auth, readBody, response }) => {
+        if (auth.isolate && !auth.user) throw new AuthorizationError('Authentication required');
+        const body = (await readBody().catch(() => ({}))) as Record<string, unknown>;
+        const userId = effectiveUserId(auth, optionalString(body.userId))?.trim() || undefined;
+        const tenantId = (auth.isolate ? auth.user?.tenantId : optionalString(body.tenantId))?.trim() || undefined;
+        const agentId = optionalString(body.agentId)?.trim() || undefined;
+        const wikiRoot = resolveScopedWikiRoot(runtime, auth, { userId, tenantId, agentId });
+        let consolidate: ReturnType<typeof consolidateWikiPages> | undefined;
+        if (body.consolidate === true) {
+          const rows = getStore(runtime).search({
+            scope: 'user.memory',
+            userId,
+            tenantId,
+            agentId,
+            ...(agentId ? {} : { agentUnscoped: true }),
+            limit: 120
+          }).filter((row) => row.verificationState !== 'refuted' && row.tier !== 'archive');
+          consolidate = consolidateWikiPages({
+            wikiRoot,
+            items: rows.map((row) => ({
+              id: row.id,
+              topic: row.key.split(':')[0]?.trim() || row.namespace || 'general',
+              content: row.value,
+              sourceChars: row.value.length,
+              sourceRef: row.sourceRefs?.[0] ? `${row.sourceRefs[0].sessionId}:${row.sourceRefs[0].messageId}` : row.id
+            }))
+          });
+        }
+        const repair = repairWikiLinks(wikiRoot);
+        json(response, 200, { wikiRoot, ...(consolidate ? { consolidate } : {}), repair });
       }
     },
     {

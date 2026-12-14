@@ -363,6 +363,21 @@ test('GET/PATCH /api/bots/:id/daydream/settings persists custom fields and runVi
       400
     );
 
+    // Seed the existing Bot memory referenced by the revise candidate so ID validation accepts it.
+    const canonical = f.runtime.store.getSession(bot.canonicalSessionId)!;
+    f.runtime.store.agentMemory().set({
+      id: 'amem_old_1',
+      scope: 'user.memory',
+      namespace: 'semantic',
+      key: 'fact:release_port',
+      value: 'Release service uses port 9090.',
+      userId: typeof canonical.metadata?.userId === 'string' ? canonical.metadata.userId : undefined,
+      tenantId: typeof canonical.metadata?.tenantId === 'string' ? canonical.metadata.tenantId : undefined,
+      agentId: bot.agentId,
+      importance: 0.7,
+      source: 'dialogue_extract',
+      confidence: 'medium'
+    });
     // Verify runView exposes action (defaulting to 'create') and targetMemoryId
     const msg = f.runtime.store.appendMessage(bot.canonicalSessionId, 'user', [
       { type: 'text', text: 'Release service now uses port 9443 and staging deploys run via pnpm run deploy:staging.' }
@@ -389,6 +404,52 @@ test('GET/PATCH /api/bots/:id/daydream/settings persists custom fields and runVi
     assert.equal(runs[0]?.outputs[0]?.targetMemoryId, 'amem_old_1');
     assert.equal(runs[0]?.outputs[1]?.action, 'create');
     assert.equal(runs[0]?.outputs[1]?.targetMemoryId, undefined);
+  } finally {
+    await f.close();
+  }
+});
+
+test('GET /api/memory/wiki and POST /api/memory/wiki/repair consolidate and repair scoped wiki [AC:memory-components-upgrade#AC-7]', async () => {
+  const f = await fixture();
+  try {
+    f.runtime.store.agentMemory().set({
+      scope: 'user.memory',
+      namespace: 'semantic',
+      key: 'ops:deploy',
+      value: 'Always run health checks after deploy. See [[ops]]',
+      userId: 'wiki-user',
+      importance: 0.85,
+      source: 'user_explicit'
+    });
+
+    const repairRes = await f.request('/api/memory/wiki/repair', 'POST', {
+      userId: 'wiki-user',
+      consolidate: true
+    });
+    assert.equal(repairRes.status, 200);
+    const repaired = (await repairRes.json()) as {
+      wikiRoot: string;
+      consolidate?: { totalPages: number };
+      repair: { pageCount: number };
+    };
+    assert.ok(repaired.wikiRoot);
+    assert.ok((repaired.consolidate?.totalPages ?? 0) >= 1);
+    assert.ok(repaired.repair.pageCount >= 1);
+
+    const listRes = await f.request('/api/memory/wiki?userId=wiki-user');
+    assert.equal(listRes.status, 200);
+    const listed = (await listRes.json()) as { pages: Array<{ slug: string }>; indexMarkdown: string };
+    assert.ok(listed.pages.some((p) => p.slug === 'ops'));
+    assert.match(listed.indexMarkdown, /\[\[ops\]\]/);
+
+    const pageRes = await f.request('/api/memory/wiki?userId=wiki-user&slug=ops');
+    assert.equal(pageRes.status, 200);
+    const pageBody = (await pageRes.json()) as { page: { slug: string; content: string } };
+    assert.equal(pageBody.page.slug, 'ops');
+    assert.match(pageBody.page.content, /health checks/);
+
+    const missingRes = await f.request('/api/memory/wiki?userId=wiki-user&slug=nonexistent-page');
+    assert.equal(missingRes.status, 404);
   } finally {
     await f.close();
   }
