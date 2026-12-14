@@ -52,7 +52,13 @@ export function readDaydreamSettings(deps: DaydreamReadDeps, botId: string): Day
   const stored = deps.settingsStore.getDaemonControl(key) as Partial<DaydreamSettings> | undefined;
   if (stored) {
     const { maxChunks: _legacyQuota, ...settings } = stored as DaydreamSettings & { maxChunks?: unknown };
-    return settings;
+    return {
+      ...settings,
+      auditEnabled: settings.auditEnabled ?? true,
+      wikiEnabled: settings.wikiEnabled ?? true,
+      ...(settings.focusGoal ? { focusGoal: settings.focusGoal } : {}),
+      ...(Array.isArray(settings.verbatimRules) && settings.verbatimRules.length ? { verbatimRules: settings.verbatimRules } : {})
+    };
   }
   const legacy = deps.settingsStore.getDaemonControl('memory_settings') as {
     dreamerEnabled?: boolean;
@@ -64,13 +70,25 @@ export function readDaydreamSettings(deps: DaydreamReadDeps, botId: string): Day
     memoryPolicy: 'auto',
     skillPolicy: 'propose',
     collaborationEnabled: true,
-    effectiveFrom: defaultEffectiveFrom(deps, botId)
+    effectiveFrom: defaultEffectiveFrom(deps, botId),
+    auditEnabled: true,
+    wikiEnabled: true
   };
 }
 export function updateDaydreamSettings(deps: DaydreamDeps, botId: string, patch: Partial<DaydreamSettings>): DaydreamSettings {
   const old = readDaydreamSettings(deps, botId);
-  const next = { ...old, ...patch, effectiveFrom: old.effectiveFrom };
-  if ('maxChunks' in next) delete next.maxChunks;
+  const next: DaydreamSettings = { ...old, ...patch, effectiveFrom: old.effectiveFrom };
+  if ('maxChunks' in next) delete (next as Record<string, unknown>).maxChunks;
+  if (typeof next.focusGoal === 'string') {
+    const trimmed = next.focusGoal.trim();
+    if (trimmed) next.focusGoal = trimmed;
+    else delete next.focusGoal;
+  }
+  if (Array.isArray(next.verbatimRules)) {
+    const cleaned = next.verbatimRules.map(item => String(item).trim()).filter(Boolean).slice(0, 20);
+    if (cleaned.length) next.verbatimRules = cleaned;
+    else delete next.verbatimRules;
+  }
   validateSettings(next);
   if (!old.enabled && next.enabled)
     next.effectiveFrom = new Date(deps.now?.() ?? Date.now()).toISOString();
@@ -81,6 +99,16 @@ function validatePolicy(next: DaydreamSettings): void {
   if (!['auto', 'review'].includes(next.memoryPolicy) || !['propose', 'autoPrivate'].includes(next.skillPolicy))
     throw new Error('Invalid policy');
 }
+function validateOptionalExtensions(next: DaydreamSettings): void {
+  if (next.auditEnabled !== undefined && typeof next.auditEnabled !== 'boolean')
+    throw new Error('Invalid boolean');
+  if (next.wikiEnabled !== undefined && typeof next.wikiEnabled !== 'boolean')
+    throw new Error('Invalid boolean');
+  if (next.focusGoal !== undefined && (typeof next.focusGoal !== 'string' || next.focusGoal.length > 500))
+    throw new Error('Invalid focusGoal');
+  if (next.verbatimRules !== undefined && (!Array.isArray(next.verbatimRules) || next.verbatimRules.some(r => typeof r !== 'string' || r.length > 200)))
+    throw new Error('Invalid verbatimRules');
+}
 function validateSettings(next: DaydreamSettings): void {
   if (typeof next.enabled !== 'boolean' || typeof next.collaborationEnabled !== 'boolean')
     throw new Error('Invalid boolean');
@@ -88,4 +116,5 @@ function validateSettings(next: DaydreamSettings): void {
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(next.dailyAt))
     throw new Error('Invalid daily time');
   validatePolicy(next);
+  validateOptionalExtensions(next);
 }
