@@ -28,5 +28,15 @@ export const daydream = {
     feedbackfailed: "实际使用失败",
     feedbackcorrection: "纠正事实",
     feedbackextension: "补充适用条件",
+    focusGoal: "定制复盘目标",
+    focusGoalPh: "例如：优先沉淀发布排障步骤、线上事故根因与环境约束",
+    focusGoalHint: "可选，最多 500 字；用于引导该 Bot 离线复盘时的关注重点。",
+    verbatimRules: "逐字保真规则（每行一条）",
+    verbatimRulesPh: "例如：\n精确端口号与服务地址\n禁止缩写 CLI 参数与命令",
+    verbatimRulesHint: "可选，最多 20 条；命中的事实在整理时必须逐字保留，不做有损概括。",
+    auditEnabled: "基于原始记录核验与纠错已有记忆",
+    auditEnabledHint: "复盘时对照对话原文检查旧记忆，生成修订或废弃提案。",
+    wikiEnabled: "复盘后增量维护 Markdown Wiki",
+    wikiEnabledHint: "复盘完成后自动更新主题 Wiki 页面并修复断链。",
     title: '每日复盘', enabled: '开启每日复盘', configure: '配置', dailyAt: '运行时间', timezone: '时区', memory: '记忆策略', memoryAuto: '自动保存可靠记忆', memoryReview: '先生成候选', skill: '技能策略', skillPropose: '确认后安装', skillAuto: '自动安装私有技能', collaboration: '开启协作学习', superBot: 'Super Bot', unassigned: '未指定（候选保留待处理）', publish: '共享发布策略', publishReview: '确认后共享', publishAuto: '在授权范围内自动发布', recipients: '授权接收 Bot', scopeHelp: '未选择接收者不会默认向全部 Bot 共享。', save: '保存配置', saved: '配置已保存，立即生效', loading: '加载中…', date: '复盘日期', dateHint: '留空默认复盘昨天', runToday: '复盘今天', run: '立即复盘', started: '已提交复盘任务', refresh: '刷新记录', runs: '复盘记录', emptyRuns: '暂无复盘记录', evidence: '来源证据', candidates: '共享候选', emptyCandidates: '暂无共享候选', govern: '运行共享治理', governed: '已提交治理任务', accept: '接受', reject: '拒绝', defer: '暂缓', decided: '候选处理已提交', artifacts: '共享成果', emptyArtifacts: '暂无共享成果', version: '版本 {version}', failed: '操作失败：{error}', sources: '会话 {session} · 消息 {message}', status: '状态：{status}', pending: '待处理', completed: '已完成', queued: '排队中', running: '运行中', partial: '部分完成', failedStatus: '失败', cancelled: '已取消', savedStatus: '已保存', installed: '已安装', accepted: '已接受', rejected: '已拒绝', merged: '已合并', needsEvidence: '待补充证据', active: '有效', disputed: '存在分歧', retired: '已撤销', unknown: '未知状态', outputMemory: '记忆', outputSkill: '技能'
 };
