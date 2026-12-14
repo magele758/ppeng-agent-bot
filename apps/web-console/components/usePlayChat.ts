@@ -66,6 +66,7 @@ import { shouldRefreshOpenSession, shouldResumeRunningTurn } from '@/lib/run-lea
 import {
   applyWhen,
   assertSameSession,
+  bindOptimisticToSession,
   detachLiveTurn,
   generationForArm,
   handleSteerFailure,
@@ -74,7 +75,10 @@ import {
   liveTurnOwnerId,
   mayClaimSelectedSession,
   canFollowSession,
+  optimisticForSelection,
+  optimisticStillPending,
   ownsLiveTurn,
+  pendingSteerTextForSelection,
   releaseArmOwner,
   releaseIfCurrent,
   reportOwnedError,
@@ -82,7 +86,6 @@ import {
   resultSessionId,
   runIf,
   screenLiveTurn,
-  steerUiAfterSend,
   shouldSkipForeignLiveArm,
   shouldSurfaceLiveArmError,
   shouldTickLiveArm,
@@ -95,6 +98,8 @@ import {
   UNBOUND_LIVE_TURN,
   streamSessionAllowed,
   visibleLiveOverlay,
+  visibleOptimisticUser,
+  type PendingOptimistic,
 } from '@/lib/live-turn-session';
 import { userPreviewText } from '@/lib/chat-utils';
 import {
@@ -111,7 +116,6 @@ import {
   contextSubmission,
   contextSourcesBody,
   contextSourcesForSend,
-  type ContextLabel,
 } from '@/lib/composer-context';
 import { usePendingComposerContext } from './ComposerContext';
 import { playSendAckToneIfEnabled } from '@/lib/send-ack-feedback';
@@ -179,18 +183,23 @@ function releaseOptimisticShell(pending: string | null, optimistic: string | nul
   return !shouldKeepOptimisticUserOnClear(Boolean(pending), userBubbleLanded(messages, optimistic));
 }
 
-function optimisticStillPending(steerLanded: boolean, messages: readonly unknown[], raw: string | null): boolean {
-  return shouldKeepOptimisticUserOnClear(false, steerLanded || optimisticUserLanded(messages, raw));
+function optimisticText(pending: PendingOptimistic | null): string | null {
+  return pending?.text ?? null;
 }
 
-function visibleOptimisticUser(shown: string | null, raw: string | null, bound: boolean, pending: boolean): string | null {
-  if (shown) return shown;
-  if (!bound || !pending) return null;
-  return raw;
+function contextBesideOptimisticUser(user: string | null, pending: PendingOptimistic | null) {
+  return user ? pending?.context ?? [] : [];
 }
 
-function replyBesideOptimisticUser<T>(user: string | null, reply: T | null): T | null {
-  return user ? reply : null;
+function replyBesideOptimisticUser(user: string | null, pending: PendingOptimistic | null): ReplyQuote | null {
+  return user ? pending?.reply ?? null : null;
+}
+
+function steerMessageLanded(messages: readonly ChatMessage[], wanted: string, known: Set<string>): boolean {
+  return messages.some((message) => {
+    const id = messageId(message);
+    return message.role === 'user' && Boolean(id) && !known.has(id) && messageUserText(message).includes(wanted);
+  });
 }
 
 /** Stream already persisted the user turn; do not put the draft back in the composer. */
@@ -478,9 +487,9 @@ export function usePlayChat(deps: PlayChatDeps) {
     Array<{ id: string; title?: string; handle?: string }>
   >([]);
   const [playStatus, setPlayStatus] = useState<PlayStatusMessage>({ text: '' });
-  const [optimisticUser, setOptimisticUser] = useState<string | null>(null);
-  const [optimisticContext, setOptimisticContext] = useState<ContextLabel[]>([]);
-  const [optimisticReply, setOptimisticReply] = useState<ReplyQuote | null>(null);
+  const [pendingOptimistic, setPendingOptimistic] = useState<PendingOptimistic | null>(null);
+  const scopedOptimistic = optimisticForSelection(pendingOptimistic, selectedSessionId);
+  const optimisticUser = optimisticText(scopedOptimistic);
   const [replyQuote, setReplyQuote] = useState<ReplyQuote | null>(null);
   const replyQuoteRef = useRef<ReplyQuote | null>(null);
   const replyMemoryRef = useRef(emptyReplyQuoteMemory());
@@ -659,14 +668,15 @@ export function usePlayChat(deps: PlayChatDeps) {
     if (!steerSplitRef.current) return;
     publishSteerSplit(null);
   };
-  const finishSteerLanding = (sid: string, known: Set<string>, cancelled: boolean) => {
-    if (cancelled || selectedSessionRef.current !== sid || pendingSteerKnownIdsRef.current !== known) return;
+  const steerTextForSession = (sid: string | null) => pendingSteerTextForSelection(
+    pendingSteerTextRef.current ?? '', pendingSteerSessionRef.current, sid
+  );
+  const finishSteerLanding = (snapshot: PendingOptimistic, current: boolean) => {
+    if (!current) return;
     pendingSteerTextRef.current = null;
     pendingSteerSessionRef.current = null;
     clearSteerSplit();
-    setOptimisticUser(null);
-    setOptimisticContext([]);
-    setOptimisticReply(null);
+    setPendingOptimistic((pending) => pending === snapshot ? null : pending);
   };
   const anchorSteerSplit = () => {
     publishSteerSplit({
@@ -691,13 +701,11 @@ export function usePlayChat(deps: PlayChatDeps) {
     setHeldAssistantText(pending);
   };
   const dropOptimisticShell = () => {
-    setOptimisticUser(null);
-    setOptimisticContext([]);
-    setOptimisticReply(null);
+    setPendingOptimistic(null);
     clearSteerSplit();
   };
   const clearStreamingShell = () => {
-    if (releaseOptimisticShell(pendingSteerTextRef.current, optimisticUser, historyMessagesRef.current)) {
+    if (releaseOptimisticShell(steerTextForSession(selectedSessionRef.current), optimisticUser, historyMessagesRef.current)) {
       dropOptimisticShell();
     }
     streamSegmentsRef.current = [];
@@ -1082,7 +1090,6 @@ export function usePlayChat(deps: PlayChatDeps) {
 
   useEffect(() => {
     setReplyQuote(null);
-    setOptimisticReply(null);
     replyMemoryRef.current = emptyReplyQuoteMemory();
   }, [playSurface, botId, selectedSessionId]);
 
@@ -1497,23 +1504,20 @@ export function usePlayChat(deps: PlayChatDeps) {
   }, [playSurface, botId, selectedSessionId]);
 
   useEffect(() => {
-    const wanted = pendingSteerTextRef.current;
-    if (!wanted || !optimisticUser) return;
-    const sid = selectedSessionRef.current;
-    if (!sid) return;
+    const sid = selectedSessionId;
+    const wanted = steerTextForSession(sid);
+    if (!sid || !wanted || !scopedOptimistic) return;
+    const known = pendingSteerKnownIdsRef.current;
     let cancelled = false;
+    const current = () => !cancelled && selectedSessionRef.current === sid &&
+      steerTextForSession(sid) === wanted && pendingSteerKnownIdsRef.current === known;
     const look = async () => {
       try {
         const data = (await api(`/api/sessions/${sid}?${sessionFeedSearch()}`)) as { messages?: ChatMessage[] };
-        if (cancelled || pendingSteerTextRef.current !== wanted) return;
-        const known = pendingSteerKnownIdsRef.current;
-        const landed = (data.messages ?? []).some((message) => {
-          const id = messageId(message);
-          return message.role === 'user' && id && !known.has(id) && messageUserText(message).includes(wanted);
-        });
-        if (!landed) return;
+        if (!current()) return;
+        if (!steerMessageLanded(data.messages ?? [], wanted, known)) return;
         await refreshPlayPanel();
-        finishSteerLanding(sid, known, cancelled);
+        finishSteerLanding(scopedOptimistic, current());
       } catch {
         /* steer landing is best-effort */
       }
@@ -1524,7 +1528,7 @@ export function usePlayChat(deps: PlayChatDeps) {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [optimisticUser, selectedSessionId, refreshPlayPanel, selectedSessionRef]);
+  }, [scopedOptimistic, selectedSessionId, refreshPlayPanel, selectedSessionRef]);
 
   const saveGoalCondition = useCallback(
     async (condition: string) => {
@@ -2051,6 +2055,7 @@ export function usePlayChat(deps: PlayChatDeps) {
         if (isSessionResult(event, p)) {
           const sid = p.session.id;
           assertSessionClaim(streamGeneration, sid);
+          setPendingOptimistic((pending) => bindOptimisticToSession(pending, sid));
           liveOwnerRef.current = sid;
           onSession?.(sid);
           selectedSessionRef.current = sid;
@@ -2244,7 +2249,7 @@ export function usePlayChat(deps: PlayChatDeps) {
       clearHeldAssistant();
       setStreamOverlay({ segments: [] });
       setPlayStatus({ text: '' });
-      setOptimisticUser(userMessageText(original));
+      setPendingOptimistic({ sessionId: sid, text: userMessageText(original) });
       requestScrollPlayToBottom();
       try {
         await readSseFetch(
@@ -2318,7 +2323,7 @@ export function usePlayChat(deps: PlayChatDeps) {
     const quoteSnapshot = replyQuoteRef.current;
     const replyFields = withReplyTo({}, quoteSnapshot);
     const sentText = text || '(attachment)';
-    const consumeQuote = (visible: boolean) => {
+    const consumeQuote = () => {
       if (!quoteSnapshot) return;
       rememberPendingReply(
         replyMemoryRef.current,
@@ -2326,7 +2331,6 @@ export function usePlayChat(deps: PlayChatDeps) {
         quoteSnapshot,
         historyMessagesRef.current.map((message) => messageId(message)).filter(Boolean)
       );
-      if (visible) setOptimisticReply(quoteSnapshot);
       setReplyQuote(null);
     };
     const imageAssetIds = [...pendingImageAssetIds];
@@ -2394,19 +2398,14 @@ export function usePlayChat(deps: PlayChatDeps) {
         setReplyQuote(quoteSnapshot);
         setPlayInput(text);
         if (!immediate) return;
-        const rejected = steerUiAfterSend({ rejected: true, text, optimistic: pendingSteerTextRef.current });
         pendingSteerTextRef.current = null;
         pendingSteerSessionRef.current = null;
-        clearSteerSplit();
-        setOptimisticUser(rejected.bubble);
-        setOptimisticContext([]);
-        setOptimisticReply(null);
-        setPlayInput(rejected.composer ?? text);
+        dropOptimisticShell();
       }
 
       function beginSteer() {
         stopSpeechDictation();
-        consumeQuote(immediate);
+        consumeQuote();
         if (!immediate) return;
         pendingSteerKnownIdsRef.current = new Set(
           historyMessagesRef.current.map((message) => messageId(message)).filter(Boolean)
@@ -2416,8 +2415,12 @@ export function usePlayChat(deps: PlayChatDeps) {
         anchorSteerSplit();
         acknowledgeLocalSendCommitted();
         requestScrollPlayToBottom();
-        setOptimisticUser(userPreviewText(stripGoalDirectedPrefix(text), []));
-        setOptimisticContext(contextLabels);
+        setPendingOptimistic({
+          sessionId: steerSessionId,
+          text: userPreviewText(stripGoalDirectedPrefix(text), []),
+          context: contextLabels,
+          reply: quoteSnapshot
+        });
         clearComposerOnly();
       }
 
@@ -2449,10 +2452,7 @@ export function usePlayChat(deps: PlayChatDeps) {
         if (!effect.clearOptimistic) return;
         pendingSteerTextRef.current = null;
         pendingSteerSessionRef.current = null;
-        clearSteerSplit();
-        setOptimisticUser(null);
-        setOptimisticContext([]);
-        setOptimisticReply(null);
+        dropOptimisticShell();
       }
 
       async function submit() {
@@ -2526,24 +2526,21 @@ export function usePlayChat(deps: PlayChatDeps) {
     const goalSnapshot = selectedGoalId;
     const clearOneShotGoal = () => setSelectedGoalId(nextStickyGoalId({ surface: playSurface, selectedGoalId: goalSnapshot, accepted: true }));
     const preview = userPreviewText(stripGoalDirectedPrefix(text) || t('play.attachment'), imageAssetIds);
-    const beginStreamTurn = () => {
+    const beginTurn = (sid: string) => {
       acknowledgeLocalSendCommitted();
       requestScrollPlayToBottom();
       clearHeldAssistant();
-      setOptimisticUser(preview);
-      setOptimisticContext(contextLabels);
-      consumeQuote(true);
+      setPendingOptimistic({ sessionId: sid, text: preview, context: contextLabels, reply: quoteSnapshot });
+      consumeQuote();
+    };
+    const beginStreamTurn = (sid: string) => {
+      beginTurn(sid);
       setStreamOverlay({ segments: [] });
       clearComposerOnly();
       clearOneShotGoal();
     };
-    const beginWaitTurn = () => {
-      acknowledgeLocalSendCommitted();
-      requestScrollPlayToBottom();
-      clearHeldAssistant();
-      setOptimisticUser(preview);
-      setOptimisticContext(contextLabels);
-      consumeQuote(true);
+    const beginWaitTurn = (sid: string) => {
+      beginTurn(sid);
       setWaitTyping(true);
       clearComposerOnly();
       clearOneShotGoal();
@@ -2574,11 +2571,11 @@ export function usePlayChat(deps: PlayChatDeps) {
       let streamClean = true;
       if (useStream) {
         streamed = true;
-        beginStreamTurn();
+        beginStreamTurn(sid);
         const streamOutcome = await readSseFetch(`/api/sessions/${sid}/stream`, commonBody(), undefined, { liveGen: generation });
         streamClean = streamOutcome.endedCleanly;
       } else {
-        beginWaitTurn();
+        beginWaitTurn(sid);
         await postMessage(`/api/sessions/${sid}/messages`, commonBody());
       }
       setSelectedGoalId(nextStickyGoalId({ surface: playSurface, selectedGoalId, accepted: true }));
@@ -2615,7 +2612,7 @@ export function usePlayChat(deps: PlayChatDeps) {
       const body = newSessionBody(chat);
       if (chat && useStream) {
         streamed = true;
-        beginStreamTurn();
+        beginStreamTurn(UNBOUND_LIVE_TURN);
         const streamOutcome = await readSseFetch('/api/chat/stream', body, undefined, { liveGen: generation });
         setSelectedGoalId(nextStickyGoalId({ surface: playSurface, selectedGoalId, accepted: true }));
         assertLiveTurn(generation);
@@ -2627,12 +2624,13 @@ export function usePlayChat(deps: PlayChatDeps) {
         setPlayStatus({ ...doneStatus, sessionId: selectedSessionRef.current });
         return;
       }
-      beginWaitTurn();
+      beginWaitTurn(UNBOUND_LIVE_TURN);
       const data = await postMessage(chat ? '/api/chat' : '/api/sessions', body);
       acknowledgeBotFirstTask(playSurface);
       setSelectedGoalId(nextStickyGoalId({ surface: playSurface, selectedGoalId, accepted: true }));
       const sid = data.session.id;
       assertSessionClaim(generation, sid);
+      setPendingOptimistic((pending) => bindOptimisticToSession(pending, sid));
       liveOwnerRef.current = sid;
       selectedSessionRef.current = sid;
       setSelectedSessionId(sid);
@@ -2683,9 +2681,7 @@ export function usePlayChat(deps: PlayChatDeps) {
           setPendingAttachmentIds(attachmentSnapshot);
           setPendingContext(contextSnapshot);
           forgetPendingReply(replyMemoryRef.current);
-          setOptimisticUser(null);
-          setOptimisticContext([]);
-          setOptimisticReply(null);
+          setPendingOptimistic(null);
           setReplyQuote(quoteSnapshot);
         });
         const segments = snapshotStreamText();
@@ -2720,13 +2716,10 @@ export function usePlayChat(deps: PlayChatDeps) {
     scrollPlayToBottom,
   ]);
 
-  const pendingSteerText = pendingSteerTextRef.current;
+  const pendingSteerText = steerTextForSession(selectedSessionId);
   const steerLanded = Boolean(
     pendingSteerText &&
-      sessionMessages.some((message) => {
-        const id = messageId(message);
-        return message.role === 'user' && Boolean(id) && !pendingSteerKnownIdsRef.current.has(id) && messageUserText(message).includes(pendingSteerText);
-      })
+      steerMessageLanded(sessionMessages, pendingSteerText, pendingSteerKnownIdsRef.current)
   );
   const screen = screenLiveTurn({
     selectedSessionId,
@@ -2811,17 +2804,17 @@ export function usePlayChat(deps: PlayChatDeps) {
     pendingContext,
     addPendingContext,
     removePendingContext,
-    optimisticContext,
+    optimisticContext: contextBesideOptimisticUser(shownOptimisticUser, scopedOptimistic),
     sessionFileArtifacts,
     playStatus: resolvePlayStatusForSession(playStatus, selectedSessionId),
     setPlayStatus,
     optimisticUser: shownOptimisticUser,
     steerStreamPrefix: steerPrefixCount({
       show: Boolean(screen.optimisticUser),
-      split: steerSplit,
+      split: visibleLiveOverlay(Boolean(pendingSteerText), steerSplit),
       segmentCount: streamOverlay?.segments.length ?? 0
     }),
-    optimisticReply: replyBesideOptimisticUser(shownOptimisticUser, optimisticReply),
+    optimisticReply: replyBesideOptimisticUser(shownOptimisticUser, scopedOptimistic),
     replyQuote,
     quoteReply,
     cancelReplyQuote,

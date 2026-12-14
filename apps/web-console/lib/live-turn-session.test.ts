@@ -5,6 +5,7 @@ import {
   applyWhen,
   assertLiveTurn,
   assertSameSession,
+  bindOptimisticToSession,
   detachLiveTurn,
   generationForArm,
   handleSteerFailure,
@@ -12,7 +13,10 @@ import {
   liveTurnOwnerId,
   LiveTurnSuperseded,
   mayClaimSelectedSession,
+  optimisticForSelection,
+  optimisticStillPending,
   ownsLiveTurn,
+  pendingSteerTextForSelection,
   releaseArmOwner,
   releaseIfCurrent,
   reportOwnedError,
@@ -31,12 +35,137 @@ import {
   tickIfPersisted,
   UNBOUND_LIVE_TURN,
   visibleLiveOverlay,
+  visibleOptimisticUser,
+  type PendingOptimistic,
 } from './live-turn-session.ts';
 
 const historyB = [
   { id: 'b-user', role: 'user', text: 'B 的历史' },
   { id: 'b-assistant', role: 'assistant', text: 'B 的回复' },
 ];
+
+const historyA = [{ id: 'a-user', role: 'user', text: 'A 的历史' }];
+const pendingA: PendingOptimistic = {
+  sessionId: 'session-a',
+  text: 'A 正在发送',
+  context: [{ kind: 'file', name: 'a.txt' }],
+  reply: { botId: 'bot-a', botName: 'Bot A', messageId: 'a-reply', excerpt: 'A 的回复' },
+};
+
+function projectOptimistic(input: {
+  pending: PendingOptimistic | null;
+  selectedSessionId: string | null;
+  loadedSessionId: string | null;
+  liveSessionId: string | null;
+  messages: typeof historyA;
+}) {
+  const { pending, ...screenInput } = input;
+  const selected = optimisticForSelection(pending, input.selectedSessionId);
+  const text = selected?.text ?? null;
+  const screen = screenLiveTurn({
+    ...screenInput,
+    optimisticUser: text,
+    hasStream: input.liveSessionId !== null,
+    waitTyping: false,
+    playSending: input.liveSessionId !== null,
+  });
+  const shown = visibleOptimisticUser(
+    screen.optimisticUser,
+    text,
+    screen.bound,
+    optimisticStillPending(false, input.messages, text),
+  );
+  return { selected, screen, shown };
+}
+
+test('B never paints A’s pending bubble while loading, after loading, or while following its own stream', () => {
+  const selectingB = {
+    pending: pendingA,
+    selectedSessionId: 'session-b',
+    liveSessionId: null,
+    loadedSessionId: 'session-a',
+    messages: historyA,
+  };
+  const loading = projectOptimistic(selectingB);
+  assert.equal(loading.screen.bound, false);
+  assert.deepEqual(loading.screen.messages, []);
+  assert.equal(loading.selected, null);
+  assert.equal(loading.screen.optimisticUser, null);
+  assert.equal(loading.shown, null);
+
+  const loadedB = { ...selectingB, loadedSessionId: 'session-b', messages: historyB };
+  const idle = projectOptimistic(loadedB);
+  assert.equal(idle.screen.bound, true);
+  assert.equal(idle.screen.messages, historyB);
+  assert.equal(idle.selected, null);
+  assert.equal(idle.screen.optimisticUser, null);
+  assert.equal(idle.shown, null);
+
+  const following = projectOptimistic({ ...loadedB, liveSessionId: 'session-b' });
+  assert.equal(following.screen.hasStream, true);
+  assert.equal(following.selected, null);
+  assert.equal(following.screen.optimisticUser, null);
+  assert.equal(following.shown, null);
+});
+
+test('A’s finished turn retains its own unlanded bubble and deduplicates after landing', () => {
+  const finishedA = {
+    pending: pendingA,
+    selectedSessionId: 'session-a',
+    loadedSessionId: 'session-a',
+    liveSessionId: null,
+    messages: historyA,
+  };
+  const unlanded = projectOptimistic(finishedA);
+  assert.equal(unlanded.screen.optimisticUser, null);
+  assert.equal(unlanded.shown, pendingA.text);
+  assert.equal(unlanded.selected, pendingA);
+
+  const sameTextOnB = projectOptimistic({
+    ...finishedA,
+    selectedSessionId: 'session-b',
+    loadedSessionId: 'session-b',
+    messages: [{ id: 'b-echo', role: 'user', text: pendingA.text }],
+  });
+  assert.equal(sameTextOnB.selected, null);
+  assert.equal(sameTextOnB.shown, null);
+
+  const returnedA = projectOptimistic(finishedA);
+  assert.equal(returnedA.selected, pendingA);
+  assert.equal(returnedA.shown, pendingA.text);
+
+  const landedA = projectOptimistic({
+    ...finishedA,
+    messages: [...historyA, { id: 'a-landed', role: 'user', text: pendingA.text }],
+  });
+  assert.equal(landedA.screen.optimisticUser, null);
+  assert.equal(landedA.shown, null);
+  assert.deepEqual(landedA.screen.messages.map((message) => message.id), ['a-user', 'a-landed']);
+});
+
+test('a steer read can look for identical text only in its own session', () => {
+  const text = 'same message on A and B';
+  assert.equal(pendingSteerTextForSelection(text, 'session-a', 'session-a'), text);
+  assert.equal(pendingSteerTextForSelection(text, 'session-a', 'session-b'), '');
+  assert.equal(pendingSteerTextForSelection(text, 'session-b', 'session-a'), '');
+  assert.equal(pendingSteerTextForSelection(text, 'session-b', 'session-b'), text);
+  assert.equal(pendingSteerTextForSelection('', null, null), '');
+});
+
+test('a new chat preview migrates from the empty selection to its claimed session', () => {
+  const pending = { ...pendingA, sessionId: UNBOUND_LIVE_TURN };
+  assert.equal(optimisticForSelection(null, null), null);
+  assert.equal(optimisticForSelection(pending, null), pending);
+  assert.equal(optimisticForSelection(pending, 'session-a'), null);
+
+  const bound = bindOptimisticToSession(pending, 'session-new');
+  assert.deepEqual(bound, { ...pendingA, sessionId: 'session-new' });
+  assert.equal(pending.sessionId, UNBOUND_LIVE_TURN);
+  assert.equal(optimisticForSelection(bound, null), null);
+  assert.equal(optimisticForSelection(bound, 'session-new'), bound);
+  assert.equal(bindOptimisticToSession(bound, 'session-a'), bound);
+  assert.equal(bindOptimisticToSession(null, 'session-a'), null);
+});
 
 test('切换会话后画面不再绘制上一场进行中的回合 [AC:bot-switch-live-turn#AC-1] [AC:bot-switch-live-turn#AC-2]', () => {
   const screen = screenLiveTurn({
