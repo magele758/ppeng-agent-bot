@@ -8,7 +8,7 @@ import { sanitizeScriptEnv } from '../spawn-utils.mjs';
 import { baseRevision, git } from './base-revision.mjs';
 import { attachIsolatedTmp } from './test-tmpdir.mjs';
 
-const UNIT_TEST_RE = /^(?:packages\/[^/]+\/test|apps\/daemon\/test|apps\/web-console\/lib|scripts\/test)\/.+\.test\.(?:js|ts|mjs)$/;
+const UNIT_TEST_RE = /^(?:(?:packages\/[^/]+\/test|apps\/daemon\/test|apps\/web-console\/(?:lib|components|styles)|scripts\/test)\/.+\.test\.(?:js|ts|mjs)|packages\/agent-loop\/src\/.+\.test\.ts|scripts\/prd\/[^/]+\.test\.mjs)$/;
 const EXCLUDE_MARKERS = [
   'verification.test.',
   'e2e',
@@ -19,6 +19,8 @@ const EXCLUDE_MARKERS = [
   'real-process',
   'multiprocess',
   'scripts/test/helpers/',
+  'formal',
+  'integration',
 ];
 
 function normalizeRel(relPath) {
