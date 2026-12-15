@@ -35,7 +35,7 @@ try{
     'scripts/test/ci-parallel-validation.test.mjs','packages/core/test/approval-policy.test.js','packages/core/test/permission-mode.test.js',
     'scripts/test/ci-fast-bihourly.test.mjs','scripts/test/changed-complexity.test.mjs','scripts/test/temp-dir-guard.test.mjs','scripts/test/affected-quick-tests.test.mjs','scripts/test/live-model-probe.test.mjs','scripts/test/review-drift-report.test.mjs','scripts/test/changed-tests-flake-guard.test.mjs','scripts/test/main-full-health.test.mjs','scripts/test/core-unit-scope.test.mjs','scripts/test/ci-audit.test.mjs','scripts/test/ci-verification-evidence.test.mjs',
     'scripts/test/ci-evidence-review-drift.test.mjs','scripts/test/ci-performance-clock.test.mjs','scripts/test/ci-gate-measurements.test.mjs','scripts/test/lab-performance-gate.test.mjs',
-    'scripts/test/ci-speedup-workflow.test.mjs','scripts/test/release-workflow-policy.test.mjs','scripts/test/acceptance-lib.test.mjs','scripts/test/acceptance-stages.test.mjs']);
+    'scripts/test/ci-speedup-workflow.test.mjs','scripts/test/release-workflow-policy.test.mjs','scripts/test/acceptance-lib.test.mjs','scripts/test/acceptance-stages.test.mjs','scripts/test/create-temp-dir.test.mjs','scripts/desktop/test/targets.test.mjs']);
   run(['scripts/integration-test.mjs']);
   run(['scripts/acceptance/acceptance-gate.mjs']);
 }catch(error){failed=error.message;console.error(failed);process.exitCode=1;}

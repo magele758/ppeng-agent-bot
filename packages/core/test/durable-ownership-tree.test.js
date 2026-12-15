@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import {
   RawAgentRuntime,
   recoverDurableRunsOnBoot,
@@ -58,18 +58,18 @@ function createSubagentMockAdapter() {
 }
 
 test('spawn_subagent links child durable run to parentRunId and cancelSession cascades bottom-up [AC:durable-tx-tree-and-ui#AC-1]', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'durable-tree-core-'));
+  const dir = createTempDir(t, 'durable-tree-core-');
   const repoDir = join(dir, 'repo');
   const stateDir = join(dir, 'state');
   mkdirSync(repoDir, { recursive: true });
   mkdirSync(stateDir, { recursive: true });
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const rt = new RawAgentRuntime({
     repoRoot: repoDir,
     stateDir,
     modelAdapter: createSubagentMockAdapter(),
     autoStartScheduler: false,
   });
+  t.after(() => rt.destroy());
   rt.store.setDaemonControl('tool_exposure_settings', { mode: 'full', pinnedGroups: {} });
   writeDurableSettings(rt.store, { mode: 'journal_only', chatRestartPolicy: 'auto_resume' });
 
@@ -114,18 +114,18 @@ test('spawn_subagent links child durable run to parentRunId and cancelSession ca
 });
 
 test('boot recovery completes interrupted completing trees and abandons orphaned children [AC:durable-tx-tree-and-ui#AC-1]', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'durable-tree-boot-'));
+  const dir = createTempDir(t, 'durable-tree-boot-');
   const repoDir = join(dir, 'repo');
   const stateDir = join(dir, 'state');
   mkdirSync(repoDir, { recursive: true });
   mkdirSync(stateDir, { recursive: true });
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const rt = new RawAgentRuntime({
     repoRoot: repoDir,
     stateDir,
     modelAdapter: createSubagentMockAdapter(),
     autoStartScheduler: false,
   });
+  t.after(() => rt.destroy());
   writeDurableSettings(rt.store, { mode: 'journal_only', chatRestartPolicy: 'legacy_fail' });
 
   const p = rt.createChatSession({ title: 'Crashed parent' });

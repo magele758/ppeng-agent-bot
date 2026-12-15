@@ -17,7 +17,10 @@ class ScriptedAdapter {
   }
 }
 
-function trackRuntime(t, runtime) {
+function trackRuntime(t, createRuntime) {
+  let runtime;
+  t.after(() => runtime?.destroy());
+  runtime = createRuntime();
   let done = false;
   const destroy = runtime.destroy.bind(runtime);
   runtime.destroy = async () => {
@@ -25,7 +28,6 @@ function trackRuntime(t, runtime) {
     done = true;
     await destroy();
   };
-  t.after(() => runtime.destroy());
   return runtime;
 }
 
@@ -69,7 +71,7 @@ function makeRuntime(t, childBehavior) {
     }
     return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'parent done' }] };
   });
-  const runtime = trackRuntime(t, new RawAgentRuntime({
+  const runtime = trackRuntime(t, () => new RawAgentRuntime({
     repoRoot: createTempDir(t, 'sub-blocked-repo-'),
     stateDir: createTempDir(t, 'sub-blocked-state-'),
     modelAdapter: adapter
@@ -210,7 +212,7 @@ test('teammate parked on approval stays visible through session status, outcome 
     }
     return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'parent done' }] };
   });
-  const runtime = trackRuntime(t, new RawAgentRuntime({
+  const runtime = trackRuntime(t, () => new RawAgentRuntime({
     repoRoot: createTempDir(t, 'mate-repo-'),
     stateDir: createTempDir(t, 'mate-state-'),
     modelAdapter: adapter
@@ -271,7 +273,7 @@ function makeTeammateRuntime(t, mateBehavior) {
     }
     return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'parent done' }] };
   });
-  const runtime = trackRuntime(t, new RawAgentRuntime({
+  const runtime = trackRuntime(t, () => new RawAgentRuntime({
     repoRoot: createTempDir(t, 'mate2-repo-'),
     stateDir: createTempDir(t, 'mate2-state-'),
     modelAdapter: adapter
@@ -338,7 +340,7 @@ test('inherited bypass executes a child write without creating an approval [AC:b
   const { readFileSync } = await import('node:fs');
   const repoRoot = createTempDir(t, 'child-bypass-');
   const stateDir = createTempDir(t, 'child-bypass-state-');
-  const runtime = trackRuntime(t, new RawAgentRuntime({
+  const runtime = trackRuntime(t, () => new RawAgentRuntime({
     repoRoot,
     stateDir,
     modelAdapter: new ScriptedAdapter(input => {

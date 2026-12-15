@@ -3,7 +3,7 @@
 # 不要加回 win-x64、win-arm64，除非产品决策改了。
 # Intel Mac（darwin x64 / mac-x64）不打包：用户太少，且原先在 macos-14 上用
 # Node x64（Rosetta）很慢。不要加回 mac-x64、macos-13，或把 macos-latest 当成
-# x86 Mac runner，除非产品决策改了。Apple Silicon 保留：mac-arm64 跑 macos-14。
+# x86 Mac runner，除非产品决策改了。Apple Silicon 保留：mac-arm64 跑 macos-15。
 # 每套在对应 arch 的 runner 上编 Next standalone + server-bundle，避免交叉编译原生模块。
 # 不含 Docker / Evolution / 真模型。手动：Actions → Desktop artifacts → Run workflow。
 # 每天定时打 3 套（合入默认分支后生效）。Cloud agent 不能 workflow_dispatch，推 desktop-v* tag。

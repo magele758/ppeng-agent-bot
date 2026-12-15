@@ -134,16 +134,16 @@ test('ContextCompiler index mode auto-injects scoped Wiki index pointer [AC:memo
 });
 
 test('DaydreamHost consolidates and repairs Bot Markdown Wiki after completion [AC:memory-components-upgrade#AC-3] [AC:memory-components-upgrade#AC-6]', async (t) => {
+  let runtime: RawAgentRuntime | undefined;
+  t.after(async () => {
+    await runtime?.destroy();
+  });
   const dir = createTempDir(t, 'mem-daydream-wiki-');
-  const runtime = new RawAgentRuntime({
+  runtime = new RawAgentRuntime({
     repoRoot: dir,
     stateDir: dir,
     modelAdapter: stubModel() as never,
     autoBootstrap: false
-  });
-  t.after(async () => {
-    await runtime.daydream.close();
-    runtime.store.db.close();
   });
 
   const bot = runtime.createBot({

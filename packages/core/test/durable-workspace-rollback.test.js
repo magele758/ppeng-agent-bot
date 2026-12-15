@@ -13,15 +13,13 @@ import {
   chmodSync,
   existsSync,
   lstatSync,
-  mkdtempSync,
   mkdirSync,
   readFileSync,
-  rmSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import {
   CasFileJournalTx,
   CompositeWorkspaceTxManager,
@@ -41,12 +39,11 @@ function shaFile(p) {
 }
 
 function initGitWorkspace(t, prefix) {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
+  const dir = createTempDir(t, prefix);
   const repoRoot = join(dir, 'repo');
   const stateDir = join(dir, 'state');
   mkdirSync(repoRoot, { recursive: true });
   mkdirSync(stateDir, { recursive: true });
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
 
   git(repoRoot, ['init', '-q']);
   git(repoRoot, ['config', 'user.email', 'durable-test@example.com']);
@@ -225,12 +222,11 @@ test('Isolated workspace scope (APFS CoW / Git Worktree) isolates mutations unti
 });
 
 test('CasFileJournalTx handles non-Git directories and timeout fallback with exact binary+mode restoration [AC:durable-workspace-rollback#AC-4]', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'tx-cas-'));
+  const dir = createTempDir(t, 'tx-cas-');
   const workspaceRoot = join(dir, 'plain-dir');
   const stateDir = join(dir, 'state');
   mkdirSync(workspaceRoot, { recursive: true });
   mkdirSync(stateDir, { recursive: true });
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
 
   const binary = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xde, 0xad, 0xbe, 0xef]);
   writeFileSync(join(workspaceRoot, 'img.bin'), binary);

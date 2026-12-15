@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { RawAgentRuntime } from '../dist/runtime.js';
 import { SqliteStateStore } from '../dist/storage.js';
 import { DurableWaitStore } from '../dist/waits/index.js';
@@ -26,8 +25,8 @@ const modelAdapter = {
 };
 
 function openStore(t) {
-  const stateDir = mkdtempSync(join(tmpdir(), 'bg-restart-'));
-  const repoRoot = mkdtempSync(join(tmpdir(), 'bg-restart-repo-'));
+  const stateDir = createTempDir(t, 'bg-restart-');
+  const repoRoot = createTempDir(t, 'bg-restart-repo-');
   const store = new SqliteStateStore(join(stateDir, 'runtime.sqlite'));
   let released = false;
   function releaseStore() {
@@ -37,8 +36,6 @@ function openStore(t) {
   }
   t.after(() => {
     releaseStore();
-    rmSync(stateDir, { recursive: true, force: true });
-    rmSync(repoRoot, { recursive: true, force: true });
   });
   return { stateDir, repoRoot, store, releaseStore };
 }

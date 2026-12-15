@@ -2,9 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { gunzipSync } from 'node:zlib';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import type { AddressInfo } from 'node:net';
 import {
   CONTEXT_GRAPH_ARTIFACT_HEADING,
@@ -810,11 +808,10 @@ test('end-to-end autoCompactSession: ordinary session multi-round compaction + f
   });
   t.after(() => mock.close());
 
-  const stateDir = mkdtempSync(join(tmpdir(), 'cg-ordinary-'));
+  const stateDir = createTempDir(t, 'cg-ordinary-');
   const store = new SqliteStateStore(':memory:');
   t.after(() => {
     store.db.close();
-    rmSync(stateDir, { recursive: true, force: true });
   });
 
   const summaryInputs: SessionMessage[][] = [];
@@ -1003,11 +1000,10 @@ test('end-to-end autoCompactSession: canonical bot multi-round compaction receiv
   });
   t.after(() => mock.close());
 
-  const stateDir = mkdtempSync(join(tmpdir(), 'cg-bot-'));
+  const stateDir = createTempDir(t, 'cg-bot-');
   const store = new SqliteStateStore(':memory:');
   t.after(() => {
     store.db.close();
-    rmSync(stateDir, { recursive: true, force: true });
   });
 
   const completeTextCalls: Array<{ system: string; user: string }> = [];
@@ -1352,11 +1348,10 @@ test('tight-budget computeContextGraphBodyBudget + attachContextGraphArtifactBlo
   });
   t.after(() => mock.close());
 
-  const stateDir = mkdtempSync(join(tmpdir(), 'cg-tight-'));
+  const stateDir = createTempDir(t, 'cg-tight-');
   const store = new SqliteStateStore(':memory:');
   t.after(() => {
     store.db.close();
-    rmSync(stateDir, { recursive: true, force: true });
   });
 
   const traces: Array<{ sessionId: string; kind: string; payload?: Record<string, unknown> }> = [];

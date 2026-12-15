@@ -135,6 +135,10 @@ function captureReviewMessages(
   }
 }
 
+function reviewText(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined;
+}
+
 /**
  * Fire-and-forget: one in-flight reviewer per session; failures are swallowed.
  */
@@ -203,11 +207,11 @@ export function scheduleBackgroundCaseReview(
         taskFingerprint: fingerprint,
         outcome,
         signals: input.signals,
-        whatWorked: typeof parsed.what_worked === 'string' ? parsed.what_worked : undefined,
-        whatFailed: typeof parsed.what_failed === 'string' ? parsed.what_failed : undefined,
-        pivotHint: typeof parsed.pivot_hint === 'string' ? parsed.pivot_hint : undefined,
-        applicableWhen: typeof parsed.applicable_when === 'string' ? parsed.applicable_when : undefined,
-        notApplicableWhen: typeof parsed.not_applicable_when === 'string' ? parsed.not_applicable_when : undefined,
+        whatWorked: reviewText(parsed.what_worked),
+        whatFailed: reviewText(parsed.what_failed),
+        pivotHint: reviewText(parsed.pivot_hint),
+        applicableWhen: reviewText(parsed.applicable_when),
+        notApplicableWhen: reviewText(parsed.not_applicable_when),
         source: 'reviewer',
         embedding
       });
@@ -215,7 +219,7 @@ export function scheduleBackgroundCaseReview(
       void appendTraceEvent(input.stateDir, input.sessionId, {
         kind: 'evolving_case',
         payload: { fingerprint }
-      });
+      }).catch(() => {});
     } catch (e) {
       log.debug('reviewer failed', e);
     } finally {

@@ -369,7 +369,7 @@ export class McpManager {
         void appendTraceEvent(this.deps.stateDir, sessionId, {
           kind: 'model_error',
           payload: { mcpStdio: si, message }
-        });
+        }).catch(() => {});
       }
     }
   }

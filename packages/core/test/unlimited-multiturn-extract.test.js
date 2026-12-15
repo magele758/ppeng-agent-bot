@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { appendFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { RawAgentRuntime, runAutoCompact } from '../dist/index.js';
 import { buildAttachmentCard, ATTACHMENT_CARD_TITLE } from '../dist/ingestion/attachment-card.js';
 import { withAttachmentContent } from '../dist/ingestion/message-attachments.js';
@@ -26,12 +26,11 @@ const upload = async (runtime, sid, fileName, text) =>
   (await runtime.ingestAttachmentBase64(sid, { fileName, dataBase64: b64(text) })).attachment;
 
 function setup(t, label = 'multiturn') {
-  const root = mkdtempSync(join(tmpdir(), `${label}-`));
+  const root = createTempDir(t, `${label}-`);
   const opts = { repoRoot: root, stateDir: root };
   const runtime = new RawAgentRuntime(opts);
   t.after(async () => {
     await runtime.destroy();
-    rmSync(root, { recursive: true, force: true });
   });
   return { root, opts, runtime };
 }
@@ -310,8 +309,7 @@ test('默认布局下常规文件工具禁止跨会话读取或改写 stateDir/a
 test('OS 沙箱实测：本会话附件只读，其他会话不可读写 [AC:unlimited-file-multiturn-extract#AC-6]', async (t) => {
   const manager = new SandboxManager('os');
   if (manager.activeTier < 1) return t.skip('no OS sandbox on this host');
-  const root = mkdtempSync(join(tmpdir(), 'attachment-sandbox-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = createTempDir(t, 'attachment-sandbox-');
   for (const sid of ['mine', 'theirs']) {
     mkdirSync(join(root, 'attachments', sid, 'att_1'), { recursive: true });
     writeFileSync(join(root, 'attachments', sid, 'att_1', 'original.txt'), `${sid}-data`);
