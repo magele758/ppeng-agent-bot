@@ -287,3 +287,21 @@ test('concurrent trace writes during cleanup do not raise ENOTEMPTY', async () =
   await tail;
   assert.equal(existsSync(dir), false);
 });
+
+test('later after hooks receive the test context and post-cleanup hooks delegate to original after', () => {
+  const registered = [];
+  const t = { after(fn) { registered.push(fn); } };
+  const dir = createTempDir(t, 'ppeng-ctx-');
+  let received;
+  t.after((ctx) => {
+    received = ctx;
+  });
+  assert.equal(registered.length, 1);
+  registered[0]();
+  assert.equal(received, t);
+  assert.equal(existsSync(dir), false);
+  const late = () => {};
+  t.after(late);
+  assert.equal(registered.length, 2);
+  assert.equal(registered[1], late);
+});

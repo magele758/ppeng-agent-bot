@@ -236,11 +236,11 @@ docker pull ghcr.io/<owner>/<repo>/web:nightly
 
 **不要打 Windows。** GitHub 的 Windows runner 上打包脚本无法启动 `pnpm.cmd`（EINVAL）。不要加回 `win-x64`、`win-arm64`。
 
-**不要加回 Intel Mac（darwin x64 / `mac-x64`）。** 用户太少，原先在 `macos-14` 上用 Node x64（Rosetta）打包也很慢。不要加 `macos-13`，也不要把 `macos-latest` 当成 x86 Mac runner。Apple Silicon 保留：`mac-arm64` 跑在 `macos-14`。Linux 的 x64 / arm64 保留。
+**不要加回 Intel Mac（darwin x64 / `mac-x64`）。** 用户太少，原先在 `macos-14` 上用 Node x64（Rosetta）打包也很慢。不要加已退役的 `macos-13` / `macos-14`，也不要把 `macos-latest` 当成 x86 Mac runner。Apple Silicon 保留：`mac-arm64` 跑在 `macos-15`。Linux 的 x64 / arm64 保留。
 
 | 产物 id | Runner | 文件 |
 |---------|--------|------|
-| `mac-arm64` | `macos-14` | `RawAgent-<ver>-mac-arm64.dmg` |
+| `mac-arm64` | `macos-15` | `RawAgent-<ver>-mac-arm64.dmg` |
 | `linux-x64` | `ubuntu-latest` | `RawAgent-<ver>-linux-x64.AppImage` |
 | `linux-arm64` | `ubuntu-24.04-arm` | `RawAgent-<ver>-linux-arm64.AppImage` |
 

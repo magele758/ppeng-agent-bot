@@ -163,9 +163,9 @@ function finishCleanup(state, errors) {
   );
 }
 
-function callHook(entry) {
+function callHook(entry, context) {
   try {
-    return { value: entry.fn() };
+    return { value: entry.fn(context) };
   } catch (error) {
     return { error };
   }
@@ -183,7 +183,7 @@ function chainHook(thenable, state, errors) {
 
 function drainHooks(state, errors) {
   while (state.queue.length > 0) {
-    const outcome = callHook(state.queue.shift());
+    const outcome = callHook(state.queue.shift(), state.context);
     if (outcome.error) {
       errors.push(outcome.error);
       continue;
@@ -209,7 +209,7 @@ function trueAfter(t) {
 }
 
 function registerAfter(state, original, fn, options) {
-  if (typeof fn !== 'function') return original(fn, options);
+  if (state.done || typeof fn !== 'function') return original(fn, options);
   state.queue.push({ fn });
 }
 
@@ -241,7 +241,7 @@ function attachDir(t, dir) {
     current.dirs.push(dir);
     return;
   }
-  const state = { dirs: [dir], queue: [], done: false };
+  const state = { context: t, dirs: [dir], queue: [], done: false };
   contexts.set(t, state);
   trueAfter(t)(() => coordinate(state));
   wrapAfter(t, state);
