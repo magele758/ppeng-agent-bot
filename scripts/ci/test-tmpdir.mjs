@@ -7,6 +7,8 @@ import path from 'node:path';
 export const TEST_TMP_PREFIX = 'ppeng-t-';
 export const TEST_TMP_ENV_KEY = 'PPENG_TEST_TMP';
 
+const RM_OPTS = { recursive: true, force: true, maxRetries: 5, retryDelay: 20 };
+
 const ENTRY_RE = /^ppeng-t-(\d+)$/;
 
 function baseDirOf(opts) {
@@ -49,7 +51,7 @@ export function sweepStaleTestTmpDirs(opts = {}) {
     if (alive) continue;
     const full = path.join(baseDir, name);
     try {
-      rmSync(full, { recursive: true, force: true });
+      rmSync(full, RM_OPTS);
       removed.push(full);
     } catch {
       /* best-effort: skip entries we cannot remove */
@@ -71,7 +73,7 @@ function bindCleanup(dir, registerSignals) {
     if (onSigterm) process.off('SIGTERM', onSigterm);
     if (onSighup) process.off('SIGHUP', onSighup);
     try {
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(dir, RM_OPTS);
     } catch {
       /* exit handlers must not throw; force removal is already idempotent */
     }
@@ -101,7 +103,7 @@ export function attachIsolatedTmp(env = { ...process.env }, opts = {}) {
     /* stale sweep must not block the current run */
   }
   const raw = path.join(baseDir, `${TEST_TMP_PREFIX}${pid}`);
-  rmSync(raw, { recursive: true, force: true });
+  rmSync(raw, RM_OPTS);
   mkdirSync(raw, { recursive: true });
   const dir = realpathSync(raw);
   env.TMPDIR = dir;

@@ -2,8 +2,26 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { createTempDir, createTempDirs } from './helpers/create-temp-dir.mjs';
+
+async function runHook(hook) {
+  const result = hook();
+  if (result && typeof result.then === 'function') await result;
+  return result;
+}
+
+function waitForPath(path) {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    const tick = () => {
+      if (existsSync(path) || Date.now() - started > 1000) resolve();
+      else setTimeout(tick, 1);
+    };
+    tick();
+  });
+}
 
 test('createTempDir registers cleanup before return and removes nested files', () => {
   let hook;
@@ -14,7 +32,8 @@ test('createTempDir registers cleanup before return and removes nested files', (
   writeFileSync(join(dir, 'a.txt'), 'x');
   mkdirSync(join(dir, 'sub'));
   writeFileSync(join(dir, 'sub', 'b.txt'), 'y');
-  hook();
+  const result = hook();
+  assert.equal(result, undefined);
   assert.equal(existsSync(dir), false);
 });
 
@@ -123,4 +142,148 @@ test('recreate', (t) => {
     rmSync(body.dir, { recursive: true, force: true });
     rmSync(body.other, { recursive: true, force: true });
   }
+});
+
+test('later sync after hooks run before deletion and stay synchronous', () => {
+  let hook;
+  const t = { after(fn) { hook = fn; } };
+  const dir = createTempDir(t, 'ppeng-sync-');
+  let ran = false;
+  t.after(() => {
+    ran = true;
+    writeFileSync(join(dir, 'late.txt'), 'ok');
+    assert.equal(existsSync(dir), true);
+  });
+  const result = hook();
+  assert.equal(result, undefined);
+  assert.equal(ran, true);
+  assert.equal(existsSync(dir), false);
+});
+
+test('later async after hooks run before the directory is removed', async () => {
+  let hook;
+  const t = { after(fn) { hook = fn; } };
+  const dir = createTempDir(t, 'ppeng-order-');
+  const seen = [];
+  t.after(async () => {
+    seen.push('async');
+    writeFileSync(join(dir, 'late.txt'), 'ok');
+    assert.equal(existsSync(dir), true);
+    await Promise.resolve();
+    assert.equal(readFileSync(join(dir, 'late.txt'), 'utf8'), 'ok');
+  });
+  t.after(() => {
+    seen.push('sync');
+    assert.equal(existsSync(join(dir, 'late.txt')), true);
+  });
+  const result = hook();
+  assert.equal(typeof result.then, 'function');
+  await result;
+  assert.deepEqual(seen, ['async', 'sync']);
+  assert.equal(existsSync(dir), false);
+});
+
+test('a real test context runs a later async after hook before deletion', async (t) => {
+  let dir;
+  let saw = false;
+  await t.test('inner', async (st) => {
+    dir = createTempDir(st, 'ppeng-real-order-');
+    st.after(async () => {
+      const file = join(dir, 'late.txt');
+      writeFileSync(file, 'ok');
+      assert.equal(existsSync(dir), true);
+      await Promise.resolve();
+      saw = readFileSync(file, 'utf8') === 'ok';
+    });
+  });
+  assert.equal(saw, true);
+  assert.equal(existsSync(dir), false);
+});
+
+test('a thrown after hook still removes the directory and runs the rest', async () => {
+  let hook;
+  const t = { after(fn) { hook = fn; } };
+  const dir = createTempDir(t, 'ppeng-hook-err-');
+  let ranNext = false;
+  t.after(() => {
+    throw new Error('hook-boom');
+  });
+  t.after(() => {
+    ranNext = true;
+    assert.equal(existsSync(dir), true);
+  });
+  await assert.rejects(async () => hook(), (err) => err.message === 'hook-boom');
+  assert.equal(ranNext, true);
+  assert.equal(existsSync(dir), false);
+});
+
+test('a rejected after hook still removes the directory', async () => {
+  let hook;
+  const t = { after(fn) { hook = fn; } };
+  const dir = createTempDir(t, 'ppeng-hook-rej-');
+  t.after(async () => {
+    await Promise.resolve();
+    throw new Error('hook-reject');
+  });
+  await assert.rejects(hook, (err) => err.message === 'hook-reject');
+  assert.equal(existsSync(dir), false);
+});
+
+test('multiple after hook failures surface as AggregateError after deletion', async () => {
+  let hook;
+  const t = { after(fn) { hook = fn; } };
+  const dir = createTempDir(t, 'ppeng-hook-agg-');
+  t.after(() => {
+    throw new Error('one');
+  });
+  t.after(async () => {
+    throw new Error('two');
+  });
+  await assert.rejects(hook, (err) => {
+    assert.equal(err.name, 'AggregateError');
+    assert.deepEqual(err.errors.map((item) => item.message), ['one', 'two']);
+    return true;
+  });
+  assert.equal(existsSync(dir), false);
+});
+
+test('a hook can register another hook and directory before deletion', () => {
+  let hook;
+  const t = { after(fn) { hook = fn; } };
+  const dir = createTempDir(t, 'ppeng-nest-');
+  let extra;
+  t.after(() => {
+    extra = createTempDir(t, 'ppeng-nest-b-');
+    writeFileSync(join(extra, 'b.txt'), 'b');
+    t.after(() => {
+      assert.equal(existsSync(extra), true);
+      assert.equal(existsSync(dir), true);
+    });
+  });
+  const result = hook();
+  assert.equal(result, undefined);
+  assert.equal(existsSync(dir), false);
+  assert.equal(existsSync(extra), false);
+});
+
+test('concurrent trace writes during cleanup do not raise ENOTEMPTY', async () => {
+  let hook;
+  const t = { after(fn) { hook = fn; } };
+  const dir = createTempDir(t, 'ppeng-race-');
+  const traces = join(dir, 'traces');
+  mkdirSync(traces);
+  writeFileSync(join(traces, 'seed.txt'), 'seed');
+  let tail = Promise.resolve();
+  t.after(async () => {
+    const jobs = [];
+    for (let i = 0; i < 32; i += 1) {
+      const session = join(traces, `session_${i}`);
+      jobs.push(mkdir(session).then(() => writeFile(join(session, 'e.json'), 'x')).catch(() => {}));
+    }
+    tail = Promise.all(jobs);
+    await waitForPath(join(traces, 'session_0', 'e.json'));
+  });
+  await runHook(hook);
+  await tail;
+  assert.equal(existsSync(dir), false);
 });
