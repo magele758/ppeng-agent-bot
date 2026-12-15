@@ -6,9 +6,9 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import {
   RawAgentRuntime,
   reconcileSessionUnknownSteps,
@@ -17,12 +17,11 @@ import {
 } from '../dist/exports/public.js';
 
 function makeTempDirs(t, prefix) {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
+  const dir = createTempDir(t, prefix);
   const repoRoot = join(dir, 'repo');
   const stateDir = join(dir, 'state');
   mkdirSync(repoRoot, { recursive: true });
   mkdirSync(stateDir, { recursive: true });
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   return { repoRoot, stateDir };
 }
 
