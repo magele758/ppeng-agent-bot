@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { parse } from 'yaml';
+import { DESKTOP_CI_RUNNERS, desktopCiMatrix } from '../lib/desktop-targets.mjs';
 test('mutation modules run independently and retain complete failure-gated baseline coverage [AC:ci-action-reliability#AC-6]', () => {
  const w = parse(readFileSync('.github/workflows/mutation.yml', 'utf8'));
  const config = JSON.parse(readFileSync('scripts/mutation/mutation.config.json', 'utf8'));
@@ -51,4 +52,70 @@ test('HTTP regression still fails the cloud gate and browser E2E is not run ther
  assert.equal(w.jobs.browser.strategy, undefined);
  for (const step of steps) assert.notEqual(step['continue-on-error'], true);
  assert.match(w.jobs.acceptance.steps.map(s => s.run ?? '').join('\n'), /--omit-runners e2e/);
+});
+
+const RETIRED_GH_RUNNERS = ['macos-12', 'macos-13', 'macos-14', 'ubuntu-20.04', 'windows-2019'];
+const RETIRED_RUNNER_RE = new RegExp(
+  `(?<![a-z0-9.])(${RETIRED_GH_RUNNERS.map(label => label.replaceAll('.', '\\.')).join('|')})(?![0-9.])`,
+  'i',
+);
+
+function collectStrings(value) {
+  if (typeof value === 'string') return [value];
+  if (!value || typeof value !== 'object') return [];
+  return Object.values(value).flatMap(collectStrings);
+}
+
+function findRetiredRunnerHits(sourceLabel, value) {
+  const hits = [];
+  for (const raw of collectStrings(value)) {
+    const match = raw.match(RETIRED_RUNNER_RE);
+    if (match) hits.push(`${sourceLabel}: "${raw}" (retired ${match[1]})`);
+  }
+  return hits;
+}
+
+function scanWorkflowJobs(fileName, jobs) {
+  const hits = [];
+  for (const [jobId, job] of Object.entries(jobs)) {
+    hits.push(...findRetiredRunnerHits(`${fileName}#jobs.${jobId}.runs-on`, job?.['runs-on']));
+    hits.push(...findRetiredRunnerHits(`${fileName}#jobs.${jobId}.strategy.matrix`, job?.strategy?.matrix));
+  }
+  return hits;
+}
+
+function scanDesktopTargets() {
+  const hits = [];
+  const runners = Object.entries(DESKTOP_CI_RUNNERS);
+  assert.ok(runners.length > 0, 'expected DESKTOP_CI_RUNNERS entries');
+  for (const [targetId, runner] of runners) {
+    hits.push(...findRetiredRunnerHits(`DESKTOP_CI_RUNNERS[${targetId}].os`, runner?.os));
+  }
+  const matrix = desktopCiMatrix('all');
+  assert.ok(matrix.length > 0, 'expected desktopCiMatrix("all") entries');
+  for (const row of matrix) {
+    hits.push(...findRetiredRunnerHits(`desktopCiMatrix('all')[${row.id}].os`, row?.os));
+  }
+  return hits;
+}
+
+test('workflows and desktop target matrix never reference retired GitHub Actions runners', () => {
+  const workflowFiles = readdirSync('.github/workflows')
+    .filter(name => name.endsWith('.yml') || name.endsWith('.yaml'))
+    .sort();
+  assert.ok(workflowFiles.length > 0, 'expected workflow files under .github/workflows');
+  const violations = [];
+  for (const name of workflowFiles) {
+    const workflow = parse(readFileSync(`.github/workflows/${name}`, 'utf8'));
+    violations.push(...scanWorkflowJobs(name, workflow?.jobs ?? {}));
+  }
+  violations.push(...scanDesktopTargets());
+  assert.deepEqual(violations, []);
+});
+
+test('quick gate enforces temp-dir cleanup contract and desktop runner target tests', () => {
+  const source = readFileSync('scripts/ci/quick-gate.mjs', 'utf8');
+  for (const file of ['scripts/test/create-temp-dir.test.mjs', 'scripts/desktop/test/targets.test.mjs']) {
+    assert.ok(source.includes(file), `quick-gate.mjs missing ${file}`);
+  }
 });
