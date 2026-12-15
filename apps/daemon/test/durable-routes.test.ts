@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { RawAgentRuntime } from '@ppeng/agent-core';
 import { durableRoutes } from '../dist/routes/durable.js';
 
@@ -34,12 +34,11 @@ function createInvoker(runtime: RawAgentRuntime) {
 }
 
 test('durable daemon routes expose settings, session inspection, signal wake, reconcile, resolve, rollback, and fork [AC:durable-tx-tree-and-ui#AC-2] [AC:durable-tx-tree-and-ui#AC-3]', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'durable-routes-'));
+  const dir = createTempDir(t, 'durable-routes-');
   const repoDir = join(dir, 'repo');
   const stateDir = join(dir, 'state');
   mkdirSync(repoDir, { recursive: true });
   mkdirSync(stateDir, { recursive: true });
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
 
   const runtime = new RawAgentRuntime({
     repoRoot: repoDir,
@@ -55,6 +54,7 @@ test('durable daemon routes expose settings, session inspection, signal wake, re
       },
     },
   });
+  t.after(() => runtime.destroy());
   const invoke = createInvoker(runtime);
 
   // Settings GET & PATCH
