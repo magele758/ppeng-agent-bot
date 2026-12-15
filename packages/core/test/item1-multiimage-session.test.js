@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { PassThrough } from 'node:stream';
 import { deflateSync } from 'node:zlib';
 import { RawAgentRuntime } from '../dist/index.js';
@@ -81,14 +81,13 @@ class CaptureAdapter {
 }
 
 function setup(t, adapter = new CaptureAdapter()) {
-  const root = mkdtempSync(join(tmpdir(), 'item1-mis-'));
+  const root = createTempDir(t, 'item1-mis-');
   const saved = { keyframe: process.env.RAW_AGENT_IMAGE_KEYFRAME_MODEL, hot: process.env.RAW_AGENT_IMAGE_HOT_LIMIT };
   process.env.RAW_AGENT_IMAGE_KEYFRAME_MODEL = '0';
   delete process.env.RAW_AGENT_IMAGE_HOT_LIMIT;
   const rt = new RawAgentRuntime({ repoRoot: root, stateDir: root, modelAdapter: adapter });
   t.after(async () => {
     await rt.destroy();
-    rmSync(root, { recursive: true, force: true });
     for (const [key, name] of [['keyframe', 'RAW_AGENT_IMAGE_KEYFRAME_MODEL'], ['hot', 'RAW_AGENT_IMAGE_HOT_LIMIT']]) {
       if (saved[key] === undefined) delete process.env[name];
       else process.env[name] = saved[key];

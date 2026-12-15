@@ -1,9 +1,8 @@
 import { registerHooks } from 'node:module';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { SqliteStateStore } from '../dist/storage.js';
 import { requestHumanRun } from '../dist/session/human-continuation.js';
@@ -22,9 +21,9 @@ registerHooks({
 const { prepareGoalIntake } = await import('../src/bots/goals/runtime-host.ts');
 
 function openChat(t: { after(fn: () => void): void }) {
-  const dir = mkdtempSync(join(tmpdir(), 'goal-intake-hot-'));
+  const dir = createTempDir(t, 'goal-intake-hot-');
   const store = new SqliteStateStore(join(dir, 'state.db'));
-  t.after(() => { store.db.close(); rmSync(dir, { recursive: true, force: true }); });
+  t.after(() => { store.db.close(); });
   const session = store.createSession({
     title: 'Bot',
     mode: 'chat',
