@@ -521,6 +521,7 @@ export class RawAgentRuntime {
   private readonly activeUploadControllers = new Map<string, Set<AbortController>>();
   /** Tracks sessions currently in runSession() to prevent concurrent runs on the same session. */
   private readonly runningSessions = new Map<string, Promise<SessionRecord>>();
+  private destroyed = false;
   private readonly pendingTraceWrites = new Map<string, Set<Promise<void>>>();
   /** Late subscribers (Lab follow after ask_user) receive chunks from the in-flight run. */
   private readonly modelStreamListeners = new Map<string, Set<(chunk: ModelStreamChunk) => void>>();
@@ -2639,6 +2640,7 @@ export class RawAgentRuntime {
     await this.skillManagement.close();
     await this.factoryService?.close();
     await this.computerUse.close();
+    this.destroyed = true;
     // Writes still queued must land before the store closes, or replay loses them.
     // Turns aborted below can queue one more prepare; beforeClose flushes that too.
     flushPreparedContextSnapshots(this.store);
@@ -2655,10 +2657,19 @@ export class RawAgentRuntime {
         }
       }
     });
+    await this.drainPendingTraceWrites();
+  }
+
+  private async drainPendingTraceWrites(): Promise<void> {
+    while (this.pendingTraceWrites.size > 0) {
+      const writes = [...this.pendingTraceWrites.values()].flatMap((pending) => [...pending]);
+      await Promise.allSettled(writes);
+    }
   }
 
   /** Trace JSONL on disk; optional PG fan-out when `EVENT_BUFFER_PROVIDER=redis_postgres`. */
   private emitTrace(sessionId: string, rawEvent: Omit<TraceEvent, 'ts' | 'sessionId'>): void {
+    if (this.destroyed) return;
     if (rawEvent.kind === 'startup_phase' && rawEvent.payload && foldStartupPhase(sessionId, rawEvent.payload)) return;
     if (rawEvent.kind === 'turn_end') {
       const session = this.store.getSession(sessionId);
@@ -2678,7 +2689,7 @@ export class RawAgentRuntime {
       settled();
       console.warn('[runtime] trace write failed', error);
     });
-    void mirrorTraceToLangfuse(this.store, sessionId, event);
+    void mirrorTraceToLangfuse(this.store, sessionId, event).catch(() => {});
   }
 
   private async mergedFilePolicy(): Promise<FileApprovalPolicy | undefined> {

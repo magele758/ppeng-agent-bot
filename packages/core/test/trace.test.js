@@ -1,8 +1,13 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
+import fsPromises from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { setImmediate } from 'node:timers/promises';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
+import { RawAgentRuntime } from '../dist/runtime.js';
 
 const { appendTraceEvent } = await import('../dist/stores/trace.js');
 
@@ -129,5 +134,88 @@ describe('trace module', () => {
         assert.equal(parsed[i].kind, kinds[i]);
       }
     });
+  });
+});
+
+function makeRuntime(t) {
+  const stateDir = createTempDir(t, 'ppeng-runtime-trace-');
+  const runtime = new RawAgentRuntime({
+    repoRoot: stateDir,
+    stateDir,
+    autoBootstrap: false,
+    modelAdapter: { name: 'trace-test' }
+  });
+  return { runtime, stateDir };
+}
+
+function blockTraceAppends(t, stateDir, sessionIds) {
+  const writes = sessionIds.map((sessionId) => ({
+    file: join(stateDir, 'traces', sessionId, 'events.jsonl'),
+    started: Promise.withResolvers(),
+    release: Promise.withResolvers()
+  }));
+  const appendFile = fsPromises.appendFile;
+  const mock = t.mock.method(fsPromises, 'appendFile', async (file, ...args) => {
+    const write = writes.find((entry) => entry.file === file);
+    if (write) {
+      write.started.resolve();
+      await write.release.promise;
+    }
+    return appendFile(file, ...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  });
+  return writes;
+}
+
+describe('RawAgentRuntime trace shutdown', () => {
+  it('waits for trace appends across sessions before state directory cleanup', async (t) => {
+    const { runtime, stateDir } = makeRuntime(t);
+    const sessionIds = ['first-session', 'second-session'];
+    const [first, second] = blockTraceAppends(t, stateDir, sessionIds);
+    const warn = t.mock.method(console, 'warn', () => {});
+    const storeClosed = Promise.withResolvers();
+    const close = runtime.store.db.close.bind(runtime.store.db);
+    t.mock.method(runtime.store.db, 'close', () => {
+      close();
+      storeClosed.resolve();
+    });
+
+    for (const sessionId of sessionIds) runtime.emitTraceEvent(sessionId, { kind: 'tool_end' });
+    const destroying = runtime.destroy();
+    try {
+      await Promise.all([first.started.promise, second.started.promise, storeClosed.promise]);
+      // Destruction has reached the trace drain. Give it a turn to settle if it skipped the writes.
+      const returned = destroying.then(() => true);
+      assert.equal(await Promise.race([returned, setImmediate(false)]), false);
+
+      first.release.resolve();
+      await runtime.listTraceEvents(sessionIds[0]);
+      assert.equal(await Promise.race([returned, setImmediate(false)]), false);
+
+      second.release.resolve();
+      await destroying;
+      assert.equal(JSON.parse(readFileSync(second.file, 'utf8')).kind, 'tool_end');
+      rmSync(stateDir, { recursive: true, force: true });
+      assert.equal(warn.mock.calls.some(({ arguments: [message] }) => message === '[runtime] trace write failed'), false);
+    } finally {
+      first.release.resolve();
+      second.release.resolve();
+      await Promise.allSettled([destroying, ...sessionIds.map((sessionId) => runtime.listTraceEvents(sessionId))]);
+    }
+  });
+
+  it('ignores late trace events after destroy without recreating the trace directory', async (t) => {
+    const { runtime, stateDir } = makeRuntime(t);
+    await runtime.destroy();
+    rmSync(stateDir, { recursive: true, force: true });
+
+    runtime.emitTraceEvent('late-session', { kind: 'tool_end' });
+    assert.deepEqual(await runtime.listTraceEvents('late-session'), []);
+    assert.equal(existsSync(join(stateDir, 'traces')), false);
+    assert.doesNotThrow(() => runtime.emitTraceEvent('late-session', { kind: 'turn_end' }));
   });
 });
