@@ -41,7 +41,7 @@ test('desktop matrix ships Apple Silicon macOS and Linux, not Windows [AC:no-win
   );
   const mac = desktopCiMatrix('mac-arm64');
   assert.deepEqual(mac, [
-    { id: 'mac-arm64', platform: 'mac', arch: 'arm64', os: 'macos-14', node_arch: 'arm64' }
+    { id: 'mac-arm64', platform: 'mac', arch: 'arm64', os: 'macos-15', node_arch: 'arm64' }
   ]);
   assert.equal(desktopCiMatrix('all').some((row) => row.platform === 'win'), false);
   assert.throws(() => desktopCiMatrix('win-x64'), /unknown desktop target/);
@@ -58,6 +58,19 @@ test('desktop workflow does not schedule Intel Mac or Windows packs [AC:no-windo
   assert.match(workflow, /不要加回 mac-x64/);
   assert.match(workflow, /不要加回 win-x64/);
   assert.match(workflow, /- mac-arm64/);
+});
+
+test('desktop workflow and matrix do not use retired macos-13 or macos-14 runners', () => {
+  const workflow = readFileSync(join(repoRoot, '.github/workflows/desktop.yml'), 'utf8');
+  const executable = workflow
+    .split('\n')
+    .filter((line) => !/^\s*#/.test(line))
+    .join('\n');
+  assert.doesNotMatch(executable, /macos-1[34]\b/);
+  for (const row of desktopCiMatrix('all')) {
+    assert.notEqual(row.os, 'macos-13');
+    assert.notEqual(row.os, 'macos-14');
+  }
 });
 
 test('parseDesktopTarget accepts amd64 alias and electron-builder flags', () => {

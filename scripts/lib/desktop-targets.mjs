@@ -8,7 +8,7 @@
  * Intel Mac (darwin x64 / mac-x64) is intentionally absent. The audience is
  * too small, and the old job (macos-14 + Node x64 under Rosetta) was slow.
  * Do not add mac-x64, a macos-13 runner, or an x86 macos-latest runner back
- * without a new product decision. Apple Silicon stays on macos-14 (arm64).
+ * without a new product decision. Apple Silicon uses macos-15 (arm64).
  */
 
 import { existsSync } from 'node:fs';
@@ -25,7 +25,7 @@ export const DESKTOP_TARGETS = [
 
 /** GitHub-hosted runner + setup-node architecture for each pack target. */
 export const DESKTOP_CI_RUNNERS = {
-  'mac-arm64': { os: 'macos-14', node_arch: 'arm64' },
+  'mac-arm64': { os: 'macos-15', node_arch: 'arm64' },
   'linux-x64': { os: 'ubuntu-latest', node_arch: 'x64' },
   'linux-arm64': { os: 'ubuntu-24.04-arm', node_arch: 'arm64' }
 };
