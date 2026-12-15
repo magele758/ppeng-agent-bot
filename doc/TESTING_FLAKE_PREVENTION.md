@@ -134,7 +134,7 @@ test('example', async (t) => {
 - 未改单测时零开销跳过；
 - 任一轮失败即阻断 quick-gate。
 
-同时，`scripts/ci/quick-gate.mjs` 每次 PR / push 都会运行 `scripts/test/create-temp-dir.test.mjs`（守护 `createTempDir` 延迟清理与 `ENOTEMPTY` 重试契约）、`scripts/desktop/test/targets.test.mjs` 与 `scripts/test/ci-action-reliability.test.mjs`（全仓拦截 `.github/workflows/*.yml` 与桌面矩阵引用已退役 GitHub Actions runner 镜像标签）。
+同时，`scripts/ci/quick-gate.mjs` 每次 PR / push 都会运行 `scripts/test/create-temp-dir.test.mjs`（守护 `createTempDir` 延迟清理与 `ENOTEMPTY` 重试契约）、`scripts/desktop/test/targets.test.mjs` 与 `scripts/test/ci-action-reliability.test.mjs`（全仓拦截 `.github/workflows/*.yml` 与桌面矩阵引用已退役 GitHub Actions runner 镜像标签，并通过 TypeScript AST 静态拦截 `packages/`、`apps/` 测试中手写 `mkdtemp*` + FIFO `t.after(rmSync)` 与 runtime/SQLite 销毁竞态的模式）。
 
 这和 release gate 里 `scripts/ci/retry-failed-tests.mjs` 的「失败文件重跑一次」不是同一件事：前者在合入前主动压测改动过的测试，后者处理已经失败的文件。flaky 默认仍判红，见 [CI.md](CI.md#flaky-单测策略)。
 
