@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SqliteStateStore } from '../dist/storage.js';
 import { createSidechatSchema, upgradeSidechatLearning } from '../dist/sidechat/schema.js';
 import { DatabaseSync } from 'node:sqlite';
@@ -31,7 +30,7 @@ test('旧侧聊学习升级可重复且没有全文索引时仍有默认值', (t
 });
 
 test('另一连接编辑或再次凝练后旧结果不能覆盖批注 [AC:sidechat-concurrency#AC-1]', (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'sidechat-note-race-'));
+  const dir = createTempDir(t, 'sidechat-note-race-');
   const path = join(dir, 'runtime.sqlite');
   const first = new SqliteStateStore(path);
   const second = new SqliteStateStore(path);
@@ -40,7 +39,6 @@ test('另一连接编辑或再次凝练后旧结果不能覆盖批注 [AC:sidech
     second.sidechats.releaseWorker();
     first.db.close();
     second.db.close();
-    rmSync(dir, { recursive: true, force: true });
   });
   const session = first.createSession({ mode: 'chat', agentId: 'general', title: '并发学习' });
   const { thread } = first.sidechats.start('alice', input(session.id));
@@ -130,8 +128,7 @@ test('重复创建、重试和延迟到达的旧回复不能覆盖当前生成 [
 });
 
 test('重启只恢复无人执行的生成，保留部分答案，其他实例可继续生成 [AC:sidechat#AC-6]', (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'sidechat-restart-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = createTempDir(t, 'sidechat-restart-');
   const path = join(dir, 'runtime.sqlite');
   const writer = new SqliteStateStore(path);
   const peer = new SqliteStateStore(path);
@@ -194,8 +191,7 @@ test('检索支持短词、字面符号、重建、整句优先排序和分组�
 });
 
 test('详情读取期间另一连接完成回复，状态与消息仍来自同一快照 [AC:sidechat#AC-6]', (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'sidechat-read-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = createTempDir(t, 'sidechat-read-');
   const dbPath = join(dir, 'runtime.sqlite');
   const writer = new SqliteStateStore(dbPath);
   const reader = new SqliteStateStore(dbPath);

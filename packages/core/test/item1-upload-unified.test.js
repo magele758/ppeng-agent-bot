@@ -2,9 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { Readable } from 'node:stream';
 import { crc32 } from 'node:zlib';
 import { RawAgentRuntime } from '../dist/index.js';
@@ -145,13 +143,12 @@ function listen(files) {
 }
 
 function openEnv(t) {
-  const root = mkdtempSync(join(tmpdir(), 'upload-unified-'));
+  const root = createTempDir(t, 'upload-unified-');
   const runtime = new RawAgentRuntime({ repoRoot: root, stateDir: root });
   const svc = new AttachmentIngestService({ store: runtime.store, stateDir: root, log: createLogger('upload-unified') });
   const session = runtime.createChatSession({ title: 'upload-unified' });
   t.after(async () => {
     await runtime.destroy();
-    rmSync(root, { recursive: true, force: true });
   });
   return { root, runtime, svc, session };
 }

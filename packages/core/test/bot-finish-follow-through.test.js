@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SqliteStateStore } from '../dist/storage.js';
 import { RawAgentRuntime } from '../dist/runtime.js';
 import { builtinAgents } from '../dist/builtin-agents.js';
@@ -18,9 +18,9 @@ import { endedWithAnswer, parseRunOutcome, runOutcomeFromEnd } from '../dist/ses
 const BOT = 'b';
 
 function openChat(t, options = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'finish-follow-'));
+  const dir = createTempDir(t, 'finish-follow-');
   const store = new SqliteStateStore(join(dir, 'state.db'));
-  t.after(() => { store.db.close(); rmSync(dir, { recursive: true, force: true }); });
+  t.after(() => { store.db.close(); });
   const session = store.createSession({ title: 'Bot', mode: 'chat', agentId: 'general', metadata: { botId: BOT, canonicalBotChat: true } });
   const service = new BotGoalService(store, Date.now, session.id);
   const runs = [];
@@ -441,7 +441,7 @@ test('a turn-limit end is its own reason and still counts as an answered end whe
 });
 
 function turnLimitRuntime(t, options) {
-  const root = mkdtempSync(join(tmpdir(), 'finish-turn-limit-'));
+  const root = createTempDir(t, 'finish-turn-limit-');
   let step = 0;
   const lastTurns = [];
   const rt = new RawAgentRuntime({
@@ -462,7 +462,7 @@ function turnLimitRuntime(t, options) {
       },
     },
   });
-  t.after(async () => { await rt.destroy(); rmSync(root, { recursive: true, force: true }); });
+  t.after(async () => { await rt.destroy(); });
   const bot = rt.createBot({ name: 'turn-limit' });
   const sid = rt.openBot(bot.id).sessionId;
   rt.store.setDaemonControl('tool_exposure_settings', { mode: 'full', pinnedGroups: {} });
@@ -547,7 +547,7 @@ test('a completion judge that fails is traced as let through and a turn-limit re
 });
 
 test('a goal-less bot turn that promises more work is pushed on by the runtime end to end [AC:bot-finish-follow-through#AC-4]', { timeout: 30_000 }, async (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'finish-e2e-'));
+  const root = createTempDir(t, 'finish-e2e-');
   let step = 0;
   let judged = 0;
   const rt = new RawAgentRuntime({
@@ -570,7 +570,7 @@ test('a goal-less bot turn that promises more work is pushed on by the runtime e
       },
     },
   });
-  t.after(async () => { await rt.destroy(); rmSync(root, { recursive: true, force: true }); });
+  t.after(async () => { await rt.destroy(); });
   const bot = rt.createBot({ name: 'finish-e2e' });
   const sid = rt.openBot(bot.id).sessionId;
   rt.store.setDaemonControl('tool_exposure_settings', { mode: 'full', pinnedGroups: {} });
