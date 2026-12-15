@@ -81,5 +81,5 @@ export async function maybeExportOtelSpan(
   } catch {
     /* ignore export failures */
   }
-  void appendTraceEvent(stateDir, sessionId, { kind: 'otel_proxy', payload: { name, endpoint } });
+  void appendTraceEvent(stateDir, sessionId, { kind: 'otel_proxy', payload: { name, endpoint } }).catch(() => {});
 }
