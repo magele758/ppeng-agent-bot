@@ -472,6 +472,49 @@ function writeSteerNote(store: SqliteStateStore, sessionId: string, nonce: strin
   }
 }
 
+const TOOL_MEDIA_OBSERVATION = '[Tool observations: media returned by tools';
+
+function userPartText(parts: readonly MessagePart[] | undefined): string {
+  return (parts ?? []).flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n');
+}
+
+function isToolMediaRow(message: { parts?: readonly MessagePart[] }): boolean {
+  return userPartText(message.parts).trimStart().startsWith(TOOL_MEDIA_OBSERVATION);
+}
+
+/** Parent user parts that opened this goal. Tool-observation rows are not triggers. */
+export function resolveGoalTriggerParts(
+  store: {
+    readHistoryById(sessionId: string, messageId: string): { parts?: MessagePart[] } | undefined;
+    foldMessages(sessionId: string): Array<{ role: string; parts: MessagePart[] }>;
+  },
+  sessionId: string,
+  sourceMessageId?: string
+): MessagePart[] | undefined {
+  const sourced = sourcedTriggerParts(store, sessionId, sourceMessageId);
+  if (sourced) return sourced;
+  return latestUserTrigger(store.foldMessages(sessionId));
+}
+
+function sourcedTriggerParts(
+  store: { readHistoryById(sessionId: string, messageId: string): { parts?: MessagePart[] } | undefined },
+  sessionId: string,
+  sourceMessageId?: string
+): MessagePart[] | undefined {
+  if (!sourceMessageId) return undefined;
+  const message = store.readHistoryById(sessionId, sourceMessageId);
+  return message?.parts?.length ? message.parts : undefined;
+}
+
+function latestUserTrigger(messages: Array<{ role: string; parts: MessagePart[] }>): MessagePart[] | undefined {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (!message || message.role !== 'user' || isToolMediaRow(message)) continue;
+    return message.parts;
+  }
+  return undefined;
+}
+
 export class RawAgentRuntime {
   private readonly log = createLogger('runtime');
   readonly repoRoot: string;
@@ -968,7 +1011,7 @@ export class RawAgentRuntime {
             botId:scope.botId,botGoalId:request.goalId,botGoalScopeSessionId:scope.sessionId,botGoalWorker:true,
             botGoalWorkerRevision:request.revision,botGoalWorkerExecutionId:request.executionId,botGoalWorkerFence:execution.fence,
             taskRunMode:workerTaskRunMode(goal, request.taskMode),...(request.strategy==='ptc'?{orchestrationEngine:'ptc'}:{})}});
-        this.store.appendMessage(child.id,'user',forkOpeningMessage({store:this.store,parentSessionId:context.session.id,childSessionId:child.id,taskText:request.task}));
+        this.store.appendMessage(child.id,'user',forkOpeningMessage({store:this.store,parentSessionId:context.session.id,childSessionId:child.id,taskText:request.task,triggerParts:resolveGoalTriggerParts(this.store,context.session.id,goal.sourceMessageId)}));
         this.store.enqueueSteer(child.id,'[goal worker] You are the isolated executor already launched for this objective. The parent has fulfilled the request to delegate to an independent subtask. Perform the concrete deliverable and verify it yourself; do not delegate the same objective again. Preserve every artifact, constraint and completion condition in the task.',{role:'system',key:'goal-worker-role'});
         this.emitTrace(context.session.id, childSessionTrace(child.id, 'bot-goal-worker'));
         void this.runSession(child.id).catch(error=>this.log.warn('Goal worker failed',{sessionId:child.id,error:String(error)}));

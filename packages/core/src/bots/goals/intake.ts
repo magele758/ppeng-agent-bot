@@ -89,12 +89,21 @@ function isResponseLanguagePreference(text: string): boolean {
     || /^(?:please\s+)?(?:always\s+)?(?:reply|respond|answer)\s+(?:to me\s+)?in\s+(?:chinese|english)(?:\s+from now on)?[!.\s]*$/i.test(text);
 }
 
+/** HTTP media placeholder with no task text. Real requests that mention images stay goals. */
+function isBareMediaPlaceholder(text: string): boolean {
+  return /^\((?:image|attachment)\)$/i.test(text);
+}
+function isOpeningChat(text: string): boolean {
+  if (!text || isBareMediaPlaceholder(text)) return true;
+  return /^(?:谢谢|多谢|好的|收到|你好|thanks?|thank you|hello|hi)[！!。.\s]*$/i.test(text);
+}
+
 /** Explicit targeting wins; unresolved references are left for the service to clarify. */
 export function classifyGoalMessage(raw: string): GoalMessageIntent {
   const target = raw.match(targetPattern);
   const text = (target ? raw.slice(target[0].length) : raw).trim();
   const base = { ...(target ? { goalId: target[1]! } : {}), text };
-  if (!text || /^(谢谢|多谢|好的|收到|你好|thanks?|thank you|hello|hi)[！!。.\s]*$/i.test(text)) return { kind: 'chat', ...base };
+  if (isOpeningChat(text)) return { kind: 'chat', ...base };
   const followup = shortFollowupKind(text, !!target);
   if (followup) return { kind: followup, ...base };
 
@@ -654,6 +663,7 @@ export function isReadOnlyLookupBotWork(text: string): boolean {
 
 /** Analysis, explanation, or inspection the current Bot can finish in this chat. A stated delivery still stays a goal. */
 export function isSelfContainedBotWork(text: string): boolean {
+  if (isBareMediaPlaceholder(text.trim())) return true;
   if (hasStatedOutcome(text) || isolatedHandoff.test(text)) return false;
   if (isHistoricalResultQuery(text)) return true;
   if (deliveryWork.test(text) || hasSpecialistWork(text) || hasExternalActionWork(text)) return false;
