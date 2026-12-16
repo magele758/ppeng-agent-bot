@@ -328,7 +328,7 @@ test(`shared model menu hides env fallback and links to full model settings ${AC
   assert.match(menu, /class="lite-model-option is-selected"/);
   assert.match(menu, /grok-4\.7/);
   assert.doesNotMatch(menu, /hidden-env/);
-  assert.match(menu, /href="\/#\/settings\/models"/);
+  assert.match(menu, /href="\/full#\/settings\/models"/);
   assert.match(menu, /lite-model-setup-link/);
   const idle = renderComposer();
   assert.match(idle, /lite-model-trigger__label">grok-4\.7/);

@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 test('对话列边缘和正文留白 [AC:chat-column#AC-1] [AC:chat-column#AC-2] [AC:chat-column#AC-3]', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/full');
   await page.locator('.lab-shell').first().waitFor();
   const fixture = page.locator('#column-fixture');
   await page.evaluate(() => {

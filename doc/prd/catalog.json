@@ -2354,7 +2354,7 @@
     },
     {
       "id": "lite-minimal-console",
-      "title": "极简风格独立前端体系 (/lite) 与配置共享",
+      "title": "极简控制台默认首页与配置共享",
       "requirement": "给项目前端界面加一个新的页面体系，老的保留，新建一套（全部重建），用极简风格来使用，\n配置也尽量少，可以去当前复杂模式里去配置，2套页面配置复用，新的页面风格要求极简，\n只保留核心功能即可。",
       "verificationStage": "software",
       "file": "acceptance/lite-minimal-console.yaml"

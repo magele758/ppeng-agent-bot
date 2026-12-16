@@ -3,7 +3,7 @@ import { test, expect } from '@playwright/test';
 for (const width of [360, 390, 430]) {
   test(`mobile navigation and full-width chat at ${width} [AC:mobile-console#AC-1]`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 });
-    await page.goto('/');
+    await page.goto('/full');
     await expect(page.locator('.play-sidebar')).toBeHidden();
     const main = await page.locator('.chat-panel:visible').boundingBox();
     expect(main!.width).toBeGreaterThan(width - 32);
@@ -21,7 +21,7 @@ for (const width of [360, 390, 430]) {
 
 test('mobile sessions preserve draft [AC:mobile-console#AC-2]', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/');
+  await page.goto('/full');
   const input = page.locator('.chat-composer-input:visible');
   await input.fill('手机端未发送草稿');
   const toggle = page.getByTestId('mobile-sessions-toggle');
@@ -55,7 +55,7 @@ test('mobile settings and appearance tools [AC:mobile-console#AC-3]', async ({ p
 
 test('desktop keeps split layout [AC:mobile-console#AC-4]', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto('/');
+  await page.goto('/full');
   await expect(page.locator('.play-sidebar')).toBeVisible();
   await expect(page.getByTestId('mobile-sessions-toggle')).toBeHidden();
   const sidebar = await page.locator('.play-sidebar').boundingBox();
@@ -66,7 +66,7 @@ test('desktop keeps split layout [AC:mobile-console#AC-4]', async ({ page }) => 
 test('mobile saved desktop collapse keeps labels and session selection works [AC:mobile-console#AC-1] [AC:mobile-console#AC-2]', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.addInitScript(() => { localStorage.setItem('lab.railCollapsed', '1'); localStorage.setItem('lab.locale', 'en'); });
-  await page.goto('/');
+  await page.goto('/full');
   await expect(page.locator('.lab-rail__label').filter({ hasText: 'Knowledge & Memory' })).toBeVisible();
   await page.getByTestId('mobile-sessions-toggle').click();
   const row = page.locator('#sessionListMini .session-item__body:visible').first();

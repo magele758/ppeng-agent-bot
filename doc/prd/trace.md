@@ -3453,10 +3453,12 @@ iCloud 知识库目录可以保存，不存在的目录要说明找不到
 
 ### lite-minimal-console
 
-极简风格独立前端体系 (/lite) 与配置共享
+极简控制台默认首页与配置共享
 
 - `apps/web-console/components/lite/LiteSidebar.test.ts`
 - `apps/web-console/components/lite/LiteWorkspace.test.ts`
+- `apps/web-console/components/shell/Rail.settings-icon.test.ts`
+- `apps/web-console/lib/home-route.test.ts`
 - `apps/web-console/lib/lite/session-list.test.ts`
 - `apps/web-console/styles/lite.test.ts`
 - `e2e/lite-console.spec.ts`

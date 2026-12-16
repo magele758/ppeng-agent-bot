@@ -697,7 +697,7 @@
 
 需求正文见 [other](other.md)。
 
-- `lite-minimal-console` 极简风格独立前端体系 (/lite) 与配置共享
+- `lite-minimal-console` 极简控制台默认首页与配置共享
 
 ## literal（1）
 

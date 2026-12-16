@@ -25,25 +25,67 @@ test.afterEach(async ({ request }) => {
   }
 });
 
-test('full console and /lite switch both ways and keep the two-pane shell [AC:lite-minimal-console#AC-1]', async ({ page }) => {
-  await page.goto('/lite');
+test('the minimalist home and full console switch both ways without opening a menu [AC:lite-minimal-console#AC-1] [AC:lite-minimal-console#AC-7]', async ({ page }) => {
+  await page.goto('/');
   await expect(page.locator('.lite-root')).toBeVisible();
   await expect(page.locator('#lite-sidebar')).toBeVisible();
   await expect(page.locator('.lite-main')).toBeVisible();
   await expect(page.locator('.lite-welcome__title')).toHaveText('今天想一起处理什么？');
-  await expect(page.locator('.lite-console-switch')).toHaveAttribute('href', '/');
-  await expect(page.locator('.lite-sidebar__footer').getByRole('link', { name: '完整配置' })).toHaveAttribute('href', '/#/settings');
-  await expect(page.locator('.lite-sidebar__footer').getByRole('link', { name: '完整版' })).toHaveAttribute('href', '/');
+  await expect(page.locator('.lite-sidebar__footer').getByRole('link', { name: '完整配置' })).toHaveAttribute('href', '/full#/settings');
+  await expect(page.locator('.lite-sidebar__footer').getByRole('link', { name: '完整版' })).toHaveAttribute('href', '/full');
 
-  await page.locator('.lite-console-switch').click();
-  await expect(page).toHaveURL((url) => new URL(url).pathname === '/');
-  await page.getByTestId('rail-foot-trigger').click();
-  await expect(page.getByTestId('switch-to-lite')).toHaveText('极简模式');
-  await page.getByTestId('switch-to-lite').click();
-  await expect(page).toHaveURL((url) => new URL(url).pathname === '/lite');
+  await switchFromLiteToFull(page);
+  await switchFromFullToLite(page);
+  await expect(page.locator('#lite-sidebar')).toBeVisible();
+
+  await page.goto('/lite');
   await expect(page.locator('.lite-root')).toBeVisible();
   await expect(page.locator('#lite-sidebar')).toBeVisible();
 });
+
+test('the two console switches are visible within the mobile viewport [AC:lite-minimal-console#AC-7]', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/');
+  await expect(page.locator('.lite-root')).toBeVisible();
+
+  await switchFromLiteToFull(page);
+  await switchFromFullToLite(page);
+});
+
+test('legacy hash links and the explicit full route open the full console [AC:lite-minimal-console#AC-7]', async ({ page }) => {
+  await page.goto('/full');
+  await expect(page.locator('.lab-shell')).toBeVisible();
+  await expect(page.getByTestId('switch-to-lite')).toBeInViewport();
+
+  await page.goto('/');
+  await expect(page.locator('.lite-root')).toBeVisible();
+  await page.goto('/#/bot');
+  await expect(page.locator('#nav-bot')).toHaveAttribute('aria-current', 'page');
+  await page.goBack();
+  await expect(page.locator('.lite-root')).toBeVisible();
+  await page.goto('/#/settings');
+  await expect(page.locator('#section-settings')).toBeVisible();
+  await switchFromFullToLite(page);
+});
+
+async function switchFromLiteToFull(page: Page) {
+  const link = page.locator('.lite-console-switch');
+  await expect(link).toHaveAttribute('href', '/full');
+  await expect(link).toBeVisible();
+  await expect(link).toBeInViewport();
+  await link.click();
+  await expect(page.locator('.lab-shell')).toBeVisible();
+}
+
+async function switchFromFullToLite(page: Page) {
+  const link = page.getByTestId('switch-to-lite');
+  await expect(link).toHaveAttribute('href', '/');
+  await expect(link).toBeVisible();
+  await expect(link).toBeInViewport();
+  await link.click();
+  await expect(page).toHaveURL((url) => url.pathname === '/' && url.hash === '');
+  await expect(page.locator('.lite-root')).toBeVisible();
+}
 
 test('lite paper palette stays isolated and the narrow layout uses a drawer [AC:lite-minimal-console#AC-2]', async ({ page }) => {
   await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
@@ -106,7 +148,7 @@ test('lite reuses the same sessions, bots, models, theme, and language [AC:lite-
   const modelValues = litePickerValues(catalog);
   expect(modelValues.length).toBeGreaterThan(0);
 
-  await page.goto('/lite');
+  await page.goto('/');
   const row = page.locator(`[data-session-id="${sessionId}"]`);
   await expect(row).toContainText(title);
   for (const bot of bots) {
@@ -117,20 +159,18 @@ test('lite reuses the same sessions, bots, models, theme, and language [AC:lite-
   for (const value of modelValues) {
     await expect(page.locator(`.lite-model-option[data-model-value="${value}"]`)).toBeVisible();
   }
-  await expect(page.locator('.lite-model-setup-link')).toHaveAttribute('href', '/#/settings/models');
+  await expect(page.locator('.lite-model-setup-link')).toHaveAttribute('href', '/full#/settings/models');
   await page.keyboard.press('Escape');
 
   await page.locator('.lite-sidebar__footer').getByRole('link', { name: '完整配置' }).click();
-  await expect(page).toHaveURL(/#\/settings/);
+  await expect(page).toHaveURL((url) => url.pathname === '/full' && url.hash.startsWith('#/settings'));
   await expect(page.locator('#section-settings')).toBeVisible();
-  await page.getByTestId('rail-foot-trigger').click();
-  await page.getByTestId('switch-to-lite').click();
-  await expect(page).toHaveURL((url) => new URL(url).pathname === '/lite');
+  await switchFromFullToLite(page);
 
   await page.getByRole('button', { name: '界面偏好' }).click();
   const prefs = page.locator('#lite-prefs');
-  await expect(prefs.getByRole('link', { name: '去配置模型' })).toHaveAttribute('href', '/#/settings/models');
-  await expect(prefs.getByRole('link', { name: '完整配置' })).toHaveAttribute('href', '/#/settings');
+  await expect(prefs.getByRole('link', { name: '去配置模型' })).toHaveAttribute('href', '/full#/settings/models');
+  await expect(prefs.getByRole('link', { name: '完整配置' })).toHaveAttribute('href', '/full#/settings');
   await prefs.getByRole('button', { name: '深色', exact: true }).click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await expect.poll(async () => preferenceValue(request, 'theme')).toBe('dark');
