@@ -18,7 +18,7 @@ export interface LiteToolBlockProps {
 export function LiteToolBlock({ name, pending, failed, inputText, outputText, defaultOpen }: LiteToolBlockProps) {
   const { t } = useI18n();
   const [open, setOpen] = useState(defaultOpen);
-  const shown = shownToolName(name);
+  const shown = shownToolName(name, t('lite.toolUnknown'));
   return (
     <ToolShell
       open={open}
@@ -41,10 +41,10 @@ function toolStatusKey(pending: boolean, failed: boolean): MessageKey {
   return 'lite.toolCallDone';
 }
 
-function shownToolName(name: string): string {
+function shownToolName(name: string, fallback: string): string {
   const trimmed = name.trim();
   if (trimmed) return trimmed;
-  return 'tool';
+  return fallback;
 }
 
 function flipOpen(setOpen: (update: (value: boolean) => boolean) => void): void {

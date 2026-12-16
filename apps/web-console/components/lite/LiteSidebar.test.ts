@@ -161,7 +161,19 @@ function sidebarProps(extra: Record<string, unknown> = {}) {
   };
 }
 
-test('Lite sidebar and sticky header form the dual-column console and link back to / [AC:lite-minimal-console#AC-1]', () => {
+test('Lite header comparison switch opens the full console bot route [AC:lite-minimal-console#AC-7]', () => {
+  const header = markup(LiteHeader, headerProps);
+  const sidebar = markup(LiteSidebar, sidebarProps());
+  assert.match(header, /data-testid="switch-to-full"/);
+  assert.match(header, /href="\/#\/bot"/);
+  assert.match(header, /title="一键切换到旧版完整控制台对比体验或调整高级配置"/);
+  assert.match(header, />完整版</);
+  assert.match(sidebar, /href="\/#\/settings"/);
+  assert.match(sidebar, /href="\/#\/bot"/);
+  assert.match(sidebar, />完整版</);
+});
+
+test('Lite sidebar and sticky header form the dual-column console and link to the full console [AC:lite-minimal-console#AC-1]', () => {
   const sidebar = markup(LiteSidebar, sidebarProps());
   const header = markup(LiteHeader, headerProps);
   const css = readFileSync(join(webRoot, 'styles/lite.css'), 'utf8');
@@ -178,11 +190,12 @@ test('Lite sidebar and sticky header form the dual-column console and link back 
   assert.match(sidebar, />⌘K</);
   assert.match(sidebar, /发布计划/);
   assert.match(sidebar, /href="\/#\/settings"/);
-  assert.match(sidebar, /href="\/"/);
+  assert.match(sidebar, /href="\/#\/bot"/);
   assert.match(header, /<header class="lite-header"/);
   assert.match(header, /class="lite-header__title"/);
   assert.match(header, />发布计划</);
-  assert.match(header, /class="lite-console-switch" href="\/"/);
+  assert.match(header, /data-testid="switch-to-full"/);
+  assert.match(header, /class="lite-console-switch" href="\/#\/bot"/);
   assert.match(header, />完整版</);
   assert.match(header, /aria-label="切换侧边栏"/);
   assert.match(header, /aria-expanded="true"/);

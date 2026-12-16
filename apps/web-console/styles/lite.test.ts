@@ -273,6 +273,23 @@ test('[AC:lite-minimal-console#AC-2] lite.css defines core editorial surfaces in
   assert.match(approvalBlock.slice(0, 420), /border:\s*1px solid var\(--lite-warn-border\)/);
 });
 
+test('[AC:lite-minimal-console#AC-2] [AC:lite-minimal-console#AC-7] brand badge and comparison switch keep readable monochrome contrast', () => {
+  const badge = liteCss.slice(liteCss.indexOf('.lite-root .lite-brand__badge'));
+  assert.match(badge.slice(0, 420), /border:\s*1px solid var\(--lite-border-strong\)/);
+  assert.match(badge.slice(0, 420), /color:\s*var\(--lite-text-secondary\)/);
+  assert.doesNotMatch(badge.slice(0, 420), /color:\s*var\(--lite-text-muted\)/);
+
+  const sw = liteCss.slice(liteCss.indexOf('.lite-root .lite-console-switch {'));
+  const hoverAt = sw.indexOf('.lite-root .lite-console-switch:hover');
+  const base = sw.slice(0, hoverAt);
+  const hover = sw.slice(hoverAt, hoverAt + 360);
+  assert.match(base, /border:\s*1px solid var\(--lite-border-strong\)/);
+  assert.match(base, /color:\s*var\(--lite-text\)/);
+  assert.match(hover, /background:\s*var\(--lite-surface-active\)/);
+  assert.match(hover, /border-color:\s*var\(--lite-text-secondary\)/);
+  assert.doesNotMatch(stripComments(sw.slice(0, 700)), /(?:linear|radial|conic)-gradient\s*\(/i);
+});
+
 test('[AC:lite-minimal-console#AC-2] LiteIcons renders thin-stroke geometric inline SVGs without third-party icon libraries', () => {
   // No generic third-party icon libraries imported
   assert.doesNotMatch(iconsSource, /lucide-react|react-icons|@heroicons|feather-icons/i);
