@@ -31,7 +31,8 @@ import type {
   SessionRecord,
   TaskRecord
 } from '../types.js';
-import { forkOpeningMessage, inheritForkRetrievalMetadata, latestUserTriggerParts } from '../bots/fork-inheritance.js';
+import { cleanupForkCopiedFiles, forkOpeningMessage, inheritForkRetrievalMetadata, latestUserTriggerParts } from '../bots/fork-inheritance.js';
+import { sharedMessageVisible } from '../bots/shared-context-isolation.js';
 import { inheritWorkspaceBinding, resolveEffectiveWorkspace, workspaceBindingFromMetadata } from '../workspace/index.js';
 import {
   botTeammatePermission,
@@ -212,6 +213,61 @@ function attachDurableParentMeta(childMeta: Record<string, unknown>, context: Ru
   childMeta.durableAbandonOnRestart = true;
 }
 
+function visibleParentTriggerParts(store: SqliteStateStore, parentSessionId: string) {
+  const visible = store
+    .foldMessages(parentSessionId)
+    .filter((message) => sharedMessageVisible(store, parentSessionId, message));
+  return latestUserTriggerParts(visible);
+}
+
+function createSubagentWithOpening(
+  host: SpawnHost,
+  context: RunContext,
+  input: {
+    title: string;
+    agentId: string;
+    childMeta: Record<string, unknown>;
+    scratchCopy: ReturnType<typeof copyScratchOnSpawn>;
+    scratchKeyFilter?: (key: string) => boolean;
+    taskText: string;
+  }
+): SessionRecord {
+  const copiedFiles: string[] = [];
+  const runTx = <T>(fn: () => T): T =>
+    typeof host.store.transaction === 'function' ? host.store.transaction(fn) : fn();
+  try {
+    return runTx(() => {
+      const subagent = host.store.createSession({
+        title: input.title,
+        mode: 'subagent',
+        agentId: input.agentId,
+        taskId: context.task?.id,
+        parentSessionId: context.session.id,
+        background: false,
+        metadata: input.childMeta
+      });
+      if (input.scratchCopy === 'all') {
+        host.store.copySessionMemory(context.session.id, subagent.id, 'scratch');
+      } else if (input.scratchCopy === 'filter') {
+        host.store.copySessionMemory(context.session.id, subagent.id, 'scratch', input.scratchKeyFilter);
+      }
+      const opening = forkOpeningMessage({
+        store: host.store,
+        parentSessionId: context.session.id,
+        childSessionId: subagent.id,
+        taskText: input.taskText,
+        triggerParts: visibleParentTriggerParts(host.store, context.session.id),
+        copiedFiles
+      });
+      host.store.appendMessage(subagent.id, 'user', opening);
+      return subagent;
+    });
+  } catch (err) {
+    cleanupForkCopiedFiles(copiedFiles);
+    throw err;
+  }
+}
+
 export async function spawnSubagentOutcome(
   host: SpawnHost,
   context: RunContext,
@@ -255,43 +311,20 @@ export async function spawnSubagentOutcome(
   Object.assign(childMeta, inheritedExecutionMetadata(liveParent.metadata, liveParent.id));
   attachDurableParentMeta(childMeta, context);
 
-  const subagent = host.store.createSession({
-    title: `Subagent: ${role ?? parentAgent.role}`,
-    mode: 'subagent',
-    agentId,
-    taskId: context.task?.id,
-    parentSessionId: context.session.id,
-    background: false,
-    metadata: childMeta
-  });
-
   const scratchCopy = copyScratchOnSpawn(context.session.metadata, opts?.scratchKeyFilter);
-  if (scratchCopy === 'all') {
-    host.store.copySessionMemory(context.session.id, subagent.id, 'scratch');
-  } else if (scratchCopy === 'filter') {
-    host.store.copySessionMemory(
-      context.session.id,
-      subagent.id,
-      'scratch',
-      opts?.scratchKeyFilter
-    );
-  }
   const reviewHint =
     role === 'review' || role === 'evaluator' || role === 'reviewer'
       ? `\n\nWhen finished, include a line: confidence: <0-100>`
       : '';
   const taskText = `${prompt}${reviewHint}`;
-  host.store.appendMessage(
-    subagent.id,
-    'user',
-    forkOpeningMessage({
-      store: host.store,
-      parentSessionId: context.session.id,
-      childSessionId: subagent.id,
-      taskText,
-      triggerParts: latestUserTriggerParts(host.store.foldMessages(context.session.id))
-    })
-  );
+  const subagent = createSubagentWithOpening(host, context, {
+    title: `Subagent: ${role ?? parentAgent.role}`,
+    agentId,
+    childMeta,
+    scratchCopy,
+    scratchKeyFilter: opts?.scratchKeyFilter,
+    taskText
+  });
   const cancelChild = () => host.cancelSession?.(subagent.id);
   if (opts?.signal?.aborted) throw new Error('Subagent spawn aborted');
   opts?.signal?.addEventListener('abort', cancelChild, { once: true });

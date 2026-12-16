@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { deflateSync } from 'node:zlib';
@@ -513,5 +513,207 @@ test('concurrent fork keeps a child-owned non-image attachment [AC:bot-multiimag
     ]
   });
   const sanitizedText = sanitized.find((part) => part.type === 'text');
-  assert.equal(sanitizedText?.attachmentRefs, undefined, 'foreign and missing attachmentRefs must be dropped');
+  assert.ok(sanitizedText, 'sanitized opening retains text part');
+  assert.equal(sanitizedText.text, 'check only own attachment');
+  assert.equal(sanitizedText.attachmentRefs, undefined, 'foreign and missing attachmentRefs must be dropped');
+});
+
+test('continuation child dispatching goal_dispatch passes trigger images to final worker unless revoked [AC:bot-multiimage-flow-fixes#AC-2] [AC:bot-multiimage-flow-fixes#AC-5]', async (t) => {
+  const objective = '续跑后再派发隔离执行者按两张图修复';
+
+  const runCombo = async (name, revokeBeforeDispatch) => {
+    const adapter = new CaptureAdapter();
+    const runtime = runtimeWith(t, adapter);
+    const origRunTurn = adapter.runTurn.bind(adapter);
+    let releaseCont = () => {};
+    const contGate = new Promise((resolve) => {
+      releaseCont = resolve;
+    });
+    adapter.runTurn = async (input) => {
+      adapter.calls.push(input);
+      if (runtime.store.getSession(input.sessionId)?.metadata?.spawnSource === 'bot-goal-continuation') {
+        await contGate;
+        return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'ok' }] };
+      }
+      return origRunTurn(input);
+    };
+    const { bot, sid } = openBot(runtime, name);
+    const seed = await seedIndexedTrigger(runtime, sid, objective, revokeBeforeDispatch ? 95 : 91, 99);
+    const service = new BotGoalService(runtime.store, Date.now, sid);
+    const goal = service.create({
+      botId: bot.id,
+      sessionId: sid,
+      title: objective,
+      objective,
+      sourceMessageId: seed.sourceMessageId,
+      resumeRequested: true
+    });
+    await tickBotGoals(runtime.goalRuntimeHost());
+    const cont = continuationChild(runtime, goal.id);
+    assert.ok(cont, 'continuation child spawned');
+    await until(() => adapter.calls.find((item) => item.sessionId === cont.id));
+    if (revokeBeforeDispatch) revokeMessage(runtime.store, sid, seed.user);
+
+    const dispatchTool = runtime.tools.find((item) => item.name === 'goal_dispatch');
+    const dispatchRes = JSON.parse((await dispatchTool.execute({
+      session: runtime.store.getSession(cont.id),
+      agent: runtime.store.getAgent(bot.agentId),
+      repoRoot: runtime.repoRoot,
+      stateDir: runtime.stateDir
+    }, { preferredStrategy: 'subagent' })).content);
+    assert.equal(dispatchRes.status, 'waiting', JSON.stringify(dispatchRes));
+    const workerId = dispatchRes.reference.slice('session:'.length);
+    const workerOpening = openingUser(runtime.store, workerId);
+    const workerCall = await until(() => adapter.calls.find((item) => item.sessionId === workerId));
+    const workerUrls = await resolvedUrls(workerCall);
+    releaseCont();
+    await until(() => runtime.store.getSession(workerId)?.status !== 'running');
+    await until(() => runtime.store.getSession(cont.id)?.status !== 'running');
+    return { seed, workerOpening, workerUrls };
+  };
+
+  const ok = await runCombo('ContThenDispatch', false);
+  assert.equal(imageParts(ok.workerOpening).length, 2, 'final worker receives both trigger images from continuation child');
+  assert.deepEqual(ok.workerUrls.urls.sort(), ok.seed.originalUrls.sort());
+  assert.equal(ok.workerUrls.urls.includes(ok.seed.newerUrl), false);
+
+  const revoked = await runCombo('ContThenDispatchRevoked', true);
+  assert.equal(imageParts(revoked.workerOpening).length, 0, 'revoked original trigger must not leak into worker');
+  assert.deepEqual(revoked.workerUrls.urls, []);
+});
+
+test('revoked shared exposure blocks spawn_subagent and concurrent fork image inheritance [AC:bot-multiimage-flow-fixes#AC-5]', async (t) => {
+  const adapter = new CaptureAdapter();
+  const runtime = runtimeWith(t, adapter);
+  const { bot, sid } = openBot(runtime, 'RevokedSubagent');
+  const img = await runtime.ingestImageBase64(sid, { dataBase64: png(103).toString('base64'), mimeType: 'image/png' });
+  runtime.sendUserMessage(sid, '请分析这张撤销前发过的图', { imageAssetIds: [img.id] });
+  const revokedUser = userWithImages(runtime.store, sid);
+  revokeMessage(runtime.store, sid, revokedUser);
+
+  // 1) Ordinary spawn_subagent must not copy revoked parent images.
+  const spawnTool = runtime.tools.find((item) => item.name === 'spawn_subagent');
+  const spawnRes = await spawnTool.execute({
+    session: runtime.store.getSession(sid),
+    agent: runtime.store.getAgent(bot.agentId),
+    repoRoot: runtime.repoRoot,
+    stateDir: runtime.stateDir
+  }, { prompt: '请独立核查文字要求' });
+  assert.equal(spawnRes.ok, true, spawnRes.content);
+  const subagentId = spawnRes.metadata?.childSessionId;
+  assert.ok(subagentId, 'subagent child session created');
+  assert.equal(imageParts(openingUser(runtime.store, subagentId)).length, 0, 'subagent must not inherit revoked parent image');
+  const subCall = await until(() => adapter.calls.find((item) => item.sessionId === subagentId));
+  assert.deepEqual((await resolvedUrls(subCall)).urls, []);
+
+  // 2) Concurrent fork skips revoked pending pieces and never copies revoked parent images.
+  const { sid: forkSid } = openBot(runtime, 'RevokedFork');
+  const host = {
+    store: runtime.store,
+    runSession: (id) => runtime.runSession(id),
+    log: { warn() {} }
+  };
+  runtime.sendUserMessage(forkSid, '父会话先占着前台', { autoRun: true });
+  applyConcurrentBotForks(host, forkSid, false);
+  const forkImg = await runtime.ingestImageBase64(forkSid, { dataBase64: png(104).toString('base64'), mimeType: 'image/png' });
+  runtime.sendUserMessage(forkSid, '撤销这条带图待处理消息', { imageAssetIds: [forkImg.id], autoRun: true });
+  const revokedPending = userWithImages(runtime.store, forkSid);
+  revokeMessage(runtime.store, forkSid, revokedPending);
+  const created = applyConcurrentBotForks(host, forkSid, true);
+  assert.equal(created.length, 0, 'revoked pending message must not spawn a concurrent fork');
+});
+
+test('fork preserves file attachments beyond 20 image refs and rolls back session and files on insert failure [AC:bot-multiimage-flow-fixes#AC-3]', async (t) => {
+  const adapter = new CaptureAdapter();
+  const runtime = runtimeWith(t, adapter);
+  const { sid } = openBot(runtime, 'ManyAttach');
+  const host = {
+    store: runtime.store,
+    runSession: (id) => runtime.runSession(id),
+    log: { warn() {} }
+  };
+  runtime.sendUserMessage(sid, '父会话先占着前台', { autoRun: true });
+  applyConcurrentBotForks(host, sid, false);
+
+  const ids = [];
+  for (let i = 0; i < 20; i += 1) {
+    const imgAtt = await runtime.ingestAttachmentBase64(sid, {
+      dataBase64: png(120 + i).toString('base64'),
+      fileName: `shot-${i}.png`,
+      mimeType: 'image/png'
+    });
+    ids.push(imgAtt.attachment.id);
+  }
+  const file1 = await runtime.ingestAttachmentBase64(sid, {
+    dataBase64: Buffer.from('trailing-file-alpha\n').toString('base64'),
+    fileName: 'alpha.txt',
+    mimeType: 'text/plain'
+  });
+  const file2 = await runtime.ingestAttachmentBase64(sid, {
+    dataBase64: Buffer.from('trailing-file-beta\n').toString('base64'),
+    fileName: 'beta.txt',
+    mimeType: 'text/plain'
+  });
+  ids.push(file1.attachment.id, file2.attachment.id);
+
+  runtime.sendUserMessage(sid, '', { attachmentIds: ids, autoRun: true });
+  const created = applyConcurrentBotForks(host, sid, true);
+  assert.equal(created.length, 1);
+  const childId = created[0];
+  const opening = openingUser(runtime.store, childId);
+  assert.equal(imageParts(opening).length, 20, 'all 20 images copied');
+  const textPart = opening.parts.find((part) => part.type === 'text');
+  assert.ok(textPart, 'opening retains text carrier');
+  assert.deepEqual(
+    (textPart.attachmentRefs ?? []).map((ref) => ref.name),
+    ['alpha.txt', 'beta.txt'],
+    'non-image file attachments after 20 images must not be truncated away'
+  );
+  await until(() => runtime.store.getSession(childId)?.status !== 'running');
+
+  // Rollback atomicity: fail the 2nd createAttachment call during fork and verify zero orphan session, DB rows, or copied files.
+  const { sid: failSid } = openBot(runtime, 'RollbackFork');
+  runtime.sendUserMessage(failSid, '父会话先占着前台', { autoRun: true });
+  applyConcurrentBotForks(host, failSid, false);
+  const failImg = await runtime.ingestImageBase64(failSid, { dataBase64: png(150).toString('base64'), mimeType: 'image/png' });
+  const okFile = await runtime.ingestAttachmentBase64(failSid, {
+    dataBase64: Buffer.from('first-file\n').toString('base64'),
+    fileName: 'first.txt',
+    mimeType: 'text/plain'
+  });
+  const boomFile = await runtime.ingestAttachmentBase64(failSid, {
+    dataBase64: Buffer.from('second-file\n').toString('base64'),
+    fileName: 'second.txt',
+    mimeType: 'text/plain'
+  });
+  runtime.sendUserMessage(failSid, '并发分支回滚验证', {
+    imageAssetIds: [failImg.id],
+    attachmentIds: [okFile.attachment.id, boomFile.attachment.id],
+    autoRun: true
+  });
+
+  const sessionsBefore = new Set(runtime.store.listSessions().map((s) => s.id));
+  const imgDirsBefore = new Set(existsSync(join(runtime.stateDir, 'images')) ? readdirSync(join(runtime.stateDir, 'images')) : []);
+  const attDirsBefore = new Set(existsSync(join(runtime.stateDir, 'attachments')) ? readdirSync(join(runtime.stateDir, 'attachments')) : []);
+
+  const origCreateAttachment = runtime.store.createAttachment.bind(runtime.store);
+  let attCalls = 0;
+  runtime.store.createAttachment = (record) => {
+    attCalls += 1;
+    if (attCalls === 2) throw new Error('simulated attachment insert failure');
+    return origCreateAttachment(record);
+  };
+  try {
+    assert.throws(() => applyConcurrentBotForks(host, failSid, true), /simulated attachment insert failure/);
+  } finally {
+    runtime.store.createAttachment = origCreateAttachment;
+  }
+
+  const sessionsAfter = runtime.store.listSessions().map((s) => s.id);
+  const orphanSessions = sessionsAfter.filter((id) => !sessionsBefore.has(id));
+  assert.deepEqual(orphanSessions, [], 'failed fork must roll back child session');
+  const imgDirsAfter = existsSync(join(runtime.stateDir, 'images')) ? readdirSync(join(runtime.stateDir, 'images')) : [];
+  const attDirsAfter = existsSync(join(runtime.stateDir, 'attachments')) ? readdirSync(join(runtime.stateDir, 'attachments')) : [];
+  assert.deepEqual(imgDirsAfter.filter((d) => !imgDirsBefore.has(d)), [], 'failed fork must clean up copied child image files');
+  assert.deepEqual(attDirsAfter.filter((d) => !attDirsBefore.has(d)), [], 'failed fork must clean up copied child attachment files');
 });

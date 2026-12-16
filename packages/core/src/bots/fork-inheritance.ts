@@ -5,8 +5,9 @@
  * transcript are not pasted into that text.
  */
 
-import { copyFileSync, existsSync, mkdirSync, unlinkSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, rmdirSync, unlinkSync } from 'node:fs';
 import { basename, dirname, extname, resolve, sep } from 'node:path';
+import { isToolMediaObservationMessage } from '@ppeng/agent-loop';
 import { createId, nowIso } from '../id.js';
 import type { AttachmentRecord } from '../ingestion/attachment-ingest-service.js';
 import type { ImageAssetRecord, ImagePart, MessagePart, SessionMessage, TextPart } from '../types.js';
@@ -21,6 +22,7 @@ export interface ImageBindStore {
   createImageAsset(asset: ImageAssetRecord): ImageAssetRecord;
   getAttachment?(id: string): AttachmentRecord | { sessionId: string; imageAssetId?: string } | undefined;
   createAttachment?(record: AttachmentRecord): AttachmentRecord;
+  transaction?<T>(fn: () => T): T;
   readonly dbPath?: string;
 }
 
@@ -92,10 +94,12 @@ function copyImagePart(part: ImagePart): ImagePart {
 
 function copyAttachmentRefs(parts: readonly MessagePart[] | undefined): NonNullable<TextPart['attachmentRefs']> {
   const refs: NonNullable<TextPart['attachmentRefs']> = [];
+  const seen = new Set<string>();
   for (const part of parts ?? []) {
     if (part.type !== 'text' || !part.attachmentRefs?.length) continue;
     for (const ref of part.attachmentRefs) {
-      if (refs.length >= 20) return refs;
+      if (seen.has(ref.id)) continue;
+      seen.add(ref.id);
       refs.push({ id: ref.id, name: ref.name });
     }
   }
@@ -125,7 +129,8 @@ export function forkOpeningParts(taskText: string, triggerParts?: readonly Messa
 export function latestUserTriggerParts(messages: readonly SessionMessage[]): MessagePart[] | undefined {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
-    if (message?.role === 'user') return message.parts;
+    if (!message || message.role !== 'user' || isToolMediaObservationMessage(message)) continue;
+    return message.parts;
   }
   return undefined;
 }
@@ -136,7 +141,31 @@ function resolveImageStateDir(store: ImageBindStore, stateDir?: string): string 
   return undefined;
 }
 
-function copyImageFile(stateDir: string, sourceRel: string, destRel: string): boolean {
+function tryRemoveEmptyDir(dir: string): void {
+  try {
+    rmdirSync(dir);
+  } catch {
+    // Directory is non-empty or already removed.
+  }
+}
+
+/** Remove copied fork asset files and their empty parent directories on rollback. */
+export function cleanupForkCopiedFiles(copiedFiles: readonly string[]): void {
+  for (let index = copiedFiles.length - 1; index >= 0; index -= 1) {
+    const abs = copiedFiles[index]!;
+    try {
+      unlinkSync(abs);
+    } catch {
+      // Best-effort rollback cleanup.
+    }
+    const dir = dirname(abs);
+    tryRemoveEmptyDir(dir);
+    const parent = dirname(dir);
+    if (basename(dirname(parent)) === 'attachments') tryRemoveEmptyDir(parent);
+  }
+}
+
+function copyImageFile(stateDir: string, sourceRel: string, destRel: string, copiedFiles?: string[]): boolean {
   const root = resolve(stateDir);
   const prefix = root.endsWith(sep) ? root : root + sep;
   const from = resolve(root, sourceRel);
@@ -145,15 +174,22 @@ function copyImageFile(stateDir: string, sourceRel: string, destRel: string): bo
   try {
     mkdirSync(dirname(to), { recursive: true });
     copyFileSync(from, to);
+    copiedFiles?.push(to);
     return true;
   } catch {
     return false;
   }
 }
 
-function childImageRel(stateDir: string | undefined, asset: ImageAssetRecord, childSessionId: string, id: string): string {
+function childImageRel(
+  stateDir: string | undefined,
+  asset: ImageAssetRecord,
+  childSessionId: string,
+  id: string,
+  copiedFiles?: string[]
+): string {
   const destRel = `images/${childSessionId}/${id}${extname(asset.localRelPath)}`;
-  if (!stateDir || !copyImageFile(stateDir, asset.localRelPath, destRel)) return asset.localRelPath;
+  if (!stateDir || !copyImageFile(stateDir, asset.localRelPath, destRel, copiedFiles)) return asset.localRelPath;
   return destRel;
 }
 
@@ -162,7 +198,8 @@ function rebindParentImage(
   stateDir: string | undefined,
   parentSessionId: string,
   childSessionId: string,
-  part: ImagePart
+  part: ImagePart,
+  copiedFiles?: string[]
 ): ImagePart | undefined {
   const asset = store.getImageAsset(part.assetId);
   if (!asset || asset.sessionId !== parentSessionId) return undefined;
@@ -171,7 +208,7 @@ function rebindParentImage(
     ...asset,
     id,
     sessionId: childSessionId,
-    localRelPath: childImageRel(stateDir, asset, childSessionId, id),
+    localRelPath: childImageRel(stateDir, asset, childSessionId, id, copiedFiles),
     derivedFromIds: [...(asset.derivedFromIds ?? []), asset.id],
     retentionTier: 'hot',
     lastAccessAt: nowIso()
@@ -189,19 +226,26 @@ export function bindInheritedImages(
   parentSessionId: string,
   childSessionId: string,
   parts: readonly MessagePart[],
-  stateDir?: string
+  stateDir?: string,
+  copiedFiles?: string[]
 ): MessagePart[] {
   const resolved = resolveImageStateDir(store, stateDir);
-  const bound: MessagePart[] = [];
-  for (const part of parts) {
-    if (part.type !== 'image') {
-      bound.push(part);
-      continue;
+  const localCopied = copiedFiles ?? [];
+  try {
+    const bound: MessagePart[] = [];
+    for (const part of parts) {
+      if (part.type !== 'image') {
+        bound.push(part);
+        continue;
+      }
+      const rebound = rebindParentImage(store, resolved, parentSessionId, childSessionId, part, localCopied);
+      if (rebound) bound.push(rebound);
     }
-    const rebound = rebindParentImage(store, resolved, parentSessionId, childSessionId, part);
-    if (rebound) bound.push(rebound);
+    return bound;
+  } catch (err) {
+    if (!copiedFiles) cleanupForkCopiedFiles(localCopied);
+    throw err;
   }
-  return bound;
 }
 
 function attachmentImagePart(
@@ -259,40 +303,29 @@ function copiedAttachmentRel(
   stateDir: string | undefined,
   sourceRel: string | undefined,
   childSessionId: string,
-  id: string
+  id: string,
+  copiedFiles?: string[]
 ): string | undefined {
   if (!stateDir || !sourceRel) return undefined;
   const destRel = `attachments/${childSessionId}/${id}/${basename(sourceRel)}`;
-  return copyImageFile(stateDir, sourceRel, destRel) ? destRel : undefined;
+  return copyImageFile(stateDir, sourceRel, destRel, copiedFiles) ? destRel : undefined;
 }
 
 function childAttachmentRecord(
   stateDir: string | undefined,
   row: AttachmentRecord,
-  childSessionId: string
+  childSessionId: string,
+  copiedFiles?: string[]
 ): AttachmentRecord {
   const id = createId('att');
   return {
     ...row,
     id,
     sessionId: childSessionId,
-    localRelPath: copiedAttachmentRel(stateDir, row.localRelPath, childSessionId, id),
+    localRelPath: copiedAttachmentRel(stateDir, row.localRelPath, childSessionId, id, copiedFiles),
     imageAssetId: undefined,
     createdAt: nowIso()
   };
-}
-
-function unlinkCopiedRel(stateDir: string | undefined, rel: string | undefined): void {
-  if (!stateDir || !rel) return;
-  const root = resolve(stateDir);
-  const prefix = root.endsWith(sep) ? root : root + sep;
-  const target = resolve(root, rel);
-  if (!target.startsWith(prefix)) return;
-  try {
-    unlinkSync(target);
-  } catch {
-    // Best-effort cleanup if DB insert failed.
-  }
 }
 
 function remapAttachmentRef(
@@ -300,23 +333,21 @@ function remapAttachmentRef(
   stateDir: string | undefined,
   parentSessionId: string,
   childSessionId: string,
-  ref: { id: string; name: string }
+  ref: { id: string; name: string },
+  copiedFiles?: string[]
 ): Array<{ id: string; name: string }> {
   const current = store.getAttachment?.(ref.id);
   const row = parentFileAttachment(current, parentSessionId);
   if (!row) return [];
-  const next = childAttachmentRecord(stateDir, row, childSessionId);
-  try {
-    const created = store.createAttachment?.(next);
-    if (!created) {
-      unlinkCopiedRel(stateDir, next.localRelPath);
-      return [];
-    }
-    return [{ id: created.id, name: ref.name || created.fileName }];
-  } catch (err) {
-    unlinkCopiedRel(stateDir, next.localRelPath);
-    throw err;
+  const beforeLen = copiedFiles?.length ?? 0;
+  const localCopied: string[] = [];
+  const next = childAttachmentRecord(stateDir, row, childSessionId, copiedFiles ?? localCopied);
+  const created = store.createAttachment?.(next);
+  if (!created) {
+    cleanupForkCopiedFiles(copiedFiles ? copiedFiles.splice(beforeLen) : localCopied);
+    return [];
   }
+  return [{ id: created.id, name: ref.name || created.fileName }];
 }
 
 function remapTextAttachmentPart(
@@ -324,11 +355,12 @@ function remapTextAttachmentPart(
   stateDir: string | undefined,
   parentSessionId: string,
   childSessionId: string,
-  part: MessagePart
+  part: MessagePart,
+  copiedFiles?: string[]
 ): MessagePart {
   if (part.type !== 'text' || !part.attachmentRefs?.length) return part;
   const attachmentRefs = part.attachmentRefs.flatMap((ref) =>
-    remapAttachmentRef(store, stateDir, parentSessionId, childSessionId, ref)
+    remapAttachmentRef(store, stateDir, parentSessionId, childSessionId, ref, copiedFiles)
   );
   if (attachmentRefs.length === 0) {
     const { attachmentRefs: _dropped, ...rest } = part;
@@ -346,11 +378,22 @@ export function bindInheritedAttachments(
   stateDir: string | undefined,
   parentSessionId: string,
   childSessionId: string,
-  parts: readonly MessagePart[]
+  parts: readonly MessagePart[],
+  copiedFiles?: string[]
 ): MessagePart[] {
   if (!store.getAttachment || !store.createAttachment) return [...parts];
   const resolved = resolveImageStateDir(store, stateDir);
-  return parts.map((part) => remapTextAttachmentPart(store, resolved, parentSessionId, childSessionId, part));
+  const localCopied = copiedFiles ?? [];
+  try {
+    return parts.map((part) => remapTextAttachmentPart(store, resolved, parentSessionId, childSessionId, part, localCopied));
+  } catch (err) {
+    if (!copiedFiles) cleanupForkCopiedFiles(localCopied);
+    throw err;
+  }
+}
+
+function runBindTransaction<T>(store: ImageBindStore, fn: () => T): T {
+  return store.transaction ? store.transaction(fn) : fn();
 }
 
 export function forkOpeningMessage(input: {
@@ -360,21 +403,33 @@ export function forkOpeningMessage(input: {
   taskText: string;
   triggerParts?: readonly MessagePart[];
   stateDir?: string;
+  copiedFiles?: string[];
 }): MessagePart[] {
-  const expanded = expandAttachmentImages(input.store, input.parentSessionId, input.triggerParts);
-  const opened = bindInheritedImages(
-    input.store,
-    input.parentSessionId,
-    input.childSessionId,
-    forkOpeningParts(input.taskText, expanded),
-    input.stateDir
-  );
-  const parts = bindInheritedAttachments(
-    input.store,
-    input.stateDir,
-    input.parentSessionId,
-    input.childSessionId,
-    opened
-  );
-  return parts.length > 0 ? parts : [{ type: 'text', text: visibleTaskText(input.taskText) }];
+  const localCopied = input.copiedFiles ?? [];
+  const startLen = localCopied.length;
+  try {
+    return runBindTransaction(input.store, () => {
+      const expanded = expandAttachmentImages(input.store, input.parentSessionId, input.triggerParts);
+      const opened = bindInheritedImages(
+        input.store,
+        input.parentSessionId,
+        input.childSessionId,
+        forkOpeningParts(input.taskText, expanded),
+        input.stateDir,
+        localCopied
+      );
+      const parts = bindInheritedAttachments(
+        input.store,
+        input.stateDir,
+        input.parentSessionId,
+        input.childSessionId,
+        opened,
+        localCopied
+      );
+      return parts.length > 0 ? parts : [{ type: 'text', text: visibleTaskText(input.taskText) }];
+    });
+  } catch (err) {
+    cleanupForkCopiedFiles(localCopied.splice(startLen));
+    throw err;
+  }
 }

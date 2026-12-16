@@ -11,7 +11,7 @@ import { inheritBotIdentityMetadata } from '../memory/bot-memory-scope.js';
 import { childPermissionMode, inheritBotAllowlists, inheritModelOverride } from '../runtime/spawn-policy.js';
 import { inheritForkContextGraphMetadata, syncForkArtifactsToParentGraph } from '../session/bot-context-graph.js';
 import { embedReplyQuotes, REPLY_QUOTE_MARKER } from '../reply-quote.js';
-import { bindInheritedImages, forkOpeningMessage, inheritForkRetrievalMetadata, visibleTaskText } from './fork-inheritance.js';
+import { bindInheritedImages, cleanupForkCopiedFiles, forkOpeningMessage, inheritForkRetrievalMetadata, visibleTaskText } from './fork-inheritance.js';
 import { sharedMessageVisible } from './shared-context-isolation.js';
 import { childSessionTrace } from '../stores/trace-visible.js';
 import { boundForegroundReceiptId, goalScope, settleGoalExecution, type GoalRuntimeHost } from './goals/runtime-host.js';
@@ -123,6 +123,7 @@ export function pendingBotWorkPieces(store: SqliteStateStore, sessionId: string)
   for (const pending of waiting) {
     if (goalIntake[pending.id] && !goalIntake[pending.id]!.startsWith('goal_')) continue;
     const message = messages.get(pending.id);
+    if (message && !sharedMessageVisible(store, sessionId, message)) continue;
     const text = pieceText(message);
     const hasAttachment = pieceHasAttachment(message);
     if (!text && !hasAttachment) continue;
@@ -355,13 +356,20 @@ function openingImageCopies(store: SqliteStateStore, opening: readonly MessagePa
   return copies;
 }
 
-function rebindQuotedImages(store: SqliteStateStore, parentId: string, childId: string, original: SessionMessage, opening: readonly MessagePart[]): SessionMessage {
+function rebindQuotedImages(
+  store: SqliteStateStore,
+  parentId: string,
+  childId: string,
+  original: SessionMessage,
+  opening: readonly MessagePart[],
+  copiedFiles?: string[]
+): SessionMessage {
   const copies = openingImageCopies(store, opening);
   const parts = original.parts.flatMap((part): MessagePart[] => {
     if (part.type !== 'image') return [part];
     const existing = copies.get(part.assetId);
     if (existing) return [existing];
-    const [copy] = bindInheritedImages(store, parentId, childId, [part]);
+    const [copy] = bindInheritedImages(store, parentId, childId, [part], undefined, copiedFiles);
     if (copy?.type !== 'image') return [];
     copies.set(part.assetId, copy);
     return [copy];
@@ -369,7 +377,14 @@ function rebindQuotedImages(store: SqliteStateStore, parentId: string, childId: 
   return { ...original, parts };
 }
 
-function openingWithReply(store: SqliteStateStore, parentId: string, childId: string, piece: WorkPiece, opening: MessagePart[]): MessagePart[] {
+function openingWithReply(
+  store: SqliteStateStore,
+  parentId: string,
+  childId: string,
+  piece: WorkPiece,
+  opening: MessagePart[],
+  copiedFiles?: string[]
+): MessagePart[] {
   if (!piece.replyTo) return opening;
   const synthetic: SessionMessage = {
     id: piece.id,
@@ -381,7 +396,7 @@ function openingWithReply(store: SqliteStateStore, parentId: string, childId: st
   };
   const [embedded] = embedReplyQuotes([synthetic], (messageId) => {
     const original = loadVisibleQuote(store, parentId, messageId);
-    return original?.role === 'assistant' ? rebindQuotedImages(store, parentId, childId, original, opening) : undefined;
+    return original?.role === 'assistant' ? rebindQuotedImages(store, parentId, childId, original, opening, copiedFiles) : undefined;
   });
   return embedded?.parts ?? opening;
 }
@@ -392,42 +407,56 @@ function loadVisibleQuote(store: SqliteStateStore, parentId: string, messageId: 
   return original;
 }
 
+function visibleForkSourceParts(store: SqliteStateStore, parentId: string, pieceId: string): MessagePart[] | undefined {
+  const source = store.foldMessages(parentId).find((message) => message.id === pieceId);
+  if (!source || !sharedMessageVisible(store, parentId, source)) return undefined;
+  return source.parts;
+}
+
 function spawnWorkChild(host: ConcurrentForkHost, parent: SessionRecord, piece: WorkPiece): SessionRecord {
   const botId = typeof parent.metadata?.botId === 'string' ? parent.metadata.botId : undefined;
   const permissionMode = childPermissionMode(parent.metadata);
   const goalId = host.store.getDaemonControl<Record<string,string>>(`bot.goal-intake:${parent.id}`)?.[piece.id];
-  const child = host.store.createSession({
-    title: `子任务: ${piece.text.slice(0, 40)}`,
-    mode: 'subagent',
-    agentId: parent.agentId,
-    taskId: parent.taskId,
-    parentSessionId: parent.id,
-    background: true,
-    metadata: {
-      ...forkGoalWork(host, parent, goalId),
-      parentSessionId: parent.id,
-      spawnSource: 'concurrent-bot-work',
-      sourceMessageId: piece.id,
-      subagentRole: parent.agentId,
-      ...(botId ? { botId } : {}),
-      ...(permissionMode ? { permissionMode } : {}),
-      ...inheritBotAllowlists(parent.metadata, {
-        agentAllowedTools: host.store.getAgent(parent.agentId)?.allowedTools
-      }),
-      ...inheritModelOverride(parent.metadata),
-      ...inheritBotIdentityMetadata(parent, host.store),
-      ...inheritForkRetrievalMetadata(parent.metadata),
-      ...inheritForkContextGraphMetadata(host.store, parent)
-    }
-  });
-  const source = host.store.foldMessages(parent.id).find((message) => message.id === piece.id);
-  const opening = forkOpeningMessage({
-    store: host.store,
-    parentSessionId: parent.id,
-    childSessionId: child.id,
-    taskText: piece.text,
-    triggerParts: source?.parts
-  });
-  host.store.appendMessage(child.id, 'user', openingWithReply(host.store, parent.id, child.id, piece, opening));
-  return child;
+  const copiedFiles: string[] = [];
+  try {
+    return host.store.transaction(() => {
+      const child = host.store.createSession({
+        title: `子任务: ${piece.text.slice(0, 40)}`,
+        mode: 'subagent',
+        agentId: parent.agentId,
+        taskId: parent.taskId,
+        parentSessionId: parent.id,
+        background: true,
+        metadata: {
+          ...forkGoalWork(host, parent, goalId),
+          parentSessionId: parent.id,
+          spawnSource: 'concurrent-bot-work',
+          sourceMessageId: piece.id,
+          subagentRole: parent.agentId,
+          ...(botId ? { botId } : {}),
+          ...(permissionMode ? { permissionMode } : {}),
+          ...inheritBotAllowlists(parent.metadata, {
+            agentAllowedTools: host.store.getAgent(parent.agentId)?.allowedTools
+          }),
+          ...inheritModelOverride(parent.metadata),
+          ...inheritBotIdentityMetadata(parent, host.store),
+          ...inheritForkRetrievalMetadata(parent.metadata),
+          ...inheritForkContextGraphMetadata(host.store, parent)
+        }
+      });
+      const opening = forkOpeningMessage({
+        store: host.store,
+        parentSessionId: parent.id,
+        childSessionId: child.id,
+        taskText: piece.text,
+        triggerParts: visibleForkSourceParts(host.store, parent.id, piece.id),
+        copiedFiles
+      });
+      host.store.appendMessage(child.id, 'user', openingWithReply(host.store, parent.id, child.id, piece, opening, copiedFiles));
+      return child;
+    });
+  } catch (err) {
+    cleanupForkCopiedFiles(copiedFiles);
+    throw err;
+  }
 }
