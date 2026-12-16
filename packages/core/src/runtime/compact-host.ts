@@ -1,4 +1,4 @@
-import { CompactSummaryTimeout, summaryCoolingDown, summarizeWithinDeadline } from '../session/compact-summary-deadline.js';
+import { BOT_COMPRESSION_TIMEOUT_MS, CompactSummaryTimeout, summaryCoolingDown, summarizeWithinDeadline } from '../session/compact-summary-deadline.js';
 import {
   adapterForWindowBudget,
   extractUpstreamContextLimit,
@@ -46,6 +46,7 @@ import {
 import { resolveHistoryTokenBudget, resolveMaxContextTokens } from '../session/session-budget.js';
 import { isToolWaveOpen } from '../session/surface-invariants.js';
 import { estimateMessageTokens } from '../model/token-estimate.js';
+import { invalidateStaleWarmContactSheet } from '../image-assets.js';
 import {
   appendWorkingLogEntry,
   workingLogEnabled,
@@ -131,18 +132,26 @@ function finalizeSummaryWithContextGraph(
 }
 
 /** Short note of the span about to be summarized. Empty when there is no user/assistant text. */
+function conclusionBody(message: SessionMessage): string {
+  const text = message.parts
+    .filter((part): part is Extract<SessionMessage['parts'][number], { type: 'text' }> => part.type === 'text')
+    .map((part) => part.text.trim())
+    .filter((part) => part && !isMemoryContextAppendixText(part))
+    .join(' ')
+    .replace(/\s+/g, ' ');
+  if (text) return text.slice(0, 160);
+  const images = message.parts.flatMap((part) => (part.type === 'image' ? [`[image ${part.assetId}]`] : []));
+  if (images.length === 0) return '';
+  return images.join(' ').slice(0, 160);
+}
+
 export function shortCompactConclusion(messages: SessionMessage[], maxChars = 480): string {
   const lines: string[] = [];
   for (const message of messages) {
     if (message.role !== 'user' && message.role !== 'assistant') continue;
-    const text = message.parts
-      .filter((part): part is Extract<SessionMessage['parts'][number], { type: 'text' }> => part.type === 'text')
-      .map((part) => part.text.trim())
-      .filter((text) => text && !isMemoryContextAppendixText(text))
-      .join(' ')
-      .replace(/\s+/g, ' ');
+    const text = conclusionBody(message);
     if (!text) continue;
-    lines.push(`${message.role}: ${text.slice(0, 160)}`);
+    lines.push(`${message.role}: ${text}`);
   }
   if (lines.length === 0) return '';
   const picked = lines.length <= 4 ? lines : [lines[0]!, lines[1]!, '…', lines[lines.length - 1]!];
@@ -432,12 +441,8 @@ function raceWithSummaryAbort<T>(
   });
 }
 
-export async function autoCompactSession(
-  host: CompactHost,
-  context: RunContext,
-  opts?: CompactOptions
-): Promise<{ replaced?: { startSeq: number; endSeq: number } }> {
-  if (isSummaryCancelled(opts)) return {};
+async function passCompactHooks(host: CompactHost, context: RunContext, opts?: CompactOptions): Promise<boolean> {
+  if (isSummaryCancelled(opts)) return false;
   const preCompactRace = await raceWithSummaryAbort(
     runLifecycleHook(process.env, {
       phase: 'pre_compact',
@@ -452,24 +457,23 @@ export async function autoCompactSession(
       kind: 'compact_skipped',
       payload: { reason: 'hook_timeout', phase: 'pre_compact' }
     });
-    return {};
+    return false;
   }
   const preCompact = preCompactRace.value;
-  if (!preCompact || isSummaryCancelled(opts)) return {};
+  if (!preCompact || isSummaryCancelled(opts)) return false;
   if (lifecycleBlocks(preCompact)) {
     void host.emitTrace(context.session.id, {
       kind: 'compact_skipped',
       payload: { reason: preCompact.message ?? 'pre_compact blocked' }
     });
-    return {};
+    return false;
   }
   if (preCompact.systemMessage || preCompact.message) {
     host.store.appendMessage(context.session.id, 'system', [
       textPart(`[pre-compact] ${preCompact.systemMessage ?? preCompact.message}`)
     ]);
   }
-
-  if (isSummaryCancelled(opts)) return {};
+  if (isSummaryCancelled(opts)) return false;
   const onCompactRace = await raceWithSummaryAbort(
     host.extensionRegistry.run('on_compact', {
       sessionId: context.session.id,
@@ -484,23 +488,31 @@ export async function autoCompactSession(
       kind: 'compact_skipped',
       payload: { reason: 'hook_timeout', phase: 'on_compact' }
     });
-    return {};
+    return false;
   }
   const onCompactExt = onCompactRace.value;
-  if (!onCompactExt || isSummaryCancelled(opts)) return {};
+  if (!onCompactExt || isSummaryCancelled(opts)) return false;
   if (onCompactExt.block) {
     void host.emitTrace(context.session.id, {
       kind: 'compact_skipped',
       payload: { reason: onCompactExt.message ?? 'on_compact extension blocked' }
     });
-    return {};
+    return false;
   }
   if (onCompactExt.systemMessage) {
     host.store.appendMessage(context.session.id, 'system', [
       textPart(`[on-compact] ${onCompactExt.systemMessage}`)
     ]);
   }
+  return true;
+}
 
+export async function autoCompactSession(
+  host: CompactHost,
+  context: RunContext,
+  opts?: CompactOptions
+): Promise<{ replaced?: { startSeq: number; endSeq: number } }> {
+  if (!(await passCompactHooks(host, context, opts))) return {};
   const session = host.store.getSession(context.session.id) ?? context.session;
   const force = compactForce(opts, host.store.foldMessages(session.id).length);
   if (isCanonicalBotChat(session)) {
@@ -548,6 +560,15 @@ export async function autoCompactSession(
     }
   }).catch(() => ({ didCompact: false, pruned: false, skippedReason: 'summary_failed' }));
 
+  return finishPlainAutoCompact(host, context, result, opts);
+}
+
+function finishPlainAutoCompact(
+  host: CompactHost,
+  context: RunContext,
+  result: { didCompact?: boolean; pruned?: boolean; skippedReason?: string; replaced?: { startSeq: number; endSeq: number } },
+  opts?: CompactOptions
+): { replaced?: { startSeq: number; endSeq: number } } {
   if (result.skippedReason) {
     void host.emitTrace(context.session.id, {
       kind: 'compact_skipped',
@@ -555,24 +576,26 @@ export async function autoCompactSession(
     });
     return {};
   }
+  clearContactAfterPlainCompact(host, context.session.id, result, opts);
+  if (result.didCompact || result.pruned) notePlainCompact(host, context.session.id, result);
+  return { replaced: result.replaced };
+}
 
-  if (result.didCompact || result.pruned) {
-    if (result.didCompact && workingLogEnabled(process.env) && result.replaced) {
-      appendWorkingLogEntry(workingLogPath(host.stateDir, context.session.id), {
-        kind: 'compact_anchor',
-        content: `Compacted seq ${result.replaced.startSeq}-${result.replaced.endSeq} into a replace summary.`
-      });
-    }
-    void host.emitTrace(context.session.id, {
-      kind: 'compact',
-      payload: {
-        replaced: result.replaced,
-        pruned: result.pruned,
-        didCompact: result.didCompact
-      }
+function notePlainCompact(
+  host: CompactHost,
+  sessionId: string,
+  result: { didCompact?: boolean; pruned?: boolean; replaced?: { startSeq: number; endSeq: number } }
+): void {
+  if (result.didCompact && workingLogEnabled(process.env) && result.replaced) {
+    appendWorkingLogEntry(workingLogPath(host.stateDir, sessionId), {
+      kind: 'compact_anchor',
+      content: `Compacted seq ${result.replaced.startSeq}-${result.replaced.endSeq} into a replace summary.`
     });
   }
-  return { replaced: result.replaced };
+  void host.emitTrace(sessionId, {
+    kind: 'compact',
+    payload: { replaced: result.replaced, pruned: result.pruned, didCompact: result.didCompact }
+  });
 }
 
 async function maybeCompactCanonicalBot(
@@ -1199,6 +1222,41 @@ function publishBotSummary(
   }
 }
 
+function clearStaleWarmContact(host: CompactHost, sessionId: string, opts?: CompactOptions): void {
+  try { invalidateStaleWarmContactSheet(host.store, sessionId, newTopicContactClear(opts)); } catch { /* fail-soft */ }
+}
+
+function clearContactAfterPlainCompact(
+  host: CompactHost,
+  sessionId: string,
+  result: { didCompact?: boolean },
+  opts?: CompactOptions
+): void {
+  if (!result.didCompact) return;
+  clearStaleWarmContact(host, sessionId, opts);
+}
+
+/** `/new` compacts with this option shape from runtime, which this shard does not edit. */
+function newTopicContactClear(opts?: CompactOptions): { force: true } | undefined {
+  if (opts?.force !== true || opts.keepRecent !== 2) return undefined;
+  if (opts.summaryTimeoutMs !== BOT_COMPRESSION_TIMEOUT_MS) return undefined;
+  if (opts.thresholdOnly === true || opts.fitHistoryTokens !== undefined) return undefined;
+  return { force: true };
+}
+
+function estimateTokensColdAware(
+  host: CompactHost,
+  messages: readonly { role: string; parts: SessionMessage['parts'] }[]
+): number {
+  const estimate = estimateMessageTokens as (
+    input: readonly { role: string; parts: SessionMessage['parts'] }[],
+    options?: { isColdImage?: (assetId: string) => boolean }
+  ) => number;
+  return estimate(messages, {
+    isColdImage: (id) => host.store.getImageAsset(id)?.retentionTier === 'cold'
+  });
+}
+
 /** Prune closed tool waves and clamp the draft inside the publish savepoint. */
 function pruneTailForBotSummary(
   host: CompactHost,
@@ -1215,13 +1273,14 @@ function pruneTailForBotSummary(
   const { earliestSeq, shortSource, minStubChars, deferTightSummaryClamp } = limits;
   const { folded: activeFolded, estimated: activeEstimated } = view;
   let { capped, summaryText } = draft;
-  const viewOverheadTokens = Math.max(0, activeEstimated - estimateMessageTokens(activeFolded));
-  const summaryMessageTokens = (text: string) => estimateMessageTokens([{ role: 'assistant', parts: [textPart(text)] }]);
+  const viewOverheadTokens = Math.max(0, activeEstimated - estimateTokensColdAware(host, activeFolded));
+  const summaryMessageTokens = (text: string) =>
+    estimateTokensColdAware(host, [{ role: 'assistant', parts: [textPart(text)] }]);
   let fullFold = liveFold;
   let tailFold = fullFold.filter((message) => !sourceIds.has(message.id) && message.key !== 'compact-summary');
   while (
     opts?.compactPostUserWaves ||
-    estimateMessageTokens(tailFold) + viewOverheadTokens + summaryMessageTokens(summaryText) > fit
+    estimateTokensColdAware(host, tailFold) + viewOverheadTokens + summaryMessageTokens(summaryText) > fit
   ) {
     const target = nextPrunableToolResult(tailFold);
     if (!target || !pruneToolMessagePreservingOrder(host, sessionId, fullFold, target)) break;
@@ -1232,7 +1291,7 @@ function pruneTailForBotSummary(
   // Final pre-commit clamp against the actual post-prune tail so the committed view stays <= fit
   // (deferred only when Pass 2 will immediately roll up a remaining post-user tool span against `fit`).
   if (!deferTightSummaryClamp) {
-    const actualRoomTokens = Math.max(0, fit - (estimateMessageTokens(tailFold) + viewOverheadTokens));
+    const actualRoomTokens = Math.max(0, fit - (estimateTokensColdAware(host, tailFold) + viewOverheadTokens));
     const targetChars = Math.max(minStubChars, maxSummaryCharsForRoom(actualRoomTokens));
     if (summaryText.length > targetChars && summaryMessageTokens(summaryText) > actualRoomTokens) {
       const fitted = fitSummaryTextToChars(
@@ -1262,6 +1321,7 @@ async function finishBotSummary(
   opts?: CompactOptions
 ): Promise<BotCompactResult> {
   const { session, adapter, tier, fit, continuationDepth } = pass;
+  clearStaleWarmContact(host, session.id, opts);
   // Renew the still-valid lease right after Pass 1 commits so post-commit archive/prepare
   // and any Pass 2 continuation on a post-user tool span never outlive the single 75s TTL.
   const leaseRenewedAfterPass1 =

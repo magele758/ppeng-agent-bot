@@ -1,12 +1,14 @@
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { ImageAssetRecord, ImageRetentionTier, SessionRecord } from './types.js';
+import { isToolMediaObservationMessage } from '@ppeng/agent-loop';
+import type { ImageAssetRecord, ImageRetentionTier, SessionMessage, SessionRecord } from './types.js';
 import { NotFoundError } from './errors.js';
 import { createId, nowIso } from './id.js';
 import type { SqliteStateStore } from './storage.js';
 import { envInt } from './env.js';
 import { fetchPinnedPublic, webFetchAllowsPrivate, type PublicFetchDeps } from './net/public-fetch.js';
+import { hasRevokedSharedContext, sharedMessageVisible } from './bots/shared-context-isolation.js';
 
 const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 
@@ -355,19 +357,95 @@ function heuristicKeyframes(ids: string[], maxPick: number): string[] {
   return out.slice(0, maxPick);
 }
 
-/** Image asset ids referenced by the newest user message (ImagePart + attachment refs). */
-function currentTurnImageIds(store: SqliteStateStore, sessionId: string): Set<string> {
-  const latest = store.foldMessages(sessionId).findLast((m) => m.role === 'user');
-  const ids = new Set<string>();
-  for (const part of latest?.parts ?? []) {
-    if (part.type === 'image') ids.add(part.assetId);
+type ImageCarrier = {
+  parts?: ReadonlyArray<{ type: string; assetId?: string; attachmentRefs?: ReadonlyArray<{ id: string }> }>;
+};
+
+/** Direct ImagePart ids plus attachmentRefs linked to image assets. */
+export function messageImageAssetIds(store: SqliteStateStore, message: ImageCarrier | undefined): string[] {
+  const ids: string[] = [];
+  for (const part of message?.parts ?? []) {
+    if (part.type === 'image' && part.assetId) ids.push(part.assetId);
     if (part.type !== 'text') continue;
     for (const ref of part.attachmentRefs ?? []) {
       const linked = store.getAttachment(ref.id)?.imageAssetId;
-      if (linked) ids.add(linked);
+      if (linked) ids.push(linked);
     }
   }
   return ids;
+}
+
+function addImageIds(store: SqliteStateStore, message: ImageCarrier | undefined, into: Set<string>): void {
+  for (const id of messageImageAssetIds(store, message)) into.add(id);
+}
+
+/** Last real user turn, else the last user row when the fold is only tool observations. */
+function latestHumanUserIndex(folded: readonly SessionMessage[]): number {
+  for (let index = folded.length - 1; index >= 0; index -= 1) {
+    const message = folded[index];
+    if (message?.role === 'user' && !isToolMediaObservationMessage(message)) return index;
+  }
+  for (let index = folded.length - 1; index >= 0; index -= 1) {
+    if (folded[index]?.role === 'user') return index;
+  }
+  return -1;
+}
+
+/** Image ids on the latest human user message plus tool-media observations appended after it. */
+function currentTurnImageIds(store: SqliteStateStore, sessionId: string): Set<string> {
+  const folded = store.foldMessages(sessionId);
+  const anchor = latestHumanUserIndex(folded);
+  if (anchor < 0) return new Set();
+  const ids = new Set<string>();
+  addImageIds(store, folded[anchor], ids);
+  for (let index = anchor + 1; index < folded.length; index += 1) {
+    const message = folded[index];
+    if (!message || !isToolMediaObservationMessage(message)) continue;
+    addImageIds(store, message, ids);
+  }
+  return ids;
+}
+
+function forkedSourceMessageIds(session: SessionRecord): Set<string> {
+  const raw = session.metadata?.concurrentBotForks;
+  const ids = new Set<string>();
+  if (!Array.isArray(raw)) return ids;
+  for (const row of raw) {
+    if (!row || typeof row !== 'object') continue;
+    const sourceMessageId = (row as { sourceMessageId?: unknown }).sourceMessageId;
+    if (typeof sourceMessageId === 'string') ids.add(sourceMessageId);
+  }
+  return ids;
+}
+
+function messageKeptForRetention(
+  store: SqliteStateStore,
+  session: SessionRecord,
+  message: SessionMessage,
+  foldedIds: ReadonlySet<string>,
+  forks: ReadonlySet<string>
+): boolean {
+  return foldedIds.has(message.id) && sharedMessageVisible(store, session.id, message) && !forks.has(message.id);
+}
+
+/**
+ * Ids that show up only on revoked, concurrently forked, or folded-out messages.
+ * Assets never referenced by a message stay out of this set so direct ingests still sweep.
+ */
+function excludedRetentionImageIds(store: SqliteStateStore, session: SessionRecord): Set<string> {
+  const foldedIds = new Set(store.foldMessages(session.id).map((message) => message.id));
+  const forks = forkedSourceMessageIds(session);
+  const active = new Set<string>();
+  const parked = new Set<string>();
+  for (const message of store.listMessages(session.id)) {
+    const bucket = messageKeptForRetention(store, session, message, foldedIds, forks) ? active : parked;
+    addImageIds(store, message, bucket);
+  }
+  const excluded = new Set<string>();
+  for (const id of parked) {
+    if (!active.has(id)) excluded.add(id);
+  }
+  return excluded;
 }
 
 /** LRU key for demotion ordering: recently reopened images stay hot ahead of stale ones. */
@@ -503,7 +581,15 @@ async function demoteToContactSheet(
   store.updateSession(session.id, {
     metadata: { ...(latest.metadata ?? {}), imageWarmContactAssetId: contact.id, imageVisualSummary: summary }
   });
+  markSupersededContactSheetsCold(store, session.id, contact.id);
   return { contactAsset: contact, summaryNote: summary };
+}
+
+function markSupersededContactSheetsCold(store: SqliteStateStore, sessionId: string, activeId: string): void {
+  for (const asset of store.listImageAssetsForSession(sessionId)) {
+    if (asset.kind !== 'contact_sheet' || asset.id === activeId || asset.retentionTier === 'cold') continue;
+    store.updateImageAsset(asset.id, { retentionTier: 'cold' });
+  }
 }
 
 /**
@@ -521,9 +607,10 @@ export async function maintainImageRetention(params: {
   const { store, stateDir, session } = params;
   const hotLimit = envInt(process.env, 'RAW_AGENT_IMAGE_HOT_LIMIT', 3);
   const retentionDays = envInt(process.env, 'RAW_AGENT_IMAGE_RETENTION_DAYS', 30);
+  const excluded = excludedRetentionImageIds(store, session);
   const originals = store
     .listImageAssetsForSession(session.id)
-    .filter((a) => a.kind === 'original' && a.retentionTier === 'hot')
+    .filter((a) => a.kind === 'original' && a.retentionTier === 'hot' && !excluded.has(a.id))
     .sort((a, b) => recencyKey(a).localeCompare(recencyKey(b)) || a.createdAt.localeCompare(b.createdAt));
   const extras = selectDemotable(originals, currentTurnImageIds(store, session.id), hotLimit);
   let result: { contactAsset?: ImageAssetRecord; summaryNote?: string } = {};
@@ -545,6 +632,28 @@ function hasOtherImagePathRef(store: SqliteStateStore, assetId: string, localRel
   }
 }
 
+function activeWarmContactId(store: SqliteStateStore, sessionId: string): string | undefined {
+  const warmId = store.getSession(sessionId)?.metadata?.imageWarmContactAssetId;
+  return typeof warmId === 'string' ? warmId : undefined;
+}
+
+function isExpiredColdOriginal(asset: ImageAssetRecord, cutoff: string): boolean {
+  return asset.retentionTier === 'cold' && asset.createdAt < cutoff && asset.kind !== 'contact_sheet';
+}
+
+function isSupersededColdSheet(asset: ImageAssetRecord, activeWarmId: string | undefined): boolean {
+  return asset.kind === 'contact_sheet' && asset.retentionTier === 'cold' && asset.id !== activeWarmId;
+}
+
+async function unlinkColdAssetFile(store: SqliteStateStore, stateDir: string, asset: ImageAssetRecord): Promise<void> {
+  if (hasOtherImagePathRef(store, asset.id, asset.localRelPath)) return;
+  try {
+    await unlink(join(stateDir, asset.localRelPath));
+  } catch {
+    /* ignore */
+  }
+}
+
 async function pruneColdAssets(
   store: SqliteStateStore,
   stateDir: string,
@@ -552,20 +661,80 @@ async function pruneColdAssets(
   retentionDays: number
 ): Promise<void> {
   const cutoff = new Date(Date.now() - retentionDays * 86400000).toISOString();
-  const assets = store.listImageAssetsForSession(sessionId);
-  const expired = assets.filter(a => a.retentionTier === 'cold' && a.createdAt < cutoff && a.kind !== 'contact_sheet');
-  if (!expired.length) return;
-  const held = new Set(store.listSentAttachments(sessionId).map(row => row.imageAssetId));
-  for (const a of expired) {
-    if (held.has(a.id)) continue;
-    if (!hasOtherImagePathRef(store, a.id, a.localRelPath)) {
-      try {
-        const abs = join(stateDir, a.localRelPath);
-        await unlink(abs);
-      } catch {
-        /* ignore */
-      }
-    }
-    store.deleteImageAsset(a.id);
+  const activeWarmId = activeWarmContactId(store, sessionId);
+  const doomed = store
+    .listImageAssetsForSession(sessionId)
+    .filter((asset) => isExpiredColdOriginal(asset, cutoff) || isSupersededColdSheet(asset, activeWarmId));
+  if (doomed.length === 0) return;
+  const held = new Set(store.listSentAttachments(sessionId).map((row) => row.imageAssetId));
+  for (const asset of doomed) {
+    if (asset.kind !== 'contact_sheet' && held.has(asset.id)) continue;
+    await unlinkColdAssetFile(store, stateDir, asset);
+    store.deleteImageAsset(asset.id);
   }
+}
+
+function derivedHitsRevoked(ids: readonly string[], revoked: ReadonlySet<string> | undefined): boolean {
+  if (!revoked?.size) return false;
+  return ids.some((id) => revoked.has(id));
+}
+
+function foldReferencedImageIds(store: SqliteStateStore, sessionId: string): Set<string> {
+  const ids = new Set<string>();
+  for (const message of store.foldMessages(sessionId)) addImageIds(store, message, ids);
+  return ids;
+}
+
+function derivedMissingFromFold(store: SqliteStateStore, sessionId: string, ids: readonly string[]): boolean {
+  if (ids.length === 0) return false;
+  const live = foldReferencedImageIds(store, sessionId);
+  return ids.every((id) => !live.has(id));
+}
+
+function shouldClearWarmContact(
+  store: SqliteStateStore,
+  sessionId: string,
+  sheet: ImageAssetRecord | undefined,
+  options: { force?: boolean; revokedAssetIds?: ReadonlySet<string> } | undefined
+): boolean {
+  if (options?.force === true) return true;
+  if (!sheet) return true;
+  if (derivedHitsRevoked(sheet.derivedFromIds, options?.revokedAssetIds)) return true;
+  if (sheet.derivedFromIds.length === 0) return false;
+  return derivedMissingFromFold(store, sessionId, sheet.derivedFromIds);
+}
+
+/** Drop a warm contact sheet whose sources were compacted, revoked, or explicitly discarded. */
+export function invalidateStaleWarmContactSheet(
+  store: SqliteStateStore,
+  sessionId: string,
+  options?: { force?: boolean; revokedAssetIds?: ReadonlySet<string> }
+): boolean {
+  const session = store.getSession(sessionId);
+  const warmId = session?.metadata?.imageWarmContactAssetId;
+  if (!session || typeof warmId !== 'string') return false;
+  const sheet = store.getImageAsset(warmId);
+  if (!shouldClearWarmContact(store, sessionId, sheet, options)) return false;
+  if (sheet) store.updateImageAsset(sheet.id, { retentionTier: 'cold' });
+  const metadata = { ...(session.metadata ?? {}) };
+  delete metadata.imageWarmContactAssetId;
+  delete metadata.imageVisualSummary;
+  store.updateSession(sessionId, { metadata });
+  return true;
+}
+
+/** True when the asset is referenced only by messages hidden after a shared-exposure revocation. */
+export function imageReferencedOnlyByRevokedExposure(
+  store: SqliteStateStore,
+  sessionId: string,
+  assetId: string
+): boolean {
+  if (!hasRevokedSharedContext(store, sessionId)) return false;
+  let seenRevoked = false;
+  for (const message of store.listMessages(sessionId)) {
+    if (!messageImageAssetIds(store, message).includes(assetId)) continue;
+    if (sharedMessageVisible(store, sessionId, message)) return false;
+    seenRevoked = true;
+  }
+  return seenRevoked;
 }

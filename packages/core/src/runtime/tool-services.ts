@@ -15,6 +15,7 @@ import { join } from 'node:path';
 import { NotFoundError, ValidationError } from '../errors.js';
 import {
   imageBufferToDataUrl,
+  imageReferencedOnlyByRevokedExposure,
   touchImageAccess
 } from '../image-assets.js';
 import type { RuntimeToolServices } from '../tools/builtin-tools.js';
@@ -222,6 +223,23 @@ export type CreatedToolServices = RuntimeToolServices & {
   deleteAgentMemory: (input: DeleteAgentMemoryInput) => Promise<boolean>;
 };
 
+async function collectVisionDataUrls(
+  host: ToolServicesHost,
+  sessionId: string,
+  assetIds: readonly string[]
+): Promise<string[]> {
+  const urls: string[] = [];
+  for (const id of assetIds) {
+    if (imageReferencedOnlyByRevokedExposure(host.store, sessionId, id)) continue;
+    const asset = host.store.getImageAsset(id);
+    if (!asset || asset.sessionId !== sessionId) continue;
+    await touchImageAccess(host.store, id);
+    const dataUrl = await imageBufferToDataUrl(host.store, host.stateDir, id);
+    if (dataUrl) urls.push(dataUrl);
+  }
+  return urls;
+}
+
 export function createToolServices(host: ToolServicesHost): CreatedToolServices {
   return {
     stateStore: host.store,
@@ -411,14 +429,7 @@ export function createToolServices(host: ToolServicesHost): CreatedToolServices 
         );
       }
       const { runOpenAiVisionTurn } = await import('../model/model-adapters.js');
-      const urls: string[] = [];
-      for (const id of assetIds) {
-        const asset = host.store.getImageAsset(id);
-        if (!asset || asset.sessionId !== sid) continue;
-        await touchImageAccess(host.store, id);
-        const u = await imageBufferToDataUrl(host.store, host.stateDir, id);
-        if (u) urls.push(u);
-      }
+      const urls = await collectVisionDataUrls(host, sid, assetIds);
       if (urls.length === 0) {
         throw new NotFoundError('image assets', sid);
       }
