@@ -2,7 +2,7 @@
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
     "implemented": 523,
-    "approved": 3,
+    "approved": 4,
     "draft": 13,
     "retired": 6
   },
@@ -3670,6 +3670,14 @@
     }
   ],
   "pending": [
+    {
+      "id": "bot-multiimage-flow-fixes",
+      "title": "Bot 模式多图对话流端到端修复（群聊、目标派发、并发隔离、压缩清理与引用）",
+      "status": "approved",
+      "requirement": "现在bot模式在对话流里有多个图片的时候，是怎么处理的？用herdr-flow\n都修一下，用herdr-flow",
+      "verificationStage": "software",
+      "file": "acceptance/bot-multiimage-flow-fixes.yaml"
+    },
     {
       "id": "bot-release-readiness",
       "title": "Bot完整工作流发布验收",
