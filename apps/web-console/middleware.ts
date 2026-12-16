@@ -7,16 +7,20 @@ import {
   daemonProxyErrorMessage
 } from './lib/daemon-proxy.ts';
 
+const CONSOLE_ENTRY_PATHS = new Set(['/', '/full']);
+
 export const config = {
-  matcher: ['/', '/pages/:path*', '/api/((?!sessions/[^/]+/attachments/stream$).*)']
+  matcher: ['/', '/full', '/pages/:path*', '/api/((?!sessions/[^/]+/attachments/stream$).*)']
 };
 
 /** 构建时 next.config rewrites 会固化目标；e2e 随机 daemon 端口必须在运行时解析 DAEMON_PROXY_TARGET */
 export async function middleware(request: NextRequest) {
-  if (request.nextUrl.pathname === '/') {
+  const { pathname } = request.nextUrl;
+  if (CONSOLE_ENTRY_PATHS.has(pathname)) {
     if (request.nextUrl.searchParams.has('labRetry')) {
       const target = request.nextUrl.clone();
       target.pathname = '/lab-recovery';
+      target.searchParams.set('labEntry', pathname);
       return NextResponse.rewrite(target);
     }
     return NextResponse.next();

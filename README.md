@@ -15,7 +15,7 @@ pnpm install
 pnpm dev
 ```
 
-默认是 **Standard 精简版**（日常对话、A2UI、侧聊、Obsidian）。**Lab 高级实验版**才打开多智能体、工厂、评测扩展、领域包、设备与自愈。`.env` 里用 `RAW_AGENT_PROFILE=standard` 或 `lab`；在 Lab 里保存过的版本优先。不要在新手路径里跑 `pnpm run build`，它会盖掉正在运行的 `apps/web-console/.next`。
+默认是 **Standard 精简版**（日常对话、A2UI、侧聊、Obsidian）。**Lab 高级实验版**才打开多智能体、工厂、评测扩展、领域包、设备与自愈。`.env` 里用 `RAW_AGENT_PROFILE=standard` 或 `lab`；在 Lab 里保存过的版本优先。首页 `/` 默认打开极简控制台（`/lite` 同样可用），从顶栏可切换到完整版 `/full`。两套界面共用模型、Bot、会话与外观偏好，高级配置可直达 `/full#/settings`。不要在新手路径里跑 `pnpm run build`，它会盖掉正在运行的 `apps/web-console/.next`。
 
 ## 诚实对比（/vs）
 

@@ -155,6 +155,18 @@
   gap: 2px;
 }
 
+.lab-rail .lab-rail__console-switch {
+  justify-content: flex-start;
+  min-height: 36px;
+  gap: var(--ui-space-2);
+  text-decoration: none;
+}
+
+.lab-rail.is-collapsed .lab-rail__console-switch {
+  justify-content: center;
+  padding-inline: 0;
+}
+
 .lab-rail__link {
   display: flex;
   align-items: center;

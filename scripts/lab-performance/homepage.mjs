@@ -106,7 +106,7 @@ async function measurePage(page, base, botId) {
   const started = performance.now();
   const [login, navigation] = await Promise.all([
     page.waitForResponse(res => res.url() === base + '/api/auth/me'),
-    page.goto(base + (botId ? '/#/bot' : '/'), { waitUntil: 'domcontentloaded' })
+    page.goto(base + (botId ? '/#/bot' : '/full'), { waitUntil: 'domcontentloaded' })
   ]);
   assert(navigation?.ok() && login.ok(), 'Navigation or login check failed');
   const composer = page.locator('.lab-shell [data-surface="bot"] #playInput');

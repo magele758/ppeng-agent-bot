@@ -1,7 +1,7 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 522,
+    "implemented": 523,
     "approved": 3,
     "draft": 13,
     "retired": 6
@@ -2351,6 +2351,13 @@
       "requirement": "保存知识库目录后，设置接口马上返回。索引在后台继续，不能挡住 /api/health。\n进程刚开始听端口时也不能先把整库扫完。\n扫描在文件之间把事件循环让出去。禁止在调用栈上同步读完整棵大目录。\n跳过 .obsidian 元数据目录。能不下载就认出来的 iCloud 占位文件不要 readFileSync 把它们拉下来；认不出来就跳过该文件并继续，不要让一次读卡住后面的请求。\n现有 5000 文件 / 深度 24 的上限保持。小目录的现有索引测试必须继续通过：内容仍会进 library scope，删掉的目录仍会清掉索引。\n不要新增 RAW_AGENT_* 或任何功能开关环境变量。",
       "verificationStage": "software",
       "file": "acceptance/library-index-yield.yaml"
+    },
+    {
+      "id": "lite-minimal-console",
+      "title": "极简控制台默认首页与配置共享",
+      "requirement": "给项目前端界面加一个新的页面体系，老的保留，新建一套（全部重建），用极简风格来使用，\n配置也尽量少，可以去当前复杂模式里去配置，2套页面配置复用，新的页面风格要求极简，\n只保留核心功能即可。",
+      "verificationStage": "software",
+      "file": "acceptance/lite-minimal-console.yaml"
     },
     {
       "id": "literal-tool-identifiers",

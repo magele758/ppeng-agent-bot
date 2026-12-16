@@ -8,7 +8,7 @@ async function holdInitialOpen(page: Page, remembered?: string) {
   const held = new Promise<void>(resolve => { release = resolve; });
   const requested = page.waitForRequest(req => new URL(req.url()).pathname === path);
   await page.route('**' + path, async route => { await held; await route.continue(); }, { times: 1 });
-  await page.goto(remembered ? '/#/bot' : '/', { waitUntil: 'domcontentloaded' });
+  await page.goto(remembered ? '/#/bot' : '/full', { waitUntil: 'domcontentloaded' });
   await requested;
   const composer = page.locator('.lab-shell [data-surface="bot"] #playInput');
   await composer.fill('Typed while opening');
@@ -70,7 +70,7 @@ test('input delivered with the initial selection survives the same render [AC:co
       });
     };
   });
-  await page.goto('/');
+  await page.goto('/full');
   await expect(page.locator('#playTitle').getByTestId('bot-detail-toggle')).toBeVisible();
   await expect(page.locator('#playInput')).toHaveValue('同一帧输入', { timeout: 1500 });
 });
