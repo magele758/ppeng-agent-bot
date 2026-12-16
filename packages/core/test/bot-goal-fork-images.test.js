@@ -10,6 +10,7 @@ import { BotGoalService } from '../dist/bots/goals/service.js';
 import { tickBotGoals } from '../dist/bots/goals/scheduler.js';
 import { classifyGoalMessage, isSelfContainedBotWork } from '../dist/bots/goals/intake.js';
 import { applyConcurrentBotForks, coordinatorViewOf, pendingBotWorkPieces } from '../dist/bots/concurrent-fork.js';
+import { forkOpeningMessage } from '../dist/bots/fork-inheritance.js';
 import { embedReplyQuotes } from '../dist/reply-quote.js';
 import { requestHumanRun } from '../dist/session/human-continuation.js';
 import { withAttachmentContent } from '../dist/ingestion/message-attachments.js';
@@ -487,4 +488,30 @@ test('concurrent fork keeps a child-owned non-image attachment [AC:bot-multiimag
   assert.match(read.content, /fork-attachment-line/);
   assert.ok(await until(() => adapter.calls.find((item) => item.sessionId === childId)), 'forked child model turn');
   await until(() => runtime.store.getSession(childId)?.status !== 'running');
+
+  const other = openBot(runtime, 'ForeignOwner');
+  const foreign = await runtime.ingestAttachmentBase64(other.sid, {
+    dataBase64: Buffer.from('secret-foreign-line\n').toString('base64'),
+    fileName: 'secret.txt',
+    mimeType: 'text/plain'
+  });
+  const sanitized = forkOpeningMessage({
+    store: runtime.store,
+    parentSessionId: sid,
+    childSessionId: childId,
+    stateDir: runtime.stateDir,
+    taskText: 'check only own attachment',
+    triggerParts: [
+      {
+        type: 'text',
+        text: 'check only own attachment',
+        attachmentRefs: [
+          { id: foreign.attachment.id, name: 'secret.txt' },
+          { id: 'att_missing_unknown', name: 'ghost.txt' }
+        ]
+      }
+    ]
+  });
+  const sanitizedText = sanitized.find((part) => part.type === 'text');
+  assert.equal(sanitizedText?.attachmentRefs, undefined, 'foreign and missing attachmentRefs must be dropped');
 });

@@ -5,7 +5,7 @@
  * transcript are not pasted into that text.
  */
 
-import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, unlinkSync } from 'node:fs';
 import { basename, dirname, extname, resolve, sep } from 'node:path';
 import { createId, nowIso } from '../id.js';
 import type { AttachmentRecord } from '../ingestion/attachment-ingest-service.js';
@@ -282,6 +282,19 @@ function childAttachmentRecord(
   };
 }
 
+function unlinkCopiedRel(stateDir: string | undefined, rel: string | undefined): void {
+  if (!stateDir || !rel) return;
+  const root = resolve(stateDir);
+  const prefix = root.endsWith(sep) ? root : root + sep;
+  const target = resolve(root, rel);
+  if (!target.startsWith(prefix)) return;
+  try {
+    unlinkSync(target);
+  } catch {
+    // Best-effort cleanup if DB insert failed.
+  }
+}
+
 function remapAttachmentRef(
   store: ImageBindStore,
   stateDir: string | undefined,
@@ -291,10 +304,19 @@ function remapAttachmentRef(
 ): Array<{ id: string; name: string }> {
   const current = store.getAttachment?.(ref.id);
   const row = parentFileAttachment(current, parentSessionId);
-  if (!row) return current?.sessionId === parentSessionId ? [] : [ref];
-  const created = store.createAttachment?.(childAttachmentRecord(stateDir, row, childSessionId));
-  if (!created) return [ref];
-  return [{ id: created.id, name: ref.name || created.fileName }];
+  if (!row) return [];
+  const next = childAttachmentRecord(stateDir, row, childSessionId);
+  try {
+    const created = store.createAttachment?.(next);
+    if (!created) {
+      unlinkCopiedRel(stateDir, next.localRelPath);
+      return [];
+    }
+    return [{ id: created.id, name: ref.name || created.fileName }];
+  } catch (err) {
+    unlinkCopiedRel(stateDir, next.localRelPath);
+    throw err;
+  }
 }
 
 function remapTextAttachmentPart(
