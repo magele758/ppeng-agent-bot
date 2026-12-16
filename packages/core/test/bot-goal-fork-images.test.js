@@ -446,18 +446,18 @@ test('concurrent fork keeps a child-owned non-image attachment [AC:bot-multiimag
   const runtime = runtimeWith(t, adapter);
   const { sid } = openBot(runtime, 'FileFork');
   const body = 'fork-attachment-line\n';
-  runtime.sendUserMessage(sid, '父会话先占着前台', { autoRun: true });
-  const host = {
-    store: runtime.store,
-    runSession: (id) => runtime.runSession(id),
-    log: { warn() {} }
-  };
-  applyConcurrentBotForks(host, sid, false);
   const ingested = await runtime.ingestAttachmentBase64(sid, {
     dataBase64: Buffer.from(body).toString('base64'),
     fileName: 'brief.txt',
     mimeType: 'text/plain'
   });
+  const host = {
+    store: runtime.store,
+    runSession: (id) => runtime.runSession(id),
+    log: { warn() {} }
+  };
+  runtime.sendUserMessage(sid, '父会话先占着前台', { autoRun: true });
+  applyConcurrentBotForks(host, sid, false);
   runtime.sendUserMessage(sid, '', { attachmentIds: [ingested.attachment.id], autoRun: true });
   const created = applyConcurrentBotForks(host, sid, true);
   assert.equal(created.length, 1);
@@ -661,6 +661,7 @@ test('revoked shared exposure blocks spawn_subagent and concurrent fork image in
 
   // 2) Concurrent fork skips revoked pending pieces and never copies revoked parent images.
   const { sid: forkSid } = openBot(runtime, 'RevokedFork');
+  const forkImg = await runtime.ingestImageBase64(forkSid, { dataBase64: png(104).toString('base64'), mimeType: 'image/png' });
   const host = {
     store: runtime.store,
     runSession: (id) => runtime.runSession(id),
@@ -668,7 +669,6 @@ test('revoked shared exposure blocks spawn_subagent and concurrent fork image in
   };
   runtime.sendUserMessage(forkSid, '父会话先占着前台', { autoRun: true });
   applyConcurrentBotForks(host, forkSid, false);
-  const forkImg = await runtime.ingestImageBase64(forkSid, { dataBase64: png(104).toString('base64'), mimeType: 'image/png' });
   runtime.sendUserMessage(forkSid, '撤销这条带图待处理消息', { imageAssetIds: [forkImg.id], autoRun: true });
   const revokedPending = userWithImages(runtime.store, forkSid);
   revokeMessage(runtime.store, forkSid, revokedPending);
@@ -685,8 +685,6 @@ test('fork preserves file attachments beyond 20 image refs and rolls back sessio
     runSession: (id) => runtime.runSession(id),
     log: { warn() {} }
   };
-  runtime.sendUserMessage(sid, '父会话先占着前台', { autoRun: true });
-  applyConcurrentBotForks(host, sid, false);
 
   const ids = [];
   for (let i = 0; i < 20; i += 1) {
@@ -709,6 +707,8 @@ test('fork preserves file attachments beyond 20 image refs and rolls back sessio
   });
   ids.push(file1.attachment.id, file2.attachment.id);
 
+  runtime.sendUserMessage(sid, '父会话先占着前台', { autoRun: true });
+  applyConcurrentBotForks(host, sid, false);
   runtime.sendUserMessage(sid, '', { attachmentIds: ids, autoRun: true });
   const created = applyConcurrentBotForks(host, sid, true);
   assert.equal(created.length, 1);
@@ -725,60 +725,68 @@ test('fork preserves file attachments beyond 20 image refs and rolls back sessio
   await until(() => runtime.store.getSession(childId)?.status !== 'running');
 
   // Rollback atomicity: fail the 2nd createAttachment call during fork and verify zero orphan session, DB rows, or copied files.
-  const { sid: failSid } = openBot(runtime, 'RollbackFork');
-  runtime.sendUserMessage(failSid, '父会话先占着前台', { autoRun: true });
-  applyConcurrentBotForks(host, failSid, false);
-  const failImg = await runtime.ingestImageBase64(failSid, { dataBase64: png(150).toString('base64'), mimeType: 'image/png' });
-  const okFile = await runtime.ingestAttachmentBase64(failSid, {
+  const failAdapter = new CaptureAdapter();
+  const failRuntime = runtimeWith(t, failAdapter);
+  const failHost = {
+    store: failRuntime.store,
+    runSession: (id) => failRuntime.runSession(id),
+    log: { warn() {} }
+  };
+  const { sid: failSid } = openBot(failRuntime, 'RollbackFork');
+  const failImg = await failRuntime.ingestImageBase64(failSid, { dataBase64: png(150).toString('base64'), mimeType: 'image/png' });
+  const okFile = await failRuntime.ingestAttachmentBase64(failSid, {
     dataBase64: Buffer.from('first-file\n').toString('base64'),
     fileName: 'first.txt',
     mimeType: 'text/plain'
   });
-  const boomFile = await runtime.ingestAttachmentBase64(failSid, {
+  const boomFile = await failRuntime.ingestAttachmentBase64(failSid, {
     dataBase64: Buffer.from('second-file\n').toString('base64'),
     fileName: 'second.txt',
     mimeType: 'text/plain'
   });
-  runtime.sendUserMessage(failSid, '并发分支回滚验证', {
+  // Keep autoRun enqueue and applyConcurrentBotForks synchronous with no awaits in between.
+  failRuntime.sendUserMessage(failSid, '父会话先占着前台', { autoRun: true });
+  applyConcurrentBotForks(failHost, failSid, false);
+  failRuntime.sendUserMessage(failSid, '并发分支回滚验证', {
     imageAssetIds: [failImg.id],
     attachmentIds: [okFile.attachment.id, boomFile.attachment.id],
     autoRun: true
   });
 
-  const sessionsBefore = new Set(runtime.store.listSessions().map((s) => s.id));
-  const imageCountBefore = runtime.store.db.prepare('SELECT COUNT(*) AS n FROM image_assets').get().n;
-  const attachmentCountBefore = runtime.store.db.prepare('SELECT COUNT(*) AS n FROM attachments').get().n;
-  const imgDirsBefore = new Set(existsSync(join(runtime.stateDir, 'images')) ? readdirSync(join(runtime.stateDir, 'images')) : []);
-  const attDirsBefore = new Set(existsSync(join(runtime.stateDir, 'attachments')) ? readdirSync(join(runtime.stateDir, 'attachments')) : []);
+  const sessionsBefore = new Set(failRuntime.store.listSessions().map((s) => s.id));
+  const imageCountBefore = failRuntime.store.db.prepare('SELECT COUNT(*) AS n FROM image_assets').get().n;
+  const attachmentCountBefore = failRuntime.store.db.prepare('SELECT COUNT(*) AS n FROM attachments').get().n;
+  const imgDirsBefore = new Set(existsSync(join(failRuntime.stateDir, 'images')) ? readdirSync(join(failRuntime.stateDir, 'images')) : []);
+  const attDirsBefore = new Set(existsSync(join(failRuntime.stateDir, 'attachments')) ? readdirSync(join(failRuntime.stateDir, 'attachments')) : []);
 
-  const origCreateAttachment = runtime.store.createAttachment.bind(runtime.store);
+  const origCreateAttachment = failRuntime.store.createAttachment.bind(failRuntime.store);
   let attCalls = 0;
-  runtime.store.createAttachment = (record) => {
+  failRuntime.store.createAttachment = (record) => {
     attCalls += 1;
     if (attCalls === 2) throw new Error('simulated attachment insert failure');
     return origCreateAttachment(record);
   };
   try {
-    assert.throws(() => applyConcurrentBotForks(host, failSid, true), /simulated attachment insert failure/);
+    assert.throws(() => applyConcurrentBotForks(failHost, failSid, true), /simulated attachment insert failure/);
   } finally {
-    runtime.store.createAttachment = origCreateAttachment;
+    failRuntime.store.createAttachment = origCreateAttachment;
   }
 
-  const sessionsAfter = runtime.store.listSessions().map((s) => s.id);
+  const sessionsAfter = failRuntime.store.listSessions().map((s) => s.id);
   const orphanSessions = sessionsAfter.filter((id) => !sessionsBefore.has(id));
   assert.deepEqual(orphanSessions, [], 'failed fork must roll back child session');
   assert.equal(
-    runtime.store.db.prepare('SELECT COUNT(*) AS n FROM image_assets').get().n,
+    failRuntime.store.db.prepare('SELECT COUNT(*) AS n FROM image_assets').get().n,
     imageCountBefore,
     'failed fork must roll back child image_assets DB rows'
   );
   assert.equal(
-    runtime.store.db.prepare('SELECT COUNT(*) AS n FROM attachments').get().n,
+    failRuntime.store.db.prepare('SELECT COUNT(*) AS n FROM attachments').get().n,
     attachmentCountBefore,
     'failed fork must roll back child attachments DB rows'
   );
-  const imgDirsAfter = existsSync(join(runtime.stateDir, 'images')) ? readdirSync(join(runtime.stateDir, 'images')) : [];
-  const attDirsAfter = existsSync(join(runtime.stateDir, 'attachments')) ? readdirSync(join(runtime.stateDir, 'attachments')) : [];
+  const imgDirsAfter = existsSync(join(failRuntime.stateDir, 'images')) ? readdirSync(join(failRuntime.stateDir, 'images')) : [];
+  const attDirsAfter = existsSync(join(failRuntime.stateDir, 'attachments')) ? readdirSync(join(failRuntime.stateDir, 'attachments')) : [];
   assert.deepEqual(imgDirsAfter.filter((d) => !imgDirsBefore.has(d)), [], 'failed fork must clean up copied child image files');
   assert.deepEqual(attDirsAfter.filter((d) => !attDirsBefore.has(d)), [], 'failed fork must clean up copied child attachment files');
 });
