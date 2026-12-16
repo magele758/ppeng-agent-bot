@@ -263,6 +263,7 @@ export {
   resolveModelPrice,
 } from './model/token-cost.js';
 export type { CostEstimate, TokenPricePerMillion } from './model/token-cost.js';
+export type { EstimateMessageTokensOptions } from './model/token-estimate.js';
 
 export {
   llmPromptDebugEnabled,
@@ -333,6 +334,7 @@ export {
   executeToolCalls,
   executeSingleTool,
   filterValidToolCalls,
+  isToolMediaObservationMessage,
   pairedToolCallIdsFromMessages,
   processToolResults,
   resultsToPersist,
@@ -342,6 +344,7 @@ export {
   toolWaveHeldForApproval,
   waveNeedsCompensation,
   MAX_RETRY_AFTER_MS,
+  TOOL_MEDIA_OBSERVATION_KEY,
 } from './runtime/tool-loop.js';
 export type {
   CompletedWaveItem,
