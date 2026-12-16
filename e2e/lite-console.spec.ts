@@ -71,15 +71,28 @@ test('lite paper palette stays isolated and the narrow layout uses a drawer [AC:
   expect(overflowPx).toBeLessThanOrEqual(1);
   const sidebar = page.locator('#lite-sidebar');
   await expect(sidebar).toHaveAttribute('data-open', 'false');
+  await expect.poll(async () => {
+    const box = await sidebar.boundingBox();
+    return box ? box.x + box.width : -1;
+  }).toBeLessThanOrEqual(1);
   await page.getByRole('button', { name: '切换侧边栏' }).click();
   await expect(sidebar).toHaveAttribute('role', 'dialog');
   await expect(sidebar).toHaveAttribute('data-open', 'true');
   await expect(page.locator('.lite-backdrop')).toHaveAttribute('data-open', 'true');
+  await expect.poll(async () => {
+    const box = await sidebar.boundingBox();
+    return box ? box.x : -999;
+  }).toBeGreaterThanOrEqual(-1);
   await page.getByRole('button', { name: '关闭侧边栏' }).click();
   await expect(sidebar).toHaveAttribute('data-open', 'false');
+  await expect.poll(async () => {
+    const box = await sidebar.boundingBox();
+    return box ? box.x + box.width : -1;
+  }).toBeLessThanOrEqual(1);
 });
 
 test('lite reuses the same sessions, bots, models, theme, and language [AC:lite-minimal-console#AC-3]', async ({ page, request }) => {
+  await page.emulateMedia({ colorScheme: 'light' });
   const title = `lite shared ${Date.now()}`;
   const created = await request.post('/api/sessions', { data: { title, agentId: 'general', mode: 'chat' } });
   expect(created.ok()).toBeTruthy();

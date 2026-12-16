@@ -14,7 +14,7 @@ export const lite = {
   closeSidebar: '关闭侧边栏',
   searchPlaceholder: '搜索对话',
   clearSearch: '清除搜索',
-  sectionBots: 'Bots',
+  sectionBots: 'Bot 列表',
   sectionRecent: '最近对话',
   groupToday: '今天',
   groupWeek: '近 7 天',

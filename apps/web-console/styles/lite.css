@@ -1206,10 +1206,6 @@ html[data-skin] body.lab-root .lite-root :focus-visible {
   font-size: 12.5px;
   line-height: 1.5;
   color: var(--lite-text-muted);
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
 }
 
 /* 7. Message Feed & Turns */

@@ -34,7 +34,7 @@ export const lite = {
   welcomeTitle: 'What would you like to work on?',
   welcomeSubtitle: 'Quiet focus for everyday work. Models, bots, and preferences stay in sync with the full console.',
   starterCodeTitle: 'Plan a clean change',
-  starterCodePrompt: 'Help me outline a clean implementation plan with clear boundaries and the smallest safe steps.',
+  starterCodePrompt: 'Outline a clean implementation plan with clear boundaries and minimal safe steps.',
   starterWriteTitle: 'Edit a draft',
   starterWritePrompt: 'Tighten the following notes into clear, concise bullet points without losing key details:',
   starterAnalyzeTitle: 'Break down a problem',
