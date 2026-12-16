@@ -242,19 +242,27 @@ test('running steer queues a continuation that keeps both images [AC:bot-multiim
   assert.deepEqual(urls.sort(), [dataUrl(31), dataUrl(32)].sort());
 });
 
-test('concurrent fork keeps the quoted reply and the coordinator task text [AC:bot-multiimage-flow-fixes#AC-7]', async (t) => {
+test('concurrent fork receives quoted image bytes and keeps the coordinator task text [AC:bot-multiimage-flow-fixes#AC-7]', async (t) => {
   const adapter = new CaptureAdapter();
   const runtime = runtimeWith(t, adapter);
   const { sid } = openBot(runtime, 'Quote');
   adapter.holdParent = sid;
   const quotedBody = `QUOTED-BODY-${'详'.repeat(180)}`;
   const task = '按这两张图修改登录页保持页眉';
-  const quoted = runtime.store.appendMessage(sid, 'assistant', [{ type: 'text', text: quotedBody }]);
+  const shared = await runtime.ingestImageBase64(sid, { dataBase64: png(41).toString('base64'), mimeType: 'image/png' });
+  const quotedOnly = await runtime.ingestImageBase64(sid, { dataBase64: png(42).toString('base64'), mimeType: 'image/png' });
+  const taskOnly = await runtime.ingestImageBase64(sid, { dataBase64: png(43).toString('base64'), mimeType: 'image/png' });
+  const quoted = runtime.store.appendMessage(sid, 'assistant', [
+    { type: 'text', text: quotedBody },
+    { type: 'image', assetId: shared.id, mimeType: 'image/png' },
+    { type: 'image', assetId: quotedOnly.id, mimeType: 'image/png' }
+  ]);
   runtime.sendUserMessage(sid, 'keep on the parent', { autoRun: true });
   const running = runtime.runHumanSession(sid);
   assert.ok(await until(() => adapter.held), 'parent turn started');
   runtime.sendUserMessage(sid, task, {
     autoRun: true,
+    imageAssetIds: [shared.id, taskOnly.id],
     replyTo: { messageId: quoted.id, excerpt: '详' }
   });
   const joined = runtime.runHumanSession(sid);
@@ -267,6 +275,13 @@ test('concurrent fork keeps the quoted reply and the coordinator task text [AC:b
   assert.match(opening, /\[reply-quote\]/);
   assert.match(opening, /QUOTED-BODY-/);
   assert.match(opening, /按这两张图修改登录页保持页眉/);
+  const call = await until(() => adapter.calls.find((item) => item.sessionId === child.id));
+  assert.ok(call, 'forked child model turn');
+  const { wire, urls } = await resolvedUrls(call);
+  assert.deepEqual(urls.sort(), [dataUrl(41), dataUrl(42), dataUrl(43)].sort());
+  for (const part of wire) {
+    assert.equal(runtime.store.getImageAsset(part.assetId)?.sessionId, child.id);
+  }
   const viewed = coordinatorViewOf(
     runtime.getSession(sid),
     embedReplyQuotes(runtime.store.foldMessages(sid), (id) => runtime.store.readHistoryById(sid, id))

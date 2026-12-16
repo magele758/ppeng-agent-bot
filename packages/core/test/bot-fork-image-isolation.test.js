@@ -8,9 +8,6 @@ import { RawAgentRuntime } from '../dist/index.js';
 import { ingestImageAsset, readImageBuffer } from '../dist/image-assets.js';
 import { bindInheritedImages } from '../dist/bots/fork-inheritance.js';
 import { decideForkSiblingFileRead } from '../dist/bots/fork-sibling-isolation.js';
-import { prepareMessagesForModel } from '../dist/turn/prepare-view.js';
-
-const AC = '[AC:bot-multiimage-flow-fixes#AC-4]';
 
 function crc32(buf) {
   let crc = 0xffffffff;
@@ -86,15 +83,6 @@ function toolContext(root, session) {
   };
 }
 
-function viewHost(store) {
-  return {
-    store,
-    emitTrace() {},
-    turnShapeBySession: new Map(),
-    promptBuilder: { lastCognitivePhaseBySession: new Map() }
-  };
-}
-
 async function putImage(rt, root, sessionId, n, marker) {
   return ingestImageAsset(rt.store, root, {
     sessionId,
@@ -108,7 +96,7 @@ function childCopy(rt, childId, parentAssetId) {
   return rt.store.listImageAssetsForSession(childId).find((asset) => asset.derivedFromIds.includes(parentAssetId));
 }
 
-test(`dangling and foreign image ids are dropped; a missing file stays shared but hot ${AC}`, () => {
+test('dangling and foreign image ids are dropped; a missing file stays shared but hot [AC:bot-multiimage-flow-fixes#AC-4]', () => {
   const created = [];
   const parentAsset = {
     id: 'img-parent',
@@ -153,7 +141,7 @@ test(`dangling and foreign image ids are dropped; a missing file stays shared bu
   assert.ok(created[0].derivedFromIds.includes(parentAsset.id));
 });
 
-test(`concurrent fork siblings keep hot private copies and cannot read each other ${AC}`, async (t) => {
+test('concurrent fork siblings keep hot private copies and cannot read or list each other’s images [AC:bot-multiimage-flow-fixes#AC-4]', async (t) => {
   const { root, rt } = setup(t);
   const parent = rt.createChatSession({ title: 'fork-parent' }).id;
   const imageA = await putImage(rt, root, parent, 3, 'SIBLING_A_IMAGE_SECRET');
@@ -246,8 +234,8 @@ test(`concurrent fork siblings keep hot private copies and cannot read each othe
   assert.equal(decideForkSiblingFileRead(facts, join(root, imageA.localRelPath)).allow, false);
 });
 
-test(`explicit fork clones the warm contact sheet and skips one built only from hidden images ${AC}`, async (t) => {
-  const { root, rt } = setup(t);
+test('explicit fork sends the cloned warm contact sheet on the next model turn and skips sheets with hidden sources [AC:bot-multiimage-flow-fixes#AC-4]', async (t) => {
+  const { root, rt, adapter } = setup(t);
   const parent = rt.createChatSession({ title: 'contact-parent' }).id;
   const imageA = await putImage(rt, root, parent, 11, 'FORK_SOURCE_A');
   const imageB = await putImage(rt, root, parent, 12, 'FORK_SOURCE_B');
@@ -290,10 +278,15 @@ test(`explicit fork clones the warm contact sheet and skips one built only from 
   assert.equal(existsSync(join(root, 'images', parent)), false);
   assert.equal(existsSync(join(root, sheet.localRelPath)), true);
   assert.match((await readImageBuffer(rt.store, root, sheet.id)).toString('utf8'), /WARM_CONTACT_SHEET_BYTES/);
-  const liveChild = rt.getSession(child.id);
-  const view = await prepareMessagesForModel(viewHost(rt.store), liveChild, rt.store.foldMessages(child.id));
-  assert.ok(view.some((message) => message.parts.some((part) => part.type === 'text' && part.text.includes('contact sheet'))));
-  assert.ok(view.some((message) => message.parts.some((part) => part.type === 'image' && part.assetId === sheetId)));
+  rt.sendUserMessage(child.id, 'Compare the visible history.');
+  await rt.runSession(child.id);
+  const call = adapter.calls.find((input) => input.sessionId === child.id);
+  assert.ok(call, 'the fork must reach the model adapter');
+  const sheetMessage = call.messages.find((message) =>
+    message.parts.some((part) => part.type === 'image' && part.assetId === sheetId)
+  );
+  assert.ok(sheetMessage, 'the fork must send its copy of the contact sheet');
+  assert.ok(sheetMessage.parts.some((part) => part.type === 'text' && part.text.includes('contact sheet')));
 
   const hiddenParent = rt.createChatSession({ title: 'hidden-contact' }).id;
   const hiddenImage = await putImage(rt, root, hiddenParent, 31, 'HIDDEN_ONLY_IMAGE');

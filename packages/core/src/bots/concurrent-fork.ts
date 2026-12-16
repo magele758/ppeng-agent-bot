@@ -3,7 +3,7 @@
  * parent. Each additional pending human piece gets its own sub-agent.
  */
 
-import type { MessagePart, MessageReplyTo, SessionMessage, SessionRecord } from '../types.js';
+import type { ImagePart, MessagePart, MessageReplyTo, SessionMessage, SessionRecord } from '../types.js';
 import type { SqliteStateStore } from '../storage.js';
 import { listPendingHumanWork } from '../session/human-continuation.js';
 import { assertWriterClaim, WriterClaimError } from '../session/writer-claim.js';
@@ -11,7 +11,7 @@ import { inheritBotIdentityMetadata } from '../memory/bot-memory-scope.js';
 import { childPermissionMode, inheritBotAllowlists, inheritModelOverride } from '../runtime/spawn-policy.js';
 import { inheritForkContextGraphMetadata, syncForkArtifactsToParentGraph } from '../session/bot-context-graph.js';
 import { embedReplyQuotes, REPLY_QUOTE_MARKER } from '../reply-quote.js';
-import { forkOpeningMessage, inheritForkRetrievalMetadata, visibleTaskText } from './fork-inheritance.js';
+import { bindInheritedImages, forkOpeningMessage, inheritForkRetrievalMetadata, visibleTaskText } from './fork-inheritance.js';
 import { sharedMessageVisible } from './shared-context-isolation.js';
 import { childSessionTrace } from '../stores/trace-visible.js';
 import { boundForegroundReceiptId, goalScope, settleGoalExecution, type GoalRuntimeHost } from './goals/runtime-host.js';
@@ -344,7 +344,32 @@ function forkGoalWork(host: ConcurrentForkHost, parent: SessionRecord, goalId: s
   };
 }
 
-function openingWithReply(store: SqliteStateStore, parentId: string, piece: WorkPiece, opening: MessagePart[]): MessagePart[] {
+function openingImageCopies(store: SqliteStateStore, opening: readonly MessagePart[]): Map<string, ImagePart> {
+  const copies = new Map<string, ImagePart>();
+  for (const part of opening) {
+    if (part.type !== 'image') continue;
+    // Fork image copies end their lineage with the immediate source asset.
+    const sourceId = store.getImageAsset(part.assetId)?.derivedFromIds?.at(-1);
+    if (sourceId) copies.set(sourceId, part);
+  }
+  return copies;
+}
+
+function rebindQuotedImages(store: SqliteStateStore, parentId: string, childId: string, original: SessionMessage, opening: readonly MessagePart[]): SessionMessage {
+  const copies = openingImageCopies(store, opening);
+  const parts = original.parts.flatMap((part): MessagePart[] => {
+    if (part.type !== 'image') return [part];
+    const existing = copies.get(part.assetId);
+    if (existing) return [existing];
+    const [copy] = bindInheritedImages(store, parentId, childId, [part]);
+    if (copy?.type !== 'image') return [];
+    copies.set(part.assetId, copy);
+    return [copy];
+  });
+  return { ...original, parts };
+}
+
+function openingWithReply(store: SqliteStateStore, parentId: string, childId: string, piece: WorkPiece, opening: MessagePart[]): MessagePart[] {
   if (!piece.replyTo) return opening;
   const synthetic: SessionMessage = {
     id: piece.id,
@@ -354,7 +379,10 @@ function openingWithReply(store: SqliteStateStore, parentId: string, piece: Work
     createdAt: '',
     replyTo: piece.replyTo
   };
-  const [embedded] = embedReplyQuotes([synthetic], (messageId) => loadVisibleQuote(store, parentId, messageId));
+  const [embedded] = embedReplyQuotes([synthetic], (messageId) => {
+    const original = loadVisibleQuote(store, parentId, messageId);
+    return original?.role === 'assistant' ? rebindQuotedImages(store, parentId, childId, original, opening) : undefined;
+  });
   return embedded?.parts ?? opening;
 }
 
@@ -400,6 +428,6 @@ function spawnWorkChild(host: ConcurrentForkHost, parent: SessionRecord, piece: 
     taskText: piece.text,
     triggerParts: source?.parts
   });
-  host.store.appendMessage(child.id, 'user', openingWithReply(host.store, parent.id, piece, opening));
+  host.store.appendMessage(child.id, 'user', openingWithReply(host.store, parent.id, child.id, piece, opening));
   return child;
 }

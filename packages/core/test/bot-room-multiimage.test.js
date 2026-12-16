@@ -13,8 +13,6 @@ import { createAdapterFromProvider } from '../dist/model/provider-catalog.js';
 import { bindRoomImageToSession, collectBoundRoomImageParts } from '../dist/rooms/room-images.js';
 import { SqliteStateStore } from '../dist/storage.js';
 
-const AC_ROOM = '[AC:bot-multiimage-flow-fixes#AC-1]';
-const AC_HANDOFF = '[AC:bot-multiimage-flow-fixes#AC-8]';
 
 // ── PNG fixture helpers ─────────────────────────────────────────────────────
 
@@ -136,7 +134,7 @@ function imagePartsOf(message) {
 
 // ── Test 1: Multi-image Room delivery, late wakeup, dedup, material tools, uploader deletion ──
 
-test(`Room multi-image delivery binds copies per member, supports late wakeup, dedup/reopen, material tools, and survives uploader deletion ${AC_ROOM}`, async (t) => {
+test('Room multi-image delivery binds copies per member, supports late wakeup, dedup/reopen, material tools, and survives uploader deletion [AC:bot-multiimage-flow-fixes#AC-1]', async (t) => {
   const { repoRoot, stateDir, rt, adapter } = createTestRuntime(t, 'room-multiimage');
 
   const botA = rt.createBot({ name: 'Alpha' });
@@ -421,7 +419,7 @@ test(`Room multi-image delivery binds copies per member, supports late wakeup, d
 
 // ── Test 2: Real OpenAI-compatible HTTP wire payload ────────────────────────
 
-test(`Room multi-image turn sends 3 real image_url PNG data URLs over OpenAI-compatible HTTP without missing placeholders ${AC_ROOM}`, async (t) => {
+test('Room multi-image turn sends 3 real image_url PNG data URLs over OpenAI-compatible HTTP without missing placeholders [AC:bot-multiimage-flow-fixes#AC-1]', async (t) => {
   const requests = [];
   const server = createServer(async (req, res) => {
     let body = '';
@@ -508,7 +506,7 @@ test(`Room multi-image turn sends 3 real image_url PNG data URLs over OpenAI-com
 
 // ── Test 3: Quoted room message with image attachments ──────────────────────
 
-test(`Quoting an older already-seen Room bot message with image attachments binds and delivers the quoted image ${AC_ROOM}`, async (t) => {
+test('Quoting an older already-seen Room bot message with image attachments binds and delivers the quoted image [AC:bot-multiimage-flow-fixes#AC-1]', async (t) => {
   const { rt, adapter } = createTestRuntime(t, 'room-multiimage-quote');
 
   const botA = rt.createBot({ name: 'QuoteAlpha' });
@@ -579,7 +577,7 @@ test(`Quoting an older already-seen Room bot message with image attachments bind
 
 // ── Test 4: Task-collaboration handoff preserves multi-image attachments ────
 
-test(`Room task-collaboration handoff binds multi-image attachments into Owner Bot private session and survives uploader deletion ${AC_HANDOFF}`, async (t) => {
+test('Room task-collaboration handoff binds multi-image attachments into Owner Bot private session and survives uploader deletion [AC:bot-multiimage-flow-fixes#AC-8]', async (t) => {
   const { stateDir, rt, adapter } = createTestRuntime(t, 'room-multiimage-handoff');
 
   const hostBot = rt.createBot({ name: 'HandoffHost' });
@@ -670,7 +668,7 @@ test(`Room task-collaboration handoff binds multi-image attachments into Owner B
 
 // ── Test 5: Security boundaries for room image binding & material tools ─────
 
-test(`Room image binding and room_material_read enforce principal and room-membership boundaries ${AC_ROOM}`, async (t) => {
+test('Room image binding and room_material_read enforce principal and room-membership boundaries [AC:bot-multiimage-flow-fixes#AC-1]', async (t) => {
   const { repoRoot, stateDir, rt, adapter } = createTestRuntime(t, 'room-multiimage-security');
 
   const botA = rt.createBot({ name: 'SecAlpha' });
@@ -806,7 +804,7 @@ test(`Room image binding and room_material_read enforce principal and room-membe
 
 // ── Test 6: Edge cases of bindRoomImageToSession & collectBoundRoomImageParts ─
 
-test(`bindRoomImageToSession and collectBoundRoomImageParts handle same-session promotion, cross-session sha256 dedup, and :memory:/missing-file fallbacks ${AC_ROOM}`, async (t) => {
+test('bindRoomImageToSession and collectBoundRoomImageParts handle same-session promotion, cross-session sha256 dedup, and :memory:/missing-file fallbacks [AC:bot-multiimage-flow-fixes#AC-1]', async (t) => {
   const { stateDir, rt } = createTestRuntime(t, 'room-multiimage-edges');
   const principal = resolveBotPrincipal(rt.store);
 

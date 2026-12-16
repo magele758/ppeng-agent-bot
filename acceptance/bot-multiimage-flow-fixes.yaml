@@ -1,6 +1,6 @@
 id: bot-multiimage-flow-fixes
 title: Bot 模式多图对话流端到端修复（群聊、目标派发、并发隔离、压缩清理与引用）
-status: approved
+status: implemented
 requirement: |
   现在bot模式在对话流里有多个图片的时候，是怎么处理的？用herdr-flow
   都修一下，用herdr-flow

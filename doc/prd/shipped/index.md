@@ -2,7 +2,7 @@
 
 # 已经开发的功能
 
-已实现 523 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
+已实现 524 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
 
 ## a2ui（1）
 
@@ -93,7 +93,7 @@
 
 - `bombadil-bot-stability` Bot 切换稳定性探索
 
-## bot（155）
+## bot（156）
 
 需求正文见 [bot](bot.md)。
 
@@ -181,6 +181,7 @@
 - `bot-message-name` Bot 回复标签显示 Bot 名称
 - `bot-mock-interview` 内置模拟面试官按指定信息出题、评分并给改进建议
 - `bot-multi-goal-coordination` Bot 多目标持续执行与自动选择执行方式
+- `bot-multiimage-flow-fixes` Bot 模式多图对话流端到端修复（群聊、目标派发、并发隔离、压缩清理与引用）
 - `bot-network-and-schedule-list` 多 Bot 协作关系图与紧凑的定时列表
 - `bot-network-motion` 协作网络从 Bot 特写展开
 - `bot-network-pan` 横向拖动的 Bot 协作全景

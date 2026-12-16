@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
+import { OpenAICompatibleAdapter } from '../dist/model/model-adapters.js';
+import { RawAgentRuntime } from '../dist/runtime.js';
 import { prepareTurnInput } from '../dist/turn/prepare-turn-input.js';
 import { selectEpisodicMessages } from '../dist/model/episodic-selection.js';
 import { estimateMessageTokens } from '../dist/model/token-estimate.js';
@@ -143,7 +146,7 @@ test('tool-media observations do not replace the human query, compaction anchor,
   assert.equal(observationOnly[0].parts.some(part => part.type === 'image' && part.assetId === 'human-image'), false);
 });
 
- test('assistant text and pure-image quotes carry image parts into the model view [AC:bot-multiimage-flow-fixes#AC-7]', async () => {
+test('assistant text and pure-image quotes carry image parts into the model view [AC:bot-multiimage-flow-fixes#AC-7]', async () => {
   const quotedText = message('quoted-text', 'assistant', [text('bot answer'), image('quoted-a')]);
   const user = message('user-text', 'user', [text('explain this'), image('quoted-a')], { replyTo: { messageId: quotedText.id, excerpt: 'answer' } });
   const quotedImage = message('quoted-image', 'assistant', [image('quoted-b')]);
@@ -160,4 +163,59 @@ test('tool-media observations do not replace the human query, compaction anchor,
   const foldedUser = { ...userImage, id: 'folded-user' };
   const outsideWindow = embedReplyQuotes([foldedUser], id => id === quotedImage.id ? quotedImage : undefined)[0];
   assert.ok(outsideWindow.parts.some(part => part.type === 'image' && part.assetId === 'quoted-b'));
+});
+
+test('a Bot quotes a compacted cold image as model input while ordinary history stays archived [AC:bot-multiimage-flow-fixes#AC-7]', async (t) => {
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    const body = JSON.parse(options.body);
+    requests.push(body);
+    if (body.stream) {
+      return new Response(
+        'data: {"choices":[{"delta":{"content":"Received"},"finish_reason":null}]}\n\n' +
+        'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n' +
+        'data: [DONE]\n\n',
+        { headers: { 'content-type': 'text/event-stream' } }
+      );
+    }
+    return Response.json({ choices: [{ message: { role: 'assistant', content: 'Received' }, finish_reason: 'stop' }] });
+  });
+  const dir = createTempDir(t, 'cold-reply-quote-');
+  const runtime = new RawAgentRuntime({
+    repoRoot: dir,
+    stateDir: dir,
+    modelAdapter: new OpenAICompatibleAdapter({
+      apiKey: 'test', baseUrl: 'http://127.0.0.1:1/v1', model: 'image-quote-test', useJsonMode: false
+    })
+  });
+  t.after(() => runtime.destroy());
+  const bot = runtime.createBot({ name: 'Cold quote' });
+  const sid = runtime.openBot(bot.id).sessionId;
+  const dataBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aLl0AAAAASUVORK5CYII=';
+  const asset = await runtime.ingestImageBase64(sid, { dataBase64, mimeType: 'image/png' });
+  const quoted = runtime.store.appendMessage(sid, 'assistant', [image(asset.id)]);
+  runtime.store.appendReplacement(sid, {
+    startSeq: quoted.seq, endSeq: quoted.seq, role: 'assistant',
+    parts: [text('Earlier answer summarized.')], key: 'compact-summary'
+  });
+  runtime.store.appendMessage(sid, 'user', [text('An image in history'), image(asset.id)]);
+  runtime.store.updateImageAsset(asset.id, { retentionTier: 'cold' });
+  assert.ok(runtime.store.foldMessages(sid).every((item) => item.id !== quoted.id));
+
+  runtime.sendUserMessage(sid, 'What is shown in your reply?', {
+    replyTo: { messageId: quoted.id, excerpt: '(image)' }
+  });
+  await runtime.runSession(sid);
+
+  const request = requests.find((body) => JSON.stringify(body).includes('[reply-quote]'));
+  assert.ok(request, 'the model request must include the quote context');
+  const ordinary = request.messages.find((item) => JSON.stringify(item.content).includes('An image in history'));
+  assert.ok(ordinary);
+  assert.ok(JSON.stringify(ordinary.content).includes(`[archived image ${asset.id}]`));
+  assert.ok(!JSON.stringify(ordinary.content).includes('image_url'));
+  const quote = request.messages.find((item) => JSON.stringify(item.content).includes('[reply-quote]'));
+  const blocks = Array.isArray(quote?.content) ? quote.content : [];
+  const urls = blocks.filter((part) => part.type === 'image_url').map((part) => part.image_url.url);
+  assert.deepEqual(urls, [`data:image/png;base64,${dataBase64}`], 'the explicit quote carries the original image bytes');
+  assert.equal(runtime.store.getImageAsset(asset.id).retentionTier, 'cold');
 });

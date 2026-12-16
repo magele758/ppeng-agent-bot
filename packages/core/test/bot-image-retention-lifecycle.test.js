@@ -24,8 +24,6 @@ import { BOT_COMPRESSION_TIMEOUT_MS } from '../dist/session/compact-summary-dead
 import { createToolServices } from '../dist/runtime/tool-services.js';
 import { NotFoundError } from '../dist/errors.js';
 
-const AC = '[AC:bot-multiimage-flow-fixes#AC-5]';
-
 function crc32(buf) {
   let crc = 0xffffffff;
   for (const byte of buf) {
@@ -136,7 +134,7 @@ function warmId(store, sessionId) {
   return store.getSession(sessionId)?.metadata?.imageWarmContactAssetId;
 }
 
-test(`compaction past old image turns clears the warm contact sheet ${AC}`, async (t) => {
+test('compaction past old image turns clears the warm contact sheet [AC:bot-multiimage-flow-fixes#AC-5]', async (t) => {
   const { dir, store } = openStore(t, 'img-compact-');
   const session = store.createSession({ title: 'compact', mode: 'chat', agentId: 'agent-compact' });
   const old = await ingest(store, dir, session.id, 1);
@@ -174,7 +172,7 @@ test(`compaction past old image turns clears the warm contact sheet ${AC}`, asyn
   assert.equal(warmId(store, synthetic.id), emptyDerived.id);
 });
 
-test(`canonical bot compaction also drops a sheet whose sources left the fold ${AC}`, async (t) => {
+test('canonical bot compaction also drops a sheet whose sources left the fold [AC:bot-multiimage-flow-fixes#AC-5]', async (t) => {
   const { dir, store } = openStore(t, 'img-bot-compact-');
   const session = store.createSession({
     title: 'bot compact',
@@ -204,7 +202,7 @@ test(`canonical bot compaction also drops a sheet whose sources left the fold ${
   assert.match(note, new RegExp(`\\[image ${old.id}\\]`));
 });
 
-test(`/new force-clears the warm contact sheet even when sources remain ${AC}`, async (t) => {
+test('/new force-clears the warm contact sheet even when sources remain [AC:bot-multiimage-flow-fixes#AC-5]', async (t) => {
   const { dir, store } = openStore(t, 'img-new-');
   const session = store.createSession({
     title: 'new',
@@ -264,7 +262,7 @@ test(`/new force-clears the warm contact sheet even when sources remain ${AC}`, 
   assert.ok(store.foldMessages(viaRuntime.id).some((message) => message.parts.some((part) => part.type === 'image' && part.assetId === kept.id)));
 });
 
-test(`group revocation clears a derived sheet and blocks vision_analyze ${AC}`, async (t) => {
+test('group revocation clears a derived sheet and blocks vision_analyze [AC:bot-multiimage-flow-fixes#AC-5]', async (t) => {
   const { dir, store } = openStore(t, 'img-revoke-');
   const facade = { store, runImageRetention: async () => {}, wakeAllAutonomousSessions() {}, wakeAgentSessions() {} };
   const bot = createBot(facade, { name: 'Revoke' });
@@ -351,7 +349,7 @@ test(`group revocation clears a derived sheet and blocks vision_analyze ${AC}`, 
   assert.equal(store.getImageAsset(visibleOnly.id).lastAccessAt, accessBefore);
 });
 
-test(`later contact sheets retire the previous sheet row and file ${AC}`, async (t) => {
+test('later contact sheets retire the previous sheet row and file [AC:bot-multiimage-flow-fixes#AC-5]', async (t) => {
   assert.equal(await isImageProcessingAvailable(), true);
   const previous = process.env.RAW_AGENT_IMAGE_KEYFRAME_MODEL;
   process.env.RAW_AGENT_IMAGE_KEYFRAME_MODEL = '0';
@@ -378,7 +376,7 @@ test(`later contact sheets retire the previous sheet row and file ${AC}`, async 
   assert.equal(existsSync(join(dir, second.contactAsset.localRelPath)), true);
 });
 
-test(`concurrent fork images stay out of the parent contact sheet ${AC}`, async (t) => {
+test('concurrent fork images stay out of the parent contact sheet [AC:bot-multiimage-flow-fixes#AC-5]', async (t) => {
   assert.equal(await isImageProcessingAvailable(), true);
   const previous = process.env.RAW_AGENT_IMAGE_KEYFRAME_MODEL;
   process.env.RAW_AGENT_IMAGE_KEYFRAME_MODEL = '0';

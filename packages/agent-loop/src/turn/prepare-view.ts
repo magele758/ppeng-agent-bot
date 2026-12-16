@@ -46,7 +46,7 @@ export interface PrepareViewImageAsset {
 }
 
 export interface PrepareViewPorts {
-  getImageAsset?: (id: string) => PrepareViewImageAsset | undefined;
+  getImageAsset?: (id: string, message?: SessionMessage) => PrepareViewImageAsset | undefined;
   annotateRetired?: (messages: SessionMessage[], session: SessionRecord) => SessionMessage[];
   selectEpisodic?: (folded: SessionMessage[], session: SessionRecord) => SessionMessage[];
   refusalPreservation?: boolean;
@@ -71,7 +71,7 @@ export function prepareRichView(
     parts: msg.parts.flatMap((part): MessagePart[] => {
       if (part.type !== 'image') return [part];
       if (part.source) return [part];
-      const asset = ports.getImageAsset?.(part.assetId);
+      const asset = ports.getImageAsset?.(part.assetId, msg);
       if (!asset || asset.retentionTier === 'cold') {
         return [{ type: 'text', text: `[archived image ${part.assetId}]` }];
       }

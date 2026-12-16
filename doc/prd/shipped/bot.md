@@ -517,6 +517,12 @@ Bot 多目标持续执行与自动选择执行方式
 
 那你帮我设计一下，怎么把这些已有能力围绕多goal统一起来，让bot能自动选择执行方式，我插话也不会丢任务，先给我方案。
 
+## bot-multiimage-flow-fixes
+Bot 模式多图对话流端到端修复（群聊、目标派发、并发隔离、压缩清理与引用）
+
+现在bot模式在对话流里有多个图片的时候，是怎么处理的？用herdr-flow
+都修一下，用herdr-flow
+
 ## bot-network-and-schedule-list
 多 Bot 协作关系图与紧凑的定时列表
 

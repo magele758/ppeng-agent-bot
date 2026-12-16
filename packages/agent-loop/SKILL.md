@@ -259,6 +259,8 @@ Jev 不是 SDK 模块：未配置入口时宿主不调用它，SDK 接入参数�
 
 `processToolResults` passes `TOOL_MEDIA_OBSERVATION_KEY` (`tool-media-observation`) to `ToolLoopHost.appendMessage` for the media observation. The exported `isToolMediaObservationMessage(message)` accepts the exact key, a colon-suffixed key, and the legacy observation text prefix on user-role messages. Contact sheets and memory appendices prefer the latest human message, with a fallback to the latest user-role message.
 
+`prepareRichView` supplies the containing message as the optional second argument to `getImageAsset`. Contact-sheet lookup supplies only the asset ID. A host can project a cold image into the model request when the latest user message explicitly quotes it, while other occurrences of that image still use their archived placeholders. Asset visibility and stored retention remain the host's responsibility.
+
 ### Context reliability: protected compaction and rolling summary
 
 `selectCompactableClosedRange(messages, keepRecent?)` selects a closed range while preserving leading system messages and the latest user message. `runAutoCompact` uses this selector without falling back to a prefix that consumes protected content. If no range is available it may shorten a closed tool result, or report `no_closed_range`. Empty summary output returns `empty_summary` without replacing history. Summary callback failures still throw for compatibility; product hosts must catch them and trace `summary_failed` while keeping original history.
