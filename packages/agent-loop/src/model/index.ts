@@ -60,6 +60,7 @@ export {
 } from './token-cost.js';
 export type { CostEstimate, TokenPricePerMillion } from './token-cost.js';
 export { estimateMessageTokens, estimateTokensFromText } from './token-estimate.js';
+export type { EstimateMessageTokensOptions } from './token-estimate.js';
 
 export { parseModelToolArguments } from './parse-tool-arguments.js';
 export { TOOL_INFRA_PROBLEM_TYPE, formatToolResultForLlm, toolInfraProblem } from './tool-result-problem.js';

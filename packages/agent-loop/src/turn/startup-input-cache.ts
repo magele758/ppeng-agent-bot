@@ -21,9 +21,8 @@ function mix(hash: number, value: number): number {
   return Math.imul(hash ^ value, 16777619);
 }
 
-function mixText(hash: number, text: string): number {
+function mixText(hash: number, text: string, step = Math.max(1, Math.floor(text.length / 16))): number {
   let next = mix(hash, text.length);
-  const step = Math.max(1, Math.floor(text.length / 16));
   for (let i = 0; i < text.length; i += step) next = mix(next, text.charCodeAt(i));
   return next;
 }
@@ -37,6 +36,7 @@ export function messageViewKey(messages: readonly SessionMessage[]): string {
     hash = mixText(hash, message.id);
     hash = mixText(hash, message.role);
     hash = mixText(hash, message.key ?? '');
+    if (message.replyTo) hash = mixText(hash, safeJsonStringify(message.replyTo), 1);
     for (const part of message.parts) hash = mixText(hash, safeJsonStringify(part));
   }
   return (hash >>> 0).toString(16);
