@@ -6,8 +6,9 @@
  */
 
 import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
-import { dirname, extname, resolve, sep } from 'node:path';
+import { basename, dirname, extname, resolve, sep } from 'node:path';
 import { createId, nowIso } from '../id.js';
+import type { AttachmentRecord } from '../ingestion/attachment-ingest-service.js';
 import type { ImageAssetRecord, ImagePart, MessagePart, SessionMessage, TextPart } from '../types.js';
 import { requestedSkillNames, skillScopeFromMetadata } from '../runtime/run-profile.js';
 import { PARENT_CONTEXT_GRAPH_ID_KEY } from '../session/bot-context-graph.js';
@@ -18,7 +19,8 @@ const FENCE_BLOCK = /«external [\s\S]*?«end external»/g;
 export interface ImageBindStore {
   getImageAsset(id: string): ImageAssetRecord | undefined;
   createImageAsset(asset: ImageAssetRecord): ImageAssetRecord;
-  getAttachment?(id: string): { sessionId: string; imageAssetId?: string } | undefined;
+  getAttachment?(id: string): AttachmentRecord | { sessionId: string; imageAssetId?: string } | undefined;
+  createAttachment?(record: AttachmentRecord): AttachmentRecord;
   readonly dbPath?: string;
 }
 
@@ -88,17 +90,31 @@ function copyImagePart(part: ImagePart): ImagePart {
   };
 }
 
+function copyAttachmentRefs(parts: readonly MessagePart[] | undefined): NonNullable<TextPart['attachmentRefs']> {
+  const refs: NonNullable<TextPart['attachmentRefs']> = [];
+  for (const part of parts ?? []) {
+    if (part.type !== 'text' || !part.attachmentRefs?.length) continue;
+    for (const ref of part.attachmentRefs) {
+      if (refs.length >= 20) return refs;
+      refs.push({ id: ref.id, name: ref.name });
+    }
+  }
+  return refs;
+}
+
 /** Task text, attachment references, and image parts. Fence text is not copied. */
 export function forkOpeningParts(taskText: string, triggerParts?: readonly MessagePart[]): MessagePart[] {
   const text = visibleTaskText(taskText);
   const sources = copySources(triggerParts) ?? [];
+  const refs = copyAttachmentRefs(triggerParts);
   const images = (triggerParts ?? [])
     .filter((part): part is ImagePart => part.type === 'image')
     .map(copyImagePart);
   const parts: MessagePart[] = [];
-  if (text || sources.length > 0) {
+  if (text || sources.length > 0 || refs.length > 0) {
     const carrier: TextPart = { type: 'text', text: text || '(attachment)' };
     if (sources.length > 0) carrier.contextSources = sources;
+    if (refs.length > 0) carrier.attachmentRefs = refs;
     parts.push(carrier);
   }
   parts.push(...images);
@@ -229,6 +245,92 @@ function expandAttachmentImages(
   return out;
 }
 
+function parentFileAttachment(
+  row: AttachmentRecord | { sessionId: string; imageAssetId?: string } | undefined,
+  parentSessionId: string
+): AttachmentRecord | undefined {
+  if (!row || row.sessionId !== parentSessionId || row.imageAssetId) return undefined;
+  if (!('fileName' in row) || typeof row.fileName !== 'string') return undefined;
+  if (!('kind' in row) || !('status' in row) || !('sourceType' in row)) return undefined;
+  return row;
+}
+
+function copiedAttachmentRel(
+  stateDir: string | undefined,
+  sourceRel: string | undefined,
+  childSessionId: string,
+  id: string
+): string | undefined {
+  if (!stateDir || !sourceRel) return undefined;
+  const destRel = `attachments/${childSessionId}/${id}/${basename(sourceRel)}`;
+  return copyImageFile(stateDir, sourceRel, destRel) ? destRel : undefined;
+}
+
+function childAttachmentRecord(
+  stateDir: string | undefined,
+  row: AttachmentRecord,
+  childSessionId: string
+): AttachmentRecord {
+  const id = createId('att');
+  return {
+    ...row,
+    id,
+    sessionId: childSessionId,
+    localRelPath: copiedAttachmentRel(stateDir, row.localRelPath, childSessionId, id),
+    imageAssetId: undefined,
+    createdAt: nowIso()
+  };
+}
+
+function remapAttachmentRef(
+  store: ImageBindStore,
+  stateDir: string | undefined,
+  parentSessionId: string,
+  childSessionId: string,
+  ref: { id: string; name: string }
+): Array<{ id: string; name: string }> {
+  const current = store.getAttachment?.(ref.id);
+  const row = parentFileAttachment(current, parentSessionId);
+  if (!row) return current?.sessionId === parentSessionId ? [] : [ref];
+  const created = store.createAttachment?.(childAttachmentRecord(stateDir, row, childSessionId));
+  if (!created) return [ref];
+  return [{ id: created.id, name: ref.name || created.fileName }];
+}
+
+function remapTextAttachmentPart(
+  store: ImageBindStore,
+  stateDir: string | undefined,
+  parentSessionId: string,
+  childSessionId: string,
+  part: MessagePart
+): MessagePart {
+  if (part.type !== 'text' || !part.attachmentRefs?.length) return part;
+  const attachmentRefs = part.attachmentRefs.flatMap((ref) =>
+    remapAttachmentRef(store, stateDir, parentSessionId, childSessionId, ref)
+  );
+  if (attachmentRefs.length === 0) {
+    const { attachmentRefs: _dropped, ...rest } = part;
+    return rest;
+  }
+  return { ...part, attachmentRefs };
+}
+
+/**
+ * Re-home parent-owned non-image attachments onto the child opening text.
+ * Image attachments stay on the image-copy path. Revoked or foreign rows are dropped.
+ */
+export function bindInheritedAttachments(
+  store: ImageBindStore,
+  stateDir: string | undefined,
+  parentSessionId: string,
+  childSessionId: string,
+  parts: readonly MessagePart[]
+): MessagePart[] {
+  if (!store.getAttachment || !store.createAttachment) return [...parts];
+  const resolved = resolveImageStateDir(store, stateDir);
+  return parts.map((part) => remapTextAttachmentPart(store, resolved, parentSessionId, childSessionId, part));
+}
+
 export function forkOpeningMessage(input: {
   store: ImageBindStore;
   parentSessionId: string;
@@ -238,12 +340,19 @@ export function forkOpeningMessage(input: {
   stateDir?: string;
 }): MessagePart[] {
   const expanded = expandAttachmentImages(input.store, input.parentSessionId, input.triggerParts);
-  const parts = bindInheritedImages(
+  const opened = bindInheritedImages(
     input.store,
     input.parentSessionId,
     input.childSessionId,
     forkOpeningParts(input.taskText, expanded),
     input.stateDir
+  );
+  const parts = bindInheritedAttachments(
+    input.store,
+    input.stateDir,
+    input.parentSessionId,
+    input.childSessionId,
+    opened
   );
   return parts.length > 0 ? parts : [{ type: 'text', text: visibleTaskText(input.taskText) }];
 }

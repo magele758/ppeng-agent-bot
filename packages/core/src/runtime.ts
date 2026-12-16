@@ -22,7 +22,8 @@ import { createSubagentHelpTool } from './runtime/subagent-help.js';
 import { createHistoryTools } from './session/history/tools.js';
 import { createRoomRetrievalTools } from './rooms/room-retrieval-tools.js';
 import { recordRetrieved } from './rooms/touched-memory.js';
-import { prepareGoalIntake, goalExecutionTask, bindGoalExecution, settleGoalExecution, createGoalCheckpointTool, foregroundGoal, goalScope, goalWorkKind, stopSupersededGoalWorkers, workspaceResources, type GoalRuntimeHost } from './bots/goals/runtime-host.js';
+import { prepareGoalIntake, goalExecutionTask, bindGoalExecution, settleGoalExecution, createGoalCheckpointTool, foregroundGoal, goalScope, goalWorkKind, stopSupersededGoalWorkers, workspaceResources, lookupGoalTrigger, type GoalRuntimeHost, type GoalTriggerLookup, type GoalTriggerMessage } from './bots/goals/runtime-host.js';
+import { sharedMessageVisible } from './bots/shared-context-isolation.js';
 import {
   applyRunningGoalControl, classifyRunningHumanMessage, readRunningGoalControlReceipt, sessionAcceptsGoalControl,
   type AdmitHumanSteerOptions, type HumanSteerAdmission
@@ -482,34 +483,32 @@ function isToolMediaRow(message: { parts?: readonly MessagePart[] }): boolean {
   return userPartText(message.parts).trimStart().startsWith(TOOL_MEDIA_OBSERVATION);
 }
 
+type GoalTriggerStore = GoalTriggerLookup & {
+  foldMessages(sessionId: string): Array<GoalTriggerMessage & { role: string; parts: MessagePart[] }>;
+};
+
 /** Parent user parts that opened this goal. Tool-observation rows are not triggers. */
 export function resolveGoalTriggerParts(
-  store: {
-    readHistoryById(sessionId: string, messageId: string): { parts?: MessagePart[] } | undefined;
-    foldMessages(sessionId: string): Array<{ role: string; parts: MessagePart[] }>;
-  },
+  store: GoalTriggerStore,
   sessionId: string,
   sourceMessageId?: string
 ): MessagePart[] | undefined {
-  const sourced = sourcedTriggerParts(store, sessionId, sourceMessageId);
-  if (sourced) return sourced;
-  return latestUserTrigger(store.foldMessages(sessionId));
+  if (sourceMessageId) return explicitGoalTriggerParts(store, sessionId, sourceMessageId);
+  return latestVisibleUserTrigger(store, sessionId);
 }
 
-function sourcedTriggerParts(
-  store: { readHistoryById(sessionId: string, messageId: string): { parts?: MessagePart[] } | undefined },
-  sessionId: string,
-  sourceMessageId?: string
-): MessagePart[] | undefined {
-  if (!sourceMessageId) return undefined;
-  const message = store.readHistoryById(sessionId, sourceMessageId);
-  return message?.parts?.length ? message.parts : undefined;
+function explicitGoalTriggerParts(store: GoalTriggerStore, sessionId: string, sourceMessageId: string): MessagePart[] | undefined {
+  const hit = lookupGoalTrigger(store, sessionId, sourceMessageId);
+  if (hit.status !== 'found' || hit.parts.length === 0) return undefined;
+  return hit.parts;
 }
 
-function latestUserTrigger(messages: Array<{ role: string; parts: MessagePart[] }>): MessagePart[] | undefined {
+function latestVisibleUserTrigger(store: GoalTriggerStore, sessionId: string): MessagePart[] | undefined {
+  const messages = store.foldMessages(sessionId);
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
     if (!message || message.role !== 'user' || isToolMediaRow(message)) continue;
+    if (!sharedMessageVisible(store, sessionId, message)) continue;
     return message.parts;
   }
   return undefined;
