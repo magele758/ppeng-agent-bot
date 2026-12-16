@@ -1,0 +1,217 @@
+import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+
+const PNG_1X1 = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64',
+);
+
+const createdSessionIds: string[] = [];
+
+type CatalogProvider = {
+  id: string;
+  kind: string;
+  source?: string;
+  baseUrl?: string;
+  hasApiKey?: boolean;
+  models?: Array<{ id: string; enabled: boolean }>;
+};
+
+test.afterEach(async ({ request }) => {
+  await request.patch('/api/user/preferences', {
+    data: { values: { theme: null, 'lab.locale': 'zh' }, initialize: false },
+  });
+  for (const id of createdSessionIds.splice(0)) {
+    await request.delete(`/api/sessions/${id}`);
+  }
+});
+
+test('full console and /lite switch both ways and keep the two-pane shell [AC:lite-minimal-console#AC-1]', async ({ page }) => {
+  await page.goto('/lite');
+  await expect(page.locator('.lite-root')).toBeVisible();
+  await expect(page.locator('#lite-sidebar')).toBeVisible();
+  await expect(page.locator('.lite-main')).toBeVisible();
+  await expect(page.locator('.lite-welcome__title')).toHaveText('今天想一起处理什么？');
+  await expect(page.locator('.lite-console-switch')).toHaveAttribute('href', '/');
+  await expect(page.locator('.lite-sidebar__footer').getByRole('link', { name: '完整配置' })).toHaveAttribute('href', '/#/settings');
+  await expect(page.locator('.lite-sidebar__footer').getByRole('link', { name: '完整版' })).toHaveAttribute('href', '/');
+
+  await page.locator('.lite-console-switch').click();
+  await expect(page).toHaveURL((url) => new URL(url).pathname === '/');
+  await page.getByTestId('rail-foot-trigger').click();
+  await expect(page.getByTestId('switch-to-lite')).toHaveText('极简模式');
+  await page.getByTestId('switch-to-lite').click();
+  await expect(page).toHaveURL((url) => new URL(url).pathname === '/lite');
+  await expect(page.locator('.lite-root')).toBeVisible();
+  await expect(page.locator('#lite-sidebar')).toBeVisible();
+});
+
+test('lite paper palette stays isolated and the narrow layout uses a drawer [AC:lite-minimal-console#AC-2]', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+  await page.goto('/lite');
+  const tokens = await page.locator('.lite-root').evaluate((el) => {
+    const style = getComputedStyle(el);
+    return {
+      bg: style.getPropertyValue('--lite-bg').trim().toLowerCase(),
+      surface: style.getPropertyValue('--lite-surface').trim().toLowerCase(),
+      glass: style.getPropertyValue('--glass-filter').trim(),
+      backgroundImage: style.backgroundImage,
+    };
+  });
+  expect(tokens.bg).toBe('#fbfbfa');
+  expect(tokens.surface).toBe('#ffffff');
+  expect(tokens.glass).toBe('none');
+  expect(tokens.backgroundImage).toBe('none');
+  const motion = await page.locator('.lite-sidebar').evaluate((el) => getComputedStyle(el).transitionDuration);
+  expect(motion === '0.01ms' || motion === '0s').toBeTruthy();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const sidebar = page.locator('#lite-sidebar');
+  await expect(sidebar).toHaveAttribute('data-open', 'false');
+  await page.getByRole('button', { name: '切换侧边栏' }).click();
+  await expect(sidebar).toHaveAttribute('role', 'dialog');
+  await expect(sidebar).toHaveAttribute('data-open', 'true');
+  await expect(page.locator('.lite-backdrop')).toHaveAttribute('data-open', 'true');
+  await page.getByRole('button', { name: '关闭侧边栏' }).click();
+  await expect(sidebar).toHaveAttribute('data-open', 'false');
+});
+
+test('lite reuses the same sessions, bots, models, theme, and language [AC:lite-minimal-console#AC-3]', async ({ page, request }) => {
+  const title = `lite shared ${Date.now()}`;
+  const created = await request.post('/api/sessions', { data: { title, agentId: 'general', mode: 'chat' } });
+  expect(created.ok()).toBeTruthy();
+  const sessionId = (await created.json()).session.id as string;
+  createdSessionIds.push(sessionId);
+
+  const bots = ((await (await request.get('/api/bots')).json()).bots as Array<{ id: string; hidden?: boolean }>)
+    .filter((bot) => !bot.hidden);
+  expect(bots.length).toBeGreaterThan(0);
+  const catalog = await (await request.get('/api/model-providers')).json();
+  const modelValues = litePickerValues(catalog);
+  expect(modelValues.length).toBeGreaterThan(0);
+
+  await page.goto('/lite');
+  const row = page.locator(`[data-session-id="${sessionId}"]`);
+  await expect(row).toContainText(title);
+  for (const bot of bots) {
+    await expect(page.locator(`[data-bot-id="${bot.id}"]`)).toBeVisible();
+  }
+
+  await page.getByRole('button', { name: '切换模型' }).click();
+  for (const value of modelValues) {
+    await expect(page.locator(`.lite-model-option[data-model-value="${value}"]`)).toBeVisible();
+  }
+  await expect(page.locator('.lite-model-setup-link')).toHaveAttribute('href', '/#/settings/models');
+  await page.keyboard.press('Escape');
+
+  await page.locator('.lite-sidebar__footer').getByRole('link', { name: '完整配置' }).click();
+  await expect(page).toHaveURL(/#\/settings/);
+  await expect(page.locator('#section-settings')).toBeVisible();
+  await page.getByTestId('rail-foot-trigger').click();
+  await page.getByTestId('switch-to-lite').click();
+  await expect(page).toHaveURL((url) => new URL(url).pathname === '/lite');
+
+  await page.getByRole('button', { name: '界面偏好' }).click();
+  const prefs = page.locator('#lite-prefs');
+  await expect(prefs.getByRole('link', { name: '去配置模型' })).toHaveAttribute('href', '/#/settings/models');
+  await expect(prefs.getByRole('link', { name: '完整配置' })).toHaveAttribute('href', '/#/settings');
+  await prefs.getByRole('button', { name: '深色', exact: true }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect.poll(async () => preferenceValue(request, 'theme')).toBe('dark');
+  const darkBg = await page.locator('.lite-root').evaluate((el) => getComputedStyle(el).getPropertyValue('--lite-bg').trim().toLowerCase());
+  expect(darkBg).toBe('#161615');
+
+  await prefs.getByRole('button', { name: 'English', exact: true }).click();
+  await expect.poll(async () => preferenceValue(request, 'lab.locale')).toBe('en');
+  await expect(page.locator('.lite-console-switch')).toHaveText('Full Console');
+  await page.locator('.lite-console-switch').click();
+  await expect(page.getByTestId('i18n-locale')).toHaveAttribute('data-locale', 'en');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+});
+
+test('sending clears the composer and the reply stays in the conversation [AC:lite-minimal-console#AC-4]', async ({ page }) => {
+  await page.goto('/lite');
+  await page.locator('input[type="file"]').setInputFiles({ name: 'pixel.png', mimeType: 'image/png', buffer: PNG_1X1 });
+  await expect(page.getByRole('button', { name: '移除图片' })).toBeVisible();
+  await page.getByRole('button', { name: '移除图片' }).click();
+
+  const content = `lite reply ${Date.now()}`;
+  const box = page.getByRole('textbox', { name: /输入消息/ });
+  await box.fill(content);
+  await page.getByRole('button', { name: '发送', exact: true }).click();
+  await expect(box).toHaveValue('');
+  await expect(page.locator('.lite-turn--user').last()).toContainText(content);
+  await expect(page.locator('.lite-turn--assistant').last()).not.toBeEmpty({ timeout: 60_000 });
+  await expect(page.locator('.lite-turn--streaming')).toHaveCount(0);
+
+  const row = page.locator('.lite-session-item', { hasText: content });
+  const sessionId = await row.getAttribute('data-session-id');
+  if (sessionId) createdSessionIds.push(sessionId);
+});
+
+test('switching chats drops the in-flight bubble from the new view [AC:lite-minimal-console#AC-4] [AC:lite-minimal-console#AC-6]', async ({ page, request }) => {
+  const otherTitle = `lite other ${Date.now()}`;
+  const other = await request.post('/api/sessions', { data: { title: otherTitle, agentId: 'general', mode: 'chat' } });
+  expect(other.ok()).toBeTruthy();
+  const otherId = (await other.json()).session.id as string;
+  createdSessionIds.push(otherId);
+
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route('**/api/sessions/*/stream', async (route) => {
+    try {
+      await held;
+      await route.continue();
+    } catch {
+      // Leaving the session aborts the held stream.
+    }
+  });
+
+  try {
+    await page.goto('/lite');
+    const content = `lite isolate ${Date.now()}`;
+    const box = page.getByRole('textbox', { name: /输入消息/ });
+    await box.fill(content);
+    await page.getByRole('button', { name: '发送', exact: true }).click();
+    await expect(box).toHaveValue('');
+    await expect(page.locator('.lite-turn--optimistic')).toContainText(content);
+    const liveRow = page.locator('.lite-session-item', { hasText: content });
+    await expect(liveRow).toBeVisible();
+    const liveId = await liveRow.getAttribute('data-session-id');
+    if (liveId) createdSessionIds.push(liveId);
+
+    await page.locator(`[data-session-id="${otherId}"]`).getByRole('button').first().click();
+    await expect(page.locator('.lite-header__title')).toHaveText(otherTitle);
+    await expect(page.locator('.lite-main')).not.toContainText(content);
+    await expect(page.locator('.lite-turn--optimistic')).toHaveCount(0);
+  } finally {
+    release();
+  }
+});
+
+function litePickerValues(payload: { catalog?: { providers?: CatalogProvider[] } }): string[] {
+  const values: string[] = [];
+  const seen = new Set<string>();
+  for (const provider of payload.catalog?.providers ?? []) {
+    if (provider.source === 'env' || provider.id === '__env__') continue;
+    const builtin = provider.kind === 'heuristic' || provider.source === 'builtin';
+    if (!builtin) {
+      if (!String(provider.baseUrl ?? '').trim()) continue;
+      if (provider.source === 'ui' && !provider.hasApiKey) continue;
+    }
+    for (const model of provider.models ?? []) {
+      if (!model.enabled) continue;
+      const value = `${provider.id}::${model.id}`;
+      if (seen.has(value)) continue;
+      seen.add(value);
+      values.push(value);
+    }
+  }
+  return values;
+}
+
+async function preferenceValue(request: APIRequestContext, key: string): Promise<string | null> {
+  const body = (await (await request.get('/api/user/preferences')).json()) as { values?: Record<string, string | null> };
+  return body.values?.[key] ?? null;
+}
