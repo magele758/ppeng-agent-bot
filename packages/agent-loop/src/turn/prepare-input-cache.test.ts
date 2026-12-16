@@ -176,6 +176,51 @@ describe('prepare input cache', () => {
     expect(buildAppendix).toHaveBeenCalledTimes(3);
   });
 
+  it('drops the cached contact sheet on the turn that clears it during compaction [AC:bot-multiimage-flow-fixes#AC-5]', async () => {
+    const sessionId = 'prepare-cache-cleared-sheet';
+    const folded = [message(sessionId, 'What changed?', 1)];
+    const fixture = cacheFixture(sessionId, folded);
+    const sheetId = 'sheet-before-compact';
+    fixture.session.metadata.imageWarmContactAssetId = sheetId;
+    const compacted = {
+      ...fixture.session,
+      summary: 'Earlier screenshots were compacted.',
+      metadata: {},
+      updatedAt: '2026-10-28T00:01:00.000Z'
+    };
+    let storedSession = fixture.session;
+    const deps = {
+      ...fixture,
+      store: { ...fixture.store, getSession: () => storedSession },
+      autoCompact: vi.fn(async () => {
+        storedSession = compacted;
+      }).mockResolvedValueOnce(undefined),
+      applyFoldBudget: vi.fn((_session: SessionRecord, messages: SessionMessage[]) => messages),
+      viewCacheTag: vi.fn((session: SessionRecord) => String(session.metadata.imageWarmContactAssetId ?? '')),
+      prepareView: vi.fn(async (session: SessionRecord, messages: SessionMessage[]) =>
+        prepareRichView(session, messages, {
+          getImageAsset: () => ({ mimeType: 'image/png', retentionTier: 'warm' })
+        })
+      ),
+      buildAppendix: vi.fn((_session: SessionRecord) => '')
+    };
+    const contactSheet = expect.objectContaining({ type: 'image', assetId: sheetId });
+
+    const before = await prepareTurnInput(sessionId, deps);
+    expect(before.messages.flatMap((item) => item.parts)).toContainEqual(contactSheet);
+
+    const after = await prepareTurnInput(sessionId, deps);
+    expect(after.messages.flatMap((item) => item.parts)).not.toContainEqual(contactSheet);
+    expect(deps.applyFoldBudget).toHaveBeenLastCalledWith(compacted, folded);
+    expect(deps.viewCacheTag).toHaveBeenLastCalledWith(compacted, folded);
+    expect(deps.prepareView).toHaveBeenLastCalledWith(compacted, folded);
+    expect(deps.buildAppendix).toHaveBeenLastCalledWith(compacted, expect.anything());
+
+    await prepareTurnInput(sessionId, deps);
+    expect(deps.prepareView).toHaveBeenCalledTimes(2);
+    expect(deps.buildAppendix).toHaveBeenCalledTimes(2);
+  });
+
   it('invalidates the cached view when only the reply excerpt changes', async () => {
     const sessionId = 'prepare-cache-reply';
     const quoted = message(sessionId, 'Follow up on this', 1);
