@@ -396,6 +396,49 @@ function flushBoundSteer(host: GoalRuntimeHost, parent: SessionRecord, goal: Bot
  if (!execution) return;
  flushPendingGoalSteer(host, goal.botId, live, execution);
 }
+const TOOL_MEDIA_OBSERVATION = '[Tool observations: media returned by tools';
+function joinedText(parts: readonly MessagePart[] | undefined): string {
+ return (parts ?? []).flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n');
+}
+function isToolMediaRow(message: { parts?: readonly MessagePart[] }): boolean {
+ return joinedText(message.parts).trimStart().startsWith(TOOL_MEDIA_OBSERVATION);
+}
+function carriesTriggerMedia(message: { parts?: readonly MessagePart[] }): boolean {
+ return (message.parts ?? []).some((part) => {
+  if (part.type === 'image') return true;
+  if (part.type !== 'text') return false;
+  return (part.attachmentRefs?.length ?? 0) > 0 || (part.contextSources?.length ?? 0) > 0;
+ });
+}
+function directTriggerParts(host: GoalRuntimeHost, parentId: string, sourceMessageId: string | undefined): MessagePart[] | undefined {
+ if (!sourceMessageId || sourceMessageId.startsWith('ctl:')) return undefined;
+ const message = host.store.readHistoryById?.(parentId, sourceMessageId);
+ return message?.parts?.length ? message.parts : undefined;
+}
+function controlRequestId(sourceMessageId: string): string {
+ return sourceMessageId.slice(4).replace(/:\d+$/, '');
+}
+function goalControlParts(host: GoalRuntimeHost, parentId: string, sourceMessageId: string | undefined): MessagePart[] | undefined {
+ if (!sourceMessageId?.startsWith('ctl:')) return undefined;
+ const key = 'goal-control:' + controlRequestId(sourceMessageId);
+ const listed = host.store.listMessages(parentId).find((row) => row.key === key);
+ const message = listed ?? host.store.foldMessages(parentId).find((row) => row.key === key);
+ return message?.parts?.length ? message.parts : undefined;
+}
+function objectiveTriggerParts(host: GoalRuntimeHost, parentId: string, goal: BotGoal): MessagePart[] | undefined {
+ const messages = host.store.foldMessages(parentId);
+ for (let index = messages.length - 1; index >= 0; index -= 1) {
+  const message = messages[index];
+  if (!message || message.role !== 'user' || isToolMediaRow(message)) continue;
+  if (joinedText(message.parts).includes(goal.objective) || carriesTriggerMedia(message)) return message.parts;
+ }
+ return undefined;
+}
+function continuationTriggerParts(host: GoalRuntimeHost, parentId: string, goal: BotGoal): MessagePart[] | undefined {
+ return directTriggerParts(host, parentId, goal.sourceMessageId)
+  ?? goalControlParts(host, parentId, goal.sourceMessageId)
+  ?? objectiveTriggerParts(host, parentId, goal);
+}
 function spawnContinuation(host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal): void {
  const scope = goalScope(host.store, parent)!;
  const permissionMode = childPermissionMode(parent.metadata);
@@ -412,7 +455,7 @@ function spawnContinuation(host: GoalRuntimeHost, parent: SessionRecord, goal: B
   }
  });
  const taskText = `Continue goal ${goal.id} under revision ${goal.revision}.\nObjective: ${goal.objective}\nConstraints: ${JSON.stringify(goal.constraints)}\nPrevious progress: ${goal.progress}\nEvidence: ${JSON.stringify(goal.evidence)}\nNext step: ${goal.nextStep ?? 'Inspect the prior result and continue safely.'}\nDo not repeat external operations whose result is unknown.`;
- host.store.appendMessage(child.id, 'user', forkOpeningMessage({store:host.store,parentSessionId:parent.id,childSessionId:child.id,taskText}));
+ host.store.appendMessage(child.id, 'user', forkOpeningMessage({store:host.store,parentSessionId:parent.id,childSessionId:child.id,taskText,triggerParts:continuationTriggerParts(host,parent.id,goal)}));
  host.store.enqueueSteer(child.id,continuationObservations(host,goal),{role:'system',key:`goal-evidence:${goal.id}:${goal.revision}`});
  if (!bindGoalExecution(host, child)) {
   host.store.deleteSession(child.id);
