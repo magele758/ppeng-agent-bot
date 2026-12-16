@@ -11,23 +11,36 @@ import { decideComposerEnter, IME_COMPOSITION_KEY_CODE } from '../../lib/compose
 import { translate } from '../../lib/i18n/t.ts';
 import { zh } from '../../lib/i18n/messages/zh/index.ts';
 import { LITE_FULL_CONSOLE_LINKS, type LiteModelCatalogState, type LitePendingImage } from '../../lib/lite/types.ts';
-import { LITE_MAX_IMAGE_BYTES } from '../../lib/lite/session-list.ts';
+import {
+  LITE_IMAGE_ACCEPT,
+  LITE_MAX_IMAGE_BASE64_CHARS,
+  LITE_MAX_IMAGE_BYTES,
+  LITE_MAX_IMAGES_PER_MESSAGE,
+} from '../../lib/lite/session-list.ts';
 import type { ModelPickerOption } from '../../lib/model-providers.ts';
 import type { ApprovalItem } from '../../lib/types.ts';
 import {
+  acceptedImageFiles,
+  appendImages,
   applyLiteEnter,
+  classifyComposerImage,
   composerEnterShouldSend,
   composerPayload,
+  errorAfterImageRemoval,
+  imageFileMime,
   imageFileName,
   imageProblemKey,
+  ingestComposerFiles,
   liteApprovalFace,
   liteComposerApprovals,
   liteEnterState,
   liteModelLocked,
+  mergePendingImages,
   modelOptionClass,
   modelSetupLabelKey,
   pastedImageFiles,
   pendingImageFromDataUrl,
+  remainingImageSlots,
   runLiteDecision,
   submitLiteDraft,
   visibleLiteModels,
@@ -236,27 +249,46 @@ test(`Enter sends, Shift+Enter and IME do not ${AC4}`, () => {
   assert.equal(sent, false);
 });
 
-test(`image paste keeps pictures, rejects oversized files, and strips the data URL ${AC4}`, () => {
-  const files = pastedImageFiles({
+test(`image paste and picker enforce 1.4 MB, PNG/JPG/WebP/GIF MIME, and 8-image limits ${AC4}`, async () => {
+  const pasted = pastedImageFiles({
     files: [
       { name: 'shot.png', type: 'image/png', size: 8 },
+      { name: 'vector.svg', type: 'image/svg+xml', size: 8 },
       { name: 'notes.txt', type: 'text/plain', size: 4 },
     ] as unknown as File[],
   });
-  assert.equal(files.length, 1);
+  assert.deepEqual(pasted.map((file) => file.name), ['shot.png', 'vector.svg']);
   assert.deepEqual(pastedImageFiles({ files: [] as unknown as FileList, items: [] }), []);
+
+  const allowedOnly = acceptedImageFiles([
+    { name: 'a.png', type: 'image/png', size: 4 },
+    { name: 'b.jpg', type: 'IMAGE/JPEG; charset=utf-8', size: 4 },
+    { name: 'c.webp', type: 'image/webp', size: 4 },
+    { name: 'd.gif', type: 'image/gif', size: 4 },
+    { name: 'e.svg', type: 'image/svg+xml', size: 4 },
+    { name: 'f.heic', type: 'image/heic', size: 4 },
+    { name: 'g.pdf', type: 'application/pdf', size: 4 },
+  ]);
+  assert.deepEqual(allowedOnly.map((file) => file.name), ['a.png', 'b.jpg', 'c.webp', 'd.gif']);
+
+  assert.equal(imageFileMime('IMAGE/JPEG; charset=binary'), 'image/jpeg');
+  assert.equal(imageFileMime('image/svg+xml'), null);
+  assert.equal(imageFileMime(''), null);
+
   const image = pendingImageFromDataUrl({
     id: 'img-2',
     name: '  ',
-    mimeType: 'image/png',
+    mimeType: 'IMAGE/PNG; charset=utf-8',
     dataUrl: 'data:image/png;base64,aaaa',
-    sizeBytes: 4,
+    sizeBytes: LITE_MAX_IMAGE_BYTES,
   });
-  assert.notEqual(image, 'too-large');
-  if (image === 'too-large') return;
+  assert.equal(typeof image, 'object');
+  if (typeof image === 'string') return;
   assert.equal(image.name, '');
+  assert.equal(image.mimeType, 'image/png');
   assert.equal(image.dataBase64, 'aaaa');
   assert.equal(imageFileName(' diagram.png '), 'diagram.png');
+
   assert.equal(pendingImageFromDataUrl({
     id: 'big',
     name: 'big.png',
@@ -264,8 +296,85 @@ test(`image paste keeps pictures, rejects oversized files, and strips the data U
     dataUrl: 'data:image/png;base64,aaaa',
     sizeBytes: LITE_MAX_IMAGE_BYTES + 1,
   }), 'too-large');
-  assert.equal(imageProblemKey({ tooLarge: true, readFailed: true }), 'lite.imageTooLarge');
+  assert.equal(pendingImageFromDataUrl({
+    id: 'big-b64',
+    name: 'big.png',
+    mimeType: 'image/png',
+    dataUrl: `data:image/png;base64,${'A'.repeat(LITE_MAX_IMAGE_BASE64_CHARS + 1)}`,
+    sizeBytes: 16,
+  }), 'too-large');
+  assert.equal(pendingImageFromDataUrl({
+    id: 'svg',
+    name: 'icon.svg',
+    mimeType: 'image/svg+xml',
+    dataUrl: 'data:image/svg+xml;base64,aaaa',
+    sizeBytes: 16,
+  }), 'unsupported-type');
+
+  assert.equal(classifyComposerImage({ name: 'x.svg', type: 'image/svg+xml', size: LITE_MAX_IMAGE_BYTES + 10 }, 0), 'unsupported-type');
+  assert.equal(classifyComposerImage({ name: 'big.png', type: 'image/png', size: LITE_MAX_IMAGE_BYTES + 1 }, 0), 'too-large');
+  assert.equal(classifyComposerImage({ name: 'ok.png', type: 'image/png', size: 10 }, 0), 'limit-reached');
+  assert.equal(classifyComposerImage({ name: 'ok.png', type: 'image/png', size: 10 }, 1), null);
+
+  assert.equal(imageProblemKey({ unsupportedType: true, tooLarge: true, limitReached: true, readFailed: true }), 'lite.imageUnsupportedType');
+  assert.equal(imageProblemKey({ tooLarge: true, limitReached: true, readFailed: true }), 'lite.imageTooLarge');
+  assert.equal(imageProblemKey({ limitReached: true, readFailed: true }), 'lite.imageLimitReached');
+  assert.equal(imageProblemKey({ readFailed: true }), 'lite.imageUploadFailed');
+  assert.equal(imageProblemKey({}), null);
+
+  assert.equal(errorAfterImageRemoval('lite.imageLimitReached'), null);
+  assert.equal(errorAfterImageRemoval('lite.imageTooLarge'), 'lite.imageTooLarge');
   assert.equal(withoutImage([image], 'img-2').length, 0);
+
+  const readNames: string[] = [];
+  let seq = 0;
+  const batch = await ingestComposerFiles(
+    [
+      { name: 'bad.svg', type: 'image/svg+xml', size: 10 },
+      { name: 'huge.png', type: 'image/png', size: LITE_MAX_IMAGE_BYTES + 1 },
+      { name: 'ok-1.png', type: 'image/png', size: 100 },
+      { name: 'ok-2.jpg', type: 'IMAGE/JPEG', size: 100 },
+      { name: 'over-cap.webp', type: 'image/webp', size: 100 },
+    ],
+    2,
+    async (file) => {
+      readNames.push(file.name);
+      return `data:${file.type.toLowerCase()};base64,YWJj`;
+    },
+    () => `lite-img-${++seq}`,
+  );
+  assert.deepEqual(readNames, ['ok-1.png', 'ok-2.jpg']);
+  assert.deepEqual(batch.images.map((item) => [item.name, item.mimeType]), [
+    ['ok-1.png', 'image/png'],
+    ['ok-2.jpg', 'image/jpeg'],
+  ]);
+  assert.equal(batch.unsupportedType, true);
+  assert.equal(batch.tooLarge, true);
+  assert.equal(batch.limitReached, true);
+  assert.equal(batch.readFailed, false);
+
+  const failedBatch = await ingestComposerFiles(
+    [{ name: 'broken.png', type: 'image/png', size: 100 }],
+    1,
+    async () => { throw new Error('disk'); },
+    () => 'lite-img-err',
+  );
+  assert.equal(failedBatch.images.length, 0);
+  assert.equal(failedBatch.readFailed, true);
+  assert.equal(imageProblemKey(failedBatch), 'lite.imageUploadFailed');
+
+  const existing = Array.from({ length: LITE_MAX_IMAGES_PER_MESSAGE - 1 }, (_, index) => ({
+    ...image,
+    id: `existing-${index}`,
+  }));
+  assert.equal(remainingImageSlots(existing.length), 1);
+  const merged = mergePendingImages(existing, [
+    { ...image, id: 'added-1' },
+    { ...image, id: 'added-2' },
+  ]);
+  assert.equal(merged.images.length, LITE_MAX_IMAGES_PER_MESSAGE);
+  assert.equal(merged.limitReached, true);
+  assert.equal(appendImages(existing, [{ ...image, id: 'a' }, { ...image, id: 'b' }]).length, LITE_MAX_IMAGES_PER_MESSAGE);
 });
 
 test(`flat composer shows send, attach, and steer/stop while a reply is running ${AC4}`, () => {
@@ -273,7 +382,7 @@ test(`flat composer shows send, attach, and steer/stop while a reply is running 
   assert.match(idle, /class="lite-composer"/);
   assert.match(idle, /data-send-mode="send"/);
   assert.match(idle, /lite-composer__textarea/);
-  assert.match(idle, /accept="image\/\*"/);
+  assert.match(idle, new RegExp(`accept="${LITE_IMAGE_ACCEPT.replaceAll('/', '\\/')}"`));
   assert.match(idle, /aria-label="添加图片"/);
   assert.match(idle, />发送</);
   assert.doesNotMatch(idle, /aria-label="停止"/);

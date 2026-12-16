@@ -2,13 +2,22 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ModelProvidersResponse } from '../model-providers.ts';
 import type { ApprovalItem, BotInfo, SessionSummary } from '../types.ts';
+import { uploadLiteImageBase64 } from './api.ts';
 import {
   deriveModelCatalogState,
   fileDataUrlToBase64,
   filterLiteSessions,
   filterSessionPendingApprovals,
   groupSessionsByDate,
+  isAllowedLiteImageMime,
+  isLiteImageBase64WithinLimit,
+  isLiteImageWithinBytes,
+  LITE_ALLOWED_IMAGE_MIMES,
+  LITE_IMAGE_ACCEPT,
+  LITE_MAX_IMAGE_BASE64_CHARS,
   LITE_MAX_IMAGE_BYTES,
+  LITE_MAX_IMAGES_PER_MESSAGE,
+  normalizeLiteImageMime,
   sortSessionsNewest,
   visibleLiteBots,
 } from './session-list.ts';
@@ -106,7 +115,7 @@ test('Lite shows visible Bots from the shared roster newest first [AC:lite-minim
   assert.deepEqual(visibleLiteBots([]), []);
 });
 
-test('Lite image helpers strip only a base64 data URL prefix and expose the 8 MiB limit', () => {
+test('Lite image helpers enforce daemon 1.4 MB body parity, 8-image cap, and exact MIME allowlist [AC:lite-minimal-console#AC-4]', () => {
   const payload = 'aGVsbG8=';
   assert.equal(fileDataUrlToBase64(`data:image/png;base64,${payload}`), payload);
   assert.equal(fileDataUrlToBase64(`DATA:image/svg+xml;charset=utf-8;BASE64,${payload}`), payload);
@@ -114,7 +123,107 @@ test('Lite image helpers strip only a base64 data URL prefix and expose the 8 Mi
   assert.equal(fileDataUrlToBase64(payload), payload);
   assert.equal(fileDataUrlToBase64('data:text/plain,hello'), 'data:text/plain,hello');
   assert.equal(fileDataUrlToBase64('data:image/png;base64'), 'data:image/png;base64');
-  assert.equal(LITE_MAX_IMAGE_BYTES, 8 * 1024 * 1024);
+
+  assert.equal(LITE_MAX_IMAGE_BYTES, 1_400_000);
+  assert.equal(LITE_MAX_IMAGES_PER_MESSAGE, 8);
+  const worstCaseJsonBytes = JSON.stringify({
+    dataBase64: 'A'.repeat(LITE_MAX_IMAGE_BASE64_CHARS),
+    mimeType: 'image/jpeg',
+  }).length;
+  assert.ok(worstCaseJsonBytes < 2_000_000, `expected ${worstCaseJsonBytes} < 2,000,000 daemon body limit`);
+
+  assert.deepEqual([...LITE_ALLOWED_IMAGE_MIMES], ['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+  assert.equal(LITE_IMAGE_ACCEPT, 'image/png,image/jpeg,image/webp,image/gif');
+
+  assert.equal(normalizeLiteImageMime('image/png'), 'image/png');
+  assert.equal(normalizeLiteImageMime('IMAGE/JPEG; charset=utf-8'), 'image/jpeg');
+  assert.equal(normalizeLiteImageMime('Image/WebP'), 'image/webp');
+  assert.equal(normalizeLiteImageMime('image/gif\n'), 'image/gif');
+  assert.equal(isAllowedLiteImageMime('image/png'), true);
+
+  for (const bad of ['image/svg+xml', 'image/heic', 'image/avif', 'image/bmp', 'image/tiff', 'application/pdf', 'text/plain', '', 'image/png\nContent-Type: text/html']) {
+    assert.equal(normalizeLiteImageMime(bad), null, bad);
+    assert.equal(isAllowedLiteImageMime(bad), false, bad);
+  }
+
+  assert.equal(isLiteImageWithinBytes(0), true);
+  assert.equal(isLiteImageWithinBytes(LITE_MAX_IMAGE_BYTES), true);
+  assert.equal(isLiteImageWithinBytes(LITE_MAX_IMAGE_BYTES + 1), false);
+  assert.equal(isLiteImageWithinBytes(-1), false);
+  assert.equal(isLiteImageWithinBytes(Number.NaN), false);
+  assert.equal(isLiteImageWithinBytes(Number.POSITIVE_INFINITY), false);
+
+  assert.equal(isLiteImageBase64WithinLimit('A'.repeat(LITE_MAX_IMAGE_BASE64_CHARS)), true);
+  assert.equal(isLiteImageBase64WithinLimit('A'.repeat(LITE_MAX_IMAGE_BASE64_CHARS + 1)), false);
+});
+
+test('uploadLiteImageBase64 forwards AbortSignal, aborts pre/in-flight requests, and enforces MIME/size parity [AC:lite-minimal-console#AC-4]', async (t) => {
+  const calls: Array<{ path: string; init?: RequestInit }> = [];
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    const path = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    calls.push({ path, init });
+    if (path.includes('inflight')) {
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(init.signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+        }, { once: true });
+      });
+    }
+    return Response.json({ asset: { id: 'img_1', mimeType: 'image/png' } }, { status: 201 });
+  });
+
+  const uploaded = await uploadLiteImageBase64('sess 1', {
+    dataBase64: 'YWJj',
+    mimeType: 'IMAGE/PNG; charset=utf-8',
+  });
+  assert.deepEqual(uploaded, { id: 'img_1', mimeType: 'image/png' });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].path, '/api/sessions/sess%201/images/ingest-base64');
+  assert.equal(calls[0].init?.signal, undefined);
+  assert.deepEqual(JSON.parse(String(calls[0].init?.body)), { dataBase64: 'YWJj', mimeType: 'image/png' });
+
+  const directController = new AbortController();
+  await uploadLiteImageBase64('sess-2', { dataBase64: 'YWJj', mimeType: 'image/jpeg' }, directController.signal);
+  assert.equal(calls[1].init?.signal, directController.signal);
+
+  const optionController = new AbortController();
+  await uploadLiteImageBase64('sess-3', { dataBase64: 'YWJj', mimeType: 'image/webp' }, { signal: optionController.signal });
+  assert.equal(calls[2].init?.signal, optionController.signal);
+
+  const preAborted = new AbortController();
+  preAborted.abort();
+  const beforePreAbort = calls.length;
+  await assert.rejects(
+    () => uploadLiteImageBase64('sess-4', { dataBase64: 'YWJj', mimeType: 'image/png' }, preAborted.signal),
+    (err: unknown) => err instanceof Error && err.name === 'AbortError',
+  );
+  await assert.rejects(
+    () => uploadLiteImageBase64('sess-4', { dataBase64: 'YWJj', mimeType: 'image/png' }, { signal: preAborted.signal }),
+    (err: unknown) => err instanceof Error && err.name === 'AbortError',
+  );
+  assert.equal(calls.length, beforePreAbort);
+
+  const inFlight = new AbortController();
+  const pending = uploadLiteImageBase64('inflight', { dataBase64: 'YWJj', mimeType: 'image/gif' }, inFlight.signal);
+  inFlight.abort(new DOMException('Navigated away', 'AbortError'));
+  await assert.rejects(
+    () => pending,
+    (err: unknown) => err instanceof Error && err.name === 'AbortError',
+  );
+
+  const beforeValidation = calls.length;
+  await assert.rejects(
+    () => uploadLiteImageBase64('sess-5', { dataBase64: 'YWJj', mimeType: 'image/svg+xml' }),
+    /Unsupported image mime/,
+  );
+  await assert.rejects(
+    () => uploadLiteImageBase64('sess-5', {
+      dataBase64: 'A'.repeat(LITE_MAX_IMAGE_BASE64_CHARS + 1),
+      mimeType: 'image/png',
+    }),
+    /Image exceeds limit/,
+  );
+  assert.equal(calls.length, beforeValidation);
 });
 
 const defaultModel = { providerId: 'configured', modelId: 'default-chat' };

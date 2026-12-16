@@ -5,6 +5,7 @@ import type { ChangeEvent, ClipboardEvent, FormEvent, KeyboardEvent, MutableRefO
 import { COMPOSITION_ENTER_GUARD_MS, decideComposerEnter } from '@/lib/composer-enter';
 import { useI18n } from '@/lib/i18n';
 import type { MessageKey } from '@/lib/i18n';
+import { LITE_IMAGE_ACCEPT } from '@/lib/lite/session-list';
 import type { LiteModelCatalogState, LitePendingImage, LiteSubmitPayload } from '@/lib/lite/types';
 import type { ModelRef } from '@/lib/model-providers';
 import type { ApprovalItem } from '@/lib/types';
@@ -12,23 +13,21 @@ import { LiteApprovalCard } from './LiteApprovalCard';
 import { LiteIcon } from './LiteIcons';
 import { LiteModelPicker } from './LiteModelPicker';
 import {
-  acceptedImageFiles,
-  appendImages,
   applyLiteEnter,
   composerCanSubmit,
   composerPlaceholderKey,
   composerPrimaryKey,
   composerSendMode,
-  imageFileMime,
-  imageFileName,
+  errorAfterImageRemoval,
   imageProblemKey,
-  imageWithinLimit,
+  ingestComposerFiles,
   liteComposerApprovals,
   liteEnterState,
   litePickerLocked,
+  mergePendingImages,
   nextImageId,
   pastedImageFiles,
-  pendingImageFromDataUrl,
+  remainingImageSlots,
   runLiteDecision,
   submitLiteDraft,
   withoutImage,
@@ -48,12 +47,10 @@ export interface LiteComposerProps {
   onDecide: (approvalId: string, decision: 'approve' | 'reject') => void | Promise<void>;
 }
 
-type IngestDraft = LitePendingImage | 'too-large' | 'read-failed';
-
-interface IngestBatch {
-  images: LitePendingImage[];
-  tooLarge: boolean;
-  readFailed: boolean;
+interface DraftIngestRefs {
+  id: MutableRefObject<number>;
+  images: MutableRefObject<LitePendingImage[]>;
+  version: MutableRefObject<number>;
 }
 
 /**
@@ -126,13 +123,32 @@ function useLiteDraft(onSubmit: (payload: LiteSubmitPayload) => void | Promise<v
   const [imageError, setImageError] = useState<MessageKey | null>(null);
   const composition = useCompositionGuard();
   const idRef = useRef(0);
-  const submit = () => submitLiteDraft({ text, images, onSubmit, setText, setImages, setImageError });
+  const imagesRef = useRef<LitePendingImage[]>([]);
+  const versionRef = useRef(0);
+  useEffect(() => () => { versionRef.current += 1; }, []);
+  const refs: DraftIngestRefs = { id: idRef, images: imagesRef, version: versionRef };
+  const applyImages = (next: LitePendingImage[]) => {
+    imagesRef.current = next;
+    setImages(next);
+  };
+  const submit = () => submitComposerDraft({
+    text,
+    images: imagesRef.current,
+    onSubmit,
+    setText,
+    applyImages,
+    setImageError,
+    versionRef,
+  });
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => onDraftKeyDown(event, composition.flags(), submit);
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
-    onDraftPaste(event, (files) => addIncoming(files, idRef, setImages, setImageError));
+    onDraftPaste(event, (files) => addIncoming(files, refs, applyImages, setImageError));
   };
-  const onFiles = (files: readonly File[]) => addIncoming(files, idRef, setImages, setImageError);
-  const removeImage = (id: string) => setImages((current) => withoutImage(current, id));
+  const onFiles = (files: readonly File[]) => addIncoming(files, refs, applyImages, setImageError);
+  const removeImage = (id: string) => {
+    applyImages(withoutImage(imagesRef.current, id));
+    setImageError(errorAfterImageRemoval);
+  };
   return {
     text,
     setText,
@@ -146,6 +162,26 @@ function useLiteDraft(onSubmit: (payload: LiteSubmitPayload) => void | Promise<v
     onCompositionStart: composition.onStart,
     onCompositionEnd: composition.onEnd,
   };
+}
+
+function submitComposerDraft(input: {
+  text: string;
+  images: readonly LitePendingImage[];
+  onSubmit: (payload: LiteSubmitPayload) => void | Promise<void>;
+  setText: (value: string) => void;
+  applyImages: (value: LitePendingImage[]) => void;
+  setImageError: (value: null) => void;
+  versionRef: MutableRefObject<number>;
+}): void {
+  const payload = submitLiteDraft({
+    text: input.text,
+    images: input.images,
+    onSubmit: input.onSubmit,
+    setText: input.setText,
+    setImages: input.applyImages,
+    setImageError: input.setImageError,
+  });
+  if (payload) input.versionRef.current += 1;
 }
 
 function useCompositionGuard() {
@@ -330,7 +366,7 @@ function AttachControl({
         ref={fileRef}
         className="lite-sr-only"
         type="file"
-        accept="image/*"
+        accept={LITE_IMAGE_ACCEPT}
         multiple
         aria-label={label}
         onChange={(event) => takeFileInput(event, onFiles)}
@@ -419,83 +455,48 @@ function copyFileList(files: FileList | null): File[] {
 
 function addIncoming(
   files: readonly File[],
-  idRef: MutableRefObject<number>,
-  setImages: (update: (current: LitePendingImage[]) => LitePendingImage[]) => void,
+  refs: DraftIngestRefs,
+  applyImages: (next: LitePendingImage[]) => void,
   setImageError: (value: MessageKey | null) => void,
 ): void {
-  const list = acceptedImageFiles(files);
-  if (list.length === 0) return;
-  void ingestAndStore(list, idRef, setImages, setImageError);
+  if (files.length === 0) return;
+  void ingestAndStore(files, refs, applyImages, setImageError);
 }
 
 async function ingestAndStore(
   files: readonly File[],
-  idRef: MutableRefObject<number>,
-  setImages: (update: (current: LitePendingImage[]) => LitePendingImage[]) => void,
+  refs: DraftIngestRefs,
+  applyImages: (next: LitePendingImage[]) => void,
   setImageError: (value: MessageKey | null) => void,
 ): Promise<void> {
-  const batch = await ingestImageFiles(files, () => takeImageId(idRef));
-  setImages((current) => appendImages(current, batch.images));
-  setImageError(imageProblemKey(batch));
-}
-
-async function ingestImageFiles(files: readonly File[], nextId: () => string): Promise<IngestBatch> {
-  const batch = emptyIngest();
-  for (const file of files) await pushIngest(batch, file, nextId());
-  return batch;
-}
-
-function emptyIngest(): IngestBatch {
-  return { images: [], tooLarge: false, readFailed: false };
-}
-
-async function pushIngest(batch: IngestBatch, file: File, id: string): Promise<void> {
-  recordIngest(batch, await ingestImageFile(file, id));
-}
-
-function recordIngest(batch: IngestBatch, draft: IngestDraft): void {
-  if (draft === 'too-large') {
-    batch.tooLarge = true;
-    return;
-  }
-  if (draft === 'read-failed') {
-    batch.readFailed = true;
-    return;
-  }
-  batch.images.push(draft);
-}
-
-async function ingestImageFile(file: File, id: string): Promise<IngestDraft> {
-  if (!imageWithinLimit(file.size)) return 'too-large';
-  return readImageDraft(file, id);
-}
-
-async function readImageDraft(file: File, id: string): Promise<IngestDraft> {
-  try {
-    return pendingImageFromDataUrl({
-      id,
-      name: imageFileName(file.name),
-      mimeType: imageFileMime(file.type),
-      dataUrl: await readFileAsDataUrl(file),
-      sizeBytes: file.size,
-    });
-  } catch {
-    return 'read-failed';
-  }
+  const version = refs.version.current;
+  const remaining = remainingImageSlots(refs.images.current.length);
+  const batch = await ingestComposerFiles(files, remaining, readFileAsDataUrl, () => takeImageId(refs.id));
+  if (refs.version.current !== version) return;
+  const merged = mergePendingImages(refs.images.current, batch.images);
+  applyImages(merged.images);
+  setImageError(imageProblemKey({ ...batch, limitReached: batch.limitReached || merged.limitReached }));
 }
 
 function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = () => resolve(readResultText(reader.result));
+    reader.onload = () => resolveReadResult(reader.result, resolve, reject);
     reader.onerror = () => reject(readError(reader.error));
     reader.readAsDataURL(file);
   });
 }
 
-function readResultText(result: string | ArrayBuffer | null): string {
-  if (typeof result === 'string') return result;
-  return '';
+function resolveReadResult(
+  result: string | ArrayBuffer | null,
+  resolve: (value: string) => void,
+  reject: (error: Error) => void,
+): void {
+  if (typeof result === 'string' && result.length > 0) {
+    resolve(result);
+    return;
+  }
+  reject(new Error('read-failed'));
 }
 
 function readError(error: DOMException | null): Error {
