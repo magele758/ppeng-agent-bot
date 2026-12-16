@@ -1,6 +1,7 @@
 // Repeat changed fast unit tests before merge. One green run hides order and cleanup flakes.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -127,6 +128,17 @@ function tail(text, lines = 40) {
   return body.split('\n').slice(-lines).join('\n');
 }
 
+function agentLoopVitestTarget(root, file) {
+  const pkgRoot = path.join(root, 'packages', 'agent-loop');
+  const rel = normalizeRel(path.relative(pkgRoot, file));
+  if (!rel.startsWith('src/') || !rel.endsWith('.test.ts')) return null;
+  const pkgJson = path.join(pkgRoot, 'package.json');
+  if (!existsSync(pkgJson)) return null;
+  const require = createRequire(pkgJson);
+  const cli = path.join(path.dirname(require.resolve('vitest/package.json')), 'vitest.mjs');
+  return { cwd: pkgRoot, args: [cli, 'run', rel] };
+}
+
 function defaultSpawnTest(root, file, timeoutMs) {
   // Nest under a fresh directory. attachIsolatedTmp removes ppeng-t-<pid> on entry;
   // reusing this process's own tmp would delete the caller's fixtures.
@@ -137,9 +149,12 @@ function defaultSpawnTest(root, file, timeoutMs) {
   for (const key of Object.keys(env)) {
     if (key.startsWith('NODE_TEST_') || key === 'NODE_CHANNEL_FD') delete env[key];
   }
+  const vitest = agentLoopVitestTarget(root, file);
+  const spawnCwd = vitest ? vitest.cwd : root;
+  const spawnArgs = vitest ? vitest.args : ['--experimental-strip-types', '--test', file];
   try {
-    return spawnSync(process.execPath, ['--experimental-strip-types', '--test', file], {
-      cwd: root,
+    return spawnSync(process.execPath, spawnArgs, {
+      cwd: spawnCwd,
       env,
       encoding: 'utf8',
       timeout: timeoutMs,
