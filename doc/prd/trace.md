@@ -2162,6 +2162,7 @@ Bot 回复标签显示 Bot 名称
 Bot 模式多图对话流端到端修复（群聊、目标派发、并发隔离、压缩清理与引用）
 
 - `packages/agent-loop/src/turn/prepare-input-cache.test.ts`
+- `packages/agent-loop/src/turn/prepare-turn-input.test.ts`
 - `packages/agent-loop/src/turn/prepare-view.test.ts`
 - `packages/core/test/bot-fork-image-isolation.test.js`
 - `packages/core/test/bot-goal-fork-images.test.js`
