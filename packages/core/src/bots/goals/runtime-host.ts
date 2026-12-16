@@ -31,6 +31,7 @@ export type GoalTraceKind = 'child_session' | 'goal_eval' | 'goal_intake' | 'fin
 
 /** History row fields needed to decide whether a goal trigger may be copied. */
 export interface GoalTriggerMessage {
+  id?: string;
   role?: string;
   parts?: MessagePart[];
   seq?: number;
@@ -41,6 +42,8 @@ export interface GoalTriggerMessage {
 }
 export interface GoalTriggerLookup {
   readHistoryById?(sessionId: string, messageId: string): GoalTriggerMessage | undefined;
+  listMessages?(sessionId: string): GoalTriggerMessage[];
+  foldMessages?(sessionId: string): GoalTriggerMessage[];
   getDaemonControl?(key: string): unknown;
 }
 export type GoalTriggerHit =
@@ -57,16 +60,28 @@ function readTriggerMessage(store: GoalTriggerLookup, sessionId: string, message
   return store.readHistoryById?.(sessionId, messageId);
 }
 
-/**
- * Exact id, then the base id without `:<index>`.
- * A stored row that is not shared-visible is revoked: callers must not fall
- * through to a newer message. `ctl:` ids are not history rows.
- */
-export function lookupGoalTrigger(store: GoalTriggerLookup, sessionId: string, sourceMessageId: string | undefined): GoalTriggerHit {
-  if (!sourceMessageId || sourceMessageId.startsWith('ctl:')) return { status: 'absent' };
+function readControlTrigger(store: GoalTriggerLookup, sessionId: string, sourceMessageId: string): GoalTriggerMessage | undefined {
+  const key = 'goal-control:' + sourceMessageId.slice(4).replace(/:\d+$/, '');
+  const listed = store.listMessages?.(sessionId)?.find((row) => row.key === key);
+  return listed ?? store.foldMessages?.(sessionId)?.find((row) => row.key === key);
+}
+
+function readHistoryTrigger(store: GoalTriggerLookup, sessionId: string, sourceMessageId: string): GoalTriggerMessage | undefined {
   const exact = readTriggerMessage(store, sessionId, sourceMessageId);
   const baseId = goalTriggerBaseId(sourceMessageId);
-  const message = exact ?? (baseId === sourceMessageId ? undefined : readTriggerMessage(store, sessionId, baseId));
+  return exact ?? (baseId === sourceMessageId ? undefined : readTriggerMessage(store, sessionId, baseId));
+}
+
+/**
+ * Resolve a goal trigger by exact id, base id without `:<index>`, or `ctl:` key.
+ * A stored row that is not shared-visible is revoked: callers must not fall
+ * through to a newer message.
+ */
+export function lookupGoalTrigger(store: GoalTriggerLookup, sessionId: string, sourceMessageId: string | undefined): GoalTriggerHit {
+  if (!sourceMessageId) return { status: 'absent' };
+  const message = sourceMessageId.startsWith('ctl:')
+    ? readControlTrigger(store, sessionId, sourceMessageId)
+    : readHistoryTrigger(store, sessionId, sourceMessageId);
   if (!message) return { status: 'absent' };
   if (!sharedMessageVisible(store, sessionId, message)) return { status: 'revoked' };
   return { status: 'found', parts: message.parts ?? [] };

@@ -522,12 +522,18 @@ function continuationGoalTriggerParts(
 }
 
 function openingVisibleUserTrigger(store: GoalTriggerStore, sessionId: string): MessagePart[] | undefined {
-  for (const message of store.foldMessages(sessionId)) {
-    if (!message || message.role !== 'user' || isToolMediaRow(message)) continue;
-    if (!sharedMessageVisible(store, sessionId, message)) continue;
-    return message.parts;
+  const folded = store.foldMessages(sessionId);
+  const keyed = folded.find((message) => message.key === 'goal-continuation-opening');
+  if (keyed) return sharedMessageVisible(store, sessionId, keyed) ? keyed.parts : undefined;
+  const listed = store.listMessages?.(sessionId);
+  const firstStored = listed?.find((message) => message.role === 'user' && !isToolMediaRow(message));
+  if (firstStored) {
+    const active = folded.find((message) => message.id === firstStored.id);
+    return active && sharedMessageVisible(store, sessionId, active) ? active.parts : undefined;
   }
-  return undefined;
+  const firstFolded = folded[0];
+  if (!firstFolded || firstFolded.role !== 'user' || isToolMediaRow(firstFolded)) return undefined;
+  return sharedMessageVisible(store, sessionId, firstFolded) ? firstFolded.parts : undefined;
 }
 
 function latestVisibleUserTrigger(store: GoalTriggerStore, sessionId: string): MessagePart[] | undefined {

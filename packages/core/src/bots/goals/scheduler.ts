@@ -404,27 +404,12 @@ function joinedText(parts: readonly MessagePart[] | undefined): string {
 function isToolMediaRow(message: { parts?: readonly MessagePart[] }): boolean {
  return joinedText(message.parts).trimStart().startsWith(TOOL_MEDIA_OBSERVATION);
 }
-function controlRequestId(sourceMessageId: string): string {
- return sourceMessageId.slice(4).replace(/:\d+$/, '');
-}
-function goalControlMessage(host: GoalRuntimeHost, parentId: string, sourceMessageId: string) {
- const key = 'goal-control:' + controlRequestId(sourceMessageId);
- const listed = host.store.listMessages(parentId).find((row) => row.key === key);
- return listed ?? host.store.foldMessages(parentId).find((row) => row.key === key);
-}
 /** `null` stops the chain (revoked or empty hit). `undefined` may fall through. */
 function sourcedContinuationParts(host: GoalRuntimeHost, parentId: string, sourceMessageId: string | undefined): MessagePart[] | null | undefined {
- if (sourceMessageId?.startsWith('ctl:')) return visibleControlParts(host, parentId, sourceMessageId);
  const hit = lookupGoalTrigger(host.store, parentId, sourceMessageId);
  if (hit.status === 'revoked') return null;
  if (hit.status === 'found') return hit.parts.length ? hit.parts : null;
  return undefined;
-}
-function visibleControlParts(host: GoalRuntimeHost, parentId: string, sourceMessageId: string): MessagePart[] | null | undefined {
- const message = goalControlMessage(host, parentId, sourceMessageId);
- if (!message) return undefined;
- if (!sharedMessageVisible(host.store, parentId, message)) return null;
- return message.parts?.length ? message.parts : null;
 }
 function objectiveText(goal: BotGoal): string {
  return goal.objective.trim();
@@ -450,13 +435,17 @@ function continuationTriggerParts(host: GoalRuntimeHost, parentId: string, goal:
  if (sourced === null) return undefined;
  return sourced ?? objectiveTriggerParts(host, parentId, goal);
 }
-function createContinuationSession(host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal): SessionRecord {
+function createContinuationSession(
+ host: GoalRuntimeHost,
+ parent: SessionRecord,
+ goal: BotGoal
+): { child: SessionRecord; copiedFiles: string[] } {
  const permissionMode = childPermissionMode(parent.metadata);
  const taskText = `Continue goal ${goal.id} under revision ${goal.revision}.\nObjective: ${goal.objective}\nConstraints: ${JSON.stringify(goal.constraints)}\nPrevious progress: ${goal.progress}\nEvidence: ${JSON.stringify(goal.evidence)}\nNext step: ${goal.nextStep ?? 'Inspect the prior result and continue safely.'}\nDo not repeat external operations whose result is unknown.`;
  const copiedFiles: string[] = [];
  try {
-  return host.store.transaction(() => {
-   const child = host.store.createSession({
+  const child = host.store.transaction(() => {
+   const created = host.store.createSession({
     title: goal.title, mode: 'subagent', agentId: parent.agentId, taskId: parent.taskId,
     parentSessionId: parent.id, background: true,
     metadata: {
@@ -468,21 +457,33 @@ function createContinuationSession(host: GoalRuntimeHost, parent: SessionRecord,
      ...continuationTaskMode(goal)
     }
    });
-   const opening = forkOpeningMessage({store:host.store,parentSessionId:parent.id,childSessionId:child.id,taskText,triggerParts:continuationTriggerParts(host,parent.id,goal),copiedFiles});
-   host.store.appendMessage(child.id, 'user', opening);
-   host.store.enqueueSteer(child.id,continuationObservations(host,goal),{role:'system',key:`goal-evidence:${goal.id}:${goal.revision}`});
-   return child;
+   const opening = forkOpeningMessage({store:host.store,parentSessionId:parent.id,childSessionId:created.id,taskText,triggerParts:continuationTriggerParts(host,parent.id,goal),copiedFiles});
+   host.store.appendMessage(created.id, 'user', opening, { key: 'goal-continuation-opening' });
+   host.store.enqueueSteer(created.id,continuationObservations(host,goal),{role:'system',key:`goal-evidence:${goal.id}:${goal.revision}`});
+   return created;
   });
+  return { child, copiedFiles };
  } catch (err) {
   cleanupForkCopiedFiles(copiedFiles);
   throw err;
  }
 }
+function discardContinuationSession(host: GoalRuntimeHost, childId: string, copiedFiles: readonly string[]): void {
+ host.store.deleteSession(childId);
+ cleanupForkCopiedFiles(copiedFiles);
+}
 function spawnContinuation(host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal): void {
  const scope = goalScope(host.store, parent)!;
- const child = createContinuationSession(host, parent, goal);
- if (!bindGoalExecution(host, child)) {
-  host.store.deleteSession(child.id);
+ const { child, copiedFiles } = createContinuationSession(host, parent, goal);
+ let bound = false;
+ try {
+  bound = bindGoalExecution(host, child);
+ } catch (err) {
+  discardContinuationSession(host, child.id, copiedFiles);
+  throw err;
+ }
+ if (!bound) {
+  discardContinuationSession(host, child.id, copiedFiles);
   return;
  }
  flushBoundSteer(host, parent, goal);

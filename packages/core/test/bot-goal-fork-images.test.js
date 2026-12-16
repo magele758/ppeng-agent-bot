@@ -580,6 +580,59 @@ test('continuation child dispatching goal_dispatch passes trigger images to fina
   const revoked = await runCombo('ContThenDispatchRevoked', true);
   assert.equal(imageParts(revoked.workerOpening).length, 0, 'revoked original trigger must not leak into worker');
   assert.deepEqual(revoked.workerUrls.urls, []);
+
+  // Compound ctl:<requestId>:0 revocation on the canonical chat also blocks continuation -> worker dispatch.
+  const ctlAdapter = new CaptureAdapter();
+  const ctlRuntime = runtimeWith(t, ctlAdapter);
+  const { bot: ctlBot, sid: ctlSid } = openBot(ctlRuntime, 'CtlRevoked');
+  const ctlImg = await ctlRuntime.ingestImageBase64(ctlSid, { dataBase64: png(98).toString('base64'), mimeType: 'image/png' });
+  const ctlMsg = ctlRuntime.store.appendMessage(
+    ctlSid,
+    'user',
+    [{ type: 'text', text: '复合控制指令图' }, { type: 'image', assetId: ctlImg.id, mimeType: 'image/png' }],
+    { key: 'goal-control:req-compound' }
+  );
+  const ctlService = new BotGoalService(ctlRuntime.store, Date.now, ctlSid);
+  const ctlGoal = ctlService.create({
+    botId: ctlBot.id,
+    sessionId: ctlSid,
+    title: '复合控制指令图',
+    objective: '复合控制指令图',
+    sourceMessageId: 'ctl:req-compound:0',
+    resumeRequested: true
+  });
+  let releaseCtlCont = () => {};
+  const ctlContGate = new Promise((resolve) => {
+    releaseCtlCont = resolve;
+  });
+  const origCtlRunTurn = ctlAdapter.runTurn.bind(ctlAdapter);
+  ctlAdapter.runTurn = async (input) => {
+    ctlAdapter.calls.push(input);
+    if (ctlRuntime.store.getSession(input.sessionId)?.metadata?.spawnSource === 'bot-goal-continuation') {
+      await ctlContGate;
+      return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'ok' }] };
+    }
+    return origCtlRunTurn(input);
+  };
+  await tickBotGoals(ctlRuntime.goalRuntimeHost());
+  const ctlCont = continuationChild(ctlRuntime, ctlGoal.id);
+  assert.ok(ctlCont, 'ctl continuation child spawned');
+  await until(() => ctlAdapter.calls.find((item) => item.sessionId === ctlCont.id));
+  assert.equal(imageParts(openingUser(ctlRuntime.store, ctlCont.id)).length, 1, 'continuation inherited ctl image before revocation');
+  revokeMessage(ctlRuntime.store, ctlSid, ctlMsg);
+  const ctlDispatchTool = ctlRuntime.tools.find((item) => item.name === 'goal_dispatch');
+  const ctlDispatchRes = JSON.parse((await ctlDispatchTool.execute({
+    session: ctlRuntime.store.getSession(ctlCont.id),
+    agent: ctlRuntime.store.getAgent(ctlBot.agentId),
+    repoRoot: ctlRuntime.repoRoot,
+    stateDir: ctlRuntime.stateDir
+  }, { preferredStrategy: 'subagent' })).content);
+  assert.equal(ctlDispatchRes.status, 'waiting', JSON.stringify(ctlDispatchRes));
+  const ctlWorkerId = ctlDispatchRes.reference.slice('session:'.length);
+  assert.equal(imageParts(openingUser(ctlRuntime.store, ctlWorkerId)).length, 0, 'revoked ctl:<id>:0 trigger must not leak into worker');
+  releaseCtlCont();
+  await until(() => ctlRuntime.store.getSession(ctlWorkerId)?.status !== 'running');
+  await until(() => ctlRuntime.store.getSession(ctlCont.id)?.status !== 'running');
 });
 
 test('revoked shared exposure blocks spawn_subagent and concurrent fork image inheritance [AC:bot-multiimage-flow-fixes#AC-5]', async (t) => {
@@ -693,6 +746,8 @@ test('fork preserves file attachments beyond 20 image refs and rolls back sessio
   });
 
   const sessionsBefore = new Set(runtime.store.listSessions().map((s) => s.id));
+  const imageCountBefore = runtime.store.db.prepare('SELECT COUNT(*) AS n FROM image_assets').get().n;
+  const attachmentCountBefore = runtime.store.db.prepare('SELECT COUNT(*) AS n FROM attachments').get().n;
   const imgDirsBefore = new Set(existsSync(join(runtime.stateDir, 'images')) ? readdirSync(join(runtime.stateDir, 'images')) : []);
   const attDirsBefore = new Set(existsSync(join(runtime.stateDir, 'attachments')) ? readdirSync(join(runtime.stateDir, 'attachments')) : []);
 
@@ -712,6 +767,16 @@ test('fork preserves file attachments beyond 20 image refs and rolls back sessio
   const sessionsAfter = runtime.store.listSessions().map((s) => s.id);
   const orphanSessions = sessionsAfter.filter((id) => !sessionsBefore.has(id));
   assert.deepEqual(orphanSessions, [], 'failed fork must roll back child session');
+  assert.equal(
+    runtime.store.db.prepare('SELECT COUNT(*) AS n FROM image_assets').get().n,
+    imageCountBefore,
+    'failed fork must roll back child image_assets DB rows'
+  );
+  assert.equal(
+    runtime.store.db.prepare('SELECT COUNT(*) AS n FROM attachments').get().n,
+    attachmentCountBefore,
+    'failed fork must roll back child attachments DB rows'
+  );
   const imgDirsAfter = existsSync(join(runtime.stateDir, 'images')) ? readdirSync(join(runtime.stateDir, 'images')) : [];
   const attDirsAfter = existsSync(join(runtime.stateDir, 'attachments')) ? readdirSync(join(runtime.stateDir, 'attachments')) : [];
   assert.deepEqual(imgDirsAfter.filter((d) => !imgDirsBefore.has(d)), [], 'failed fork must clean up copied child image files');
