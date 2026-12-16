@@ -353,6 +353,19 @@ test(`tool screenshots use the shared caption and an open tool shows input and o
   assert.match(openHtml, new RegExp(zh.lite.toolOutputLabel));
   assert.match(openHtml, /file.txt/);
   assert.match(openHtml, /data-open="true"/);
+
+  const blankHtml = htmlOf(LiteToolBlock, {
+    name: '   ',
+    pending: false,
+    failed: false,
+    inputText: '',
+    outputText: '',
+    defaultOpen: false,
+  });
+  const blankLabel = zh.lite.toolCallDone.replace('{name}', zh.lite.toolUnknown);
+  assert.match(blankHtml, new RegExp(blankLabel));
+  assert.match(blankHtml, new RegExp(`data-tool-name="${zh.lite.toolUnknown}"`));
+  assert.equal(blankHtml.includes('data-tool-name="tool"'), false);
 });
 
 test(`closed thinking stays collapsed until the block is the live segment ${AC4}`, () => {

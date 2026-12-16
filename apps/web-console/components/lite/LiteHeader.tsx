@@ -111,7 +111,13 @@ function SidebarToggle({ expanded, onToggle }: { expanded: boolean; onToggle: ()
 function ConsoleSwitch() {
   const { t } = useI18n();
   return (
-    <Link title={t('lite.switchToFullHint')} prefetch={false} className="lite-console-switch" href={LITE_FULL_CONSOLE_LINKS.home}>
+    <Link
+      title={t('lite.switchToFullHint')}
+      prefetch={false}
+      data-testid="switch-to-full"
+      className="lite-console-switch"
+      href={LITE_FULL_CONSOLE_LINKS.home}
+    >
       <span>{t('lite.switchToFull')}</span>
       <LiteIcon name="external" size={14} />
     </Link>

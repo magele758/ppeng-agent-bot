@@ -569,10 +569,10 @@ html[data-skin] body.lab-root .lite-root :focus-visible {
 
 .lite-root .lite-brand__badge {
   padding: 1px 6px;
-  border: 1px solid var(--lite-border);
+  border: 1px solid var(--lite-border-strong);
   border-radius: 4px;
   background: var(--lite-surface);
-  color: var(--lite-text-muted);
+  color: var(--lite-text-secondary);
   font-family: var(--lite-font-mono);
   font-size: 10px;
   font-weight: 500;
@@ -929,22 +929,22 @@ html[data-skin] body.lab-root .lite-root :focus-visible {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 30px;
-  padding: 4px 10px;
-  border: 1px solid var(--lite-border);
+  min-height: 32px;
+  padding: 4px 12px;
+  border: 1px solid var(--lite-border-strong);
   border-radius: var(--lite-radius-sm);
   background: var(--lite-surface);
-  color: var(--lite-text-secondary);
+  color: var(--lite-text);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 600;
   transition: background-color var(--lite-duration) var(--lite-ease),
     border-color var(--lite-duration) var(--lite-ease),
     color var(--lite-duration) var(--lite-ease);
 }
 
 .lite-root .lite-console-switch:hover {
-  background: var(--lite-surface-hover);
-  border-color: var(--lite-border-strong);
+  background: var(--lite-surface-active);
+  border-color: var(--lite-text-secondary);
   color: var(--lite-text);
 }
 
