@@ -453,24 +453,26 @@ function recencyKey(asset: ImageAssetRecord): string {
   return asset.lastAccessAt ?? asset.createdAt;
 }
 
-/** True when a candidate selected before async contact-sheet encoding has not been re-accessed or re-protected. */
+/** True when a candidate selected before async contact-sheet encoding has not been re-accessed, re-protected, or excluded. */
 function isStillDemotable(
   store: SqliteStateStore,
-  protectedNow: Set<string>,
+  protectedNow: ReadonlySet<string>,
+  excludedNow: ReadonlySet<string>,
   candidate: ImageAssetRecord
 ): boolean {
-  if (protectedNow.has(candidate.id)) return false;
+  if (protectedNow.has(candidate.id) || excludedNow.has(candidate.id)) return false;
   const current = store.getImageAsset(candidate.id);
   return current?.retentionTier === 'hot' && current.lastAccessAt === candidate.lastAccessAt;
 }
 
 function stillDemotableExtras(
   store: SqliteStateStore,
-  sessionId: string,
-  extras: ImageAssetRecord[]
+  session: SessionRecord,
+  extras: ImageAssetRecord[],
+  excludedNow: ReadonlySet<string> = excludedRetentionImageIds(store, session)
 ): ImageAssetRecord[] {
-  const protectedNow = currentTurnImageIds(store, sessionId);
-  return extras.filter((ex) => isStillDemotable(store, protectedNow, ex));
+  const protectedNow = currentTurnImageIds(store, session.id);
+  return extras.filter((ex) => isStillDemotable(store, protectedNow, excludedNow, ex));
 }
 
 /** Oldest hot originals beyond the limit, never touching the protected (current turn) set. */
@@ -536,26 +538,77 @@ async function encodeSheet(
   return { buffer, mime, pickedIds };
 }
 
-async function demoteToContactSheet(
-  params: { store: SqliteStateStore; stateDir: string; session: SessionRecord; signal?: AbortSignal },
-  extras: ImageAssetRecord[]
-): Promise<{ contactAsset?: ImageAssetRecord; summaryNote?: string }> {
-  const { store, stateDir, session } = params;
-  const limit = envInt(process.env, 'RAW_AGENT_IMAGE_WARM_KEYFRAME_LIMIT', 4);
-  const gridCols = envInt(process.env, 'RAW_AGENT_IMAGE_CONTACT_SHEET_GRID', 2);
+type DemotionParams = {
+  store: SqliteStateStore;
+  stateDir: string;
+  session: SessionRecord;
+  signal?: AbortSignal;
+};
+
+type EncodedContactSheet = {
+  buffer: Buffer;
+  mime: string;
+  pickedIds: string[];
+};
+
+function anyExcluded(
+  excluded: ReadonlySet<string>,
+  demotable: readonly ImageAssetRecord[],
+  pickedIds: readonly string[]
+): boolean {
+  return demotable.some((ex) => excluded.has(ex.id)) || pickedIds.some((id) => excluded.has(id));
+}
+
+function narrowDemotableAfterEncode(
+  store: SqliteStateStore,
+  sessionId: string,
+  extras: ImageAssetRecord[],
+  pickedIds: readonly string[]
+): ImageAssetRecord[] | undefined {
+  const current = store.getSession(sessionId);
+  if (!current) return undefined;
+  const excluded = excludedRetentionImageIds(store, current);
+  if (anyExcluded(excluded, extras, pickedIds)) return undefined;
+  const demotable = stillDemotableExtras(store, current, extras, excluded);
+  return demotable.length > 0 ? demotable : undefined;
+}
+
+function canIngestDemotion(
+  store: SqliteStateStore,
+  sessionId: string,
+  demotable: ImageAssetRecord[],
+  pickedIds: readonly string[]
+): boolean {
+  return Boolean(resolveCommitDemotion(store, sessionId, demotable, pickedIds));
+}
+
+async function prepareDemotionEncode(
+  params: DemotionParams,
+  extras: ImageAssetRecord[],
+  limit: number,
+  gridCols: number
+): Promise<{ encoded: EncodedContactSheet; demotable: ImageAssetRecord[] } | undefined> {
   let encoded = await encodeSheet(params, extras, limit, gridCols);
-  if (!encoded) return {};
-  const demotable = stillDemotableExtras(store, session.id, extras);
-  if (demotable.length === 0) return {};
+  if (!encoded) return undefined;
+  const demotable = narrowDemotableAfterEncode(params.store, params.session.id, extras, encoded.pickedIds);
+  if (!demotable) return undefined;
   if (demotable.length < extras.length) {
     encoded = await encodeSheet(params, demotable, limit, gridCols);
-    if (!encoded) return {};
+    if (!encoded) return undefined;
   }
-  if (!store.getSession(session.id)) return {};
-  let contact: ImageAssetRecord;
+  if (!canIngestDemotion(params.store, params.session.id, demotable, encoded.pickedIds)) return undefined;
+  return { encoded, demotable };
+}
+
+async function ingestContactSheet(
+  store: SqliteStateStore,
+  stateDir: string,
+  sessionId: string,
+  encoded: EncodedContactSheet
+): Promise<ImageAssetRecord | undefined> {
   try {
-    contact = await ingestImageAsset(store, stateDir, {
-      sessionId: session.id,
+    return await ingestImageAsset(store, stateDir, {
+      sessionId,
       buffer: encoded.buffer,
       mimeType: encoded.mime,
       sourceType: 'derived',
@@ -565,21 +618,48 @@ async function demoteToContactSheet(
       requireSession: true
     });
   } catch (err) {
-    if (err instanceof NotFoundError) return {};
+    if (err instanceof NotFoundError) return undefined;
     throw err;
   }
-  // Re-check synchronously after the final await so a concurrent reopen or session delete never clobbers state.
-  const latest = store.getSession(session.id);
-  const finalDemotable = latest ? stillDemotableExtras(store, session.id, demotable) : [];
-  if (!latest || finalDemotable.length !== demotable.length) {
+}
+
+function resolveCommitDemotion(
+  store: SqliteStateStore,
+  sessionId: string,
+  demotable: ImageAssetRecord[],
+  pickedIds: readonly string[]
+): { latest: SessionRecord; finalDemotable: ImageAssetRecord[] } | undefined {
+  const latest = store.getSession(sessionId);
+  if (!latest) return undefined;
+  const excludedNow = excludedRetentionImageIds(store, latest);
+  if (anyExcluded(excludedNow, demotable, pickedIds)) return undefined;
+  const finalDemotable = stillDemotableExtras(store, latest, demotable, excludedNow);
+  if (finalDemotable.length !== demotable.length) return undefined;
+  return { latest, finalDemotable };
+}
+
+async function demoteToContactSheet(
+  params: DemotionParams,
+  extras: ImageAssetRecord[]
+): Promise<{ contactAsset?: ImageAssetRecord; summaryNote?: string }> {
+  const { store, stateDir, session } = params;
+  const limit = envInt(process.env, 'RAW_AGENT_IMAGE_WARM_KEYFRAME_LIMIT', 4);
+  const gridCols = envInt(process.env, 'RAW_AGENT_IMAGE_CONTACT_SHEET_GRID', 2);
+  const prepared = await prepareDemotionEncode(params, extras, limit, gridCols);
+  if (!prepared) return {};
+  const contact = await ingestContactSheet(store, stateDir, session.id, prepared.encoded);
+  if (!contact) return {};
+  // Re-check synchronously after the final await so a concurrent reopen, exclusion, or session delete never clobbers state.
+  const commit = resolveCommitDemotion(store, session.id, prepared.demotable, prepared.encoded.pickedIds);
+  if (!commit) {
     store.deleteImageAsset(contact.id);
     await cleanupOrphanImageFile(stateDir, session.id, join(stateDir, contact.localRelPath));
     return {};
   }
-  for (const ex of finalDemotable) store.updateImageAsset(ex.id, { retentionTier: 'cold' });
-  const summary = `Compressed ${finalDemotable.length} older screenshots into contact sheet ${contact.id} (keyframes: ${encoded.pickedIds.join(', ')}).`;
+  for (const ex of commit.finalDemotable) store.updateImageAsset(ex.id, { retentionTier: 'cold' });
+  const summary = `Compressed ${commit.finalDemotable.length} older screenshots into contact sheet ${contact.id} (keyframes: ${prepared.encoded.pickedIds.join(', ')}).`;
   store.updateSession(session.id, {
-    metadata: { ...(latest.metadata ?? {}), imageWarmContactAssetId: contact.id, imageVisualSummary: summary }
+    metadata: { ...(commit.latest.metadata ?? {}), imageWarmContactAssetId: contact.id, imageVisualSummary: summary }
   });
   markSupersededContactSheetsCold(store, session.id, contact.id);
   return { contactAsset: contact, summaryNote: summary };

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
@@ -8,6 +8,8 @@ import { RawAgentRuntime } from '../dist/index.js';
 import { ingestImageAsset, readImageBuffer } from '../dist/image-assets.js';
 import { bindInheritedImages } from '../dist/bots/fork-inheritance.js';
 import { decideForkSiblingFileRead } from '../dist/bots/fork-sibling-isolation.js';
+import { sharedExposureKey } from '../dist/bots/shared-context-isolation.js';
+import { cloneForkAssets, inheritWarmContactSheet } from '../dist/session/fork-assets.js';
 
 function crc32(buf) {
   let crc = 0xffffffff;
@@ -325,4 +327,331 @@ test('explicit fork sends the cloned warm contact sheet on the next model turn a
   assert.equal(hiddenChildAssets.some((asset) => asset.kind === 'contact_sheet'), false);
   assert.equal(hiddenChildAssets.some((asset) => asset.sha256 === hiddenImage.sha256), false);
   assert.equal(hiddenChildAssets.some((asset) => asset.sha256 === visibleImage.sha256), true);
+});
+
+test('fork blocks warm contact sheets from an active shared group window but keeps private-only sheets [AC:bot-multiimage-flow-fixes#AC-4]', async (t) => {
+  const { root, rt } = setup(t);
+  const parent = rt.createChatSession({ title: 'active-exposure-parent' }).id;
+  const privateImage = await putImage(rt, root, parent, 41, 'PRIVATE_BEFORE_GROUP_IMG');
+  const groupImage = await putImage(rt, root, parent, 42, 'ACTIVE_GROUP_WINDOW_IMG');
+
+  rt.store.appendMessage(parent, 'user', [
+    { type: 'text', text: 'private image before group' },
+    { type: 'image', assetId: privateImage.id, mimeType: 'image/png' }
+  ]);
+  rt.store.appendMessage(parent, 'assistant', [{ type: 'text', text: 'private reply' }]);
+  rt.store.appendMessage(parent, 'user', [
+    { type: 'text', text: 'group image in active window' },
+    { type: 'image', assetId: groupImage.id, mimeType: 'image/png' }
+  ]);
+  rt.store.appendMessage(parent, 'assistant', [{ type: 'text', text: 'group reply' }]);
+
+  const parentNodes = rt.store.listSurfaceNodes(parent);
+  const privateNode = parentNodes.find((node) =>
+    node.parts.some((part) => part.type === 'image' && part.assetId === privateImage.id)
+  );
+  const groupNode = parentNodes.find((node) =>
+    node.parts.some((part) => part.type === 'image' && part.assetId === groupImage.id)
+  );
+  assert.ok(privateNode, 'private image node must exist');
+  assert.ok(groupNode, 'group image node must exist');
+  assert.ok(groupNode.seq > 1);
+  assert.ok(privateNode.seq < groupNode.seq);
+
+  rt.store.setDaemonControl(sharedExposureKey(parent), {
+    active: { groupId: 'group-active', fromSeq: groupNode.seq, startedAt: '2026-01-01T00:00:00.000Z' },
+    revoked: []
+  });
+
+  // Case A: warm contact sheet mixes pre-group private image and active shared group image.
+  const mixedSheet = await ingestImageAsset(rt.store, root, {
+    sessionId: parent,
+    buffer: Buffer.concat([png(43), Buffer.from('MIXED_ACTIVE_GROUP_SHEET')]),
+    mimeType: 'image/png',
+    sourceType: 'derived',
+    derivedFromIds: [privateImage.id, groupImage.id],
+    kind: 'contact_sheet',
+    retentionTier: 'warm'
+  });
+  rt.store.updateSession(parent, {
+    metadata: { ...rt.store.getSession(parent).metadata, imageWarmContactAssetId: mixedSheet.id }
+  });
+
+  const { session: forked } = rt.forkSession(parent);
+  const childExposure = rt.store.getDaemonControl(sharedExposureKey(forked.id));
+  assert.ok(childExposure && Array.isArray(childExposure.revoked) && childExposure.revoked.length > 0);
+  assert.equal(childExposure.active, undefined);
+  assert.equal(childExposure.revoked[0].fromSeq, groupNode.seq);
+  assert.ok(childExposure.revoked[0].toSeq >= groupNode.seq);
+  assert.equal(childExposure.revoked[0].pending, false);
+  assert.equal(forked.metadata.imageWarmContactAssetId, undefined);
+  assert.equal(rt.getSession(forked.id).metadata.imageWarmContactAssetId, undefined);
+
+  const forkedAssets = rt.store.listImageAssetsForSession(forked.id);
+  assert.equal(forkedAssets.length, 1);
+  assert.equal(forkedAssets.some((asset) => asset.kind === 'contact_sheet'), false);
+  assert.equal(forkedAssets.some((asset) => asset.sha256 === groupImage.sha256), false);
+  assert.equal(forkedAssets.some((asset) => asset.sha256 === privateImage.sha256), true);
+
+  const forkedDir = join(root, 'images', forked.id);
+  assert.equal(existsSync(forkedDir), true);
+  const forkedFiles = readdirSync(forkedDir);
+  assert.equal(forkedFiles.length, 1);
+  assert.equal(`images/${forked.id}/${forkedFiles[0]}`, forkedAssets[0].localRelPath);
+
+  // Case B: warm contact sheet derived strictly from pre-group private image is safely inherited.
+  const privateOnlySheet = await ingestImageAsset(rt.store, root, {
+    sessionId: parent,
+    buffer: Buffer.concat([png(44), Buffer.from('PRIVATE_ONLY_WARM_SHEET')]),
+    mimeType: 'image/png',
+    sourceType: 'derived',
+    derivedFromIds: [privateImage.id],
+    kind: 'contact_sheet',
+    retentionTier: 'warm'
+  });
+  rt.store.updateSession(parent, {
+    metadata: { ...rt.store.getSession(parent).metadata, imageWarmContactAssetId: privateOnlySheet.id }
+  });
+
+  const { session: safeFork } = rt.forkSession(parent);
+  const safeChild = rt.getSession(safeFork.id);
+  const safeSheetId = safeChild.metadata.imageWarmContactAssetId;
+  assert.ok(safeSheetId, 'private-only warm contact sheet should be inherited');
+  assert.equal(safeFork.metadata.imageWarmContactAssetId, safeSheetId);
+
+  const safeSheet = rt.store.getImageAsset(safeSheetId);
+  assert.ok(safeSheet);
+  assert.equal(safeSheet.sessionId, safeChild.id);
+  assert.equal(safeSheet.kind, 'contact_sheet');
+  assert.ok(safeSheet.localRelPath.startsWith(`images/${safeChild.id}/`));
+  assert.equal(existsSync(join(root, safeSheet.localRelPath)), true);
+
+  const safeAssets = rt.store.listImageAssetsForSession(safeChild.id);
+  const childPrivateCopy = safeAssets.find((asset) => asset.kind === 'original' && asset.sha256 === privateImage.sha256);
+  assert.ok(childPrivateCopy, 'child must own a cloned copy of privateImage');
+  assert.equal(safeAssets.some((asset) => asset.sha256 === groupImage.sha256), false);
+  assert.deepEqual(safeSheet.derivedFromIds, [childPrivateCopy.id]);
+  assert.equal(safeSheet.derivedFromIds.includes(privateImage.id), false);
+
+  // Case C: unattributed warm contact sheet (derivedFromIds: []) is blocked under active shared exposure
+  // for both full-history and partial-prefix forks ending before active.fromSeq.
+  const unattributedSheet = await ingestImageAsset(rt.store, root, {
+    sessionId: parent,
+    buffer: Buffer.concat([png(45), Buffer.from('UNATTRIBUTED_ACTIVE_GROUP_SHEET')]),
+    mimeType: 'image/png',
+    sourceType: 'derived',
+    derivedFromIds: [],
+    kind: 'contact_sheet',
+    retentionTier: 'warm'
+  });
+  rt.store.updateSession(parent, {
+    metadata: { ...rt.store.getSession(parent).metadata, imageWarmContactAssetId: unattributedSheet.id }
+  });
+
+  const { session: unattributedFullFork } = rt.forkSession(parent);
+  assert.equal(unattributedFullFork.metadata.imageWarmContactAssetId, undefined);
+  assert.equal(rt.getSession(unattributedFullFork.id).metadata.imageWarmContactAssetId, undefined);
+  const unattributedFullAssets = rt.store.listImageAssetsForSession(unattributedFullFork.id);
+  assert.equal(unattributedFullAssets.filter((asset) => asset.kind === 'contact_sheet').length, 0);
+  assert.equal(unattributedFullAssets.some((asset) => asset.sha256 === groupImage.sha256), false);
+
+  const { session: unattributedPrefixFork } = rt.forkSession(parent, { boundarySeq: privateNode.seq });
+  assert.equal(unattributedPrefixFork.metadata.seedSeq, privateNode.seq);
+  assert.equal(unattributedPrefixFork.metadata.imageWarmContactAssetId, undefined);
+  assert.equal(rt.getSession(unattributedPrefixFork.id).metadata.imageWarmContactAssetId, undefined);
+  const unattributedPrefixAssets = rt.store.listImageAssetsForSession(unattributedPrefixFork.id);
+  assert.equal(unattributedPrefixAssets.filter((asset) => asset.kind === 'contact_sheet').length, 0);
+  assert.equal(unattributedPrefixAssets.some((asset) => asset.sha256 === privateImage.sha256), true);
+  assert.equal(unattributedPrefixAssets.some((asset) => asset.sha256 === groupImage.sha256), false);
+
+  // Case D: partial-prefix fork via boundarySeq drops warm contact sheet derived from an image after boundarySeq.
+  const prefixParent = rt.createChatSession({ title: 'partial-prefix-parent' }).id;
+  const earlyImage = await putImage(rt, root, prefixParent, 46, 'PREFIX_EARLY_IMAGE');
+  const laterImage = await putImage(rt, root, prefixParent, 47, 'PREFIX_LATER_IMAGE');
+  rt.store.appendMessage(prefixParent, 'user', [
+    { type: 'text', text: 'private image at seq 1' },
+    { type: 'image', assetId: earlyImage.id, mimeType: 'image/png' }
+  ]);
+  rt.store.appendMessage(prefixParent, 'assistant', [{ type: 'text', text: 'assistant reply at seq 2' }]);
+  rt.store.appendMessage(prefixParent, 'user', [
+    { type: 'text', text: 'later image at seq 3' },
+    { type: 'image', assetId: laterImage.id, mimeType: 'image/png' }
+  ]);
+  rt.store.appendMessage(prefixParent, 'assistant', [{ type: 'text', text: 'assistant reply at seq 4' }]);
+
+  const prefixNodes = rt.store.listSurfaceNodes(prefixParent);
+  assert.deepEqual(
+    prefixNodes.map((node) => node.seq),
+    [1, 2, 3, 4]
+  );
+
+  const laterOnlySheet = await ingestImageAsset(rt.store, root, {
+    sessionId: prefixParent,
+    buffer: Buffer.concat([png(48), Buffer.from('LATER_ONLY_WARM_SHEET')]),
+    mimeType: 'image/png',
+    sourceType: 'derived',
+    derivedFromIds: [laterImage.id],
+    kind: 'contact_sheet',
+    retentionTier: 'warm'
+  });
+  rt.store.updateSession(prefixParent, {
+    metadata: { ...rt.store.getSession(prefixParent).metadata, imageWarmContactAssetId: laterOnlySheet.id }
+  });
+
+  const { session: prefixFork } = rt.forkSession(prefixParent, { boundarySeq: 2 });
+  assert.equal(prefixFork.metadata.seedSeq, 2);
+  assert.equal(prefixFork.metadata.imageWarmContactAssetId, undefined);
+  assert.equal(rt.getSession(prefixFork.id).metadata.imageWarmContactAssetId, undefined);
+  const prefixForkAssets = rt.store.listImageAssetsForSession(prefixFork.id);
+  assert.equal(prefixForkAssets.filter((asset) => asset.kind === 'contact_sheet').length, 0);
+  assert.equal(prefixForkAssets.some((asset) => asset.sha256 === earlyImage.sha256), true);
+  assert.equal(prefixForkAssets.some((asset) => asset.sha256 === laterImage.sha256), false);
+});
+
+test('fork rolls back cloned contact sheet files and DB rows when createImageAsset or updateSession throws [AC:bot-multiimage-flow-fixes#AC-4]', async (t) => {
+  const { root, rt } = setup(t);
+  const parent = rt.createChatSession({ title: 'contact-rollback-parent' }).id;
+  const visibleImage = await putImage(rt, root, parent, 51, 'ROLLBACK_VISIBLE_IMAGE');
+  rt.store.appendMessage(parent, 'user', [
+    { type: 'text', text: 'visible image for rollback test' },
+    { type: 'image', assetId: visibleImage.id, mimeType: 'image/png' }
+  ]);
+  rt.store.appendMessage(parent, 'assistant', [{ type: 'text', text: 'noted' }]);
+
+  const contact = await ingestImageAsset(rt.store, root, {
+    sessionId: parent,
+    buffer: Buffer.concat([png(52), Buffer.from('ROLLBACK_CONTACT_SHEET')]),
+    mimeType: 'image/png',
+    sourceType: 'derived',
+    derivedFromIds: [visibleImage.id],
+    kind: 'contact_sheet',
+    retentionTier: 'warm'
+  });
+  rt.store.updateSession(parent, {
+    metadata: { ...rt.store.getSession(parent).metadata, imageWarmContactAssetId: contact.id }
+  });
+
+  // Subcase 1: createImageAsset fails while persisting cloned contact sheet.
+  const origCreateImageAsset = rt.store.createImageAsset.bind(rt.store);
+  let createFailedChildId;
+  rt.store.createImageAsset = (asset) => {
+    if (asset.sessionId !== parent && asset.kind === 'contact_sheet') {
+      createFailedChildId = asset.sessionId;
+      throw new Error('injected contact sheet create failure');
+    }
+    return origCreateImageAsset(asset);
+  };
+  try {
+    assert.throws(() => rt.forkSession(parent), /injected contact sheet create failure/);
+  } finally {
+    rt.store.createImageAsset = origCreateImageAsset;
+  }
+  assert.ok(createFailedChildId && createFailedChildId !== parent);
+  assert.equal(existsSync(join(root, 'images', createFailedChildId)), false);
+  assert.equal(rt.store.getSession(createFailedChildId), undefined);
+  assert.equal(rt.store.listImageAssetsForSession(createFailedChildId).length, 0);
+
+  // Subcase 2: updateSession fails while linking cloned contact sheet metadata onto child.
+  const origUpdateSession = rt.store.updateSession.bind(rt.store);
+  let updateFailedChildId;
+  rt.store.updateSession = (sessionId, patch) => {
+    if (sessionId !== parent && patch?.metadata?.imageWarmContactAssetId) {
+      updateFailedChildId = sessionId;
+      throw new Error('injected contact sheet update failure');
+    }
+    return origUpdateSession(sessionId, patch);
+  };
+  try {
+    assert.throws(() => rt.forkSession(parent), /injected contact sheet update failure/);
+  } finally {
+    rt.store.updateSession = origUpdateSession;
+  }
+  assert.ok(updateFailedChildId && updateFailedChildId !== parent);
+  assert.equal(existsSync(join(root, 'images', updateFailedChildId)), false);
+  assert.equal(rt.store.getSession(updateFailedChildId), undefined);
+  assert.equal(rt.store.listImageAssetsForSession(updateFailedChildId).length, 0);
+
+  // Subcase 3: standalone inheritWarmContactSheet rollback when updateSession throws
+  // must preserve the existing child session and its pre-existing image row + file.
+  const existingChild = rt.createChatSession({ title: 'standalone-inherit-child' });
+  const preExistingImage = await putImage(rt, root, existingChild.id, 53, 'PRE_EXISTING_CHILD_IMAGE');
+  const existingChildDir = join(root, 'images', existingChild.id);
+  const preExistingFileName = preExistingImage.localRelPath.split('/').pop();
+  assert.deepEqual(readdirSync(existingChildDir), [preExistingFileName]);
+
+  const origUpdateForStandalone = rt.store.updateSession.bind(rt.store);
+  rt.store.updateSession = (sessionId, patch) => {
+    if (sessionId === existingChild.id && patch?.metadata?.imageWarmContactAssetId) {
+      throw new Error('injected standalone inherit update failure');
+    }
+    return origUpdateForStandalone(sessionId, patch);
+  };
+  try {
+    assert.throws(
+      () => inheritWarmContactSheet({ store: rt.store, stateDir: root }, parent, existingChild.id, new Map()),
+      /injected standalone inherit update failure/
+    );
+  } finally {
+    rt.store.updateSession = origUpdateForStandalone;
+  }
+  const survivingChild = rt.store.getSession(existingChild.id);
+  assert.ok(survivingChild, 'existing child session must survive standalone rollback');
+  assert.equal(survivingChild.metadata.imageWarmContactAssetId, undefined);
+  assert.ok(rt.store.getImageAsset(preExistingImage.id), 'pre-existing image row must survive rollback');
+  assert.equal(existsSync(join(root, preExistingImage.localRelPath)), true);
+  const existingChildAssets = rt.store.listImageAssetsForSession(existingChild.id);
+  assert.equal(existingChildAssets.filter((asset) => asset.kind === 'contact_sheet').length, 0);
+  assert.equal(existingChildAssets.length, 1);
+  assert.equal(existingChildAssets[0].id, preExistingImage.id);
+  assert.deepEqual(readdirSync(existingChildDir), [preExistingFileName]);
+
+  // Subcase 4: direct cloneForkAssets atomicity when contact sheet createImageAsset throws
+  // must also roll back Transaction #1's cloned original image rows and leave zero orphan files.
+  const parentSession = rt.store.getSession(parent);
+  const parentNodes = rt.store.listSurfaceNodes(parent);
+  const endSeq = parentNodes[parentNodes.length - 1].seq;
+  const directChild = rt.store.createSession({
+    title: 'direct-clone-fork-assets-child',
+    mode: parentSession.mode,
+    agentId: parentSession.agentId,
+    parentSessionId: parent,
+    background: false,
+    metadata: { forkedFrom: parent, seedSeq: endSeq }
+  });
+  const copiedWal = rt.store.copyWalPrefix(parent, directChild.id, endSeq);
+  assert.ok(copiedWal >= 2);
+  const directChildNodes = rt.store.listSurfaceNodes(directChild.id);
+  assert.ok(
+    directChildNodes.some((node) => node.parts.some((part) => part.type === 'image' && part.assetId === visibleImage.id)),
+    'copied WAL prefix must reference visibleImage'
+  );
+
+  const origCreateForDirect = rt.store.createImageAsset.bind(rt.store);
+  rt.store.createImageAsset = (asset) => {
+    if (asset.sessionId === directChild.id && asset.kind === 'contact_sheet') {
+      throw new Error('injected direct cloneForkAssets contact sheet failure');
+    }
+    return origCreateForDirect(asset);
+  };
+  try {
+    assert.throws(
+      () => cloneForkAssets({ store: rt.store, stateDir: root }, parent, directChild.id),
+      /injected direct cloneForkAssets contact sheet failure/
+    );
+  } finally {
+    rt.store.createImageAsset = origCreateForDirect;
+  }
+  assert.equal(rt.store.listImageAssetsForSession(directChild.id).length, 0);
+  assert.equal(existsSync(join(root, 'images', directChild.id)), false);
+  assert.equal(rt.store.getSession(directChild.id).metadata.imageWarmContactAssetId, undefined);
+  const afterRollbackNodes = rt.store.listSurfaceNodes(directChild.id);
+  assert.ok(
+    afterRollbackNodes.some((node) => node.parts.some((part) => part.type === 'image' && part.assetId === visibleImage.id)),
+    'rolled-back WAL must still point to parent visibleImage rather than a rolled-back clone id'
+  );
+
+  // Parent assets and metadata remain intact after all rollbacks.
+  assert.equal(rt.store.getSession(parent).metadata.imageWarmContactAssetId, contact.id);
+  assert.equal(existsSync(join(root, visibleImage.localRelPath)), true);
+  assert.equal(existsSync(join(root, contact.localRelPath)), true);
 });
