@@ -276,14 +276,21 @@ function keepSelectionValid(messages: SessionMessage[], selected: Set<string>): 
   return messages.filter(message => ids.has(message.id));
 }
 
-function closedSelectionTokens(
+/**
+ * Token cost of the older-episode candidate.
+ * Pinned and already-selected ids that also sit in the reserved tail are removed
+ * so the last episode is not charged again against maxTokens.
+ */
+function olderBudgetTokens(
   messages: SessionMessage[],
   selectedIds: ReadonlySet<string>,
+  reservedIds: ReadonlySet<string>,
   estimateOptions?: { isColdImage: (assetId: string) => boolean }
 ): number {
   const pinned = pinnedIds(messages);
   const ids = new Set([...selectedIds, ...pinned]);
   closeToolWaves(messages, ids, pinned);
+  for (const id of reservedIds) ids.delete(id);
   return estimateMessageTokens(messages.filter(message => ids.has(message.id)), estimateOptions);
 }
 
@@ -317,6 +324,9 @@ function selectHistoricalEpisodes(
   }
 
   const lastEpisodeTokens = estimateMessageTokens(lastEpisode, estimateOptions);
+  const reservedIds = new Set(lastEpisode.map((message) => message.id));
+  const chargeOlder = (ids: ReadonlySet<string>) =>
+    olderBudgetTokens(messages, ids, reservedIds, estimateOptions);
 
   // Check if we can fit everything
   const totalTokens = estimateMessageTokens(messages, estimateOptions);
@@ -346,9 +356,9 @@ function selectHistoricalEpisodes(
     const firstSummary = episodeSummaries[0]?.summary;
     if (firstSummary?.firstUser) {
       const candidateIds = new Set([...selected.map(message => message.id), firstSummary.firstUser.id]);
-      if (closedSelectionTokens(messages, candidateIds, estimateOptions) <= budgetForOlder) {
+      if (chargeOlder(candidateIds) <= budgetForOlder) {
         selected.push(firstSummary.firstUser);
-        usedTokens = closedSelectionTokens(messages, new Set(selected.map(message => message.id)), estimateOptions);
+        usedTokens = chargeOlder(new Set(selected.map(message => message.id)));
       }
     }
   }
@@ -376,7 +386,7 @@ function selectHistoricalEpisodes(
       ...selected.map(message => message.id),
       ...episodeMessages.map(message => message.id)
     ]);
-    const closedTokens = closedSelectionTokens(messages, candidateIds, estimateOptions);
+    const closedTokens = chargeOlder(candidateIds);
     if (closedTokens <= budgetForOlder) {
       selected.push(...episodeMessages);
       usedTokens = closedTokens;

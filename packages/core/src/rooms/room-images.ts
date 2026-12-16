@@ -19,16 +19,37 @@ function promoteToHot(store: SqliteStateStore, sessionId: string, image: ImageAs
     ?? store.updateImageAsset(latest.id, { retentionTier: 'hot', lastAccessAt: nextImageAccessIso(latest.lastAccessAt) });
 }
 
+function matchesBoundImage(
+  asset: ImageAssetRecord,
+  sourceImage: ImageAssetRecord,
+  sourceAttachmentId?: string
+): boolean {
+  if (asset.kind !== 'original') return false;
+  if (sourceImage.sha256 && asset.sha256 === sourceImage.sha256) return true;
+  if (asset.derivedFromIds.includes(sourceImage.id)) return true;
+  return Boolean(sourceAttachmentId && asset.derivedFromIds.includes(sourceAttachmentId));
+}
+
 function findExistingBoundImage(
   store: SqliteStateStore,
   sourceImage: ImageAssetRecord,
-  targetSessionId: string
+  targetSessionId: string,
+  sourceAttachmentId?: string
 ): ImageAssetRecord | undefined {
   return store.listImageAssetsForSession(targetSessionId).find((asset) =>
-    asset.kind === 'original'
-    && ((Boolean(sourceImage.sha256) && asset.sha256 === sourceImage.sha256)
-      || asset.derivedFromIds.includes(sourceImage.id))
+    matchesBoundImage(asset, sourceImage, sourceAttachmentId)
   );
+}
+
+function derivationLink(sourceImage: ImageAssetRecord, sourceAttachmentId?: string): string[] {
+  const ids = [...(sourceImage.derivedFromIds ?? []), sourceImage.id];
+  if (sourceAttachmentId) ids.push(sourceAttachmentId);
+  return [...new Set(ids)];
+}
+
+function discardCopiedFile(copiedAbs: string | undefined): void {
+  if (!copiedAbs) return;
+  try { unlinkSync(copiedAbs); } catch { /* the caller still surfaces the insert error */ }
 }
 
 function resolveImageExtension(sourceImage: ImageAssetRecord): string {
@@ -83,12 +104,13 @@ export function bindRoomImageToSession(
   store: SqliteStateStore,
   sourceImage: ImageAssetRecord,
   targetSessionId: string,
-  stateDir?: string
+  stateDir?: string,
+  sourceAttachmentId?: string
 ): ImageAssetRecord {
   if (sourceImage.sessionId === targetSessionId) {
     return promoteToHot(store, targetSessionId, sourceImage);
   }
-  const existing = findExistingBoundImage(store, sourceImage, targetSessionId);
+  const existing = findExistingBoundImage(store, sourceImage, targetSessionId, sourceAttachmentId);
   if (existing) {
     return promoteToHot(store, targetSessionId, existing);
   }
@@ -97,7 +119,7 @@ export function bindRoomImageToSession(
   const ext = resolveImageExtension(sourceImage);
   const { localRelPath, copiedAbs } = copyRoomImageFile(effectiveStateDir, sourceImage.localRelPath, targetSessionId, id, ext);
   const now = nowIso();
-  const derivedFromIds = [...new Set([...(sourceImage.derivedFromIds ?? []), sourceImage.id])];
+  const derivedFromIds = derivationLink(sourceImage, sourceAttachmentId);
   try {
     return store.createImageAsset({
       ...sourceImage,
@@ -111,9 +133,7 @@ export function bindRoomImageToSession(
       createdAt: now
     });
   } catch (error) {
-    if (copiedAbs) {
-      try { unlinkSync(copiedAbs); } catch { /* ignore cleanup failure */ }
-    }
+    discardCopiedFile(copiedAbs);
     throw error;
   }
 }
@@ -161,7 +181,7 @@ export function collectBoundRoomImageParts(
     seenSourceIds.add(sourceImageId);
     const sourceImage = store.getImageAsset(sourceImageId);
     if (!sourceImage || !isRoomImageAttachmentAllowed(store, principal, attachment.sessionId, sourceImage)) continue;
-    const bound = bindRoomImageToSession(store, sourceImage, targetSessionId, stateDir);
+    const bound = bindRoomImageToSession(store, sourceImage, targetSessionId, stateDir, attachmentId);
     if (seenBoundIds.has(bound.id)) continue;
     seenBoundIds.add(bound.id);
     parts.push({

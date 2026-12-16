@@ -900,3 +900,83 @@ test('bindRoomImageToSession and collectBoundRoomImageParts handle same-session 
   assert.equal(missingFileBound.retentionTier, 'hot');
   assert.deepEqual(missingFileBound.derivedFromIds, [syntheticImg.id]);
 });
+
+test('bindRoomImageToSession drops the copied file when insert fails and records the source attachment [AC:bot-multiimage-flow-fixes#AC-1]', async (t) => {
+  const { stateDir, rt } = createTestRuntime(t, 'room-image-orphan');
+  const principal = resolveBotPrincipal(rt.store);
+  const source = rt.createChatSession({ title: 'OrphanSource', metadata: { ...principal } });
+  const target = rt.createChatSession({ title: 'OrphanTarget', metadata: { ...principal } });
+  const uploaded = await uploadPng(rt, source.id, 'orphan.png', png(30));
+  const originalCreate = rt.store.createImageAsset.bind(rt.store);
+  let copiedRel = '';
+  rt.store.createImageAsset = (asset) => {
+    if (asset.sessionId === target.id) {
+      copiedRel = asset.localRelPath;
+      assert.equal(existsSync(join(stateDir, asset.localRelPath)), true);
+      throw new Error('insert failed');
+    }
+    return originalCreate(asset);
+  };
+  assert.throws(
+    () => bindRoomImageToSession(rt.store, uploaded.imageAsset, target.id, stateDir, uploaded.attachment.id),
+    /insert failed/
+  );
+  assert.equal(existsSync(join(stateDir, copiedRel)), false);
+  assert.equal(rt.store.listImageAssetsForSession(target.id).length, 0);
+  rt.store.createImageAsset = originalCreate;
+  const bound = bindRoomImageToSession(rt.store, uploaded.imageAsset, target.id, stateDir, uploaded.attachment.id);
+  assert.ok(bound.derivedFromIds.includes(uploaded.imageAsset.id));
+  assert.ok(bound.derivedFromIds.includes(uploaded.attachment.id));
+  assert.equal(existsSync(join(stateDir, bound.localRelPath)), true);
+});
+
+test('room_material_read returns the bound copy after the uploader session is deleted [AC:bot-multiimage-flow-fixes#AC-1]', async (t) => {
+  const { repoRoot, stateDir, rt, adapter } = createTestRuntime(t, 'room-material-after-delete');
+  const bot = rt.createBot({ name: 'MaterialReader' });
+  const other = rt.createBot({ name: 'MaterialPeer' });
+  const principal = resolveBotPrincipal(rt.store);
+  const uploadSession = rt.createChatSession({ title: 'Uploader', metadata: { ...principal } });
+  const uploaded = await uploadPng(rt, uploadSession.id, 'kept.png', png(31));
+  const room = rt.rooms.create(principal, {
+    title: 'Material Room',
+    botIds: [bot.id, other.id],
+    hostBotId: bot.id
+  });
+  rt.rooms.send(principal, room.id, {
+    text: 'please look at this image',
+    mentions: [bot.id],
+    attachmentIds: [uploaded.attachment.id]
+  });
+  await rt.rooms.tick();
+  const botSession = rt.store.getSession(adapter.calls[0].sessionId);
+  const bound = rt.store.listImageAssetsForSession(botSession.id).find((asset) => asset.kind === 'original');
+  assert.ok(bound);
+  assert.ok(bound.derivedFromIds.includes(uploaded.attachment.id));
+  assert.ok(bound.derivedFromIds.includes(uploaded.imageAsset.id));
+  assert.equal(rt.deleteSession(uploadSession.id), true);
+  assert.equal(rt.store.getAttachment(uploaded.attachment.id), undefined);
+
+  const materialReadTool = rt.tools.find((tool) => tool.name === 'room_material_read');
+  const result = await materialReadTool.execute(
+    { repoRoot, stateDir, session: rt.store.getSession(botSession.id), agent: rt.store.getAgent(bot.agentId) },
+    { materialId: uploaded.attachment.id }
+  );
+  assert.equal(result.ok, true);
+  const body = JSON.parse(result.content);
+  assert.equal(body.imageAssetId, bound.id);
+  assert.equal(body.mimeType, 'image/png');
+  assert.equal(result.images[0].assetId, bound.id);
+  assert.equal(result.images[0].retentionTier, 'hot');
+
+  const emptySession = rt.createChatSession({
+    title: 'Member without copy',
+    agentId: bot.agentId,
+    metadata: { roomId: room.id, botId: bot.id, ...principal }
+  });
+  const missing = await materialReadTool.execute(
+    { repoRoot, stateDir, session: emptySession, agent: rt.store.getAgent(bot.agentId) },
+    { materialId: uploaded.attachment.id }
+  );
+  assert.equal(missing.ok, false);
+  assert.equal(missing.images, undefined);
+});
