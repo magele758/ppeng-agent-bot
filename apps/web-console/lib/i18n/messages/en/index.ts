@@ -30,6 +30,7 @@ import { chatPage } from './chatPage.ts';
 import { skillProposals } from './skillProposals.ts';
 import { teams } from './teams.ts';
 import { behaviorPresets, consoleMode, editionMode } from './consoleMode.ts';
+import { lite } from './lite.ts';
 
 export const en = {
   sidechatSource,
@@ -64,5 +65,6 @@ export const en = {
   knowledge,
   consoleMode,
   behaviorPresets,
-  editionMode
+  editionMode,
+  lite
 } as const satisfies Messages;
