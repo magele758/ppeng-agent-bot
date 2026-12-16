@@ -10,7 +10,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { zh } from '../../lib/i18n/messages/zh/index.ts';
 import { translate } from '../../lib/i18n/t.ts';
-import type { LiteWorkspaceController } from '../../lib/lite/types.ts';
+import { LITE_FULL_CONSOLE_LINKS, type LiteWorkspaceController } from '../../lib/lite/types.ts';
 import type { ModelProvidersResponse, ModelRef } from '../../lib/model-providers.ts';
 import type { ApprovalItem, BotInfo, ChatMessage, SessionSummary } from '../../lib/types.ts';
 
@@ -272,10 +272,13 @@ test('Lite assembles a two-pane workspace and links both console entry points [A
   assert.match(rendered, /class="lite-header"/);
   assert.match(rendered, /class="lite-welcome"/);
   assert.match(rendered, /<textarea[^>]+class="lite-composer__textarea"/);
-  assert.match(rendered, /<a\b(?=[^>]*\sclass="lite-console-switch")(?=[^>]*\shref="\/")[^>]*>/);
+  assert.match(rendered, /<a\b(?=[^>]*\sclass="lite-console-switch")(?=[^>]*\shref="\/#\/bot")[^>]*>/);
+  assert.equal(LITE_FULL_CONSOLE_LINKS.home, '/#/bot');
+  assert.equal(LITE_FULL_CONSOLE_LINKS.lite, '/');
   assert.match(readFileSync(join(webRoot, 'app/lite/page.tsx'), 'utf8'), /import ['"][^'"]*styles\/lite\.css['"]/);
   const fullConsole = readFileSync(join(webRoot, 'components/shell/LabShell.tsx'), 'utf8');
-  assert.match(fullConsole, /href=["']\/lite["']/);
+  assert.match(fullConsole, /data-testid=["']switch-to-lite["']/);
+  assert.match(fullConsole, /href=["']\/(?:lite)?["']/);
 });
 
 test('Lite discovers Lab sessions, Bots and models and writes session model to the shared API [AC:lite-minimal-console#AC-3]', async (t) => {
@@ -325,6 +328,7 @@ test('Lite refreshes shared approvals and scopes them to the selected session [A
   await view.decideApproval('own', 'approve');
   assert.ok(calls.slice(before).some(([method, path]) => method === 'POST' && path === '/api/approvals/own/approve'));
   assert.ok(calls.slice(before).some(([method, path]) => method === 'GET' && path === '/api/approvals'));
+  assert.ok(calls.slice(before).some(([method, path]) => method === 'GET' && path.startsWith('/api/sessions/a')));
   assert.deepEqual(render().pendingApprovals, []);
   await render().selectSession('b');
   assert.deepEqual(render().pendingApprovals.map(({ id }) => id), ['foreign']);
@@ -504,4 +508,201 @@ test('A new Lite chat uses its chosen model and uploads attachments to its own s
   document.dispatchEvent(new Event('visibilitychange'));
   await setImmediate();
   assert.deepEqual(transcriptText(render()), ['Later response from the full Lab']);
+});
+
+async function waitFor(ready: () => boolean) {
+  for (let attempt = 0; attempt < 20 && !ready(); attempt += 1) await setImmediate();
+  assert.equal(ready(), true);
+}
+
+test('A mid-turn model done does not close the Lite stream before result [AC:lite-minimal-console#AC-4]', async (t) => {
+  const { render } = useController(t, backend({
+    onRequest(url, init) {
+      if (url.pathname === '/api/sessions/a/stream' && init?.method === 'POST') {
+        return streamResponse('event: model\ndata: {"type":"done","stopReason":"tool_use"}\n\n');
+      }
+    },
+  }));
+  render();
+  await setImmediate();
+  await render().selectSession('a');
+  await render().sendPrompt({ text: 'Run the tool', images: [] });
+  assert.equal(render().liveStream.error, 'error');
+  assert.equal(render().liveStream.streaming, false);
+});
+
+test('Stop then leaving the session aborts the Lite HTTP stream [AC:lite-minimal-console#AC-4] [AC:lite-minimal-console#AC-6]', async (t) => {
+  const encoder = new TextEncoder();
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  let streamSignal: AbortSignal | undefined;
+  let releaseCancel!: (value: Response) => void;
+  const cancelHeld = new Promise<Response>((resolve) => { releaseCancel = resolve; });
+  const body = new ReadableStream<Uint8Array>({
+    start(stream) {
+      controller = stream;
+      stream.enqueue(encoder.encode('event: ready\ndata: {"sessionId":"a"}\n\n'));
+    },
+  });
+  const { render } = useController(t, backend({
+    onRequest(url, init) {
+      if (init?.method !== 'POST') return;
+      if (url.pathname === '/api/sessions/a/stream') {
+        streamSignal = init.signal ?? undefined;
+        streamSignal?.addEventListener('abort', () => {
+          controller.error(new DOMException('The operation was aborted', 'AbortError'));
+        });
+        return streamResponse(body);
+      }
+      if (url.pathname === '/api/sessions/a/cancel') return cancelHeld;
+    },
+  }));
+  render();
+  await setImmediate();
+  await render().selectSession('a');
+  const sending = render().sendPrompt({ text: 'Keep going', images: [] });
+  await setImmediate();
+  const stopping = render().stopGeneration();
+  await setImmediate();
+  assert.equal(streamSignal?.aborted, false);
+  await render().selectSession('b');
+  assert.equal(streamSignal?.aborted, false);
+  releaseCancel(Response.json({ ok: true }));
+  await stopping;
+  await sending;
+  assert.equal(streamSignal?.aborted, true);
+  assert.equal(render().selectedSessionId, 'b');
+});
+
+test('A prompt sent while settle is refreshing starts a new turn instead of failing inactive [AC:lite-minimal-console#AC-4]', async (t) => {
+  let detailReads = 0;
+  const settleDetail = deferred<Response>();
+  const { render, calls } = useController(t, backend({
+    onRequest(url, init) {
+      if (url.pathname === '/api/sessions/a' && (init?.method ?? 'GET') === 'GET') {
+        detailReads += 1;
+        if (detailReads === 2) return settleDetail.promise;
+        return detail('a', detailReads >= 3 ? 'Second answer' : 'Persisted from A');
+      }
+      if (url.pathname === '/api/sessions/a/stream' && init?.method === 'POST') {
+        return streamResponse('event: result\ndata: {"sessionId":"a"}\n\n');
+      }
+      if (url.pathname === '/api/sessions/a/steer') return Response.json({ status: 'accepted' });
+    },
+  }));
+  render();
+  await setImmediate();
+  await render().selectSession('a');
+  const first = render().sendPrompt({ text: 'First prompt', images: [] });
+  await waitFor(() => detailReads >= 2);
+  const second = render().sendPrompt({ text: 'Second prompt', images: [] });
+  await setImmediate();
+  const posts = () => calls.filter(([method]) => method === 'POST').map(([, path]) => path);
+  assert.deepEqual(posts(), ['/api/sessions/a/stream']);
+  settleDetail.resolve(detail('a', 'First answer'));
+  await first;
+  await second;
+  assert.deepEqual(posts(), ['/api/sessions/a/stream', '/api/sessions/a/stream']);
+  assert.equal(JSON.parse(calls.filter(([, path]) => path === '/api/sessions/a/stream').at(-1)?.[2] ?? '{}').message, 'Second prompt');
+  assert.equal(render().statusBanner, null);
+  assert.deepEqual(transcriptText(render()), ['Second answer']);
+});
+
+test('Polling skips the open transcript while a Lite turn is still live [AC:lite-minimal-console#AC-4] [AC:lite-minimal-console#AC-6]', async (t) => {
+  const encoder = new TextEncoder();
+  let releaseStream!: () => void;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoder.encode('event: model\ndata: {"type":"text_delta","text":"partial"}\n\n'));
+      releaseStream = () => {
+        controller.enqueue(encoder.encode('event: result\ndata: {"sessionId":"a"}\n\n'));
+        controller.close();
+      };
+    },
+  });
+  let transcript = 'Persisted from A';
+  const { render } = useController(t, backend({
+    onRequest(url, init) {
+      if (url.pathname === '/api/sessions/a/stream' && init?.method === 'POST') return streamResponse(body);
+      if (url.pathname === '/api/sessions/a' && (init?.method ?? 'GET') === 'GET') return detail('a', transcript);
+    },
+  }));
+  render();
+  await setImmediate();
+  await render().selectSession('a');
+  const sending = render().sendPrompt({ text: 'Draft for A', images: [] });
+  await setImmediate();
+  transcript = 'Echoed draft';
+  document.dispatchEvent(new Event('visibilitychange'));
+  await setImmediate();
+  assert.equal(render().optimisticUser?.text, 'Draft for A');
+  assert.deepEqual(transcriptText(render()), ['Persisted from A']);
+  releaseStream();
+  await sending;
+});
+
+test('Opening the already active Bot does not abort or reload it [AC:lite-minimal-console#AC-6]', async (t) => {
+  const { render, calls } = useController(t, backend({
+    onRequest(url, init) {
+      if (url.pathname === '/api/bots/writer/open' && init?.method === 'POST') {
+        return Response.json({ bot: bot('writer'), session: session('bot-writer') });
+      }
+      if (url.pathname === '/api/sessions/bot-writer') return detail('bot-writer', 'Bot transcript');
+    },
+  }));
+  render();
+  await setImmediate();
+  await render().openBot('writer');
+  const opened = render();
+  assert.equal(opened.selectedSessionId, 'bot-writer');
+  assert.deepEqual(transcriptText(opened), ['Bot transcript']);
+  const before = calls.length;
+  await render().openBot('writer');
+  const again = render();
+  assert.equal(again.selectedSessionId, 'bot-writer');
+  assert.deepEqual(transcriptText(again), ['Bot transcript']);
+  assert.equal(calls.slice(before).some(([, path]) => path === '/api/bots/writer/open'), false);
+});
+
+test('A freshly adopted session survives an in-flight session poll [AC:lite-minimal-console#AC-6]', async (t) => {
+  let listReads = 0;
+  const staleList = deferred<Response>();
+  const opened = deferred<Response>();
+  const { render } = useController(t, backend({
+    onRequest(url, init) {
+      if (url.pathname === '/api/sessions' && (init?.method ?? 'GET') === 'GET') {
+        listReads += 1;
+        if (listReads > 1) return staleList.promise;
+        return Response.json({ sessions: [session('a')] });
+      }
+      if (url.pathname === '/api/bots/writer/open') return opened.promise;
+      if (url.pathname === '/api/sessions/bot-writer') return detail('bot-writer', 'Adopted');
+    },
+  }));
+  render();
+  await setImmediate();
+  const opening = render().openBot('writer');
+  document.dispatchEvent(new Event('visibilitychange'));
+  await waitFor(() => listReads >= 2);
+  opened.resolve(Response.json({ bot: bot('writer'), session: session('bot-writer') }));
+  await opening;
+  assert.equal(render().selectedSessionId, 'bot-writer');
+  staleList.resolve(Response.json({ sessions: [session('a')] }));
+  await setImmediate();
+  assert.equal(render().selectedSessionId, 'bot-writer');
+  assert.ok(render().sessions.some(({ id }) => id === 'bot-writer'));
+});
+
+test('A failed model save reports the error message [AC:lite-minimal-console#AC-3]', async (t) => {
+  const { render } = useController(t, backend({
+    onRequest(url, init) {
+      if (url.pathname === '/api/sessions/a' && init?.method === 'PATCH') {
+        return Response.json({ error: 'model refused' }, { status: 500 });
+      }
+    },
+  }));
+  render();
+  await setImmediate();
+  await render().selectSession('a');
+  await render().selectModel(alternateRef);
+  assert.equal(render().statusBanner, '切换模型失败：model refused');
 });

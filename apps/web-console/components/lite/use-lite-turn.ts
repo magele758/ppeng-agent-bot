@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import type { MessageKey } from '@/lib/i18n';
-import { cancelLiteSession, createLiteChatSession, steerLiteSession } from '@/lib/lite/api';
+import { cancelLiteSession, steerLiteSession } from '@/lib/lite/api';
 import {
   applyLiteSseEvent,
   beginLiteStream,
@@ -20,6 +20,7 @@ import type { ModelRef } from '@/lib/model-providers';
 import type { SessionSummary } from '@/lib/types';
 import {
   LiteImageUploadError,
+  createLiteTurnSession,
   openLiteTurnStream,
   readLiteTurnStream,
   uploadLiteTurnImages,
@@ -51,11 +52,13 @@ interface TurnAttempt {
   connected: boolean;
   ended: boolean;
   stopping: boolean;
+  canceling: boolean;
 }
 
 interface ActiveTurn {
   attempt: TurnAttempt;
   response: Promise<Response>;
+  done: Promise<void>;
 }
 
 interface TurnRuntime {
@@ -84,6 +87,7 @@ export function useLiteTurn(options: LiteTurnOptions) {
     liveStream: display.stream,
     optimisticUser: optimisticVisibleForSelection(display.optimistic, options.selectedSessionId),
     hasLocalTurn,
+    hasLiveTurn: () => isLiveAttempt(active.current),
     isBusy: options.sessionBusy || hasLocalTurn,
     sendPrompt: (payload: LiteSubmitPayload) => sendLitePrompt(runtime, payload),
     stopGeneration: () => stopLiteGeneration(runtime),
@@ -112,19 +116,56 @@ function resetTurnDisplay(runtime: TurnRuntime, stream: LiteLiveStreamState): vo
 }
 
 function closeDetachedStream(active: ActiveTurn | null): void {
-  if (!active || active.attempt.stopping) return;
+  if (!active || active.attempt.canceling) return;
   // Closing the browser stream leaves the daemon run alive.
   active.attempt.abort.abort();
 }
 
 async function sendLitePrompt(runtime: TurnRuntime, payload: LiteSubmitPayload): Promise<void> {
-  if (!payload.text.trim() && !payload.images.length) return;
-  const active = runtime.active.current;
-  if (active || runtime.options.sessionBusy) {
-    await steerLiteTurn(runtime, payload, active);
+  if (emptyLitePrompt(payload)) return;
+  if (shouldSteerPrompt(runtime)) {
+    await steerLiteTurn(runtime, payload, runtime.active.current);
     return;
   }
+  // Paint the optimistic bubble synchronously. Waiting here only happens after
+  // the previous attempt has already ended or the user has asked it to stop.
+  if (needsSettleWait(runtime)) {
+    await releaseSettledTurn(runtime);
+    if (blocksNewTurn(runtime)) return;
+  }
   await startLiteTurn(runtime, payload);
+}
+
+function emptyLitePrompt(payload: LiteSubmitPayload): boolean {
+  return !payload.text.trim() && payload.images.length === 0;
+}
+
+function shouldSteerPrompt(runtime: TurnRuntime): boolean {
+  const active = runtime.active.current;
+  if (isLiveAttempt(active)) return true;
+  return active === null && runtime.options.sessionBusy;
+}
+
+function isLiveAttempt(active: ActiveTurn | null): active is ActiveTurn {
+  if (!active) return false;
+  return !active.attempt.ended && !active.attempt.stopping;
+}
+
+function needsSettleWait(runtime: TurnRuntime): boolean {
+  const active = runtime.active.current;
+  return active !== null && !isLiveAttempt(active);
+}
+
+function blocksNewTurn(runtime: TurnRuntime): boolean {
+  const active = runtime.active.current;
+  return active !== null && !active.attempt.ended;
+}
+
+async function releaseSettledTurn(runtime: TurnRuntime): Promise<void> {
+  const active = runtime.active.current;
+  if (!active) return;
+  await active.done;
+  if (runtime.active.current === active) runtime.active.current = null;
 }
 
 async function startLiteTurn(runtime: TurnRuntime, payload: LiteSubmitPayload): Promise<void> {
@@ -139,9 +180,25 @@ async function startLiteTurn(runtime: TurnRuntime, payload: LiteSubmitPayload): 
     connected: false,
     ended: false,
     stopping: false,
+    canceling: false,
   };
   const response = prepareLiteTurn(runtime, attempt, payload);
-  runtime.active.current = { attempt, response };
+  const turn = registerLiteTurn(runtime, attempt, response);
+  await turn.done;
+}
+
+function registerLiteTurn(runtime: TurnRuntime, attempt: TurnAttempt, response: Promise<Response>): ActiveTurn {
+  const turn: ActiveTurn = { attempt, response, done: Promise.resolve() };
+  runtime.active.current = turn;
+  turn.done = finishLiteAttempt(runtime, attempt, response);
+  return turn;
+}
+
+async function finishLiteAttempt(
+  runtime: TurnRuntime,
+  attempt: TurnAttempt,
+  response: Promise<Response>,
+): Promise<void> {
   await playLiteTurn(runtime, attempt, response);
   await settleLiteTurn(runtime, attempt);
 }
@@ -162,7 +219,7 @@ async function prepareLiteTurn(
   const sessionId = attempt.sessionId ?? await createTurnSession(runtime, attempt, payload.text);
   await runtime.options.beforePost?.(sessionId);
   assertTurnActive(runtime, attempt);
-  const assets = await uploadLiteTurnImages(sessionId, payload.images);
+  const assets = await uploadLiteTurnImages(sessionId, payload.images, attempt.abort.signal);
   assertTurnActive(runtime, attempt);
   attempt.posted = true;
   const response = await openLiteTurnStream(sessionId, payload.text.trim(), assets, attempt.abort.signal);
@@ -173,7 +230,7 @@ async function prepareLiteTurn(
 async function createTurnSession(runtime: TurnRuntime, attempt: TurnAttempt, text: string): Promise<string> {
   const { onCreatedSession, modelRef, untitledSessionTitle } = runtime.options;
   const title = text.trim().slice(0, 60) || untitledSessionTitle;
-  const session = await createLiteChatSession({ title, modelRef });
+  const session = await createLiteTurnSession({ title, modelRef }, attempt.abort.signal);
   assertTurnActive(runtime, attempt);
   const { stream, optimistic } = runtime.display.current;
   attempt.sessionId = session.id;
@@ -289,12 +346,28 @@ async function steerLiteTurn(runtime: TurnRuntime, payload: LiteSubmitPayload, a
   const generation = runtime.display.current.stream.generation;
   try {
     const sessionId = await steerSessionId(runtime, active);
+    if (settledWithoutSession(runtime, sessionId)) {
+      await resumeSettledPrompt(runtime, payload);
+      return;
+    }
     await sendLiteSteer(runtime, generation, sessionId, payload);
   } catch (error) {
     if (runtime.display.current.stream.generation === generation) {
       reportLiteSubmitError(runtime, 'lite.errorSteerFailed', error);
     }
   }
+}
+
+function settledWithoutSession(runtime: TurnRuntime, sessionId: string | null): boolean {
+  if (sessionId !== null) return false;
+  const active = runtime.active.current;
+  return active !== null && active.attempt.ended;
+}
+
+async function resumeSettledPrompt(runtime: TurnRuntime, payload: LiteSubmitPayload): Promise<void> {
+  await releaseSettledTurn(runtime);
+  if (blocksNewTurn(runtime)) return;
+  await startLiteTurn(runtime, payload);
 }
 
 async function sendLiteSteer(
@@ -304,17 +377,22 @@ async function sendLiteSteer(
   payload: LiteSubmitPayload,
 ): Promise<void> {
   if (!steerTurnCurrent(runtime, generation, sessionId)) return;
-  const imageAssetIds = await uploadLiteTurnImages(sessionId, payload.images);
+  const imageAssetIds = await uploadLiteTurnImages(sessionId, payload.images, runtime.active.current?.attempt.abort.signal);
   if (!steerTurnCurrent(runtime, generation, sessionId)) return;
   await steerLiteSession(sessionId, { text: payload.text.trim(), imageAssetIds });
   if (steerTurnCurrent(runtime, generation, sessionId)) runtime.options.onActivity(sessionId);
 }
 
 async function steerSessionId(runtime: TurnRuntime, active: ActiveTurn | null): Promise<string | null> {
-  if (!active) return runtime.options.selectionRef.current;
+  if (!isLiveAttempt(active)) return idleSteerSession(runtime, active);
   await active.response;
-  if (active.attempt.ended || active.attempt.stopping) throw new Error('Inactive turn');
+  if (!isLiveAttempt(active)) return null;
   return active.attempt.sessionId;
+}
+
+function idleSteerSession(runtime: TurnRuntime, active: ActiveTurn | null): string | null {
+  if (active) return null;
+  return runtime.options.selectionRef.current;
 }
 
 function steerTurnCurrent(runtime: TurnRuntime, generation: number, sessionId: string | null): sessionId is string {
@@ -350,8 +428,22 @@ async function stopActiveTurn(runtime: TurnRuntime, active: ActiveTurn): Promise
     return;
   }
   attempt.stopping = true;
-  await cancelActiveSession(runtime, active);
-  if (!ownsTurn(runtime, attempt)) attempt.abort.abort();
+  await runStopCancel(runtime, active);
+}
+
+async function runStopCancel(runtime: TurnRuntime, active: ActiveTurn): Promise<void> {
+  active.attempt.canceling = true;
+  try {
+    await cancelActiveSession(runtime, active);
+  } finally {
+    active.attempt.canceling = false;
+  }
+  abortIfDetached(runtime, active.attempt);
+}
+
+function abortIfDetached(runtime: TurnRuntime, attempt: TurnAttempt): void {
+  if (ownsTurn(runtime, attempt)) return;
+  attempt.abort.abort();
 }
 
 async function cancelActiveSession(runtime: TurnRuntime, { attempt, response }: ActiveTurn): Promise<void> {

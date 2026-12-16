@@ -128,7 +128,7 @@ test(`error ends the stream and terminal events are recognized ${AC4}`, () => {
   assert.equal(state.error, 'upstream down');
   assert.equal(isTerminalSseEvent('error', {}), true);
   assert.equal(isTerminalSseEvent('result', {}), true);
-  assert.equal(isTerminalSseEvent('model', { type: 'done' }), true);
+  assert.equal(isTerminalSseEvent('model', { type: 'done' }), false);
   assert.equal(isTerminalSseEvent('model', { type: 'text_delta' }), false);
   const finished = finishLiteStream(arm('sess-a'), arm('sess-a').generation, 'stopped');
   assert.equal(finished.streaming, false);
@@ -200,6 +200,32 @@ test(`optimistic bubbles follow the selected session and bind once ${AC6}`, () =
   const wrongFinish = finishLiteStream(owned, owned.generation + 1, 'nope');
   assert.equal(wrongFinish.streaming, true);
   assert.equal(wrongFinish.error, null);
+});
+
+test(`mid-turn model done is not terminal and a blank tool name stays empty ${AC4}`, () => {
+  const toolUseDone = { type: 'done', stopReason: 'tool_use' } as LiteSsePayload;
+  assert.equal(isTerminalSseEvent('model', toolUseDone), false);
+  assert.equal(isTerminalSseEvent('model', { type: 'done' }), false);
+  assert.equal(isTerminalSseEvent('result', toolUseDone), true);
+  assert.equal(isTerminalSseEvent('error', { message: 'upstream down' }), true);
+
+  let state = arm('sess-a');
+  state = feed(state, 'model', { type: 'text_delta', text: 'before tool' });
+  state = feed(state, 'model', toolUseDone);
+  assert.equal(state.streaming, true);
+  assert.equal(state.waiting, false);
+  assert.equal(state.segments.length, 1);
+
+  state = feed(state, 'model', { type: 'tool_call_start', toolCallId: 'bare' });
+  state = feed(state, 'model', { type: 'tool_call_start', toolCallId: 'blank', name: '   ' });
+  const bare = state.segments[1];
+  const blank = state.segments[2];
+  assert.equal(bare?.kind, 'tool');
+  assert.equal(blank?.kind, 'tool');
+  if (bare?.kind !== 'tool' || blank?.kind !== 'tool') return;
+  assert.equal(bare.name, '');
+  assert.equal(blank.name, '');
+  assert.equal(state.streaming, true);
 });
 
 test(`an idle stream is not detached and a missing a2ui envelope is ignored ${AC4} ${AC6}`, () => {
