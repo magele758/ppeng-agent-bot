@@ -44,6 +44,8 @@ export interface PrepareTurnInputDeps {
   ) => string | Promise<string>;
   applyFoldBudget?: (session: SessionRecord, folded: SessionMessage[]) => SessionMessage[];
   emitTrace?: (sessionId: string, event: { kind: string; payload: Record<string, unknown> }) => void;
+  /** Host settings that change the view without changing messages, such as image retention and exposure state. */
+  viewCacheTag?: (session: SessionRecord, messages: readonly SessionMessage[]) => string;
   /** Host settings that change the appendix without touching the view, e.g. a Bot's saved default skills. */
   appendixCacheTag?: (session: SessionRecord) => string;
 }
@@ -149,7 +151,7 @@ export async function prepareTurnInput(
     durationMs: Date.now() - budgetStarted,
     messageCount: budgeted.length
   });
-  const viewKey = messageViewKey(budgeted);
+  const viewKey = `${messageViewKey(budgeted)}\0${deps.viewCacheTag?.(session, budgeted) ?? ''}`;
   const cached = readPrepareSlice(sessionId);
   let prepared: SessionMessage[];
   if (cached?.viewKey === viewKey) {

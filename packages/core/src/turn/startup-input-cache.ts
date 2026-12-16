@@ -36,6 +36,7 @@ export function messageViewKey(messages: readonly SessionMessage[]): string {
     hash = mixText(hash, message.id);
     hash = mixText(hash, message.role);
     hash = mixText(hash, message.key ?? '');
+    hash = mixText(hash, typeof message.replyTo === 'string' ? message.replyTo : JSON.stringify(message.replyTo ?? ''));
     for (const part of message.parts) hash = mixText(hash, JSON.stringify(part));
   }
   return (hash >>> 0).toString(16);

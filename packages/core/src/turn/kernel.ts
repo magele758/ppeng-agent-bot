@@ -1119,6 +1119,7 @@ packed = await timeKernelPhase(host, sid, startup, 'pack_turn', () => prepareTur
         },
         applyFoldBudget: (sess, foldedMsgs) => host.applyOptionalFoldBudget(sess, foldedMsgs),
         appendixCacheTag: host.promptBuilder.appendixCacheTag?.bind(host.promptBuilder),
+        viewCacheTag: host.prepareViewCacheTag,
         emitTrace: (sessionId, event) => {
           try {
             void host.emitTrace(sessionId, event as Parameters<typeof host.emitTrace>[1]);
@@ -1319,6 +1320,7 @@ packedRetry = await prepareTurnInput(sid, {
             prepareView: (sess, msgs) => host.prepareMessagesForModel(sess, msgs),
             buildAppendix: () => '',
             applyFoldBudget: (sess, foldedMsgs) => host.applyOptionalFoldBudget(sess, foldedMsgs),
+            viewCacheTag: host.prepareViewCacheTag,
             emitTrace: (sessionId, event) => {
               try {
                 void host.emitTrace(sessionId, event as Parameters<typeof host.emitTrace>[1]);

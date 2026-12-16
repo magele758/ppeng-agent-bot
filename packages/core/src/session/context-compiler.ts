@@ -7,7 +7,8 @@ import type { SqliteStateStore } from '../storage.js';
 
 import {
   compileContextPack,
-  formatCompiledContextPack
+  formatCompiledContextPack,
+  isToolMediaObservationMessage
 } from '@ppeng/agent-loop';
 import type { CompiledContextPack, RecallSources } from '@ppeng/agent-loop';
 import {
@@ -52,7 +53,7 @@ export const STRICT_MEMORY_STEERING_NUDGE =
 export function lastUserQueryFromMessages(messages: SessionMessage[]): string {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]!;
-    if (m.role !== 'user') continue;
+    if (m.role !== 'user' || isToolMediaObservationMessage(m)) continue;
     const texts = m.parts
       .filter((p): p is Extract<(typeof m.parts)[number], { type: 'text' }> => p.type === 'text')
       .map((p) => p.text.trim())

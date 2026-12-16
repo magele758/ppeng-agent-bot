@@ -247,7 +247,9 @@ function selectEpisodicForHost(
   const useCognitiveState = envBool(process.env, 'RAW_AGENT_COGNITIVE_STATE_SELECTION', true);
   const tokenBudget = episodicTokenBudget(host, session);
   if (useCognitiveState) {
-    const result = selectEpisodicMessagesWithCognitiveState(folded, tokenBudget);
+    const result = selectEpisodicMessagesWithCognitiveState(folded, tokenBudget, {
+      isColdImage: id => host.store.getImageAsset(id)?.retentionTier === 'cold'
+    });
     host.promptBuilder.lastCognitivePhaseBySession.set(session.id, {
       phase: result.cognitivePhase,
       confidence: result.cognitiveConfidence
@@ -257,6 +259,7 @@ function selectEpisodicForHost(
   }
   return selectEpisodicMessages(folded, tokenBudget, {
     minRecentMessages: MAX_VISIBLE_MESSAGES,
-    includeInitialContext: true
+    includeInitialContext: true,
+    isColdImage: id => host.store.getImageAsset(id)?.retentionTier === 'cold'
   });
 }
