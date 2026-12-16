@@ -219,3 +219,55 @@ test('a Bot quotes a compacted cold image as model input while ordinary history 
   assert.deepEqual(urls, [`data:image/png;base64,${dataBase64}`], 'the explicit quote carries the original image bytes');
   assert.equal(runtime.store.getImageAsset(asset.id).retentionTier, 'cold');
 });
+
+test('default agent-loop kernel forwards viewCacheTag and persists tool-media-observation key [AC:bot-multiimage-flow-fixes#AC-6]', async (t) => {
+  const seen = [];
+  let turn = 0;
+  const dir = createTempDir(t, 'assembled-view-cache-');
+  const runtime = new RawAgentRuntime({
+    repoRoot: dir,
+    stateDir: dir,
+    modelAdapter: {
+      name: 'stub',
+      async runTurn(input) {
+        seen.push(input.messages);
+        turn += 1;
+        if (turn === 1) {
+          return {
+            stopReason: 'tool_use',
+            assistantParts: [{ type: 'tool_call', toolCallId: 'tc-obs-1', name: 'read_chat_attachment', input: { id: attId } }]
+          };
+        }
+        return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'done' }] };
+      }
+    }
+  });
+  t.after(() => runtime.destroy());
+  const bot = runtime.createBot({ name: 'Assembled Cache Bot' });
+  const sid = runtime.openBot(bot.id).sessionId;
+  const dataBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aLl0AAAAASUVORK5CYII=';
+  const uploaded = await runtime.ingestAttachmentBase64(sid, { fileName: 'shot.png', mimeType: 'image/png', dataBase64 });
+  const attId = uploaded.attachment.id;
+  const imgId = uploaded.imageAsset.id;
+  runtime.sendUserMessage(sid, 'inspect the screenshot', { attachmentIds: [attId] });
+  await runtime.flushImageRetention(sid);
+
+  await runtime.runSession(sid);
+  const obsRow = runtime.store.listMessages(sid).find(
+    (m) => m.role === 'user' && m.parts.some((p) => p.type === 'text' && p.text.startsWith('[Tool observations:'))
+  );
+  assert.ok(obsRow, 'tool image observation row persisted');
+  assert.equal(obsRow.key, 'tool-media-observation');
+
+  // Now demote the image to cold without modifying folded messages, then run again to prove
+  // the default agent-loop kernel invalidates prepare cache via viewCacheTag.
+  runtime.store.updateImageAsset(imgId, { retentionTier: 'cold' });
+  const countBefore = seen.length;
+  await runtime.runSession(sid);
+  assert.ok(seen.length > countBefore, 'second run executes model turn');
+  const lastMsgs = seen.at(-1);
+  assert.ok(
+    lastMsgs.some((m) => m.parts.some((p) => p.type === 'text' && p.text.includes(`[archived image ${imgId}]`))),
+    'agent-loop kernel invalidated prepare view cache when image tier changed to cold'
+  );
+});

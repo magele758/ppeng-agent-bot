@@ -404,6 +404,9 @@ export interface TurnKernelHost {
    */
   applyFoldBudget?(session: SessionRecord, folded: SessionMessage[]): SessionMessage[];
 
+  /** Optional cache-scope fingerprint for prepareView external inputs (e.g. image retention / warm sheet / exposure). */
+  viewCacheTag?(session: SessionRecord, budgeted: SessionMessage[]): string;
+
   /** Dyn-tool / product usage accounting after a tool result. */
   recordToolUse?(input: {
     name: string;

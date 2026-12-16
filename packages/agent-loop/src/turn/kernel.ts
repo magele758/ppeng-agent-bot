@@ -1158,6 +1158,9 @@ async function runSessionKernel(
           : Promise.resolve(
               defaultPrepareView(msgs, { refusalPreservation: loopConfig.refusalPreservation })
             ),
+      viewCacheTag: host.viewCacheTag
+        ? (sess, budgeted) => host.viewCacheTag!(sess, budgeted)
+        : undefined,
       buildAppendix: async (sess, pack) => {
         if (appendixPack.skipAll) return '';
         const appendixOpts = {

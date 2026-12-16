@@ -97,7 +97,12 @@ export type { FileApprovalPolicy };
 
 export interface ToolLoopStore {
   assertCurrentWriter?(sessionId: string): void;
-  appendMessage: (sessionId: string, role: 'tool' | 'user' | 'assistant' | 'system', parts: MessagePart[]) => unknown;
+  appendMessage: (
+    sessionId: string,
+    role: 'tool' | 'user' | 'assistant' | 'system',
+    parts: MessagePart[],
+    opts?: { key?: string }
+  ) => unknown;
   listApprovals: (filter?: { status?: ApprovalStatus }) => ApprovalRecord[];
   createApproval: (input: {
     sessionId: string;
@@ -353,8 +358,8 @@ function hostFromDeps(deps: ToolLoopDeps): ToolLoopHost {
     assertSessionWritable: (sessionId) => deps.store.assertCurrentWriter?.(sessionId),
     readSession: (sessionId) => deps.store.getSession?.(sessionId),
     gateDirtyInput: true,
-    appendMessage: (sessionId, role, parts) => {
-      deps.store.appendMessage(sessionId, role, parts);
+    appendMessage: (sessionId, role, parts, opts) => {
+      deps.store.appendMessage(sessionId, role, parts, opts);
     },
     listApprovals: (filter) => deps.store.listApprovals(filter),
     createApproval: (input) => {

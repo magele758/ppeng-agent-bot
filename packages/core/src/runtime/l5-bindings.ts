@@ -201,12 +201,6 @@ declare module '../turn/host.js' {
   }
 }
 
-declare module '@ppeng/agent-loop' {
-  interface AssembledLoopIo {
-    viewCacheTag?: (session: SessionRecord, budgeted: SessionMessage[]) => string;
-  }
-}
-
 export interface L5Bindable {
   goalRuntimeHost?(): GoalRuntimeHost;
   store: SqliteStateStore;
@@ -393,23 +387,37 @@ function botAppendixCacheTag(rt: AppendixBindable, session: SessionRecord): stri
   return `${rt.promptBuilder.skillCatalogGeneration?.() ?? 0}:${JSON.stringify(readBotSkillSelection(rt.store, botId))}:${JSON.stringify(allowed)}`;
 }
 
+function collectMessageImageIds(
+  store: Pick<L5Bindable['store'], 'getAttachment'>,
+  parts: readonly SessionMessage['parts'][number][],
+  imageIds: Set<string>
+): void {
+  for (const part of parts) {
+    if (part.type === 'image') imageIds.add(part.assetId);
+    if (part.type !== 'text') continue;
+    for (const ref of part.attachmentRefs ?? []) {
+      const attachment = store.getAttachment(ref.id);
+      if (attachment?.imageAssetId) imageIds.add(attachment.imageAssetId);
+    }
+  }
+}
+
 /** Fingerprint external inputs that can change image and sharing projections of the model view. */
 export function buildImageViewCacheTag(
-  store: Pick<L5Bindable['store'], 'getAttachment' | 'getImageAsset' | 'getDaemonControl'>,
+  store: Pick<L5Bindable['store'], 'getAttachment' | 'getImageAsset' | 'getDaemonControl'> & {
+    readHistoryById?(sessionId: string, messageId: string): SessionMessage | undefined;
+  },
   session: SessionRecord,
   messages: readonly SessionMessage[]
 ): string {
   const metadata = session.metadata ?? {};
   const imageIds = new Set<string>();
   for (const message of messages) {
-    for (const part of message.parts) {
-      if (part.type === 'image') imageIds.add(part.assetId);
-      if (part.type === 'text') {
-        for (const ref of part.attachmentRefs ?? []) {
-          const attachment = store.getAttachment(ref.id);
-          if (attachment?.imageAssetId) imageIds.add(attachment.imageAssetId);
-        }
-      }
+    collectMessageImageIds(store, message.parts, imageIds);
+    const quotedId = message.replyTo?.messageId;
+    if (quotedId && store.readHistoryById) {
+      const original = store.readHistoryById(session.id, quotedId);
+      if (original) collectMessageImageIds(store, original.parts, imageIds);
     }
   }
   const images = [...imageIds].sort().map((id) => {

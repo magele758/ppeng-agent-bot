@@ -156,7 +156,7 @@ const sessionRecord = await miniLoop.run('session-web-1');
 - `checkToolApprovals` / `resolveTurnTools` 可以返回同步结果，也可以返回 `Promise`。内核会 `await`。
 - `buildMemoryAppendix(ctx, opts?)` 也可以返回 `string | Promise<string>`（附录编译含异步 I/O 时）。`opts.skipMemory === true`（fast 模式，`persistentMemory: 'off'`）时跳过持久记忆召回，仍可返回 Bot 默认加载或本轮显式技能等动态附录。省略 `opts` 时行为与原来一致。
 - `appendixCacheTag?(session)` 可选。返回值变化会使 `prepareTurnInput` 的附录缓存失效，即使消息 fold 与 `session.updatedAt` 没变。没有实现时缓存范围仍是 `normal` / `fast` / `skip`。
-- `PrepareTurnInputDeps.viewCacheTag?(session, budgeted)` 返回模型输入视图所依赖的宿主状态指纹。将图片冷热档位和总览拼图 ID 纳入指纹，变化时重建视图和记忆附录。`replyTo` 本身已计入消息指纹。
+- `PrepareTurnInputDeps.viewCacheTag?(session, budgeted)`（亦可通过 `AssembledLoopIo.viewCacheTag` / `TurnKernelHost.viewCacheTag` 注入内核）返回模型输入视图所依赖的宿主状态指纹。将图片冷热档位、总览拼图 ID、引用图与共享撤权状态纳入指纹，变化时重建视图和记忆附录。`replyTo` 本身已计入消息指纹。
 - `estimateMessageTokens(messages, options?)` 通过 `@ppeng/agent-loop/model` 提供。可传 `EstimateMessageTokensOptions.isColdImage(assetId)`，让已归档且没有内联 `source` 的图片按 `[archived image <assetId>]` 计费。有内联来源的图片仍按原图计费。
 - `beforeModelTurn?`（mini 可不实现）：主模型调用前；返回 `skip_goal_done` 时跳过深模型并以目标已完成收尾（不伪造 assistant 正文）。
 - `evaluateGoalGate?`：软停时调用。入参带 `finalTurn`：为 `true` 表示这是轮数上限强制作答的最后一轮，工具已关闭，返回 `continue` 也不会再跑一轮。宿主的完成检查在这一轮应只记录结论，不要打回。
