@@ -20,6 +20,17 @@
     gap: 0;
   }
   .lab-shell .lab-rail__top { display: none; }
+  .lab-shell .lab-rail .lab-rail__console-switch {
+    flex: 0 0 48px;
+    flex-direction: column;
+    justify-content: center;
+    min-height: 52px;
+    padding: 4px 2px;
+    gap: 3px;
+    font-size: 10.5px;
+    text-align: center;
+    white-space: normal;
+  }
   .lab-shell .lab-rail__nav {
     display: grid;
     grid-template-columns: repeat(6, minmax(0, 1fr));

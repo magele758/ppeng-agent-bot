@@ -210,7 +210,7 @@ test("default Super Bot is selected and a saved alternative survives reload [AC:
       data: { name: `Preferred ${Date.now()}` },
     })
   ).json();
-  await page.goto("/");
+  await page.goto("/full");
   await page.locator("#nav-bot").click();
   const row = (id: string) => page.locator(`#sessionListMini [data-bot-id="${id}"] .list-item--session`);
   await expect(page.locator("#playTitle")).toHaveText(superBot.name);

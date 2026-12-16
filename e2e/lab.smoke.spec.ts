@@ -3,7 +3,7 @@ import { enableLabConsoleMode } from './helpers/console-mode';
 
 test.describe('Agent Lab console', () => {
   test('loads home and title [AC:console-navigation#AC-1] [AC:single-host-bot-completion#AC-4]', async ({ page }) => {
-    await page.goto('/');
+    await page.goto('/full');
     await expect(page).toHaveTitle(/Agent Home/i);
     // 默认落在 Bot 页；左侧主导航恰好六项
     await expect(page.locator('#panel-play')).toBeVisible();
@@ -46,7 +46,7 @@ test.describe('Agent Lab console', () => {
   });
 
   test('model setup dialog opens from the rail', async ({ page }) => {
-    await page.goto('/');
+    await page.goto('/full');
     await page.getByRole('button', { name: '模型与外观', exact: true }).hover();
     await page.locator('#btnModelSetup').click();
     const dialog = page.getByRole('dialog', { name: '配置模型' });
@@ -59,7 +59,7 @@ test.describe('Agent Lab console', () => {
   });
 
   test('ops tab shows session trajectory workspace', async ({ page }) => {
-    await page.goto('/');
+    await page.goto('/full');
     await page.getByRole('link', { name: '设置' }).click();
     await page.locator('#settings-cat-ops').click();
     await expect(page.locator('#panel-ops').getByRole('heading', { name: '会话', exact: true })).toBeVisible();
@@ -70,7 +70,7 @@ test.describe('Agent Lab console', () => {
 
   test('switching sections updates the URL and survives reload [AC:console-navigation#AC-2]', async ({ page }) => {
     await enableLabConsoleMode(page);
-    await page.goto('/');
+    await page.goto('/full');
     await page.getByRole('link', { name: '设置' }).click();
     await page.locator('#settings-cat-ops').click();
     await expect(page).toHaveURL(/#\/settings\/ops\/trajectory$/);
@@ -88,7 +88,7 @@ test.describe('Agent Lab console', () => {
   });
 
   test('rail collapse hides labels and the choice survives reload', async ({ page }) => {
-    await page.goto('/');
+    await page.goto('/full');
     const rail = page.getByRole('complementary', { name: '主导航' });
     await rail.getByRole('button', { name: '收起导航' }).click();
     await expect(rail).toHaveClass(/is-collapsed/);

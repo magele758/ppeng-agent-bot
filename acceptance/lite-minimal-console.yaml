@@ -1,5 +1,5 @@
 id: lite-minimal-console
-title: 极简风格独立前端体系 (/lite) 与配置共享
+title: 极简控制台默认首页与配置共享
 status: implemented
 requirement: |
   给项目前端界面加一个新的页面体系，老的保留，新建一套（全部重建），用极简风格来使用，
@@ -8,9 +8,9 @@ requirement: |
 notes: 'assumedApproval: standing-order-2026-10-22'
 criteria:
   - id: AC-1
-    given: 现有完整控制台保留在 / 路由且所有既有导航与功能不变
+    given: 完整控制台保留在 /full 且所有既有导航与功能不变
     when: 用户访问独立路由 /lite 或通过两套界面的切换入口互跳
-    then: /lite 完整呈现新建的双栏极简工作台，/ 保持零回归，且两套页面可一键互相跳转
+    then: /lite 与 / 都呈现双栏极简工作台，两套页面可一键互相跳转
   - id: AC-2
     given: /lite 页面加载于桌面端与窄屏移动端（<768px）以及浅色/深色主题
     when: 渲染极简样式表与界面元素
@@ -18,7 +18,7 @@ criteria:
   - id: AC-3
     given: 后端已配置模型目录、Bot 列表、会话历史及用户偏好（主题与语言）
     when: 用户在 /lite 中查看模型、Bot、历史会话或切换语言/主题，或点击前往完整配置
-    then: /lite 直接复用同一套后端配置与会话数据且不新增环境变量；仅保留模型切换、语言与明暗开关，并可一键直达 /#/settings、/#/settings/models 与 / 进行高级配置
+    then: /lite 直接复用同一套后端配置与会话数据且不新增环境变量；仅保留模型切换、语言与明暗开关，并可一键直达 /full#/settings、/full#/settings/models 与 /full 进行高级配置
   - id: AC-4
     given: 用户在 /lite 发起新对话或在已有会话中发送文本与图片消息
     when: 后端通过 SSE 流式返回推理过程、工具调用、正文 Markdown 或 A2UI 交互卡片

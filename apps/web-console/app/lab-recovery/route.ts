@@ -2,9 +2,10 @@
 // still happens in the browser through the normal same-origin auth endpoint.
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
+export async function GET(request: Request) {
   const origin = 'http://127.0.0.1:' + (process.env.PORT || '3000');
-  const upstream = await fetch(new URL('/', origin), {
+  const entry = new URL(request.url).searchParams.get('labEntry') === '/full' ? '/full' : '/';
+  const upstream = await fetch(new URL(entry, origin), {
     cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(12000)
   });
   if (!upstream.ok) return new Response(null, { status: upstream.status });

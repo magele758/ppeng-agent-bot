@@ -102,6 +102,13 @@ const themeToggle = readFileSync(path.join(webRoot, 'components/ThemeToggle.tsx'
 const labShell = readFileSync(path.join(here, 'LabShell.tsx'), 'utf8');
 const railSource = readFileSync(path.join(here, 'Rail.tsx'), 'utf8');
 
+test('the Lite home link is visible even with the full console menu closed [AC:lite-minimal-console#AC-7]', () => {
+  const switchLink = railWithFoot.match(/<a\b(?=[^>]*data-testid="switch-to-lite")(?=[^>]*href="\/")[^>]*>[\s\S]*?<\/a>/);
+  assert.ok(switchLink);
+  assert.ok(railWithFoot.indexOf(switchLink[0]) < railWithFoot.indexOf('id="lab-rail-foot-menu"'));
+  assert.match(switchLink[0], new RegExp(`>${zh.lite.switchToLite}<`));
+});
+
 test('设置入口是齿轮，展开文字仍是现有「设置」 [AC:rail-settings-icon#AC-1]', () => {
   assert.ok(settingsIcon, 'settings entry has an icon');
   assert.equal(iconKind(settingsIcon), 'gear');

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useI18n } from '@/lib/i18n';
+import { LITE_FULL_CONSOLE_LINKS } from '@/lib/lite/types';
 import { SECTION_IDS, formatHash, type SectionId } from '@/lib/nav';
 import { readRailCollapsed, writeRailCollapsed } from '@/lib/rail-collapsed';
 import { SectionIcon } from './icons';
@@ -206,6 +207,26 @@ function MobileToolsIcon() {
   );
 }
 
+function LiteConsoleLink() {
+  const { t } = useI18n();
+  return (
+    <a
+      className="btn btn-sm btn-primary lab-rail__console-switch"
+      href={LITE_FULL_CONSOLE_LINKS.lite}
+      data-testid="switch-to-lite"
+      title={t('lite.switchToLiteHint')}
+    >
+      <span className="lab-rail__icon" aria-hidden="true">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="3" y="5" width="18" height="14" rx="2" />
+          <path d="M9 5v14M16 10l-2 2 2 2" />
+        </svg>
+      </span>
+      <span className="lab-rail__label">{t('lite.switchToLite')}</span>
+    </a>
+  );
+}
+
 export function Rail({ footer }: { footer?: ReactNode | ((collapsed: boolean) => ReactNode) }) {
   const { t } = useI18n();
   const { location, navigate, approvals } = useLab();
@@ -265,6 +286,7 @@ export function Rail({ footer }: { footer?: ReactNode | ((collapsed: boolean) =>
           <RailToggleIcon collapsed={collapsed} />
         </button>
       </div>
+      <LiteConsoleLink />
       <nav className="lab-rail__nav" id="lab-rail-nav" aria-label={t('shell.nav.primary')}>
         {SECTION_IDS.map((id) => {
           const badge = badgeFor(id);

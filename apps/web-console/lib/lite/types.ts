@@ -100,12 +100,12 @@ export interface LiteStarterPrompt {
 
 /** Navigation targets pointing between the Minimalist default home and the Full console. */
 export const LITE_FULL_CONSOLE_LINKS = {
-  home: '/#/bot',
+  home: '/full',
   full: '/full',
   lite: '/',
-  settings: '/#/settings',
-  models: '/#/settings/models',
-  bots: '/#/agents/bots',
+  settings: '/full#/settings',
+  models: '/full#/settings/models',
+  bots: '/full#/agents/bots',
 } as const;
 
 /** Normalized SSE payload shape emitted by /api/chat/stream & /api/sessions/:id/stream. */

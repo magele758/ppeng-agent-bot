@@ -1,6 +1,5 @@
 'use client';
 
-import Link from 'next/link';
 import { CONSOLE_MODES, type ConsoleMode } from '@/lib/console-mode';
 import { useI18n } from '@/lib/i18n';
 import { isPlaySection } from '@/lib/nav';
@@ -72,7 +71,10 @@ export function LabShell({ authUser }: { authUser: AuthUser | null }) {
 
   return (
     <>
-      <a className="skip-link" href="#lab-main">
+      <a className="skip-link" href="#lab-main" onClick={(event) => {
+        event.preventDefault();
+        document.getElementById('lab-main')?.focus();
+      }}>
         {t('nav.skipToContent')}
       </a>
       <div className="ambient" aria-hidden="true">
@@ -100,15 +102,6 @@ export function LabShell({ authUser }: { authUser: AuthUser | null }) {
                 <span className="lab-rail__label">{t('nav.configureModel')}</span>
               </button>
               <ConsoleModeToggle />
-              <Link
-                className="btn btn-ghost btn-sm lab-rail__tool"
-                href="/lite"
-                prefetch={false}
-                data-testid="switch-to-lite"
-                title={t('lite.switchToLiteHint')}
-              >
-                {t('lite.switchToLite')}
-              </Link>
               <LanguageToggle compact={collapsed} />
               <SkinToggle />
               <ThemeToggle />
@@ -116,7 +109,7 @@ export function LabShell({ authUser }: { authUser: AuthUser | null }) {
             </>
           )}
         />
-        <main className="lab-main" id="lab-main">
+        <main className="lab-main" id="lab-main" tabIndex={-1}>
           {onPlay ? null : <ShellToolbar />}
           <div className="lab-view" hidden={!onPlay}>
             <ChatSection active={onPlay} />

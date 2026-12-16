@@ -109,7 +109,7 @@ async function main() {
     };
 
     await step('boot', async () => {
-      await page.goto(BASE + '/', { waitUntil: 'domcontentloaded' });
+      await page.goto(BASE + '/full', { waitUntil: 'domcontentloaded' });
       await page.locator('#panel-play').waitFor();
     });
 

@@ -207,7 +207,7 @@ test(`unconfigured models link the welcome card into full model settings ${AC4}`
   const html = htmlOf(LiteStage, stageProps({ needsSetup: true }));
   assert.match(html, /class="lite-setup-card"/);
   assert.match(html, new RegExp(zh.lite.modelUnconfiguredTitle));
-  assert.match(html, /href="\/#\/settings\/models"/);
+  assert.match(html, /href="\/full#\/settings\/models"/);
   assert.match(html, new RegExp(zh.lite.modelUnconfiguredAction));
 });
 

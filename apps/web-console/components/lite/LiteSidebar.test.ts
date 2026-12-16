@@ -161,15 +161,15 @@ function sidebarProps(extra: Record<string, unknown> = {}) {
   };
 }
 
-test('Lite header comparison switch opens the full console bot route [AC:lite-minimal-console#AC-7]', () => {
+test('Lite header comparison switch opens the full console route [AC:lite-minimal-console#AC-7]', () => {
   const header = markup(LiteHeader, headerProps);
   const sidebar = markup(LiteSidebar, sidebarProps());
   assert.match(header, /data-testid="switch-to-full"/);
-  assert.match(header, /href="\/#\/bot"/);
+  assert.match(header, /href="\/full"/);
   assert.match(header, /title="一键切换到旧版完整控制台对比体验或调整高级配置"/);
   assert.match(header, />完整版</);
-  assert.match(sidebar, /href="\/#\/settings"/);
-  assert.match(sidebar, /href="\/#\/bot"/);
+  assert.match(sidebar, /href="\/full#\/settings"/);
+  assert.match(sidebar, /href="\/full"/);
   assert.match(sidebar, />完整版</);
 });
 
@@ -189,13 +189,13 @@ test('Lite sidebar and sticky header form the dual-column console and link to th
   assert.match(sidebar, /class="lite-kbd"/);
   assert.match(sidebar, />⌘K</);
   assert.match(sidebar, /发布计划/);
-  assert.match(sidebar, /href="\/#\/settings"/);
-  assert.match(sidebar, /href="\/#\/bot"/);
+  assert.match(sidebar, /href="\/full#\/settings"/);
+  assert.match(sidebar, /href="\/full"/);
   assert.match(header, /<header class="lite-header"/);
   assert.match(header, /class="lite-header__title"/);
   assert.match(header, />发布计划</);
   assert.match(header, /data-testid="switch-to-full"/);
-  assert.match(header, /class="lite-console-switch" href="\/#\/bot"/);
+  assert.match(header, /class="lite-console-switch" href="\/full"/);
   assert.match(header, />完整版</);
   assert.match(header, /aria-label="切换侧边栏"/);
   assert.match(header, /aria-expanded="true"/);
@@ -261,7 +261,7 @@ test('Lite sidebar lists shared bots and filters the same session history [AC:li
   assert.doesNotMatch(listed, /Hidden Bot/);
   assert.doesNotMatch(listed, /Writer 会话/);
   assert.doesNotMatch(listed, /子任务/);
-  assert.match(listed, /href="\/#\/agents\/bots"/);
+  assert.match(listed, /href="\/full#\/agents\/bots"/);
   assert.match(listed, />今天</);
   assert.match(listed, />近 7 天</);
   assert.match(listed, />更早</);
@@ -321,9 +321,9 @@ test('Lite prefs popover keeps language and theme switches and links to full set
   assert.match(popover, /class="lite-segmented__btn is-active"[^>]*>[\s\S]*深色/);
   assert.match(popover, />浅色</);
   assert.match(popover, />跟随系统</);
-  assert.match(popover, /href="\/#\/settings\/models"/);
+  assert.match(popover, /href="\/full#\/settings\/models"/);
   assert.match(popover, />去配置模型</);
-  assert.match(popover, /href="\/#\/settings"/);
+  assert.match(popover, /href="\/full#\/settings"/);
   assert.match(popover, />完整配置</);
   assert.match(danger, /class="lite-status-banner lite-status-banner--danger"/);
   assert.match(danger, />加载数据失败</);

@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 test('经典浅色使用干净的阅读底色 [AC:chat-clean-theme#AC-1] [AC:chat-clean-theme#AC-2]', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/full');
   await page.locator('.lab-shell').first().waitFor();
   await page.evaluate(() => {
     Object.assign(document.documentElement.dataset, { theme: 'light', skin: 'classic' });

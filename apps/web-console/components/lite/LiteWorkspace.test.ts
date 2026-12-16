@@ -272,13 +272,13 @@ test('Lite assembles a two-pane workspace and links both console entry points [A
   assert.match(rendered, /class="lite-header"/);
   assert.match(rendered, /class="lite-welcome"/);
   assert.match(rendered, /<textarea[^>]+class="lite-composer__textarea"/);
-  assert.match(rendered, /<a\b(?=[^>]*\sclass="lite-console-switch")(?=[^>]*\shref="\/#\/bot")[^>]*>/);
-  assert.equal(LITE_FULL_CONSOLE_LINKS.home, '/#/bot');
+  assert.match(rendered, /<a\b(?=[^>]*\sclass="lite-console-switch")(?=[^>]*\shref="\/full")[^>]*>/);
+  assert.equal(LITE_FULL_CONSOLE_LINKS.home, '/full');
   assert.equal(LITE_FULL_CONSOLE_LINKS.lite, '/');
   assert.match(readFileSync(join(webRoot, 'app/lite/page.tsx'), 'utf8'), /import ['"][^'"]*styles\/lite\.css['"]/);
-  const fullConsole = readFileSync(join(webRoot, 'components/shell/LabShell.tsx'), 'utf8');
-  assert.match(fullConsole, /data-testid=["']switch-to-lite["']/);
-  assert.match(fullConsole, /href=["']\/(?:lite)?["']/);
+  const railSource = readFileSync(join(webRoot, 'components/shell/Rail.tsx'), 'utf8');
+  assert.match(railSource, /data-testid=["']switch-to-lite["']/);
+  assert.match(railSource, /LITE_FULL_CONSOLE_LINKS\.lite/);
 });
 
 test('Lite discovers Lab sessions, Bots and models and writes session model to the shared API [AC:lite-minimal-console#AC-3]', async (t) => {
