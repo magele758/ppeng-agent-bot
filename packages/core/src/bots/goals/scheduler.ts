@@ -14,7 +14,8 @@ import { inheritBotIdentityMetadata } from '../../memory/bot-memory-scope.js';
 import { childPermissionMode, inheritBotAllowlists, inheritModelOverride } from '../../runtime/spawn-policy.js';
 import { inheritForkRetrievalMetadata, forkOpeningMessage } from '../fork-inheritance.js';
 import { childSessionTrace } from '../../stores/trace-visible.js';
-import { announceGoalState, goalNoticeVersion, bindGoalExecution, goalAlreadyHandled, goalScope, judgeChildCompletion, settleGoalExecution, turnLimitReport, type GoalRuntimeHost } from './runtime-host.js';
+import { announceGoalState, goalNoticeVersion, bindGoalExecution, goalAlreadyHandled, goalScope, judgeChildCompletion, settleGoalExecution, turnLimitReport, lookupGoalTrigger, type GoalRuntimeHost } from './runtime-host.js';
+import { sharedMessageVisible } from '../shared-context-isolation.js';
 import { settleDeadGoalExecution } from './restart-resume.js';
 import { randomUUID } from 'node:crypto';
 import { mutateGoalSnapshot } from './store.js';
@@ -403,41 +404,51 @@ function joinedText(parts: readonly MessagePart[] | undefined): string {
 function isToolMediaRow(message: { parts?: readonly MessagePart[] }): boolean {
  return joinedText(message.parts).trimStart().startsWith(TOOL_MEDIA_OBSERVATION);
 }
-function carriesTriggerMedia(message: { parts?: readonly MessagePart[] }): boolean {
- return (message.parts ?? []).some((part) => {
-  if (part.type === 'image') return true;
-  if (part.type !== 'text') return false;
-  return (part.attachmentRefs?.length ?? 0) > 0 || (part.contextSources?.length ?? 0) > 0;
- });
-}
-function directTriggerParts(host: GoalRuntimeHost, parentId: string, sourceMessageId: string | undefined): MessagePart[] | undefined {
- if (!sourceMessageId || sourceMessageId.startsWith('ctl:')) return undefined;
- const message = host.store.readHistoryById?.(parentId, sourceMessageId);
- return message?.parts?.length ? message.parts : undefined;
-}
 function controlRequestId(sourceMessageId: string): string {
  return sourceMessageId.slice(4).replace(/:\d+$/, '');
 }
-function goalControlParts(host: GoalRuntimeHost, parentId: string, sourceMessageId: string | undefined): MessagePart[] | undefined {
- if (!sourceMessageId?.startsWith('ctl:')) return undefined;
+function goalControlMessage(host: GoalRuntimeHost, parentId: string, sourceMessageId: string) {
  const key = 'goal-control:' + controlRequestId(sourceMessageId);
  const listed = host.store.listMessages(parentId).find((row) => row.key === key);
- const message = listed ?? host.store.foldMessages(parentId).find((row) => row.key === key);
- return message?.parts?.length ? message.parts : undefined;
+ return listed ?? host.store.foldMessages(parentId).find((row) => row.key === key);
+}
+/** `null` stops the chain (revoked or empty hit). `undefined` may fall through. */
+function sourcedContinuationParts(host: GoalRuntimeHost, parentId: string, sourceMessageId: string | undefined): MessagePart[] | null | undefined {
+ if (sourceMessageId?.startsWith('ctl:')) return visibleControlParts(host, parentId, sourceMessageId);
+ const hit = lookupGoalTrigger(host.store, parentId, sourceMessageId);
+ if (hit.status === 'revoked') return null;
+ if (hit.status === 'found') return hit.parts.length ? hit.parts : null;
+ return undefined;
+}
+function visibleControlParts(host: GoalRuntimeHost, parentId: string, sourceMessageId: string): MessagePart[] | null | undefined {
+ const message = goalControlMessage(host, parentId, sourceMessageId);
+ if (!message) return undefined;
+ if (!sharedMessageVisible(host.store, parentId, message)) return null;
+ return message.parts?.length ? message.parts : null;
+}
+function objectiveText(goal: BotGoal): string {
+ return goal.objective.trim();
 }
 function objectiveTriggerParts(host: GoalRuntimeHost, parentId: string, goal: BotGoal): MessagePart[] | undefined {
+ const objective = objectiveText(goal);
+ if (!objective) return undefined;
  const messages = host.store.foldMessages(parentId);
  for (let index = messages.length - 1; index >= 0; index -= 1) {
   const message = messages[index];
-  if (!message || message.role !== 'user' || isToolMediaRow(message)) continue;
-  if (joinedText(message.parts).includes(goal.objective) || carriesTriggerMedia(message)) return message.parts;
+  if (!visibleObjectiveMessage(host, parentId, message, objective)) continue;
+  return message?.parts;
  }
  return undefined;
 }
+function visibleObjectiveMessage(host: GoalRuntimeHost, parentId: string, message: { role: string; parts?: MessagePart[]; seq?: number; key?: string; surfaceOp?: string; replacesStart?: number; replacesEnd?: number } | undefined, objective: string): boolean {
+ if (!message || message.role !== 'user' || isToolMediaRow(message)) return false;
+ if (!sharedMessageVisible(host.store, parentId, message)) return false;
+ return joinedText(message.parts).includes(objective);
+}
 function continuationTriggerParts(host: GoalRuntimeHost, parentId: string, goal: BotGoal): MessagePart[] | undefined {
- return directTriggerParts(host, parentId, goal.sourceMessageId)
-  ?? goalControlParts(host, parentId, goal.sourceMessageId)
-  ?? objectiveTriggerParts(host, parentId, goal);
+ const sourced = sourcedContinuationParts(host, parentId, goal.sourceMessageId);
+ if (sourced === null) return undefined;
+ return sourced ?? objectiveTriggerParts(host, parentId, goal);
 }
 function spawnContinuation(host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal): void {
  const scope = goalScope(host.store, parent)!;

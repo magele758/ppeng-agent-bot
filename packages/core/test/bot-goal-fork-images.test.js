@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { deflateSync } from 'node:zlib';
 import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
@@ -7,9 +9,11 @@ import { RawAgentRuntime } from '../dist/runtime.js';
 import { BotGoalService } from '../dist/bots/goals/service.js';
 import { tickBotGoals } from '../dist/bots/goals/scheduler.js';
 import { classifyGoalMessage, isSelfContainedBotWork } from '../dist/bots/goals/intake.js';
-import { coordinatorViewOf, pendingBotWorkPieces } from '../dist/bots/concurrent-fork.js';
+import { applyConcurrentBotForks, coordinatorViewOf, pendingBotWorkPieces } from '../dist/bots/concurrent-fork.js';
 import { embedReplyQuotes } from '../dist/reply-quote.js';
 import { requestHumanRun } from '../dist/session/human-continuation.js';
+import { withAttachmentContent } from '../dist/ingestion/message-attachments.js';
+import { sharedExposureKey } from '../dist/bots/shared-context-isolation.js';
 
 function crc32(buf) {
   let crc = 0xffffffff;
@@ -293,4 +297,194 @@ test('concurrent fork receives quoted image bytes and keeps the coordinator task
   assert.doesNotMatch(note.parts[0].text, /QUOTED-BODY-/);
   adapter.release();
   await Promise.all([running, joined]);
+});
+
+function userMessageAfter(store, sid, before) {
+  return store.foldMessages(sid).find((message) => message.role === 'user' && !before.has(message.id));
+}
+
+async function seedIndexedTrigger(runtime, sid, objective, originalNs, newerNs) {
+  const first = await runtime.ingestImageBase64(sid, { dataBase64: png(originalNs).toString('base64'), mimeType: 'image/png' });
+  const second = await runtime.ingestImageBase64(sid, { dataBase64: png(originalNs + 1).toString('base64'), mimeType: 'image/png' });
+  const before = new Set(runtime.store.foldMessages(sid).map((message) => message.id));
+  runtime.sendUserMessage(sid, objective, { imageAssetIds: [first.id, second.id] });
+  const user = userMessageAfter(runtime.store, sid, before);
+  const newer = await runtime.ingestImageBase64(sid, { dataBase64: png(newerNs).toString('base64'), mimeType: 'image/png' });
+  runtime.sendUserMessage(sid, `${objective} 新的无关图片`, { imageAssetIds: [newer.id] });
+  return {
+    user,
+    sourceMessageId: `${user.id}:1`,
+    originalUrls: [dataUrl(originalNs), dataUrl(originalNs + 1)],
+    newerUrl: dataUrl(newerNs)
+  };
+}
+
+function revokeMessage(store, sid, message) {
+  store.setDaemonControl(sharedExposureKey(sid), {
+    revoked: [{ fromSeq: message.seq, toSeq: message.seq, startedAt: '2020-01-01T00:00:00.000Z', endedAt: '2020-01-02T00:00:00.000Z' }]
+  });
+}
+
+async function dispatchWorker(runtime, bot, sid, goal) {
+  const service = new BotGoalService(runtime.store, Date.now, sid);
+  bindRunning(runtime.store, service, bot.id, sid, goal, 'subagent');
+  const tool = runtime.tools.find((item) => item.name === 'goal_dispatch');
+  const result = JSON.parse((await tool.execute({
+    session: runtime.store.getSession(sid),
+    agent: runtime.store.getAgent(bot.agentId),
+    repoRoot: runtime.repoRoot,
+    stateDir: runtime.stateDir
+  }, { preferredStrategy: 'subagent' })).content);
+  assert.equal(result.status, 'waiting', result.content);
+  return result.reference.slice('session:'.length);
+}
+
+function continuationChild(runtime, goalId) {
+  return runtime.store.listSessions().find((session) =>
+    session.metadata?.spawnSource === 'bot-goal-continuation' && session.metadata?.botGoalId === goalId);
+}
+
+function openingUser(store, childId) {
+  return store.foldMessages(childId).find((message) => message.role === 'user');
+}
+
+test('multi-intent source id keeps the original trigger images [AC:bot-multiimage-flow-fixes#AC-2]', async (t) => {
+  const adapter = new CaptureAdapter();
+  const runtime = runtimeWith(t, adapter);
+  const objective = '请修复登录页并按这两张图改样式';
+
+  const dispatched = openBot(runtime, 'IndexedDispatch');
+  const dispatchSeed = await seedIndexedTrigger(runtime, dispatched.sid, objective, 51, 59);
+  const dispatchService = new BotGoalService(runtime.store, Date.now, dispatched.sid);
+  const dispatchGoal = dispatchService.create({
+    botId: dispatched.bot.id,
+    sessionId: dispatched.sid,
+    title: objective,
+    objective,
+    sourceMessageId: dispatchSeed.sourceMessageId,
+    resumeRequested: true
+  });
+  const workerId = await dispatchWorker(runtime, dispatched.bot, dispatched.sid, dispatchGoal);
+  const workerOpening = openingUser(runtime.store, workerId);
+  assert.equal(imageParts(workerOpening).length, 2);
+  const workerCall = await until(() => adapter.calls.find((item) => item.sessionId === workerId));
+  const workerUrls = await resolvedUrls(workerCall);
+  assert.deepEqual(workerUrls.urls.sort(), dispatchSeed.originalUrls.sort());
+  assert.equal(workerUrls.urls.includes(dispatchSeed.newerUrl), false);
+
+  const continued = openBot(runtime, 'IndexedContinue');
+  const continueSeed = await seedIndexedTrigger(runtime, continued.sid, objective, 61, 69);
+  const continueService = new BotGoalService(runtime.store, Date.now, continued.sid);
+  const continueGoal = continueService.create({
+    botId: continued.bot.id,
+    sessionId: continued.sid,
+    title: objective,
+    objective,
+    sourceMessageId: continueSeed.sourceMessageId,
+    resumeRequested: true
+  });
+  await tickBotGoals(runtime.goalRuntimeHost());
+  const child = continuationChild(runtime, continueGoal.id);
+  assert.ok(child, 'indexed continuation child');
+  const opening = openingUser(runtime.store, child.id);
+  assert.equal(imageParts(opening).length, 2);
+  const call = await until(() => adapter.calls.find((item) => item.sessionId === child.id));
+  const urls = await resolvedUrls(call);
+  assert.deepEqual(urls.urls.sort(), continueSeed.originalUrls.sort());
+  assert.equal(urls.urls.includes(continueSeed.newerUrl), false);
+});
+
+test('revoked shared exposure blocks goal trigger images [AC:bot-multiimage-flow-fixes#AC-5]', async (t) => {
+  const adapter = new CaptureAdapter();
+  const runtime = runtimeWith(t, adapter);
+  const objective = '请修复登录页并按这两张图改样式';
+
+  const dispatched = openBot(runtime, 'RevokedDispatch');
+  const dispatchSeed = await seedIndexedTrigger(runtime, dispatched.sid, objective, 71, 79);
+  revokeMessage(runtime.store, dispatched.sid, dispatchSeed.user);
+  const dispatchService = new BotGoalService(runtime.store, Date.now, dispatched.sid);
+  const dispatchGoal = dispatchService.create({
+    botId: dispatched.bot.id,
+    sessionId: dispatched.sid,
+    title: objective,
+    objective,
+    sourceMessageId: dispatchSeed.sourceMessageId,
+    resumeRequested: true
+  });
+  const workerId = await dispatchWorker(runtime, dispatched.bot, dispatched.sid, dispatchGoal);
+  const workerOpening = openingUser(runtime.store, workerId);
+  assert.equal(imageParts(workerOpening).length, 0);
+  const workerCall = await until(() => adapter.calls.find((item) => item.sessionId === workerId));
+  const workerUrls = await resolvedUrls(workerCall);
+  assert.deepEqual(workerUrls.urls, []);
+
+  const continued = openBot(runtime, 'RevokedContinue');
+  const continueSeed = await seedIndexedTrigger(runtime, continued.sid, objective, 81, 89);
+  revokeMessage(runtime.store, continued.sid, continueSeed.user);
+  const continueService = new BotGoalService(runtime.store, Date.now, continued.sid);
+  const continueGoal = continueService.create({
+    botId: continued.bot.id,
+    sessionId: continued.sid,
+    title: objective,
+    objective,
+    sourceMessageId: continueSeed.sourceMessageId,
+    resumeRequested: true
+  });
+  await tickBotGoals(runtime.goalRuntimeHost());
+  const child = continuationChild(runtime, continueGoal.id);
+  assert.ok(child, 'revoked continuation child');
+  const opening = openingUser(runtime.store, child.id);
+  assert.equal(imageParts(opening).length, 0);
+  const call = await until(() => adapter.calls.find((item) => item.sessionId === child.id));
+  const urls = await resolvedUrls(call);
+  assert.deepEqual(urls.urls, []);
+});
+
+test('concurrent fork keeps a child-owned non-image attachment [AC:bot-multiimage-flow-fixes#AC-3]', async (t) => {
+  const adapter = new CaptureAdapter();
+  const runtime = runtimeWith(t, adapter);
+  const { sid } = openBot(runtime, 'FileFork');
+  const body = 'fork-attachment-line\n';
+  runtime.sendUserMessage(sid, '父会话先占着前台', { autoRun: true });
+  const host = {
+    store: runtime.store,
+    runSession: (id) => runtime.runSession(id),
+    log: { warn() {} }
+  };
+  applyConcurrentBotForks(host, sid, false);
+  const ingested = await runtime.ingestAttachmentBase64(sid, {
+    dataBase64: Buffer.from(body).toString('base64'),
+    fileName: 'brief.txt',
+    mimeType: 'text/plain'
+  });
+  runtime.sendUserMessage(sid, '', { attachmentIds: [ingested.attachment.id], autoRun: true });
+  const created = applyConcurrentBotForks(host, sid, true);
+  assert.equal(created.length, 1);
+  const childId = created[0];
+  const opening = openingUser(runtime.store, childId);
+  const text = opening.parts.find((part) => part.type === 'text');
+  assert.ok(text?.text.trim(), 'opening text is non-empty');
+  const ref = text.attachmentRefs?.[0];
+  assert.ok(ref, 'child opening keeps attachmentRefs');
+  assert.notEqual(ref.id, ingested.attachment.id);
+  const row = runtime.store.getAttachment(ref.id);
+  assert.equal(row?.sessionId, childId);
+  assert.equal(row?.fileName, 'brief.txt');
+  assert.equal(Boolean(row?.imageAssetId), false);
+  assert.ok(row.localRelPath?.startsWith(`attachments/${childId}/`));
+  assert.equal(existsSync(join(runtime.stateDir, row.localRelPath)), true);
+  const expanded = withAttachmentContent([opening], childId, runtime.store, 100000);
+  assert.match(JSON.stringify(expanded), new RegExp(ref.id));
+  assert.match(JSON.stringify(expanded), /fork-attachment-line/);
+  const tool = runtime.tools.find((item) => item.name === 'read_chat_attachment');
+  const read = await tool.execute({
+    session: runtime.store.getSession(childId),
+    stateDir: runtime.stateDir,
+    repoRoot: runtime.repoRoot,
+    agent: runtime.store.getAgent(runtime.store.getSession(childId).agentId)
+  }, { id: ref.id });
+  assert.equal(read.ok, true, read.content);
+  assert.match(read.content, /fork-attachment-line/);
+  assert.ok(await until(() => adapter.calls.find((item) => item.sessionId === childId)), 'forked child model turn');
+  await until(() => runtime.store.getSession(childId)?.status !== 'running');
 });

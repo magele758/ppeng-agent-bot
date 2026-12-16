@@ -8,7 +8,8 @@ import { GOAL_JUDGE_TIMEOUT_MS } from './judge-budget.js';
 import { evidenceTranscript, goalExecutionEvidence } from './execution-evidence.js';
 import { buildCompletionEvidence, countNonBookkeepingObservations, completionReport, COMPLETION_JUDGE_PROMPT, type CompletionEvidence } from './completion-evidence.js';
 import type { SqliteStateStore } from '../../storage.js';
-import type { SessionRecord, ToolContract, ModelAdapter } from '../../types.js';
+import type { MessagePart, SessionRecord, ToolContract, ModelAdapter } from '../../types.js';
+import { sharedMessageVisible } from '../shared-context-isolation.js';
 import { BotGoalService, isDetachedCommanderExecution } from './service.js';
 import { classifyCommanderGoalIntents, classifyGoalIntents, isSelfContainedBotWork, releaseOpenInquiry, releaseSelfContainedBotWork, type CommanderGoalIntent, type GoalIntentProposal } from './intake.js';
 import { GOAL_INTAKE_BUSY_WAIT_MS, withSqliteBusyWait } from './store.js';
@@ -27,6 +28,49 @@ import { currentGoalExecution } from './current-execution.js';
 
 /** Trace kinds the goal runtime writes. */
 export type GoalTraceKind = 'child_session' | 'goal_eval' | 'goal_intake' | 'finish_check' | 'finish_wake';
+
+/** History row fields needed to decide whether a goal trigger may be copied. */
+export interface GoalTriggerMessage {
+  role?: string;
+  parts?: MessagePart[];
+  seq?: number;
+  key?: string;
+  surfaceOp?: string;
+  replacesStart?: number;
+  replacesEnd?: number;
+}
+export interface GoalTriggerLookup {
+  readHistoryById?(sessionId: string, messageId: string): GoalTriggerMessage | undefined;
+  getDaemonControl?(key: string): unknown;
+}
+export type GoalTriggerHit =
+  | { status: 'absent' }
+  | { status: 'revoked' }
+  | { status: 'found'; parts: MessagePart[] };
+
+/** Drop a multi-intent suffix (`receipt:1`) so history lookup hits the receipt row. */
+export function goalTriggerBaseId(sourceMessageId: string): string {
+  return sourceMessageId.replace(/:\d+$/, '');
+}
+
+function readTriggerMessage(store: GoalTriggerLookup, sessionId: string, messageId: string): GoalTriggerMessage | undefined {
+  return store.readHistoryById?.(sessionId, messageId);
+}
+
+/**
+ * Exact id, then the base id without `:<index>`.
+ * A stored row that is not shared-visible is revoked: callers must not fall
+ * through to a newer message. `ctl:` ids are not history rows.
+ */
+export function lookupGoalTrigger(store: GoalTriggerLookup, sessionId: string, sourceMessageId: string | undefined): GoalTriggerHit {
+  if (!sourceMessageId || sourceMessageId.startsWith('ctl:')) return { status: 'absent' };
+  const exact = readTriggerMessage(store, sessionId, sourceMessageId);
+  const baseId = goalTriggerBaseId(sourceMessageId);
+  const message = exact ?? (baseId === sourceMessageId ? undefined : readTriggerMessage(store, sessionId, baseId));
+  if (!message) return { status: 'absent' };
+  if (!sharedMessageVisible(store, sessionId, message)) return { status: 'revoked' };
+  return { status: 'found', parts: message.parts ?? [] };
+}
 
 export interface GoalRuntimeHost {
  store: SqliteStateStore;
