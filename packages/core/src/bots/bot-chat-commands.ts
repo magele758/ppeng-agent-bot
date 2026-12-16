@@ -5,6 +5,8 @@
  */
 
 import { NotFoundError, ValidationError } from '../errors.js';
+import { invalidateStaleWarmContactSheet } from '../image-assets.js';
+import type { SqliteStateStore } from '../storage.js';
 import type { SessionRecord } from '../types.js';
 import { CANONICAL_BOT_CHAT_META } from './types.js';
 
@@ -39,6 +41,8 @@ export interface BotChatCommandHost {
   updateBot(botId: string, patch: { modelOverride: { providerId: string; modelId: string } | null }): void;
   modelOptions(): readonly { providerId: string; modelId: string; source?: string }[];
   compactSession(sessionId: string): Promise<{ replaced?: { startSeq: number; endSeq: number } }>;
+  /** Present when the caller can drop the warm contact sheet. `/new` force-clears it. */
+  store?: SqliteStateStore;
 }
 
 const MODEL_CLEAR = /^(default|follow|clear)$/i;
@@ -117,6 +121,11 @@ function replyFor(code: BotChatCommandCode, detail?: string): string {
   }
 }
 
+function clearWarmContactOnNew(host: BotChatCommandHost, sessionId: string): void {
+  if (!host.store) return;
+  invalidateStaleWarmContactSheet(host.store, sessionId, { force: true });
+}
+
 function note(host: BotChatCommandHost, sessionId: string, text: string): void {
   try {
     host.appendSystemNote(sessionId, text);
@@ -160,6 +169,7 @@ export async function applyBotChatCommand(
   switch (parsed.command) {
     case 'new': {
       const compacted = await host.compactSession(sessionId);
+      clearWarmContactOnNew(host, sessionId);
       const code: BotChatCommandCode = compacted.replaced ? 'compacted' : 'nothing_to_compact';
       const reply = replyFor(code);
       note(host, sessionId, reply);

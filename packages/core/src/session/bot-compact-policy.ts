@@ -112,6 +112,7 @@ export function botCompactInstruction(tier: BotCompactTier, priorSummary?: strin
   }
   const dated = [head, ABSOLUTE_DATE_SUMMARY_RULE,
     'Completed goals are historical evidence. Keep relevant outcomes and lessons only. The goal scheduler owns pending work. Omit its task list, execution commands and historical next steps, including those in a previous summary.',
+    'When images were discussed, preserve referenced image and attachment IDs and the key visual findings.',
   ].join('\n');
   if (!prior) return dated;
   return [
