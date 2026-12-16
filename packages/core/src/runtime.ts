@@ -17,12 +17,13 @@ import { createProductAdminTools } from './tools/product-admin-tools.js';
 import { BotRoomService } from './rooms/index.js';
 import { recoverBotWork, tickBotWork, createBotManagementTools, expireOverdueBotWork, isBotWorkSessionBlocked, type BotWorkHost } from './bots/bot-work.js';
 import { applyConcurrentBotForks, clearActiveWorkPiece } from './bots/concurrent-fork.js';
-import { forkOpeningMessage, inheritForkRetrievalMetadata } from './bots/fork-inheritance.js';
+import { cleanupForkCopiedFiles, forkOpeningMessage, inheritForkRetrievalMetadata } from './bots/fork-inheritance.js';
 import { createSubagentHelpTool } from './runtime/subagent-help.js';
 import { createHistoryTools } from './session/history/tools.js';
 import { createRoomRetrievalTools } from './rooms/room-retrieval-tools.js';
 import { recordRetrieved } from './rooms/touched-memory.js';
-import { prepareGoalIntake, goalExecutionTask, bindGoalExecution, settleGoalExecution, createGoalCheckpointTool, foregroundGoal, goalScope, goalWorkKind, stopSupersededGoalWorkers, workspaceResources, type GoalRuntimeHost } from './bots/goals/runtime-host.js';
+import { prepareGoalIntake, goalExecutionTask, bindGoalExecution, settleGoalExecution, createGoalCheckpointTool, foregroundGoal, goalScope, goalWorkKind, stopSupersededGoalWorkers, workspaceResources, lookupGoalTrigger, type GoalRuntimeHost, type GoalTriggerLookup, type GoalTriggerMessage } from './bots/goals/runtime-host.js';
+import { sharedMessageVisible } from './bots/shared-context-isolation.js';
 import {
   applyRunningGoalControl, classifyRunningHumanMessage, readRunningGoalControlReceipt, sessionAcceptsGoalControl,
   type AdmitHumanSteerOptions, type HumanSteerAdmission
@@ -470,6 +471,80 @@ function writeSteerNote(store: SqliteStateStore, sessionId: string, nonce: strin
   } catch (error) {
     if (!(error instanceof WriterClaimError)) throw error;
   }
+}
+
+const TOOL_MEDIA_OBSERVATION = '[Tool observations: media returned by tools';
+
+function userPartText(parts: readonly MessagePart[] | undefined): string {
+  return (parts ?? []).flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n');
+}
+
+function isToolMediaRow(message: { parts?: readonly MessagePart[] }): boolean {
+  return userPartText(message.parts).trimStart().startsWith(TOOL_MEDIA_OBSERVATION);
+}
+
+type GoalTriggerStore = GoalTriggerLookup & {
+  foldMessages(sessionId: string): Array<GoalTriggerMessage & { role: string; parts: MessagePart[] }>;
+};
+
+/** Parent user parts that opened this goal. Tool-observation rows are not triggers. */
+export function resolveGoalTriggerParts(
+  store: GoalTriggerStore,
+  sessionId: string,
+  sourceMessageId?: string,
+  scopeSessionId?: string
+): MessagePart[] | undefined {
+  if (sourceMessageId) return explicitGoalTriggerParts(store, sessionId, sourceMessageId, scopeSessionId);
+  return latestVisibleUserTrigger(store, sessionId);
+}
+
+function explicitGoalTriggerParts(
+  store: GoalTriggerStore,
+  sessionId: string,
+  sourceMessageId: string,
+  scopeSessionId?: string
+): MessagePart[] | undefined {
+  const hit = lookupGoalTrigger(store, sessionId, sourceMessageId);
+  if (hit.status === 'found') return hit.parts.length > 0 ? hit.parts : undefined;
+  if (hit.status === 'revoked') return undefined;
+  return continuationGoalTriggerParts(store, sessionId, sourceMessageId, scopeSessionId);
+}
+
+function continuationGoalTriggerParts(
+  store: GoalTriggerStore,
+  sessionId: string,
+  sourceMessageId: string,
+  scopeSessionId?: string
+): MessagePart[] | undefined {
+  if (!scopeSessionId || scopeSessionId === sessionId) return undefined;
+  if (lookupGoalTrigger(store, scopeSessionId, sourceMessageId).status === 'revoked') return undefined;
+  return openingVisibleUserTrigger(store, sessionId);
+}
+
+function openingVisibleUserTrigger(store: GoalTriggerStore, sessionId: string): MessagePart[] | undefined {
+  const folded = store.foldMessages(sessionId);
+  const keyed = folded.find((message) => message.key === 'goal-continuation-opening');
+  if (keyed) return sharedMessageVisible(store, sessionId, keyed) ? keyed.parts : undefined;
+  const listed = store.listMessages?.(sessionId);
+  const firstStored = listed?.find((message) => message.role === 'user' && !isToolMediaRow(message));
+  if (firstStored) {
+    const active = folded.find((message) => message.id === firstStored.id);
+    return active && sharedMessageVisible(store, sessionId, active) ? active.parts : undefined;
+  }
+  const firstFolded = folded[0];
+  if (!firstFolded || firstFolded.role !== 'user' || isToolMediaRow(firstFolded)) return undefined;
+  return sharedMessageVisible(store, sessionId, firstFolded) ? firstFolded.parts : undefined;
+}
+
+function latestVisibleUserTrigger(store: GoalTriggerStore, sessionId: string): MessagePart[] | undefined {
+  const messages = store.foldMessages(sessionId);
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (!message || message.role !== 'user' || isToolMediaRow(message)) continue;
+    if (!sharedMessageVisible(store, sessionId, message)) continue;
+    return message.parts;
+  }
+  return undefined;
 }
 
 export class RawAgentRuntime {
@@ -962,14 +1037,7 @@ export class RawAgentRuntime {
         const workerAgentId = request.role ?? context.agent.id;
         const workerAgent = this.store.getAgent(workerAgentId);
         if (!workerAgent) return {status:'blocked',content:`Specialist ${workerAgentId} is unavailable`};
-        const child=this.store.createSession({title:request.task.slice(0,100),mode:'subagent',agentId:workerAgentId,parentSessionId:context.session.id,background:true,
-          metadata:{...inheritBotAllowlists(context.session.metadata,{agentAllowedTools:workerAgent.allowedTools}),...inheritModelOverride(context.session.metadata),
-            ...inheritBotIdentityMetadata(context.session,this.store),...inheritForkRetrievalMetadata(context.session.metadata),permissionMode:childPermissionMode(context.session.metadata),
-            botId:scope.botId,botGoalId:request.goalId,botGoalScopeSessionId:scope.sessionId,botGoalWorker:true,
-            botGoalWorkerRevision:request.revision,botGoalWorkerExecutionId:request.executionId,botGoalWorkerFence:execution.fence,
-            taskRunMode:workerTaskRunMode(goal, request.taskMode),...(request.strategy==='ptc'?{orchestrationEngine:'ptc'}:{})}});
-        this.store.appendMessage(child.id,'user',forkOpeningMessage({store:this.store,parentSessionId:context.session.id,childSessionId:child.id,taskText:request.task}));
-        this.store.enqueueSteer(child.id,'[goal worker] You are the isolated executor already launched for this objective. The parent has fulfilled the request to delegate to an independent subtask. Perform the concrete deliverable and verify it yourself; do not delegate the same objective again. Preserve every artifact, constraint and completion condition in the task.',{role:'system',key:'goal-worker-role'});
+        const child = this.createGoalWorkerSession(context, request, scope, goal, execution, workerAgentId, workerAgent);
         this.emitTrace(context.session.id, childSessionTrace(child.id, 'bot-goal-worker'));
         void this.runSession(child.id).catch(error=>this.log.warn('Goal worker failed',{sessionId:child.id,error:String(error)}));
         return {status:'waiting',reference:`session:${child.id}`,content:'Isolated execution started; await and verify its result.'};
@@ -995,6 +1063,69 @@ export class RawAgentRuntime {
     logStartupPhase(undefined, { phase: 'tool_assemble', scope: 'boot', durationMs: Date.now() - toolAssembleStarted });
     this.libraryIndex = new LibraryIndexWatcher(this.store);
     this.refreshLibraryIndex();
+  }
+
+  private createGoalWorkerSession(
+    context: { session: SessionRecord },
+    request: { goalId: string; revision: number; executionId: string; task: string; taskMode: string; strategy?: string },
+    scope: { botId: string; sessionId: string },
+    goal: { sourceMessageId?: string; desiredTaskMode?: string },
+    execution: { fence: number },
+    workerAgentId: string,
+    workerAgent: AgentSpec
+  ): SessionRecord {
+    const copiedFiles: string[] = [];
+    try {
+      return this.store.transaction(() => {
+        const child = this.store.createSession({
+          title: request.task.slice(0, 100),
+          mode: 'subagent',
+          agentId: workerAgentId,
+          parentSessionId: context.session.id,
+          background: true,
+          metadata: {
+            ...inheritBotAllowlists(context.session.metadata, { agentAllowedTools: workerAgent.allowedTools }),
+            ...inheritModelOverride(context.session.metadata),
+            ...inheritBotIdentityMetadata(context.session, this.store),
+            ...inheritForkRetrievalMetadata(context.session.metadata),
+            permissionMode: childPermissionMode(context.session.metadata),
+            botId: scope.botId,
+            botGoalId: request.goalId,
+            botGoalScopeSessionId: scope.sessionId,
+            botGoalWorker: true,
+            botGoalWorkerRevision: request.revision,
+            botGoalWorkerExecutionId: request.executionId,
+            botGoalWorkerFence: execution.fence,
+            taskRunMode: workerTaskRunMode(goal, request.taskMode),
+            ...(request.strategy === 'ptc' ? { orchestrationEngine: 'ptc' } : {})
+          }
+        });
+        const triggerParts = resolveGoalTriggerParts(
+          this.store,
+          context.session.id,
+          goal.sourceMessageId,
+          scope.sessionId
+        );
+        const opening = forkOpeningMessage({
+          store: this.store,
+          parentSessionId: context.session.id,
+          childSessionId: child.id,
+          taskText: request.task,
+          triggerParts,
+          copiedFiles
+        });
+        this.store.appendMessage(child.id, 'user', opening);
+        this.store.enqueueSteer(
+          child.id,
+          '[goal worker] You are the isolated executor already launched for this objective. The parent has fulfilled the request to delegate to an independent subtask. Perform the concrete deliverable and verify it yourself; do not delegate the same objective again. Preserve every artifact, constraint and completion condition in the task.',
+          { role: 'system', key: 'goal-worker-role' }
+        );
+        return child;
+      });
+    } catch (err) {
+      cleanupForkCopiedFiles(copiedFiles);
+      throw err;
+    }
   }
 
   /** Drop a not-yet-started index so shutdown cannot scan after the store closes. */

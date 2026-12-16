@@ -288,3 +288,14 @@ test('flake guard clamps limits, caps the file list, and does not fail a passed 
   assert.ok(timedOut.errors.join('\n').includes('hung-marker'));
   assert.ok(timedOut.errors.join('\n').includes('timeout'));
 });
+
+test('[AC:ci-changed-tests-flake-guard#AC-2] agent-loop src Vitest file runs via Vitest instead of node --test', () => {
+  const passed = runFlakeGuard({
+    root: repoRoot,
+    files: ['packages/agent-loop/src/turn/prepare-input-cache.test.ts'],
+    repeats: 1,
+  });
+  assert.equal(passed.ok, true);
+  assert.equal(passed.runs, 1);
+  assert.equal(passed.failedFile, undefined);
+});

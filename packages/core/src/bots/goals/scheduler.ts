@@ -12,9 +12,10 @@ import { getBotTask, cancelBotTask } from '../bot-work.js';
 import { principalFromSession } from '../bot-identity.js';
 import { inheritBotIdentityMetadata } from '../../memory/bot-memory-scope.js';
 import { childPermissionMode, inheritBotAllowlists, inheritModelOverride } from '../../runtime/spawn-policy.js';
-import { inheritForkRetrievalMetadata, forkOpeningMessage } from '../fork-inheritance.js';
+import { cleanupForkCopiedFiles, inheritForkRetrievalMetadata, forkOpeningMessage } from '../fork-inheritance.js';
 import { childSessionTrace } from '../../stores/trace-visible.js';
-import { announceGoalState, goalNoticeVersion, bindGoalExecution, goalAlreadyHandled, goalScope, judgeChildCompletion, settleGoalExecution, turnLimitReport, type GoalRuntimeHost } from './runtime-host.js';
+import { announceGoalState, goalNoticeVersion, bindGoalExecution, goalAlreadyHandled, goalScope, judgeChildCompletion, settleGoalExecution, turnLimitReport, lookupGoalTrigger, type GoalRuntimeHost } from './runtime-host.js';
+import { sharedMessageVisible } from '../shared-context-isolation.js';
 import { settleDeadGoalExecution } from './restart-resume.js';
 import { randomUUID } from 'node:crypto';
 import { mutateGoalSnapshot } from './store.js';
@@ -396,26 +397,93 @@ function flushBoundSteer(host: GoalRuntimeHost, parent: SessionRecord, goal: Bot
  if (!execution) return;
  flushPendingGoalSteer(host, goal.botId, live, execution);
 }
+const TOOL_MEDIA_OBSERVATION = '[Tool observations: media returned by tools';
+function joinedText(parts: readonly MessagePart[] | undefined): string {
+ return (parts ?? []).flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n');
+}
+function isToolMediaRow(message: { parts?: readonly MessagePart[] }): boolean {
+ return joinedText(message.parts).trimStart().startsWith(TOOL_MEDIA_OBSERVATION);
+}
+/** `null` stops the chain (revoked or empty hit). `undefined` may fall through. */
+function sourcedContinuationParts(host: GoalRuntimeHost, parentId: string, sourceMessageId: string | undefined): MessagePart[] | null | undefined {
+ const hit = lookupGoalTrigger(host.store, parentId, sourceMessageId);
+ if (hit.status === 'revoked') return null;
+ if (hit.status === 'found') return hit.parts.length ? hit.parts : null;
+ return undefined;
+}
+function objectiveText(goal: BotGoal): string {
+ return goal.objective.trim();
+}
+function objectiveTriggerParts(host: GoalRuntimeHost, parentId: string, goal: BotGoal): MessagePart[] | undefined {
+ const objective = objectiveText(goal);
+ if (!objective) return undefined;
+ const messages = host.store.foldMessages(parentId);
+ for (let index = messages.length - 1; index >= 0; index -= 1) {
+  const message = messages[index];
+  if (!visibleObjectiveMessage(host, parentId, message, objective)) continue;
+  return message?.parts;
+ }
+ return undefined;
+}
+function visibleObjectiveMessage(host: GoalRuntimeHost, parentId: string, message: { role: string; parts?: MessagePart[]; seq?: number; key?: string; surfaceOp?: string; replacesStart?: number; replacesEnd?: number } | undefined, objective: string): boolean {
+ if (!message || message.role !== 'user' || isToolMediaRow(message)) return false;
+ if (!sharedMessageVisible(host.store, parentId, message)) return false;
+ return joinedText(message.parts).includes(objective);
+}
+function continuationTriggerParts(host: GoalRuntimeHost, parentId: string, goal: BotGoal): MessagePart[] | undefined {
+ const sourced = sourcedContinuationParts(host, parentId, goal.sourceMessageId);
+ if (sourced === null) return undefined;
+ return sourced ?? objectiveTriggerParts(host, parentId, goal);
+}
+function createContinuationSession(
+ host: GoalRuntimeHost,
+ parent: SessionRecord,
+ goal: BotGoal
+): { child: SessionRecord; copiedFiles: string[] } {
+ const permissionMode = childPermissionMode(parent.metadata);
+ const taskText = `Continue goal ${goal.id} under revision ${goal.revision}.\nObjective: ${goal.objective}\nConstraints: ${JSON.stringify(goal.constraints)}\nPrevious progress: ${goal.progress}\nEvidence: ${JSON.stringify(goal.evidence)}\nNext step: ${goal.nextStep ?? 'Inspect the prior result and continue safely.'}\nDo not repeat external operations whose result is unknown.`;
+ const copiedFiles: string[] = [];
+ try {
+  const child = host.store.transaction(() => {
+   const created = host.store.createSession({
+    title: goal.title, mode: 'subagent', agentId: parent.agentId, taskId: parent.taskId,
+    parentSessionId: parent.id, background: true,
+    metadata: {
+     parentSessionId: parent.id, spawnSource: 'bot-goal-continuation', subagentRole: parent.agentId,
+     ...inheritBotAllowlists(parent.metadata, {agentAllowedTools: host.store.getAgent(parent.agentId)?.allowedTools}),
+     ...inheritModelOverride(parent.metadata), ...inheritBotIdentityMetadata(parent, host.store),
+     ...inheritForkRetrievalMetadata(parent.metadata), ...(permissionMode ? {permissionMode} : {}),
+     botId: goal.botId, botGoalId: goal.id, botGoalScopeSessionId: parent.id,
+     ...continuationTaskMode(goal)
+    }
+   });
+   const opening = forkOpeningMessage({store:host.store,parentSessionId:parent.id,childSessionId:created.id,taskText,triggerParts:continuationTriggerParts(host,parent.id,goal),copiedFiles});
+   host.store.appendMessage(created.id, 'user', opening, { key: 'goal-continuation-opening' });
+   host.store.enqueueSteer(created.id,continuationObservations(host,goal),{role:'system',key:`goal-evidence:${goal.id}:${goal.revision}`});
+   return created;
+  });
+  return { child, copiedFiles };
+ } catch (err) {
+  cleanupForkCopiedFiles(copiedFiles);
+  throw err;
+ }
+}
+function discardContinuationSession(host: GoalRuntimeHost, childId: string, copiedFiles: readonly string[]): void {
+ host.store.deleteSession(childId);
+ cleanupForkCopiedFiles(copiedFiles);
+}
 function spawnContinuation(host: GoalRuntimeHost, parent: SessionRecord, goal: BotGoal): void {
  const scope = goalScope(host.store, parent)!;
- const permissionMode = childPermissionMode(parent.metadata);
- const child = host.store.createSession({
-  title: goal.title, mode: 'subagent', agentId: parent.agentId, taskId: parent.taskId,
-  parentSessionId: parent.id, background: true,
-  metadata: {
-   parentSessionId: parent.id, spawnSource: 'bot-goal-continuation', subagentRole: parent.agentId,
-   ...inheritBotAllowlists(parent.metadata, {agentAllowedTools: host.store.getAgent(parent.agentId)?.allowedTools}),
-   ...inheritModelOverride(parent.metadata), ...inheritBotIdentityMetadata(parent, host.store),
-   ...inheritForkRetrievalMetadata(parent.metadata), ...(permissionMode ? {permissionMode} : {}),
-   botId: goal.botId, botGoalId: goal.id, botGoalScopeSessionId: parent.id,
-   ...continuationTaskMode(goal)
-  }
- });
- const taskText = `Continue goal ${goal.id} under revision ${goal.revision}.\nObjective: ${goal.objective}\nConstraints: ${JSON.stringify(goal.constraints)}\nPrevious progress: ${goal.progress}\nEvidence: ${JSON.stringify(goal.evidence)}\nNext step: ${goal.nextStep ?? 'Inspect the prior result and continue safely.'}\nDo not repeat external operations whose result is unknown.`;
- host.store.appendMessage(child.id, 'user', forkOpeningMessage({store:host.store,parentSessionId:parent.id,childSessionId:child.id,taskText}));
- host.store.enqueueSteer(child.id,continuationObservations(host,goal),{role:'system',key:`goal-evidence:${goal.id}:${goal.revision}`});
- if (!bindGoalExecution(host, child)) {
-  host.store.deleteSession(child.id);
+ const { child, copiedFiles } = createContinuationSession(host, parent, goal);
+ let bound = false;
+ try {
+  bound = bindGoalExecution(host, child);
+ } catch (err) {
+  discardContinuationSession(host, child.id, copiedFiles);
+  throw err;
+ }
+ if (!bound) {
+  discardContinuationSession(host, child.id, copiedFiles);
   return;
  }
  flushBoundSteer(host, parent, goal);

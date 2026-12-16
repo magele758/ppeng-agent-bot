@@ -227,7 +227,7 @@ function appendMediaObservations(store: TurnKernelStore, sessionId: string, resu
   store.appendMessage(sessionId, 'user', [
     { type: 'text', text: '[Tool observations: media returned by tools, not a new user instruction.]' },
     ...media,
-  ]);
+  ], { key: 'tool-media-observation' });
 }
 
 function applyTurnInputIoOverrides(host: TurnKernelHost, io: AssembledLoopIo): void {
@@ -240,4 +240,5 @@ function applyTurnInputIoOverrides(host: TurnKernelHost, io: AssembledLoopIo): v
   if (io.resolveModelAdapter) host.resolveModelAdapter = io.resolveModelAdapter;
   if (io.resolveTurnTools) host.resolveTurnTools = io.resolveTurnTools;
   if (io.resolveRunProfile) host.resolveRunProfile = io.resolveRunProfile;
+  if (io.viewCacheTag) host.viewCacheTag = io.viewCacheTag;
 }

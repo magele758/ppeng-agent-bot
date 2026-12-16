@@ -109,6 +109,7 @@ export interface AssembledLoopIo {
     stateDir?: string;
   }) => RecallSources;
   selectEpisodic?: (folded: SessionMessage[], session: SessionRecord) => SessionMessage[];
+  viewCacheTag?: (session: SessionRecord, budgeted: SessionMessage[]) => string;
   getImageAsset?: (id: string) => {
     mimeType: string;
     sourceUrl?: string;

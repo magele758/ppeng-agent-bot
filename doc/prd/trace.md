@@ -2157,6 +2157,19 @@ Bot 回复标签显示 Bot 名称
 - `apps/web-console/lib/assistant-name.test.ts`
 - `e2e/bot-message-name.spec.ts`
 
+### bot-multiimage-flow-fixes
+
+Bot 模式多图对话流端到端修复（群聊、目标派发、并发隔离、压缩清理与引用）
+
+- `packages/agent-loop/src/turn/prepare-input-cache.test.ts`
+- `packages/agent-loop/src/turn/prepare-turn-input.test.ts`
+- `packages/agent-loop/src/turn/prepare-view.test.ts`
+- `packages/core/test/bot-fork-image-isolation.test.js`
+- `packages/core/test/bot-goal-fork-images.test.js`
+- `packages/core/test/bot-image-retention-lifecycle.test.js`
+- `packages/core/test/bot-image-view-cache-quote.test.js`
+- `packages/core/test/bot-room-multiimage.test.js`
+
 ### bot-pin-permission
 
 Bot 模型与思考力度固定的修改权限

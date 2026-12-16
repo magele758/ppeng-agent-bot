@@ -230,8 +230,8 @@ function intentOutcome(intent: CommanderGoalIntent, outcome: RunningGoalControlO
   return { kind: intent.kind, outcome, ...(goalId ? { goalId } : {}), ...(alias ? { alias } : {}) };
 }
 
-function controlBeforeStack(ctx: IntentContext, intent: CommanderGoalIntent, sourceId: string, foreground?: BotGoal): RunningGoalControlIntentResult | undefined {
-  if (intent.kind === 'new_goal') return queueGoal(ctx, intent, sourceId, foreground);
+function controlBeforeStack(ctx: IntentContext, intent: CommanderGoalIntent, sourceId: string, receiptId: string, foreground?: BotGoal): RunningGoalControlIntentResult | undefined {
+  if (intent.kind === 'new_goal') return queueGoal(ctx, intent, sourceId, receiptId, foreground);
   if (intent.kind === 'retarget_goal') return applyRetargetControl(ctx, intent, sourceId, foreground);
   return undefined;
 }
@@ -295,11 +295,17 @@ function applyRetargetControl(ctx: IntentContext, intent: RetargetIntent, source
     return retargetFailure(ctx, intent, sourceId, error);
   }
 }
-function queueGoal(ctx: IntentContext, intent: CommanderGoalIntent, sourceId: string, foreground?: BotGoal): RunningGoalControlIntentResult {
+
+/** ctl:<clientRequestId> is the receipt dedupe key. The persisted row holds images. */
+function persistedGoalSource(sourceId: string, receiptId: string): string {
+  return /^ctl:[^:]+$/.test(sourceId) ? receiptId : sourceId;
+}
+
+function queueGoal(ctx: IntentContext, intent: CommanderGoalIntent, sourceId: string, receiptId: string, foreground?: BotGoal): RunningGoalControlIntentResult {
   const { host, session, scope } = ctx;
   const goal = scope.service.create({
     botId: scope.botId, sessionId: session.id, title: intent.text.slice(0, 120), objective: intent.text,
-    sourceMessageId: sourceId, resources: workspaceResources(session, intent.text), resumeRequested: true
+    sourceMessageId: persistedGoalSource(sourceId, receiptId), resources: workspaceResources(session, intent.text), resumeRequested: true
   });
   acknowledgeQueuedGoal(host, session.id, sourceId, goal, foreground);
   return intentOutcome(intent, 'queued', goal);
@@ -323,10 +329,10 @@ function mutateStack(ctx: IntentContext, intent: CommanderGoalIntent, sourceId: 
   }
 }
 
-function runControlIntent(ctx: IntentContext, intent: CommanderGoalIntent, sourceId: string): RunningGoalControlIntentResult {
+function runControlIntent(ctx: IntentContext, intent: CommanderGoalIntent, sourceId: string, receiptId: string): RunningGoalControlIntentResult {
   const { host, session } = ctx;
   const foreground = foregroundGoal(host.store, session);
-  const early = controlBeforeStack(ctx, intent, sourceId, foreground);
+  const early = controlBeforeStack(ctx, intent, sourceId, receiptId, foreground);
   if (early) return early;
   const result = mutateStack(ctx, intent, sourceId);
   if ('refusal' in result) return refusedIntent(ctx.scope, intent, result.refusal);
@@ -367,7 +373,7 @@ function commitControl(ctx: IntentContext, input: ControlInput): RunningGoalCont
   if (duplicate) return duplicate;
   const receiptId = appendControlReceipt(store, session, input);
   const sourceId = requestId ? 'ctl:' + requestId : receiptId;
-  const intents = input.intents.map((intent, i) => runControlIntent(ctx, intent, i === 0 ? sourceId : `${sourceId}:${i}`));
+  const intents = input.intents.map((intent, i) => runControlIntent(ctx, intent, i === 0 ? sourceId : `${sourceId}:${i}`, receiptId));
   const receipt = { receiptId, requestId, duplicate: false, usedExplicitTarget: input.usedExplicitTarget, intents, residualSteer: !!input.residualSteerText };
   if (requestId) store.setDaemonControl(ledgerKey(session.id), [...ledger.slice(1 - ledgerLimit), [requestId, receipt]]);
   return receipt;

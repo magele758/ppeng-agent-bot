@@ -8,6 +8,7 @@ import { applyClaimedInbox as applyInbox } from '../session/apply-claimed-inbox.
  */
 
 import { createId } from '../helpers.js';
+import { isToolMediaObservationMessage } from '../runtime/tool-loop.js';
 import type { MessageReplyTo } from '../types.js';
 import type { SessionMessage, SessionRecord } from '../types.js';
 import { copyView, messageViewKey, readPrepareSlice, writePrepareSlice } from './startup-input-cache.js';
@@ -49,6 +50,8 @@ export interface PrepareTurnInputDeps {
   autoCompact: (session: SessionRecord) => Promise<void>;
   claimNextStep: (sessionId: string) => ClaimedInboxItem[];
   prepareView: (session: SessionRecord, messages: SessionMessage[]) => Promise<SessionMessage[]>;
+  /** Invalidates the view and appendix when external inputs to prepareView change. */
+  viewCacheTag?: (session: SessionRecord, budgeted: SessionMessage[]) => string;
   buildAppendix: (
     session: SessionRecord,
     pack?: { query: string; viewMessages: SessionMessage[] }
@@ -97,6 +100,8 @@ export interface PreparedTurnInput {
 }
 
 export function lastUserQueryFromMessages(messages: SessionMessage[]): string {
+  let observationQuery = '';
+  let foundHumanMessage = false;
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]!;
     if (m.role !== 'user') continue;
@@ -104,9 +109,15 @@ export function lastUserQueryFromMessages(messages: SessionMessage[]): string {
       .filter((p): p is Extract<(typeof m.parts)[number], { type: 'text' }> => p.type === 'text')
       .map((p) => p.text.trim())
       .filter(Boolean);
-    if (texts.length > 0) return texts[texts.length - 1]!;
+    const query = texts.at(-1) ?? '';
+    if (isToolMediaObservationMessage(m)) {
+      observationQuery ||= query;
+      continue;
+    }
+    foundHumanMessage = true;
+    if (query) return query;
   }
-  return '';
+  return foundHumanMessage ? '' : observationQuery;
 }
 
 export function applyMemoryAppendixToMessages(
@@ -117,10 +128,13 @@ export function applyMemoryAppendixToMessages(
   const out = messages.map((m) => ({ ...m, parts: [...m.parts] }));
   let idx = -1;
   for (let i = out.length - 1; i >= 0; i--) {
-    if (out[i]!.role === 'user') {
+    const message = out[i]!;
+    if (message.role !== 'user') continue;
+    if (!isToolMediaObservationMessage(message)) {
       idx = i;
       break;
     }
+    if (idx < 0) idx = i;
   }
   if (idx < 0) {
     return [
@@ -188,6 +202,7 @@ export async function prepareTurnInput(
   if (claimedInbox.length > 0) {
     applyClaimedInbox(deps.store, sessionId, claimedInbox);
   }
+  const liveSession = deps.store.getSession(sessionId) ?? session;
 
   const foldStarted = Date.now();
   const folded = deps.store.foldMessages(sessionId);
@@ -202,14 +217,16 @@ export async function prepareTurnInput(
       : {})
   });
   const budgetStarted = Date.now();
-  const budgeted = deps.applyFoldBudget ? deps.applyFoldBudget(session, folded) : folded;
+  const budgeted = deps.applyFoldBudget ? deps.applyFoldBudget(liveSession, folded) : folded;
   traceStartup(deps, sessionId, {
     phase: 'fold_budget',
     scope: 'prepare',
     durationMs: Date.now() - budgetStarted,
     messageCount: budgeted.length
   });
-  const viewKey = messageViewKey(budgeted);
+  const rawViewKey = messageViewKey(budgeted);
+  const viewTag = deps.viewCacheTag?.(liveSession, budgeted) ?? '';
+  const viewKey = viewTag ? `${rawViewKey}\0${viewTag}` : rawViewKey;
   const cacheOn = deps.skipCache !== true;
   const cached = cacheOn ? readPrepareSlice(sessionId) : undefined;
   let prepared: SessionMessage[];
@@ -217,7 +234,7 @@ export async function prepareTurnInput(
     prepared = copyView(cached.view);
   } else {
     const viewStarted = Date.now();
-    prepared = await deps.prepareView(session, budgeted);
+    prepared = await deps.prepareView(liveSession, budgeted);
     traceStartup(deps, sessionId, {
       phase: 'prepare_view',
       scope: 'prepare',
@@ -229,8 +246,8 @@ export async function prepareTurnInput(
   const appendixKey = prepareAppendixCacheKey(
     viewKey,
     query,
-    session.summary ?? '',
-    session.updatedAt,
+    liveSession.summary ?? '',
+    liveSession.updatedAt,
     deps.appendixCacheScope
   );
   let appendix: string;
@@ -239,7 +256,7 @@ export async function prepareTurnInput(
   } else {
     const appendixStarted = Date.now();
     const compiled = await Promise.resolve(
-      deps.buildAppendix(session, { query, viewMessages: prepared })
+      deps.buildAppendix(liveSession, { query, viewMessages: prepared })
     );
     const workingLogTail =
       !compiled.trim() && deps.readWorkingLogTail ? deps.readWorkingLogTail(sessionId) : '';
@@ -265,7 +282,7 @@ export async function prepareTurnInput(
   });
 
   return {
-    session: deps.store.getSession(sessionId) ?? session,
+    session: deps.store.getSession(sessionId) ?? liveSession,
     messages,
     viewMessages: prepared,
     foldSeqs,

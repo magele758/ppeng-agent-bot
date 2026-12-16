@@ -4,11 +4,12 @@ import { fenceExternalContent } from '../safety/external-content.js';
 import { sourcePage } from '../session/history-retrieval.js';
 import { readPagedArtifactSlice } from '../artifact/paged-artifact.js';
 import type { SqliteStateStore } from '../storage.js';
-import type { RunContext, ToolContract, ToolExecutionResult } from '../types.js';
+import type { ImagePart, RunContext, ToolContract, ToolExecutionResult } from '../types.js';
 import { readAttachmentWindow } from '../ingestion/head/index.js';
 import type { HeadStructure } from '../ingestion/head-types.js';
 import { attachmentOriginalPath, attachmentWindowInput } from '../tools/chat-attachment-tool.js';
 import { defaultIngestionSettings } from '../ingestion/settings.js';
+import { bindRoomImageToSession } from './room-images.js';
 import { assertRoomMemberAccess, listRoomMessages, type RoomTranscriptMessage } from './rolling-summary.js';
 
 /** One read returns at most this many full messages. */
@@ -25,6 +26,7 @@ interface RoomAttachment {
   id: string;
   sessionId: string;
   fileName: string;
+  mimeType?: string;
   kind?: string;
   emitText?: string;
   artifactHandle?: string;
@@ -59,6 +61,8 @@ export interface RoomMaterialListing {
   kind: string;
   sourceSender: string;
   seq: number;
+  imageAssetId?: string;
+  mimeType?: string;
 }
 
 function bounded(value: unknown, fallback: number, max: number): number {
@@ -136,6 +140,30 @@ export function readRoomMessages(
     }));
 }
 
+function resolveImageMimeType(store: SqliteStateStore, attachment: RoomAttachment): string | undefined {
+  return attachment.mimeType || (attachment.imageAssetId ? store.getImageAsset(attachment.imageAssetId)?.mimeType : undefined);
+}
+
+function buildMaterialListing(
+  store: SqliteStateStore,
+  attachment: RoomAttachment,
+  materialId: string,
+  message: RoomTranscriptMessage
+): RoomMaterialListing {
+  const listing: RoomMaterialListing = {
+    materialId,
+    name: attachment.fileName,
+    kind: attachment.kind ?? 'file',
+    sourceSender: message.sender.name,
+    seq: message.seq
+  };
+  if (attachment.kind !== 'image') return listing;
+  if (attachment.imageAssetId) listing.imageAssetId = attachment.imageAssetId;
+  const mimeType = resolveImageMimeType(store, attachment);
+  if (mimeType) listing.mimeType = mimeType;
+  return listing;
+}
+
 export function listRoomMaterials(
   store: SqliteStateStore,
   principal: BotPrincipal,
@@ -149,13 +177,7 @@ export function listRoomMaterials(
       seen.add(materialId);
       const attachment = attachmentOf(store, materialId);
       if (!attachment || !roomAttachmentAllowed(store, principal, attachment)) continue;
-      materials.push({
-        materialId,
-        name: attachment.fileName,
-        kind: attachment.kind ?? 'file',
-        sourceSender: message.sender.name,
-        seq: message.seq
-      });
+      materials.push(buildMaterialListing(store, attachment, materialId, message));
     }
   }
   return materials;
@@ -277,6 +299,96 @@ async function windowedMaterial(
   }
 }
 
+function boundImagePayload(
+  materialId: string,
+  bound: { id: string; mimeType: string }
+): ToolExecutionResult {
+  const body = `Bound image ${bound.id}`;
+  return {
+    ok: true,
+    content: JSON.stringify({
+      materialId,
+      name: bound.id,
+      text: fenceExternalContent({ source: 'attachment', label: materialId, body }),
+      offset: 0,
+      nextOffset: null,
+      totalChars: body.length,
+      imageAssetId: bound.id,
+      mimeType: bound.mimeType
+    }),
+    images: [{ type: 'image', assetId: bound.id, mimeType: bound.mimeType, retentionTier: 'hot' }]
+  };
+}
+
+function deletedUploaderImage(
+  store: SqliteStateStore,
+  context: RunContext,
+  messages: readonly RoomTranscriptMessage[],
+  materialId: string
+): ToolExecutionResult | undefined {
+  if (attachmentOf(store, materialId)) return undefined;
+  const linked = messages.some((message) => message.attachmentIds.includes(materialId));
+  if (!linked) return undefined;
+  const existing = store.listImageAssetsForSession(context.session.id).find((asset) =>
+    asset.kind === 'original' && asset.derivedFromIds.includes(materialId)
+  );
+  if (!existing) return undefined;
+  const bound = bindRoomImageToSession(store, existing, context.session.id, context.stateDir);
+  return boundImagePayload(materialId, bound);
+}
+
+function bindRoomMaterialImage(
+  store: SqliteStateStore,
+  attachment: RoomAttachment | undefined,
+  context: RunContext
+): { assetId: string; mimeType: string; images: ImagePart[] } | undefined {
+  const sourceImage = attachment?.imageAssetId ? store.getImageAsset(attachment.imageAssetId) : undefined;
+  if (!sourceImage) return undefined;
+  const bound = bindRoomImageToSession(store, sourceImage, context.session.id, context.stateDir, attachment?.id);
+  return {
+    assetId: bound.id,
+    mimeType: bound.mimeType,
+    images: [{ type: 'image', assetId: bound.id, mimeType: bound.mimeType, retentionTier: 'hot' }]
+  };
+}
+
+type RoomMaterialPage = ReturnType<typeof readRoomMaterial>;
+
+async function resolveMaterialResult(
+  store: SqliteStateStore,
+  context: RunContext,
+  materialId: string,
+  page: RoomMaterialPage,
+  options: { offset?: number; limit?: number }
+): Promise<ToolExecutionResult> {
+  const attachment = attachmentOf(store, materialId);
+  if (!attachment) return { ok: true, content: JSON.stringify(page) };
+  const boundImage = bindRoomMaterialImage(store, attachment, context);
+  if (boundImage) {
+    return {
+      ok: true,
+      content: JSON.stringify({
+        ...page,
+        imageAssetId: boundImage.assetId,
+        mimeType: boundImage.mimeType
+      }),
+      images: boundImage.images
+    };
+  }
+  const windowed = await windowedMaterial(attachment, context.stateDir, options.offset, options.limit);
+  if (!windowed) return { ok: true, content: JSON.stringify(page) };
+  return {
+    ok: true,
+    content: JSON.stringify({
+      ...page,
+      text: fenceExternalContent({ source: 'attachment', label: attachment.fileName, body: windowed.text }),
+      offset: windowed.offset,
+      nextOffset: windowed.nextOffset,
+      totalChars: windowed.totalChars
+    })
+  };
+}
+
 function denied(error: unknown): ToolExecutionResult {
   return { ok: false, content: error instanceof Error && error.message ? error.message : 'Forbidden' };
 }
@@ -374,25 +486,15 @@ export function createRoomRetrievalTools(store: SqliteStateStore): ToolContract<
       try {
         if (typeof args.materialId !== 'string' || !args.materialId.trim()) return { ok: false, content: 'materialId is required' };
         const { messages, principal } = messagesFor(store, context);
+        const recovered = deletedUploaderImage(store, context, messages, args.materialId);
+        if (recovered) return recovered;
         const options = {
           offset: args.offset as number | undefined,
           limit: args.limit as number | undefined,
           stateDir: context.stateDir
         };
         const page = readRoomMaterial(store, principal, messages, args.materialId, options);
-        const attachment = attachmentOf(store, args.materialId);
-        const windowed = attachment ? await windowedMaterial(attachment, context.stateDir, options.offset, options.limit) : undefined;
-        if (!windowed || !attachment) return { ok: true, content: JSON.stringify(page) };
-        return {
-          ok: true,
-          content: JSON.stringify({
-            ...page,
-            text: fenceExternalContent({ source: 'attachment', label: attachment.fileName, body: windowed.text }),
-            offset: windowed.offset,
-            nextOffset: windowed.nextOffset,
-            totalChars: windowed.totalChars
-          })
-        };
+        return await resolveMaterialResult(store, context, args.materialId, page, options);
       } catch (error) {
         return denied(error);
       }

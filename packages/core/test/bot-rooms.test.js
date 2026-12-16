@@ -229,7 +229,16 @@ test('real Agent runtime executes isolated Room contexts and returns shared repl
     assert.ok(calls.some(input=>JSON.stringify(input.messages).includes('PRIVATE_MEMORY_NEVER_SHARE')),'this bot can use its private fact in the room turn');
     assert.ok(calls.every(input=>!input.systemPrompt.includes('PRIVATE_MEMORY_NEVER_SHARE')));
     assert.ok(calls.some(input=>JSON.stringify(input.messages).includes('SHARED_ATTACHMENT_CONTENT')),'shared attachment text reaches actual model input');
-    assert.ok(calls.some(input=>input.messages.flatMap(message=>message.parts).some(part=>part.type==='image'&&part.assetId===imageAttachment.imageAsset.id)),'shared image part reaches actual model input');
+    const imageCall=calls.find(input=>input.messages.flatMap(message=>message.parts).some(part=>part.type==='image'));
+    const imagePart=imageCall?.messages.flatMap(message=>message.parts).find(part=>part.type==='image');
+    assert.ok(imageCall&&imagePart,'shared image part reaches actual model input');
+    const boundImage=rt.store.getImageAsset(imagePart.assetId);
+    assert.ok(boundImage,'bound Room image asset exists');
+    assert.equal(boundImage.sessionId,imageCall.sessionId,'bound Room image belongs to isolated member session');
+    assert.notEqual(boundImage.id,imageAttachment.imageAsset.id,'Room turn does not reuse uploader session image asset ID');
+    assert.ok(boundImage.derivedFromIds.includes(imageAttachment.imageAsset.id),'bound Room image is derived from uploaded room image');
+    const resolvedDataUrl=await imageCall.resolveImageDataUrl(imagePart.assetId);
+    assert.equal(resolvedDataUrl,'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aLl0AAAAASUVORK5CYII=','bound Room image resolves to real PNG data URL');
     for(const input of calls)for(const name of ['bot_delegate','spawn_subagent','spawn_teammate','send_message','task_create'])assert.ok(!input.tools.some(tool=>tool.name===name),`${name} cannot bypass Room scheduling`);
     assert.ok(calls.some(input=>input.tools.some(tool=>tool.name==='message_agent')),'a Room member may send one bot a private 1:1');
     assert.equal(rt.store.listMessages(bot.canonicalSessionId).length,1);

@@ -1,3 +1,5 @@
+import type { ImagePart, SessionMessage } from '../types.js';
+
 /** Rough token estimate (~4 chars per token) for context budgeting. */
 export function estimateTokensFromText(text: string): number {
   if (!text) {
@@ -9,7 +11,32 @@ export function estimateTokensFromText(text: string): number {
 /** Rough fixed cost per image part for context budgeting (VL tiles are expensive). */
 const IMAGE_PART_TOKEN_ESTIMATE = 1200;
 
-export function estimateMessageTokens(messages: Array<{ role: string; parts: Array<{ type: string; text?: string; content?: string }> }>): number {
+export interface EstimateMessageTokensOptions {
+  isColdImage?: (assetId: string) => boolean;
+}
+
+type TokenEstimatePart = {
+  type: string;
+  text?: string;
+  content?: string;
+  input?: unknown;
+  assetId?: string;
+  source?: ImagePart['source'];
+};
+
+type TokenEstimateMessage = { role: string; parts: readonly TokenEstimatePart[] };
+
+function estimateImageTokens(part: TokenEstimatePart, options?: EstimateMessageTokensOptions): number {
+  if (!part.source && part.assetId !== undefined && options?.isColdImage?.(part.assetId)) {
+    return estimateTokensFromText(`[archived image ${part.assetId}]`);
+  }
+  return IMAGE_PART_TOKEN_ESTIMATE;
+}
+
+// Preserve one-argument calls that budget a partial message, such as a single media part.
+export function estimateMessageTokens(messages: readonly TokenEstimateMessage[]): number;
+export function estimateMessageTokens(messages: readonly SessionMessage[], options?: EstimateMessageTokensOptions): number;
+export function estimateMessageTokens(messages: readonly TokenEstimateMessage[], options?: EstimateMessageTokensOptions): number {
   let total = 0;
   for (const message of messages) {
     total += 4;
@@ -17,21 +44,20 @@ export function estimateMessageTokens(messages: Array<{ role: string; parts: Arr
       if (part.type === 'text' && typeof part.text === 'string') {
         total += estimateTokensFromText(part.text);
       }
-      if (part.type === 'reasoning' && typeof (part as { text?: string }).text === 'string') {
-        total += estimateTokensFromText((part as { text: string }).text);
+      if (part.type === 'reasoning' && typeof part.text === 'string') {
+        total += estimateTokensFromText(part.text);
       }
       if (part.type === 'image') {
-        total += IMAGE_PART_TOKEN_ESTIMATE;
+        total += estimateImageTokens(part, options);
       }
       if (part.type === 'audio') total += 3000;
       if (part.type === 'video') total += 10000;
       if (part.type === 'tool_call') {
-        const input = (part as { input?: unknown }).input;
-        const s = input !== undefined ? JSON.stringify(input) : '';
+        const s = part.input !== undefined ? JSON.stringify(part.input) : '';
         total += estimateTokensFromText(s);
       }
-      if (part.type === 'tool_result' && typeof (part as { content?: string }).content === 'string') {
-        total += estimateTokensFromText((part as { content: string }).content);
+      if (part.type === 'tool_result' && typeof part.content === 'string') {
+        total += estimateTokensFromText(part.content);
       }
     }
   }

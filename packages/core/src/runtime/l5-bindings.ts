@@ -47,6 +47,7 @@ import type { AutonomousScheduler } from '../services/autonomous-scheduler.js';
 import type { ImageIngestService } from '../services/image-ingest-service.js';
 import type { SqliteStateStore } from '../storage.js';
 import type { TraceEvent } from '../stores/trace.js';
+import type { SessionMessage } from '../types.js';
 import { artifactIndexFromManifest } from '../artifact/durable-artifact-port.js';
 import { envInt } from '../env.js';
 import { checkToolBindingPin, markBindingNeedsReverify } from '../discovery/cbom.js';
@@ -194,6 +195,12 @@ import type { CompactHost, CompactTurnShape } from './compact-host.js';
 import type { SessionCompleteHost } from './session-complete.js';
 import type { SchedulerTickHost } from './scheduler-host.js';
 
+declare module '../turn/host.js' {
+  interface TurnKernelHost {
+    prepareViewCacheTag?: (session: SessionRecord, messages: readonly SessionMessage[]) => string;
+  }
+}
+
 export interface L5Bindable {
   goalRuntimeHost?(): GoalRuntimeHost;
   store: SqliteStateStore;
@@ -206,6 +213,7 @@ export interface L5Bindable {
   filterSoftwareTools?(tools: ToolContract<any>[], session: SessionRecord): ToolContract<any>[];
   modelAdapter: ModelAdapter;
   promptBuilder: PromptBuilder;
+  prepareViewCacheTag?: (session: SessionRecord, messages: readonly SessionMessage[]) => string;
   mcpManager: { ensureLoaded(sessionId: string): Promise<void> };
   extensionRegistry: ExtensionRegistry;
   hasRegisteredExtensions?(): boolean;
@@ -377,6 +385,51 @@ function botAppendixCacheTag(rt: AppendixBindable, session: SessionRecord): stri
   if (!rt.store || !botId) return '';
   const allowed = Array.isArray(session.metadata?.allowedSkills) ? session.metadata.allowedSkills : null;
   return `${rt.promptBuilder.skillCatalogGeneration?.() ?? 0}:${JSON.stringify(readBotSkillSelection(rt.store, botId))}:${JSON.stringify(allowed)}`;
+}
+
+function collectMessageImageIds(
+  store: Pick<L5Bindable['store'], 'getAttachment'>,
+  parts: readonly SessionMessage['parts'][number][],
+  imageIds: Set<string>
+): void {
+  for (const part of parts) {
+    if (part.type === 'image') imageIds.add(part.assetId);
+    if (part.type !== 'text') continue;
+    for (const ref of part.attachmentRefs ?? []) {
+      const attachment = store.getAttachment(ref.id);
+      if (attachment?.imageAssetId) imageIds.add(attachment.imageAssetId);
+    }
+  }
+}
+
+/** Fingerprint external inputs that can change image and sharing projections of the model view. */
+export function buildImageViewCacheTag(
+  store: Pick<L5Bindable['store'], 'getAttachment' | 'getImageAsset' | 'getDaemonControl'> & {
+    readHistoryById?(sessionId: string, messageId: string): SessionMessage | undefined;
+  },
+  session: SessionRecord,
+  messages: readonly SessionMessage[]
+): string {
+  const metadata = session.metadata ?? {};
+  const imageIds = new Set<string>();
+  for (const message of messages) {
+    collectMessageImageIds(store, message.parts, imageIds);
+    const quotedId = message.replyTo?.messageId;
+    if (quotedId && store.readHistoryById) {
+      const original = store.readHistoryById(session.id, quotedId);
+      if (original) collectMessageImageIds(store, original.parts, imageIds);
+    }
+  }
+  const images = [...imageIds].sort().map((id) => {
+    const tier = store.getImageAsset(id)?.retentionTier ?? 'missing';
+    return `${id}:${tier}`;
+  });
+  const exposure = store.getDaemonControl(`bot.sharedExposure:${session.id}`);
+  return JSON.stringify([
+    metadata.imageWarmContactAssetId ?? '',
+    images,
+    exposure ?? null
+  ]);
 }
 
 export function bindMemoryAppendixPrompt(rt: AppendixBindable): TurnKernelHost['promptBuilder'] {
@@ -1439,6 +1492,7 @@ export function bindTurnKernelHost(rt: L5Bindable): TurnKernelHost {
     modelAdapter: rt.modelAdapter,
     resolveModelAdapter: (session) => resolveL5TurnModel(rt, session),
     promptBuilder: bindMemoryAppendixPrompt(rt),
+    prepareViewCacheTag: (session, messages) => buildImageViewCacheTag(rt.store, session, messages),
     mcpManager: rt.mcpManager,
     extensionRegistry: rt.extensionRegistry,
     maxTurnsPerRun: rt.maxTurnsPerRun,
@@ -1970,6 +2024,7 @@ export function l5ToAssembledIo(rt: L5Bindable, sessionId?: string): AssembledLo
     ingestMailbox: host.ingestMailbox,
     autoClaimTask: host.autoClaimTask,
     applyFoldBudget: (session, folded) => host.applyOptionalFoldBudget(session, folded),
+    viewCacheTag: (session, messages) => buildImageViewCacheTag(rt.store, session, messages),
     recordToolUse: (input) => {
       toolIterations.add(input.turn);
       host.recordToolUse?.(input);

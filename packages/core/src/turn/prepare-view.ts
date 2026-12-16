@@ -30,6 +30,7 @@ import {
   capRollingSummaryText,
   capSessionMap,
   compactSummaryMaxChars,
+  isToolMediaObservationMessage,
   MAX_VISIBLE_MESSAGES,
   prepareRichView,
   SESSION_CACHE_MAX
@@ -157,6 +158,31 @@ function persistA2uiProjection(host: PrepareViewHost, session: SessionRecord, sc
   return { ...latest, metadata };
 }
 
+function currentQuotedImages(messages: SessionMessage[], loadOriginal: (id: string) => SessionMessage | undefined) {
+  const request = messages.findLast(message => message.role === 'user' && !isToolMediaObservationMessage(message));
+  if (!request?.replyTo) return undefined;
+  const targetId = request.replyTo.messageId;
+  const original = messages.find(message => message.id === targetId) ?? loadOriginal(targetId);
+  if (original?.role !== 'assistant') return undefined;
+  const imageIds = new Set(original.parts.flatMap(part => part.type === 'image' ? [part.assetId] : []));
+  return { requestId: request.id, imageIds };
+}
+
+function imageAssetForView(
+  host: PrepareViewHost,
+  sessionId: string,
+  id: string,
+  message: SessionMessage | undefined,
+  quote: ReturnType<typeof currentQuotedImages>
+): ImageAssetRecord | undefined {
+  const asset = host.store.getImageAsset(id);
+  if (asset?.retentionTier === 'cold' && asset.sessionId === sessionId && quote && quote.requestId === message?.id && quote.imageIds.has(id)) {
+    // A deliberate quote retrieves the image for this request without changing storage retention.
+    return { ...asset, retentionTier: 'hot' };
+  }
+  return asset;
+}
+
 export async function prepareMessagesForModel(
   host: PrepareViewHost,
   session: SessionRecord,
@@ -172,14 +198,17 @@ export async function prepareMessagesForModel(
   const attached = withAttachmentContent(scoped, session.id, host.store, budget, {
     cardMaxTokens: resolveIngestionSettings(host.store as Parameters<typeof resolveIngestionSettings>[0]).attachmentCardMaxTokens
   });
+  const foreground = foregroundNotices(host, session, attached);
+  const loadOriginal = (id: string) => {
+    const original = host.store.readHistoryById?.(session.id, id);
+    return original && sharedMessageVisible(host.store, session.id, original) ? original : undefined;
+  };
+  const quote = currentQuotedImages(foreground, loadOriginal);
   const ordered = placeCompactSummaryBeforeHistory(
-    coordinatorViewOf(session, embedReplyQuotes(foregroundNotices(host, session, attached), id => {
-      const original = host.store.readHistoryById?.(session.id, id);
-      return original && sharedMessageVisible(host.store, session.id, original) ? original : undefined;
-    }))
+    coordinatorViewOf(session, embedReplyQuotes(foreground, loadOriginal))
   );
   const view = prepareRichView(session, ordered, {
-    getImageAsset: (id) => host.store.getImageAsset(id),
+    getImageAsset: (id, message) => imageAssetForView(host, session.id, id, message, quote),
     annotateRetired: (msgs, sess) => {
       if (!mayNeedRetired) return msgs;
       const dynStore = tryCreateDynToolStore(host.store as Parameters<typeof tryCreateDynToolStore>[0]);
@@ -247,7 +276,9 @@ function selectEpisodicForHost(
   const useCognitiveState = envBool(process.env, 'RAW_AGENT_COGNITIVE_STATE_SELECTION', true);
   const tokenBudget = episodicTokenBudget(host, session);
   if (useCognitiveState) {
-    const result = selectEpisodicMessagesWithCognitiveState(folded, tokenBudget);
+    const result = selectEpisodicMessagesWithCognitiveState(folded, tokenBudget, {
+      isColdImage: id => host.store.getImageAsset(id)?.retentionTier === 'cold'
+    });
     host.promptBuilder.lastCognitivePhaseBySession.set(session.id, {
       phase: result.cognitivePhase,
       confidence: result.cognitiveConfidence
@@ -257,6 +288,7 @@ function selectEpisodicForHost(
   }
   return selectEpisodicMessages(folded, tokenBudget, {
     minRecentMessages: MAX_VISIBLE_MESSAGES,
-    includeInitialContext: true
+    includeInitialContext: true,
+    isColdImage: id => host.store.getImageAsset(id)?.retentionTier === 'cold'
   });
 }

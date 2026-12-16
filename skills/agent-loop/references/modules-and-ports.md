@@ -83,5 +83,5 @@ PTC 工具宿主（`createPtcExecTool` / `PtcExecToolDependencies`，max 动态�
 - `readMediaFile` 是 `model` 子路径的 Node 文件辅助 API，不是自动装配模块；不加入 mini 依赖树。
 - `AssembledLoopIo.resolveMediaDataUrl(part: MediaPart, sessionId: string, signal?: AbortSignal)` 返回 `Promise<string | undefined>`（data URL / HTTPS URL）。内核绑定会话后注入 `ModelTurnInput.resolveMediaDataUrl(part, signal?)`；旧 `resolveImageDataUrl` 是图片回退。
 - `ToolExecutionResult` / `ToolExecResult` / `ToolLoopResult` 支持 `media?: MediaPart[]`，旧 `images` 保留；mini 和 normal 工具执行路径都转交媒体观察。
-- full/max 对带 `source` 的图片直接保留；引用图片继续遵守 `getImageAsset` 留存策略。
+- full/max 对带 `source` 的图片直接保留。`PrepareViewPorts.getImageAsset(id, message?)` 可按图片所在消息提供留存视图。总览拼图查询只传 `id`。
 - `OpenAICompatibleAdapterOptions.mediaProfile` 仅声明 Chat Completions 方言：默认 `openai`，全模态使用 `qwen-omni`。能力矩阵与示例见上级 SKILL.md。

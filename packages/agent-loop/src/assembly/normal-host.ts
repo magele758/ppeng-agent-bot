@@ -49,8 +49,8 @@ function buildToolLoopHost(
   return {
     env: io.env ?? {},
     gateDirtyInput: true,
-    appendMessage: (sessionId, role, parts) => {
-      store.appendMessage(sessionId, role, parts);
+    appendMessage: (sessionId, role, parts, opts) => {
+      store.appendMessage(sessionId, role, parts, opts);
     },
     listApprovals: (filter) => store.listApprovals(filter) as import('../types.js').ApprovalRecord[],
     createApproval: (req) => store.createApproval?.(req) ?? bag.createApproval(req),

@@ -44,6 +44,8 @@ export interface PrepareTurnInputDeps {
   ) => string | Promise<string>;
   applyFoldBudget?: (session: SessionRecord, folded: SessionMessage[]) => SessionMessage[];
   emitTrace?: (sessionId: string, event: { kind: string; payload: Record<string, unknown> }) => void;
+  /** Host settings that change the view without changing messages, such as image retention and exposure state. */
+  viewCacheTag?: (session: SessionRecord, messages: readonly SessionMessage[]) => string;
   /** Host settings that change the appendix without touching the view, e.g. a Bot's saved default skills. */
   appendixCacheTag?: (session: SessionRecord) => string;
 }
@@ -107,6 +109,9 @@ export async function prepareTurnInput(
   if (claimedInbox.length > 0) {
     applyClaimedInbox(deps.store, sessionId, claimedInbox);
   }
+  // Compaction and inbox claim can clear imageWarmContactAssetId on the stored row.
+  // The object passed into autoCompact is stale after that write.
+  const liveSession = deps.store.getSession(sessionId) ?? session;
 
   const foldStarted = Date.now();
   const raw = deps.store.foldMessages(sessionId);
@@ -142,21 +147,21 @@ export async function prepareTurnInput(
   }
   traceStartup(deps, sessionId, foldPayload);
   const budgetStarted = Date.now();
-  const budgeted = deps.applyFoldBudget ? deps.applyFoldBudget(session, folded) : folded;
+  const budgeted = deps.applyFoldBudget ? deps.applyFoldBudget(liveSession, folded) : folded;
   traceStartup(deps, sessionId, {
     phase: 'fold_budget',
     scope: 'prepare',
     durationMs: Date.now() - budgetStarted,
     messageCount: budgeted.length
   });
-  const viewKey = messageViewKey(budgeted);
+  const viewKey = `${messageViewKey(budgeted)}\0${deps.viewCacheTag?.(liveSession, budgeted) ?? ''}`;
   const cached = readPrepareSlice(sessionId);
   let prepared: SessionMessage[];
   if (cached?.viewKey === viewKey) {
     prepared = copyView(cached.view);
   } else {
     const viewStarted = Date.now();
-    prepared = await deps.prepareView(session, budgeted);
+    prepared = await deps.prepareView(liveSession, budgeted);
     traceStartup(deps, sessionId, {
       phase: 'prepare_view',
       scope: 'prepare',
@@ -165,14 +170,14 @@ export async function prepareTurnInput(
     });
   }
   const query = lastUserQueryFromMessages(prepared);
-  const appendixKey = `${viewKey}\0${query}\0${session.summary ?? ''}\0${session.updatedAt}\0${deps.appendixCacheTag?.(session) ?? ''}`;
+  const appendixKey = `${viewKey}\0${query}\0${liveSession.summary ?? ''}\0${liveSession.updatedAt}\0${deps.appendixCacheTag?.(liveSession) ?? ''}`;
   let appendix: string;
   if (cached?.appendixKey === appendixKey) {
     appendix = cached.appendix;
   } else {
     const appendixStarted = Date.now();
     appendix = await Promise.resolve(
-      deps.buildAppendix(session, { query, viewMessages: prepared })
+      deps.buildAppendix(liveSession, { query, viewMessages: prepared })
     );
     traceStartup(deps, sessionId, {
       phase: 'memory_appendix',
@@ -192,7 +197,7 @@ export async function prepareTurnInput(
   });
 
   return {
-    session: deps.store.getSession(sessionId) ?? session,
+    session: deps.store.getSession(sessionId) ?? liveSession,
     messages,
     viewMessages: prepared,
     foldSeqs,

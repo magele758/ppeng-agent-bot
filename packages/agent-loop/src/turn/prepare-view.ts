@@ -5,6 +5,7 @@
 
 import { createId, envInt } from '../helpers.js';
 import { applyRefusalPreservationGuard } from '../model/refusal-preservation.js';
+import { isToolMediaObservationMessage } from '../runtime/tool-loop.js';
 import {
   DEFAULT_MICRO_COMPACT_CONFIG,
   microCompactMessages,
@@ -45,7 +46,7 @@ export interface PrepareViewImageAsset {
 }
 
 export interface PrepareViewPorts {
-  getImageAsset?: (id: string) => PrepareViewImageAsset | undefined;
+  getImageAsset?: (id: string, message?: SessionMessage) => PrepareViewImageAsset | undefined;
   annotateRetired?: (messages: SessionMessage[], session: SessionRecord) => SessionMessage[];
   selectEpisodic?: (folded: SessionMessage[], session: SessionRecord) => SessionMessage[];
   refusalPreservation?: boolean;
@@ -70,7 +71,7 @@ export function prepareRichView(
     parts: msg.parts.flatMap((part): MessagePart[] => {
       if (part.type !== 'image') return [part];
       if (part.source) return [part];
-      const asset = ports.getImageAsset?.(part.assetId);
+      const asset = ports.getImageAsset?.(part.assetId, msg);
       if (!asset || asset.retentionTier === 'cold') {
         return [{ type: 'text', text: `[archived image ${part.assetId}]` }];
       }
@@ -110,11 +111,13 @@ export function prepareRichView(
         ],
         createdAt: new Date(0).toISOString(),
       };
-      const lastUserIdx = mapped.reduceRight(
-        (found, _, i) => (found === -1 && mapped[i]!.role === 'user' ? i : found),
-        -1
+      const lastHumanUserIdx = mapped.findLastIndex(
+        (message) => message.role === 'user' && !isToolMediaObservationMessage(message)
       );
-      if (lastUserIdx > 0) mapped.splice(lastUserIdx, 0, contactSheet);
+      const lastUserIdx = lastHumanUserIdx >= 0
+        ? lastHumanUserIdx
+        : mapped.findLastIndex((message) => message.role === 'user');
+      if (lastUserIdx >= 0) mapped.splice(lastUserIdx, 0, contactSheet);
       else mapped.push(contactSheet);
     }
   }

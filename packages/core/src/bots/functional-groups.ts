@@ -19,9 +19,20 @@ export function ensureBotFunctionalGroupSchema(db: DatabaseSync): void {
     `);
   functionalGroupSchemas.add(db);
 }
+import { invalidateStaleWarmContactSheet, messageImageAssetIds } from '../image-assets.js';
 import type { SessionRecord } from '../types.js';
 import { sharedExposureKey, sharedExposureState } from './shared-context-isolation.js';
 import { botDefinitionOwner, botPrincipalKey, principalFromSession, resolveBotPrincipal, sameBotPrincipal, type BotPrincipal } from './bot-identity.js';
+
+function exposureRangeImageIds(store: SqliteStateStore, sessionId: string, fromSeq: number, toSeq: number): Set<string> {
+  const ids = new Set<string>();
+  for (const message of store.listSurfaceNodes(sessionId)) {
+    const seq = message.seq;
+    if (typeof seq !== 'number' || seq < fromSeq || seq > toSeq) continue;
+    for (const id of messageImageAssetIds(store, message)) ids.add(id);
+  }
+  return ids;
+}
 
 export interface BotFunctionalGroup { id: string; name: string; botIds: string[]; roomIds: string[] }
 export interface BotSharedScope { scope: 'global' | 'group' | 'room'; id?: string }
@@ -117,14 +128,17 @@ export class BotFunctionalGroupService {
   private revokeExposure(principal: BotPrincipal,botId: string,groupId: string): void {
     for(const session of this.store.listSessions()) {
       const state=sharedExposureState(this.store,session.id);
-      if(state.active?.groupId!==groupId)continue;
+      if(!state.active||state.active.groupId!==groupId)continue;
       if(!sameBotPrincipal(principalFromSession(this.store,session),principal))continue;
       const subject=this.subject(session);
       if(!subject||subject.botId!==botId)continue;
       this.onRevoke?.(session.id);
       const through=this.store.listSurfaceNodes(session.id).at(-1)?.seq??0;
+      const fromSeq=state.active.fromSeq;
+      const revokedAssetIds=exposureRangeImageIds(this.store,session.id,fromSeq,through);
       const {active,...rest}=state;
       this.store.setDaemonControl(sharedExposureKey(session.id),{...rest,revoked:[...state.revoked,{fromSeq:active.fromSeq,toSeq:through,startedAt:active.startedAt,endedAt:nowIso(),pending:true}]});
+      invalidateStaleWarmContactSheet(this.store,session.id,{revokedAssetIds});
     }
   }
   private scopeId(principal: BotPrincipal, target: BotSharedScope): string {
