@@ -3459,6 +3459,7 @@ iCloud 知识库目录可以保存，不存在的目录要说明找不到
 - `apps/web-console/components/lite/LiteWorkspace.test.ts`
 - `apps/web-console/lib/lite/session-list.test.ts`
 - `apps/web-console/styles/lite.test.ts`
+- `e2e/lite-console.spec.ts`
 
 ### live-bot-quality
 

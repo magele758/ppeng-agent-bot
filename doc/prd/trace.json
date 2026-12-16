@@ -3922,7 +3922,8 @@
         "apps/web-console/components/lite/LiteSidebar.test.ts",
         "apps/web-console/components/lite/LiteWorkspace.test.ts",
         "apps/web-console/lib/lite/session-list.test.ts",
-        "apps/web-console/styles/lite.test.ts"
+        "apps/web-console/styles/lite.test.ts",
+        "e2e/lite-console.spec.ts"
       ]
     },
     {
