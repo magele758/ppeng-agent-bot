@@ -1276,7 +1276,7 @@ html[data-skin] body.lab-root .lite-root :focus-visible {
 
 .lite-root .lite-turn--user .lite-turn__bubble {
   max-width: min(82%, 600px);
-  padding: 12px 16px;
+  padding: 10px 15px;
   border: 1px solid var(--lite-border);
   border-radius: var(--lite-radius-lg);
   background: var(--lite-user-bg);
@@ -1285,6 +1285,10 @@ html[data-skin] body.lab-root .lite-root :focus-visible {
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.lite-root .lite-turn--user .lite-turn__bubble p {
+  margin: 0;
 }
 
 .lite-root .lite-turn--assistant .lite-turn__bubble,

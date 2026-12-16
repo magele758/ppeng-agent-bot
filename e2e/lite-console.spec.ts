@@ -62,9 +62,13 @@ test('lite paper palette stays isolated and the narrow layout uses a drawer [AC:
   expect(tokens.glass).toBe('none');
   expect(tokens.backgroundImage).toBe('none');
   const motion = await page.locator('.lite-sidebar').evaluate((el) => getComputedStyle(el).transitionDuration);
-  expect(motion === '0.01ms' || motion === '0s').toBeTruthy();
+  const durations = motion.split(',').map((item) => Number.parseFloat(item.trim()));
+  expect(durations.length).toBeGreaterThan(0);
+  expect(durations.every((sec) => Number.isFinite(sec) && sec <= 0.001)).toBeTruthy();
 
   await page.setViewportSize({ width: 390, height: 844 });
+  const overflowPx = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(overflowPx).toBeLessThanOrEqual(1);
   const sidebar = page.locator('#lite-sidebar');
   await expect(sidebar).toHaveAttribute('data-open', 'false');
   await page.getByRole('button', { name: '切换侧边栏' }).click();
@@ -171,10 +175,11 @@ test('switching chats drops the in-flight bubble from the new view [AC:lite-mini
   try {
     await page.goto('/lite');
     const content = `lite isolate ${Date.now()}`;
-    const box = page.getByRole('textbox', { name: /输入消息/ });
+    const box = page.locator('textarea.lite-composer__textarea');
     await box.fill(content);
     await page.getByRole('button', { name: '发送', exact: true }).click();
     await expect(box).toHaveValue('');
+    await expect(box).toHaveAttribute('placeholder', /正在回复中/);
     await expect(page.locator('.lite-turn--optimistic')).toContainText(content);
     const liveRow = page.locator('.lite-session-item', { hasText: content });
     await expect(liveRow).toBeVisible();
@@ -188,6 +193,45 @@ test('switching chats drops the in-flight bubble from the new view [AC:lite-mini
   } finally {
     release();
   }
+});
+
+test('inline pending approval card renders tool details and submits approve decision [AC:lite-minimal-console#AC-5]', async ({ page, request }) => {
+  const title = `lite approval ${Date.now()}`;
+  const created = await request.post('/api/sessions', { data: { title, agentId: 'general', mode: 'chat' } });
+  expect(created.ok()).toBeTruthy();
+  const sessionId = (await created.json()).session.id as string;
+  createdSessionIds.push(sessionId);
+
+  let approved = false;
+  await page.route('**/api/approvals', async (route) => {
+    const approvals = approved
+      ? []
+      : [
+          {
+            id: 'apr_lite_e2e_1',
+            toolName: 'bash',
+            sessionId,
+            status: 'pending',
+            reason: 'Run workspace diagnostic check',
+            args: { command: 'echo lite-ok' },
+            createdAt: new Date().toISOString(),
+          },
+        ];
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ approvals }) });
+  });
+  await page.route('**/api/approvals/apr_lite_e2e_1/approve', async (route) => {
+    approved = true;
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+  });
+
+  await page.goto('/lite');
+  await page.locator(`[data-session-id="${sessionId}"]`).getByRole('button').first().click();
+  const card = page.locator('.lite-approval[data-approval-id="apr_lite_e2e_1"]');
+  await expect(card).toBeVisible();
+  await expect(card).toContainText('bash');
+  await expect(card).toContainText('Run workspace diagnostic check');
+  await card.getByRole('button', { name: '批准执行' }).click();
+  await expect(card).toHaveCount(0);
 });
 
 function litePickerValues(payload: { catalog?: { providers?: CatalogProvider[] } }): string[] {
