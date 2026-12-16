@@ -9,6 +9,7 @@ export interface GlobFilesOptions {
   cwd: string;
   pattern: string;
   maxResults?: number;
+  isPathAllowed?: (absPath: string) => boolean;
 }
 
 /** 任一路径段命中 {@link GLOB_SKIP_PATH_SEGMENTS} 则排除（用于 `glob` 的 `exclude` 与单测） */
@@ -24,6 +25,12 @@ export function shouldExcludeGlobRelPath(rel: string): boolean {
 /**
  * Workspace-relative glob using Node built-in `glob` (Node 22+).
  */
+function globMatchAllowed(options: GlobFilesOptions, full: string, normalized: string): boolean {
+  if (options.isPathAllowed && !options.isPathAllowed(full)) return false;
+  if (posixRelPathCrossesVaultMetadataDir(normalized)) return false;
+  return true;
+}
+
 export async function globWorkspaceFiles(options: GlobFilesOptions): Promise<{ ok: boolean; content: string }> {
   const max = typeof options.maxResults === 'number' && options.maxResults > 0 ? options.maxResults : 200;
   const matches: string[] = [];
@@ -35,16 +42,14 @@ export async function globWorkspaceFiles(options: GlobFilesOptions): Promise<{ o
     for await (const entry of iter) {
       const rel = String(entry).replace(/\\/g, '/');
       const full = join(options.cwd, rel);
+      const normalized = relative(options.cwd, full).replace(/\\/g, '/') || rel;
+      if (!globMatchAllowed(options, full, normalized)) continue;
       try {
         const st = await stat(full);
         if (!st.isFile()) {
           continue;
         }
       } catch {
-        continue;
-      }
-      const normalized = relative(options.cwd, full).replace(/\\/g, '/') || rel;
-      if (posixRelPathCrossesVaultMetadataDir(normalized)) {
         continue;
       }
       matches.push(normalized);

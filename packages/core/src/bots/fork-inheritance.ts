@@ -5,7 +5,9 @@
  * transcript are not pasted into that text.
  */
 
-import { createId } from '../id.js';
+import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
+import { dirname, extname, resolve, sep } from 'node:path';
+import { createId, nowIso } from '../id.js';
 import type { ImageAssetRecord, ImagePart, MessagePart, SessionMessage, TextPart } from '../types.js';
 import { requestedSkillNames, skillScopeFromMetadata } from '../runtime/run-profile.js';
 import { PARENT_CONTEXT_GRAPH_ID_KEY } from '../session/bot-context-graph.js';
@@ -17,6 +19,7 @@ export interface ImageBindStore {
   getImageAsset(id: string): ImageAssetRecord | undefined;
   createImageAsset(asset: ImageAssetRecord): ImageAssetRecord;
   getAttachment?(id: string): { sessionId: string; imageAssetId?: string } | undefined;
+  readonly dbPath?: string;
 }
 
 /** Task text with attachment fences removed so file bodies stay out of the prompt. */
@@ -111,36 +114,76 @@ export function latestUserTriggerParts(messages: readonly SessionMessage[]): Mes
   return undefined;
 }
 
+function resolveImageStateDir(store: ImageBindStore, stateDir?: string): string | undefined {
+  if (stateDir) return stateDir;
+  if (store.dbPath && store.dbPath !== ':memory:') return dirname(store.dbPath);
+  return undefined;
+}
+
+function copyImageFile(stateDir: string, sourceRel: string, destRel: string): boolean {
+  const root = resolve(stateDir);
+  const prefix = root.endsWith(sep) ? root : root + sep;
+  const from = resolve(root, sourceRel);
+  const to = resolve(root, destRel);
+  if (!from.startsWith(prefix) || !to.startsWith(prefix) || !existsSync(from)) return false;
+  try {
+    mkdirSync(dirname(to), { recursive: true });
+    copyFileSync(from, to);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function childImageRel(stateDir: string | undefined, asset: ImageAssetRecord, childSessionId: string, id: string): string {
+  const destRel = `images/${childSessionId}/${id}${extname(asset.localRelPath)}`;
+  if (!stateDir || !copyImageFile(stateDir, asset.localRelPath, destRel)) return asset.localRelPath;
+  return destRel;
+}
+
+function rebindParentImage(
+  store: ImageBindStore,
+  stateDir: string | undefined,
+  parentSessionId: string,
+  childSessionId: string,
+  part: ImagePart
+): ImagePart | undefined {
+  const asset = store.getImageAsset(part.assetId);
+  if (!asset || asset.sessionId !== parentSessionId) return undefined;
+  const id = createId('img');
+  const created = store.createImageAsset({
+    ...asset,
+    id,
+    sessionId: childSessionId,
+    localRelPath: childImageRel(stateDir, asset, childSessionId, id),
+    derivedFromIds: [...(asset.derivedFromIds ?? []), asset.id],
+    retentionTier: 'hot',
+    lastAccessAt: nowIso()
+  });
+  return { ...part, assetId: created.id, retentionTier: 'hot' };
+}
+
 /**
  * Re-home parent-owned image rows onto the child so existing session checks can
- * read them. Assets from any other session are dropped.
+ * read them. Unknown ids and assets from any other session are dropped. Each
+ * child gets its own hot copy when the parent bytes exist on disk.
  */
 export function bindInheritedImages(
   store: ImageBindStore,
   parentSessionId: string,
   childSessionId: string,
-  parts: readonly MessagePart[]
+  parts: readonly MessagePart[],
+  stateDir?: string
 ): MessagePart[] {
+  const resolved = resolveImageStateDir(store, stateDir);
   const bound: MessagePart[] = [];
   for (const part of parts) {
     if (part.type !== 'image') {
       bound.push(part);
       continue;
     }
-    const asset = store.getImageAsset(part.assetId);
-    if (!asset) {
-      bound.push(part);
-      continue;
-    }
-    if (asset.sessionId !== parentSessionId) continue;
-    const id = createId('img');
-    store.createImageAsset({
-      ...asset,
-      id,
-      sessionId: childSessionId,
-      derivedFromIds: [...(asset.derivedFromIds ?? []), asset.id]
-    });
-    bound.push({ ...part, assetId: id });
+    const rebound = rebindParentImage(store, resolved, parentSessionId, childSessionId, part);
+    if (rebound) bound.push(rebound);
   }
   return bound;
 }
@@ -192,13 +235,15 @@ export function forkOpeningMessage(input: {
   childSessionId: string;
   taskText: string;
   triggerParts?: readonly MessagePart[];
+  stateDir?: string;
 }): MessagePart[] {
   const expanded = expandAttachmentImages(input.store, input.parentSessionId, input.triggerParts);
   const parts = bindInheritedImages(
     input.store,
     input.parentSessionId,
     input.childSessionId,
-    forkOpeningParts(input.taskText, expanded)
+    forkOpeningParts(input.taskText, expanded),
+    input.stateDir
   );
   return parts.length > 0 ? parts : [{ type: 'text', text: visibleTaskText(input.taskText) }];
 }

@@ -6,6 +6,7 @@
  */
 import { copyFileSync, mkdirSync, rmSync } from 'node:fs';
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
+import { sharedMessageVisible } from '../bots/shared-context-isolation.js';
 import type { AttachmentRecord } from '../ingestion/attachment-ingest-service.js';
 import { createId } from '../id.js';
 import type { SqliteStateStore } from '../storage.js';
@@ -134,16 +135,18 @@ function cleanupChildFiles(stateDir: string, childId: string): void {
   }
 }
 
-/**
- * Clone the parent assets referenced by the child's copied messages. Child DB rows and
- * message references are written in one transaction; files are copied beforehand and
- * removed again if the transaction fails.
- */
-export function cloneForkAssets(host: ForkAssetsHost, parentId: string, childId: string): ForkAssetsResult {
-  const nodes = host.store.listSurfaceNodes(childId).filter((n) => n.surfaceOp === 'append');
-  const refs = referencedAssetIds(nodes.map((n) => n.parts));
-  if (refs.imageIds.size + refs.attachmentIds.size === 0) return { images: 0, attachments: 0 };
-  const plan = planAll(host, parentId, childId, refs);
+function visibleAppendNodes(host: ForkAssetsHost, childId: string) {
+  return host.store.listSurfaceNodes(childId).filter(
+    (node) => node.surfaceOp === 'append' && sharedMessageVisible(host.store, childId, node)
+  );
+}
+
+function commitForkPlan(
+  host: ForkAssetsHost,
+  childId: string,
+  nodes: ReturnType<ForkAssetsHost['store']['listSurfaceNodes']>,
+  plan: ReturnType<typeof planAll>
+): void {
   try {
     host.store.transaction(() => {
       for (const image of plan.images) host.store.createImageAsset(image);
@@ -154,5 +157,93 @@ export function cloneForkAssets(host: ForkAssetsHost, parentId: string, childId:
     cleanupChildFiles(host.stateDir, childId);
     throw err;
   }
-  return { images: plan.images.length, attachments: plan.attachments.length };
+}
+
+function partMentionsImage(store: SqliteStateStore, part: MessagePart, imageId: string): boolean {
+  if (part.type === 'image') return part.assetId === imageId;
+  if (part.type !== 'text') return false;
+  return (part.attachmentRefs ?? []).some((ref) => store.getAttachment(ref.id)?.imageAssetId === imageId);
+}
+
+function imageHiddenOnly(store: SqliteStateStore, sessionId: string, imageId: string): boolean {
+  let referenced = false;
+  for (const node of store.listSurfaceNodes(sessionId)) {
+    if (!node.parts.some((part) => partMentionsImage(store, part, imageId))) continue;
+    referenced = true;
+    if (sharedMessageVisible(store, sessionId, node)) return false;
+  }
+  return referenced;
+}
+
+function contactSheetBlocked(store: SqliteStateStore, parentId: string, sheet: ImageAssetRecord): boolean {
+  return sheet.derivedFromIds.some((id) => imageHiddenOnly(store, parentId, id));
+}
+
+function parentContactSheet(host: ForkAssetsHost, parentId: string): ImageAssetRecord | undefined {
+  const raw = host.store.getSession(parentId)?.metadata?.imageWarmContactAssetId;
+  if (typeof raw !== 'string' || !raw) return undefined;
+  const asset = host.store.getImageAsset(raw);
+  if (!asset || asset.sessionId !== parentId) return undefined;
+  return asset;
+}
+
+function linkedChildContact(host: ForkAssetsHost, childId: string): string | undefined {
+  const raw = host.store.getSession(childId)?.metadata?.imageWarmContactAssetId;
+  if (typeof raw !== 'string' || !raw) return undefined;
+  const asset = host.store.getImageAsset(raw);
+  return asset?.sessionId === childId ? asset.id : undefined;
+}
+
+function remapDerivedIds(ids: readonly string[], imageMap: ReadonlyMap<string, string>): string[] {
+  return ids.map((id) => imageMap.get(id) ?? id);
+}
+
+function cloneContactFile(host: ForkAssetsHost, childId: string, sheet: ImageAssetRecord, imageMap: ReadonlyMap<string, string>): string | undefined {
+  const newId = createId('img');
+  const rel = join('images', childId, `${newId}${extname(sheet.localRelPath)}`).split(sep).join('/');
+  if (!copyStateFile(host.stateDir, sheet.localRelPath, rel)) return undefined;
+  const created = host.store.createImageAsset({
+    ...sheet,
+    id: newId,
+    sessionId: childId,
+    localRelPath: rel,
+    derivedFromIds: remapDerivedIds(sheet.derivedFromIds, imageMap)
+  });
+  const child = host.store.getSession(childId);
+  if (!child) return created.id;
+  host.store.updateSession(childId, {
+    metadata: { ...(child.metadata ?? {}), imageWarmContactAssetId: created.id }
+  });
+  return created.id;
+}
+
+/** Copy a parent warm contact sheet when none of its sources exist only on hidden messages. */
+export function inheritWarmContactSheet(
+  host: ForkAssetsHost,
+  parentId: string,
+  childId: string,
+  imageMap: ReadonlyMap<string, string> = new Map()
+): string | undefined {
+  const existing = linkedChildContact(host, childId);
+  if (existing) return existing;
+  const sheet = parentContactSheet(host, parentId);
+  if (!sheet || contactSheetBlocked(host.store, parentId, sheet)) return undefined;
+  return cloneContactFile(host, childId, sheet, imageMap);
+}
+
+/**
+ * Clone the parent assets referenced by the child's visible copied messages. Child DB rows and
+ * message references are written in one transaction; files are copied beforehand and
+ * removed again if the transaction fails. Hidden or revoked messages do not contribute assets.
+ */
+export function cloneForkAssets(host: ForkAssetsHost, parentId: string, childId: string): ForkAssetsResult {
+  const appendNodes = host.store.listSurfaceNodes(childId).filter((node) => node.surfaceOp === 'append');
+  const visible = visibleAppendNodes(host, childId);
+  const refs = referencedAssetIds(visible.map((node) => node.parts));
+  const planned = refs.imageIds.size + refs.attachmentIds.size > 0 ? planAll(host, parentId, childId, refs) : undefined;
+  if (planned && planned.images.length + planned.attachments.length > 0) {
+    commitForkPlan(host, childId, appendNodes, planned);
+  }
+  inheritWarmContactSheet(host, parentId, childId, planned?.maps.images ?? new Map());
+  return { images: planned?.images.length ?? 0, attachments: planned?.attachments.length ?? 0 };
 }
