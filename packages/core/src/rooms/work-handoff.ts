@@ -10,8 +10,10 @@ import { SourceLedger } from '../learning/sources.js';
 import { stableJson } from '../cron/notification-decision.js';
 import { ValidationError } from '../errors.js';
 import type { SqliteStateStore } from '../storage.js';
+import type { MessagePart } from '../types.js';
 import type { BotRoom, BotRoomMessage, BotRoomMessageInput, BotRoomTurn } from './index.js';
 import { readRoomGoals, writeRoomGoals, type RoomGoal } from './room-goals.js';
+import { collectBoundRoomImageParts } from './room-images.js';
 export interface RoomWorkRef {
     goalId: string;
     sessionId: string;
@@ -60,6 +62,10 @@ export function assignedRoomWork(text: string): boolean {
 }
 function receipt(ref: RoomWorkRef, kind: 'accepted' | 'state'): RoomWorkReceipt { return { kind, goalId: ref.goalId, sessionId: ref.sessionId, botId: ref.botId, roomGoalId: ref.roomGoalId, status: ref.status, draining: ref.draining, recordedAt: ref.updatedAt }; }
 function stateKey(goal: BotGoal): string { return `${goal.revision}:${goal.status}:${!!goal.draining}`; }
+function buildRoomWorkSourceParts(store: SqliteStateStore, room: BotRoom, message: BotRoomMessage, ownerSessionId: string): MessagePart[] {
+    const imageParts = collectBoundRoomImageParts(store, message.attachmentIds, ownerSessionId, undefined, room.principal);
+    return [{ type: 'text', text: message.text }, ...imageParts];
+}
 export function acceptHumanRoomWork(store: SqliteStateStore, room: BotRoom, turn: BotRoomTurn, message: BotRoomMessage, input: BotRoomMessageInput, writeReceipt: ReceiptWriter): RoomWorkRef {
     if (!turn.goalId || !turn.ownerBotId || !room.botIds.includes(turn.ownerBotId))
         throw new ValidationError('A current room work owner is required');
@@ -71,7 +77,7 @@ export function acceptHumanRoomWork(store: SqliteStateStore, room: BotRoom, turn
         throw new ValidationError('Room work goal unavailable');
     const facade = { store, runImageRetention: async () => { }, wakeAllAutonomousSessions() { }, wakeAgentSessions() { } };
     const opened = openBot(facade, turn.ownerBotId, room.principal), session = store.getSession(opened.sessionId)!;
-    const source = store.appendMessage(session.id, 'user', [{ type: 'text', text: message.text }], { key: `room-work:${room.id}:${message.id}` });
+    const source = store.appendMessage(session.id, 'user', buildRoomWorkSourceParts(store, room, message, session.id), { key: `room-work:${room.id}:${message.id}` });
     new SourceLedger(store).record(session.id, { kind: 'user', ref: source.id, messageId: source.id, label: room.title });
     const service = new BotGoalService(store, Date.now, session.id), goal = service.create({ botId: turn.ownerBotId, sessionId: session.id, title: visibleTaskText(message.text).slice(0, 120), objective: visibleTaskText(message.text), sourceMessageId: source.id, constraints: [...roomGoal.constraints], resources: [`workspace:${session.workspaceId ?? session.metadata.workspaceId ?? 'default'}`, `room-source:${room.id}:${message.id}`, ...message.attachmentIds.map(id => `room-attachment:${id}`)], resumeRequested: true });
     const ref: RoomWorkRef = { goalId: goal.id, sessionId: session.id, botId: goal.botId, roomGoalId: roomGoal.id, originTurnId: turn.id, sourceMessageId: message.id, routingHash: roomRoutingHash(input), goalRevision: goal.revision, status: goal.status, updatedAt: goal.updatedAt, deliveryStatus: 'accepted', publishedStateKey: stateKey(goal) };
