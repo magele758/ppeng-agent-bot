@@ -1,7 +1,8 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { TOOL_MEDIA_OBSERVATION_KEY } from '../runtime/tool-loop.js';
 import { clampFoldToVisible } from '../session/fold-budget.js';
 import { createMemorySurfaceStore } from '../session/surface-store.js';
 import { appendWorkingLogEntry, readWorkingLogTail, workingLogPath } from '../session/working-log.js';
@@ -123,6 +124,33 @@ describe('prepareTurnInput', () => {
     expect(latestUser?.parts.some((p) => p.type === 'text' && p.text === 'm28')).toBe(true);
   });
 
+  it('builds the memory appendix from the human question before trailing tool media [AC:bot-multiimage-flow-fixes#AC-6]', async () => {
+    const store = createMemorySurfaceStore();
+    const session = store.createSession({ title: 't', mode: 'chat', agentId: 'a' });
+    const question = 'What changed in the dashboard?';
+    store.appendMessage(session.id, 'user', [{ type: 'text', text: question }]);
+    const observation = store.appendMessage(session.id, 'user', [
+      { type: 'text', text: '[Tool observations: media returned by tools, not a new user instruction.]' },
+      { type: 'image', assetId: 'dashboard-screenshot', mimeType: 'image/png' },
+    ], { key: TOOL_MEDIA_OBSERVATION_KEY });
+    const buildAppendix = vi.fn(() => '');
+
+    const packed = await prepareTurnInput(session.id, {
+      store,
+      autoCompact: async () => undefined,
+      claimNextStep: () => [],
+      prepareView: async (_session, messages) => messages,
+      buildAppendix,
+    });
+
+    expect(packed.viewMessages.at(-1)).toEqual(observation);
+    expect(buildAppendix).toHaveBeenCalledTimes(1);
+    expect(buildAppendix).toHaveBeenCalledWith(expect.anything(), {
+      query: question,
+      viewMessages: packed.viewMessages,
+    });
+  });
+
   it('falls back to working-log tail on the view copy when appendix is empty', async () => {
     const stateDir = mkdtempSync(join(tmpdir(), 'al-prep-wlog-'));
     const surface = createMemorySurfaceStore();
@@ -163,6 +191,27 @@ describe('prepareTurnInput', () => {
     } finally {
       rmSync(stateDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('lastUserQueryFromMessages', () => {
+  it('returns an empty query for image-only human input followed by tool media', () => {
+    const human: SessionMessage = {
+      ...textMsg('s', 'user', '', 1),
+      parts: [{ type: 'image', assetId: 'human-image', mimeType: 'image/png' }],
+    };
+    const observation = { ...textMsg('s', 'user', 'Screenshot output', 2), key: TOOL_MEDIA_OBSERVATION_KEY };
+
+    expect(lastUserQueryFromMessages([human, observation])).toBe('');
+  });
+
+  it('uses the latest observation text when all user messages come from tools', () => {
+    const observations = [
+      { ...textMsg('s', 'user', 'First screenshot', 1), key: TOOL_MEDIA_OBSERVATION_KEY },
+      { ...textMsg('s', 'user', 'Latest screenshot', 2), key: `${TOOL_MEDIA_OBSERVATION_KEY}:2` },
+    ];
+
+    expect(lastUserQueryFromMessages(observations)).toBe('Latest screenshot');
   });
 });
 
