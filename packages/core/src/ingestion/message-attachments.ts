@@ -1,4 +1,5 @@
 import type { MessagePart, SessionMessage } from '../types.js';
+import { isToolMediaObservationMessage } from '@ppeng/agent-loop';
 import { estimateMessageTokens, estimateTokensFromText } from '../model/token-estimate.js';
 import type { AttachmentRecord } from './attachment-ingest-service.js';
 import { buildAttachmentCard, type AttachmentCardStore } from './attachment-card.js';
@@ -70,7 +71,10 @@ export function withAttachmentContent(
   historyTokens: number,
   options: AttachmentContentOptions = {}
 ): SessionMessage[] {
-  const latest = messages.findLast((message) => message.role === 'user');
+  let latest = messages.findLast((message) =>
+    message.role === 'user' && !isToolMediaObservationMessage(message)
+  );
+  if (!latest) latest = messages.findLast((message) => message.role === 'user');
   let remaining = Math.max(0, historyTokens - estimateMessageTokens(messages));
   return messages.map((message) => {
     if (message.role !== 'user') return message;

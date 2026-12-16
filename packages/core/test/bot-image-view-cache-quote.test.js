@@ -1,0 +1,163 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { prepareTurnInput } from '../dist/turn/prepare-turn-input.js';
+import { selectEpisodicMessages } from '../dist/model/episodic-selection.js';
+import { estimateMessageTokens } from '../dist/model/token-estimate.js';
+import { lastUserQueryFromMessages } from '../dist/session/context-compiler.js';
+import { selectCompactableClosedRange } from '../dist/session/auto-compact.js';
+import { withAttachmentContent } from '../dist/ingestion/message-attachments.js';
+import { embedReplyQuotes } from '../dist/reply-quote.js';
+import { buildImageViewCacheTag } from '../dist/runtime/l5-bindings.js';
+
+function session(id = 'cache-session') {
+  return {
+    id, title: 'image history', mode: 'chat', status: 'idle', agentId: 'bot',
+    background: false, todo: [], metadata: {}, createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z'
+  };
+}
+
+function message(id, role, parts, options = {}) {
+  return {
+    id, sessionId: options.sessionId ?? 'cache-session', role, parts,
+    createdAt: options.createdAt ?? '2026-01-01T00:00:00.000Z',
+    ...(options.seq === undefined ? {} : { seq: options.seq }),
+    ...(options.key ? { key: options.key } : {}),
+    ...(options.replyTo ? { replyTo: options.replyTo } : {})
+  };
+}
+
+const text = value => ({ type: 'text', text: value });
+const image = assetId => ({ type: 'image', assetId, mimeType: 'image/png' });
+const observation = id => message(id, 'user', [text('[Tool observations: media returned by tools, not a new user instruction.]'), image(`tool-${id}`)], { key: 'tool-media-observation' });
+
+test('image retention and contact-sheet changes invalidate the prepare view cache [AC:bot-multiimage-flow-fixes#AC-6]', async () => {
+  const folded = [message('user-1', 'user', [text('look'), image('img-a')])];
+  const sess = session();
+  let tier = 'hot';
+  let sheet = 'sheet-a';
+  let prepares = 0;
+  const assets = new Map([['img-a', { retentionTier: 'hot' }]]);
+  const exposure = { value: null };
+  const imageStore = {
+    getImageAsset: id => assets.get(id),
+    getAttachment: () => undefined,
+    getDaemonControl: () => exposure.value
+  };
+  const deps = {
+    store: {
+      getSession: () => sess,
+      foldMessages: () => folded,
+      getDaemonControl: () => null,
+      appendMessage: () => { throw new Error('unexpected append'); },
+      hideByKey: () => 0
+    },
+    autoCompact: async () => {}, claimNextStep: () => [],
+    applyFoldBudget: (_session, messages) => messages,
+    viewCacheTag: (currentSession, budgeted) => buildImageViewCacheTag(imageStore, currentSession, budgeted),
+    prepareView: async (_session, messages) => { prepares++; return messages; },
+    buildAppendix: async () => ''
+  };
+  for (const next of ['hot', 'cold', 'hot']) {
+    tier = next;
+    assets.set('img-a', { retentionTier: tier });
+    sess.metadata.imageWarmContactAssetId = sheet;
+    await prepareTurnInput(sess.id, deps);
+  }
+  exposure.value = { revoked: true };
+  await prepareTurnInput(sess.id, deps);
+  sheet = 'sheet-b';
+  sess.metadata.imageWarmContactAssetId = sheet;
+  await prepareTurnInput(sess.id, deps);
+  assert.equal(prepares, 5, 'tier transitions, shared exposure, and contact sheet changes rebuild the view');
+});
+
+test('reply target changes invalidate the prepare view cache [AC:bot-multiimage-flow-fixes#AC-6]', async () => {
+  const quotedA = message('reply-a', 'assistant', [text('first')]);
+  const quotedB = message('reply-b', 'assistant', [text('second')]);
+  const user = message('reply-user', 'user', [text('question')], { replyTo: { messageId: quotedA.id, excerpt: 'first' } });
+  const sess = session('reply-cache-session');
+  let prepares = 0;
+  const deps = {
+    store: {
+      getSession: () => sess,
+      foldMessages: () => [user],
+      readHistoryById: (_sid, id) => id === quotedA.id ? quotedA : quotedB,
+      appendMessage: () => { throw new Error('unexpected append'); },
+      hideByKey: () => 0
+    },
+    autoCompact: async () => {}, claimNextStep: () => [],
+    prepareView: async (_session, messages) => { prepares++; return messages; },
+    buildAppendix: async () => ''
+  };
+  await prepareTurnInput(sess.id, deps);
+  user.replyTo = { messageId: quotedB.id, excerpt: 'second' };
+  await prepareTurnInput(sess.id, deps);
+  assert.equal(prepares, 2);
+});
+
+test('cold images are cheap to episodic selection and intermediate episode requests survive [AC:bot-multiimage-flow-fixes#AC-6]', () => {
+  const start = Date.parse('2026-01-01T00:00:00.000Z');
+  const messages = [];
+  for (let episode = 0; episode < 4; episode++) {
+    const at = new Date(start + episode * 10 * 60_000).toISOString();
+    messages.push(message(`user-${episode}`, 'user', [text(`episode-${episode}`), image(`img-${episode}`)], { createdAt: at }));
+    messages.push(message(`assistant-${episode}`, 'assistant', [text(`answer-${episode}`)], { createdAt: new Date(Date.parse(at) + 1000).toISOString() }));
+  }
+  const isColdImage = () => true;
+  const coldTokens = estimateMessageTokens([messages[0]], { isColdImage });
+  const hotTokens = estimateMessageTokens([messages[0]]);
+  assert.ok(coldTokens < 20 && hotTokens >= 1200, 'cold image estimate is a short archived-image placeholder instead of 1200 tokens');
+  const selected = selectEpisodicMessages(messages, 80, { minRecentMessages: 1, isColdImage });
+  assert.ok(selected.some(item => item.id === 'user-1'), 'intermediate episode first user request remains represented');
+  const allCold = selectEpisodicMessages(messages, 1000, { isColdImage });
+  assert.equal(allCold.length, messages.length, 'cold images do not prematurely prune history');
+});
+
+test('tool-media observations do not replace the human query, compaction anchor, or attachment expansion anchor [AC:bot-multiimage-flow-fixes#AC-6]', () => {
+  const human = message('human', 'user', [text('real question')], { seq: 3 });
+  const lastHuman = message('latest-human', 'user', [text('latest question'), { type: 'text', text: 'ref', attachmentRefs: [{ id: 'att-1' }] }], { seq: 8 });
+  const observed = { ...observation('obs-2'), seq: 9 };
+  assert.equal(lastUserQueryFromMessages([human, observed]), 'real question');
+  const compact = selectCompactableClosedRange([
+    message('system', 'system', [text('instructions')], { seq: 1 }),
+    message('old', 'user', [text('old')], { seq: 2 }),
+    human,
+    message('answer', 'assistant', [text('answer')], { seq: 4 }),
+    lastHuman,
+    observed
+  ], 1);
+  assert.ok(compact, 'older prefix is compactable');
+  assert.ok(!compact.older.some(item => item.id === 'latest-human'), 'human user turn stays protected');
+  assert.equal(selectCompactableClosedRange([message('system-only', 'system', [text('instructions')], { seq: 1 }), observed], 1), null);
+
+  const row = { id: 'att-1', sessionId: 'cache-session', fileName: 'own.png', imageAssetId: 'human-image', mimeType: 'image/png', status: 'ready' };
+  const lookup = {
+    getAttachment: id => id === row.id ? row : undefined,
+    listSentAttachments: () => [row],
+    getImageAsset: id => id === 'human-image' ? { id, retentionTier: 'hot', kind: 'original' } : undefined
+  };
+  const expanded = withAttachmentContent([lastHuman, observed], 'cache-session', lookup, 10000);
+  assert.ok(expanded.find(item => item.id === 'latest-human').parts.some(part => part.type === 'image' && part.assetId === 'human-image'));
+  const observationOnly = withAttachmentContent([observed], 'cache-session', lookup, 10000);
+  assert.equal(observationOnly[0].parts.some(part => part.type === 'image' && part.assetId === 'human-image'), false);
+});
+
+ test('assistant text and pure-image quotes carry image parts into the model view [AC:bot-multiimage-flow-fixes#AC-7]', async () => {
+  const quotedText = message('quoted-text', 'assistant', [text('bot answer'), image('quoted-a')]);
+  const user = message('user-text', 'user', [text('explain this'), image('quoted-a')], { replyTo: { messageId: quotedText.id, excerpt: 'answer' } });
+  const quotedImage = message('quoted-image', 'assistant', [image('quoted-b')]);
+  const userImage = message('user-image', 'user', [text('what is this?')], { replyTo: { messageId: quotedImage.id, excerpt: '' } });
+  const view = embedReplyQuotes([quotedText, user, userImage], id => id === quotedImage.id ? quotedImage : undefined);
+  const withText = view.find(item => item.id === user.id);
+  assert.ok(withText.parts.some(part => part.type === 'text' && part.text.includes('[reply-quote]')));
+  assert.ok(withText.parts.some(part => part.type === 'text' && part.text.includes('Quoted reply images: quoted-a')));
+  assert.equal(withText.parts.filter(part => part.type === 'image' && part.assetId === 'quoted-a').length, 1, 'existing same image is deduplicated');
+  const pure = view.find(item => item.id === userImage.id);
+  assert.ok(pure.parts.some(part => part.type === 'text' && part.text.includes('[reply-quote]')));
+  assert.ok(pure.parts.some(part => part.type === 'text' && part.text.includes('Quoted reply images: quoted-b')));
+  assert.ok(pure.parts.some(part => part.type === 'image' && part.assetId === 'quoted-b'), 'pure-image quote is not skipped');
+  const foldedUser = { ...userImage, id: 'folded-user' };
+  const outsideWindow = embedReplyQuotes([foldedUser], id => id === quotedImage.id ? quotedImage : undefined)[0];
+  assert.ok(outsideWindow.parts.some(part => part.type === 'image' && part.assetId === 'quoted-b'));
+});

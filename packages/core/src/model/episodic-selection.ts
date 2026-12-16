@@ -19,6 +19,7 @@
  */
 
 import type { SessionMessage } from '../types.js';
+import { isToolMediaObservationMessage } from '@ppeng/agent-loop';
 import { estimateMessageTokens } from './token-estimate.js';
 import {
   computeCognitiveMetrics,
@@ -125,7 +126,10 @@ function groupIntoEpisodes(messages: SessionMessage[]): SessionMessage[][] {
 /**
  * Creates a compact summary of an episode by selecting representative messages.
  */
-function summarizeEpisode(episode: SessionMessage[]): EpisodeSummary {
+function summarizeEpisode(
+  episode: SessionMessage[],
+  isColdImage?: (assetId: string) => boolean
+): EpisodeSummary {
   const result: EpisodeSummary = {
     startIndex: 0,
     endIndex: episode.length - 1,
@@ -134,7 +138,7 @@ function summarizeEpisode(episode: SessionMessage[]): EpisodeSummary {
 
   // Find first user message (sets episode context)
   for (const msg of episode) {
-    if (msg.role === 'user') {
+    if (msg.role === 'user' && !isToolMediaObservationMessage(msg)) {
       result.firstUser = msg;
       break;
     }
@@ -167,7 +171,7 @@ function summarizeEpisode(episode: SessionMessage[]): EpisodeSummary {
   if (result.lastToolResult && !selected.includes(result.lastToolResult)) {
     selected.push(result.lastToolResult);
   }
-  result.tokens = estimateMessageTokens(selected);
+  result.tokens = estimateMessageTokens(selected, isColdImage ? { isColdImage } : undefined);
 
   return result;
 }
@@ -187,9 +191,11 @@ export function selectEpisodicMessages(
     minRecentMessages?: number;
     /** Always include first episode's first user message (initial context). */
     includeInitialContext?: boolean;
+    isColdImage?: (assetId: string) => boolean;
   }
 ): SessionMessage[] {
-  if (estimateMessageTokens(messages) <= maxTokens) return messages;
+  const estimateOptions = options?.isColdImage ? { isColdImage: options.isColdImage } : undefined;
+  if (estimateMessageTokens(messages, estimateOptions) <= maxTokens) return messages;
   const selected = selectHistoricalEpisodes(messages, maxTokens, options);
   // The history budget may evict old episodes, never the active request, its
   // tool waves, the leading instructions or the rolling summary. Compaction, not
@@ -203,7 +209,10 @@ function pinnedIds(messages: SessionMessage[]): Set<string> {
   let leading = 0;
   while (leading < messages.length && messages[leading]!.role === 'system') ids.add(messages[leading++]!.id);
   for (const message of messages) if (message.key === 'compact-summary') ids.add(message.id);
-  const latestUser = messages.findLastIndex(message => message.role === 'user');
+  let latestUser = messages.findLastIndex(message =>
+    message.role === 'user' && !isToolMediaObservationMessage(message)
+  );
+  if (latestUser < 0) latestUser = messages.findLastIndex(message => message.role === 'user');
   if (latestUser >= 0) for (const message of messages.slice(latestUser)) ids.add(message.id);
   return ids;
 }
@@ -267,6 +276,17 @@ function keepSelectionValid(messages: SessionMessage[], selected: Set<string>): 
   return messages.filter(message => ids.has(message.id));
 }
 
+function closedSelectionTokens(
+  messages: SessionMessage[],
+  selectedIds: ReadonlySet<string>,
+  estimateOptions?: { isColdImage: (assetId: string) => boolean }
+): number {
+  const pinned = pinnedIds(messages);
+  const ids = new Set([...selectedIds, ...pinned]);
+  closeToolWaves(messages, ids, pinned);
+  return estimateMessageTokens(messages.filter(message => ids.has(message.id)), estimateOptions);
+}
+
 function selectHistoricalEpisodes(
   messages: SessionMessage[],
   maxTokens: number,
@@ -276,6 +296,7 @@ function selectHistoricalEpisodes(
 
   const minRecent = options?.minRecentMessages ?? 8;
   const includeInitial = options?.includeInitialContext ?? true;
+  const estimateOptions = options?.isColdImage ? { isColdImage: options.isColdImage } : undefined;
 
   // If we have few messages, return all
   if (messages.length <= minRecent) {
@@ -295,10 +316,10 @@ function selectHistoricalEpisodes(
     return messages.slice(-minRecent);
   }
 
-  const lastEpisodeTokens = estimateMessageTokens(lastEpisode);
+  const lastEpisodeTokens = estimateMessageTokens(lastEpisode, estimateOptions);
 
   // Check if we can fit everything
-  const totalTokens = estimateMessageTokens(messages);
+  const totalTokens = estimateMessageTokens(messages, estimateOptions);
   if (totalTokens <= maxTokens) {
     return messages;
   }
@@ -316,7 +337,7 @@ function selectHistoricalEpisodes(
   const episodeSummaries: Array<{ episode: SessionMessage[]; summary: EpisodeSummary }> = [];
 
   for (const episode of olderEpisodes) {
-    const summary = summarizeEpisode(episode);
+    const summary = summarizeEpisode(episode, options?.isColdImage);
     episodeSummaries.push({ episode, summary });
   }
 
@@ -324,8 +345,11 @@ function selectHistoricalEpisodes(
   if (includeInitial && episodeSummaries.length > 0) {
     const firstSummary = episodeSummaries[0]?.summary;
     if (firstSummary?.firstUser) {
-      selected.push(firstSummary.firstUser);
-      usedTokens += estimateMessageTokens([firstSummary.firstUser]);
+      const candidateIds = new Set([...selected.map(message => message.id), firstSummary.firstUser.id]);
+      if (closedSelectionTokens(messages, candidateIds, estimateOptions) <= budgetForOlder) {
+        selected.push(firstSummary.firstUser);
+        usedTokens = closedSelectionTokens(messages, new Set(selected.map(message => message.id)), estimateOptions);
+      }
     }
   }
 
@@ -338,6 +362,9 @@ function selectHistoricalEpisodes(
     if (!summary.firstUser && !summary.lastAssistant && !summary.lastToolResult) continue;
 
     const episodeMessages: SessionMessage[] = [];
+    if (summary.firstUser && !selected.includes(summary.firstUser)) {
+      episodeMessages.push(summary.firstUser);
+    }
     if (summary.lastAssistant && !selected.includes(summary.lastAssistant)) {
       episodeMessages.push(summary.lastAssistant);
     }
@@ -345,10 +372,14 @@ function selectHistoricalEpisodes(
       episodeMessages.push(summary.lastToolResult);
     }
 
-    const episodeTokens = estimateMessageTokens(episodeMessages);
-    if (usedTokens + episodeTokens <= budgetForOlder) {
+    const candidateIds = new Set([
+      ...selected.map(message => message.id),
+      ...episodeMessages.map(message => message.id)
+    ]);
+    const closedTokens = closedSelectionTokens(messages, candidateIds, estimateOptions);
+    if (closedTokens <= budgetForOlder) {
       selected.push(...episodeMessages);
-      usedTokens += episodeTokens;
+      usedTokens = closedTokens;
     }
   }
 
@@ -367,12 +398,14 @@ function selectHistoricalEpisodes(
  */
 export function estimateEpisodicCompression(
   messages: SessionMessage[],
-  maxTokens: number
+  maxTokens: number,
+  options?: { isColdImage?: (assetId: string) => boolean }
 ): { originalTokens: number; selectedTokens: number; episodeCount: number } {
-  const originalTokens = estimateMessageTokens(messages);
+  const estimateOptions = options?.isColdImage ? { isColdImage: options.isColdImage } : undefined;
+  const originalTokens = estimateMessageTokens(messages, estimateOptions);
   const episodes = groupIntoEpisodes(messages);
-  const selected = selectEpisodicMessages(messages, maxTokens);
-  const selectedTokens = estimateMessageTokens(selected);
+  const selected = selectEpisodicMessages(messages, maxTokens, options);
+  const selectedTokens = estimateMessageTokens(selected, estimateOptions);
 
   return {
     originalTokens,
@@ -393,6 +426,7 @@ export function selectEpisodicMessagesWithCognitiveState(
     cognitivePhase?: CognitivePhase;
     /** Override metrics computation. */
     metrics?: CognitiveMetrics;
+    isColdImage?: (assetId: string) => boolean;
   }
 ): {
   selected: SessionMessage[];
@@ -431,7 +465,8 @@ export function selectEpisodicMessagesWithCognitiveState(
     if (errorMessages.length > 0) {
       const selected = selectEpisodicMessages(messages, maxTokens, {
         minRecentMessages: params.minRecentMessages,
-        includeInitialContext: params.includeInitialContext
+        includeInitialContext: params.includeInitialContext,
+        isColdImage: options?.isColdImage
       });
 
       // Ensure error messages are included, each with the tool call it answers.
@@ -458,7 +493,8 @@ export function selectEpisodicMessagesWithCognitiveState(
   // Standard episodic selection with cognitive-adapted parameters
   const selected = selectEpisodicMessages(messages, maxTokens, {
     minRecentMessages: params.minRecentMessages,
-    includeInitialContext: params.includeInitialContext
+    includeInitialContext: params.includeInitialContext,
+    isColdImage: options?.isColdImage
   });
 
   return {
