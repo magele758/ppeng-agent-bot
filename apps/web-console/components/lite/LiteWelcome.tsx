@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import type { MessageKey } from '@/lib/i18n';
 import { useI18n } from '@/lib/i18n';
 import { LITE_FULL_CONSOLE_LINKS } from '@/lib/lite/types';
@@ -42,9 +43,9 @@ function SetupCard() {
         <h2 className="lite-setup-card__title">{t('lite.modelUnconfiguredTitle')}</h2>
         <p className="lite-setup-card__text">{t('lite.modelUnconfiguredBody')}</p>
       </div>
-      <a className="lite-btn lite-btn--secondary lite-btn--sm" href={LITE_FULL_CONSOLE_LINKS.models}>
+      <Link prefetch={false} className="lite-btn lite-btn--secondary lite-btn--sm" href={LITE_FULL_CONSOLE_LINKS.models}>
         {t('lite.modelUnconfiguredAction')}
-      </a>
+      </Link>
     </aside>
   );
 }

@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import type { Dispatch, RefObject, SetStateAction } from 'react';
 import { useI18n } from '@/lib/i18n';
@@ -75,10 +76,10 @@ export function LiteModelMenu({
       {options.map((option) => (
         <ModelOption key={modelOptionValue(option)} option={option} selectedRef={selectedRef} onSelect={onSelect} />
       ))}
-      <a className="lite-model-setup-link" href={setupHref}>
+      <Link prefetch={false} className="lite-model-setup-link" href={setupHref}>
         {setupLabel}
         <LiteIcon name="external" />
-      </a>
+      </Link>
     </div>
   );
 }

@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useEffect, useState, type ReactNode } from 'react';
 import { useI18n } from '@/lib/i18n';
 import { LITE_FULL_CONSOLE_LINKS } from '@/lib/lite/types';
@@ -215,7 +216,7 @@ function BotSection({
     <section className="lite-sidebar__section">
       <div className="lite-sidebar__section-head">
         <h2 className="lite-sidebar__section-title">{t('lite.sectionBots')}</h2>
-        <a className="lite-sidebar__section-link" href={LITE_FULL_CONSOLE_LINKS.bots}>{t('lite.manageBots')}</a>
+        <Link prefetch={false} className="lite-sidebar__section-link" href={LITE_FULL_CONSOLE_LINKS.bots}>{t('lite.manageBots')}</Link>
       </div>
       <BotList
         bots={visible}
@@ -444,12 +445,12 @@ function SidebarFooter() {
 
 function FooterLink({ href, icon, label }: { href: string; icon: LiteIconName; label: string }) {
   return (
-    <a className="lite-sidebar__footer-link" href={href}>
+    <Link prefetch={false} className="lite-sidebar__footer-link" href={href}>
       <span className="lite-sidebar__footer-label">
         <LiteIcon name={icon} size={15} />
         <span>{label}</span>
       </span>
       <LiteIcon name="arrowRight" size={14} />
-    </a>
+    </Link>
   );
 }

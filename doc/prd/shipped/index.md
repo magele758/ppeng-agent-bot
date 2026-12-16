@@ -2,7 +2,7 @@
 
 # 已经开发的功能
 
-已实现 522 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
+已实现 523 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
 
 ## a2ui（1）
 
@@ -692,6 +692,12 @@
 - `library-icloud-config` iCloud 知识库目录可以保存，不存在的目录要说明找不到
 - `library-index-keeps-serving` 资料目录很多时保存和健康检查仍然能返回
 - `library-index-yield` 保存知识库目录不堵住访问
+
+## lite（1）
+
+需求正文见 [other](other.md)。
+
+- `lite-minimal-console` 极简风格独立前端体系 (/lite) 与配置共享
 
 ## literal（1）
 

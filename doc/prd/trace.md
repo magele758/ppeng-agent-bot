@@ -3451,6 +3451,15 @@ iCloud 知识库目录可以保存，不存在的目录要说明找不到
 - `apps/daemon/test/library-index-yield.test.ts`
 - `packages/core/test/library-index.test.js`
 
+### lite-minimal-console
+
+极简风格独立前端体系 (/lite) 与配置共享
+
+- `apps/web-console/components/lite/LiteSidebar.test.ts`
+- `apps/web-console/components/lite/LiteWorkspace.test.ts`
+- `apps/web-console/lib/lite/session-list.test.ts`
+- `apps/web-console/styles/lite.test.ts`
+
 ### live-bot-quality
 
 真实 Bot 任务评估与版本准入

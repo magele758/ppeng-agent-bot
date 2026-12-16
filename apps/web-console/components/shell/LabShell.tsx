@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { CONSOLE_MODES, type ConsoleMode } from '@/lib/console-mode';
 import { useI18n } from '@/lib/i18n';
 import { isPlaySection } from '@/lib/nav';
@@ -99,6 +100,15 @@ export function LabShell({ authUser }: { authUser: AuthUser | null }) {
                 <span className="lab-rail__label">{t('nav.configureModel')}</span>
               </button>
               <ConsoleModeToggle />
+              <Link
+                className="btn btn-ghost btn-sm lab-rail__tool"
+                href="/lite"
+                prefetch={false}
+                data-testid="switch-to-lite"
+                title={t('lite.switchToLiteHint')}
+              >
+                {t('lite.switchToLite')}
+              </Link>
               <LanguageToggle compact={collapsed} />
               <SkinToggle />
               <ThemeToggle />

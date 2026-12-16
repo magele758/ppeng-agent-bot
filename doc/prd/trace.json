@@ -3916,6 +3916,16 @@
       ]
     },
     {
+      "id": "lite-minimal-console",
+      "title": "极简风格独立前端体系 (/lite) 与配置共享",
+      "tests": [
+        "apps/web-console/components/lite/LiteSidebar.test.ts",
+        "apps/web-console/components/lite/LiteWorkspace.test.ts",
+        "apps/web-console/lib/lite/session-list.test.ts",
+        "apps/web-console/styles/lite.test.ts"
+      ]
+    },
+    {
       "id": "live-bot-quality",
       "title": "真实 Bot 任务评估与版本准入",
       "tests": [
