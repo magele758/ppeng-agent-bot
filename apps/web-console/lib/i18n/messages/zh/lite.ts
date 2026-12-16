@@ -91,6 +91,7 @@ export const lite = {
   errorSteerFailed: '补充消息未能送达，请重试',
   errorDeleteFailed: '删除对话失败',
   errorOpenBotFailed: '打开 Bot 对话失败',
+  errorModelUpdateFailed: '切换模型失败：{detail}',
   dismiss: '关闭提示',
   botBadge: 'Bot',
   imageAltFallback: '对话图片',

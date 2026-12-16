@@ -1,8 +1,8 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 522,
-    "approved": 4,
+    "implemented": 523,
+    "approved": 3,
     "draft": 13,
     "retired": 6
   },
@@ -2353,6 +2353,13 @@
       "file": "acceptance/library-index-yield.yaml"
     },
     {
+      "id": "lite-minimal-console",
+      "title": "极简风格独立前端体系 (/lite) 与配置共享",
+      "requirement": "给项目前端界面加一个新的页面体系，老的保留，新建一套（全部重建），用极简风格来使用，\n配置也尽量少，可以去当前复杂模式里去配置，2套页面配置复用，新的页面风格要求极简，\n只保留核心功能即可。",
+      "verificationStage": "software",
+      "file": "acceptance/lite-minimal-console.yaml"
+    },
+    {
       "id": "literal-tool-identifiers",
       "title": "保留完整查询标识符并以成功读取作为保存依据",
       "requirement": "排查修复下这个问题",
@@ -3678,14 +3685,6 @@
       "requirement": "你从我这个项目实际的运行日志来分析，看看我的使用方式和目前bot的模式，再review下你给的优化建议，看看是否能更好的满足的我bot模式的需求",
       "verificationStage": "software",
       "file": "acceptance/bot-watch-work-continuity.yaml"
-    },
-    {
-      "id": "lite-minimal-console",
-      "title": "极简风格独立前端体系 (/lite) 与配置共享",
-      "status": "approved",
-      "requirement": "给项目前端界面加一个新的页面体系，老的保留，新建一套（全部重建），用极简风格来使用，\n配置也尽量少，可以去当前复杂模式里去配置，2套页面配置复用，新的页面风格要求极简，\n只保留核心功能即可。",
-      "verificationStage": "software",
-      "file": "acceptance/lite-minimal-console.yaml"
     },
     {
       "id": "multi-machine-production-readiness",

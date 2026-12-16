@@ -91,6 +91,7 @@ export const lite = {
   errorSteerFailed: 'Could not deliver follow-up. Please try again.',
   errorDeleteFailed: 'Could not delete conversation',
   errorOpenBotFailed: 'Could not open bot session',
+  errorModelUpdateFailed: 'Could not switch models: {detail}',
   dismiss: 'Dismiss',
   botBadge: 'Bot',
   imageAltFallback: 'Conversation image',

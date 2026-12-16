@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useEffect } from 'react';
 import type { Locale } from '@/lib/i18n';
 import type { MessageKey } from '@/lib/i18n';
@@ -156,9 +157,9 @@ function SegmentIcon({ icon }: { icon?: LiteIconName }) {
 
 function PrefsLink({ href, label }: { href: string; label: string }) {
   return (
-    <a className="lite-popover__link" href={href}>
+    <Link prefetch={false} className="lite-popover__link" href={href}>
       <span>{label}</span>
       <LiteIcon name="external" size={14} />
-    </a>
+    </Link>
   );
 }

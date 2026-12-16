@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useState } from 'react';
 import type { Locale } from '@/lib/i18n';
 import { useI18n } from '@/lib/i18n';
@@ -110,10 +111,10 @@ function SidebarToggle({ expanded, onToggle }: { expanded: boolean; onToggle: ()
 function ConsoleSwitch() {
   const { t } = useI18n();
   return (
-    <a className="lite-console-switch" href={LITE_FULL_CONSOLE_LINKS.home} title={t('lite.switchToFullHint')}>
+    <Link title={t('lite.switchToFullHint')} prefetch={false} className="lite-console-switch" href={LITE_FULL_CONSOLE_LINKS.home}>
       <span>{t('lite.switchToFull')}</span>
       <LiteIcon name="external" size={14} />
-    </a>
+    </Link>
   );
 }
 
