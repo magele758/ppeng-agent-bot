@@ -63,6 +63,10 @@ export function useLiteWorkspace(): WorkspaceController {
     await selection.refreshSession(sessionId);
   };
   const openBot = async (botId: string) => {
+    if (selectedBotAlreadyOpen(overview.bots, selectedSessionId, botId)) {
+      chrome.setMobileDrawerOpen(false);
+      return;
+    }
     const epoch = navigate(null, true);
     await selection.openBot(botId, epoch);
   };
@@ -73,6 +77,7 @@ export function useLiteWorkspace(): WorkspaceController {
     await decideLiteApproval(approvalId, decision);
     overview.removeApproval(approvalId);
     await selection.refreshOverview();
+    await refreshOpenSession(selection, selectedSessionId);
   };
   const sendPrompt = (payload: LiteSubmitPayload) => {
     if (!turn.isBusy) transcript.invalidateRead();
@@ -116,6 +121,36 @@ export function useLiteWorkspace(): WorkspaceController {
 
 type ShowError = (key: MessageKey, detail?: string) => void;
 
+function selectedBotAlreadyOpen(
+  bots: readonly { id: string; canonicalSessionId?: string | null }[],
+  sessionId: string | null,
+  botId: string,
+): boolean {
+  const match = bots.find((bot) => bot.id === botId);
+  if (!match?.canonicalSessionId) return false;
+  return match.canonicalSessionId === sessionId;
+}
+
+function refreshOpenSession(selection: Selection, sessionId: string | null): Promise<void> {
+  if (!sessionId) return Promise.resolve();
+  return selection.refreshSession(sessionId);
+}
+
+function reportModelSaveError(
+  current: string | null,
+  sessionId: string,
+  onError: ShowError,
+  error: unknown,
+): void {
+  if (current !== sessionId) return;
+  onError('lite.errorModelUpdateFailed', errorText(error));
+}
+
+function errorText(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  return String(error);
+}
+
 function useLiteSelection(onError: ShowError) {
   const [view, setView] = useState({ sessionId: null as string | null, openingBot: false, epoch: 0 });
   const sessionRef = useRef<string | null>(null);
@@ -145,7 +180,7 @@ function useLiteSelection(onError: ShowError) {
   };
   const adoptSession = (session: SessionSummary) => {
     sessionRef.current = session.id;
-    recordSession(session);
+    overview.commitSession(session);
     setView({ sessionId: session.id, openingBot: false, epoch: epoch.current });
   };
   const openBot = async (botId: string, openingEpoch: number) => {
@@ -221,7 +256,7 @@ function useWorkspacePolling(selection: Selection, turn: ReturnType<typeof useLi
       });
       initialRead.current = false;
       const sessionId = sessionRef.current;
-      if (!sessionId || turnRef.current.hasLocalTurn) return;
+      if (!sessionId || turnRef.current.hasLiveTurn()) return;
       try {
         const refreshed = await refreshTranscript(sessionId);
         if (refreshed) turnRef.current.reconcilePolledTurn(sessionId);
@@ -257,7 +292,7 @@ function useLiteModel(selection: Selection, onError: ShowError) {
     try {
       await write;
     } catch (error) {
-      if (sessionRef.current === sessionId) onError('lite.errorModelUpdateFailed', String(error));
+      reportModelSaveError(sessionRef.current, sessionId, onError, error);
     } finally {
       pending.current.delete(sessionId);
       setSaving(new Set(pending.current.keys()));

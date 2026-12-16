@@ -62,8 +62,10 @@ export function extractSseSessionId(event: string, payload: LiteSsePayload): str
 }
 
 export function isTerminalSseEvent(event: string, payload: LiteSsePayload): boolean {
-  if (event === 'result' || event === 'error') return true;
-  return event === 'model' && payload.type === 'done';
+  // Multi-step tool runs emit model `done` (stopReason tool_use) mid-turn.
+  // Only result/error close the HTTP stream.
+  void payload;
+  return event === 'result' || event === 'error';
 }
 
 export function applyLiteSseEvent(
@@ -222,13 +224,18 @@ function reasoningSegment(segments: readonly LiteStreamSegment[], text: string):
   return { kind: 'reasoning', id, text };
 }
 
+function toolDisplayName(name: string | undefined): string {
+  if (name?.trim()) return name;
+  return '';
+}
+
 function toolStartSegment(segments: readonly LiteStreamSegment[], payload: LiteSsePayload): LiteStreamSegment {
   const id = nextSegmentId(segments);
   return {
     kind: 'tool',
     id,
     toolCallId: payload.toolCallId || id,
-    name: payload.name || 'unknown',
+    name: toolDisplayName(payload.name),
     args: '',
   };
 }

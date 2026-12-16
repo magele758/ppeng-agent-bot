@@ -1,21 +1,45 @@
 import { loginFailureLocksLab } from '@/lib/api';
-import { uploadLiteImageBase64 } from '@/lib/lite/api';
+import { createLiteChatSession, uploadLiteImageBase64 } from '@/lib/lite/api';
 import { isTerminalSseEvent } from '@/lib/lite/stream-reducer';
 import type { LitePendingImage, LiteSsePayload } from '@/lib/lite/types';
+import type { ModelRef } from '@/lib/model-providers';
+import type { SessionSummary } from '@/lib/types';
 import { feedSseBuffer } from '@/lib/sse';
 
 export class LiteImageUploadError extends Error {}
 
+export function createLiteTurnSession(
+  input: { title: string; modelRef?: ModelRef | null },
+  signal?: AbortSignal,
+): Promise<SessionSummary> {
+  return callWithSignal(createLiteChatSession, [input], signal);
+}
+
 export async function uploadLiteTurnImages(
   sessionId: string,
   images: readonly LitePendingImage[],
+  signal?: AbortSignal,
 ): Promise<string[]> {
   try {
-    const assets = await Promise.all(images.map((image) => uploadLiteImageBase64(sessionId, image)));
+    const assets = await Promise.all(images.map((image) => uploadLiteTurnImage(sessionId, image, signal)));
     return assets.map((asset) => asset.id);
   } catch {
     throw new LiteImageUploadError();
   }
+}
+
+function uploadLiteTurnImage(sessionId: string, image: LitePendingImage, signal?: AbortSignal) {
+  return callWithSignal(uploadLiteImageBase64, [sessionId, image] as const, signal);
+}
+
+function callWithSignal<A extends unknown[], T>(
+  fn: (...args: A) => Promise<T>,
+  args: A,
+  signal?: AbortSignal,
+): Promise<T> {
+  if (!signal) return fn(...args);
+  const signaled = fn as unknown as (...args: [...A, AbortSignal]) => Promise<T>;
+  return signaled(...args, signal);
 }
 
 export async function openLiteTurnStream(
@@ -77,11 +101,14 @@ function readLiteEventPayload(value: unknown): LiteSsePayload {
 
 async function throwStreamRequestError(response: Response): Promise<never> {
   const body = await streamErrorBody(response);
-  if (loginFailureLocksLab(response.status, body)) {
-    window.dispatchEvent(new CustomEvent('ppeng-login-required', { detail: { loginRequired: true } }));
-  }
+  if (loginFailureLocksLab(response.status, body)) dispatchLoginRequired();
   const message = body?.error;
   throw new Error(typeof message === 'string' ? message : `HTTP ${response.status}`);
+}
+
+function dispatchLoginRequired(): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent('ppeng-login-required', { detail: { loginRequired: true } }));
 }
 
 async function streamErrorBody(
