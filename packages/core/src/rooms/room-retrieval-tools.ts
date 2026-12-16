@@ -299,6 +299,44 @@ async function windowedMaterial(
   }
 }
 
+function boundImagePayload(
+  materialId: string,
+  bound: { id: string; mimeType: string }
+): ToolExecutionResult {
+  const body = `Bound image ${bound.id}`;
+  return {
+    ok: true,
+    content: JSON.stringify({
+      materialId,
+      name: bound.id,
+      text: fenceExternalContent({ source: 'attachment', label: materialId, body }),
+      offset: 0,
+      nextOffset: null,
+      totalChars: body.length,
+      imageAssetId: bound.id,
+      mimeType: bound.mimeType
+    }),
+    images: [{ type: 'image', assetId: bound.id, mimeType: bound.mimeType, retentionTier: 'hot' }]
+  };
+}
+
+function deletedUploaderImage(
+  store: SqliteStateStore,
+  context: RunContext,
+  messages: readonly RoomTranscriptMessage[],
+  materialId: string
+): ToolExecutionResult | undefined {
+  if (attachmentOf(store, materialId)) return undefined;
+  const linked = messages.some((message) => message.attachmentIds.includes(materialId));
+  if (!linked) return undefined;
+  const existing = store.listImageAssetsForSession(context.session.id).find((asset) =>
+    asset.kind === 'original' && asset.derivedFromIds.includes(materialId)
+  );
+  if (!existing) return undefined;
+  const bound = bindRoomImageToSession(store, existing, context.session.id, context.stateDir);
+  return boundImagePayload(materialId, bound);
+}
+
 function bindRoomMaterialImage(
   store: SqliteStateStore,
   attachment: RoomAttachment | undefined,
@@ -306,7 +344,7 @@ function bindRoomMaterialImage(
 ): { assetId: string; mimeType: string; images: ImagePart[] } | undefined {
   const sourceImage = attachment?.imageAssetId ? store.getImageAsset(attachment.imageAssetId) : undefined;
   if (!sourceImage) return undefined;
-  const bound = bindRoomImageToSession(store, sourceImage, context.session.id, context.stateDir);
+  const bound = bindRoomImageToSession(store, sourceImage, context.session.id, context.stateDir, attachment?.id);
   return {
     assetId: bound.id,
     mimeType: bound.mimeType,
@@ -448,6 +486,8 @@ export function createRoomRetrievalTools(store: SqliteStateStore): ToolContract<
       try {
         if (typeof args.materialId !== 'string' || !args.materialId.trim()) return { ok: false, content: 'materialId is required' };
         const { messages, principal } = messagesFor(store, context);
+        const recovered = deletedUploaderImage(store, context, messages, args.materialId);
+        if (recovered) return recovered;
         const options = {
           offset: args.offset as number | undefined,
           limit: args.limit as number | undefined,

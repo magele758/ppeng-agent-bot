@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { OpenAICompatibleAdapter } from '../dist/model/model-adapters.js';
 import { RawAgentRuntime } from '../dist/runtime.js';
+import { createAssembledLoop, prepareTurnInput as assembledPrepareTurnInput } from '@ppeng/agent-loop';
 import { prepareTurnInput } from '../dist/turn/prepare-turn-input.js';
+import { l5ToAssembledIo } from '../dist/runtime/l5-bindings.js';
 import { selectEpisodicMessages } from '../dist/model/episodic-selection.js';
 import { estimateMessageTokens } from '../dist/model/token-estimate.js';
 import { lastUserQueryFromMessages } from '../dist/session/context-compiler.js';
@@ -270,4 +272,138 @@ test('default agent-loop kernel forwards viewCacheTag and persists tool-media-ob
     lastMsgs.some((m) => m.parts.some((p) => p.type === 'text' && p.text.includes(`[archived image ${imgId}]`))),
     'agent-loop kernel invalidated prepare view cache when image tier changed to cold'
   );
+});
+
+test('prepare reloads the stored session after compaction [AC:bot-multiimage-flow-fixes#AC-5]', async () => {
+  const folded = [message('user-live', 'user', [text('look'), image('img-live')], { sessionId: 'live-reload' })];
+  const stale = session('live-reload');
+  stale.metadata = { imageWarmContactAssetId: 'sheet-old' };
+  const live = {
+    ...stale,
+    summary: 'compacted away',
+    updatedAt: '2026-02-02T00:00:00.000Z',
+    metadata: {}
+  };
+  let stored = stale;
+  const seen = [];
+  const packed = await prepareTurnInput(stale.id, {
+    store: {
+      getSession: () => stored,
+      foldMessages: () => folded,
+      appendMessage: () => { throw new Error('unexpected append'); },
+      hideByKey: () => 0
+    },
+    autoCompact: async () => { stored = live; },
+    claimNextStep: () => [],
+    applyFoldBudget: (current, messages) => { seen.push(current); return messages; },
+    viewCacheTag: (current) => { seen.push(current); return String(current.metadata?.imageWarmContactAssetId ?? ''); },
+    prepareView: async (current, messages) => { seen.push(current); return messages; },
+    appendixCacheTag: (current) => { seen.push(current); return 'skills'; },
+    buildAppendix: async (current) => { seen.push(current); return ''; }
+  });
+  assert.equal(seen.length, 5);
+  for (const current of seen) assert.equal(current, live);
+  assert.equal(packed.session, live);
+});
+
+test('pinned latest user is not double-counted against the episodic budget [AC:bot-multiimage-flow-fixes#AC-6]', () => {
+  const body = 'x'.repeat(216);
+  const filler = 'y'.repeat(400);
+  const start = Date.parse('2026-06-01T00:00:00.000Z');
+  const at = (minutes) => new Date(start + minutes * 60_000).toISOString();
+  const firstUser = message('first-user', 'user', [text(body)], { createdAt: at(0), sessionId: 'budget' });
+  const middle = message('middle-user', 'user', [text(filler)], { createdAt: at(10), sessionId: 'budget' });
+  const latestUser = message('latest-user', 'user', [text(body)], { createdAt: at(20), sessionId: 'budget' });
+  assert.equal(estimateMessageTokens([firstUser, latestUser]), 116);
+  assert.ok(estimateMessageTokens([firstUser, middle, latestUser]) > 120);
+  const selected = selectEpisodicMessages([firstUser, middle, latestUser], 120, {
+    minRecentMessages: 1,
+    includeInitialContext: true
+  });
+  assert.ok(selected.some((item) => item.id === 'first-user'), 'firstUser stays inside the 120 token budget');
+  assert.ok(selected.some((item) => item.id === 'latest-user'));
+  assert.equal(selected.some((item) => item.id === 'middle-user'), false);
+});
+
+test('default agent-loop viewCacheTag invalidates identical folds and memory uses the human question [AC:bot-multiimage-flow-fixes#AC-6]', async (t) => {
+  const dir = createTempDir(t, 'assembled-identical-fold-');
+  const runtime = new RawAgentRuntime({
+    repoRoot: dir,
+    stateDir: dir,
+    modelAdapter: {
+      name: 'stub',
+      async runTurn() {
+        return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'unused' }] };
+      }
+    }
+  });
+  t.after(() => runtime.destroy());
+  const bot = runtime.createBot({ name: 'Identical Fold Bot' });
+  const sid = runtime.openBot(bot.id).sessionId;
+  const human = 'what changed in the screenshot';
+  const dataBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aLl0AAAAASUVORK5CYII=';
+  const shot = await runtime.ingestImageBase64(sid, { dataBase64, mimeType: 'image/png' });
+  const sheet = await runtime.ingestImageBase64(sid, { dataBase64, mimeType: 'image/png' });
+  runtime.store.appendMessage(sid, 'user', [text(human)]);
+  runtime.store.appendMessage(sid, 'user', [
+    text('[Tool observations: media returned by tools, not a new user instruction.]'),
+    image(shot.id)
+  ], { key: 'tool-media-observation' });
+  const foldBefore = JSON.stringify(runtime.store.foldMessages(sid));
+
+  const io = l5ToAssembledIo(runtime.l5(), sid);
+  const loop = await createAssembledLoop({ preset: 'max', io });
+  t.after(() => loop.close?.());
+  const host = loop.host;
+  assert.equal(typeof host.viewCacheTag, 'function');
+  assert.equal(typeof host.prepareMessagesForModel, 'function');
+  const session = runtime.store.getSession(sid);
+  const agent = runtime.store.getAgent(session.agentId);
+  let prepares = 0;
+  const queries = [];
+  const prepareView = async (current, messages) => {
+    prepares += 1;
+    return host.prepareMessagesForModel(current, messages);
+  };
+  const deps = {
+    store: host.store,
+    autoCompact: async () => {},
+    claimNextStep: () => [],
+    prepareView,
+    viewCacheTag: (current, messages) => host.viewCacheTag(current, messages),
+    applyFoldBudget: (current, folded) => host.applyFoldBudget ? host.applyFoldBudget(current, folded) : folded,
+    buildAppendix: async (current, pack) => {
+      queries.push(pack?.query ?? '');
+      return host.promptBuilder.buildMemoryAppendix({
+        sessionId: sid,
+        agent,
+        session: current,
+        repoRoot: dir,
+        workspaceRoot: dir
+      }, { query: pack?.query, stateDir: dir });
+    }
+  };
+
+  const hot = await assembledPrepareTurnInput(sid, deps);
+  const cached = await assembledPrepareTurnInput(sid, deps);
+  assert.equal(prepares, 1, 'identical folded messages reuse the prepare view');
+  assert.equal(JSON.stringify(hot.viewMessages), JSON.stringify(cached.viewMessages));
+  assert.ok(hot.viewMessages.some((item) => item.parts.some((part) => part.type === 'image' && part.assetId === shot.id)));
+
+  runtime.store.updateImageAsset(shot.id, { retentionTier: 'cold' });
+  const cold = await assembledPrepareTurnInput(sid, deps);
+  assert.equal(JSON.stringify(runtime.store.foldMessages(sid)), foldBefore);
+  assert.equal(prepares, 2, 'retentionTier alone invalidates viewCacheTag');
+  assert.ok(cold.viewMessages.some((item) => item.parts.some((part) =>
+    part.type === 'text' && part.text.includes(`[archived image ${shot.id}]`)
+  )));
+
+  runtime.mergeSessionMetadata(sid, { imageWarmContactAssetId: sheet.id });
+  const withSheet = await assembledPrepareTurnInput(sid, deps);
+  assert.equal(JSON.stringify(runtime.store.foldMessages(sid)), foldBefore);
+  assert.equal(prepares, 3, 'imageWarmContactAssetId alone invalidates viewCacheTag');
+  assert.ok(withSheet.viewMessages.some((item) => item.parts.some((part) => part.type === 'image' && part.assetId === sheet.id)));
+  assert.ok(queries.length >= 1);
+  assert.ok(queries.every((query) => query === human));
+  assert.equal(queries.some((query) => query.startsWith('[Tool observations:')), false);
 });
