@@ -98,9 +98,11 @@ export interface LiteStarterPrompt {
   prompt: string;
 }
 
-/** Navigation targets pointing into the existing full console. */
+/** Navigation targets pointing between the Minimalist default home and the Full console. */
 export const LITE_FULL_CONSOLE_LINKS = {
-  home: '/',
+  home: '/#/bot',
+  full: '/full',
+  lite: '/',
   settings: '/#/settings',
   models: '/#/settings/models',
   bots: '/#/agents/bots',
