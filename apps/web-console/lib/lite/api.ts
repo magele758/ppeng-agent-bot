@@ -3,6 +3,13 @@ import { sessionFeedSearch } from '../feed-window.ts';
 import type { ModelProvidersResponse, ModelRef } from '../model-providers.ts';
 import { approvalPostInit } from '../session-tool-grant.ts';
 import type { ApprovalItem, BotInfo, ChatMessage, SessionSummary } from '../types.ts';
+import {
+  isLiteImageBase64WithinLimit,
+  LITE_MAX_IMAGE_BYTES,
+  normalizeLiteImageMime,
+} from './session-list.ts';
+
+export type LiteRequestSignal = AbortSignal | { signal?: AbortSignal };
 
 export interface LiteBootstrapData {
   sessions: SessionSummary[];
@@ -22,11 +29,18 @@ function sessionPath(sessionId: string): string {
   return `/api/sessions/${encodeURIComponent(sessionId)}`;
 }
 
-function jsonWrite(method: 'POST' | 'PATCH', body: object): RequestInit {
+function resolveSignal(options?: LiteRequestSignal): AbortSignal | undefined {
+  if (!options) return undefined;
+  if ('aborted' in options) return options;
+  return options.signal;
+}
+
+function jsonWrite(method: 'POST' | 'PATCH', body: object, signal?: AbortSignal): RequestInit {
   return {
     method,
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body)
+    body: JSON.stringify(body),
+    ...(signal ? { signal } : {})
   };
 }
 
@@ -89,14 +103,30 @@ export async function updateLiteSessionModel(sessionId: string, modelRef: ModelR
   return session;
 }
 
+function validatedImagePayload(image: { dataBase64: string; mimeType: string }): {
+  dataBase64: string;
+  mimeType: string;
+} {
+  const mimeType = normalizeLiteImageMime(image.mimeType);
+  if (!mimeType) throw new Error(`Unsupported image mime: ${image.mimeType}`);
+  if (!isLiteImageBase64WithinLimit(image.dataBase64)) {
+    throw new Error(`Image exceeds limit of ${LITE_MAX_IMAGE_BYTES} bytes`);
+  }
+  return { dataBase64: image.dataBase64, mimeType };
+}
+
 export async function uploadLiteImageBase64(
   sessionId: string,
-  image: { dataBase64: string; mimeType: string }
+  image: { dataBase64: string; mimeType: string },
+  options?: LiteRequestSignal
 ): Promise<{ id: string; mimeType: string }> {
-  const { asset } = await api(`${sessionPath(sessionId)}/images/ingest-base64`, jsonWrite('POST', {
-    dataBase64: image.dataBase64,
-    mimeType: image.mimeType
-  })) as { asset: { id: string; mimeType: string } };
+  const signal = resolveSignal(options);
+  signal?.throwIfAborted();
+  const payload = validatedImagePayload(image);
+  const { asset } = await api(
+    `${sessionPath(sessionId)}/images/ingest-base64`,
+    jsonWrite('POST', payload, signal)
+  ) as { asset: { id: string; mimeType: string } };
   return asset;
 }
 

@@ -13,7 +13,27 @@ import { sessionActivityAt, sessionDateBucket } from '../session-groups.ts';
 import type { ApprovalItem, BotInfo, SessionSummary } from '../types.ts';
 import type { LiteDateGroupKey, LiteModelCatalogState, LiteSessionGroup } from './types.ts';
 
-export const LITE_MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+/**
+ * Matches daemon's default 2,000,000-byte JSON body cap on
+ * POST /api/sessions/:id/images/ingest-base64 (4/3 base64 inflation + JSON wrapper).
+ */
+export const LITE_MAX_IMAGE_BYTES = 1_400_000;
+export const LITE_MAX_IMAGE_BASE64_CHARS = Math.ceil(LITE_MAX_IMAGE_BYTES / 3) * 4;
+export const LITE_MAX_IMAGES_PER_MESSAGE = 8;
+
+/** Exact MIME set accepted by packages/core/src/image-assets.ts and apps/daemon/src/session-image.ts. */
+export const LITE_ALLOWED_IMAGE_MIMES = [
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+] as const;
+
+export type LiteAllowedImageMime = (typeof LITE_ALLOWED_IMAGE_MIMES)[number];
+
+export const LITE_IMAGE_ACCEPT = LITE_ALLOWED_IMAGE_MIMES.join(',');
+
+const ALLOWED_IMAGE_MIME_SET = new Set<string>(LITE_ALLOWED_IMAGE_MIMES);
 
 const DATE_GROUPS: readonly LiteDateGroupKey[] = ['today', 'week', 'earlier'];
 const RECENT_DATE_BUCKETS = new Set(['yesterday', 'week']);
@@ -103,4 +123,22 @@ export function filterSessionPendingApprovals(
 
 export function fileDataUrlToBase64(dataUrl: string): string {
   return dataUrl.replace(/^data:[^,]*;base64,/i, '');
+}
+
+export function normalizeLiteImageMime(mime: string): LiteAllowedImageMime | null {
+  const head = mime.toLowerCase().split(';')[0].trim();
+  if (!ALLOWED_IMAGE_MIME_SET.has(head)) return null;
+  return head as LiteAllowedImageMime;
+}
+
+export function isAllowedLiteImageMime(mime: string): boolean {
+  return normalizeLiteImageMime(mime) !== null;
+}
+
+export function isLiteImageWithinBytes(sizeBytes: number): boolean {
+  return sizeBytes >= 0 && sizeBytes <= LITE_MAX_IMAGE_BYTES;
+}
+
+export function isLiteImageBase64WithinLimit(dataBase64: string): boolean {
+  return dataBase64.length <= LITE_MAX_IMAGE_BASE64_CHARS;
 }

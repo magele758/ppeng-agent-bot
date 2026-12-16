@@ -11,7 +11,15 @@ import {
 import { pastedComposerFiles, type PastedDataLike } from '../../lib/composer-paste.ts';
 import type { MessageKey } from '../../lib/i18n/messages/types.ts';
 import { formatToolJsonPreview } from '../../lib/lite/message-parts.ts';
-import { fileDataUrlToBase64, LITE_MAX_IMAGE_BYTES } from '../../lib/lite/session-list.ts';
+import {
+  fileDataUrlToBase64,
+  isAllowedLiteImageMime,
+  isLiteImageBase64WithinLimit,
+  isLiteImageWithinBytes,
+  LITE_MAX_IMAGES_PER_MESSAGE,
+  normalizeLiteImageMime,
+  type LiteAllowedImageMime,
+} from '../../lib/lite/session-list.ts';
 import type { LitePendingImage, LiteSubmitPayload } from '../../lib/lite/types.ts';
 import { encodeModelValue, isEnvFallbackOption, type ModelPickerOption, type ModelRef } from '../../lib/model-providers.ts';
 import type { ApprovalItem } from '../../lib/types.ts';
@@ -41,9 +49,30 @@ export interface LiteApprovalFace {
   argsText: string;
 }
 
+export type LiteImageRejection = 'unsupported-type' | 'too-large' | 'limit-reached';
+
+export type LitePendingImageResult = LitePendingImage | 'unsupported-type' | 'too-large';
+
+export type LiteIngestDraft = LitePendingImage | LiteImageRejection | 'read-failed';
+
 export interface LiteIngestFlags {
+  unsupportedType?: boolean;
+  tooLarge?: boolean;
+  limitReached?: boolean;
+  readFailed?: boolean;
+}
+
+export interface LiteIngestBatch {
+  images: LitePendingImage[];
+  unsupportedType: boolean;
   tooLarge: boolean;
+  limitReached: boolean;
   readFailed: boolean;
+}
+
+export interface LiteImageMergeResult {
+  images: LitePendingImage[];
+  limitReached: boolean;
 }
 
 /** Enter sends; Shift+Enter and IME confirmation do not. */
@@ -111,16 +140,25 @@ export function composerPrimaryKey(busy: boolean): MessageKey {
 }
 
 export function imageWithinLimit(sizeBytes: number): boolean {
-  return sizeBytes <= LITE_MAX_IMAGE_BYTES;
+  return isLiteImageWithinBytes(sizeBytes);
 }
 
 export function imageFileName(name: string): string {
   return name.trim();
 }
 
-export function imageFileMime(type: string): string {
-  if (type.startsWith('image/')) return type;
-  return 'image/png';
+export function imageFileMime(type: string): LiteAllowedImageMime | null {
+  return normalizeLiteImageMime(type);
+}
+
+export function classifyComposerImage(
+  file: LiteImageSource,
+  remainingSlots: number,
+): LiteImageRejection | null {
+  if (!imageFileMime(file.type)) return 'unsupported-type';
+  if (!imageWithinLimit(file.size)) return 'too-large';
+  if (remainingSlots <= 0) return 'limit-reached';
+  return null;
 }
 
 export function pendingImageFromDataUrl(input: {
@@ -129,22 +167,31 @@ export function pendingImageFromDataUrl(input: {
   mimeType: string;
   dataUrl: string;
   sizeBytes: number;
-}): LitePendingImage | 'too-large' {
-  if (!imageWithinLimit(input.sizeBytes)) return 'too-large';
+}): LitePendingImageResult {
+  const mimeType = imageFileMime(input.mimeType);
+  if (!mimeType) return 'unsupported-type';
+  const dataBase64 = fileDataUrlToBase64(input.dataUrl);
+  if (!imageWithinLimit(input.sizeBytes) || !isLiteImageBase64WithinLimit(dataBase64)) return 'too-large';
   return {
     id: input.id,
     name: imageFileName(input.name),
-    mimeType: imageFileMime(input.mimeType),
+    mimeType,
     dataUrl: input.dataUrl,
-    dataBase64: fileDataUrlToBase64(input.dataUrl),
+    dataBase64,
     sizeBytes: input.sizeBytes,
   };
 }
 
+const IMAGE_PROBLEM_ORDER: ReadonlyArray<readonly [keyof LiteIngestFlags, MessageKey]> = [
+  ['unsupportedType', 'lite.imageUnsupportedType'],
+  ['tooLarge', 'lite.imageTooLarge'],
+  ['limitReached', 'lite.imageLimitReached'],
+  ['readFailed', 'lite.imageUploadFailed'],
+];
+
 export function imageProblemKey(flags: LiteIngestFlags): MessageKey | null {
-  if (flags.tooLarge) return 'lite.imageTooLarge';
-  if (flags.readFailed) return 'lite.imageUploadFailed';
-  return null;
+  const match = IMAGE_PROBLEM_ORDER.find(([flag]) => Boolean(flags[flag]));
+  return match ? match[1] : null;
 }
 
 export function acceptedImageFiles<T extends LiteImageSource>(files: readonly T[]): T[] {
@@ -152,11 +199,50 @@ export function acceptedImageFiles<T extends LiteImageSource>(files: readonly T[
 }
 
 export function pastedImageFiles(data: PastedDataLike | null | undefined): File[] {
-  return acceptedImageFiles(pastedComposerFiles(data));
+  return pastedComposerFiles(data).filter(isImageCandidate);
+}
+
+export function remainingImageSlots(currentCount: number): number {
+  return Math.max(0, LITE_MAX_IMAGES_PER_MESSAGE - currentCount);
+}
+
+export function mergePendingImages(
+  current: readonly LitePendingImage[],
+  added: readonly LitePendingImage[],
+): LiteImageMergeResult {
+  const combined = [...current, ...added];
+  if (combined.length <= LITE_MAX_IMAGES_PER_MESSAGE) {
+    return { images: combined, limitReached: false };
+  }
+  return {
+    images: combined.slice(0, LITE_MAX_IMAGES_PER_MESSAGE),
+    limitReached: true,
+  };
 }
 
 export function appendImages(current: readonly LitePendingImage[], added: readonly LitePendingImage[]): LitePendingImage[] {
-  return [...current, ...added];
+  return mergePendingImages(current, added).images;
+}
+
+export function errorAfterImageRemoval(currentError: MessageKey | null): MessageKey | null {
+  if (currentError === 'lite.imageLimitReached') return null;
+  return currentError;
+}
+
+export async function ingestComposerFiles<T extends LiteImageSource>(
+  files: readonly T[],
+  initialSlots: number,
+  readDataUrl: (file: T) => Promise<string>,
+  nextId: () => string,
+): Promise<LiteIngestBatch> {
+  const batch = emptyIngestBatch();
+  let remaining = Math.max(0, initialSlots);
+  for (const file of files) {
+    const draft = await ingestComposerFile(file, remaining, readDataUrl, nextId);
+    if (typeof draft !== 'string') remaining = Math.max(0, remaining - 1);
+    recordIngestDraft(batch, draft);
+  }
+  return batch;
 }
 
 export function withoutImage(images: readonly LitePendingImage[], id: string): LitePendingImage[] {
@@ -277,7 +363,51 @@ function clearLiteDraft(input: {
 }
 
 function isComposerImage(file: LiteImageSource): boolean {
-  return file.type.startsWith('image/');
+  return isAllowedLiteImageMime(file.type);
+}
+
+function isImageCandidate(file: LiteImageSource): boolean {
+  return file.type.trim().toLowerCase().startsWith('image/');
+}
+
+const REJECTION_FLAGS: Record<Exclude<LiteIngestDraft, LitePendingImage>, keyof Omit<LiteIngestBatch, 'images'>> = {
+  'unsupported-type': 'unsupportedType',
+  'too-large': 'tooLarge',
+  'limit-reached': 'limitReached',
+  'read-failed': 'readFailed',
+};
+
+function emptyIngestBatch(): LiteIngestBatch {
+  return { images: [], unsupportedType: false, tooLarge: false, limitReached: false, readFailed: false };
+}
+
+function recordIngestDraft(batch: LiteIngestBatch, draft: LiteIngestDraft): void {
+  if (typeof draft === 'string') {
+    batch[REJECTION_FLAGS[draft]] = true;
+    return;
+  }
+  batch.images.push(draft);
+}
+
+async function ingestComposerFile<T extends LiteImageSource>(
+  file: T,
+  remainingSlots: number,
+  readDataUrl: (file: T) => Promise<string>,
+  nextId: () => string,
+): Promise<LiteIngestDraft> {
+  const rejection = classifyComposerImage(file, remainingSlots);
+  if (rejection) return rejection;
+  try {
+    return pendingImageFromDataUrl({
+      id: nextId(),
+      name: imageFileName(file.name),
+      mimeType: file.type,
+      dataUrl: await readDataUrl(file),
+      sizeBytes: file.size,
+    });
+  } catch {
+    return 'read-failed';
+  }
 }
 
 function approvalReasonText(approval: Pick<ApprovalItem, 'toolName' | 'reason' | 'args'>): string {
