@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
@@ -429,4 +430,361 @@ test('tool-media observations after the human turn stay protected from demotion'
   assert.equal(store.getImageAsset(observed.id)?.retentionTier, 'hot');
   assert.equal(swept.contactAsset.derivedFromIds.includes(human.id), false);
   assert.equal(swept.contactAsset.derivedFromIds.includes(observed.id), false);
+});
+
+test('vision_analyze blocks revoked and empty-derived contact sheets pre-GC while allowing safe private sheets [AC:bot-multiimage-flow-fixes#AC-5]', async (t) => {
+  const { dir, store } = openStore(t, 'img-vision-sheet-revoke-');
+  const facade = { store, runImageRetention: async () => {}, wakeAllAutonomousSessions() {}, wakeAgentSessions() {} };
+  const bot = createBot(facade, { name: 'VisionSheetRevoke' });
+  const principal = { userId: 'owner' };
+  const sid = bot.canonicalSessionId;
+  store.updateSession(sid, { metadata: { ...store.getSession(sid).metadata, ...principal } });
+  setBotDefinitionOwner(store, bot.id, principal);
+  const groups = new BotFunctionalGroupService(store);
+  const group = groups.create(principal, 'VisionResearch');
+  groups.move(principal, bot.id, group.id);
+
+  const privateImg = await ingest(store, dir, sid, 70);
+  const inheritedOriginalBuf = png(76);
+  const inheritedOriginal = await ingestImageAsset(store, dir, {
+    sessionId: sid,
+    buffer: inheritedOriginalBuf,
+    mimeType: 'image/png',
+    sourceType: 'derived',
+    derivedFromIds: ['img-parent-cross-session'],
+    kind: 'original',
+    retentionTier: 'hot'
+  });
+  const privateMsg = store.appendMessage(sid, 'user', [imagePart(privateImg), imagePart(inheritedOriginal)]);
+  assert.equal(privateMsg.seq, 1);
+
+  const safeSheetBuf = png(74);
+  const safePrivateSheet = await ingestImageAsset(store, dir, {
+    sessionId: sid,
+    buffer: safeSheetBuf,
+    mimeType: 'image/png',
+    sourceType: 'derived',
+    derivedFromIds: [privateImg.id],
+    kind: 'contact_sheet',
+    retentionTier: 'warm'
+  });
+
+  const groupImg = await ingest(store, dir, sid, 71);
+  const groupMsg = store.appendMessage(sid, 'user', [imagePart(groupImg)]);
+  assert.equal(groupMsg.seq, 2);
+  store.setDaemonControl(sharedExposureKey(sid), {
+    active: { groupId: group.id, fromSeq: groupMsg.seq, startedAt: new Date().toISOString() },
+    revoked: []
+  });
+
+  const revokedSheetBuf = png(72);
+  const revokedSheet = await ingestImageAsset(store, dir, {
+    sessionId: sid,
+    buffer: revokedSheetBuf,
+    mimeType: 'image/png',
+    sourceType: 'derived',
+    derivedFromIds: [privateImg.id, groupImg.id],
+    kind: 'contact_sheet',
+    retentionTier: 'warm'
+  });
+  const emptyDerivedSheet = await ingestImageAsset(store, dir, {
+    sessionId: sid,
+    buffer: png(73),
+    mimeType: 'image/png',
+    sourceType: 'derived',
+    derivedFromIds: [],
+    kind: 'contact_sheet',
+    retentionTier: 'warm'
+  });
+  const danglingDerivedSheet = await ingestImageAsset(store, dir, {
+    sessionId: sid,
+    buffer: png(75),
+    mimeType: 'image/png',
+    sourceType: 'derived',
+    derivedFromIds: ['img-missing-nonvisible'],
+    kind: 'contact_sheet',
+    retentionTier: 'warm'
+  });
+
+  store.updateSession(sid, {
+    metadata: {
+      ...store.getSession(sid).metadata,
+      imageWarmContactAssetId: revokedSheet.id,
+      imageVisualSummary: 'revoked mixed sheet'
+    }
+  });
+
+  groups.move(principal, bot.id, null);
+  assert.equal(store.getImageAsset(revokedSheet.id)?.retentionTier, 'cold');
+  assert.equal(warmId(store, sid), undefined);
+  assert.equal(existsSync(join(dir, revokedSheet.localRelPath)), true);
+  assert.equal(existsSync(join(dir, emptyDerivedSheet.localRelPath)), true);
+  assert.equal(existsSync(join(dir, danglingDerivedSheet.localRelPath)), true);
+  assert.equal(existsSync(join(dir, safePrivateSheet.localRelPath)), true);
+  assert.equal(existsSync(join(dir, inheritedOriginal.localRelPath)), true);
+
+  let vlRequests = 0;
+  const vlPayloads = [];
+  const server = createServer((req, res) => {
+    let body = '';
+    req.setEncoding('utf8');
+    req.on('data', (chunk) => {
+      body += chunk;
+    });
+    req.on('end', () => {
+      vlRequests += 1;
+      try {
+        vlPayloads.push(JSON.parse(body));
+      } catch {
+        vlPayloads.push(null);
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }));
+    });
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(() => resolve()));
+  });
+  const { port } = server.address();
+
+  const previous = {
+    model: process.env.RAW_AGENT_VL_MODEL_NAME,
+    base: process.env.RAW_AGENT_VL_BASE_URL,
+    key: process.env.RAW_AGENT_VL_API_KEY
+  };
+  process.env.RAW_AGENT_VL_MODEL_NAME = 'vl-test';
+  process.env.RAW_AGENT_VL_BASE_URL = `http://127.0.0.1:${port}`;
+  process.env.RAW_AGENT_VL_API_KEY = 'test-key';
+  t.after(() => {
+    for (const [key, value] of [
+      ['RAW_AGENT_VL_MODEL_NAME', previous.model],
+      ['RAW_AGENT_VL_BASE_URL', previous.base],
+      ['RAW_AGENT_VL_API_KEY', previous.key]
+    ]) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  const services = createToolServices({
+    store,
+    stateDir: dir,
+    resolveSkillLoad: async () => ({}),
+    resolveSkillSearch: async () => ({ content: '' }),
+    unblockDependentTasks: async () => {},
+    spawnSubagent: async () => '',
+    spawnTeammate: async () => '',
+    startBackgroundJob: async () => {
+      throw new Error('unused');
+    }
+  });
+
+  const revokedAccessBefore = store.getImageAsset(revokedSheet.id).lastAccessAt;
+  const emptyAccessBefore = store.getImageAsset(emptyDerivedSheet.id).lastAccessAt;
+  const danglingAccessBefore = store.getImageAsset(danglingDerivedSheet.id).lastAccessAt;
+
+  await assert.rejects(
+    () => services.visionAnalyze({ sessionId: sid, assetIds: [revokedSheet.id], prompt: 'describe' }),
+    (error) => error instanceof NotFoundError
+  );
+  assert.equal(vlRequests, 0);
+  assert.equal(store.getImageAsset(revokedSheet.id)?.lastAccessAt, revokedAccessBefore);
+
+  await assert.rejects(
+    () => services.visionAnalyze({ sessionId: sid, assetIds: [emptyDerivedSheet.id], prompt: 'describe' }),
+    (error) => error instanceof NotFoundError
+  );
+  assert.equal(vlRequests, 0);
+  assert.equal(store.getImageAsset(emptyDerivedSheet.id)?.lastAccessAt, emptyAccessBefore);
+
+  await assert.rejects(
+    () => services.visionAnalyze({ sessionId: sid, assetIds: [danglingDerivedSheet.id], prompt: 'describe' }),
+    (error) => error instanceof NotFoundError
+  );
+  assert.equal(vlRequests, 0);
+  assert.equal(store.getImageAsset(danglingDerivedSheet.id)?.lastAccessAt, danglingAccessBefore);
+
+  const answer = await services.visionAnalyze({
+    sessionId: sid,
+    assetIds: [revokedSheet.id, safePrivateSheet.id],
+    prompt: 'describe'
+  });
+  assert.equal(answer, 'ok');
+  assert.equal(vlRequests, 1);
+  const userMessage = vlPayloads[0]?.messages?.find((message) => message.role === 'user');
+  const sentImages = (Array.isArray(userMessage?.content) ? userMessage.content : [])
+    .filter((part) => part?.type === 'image_url')
+    .map((part) => part.image_url?.url);
+  assert.deepEqual(sentImages, [`data:image/png;base64,${safeSheetBuf.toString('base64')}`]);
+  assert.notEqual(sentImages[0], `data:image/png;base64,${revokedSheetBuf.toString('base64')}`);
+  assert.equal(store.getImageAsset(revokedSheet.id)?.lastAccessAt, revokedAccessBefore);
+
+  const inheritedAnswer = await services.visionAnalyze({
+    sessionId: sid,
+    assetIds: [inheritedOriginal.id],
+    prompt: 'describe'
+  });
+  assert.equal(inheritedAnswer, 'ok');
+  assert.equal(vlRequests, 2);
+  const inheritedUserMsg = vlPayloads[1]?.messages?.find((message) => message.role === 'user');
+  const inheritedSentImages = (Array.isArray(inheritedUserMsg?.content) ? inheritedUserMsg.content : [])
+    .filter((part) => part?.type === 'image_url')
+    .map((part) => part.image_url?.url);
+  assert.deepEqual(inheritedSentImages, [`data:image/png;base64,${inheritedOriginalBuf.toString('base64')}`]);
+});
+
+test('concurrent revocation during contact-sheet encoding aborts commit and cleans up temp sheet [AC:bot-multiimage-flow-fixes#AC-5]', async (t) => {
+  assert.equal(await isImageProcessingAvailable(), true);
+  const previousKeyframe = process.env.RAW_AGENT_IMAGE_KEYFRAME_MODEL;
+  const previousHotLimit = process.env.RAW_AGENT_IMAGE_HOT_LIMIT;
+  process.env.RAW_AGENT_IMAGE_KEYFRAME_MODEL = '0';
+  process.env.RAW_AGENT_IMAGE_HOT_LIMIT = '3';
+  t.after(() => {
+    if (previousKeyframe === undefined) delete process.env.RAW_AGENT_IMAGE_KEYFRAME_MODEL;
+    else process.env.RAW_AGENT_IMAGE_KEYFRAME_MODEL = previousKeyframe;
+    if (previousHotLimit === undefined) delete process.env.RAW_AGENT_IMAGE_HOT_LIMIT;
+    else process.env.RAW_AGENT_IMAGE_HOT_LIMIT = previousHotLimit;
+  });
+
+  const { dir, store } = openStore(t, 'img-revoke-race-');
+  const facade = { store, runImageRetention: async () => {}, wakeAllAutonomousSessions() {}, wakeAgentSessions() {} };
+  const principal = { userId: 'owner' };
+  const groups = new BotFunctionalGroupService(store);
+
+  // Subcase 1: revocation in post-ingestImageAsset commit window
+  const bot = createBot(facade, { name: 'RaceCommit' });
+  const sid = bot.canonicalSessionId;
+  store.updateSession(sid, { metadata: { ...store.getSession(sid).metadata, ...principal } });
+  setBotDefinitionOwner(store, bot.id, principal);
+  const group = groups.create(principal, 'RaceGroupCommit');
+  groups.move(principal, bot.id, group.id);
+
+  const groupImages = [];
+  for (let n = 0; n < 5; n += 1) groupImages.push(await ingest(store, dir, sid, 80 + n));
+  const groupTurn = store.appendMessage(sid, 'user', groupImages.map(imagePart));
+  assert.equal(groupTurn.seq, 1);
+  store.appendMessage(sid, 'user', [{ type: 'text', text: 'next' }]);
+  store.setDaemonControl(sharedExposureKey(sid), {
+    active: { groupId: group.id, fromSeq: groupTurn.seq, startedAt: new Date().toISOString() },
+    revoked: []
+  });
+
+  let staleContact;
+  const origCreate = store.createImageAsset.bind(store);
+  store.createImageAsset = (asset) => {
+    const created = origCreate(asset);
+    if (!staleContact && asset.kind === 'contact_sheet' && asset.sessionId === sid) {
+      staleContact = created;
+      assert.equal(existsSync(join(dir, created.localRelPath)), true);
+      groups.move(principal, bot.id, null);
+    }
+    return created;
+  };
+  let swept;
+  try {
+    swept = await maintainImageRetention({ store, stateDir: dir, session: store.getSession(sid) });
+  } finally {
+    store.createImageAsset = origCreate;
+  }
+
+  assert.ok(staleContact, 'must intercept created contact sheet before commit check');
+  assert.deepEqual(swept, {});
+  assert.equal(store.getImageAsset(staleContact.id), undefined);
+  assert.equal(existsSync(join(dir, staleContact.localRelPath)), false);
+  assert.equal(warmId(store, sid), undefined);
+  assert.equal(store.getSession(sid)?.metadata?.imageVisualSummary, undefined);
+  for (const img of groupImages) {
+    assert.equal(store.getImageAsset(img.id)?.retentionTier, 'hot');
+  }
+
+  // Subcase 2: revocation mid-encodeSheet (before ingestImageAsset)
+  const bot2 = createBot(facade, { name: 'RaceEncode' });
+  const sid2 = bot2.canonicalSessionId;
+  store.updateSession(sid2, { metadata: { ...store.getSession(sid2).metadata, ...principal } });
+  setBotDefinitionOwner(store, bot2.id, principal);
+  const group2 = groups.create(principal, 'RaceGroupEncode');
+  groups.move(principal, bot2.id, group2.id);
+
+  const privateImg2 = await ingestImageAsset(store, dir, {
+    sessionId: sid2,
+    buffer: png(90),
+    mimeType: 'image/png',
+    sourceType: 'upload',
+    retentionTier: 'cold'
+  });
+  const privateMsg2 = store.appendMessage(sid2, 'user', [imagePart(privateImg2)]);
+  assert.equal(privateMsg2.seq, 1);
+
+  const priorPrivateSheet = await ingestImageAsset(store, dir, {
+    sessionId: sid2,
+    buffer: png(91),
+    mimeType: 'image/png',
+    sourceType: 'derived',
+    derivedFromIds: [privateImg2.id],
+    kind: 'contact_sheet',
+    retentionTier: 'warm'
+  });
+  store.updateSession(sid2, {
+    metadata: {
+      ...store.getSession(sid2).metadata,
+      imageWarmContactAssetId: priorPrivateSheet.id,
+      imageVisualSummary: 'prior private sheet'
+    }
+  });
+
+  const groupImages2 = [];
+  for (let n = 0; n < 4; n += 1) groupImages2.push(await ingest(store, dir, sid2, 92 + n));
+  const groupTurn2 = store.appendMessage(sid2, 'user', groupImages2.map(imagePart));
+  assert.equal(groupTurn2.seq, 2);
+  store.appendMessage(sid2, 'user', [{ type: 'text', text: 'next' }]);
+  store.setDaemonControl(sharedExposureKey(sid2), {
+    active: { groupId: group2.id, fromSeq: groupTurn2.seq, startedAt: new Date().toISOString() },
+    revoked: []
+  });
+
+  const groupIds2 = new Set(groupImages2.map((asset) => asset.id));
+  let revokedDuringEncode = false;
+  let contactSheetCreates = 0;
+  const origGet = store.getImageAsset.bind(store);
+  const origCreate2 = store.createImageAsset.bind(store);
+  store.getImageAsset = (id) => {
+    if (!revokedDuringEncode && groupIds2.has(id)) {
+      revokedDuringEncode = true;
+      groups.move(principal, bot2.id, null);
+    }
+    return origGet(id);
+  };
+  store.createImageAsset = (asset) => {
+    if (asset.kind === 'contact_sheet' && asset.sessionId === sid2) {
+      contactSheetCreates += 1;
+    }
+    return origCreate2(asset);
+  };
+  let swept2;
+  try {
+    swept2 = await maintainImageRetention({ store, stateDir: dir, session: store.getSession(sid2) });
+  } finally {
+    store.getImageAsset = origGet;
+    store.createImageAsset = origCreate2;
+  }
+
+  assert.equal(revokedDuringEncode, true, 'must trigger revocation mid-encodeSheet');
+  assert.equal(contactSheetCreates, 0);
+  assert.deepEqual(swept2, {});
+  assert.equal(warmId(store, sid2), priorPrivateSheet.id);
+  assert.equal(store.getSession(sid2)?.metadata?.imageVisualSummary, 'prior private sheet');
+  assert.equal(store.getImageAsset(priorPrivateSheet.id)?.retentionTier, 'warm');
+  assert.equal(existsSync(join(dir, priorPrivateSheet.localRelPath)), true);
+  for (const asset of store.listImageAssetsForSession(sid2)) {
+    if (asset.kind !== 'contact_sheet') continue;
+    assert.equal(asset.derivedFromIds.some((id) => groupIds2.has(id)), false);
+  }
+  for (const img of groupImages2) {
+    assert.equal(store.getImageAsset(img.id)?.retentionTier, 'hot');
+  }
 });

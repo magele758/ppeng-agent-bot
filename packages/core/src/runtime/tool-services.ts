@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { NotFoundError, ValidationError } from '../errors.js';
 import {
   imageBufferToDataUrl,
-  imageReferencedOnlyByRevokedExposure,
+  messageImageAssetIds,
   touchImageAccess
 } from '../image-assets.js';
 import type { RuntimeToolServices } from '../tools/builtin-tools.js';
@@ -23,6 +23,7 @@ import {
   HARNESS_ARTIFACT_DIR,
   harnessWriteSpecBasename,
   type BackgroundJobRecord,
+  type ImageAssetRecord,
   type RunContext
 } from '../types.js';
 import { approvalGrantsDirectIsolation } from '../sandbox/model-isolation.js';
@@ -31,7 +32,11 @@ import { persistActiveSkillManifest } from '../skills/skill-manifest-gate.js';
 import type { SkillManifest } from '../skills/skill-manifest.js';
 import { primaryWorkspacePath } from '../workspace/index.js';
 import { loadForkSiblingFileFacts, recordForkSiblingWrite } from '../bots/fork-sibling-isolation.js';
-import { sharedMemoryVisible } from '../bots/shared-context-isolation.js';
+import {
+  hasRevokedSharedContext,
+  sharedMemoryVisible,
+  sharedMessageVisible
+} from '../bots/shared-context-isolation.js';
 import { subagentMemorySessionIds } from '../memory/bot-memory-scope.js';
 import { agentScopeToSession, memoryBackendFromEnv, sessionScopeToAgent } from '../memory/memory-backend.js';
 import { readSessionMemoryWritePrevious } from '../memory/session-memory-bridge.js';
@@ -223,6 +228,67 @@ export type CreatedToolServices = RuntimeToolServices & {
   deleteAgentMemory: (input: DeleteAgentMemoryInput) => Promise<boolean>;
 };
 
+interface RevokedExposureImageSets {
+  visibleIds: Set<string>;
+  revokedIds: Set<string>;
+}
+
+function addNodeImageIds(
+  store: SqliteStateStore,
+  node: Parameters<typeof messageImageAssetIds>[1],
+  target: Set<string>
+): void {
+  for (const id of messageImageAssetIds(store, node)) target.add(id);
+}
+
+function collectRevokedExposureImageSets(
+  store: SqliteStateStore,
+  sessionId: string
+): RevokedExposureImageSets | undefined {
+  if (!hasRevokedSharedContext(store, sessionId)) return undefined;
+  const visibleIds = new Set<string>();
+  const revokedIds = new Set<string>();
+  for (const node of store.listSurfaceNodes(sessionId)) {
+    if (node.surfaceOp === 'hide') continue;
+    addNodeImageIds(store, node, sharedMessageVisible(store, sessionId, node) ? visibleIds : revokedIds);
+  }
+  return { visibleIds, revokedIds };
+}
+
+function contactSheetBlockedByRevocation(
+  asset: ImageAssetRecord,
+  sets: RevokedExposureImageSets
+): boolean {
+  const derived = Array.isArray(asset.derivedFromIds) ? asset.derivedFromIds : [];
+  if (derived.length === 0) return true;
+  return derived.some((id) => sets.revokedIds.has(id) || !sets.visibleIds.has(id));
+}
+
+function imageAssetBlockedByRevocation(
+  asset: ImageAssetRecord,
+  sets: RevokedExposureImageSets | undefined
+): boolean {
+  if (!sets) return false;
+  if (asset.kind === 'contact_sheet') return contactSheetBlockedByRevocation(asset, sets);
+  return sets.revokedIds.has(asset.id) && !sets.visibleIds.has(asset.id);
+}
+
+function isAllowedVisionAsset(
+  store: SqliteStateStore,
+  sessionId: string,
+  id: string,
+  revokedSets: RevokedExposureImageSets | undefined
+): boolean {
+  const asset = store.getImageAsset(id);
+  if (!asset || asset.sessionId !== sessionId) return false;
+  return !imageAssetBlockedByRevocation(asset, revokedSets);
+}
+
+function isVisionAssetReadable(store: SqliteStateStore, sessionId: string, id: string): boolean {
+  const revokedSets = collectRevokedExposureImageSets(store, sessionId);
+  return isAllowedVisionAsset(store, sessionId, id, revokedSets);
+}
+
 async function collectVisionDataUrls(
   host: ToolServicesHost,
   sessionId: string,
@@ -230,12 +296,10 @@ async function collectVisionDataUrls(
 ): Promise<string[]> {
   const urls: string[] = [];
   for (const id of assetIds) {
-    if (imageReferencedOnlyByRevokedExposure(host.store, sessionId, id)) continue;
-    const asset = host.store.getImageAsset(id);
-    if (!asset || asset.sessionId !== sessionId) continue;
+    if (!isVisionAssetReadable(host.store, sessionId, id)) continue;
     await touchImageAccess(host.store, id);
     const dataUrl = await imageBufferToDataUrl(host.store, host.stateDir, id);
-    if (dataUrl) urls.push(dataUrl);
+    if (dataUrl && isVisionAssetReadable(host.store, sessionId, id)) urls.push(dataUrl);
   }
   return urls;
 }
