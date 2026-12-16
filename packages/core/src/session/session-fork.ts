@@ -3,11 +3,13 @@
  * Open turn / open tool wave → 409 (do not silently trim).
  */
 
+import { dirname } from 'node:path';
 import { sharedExposureKey, sharedExposureState, type SharedExposureLookup } from '../bots/shared-context-isolation.js';
 import { ConflictError, NotFoundError } from '../errors.js';
 import { readSessionModelOverride } from '../model/provider-catalog.js';
 import { isToolWaveOpen } from './surface-invariants.js';
 import { latestCheckpoint, lastClosedSeq } from './checkpoint.js';
+import { cloneForkAssets, type ForkAssetsHost } from './fork-assets.js';
 import type { SurfaceNode } from './surface-invariants.js';
 import type { SessionMessage, SessionRecord } from '../types.js';
 
@@ -93,6 +95,30 @@ export function resolveForkEndSeq(input: {
   return { ok: true, endSeq };
 }
 
+function forkAssetsHost(store: SessionForkStore): ForkAssetsHost | undefined {
+  const dbPath = (store as { dbPath?: unknown }).dbPath;
+  if (typeof dbPath !== 'string' || dbPath === '' || dbPath === ':memory:') return undefined;
+  const candidate = store as { createImageAsset?: unknown; transaction?: unknown };
+  if (typeof candidate.createImageAsset !== 'function' || typeof candidate.transaction !== 'function') return undefined;
+  return { store: store as ForkAssetsHost['store'], stateDir: dirname(dbPath) };
+}
+
+function discardForkChild(store: SessionForkStore, childId: string): void {
+  const del = (store as { deleteSession?: (id: string) => boolean }).deleteSession;
+  if (typeof del === 'function') del.call(store, childId);
+}
+
+function bindForkAssets(store: SessionForkStore, parentId: string, childId: string): void {
+  const host = forkAssetsHost(store);
+  if (!host) return;
+  try {
+    cloneForkAssets(host, parentId, childId);
+  } catch (err) {
+    discardForkChild(store, childId);
+    throw err;
+  }
+}
+
 /** Owner identity travels with the copied history (non-empty strings only). */
 function inheritedOwnership(metadata: SessionRecord['metadata']): Record<string, string> {
   const out: Record<string, string> = {};
@@ -159,5 +185,6 @@ export function forkSession(store: SessionForkStore, input: ForkSessionInput): F
       seedLength: copied
     }
   });
-  return { session: next, seedSeq: boundary.endSeq, copied };
+  bindForkAssets(store, session.id, child.id);
+  return { session: store.getSession(child.id) ?? next, seedSeq: boundary.endSeq, copied };
 }

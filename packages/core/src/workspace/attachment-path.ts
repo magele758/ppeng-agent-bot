@@ -9,6 +9,7 @@ import { basename, dirname, join, resolve, sep } from 'node:path';
 import type { RunContext } from '../types.js';
 import {
   decideForkSiblingFileRead,
+  relativeTo,
   type ForkSiblingFileFacts
 } from '../bots/fork-sibling-isolation.js';
 
@@ -140,13 +141,18 @@ export function physicalStateRefusal(
   return within(ownRoot, target) && target !== attachmentsRoot ? undefined : ATTACHMENT_CROSS_SESSION_REFUSAL;
 }
 
-/** Sub-agents may still read a parent, own, or explicitly shared attachment tree. */
+function underImageTree(facts: ForkSiblingFileFacts, absPath: string): boolean {
+  const rel = relativeTo(facts.stateDir, absPath) ?? relativeTo(facts.workspaceRoot, absPath);
+  return Boolean(rel?.startsWith('images/'));
+}
+
+/** Sub-agents may read an own or shared file, or a parent attachment that is not an image tree. */
 function forkOverridesPhysicalRead(facts: ForkSiblingFileFacts, absPath: string): boolean {
   const decision = decideForkSiblingFileRead(facts, absPath);
-  return (
-    decision.allow &&
-    (decision.kind === 'parent-attachment' || decision.kind === 'own' || decision.kind === 'shared')
-  );
+  if (!decision.allow) return false;
+  if (decision.kind === 'own' || decision.kind === 'shared') return true;
+  if (decision.kind !== 'parent-attachment') return false;
+  return !underImageTree(facts, absPath);
 }
 
 /**

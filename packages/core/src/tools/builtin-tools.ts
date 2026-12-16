@@ -781,15 +781,26 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
     }
   };
 
+  function allowGlobCandidate(
+    context: RunContext,
+    facts: ForkSiblingFileFacts | undefined,
+    absPath: string
+  ): boolean {
+    if (forkRefusal(facts, absPath)) return false;
+    return physicalStateRefusalForReader(context, absPath, 'read', facts) === undefined;
+  }
+
   async function globAttachment(context: RunContext, args: { pattern: string; max_results?: number }) {
     const split = splitVirtualGlob(args.pattern);
     const virtual = attachmentTarget(context, split.dir);
     if (!virtual?.ok) return { ok: false, content: virtual?.error ?? 'Invalid @attachments path.' };
     const isDir = (await stat(virtual.absPath)).isDirectory();
+    const facts = forkFacts(context);
     return globWorkspaceFiles({
       cwd: isDir ? virtual.absPath : dirname(virtual.absPath),
       pattern: isDir ? split.pattern || '*' : basename(virtual.absPath),
-      maxResults: args.max_results
+      maxResults: args.max_results,
+      isPathAllowed: (absPath) => allowGlobCandidate(context, facts, absPath)
     });
   }
 
@@ -812,12 +823,15 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
     ptc: { kind: 'read' },
     async execute(context, args) {
       if (isAttachmentVirtualPath(args.pattern)) return globAttachment(context, args);
+      const facts = forkFacts(context);
+      const isPathAllowed = (absPath: string) => allowGlobCandidate(context, facts, absPath);
       const roots = sandboxWorkspaceRoots(context);
       if (roots.length <= 1) {
         return globWorkspaceFiles({
           cwd: roots[0] ?? primaryWorkspacePath(context),
           pattern: args.pattern,
-          maxResults: args.max_results
+          maxResults: args.max_results,
+          isPathAllowed
         });
       }
       const chunks: string[] = [];
@@ -826,7 +840,8 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
         const result = await globWorkspaceFiles({
           cwd: root,
           pattern: args.pattern,
-          maxResults: args.max_results
+          maxResults: args.max_results,
+          isPathAllowed
         });
         if (!result.ok) ok = false;
         chunks.push(`[${root}]\n${result.content}`);

@@ -42,6 +42,8 @@ export interface ForkSiblingFileFacts {
   stateDir: string;
   parentAttachmentPaths: readonly string[];
   parentMaterialPaths: readonly string[];
+  /** Exact image rel paths owned by the reader, including a shared parent fallback. */
+  readerOwnedImagePaths?: readonly string[];
 }
 
 export type ForkFileDecision =
@@ -57,6 +59,7 @@ export interface ForkSiblingStore {
   listSessions(): readonly ForkFileSession[];
   listAttachmentsForSession?(sessionId: string): readonly { localRelPath?: string }[];
   listArtifactsForSession?(sessionId: string): readonly { localRelPath?: string }[];
+  listImageAssetsForSession?(sessionId: string): readonly { localRelPath?: string }[];
 }
 
 export function forkSiblingLedgerKey(parentSessionId: string): string {
@@ -223,12 +226,38 @@ function claimFor(facts: ForkSiblingFileFacts, absolutePath: string): ForkFileCl
   return facts.claims.find((claim) => rels.includes(claim.path));
 }
 
+function imageRel(facts: ForkSiblingFileFacts, absolutePath: string): string | undefined {
+  const rel = relativeTo(facts.stateDir, absolutePath) ?? relativeTo(facts.workspaceRoot, absolutePath);
+  if (!rel?.startsWith('images/')) return undefined;
+  return normalizeClaimPath(rel) ?? rel;
+}
+
+function decideImageTreeRead(facts: ForkSiblingFileFacts, absolutePath: string): ForkFileDecision | undefined {
+  const rel = imageRel(facts, absolutePath);
+  if (!rel) return undefined;
+  if ((facts.readerOwnedImagePaths ?? []).includes(rel)) return { allow: true, kind: 'own' };
+  const ownerId = rel.split('/')[1];
+  if (ownerId && ownerId === facts.reader.id) return { allow: true, kind: 'own' };
+  const owner = ownerId ? facts.sessions.find((session) => session.id === ownerId) : undefined;
+  if (!owner) return { allow: false, kind: 'sibling-private' };
+  return { allow: false, kind: foreignKind(facts.reader, owner) };
+}
+
+function parentTreeDecision(facts: ForkSiblingFileFacts, absolutePath: string): ForkFileDecision {
+  const rel = relativeTo(facts.stateDir, absolutePath) ?? relativeTo(facts.workspaceRoot, absolutePath) ?? '';
+  if (rel.startsWith('attachments/')) return { allow: true, kind: 'parent-attachment' };
+  if (rel.startsWith('images/')) return { allow: false, kind: 'sibling-private' };
+  return { allow: true, kind: 'parent-material' };
+}
+
 export function decideForkSiblingFileRead(facts: ForkSiblingFileFacts, absolutePath: string): ForkFileDecision {
   if (facts.reader.mode !== 'subagent') return { allow: true, kind: 'not-subtask' };
   const claim = claimFor(facts, absolutePath);
   if (claim?.sessionId === facts.reader.id) return { allow: true, kind: 'own' };
   if (claim && claimIsShared(claim, facts.sessions)) return { allow: true, kind: 'shared' };
   if (claim) return { allow: false, kind: denialKind(facts, claim) };
+  const imageGate = decideImageTreeRead(facts, absolutePath);
+  if (imageGate) return imageGate;
   if (matchesListed(facts.parentAttachmentPaths, absolutePath, [facts.stateDir, facts.workspaceRoot])) {
     return { allow: true, kind: 'parent-attachment' };
   }
@@ -239,11 +268,7 @@ export function decideForkSiblingFileRead(facts: ForkSiblingFileFacts, absoluteP
   if (bound) {
     if (bound.id === facts.reader.id) return { allow: true, kind: 'own' };
     const parent = parentIdOf(facts.reader);
-    if (parent && bound.id === parent) {
-      const rel = relativeTo(facts.stateDir, absolutePath) ?? relativeTo(facts.workspaceRoot, absolutePath) ?? '';
-      if (rel.startsWith('attachments/') || rel.startsWith('images/')) return { allow: true, kind: 'parent-attachment' };
-      return { allow: true, kind: 'parent-material' };
-    }
+    if (parent && bound.id === parent) return parentTreeDecision(facts, absolutePath);
     return { allow: false, kind: foreignKind(facts.reader, bound) };
   }
   return { allow: true, kind: 'parent-file' };
@@ -322,8 +347,18 @@ export function loadForkSiblingFileFacts(
     workspaceRoot,
     stateDir,
     parentAttachmentPaths: attachments.flatMap((row) => (row.localRelPath ? [row.localRelPath] : [])),
-    parentMaterialPaths: artifacts.flatMap((row) => (row.localRelPath ? [row.localRelPath] : []))
+    parentMaterialPaths: artifacts.flatMap((row) => (row.localRelPath ? [row.localRelPath] : [])),
+    readerOwnedImagePaths: ownedImageRels(store, session.id)
   };
+}
+
+function ownedImageRels(store: ForkSiblingStore, sessionId: string): string[] {
+  const rels: string[] = [];
+  for (const row of store.listImageAssetsForSession?.(sessionId) ?? []) {
+    const rel = row.localRelPath ? normalizeClaimPath(row.localRelPath) : undefined;
+    if (rel) rels.push(rel);
+  }
+  return rels;
 }
 
 export function recordForkSiblingWrite(
