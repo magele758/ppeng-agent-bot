@@ -54,9 +54,10 @@ class FakeSource {
     this.closed = true;
   }
 
-  emit(data: unknown): void {
+  emit(data: { type?: string } & Record<string, unknown>): void {
     const event = { data: JSON.stringify(data) };
-    for (const listener of this.listeners.get('message') ?? []) listener(event);
+    const name = typeof data.type === 'string' ? data.type : 'message';
+    for (const listener of this.listeners.get(name) ?? []) listener(event);
   }
 
   emitRaw(type: string, event: { data?: string }): void {
