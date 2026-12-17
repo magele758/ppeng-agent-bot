@@ -3076,6 +3076,12 @@ Durable WorkspaceTx physical atomic rollback and cognitive-preservation folding
 
 - `packages/core/test/event-routine.test.js`
 
+### eval-lifecycle-governance
+
+真实模型评估的稳定性分层与回归判定
+
+- `scripts/test/eval-lifecycle-fisher.test.mjs`
+
 ### eval-paired-throughput
 
 成对会话能力评估去栅栏与有界高并发加速
