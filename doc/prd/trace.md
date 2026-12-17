@@ -3141,6 +3141,12 @@ Fake-IP 策略与网页搜索设置接线
 - `packages/core/test/item1-multiimage-session.test.js`
 - `packages/core/test/item1-upload-unified.test.js`
 
+### file-tool-boundaries
+
+文件工具路径与符号链接边界
+
+- `packages/core/test/file-tool-boundaries.test.js`
+
 ### fold-visible-history
 
 折叠历史保留用户问题

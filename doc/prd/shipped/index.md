@@ -545,11 +545,12 @@
 
 - `feed-reading-anchor-boundary` 对话侧栏调整保留实际阅读位置
 
-## file（1）
+## file（2）
 
 需求正文见 [other](other.md)。
 
 - `file-multiimage-session-memory` 文件上传、多图、会话与跨会话记忆
+- `file-tool-boundaries` 文件工具路径与符号链接边界
 
 ## fold（1）
 

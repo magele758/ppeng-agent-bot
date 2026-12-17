@@ -3561,6 +3561,13 @@
       ]
     },
     {
+      "id": "file-tool-boundaries",
+      "title": "文件工具路径与符号链接边界",
+      "tests": [
+        "packages/core/test/file-tool-boundaries.test.js"
+      ]
+    },
+    {
       "id": "fold-visible-history",
       "title": "折叠历史保留用户问题",
       "tests": [
