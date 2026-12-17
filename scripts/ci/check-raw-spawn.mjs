@@ -66,13 +66,13 @@ function walkSources(dir, root, files) {
   }
 }
 
-function isConfigModule(name) {
-  return name.includes('.config.');
+function isTestConfigModule(name) {
+  return /^(?:vitest|playwright|jest)\.config\./.test(name);
 }
 
 function isWebProductionFile(name) {
   if (!isProductionFile(name)) return false;
-  return !isConfigModule(name);
+  return !isTestConfigModule(name);
 }
 
 function skipWebDir(name) {
@@ -210,20 +210,22 @@ function collectImports(sf, model) {
     if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
     const clause = stmt.importClause;
     if (!clause || clause.isTypeOnly) continue;
-    noteSanitizerImport(clause, model);
+    noteSanitizerImport(clause, stmt.moduleSpecifier.text, model);
     if (!CP_MODULES.has(stmt.moduleSpecifier.text)) continue;
     if (clause.name) model.namespaces.add(clause.name.text);
     noteChildProcessBindings(clause.namedBindings, model);
   }
 }
 
-function noteSanitizerImport(clause, model) {
+function noteSanitizerImport(clause, specifier, model) {
   const named = clause.namedBindings;
   if (!named || !ts.isNamedImports(named)) return;
+  const isProcessTree = /(?:^|\/)process-tree(?:\.[cm]?[jt]s)?$/.test(specifier);
   for (const element of named.elements) {
     if (element.isTypeOnly) continue;
     const imported = (element.propertyName ?? element.name).text;
     if (imported === 'sanitizeSpawnEnv') model.sanitizers.add(element.name.text);
+    if (isProcessTree && imported === 'treeKillSpawnOptions') model.envFreeSpreads.add(element.name.text);
   }
 }
 
@@ -422,23 +424,39 @@ function asObjectLiteral(expr, seen = new Set()) {
   return asObjectLiteral(binding.initializer, seen);
 }
 
-function objectHasSanitizedEnv(object, model, seen = new Set()) {
-  if (seen.has(object)) return false;
-  seen.add(object);
-  for (const prop of object.properties) {
-    if (envPropertyIsSanitized(prop, model)) return true;
-    if (!ts.isSpreadAssignment(prop)) continue;
-    const spread = asObjectLiteral(prop.expression);
-    if (spread && objectHasSanitizedEnv(spread, model, seen)) return true;
-  }
-  return false;
+function isEnvFreeSpread(expr, model) {
+  const inner = unwrapExpr(expr);
+  if (!inner || !ts.isCallExpression(inner)) return false;
+  const name = calleeName(inner);
+  return Boolean(name && model.envFreeSpreads.has(name));
 }
 
-function envPropertyIsSanitized(prop, model) {
-  if (!ts.isPropertyAssignment(prop) && !ts.isShorthandPropertyAssignment(prop)) return false;
-  if (propertyName(prop) !== 'env') return false;
-  const value = ts.isShorthandPropertyAssignment(prop) ? prop.name : prop.initializer;
-  return isSanitizedExpr(value, model);
+function objectEnvState(object, model, seen = new Set()) {
+  if (seen.has(object)) return 'absent';
+  seen.add(object);
+  let state = 'absent';
+  for (const prop of object.properties) {
+    if (ts.isPropertyAssignment(prop) || ts.isShorthandPropertyAssignment(prop)) {
+      if (propertyName(prop) !== 'env') continue;
+      const value = ts.isShorthandPropertyAssignment(prop) ? prop.name : prop.initializer;
+      state = isSanitizedExpr(value, model) ? 'sanitized' : 'unsanitized';
+      continue;
+    }
+    if (!ts.isSpreadAssignment(prop)) continue;
+    if (isEnvFreeSpread(prop.expression, model)) continue;
+    const spread = asObjectLiteral(prop.expression);
+    if (!spread) {
+      if (state === 'sanitized') state = 'unsanitized';
+      continue;
+    }
+    const nested = objectEnvState(spread, model, new Set(seen));
+    if (nested !== 'absent') state = nested;
+  }
+  return state;
+}
+
+function objectHasSanitizedEnv(object, model, seen = new Set()) {
+  return objectEnvState(object, model, seen) === 'sanitized';
 }
 
 function callHasSanitizedEnv(call, model) {
@@ -603,29 +621,38 @@ function forwardedEnvProperty(call, fn, model, exported) {
   for (const arg of call.arguments) {
     const object = asObjectLiteral(arg);
     if (!object) continue;
-    if (forwardedShorthandEnv(object, fn, model, exported)) return true;
-    if (forwardedSpread(object, fn, model, exported)) return true;
+    if (forwardedObjectEnvIsSafe(object, fn, model, exported)) return true;
   }
   return false;
 }
 
-function forwardedShorthandEnv(object, fn, model, exported) {
+function forwardedObjectEnvIsSafe(object, fn, model, exported) {
+  let safe = false;
   for (const prop of object.properties) {
-    if (!ts.isShorthandPropertyAssignment(prop) || prop.name.text !== 'env') continue;
-    const index = paramIndex(fn, paramBinding(prop.name, fn) ?? '');
-    if (index >= 0 && callersPass(fn, index, isSanitizedExpr, model, exported)) return true;
-  }
-  return false;
-}
-
-function forwardedSpread(object, fn, model, exported) {
-  for (const prop of object.properties) {
-    if (!ts.isSpreadAssignment(prop)) continue;
+    if (ts.isPropertyAssignment(prop) || ts.isShorthandPropertyAssignment(prop)) {
+      if (propertyName(prop) !== 'env') continue;
+      const value = ts.isShorthandPropertyAssignment(prop) ? prop.name : prop.initializer;
+      if (isSanitizedExpr(value, model)) {
+        safe = true;
+      } else {
+        const index = paramIndex(fn, paramBinding(value, fn) ?? '');
+        safe = index >= 0 && callersPass(fn, index, isSanitizedExpr, model, exported);
+      }
+      continue;
+    }
+    if (!ts.isSpreadAssignment(prop) || isEnvFreeSpread(prop.expression, model)) continue;
     const name = paramBinding(prop.expression, fn);
     const index = name ? paramIndex(fn, name) : -1;
-    if (index >= 0 && callersPass(fn, index, argIsSafeOptions, model, exported)) return true;
+    if (index >= 0) {
+      safe = callersPass(fn, index, argIsSafeOptions, model, exported);
+      continue;
+    }
+    const spread = asObjectLiteral(prop.expression);
+    const nested = spread ? objectEnvState(spread, model) : 'unsanitized';
+    if (nested === 'sanitized') safe = true;
+    else if (nested === 'unsanitized') safe = false;
   }
-  return false;
+  return safe;
 }
 
 function forwardedCallIsSanitized(call, fn, model, exported) {
@@ -655,6 +682,7 @@ function buildModel(sf) {
     spawnLocals: new Map(),
     namespaces: new Set(),
     sanitizers: new Set(),
+    envFreeSpreads: new Set(),
     spawnParams: new Map(),
   };
   collectImports(sf, model);

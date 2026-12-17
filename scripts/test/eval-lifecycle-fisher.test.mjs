@@ -7,7 +7,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   DEFAULT_POLICY, FISHER_REGRESSION, compareQuality, evaluateEvalCredibility, frozenFloorCaseIds,
-  oneSidedFisherPValue, pullRequestEvalFailed, validateSuite,
+  liveModelIdentityInvalid, oneSidedFisherPValue, pullRequestEvalFailed, validateSuite,
 } from '../agent-eval/quality.mjs';
 import { simulateDeflake } from '../agent-eval/eval-deflake.mjs';
 import { createTempDir } from './helpers/create-temp-dir.mjs';
@@ -237,6 +237,24 @@ test('unknown and duplicate records invalidate the report without folding incuba
   const toolReport = compareQuality(toolCases, toolRecords, { trials: 3 });
   assert.equal(toolReport.invalid.length, 0);
   assert.equal(toolReport.verdict, 'non_inferior');
+
+  const ungradedCases = [...suite(200), task('incub-no-pass', { stability: 'incubating' })];
+  const ungradedRecords = rows(ungradedCases);
+  delete ungradedRecords.find(row => row.caseId === 'incub-no-pass').pass;
+  const ungradedReport = compareQuality(ungradedCases, ungradedRecords, { trials: 3 });
+  assert.equal(ungradedReport.verdict, 'invalid');
+  assert.equal(ungradedReport.promotionEligible, false);
+  assert.ok(ungradedReport.invalid.some(item => item.includes('incub-no-pass')));
+
+  const modelSuite = [...suite(2), task('incub-infra-model', { stability: 'incubating' })];
+  const modelRecords = rows(modelSuite, 1).map(row => ({ ...row, model: { provider: 'mock', name: 'm1' } }));
+  const incubCrash = modelRecords.find(row => row.caseId === 'incub-infra-model');
+  incubCrash.infrastructureError = true;
+  delete incubCrash.model;
+  assert.equal(liveModelIdentityInvalid(modelSuite, modelRecords), false);
+  const gatedMissing = modelRecords.map(row => ({ ...row }));
+  delete gatedMissing.find(row => row.caseId === 'task-0').model;
+  assert.equal(liveModelIdentityInvalid(modelSuite, gatedMissing), true);
 
   assert.equal(pullRequestEvalFailed({ verdict: 'invalid', invalid: ['tools not offered'] }), true);
   assert.equal(pullRequestEvalFailed({ verdict: 'improved' }), false);

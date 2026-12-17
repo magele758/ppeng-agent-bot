@@ -341,5 +341,10 @@ test('windows drive and UNC paths are not skipped by the symlink walk', () => {
     '/ws/link',
     '/ws/link/secret'
   ]);
+  assert.deepEqual(absoluteSymlinkWalkPrefixes('/ws/a\\b/secret'), [
+    '/ws',
+    '/ws/a\\b',
+    '/ws/a\\b/secret'
+  ]);
   assert.deepEqual(absoluteSymlinkWalkPrefixes('ws\\link\\secret'), []);
 });

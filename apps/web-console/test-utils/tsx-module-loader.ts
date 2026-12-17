@@ -186,8 +186,9 @@ function finishPublish(tmp: string, dest: string): string {
   }
   try {
     renameSync(tmp, dest);
-  } catch {
+  } catch (error) {
     removeTemp(tmp);
+    if (!existsSync(dest)) throw error;
   }
   return dest;
 }

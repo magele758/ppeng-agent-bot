@@ -240,15 +240,19 @@ function unknownCaseFaults(record, suiteIds) {
   return [`unknown case: ${record.caseId}`];
 }
 
-/** Variant, trial range, and (caseId, variant, trial) uniqueness apply to every record. */
+/** Variant, trial range, (caseId, variant, trial) uniqueness, and non-infra grade apply to every record. */
 function structuralRecordFaults(record, trials, seen) {
   const key = recordKey(record);
   const duplicate = seen.has(key);
   seen.add(key);
+  const faults = [];
   if (duplicate || !acceptedVariant(record.variant) || !acceptedTrial(record.trial, trials)) {
-    return [`invalid/duplicate record: ${key}`];
+    faults.push(`invalid/duplicate record: ${key}`);
   }
-  return [];
+  if (!record.infrastructureError && typeof record.pass !== 'boolean') {
+    faults.push(`missing grade: ${key}`);
+  }
+  return faults;
 }
 
 /** Infrastructure and tool-offer faults stay on the gated report only. */
@@ -486,6 +490,14 @@ function fisherRegression(summary, counts) {
   if (!(counts.baseTotal > 0 && counts.candTotal > 0)) return null;
   if (!(oneSidedFisherPValue(counts.basePass, counts.baseTotal, counts.candPass, counts.candTotal) < 0.05)) return null;
   return FISHER_REGRESSION;
+}
+
+/** True when live model-identity evidence is missing or inconsistent across required records. */
+export function liveModelIdentityInvalid(suite, records) {
+  const split = splitIncubating(suite);
+  const checked = records.filter(record => split.gatedIds.has(record?.caseId) || !record?.infrastructureError);
+  const liveModels = checked.map(record => record.model).filter(Boolean);
+  return liveModels.length !== checked.length || new Set(liveModels.map(model => hash(model))).size !== 1;
 }
 
 /** A pull request fails when the paired report is invalid or a regression. A blocker does not. */

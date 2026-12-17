@@ -72,6 +72,7 @@ test('execSync, fork, and web-console lib raw calls are rejected [AC:shared-test
   writeFileSync(join(root, 'apps/web-console/lib/leak.ts'), "import { execSync } from 'node:child_process';\nexport function leak(){ execSync('bash'); }\n");
   writeFileSync(join(root, 'apps/web-console/middleware.ts'), "import { fork } from 'node:child_process';\nfork('worker.js');\n");
   writeFileSync(join(root, 'apps/web-console/next.config.ts'), "import { execSync } from 'node:child_process';\nexecSync('bash');\n");
+  writeFileSync(join(root, 'apps/web-console/playwright.config.ts'), "import { execSync } from 'node:child_process';\nexecSync('bash');\n");
   writeFileSync(join(root, 'apps/web-console/lib/leak.test.ts'), "import { fork } from 'node:child_process';\nfork('x');\n");
   writeFileSync(join(root, 'apps/web-console/test-utils/helper.ts'), "import { execSync } from 'node:child_process';\nexecSync('bash');\n");
   writeFileSync(join(root, 'apps/web-console/e2e/flow.ts'), "import { fork } from 'node:child_process';\nfork('x');\n");
@@ -79,15 +80,33 @@ test('execSync, fork, and web-console lib raw calls are rejected [AC:shared-test
   assert.deepEqual(found.map((item) => `${item.file}:${item.line}:${item.api}`).sort(), [
     'apps/web-console/lib/leak.ts:2:execSync',
     'apps/web-console/middleware.ts:2:fork',
+    'apps/web-console/next.config.ts:2:execSync',
   ]);
   const files = listProductionSources(REPO_ROOT);
   assert.ok(files.includes('apps/web-console/middleware.ts'));
+  assert.ok(files.includes('apps/web-console/next.config.ts'));
   assert.ok(files.some((file) => file.startsWith('apps/web-console/lib/') && file.endsWith('.ts')));
-  assert.equal(files.includes('apps/web-console/next.config.ts'), false);
   assert.equal(files.includes('apps/web-console/next-env.d.ts'), false);
   assert.equal(files.some((file) => file.startsWith('apps/web-console/test-utils/')), false);
   assert.equal(files.some((file) => file.startsWith('apps/web-console/e2e/')), false);
-  assert.equal(files.some((file) => file.startsWith('apps/web-console/') && (file.includes('.test.') || file.includes('.config.'))), false);
+  assert.equal(files.some((file) => file.startsWith('apps/web-console/') && file.includes('.test.')), false);
+
+  expectApi(`
+    import { execSync } from 'node:child_process';
+    function sanitizeSpawnEnv(){ return {}; }
+    execSync('id', { env: sanitizeSpawnEnv(), env: process.env });
+  `, 'execSync');
+  expectApi(`
+    import { spawn } from 'node:child_process';
+    function sanitizeSpawnEnv(){ return {}; }
+    const bad = { env: process.env };
+    spawn('id', [], { env: sanitizeSpawnEnv(), ...bad });
+  `, 'spawn');
+  expectApi(`
+    import { spawn } from 'node:child_process';
+    function sanitizeSpawnEnv(){ return {}; }
+    export function run(extra){ return spawn('id', [], { env: sanitizeSpawnEnv(), ...extra }); }
+  `, 'spawn');
 });
 
 test('sanitizeSpawnEnv env and forwarded sanitized env are allowed [AC:shared-test-support-and-spawn-gate#AC-4]', () => {

@@ -13,6 +13,7 @@ import {
   fdDirectorySelfName,
   judge,
   patchSqliteTracking,
+  readSqliteTracking,
   sqliteHandleState,
 } from '../bot-release/session-leak-soak.mjs';
 
@@ -101,16 +102,28 @@ test('未关闭的 SQLite 连接在 macOS 与 Linux 上都计入，关闭次数�
   assert.equal(combineSqliteUnclosed(5, 1, 1), 5);
   assert.equal(combineSqliteUnclosed(0, 1, 4), 0);
   patchSqliteTracking();
+  const before = readSqliteTracking();
   const db = new DatabaseSync(':memory:');
   db.exec('select 1');
   db.prepare('select 1');
+  const untracked = new DatabaseSync(':memory:');
+  untracked.close();
+  const mid = readSqliteTracking();
+  assert.equal(mid.opened - before.opened, 1);
+  assert.equal(mid.trackedClosed - before.trackedClosed, 0);
+  assert.equal(combineSqliteUnclosed(0, mid.opened - before.opened, mid.trackedClosed - before.trackedClosed), 1);
   assert.deepEqual(sqliteHandleState(db), { opened: true, closed: false });
-  assert.ok(combineSqliteUnclosed(0, 1, 0) >= 1);
   db.close();
   assert.deepEqual(sqliteHandleState(db), { opened: true, closed: true });
   const sample = { index: 1, fdCount: 3, sqliteUnclosed: 0, rssBytes: 10, heapUsed: 10 };
   const short = judge([sample], 0, 8192, 2, { enforceHeapSlope: false, sessions: 2, sqliteCloseCount: 1 });
   assert.ok(short.failures.some((item) => item.includes('sqlite close count 1 is below sessions 2')));
+  const leaked = judge([{ ...sample, sqliteUnclosed: 1 }, { ...sample, index: 2, sqliteUnclosed: 1 }], 0, 8192, 2, {
+    enforceHeapSlope: false,
+    sessions: 2,
+    sqliteCloseCount: 2,
+  });
+  assert.ok(leaked.failures.some((item) => item.includes('unclosed db remains open')));
   const enough = judge([sample, { ...sample, index: 2 }], 0, 8192, 2, { enforceHeapSlope: false, sessions: 2, sqliteCloseCount: 2 });
   assert.equal(enough.failures.some((item) => item.includes('sqlite close count')), false);
 });

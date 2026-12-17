@@ -246,7 +246,7 @@ describe('sandbox enforcement hardening', () => {
 
   it('macOS seatbelt hides .ssh when the workspace is the fake home [AC:sandbox-enforcement-hardening#AC-1]', async (t) => {
     if (process.platform !== 'darwin') {
-      skipOrFail(t, 'seatbelt overlap probe runs on macOS');
+      t.skip('seatbelt overlap probe runs on macOS');
       return;
     }
     const provider = new MacOSSandboxProvider();
@@ -359,5 +359,13 @@ describe('sandbox enforcement hardening', () => {
     for (const sample of netSamples) {
       assert.equal(coarseSandboxViolation(sample, 7), 'denied_net', sample);
     }
+    assert.equal(
+      coarseSandboxViolation('curl: (23) Failure writing output to destination: Permission denied\n', 23),
+      'denied_path'
+    );
+    assert.equal(
+      coarseSandboxViolation('curl: (3) URL rejected: Malformed input to a URL function\n', 3),
+      'unknown'
+    );
   });
 });

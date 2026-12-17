@@ -168,6 +168,20 @@ test('explicit files run every repeat and report per-file stats under a large bu
   assert.equal(firstAttempts, 3);
   assert.equal(immediate.stats[0].passed, 0);
   assert.equal(immediate.stats[0].failed, 3);
+
+  const emptyList = runFlakeGuard({ root: dir, files: [], repeats: 1 });
+  assert.equal(emptyList.ok, false);
+  assert.equal(emptyList.skipped, false);
+  const emptyCli = spawnSync(process.execPath, [join(repoRoot, 'scripts/ci/changed-tests-flake-guard.mjs'), '--files', ''], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+  });
+  assert.equal(emptyCli.status, 1);
+  const missingValCli = spawnSync(process.execPath, [join(repoRoot, 'scripts/ci/changed-tests-flake-guard.mjs'), '--files'], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+  });
+  assert.equal(missingValCli.status, 1);
   assert.equal(immediate.stats[0].firstFailRate, 1);
 
   const empty = createTempDir(t, 'flake-discover-cap-');

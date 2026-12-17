@@ -87,7 +87,7 @@ function isolateEphemeralHome(out, base, options) {
     return;
   }
   if (options?.preserveHome === true) return;
-  const stateDir = nonEmptyEnvPath(base?.RAW_AGENT_STATE_DIR) || nonEmptyEnvPath(options?.stateDir);
+  const stateDir = nonEmptyEnvPath(options?.stateDir) || nonEmptyEnvPath(base?.RAW_AGENT_STATE_DIR);
   if (!stateDir) return;
   const hostHome = process.env.HOME;
   const explicitCustomHome = base != null

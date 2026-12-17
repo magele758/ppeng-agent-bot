@@ -448,8 +448,7 @@ function searchHitsInMessage(message: SessionMessage): string[] | undefined {
 export class PromptBuilder {
   private workspaceSkillsPromise?: Promise<SkillSpec[]>;
   private skillGeneration = 0;
-  private evictSeq = 0;
-  private readonly evictedAt = new Map<string, number>();
+  private readonly inFlightBySession = new Map<string, Set<{ evicted: boolean }>>();
   private readonly sessionSkillCache = new Map<string, { key: string; skills: SkillSpec[] }>();
   private readonly stablePrefixCache = new Map<string, { key: string; text: string }>();
   private readonly assembledBySession = new Map<string, { key: string; parts: SystemPromptParts; routing?: SkillRoutingResult }>();
@@ -515,8 +514,22 @@ export class PromptBuilder {
     return resolveSkillDisclosureMode({ store: this.deps.store, env: process.env });
   }
 
-  private evictEpoch(sessionId: string): number {
-    return this.evictedAt.get(sessionId) ?? 0;
+  private beginInFlight(sessionId: string): { evicted: boolean } {
+    const token = { evicted: false };
+    let active = this.inFlightBySession.get(sessionId);
+    if (!active) {
+      active = new Set();
+      this.inFlightBySession.set(sessionId, active);
+    }
+    active.add(token);
+    return token;
+  }
+
+  private endInFlight(sessionId: string, token: { evicted: boolean }): void {
+    const active = this.inFlightBySession.get(sessionId);
+    if (!active) return;
+    active.delete(token);
+    if (active.size === 0) this.inFlightBySession.delete(sessionId);
   }
 
   private sweepDeletedSearchHits(keepSessionId: string): void {
@@ -536,7 +549,7 @@ export class PromptBuilder {
   }
 
   private recoverSearchHitsFromMessages(sessionId: string): string[] | undefined {
-    const messages = this.deps.store.foldMessages?.(sessionId);
+    const messages = this.deps.store.listMessages?.(sessionId) ?? this.deps.store.foldMessages?.(sessionId);
     if (!messages?.length) return undefined;
     for (let i = messages.length - 1; i >= 0; i -= 1) {
       const recovered = searchHitsInMessage(messages[i]!);
@@ -567,103 +580,111 @@ export class PromptBuilder {
   }
 
   async skillsForSession(sessionId: string): Promise<SkillSpec[]> {
-    const startEvict = this.evictEpoch(sessionId);
-    const session = typeof this.deps.store.getSession === 'function' ? this.deps.store.getSession(sessionId) : undefined;
-    const botId = sessionBotId(session?.metadata);
-    const profile = session ? runProfileFromSession(session) : undefined;
-    const sharedSkills = await this.sharedSkillsForSession(sessionId);
-    const key = [
-      JSON.stringify(sharedSkills),
-      String(this.skillGeneration),
-      botId ?? '',
-      JSON.stringify(readBotSkillSelection(this.deps.store, botId)),
-      profile?.skillScope ?? '',
-      (session ? requestedSkillNames(session.metadata) : []).join(','),
-      (this.deps.extraSkills ?? []).map((skill) => `${skill.id}:${skill.description}`).join('|'),
-      JSON.stringify(this.deps.store.getDaemonControl?.(RUNTIME_CAPABILITIES_KEY) ?? null)
-    ].join('\0');
-    const hit = this.sessionSkillCache.get(sessionId);
-    if (hit?.key === key && this.workspaceSkillsPromise) {
-      if (this.evictEpoch(sessionId) === startEvict) setBoundedMap(this.sessionSkillCache, sessionId, hit);
-      return hit.skills;
-    }
-    const started = Date.now();
-    let skillCount = 0;
+    const flight = this.beginInFlight(sessionId);
     try {
-      const visible = selectBotSkills(filterSkillsByBot([...(await this.allSkills()), ...sharedSkills], botId), readBotSkillSelection(this.deps.store, botId));
-      const skills = session && profile
-        ? filterSkillsByScope(visible, profile.skillScope, requestedSkillNames(session.metadata))
-        : visible;
-      skillCount = skills.length;
-      if (this.evictEpoch(sessionId) === startEvict) {
-        setBoundedMap(this.sessionSkillCache, sessionId, { key, skills });
+      const session = typeof this.deps.store.getSession === 'function' ? this.deps.store.getSession(sessionId) : undefined;
+      const botId = sessionBotId(session?.metadata);
+      const profile = session ? runProfileFromSession(session) : undefined;
+      const sharedSkills = await this.sharedSkillsForSession(sessionId);
+      const key = [
+        JSON.stringify(sharedSkills),
+        String(this.skillGeneration),
+        botId ?? '',
+        JSON.stringify(readBotSkillSelection(this.deps.store, botId)),
+        profile?.skillScope ?? '',
+        (session ? requestedSkillNames(session.metadata) : []).join(','),
+        (this.deps.extraSkills ?? []).map((skill) => `${skill.id}:${skill.description}`).join('|'),
+        JSON.stringify(this.deps.store.getDaemonControl?.(RUNTIME_CAPABILITIES_KEY) ?? null)
+      ].join('\0');
+      const hit = this.sessionSkillCache.get(sessionId);
+      if (hit?.key === key && this.workspaceSkillsPromise) {
+        if (!flight.evicted) setBoundedMap(this.sessionSkillCache, sessionId, hit);
+        return hit.skills;
       }
-      return skills;
+      const started = Date.now();
+      let skillCount = 0;
+      try {
+        const visible = selectBotSkills(filterSkillsByBot([...(await this.allSkills()), ...sharedSkills], botId), readBotSkillSelection(this.deps.store, botId));
+        const skills = session && profile
+          ? filterSkillsByScope(visible, profile.skillScope, requestedSkillNames(session.metadata))
+          : visible;
+        skillCount = skills.length;
+        if (!flight.evicted) {
+          setBoundedMap(this.sessionSkillCache, sessionId, { key, skills });
+        }
+        return skills;
+      } finally {
+        emitStartupPhase(sessionId, {
+          phase: 'skill_catalog',
+          scope: 'prompt',
+          durationMs: Date.now() - started,
+          skillCount
+        });
+      }
     } finally {
-      emitStartupPhase(sessionId, {
-        phase: 'skill_catalog',
-        scope: 'prompt',
-        durationMs: Date.now() - started,
-        skillCount
-      });
+      this.endInFlight(sessionId, flight);
     }
   }
 
   async searchSkills(query: string, sessionId: string, limit?: number): Promise<SkillSearchHit[]> {
-    const startEvict = this.evictEpoch(sessionId);
-    const topK =
-      typeof limit === 'number' && Number.isFinite(limit)
-        ? Math.min(20, Math.max(1, Math.floor(limit)))
-        : this.getSkillRoutingSettings().topK;
-    let skills = await this.skillsForSession(sessionId);
-    const session =
-      typeof this.deps.store.getSession === 'function'
-        ? this.deps.store.getSession(sessionId)
-        : undefined;
-    if (session) {
-      const profile = runProfileFromSession(session);
-      skills = skillsAllowedThisTurn(
-        filterSkillsByScope(skills, profile.skillScope, requestedSkillNames(session.metadata)),
-        readAllowedSkillNames(session.metadata)
-      );
-    }
-    skills = withoutAutonomousSkills(skills);
-    const routing = await buildSkillRoutingCooperative(query.trim(), skills, {
-      mode: scoringModeForSearch(this.getSkillRoutingSettings().routingMode),
-      useFusion: this.getSkillRoutingSettings().fusion,
-      topK
-    });
-    const hits: SkillSearchHit[] = [];
-    const seen = new Set<string>();
-    for (const r of routing.routed) {
-      seen.add(r.skill.id);
-      hits.push({
-        id: r.skill.id,
-        ownerBotId: r.skill.ownerBotId,
-        name: r.skill.name,
-        description: r.skill.description,
-        score: r.score,
-        reason: r.reason
+    const flight = this.beginInFlight(sessionId);
+    try {
+      const topK =
+        typeof limit === 'number' && Number.isFinite(limit)
+          ? Math.min(20, Math.max(1, Math.floor(limit)))
+          : this.getSkillRoutingSettings().topK;
+      let skills = await this.skillsForSession(sessionId);
+      const session =
+        typeof this.deps.store.getSession === 'function'
+          ? this.deps.store.getSession(sessionId)
+          : undefined;
+      if (session) {
+        const profile = runProfileFromSession(session);
+        skills = skillsAllowedThisTurn(
+          filterSkillsByScope(skills, profile.skillScope, requestedSkillNames(session.metadata)),
+          readAllowedSkillNames(session.metadata)
+        );
+      }
+      skills = withoutAutonomousSkills(skills);
+      const routing = await buildSkillRoutingCooperative(query.trim(), skills, {
+        mode: scoringModeForSearch(this.getSkillRoutingSettings().routingMode),
+        useFusion: this.getSkillRoutingSettings().fusion,
+        topK
       });
+      const hits: SkillSearchHit[] = [];
+      const seen = new Set<string>();
+      for (const r of routing.routed) {
+        seen.add(r.skill.id);
+        hits.push({
+          id: r.skill.id,
+          ownerBotId: r.skill.ownerBotId,
+          name: r.skill.name,
+          description: r.skill.description,
+          score: r.score,
+          reason: r.reason
+        });
+      }
+      for (const s of routing.keywordMatched) {
+        if (seen.has(s.id)) continue;
+        hits.push({
+          id: s.id,
+          ownerBotId: s.ownerBotId,
+          name: s.name,
+          description: s.description,
+          score: 0,
+          reason: 'keyword hint'
+        });
+      }
+      if (!flight.evicted) {
+        this.recordSearchHits(
+          sessionId,
+          hits.flatMap((h) => [h.id ?? h.name, h.name])
+        );
+      }
+      return hits;
+    } finally {
+      this.endInFlight(sessionId, flight);
     }
-    for (const s of routing.keywordMatched) {
-      if (seen.has(s.id)) continue;
-      hits.push({
-        id: s.id,
-        ownerBotId: s.ownerBotId,
-        name: s.name,
-        description: s.description,
-        score: 0,
-        reason: 'keyword hint'
-      });
-    }
-    if (this.evictEpoch(sessionId) === startEvict) {
-      this.recordSearchHits(
-        sessionId,
-        hits.flatMap((h) => [h.id ?? h.name, h.name])
-      );
-    }
-    return hits;
   }
 
   /**
@@ -1052,44 +1073,48 @@ export class PromptBuilder {
     ctx: PromptContext,
     messages: SessionMessage[]
   ): Promise<SystemPromptParts> {
-    const startEvict = this.evictEpoch(ctx.session.id);
-    const skillSelect = chainHas(resolveJevChain(this.deps.store), 'skillSelect');
-    const skills = await this.skillsForSession(ctx.session.id);
-    const key = skillSelect ? '' : this.assembledPromptKey(ctx, messages, skills);
-    const hit = skillSelect ? undefined : this.assembledBySession.get(ctx.session.id);
-    if (hit && hit.key === key) {
-      if (this.evictEpoch(ctx.session.id) === startEvict) {
-        if (hit.routing) setBoundedMap(this.routingBySession, ctx.session.id, hit.routing);
-        const prefixHit = this.stablePrefixCache.get(ctx.session.id);
-        if (prefixHit) setBoundedMap(this.stablePrefixCache, ctx.session.id, prefixHit);
-        setBoundedMap(this.assembledBySession, ctx.session.id, hit);
-      }
-      return { ...hit.parts };
-    }
-    const started = Date.now();
+    const flight = this.beginInFlight(ctx.session.id);
     try {
-      const stable = this.buildStablePrefix(ctx);
-      let sessionPhase: SessionPhase | undefined;
-      const context = await this.buildDynamicContext(ctx, messages, (phase) => { sessionPhase = phase; });
-      const dynamic = [context, this.deps.runtimeInstructions?.(ctx.session.id, turnTriggerContext(ctx, lastUserText(messages)))].filter(Boolean).join('\n\n---\n\n');
-      const parts = systemPromptParts(stable, dynamic, sessionPhase);
-      if (this.evictEpoch(ctx.session.id) === startEvict && !skillSelect) {
-        setBoundedMap(this.assembledBySession, ctx.session.id, {
-          key,
-          parts,
-          routing: this.routingBySession.get(ctx.session.id)
+      const skillSelect = chainHas(resolveJevChain(this.deps.store), 'skillSelect');
+      const skills = await this.skillsForSession(ctx.session.id);
+      const key = skillSelect ? '' : this.assembledPromptKey(ctx, messages, skills);
+      const hit = skillSelect ? undefined : this.assembledBySession.get(ctx.session.id);
+      if (hit && hit.key === key) {
+        if (!flight.evicted) {
+          if (hit.routing) setBoundedMap(this.routingBySession, ctx.session.id, hit.routing);
+          const prefixHit = this.stablePrefixCache.get(ctx.session.id);
+          if (prefixHit) setBoundedMap(this.stablePrefixCache, ctx.session.id, prefixHit);
+          setBoundedMap(this.assembledBySession, ctx.session.id, hit);
+        }
+        return { ...hit.parts };
+      }
+      const started = Date.now();
+      try {
+        const stable = this.buildStablePrefix(ctx);
+        let sessionPhase: SessionPhase | undefined;
+        const context = await this.buildDynamicContext(ctx, messages, (phase) => { sessionPhase = phase; });
+        const dynamic = [context, this.deps.runtimeInstructions?.(ctx.session.id, turnTriggerContext(ctx, lastUserText(messages)))].filter(Boolean).join('\n\n---\n\n');
+        const parts = systemPromptParts(stable, dynamic, sessionPhase);
+        if (!flight.evicted && !skillSelect) {
+          setBoundedMap(this.assembledBySession, ctx.session.id, {
+            key,
+            parts,
+            routing: this.routingBySession.get(ctx.session.id)
+          });
+        }
+        return { ...parts };
+      } finally {
+        if (flight.evicted) {
+          this.deleteSessionEntries(ctx.session.id);
+        }
+        emitStartupPhase(ctx.session.id, {
+          phase: 'system_prompt',
+          scope: 'prompt',
+          durationMs: Date.now() - started
         });
       }
-      return { ...parts };
     } finally {
-      if (this.evictEpoch(ctx.session.id) !== startEvict) {
-        this.deleteSessionEntries(ctx.session.id);
-      }
-      emitStartupPhase(ctx.session.id, {
-        phase: 'system_prompt',
-        scope: 'prompt',
-        durationMs: Date.now() - started
-      });
+      this.endInFlight(ctx.session.id, flight);
     }
   }
 
@@ -1170,8 +1195,10 @@ export class PromptBuilder {
 
   /** Drop every bounded per-session prompt cache entry for one session. */
   evictSession(sessionId: string): void {
-    this.evictSeq += 1;
-    setBoundedMap(this.evictedAt, sessionId, this.evictSeq, MAX_PROMPT_BUILDER_SEARCH_HITS_CACHE);
+    const active = this.inFlightBySession.get(sessionId);
+    if (active) {
+      for (const token of active) token.evicted = true;
+    }
     this.deleteSessionEntries(sessionId);
   }
 

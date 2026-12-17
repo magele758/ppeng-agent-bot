@@ -201,7 +201,21 @@ function missingExplicitFiles(root, files) {
 
 function explicitFileFailure(root, opts, limits) {
   if (opts.files == null) return null;
-  const missingFiles = missingExplicitFiles(root, opts.files);
+  const listed = Array.isArray(opts.files) ? opts.files : [opts.files];
+  if (opts.emptyFilesArg || listed.length === 0) {
+    console.error('[flake-guard] --files requires at least one existing test path');
+    return {
+      ok: false,
+      skipped: false,
+      missingFiles: ['<empty --files>'],
+      files: [],
+      runs: 0,
+      ...limits,
+      budgetExceeded: false,
+      stats: [],
+    };
+  }
+  const missingFiles = missingExplicitFiles(root, listed);
   if (missingFiles.length === 0) return null;
   console.error(`[flake-guard] missing explicit file(s): ${missingFiles.join(', ')}`);
   return {
@@ -336,10 +350,16 @@ function parseArgs(argv) {
     else if (arg === '--max-files' && !missing) { opts.maxFiles = Number(value); i += 1; }
     else if (arg === '--budget-ms' && !missing) { opts.budgetMs = Number(value); i += 1; }
     else if (arg === '--base' && !missing) { opts.base = value; i += 1; }
-    else if (arg === '--files' && !missing) {
-      const items = value.split(',').map((item) => item.trim()).filter(Boolean);
-      opts.files = [...(opts.files ?? []), ...items];
-      i += 1;
+    else if (arg === '--files') {
+      if (missing) {
+        opts.files = opts.files ?? [];
+        opts.emptyFilesArg = true;
+      } else {
+        const items = value.split(',').map((item) => item.trim()).filter(Boolean);
+        opts.files = [...(opts.files ?? []), ...items];
+        if (items.length === 0) opts.emptyFilesArg = true;
+        i += 1;
+      }
     }
   }
   return opts;

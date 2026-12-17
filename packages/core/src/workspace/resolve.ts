@@ -121,7 +121,7 @@ export function splitAbsolutePath(abs: string): AbsolutePathParts | null {
   if (!root || !abs.startsWith(root)) return null;
   const segments = abs
     .slice(root.length)
-    .split(/[\\/]/)
+    .split(platform === 'win32' ? /[\\/]/ : '/')
     .filter((part) => part.length > 0 && part !== '.');
   return { root, segments, platform };
 }

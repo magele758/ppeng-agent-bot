@@ -15,7 +15,7 @@ import { pathToFileURL } from 'node:url';
 
 const openedHandles = new WeakSet();
 const closedHandles = new WeakSet();
-const sqliteCounts = { opened: 0, closed: 0 };
+const sqliteCounts = { opened: 0, closed: 0, trackedClosed: 0 };
 let sqlitePatched = false;
 
 function trackOpen(db) {
@@ -28,6 +28,7 @@ function trackClose(db) {
   if (!db || typeof db !== 'object' || closedHandles.has(db)) return;
   closedHandles.add(db);
   sqliteCounts.closed += 1;
+  if (openedHandles.has(db)) sqliteCounts.trackedClosed += 1;
 }
 
 /** WeakSets only. Counters are numbers, so closed databases are not retained. */
@@ -37,6 +38,7 @@ export function patchSqliteTracking() {
   const proto = DatabaseSync.prototype;
   const originalExec = proto.exec;
   const originalPrepare = proto.prepare;
+  const originalOpen = proto.open;
   const originalClose = proto.close;
   proto.exec = function patchedExec(...args) {
     trackOpen(this);
@@ -46,6 +48,13 @@ export function patchSqliteTracking() {
     trackOpen(this);
     return originalPrepare.apply(this, args);
   };
+  if (typeof originalOpen === 'function') {
+    proto.open = function patchedOpen(...args) {
+      const result = originalOpen.apply(this, args);
+      trackOpen(this);
+      return result;
+    };
+  }
   proto.close = function patchedClose(...args) {
     const result = originalClose.apply(this, args);
     trackClose(this);
@@ -54,7 +63,7 @@ export function patchSqliteTracking() {
 }
 
 export function readSqliteTracking() {
-  return { opened: sqliteCounts.opened, closed: sqliteCounts.closed };
+  return { opened: sqliteCounts.opened, closed: sqliteCounts.closed, trackedClosed: sqliteCounts.trackedClosed };
 }
 
 export function sqliteHandleState(db) {
@@ -180,7 +189,7 @@ function sampleHandles() {
     const listed = countListedHandles(handle, dir);
     return {
       fdCount: listed.fdCount,
-      sqliteUnclosed: combineSqliteUnclosed(listed.scanned, tracked.opened, tracked.closed)
+      sqliteUnclosed: combineSqliteUnclosed(listed.scanned, tracked.opened, tracked.trackedClosed)
     };
   } finally {
     handle.closeSync();
@@ -276,6 +285,7 @@ export function judge(samples, warmup, maxBytesPerSession, maxRssRatio, { enforc
   const sqliteUnclosedNet = last.sqliteUnclosed - baseline.sqliteUnclosed;
   if (Math.abs(fdNet) > 1) failures.push(`fd net growth ${fdNet}`);
   if (Math.abs(sqliteUnclosedNet) > 1) failures.push(`unclosed db net growth ${sqliteUnclosedNet}`);
+  if (last.sqliteUnclosed > 0) failures.push(`unclosed db remains open (${last.sqliteUnclosed})`);
   const rssRatio = baseline.rssBytes > 0 ? last.rssBytes / baseline.rssBytes : 1;
   if (rssRatio > maxRssRatio) failures.push(`rss ratio ${rssRatio} exceeds ${maxRssRatio}`);
   const slope = leastSquaresSlope(judged.map((sample) => ({ x: sample.index - warmup, y: sample.heapUsed })));

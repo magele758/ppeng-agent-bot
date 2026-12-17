@@ -183,7 +183,10 @@ test('searchHitsBySession sweeps deleted sessions while keeping live strict-lazy
 
     const recoverStore = {
       ...store,
-      foldMessages(id) {
+      foldMessages() {
+        return [];
+      },
+      listMessages(id) {
         if (id !== 'recovered') return [];
         return [{
           id: 'm-tool',
@@ -217,6 +220,7 @@ test('in-flight searchSkills and buildSystemPromptParts cannot repopulate caches
     const pendingPrompt = build(builder, dir, 'raced');
     await Promise.resolve();
     builder.evictSession('raced');
+    for (let i = 0; i < 4200; i++) builder.evictSession(`other-evict-${i}`);
     releaseShared();
     await Promise.all([pendingSearch, pendingPrompt]);
     for (const name of SESSION_MAPS) {

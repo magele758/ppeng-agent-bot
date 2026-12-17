@@ -139,6 +139,16 @@ test('host process.env HOME is sealed unless the caller opts out [AC:ci-partitio
   assert.equal(viaStateOption.USERPROFILE, join(optState, '.ephemeral-home'));
   assert.equal(existsSync(join(optState, '.ephemeral-home')), true);
 
+  const inheritedState = createTempDir(t, 'seal-inherited-state-');
+  const overrideState = createTempDir(t, 'seal-override-state-');
+  const overrideWins = envForEphemeralDaemon(
+    { ...process.env, RAW_AGENT_STATE_DIR: inheritedState },
+    { stateDir: overrideState }
+  );
+  assert.equal(overrideWins.HOME, join(overrideState, '.ephemeral-home'));
+  assert.equal(overrideWins.USERPROFILE, join(overrideState, '.ephemeral-home'));
+  assert.notEqual(overrideWins.HOME, join(inheritedState, '.ephemeral-home'));
+
   for (const runner of [
     'scripts/agent-eval/runner.mjs',
     'scripts/regression-test.mjs',

@@ -36,7 +36,7 @@ const NET_PATTERNS = [
   /name or service not known/i,
   /nodename nor servname/i,
   /failed to connect/i,
-  /curl: \(\d+\)/i,
+  /curl: \((?:5|6|7|28|35|52|55|56|60)\)/i,
   /\bconnect(?:ion)?\s+(?:refused|timed out|reset|aborted|failed|not permitted|denied)\b/i,
   /\bconnect\s+to\b[^\n]*\b(?:refused|timed out|reset|aborted|failed|not permitted|denied)\b/i,
   /\bcan(?:not|'t)\s+connect\b/i,
