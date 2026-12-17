@@ -170,10 +170,25 @@ function mergePaint(prev, paint) {
   for (let i = 0; i < paint.length; i++) prev[i] |= paint[i];
 }
 
-function rememberScript(paints, texts, script, file) {
+function tsxModuleFallback(covDir, file) {
+  if (!file.endsWith('.cjs')) return '';
+  const normalized = file.replaceAll('\\', '/');
+  if (!normalized.includes('/tsx-modules/')) return '';
+  return path.join(covDir, 'tsx-modules', path.basename(file));
+}
+
+function locateCoverageScript(file, covDir) {
+  if (fs.existsSync(file)) return file;
+  const fallback = tsxModuleFallback(covDir, file);
+  if (fallback && fs.existsSync(fallback)) return fallback;
+  return '';
+}
+
+function rememberScript(paints, texts, script, file, covDir) {
   if (!texts.has(file)) {
-    if (!fs.existsSync(file)) return;
-    texts.set(file, fs.readFileSync(file, 'utf8'));
+    const located = locateCoverageScript(file, covDir);
+    if (!located) return;
+    texts.set(file, fs.readFileSync(located, 'utf8'));
   }
   const paint = paintV8Functions(script.functions, texts.get(file).length);
   const prev = paints.get(file);
@@ -188,7 +203,7 @@ function absorbCoverageFile(paints, texts, covDir, name, sourceSet) {
     const file = scriptFile(script);
     if (!file || file.includes(`${path.sep}node_modules${path.sep}`)) continue;
     if (!acceptCoverageScript(file, sourceSet)) continue;
-    rememberScript(paints, texts, script, file);
+    rememberScript(paints, texts, script, file, covDir);
   }
 }
 
@@ -246,10 +261,31 @@ function realpathInSet(sourceSet, candidate) {
   return null;
 }
 
+function webConsoleRel(candidate) {
+  const markers = [
+    `${path.sep}apps${path.sep}web-console${path.sep}`,
+    '/apps/web-console/',
+    '\\apps\\web-console\\',
+  ];
+  for (const marker of markers) {
+    const at = candidate.lastIndexOf(marker);
+    if (at >= 0) return candidate.slice(at + marker.length);
+  }
+  return '';
+}
+
+function mappedWebConsole(sourceSet, candidate) {
+  const rel = webConsoleRel(candidate);
+  if (!rel) return null;
+  const local = path.join(ROOT, 'apps', 'web-console', ...rel.split(/[/\\]/));
+  if (sourceSet.has(local)) return local;
+  return realpathInSet(sourceSet, local);
+}
+
 function canonicalSource(sourceSet, candidate) {
   if (!candidate) return null;
   if (sourceSet.has(candidate)) return candidate;
-  return realpathInSet(sourceSet, candidate);
+  return realpathInSet(sourceSet, candidate) ?? mappedWebConsole(sourceSet, candidate);
 }
 
 function mapSourceAt(map, idx) {

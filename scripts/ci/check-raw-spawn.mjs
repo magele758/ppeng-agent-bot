@@ -5,7 +5,7 @@ import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
 
-export const SPAWN_APIS = ['spawn', 'spawnSync', 'exec', 'execFile', 'execFileSync'];
+export const SPAWN_APIS = ['spawn', 'spawnSync', 'exec', 'execFile', 'execFileSync', 'execSync', 'fork'];
 const SPAWN_SET = new Set(SPAWN_APIS);
 const CP_MODULES = new Set(['node:child_process', 'child_process']);
 
@@ -66,6 +66,41 @@ function walkSources(dir, root, files) {
   }
 }
 
+function isConfigModule(name) {
+  return name.includes('.config.');
+}
+
+function isWebProductionFile(name) {
+  if (!isProductionFile(name)) return false;
+  return !isConfigModule(name);
+}
+
+function skipWebDir(name) {
+  return skipDir(name) || name === '.next' || name === 'test-utils' || name === 'e2e';
+}
+
+function walkWebSources(dir, root, files) {
+  if (!existsSync(dir)) return;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      if (!skipWebDir(entry.name)) walkWebSources(join(dir, entry.name), root, files);
+      continue;
+    }
+    if (!entry.isFile() || !isWebProductionFile(entry.name)) continue;
+    files.push(relative(root, join(dir, entry.name)).split(sep).join('/'));
+  }
+}
+
+function collectWebConsoleSources(root, files) {
+  const base = join(root, 'apps', 'web-console');
+  if (!existsSync(base)) return;
+  for (const dir of ['app', 'components', 'lib']) walkWebSources(join(base, dir), root, files);
+  for (const entry of readdirSync(base, { withFileTypes: true })) {
+    if (!entry.isFile() || !isWebProductionFile(entry.name)) continue;
+    files.push(relative(root, join(base, entry.name)).split(sep).join('/'));
+  }
+}
+
 export function listProductionSources(root) {
   const files = [];
   for (const top of ['packages', 'apps']) {
@@ -75,6 +110,7 @@ export function listProductionSources(root) {
       walkSources(join(topDir, name, 'src'), root, files);
     }
   }
+  collectWebConsoleSources(root, files);
   return files.sort();
 }
 

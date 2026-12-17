@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import { createTempDir } from './helpers/create-temp-dir.mjs';
 import {
   RAW_SPAWN_ALLOWLIST,
   REPO_ROOT,
   analyzeSource,
+  listProductionSources,
   scanProduction,
 } from '../ci/check-raw-spawn.mjs';
 
@@ -56,6 +58,36 @@ test('bare named, alias, and namespace child_process calls are rejected [AC:shar
   const raw = "import { spawnSync } from 'node:child_process';\nspawnSync('taskkill');\n";
   expectClean(raw, 'packages/core/src/sandbox/process-tree.ts');
   expectApi(raw, 'spawnSync');
+});
+
+test('execSync, fork, and web-console lib raw calls are rejected [AC:shared-test-support-and-spawn-gate#AC-3]', (t) => {
+  expectApi("import { execSync } from 'node:child_process';\nexecSync('bash');", 'execSync');
+  expectApi("import { fork } from 'node:child_process';\nfork('worker.js');", 'fork');
+  const both = violations("import * as cp from 'node:child_process';\ncp.execSync('bash');\ncp.fork('worker.js');\n");
+  assert.deepEqual(both.map((item) => item.api).sort(), ['execSync', 'fork']);
+  const root = createTempDir(t, 'raw-spawn-web-');
+  mkdirSync(join(root, 'apps/web-console/lib'), { recursive: true });
+  mkdirSync(join(root, 'apps/web-console/test-utils'), { recursive: true });
+  mkdirSync(join(root, 'apps/web-console/e2e'), { recursive: true });
+  writeFileSync(join(root, 'apps/web-console/lib/leak.ts'), "import { execSync } from 'node:child_process';\nexport function leak(){ execSync('bash'); }\n");
+  writeFileSync(join(root, 'apps/web-console/middleware.ts'), "import { fork } from 'node:child_process';\nfork('worker.js');\n");
+  writeFileSync(join(root, 'apps/web-console/next.config.ts'), "import { execSync } from 'node:child_process';\nexecSync('bash');\n");
+  writeFileSync(join(root, 'apps/web-console/lib/leak.test.ts'), "import { fork } from 'node:child_process';\nfork('x');\n");
+  writeFileSync(join(root, 'apps/web-console/test-utils/helper.ts'), "import { execSync } from 'node:child_process';\nexecSync('bash');\n");
+  writeFileSync(join(root, 'apps/web-console/e2e/flow.ts'), "import { fork } from 'node:child_process';\nfork('x');\n");
+  const found = scanProduction(root);
+  assert.deepEqual(found.map((item) => `${item.file}:${item.line}:${item.api}`).sort(), [
+    'apps/web-console/lib/leak.ts:2:execSync',
+    'apps/web-console/middleware.ts:2:fork',
+  ]);
+  const files = listProductionSources(REPO_ROOT);
+  assert.ok(files.includes('apps/web-console/middleware.ts'));
+  assert.ok(files.some((file) => file.startsWith('apps/web-console/lib/') && file.endsWith('.ts')));
+  assert.equal(files.includes('apps/web-console/next.config.ts'), false);
+  assert.equal(files.includes('apps/web-console/next-env.d.ts'), false);
+  assert.equal(files.some((file) => file.startsWith('apps/web-console/test-utils/')), false);
+  assert.equal(files.some((file) => file.startsWith('apps/web-console/e2e/')), false);
+  assert.equal(files.some((file) => file.startsWith('apps/web-console/') && (file.includes('.test.') || file.includes('.config.'))), false);
 });
 
 test('sanitizeSpawnEnv env and forwarded sanitized env are allowed [AC:shared-test-support-and-spawn-gate#AC-4]', () => {

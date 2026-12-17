@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import nodeModule from 'node:module';
 import path from 'node:path';
@@ -144,11 +144,68 @@ function withAbsoluteSource(text: string, sourcePath: string): string {
   return `${text.slice(0, at)}${MAP_MARKER}data:application/json;base64,${encoded}`;
 }
 
-function emitOwned(sourcePath: string, loaderId: string): string {
-  const name = `${path.basename(sourcePath, path.extname(sourcePath))}-${shortHash(loaderId + sourcePath)}.cjs`;
-  const dest = path.join(ensureCompileDir(), name);
-  writeFileSync(dest, withAbsoluteSource(transpileFile(sourcePath), sourcePath));
+function compiledBundleName(sourcePath: string, compiled: string, loaderId: string): string {
+  const base = path.basename(sourcePath, path.extname(sourcePath));
+  // Content hash stops cross-process truncation; loader id keeps each stub realm on its own module.
+  return `${base}-${shortHash(compiled)}-${shortHash(loaderId)}.cjs`;
+}
+
+function ownedTempPath(dest: string, loaderId: string, sourcePath: string): string {
+  return `${dest}.${process.pid}.${shortHash(loaderId + ':' + sourcePath)}.tmp`;
+}
+
+function removeTemp(tmp: string): void {
+  try {
+    unlinkSync(tmp);
+  } catch {
+    return;
+  }
+}
+
+function errorCode(error: unknown): string {
+  if (!error || typeof error !== 'object') return '';
+  const code = (error as { code?: unknown }).code;
+  return typeof code === 'string' ? code : '';
+}
+
+function writeExclusive(tmp: string, compiled: string): boolean {
+  try {
+    writeFileSync(tmp, compiled, { flag: 'wx' });
+    return true;
+  } catch (error) {
+    if (errorCode(error) !== 'EEXIST') throw error;
+    removeTemp(tmp);
+    return false;
+  }
+}
+
+function finishPublish(tmp: string, dest: string): string {
+  if (existsSync(dest)) {
+    removeTemp(tmp);
+    return dest;
+  }
+  try {
+    renameSync(tmp, dest);
+  } catch {
+    removeTemp(tmp);
+  }
   return dest;
+}
+
+function publishCompiled(dest: string, compiled: string, loaderId: string, sourcePath: string): string {
+  if (existsSync(dest)) return dest;
+  const tmp = ownedTempPath(dest, loaderId, sourcePath);
+  if (!writeExclusive(tmp, compiled)) {
+    if (existsSync(dest)) return dest;
+    throw new Error(`failed to publish compiled module ${dest}`);
+  }
+  return finishPublish(tmp, dest);
+}
+
+function emitOwned(sourcePath: string, loaderId: string): string {
+  const compiled = withAbsoluteSource(transpileFile(sourcePath), sourcePath);
+  const dest = path.join(ensureCompileDir(), compiledBundleName(sourcePath, compiled, loaderId));
+  return publishCompiled(dest, compiled, loaderId, sourcePath);
 }
 
 function isLoadable(candidate: string): boolean {
