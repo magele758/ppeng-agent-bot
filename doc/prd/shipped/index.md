@@ -2,7 +2,7 @@
 
 # 已经开发的功能
 
-已实现 535 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
+已实现 536 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
 
 ## a2ui（1）
 
@@ -303,7 +303,7 @@
 
 - `child-wake-workitem` 子代理完成唤醒继续同一项工作
 
-## ci（12）
+## ci（13）
 
 需求正文见 [ci](ci.md)。
 
@@ -317,6 +317,7 @@
 - `ci-gate-tier2-10x` GitHub Actions 门禁一二档全量冲刺 10 倍提速（零弱化）
 - `ci-http-fixture-timing` 共享持续集成 HTTP 夹具计时
 - `ci-parallel-validation` 完整验证职责并行与覆盖率产物复用
+- `ci-partition-and-env-sealing` SDK 清单、单元测试入口与临时环境密封
 - `ci-review-drift-signal` 评审指纹不一致时不要再报一次结果缺失
 - `ci-zero-coverage-complexity` 零覆盖画面仍能通过复杂度门禁
 

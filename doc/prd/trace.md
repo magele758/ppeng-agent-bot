@@ -2646,6 +2646,12 @@ GitHub Actions 门禁一二档全量冲刺 10 倍提速（零弱化）
 
 - `scripts/test/ci-parallel-validation.test.mjs`
 
+### ci-partition-and-env-sealing
+
+SDK 清单、单元测试入口与临时环境密封
+
+- `scripts/test/ci-partition-env-sealing.test.mjs`
+
 ### ci-review-drift-signal
 
 评审指纹不一致时不要再报一次结果缺失
