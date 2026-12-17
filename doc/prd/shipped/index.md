@@ -2,7 +2,7 @@
 
 # 已经开发的功能
 
-已实现 534 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
+已实现 535 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
 
 ## a2ui（1）
 
@@ -1365,6 +1365,12 @@
 - `user-preference-sync` 用户长期偏好入库与迁移
 - `user-vault-ref-fill` User Vault reference fill (distinct from secret-vault)
 - `user-vault-tools` User Vault assistant tools and Lab reference-fill
+
+## web（1）
+
+需求正文见 [other](other.md)。
+
+- `web-console-component-coverage` Web 控制台组件测试能记到真实画面覆盖
 
 ## whole（1）
 

@@ -5399,6 +5399,16 @@
       ]
     },
     {
+      "id": "web-console-component-coverage",
+      "title": "Web 控制台组件测试能记到真实画面覆盖",
+      "tests": [
+        "apps/web-console/components/ChatMarkdownHost.test.ts",
+        "apps/web-console/components/a2ui/A2uiSurface.test.ts",
+        "apps/web-console/components/os-sandbox-reason.test.ts",
+        "scripts/test/web-console-tsx-coverage.test.mjs"
+      ]
+    },
+    {
       "id": "whole-reply-hover",
       "title": "同一条 Bot 回复共享悬停操作",
       "tests": [

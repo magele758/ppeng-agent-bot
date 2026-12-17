@@ -1,7 +1,7 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 534,
+    "implemented": 535,
     "approved": 3,
     "draft": 13,
     "retired": 6
@@ -3730,6 +3730,13 @@
       "requirement": "Ship UserVault product surface: vault_* assistant tools + Lab/product card fill UX aligned with Grok Vault reference-fill (uvref). This is product Vault entries, NOT SecretVault.",
       "verificationStage": "software",
       "file": "acceptance/user-vault-tools.yaml"
+    },
+    {
+      "id": "web-console-component-coverage",
+      "title": "Web 控制台组件测试能记到真实画面覆盖",
+      "requirement": "打通 Web Console TSX 真实 source map 测试加载器并接入 V8/CRAP 覆盖归因。\n修复 Web Console 组件测试因 ts.transpileModule + new Function 导致 V8 覆盖恒 0% 的黑洞。\n共享 React/i18n/CSS stub，迁移典型组件测试，并用协议样例渲染 A2UI 卡片。\n覆盖率要能映回原来的组件源文件且大于 0。绝不新增依赖，绝不下调 CRAP 阈值，也绝不豁免 0% 覆盖棘轮。",
+      "verificationStage": "software",
+      "file": "acceptance/web-console-component-coverage.yaml"
     },
     {
       "id": "whole-reply-hover",

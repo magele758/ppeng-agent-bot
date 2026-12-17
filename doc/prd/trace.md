@@ -4759,6 +4759,15 @@ User Vault assistant tools and Lab reference-fill
 - `apps/web-console/lib/user-vault.test.ts`
 - `packages/core/test/vault-tools.test.js`
 
+### web-console-component-coverage
+
+Web 控制台组件测试能记到真实画面覆盖
+
+- `apps/web-console/components/ChatMarkdownHost.test.ts`
+- `apps/web-console/components/a2ui/A2uiSurface.test.ts`
+- `apps/web-console/components/os-sandbox-reason.test.ts`
+- `scripts/test/web-console-tsx-coverage.test.mjs`
+
 ### whole-reply-hover
 
 同一条 Bot 回复共享悬停操作
