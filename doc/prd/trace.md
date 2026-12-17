@@ -2889,6 +2889,13 @@ Bot 页视觉与列表状态
 
 - `e2e/cron-message-details.spec.ts`
 
+### cross-end-wire-golden
+
+跨端流式协议与命令行冒烟
+
+- `packages/core/test/wire-protocol-golden.test.js`
+- `scripts/test/cli-smoke.test.mjs`
+
 ### daydream-idle-history
 
 每日复盘空闲时不反复读取历史

@@ -211,6 +211,21 @@ No new RAW_AGENT_* feature flags. Acceptance-first, user asked to fix now, tests
 
 这种定时任务不用展示全内容，只展示是哪个定时任务的，点击再用弹窗显示详情，免得占用太多视图
 
+## cross-end-wire-golden
+跨端流式协议与命令行冒烟
+
+统一 SSE 解析与 ModelStreamChunk 跨端契约并补 Golden 与 CLI 冒烟。
+
+参考 tmp/testing-audit/cli-web-ui-e2e-protocol.md，实施 P0 协议修复 F5 + P2-6 跨端协议 Golden + P1-5 极小变形（CLI 非交互冒烟）。
+
+【必须完成】
+1. 先写 acceptance/cross-end-wire-golden.yaml（status: approved -> 完工改 implemented，notes 含 assumedApproval: standing-order-2026-10-22）。
+2. 补齐命令行客户端的流式事件契约：加上与内核一致的模型重试进度与助手消息已保存。
+3. 对齐网页端与命令行端的 SSE 解析：对 CRLF/LF、半包切断在空行中间、非法 JSON、注释行、多事件连续帧产生字节/结构完全一致的事件输出。
+4. 新增共享跨端 Golden：覆盖正文增量、推理增量、工具开始、工具参数增量、模型重试、流重置、助手已保存、界面卡片消息、结束，以及半包切片和非法 JSON 忽略；界面卡片覆盖创建、组件更新、删除，且目录标识符合规范。仅在显式要求重录时才重写 Golden。
+5. 同一份 SSE Golden 驱动服务端写出、命令行解析、网页解析，三方严格一致；命令行事件种类覆盖内核定义的全部片段；同一份界面卡片 Golden 校验通过且目录标识一致。
+6. 进程级非交互 CLI 冒烟：无参数 / 帮助 / 未知命令的退出码与用法文本。不依赖外部服务，不引入伪终端。
+
 ## daydream-idle-history
 每日复盘空闲时不反复读取历史
 
