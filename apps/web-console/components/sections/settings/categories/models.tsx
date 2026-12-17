@@ -1,5 +1,6 @@
 import { ModelProvidersCard } from '../../../ModelProvidersCard';
 import { JevSettingsCard } from '../../../JevSettingsCard';
+import { RealtimeVoiceSettingsCard } from '../../../RealtimeVoiceSettingsCard';
 import type { SettingsEntry } from '../registry';
 
 export const modelsEntries: SettingsEntry[] = [
@@ -10,6 +11,14 @@ export const modelsEntries: SettingsEntry[] = [
     titleKey: 'settings.entries.modelProviders.title',
     keywordsKey: 'settings.entries.modelProviders.keywords',
     render: () => <ModelProvidersCard />
+  },
+  {
+    id: 'realtimeVoice',
+    category: 'models',
+    tier: 'standard',
+    titleKey: 'settingsEntries.realtimeVoice.title',
+    keywordsKey: 'settingsEntries.realtimeVoice.keywords',
+    render: () => <RealtimeVoiceSettingsCard />
   },
   {
     id: 'jev',

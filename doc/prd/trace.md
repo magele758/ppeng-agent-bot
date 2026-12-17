@@ -4011,6 +4011,18 @@ Inbound References/In-Reply-To persist + auto-draft References chain
 
 - `apps/web-console/components/shell/Rail.settings-icon.test.ts`
 
+### realtime-voice
+
+接入全双工实时音频模型（OpenAI Realtime GA / fish-realtime）
+
+- `apps/daemon/test/realtime-voice-bridge.test.ts`
+- `apps/daemon/test/realtime-voice-routes.test.ts`
+- `apps/web-console/components/RealtimeVoiceBar.test.ts`
+- `apps/web-console/components/RealtimeVoiceSettingsCard.test.ts`
+- `apps/web-console/lib/realtime-voice-audio.test.ts`
+- `apps/web-console/lib/realtime-voice.test.ts`
+- `packages/core/test/realtime-voice-settings.test.ts`
+
 ### reasoning-replay-separation
 
 历史思考不冒充已发布正文

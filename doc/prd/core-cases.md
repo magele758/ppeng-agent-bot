@@ -47,9 +47,9 @@ node scripts/prd/core-cases.mjs
 
 `speak-while-busy`
 
-入口 `#/bot` · 常用叫法 插话、输入框、steer、输入建议
+入口 `#/bot` · 常用叫法 插话、输入框、steer、输入建议、实时语音、全双工语音、fish-realtime
 
-实现入口 [apps/web-console/components/PlayPanel.tsx](../../apps/web-console/components/PlayPanel.tsx)、[apps/daemon/src/steer-request.ts](../../apps/daemon/src/steer-request.ts)
+实现入口 [apps/web-console/components/PlayPanel.tsx](../../apps/web-console/components/PlayPanel.tsx)、[apps/daemon/src/steer-request.ts](../../apps/daemon/src/steer-request.ts)、[apps/daemon/src/realtime-voice-bridge.ts](../../apps/daemon/src/realtime-voice-bridge.ts)、[apps/web-console/components/RealtimeVoiceBar.tsx](../../apps/web-console/components/RealtimeVoiceBar.tsx)
 
 回归 `node scripts/prd/core-cases.mjs --case speak-while-busy`
 
@@ -58,6 +58,7 @@ node scripts/prd/core-cases.mjs
 - `bot-immediate-steer` Bot 回合中直接插入并转向
 - `bot-input-suggestion` Bot 输入框下一句建议
 - `session-recap` 会话末尾回顾
+- `realtime-voice` 接入全双工实时音频模型（OpenAI Realtime GA / fish-realtime）
 
 ## 目标没达到不能显示完成，子任务结果回到原来的目标
 
