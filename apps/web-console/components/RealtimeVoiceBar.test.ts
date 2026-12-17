@@ -471,7 +471,13 @@ test('[AC:realtime-voice#AC-7] both composers mount the dock and trigger, and co
   assert.match(composer, /<RealtimeVoiceDock/);
   assert.match(composer, /<RealtimeVoiceTrigger/);
   assert.match(workspace, /sessionId=\{workspace\.selectedSessionId\}/);
-  assert.match(workspace, /onVoiceSessionCreated=\{workspace\.selectSession\}/);
+  assert.match(workspace, /onVoiceSessionCreated=\{workspace\.adoptVoiceSession\}/);
+  const liteHook = readFileSync(join(here, 'lite/use-lite-workspace.ts'), 'utf8');
+  assert.match(liteHook, /adoptSessionById\s*=\s*\(sessionId: string\)\s*=>\s*\{[\s\S]*?epoch:\s*epoch\.current/);
+  assert.doesNotMatch(
+    liteHook.slice(liteHook.indexOf('const adoptSessionById'), liteHook.indexOf('const openBot')),
+    /epoch\.current\s*\+=/,
+  );
   assert.match(workspace, /onTranscriptPersisted=\{workspace\.refreshActiveTranscript\}/);
   assert.match(play, /<RealtimeVoiceDock[\s\S]*?sessionId=\{selectedSessionId\}/);
   assert.match(play, /onSessionCreated=\{onSelectSession\}/);
@@ -514,11 +520,16 @@ test('[AC:realtime-voice#AC-4] StrictMode remount, server closed, SSE transport 
   assert.deepEqual(createdSessions, ['created-session']);
   assert.equal(strict.engine.getSnapshot().active, true);
 
-  // 2. tool_call running -> done/error transitions phase back to listening with empty toolName.
+  // 2. tool_call running -> done and error both transition phase back to listening with empty toolName.
   strict.events[0]?.emit({ type: 'tool_call', callId: 'call-1', toolCallId: 'tc-1', name: 'read_file', status: 'running' });
   assert.equal(strict.engine.getSnapshot().phase, 'tool_running');
   assert.equal(strict.engine.getSnapshot().toolName, 'read_file');
   strict.events[0]?.emit({ type: 'tool_call', callId: 'call-1', toolCallId: 'tc-1', name: 'read_file', status: 'done' });
+  assert.equal(strict.engine.getSnapshot().phase, 'listening');
+  assert.equal(strict.engine.getSnapshot().toolName, '');
+  strict.events[0]?.emit({ type: 'tool_call', callId: 'call-1', toolCallId: 'tc-2', name: 'bash', status: 'running' });
+  assert.equal(strict.engine.getSnapshot().phase, 'tool_running');
+  strict.events[0]?.emit({ type: 'tool_call', callId: 'call-1', toolCallId: 'tc-2', name: 'bash', status: 'error' });
   assert.equal(strict.engine.getSnapshot().phase, 'listening');
   assert.equal(strict.engine.getSnapshot().toolName, '');
 
@@ -527,10 +538,31 @@ test('[AC:realtime-voice#AC-4] StrictMode remount, server closed, SSE transport 
   await settle();
   assert.equal(strict.engine.getSnapshot().active, false);
   assert.equal(strict.engine.getSnapshot().phase, 'closed');
+  assert.equal(strict.engine.getSnapshot().errorCode, '');
   assert.equal(strict.mics[0]?.stopped, true);
   assert.equal(strict.events[0]?.closed, true);
 
-  // 4. Native EventSource transport error (empty data) tears down local resources and surfaces errorCode.
+  // 4. Fatal server error immediately followed by voice_state closed preserves errorCode for ErrorBannerBar.
+  const fatal = setup();
+  await boot(fatal);
+  fatal.events[0]?.emit({ type: 'error', callId: 'call-1', message: 'upstream crashed' });
+  fatal.events[0]?.emit({ type: 'voice_state', callId: 'call-1', phase: 'closed' });
+  await settle();
+  assert.equal(fatal.engine.getSnapshot().active, false);
+  assert.equal(fatal.engine.getSnapshot().phase, 'error');
+  assert.equal(fatal.engine.getSnapshot().errorCode, 'call');
+  assert.equal(fatal.mics[0]?.stopped, true);
+  assert.equal(fatal.events[0]?.closed, true);
+
+  // Disabling realtime voice clears any stale error banner state.
+  fatal.settings.enabled = false;
+  await fatal.engine.loadSettings(() => true);
+  assert.equal(fatal.engine.getSnapshot().enabled, false);
+  assert.equal(fatal.engine.getSnapshot().errorCode, '');
+  assert.equal(fatal.engine.getSnapshot().phase, 'idle');
+  assert.equal(renderCall(voice({ enabled: false, active: false, phase: 'error', errorCode: 'call' })).includes('realtime-voice-bar'), false);
+
+  // 5. Native EventSource transport error (empty data) tears down local resources and surfaces errorCode.
   const broken = setup();
   await boot(broken);
   broken.events[0]?.emitRaw('error', {});

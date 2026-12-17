@@ -134,10 +134,14 @@ function TriggerButton({ voice }: { voice: RealtimeVoiceController }): ReactElem
   );
 }
 
+function showErrorBanner(voice: RealtimeVoiceController): boolean {
+  return voice.enabled && voice.errorCode !== '';
+}
+
 export function RealtimeVoiceBar(): ReactElement | null {
   const voice = useVoice();
   if (voice.active) return <ActiveCallBar voice={voice} />;
-  if (voice.errorCode) return <ErrorBannerBar voice={voice} />;
+  if (showErrorBanner(voice)) return <ErrorBannerBar voice={voice} />;
   return null;
 }
 

@@ -22,6 +22,7 @@ type WorkspaceController = LiteWorkspaceController & {
   streamVisible: boolean;
   modelChanging: boolean;
   closeSidebar: () => void;
+  adoptVoiceSession: (sessionId: string) => void;
   refreshActiveTranscript: () => void;
 };
 
@@ -116,6 +117,7 @@ export function useLiteWorkspace(): WorkspaceController {
     dismissBanner: () => setNotice(null),
     startNewChat: () => { navigate(null); },
     selectSession,
+    adoptVoiceSession: selection.adoptSessionById,
     refreshActiveTranscript,
     openBot,
     deleteSession,
@@ -192,6 +194,12 @@ function useLiteSelection(onError: ShowError) {
     overview.commitSession(session);
     setView({ sessionId: session.id, openingBot: false, epoch: epoch.current });
   };
+  const adoptSessionById = (sessionId: string) => {
+    sessionRef.current = sessionId;
+    setView({ sessionId, openingBot: false, epoch: epoch.current });
+    void refreshOverview();
+    void refreshSession(sessionId);
+  };
   const openBot = async (botId: string, openingEpoch: number) => {
     try {
       const { session } = await openLiteBot(botId);
@@ -224,6 +232,7 @@ function useLiteSelection(onError: ShowError) {
     transcript,
     navigate,
     adoptSession,
+    adoptSessionById,
     openBot,
     deleteSession,
     refreshOverview,

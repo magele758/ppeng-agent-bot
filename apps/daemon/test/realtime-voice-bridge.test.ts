@@ -520,13 +520,20 @@ test('transcript final is written once per item and disabled features do not run
 
 test('probeRealtimeVoiceHealth blocks link-local metadata IP and oversized response bodies [AC:realtime-voice#AC-2]', async () => {
   let called = 0;
-  const blocked = await probeRealtimeVoiceHealth('ws://169.254.169.254/v1/realtime', async () => {
-    called += 1;
-    return new Response(JSON.stringify({ ok: true }));
-  });
-  assert.equal(blocked.ok, false);
+  for (const url of [
+    'ws://169.254.169.254/v1/realtime',
+    'ws://[fe80::1]:8795/v1/realtime',
+    'ws://[fe90::1]:8795/v1/realtime',
+    'ws://[::ffff:169.254.169.254]:8795/v1/realtime',
+  ]) {
+    const blocked = await probeRealtimeVoiceHealth(url, async () => {
+      called += 1;
+      return new Response(JSON.stringify({ ok: true }));
+    });
+    assert.equal(blocked.ok, false, url);
+    assert.match(blocked.error ?? '', /link-local metadata/i, url);
+  }
   assert.equal(called, 0);
-  assert.match(blocked.error ?? '', /link-local metadata/i);
 
   const oversized = await probeRealtimeVoiceHealth('ws://127.0.0.1:8795/v1/realtime', async () => {
     return new Response('x'.repeat(70_000), { status: 200 });

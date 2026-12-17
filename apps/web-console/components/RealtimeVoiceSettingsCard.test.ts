@@ -314,6 +314,17 @@ test('保存实时语音配置并通知通话入口，非法地址不会提交 [
   await garbage.save?.();
   assert.deepEqual(garbage.saves, []);
   assert.equal(garbage.errors.endpointUrl, translate(en, 'realtimeVoice.settings.invalidUrl'));
+
+  const credentialed = loadCard({
+    messages: en,
+    settings: savedSettings,
+    draft: { ...savedSettings, enabled: true, endpointUrl: 'ws://user:pass@relay.example.test:8795/v1/realtime' },
+    dirty: true,
+  });
+  assert.doesNotMatch(credentialed.html, /realtime-voice-health-url/);
+  await credentialed.save?.();
+  assert.deepEqual(credentialed.saves, []);
+  assert.equal(credentialed.errors.endpointUrl, translate(en, 'realtimeVoice.settings.invalidUrl'));
 });
 
 test('健康检查地址由端点推导，探测返回会话、容量、延迟或离线错误 [AC:realtime-voice#AC-2]', async () => {

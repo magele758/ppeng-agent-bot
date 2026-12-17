@@ -102,9 +102,12 @@ function errorDetail(error: unknown): string {
 
 const MAX_HEALTH_BODY_BYTES = 65_536;
 
+const IPV6_LINK_LOCAL_RE = /^fe[89ab][0-9a-f]:/i;
+const IPV4_MAPPED_LINK_LOCAL_RE = /^::ffff:(169\.254\.|a9fe:)/i;
+
 function assertProbeHostAllowed(healthUrl: string): void {
   const host = new URL(healthUrl).hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (host.startsWith('169.254.') || host.startsWith('fe80:')) {
+  if (host.startsWith('169.254.') || IPV6_LINK_LOCAL_RE.test(host) || IPV4_MAPPED_LINK_LOCAL_RE.test(host)) {
     throw new Error('Realtime voice health probe blocks link-local metadata hosts');
   }
 }

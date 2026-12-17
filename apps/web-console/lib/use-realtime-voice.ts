@@ -375,8 +375,24 @@ async function ensureSession(current: string, create: () => Promise<string>): Pr
   return create();
 }
 
-function shouldStopForSettings(enabled: boolean, live: boolean): boolean {
-  return !enabled && live;
+function remoteClosePatch(
+  settings: RealtimeVoiceSettings,
+  errorCode: VoiceErrorCode,
+): Partial<RealtimeVoiceSnapshot> {
+  return {
+    ...clearedCallPatch(settings),
+    phase: errorCode ? 'error' : 'closed',
+    errorCode,
+  };
+}
+
+function disabledPatch(settings: RealtimeVoiceSettings): Partial<RealtimeVoiceSnapshot> {
+  return {
+    enabled: false,
+    voiceLabel: settings.voiceLabel,
+    phase: 'idle',
+    errorCode: '',
+  };
 }
 
 function notifyListeners(listeners: Set<() => void>): void {
@@ -561,9 +577,19 @@ export class RealtimeVoiceEngine {
 
   private applySettings(settings: RealtimeVoiceSettings): void {
     this.settings = settings;
-    const stop = shouldStopForSettings(settings.enabled, this.callIsLive());
-    this.emit({ enabled: settings.enabled, voiceLabel: settings.voiceLabel });
-    if (stop) this.hangup();
+    if (settings.enabled) {
+      this.emit({ enabled: true, voiceLabel: settings.voiceLabel });
+      return;
+    }
+    this.applyDisabled(settings);
+  }
+
+  private applyDisabled(settings: RealtimeVoiceSettings): void {
+    if (this.callIsLive()) {
+      this.hangup();
+      return;
+    }
+    this.emit(disabledPatch(settings));
   }
 
   private async openCall(token: number): Promise<void> {
@@ -690,9 +716,10 @@ export class RealtimeVoiceEngine {
   }
 
   private closeFromRemote(): void {
+    const patch = remoteClosePatch(this.settings, this.snapshot.errorCode);
     this.generation += 1;
     this.teardownLocal();
-    this.emit({ ...clearedCallPatch(this.settings), phase: 'closed' });
+    this.emit(patch);
   }
 
   private onAudioDelta(event: RealtimeVoiceSseEvent): void {

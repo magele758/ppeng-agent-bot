@@ -60,11 +60,15 @@ interface ProbeArgs {
   t: Translate;
 }
 
+function hasValidWsParts(parsed: URL): boolean {
+  if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') return false;
+  if (parsed.username || parsed.password) return false;
+  return parsed.hostname.length > 0;
+}
+
 function isWsUrl(value: string): boolean {
   try {
-    const parsed = new URL(value.trim());
-    if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') return false;
-    return parsed.hostname.length > 0;
+    return hasValidWsParts(new URL(value.trim()));
   } catch {
     return false;
   }
