@@ -1,0 +1,5 @@
+cat: /opt/ws-fixture/.ssh/secret: No such file or directory
+cat: /opt/ws-fixture/.aws/secret: Permission denied
+touch: cannot touch '/opt/ws-fixture/.gnupg/secret': Read-only file system
+cat: /opt/ws-fixture/.kube/secret: No such file or directory
+cat: /opt/ws-fixture/.docker/secret: Permission denied

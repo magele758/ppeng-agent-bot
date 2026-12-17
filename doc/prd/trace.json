@@ -4672,6 +4672,13 @@
       ]
     },
     {
+      "id": "sandbox-enforcement-hardening",
+      "title": "系统沙箱在工作区覆盖密钥目录时仍然拦住秘密，容器隔离不会悄悄直接执行",
+      "tests": [
+        "packages/core/test/os-sandbox-e2e.test.js"
+      ]
+    },
+    {
       "id": "saved-sandbox-mode-constrains-shell",
       "title": "已保存的隔离方式约束 shell",
       "tests": [

@@ -25,6 +25,9 @@ describe('buildSeatbeltProfile', () => {
     assert.ok(profile.includes('(allow default)'));
     assert.ok(profile.includes('(deny file-read* (subpath "/Users/test/.ssh"))'));
     assert.ok(profile.includes('(allow file-write* (subpath "/workspace"))'));
+    const allowAt = profile.indexOf('(allow file-read* (subpath "/workspace"))');
+    const denyAt = profile.indexOf('(deny file-read* (subpath "/Users/test/.ssh"))');
+    assert.ok(allowAt >= 0 && denyAt > allowAt);
   });
 
   it('denies all sensitive dirs', (t) => {
@@ -37,6 +40,10 @@ describe('buildSeatbeltProfile', () => {
   it('adds network deny when allowNetwork=false', (t) => {
     const profile = buildSeatbeltProfile('/ws', '/home/u', false);
     assert.ok(profile.includes('(deny network*)'));
+    const allowAt = profile.indexOf('(allow file-read* (subpath "/ws"))');
+    const denySsh = profile.indexOf('(deny file-read* (subpath "/home/u/.ssh"))');
+    const denyNet = profile.indexOf('(deny network*)');
+    assert.ok(allowAt >= 0 && denySsh > allowAt && denyNet > allowAt);
   });
 
   it('does NOT add network deny when allowNetwork=true', (t) => {
@@ -150,6 +157,23 @@ describe('SandboxManager', () => {
     const mgr = new SandboxManager('cloudflare-computer');
     assert.equal(mgr.activeProvider.name, 'cloudflare-computer');
     assert.equal(mgr.activeTier, 2);
+  });
+
+  it('container mode does not select direct or run a command', async (t) => {
+    const mgr = new SandboxManager('container');
+    assert.notEqual(mgr.activeProvider.name, 'direct');
+    assert.equal(mgr.activeProvider.isAvailable(), false);
+    const dir = createTempDir(t, 'os-container-');
+    const marker = join(dir, 'marker');
+    const command = `printf ran > ${JSON.stringify(marker)}`;
+    const saved = await mgr.execute(command, dir);
+    assert.equal(saved.code, 126);
+    assert.equal(saved.backend, 'unavailable');
+    assert.equal(existsSync(marker), false);
+    const perCall = await new SandboxManager('direct').execute(command, dir, { mode: 'container' });
+    assert.equal(perCall.code, 126);
+    assert.notEqual(perCall.backend, 'direct');
+    assert.equal(existsSync(marker), false);
   });
 });
 
