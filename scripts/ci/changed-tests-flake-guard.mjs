@@ -42,10 +42,13 @@ function clampInt(value, fallback, min, max) {
 }
 
 function guardLimits(opts) {
+  // Explicit --files is the local deflake engine: a multi-minute budget is allowed.
+  // Discovery mode (quick-gate / pre-push) keeps the 60s cap.
+  const explicit = opts.files != null;
   return {
     repeats: clampInt(opts.repeats ?? 3, 3, 1, 20),
     maxFiles: clampInt(opts.maxFiles ?? 8, 8, 1, 20),
-    budgetMs: clampInt(opts.budgetMs ?? 20_000, 20_000, 1000, 60_000),
+    budgetMs: clampInt(opts.budgetMs ?? 20_000, 20_000, 1000, explicit ? 3_600_000 : 60_000),
   };
 }
 
@@ -197,13 +200,19 @@ function selectEntries(root, opts, maxFiles) {
   return entries.slice(0, maxFiles);
 }
 
+function unfinished(stats, repeats) {
+  return stats.some((stat) => stat.passed + stat.failed < repeats);
+}
+
 /**
  * Re-run changed unit tests. A non-zero exit or a per-run timeout fails closed.
- * After at least one file finishes every repeat, an exhausted budget stops with ok
- * instead of failing a run that already passed.
+ * An exhausted budget that leaves any selected file short of its repeats fails
+ * closed too, unless the caller passes allowPartialBudget (CLI: --allow-partial-budget).
+ * Explicit files keep going after the first failure and record per-file stats.
  */
 export function runFlakeGuard(opts = {}) {
   const root = opts.root ?? process.cwd();
+  const explicit = opts.files != null;
   const limits = guardLimits(opts);
   const now = opts.now ?? Date.now;
   const spawnTest = opts.spawnTest ?? defaultSpawnTest;
@@ -211,45 +220,81 @@ export function runFlakeGuard(opts = {}) {
   const files = entries.map((entry) => entry.file);
   if (!entries.length) {
     console.log('[flake-guard] no changed unit test files; skipping');
-    return { ok: true, skipped: true, files: [], runs: 0, ...limits, budgetExceeded: false };
+    return { ok: true, skipped: true, files: [], runs: 0, ...limits, budgetExceeded: false, stats: [] };
   }
   const startedAt = now();
   let runs = 0;
   let completedFiles = 0;
-  for (const entry of entries) {
+  let failedFile;
+  let failedRun;
+  const stats = entries.map((entry) => ({ file: entry.file, passed: 0, failed: 0, firstFailRate: 0, wallMs: 0 }));
+  const continueAll = explicit && opts.failFast !== true;
+  const finish = (budgetExceeded) => {
+    const incomplete = unfinished(stats, limits.repeats);
+    const ok = failedFile == null && (!incomplete || opts.allowPartialBudget === true);
+    if (explicit) {
+      for (const stat of stats) {
+        console.log(`[flake-guard] stat ${stat.file} passed=${stat.passed} failed=${stat.failed} firstFailRate=${stat.firstFailRate} wallMs=${stat.wallMs}`);
+      }
+    }
+    if (budgetExceeded && incomplete && !opts.allowPartialBudget) {
+      console.error('[flake-guard] FAIL budget exhausted before every selected file finished all repeats');
+    } else if (ok && !incomplete) {
+      console.log(`[flake-guard] ok files=${files.length} runs=${runs}`);
+    }
+    return {
+      ok,
+      skipped: false,
+      files,
+      runs,
+      ...limits,
+      budgetExceeded,
+      failedFile,
+      failedRun,
+      stats,
+      incomplete,
+    };
+  };
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index];
+    const stat = stats[index];
     for (let run = 1; run <= limits.repeats; run += 1) {
       const elapsed = now() - startedAt;
       if (elapsed >= limits.budgetMs && completedFiles >= 1) {
         console.warn(`[flake-guard] budget ${limits.budgetMs}ms exhausted after ${completedFiles} full pass(es); stopping`);
-        return { ok: true, skipped: false, files, runs, ...limits, budgetExceeded: true, failedFile: undefined, failedRun: undefined };
+        return finish(true);
       }
+      const wallStart = now();
       const result = spawnTest(root, entry.abs, limits.budgetMs);
+      stat.wallMs += Math.max(0, now() - wallStart);
       runs += 1;
       if (runFailed(result)) {
+        stat.failed += 1;
+        if (run === 1) stat.firstFailRate = 1;
+        if (failedFile == null) {
+          failedFile = entry.file;
+          failedRun = run;
+        }
         reportFailure(entry.file, run, limits.repeats, result);
-        return {
-          ok: false,
-          skipped: false,
-          files,
-          runs,
-          ...limits,
-          budgetExceeded: false,
-          failedFile: entry.file,
-          failedRun: run,
-        };
+        if (!continueAll) return finish(false);
+      } else {
+        stat.passed += 1;
+        console.log(`[flake-guard] pass ${entry.file} ${run}/${limits.repeats}`);
       }
-      console.log(`[flake-guard] pass ${entry.file} ${run}/${limits.repeats}`);
     }
     completedFiles += 1;
   }
-  console.log(`[flake-guard] ok files=${files.length} runs=${runs}`);
-  return { ok: true, skipped: false, files, runs, ...limits, budgetExceeded: false, failedFile: undefined, failedRun: undefined };
+  return finish(false);
 }
 
 function parseArgs(argv) {
   const opts = {};
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
+    if (arg === '--allow-partial-budget') {
+      opts.allowPartialBudget = true;
+      continue;
+    }
     const value = argv[i + 1];
     const missing = value == null || value.startsWith('--');
     if (arg === '--repeats' && !missing) { opts.repeats = Number(value); i += 1; }
@@ -257,7 +302,8 @@ function parseArgs(argv) {
     else if (arg === '--budget-ms' && !missing) { opts.budgetMs = Number(value); i += 1; }
     else if (arg === '--base' && !missing) { opts.base = value; i += 1; }
     else if (arg === '--files' && !missing) {
-      opts.files = value.split(',').map((item) => item.trim()).filter(Boolean);
+      const items = value.split(',').map((item) => item.trim()).filter(Boolean);
+      opts.files = [...(opts.files ?? []), ...items];
       i += 1;
     }
   }

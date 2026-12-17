@@ -1,7 +1,7 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 529,
+    "implemented": 534,
     "approved": 3,
     "draft": 13,
     "retired": 6
@@ -1471,6 +1471,13 @@
       "file": "acceptance/ci-fast-and-bihourly-gates.yaml"
     },
     {
+      "id": "ci-flake-timeout-deflake",
+      "title": "单测超时、flake 预算与手动去抖",
+      "requirement": "补全 Node 单测超时、修复 flake-guard 与 gate-health 并新增 deflake.yml。\n为 Node 测试运行器加上限超时：核心单测默认 120 秒且可覆盖；失败重跑在命令尚未带超时标记时，单元通道注入 120 秒、形式化通道注入 600 秒。\n修复预算耗尽时仍报成功的漏洞：若预算耗尽导致仍有已选中文件未完成全部重复次数，必须失败，除非显式允许部分预算。\n新增显式目标文件模式与统计输出（每文件通过数、失败数、首败率、耗时），支持大预算、不重试、连续跑完。\n门禁健康同时识别旧 flaky 制品与现行分片验证制品里的 flaky 报告，按触发事件和 3 个必需检查汇总，并区分无制品/缺失与真实 0 flaky。\n新增手动去抖工作流：runner 可选 node、vitest、playwright，指定测试目标，重复次数默认 10；严格禁用重试、不止于首败、按轮隔离临时目录、汇总每轮通过率与首败率并上传报告。",
+      "verificationStage": "software",
+      "file": "acceptance/ci-flake-timeout-deflake.yaml"
+    },
+    {
       "id": "ci-gate-10x-speedup",
       "title": "GitHub Actions 门禁 10 倍提速（零弱化）",
       "requirement": "看看当前项目的github的门禁，我想要缩短时间到十分之一，怎么优化，用herdr-flow去处理",
@@ -1756,6 +1763,13 @@
       "requirement": "统一 SSE 解析与 ModelStreamChunk 跨端契约并补 Golden 与 CLI 冒烟。\n\n参考 tmp/testing-audit/cli-web-ui-e2e-protocol.md，实施 P0 协议修复 F5 + P2-6 跨端协议 Golden + P1-5 极小变形（CLI 非交互冒烟）。\n\n【必须完成】\n1. 先写 acceptance/cross-end-wire-golden.yaml（status: approved -> 完工改 implemented，notes 含 assumedApproval: standing-order-2026-10-22）。\n2. 补齐命令行客户端的流式事件契约：加上与内核一致的模型重试进度与助手消息已保存。\n3. 对齐网页端与命令行端的 SSE 解析：对 CRLF/LF、半包切断在空行中间、非法 JSON、注释行、多事件连续帧产生字节/结构完全一致的事件输出。\n4. 新增共享跨端 Golden：覆盖正文增量、推理增量、工具开始、工具参数增量、模型重试、流重置、助手已保存、界面卡片消息、结束，以及半包切片和非法 JSON 忽略；界面卡片覆盖创建、组件更新、删除，且目录标识符合规范。仅在显式要求重录时才重写 Golden。\n5. 同一份 SSE Golden 驱动服务端写出、命令行解析、网页解析，三方严格一致；命令行事件种类覆盖内核定义的全部片段；同一份界面卡片 Golden 校验通过且目录标识一致。\n6. 进程级非交互 CLI 冒烟：无参数 / 帮助 / 未知命令的退出码与用法文本。不依赖外部服务，不引入伪终端。",
       "verificationStage": "software",
       "file": "acceptance/cross-end-wire-golden.yaml"
+    },
+    {
+      "id": "daemon-soak-and-parser-fuzz",
+      "title": "会话泄漏浸泡与解析器变异",
+      "requirement": "落地会话泄漏 Soak、SSE 断连句柄差分、5 解析器变异 Fuzz 与 IQR 基准。\n参考会话泄漏与解析器变异的性能内存审计，实施零外部 fuzz 依赖的浸泡与变异：全部基于本仓现有 node --expose-gc、mulberry32，以及 Linux /proc/self/fd 或 macOS /dev/fd。\n浸泡必须在缺少 global.gc 时明确失败并提示 --expose-gc；支持会话数、预热、采样间隔、外部输出目录、每会话堆预算和 RSS 比值。\n循环使用生产运行时和独立临时目录创建会话、写入固定消息、跑 heuristic 一轮、销毁并清理。每个检查点强制回收后采样堆、RSS、文件句柄和 SQLite 关闭情况。\n预热后每会话保留堆斜率不超预算，文件句柄和未关闭数据库净增长归零（允许正负 1 的瞬态抖动，连续两次上升失败），RSS 比值不超过 1.2，结果写到指定的外部目录。\n历史基准增加超阈值失败，并记录重新打开已有 SQLite 库到首次翻出 50 条历史的冷开耗时。\n样本少于 5 个时明确拒绝做 IQR；样本足够时用 1.5 倍四分位距滤掉离群值再取中位数，并按默认 15% 容差和基线比较。\n用确定性种子变异 5 个已导出解析器（SSE 同时覆盖控制台和 daemon 客户端、A2UI、工具参数、Markdown、命令硬线）。有界单测里每个解析器 200 次且总耗时小于 5 秒：不挂起、不抛未文档化异常、Markdown 无未转义脚本或 javascript 链接、工具 JSON 深度不超过 32、A2UI 不接受未注册目录。夜间可按种子跑满 60 秒。\n连续打开并立刻拆掉 30 次 SSE 流后，文件句柄回到基线，会话监听数不随连接次数增长。\n小规模浸泡（25 次会话加 5 次预热）证明零文件句柄泄漏和报告结构。\n夜间定时和手动工作流跑 200 次会话泄漏浸泡和 60 秒解析器变异，失败时上传最小复现输入。",
+      "verificationStage": "software",
+      "file": "acceptance/daemon-soak-and-parser-fuzz.yaml"
     },
     {
       "id": "daydream-idle-history",

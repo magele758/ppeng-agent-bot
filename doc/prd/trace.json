@@ -2939,6 +2939,13 @@
       ]
     },
     {
+      "id": "ci-flake-timeout-deflake",
+      "title": "单测超时、flake 预算与手动去抖",
+      "tests": [
+        "scripts/test/ci-flake-health-deflake.test.mjs"
+      ]
+    },
+    {
       "id": "ci-gate-10x-speedup",
       "title": "GitHub Actions 门禁 10 倍提速（零弱化）",
       "tests": [
@@ -3294,6 +3301,16 @@
       "tests": [
         "packages/core/test/wire-protocol-golden.test.js",
         "scripts/test/cli-smoke.test.mjs"
+      ]
+    },
+    {
+      "id": "daemon-soak-and-parser-fuzz",
+      "title": "会话泄漏浸泡与解析器变异",
+      "tests": [
+        "scripts/test/iqr-baseline.test.mjs",
+        "scripts/test/parser-fuzz.test.mjs",
+        "scripts/test/session-leak-soak.test.mjs",
+        "scripts/test/sse-disconnect-leak.test.mjs"
       ]
     },
     {

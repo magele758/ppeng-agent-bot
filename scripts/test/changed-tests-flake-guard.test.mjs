@@ -230,7 +230,7 @@ test('[AC:ci-changed-tests-flake-guard#AC-3] quick-gate invokes changed-tests-fl
   assert.ok(src.includes("'scripts/test/changed-tests-flake-guard.test.mjs'"));
 });
 
-test('flake guard clamps limits, caps the file list, and does not fail a passed file when the budget is spent', (t) => {
+test('flake guard clamps limits, caps the file list, and fails when the budget leaves a selected file unfinished', (t) => {
   const dir = createTempDir(t, 'flake-limit-');
   const first = writeStable(dir, 'first.test.mjs');
   const second = writeStable(dir, 'second.test.mjs');
@@ -269,13 +269,29 @@ test('flake guard clamps limits, caps the file list, and does not fail a passed 
     files: [first, second],
     repeats: 1,
     budgetMs: 5000,
-    now: () => { reads += 1; return reads < 3 ? 0 : 20_000; },
+    now: () => { reads += 1; return reads < 5 ? 0 : 20_000; },
     spawnTest: () => ({ status: 0, stdout: '', stderr: '' }),
   });
-  assert.equal(budget.ok, true);
+  assert.equal(budget.ok, false);
   assert.equal(budget.budgetExceeded, true);
+  assert.equal(budget.incomplete, true);
   assert.equal(budget.runs, 1);
   assert.equal(budget.failedFile, undefined);
+
+  let readsAgain = 0;
+  const allowed = runFlakeGuard({
+    root: dir,
+    files: [first, second],
+    repeats: 1,
+    budgetMs: 5000,
+    allowPartialBudget: true,
+    now: () => { readsAgain += 1; return readsAgain < 5 ? 0 : 20_000; },
+    spawnTest: () => ({ status: 0, stdout: '', stderr: '' }),
+  });
+  assert.equal(allowed.ok, true);
+  assert.equal(allowed.budgetExceeded, true);
+  assert.equal(allowed.runs, 1);
+  assert.equal(allowed.failedFile, undefined);
 
   const timedOut = capture(() => runFlakeGuard({
     root: dir,

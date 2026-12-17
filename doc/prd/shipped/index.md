@@ -2,7 +2,7 @@
 
 # 已经开发的功能
 
-已实现 529 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
+已实现 534 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
 
 ## a2ui（1）
 
@@ -303,7 +303,7 @@
 
 - `child-wake-workitem` 子代理完成唤醒继续同一项工作
 
-## ci（11）
+## ci（12）
 
 需求正文见 [ci](ci.md)。
 
@@ -311,6 +311,7 @@
 - `ci-audit-p1-p2` CI audit P1/P2 release gate hardening
 - `ci-changed-tests-flake-guard` 新增或改动单元测试的快速门禁重复压测防抖守卫
 - `ci-fast-and-bihourly-gates` 两分钟快速门禁与每两小时完整验证
+- `ci-flake-timeout-deflake` 单测超时、flake 预算与手动去抖
 - `ci-gate-10x-speedup` GitHub Actions 门禁 10 倍提速（零弱化）
 - `ci-gate-formal-sharding` Formal 闭集两路分片与 hardline 四路变异韧性
 - `ci-gate-tier2-10x` GitHub Actions 门禁一二档全量冲刺 10 倍提速（零弱化）
@@ -422,6 +423,12 @@
 需求正文见 [other](other.md)。
 
 - `cross-end-wire-golden` 跨端流式协议与命令行冒烟
+
+## daemon（1）
+
+需求正文见 [other](other.md)。
+
+- `daemon-soak-and-parser-fuzz` 会话泄漏浸泡与解析器变异
 
 ## daydream（3）
 

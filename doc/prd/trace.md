@@ -2591,6 +2591,12 @@ CI audit P1/P2 release gate hardening
 - `scripts/test/core-unit-scope.test.mjs`
 - `scripts/test/main-full-health.test.mjs`
 
+### ci-flake-timeout-deflake
+
+单测超时、flake 预算与手动去抖
+
+- `scripts/test/ci-flake-health-deflake.test.mjs`
+
 ### ci-gate-10x-speedup
 
 GitHub Actions 门禁 10 倍提速（零弱化）
@@ -2907,6 +2913,15 @@ Bot 页视觉与列表状态
 
 - `packages/core/test/wire-protocol-golden.test.js`
 - `scripts/test/cli-smoke.test.mjs`
+
+### daemon-soak-and-parser-fuzz
+
+会话泄漏浸泡与解析器变异
+
+- `scripts/test/iqr-baseline.test.mjs`
+- `scripts/test/parser-fuzz.test.mjs`
+- `scripts/test/session-leak-soak.test.mjs`
+- `scripts/test/sse-disconnect-leak.test.mjs`
 
 ### daydream-idle-history
 
