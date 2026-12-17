@@ -922,6 +922,11 @@ PRD 目录生成并发幂等且不制造误报脏文件
 
 我想要在readme之外，构建一套产品的prd体系，一个是现有的功能的说明，一个是开发了具体哪些feature，还有未来待开发的功能的特性，然后还有一个这个项目使用的skill也要同步的配套更新，分多个agent去完成这几件事情
 
+## prompt-builder-cache-bounds
+提示构建器按会话缓存有上限
+
+修复 PromptBuilder 4 个按会话缓存 Map 无上限内存泄漏：长驻 RawAgentRuntime 下 sessionSkillCache、stablePrefixCache、assembledBySession、routingBySession 永不淘汰，每删除一个会话永久滞留约 182 KB 堆内存。缓存容量必须有上限，最近使用的会话保持命中，最久未使用的会话被驱逐，并且可以显式释放单个会话的全部缓存项。提示文本、stable prefix 哈希与既有缓存命中语义保持不变。
+
 ## question-context
 按问题选取群聊与共享背景
 

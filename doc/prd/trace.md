@@ -3912,6 +3912,12 @@ PRD 目录生成并发幂等且不制造误报脏文件
 
 - `scripts/prd/prd-catalog.test.mjs`
 
+### prompt-builder-cache-bounds
+
+提示构建器按会话缓存有上限
+
+- `packages/core/test/prompt-builder-cache-bounds.test.js`
+
 ### question-context
 
 按问题选取群聊与共享背景
