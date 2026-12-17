@@ -5282,6 +5282,14 @@
       ]
     },
     {
+      "id": "upstream-replay-gates-faults",
+      "title": "上游回放的逐帧闸门与故障脚本",
+      "tests": [
+        "packages/agent-loop/src/model/upstream-replay.test.ts",
+        "packages/core/test/upstream-replay.test.js"
+      ]
+    },
+    {
       "id": "upstream-resilience",
       "title": "上游模型异常时的稳健性",
       "tests": [

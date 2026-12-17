@@ -1304,6 +1304,18 @@ Fix: the first openBot on a canonical session that has no userId must not rewrit
 
 Fill gaps so enforcement is fail-closed (no silent host downgrade for high-risk tools; no skill tools/paths/network beyond Manifest; untrusted tool/web content cannot induce cwd/eval escape).
 
+## upstream-replay-gates-faults
+上游回放的逐帧闸门与故障脚本
+
+升级 upstream-replay 支持 chunkGate 与故障预设并新增会话装配器。
+参考 tmp/testing-audit/llm-mock-fault-streaming.md，实施 P0-2 / P0-3 / P1-1 / P1-2（在现有 upstream-replay.ts 上增量升级，绝不引入 wiremock/msw，绝不破坏 agent-loop mini 零 Node 静态依赖！）。
+回放要能按帧停住下一段，并在连接关掉或客户端中止时不再挂死。
+要能一次声明连续多次的限流（含 Retry-After）、写到一半掐断的流、没有收尾标记就结束的流，以及不断重复同一段文字的流。
+记下的请求要能读出系统提示、提供给模型的工具名，以及最后一条用户文字；聊天、responses、anthropic 三种请求体都适用。
+会话流到一半被取消时，后半段不得写进对话。
+主模型连续限流并要求等待、重试耗尽后应改走备模型，用户看到备模型的回答。
+上游不停重复同一小段文字时，这一轮应被循环防护停掉，而不是把整段重复当成正常回答。
+
 ## upstream-resilience
 上游模型异常时的稳健性
 

@@ -4657,6 +4657,13 @@ Bot 对话轮和执行轮默认不限
 - `packages/core/test/default-deny-policy.test.js`
 - `packages/core/test/default-deny-shell.test.js`
 
+### upstream-replay-gates-faults
+
+上游回放的逐帧闸门与故障脚本
+
+- `packages/agent-loop/src/model/upstream-replay.test.ts`
+- `packages/core/test/upstream-replay.test.js`
+
 ### upstream-resilience
 
 上游模型异常时的稳健性

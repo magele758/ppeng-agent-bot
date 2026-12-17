@@ -9,12 +9,16 @@ import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  chunkGate,
+  httpStatus,
   loadReplayFixtures,
+  loopingReply,
   replayApiKey,
   replayFixture,
   replayMismatches,
   startReplayServer
 } from '../../agent-loop/dist/testing/upstream-replay.js';
+import { bootUpstreamSession } from './helpers/boot-upstream-session.js';
 import { AnthropicCompatibleAdapter, OpenAICompatibleAdapter } from '../dist/model/model-adapters.js';
 import { classifyModelError, isUpstreamRetryableCategory } from '../dist/model/error-class.js';
 import { RawAgentRuntime } from '../dist/runtime.js';
@@ -151,4 +155,86 @@ test('runtime fallback after a mid-stream drop resets the client stream; transcr
     await backup.close();
   }
   });
+});
+
+function streamedText(chunks) {
+  return chunks.filter((chunk) => chunk.type === 'text_delta').map((chunk) => chunk.text).join('');
+}
+
+function assistantText(runtime, sessionId) {
+  return runtime
+    .getSessionMessages(sessionId)
+    .filter((message) => message.role === 'assistant')
+    .flatMap((message) => message.parts.filter((part) => part.type === 'text').map((part) => part.text))
+    .join('');
+}
+
+test('cancelling after the first frame drops the held tail [AC:upstream-replay-gates-faults#AC-4]', async (t) => {
+  const gate = chunkGate();
+  const boot = await bootUpstreamSession(t, {
+    title: 'cancel mid-stream',
+    message: 'hi',
+    turns: [{
+      status: 200,
+      end: 'hang',
+      gates: { 1: gate },
+      events: [chatChunk('FIRST-FRAME'), chatChunk('SECOND-FRAME-SHOULD-NOT-APPEAR')]
+    }]
+  });
+  const running = boot.run();
+  try {
+    await boot.waitForCondition(() => streamedText(boot.chunks).includes('FIRST-FRAME'));
+    boot.cancel();
+    gate.open();
+    await running.catch((error) => {
+      assert.match(String(error?.message ?? error), /abort/i);
+    });
+    assert.equal(streamedText(boot.chunks).includes('SECOND-FRAME-SHOULD-NOT-APPEAR'), false);
+    assert.equal(assistantText(boot.runtime, boot.session.id).includes('SECOND-FRAME-SHOULD-NOT-APPEAR'), false);
+    await boot.waitForCondition(() => boot.server.abandoned() === 1);
+  } finally {
+    gate.open();
+  }
+});
+
+test('primary 429 Retry-After exhaustion switches to the backup model [AC:upstream-replay-gates-faults#AC-5]', async (t) => {
+  await withCompressedLongTimers(async () => {
+    const boot = await bootUpstreamSession(t, {
+      title: 'retry-after fallback',
+      message: 'hi',
+      turns: httpStatus(429, { retryAfter: 1, times: 6, body: { error: { message: 'Rate limit reached' } } }),
+      backupTurns: [{ status: 200, events: [chatChunk('backup '), chatChunk('answer', 'stop'), { data: '[DONE]' }] }]
+    });
+    await boot.run();
+    assert.equal(boot.server.requests.length, 6);
+    assert.equal(boot.backup.requests.length, 1);
+    assert.equal(assistantText(boot.runtime, boot.session.id), 'backup answer');
+    assert.equal(streamedText(boot.chunks).includes('backup answer'), true);
+  });
+});
+
+test('repeated HTTP deltas abort the turn via the repetition guard [AC:upstream-replay-gates-faults#AC-6]', async (t) => {
+  const boot = await bootUpstreamSession(t, {
+    title: 'looping reply',
+    message: 'hi',
+    turns: [loopingReply('覆', { repeat: 160, format: 'chat' })]
+  });
+  await boot.run();
+  const visible = streamedText(boot.chunks);
+  assert.ok(visible.includes('覆'));
+  // The kernel retries the aborted turn once. Each attempt is cut off well before the 160-delta script.
+  assert.ok(visible.length < 300, `streamed ${visible.length} chars`);
+  assert.equal(assistantText(boot.runtime, boot.session.id).includes('覆'.repeat(80)), false);
+  assert.equal(boot.server.requests.length, 2);
+  await boot.waitForCondition(async () => {
+    const kinds = (await boot.runtime.listTraceEvents(boot.session.id)).map((event) => event.kind);
+    return kinds.includes('repetition_abort') ? kinds : null;
+  });
+  const systemText = boot.runtime
+    .getSessionMessages(boot.session.id)
+    .filter((message) => message.role === 'system')
+    .flatMap((message) => message.parts.filter((part) => part.type === 'text').map((part) => part.text))
+    .join('\n');
+  assert.match(systemText, /repetition/i);
+  assert.notEqual(boot.runtime.getSession(boot.session.id).status, 'running');
 });
