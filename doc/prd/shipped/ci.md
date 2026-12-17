@@ -65,6 +65,12 @@ GitHub Actions 门禁一二档全量冲刺 10 倍提速（零弱化）
 
 按这个方案继续推进，保持验证范围和阈值不变，把单测、Formal、SDK拆开并行，CRAP复用覆盖率产物，Quick保持2分钟以内。先把这次调整的验收标准写出来给我确认。
 
+## ci-partition-and-env-sealing
+SDK 清单、单元测试入口与临时环境密封
+
+修复 SDK 清单漏计、统一 test:unit 入口与超时、加固临时 daemon HOME 密封与 Formal 分片事件。
+集中修复全部 formal-watched 测试/CI 基础设施缺口（F6/F7 + P0-1/P0-4/P0-9/P1-9）。
+
 ## ci-review-drift-signal
 评审指纹不一致时不要再报一次结果缺失
 

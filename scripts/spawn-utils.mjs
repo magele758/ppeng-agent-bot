@@ -10,7 +10,9 @@
  * If you add an injection vector to the canonical core list, remember to
  * mirror it here.
  */
+import { mkdirSync } from 'node:fs';
 import { devNull } from 'node:os';
+import { join } from 'node:path';
 
 const SANDBOX_INJECTION_ENV_KEYS = new Set([
   // Linux dynamic linker
@@ -59,13 +61,37 @@ const EPHEMERAL_DAEMON_STRIPPED_KEYS = [
  * what the caller layers on top reach the daemon.
  * Real local `pnpm run dev` / supervised deploy intentionally keep `.env`.
  */
-export function envForEphemeralDaemon(base = process.env) {
+function stripEphemeralTelemetry(out) {
+  for (const key of Object.keys(out)) {
+    if (key.startsWith('RAW_AGENT_OTEL_')) delete out[key];
+  }
+}
+
+/**
+ * Isolate HOME only when the caller passed a state dir or homeDir and did not
+ * set HOME itself. Inherited process.env HOME is an explicit value, so a later
+ * RAW_AGENT_STATE_DIR spread still wins by overriding HOME after this returns.
+ */
+function isolateEphemeralHome(out, base, options) {
+  const stateDir = typeof base?.RAW_AGENT_STATE_DIR === 'string' ? base.RAW_AGENT_STATE_DIR.trim() : '';
+  const homeDir = typeof options?.homeDir === 'string' ? options.homeDir.trim() : '';
+  if (!stateDir && !homeDir) return;
+  if (Object.prototype.hasOwnProperty.call(base, 'HOME')) return;
+  const dir = homeDir || join(stateDir, '.ephemeral-home');
+  mkdirSync(dir, { recursive: true });
+  out.HOME = dir;
+  out.USERPROFILE = dir;
+}
+
+export function envForEphemeralDaemon(base = process.env, options = {}) {
   const out = sanitizeScriptEnv(base);
   for (const k of EPHEMERAL_DAEMON_STRIPPED_KEYS) delete out[k];
   for (const k of Object.keys(out)) {
     if (k.startsWith('DOTENV_')) delete out[k];
   }
+  stripEphemeralTelemetry(out);
   out.DOTENV_CONFIG_PATH = devNull;
+  isolateEphemeralHome(out, base, options ?? {});
   return out;
 }
 

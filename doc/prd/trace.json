@@ -3000,6 +3000,13 @@
       ]
     },
     {
+      "id": "ci-partition-and-env-sealing",
+      "title": "SDK 清单、单元测试入口与临时环境密封",
+      "tests": [
+        "scripts/test/ci-partition-env-sealing.test.mjs"
+      ]
+    },
+    {
       "id": "ci-review-drift-signal",
       "title": "评审指纹不一致时不要再报一次结果缺失",
       "tests": [

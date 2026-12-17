@@ -72,6 +72,7 @@ jobs:
           node scripts/ci/validation-lane.mjs formal --out "$RUNNER_TEMP/validation/formal-shard-${{ matrix.shard }}" --shard "${{ matrix.shard }}/4"
         env:
           CI_VERIFICATION_EVIDENCE_DIR: ${{ runner.temp }}/verification-evidence
+          CI_VERIFICATION_EVENTS_FILE: events-shard-${{ matrix.shard }}.jsonl
       - name: Preserve validation-formal
         if: always()
         uses: actions/upload-artifact@v4
