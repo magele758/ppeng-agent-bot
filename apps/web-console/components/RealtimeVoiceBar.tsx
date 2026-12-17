@@ -136,8 +136,23 @@ function TriggerButton({ voice }: { voice: RealtimeVoiceController }): ReactElem
 
 export function RealtimeVoiceBar(): ReactElement | null {
   const voice = useVoice();
-  if (!voice.active) return null;
-  return <ActiveCallBar voice={voice} />;
+  if (voice.active) return <ActiveCallBar voice={voice} />;
+  if (voice.errorCode) return <ErrorBannerBar voice={voice} />;
+  return null;
+}
+
+function ErrorBannerBar({ voice }: { voice: RealtimeVoiceController }): ReactElement {
+  return (
+    <div
+      className="rv-dock rv-dock--error"
+      data-testid="realtime-voice-bar"
+      data-phase="error"
+      role="alert"
+    >
+      <ErrorLine code={voice.errorCode} />
+      <HangupButton voice={voice} />
+    </div>
+  );
 }
 
 function ActiveCallBar({ voice }: { voice: RealtimeVoiceController }): ReactElement {

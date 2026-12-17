@@ -80,10 +80,10 @@ test('fetchRealtimeVoiceSettings and saveRealtimeVoiceSettings hit settings endp
     settings: {
       ...DEFAULT_REALTIME_VOICE_SETTINGS,
       enabled: true,
-      endpointUrl: 'ws://100.108.223.41:8795/v1/realtime',
+      endpointUrl: 'ws://relay.example.test:8795/v1/realtime',
     },
     defaults: DEFAULT_REALTIME_VOICE_SETTINGS,
-    healthUrl: 'http://100.108.223.41:8795/health',
+    healthUrl: 'http://relay.example.test:8795/health',
   };
 
   let step = 0;
@@ -113,7 +113,7 @@ test('fetchRealtimeVoiceSettings and saveRealtimeVoiceSettings hit settings endp
 
   const patch: Partial<RealtimeVoiceSettings> = {
     enabled: true,
-    endpointUrl: 'ws://100.108.223.41:8795/v1/realtime',
+    endpointUrl: 'ws://relay.example.test:8795/v1/realtime',
   };
   const saved = await saveRealtimeVoiceSettings(patch);
   assert.deepEqual(saved, savedPayload);
@@ -131,7 +131,7 @@ test('fetchRealtimeVoiceSettings and saveRealtimeVoiceSettings hit settings endp
 test('fetchRealtimeVoiceHealth and probeRealtimeVoiceEndpoint unwrap { health } [AC:realtime-voice#AC-2]', async (t) => {
   const onlineHealth: RealtimeVoiceHealthResult = {
     ok: true,
-    healthUrl: 'http://100.108.223.41:8795/health',
+    healthUrl: 'http://relay.example.test:8795/health',
     sessions: 1,
     capacity: 4,
     latencyMs: 18,

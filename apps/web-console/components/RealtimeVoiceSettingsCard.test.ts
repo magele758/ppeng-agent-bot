@@ -264,7 +264,7 @@ test('设置页注册实时语音卡片，中英文文案都来自 i18n [AC:real
 test('保存实时语音配置并通知通话入口，非法地址不会提交 [AC:realtime-voice#AC-1]', async () => {
   const draft: RealtimeVoiceSettings = {
     enabled: true,
-    endpointUrl: 'ws://100.108.223.41:8795/v1/realtime',
+    endpointUrl: 'ws://relay.example.test:8795/v1/realtime',
     instructions: 'Be brief',
     audioFormat: 'g711_ulaw_8khz',
     enableTools: false,
@@ -278,7 +278,7 @@ test('保存实时语音配置并通知通话入口，非法地址不会提交 [
     await card.save?.();
     assert.deepEqual(card.saves, [{
       enabled: true,
-      endpointUrl: 'ws://100.108.223.41:8795/v1/realtime',
+      endpointUrl: 'ws://relay.example.test:8795/v1/realtime',
       instructions: 'Be brief',
       audioFormat: 'g711_ulaw_8khz',
       enableTools: false,
@@ -319,7 +319,7 @@ test('保存实时语音配置并通知通话入口，非法地址不会提交 [
 test('健康检查地址由端点推导，探测返回会话、容量、延迟或离线错误 [AC:realtime-voice#AC-2]', async () => {
   const online: RealtimeVoiceHealthResult = {
     ok: true,
-    healthUrl: 'http://100.108.223.41:8795/health',
+    healthUrl: 'http://relay.example.test:8795/health',
     sessions: 2,
     capacity: 8,
     latencyMs: 15,
@@ -327,13 +327,13 @@ test('健康检查地址由端点推导，探测返回会话、容量、延迟�
   const wsCard = loadCard({
     messages: zh,
     settings: savedSettings,
-    draft: { ...savedSettings, endpointUrl: 'ws://100.108.223.41:8795/v1/realtime' },
+    draft: { ...savedSettings, endpointUrl: 'ws://relay.example.test:8795/v1/realtime' },
     probe: async () => online,
   });
   assert.match(wsCard.html, /健康检查地址/);
-  assert.match(wsCard.html, /http:\/\/100\.108\.223\.41:8795\/health/);
+  assert.match(wsCard.html, /http:\/\/relay\.example\.test:8795\/health/);
   await wsCard.probe?.();
-  assert.deepEqual(wsCard.probes, ['ws://100.108.223.41:8795/v1/realtime']);
+  assert.deepEqual(wsCard.probes, ['ws://relay.example.test:8795/v1/realtime']);
   assert.deepEqual(wsCard.statuses.at(-1), {
     kind: 'ok',
     text: translate(zh, 'realtimeVoice.settings.probeOnline', { sessions: 2, capacity: 8, latencyMs: 15 }),

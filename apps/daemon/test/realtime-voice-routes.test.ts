@@ -790,6 +790,14 @@ test('multi-user auth and live-call session ownership enforced across all 9 real
   assert.deepEqual(liveSocket.sent, [], 'B cannot inject audio or control frames into A call');
 
   // User A can still control and hang up their own live call.
+  const oversizedPrompt = await live.req(
+    'POST',
+    `/api/sessions/${ownedA.id}/realtime-voice/${liveCallId}/control`,
+    { action: 'prompt', text: 'a'.repeat(4001) },
+    { 'x-test-user': 'A' }
+  );
+  assert.equal(oversizedPrompt.status, 400);
+
   assert.equal(
     (await live.req('POST', `/api/sessions/${ownedA.id}/realtime-voice/${liveCallId}/control`, { action: 'greet' }, { 'x-test-user': 'A' })).status,
     200

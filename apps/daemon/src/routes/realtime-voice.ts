@@ -200,9 +200,14 @@ function parseAudioPayload(body: unknown): string {
   return assertValidBase64Audio(body.audio);
 }
 
+const MAX_REALTIME_VOICE_PROMPT_CHARS = 4000;
+
 function parsePromptText(body: Record<string, unknown>): string {
   const text = typeof body.text === 'string' ? body.text.trim() : '';
   if (!text) throw new ValidationError('Prompt text is required');
+  if (text.length > MAX_REALTIME_VOICE_PROMPT_CHARS) {
+    throw new ValidationError(`Prompt text exceeds ${MAX_REALTIME_VOICE_PROMPT_CHARS} characters`);
+  }
   return text;
 }
 

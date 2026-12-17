@@ -1720,7 +1720,11 @@ export function PlayPanel({
   );
 
   const renderComposerShell = () => (
-    <RealtimeVoiceDock sessionId={selectedSessionId}>
+    <RealtimeVoiceDock
+      sessionId={selectedSessionId}
+      onSessionCreated={onSelectSession}
+      onTranscriptPersisted={() => { void chat.refreshPlayPanel(); }}
+    >
     <>
                 <div className="composer-preview-row">
                   <ComposerReplyQuote

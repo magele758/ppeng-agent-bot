@@ -92,6 +92,8 @@ function WorkspaceComposer({ workspace }: { workspace: Workspace }) {
       onStop={workspace.stopGeneration}
       onSelectModel={workspace.selectModel}
       onDecide={workspace.decideApproval}
+      onVoiceSessionCreated={workspace.selectSession}
+      onTranscriptPersisted={workspace.refreshActiveTranscript}
     />
   );
 }

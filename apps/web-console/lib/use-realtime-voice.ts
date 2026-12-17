@@ -27,7 +27,7 @@ import {
 export const REALTIME_VOICE_SETTINGS_EVENT = 'ppeng-realtime-voice-settings-updated';
 
 const MAX_FRAME_BACKLOG = 2;
-const SSE_NAMES = [
+const DATA_SSE_NAMES = [
   'message',
   'voice_state',
   'audio_delta',
@@ -37,7 +37,6 @@ const SSE_NAMES = [
   'speech_stopped',
   'tool_call',
   'response_done',
-  'error',
 ] as const;
 
 export type VoiceErrorCode = '' | 'mic' | 'session' | 'call';
@@ -65,6 +64,7 @@ export interface RealtimeVoiceController extends RealtimeVoiceSnapshot {
 export interface UseRealtimeVoiceOptions {
   sessionId?: string | null;
   sessionTitle?: string;
+  onSessionCreated?: (sessionId: string) => void;
   onTranscriptPersisted?: (transcript: string) => void;
   deps?: Partial<RealtimeVoiceDeps>;
 }
@@ -261,6 +261,10 @@ function toolNameFor(status: string, name: string): string {
   return status === 'running' ? name : '';
 }
 
+function toolPhaseFor(status: string): RealtimeVoiceCallPhase {
+  return status === 'running' ? 'tool_running' : 'listening';
+}
+
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : '';
 }
@@ -304,12 +308,30 @@ function eventFromJson(value: unknown): RealtimeVoiceSseEvent | null {
   return event;
 }
 
+function handleSseErrorEvent(
+  event: { data?: string },
+  onData: (data: string) => void,
+  onTransportError: () => void,
+): void {
+  const text = eventText(event);
+  if (text) {
+    onData(text);
+    return;
+  }
+  onTransportError();
+}
+
 function bindSseName(source: RealtimeEventSource, name: string, onData: (data: string) => void): void {
   source.addEventListener(name, (event) => onData(eventText(event)));
 }
 
-function bindSse(source: RealtimeEventSource, onData: (data: string) => void): void {
-  for (const name of SSE_NAMES) bindSseName(source, name, onData);
+function bindSse(
+  source: RealtimeEventSource,
+  onData: (data: string) => void,
+  onTransportError: () => void,
+): void {
+  for (const name of DATA_SSE_NAMES) bindSseName(source, name, onData);
+  source.addEventListener('error', (event) => handleSseErrorEvent(event, onData, onTransportError));
 }
 
 function trimBacklog(pending: Int16Array[]): void {
@@ -414,7 +436,7 @@ class AudioFramePump {
 
 export class RealtimeVoiceEngine {
   private readonly deps: RealtimeVoiceDeps;
-  private readonly playback: PlaybackQueue;
+  private playback: PlaybackQueue;
   private readonly pump = new AudioFramePump();
   private readonly listeners = new Set<() => void>();
   private settings: RealtimeVoiceSettings = { ...DEFAULT_REALTIME_VOICE_SETTINGS };
@@ -501,11 +523,21 @@ export class RealtimeVoiceEngine {
     this.finishCall(clearedCallPatch(this.settings));
   }
 
-  dispose(): void {
+  mount(): void {
+    if (!this.disposed) return;
+    this.disposed = false;
+    this.playback = this.deps.createPlayback();
+  }
+
+  unmount(): void {
     if (this.disposed) return;
     this.hangup();
     this.disposed = true;
     this.playback.dispose();
+  }
+
+  dispose(): void {
+    this.unmount();
     this.listeners.clear();
   }
 
@@ -555,9 +587,16 @@ export class RealtimeVoiceEngine {
   }
 
   private async resolveSession(token: number): Promise<string> {
+    const created = !this.boundSessionId;
     const sessionId = await ensureSession(this.boundSessionId, () => this.requestSession());
     if (!this.keepToken(token)) return '';
+    if (created) this.adoptCreatedSession(sessionId);
     return sessionId;
+  }
+
+  private adoptCreatedSession(sessionId: string): void {
+    this.boundSessionId = sessionId;
+    this.handlers.current.onSessionCreated?.(sessionId);
   }
 
   private requestSession(): Promise<string> {
@@ -582,7 +621,16 @@ export class RealtimeVoiceEngine {
     const source = this.deps.openEvents(this.deps.eventsUrl(sessionId, callId));
     this.events = source;
     const token = this.generation;
-    bindSse(source, (raw) => this.onSse(token, raw));
+    bindSse(
+      source,
+      (raw) => this.onSse(token, raw),
+      () => this.onSseTransportError(token),
+    );
+  }
+
+  private onSseTransportError(token: number): void {
+    if (!this.keepToken(token)) return;
+    this.failCall(token, 'call');
   }
 
   private async openMic(token: number): Promise<void> {
@@ -634,7 +682,17 @@ export class RealtimeVoiceEngine {
 
   private onVoiceState(event: RealtimeVoiceSseEvent): void {
     const state = event as Extract<RealtimeVoiceSseEvent, { type: 'voice_state' }>;
+    if (state.phase === 'closed') {
+      this.closeFromRemote();
+      return;
+    }
     this.showPhase(state.phase);
+  }
+
+  private closeFromRemote(): void {
+    this.generation += 1;
+    this.teardownLocal();
+    this.emit({ ...clearedCallPatch(this.settings), phase: 'closed' });
   }
 
   private onAudioDelta(event: RealtimeVoiceSseEvent): void {
@@ -675,7 +733,7 @@ export class RealtimeVoiceEngine {
 
   private onToolCall(event: RealtimeVoiceSseEvent): void {
     const tool = event as Extract<RealtimeVoiceSseEvent, { type: 'tool_call' }>;
-    this.emit({ phase: 'tool_running', toolName: toolNameFor(tool.status, tool.name) });
+    this.emit({ phase: toolPhaseFor(tool.status), toolName: toolNameFor(tool.status, tool.name) });
   }
 
   private onResponseDone(): void {
@@ -761,7 +819,7 @@ function useVoiceEngine(deps: Partial<RealtimeVoiceDeps> | undefined): RealtimeV
 
 function releaseVoiceSession(unwatch: () => void, engine: RealtimeVoiceEngine): void {
   unwatch();
-  engine.dispose();
+  engine.unmount();
 }
 
 function bindVoiceSession(
@@ -769,6 +827,7 @@ function bindVoiceSession(
   optionsRef: { current: UseRealtimeVoiceOptions },
 ): () => void {
   let alive = true;
+  engine.mount();
   engine.bindHandlers(optionsRef);
   void engine.loadSettings(() => alive);
   const unwatch = bindRealtimeVoiceSettings(engine);

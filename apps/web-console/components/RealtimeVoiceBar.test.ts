@@ -21,8 +21,6 @@ import {
 } from '../lib/use-realtime-voice.ts';
 import type { RealtimeVoiceSettings } from '../lib/realtime-voice.ts';
 
-const AC4 = '[AC:realtime-voice#AC-4]';
-const AC7 = '[AC:realtime-voice#AC-7]';
 const here = dirname(fileURLToPath(import.meta.url));
 const webRoot = join(here, '..');
 const nodeRequire = createRequire(import.meta.url);
@@ -59,6 +57,10 @@ class FakeSource {
   emit(data: unknown): void {
     const event = { data: JSON.stringify(data) };
     for (const listener of this.listeners.get('message') ?? []) listener(event);
+  }
+
+  emitRaw(type: string, event: { data?: string }): void {
+    for (const listener of this.listeners.get(type) ?? []) listener(event);
   }
 }
 
@@ -246,7 +248,7 @@ function tsModule(): Record<string, React.ComponentType> {
   return barModuleCache as Record<string, React.ComponentType>;
 }
 
-test(`${AC4} barge-in stops playback, mute still sends frames, and captions survive audio`, async () => {
+test('[AC:realtime-voice#AC-4] barge-in stops playback, mute still sends frames, and captions survive audio', async () => {
   const sent: string[] = [];
   let release = () => undefined as void;
   const gate = new Promise<void>((resolve) => {
@@ -314,7 +316,7 @@ test(`${AC4} barge-in stops playback, mute still sends frames, and captions surv
   assert.deepEqual(harness.persisted, ['你好']);
 });
 
-test(`${AC4} interrupt, hangup, disconnect, and session changes close the upstream call`, async () => {
+test('[AC:realtime-voice#AC-4] interrupt, hangup, disconnect, and session changes close the upstream call', async () => {
   const harness = setup();
   await boot(harness);
   harness.engine.interrupt();
@@ -369,7 +371,7 @@ test(`${AC4} interrupt, hangup, disconnect, and session changes close the upstre
   assert.deepEqual(fresh.stops, ['created-session:call-1']);
 });
 
-test(`${AC4} a settings update reloads the call switch without a restart`, async () => {
+test('[AC:realtime-voice#AC-4] a settings update reloads the call switch without a restart', async () => {
   const harness = setup();
   const target = new EventTarget();
   const unwatch = bindRealtimeVoiceSettings(harness.engine, target);
@@ -391,7 +393,7 @@ test(`${AC4} a settings update reloads the call switch without a restart`, async
   assert.equal(harness.engine.getSnapshot().enabled, false);
 });
 
-test(`${AC7} lite and full composers show bilingual call chrome only while voice is enabled`, () => {
+test('[AC:realtime-voice#AC-7] lite and full composers show bilingual call chrome only while voice is enabled', () => {
   uiMessages = zh;
   const hidden = renderCall(voice({ enabled: false }));
   assert.equal(hidden.includes('realtime-voice-trigger'), false);
@@ -403,6 +405,16 @@ test(`${AC7} lite and full composers show bilingual call chrome only while voice
   assert.match(idle, /开始通话/);
   assert.doesNotMatch(idle, /data-testid="realtime-voice-bar"/);
 
+  const micFailed = renderCall(voice({
+    enabled: true,
+    active: false,
+    phase: 'error',
+    errorCode: 'mic',
+  }));
+  assert.match(micFailed, /data-testid="realtime-voice-bar"/);
+  assert.match(micFailed, /data-phase="error"/);
+  assert.match(micFailed, /无法访问麦克风。/);
+
   const live = renderCall(voice({
     enabled: true,
     active: true,
@@ -412,7 +424,7 @@ test(`${AC7} lite and full composers show bilingual call chrome only while voice
     toolName: 'read_file',
     muted: true,
     level: 0.4,
-    errorCode: 'mic',
+    errorCode: '',
   }));
   assert.match(live, /data-testid="realtime-voice-bar"/);
   assert.match(live, /data-phase="speaking"/);
@@ -425,7 +437,6 @@ test(`${AC7} lite and full composers show bilingual call chrome only while voice
   assert.match(live, /打断回复/);
   assert.match(live, /挂断/);
   assert.match(live, /已静音，仍会保持连接。/);
-  assert.match(live, /无法访问麦克风。/);
   assert.match(live, /rv-level__dot/);
   assert.doesNotMatch(live, /data-testid="realtime-voice-trigger"/);
 
@@ -450,7 +461,7 @@ test(`${AC7} lite and full composers show bilingual call chrome only while voice
   assert.match(englishIdle, /Start call/);
 });
 
-test(`${AC7} both composers mount the dock and trigger, and copy stays in i18n`, () => {
+test('[AC:realtime-voice#AC-7] both composers mount the dock and trigger, and copy stays in i18n', () => {
   const composer = readFileSync(join(here, 'lite/LiteComposer.tsx'), 'utf8');
   const workspace = readFileSync(join(here, 'lite/LiteWorkspace.tsx'), 'utf8');
   const play = readFileSync(join(here, 'PlayPanel.tsx'), 'utf8');
@@ -460,7 +471,11 @@ test(`${AC7} both composers mount the dock and trigger, and copy stays in i18n`,
   assert.match(composer, /<RealtimeVoiceDock/);
   assert.match(composer, /<RealtimeVoiceTrigger/);
   assert.match(workspace, /sessionId=\{workspace\.selectedSessionId\}/);
-  assert.match(play, /<RealtimeVoiceDock sessionId=\{selectedSessionId\}>/);
+  assert.match(workspace, /onVoiceSessionCreated=\{workspace\.selectSession\}/);
+  assert.match(workspace, /onTranscriptPersisted=\{workspace\.refreshActiveTranscript\}/);
+  assert.match(play, /<RealtimeVoiceDock[\s\S]*?sessionId=\{selectedSessionId\}/);
+  assert.match(play, /onSessionCreated=\{onSelectSession\}/);
+  assert.match(play, /refreshPlayPanel/);
   assert.match(play, /<RealtimeVoiceTrigger \/>/);
   assert.match(icons, /waveform:/);
   assert.match(bar, /useI18n\(\)/);
@@ -472,4 +487,57 @@ test(`${AC7} both composers mount the dock and trigger, and copy stays in i18n`,
     assert.equal(typeof zh.realtimeVoice.call[key], 'string');
     assert.equal(typeof en.realtimeVoice.call[key], 'string');
   }
+});
+
+test('[AC:realtime-voice#AC-4] StrictMode remount, server closed, SSE transport error, and tool completion stay clean', async () => {
+  // 1. StrictMode mount -> unmount -> remount preserves listeners and starts calls cleanly.
+  const strict = setup();
+  let notifications = 0;
+  strict.engine.subscribe(() => {
+    notifications += 1;
+  });
+  strict.engine.mount();
+  strict.engine.unmount();
+  strict.engine.mount();
+  const createdSessions: string[] = [];
+  strict.engine.bindHandlers({
+    current: {
+      sessionTitle: 'StrictMode Call',
+      onSessionCreated: (id) => createdSessions.push(id),
+    },
+  });
+  await strict.engine.loadSettings(() => true);
+  assert.equal(strict.engine.getSnapshot().enabled, true);
+  assert.ok(notifications > 0);
+  strict.engine.start();
+  await settle();
+  assert.deepEqual(createdSessions, ['created-session']);
+  assert.equal(strict.engine.getSnapshot().active, true);
+
+  // 2. tool_call running -> done/error transitions phase back to listening with empty toolName.
+  strict.events[0]?.emit({ type: 'tool_call', callId: 'call-1', toolCallId: 'tc-1', name: 'read_file', status: 'running' });
+  assert.equal(strict.engine.getSnapshot().phase, 'tool_running');
+  assert.equal(strict.engine.getSnapshot().toolName, 'read_file');
+  strict.events[0]?.emit({ type: 'tool_call', callId: 'call-1', toolCallId: 'tc-1', name: 'read_file', status: 'done' });
+  assert.equal(strict.engine.getSnapshot().phase, 'listening');
+  assert.equal(strict.engine.getSnapshot().toolName, '');
+
+  // 3. Server-initiated voice_state closed tears down mic, EventSource, and playback.
+  strict.events[0]?.emit({ type: 'voice_state', callId: 'call-1', phase: 'closed' });
+  await settle();
+  assert.equal(strict.engine.getSnapshot().active, false);
+  assert.equal(strict.engine.getSnapshot().phase, 'closed');
+  assert.equal(strict.mics[0]?.stopped, true);
+  assert.equal(strict.events[0]?.closed, true);
+
+  // 4. Native EventSource transport error (empty data) tears down local resources and surfaces errorCode.
+  const broken = setup();
+  await boot(broken);
+  broken.events[0]?.emitRaw('error', {});
+  await settle();
+  assert.equal(broken.engine.getSnapshot().active, false);
+  assert.equal(broken.engine.getSnapshot().phase, 'error');
+  assert.equal(broken.engine.getSnapshot().errorCode, 'call');
+  assert.equal(broken.mics[0]?.stopped, true);
+  assert.equal(broken.events[0]?.closed, true);
 });

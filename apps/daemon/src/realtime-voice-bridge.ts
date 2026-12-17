@@ -4,6 +4,7 @@ import {
   contextHasApprovalPolicy,
   deriveRealtimeHealthUrl,
   filePolicyRequiresPathApproval,
+  hasRevokedSharedContext,
   inspectToolExposure,
   loadPolicyFromRepo,
   mergeApprovalPolicies,
@@ -12,6 +13,7 @@ import {
   policyRequiresApproval,
   redactToolContent,
   resolveEffectiveWorkspace,
+  sharedMessageVisible,
   toWireAudioFormat,
   validateRealtimeEndpointUrl,
   ValidationError,
@@ -31,7 +33,6 @@ import {
   type ToolContract,
   type ToolExecutionResult
 } from '@ppeng/agent-core';
-import { hasRevokedSharedContext, sharedMessageVisible } from '../../../packages/core/dist/bots/shared-context-isolation.js';
 
 export type RealtimeWebSocketLike = Pick<WebSocket, 'readyState' | 'addEventListener' | 'removeEventListener' | 'send' | 'close'>;
 export type WebSocketFactory = (url: string) => RealtimeWebSocketLike;
@@ -99,9 +100,49 @@ function errorDetail(error: unknown): string {
   return error.cause instanceof Error ? `${error.message}: ${error.cause.message}` : error.message;
 }
 
+const MAX_HEALTH_BODY_BYTES = 65_536;
+
+function assertProbeHostAllowed(healthUrl: string): void {
+  const host = new URL(healthUrl).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (host.startsWith('169.254.') || host.startsWith('fe80:')) {
+    throw new Error('Realtime voice health probe blocks link-local metadata hosts');
+  }
+}
+
+async function readStreamBounded(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<string> {
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return Buffer.concat(chunks).toString('utf8');
+    total += value.byteLength;
+    if (total > MAX_HEALTH_BODY_BYTES) {
+      await reader.cancel();
+      throw new Error('Realtime voice health response exceeded size limit');
+    }
+    chunks.push(value);
+  }
+}
+
+async function readBoundedText(response: Response): Promise<string> {
+  if (!response.body) {
+    const text = await response.text();
+    if (Buffer.byteLength(text, 'utf8') > MAX_HEALTH_BODY_BYTES) {
+      throw new Error('Realtime voice health response exceeded size limit');
+    }
+    return text;
+  }
+  const reader = response.body.getReader();
+  try {
+    return await readStreamBounded(reader);
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 async function readHealth(response: Response): Promise<Pick<RealtimeVoiceHealthResult, 'sessions' | 'capacity'>> {
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const body = objectValue(await response.json());
+  const body = objectValue(JSON.parse(await readBoundedText(response)));
   if (body?.ok !== true) throw new Error('Realtime voice upstream reported unhealthy');
   const sessions = numberValue(body.sessions);
   const capacity = numberValue(body.capacity);
@@ -122,6 +163,7 @@ export async function probeRealtimeVoiceHealth(
   try {
     healthUrl = deriveRealtimeHealthUrl(endpointUrl);
     if (!healthUrl) throw new Error('Realtime voice endpoint is not configured');
+    assertProbeHostAllowed(healthUrl);
     const counts = await readHealth(await fetchFn(healthUrl, { signal, redirect: 'error' }));
     return { ok: true, healthUrl, latencyMs: latencyMs(), ...counts };
   } catch (error) {

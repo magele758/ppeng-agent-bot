@@ -22,7 +22,13 @@ type WorkspaceController = LiteWorkspaceController & {
   streamVisible: boolean;
   modelChanging: boolean;
   closeSidebar: () => void;
+  refreshActiveTranscript: () => void;
 };
+
+function refreshSelectedSession(selection: { sessionRef: { current: string | null }; refreshSession: (id: string) => Promise<void> }): void {
+  const id = selection.sessionRef.current;
+  if (id) void selection.refreshSession(id);
+}
 
 export function useLiteWorkspace(): WorkspaceController {
   const { t, locale, setLocale } = useI18n();
@@ -85,6 +91,8 @@ export function useLiteWorkspace(): WorkspaceController {
     return turn.sendPrompt(payload);
   };
 
+  const refreshActiveTranscript = () => refreshSelectedSession(selection);
+
   return {
     ...chrome,
     locale,
@@ -108,6 +116,7 @@ export function useLiteWorkspace(): WorkspaceController {
     dismissBanner: () => setNotice(null),
     startNewChat: () => { navigate(null); },
     selectSession,
+    refreshActiveTranscript,
     openBot,
     deleteSession,
     loadOlderMessages: () => transcript.loadOlder().catch(() => onError('lite.errorLoadFailed')),

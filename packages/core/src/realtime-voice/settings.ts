@@ -53,6 +53,7 @@ function parseWsEndpoint(raw: string): URL {
     throw endpointError('expected a ws:// or wss:// URL');
   }
   if (!parsed.hostname) throw endpointError('hostname is required');
+  if (parsed.username || parsed.password) throw endpointError('credentials are not allowed');
   return parsed;
 }
 
@@ -99,7 +100,9 @@ export function readRealtimeVoiceSettings(store: RealtimeVoiceSettingsReader): R
 
 function assertKnownKeys(patch: Record<string, unknown>): void {
   for (const key of Object.keys(patch)) {
-    if (!(key in DEFAULT_REALTIME_VOICE_SETTINGS)) throw new Error(`Unknown setting ${key}`);
+    if (!Object.prototype.hasOwnProperty.call(DEFAULT_REALTIME_VOICE_SETTINGS, key)) {
+      throw new Error(`Unknown setting ${key}`);
+    }
   }
 }
 

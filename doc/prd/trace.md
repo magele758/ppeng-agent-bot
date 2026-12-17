@@ -3953,6 +3953,7 @@ Inbound References/In-Reply-To persist + auto-draft References chain
 
 - `apps/daemon/test/realtime-voice-bridge.test.ts`
 - `apps/daemon/test/realtime-voice-routes.test.ts`
+- `apps/web-console/components/RealtimeVoiceBar.test.ts`
 - `apps/web-console/components/RealtimeVoiceSettingsCard.test.ts`
 - `apps/web-console/lib/realtime-voice-audio.test.ts`
 - `apps/web-console/lib/realtime-voice.test.ts`

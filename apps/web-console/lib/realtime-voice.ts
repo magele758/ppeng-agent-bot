@@ -9,7 +9,7 @@ export type RealtimeVoiceAudioFormat = 'pcm_24khz' | 'g711_ulaw_8khz';
 
 export interface RealtimeVoiceSettings {
   enabled: boolean;
-  /** WebSocket endpoint, e.g. ws://100.108.223.41:8795/v1/realtime */
+  /** WebSocket endpoint, e.g. ws://relay.example.test:8795/v1/realtime */
   endpointUrl: string;
   /** Optional custom default voice-call system instructions */
   instructions: string;

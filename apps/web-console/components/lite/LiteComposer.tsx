@@ -47,6 +47,7 @@ export interface LiteComposerProps {
   onSelectModel: (ref: ModelRef) => void;
   onDecide: (approvalId: string, decision: 'approve' | 'reject') => void | Promise<void>;
   sessionId?: string | null;
+  onVoiceSessionCreated?: (sessionId: string) => void;
   onTranscriptPersisted?: (transcript: string) => void;
 }
 
@@ -64,7 +65,11 @@ export function LiteComposer(props: LiteComposerProps) {
   const draft = useLiteDraft(props.onSubmit);
   return (
     <section className="lite-composer-dock" data-busy={busyFlag(props.busy)}>
-      <RealtimeVoiceDock sessionId={props.sessionId} onTranscriptPersisted={props.onTranscriptPersisted}>
+      <RealtimeVoiceDock
+        sessionId={props.sessionId}
+        onSessionCreated={props.onVoiceSessionCreated}
+        onTranscriptPersisted={props.onTranscriptPersisted}
+      >
         <div className="lite-composer-dock__inner">
           <LiteApprovalStack approvals={props.approvals} onDecide={props.onDecide} />
           <ComposerShell

@@ -16,7 +16,7 @@ import {
   type RealtimeVoiceSettings,
 } from '../dist/realtime-voice/index.js';
 
-const WS = 'ws://100.108.223.41:8795/v1/realtime';
+const WS = 'ws://relay.example.test:8795/v1/realtime';
 const WSS = 'wss://voice.example.com/v1/realtime?model=fish';
 
 interface MemoryStore {
@@ -254,8 +254,8 @@ test('[AC:realtime-voice#AC-1] @ppeng/agent-core re-exports every realtime-voice
 test('[AC:realtime-voice#AC-2] health URLs are derived locally for ws and wss endpoints', () => {
   assert.equal(deriveRealtimeHealthUrl(''), '');
   assert.equal(deriveRealtimeHealthUrl('   '), '');
-  assert.equal(deriveRealtimeHealthUrl(WS), 'http://100.108.223.41:8795/health');
-  assert.equal(deriveRealtimeHealthUrl(`  ${WS}  `), 'http://100.108.223.41:8795/health');
+  assert.equal(deriveRealtimeHealthUrl(WS), 'http://relay.example.test:8795/health');
+  assert.equal(deriveRealtimeHealthUrl(`  ${WS}  `), 'http://relay.example.test:8795/health');
   assert.equal(deriveRealtimeHealthUrl(WSS), 'https://voice.example.com/health');
   assert.equal(
     deriveRealtimeHealthUrl('wss://voice.example.com:443/v1/realtime'),
@@ -269,9 +269,13 @@ test('[AC:realtime-voice#AC-2] health URLs are derived locally for ws and wss en
     deriveRealtimeHealthUrl('ws://[::1]:8795/v1/realtime'),
     'http://[::1]:8795/health'
   );
-  assert.equal(
-    deriveRealtimeHealthUrl('ws://user:secret@127.0.0.1:8795/v1/realtime'),
-    'http://127.0.0.1:8795/health'
+  assert.throws(
+    () => deriveRealtimeHealthUrl('ws://user:secret@127.0.0.1:8795/v1/realtime'),
+    /Invalid endpointUrl/
+  );
+  assert.throws(
+    () => validateRealtimeEndpointUrl('ws://user:secret@127.0.0.1:8795/v1/realtime'),
+    /Invalid endpointUrl/
   );
   assert.equal(validateRealtimeEndpointUrl(` ${WS} `), WS);
   assert.equal(deriveRealtimeHealthUrl(validateRealtimeEndpointUrl(WSS)), 'https://voice.example.com/health');
@@ -293,7 +297,15 @@ test('[AC:realtime-voice#AC-2] invalid endpoints fail health derivation without 
   }
   assert.throws(() => deriveRealtimeHealthUrl(undefined as unknown as string), /Invalid endpointUrl/);
   assert.equal(saved(store).endpointUrl, WS);
-  assert.equal(deriveRealtimeHealthUrl(saved(store).endpointUrl), 'http://100.108.223.41:8795/health');
+  assert.equal(deriveRealtimeHealthUrl(saved(store).endpointUrl), 'http://relay.example.test:8795/health');
+  assert.throws(
+    () => writeRealtimeVoiceSettings(store, JSON.parse('{"__proto__":{"polluted":true}}') as Partial<RealtimeVoiceSettings>),
+    /Unknown setting __proto__/
+  );
+  assert.throws(
+    () => writeRealtimeVoiceSettings(store, { constructor: 'x' } as unknown as Partial<RealtimeVoiceSettings>),
+    /Unknown setting constructor/
+  );
 });
 
 test('[AC:realtime-voice#AC-2] a not-yet-saved endpoint still derives a health URL', () => {

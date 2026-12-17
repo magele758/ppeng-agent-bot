@@ -1114,3 +1114,4 @@ export type { AgentAsFolder, AgentFolderRaw } from '../agents/agent-as-folder.js
 export * from '../daydream/index.js';
 export * from '../knowledge/index.js';
 export * from '../realtime-voice/index.js';
+export { hasRevokedSharedContext, sharedMessageVisible } from '../bots/shared-context-isolation.js';
