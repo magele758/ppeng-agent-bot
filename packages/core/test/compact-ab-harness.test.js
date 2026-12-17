@@ -390,7 +390,8 @@ test('after_text_assistant stub carries msg=/part= and retrieve_tool_result reco
   const retrieveTool = tools.find((t) => t.name === 'retrieve_tool_result');
   assert.ok(retrieveTool, 'retrieve_tool_result must be registered');
 
-  const ctx = { repoRoot: process.cwd(), stateDir: process.cwd(), agent: { id: 'general' }, session: { id: session.id } };
+  const ctxDir = createTempDir(t, 'cab-ret-ctx-');
+  const ctx = { repoRoot: ctxDir, stateDir: ctxDir, agent: { id: 'general' }, session: { id: session.id } };
   const byId = await retrieveTool.execute(ctx, { message_id: ref.messageId });
   assert.equal(byId.ok, true, `retrieve by id failed: ${byId.content}`);
   assert.match(byId.content, new RegExp(FACT), 'recovered content must contain the token');

@@ -1256,6 +1256,12 @@
 - `system-context-cards` 会话摘要与 Jev 提示卡片
 - `system-message-ui` 统一聊天系统消息展示
 
+## test（1）
+
+需求正文见 [other](other.md)。
+
+- `test-isolation-process-groups` 测试目录隔离与临时服务进程组回收
+
 ## thinking（1）
 
 需求正文见 [other](other.md)。

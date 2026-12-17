@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import {
   createSaveAsTool,
   createDynToolStore,
@@ -193,7 +194,7 @@ test('search_dyn_tools stays hidden until active count exceeds hydrateTopK', () 
   assert.ok(shown.tools.some((t) => t.name === SEARCH_DYN_TOOLS_NAME));
 });
 
-test('enabled=true + allowSave=false rejects save_as_tool execute', async () => {
+test('enabled=true + allowSave=false rejects save_as_tool execute', async (t) => {
   const kv = kvStore();
   writeDynToolSettings(kv, { enabled: true, allowSave: false });
   const store = createDynToolStore();
@@ -202,7 +203,7 @@ test('enabled=true + allowSave=false rejects save_as_tool execute', async () => 
     settingsStore: kv
   });
   const result = await tool.execute(
-    { session, agent, repoRoot: process.cwd(), stateDir: process.cwd() },
+    { session, agent, repoRoot: createTempDir(t, 'dyn-settings-'), stateDir: createTempDir(t, 'dyn-settings-state-') },
     { name: 'add_one', description: 'a', code: 'return 1' }
   );
   assert.equal(result.ok, false);

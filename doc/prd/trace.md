@@ -4523,6 +4523,13 @@ Slack Events 入站按线程唤醒例行任务
 - `apps/web-console/lib/system-message-kind.test.ts`
 - `e2e/system-message-ui.spec.ts`
 
+### test-isolation-process-groups
+
+测试目录隔离与临时服务进程组回收
+
+- `scripts/test/env-sanitizer-parity.test.mjs`
+- `scripts/test/process-group-lifecycle.test.mjs`
+
 ### thinking-effort
 
 思考力度

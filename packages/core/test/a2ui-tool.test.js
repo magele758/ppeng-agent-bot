@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { createBuiltinTools } from '../dist/tools/builtin-tools.js';
 import { AGENT_NATIVE_CATALOG_ID, BASIC_CATALOG_ID } from '../dist/a2ui/index.js';
 
@@ -23,10 +24,10 @@ describe('a2ui_render tool', () => {
     assert.ok(names.includes('a2ui_delete_surface'));
   });
 
-  it('returns metadata.a2uiMessages for downstream runtime to persist + stream', async () => {
+  it('returns metadata.a2uiMessages for downstream runtime to persist + stream', async (t) => {
     const tools = createBuiltinTools(stubServices());
     const tool = tools.find((t) => t.name === 'a2ui_render');
-    const result = await tool.execute(stubContext(), {
+    const result = await tool.execute(stubContext(t), {
       surfaceId: 'demo',
       catalogId: BASIC_CATALOG_ID,
       messages: [
@@ -48,12 +49,12 @@ describe('a2ui_render tool', () => {
     assert.equal(result.metadata.a2uiMessages[0].version, 'v0.9');
   });
 
-  it('accepts incremental updates without createSurface (lenient mode)', async () => {
+  it('accepts incremental updates without createSurface (lenient mode)', async (t) => {
     const tools = createBuiltinTools(stubServices());
     const tool = tools.find((t) => t.name === 'a2ui_render');
     // Spec: agent may skip createSurface when the surface already exists
     // (e.g. created by a previous a2ui_render call).
-    const result = await tool.execute(stubContext(), {
+    const result = await tool.execute(stubContext(t), {
       surfaceId: 'task',
       messages: [
         {
@@ -73,10 +74,10 @@ describe('a2ui_render tool', () => {
     assert.match(result.content, /Warnings:/);
   });
 
-  it('rejects bad envelopes with a friendly error', async () => {
+  it('rejects bad envelopes with a friendly error', async (t) => {
     const tools = createBuiltinTools(stubServices());
     const tool = tools.find((t) => t.name === 'a2ui_render');
-    const result = await tool.execute(stubContext(), {
+    const result = await tool.execute(stubContext(t), {
       surfaceId: 'oops',
       catalogId: 'https://example.test/unknown',
       messages: [{ createSurface: { surfaceId: 'oops', catalogId: 'https://example.test/unknown' } }]
@@ -85,18 +86,18 @@ describe('a2ui_render tool', () => {
     assert.match(result.content, /unknown catalogId/);
   });
 
-  it('rejects empty message array', async () => {
+  it('rejects empty message array', async (t) => {
     const tools = createBuiltinTools(stubServices());
     const tool = tools.find((t) => t.name === 'a2ui_render');
-    const result = await tool.execute(stubContext(), { surfaceId: 'x', messages: [] });
+    const result = await tool.execute(stubContext(t), { surfaceId: 'x', messages: [] });
     assert.equal(result.ok, false);
     assert.match(result.content, /non-empty array/);
   });
 
-  it('a2ui_delete_surface returns a deleteSurface envelope', async () => {
+  it('a2ui_delete_surface returns a deleteSurface envelope', async (t) => {
     const tools = createBuiltinTools(stubServices());
     const tool = tools.find((t) => t.name === 'a2ui_delete_surface');
-    const result = await tool.execute(stubContext(), { surfaceId: 'gone' });
+    const result = await tool.execute(stubContext(t), { surfaceId: 'gone' });
     assert.equal(result.ok, true);
     assert.equal(result.metadata.a2uiMessages[0].deleteSurface.surfaceId, 'gone');
   });
@@ -143,10 +144,11 @@ function stubServices() {
   };
 }
 
-function stubContext() {
+function stubContext(t) {
+  const dir = createTempDir(t, 'a2ui-tool-');
   return {
-    repoRoot: process.cwd(),
-    stateDir: process.cwd(),
+    repoRoot: dir,
+    stateDir: dir,
     agent: { id: 'a' },
     session: { id: 's' }
   };

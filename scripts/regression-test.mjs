@@ -3,12 +3,12 @@
  * 自动化回归：构建后启动 daemon，对关键 HTTP 接口做黑盒探测。
  * 用法：pnpm run build && node scripts/regression-test.mjs
  */
-import { spawn } from 'node:child_process';
 import { readFileSync, mkdtempSync, realpathSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { attachIsolatedTmp } from './ci/test-tmpdir.mjs';
+import { createProcessRegistry } from './e2e-lifecycle.mjs';
 import { daemonAuthHeaders, envForEphemeralDaemon } from './spawn-utils.mjs';
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -16,10 +16,48 @@ const expectedPkg = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf
 
 // E14: hard-fail early when the daemon dist isn't built rather than spawning a
 // child that crashes with `Cannot find module 'apps/daemon/dist/server.js'`.
+// Checked when the CLI runs, not on import.
 const daemonEntry = join(repoRoot, 'apps', 'daemon', 'dist', 'server.js');
-if (!existsSync(daemonEntry)) {
-  console.error(`regression-test: ${daemonEntry} missing — run \`pnpm run build\` first.`);
-  process.exit(2);
+
+const POSIX = process.platform !== 'win32';
+
+function isDirectCli() {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  return import.meta.url === pathToFileURL(resolve(entry)).href;
+}
+
+/**
+ * Long-running child as its own POSIX process group. Stop goes through
+ * e2e-lifecycle: SIGTERM, grace, then SIGKILL of the whole group, with a
+ * bounded stdout/stderr tail so a full pipe cannot stall the daemon.
+ */
+export function startProcessGroup(command, args, options = {}) {
+  const { graceMs = 5_000, ...spawnOptions } = options;
+  const registry = createProcessRegistry({ graceMs });
+  const child = registry.spawnService('daemon', command, args, spawnOptions);
+  return {
+    child,
+    getLogTail() {
+      let text = '';
+      registry.dumpLogs((chunk) => {
+        text += chunk;
+      });
+      return text;
+    },
+    stop() {
+      return registry.cleanup();
+    },
+    signalGroup(signal) {
+      if (!child?.pid) return;
+      try {
+        if (POSIX) process.kill(-child.pid, signal);
+        else child.kill(signal);
+      } catch {
+        /* already gone */
+      }
+    }
+  };
 }
 
 function sleep(ms) {
@@ -62,28 +100,11 @@ function spawnDaemon({ port, stateDir, tmpDir }) {
     env.TMP = tmpDir;
     env.TEMP = tmpDir;
   }
-  const child = spawn(process.execPath, ['apps/daemon/dist/server.js'], {
+  const group = startProcessGroup(process.execPath, ['apps/daemon/dist/server.js'], {
     cwd: repoRoot,
-    env,
-    stdio: ['ignore', 'pipe', 'pipe']
+    env
   });
-
-  let stderr = '';
-  child.stderr?.on('data', (c) => {
-    stderr += c.toString();
-  });
-
-  return { child, getStderr: () => stderr };
-}
-
-async function waitExit(child, ms) {
-  return new Promise((resolve) => {
-    const t = setTimeout(() => resolve('timeout'), ms);
-    child.once('exit', (code, signal) => {
-      clearTimeout(t);
-      resolve({ code, signal });
-    });
-  });
+  return { child: group.child, getStderr: () => group.getLogTail(), group };
 }
 
 async function postJson(url, body) {
@@ -216,12 +237,17 @@ function messageRoles(messages) {
 }
 
 async function main() {
+  if (!existsSync(daemonEntry)) {
+    console.error(`regression-test: ${daemonEntry} missing — run \`pnpm run build\` first.`);
+    process.exit(2);
+  }
   const external = process.env.REGRESSION_DAEMON_URL?.trim();
   let port;
   let stateDir;
   let baseUrl;
   let child;
   let getStderr;
+  let daemonGroup;
   let scratchRoot = tmpdir();
   const trackedTemps = [];
   let isolatedCleanup = () => {};
@@ -238,23 +264,19 @@ async function main() {
     try { finish(); } catch { /* best-effort */ }
   }
 
-  function killDaemon(signal) {
-    if (!child?.pid) return;
-    try { child.kill(signal); } catch { /* already exited */ }
-  }
-
   let signaled = false;
   const onSignal = (code) => {
     if (signaled) return;
     signaled = true;
-    killDaemon('SIGTERM');
-    killDaemon('SIGKILL');
-    removeTrackedTemps();
-    process.exit(code);
+    const stopped = daemonGroup ? daemonGroup.stop() : Promise.resolve();
+    stopped.finally(() => {
+      removeTrackedTemps();
+      process.exit(code);
+    });
   };
   // Registered before attachIsolatedTmp so a daemon is killed before its temp root disappears.
   process.on('exit', () => {
-    killDaemon('SIGTERM');
+    daemonGroup?.signalGroup('SIGKILL');
     removeTrackedTemps();
   });
   process.on('SIGINT', () => onSignal(130));
@@ -274,7 +296,7 @@ async function main() {
     stateDir = mkdtempSync(join(scratchRoot, 'ppeng-regression-'));
     trackedTemps.push(stateDir);
     baseUrl = `http://127.0.0.1:${port}`;
-    ({ child, getStderr } = spawnDaemon({ port, stateDir, tmpDir: isolated.dir || stateDir }));
+    ({ child, getStderr, group: daemonGroup } = spawnDaemon({ port, stateDir, tmpDir: isolated.dir || stateDir }));
   }
   const failures = [];
 
@@ -1084,10 +1106,8 @@ async function main() {
   } catch (e) {
     failures.push(e instanceof Error ? e.message : String(e));
   } finally {
-    if (!external && child) {
-      killDaemon('SIGTERM');
-      const exited = await waitExit(child, 5000);
-      if (exited === 'timeout') killDaemon('SIGKILL');
+    if (!external && daemonGroup) {
+      await daemonGroup.stop();
     }
     removeTrackedTemps();
   }
@@ -1107,7 +1127,9 @@ async function main() {
   );
 }
 
-main().catch((e) => {
-  console.error(e);
-  process.exit(1);
-});
+if (isDirectCli()) {
+  main().catch((e) => {
+    console.error(e);
+    process.exit(1);
+  });
+}
