@@ -1,4 +1,4 @@
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readlinkSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path';
 import type { RunContext } from '../types.js';
 import type { WorkspaceRootSpec } from './types.js';
@@ -82,6 +82,58 @@ function realRootPath(root: string): string {
   }
 }
 
+const MAX_SYMLINK_DEPTH = 32;
+
+/**
+ * Dangling symlinks fail `existsSync` / `realpathSync`, so the lexical path can
+ * stay inside the workspace while a later write follows the link and creates
+ * the target outside. Walk every link (including missing targets) and require
+ * the resolved target to stay inside an authorized root.
+ */
+function assertSymlinkTargetsInside(
+  lexicalPath: string,
+  roots: WorkspaceRootSpec[],
+  input: string,
+  depth = 0
+): void {
+  if (depth > MAX_SYMLINK_DEPTH) {
+    throw new Error(`Path escapes workspace: ${input}`);
+  }
+  const abs = resolve(lexicalPath);
+  if (!abs.startsWith(sep)) return;
+  const segments = abs.split(sep);
+  let acc: string = sep;
+  for (let i = 1; i < segments.length; i += 1) {
+    const name = segments[i];
+    if (!name) continue;
+    acc = join(acc, name);
+    let linked = false;
+    try {
+      linked = lstatSync(acc).isSymbolicLink();
+    } catch {
+      return;
+    }
+    if (!linked) continue;
+    let raw: string;
+    try {
+      raw = readlinkSync(acc);
+    } catch {
+      throw new Error(`Path escapes workspace: ${input}`);
+    }
+    const target = isAbsolute(raw) ? resolve(raw) : resolve(dirname(acc), raw);
+    const rest = segments.slice(i + 1).filter((part) => part.length > 0);
+    const combined = rest.length > 0 ? join(target, ...rest) : target;
+    const followed = existingRealPrefix(combined);
+    const resolvedTarget = followed.rest ? join(followed.base, followed.rest) : followed.base;
+    const authorized = roots.some((root) => isInsideRoot(resolvedTarget, realRootPath(root.path)));
+    if (!authorized) {
+      throw new Error(`Path escapes workspace: ${input}`);
+    }
+    assertSymlinkTargetsInside(combined, roots, input, depth + 1);
+    return;
+  }
+}
+
 export function parseWorkspacePathInput(
   input: string
 ): { kind: 'alias'; alias: string; rest: string } | { kind: 'relative'; rest: string } | { kind: 'absolute'; path: string } {
@@ -119,6 +171,7 @@ export function resolvePathAgainstRoots(roots: WorkspaceRootSpec[], input: strin
   }
 
   const normalized = resolve(normalize(candidate));
+  assertSymlinkTargetsInside(normalized, roots, input);
   const { base, rest } = existingRealPrefix(normalized);
   const resolved = rest ? join(base, rest) : base;
   const authorized = roots.some((r) => isInsideRoot(resolved, realRootPath(r.path)));

@@ -355,6 +355,15 @@ Fake-IP 策略与网页搜索设置接线
 
 事项 1：文件上传、多图、Session 与记忆端到端打通与验证
 
+## file-tool-boundaries
+文件工具路径与符号链接边界
+
+加固文件工具路径与 symlink 边界并补完整 P0-5 边界测试矩阵。
+修复悬空 symlink 写逃逸漏洞：当目标本身（或其中间段）是指向不存在目标的悬空 symlink 时，解析链接目标并递归校验目标真实路径也在允许的 workspace root 内，逃出则拒绝。
+敏感目录拦截除字面路径外，对已存在路径（或其已存在父前缀 + symlink 目标）也检查真实路径，防止通过 symlink 绕过 ~/.ssh、~/.aws、/etc 等敏感目录。
+文件名搜索要滤掉敏感路径、敏感文件名（.env / .env.* 非模板、id_rsa、credentials），以及解析后逃出 workspace root 的 symlink 结果。模板 .env.example 仍允许。
+对 read_file、write_file、edit_file、grep_files、glob_files 统一覆盖：../ 路径穿越、绝对路径越界、文件或目录 symlink 指向根外、悬空 symlink 指向根外时写入必须拒绝且不得在根外落盘、symlink 指向假 HOME .ssh、空文件与含 NUL / 非 UTF-8 二进制的边界行为、工作区内 .env / id_rsa 拒绝或过滤。
+
 ## fold-visible-history
 折叠历史保留用户问题
 

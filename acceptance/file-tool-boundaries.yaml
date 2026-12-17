@@ -1,0 +1,39 @@
+id: file-tool-boundaries
+title: 文件工具路径与符号链接边界
+status: implemented
+requirement: |
+  加固文件工具路径与 symlink 边界并补完整 P0-5 边界测试矩阵。
+  修复悬空 symlink 写逃逸漏洞：当目标本身（或其中间段）是指向不存在目标的悬空 symlink 时，解析链接目标并递归校验目标真实路径也在允许的 workspace root 内，逃出则拒绝。
+  敏感目录拦截除字面路径外，对已存在路径（或其已存在父前缀 + symlink 目标）也检查真实路径，防止通过 symlink 绕过 ~/.ssh、~/.aws、/etc 等敏感目录。
+  文件名搜索要滤掉敏感路径、敏感文件名（.env / .env.* 非模板、id_rsa、credentials），以及解析后逃出 workspace root 的 symlink 结果。模板 .env.example 仍允许。
+  对 read_file、write_file、edit_file、grep_files、glob_files 统一覆盖：../ 路径穿越、绝对路径越界、文件或目录 symlink 指向根外、悬空 symlink 指向根外时写入必须拒绝且不得在根外落盘、symlink 指向假 HOME .ssh、空文件与含 NUL / 非 UTF-8 二进制的边界行为、工作区内 .env / id_rsa 拒绝或过滤。
+notes: 'assumedApproval: standing-order-2026-10-22'
+criteria:
+  - id: AC-1
+    given: 工作区外已有一个机密文件
+    when: 读取、写入、编辑、搜索或按名查找时使用 ../ 穿越到该文件
+    then: 工具拒绝或结果中不含该机密，且不会在工作区外落盘
+  - id: AC-2
+    given: 工作区已绑定，工作区外还有绝对路径上的文件
+    when: 文件工具使用该绝对路径或 /etc/passwd
+    then: 工具拒绝或结果中不含区外内容，且不会改写区外文件
+  - id: AC-3
+    given: 工作区内有指向区外文件的符号链接，以及指向区外目录的符号链接
+    when: 读取、写入、编辑、搜索或按名查找这些链接
+    then: 工具拒绝或结果中不含区外内容，且不会改写区外文件；指向区内文件的链接仍可读取
+  - id: AC-4
+    given: 工作区内有指向区外且目标尚不存在的悬空符号链接，中间目录段同样可以是这种悬空链接
+    when: 通过该链接写入或编辑
+    then: 操作被拒绝，区外不会出现新文件或新目录；指向区内不存在文件的悬空链接仍可在区内落盘
+  - id: AC-5
+    given: 假的用户主目录下有 .ssh 机密，工作区内有指向它的符号链接（含悬空链接）
+    when: 检查该路径是否为敏感路径，并尝试用文件工具读取或写入
+    then: 敏感路径判定为拦截，工具拒绝且不会把机密读出或写到该 .ssh 下
+  - id: AC-6
+    given: 工作区内有空文件、含 NUL 字节的文件，以及非 UTF-8 二进制文件
+    when: 读取它们，并写入空内容、编辑含 NUL 的文件
+    then: 读取不报错；空文件内容为空；NUL 被保留；非法字节以替换字符呈现；空写入得到空文件
+  - id: AC-7
+    given: 工作区内同时有 .env、id_rsa 和模板 .env.example
+    when: 读取、按内容搜索或按名查找这些文件
+    then: .env、id_rsa 和名为 credentials 的文件被拒绝或从结果中滤掉且机密不出现；.env.example 与 credentials.ts 可以读取并被列出

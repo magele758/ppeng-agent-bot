@@ -2,7 +2,7 @@
 
 # 已经开发的功能
 
-已实现 524 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
+已实现 525 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
 
 ## a2ui（1）
 
@@ -537,11 +537,12 @@
 
 - `feed-reading-anchor-boundary` 对话侧栏调整保留实际阅读位置
 
-## file（1）
+## file（2）
 
 需求正文见 [other](other.md)。
 
 - `file-multiimage-session-memory` 文件上传、多图、会话与跨会话记忆
+- `file-tool-boundaries` 文件工具路径与符号链接边界
 
 ## fold（1）
 
