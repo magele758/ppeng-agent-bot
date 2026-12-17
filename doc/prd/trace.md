@@ -3711,6 +3711,12 @@ Agent 记忆组件全面升级（FTS 原始检索、Daydream 纠错、增量 Wik
 - `packages/core/test/factory-worker.test.js`
 - `scripts/test/factory-routes.test.mjs`
 
+### multi-os-narrow-contract
+
+多操作系统窄合约
+
+- `scripts/test/multi-os-contract-workflow.test.mjs`
+
 ### multi-page-live-session
 
 多个网页同时看到流式结果和页面状态

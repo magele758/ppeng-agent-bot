@@ -821,7 +821,7 @@
 - `model-retry-progress` 临时模型故障延长退避并展示重试进度
 - `model-sandbox-isolation` 命令隔离由对话里的 Agent 自己选
 
-## multi（5）
+## multi（6）
 
 需求正文见 [multi](multi.md)。
 
@@ -829,6 +829,7 @@
 - `multi-machine-controlled-development` 多机软件工厂第二阶段：受控开发至 READY
 - `multi-machine-local-foundation` 多机软件工厂第四阶段本地软件交付
 - `multi-machine-readonly-pilot` 多机软件工厂第一阶段：只读试运行
+- `multi-os-narrow-contract` 多操作系统窄合约
 - `multi-page-live-session` 多个网页同时看到流式结果和页面状态
 
 ## necessary（1）
