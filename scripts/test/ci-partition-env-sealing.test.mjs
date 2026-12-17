@@ -88,9 +88,14 @@ test('ephemeral daemons isolate HOME and drop telemetry env [AC:ci-partition-and
 });
 
 test('host process.env HOME is sealed unless the caller opts out [AC:ci-partition-and-env-sealing#AC-3]', (t) => {
-  assert.equal(typeof process.env.HOME, 'string');
-  assert.notEqual(process.env.HOME, '');
-  assert.notEqual(process.env.HOME, '/keep');
+  const prevHome = process.env.HOME;
+  if (!prevHome || prevHome === '/keep') {
+    process.env.HOME = '/Users/ephemeral-test-host';
+    t.after(() => {
+      if (prevHome === undefined) delete process.env.HOME;
+      else process.env.HOME = prevHome;
+    });
+  }
 
   const parent = createTempDir(t, 'seal-host-home-');
   const homeDir = join(parent, 'from-process-env');
@@ -133,6 +138,15 @@ test('host process.env HOME is sealed unless the caller opts out [AC:ci-partitio
   assert.equal(viaStateOption.HOME, join(optState, '.ephemeral-home'));
   assert.equal(viaStateOption.USERPROFILE, join(optState, '.ephemeral-home'));
   assert.equal(existsSync(join(optState, '.ephemeral-home')), true);
+
+  for (const runner of [
+    'scripts/agent-eval/runner.mjs',
+    'scripts/regression-test.mjs',
+    'scripts/integration-test.mjs',
+    'scripts/e2e-run.mjs',
+  ]) {
+    assert.match(read(runner), /envForEphemeralDaemon\([^)]*\{\s*stateDir\s*\}/, runner);
+  }
 });
 
 test('formal shard events do not share one file and a miss records field names [AC:ci-partition-and-env-sealing#AC-4]', async (t) => {

@@ -88,7 +88,7 @@ async function waitForHealth(baseUrl, timeoutMs) {
 
 function spawnDaemon({ port, stateDir, repoRootOverride, tmpDir }) {
   const env = {
-    ...envForEphemeralDaemon(),
+    ...envForEphemeralDaemon(process.env, { stateDir }),
     RAW_AGENT_DAEMON_HOST: '127.0.0.1',
     RAW_AGENT_DAEMON_PORT: String(port),
     RAW_AGENT_STATE_DIR: stateDir,

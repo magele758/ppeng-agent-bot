@@ -113,7 +113,7 @@ export async function runIsolatedLab(registry, runTest, { prepareState, serviceE
   registry.spawnService('daemon', process.execPath, ['apps/daemon/dist/server.js'], {
     cwd: repoRoot,
     env: {
-      ...envForEphemeralDaemon(serviceEnv),
+      ...envForEphemeralDaemon(serviceEnv, { stateDir }),
       RAW_AGENT_DAEMON_HOST: '127.0.0.1',
       RAW_AGENT_DAEMON_PORT: String(daemonPort),
       RAW_AGENT_STATE_DIR: stateDir,
@@ -125,7 +125,7 @@ export async function runIsolatedLab(registry, runTest, { prepareState, serviceE
   registry.spawnService('next', process.execPath, [nextBin, 'start', '-p', String(webPort), '-H', '127.0.0.1'], {
     cwd: webConsoleDir,
     env: {
-      ...envForEphemeralDaemon(serviceEnv),
+      ...envForEphemeralDaemon(serviceEnv, { stateDir }),
       DAEMON_PROXY_TARGET: daemonBase,
       RAW_AGENT_AUTH_TOKEN: e2eBearer
     }

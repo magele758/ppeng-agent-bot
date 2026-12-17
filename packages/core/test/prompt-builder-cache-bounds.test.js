@@ -148,20 +148,84 @@ const SESSION_MAPS = [
   'lastCognitivePhaseBySession'
 ];
 
-test('searchHitsBySession stays within the session cap [AC:prompt-builder-cache-bounds#AC-1]', async (t) => {
+test('searchHitsBySession sweeps deleted sessions while keeping live strict-lazy skill loads intact [AC:prompt-builder-cache-bounds#AC-1] [AC:prompt-builder-cache-bounds#AC-3]', async (t) => {
   const dir = createTempDir(t, 'pb-search-cap-');
   await withAgentsSkillsOff(async () => {
-    const builder = makeBuilder(dir);
-    const total = MAX_PROMPT_BUILDER_SESSION_CACHE + 2;
-    for (let i = 0; i < total; i++) await builder.searchSkills('hello', `q${i}`);
-    const map = builder.searchHitsBySession;
-    assert.ok(map.size <= MAX_PROMPT_BUILDER_SESSION_CACHE, `searchHits size ${map.size}`);
-    assert.equal(map.has('q0'), false);
-    assert.equal(map.has(`q${total - 1}`), true);
+    const live = new Set(['live-keeper']);
+    const store = {
+      getDaemonControl() {
+        return undefined;
+      },
+      listSessionMemory() {
+        return [];
+      },
+      getSession(id) {
+        return live.has(id) ? { id, mode: 'chat', todo: [], summary: '', metadata: {} } : undefined;
+      }
+    };
+    const builder = new PromptBuilder({ store, repoRoot: dir, stateDir: dir });
+    await builder.searchSkills('hello', 'live-keeper');
+    const total = MAX_PROMPT_BUILDER_SESSION_CACHE + 10;
+    for (let i = 0; i < total; i++) {
+      const id = `live-${i}`;
+      live.add(id);
+      await builder.searchSkills('hello', id);
+    }
+    // Live sessions must not lose search_skills authorization after 256 other live sessions search.
+    assert.ok(Array.isArray(builder.getLastSkillSearchNames('live-keeper')));
+    // Deleting sessions allows the next search write to sweep stale entries automatically.
+    for (let i = 0; i < total; i++) live.delete(`live-${i}`);
+    live.add('trigger-sweep');
+    await builder.searchSkills('hello', 'trigger-sweep');
+    assert.equal(builder.searchHitsBySession.has('live-keeper'), true);
+    assert.equal(builder.searchHitsBySession.has('live-0'), false);
+    assert.ok(builder.searchHitsBySession.size <= 2, `swept size ${builder.searchHitsBySession.size}`);
+
+    const recoverStore = {
+      ...store,
+      foldMessages(id) {
+        if (id !== 'recovered') return [];
+        return [{
+          id: 'm-tool',
+          sessionId: id,
+          role: 'user',
+          parts: [{ type: 'tool_result', toolCallId: 'tc1', name: 'search_skills', content: JSON.stringify({ hits: [{ id: 'sk-1', name: 'alpha' }] }) }],
+          createdAt: '2026-12-18T00:00:00.000Z'
+        }];
+      }
+    };
+    const recoverBuilder = new PromptBuilder({ store: recoverStore, repoRoot: dir, stateDir: dir });
+    assert.deepEqual(recoverBuilder.getLastSkillSearchNames('recovered'), ['sk-1', 'alpha']);
   });
 });
 
-test('deleteSession drops every PromptBuilder session cache [AC:prompt-builder-cache-bounds#AC-3]', async (t) => {
+test('in-flight searchSkills and buildSystemPromptParts cannot repopulate caches after evictSession [AC:prompt-builder-cache-bounds#AC-3]', async (t) => {
+  const dir = createTempDir(t, 'pb-inflight-evict-');
+  await withAgentsSkillsOff(async () => {
+    let releaseShared;
+    const gate = new Promise((resolve) => { releaseShared = resolve; });
+    const builder = new PromptBuilder({
+      store: mockStore(),
+      repoRoot: dir,
+      stateDir: dir,
+      async sharedSkills(sessionId) {
+        if (sessionId === 'raced') await gate;
+        return [];
+      }
+    });
+    const pendingSearch = builder.searchSkills('hello', 'raced');
+    const pendingPrompt = build(builder, dir, 'raced');
+    await Promise.resolve();
+    builder.evictSession('raced');
+    releaseShared();
+    await Promise.all([pendingSearch, pendingPrompt]);
+    for (const name of SESSION_MAPS) {
+      assert.equal(builder[name].has('raced'), false, `${name} repopulated after evictSession`);
+    }
+  });
+});
+
+test('deleteSession and lab_session_delete drop every PromptBuilder session cache [AC:prompt-builder-cache-bounds#AC-3]', async (t) => {
   const repoRoot = createTempDir(t, 'pb-rt-repo-');
   const stateDir = createTempDir(t, 'pb-rt-state-');
   await withAgentsSkillsOff(async () => {
@@ -197,5 +261,20 @@ test('deleteSession drops every PromptBuilder session cache [AC:prompt-builder-c
       assert.equal(builder[name].has(session.id), false, `${name} still holds the deleted session`);
     }
     assert.equal(runtime.store.getSession(session.id), undefined);
+
+    const adminTarget = runtime.createChatSession({ title: 'admin-evict', message: 'hello' });
+    const caller = runtime.createChatSession({ title: 'admin-caller', message: 'hello' });
+    assert.equal((await runtime.runSession(adminTarget.id)).status, 'idle');
+    await builder.searchSkills('hello', adminTarget.id);
+    const deleteTool = runtime.tools.find((tool) => tool.name === 'lab_session_delete');
+    assert.ok(deleteTool, 'lab_session_delete tool registered');
+    const toolRes = await deleteTool.execute(
+      { workspaceDir: repoRoot, repoRoot, stateDir, session: caller, agent: runtime.listAgents()[0] },
+      { sessionId: adminTarget.id, confirm: true }
+    );
+    assert.equal(toolRes.ok, true);
+    for (const name of SESSION_MAPS) {
+      assert.equal(builder[name].has(adminTarget.id), false, `${name} leaked after lab_session_delete`);
+    }
   });
 });

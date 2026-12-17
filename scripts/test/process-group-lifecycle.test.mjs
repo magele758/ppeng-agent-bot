@@ -93,7 +93,7 @@ test('daemon teardown uses the process group, not the leader alone [AC:test-isol
     assert.match(source, /function spawnDaemon[\s\S]*?startProcessGroup\(/, label);
     assert.match(source, /daemonGroup\.stop\(\)/, label);
     assert.match(source, /daemonGroup\?\.signalGroup\('SIGKILL'\)/, label);
-    assert.match(source, /envForEphemeralDaemon\(\)/, label);
+    assert.match(source, /envForEphemeralDaemon\(/, label);
     assert.match(source, /RAW_AGENT_SELF_HEAL_AUTO_START: '0'/, label);
     assert.match(source, new RegExp(externalKey), label);
     const external = externalBranch(source);

@@ -401,6 +401,8 @@ function systemPromptParts(stable: string, dynamic: string, phase?: SessionPhase
 
 /** Max distinct sessions retained in each PromptBuilder session cache. */
 export const MAX_PROMPT_BUILDER_SESSION_CACHE = 256;
+/** Hard OOM ceiling for live sessions' search_skills authorization hits after dead-session sweep. */
+export const MAX_PROMPT_BUILDER_SEARCH_HITS_CACHE = 4096;
 
 /** LRU write: refresh recency on hit, drop the least-recently-used entry past `max`. */
 function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, max = MAX_PROMPT_BUILDER_SESSION_CACHE): void {
@@ -413,9 +415,41 @@ function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, max = MAX_PROMPT_
   }
 }
 
+function collectSearchHitName(names: string[], hit: { id?: unknown; name?: unknown }): void {
+  const name = typeof hit?.name === 'string' ? hit.name : '';
+  const id = typeof hit?.id === 'string' ? hit.id : name;
+  if (id) names.push(id);
+  if (name) names.push(name);
+}
+
+function searchHitNamesFromToolResult(content: string): string[] | undefined {
+  let parsed: { hits?: Array<{ id?: unknown; name?: unknown }> };
+  try {
+    parsed = JSON.parse(content) as { hits?: Array<{ id?: unknown; name?: unknown }> };
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(parsed?.hits)) return undefined;
+  const names: string[] = [];
+  for (const hit of parsed.hits) collectSearchHitName(names, hit);
+  return names;
+}
+
+function searchHitsInMessage(message: SessionMessage): string[] | undefined {
+  for (const part of message.parts) {
+    if (part.type === 'tool_result' && part.name === 'search_skills') {
+      const recovered = searchHitNamesFromToolResult(part.content);
+      if (recovered) return recovered;
+    }
+  }
+  return undefined;
+}
+
 export class PromptBuilder {
   private workspaceSkillsPromise?: Promise<SkillSpec[]>;
   private skillGeneration = 0;
+  private evictSeq = 0;
+  private readonly evictedAt = new Map<string, number>();
   private readonly sessionSkillCache = new Map<string, { key: string; skills: SkillSpec[] }>();
   private readonly stablePrefixCache = new Map<string, { key: string; text: string }>();
   private readonly assembledBySession = new Map<string, { key: string; parts: SystemPromptParts; routing?: SkillRoutingResult }>();
@@ -481,9 +515,47 @@ export class PromptBuilder {
     return resolveSkillDisclosureMode({ store: this.deps.store, env: process.env });
   }
 
+  private evictEpoch(sessionId: string): number {
+    return this.evictedAt.get(sessionId) ?? 0;
+  }
+
+  private sweepDeletedSearchHits(keepSessionId: string): void {
+    if (typeof this.deps.store.getSession !== 'function') return;
+    for (const id of [...this.searchHitsBySession.keys()]) {
+      if (id !== keepSessionId && !this.deps.store.getSession(id)) {
+        this.searchHitsBySession.delete(id);
+      }
+    }
+  }
+
+  private recordSearchHits(sessionId: string, names: string[]): void {
+    if (this.searchHitsBySession.size >= MAX_PROMPT_BUILDER_SESSION_CACHE) {
+      this.sweepDeletedSearchHits(sessionId);
+    }
+    setBoundedMap(this.searchHitsBySession, sessionId, names, MAX_PROMPT_BUILDER_SEARCH_HITS_CACHE);
+  }
+
+  private recoverSearchHitsFromMessages(sessionId: string): string[] | undefined {
+    const messages = this.deps.store.foldMessages?.(sessionId);
+    if (!messages?.length) return undefined;
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const recovered = searchHitsInMessage(messages[i]!);
+      if (recovered) {
+        this.recordSearchHits(sessionId, recovered);
+        return recovered;
+      }
+    }
+    return undefined;
+  }
+
   /** Names returned by the latest search_skills call (strict load_skill in shortlist or lazy mode). */
   getLastSkillSearchNames(sessionId: string): string[] | undefined {
-    return this.searchHitsBySession.get(sessionId);
+    const hit = this.searchHitsBySession.get(sessionId);
+    if (hit) {
+      setBoundedMap(this.searchHitsBySession, sessionId, hit, MAX_PROMPT_BUILDER_SEARCH_HITS_CACHE);
+      return hit;
+    }
+    return this.recoverSearchHitsFromMessages(sessionId);
   }
 
   /**
@@ -495,6 +567,7 @@ export class PromptBuilder {
   }
 
   async skillsForSession(sessionId: string): Promise<SkillSpec[]> {
+    const startEvict = this.evictEpoch(sessionId);
     const session = typeof this.deps.store.getSession === 'function' ? this.deps.store.getSession(sessionId) : undefined;
     const botId = sessionBotId(session?.metadata);
     const profile = session ? runProfileFromSession(session) : undefined;
@@ -511,7 +584,7 @@ export class PromptBuilder {
     ].join('\0');
     const hit = this.sessionSkillCache.get(sessionId);
     if (hit?.key === key && this.workspaceSkillsPromise) {
-      setBoundedMap(this.sessionSkillCache, sessionId, hit);
+      if (this.evictEpoch(sessionId) === startEvict) setBoundedMap(this.sessionSkillCache, sessionId, hit);
       return hit.skills;
     }
     const started = Date.now();
@@ -522,7 +595,9 @@ export class PromptBuilder {
         ? filterSkillsByScope(visible, profile.skillScope, requestedSkillNames(session.metadata))
         : visible;
       skillCount = skills.length;
-      setBoundedMap(this.sessionSkillCache, sessionId, { key, skills });
+      if (this.evictEpoch(sessionId) === startEvict) {
+        setBoundedMap(this.sessionSkillCache, sessionId, { key, skills });
+      }
       return skills;
     } finally {
       emitStartupPhase(sessionId, {
@@ -535,6 +610,7 @@ export class PromptBuilder {
   }
 
   async searchSkills(query: string, sessionId: string, limit?: number): Promise<SkillSearchHit[]> {
+    const startEvict = this.evictEpoch(sessionId);
     const topK =
       typeof limit === 'number' && Number.isFinite(limit)
         ? Math.min(20, Math.max(1, Math.floor(limit)))
@@ -581,11 +657,12 @@ export class PromptBuilder {
         reason: 'keyword hint'
       });
     }
-    setBoundedMap(
-      this.searchHitsBySession,
-      sessionId,
-      hits.flatMap((h) => [h.id ?? h.name, h.name])
-    );
+    if (this.evictEpoch(sessionId) === startEvict) {
+      this.recordSearchHits(
+        sessionId,
+        hits.flatMap((h) => [h.id ?? h.name, h.name])
+      );
+    }
     return hits;
   }
 
@@ -975,15 +1052,18 @@ export class PromptBuilder {
     ctx: PromptContext,
     messages: SessionMessage[]
   ): Promise<SystemPromptParts> {
+    const startEvict = this.evictEpoch(ctx.session.id);
     const skillSelect = chainHas(resolveJevChain(this.deps.store), 'skillSelect');
     const skills = await this.skillsForSession(ctx.session.id);
     const key = skillSelect ? '' : this.assembledPromptKey(ctx, messages, skills);
     const hit = skillSelect ? undefined : this.assembledBySession.get(ctx.session.id);
     if (hit && hit.key === key) {
-      if (hit.routing) setBoundedMap(this.routingBySession, ctx.session.id, hit.routing);
-      const prefixHit = this.stablePrefixCache.get(ctx.session.id);
-      if (prefixHit) setBoundedMap(this.stablePrefixCache, ctx.session.id, prefixHit);
-      setBoundedMap(this.assembledBySession, ctx.session.id, hit);
+      if (this.evictEpoch(ctx.session.id) === startEvict) {
+        if (hit.routing) setBoundedMap(this.routingBySession, ctx.session.id, hit.routing);
+        const prefixHit = this.stablePrefixCache.get(ctx.session.id);
+        if (prefixHit) setBoundedMap(this.stablePrefixCache, ctx.session.id, prefixHit);
+        setBoundedMap(this.assembledBySession, ctx.session.id, hit);
+      }
       return { ...hit.parts };
     }
     const started = Date.now();
@@ -993,7 +1073,7 @@ export class PromptBuilder {
       const context = await this.buildDynamicContext(ctx, messages, (phase) => { sessionPhase = phase; });
       const dynamic = [context, this.deps.runtimeInstructions?.(ctx.session.id, turnTriggerContext(ctx, lastUserText(messages)))].filter(Boolean).join('\n\n---\n\n');
       const parts = systemPromptParts(stable, dynamic, sessionPhase);
-      if (!skillSelect) {
+      if (this.evictEpoch(ctx.session.id) === startEvict && !skillSelect) {
         setBoundedMap(this.assembledBySession, ctx.session.id, {
           key,
           parts,
@@ -1002,6 +1082,9 @@ export class PromptBuilder {
       }
       return { ...parts };
     } finally {
+      if (this.evictEpoch(ctx.session.id) !== startEvict) {
+        this.deleteSessionEntries(ctx.session.id);
+      }
       emitStartupPhase(ctx.session.id, {
         phase: 'system_prompt',
         scope: 'prompt',
@@ -1076,14 +1159,20 @@ export class PromptBuilder {
     return [...builtinSkills, ...merged, ...(this.deps.extraSkills ?? [])].filter(skill => enabled('skills', skill.id));
   }
 
-  /** Drop every bounded per-session prompt cache entry for one session. */
-  evictSession(sessionId: string): void {
+  private deleteSessionEntries(sessionId: string): void {
     this.sessionSkillCache.delete(sessionId);
     this.stablePrefixCache.delete(sessionId);
     this.assembledBySession.delete(sessionId);
     this.routingBySession.delete(sessionId);
     this.searchHitsBySession.delete(sessionId);
     this.lastCognitivePhaseBySession.delete(sessionId);
+  }
+
+  /** Drop every bounded per-session prompt cache entry for one session. */
+  evictSession(sessionId: string): void {
+    this.evictSeq += 1;
+    setBoundedMap(this.evictedAt, sessionId, this.evictSeq, MAX_PROMPT_BUILDER_SEARCH_HITS_CACHE);
+    this.deleteSessionEntries(sessionId);
   }
 
   /** Reset cached workspace skills (e.g. after runtime reloads them). */
