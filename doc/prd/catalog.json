@@ -1702,6 +1702,13 @@
       "file": "acceptance/context-send-ceiling.yaml"
     },
     {
+      "id": "context-snapshot-oracle",
+      "title": "模型上下文归一化快照",
+      "requirement": "实现模型上下文归一化快照渲染器与请求读取器（P1-3）。\n同一段将要送给模型的上下文，在工作目录、临时目录、UUID、会话号或时间戳不同时，可读快照必须逐字节一致。\n稳定系统文案只显示版本标签，不把全文写进快照；动态段只保留结构标签。\n工具默认只列出排序后的名字。记忆和工作日志默认收成标签，点名的关键标记可以保留。\ntoken 估算数字不进入快照。长工具结果收成字节标签，被省略的工具结果保留 stub 标记。\n技能附录和记忆只出现在用户侧记忆槽，不混进开头的系统提示。\n线上请求的开头系统提示是稳定版本标签，每轮变化的内容进入最新用户消息的 runtime_context，工具名清单与语义层一致。\n子会话第一轮看不到父会话原文，开场是委派任务，工具里没有 memory_set，但有检索工具。\n双档压缩交给摘要模型的入参含 tool-stub 标记，并保留预期的窗口结构。",
+      "verificationStage": "software",
+      "file": "acceptance/context-snapshot-oracle.yaml"
+    },
+    {
       "id": "conversation-date-clock",
       "title": "续聊时日期跟现在走，不跟历史里的旧日期走",
       "requirement": "我发现一个问题，bot对于对话中的日期很不敏感，如果历史对话里有日期了，过几天回来对话，一般日期都会不对，这个问题怎么解决？深度分析一下，然后分多个Agent去修复这个问题",

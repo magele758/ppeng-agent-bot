@@ -383,12 +383,13 @@
 - `console-skins` 多套可切换外观
 - `console-tasks` 任务页：队列、编排运行与审批收件箱
 
-## context（2）
+## context（3）
 
 需求正文见 [other](other.md)。
 
 - `context-reliability` 持续对话的任务保真与历史记忆找回
 - `context-send-ceiling` 压缩先于发送上限，任务事实有上限，已保存的 32768 生效
+- `context-snapshot-oracle` 模型上下文归一化快照
 
 ## conversation（2）
 
