@@ -524,9 +524,10 @@ export class SandboxManager {
       return { stdout: '', stderr: refused.stderr, code: refused.code, signal: null, tier: 0 };
     }
     this.refreshProvider();
-    // Container is unimplemented. Refuse even when the caller omits `strict`,
-    // so a direct manager cannot be talked into running the command.
-    if ((options?.mode ?? this.mode) === 'container') {
+    // Container is unimplemented. A saved container mode must refuse even if this
+    // call asks for direct, and a per-call container mode must refuse even if the
+    // instance was direct. `options.mode ?? this.mode` let direct overwrite container.
+    if (this.mode === 'container' || options?.mode === 'container') {
       return containerIsolationRefusal();
     }
     let provider = this.provider;

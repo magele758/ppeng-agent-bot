@@ -323,6 +323,14 @@ describe('sandbox enforcement hardening', () => {
     assert.equal(existsSync(marker), false);
   });
 
+  it('saved container mode refuses a per-call direct override', async (t) => {
+    const dir = createTempDir(t, 'sbx-container-direct-override-');
+    const result = await new SandboxManager('container').execute('echo hi', dir, { mode: 'direct' });
+    assert.equal(result.code, 126);
+    assert.equal(result.backend, 'unavailable');
+    assert.equal(result.stdout, '');
+  });
+
   it('classifies normalized sandbox stderr fixtures [AC:sandbox-enforcement-hardening#AC-5]', () => {
     for (const [name, code, kind] of FIXTURE_CASES) {
       const stderr = readFileSync(join(FIXTURE_DIR, name), 'utf8');
@@ -331,5 +339,25 @@ describe('sandbox enforcement hardening', () => {
     }
     assert.equal(coarseSandboxViolation('', 124), 'timeout');
     assert.equal(coarseSandboxViolation('bash: widget: command not found\n', 127), 'unknown');
+    assert.equal(
+      coarseSandboxViolation('cat: /opt/ws-fixture/connector.ts: Permission denied\n', 1),
+      'denied_path'
+    );
+    assert.equal(
+      coarseSandboxViolation('open /opt/ws-fixture/connection.json: Operation not permitted\n', 1),
+      'denied_path'
+    );
+    const netSamples = [
+      'Sandbox: curl(123) deny network-outbound 127.0.0.1:9\n',
+      'curl: (6) Could not resolve host: example.test\n',
+      'connect: Network is unreachable\n',
+      'curl: (7) Failed to connect to 127.0.0.1 port 9: Couldn\'t connect to server\n',
+      '/opt/ws-fixture/: nc: connect to 127.0.0.1 port 9 failed: Operation not permitted\n',
+      'connect ECONNREFUSED 127.0.0.1:9\n',
+      'connect ENETUNREACH 127.0.0.1:9\n',
+    ];
+    for (const sample of netSamples) {
+      assert.equal(coarseSandboxViolation(sample, 7), 'denied_net', sample);
+    }
   });
 });

@@ -5,7 +5,7 @@ import { basename, join } from 'node:path';
 import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { createBuiltinTools } from '../dist/tools/builtin-tools.js';
 import { isBlockedPath } from '../dist/workspace/blocked.js';
-import { resolvePathAgainstRoots } from '../dist/workspace/resolve.js';
+import { absoluteSymlinkWalkPrefixes, resolvePathAgainstRoots, splitAbsolutePath } from '../dist/workspace/resolve.js';
 import { SENSITIVE_READ_REFUSAL } from '../dist/workspace/sensitive-read.js';
 
 function ctx(dir) {
@@ -301,4 +301,45 @@ test('secret names are refused or filtered and env templates stay readable [AC:f
   assert.match(names.content, /credentials\.ts/);
   assertNoLeak(names, secret);
   assertNoLeak(names, key);
+});
+
+test('windows drive and UNC paths are not skipped by the symlink walk', () => {
+  const drive = 'C:\\ws\\link\\secret';
+  const unc = '\\\\server\\share\\link\\secret';
+  // A Windows sep prefix check (`abs.startsWith('\\')`) is false for drive paths.
+  assert.equal(drive.startsWith('\\'), false);
+  const driveParts = splitAbsolutePath(drive);
+  assert.ok(driveParts);
+  assert.equal(driveParts.root, 'C:\\');
+  assert.deepEqual(driveParts.segments, ['ws', 'link', 'secret']);
+  assert.deepEqual(absoluteSymlinkWalkPrefixes(drive), [
+    'C:\\ws',
+    'C:\\ws\\link',
+    'C:\\ws\\link\\secret'
+  ]);
+  assert.deepEqual(absoluteSymlinkWalkPrefixes('C:/ws/link/secret'), [
+    'C:\\ws',
+    'C:\\ws\\link',
+    'C:\\ws\\link\\secret'
+  ]);
+
+  const uncParts = splitAbsolutePath(unc);
+  assert.ok(uncParts);
+  assert.equal(uncParts.root, '\\\\server\\share\\');
+  assert.deepEqual(uncParts.segments, ['link', 'secret']);
+  assert.deepEqual(absoluteSymlinkWalkPrefixes(unc), [
+    '\\\\server\\share\\link',
+    '\\\\server\\share\\link\\secret'
+  ]);
+  assert.deepEqual(absoluteSymlinkWalkPrefixes('//server/share/link/secret'), [
+    '\\\\server\\share\\link',
+    '\\\\server\\share\\link\\secret'
+  ]);
+
+  assert.deepEqual(absoluteSymlinkWalkPrefixes('/ws/link/secret'), [
+    '/ws',
+    '/ws/link',
+    '/ws/link/secret'
+  ]);
+  assert.deepEqual(absoluteSymlinkWalkPrefixes('ws\\link\\secret'), []);
 });

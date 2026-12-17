@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readlinkSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { joinAbsolutePrefix, splitAbsolutePath } from './resolve.js';
 
 const HOME_SENSITIVE = ['.ssh', '.aws', '.gnupg', '.kube', '.docker'];
 const ABS_PREFIXES = ['/etc', '/sys', '/proc', '/dev', '/root'];
@@ -39,13 +40,10 @@ function symlinkBlockedCandidates(absPath: string, seen = new Set<string>(), dep
   } catch {
     /* dangling or unreachable */
   }
-  if (!abs.startsWith(sep)) return found;
-  const segments = abs.split(sep);
-  let acc: string = sep;
-  for (let i = 1; i < segments.length; i += 1) {
-    const name = segments[i];
-    if (!name) continue;
-    acc = join(acc, name);
+  const parts = splitAbsolutePath(abs);
+  if (!parts) return found;
+  for (let i = 0; i < parts.segments.length; i += 1) {
+    const acc = joinAbsolutePrefix(parts, i + 1);
     let linked = false;
     try {
       linked = lstatSync(acc).isSymbolicLink();
@@ -60,7 +58,7 @@ function symlinkBlockedCandidates(absPath: string, seen = new Set<string>(), dep
       break;
     }
     const target = isAbsolute(raw) ? resolve(raw) : resolve(dirname(acc), raw);
-    const rest = segments.slice(i + 1).filter((part) => part.length > 0);
+    const rest = parts.segments.slice(i + 1);
     const combined = rest.length > 0 ? join(target, ...rest) : target;
     found.push(resolve(combined));
     try {
