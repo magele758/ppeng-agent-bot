@@ -4136,6 +4136,12 @@ Agent Home 故障排查技能
 - `apps/web-console/components/ThemeSettingsCard.skin.test.ts`
 - `apps/web-console/lib/skin.test.ts`
 
+### sandbox-enforcement-hardening
+
+系统沙箱在工作区覆盖密钥目录时仍然拦住秘密，容器隔离不会悄悄直接执行
+
+- `packages/core/test/os-sandbox-e2e.test.js`
+
 ### saved-sandbox-mode-constrains-shell
 
 已保存的隔离方式约束 shell

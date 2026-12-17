@@ -1,0 +1,6 @@
+cat: /opt/ws-fixture/.ssh/secret: Operation not permitted
+cat: /opt/ws-fixture/.aws/secret: Operation not permitted
+cat: /opt/ws-fixture/.gnupg/secret: Operation not permitted
+cat: /opt/ws-fixture/.kube/secret: Operation not permitted
+cat: /opt/ws-fixture/.docker/secret: Operation not permitted
+Sandbox: cat(1) deny file-read* /opt/ws-fixture/.ssh/secret

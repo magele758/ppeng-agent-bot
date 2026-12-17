@@ -1078,6 +1078,12 @@
 
 - `sanctum-skin` 圣所外观可切换且不覆盖原主题
 
+## sandbox（1）
+
+需求正文见 [other](other.md)。
+
+- `sandbox-enforcement-hardening` 系统沙箱在工作区覆盖密钥目录时仍然拦住秘密，容器隔离不会悄悄直接执行
+
 ## saved（1）
 
 需求正文见 [other](other.md)。
