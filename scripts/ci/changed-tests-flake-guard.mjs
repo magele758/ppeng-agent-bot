@@ -9,7 +9,7 @@ import { sanitizeScriptEnv } from '../spawn-utils.mjs';
 import { baseRevision, git } from './base-revision.mjs';
 import { attachIsolatedTmp } from './test-tmpdir.mjs';
 
-const UNIT_TEST_RE = /^(?:(?:packages\/[^/]+\/test|apps\/daemon\/test|apps\/web-console\/(?:lib|components|styles)|scripts\/test)\/.+\.test\.(?:js|ts|mjs)|packages\/agent-loop\/src\/.+\.test\.ts|scripts\/prd\/[^/]+\.test\.mjs)$/;
+const UNIT_TEST_RE = /^(?:(?:packages\/[^/]+\/test|apps\/daemon\/test|apps\/web-console\/(?:lib|components|styles)|scripts\/test)\/.+\.test\.(?:js|ts|mjs)|packages\/agent-loop\/(?:src|test)\/.+\.test\.ts|scripts\/prd\/[^/]+\.test\.mjs)$/;
 const EXCLUDE_MARKERS = [
   'verification.test.',
   'e2e',
@@ -131,10 +131,17 @@ function tail(text, lines = 40) {
   return body.split('\n').slice(-lines).join('\n');
 }
 
-function agentLoopVitestTarget(root, file) {
+function agentLoopVitestRel(rel) {
+  if (!rel.endsWith('.test.ts')) return false;
+  if (rel.startsWith('../') || rel.includes('/../')) return false;
+  return rel.startsWith('src/') || rel.startsWith('test/');
+}
+
+/** Matches packages/agent-loop/vitest.config.ts include: src and test *.test.ts. */
+export function agentLoopVitestTarget(root, file) {
   const pkgRoot = path.join(root, 'packages', 'agent-loop');
   const rel = normalizeRel(path.relative(pkgRoot, file));
-  if (!rel.startsWith('src/') || !rel.endsWith('.test.ts')) return null;
+  if (!agentLoopVitestRel(rel)) return null;
   const pkgJson = path.join(pkgRoot, 'package.json');
   if (!existsSync(pkgJson)) return null;
   const require = createRequire(pkgJson);
@@ -183,6 +190,32 @@ function reportFailure(file, run, repeats, result) {
   if (err) console.error(err);
 }
 
+function missingExplicitFiles(root, files) {
+  const missing = [];
+  const listed = Array.isArray(files) ? files : [files];
+  for (const file of listed) {
+    if (typeof file !== 'string' || !file || !resolveToRun(root, file)) missing.push(file);
+  }
+  return missing;
+}
+
+function explicitFileFailure(root, opts, limits) {
+  if (opts.files == null) return null;
+  const missingFiles = missingExplicitFiles(root, opts.files);
+  if (missingFiles.length === 0) return null;
+  console.error(`[flake-guard] missing explicit file(s): ${missingFiles.join(', ')}`);
+  return {
+    ok: false,
+    skipped: false,
+    missingFiles,
+    files: [],
+    runs: 0,
+    ...limits,
+    budgetExceeded: false,
+    stats: [],
+  };
+}
+
 function selectEntries(root, opts, maxFiles) {
   const explicit = opts.files != null;
   const listed = explicit ? [...opts.files] : discoverChangedUnitTests(root, { base: opts.base, env: opts.env });
@@ -216,6 +249,8 @@ export function runFlakeGuard(opts = {}) {
   const limits = guardLimits(opts);
   const now = opts.now ?? Date.now;
   const spawnTest = opts.spawnTest ?? defaultSpawnTest;
+  const blocked = explicitFileFailure(root, opts, limits);
+  if (blocked) return blocked;
   const entries = selectEntries(root, opts, limits.maxFiles);
   const files = entries.map((entry) => entry.file);
   if (!entries.length) {

@@ -223,15 +223,60 @@ function checkedPolicy(overrides) {
   return policy;
 }
 
-function recordFaults(record, suite, trials, seen) {
-  const key = `${record.caseId}/${record.trial}/${record.variant}`;
-  const faults = [];
-  if (seen.has(key) || !['baseline', 'candidate'].includes(record.variant) || !suite.some(c => c.id === record.caseId) || !Number.isInteger(record.trial) || record.trial < 0 || record.trial >= trials) faults.push(`invalid/duplicate record: ${key}`);
+function recordKey(record) {
+  return `${record.caseId}/${record.trial}/${record.variant}`;
+}
+
+function acceptedVariant(variant) {
+  return variant === 'baseline' || variant === 'candidate';
+}
+
+function acceptedTrial(trial, trials) {
+  return Number.isInteger(trial) && trial >= 0 && trial < trials;
+}
+
+function unknownCaseFaults(record, suiteIds) {
+  if (suiteIds.has(record.caseId)) return [];
+  return [`unknown case: ${record.caseId}`];
+}
+
+/** Variant, trial range, and (caseId, variant, trial) uniqueness apply to every record. */
+function structuralRecordFaults(record, trials, seen) {
+  const key = recordKey(record);
+  const duplicate = seen.has(key);
   seen.add(key);
+  if (duplicate || !acceptedVariant(record.variant) || !acceptedTrial(record.trial, trials)) {
+    return [`invalid/duplicate record: ${key}`];
+  }
+  return [];
+}
+
+/** Infrastructure and tool-offer faults stay on the gated report only. */
+function gatedRecordFaults(record) {
+  const key = recordKey(record);
+  const faults = [];
   if (record.infrastructureError) faults.push(`infrastructure: ${key}`);
   if (typeof record.pass !== 'boolean') faults.push(`missing grade: ${key}`);
   if (Array.isArray(record.failures) && record.failures.includes('tools not offered')) faults.push(`tools not offered: ${key}`);
   return faults;
+}
+
+function suiteCaseIds(split) {
+  const ids = new Set(split.gatedIds);
+  for (const task of split.incubating) ids.add(task.id);
+  return ids;
+}
+
+function collectRecordInvalid(records, split, trials) {
+  const invalid = [];
+  const seen = new Set();
+  const suiteIds = suiteCaseIds(split);
+  for (const record of records) {
+    invalid.push(...unknownCaseFaults(record, suiteIds));
+    invalid.push(...structuralRecordFaults(record, trials, seen));
+  }
+  for (const record of recordsForCases(records, split.gatedIds)) invalid.push(...gatedRecordFaults(record));
+  return invalid;
 }
 
 function pairCase(task, records, trials) {
@@ -298,10 +343,9 @@ export function compareQuality(suite, records, { trials, policy: overrides = {},
   const policy = checkedPolicy(overrides);
   const split = splitIncubating(suite);
   const gated = split.gated;
-  const invalid = [], regressions = [], blockers = [], pairs = [];
-  const seen = new Set();
+  const invalid = collectRecordInvalid(records, split, trials);
+  const regressions = [], blockers = [], pairs = [];
   const gatedRecords = recordsForCases(records, split.gatedIds);
-  for (const record of gatedRecords) invalid.push(...recordFaults(record, gated, trials, seen));
   for (const task of gated) {
     const row = pairCase(task, gatedRecords, trials);
     if (row.invalid) { invalid.push(row.invalid); continue; }
@@ -444,9 +488,9 @@ function fisherRegression(summary, counts) {
   return FISHER_REGRESSION;
 }
 
-/** A pull request fails only when the paired report is a regression. A blocker does not. */
+/** A pull request fails when the paired report is invalid or a regression. A blocker does not. */
 export function pullRequestEvalFailed(report) {
-  return report?.verdict === 'regressed';
+  return report?.verdict === 'regressed' || report?.verdict === 'invalid';
 }
 
 function discreteScore(passes) {

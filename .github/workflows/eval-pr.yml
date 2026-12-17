@@ -1,6 +1,7 @@
 # Path-filtered paired compare against the pull request merge-base.
 # A blocker means the baseline itself is imperfect and must not fail the pull request.
-# Only a regression (baseline passed, candidate degraded) fails the check.
+# invalid (unknown case, duplicate trial, tools not offered, infrastructure) and
+# regression (baseline passed, candidate degraded) both fail the check.
 name: Eval PR regression
 
 on:
@@ -86,7 +87,7 @@ jobs:
           }
           run_compare scripts/agent-eval/experiments/session-regression.json "$RUNNER_TEMP/eval-pr-regression"
           run_compare scripts/agent-eval/experiments/session-capability.json "$RUNNER_TEMP/eval-pr-capability"
-      - name: Fail only on regression
+      - name: Fail on invalid or regression
         if: steps.creds.outputs.ready == 'true'
         run: |
           set -euo pipefail
@@ -106,7 +107,13 @@ jobs:
               continue;
             }
             if (pullRequestEvalFailed(report) || report.verdict === "regressed") {
-              console.error(path + ": regression: baseline passed and the candidate degraded");
+              if (report.verdict === "invalid") {
+                const reasons = Array.isArray(report.invalid) ? report.invalid.join("; ") : "invalid report";
+                console.error(path + ": invalid: " + reasons);
+              } else {
+                const reasons = Array.isArray(report.regressions) ? report.regressions.join("; ") : "";
+                console.error(path + ": regression: baseline passed and the candidate degraded" + (reasons ? ": " + reasons : ""));
+              }
               fail = true;
               continue;
             }

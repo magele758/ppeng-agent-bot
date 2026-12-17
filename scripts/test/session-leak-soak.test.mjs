@@ -5,8 +5,16 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createTempDir } from './helpers/create-temp-dir.mjs';
+import { DatabaseSync } from 'node:sqlite';
 import { SqliteStateStore } from '../../packages/core/dist/storage.js';
 import { measureColdOpenListHistory, thresholdExitCode } from '../bot-release/history-benchmark.mjs';
+import {
+  combineSqliteUnclosed,
+  fdDirectorySelfName,
+  judge,
+  patchSqliteTracking,
+  sqliteHandleState,
+} from '../bot-release/session-leak-soak.mjs';
 
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
 const soakScript = join(repoRoot, 'scripts/bot-release/session-leak-soak.mjs');
@@ -72,14 +80,40 @@ test('25 次会话加 5 次预热的浸泡报告结构完整且文件句柄不�
   assert.equal(summary.warmup, 5);
   assert.equal(summary.rssScope, process.platform === 'linux' ? 'tree' : 'self');
   assert.ok(Math.abs(summary.fdNet) <= 1);
-  assert.ok(Math.abs(summary.sqliteUnclosedNet) <= 1);
+  assert.equal(summary.sqliteUnclosedNet, 0);
+  assert.ok(summary.sqliteCloseCount >= summary.sessions);
   assert.equal(typeof summary.heapSlopeBytesPerSession, 'number');
   assert.equal(typeof summary.rssRatio, 'number');
   assert.equal(typeof summary.sqliteCloseCount, 'number');
   const lines = readFileSync(join(out, 'session-leak-soak.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
   assert.ok(lines.some((line) => line.kind === 'sample' && line.phase === 'warmup' && typeof line.heapUsed === 'number' && typeof line.fdCount === 'number'));
   assert.equal(lines.at(-1).kind, 'summary');
+  const samples = lines.filter((line) => line.kind === 'sample');
+  assert.ok(samples.length > 0);
+  assert.equal(samples.at(-1).sqliteUnclosed, 0);
+  assert.ok(samples.at(-1).sqliteCloseCount >= summary.sessions);
 }, { timeout: 180_000 });
+
+test('未关闭的 SQLite 连接在 macOS 与 Linux 上都计入，关闭次数不足则失败', () => {
+  assert.equal(fdDirectorySelfName(undefined), null);
+  assert.equal(fdDirectorySelfName(4), '4');
+  assert.equal(combineSqliteUnclosed(0, 3, 1), 2);
+  assert.equal(combineSqliteUnclosed(5, 1, 1), 5);
+  assert.equal(combineSqliteUnclosed(0, 1, 4), 0);
+  patchSqliteTracking();
+  const db = new DatabaseSync(':memory:');
+  db.exec('select 1');
+  db.prepare('select 1');
+  assert.deepEqual(sqliteHandleState(db), { opened: true, closed: false });
+  assert.ok(combineSqliteUnclosed(0, 1, 0) >= 1);
+  db.close();
+  assert.deepEqual(sqliteHandleState(db), { opened: true, closed: true });
+  const sample = { index: 1, fdCount: 3, sqliteUnclosed: 0, rssBytes: 10, heapUsed: 10 };
+  const short = judge([sample], 0, 8192, 2, { enforceHeapSlope: false, sessions: 2, sqliteCloseCount: 1 });
+  assert.ok(short.failures.some((item) => item.includes('sqlite close count 1 is below sessions 2')));
+  const enough = judge([sample, { ...sample, index: 2 }], 0, 8192, 2, { enforceHeapSlope: false, sessions: 2, sqliteCloseCount: 2 });
+  assert.equal(enough.failures.some((item) => item.includes('sqlite close count')), false);
+});
 
 test('重新打开历史库能计时首页，超门槛时失败码为 1 [AC:daemon-soak-and-parser-fuzz#AC-3]', (t) => {
   const dir = createTempDir(t, 'history-cold-');

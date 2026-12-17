@@ -12,7 +12,7 @@ import {
   parseCoreUnitOptions,
 } from '../ci/core-unit.mjs';
 import { ensureTestTimeout, resolveCommand } from '../ci/retry-failed-tests.mjs';
-import { runFlakeGuard } from '../ci/changed-tests-flake-guard.mjs';
+import { agentLoopVitestTarget, isEligibleUnitTestFile, runFlakeGuard } from '../ci/changed-tests-flake-guard.mjs';
 import {
   aggregateRuns,
   aggregateTriggerChecks,
@@ -206,6 +206,39 @@ test('explicit files run every repeat and report per-file stats under a large bu
   assert.equal(cli.status, 0, text);
   assert.ok(text.includes(`[flake-guard] stat ${file} passed=1 failed=0 firstFailRate=0 wallMs=`), text);
   assert.ok(text.includes(`[flake-guard] stat ${other} passed=1 failed=0 firstFailRate=0 wallMs=`), text);
+});
+
+test('agent-loop test files route to vitest and missing explicit files fail closed', () => {
+  const rel = 'packages/agent-loop/test/turn-kernel-skill-appendix.test.ts';
+  assert.equal(isEligibleUnitTestFile(rel), true);
+  assert.equal(isEligibleUnitTestFile('packages/agent-loop/src/turn/prepare-input-cache.test.ts'), true);
+  const plan = agentLoopVitestTarget(repoRoot, join(repoRoot, rel));
+  assert.ok(plan);
+  assert.equal(plan.cwd, join(repoRoot, 'packages', 'agent-loop'));
+  assert.equal(plan.args.at(-1), 'test/turn-kernel-skill-appendix.test.ts');
+  assert.match(plan.args[0], /vitest/);
+  assert.equal(plan.args.includes('--test'), false);
+  const srcPlan = agentLoopVitestTarget(repoRoot, join(repoRoot, 'packages/agent-loop/src/turn/prepare-input-cache.test.ts'));
+  assert.equal(srcPlan.args.at(-1), 'src/turn/prepare-input-cache.test.ts');
+  assert.equal(agentLoopVitestTarget(repoRoot, join(repoRoot, 'scripts/test/ci-flake-health-deflake.test.mjs')), null);
+
+  const missingName = 'scripts/test/does-not-exist-flake-guard.test.mjs';
+  const missing = runFlakeGuard({
+    root: repoRoot,
+    files: [missingName],
+    spawnTest: () => { throw new Error('spawned'); },
+  });
+  assert.equal(missing.ok, false);
+  assert.equal(missing.skipped, false);
+  assert.deepEqual(missing.missingFiles, [missingName]);
+  const mixed = runFlakeGuard({
+    root: repoRoot,
+    files: [join(repoRoot, rel), missingName],
+    spawnTest: () => { throw new Error('spawned'); },
+  });
+  assert.equal(mixed.ok, false);
+  assert.equal(mixed.skipped, false);
+  assert.deepEqual(mixed.missingFiles, [missingName]);
 });
 
 test('gate health reads legacy and shard flaky reports and separates missing from real zero [AC:ci-flake-timeout-deflake#AC-5]', (t) => {

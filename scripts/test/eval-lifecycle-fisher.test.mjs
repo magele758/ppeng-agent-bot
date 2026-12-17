@@ -216,10 +216,40 @@ test('simulation deflake prints the discrete distribution and does not record fl
   assert.match(refused.stderr, /known-flaky/);
 });
 
+test('unknown and duplicate records invalidate the report without folding incubating infrastructure into the gate', () => {
+  const cases = suite(200);
+  const unknown = rows(cases);
+  unknown.push({ caseId: 'task-200-typo', variant: 'candidate', trial: 0, pass: true, tokens: 1, durationMs: 1 });
+  const unknownReport = compareQuality(cases, unknown, { trials: 3 });
+  assert.equal(unknownReport.verdict, 'invalid');
+  assert.ok(unknownReport.invalid.includes('unknown case: task-200-typo'));
+
+  const incubatingCases = [...suite(200), task('incub-dup', { stability: 'incubating' })];
+  const duplicated = rows(incubatingCases);
+  duplicated.push({ ...duplicated.find(row => row.caseId === 'incub-dup') });
+  const dupReport = compareQuality(incubatingCases, duplicated, { trials: 3 });
+  assert.equal(dupReport.verdict, 'invalid');
+  assert.ok(dupReport.invalid.some(item => item.includes('incub-dup')));
+
+  const toolCases = [...suite(200), task('incub-tools', { stability: 'incubating' })];
+  const toolRecords = rows(toolCases);
+  toolRecords.find(row => row.caseId === 'incub-tools').failures = ['tools not offered'];
+  const toolReport = compareQuality(toolCases, toolRecords, { trials: 3 });
+  assert.equal(toolReport.invalid.length, 0);
+  assert.equal(toolReport.verdict, 'non_inferior');
+
+  assert.equal(pullRequestEvalFailed({ verdict: 'invalid', invalid: ['tools not offered'] }), true);
+  assert.equal(pullRequestEvalFailed({ verdict: 'improved' }), false);
+  assert.equal(pullRequestEvalFailed({ verdict: 'non_inferior' }), false);
+});
+
 test('pull request eval fails only on regression and the workflow stays outside the repo results [AC:eval-lifecycle-governance#AC-6]', () => {
   assert.equal(pullRequestEvalFailed({ verdict: 'regressed', regressions: ['overall one-sided Fisher regression'] }), true);
   assert.equal(pullRequestEvalFailed({ verdict: 'blocked', blockers: ['critical task fails in the candidate (baseline also imperfect): sample'] }), false);
   assert.equal(pullRequestEvalFailed({ verdict: 'inconclusive' }), false);
+  assert.equal(pullRequestEvalFailed({ verdict: 'invalid', invalid: ['tools not offered'] }), true);
+  assert.equal(pullRequestEvalFailed({ verdict: 'improved' }), false);
+  assert.equal(pullRequestEvalFailed({ verdict: 'non_inferior' }), false);
   const yaml = readFileSync(join(root, '.github/workflows/eval-pr.yml'), 'utf8');
   const fragments = [
     'packages/core/src/model/prompt-builder.ts',

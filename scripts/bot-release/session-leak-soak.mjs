@@ -13,14 +13,60 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 
-const sqliteCloses = { n: 0 };
+const openedHandles = new WeakSet();
+const closedHandles = new WeakSet();
+const sqliteCounts = { opened: 0, closed: 0 };
+let sqlitePatched = false;
 
-function patchSqliteClose() {
-  const original = DatabaseSync.prototype.close;
-  DatabaseSync.prototype.close = function patchedClose(...args) {
-    sqliteCloses.n += 1;
-    return original.apply(this, args);
+function trackOpen(db) {
+  if (!db || typeof db !== 'object' || openedHandles.has(db)) return;
+  openedHandles.add(db);
+  sqliteCounts.opened += 1;
+}
+
+function trackClose(db) {
+  if (!db || typeof db !== 'object' || closedHandles.has(db)) return;
+  closedHandles.add(db);
+  sqliteCounts.closed += 1;
+}
+
+/** WeakSets only. Counters are numbers, so closed databases are not retained. */
+export function patchSqliteTracking() {
+  if (sqlitePatched) return;
+  sqlitePatched = true;
+  const proto = DatabaseSync.prototype;
+  const originalExec = proto.exec;
+  const originalPrepare = proto.prepare;
+  const originalClose = proto.close;
+  proto.exec = function patchedExec(...args) {
+    trackOpen(this);
+    return originalExec.apply(this, args);
   };
+  proto.prepare = function patchedPrepare(...args) {
+    trackOpen(this);
+    return originalPrepare.apply(this, args);
+  };
+  proto.close = function patchedClose(...args) {
+    const result = originalClose.apply(this, args);
+    trackClose(this);
+    return result;
+  };
+}
+
+export function readSqliteTracking() {
+  return { opened: sqliteCounts.opened, closed: sqliteCounts.closed };
+}
+
+export function sqliteHandleState(db) {
+  return { opened: openedHandles.has(db), closed: closedHandles.has(db) };
+}
+
+export function fdDirectorySelfName(fd) {
+  return typeof fd === 'number' ? String(fd) : null;
+}
+
+export function combineSqliteUnclosed(scanned, opened, closed) {
+  return Math.max(scanned, Math.max(0, opened - closed));
 }
 
 function fail(message, code = 1) {
@@ -101,27 +147,41 @@ function fdDir() {
   return process.platform === 'linux' ? '/proc/self/fd' : '/dev/fd';
 }
 
+function countListedHandles(handle, dir) {
+  const self = fdDirectorySelfName(handle.fd);
+  let fdCount = 0;
+  let scanned = 0;
+  let entry = handle.readSync();
+  while (entry !== null) {
+    if (entry.name !== '.' && entry.name !== '..' && (self === null || entry.name !== self)) {
+      fdCount += 1;
+      scanned += sqlitePathScore(dir, entry.name);
+    }
+    entry = handle.readSync();
+  }
+  return { fdCount, scanned };
+}
+
+function sqlitePathScore(dir, name) {
+  try {
+    const target = readlinkSync(join(dir, name));
+    return /sqlite|\.sqlite-wal|\.sqlite-shm|\.db$/i.test(target) ? 1 : 0;
+  } catch {
+    /* The fd closed between readdir and readlink, or this platform rejects readlink. */
+    return 0;
+  }
+}
+
 function sampleHandles() {
+  const tracked = readSqliteTracking();
   const dir = fdDir();
   const handle = opendirSync(dir);
   try {
-    const self = String(handle.fd);
-    let fdCount = 0;
-    let sqliteUnclosed = 0;
-    let entry = handle.readSync();
-    while (entry !== null) {
-      if (entry.name !== self && entry.name !== '.' && entry.name !== '..') {
-        fdCount += 1;
-        try {
-          const target = readlinkSync(join(dir, entry.name));
-          if (/sqlite|\.sqlite-wal|\.sqlite-shm|\.db$/i.test(target)) sqliteUnclosed += 1;
-        } catch {
-          /* The fd closed between readdir and readlink. */
-        }
-      }
-      entry = handle.readSync();
-    }
-    return { fdCount, sqliteUnclosed };
+    const listed = countListedHandles(handle, dir);
+    return {
+      fdCount: listed.fdCount,
+      sqliteUnclosed: combineSqliteUnclosed(listed.scanned, tracked.opened, tracked.closed)
+    };
   } finally {
     handle.closeSync();
   }
@@ -179,9 +239,17 @@ function leastSquaresSlope(points) {
   return (n * sumXY - sumX * sumY) / denom;
 }
 
-function judge(samples, warmup, maxBytesPerSession, maxRssRatio, { enforceHeapSlope = true } = {}) {
+function closeCountFault(sessions, sqliteCloseCount) {
+  if (typeof sessions !== 'number' || typeof sqliteCloseCount !== 'number') return null;
+  if (sqliteCloseCount < sessions) return `sqlite close count ${sqliteCloseCount} is below sessions ${sessions}`;
+  return null;
+}
+
+export function judge(samples, warmup, maxBytesPerSession, maxRssRatio, { enforceHeapSlope = true, sessions, sqliteCloseCount } = {}) {
   const judged = samples.filter((sample) => sample.index >= warmup);
   const failures = [];
+  const closeFault = closeCountFault(sessions, sqliteCloseCount);
+  if (closeFault) failures.push(closeFault);
   if (judged.length === 0) {
     failures.push('no checkpoint at or after warmup');
     return { failures, heapSlopeBytesPerSession: null, rssRatio: null, fdNet: null, sqliteUnclosedNet: null };
@@ -260,7 +328,7 @@ export async function runSessionLeakSoak(argv = process.argv.slice(2)) {
   if (warmup > sessions) fail('session-leak-soak: --warmup cannot exceed --sessions');
   const jsonlPath = join(outDir, 'session-leak-soak.jsonl');
 
-  patchSqliteClose();
+  patchSqliteTracking();
   const { RawAgentRuntime } = await import('../../packages/core/dist/runtime.js');
   const { HeuristicModelAdapter } = await import('../../packages/core/dist/model/model-adapters.js');
 
@@ -286,14 +354,16 @@ export async function runSessionLeakSoak(argv = process.argv.slice(2)) {
       rssBytes: rss.rssBytes,
       rssScope: rss.rssScope,
       fdCount: handles.fdCount,
-      sqliteCloseCount: sqliteCloses.n,
+      sqliteCloseCount: sqliteCounts.closed,
       sqliteUnclosed: handles.sqliteUnclosed
     });
     console.error(JSON.stringify({ phase: 'checkpoint', index, fdCount: handles.fdCount, sqliteUnclosed: handles.sqliteUnclosed, rssScope: rss.rssScope }));
   }
 
   const verdict = judge(samples, warmup, maxBytesPerSession, maxRssRatio, {
-    enforceHeapSlope: !recordHeapOnly
+    enforceHeapSlope: !recordHeapOnly,
+    sessions,
+    sqliteCloseCount: sqliteCounts.closed
   });
   const summary = {
     kind: 'summary',
@@ -308,7 +378,7 @@ export async function runSessionLeakSoak(argv = process.argv.slice(2)) {
     rssScope: samples.at(-1)?.rssScope ?? (process.platform === 'linux' ? 'tree' : 'self'),
     fdNet: verdict.fdNet,
     sqliteUnclosedNet: verdict.sqliteUnclosedNet,
-    sqliteCloseCount: sqliteCloses.n,
+    sqliteCloseCount: sqliteCounts.closed,
     failures: verdict.failures,
     out: jsonlPath
   };
