@@ -31,6 +31,7 @@ import { readPlaySidebarCollapsed, writePlaySidebarCollapsed } from '@/lib/play-
 import { readPlayRailOpen, writePlayRailOpen } from '@/lib/play-rail-open';
 import type { usePlayChat } from './usePlayChat';
 import { ActivityPanel } from './ActivityPanel';
+import { RealtimeVoiceDock, RealtimeVoiceTrigger } from './RealtimeVoiceBar';
 import { SidechatWorkspace, SidechatDock } from './sidechat/SidechatWorkspace';
 import { SidechatEntry, SidechatReturn } from './sidechat/SourceContext';
 
@@ -1664,6 +1665,7 @@ export function PlayPanel({
                       </svg>
                     </button>
                   ) : null}
+                  <RealtimeVoiceTrigger />
     </>
   );
 
@@ -1718,6 +1720,7 @@ export function PlayPanel({
   );
 
   const renderComposerShell = () => (
+    <RealtimeVoiceDock sessionId={selectedSessionId}>
     <>
                 <div className="composer-preview-row">
                   <ComposerReplyQuote
@@ -1749,6 +1752,7 @@ export function PlayPanel({
       {renderSendButton()}
                 </div>
     </>
+    </RealtimeVoiceDock>
   );
 
   const renderComposerDock = () => (

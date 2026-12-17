@@ -1,0 +1,158 @@
+/* Imported from app/globals.css (before glass.css) so both Lab and Lite receive it. */
+
+.rv-dock {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin: 0 0 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--chat-border, var(--border, #d7d2c8));
+  border-radius: 10px;
+  background: var(--bg-raised, transparent);
+  color: var(--color-text-primary, inherit);
+  box-shadow: none;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.rv-level {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 16px;
+  color: var(--accent, var(--color-text-primary, currentColor));
+}
+
+.rv-level__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  transform: scale(calc(0.72 + var(--rv-level, 0) * 0.7));
+}
+
+.rv-level__wave {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 14px;
+}
+
+.rv-level__wave i {
+  display: block;
+  width: 2px;
+  height: 100%;
+  border-radius: 1px;
+  background: currentColor;
+  transform-origin: center bottom;
+  opacity: 0.88;
+}
+
+.rv-dock[data-phase='speaking'] .rv-level__dot,
+.rv-dock[data-phase='listening'] .rv-level__dot {
+  animation: rv-level-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes rv-level-pulse {
+  50% { opacity: 0.4; }
+}
+
+.rv-phase,
+.rv-voice,
+.rv-tool {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--chat-border, var(--border, #d7d2c8));
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted, inherit);
+  white-space: nowrap;
+}
+
+.rv-phase {
+  color: var(--color-text-primary, inherit);
+}
+
+.rv-caption {
+  flex: 1 1 140px;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-primary, inherit);
+}
+
+.rv-hint,
+.rv-error {
+  flex: 1 1 100%;
+  margin: 0;
+  color: var(--muted, inherit);
+}
+
+.rv-error {
+  color: var(--color-danger, #9b3d3d);
+}
+
+.rv-btn,
+.rv-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--chat-border, var(--border, #d7d2c8));
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted, inherit);
+  box-shadow: none;
+  font: inherit;
+  cursor: pointer;
+}
+
+.rv-trigger {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.rv-btn:hover,
+.rv-trigger:hover {
+  color: var(--color-text-primary, inherit);
+  border-color: var(--accent, currentColor);
+}
+
+.rv-btn--hangup:hover {
+  color: var(--color-danger, #9b3d3d);
+  border-color: var(--color-danger, #9b3d3d);
+}
+
+.rv-btn:focus-visible,
+.rv-trigger:focus-visible {
+  outline: 2px solid var(--accent, currentColor);
+  outline-offset: 2px;
+}
+
+.rv-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rv-dock[data-phase='speaking'] .rv-level__dot,
+  .rv-dock[data-phase='listening'] .rv-level__dot {
+    animation: none;
+  }
+}

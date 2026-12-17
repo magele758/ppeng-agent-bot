@@ -9,6 +9,7 @@ import { LITE_IMAGE_ACCEPT } from '@/lib/lite/session-list';
 import type { LiteModelCatalogState, LitePendingImage, LiteSubmitPayload } from '@/lib/lite/types';
 import type { ModelRef } from '@/lib/model-providers';
 import type { ApprovalItem } from '@/lib/types';
+import { RealtimeVoiceDock, RealtimeVoiceTrigger } from '../RealtimeVoiceBar';
 import { LiteApprovalCard } from './LiteApprovalCard';
 import { LiteIcon } from './LiteIcons';
 import { LiteModelPicker } from './LiteModelPicker';
@@ -45,6 +46,8 @@ export interface LiteComposerProps {
   onStop: () => void;
   onSelectModel: (ref: ModelRef) => void;
   onDecide: (approvalId: string, decision: 'approve' | 'reject') => void | Promise<void>;
+  sessionId?: string | null;
+  onTranscriptPersisted?: (transcript: string) => void;
 }
 
 interface DraftIngestRefs {
@@ -61,17 +64,19 @@ export function LiteComposer(props: LiteComposerProps) {
   const draft = useLiteDraft(props.onSubmit);
   return (
     <section className="lite-composer-dock" data-busy={busyFlag(props.busy)}>
-      <div className="lite-composer-dock__inner">
-        <LiteApprovalStack approvals={props.approvals} onDecide={props.onDecide} />
-        <ComposerShell
-          draft={draft}
-          busy={props.busy}
-          modelState={props.modelState}
-          locked={litePickerLocked(props.modelLocked, props.sessionMetadata)}
-          onSelectModel={props.onSelectModel}
-          onStop={props.onStop}
-        />
-      </div>
+      <RealtimeVoiceDock sessionId={props.sessionId} onTranscriptPersisted={props.onTranscriptPersisted}>
+        <div className="lite-composer-dock__inner">
+          <LiteApprovalStack approvals={props.approvals} onDecide={props.onDecide} />
+          <ComposerShell
+            draft={draft}
+            busy={props.busy}
+            modelState={props.modelState}
+            locked={litePickerLocked(props.modelLocked, props.sessionMetadata)}
+            onSelectModel={props.onSelectModel}
+            onStop={props.onStop}
+          />
+        </div>
+      </RealtimeVoiceDock>
     </section>
   );
 }
@@ -267,6 +272,7 @@ function ComposerFooter(props: {
     <div className="lite-composer__footer">
       <div className="lite-composer__left">
         <AttachControl fileRef={fileRef} label={props.attachLabel} onFiles={props.draft.onFiles} />
+        <RealtimeVoiceTrigger />
         <LiteModelPicker modelState={props.modelState} locked={props.locked} onSelect={props.onSelectModel} />
       </div>
       <div className="lite-composer__right">
