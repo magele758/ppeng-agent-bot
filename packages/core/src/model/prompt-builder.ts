@@ -399,6 +399,20 @@ function systemPromptParts(stable: string, dynamic: string, phase?: SessionPhase
   return parts;
 }
 
+/** Max distinct sessions retained in each PromptBuilder session cache. */
+export const MAX_PROMPT_BUILDER_SESSION_CACHE = 256;
+
+/** LRU write: refresh recency on hit, drop the least-recently-used entry past `max`. */
+function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, max = MAX_PROMPT_BUILDER_SESSION_CACHE): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > max) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) return;
+    map.delete(oldest);
+  }
+}
+
 export class PromptBuilder {
   private workspaceSkillsPromise?: Promise<SkillSpec[]>;
   private skillGeneration = 0;
@@ -496,7 +510,10 @@ export class PromptBuilder {
       JSON.stringify(this.deps.store.getDaemonControl?.(RUNTIME_CAPABILITIES_KEY) ?? null)
     ].join('\0');
     const hit = this.sessionSkillCache.get(sessionId);
-    if (hit?.key === key && this.workspaceSkillsPromise) return hit.skills;
+    if (hit?.key === key && this.workspaceSkillsPromise) {
+      setBoundedMap(this.sessionSkillCache, sessionId, hit);
+      return hit.skills;
+    }
     const started = Date.now();
     let skillCount = 0;
     try {
@@ -505,7 +522,7 @@ export class PromptBuilder {
         ? filterSkillsByScope(visible, profile.skillScope, requestedSkillNames(session.metadata))
         : visible;
       skillCount = skills.length;
-      this.sessionSkillCache.set(sessionId, { key, skills });
+      setBoundedMap(this.sessionSkillCache, sessionId, { key, skills });
       return skills;
     } finally {
       emitStartupPhase(sessionId, {
@@ -578,9 +595,12 @@ export class PromptBuilder {
   buildStablePrefix(ctx: PromptContext): string {
     const key = this.stablePrefixKey(ctx);
     const hit = this.stablePrefixCache.get(ctx.session.id);
-    if (hit?.key === key) return hit.text;
+    if (hit?.key === key) {
+      setBoundedMap(this.stablePrefixCache, ctx.session.id, hit);
+      return hit.text;
+    }
     const text = timePromptSlice(ctx.session.id, 'stable_prefix', () => this.composeStablePrefix(ctx));
-    this.stablePrefixCache.set(ctx.session.id, { key, text });
+    setBoundedMap(this.stablePrefixCache, ctx.session.id, { key, text });
     return text;
   }
 
@@ -850,7 +870,7 @@ export class PromptBuilder {
         skillCount: skills.length
       });
     }
-    this.routingBySession.set(ctx.session.id, routing);
+    setBoundedMap(this.routingBySession, ctx.session.id, routing);
     const skillBlock = buildSkillCatalogBlock(disclosure, skills, routing, config.strictLoad);
 
     const todoLine = ctx.session.todo.length > 0 ? JSON.stringify(ctx.session.todo) : 'No active todos.';
@@ -959,7 +979,8 @@ export class PromptBuilder {
     const key = skillSelect ? '' : this.assembledPromptKey(ctx, messages, skills);
     const hit = skillSelect ? undefined : this.assembledBySession.get(ctx.session.id);
     if (hit && hit.key === key) {
-      if (hit.routing) this.routingBySession.set(ctx.session.id, hit.routing);
+      if (hit.routing) setBoundedMap(this.routingBySession, ctx.session.id, hit.routing);
+      setBoundedMap(this.assembledBySession, ctx.session.id, hit);
       return { ...hit.parts };
     }
     const started = Date.now();
@@ -970,7 +991,7 @@ export class PromptBuilder {
       const dynamic = [context, this.deps.runtimeInstructions?.(ctx.session.id, turnTriggerContext(ctx, lastUserText(messages)))].filter(Boolean).join('\n\n---\n\n');
       const parts = systemPromptParts(stable, dynamic, sessionPhase);
       if (!skillSelect) {
-        this.assembledBySession.set(ctx.session.id, {
+        setBoundedMap(this.assembledBySession, ctx.session.id, {
           key,
           parts,
           routing: this.routingBySession.get(ctx.session.id)
@@ -1050,6 +1071,14 @@ export class PromptBuilder {
     });
     const enabled = runtimeCapabilityCheck(this.deps.store);
     return [...builtinSkills, ...merged, ...(this.deps.extraSkills ?? [])].filter(skill => enabled('skills', skill.id));
+  }
+
+  /** Drop every bounded per-session prompt cache entry for one session. */
+  evictSession(sessionId: string): void {
+    this.sessionSkillCache.delete(sessionId);
+    this.stablePrefixCache.delete(sessionId);
+    this.assembledBySession.delete(sessionId);
+    this.routingBySession.delete(sessionId);
   }
 
   /** Reset cached workspace skills (e.g. after runtime reloads them). */

@@ -4438,6 +4438,13 @@
       ]
     },
     {
+      "id": "prompt-builder-cache-bounds",
+      "title": "提示构建器按会话缓存有上限",
+      "tests": [
+        "packages/core/test/prompt-builder-cache-bounds.test.js"
+      ]
+    },
+    {
       "id": "question-context",
       "title": "按问题选取群聊与共享背景",
       "tests": [
