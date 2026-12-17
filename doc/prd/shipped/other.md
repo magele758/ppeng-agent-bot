@@ -340,6 +340,17 @@ Card reads/writes only through the existing quiet-hours API. i18n zh+en.
 
 Fix: email webhook HMAC must cover X-Ppeng-Delivery (or equivalent delivery id) the same way GitHub now covers delivery id. Replaying within 5 minutes with the same signature and a new delivery id must not wake a second routine. Do not weaken Slack or the GitHub format from #114. No new env vars. Acceptance-first, user asked to fix now, tests first. Open a PR and merge when the relevant checks are green. Do not publish npm. Do not edit browser, cron secretEnv, compact, or the web console.
 
+## eval-lifecycle-governance
+真实模型评估的稳定性分层与回归判定
+
+为真实模型 Eval 增量补齐稳定性分层、单边 Fisher 与路径触发 PR 工作流。
+支持 case 可选元数据 stability: incubating | credible（未声明时默认等价 credible，保证现有全部实验配置与单测 100% 向后兼容）。当 case 显式标为 incubating 时：仍照常执行并完整记录在报告 incubating 统计中，但不贡献 regressions / blockers / promotionEligible 阻断；baseline-floor 冻结题永远受保护。
+导出单边 Fisher 精确检验，并在总通过率下降且 p < 0.05 时作为附加回归条件；保留既有 Wilson 区间与 5% 点估计不放宽。
+每晚 3 trial 离散得分（0/33/66/100）。同一锁定模型连续 7 晚 3/3 = 100% 方可晋升 credible。非 floor 题须满足最近一晚 ≥ 2/3 且近 6 晚总体 ≥ 80% 才允许贡献 regressions，否则进 uncertain。不得把这道过滤套到冻结底线或 critical 题。
+对指定 case 关闭重试连跑 N 次，输出离散分布与通过率，不写入 known-flaky.json，支持 simulation 离线诊断。
+按路径触发 PR 工作流：非 fork 且配置凭据时以 merge-base 为 baseline 跑对照，输出到外部目录。仅 regression（基线全过且候选退化）判败，blocker（基线自身不完美）不误拦 PR。
+严禁下调默认门禁（30 题、3 次重复、5% 非劣、5% 类目跌落）。严禁让 simulation 或 starter 12 题获得晋升资格。
+
 ## eval-paired-throughput
 成对会话能力评估去栅栏与有界高并发加速
 

@@ -2,7 +2,7 @@
 
 # 已经开发的功能
 
-已实现 525 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
+已实现 529 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
 
 ## a2ui（1）
 
@@ -508,10 +508,11 @@
 
 - `email-webhook-replay` 邮件事件不能靠换投递号重放
 
-## eval（1）
+## eval（2）
 
 需求正文见 [other](other.md)。
 
+- `eval-lifecycle-governance` 真实模型评估的稳定性分层与回归判定
 - `eval-paired-throughput` 成对会话能力评估去栅栏与有界高并发加速
 
 ## execution（1）
