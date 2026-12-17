@@ -51,4 +51,4 @@ export const realtimeVoice = {
     noSession: '请先打开一个会话。',
     voiceBadge: '音色：{voice}'
   }
-} as const;
+};

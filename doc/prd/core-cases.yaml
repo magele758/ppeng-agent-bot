@@ -29,10 +29,12 @@ cases:
       - bot-window-compact
   - id: speak-while-busy
     route: "#/bot"
-    aliases: [插话, 输入框, steer, 输入建议]
+    aliases: [插话, 输入框, steer, 输入建议, 实时语音, 全双工语音, fish-realtime]
     sources:
       - apps/web-console/components/PlayPanel.tsx
       - apps/daemon/src/steer-request.ts
+      - apps/daemon/src/realtime-voice-bridge.ts
+      - apps/web-console/components/RealtimeVoiceBar.tsx
     title: 发出的话马上出现、忙时还能插话、下一句建议要按 Tab 才采纳
     chapters:
       - 03-conversation
@@ -40,6 +42,7 @@ cases:
       - bot-immediate-steer
       - bot-input-suggestion
       - session-recap
+      - realtime-voice
   - id: goal-done-means-done
     route: "#/bot"
     aliases: [目标面板, 子任务, 完成判定, goals, 运行中目标控制]

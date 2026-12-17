@@ -4478,6 +4478,18 @@
       ]
     },
     {
+      "id": "realtime-voice",
+      "title": "接入全双工实时音频模型（OpenAI Realtime GA / fish-realtime）",
+      "tests": [
+        "apps/daemon/test/realtime-voice-bridge.test.ts",
+        "apps/daemon/test/realtime-voice-routes.test.ts",
+        "apps/web-console/components/RealtimeVoiceSettingsCard.test.ts",
+        "apps/web-console/lib/realtime-voice-audio.test.ts",
+        "apps/web-console/lib/realtime-voice.test.ts",
+        "packages/core/test/realtime-voice-settings.test.ts"
+      ]
+    },
+    {
       "id": "reasoning-replay-separation",
       "title": "历史思考不冒充已发布正文",
       "tests": [

@@ -38,7 +38,8 @@ const VOICE_KEYS = [
 const DEFAULTS = DEFAULT_REALTIME_VOICE_SETTINGS;
 
 type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
-type VoiceFormModel = DraftForm<RealtimeVoiceSettings>;
+type VoiceDraft = { [K in keyof RealtimeVoiceSettings]: RealtimeVoiceSettings[K] };
+type VoiceFormModel = DraftForm<VoiceDraft>;
 type ActionMode = 'save' | 'probe' | null;
 type BoolKey = 'enabled' | 'enableTools' | 'persistTranscript';
 
@@ -375,9 +376,9 @@ function VoiceForm({
 
 export function RealtimeVoiceSettingsCard() {
   const { t } = useI18n();
-  const resource = useSettingsResource<RealtimeVoiceSettings>(SETTINGS_PATH);
+  const resource = useSettingsResource<VoiceDraft>(SETTINGS_PATH);
   const saved = resource.settings;
-  const form = useDraftForm(saved, DEFAULTS);
+  const form = useDraftForm<VoiceDraft>(saved, DEFAULTS);
   const [mode, setMode] = useState<ActionMode>(null);
   const locked = controlsLocked(resource.busy, mode);
   const invalidText = t('realtimeVoice.settings.invalidUrl');
