@@ -87,7 +87,7 @@ function collectVitestCoverage(tmp, cli, env) {
   return path.join(dir, 'coverage-final.json');
 }
 
-function listSourceFiles() {
+export function listSourceFiles() {
   const files = [];
   const walk = (dir) => {
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -126,47 +126,179 @@ function linesFromPaint(text, paint) {
   return lines;
 }
 
-/** Merges every process' V8 coverage, then maps dist JS back to TS source lines via source maps. */
-function nodeCoveredLines(covDir, sourceSet) {
-  const paints = new Map();
-  const texts = new Map();
-  for (const name of fs.readdirSync(covDir)) {
-    if (!name.endsWith('.json')) continue;
-    const data = JSON.parse(fs.readFileSync(path.join(covDir, name), 'utf8'));
-    for (const script of data.result ?? []) {
-      if (!script.url.startsWith('file://')) continue;
-      const file = fileURLToPath(script.url);
-      if (file.includes(`${path.sep}node_modules${path.sep}`)) continue;
-      const isDist = file.includes(`${path.sep}dist${path.sep}`) && file.endsWith('.js');
-      if (!file.startsWith(ROOT) || (!isDist && !sourceSet.has(file))) continue;
-      if (!texts.has(file)) {
-        if (!fs.existsSync(file)) continue;
-        texts.set(file, fs.readFileSync(file, 'utf8'));
-      }
-      const paint = paintV8Functions(script.functions, texts.get(file).length);
-      const prev = paints.get(file);
-      if (!prev) paints.set(file, paint);
-      else for (let i = 0; i < paint.length; i++) prev[i] |= paint[i];
-    }
+function isNodeModulePath(file) {
+  return file.includes(`${path.sep}node_modules${path.sep}`);
+}
+
+function isDistScript(file) {
+  return file.includes(`${path.sep}dist${path.sep}`) && file.endsWith('.js');
+}
+
+function isRepoSourceScript(file, sourceSet) {
+  return file.startsWith(ROOT) && sourceSet.has(file);
+}
+
+function isRepoDistScript(file) {
+  return file.startsWith(ROOT) && isDistScript(file);
+}
+
+function acceptKnownScript(file, sourceSet) {
+  if (isRepoSourceScript(file, sourceSet)) return true;
+  return isRepoDistScript(file);
+}
+
+function acceptCompiledScript(file) {
+  if (file.endsWith('.cjs')) return true;
+  if (file.startsWith(ROOT)) return false;
+  return file.endsWith('.js');
+}
+
+function acceptCoverageScript(file, sourceSet) {
+  if (isNodeModulePath(file)) return false;
+  if (acceptKnownScript(file, sourceSet)) return true;
+  return acceptCompiledScript(file);
+}
+
+function scriptFile(script) {
+  const url = script?.url;
+  if (typeof url !== 'string') return '';
+  if (!url.startsWith('file://')) return '';
+  return fileURLToPath(url);
+}
+
+function mergePaint(prev, paint) {
+  for (let i = 0; i < paint.length; i++) prev[i] |= paint[i];
+}
+
+function rememberScript(paints, texts, script, file) {
+  if (!texts.has(file)) {
+    if (!fs.existsSync(file)) return;
+    texts.set(file, fs.readFileSync(file, 'utf8'));
   }
+  const paint = paintV8Functions(script.functions, texts.get(file).length);
+  const prev = paints.get(file);
+  if (!prev) paints.set(file, paint);
+  else mergePaint(prev, paint);
+}
+
+function absorbScript(paints, texts, script, sourceSet) {
+  const file = scriptFile(script);
+  if (!file) return;
+  if (!acceptCoverageScript(file, sourceSet)) return;
+  rememberScript(paints, texts, script, file);
+}
+
+function absorbCoverageFile(paints, texts, covDir, name, sourceSet) {
+  if (!name.endsWith('.json')) return;
+  const data = JSON.parse(fs.readFileSync(path.join(covDir, name), 'utf8'));
+  for (const script of data.result ?? []) absorbScript(paints, texts, script, sourceSet);
+}
+
+function inlineMapSpec(text) {
+  const marker = 'sourceMappingURL=';
+  const at = text.lastIndexOf(marker);
+  if (at < 0) return '';
+  return text.slice(at + marker.length).trim().split(/\s/)[0].replace(/\*\/$/, '');
+}
+
+function decodeJsonBase64(payload) {
+  try {
+    return JSON.parse(Buffer.from(payload, 'base64').toString('utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function parseInlineMap(spec) {
+  if (!spec.startsWith('data:application/json')) return null;
+  const comma = spec.indexOf(',');
+  if (comma < 0) return null;
+  return decodeJsonBase64(spec.slice(comma + 1));
+}
+
+function readInlineSourceMap(text) {
+  return parseInlineMap(inlineMapSpec(text));
+}
+
+function sidecarSourceMap(file) {
+  const mapPath = `${file}.map`;
+  if (!fs.existsSync(mapPath)) return null;
+  return { map: JSON.parse(fs.readFileSync(mapPath, 'utf8')), mapDir: path.dirname(mapPath) };
+}
+
+function sourceMapFor(file, text) {
+  const inline = readInlineSourceMap(text);
+  if (inline && inline.mappings) return { map: inline, mapDir: path.dirname(file) };
+  return sidecarSourceMap(file);
+}
+
+function resolveMappedSource(mapDir, map, source) {
+  if (!source) return '';
+  if (source.startsWith('file://')) return fileURLToPath(source);
+  return path.resolve(path.resolve(mapDir, map.sourceRoot ?? ''), source);
+}
+
+function realpathInSet(sourceSet, candidate) {
+  try {
+    const real = fs.realpathSync(candidate);
+    if (sourceSet.has(real)) return real;
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function canonicalSource(sourceSet, candidate) {
+  if (!candidate) return null;
+  if (sourceSet.has(candidate)) return candidate;
+  return realpathInSet(sourceSet, candidate);
+}
+
+function mapSourceAt(map, idx) {
+  const sources = map.sources;
+  if (!sources) return '';
+  return sources[idx] || '';
+}
+
+function recordSourceLines(covered, found, idx, lines, sourceSet) {
+  const abs = resolveMappedSource(found.mapDir, found.map, mapSourceAt(found.map, idx));
+  const src = canonicalSource(sourceSet, abs);
+  if (src) addLines(covered, src, lines);
+}
+
+function recordMappedLines(covered, found, text, paint, sourceSet) {
+  let decoded;
+  try {
+    decoded = decodeMappings(found.map.mappings || '');
+  } catch {
+    return;
+  }
+  const bySource = coveredSourceLines(text, paint, decoded);
+  for (const [idx, lines] of bySource) recordSourceLines(covered, found, idx, lines, sourceSet);
+}
+
+function applyGeneratedCoverage(covered, file, text, paint, sourceSet) {
+  const found = sourceMapFor(file, text);
+  if (!found) return;
+  recordMappedLines(covered, found, text, paint, sourceSet);
+}
+
+function paintToCovered(paints, texts, sourceSet) {
   const covered = new Map();
   for (const [file, paint] of paints) {
     const text = texts.get(file);
-    if (sourceSet.has(file)) {
-      addLines(covered, file, linesFromPaint(text, paint));
-      continue;
-    }
-    const mapPath = `${file}.map`;
-    if (!fs.existsSync(mapPath)) continue;
-    const map = JSON.parse(fs.readFileSync(mapPath, 'utf8'));
-    const mapDir = path.resolve(path.dirname(mapPath), map.sourceRoot ?? '');
-    const bySource = coveredSourceLines(text, paint, decodeMappings(map.mappings));
-    for (const [idx, lines] of bySource) {
-      const src = path.resolve(mapDir, map.sources[idx]);
-      if (sourceSet.has(src)) addLines(covered, src, lines);
-    }
+    if (sourceSet.has(file)) addLines(covered, file, linesFromPaint(text, paint));
+    else applyGeneratedCoverage(covered, file, text, paint, sourceSet);
   }
   return covered;
+}
+
+/** Merges every process' V8 coverage, then maps dist JS and inline-mapped bundles back to TS source lines. */
+export function nodeCoveredLines(covDir, sourceSet) {
+  const paints = new Map();
+  const texts = new Map();
+  for (const name of fs.readdirSync(covDir)) absorbCoverageFile(paints, texts, covDir, name, sourceSet);
+  return paintToCovered(paints, texts, sourceSet);
 }
 
 /** One `git cat-file --batch` round trip. `.trimEnd()` matches `git show`. */
@@ -359,9 +491,25 @@ function main() {
   process.exit(exitCode);
 }
 
-try {
-  main();
-} catch (err) {
-  console.error(`[crap] ${err instanceof Error ? err.stack : err}`);
-  process.exit(2);
+function sameFile(left, right) {
+  try {
+    return fs.realpathSync(left) === fs.realpathSync(path.resolve(right));
+  } catch {
+    return false;
+  }
+}
+
+function isDirectRun() {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  return sameFile(fileURLToPath(import.meta.url), entry);
+}
+
+if (isDirectRun()) {
+  try {
+    main();
+  } catch (err) {
+    console.error(`[crap] ${err instanceof Error ? err.stack : err}`);
+    process.exit(2);
+  }
 }

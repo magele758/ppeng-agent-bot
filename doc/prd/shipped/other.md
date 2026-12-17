@@ -1419,6 +1419,14 @@ Fill gaps so enforcement is fail-closed (no silent host downgrade for high-risk 
 上游模型服务出各种状况（输出被截断、连接中断、限流、卡住不动）时，
 用户看到的是准确的结果或明确的错误，不会把半截回答当成完整回答，也不会看到重复的文字。
 
+## web-console-component-coverage
+Web 控制台组件测试能记到真实画面覆盖
+
+打通 Web Console TSX 真实 source map 测试加载器并接入 V8/CRAP 覆盖归因。
+修复 Web Console 组件测试因 ts.transpileModule + new Function 导致 V8 覆盖恒 0% 的黑洞。
+共享 React/i18n/CSS stub，迁移典型组件测试，并用协议样例渲染 A2UI 卡片。
+覆盖率要能映回原来的组件源文件且大于 0。绝不新增依赖，绝不下调 CRAP 阈值，也绝不豁免 0% 覆盖棘轮。
+
 ## whole-reply-hover
 同一条 Bot 回复共享悬停操作
 

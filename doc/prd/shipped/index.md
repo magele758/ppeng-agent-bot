@@ -1373,6 +1373,12 @@
 - `user-vault-ref-fill` User Vault reference fill (distinct from secret-vault)
 - `user-vault-tools` User Vault assistant tools and Lab reference-fill
 
+## web（1）
+
+需求正文见 [other](other.md)。
+
+- `web-console-component-coverage` Web 控制台组件测试能记到真实画面覆盖
+
 ## whole（1）
 
 需求正文见 [other](other.md)。
