@@ -12,16 +12,17 @@ import {
 } from '../dist/exports/public.js';
 import { createSaveAsTool, createDynToolStore } from '../dist/dyn-tools/index.js';
 
-function ctx(session) {
+function ctx(t, session) {
+  const dir = createTempDir(t, 'dyn-save-ctx-');
   return {
-    repoRoot: process.cwd(),
-    stateDir: process.cwd(),
+    repoRoot: dir,
+    stateDir: dir,
     session,
     agent: { id: 'main', name: 'Main', role: 'assistant', instructions: '', capabilities: [] }
   };
 }
 
-test('save_as_tool without last program and without code fails', async () => {
+test('save_as_tool without last program and without code fails', async (t) => {
   const store = createDynToolStore();
   const kv = {
     map: new Map([['dyn_tool_settings', { enabled: true, allowSave: true, allowPropose: true, allowProjectPromote: true }]]),
@@ -35,7 +36,7 @@ test('save_as_tool without last program and without code fails', async () => {
   writeDynToolSettings(kv, { enabled: true, allowSave: true });
   const tool = createSaveAsTool({ getStore: () => store, settingsStore: kv });
   const result = await tool.execute(
-    ctx({
+    ctx(t, {
       id: 's1',
       metadata: {},
       title: 't',

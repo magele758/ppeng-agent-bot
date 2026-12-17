@@ -1,7 +1,7 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 524,
+    "implemented": 525,
     "approved": 3,
     "draft": 13,
     "retired": 6
@@ -3478,6 +3478,13 @@
       "requirement": "顺便把聊天里其他这种裸的系统消息也检查一遍，统一加上合适的 UI，长内容默认折叠，原始详情保留，别漏了。",
       "verificationStage": "software",
       "file": "acceptance/system-message-ui.yaml"
+    },
+    {
+      "id": "test-isolation-process-groups",
+      "title": "测试目录隔离与临时服务进程组回收",
+      "requirement": "消除 7 个 cwd 测试污染、黑盒进程组强杀与注入变量三方对账。\n实施隔离与回收修复：会写状态目录的核心测试并行时不得污染仓库工作目录；\n集成检查与回归检查拉起的临时服务在结束、失败或取消时连同其子进程一起退出；\n临时服务的输出只保留有界尾部；核心沙箱、脚本启动器与进化流程三处的注入变量黑名单必须一致。\n不修改 scripts/spawn-utils.mjs 与 package.json。",
+      "verificationStage": "software",
+      "file": "acceptance/test-isolation-process-groups.yaml"
     },
     {
       "id": "thinking-effort",

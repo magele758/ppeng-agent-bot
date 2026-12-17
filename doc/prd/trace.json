@@ -5124,6 +5124,14 @@
       ]
     },
     {
+      "id": "test-isolation-process-groups",
+      "title": "测试目录隔离与临时服务进程组回收",
+      "tests": [
+        "scripts/test/env-sanitizer-parity.test.mjs",
+        "scripts/test/process-group-lifecycle.test.mjs"
+      ]
+    },
+    {
       "id": "thinking-effort",
       "title": "思考力度",
       "tests": [

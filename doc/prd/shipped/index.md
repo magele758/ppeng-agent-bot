@@ -2,7 +2,7 @@
 
 # 已经开发的功能
 
-已实现 524 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
+已实现 525 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
 
 ## a2ui（1）
 
@@ -1249,6 +1249,12 @@
 
 - `system-context-cards` 会话摘要与 Jev 提示卡片
 - `system-message-ui` 统一聊天系统消息展示
+
+## test（1）
+
+需求正文见 [other](other.md)。
+
+- `test-isolation-process-groups` 测试目录隔离与临时服务进程组回收
 
 ## thinking（1）
 

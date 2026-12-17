@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import {
   createDynToolStore,
   createProposeTool,
@@ -22,10 +23,11 @@ function kvEnabled() {
   return store;
 }
 
-function context(sessionId = 's1') {
+function context(t, sessionId = 's1') {
+  const dir = createTempDir(t, 'dyn-propose-');
   return {
-    repoRoot: process.cwd(),
-    stateDir: process.cwd(),
+    repoRoot: dir,
+    stateDir: dir,
     session: {
       id: sessionId,
       title: 't',
@@ -42,7 +44,7 @@ function context(sessionId = 's1') {
   };
 }
 
-test('AE2: fixture failure stays draft and is not hydrated', async () => {
+test('AE2: fixture failure stays draft and is not hydrated', async (t) => {
   const mem = createDynToolStore();
   const settings = kvEnabled();
   const tool = createProposeTool({
@@ -50,7 +52,7 @@ test('AE2: fixture failure stays draft and is not hydrated', async () => {
     settingsStore: settings,
     getAuthorizedTools: () => []
   });
-  const ctx = context();
+  const ctx = context(t);
   const result = await tool.execute(ctx, {
     name: 'add_one',
     description: 'add',
@@ -70,7 +72,7 @@ test('AE2: fixture failure stays draft and is not hydrated', async () => {
   assert.ok(!hydrated.names.includes('add_one'));
 });
 
-test('all fixtures pass → active and hydrates', async () => {
+test('all fixtures pass → active and hydrates', async (t) => {
   const mem = createDynToolStore();
   const settings = kvEnabled();
   const tool = createProposeTool({
@@ -78,7 +80,7 @@ test('all fixtures pass → active and hydrates', async () => {
     settingsStore: settings,
     getAuthorizedTools: () => []
   });
-  const ctx = context();
+  const ctx = context(t);
   const result = await tool.execute(ctx, {
     name: 'add_one',
     description: 'add',
