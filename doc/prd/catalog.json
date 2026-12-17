@@ -92,6 +92,13 @@
       "file": "acceptance/approval-explanations.yaml"
     },
     {
+      "id": "approval-sandbox-matrix",
+      "title": "Shell 审批对齐与分组审批矩阵",
+      "requirement": "对齐 bash、后台命令和取证命令的审批策略，并补上分组审批矩阵。\ncurl 管道进 shell、sudo、进程替换拉取脚本、yarn publish、rm 这类高危命令，不能借后台命令或取证命令绕过批准。\n矩阵要覆盖权限模式 plan、ask、acceptEdits、auto、bypass，已保存隔离方式 auto、direct、os、container，以及动作 bash、后台命令、取证命令、写文件、读文件、搜索文件。\n同一审批流依次先拒绝再批准：第一次拒绝不执行，第二次批准执行，随后同一工具、同一隔离不再重复询问。",
+      "verificationStage": "software",
+      "file": "acceptance/approval-sandbox-matrix.yaml"
+    },
+    {
       "id": "ask-user-live-stream",
       "title": "回答追问后继续看到生成内容",
       "requirement": "Bug: after the user answers an ask_user approval (回复并继续), the backend keeps streaming output, but the Lab chat frontend does not continue updating. The user can see the run still producing on the backend.\nAfter approve/deny of ask_user, the UI must attach again to the live output stream (or must never have detached) so new assistant tokens and tool events show up without a manual refresh.",

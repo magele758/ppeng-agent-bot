@@ -45,11 +45,12 @@
 
 - `app-frosted-glass` 整个应用是毛玻璃
 
-## approval（1）
+## approval（2）
 
 需求正文见 [other](other.md)。
 
 - `approval-explanations` 审批操作与风险说明
+- `approval-sandbox-matrix` Shell 审批对齐与分组审批矩阵
 
 ## ask（1）
 
