@@ -4209,6 +4209,13 @@
       ]
     },
     {
+      "id": "multi-os-narrow-contract",
+      "title": "多操作系统窄合约",
+      "tests": [
+        "scripts/test/multi-os-contract-workflow.test.mjs"
+      ]
+    },
+    {
       "id": "multi-page-live-session",
       "title": "多个网页同时看到流式结果和页面状态",
       "tests": [

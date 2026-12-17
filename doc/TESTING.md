@@ -18,7 +18,7 @@
 | `pnpm run test:examples` | 顺序跑 `packages/core/examples/01`–`10`（启发式/脚本化适配器，无需密钥），验证 `@ppeng/agent-core` 作为可嵌入 SDK 在 `dist/` 产物上仍可用；见 [`EMBEDDING_SDK.md`](EMBEDDING_SDK.md)。需先 `pnpm exec tsc -b packages/core` |
 | `pnpm run test:crap` | 带覆盖率跑 `test:unit` + agent-loop vitest，按 CRAP（复杂度² × 未覆盖³ + 复杂度）卡新增高风险函数；需先 `build`。见 [`CRAP_GATE.md`](CRAP_GATE.md) |
 | `pnpm run test:package` | 隔离安装实际 tarball，验证 exports、类型、mini 便携性与最小会话，不发布 |
-| `pnpm run test:mutation` | 对关键模块的 `dist` 生成变异体，只跑关联测试，按基线卡变异分数；需先 `build`。独立 workflow 只观察，见 [`MUTATION_TESTING.md`](MUTATION_TESTING.md) |
+| `pnpm run test:mutation` | 对关键模块的 `dist` 生成变异体，只跑关联测试，按基线卡变异分数；需先 `build`。Release gate 的必需检查，矩阵 11 片并行，见 [`MUTATION_TESTING.md`](MUTATION_TESTING.md) |
 | `pnpm run agent:eval:verify` | 配对能力评估引擎 simulation 自检；不是模型能力证据 |
 | `pnpm run agent:eval:compare --config <experiment.json>` | 真实模型基线/候选比较，见 [Harness 评估](HARNESS_EVALUATION.md) |
 | `pnpm run test:acceptance` | 验收标准静态追踪：`acceptance/*.yaml` 中 approved / implemented 的每条标准都要有标题带 `[AC:<id>#<AC-n>]` 的测试；`test:acceptance:full` 跑 unit + vitest + e2e 并按 JUnit 结果判定（标准须有通过的测试）。见 [`ACCEPTANCE_GATE.md`](ACCEPTANCE_GATE.md) 与 [`acceptance-first`](../skills/acceptance-first/SKILL.md) |
@@ -100,6 +100,17 @@ node scripts/e2e-run.mjs
 | Goal / cron / secrets / sandbox / ingestion / trajectory / teams DAG HTTP | ✓ | — | ✓ settings / pairing | 缺文件不当绿 |
 | Lab 更多/Teams DAG/执行模式 | — | ✓ `lab.features` | ✓ session-groups / workspace-binding | |
 | Formal 不变量 + MockLLM | — | — | ✓ `test:formal` | 不是 TLC 证明 |
+
+## 已落地的窄检查
+
+这些检查跟着 `pnpm run test:unit` 或 agent-loop 的 vitest，不全部进每次 PR 的 Quick gate。在 macOS 15 与 Linux arm64 上强制跑一组的工作流见 [`CI.md`](CI.md#多-os-窄合约)。
+
+- **OS 沙箱 E2E**：[`packages/core/test/os-sandbox-e2e.test.js`](../packages/core/test/os-sandbox-e2e.test.js)。`SANDBOX_E2E_REQUIRE_ENFORCEMENT=1` 时，本机没有 seatbelt / bwrap 必须失败，不能 skip。未设置时，缺少提供者则 skip。
+- **审批矩阵**：[`packages/core/test/approval-sandbox-matrix.test.js`](../packages/core/test/approval-sandbox-matrix.test.js)。`bash`、`bg_run`、`work_evidence` 共用一条命令审批策略；保存的隔离方式与权限模式一致；严格沙箱不会静默改成 direct。
+- **文件工具边界**：[`packages/core/test/file-tool-boundaries.test.js`](../packages/core/test/file-tool-boundaries.test.js)。拒绝父目录穿越、工作区外的绝对路径、指向外部的符号链接，以及 `.env` / `id_rsa` / `credentials` 这类敏感文件名。`.env.example` 仍可读。
+- **SSE / A2UI wire golden**：[`packages/core/test/wire-protocol-golden.test.js`](../packages/core/test/wire-protocol-golden.test.js)，金样在 `packages/core/test/fixtures/wire-golden/`。网页与命令行解析同一份 SSE 金样；界面卡片金样校验 catalog。
+- **upstream-replay**：[`packages/agent-loop/src/testing/upstream-replay.ts`](../packages/agent-loop/src/testing/upstream-replay.ts) 不从包入口导出。`chunkGate()` 按帧停住下一段；`httpStatus`、`sseResponse`、`streamError`、`cutAfter`、`noTerminal`、`loopingReply` 用来组合故障。Vitest 在 `packages/agent-loop/src/model/upstream-replay.test.ts`，core 在 `packages/core/test/upstream-replay.test.js`。会话装配在 `packages/core/test/helpers/boot-upstream-session.js`，等待走条件，不用固定 sleep。
+- **上下文归一化快照**：[`packages/core/test/helpers/context-snapshot-render.js`](../packages/core/test/helpers/context-snapshot-render.js) 只在测试里把路径、UUID 和时间戳收成可读快照，不改送给模型的正文。断言在 [`packages/core/test/context-snapshot-oracle.test.js`](../packages/core/test/context-snapshot-oracle.test.js)。
 
 ## Playwright 规格文件
 

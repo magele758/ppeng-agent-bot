@@ -2,7 +2,7 @@
 
 # 已经开发的功能
 
-已实现 534 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
+已实现 535 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
 
 ## a2ui（1）
 
@@ -821,7 +821,7 @@
 - `model-retry-progress` 临时模型故障延长退避并展示重试进度
 - `model-sandbox-isolation` 命令隔离由对话里的 Agent 自己选
 
-## multi（5）
+## multi（6）
 
 需求正文见 [multi](multi.md)。
 
@@ -829,6 +829,7 @@
 - `multi-machine-controlled-development` 多机软件工厂第二阶段：受控开发至 READY
 - `multi-machine-local-foundation` 多机软件工厂第四阶段本地软件交付
 - `multi-machine-readonly-pilot` 多机软件工厂第一阶段：只读试运行
+- `multi-os-narrow-contract` 多操作系统窄合约
 - `multi-page-live-session` 多个网页同时看到流式结果和页面状态
 
 ## necessary（1）
