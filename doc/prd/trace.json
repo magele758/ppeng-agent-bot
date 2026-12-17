@@ -4965,6 +4965,14 @@
       ]
     },
     {
+      "id": "shared-test-support-and-spawn-gate",
+      "title": "共享测试支撑与生产代码裸子进程启动门禁",
+      "tests": [
+        "scripts/test/check-raw-spawn.test.mjs",
+        "scripts/test/support-contract.test.mjs"
+      ]
+    },
+    {
       "id": "shell-output-untrusted-fence",
       "title": "命令输出作为不可信内容围栏后再给模型",
       "tests": [

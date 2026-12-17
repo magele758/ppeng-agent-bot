@@ -2,7 +2,7 @@
 
 # 已经开发的功能
 
-已实现 536 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
+已实现 539 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
 
 ## a2ui（1）
 
@@ -1160,13 +1160,14 @@
 - `settings-categories` 设置页「行为 / 安全 / 工具 / 集成」分类易用化
 - `settings-models-onboarding` 设置：模型向导、首次引导、搜索与保存状态
 
-## shared（3）
+## shared（4）
 
-需求正文见 [other](other.md)。
+需求正文见 [shared](shared.md)。
 
 - `shared-chat-header` 会话和群聊统一浮动顶部
 - `shared-info-compact` 共享信息紧凑入口
 - `shared-skill-exact-id` 共享技能精确标识可加载
+- `shared-test-support-and-spawn-gate` 共享测试支撑与生产代码裸子进程启动门禁
 
 ## shell（1）
 

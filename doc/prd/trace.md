@@ -4375,6 +4375,13 @@ Secure Form fill-from-Vault
 
 - `packages/core/test/skill-load-recovery.test.js`
 
+### shared-test-support-and-spawn-gate
+
+共享测试支撑与生产代码裸子进程启动门禁
+
+- `scripts/test/check-raw-spawn.test.mjs`
+- `scripts/test/support-contract.test.mjs`
+
 ### shell-output-untrusted-fence
 
 命令输出作为不可信内容围栏后再给模型

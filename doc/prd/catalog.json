@@ -1,7 +1,7 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 536,
+    "implemented": 539,
     "approved": 3,
     "draft": 13,
     "retired": 6
@@ -3317,6 +3317,13 @@
       "requirement": "那你分多个Agent修复一下问题",
       "verificationStage": "software",
       "file": "acceptance/shared-skill-exact-id.yaml"
+    },
+    {
+      "id": "shared-test-support-and-spawn-gate",
+      "title": "共享测试支撑与生产代码裸子进程启动门禁",
+      "requirement": "建立共享测试支撑模块（含 README 契约）与生产目录裸 spawn TS AST 静态门禁。\n参考共享 test-support 与 README 同步契约，以及静态 repo-checks（借鉴禁裸 spawn）。\n共享测试支撑要统一回环端口的绑定、就绪、失败或取消时释放、以及测试结束后的回收。\n样板测试改为使用这套支撑，断言保持不变。\n公开导出必须写在说明文档里，改导出要同步改文档。\n生产 TypeScript 里未经环境净化、且不在已写明理由的底层封装清单中的子进程启动要被静态检查拦住，并指出文件和行号。\n当前仓库跑这道检查必须通过。",
+      "verificationStage": "software",
+      "file": "acceptance/shared-test-support-and-spawn-gate.yaml"
     },
     {
       "id": "shell-output-untrusted-fence",

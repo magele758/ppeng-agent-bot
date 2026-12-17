@@ -1,18 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createServer} from 'node:http';
-import {mkdtempSync,rmSync} from 'node:fs';
-import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {RawAgentRuntime} from '../dist/index.js';
+import {createTempDir,startLoopbackServer} from '../../../scripts/test/support/index.mjs';
 const token='a-very-private-remote-credential-123456';
 async function setup(t,handler){
- const dir=mkdtempSync(join(tmpdir(),'remote-agent-'));
+ const dir=createTempDir(t,'remote-agent-');
  const runtime=new RawAgentRuntime({repoRoot:dir,stateDir:join(dir,'state'),modelAdapter:{name:'fake',runTurn:async()=>({stopReason:'end',assistantParts:[]}),summarizeMessages:async()=>''}});
  const bot=runtime.createBot({name:'Sender'});const session=runtime.getSession(bot.canonicalSessionId);
- const server=createServer(handler);await new Promise(r=>server.listen(0,'127.0.0.1',r));
- t.after(async()=>{server.closeAllConnections();await new Promise(r=>server.close(r));await runtime.destroy();rmSync(dir,{recursive:true,force:true});});
- const baseUrl=`http://127.0.0.1:${server.address().port}`;
+ t.after(async()=>{await runtime.destroy();});
+ const {baseUrl}=await startLoopbackServer(t,handler);
  const principal={userId:session.metadata.userId};
  const config={id:'peer',name:'Peer',enabled:true,baseUrl,token,allowedBotIds:[bot.id],target:{kind:'bot',id:'remote-worker'},allowPrivateNetwork:true};
  const ctx={session,agent:runtime.store.getAgent(bot.id)};
