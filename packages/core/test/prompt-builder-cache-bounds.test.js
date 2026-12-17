@@ -87,7 +87,6 @@ test('reusing the oldest session keeps it and evicts the next-oldest [AC:prompt-
     const max = MAX_PROMPT_BUILDER_SESSION_CACHE;
     for (let i = 0; i < max; i++) await build(builder, dir, `s${i}`);
     await build(builder, dir, 's0');
-    builder.buildStablePrefix(ctx('s0', dir));
     await build(builder, dir, 's-new');
     for (const name of MAPS) {
       const map = builder[name];
@@ -105,12 +104,22 @@ test('evictSession drops that session from all four caches immediately [AC:promp
     const builder = makeBuilder(dir);
     await build(builder, dir, 'stay');
     await build(builder, dir, 'gone');
+    await builder.searchSkills('hello', 'stay');
+    await builder.searchSkills('hello', 'gone');
+    builder.lastCognitivePhaseBySession.set('stay', { phase: 'answer', confidence: 1 });
+    builder.lastCognitivePhaseBySession.set('gone', { phase: 'explore', confidence: 1 });
     for (const name of MAPS) assert.equal(builder[name].has('gone'), true, `${name} missing before evict`);
+    assert.equal(builder.searchHitsBySession.has('gone'), true);
+    assert.equal(builder.lastCognitivePhaseBySession.has('gone'), true);
     builder.evictSession('gone');
     for (const name of MAPS) {
       assert.equal(builder[name].has('gone'), false, `${name} still holds the released session`);
       assert.equal(builder[name].has('stay'), true, `${name} dropped an unrelated session`);
     }
+    assert.equal(builder.searchHitsBySession.has('gone'), false);
+    assert.equal(builder.searchHitsBySession.has('stay'), true);
+    assert.equal(builder.lastCognitivePhaseBySession.has('gone'), false);
+    assert.equal(builder.lastCognitivePhaseBySession.has('stay'), true);
   });
 });
 
@@ -127,5 +136,66 @@ test('cached and rebuilt prompts keep the same stable prefix and full text [AC:p
     const rebuilt = await build(builder, dir, 'keep');
     assert.equal(rebuilt.stable, first.stable);
     assert.equal(rebuilt.text, first.text);
+  });
+});
+
+const SESSION_MAPS = [
+  'sessionSkillCache',
+  'stablePrefixCache',
+  'assembledBySession',
+  'routingBySession',
+  'searchHitsBySession',
+  'lastCognitivePhaseBySession'
+];
+
+test('searchHitsBySession stays within the session cap [AC:prompt-builder-cache-bounds#AC-1]', async (t) => {
+  const dir = createTempDir(t, 'pb-search-cap-');
+  await withAgentsSkillsOff(async () => {
+    const builder = makeBuilder(dir);
+    const total = MAX_PROMPT_BUILDER_SESSION_CACHE + 2;
+    for (let i = 0; i < total; i++) await builder.searchSkills('hello', `q${i}`);
+    const map = builder.searchHitsBySession;
+    assert.ok(map.size <= MAX_PROMPT_BUILDER_SESSION_CACHE, `searchHits size ${map.size}`);
+    assert.equal(map.has('q0'), false);
+    assert.equal(map.has(`q${total - 1}`), true);
+  });
+});
+
+test('deleteSession drops every PromptBuilder session cache [AC:prompt-builder-cache-bounds#AC-3]', async (t) => {
+  const repoRoot = createTempDir(t, 'pb-rt-repo-');
+  const stateDir = createTempDir(t, 'pb-rt-state-');
+  await withAgentsSkillsOff(async () => {
+    const { RawAgentRuntime } = await import('../dist/runtime.js');
+    const runtime = new RawAgentRuntime({
+      repoRoot,
+      stateDir,
+      modelAdapter: {
+        name: 'scripted',
+        async runTurn() {
+          return { stopReason: 'end', assistantParts: [{ type: 'text', text: 'ok' }] };
+        },
+        async summarizeMessages() {
+          return 'summary';
+        }
+      }
+    });
+    t.after(() => runtime.destroy());
+    const session = runtime.createChatSession({ title: 'evict-cache', message: 'hello' });
+    const result = await runtime.runSession(session.id);
+    assert.equal(result.status, 'idle');
+    const builder = runtime.promptBuilder;
+    for (const name of ['sessionSkillCache', 'stablePrefixCache', 'assembledBySession', 'routingBySession']) {
+      assert.equal(builder[name].has(session.id), true, `${name} was not filled by the turn`);
+    }
+    await builder.searchSkills('hello', session.id);
+    builder.lastCognitivePhaseBySession.set(session.id, { phase: 'answer', confidence: 1 });
+    for (const name of SESSION_MAPS) {
+      assert.equal(builder[name].has(session.id), true, `${name} missing before delete`);
+    }
+    assert.equal(runtime.deleteSession(session.id), true);
+    for (const name of SESSION_MAPS) {
+      assert.equal(builder[name].has(session.id), false, `${name} still holds the deleted session`);
+    }
+    assert.equal(runtime.store.getSession(session.id), undefined);
   });
 });

@@ -87,6 +87,54 @@ test('ephemeral daemons isolate HOME and drop telemetry env [AC:ci-partition-and
   assert.equal(viaOption.RAW_AGENT_OTEL_SESSION_SCOPED_TRACE, undefined);
 });
 
+test('host process.env HOME is sealed unless the caller opts out [AC:ci-partition-and-env-sealing#AC-3]', (t) => {
+  assert.equal(typeof process.env.HOME, 'string');
+  assert.notEqual(process.env.HOME, '');
+  assert.notEqual(process.env.HOME, '/keep');
+
+  const parent = createTempDir(t, 'seal-host-home-');
+  const homeDir = join(parent, 'from-process-env');
+  const fromProcess = envForEphemeralDaemon(process.env, { homeDir });
+  assert.equal(fromProcess.HOME, homeDir);
+  assert.equal(fromProcess.USERPROFILE, homeDir);
+  assert.equal(existsSync(homeDir), true);
+
+  const homeFromDefault = join(parent, 'from-default-base');
+  const fromUndefined = envForEphemeralDaemon(undefined, { homeDir: homeFromDefault });
+  assert.equal(fromUndefined.HOME, homeFromDefault);
+  assert.equal(fromUndefined.USERPROFILE, homeFromDefault);
+  assert.equal(existsSync(homeFromDefault), true);
+
+  const stateDir = createTempDir(t, 'seal-host-state-');
+  const spread = envForEphemeralDaemon({ ...process.env, RAW_AGENT_STATE_DIR: stateDir });
+  const isolated = join(stateDir, '.ephemeral-home');
+  assert.equal(spread.HOME, isolated);
+  assert.equal(spread.USERPROFILE, isolated);
+  assert.equal(existsSync(isolated), true);
+  assert.notEqual(spread.HOME, process.env.HOME);
+
+  const custom = envForEphemeralDaemon({
+    ...process.env,
+    HOME: '/keep',
+    RAW_AGENT_STATE_DIR: stateDir
+  });
+  assert.equal(custom.HOME, '/keep');
+
+  const preserved = envForEphemeralDaemon(
+    { ...process.env, RAW_AGENT_STATE_DIR: stateDir },
+    { preserveHome: true }
+  );
+  assert.equal(preserved.HOME, process.env.HOME);
+
+  const optState = createTempDir(t, 'seal-opt-state-');
+  const withoutState = { ...process.env };
+  delete withoutState.RAW_AGENT_STATE_DIR;
+  const viaStateOption = envForEphemeralDaemon(withoutState, { stateDir: optState });
+  assert.equal(viaStateOption.HOME, join(optState, '.ephemeral-home'));
+  assert.equal(viaStateOption.USERPROFILE, join(optState, '.ephemeral-home'));
+  assert.equal(existsSync(join(optState, '.ephemeral-home')), true);
+});
+
 test('formal shard events do not share one file and a miss records field names [AC:ci-partition-and-env-sealing#AC-4]', async (t) => {
   const workflow = read('.github/workflows/formal-only.yml');
   assert.match(workflow, /CI_VERIFICATION_EVENTS_FILE:\s*events-shard-\$\{\{\s*matrix\.shard\s*\}\}\.jsonl/);

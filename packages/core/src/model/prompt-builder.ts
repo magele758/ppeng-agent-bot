@@ -581,7 +581,8 @@ export class PromptBuilder {
         reason: 'keyword hint'
       });
     }
-    this.searchHitsBySession.set(
+    setBoundedMap(
+      this.searchHitsBySession,
       sessionId,
       hits.flatMap((h) => [h.id ?? h.name, h.name])
     );
@@ -980,6 +981,8 @@ export class PromptBuilder {
     const hit = skillSelect ? undefined : this.assembledBySession.get(ctx.session.id);
     if (hit && hit.key === key) {
       if (hit.routing) setBoundedMap(this.routingBySession, ctx.session.id, hit.routing);
+      const prefixHit = this.stablePrefixCache.get(ctx.session.id);
+      if (prefixHit) setBoundedMap(this.stablePrefixCache, ctx.session.id, prefixHit);
       setBoundedMap(this.assembledBySession, ctx.session.id, hit);
       return { ...hit.parts };
     }
@@ -1079,6 +1082,8 @@ export class PromptBuilder {
     this.stablePrefixCache.delete(sessionId);
     this.assembledBySession.delete(sessionId);
     this.routingBySession.delete(sessionId);
+    this.searchHitsBySession.delete(sessionId);
+    this.lastCognitivePhaseBySession.delete(sessionId);
   }
 
   /** Reset cached workspace skills (e.g. after runtime reloads them). */

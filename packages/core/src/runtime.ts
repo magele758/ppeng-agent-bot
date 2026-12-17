@@ -1361,6 +1361,7 @@ export class RawAgentRuntime {
       const deadInherited = unreferencedInheritedImagePaths(this.store, sessionId, ownedImages);
       if (deadInherited.length) removeUnreferencedImageFiles(this.stateDir, deadInherited);
     }
+    this.promptBuilder.evictSession(sessionId);
     return deleted;
   }
 

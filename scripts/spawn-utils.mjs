@@ -67,17 +67,36 @@ function stripEphemeralTelemetry(out) {
   }
 }
 
+function nonEmptyEnvPath(value) {
+  return typeof value === 'string' && value.trim() ? value.trim() : '';
+}
+
 /**
- * Isolate HOME only when the caller passed a state dir or homeDir and did not
- * set HOME itself. Inherited process.env HOME is an explicit value, so a later
- * RAW_AGENT_STATE_DIR spread still wins by overriding HOME after this returns.
+ * Seal HOME for a harness daemon.
+ * Explicit `options.homeDir` always wins, including when `base` is `process.env`.
+ * `preserveHome` leaves the copied HOME alone. Otherwise a state dir isolates
+ * HOME unless `base` carried a custom HOME different from the host HOME.
+ * `{ ...process.env, RAW_AGENT_STATE_DIR }` is not a custom HOME.
  */
 function isolateEphemeralHome(out, base, options) {
-  const stateDir = typeof base?.RAW_AGENT_STATE_DIR === 'string' ? base.RAW_AGENT_STATE_DIR.trim() : '';
-  const homeDir = typeof options?.homeDir === 'string' ? options.homeDir.trim() : '';
-  if (!stateDir && !homeDir) return;
-  if (Object.prototype.hasOwnProperty.call(base, 'HOME')) return;
-  const dir = homeDir || join(stateDir, '.ephemeral-home');
+  const homeDir = nonEmptyEnvPath(options?.homeDir);
+  if (homeDir) {
+    mkdirSync(homeDir, { recursive: true });
+    out.HOME = homeDir;
+    out.USERPROFILE = homeDir;
+    return;
+  }
+  if (options?.preserveHome === true) return;
+  const stateDir = nonEmptyEnvPath(base?.RAW_AGENT_STATE_DIR) || nonEmptyEnvPath(options?.stateDir);
+  if (!stateDir) return;
+  const hostHome = process.env.HOME;
+  const explicitCustomHome = base != null
+    && Object.prototype.hasOwnProperty.call(base, 'HOME')
+    && typeof base.HOME === 'string'
+    && base.HOME !== ''
+    && base.HOME !== hostHome;
+  if (explicitCustomHome) return;
+  const dir = join(stateDir, '.ephemeral-home');
   mkdirSync(dir, { recursive: true });
   out.HOME = dir;
   out.USERPROFILE = dir;
