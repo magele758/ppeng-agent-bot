@@ -29,7 +29,9 @@ import {
   resolveWikiRoot,
   suppressedFactKeysForScope,
   validateWikiDir as validateCoreWikiDir,
-  writeMemorySettings
+  writeMemorySettings,
+  invalidateMemoryProjection,
+  sessionIdsForDeletedMemory
 } from '@ppeng/agent-core';
 import type { RawAgentRuntime, RequestAuth } from '@ppeng/agent-core';
 import type { RouteSpec } from '../routing.js';
@@ -508,7 +510,15 @@ export function memoryRoutes(runtime: RawAgentRuntime): RouteSpec[] {
         const entry = getStore(runtime).getEntryById(id);
         if (!entry) throw new NotFoundError('Memory');
         assertMemoryOwner(runtime, auth, entry);
-        getStore(runtime).deleteAndSuppress(id);
+        const deleted = getStore(runtime).deleteAndSuppress(id);
+        if (deleted) {
+          invalidateMemoryProjection(
+            runtime.store,
+            sessionIdsForDeletedMemory(deleted.memory),
+            deleted.factKey,
+            { stateDir: runtime.stateDir, sourceRefs: deleted.sourceRefs, deletedText: deleted.memory.value }
+          );
+        }
         json(response, 200, { ok: true });
       }
     },

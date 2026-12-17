@@ -10,12 +10,13 @@ import type { RunContext } from '../types.js';
 import { ValidationError, NotFoundError } from '../errors.js';
 import { principalFromSession } from '../bots/bot-identity.js';
 import { fenceExternalContent } from '../safety/external-content.js';
+import { concealHtmlForFence } from '../tools/web-fetch.js';
 
 function fenceEmailBody(message: EmailMessage): string {
   return fenceExternalContent({
     source: 'event',
     label: `email:${message.messageId || 'message-body'}`,
-    body: message.body ?? ''
+    body: concealHtmlForFence(message.body ?? '', { sniff: true })
   });
 }
 

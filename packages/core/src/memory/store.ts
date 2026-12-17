@@ -720,7 +720,7 @@ export class AgentMemoryStore implements MemoryProvider {
       .run(createId('msup'), JSON.stringify(memory), reason, nowIso(), expiresAt);
   }
 
-  deleteAndSuppress(id: string): MemorySuppression | undefined {
+  deleteAndSuppress(id: string): (MemorySuppression & { factKey: string; sourceRefs: AgentMemory['sourceRefs'] }) | undefined {
     this.db.exec('SAVEPOINT memory_delete');
     try {
       const memory = this.getEntryById(id);
@@ -729,8 +729,47 @@ export class AgentMemoryStore implements MemoryProvider {
       this.db.prepare('INSERT INTO memory_suppressions(id,memory_json,reason,created_at,expires_at) VALUES(?,?,?,?,?)').run(sid, JSON.stringify(memory), 'user_deleted', nowIso(), null);
       this.delete(id);
       this.db.exec('RELEASE memory_delete');
-      return this.listSuppressions().find(row => row.id === sid);
+      const row = this.listSuppressions().find(item => item.id === sid);
+      if (!row) return undefined;
+      return { ...row, factKey: suppressionFactKey(row.memory.value), sourceRefs: row.memory.sourceRefs ?? [] };
     } catch (error) { this.db.exec('ROLLBACK TO memory_delete; RELEASE memory_delete'); throw error; }
+  }
+
+  noteSemanticConflict(memoryId: string, factKey: string): void {
+    const key = factKey.trim();
+    if (!memoryId || !key) return;
+    this.ensureSemanticConflicts();
+    this.db.prepare(
+      `INSERT INTO memory_semantic_conflicts(memory_id, fact_key, created_at) VALUES(?,?,?)
+       ON CONFLICT(memory_id) DO UPDATE SET fact_key = excluded.fact_key, created_at = excluded.created_at`
+    ).run(memoryId, key, nowIso());
+  }
+
+  hasSemanticConflict(memoryId: string): boolean {
+    try {
+      this.ensureSemanticConflicts();
+      const row = this.db.prepare(`SELECT 1 AS ok FROM memory_semantic_conflicts WHERE memory_id = ?`).get(memoryId);
+      return Boolean(row);
+    } catch {
+      return false;
+    }
+  }
+
+  clearSemanticConflict(memoryId: string): void {
+    try {
+      this.ensureSemanticConflicts();
+      this.db.prepare(`DELETE FROM memory_semantic_conflicts WHERE memory_id = ?`).run(memoryId);
+    } catch {
+      /* conflict ledger is best-effort */
+    }
+  }
+
+  private ensureSemanticConflicts(): void {
+    this.db.exec(`CREATE TABLE IF NOT EXISTS memory_semantic_conflicts (
+      memory_id TEXT PRIMARY KEY,
+      fact_key TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )`);
   }
 
   restoreSuppression(id: string): AgentMemory | undefined {

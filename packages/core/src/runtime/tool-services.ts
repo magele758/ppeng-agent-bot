@@ -38,6 +38,8 @@ import {
   sharedMessageVisible
 } from '../bots/shared-context-isolation.js';
 import { subagentMemorySessionIds } from '../memory/bot-memory-scope.js';
+import { suppressionFactKey } from '../memory/deletion-suppression.js';
+import { invalidateMemoryProjection, projectionStateDir, sessionIdsForDeletedMemory } from '../memory/memory-projection.js';
 import { agentScopeToSession, memoryBackendFromEnv, sessionScopeToAgent } from '../memory/memory-backend.js';
 import { readSessionMemoryWritePrevious } from '../memory/session-memory-bridge.js';
 import { lexicalOverlapScore } from '../memory/memory-semantic-merge.js';
@@ -204,7 +206,7 @@ function canDeleteAgentMemoryRow(
   return row.userId === filter.userId;
 }
 
-function deleteOwnedAgentMemory(store: SqliteStateStore, input: DeleteAgentMemoryInput): boolean {
+function deleteOwnedAgentMemory(store: SqliteStateStore, input: DeleteAgentMemoryInput, stateDir?: string): boolean {
   if (!LONG_TERM_DELETE_SCOPES.has(input.scope)) return false;
   if (input.session.mode === 'subagent') return false;
   const liveSession = store.getSession(input.session.id);
@@ -220,7 +222,15 @@ function deleteOwnedAgentMemory(store: SqliteStateStore, input: DeleteAgentMemor
   });
   const owned = candidates.filter((row) => canDeleteAgentMemoryRow(row, liveSession, filter, input, store));
   if (owned.length === 0) return false;
-  for (const row of owned) am.delete(row.id);
+  for (const row of owned) {
+    const factKey = suppressionFactKey(row.value);
+    am.delete(row.id);
+    invalidateMemoryProjection(store, sessionIdsForDeletedMemory({ sessionId: row.sessionId ?? input.session.id, sourceRefs: row.sourceRefs }), factKey, {
+      stateDir: projectionStateDir(store, stateDir),
+      sourceRefs: row.sourceRefs,
+      deletedText: row.value
+    });
+  }
   return true;
 }
 
@@ -452,7 +462,7 @@ export function createToolServices(host: ToolServicesHost): CreatedToolServices 
       // Same void-typed host contract; the object is the atomic previous row.
       return { previous: saved.previous, entry: saved.entry } as unknown as void;
     },
-    deleteAgentMemory: async (input: DeleteAgentMemoryInput) => deleteOwnedAgentMemory(host.store, input),
+    deleteAgentMemory: async (input: DeleteAgentMemoryInput) => deleteOwnedAgentMemory(host.store, input, host.stateDir),
     listAgentMemory: async (input) =>
       host.store.agentMemory().search({
         scope: input.scope,
