@@ -37,6 +37,14 @@ Bots / Agents / Teams / Skills 管理页清晰易用
 
 这里给的信息太杂了，要告知我风险的原因，以及具体要执行什么，可以让模型来解释这个，避免搞不清楚为啥
 
+## approval-sandbox-matrix
+Shell 审批对齐与分组审批矩阵
+
+对齐 bash、后台命令和取证命令的审批策略，并补上分组审批矩阵。
+curl 管道进 shell、sudo、进程替换拉取脚本、yarn publish、rm 这类高危命令，不能借后台命令或取证命令绕过批准。
+矩阵要覆盖权限模式 plan、ask、acceptEdits、auto、bypass，已保存隔离方式 auto、direct、os、container，以及动作 bash、后台命令、取证命令、写文件、读文件、搜索文件。
+同一审批流依次先拒绝再批准：第一次拒绝不执行，第二次批准执行，随后同一工具、同一隔离不再重复询问。
+
 ## ask-user-live-stream
 回答追问后继续看到生成内容
 

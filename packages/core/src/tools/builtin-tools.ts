@@ -41,12 +41,11 @@ import {
   decideShellIsolation,
   formatOsSandboxNote,
   isolationInputSchema,
-  shellCallNeedsDirectApproval,
   shellIsolationAvailability,
   type OsSandboxReason
 } from '../sandbox/model-isolation.js';
 import { createExternalAiTools } from './external-ai-tools.js';
-import { bashCommandNeedsApproval } from './bash-command-policy.js';
+import { shellArgsNeedApproval } from '../sandbox/bash-command-policy.js';
 import { createRegisteredMachineTools, executeOnRegisteredMachine } from '../registered-machines/tools.js';
 import { createAgentInboxTools } from '../agent-inbox/tools.js';
 import { globWorkspaceFiles } from './glob-files.js';
@@ -440,7 +439,6 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
       ? createRegisteredMachineTools(services.stateStore, services.registeredMachines)
       : [];
   const agentInboxTools = createAgentInboxTools(services.stateStore, services.agentInbox);
-  const riskyShellTokens = ['rm ', 'git reset', 'git checkout', 'git clean', 'npm publish', 'sudo '];
 
   function shellCommandOf(args: { command?: string; verify_command?: string }): string {
     return String(args.command ?? args.verify_command ?? '');
@@ -1124,11 +1122,7 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
     effectClass: 'workspace_fs',
     replay: 'unsafe',
     needsApproval(_context, args) {
-      return (
-        Boolean(args?.machineId) ||
-        shellCallNeedsDirectApproval(args.isolation, shellIsolationAvailability(getAgentSandbox().kind)) ||
-        bashCommandNeedsApproval(args.command)
-      );
+      return shellArgsNeedApproval('bash', args, shellIsolationAvailability(getAgentSandbox().kind));
     },
     async execute(context, args) {
       {
@@ -1194,10 +1188,7 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
     effectClass: 'workspace_fs',
     replay: 'unsafe',
     needsApproval(_context, args) {
-      if (shellCallNeedsDirectApproval(args.isolation, shellIsolationAvailability(getAgentSandbox().kind))) return true;
-      const cmd = String(args.verify_command ?? '').trim();
-      if (!cmd) return false;
-      return riskyShellTokens.some((token) => cmd.includes(token));
+      return shellArgsNeedApproval('work_evidence', args, shellIsolationAvailability(getAgentSandbox().kind));
     },
     async execute(context, args) {
       const gated = gateShell(context, 'work_evidence', args);
@@ -1668,7 +1659,7 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
     effectClass: 'workspace_fs',
     replay: 'unsafe',
     needsApproval(_context, args) {
-      return shellCallNeedsDirectApproval(args.isolation, shellIsolationAvailability(getAgentSandbox().kind));
+      return shellArgsNeedApproval('bg_run', args, shellIsolationAvailability(getAgentSandbox().kind));
     },
     async execute(context, args) {
       const denied = commandHardlineToolResult(String(args.command ?? ''));

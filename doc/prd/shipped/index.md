@@ -2,7 +2,7 @@
 
 # 已经开发的功能
 
-已实现 524 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
+已实现 525 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
 
 ## a2ui（1）
 
@@ -45,11 +45,12 @@
 
 - `app-frosted-glass` 整个应用是毛玻璃
 
-## approval（1）
+## approval（2）
 
 需求正文见 [other](other.md)。
 
 - `approval-explanations` 审批操作与风险说明
+- `approval-sandbox-matrix` Shell 审批对齐与分组审批矩阵
 
 ## ask（1）
 

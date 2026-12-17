@@ -2041,6 +2041,13 @@
       ]
     },
     {
+      "id": "approval-sandbox-matrix",
+      "title": "Shell 审批对齐与分组审批矩阵",
+      "tests": [
+        "packages/core/test/approval-sandbox-matrix.test.js"
+      ]
+    },
+    {
       "id": "ask-user-live-stream",
       "title": "回答追问后继续看到生成内容",
       "tests": [

@@ -1802,6 +1802,12 @@ Bots / Agents / Teams / Skills 管理页清晰易用
 - `apps/web-console/components/approval-explanation.test.ts`
 - `e2e/approval-explanations.spec.ts`
 
+### approval-sandbox-matrix
+
+Shell 审批对齐与分组审批矩阵
+
+- `packages/core/test/approval-sandbox-matrix.test.js`
+
 ### ask-user-live-stream
 
 回答追问后继续看到生成内容
