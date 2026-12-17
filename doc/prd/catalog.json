@@ -3669,6 +3669,13 @@
       "file": "acceptance/untrusted-cwd-default-deny.yaml"
     },
     {
+      "id": "upstream-replay-gates-faults",
+      "title": "上游回放的逐帧闸门与故障脚本",
+      "requirement": "升级 upstream-replay 支持 chunkGate 与故障预设并新增会话装配器。\n参考 tmp/testing-audit/llm-mock-fault-streaming.md，实施 P0-2 / P0-3 / P1-1 / P1-2（在现有 upstream-replay.ts 上增量升级，绝不引入 wiremock/msw，绝不破坏 agent-loop mini 零 Node 静态依赖！）。\n回放要能按帧停住下一段，并在连接关掉或客户端中止时不再挂死。\n要能一次声明连续多次的限流（含 Retry-After）、写到一半掐断的流、没有收尾标记就结束的流，以及不断重复同一段文字的流。\n记下的请求要能读出系统提示、提供给模型的工具名，以及最后一条用户文字；聊天、responses、anthropic 三种请求体都适用。\n会话流到一半被取消时，后半段不得写进对话。\n主模型连续限流并要求等待、重试耗尽后应改走备模型，用户看到备模型的回答。\n上游不停重复同一小段文字时，这一轮应被循环防护停掉，而不是把整段重复当成正常回答。",
+      "verificationStage": "software",
+      "file": "acceptance/upstream-replay-gates-faults.yaml"
+    },
+    {
       "id": "upstream-resilience",
       "title": "上游模型异常时的稳健性",
       "requirement": "上游模型服务出各种状况（输出被截断、连接中断、限流、卡住不动）时，\n用户看到的是准确的结果或明确的错误，不会把半截回答当成完整回答，也不会看到重复的文字。",

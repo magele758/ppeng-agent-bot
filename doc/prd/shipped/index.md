@@ -1342,10 +1342,11 @@
 
 - `untrusted-cwd-default-deny` 不可信内容不能带出工作目录或执行动态代码
 
-## upstream（1）
+## upstream（2）
 
 需求正文见 [other](other.md)。
 
+- `upstream-replay-gates-faults` 上游回放的逐帧闸门与故障脚本
 - `upstream-resilience` 上游模型异常时的稳健性
 
 ## user（4）

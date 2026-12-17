@@ -230,6 +230,7 @@ Jev 不是 SDK 模块：未配置入口时宿主不调用它，SDK 接入参数�
 - 用随机端口的 `node:http` 服务器按 JSON fixture 回放真实上游的 SSE / JSON 响应，驱动**真实**适配器（不 mock fetch）。fixture 字段：`provider`（`openai-chat|openai-responses|anthropic`）、`mode`（`stream|json`）、`responses[]`（`status`、`headers`、`events[]`（`event`/`data`/`raw`）、`split`（`event|whole|{bytes}`，用于切断 JSON / UTF-8）、`delayMs`、`end`（`end|destroy|hang`））、`abortAfterMs`（轮次超时，模拟上游卡死）、`expect`（文本、推理、工具调用、`stopReason`、`usage`、`requestId`、错误正则与字段、命中次数、请求体等）。
 - fixture 在 `src/testing/upstream-fixtures/*.json`；vitest 回放全部 fixture，`packages/core/test/upstream-replay.test.js` 再经 core shim 回放一遍并核对错误分类。新增上游异常时**先加 fixture 复现**，再改适配器。
 - 测试里的假 key 用 `replayApiKey()`（运行时拼接），不要在 fixture 里写像真实格式的密钥。
+- 同一文件里的可编程脚本仍不从 `index.ts` / `mini.ts` 导出（mini 保持零 Node 静态依赖）。`chunkGate()` 返回 `{ wait, open, isOpen }`；`ReplayResponse.gates` 或 `eventGates` 按 `replayWrites` 的序号在写出该帧/字节片之前 `await wait`，响应关闭或客户端中止会解除等待。`httpStatus(status, { retryAfter, body, times })` 展开成多条响应。`sseResponse`、`streamError`、`cutAfter`（`end: 'destroy'`）、`noTerminal`（干净结束但没有完成标记）、`loopingReply(text, { repeat, format })`（`chat` / `responses` / `anthropic`，连接保持打开）用来组合故障。`extractSystemPrompt`、`extractOfferedToolNames`、`extractLastUserText` 读取 chat / responses / anthropic 请求体。会话装配在 core 测试 helper `bootUpstreamSession`（`packages/core/test/helpers/boot-upstream-session.js`），等待走条件而不是固定 sleep。构建与单测命令不变：`pnpm run build` 然后 `pnpm run test`。
 
 ---
 
