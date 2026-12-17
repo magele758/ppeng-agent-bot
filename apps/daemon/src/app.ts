@@ -90,6 +90,7 @@ import { isExternalAgentTaskPath } from './external-agent-settings.js';
 import { externalAgentRoutes } from './routes/external-agents.js';
 import { sidechatRoutes } from './routes/sidechat.js';
 import { registeredMachinesRoutes } from './routes/registered-machines.js';
+import { realtimeVoiceRoutes } from './routes/realtime-voice.js';
 
 export interface DaemonAppDeps {
   runtime: RawAgentRuntime;
@@ -166,6 +167,7 @@ export function buildDaemonRouter(deps: DaemonAppDeps): Router {
     .addAll(connectorRoutes(runtime))
     .addAll(modelProviderRoutes(runtime))
     .addAll(modelFallbackRoutes(runtime))
+    .addAll(realtimeVoiceRoutes(runtime))
     .addAll(secretsRoutes(runtime))
     .addAll(userVaultRoutes(runtime))
     .addAll(mcpOAuthRoutes(runtime))
