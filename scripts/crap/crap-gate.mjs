@@ -181,17 +181,15 @@ function rememberScript(paints, texts, script, file) {
   else mergePaint(prev, paint);
 }
 
-function absorbScript(paints, texts, script, sourceSet) {
-  const file = scriptFile(script);
-  if (!file) return;
-  if (!acceptCoverageScript(file, sourceSet)) return;
-  rememberScript(paints, texts, script, file);
-}
-
 function absorbCoverageFile(paints, texts, covDir, name, sourceSet) {
   if (!name.endsWith('.json')) return;
   const data = JSON.parse(fs.readFileSync(path.join(covDir, name), 'utf8'));
-  for (const script of data.result ?? []) absorbScript(paints, texts, script, sourceSet);
+  for (const script of data.result ?? []) {
+    const file = scriptFile(script);
+    if (!file || file.includes(`${path.sep}node_modules${path.sep}`)) continue;
+    if (!acceptCoverageScript(file, sourceSet)) continue;
+    rememberScript(paints, texts, script, file);
+  }
 }
 
 function inlineMapSpec(text) {
