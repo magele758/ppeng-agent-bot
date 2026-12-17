@@ -2158,3 +2158,46 @@ html[data-skin] body.lab-root .lite-root :focus-visible {
     transform: none;
   }
 }
+
+/* Realtime voice dock — flat, no drop shadow */
+.lite-root .rv-dock,
+.lite-root .rv-trigger,
+.lite-root .rv-btn {
+  border-color: var(--lite-border);
+  background: var(--lite-surface);
+  color: var(--lite-text-secondary);
+  box-shadow: none;
+}
+
+.lite-root .rv-dock {
+  background: var(--lite-surface-muted);
+  color: var(--lite-text);
+}
+
+.lite-root .rv-phase,
+.lite-root .rv-voice,
+.lite-root .rv-tool {
+  border-color: var(--lite-border);
+  background: var(--lite-surface);
+  color: var(--lite-text-secondary);
+}
+
+.lite-root .rv-caption {
+  color: var(--lite-text);
+}
+
+.lite-root .rv-hint,
+.lite-root .rv-error {
+  color: var(--lite-text-secondary);
+}
+
+.lite-root .rv-level {
+  color: var(--lite-text);
+}
+
+.lite-root .rv-trigger:hover,
+.lite-root .rv-btn:hover {
+  border-color: var(--lite-border-strong);
+  background: var(--lite-surface-hover);
+  color: var(--lite-text);
+}

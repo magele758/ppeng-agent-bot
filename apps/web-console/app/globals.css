@@ -24,6 +24,7 @@
 @import '../styles/skin-motion-guard.css';
 @import '../styles/skin-mode.css';
 @import '../styles/chat-prose.css';
+@import '../components/RealtimeVoiceBar.css';
 @import '../styles/glass.css';
 /* Keep rem typography at the browser's normal reading size. */
 html {
