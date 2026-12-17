@@ -2,7 +2,7 @@
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
     "implemented": 524,
-    "approved": 3,
+    "approved": 4,
     "draft": 13,
     "retired": 6
   },
@@ -3700,6 +3700,14 @@
       "requirement": "继续推进第四阶段，结合第三阶段的结果和当前缺口，把实际环境部署、真实项目接入、持续运行和发布就绪验收的范围、需要补齐的能力及验收标准写出来给我确认。",
       "verificationStage": "deployment",
       "file": "acceptance/multi-machine-production-readiness.yaml"
+    },
+    {
+      "id": "realtime-voice",
+      "title": "接入全双工实时音频模型（OpenAI Realtime GA / fish-realtime）",
+      "status": "approved",
+      "requirement": "我自己部署了一个实时音频模型，我想要给当前部署的服务接入，你看看怎么进去，另外音色，我想要用audio-book、koto里预设的那个女生的音色。fish-realtime 是一个兼容 OpenAI Realtime GA 版 WebSocket 协议的全双工语音服务（GET /health 与 ws:///v1/realtime），支持 24 kHz PCM 或 8 kHz G.711、静音持续推流、插话打断与函数工具调用。",
+      "verificationStage": "software",
+      "file": "acceptance/realtime-voice.yaml"
     },
     {
       "id": "bot-communication-contract",
