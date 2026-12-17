@@ -158,6 +158,13 @@ const LITE_ICON_SHAPES = {
     { tag: 'path', d: 'M5 12h14' },
     { tag: 'path', d: 'M13.5 6.5L19 12l-5.5 5.5' },
   ],
+  waveform: [
+    { tag: 'path', d: 'M4 10v4' },
+    { tag: 'path', d: 'M8 7v10' },
+    { tag: 'path', d: 'M12 4v16' },
+    { tag: 'path', d: 'M16 7v10' },
+    { tag: 'path', d: 'M20 10v4' },
+  ],
 } as const satisfies Record<string, readonly LiteSvgShape[]>;
 
 export type LiteIconName = keyof typeof LITE_ICON_SHAPES;

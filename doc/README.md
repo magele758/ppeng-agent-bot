@@ -88,6 +88,7 @@ Bot 创建、统一设置面板、热配置的作用范围与生效时机见 [BO
 | [`DEEP_RESEARCH.md`](DEEP_RESEARCH.md) | Pipeline MVP | `ResearchPipeline`、`POST .../tasks/:id/run` |
 | [`DOMAIN_AGENTS.md`](DOMAIN_AGENTS.md) | Implemented | 领域包挂载（SRE / Stock 等） |
 | [`A2UI.md`](A2UI.md) | Implemented | 对话内结构化 UI surface |
+| [`REALTIME_VOICE.md`](REALTIME_VOICE.md) | Lab 热配置 + daemon 桥 | 全双工实时语音（OpenAI Realtime GA / fish-realtime）：静音时钟、插话、只读工具、H20 音色 |
 | [`AGENTIC_SAFETY_RUNTIME.md`](AGENTIC_SAFETY_RUNTIME.md) | Optional appendix | 失范治理与运行时控件映射 |
 | [`PROMPT_CACHE.md`](PROMPT_CACHE.md) | Implemented | 稳定/动态 system 前缀与 KV 缓存 |
 | [`CONTEXT_COMPILER.md`](CONTEXT_COMPILER.md) | 已有运行时实现；原设计待对齐 | 每轮动态组上下文：编包优于硬切；对照 Codex TokenBudget 与论文 |

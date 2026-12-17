@@ -87,10 +87,13 @@ function WorkspaceComposer({ workspace }: { workspace: Workspace }) {
       modelLocked={workspace.modelChanging || workspace.activeBot !== null || workspace.activeSession?.metadata?.canonicalBotChat === true}
       sessionMetadata={workspace.activeSession?.metadata}
       approvals={workspace.pendingApprovals}
+      sessionId={workspace.selectedSessionId}
       onSubmit={workspace.sendPrompt}
       onStop={workspace.stopGeneration}
       onSelectModel={workspace.selectModel}
       onDecide={workspace.decideApproval}
+      onVoiceSessionCreated={workspace.adoptVoiceSession}
+      onTranscriptPersisted={workspace.refreshActiveTranscript}
     />
   );
 }

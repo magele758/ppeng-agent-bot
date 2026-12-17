@@ -886,6 +886,11 @@ PRD 目录生成并发幂等且不制造误报脏文件
 太阳如果是主题切换，它应该留在自己的控件上，不要占设置入口。
 折叠侧栏只显示图标时，设置入口必须是设置图标。展开后的文字「设置」保持 i18n，不要硬编码新的中英文。
 
+## realtime-voice
+接入全双工实时音频模型（OpenAI Realtime GA / fish-realtime）
+
+我自己部署了一个实时音频模型，我想要给当前部署的服务接入，你看看怎么进去，另外音色，我想要用audio-book、koto里预设的那个女生的音色。fish-realtime 是一个兼容 OpenAI Realtime GA 版 WebSocket 协议的全双工语音服务（GET /health 与 ws:///v1/realtime），支持 24 kHz PCM 或 8 kHz G.711、静音持续推流、插话打断与函数工具调用。
+
 ## reasoning-replay-separation
 历史思考不冒充已发布正文
 
