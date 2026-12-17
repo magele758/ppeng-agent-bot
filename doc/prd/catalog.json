@@ -1,7 +1,7 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 524,
+    "implemented": 525,
     "approved": 3,
     "draft": 13,
     "retired": 6
@@ -1693,6 +1693,13 @@
       "requirement": "Fix:\n6. A canonical bot turn must not fail with context-length exceeded before the 50% compact tier can run, on the default 131072 window and on a small window. Compact first, then apply the send ceiling. Do not delete the latest user message. Do not change the 20% normal-session cap or the 50/85 ratios.\n7. Task facts injected into the system prompt need a hard size cap so they cannot by themselves blow the normal-session 20% pin set and force the whole history to be sent. Keep the latest user message.\n8. A saved fallback context window of exactly 32768 must be honored if the user saved it. Do not treat 32768 as an unsaved placeholder anymore (the old placeholder bug). Default when unset stays resolveMaxContextTokens (131072).\nNo new RAW_AGENT_* feature flags. Acceptance-first, user asked to fix now, tests first.",
       "verificationStage": "software",
       "file": "acceptance/context-send-ceiling.yaml"
+    },
+    {
+      "id": "context-snapshot-oracle",
+      "title": "模型上下文归一化快照",
+      "requirement": "实现模型上下文归一化快照渲染器与请求读取器（P1-3）。\n同一段将要送给模型的上下文，在工作目录、临时目录、UUID、会话号或时间戳不同时，可读快照必须逐字节一致。\n稳定系统文案只显示版本标签，不把全文写进快照；动态段只保留结构标签。\n工具默认只列出排序后的名字。记忆和工作日志默认收成标签，点名的关键标记可以保留。\ntoken 估算数字不进入快照。长工具结果收成字节标签，被省略的工具结果保留 stub 标记。\n技能附录和记忆只出现在用户侧记忆槽，不混进开头的系统提示。\n线上请求的开头系统提示是稳定版本标签，每轮变化的内容进入最新用户消息的 runtime_context，工具名清单与语义层一致。\n子会话第一轮看不到父会话原文，开场是委派任务，工具里没有 memory_set，但有检索工具。\n双档压缩交给摘要模型的入参含 tool-stub 标记，并保留预期的窗口结构。",
+      "verificationStage": "software",
+      "file": "acceptance/context-snapshot-oracle.yaml"
     },
     {
       "id": "conversation-date-clock",

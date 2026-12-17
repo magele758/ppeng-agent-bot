@@ -3227,6 +3227,13 @@
       ]
     },
     {
+      "id": "context-snapshot-oracle",
+      "title": "模型上下文归一化快照",
+      "tests": [
+        "packages/core/test/context-snapshot-oracle.test.js"
+      ]
+    },
+    {
       "id": "conversation-date-clock",
       "title": "续聊时日期跟现在走，不跟历史里的旧日期走",
       "tests": [

@@ -2847,6 +2847,12 @@ Bot 页视觉与列表状态
 
 - `packages/core/test/context-send-ceiling.test.js`
 
+### context-snapshot-oracle
+
+模型上下文归一化快照
+
+- `packages/core/test/context-snapshot-oracle.test.js`
+
 ### conversation-date-clock
 
 续聊时日期跟现在走，不跟历史里的旧日期走

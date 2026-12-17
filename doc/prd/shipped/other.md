@@ -172,6 +172,19 @@ Fix:
 8. A saved fallback context window of exactly 32768 must be honored if the user saved it. Do not treat 32768 as an unsaved placeholder anymore (the old placeholder bug). Default when unset stays resolveMaxContextTokens (131072).
 No new RAW_AGENT_* feature flags. Acceptance-first, user asked to fix now, tests first.
 
+## context-snapshot-oracle
+模型上下文归一化快照
+
+实现模型上下文归一化快照渲染器与请求读取器（P1-3）。
+同一段将要送给模型的上下文，在工作目录、临时目录、UUID、会话号或时间戳不同时，可读快照必须逐字节一致。
+稳定系统文案只显示版本标签，不把全文写进快照；动态段只保留结构标签。
+工具默认只列出排序后的名字。记忆和工作日志默认收成标签，点名的关键标记可以保留。
+token 估算数字不进入快照。长工具结果收成字节标签，被省略的工具结果保留 stub 标记。
+技能附录和记忆只出现在用户侧记忆槽，不混进开头的系统提示。
+线上请求的开头系统提示是稳定版本标签，每轮变化的内容进入最新用户消息的 runtime_context，工具名清单与语义层一致。
+子会话第一轮看不到父会话原文，开场是委派任务，工具里没有 memory_set，但有检索工具。
+双档压缩交给摘要模型的入参含 tool-stub 标记，并保留预期的窗口结构。
+
 ## conversation-date-clock
 续聊时日期跟现在走，不跟历史里的旧日期走
 
