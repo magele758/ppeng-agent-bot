@@ -1,0 +1,34 @@
+id: cross-end-wire-golden
+title: 跨端流式协议与命令行冒烟
+status: implemented
+requirement: |
+  统一 SSE 解析与 ModelStreamChunk 跨端契约并补 Golden 与 CLI 冒烟。
+
+  参考 tmp/testing-audit/cli-web-ui-e2e-protocol.md，实施 P0 协议修复 F5 + P2-6 跨端协议 Golden + P1-5 极小变形（CLI 非交互冒烟）。
+
+  【必须完成】
+  1. 先写 acceptance/cross-end-wire-golden.yaml（status: approved -> 完工改 implemented，notes 含 assumedApproval: standing-order-2026-10-22）。
+  2. 补齐命令行客户端的流式事件契约：加上与内核一致的模型重试进度与助手消息已保存。
+  3. 对齐网页端与命令行端的 SSE 解析：对 CRLF/LF、半包切断在空行中间、非法 JSON、注释行、多事件连续帧产生字节/结构完全一致的事件输出。
+  4. 新增共享跨端 Golden：覆盖正文增量、推理增量、工具开始、工具参数增量、模型重试、流重置、助手已保存、界面卡片消息、结束，以及半包切片和非法 JSON 忽略；界面卡片覆盖创建、组件更新、删除，且目录标识符合规范。仅在显式要求重录时才重写 Golden。
+  5. 同一份 SSE Golden 驱动服务端写出、命令行解析、网页解析，三方严格一致；命令行事件种类覆盖内核定义的全部片段；同一份界面卡片 Golden 校验通过且目录标识一致。
+  6. 进程级非交互 CLI 冒烟：无参数 / 帮助 / 未知命令的退出码与用法文本。不依赖外部服务，不引入伪终端。
+notes: |
+  assumedApproval: standing-order-2026-10-22
+criteria:
+  - id: AC-1
+    given: 同一段对话流里混有 LF 与 CRLF、从空行中间切开的半包、注释行、非法数据和连续多条事件
+    when: 网页端和命令行端各自解析这段流
+    then: 两边得到的事件序列完全一致；注释和非法数据被忽略；合法事件按原顺序完整保留，不丢不重
+  - id: AC-2
+    given: 内核会推送正文增量、推理增量、工具开始、工具参数增量、重试进度、流重置、助手已保存、界面卡片和结束标记
+    when: 对照命令行客户端声明能接收的片段种类
+    then: 每一种都有对应声明，包括重试进度和助手消息已保存，不会静默少收某一种
+  - id: AC-3
+    given: 一张界面卡片先创建、再更新组件、最后删除，并带有约定的目录标识
+    when: 按整段卡片消息做校验
+    then: 校验通过，卡片使用的目录标识与约定目录标识相同，删除后这张卡片不再存在
+  - id: AC-4
+    given: 本机没有正在提供对话服务
+    when: 不带参数运行命令行、请求帮助，或输入不认识的命令
+    then: 立刻在输出里打印用法说明并以退出码 0 结束，进程不会一直等待服务

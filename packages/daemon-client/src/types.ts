@@ -26,8 +26,23 @@ export interface SessionSummary {
   title: string;
 }
 
-/** 会话流式事件（`event: model` 载荷），对齐 core `ModelStreamChunk`。 */
+/**
+ * 会话流式事件（`event: model` 载荷）。判别式与 `packages/agent-loop` 的
+ * `ModelStreamChunk` 对齐，但类型在本包内联，避免 CLI 依赖 `@ppeng/agent-core`。
+ */
 export type ModelStreamChunk =
+  | {
+      type: 'model_retry';
+      phase: 'waiting' | 'requesting' | 'switching' | 'recovered' | 'failed' | 'cancelled';
+      model: string;
+      retry: number;
+      maxRetries: number;
+      /** 本次模型调用的实际请求数，含更早的备用候选。 */
+      requests: number;
+      message: string;
+      reason: 'temporary' | 'exhausted' | 'wait_limit' | 'permanent';
+      delayMs?: number;
+    }
   | { type: 'text_delta'; text: string }
   | { type: 'reasoning_delta'; text: string }
   | { type: 'tool_call_start'; toolCallId: string; name: string }
@@ -35,4 +50,6 @@ export type ModelStreamChunk =
   | { type: 'a2ui_message'; surfaceId: string; envelope: unknown }
   /** 上一次 `done` 之后流出的内容作废（重试 / 切换备用模型），随后整轮重新流式输出。 */
   | { type: 'stream_reset'; reason: 'retry' | 'fallback' }
+  /** 助手消息已落库后才发出，携带持久化 messageId。 */
+  | { type: 'assistant_saved'; messageId: string }
   | { type: 'done'; stopReason: 'end' | 'tool_use' };

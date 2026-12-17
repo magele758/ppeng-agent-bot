@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "catalogId": "https://a2ui.org/specification/v0_9/basic_catalog.json",
+  "messages": [
+    {
+      "version": "v0.9",
+      "createSurface": {
+        "surfaceId": "wire-golden",
+        "catalogId": "https://a2ui.org/specification/v0_9/basic_catalog.json"
+      }
+    },
+    {
+      "version": "v0.9",
+      "updateComponents": {
+        "surfaceId": "wire-golden",
+        "components": [
+          {
+            "id": "root",
+            "component": "Text",
+            "text": "wire golden"
+          }
+        ]
+      }
+    },
+    {
+      "version": "v0.9",
+      "deleteSurface": {
+        "surfaceId": "wire-golden"
+      }
+    }
+  ]
+}
