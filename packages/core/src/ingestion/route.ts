@@ -54,6 +54,18 @@ function safeFileName(fileName: string, index: number): string {
     .slice(0, 120)}`;
 }
 
+async function routeMediaFile(d: DecodedAttachment, ctx: RouteContext): Promise<StorageRoute> {
+  const buf = d.fetched.buffer;
+  if (!buf) return { mode: 'unsupported', reason: `${d.kind} 缺少字节` };
+  const { sessionId, attachmentId } = ctx.ports;
+  const relPath = attachmentId
+    ? originalPath(sessionId, attachmentId, d.fileName)
+    : `attachments/${sessionId}/${safeFileName(d.fileName, d.index)}`;
+  const saved = await ctx.ports.persistWorkspace(relPath, relPath, buf);
+  if (saved.ok === false) return { mode: 'workspace-failed', reason: saved.reason };
+  return { mode: 'media', relPath: saved.relPath };
+}
+
 export async function route(d: DecodedAttachment, ctx: RouteContext): Promise<ResolvedAttachment> {
   const decided = await decideRoute(d, ctx);
   return { ...d, route: decided };
@@ -145,7 +157,7 @@ async function decideRoute(d: DecodedAttachment, ctx: RouteContext): Promise<Sto
 
     case 'audio':
     case 'video':
-      return { mode: 'unsupported', reason: `媒体类型 ${d.kind} 需通过会话附件流入库` };
+      return routeMediaFile(d, ctx);
 
     default: {
       const _never: never = d.kind;

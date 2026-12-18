@@ -11,6 +11,21 @@ export interface SentAttachment {
   kind: string;
   uploadedAt: string;
   imageAssetId?: string;
+  mimeType?: string;
+  sizeBytes?: number;
+}
+
+function optionalCount(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'bigint') {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : undefined;
+  }
+  if (typeof value === 'string' && value.trim()) {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : undefined;
+  }
+  return undefined;
 }
 
 function parseStructureJson(raw: unknown): HeadStructure | undefined {
@@ -83,7 +98,7 @@ export class AttachmentStore {
     return this.db
       .prepare(
         `
-      SELECT a.id, a.file_name AS name, a.kind, a.created_at AS uploadedAt, a.image_asset_id AS imageAssetId, msg.seq
+      SELECT a.id, a.file_name AS name, a.kind, a.created_at AS uploadedAt, a.image_asset_id AS imageAssetId, a.mime_type AS mimeType, a.size_bytes AS sizeBytes, msg.seq
       FROM session_messages AS msg, json_each(msg.parts_json) AS part,
            json_each(part.value, '$.attachmentRefs') AS ref
       JOIN attachments a ON a.id = json_extract(ref.value, '$.id') AND a.session_id = msg.session_id
@@ -98,6 +113,8 @@ export class AttachmentStore {
         kind: String(row.kind),
         uploadedAt: String(row.uploadedAt),
         imageAssetId: optionalString(row.imageAssetId),
+        mimeType: optionalString(row.mimeType),
+        sizeBytes: optionalCount(row.sizeBytes),
         seq: Number(row.seq)
       }));
   }
