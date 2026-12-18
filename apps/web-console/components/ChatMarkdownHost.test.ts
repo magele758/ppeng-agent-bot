@@ -1,64 +1,16 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
-import { translate } from '../lib/i18n/t.ts';
-import { zh } from '../lib/i18n/messages/zh/index.ts';
+import { createTsxModuleLoader } from '../test-utils/tsx-module-loader.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const webRoot = path.resolve(here, '..');
-const localRequire = createRequire(import.meta.url);
-const i18n = {
-  useI18n: () => ({
-    locale: 'zh' as const,
-    messages: zh,
-    setLocale: () => undefined,
-    t: (key: string, vars?: Record<string, string | number>) => translate(zh, key, vars)
-  })
-};
-const loaded = new Map<string, Record<string, unknown>>();
-
-function resolveFile(request: string): string {
-  const candidates = [request, `${request}.ts`, `${request}.tsx`, `${request}.js`, path.join(request, 'index.ts'), path.join(request, 'index.tsx')];
-  for (const candidate of candidates) {
-    if (existsSync(candidate) && !candidate.endsWith('.css')) return candidate;
-  }
-  throw new Error(`Cannot resolve ${request}`);
-}
+const loader = createTsxModuleLoader({ webRoot: path.resolve(here, '..') });
 
 function loadFile(file: string): Record<string, unknown> {
-  const resolved = path.resolve(file);
-  const cached = loaded.get(resolved);
-  if (cached) return cached;
-  if (resolved.endsWith('.css')) return {};
-  const compiled = ts.transpileModule(readFileSync(resolved, 'utf8'), {
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.CommonJS,
-      jsx: ts.JsxEmit.ReactJSX,
-      esModuleInterop: true
-    }
-  }).outputText;
-  const mod = { exports: {} as Record<string, unknown> };
-  loaded.set(resolved, mod.exports);
-  const requireFrom = (id: string) => requireId(resolved, id);
-  new Function('require', 'module', 'exports', compiled)(requireFrom, mod, mod.exports);
-  return mod.exports;
-}
-
-function requireId(fromFile: string, id: string): unknown {
-  if (id === 'react') return React;
-  if (id === 'react/jsx-runtime' || id === 'react/jsx-dev-runtime') return localRequire(id);
-  if (id === '@/lib/i18n' || id.startsWith('@/lib/i18n/')) return i18n;
-  if (id.endsWith('.css')) return {};
-  if (id.startsWith('@/')) return loadFile(resolveFile(path.join(webRoot, id.slice(2))));
-  if (id.startsWith('.')) return loadFile(resolveFile(path.resolve(path.dirname(fromFile), id)));
-  return localRequire(id);
+  return loader.load(file);
 }
 
 const host = loadFile(path.join(here, 'ChatMarkdownHost.tsx')) as {
@@ -69,7 +21,7 @@ const host = loadFile(path.join(here, 'ChatMarkdownHost.tsx')) as {
 
 const FRAME = '<div class="chat-md-code"><div class="chat-md-code__bar"><span class="chat-md-code__lang">typescript</span><button type="button" class="chat-md-code__copy" data-md-copy></button></div><pre><code class="language-typescript">const n = 1;</code></pre></div>';
 
-test('[AC:chat-reading#AC-3] withCopyLabels puts 复制代码 inside the empty copy button and finishCodeCopy writes the code', () => {
+test('[AC:chat-reading#AC-3] [AC:web-console-component-coverage#AC-2] withCopyLabels puts 复制代码 inside the empty copy button and finishCodeCopy writes the code', () => {
   const labeled = host.withCopyLabels(FRAME, '复制代码');
   assert.match(labeled, /<button type="button" class="chat-md-code__copy" data-md-copy>复制代码<\/button>/);
   assert.equal(labeled.includes('data-md-copy></button>'), false);

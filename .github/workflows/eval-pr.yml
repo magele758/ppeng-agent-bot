@@ -1,0 +1,123 @@
+# Path-filtered paired compare against the pull request merge-base.
+# A blocker means the baseline itself is imperfect and must not fail the pull request.
+# invalid (unknown case, duplicate trial, tools not offered, infrastructure) and
+# regression (baseline passed, candidate degraded) both fail the check.
+name: Eval PR regression
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - packages/core/src/model/prompt-builder.ts
+      - packages/core/src/tools/**
+      - packages/core/src/bots/**
+      - scripts/agent-eval/**
+      - scripts/agent-eval/quality-cases/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eval-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    name: Paired eval against merge-base
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: node scripts/build-workspace.mjs
+      - name: Detect eval credentials
+        id: creds
+        env:
+          RAW_AGENT_API_KEY: ${{ secrets.RAW_AGENT_API_KEY }}
+          HARNESS_EVAL_API_KEY: ${{ secrets.HARNESS_EVAL_API_KEY }}
+        run: |
+          if [ -n "$RAW_AGENT_API_KEY" ] || [ -n "$HARNESS_EVAL_API_KEY" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "Eval credentials are not configured; skipping paired compare."
+          fi
+      - name: Checkout merge-base baseline
+        if: steps.creds.outputs.ready == 'true'
+        run: |
+          set -euo pipefail
+          merge_base="$(git merge-base HEAD "${{ github.event.pull_request.base.sha }}")"
+          echo "merge_base=$merge_base" >> "$GITHUB_ENV"
+          git worktree add --detach "$RUNNER_TEMP/eval-baseline" "$merge_base"
+      - name: Build merge-base baseline
+        if: steps.creds.outputs.ready == 'true'
+        working-directory: ${{ runner.temp }}/eval-baseline
+        run: |
+          set -euo pipefail
+          node scripts/install-frozen.mjs
+          node scripts/build-workspace.mjs
+      - name: Paired compare
+        if: steps.creds.outputs.ready == 'true'
+        env:
+          RAW_AGENT_API_KEY: ${{ secrets.RAW_AGENT_API_KEY }}
+          HARNESS_EVAL_API_KEY: ${{ secrets.HARNESS_EVAL_API_KEY }}
+          RAW_AGENT_BASE_URL: ${{ secrets.RAW_AGENT_BASE_URL }}
+          RAW_AGENT_MODEL_NAME: ${{ secrets.RAW_AGENT_MODEL_NAME }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RAW_AGENT_API_KEY:-}" ] && [ -n "${HARNESS_EVAL_API_KEY:-}" ]; then
+            export RAW_AGENT_API_KEY="$HARNESS_EVAL_API_KEY"
+          fi
+          run_compare() {
+            local config="$1"
+            local out="$2"
+            node scripts/agent-eval/compare.mjs \
+              --config "$config" \
+              --baseline-root "$RUNNER_TEMP/eval-baseline" \
+              --candidate-root "$GITHUB_WORKSPACE" \
+              --out "$out" || true
+          }
+          run_compare scripts/agent-eval/experiments/session-regression.json "$RUNNER_TEMP/eval-pr-regression"
+          run_compare scripts/agent-eval/experiments/session-capability.json "$RUNNER_TEMP/eval-pr-capability"
+      - name: Fail on invalid or regression
+        if: steps.creds.outputs.ready == 'true'
+        run: |
+          set -euo pipefail
+          node --input-type=module -e '
+          import { readFileSync, existsSync } from "node:fs";
+          import { pullRequestEvalFailed } from "./scripts/agent-eval/quality.mjs";
+          let fail = false;
+          for (const path of process.argv.slice(1)) {
+            if (!existsSync(path)) {
+              console.error("missing compare report: " + path);
+              fail = true;
+              continue;
+            }
+            const report = JSON.parse(readFileSync(path, "utf8"));
+            if (report.verdict === "blocked") {
+              console.log(path + ": blocker: baseline itself is imperfect; not failing the pull request");
+              continue;
+            }
+            if (pullRequestEvalFailed(report) || report.verdict === "regressed") {
+              if (report.verdict === "invalid") {
+                const reasons = Array.isArray(report.invalid) ? report.invalid.join("; ") : "invalid report";
+                console.error(path + ": invalid: " + reasons);
+              } else {
+                const reasons = Array.isArray(report.regressions) ? report.regressions.join("; ") : "";
+                console.error(path + ": regression: baseline passed and the candidate degraded" + (reasons ? ": " + reasons : ""));
+              }
+              fail = true;
+              continue;
+            }
+            console.log(path + ": verdict=" + report.verdict);
+          }
+          process.exit(fail ? 1 : 0);
+          ' "$RUNNER_TEMP/eval-pr-regression/report.json" "$RUNNER_TEMP/eval-pr-capability/report.json"

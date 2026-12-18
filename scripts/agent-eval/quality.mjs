@@ -1,6 +1,9 @@
 /** Objective graders and paired, per-task reliability comparisons. No LLM self-grading. */
 import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { gradeBotEvidence } from './bot-quality.mjs';
 
 export const hash = value => createHash('sha256').update(typeof value === 'string' ? value : JSON.stringify(value)).digest('hex');
@@ -32,6 +35,7 @@ export function validateSuite(suite) {
   for (const c of suite) {
     if (typeof c.id !== 'string' || !/^[a-z0-9_-]+$/.test(c.id) || ids.has(c.id)) throw new Error('case IDs must be unique safe strings');
     ids.add(c.id);
+    assertCaseStability(c);
     if (!c.category || !Array.isArray(c.turns) || !c.turns.length || c.turns.some(x => typeof x !== 'string' || !x.trim())) throw new Error(`invalid task: ${c.id}`);
     if (!c.expected || !['exact', 'json', 'state'].some(key => Object.hasOwn(c.expected, key))) throw new Error(`case has no outcome grader: ${c.id}`);
     for (const key of Object.keys(c.expected)) {
@@ -219,15 +223,64 @@ function checkedPolicy(overrides) {
   return policy;
 }
 
-function recordFaults(record, suite, trials, seen) {
-  const key = `${record.caseId}/${record.trial}/${record.variant}`;
-  const faults = [];
-  if (seen.has(key) || !['baseline', 'candidate'].includes(record.variant) || !suite.some(c => c.id === record.caseId) || !Number.isInteger(record.trial) || record.trial < 0 || record.trial >= trials) faults.push(`invalid/duplicate record: ${key}`);
+function recordKey(record) {
+  return `${record.caseId}/${record.trial}/${record.variant}`;
+}
+
+function acceptedVariant(variant) {
+  return variant === 'baseline' || variant === 'candidate';
+}
+
+function acceptedTrial(trial, trials) {
+  return Number.isInteger(trial) && trial >= 0 && trial < trials;
+}
+
+function unknownCaseFaults(record, suiteIds) {
+  if (suiteIds.has(record.caseId)) return [];
+  return [`unknown case: ${record.caseId}`];
+}
+
+/** Variant, trial range, (caseId, variant, trial) uniqueness, and non-infra grade apply to every record. */
+function structuralRecordFaults(record, trials, seen) {
+  const key = recordKey(record);
+  const duplicate = seen.has(key);
   seen.add(key);
+  const faults = [];
+  if (duplicate || !acceptedVariant(record.variant) || !acceptedTrial(record.trial, trials)) {
+    faults.push(`invalid/duplicate record: ${key}`);
+  }
+  if (!record.infrastructureError && typeof record.pass !== 'boolean') {
+    faults.push(`missing grade: ${key}`);
+  }
+  return faults;
+}
+
+/** Infrastructure and tool-offer faults stay on the gated report only. */
+function gatedRecordFaults(record) {
+  const key = recordKey(record);
+  const faults = [];
   if (record.infrastructureError) faults.push(`infrastructure: ${key}`);
   if (typeof record.pass !== 'boolean') faults.push(`missing grade: ${key}`);
   if (Array.isArray(record.failures) && record.failures.includes('tools not offered')) faults.push(`tools not offered: ${key}`);
   return faults;
+}
+
+function suiteCaseIds(split) {
+  const ids = new Set(split.gatedIds);
+  for (const task of split.incubating) ids.add(task.id);
+  return ids;
+}
+
+function collectRecordInvalid(records, split, trials) {
+  const invalid = [];
+  const seen = new Set();
+  const suiteIds = suiteCaseIds(split);
+  for (const record of records) {
+    invalid.push(...unknownCaseFaults(record, suiteIds));
+    invalid.push(...structuralRecordFaults(record, trials, seen));
+  }
+  for (const record of recordsForCases(records, split.gatedIds)) invalid.push(...gatedRecordFaults(record));
+  return invalid;
 }
 
 function pairCase(task, records, trials) {
@@ -248,10 +301,12 @@ function sampleSizeFindings(suiteLength, trials, policy) {
   return uncertain;
 }
 
-function rateFindings(summary, byCategory, policy) {
+function rateFindings(summary, byCategory, policy, counts) {
   const regressions = [], uncertain = [];
   if (summary && summary.baselinePassRate < policy.minBaselinePassRate) uncertain.push('baseline floor not met; first calibrate tasks/grader/model');
   if (summary && summary.candidatePassRate < summary.baselinePassRate - policy.nonInferiorityMargin) regressions.push('overall observed success rate regression');
+  const fisher = fisherRegression(summary, counts);
+  if (fisher) regressions.push(fisher);
   if (summary && summary.deltaInterval[0] < -policy.nonInferiorityMargin) uncertain.push('overall non-inferiority not established');
   for (const [category, s] of Object.entries(byCategory)) if (s) {
     if (s.candidatePassRate < s.baselinePassRate - policy.maxCategoryDrop) regressions.push(`category regression: ${category}`);
@@ -290,26 +345,259 @@ export function compareQuality(suite, records, { trials, policy: overrides = {},
   validateSuite(suite);
   if (!Number.isInteger(trials) || trials < 1) throw new Error('trials must be a positive integer');
   const policy = checkedPolicy(overrides);
-  const invalid = [], regressions = [], blockers = [], pairs = [];
-  const seen = new Set();
-  for (const record of records) invalid.push(...recordFaults(record, suite, trials, seen));
-  for (const task of suite) {
-    const row = pairCase(task, records, trials);
+  const split = splitIncubating(suite);
+  const gated = split.gated;
+  const invalid = collectRecordInvalid(records, split, trials);
+  const regressions = [], blockers = [], pairs = [];
+  const gatedRecords = recordsForCases(records, split.gatedIds);
+  for (const task of gated) {
+    const row = pairCase(task, gatedRecords, trials);
     if (row.invalid) { invalid.push(row.invalid); continue; }
     pairs.push(row.pair);
     if (row.regression) regressions.push(row.regression);
     if (row.blocker) blockers.push(row.blocker);
   }
-  const categories = [...new Set(suite.map(c => c.category))];
+  const categories = [...new Set(gated.map(c => c.category))];
   const family = categories.length + 1;
   const summary = pairedSummary(pairs, family);
   const byCategory = Object.fromEntries(categories.map(category => [category, pairedSummary(pairs.filter(p => p.category === category), family)]));
-  const rates = rateFindings(summary, byCategory, policy);
-  const budget = metricBudgets(records, policy);
-  const uncertain = [...sampleSizeFindings(suite.length, trials, policy), ...rates.uncertain, ...budget.uncertain];
+  const rates = rateFindings(summary, byCategory, policy, pooledPassCounts(gatedRecords));
+  const budget = metricBudgets(gatedRecords, policy);
+  const uncertain = [...sampleSizeFindings(gated.length, trials, policy), ...rates.uncertain, ...budget.uncertain];
   regressions.push(...rates.regressions, ...budget.regressions);
   const verdict = qualityVerdict(summary, { invalid, regressions, blockers, uncertain });
   return { schemaVersion: 1, evaluationKind: simulation ? 'simulation' : 'live', verdict,
     promotionEligible: !simulation && ['improved', 'non_inferior'].includes(verdict),
-    invalid, regressions, blockers, uncertain, policy, summary, byCategory, metrics: budget.metrics, pairs };
+    invalid, regressions, blockers, uncertain, policy, summary, byCategory, metrics: budget.metrics, pairs,
+    incubating: incubatingStats(split.incubating, records, trials) };
+}
+
+const FLOOR_REPORTS = [
+  'doc/eval-results/2026-11-04-session-regression-floor.json',
+  'doc/eval-results/2026-11-04-session-capability-floor.json',
+];
+const DISCRETE_SCORES = [0, 33, 66, 100];
+let floorCaseIds;
+
+function assertCaseStability(task) {
+  if (task.stability === undefined) return;
+  if (task.stability === 'credible' || task.stability === 'incubating') return;
+  throw new Error(`invalid stability: ${task.id}`);
+}
+
+/** Every id in the frozen session floors stays on the gate. Incubating cannot opt them out. */
+export function frozenFloorCaseIds() {
+  if (floorCaseIds) return floorCaseIds;
+  const ids = new Set();
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+  for (const relativePath of FLOOR_REPORTS) {
+    const report = JSON.parse(readFileSync(resolve(root, relativePath), 'utf8'));
+    for (const row of report.cases ?? []) if (typeof row.caseId === 'string') ids.add(row.caseId);
+  }
+  floorCaseIds = ids;
+  return ids;
+}
+
+function isIncubating(task, floorIds) {
+  return task.stability === 'incubating' && task.critical !== true && !floorIds.has(task.id);
+}
+
+function splitIncubating(suite) {
+  const floorIds = frozenFloorCaseIds();
+  const incubating = [];
+  const gated = [];
+  for (const task of suite) {
+    if (isIncubating(task, floorIds)) incubating.push(task);
+    else gated.push(task);
+  }
+  return { incubating, gated, gatedIds: new Set(gated.map(task => task.id)) };
+}
+
+function recordsForCases(records, ids) {
+  return records.filter(record => ids.has(record.caseId));
+}
+
+function pooledPassCounts(records) {
+  const tally = variant => {
+    const rows = records.filter(record => record.variant === variant && typeof record.pass === 'boolean');
+    return { pass: rows.filter(record => record.pass).length, total: rows.length };
+  };
+  const baseline = tally('baseline');
+  const candidate = tally('candidate');
+  return { basePass: baseline.pass, baseTotal: baseline.total, candPass: candidate.pass, candTotal: candidate.total };
+}
+
+function incubatingStats(tasks, records, trials) {
+  const ids = tasks.map(task => task.id);
+  const rows = recordsForCases(records, new Set(ids));
+  const pairs = [];
+  const issues = [];
+  for (const task of tasks) {
+    const row = pairCase(task, rows, trials);
+    if (row.invalid) issues.push(row.invalid);
+    else if (row.pair) pairs.push(row.pair);
+  }
+  return { tasks: ids.length, ids, pairs, issues, summary: pairedSummary(pairs, 1), excludedFromGate: true };
+}
+
+export const FISHER_REGRESSION = 'overall one-sided Fisher regression';
+
+function logBinom(n, k) {
+  if (k < 0 || k > n) return Number.NEGATIVE_INFINITY;
+  const choose = Math.min(k, n - k);
+  let sum = 0;
+  for (let i = 1; i <= choose; i += 1) sum += Math.log(n - choose + i) - Math.log(i);
+  return sum;
+}
+
+function logSumExp(logs) {
+  let max = Number.NEGATIVE_INFINITY;
+  for (const value of logs) if (value > max) max = value;
+  if (max === Number.NEGATIVE_INFINITY) return 0;
+  let sum = 0;
+  for (const value of logs) sum += Math.exp(value - max);
+  const probability = Math.exp(max) * sum;
+  if (probability < 0) return 0;
+  if (probability > 1) return 1;
+  return probability;
+}
+
+function assertFisherCounts(basePass, baseTotal, candPass, candTotal) {
+  const counts = [basePass, baseTotal, candPass, candTotal];
+  if (counts.some(count => !Number.isInteger(count) || count < 0)) throw new Error('Fisher counts must be non-negative integers');
+  if (basePass > baseTotal || candPass > candTotal) throw new Error('Fisher passes exceed totals');
+}
+
+/** One-sided Fisher exact p: candidate passes at or below the observed table, margins fixed. */
+export function oneSidedFisherPValue(basePass, baseTotal, candPass, candTotal) {
+  assertFisherCounts(basePass, baseTotal, candPass, candTotal);
+  const total = baseTotal + candTotal;
+  if (total === 0 || candTotal === 0) return 1;
+  const passMargin = basePass + candPass;
+  const lowest = Math.max(0, passMargin - baseTotal);
+  const highest = Math.min(passMargin, candTotal);
+  const logDenom = logBinom(total, candTotal);
+  const logs = [];
+  for (let passes = lowest; passes <= Math.min(highest, candPass); passes += 1) {
+    logs.push(logBinom(passMargin, passes) + logBinom(total - passMargin, candTotal - passes) - logDenom);
+  }
+  return logSumExp(logs);
+}
+
+function fisherRegression(summary, counts) {
+  if (!summary || !counts) return null;
+  if (!(summary.candidatePassRate < summary.baselinePassRate)) return null;
+  if (!(counts.baseTotal > 0 && counts.candTotal > 0)) return null;
+  if (!(oneSidedFisherPValue(counts.basePass, counts.baseTotal, counts.candPass, counts.candTotal) < 0.05)) return null;
+  return FISHER_REGRESSION;
+}
+
+/** True when live model-identity evidence is missing or inconsistent across required records. */
+export function liveModelIdentityInvalid(suite, records) {
+  const split = splitIncubating(suite);
+  const checked = records.filter(record => split.gatedIds.has(record?.caseId) || !record?.infrastructureError);
+  const liveModels = checked.map(record => record.model).filter(Boolean);
+  return liveModels.length !== checked.length || new Set(liveModels.map(model => hash(model))).size !== 1;
+}
+
+/** A pull request fails when the paired report is invalid or a regression. A blocker does not. */
+export function pullRequestEvalFailed(report) {
+  return report?.verdict === 'regressed' || report?.verdict === 'invalid';
+}
+
+function discreteScore(passes) {
+  if (!Number.isInteger(passes) || passes < 0 || passes > 3) return null;
+  return DISCRETE_SCORES[passes];
+}
+
+function assertNightlyHistory(history) {
+  if (!history || typeof history !== 'object' || Array.isArray(history)) throw new Error('nightly history must be an object');
+  if (!Array.isArray(history.nights) || history.nights.length === 0) throw new Error('nightly history needs nights');
+  for (const night of history.nights) {
+    if (!night || typeof night.model !== 'string' || night.model.length === 0) throw new Error('each night needs a locked model name');
+    if (!night.passes || typeof night.passes !== 'object' || Array.isArray(night.passes)) throw new Error('each night needs a passes map');
+  }
+}
+
+function orderedNights(nights) {
+  const dated = nights.every(night => typeof night.date === 'string' && night.date);
+  if (!dated) return [...nights];
+  return [...nights].sort((left, right) => left.date < right.date ? -1 : left.date > right.date ? 1 : 0);
+}
+
+function derivedCases(nights) {
+  const ids = new Set();
+  for (const night of nights) for (const id of Object.keys(night.passes)) ids.add(id);
+  return [...ids].sort().map(id => ({ id }));
+}
+
+function caseRoster(history, nights, floorIds) {
+  const listed = Array.isArray(history.cases) && history.cases.length > 0;
+  const source = listed ? history.cases : derivedCases(nights);
+  return source.map(item => ({
+    id: item.id,
+    floor: item.floor === true || floorIds.has(item.id),
+    critical: item.critical === true,
+  }));
+}
+
+function trailingPerfect(nights, caseId, lockedModel) {
+  let streak = 0;
+  for (let index = nights.length - 1; index >= 0; index -= 1) {
+    const night = nights[index];
+    if (night.model !== lockedModel || night.passes[caseId] !== 3) break;
+    streak += 1;
+  }
+  return streak;
+}
+
+function windowPassRate(nights, caseId) {
+  let passes = 0;
+  for (const night of nights) {
+    const value = night.passes[caseId];
+    if (!Number.isInteger(value) || value < 0 || value > 3) return null;
+    passes += value;
+  }
+  return passes / (nights.length * 3);
+}
+
+function contributionGate(nights, caseId, protectedCase) {
+  if (protectedCase) return 'regression';
+  const window = nights.slice(-6);
+  if (window.length < 6) return 'uncertain';
+  const latest = window[window.length - 1].passes[caseId];
+  if (!Number.isInteger(latest) || latest < 2) return 'uncertain';
+  const rate = windowPassRate(window, caseId);
+  if (rate == null || rate < 0.8) return 'uncertain';
+  return 'regression';
+}
+
+function evaluateCaseRow(item, nights, lockedModel) {
+  if (typeof item.id !== 'string' || item.id.length === 0) throw new Error('case id required');
+  const scores = nights.map(night => discreteScore(night.passes[item.id]));
+  const promoted = trailingPerfect(nights, item.id, lockedModel) >= 7;
+  const gate = contributionGate(nights, item.id, item.floor || item.critical);
+  return {
+    id: item.id,
+    floor: item.floor,
+    critical: item.critical,
+    scores,
+    stability: promoted ? 'credible' : 'incubating',
+    gate,
+  };
+}
+
+export function evaluateEvalCredibility(nightlyHistory) {
+  assertNightlyHistory(nightlyHistory);
+  const nights = orderedNights(nightlyHistory.nights);
+  const lockedModel = typeof nightlyHistory.lockedModel === 'string' && nightlyHistory.lockedModel
+    ? nightlyHistory.lockedModel
+    : nights[nights.length - 1].model;
+  const rows = caseRoster(nightlyHistory, nights, frozenFloorCaseIds()).map(item => evaluateCaseRow(item, nights, lockedModel));
+  return {
+    lockedModel,
+    cases: rows,
+    regressions: rows.filter(row => row.gate === 'regression').map(row => row.id),
+    uncertain: rows.filter(row => row.gate === 'uncertain').map(row => row.id),
+  };
 }

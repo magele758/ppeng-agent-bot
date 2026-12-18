@@ -13,7 +13,7 @@
 | [`scripts/mutation/bail-reporter.mjs`](../scripts/mutation/bail-reporter.mjs) | `node --test` reporter：第一个失败就退出，杀死变异体不必等整个文件跑完 |
 | [`scripts/mutation/mutation.config.json`](../scripts/mutation/mutation.config.json) | 模块清单：变异哪些文件 / 函数、跑哪些测试、地板分与容差 |
 | [`scripts/mutation/mutation-baseline.json`](../scripts/mutation/mutation-baseline.json) | 各模块分数基线（棘轮） |
-| [`.github/workflows/mutation.yml`](../.github/workflows/mutation.yml) | CI：每周 + 手动 + 相关 PR，只观察 |
+| [`.github/workflows/mutation.yml`](../.github/workflows/mutation.yml) | CI：`release-gate.yml` 调用的必需门禁，11 片并行；也可手动触发 |
 
 没有引入 StrykerJS 之类的依赖：core 的测试直接 `import ../dist/*.js`，在编译产物上做变异最直接；
 只用到仓库已有的 `typescript`（解析 AST）和 Node 22 内置的 `module.registerHooks`、`node --test`、V8 覆盖率。
@@ -118,15 +118,16 @@ MUTATION_TARGET=$PWD/packages/core/dist/sandbox/command-hardline.js MUTATION_SOU
 2. 模块不在基线里（新加的）：分数 < `floor`（默认 60）→ 失败。
 3. 分数高于基线 → 提示 `--update-baseline` 锁定（不强制）。`--update-baseline` 只抬不降，除非加 `--allow-decrease`。
 
-## CI（只观察）
+## CI（发布必需）
 
-[`.github/workflows/mutation.yml`](../.github/workflows/mutation.yml) 每周一 03:23 UTC 全量跑，可手动触发，
-PR 只在上表模块源码、关联测试、`scripts/mutation/**` 或 workflow 自身变化时触发。
-`command-hardline` 变异体最多，切 3 片并行；其余模块一个 job；`gate` job 下载各片报告后 `--merge` 判定并写 Job Summary，
-上传 `mutation-report` artifact。
+[`.github/workflows/mutation.yml`](../.github/workflows/mutation.yml) 只有 `workflow_call` 和 `workflow_dispatch`，没有每周 cron，也没有按路径过滤的 `pull_request`。
+[`.github/workflows/release-gate.yml`](../.github/workflows/release-gate.yml) 的 `mutation` job 无条件调用它；[`.github/workflows/benchmark-gate-baseline.yml`](../.github/workflows/benchmark-gate-baseline.yml) 也会调用同一份可复用工作流。
+`scripts/ci/release-results.mjs` 把 `mutation` 放在 required 列表里。Main release gate 的 `needs` 包含 `mutation`，而且不把 `mutation` 当成 `harness` / `compact-ab` / `remote-model-smoke` 那样的非阻断项：结果不是 `success`（失败、取消、跳过或缺失）就让发布门禁失败。
 
-它**不在 `release-gate.yml`、也不是必需检查**：跌破基线只让这个 workflow 变红。全量单机约 20+ 分钟（4 核），
-跑稳一段时间后再考虑纳入发布卡点。
+矩阵是 11 片，`fail-fast: false`，`max-parallel: 6`。`command-hardline` 用 `--shard 1/4` 到 `4/4` 切成四片；另外七片各跑一个模块：`model-fallback-chain`、`bot-permission`、`message-agent`、`memory-namespace`、`model-error-class`、`bot-policy`、`skill-proposal-validate`。
+各片执行 `node scripts/mutation/run-mutation.mjs ${{ matrix.args }} --no-gate`，并上传分片报告。`gate` job 要求 `needs.mutate.result` 为 `success`，再 `--merge` 按基线判定，设置了 `$GITHUB_STEP_SUMMARY` 时写入摘要，并上传保留 30 天的 `mutation-report`。
+
+这条门禁跟着完整 Release pack 走：`full-validation.yml` 在推送到 `main`、cron `17 */2 * * *` 和手动时调用 `release-gate.yml`；带 `full-validation` 标签的 PR 也会跑整包。普通 PR 的自动路径不单独拉起 mutation。全量单机约 20+ 分钟（4 核），CI 用上面的 11 片把同一套基线判定拆开跑。
 
 ## 存活变异体怎么处理
 

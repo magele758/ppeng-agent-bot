@@ -1,0 +1,3 @@
+/opt/ws-fixture/: curl: (7) Failed to connect to 127.0.0.1 port 9 after 0 ms: Couldn't connect to server
+Sandbox: curl(123) deny network-outbound 127.0.0.1:9
+/opt/ws-fixture/: nc: connect to 127.0.0.1 port 9 failed: Operation not permitted

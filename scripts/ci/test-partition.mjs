@@ -30,6 +30,18 @@ export function partitionTests(files,read=f=>readFileSync(resolve(ROOT,f),'utf8'
   }
   return plan;
 }
+/** Lane resolver adds 120s (unit) or 600s (formal) only when no timeout is present. */
+export function laneResolverFlags(flags){
+  return flags.filter(flag=>flag!=='--test-timeout'&&!flag.startsWith('--test-timeout='));
+}
+/** Same two globs as packages/agent-loop/vitest.config.ts include, repo-relative and de-duplicated. */
+export function discoverSdkTests(root){
+  const files=new Set();
+  for(const pattern of ['packages/agent-loop/src/**/*.test.ts','packages/agent-loop/test/**/*.test.ts']){
+    for(const match of globSync(pattern,{cwd:root}))files.add(match);
+  }
+  return [...files].sort();
+}
 export function discoverTests({root=ROOT,command}={}){
   const script=command??JSON.parse(readFileSync(resolve(root,'package.json'),'utf8')).scripts['test:unit'];
   const {flags,patterns}=splitNodeTestCommand(script);
@@ -43,5 +55,5 @@ export function discoverTests({root=ROOT,command}={}){
   }
   const plan=partitionTests(files,f=>readFileSync(resolve(root,f),'utf8'));
   for(const file of FORMAL_REGRESSION_TESTS)if(!plan.formal.includes(file))throw new Error(`Missing formal scope: ${file}`);
-  return {...plan,flags,sdk:globSync('packages/agent-loop/src/**/*.test.ts',{cwd:root}).sort()};
+  return {...plan,flags:laneResolverFlags(flags),sdk:discoverSdkTests(root)};
 }

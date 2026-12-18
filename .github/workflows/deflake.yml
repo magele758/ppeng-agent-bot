@@ -1,0 +1,131 @@
+# Manual deflake. One isolated round per repeat, no retry, do not stop at the first failure.
+name: Deflake
+on:
+  workflow_dispatch:
+    inputs:
+      runner_kind:
+        description: Test runner
+        type: choice
+        options:
+          - node
+          - vitest
+          - playwright
+        default: node
+      test_target:
+        description: Test file or project-relative target
+        type: string
+        required: true
+      repeats:
+        description: Isolated rounds. Retries stay off and a failed round does not stop the rest.
+        type: string
+        default: "10"
+permissions:
+  contents: read
+jobs:
+  deflake:
+    name: Deflake
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install Playwright browsers
+        if: inputs.runner_kind == 'playwright'
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Run isolated rounds
+        env:
+          DEFLAKE_RUNNER_KIND: ${{ inputs.runner_kind }}
+          DEFLAKE_TEST_TARGET: ${{ inputs.test_target }}
+          DEFLAKE_REPEATS: ${{ inputs.repeats }}
+        run: |
+          node --input-type=module <<'EOF'
+          import { spawnSync } from 'node:child_process';
+          import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+          import { tmpdir } from 'node:os';
+          import { join } from 'node:path';
+
+          const kind = process.env.DEFLAKE_RUNNER_KIND;
+          const target = process.env.DEFLAKE_TEST_TARGET ?? '';
+          const repeats = Number(process.env.DEFLAKE_REPEATS);
+          if (!new Set(['node', 'vitest', 'playwright']).has(kind)) {
+            console.error(`[deflake] invalid runner_kind ${kind}`);
+            process.exit(2);
+          }
+          if (!target || target.startsWith('-')) {
+            console.error('[deflake] test_target is required');
+            process.exit(2);
+          }
+          if (!Number.isInteger(repeats) || repeats < 1 || repeats > 100) {
+            console.error('[deflake] repeats must be an integer from 1 to 100');
+            process.exit(2);
+          }
+          if (/(^|\s)--(retry|retries|test-retries)\b/.test(target)) {
+            console.error('[deflake] retries are disabled; do not pass retry flags in test_target');
+            process.exit(2);
+          }
+
+          function command() {
+            if (kind === 'node') {
+              return [process.execPath, ['--experimental-strip-types', '--test', '--test-timeout=120000', target]];
+            }
+            if (kind === 'vitest') {
+              return ['pnpm', ['--dir', 'packages/agent-loop', 'exec', 'vitest', 'run', target, '--retry=0']];
+            }
+            return ['pnpm', ['exec', 'playwright', 'test', target, '--retries=0']];
+          }
+
+          const rounds = [];
+          for (let round = 1; round <= repeats; round += 1) {
+            const dir = mkdtempSync(join(tmpdir(), `deflake-r${round}-`));
+            const started = Date.now();
+            let ok = false;
+            try {
+              const env = { ...process.env, TMPDIR: dir, TMP: dir, TEMP: dir };
+              for (const key of Object.keys(env)) {
+                if (key.startsWith('NODE_TEST_') || key === 'NODE_CHANNEL_FD') delete env[key];
+              }
+              const [cmd, args] = command();
+              const result = spawnSync(cmd, args, { env, stdio: 'inherit' });
+              ok = result.status === 0 && !result.error;
+            } finally {
+              rmSync(dir, { recursive: true, force: true });
+            }
+            const wallMs = Date.now() - started;
+            rounds.push({ round, ok, passRate: ok ? 1 : 0, firstFailRate: round === 1 && !ok ? 1 : 0, wallMs });
+            console.log(`[deflake] round ${round}/${repeats} ${ok ? 'pass' : 'fail'} wallMs=${wallMs}`);
+            // Keep going after a failed round. Retries stay off.
+          }
+          const passed = rounds.filter((round) => round.ok).length;
+          const passRate = passed / repeats;
+          const firstFailRate = rounds[0] && !rounds[0].ok ? 1 : 0;
+          const report = {
+            runnerKind: kind,
+            testTarget: target,
+            repeats,
+            retriesDisabled: true,
+            stopAtFirstFailure: false,
+            rounds,
+            passRate,
+            firstFailRate,
+          };
+          writeFileSync('deflake-report.json', `${JSON.stringify(report, null, 2)}\n`);
+          console.log(`[deflake] passRate=${passRate} firstFailRate=${firstFailRate} rounds=${repeats}`);
+          process.exit(passed === repeats ? 0 : 1);
+          EOF
+      - name: Upload deflake report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: deflake-report
+          path: deflake-report.json
+          if-no-files-found: warn
+          retention-days: 14

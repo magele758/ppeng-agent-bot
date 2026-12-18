@@ -1,8 +1,12 @@
-// Pure helpers for gate-health.mjs (unit-tested in scripts/test/gate-health-lib.test.mjs).
+// Helpers for gate-health.mjs (unit-tested in scripts/test/gate-health-lib.test.mjs).
+import fs from 'node:fs';
+import path from 'node:path';
 
 export const QUICK_CHECK = 'Quick gate';
 export const GATE_CHECK = 'Release gate / Main release gate';
 export const GATE_JOB_PREFIX = 'Release gate / ';
+export const MERGE_REQUIRED_CHECKS = ['Quick gate', 'Core unit tests', 'Main full health'];
+export const TRIGGER_EVENTS = ['push', 'pull_request', 'schedule', 'workflow_dispatch'];
 
 const FAILED = new Set(['failure', 'timed_out', 'startup_failure']);
 
@@ -78,6 +82,103 @@ export function aggregateRuns(summaries) {
     stepFailures: countBy(failing.flatMap((s) => s.failedSteps)),
     failedRuns: failing.map(({ id, url, title, scope, branch }) => ({ id, url, title, scope, branch }))
   };
+}
+
+/** Legacy `flaky-tests-*` plus current `validation-*-shard-*` lane artifacts. */
+export function isFlakyArtifactName(name) {
+  return typeof name === 'string' && (name.startsWith('flaky-tests-') || /^validation-.+-shard-/.test(name));
+}
+
+/** Old reports are top-level JSON. Shard artifacts keep the report under `flaky/`. */
+export function isFlakyReportFile(artifactName, relativePath) {
+  const rel = String(relativePath ?? '').replaceAll('\\', '/').replace(/^\.\//, '');
+  if (!rel.endsWith('.json')) return false;
+  if (String(artifactName).startsWith('flaky-tests-')) return !rel.includes('/');
+  if (isFlakyArtifactName(artifactName)) return /(^|\/)flaky\/[^/]+\.json$/.test(rel);
+  return false;
+}
+
+export function listFlakyReportFiles(root, artifactName) {
+  const found = [];
+  const walk = (dir) => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const abs = path.join(dir, ent.name);
+      if (ent.isDirectory()) walk(abs);
+      else if (isFlakyReportFile(artifactName, path.relative(root, abs))) {
+        found.push(path.relative(root, abs).replaceAll('\\', '/'));
+      }
+    }
+  };
+  walk(root);
+  found.sort();
+  return found;
+}
+
+export function triggerEvent(run) {
+  const event = run?.event;
+  if (event === 'pull_request' || event === 'pull_request_target') return 'pull_request';
+  if (TRIGGER_EVENTS.includes(event)) return event;
+  return 'other';
+}
+
+function emptyCheckTally() {
+  return { runs: 0, pass: 0, fail: 0, neutral: 0, missing: 0 };
+}
+
+function checkOutcome(jobs, name) {
+  const job = (jobs ?? []).find((item) => item.name === name);
+  return gateOutcome(job ? job.conclusion : null);
+}
+
+/** Tally the three merge checks separately for each trigger event. */
+export function aggregateTriggerChecks(entries) {
+  const byEvent = Object.fromEntries([...TRIGGER_EVENTS, 'other'].map((event) => [event, {
+    runs: 0,
+    checks: Object.fromEntries(MERGE_REQUIRED_CHECKS.map((name) => [name, emptyCheckTally()])),
+  }]));
+  for (const entry of entries) {
+    const bucket = byEvent[triggerEvent(entry)];
+    bucket.runs += 1;
+    for (const name of MERGE_REQUIRED_CHECKS) {
+      const tally = bucket.checks[name];
+      tally.runs += 1;
+      tally[entry.checks?.[name] ?? checkOutcome(entry.jobs, name)] += 1;
+    }
+  }
+  return byEvent;
+}
+
+/**
+ * `missing` = no parseable flaky report. `zero` = every parsed report has an empty flaky list.
+ * A window that mixes those is `mixed`, not a real zero.
+ */
+export function classifyFlakyRuns(runs) {
+  const byEvent = Object.fromEntries([...TRIGGER_EVENTS, 'other'].map((event) => [event, { missing: 0, zero: 0, flaky: 0 }]));
+  let missingRuns = 0;
+  let zeroRuns = 0;
+  let flakyRuns = 0;
+  for (const run of runs) {
+    const usable = (run.reports ?? []).filter((report) => report && Array.isArray(report.flaky));
+    let kind = 'missing';
+    if (usable.length && usable.some((report) => report.flaky.length > 0)) kind = 'flaky';
+    else if (usable.length) kind = 'zero';
+    byEvent[triggerEvent(run)][kind] += 1;
+    if (kind === 'missing') missingRuns += 1;
+    else if (kind === 'zero') zeroRuns += 1;
+    else flakyRuns += 1;
+  }
+  let evidence = 'missing';
+  if (flakyRuns > 0) evidence = 'present';
+  else if (zeroRuns > 0 && missingRuns === 0) evidence = 'zero';
+  else if (zeroRuns > 0 && missingRuns > 0) evidence = 'mixed';
+  return { evidence, missingRuns, zeroRuns, flakyRuns, byEvent };
+}
+
+/** Report-level evidence when per-run coverage was not attached. */
+export function flakyEvidenceKind(summary) {
+  if (!summary || summary.runsWithReports === 0) return 'missing';
+  if ((summary.occurrences ?? 0) === 0) return 'zero';
+  return 'present';
 }
 
 /** Merge retry-failed-tests.mjs JSON reports (one per artifact) into flaky statistics. */
@@ -156,6 +257,45 @@ function pct(rate) {
   return rate == null ? 'n/a' : `${(rate * 100).toFixed(1)}%`;
 }
 
+function renderTriggerChecks(byEvent) {
+  const lines = ['', 'Required checks by trigger (Quick gate, Core unit tests, Main full health):'];
+  for (const event of [...TRIGGER_EVENTS, 'other']) {
+    const bucket = byEvent[event];
+    lines.push(`  ${event}: ${bucket.runs} run(s)`);
+    for (const name of MERGE_REQUIRED_CHECKS) {
+      const tally = bucket.checks[name];
+      lines.push(`    ${name}: pass ${tally.pass}, fail ${tally.fail}, missing ${tally.missing}, neutral ${tally.neutral}`);
+    }
+  }
+  return lines;
+}
+
+function renderFlakyEvidence(flaky) {
+  const kind = flaky.coverage?.evidence ?? flaky.evidence ?? flakyEvidenceKind(flaky);
+  const lines = [`  evidence=${kind}`];
+  if (kind === 'missing') {
+    lines.push('  无制品/缺失: no parseable flaky report (not a real zero-flaky result)');
+    return lines;
+  }
+  if (kind === 'zero') {
+    lines.push('  真实 0 flaky: reports exist and every flaky list is empty');
+    return lines;
+  }
+  if (kind === 'mixed') {
+    lines.push('  无制品/缺失: some runs have no parseable flaky report');
+    lines.push('  真实 0 flaky: other runs have reports and empty flaky lists');
+    lines.push(`  missingRuns=${flaky.coverage?.missingRuns ?? 0} zeroRuns=${flaky.coverage?.zeroRuns ?? 0} flakyRuns=${flaky.coverage?.flakyRuns ?? 0}`);
+    return lines;
+  }
+  if (flaky.coverage?.missingRuns) lines.push(`  无制品/缺失: ${flaky.coverage.missingRuns} run(s) had no parseable flaky report`);
+  if (flaky.coverage?.zeroRuns) lines.push(`  真实 0 flaky: ${flaky.coverage.zeroRuns} run(s) reported an empty flaky list`);
+  lines.push(
+    `  ${flaky.occurrences} flaky file occurrence(s) in ${flaky.runsWithFlaky}/${flaky.runsWithReports} run(s) with reports; ${flaky.failedTwice} file(s) failed twice`
+  );
+  for (const item of flaky.byTest.slice(0, 10)) lines.push(`  ${item.count}× ${item.name}`);
+  return lines;
+}
+
 function tallyLine(label, t) {
   return `  ${label.padEnd(6)} ${pct(t.passRate).padStart(6)}  (pass ${t.pass}, fail ${t.fail}, cancelled/skipped ${t.neutral}, no gate job ${t.missing}; ${t.runs} runs)`;
 }
@@ -174,20 +314,19 @@ export function renderText(report) {
     lines.push('', 'Failed gate runs:');
     for (const r of aggregate.failedRuns) lines.push(`  [${r.scope}] ${r.branch}: ${r.title} — ${r.url}`);
   }
-  lines.push('', 'Flaky unit tests (from flaky-tests-* artifacts):');
+  lines.push('', 'Flaky unit tests (from flaky-tests-* and validation-*-shard-* artifacts):');
   if (!flaky) lines.push('  (artifact download skipped)');
-  else if (flaky.runsWithReports === 0) lines.push('  no flaky-tests artifacts in these runs yet');
-  else {
-    lines.push(
-      `  ${flaky.occurrences} flaky file occurrence(s) in ${flaky.runsWithFlaky}/${flaky.runsWithReports} run(s) with reports; ${flaky.failedTwice} file(s) failed twice`
-    );
-    for (const f of flaky.byTest.slice(0, 10)) lines.push(`  ${f.count}× ${f.name}`);
-  }
+  else lines.push(...renderFlakyEvidence(flaky));
+  if (report.checksByEvent) lines.push(...renderTriggerChecks(report.checksByEvent));
   lines.push('', `Branch protection on ${meta.branch}:`);
   const req = { required: 'yes', 'not-required': 'NO', unknown: 'unknown' }[protection.status];
   lines.push(`  "${protection.checkedContext ?? GATE_CHECK}" required: ${req}${protection.viaRuleset ? ' (via ruleset)' : ''}`);
   lines.push(`  protected: ${protection.protectedBranch ?? 'unknown'}; up-to-date required: ${protection.strict ?? 'unknown'}`);
   lines.push(`  required checks: ${protection.requiredChecks.length ? protection.requiredChecks.join(', ') : '(none)'}`);
+  lines.push('  merge required checks:');
+  for (const name of MERGE_REQUIRED_CHECKS) {
+    lines.push(`    ${name}: ${protection.requiredChecks.includes(name) ? 'required' : 'not-required'}`);
+  }
   lines.push(`  source: ${protection.source}`);
   if (protection.status !== 'required') lines.push('  → see doc/CI.md「启用分支保护」');
   return lines.join('\n');

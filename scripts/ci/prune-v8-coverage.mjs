@@ -23,7 +23,35 @@ function underSourceRoot(file, resolvedRoot) {
   });
 }
 
-function isRepoScript(file, resolvedRoot) {
+function sameDirectory(left, right) {
+  if (!left || !right) return false;
+  if (left === right) return true;
+  try {
+    return fs.realpathSync(left) === fs.realpathSync(right);
+  } catch {
+    return false;
+  }
+}
+
+function tsxModuleDirectories(covDir) {
+  const logical = path.resolve(covDir, 'tsx-modules');
+  try {
+    const real = path.join(fs.realpathSync(covDir), 'tsx-modules');
+    if (real === logical) return [logical];
+    return [logical, real];
+  } catch {
+    return [logical];
+  }
+}
+
+function isTsxModuleScript(file, covDir) {
+  if (!covDir || !file.endsWith('.cjs')) return false;
+  const dir = path.dirname(file);
+  return tsxModuleDirectories(covDir).some((root) => sameDirectory(dir, root));
+}
+
+function isRepoScript(file, resolvedRoot, covDir) {
+  if (isTsxModuleScript(file, covDir)) return true;
   if (!file.startsWith(resolvedRoot + path.sep)) return false;
   if (file.includes(`${path.sep}node_modules${path.sep}`)) return false;
   if (file.includes(`${path.sep}dist${path.sep}`) && file.endsWith('.js')) return true;
@@ -33,13 +61,13 @@ function isRepoScript(file, resolvedRoot) {
   return !base.includes('.test.') && !base.includes('.spec.');
 }
 
-function keptScripts(data, resolvedRoot) {
+function keptScripts(data, resolvedRoot, covDir) {
   const scripts = Array.isArray(data?.result) ? data.result : [];
   const kept = [];
   for (const script of scripts) {
     if (!script || typeof script.url !== 'string' || !script.url.startsWith('file://')) continue;
     const file = fileURLToPath(script.url);
-    if (isRepoScript(file, resolvedRoot)) kept.push(script);
+    if (isRepoScript(file, resolvedRoot, covDir)) kept.push(script);
   }
   return kept;
 }
@@ -49,7 +77,7 @@ function readV8Entry(covDir, name, resolvedRoot) {
   const before = fs.statSync(file).size;
   try {
     const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return { file, name, before, kept: keptScripts(data, resolvedRoot), truncated: false, error: null };
+    return { file, name, before, kept: keptScripts(data, resolvedRoot, covDir), truncated: false, error: null };
   } catch (error) {
     if (error instanceof SyntaxError) {
       return { file, name, before, kept: [], truncated: true, error };

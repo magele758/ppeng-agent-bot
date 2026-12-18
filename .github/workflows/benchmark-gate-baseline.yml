@@ -359,7 +359,8 @@ jobs:
       - name: Require blocking checks and report diagnostic Harness outcome
         env:
           RESULTS: ${{ toJSON(needs) }}
-        run: node --input-type=module -e 'import {releaseFailures,harnessReport,compactAbReport} from "./scripts/ci/release-results.mjs"; const
-          needs=JSON.parse(process.env.RESULTS); needs.browser=needs.tests;
+        run: node --input-type=module -e 'import {harnessReport,compactAbReport} from "./scripts/ci/release-results.mjs"; const
+          needs=JSON.parse(process.env.RESULTS);
           console.log(harnessReport(needs));console.log(compactAbReport(needs));const
-          failures=releaseFailures(needs);console.log(failures);process.exitCode=failures.length?1:0;'
+          blocking=["tests","crap","acceptance","mutation","secrets-gate"];const
+          failures=blocking.filter((name)=>needs[name]?.result!=="success");console.log(failures);process.exitCode=failures.length?1:0;'

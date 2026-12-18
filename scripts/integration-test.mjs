@@ -8,22 +8,59 @@
  *
  * Usage:  pnpm run build && node scripts/integration-test.mjs
  */
-import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { SkillProposalStore } from '../packages/core/dist/skill-proposals/index.js';
 import { attachIsolatedTmp } from './ci/test-tmpdir.mjs';
+import { createProcessRegistry } from './e2e-lifecycle.mjs';
 import { daemonAuthHeaders, envForEphemeralDaemon } from './spawn-utils.mjs';
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 
-// E14: same dist guard as regression-test.mjs.
+// E14: same dist guard as regression-test.mjs. Checked when the CLI runs, not on import.
 const daemonEntry = join(repoRoot, 'apps', 'daemon', 'dist', 'server.js');
-if (!existsSync(daemonEntry)) {
-  console.error(`integration-test: ${daemonEntry} missing — run \`pnpm run build\` first.`);
-  process.exit(2);
+
+const POSIX = process.platform !== 'win32';
+
+function isDirectCli() {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  return import.meta.url === pathToFileURL(resolve(entry)).href;
+}
+
+/**
+ * Long-running child as its own POSIX process group. Stop goes through
+ * e2e-lifecycle: SIGTERM, grace, then SIGKILL of the whole group, with a
+ * bounded stdout/stderr tail so a full pipe cannot stall the daemon.
+ */
+export function startProcessGroup(command, args, options = {}) {
+  const { graceMs = 5_000, ...spawnOptions } = options;
+  const registry = createProcessRegistry({ graceMs });
+  const child = registry.spawnService('daemon', command, args, spawnOptions);
+  return {
+    child,
+    getLogTail() {
+      let text = '';
+      registry.dumpLogs((chunk) => {
+        text += chunk;
+      });
+      return text;
+    },
+    stop() {
+      return registry.cleanup();
+    },
+    signalGroup(signal) {
+      if (!child?.pid) return;
+      try {
+        if (POSIX) process.kill(-child.pid, signal);
+        else child.kill(signal);
+      } catch {
+        /* already gone */
+      }
+    }
+  };
 }
 
 function sleep(ms) {
@@ -51,7 +88,7 @@ async function waitForHealth(baseUrl, timeoutMs) {
 
 function spawnDaemon({ port, stateDir, repoRootOverride, tmpDir }) {
   const env = {
-    ...envForEphemeralDaemon(),
+    ...envForEphemeralDaemon(process.env, { stateDir }),
     RAW_AGENT_DAEMON_HOST: '127.0.0.1',
     RAW_AGENT_DAEMON_PORT: String(port),
     RAW_AGENT_STATE_DIR: stateDir,
@@ -64,14 +101,11 @@ function spawnDaemon({ port, stateDir, repoRootOverride, tmpDir }) {
     env.TMP = tmpDir;
     env.TEMP = tmpDir;
   }
-  const child = spawn(process.execPath, ['apps/daemon/dist/server.js'], {
+  const group = startProcessGroup(process.execPath, ['apps/daemon/dist/server.js'], {
     cwd: repoRootOverride ?? repoRoot,
-    env,
-    stdio: ['ignore', 'pipe', 'pipe']
+    env
   });
-  let stderr = '';
-  child.stderr?.on('data', (c) => { stderr += c.toString(); });
-  return { child, getStderr: () => stderr };
+  return { child: group.child, getStderr: () => group.getLogTail(), group };
 }
 
 async function postJson(url, body) {
@@ -106,13 +140,6 @@ async function getJson(url) {
   let data;
   try { data = text ? JSON.parse(text) : {}; } catch { data = { _raw: text }; }
   return { ok: res.ok, status: res.status, data };
-}
-
-async function waitExit(child, ms) {
-  return new Promise((resolve) => {
-    const t = setTimeout(() => resolve('timeout'), ms);
-    child.once('exit', (code, signal) => { clearTimeout(t); resolve({ code, signal }); });
-  });
 }
 
 /**
@@ -617,6 +644,10 @@ async function runModelFallbackFlow(baseUrl, failures) {
 }
 
 async function main() {
+  if (!existsSync(daemonEntry)) {
+    console.error(`integration-test: ${daemonEntry} missing — run \`pnpm run build\` first.`);
+    process.exit(2);
+  }
   const failures = [];
   const external = process.env.INTEGRATION_DAEMON_URL?.trim();
   let port;
@@ -624,6 +655,7 @@ async function main() {
   let cfgDir;
   let child;
   let getStderr;
+  let daemonGroup;
   let baseUrl;
   const trackedTemps = [];
   let isolatedCleanup = () => {};
@@ -640,23 +672,19 @@ async function main() {
     try { finish(); } catch { /* best-effort */ }
   }
 
-  function killDaemon(signal) {
-    if (!child?.pid) return;
-    try { child.kill(signal); } catch { /* already exited */ }
-  }
-
   let signaled = false;
   const onSignal = (code) => {
     if (signaled) return;
     signaled = true;
-    killDaemon('SIGTERM');
-    killDaemon('SIGKILL');
-    removeTrackedTemps();
-    process.exit(code);
+    const stopped = daemonGroup ? daemonGroup.stop() : Promise.resolve();
+    stopped.finally(() => {
+      removeTrackedTemps();
+      process.exit(code);
+    });
   };
   // Registered before attachIsolatedTmp so a daemon is killed before its temp root disappears.
   process.on('exit', () => {
-    killDaemon('SIGTERM');
+    daemonGroup?.signalGroup('SIGKILL');
     removeTrackedTemps();
   });
   process.on('SIGINT', () => onSignal(130));
@@ -677,7 +705,7 @@ async function main() {
     trackedTemps.push(stateDir, cfgDir);
     writeTempGatewayConfig(cfgDir);
     process.env.RAW_AGENT_GATEWAY_CONFIG = join(cfgDir, 'gateway.config.json');
-    ({ child, getStderr } = spawnDaemon({
+    ({ child, getStderr, group: daemonGroup } = spawnDaemon({
       port,
       stateDir,
       tmpDir: isolated.dir || stateDir
@@ -696,10 +724,8 @@ async function main() {
   } catch (e) {
     failures.push(e instanceof Error ? e.message : String(e));
   } finally {
-    if (!external && child) {
-      killDaemon('SIGTERM');
-      const exited = await waitExit(child, 5000);
-      if (exited === 'timeout') killDaemon('SIGKILL');
+    if (!external && daemonGroup) {
+      await daemonGroup.stop();
     }
     removeTrackedTemps();
   }
@@ -713,7 +739,9 @@ async function main() {
   console.log('Integration OK:', baseUrl, '(mailbox + approval + bot policy + bot model + skill proposal + model fallback endpoints)');
 }
 
-main().catch((e) => {
-  console.error(e);
-  process.exit(1);
-});
+if (isDirectCli()) {
+  main().catch((e) => {
+    console.error(e);
+    process.exit(1);
+  });
+}

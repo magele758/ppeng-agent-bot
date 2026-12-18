@@ -212,6 +212,28 @@ function normalizeWorkspaceRoots(workspace: string | string[]): string[] {
   return [...new Set(list)];
 }
 
+/** Seatbelt matches the real path (/var → /private/var). Missing paths stay literal. */
+function canonicalSandboxPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+}
+
+function canonicalizeExecOptions(options: SandboxExecOptions): SandboxExecOptions {
+  const home = canonicalSandboxPath(options.env.HOME ?? process.env.HOME ?? '/tmp');
+  const workspace = Array.isArray(options.workspace)
+    ? options.workspace.map((root) => canonicalSandboxPath(root))
+    : canonicalSandboxPath(options.workspace);
+  return {
+    ...options,
+    cwd: canonicalSandboxPath(options.cwd),
+    workspace,
+    env: { ...options.env, HOME: home },
+  };
+}
+
 /** Home directories the OS sandbox hides. Shared by seatbelt and bwrap. */
 export const OS_SANDBOX_SENSITIVE_HOME_DIRS = ['.ssh', '.aws', '.gnupg', '.kube', '.docker'] as const;
 
@@ -222,26 +244,28 @@ function buildSeatbeltProfile(
   attachments?: { root?: string; sessionId?: string }
 ): string {
   const roots = normalizeWorkspaceRoots(workspace);
+  // Seatbelt is last-match-wins. Workspace allows must be written first so a
+  // later sensitive-directory deny still wins when the workspace is $HOME or
+  // otherwise covers those directories. Network deny stays after the allows.
   const lines: string[] = [
     '(version 1)',
     '(allow default)',
     '',
-    '; --- Deny access to sensitive directories ---',
-    ...OS_SANDBOX_SENSITIVE_HOME_DIRS.flatMap((dir) => [
-      `(deny file-read* (subpath "${home}/${dir}"))`,
-      `(deny file-write* (subpath "${home}/${dir}"))`
-    ])
+    '; --- Allow workspace ---',
   ];
-
-  if (!allowNetwork) {
-    lines.push('', '; --- Deny network ---', '(deny network*)');
-  }
-
-  // Explicitly allow workspace roots (overrides broader deny if a root is inside home)
-  lines.push('', '; --- Allow workspace ---');
   for (const root of roots) {
     lines.push(`(allow file-read* (subpath "${root}"))`);
     lines.push(`(allow file-write* (subpath "${root}"))`);
+  }
+
+  lines.push('', '; --- Deny access to sensitive directories ---');
+  for (const dir of OS_SANDBOX_SENSITIVE_HOME_DIRS) {
+    lines.push(`(deny file-read* (subpath "${home}/${dir}"))`);
+    lines.push(`(deny file-write* (subpath "${home}/${dir}"))`);
+  }
+
+  if (!allowNetwork) {
+    lines.push('', '; --- Deny network ---', '(deny network*)');
   }
 
   lines.push(...attachmentSeatbeltRules(attachments?.root, attachments?.sessionId));
@@ -285,12 +309,13 @@ export class MacOSSandboxProvider implements SandboxProvider {
   }
 
   async execute(command: string, options: SandboxExecOptions): Promise<SandboxExecResult> {
-    const home = options.env.HOME ?? process.env.HOME ?? '/tmp';
+    const normalized = canonicalizeExecOptions(options);
+    const home = normalized.env.HOME ?? '/tmp';
     const profile = buildSeatbeltProfile(
-      options.workspace,
+      normalized.workspace,
       home,
-      explicitNetworkAllowed(options.allowNetwork),
-      { root: options.attachmentsRoot, sessionId: options.sessionId },
+      explicitNetworkAllowed(normalized.allowNetwork),
+      { root: normalized.attachmentsRoot, sessionId: normalized.sessionId },
     );
 
     // Write profile to a temp file (sandbox-exec requires a file path)
@@ -298,7 +323,7 @@ export class MacOSSandboxProvider implements SandboxProvider {
     writeFileSync(profilePath, profile, 'utf8');
 
     try {
-      return await this.spawnSandboxed(profilePath, command, options);
+      return await this.spawnSandboxed(profilePath, command, normalized);
     } finally {
       try { unlinkSync(profilePath); } catch { /* ignore cleanup errors */ }
     }
@@ -323,6 +348,44 @@ export class MacOSSandboxProvider implements SandboxProvider {
 // Linux bubblewrap provider
 // ---------------------------------------------------------------------------
 
+/**
+ * Bubblewrap argv without the trailing command.
+ * Mounts apply in order: workspace `--bind` first, then an empty `--tmpfs`
+ * on each sensitive home directory that exists, so a workspace of `$HOME`
+ * cannot re-expose `~/.ssh` and the other secret directories.
+ * `--unshare-net` is present only when `allowNetwork !== true`.
+ */
+export function buildBwrapArgs(
+  workspace: string | string[],
+  home: string,
+  allowNetwork: boolean | undefined,
+  extras?: {
+    attachmentsRoot?: string;
+    sessionId?: string;
+    exists?: (path: string) => boolean;
+  },
+): string[] {
+  const exists = extras?.exists ?? existsSync;
+  const roots = normalizeWorkspaceRoots(workspace);
+  const sensitive = OS_SANDBOX_SENSITIVE_HOME_DIRS
+    .map((dir) => join(home, dir))
+    .filter((dirPath) => exists(dirPath));
+  const args = [
+    '--ro-bind', '/', '/',
+    // /tmp must come before the workspace binds or a workspace under /tmp
+    // would be hidden by the empty tmpfs.
+    '--dev', '/dev',
+    '--tmpfs', '/tmp',
+    ...roots.flatMap((root) => ['--bind', root, root]),
+    '--unshare-pid',
+    '--die-with-parent',
+    ...sensitive.flatMap((dirPath) => ['--tmpfs', dirPath]),
+    ...attachmentBwrapArgs(extras?.attachmentsRoot, extras?.sessionId, exists),
+  ];
+  if (allowNetwork !== true) args.push('--unshare-net');
+  return args;
+}
+
 export class LinuxBwrapProvider implements SandboxProvider {
   readonly name = 'bwrap';
   readonly tier = 1 as const;
@@ -334,38 +397,19 @@ export class LinuxBwrapProvider implements SandboxProvider {
   }
 
   async execute(command: string, options: SandboxExecOptions): Promise<SandboxExecResult> {
-    const home = options.env.HOME ?? process.env.HOME ?? '/tmp';
-
-    const roots = normalizeWorkspaceRoots(options.workspace);
+    const normalized = canonicalizeExecOptions(options);
+    const home = normalized.env.HOME ?? '/tmp';
     const args = [
-      // Bind the root filesystem read-only
-      '--ro-bind', '/', '/',
-      // Mounts apply in order: /tmp must come before the workspace binds or a
-      // workspace under /tmp would be hidden by the empty tmpfs.
-      '--dev', '/dev',
-      '--tmpfs', '/tmp',
-      // Bind the workspace roots read-write
-      ...roots.flatMap((root) => ['--bind', root, root]),
-      // Unshare PID namespace for isolation
-      '--unshare-pid',
-      // If bwrap itself is SIGKILLed, take the sandboxed tree down with it
-      '--die-with-parent',
-      // Block sensitive directories by overlaying empty tmpfs. bwrap cannot
-      // create a missing mount point on the read-only root, and a missing
-      // directory has nothing to hide, so only existing ones are overlaid.
-      ...OS_SANDBOX_SENSITIVE_HOME_DIRS.map((d) => join(home, d)).filter((p) => existsSync(p)).flatMap((p) => ['--tmpfs', p]),
-      // Mask every session's attachments, then expose only this session's read-only.
-      ...attachmentBwrapArgs(options.attachmentsRoot, options.sessionId),
+      ...buildBwrapArgs(normalized.workspace, home, normalized.allowNetwork, {
+        attachmentsRoot: normalized.attachmentsRoot,
+        sessionId: normalized.sessionId,
+      }),
+      '--',
+      'bash',
+      '-c',
+      command,
     ];
-
-    if (!explicitNetworkAllowed(options.allowNetwork)) {
-      args.push('--unshare-net');
-    }
-
-    // The command to execute
-    args.push('--', 'bash', '-c', command);
-
-    return this.spawnBwrap(args, options);
+    return this.spawnBwrap(args, normalized);
   }
 
   private spawnBwrap(
@@ -379,6 +423,33 @@ export class LinuxBwrapProvider implements SandboxProvider {
 // ---------------------------------------------------------------------------
 // Tier 0 fallback (no OS sandbox, just env sanitization)
 // ---------------------------------------------------------------------------
+
+const CONTAINER_UNAVAILABLE_STDERR = 'Isolation container is not available; command was not run.';
+
+/** Container isolation is not implemented. It must not run commands and must not look like direct. */
+class UnavailableContainerProvider implements SandboxProvider {
+  readonly name = 'unavailable';
+  readonly tier = 0 as const;
+
+  isAvailable(): boolean {
+    return false;
+  }
+
+  async execute(): Promise<SandboxExecResult> {
+    return containerIsolationRefusal();
+  }
+}
+
+function containerIsolationRefusal(): SandboxExecResult {
+  return {
+    stdout: '',
+    stderr: CONTAINER_UNAVAILABLE_STDERR,
+    code: 126,
+    signal: null,
+    tier: 0,
+    backend: 'unavailable',
+  };
+}
 
 export class DirectProvider implements SandboxProvider {
   readonly name = 'direct';
@@ -453,6 +524,12 @@ export class SandboxManager {
       return { stdout: '', stderr: refused.stderr, code: refused.code, signal: null, tier: 0 };
     }
     this.refreshProvider();
+    // Container is unimplemented. A saved container mode must refuse even if this
+    // call asks for direct, and a per-call container mode must refuse even if the
+    // instance was direct. `options.mode ?? this.mode` let direct overwrite container.
+    if (this.mode === 'container' || options?.mode === 'container') {
+      return containerIsolationRefusal();
+    }
     let provider = this.provider;
     if (options?.mode) {
       const picked = this.selectProvider(options.mode);
@@ -493,6 +570,10 @@ export class SandboxManager {
   }
 
   private selectProvider(mode: SandboxMode): SandboxProvider {
+    // Never fall through to DirectProvider. Callers that skip the tool gate
+    // and omit `strict` still get a provider that will not spawn.
+    if (mode === 'container') return new UnavailableContainerProvider();
+
     if (mode === 'cloudflare-computer') {
       return new CloudflareComputerProvider();
     }
@@ -514,9 +595,8 @@ export class SandboxManager {
       }
     }
 
-    // Configured 'auto' with no OS sandbox, or configured 'container'
-    // (Tier 2 is not implemented). Per-call strict mode refuses container
-    // and an explicit os request that this host cannot honor.
+    // Configured 'auto' with no OS sandbox. Explicit container is returned
+    // above and is not downgraded to direct.
     return new DirectProvider();
   }
 }

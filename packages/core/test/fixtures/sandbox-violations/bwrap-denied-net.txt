@@ -1,0 +1,3 @@
+/opt/ws-fixture/: curl: (6) Could not resolve host: example.test
+/opt/ws-fixture/: connect: Network is unreachable
+bwrap: /opt/ws-fixture/: network namespace has no route to 127.0.0.1

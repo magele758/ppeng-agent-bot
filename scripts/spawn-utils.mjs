@@ -10,7 +10,9 @@
  * If you add an injection vector to the canonical core list, remember to
  * mirror it here.
  */
+import { mkdirSync } from 'node:fs';
 import { devNull } from 'node:os';
+import { join } from 'node:path';
 
 const SANDBOX_INJECTION_ENV_KEYS = new Set([
   // Linux dynamic linker
@@ -59,13 +61,56 @@ const EPHEMERAL_DAEMON_STRIPPED_KEYS = [
  * what the caller layers on top reach the daemon.
  * Real local `pnpm run dev` / supervised deploy intentionally keep `.env`.
  */
-export function envForEphemeralDaemon(base = process.env) {
+function stripEphemeralTelemetry(out) {
+  for (const key of Object.keys(out)) {
+    if (key.startsWith('RAW_AGENT_OTEL_')) delete out[key];
+  }
+}
+
+function nonEmptyEnvPath(value) {
+  return typeof value === 'string' && value.trim() ? value.trim() : '';
+}
+
+/**
+ * Seal HOME for a harness daemon.
+ * Explicit `options.homeDir` always wins, including when `base` is `process.env`.
+ * `preserveHome` leaves the copied HOME alone. Otherwise a state dir isolates
+ * HOME unless `base` carried a custom HOME different from the host HOME.
+ * `{ ...process.env, RAW_AGENT_STATE_DIR }` is not a custom HOME.
+ */
+function isolateEphemeralHome(out, base, options) {
+  const homeDir = nonEmptyEnvPath(options?.homeDir);
+  if (homeDir) {
+    mkdirSync(homeDir, { recursive: true });
+    out.HOME = homeDir;
+    out.USERPROFILE = homeDir;
+    return;
+  }
+  if (options?.preserveHome === true) return;
+  const stateDir = nonEmptyEnvPath(options?.stateDir) || nonEmptyEnvPath(base?.RAW_AGENT_STATE_DIR);
+  if (!stateDir) return;
+  const hostHome = process.env.HOME;
+  const explicitCustomHome = base != null
+    && Object.prototype.hasOwnProperty.call(base, 'HOME')
+    && typeof base.HOME === 'string'
+    && base.HOME !== ''
+    && base.HOME !== hostHome;
+  if (explicitCustomHome) return;
+  const dir = join(stateDir, '.ephemeral-home');
+  mkdirSync(dir, { recursive: true });
+  out.HOME = dir;
+  out.USERPROFILE = dir;
+}
+
+export function envForEphemeralDaemon(base = process.env, options = {}) {
   const out = sanitizeScriptEnv(base);
   for (const k of EPHEMERAL_DAEMON_STRIPPED_KEYS) delete out[k];
   for (const k of Object.keys(out)) {
     if (k.startsWith('DOTENV_')) delete out[k];
   }
+  stripEphemeralTelemetry(out);
   out.DOTENV_CONFIG_PATH = devNull;
+  isolateEphemeralHome(out, base, options ?? {});
   return out;
 }
 
