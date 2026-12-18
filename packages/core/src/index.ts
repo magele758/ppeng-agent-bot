@@ -151,6 +151,7 @@ export type {
 } from './media/types.js';
 export {
   AudioSttNotConfiguredError,
+  isSttConfigured,
   ImageIntegrityRejectedError,
   VideoProcessorUnavailableError,
   normalizeImageForModel,

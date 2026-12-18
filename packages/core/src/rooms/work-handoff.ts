@@ -13,7 +13,7 @@ import type { SqliteStateStore } from '../storage.js';
 import type { MessagePart } from '../types.js';
 import type { BotRoom, BotRoomMessage, BotRoomMessageInput, BotRoomTurn } from './index.js';
 import { readRoomGoals, writeRoomGoals, type RoomGoal } from './room-goals.js';
-import { collectBoundRoomImageParts } from './room-images.js';
+import { collectBoundRoomAudioVideoParts, collectBoundRoomImageParts } from './room-images.js';
 export interface RoomWorkRef {
     goalId: string;
     sessionId: string;
@@ -64,7 +64,8 @@ function receipt(ref: RoomWorkRef, kind: 'accepted' | 'state'): RoomWorkReceipt 
 function stateKey(goal: BotGoal): string { return `${goal.revision}:${goal.status}:${!!goal.draining}`; }
 function buildRoomWorkSourceParts(store: SqliteStateStore, room: BotRoom, message: BotRoomMessage, ownerSessionId: string): MessagePart[] {
     const imageParts = collectBoundRoomImageParts(store, message.attachmentIds, ownerSessionId, undefined, room.principal);
-    return [{ type: 'text', text: message.text }, ...imageParts];
+    const audioVideoParts = collectBoundRoomAudioVideoParts(store, message.attachmentIds, ownerSessionId, room.principal);
+    return [{ type: 'text', text: message.text }, ...imageParts, ...audioVideoParts];
 }
 export function acceptHumanRoomWork(store: SqliteStateStore, room: BotRoom, turn: BotRoomTurn, message: BotRoomMessage, input: BotRoomMessageInput, writeReceipt: ReceiptWriter): RoomWorkRef {
     if (!turn.goalId || !turn.ownerBotId || !room.botIds.includes(turn.ownerBotId))

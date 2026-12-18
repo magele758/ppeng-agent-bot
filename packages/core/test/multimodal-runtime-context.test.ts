@@ -5,18 +5,24 @@ import { join } from 'node:path';
 import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { AttachmentIngestService } from '../dist/ingestion/attachment-ingest-service.js';
 import { createLogger } from '../dist/logger.js';
-import { AudioSttNotConfiguredError } from '../dist/media/audio-stt.js';
+import { audioSttVariantKey, AudioSttNotConfiguredError } from '../dist/media/audio-stt.js';
+import { newMediaDerivationRecord } from '../dist/media/cache-port.js';
 import { writeMediaSettings } from '../dist/media/settings.js';
-import { VideoProcessorUnavailableError, type MediaExecBinary } from '../dist/media/video-processor.js';
-import { upsertProvider } from '../dist/model/provider-catalog.js';
+import { videoBundleVariantKey, VideoProcessorUnavailableError, type MediaExecBinary } from '../dist/media/video-processor.js';
+import { writeModelFallbackSettings } from '../dist/model/fallback-chain.js';
+import { PromptBuilder } from '../dist/model/prompt-builder.js';
+import { publicProvider, setCatalogDefaultRef, upsertProvider } from '../dist/model/provider-catalog.js';
+import { resolveBotPrincipal } from '../dist/bots/bot-identity.js';
 import { forkOpeningParts } from '../dist/bots/fork-inheritance.js';
 import { embedReplyQuotes } from '../dist/reply-quote.js';
+import { RawAgentRuntime } from '../dist/runtime.js';
 import { buildPreparedViewCacheTag, resolveStoredMediaDataUrl } from '../dist/runtime/l5-bindings.js';
 import { mediaPartsForAttachmentRefs } from '../dist/runtime/session-facade.js';
+import { previewSessionContextStack } from '../dist/session/context-stack.js';
 import { SqliteStateStore } from '../dist/storage.js';
 import { createBuiltinTools } from '../dist/tools/builtin-tools.js';
 import { prepareMessagesForModel, type PrepareViewHost } from '../dist/turn/prepare-view.js';
-import type { SessionMessage, SessionRecord } from '../dist/types.js';
+import type { ModelAdapter, SessionMessage, SessionRecord } from '../dist/types.js';
 
 const TINY_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
@@ -81,6 +87,251 @@ async function ingestMedia(dir: string, store: SqliteStateStore, sessionId: stri
 function storedParts(store: SqliteStateStore, sessionId: string): string {
   return JSON.stringify(store.foldMessages(sessionId).map((row) => row.parts));
 }
+
+async function appendAudioVideo(dir: string, store: SqliteStateStore, sessionId: string) {
+  const audio = await ingestMedia(dir, store, sessionId, 'audio');
+  const video = await ingestMedia(dir, store, sessionId, 'video');
+  const parts = [{
+    type: 'audio' as const, assetId: audio.id, mimeType: audio.mimeType!
+  }, {
+    type: 'video' as const, assetId: video.id, mimeType: video.mimeType!
+  }];
+  store.appendMessage(sessionId, 'user', [{ type: 'text', text: 'Review my recording.' }, ...parts]);
+  return { audio, video, parts };
+}
+
+test('[AC:multimodal-chat-flow#AC-5] public provider URL drops credentials and URL parameters', (t) => {
+  const { store } = openStore(t, 'multimodal-provider-');
+  const provider = upsertProvider(store, {
+    name: 'Provider', kind: 'openai-compatible',
+    baseUrl: 'https://operator:credential@example.test:8443/v1?key=query-secret#fragment-secret',
+    apiKey: 'server-key',
+    models: [{ id: 'model', enabled: true }]
+  });
+  assert.equal(publicProvider(provider, 'ui').baseUrl, 'https://example.test:8443/v1');
+  assert.doesNotMatch(publicProvider({ ...provider, baseUrl: 'operator:credential@example.test/v1?key=query-secret' }, 'ui').baseUrl, /credential|query-secret/);
+  assert.match(provider.baseUrl, /query-secret/);
+});
+
+test('[AC:multimodal-chat-flow#AC-5] ordinary forks can resolve their own audio and video', async (t) => {
+  const dir = createTempDir(t, 'multimodal-fork-');
+  const runtime = new RawAgentRuntime({ stateDir: dir, repoRoot: dir });
+  t.after(() => runtime.destroy());
+  const parent = runtime.createChatSession({ title: 'media parent' });
+  const { parts } = await appendAudioVideo(dir, runtime.store, parent.id);
+  runtime.store.appendMessage(parent.id, 'assistant', [{ type: 'text', text: 'closed' }]);
+  const child = runtime.forkSession(parent.id).session;
+  const bound = runtime.store.foldMessages(child.id).flatMap(row => row.parts)
+    .filter(part => part.type === 'audio' || part.type === 'video');
+  assert.deepEqual(bound.map(part => part.type), ['audio', 'video']);
+  const host = { store: runtime.store, stateDir: dir };
+  for (const [i, original] of parts.entries()) {
+    const copy = bound[i]!;
+    assert.notEqual(copy.assetId, original.assetId);
+    const originalUrl = await resolveStoredMediaDataUrl(host, original, parent.id);
+    assert.ok(originalUrl?.startsWith(`data:${original.type}/`));
+    assert.equal(await resolveStoredMediaDataUrl(host, copy, child.id), originalUrl);
+    assert.equal(await resolveStoredMediaDataUrl(host, original, child.id), undefined);
+  }
+});
+
+test('[AC:multimodal-chat-flow#AC-5] a context-stack preview reads existing media without running processors or changing the cache', async (t) => {
+  const { dir, store } = openStore(t, 'multimodal-preview-');
+  store.upsertAgent({ id: 'general', name: 'General', role: 'assistant', instructions: 'Be brief.', capabilities: [] });
+  const session = store.createSession({ title: 'preview', mode: 'chat', agentId: 'general' });
+  const settings = writeMediaSettings(store, { sttBaseUrl: 'https://stt.test/v1', sttApiKey: 'test-key' });
+  const { audio, video } = await appendAudioVideo(dir, store, session.id);
+  const mediaFetch = t.mock.fn<typeof fetch>(async () => { throw new Error('preview tried to fetch'); });
+  const mediaExecBinary = t.mock.fn<MediaExecBinary>(async () => { throw new Error('preview tried a media binary'); });
+  const query = store.db.prepare('SELECT * FROM media_derivations ORDER BY id');
+  const preview = () => previewSessionContextStack({
+    store, repoRoot: dir, stateDir: dir, tools: [], mediaFetch, mediaExecBinary,
+    promptBuilder: new PromptBuilder({ store, repoRoot: dir, stateDir: dir }),
+    modelAdapter: { name: 'heuristic' } as ModelAdapter,
+    env: {}
+  }, session.id);
+  await preview();
+  assert.deepEqual(query.all(), []);
+
+  store.upsertMediaDerivation(newMediaDerivationRecord({
+    sessionId: session.id, sha256: audio.sha256!, kind: 'audio_stt',
+    variantKey: audioSttVariantKey(settings, settings.sttBaseUrl), sizeBytes: 0,
+    payloadJson: JSON.stringify({ text: 'cached audio transcript', segments: [] })
+  }));
+  store.upsertMediaDerivation(newMediaDerivationRecord({
+    sessionId: session.id, sha256: video.sha256!, kind: 'video_bundle',
+    variantKey: videoBundleVariantKey(settings, session.id), sizeBytes: 0,
+    payloadJson: JSON.stringify({
+      durationMs: 100, keyframes: [], hasAudio: true,
+      transcript: { text: 'cached video transcript', segments: [] }
+    })
+  }));
+  const before = query.all();
+  const cached = await preview();
+  assert.match(cached.blocks.map(block => block.text).join('\n'), /cached audio transcript/);
+  assert.match(cached.blocks.map(block => block.text).join('\n'), /cached video transcript/);
+  assert.equal(mediaFetch.mock.calls.length, 0);
+  assert.equal(mediaExecBinary.mock.calls.length, 0);
+  assert.deepEqual(query.all(), before);
+});
+
+test('[AC:multimodal-chat-flow#AC-5] L3 view cache identity tracks HTTP protocol and VL input modalities for the same model', (t) => {
+  const { store } = openStore(t, 'multimodal-l3-');
+  const session = store.createSession({ title: 'L3 route', mode: 'chat', agentId: 'general' });
+  const provider = {
+    id: 'l3-route', name: 'L3 route', kind: 'openai-compatible' as const, baseUrl: 'https://l3.test/v1', apiKey: 'test-key',
+    models: [{ id: 'main', enabled: true, inputModalities: ['text', 'audio'] }]
+  };
+  upsertProvider(store, { ...provider, httpKind: 'chat_completions' });
+  const routed = store.updateSession(session.id, { metadata: { modelRef: { providerId: provider.id, modelId: 'main' } } });
+  const chat = buildPreparedViewCacheTag(store, routed, [], {});
+  upsertProvider(store, { ...provider, httpKind: 'responses' });
+  assert.notEqual(buildPreparedViewCacheTag(store, routed, [], {}), chat);
+  upsertProvider(store, {
+    ...provider, httpKind: 'chat_completions',
+    models: [...provider.models, { id: 'vl-model', enabled: true, inputModalities: ['text', 'image', 'audio'] }]
+  });
+  assert.equal(buildPreparedViewCacheTag(store, routed, [], {}), chat);
+  assert.notEqual(buildPreparedViewCacheTag(store, routed, [], { RAW_AGENT_VL_MODEL_NAME: 'vl-model' }), chat);
+});
+
+test('[AC:multimodal-chat-flow#AC-3] native AAC depends on the selected VL wire profile', async (t) => {
+  const { dir, store } = openStore(t, 'multimodal-vl-wire-');
+  const provider = {
+    id: 'vl-wire', name: 'Hybrid', kind: 'openai-compatible' as const, baseUrl: 'https://vl.test/v1', apiKey: 'test-key'
+  };
+  const modalities = ['text', 'audio'];
+  const setVlProfile = (mediaProfile: 'openai' | 'qwen-omni') => upsertProvider(store, {
+    ...provider, models: [
+      { id: 'main', enabled: true, inputModalities: modalities, mediaProfile: 'qwen-omni' },
+      { id: 'vl', enabled: true, inputModalities: modalities, mediaProfile }
+    ]
+  });
+  setVlProfile('openai');
+  const session = store.createSession({ title: 'AAC', mode: 'chat', agentId: 'general',
+    metadata: { modelRef: { providerId: provider.id, modelId: 'main' } } });
+  writeMediaSettings(store, { sttBaseUrl: 'https://stt.test/v1', sttApiKey: 'test-key' });
+  const svc = new AttachmentIngestService({ store, stateDir: dir, log: createLogger('multimodal-rt') });
+  const { attachment } = await svc.ingestBase64(session.id, {
+    dataBase64: Buffer.from('aac payload').toString('base64'), mimeType: 'audio/aac', fileName: 'sample.aac'
+  });
+  store.appendMessage(session.id, 'user', [{ type: 'audio', assetId: attachment.id, mimeType: 'audio/aac' }]);
+  const env = { RAW_AGENT_VL_MODEL_NAME: 'vl' };
+  const mediaFetch = t.mock.fn<typeof fetch>(async () => Response.json({ text: 'transcribed AAC' }));
+  const messages = store.foldMessages(session.id);
+  const project = () => prepareMessagesForModel(hostFor(store, dir, { mediaFetch }), session, messages, { env });
+  const fallback = await project();
+  assert.match(JSON.stringify(fallback), /transcribed AAC/);
+  assert.equal(fallback.flatMap(row => row.parts).some(part => part.type === 'audio'), false);
+  const tag = buildPreparedViewCacheTag(store, session, messages, env);
+  setVlProfile('qwen-omni');
+  assert.notEqual(buildPreparedViewCacheTag(store, session, messages, env), tag);
+  assert.ok((await project()).flatMap(row => row.parts).some(part => part.type === 'audio' && part.assetId === attachment.id));
+  assert.equal(mediaFetch.mock.calls.length, 1);
+});
+
+function mockGeminiReply(text: string, streamed: boolean) {
+  const answer = { candidates: [{ content: { role: 'model', parts: [{ text }] }, finishReason: 'STOP' }] };
+  if (!streamed) return Response.json(answer);
+  return new Response(`data: ${JSON.stringify(answer)}\n\n`, { headers: { 'content-type': 'text/event-stream' } });
+}
+
+test('[AC:multimodal-chat-flow#AC-4] native media is reprojected for text candidates in both fallback paths', async (t) => {
+  for (const globalChain of [false, true]) {
+    await t.test(globalChain ? 'configured chain' : 'catalog fallback', async (t) => {
+      const stateDir = createTempDir(t, 'multimodal-route-');
+      const runtime = new RawAgentRuntime({ stateDir, repoRoot: stateDir });
+      t.after(() => runtime.destroy());
+      const { store } = runtime;
+      const preferred = useGemini(store, runtime.createChatSession({ title: 'native first' }));
+      const backup = upsertProvider(store, {
+        name: 'Text backup', kind: 'openai-compatible',
+        baseUrl: 'https://backup.test/v1', apiKey: 'test-key',
+        models: [{ id: 'text-backup', enabled: true, inputModalities: ['text'] }]
+      });
+      if (globalChain) writeModelFallbackSettings(store, { chain: [{ providerId: backup.id, modelId: 'text-backup' }] });
+      const settings = writeMediaSettings(store, { sttBaseUrl: 'https://stt.test/v1', sttApiKey: 'test-key', videoExtractAudio: false });
+      const { video } = await appendAudioVideo(stateDir, store, preferred.id);
+      store.upsertMediaDerivation(newMediaDerivationRecord({
+        sessionId: preferred.id, sha256: video.sha256!, kind: 'video_bundle',
+        variantKey: videoBundleVariantKey(settings, preferred.id), sizeBytes: 0,
+        payloadJson: JSON.stringify({ durationMs: 100, keyframes: [], hasAudio: true, transcript: { text: 'derived movie' } })
+      }));
+      const primaryBodies: string[] = [];
+      const backupBodies: string[] = [];
+      t.mock.method(globalThis, 'fetch', async (target: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(target));
+        if (url.hostname === 'stt.test') return Response.json({ text: 'derived recording' });
+        if (url.hostname === 'generativelanguage.googleapis.com') {
+          primaryBodies.push(String(init?.body));
+          return Response.json({ error: { message: 'Service Unavailable' } }, { status: 503, headers: { 'retry-after': '121' } });
+        }
+        assert.equal(url.hostname, 'backup.test');
+        backupBodies.push(String(init?.body));
+        if (JSON.parse(String(init?.body)).stream) {
+          const chunk = { id: 'chat-1', choices: [{ index: 0, delta: { content: 'backup answer' }, finish_reason: 'stop' }] };
+          return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
+            headers: { 'content-type': 'text/event-stream' }
+          });
+        }
+        return Response.json({
+          id: 'chat-1', choices: [{ index: 0, message: { role: 'assistant', content: 'backup answer' }, finish_reason: 'stop' }]
+        });
+      });
+      await runtime.runSession(preferred.id);
+      assert.match(primaryBodies.join('\n'), /audio\/wav/);
+      assert.match(primaryBodies.join('\n'), /video\/mp4/);
+      assert.match(backupBodies.join('\n'), /derived recording/);
+      assert.match(backupBodies.join('\n'), /derived movie/);
+      assert.doesNotMatch(backupBodies.join('\n'), /audio\/wav|video\/mp4|input_audio|video_url/);
+      assert.match(storedParts(store, preferred.id), /backup answer/);
+      assert.equal(store.foldMessages(preferred.id).flatMap(row => row.parts).filter(part => part.type === 'audio' || part.type === 'video').length, 2);
+    });
+  }
+});
+
+test('[AC:bot-rooms#AC-3] an active Room Bot receives and resolves the bound audio and video', async (t) => {
+  const stateDir = createTempDir(t, 'multimodal-room-');
+  const runtime = new RawAgentRuntime({ stateDir, repoRoot: stateDir });
+  t.after(() => runtime.destroy());
+  const { store, rooms } = runtime;
+  const provider = upsertProvider(store, {
+    name: 'Room model', kind: 'gemini-native', baseUrl: 'https://room-model.test', apiKey: 'test-key',
+    models: [{ id: 'room-gemini', enabled: true }]
+  });
+  setCatalogDefaultRef(store, { providerId: provider.id, modelId: 'room-gemini' });
+  const bot = runtime.createBot({ name: 'Recordings reviewer' });
+  const peer = runtime.createBot({ name: 'Room peer' });
+  const principal = resolveBotPrincipal(store);
+  const room = rooms.create(principal, { title: 'Room with recordings', botIds: [bot.id, peer.id] });
+  const audio = await ingestMedia(stateDir, store, bot.canonicalSessionId, 'audio');
+  const video = await ingestMedia(stateDir, store, bot.canonicalSessionId, 'video');
+  const outbound: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (target: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(target));
+    assert.equal(url.hostname, 'room-model.test');
+    outbound.push(String(init?.body));
+    return mockGeminiReply('I received your recordings.', url.pathname.endsWith(':streamGenerateContent'));
+  });
+  rooms.send(principal, room.id, {
+    text: 'Please review the attached recordings.', mentions: [bot.id], attachmentIds: [audio.id, video.id]
+  });
+  await rooms.tick();
+  assert.equal(rooms.turns(principal, room.id)[0]?.status, 'completed');
+  const member = store.listSessions().find(session => session.metadata?.roomId === room.id && session.metadata?.botId === bot.id);
+  assert.ok(member && member.id !== bot.canonicalSessionId);
+  const media = store.foldMessages(member.id).flatMap(row => row.parts).filter(part => part.type === 'audio' || part.type === 'video');
+  assert.deepEqual(media.map(part => part.type), ['audio', 'video']);
+  const host = { store, stateDir };
+  for (const [index, part] of media.entries()) {
+    const originalId = [audio.id, video.id][index]!;
+    assert.notEqual(part.assetId, originalId);
+    const data = await resolveStoredMediaDataUrl(host, part, member.id);
+    assert.ok(data?.startsWith(`data:${part.mimeType};base64,`));
+    assert.ok(outbound.some(body => body.includes(data!.split(',')[1]!)));
+    assert.equal(await resolveStoredMediaDataUrl(host, { ...part, assetId: originalId }, member.id), undefined);
+  }
+});
 
 test(`[AC:multimodal-chat-flow#AC-3] native audio stays on the request copy and STT fallback is cached without rewriting the transcript`, async (t) => {
   const native = openStore(t, 'multimodal-rt-');

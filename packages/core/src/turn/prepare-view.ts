@@ -149,7 +149,12 @@ function surfaceUpdateSources(host: PrepareViewHost, session: SessionRecord, sco
   });
 }
 
-function persistA2uiProjection(host: PrepareViewHost, session: SessionRecord, scoped: SessionMessage[]): SessionRecord {
+function prepareA2uiProjection(
+  host: PrepareViewHost,
+  session: SessionRecord,
+  scoped: SessionMessage[],
+  readOnly: boolean
+): SessionRecord {
   const latest = host.store.getSession?.(session.id) ?? session;
   const updates = scoped.filter(hasSurfaceUpdate);
   const hasCompacted =
@@ -162,7 +167,7 @@ function persistA2uiProjection(host: PrepareViewHost, session: SessionRecord, sc
   const existing = latest.metadata ?? {};
   const metadata = replaySessionA2uiMetadata(existing, surfaceUpdateSources(host, latest, candidates));
   if (metadata === existing) return latest;
-  host.store.updateSession?.(session.id, { metadata });
+  if (!readOnly) host.store.updateSession?.(session.id, { metadata });
   return { ...latest, metadata };
 }
 
@@ -194,14 +199,15 @@ function imageAssetForView(
 export async function prepareMessagesForModel(
   host: PrepareViewHost,
   session: SessionRecord,
-  messages: SessionMessage[]
+  messages: SessionMessage[],
+  { readOnly = false, env = process.env }: { readOnly?: boolean; env?: NodeJS.ProcessEnv } = {}
 ): Promise<SessionMessage[]> {
   const dynSettings = readDynToolSettings(host.store);
   const mayNeedRetired =
     dynSettings.enabled || messagesMayNeedRetiredAnnotation(messages, session);
-  sealSharedExposure(host.store,session.id,messages);
+  if (!readOnly) sealSharedExposure(host.store, session.id, messages);
   const scoped=messages.filter(message=>sharedMessageVisible(host.store,session.id,message));
-  const effectiveSession = persistA2uiProjection(host, session, scoped);
+  const effectiveSession = prepareA2uiProjection(host, session, scoped, readOnly);
   const budget = resolveHistoryTokenBudget('RAW_AGENT_EPISODIC_TOKEN_BUDGET', host.turnShapeBySession.get(session.id) ?? {});
   const attached = withAttachmentContent(scoped, session.id, host.store, budget, {
     cardMaxTokens: resolveIngestionSettings(host.store as Parameters<typeof resolveIngestionSettings>[0]).attachmentCardMaxTokens
@@ -220,7 +226,7 @@ export async function prepareMessagesForModel(
     stateDir: host.stateDir,
     mediaFetch: host.mediaFetch,
     mediaExecBinary: host.mediaExecBinary
-  }, session, ordered);
+  }, session, ordered, env, { readOnly });
   const view = prepareRichView(session, projected, {
     getImageAsset: (id, message) => imageAssetForView(host, session.id, id, message, quote),
     annotateRetired: (msgs, sess) => {

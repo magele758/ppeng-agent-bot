@@ -30,7 +30,12 @@ import { recordOwnPost, recordPushedContext } from './touched-memory.js';
 import { roomContextStoredText, type RoomContextView } from './context-view.js';
 import { HISTORY_DATE_RULE, formatWrittenAt, resolveConversationTimezone } from '../session/conversation-clock.js';
 import { advanceDebate, debateBotIds, debateCurrentSpeaker, debateFullTextBlock, debateInstructions, debateKeySuffix, debateTotalReplies, normalizeDebateConfig, resolveDebatePlan, DEBATE_MAX_SPEECHES, type RoomDebateConfig, type RoomDebatePlan, type RoomDebateState } from './debate.js';
-import { collectBoundRoomImageParts, collectOrderedRoomAttachmentIds, isRoomImageAttachmentAllowed } from './room-images.js';
+import {
+  collectBoundRoomAudioVideoParts,
+  collectBoundRoomImageParts,
+  collectOrderedRoomAttachmentIds,
+  isRoomImageAttachmentAllowed
+} from './room-images.js';
 export { filterRoomTools } from './tool-policy.js';
 export { readRoomSettings, writeRoomSettings, DEFAULT_ROOM_SETTINGS } from './settings.js';
 
@@ -969,6 +974,7 @@ export class BotRoomService {
     const parts: Parameters<SqliteStateStore['appendMessage']>[2] = [{ type: 'text', text: prompt }];
     const orderedAttachmentIds = collectOrderedRoomAttachmentIds([quotedOriginal, ...kept, trigger]);
     parts.push(...collectBoundRoomImageParts(this.store, orderedAttachmentIds, session.id, undefined, room.principal));
+    parts.push(...collectBoundRoomAudioVideoParts(this.store, trigger.attachmentIds, session.id, room.principal));
     // Cursor advances past overflow on purpose: catch-up stays bounded. The header reports the skipped count instead of leaving a backlog.
     return { parts, throughSeq: recent.at(-1)?.seq ?? trigger.seq, extraSeqs: [] };
   }
