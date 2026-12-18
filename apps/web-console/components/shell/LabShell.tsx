@@ -19,6 +19,8 @@ import { useLab } from './LabProvider';
 import { Rail } from './Rail';
 import { ShellToolbar } from './ShellToolbar';
 
+export const LAB_VOICE_FLOATING_HOST_ID = 'lab-voice-floating-host';
+
 function consoleModeOptionLabel(option: ConsoleMode, t: ReturnType<typeof useI18n>['t']): string {
   return option === 'lab' ? t('consoleMode.lab') : t('consoleMode.standard');
 }
@@ -119,6 +121,7 @@ export function LabShell({ authUser }: { authUser: AuthUser | null }) {
           <KnowledgeSection active={section === 'knowledge'} />
           <SettingsSection active={section === 'settings'} />
         </main>
+        <div id={LAB_VOICE_FLOATING_HOST_ID} className="lab-voice-floating-host" />
         <ModelSettingsDialog
           open={modelSetupOpen}
           onClose={() => setModelSetupOpen(false)}

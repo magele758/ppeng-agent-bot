@@ -4,10 +4,11 @@ import { DebugOnly } from './DebugDisplay';
 import { feedNearBottom, planFeedScroll, railToggleIntent, readFeedAnchor, viewportAnchorDelta } from '@/lib/feed-window';
 import { WorkspaceIcon } from './WorkspaceIcon';
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject, type ReactNode } from 'react';
 import type { AgentInfo, ApprovalItem, BotInfo, SessionSummary } from '@/lib/types';
 import { streamChildTaskEntries } from '@/lib/bot-child-task-stream';
-import { botForCanonicalSession, childTasksForBot, visibleBotRoster, type PlaySurface } from '@/lib/bots';
+import { botForCanonicalSession, childTasksForBot, visibleBotForSession, visibleBotRoster, type PlaySurface } from '@/lib/bots';
 import { collectActivityTools, collectArtifacts } from '@/lib/activity-tools';
 import {
   formatCostUsd,
@@ -31,7 +32,11 @@ import { readPlaySidebarCollapsed, writePlaySidebarCollapsed } from '@/lib/play-
 import { readPlayRailOpen, writePlayRailOpen } from '@/lib/play-rail-open';
 import type { usePlayChat } from './usePlayChat';
 import { ActivityPanel } from './ActivityPanel';
-import { RealtimeVoiceDock, RealtimeVoiceTrigger } from './RealtimeVoiceBar';
+import { RealtimeVoiceBar, RealtimeVoiceDock, RealtimeVoiceTrigger, useRealtimeVoiceContext } from './RealtimeVoiceBar';
+import { RealtimeVoiceFloatingPill } from './RealtimeVoiceFloatingPill';
+import { ChatVoiceTurnOverlay } from './ChatTurns';
+import { readDebugDisplay, subscribeDebugDisplay } from '@/lib/debug-display';
+import type { RealtimeVoiceController } from '@/lib/use-realtime-voice';
 import { SidechatWorkspace, SidechatDock } from './sidechat/SidechatWorkspace';
 import { SidechatEntry, SidechatReturn } from './sidechat/SourceContext';
 
@@ -94,7 +99,7 @@ import { GrokHistorySource } from './GrokHistorySource';
 import { ModelOnboardingBanner } from './ModelOnboardingBanner';
 import { SessionListRow } from './SessionListRow';
 import { MessageSearch } from './MessageSearch';
-import { BotGoals } from './bot-work/BotGoals';
+import { BotGoals, BotGoalsCompactBar } from './bot-work/BotGoals';
 import { shouldShowParentThinkingMood } from '@/lib/bot-goals';
 import { BotWorkSummary } from './bot-work/BotWorkSummary';
 import { BotFirstTask } from './bot-work/BotFirstTask';
@@ -414,6 +419,283 @@ function mainChatIsLive(overlay: unknown, sending: boolean, waiting: boolean): b
   return overlay != null || sending || waiting;
 }
 
+const LAB_VOICE_FLOATING_HOST_ID = 'lab-voice-floating-host';
+
+const serverDebugSnapshot = () => false;
+
+function usePlayDebugDisplay(): boolean {
+  return useSyncExternalStore(subscribeDebugDisplay, readDebugDisplay, serverDebugSnapshot);
+}
+
+function PlayBotGoalsCompact({ botId, sessionId }: { botId: string; sessionId: string | null }) {
+  const debug = usePlayDebugDisplay();
+  if (debug || !botId || !sessionId) return null;
+  return <BotGoalsCompactBar key={`compact:${botId}:${sessionId}`} botId={botId} sessionId={sessionId} />;
+}
+
+function playVoiceDefaultAgentId(botSurface: boolean, botAgentId?: string): string {
+  if (botSurface && botAgentId?.trim()) return botAgentId.trim();
+  return 'general';
+}
+
+function isAwayFromVoiceView(active: boolean, botSurface: boolean, openGroupId: string | null): boolean {
+  if (!active) return true;
+  return botSurface && openGroupId !== null;
+}
+
+function voiceCatalogSessions(
+  catalogSessions: SessionSummary[] | undefined,
+  sessions: SessionSummary[]
+): SessionSummary[] {
+  return catalogSessions ?? sessions;
+}
+
+function callSurfaceForSession(
+  bots: readonly BotInfo[],
+  sessionId: string,
+  sessions: readonly SessionSummary[]
+): PlaySurface {
+  return visibleBotForSession(bots, sessionId, sessions) ? 'bot' : 'chat';
+}
+
+function targetSurfaceForCall(
+  targetId: string,
+  currentSurface: PlaySurface,
+  bots: readonly BotInfo[],
+  sessions: readonly SessionSummary[]
+): PlaySurface {
+  if (!targetId) return currentSurface;
+  return callSurfaceForSession(bots, targetId, sessions);
+}
+
+function navigateBackToVoiceCall(args: {
+  callSessionId: string;
+  currentSurface: PlaySurface;
+  bots: readonly BotInfo[];
+  sessions: readonly SessionSummary[];
+  clearGroup: () => void;
+  navigate: (section: PlaySurface) => void;
+  selectSession: (id: string) => void;
+}): void {
+  args.clearGroup();
+  const targetId = args.callSessionId.trim();
+  if (targetId) args.selectSession(targetId);
+  args.navigate(targetSurfaceForCall(targetId, args.currentSurface, args.bots, args.sessions));
+}
+
+function trimmedLabel(value: string | null | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+function resolveVoiceSessionLabel(
+  activeSessionId: string | null,
+  sessions: readonly SessionSummary[],
+  bots: readonly BotInfo[]
+): string | undefined {
+  if (!activeSessionId) return undefined;
+  const bot = botForCanonicalSession(bots, activeSessionId, sessions);
+  const botName = trimmedLabel(bot?.name);
+  if (botName) return botName;
+  const session = sessions.find((s) => s.id === activeSessionId);
+  return trimmedLabel(session?.title);
+}
+
+function findVoiceFloatingHost(): HTMLElement | null {
+  if (typeof document === 'undefined') return null;
+  return document.getElementById(LAB_VOICE_FLOATING_HOST_ID);
+}
+
+function PlayVoiceFloatingPill({
+  currentSessionId,
+  awayFromCallView,
+  sessions,
+  bots,
+  onReturnToCall,
+}: {
+  currentSessionId: string | null;
+  awayFromCallView: boolean;
+  sessions: readonly SessionSummary[];
+  bots: readonly BotInfo[];
+  onReturnToCall: (sessionId: string) => void;
+}) {
+  const voice = useRealtimeVoiceContext();
+  const [host, setHost] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    setHost(findVoiceFloatingHost());
+  }, []);
+  const pill = (
+    <RealtimeVoiceFloatingPill
+      voice={voice}
+      currentSessionId={currentSessionId}
+      awayFromCallView={awayFromCallView}
+      sessionLabel={resolveVoiceSessionLabel(voice.activeSessionId, sessions, bots)}
+      onReturnToCall={onReturnToCall}
+    />
+  );
+  if (host) return createPortal(pill, host);
+  return pill;
+}
+
+function trimSessionId(value: string | null | undefined): string {
+  return (value ?? '').trim();
+}
+
+function isDifferentCallSession(activeSessionId: string | null, sessionId: string | null): boolean {
+  const activeId = trimSessionId(activeSessionId);
+  if (!activeId) return false;
+  return activeId !== trimSessionId(sessionId);
+}
+
+function shouldRenderInlineVoiceBar(voice: RealtimeVoiceController, sessionId: string | null): boolean {
+  if (!voice.active) return true;
+  return !isDifferentCallSession(voice.activeSessionId, sessionId);
+}
+
+function PlayVoiceComposerBar({ sessionId }: { sessionId: string | null }) {
+  const voice = useRealtimeVoiceContext();
+  if (!shouldRenderInlineVoiceBar(voice, sessionId)) return null;
+  return <RealtimeVoiceBar voice={voice} />;
+}
+
+function VoiceControllerBridge({
+  targetRef,
+  speechDictating,
+  stopSpeechDictation,
+}: {
+  targetRef: MutableRefObject<RealtimeVoiceController | null>;
+  speechDictating: boolean;
+  stopSpeechDictation: () => void;
+}) {
+  const voice = useRealtimeVoiceContext();
+  const stopFiredRef = useRef(false);
+  useEffect(() => {
+    targetRef.current = voice;
+    return () => {
+      targetRef.current = null;
+    };
+  }, [targetRef, voice]);
+  useEffect(() => {
+    if (!voice.active || !speechDictating) {
+      stopFiredRef.current = false;
+      return;
+    }
+    if (stopFiredRef.current) return;
+    stopFiredRef.current = true;
+    stopSpeechDictation();
+  }, [voice.active, speechDictating, stopSpeechDictation]);
+  return null;
+}
+
+function dictationButtonClass(active: boolean): string {
+  return active ? 'chat-mic-btn chat-mic-btn--active' : 'chat-mic-btn';
+}
+
+function dictationAriaKey(active: boolean): MessageKey {
+  return active ? 'play.composer.dictationStop' : 'play.composer.dictation';
+}
+
+function PlayDictationButton({ chat }: { chat: ReturnType<typeof usePlayChat> }) {
+  const { t } = useI18n();
+  const voice = useRealtimeVoiceContext();
+  if (!chat.speechDictationAvailable) return null;
+  return (
+    <button
+      type="button"
+      className={dictationButtonClass(chat.speechDictating)}
+      id="btnSpeechDictation"
+      aria-label={t(dictationAriaKey(chat.speechDictating))}
+      aria-pressed={chat.speechDictating}
+      disabled={chat.playSending || voice.active}
+      title={t('play.composer.dictationTitle')}
+      onClick={() => chat.toggleSpeechDictation()}
+    >
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 1 1-10 0H5a7 7 0 0 0 6 6.92V20H9v2h6v-2h-2v-2.08A7 7 0 0 0 19 11h-2z" />
+      </svg>
+    </button>
+  );
+}
+
+function isCallForSession(activeSessionId: string | null, sessionId: string | null): boolean {
+  if (!activeSessionId || !sessionId) return false;
+  return activeSessionId === sessionId;
+}
+
+function activeVoiceForSession(
+  voice: RealtimeVoiceController | null,
+  sessionId: string | null
+): RealtimeVoiceController | null {
+  if (!voice || !voice.active) return null;
+  return isCallForSession(voice.activeSessionId, sessionId) ? voice : null;
+}
+
+function syncVoiceContextIfActive(
+  voice: RealtimeVoiceController | null,
+  sessionId: string | null,
+  summary: string
+): void {
+  const live = activeVoiceForSession(voice, sessionId);
+  if (!live || !summary.trim()) return;
+  void live.syncContext(summary);
+}
+
+function truncateVoiceSnippet(text: string, maxLen = 400): string {
+  const clean = text.trim();
+  if (clean.length <= maxLen) return clean;
+  return `${clean.slice(0, maxLen)}…`;
+}
+
+function formatAttachmentNames(
+  ids: readonly string[],
+  labels: Readonly<Record<string, string>>
+): string {
+  return ids.slice(0, 5).map((id) => labels[id] ?? id).join(', ');
+}
+
+function formatImageCountTag(imageCount: number): string {
+  if (imageCount <= 0) return '';
+  return `User attached ${imageCount} image(s)`;
+}
+
+function canSyncPlaySend(unavailable: boolean, running: boolean, steerDisabled: boolean): boolean {
+  if (unavailable) return false;
+  return !(running && steerDisabled);
+}
+
+function summarizePlayTextSend(
+  text: string,
+  pendingAttachmentIds: readonly string[],
+  attachmentLabels: Readonly<Record<string, string>>,
+  pendingImageCount = 0
+): string {
+  const parts: string[] = [];
+  const snippet = truncateVoiceSnippet(text);
+  if (snippet) parts.push(`User sent text in chat: ${snippet}`);
+  const files = formatAttachmentNames(pendingAttachmentIds, attachmentLabels);
+  if (files) parts.push(`User attached files: ${files}`);
+  const images = formatImageCountTag(pendingImageCount);
+  if (images) parts.push(images);
+  return parts.join('\n');
+}
+
+function fileLabel(file: File): string {
+  return file.name || file.type || 'file';
+}
+
+function summarizePlayFiles(files: FileList | readonly File[]): string {
+  const list = Array.from(files);
+  if (list.length === 0) return '';
+  const names = list.slice(0, 5).map(fileLabel).join(', ');
+  return `User uploaded file(s) in chat: ${names}`;
+}
+
+function summarizePlayUrl(url: string): string {
+  const trimmed = url.trim();
+  if (!trimmed) return '';
+  return `User attached URL in chat: ${trimmed}`;
+}
+
 function parentChatFaceMood(workMood: string, live: boolean, segments: readonly { kind: string }[] | undefined) {
   return resolveLivingFaceMood({
     live: shouldShowParentThinkingMood(live, workMood),
@@ -471,7 +753,8 @@ export function PlayPanel({
   const [createKind, setCreateKind] = useState<'bot' | 'room' | null>(null);
   const [functionalCreate, setFunctionalCreate] = useState(0);
   const [botRemoveError, setBotRemoveError] = useState('');
-  const { upsertBot, setBots, tick } = useLab();
+  const { upsertBot, setBots, tick, navigate } = useLab();
+  const voiceRef = useRef<RealtimeVoiceController | null>(null);
   const [selectMode, setSelectMode] = useState(false);
   const [checkedIds, setCheckedIds] = useState<string[]>([]);
   const [composerFocused, setComposerFocused] = useState(false);
@@ -630,6 +913,44 @@ export function PlayPanel({
     }, COMPOSITION_ENTER_GUARD_MS);
   };
 
+  const sendPlayMessageWithVoice = () => {
+    if (canSyncPlaySend(chat.composerUnavailable, chatRunning, steerDisabled)) {
+      syncVoiceContextIfActive(
+        voiceRef.current,
+        selectedSessionId,
+        summarizePlayTextSend(
+          chat.playInput,
+          chat.pendingAttachmentIds,
+          chat.attachmentLabels,
+          chat.pendingImageAssetIds.length
+        )
+      );
+    }
+    void chat.sendPlayMessage();
+  };
+
+  const uploadFilesWithVoice = (files: FileList | File[]) => {
+    syncVoiceContextIfActive(voiceRef.current, selectedSessionId, summarizePlayFiles(files));
+    void chat.handleFileUpload(files);
+  };
+
+  const fetchUrlWithVoice = () => {
+    syncVoiceContextIfActive(voiceRef.current, selectedSessionId, summarizePlayUrl(chat.imageUrlInput));
+    void chat.handleUrlFetch();
+  };
+
+  const returnToVoiceCall = (callSessionId: string) => {
+    navigateBackToVoiceCall({
+      callSessionId,
+      currentSurface: playSurface,
+      bots,
+      sessions: voiceCatalogSessions(catalogSessions, sessions),
+      clearGroup: () => setOpenGroupId(null),
+      navigate,
+      selectSession: onSelectSession,
+    });
+  };
+
   const onComposerKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
     const tab = composerHintKey({
       key: event.key,
@@ -669,7 +990,7 @@ export function PlayPanel({
       compositionJustEnded: compositionJustEndedRef.current,
     });
     if (decision.preventDefault) event.preventDefault();
-    if (decision.send) void chat.sendPlayMessage();
+    if (decision.send) sendPlayMessageWithVoice();
   };
 
   const applyExecPreset = (preset: ExecPreset) => {
@@ -1518,7 +1839,12 @@ export function PlayPanel({
                       : null
                   }
                   onQuoteReply={botSurface ? chat.quoteReply : undefined}
-                  footer={feedHasTurns && !statsLive ? <DebugOnly><ChatStopReasonFooter outcome={chrome?.outcome} /></DebugOnly> : null}
+                  footer={
+                    <>
+                      {feedHasTurns && !statsLive ? <DebugOnly><ChatStopReasonFooter outcome={chrome?.outcome} /></DebugOnly> : null}
+                      <ChatVoiceTurnOverlay sessionId={selectedSessionId} />
+                    </>
+                  }
                   onOpenModelSetup={onOpenModelSetup}
                   onNewSession={onNewSession}
                   onApprovalsChanged={onApprovalsChanged}
@@ -1563,6 +1889,7 @@ export function PlayPanel({
                   error={defaultBotError}
                   onRetry={onRetryDefaultBot}
                 />
+                <PlayBotGoalsCompact botId={headerBotId} sessionId={selectedSessionId} />
                 {headerBotId && selectedSessionId && <DebugOnly><BotGoals key={`${headerBotId}:${selectedSessionId}`} botId={headerBotId} sessionId={selectedSessionId} selectedGoalId={chat.selectedGoalId} onSelectGoal={chat.setSelectedGoalId} /></DebugOnly>}
                 {(firstTask.phase === 'visible' || firstTask.storageFailed) && headerBotId &&
                   <BotFirstTask key={headerBotId} storageFailed={firstTask.storageFailed} onDismiss={() => { firstTask.dismiss(); chat.playInputRef.current?.focus({ preventScroll: true }); }} botId={headerBotId} needsModel={chat.needsModelSetup} onChoose={(prompt) => chooseFirstTaskExample(chat.playInput, prompt, chat.setPlayInput, chat.playInputRef.current)} onConfigureModel={onOpenModelSetup} />}
@@ -1634,7 +1961,7 @@ export function PlayPanel({
                     onCompositionStart={onComposerCompositionStart}
                     onCompositionEnd={onComposerCompositionEnd}
                     onKeyDown={onComposerKeyDown}
-                    onPaste={(event) => forwardPastedFiles(event.clipboardData, chat.handleFileUpload)}
+                    onPaste={(event) => forwardPastedFiles(event.clipboardData, uploadFilesWithVoice)}
                   />
                   {showGhost ? (
                     <span id="playInputSuggestion" className="chat-composer-ghost">
@@ -1649,22 +1976,7 @@ export function PlayPanel({
 
   const renderMicButton = () => (
     <>
-                  {chat.speechDictationAvailable ? (
-                    <button
-                      type="button"
-                      className={`chat-mic-btn${chat.speechDictating ? ' chat-mic-btn--active' : ''}`}
-                      id="btnSpeechDictation"
-                      aria-label={chat.speechDictating ? t('play.composer.dictationStop') : t('play.composer.dictation')}
-                      aria-pressed={chat.speechDictating}
-                      disabled={chat.playSending}
-                      title={t('play.composer.dictationTitle')}
-                      onClick={() => chat.toggleSpeechDictation()}
-                    >
-                      <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                        <path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 1 1-10 0H5a7 7 0 0 0 6 6.92V20H9v2h6v-2h-2v-2.08A7 7 0 0 0 19 11h-2z" />
-                      </svg>
-                    </button>
-                  ) : null}
+                  <PlayDictationButton chat={chat} />
                   <RealtimeVoiceTrigger />
     </>
   );
@@ -1707,7 +2019,7 @@ export function PlayPanel({
                           : t('play.send')
                     }
                     disabled={composerSendDisabled(chat.composerUnavailable, steerDisabled, chatRunning, chat.playInput, chat.pendingContext, chat.pendingAttachmentIds.length > 0)}
-                    onClick={() => void chat.sendPlayMessage()}
+                    onClick={sendPlayMessageWithVoice}
                   >
                     {chat.playSending || Boolean(chat.streamOverlay) || chat.waitTyping ? (
                       <span className="chat-send-btn__steer-icon" title={t('play.composer.steerGuide')}>⚡</span>
@@ -1720,12 +2032,8 @@ export function PlayPanel({
   );
 
   const renderComposerShell = () => (
-    <RealtimeVoiceDock
-      sessionId={selectedSessionId}
-      onSessionCreated={onSelectSession}
-      onTranscriptPersisted={() => { void chat.refreshPlayPanel(); }}
-    >
     <>
+                <PlayVoiceComposerBar sessionId={selectedSessionId} />
                 <div className="composer-preview-row">
                   <ComposerReplyQuote
                     quote={botSurface ? chat.replyQuote : null}
@@ -1744,7 +2052,7 @@ export function PlayPanel({
                   onDragOver={allowComposerFiles}
                   onDrop={event => {
                     const files = droppedComposerFiles(event);
-                    if (files.length) void chat.handleFileUpload(files);
+                    if (files.length) uploadFilesWithVoice(files);
                   }}
                 >
                   <ComposerContextChips items={chat.pendingContext} onRemove={chat.removePendingContext} />
@@ -1756,7 +2064,6 @@ export function PlayPanel({
       {renderSendButton()}
                 </div>
     </>
-    </RealtimeVoiceDock>
   );
 
   const renderComposerDock = () => (
@@ -1833,7 +2140,7 @@ export function PlayPanel({
                       onChange={(e) => {
                         const files = e.target.files;
                         if (!files?.length) return;
-                        void chat.handleFileUpload(files);
+                        uploadFilesWithVoice(files);
                         e.target.value = '';
                       }}
                     />
@@ -1853,7 +2160,7 @@ export function PlayPanel({
                       value={chat.imageUrlInput}
                       onChange={(e) => chat.setImageUrlInput(e.target.value)}
                     />
-                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => void chat.handleUrlFetch()}>
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={fetchUrlWithVoice}>
                       {t('play.composer.fetchUrl')}
                     </button>
                   </div>
@@ -2023,23 +2330,44 @@ export function PlayPanel({
   );
 
   return (
-    <SidechatWorkspace
+    <RealtimeVoiceDock
       sessionId={selectedSessionId}
-      enabled={sidechatAvailable(active, openGroupId, chat.showModelView)}
-      chat={chat}
-      onNavigate={onSidechatNavigate}
+      defaultAgentId={playVoiceDefaultAgentId(botSurface, selectedBot?.agentId)}
+      hangupOnSessionChange={false}
+      renderBar={false}
+      onSessionCreated={onSelectSession}
+      onTranscriptPersisted={() => { void chat.refreshPlayPanel(); }}
     >
-      <section className={`panel ${active ? 'active' : ''}`} id="panel-play">
-        {renderCreateDialog()}
-        {renderMobileBar()}
-        <div className={`play-layout play-layout--rail${railCollapsed ? ' is-rail-collapsed' : ''}${sidebarCollapsed && !mobileSessionsOpen ? ' is-sidebar-collapsed' : ''}${mobileSessionsOpen ? ' mobile-sessions-open' : ''}`} data-play-surface={playSurface}>
-          {renderPlaySidebar()}
-          {renderPlayMain()}
-          {renderPlayRail()}
-          <SidechatDock />
-        </div>
-      </section>
-    </SidechatWorkspace>
+      <VoiceControllerBridge
+        targetRef={voiceRef}
+        speechDictating={chat.speechDictating}
+        stopSpeechDictation={chat.toggleSpeechDictation}
+      />
+      <PlayVoiceFloatingPill
+        currentSessionId={selectedSessionId}
+        awayFromCallView={isAwayFromVoiceView(active, botSurface, openGroupId)}
+        sessions={voiceCatalogSessions(catalogSessions, sessions)}
+        bots={bots}
+        onReturnToCall={returnToVoiceCall}
+      />
+      <SidechatWorkspace
+        sessionId={selectedSessionId}
+        enabled={sidechatAvailable(active, openGroupId, chat.showModelView)}
+        chat={chat}
+        onNavigate={onSidechatNavigate}
+      >
+        <section className={`panel ${active ? 'active' : ''}`} id="panel-play">
+          {renderCreateDialog()}
+          {renderMobileBar()}
+          <div className={`play-layout play-layout--rail${railCollapsed ? ' is-rail-collapsed' : ''}${sidebarCollapsed && !mobileSessionsOpen ? ' is-sidebar-collapsed' : ''}${mobileSessionsOpen ? ' mobile-sessions-open' : ''}`} data-play-surface={playSurface}>
+            {renderPlaySidebar()}
+            {renderPlayMain()}
+            {renderPlayRail()}
+            <SidechatDock />
+          </div>
+        </section>
+      </SidechatWorkspace>
+    </RealtimeVoiceDock>
   );
 }
 
