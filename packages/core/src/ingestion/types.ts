@@ -5,7 +5,7 @@
 
 export type AttachmentSource = 'upload' | 'url';
 
-export type AttachmentKind = 'image' | 'rawtext' | 'workspace' | 'unsupported';
+export type AttachmentKind = 'image' | 'audio' | 'video' | 'rawtext' | 'workspace' | 'unsupported';
 
 export type SourceSpec =
   | { via: 'upload'; base64: string; mimeType?: string }

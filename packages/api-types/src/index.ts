@@ -12,6 +12,7 @@ export type {
   VideoPart,
   MediaPart,
   MediaSource,
+  ModelInputModality,
   ToolCallPart,
   HttpProblemDetails,
   ToolResultPart,

@@ -42,6 +42,9 @@ export interface ReasoningPart {
 /** Tier for image memory policy (hot=recent full res, warm=contact sheet / keyframe, cold=text-only archive). */
 export type ImageRetentionTier = 'hot' | 'warm' | 'cold';
 
+/** Input modality supported by a model endpoint. */
+export type ModelInputModality = 'text' | 'image' | 'audio' | 'video';
+
 /** Portable media payload. URLs are forwarded to the provider, never fetched by the loop. */
 export type MediaSource =
   | { type: 'base64'; data: string }
@@ -52,6 +55,12 @@ export interface AudioPart {
   assetId: string;
   mimeType: string;
   source?: MediaSource;
+  /** Optional duration in milliseconds (for duration-aware token budgeting & UI). */
+  durationMs?: number;
+  /** Optional display file name. */
+  fileName?: string;
+  /** Optional raw file size in bytes. */
+  sizeBytes?: number;
 }
 
 export interface VideoPart {
@@ -59,6 +68,17 @@ export interface VideoPart {
   assetId: string;
   mimeType: string;
   source?: MediaSource;
+  /** Optional duration in milliseconds (for duration-aware token budgeting & UI). */
+  durationMs?: number;
+  /** Optional frame width/height in pixels. */
+  width?: number;
+  height?: number;
+  /** Optional derived poster image asset id for UI preview. */
+  posterAssetId?: string;
+  /** Optional display file name. */
+  fileName?: string;
+  /** Optional raw file size in bytes. */
+  sizeBytes?: number;
 }
 
 export type MediaPart = ImagePart | AudioPart | VideoPart;

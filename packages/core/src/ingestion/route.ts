@@ -143,6 +143,10 @@ async function decideRoute(d: DecodedAttachment, ctx: RouteContext): Promise<Sto
       };
     }
 
+    case 'audio':
+    case 'video':
+      return { mode: 'unsupported', reason: `媒体类型 ${d.kind} 需通过会话附件流入库` };
+
     default: {
       const _never: never = d.kind;
       void _never;
