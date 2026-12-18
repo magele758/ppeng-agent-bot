@@ -899,6 +899,7 @@ let sessionPhase: ModelTurnInput['sessionPhase'];
 let stablePrefixHash: any;
 let routing: any;
 let resolveImageDataUrl: any;
+let resolveMediaDataUrl: any;
 let dynHydrated: any;
 let selectedTools: any;
 let allowExternalAiTools: any;
@@ -1176,6 +1177,10 @@ void host.emitTrace(sid, {
 resolveImageDataUrl = async (assetId: string, _sig?: AbortSignal) => {
         return host.resolveImageDataUrl(assetId, context.session.id);
       };
+resolveMediaDataUrl = host.resolveMediaDataUrl
+        ? async (part: Parameters<NonNullable<TurnKernelHost['resolveMediaDataUrl']>>[0], sig?: AbortSignal) =>
+          host.resolveMediaDataUrl!(part, context.session.id, sig)
+        : undefined;
 ({ dynHydrated, selectedTools } = await timeKernelPhase(host, sid, startup, 'pick_turn_tools', () =>
         hydrateResolveTurnTools(
           host,
@@ -1217,6 +1222,7 @@ turnInput = {
         signal,
         sessionId: sid,
         resolveImageDataUrl,
+        ...(resolveMediaDataUrl ? { resolveMediaDataUrl } : {}),
         promptCacheKey: selectedTools.promptCacheKey,
         ...(cacheStablePrefix ? { cacheStablePrefix } : {}),
         sessionPhase,

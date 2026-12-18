@@ -1,5 +1,8 @@
 import { glob, stat } from 'node:fs/promises';
 import { join, relative } from 'node:path';
+import { isBlockedPath } from '../workspace/blocked.js';
+import { resolvePathAgainstRoots } from '../workspace/resolve.js';
+import { pathHasSensitiveSecretName } from '../workspace/sensitive-read.js';
 import { posixRelPathCrossesVaultMetadataDir } from './markdown-vault-noise.js';
 
 /** 与 evolution 本地扫描对齐：跳过 Obsidian / VCS / 依赖目录，避免知识库式仓库里无意义暴扫 */
@@ -31,6 +34,24 @@ function globMatchAllowed(options: GlobFilesOptions, full: string, normalized: s
   return true;
 }
 
+function relativePathEscapes(rel: string): boolean {
+  return rel === '..' || rel.startsWith('../') || rel.includes('/../');
+}
+
+/** Drop blocked paths, secret filenames, and symlink results that resolve outside cwd. */
+function globHitRejected(cwd: string, full: string, rel: string): boolean {
+  if (relativePathEscapes(rel)) return true;
+  if (pathHasSensitiveSecretName(rel) || pathHasSensitiveSecretName(full)) return true;
+  let resolved = full;
+  try {
+    resolved = resolvePathAgainstRoots([{ alias: 'root', path: cwd, primary: true }], full);
+  } catch {
+    return true;
+  }
+  if (pathHasSensitiveSecretName(resolved) || isBlockedPath(full) || isBlockedPath(resolved)) return true;
+  return false;
+}
+
 export async function globWorkspaceFiles(options: GlobFilesOptions): Promise<{ ok: boolean; content: string }> {
   const max = typeof options.maxResults === 'number' && options.maxResults > 0 ? options.maxResults : 200;
   const matches: string[] = [];
@@ -44,6 +65,7 @@ export async function globWorkspaceFiles(options: GlobFilesOptions): Promise<{ o
       const full = join(options.cwd, rel);
       const normalized = relative(options.cwd, full).replace(/\\/g, '/') || rel;
       if (!globMatchAllowed(options, full, normalized)) continue;
+      if (globHitRejected(options.cwd, full, normalized)) continue;
       try {
         const st = await stat(full);
         if (!st.isFile()) {

@@ -64,6 +64,33 @@ function textPart(text: string): SessionMessage['parts'][number] {
   return { type: 'text', text };
 }
 
+function steerMediaParts(
+  store: PrepareTurnInputStore,
+  sessionId: string,
+  parts: SessionMessage['parts']
+): SessionMessage['parts'] {
+  const lookup = store as PrepareTurnInputStore & {
+    getAttachment?(id: string): { id: string; sessionId?: string; kind?: string; mimeType?: string; fileName?: string; sizeBytes?: number } | undefined;
+  };
+  if (typeof lookup.getAttachment !== 'function') return parts;
+  const extra: SessionMessage['parts'] = [];
+  for (const part of parts) {
+    if (part.type !== 'text' || !part.attachmentRefs?.length) continue;
+    for (const ref of part.attachmentRefs) {
+      const row = lookup.getAttachment(ref.id);
+      if (!row || (row.sessionId && row.sessionId !== sessionId) || (row.kind !== 'audio' && row.kind !== 'video')) continue;
+      const same = (item: SessionMessage['parts'][number]) =>
+        (item.type === 'audio' || item.type === 'video') && item.type === row.kind && item.assetId === row.id;
+      const present = parts.some(same) || extra.some(same);
+      if (present) continue;
+      extra.push(row.kind === 'audio'
+        ? { type: 'audio', assetId: row.id, mimeType: row.mimeType ?? 'audio/mpeg', fileName: row.fileName, sizeBytes: row.sizeBytes }
+        : { type: 'video', assetId: row.id, mimeType: row.mimeType ?? 'video/mp4', fileName: row.fileName, sizeBytes: row.sizeBytes });
+    }
+  }
+  return extra.length > 0 ? [...parts, ...extra] : parts;
+}
+
 function traceStartup(
   deps: PrepareTurnInputDeps,
   sessionId: string,
@@ -83,7 +110,7 @@ export function applyClaimedInbox(
 ): void {
   for (const item of items) {
     if (item.key) store.hideByKey(sessionId, item.key);
-    store.appendMessage(sessionId, item.role, [textPart(item.text), ...(item.contextParts ?? [])], { ...(item.key ? {key:item.key} : {}), ...(item.replyTo ? {replyTo:item.replyTo} : {}) });
+    store.appendMessage(sessionId, item.role, steerMediaParts(store, sessionId, [textPart(item.text), ...(item.contextParts ?? [])]), { ...(item.key ? {key:item.key} : {}), ...(item.replyTo ? {replyTo:item.replyTo} : {}) });
   }
 }
 

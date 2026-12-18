@@ -2,7 +2,7 @@
  * Optional quote on a user message. The full bot reply is loaded by messageId
  * when the model context is built. The excerpt is display text only.
  */
-import type { MessagePart, SessionMessage } from './types.js';
+import type { AudioPart, MessagePart, SessionMessage, VideoPart } from './types.js';
 
 export interface ReplyQuote {
   messageId: string;
@@ -45,6 +45,8 @@ export function replyQuoteContextText(input: {
   /** One-to-one chat. Room members also receive the restraint hint. */
   direct: boolean;
   imageAssetIds?: readonly string[];
+  audioAssetIds?: readonly string[];
+  videoAssetIds?: readonly string[];
 }): string {
   const bot = input.botId ? ` from bot ${input.botId}` : '';
   const instruction = input.direct
@@ -54,7 +56,13 @@ export function replyQuoteContextText(input: {
   const images = input.imageAssetIds?.length
     ? `\nQuoted reply images: ${input.imageAssetIds.join(', ')}`
     : '';
-  return `${REPLY_QUOTE_MARKER} target=${input.messageId}${bot}\n${instruction}${quotedBody}${images}`;
+  const audio = input.audioAssetIds?.length
+    ? `\nQuoted reply audio: ${input.audioAssetIds.join(', ')}`
+    : '';
+  const video = input.videoAssetIds?.length
+    ? `\nQuoted reply video: ${input.videoAssetIds.join(', ')}`
+    : '';
+  return `${REPLY_QUOTE_MARKER} target=${input.messageId}${bot}\n${instruction}${quotedBody}${images}${audio}${video}`;
 }
 
 type QuoteMessage = {
@@ -104,7 +112,9 @@ export function embedReplyQuotes<T extends SessionMessage>(
     if (!original) return message;
     const fullText = botReplyText(original) ?? '';
     const quotedImages = botReplyImages(original);
-    if (!fullText && quotedImages.length === 0) return message;
+    const quotedAudio = botReplyAudio(original);
+    const quotedVideo = botReplyVideo(original);
+    if (!fullText && quotedImages.length === 0 && quotedAudio.length === 0 && quotedVideo.length === 0) return message;
     const note: MessagePart = {
       type: 'text',
       text: replyQuoteContextText({
@@ -112,7 +122,9 @@ export function embedReplyQuotes<T extends SessionMessage>(
         botId: quote.botId,
         fullText,
         direct: true,
-        imageAssetIds: quotedImages.map((part) => part.assetId)
+        imageAssetIds: quotedImages.map((part) => part.assetId),
+        audioAssetIds: quotedAudio.map((part) => part.assetId),
+        videoAssetIds: quotedVideo.map((part) => part.assetId)
       })
     };
     const seenImageIds = new Set(
@@ -123,8 +135,58 @@ export function embedReplyQuotes<T extends SessionMessage>(
       seenImageIds.add(part.assetId);
       return true;
     });
-    return { ...message, parts: [note, ...message.parts, ...imagesToAppend] };
+    const seenMedia = new Set(
+      message.parts.flatMap((part) => part.type === 'audio' || part.type === 'video' ? [part.assetId] : [])
+    );
+    const mediaToAppend = [...quotedAudio, ...quotedVideo].filter((part) => {
+      if (seenMedia.has(part.assetId)) return false;
+      seenMedia.add(part.assetId);
+      return true;
+    });
+    return { ...message, parts: [note, ...message.parts, ...imagesToAppend, ...mediaToAppend] };
   });
+}
+
+function quoteAudio(part: AudioPart): AudioPart {
+  return {
+    type: 'audio',
+    assetId: part.assetId,
+    mimeType: part.mimeType,
+    ...(part.durationMs !== undefined ? { durationMs: part.durationMs } : {}),
+    ...(part.fileName ? { fileName: part.fileName } : {}),
+    ...(part.sizeBytes !== undefined ? { sizeBytes: part.sizeBytes } : {})
+  };
+}
+
+function quoteVideo(part: VideoPart): VideoPart {
+  return {
+    type: 'video',
+    assetId: part.assetId,
+    mimeType: part.mimeType,
+    ...(part.durationMs !== undefined ? { durationMs: part.durationMs } : {}),
+    ...(part.width !== undefined ? { width: part.width } : {}),
+    ...(part.height !== undefined ? { height: part.height } : {}),
+    ...(part.posterAssetId ? { posterAssetId: part.posterAssetId } : {}),
+    ...(part.fileName ? { fileName: part.fileName } : {}),
+    ...(part.sizeBytes !== undefined ? { sizeBytes: part.sizeBytes } : {})
+  };
+}
+
+function isQuotedBot(message: QuoteMessage): boolean {
+  if (message.sender?.type === 'user') return false;
+  if (message.sender?.type && message.sender.type !== 'bot') return false;
+  if (message.role && message.role !== 'assistant' && !message.sender) return false;
+  return true;
+}
+
+function botReplyAudio(message: QuoteMessage): AudioPart[] {
+  if (!isQuotedBot(message)) return [];
+  return (message.parts ?? []).flatMap((part) => part.type === 'audio' ? [quoteAudio(part)] : []);
+}
+
+function botReplyVideo(message: QuoteMessage): VideoPart[] {
+  if (!isQuotedBot(message)) return [];
+  return (message.parts ?? []).flatMap((part) => part.type === 'video' ? [quoteVideo(part)] : []);
 }
 
 /** Visible bot reply images. Reasoning and tool parts are not quoted. */

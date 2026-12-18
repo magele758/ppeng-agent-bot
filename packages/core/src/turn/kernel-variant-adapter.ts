@@ -100,6 +100,10 @@ export function adaptCoreHostToAgentLoop(core: CoreHost): LoopHost {
       ? (assetId, sessionId) => core.resolveImageDataUrl!(assetId, sessionId)
       : undefined,
 
+    resolveMediaDataUrl: core.resolveMediaDataUrl
+      ? (part, sessionId, signal) => core.resolveMediaDataUrl!(part, sessionId, signal)
+      : undefined,
+
     ingestMailbox: core.ingestMailbox ? (session) => core.ingestMailbox!(session) : undefined,
 
     // Isolated roots need the task; look it up when the kernel only has the session.

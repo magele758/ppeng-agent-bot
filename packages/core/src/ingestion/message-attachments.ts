@@ -28,6 +28,27 @@ function describe(row: AttachmentRecord): MessagePart {
   };
 }
 
+function mediaPartFor(row: AttachmentRecord, parts: MessagePart[]): MessagePart | undefined {
+  if (row.kind !== 'audio' && row.kind !== 'video') return undefined;
+  if (parts.some((part) => part.type === row.kind && part.assetId === row.id)) return undefined;
+  if (row.kind === 'audio') {
+    return {
+      type: 'audio',
+      assetId: row.id,
+      mimeType: row.mimeType ?? 'audio/mpeg',
+      fileName: row.fileName,
+      sizeBytes: row.sizeBytes
+    };
+  }
+  return {
+    type: 'video',
+    assetId: row.id,
+    mimeType: row.mimeType ?? 'video/mp4',
+    fileName: row.fileName,
+    sizeBytes: row.sizeBytes
+  };
+}
+
 function refsOf(message: SessionMessage, sessionId: string, lookup: Lookup): AttachmentRecord[] {
   return message.parts
     .flatMap((part) => (part.type === 'text' ? (part.attachmentRefs ?? []) : []))
@@ -35,7 +56,7 @@ function refsOf(message: SessionMessage, sessionId: string, lookup: Lookup): Att
     .filter((row): row is AttachmentRecord => row?.sessionId === sessionId);
 }
 
-/** Expand this turn's attachments (images, emitText within budget). Returns parts and expanded ids. */
+/** Expand this turn's attachments (images, audio, video, emitText within budget). Returns parts and expanded ids. */
 function expandLatest(
   message: SessionMessage,
   rows: AttachmentRecord[],
@@ -49,6 +70,8 @@ function expandLatest(
     if (row.imageAssetId) {
       parts.push({ type: 'image', assetId: row.imageAssetId, mimeType: row.mimeType ?? 'image/png' });
     }
+    const media = mediaPartFor(row, parts);
+    if (media) parts.push(media);
     if (!row.emitText) continue;
     const cost = estimateTokensFromText(row.emitText);
     if (cost > remaining) continue;
@@ -80,7 +103,14 @@ export function withAttachmentContent(
     if (message.role !== 'user') return message;
     const rows = refsOf(message, sessionId, lookup);
     if (message !== latest) {
-      return rows.length ? { ...message, parts: [...message.parts, ...rows.map(describe)] } : message;
+      if (!rows.length) return message;
+      const parts = [...message.parts];
+      for (const row of rows) {
+        parts.push(describe(row));
+        const media = mediaPartFor(row, parts);
+        if (media) parts.push(media);
+      }
+      return { ...message, parts };
     }
     const expansion = rows.length
       ? expandLatest(message, rows, remaining)

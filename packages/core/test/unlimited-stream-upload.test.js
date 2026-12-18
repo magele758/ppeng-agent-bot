@@ -217,7 +217,10 @@ test(`${AC} a small image is stored once and an oversized image stays degraded o
   const env = openSvc();
   const previous = process.env.RAW_AGENT_IMAGE_MAX_BYTES;
   try {
-    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0]);
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=',
+      'base64'
+    );
     const small = await env.svc.ingestStream(env.session.id, Readable.from([png]), {
       fileName: 'a.png',
       mimeType: 'image/png'
@@ -227,7 +230,7 @@ test(`${AC} a small image is stored once and an oversized image stays degraded o
     assert.ok(small.imageAsset?.localRelPath);
     assert.equal(existsSync(join(env.dir, small.imageAsset.localRelPath)), true);
     assert.equal(small.attachment.localRelPath, undefined);
-    process.env.RAW_AGENT_IMAGE_MAX_BYTES = '4';
+    process.env.RAW_AGENT_IMAGE_MAX_BYTES = '32';
     const big = await env.svc.ingestStream(env.session.id, Readable.from([png]), {
       fileName: 'b.png',
       mimeType: 'image/png'

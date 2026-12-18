@@ -118,7 +118,7 @@ async function rejectDeclared(res: Response, maxBytes: number): Promise<{ ok: fa
   const declared = declaredLength(res);
   if (declared === undefined || !exceedsByteCap(declared, maxBytes)) return undefined;
   await cancelBody(res);
-  return { ok: false, status: res.status, error: oversizeMessage(declared, maxBytes) };
+  return { ok: false, status: 413, error: oversizeMessage(declared, maxBytes) };
 }
 
 async function acceptChunk(

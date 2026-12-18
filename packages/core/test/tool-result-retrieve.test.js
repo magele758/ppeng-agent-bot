@@ -137,7 +137,7 @@ test('retrieveSessionToolResult is scoped to the requested session', (t) => {
   store.db.close();
 });
 
-test('retrieve_tool_result tool only reads the current session and returns stored text', async () => {
+test('retrieve_tool_result tool only reads the current session and returns stored text', async (t) => {
   const own = toolMsg('mine', 'bash', SECRET, true, { sessionId: 'sess-own' });
   const other = toolMsg('theirs', 'bash', 'other-session-secret', true, { sessionId: 'sess-other' });
   const tools = createBuiltinTools(
@@ -150,9 +150,10 @@ test('retrieve_tool_result tool only reads the current session and returns store
   assert.equal(tool.approvalMode, 'never');
   assert.equal(tool.sideEffectLevel, 'none');
 
+  const dir = createTempDir(t, 'tool-result-retrieve-');
   const ctx = {
-    repoRoot: process.cwd(),
-    stateDir: process.cwd(),
+    repoRoot: dir,
+    stateDir: dir,
     agent: { id: 'a' },
     session: { id: 'sess-own' }
   };

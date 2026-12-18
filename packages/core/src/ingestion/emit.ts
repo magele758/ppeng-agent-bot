@@ -23,6 +23,10 @@ export interface EmitResult extends PerAttachmentResult {
 }
 
 export function emit(d: ResolvedAttachment): EmitResult {
+  return emitByRoute(d);
+}
+
+function emitByRoute(d: ResolvedAttachment): EmitResult {
   const parts: IngestContentPart[] = [];
   const statuses: AttachmentStatus[] = [];
   let images = 0;
@@ -138,6 +142,17 @@ export function emit(d: ResolvedAttachment): EmitResult {
 
     case 'skip':
       statuses.push({ fileName, index, state: 'degraded', kind, reason: route.reason });
+      break;
+
+    case 'media':
+      parts.push({
+        type: 'text',
+        text:
+          `【媒体已就绪】\n文件名: ${fileName}\n类型: ${kind}\n` +
+          `原始文件已保存，相对路径: \`${route.relPath}\`\n` +
+          `这是${kind === 'audio' ? '音频' : '视频'}原件。不要按文本解析，也不要编造未提供的内容。`
+      });
+      statuses.push({ fileName, index, state: 'ready', kind });
       break;
 
     default: {

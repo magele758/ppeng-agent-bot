@@ -11,6 +11,7 @@ import { factory } from './factory.ts';
 import { botWork } from './botWork.ts';
 import { externalAgents } from './externalAgents.ts';
 import { realtimeVoice } from './realtimeVoice.ts';
+import { media } from './media.ts';
 import type { Messages } from '../types.ts';
 import { agents } from './agents.ts';
 import { knowledge } from './knowledge.ts';
@@ -46,6 +47,7 @@ export const en = {
   factory,
   externalAgents,
   realtimeVoice,
+  media,
   botWork,
   common,
   auth,

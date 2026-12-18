@@ -13,6 +13,8 @@ import * as restart from '../formal/restart-verifier.mjs';
 import * as lifecycle from '../formal/lifecycle-verifier.mjs';
 
 const STAT_CACHE = '.stat-cache-v1.dat';
+// Formal shards point this at events-shard-N.jsonl. These cases assert the default events.jsonl contract.
+delete process.env.CI_VERIFICATION_EVENTS_FILE;
 const module = fileURLToPath(new URL('../ci/verification-evidence.mjs', import.meta.url));
 const pass = () => ({ status: 'pass', completed: true, scenarios: [{ name: 'real-probe', status: 'pass' }] });
 const settle = () => new Promise(resolve => setTimeout(resolve, 2200));

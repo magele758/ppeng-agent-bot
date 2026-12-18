@@ -15,6 +15,8 @@ import { ValidationError, errorMessage } from '../errors.js';
 import { nowIso } from '../id.js';
 import { createLogger } from '../logger.js';
 import type { ModelAdapter, ModelTurnResult, SessionRecord } from '../types.js';
+import type { ModelInputModality } from '@ppeng/api-types';
+import type { ImageCompatibilityOptions } from './image-compatibility.js';
 import {
   classifyModelError,
   isTerminalModelErrorCategory,
@@ -28,6 +30,7 @@ import {
   pickerOptions,
   readModelCatalog,
   resolveSessionPreferredRef,
+  supportsModelInputModalities,
   type ModelPickerOption,
   type ModelProvidersStore,
   type ModelRef
@@ -236,6 +239,8 @@ export function planModelFallback(input: {
    */
   primaryRef?: ModelRef | null;
   env?: NodeJS.ProcessEnv;
+  requiredModalities?: readonly ModelInputModality[];
+  compatibility?: ImageCompatibilityOptions;
   warned?: Set<string>;
   warn?: (message: string) => void;
 }): FallbackPlan | undefined {
@@ -291,9 +296,10 @@ export function planModelFallback(input: {
     }
     const provider = findProvider(catalog, ref.providerId, env);
     if (!provider) continue;
+    if (input.requiredModalities?.length && !supportsModelInputModalities(provider, ref.modelId, input.requiredModalities)) continue;
     seen.add(refKey(ref));
     candidates.push({
-      adapter: createAdapterFromProvider(provider, ref.modelId),
+      adapter: createAdapterFromProvider(provider, ref.modelId, input.compatibility),
       ref,
       label: `fallback-${candidates.length}`
     });

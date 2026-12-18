@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
 import { evalDynamic, evalDynamicString } from '../bindings.ts';
 import { en } from '../../../lib/i18n/messages/en/index.ts';
 import { zh } from '../../../lib/i18n/messages/zh/index.ts';
 import { translate } from '../../../lib/i18n/t.ts';
+import { createTsxModuleLoader, type TsxModuleLoader } from '../../../test-utils/tsx-module-loader.ts';
 
 const localRequire = createRequire(import.meta.url);
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -35,56 +35,65 @@ const trackedJsx = {
   }
 };
 
-const cache = new Map<string, Record<string, unknown>>();
+const webRoot = path.resolve(here, '../../..');
+const hookLoaders = new WeakMap<object, TsxModuleLoader>();
 
-function resolveFile(spec: string, fromFile: string): string {
-  const abs = path.resolve(path.dirname(fromFile), spec);
-  const candidates = [abs, `${abs}.ts`, `${abs}.tsx`, `${abs}.js`, path.join(abs, 'index.ts'), path.join(abs, 'index.tsx')];
-  const hit = candidates.find((item) => existsSync(item));
-  if (!hit) throw new Error(`cannot resolve ${spec} from ${fromFile}`);
-  return hit;
+function livePackI18n() {
+  return {
+    useI18n: () => ({
+      t: (key: string, vars?: Record<string, string | number>) => translate(pack, key, vars)
+    })
+  };
 }
 
-function resolveMockModule(id: string): unknown {
-  if (id === 'react') return React;
-  if (id === 'react/jsx-runtime') return trackedJsx;
-  if (id.endsWith('.css')) return {};
-  if (id === '@/lib/i18n' || id.startsWith('@/lib/i18n/')) {
-    return {
-      useI18n: () => ({
-        t: (key: string, vars?: Record<string, string | number>) => translate(pack, key, vars)
-      })
-    };
-  }
-  return undefined;
+function hookActions(
+  draftPuts: Array<{ sid: string; payload: Record<string, unknown> }>,
+  getPost: (sid: string, payload: Record<string, unknown>) => unknown
+) {
+  return {
+    fetchServerA2uiState: async () => undefined,
+    putA2uiDraft: async (sid: string, payload: Record<string, unknown>) => {
+      draftPuts.push({ sid, payload });
+    },
+    postA2uiAction: (sid: string, payload: Record<string, unknown>) => getPost(sid, payload)
+  };
 }
 
-function resolveRelativeOrExternal(id: string, file: string): unknown {
-  if (id.startsWith('@/')) return loadFile(resolveFile(path.join(here, '../../..', id.slice(2)), file));
-  if (id.startsWith('.')) return loadFile(resolveFile(id, file));
-  return localRequire(id);
+function actionModule(
+  id: string,
+  draftPuts: Array<{ sid: string; payload: Record<string, unknown> }>,
+  getPost: (sid: string, payload: Record<string, unknown>) => unknown
+): unknown {
+  if (id !== './actions') return undefined;
+  return hookActions(draftPuts, getPost);
 }
+
+function hookLoaderFor(
+  draftPuts: Array<{ sid: string; payload: Record<string, unknown> }>,
+  reactMod: unknown,
+  getPost: (sid: string, payload: Record<string, unknown>) => unknown
+): TsxModuleLoader {
+  const existing = hookLoaders.get(draftPuts);
+  if (existing) return existing;
+  const created = createTsxModuleLoader({
+    webRoot,
+    react: reactMod,
+    jsxRuntime: trackedJsx,
+    i18n: livePackI18n(),
+    stub: (id: string) => actionModule(id, draftPuts, getPost)
+  });
+  hookLoaders.set(draftPuts, created);
+  return created;
+}
+
+const componentLoader = createTsxModuleLoader({
+  webRoot,
+  jsxRuntime: trackedJsx,
+  i18n: livePackI18n()
+});
 
 function loadFile(file: string): Record<string, unknown> {
-  const cached = cache.get(file);
-  if (cached) return cached;
-  const compiled = ts.transpileModule(readFileSync(file, 'utf8'), {
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.CommonJS,
-      jsx: ts.JsxEmit.ReactJSX,
-      esModuleInterop: true
-    },
-    fileName: file
-  }).outputText;
-  const mod = { exports: {} as Record<string, unknown> };
-  cache.set(file, mod.exports);
-  const req = (id: string) => {
-    const mocked = resolveMockModule(id);
-    return mocked !== undefined ? mocked : resolveRelativeOrExternal(id, file);
-  };
-  new Function('require', 'module', 'exports', compiled)(req, mod, mod.exports);
-  return mod.exports;
+  return componentLoader.load(file);
 }
 
 const tableMod = loadFile(path.join(here, 'table-card.tsx'));
@@ -1661,36 +1670,9 @@ test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive wid
       const loadHookFile = (file: string): Record<string, unknown> => {
         const hit = hookCache.get(file);
         if (hit) return hit;
-        const compiled = ts.transpileModule(readFileSync(file, 'utf8'), {
-          compilerOptions: {
-            target: ts.ScriptTarget.ES2022,
-            module: ts.ModuleKind.CommonJS,
-            jsx: ts.JsxEmit.ReactJSX,
-            esModuleInterop: true
-          },
-          fileName: file
-        }).outputText;
-        const m = { exports: {} as Record<string, unknown> };
-        hookCache.set(file, m.exports);
-        const req = (id: string) => {
-          if (id === 'react') return fakeReact;
-          if (id === './actions') {
-            return {
-              fetchServerA2uiState: async () => undefined,
-              putA2uiDraft: async (sid: string, p: Record<string, unknown>) => {
-                draftPuts.push({ sid, payload: p });
-              },
-              postA2uiAction: (sid: string, p: Record<string, unknown>) => mockedPostAction(sid, p)
-            };
-          }
-          const mocked = resolveMockModule(id);
-          if (mocked !== undefined) return mocked;
-          if (id.startsWith('@/')) return loadHookFile(resolveFile(path.join(here, '../../..', id.slice(2)), file));
-          if (id.startsWith('.')) return loadHookFile(resolveFile(id, file));
-          return localRequire(id);
-        };
-        new Function('require', 'module', 'exports', compiled)(req, m, m.exports);
-        return m.exports;
+        const loaded = hookLoaderFor(draftPuts, fakeReact, (sid, payload) => mockedPostAction(sid, payload)).load(file);
+        hookCache.set(file, loaded);
+        return loaded;
       };
 
       const hookMod = loadHookFile(path.join(here, '../A2uiSurface.tsx'));

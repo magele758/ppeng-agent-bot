@@ -3,7 +3,7 @@ import { chatImageRef, isToolObservationCaption, TOOL_OBSERVATION_CAPTION } from
 import { renderMarkdown } from '../markdown.ts';
 import type { ChatMessage, MessagePart } from '../types.ts';
 import { stripVisibleClockMarks } from '../visible-clock.ts';
-import type { LiteMessageView, LiteToolInvocation } from './types.ts';
+import type { LiteMediaClip, LiteMessageView, LiteToolInvocation } from './types.ts';
 
 type ToolResultPart = Extract<MessagePart, { type: 'tool_result' }>;
 type ToolCallPart = Extract<MessagePart, { type: 'tool_call' }>;
@@ -12,6 +12,8 @@ interface PartBucket {
   texts: string[];
   reasoning: string[];
   images: LiteMessageView['images'];
+  audio: LiteMediaClip[];
+  video: LiteMediaClip[];
   tools: LiteToolInvocation[];
   a2ui: A2uiMessage[];
 }
@@ -66,10 +68,23 @@ function viewFromBucket(message: ChatMessage, index: number, bucket: PartBucket)
     text: bucket.texts.join('\n'),
     reasoning: bucket.reasoning,
     images: bucket.images,
+    audio: bucket.audio,
+    video: bucket.video,
     tools: bucket.tools,
     a2uiEnvelopes: bucket.a2ui,
     hasVisibleContent: bucketHasContent(bucket),
+    ...sourceIdFields(message),
   };
+}
+
+function sourceIdFields(message: ChatMessage): { sourceMessageId?: string } {
+  const sourceMessageId = persistedSourceId(message);
+  if (!sourceMessageId) return {};
+  return { sourceMessageId };
+}
+
+function persistedSourceId(message: ChatMessage): string {
+  return readMessageId(message);
 }
 
 function viewId(message: ChatMessage, index: number): string {
@@ -92,7 +107,11 @@ function hasCopy(bucket: PartBucket): boolean {
 }
 
 function hasMedia(bucket: PartBucket): boolean {
-  return bucket.images.length > 0 || bucket.tools.length > 0 || bucket.a2ui.length > 0;
+  return bucket.images.length > 0 || bucket.tools.length > 0 || bucket.a2ui.length > 0 || hasClips(bucket);
+}
+
+function hasClips(bucket: PartBucket): boolean {
+  return bucket.audio.length > 0 || bucket.video.length > 0;
 }
 
 function readParts(parts: readonly MessagePart[], results: ReadonlyMap<string, ToolResultPart>): PartBucket {
@@ -102,13 +121,15 @@ function readParts(parts: readonly MessagePart[], results: ReadonlyMap<string, T
 }
 
 function emptyBucket(): PartBucket {
-  return { texts: [], reasoning: [], images: [], tools: [], a2ui: [] };
+  return { texts: [], reasoning: [], images: [], audio: [], video: [], tools: [], a2ui: [] };
 }
 
 function absorbPart(bucket: PartBucket, part: MessagePart, results: ReadonlyMap<string, ToolResultPart>): void {
   absorbText(bucket, part);
   absorbReasoning(bucket, part);
   absorbImage(bucket, part);
+  absorbAudio(bucket, part);
+  absorbVideo(bucket, part);
   absorbTool(bucket, part, results);
   absorbA2ui(bucket, part);
 }
@@ -137,6 +158,35 @@ function absorbImage(bucket: PartBucket, part: MessagePart): void {
   const ref = chatImageRef(part);
   if (!ref) return;
   bucket.images.push({ assetId: ref.assetId, alt: ref.alt, mimeType: ref.mimeType });
+}
+
+function trimmedAsset(assetId: string | undefined): string {
+  return (assetId ?? '').trim();
+}
+
+function absorbAudio(bucket: PartBucket, part: MessagePart): void {
+  if (part.type !== 'audio') return;
+  const assetId = trimmedAsset(part.assetId);
+  if (!assetId) return;
+  bucket.audio.push({
+    assetId,
+    mimeType: part.mimeType,
+    fileName: part.fileName,
+    durationMs: part.durationMs,
+  });
+}
+
+function absorbVideo(bucket: PartBucket, part: MessagePart): void {
+  if (part.type !== 'video') return;
+  const assetId = trimmedAsset(part.assetId);
+  if (!assetId) return;
+  bucket.video.push({
+    assetId,
+    mimeType: part.mimeType,
+    fileName: part.fileName,
+    durationMs: part.durationMs,
+    posterAssetId: part.posterAssetId,
+  });
 }
 
 function absorbTool(bucket: PartBucket, part: MessagePart, results: ReadonlyMap<string, ToolResultPart>): void {

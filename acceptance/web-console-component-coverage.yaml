@@ -1,0 +1,26 @@
+id: web-console-component-coverage
+title: Web 控制台组件测试能记到真实画面覆盖
+status: implemented
+requirement: |
+  打通 Web Console TSX 真实 source map 测试加载器并接入 V8/CRAP 覆盖归因。
+  修复 Web Console 组件测试因 ts.transpileModule + new Function 导致 V8 覆盖恒 0% 的黑洞。
+  共享 React/i18n/CSS stub，迁移典型组件测试，并用协议样例渲染 A2UI 卡片。
+  覆盖率要能映回原来的组件源文件且大于 0。绝不新增依赖，绝不下调 CRAP 阈值，也绝不豁免 0% 覆盖棘轮。
+notes: 'assumedApproval: standing-order-2026-10-22'
+criteria:
+  - id: AC-1
+    given: 对话 Markdown 组件测试在独立的覆盖率目录里跑完
+    when: 覆盖率门禁按 V8 记录回看原来的组件源文件
+    then: 该源文件的覆盖率大于 0
+  - id: AC-2
+    given: 对话里有一段带复制按钮的代码，或一条留在系统级隔离里的命令结果
+    when: 打开对应的组件测试画面
+    then: 复制按钮里是「复制代码」，系统级隔离原因仍出现在对话里
+  - id: AC-3
+    given: 一条含目录、正文「wire golden」以及随后删除的卡片协议样例
+    when: 只播放到正文更新
+    then: 画面带目录标识、卡片编号和「wire golden」；整段播完后画面为空
+  - id: AC-4
+    given: 组件测试没有开启覆盖率采集
+    when: 测试进程结束
+    then: 临时编译产物已被清掉

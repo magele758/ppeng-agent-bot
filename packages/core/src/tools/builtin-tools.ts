@@ -17,8 +17,8 @@ import { createRoomRouteTool } from '../rooms/route-tool.js';
 import { createHistoryTools } from './history-tools.js';
 import type { HistoryStore } from '../session/history-retrieval.js';
 import { spawn } from 'node:child_process';
-import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { mkdir, open, readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { basename, dirname, extname, join } from 'node:path';
 import {
   persistCloudFolderAfterWrite,
   primaryWorkspacePath,
@@ -41,12 +41,11 @@ import {
   decideShellIsolation,
   formatOsSandboxNote,
   isolationInputSchema,
-  shellCallNeedsDirectApproval,
   shellIsolationAvailability,
   type OsSandboxReason
 } from '../sandbox/model-isolation.js';
 import { createExternalAiTools } from './external-ai-tools.js';
-import { bashCommandNeedsApproval } from './bash-command-policy.js';
+import { shellArgsNeedApproval } from '../sandbox/bash-command-policy.js';
 import { createRegisteredMachineTools, executeOnRegisteredMachine } from '../registered-machines/tools.js';
 import { createAgentInboxTools } from '../agent-inbox/tools.js';
 import { globWorkspaceFiles } from './glob-files.js';
@@ -340,6 +339,71 @@ function repoPath(context: RunContext, path: string): string {
   return resolveWorkspacePath(context, path);
 }
 
+const IMAGE_FILE_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp']);
+const AUDIO_FILE_EXT = new Set(['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac', '.amr', '.aiff']);
+const VIDEO_FILE_EXT = new Set(['.mp4', '.mov', '.webm', '.mkv', '.mpeg', '.mpg', '.m4v']);
+
+function asciiAt(head: Buffer, start: number, end: number): string {
+  return head.length >= end ? head.toString('ascii', start, end) : '';
+}
+
+function imageMagic(head: Buffer): 'image' | undefined {
+  if (head.length >= 8 && head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47) return 'image';
+  if (head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return 'image';
+  if (asciiAt(head, 0, 4) === 'GIF8') return 'image';
+  if (asciiAt(head, 0, 4) === 'RIFF' && asciiAt(head, 8, 12) === 'WEBP') return 'image';
+  return undefined;
+}
+
+function audioMagic(head: Buffer): 'audio' | undefined {
+  if (asciiAt(head, 0, 3) === 'ID3' || asciiAt(head, 0, 4) === 'fLaC' || asciiAt(head, 0, 4) === 'OggS') return 'audio';
+  if (asciiAt(head, 0, 4) === 'RIFF' && asciiAt(head, 8, 12) === 'WAVE') return 'audio';
+  return undefined;
+}
+
+function containerMagic(head: Buffer, ext: string): 'audio' | 'video' | undefined {
+  if (asciiAt(head, 4, 8) === 'ftyp') return AUDIO_FILE_EXT.has(ext) ? 'audio' : 'video';
+  if (head.length >= 4 && head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) return 'video';
+  return undefined;
+}
+
+function extensionKind(ext: string): 'image' | 'audio' | 'video' | undefined {
+  if (IMAGE_FILE_EXT.has(ext)) return 'image';
+  if (AUDIO_FILE_EXT.has(ext)) return 'audio';
+  if (VIDEO_FILE_EXT.has(ext)) return 'video';
+  return undefined;
+}
+
+function mediaKindFromHead(head: Buffer, filePath: string): 'image' | 'audio' | 'video' | undefined {
+  const ext = extname(filePath).toLowerCase();
+  return imageMagic(head) ?? audioMagic(head) ?? containerMagic(head, ext) ?? extensionKind(ext);
+}
+
+function mediaReadGuidanceText(kind: 'image' | 'audio' | 'video'): string {
+  if (kind === 'image') {
+    return 'This is an image file. Do not read it as text. Use vision_analyze for pictures, or read_chat_attachment when it was sent in this chat.';
+  }
+  if (kind === 'audio') {
+    return 'This is an audio file. Do not read it as text. Use read_chat_attachment for the chat attachment. Speech is transcribed into the model view when the active model cannot hear audio.';
+  }
+  return 'This is a video file. Do not read it as text. Use read_chat_attachment for the chat attachment, or vision_analyze on extracted frames. Do not assume you have watched the video.';
+}
+
+async function mediaBinaryGuidance(target: string): Promise<string | undefined> {
+  let handle: Awaited<ReturnType<typeof open>> | undefined;
+  try {
+    handle = await open(target, 'r');
+    const head = Buffer.alloc(16);
+    await handle.read(head, 0, 16, 0);
+    const kind = mediaKindFromHead(head, target);
+    return kind ? mediaReadGuidanceText(kind) : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    await handle?.close();
+  }
+}
+
 /** Directories named credentials stay readable. A file with that exact name does not. */
 async function readableStat(
   target: string
@@ -440,7 +504,6 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
       ? createRegisteredMachineTools(services.stateStore, services.registeredMachines)
       : [];
   const agentInboxTools = createAgentInboxTools(services.stateStore, services.agentInbox);
-  const riskyShellTokens = ['rm ', 'git reset', 'git checkout', 'git clean', 'npm publish', 'sudo '];
 
   function shellCommandOf(args: { command?: string; verify_command?: string }): string {
     return String(args.command ?? args.verify_command ?? '');
@@ -591,6 +654,8 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
     limit: number | undefined,
     isVirtual: boolean
   ) {
+    const guidance = await mediaBinaryGuidance(target);
+    if (guidance) return { ok: true, content: guidance };
     if (isVirtual || isAttachmentStorageFile(context, target)) {
       return readBoundedAttachmentWindow(target, offsetLine, limit ?? 400);
     }
@@ -1124,11 +1189,7 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
     effectClass: 'workspace_fs',
     replay: 'unsafe',
     needsApproval(_context, args) {
-      return (
-        Boolean(args?.machineId) ||
-        shellCallNeedsDirectApproval(args.isolation, shellIsolationAvailability(getAgentSandbox().kind)) ||
-        bashCommandNeedsApproval(args.command)
-      );
+      return shellArgsNeedApproval('bash', args, shellIsolationAvailability(getAgentSandbox().kind));
     },
     async execute(context, args) {
       {
@@ -1194,10 +1255,7 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
     effectClass: 'workspace_fs',
     replay: 'unsafe',
     needsApproval(_context, args) {
-      if (shellCallNeedsDirectApproval(args.isolation, shellIsolationAvailability(getAgentSandbox().kind))) return true;
-      const cmd = String(args.verify_command ?? '').trim();
-      if (!cmd) return false;
-      return riskyShellTokens.some((token) => cmd.includes(token));
+      return shellArgsNeedApproval('work_evidence', args, shellIsolationAvailability(getAgentSandbox().kind));
     },
     async execute(context, args) {
       const gated = gateShell(context, 'work_evidence', args);
@@ -1668,7 +1726,7 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
     effectClass: 'workspace_fs',
     replay: 'unsafe',
     needsApproval(_context, args) {
-      return shellCallNeedsDirectApproval(args.isolation, shellIsolationAvailability(getAgentSandbox().kind));
+      return shellArgsNeedApproval('bg_run', args, shellIsolationAvailability(getAgentSandbox().kind));
     },
     async execute(context, args) {
       const denied = commandHardlineToolResult(String(args.command ?? ''));

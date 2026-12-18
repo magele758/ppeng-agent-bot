@@ -75,6 +75,7 @@ export interface ProductAdminHost {
     seedTasks?: Array<{ title: string; description?: string; requiredRole?: string; blockedBy?: string[] }>
   ) => unknown;
   cancelSession?: (sessionId: string) => void;
+  deleteSession?: (sessionId: string) => boolean;
 }
 
 const SECRET_FIELD = /^(apiKey|api_key|apiKeyMasked|secretKey|secret|token|password|accessToken|refreshToken|authorization|privateKey|publicKey)$/i;
@@ -917,6 +918,9 @@ export function createProductAdminTools(host: ProductAdminHost): ToolContract<Re
         const session = ownSession(store, principalOf(store, ctx.session), str(args, 'sessionId'));
         if (session.metadata?.canonicalBotChat === true) {
           throw new ValidationError('A bot canonical chat cannot be deleted. Hide the bot instead');
+        }
+        if (host.deleteSession) {
+          return { deleted: host.deleteSession(session.id), sessionId: session.id };
         }
         host.cancelSession?.(session.id);
         const deleted = store.deleteSession(session.id);

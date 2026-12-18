@@ -1,0 +1,88 @@
+{
+  "version": 1,
+  "events": [
+    {
+      "event": "model",
+      "payload": {
+        "type": "text_delta",
+        "text": "hello\n你好"
+      }
+    },
+    {
+      "event": "model",
+      "payload": {
+        "type": "reasoning_delta",
+        "text": "think"
+      }
+    },
+    {
+      "event": "model",
+      "payload": {
+        "type": "tool_call_start",
+        "toolCallId": "call_1",
+        "name": "bash"
+      }
+    },
+    {
+      "event": "model",
+      "payload": {
+        "type": "tool_call_delta",
+        "toolCallId": "call_1",
+        "argumentsFragment": "{\"cmd\":\"ls\"}"
+      }
+    },
+    {
+      "event": "model",
+      "payload": {
+        "type": "model_retry",
+        "phase": "waiting",
+        "model": "grok-4.7",
+        "retry": 1,
+        "maxRetries": 2,
+        "requests": 1,
+        "message": "retrying",
+        "reason": "temporary",
+        "delayMs": 250
+      }
+    },
+    {
+      "event": "model",
+      "payload": {
+        "type": "stream_reset",
+        "reason": "retry"
+      }
+    },
+    {
+      "event": "model",
+      "payload": {
+        "type": "assistant_saved",
+        "messageId": "msg_1"
+      }
+    },
+    {
+      "event": "model",
+      "payload": {
+        "type": "a2ui_message",
+        "surfaceId": "wire-golden",
+        "envelope": {
+          "version": "v0.9",
+          "createSurface": {
+            "surfaceId": "wire-golden",
+            "catalogId": "https://a2ui.org/specification/v0_9/basic_catalog.json"
+          }
+        }
+      }
+    },
+    {
+      "event": "model",
+      "payload": {
+        "type": "done",
+        "stopReason": "end"
+      }
+    }
+  ],
+  "lfWire": ": keep-alive\n\nevent: model\ndata: {\"type\":\"text_delta\",\"text\":\"hello\\n你好\"}\n\nevent: model\ndata: {\"type\":\"reasoning_delta\",\"text\":\"think\"}\n\nevent: model\n: note\ndata: {\"type\":\"tool_call_start\",\"toolCallId\":\"call_1\",\"name\":\"bash\"}\n\nevent: model\ndata: {\"type\":\"tool_call_delta\",\"toolCallId\":\"call_1\",\"argumentsFragment\":\"{\\\"cmd\\\":\\\"ls\\\"}\"}\n\nevent: model\ndata: {\"type\":\"model_retry\",\"phase\":\"waiting\",\"model\":\"grok-4.7\",\"retry\":1,\"maxRetries\":2,\"requests\":1,\"message\":\"retrying\",\"reason\":\"temporary\",\"delayMs\":250}\n\nevent: model\ndata: {\"type\":\"stream_reset\",\"reason\":\"retry\"}\n\nevent: model\ndata: {\"type\":\"assistant_saved\",\"messageId\":\"msg_1\"}\n\nevent: model\ndata: NOT_JSON\n\nevent: model\ndata: {\"type\":\"a2ui_message\",\"surfaceId\":\"wire-golden\",\"envelope\":{\"version\":\"v0.9\",\"createSurface\":{\"surfaceId\":\"wire-golden\",\"catalogId\":\"https://a2ui.org/specification/v0_9/basic_catalog.json\"}}}\n\nevent: model\ndata: {\"type\":\"done\",\"stopReason\":\"end\"}\n\n",
+  "crlfWire": ": keep-alive\r\n\r\nevent: model\r\ndata: {\"type\":\"text_delta\",\"text\":\"hello\\n你好\"}\r\n\r\nevent: model\r\ndata: {\"type\":\"reasoning_delta\",\"text\":\"think\"}\r\n\r\nevent: model\r\n: note\r\ndata: {\"type\":\"tool_call_start\",\"toolCallId\":\"call_1\",\"name\":\"bash\"}\r\n\r\nevent: model\r\ndata: {\"type\":\"tool_call_delta\",\"toolCallId\":\"call_1\",\"argumentsFragment\":\"{\\\"cmd\\\":\\\"ls\\\"}\"}\r\n\r\nevent: model\r\ndata: {\"type\":\"model_retry\",\"phase\":\"waiting\",\"model\":\"grok-4.7\",\"retry\":1,\"maxRetries\":2,\"requests\":1,\"message\":\"retrying\",\"reason\":\"temporary\",\"delayMs\":250}\r\n\r\nevent: model\r\ndata: {\"type\":\"stream_reset\",\"reason\":\"retry\"}\r\n\r\nevent: model\r\ndata: {\"type\":\"assistant_saved\",\"messageId\":\"msg_1\"}\r\n\r\nevent: model\r\ndata: NOT_JSON\r\n\r\nevent: model\r\ndata: {\"type\":\"a2ui_message\",\"surfaceId\":\"wire-golden\",\"envelope\":{\"version\":\"v0.9\",\"createSurface\":{\"surfaceId\":\"wire-golden\",\"catalogId\":\"https://a2ui.org/specification/v0_9/basic_catalog.json\"}}}\r\n\r\nevent: model\r\ndata: {\"type\":\"done\",\"stopReason\":\"end\"}\r\n\r\n",
+  "lfSplitAt": 13,
+  "crlfSplitAt": 14
+}

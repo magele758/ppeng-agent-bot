@@ -34,6 +34,7 @@ import {
   rejectRateLimited
 } from './rate-limit.js';
 import { createDaemonApp } from './app.js';
+import { isExpensiveEndpoint } from './expensive-endpoint.js';
 import { markListenReady, timeBootPhase } from './boot-timeline.js';
 import { hasPersistedLoopSettings, readLoopSettings, writeLoopSettings } from './loop-settings.js';
 import { connectRedisWithTimeout, createBestEffortRedis, type BestEffortRedis } from '@ppeng/agent-core';
@@ -255,24 +256,6 @@ const limiterConfig = rateLimitConfigFromEnv(env);
 const limiter = createRateLimiter(limiterConfig);
 const limiterSweep = setInterval(() => limiter.sweep(), 60_000);
 limiterSweep.unref();
-
-function isExpensiveEndpoint(method: string, pathname: string): boolean {
-  if (method !== 'POST') return false;
-  // Direct model-spending endpoints
-  if (pathname === '/api/chat' || pathname === '/api/chat/stream') return true;
-  if (pathname === '/api/scheduler/run') return true;
-  if (pathname === '/api/teams') return true;
-  if (pathname === '/api/tasks') return true;
-  // /api/sessions (create with autoRun)
-  if (pathname === '/api/sessions') return true;
-  // /api/sessions/:id/(run|stream|messages)
-  if (/^\/api\/sessions\/[^/]+\/(run|stream|messages)$/.test(pathname)) return true;
-  // /api/sessions/:id/images/fetch-url (also SSRF surface)
-  if (/^\/api\/sessions\/[^/]+\/images\/fetch-url$/.test(pathname)) return true;
-  // /api/approvals/:id/:decision (approve triggers runSession)
-  if (/^\/api\/approvals\/[^/]+\/(approve|reject)$/.test(pathname)) return true;
-  return false;
-}
 
 /**
  * Defensive headers applied to every response (static + API + SSE).

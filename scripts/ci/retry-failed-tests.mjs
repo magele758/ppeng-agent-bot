@@ -35,6 +35,24 @@ import {
 } from './flaky-retry-lib.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+export const UNIT_TEST_TIMEOUT_MS = 120_000;
+export const FORMAL_TEST_TIMEOUT_MS = 600_000;
+
+function laneTimeoutMs(lane) {
+  if (lane === 'formal') return FORMAL_TEST_TIMEOUT_MS;
+  if (lane === 'unit') return UNIT_TEST_TIMEOUT_MS;
+  return null;
+}
+
+/** Insert `--test-timeout` after `--test` unless the command already carries one. */
+export function ensureTestTimeout(flags, timeoutMs) {
+  if (flags.some((flag) => flag === '--test-timeout' || flag.startsWith('--test-timeout='))) return flags;
+  const next = [...flags];
+  const at = next.indexOf('--test');
+  if (at === -1) throw new Error('expected --test in node flags');
+  next.splice(at + 1, 0, `--test-timeout=${timeoutMs}`);
+  return next;
+}
 const REPORTER = fileURLToPath(new URL('./failed-tests-reporter.mjs', import.meta.url));
 
 function parseArgs(argv) {
@@ -79,7 +97,9 @@ export function resolveCommand(args, root) {
     // Formal tests already parallelize internally and reuse per-run evidence sequentially across files.
     const concurrency = args.concurrency ?? (args.lane === 'unit' ? defaultTestConcurrency() : undefined);
     const flags = concurrency ? withConcurrency(plan.flags, concurrency) : plan.flags;
-    command = ['node', ...flags, ...orderLongestFirst(selected).map(shellQuote)].join(' ');
+    const timeoutMs = laneTimeoutMs(args.lane);
+    const timed = timeoutMs ? ensureTestTimeout(flags, timeoutMs) : flags;
+    command = ['node', ...timed, ...orderLongestFirst(selected).map(shellQuote)].join(' ');
   } else if (args.concurrency && command) {
     const { flags, patterns } = splitNodeTestCommand(command);
     command = ['node', ...withConcurrency(flags, args.concurrency), ...patterns].join(' ');

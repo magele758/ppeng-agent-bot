@@ -2,7 +2,7 @@ export { runIngestion } from './pipeline.js';
 export type { IngestionRunResult, RunIngestionInput } from './pipeline.js';
 export { normalizeAttachments } from './normalize.js';
 export type { AttachmentInput } from './normalize.js';
-export { classify, preClassifyKind, isImageFileName, isTextFileName, isWorkspaceFileName } from './classify.js';
+export { classify, preClassifyKind, isImageFileName, isAudioFileName, isVideoFileName, isTextFileName, isWorkspaceFileName } from './classify.js';
 export { decode } from './decode.js';
 export { decodeTextBytes, looksBinary } from './encoding-policy.js';
 export { emit, formatFileContentPrefix, textFileTypeLabel, INLINE_AFFORDANCE } from './emit.js';

@@ -222,15 +222,16 @@ test('[AC:ci-changed-tests-flake-guard#AC-2] synthetic flake passes on run 1 and
 test('[AC:ci-changed-tests-flake-guard#AC-3] quick-gate invokes changed-tests-flake-guard after build-workspace', () => {
   const src = readFileSync(join(repoRoot, 'scripts/ci/quick-gate.mjs'), 'utf8');
   const build = "run(['scripts/build-workspace.mjs']);";
-  const guard = "run(['scripts/ci/changed-tests-flake-guard.mjs']);";
+  const guard = "run(['scripts/ci/changed-tests-flake-guard.mjs'";
   const buildAt = src.indexOf(build);
   const guardAt = src.indexOf(guard);
   assert.ok(buildAt !== -1 && guardAt > buildAt);
   assert.equal(src.slice(buildAt + build.length, guardAt).includes('run('), false);
+  assert.match(src, /--budget-ms/);
   assert.ok(src.includes("'scripts/test/changed-tests-flake-guard.test.mjs'"));
 });
 
-test('flake guard clamps limits, caps the file list, and does not fail a passed file when the budget is spent', (t) => {
+test('flake guard clamps limits, caps the file list, and fails when the budget leaves a selected file unfinished', (t) => {
   const dir = createTempDir(t, 'flake-limit-');
   const first = writeStable(dir, 'first.test.mjs');
   const second = writeStable(dir, 'second.test.mjs');
@@ -269,13 +270,29 @@ test('flake guard clamps limits, caps the file list, and does not fail a passed 
     files: [first, second],
     repeats: 1,
     budgetMs: 5000,
-    now: () => { reads += 1; return reads < 3 ? 0 : 20_000; },
+    now: () => { reads += 1; return reads < 5 ? 0 : 20_000; },
     spawnTest: () => ({ status: 0, stdout: '', stderr: '' }),
   });
-  assert.equal(budget.ok, true);
+  assert.equal(budget.ok, false);
   assert.equal(budget.budgetExceeded, true);
+  assert.equal(budget.incomplete, true);
   assert.equal(budget.runs, 1);
   assert.equal(budget.failedFile, undefined);
+
+  let readsAgain = 0;
+  const allowed = runFlakeGuard({
+    root: dir,
+    files: [first, second],
+    repeats: 1,
+    budgetMs: 5000,
+    allowPartialBudget: true,
+    now: () => { readsAgain += 1; return readsAgain < 5 ? 0 : 20_000; },
+    spawnTest: () => ({ status: 0, stdout: '', stderr: '' }),
+  });
+  assert.equal(allowed.ok, true);
+  assert.equal(allowed.budgetExceeded, true);
+  assert.equal(allowed.runs, 1);
+  assert.equal(allowed.failedFile, undefined);
 
   const timedOut = capture(() => runFlakeGuard({
     root: dir,
@@ -287,6 +304,51 @@ test('flake guard clamps limits, caps the file list, and does not fail a passed 
   assert.equal(timedOut.result.failedRun, 1);
   assert.ok(timedOut.errors.join('\n').includes('hung-marker'));
   assert.ok(timedOut.errors.join('\n').includes('timeout'));
+});
+
+test('[AC:ci-changed-tests-flake-guard#AC-4] discovery drops files that cannot finish every repeat inside the budget', (t) => {
+  const dir = createTempDir(t, 'flake-fit-');
+  const fast = writeStable(dir, 'fast.test.mjs');
+  const slow = writeStable(dir, 'slow.test.mjs');
+  const later = writeStable(dir, 'later.test.mjs');
+  let tClock = 0;
+  const fitted = capture(() => runFlakeGuard({
+    root: dir,
+    files: [fast, slow, later],
+    repeats: 3,
+    budgetMs: 20_000,
+    fitToBudget: true,
+    now: () => tClock,
+    spawnTest: (_root, file) => {
+      tClock += file.endsWith('slow.test.mjs') ? 6_000 : 1_000;
+      return { status: 0, stdout: '', stderr: '' };
+    },
+  }));
+  assert.equal(fitted.result.ok, true);
+  assert.equal(fitted.result.incomplete, false);
+  assert.equal(fitted.result.budgetExceeded, false);
+  assert.deepEqual(fitted.result.files, [fast]);
+  assert.equal(fitted.result.stats.length, 1);
+  assert.equal(fitted.result.stats[0].passed, 3);
+  assert.ok(fitted.warns.some((line) => line.includes('budget fit')));
+
+  let n = 0;
+  let flakeClock = 0;
+  const flaky = runFlakeGuard({
+    root: dir,
+    files: [fast],
+    repeats: 3,
+    budgetMs: 60_000,
+    fitToBudget: true,
+    now: () => flakeClock,
+    spawnTest: () => {
+      n += 1;
+      flakeClock += 10;
+      return { status: n === 2 ? 1 : 0, stdout: '', stderr: 'later-flake' };
+    },
+  });
+  assert.equal(flaky.ok, false);
+  assert.equal(flaky.failedRun, 2);
 });
 
 test('[AC:ci-changed-tests-flake-guard#AC-2] agent-loop src Vitest file runs via Vitest instead of node --test', () => {

@@ -20,10 +20,11 @@ Bot 侧栏移组拖拽不属于本次退役范围。
 - 全量 Release gate 增加独立 `soak-performance` job。失败、取消、跳过或缺失均不能通过 Main release gate。本地 `pnpm run ci` 同样包含它。
 - 结果保存在 `test-results/soak-performance/http-soak.json` 和 `performance.json`，CI 无论成败均上传证据。
 
-本地和完整浸泡门槛沿用 workload.v1：page/status/receive p95 不超过 500ms，search p95 不超过 1000ms。
-2026-10-21 用户看到 GitHub runner 的 receive p95 1481ms 后明确确认：GitHub 短时检查的 receive 上限改为 2000ms，其余门槛不变。
-CI 显式使用 `pnpm run test:bot:soak:performance --profile github-actions`；不传参数仍按本地 500ms 检查。
-`performance.json` 保存 profile 和每项实际门槛。原始 `http-soak.json` 的完整协议判断仍按原门槛保留，不将本次调整冒充完整浸泡通过。
+本地门槛沿用 `scripts/bot-release/workload.v1.json`：`page` / `status` / `receive` 的 p95 不超过 500ms，`search` 的 p95 不超过 1000ms。不传 `--profile` 时 `soak-performance.mjs` 使用 `local`。
+
+GitHub 短时检查显式使用 `pnpm run test:bot:soak:performance --profile github-actions`（`release-gate.yml` 的 `soak-performance` job）。`scripts/bot-release/soak-performance.mjs` 里 `SHARED_RUNNER_P95_MS = 8000`，`performanceResult` 对 `page`、`search`、`status`、`receive` 四项都用这一个上限。这不再是「只把 receive 放宽到 2000ms、其余不变」。8000ms 只拦住共享 runner 上的数秒级停顿；对外的本地 SLO 仍留在 `local`。
+
+`performance.json` 保存 profile 和每项实际门槛。原始 `http-soak.json` 的完整协议判断仍按 workload 原门槛保留，不把 GitHub 短时检查冒充完整浸泡通过。
 缺样本、非正常结束或功能失败同样判定性能验证未通过。独立执行不意味着共享机器满足标准硬件条件。
 压缩负载的性能通过也不等于完整浸泡或发布验收通过；完整发布证据要求继续有效。
 
@@ -60,6 +61,18 @@ CI 显式使用 `pnpm run test:bot:soak:performance --profile github-actions`；
 | status | 72ms | 34ms | 500ms |
 | receive | 302ms | 95ms | 500ms |
 
-两轮均完成 320 次测量期读取、34 项测量期工作，调度和审批通过、正常收尾，重复软件调用为 0，每项操作最多 2 轮模型处理。结果分别在 `test-results/soak-fix/final-performance-{1,2}/`，摘要为 `test-results/soak-fix/final-summary.json`。这些是压缩负载验证，不代表已完成 24 小时浸泡或标准硬件发布验收。
+两轮均完成 320 次测量期读取、34 项测量期工作，调度和审批通过、正常收尾，重复软件调用为 0，每项操作最多 2 轮模型处理。结果分别在 `test-results/soak-fix/final-performance-{1,2}/`，摘要为 `test-results/soak-fix/final-summary.json`。这些是压缩负载验证，不代表已完成 24 小时浸泡或标准硬件发布验收。上表「原门槛」是当天本地 workload 的记录；现行 GitHub 短时检查对四项 p95 使用 8000ms，见上文。
 
 最终相关回归 **234/234** 通过，没有失败或跳过，包括技能路由与提示、例行任务、派发、上下文/inbox、真实 HTTP soak 正常路径与三种异常收尾、独立性能门禁及 CI 汇总策略。core/daemon TypeScript 构建及静态验收门禁通过（扫描 680 个可运行测试文件）。测试日志为 `test-results/soak-fix/related-tests.log`，本次验收状态更新为 `implemented`。
+
+## 会话泄漏浸泡
+
+`scripts/bot-release/session-leak-soak.mjs` 与上面的 HTTP 性能浸泡分开。必须用 `node --expose-gc` 启动，否则退出码 2。每一轮在独立临时目录里拉起生产 `RawAgentRuntime`，写入一条固定消息，跑一轮 heuristic，然后销毁运行时。检查点强制 GC，把 heap、RSS、文件描述符和 SQLite close 状态追加到 `<out>/session-leak-soak.jsonl`。`--out` 不能写进 Git 跟踪目录。省略 `--out` 时落到系统临时目录。默认 `--sessions 200`、`--warmup 20`、`--sample-every 20`。
+
+夜间工作流 [`.github/workflows/soak-fuzz-nightly.yml`](../.github/workflows/soak-fuzz-nightly.yml) 在 cron `30 18 * * *` 和手动 `workflow_dispatch` 时执行：
+
+```bash
+node --expose-gc scripts/bot-release/session-leak-soak.mjs --sessions 200 --warmup 20 --sample-every 20 --out "$RUNNER_TEMP/session-leak-soak"
+```
+
+失败时该目录进入 artifact `soak-fuzz-repro`（保留 7 天）。它不是 Release gate 的 job。

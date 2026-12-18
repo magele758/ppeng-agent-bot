@@ -1,0 +1,33 @@
+id: shared-test-support-and-spawn-gate
+title: 共享测试支撑与生产代码裸子进程启动门禁
+status: implemented
+requirement: |
+  建立共享测试支撑模块（含 README 契约）与生产目录裸 spawn TS AST 静态门禁。
+  参考共享 test-support 与 README 同步契约，以及静态 repo-checks（借鉴禁裸 spawn）。
+  共享测试支撑要统一回环端口的绑定、就绪、失败或取消时释放、以及测试结束后的回收。
+  样板测试改为使用这套支撑，断言保持不变。
+  公开导出必须写在说明文档里，改导出要同步改文档。
+  生产 TypeScript 里未经环境净化、且不在已写明理由的底层封装清单中的子进程启动要被静态检查拦住，并指出文件和行号。
+  当前仓库跑这道检查必须通过。
+notes: 'assumedApproval: standing-order-2026-10-22'
+criteria:
+  - id: AC-1
+    given: 共享测试支撑公布了一组供测试代码使用的能力
+    when: 对照它的说明文档
+    then: 每一项公开能力都有对应记录，并且说明写明公开能力变更时必须同步更新该文档
+  - id: AC-2
+    given: 测试在本机回环地址上临时提供服务
+    when: 服务启动成功、处理请求时出错、启动失败或被取消，以及测试结束回收
+    then: 占用过的端口都被释放，同一端口可以再次绑定
+  - id: AC-3
+    given: 生产 TypeScript 通过具名导入、别名导入或命名空间导入启动子进程
+    when: 该调用没有传入经环境净化构造的环境，且所在文件不在已写明理由的底层封装清单中
+    then: 静态检查失败，并指出文件与行号
+  - id: AC-4
+    given: 同一次调用显式传入了经环境净化构造的环境，或把这份环境原样转交给底层启动函数
+    when: 运行同一静态检查
+    then: 该调用被放行
+  - id: AC-5
+    given: 当前仓库的生产 TypeScript 源码
+    when: 运行该静态检查
+    then: 检查通过，进程退出码为 0

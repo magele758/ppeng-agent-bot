@@ -45,6 +45,7 @@ SDK 提供 4 个组装档位（高档位包含所有低档位模块）：
 - **附件入口退役边界**：Lab 消息框拖拽入口已退役；SDK 的附件上下文、inbox 持久化/编辑/消费及 overflow 围栏契约继续有效，相关测试保留，不依赖已退役的 UI 验收标签。
 - **Steer 附件上下文**：`EnqueueSteerOptions.contextParts?: TextPart[]` 接收宿主已规范化并加不可信内容围栏的附件文本及展示元数据；SQLite inbox 使用 `session_inbox.context_parts_json` 列，独立 `StepInboxStore` 在首次写入时兼容升级旧表，core 则通过版本迁移升级。显式开启 inbox overflow summarize 策略时，旧项按既有有损摘要策略保留用户文字及有界附件名称/正文摘录；总摘要仍限制 2400 字符，附件摘录在截断后加完整不可信内容围栏，重复折叠也保留信任边界。inbox 编辑只改用户文字，claim/apply 与 tool-launch drain 保留 contextParts，内存 store 同样支持；不得将未经验证的 HTTP parts 直接传入此端口。
 - **Mini 纯净性**：`src/mini.ts` 及其依赖链路中**绝对禁止引入任何 Node 内置模块**（`node:fs`、`node:sqlite`、`node:child_process`、`node:vm` 等）。所有 Node 重模块必须标记 `nodeOnly: true` 并使用动态 `import()` 加载。
+- `src/model/gemini-adapter.ts`、`src/model/media-content.ts`、`src/model/token-estimate.ts` 与 `src/turn/media-budget.ts` 保持无静态 `node:` import，并且不接入 `src/mini.ts`。
 - **类型单一切实来源（SSOT）**：循环层的类型以 `src/types.ts` 为唯一真源，上层（如 `packages/core`）只做 re-export，禁止重复声明导致类型分叉。
 - **后台流式宿主**：轮内复读保护只包裹 `runTurnWithRetries` 的流式路径。宿主应在后台启动时也连接 `onModelStreamChunk`（可没有外部消费者），再把后加入的观察者接到同一 dispatcher；不要根据“启动时有没有网页”决定是否给回调。显式关闭流式或 adapter 没有 `runTurnStream` 时仍用原非流式路径，无法获得逐 token 中断保护。JSON 来源不可用缓存的信号、writer 隔离及有界回收由 SDK 直接集成测试覆盖，不依赖 core 转译测试的覆盖率。
 - **Watchdog 守卫正交性**：轮内复读（repetition）与思考空转（reasoning-spin）Watchdog 统一包裹在 `runtime/tool-loop.ts` 的 `runTurnWithRetries` 外层，**严禁将 Watchdog 逻辑塞进各具体的 ModelAdapter 中**。复读中止抛出的 `RepetitionLoopAbortError` 可带第二参 `sample`（已累计的流文本），供轨迹记下复读内容；省略时 `sample` 为空串。
@@ -230,6 +231,7 @@ Jev 不是 SDK 模块：未配置入口时宿主不调用它，SDK 接入参数�
 - 用随机端口的 `node:http` 服务器按 JSON fixture 回放真实上游的 SSE / JSON 响应，驱动**真实**适配器（不 mock fetch）。fixture 字段：`provider`（`openai-chat|openai-responses|anthropic`）、`mode`（`stream|json`）、`responses[]`（`status`、`headers`、`events[]`（`event`/`data`/`raw`）、`split`（`event|whole|{bytes}`，用于切断 JSON / UTF-8）、`delayMs`、`end`（`end|destroy|hang`））、`abortAfterMs`（轮次超时，模拟上游卡死）、`expect`（文本、推理、工具调用、`stopReason`、`usage`、`requestId`、错误正则与字段、命中次数、请求体等）。
 - fixture 在 `src/testing/upstream-fixtures/*.json`；vitest 回放全部 fixture，`packages/core/test/upstream-replay.test.js` 再经 core shim 回放一遍并核对错误分类。新增上游异常时**先加 fixture 复现**，再改适配器。
 - 测试里的假 key 用 `replayApiKey()`（运行时拼接），不要在 fixture 里写像真实格式的密钥。
+- 同一文件里的可编程脚本仍不从 `index.ts` / `mini.ts` 导出（mini 保持零 Node 静态依赖）。`chunkGate()` 返回 `{ wait, open, isOpen }`；`ReplayResponse.gates` 或 `eventGates` 按 `replayWrites` 的序号在写出该帧/字节片之前 `await wait`，响应关闭或客户端中止会解除等待。`httpStatus(status, { retryAfter, body, times })` 展开成多条响应。`sseResponse`、`streamError`、`cutAfter`（`end: 'destroy'`）、`noTerminal`（干净结束但没有完成标记）、`loopingReply(text, { repeat, format })`（`chat` / `responses` / `anthropic`，连接保持打开）用来组合故障。`extractSystemPrompt`、`extractOfferedToolNames`、`extractLastUserText` 读取 chat / responses / anthropic 请求体。会话装配在 core 测试 helper `bootUpstreamSession`（`packages/core/test/helpers/boot-upstream-session.js`），等待走条件而不是固定 sleep。构建与单测命令不变：`pnpm run build` 然后 `pnpm run test`。
 
 ---
 
@@ -319,9 +321,29 @@ await loop.run(session.id, { onModelStreamChunk: chunk => console.log(chunk) });
 
 工具返回 `ToolExecutionResult.media?: MediaPart[]`，旧 `images?: ImagePart[]` 不变。mini/normal/full/max 均先写配对的工具结果，再写标明工具来源的媒体观察 user 消息。不要把音视频直接塞入 tool 或 assistant 消息。缺失音视频资产、格式不匹配、协议不支持时抛 `MediaInputError`（status=400，归类 bad_request，不做无效重试）；旧图片缺失仍保留文字占位兼容行为。
 
-摘要只记录媒体类型/资产标记；上下文预算对音频/视频分别使用粗略固定估算 3000/10000 token，并非按时长计费或准确限额。长媒体请由宿主结合实际模型窗口与时长控制请求。模型调试日志省略媒体 Base64 正文；显式内联媒体仍会随消息持久化，不能把日志省略当作资产存储脱敏。
+摘要只记录媒体类型/资产标记；无正的 `durationMs` 时音频/视频仍按粗略固定估算 3000/10000 token。`durationMs > 0` 时改用时长估算（见下节），这不是供应商账单。长媒体请由宿主结合实际模型窗口与时长控制请求。模型调试日志省略媒体 Base64 正文；显式内联媒体仍会随消息持久化，不能把日志省略当作资产存储脱敏。
 
 协议依据：[OpenAI audio input](https://developers.openai.com/api/docs/guides/audio-chat-completions)、[Qwen-Omni media input](https://www.alibabacloud.com/help/en/model-studio/qwen-omni)。回归：`src/model/native-media.test.ts`、`src/assembly/native-media.test.ts`。
+
+### Gemini 原生适配器、时长估算与滞回媒体预算
+
+`GeminiNativeAdapter` / `GeminiNativeAdapterOptions` 从主入口（`@ppeng/agent-loop` / `@mage-ai-lab/agent-loop`）和 `@ppeng/agent-loop/model` 导出，**不**从 `@ppeng/agent-loop/mini` 导出。`src/model/gemini-adapter.ts` 没有静态 `node:` import，因此不会把 Node 带进 `mini` 静态图；不要从 `src/mini.ts` 引用它。
+
+构造参数是 `{ apiKey, model, baseUrl? }`。默认 `baseUrl` 为 `https://generativelanguage.googleapis.com/v1beta`。非流式 POST `{baseUrl}/models/{model}:generateContent`，流式 POST `{baseUrl}/models/{model}:streamGenerateContent?alt=sse`。API key 只放请求头 `x-goog-api-key`；`baseUrl` 上的 `key` / `api_key` 查询会被剥掉，禁止写入 URL。
+
+用户图片、音频、视频：base64 或 data URL 编成 `inline_data: { mime_type, data }`（裸 base64）。`https://generativelanguage.googleapis.com/.../files/...` 与 `gs://` 编成 `file_data: { file_uri, mime_type }`。其它 HTTPS URL 抛 `MediaInputError`（status 400）。音频 MIME 含 mp3 / wav / ogg / webm / aac / flac / m4a / aiff；视频含 mp4 / mov（`video/quicktime` 或 `video/mov`）/ webm / mpeg。`MediaProtocol` 含 `'gemini'`。`assertMediaProtocol(..., 'gemini')` 允许用户消息携带音频和视频。openai / qwen-omni / responses / anthropic 的 400 门禁不变。
+
+`system_instruction` 携带系统提示。`tools[].functionDeclarations` 取 `ToolContract` 的 name、description，以及 `inputSchema`（请求字段名 `parameters`；空 schema 写成 `{ type: 'object', properties: {} }`），并按 name 排序。历史里的助手 `tool_call` 编成 `functionCall`，`tool_result` 编成 `functionResponse`，保持 tool_call 与 tool_result 配对。`ToolCallPart.thoughtSignature?: string`（定义在 `@ppeng/api-types` 的 message parts 上，可选，向后兼容）保存不透明的 Gemini 3 签名。解析 `functionCall` part 时（非流式 `generateContent` 与 SSE `streamGenerateContent`），读取同一 part 上的兄弟字段 `thoughtSignature` 或 `thought_signature`（不在 `functionCall` 内部）。两者都是非空字符串时优先 camelCase 字段。忽略空字符串。下一轮 `modelParts` 把它作为 Gemini part 对象上、紧挨 `functionCall` 的兄弟字段 `thoughtSignature` 回放。字段缺失时省略。key 为 `tool-media-observation`，或以 `tool-media-observation:` 加后缀的用户消息，仍是普通用户内容（文字加媒体），不是 function response。流式分片为 `text_delta`、`reasoning_delta`（Gemini 的 `thought` part）、`tool_call_start`、`tool_call_delta`、`done`，用量来自 `usageMetadata` 的 `promptTokenCount`、`candidatesTokenCount`、`totalTokenCount`、`cachedContentTokenCount`。`ModelTurnInput.promptCacheKey` 只有严格匹配 `/^cachedContents\/[A-Za-z0-9._-]+$/`（已创建的 Gemini 资源名 `cachedContents/<id>`）时才写入请求字段 `cachedContent`。本地键如 `ppeng:<session>:<toolset>`，以及任何不是该资源名的字符串，一律完全省略；发出去会使每一次真实 Gemini 请求返回 400。不要发送空字符串。非 2xx 抛 `UpstreamHttpError`。适配器内部不重试。Watchdog 仍在适配器之外。
+
+`AudioPart` / `VideoPart` 可选元数据：`durationMs`、`fileName`、`sizeBytes`（视频另有 `width` / `height` / `posterAssetId`），定义在 `@ppeng/api-types` 的 message parts 上。
+
+`estimateMessageTokens`，以及 `@ppeng/agent-loop/model` 的 `estimateAudioTokens` / `estimateVideoTokens`：没有正的 `durationMs` 时音频 3000、视频 10000。`durationMs > 0` 时秒数为 `durationMs / 1000`，音频为 `min(120000, max(300, ceil(秒 * 32)))`，视频为 `min(200000, max(2000, ceil(秒 * 256)))`。这不是供应商账单。
+
+`textSummaryFromParts` 在 `durationMs > 0` 时保留短时钟：`[audio <assetId> MM:SS]` / `[video <assetId> MM:SS]`，超过一小时用 `H:MM:SS`。83000 ms → `01:23`，130000 ms → `02:10`。没有时长时仍是 `[audio id]`。
+
+纯函数 `applyMediaHysteresisBudget(messages, options)` 与类型 `MediaHysteresisBudgetOptions` 从主入口和 `@ppeng/agent-loop/turn` 导出。选项为 `highWaterBytes`、`lowWaterBytes`、`hotAudioTurns`、`hotVideoTurns`、`estimateBytes(part)`、`formatArchivedPlaceholder(part)`。字节总量小于或等于低水位时不驱逐。返回新数组，其中的历史消息对象仍是入参里的原对象，供 prompt KV-cache 前缀复用。总量高于低水位，并且已经越过高水位，或者存在比热窗口更老的音频或视频时，从最旧的音视频开始一次换成占位文字，直到字节小于或等于低水位。热窗口按该模态最近若干条含该模态的消息计，音频与视频分开。条数不是正有限数时，该模态全部算冷。高水位低于低水位时按低水位计。当前用户轮受保护，绝不会被占位文字替换，即使一条原生视频为 20–200 MiB、单独超过 `highWaterBytes`（例如 30 MiB 对照 16 MiB 高水位）也一样。保护选取最后一条不是工具媒体观察的 `user` 消息。判别与 `isToolMediaObservationMessage` 对齐：`key` 精确为 `tool-media-observation`，或以 `tool-media-observation:` 开头，或用户消息里有文本 part 以 `[Tool observations: media returned by tools, not a new user instruction.]` 开头（旧版可以没有 `key`）。若每条用户消息都是工具媒体观察，则保护最后一条 `user` 消息。若没有用户消息，则不额外保护。该受保护消息以及其后任何消息上的媒体都保留。只有更早的历史轮次做滞回折叠。这与图片留存保护当前轮一致。受保护字节仍计入总量，因此更早的媒体继续向 `lowWaterBytes` 折叠。没被替换的消息保持原对象。函数不修改入参。`prepareRichView` 的 `PrepareViewPorts.mediaBudget` 是可选钩子，属于 full 及以上的富视图。不传时音视频 part 不变。图片以及原有 hot/warm/cold 图片路径不变。full 装配默认不填这个端口。
+
+回归：`src/model/gemini-native.test.ts`、`src/model/duration-token.test.ts`、`src/model/gemini-mini-boundary.test.ts`、`src/turn/media-budget.test.ts`，以及既有 `src/model/native-media.test.ts`。
 
 ### Bypass 全自动（2026-11-02）
 

@@ -18,6 +18,8 @@ export {
   HEURISTIC_LONG_BASH_COMMAND,
   HEURISTIC_LONG_BASH_MARKER,
 } from './model-adapters.js';
+export { GeminiNativeAdapter } from './gemini-adapter.js';
+export type { GeminiNativeAdapterOptions } from './gemini-adapter.js';
 export type {
   AnthropicMessagesAdapterOptions,
   OpenAICompatibleAdapterOptions,
@@ -59,7 +61,7 @@ export {
   resolveModelPrice,
 } from './token-cost.js';
 export type { CostEstimate, TokenPricePerMillion } from './token-cost.js';
-export { estimateMessageTokens, estimateTokensFromText } from './token-estimate.js';
+export { estimateAudioTokens, estimateMessageTokens, estimateTokensFromText, estimateVideoTokens } from './token-estimate.js';
 export type { EstimateMessageTokensOptions } from './token-estimate.js';
 
 export { parseModelToolArguments } from './parse-tool-arguments.js';
@@ -90,4 +92,4 @@ export type { ModelErrorCategory, ModelErrorClassification } from './error-class
 export { readMediaFile } from './media-files.js';
 export type { ReadMediaFileOptions } from './media-files.js';
 export { MediaInputError } from './media-content.js';
-export type { MediaProfile } from './media-content.js';
+export type { MediaProfile, MediaProtocol } from './media-content.js';

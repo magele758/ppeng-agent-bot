@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
  * Read-only release-gate health report over recent CI runs (main + PRs): gate pass rate, most failing
- * jobs/steps, flaky unit tests (flaky-tests-* artifacts) and whether main's branch protection
- * requires "Release gate / Main release gate". Only uses `gh` GET calls and `gh run download`.
+ * jobs/steps, flaky unit tests (legacy flaky-tests-* and validation-*-shard-* artifacts)
+ * and whether main's branch protection requires "Release gate / Main release gate".
+ * Only uses `gh` GET calls and `gh run download`.
  *
  * Usage: pnpm run ci:gate-health [--limit 30] [--workflow ci.yml] [--branch main] [--repo owner/name]
  *        [--no-artifacts] [--json]
@@ -11,7 +12,19 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { QUICK_CHECK, GATE_CHECK, aggregateRuns, evaluateProtection, renderText, summarizeFlaky, summarizeRun } from './gate-health-lib.mjs';
+import {
+  QUICK_CHECK,
+  GATE_CHECK,
+  aggregateRuns,
+  aggregateTriggerChecks,
+  classifyFlakyRuns,
+  evaluateProtection,
+  isFlakyArtifactName,
+  listFlakyReportFiles,
+  renderText,
+  summarizeFlaky,
+  summarizeRun,
+} from './gate-health-lib.mjs';
 
 function parseArgs(argv) {
   const args = { limit: 30, workflow: 'ci.yml', check: QUICK_CHECK, branch: 'main', repo: null, artifacts: true, json: false };
@@ -58,10 +71,9 @@ function loadFlakyReports(repo, runId, artifactNames) {
       const target = path.join(dir, name);
       const r = gh(['run', 'download', String(runId), '--repo', repo, '--name', name, '--dir', target]);
       if (!r.ok) continue;
-      for (const file of fs.readdirSync(target)) {
-        if (!file.endsWith('.json')) continue;
+      for (const rel of listFlakyReportFiles(target, name)) {
         try {
-          entries.push({ runId, artifact: name, report: JSON.parse(fs.readFileSync(path.join(target, file), 'utf8')) });
+          entries.push({ runId, artifact: name, report: JSON.parse(fs.readFileSync(path.join(target, rel), 'utf8')) });
         } catch {
           /* unreadable report: ignore */
         }
@@ -84,13 +96,18 @@ function main() {
 
   const summaries = [];
   const flakyEntries = [];
+  const checkEntries = [];
+  const coverageRuns = [];
   for (const run of runs) {
     const { jobs } = ghJson(['api', `repos/${repo}/actions/runs/${run.databaseId}/jobs?per_page=100`]);
     summaries.push(summarizeRun(run, jobs, args.branch, args.check));
+    checkEntries.push({ event: run.event, jobs });
     if (args.artifacts) {
       const { artifacts } = ghJson(['api', `repos/${repo}/actions/runs/${run.databaseId}/artifacts?per_page=100`]);
-      const names = artifacts.filter((a) => !a.expired && a.name.startsWith('flaky-tests-')).map((a) => a.name);
-      if (names.length) flakyEntries.push(...loadFlakyReports(repo, run.databaseId, names));
+      const names = artifacts.filter((a) => !a.expired && isFlakyArtifactName(a.name)).map((a) => a.name);
+      const loaded = names.length ? loadFlakyReports(repo, run.databaseId, names) : [];
+      flakyEntries.push(...loaded);
+      coverageRuns.push({ event: run.event, reports: loaded.map((entry) => entry.report) });
     }
   }
 
@@ -104,10 +121,12 @@ function main() {
   });
 
   const dates = runs.map((r) => r.createdAt).sort();
+  const coverage = args.artifacts ? classifyFlakyRuns(coverageRuns) : null;
   const report = {
     meta: { repo, check: args.check, workflow: args.workflow, branch: args.branch, runs: runs.length, from: dates[0] ?? null, to: dates.at(-1) ?? null },
     aggregate: aggregateRuns(summaries),
-    flaky: args.artifacts ? summarizeFlaky(flakyEntries) : null,
+    checksByEvent: aggregateTriggerChecks(checkEntries),
+    flaky: coverage ? { ...summarizeFlaky(flakyEntries), coverage, evidence: coverage.evidence } : null,
     protection
   };
   console.log(args.json ? JSON.stringify(report, null, 2) : renderText(report));

@@ -575,6 +575,121 @@
   margin: 8px auto 0;
 }
 
+.media-part-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: min(100%, 360px);
+  margin: 6px 0;
+  padding: 8px;
+  border: 1px solid var(--color-border-strong, var(--line));
+  border-radius: 10px;
+  background: var(--glass-fill, transparent);
+  color: var(--ui-text, var(--text));
+}
+
+.media-part-card audio,
+.media-part-card video {
+  width: 100%;
+  max-height: 220px;
+  border-radius: 8px;
+  background: var(--ui-surface, transparent);
+}
+
+.media-part-card__name,
+.media-part-card__duration {
+  font-size: var(--ui-text-xs, 0.8125rem);
+  color: var(--ui-text-muted, var(--muted));
+}
+
+.media-preview-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 8px;
+}
+
+.media-preview-strip__item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 168px;
+}
+
+.media-preview-strip__video {
+  width: 148px;
+  height: 88px;
+  object-fit: cover;
+  border-radius: 8px;
+  background: var(--ui-surface, transparent);
+  border: 1px solid var(--color-border-strong, var(--line));
+}
+
+.media-preview-strip__badge,
+.media-preview-strip__size {
+  font-size: var(--ui-text-xs, 0.75rem);
+  color: var(--ui-text-muted, var(--muted));
+}
+
+.media-preview-strip__remove {
+  align-self: flex-start;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ui-text-muted, var(--muted));
+  cursor: pointer;
+}
+
+.voice-note-slot {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.voice-note-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 4px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ui-text, var(--text));
+  cursor: pointer;
+}
+
+.voice-note-btn--live {
+  padding: 2px 6px;
+  background: var(--glass-fill, transparent);
+  border: 1px solid var(--color-border-strong, var(--line));
+}
+
+.voice-note-btn__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #d64545;
+}
+
+.voice-note-btn__time,
+.voice-note-btn__error {
+  font-size: var(--ui-text-xs, 0.75rem);
+  color: var(--ui-text-muted, var(--muted));
+}
+
+.voice-note-btn__stop,
+.voice-note-btn__cancel {
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
 .chat-feed .child-task-stream {
   display: flex;
   flex-wrap: wrap;

@@ -2,7 +2,7 @@
 
 # 已经开发的功能
 
-已实现 526 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
+已实现 542 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
 
 ## a2ui（1）
 
@@ -45,11 +45,12 @@
 
 - `app-frosted-glass` 整个应用是毛玻璃
 
-## approval（1）
+## approval（2）
 
 需求正文见 [other](other.md)。
 
 - `approval-explanations` 审批操作与风险说明
+- `approval-sandbox-matrix` Shell 审批对齐与分组审批矩阵
 
 ## ask（1）
 
@@ -302,7 +303,7 @@
 
 - `child-wake-workitem` 子代理完成唤醒继续同一项工作
 
-## ci（11）
+## ci（13）
 
 需求正文见 [ci](ci.md)。
 
@@ -310,11 +311,13 @@
 - `ci-audit-p1-p2` CI audit P1/P2 release gate hardening
 - `ci-changed-tests-flake-guard` 新增或改动单元测试的快速门禁重复压测防抖守卫
 - `ci-fast-and-bihourly-gates` 两分钟快速门禁与每两小时完整验证
+- `ci-flake-timeout-deflake` 单测超时、flake 预算与手动去抖
 - `ci-gate-10x-speedup` GitHub Actions 门禁 10 倍提速（零弱化）
 - `ci-gate-formal-sharding` Formal 闭集两路分片与 hardline 四路变异韧性
 - `ci-gate-tier2-10x` GitHub Actions 门禁一二档全量冲刺 10 倍提速（零弱化）
 - `ci-http-fixture-timing` 共享持续集成 HTTP 夹具计时
 - `ci-parallel-validation` 完整验证职责并行与覆盖率产物复用
+- `ci-partition-and-env-sealing` SDK 清单、单元测试入口与临时环境密封
 - `ci-review-drift-signal` 评审指纹不一致时不要再报一次结果缺失
 - `ci-zero-coverage-complexity` 零覆盖画面仍能通过复杂度门禁
 
@@ -382,12 +385,13 @@
 - `console-skins` 多套可切换外观
 - `console-tasks` 任务页：队列、编排运行与审批收件箱
 
-## context（2）
+## context（3）
 
 需求正文见 [other](other.md)。
 
 - `context-reliability` 持续对话的任务保真与历史记忆找回
 - `context-send-ceiling` 压缩先于发送上限，任务事实有上限，已保存的 32768 生效
+- `context-snapshot-oracle` 模型上下文归一化快照
 
 ## conversation（2）
 
@@ -414,6 +418,18 @@
 
 - `cron-detail-markdown` 定时任务详情直接阅读 Markdown
 - `cron-message-details` 聊天中的定时任务详情
+
+## cross（1）
+
+需求正文见 [other](other.md)。
+
+- `cross-end-wire-golden` 跨端流式协议与命令行冒烟
+
+## daemon（1）
+
+需求正文见 [other](other.md)。
+
+- `daemon-soak-and-parser-fuzz` 会话泄漏浸泡与解析器变异
 
 ## daydream（3）
 
@@ -500,10 +516,11 @@
 
 - `email-webhook-replay` 邮件事件不能靠换投递号重放
 
-## eval（1）
+## eval（2）
 
 需求正文见 [other](other.md)。
 
+- `eval-lifecycle-governance` 真实模型评估的稳定性分层与回归判定
 - `eval-paired-throughput` 成对会话能力评估去栅栏与有界高并发加速
 
 ## execution（1）
@@ -537,11 +554,12 @@
 
 - `feed-reading-anchor-boundary` 对话侧栏调整保留实际阅读位置
 
-## file（1）
+## file（2）
 
 需求正文见 [other](other.md)。
 
 - `file-multiimage-session-memory` 文件上传、多图、会话与跨会话记忆
+- `file-tool-boundaries` 文件工具路径与符号链接边界
 
 ## fold（1）
 
@@ -804,7 +822,7 @@
 - `model-retry-progress` 临时模型故障延长退避并展示重试进度
 - `model-sandbox-isolation` 命令隔离由对话里的 Agent 自己选
 
-## multi（5）
+## multi（6）
 
 需求正文见 [multi](multi.md)。
 
@@ -812,7 +830,14 @@
 - `multi-machine-controlled-development` 多机软件工厂第二阶段：受控开发至 READY
 - `multi-machine-local-foundation` 多机软件工厂第四阶段本地软件交付
 - `multi-machine-readonly-pilot` 多机软件工厂第一阶段：只读试运行
+- `multi-os-narrow-contract` 多操作系统窄合约
 - `multi-page-live-session` 多个网页同时看到流式结果和页面状态
+
+## multimodal（1）
+
+需求正文见 [other](other.md)。
+
+- `multimodal-chat-flow` 对话流多模态（图片优化、音视频双轨补齐、Gemini 原生与上下文缓存管理）
 
 ## necessary（1）
 
@@ -934,6 +959,12 @@
 需求正文见 [other](other.md)。
 
 - `product-prd` 产品需求目录
+
+## prompt（1）
+
+需求正文见 [other](other.md)。
+
+- `prompt-builder-cache-bounds` 提示构建器按会话缓存有上限
 
 ## question（1）
 
@@ -1077,6 +1108,12 @@
 
 - `sanctum-skin` 圣所外观可切换且不覆盖原主题
 
+## sandbox（1）
+
+需求正文见 [other](other.md)。
+
+- `sandbox-enforcement-hardening` 系统沙箱在工作区覆盖密钥目录时仍然拦住秘密，容器隔离不会悄悄直接执行
+
 ## saved（1）
 
 需求正文见 [other](other.md)。
@@ -1136,13 +1173,14 @@
 - `settings-categories` 设置页「行为 / 安全 / 工具 / 集成」分类易用化
 - `settings-models-onboarding` 设置：模型向导、首次引导、搜索与保存状态
 
-## shared（3）
+## shared（4）
 
-需求正文见 [other](other.md)。
+需求正文见 [shared](shared.md)。
 
 - `shared-chat-header` 会话和群聊统一浮动顶部
 - `shared-info-compact` 共享信息紧凑入口
 - `shared-skill-exact-id` 共享技能精确标识可加载
+- `shared-test-support-and-spawn-gate` 共享测试支撑与生产代码裸子进程启动门禁
 
 ## shell（1）
 
@@ -1257,6 +1295,12 @@
 - `system-context-cards` 会话摘要与 Jev 提示卡片
 - `system-message-ui` 统一聊天系统消息展示
 
+## test（1）
+
+需求正文见 [other](other.md)。
+
+- `test-isolation-process-groups` 测试目录隔离与临时服务进程组回收
+
 ## thinking（1）
 
 需求正文见 [other](other.md)。
@@ -1328,10 +1372,11 @@
 
 - `untrusted-cwd-default-deny` 不可信内容不能带出工作目录或执行动态代码
 
-## upstream（1）
+## upstream（2）
 
 需求正文见 [other](other.md)。
 
+- `upstream-replay-gates-faults` 上游回放的逐帧闸门与故障脚本
 - `upstream-resilience` 上游模型异常时的稳健性
 
 ## user（4）
@@ -1342,6 +1387,12 @@
 - `user-preference-sync` 用户长期偏好入库与迁移
 - `user-vault-ref-fill` User Vault reference fill (distinct from secret-vault)
 - `user-vault-tools` User Vault assistant tools and Lab reference-fill
+
+## web（1）
+
+需求正文见 [other](other.md)。
+
+- `web-console-component-coverage` Web 控制台组件测试能记到真实画面覆盖
 
 ## whole（1）
 

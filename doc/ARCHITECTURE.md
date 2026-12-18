@@ -72,7 +72,7 @@ ppeng-agent-core/
 | `session/` | L1/L2：WAL `foldMessages` / `appendReplacement`、inbox、`runAutoCompact`、SteerAck、RunOutcome；`@ppeng/agent-core/session` |
 | `loop.ts` | L4：`createAgentLoop` / `step` / `steer` / `fold`；`@ppeng/agent-core/loop` |
 | `storage.ts` | SQLite 持久化，管理 agents/sessions/tasks/approvals/workspaces/mailbox |
-| `model-adapters.ts` | 模型抽象：Heuristic / OpenAI 兼容 / Anthropic 兼容 |
+| `model-adapters.ts` | 模型抽象：Heuristic / OpenAI 兼容 / Anthropic 兼容 / Gemini 原生（`gemini-native`）与多模态路由 |
 | `tools.ts` | 内置工具（read_file, write_file, bash, TodoWrite, harness_write_spec 等） |
 | `workspaces.ts` | 工作区创建：git-worktree 或 directory-copy |
 | `builtin-agents.ts` | main / planner / generator / evaluator / researcher / implementer / reviewer / **self-healer** |
@@ -107,7 +107,7 @@ Session (会话)
 
 SessionMessage / MessagePart（`session_messages` 只追加 WAL）
 ├── role: system | user | assistant | tool
-├── parts: TextPart | ToolCallPart | ToolResultPart
+├── parts: TextPart | ImagePart | AudioPart | VideoPart | ToolCallPart | ToolResultPart
 ├── seq（surface 顺序）/ surface_op: append | replace | hide
 └── createdAt
     模型读 fold(surface)；审计 / UI 可读 listMessages（含被阴影行）。归档 jsonl 是冷存储，不是送模路径。
@@ -147,7 +147,8 @@ Task 支持 `blockedBy: string[]` 指定依赖的其他 task。当被依赖的 t
 
 - `agents` / `sessions` / `session_messages` / `tasks` / `task_events`
 - `approvals` / `workspaces` / `mailbox` / `background_jobs`
-- `self_heal_runs` / `self_heal_events` / `daemon_control`（自愈与重启握手）
+- `image_assets` / `media_derivations`（图片资产与内容寻址媒体派生缓存，见 [`doc/MULTIMODAL_CONTEXT_AND_CACHE.md`](MULTIMODAL_CONTEXT_AND_CACHE.md)）
+- `self_heal_runs` / `self_heal_events` / `daemon_control`（自愈与重启握手，及 Lab KV 配置如 `media_settings`）
 
 ### 4.4 TaskEvent 类型
 
@@ -298,11 +299,12 @@ flowchart TD
 | 适配器 | 用途 | 配置 |
 |--------|------|------|
 | `heuristic` | 本地无密钥模式，简单规则回复 | 默认 |
-| `openai-compatible` | OpenAI 兼容 chat completions | RAW_AGENT_BASE_URL, API_KEY, MODEL_NAME |
-| `anthropic-compatible` | Anthropic API；自动在 system 添加 `cache_control: ephemeral` 以启用 prompt cache | RAW_AGENT_ANTHROPIC_URL, API_KEY, MODEL_NAME |
-| `hybrid-router`（组合） | 消息中含 `image` part 时走 VL，否则走文本模型 | 配置 `RAW_AGENT_VL_*` 后由 `createModelAdapterFromEnv` 自动包装 |
+| `openai-compatible` | OpenAI 兼容 API（支持 `mediaProfile`: `openai` \| `qwen-omni`） | 模型目录或回退 `RAW_AGENT_BASE_URL`, `API_KEY`, `MODEL_NAME` |
+| `anthropic-compatible` | Anthropic API；自动在 system 添加 `cache_control: ephemeral` 以启用 prompt cache | 模型目录或回退 `RAW_AGENT_ANTHROPIC_URL`, `API_KEY`, `MODEL_NAME` |
+| `gemini-native` | `GeminiNativeAdapter`：Gemini 原生多模态请求，超内联阈值自动走 Files API `file_data` | Lab 模型目录（`kind: 'gemini-native'`，配合 `media_settings.geminiInlineMaxBytes`） |
+| `hybrid-router`（组合） | 按模型目录声明的 `inputModalities` / `mediaProfile` / `kind` 做模态感知路由（纯音频轮不盲目切到仅支持图片的视觉模型） | 模型目录能力路由；未配目录时 `RAW_AGENT_VL_*` 仍由 `createModelAdapterFromEnv` 包装回退 |
 
-工具定义按名称字母序排列，工具调用参数使用 canonical JSON（键字典序），保证 tool payload 在同一工具集下跨轮字节稳定。参见 `doc/PROMPT_CACHE.md` 了解完整缓存策略。
+工具定义按名称字母序排列，工具调用参数使用 canonical JSON（键字典序），保证 tool payload 在同一工具集下跨轮字节稳定。参见 [`doc/PROMPT_CACHE.md`](PROMPT_CACHE.md) 与 [`doc/MULTIMODAL_CONTEXT_AND_CACHE.md`](MULTIMODAL_CONTEXT_AND_CACHE.md) 了解完整缓存策略。
 
 **用量与截断可观测性（usage & truncation）**：`ModelTurnResult` 除 `assistantParts`/`stopReason` 外，还携带可选的 `usage`（归一化的 `TokenUsage`：input/output/total/可选 cachedInput/requests）、`finishReason`（provider 原始 stop/finish 值）与 `truncated`（被 token 上限截断）。归一化纯函数在 `packages/core/src/model/usage.ts`（`normalizeOpenAiUsage` 覆盖 chat.completions 与 `/v1/responses` 两种字段；`normalizeAnthropicUsage` 把 `cache_read_input_tokens` 折进 inputTokens；`isTruncatedFinish` 识别 `length`/`max_tokens`/`max_output_tokens`/`incomplete`；`mergeUsage` 会话级累加）。chat 流式请求带 `stream_options.include_usage` 以获取末尾 usage-only chunk。runtime 在 `turn_end` trace 写入 `usage`/`finishReason`，被截断时另发 `turn_truncated` trace（避免截断轮被当作干净完成），并把会话累计写入 `session.metadata.usageTotals`。**这是纯观测：不因截断改写 `stopReason` 或强行续写**。
 
@@ -328,7 +330,7 @@ flowchart TD
 
 **Token→USD**：`estimateUsageCostUsd` → `turn_end.costUsd` + `session.metadata.usageCostUsd`。
 
-**视觉与图片**：会话消息支持 `ImagePart`（引用 `image_assets` 表，文件落在 `stateDir/images/<session>/`）。Daemon 提供 `POST /api/sessions/:id/images/ingest-base64` 与 `.../fetch-url`。含图用户轮默认经 router 调用 VL。内置工具 `vision_analyze` 在有 `RAW_AGENT_VL_MODEL_NAME` 时对指定 `asset_ids` 做额外 VL 调用。热图数量超限时，`maintainImageRetention` 可将旧图压为 contact sheet（`sharp`），更新 `session.metadata.imageWarmContactAssetId`，并把过期的原图标记为 `cold`。
+**多模态媒体与双轨处理**：会话消息支持 `ImagePart` / `AudioPart` / `VideoPart`（图片资产引用 `image_assets` 表，文件落在 `stateDir/images/<session>/`，兼容 `POST /api/sessions/:id/images/ingest-base64` 与 `.../fetch-url`；大文件与音视频支持流式上传及 HTTP Range 206 / ETag 304 分段回放）。多模态请求按活跃模型的 `inputModalities` / `mediaProfile` / `kind` 做模态感知路由并走双轨处理：图片发送前经 `sharp` 像素规范化与坏图校验；模型原生支持对应模态时直通（`gemini-native` 超过 `geminiInlineMaxBytes` 自动走 Files API `file_data`），不支持时音频走 STT 转写、视频经 `ffmpeg`/`ffprobe` 抽取关键帧并结合音轨转写时间轴；内置工具 `vision_analyze` 在有 `RAW_AGENT_VL_MODEL_NAME` 时仍可对指定 `asset_ids` 做额外 VL 调用。热图数量超限时，`maintainImageRetention` 将旧图压为 contact sheet（`sharp`），更新 `session.metadata.imageWarmContactAssetId`，并把过期的原图标记为 `cold`。多轮媒体由五层上下文缓存体系（**L1** 上游 Prompt KV-Cache 滞回淘汰、**L2** SQLite `media_derivations` 内容寻址派生缓存与 LRU 磁盘池、**L3** `prepareTurnInput` / `prepareViewCacheTag` 视图缓存、**L4** Gemini Files API 远端句柄缓存、**L5** HTTP Range 206 / ETag 304 传输缓存）保护，相关参数全部经 Lab「设置 → 模型 → 媒体处理与缓存」持久化至 `daemon_control` KV `media_settings`（`GET`/`PATCH /api/media/settings`），详见 [`doc/MULTIMODAL_CONTEXT_AND_CACHE.md`](MULTIMODAL_CONTEXT_AND_CACHE.md)。
 
 **Subagent 角色映射**：`spawn_subagent(prompt, role)` 中 `research`→researcher、`implement`→implementer、`review`→reviewer、`planner`→planner、`generator`→generator、`evaluator`→evaluator，否则用父 agent。
 
@@ -584,6 +586,7 @@ sequenceDiagram
 - **动态上下文**：`buildDynamicContextBlock` 输出 todos、summary、memory、skill routing，置于分隔符 `---` 之后。
 - **摘要单一入口**：`session.summary` 仅注入动态上下文块；compact 用 fold 上的 `appendReplacement`，不再经已删除的 `visibleMessages()` 往消息数组塞合成 `system`。
 - **消息数组稳定性**：contact sheet 在消息数组尾部（最后一条 user 消息之前）注入，避免改变历史消息索引。
+- **多模态五层上下文缓存与滞回淘汰**：图片/音频/视频采用 L1–L5 五层缓存（L1 滞回高/低水位批量淘汰保护前缀稳定、L2 `media_derivations` 内容寻址派生缓存、L3 `prepareViewCacheTag` 视图缓存、L4 Gemini Files API 文件句柄缓存、L5 HTTP Range 206 / ETag 304 传输缓存），详见 [`doc/MULTIMODAL_CONTEXT_AND_CACHE.md`](MULTIMODAL_CONTEXT_AND_CACHE.md)。
 - **工具 payload 稳定性**：工具定义按名称排序，工具调用参数使用 canonical JSON（键字典序）。
 - **Anthropic 显式缓存**：`anthropic-compatible` adapter 将 system 转为 content 块并加 `cache_control: ephemeral`。
 - **观测**：每轮 `turn_start` trace 事件写入 `stablePrefixHash`（16 位 hex），便于日志分析缓存命中率。

@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { config as loadDotenv } from 'dotenv';
 import { sanitizeScriptEnv } from '../spawn-utils.mjs';
 import { attachIsolatedTmp } from '../ci/test-tmpdir.mjs';
-import { hash, validateSuite, gradeTask, compareQuality } from './quality.mjs';
+import { hash, validateSuite, gradeTask, compareQuality, liveModelIdentityInvalid } from './quality.mjs';
 import { computeDirectionalRegret, renderDirectionalRegretMarkdown } from './regret-diff.mjs';
 import { buildBotSuite, summarizeBaseline } from './bot-quality.mjs';
 import { buildReliabilitySuite, buildCoreSuite } from './bot-reliability.mjs';
@@ -218,8 +218,7 @@ try {
     for (const [label, variant] of Object.entries(variants)) if (identity(variant.repoRoot).buildHash !== identities[label].buildHash) {
       report.invalid.push(`${label} build changed while evaluation was running`); report.verdict = 'invalid'; report.promotionEligible = false;
     }
-    const liveModels = records.map(r => r.model).filter(Boolean);
-    if (!options.simulation && (liveModels.length !== records.length || new Set(liveModels.map(m => hash(m))).size !== 1)) {
+    if (!options.simulation && liveModelIdentityInvalid(suite, records)) {
       report.invalid.push('missing or inconsistent model identity'); report.verdict = 'invalid'; report.promotionEligible = false;
     }
     if (!options.baselineOnly) {

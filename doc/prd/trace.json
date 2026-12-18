@@ -413,7 +413,8 @@
           "id": "bot-dual-compact",
           "title": "规范 Bot 会话的双阈值压缩",
           "tests": [
-            "packages/core/test/bot-dual-compact.test.js"
+            "packages/core/test/bot-dual-compact.test.js",
+            "packages/core/test/multimodal-runtime-context.test.ts"
           ]
         },
         {
@@ -869,6 +870,7 @@
             "packages/core/test/bot-room-wave-dispatch.test.js",
             "packages/core/test/bot-rooms.test.js",
             "packages/core/test/history-tool-unification.test.js",
+            "packages/core/test/multimodal-runtime-context.test.ts",
             "packages/core/test/room-human-step.test.js",
             "packages/core/test/room-scheduling.test.js",
             "scripts/test/bot-room-routes.test.mjs"
@@ -2041,6 +2043,13 @@
       ]
     },
     {
+      "id": "approval-sandbox-matrix",
+      "title": "Shell 审批对齐与分组审批矩阵",
+      "tests": [
+        "packages/core/test/approval-sandbox-matrix.test.js"
+      ]
+    },
+    {
       "id": "ask-user-live-stream",
       "title": "回答追问后继续看到生成内容",
       "tests": [
@@ -2932,6 +2941,13 @@
       ]
     },
     {
+      "id": "ci-flake-timeout-deflake",
+      "title": "单测超时、flake 预算与手动去抖",
+      "tests": [
+        "scripts/test/ci-flake-health-deflake.test.mjs"
+      ]
+    },
+    {
       "id": "ci-gate-10x-speedup",
       "title": "GitHub Actions 门禁 10 倍提速（零弱化）",
       "tests": [
@@ -2983,6 +2999,13 @@
       "title": "完整验证职责并行与覆盖率产物复用",
       "tests": [
         "scripts/test/ci-parallel-validation.test.mjs"
+      ]
+    },
+    {
+      "id": "ci-partition-and-env-sealing",
+      "title": "SDK 清单、单元测试入口与临时环境密封",
+      "tests": [
+        "scripts/test/ci-partition-env-sealing.test.mjs"
       ]
     },
     {
@@ -3227,6 +3250,13 @@
       ]
     },
     {
+      "id": "context-snapshot-oracle",
+      "title": "模型上下文归一化快照",
+      "tests": [
+        "packages/core/test/context-snapshot-oracle.test.js"
+      ]
+    },
+    {
       "id": "conversation-date-clock",
       "title": "续聊时日期跟现在走，不跟历史里的旧日期走",
       "tests": [
@@ -3272,6 +3302,24 @@
       "title": "聊天中的定时任务详情",
       "tests": [
         "e2e/cron-message-details.spec.ts"
+      ]
+    },
+    {
+      "id": "cross-end-wire-golden",
+      "title": "跨端流式协议与命令行冒烟",
+      "tests": [
+        "packages/core/test/wire-protocol-golden.test.js",
+        "scripts/test/cli-smoke.test.mjs"
+      ]
+    },
+    {
+      "id": "daemon-soak-and-parser-fuzz",
+      "title": "会话泄漏浸泡与解析器变异",
+      "tests": [
+        "scripts/test/iqr-baseline.test.mjs",
+        "scripts/test/parser-fuzz.test.mjs",
+        "scripts/test/session-leak-soak.test.mjs",
+        "scripts/test/sse-disconnect-leak.test.mjs"
       ]
     },
     {
@@ -3466,6 +3514,13 @@
       ]
     },
     {
+      "id": "eval-lifecycle-governance",
+      "title": "真实模型评估的稳定性分层与回归判定",
+      "tests": [
+        "scripts/test/eval-lifecycle-fisher.test.mjs"
+      ]
+    },
+    {
       "id": "eval-paired-throughput",
       "title": "成对会话能力评估去栅栏与有界高并发加速",
       "tests": [
@@ -3536,6 +3591,13 @@
         "packages/core/test/item1-memory-pipeline.test.js",
         "packages/core/test/item1-multiimage-session.test.js",
         "packages/core/test/item1-upload-unified.test.js"
+      ]
+    },
+    {
+      "id": "file-tool-boundaries",
+      "title": "文件工具路径与符号链接边界",
+      "tests": [
+        "packages/core/test/file-tool-boundaries.test.js"
       ]
     },
     {
@@ -4156,11 +4218,43 @@
       ]
     },
     {
+      "id": "multi-os-narrow-contract",
+      "title": "多操作系统窄合约",
+      "tests": [
+        "scripts/test/multi-os-contract-workflow.test.mjs"
+      ]
+    },
+    {
       "id": "multi-page-live-session",
       "title": "多个网页同时看到流式结果和页面状态",
       "tests": [
         "apps/web-console/lib/run-leave.test.ts",
         "packages/core/test/multi-page-live-session.test.js"
+      ]
+    },
+    {
+      "id": "multimodal-chat-flow",
+      "title": "对话流多模态（图片优化、音视频双轨补齐、Gemini 原生与上下文缓存管理）",
+      "tests": [
+        "apps/daemon/test/multimodal-media-routes.test.ts",
+        "apps/web-console/components/MediaPartPlayer.test.ts",
+        "apps/web-console/components/MediaSettingsCard.test.ts",
+        "apps/web-console/components/ModelProvidersCard.test.ts",
+        "apps/web-console/components/lite/LiteWorkspace.test.ts",
+        "apps/web-console/components/lite/lite-media.test.ts",
+        "apps/web-console/lib/media-utils.test.ts",
+        "apps/web-console/lib/use-voice-recorder.test.ts",
+        "apps/web-console/lib/user-message-actions.test.ts",
+        "packages/agent-loop/src/model/duration-token.test.ts",
+        "packages/agent-loop/src/model/gemini-mini-boundary.test.ts",
+        "packages/agent-loop/src/model/gemini-native.test.ts",
+        "packages/agent-loop/src/turn/media-budget.test.ts",
+        "packages/core/test/bot-fork-image-isolation.test.js",
+        "packages/core/test/multimodal-cache-and-normalization.test.ts",
+        "packages/core/test/multimodal-catalog-routing.test.ts",
+        "packages/core/test/multimodal-ingestion.test.ts",
+        "packages/core/test/multimodal-model-catalog-routing.test.ts",
+        "packages/core/test/multimodal-runtime-context.test.ts"
       ]
     },
     {
@@ -4382,6 +4476,13 @@
       "title": "产品需求目录",
       "tests": [
         "scripts/prd/prd-catalog.test.mjs"
+      ]
+    },
+    {
+      "id": "prompt-builder-cache-bounds",
+      "title": "提示构建器按会话缓存有上限",
+      "tests": [
+        "packages/core/test/prompt-builder-cache-bounds.test.js"
       ]
     },
     {
@@ -4703,6 +4804,13 @@
       ]
     },
     {
+      "id": "sandbox-enforcement-hardening",
+      "title": "系统沙箱在工作区覆盖密钥目录时仍然拦住秘密，容器隔离不会悄悄直接执行",
+      "tests": [
+        "packages/core/test/os-sandbox-e2e.test.js"
+      ]
+    },
+    {
       "id": "saved-sandbox-mode-constrains-shell",
       "title": "已保存的隔离方式约束 shell",
       "tests": [
@@ -4912,6 +5020,14 @@
       "title": "共享技能精确标识可加载",
       "tests": [
         "packages/core/test/skill-load-recovery.test.js"
+      ]
+    },
+    {
+      "id": "shared-test-support-and-spawn-gate",
+      "title": "共享测试支撑与生产代码裸子进程启动门禁",
+      "tests": [
+        "scripts/test/check-raw-spawn.test.mjs",
+        "scripts/test/support-contract.test.mjs"
       ]
     },
     {
@@ -5155,6 +5271,14 @@
       ]
     },
     {
+      "id": "test-isolation-process-groups",
+      "title": "测试目录隔离与临时服务进程组回收",
+      "tests": [
+        "scripts/test/env-sanitizer-parity.test.mjs",
+        "scripts/test/process-group-lifecycle.test.mjs"
+      ]
+    },
+    {
       "id": "thinking-effort",
       "title": "思考力度",
       "tests": [
@@ -5313,6 +5437,14 @@
       ]
     },
     {
+      "id": "upstream-replay-gates-faults",
+      "title": "上游回放的逐帧闸门与故障脚本",
+      "tests": [
+        "packages/agent-loop/src/model/upstream-replay.test.ts",
+        "packages/core/test/upstream-replay.test.js"
+      ]
+    },
+    {
       "id": "upstream-resilience",
       "title": "上游模型异常时的稳健性",
       "tests": [
@@ -5351,6 +5483,16 @@
         "apps/daemon/test/user-vault-http.test.ts",
         "apps/web-console/lib/user-vault.test.ts",
         "packages/core/test/vault-tools.test.js"
+      ]
+    },
+    {
+      "id": "web-console-component-coverage",
+      "title": "Web 控制台组件测试能记到真实画面覆盖",
+      "tests": [
+        "apps/web-console/components/ChatMarkdownHost.test.ts",
+        "apps/web-console/components/a2ui/A2uiSurface.test.ts",
+        "apps/web-console/components/os-sandbox-reason.test.ts",
+        "scripts/test/web-console-tsx-coverage.test.mjs"
       ]
     },
     {

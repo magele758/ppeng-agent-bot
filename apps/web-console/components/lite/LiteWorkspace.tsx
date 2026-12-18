@@ -212,6 +212,8 @@ function WorkspaceComposer({ workspace }: { workspace: Workspace }) {
       onDecide={workspace.decideApproval}
       onVoiceSessionCreated={workspace.adoptVoiceSession}
       onTranscriptPersisted={workspace.refreshActiveTranscript}
+      restoreDraft={workspace.draftToken}
+      activeTargetKey={workspace.activeTargetKey}
     />
   );
 }

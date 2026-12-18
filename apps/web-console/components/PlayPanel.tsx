@@ -37,6 +37,9 @@ import { RealtimeVoiceFloatingPill } from './RealtimeVoiceFloatingPill';
 import { ChatVoiceTurnOverlay } from './ChatTurns';
 import { readDebugDisplay, subscribeDebugDisplay } from '@/lib/debug-display';
 import type { RealtimeVoiceController } from '@/lib/use-realtime-voice';
+import { PendingMediaPreviewStrip } from './MediaPartPlayer';
+import { VoiceNoteButton } from './VoiceNoteButton';
+import { visibleFileChipIds } from './ComposerContext';
 import { SidechatWorkspace, SidechatDock } from './sidechat/SidechatWorkspace';
 import { SidechatEntry, SidechatReturn } from './sidechat/SourceContext';
 
@@ -614,6 +617,16 @@ function PlayDictationButton({ chat }: { chat: ReturnType<typeof usePlayChat> })
         <path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 1 1-10 0H5a7 7 0 0 0 6 6.92V20H9v2h6v-2h-2v-2.08A7 7 0 0 0 19 11h-2z" />
       </svg>
     </button>
+  );
+}
+
+function PlayVoiceNoteButton({ chat }: { chat: ReturnType<typeof usePlayChat> }) {
+  const voice = useRealtimeVoiceContext();
+  return (
+    <VoiceNoteButton
+      disabled={chat.playSending || voice.active}
+      onRecorded={(file) => { void chat.handleFileUpload([file]); }}
+    />
   );
 }
 
@@ -1977,6 +1990,7 @@ export function PlayPanel({
   const renderMicButton = () => (
     <>
                   <PlayDictationButton chat={chat} />
+                  <PlayVoiceNoteButton chat={chat} />
                   <RealtimeVoiceTrigger />
     </>
   );
@@ -2191,8 +2205,10 @@ export function PlayPanel({
   );
 
   const renderPendingImages = () => (
+                <>
+                <PendingMediaPreviewStrip items={chat.pendingMedia} onRemove={chat.removePendingMedia} />
                 <div id="pendingImages" className="pending-images" aria-label={t('play.composer.pendingAria')}>
-                  {chat.pendingImageAssetIds.map((id) => (
+                  {visibleFileChipIds(chat.pendingImageAssetIds, chat.hiddenMediaIds()).map((id) => (
                     <span key={id} className="pending-img-row">
                       <span className="chip chip-muted" title={id}>
                         {t('play.composer.pendingImage', { id: id.slice(0, 14) })}
@@ -2206,7 +2222,7 @@ export function PlayPanel({
                       </button>
                     </span>
                   ))}
-                  {chat.pendingAttachmentIds.map((id) => (
+                  {visibleFileChipIds(chat.pendingAttachmentIds, chat.hiddenMediaIds()).map((id) => (
                     <span key={`att-${id}`} className="pending-img-row">
                       <span className="chip chip-muted" title={id}>
                         {chat.attachmentLabels[id] ?? t('play.composer.pendingAttachment', { id: id.slice(-8) })}
@@ -2222,6 +2238,7 @@ export function PlayPanel({
                     </span>
                   ))}
                 </div>
+                </>
   );
 
   const renderChatBody = () => (
@@ -2229,11 +2246,11 @@ export function PlayPanel({
       {renderFeedShell()}
       <div className="chat-composer-outer">
         {renderComposerLead()}
+        {renderPendingImages()}
         {renderComposerShell()}
         {renderComposerDock()}
         {renderAttachPanel()}
         {renderConfigPanel()}
-        {renderPendingImages()}
       </div>
     </div>
   );

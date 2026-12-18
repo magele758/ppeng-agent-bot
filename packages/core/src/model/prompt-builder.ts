@@ -399,9 +399,56 @@ function systemPromptParts(stable: string, dynamic: string, phase?: SessionPhase
   return parts;
 }
 
+/** Max distinct sessions retained in each PromptBuilder session cache. */
+export const MAX_PROMPT_BUILDER_SESSION_CACHE = 256;
+/** Hard OOM ceiling for live sessions' search_skills authorization hits after dead-session sweep. */
+export const MAX_PROMPT_BUILDER_SEARCH_HITS_CACHE = 4096;
+
+/** LRU write: refresh recency on hit, drop the least-recently-used entry past `max`. */
+function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, max = MAX_PROMPT_BUILDER_SESSION_CACHE): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > max) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) return;
+    map.delete(oldest);
+  }
+}
+
+function collectSearchHitName(names: string[], hit: { id?: unknown; name?: unknown }): void {
+  const name = typeof hit?.name === 'string' ? hit.name : '';
+  const id = typeof hit?.id === 'string' ? hit.id : name;
+  if (id) names.push(id);
+  if (name) names.push(name);
+}
+
+function searchHitNamesFromToolResult(content: string): string[] | undefined {
+  let parsed: { hits?: Array<{ id?: unknown; name?: unknown }> };
+  try {
+    parsed = JSON.parse(content) as { hits?: Array<{ id?: unknown; name?: unknown }> };
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(parsed?.hits)) return undefined;
+  const names: string[] = [];
+  for (const hit of parsed.hits) collectSearchHitName(names, hit);
+  return names;
+}
+
+function searchHitsInMessage(message: SessionMessage): string[] | undefined {
+  for (const part of message.parts) {
+    if (part.type === 'tool_result' && part.name === 'search_skills') {
+      const recovered = searchHitNamesFromToolResult(part.content);
+      if (recovered) return recovered;
+    }
+  }
+  return undefined;
+}
+
 export class PromptBuilder {
   private workspaceSkillsPromise?: Promise<SkillSpec[]>;
   private skillGeneration = 0;
+  private readonly inFlightBySession = new Map<string, Set<{ evicted: boolean }>>();
   private readonly sessionSkillCache = new Map<string, { key: string; skills: SkillSpec[] }>();
   private readonly stablePrefixCache = new Map<string, { key: string; text: string }>();
   private readonly assembledBySession = new Map<string, { key: string; parts: SystemPromptParts; routing?: SkillRoutingResult }>();
@@ -467,9 +514,61 @@ export class PromptBuilder {
     return resolveSkillDisclosureMode({ store: this.deps.store, env: process.env });
   }
 
+  private beginInFlight(sessionId: string): { evicted: boolean } {
+    const token = { evicted: false };
+    let active = this.inFlightBySession.get(sessionId);
+    if (!active) {
+      active = new Set();
+      this.inFlightBySession.set(sessionId, active);
+    }
+    active.add(token);
+    return token;
+  }
+
+  private endInFlight(sessionId: string, token: { evicted: boolean }): void {
+    const active = this.inFlightBySession.get(sessionId);
+    if (!active) return;
+    active.delete(token);
+    if (active.size === 0) this.inFlightBySession.delete(sessionId);
+  }
+
+  private sweepDeletedSearchHits(keepSessionId: string): void {
+    if (typeof this.deps.store.getSession !== 'function') return;
+    for (const id of [...this.searchHitsBySession.keys()]) {
+      if (id !== keepSessionId && !this.deps.store.getSession(id)) {
+        this.searchHitsBySession.delete(id);
+      }
+    }
+  }
+
+  private recordSearchHits(sessionId: string, names: string[]): void {
+    if (this.searchHitsBySession.size >= MAX_PROMPT_BUILDER_SESSION_CACHE) {
+      this.sweepDeletedSearchHits(sessionId);
+    }
+    setBoundedMap(this.searchHitsBySession, sessionId, names, MAX_PROMPT_BUILDER_SEARCH_HITS_CACHE);
+  }
+
+  private recoverSearchHitsFromMessages(sessionId: string): string[] | undefined {
+    const messages = this.deps.store.listMessages?.(sessionId) ?? this.deps.store.foldMessages?.(sessionId);
+    if (!messages?.length) return undefined;
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const recovered = searchHitsInMessage(messages[i]!);
+      if (recovered) {
+        this.recordSearchHits(sessionId, recovered);
+        return recovered;
+      }
+    }
+    return undefined;
+  }
+
   /** Names returned by the latest search_skills call (strict load_skill in shortlist or lazy mode). */
   getLastSkillSearchNames(sessionId: string): string[] | undefined {
-    return this.searchHitsBySession.get(sessionId);
+    const hit = this.searchHitsBySession.get(sessionId);
+    if (hit) {
+      setBoundedMap(this.searchHitsBySession, sessionId, hit, MAX_PROMPT_BUILDER_SEARCH_HITS_CACHE);
+      return hit;
+    }
+    return this.recoverSearchHitsFromMessages(sessionId);
   }
 
   /**
@@ -481,94 +580,111 @@ export class PromptBuilder {
   }
 
   async skillsForSession(sessionId: string): Promise<SkillSpec[]> {
-    const session = typeof this.deps.store.getSession === 'function' ? this.deps.store.getSession(sessionId) : undefined;
-    const botId = sessionBotId(session?.metadata);
-    const profile = session ? runProfileFromSession(session) : undefined;
-    const sharedSkills = await this.sharedSkillsForSession(sessionId);
-    const key = [
-      JSON.stringify(sharedSkills),
-      String(this.skillGeneration),
-      botId ?? '',
-      JSON.stringify(readBotSkillSelection(this.deps.store, botId)),
-      profile?.skillScope ?? '',
-      (session ? requestedSkillNames(session.metadata) : []).join(','),
-      (this.deps.extraSkills ?? []).map((skill) => `${skill.id}:${skill.description}`).join('|'),
-      JSON.stringify(this.deps.store.getDaemonControl?.(RUNTIME_CAPABILITIES_KEY) ?? null)
-    ].join('\0');
-    const hit = this.sessionSkillCache.get(sessionId);
-    if (hit?.key === key && this.workspaceSkillsPromise) return hit.skills;
-    const started = Date.now();
-    let skillCount = 0;
+    const flight = this.beginInFlight(sessionId);
     try {
-      const visible = selectBotSkills(filterSkillsByBot([...(await this.allSkills()), ...sharedSkills], botId), readBotSkillSelection(this.deps.store, botId));
-      const skills = session && profile
-        ? filterSkillsByScope(visible, profile.skillScope, requestedSkillNames(session.metadata))
-        : visible;
-      skillCount = skills.length;
-      this.sessionSkillCache.set(sessionId, { key, skills });
-      return skills;
+      const session = typeof this.deps.store.getSession === 'function' ? this.deps.store.getSession(sessionId) : undefined;
+      const botId = sessionBotId(session?.metadata);
+      const profile = session ? runProfileFromSession(session) : undefined;
+      const sharedSkills = await this.sharedSkillsForSession(sessionId);
+      const key = [
+        JSON.stringify(sharedSkills),
+        String(this.skillGeneration),
+        botId ?? '',
+        JSON.stringify(readBotSkillSelection(this.deps.store, botId)),
+        profile?.skillScope ?? '',
+        (session ? requestedSkillNames(session.metadata) : []).join(','),
+        (this.deps.extraSkills ?? []).map((skill) => `${skill.id}:${skill.description}`).join('|'),
+        JSON.stringify(this.deps.store.getDaemonControl?.(RUNTIME_CAPABILITIES_KEY) ?? null)
+      ].join('\0');
+      const hit = this.sessionSkillCache.get(sessionId);
+      if (hit?.key === key && this.workspaceSkillsPromise) {
+        if (!flight.evicted) setBoundedMap(this.sessionSkillCache, sessionId, hit);
+        return hit.skills;
+      }
+      const started = Date.now();
+      let skillCount = 0;
+      try {
+        const visible = selectBotSkills(filterSkillsByBot([...(await this.allSkills()), ...sharedSkills], botId), readBotSkillSelection(this.deps.store, botId));
+        const skills = session && profile
+          ? filterSkillsByScope(visible, profile.skillScope, requestedSkillNames(session.metadata))
+          : visible;
+        skillCount = skills.length;
+        if (!flight.evicted) {
+          setBoundedMap(this.sessionSkillCache, sessionId, { key, skills });
+        }
+        return skills;
+      } finally {
+        emitStartupPhase(sessionId, {
+          phase: 'skill_catalog',
+          scope: 'prompt',
+          durationMs: Date.now() - started,
+          skillCount
+        });
+      }
     } finally {
-      emitStartupPhase(sessionId, {
-        phase: 'skill_catalog',
-        scope: 'prompt',
-        durationMs: Date.now() - started,
-        skillCount
-      });
+      this.endInFlight(sessionId, flight);
     }
   }
 
   async searchSkills(query: string, sessionId: string, limit?: number): Promise<SkillSearchHit[]> {
-    const topK =
-      typeof limit === 'number' && Number.isFinite(limit)
-        ? Math.min(20, Math.max(1, Math.floor(limit)))
-        : this.getSkillRoutingSettings().topK;
-    let skills = await this.skillsForSession(sessionId);
-    const session =
-      typeof this.deps.store.getSession === 'function'
-        ? this.deps.store.getSession(sessionId)
-        : undefined;
-    if (session) {
-      const profile = runProfileFromSession(session);
-      skills = skillsAllowedThisTurn(
-        filterSkillsByScope(skills, profile.skillScope, requestedSkillNames(session.metadata)),
-        readAllowedSkillNames(session.metadata)
-      );
-    }
-    skills = withoutAutonomousSkills(skills);
-    const routing = await buildSkillRoutingCooperative(query.trim(), skills, {
-      mode: scoringModeForSearch(this.getSkillRoutingSettings().routingMode),
-      useFusion: this.getSkillRoutingSettings().fusion,
-      topK
-    });
-    const hits: SkillSearchHit[] = [];
-    const seen = new Set<string>();
-    for (const r of routing.routed) {
-      seen.add(r.skill.id);
-      hits.push({
-        id: r.skill.id,
-        ownerBotId: r.skill.ownerBotId,
-        name: r.skill.name,
-        description: r.skill.description,
-        score: r.score,
-        reason: r.reason
+    const flight = this.beginInFlight(sessionId);
+    try {
+      const topK =
+        typeof limit === 'number' && Number.isFinite(limit)
+          ? Math.min(20, Math.max(1, Math.floor(limit)))
+          : this.getSkillRoutingSettings().topK;
+      let skills = await this.skillsForSession(sessionId);
+      const session =
+        typeof this.deps.store.getSession === 'function'
+          ? this.deps.store.getSession(sessionId)
+          : undefined;
+      if (session) {
+        const profile = runProfileFromSession(session);
+        skills = skillsAllowedThisTurn(
+          filterSkillsByScope(skills, profile.skillScope, requestedSkillNames(session.metadata)),
+          readAllowedSkillNames(session.metadata)
+        );
+      }
+      skills = withoutAutonomousSkills(skills);
+      const routing = await buildSkillRoutingCooperative(query.trim(), skills, {
+        mode: scoringModeForSearch(this.getSkillRoutingSettings().routingMode),
+        useFusion: this.getSkillRoutingSettings().fusion,
+        topK
       });
+      const hits: SkillSearchHit[] = [];
+      const seen = new Set<string>();
+      for (const r of routing.routed) {
+        seen.add(r.skill.id);
+        hits.push({
+          id: r.skill.id,
+          ownerBotId: r.skill.ownerBotId,
+          name: r.skill.name,
+          description: r.skill.description,
+          score: r.score,
+          reason: r.reason
+        });
+      }
+      for (const s of routing.keywordMatched) {
+        if (seen.has(s.id)) continue;
+        hits.push({
+          id: s.id,
+          ownerBotId: s.ownerBotId,
+          name: s.name,
+          description: s.description,
+          score: 0,
+          reason: 'keyword hint'
+        });
+      }
+      if (!flight.evicted) {
+        this.recordSearchHits(
+          sessionId,
+          hits.flatMap((h) => [h.id ?? h.name, h.name])
+        );
+      }
+      return hits;
+    } finally {
+      this.endInFlight(sessionId, flight);
     }
-    for (const s of routing.keywordMatched) {
-      if (seen.has(s.id)) continue;
-      hits.push({
-        id: s.id,
-        ownerBotId: s.ownerBotId,
-        name: s.name,
-        description: s.description,
-        score: 0,
-        reason: 'keyword hint'
-      });
-    }
-    this.searchHitsBySession.set(
-      sessionId,
-      hits.flatMap((h) => [h.id ?? h.name, h.name])
-    );
-    return hits;
   }
 
   /**
@@ -578,9 +694,12 @@ export class PromptBuilder {
   buildStablePrefix(ctx: PromptContext): string {
     const key = this.stablePrefixKey(ctx);
     const hit = this.stablePrefixCache.get(ctx.session.id);
-    if (hit?.key === key) return hit.text;
+    if (hit?.key === key) {
+      setBoundedMap(this.stablePrefixCache, ctx.session.id, hit);
+      return hit.text;
+    }
     const text = timePromptSlice(ctx.session.id, 'stable_prefix', () => this.composeStablePrefix(ctx));
-    this.stablePrefixCache.set(ctx.session.id, { key, text });
+    setBoundedMap(this.stablePrefixCache, ctx.session.id, { key, text });
     return text;
   }
 
@@ -850,7 +969,7 @@ export class PromptBuilder {
         skillCount: skills.length
       });
     }
-    this.routingBySession.set(ctx.session.id, routing);
+    setBoundedMap(this.routingBySession, ctx.session.id, routing);
     const skillBlock = buildSkillCatalogBlock(disclosure, skills, routing, config.strictLoad);
 
     const todoLine = ctx.session.todo.length > 0 ? JSON.stringify(ctx.session.todo) : 'No active todos.';
@@ -954,35 +1073,48 @@ export class PromptBuilder {
     ctx: PromptContext,
     messages: SessionMessage[]
   ): Promise<SystemPromptParts> {
-    const skillSelect = chainHas(resolveJevChain(this.deps.store), 'skillSelect');
-    const skills = await this.skillsForSession(ctx.session.id);
-    const key = skillSelect ? '' : this.assembledPromptKey(ctx, messages, skills);
-    const hit = skillSelect ? undefined : this.assembledBySession.get(ctx.session.id);
-    if (hit && hit.key === key) {
-      if (hit.routing) this.routingBySession.set(ctx.session.id, hit.routing);
-      return { ...hit.parts };
-    }
-    const started = Date.now();
+    const flight = this.beginInFlight(ctx.session.id);
     try {
-      const stable = this.buildStablePrefix(ctx);
-      let sessionPhase: SessionPhase | undefined;
-      const context = await this.buildDynamicContext(ctx, messages, (phase) => { sessionPhase = phase; });
-      const dynamic = [context, this.deps.runtimeInstructions?.(ctx.session.id, turnTriggerContext(ctx, lastUserText(messages)))].filter(Boolean).join('\n\n---\n\n');
-      const parts = systemPromptParts(stable, dynamic, sessionPhase);
-      if (!skillSelect) {
-        this.assembledBySession.set(ctx.session.id, {
-          key,
-          parts,
-          routing: this.routingBySession.get(ctx.session.id)
+      const skillSelect = chainHas(resolveJevChain(this.deps.store), 'skillSelect');
+      const skills = await this.skillsForSession(ctx.session.id);
+      const key = skillSelect ? '' : this.assembledPromptKey(ctx, messages, skills);
+      const hit = skillSelect ? undefined : this.assembledBySession.get(ctx.session.id);
+      if (hit && hit.key === key) {
+        if (!flight.evicted) {
+          if (hit.routing) setBoundedMap(this.routingBySession, ctx.session.id, hit.routing);
+          const prefixHit = this.stablePrefixCache.get(ctx.session.id);
+          if (prefixHit) setBoundedMap(this.stablePrefixCache, ctx.session.id, prefixHit);
+          setBoundedMap(this.assembledBySession, ctx.session.id, hit);
+        }
+        return { ...hit.parts };
+      }
+      const started = Date.now();
+      try {
+        const stable = this.buildStablePrefix(ctx);
+        let sessionPhase: SessionPhase | undefined;
+        const context = await this.buildDynamicContext(ctx, messages, (phase) => { sessionPhase = phase; });
+        const dynamic = [context, this.deps.runtimeInstructions?.(ctx.session.id, turnTriggerContext(ctx, lastUserText(messages)))].filter(Boolean).join('\n\n---\n\n');
+        const parts = systemPromptParts(stable, dynamic, sessionPhase);
+        if (!flight.evicted && !skillSelect) {
+          setBoundedMap(this.assembledBySession, ctx.session.id, {
+            key,
+            parts,
+            routing: this.routingBySession.get(ctx.session.id)
+          });
+        }
+        return { ...parts };
+      } finally {
+        if (flight.evicted) {
+          this.deleteSessionEntries(ctx.session.id);
+        }
+        emitStartupPhase(ctx.session.id, {
+          phase: 'system_prompt',
+          scope: 'prompt',
+          durationMs: Date.now() - started
         });
       }
-      return { ...parts };
     } finally {
-      emitStartupPhase(ctx.session.id, {
-        phase: 'system_prompt',
-        scope: 'prompt',
-        durationMs: Date.now() - started
-      });
+      this.endInFlight(ctx.session.id, flight);
     }
   }
 
@@ -1050,6 +1182,24 @@ export class PromptBuilder {
     });
     const enabled = runtimeCapabilityCheck(this.deps.store);
     return [...builtinSkills, ...merged, ...(this.deps.extraSkills ?? [])].filter(skill => enabled('skills', skill.id));
+  }
+
+  private deleteSessionEntries(sessionId: string): void {
+    this.sessionSkillCache.delete(sessionId);
+    this.stablePrefixCache.delete(sessionId);
+    this.assembledBySession.delete(sessionId);
+    this.routingBySession.delete(sessionId);
+    this.searchHitsBySession.delete(sessionId);
+    this.lastCognitivePhaseBySession.delete(sessionId);
+  }
+
+  /** Drop every bounded per-session prompt cache entry for one session. */
+  evictSession(sessionId: string): void {
+    const active = this.inFlightBySession.get(sessionId);
+    if (active) {
+      for (const token of active) token.evicted = true;
+    }
+    this.deleteSessionEntries(sessionId);
   }
 
   /** Reset cached workspace skills (e.g. after runtime reloads them). */

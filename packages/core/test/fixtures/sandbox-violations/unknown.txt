@@ -1,0 +1,1 @@
+/opt/ws-fixture/: bash: line 1: widget: command not found

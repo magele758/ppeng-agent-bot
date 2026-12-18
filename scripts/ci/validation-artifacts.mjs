@@ -2,7 +2,7 @@
 // inventory + per-file digests. Consumers must validate before scoring or reuse.
 import {createHash} from 'node:crypto';
 import {readdirSync,readFileSync,writeFileSync,mkdirSync,lstatSync,copyFileSync,existsSync} from 'node:fs';
-import {resolve,join,dirname,relative} from 'node:path';
+import {resolve,join,dirname,relative,basename} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {spawnSync} from 'node:child_process';
 import {sanitizeScriptEnv} from '../spawn-utils.mjs';
@@ -122,19 +122,31 @@ export function readBundles({directory,identity,expected}){
   }
   return bundles;
 }
+function isNodeCoverage(name){
+  return name.startsWith('node/')&&name.endsWith('.json');
+}
+function isTsxBundleScript(name){
+  return name.startsWith('node/tsx-modules/')&&name.endsWith('.cjs');
+}
+function copyTsxBundleScript(from,name,output){
+  const dest=join(output,'node','tsx-modules',basename(name));
+  mkdirSync(dirname(dest),{recursive:true});
+  copyFileSync(from,dest);
+}
+function copyLaneCoverage(directory,output,lane,bundle){
+  const groups=bundle.shards
+    ?bundle.shards.map(s=>({base:join(directory,lane,s.subdir),prefix:`${lane}-s${s.shard.index}-`,files:s.files}))
+    :[{base:join(directory,lane),prefix:`${lane}-`,files:bundle.files}];
+  for(const group of groups)for(const name of Object.keys(group.files)){
+    if(isNodeCoverage(name))copyFileSync(join(group.base,name),join(output,'node',group.prefix+name.slice(5).replaceAll('/','-')));
+    else if(isTsxBundleScript(name))copyTsxBundleScript(join(group.base,name),name,output);
+  }
+}
 export function prepareCoverage({directory,output,identity=currentIdentity(),expected=discoverTests()}){
   const bundles=readBundles({directory,identity,expected});
   // Fresh destination only: stale coverage from another invocation must not enter the merge.
   mkdirSync(output,{recursive:false});mkdirSync(join(output,'node'));
-  const isNode=n=>n.startsWith('node/')&&n.endsWith('.json');
-  for(const lane of ['unit','formal']){
-    const flat=name=>name.slice(5).replaceAll('/','-');
-    if(bundles[lane].shards){
-      for(const s of bundles[lane].shards)for(const name of Object.keys(s.files).filter(isNode))
-        copyFileSync(join(directory,lane,s.subdir,name),join(output,'node',`${lane}-s${s.shard.index}-${flat(name)}`));
-    }else for(const name of Object.keys(bundles[lane].files).filter(isNode))
-      copyFileSync(join(directory,lane,name),join(output,'node',`${lane}-${flat(name)}`));
-  }
+  for(const lane of ['unit','formal'])copyLaneCoverage(directory,output,lane,bundles[lane]);
   copyFileSync(join(directory,'sdk','vitest','coverage-final.json'),join(output,'vitest.json'));
   writeFileSync(join(output,'verified-inputs.json'),JSON.stringify(bundles,null,2)+'\n');
   console.log('Verified unit + Formal + SDK coverage; no test re-execution.');

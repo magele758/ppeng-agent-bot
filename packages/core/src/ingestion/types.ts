@@ -5,7 +5,7 @@
 
 export type AttachmentSource = 'upload' | 'url';
 
-export type AttachmentKind = 'image' | 'rawtext' | 'workspace' | 'unsupported';
+export type AttachmentKind = 'image' | 'audio' | 'video' | 'rawtext' | 'workspace' | 'unsupported';
 
 export type SourceSpec =
   | { via: 'upload'; base64: string; mimeType?: string }
@@ -59,6 +59,7 @@ export type StorageRoute =
     }
   | { mode: 'workspace-failed'; reason: string }
   | { mode: 'inline-image'; imageAssetId: string }
+  | { mode: 'media'; relPath: string }
   | { mode: 'unsupported'; reason: string }
   | { mode: 'skip'; reason?: string };
 

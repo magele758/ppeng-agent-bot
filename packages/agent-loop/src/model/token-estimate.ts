@@ -22,7 +22,24 @@ type TokenEstimatePart = {
   input?: unknown;
   assetId?: string;
   source?: ImagePart['source'];
+  durationMs?: number;
 };
+
+/** Duration-aware audio tokens. Missing or non-positive duration stays the flat 3000. */
+export function estimateAudioTokens(durationMs?: number): number {
+  if (typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs > 0) {
+    return Math.min(120_000, Math.max(300, Math.ceil((durationMs / 1000) * 32)));
+  }
+  return 3000;
+}
+
+/** Duration-aware video tokens. Missing or non-positive duration stays the flat 10000. */
+export function estimateVideoTokens(durationMs?: number): number {
+  if (typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs > 0) {
+    return Math.min(200_000, Math.max(2000, Math.ceil((durationMs / 1000) * 256)));
+  }
+  return 10000;
+}
 
 type TokenEstimateMessage = { role: string; parts: readonly TokenEstimatePart[] };
 
@@ -50,8 +67,8 @@ export function estimateMessageTokens(messages: readonly TokenEstimateMessage[],
       if (part.type === 'image') {
         total += estimateImageTokens(part, options);
       }
-      if (part.type === 'audio') total += 3000;
-      if (part.type === 'video') total += 10000;
+      if (part.type === 'audio') total += estimateAudioTokens(part.durationMs);
+      if (part.type === 'video') total += estimateVideoTokens(part.durationMs);
       if (part.type === 'tool_call') {
         const s = part.input !== undefined ? JSON.stringify(part.input) : '';
         total += estimateTokensFromText(s);

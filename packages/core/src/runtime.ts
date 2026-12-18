@@ -1007,7 +1007,8 @@ export class RawAgentRuntime {
       startTeamPlan: (id) => this.startTeamPlan(id),
       resumeTeamPlan: (id) => this.resumeTeamPlan(id),
       startSwarmRun: (id, tasks) => this.startSwarmRun(id, tasks),
-      cancelSession: (id) => this.cancelSession(id)
+      cancelSession: (id) => this.cancelSession(id),
+      deleteSession: (id) => this.deleteSession(id)
     }));
     this.tools.push(createGoalCheckpointTool(this.store));
     this.tools.push(wakeGoalStackTool(createGoalStackTool({ store: this.store, cancelSession: id => this.cancelSession(id) }), () => this.scheduleRunningGoalTick()));
@@ -1361,6 +1362,7 @@ export class RawAgentRuntime {
       const deadInherited = unreferencedInheritedImagePaths(this.store, sessionId, ownedImages);
       if (deadInherited.length) removeUnreferencedImageFiles(this.stateDir, deadInherited);
     }
+    this.promptBuilder.evictSession(sessionId);
     return deleted;
   }
 

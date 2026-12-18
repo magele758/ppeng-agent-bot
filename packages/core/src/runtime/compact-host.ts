@@ -993,6 +993,18 @@ function renewBotSummaryLease(opts?: CompactOptions): boolean {
   return !opts?.renewSummaryLease || opts.renewSummaryLease();
 }
 
+function stripBotSummaryMediaSource(message: SessionMessage): SessionMessage {
+  let changed = false;
+  const parts = message.parts.map((part) => {
+    if (part.type !== 'image' && part.type !== 'audio' && part.type !== 'video') return part;
+    if (part.source === undefined) return part;
+    const { source: _source, ...metadata } = part;
+    changed = true;
+    return metadata;
+  });
+  return changed ? { ...message, parts } : message;
+}
+
 function botSummaryInput(
   history: SessionMessage[],
   prior: string,
@@ -1036,10 +1048,12 @@ async function summarizeBotRange(
   const priorRaw = host.store.getSession(session.id)?.summary?.trim() ?? session.summary?.trim() ?? '';
   const prior = scrubProjectionText(priorRaw, deletedFactKeysFrom(deletionMeta));
   const deletionNote = compactDeletionPrompt(deletionMeta).note;
-  const rawBotHistory = botSummaryHistory(range.older, Boolean(prior)).map((message) => ({
-    ...message,
-    parts: redactPartsForDeletedFacts(message.parts, deletionMeta)
-  }));
+  const rawBotHistory = botSummaryHistory(range.older, Boolean(prior))
+    .map(stripBotSummaryMediaSource)
+    .map((message) => ({
+      ...message,
+      parts: redactPartsForDeletedFacts(message.parts, deletionMeta)
+    }));
   const availableForBody = Math.max(0, effectiveSummaryLimit - HISTORICAL_SUMMARY_NOTICE.length);
   const cgBudget = computeContextGraphBodyBudget(availableForBody, contextSourceNavigation(range.older, earliestSeq));
   const cg = await runContextGraphCompaction(host, session.id, rawBotHistory, cgBudget, opts?.summarySignal);
