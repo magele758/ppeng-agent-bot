@@ -767,6 +767,7 @@ Bot 一开始就知道群里发言用自己的身份
 - `packages/core/test/bot-room-wave-dispatch.test.js`
 - `packages/core/test/bot-rooms.test.js`
 - `packages/core/test/history-tool-unification.test.js`
+- `packages/core/test/multimodal-runtime-context.test.ts`
 - `packages/core/test/room-human-step.test.js`
 - `packages/core/test/room-scheduling.test.js`
 - `scripts/test/bot-room-routes.test.mjs`
@@ -3688,6 +3689,7 @@ Agent 记忆组件全面升级（FTS 原始检索、Daydream 纠错、增量 Wik
 - `packages/agent-loop/src/model/gemini-mini-boundary.test.ts`
 - `packages/agent-loop/src/model/gemini-native.test.ts`
 - `packages/agent-loop/src/turn/media-budget.test.ts`
+- `packages/core/test/bot-fork-image-isolation.test.js`
 - `packages/core/test/multimodal-cache-and-normalization.test.ts`
 - `packages/core/test/multimodal-catalog-routing.test.ts`
 - `packages/core/test/multimodal-ingestion.test.ts`
