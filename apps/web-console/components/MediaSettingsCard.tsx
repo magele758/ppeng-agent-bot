@@ -423,10 +423,14 @@ export function validateMediaDraft(draft: MediaDraft, t: Translate): MediaDraftE
   return errors;
 }
 
+function boundedDraftValue(raw: string, normalized: string, maxLen = 512): string {
+  return raw.length > maxLen ? raw : normalized;
+}
+
 function stringMapper(key: 'sttBaseUrl' | 'sttModel' | 'sttLanguage'): PatchMapper {
   return {
     apply(patch, draft, baseline) {
-      const next = draft[key].trim();
+      const next = boundedDraftValue(draft[key], draft[key].trim());
       if (next !== baseline[key].trim()) patch[key] = next;
     },
   };
@@ -435,8 +439,9 @@ function stringMapper(key: 'sttBaseUrl' | 'sttModel' | 'sttLanguage'): PatchMapp
 function secretKeyMapper(): PatchMapper {
   return {
     apply(patch, draft) {
-      const next = draft.sttApiKey.replace(/^ +| +$/g, '');
-      if (next.length > 0) patch.sttApiKey = next;
+      const raw = draft.sttApiKey;
+      const trimmed = raw.replace(/^ +| +$/g, '');
+      if (trimmed.length > 0) patch.sttApiKey = boundedDraftValue(raw, trimmed);
     },
   };
 }

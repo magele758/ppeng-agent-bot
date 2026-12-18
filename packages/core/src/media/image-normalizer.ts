@@ -55,7 +55,7 @@ interface SharpPipeline {
   toBuffer(options: { resolveWithObject: true }): Promise<{ data: Buffer; info: SharpInfo }>;
 }
 
-type SharpFactory = (input: Buffer, options?: { failOn?: 'error' }) => SharpPipeline;
+type SharpFactory = (input: Buffer, options?: { failOn?: 'error' | 'truncated' }) => SharpPipeline;
 
 function integrity(code: ImageIntegrityError['code'], message: string): ImageIntegrityError {
   return { code, message };
@@ -289,7 +289,7 @@ async function transcode(
   for (const scale of scales) {
     const dim = Math.max(MIN_IMAGE_EDGE_PX, Math.round(maxDim * scale));
     const fitted = () =>
-      sharp(input, { failOn: 'error' }).rotate().resize({
+      sharp(input, { failOn: 'truncated' }).rotate().resize({
         width: dim,
         height: dim,
         fit: 'inside',
@@ -374,7 +374,7 @@ async function dimensionsOf(
 ): Promise<{ width: number; height: number }> {
   if (sharp) {
     try {
-      const meta = await sharp(buffer, { failOn: 'error' }).metadata();
+      const meta = await sharp(buffer, { failOn: 'truncated' }).metadata();
       if (meta.width && meta.height) return { width: meta.width, height: meta.height };
     } catch (error) {
       const message = error instanceof Error ? error.message : 'undecodable image';
@@ -390,7 +390,7 @@ async function dimensionsOf(
 
 async function decodePassthroughPixels(sharp: SharpFactory, buffer: Buffer): Promise<void> {
   try {
-    await sharp(buffer, { failOn: 'error' }).raw().toBuffer();
+    await sharp(buffer, { failOn: 'truncated' }).raw().toBuffer();
   } catch (error) {
     const message = error instanceof Error ? error.message : 'undecodable image';
     throw new ImageIntegrityRejectedError(integrity('truncated', `Image is truncated or malformed (${message})`));

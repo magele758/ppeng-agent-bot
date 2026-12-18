@@ -1705,10 +1705,11 @@ test('Wave 7 回归：拒绝 video-bytes、probeMediaTools 中止不污染缓存
     () => probeMediaTools(undefined, preAborted.signal),
     (error: unknown) => error instanceof Error && error.name === 'AbortError'
   );
-  const expectedDirect = await probeMediaTools(execMediaBinary);
+  const directFfmpeg = await execMediaBinary('ffmpeg', ['-version']).then((r) => r.code === 0).catch(() => false);
+  const directFfprobe = await execMediaBinary('ffprobe', ['-version']).then((r) => r.code === 0).catch(() => false);
   const globalProbe1 = await probeMediaTools();
   const globalProbe2 = await probeMediaTools();
-  assert.deepEqual(globalProbe1, expectedDirect);
+  assert.deepEqual(globalProbe1, { ffmpegAvailable: directFfmpeg, ffprobeAvailable: directFfprobe });
   assert.equal(globalProbe1, globalProbe2);
   const cleanProbe = await probeMediaTools(async () => ({ code: 0, stdout: 'ffmpeg version 7.0', stderr: '' }));
   assert.deepEqual(cleanProbe, { ffmpegAvailable: true, ffprobeAvailable: true });
@@ -1893,8 +1894,25 @@ test('Wave 7 回归：拒绝 video-bytes、probeMediaTools 中止不污染缓存
     }),
     (error: unknown) =>
       error instanceof Error
+      && error.message.startsWith('Audio transcription request failed: ')
+      && error.message.includes('[redacted]')
       && !error.message.includes('sk-abc')
       && !error.message.includes('SECRET-TAIL')
+  );
+
+  await assert.rejects(
+    () => transcribeAudioFile({
+      store, filePath: sttAudioPath, mimeType: 'audio/wav', fileName: 'q.wav', sha256: sha256(Buffer.from('leak-bearer')),
+      settings: { ...baseStt, sttBaseUrl: 'https://stt.example/v1?api-version=bearer', sttApiKey: "sk-super'secret-xyz" },
+      fetchImpl: async () => { throw new TypeError("Invalid header Authorization: Bearer sk-super'secret-xyz"); },
+      sessionId: session.id
+    }),
+    (error: unknown) =>
+      error instanceof Error
+      && error.message.startsWith('Audio transcription request failed: ')
+      && error.message.includes('[redacted]')
+      && !error.message.includes('sk-super')
+      && !error.message.includes('secret-xyz')
   );
 
   // 响应返回瞬间已中止且 body.cancel() 挂起时，调用 cancel() 且立即抛 AbortError 不阻塞
