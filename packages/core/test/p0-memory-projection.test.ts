@@ -5,11 +5,13 @@ import { join } from 'node:path';
 import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SqliteStateStore } from '../dist/storage.js';
 import { saveSemanticFact } from '../dist/memory/memory-writer.js';
-import { recallProgressive } from '../dist/memory/memory-recall.js';
+import { recallProgressive, recallProgressiveAsync } from '../dist/memory/memory-recall.js';
+import { defaultMemorySettings } from '../dist/memory/memory-settings.js';
 import { memoryJournalDirectory } from '../dist/memory/memory-dreamer.js';
 import {
   compactDeletionPrompt,
   invalidateMemoryProjection,
+  redactPartsForDeletedFacts,
   sessionIdsForDeletedMemory
 } from '../dist/memory/memory-projection.js';
 import { workingLogPath } from '../dist/session/working-log.js';
@@ -176,4 +178,83 @@ test('a failed working-log rewrite refuses that slot for the turn', (t) => {
   assert.equal(workingLogAppendixOptions(store, fresh).exclude, true);
   const appendix = compileTurnAppendix({ store, session: fresh, stateDir: dir, query: SENTENCE });
   assert.equal(appendix.includes(SENTENCE), false);
+});
+
+test('redactPartsForDeletedFacts scrubs text, tool_result, and tool_output parts while preserving unrelated parts', () => {
+  const parts = [
+    { type: 'text', text: `${SENTENCE}\n${KEEPER}` },
+    { type: 'text', text: KEEPER },
+    { type: 'tool_result', content: `output ${SENTENCE}\n${KEEPER}` },
+    { type: 'tool_result', content: KEEPER },
+    { type: 'tool_output', content: `${SENTENCE}\n${KEEPER}` },
+    { type: 'tool_call', content: SENTENCE },
+    { type: 'image', url: 'https://example.invalid/a.png' }
+  ];
+  assert.deepEqual(redactPartsForDeletedFacts(parts, undefined), parts);
+
+  const redacted = redactPartsForDeletedFacts(parts, { deletedFactKeys: [FACT_KEY] });
+  assert.equal(redacted[0].text, KEEPER);
+  assert.equal(redacted[1], parts[1]);
+  assert.equal(redacted[2].content, KEEPER);
+  assert.equal(redacted[3], parts[3]);
+  assert.equal(redacted[4].content, KEEPER);
+  assert.equal(redacted[5], parts[5]);
+  assert.equal(redacted[6], parts[6]);
+});
+
+test('recallProgressiveAsync covers embedding unavailable, stored embeddings error, and hybrid fallback paths', async (t) => {
+  const { store } = openStore(t, 'p0-recall-async-');
+  const am = store.agentMemory();
+  saveSemanticFact(am, { userId: 'u-async', category: 'preference', content: '用户喜欢喝手冲咖啡', source: 'user_explicit' });
+  const settings = { ...defaultMemorySettings(), embeddingRecall: true, embeddingRecallMode: 'on' };
+
+  const d1 = [];
+  const r1 = await recallProgressiveAsync({
+    store: am,
+    query: '手冲咖啡',
+    userId: 'u-async',
+    settings,
+    embedQuery: async () => { throw new Error('embed down'); },
+    onDiagnostic: (diag) => d1.push(diag.code)
+  });
+  assert.ok(d1.includes('embedding_unavailable'));
+  assert.match(`${r1.core}\n${r1.working}`, /手冲咖啡/);
+
+  const d2 = [];
+  const brokenListStore = Object.assign(Object.create(Object.getPrototypeOf(am)), am, {
+    listEmbeddings() { throw new Error('embeddings db locked'); }
+  });
+  const r2 = await recallProgressiveAsync({
+    store: brokenListStore,
+    query: '手冲咖啡',
+    userId: 'u-async',
+    settings,
+    embedQuery: async () => [0.5, 0.5],
+    onDiagnostic: (diag) => d2.push(diag.code)
+  });
+  assert.ok(d2.includes('stored_embeddings_unavailable'));
+  assert.match(`${r2.core}\n${r2.working}`, /手冲咖啡/);
+
+  const d3 = [];
+  let hybridFailedOnce = false;
+  const brokenHybridStore = Object.assign(Object.create(Object.getPrototypeOf(am)), am, {
+    listEmbeddings() { return []; },
+    search(...args) {
+      if (!hybridFailedOnce) {
+        hybridFailedOnce = true;
+        throw new Error('hybrid score crash');
+      }
+      return am.search(...args);
+    }
+  });
+  const r3 = await recallProgressiveAsync({
+    store: brokenHybridStore,
+    query: '手冲咖啡',
+    userId: 'u-async',
+    settings,
+    embedQuery: async () => [0.25, 0.75],
+    onDiagnostic: (diag) => d3.push(diag.code)
+  });
+  assert.ok(d3.includes('stored_embeddings_unavailable'));
+  assert.match(`${r3.core}\n${r3.working}`, /手冲咖啡/);
 });
