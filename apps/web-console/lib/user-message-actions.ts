@@ -6,11 +6,46 @@ export function userMessageText(message: ChatMessage): string {
   return stripVisibleClockMarks(message.parts.filter(part => part.type === 'text').map(part => part.text).join('\n'));
 }
 
+function cleanId(id: string | undefined): string {
+  return (id ?? '').trim();
+}
+
+function assetIdOf(part: ChatMessage['parts'][number], type: 'audio' | 'video'): string {
+  if (part.type !== type) return '';
+  return cleanId(part.assetId);
+}
+
+function textRefIds(part: ChatMessage['parts'][number]): string[] {
+  if (part.type !== 'text') return [];
+  return (part.attachmentRefs ?? []).map(ref => cleanId(ref.id));
+}
+
+function appendId(seen: Set<string>, out: string[], id: string): void {
+  if (!id || seen.has(id)) return;
+  seen.add(id);
+  out.push(id);
+}
+
+function uniqueIds(ids: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const id of ids) appendId(seen, out, id);
+  return out;
+}
+
+function mergeAttachmentIds(parts: ChatMessage['parts']): string[] {
+  return uniqueIds([
+    ...parts.flatMap(textRefIds),
+    ...parts.map(part => assetIdOf(part, 'audio')),
+    ...parts.map(part => assetIdOf(part, 'video')),
+  ]);
+}
+
 export function retryMessageBody(message: ChatMessage) {
   return {
     message: userMessageText(message),
     imageAssetIds: message.parts.filter(part => part.type === 'image').map(part => part.assetId),
-    attachmentIds: message.parts.flatMap(part => part.type === 'text' ? (part.attachmentRefs ?? []).map(ref => ref.id) : []),
+    attachmentIds: mergeAttachmentIds(message.parts),
     replyTo: readStoredReplyTo(message) ?? undefined
   };
 }
