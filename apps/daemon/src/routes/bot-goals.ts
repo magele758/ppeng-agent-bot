@@ -1,6 +1,7 @@
+import { createHash } from 'node:crypto';
 import { BotGoalService, ValidationError, AuthorizationError, deliverLiveGoalSteer, retargetGoal, type RawAgentRuntime, type GoalSettings, type GoalRetargetPatch, type GoalRetargetResult } from '@ppeng/agent-core';
 import type { RouteContext, RouteSpec } from '../routing.js';
-import { json } from '../http-utils.js';
+import { json, sseInit, sseSend } from '../http-utils.js';
 import { sessionVisible } from '../access/visibility.js';
 
 type StackActionInput={id:string;sid:string;gid:string;action:'reorder'|'replace'|'amend';input:Record<string,unknown>};
@@ -54,6 +55,45 @@ function respondRetarget(ctx:RouteContext,runtime:RawAgentRuntime,service:BotGoa
  json(ctx.response,200,{goal:result.goal,result});
 }
 
+function goalEventsSnapshot(runtime: RawAgentRuntime, service: BotGoalService, id: string, sid: string) {
+  const goals = service.list(id);
+  const pendingApprovals = runtime.listApprovals('pending').filter(approval => approval.sessionId === sid);
+  const summary = [goals.map(goal => [goal.id, goal.status, goal.revision, goal.updatedAt]), pendingApprovals.map(approval => approval.id).sort()];
+  const revisionDigest = createHash('sha256').update(JSON.stringify(summary)).digest('hex');
+  return { goals, pendingApprovals, revisionDigest };
+}
+
+function streamGoalEvents(ctx: RouteContext, runtime: RawAgentRuntime, service: BotGoalService, id: string, sid: string): void {
+  const { response, auth } = ctx;
+  const snapshot = goalEventsSnapshot(runtime, service, id, sid);
+  let currentDigest = snapshot.revisionDigest;
+  sseInit(response);
+  sseSend(response, 'goals_snapshot', snapshot);
+  const pollTimer = setInterval(() => {
+    try {
+      if (response.writableLength > 256 * 1024 || !sessionVisible(runtime, sid, auth)) {
+        response.destroy();
+        return;
+      }
+      const next = goalEventsSnapshot(runtime, service, id, sid);
+      if (next.revisionDigest === currentDigest) return;
+      currentDigest = next.revisionDigest;
+      sseSend(response, 'goals_changed', next);
+    } catch {
+      // A runtime shutdown or failed read terminates the stream rather than the daemon.
+      response.destroy();
+    }
+  }, 400).unref();
+  const keepaliveTimer = setInterval(() => {
+    try { response.write(': keepalive\n\n'); }
+    catch { response.destroy(); }
+  }, 20_000).unref();
+  response.once('close', () => {
+    clearInterval(pollTimer);
+    clearInterval(keepaliveTimer);
+  });
+}
+
 export function botGoalsRoutes(runtime:RawAgentRuntime):RouteSpec[] {
  const scope=(ctx:RouteContext,input?:Record<string,unknown>)=>{
   const id=ctx.requireParam('id');
@@ -65,7 +105,21 @@ export function botGoalsRoutes(runtime:RawAgentRuntime):RouteSpec[] {
   return {id,sid,service:new BotGoalService(runtime.store,Date.now,sid)};
  };
  return [
-  {method:'GET',pattern:'/api/bots/:id/goals',handler:ctx=>{const {id,service}=scope(ctx);ctx.response.setHeader('cache-control','no-store');json(ctx.response,200,{goals:service.list(id),settings:service.readSettings()});}},
+  {
+   // Both reads share the existing bot-goals access policy and session scope.
+   method: 'GET', pattern: '/api/bots/:id/goals',
+   match: (_url, parts) => {
+    if (parts[0] !== 'api' || parts[1] !== 'bots' || parts[3] !== 'goals') return null;
+    if (parts.length !== 4 && !(parts.length === 5 && parts[4] === 'events')) return null;
+    return { id: decodeURIComponent(parts[2]!) };
+   },
+   handler: ctx => {
+    const { id, sid, service } = scope(ctx);
+    if (ctx.parts[4] === 'events') return streamGoalEvents(ctx, runtime, service, id, sid);
+    ctx.response.setHeader('cache-control', 'no-store');
+    json(ctx.response, 200, { goals: service.list(id), settings: service.readSettings() });
+   }
+  },
   {method:'PATCH',pattern:'/api/bots/:id/goals/settings',handler:async ctx=>{
    const input=await ctx.readBody() as Record<string,unknown>;const {service}=scope(ctx,input);
    const {sessionId:_,...patch}=input;
