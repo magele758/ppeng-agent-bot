@@ -4,13 +4,19 @@
 
 import {
   AppError,
+  AuthorizationError,
   errorMessage,
   hasPersistedBrowserSettings,
   hasPersistedIngestionSettings,
+  hasPersistedMediaSettings,
   hasPersistedWebSettings,
+  isImageProcessingAvailable,
   NotFoundError,
+  probeMediaTools,
   readBrowserSettings,
   readIngestionSettings,
+  readMediaSettings,
+  redactMediaSettings,
   detectLocalProxyFakeIpInterfaces,
   readWebSettings,
   resolveProxyFakeIpMode,
@@ -18,17 +24,99 @@ import {
   ValidationError,
   writeBrowserSettings,
   writeIngestionSettings,
+  writeMediaSettings,
   writeWebSettings,
   type BrowserSettingsPatch,
   type IngestionSettingsPatch,
+  type MediaSettingsPatch,
   type RawAgentRuntime,
   type WebSettingsPatch
 } from '@ppeng/agent-core';
 import { openArtifactForDownload } from '../artifact-port.js';
-import type { IncomingMessage } from 'node:http';
+import { mediaEtag, mediaMime, resolveStateFile, serveLocalByteRange } from '../byte-range.js';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { RouteSpec } from '../routing.js';
 import { json } from '../http-utils.js';
 import { wrapSessionIdRoutes } from '../session-guard.js';
+
+const MEDIA_PATCH_KEYS = [
+  'sttBaseUrl',
+  'sttApiKey',
+  'sttModel',
+  'sttLanguage',
+  'audioMaxBytes',
+  'videoMaxBytes',
+  'videoMaxKeyframes',
+  'videoExtractAudio',
+  'imageNormalizeMaxDim',
+  'imageNormalizeMaxBytes',
+  'contextMediaHighWaterBytes',
+  'contextMediaLowWaterBytes',
+  'hotAudioTurns',
+  'hotVideoTurns',
+  'geminiInlineMaxBytes'
+] as const;
+
+function mediaRecord(body: unknown): Record<string, unknown> | undefined {
+  if (!body || typeof body !== 'object') return undefined;
+  return body as Record<string, unknown>;
+}
+
+function skipMediaKey(key: string, record: Record<string, unknown>): boolean {
+  if (!Object.prototype.hasOwnProperty.call(record, key)) return true;
+  return key === 'sttApiKey' && record.sttApiKey === '***';
+}
+
+function mediaSettingsPatch(body: unknown): MediaSettingsPatch {
+  const record = mediaRecord(body);
+  if (!record) return {};
+  const patch: Record<string, unknown> = {};
+  for (const key of MEDIA_PATCH_KEYS) {
+    if (skipMediaKey(key, record)) continue;
+    patch[key] = record[key];
+  }
+  return patch as MediaSettingsPatch;
+}
+
+async function mediaSettingsView(runtime: RawAgentRuntime, source: 'ui' | 'default') {
+  const settings = readMediaSettings(runtime.store);
+  const redacted = redactMediaSettings(settings);
+  const tools = await probeMediaTools();
+  const sharpAvailable = await isImageProcessingAvailable();
+  return {
+    settings: redacted,
+    effective: {
+      ...redacted,
+      source,
+      ffmpegAvailable: tools.ffmpegAvailable,
+      ffprobeAvailable: tools.ffprobeAvailable,
+      sharpAvailable,
+      sttConfigured: Boolean(settings.sttApiKey.trim() || settings.sttBaseUrl.trim())
+    }
+  };
+}
+
+function serveSessionAttachment(
+  runtime: RawAgentRuntime,
+  sessionId: string,
+  attachmentId: string,
+  request: IncomingMessage,
+  response: ServerResponse
+): void {
+  const attachment = runtime.store.getAttachment(attachmentId);
+  if (!attachment) throw new NotFoundError('Attachment', attachmentId);
+  if (attachment.sessionId !== sessionId) {
+    throw new AuthorizationError('Forbidden: attachment is not accessible');
+  }
+  const absPath = resolveStateFile(runtime.stateDir, attachment.localRelPath);
+  if (!absPath) throw new NotFoundError('Attachment', attachmentId);
+  serveLocalByteRange(request, response, {
+    absPath,
+    mimeType: mediaMime(attachment.mimeType),
+    etag: mediaEtag(attachment.sha256, attachment.id),
+    disposition: 'inline'
+  });
+}
 
 function proxyWebEffective(runtime: RawAgentRuntime) {
   return {
@@ -52,6 +140,22 @@ async function ingestStreamUpload(runtime: RawAgentRuntime, id: string, request:
 
 export function attachmentRoutes(runtime: RawAgentRuntime): RouteSpec[] {
   return wrapSessionIdRoutes(runtime, [
+    {
+      method: 'GET',
+      pattern: '/api/media/settings',
+      handler: async ({ response }) => {
+        const source = hasPersistedMediaSettings(runtime.store) ? 'ui' : 'default';
+        json(response, 200, await mediaSettingsView(runtime, source));
+      }
+    },
+    {
+      method: 'PATCH',
+      pattern: '/api/media/settings',
+      handler: async ({ readBody, response }) => {
+        writeMediaSettings(runtime.store, mediaSettingsPatch(await readBody()));
+        json(response, 200, await mediaSettingsView(runtime, 'ui'));
+      }
+    },
     {
       method: 'GET',
       pattern: '/api/ingestion/settings',
@@ -191,6 +295,13 @@ export function attachmentRoutes(runtime: RawAgentRuntime): RouteSpec[] {
         const id = requireParam('id');
         if (!runtime.getSession(id)) throw new NotFoundError('Session', id);
         json(response, 200, { attachments: runtime.listSessionAttachments(id) });
+      }
+    },
+    {
+      method: 'GET',
+      pattern: '/api/sessions/:id/attachments/:attachmentId',
+      handler: ({ requireParam, request, response }) => {
+        serveSessionAttachment(runtime, requireParam('id'), requireParam('attachmentId'), request, response);
       }
     },
     {
