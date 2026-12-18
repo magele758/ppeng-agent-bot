@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, ftruncateSync, mkdirSync, openSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
@@ -11,12 +11,20 @@ import { SqliteStateStore } from '../dist/storage.js';
 import { ensureMediaDerivationSchema } from '../dist/stores/media-derivation-store.js';
 import {
   AudioSttNotConfiguredError,
+  GEMINI_MULTIPART_FALLBACK_MAX_BYTES,
   ImageIntegrityRejectedError,
+  MAX_STT_UPLOAD_BYTES,
+  VIDEO_AUDIO_EXTRACT_MAX_BYTES,
   VIDEO_DERIVATION_SESSION_BUDGET_BYTES,
+  VideoContainerRejectedError,
   VideoProcessorUnavailableError,
   defaultMediaSettings,
+  geminiFileStatusUrl,
   geminiFileVariantKey,
+  geminiUploadUrl,
+  hasVideoContainerMagic,
   imageNormalizeVariantKey,
+  isSttConfigured,
   normalizeImageForModel,
   processVideoForFallback,
   transcribeAudioFile,
@@ -73,6 +81,25 @@ function tinyPng(): Buffer {
 
 function sha256(buffer: Buffer): string {
   return createHash('sha256').update(buffer).digest('hex');
+}
+
+function fakeIsoBmff(box: 'ftyp' | 'moov' | 'mdat' = 'ftyp'): Buffer {
+  const buf = Buffer.alloc(16);
+  buf.writeUInt32BE(16, 0);
+  buf.write(box, 4);
+  buf.write('isom', 8);
+  return buf;
+}
+
+function assertFileProtocolOnly(args: string[]): void {
+  const index = args.indexOf('-protocol_whitelist');
+  assert.ok(index >= 0, args.join(' '));
+  assert.equal(args[index + 1], 'file');
+  assert.equal(args.includes('http'), false);
+  assert.equal(args.includes('https'), false);
+  assert.equal(args.includes('concat'), false);
+  assert.equal(args.includes('subfile'), false);
+  assert.equal(args.includes('crypto'), false);
 }
 
 function openStore(t: test.TestContext) {
@@ -341,7 +368,7 @@ test('ffmpeg 抽帧与音轨转写可缓存，缺少本机工具时明确失败 
   const videoSrc = readFileSync(fileURLToPath(new URL('../src/media/video-processor.ts', import.meta.url)), 'utf8');
   assert.match(videoSrc, /env:\s*sanitizeSpawnEnv\(\)/);
   const { stateDir, store, session } = openStore(t);
-  const clip = Buffer.from('not-a-real-mp4');
+  const clip = fakeIsoBmff();
   const clipPath = join(stateDir, 'clip.mp4');
   writeFileSync(clipPath, clip);
   const digest = sha256(clip);
@@ -357,6 +384,13 @@ test('ffmpeg 抽帧与音轨转写可缓存，缺少本机工具时明确失败 
   const execBinary: MediaExecBinary = async (command, args) => {
     execCalls += 1;
     if (args[0] === '-version') return { code: 0, stdout: `${command} version test\n`, stderr: '' };
+    assertFileProtocolOnly(args);
+    if (command === 'ffmpeg' && args.includes('-vn')) {
+      assert.equal(args[args.indexOf('-fs') + 1], String(VIDEO_AUDIO_EXTRACT_MAX_BYTES));
+      assert.equal(args.includes('libmp3lame'), true);
+      assert.equal(args[args.indexOf('-t') + 1], '3600');
+      assert.equal(args.includes('pcm_s16le'), false);
+    }
     if (command === 'ffprobe') {
       return {
         code: 0,
@@ -415,7 +449,9 @@ test('ffmpeg 抽帧与音轨转写可缓存，缺少本机工具时明确失败 
   assert.equal(first.derivation.notice, undefined);
   assert.equal(sttCalls, 1);
   assert.equal(execCalls, 8);
-  assert.equal(store.getMediaDerivation(digest, 'video_bundle', videoBundleVariantKey(settings))?.id, first.record.id);
+  assert.equal(store.getMediaDerivation(digest, 'video_bundle', videoBundleVariantKey(settings, session.id))?.id, first.record.id);
+  assert.equal(first.record.sizeBytes, MINIMAL_PNG.length * (1 + first.derivation.keyframes.length));
+  assert.notEqual(first.record.sizeBytes, clip.length);
   const cachedCalls = execCalls;
   const second = await processVideoForFallback({
     store,
@@ -665,4 +701,509 @@ test('派生缓存按 LRU 淘汰并保护共享磁盘引用 [AC:multimodal-chat-
   assert.equal(existsSync(join(stateDir, expiredRel)), false);
   assert.equal(existsSync(join(stateDir, keptRel)), true);
   assert.equal(store.listMediaDerivationsForSession(session.id).some((row) => row.sha256 === expired.sha256), false);
+});
+
+test('STT 错误正文不回显密钥，超限音频不读入内存，只填 key 不算已配置 [AC:multimodal-chat-flow#AC-3]', async (t) => {
+  const { stateDir, store, session } = openStore(t);
+  const secret = 'sk-super-secret-transcription-key';
+  const audioPath = join(stateDir, 'note.wav');
+  writeFileSync(audioPath, Buffer.from('RIFFtiny'));
+  let calls = 0;
+  const fetchImpl: typeof fetch = async () => {
+    calls += 1;
+    return new Response(`unauthorized Authorization: Bearer ${secret} key=${secret}`, { status: 401 });
+  };
+  const settings = { ...defaultMediaSettings(), sttBaseUrl: 'https://stt.example/v1', sttApiKey: secret };
+  await assert.rejects(
+    () => transcribeAudioFile({
+      store,
+      filePath: audioPath,
+      mimeType: 'audio/wav',
+      fileName: 'note.wav',
+      sha256: 'a'.repeat(64),
+      settings,
+      fetchImpl,
+      sessionId: session.id
+    }),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.equal(error.message, 'Audio transcription failed (HTTP 401)');
+      assert.equal(error.message.includes(secret), false);
+      assert.equal(error.message.includes('unauthorized'), false);
+      return true;
+    }
+  );
+  assert.equal(calls, 1);
+
+  const bigPath = join(stateDir, 'big.wav');
+  const fd = openSync(bigPath, 'w');
+  ftruncateSync(fd, MAX_STT_UPLOAD_BYTES + 1);
+  closeSync(fd);
+  let bigCalls = 0;
+  const bigFetch: typeof fetch = async () => {
+    bigCalls += 1;
+    return new Response(JSON.stringify({ text: 'should not run' }), { status: 200 });
+  };
+  await assert.rejects(
+    () => transcribeAudioFile({
+      store,
+      filePath: bigPath,
+      mimeType: 'audio/wav',
+      fileName: 'big.wav',
+      sha256: 'b'.repeat(64),
+      settings,
+      fetchImpl: bigFetch,
+      sessionId: session.id
+    }),
+    (error: unknown) => error instanceof Error && error.message.includes(`${MAX_STT_UPLOAD_BYTES + 1}`) && error.message.includes(`${MAX_STT_UPLOAD_BYTES}`)
+  );
+  assert.equal(bigCalls, 0);
+
+  assert.equal(isSttConfigured({ ...defaultMediaSettings(), sttApiKey: secret, sttBaseUrl: '' }), false);
+  assert.equal(isSttConfigured({ ...defaultMediaSettings(), sttBaseUrl: 'https://stt.example/v1', sttApiKey: '' }), false);
+  assert.equal(isSttConfigured({ ...defaultMediaSettings(), sttBaseUrl: 'not a url', sttApiKey: secret }), false);
+  assert.equal(isSttConfigured({ ...defaultMediaSettings(), sttBaseUrl: 'ftp://stt.example/v1', sttApiKey: secret }), false);
+  assert.equal(isSttConfigured(settings), true);
+  assert.equal(isSttConfigured(defaultMediaSettings(), { baseUrl: 'https://fallback.example/v1', apiKey: 'fb-key' }), true);
+  assert.equal(isSttConfigured(defaultMediaSettings(), { baseUrl: 'https://fallback.example/v1' }), false);
+});
+
+test('伪装成 mp4 的播放列表在调用 ffmpeg 前被拒绝，容器魔数与 file 协议白名单放行 [AC:multimodal-chat-flow#AC-4]', async (t) => {
+  const { stateDir, store, session } = openStore(t);
+  const settings = { ...defaultMediaSettings(), videoMaxKeyframes: 1, videoExtractAudio: false };
+  const disguised = [
+    Buffer.from('#EXTM3U\n#EXTINF:-1,secret\nfile:///etc/passwd\n'),
+    Buffer.from('ffconcat version 1.0\nfile /etc/passwd\n'),
+    Buffer.from('<?xml version="1.0"?><MPD></MPD>'),
+    Buffer.from('not-a-real-mp4-playlist')
+  ];
+  for (const body of disguised) {
+    const filePath = join(stateDir, `bad-${sha256(body).slice(0, 8)}.mp4`);
+    writeFileSync(filePath, body);
+    let execs = 0;
+    const execBinary: MediaExecBinary = async () => {
+      execs += 1;
+      return { code: 0, stdout: '', stderr: '' };
+    };
+    await assert.rejects(
+      () => processVideoForFallback({
+        store,
+        stateDir,
+        sessionId: session.id,
+        filePath,
+        fileName: 'clip.mp4',
+        sha256: sha256(body),
+        settings,
+        execBinary
+      }),
+      (error: unknown) => error instanceof VideoContainerRejectedError
+    );
+    assert.equal(execs, 0);
+  }
+
+  assert.equal(hasVideoContainerMagic(fakeIsoBmff('ftyp')), true);
+  assert.equal(hasVideoContainerMagic(fakeIsoBmff('moov')), true);
+  assert.equal(hasVideoContainerMagic(fakeIsoBmff('mdat')), true);
+  const webm = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x00]);
+  assert.equal(hasVideoContainerMagic(webm), true);
+  const avi = Buffer.alloc(12);
+  avi.write('RIFF', 0);
+  avi.write('AVI ', 8);
+  assert.equal(hasVideoContainerMagic(avi), true);
+  assert.equal(hasVideoContainerMagic(Buffer.from([0x00, 0x00, 0x01, 0xba, 0x21])), true);
+  const ts = Buffer.alloc(16, 0);
+  ts[0] = 0x47;
+  assert.equal(hasVideoContainerMagic(ts), true);
+  assert.equal(hasVideoContainerMagic(Buffer.from('#EXTM3U\n')), false);
+
+  const clip = Buffer.from('video-bytes');
+  const clipPath = join(stateDir, 'fixture.mp4');
+  writeFileSync(clipPath, clip);
+  let fixtureExecs = 0;
+  const execBinary: MediaExecBinary = async (command, args) => {
+    fixtureExecs += 1;
+    if (args[0] === '-version') return { code: 0, stdout: `${command} ok`, stderr: '' };
+    assertFileProtocolOnly(args);
+    if (command === 'ffprobe') {
+      return {
+        code: 0,
+        stdout: JSON.stringify({ format: { duration: '1' }, streams: [{ codec_type: 'video', codec_name: 'h264', width: 8, height: 8 }] }),
+        stderr: ''
+      };
+    }
+    writeFileSync(args[args.length - 1] ?? '', MINIMAL_PNG);
+    return { code: 0, stdout: '', stderr: '' };
+  };
+  const processed = await processVideoForFallback({
+    store,
+    stateDir,
+    sessionId: session.id,
+    filePath: clipPath,
+    fileName: 'fixture.mp4',
+    sha256: sha256(clip),
+    settings,
+    execBinary
+  });
+  assert.equal(processed.fromCache, false);
+  assert.ok(fixtureExecs > 0);
+  assert.equal(processed.record.sizeBytes, MINIMAL_PNG.length * (1 + processed.derivation.keyframes.length));
+});
+
+test('同字节视频按会话隔离关键帧，配置 STT 后视频缓存键失效并补齐转写 [AC:multimodal-chat-flow#AC-4] [AC:multimodal-chat-flow#AC-5]', async (t) => {
+  const { stateDir, store, session } = openStore(t);
+  const other = store.createSession({ title: 'other-video', mode: 'chat', agentId: 'general' });
+  const clip = fakeIsoBmff();
+  const clipPath = join(stateDir, 'shared.mp4');
+  writeFileSync(clipPath, clip);
+  const digest = sha256(clip);
+  const execBinary: MediaExecBinary = async (command, args) => {
+    if (args[0] === '-version') return { code: 0, stdout: 'ok', stderr: '' };
+    assertFileProtocolOnly(args);
+    if (command === 'ffprobe') {
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          format: { duration: '2' },
+          streams: [
+            { codec_type: 'video', codec_name: 'h264', width: 8, height: 8 },
+            { codec_type: 'audio', codec_name: 'aac' }
+          ]
+        }),
+        stderr: ''
+      };
+    }
+    const out = args[args.length - 1] ?? '';
+    writeFileSync(out, out.endsWith('.png') ? MINIMAL_PNG : Buffer.from('audio-bytes'));
+    return { code: 0, stdout: '', stderr: '' };
+  };
+  const bare = { ...defaultMediaSettings(), videoMaxKeyframes: 1, videoExtractAudio: true, sttBaseUrl: '', sttApiKey: '' };
+  const quiet: typeof fetch = async () => {
+    throw new Error('STT must not be called before it is configured');
+  };
+  const first = await processVideoForFallback({
+    store,
+    stateDir,
+    sessionId: session.id,
+    filePath: clipPath,
+    fileName: 'shared.mp4',
+    sha256: digest,
+    settings: bare,
+    fetchImpl: quiet,
+    execBinary
+  });
+  const second = await processVideoForFallback({
+    store,
+    stateDir,
+    sessionId: other.id,
+    filePath: clipPath,
+    fileName: 'shared.mp4',
+    sha256: digest,
+    settings: bare,
+    fetchImpl: quiet,
+    execBinary
+  });
+  assert.equal(first.fromCache, false);
+  assert.equal(second.fromCache, false);
+  assert.notEqual(first.derivation.posterImageAssetId, second.derivation.posterImageAssetId);
+  assert.notEqual(first.derivation.keyframes[0]?.imageAssetId, second.derivation.keyframes[0]?.imageAssetId);
+  assert.notEqual(first.record.variantKey, second.record.variantKey);
+  assert.equal(first.record.variantKey, videoBundleVariantKey(bare, session.id));
+  assert.equal(second.record.variantKey, videoBundleVariantKey(bare, other.id));
+  assert.match(first.record.variantKey, /stt=0/);
+  assert.equal(first.derivation.transcript, undefined);
+
+  let sttCalls = 0;
+  const fetchImpl: typeof fetch = async () => {
+    sttCalls += 1;
+    return new Response(JSON.stringify({ text: 'now transcribed', duration: 1, segments: [{ start: 0, end: 1, text: 'now transcribed' }] }), { status: 200 });
+  };
+  const configured = { ...bare, sttBaseUrl: 'https://stt.example/v1', sttApiKey: 'sk-live', sttModel: 'whisper-1', sttLanguage: 'zh' };
+  const refreshed = await processVideoForFallback({
+    store,
+    stateDir,
+    sessionId: session.id,
+    filePath: clipPath,
+    fileName: 'shared.mp4',
+    sha256: digest,
+    settings: configured,
+    fetchImpl,
+    execBinary
+  });
+  assert.equal(refreshed.fromCache, false);
+  assert.equal(refreshed.derivation.transcript?.text, 'now transcribed');
+  assert.equal(sttCalls, 1);
+  assert.notEqual(refreshed.record.variantKey, first.record.variantKey);
+  assert.match(refreshed.record.variantKey, /stt=1:stt\.example:whisper-1:zh/);
+  const again = await processVideoForFallback({
+    store,
+    stateDir,
+    sessionId: session.id,
+    filePath: clipPath,
+    fileName: 'shared.mp4',
+    sha256: digest,
+    settings: configured,
+    fetchImpl,
+    execBinary
+  });
+  assert.equal(again.fromCache, true);
+  assert.equal(again.derivation.transcript?.text, 'now transcribed');
+  assert.equal(sttCalls, 1);
+  assert.equal(store.getMediaDerivation(digest, 'video_bundle', first.record.variantKey)?.id, first.record.id);
+});
+
+function geminiActiveFile(name: string, state?: string) {
+  return {
+    file: {
+      name,
+      uri: `https://generativelanguage.googleapis.com/v1beta/${name}`,
+      mimeType: 'video/mp4',
+      sizeBytes: '4',
+      state,
+      expirationTime: new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString()
+    }
+  };
+}
+
+test('Gemini 上传 URL 去掉版本与查询参数，轮询到 ACTIVE 才缓存，FAILED 与超时不落库 [AC:multimodal-chat-flow#AC-5]', async (t) => {
+  assert.equal(geminiUploadUrl('https://generativelanguage.googleapis.com/v1beta'), 'https://generativelanguage.googleapis.com/upload/v1beta/files');
+  assert.equal(geminiUploadUrl('https://generativelanguage.googleapis.com/v1beta?key=super-secret'), 'https://generativelanguage.googleapis.com/upload/v1beta/files');
+  assert.equal(geminiUploadUrl('https://user:pass@generativelanguage.googleapis.com/v1beta#frag'), 'https://generativelanguage.googleapis.com/upload/v1beta/files');
+  assert.equal(geminiUploadUrl('https://proxy.example/gemini/v1'), 'https://proxy.example/gemini/upload/v1beta/files');
+  assert.equal(geminiUploadUrl('https://proxy.example/gemini/v1?key=abc'), 'https://proxy.example/gemini/upload/v1beta/files');
+  assert.equal(geminiUploadUrl().includes('/v1beta/upload/v1beta'), false);
+  assert.equal(
+    geminiFileStatusUrl('https://generativelanguage.googleapis.com/v1beta?key=super-secret', 'files/vid'),
+    'https://generativelanguage.googleapis.com/v1beta/files/vid'
+  );
+
+  const { stateDir, store, session } = openStore(t);
+  const bytes = Buffer.from('poll');
+  const filePath = join(stateDir, 'clip.mp4');
+  writeFileSync(filePath, bytes);
+  const digest = sha256(bytes);
+  const apiKey = 'gemini-poll-key';
+  const baseUrl = 'https://generativelanguage.googleapis.com/v1beta?key=super-secret';
+  let polls = 0;
+  const fetchImpl: typeof fetch = async (url, init) => {
+    const href = String(url);
+    assert.equal(href.includes('super-secret'), false);
+    assert.equal(href.includes('/v1beta/upload/v1beta'), false);
+    const headers = new Headers(init?.headers);
+    assert.equal(headers.get('x-goog-api-key'), apiKey);
+    if (href.includes('/upload/')) {
+      assert.equal(href, geminiUploadUrl(baseUrl));
+      return new Response(JSON.stringify(geminiActiveFile('files/vid', 'PROCESSING')), { status: 200 });
+    }
+    polls += 1;
+    assert.equal(href, geminiFileStatusUrl(baseUrl, 'files/vid'));
+    assert.equal(init?.method, 'GET');
+    const state = polls < 2 ? 'PROCESSING' : 'ACTIVE';
+    return new Response(JSON.stringify(geminiActiveFile('files/vid', state).file), { status: 200 });
+  };
+  const uploaded = await uploadOrReuseGeminiFile({
+    store,
+    filePath,
+    mimeType: 'video/mp4',
+    sha256: digest,
+    apiKey,
+    baseUrl,
+    fetchImpl,
+    pollIntervalMs: 1,
+    maxPollMs: 5_000,
+    sessionId: session.id
+  });
+  assert.equal(uploaded.fromCache, false);
+  assert.equal(uploaded.derivation.fileUri, 'https://generativelanguage.googleapis.com/v1beta/files/vid');
+  assert.equal(polls, 2);
+  assert.equal(uploaded.record.payloadJson.includes('PROCESSING'), false);
+  assert.equal(uploaded.record.payloadJson.includes('ACTIVE'), false);
+  const callsAfterCache = polls;
+  const cached = await uploadOrReuseGeminiFile({
+    store,
+    filePath,
+    mimeType: 'video/mp4',
+    sha256: digest,
+    apiKey,
+    baseUrl,
+    fetchImpl,
+    pollIntervalMs: 1,
+    maxPollMs: 5_000,
+    sessionId: session.id
+  });
+  assert.equal(cached.fromCache, true);
+  assert.equal(polls, callsAfterCache);
+
+  const failedPath = join(stateDir, 'failed.mp4');
+  writeFileSync(failedPath, Buffer.from('fail'));
+  const failedFetch: typeof fetch = async () => new Response(JSON.stringify(geminiActiveFile('files/bad', 'FAILED')), { status: 200 });
+  await assert.rejects(
+    () => uploadOrReuseGeminiFile({
+      store,
+      filePath: failedPath,
+      mimeType: 'video/mp4',
+      sha256: sha256(Buffer.from('fail')),
+      apiKey,
+      baseUrl,
+      fetchImpl: failedFetch,
+      pollIntervalMs: 1,
+      maxPollMs: 5_000,
+      sessionId: session.id
+    }),
+    (error: unknown) => error instanceof Error && error.message === 'Gemini file processing failed'
+  );
+  assert.equal(store.listMediaDerivationsForSession(session.id).some((row) => row.sha256 === sha256(Buffer.from('fail'))), false);
+
+  const stuckPath = join(stateDir, 'stuck.mp4');
+  writeFileSync(stuckPath, Buffer.from('stuck'));
+  let stuckGets = 0;
+  const stuckFetch: typeof fetch = async (url) => {
+    if (String(url).includes('/upload/')) return new Response(JSON.stringify(geminiActiveFile('files/stuck', 'PROCESSING')), { status: 200 });
+    stuckGets += 1;
+    return new Response(JSON.stringify(geminiActiveFile('files/stuck', 'PROCESSING').file), { status: 200 });
+  };
+  await assert.rejects(
+    () => uploadOrReuseGeminiFile({
+      store,
+      filePath: stuckPath,
+      mimeType: 'video/mp4',
+      sha256: sha256(Buffer.from('stuck')),
+      apiKey,
+      baseUrl,
+      fetchImpl: stuckFetch,
+      pollIntervalMs: 1,
+      maxPollMs: 0,
+      sessionId: session.id
+    }),
+    (error: unknown) => error instanceof Error && error.message === 'Gemini file processing timed out'
+  );
+  assert.equal(stuckGets, 0);
+  assert.equal(store.listMediaDerivationsForSession(session.id).some((row) => row.sha256 === sha256(Buffer.from('stuck'))), false);
+});
+
+test('Gemini 大文件走 resumable 流式上传，缺少 upload URL 时小文件才回退 multipart [AC:multimodal-chat-flow#AC-5]', async (t) => {
+  const { stateDir, store, session } = openStore(t);
+  const bytes = Buffer.from('stream-me-gemini');
+  const filePath = join(stateDir, 'stream.mp4');
+  writeFileSync(filePath, bytes);
+  const apiKey = 'gemini-stream-key';
+  let calls = 0;
+  const fetchImpl: typeof fetch = async (url, init) => {
+    calls += 1;
+    const headers = new Headers(init?.headers);
+    assert.equal(headers.get('x-goog-api-key'), apiKey);
+    if (calls === 1) {
+      assert.equal(String(url), geminiUploadUrl());
+      assert.equal(headers.get('x-goog-upload-protocol'), 'resumable');
+      assert.equal(headers.get('x-goog-upload-command'), 'start');
+      assert.equal(headers.get('x-goog-upload-header-content-length'), String(bytes.length));
+      assert.equal(headers.get('x-goog-upload-header-content-type'), 'video/mp4');
+      return new Response('', {
+        status: 200,
+        headers: { 'x-goog-upload-url': 'https://generativelanguage.googleapis.com/upload/v1beta/files?upload_id=up1&key=super-secret' }
+      });
+    }
+    assert.equal(String(url).includes('key='), false);
+    assert.equal(String(url).includes('upload_id=up1'), true);
+    assert.equal(headers.get('x-goog-upload-command'), 'upload, finalize');
+    assert.equal(headers.get('x-goog-upload-offset'), '0');
+    assert.equal(headers.get('content-length'), String(bytes.length));
+    const stream = init?.body as ReadableStream<Uint8Array> | undefined;
+    assert.equal(typeof stream?.getReader, 'function');
+    assert.equal(Buffer.isBuffer(init?.body), false);
+    const reader = stream!.getReader();
+    const chunks: Uint8Array[] = [];
+    for (;;) {
+      const next = await reader.read();
+      if (next.done) break;
+      chunks.push(next.value);
+    }
+    assert.ok(Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))).equals(bytes));
+    return new Response(JSON.stringify(geminiActiveFile('files/streamed', 'ACTIVE')), { status: 200 });
+  };
+  const streamed = await uploadOrReuseGeminiFile({
+    store,
+    filePath,
+    mimeType: 'video/mp4',
+    sha256: sha256(bytes),
+    apiKey,
+    fetchImpl,
+    sessionId: session.id
+  });
+  assert.equal(calls, 2);
+  assert.equal(streamed.derivation.fileName, 'files/streamed');
+  assert.equal(streamed.record.payloadJson.includes('PROCESSING'), false);
+
+  const smallPath = join(stateDir, 'small.mp4');
+  const small = Buffer.from('small-multipart');
+  writeFileSync(smallPath, small);
+  let multipartCalls = 0;
+  const multipartFetch: typeof fetch = async (_url, init) => {
+    multipartCalls += 1;
+    const headers = new Headers(init?.headers);
+    if (multipartCalls === 1) {
+      assert.equal(headers.get('x-goog-upload-protocol'), 'resumable');
+      return new Response('{}', { status: 200 });
+    }
+    assert.equal(headers.get('x-goog-upload-protocol'), 'multipart');
+    assert.match(headers.get('content-type') ?? '', /multipart\/related/);
+    assert.ok(init?.body instanceof Uint8Array);
+    assert.ok((init.body as Uint8Array).byteLength <= GEMINI_MULTIPART_FALLBACK_MAX_BYTES + 512);
+    return new Response(JSON.stringify(geminiActiveFile('files/multi', 'ACTIVE')), { status: 200 });
+  };
+  const multi = await uploadOrReuseGeminiFile({
+    store,
+    filePath: smallPath,
+    mimeType: 'video/mp4',
+    sha256: sha256(small),
+    apiKey,
+    fetchImpl: multipartFetch,
+    sessionId: session.id
+  });
+  assert.equal(multipartCalls, 2);
+  assert.equal(multi.derivation.fileName, 'files/multi');
+
+  const hugePath = join(stateDir, 'huge.mp4');
+  const hugeFd = openSync(hugePath, 'w');
+  ftruncateSync(hugeFd, GEMINI_MULTIPART_FALLBACK_MAX_BYTES + 1);
+  closeSync(hugeFd);
+  let hugeCalls = 0;
+  const hugeFetch: typeof fetch = async () => {
+    hugeCalls += 1;
+    return new Response('{}', { status: 200 });
+  };
+  await assert.rejects(
+    () => uploadOrReuseGeminiFile({
+      store,
+      filePath: hugePath,
+      mimeType: 'video/mp4',
+      sha256: 'e'.repeat(64),
+      apiKey,
+      fetchImpl: hugeFetch,
+      sessionId: session.id
+    }),
+    (error: unknown) => error instanceof Error && error.message.includes(`${GEMINI_MULTIPART_FALLBACK_MAX_BYTES}`) && error.message.includes('multipart fallback cap')
+  );
+  assert.equal(hugeCalls, 1);
+
+  const leakPath = join(stateDir, 'leak.mp4');
+  writeFileSync(leakPath, Buffer.from('leak'));
+  const leakFetch: typeof fetch = async () => new Response(`denied key=${apiKey} Authorization: Bearer ${apiKey}`, { status: 500 });
+  await assert.rejects(
+    () => uploadOrReuseGeminiFile({
+      store,
+      filePath: leakPath,
+      mimeType: 'video/mp4',
+      sha256: sha256(Buffer.from('leak')),
+      apiKey,
+      fetchImpl: leakFetch,
+      sessionId: session.id
+    }),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.equal(error.message, 'Gemini Files API upload failed (HTTP 500)');
+      assert.equal(error.message.includes(apiKey), false);
+      assert.equal(error.message.includes('denied'), false);
+      return true;
+    }
+  );
 });
