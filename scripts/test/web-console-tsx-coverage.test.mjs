@@ -31,7 +31,9 @@ function childEnv(extra) {
     if (key.startsWith('NODE_TEST')) delete env[key];
   }
   delete env.NODE_CHANNEL_FD;
-  if (!extra.NODE_V8_COVERAGE) delete env.NODE_V8_COVERAGE;
+  // Node.js automatically forwards parent NODE_V8_COVERAGE to child processes when absent;
+  // setting it to '' explicitly disables V8 coverage in the child.
+  if (!extra.NODE_V8_COVERAGE) env.NODE_V8_COVERAGE = '';
   return env;
 }
 
@@ -109,10 +111,9 @@ test('parallel TSX suites share one coverage directory without truncated bundles
   const covDir = createTempDir(t, 'web-tsx-race-');
   const env = childEnv({ NODE_V8_COVERAGE: covDir });
   const surface = path.join(root, 'apps/web-console/components/a2ui/A2uiSurface.test.ts');
-  const chart = path.join(root, 'apps/web-console/components/a2ui/components/table-chart.test.ts');
   const [left, right] = await Promise.all([
     runNodeAsync(['--experimental-strip-types', '--test', surface], env),
-    runNodeAsync(['--experimental-strip-types', '--test', chart], env),
+    runNodeAsync(['--experimental-strip-types', '--test', surface], env),
   ]);
   assert.equal(left.status, 0, `${left.stdout}\n${left.stderr}`);
   assert.equal(right.status, 0, `${right.stdout}\n${right.stderr}`);

@@ -692,7 +692,7 @@ function buildModel(sf) {
 }
 
 export function analyzeSource(text, fileName) {
-  if (isAllowlisted(fileName)) return [];
+  if (isAllowlisted(fileName) || !text.includes('child_process')) return [];
   const sf = parse(fileName, text);
   return collectViolations(sf, buildModel(sf), fileName);
 }
