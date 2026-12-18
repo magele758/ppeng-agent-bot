@@ -3672,6 +3672,27 @@ Agent 记忆组件全面升级（FTS 原始检索、Daydream 纠错、增量 Wik
 - `apps/web-console/lib/run-leave.test.ts`
 - `packages/core/test/multi-page-live-session.test.js`
 
+### multimodal-chat-flow
+
+对话流多模态（图片优化、音视频双轨补齐、Gemini 原生与上下文缓存管理）
+
+- `apps/daemon/test/multimodal-media-routes.test.ts`
+- `apps/web-console/components/MediaPartPlayer.test.ts`
+- `apps/web-console/components/MediaSettingsCard.test.ts`
+- `apps/web-console/components/ModelProvidersCard.test.ts`
+- `apps/web-console/components/lite/lite-media.test.ts`
+- `apps/web-console/lib/media-utils.test.ts`
+- `apps/web-console/lib/use-voice-recorder.test.ts`
+- `apps/web-console/lib/user-message-actions.test.ts`
+- `packages/agent-loop/src/model/duration-token.test.ts`
+- `packages/agent-loop/src/model/gemini-mini-boundary.test.ts`
+- `packages/agent-loop/src/model/gemini-native.test.ts`
+- `packages/agent-loop/src/turn/media-budget.test.ts`
+- `packages/core/test/multimodal-cache-and-normalization.test.ts`
+- `packages/core/test/multimodal-catalog-routing.test.ts`
+- `packages/core/test/multimodal-ingestion.test.ts`
+- `packages/core/test/multimodal-runtime-context.test.ts`
+
 ### necessary-tool-injection
 
 只把当前任务需要的工具定义交给模型

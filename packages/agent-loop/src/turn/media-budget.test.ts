@@ -3,7 +3,6 @@ import type { AudioPart, SessionMessage, SessionRecord, VideoPart } from '../typ
 import { applyMediaHysteresisBudget, type MediaHysteresisBudgetOptions } from './media-budget.js';
 import { prepareRichView } from './prepare-view.js';
 
-const AC = '[AC:multimodal-chat-flow#AC-9] [AC:multimodal-chat-flow#AC-5]';
 
 function msg(id: string, parts: SessionMessage['parts']): SessionMessage {
   return { id, sessionId: 's', role: 'user', parts, createdAt: '2026-12-18T00:00:00.000Z' };
@@ -30,7 +29,7 @@ function budget(bytes: Record<string, number>, extra: Partial<MediaHysteresisBud
 }
 
 describe('applyMediaHysteresisBudget', () => {
-  it(`leaves the historical prefix untouched at or below low water ${AC}`, () => {
+  it(`leaves the historical prefix untouched at or below low water [AC:multimodal-chat-flow#AC-9] [AC:multimodal-chat-flow#AC-5]`, () => {
     const messages = [msg('old', [audio('old')]), msg('new', [audio('new')])];
     const out = applyMediaHysteresisBudget(messages, budget({ old: 100, new: 100 }, { hotAudioTurns: 0, lowWaterBytes: 500 }));
     expect(out[0]).toBe(messages[0]);
@@ -38,14 +37,14 @@ describe('applyMediaHysteresisBudget', () => {
     expect(out[0]?.parts[0]).toMatchObject({ type: 'audio', assetId: 'old' });
   });
 
-  it(`does not evict hot media between the low and high marks ${AC}`, () => {
+  it(`does not evict hot media between the low and high marks [AC:multimodal-chat-flow#AC-9] [AC:multimodal-chat-flow#AC-5]`, () => {
     const messages = [msg('a', [audio('a')])];
     const out = applyMediaHysteresisBudget(messages, budget({ a: 100 }, { lowWaterBytes: 50, highWaterBytes: 1000, hotAudioTurns: 5 }));
     expect(out[0]).toBe(messages[0]);
     expect(out[0]?.parts[0]).toMatchObject({ type: 'audio' });
   });
 
-  it(`batch-evicts the oldest media down to low water when over the high mark ${AC}`, () => {
+  it(`batch-evicts the oldest media down to low water when over the high mark [AC:multimodal-chat-flow#AC-9] [AC:multimodal-chat-flow#AC-5]`, () => {
     const messages = ['a', 'b', 'c', 'd', 'e'].map((id) => msg(id, [audio(id)]));
     const before = structuredClone(messages);
     const out = applyMediaHysteresisBudget(messages, budget({ a: 400, b: 400, c: 400, d: 400, e: 400 }, { highWaterBytes: 1000, lowWaterBytes: 500 }));
@@ -60,7 +59,7 @@ describe('applyMediaHysteresisBudget', () => {
     expect(out[0]).not.toBe(messages[0]);
   });
 
-  it(`drops a cold prefix in one batch once low water is exceeded ${AC}`, () => {
+  it(`drops a cold prefix in one batch once low water is exceeded [AC:multimodal-chat-flow#AC-9] [AC:multimodal-chat-flow#AC-5]`, () => {
     const messages = [msg('old', [audio('old')]), msg('mid', [video('mid')]), msg('new', [audio('new')])];
     const out = applyMediaHysteresisBudget(messages, budget(
       { old: 100, mid: 100, new: 100 },
@@ -72,7 +71,7 @@ describe('applyMediaHysteresisBudget', () => {
     expect(out[1]?.parts[0]).toMatchObject({ type: 'video', assetId: 'mid' });
   });
 
-  it(`projects an over-budget audio through prepareRichView without mutating history ${AC}`, () => {
+  it(`projects an over-budget audio through prepareRichView without mutating history [AC:multimodal-chat-flow#AC-9] [AC:multimodal-chat-flow#AC-5]`, () => {
     const session = { id: 's', metadata: {} } as SessionRecord;
     const original = msg('clip', [audio('clip')]);
     const before = structuredClone(original);
@@ -83,7 +82,7 @@ describe('applyMediaHysteresisBudget', () => {
     expect(view?.parts[0]).toEqual({ type: 'text', text: '[archived audio clip]' });
   });
 
-  it(`leaves audio in place when prepareRichView has no media budget ${AC}`, () => {
+  it(`leaves audio in place when prepareRichView has no media budget [AC:multimodal-chat-flow#AC-9] [AC:multimodal-chat-flow#AC-5]`, () => {
     const session = { id: 's', metadata: {} } as SessionRecord;
     const [view] = prepareRichView(session, [msg('clip', [audio('clip')])], {});
     expect(view?.parts[0]).toMatchObject({ type: 'audio', assetId: 'clip' });

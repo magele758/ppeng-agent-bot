@@ -691,6 +691,12 @@ slice).
 
 而且沙箱的隔离方式，应该是都提供，让模型自己选的啊，而不是都要人去设置，这个理解成本太高了吧？
 
+## multimodal-chat-flow
+对话流多模态（图片优化、音视频双轨补齐、Gemini 原生与上下文缓存管理）
+
+当前 agent-loop 针对对话流中，如果包含图片、音频、视频，是怎么处理的？对话框是否支持接入类似的内容在对话流中去使用？如果不支持要支持一下，可以参考下各个coding-agent的开源库的做法，比如gemini-cli、codex、grok-build他们github都有开源库，看看是优化还是补齐这个能力，用herdr-flow，多用cursor-agent和grok-cli
+1、P0 + P1；2、并存，认可；3、适配一下，用herdr-flow；另外还有个问题，这个加入之后，针对他们在上下文的管理以及缓存的方案，有调研和设计清楚吗？
+
 ## necessary-tool-injection
 只把当前任务需要的工具定义交给模型
 

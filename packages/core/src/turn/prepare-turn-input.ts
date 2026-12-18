@@ -66,10 +66,11 @@ function textPart(text: string): SessionMessage['parts'][number] {
 
 function steerMediaParts(
   store: PrepareTurnInputStore,
+  sessionId: string,
   parts: SessionMessage['parts']
 ): SessionMessage['parts'] {
   const lookup = store as PrepareTurnInputStore & {
-    getAttachment?(id: string): { id: string; kind?: string; mimeType?: string; fileName?: string; sizeBytes?: number } | undefined;
+    getAttachment?(id: string): { id: string; sessionId?: string; kind?: string; mimeType?: string; fileName?: string; sizeBytes?: number } | undefined;
   };
   if (typeof lookup.getAttachment !== 'function') return parts;
   const extra: SessionMessage['parts'] = [];
@@ -77,7 +78,7 @@ function steerMediaParts(
     if (part.type !== 'text' || !part.attachmentRefs?.length) continue;
     for (const ref of part.attachmentRefs) {
       const row = lookup.getAttachment(ref.id);
-      if (!row || (row.kind !== 'audio' && row.kind !== 'video')) continue;
+      if (!row || (row.sessionId && row.sessionId !== sessionId) || (row.kind !== 'audio' && row.kind !== 'video')) continue;
       const same = (item: SessionMessage['parts'][number]) =>
         (item.type === 'audio' || item.type === 'video') && item.type === row.kind && item.assetId === row.id;
       const present = parts.some(same) || extra.some(same);
@@ -109,7 +110,7 @@ export function applyClaimedInbox(
 ): void {
   for (const item of items) {
     if (item.key) store.hideByKey(sessionId, item.key);
-    store.appendMessage(sessionId, item.role, steerMediaParts(store, [textPart(item.text), ...(item.contextParts ?? [])]), { ...(item.key ? {key:item.key} : {}), ...(item.replyTo ? {replyTo:item.replyTo} : {}) });
+    store.appendMessage(sessionId, item.role, steerMediaParts(store, sessionId, [textPart(item.text), ...(item.contextParts ?? [])]), { ...(item.key ? {key:item.key} : {}), ...(item.replyTo ? {replyTo:item.replyTo} : {}) });
   }
 }
 

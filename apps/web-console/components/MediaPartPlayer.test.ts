@@ -10,9 +10,6 @@ import ts from 'typescript';
 import { translate } from '../lib/i18n/t.ts';
 import { zh } from '../lib/i18n/messages/zh/index.ts';
 
-const AC1 = '[AC:multimodal-chat-flow#AC-1]';
-const AC3 = '[AC:multimodal-chat-flow#AC-3]';
-const AC4 = '[AC:multimodal-chat-flow#AC-4]';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const webRoot = path.resolve(here, '..');
@@ -90,7 +87,7 @@ function html(node: React.ReactElement): string {
   return renderToStaticMarkup(node);
 }
 
-test(`音频和视频气泡使用可拖动的附件地址并带封面 ${AC1} ${AC3} ${AC4}`, () => {
+test(`音频和视频气泡使用可拖动的附件地址并带封面 [AC:multimodal-chat-flow#AC-1] [AC:multimodal-chat-flow#AC-3] [AC:multimodal-chat-flow#AC-4]`, () => {
   const audioHtml = html(React.createElement(media.MediaPartPlayer, {
     sessionId: 'sess 1',
     part: { type: 'audio', assetId: 'aud/1', mimeType: 'audio/webm', fileName: 'note.webm', durationMs: 12500 }
@@ -115,7 +112,7 @@ test(`音频和视频气泡使用可拖动的附件地址并带封面 ${AC1} ${A
   assert.equal(media.videoPosterSrc('sess 1', 'poster/9'), '/api/sessions/sess%201/images/poster%2F9');
 });
 
-test(`待发区展示图片缩略图、音视频芯片，并可删掉单条 ${AC1} ${AC3} ${AC4}`, () => {
+test(`待发区展示图片缩略图、音视频芯片，并可删掉单条 [AC:multimodal-chat-flow#AC-1] [AC:multimodal-chat-flow#AC-3] [AC:multimodal-chat-flow#AC-4]`, () => {
   const removed: string[] = [];
   const items = [
     { id: 'img-1', kind: 'image' as const, name: 'shot.png', previewUrl: 'blob:shot', sizeBytes: 2048 },
@@ -134,7 +131,7 @@ test(`待发区展示图片缩略图、音视频芯片，并可删掉单条 ${AC
   assert.equal(removed.length, 0);
 });
 
-test(`本地预览对象地址在释放后不再保留 ${AC1}`, () => {
+test(`本地预览对象地址在释放后不再保留 [AC:multimodal-chat-flow#AC-1]`, () => {
   const created: string[] = [];
   const revoked: string[] = [];
   const originalCreate = URL.createObjectURL;
@@ -162,7 +159,7 @@ test(`本地预览对象地址在释放后不再保留 ${AC1}`, () => {
   }
 });
 
-test(`语音消息按钮与听写并存，停录后把文件交给附件流 ${AC3}`, async () => {
+test(`语音消息按钮与听写并存，停录后把文件交给附件流 [AC:multimodal-chat-flow#AC-3]`, async () => {
   const file = new File(['voice'], 'voice-note.webm', { type: 'audio/webm' });
   let started = 0;
   let canceled = 0;
@@ -198,7 +195,7 @@ test(`语音消息按钮与听写并存，停录后把文件交给附件流 ${AC
   assert.equal(recorded.length, 1);
 });
 
-test(`Lab 气泡和乐观用户消息展示图片缩略图与音视频，而不是纯文本占位 ${AC1} ${AC3} ${AC4}`, () => {
+test(`Lab 气泡和乐观用户消息展示图片缩略图与音视频，而不是纯文本占位 [AC:multimodal-chat-flow#AC-1] [AC:multimodal-chat-flow#AC-3] [AC:multimodal-chat-flow#AC-4]`, () => {
   const bubble = html(React.createElement(turns.ChatTurnFromMessage, {
     m: {
       id: 'u1',

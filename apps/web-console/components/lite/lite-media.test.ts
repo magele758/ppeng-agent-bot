@@ -14,10 +14,6 @@ import { roomAttachmentUrl } from '../../lib/api.ts';
 import type { ChatMessage } from '../../lib/types.ts';
 import type { LiteMessageView, LitePendingImage, LiteSubmitPayload } from '../../lib/lite/types.ts';
 
-const AC1 = '[AC:multimodal-chat-flow#AC-1]';
-const AC3 = '[AC:multimodal-chat-flow#AC-3]';
-const AC4 = '[AC:multimodal-chat-flow#AC-4]';
-const AC7 = '[AC:multimodal-chat-flow#AC-7]';
 const here = dirname(fileURLToPath(import.meta.url));
 const webRoot = resolve(here, '../..');
 const nodeRequire = createRequire(import.meta.url);
@@ -134,7 +130,7 @@ function png(name: string, bytes: number): File {
   return new File([new Uint8Array(bytes)], name, { type: 'image/png' });
 }
 
-test(`Lite streams images over 2MB and restores a failed draft ${AC1}`, async () => {
+test(`Lite streams images over 2MB and restores a failed draft [AC:multimodal-chat-flow#AC-1]`, async () => {
   const staged = stageComposerFile(png('big.png', 2_000_001), 'big', 1);
   assert.equal(typeof staged, 'object');
   assert.equal(stageComposerFile(png('huge.png', 12_000_001), 'huge', 1), 'too-large');
@@ -175,7 +171,7 @@ test(`Lite streams images over 2MB and restores a failed draft ${AC1}`, async ()
   assert.equal(images[0]?.id, 'big');
 });
 
-test(`Lite accepts dropped and pasted audio and video ${AC1} ${AC3} ${AC4}`, () => {
+test(`Lite accepts dropped and pasted audio and video [AC:multimodal-chat-flow#AC-1] [AC:multimodal-chat-flow#AC-3] [AC:multimodal-chat-flow#AC-4]`, () => {
   const audio = new File(['a'], 'note.mp3', { type: 'audio/mpeg' });
   const video = new File(['v'], 'clip.mp4', { type: 'video/mp4' });
   const text = new File(['t'], 'notes.txt', { type: 'text/plain' });
@@ -196,7 +192,7 @@ test(`Lite accepts dropped and pasted audio and video ${AC1} ${AC3} ${AC4}`, () 
   assert.deepEqual(pastedMediaFiles({ files: [audio, text, video] }).map((file) => file.name), ['note.mp3', 'clip.mp4']);
 });
 
-test(`assistant bubbles render images, audio, and video ${AC1} ${AC3} ${AC4}`, () => {
+test(`assistant bubbles render images, audio, and video [AC:multimodal-chat-flow#AC-1] [AC:multimodal-chat-flow#AC-3] [AC:multimodal-chat-flow#AC-4]`, () => {
   const [view] = parseLiteMessages([{
     id: 'asst-1',
     role: 'assistant',
@@ -223,7 +219,7 @@ test(`assistant bubbles render images, audio, and video ${AC1} ${AC3} ${AC4}`, (
   assert.match(html, /<video [^>]*controls/);
 });
 
-test(`group chat keeps the room limit and renders bubble media ${AC7}`, () => {
+test(`group chat keeps the room limit and renders bubble media [AC:multimodal-chat-flow#AC-7]`, () => {
   const files = [png('one.png', 8), png('two.png', 8)];
   const pick = takeRoomMediaFiles(19, files);
   assert.equal(pick.accepted.length, 1);

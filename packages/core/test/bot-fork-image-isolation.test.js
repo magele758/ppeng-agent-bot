@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
@@ -198,7 +198,8 @@ test('concurrent fork siblings keep hot private copies and cannot read or list e
   const ctxB = toolContext(root, rt.getSession(childB.id));
   const own = await readFile.execute(ctxB, { path: copyB.localRelPath });
   assert.equal(own.ok, true, own.content);
-  assert.match(own.content, /SIBLING_B_IMAGE_SECRET/);
+  assert.match(own.content, /vision_analyze/);
+  assert.equal(readFileSync(join(root, copyB.localRelPath)).includes('SIBLING_B_IMAGE_SECRET'), true);
   const sibling = await readFile.execute(ctxB, { path: copyA.localRelPath });
   assert.equal(sibling.ok, false);
   assert.equal(sibling.content.includes('SIBLING_A_IMAGE_SECRET'), false);

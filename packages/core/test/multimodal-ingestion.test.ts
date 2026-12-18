@@ -15,9 +15,6 @@ import { createLogger } from '../dist/logger.js';
 import { SqliteStateStore } from '../dist/storage.js';
 import { PayloadTooLargeError } from '../dist/errors.js';
 
-const AC3 = '[AC:multimodal-chat-flow#AC-3]';
-const AC4 = '[AC:multimodal-chat-flow#AC-4]';
-const AC6 = '[AC:multimodal-chat-flow#AC-6]';
 
 function openSvc(t) {
   const dir = createTempDir(t, 'multimodal-ingest-');
@@ -81,7 +78,7 @@ function assertReadyMedia(dir, attachment, expected) {
   assert.equal(sha256(readFileSync(abs)), attachment.sha256);
 }
 
-test(`${AC3} ${AC4} preClassifyKind maps audio, video, and source text without regressing other kinds`, () => {
+test(`[AC:multimodal-chat-flow#AC-3] [AC:multimodal-chat-flow#AC-4] preClassifyKind maps audio, video, and source text without regressing other kinds`, () => {
   const cases = [
     ['song.mp3', undefined, 'audio'],
     ['song.wav', undefined, 'audio'],
@@ -118,7 +115,7 @@ test(`${AC3} ${AC4} preClassifyKind maps audio, video, and source text without r
   assert.equal(isVideoFileName('note.cts', 'video/mp2t'), false);
 });
 
-test(`${AC3} ${AC4} streaming ingest stores a small mp3 and mp4 as ready media and keeps note.ts as rawtext`, async (t) => {
+test(`[AC:multimodal-chat-flow#AC-3] [AC:multimodal-chat-flow#AC-4] streaming ingest stores a small mp3 and mp4 as ready media and keeps note.ts as rawtext`, async (t) => {
   const { dir, svc, session } = openSvc(t);
   const mp3 = Buffer.from('ID3-small-audio-bytes');
   const mp3Saved = await svc.ingestStream(session.id, Readable.from([mp3]), {
@@ -140,7 +137,7 @@ test(`${AC3} ${AC4} streaming ingest stores a small mp3 and mp4 as ready media a
   assert.notEqual(noteSaved.attachment.kind, 'video');
 });
 
-test(`${AC6} audio above audioMaxBytes is rejected and leaves no partial or original.mp3`, async (t) => {
+test(`[AC:multimodal-chat-flow#AC-6] audio above audioMaxBytes is rejected and leaves no partial or original.mp3`, async (t) => {
   const { dir, store, svc, session } = openSvc(t);
   writeMediaSettings(store, { audioMaxBytes: 256 * 1024 });
   const buf = Buffer.alloc(256 * 1024 + 64, 7);
@@ -150,7 +147,7 @@ test(`${AC6} audio above audioMaxBytes is rejected and leaves no partial or orig
   }));
 });
 
-test(`${AC6} video above videoMaxBytes is rejected and leaves no partial or original.mp4`, async (t) => {
+test(`[AC:multimodal-chat-flow#AC-6] video above videoMaxBytes is rejected and leaves no partial or original.mp4`, async (t) => {
   const { dir, store, svc, session } = openSvc(t);
   writeMediaSettings(store, { videoMaxBytes: 1024 * 1024 });
   const buf = Buffer.alloc(1024 * 1024 + 64, 7);
@@ -160,7 +157,7 @@ test(`${AC6} video above videoMaxBytes is rejected and leaves no partial or orig
   }));
 });
 
-test(`${AC6} base64 audio above the ingestion maxBytes cap is rejected and leaves no file`, async (t) => {
+test(`[AC:multimodal-chat-flow#AC-6] base64 audio above the ingestion maxBytes cap is rejected and leaves no file`, async (t) => {
   const { dir, store, svc, session } = openSvc(t);
   writeMediaSettings(store, { audioMaxBytes: 50 * 1024 * 1024 });
   writeIngestionSettings(store, { maxBytes: 300 * 1024 });
@@ -172,7 +169,7 @@ test(`${AC6} base64 audio above the ingestion maxBytes cap is rejected and leave
   }));
 });
 
-test(`${AC3} ${AC6} audio under the audio cap still becomes a ready attachment`, async (t) => {
+test(`[AC:multimodal-chat-flow#AC-3] [AC:multimodal-chat-flow#AC-6] audio under the audio cap still becomes a ready attachment`, async (t) => {
   const { dir, store, svc, session } = openSvc(t);
   writeMediaSettings(store, { audioMaxBytes: 256 * 1024 });
   const buf = Buffer.from('ID3-under-cap');
@@ -183,7 +180,7 @@ test(`${AC3} ${AC6} audio under the audio cap still becomes a ready attachment`,
   assertReadyMedia(dir, saved.attachment, { kind: 'audio', mimeType: 'audio/mpeg', buf });
 });
 
-test(`${AC3} ${AC4} withAttachmentContent expands one audio part and one video part and does not duplicate them`, () => {
+test(`[AC:multimodal-chat-flow#AC-3] [AC:multimodal-chat-flow#AC-4] withAttachmentContent expands one audio part and one video part and does not duplicate them`, () => {
   const sessionId = 'sess-media';
   const audio = {
     id: 'att-audio',
@@ -261,7 +258,7 @@ function assertMediaParts(messages, audio, video) {
   assert.equal(videoParts[0].sizeBytes, video.sizeBytes);
 }
 
-test(`${AC3} listSentAttachments keeps mimeType and sizeBytes after a sent mp3`, async (t) => {
+test(`[AC:multimodal-chat-flow#AC-3] listSentAttachments keeps mimeType and sizeBytes after a sent mp3`, async (t) => {
   const { svc, store, session } = openSvc(t);
   const buf = Buffer.from('ID3-sent-fields');
   const saved = await svc.ingestStream(session.id, Readable.from([buf]), {

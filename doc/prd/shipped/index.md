@@ -2,7 +2,7 @@
 
 # 已经开发的功能
 
-已实现 525 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
+已实现 526 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
 
 ## a2ui（1）
 
@@ -813,6 +813,12 @@
 - `multi-machine-local-foundation` 多机软件工厂第四阶段本地软件交付
 - `multi-machine-readonly-pilot` 多机软件工厂第一阶段：只读试运行
 - `multi-page-live-session` 多个网页同时看到流式结果和页面状态
+
+## multimodal（1）
+
+需求正文见 [other](other.md)。
+
+- `multimodal-chat-flow` 对话流多模态（图片优化、音视频双轨补齐、Gemini 原生与上下文缓存管理）
 
 ## necessary（1）
 

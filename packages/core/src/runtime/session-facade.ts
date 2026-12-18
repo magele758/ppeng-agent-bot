@@ -100,7 +100,8 @@ function mediaPartForAttachment(row: { id: string; kind: string; mimeType?: stri
 
 export function mediaPartsForAttachmentRefs(
   store: SqliteStateStore,
-  refs: ReadonlyArray<{ id: string }> | undefined
+  refs: ReadonlyArray<{ id: string }> | undefined,
+  sessionId?: string
 ): Array<AudioPart | VideoPart> {
   const parts: Array<AudioPart | VideoPart> = [];
   const seen = new Set<string>();
@@ -108,6 +109,7 @@ export function mediaPartsForAttachmentRefs(
     if (seen.has(ref.id)) continue;
     seen.add(ref.id);
     const row = store.getAttachment(ref.id);
+    if (row && sessionId && row.sessionId !== sessionId) continue;
     const part = row ? mediaPartForAttachment(row) : undefined;
     if (part) parts.push(part);
   }
@@ -367,7 +369,7 @@ export function sendUserMessage(
     const first = parts.find(part => part.type === 'text');
     if (first) first.attachmentRefs = options.attachmentRefs;
     else parts.unshift({ type: 'text', text: '', attachmentRefs: options.attachmentRefs });
-    for (const part of mediaPartsForAttachmentRefs(host.store, options.attachmentRefs)) {
+    for (const part of mediaPartsForAttachmentRefs(host.store, options.attachmentRefs, session.id)) {
       if (!parts.some((existing) => (existing.type === 'audio' || existing.type === 'video') && existing.assetId === part.assetId)) {
         parts.push(part);
       }

@@ -4,6 +4,7 @@
  */
 
 import { createReadStream, statSync } from 'node:fs';
+import { resolveSessionImagePath, type SessionImageAsset } from './session-image.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { isAbsolute, relative, resolve } from 'node:path';
 import type { Readable } from 'node:stream';
@@ -230,4 +231,23 @@ export function serveLocalByteRange(
     return;
   }
   sendWhole(response, file, size);
+}
+
+/** Stream one session image with ETag, 304, and byte ranges. False when the asset must not be sent. */
+export function serveSessionImage(
+  request: IncomingMessage,
+  response: ServerResponse,
+  stateDir: string,
+  asset: (SessionImageAsset & { sha256?: string }) | undefined,
+  sessionId: string
+): boolean {
+  const file = resolveSessionImagePath(stateDir, asset, sessionId);
+  if (!file) return false;
+  serveLocalByteRange(request, response, {
+    absPath: file.absPath,
+    mimeType: file.mimeType,
+    etag: asset?.sha256 || '0',
+    disposition: 'inline'
+  });
+  return true;
 }

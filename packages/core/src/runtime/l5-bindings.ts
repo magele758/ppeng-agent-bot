@@ -65,7 +65,7 @@ import { resolveModelRoute, withProviderFallback } from '../model/registry-route
 import { handoffOriginalPinDue, handoffRoleRequest, resolvePinnedRoleAdapter, selectOriginalModelPin } from '../model/role-pinning.js';
 import { waitSteeringChildrenIdle } from '../session/steering-subagent.js';
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import { hostname } from 'node:os';
 import { runCaseGovernance } from '../evolving/case-governance.js';
 import { evolvingMasterEnabled, scheduleBackgroundCaseReview } from '../evolving/index.js';
@@ -512,7 +512,11 @@ export async function resolveStoredMediaDataUrl(
   if (!attachment || attachment.sessionId !== sessionId || attachment.kind !== part.type || !attachment.localRelPath) {
     return undefined;
   }
-  const filePath = join(rt.stateDir, attachment.localRelPath);
+  const root = resolve(rt.stateDir);
+  const filePath = resolve(root, attachment.localRelPath);
+  if (filePath !== root && !filePath.startsWith(`${root}${sep}`)) {
+    return undefined;
+  }
   const descriptor = resolveModelMediaDescriptor(rt.store, rt.store.getSession(sessionId), process.env);
   const settings = readMediaSettings(rt.store);
   if (descriptor.providerKind === 'gemini-native' && attachment.sizeBytes > settings.geminiInlineMaxBytes) {

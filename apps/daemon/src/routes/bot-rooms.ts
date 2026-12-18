@@ -73,10 +73,7 @@ function roomMediaParts(runtime: RawAgentRuntime, attachmentIds: readonly string
 
 function rememberRoomMediaParts(runtime: RawAgentRuntime, message: BotRoomMessage): BotRoomMessage & { parts?: RoomMediaPart[] } {
   const parts = roomMediaParts(runtime, message.attachmentIds);
-  if (!parts.length) return message;
-  const next = { ...message, parts };
-  runtime.store.db.prepare('UPDATE bot_room_messages SET data=? WHERE id=?').run(JSON.stringify(next), message.id);
-  return next;
+  return parts.length ? { ...message, parts } : message;
 }
 
 function withRoomMediaParts<T extends { messages: BotRoomMessage[] }>(runtime: RawAgentRuntime, page: T): T {
@@ -91,31 +88,43 @@ function withRoomMediaParts<T extends { messages: BotRoomMessage[] }>(runtime: R
   };
 }
 
-function messageLinksAttachment(data: string, attachmentId: string): boolean {
-  try {
-    const parsed = JSON.parse(data) as { attachmentIds?: unknown };
-    if (!Array.isArray(parsed.attachmentIds)) return false;
-    return parsed.attachmentIds.includes(attachmentId);
-  } catch {
-    return false;
-  }
+function pageHasAttachment(messages: readonly BotRoomMessage[], attachmentId: string): boolean {
+  return messages.some((message) => Boolean(message.attachmentIds?.includes(attachmentId)));
 }
 
-function attachmentLinkedToRoom(runtime: RawAgentRuntime, roomId: string, attachmentId: string): boolean {
-  const rows = runtime.store.db.prepare('SELECT data FROM bot_room_messages WHERE room_id=?').all(roomId) as Array<{
-    data?: string;
-  }>;
-  for (const row of rows) {
-    if (typeof row.data !== 'string') continue;
-    if (messageLinksAttachment(row.data, attachmentId)) return true;
+function nextRoomCursor(page: { hasMore?: boolean; messages: readonly BotRoomMessage[] }, prev?: number): number | undefined {
+  if (!page.hasMore) return undefined;
+  const oldest = page.messages[0]?.seq;
+  return typeof oldest === 'number' && oldest !== prev ? oldest : undefined;
+}
+
+function attachmentLinkedToRoom(
+  rooms: BotRoomService,
+  owner: ReturnType<typeof resolveBotPrincipal>,
+  roomId: string,
+  attachmentId: string
+): boolean {
+  let beforeSeq: number | undefined;
+  for (let pageIndex = 0; pageIndex < 50; pageIndex += 1) {
+    const query = beforeSeq !== undefined ? { limit: 200, beforeSeq } : { limit: 200 };
+    const page = rooms.messages(owner, roomId, query);
+    if (pageHasAttachment(page.messages, attachmentId)) return true;
+    beforeSeq = nextRoomCursor(page, beforeSeq);
+    if (beforeSeq === undefined) return false;
   }
   return false;
 }
 
-function linkedRoomAttachment(runtime: RawAgentRuntime, roomId: string, attachmentId: string) {
+function linkedRoomAttachment(
+  runtime: RawAgentRuntime,
+  rooms: BotRoomService,
+  owner: ReturnType<typeof resolveBotPrincipal>,
+  roomId: string,
+  attachmentId: string
+) {
   const attachment = runtime.store.getAttachment(attachmentId);
   const session = attachment && runtime.store.getSession(attachment.sessionId);
-  if (!attachment || !session || !attachmentLinkedToRoom(runtime, roomId, attachmentId)) return undefined;
+  if (!attachment || !session || !attachmentLinkedToRoom(rooms, owner, roomId, attachmentId)) return undefined;
   return { attachment, session };
 }
 
@@ -144,7 +153,7 @@ function openRoomAttachment(
   attachmentId: string
 ) {
   rooms.get(owner, roomId);
-  const found = linkedRoomAttachment(runtime, roomId, attachmentId);
+  const found = linkedRoomAttachment(runtime, rooms, owner, roomId, attachmentId);
   if (!found) throw new NotFoundError('Attachment', attachmentId);
   return roomAttachmentFile(runtime, owner, found);
 }

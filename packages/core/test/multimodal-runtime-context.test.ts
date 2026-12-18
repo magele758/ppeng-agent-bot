@@ -18,9 +18,6 @@ import { createBuiltinTools } from '../dist/tools/builtin-tools.js';
 import { prepareMessagesForModel, type PrepareViewHost } from '../dist/turn/prepare-view.js';
 import type { SessionMessage, SessionRecord } from '../dist/types.js';
 
-const AC3 = '[AC:multimodal-chat-flow#AC-3]';
-const AC4 = '[AC:multimodal-chat-flow#AC-4]';
-const AC5 = '[AC:multimodal-chat-flow#AC-5]';
 const TINY_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
   'base64'
@@ -85,7 +82,7 @@ function storedParts(store: SqliteStateStore, sessionId: string): string {
   return JSON.stringify(store.foldMessages(sessionId).map((row) => row.parts));
 }
 
-test(`${AC3} native audio stays on the request copy and STT fallback is cached without rewriting the transcript`, async (t) => {
+test(`[AC:multimodal-chat-flow#AC-3] native audio stays on the request copy and STT fallback is cached without rewriting the transcript`, async (t) => {
   const native = openStore(t, 'multimodal-rt-');
   const nativeSession = useGemini(native.store, native.store.createSession({ title: 'native', mode: 'chat', agentId: 'general' }));
   const nativeAudio = await ingestMedia(native.dir, native.store, nativeSession.id, 'audio');
@@ -149,7 +146,7 @@ test(`${AC3} native audio stays on the request copy and STT fallback is cached w
   );
 });
 
-test(`${AC4} native video stays inline, ffmpeg fallback is cached, and a missing processor is not a watched video`, async (t) => {
+test(`[AC:multimodal-chat-flow#AC-4] native video stays inline, ffmpeg fallback is cached, and a missing processor is not a watched video`, async (t) => {
   const native = openStore(t, 'multimodal-rt-');
   const nativeSession = useGemini(native.store, native.store.createSession({ title: 'video-native', mode: 'chat', agentId: 'general' }));
   const clip = await ingestMedia(native.dir, native.store, nativeSession.id, 'video');
@@ -223,7 +220,7 @@ test(`${AC4} native video stays inline, ffmpeg fallback is cached, and a missing
   );
 });
 
-test(`${AC4} hysteresis leaves the prefix under the low water mark and folds the oldest media above it without editing stored rows`, async (t) => {
+test(`[AC:multimodal-chat-flow#AC-4] hysteresis leaves the prefix under the low water mark and folds the oldest media above it without editing stored rows`, async (t) => {
   const { dir, store } = openStore(t, 'multimodal-rt-');
   let session = useGemini(store, store.createSession({ title: 'budget', mode: 'chat', agentId: 'general' }));
   const mb = 1024 * 1024;
@@ -244,7 +241,7 @@ test(`${AC4} hysteresis leaves the prefix under the low water mark and folds the
   assert.equal(storedParts(store, session.id), before);
 });
 
-test(`${AC5} view cache tag changes with the model, quotes and forks keep media refs, read_file guides binaries, and media URLs stay in-session`, async (t) => {
+test(`[AC:multimodal-chat-flow#AC-5] view cache tag changes with the model, quotes and forks keep media refs, read_file guides binaries, and media URLs stay in-session`, async (t) => {
   const { dir, store } = openStore(t, 'multimodal-rt-');
   const session = store.createSession({ title: 'refs', mode: 'chat', agentId: 'general' });
   const beforeTag = buildPreparedViewCacheTag(store, session, []);

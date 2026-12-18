@@ -56,7 +56,7 @@ import { appliedLoopEngine, readLoopSettings } from '../loop-settings.js';
 import { steerRequestOptions } from '../steer-request.js';
 import { assertWorkspaceBindingRefs } from './workspace.js';
 import { guardSession, listedSessions, wrapSessionIdRoutes } from '../session-guard.js';
-import { serveSessionImage } from '../session-image.js';
+import { serveSessionImage } from '../byte-range.js';
 import { messageSearchRoutes } from './message-search.js';
 import { withoutRunLogs } from '../session-detail-view.js';
 

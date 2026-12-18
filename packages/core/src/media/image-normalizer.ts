@@ -102,7 +102,7 @@ function validatePng(buffer: Buffer): ImageIntegrityError | null {
       break;
     }
   }
-  if (!sawIhdr || !sawIend || offset !== buffer.length) {
+  if (!sawIhdr || !sawIend) {
     return integrity('truncated', 'Image is truncated or malformed (image/png)');
   }
   return null;

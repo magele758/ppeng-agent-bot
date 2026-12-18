@@ -12,9 +12,8 @@ import {
   type VoiceRecorderHost,
 } from './use-voice-recorder.ts';
 
-const AC = '[AC:multimodal-chat-flow#AC-1] [AC:multimodal-chat-flow#AC-3] [AC:multimodal-chat-flow#AC-8]';
 
-test(`recorder mime preference and voice file extension ${AC}`, () => {
+test(`recorder mime preference and voice file extension [AC:multimodal-chat-flow#AC-1] [AC:multimodal-chat-flow#AC-3] [AC:multimodal-chat-flow#AC-8]`, () => {
   const seen: string[] = [];
   const mime = pickRecorderMimeType((candidate) => {
     seen.push(candidate);
@@ -70,7 +69,7 @@ function fakeHost(mime: string, failMic = false): { host: VoiceRecorderHost; tic
   return { host, ticks, stops, get now() { return now; }, set now(value: number) { now = value; } } as ReturnType<typeof fakeHost> & { now: number };
 }
 
-test(`stop yields a voice-note file and cancel drops it ${AC}`, async () => {
+test(`stop yields a voice-note file and cancel drops it [AC:multimodal-chat-flow#AC-1] [AC:multimodal-chat-flow#AC-3] [AC:multimodal-chat-flow#AC-8]`, async () => {
   const rig = fakeHost('audio/webm;codecs=opus');
   const rec = createVoiceRecorder(rig.host);
   assert.equal(rec.supported, true);
@@ -92,7 +91,7 @@ test(`stop yields a voice-note file and cancel drops it ${AC}`, async () => {
   assert.equal(rec.getState().recording, false);
 });
 
-test(`missing mime or microphone surfaces mic_unavailable ${AC}`, async () => {
+test(`missing mime or microphone surfaces mic_unavailable [AC:multimodal-chat-flow#AC-1] [AC:multimodal-chat-flow#AC-3] [AC:multimodal-chat-flow#AC-8]`, async () => {
   const denied = createVoiceRecorder(fakeHost('audio/ogg', true).host);
   await denied.start();
   assert.equal(denied.getState().error, 'mic_unavailable');

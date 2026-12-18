@@ -22,9 +22,6 @@ import { sessionsRoutes } from '../dist/routes/sessions.js';
 import { isExpensiveEndpoint } from '../dist/expensive-endpoint.js';
 import { DaemonClient } from '../../../packages/daemon-client/dist/client.js';
 
-const AC6 = '[AC:multimodal-chat-flow#AC-6]';
-const AC7 = '[AC:multimodal-chat-flow#AC-7]';
-const AC8 = '[AC:multimodal-chat-flow#AC-8]';
 const CACHE = 'private, max-age=86400, immutable';
 
 function sha256(bytes: Buffer): string {
@@ -122,7 +119,7 @@ function putFile(stateDir: string, rel: string, bytes: Buffer): void {
   writeFileSync(abs, bytes);
 }
 
-test(`HTTP Range 206、416、ETag 304 与跨会话隔离 ${AC6}`, async (t) => {
+test(`HTTP Range 206、416、ETag 304 与跨会话隔离 [AC:multimodal-chat-flow#AC-6]`, async (t) => {
   const env = await boot(t);
   try {
     const bytes = Buffer.from('abcdefghijklmnopqrstuvwxyz012345');
@@ -247,7 +244,7 @@ test(`HTTP Range 206、416、ETag 304 与跨会话隔离 ${AC6}`, async (t) => {
   }
 });
 
-test(`媒体设置持久化、脱敏，且 fetch-url 计入贵接口限流 ${AC6} ${AC8}`, async (t) => {
+test(`媒体设置持久化、脱敏，且 fetch-url 计入贵接口限流 [AC:multimodal-chat-flow#AC-6] [AC:multimodal-chat-flow#AC-8]`, async (t) => {
   assert.equal(isExpensiveEndpoint('POST', '/api/sessions/s1/attachments/fetch-url'), true);
   assert.equal(isExpensiveEndpoint('POST', '/api/sessions/s1/images/fetch-url'), true);
   assert.equal(isExpensiveEndpoint('GET', '/api/sessions/s1/attachments/fetch-url'), false);
@@ -316,7 +313,7 @@ test(`媒体设置持久化、脱敏，且 fetch-url 计入贵接口限流 ${AC6
   }
 });
 
-test(`gemini-native、mediaProfile 与 inputModalities 在扫描后仍保留并发编辑 ${AC8}`, async (t) => {
+test(`gemini-native、mediaProfile 与 inputModalities 在扫描后仍保留并发编辑 [AC:multimodal-chat-flow#AC-8]`, async (t) => {
   let release = () => {};
   let hold: Promise<void> | null = null;
   let arrived = 0;
@@ -435,7 +432,7 @@ test(`gemini-native、mediaProfile 与 inputModalities 在扫描后仍保留并�
   }
 });
 
-test(`群聊音视频附件上限、成员权限与 Range 播放 ${AC7}`, async (t) => {
+test(`群聊音视频附件上限、成员权限与 Range 播放 [AC:multimodal-chat-flow#AC-7]`, async (t) => {
   const env = await boot(t);
   try {
     const alpha = await sendJson(env.root, '/api/bots', 'POST', { name: 'Alpha' });
@@ -488,11 +485,8 @@ test(`群聊音视频附件上限、成员权限与 Range 播放 ${AC7}`, async 
     const stored = env.runtime.store.db.prepare('SELECT data FROM bot_room_messages WHERE id=?').get(sentBody.message.id) as {
       data: string;
     };
-    const persisted = JSON.parse(stored.data) as { parts: Array<{ type: string; assetId: string }> };
-    assert.deepEqual(
-      persisted.parts.map((part) => part.type),
-      ['audio', 'video']
-    );
+    const persisted = JSON.parse(stored.data) as { attachmentIds: string[] };
+    assert.deepEqual(persisted.attachmentIds, ['room-audio', 'room-video']);
     const listed = await fetch(`${env.root}/api/bot-rooms/${room.id}/messages`);
     assert.equal(listed.status, 200);
     const listedBody = (await listed.json()) as {
@@ -557,7 +551,7 @@ test(`群聊音视频附件上限、成员权限与 Range 播放 ${AC7}`, async 
   }
 });
 
-test(`客户端补齐 model_retry、assistant_saved 与附件流地址 ${AC6}`, async () => {
+test(`客户端补齐 model_retry、assistant_saved 与附件流地址 [AC:multimodal-chat-flow#AC-6]`, async () => {
   const chunks = [
     {
       type: 'model_retry' as const,

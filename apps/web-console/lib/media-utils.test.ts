@@ -10,9 +10,8 @@ import {
 } from './media-utils.ts';
 import { getMediaSettings, patchMediaSettings, roomAttachmentUrl, sessionAttachmentUrl } from './api.ts';
 
-const AC = '[AC:multimodal-chat-flow#AC-1] [AC:multimodal-chat-flow#AC-3] [AC:multimodal-chat-flow#AC-8]';
 
-test(`classify and accept image audio video files ${AC}`, () => {
+test(`classify and accept image audio video files [AC:multimodal-chat-flow#AC-1] [AC:multimodal-chat-flow#AC-3] [AC:multimodal-chat-flow#AC-8]`, () => {
   assert.equal(classifyFileMediaKind({ type: 'image/png', name: 'a.txt' }), 'image');
   assert.equal(classifyFileMediaKind({ type: 'audio/webm', name: 'note.webm' }), 'audio');
   assert.equal(classifyFileMediaKind({ type: 'video/mp4', name: 'clip.mp4' }), 'video');
@@ -25,7 +24,7 @@ test(`classify and accept image audio video files ${AC}`, () => {
   assert.match(MEDIA_FILE_ACCEPT, /video\/\*/);
 });
 
-test(`format duration and bytes ${AC}`, () => {
+test(`format duration and bytes [AC:multimodal-chat-flow#AC-1] [AC:multimodal-chat-flow#AC-3] [AC:multimodal-chat-flow#AC-8]`, () => {
   assert.equal(formatDurationMs(0), '0:00');
   assert.equal(formatDurationMs(999), '0:00');
   assert.equal(formatDurationMs(65_000), '1:05');
@@ -38,14 +37,14 @@ test(`format duration and bytes ${AC}`, () => {
   assert.equal(formatMediaBytes(-1), '0 B');
 });
 
-test(`attachment urls follow session and room routes ${AC}`, () => {
+test(`attachment urls follow session and room routes [AC:multimodal-chat-flow#AC-1] [AC:multimodal-chat-flow#AC-3] [AC:multimodal-chat-flow#AC-8]`, () => {
   const session = buildAttachmentMediaUrl('a b', 'id/1', 'poster');
   assert.equal(session, '/api/sessions/a%20b/attachments/id%2F1?variant=poster');
   assert.equal(sessionAttachmentUrl('a b', 'id/1'), '/api/sessions/a%20b/attachments/id%2F1');
   assert.equal(roomAttachmentUrl('room 1', 'att/2'), '/api/bot-rooms/room%201/attachments/att%2F2');
 });
 
-test(`media settings client reads settings and effective flags ${AC}`, async (t) => {
+test(`media settings client reads settings and effective flags [AC:multimodal-chat-flow#AC-1] [AC:multimodal-chat-flow#AC-3] [AC:multimodal-chat-flow#AC-8]`, async (t) => {
   const calls: Array<{ path: string; method: string; body?: string }> = [];
   const original = globalThis.fetch;
   globalThis.fetch = (async (path: string, init?: RequestInit) => {
