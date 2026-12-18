@@ -10,6 +10,8 @@ export {
   retractEventLogUncommitted,
 } from './session/event-log-saga.js';
 export { prepareRichView, applyOptionalFoldBudget } from './turn/prepare-view.js';
+export { applyMediaHysteresisBudget } from './turn/media-budget.js';
+export type { MediaHysteresisBudgetOptions } from './turn/media-budget.js';
 export {
   compileContextPack,
   compileAppendixFromSources,

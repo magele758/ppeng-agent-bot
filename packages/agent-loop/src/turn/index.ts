@@ -39,3 +39,7 @@ export type {
 } from './prepare-turn-input.js';
 export { defaultPrepareView } from './default-view.js';
 export type { DefaultPrepareViewOptions } from './default-view.js';
+export { applyMediaHysteresisBudget } from './media-budget.js';
+export type { MediaHysteresisBudgetOptions } from './media-budget.js';
+export { prepareRichView, applyOptionalFoldBudget } from './prepare-view.js';
+export type { PrepareViewPorts } from './prepare-view.js';

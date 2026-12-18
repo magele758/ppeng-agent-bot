@@ -238,6 +238,8 @@ export type {
   OpenAiResponsesAdapterOptions,
   AnthropicMessagesAdapterOptions,
 } from './model/model-adapters.js';
+export { GeminiNativeAdapter } from './model/gemini-adapter.js';
+export type { GeminiNativeAdapterOptions } from './model/gemini-adapter.js';
 
 // L2: Model — typed upstream failures (status / Retry-After for retry policy)
 export {
@@ -686,6 +688,8 @@ export {
   SESSION_CACHE_MAX,
 } from './turn/prepare-view.js';
 export type { PrepareViewPorts } from './turn/prepare-view.js';
+export { applyMediaHysteresisBudget } from './turn/media-budget.js';
+export type { MediaHysteresisBudgetOptions } from './turn/media-budget.js';
 export {
   compileContextPack,
   compileAppendixFromSources,
