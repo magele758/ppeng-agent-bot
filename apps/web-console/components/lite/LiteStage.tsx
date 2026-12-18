@@ -16,7 +16,7 @@ export interface LiteStageProps {
   loadingMore: boolean;
   loadingTranscript: boolean;
   onLoadOlder: () => void;
-  onRetry: (text: string) => void;
+  onRetry: (text: string, sourceMessageId?: string) => void;
   onStarter: (prompt: string) => void;
   feedRef?: LiteFeedProps['feedRef'];
 }

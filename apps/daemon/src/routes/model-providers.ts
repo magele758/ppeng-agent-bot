@@ -12,6 +12,7 @@ import {
   deleteProvider,
   listRemoteModels,
   mergeScannedModels,
+  parseMediaProfile,
   parseModelRef,
   parseProviderKind,
   parseThinkingMode,
@@ -29,13 +30,120 @@ import {
 import type { RouteSpec } from '../routing.js';
 import { json } from '../http-utils.js';
 
+function scanFailureText(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  return String(error);
+}
+
+function httpStatusSummary(message: string): string {
+  const matched = /^HTTP (\d+):/.exec(message);
+  if (!matched) return message;
+  const tail = message.match(/\([^()]*\)\s*$/);
+  if (!tail) return `HTTP ${matched[1]}`;
+  return `HTTP ${matched[1]} ${tail[0].trim()}`;
+}
+
+function publicHttpUrl(raw: string): string {
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return '[redacted-url]';
+    return url.origin + url.pathname;
+  } catch {
+    return '[redacted-url]';
+  }
+}
+
+function scrubUrls(text: string): string {
+  return text.replace(/[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s)'"]+/g, (raw) => publicHttpUrl(raw));
+}
+
+function scrubCredentialText(text: string): string {
+  return text
+    .replace(/[^\s/?#@]*:[^\s/?#@]*@/g, '')
+    .replace(/[?#][^\s)'"]*/g, '')
+    .replace(/Bearer\s+\S+/gi, 'Bearer [redacted]')
+    .replace(/\b(api[_-]?key|token|secret|password)=([^&\s]+)/gi, '$1=[redacted]');
+}
+
+function redactScanError(message: string): string {
+  return scrubCredentialText(scrubUrls(httpStatusSummary(message))).slice(0, 300);
+}
+
+function redactScanNode(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(redactScanNode);
+  if (!value || typeof value !== 'object') return value;
+  return redactScanRecord(value as Record<string, unknown>);
+}
+
+function assignScanField(out: Record<string, unknown>, key: string, child: unknown): void {
+  if (key === 'scanError' && typeof child === 'string') {
+    out[key] = redactScanError(child);
+    return;
+  }
+  if (key === 'error' && typeof child === 'string') {
+    out[key] = redactScanError(child);
+    return;
+  }
+  out[key] = redactScanNode(child);
+}
+
+function redactScanRecord(record: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, child] of Object.entries(record)) assignScanField(out, key, child);
+  return out;
+}
+
+function sendJson(response: Parameters<typeof json>[0], status: number, body: unknown): void {
+  json(response, status, redactScanNode(body));
+}
+
+function mediaProfileForCreate(value: unknown): 'openai' | 'qwen-omni' | undefined {
+  if (value == null || value === '') return undefined;
+  const parsed = parseMediaProfile(value);
+  if (!parsed) throw new ValidationError('mediaProfile must be openai or qwen-omni');
+  return parsed;
+}
+
+function mediaProfileForPatch(value: unknown): 'openai' | 'qwen-omni' | null {
+  if (value === null) return null;
+  const parsed = parseMediaProfile(value);
+  if (!parsed) throw new ValidationError('mediaProfile must be openai or qwen-omni');
+  return parsed;
+}
+
+function mediaProfilePatch(body: Record<string, unknown>): Pick<ModelProviderPatch, 'mediaProfile'> | undefined {
+  if (!Object.prototype.hasOwnProperty.call(body, 'mediaProfile')) return undefined;
+  return { mediaProfile: mediaProfileForPatch(body.mediaProfile) };
+}
+
+function collectModelRefs(value: unknown[]): Array<{ providerId: string; modelId: string }> {
+  const refs: Array<{ providerId: string; modelId: string }> = [];
+  for (const item of value) {
+    const ref = parseModelRef(item);
+    if (ref) refs.push(ref);
+  }
+  return refs;
+}
+
+function fallbackRefsFromBody(value: unknown): Array<{ providerId: string; modelId: string }> | null | undefined {
+  if (value === null) return null;
+  if (!Array.isArray(value)) return undefined;
+  return collectModelRefs(value);
+}
+
+function catalogModelsAfterScan(store: Parameters<typeof readModelCatalog>[0], id: string) {
+  const fresh = readModelCatalog(store).providers.find((item) => item.id === id);
+  if (!fresh) throw new NotFoundError('ModelProvider', id);
+  return fresh.models;
+}
+
 export function modelProviderRoutes(runtime: RawAgentRuntime): RouteSpec[] {
   return [
     {
       method: 'GET',
       pattern: '/api/model-providers',
       handler: ({ response }) => {
-        json(response, 200, publicCatalogPayload(runtime.store, process.env));
+        sendJson(response, 200, publicCatalogPayload(runtime.store, process.env));
       }
     },
     {
@@ -59,9 +167,10 @@ export function modelProviderRoutes(runtime: RawAgentRuntime): RouteSpec[] {
           apiKey,
           useJsonMode: body.useJsonMode !== false,
           httpKind: typeof body.httpKind === 'string' ? (body.httpKind as 'chat_completions' | 'responses') : undefined,
+          mediaProfile: mediaProfileForCreate(body.mediaProfile),
           models: Array.isArray(body.models) ? (body.models as ModelProviderPatch['models']) : undefined
         });
-        json(response, 201, {
+        sendJson(response, 201, {
           provider: publicProvider(provider, 'ui'),
           ...publicCatalogPayload(runtime.store, process.env)
         });
@@ -76,7 +185,7 @@ export function modelProviderRoutes(runtime: RawAgentRuntime): RouteSpec[] {
         const baseUrl = typeof body.baseUrl === 'string' ? body.baseUrl.trim() : '';
         const apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
         if (kind === 'heuristic') {
-          json(response, 200, {
+          sendJson(response, 200, {
             ok: true,
             models: [{ id: 'heuristic' }],
             endpoint: '',
@@ -86,15 +195,15 @@ export function modelProviderRoutes(runtime: RawAgentRuntime): RouteSpec[] {
         }
         try {
           const listed = await listRemoteModels({ kind, baseUrl, apiKey });
-          json(response, 200, {
+          sendJson(response, 200, {
             ok: true,
             models: listed.models,
             endpoint: listed.endpoint,
             suggestedName: suggestProviderName(baseUrl, kind)
           });
         } catch (e) {
-          const message = e instanceof Error ? e.message : String(e);
-          json(response, 200, {
+          const message = redactScanError(scanFailureText(e));
+          sendJson(response, 200, {
             ok: false,
             error: message,
             models: [],
@@ -113,15 +222,7 @@ export function modelProviderRoutes(runtime: RawAgentRuntime): RouteSpec[] {
         if (body.thinkingMode != null && body.thinkingMode !== null && !thinkingMode) {
           throw new ValidationError('thinkingMode must be on|off|auto');
         }
-        let fallbackRefs: Array<{ providerId: string; modelId: string }> | null | undefined;
-        if (body.fallbackRefs === null) fallbackRefs = null;
-        else if (Array.isArray(body.fallbackRefs)) {
-          fallbackRefs = [];
-          for (const item of body.fallbackRefs) {
-            const ref = parseModelRef(item);
-            if (ref) fallbackRefs.push(ref);
-          }
-        }
+        const fallbackRefs = fallbackRefsFromBody(body.fallbackRefs);
         const routingPatch: {
           thinkingMode: typeof thinkingMode;
           fallbackRefs: typeof fallbackRefs;
@@ -131,7 +232,7 @@ export function modelProviderRoutes(runtime: RawAgentRuntime): RouteSpec[] {
           routingPatch.capabilityTiers = body.capabilityTiers;
         }
         patchCatalogRouting(runtime.store, routingPatch);
-        json(response, 200, publicCatalogPayload(runtime.store, process.env));
+        sendJson(response, 200, publicCatalogPayload(runtime.store, process.env));
       }
     },
     {
@@ -145,7 +246,7 @@ export function modelProviderRoutes(runtime: RawAgentRuntime): RouteSpec[] {
           throw new ValidationError('defaultRef.providerId and defaultRef.modelId are required');
         }
         setCatalogDefaultRef(runtime.store, ref ?? null);
-        json(response, 200, publicCatalogPayload(runtime.store, process.env));
+        sendJson(response, 200, publicCatalogPayload(runtime.store, process.env));
       }
     },
     {
@@ -165,12 +266,13 @@ export function modelProviderRoutes(runtime: RawAgentRuntime): RouteSpec[] {
         else if (typeof body.httpKind === 'string') {
           patch.httpKind = body.httpKind as 'chat_completions' | 'responses';
         }
+        Object.assign(patch, mediaProfilePatch(body));
         if (Array.isArray(body.models)) {
           patch.models = body.models as ModelProviderPatch['models'];
         }
         const provider = patchProvider(runtime.store, id, patch);
         if (!provider) throw new NotFoundError('ModelProvider', id);
-        json(response, 200, {
+        sendJson(response, 200, {
           provider: publicProvider(provider, 'ui'),
           ...publicCatalogPayload(runtime.store, process.env)
         });
@@ -182,7 +284,7 @@ export function modelProviderRoutes(runtime: RawAgentRuntime): RouteSpec[] {
       handler: ({ requireParam, response }) => {
         const id = requireParam('id');
         if (!deleteProvider(runtime.store, id)) throw new NotFoundError('ModelProvider', id);
-        json(response, 200, { ok: true, ...publicCatalogPayload(runtime.store, process.env) });
+        sendJson(response, 200, { ok: true, ...publicCatalogPayload(runtime.store, process.env) });
       }
     },
     {
@@ -199,7 +301,7 @@ export function modelProviderRoutes(runtime: RawAgentRuntime): RouteSpec[] {
             baseUrl: provider.baseUrl,
             apiKey: provider.apiKey
           });
-          const models = mergeScannedModels(provider.models, listed.models);
+          const models = mergeScannedModels(catalogModelsAfterScan(runtime.store, id), listed.models);
           const updated = patchProvider(runtime.store, id, {
             models,
             scannedAt: new Date().toISOString(),
@@ -210,7 +312,7 @@ export function modelProviderRoutes(runtime: RawAgentRuntime): RouteSpec[] {
           if (!current.defaultRef && firstEnabled) {
             setCatalogDefaultRef(runtime.store, { providerId: id, modelId: firstEnabled.id });
           }
-          json(response, 200, {
+          sendJson(response, 200, {
             ok: true,
             scanned: listed.models.length,
             endpoint: listed.endpoint,
@@ -218,9 +320,9 @@ export function modelProviderRoutes(runtime: RawAgentRuntime): RouteSpec[] {
             ...publicCatalogPayload(runtime.store, process.env)
           });
         } catch (e) {
-          const message = e instanceof Error ? e.message : String(e);
+          const message = redactScanError(scanFailureText(e));
           const updated = patchProvider(runtime.store, id, { scanError: message });
-          json(response, 200, {
+          sendJson(response, 200, {
             ok: false,
             error: message,
             provider: updated ? publicProvider(updated, 'ui') : undefined,

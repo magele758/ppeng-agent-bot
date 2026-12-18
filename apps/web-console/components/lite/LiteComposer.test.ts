@@ -11,8 +11,8 @@ import { decideComposerEnter, IME_COMPOSITION_KEY_CODE } from '../../lib/compose
 import { translate } from '../../lib/i18n/t.ts';
 import { zh } from '../../lib/i18n/messages/zh/index.ts';
 import { LITE_FULL_CONSOLE_LINKS, type LiteModelCatalogState, type LitePendingImage } from '../../lib/lite/types.ts';
+import { MEDIA_FILE_ACCEPT } from '../../lib/media-utils.ts';
 import {
-  LITE_IMAGE_ACCEPT,
   LITE_MAX_IMAGE_BASE64_CHARS,
   LITE_MAX_IMAGE_BYTES,
   LITE_MAX_IMAGES_PER_MESSAGE,
@@ -382,7 +382,7 @@ test(`flat composer shows send, attach, and steer/stop while a reply is running 
   assert.match(idle, /class="lite-composer"/);
   assert.match(idle, /data-send-mode="send"/);
   assert.match(idle, /lite-composer__textarea/);
-  assert.match(idle, new RegExp(`accept="${LITE_IMAGE_ACCEPT.replaceAll('/', '\\/')}"`));
+  assert.equal(idle.includes(`accept="${MEDIA_FILE_ACCEPT}"`), true);
   assert.match(idle, /aria-label="添加图片"/);
   assert.match(idle, />发送</);
   assert.doesNotMatch(idle, /aria-label="停止"/);

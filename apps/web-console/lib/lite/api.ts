@@ -1,4 +1,5 @@
 import { api, pollApi } from '../api.ts';
+import { attachmentStreamHeaders, attachmentStreamUrl, parseStreamUploadResponse, type StreamUploadResult } from '../attachment-upload.ts';
 import { sessionFeedSearch } from '../feed-window.ts';
 import type { ModelProvidersResponse, ModelRef } from '../model-providers.ts';
 import { approvalPostInit } from '../session-tool-grant.ts';
@@ -115,6 +116,35 @@ function validatedImagePayload(image: { dataBase64: string; mimeType: string }):
   return { dataBase64: image.dataBase64, mimeType };
 }
 
+export function liteUploadBlob(image: { file?: Blob; dataBase64: string; mimeType: string }): Blob {
+  if (image.file) return image.file;
+  return new Blob([base64Bytes(image.dataBase64)], { type: image.mimeType });
+}
+
+function base64Bytes(dataBase64: string): ArrayBuffer {
+  const binary = atob(dataBase64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return bytes.buffer;
+}
+
+export async function uploadLiteAttachmentStream(
+  sessionId: string,
+  file: Blob,
+  fileName: string,
+  mimeType: string,
+  signal?: AbortSignal,
+): Promise<StreamUploadResult> {
+  signal?.throwIfAborted();
+  const response = await fetch(attachmentStreamUrl(sessionId), {
+    method: 'POST',
+    headers: attachmentStreamHeaders(fileName, mimeType),
+    body: file,
+    signal,
+  });
+  return parseStreamUploadResponse(response.status, await response.text(), 'upload failed');
+}
+
 export async function uploadLiteImageBase64(
   sessionId: string,
   image: { dataBase64: string; mimeType: string },
@@ -136,7 +166,7 @@ export async function cancelLiteSession(sessionId: string): Promise<void> {
 
 export async function steerLiteSession(
   sessionId: string,
-  input: { text: string; imageAssetIds?: string[] }
+  input: { text: string; imageAssetIds?: string[]; attachmentIds?: string[] }
 ): Promise<void> {
   const receipt = await api(`${sessionPath(sessionId)}/steer`, jsonWrite('POST', input)) as {
     status?: string;

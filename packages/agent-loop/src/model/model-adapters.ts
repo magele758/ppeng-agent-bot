@@ -112,6 +112,22 @@ function hasPublishedAssistantContent(message: SessionMessage): boolean {
     part.type === 'tool_call' || (part.type === 'text' && part.text.trim().length > 0));
 }
 
+function mediaClock(durationMs: number): string {
+  const total = Math.floor(durationMs / 1000);
+  const seconds = total % 60;
+  const minutes = Math.floor(total / 60) % 60;
+  const hours = Math.floor(total / 3600);
+  const mm = String(minutes).padStart(2, '0');
+  const ss = String(seconds).padStart(2, '0');
+  return hours > 0 ? `${hours}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+function mediaDurationMark(part: { type: string; durationMs?: number }): string {
+  if (part.type !== 'audio' && part.type !== 'video') return '';
+  if (typeof part.durationMs !== 'number' || !Number.isFinite(part.durationMs) || part.durationMs <= 0) return '';
+  return ` ${mediaClock(part.durationMs)}`;
+}
+
 /** Text + media placeholders for skill matching and summarization. */
 export function textSummaryFromParts(parts: MessagePart[]): string {
   const lines: string[] = [];
@@ -119,7 +135,7 @@ export function textSummaryFromParts(parts: MessagePart[]): string {
     if (part.type === 'reasoning') lines.push(part.text);
     else if (part.type === 'text') lines.push(part.text);
     else if (isMediaPart(part)) {
-      lines.push(`[${part.type} ${part.assetId}${part.type === 'image' && part.retentionTier ? ` tier=${part.retentionTier}` : ''}]`);
+      lines.push(`[${part.type} ${part.assetId}${mediaDurationMark(part)}${part.type === 'image' && part.retentionTier ? ` tier=${part.retentionTier}` : ''}]`);
     } else if (part.type === 'tool_call') lines.push(`[tool ${part.name}]`);
     else if (part.type === 'tool_result') lines.push(`[result ${part.name}] ${part.content}`);
   }

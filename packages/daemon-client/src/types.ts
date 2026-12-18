@@ -53,3 +53,14 @@ export type ModelStreamChunk =
   /** 助手消息已落库后才发出，携带持久化 messageId。 */
   | { type: 'assistant_saved'; messageId: string }
   | { type: 'done'; stopReason: 'end' | 'tool_use' };
+
+export interface AttachmentStreamUploadOptions {
+  fileName?: string;
+  mimeType?: string;
+  sha256?: string;
+}
+
+export interface AttachmentUploadResult {
+  attachment: Record<string, unknown>;
+  imageAsset?: Record<string, unknown>;
+}

@@ -4,13 +4,16 @@ import type { MessageKey } from '@/lib/i18n';
 import { useI18n } from '@/lib/i18n';
 import { isToolObservationCaption } from '@/lib/chat-images';
 import { formatToolJsonPreview, renderLiteMarkdown } from '@/lib/lite/message-parts';
-import type { LiteMessageView, LiteStreamSegment, LiteToolInvocation } from '@/lib/lite/types';
+import type { LiteMediaClip, LiteMessageView, LiteOptimisticClip, LiteStreamSegment, LiteToolInvocation } from '@/lib/lite/types';
+import { OptimisticMediaStrip } from '../MediaPartPlayer';
 import { LiteA2uiList } from './LiteA2uiBlock';
 import { LiteIcon } from './LiteIcons';
 import { LiteProse } from './LiteProse';
 import { LiteThinkingBlock } from './LiteThinkingBlock';
 import { LiteToolBlock } from './LiteToolBlock';
+import { LiteClipList, LiteImageFrames } from './lite-turn-media';
 import type { LiteTurnImage } from './lite-turn-images';
+import { persistedTurnImages } from './lite-turn-images';
 import { liteToolFailed } from './lite-transcript';
 import { useState } from 'react';
 
@@ -20,6 +23,10 @@ export type LiteTurnItemProps =
       id: string;
       text: string;
       images: LiteTurnImage[];
+      sessionId?: string;
+      audio?: readonly LiteMediaClip[];
+      video?: readonly LiteMediaClip[];
+      clips?: readonly LiteOptimisticClip[];
       optimistic?: boolean;
     }
   | {
@@ -39,7 +46,18 @@ export type LiteTurnItemProps =
 
 export function LiteTurnItem(props: LiteTurnItemProps) {
   if (props.kind === 'user') {
-    return <UserTurn id={props.id} text={props.text} images={props.images} optimistic={props.optimistic === true} />;
+    return (
+      <UserTurn
+        id={props.id}
+        text={props.text}
+        images={props.images}
+        optimistic={props.optimistic === true}
+        sessionId={props.sessionId}
+        audio={props.audio}
+        video={props.video}
+        clips={props.clips}
+      />
+    );
   }
   if (props.kind === 'assistant') {
     return <AssistantTurn view={props.view} sessionId={props.sessionId} onRetry={props.onRetry} />;
@@ -71,18 +89,29 @@ function UserTurn({
   text,
   images,
   optimistic,
+  sessionId = '',
+  audio = [],
+  video = [],
+  clips = [],
 }: {
   id: string;
   text: string;
   images: LiteTurnImage[];
   optimistic: boolean;
+  sessionId?: string;
+  audio?: readonly LiteMediaClip[];
+  video?: readonly LiteMediaClip[];
+  clips?: readonly LiteOptimisticClip[];
 }) {
   const { t } = useI18n();
   return (
     <article className={userTurnClass(optimistic)} data-turn-id={id}>
       <TurnHeader labelKey="lite.roleUser" />
       <div className="lite-turn__bubble">
-        <TurnImages images={images} />
+        <LiteImageFrames images={images} />
+        <OptimisticMediaStrip items={clips} />
+        <LiteClipList sessionId={sessionId} clips={audio} kind="audio" />
+        <LiteClipList sessionId={sessionId} clips={video} kind="video" />
         <UserText text={displayUserText(text, t)} />
       </div>
     </article>
@@ -104,17 +133,6 @@ function UserText({ text }: { text: string }) {
   return <p>{text}</p>;
 }
 
-function TurnImages({ images }: { images: LiteTurnImage[] }) {
-  if (images.length === 0) return null;
-  return (
-    <div className="lite-turn__images">
-      {images.map((image) => (
-        <img key={image.key} className="lite-turn__image" src={image.src} alt={image.alt} />
-      ))}
-    </div>
-  );
-}
-
 function AssistantTurn({
   view,
   sessionId,
@@ -124,12 +142,16 @@ function AssistantTurn({
   sessionId: string;
   onRetry?: () => void;
 }) {
+  const { t } = useI18n();
   return (
     <article className="lite-turn lite-turn--assistant" data-turn-id={view.id}>
       <TurnHeader labelKey="lite.roleAssistant" />
       <HistoryReasoning items={view.reasoning} />
       <AssistantTools tools={view.tools} />
       <LiteA2uiList envelopes={view.a2uiEnvelopes} sessionId={sessionId} />
+      <LiteImageFrames images={persistedTurnImages(sessionId, view.images, t('lite.imageAltFallback'))} />
+      <LiteClipList sessionId={sessionId} clips={view.audio} kind="audio" />
+      <LiteClipList sessionId={sessionId} clips={view.video} kind="video" />
       <LiteProse html={renderLiteMarkdown(view.text)} />
       <TurnActions text={view.text} onRetry={onRetry} />
     </article>

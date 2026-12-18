@@ -9,11 +9,12 @@ import { AppError, NotFoundError, PayloadTooLargeError, ValidationError } from '
 import { createId, nowIso } from '../id.js';
 import { ingestImageAsset } from '../image-assets.js';
 import type { Logger } from '../logger.js';
+import { readMediaSettings, type MediaSettingsStore } from '../media/settings.js';
 import { fenceExternalContent } from '../safety/external-content.js';
 import { concealHtmlForFence } from '../tools/web-fetch.js';
 import type { SqliteStateStore } from '../storage.js';
 import type { ImageAssetRecord } from '../types.js';
-import { extOf, isImageFileName, isTextFileName, isWorkspaceFileName } from './classify.js';
+import { extOf, isAudioFileName, isImageFileName, isTextFileName, isVideoFileName, isWorkspaceFileName } from './classify.js';
 import { extractHead } from './head/index.js';
 import type { HeadExtract, HeadStructure, PdfOutlineItem, XlsxSheetStructure } from './head-types.js';
 import type { AttachmentInput } from './normalize.js';
@@ -68,6 +69,34 @@ const IMAGE_MIME: Record<string, string> = {
   '.webp': 'image/webp',
   '.gif': 'image/gif'
 };
+const AUDIO_MIME: Record<string, string> = {
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
+  '.ogg': 'audio/ogg',
+  '.webm': 'audio/webm',
+  '.flac': 'audio/flac',
+  '.aac': 'audio/aac',
+  '.aiff': 'audio/aiff',
+  '.aif': 'audio/aiff',
+  '.amr': 'audio/amr',
+  '.3gp': 'audio/3gpp',
+  '.opus': 'audio/opus'
+};
+const VIDEO_MIME: Record<string, string> = {
+  '.mp4': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.webm': 'video/webm',
+  '.mkv': 'video/x-matroska',
+  '.m4v': 'video/x-m4v',
+  '.avi': 'video/x-msvideo',
+  '.mpeg': 'video/mpeg',
+  '.mpg': 'video/mpeg'
+};
+const MEDIA_MIME_BY_KIND = {
+  audio: { byExt: AUDIO_MIME, fallback: 'audio/mpeg' },
+  video: { byExt: VIDEO_MIME, fallback: 'video/mp4' }
+} as const;
 
 interface StreamMeta {
   fileName?: string;
@@ -129,6 +158,43 @@ function imageMime(fileName: string, mimeType?: string): string {
   const given = mimeHead(mimeType);
   if (given.startsWith('image/')) return given;
   return IMAGE_MIME[extOf(fileName)] ?? mimeType ?? 'application/octet-stream';
+}
+
+function mediaKindOf(fileName: string, mimeType?: string): 'audio' | 'video' | undefined {
+  if (isImageFileName(fileName, mimeType)) return undefined;
+  if (isAudioFileName(fileName, mimeType)) return 'audio';
+  if (isVideoFileName(fileName, mimeType)) return 'video';
+  return undefined;
+}
+
+function uploadByteCap(
+  fileName: string,
+  mimeType: string | undefined,
+  settings: IngestionSettings,
+  store: Pick<MediaSettingsStore, 'getDaemonControl'>
+): number {
+  const kind = mediaKindOf(fileName, mimeType);
+  if (!kind) return settings.maxBytes;
+  const media = readMediaSettings(store);
+  const mediaCap = kind === 'audio' ? media.audioMaxBytes : media.videoMaxBytes;
+  if (settings.maxBytes > 0) return Math.min(mediaCap, settings.maxBytes);
+  return mediaCap;
+}
+
+function mediaMime(fileName: string, kind: 'audio' | 'video', mimeType?: string): string {
+  const given = mimeHead(mimeType);
+  if (given.startsWith('audio/') || given.startsWith('video/')) return given;
+  const spec = MEDIA_MIME_BY_KIND[kind];
+  return spec.byExt[extOf(fileName)] ?? spec.fallback;
+}
+
+function readyMedia(input: StoredFile, kind: 'audio' | 'video'): RecordFields {
+  return {
+    kind,
+    status: 'ready',
+    localRelPath: input.relPath,
+    sha256: input.sha256
+  };
 }
 
 function attachmentKind(fileName: string, mimeType?: string): AttachmentKind {
@@ -485,8 +551,9 @@ export class AttachmentIngestService {
     const fileName = input.fileName || 'upload.bin';
     const buffer = Buffer.from(dataBase64, 'base64');
     const settings = resolveIngestionSettings(this.ctx.store);
-    if (exceedsByteCap(buffer.length, settings.maxBytes)) {
-      throw new PayloadTooLargeError(settings.maxBytes);
+    const cap = uploadByteCap(fileName, input.mimeType, settings, this.ctx.store);
+    if (exceedsByteCap(buffer.length, cap)) {
+      throw new PayloadTooLargeError(cap);
     }
     return this.persistBuffer(sessionId, fileName, input.mimeType, buffer, 'upload');
   }
@@ -643,10 +710,22 @@ export class AttachmentIngestService {
   ): Promise<{ attachment: AttachmentRecord; imageAsset?: ImageAssetRecord; statuses: AttachmentStatus[] }> {
     const fileName = input.fileName || url.split('/').pop() || 'remote.bin';
     const settings = resolveIngestionSettings(this.ctx.store);
+    const maxBytes = uploadByteCap(fileName, input.mimeType, settings, this.ctx.store);
     const attachmentId = createId('att');
     const relPath = originalPath(sessionId, attachmentId, fileName);
     const absFinal = join(this.ctx.stateDir, relPath);
-    return this.finishUrlDownload(sessionId, url, fileName, input.mimeType, attachmentId, relPath, absFinal, settings, signal);
+    return this.finishUrlDownload(
+      sessionId,
+      url,
+      fileName,
+      input.mimeType,
+      attachmentId,
+      relPath,
+      absFinal,
+      settings,
+      maxBytes,
+      signal
+    );
   }
 
   private async finishUrlDownload(
@@ -658,11 +737,12 @@ export class AttachmentIngestService {
     relPath: string,
     absFinal: string,
     settings: IngestionSettings,
+    maxBytes: number,
     signal?: AbortSignal
   ): Promise<{ attachment: AttachmentRecord; imageAsset?: ImageAssetRecord; statuses: AttachmentStatus[] }> {
     const saved = await streamUrlToFile({
       url,
-      maxBytes: settings.maxBytes,
+      maxBytes,
       diskReserveBytes: settings.diskReserveBytes,
       stateDir: this.ctx.stateDir,
       absPartial: `${absFinal}.partial`,
@@ -673,7 +753,7 @@ export class AttachmentIngestService {
       cleanupSessionAttachmentFile(this.ctx.stateDir, absFinal);
       throw new NotFoundError('Session', sessionId);
     }
-    if (!saved.ok) return this.finishUrlFailure(sessionId, fileName, mimeType, url, saved);
+    if (!saved.ok) return this.finishUrlFailure(sessionId, fileName, mimeType, url, saved, maxBytes);
     try {
       return await this.finishUrlSuccess(sessionId, fileName, mimeType, url, attachmentId, relPath, absFinal, saved);
     } catch (err) {
@@ -687,9 +767,10 @@ export class AttachmentIngestService {
     fileName: string,
     mimeType: string | undefined,
     url: string,
-    saved: Extract<StreamUrlResult, { ok: false }>
+    saved: Extract<StreamUrlResult, { ok: false }>,
+    maxBytes: number
   ): Promise<{ attachment: AttachmentRecord; imageAsset?: ImageAssetRecord; statuses: AttachmentStatus[] }> {
-    if (saved.status === 413) throw new PayloadTooLargeError(resolveIngestionSettings(this.ctx.store).maxBytes);
+    if (saved.status === 413) throw new PayloadTooLargeError(maxBytes);
     if (saved.status === 507) throw new AppError('DISK_RESERVE_EXCEEDED', 'Insufficient free disk space', 507);
     if (saved.status === 422) throw new AppError('CHECKSUM_MISMATCH', 'SHA-256 mismatch', 422);
     return this.failUrl(sessionId, fileName, mimeType, url, saved.error);
@@ -775,12 +856,14 @@ export class AttachmentIngestService {
     request: IncomingMessage | NodeJS.ReadableStream,
     meta?: StreamMeta
   ): Promise<{ attachment: AttachmentRecord; imageAsset?: ImageAssetRecord; statuses: AttachmentStatus[] }> {
-    const fileName = resolveFileName(asReadable(request), meta);
+    const body = asReadable(request);
+    const fileName = resolveFileName(body, meta);
     const settings = resolveIngestionSettings(this.ctx.store);
+    const maxBytes = uploadByteCap(fileName, resolveMime(meta, body), settings, this.ctx.store);
     const attachmentId = createId('att');
     const relPath = originalPath(sessionId, attachmentId, fileName);
     const absFinal = join(this.ctx.stateDir, relPath);
-    return this.storeThenPersist(sessionId, request, meta, fileName, attachmentId, relPath, absFinal, settings);
+    return this.storeThenPersist(sessionId, request, meta, fileName, attachmentId, relPath, absFinal, settings, maxBytes);
   }
 
   private async storeThenPersist(
@@ -791,7 +874,8 @@ export class AttachmentIngestService {
     attachmentId: string,
     relPath: string,
     absFinal: string,
-    settings: IngestionSettings
+    settings: IngestionSettings,
+    maxBytes: number
   ): Promise<{ attachment: AttachmentRecord; imageAsset?: ImageAssetRecord; statuses: AttachmentStatus[] }> {
     let stored: Awaited<ReturnType<typeof storeAttachmentStream>>;
     try {
@@ -799,7 +883,7 @@ export class AttachmentIngestService {
         request: asReadable(request),
         absPartial: `${absFinal}.partial`,
         absFinal,
-        maxBytes: settings.maxBytes,
+        maxBytes,
         diskReserveBytes: settings.diskReserveBytes,
         stateDir: this.ctx.stateDir,
         expectedSha256: resolveSha(meta, asReadable(request)),
@@ -837,7 +921,23 @@ export class AttachmentIngestService {
     input: StoredFile
   ): Promise<{ attachment: AttachmentRecord; imageAsset?: ImageAssetRecord; statuses: AttachmentStatus[] }> {
     if (isImageFileName(input.fileName, input.mimeType)) return this.persistImage(input);
+    const kind = mediaKindOf(input.fileName, input.mimeType);
+    if (kind) return this.persistMedia(input, kind);
     return this.persistDocument(input, resolveIngestionSettings(this.ctx.store));
+  }
+
+  private persistMedia(
+    input: StoredFile,
+    kind: 'audio' | 'video'
+  ): Promise<{ attachment: AttachmentRecord; imageAsset?: ImageAssetRecord; statuses: AttachmentStatus[] }> {
+    const mimeType = mediaMime(input.fileName, kind, input.mimeType);
+    const settings = resolveIngestionSettings(this.ctx.store);
+    const cap = uploadByteCap(input.fileName, mimeType, settings, this.ctx.store);
+    if (exceedsByteCap(input.sizeBytes, cap)) {
+      cleanupSessionAttachmentFile(this.ctx.stateDir, input.absFinal);
+      throw new PayloadTooLargeError(cap);
+    }
+    return Promise.resolve(this.saveRecord({ ...input, mimeType }, readyMedia(input, kind)));
   }
 
   private persistImage(

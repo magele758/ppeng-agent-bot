@@ -3,7 +3,6 @@ import { applySessionFavorite } from '../session-favorite.js';
 import { sessionToolGrantPatch } from '../session-tool-grant.js';
 import { sendCachedSessionList } from '../session-list-summary.js';
 import { goalScope } from '@ppeng/agent-core';
-import { readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   A2uiActionValidationError,
@@ -57,7 +56,7 @@ import { appliedLoopEngine, readLoopSettings } from '../loop-settings.js';
 import { steerRequestOptions } from '../steer-request.js';
 import { assertWorkspaceBindingRefs } from './workspace.js';
 import { guardSession, listedSessions, wrapSessionIdRoutes } from '../session-guard.js';
-import { resolveSessionImagePath } from '../session-image.js';
+import { serveSessionImage } from '../byte-range.js';
 import { messageSearchRoutes } from './message-search.js';
 import { withoutRunLogs } from '../session-detail-view.js';
 
@@ -1428,16 +1427,12 @@ export function sessionsRoutes(runtime: RawAgentRuntime): RouteSpec[] {
     {
       method: 'GET',
       pattern: '/api/sessions/:id/images/:assetId',
-      handler: ({ requireParam, response }) => {
+      handler: ({ requireParam, request, response }) => {
         const id = requireParam('id');
         const assetId = requireParam('assetId');
-        const file = resolveSessionImagePath(runtime.stateDir, runtime.store.getImageAsset(assetId), id);
-        if (!file) throw new NotFoundError('Image', assetId);
-        response.statusCode = 200;
-        response.setHeader('content-type', file.mimeType);
-        response.setHeader('content-disposition', 'inline');
-        response.setHeader('cache-control', 'private, max-age=3600');
-        response.end(readFileSync(file.absPath));
+        if (!serveSessionImage(request, response, runtime.stateDir, runtime.store.getImageAsset(assetId), id)) {
+          throw new NotFoundError('Image', assetId);
+        }
       }
     },
 

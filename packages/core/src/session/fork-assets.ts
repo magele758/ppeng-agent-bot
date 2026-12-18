@@ -14,7 +14,7 @@ import {
 import type { AttachmentRecord } from '../ingestion/attachment-ingest-service.js';
 import { createId } from '../id.js';
 import type { SqliteStateStore } from '../storage.js';
-import type { ImageAssetRecord, MessagePart } from '../types.js';
+import type { AudioPart, ImageAssetRecord, MessagePart, VideoPart } from '../types.js';
 import type { SurfaceNode } from './surface-invariants.js';
 
 export interface ForkAssetsHost {
@@ -34,11 +34,16 @@ interface Referenced {
 
 interface IdMaps {
   images: Map<string, string>;
-  attachments: Map<string, string>;
+  attachments: Map<string, AttachmentRecord>;
+}
+
+function isForkMediaPart(part: MessagePart): part is AudioPart | VideoPart {
+  return part.type === 'audio' || part.type === 'video';
 }
 
 function collectPart(part: MessagePart, out: Referenced): void {
   if (part.type === 'image') out.imageIds.add(part.assetId);
+  if (isForkMediaPart(part)) out.attachmentIds.add(part.assetId);
   if (part.type !== 'text') return;
   for (const ref of part.attachmentRefs ?? []) out.attachmentIds.add(ref.id);
 }
@@ -50,16 +55,29 @@ export function referencedAssetIds(partLists: MessagePart[][]): Referenced {
   return out;
 }
 
-function remapPart(part: MessagePart, maps: IdMaps): MessagePart {
-  if (part.type === 'image') return { ...part, assetId: maps.images.get(part.assetId) ?? part.assetId };
-  if (part.type !== 'text' || !part.attachmentRefs) return part;
-  const attachmentRefs = part.attachmentRefs.map((ref) => ({ ...ref, id: maps.attachments.get(ref.id) ?? ref.id }));
-  return { ...part, attachmentRefs };
+function remapMediaPart(part: AudioPart | VideoPart, maps: IdMaps): AudioPart | VideoPart | undefined {
+  const attachment = maps.attachments.get(part.assetId);
+  if (attachment?.kind !== part.type || !attachment.localRelPath) return undefined;
+  return attachment.id === part.assetId ? part : { ...part, assetId: attachment.id };
 }
 
-/** Rewrite image/attachment references through the id maps (unmapped ids are left as-is). */
+function remapPart(part: MessagePart, maps: IdMaps): MessagePart | undefined {
+  if (isForkMediaPart(part)) return remapMediaPart(part, maps);
+  if (part.type === 'image') {
+    const assetId = maps.images.get(part.assetId);
+    return assetId ? { ...part, assetId } : part;
+  }
+  if (part.type !== 'text' || !part.attachmentRefs) return part;
+  const attachmentRefs = part.attachmentRefs.map((ref) => {
+    const id = maps.attachments.get(ref.id)?.id;
+    return id && id !== ref.id ? { ...ref, id } : ref;
+  });
+  return attachmentRefs.some((ref, i) => ref !== part.attachmentRefs![i]) ? { ...part, attachmentRefs } : part;
+}
+
+/** Rewrite fork references, dropping audio and video that could not be rebound. */
 export function remapParts(parts: MessagePart[], maps: IdMaps): MessagePart[] {
-  return parts.map((part) => remapPart(part, maps));
+  return parts.flatMap((part) => remapPart(part, maps) ?? []);
 }
 
 function insideState(stateDir: string, rel: string): string | undefined {
@@ -79,6 +97,7 @@ function copyStateFile(stateDir: string, fromRel: string, toRel: string, copiedF
     copiedFiles?.push(to);
     return true;
   } catch {
+    tryRemoveEmptyDir(dirname(to));
     return false;
   }
 }
@@ -131,23 +150,30 @@ function copyAttachmentFile(
 
 function planAttachment(
   host: ForkAssetsHost,
-  parentId: string,
   childId: string,
   row: AttachmentRecord,
   images: Map<string, string>,
   copiedFiles?: string[]
-): AttachmentRecord {
+): AttachmentRecord | undefined {
   const newId = createId('att');
   const localRelPath = copyAttachmentFile(host.stateDir, childId, newId, row.localRelPath, copiedFiles);
+  if ((row.kind === 'audio' || row.kind === 'video') && !localRelPath) return undefined;
   const linked = row.imageAssetId ? images.get(row.imageAssetId) : undefined;
   return { ...row, id: newId, sessionId: childId, localRelPath, imageAssetId: linked ?? row.imageAssetId };
 }
 
-function parentAttachments(host: ForkAssetsHost, parentId: string, ids: Set<string>): AttachmentRecord[] {
+function referencedAttachments(
+  host: ForkAssetsHost,
+  parentId: string,
+  childId: string,
+  ids: Set<string>,
+  alreadyBound: Map<string, AttachmentRecord>
+): AttachmentRecord[] {
   const rows: AttachmentRecord[] = [];
   for (const id of ids) {
     const row = host.store.getAttachment(id);
-    if (row && row.sessionId === parentId) rows.push(row);
+    if (row?.sessionId === parentId) rows.push(row);
+    if (row?.sessionId === childId) alreadyBound.set(id, row);
   }
   return rows;
 }
@@ -159,19 +185,24 @@ function planAll(
   refs: Referenced,
   copiedFiles?: string[]
 ) {
-  const rows = parentAttachments(host, parentId, refs.attachmentIds);
+  const maps: IdMaps = { images: new Map(), attachments: new Map() };
+  const rows = referencedAttachments(host, parentId, childId, refs.attachmentIds, maps.attachments);
   const imageIds = new Set(refs.imageIds);
   for (const row of rows) if (row.imageAssetId) imageIds.add(row.imageAssetId);
   const images: ImageAssetRecord[] = [];
-  const maps: IdMaps = { images: new Map(), attachments: new Map() };
   for (const id of imageIds) {
     const clone = planImage(host, parentId, childId, id, copiedFiles);
     if (!clone) continue;
     images.push(clone);
     maps.images.set(id, clone.id);
   }
-  const attachments = rows.map((row) => planAttachment(host, parentId, childId, row, maps.images, copiedFiles));
-  rows.forEach((row, i) => maps.attachments.set(row.id, attachments[i]!.id));
+  const attachments: AttachmentRecord[] = [];
+  for (const row of rows) {
+    const clone = planAttachment(host, childId, row, maps.images, copiedFiles);
+    if (!clone) continue;
+    attachments.push(clone);
+    maps.attachments.set(row.id, clone);
+  }
   return { images, attachments, maps };
 }
 
@@ -183,10 +214,18 @@ function cleanupChildFiles(stateDir: string, childId: string, copiedFiles: reado
   }
 }
 
-function visibleAppendNodes(host: ForkAssetsHost, childId: string) {
-  return host.store.listSurfaceNodes(childId).filter(
-    (node) => node.surfaceOp === 'append' && sharedMessageVisible(host.store, childId, node)
-  );
+function rewriteForkNode(host: ForkAssetsHost, childId: string, node: SurfaceNode, maps: IdMaps): void {
+  const parts = node.surfaceOp === 'append'
+    ? remapParts(node.parts, maps)
+    : node.parts.flatMap((part) => isForkMediaPart(part) ? (remapMediaPart(part, maps) ?? []) : part);
+  if (parts.length === node.parts.length && parts.every((part, i) => part === node.parts[i])) return;
+  if (node.surfaceOp === 'append') {
+    host.store.rewriteMessageParts(childId, node.id, parts);
+  } else {
+    // Replacement nodes keep their WAL boundaries and indexed text when only media changes.
+    host.store.db.prepare("UPDATE session_messages SET parts_json = ? WHERE session_id = ? AND id = ? AND surface_op = 'replace'")
+      .run(JSON.stringify(parts), childId, node.id);
+  }
 }
 
 function writeForkPlan(
@@ -197,7 +236,7 @@ function writeForkPlan(
 ): void {
   for (const image of plan.images) host.store.createImageAsset(image);
   for (const row of plan.attachments) host.store.createAttachment(row);
-  for (const node of nodes) host.store.rewriteMessageParts(childId, node.id, remapParts(node.parts, plan.maps));
+  for (const node of nodes) rewriteForkNode(host, childId, node, plan.maps);
 }
 
 function partMentionsImage(store: SqliteStateStore, part: MessagePart, imageId: string): boolean {
@@ -364,14 +403,14 @@ export function inheritWarmContactSheet(
 export function cloneForkAssets(host: ForkAssetsHost, parentId: string, childId: string): ForkAssetsResult {
   const copiedFiles: string[] = [];
   try {
-    const appendNodes = host.store.listSurfaceNodes(childId).filter((node) => node.surfaceOp === 'append');
-    const visible = visibleAppendNodes(host, childId);
-    const refs = referencedAssetIds(visible.map((node) => node.parts));
+    const nodes = host.store.listSurfaceNodes(childId).filter((node) => node.surfaceOp !== 'hide');
+    const visible = nodes.filter((node) => sharedMessageVisible(host.store, childId, node));
+    const refs = referencedAssetIds(visible.map((node) =>
+      node.surfaceOp === 'append' ? node.parts : node.parts.filter(isForkMediaPart)
+    ));
     const planned = planAll(host, parentId, childId, refs, copiedFiles);
     host.store.transaction(() => {
-      if (planned.images.length + planned.attachments.length > 0) {
-        writeForkPlan(host, childId, appendNodes, planned);
-      }
+      writeForkPlan(host, childId, nodes, planned);
       inheritWarmContactSheetInternal(host, parentId, childId, planned.maps.images, copiedFiles);
     });
     return { images: planned.images.length, attachments: planned.attachments.length };

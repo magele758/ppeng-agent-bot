@@ -110,7 +110,7 @@ test('精简版只展示日常设置，所有更深入的设置仍可搜索 [AC:
   const searchable = searchableEntries(entries);
   const standardIds = [
     'editionMode', 'language', 'theme', 'font-size', 'desktop-notices',
-    'modelProviders', 'realtimeVoice', 'behaviorPresets', 'agentLoop', 'sandbox', 'runtimeCapabilities',
+    'modelProviders', 'mediaSettings', 'realtimeVoice', 'behaviorPresets', 'agentLoop', 'sandbox', 'runtimeCapabilities',
     'skills', 'connectors', 'gateway', 'obsidian'
   ];
   assert.ok(entries.every((entry) => entry.tier !== undefined));

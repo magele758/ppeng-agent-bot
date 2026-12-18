@@ -31,13 +31,15 @@ import { readModelCatalog } from '../model/provider-catalog.js';
 import type {
   AgentSpec,
   ApprovalRecord,
+  AudioPart,
   ImagePart,
   MailRecord,
   MessagePart,
   MessageReplyTo,
   SessionMessage,
   SessionRecord,
-  TaskRecord
+  TaskRecord,
+  VideoPart
 } from '../types.js';
 
 export function textPart(text: string): MessagePart {
@@ -70,6 +72,46 @@ export function userMessageParts(
       retentionTier: asset.retentionTier
     };
     parts.push(im);
+  }
+  return parts;
+}
+
+function mediaPartForAttachment(row: { id: string; kind: string; mimeType?: string; fileName: string; sizeBytes: number }): AudioPart | VideoPart | undefined {
+  if (row.kind === 'audio') {
+    return {
+      type: 'audio',
+      assetId: row.id,
+      mimeType: row.mimeType ?? 'audio/mpeg',
+      fileName: row.fileName,
+      sizeBytes: row.sizeBytes
+    };
+  }
+  if (row.kind === 'video') {
+    return {
+      type: 'video',
+      assetId: row.id,
+      mimeType: row.mimeType ?? 'video/mp4',
+      fileName: row.fileName,
+      sizeBytes: row.sizeBytes
+    };
+  }
+  return undefined;
+}
+
+export function mediaPartsForAttachmentRefs(
+  store: SqliteStateStore,
+  refs: ReadonlyArray<{ id: string }> | undefined,
+  sessionId?: string
+): Array<AudioPart | VideoPart> {
+  const parts: Array<AudioPart | VideoPart> = [];
+  const seen = new Set<string>();
+  for (const ref of refs ?? []) {
+    if (seen.has(ref.id)) continue;
+    seen.add(ref.id);
+    const row = store.getAttachment(ref.id);
+    if (row && sessionId && row.sessionId !== sessionId) continue;
+    const part = row ? mediaPartForAttachment(row) : undefined;
+    if (part) parts.push(part);
   }
   return parts;
 }
@@ -327,6 +369,11 @@ export function sendUserMessage(
     const first = parts.find(part => part.type === 'text');
     if (first) first.attachmentRefs = options.attachmentRefs;
     else parts.unshift({ type: 'text', text: '', attachmentRefs: options.attachmentRefs });
+    for (const part of mediaPartsForAttachmentRefs(host.store, options.attachmentRefs, session.id)) {
+      if (!parts.some((existing) => (existing.type === 'audio' || existing.type === 'video') && existing.assetId === part.assetId)) {
+        parts.push(part);
+      }
+    }
   }
   if (context) parts.unshift(textPart(context));
   { const admitted=host.store.appendMessage(session.id, 'user', parts, { ...(quote ? { replyTo: quote } : {}), ...(context ? { key: `routine-context:${routineReplyId ?? 'latest'}` } : {}) });new SourceLedger(host.store).record(session.id,{kind:'user',ref:admitted.id,messageId:admitted.id,label:'direct user input'}); }

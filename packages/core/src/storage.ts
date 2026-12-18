@@ -42,6 +42,8 @@ import type { ContextSnapshot, ContextSnapshotBlock } from './session/context-sn
 import { attachSnapshotRequestMetrics } from './runtime/snapshot-request-metrics.js';
 import { StepInboxStore, type EnqueueSteerOptions, type InboxItem } from './session/step-inbox.js';
 import { ImageAssetStore } from './stores/image-asset-store.js';
+import { MediaDerivationStore } from './stores/media-derivation-store.js';
+import type { MediaDerivationKind, MediaDerivationRecord } from './media/types.js';
 import { AttachmentStore } from './stores/attachment-store.js';
 import { ArtifactStore, type ArtifactIndexRecord } from './stores/artifact-store.js';
 import { LibraryPageStore, type LibraryPageRecord, type LibraryPageRevisionRecord } from './stores/library-page-store.js';
@@ -176,6 +178,7 @@ export class SqliteStateStore {
   private readonly sessions: SessionStore;
   private readonly inbox: StepInboxStore;
   private readonly imageAssets: ImageAssetStore;
+  private readonly mediaDerivations: MediaDerivationStore;
   private readonly attachments: AttachmentStore;
   private readonly artifacts: ArtifactStore;
   private readonly libraryPages: LibraryPageStore;
@@ -212,6 +215,7 @@ export class SqliteStateStore {
     };
     this.inbox = new StepInboxStore(this.db);
     this.imageAssets = new ImageAssetStore(this.db);
+    this.mediaDerivations = new MediaDerivationStore(this.db);
     this.attachments = new AttachmentStore(this.db);
     this.artifacts = new ArtifactStore(this.db);
     this.libraryPages = new LibraryPageStore(this.db);
@@ -850,6 +854,40 @@ export class SqliteStateStore {
   deleteImageAsset(id: string): void {
     this.imageAssets.deleteImageAsset(id);
     this.bumpVersion();
+  }
+
+  getMediaDerivation(sha256: string, kind: MediaDerivationKind, variantKey: string): MediaDerivationRecord | undefined {
+    return this.mediaDerivations.get(sha256, kind, variantKey);
+  }
+
+  upsertMediaDerivation(record: MediaDerivationRecord): MediaDerivationRecord {
+    const stored = this.mediaDerivations.upsert(record);
+    this.bumpVersion();
+    return stored;
+  }
+
+  listMediaDerivationsForSession(sessionId: string): MediaDerivationRecord[] {
+    return this.mediaDerivations.listBySession(sessionId);
+  }
+
+  mediaDerivationRevisionForSession(sessionId: string): string {
+    return this.mediaDerivations.latestRevisionForSession(sessionId);
+  }
+
+  evictMediaDerivationsForSession(
+    sessionId: string,
+    maxBytes: number,
+    stateDir: string
+  ): { removed: number; freedBytes: number } {
+    const evicted = this.mediaDerivations.evictSessionLru(sessionId, maxBytes, stateDir);
+    if (evicted.removed > 0) this.bumpVersion();
+    return evicted;
+  }
+
+  pruneExpiredMediaDerivations(stateDir: string, nowMs?: number): { removed: number } {
+    const pruned = this.mediaDerivations.pruneExpired(stateDir, nowMs);
+    if (pruned.removed > 0) this.bumpVersion();
+    return pruned;
   }
 
   createAttachment(row: AttachmentRecord): AttachmentRecord {

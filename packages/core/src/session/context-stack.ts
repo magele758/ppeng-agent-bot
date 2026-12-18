@@ -120,6 +120,8 @@ export interface ContextStackPreviewHost {
   promptBuilder: PromptBuilder;
   modelAdapter: ModelAdapter;
   turnShapeBySession?: PrepareViewHost['turnShapeBySession'];
+  mediaFetch?: PrepareViewHost['mediaFetch'];
+  mediaExecBinary?: PrepareViewHost['mediaExecBinary'];
   env?: NodeJS.ProcessEnv;
   syncConnectorTools?(): void;
 }
@@ -580,13 +582,16 @@ export async function previewSessionContextStack(
   const workspace = await workspaceForPreview(host, session, task);
   const viewHost: PrepareViewHost = {
     store: host.store,
+    stateDir: host.stateDir,
+    mediaFetch: host.mediaFetch,
+    mediaExecBinary: host.mediaExecBinary,
     emitTrace: () => {},
     turnShapeBySession: host.turnShapeBySession ?? new Map(),
     promptBuilder: host.promptBuilder
   };
   const folded = host.store.foldMessages(session.id);
   const budgeted = applyOptionalFoldBudget(viewHost, session, folded);
-  const viewed = await prepareMessagesForModel(viewHost, session, budgeted);
+  const viewed = await prepareMessagesForModel(viewHost, session, budgeted, { readOnly: true, env });
   const query = lastUserQueryFromMessages(viewed);
   const pack = await previewContextPackAsync({
     session,

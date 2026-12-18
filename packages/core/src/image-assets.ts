@@ -9,6 +9,9 @@ import type { SqliteStateStore } from './storage.js';
 import { envInt } from './env.js';
 import { fetchPinnedPublic, webFetchAllowsPrivate, type PublicFetchDeps } from './net/public-fetch.js';
 import { hasRevokedSharedContext, sharedMessageVisible } from './bots/shared-context-isolation.js';
+import { detectImageIntegrityError, detectIngestImageError } from './media/image-normalizer.js';
+
+export { detectImageIntegrityError };
 
 const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 
@@ -66,15 +69,23 @@ export async function ingestImageAsset(
   if (!isAllowedImageMime(mime)) {
     throw new Error(`Unsupported image mime: ${input.mimeType}`);
   }
+  const integrityError = detectIngestImageError(input.buffer, mime);
+  if (integrityError) throw new Error(integrityError.message);
   const maxBytes = envInt(process.env, 'RAW_AGENT_IMAGE_MAX_BYTES', 12_000_000);
   if (input.buffer.length > maxBytes) {
     throw new Error(`Image exceeds limit of ${maxBytes} bytes`);
   }
 
   const sha256 = createHash('sha256').update(input.buffer).digest('hex');
+  // Non-derived uploads never share an evictable `derived` frame asset row.
   const existing = store
     .listImageAssetsForSession(input.sessionId)
-    .find((a) => a.sha256 === sha256 && a.kind === (input.kind ?? 'original'));
+    .find(
+      (a) =>
+        a.sha256 === sha256
+        && a.kind === (input.kind ?? 'original')
+        && (input.sourceType === 'derived' || a.sourceType !== 'derived')
+    );
   if (existing && (input.kind ?? 'original') === 'original') {
     await touchImageAccess(store, existing.id);
     return store.getImageAsset(existing.id) ?? existing;

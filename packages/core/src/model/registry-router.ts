@@ -1,18 +1,25 @@
 /**
  * Model registry routing: fallback across configured providers + thinking_mode.
- * Does not replace heuristic — it is always the last candidate.
+ * Heuristic is the last resort when it supports the requested input.
  */
 
 import type { ModelAdapter, SessionRecord } from '../types.js';
+import type { ModelInputModality } from '@ppeng/api-types';
+import type { ImageCompatibilityOptions } from './image-compatibility.js';
 import { failClosedRoleAdapter, resolvePinnedRoleAdapter } from './role-pinning.js';
 import {
   HEURISTIC_PROVIDER_ID,
   createAdapterFromProvider,
+  createTurnAdapterFromProvider,
+  envFallbackProvider,
   findProvider,
   heuristicProvider,
   readModelCatalog,
+  resolveModelVlInputModalities,
   resolveSessionPreferredRef,
+  supportsModelInputModalities,
   type CatalogModel,
+  type ModelProvider,
   type ModelProviderCatalog,
   type ModelProvidersStore,
   type ModelRef
@@ -88,11 +95,21 @@ function sessionThinkingMode(session: SessionRecord | undefined, catalog: ModelP
   return parseThinkingMode(session?.metadata?.thinkingMode) ?? catalog.thinkingMode ?? 'auto';
 }
 
+function supportsRequiredModalities(
+  provider: ModelProvider | undefined,
+  modelId: string,
+  required: readonly ModelInputModality[] | undefined
+): boolean {
+  if (!required?.length) return true;
+  return provider !== undefined && supportsModelInputModalities(provider, modelId, required);
+}
+
 export function resolveRouteCandidates(input: {
   catalog: ModelProviderCatalog;
   session?: SessionRecord;
   env?: NodeJS.ProcessEnv;
   fallbackAdapter?: ModelAdapter;
+  requiredModalities?: readonly ModelInputModality[];
 }): {
   refs: ModelRef[];
   thinkingMode: ThinkingMode;
@@ -103,9 +120,21 @@ export function resolveRouteCandidates(input: {
   const decisions: RouteDecision[] = [];
   const refs: ModelRef[] = [];
   const seen = new Set<string>();
+  const acceptsTurn = (provider: ModelProvider | undefined, modelId: string) => {
+    if (supportsRequiredModalities(provider, modelId, input.requiredModalities)) return true;
+    const required = input.requiredModalities;
+    if (!provider || !required || !hasMediaRequirement(required)) return false;
+    if (!provider.models.some((model) => model.id === modelId && model.enabled !== false)) return false;
+    const vlModalities = resolveModelVlInputModalities(provider, modelId, input.env, catalog.providers);
+    return required.every((modality) => vlModalities.includes(modality));
+  };
   const push = (ref: ModelRef, why: RouteDecision['type'], message: string) => {
     const key = `${ref.providerId}:${ref.modelId}`;
     if (seen.has(key)) return;
+    if (input.requiredModalities?.length) {
+      const provider = findProvider(catalog, ref.providerId, input.env);
+      if (!acceptsTurn(provider, ref.modelId)) return;
+    }
     seen.add(key);
     refs.push(ref);
     decisions.push({ type: why, message, data: { ...ref } });
@@ -158,10 +187,18 @@ export function resolveRouteCandidates(input: {
 
   for (const provider of catalog.providers) {
     if (provider.kind === 'heuristic') continue;
-    const pick = provider.models.find((m) => m.enabled !== false && matchesThinking(m, thinkingMode));
+    const pick = provider.models.find((m) => m.enabled !== false && matchesThinking(m, thinkingMode)
+      && acceptsTurn(provider, m.id));
     if (pick) push({ providerId: provider.id, modelId: pick.id }, 'fallback', `provider ${provider.id}`);
   }
 
+  if (hasMediaRequirement(input.requiredModalities)) {
+    const provider = envFallbackProvider(input.env);
+    const model = provider?.models[0];
+    if (provider && model && matchesThinking(model, thinkingMode)) {
+      push({ providerId: provider.id, modelId: model.id }, 'fallback', 'environment model');
+    }
+  }
   push({ providerId: HEURISTIC_PROVIDER_ID, modelId: 'heuristic' }, 'heuristic', 'heuristic last resort');
   if (thinkingMode !== 'auto') {
     decisions.push({ type: 'thinking_mode', message: `thinkingMode=${thinkingMode}`, data: { thinkingMode } });
@@ -191,15 +228,32 @@ function adapterForHeuristicRef(
   return fallback ?? heuristicAdapter();
 }
 
+function hasMediaRequirement(required: readonly ModelInputModality[] | undefined): boolean {
+  return required?.some((modality) => modality !== 'text') ?? false;
+}
+
+function unavailableMediaAdapter(reason: string): ModelAdapter {
+  const fail = async () => { throw new Error(reason); };
+  return { name: 'unsupported-input-modalities', runTurn: fail, summarizeMessages: fail };
+}
+
 export function resolveModelRoute(input: {
   store: ModelProvidersStore;
   session?: SessionRecord;
   env?: NodeJS.ProcessEnv;
   fallbackAdapter?: ModelAdapter;
+  requiredModalities?: readonly ModelInputModality[];
+  compatibility?: ImageCompatibilityOptions;
 }): ModelRouteResult {
   const catalog = readModelCatalog(input.store);
   const env = input.env ?? process.env;
-  const pinned = resolvePinnedRoleAdapter({ session: input.session, catalog, env });
+  const pinned = resolvePinnedRoleAdapter({
+    session: input.session,
+    catalog,
+    env,
+    compatibility: input.compatibility,
+    acceptsModel: (provider, modelId) => supportsRequiredModalities(provider, modelId, input.requiredModalities)
+  });
   if (pinned.handled) {
     const thinkingMode = sessionThinkingMode(input.session, catalog);
     if (pinned.rolePinFailed || !pinned.adapter) {
@@ -223,7 +277,8 @@ export function resolveModelRoute(input: {
     catalog,
     session: input.session,
     env,
-    fallbackAdapter: input.fallbackAdapter
+    fallbackAdapter: input.fallbackAdapter,
+    requiredModalities: input.requiredModalities
   });
   const explicitHeuristic = resolveSessionPreferredRef(catalog, input.session, env).ref?.providerId === HEURISTIC_PROVIDER_ID;
   const adapters: ModelAdapter[] = [];
@@ -241,10 +296,15 @@ export function resolveModelRoute(input: {
     if (provider.kind !== 'heuristic' && (!provider.apiKey.trim() || !provider.baseUrl.trim())) {
       continue;
     }
-    adapters.push(createAdapterFromProvider(provider, ref.modelId));
+    adapters.push(createTurnAdapterFromProvider(provider, ref.modelId, env, catalog.providers, input.compatibility));
     adapterRefs.push(ref);
   }
   if (adapters.length === 0) {
+    if (input.requiredModalities?.length) {
+      const reason = `No model supports the required input modalities: ${input.requiredModalities.join(', ')}`;
+      decisions.push({ type: 'fallback', message: reason, data: { requiredModalities: input.requiredModalities } });
+      return { primary: unavailableMediaAdapter(reason), candidates: [], decisions, thinkingMode };
+    }
     adapters.push(input.fallbackAdapter ?? heuristicAdapter());
   }
   return {

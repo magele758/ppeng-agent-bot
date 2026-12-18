@@ -188,7 +188,11 @@ describe('persistent context and screenshot', () => {
     const stateDir = tempDir('pw-persist-');
     const sessionId = 'sess_shot_1';
     const store = new SqliteStateStore(join(stateDir, 'runtime.sqlite'));
-    const png = Buffer.concat([Buffer.from('UNIQUE_SCREENSHOT_BYTES_'), Buffer.alloc(480, 0xab)]);
+    const minimalPng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=',
+      'base64'
+    );
+    const png = Buffer.concat([minimalPng, Buffer.from('UNIQUE_SCREENSHOT_BYTES_'), Buffer.alloc(480, 0xab)]);
     const b64 = png.toString('base64');
     assert.ok(b64.length > 200);
     const launches = [];

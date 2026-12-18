@@ -1,10 +1,14 @@
-import { copyFileSync, existsSync, mkdirSync, unlinkSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { constants, copyFileSync, existsSync, mkdirSync, unlinkSync } from 'node:fs';
 import { dirname, extname, join } from 'node:path';
 import { principalFromSession, sameBotPrincipal, type BotPrincipal } from '../bots/bot-identity.js';
 import { createId, nowIso } from '../id.js';
 import { extensionForMime, nextImageAccessIso, reopenImageAsset } from '../image-assets.js';
+import type { AttachmentRecord } from '../ingestion/attachment-ingest-service.js';
+import { originalPath } from '../ingestion/ports.js';
 import type { SqliteStateStore } from '../storage.js';
-import type { ImageAssetRecord, ImagePart } from '../types.js';
+import type { AudioPart, ImageAssetRecord, ImagePart, VideoPart } from '../types.js';
+import { resolvePathAgainstRoots } from '../workspace/resolve.js';
 
 function resolveEffectiveStateDir(store: SqliteStateStore, stateDir?: string): string | undefined {
   if (stateDir) return stateDir;
@@ -189,6 +193,80 @@ export function collectBoundRoomImageParts(
       assetId: bound.id,
       mimeType: bound.mimeType,
       retentionTier: 'hot'
+    });
+  }
+  return parts;
+}
+
+function copyRoomAttachment(
+  store: SqliteStateStore,
+  stateDir: string,
+  targetSessionId: string,
+  source: AttachmentRecord
+): string | undefined {
+  if (!source.localRelPath) return undefined;
+  if (source.sessionId === targetSessionId) return source.id;
+  // Repeated delivery of the same attachment to one member reuses its copy.
+  const id = `att_${createHash('sha256').update(JSON.stringify([targetSessionId, source.id])).digest('hex').slice(0, 32)}`;
+  const existing = store.getAttachment(id);
+  if (existing) return existing.sessionId === targetSessionId && existing.kind === source.kind ? id : undefined;
+
+  const localRelPath = originalPath(targetSessionId, id, source.fileName);
+  const roots = [{ alias: 'state', path: stateDir }];
+  let destination: string;
+  try {
+    const origin = resolvePathAgainstRoots(roots, source.localRelPath);
+    destination = resolvePathAgainstRoots(roots, localRelPath);
+    mkdirSync(dirname(destination), { recursive: true });
+    copyFileSync(origin, destination, constants.COPYFILE_FICLONE);
+  } catch {
+    return undefined;
+  }
+  try {
+    store.createAttachment({
+      id,
+      sessionId: targetSessionId,
+      fileName: source.fileName,
+      mimeType: source.mimeType,
+      kind: source.kind,
+      sourceType: source.sourceType,
+      localRelPath,
+      sizeBytes: source.sizeBytes,
+      status: source.status,
+      sha256: source.sha256,
+      createdAt: nowIso()
+    });
+  } catch (error) {
+    discardCopiedFile(destination);
+    throw error;
+  }
+  return id;
+}
+
+/** Bind authorized audio and video from a Room message to the receiving Bot session. */
+export function collectBoundRoomAudioVideoParts(
+  store: SqliteStateStore,
+  attachmentIds: readonly string[],
+  targetSessionId: string,
+  principal: BotPrincipal
+): Array<AudioPart | VideoPart> {
+  const stateDir = resolveEffectiveStateDir(store);
+  if (!stateDir || !sessionOwnedByPrincipal(store, principal, targetSessionId)) return [];
+  const parts: Array<AudioPart | VideoPart> = [];
+  for (const id of new Set(attachmentIds)) {
+    const attachment = store.getAttachment(id);
+    if (!attachment) continue;
+    const type = attachment.kind;
+    if (type !== 'audio' && type !== 'video') continue;
+    if (!sessionOwnedByPrincipal(store, principal, attachment.sessionId)) continue;
+    const assetId = copyRoomAttachment(store, stateDir, targetSessionId, attachment);
+    if (!assetId) continue;
+    parts.push({
+      type,
+      assetId,
+      mimeType: attachment.mimeType ?? (type === 'audio' ? 'audio/mpeg' : 'video/mp4'),
+      sizeBytes: attachment.sizeBytes,
+      fileName: attachment.fileName
     });
   }
   return parts;

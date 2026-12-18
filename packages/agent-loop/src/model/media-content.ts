@@ -2,7 +2,7 @@ import type { MediaPart, MessagePart, ModelTurnInput, SessionMessage } from '../
 
 /** Wire dialect, not a claim that all models support all modalities. */
 export type MediaProfile = 'openai' | 'qwen-omni';
-type MediaProtocol = 'chat_completions' | 'responses' | 'anthropic';
+export type MediaProtocol = 'chat_completions' | 'responses' | 'anthropic' | 'gemini';
 interface MediaContentOptions {
   protocol: MediaProtocol;
   profile?: MediaProfile;
@@ -28,6 +28,7 @@ export function assertMediaProtocol(messages: SessionMessage[], protocol: MediaP
 }
 function assertAudioVideoProtocol(part: MediaPart, role: string, protocol: MediaProtocol, profile: MediaProfile): void {
   if (role !== 'user') throw new MediaInputError('Audio/video input must be in a user observation message.');
+  if (protocol === 'gemini') return;
   if (protocol !== 'chat_completions') throw new MediaInputError(`${protocol} does not support native ${part.type} input in this SDK. Use a compatible Chat Completions model.`);
   if (part.type === 'video' && profile !== 'qwen-omni') throw new MediaInputError('Native video requires mediaProfile: qwen-omni and a video-capable endpoint.');
 }
@@ -39,16 +40,30 @@ function validateBase64(data: string): void {
     throw new MediaInputError('Media data must be non-empty padded Base64.');
   }
 }
-function validateMediaUrl(url: string, part: MediaPart): string {
+function isGeminiHttpsFile(url: URL): boolean {
+  return url.protocol === 'https:' && url.hostname === 'generativelanguage.googleapis.com' && url.pathname.includes('/files/');
+}
+function isGeminiFileUri(url: string): boolean {
+  if (url.startsWith('gs://')) return url.length > 'gs://'.length && !/[\s@]/.test(url);
+  try { return isGeminiHttpsFile(new URL(url)); } catch { return false; }
+}
+function validateMediaUrl(url: string, part: MediaPart, protocol: MediaProtocol = 'chat_completions'): string {
   if (url.startsWith('data:')) {
     const match = /^data:([^;,]+);base64,(.*)$/s.exec(url);
     if (!match || match[1] !== part.mimeType) throw new MediaInputError('Media data URL MIME type does not match the part.');
     validateBase64(match[2]!);
     return url;
   }
+  if (protocol === 'gemini' && url.startsWith('gs://')) {
+    if (!isGeminiFileUri(url)) throw new MediaInputError('Invalid media URL.');
+    return url;
+  }
   let parsed: URL;
   try { parsed = new URL(url); } catch { throw new MediaInputError('Invalid media URL.'); }
   if (parsed.protocol !== 'https:' || parsed.username || parsed.password) throw new MediaInputError('Media URLs must use HTTPS without embedded credentials.');
+  if (protocol === 'gemini' && !isGeminiHttpsFile(parsed)) {
+    throw new MediaInputError('Gemini media requires inline base64 or a Gemini file URI (generativelanguage.googleapis.com/files or gs://).');
+  }
   return url;
 }
 async function resolveAsset(part: MediaPart, options: MediaContentOptions): Promise<string | undefined> {
@@ -69,14 +84,15 @@ async function resolveMediaUrl(part: MediaPart, options: MediaContentOptions): P
     validateBase64(part.source.data);
     return `data:${part.mimeType};base64,${part.source.data}`;
   }
-  if (part.source?.type === 'url') return validateMediaUrl(part.source.url, part);
+  if (part.source?.type === 'url') return validateMediaUrl(part.source.url, part, options.protocol);
   const url = await resolveAsset(part, options);
   options.signal?.throwIfAborted();
-  if (url) return validateMediaUrl(url, part);
+  if (url) return validateMediaUrl(url, part, options.protocol);
   if (part.type !== 'image') throw new MediaInputError(`Missing ${part.type} asset: ${part.assetId}. Provide source or resolveMediaDataUrl.`);
   return undefined;
 }
 function textBlock(text: string, protocol: MediaProtocol): Record<string, unknown> {
+  if (protocol === 'gemini') return { text };
   return { type: protocol === 'responses' ? 'input_text' : 'text', text };
 }
 function imageBlock(url: string, protocol: MediaProtocol): Record<string, unknown> {
@@ -98,9 +114,32 @@ function audioBlock(part: MediaPart, url: string, profile: MediaProfile): Record
   if (!url.startsWith('data:')) throw new MediaInputError('OpenAI audio input requires Base64 data, not a URL.');
   return { type: 'input_audio', input_audio: { data: url.slice(url.indexOf(',') + 1), format } };
 }
+const GEMINI_AUDIO_MIME = new Set([
+  'audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/x-wav', 'audio/wave', 'audio/ogg', 'audio/webm',
+  'audio/aac', 'audio/x-aac', 'audio/flac', 'audio/x-flac', 'audio/mp4', 'audio/m4a', 'audio/x-m4a',
+  'audio/aiff', 'audio/x-aiff',
+]);
+const GEMINI_VIDEO_MIME = new Set(['video/mp4', 'video/quicktime', 'video/mov', 'video/webm', 'video/mpeg', 'video/mpg']);
+function assertGeminiMime(part: MediaPart): void {
+  if (part.type === 'audio' && !GEMINI_AUDIO_MIME.has(part.mimeType)) throw new MediaInputError(`Unsupported audio MIME type: ${part.mimeType}.`);
+  if (part.type === 'video' && !GEMINI_VIDEO_MIME.has(part.mimeType)) throw new MediaInputError(`Unsupported video MIME type: ${part.mimeType}.`);
+}
+function geminiInlineData(part: MediaPart, url: string): string {
+  if (!url.startsWith('data:')) return '';
+  const match = /^data:([^;,]+);base64,(.*)$/s.exec(url);
+  if (!match || match[1] !== part.mimeType) throw new MediaInputError('Media data URL MIME type does not match the part.');
+  return match[2]!;
+}
+function geminiMediaBlock(part: MediaPart, url: string): Record<string, unknown> {
+  assertGeminiMime(part);
+  if (url.startsWith('data:')) return { inline_data: { mime_type: part.mimeType, data: geminiInlineData(part, url) } };
+  if (isGeminiFileUri(url)) return { file_data: { file_uri: url, mime_type: part.mimeType } };
+  throw new MediaInputError('Gemini media requires inline base64 or a Gemini file URI (generativelanguage.googleapis.com/files or gs://).');
+}
 export async function mediaContentBlock(part: MediaPart, options: MediaContentOptions): Promise<Record<string, unknown>> {
   const url = await resolveMediaUrl(part, options);
   if (!url) return missingImageBlock(part, options);
+  if (options.protocol === 'gemini') return geminiMediaBlock(part, url);
   if (part.type === 'image') return imageBlock(url, options.protocol);
   if (part.type === 'audio') return audioBlock(part, url, options.profile ?? 'openai');
   return { type: 'video_url', video_url: { url } };

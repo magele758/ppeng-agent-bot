@@ -24,7 +24,7 @@ import {
 } from '../session/history/window.js';
 import { isContextOverflowError } from '../session/auto-compact.js';
 import { BotFunctionalGroupService } from '../bots/functional-groups.js';
-import { hasRevokedSharedContext } from '../bots/shared-context-isolation.js';
+import { hasRevokedSharedContext, sharedMessageVisible } from '../bots/shared-context-isolation.js';
 import { noteHumanModelInput } from '../session/human-continuation.js';
 import { resolveConversationTimezone, stampWrittenAt } from '../session/conversation-clock.js';
 import { isCanonicalBotChat, shouldRecordContextBudgetSkip } from '../session/bot-compact-policy.js';
@@ -47,18 +47,34 @@ import type { AutonomousScheduler } from '../services/autonomous-scheduler.js';
 import type { ImageIngestService } from '../services/image-ingest-service.js';
 import type { SqliteStateStore } from '../storage.js';
 import type { TraceEvent } from '../stores/trace.js';
-import type { SessionMessage } from '../types.js';
+import type { MediaPart, SessionMessage } from '../types.js';
 import { artifactIndexFromManifest } from '../artifact/durable-artifact-port.js';
 import { envInt } from '../env.js';
 import { checkToolBindingPin, markBindingNeedsReverify } from '../discovery/cbom.js';
 import { resolveDiscoveryPinChecksEnabled } from '../discovery/settings.js';
-import { readModelCatalog, resolveSessionModelAdapter, type ModelRef } from '../model/provider-catalog.js';
+import {
+  mediaDescriptorForAdapter, readModelCatalog, resolveModelMediaDescriptor, resolveSessionModelAdapter,
+  type ModelMediaDescriptor, type ModelRef
+} from '../model/provider-catalog.js';
+import type { ModelInputModality } from '@ppeng/api-types';
+import type { ImageCompatibilityOptions } from '../model/image-compatibility.js';
+import { ImageIntegrityRejectedError, normalizeImageForModel } from '../media/image-normalizer.js';
+import { resolveDefaultSttFallbackEndpoint, sttCacheFingerprint } from '../media/audio-stt.js';
+import { hasPersistedMediaSettings, readMediaSettings } from '../media/settings.js';
+import { uploadOrReuseGeminiFile } from '../media/gemini-files.js';
+import {
+  canSendMediaNatively, maxInlineMediaBytes, mediaDescriptorForView, mediaPartStaysNative, nativeMediaRequirements,
+  projectMediaForModel, projectRejectedAudio
+} from '../turn/media-projection.js';
 import { applyThinkingEffortToTurn } from '../model/thinking-effort-settings.js';
 import { readBotThinkingEffort } from '../bots/bot-thinking-effort.js';
 import { planModelFallback, rememberServedBy, runWithFallbackChain } from '../model/fallback-chain.js';
 import { resolveModelRoute, withProviderFallback } from '../model/registry-router.js';
 import { handoffOriginalPinDue, handoffRoleRequest, resolvePinnedRoleAdapter, selectOriginalModelPin } from '../model/role-pinning.js';
 import { waitSteeringChildrenIdle } from '../session/steering-subagent.js';
+import { createReadStream } from 'node:fs';
+import { stat } from 'node:fs/promises';
+import { join, resolve, sep } from 'node:path';
 import { hostname } from 'node:os';
 import { runCaseGovernance } from '../evolving/case-governance.js';
 import { evolvingMasterEnabled, scheduleBackgroundCaseReview } from '../evolving/index.js';
@@ -72,6 +88,7 @@ import { explicitSkillAppendix } from '../skills/explicit-invocation.js';
 import { readBotSkillSelection } from '../skills/bot-selection.js';
 import { sessionBotId } from '../skills/bot-scope.js';
 import { imageBufferToDataUrl, touchImageAccess } from '../image-assets.js';
+import { embedReplyQuotes } from '../reply-quote.js';
 import type {
   AgentSpec,
   ModelAdapter,
@@ -157,6 +174,7 @@ import { noteRoutineChild } from '../waits/default-park.js';
 import { createToolServices as buildToolServices } from './tool-services.js';
 import {
   applyOptionalFoldBudget as applyOptionalFoldBudgetView,
+  nativeMediaProjectionDescriptor,
   prepareMessagesForModel as prepareMessagesForModelView,
   type PrepareViewHost
 } from '../turn/prepare-view.js';
@@ -432,6 +450,182 @@ export function buildImageViewCacheTag(
   ]);
 }
 
+function mediaSettingsStamp(store: Pick<L5Bindable['store'], 'getDaemonControl'>): string {
+  if (!hasPersistedMediaSettings(store)) return '';
+  return readMediaSettings(store).updatedAt;
+}
+
+function hasAudioVideo(modalities: readonly ModelInputModality[]): boolean {
+  return modalities.includes('audio') || modalities.includes('video');
+}
+
+function mediaProjectionCacheTag(
+  store: Parameters<typeof buildImageViewCacheTag>[0],
+  session: SessionRecord,
+  messages: readonly SessionMessage[],
+  env: NodeJS.ProcessEnv,
+  descriptor: ModelMediaDescriptor
+) {
+  const hasQuotes = messages.some(message => message.replyTo);
+  if (!hasQuotes && !hasAudioVideo(nativeMediaRequirements(messages))) return undefined;
+  const scoped = hasRevokedSharedContext(store, session.id)
+    ? messages.filter(message => sharedMessageVisible(store, session.id, message))
+    : messages;
+  const quoted = scoped.some(message => message.replyTo) ? embedReplyQuotes(scoped, id => {
+    const original = store.readHistoryById?.(session.id, id);
+    return original && sharedMessageVisible(store, session.id, original) ? original : undefined;
+  }) : scoped;
+  if (!hasAudioVideo(nativeMediaRequirements(quoted))) return undefined;
+  return [
+    Boolean(nativeMediaProjectionDescriptor(store, session, quoted, env, descriptor)),
+    sttCacheFingerprint(
+      readMediaSettings(store),
+      resolveDefaultSttFallbackEndpoint(store as unknown as Parameters<typeof resolveDefaultSttFallbackEndpoint>[0])
+    )
+  ];
+}
+
+/** L3 view cache: image retention plus the active media route and derivation revision. */
+export function buildPreparedViewCacheTag(
+  store: Parameters<typeof buildImageViewCacheTag>[0] & {
+    mediaDerivationRevisionForSession?(sessionId: string): string;
+  },
+  session: SessionRecord,
+  messages: readonly SessionMessage[],
+  env: NodeJS.ProcessEnv = process.env
+): string {
+  const image = buildImageViewCacheTag(store, session, messages);
+  let modelId = '';
+  let providerKind = '';
+  let mediaProfile = '';
+  let inputModalities: string[] = [];
+  let httpKind = '';
+  let vlInputModalities: string[] = [];
+  let vlWire: ModelMediaDescriptor['vlWire'];
+  let projection: ReturnType<typeof mediaProjectionCacheTag>;
+  if (typeof store.getDaemonControl === 'function') {
+    const descriptor = resolveModelMediaDescriptor(store as unknown as Parameters<typeof resolveModelMediaDescriptor>[0], session, env);
+    modelId = descriptor.modelId;
+    providerKind = descriptor.providerKind;
+    mediaProfile = descriptor.mediaProfile;
+    httpKind = descriptor.httpKind ?? '';
+    inputModalities = descriptor.inputModalities;
+    vlInputModalities = descriptor.vlInputModalities;
+    vlWire = descriptor.vlWire;
+    projection = mediaProjectionCacheTag(store, session, messages, env, descriptor);
+  }
+  const revision = store.mediaDerivationRevisionForSession?.(session.id) ?? '';
+  return JSON.stringify([image, modelId, providerKind, httpKind, mediaProfile, inputModalities, vlInputModalities, vlWire, mediaSettingsStamp(store), revision, projection]);
+}
+
+/** Normalize through the L2 cache. Tiny legacy fixtures stay on their original data URL; truncated poison images do not. */
+export async function resolveStoredImageDataUrl(
+  rt: Pick<L5Bindable, 'store' | 'stateDir'>,
+  assetId: string,
+  sessionId: string
+): Promise<string | undefined> {
+  const asset = rt.store.getImageAsset(assetId);
+  if (!asset || asset.sessionId !== sessionId) return undefined;
+  await touchImageAccess(rt.store, assetId);
+  const raw = await imageBufferToDataUrl(rt.store, rt.stateDir, assetId);
+  if (!raw.startsWith('data:')) return raw || undefined;
+  try {
+    const settings = readMediaSettings(rt.store);
+    const comma = raw.indexOf(',');
+    const normalized = await normalizeImageForModel({
+      store: rt.store,
+      stateDir: rt.stateDir,
+      sessionId,
+      buffer: Buffer.from(raw.slice(comma + 1), 'base64'),
+      mimeType: asset.mimeType,
+      sha256: asset.sha256,
+      maxDim: settings.imageNormalizeMaxDim,
+      maxBytes: settings.imageNormalizeMaxBytes
+    });
+    return normalized.dataUrl;
+  } catch (error) {
+    if (error instanceof ImageIntegrityRejectedError && error.integrity.code !== 'too_small') return undefined;
+    return raw;
+  }
+}
+
+function inlineMediaSizeError(maxBytes: number): Error {
+  return new Error(`Media exceeds the inline size limit of ${maxBytes} bytes`);
+}
+
+async function readInlineMedia(filePath: string, maxBytes: number, signal?: AbortSignal): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  // The inclusive end bounds the read even if the file grows after stat.
+  for await (const chunk of createReadStream(filePath, { end: maxBytes, signal })) {
+    size += chunk.length;
+    if (size > maxBytes) throw inlineMediaSizeError(maxBytes);
+    chunks.push(chunk);
+  }
+  signal?.throwIfAborted();
+  return Buffer.concat(chunks, size);
+}
+
+/** Image, audio, or video bytes for the active provider. A foreign session id returns undefined. */
+export async function resolveStoredMediaDataUrl(
+  rt: Pick<L5Bindable, 'store' | 'stateDir'>,
+  part: MediaPart,
+  sessionId: string,
+  signal?: AbortSignal,
+  candidate?: ModelMediaDescriptor
+): Promise<string | undefined> {
+  if (part.type === 'image') return resolveStoredImageDataUrl(rt, part.assetId, sessionId);
+  const attachment = rt.store.getAttachment(part.assetId);
+  if (!attachment || attachment.sessionId !== sessionId || attachment.kind !== part.type || !attachment.localRelPath) {
+    return undefined;
+  }
+  const root = resolve(rt.stateDir);
+  const filePath = resolve(root, attachment.localRelPath);
+  if (filePath !== root && !filePath.startsWith(`${root}${sep}`)) {
+    return undefined;
+  }
+  const descriptor = candidate ?? resolveModelMediaDescriptor(rt.store, rt.store.getSession(sessionId), process.env);
+  const settings = readMediaSettings(rt.store);
+  const gemini = descriptor.providerKind === 'gemini-native';
+  const inlineMaxBytes = gemini ? settings.geminiInlineMaxBytes : maxInlineMediaBytes(settings);
+  if (!gemini && attachment.sizeBytes > inlineMaxBytes) throw inlineMediaSizeError(inlineMaxBytes);
+  signal?.throwIfAborted();
+  const sizeBytes = Math.max(attachment.sizeBytes, (await stat(filePath)).size);
+  if (sizeBytes > inlineMaxBytes) {
+    if (!gemini) throw inlineMediaSizeError(inlineMaxBytes);
+    if (!attachment.sha256 || !descriptor.apiKey.trim()) return undefined;
+    const uploaded = await uploadOrReuseGeminiFile({
+      store: rt.store,
+      filePath,
+      mimeType: part.mimeType || attachment.mimeType || `${part.type}/octet-stream`,
+      sha256: attachment.sha256,
+      apiKey: descriptor.apiKey,
+      baseUrl: descriptor.baseUrl,
+      signal,
+      sessionId
+    });
+    return uploaded.derivation.fileUri;
+  }
+  const bytes = await readInlineMedia(filePath, inlineMaxBytes, signal);
+  const mime = part.mimeType || attachment.mimeType || 'application/octet-stream';
+  return `data:${mime};base64,${bytes.toString('base64')}`;
+}
+
+function mediaCompatibility(rt: Pick<L5Bindable, 'store' | 'stateDir'>): ImageCompatibilityOptions {
+  return {
+    onAudioRejected: async (input) => {
+      if (!input.sessionId) return undefined;
+      const session = rt.store.getSession(input.sessionId);
+      if (!session) return undefined;
+      const messages = await projectRejectedAudio(
+        { store: rt.store, stateDir: rt.stateDir }, session, input.messages, process.env, { signal: input.signal }
+      );
+      const changed = messages.some((message, index) => message !== input.messages[index]);
+      return changed ? { ...input, messages } : undefined;
+    }
+  };
+}
+
 export function bindMemoryAppendixPrompt(rt: AppendixBindable): TurnKernelHost['promptBuilder'] {
   const prompt = rt.promptBuilder;
   const sharedContext = rt.store ? new BotFunctionalGroupService(rt.store) : undefined;
@@ -527,14 +721,72 @@ function activeAdapters(rt: L5Bindable): Map<string, ModelAdapter> {
   return map;
 }
 
+function nativeMediaInUserMessages(messages: SessionMessage[]): SessionMessage[] {
+  return messages.map(message => {
+    if (message.role === 'user') return message;
+    const parts = message.parts.map(part => part.type === 'audio' || part.type === 'video'
+      ? { type: 'text' as const, text: `[archived ${part.type} ${part.assetId}]` }
+      : part);
+    return parts.every((part, index) => part === message.parts[index]) ? message : { ...message, parts };
+  });
+}
+
+async function projectCandidateMessages(
+  rt: L5Bindable, session: SessionRecord, messages: SessionMessage[], candidate: ModelMediaDescriptor, signal?: AbortSignal
+): Promise<SessionMessage[]> {
+  const inlineMaxBytes = maxInlineMediaBytes(readMediaSettings(rt.store));
+  let view = messages;
+  // A projection can change which hybrid leg will receive the request. Each pass
+  // removes unsupported raw media; video projection may also add frame images.
+  for (;;) {
+    signal?.throwIfAborted();
+    const descriptor = mediaDescriptorForView(candidate, view);
+    const needsProjection = view.some(message => message.parts.some(part =>
+      (part.type === 'audio' || part.type === 'video') &&
+      !mediaPartStaysNative(rt.store, session.id, part, descriptor, inlineMaxBytes)
+    ));
+    if (needsProjection) {
+      const projected = await projectMediaForModel(
+        { store: rt.store, stateDir: rt.stateDir }, session, view, process.env, { descriptor, signal }
+      );
+      if (projected.every((message, index) => message === view[index])) {
+        throw new Error('Media projection could not prepare input for the selected model');
+      }
+      view = projected;
+      continue;
+    }
+    const modalities = nativeMediaRequirements(view);
+    if (descriptor.inputModalities.includes('image') || !modalities.includes('image')) {
+      // The native wire accepts audio/video in user observations, including quoted copies.
+      return hasAudioVideo(modalities) ? nativeMediaInUserMessages(view) : view;
+    }
+    view = view.map(message => message.parts.some(part => part.type === 'image') ? {
+      ...message,
+      parts: message.parts.map(part => part.type === 'image'
+        ? { type: 'text', text: `[image assetId=${part.assetId} unavailable on this model]` }
+        : part)
+    } : message);
+  }
+}
+
 /** Repack against the actual candidate, including smaller fallback windows. */
 async function invokeContextModel(
   rt: L5Bindable, adapter: ModelAdapter,
-  input: Parameters<TurnKernelHost['runTurnWithRetries']>[0],
+  request: Parameters<TurnKernelHost['runTurnWithRetries']>[0],
   onStream: Parameters<TurnKernelHost['runTurnWithRetries']>[1],
   retries?: { maxRetries: number }
 ): Promise<ModelTurnResult> {
-  const session = input.sessionId ? rt.store.getSession(input.sessionId) : undefined;
+  const session = request.sessionId ? rt.store.getSession(request.sessionId) : undefined;
+  const descriptor = mediaDescriptorForAdapter(adapter);
+  const input = session && descriptor ? {
+    ...request,
+    messages: nativeMediaRequirements(request.messages).length
+      ? await projectCandidateMessages(rt, session, request.messages, descriptor, request.signal)
+      : request.messages,
+    resolveMediaDataUrl: (part: MediaPart, signal?: AbortSignal) => part.type === 'image' && request.resolveMediaDataUrl
+      ? request.resolveMediaDataUrl(part, signal ?? request.signal)
+      : resolveStoredMediaDataUrl(rt, part, session.id, signal ?? request.signal, descriptor)
+  } : request;
   if (!session || !isCanonicalBotChat(session)) {
     if (input.sessionId) noteHumanModelInput(rt.store, input.sessionId, input.messages);
     return toolLoopRunTurn(observeModelRequests(rt.store, adapter, rt.cumulativeInputTokensBySession), input, onStream, retries);
@@ -585,9 +837,10 @@ async function invokeContextModel(
           message.id.startsWith('handoff-context-') &&
           !surviving.some(p => p.id === message.id)
       );
-      return completionModelView(
+      const rebuilt = completionModelView(
         prepareRequestContext(rt.store, session.id, [...surviving, ...syntheticTail], Date.now(), resolveConversationTimezone(session.metadata))
       );
+      return descriptor ? projectCandidateMessages(rt, session, rebuilt, descriptor, input.signal) : rebuilt;
     };
     if (preExistingWalChange) {
       compacted = true;
@@ -701,7 +954,9 @@ export function prepareViewFrom(rt: L5Bindable): PrepareViewHost {
     modelAdapter: rt.modelAdapter,
     resolveModelAdapter: (session) => resolveL5TurnModel(rt, session),
     resolveContextAdapter: (session) => activeAdapters(rt).get(session.id) ?? resolveL5TurnModel(rt, session),
-    promptBuilder: rt.promptBuilder
+    promptBuilder: rt.promptBuilder,
+    stateDir: rt.stateDir,
+    mediaSignal: (sessionId) => rt.sessionAbortControllers.get(sessionId)?.signal
   };
 }
 
@@ -829,22 +1084,29 @@ function runTurnViaFallbackChain(
   input: Parameters<TurnKernelHost['runTurnWithRetries']>[0],
   onStream: Parameters<TurnKernelHost['runTurnWithRetries']>[1],
   primary: ModelAdapter,
-  primaryRef?: ModelRef | null
+  primaryRef: ModelRef | null,
+  requiredModalities: readonly ModelInputModality[]
 ): Promise<ModelTurnResult> | undefined {
   const sessionId = input.sessionId;
   const session = sessionId ? rt.store.getSession(sessionId) : undefined;
-  const plan = planModelFallback({
+  const options = {
     store: rt.store,
     session,
     primary,
-    ...(primaryRef !== undefined ? { primaryRef } : {}),
-    env: process.env
-  });
+    primaryRef,
+    env: process.env,
+    compatibility: mediaCompatibility(rt)
+  };
+  const nativePlan = planModelFallback({ ...options, requiredModalities });
+  const relaxedPlan = requiredModalities.length ? planModelFallback(options) : undefined;
   if (sessionId) rememberServedBy(sessionId, undefined);
-  if (!plan) return undefined;
+  const candidates = preferNativeMediaCandidates(uniqueModelCandidates([
+    ...(nativePlan?.candidates ?? []), ...(relaxedPlan?.candidates ?? [])
+  ]), rt.store, session, input.messages, requiredModalities);
+  if (!candidates.length) return undefined;
   const stream = fallbackStream(onStream);
   return runWithFallbackChain({
-    candidates: plan.candidates,
+    candidates,
     signal: input.signal,
     onServed: (served) => {
       if (sessionId) rememberServedBy(sessionId, served);
@@ -1013,7 +1275,7 @@ function fitProductModelRequest(
 ): Promise<Parameters<ModelTurnCall>[0]> {
   const session = input.sessionId ? rt.store.getSession(input.sessionId) : undefined;
   const adapter = session
-    ? resolveSessionModelAdapter(rt.store, session, process.env, rt.modelAdapter)
+    ? resolveSessionModelAdapter(rt.store, session, process.env, rt.modelAdapter, mediaCompatibility(rt))
     : rt.modelAdapter;
   const contract = session?.metadata?.taskContract as TaskContract|undefined;
   if(contract){
@@ -1364,6 +1626,7 @@ function resolvePinnedTurnAdapter(rt: L5Bindable, session: SessionRecord): Model
     session: current,
     catalog: readModelCatalog(rt.store),
     env: process.env,
+    compatibility: mediaCompatibility(rt),
   });
   if (!pinned.handled) return null;
   if (pinned.adapter) return pinned.adapter;
@@ -1374,6 +1637,38 @@ function resolvePinnedTurnAdapter(rt: L5Bindable, session: SessionRecord): Model
   throw new Error(pinned.reason || 'trajectory handoff role pin failed closed');
 }
 
+function uniqueModelCandidates<T extends { adapter: ModelAdapter }>(candidates: readonly T[]): T[] {
+  const seen = new Set<string | ModelAdapter>();
+  return candidates.filter(({ adapter }) => {
+    const descriptor = mediaDescriptorForAdapter(adapter);
+    const key = descriptor ? JSON.stringify([descriptor.providerId, descriptor.modelId]) : adapter;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function acceptsNativeMedia(
+  store: L5Bindable['store'], sessionId: string, messages: readonly SessionMessage[], adapter: ModelAdapter
+): boolean {
+  const descriptor = mediaDescriptorForAdapter(adapter);
+  return descriptor !== undefined && canSendMediaNatively(store, sessionId, messages, descriptor);
+}
+
+function preferNativeMediaCandidates<T extends { adapter: ModelAdapter }>(
+  candidates: T[], store: L5Bindable['store'], session: SessionRecord | undefined,
+  messages: readonly SessionMessage[], requiredModalities: readonly ModelInputModality[]
+): T[] {
+  if (!session || !hasAudioVideo(requiredModalities)) return candidates;
+  const native: T[] = [];
+  const projected: T[] = [];
+  for (const candidate of candidates) {
+    const group = acceptsNativeMedia(store, session.id, messages, candidate.adapter) ? native : projected;
+    group.push(candidate);
+  }
+  return [...native, ...projected];
+}
+
 function routePreparedTurn(rt: L5Bindable, fitted: Parameters<ModelTurnCall>[0], stream: Parameters<ModelTurnCall>[1]) {
   let session = fitted.sessionId ? rt.store.getSession(fitted.sessionId) : undefined;
   if (session) {
@@ -1381,24 +1676,34 @@ function routePreparedTurn(rt: L5Bindable, fitted: Parameters<ModelTurnCall>[0],
     session = rt.store.getSession(session.id) ?? session;
     if (pinnedAdapter) return invokeContextModel(rt, pinnedAdapter, fitted, stream);
   }
-  const route = resolveModelRoute({
+  const options = {
     store: rt.store,
     session,
     env: process.env,
-    fallbackAdapter: rt.modelAdapter
-  });
+    fallbackAdapter: rt.modelAdapter,
+    compatibility: mediaCompatibility(rt)
+  };
+  const requiredModalities = nativeMediaRequirements(fitted.messages);
+  const nativeRoute = resolveModelRoute({ ...options, requiredModalities });
+  const relaxedRoute = requiredModalities.length && !nativeRoute.rolePinFailed ? resolveModelRoute(options) : undefined;
+  const route = nativeRoute.candidates.length ? nativeRoute : relaxedRoute ?? nativeRoute;
   if (route.rolePinFailed) {
     throw new Error(route.decisions[0]?.message ?? 'trajectory handoff role pin failed closed');
   }
-  const chained = runTurnViaFallbackChain(rt, fitted, stream, route.primary, route.primaryRef ?? null);
+  const nativePrimary = session && hasAudioVideo(requiredModalities)
+    ? nativeRoute.candidates.find(adapter => acceptsNativeMedia(rt.store, session.id, fitted.messages, adapter))
+    : undefined;
+  const primary = nativePrimary ?? route.primary;
+  const primaryRef = primary === route.primary ? route.primaryRef : mediaDescriptorForAdapter(primary);
+  const chained = runTurnViaFallbackChain(rt, fitted, stream, primary, primaryRef ?? null, requiredModalities);
   if (chained) return chained;
-  const candidates = route.candidates.map((adapter, i) => ({
-    adapter,
-    label: i === 0 ? 'primary' : `fallback-${i}`
-  }));
+  // Prefer candidates that accept the native view before trying candidates that need a projection.
+  const candidates = preferNativeMediaCandidates(uniqueModelCandidates([
+    ...nativeRoute.candidates, ...(relaxedRoute?.candidates ?? [])
+  ].map(adapter => ({ adapter }))), rt.store, session, fitted.messages, requiredModalities);
   if (candidates.length <= 1) {
     const adapter = route.primary ?? (session
-      ? resolveSessionModelAdapter(rt.store, session, process.env, rt.modelAdapter)
+      ? resolveSessionModelAdapter(rt.store, session, process.env, rt.modelAdapter, mediaCompatibility(rt))
       : rt.modelAdapter);
     return invokeContextModel(rt, adapter, fitted, stream);
   }
@@ -1463,7 +1768,7 @@ function resolveL5TurnModel(rt: L5Bindable, session: SessionRecord | undefined):
     const pinnedAdapter = resolvePinnedTurnAdapter(rt, session);
     if (pinnedAdapter) return pinnedAdapter;
   }
-  return resolveSessionModelAdapter(rt.store, session, process.env, rt.modelAdapter);
+  return resolveSessionModelAdapter(rt.store, session, process.env, rt.modelAdapter, mediaCompatibility(rt));
 }
 
 function readParentDurableRunId(store: SqliteStateStore, sessionId: string): string | undefined {
@@ -1492,7 +1797,7 @@ export function bindTurnKernelHost(rt: L5Bindable): TurnKernelHost {
     modelAdapter: rt.modelAdapter,
     resolveModelAdapter: (session) => resolveL5TurnModel(rt, session),
     promptBuilder: bindMemoryAppendixPrompt(rt),
-    prepareViewCacheTag: (session, messages) => buildImageViewCacheTag(rt.store, session, messages),
+    prepareViewCacheTag: (session, messages) => buildPreparedViewCacheTag(rt.store, session, messages),
     mcpManager: rt.mcpManager,
     extensionRegistry: rt.extensionRegistry,
     maxTurnsPerRun: rt.maxTurnsPerRun,
@@ -1545,14 +1850,8 @@ export function bindTurnKernelHost(rt: L5Bindable): TurnKernelHost {
     },
     applyOptionalFoldBudget: (session, folded) =>
       applyOptionalFoldBudgetView(prepareViewFrom(rt), session, folded),
-    resolveImageDataUrl: async (assetId, sessionId) => {
-      const asset = rt.store.getImageAsset(assetId);
-      if (!asset || asset.sessionId !== sessionId) {
-        return undefined;
-      }
-      await touchImageAccess(rt.store, assetId);
-      return imageBufferToDataUrl(rt.store, rt.stateDir, assetId);
-    },
+    resolveImageDataUrl: (assetId, sessionId) => resolveStoredImageDataUrl(rt, assetId, sessionId),
+    resolveMediaDataUrl: (part, sessionId, signal) => resolveStoredMediaDataUrl(rt, part, sessionId, signal),
     runTurnWithRetries: (input, onStream) =>
       fitProductModelRequest(rt, input).then(fitted => deliverPreparedTurn(rt, fitted, onStream)),
     waitSteeringChildrenIdle: (sessionId) => waitSteeringChildrenIdle(sessionId),
@@ -1922,7 +2221,7 @@ export function l5ToAssembledIo(rt: L5Bindable, sessionId?: string): AssembledLo
   let completionFields: TurnCompletionFields | undefined;
   const toolIterations = new Set<number>();
   let lastReminderIteration = -1;
-  const chainActive = planModelFallback({ store: rt.store, primary: rt.modelAdapter, env: process.env }) !== undefined;
+  const chainActive = planModelFallback({ store: rt.store, primary: rt.modelAdapter, env: process.env, compatibility: mediaCompatibility(rt) }) !== undefined;
   return {
     model: rt.modelAdapter,
     tools: rt.tools,
@@ -1975,12 +2274,16 @@ export function l5ToAssembledIo(rt: L5Bindable, sessionId?: string): AssembledLo
     resolveWorkspaceRoots: host.resolveWorkspaceRoots,
     resolveFilePolicy: async () => adaptFilePolicyForLoop(await rt.mergedFilePolicy()),
     resolveImageDataUrl: host.resolveImageDataUrl,
-    resolveMediaDataUrl: async (part, sessionId) =>
-      part.type === 'image' ? host.resolveImageDataUrl?.(part.assetId, sessionId) : undefined,
+    resolveMediaDataUrl: async (part, sessionId, signal) => {
+      if (host.resolveMediaDataUrl) return host.resolveMediaDataUrl(part, sessionId, signal);
+      if (part.type !== 'image') return undefined;
+      return host.resolveImageDataUrl?.(part.assetId, sessionId);
+    },
     resolveModelAdapter: session => observeModelRequests(rt.store, host.resolveModelAdapter?.(session) ?? rt.modelAdapter, rt.cumulativeInputTokensBySession),
     runTurnWithRetries: chainActive || (sessionId && isCanonicalBotChat(rt.store.getSession(sessionId) ?? {}))
       ? (fitted, stream) => deliverPreparedTurn(rt, fitted, stream)
       : (input, stream) => {
+        if (nativeMediaRequirements(input.messages).length) return routePreparedTurn(rt, input, stream);
         const session = input.sessionId ? rt.store.getSession(input.sessionId) : undefined;
         const adapter = session ? host.resolveModelAdapter?.(session) ?? rt.modelAdapter : rt.modelAdapter;
         return invokeContextModel(rt, adapter, input, stream);
@@ -2024,7 +2327,7 @@ export function l5ToAssembledIo(rt: L5Bindable, sessionId?: string): AssembledLo
     ingestMailbox: host.ingestMailbox,
     autoClaimTask: host.autoClaimTask,
     applyFoldBudget: (session, folded) => host.applyOptionalFoldBudget(session, folded),
-    viewCacheTag: (session, messages) => buildImageViewCacheTag(rt.store, session, messages),
+    viewCacheTag: (session, messages) => buildPreparedViewCacheTag(rt.store, session, messages),
     recordToolUse: (input) => {
       toolIterations.add(input.turn);
       host.recordToolUse?.(input);

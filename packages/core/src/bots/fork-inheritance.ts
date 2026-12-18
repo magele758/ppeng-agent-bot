@@ -1,7 +1,7 @@
 /**
  * Shared spawn binding for concurrent, delegated, and steering children.
  * Copies retrieval scope only. The opening message stays the task text plus
- * image and attachment references; skill bodies, file bodies, and the parent
+ * media and attachment references; skill bodies, file bodies, and the parent
  * transcript are not pasted into that text.
  */
 
@@ -10,7 +10,7 @@ import { basename, dirname, extname, resolve, sep } from 'node:path';
 import { isToolMediaObservationMessage } from '@ppeng/agent-loop';
 import { createId, nowIso } from '../id.js';
 import type { AttachmentRecord } from '../ingestion/attachment-ingest-service.js';
-import type { ImageAssetRecord, ImagePart, MessagePart, SessionMessage, TextPart } from '../types.js';
+import type { AudioPart, ImageAssetRecord, ImagePart, MessagePart, SessionMessage, TextPart, VideoPart } from '../types.js';
 import { requestedSkillNames, skillScopeFromMetadata } from '../runtime/run-profile.js';
 import { PARENT_CONTEXT_GRAPH_ID_KEY } from '../session/bot-context-graph.js';
 import { inheritWorkspaceBinding } from '../workspace/index.js';
@@ -92,6 +92,31 @@ function copyImagePart(part: ImagePart): ImagePart {
   };
 }
 
+function copyAudioPart(part: AudioPart): AudioPart {
+  return {
+    type: 'audio',
+    assetId: part.assetId,
+    mimeType: part.mimeType,
+    ...(part.durationMs !== undefined ? { durationMs: part.durationMs } : {}),
+    ...(part.fileName ? { fileName: part.fileName } : {}),
+    ...(part.sizeBytes !== undefined ? { sizeBytes: part.sizeBytes } : {})
+  };
+}
+
+function copyVideoPart(part: VideoPart): VideoPart {
+  return {
+    type: 'video',
+    assetId: part.assetId,
+    mimeType: part.mimeType,
+    ...(part.durationMs !== undefined ? { durationMs: part.durationMs } : {}),
+    ...(part.width !== undefined ? { width: part.width } : {}),
+    ...(part.height !== undefined ? { height: part.height } : {}),
+    ...(part.posterAssetId ? { posterAssetId: part.posterAssetId } : {}),
+    ...(part.fileName ? { fileName: part.fileName } : {}),
+    ...(part.sizeBytes !== undefined ? { sizeBytes: part.sizeBytes } : {})
+  };
+}
+
 function copyAttachmentRefs(parts: readonly MessagePart[] | undefined): NonNullable<TextPart['attachmentRefs']> {
   const refs: NonNullable<TextPart['attachmentRefs']> = [];
   const seen = new Set<string>();
@@ -106,7 +131,7 @@ function copyAttachmentRefs(parts: readonly MessagePart[] | undefined): NonNulla
   return refs;
 }
 
-/** Task text, attachment references, and image parts. Fence text is not copied. */
+/** Task text, attachment references, and media parts. Fence text is not copied. */
 export function forkOpeningParts(taskText: string, triggerParts?: readonly MessagePart[]): MessagePart[] {
   const text = visibleTaskText(taskText);
   const sources = copySources(triggerParts) ?? [];
@@ -114,6 +139,12 @@ export function forkOpeningParts(taskText: string, triggerParts?: readonly Messa
   const images = (triggerParts ?? [])
     .filter((part): part is ImagePart => part.type === 'image')
     .map(copyImagePart);
+  const audio = (triggerParts ?? [])
+    .filter((part): part is AudioPart => part.type === 'audio')
+    .map(copyAudioPart);
+  const video = (triggerParts ?? [])
+    .filter((part): part is VideoPart => part.type === 'video')
+    .map(copyVideoPart);
   const parts: MessagePart[] = [];
   if (text || sources.length > 0 || refs.length > 0) {
     const carrier: TextPart = { type: 'text', text: text || '(attachment)' };
@@ -121,7 +152,7 @@ export function forkOpeningParts(taskText: string, triggerParts?: readonly Messa
     if (refs.length > 0) carrier.attachmentRefs = refs;
     parts.push(carrier);
   }
-  parts.push(...images);
+  parts.push(...images, ...audio, ...video);
   if (parts.length === 0) parts.push({ type: 'text', text });
   return parts;
 }
@@ -316,52 +347,51 @@ function childAttachmentRecord(
   row: AttachmentRecord,
   childSessionId: string,
   copiedFiles?: string[]
-): AttachmentRecord {
+): AttachmentRecord | undefined {
   const id = createId('att');
+  const localRelPath = copiedAttachmentRel(stateDir, row.localRelPath, childSessionId, id, copiedFiles);
+  if ((row.kind === 'audio' || row.kind === 'video') && !localRelPath) return undefined;
   return {
     ...row,
     id,
     sessionId: childSessionId,
-    localRelPath: copiedAttachmentRel(stateDir, row.localRelPath, childSessionId, id, copiedFiles),
+    localRelPath,
     imageAssetId: undefined,
     createdAt: nowIso()
   };
 }
 
-function remapAttachmentRef(
+type BindAttachment = (id: string, kind?: 'audio' | 'video') => AttachmentRecord | undefined;
+
+function copyParentAttachment(
   store: ImageBindStore,
   stateDir: string | undefined,
   parentSessionId: string,
   childSessionId: string,
-  ref: { id: string; name: string },
-  copiedFiles?: string[]
-): Array<{ id: string; name: string }> {
-  const current = store.getAttachment?.(ref.id);
-  const row = parentFileAttachment(current, parentSessionId);
-  if (!row) return [];
-  const beforeLen = copiedFiles?.length ?? 0;
-  const localCopied: string[] = [];
-  const next = childAttachmentRecord(stateDir, row, childSessionId, copiedFiles ?? localCopied);
+  id: string,
+  kind: 'audio' | 'video' | undefined,
+  copiedFiles: string[]
+): AttachmentRecord | undefined {
+  const row = parentFileAttachment(store.getAttachment?.(id), parentSessionId);
+  if (!row || (kind && row.kind !== kind)) return undefined;
+  const beforeLen = copiedFiles.length;
+  const next = childAttachmentRecord(stateDir, row, childSessionId, copiedFiles);
+  if (!next) return undefined;
   const created = store.createAttachment?.(next);
-  if (!created) {
-    cleanupForkCopiedFiles(copiedFiles ? copiedFiles.splice(beforeLen) : localCopied);
-    return [];
-  }
-  return [{ id: created.id, name: ref.name || created.fileName }];
+  if (!created) cleanupForkCopiedFiles(copiedFiles.splice(beforeLen));
+  return created;
 }
 
-function remapTextAttachmentPart(
-  store: ImageBindStore,
-  stateDir: string | undefined,
-  parentSessionId: string,
-  childSessionId: string,
-  part: MessagePart,
-  copiedFiles?: string[]
-): MessagePart {
+function remapAttachmentPart(part: MessagePart, bind: BindAttachment): MessagePart | undefined {
+  if (part.type === 'audio' || part.type === 'video') {
+    const row = bind(part.assetId, part.type);
+    return row ? { ...part, assetId: row.id } : undefined;
+  }
   if (part.type !== 'text' || !part.attachmentRefs?.length) return part;
-  const attachmentRefs = part.attachmentRefs.flatMap((ref) =>
-    remapAttachmentRef(store, stateDir, parentSessionId, childSessionId, ref, copiedFiles)
-  );
+  const attachmentRefs = part.attachmentRefs.flatMap((ref) => {
+    const row = bind(ref.id);
+    return row ? [{ id: row.id, name: ref.name || row.fileName }] : [];
+  });
   if (attachmentRefs.length === 0) {
     const { attachmentRefs: _dropped, ...rest } = part;
     return rest;
@@ -370,8 +400,8 @@ function remapTextAttachmentPart(
 }
 
 /**
- * Re-home parent-owned non-image attachments onto the child opening text.
- * Image attachments stay on the image-copy path. Revoked or foreign rows are dropped.
+ * Re-home parent-owned attachments referenced by the child opening text and media.
+ * Images stay on the image-copy path. Foreign and unavailable media are dropped.
  */
 export function bindInheritedAttachments(
   store: ImageBindStore,
@@ -381,11 +411,21 @@ export function bindInheritedAttachments(
   parts: readonly MessagePart[],
   copiedFiles?: string[]
 ): MessagePart[] {
-  if (!store.getAttachment || !store.createAttachment) return [...parts];
+  if (!store.getAttachment || !store.createAttachment) {
+    return parts.filter((part) => part.type !== 'audio' && part.type !== 'video');
+  }
   const resolved = resolveImageStateDir(store, stateDir);
   const localCopied = copiedFiles ?? [];
+  const attachments = new Map<string, AttachmentRecord>();
+  const bind: BindAttachment = (id, kind) => {
+    const existing = attachments.get(id);
+    if (existing) return !kind || existing.kind === kind ? existing : undefined;
+    const row = copyParentAttachment(store, resolved, parentSessionId, childSessionId, id, kind, localCopied);
+    if (row) attachments.set(id, row);
+    return row;
+  };
   try {
-    return parts.map((part) => remapTextAttachmentPart(store, resolved, parentSessionId, childSessionId, part, localCopied));
+    return parts.flatMap((part) => remapAttachmentPart(part, bind) ?? []);
   } catch (err) {
     if (!copiedFiles) cleanupForkCopiedFiles(localCopied);
     throw err;

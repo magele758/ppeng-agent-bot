@@ -1,5 +1,6 @@
 import { ModelProvidersCard } from '../../../ModelProvidersCard';
 import { JevSettingsCard } from '../../../JevSettingsCard';
+import { MediaSettingsCard } from '../../../MediaSettingsCard';
 import { RealtimeVoiceSettingsCard } from '../../../RealtimeVoiceSettingsCard';
 import type { SettingsEntry } from '../registry';
 
@@ -11,6 +12,14 @@ export const modelsEntries: SettingsEntry[] = [
     titleKey: 'settings.entries.modelProviders.title',
     keywordsKey: 'settings.entries.modelProviders.keywords',
     render: () => <ModelProvidersCard />
+  },
+  {
+    id: 'mediaSettings',
+    category: 'models',
+    tier: 'standard',
+    titleKey: 'media.mediaSettings.title',
+    keywordsKey: 'media.mediaSettings.subtitle',
+    render: () => <MediaSettingsCard />
   },
   {
     id: 'realtimeVoice',

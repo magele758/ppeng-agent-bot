@@ -366,6 +366,7 @@ Bot 输入框推荐下一句
 规范 Bot 会话的双阈值压缩
 
 - `packages/core/test/bot-dual-compact.test.js`
+- `packages/core/test/multimodal-runtime-context.test.ts`
 
 ### bot-followup-cache-prefix
 
@@ -767,6 +768,7 @@ Bot 一开始就知道群里发言用自己的身份
 - `packages/core/test/bot-room-wave-dispatch.test.js`
 - `packages/core/test/bot-rooms.test.js`
 - `packages/core/test/history-tool-unification.test.js`
+- `packages/core/test/multimodal-runtime-context.test.ts`
 - `packages/core/test/room-human-step.test.js`
 - `packages/core/test/room-scheduling.test.js`
 - `scripts/test/bot-room-routes.test.mjs`
@@ -3729,6 +3731,30 @@ Agent 记忆组件全面升级（FTS 原始检索、Daydream 纠错、增量 Wik
 
 - `apps/web-console/lib/run-leave.test.ts`
 - `packages/core/test/multi-page-live-session.test.js`
+
+### multimodal-chat-flow
+
+对话流多模态（图片优化、音视频双轨补齐、Gemini 原生与上下文缓存管理）
+
+- `apps/daemon/test/multimodal-media-routes.test.ts`
+- `apps/web-console/components/MediaPartPlayer.test.ts`
+- `apps/web-console/components/MediaSettingsCard.test.ts`
+- `apps/web-console/components/ModelProvidersCard.test.ts`
+- `apps/web-console/components/lite/LiteWorkspace.test.ts`
+- `apps/web-console/components/lite/lite-media.test.ts`
+- `apps/web-console/lib/media-utils.test.ts`
+- `apps/web-console/lib/use-voice-recorder.test.ts`
+- `apps/web-console/lib/user-message-actions.test.ts`
+- `packages/agent-loop/src/model/duration-token.test.ts`
+- `packages/agent-loop/src/model/gemini-mini-boundary.test.ts`
+- `packages/agent-loop/src/model/gemini-native.test.ts`
+- `packages/agent-loop/src/turn/media-budget.test.ts`
+- `packages/core/test/bot-fork-image-isolation.test.js`
+- `packages/core/test/multimodal-cache-and-normalization.test.ts`
+- `packages/core/test/multimodal-catalog-routing.test.ts`
+- `packages/core/test/multimodal-ingestion.test.ts`
+- `packages/core/test/multimodal-model-catalog-routing.test.ts`
+- `packages/core/test/multimodal-runtime-context.test.ts`
 
 ### necessary-tool-injection
 

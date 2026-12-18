@@ -1,5 +1,8 @@
 /** 浏览器侧：相对路径 `/api` 由 Next rewrites 代理到 daemon */
 
+import { buildAttachmentMediaUrl } from './media-utils.ts';
+import type { MediaSettings, MediaSettingsPatch, MediaSettingsResponse, MediaRuntimeFlags } from './types.ts';
+
 /**
  * Per-process ETag cache for GET requests. The daemon emits `ETag: W/"<n>"`
  * on poll-friendly list endpoints (sessions, tasks, approvals, mailbox/all).
@@ -100,3 +103,78 @@ async function request(path: string, init?: RequestInit): Promise<unknown> {
   }
   return data;
 }
+
+const MEDIA_SETTINGS_PATH = '/api/media/settings';
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function withoutEffective(body: Record<string, unknown>): Record<string, unknown> {
+  const next = { ...body };
+  delete next.effective;
+  return next;
+}
+
+function asSettings(value: Record<string, unknown>): MediaSettingsResponse['settings'] {
+  return value as unknown as MediaSettingsResponse['settings'];
+}
+
+function withKeyFlag(settings: MediaSettingsResponse['settings']): MediaSettingsResponse['settings'] {
+  const sttApiKeySet = settings.sttApiKeySet === true || Boolean(settings.sttApiKey);
+  return { ...settings, sttApiKeySet };
+}
+
+function readSettings(body: Record<string, unknown>): MediaSettingsResponse['settings'] {
+  if (isRecord(body.settings)) return withKeyFlag(asSettings(body.settings));
+  return withKeyFlag(asSettings(withoutEffective(body)));
+}
+
+function flag(value: unknown): boolean {
+  return value === true;
+}
+
+function flagsFrom(body: Record<string, unknown>): MediaRuntimeFlags {
+  return {
+    ffmpegAvailable: flag(body.ffmpegAvailable),
+    ffprobeAvailable: flag(body.ffprobeAvailable),
+    sharpAvailable: flag(body.sharpAvailable),
+    sttConfigured: flag(body.sttConfigured),
+  };
+}
+
+function readEffective(body: Record<string, unknown>): MediaRuntimeFlags {
+  if (isRecord(body.effective)) return flagsFrom(body.effective);
+  return flagsFrom(body);
+}
+
+export function normalizeMediaSettingsBody(body: unknown): MediaSettingsResponse {
+  const record = isRecord(body) ? body : {};
+  return { settings: readSettings(record), effective: readEffective(record) };
+}
+
+function jsonPatch(body: MediaSettingsPatch): RequestInit {
+  return {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  };
+}
+
+export function getMediaSettings(): Promise<MediaSettingsResponse> {
+  return api(MEDIA_SETTINGS_PATH).then(normalizeMediaSettingsBody);
+}
+
+export function patchMediaSettings(patch: MediaSettingsPatch): Promise<MediaSettingsResponse> {
+  return api(MEDIA_SETTINGS_PATH, jsonPatch(patch)).then(normalizeMediaSettingsBody);
+}
+
+export function sessionAttachmentUrl(sessionId: string, attachmentId: string, variant?: string): string {
+  return buildAttachmentMediaUrl(sessionId, attachmentId, variant);
+}
+
+export function roomAttachmentUrl(roomId: string, attachmentId: string): string {
+  return `/api/bot-rooms/${encodeURIComponent(roomId)}/attachments/${encodeURIComponent(attachmentId)}`;
+}
+
+export type { MediaSettings, MediaSettingsPatch, MediaSettingsResponse };

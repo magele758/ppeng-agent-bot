@@ -18,17 +18,21 @@ import type { LiteLiveStreamState, LiteOptimisticUser, LiteSsePayload, LiteSubmi
 import { liveTurnOwnerId } from '@/lib/live-turn-session';
 import type { ModelRef } from '@/lib/model-providers';
 import type { SessionSummary } from '@/lib/types';
+import { releaseLiteDrafts } from './lite-media-draft';
 import {
   LiteImageUploadError,
   createLiteTurnSession,
   openLiteTurnStream,
   readLiteTurnStream,
+  steerLiteBody,
   uploadLiteTurnImages,
+  type LiteUploadedMedia,
 } from './lite-turn-request';
 
 export interface LiteTurnOptions {
   selectedSessionId: string | null;
   selectionRef: RefObject<string | null>;
+  getActiveTarget?: () => string;
   sessionBusy: boolean;
   modelRef: ModelRef | null;
   beforePost?: (sessionId: string) => Promise<void>;
@@ -37,6 +41,7 @@ export interface LiteTurnOptions {
   onSettled: (sessionId: string) => Promise<void>;
   onActivity: (sessionId: string) => void;
   onError: (key: MessageKey, detail?: string) => void;
+  onDraftFailed?: (payload: LiteSubmitPayload) => void;
 }
 
 interface TurnDisplay {
@@ -65,6 +70,9 @@ interface TurnRuntime {
   options: LiteTurnOptions;
   display: RefObject<TurnDisplay>;
   active: RefObject<ActiveTurn | null>;
+  pendingDraft: RefObject<LiteSubmitPayload | null>;
+  heldPreviews: RefObject<LiteSubmitPayload['images']>;
+  navEpoch: RefObject<number>;
   publish: (display: TurnDisplay) => void;
 }
 
@@ -72,14 +80,19 @@ export function useLiteTurn(options: LiteTurnOptions) {
   const [display, setDisplay] = useState<TurnDisplay>(emptyTurnDisplay);
   const displayRef = useRef(display);
   const active = useRef<ActiveTurn | null>(null);
+  const pendingDraft = useRef<LiteSubmitPayload | null>(null);
+  const heldPreviews = useRef<LiteSubmitPayload['images']>([]);
+  const navEpoch = useRef(0);
   const publish = (next: TurnDisplay) => {
     displayRef.current = next;
     setDisplay(next);
   };
-  const runtime = { options, display: displayRef, active, publish };
+  const runtime = { options, display: displayRef, active, pendingDraft, heldPreviews, navEpoch, publish };
   useEffect(() => () => {
+    navEpoch.current += 1;
     closeDetachedStream(active.current);
     active.current = null;
+    releaseTurnPreviews(pendingDraft, heldPreviews);
   }, []);
   const hasLocalTurn = active.current !== null && streamVisibleForSelection(display.stream, options.selectedSessionId);
 
@@ -101,6 +114,9 @@ function emptyTurnDisplay(): TurnDisplay {
 }
 
 function detachLiteTurn(runtime: TurnRuntime, sessionId: string | null): void {
+  runtime.navEpoch.current += 1;
+  dropPendingDraft(runtime);
+  releaseHeldPreviews(runtime);
   const current = runtime.display.current.stream;
   // A steer to an already running session can be in flight even with an idle local stream.
   const next = sessionId === null || current.ownerSessionId === null
@@ -121,23 +137,104 @@ function closeDetachedStream(active: ActiveTurn | null): void {
   active.attempt.abort.abort();
 }
 
+interface TurnOrigin {
+  sessionId: string | null;
+  targetKey: string | undefined;
+  navEpoch: number;
+}
+
 async function sendLitePrompt(runtime: TurnRuntime, payload: LiteSubmitPayload): Promise<void> {
   if (emptyLitePrompt(payload)) return;
+  const origin = captureTurnOrigin(runtime, payload);
+  runtime.pendingDraft.current = payload;
   if (shouldSteerPrompt(runtime)) {
-    await steerLiteTurn(runtime, payload, runtime.active.current);
+    await steerLiteTurn(runtime, payload, runtime.active.current, origin);
     return;
   }
   // Paint the optimistic bubble synchronously. Waiting here only happens after
   // the previous attempt has already ended or the user has asked it to stop.
   if (needsSettleWait(runtime)) {
-    await releaseSettledTurn(runtime);
-    if (blocksNewTurn(runtime)) return;
+    await waitAndStartLiteTurn(runtime, payload, origin);
+    return;
   }
-  await startLiteTurn(runtime, payload);
+  await startLiteTurn(runtime, payload, origin.sessionId);
+}
+
+function captureTurnOrigin(runtime: TurnRuntime, payload: LiteSubmitPayload): TurnOrigin {
+  return {
+    sessionId: runtime.options.selectionRef.current,
+    targetKey: payload.targetKey ?? runtime.options.getActiveTarget?.(),
+    navEpoch: runtime.navEpoch.current,
+  };
+}
+
+function liteTargetDrifted(runtime: TurnRuntime, origin: TurnOrigin): boolean {
+  if (runtime.navEpoch.current !== origin.navEpoch) return true;
+  if (runtime.options.selectionRef.current !== origin.sessionId) return true;
+  return activeTargetChanged(runtime, origin.targetKey);
+}
+
+function activeTargetChanged(runtime: TurnRuntime, originTargetKey: string | undefined): boolean {
+  if (!originTargetKey || !runtime.options.getActiveTarget) return false;
+  return runtime.options.getActiveTarget() !== originTargetKey;
+}
+
+function dropPendingPayload(runtime: TurnRuntime, payload: LiteSubmitPayload): void {
+  if (runtime.pendingDraft.current === payload) runtime.pendingDraft.current = null;
+  releaseLiteDrafts(payload.images);
+}
+
+async function waitAndStartLiteTurn(
+  runtime: TurnRuntime,
+  payload: LiteSubmitPayload,
+  origin: TurnOrigin,
+): Promise<void> {
+  await releaseSettledTurn(runtime);
+  if (liteTargetDrifted(runtime, origin)) {
+    dropPendingPayload(runtime, payload);
+    return;
+  }
+  if (blocksNewTurn(runtime)) return;
+  await startLiteTurn(runtime, payload, origin.sessionId);
 }
 
 function emptyLitePrompt(payload: LiteSubmitPayload): boolean {
-  return !payload.text.trim() && payload.images.length === 0;
+  return !litePromptHasContent(payload);
+}
+
+function litePromptHasContent(payload: LiteSubmitPayload): boolean {
+  if (payload.text.trim()) return true;
+  if (payload.images.length > 0) return true;
+  return hasStoredId(payload.imageAssetIds) || hasStoredId(payload.attachmentIds);
+}
+
+function hasStoredId(ids: readonly string[] | undefined): boolean {
+  return joinIds(ids).length > 0;
+}
+
+function mergeUploadedIds(uploaded: LiteUploadedMedia, payload: LiteSubmitPayload): LiteUploadedMedia {
+  return {
+    imageAssetIds: joinIds(uploaded.imageAssetIds, payload.imageAssetIds),
+    attachmentIds: joinIds(uploaded.attachmentIds, payload.attachmentIds),
+  };
+}
+
+function joinIds(...groups: Array<readonly string[] | undefined>): string[] {
+  return uniqueTrimmed(groups.flatMap((ids) => ids ?? []));
+}
+
+function uniqueTrimmed(ids: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const id of ids) pushTrimmedId(seen, out, id);
+  return out;
+}
+
+function pushTrimmedId(seen: Set<string>, out: string[], id: string): void {
+  const trimmed = id.trim();
+  if (!trimmed || seen.has(trimmed)) return;
+  seen.add(trimmed);
+  out.push(trimmed);
 }
 
 function shouldSteerPrompt(runtime: TurnRuntime): boolean {
@@ -168,8 +265,11 @@ async function releaseSettledTurn(runtime: TurnRuntime): Promise<void> {
   if (runtime.active.current === active) runtime.active.current = null;
 }
 
-async function startLiteTurn(runtime: TurnRuntime, payload: LiteSubmitPayload): Promise<void> {
-  const sessionId = runtime.options.selectionRef.current;
+async function startLiteTurn(
+  runtime: TurnRuntime,
+  payload: LiteSubmitPayload,
+  sessionId: string | null,
+): Promise<void> {
   const stream = beginLiteStream(runtime.display.current.stream, sessionId);
   runtime.publish({ stream, optimistic: optimisticLiteUser(sessionId, payload) });
   const attempt: TurnAttempt = {
@@ -207,7 +307,35 @@ function optimisticLiteUser(sessionId: string | null, payload: LiteSubmitPayload
   return {
     sessionId: liveTurnOwnerId(sessionId),
     text: payload.text.trim(),
-    imagePreviews: payload.images.map(({ id, dataUrl, name }) => ({ id, dataUrl, name })),
+    imagePreviews: imagePreviewsOf(payload.images),
+    mediaPreviews: clipPreviewsOf(payload.images),
+  };
+}
+
+function imagePreviewsOf(images: LiteSubmitPayload['images']): LiteOptimisticUser['imagePreviews'] {
+  return images.filter(isImageDraft).map(({ id, dataUrl, name }) => ({ id, dataUrl, name }));
+}
+
+function isImageDraft(image: LiteSubmitPayload['images'][number]): boolean {
+  if (!image.kind) return true;
+  return image.kind === 'image';
+}
+
+function clipPreviewsOf(images: LiteSubmitPayload['images']): NonNullable<LiteOptimisticUser['mediaPreviews']> {
+  return images.filter(isClipDraft).map(clipPreview);
+}
+
+function isClipDraft(image: LiteSubmitPayload['images'][number]): boolean {
+  return image.kind === 'audio' || image.kind === 'video';
+}
+
+function clipPreview(image: LiteSubmitPayload['images'][number]): NonNullable<LiteOptimisticUser['mediaPreviews']>[number] {
+  return {
+    id: image.id,
+    kind: image.kind === 'video' ? 'video' : 'audio',
+    name: image.name,
+    sizeBytes: image.sizeBytes,
+    previewUrl: image.dataUrl || undefined,
   };
 }
 
@@ -219,11 +347,12 @@ async function prepareLiteTurn(
   const sessionId = attempt.sessionId ?? await createTurnSession(runtime, attempt, payload.text);
   await runtime.options.beforePost?.(sessionId);
   assertTurnActive(runtime, attempt);
-  const assets = await uploadLiteTurnImages(sessionId, payload.images, attempt.abort.signal);
+  const uploaded = await uploadLiteTurnImages(sessionId, payload.images, attempt.abort.signal);
   assertTurnActive(runtime, attempt);
   attempt.posted = true;
-  const response = await openLiteTurnStream(sessionId, payload.text.trim(), assets, attempt.abort.signal);
+  const response = await openLiteTurnStream(sessionId, payload.text.trim(), mergeUploadedIds(uploaded, payload), attempt.abort.signal);
   attempt.connected = true;
+  parkDraftPreviews(runtime);
   return response;
 }
 
@@ -303,8 +432,7 @@ async function settleLiteTurn(runtime: TurnRuntime, attempt: TurnAttempt): Promi
   const synced = await refreshLiteTurn(runtime, attempt);
   if (!ownsTurn(runtime, attempt)) return;
   runtime.active.current = null;
-  const current = runtime.display.current;
-  runtime.publish(synced ? reconciledLiteDisplay(current) : retainedLiteDisplay(current, attempt));
+  publishSettledDisplay(runtime, synced, runtime.display.current, attempt);
 }
 
 async function refreshLiteTurn(runtime: TurnRuntime, attempt: TurnAttempt): Promise<boolean> {
@@ -342,12 +470,17 @@ function hasRetainedPaint(display: TurnDisplay): boolean {
   return display.optimistic !== null || display.stream.segments.length > 0;
 }
 
-async function steerLiteTurn(runtime: TurnRuntime, payload: LiteSubmitPayload, active: ActiveTurn | null): Promise<void> {
+async function steerLiteTurn(
+  runtime: TurnRuntime,
+  payload: LiteSubmitPayload,
+  active: ActiveTurn | null,
+  origin: TurnOrigin,
+): Promise<void> {
   const generation = runtime.display.current.stream.generation;
   try {
     const sessionId = await steerSessionId(runtime, active);
     if (settledWithoutSession(runtime, sessionId)) {
-      await resumeSettledPrompt(runtime, payload);
+      await resumeSettledPrompt(runtime, payload, origin);
       return;
     }
     await sendLiteSteer(runtime, generation, sessionId, payload);
@@ -364,10 +497,18 @@ function settledWithoutSession(runtime: TurnRuntime, sessionId: string | null): 
   return active !== null && active.attempt.ended;
 }
 
-async function resumeSettledPrompt(runtime: TurnRuntime, payload: LiteSubmitPayload): Promise<void> {
+async function resumeSettledPrompt(
+  runtime: TurnRuntime,
+  payload: LiteSubmitPayload,
+  origin: TurnOrigin,
+): Promise<void> {
   await releaseSettledTurn(runtime);
+  if (liteTargetDrifted(runtime, origin)) {
+    dropPendingPayload(runtime, payload);
+    return;
+  }
   if (blocksNewTurn(runtime)) return;
-  await startLiteTurn(runtime, payload);
+  await startLiteTurn(runtime, payload, origin.sessionId);
 }
 
 async function sendLiteSteer(
@@ -377,9 +518,10 @@ async function sendLiteSteer(
   payload: LiteSubmitPayload,
 ): Promise<void> {
   if (!steerTurnCurrent(runtime, generation, sessionId)) return;
-  const imageAssetIds = await uploadLiteTurnImages(sessionId, payload.images, runtime.active.current?.attempt.abort.signal);
+  const uploaded = await uploadLiteTurnImages(sessionId, payload.images, runtime.active.current?.attempt.abort.signal);
   if (!steerTurnCurrent(runtime, generation, sessionId)) return;
-  await steerLiteSession(sessionId, { text: payload.text.trim(), imageAssetIds });
+  await steerLiteSession(sessionId, steerLiteBody(payload.text.trim(), mergeUploadedIds(uploaded, payload)));
+  parkDraftPreviews(runtime);
   if (steerTurnCurrent(runtime, generation, sessionId)) runtime.options.onActivity(sessionId);
 }
 
@@ -406,8 +548,85 @@ function reportLiteSubmitError(
   key: 'lite.errorSendFailed' | 'lite.errorSteerFailed',
   error: unknown,
 ): void {
-  if (error instanceof LiteImageUploadError) runtime.options.onError('lite.imageUploadFailed');
-  else runtime.options.onError(key, errorDetail(error));
+  const detail = errorDetail(error);
+  runtime.options.onError(submitFailureKey(error, key, detail), detail);
+  restoreFailedDraft(runtime);
+}
+
+function publishSettledDisplay(
+  runtime: TurnRuntime,
+  synced: boolean,
+  current: TurnDisplay,
+  attempt: TurnAttempt,
+): void {
+  const display = settledDisplay(synced, current, attempt);
+  runtime.publish(display);
+  releaseIfNoOptimistic(runtime, display);
+}
+
+function settledDisplay(synced: boolean, current: TurnDisplay, attempt: TurnAttempt): TurnDisplay {
+  if (synced) return reconciledLiteDisplay(current);
+  return retainedLiteDisplay(current, attempt);
+}
+
+function releaseIfNoOptimistic(runtime: TurnRuntime, display: TurnDisplay): void {
+  if (display.optimistic) return;
+  releaseHeldPreviews(runtime);
+}
+
+function parkDraftPreviews(runtime: TurnRuntime): void {
+  const draft = runtime.pendingDraft.current;
+  runtime.pendingDraft.current = null;
+  if (!draft) return;
+  runtime.heldPreviews.current = runtime.heldPreviews.current.concat(draft.images);
+}
+
+function releaseHeldPreviews(runtime: TurnRuntime): void {
+  releaseLiteDrafts(runtime.heldPreviews.current);
+  runtime.heldPreviews.current = [];
+}
+
+function dropPendingDraft(runtime: TurnRuntime): void {
+  const draft = runtime.pendingDraft.current;
+  runtime.pendingDraft.current = null;
+  if (!draft) return;
+  releaseLiteDrafts(draft.images);
+}
+
+function releaseTurnPreviews(
+  pending: RefObject<LiteSubmitPayload | null>,
+  held: RefObject<LiteSubmitPayload['images']>,
+): void {
+  releaseLiteDrafts(pendingImages(pending.current));
+  releaseLiteDrafts(held.current);
+  pending.current = null;
+  held.current = [];
+}
+
+function pendingImages(payload: LiteSubmitPayload | null): LiteSubmitPayload['images'] {
+  if (!payload) return [];
+  return payload.images;
+}
+
+function restoreFailedDraft(runtime: TurnRuntime): void {
+  const draft = runtime.pendingDraft.current;
+  if (!draft) return;
+  runtime.options.onDraftFailed?.(draft);
+}
+
+function submitFailureKey(
+  error: unknown,
+  key: 'lite.errorSendFailed' | 'lite.errorSteerFailed',
+  detail: string,
+): 'lite.imageUploadFailed' | 'lite.errorSendFailed' | 'lite.errorSteerFailed' {
+  if (!(error instanceof LiteImageUploadError)) return key;
+  if (hasUploadDetail(detail)) return 'lite.errorSendFailed';
+  return 'lite.imageUploadFailed';
+}
+
+function hasUploadDetail(detail: string): boolean {
+  if (!detail) return false;
+  return detail !== 'LiteImageUploadError';
 }
 
 async function stopLiteGeneration(runtime: TurnRuntime): Promise<void> {

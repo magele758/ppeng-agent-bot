@@ -1,5 +1,6 @@
 import { withAttachmentContent } from '../ingestion/message-attachments.js';
 import { resolveIngestionSettings } from '../ingestion/settings.js';
+import type { MediaExecBinary } from '../media/video-processor.js';
 /**
  * Product view ports around A's prepareRichView / fold budget.
  */
@@ -17,6 +18,11 @@ import {
   selectEpisodicMessages,
   selectEpisodicMessagesWithCognitiveState
 } from '../model/episodic-selection.js';
+import { planModelFallback } from '../model/fallback-chain.js';
+import {
+  mediaDescriptorForAdapter, resolveModelMediaDescriptor, type ModelMediaDescriptor, type ModelProvidersStore
+} from '../model/provider-catalog.js';
+import { resolveModelRoute } from '../model/registry-router.js';
 import type { ImageAssetRecord, ModelAdapter, SessionMessage, SessionRecord } from '../types.js';
 import { annotateRetiredToolParts, messagesMayNeedRetiredAnnotation } from '../dyn-tools/annotate-retired.js';
 import { readDynToolSettings } from '../dyn-tools/settings.js';
@@ -25,6 +31,10 @@ import { microCompactMessages, type SurfaceNode } from '@ppeng/agent-loop/sessio
 import { coordinatorViewOf } from '../bots/concurrent-fork.js';
 import { hasRevokedSharedContext, sealSharedExposure, sharedMessageVisible } from '../bots/shared-context-isolation.js';
 import { projectA2uiMessagesForModel, replaySessionA2uiMetadata, resolveA2uiSourceMessages } from '../a2ui/surface-state.js';
+import {
+  attachImageVisualSummary, canSendMediaNatively, mediaDescriptorForView, nativeMediaRequirements,
+  projectMediaForModel, type MediaProjectionStore
+} from './media-projection.js';
 import {
   applyOptionalFoldBudget as applyOptionalFoldBudgetA,
   capRollingSummaryText,
@@ -68,6 +78,13 @@ export interface PrepareViewHost {
   promptBuilder: {
     lastCognitivePhaseBySession: Map<string, { phase: string; confidence: number }>;
   };
+  /** Directory that holds attachment bytes and media derivation sidecars. */
+  stateDir?: string;
+  mediaSignal?(sessionId: string): AbortSignal | undefined;
+  /** Test seam for speech-to-text. Production uses global fetch. */
+  mediaFetch?: typeof fetch;
+  /** Test seam for ffmpeg/ffprobe. Production probes the real binaries. */
+  mediaExecBinary?: MediaExecBinary;
 }
 
 function annotateGoalHistory(host: PrepareViewHost,session: SessionRecord,message:SessionMessage):SessionMessage {
@@ -141,7 +158,12 @@ function surfaceUpdateSources(host: PrepareViewHost, session: SessionRecord, sco
   });
 }
 
-function persistA2uiProjection(host: PrepareViewHost, session: SessionRecord, scoped: SessionMessage[]): SessionRecord {
+function prepareA2uiProjection(
+  host: PrepareViewHost,
+  session: SessionRecord,
+  scoped: SessionMessage[],
+  readOnly: boolean
+): SessionRecord {
   const latest = host.store.getSession?.(session.id) ?? session;
   const updates = scoped.filter(hasSurfaceUpdate);
   const hasCompacted =
@@ -154,11 +176,11 @@ function persistA2uiProjection(host: PrepareViewHost, session: SessionRecord, sc
   const existing = latest.metadata ?? {};
   const metadata = replaySessionA2uiMetadata(existing, surfaceUpdateSources(host, latest, candidates));
   if (metadata === existing) return latest;
-  host.store.updateSession?.(session.id, { metadata });
+  if (!readOnly) host.store.updateSession?.(session.id, { metadata });
   return { ...latest, metadata };
 }
 
-function currentQuotedImages(messages: SessionMessage[], loadOriginal: (id: string) => SessionMessage | undefined) {
+function currentQuotedImages(messages: readonly SessionMessage[], loadOriginal: (id: string) => SessionMessage | undefined) {
   const request = messages.findLast(message => message.role === 'user' && !isToolMediaObservationMessage(message));
   if (!request?.replyTo) return undefined;
   const targetId = request.replyTo.messageId;
@@ -169,13 +191,13 @@ function currentQuotedImages(messages: SessionMessage[], loadOriginal: (id: stri
 }
 
 function imageAssetForView(
-  host: PrepareViewHost,
+  store: Pick<PrepareViewHost['store'], 'getImageAsset'>,
   sessionId: string,
   id: string,
   message: SessionMessage | undefined,
   quote: ReturnType<typeof currentQuotedImages>
 ): ImageAssetRecord | undefined {
-  const asset = host.store.getImageAsset(id);
+  const asset = store.getImageAsset(id);
   if (asset?.retentionTier === 'cold' && asset.sessionId === sessionId && quote && quote.requestId === message?.id && quote.imageIds.has(id)) {
     // A deliberate quote retrieves the image for this request without changing storage retention.
     return { ...asset, retentionTier: 'hot' };
@@ -183,17 +205,61 @@ function imageAssetForView(
   return asset;
 }
 
+/** Keep raw media in the prepared view when an eligible turn candidate can carry it. */
+export function nativeMediaProjectionDescriptor(
+  store: MediaProjectionStore & Pick<PrepareViewHost['store'], 'getImageAsset' | 'readHistoryById'>,
+  session: SessionRecord,
+  messages: readonly SessionMessage[],
+  env: NodeJS.ProcessEnv,
+  preferred?: ModelMediaDescriptor
+): ModelMediaDescriptor | undefined {
+  if (!nativeMediaRequirements(messages).some(modality => modality === 'audio' || modality === 'video')) return undefined;
+  if (typeof store.getDaemonControl !== 'function') return undefined;
+  const quote = currentQuotedImages(messages, id => {
+    const original = store.readHistoryById?.(session.id, id);
+    return original && sharedMessageVisible(store, session.id, original) ? original : undefined;
+  });
+  // Rich-view preparation replaces missing and cold image refs with text.
+  const routable = messages.map(message => {
+    const parts = message.parts.filter(part => {
+      if (part.type !== 'image' || part.source) return true;
+      const asset = imageAssetForView(store, session.id, part.assetId, message, quote);
+      return asset !== undefined && asset.retentionTier !== 'cold';
+    });
+    return parts.length === message.parts.length ? message : { ...message, parts };
+  });
+  const requiredModalities = nativeMediaRequirements(routable);
+  const options = { store: store as unknown as ModelProvidersStore, session, env };
+  const descriptor = preferred ?? resolveModelMediaDescriptor(options.store, session, env);
+  const acceptsMedia = (candidate: ModelMediaDescriptor | undefined): candidate is ModelMediaDescriptor =>
+    candidate !== undefined && canSendMediaNatively(store, session.id, routable, candidate);
+  if (acceptsMedia(descriptor)) return mediaDescriptorForView(descriptor, routable);
+
+  const route = resolveModelRoute({ ...options, requiredModalities });
+  if (route.rolePinFailed) return undefined;
+  const native = route.candidates.map(mediaDescriptorForAdapter).find(acceptsMedia);
+  if (native) return mediaDescriptorForView(native, routable);
+  if (route.decisions.some(decision => decision.data?.rolePinned === true)) return undefined;
+
+  const chain = planModelFallback({
+    ...options, primary: route.primary, primaryRef: route.primaryRef ?? null, requiredModalities
+  });
+  const backup = chain?.candidates.map(({ adapter }) => mediaDescriptorForAdapter(adapter)).find(acceptsMedia);
+  return backup && mediaDescriptorForView(backup, routable);
+}
+
 export async function prepareMessagesForModel(
   host: PrepareViewHost,
   session: SessionRecord,
-  messages: SessionMessage[]
+  messages: SessionMessage[],
+  { readOnly = false, env = process.env }: { readOnly?: boolean; env?: NodeJS.ProcessEnv } = {}
 ): Promise<SessionMessage[]> {
   const dynSettings = readDynToolSettings(host.store);
   const mayNeedRetired =
     dynSettings.enabled || messagesMayNeedRetiredAnnotation(messages, session);
-  sealSharedExposure(host.store,session.id,messages);
+  if (!readOnly) sealSharedExposure(host.store, session.id, messages);
   const scoped=messages.filter(message=>sharedMessageVisible(host.store,session.id,message));
-  const effectiveSession = persistA2uiProjection(host, session, scoped);
+  const effectiveSession = prepareA2uiProjection(host, session, scoped, readOnly);
   const budget = resolveHistoryTokenBudget('RAW_AGENT_EPISODIC_TOKEN_BUDGET', host.turnShapeBySession.get(session.id) ?? {});
   const attached = withAttachmentContent(scoped, session.id, host.store, budget, {
     cardMaxTokens: resolveIngestionSettings(host.store as Parameters<typeof resolveIngestionSettings>[0]).attachmentCardMaxTokens
@@ -207,8 +273,15 @@ export async function prepareMessagesForModel(
   const ordered = placeCompactSummaryBeforeHistory(
     coordinatorViewOf(session, embedReplyQuotes(foreground, loadOriginal))
   );
-  const view = prepareRichView(session, ordered, {
-    getImageAsset: (id, message) => imageAssetForView(host, session.id, id, message, quote),
+  const descriptor = readOnly ? undefined : nativeMediaProjectionDescriptor(host.store, session, ordered, env);
+  const projected = await projectMediaForModel({
+    store: host.store as MediaProjectionStore,
+    stateDir: host.stateDir,
+    mediaFetch: host.mediaFetch,
+    mediaExecBinary: host.mediaExecBinary
+  }, session, ordered, env, { readOnly, descriptor, signal: readOnly ? undefined : host.mediaSignal?.(session.id) });
+  const view = prepareRichView(session, projected, {
+    getImageAsset: (id, message) => imageAssetForView(host.store, session.id, id, message, quote),
     annotateRetired: (msgs, sess) => {
       if (!mayNeedRetired) return msgs;
       const dynStore = tryCreateDynToolStore(host.store as Parameters<typeof tryCreateDynToolStore>[0]);
@@ -220,7 +293,7 @@ export async function prepareMessagesForModel(
     microCompact: resolveMicroCompactConfig({ store: host.store, env: process.env }),
     emitTrace: (sessionId, event) => host.emitTrace(sessionId, event)
   });
-  const orderedView = placeCompactSummaryBeforeHistory(view);
+  const orderedView = attachImageVisualSummary(session, placeCompactSummaryBeforeHistory(view));
   const revoked = hasRevokedSharedContext(host.store, session.id);
   return projectA2uiMessagesForModel(effectiveSession, orderedView, {
     replaySurfaceUpdates: false,

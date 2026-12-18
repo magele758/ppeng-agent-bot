@@ -5,11 +5,13 @@ import type { ChangeEvent, ClipboardEvent, FormEvent, KeyboardEvent, MutableRefO
 import { COMPOSITION_ENTER_GUARD_MS, decideComposerEnter } from '@/lib/composer-enter';
 import { useI18n } from '@/lib/i18n';
 import type { MessageKey } from '@/lib/i18n';
-import { LITE_IMAGE_ACCEPT } from '@/lib/lite/session-list';
+import { MEDIA_FILE_ACCEPT } from '@/lib/media-utils';
 import type { LiteModelCatalogState, LitePendingImage, LiteSubmitPayload } from '@/lib/lite/types';
 import type { ModelRef } from '@/lib/model-providers';
 import type { ApprovalItem } from '@/lib/types';
+import { PendingMediaPreviewStrip } from '../MediaPartPlayer';
 import { RealtimeVoiceDock, RealtimeVoiceTrigger } from '../RealtimeVoiceBar';
+import { VoiceNoteButton } from '../VoiceNoteButton';
 import { LiteApprovalCard } from './LiteApprovalCard';
 import { LiteIcon } from './LiteIcons';
 import { LiteModelPicker } from './LiteModelPicker';
@@ -21,19 +23,28 @@ import {
   composerSendMode,
   errorAfterImageRemoval,
   imageProblemKey,
-  ingestComposerFiles,
   liteComposerApprovals,
   liteEnterState,
   litePickerLocked,
   mergePendingImages,
   nextImageId,
-  pastedImageFiles,
   remainingImageSlots,
   runLiteDecision,
   submitLiteDraft,
   withoutImage,
   type LiteCompositionFlags,
 } from './lite-composer-state';
+import {
+  applyRestoredDraft,
+  dropLiteFiles,
+  pastedMediaFiles,
+  releaseLiteDrafts,
+  releaseLitePreview,
+  showLiteDrag,
+  stageComposerFiles,
+  toPendingItems,
+  type LiteDraftToken,
+} from './lite-media-draft';
 
 export interface LiteComposerProps {
   busy: boolean;
@@ -49,6 +60,9 @@ export interface LiteComposerProps {
   sessionId?: string | null;
   onVoiceSessionCreated?: (sessionId: string) => void;
   onTranscriptPersisted?: (transcript: string) => void;
+  restoreDraft?: LiteDraftToken | null;
+  /** Restores `restoreDraft` only when this matches `restoreDraft.targetKey`. */
+  activeTargetKey?: string;
 }
 
 interface DraftIngestRefs {
@@ -62,7 +76,7 @@ interface DraftIngestRefs {
  * this component then clears the draft. While `busy`, the same submit is a steer.
  */
 export function LiteComposer(props: LiteComposerProps) {
-  const draft = useLiteDraft(props.onSubmit);
+  const draft = useLiteDraft(props.onSubmit, props.restoreDraft, props.activeTargetKey);
   return (
     <section className="lite-composer-dock" data-busy={busyFlag(props.busy)}>
       <RealtimeVoiceDock
@@ -118,6 +132,9 @@ interface LiteDraft {
   setText: (value: string) => void;
   images: LitePendingImage[];
   imageError: MessageKey | null;
+  dragOver: boolean;
+  setDragOver: (active: boolean) => void;
+  previewItems: ReturnType<typeof toPendingItems>;
   submit: () => void;
   onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
   onPaste: (event: ClipboardEvent<HTMLTextAreaElement>) => void;
@@ -127,20 +144,32 @@ interface LiteDraft {
   onCompositionEnd: () => void;
 }
 
-function useLiteDraft(onSubmit: (payload: LiteSubmitPayload) => void | Promise<void>): LiteDraft {
+function useLiteDraft(
+  onSubmit: (payload: LiteSubmitPayload) => void | Promise<void>,
+  restoreDraft: LiteDraftToken | null | undefined,
+  activeTargetKey = '',
+): LiteDraft {
   const [text, setText] = useState('');
   const [images, setImages] = useState<LitePendingImage[]>([]);
   const [imageError, setImageError] = useState<MessageKey | null>(null);
+  const [dragOver, setDragOver] = useState(false);
   const composition = useCompositionGuard();
   const idRef = useRef(0);
   const imagesRef = useRef<LitePendingImage[]>([]);
   const versionRef = useRef(0);
-  useEffect(() => () => { versionRef.current += 1; }, []);
-  const refs: DraftIngestRefs = { id: idRef, images: imagesRef, version: versionRef };
+  const seenRestore = useRef(0);
   const applyImages = (next: LitePendingImage[]) => {
     imagesRef.current = next;
     setImages(next);
   };
+  useEffect(() => () => {
+    versionRef.current += 1;
+    releaseLiteDrafts(imagesRef.current);
+  }, []);
+  useEffect(() => {
+    applyRestoredDraft(restoreDraft, activeTargetKey, seenRestore, setText, applyImages, versionRef);
+  }, [restoreDraft, activeTargetKey]);
+  const refs: DraftIngestRefs = { id: idRef, images: imagesRef, version: versionRef };
   const submit = () => submitComposerDraft({
     text,
     images: imagesRef.current,
@@ -156,6 +185,7 @@ function useLiteDraft(onSubmit: (payload: LiteSubmitPayload) => void | Promise<v
   };
   const onFiles = (files: readonly File[]) => addIncoming(files, refs, applyImages, setImageError);
   const removeImage = (id: string) => {
+    releaseLitePreview(imagesRef.current, id);
     applyImages(withoutImage(imagesRef.current, id));
     setImageError(errorAfterImageRemoval);
   };
@@ -164,6 +194,9 @@ function useLiteDraft(onSubmit: (payload: LiteSubmitPayload) => void | Promise<v
     setText,
     images,
     imageError,
+    dragOver,
+    setDragOver,
+    previewItems: toPendingItems(images),
     submit,
     onKeyDown,
     onPaste,
@@ -228,9 +261,14 @@ function ComposerShell({
     <form
       className="lite-composer"
       data-send-mode={composerSendMode(busy)}
+      data-testid="lite-composer-drop"
+      onDragOver={(event) => showLiteDrag(event, draft.setDragOver)}
+      onDragLeave={() => draft.setDragOver(false)}
+      onDrop={(event) => dropLiteFiles(event, draft.onFiles, draft.setDragOver)}
       onSubmit={(event) => submitComposerForm(event, draft.submit)}
     >
-      <AttachmentRow images={draft.images} removeLabel={t('lite.removeImage')} onRemove={draft.removeImage} />
+      <LiteDropHint active={draft.dragOver} />
+      <PendingMediaPreviewStrip items={draft.previewItems} onRemove={draft.removeImage} />
       <textarea
         className="lite-composer__textarea"
         value={draft.text}
@@ -250,6 +288,7 @@ function ComposerShell({
         modelState={modelState}
         locked={locked}
         attachLabel={t('lite.attachImage')}
+        uploadLabel={t('media.composer.uploadMedia')}
         sendLabel={sendLabel}
         stopLabel={t('lite.stop')}
         onSelectModel={onSelectModel}
@@ -267,6 +306,7 @@ function ComposerFooter(props: {
   modelState: LiteModelCatalogState;
   locked: boolean;
   attachLabel: string;
+  uploadLabel: string;
   sendLabel: string;
   stopLabel: string;
   onSelectModel: (ref: ModelRef) => void;
@@ -276,7 +316,8 @@ function ComposerFooter(props: {
   return (
     <div className="lite-composer__footer">
       <div className="lite-composer__left">
-        <AttachControl fileRef={fileRef} label={props.attachLabel} onFiles={props.draft.onFiles} />
+        <AttachControl fileRef={fileRef} label={props.attachLabel} title={props.uploadLabel} onFiles={props.draft.onFiles} />
+        <VoiceNoteButton disabled={props.busy} onRecorded={(file) => props.draft.onFiles([file])} />
         <RealtimeVoiceTrigger />
         <LiteModelPicker modelState={props.modelState} locked={props.locked} onSelect={props.onSelectModel} />
       </div>
@@ -354,13 +395,21 @@ function AttachmentChip({
   );
 }
 
+function LiteDropHint({ active }: { active: boolean }) {
+  const { t } = useI18n();
+  if (!active) return null;
+  return <p className="lite-drop-hint" data-testid="lite-drop-hint">{t('media.composer.dropRelease')}</p>;
+}
+
 function AttachControl({
   fileRef,
   label,
+  title,
   onFiles,
 }: {
   fileRef: MutableRefObject<HTMLInputElement | null>;
   label: string;
+  title: string;
   onFiles: (files: readonly File[]) => void;
 }) {
   return (
@@ -369,6 +418,7 @@ function AttachControl({
         type="button"
         className="lite-btn lite-btn--ghost lite-btn--icon"
         aria-label={label}
+        title={title}
         onClick={() => fileRef.current?.click()}
       >
         <LiteIcon name="paperclip" />
@@ -377,8 +427,9 @@ function AttachControl({
         ref={fileRef}
         className="lite-sr-only"
         type="file"
-        accept={LITE_IMAGE_ACCEPT}
+        accept={MEDIA_FILE_ACCEPT}
         multiple
+        data-testid="lite-media-file"
         aria-label={label}
         onChange={(event) => takeFileInput(event, onFiles)}
       />
@@ -447,7 +498,7 @@ function enterKey(event: KeyboardEvent<HTMLTextAreaElement>) {
 }
 
 function onDraftPaste(event: ClipboardEvent<HTMLTextAreaElement>, upload: (files: File[]) => void): void {
-  const files = pastedImageFiles(event.clipboardData);
+  const files = pastedMediaFiles(event.clipboardData);
   if (files.length === 0) return;
   event.preventDefault();
   upload(files);
@@ -471,48 +522,23 @@ function addIncoming(
   setImageError: (value: MessageKey | null) => void,
 ): void {
   if (files.length === 0) return;
-  void ingestAndStore(files, refs, applyImages, setImageError);
+  storeStagedFiles(files, refs, applyImages, setImageError);
 }
 
-async function ingestAndStore(
+function storeStagedFiles(
   files: readonly File[],
   refs: DraftIngestRefs,
   applyImages: (next: LitePendingImage[]) => void,
   setImageError: (value: MessageKey | null) => void,
-): Promise<void> {
-  const version = refs.version.current;
-  const remaining = remainingImageSlots(refs.images.current.length);
-  const batch = await ingestComposerFiles(files, remaining, readFileAsDataUrl, () => takeImageId(refs.id));
-  if (refs.version.current !== version) return;
+): void {
+  const batch = stageComposerFiles(files, remainingImageSlots(refs.images.current.length), () => takeImageId(refs.id));
   const merged = mergePendingImages(refs.images.current, batch.images);
   applyImages(merged.images);
-  setImageError(imageProblemKey({ ...batch, limitReached: batch.limitReached || merged.limitReached }));
+  setImageError(imageProblemKey(stagedFlags(batch, merged.limitReached)));
 }
 
-function readFileAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolveReadResult(reader.result, resolve, reject);
-    reader.onerror = () => reject(readError(reader.error));
-    reader.readAsDataURL(file);
-  });
-}
-
-function resolveReadResult(
-  result: string | ArrayBuffer | null,
-  resolve: (value: string) => void,
-  reject: (error: Error) => void,
-): void {
-  if (typeof result === 'string' && result.length > 0) {
-    resolve(result);
-    return;
-  }
-  reject(new Error('read-failed'));
-}
-
-function readError(error: DOMException | null): Error {
-  if (error) return error;
-  return new Error('read-failed');
+function stagedFlags(batch: { unsupportedType: boolean; tooLarge: boolean; limitReached: boolean; readFailed: boolean }, limitReached: boolean) {
+  return { ...batch, limitReached: batch.limitReached || limitReached };
 }
 
 function takeImageId(idRef: MutableRefObject<number>): string {

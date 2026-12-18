@@ -126,6 +126,51 @@ export {
 
 export { updateTaskContract, contractAppendix, type TaskContract } from './session/task-contract.js';
 
+export {
+  MEDIA_SETTINGS_KEY,
+  defaultMediaSettings,
+  hasPersistedMediaSettings,
+  normalizeMediaSettings,
+  readMediaSettings,
+  redactMediaSettings,
+  writeMediaSettings,
+  type MediaSettings,
+  type MediaSettingsPatch,
+  type MediaSettingsStore
+} from './media/settings.js';
+export type {
+  AudioTranscriptDerivation,
+  AudioTranscriptSegment,
+  GeminiFileDerivation,
+  ImageNormalizedDerivation,
+  MediaDerivationKind,
+  MediaDerivationRecord,
+  MediaRuntimeCapabilitiesStatus,
+  VideoBundleDerivation,
+  VideoKeyframeEntry
+} from './media/types.js';
+export {
+  AudioSttNotConfiguredError,
+  isSttConfigured,
+  ImageIntegrityRejectedError,
+  VideoProcessorUnavailableError,
+  normalizeImageForModel,
+  probeMediaTools,
+  processVideoForFallback,
+  resolveDefaultSttFallbackEndpoint,
+  transcribeAudioFile,
+  uploadOrReuseGeminiFile
+} from './media/index.js';
+export { MediaDerivationStore, ensureMediaDerivationSchema } from './stores/media-derivation-store.js';
+export {
+  parseMediaProfile,
+  resolveModelInputModalities,
+  resolveModelMediaDescriptor,
+  resolveModelMediaDescriptorForRef,
+  supportsModelInputModalities
+} from './model/provider-catalog.js';
+export { isImageProcessingAvailable } from './image-assets.js';
+
 export {LearningService} from './learning/service.js';
 export {SourceLedger} from './learning/sources.js';
 export {StepInboxStore} from './session/step-inbox.js';

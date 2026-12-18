@@ -18,6 +18,7 @@ import type {
   AgentSpec,
   ApprovalRecord,
   ImageAssetRecord,
+  MediaPart,
   MessagePart,
   ModelAdapter,
   ModelStreamChunk,
@@ -129,6 +130,8 @@ export interface TurnKernelHost {
   prepareMessagesForModel(session: SessionRecord, messages: SessionMessage[]): Promise<SessionMessage[]>;
   applyOptionalFoldBudget(session: SessionRecord, folded: SessionMessage[]): SessionMessage[];
   resolveImageDataUrl(assetId: string, sessionId: string): Promise<string | undefined>;
+  /** Inline data URL or Gemini file URI for image, audio, and video. Cross-session assets return undefined. */
+  resolveMediaDataUrl?(part: MediaPart, sessionId: string, signal?: AbortSignal): Promise<string | undefined>;
   runTurnWithRetries(
     input: ModelTurnInput & { signal?: AbortSignal },
     onStream?: (chunk: ModelStreamChunk) => void

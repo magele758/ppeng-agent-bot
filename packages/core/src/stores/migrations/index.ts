@@ -9,6 +9,7 @@ import { ensureBotRoomSchema } from '../../rooms/index.js';
 import { ensureRoutineHealthSchema } from '../../cron/routine-health.js';
 import { ensureRoutineSchema } from '../../cron/routine-runtime.js';
 import { ensureDurableWaitSchema } from '../../waits/store.js';
+import { ensureMediaDerivationSchema } from '../media-derivation-store.js';
 /**
  * Versioned schema migrations for the runtime SQLite database.
  *
@@ -1195,6 +1196,7 @@ export function ensureAuxSchemas(db: DatabaseSync): void {
   ensureDurableWaitSchema(db);
   ensureBotDefinitionOwnerSchema(db);
   ensureBotFunctionalGroupSchema(db);
+  ensureMediaDerivationSchema(db);
 }
 
 export function applyMigrations(db: DatabaseSync): void {

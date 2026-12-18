@@ -1,12 +1,24 @@
 import { loginFailureLocksLab } from '@/lib/api';
-import { createLiteChatSession, uploadLiteImageBase64 } from '@/lib/lite/api';
+import { createLiteChatSession, liteUploadBlob, uploadLiteAttachmentStream } from '@/lib/lite/api';
 import { isTerminalSseEvent } from '@/lib/lite/stream-reducer';
 import type { LitePendingImage, LiteSsePayload } from '@/lib/lite/types';
 import type { ModelRef } from '@/lib/model-providers';
+import type { StreamUploadResult } from '@/lib/attachment-upload';
 import type { SessionSummary } from '@/lib/types';
 import { feedSseBuffer } from '@/lib/sse';
+import { uploadFailureMessage } from '../../lib/lite/upload-result.ts';
 
-export class LiteImageUploadError extends Error {}
+export class LiteImageUploadError extends Error {
+  constructor(message = '') {
+    super(message);
+    this.name = 'LiteImageUploadError';
+  }
+}
+
+export interface LiteUploadedMedia {
+  imageAssetIds: string[];
+  attachmentIds: string[];
+}
 
 export function createLiteTurnSession(
   input: { title: string; modelRef?: ModelRef | null },
@@ -19,17 +31,61 @@ export async function uploadLiteTurnImages(
   sessionId: string,
   images: readonly LitePendingImage[],
   signal?: AbortSignal,
-): Promise<string[]> {
+): Promise<LiteUploadedMedia> {
   try {
-    const assets = await Promise.all(images.map((image) => uploadLiteTurnImage(sessionId, image, signal)));
-    return assets.map((asset) => asset.id);
-  } catch {
-    throw new LiteImageUploadError();
+    const uploaded = await Promise.all(images.map((image) => uploadLiteTurnImage(sessionId, image, signal)));
+    return collectUploaded(uploaded.map(uploadedIds));
+  } catch (error) {
+    if (isAbortError(error)) throw error;
+    throw new LiteImageUploadError(errorText(error));
   }
 }
 
+function isAbortError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  return (error as { name?: string }).name === 'AbortError';
+}
+
+function errorText(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  return '';
+}
+
 function uploadLiteTurnImage(sessionId: string, image: LitePendingImage, signal?: AbortSignal) {
-  return callWithSignal(uploadLiteImageBase64, [sessionId, image] as const, signal);
+  return uploadLiteAttachmentStream(sessionId, liteUploadBlob(image), image.name || 'upload.bin', image.mimeType, signal);
+}
+
+function uploadedIds(result: StreamUploadResult): { imageAssetId: string; attachmentId: string } {
+  assertAcceptedUpload(result);
+  return {
+    imageAssetId: result.imageAsset?.id || result.attachment.imageAssetId || '',
+    attachmentId: result.attachment.id,
+  };
+}
+
+function assertAcceptedUpload(result: StreamUploadResult): void {
+  const reason = uploadFailureMessage(result);
+  if (reason) throw new Error(reason);
+}
+
+function collectUploaded(rows: Array<{ imageAssetId: string; attachmentId: string }>): LiteUploadedMedia {
+  return {
+    imageAssetIds: rows.map((row) => row.imageAssetId).filter(Boolean),
+    attachmentIds: rows.map((row) => row.attachmentId).filter(Boolean),
+  };
+}
+
+export function liteStreamBody(message: string, uploaded: LiteUploadedMedia): { message: string; imageAssetIds: string[]; attachmentIds?: string[] } {
+  return { message, imageAssetIds: uploaded.imageAssetIds, ...idFields('attachmentIds', uploaded.attachmentIds) };
+}
+
+export function steerLiteBody(text: string, uploaded: LiteUploadedMedia): { text: string; imageAssetIds: string[]; attachmentIds?: string[] } {
+  return { text, imageAssetIds: uploaded.imageAssetIds, ...idFields('attachmentIds', uploaded.attachmentIds) };
+}
+
+function idFields(key: 'attachmentIds', ids: string[]): { attachmentIds?: string[] } {
+  if (ids.length === 0) return {};
+  return { [key]: ids };
 }
 
 function callWithSignal<A extends unknown[], T>(
@@ -45,13 +101,13 @@ function callWithSignal<A extends unknown[], T>(
 export async function openLiteTurnStream(
   sessionId: string,
   message: string,
-  imageAssetIds: string[],
+  uploaded: LiteUploadedMedia,
   signal: AbortSignal,
 ): Promise<Response> {
   const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/stream`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ message, imageAssetIds }),
+    body: JSON.stringify(liteStreamBody(message, uploaded)),
     signal,
   });
   if (!response.ok) await throwStreamRequestError(response);

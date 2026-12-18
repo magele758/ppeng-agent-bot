@@ -158,13 +158,18 @@ function expandedNotice(row: AttachmentRecord, expanded: boolean): string {
   return row.structure?.truncated ? 'opening preview included in this turn' : 'full text included in this turn';
 }
 
+function entryKind(row: AttachmentRecord): string {
+  if (row.kind === 'audio' || row.kind === 'video') return row.kind;
+  return row.imageAssetId ? 'image' : row.kind;
+}
+
 function entryLine(
   row: AttachmentRecord,
   index: number,
   version: string | undefined,
   expanded: boolean
 ): string {
-  const kind = row.imageAssetId ? 'image' : row.kind;
+  const kind = entryKind(row);
   const head = `${index + 1}. id=${row.id} "${clip(row.fileName, 60)}" ${kind} ${formatBytes(row.sizeBytes)}${version ? ` ${version}` : ''}`;
   const summary = structureSummary(row.structure, row.status, row.statusReason);
   const tail = [summary, expandedNotice(row, expanded)].filter(Boolean).join(' · ');
