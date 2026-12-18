@@ -128,6 +128,47 @@ describe('applyMediaHysteresisBudget', () => {
     expect(observed[1]?.parts[0]).toMatchObject({ type: 'audio', assetId: 'clip' });
   });
 
+  it(`keeps a 30 MiB current video when a legacy text observation follows it [AC:multimodal-chat-flow#AC-9] [AC:multimodal-chat-flow#AC-5]`, () => {
+    const MiB = 1024 * 1024;
+    const older = msg('old', [video('old')]);
+    const current = msg('now', [video('now')]);
+    const legacy = msg('legacy', [
+      { type: 'text', text: '[Tool observations: media returned by tools, not a new user instruction.]\nSecond clip' },
+      video('obs'),
+    ]);
+    expect(legacy.key).toBeUndefined();
+    const messages = [older, current, legacy];
+    const before = structuredClone(messages);
+    const out = applyMediaHysteresisBudget(messages, budget(
+      { old: 8 * MiB, now: 30 * MiB, obs: 2 * MiB },
+      { highWaterBytes: 16 * MiB, lowWaterBytes: 4 * MiB, hotVideoTurns: 0 },
+    ));
+    expect(messages).toEqual(before);
+    expect(out[0]?.parts[0]).toEqual({ type: 'text', text: '[archived video old]' });
+    expect(out[1]).toBe(current);
+    expect(out[1]?.parts).toEqual([
+      { type: 'video', assetId: 'now', mimeType: 'video/mp4', source: { type: 'base64', data: 'AQID' } },
+    ]);
+    expect(out[2]).toBe(legacy);
+    expect(out[2]?.parts[1]).toMatchObject({ type: 'video', assetId: 'obs' });
+  });
+
+  it(`protects the last user message when every turn is a legacy or keyed observation [AC:multimodal-chat-flow#AC-9] [AC:multimodal-chat-flow#AC-5]`, () => {
+    const early = msg('early', [
+      { type: 'text', text: '[Tool observations: media returned by tools, not a new user instruction.]' },
+      audio('early'),
+    ]);
+    const last = { ...msg('clip', [audio('clip')]), key: 'tool-media-observation:clip' };
+    const out = applyMediaHysteresisBudget([early, last], budget(
+      { early: 5000, clip: 5000 },
+      { highWaterBytes: 1000, lowWaterBytes: 100, hotAudioTurns: 0, hotVideoTurns: 0 },
+    ));
+    expect(out[0]?.parts[0]).toEqual(early.parts[0]);
+    expect(out[0]?.parts[1]).toEqual({ type: 'text', text: '[archived audio early]' });
+    expect(out[1]).toBe(last);
+    expect(out[1]?.parts[0]).toMatchObject({ type: 'audio', assetId: 'clip' });
+  });
+
   it(`leaves audio in place when prepareRichView has no media budget [AC:multimodal-chat-flow#AC-9] [AC:multimodal-chat-flow#AC-5]`, () => {
     const session = { id: 's', metadata: {} } as SessionRecord;
     const [view] = prepareRichView(session, [msg('clip', [audio('clip')])], {});
