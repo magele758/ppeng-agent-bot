@@ -18,7 +18,7 @@ import {
   type OpenAiHttpKind
 } from './model-adapters.js';
 import { normalizeRemoteSecret } from './remote-env.js';
-import { normalizeOpenAiCompatibleBaseUrl } from './list-models.js';
+import { normalizeOpenAiCompatibleBaseUrl, summarizeModelScanError } from './list-models.js';
 import { createLogger } from '../logger.js';
 import { createModalityAwareHybridRouter } from './hybrid-router.js';
 import { withImageCompatibility, type ImageCompatibilityOptions } from './image-compatibility.js';
@@ -346,7 +346,7 @@ export function publicProvider(p: ModelProvider, source: PublicModelProvider['so
       mediaProfile: m.mediaProfile
     })),
     scannedAt: p.scannedAt,
-    scanError: p.scanError,
+    scanError: summarizeModelScanError(p.scanError),
     createdAt: p.createdAt,
     updatedAt: p.updatedAt,
     source
@@ -438,7 +438,7 @@ export function normalizeProvider(raw: Partial<ModelProvider> | null | undefined
     mediaProfile: parseMediaProfile(raw.mediaProfile),
     models: kind === 'heuristic' ? [{ id: 'heuristic', enabled: true }] : normalizeModels(raw.models),
     scannedAt: typeof raw.scannedAt === 'string' ? raw.scannedAt : undefined,
-    scanError: typeof raw.scanError === 'string' && raw.scanError.trim() ? raw.scanError.trim() : undefined,
+    scanError: summarizeModelScanError(raw.scanError),
     createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : ts,
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : ts
   };

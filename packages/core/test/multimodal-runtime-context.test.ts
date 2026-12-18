@@ -1,26 +1,32 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { writeFile } from 'node:fs/promises';
+import { truncate, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { AttachmentIngestService } from '../dist/ingestion/attachment-ingest-service.js';
 import { createLogger } from '../dist/logger.js';
-import { audioSttVariantKey, AudioSttNotConfiguredError } from '../dist/media/audio-stt.js';
+import {
+  audioSttVariantKey, AudioSttNotConfiguredError, isSttConfigured, resolveDefaultSttFallbackEndpoint
+} from '../dist/media/audio-stt.js';
 import { newMediaDerivationRecord } from '../dist/media/cache-port.js';
-import { writeMediaSettings } from '../dist/media/settings.js';
+import { readMediaSettings, writeMediaSettings } from '../dist/media/settings.js';
 import { videoBundleVariantKey, VideoProcessorUnavailableError, type MediaExecBinary } from '../dist/media/video-processor.js';
 import { writeModelFallbackSettings } from '../dist/model/fallback-chain.js';
 import { PromptBuilder } from '../dist/model/prompt-builder.js';
 import { publicProvider, setCatalogDefaultRef, upsertProvider } from '../dist/model/provider-catalog.js';
+import { resolveModelRoute } from '../dist/model/registry-router.js';
 import { resolveBotPrincipal } from '../dist/bots/bot-identity.js';
 import { forkOpeningParts } from '../dist/bots/fork-inheritance.js';
+import { createExtensionRegistry } from '../dist/extensions/extension-registry.js';
 import { embedReplyQuotes } from '../dist/reply-quote.js';
 import { RawAgentRuntime } from '../dist/runtime.js';
+import { autoCompactSession } from '../dist/runtime/compact-host.js';
 import { buildPreparedViewCacheTag, resolveStoredMediaDataUrl } from '../dist/runtime/l5-bindings.js';
 import { mediaPartsForAttachmentRefs } from '../dist/runtime/session-facade.js';
 import { previewSessionContextStack } from '../dist/session/context-stack.js';
 import { SqliteStateStore } from '../dist/storage.js';
 import { createBuiltinTools } from '../dist/tools/builtin-tools.js';
+import { projectMediaForModel } from '../dist/turn/media-projection.js';
 import { prepareMessagesForModel, type PrepareViewHost } from '../dist/turn/prepare-view.js';
 import type { ModelAdapter, SessionMessage, SessionRecord } from '../dist/types.js';
 
@@ -28,6 +34,7 @@ const TINY_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
   'base64'
 );
+const MP4_HEADER = Buffer.from('000000186674797069736f6d0000020069736f6d6d703432', 'hex');
 
 function openStore(t: test.TestContext, prefix: string) {
   const dir = createTempDir(t, prefix);
@@ -79,7 +86,7 @@ async function ingestMedia(dir: string, store: SqliteStateStore, sessionId: stri
   const svc = new AttachmentIngestService({ store, stateDir: dir, log: createLogger('multimodal-rt') });
   const fileName = kind === 'audio' ? 'note.wav' : 'clip.mp4';
   const mimeType = kind === 'audio' ? 'audio/wav' : 'video/mp4';
-  const body = Buffer.from(kind === 'audio' ? 'RIFFxxxxWAVE' : 'video-bytes');
+  const body = kind === 'audio' ? Buffer.from('RIFFxxxxWAVE') : MP4_HEADER;
   const saved = await svc.ingestBase64(sessionId, { dataBase64: body.toString('base64'), mimeType, fileName });
   return saved.attachment;
 }
@@ -230,11 +237,110 @@ test('[AC:multimodal-chat-flow#AC-3] native AAC depends on the selected VL wire 
   assert.equal(mediaFetch.mock.calls.length, 1);
 });
 
+test('[AC:multimodal-chat-flow#AC-3] an archived image does not block a native audio candidate', async (t) => {
+  const { dir, store } = openStore(t, 'multimodal-native-audio-');
+  const text = upsertProvider(store, {
+    name: 'Text default', kind: 'openai-compatible', baseUrl: 'https://text.test/v1', apiKey: 'test-key',
+    models: [{ id: 'text', enabled: true, inputModalities: ['text'] }]
+  });
+  upsertProvider(store, {
+    name: 'Audio candidate', kind: 'openai-compatible', baseUrl: 'https://native.test/v1', apiKey: 'test-key',
+    models: [{ id: 'audio', enabled: true, inputModalities: ['text', 'audio'] }]
+  });
+  const session = store.createSession({ title: 'native audio', mode: 'chat', agentId: 'general',
+    metadata: { modelRef: { providerId: text.id, modelId: 'text' } } });
+  const audio = await ingestMedia(dir, store, session.id, 'audio');
+  store.appendMessage(session.id, 'assistant', [{ type: 'image', assetId: 'archived', mimeType: 'image/png' }]);
+  store.appendMessage(session.id, 'user', [{ type: 'audio', assetId: audio.id, mimeType: 'audio/wav' }]);
+  const mediaFetch = t.mock.fn<typeof fetch>(async () => { throw new Error('unexpected STT request'); });
+  const view = await prepareMessagesForModel(hostFor(store, dir, { mediaFetch }), session, store.foldMessages(session.id), { env: {} });
+  assert.match(JSON.stringify(view), /\[archived image archived\]/);
+  assert.ok(view.flatMap(row => row.parts).some(part => part.type === 'audio' && part.assetId === audio.id));
+  assert.equal(mediaFetch.mock.calls.length, 0);
+});
+
 function mockGeminiReply(text: string, streamed: boolean) {
   const answer = { candidates: [{ content: { role: 'model', parts: [{ text }] }, finishReason: 'STOP' }] };
   if (!streamed) return Response.json(answer);
   return new Response(`data: ${JSON.stringify(answer)}\n\n`, { headers: { 'content-type': 'text/event-stream' } });
 }
+
+function mockChatReply(content: string, streamed: boolean) {
+  if (!streamed) {
+    return Response.json({ id: 'chat-1', choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }] });
+  }
+  const chunk = { id: 'chat-1', choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }] };
+  return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } });
+}
+
+test('[AC:multimodal-chat-flow#AC-4] text preference routes intact audio and video to native Gemini without STT', async (t) => {
+  for (const globalChain of [false, true]) {
+    await t.test(globalChain ? 'configured chain' : 'catalog fallback', async (t) => {
+      const stateDir = createTempDir(t, 'multimodal-native-backup-');
+      const runtime = new RawAgentRuntime({ stateDir, repoRoot: stateDir });
+      t.after(() => runtime.destroy());
+      const { store } = runtime;
+      const textProvider = upsertProvider(store, {
+        name: 'Text preferred', kind: 'openai-compatible', baseUrl: 'https://text.test/v1', apiKey: 'test-key',
+        models: [{ id: 'text-first', enabled: true, inputModalities: ['text'] }]
+      });
+      const gemini = upsertProvider(store, {
+        name: 'Gemini backup', kind: 'gemini-native', baseUrl: 'https://gemini-backup.test', apiKey: 'test-key',
+        models: [{ id: 'gemini-backup', enabled: true, ...(globalChain ? { capabilities: ['thinking'] } : {}) }]
+      });
+      // The preferred session model is independent of the default provider used by STT.
+      const geminiRef = { providerId: gemini.id, modelId: 'gemini-backup' };
+      setCatalogDefaultRef(store, geminiRef);
+      if (globalChain) writeModelFallbackSettings(store, { chain: [geminiRef] });
+      assert.equal(isSttConfigured(readMediaSettings(store), resolveDefaultSttFallbackEndpoint(store)), false);
+      const created = runtime.createChatSession({ title: 'text first without STT' });
+      const session = store.updateSession(created.id, {
+        metadata: {
+          ...created.metadata, modelRef: { providerId: textProvider.id, modelId: 'text-first' },
+          ...(globalChain ? { thinkingMode: 'off' } : {})
+        }
+      });
+      if (globalChain) assert.deepEqual(resolveModelRoute({ store, session, env: {}, requiredModalities: ['audio', 'video'] }).candidates, []);
+      const earlier = globalChain ? await ingestMedia(stateDir, store, session.id, 'audio') : undefined;
+      if (earlier) store.appendMessage(session.id, 'assistant', [{ type: 'audio', assetId: earlier.id, mimeType: 'audio/wav' }]);
+      await appendAudioVideo(stateDir, store, session.id);
+      const storedMedia = () => store.foldMessages(session.id).flatMap(row => row.parts)
+        .filter(part => part.type === 'audio' || part.type === 'video');
+      const before = storedMedia();
+      const nativeInputs: unknown[] = [];
+      const otherRequests: { url: URL; prompt: string }[] = [];
+      t.mock.method(globalThis, 'fetch', async (target: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(target));
+        const input = JSON.parse(String(init?.body));
+        if (url.hostname !== 'gemini-backup.test') {
+          otherRequests.push({ url, prompt: input.messages?.[0]?.content ?? '' });
+          return new Response(null, { status: 400 });
+        }
+        nativeInputs.push(input);
+        assert.match(url.pathname, /\/models\/gemini-backup:/);
+        if (earlier) assert.ok(String(init?.body).includes(`[archived audio ${earlier.id}]`));
+        const inline = input.contents.flatMap((content: { parts: { inline_data?: unknown }[] }) =>
+          content.parts.flatMap(part => part.inline_data ? [part.inline_data] : []));
+        assert.deepEqual(inline, [
+          { mime_type: 'audio/wav', data: Buffer.from('RIFFxxxxWAVE').toString('base64') },
+          { mime_type: 'video/mp4', data: MP4_HEADER.toString('base64') }
+        ]);
+        return mockGeminiReply('Both recordings arrived intact.', url.pathname.endsWith(':streamGenerateContent'));
+      });
+      await runtime.runSession(session.id);
+      assert.equal(nativeInputs.length, 1);
+      if (!earlier) assert.deepEqual(otherRequests, []);
+      for (const { url, prompt } of otherRequests) {
+        assert.equal(url.hostname, 'text.test');
+        assert.equal(url.pathname, '/v1/chat/completions');
+        assert.match(prompt, /^Summarize the conversation state/);
+      }
+      assert.match(storedParts(store, session.id), /Both recordings arrived intact/);
+      assert.deepEqual(storedMedia(), before);
+      assert.deepEqual(store.listMediaDerivationsForSession(session.id), []);
+    });
+  }
+});
 
 test('[AC:multimodal-chat-flow#AC-4] native media is reprojected for text candidates in both fallback paths', async (t) => {
   for (const globalChain of [false, true]) {
@@ -259,8 +365,10 @@ test('[AC:multimodal-chat-flow#AC-4] native media is reprojected for text candid
       }));
       const primaryBodies: string[] = [];
       const backupBodies: string[] = [];
+      const hosts: string[] = [];
       t.mock.method(globalThis, 'fetch', async (target: RequestInfo | URL, init?: RequestInit) => {
         const url = new URL(String(target));
+        hosts.push(url.hostname);
         if (url.hostname === 'stt.test') return Response.json({ text: 'derived recording' });
         if (url.hostname === 'generativelanguage.googleapis.com') {
           primaryBodies.push(String(init?.body));
@@ -268,17 +376,10 @@ test('[AC:multimodal-chat-flow#AC-4] native media is reprojected for text candid
         }
         assert.equal(url.hostname, 'backup.test');
         backupBodies.push(String(init?.body));
-        if (JSON.parse(String(init?.body)).stream) {
-          const chunk = { id: 'chat-1', choices: [{ index: 0, delta: { content: 'backup answer' }, finish_reason: 'stop' }] };
-          return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
-            headers: { 'content-type': 'text/event-stream' }
-          });
-        }
-        return Response.json({
-          id: 'chat-1', choices: [{ index: 0, message: { role: 'assistant', content: 'backup answer' }, finish_reason: 'stop' }]
-        });
+        return mockChatReply('backup answer', JSON.parse(String(init?.body)).stream);
       });
       await runtime.runSession(preferred.id);
+      assert.deepEqual([...new Set(hosts)], ['generativelanguage.googleapis.com', 'stt.test', 'backup.test']);
       assert.match(primaryBodies.join('\n'), /audio\/wav/);
       assert.match(primaryBodies.join('\n'), /video\/mp4/);
       assert.match(backupBodies.join('\n'), /derived recording/);
@@ -288,6 +389,50 @@ test('[AC:multimodal-chat-flow#AC-4] native media is reprojected for text candid
       assert.equal(store.foldMessages(preferred.id).flatMap(row => row.parts).filter(part => part.type === 'audio' || part.type === 'video').length, 2);
     });
   }
+});
+
+test('[AC:multimodal-chat-flow#AC-3] text-only routing transcribes through the default OpenAI provider without custom STT settings', async (t) => {
+  const stateDir = createTempDir(t, 'multimodal-stt-default-');
+  const runtime = new RawAgentRuntime({ stateDir, repoRoot: stateDir });
+  t.after(() => runtime.destroy());
+  const { store } = runtime;
+  const provider = upsertProvider(store, {
+    name: 'Default OpenAI', kind: 'openai-compatible', baseUrl: 'https://default-openai.test/v1', apiKey: 'default-key',
+    models: [
+      { id: 'text', enabled: true, inputModalities: ['text'] },
+      { id: 'another-text-model', enabled: true, inputModalities: ['text'] }
+    ]
+  });
+  writeModelFallbackSettings(store, { chain: [{ providerId: provider.id, modelId: 'another-text-model' }] });
+  const settings = readMediaSettings(store);
+  assert.equal(settings.sttBaseUrl, '');
+  assert.equal(settings.sttApiKey, '');
+  assert.equal(isSttConfigured(settings, resolveDefaultSttFallbackEndpoint(store)), true);
+  const session = runtime.createChatSession({ title: 'inherited transcription' });
+  const audio = await ingestMedia(stateDir, store, session.id, 'audio');
+  store.appendMessage(session.id, 'user', [{ type: 'audio', assetId: audio.id, mimeType: audio.mimeType! }]);
+  const requests: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (target: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(target));
+    assert.equal(url.origin, 'https://default-openai.test');
+    assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer default-key');
+    requests.push(url.pathname);
+    if (url.pathname === '/v1/audio/transcriptions') {
+      assert.ok(init?.body instanceof FormData);
+      assert.equal(init.body.get('model'), 'whisper-1');
+      return Response.json({ text: 'transcript from the default provider' });
+    }
+    assert.equal(url.pathname, '/v1/chat/completions');
+    const body = JSON.parse(String(init?.body));
+    assert.equal(body.model, 'text');
+    assert.match(JSON.stringify(body.messages), /transcript from the default provider/);
+    assert.doesNotMatch(JSON.stringify(body.messages), /input_audio|audio\/wav/);
+    return mockChatReply('text model received the transcript', body.stream);
+  });
+  await runtime.runSession(session.id);
+  assert.deepEqual(requests, ['/v1/audio/transcriptions', '/v1/chat/completions']);
+  assert.match(storedParts(store, session.id), /text model received the transcript/);
+  assert.equal(store.foldMessages(session.id)[0]?.parts[0]?.type, 'audio');
 });
 
 test('[AC:bot-rooms#AC-3] an active Room Bot receives and resolves the bound audio and video', async (t) => {
@@ -490,6 +635,160 @@ test(`[AC:multimodal-chat-flow#AC-4] hysteresis leaves the prefix under the low 
   assert.match(oldText, /不要假装听过/);
   assert.equal(folded.find((row) => row.id === newer.id)?.parts[0]?.type, 'audio');
   assert.equal(storedParts(store, session.id), before);
+});
+
+test('[AC:multimodal-chat-flow#AC-4] a native history fold uses the current STT variants even when stale variants were touched later', async (t) => {
+  const { dir, store } = openStore(t, 'multimodal-fold-variant-');
+  const session = useGemini(store, store.createSession({ title: 'variant fold', mode: 'chat', agentId: 'general' }));
+  const mb = 1024 * 1024;
+  const settings = writeMediaSettings(store, {
+    sttBaseUrl: 'https://stt.test/v1', sttApiKey: 'current-key', sttLanguage: 'en',
+    contextMediaLowWaterBytes: mb, contextMediaHighWaterBytes: 2 * mb
+  });
+  const { audio, video, parts } = await appendAudioVideo(dir, store, session.id);
+  store.db.prepare(`UPDATE attachments SET size_bytes = ? WHERE id IN (?, ?)`).run(2 * mb, audio.id, video.id);
+  store.appendMessage(session.id, 'user', [{ type: 'text', text: 'Continue from the media history.' }]);
+  for (const [key, label] of [['current-key', 'current'], ['old-key', 'stale']]) {
+    const variantSettings = { ...settings, sttApiKey: key };
+    store.upsertMediaDerivation(newMediaDerivationRecord({
+      sessionId: session.id, sha256: audio.sha256!, kind: 'audio_stt',
+      variantKey: audioSttVariantKey(variantSettings, variantSettings.sttBaseUrl, key),
+      sizeBytes: 0, payloadJson: JSON.stringify({ text: `${label} audio transcript` })
+    }));
+    store.upsertMediaDerivation(newMediaDerivationRecord({
+      sessionId: session.id, sha256: video.sha256!, kind: 'video_bundle',
+      variantKey: videoBundleVariantKey(variantSettings, session.id), sizeBytes: 0,
+      payloadJson: JSON.stringify({ durationMs: 100, keyframes: [], hasAudio: true, transcript: { text: `${label} video summary` } })
+    }));
+  }
+  const messages = store.foldMessages(session.id);
+  const host = hostFor(store, dir);
+  const snapshot = store.listMediaDerivationsForSession(session.id);
+  for (const readOnly of [true, false]) {
+    const view = await prepareMessagesForModel(host, session, messages, { readOnly, env: {} });
+    const text = view.flatMap(row => row.parts).flatMap(part => part.type === 'text' ? [part.text] : []).join('\n');
+    assert.match(text, /current audio transcript/);
+    assert.match(text, /current video summary/);
+    assert.doesNotMatch(text, /stale/);
+    if (readOnly) assert.deepEqual(store.listMediaDerivationsForSession(session.id), snapshot);
+  }
+  assert.deepEqual(store.foldMessages(session.id)[0]?.parts.slice(1), parts);
+});
+
+test('[AC:multimodal-chat-flow#AC-3] oversized native Qwen audio takes STT and cannot be read as inline data', async (t) => {
+  const { dir, store } = openStore(t, 'multimodal-inline-limit-');
+  upsertProvider(store, {
+    name: 'Omni', kind: 'openai-compatible', baseUrl: 'https://omni.test/v1', apiKey: 'test-key',
+    mediaProfile: 'qwen-omni', models: [{ id: 'omni', enabled: true }]
+  });
+  const session = store.createSession({ title: 'oversized omni audio', mode: 'chat', agentId: 'general' });
+  const cap = 512 * 1024;
+  writeMediaSettings(store, { geminiInlineMaxBytes: cap });
+  const audio = await ingestMedia(dir, store, session.id, 'audio');
+  const part = { type: 'audio' as const, assetId: audio.id, mimeType: 'audio/wav', sizeBytes: audio.sizeBytes };
+  store.db.prepare('UPDATE attachments SET size_bytes = ? WHERE id = ?').run(cap + 1, audio.id);
+  store.appendMessage(session.id, 'user', [part]);
+  const mediaFetch = t.mock.fn<typeof fetch>(async () => Response.json({ text: 'oversized audio was transcribed' }));
+  const view = await prepareMessagesForModel(hostFor(store, dir, { mediaFetch }), session, store.foldMessages(session.id), { env: {} });
+  assert.match(JSON.stringify(view), /oversized audio was transcribed/);
+  assert.equal(view.flatMap(row => row.parts).some(item => item.type === 'audio'), false);
+  assert.equal(mediaFetch.mock.calls.length, 1);
+  await assert.rejects(resolveStoredMediaDataUrl({ store, stateDir: dir }, part, session.id), /inline|内联/i);
+  store.db.prepare('UPDATE attachments SET size_bytes = ? WHERE id = ?').run(audio.sizeBytes, audio.id);
+  await truncate(join(dir, audio.localRelPath!), cap + 1);
+  await assert.rejects(resolveStoredMediaDataUrl({ store, stateDir: dir }, part, session.id), /inline|内联/i);
+});
+
+test('[AC:multimodal-chat-flow#AC-3] cancelling audio projection aborts the STT request without saving a derivation', async (t) => {
+  const { dir, store } = openStore(t, 'multimodal-projection-abort-');
+  const session = store.createSession({ title: 'abort audio', mode: 'chat', agentId: 'general' });
+  const audio = await ingestMedia(dir, store, session.id, 'audio');
+  store.appendMessage(session.id, 'user', [{ type: 'audio', assetId: audio.id, mimeType: audio.mimeType! }]);
+  writeMediaSettings(store, { sttBaseUrl: 'https://stt.test/v1', sttApiKey: 'test-key' });
+  const controller = new AbortController();
+  const cancelled = new Error('cancel the media projection');
+  const mediaFetch = t.mock.fn<typeof fetch>(async (_url, init) => {
+    assert.equal(init?.signal, controller.signal);
+    controller.abort(cancelled);
+    return Response.json({ text: 'must never be cached' });
+  });
+  await assert.rejects(projectMediaForModel(
+    hostFor(store, dir, { mediaFetch }), session, store.foldMessages(session.id), {}, { signal: controller.signal }
+  ), cancelled);
+  assert.equal(mediaFetch.mock.calls.length, 1);
+  assert.deepEqual(store.listMediaDerivationsForSession(session.id), []);
+});
+
+test('[AC:multimodal-chat-flow#AC-4] cancelling a text fallback aborts its in-flight candidate STT request', async (t) => {
+  const stateDir = createTempDir(t, 'multimodal-fallback-abort-');
+  const runtime = new RawAgentRuntime({ stateDir, repoRoot: stateDir });
+  t.after(() => runtime.destroy());
+  const { store } = runtime;
+  const session = useGemini(store, runtime.createChatSession({ title: 'abort candidate transcription' }));
+  upsertProvider(store, {
+    name: 'Text backup', kind: 'openai-compatible', baseUrl: 'https://backup.test/v1', apiKey: 'test-key',
+    models: [{ id: 'text-backup', enabled: true, inputModalities: ['text'] }]
+  });
+  writeMediaSettings(store, { sttBaseUrl: 'https://stt.test/v1', sttApiKey: 'test-key' });
+  const audio = await ingestMedia(stateDir, store, session.id, 'audio');
+  store.appendMessage(session.id, 'user', [{ type: 'audio', assetId: audio.id, mimeType: audio.mimeType! }]);
+  const controller = new AbortController();
+  const hosts: string[] = [];
+  let sttAborted = false;
+  t.mock.method(globalThis, 'fetch', async (target: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(target));
+    hosts.push(url.hostname);
+    if (url.hostname === 'generativelanguage.googleapis.com') {
+      return Response.json({ error: { message: 'Service Unavailable' } }, { status: 503, headers: { 'retry-after': '121' } });
+    }
+    assert.equal(url.hostname, 'stt.test');
+    controller.abort();
+    sttAborted = init?.signal?.aborted === true;
+    return Response.json({ text: 'must never be cached or sent' });
+  });
+  await runtime.runSession(session.id, { signal: controller.signal });
+  assert.deepEqual([...new Set(hosts)], ['generativelanguage.googleapis.com', 'stt.test']);
+  assert.equal(sttAborted, true);
+  assert.deepEqual(store.listMediaDerivationsForSession(session.id), []);
+});
+
+test('[AC:bot-dual-compact#AC-2] Bot compaction serializes media metadata without inline sources', async (t) => {
+  const { dir, store } = openStore(t, 'multimodal-summary-');
+  const session = store.createSession({
+    title: 'Bot media history', mode: 'chat', agentId: 'general',
+    metadata: { canonicalBotChat: true, botId: 'summary-bot' }
+  });
+  const source = { type: 'base64' as const, data: 'cHJpdmF0ZS1wYXlsb2Fk' };
+  const media = store.appendMessage(session.id, 'user', [
+    { type: 'image', assetId: 'historic-image', mimeType: 'image/png', source },
+    { type: 'audio', assetId: 'historic-audio', mimeType: 'audio/wav', durationMs: 125, source },
+    { type: 'video', assetId: 'historic-video', mimeType: 'video/mp4', durationMs: 350, source }
+  ]);
+  store.appendMessage(session.id, 'assistant', [{ type: 'text', text: 'Earlier media discussion.' }]);
+  store.appendMessage(session.id, 'user', [{ type: 'text', text: 'Latest question.' }]);
+  store.appendMessage(session.id, 'assistant', [{ type: 'text', text: 'Latest response.' }]);
+  const completeText = t.mock.fn<NonNullable<ModelAdapter['completeText']>>(async () => 'Media summary');
+  const result = await autoCompactSession({
+    store, stateDir: dir, extensionRegistry: createExtensionRegistry(), turnShapeBySession: new Map(),
+    emitTrace() {}, prepareMessagesForModel: async (_session, rows) => rows,
+    modelAdapter: {
+      name: 'summary', runTurn: async () => { throw new Error('unexpected turn'); },
+      summarizeMessages: async () => { throw new Error('unexpected adapter method'); }, completeText
+    }
+  }, {
+    session, stateDir: dir, repoRoot: dir,
+    agent: { id: 'general', name: 'General', role: 'assistant', instructions: '', capabilities: [] }
+  }, { force: true, keepRecent: 1 });
+  assert.ok(result.replaced);
+  assert.equal(completeText.mock.calls.length, 1);
+  const input = JSON.parse(completeText.mock.calls[0]!.arguments[0].user);
+  const inputParts = input.history.find((row: SessionMessage) => row.id === media.id)?.parts;
+  assert.deepEqual(inputParts, [
+    { type: 'image', assetId: 'historic-image', mimeType: 'image/png' },
+    { type: 'audio', assetId: 'historic-audio', mimeType: 'audio/wav', durationMs: 125 },
+    { type: 'video', assetId: 'historic-video', mimeType: 'video/mp4', durationMs: 350 }
+  ]);
+  assert.deepEqual(store.readHistoryById(session.id, media.id)?.parts, media.parts);
 });
 
 test(`[AC:multimodal-chat-flow#AC-5] view cache tag changes with the model, quotes and forks keep media refs, read_file guides binaries, and media URLs stay in-session`, async (t) => {
