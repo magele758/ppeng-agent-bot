@@ -20,6 +20,7 @@ import { isCompactionHookNotice } from '../turn/prepare-view.js';
 import type { RunContext, SessionRecord } from '../types.js';
 import type { SqliteStateStore } from '../storage.js';
 import type { TraceEvent } from '../stores/trace.js';
+import { compactDeletionPrompt } from '../memory/memory-projection.js';
 import { autoCompactSession, simulateTrailingToolPrune, type CompactHost } from './compact-host.js';
 
 type Replaced = { startSeq: number; endSeq: number };
@@ -566,12 +567,15 @@ export async function autoCompactForTurn(
   context: RunContext,
   opts?: { force?: boolean; fitHistoryTokens?: number; keepRecent?: number }
 ): Promise<{ replaced?: Replaced }> {
-  if (!isCanonicalBotChat(context.session)) return autoCompactSession(host, context, opts);
-  if (opts?.force !== true) {
-    scheduleBotSummary(host, context);
+  const live = host.store.getSession(context.session.id) ?? context.session;
+  const next = { ...context, session: live };
+  const forced = compactDeletionPrompt(live.metadata).force ? { ...opts, force: true } : opts;
+  if (!isCanonicalBotChat(live)) return autoCompactSession(host, next, forced);
+  if (forced?.force !== true) {
+    scheduleBotSummary(host, next);
     return {};
   }
-  return compactBotNow(host, context, opts);
+  return compactBotNow(host, next, forced);
 }
 
 /** Stops a running background summary for this session and forgets its pending state. */

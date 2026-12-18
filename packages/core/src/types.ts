@@ -95,6 +95,11 @@ export interface SkillSpec {
    * explicitly invoked by the user.
    */
   disableModelInvocation?: boolean;
+  /**
+   * `contract` skills stay fully preloaded for high-thinking models.
+   * `procedure` skills collapse to a name plus one trigger line.
+   */
+  kind?: 'contract' | 'procedure';
 }
 
 export interface ImageAssetRecord {

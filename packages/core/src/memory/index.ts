@@ -18,3 +18,4 @@ export * from './bot-memory-scope.js';
 export * from './memory-hybrid.js';
 export * from './memory-embedding.js';
 export * from './memory-turn-end.js';
+export * from './memory-projection.js';

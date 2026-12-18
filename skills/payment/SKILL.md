@@ -1,5 +1,6 @@
 ---
 name: payment
+kind: contract
 description: Card / CVV payment workflow via secure_form and vault_fill. Load before secure_form/vault_fill when touching cardNumber/CVV/card. Secrets NEVER enter the model; separate from login Secure Form track.
 triggerWords:
   - payment

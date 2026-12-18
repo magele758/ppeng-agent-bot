@@ -274,6 +274,22 @@ function isNotRefuted(row: AgentMemory): boolean {
   return row.verificationState !== 'refuted';
 }
 
+function labelUnresolvedConflicts(store: AgentMemoryStore, rows: AgentMemory[]): AgentMemory[] {
+  if (typeof store.hasSemanticConflict !== 'function') return rows;
+  return rows.map((row) => labelUnresolvedConflict(store, row));
+}
+
+function labelUnresolvedConflict(store: AgentMemoryStore, row: AgentMemory): AgentMemory {
+  if (row.value.includes('[UNDETERMINED]')) return row;
+  let open = false;
+  try {
+    open = store.hasSemanticConflict(row.id);
+  } catch {
+    open = false;
+  }
+  return open ? { ...row, value: `${row.value} [UNDETERMINED]` } : row;
+}
+
 function isActiveWorkingConclusion(row: AgentMemory): boolean {
   if (isSessionContinuityRow(row)) return true;
   return ACTIVE_CONCLUSION_KEY_RE.test(row.key) || row.importance >= 0.75 || row.confidence === 'high';
@@ -308,7 +324,7 @@ function recallCompactIndexMode(
   }
 
   const eligibleSessions = hybridOrderMemories(
-    sessionRecallRows(ctx).filter((row) => isNotRefuted(row) && isWorkingRecallEligible(row)),
+    labelUnresolvedConflicts(ctx.store, sessionRecallRows(ctx).filter((row) => isNotRefuted(row) && isWorkingRecallEligible(row))),
     query,
     ctx
   );
@@ -335,7 +351,7 @@ export function recallProgressive(ctx: RecallContext): RecallSources {
   const botAgentId = ctx.agentId?.trim() || undefined;
   const userProfile = ctx.userId && !botAgentId?.startsWith('room:')
     ? renderUserProfile(ctx.store.getUserProfile(ctx.userId)) : '';
-  const userRows = userRecallRows(ctx, query, botAgentId);
+  const userRows = labelUnresolvedConflicts(ctx.store, userRecallRows(ctx, query, botAgentId));
   if (ctx.compilerMode === 'index') {
     return recallCompactIndexMode(ctx, query, userProfile, userRows);
   }
@@ -346,7 +362,10 @@ export function recallProgressive(ctx: RecallContext): RecallSources {
     content: row.value,
     importance: row.importance
   })), CORE_RECALL_MAX);
-  const workingRows = [...sessionRecallRows(ctx), ...userRows.filter(isEpisodicRecallRow)].filter(isNotRefuted);
+  const workingRows = labelUnresolvedConflicts(
+    ctx.store,
+    [...sessionRecallRows(ctx), ...userRows.filter(isEpisodicRecallRow)].filter(isNotRefuted)
+  );
   const working = renderWorkingRecall(workingRows, query, ctx);
 
   const workingFile = grepWorkingFile({

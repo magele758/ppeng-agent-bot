@@ -1,5 +1,6 @@
 ---
 name: site-playbooks
+kind: contract
 description: Browser navigate / site playbook workflow. Load before browser_navigate. Follow the matching site playbook steps; no silent bypass of playbooks or the mandatory skill gate.
 triggerWords:
   - site-playbooks

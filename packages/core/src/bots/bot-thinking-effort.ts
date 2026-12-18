@@ -25,3 +25,28 @@ export function readBotThinkingEffort(
   const raw = metadata?.[BOT_THINKING_EFFORT_META];
   return isThinkingEffortLevel(raw) ? raw : undefined;
 }
+
+const HIGH_THINKING_TIERS = new Set(['high', 'xhigh', 'max', 'frontier']);
+
+/** High reasoning tiers keep procedure skill bodies behind load_skill. */
+export function isHighThinkingTier(raw: unknown): boolean {
+  if (raw === true) return true;
+  if (typeof raw !== 'string') return false;
+  return HIGH_THINKING_TIERS.has(raw.trim().toLowerCase());
+}
+
+function hasThinkingPin(raw: unknown): boolean {
+  return raw === true || (typeof raw === 'string' && raw.trim().length > 0);
+}
+
+export function sessionUsesHighThinkingTier(
+  metadata: Record<string, unknown> | undefined,
+  store?: { getDaemonControl?(key: string): unknown }
+): boolean {
+  if (metadata?.frontier === true || isHighThinkingTier(metadata?.frontier)) return true;
+  if (hasThinkingPin(metadata?.thinkingEffort)) return isHighThinkingTier(metadata?.thinkingEffort);
+  if (hasThinkingPin(metadata?.reasoningEffort)) return isHighThinkingTier(metadata?.reasoningEffort);
+  const saved = store?.getDaemonControl?.('thinking_effort_settings');
+  if (!saved || typeof saved !== 'object') return false;
+  return isHighThinkingTier((saved as { level?: unknown }).level);
+}

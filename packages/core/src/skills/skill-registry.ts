@@ -7,6 +7,15 @@ import type { SkillSpec } from '../types.js';
 import { manifestForSkillFile } from './skill-manifest.js';
 
 export type SkillFrontmatterValue = string | string[];
+export type SkillKind = 'contract' | 'procedure';
+
+const CONTRACT_SKILL_NAMES = new Set(['payment', 'login', 'outbound-send', 'shopping', 'site-playbooks']);
+
+export function resolveSkillKind(name: string, meta: Record<string, SkillFrontmatterValue> = {}): SkillKind {
+  const raw = frontmatterString(meta, 'kind')?.toLowerCase();
+  if (raw === 'contract' || raw === 'procedure') return raw;
+  return CONTRACT_SKILL_NAMES.has(name.trim().toLowerCase()) ? 'contract' : 'procedure';
+}
 
 function normalizeFrontmatterText(text: string): string {
   return text.replace(/\r\n/g, '\n');
@@ -243,12 +252,14 @@ async function loadSkillsFromTree(
       const loadedManifest = manifestForSkillFile(dirname(file), parsed.meta as Record<string, unknown>);
       if (!loadedManifest.ok) continue;
       const disableModelInvocation = readDisableModelInvocation(parsed.meta);
+      const kind = resolveSkillKind(name, parsed.meta);
       skills.push({
         id,
         ownerBotId,
         sharedBotIds,
         name,
         description,
+        kind,
         content: parsed.body,
         promptFragment: parsed.body.slice(0, 4000),
         source,

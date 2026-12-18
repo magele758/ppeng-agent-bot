@@ -5,6 +5,7 @@ import type { ToolContract, ToolExecutionResult } from '../types.js';
 import { reopenImageAsset } from '../image-assets.js';
 import { decodeTextBytes } from '../ingestion/encoding-policy.js';
 import { fenceExternalContent } from '../safety/external-content.js';
+import { concealHtmlForFence } from './web-fetch.js';
 import type { AttachmentRecord } from '../ingestion/attachment-ingest-service.js';
 import { readAttachmentWindow } from '../ingestion/head/index.js';
 import type { AttachmentReadWindowArgs, AttachmentReadWindowInput } from '../ingestion/head-types.js';
@@ -113,7 +114,7 @@ async function readWindow(
       integrity,
       ...(reason ? { reason } : {}),
       archive: row.artifactHandle,
-      content: fenceExternalContent({ source: 'attachment', label: row.fileName, body: result.content })
+      content: fenceExternalContent({ source: 'attachment', label: row.fileName, body: concealHtmlForFence(result.content, { fileName: row.fileName }) })
     })
   };
 }
@@ -168,7 +169,7 @@ function legacySlice(row: AttachmentRecord, args: ReadArgs, text: string): ToolE
       offset,
       totalChars: text.length,
       archive: row.artifactHandle,
-      content: fenceExternalContent({ source: 'attachment', label: row.fileName, body: text.slice(offset, offset + limit) })
+      content: fenceExternalContent({ source: 'attachment', label: row.fileName, body: concealHtmlForFence(text.slice(offset, offset + limit), { fileName: row.fileName }) })
     })
   };
 }

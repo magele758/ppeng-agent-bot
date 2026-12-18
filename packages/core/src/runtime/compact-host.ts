@@ -23,6 +23,13 @@ import { createLogger } from '../logger.js';
 import { principalFromSession } from '../bots/bot-identity.js';
 import { resolveBotMemoryAgentId } from '../memory/bot-memory-scope.js';
 import { memoryBackendFromEnv } from '../memory/memory-backend.js';
+import {
+  clearCompactSummaryStale,
+  compactDeletionPrompt,
+  deletedFactKeysFrom,
+  redactPartsForDeletedFacts,
+  scrubProjectionText
+} from '../memory/memory-projection.js';
 import { isMemoryContextAppendixText } from '../memory/memory-gate.js';
 import type { ExtensionRegistry } from '../extensions/extension-registry.js';
 import type { ModelAdapter, RunContext, SessionMessage, SessionRecord } from '../types.js';
@@ -514,7 +521,8 @@ export async function autoCompactSession(
 ): Promise<{ replaced?: { startSeq: number; endSeq: number } }> {
   if (!(await passCompactHooks(host, context, opts))) return {};
   const session = host.store.getSession(context.session.id) ?? context.session;
-  const force = compactForce(opts, host.store.foldMessages(session.id).length);
+  const deletion = compactDeletionPrompt(session.metadata);
+  const force = compactForce(opts, host.store.foldMessages(session.id).length) || deletion.force;
   if (isCanonicalBotChat(session)) {
     return maybeCompactCanonicalBot(host, context, opts?.thresholdOnly ? opts.force === true : force, opts);
   }
@@ -525,7 +533,7 @@ export async function autoCompactSession(
   );
   const result: Awaited<ReturnType<typeof runAutoCompact>> = await runAutoCompact({
     store: host.store,
-    session: host.store.getSession(context.session.id) ?? context.session,
+    session: sessionForDeletedFacts(host.store.getSession(context.session.id) ?? context.session),
     agent: context.agent,
     tokenThreshold,
     force,
@@ -533,13 +541,17 @@ export async function autoCompactSession(
       const maxChars = compactSummaryMaxChars(process.env, tokenThreshold);
       const cgBudget = computeContextGraphBodyBudget(maxChars, contextSourceNavigation(older));
       const cg = await runContextGraphCompaction(host, context.session.id, older, cgBudget, opts?.summarySignal);
-      const messagesForSummary = cg?.applied ? applyPrunedEventsToMessages(older, cg.prunedEvents) : older;
+      const messagesForSummary = redactSummaryMessages(
+        cg?.applied ? applyPrunedEventsToMessages(older, cg.prunedEvents) : older,
+        host.store.getSession(context.session.id)?.metadata ?? context.session.metadata
+      );
       const adapter = host.resolveModelAdapter?.(context.session) ?? host.modelAdapter;
       let summary: string;
       try {
+        const note = compactDeletionPrompt(host.store.getSession(context.session.id)?.metadata ?? context.session.metadata).note;
         summary = await adapter.summarizeMessages({
           agent: context.agent,
-          messages: [...messagesForSummary, instructionMessage(context.session.id, continuationSummaryInstruction())],
+          messages: [...messagesForSummary, instructionMessage(context.session.id, [continuationSummaryInstruction(), note].filter(Boolean).join('\n'))],
           reason: `compact session ${context.session.id}`
         });
       } catch (e) {
@@ -578,6 +590,7 @@ function finishPlainAutoCompact(
   }
   clearContactAfterPlainCompact(host, context.session.id, result, opts);
   if (result.didCompact || result.pruned) notePlainCompact(host, context.session.id, result);
+  if (result.didCompact) clearCompactSummaryStale(host.store, context.session.id);
   return { replaced: result.replaced };
 }
 
@@ -1031,8 +1044,16 @@ async function summarizeBotRange(
   const limits = botSummaryLimits(host, session.id, range, selected, fit, opts);
   const { earliestSeq, effectiveSummaryLimit } = limits;
   const sourceSnapshot = JSON.stringify(range.older.map(m => [m.id, m.parts]));
-  const prior = host.store.getSession(session.id)?.summary?.trim() ?? session.summary?.trim() ?? '';
-  const rawBotHistory = botSummaryHistory(range.older, Boolean(prior)).map(stripBotSummaryMediaSource);
+  const deletionMeta = host.store.getSession(session.id)?.metadata ?? session.metadata;
+  const priorRaw = host.store.getSession(session.id)?.summary?.trim() ?? session.summary?.trim() ?? '';
+  const prior = scrubProjectionText(priorRaw, deletedFactKeysFrom(deletionMeta));
+  const deletionNote = compactDeletionPrompt(deletionMeta).note;
+  const rawBotHistory = botSummaryHistory(range.older, Boolean(prior))
+    .map(stripBotSummaryMediaSource)
+    .map((message) => ({
+      ...message,
+      parts: redactPartsForDeletedFacts(message.parts, deletionMeta)
+    }));
   const availableForBody = Math.max(0, effectiveSummaryLimit - HISTORICAL_SUMMARY_NOTICE.length);
   const cgBudget = computeContextGraphBodyBudget(availableForBody, contextSourceNavigation(range.older, earliestSeq));
   const cg = await runContextGraphCompaction(host, session.id, rawBotHistory, cgBudget, opts?.summarySignal);
@@ -1043,11 +1064,11 @@ async function summarizeBotRange(
       inputBudgetTokens !== undefined
         ? boundSummaryInput(summaryInput.messages, summaryInput.prior, inputBudgetTokens)
         : summaryInput;
-    const instruction = botCompactInstruction(tier, boundedInput.prior);
+    const instruction = [botCompactInstruction(tier, boundedInput.prior), deletionNote].filter(Boolean).join('\n');
     const pruned = boundedInput.messages;
     return summarizeWithinDeadline(host.store, session.id, async (signal) => adapter.completeText
       ? await adapter.completeText({
-        system: botCompactInstruction(tier) + '\nSummarize only the supplied history and still-valid previous summary. Do not include these summarization instructions, their output format, or this internal request as a user goal or constraint. Return the summary text only.',
+        system: [botCompactInstruction(tier), deletionNote, 'Summarize only the supplied history and still-valid previous summary. Do not include these summarization instructions, their output format, or this internal request as a user goal or constraint. Return the summary text only.'].filter(Boolean).join('\n'),
         user: JSON.stringify({ previousSummary: boundedInput.prior, history: pruned }),
         jsonMode: false,
         signal
@@ -1369,6 +1390,17 @@ async function finishBotSummary(
   return committed;
 }
 
+function sessionForDeletedFacts(session: SessionRecord): SessionRecord {
+  const keys = deletedFactKeysFrom(session.metadata);
+  if (keys.length === 0 || !session.summary) return session;
+  return { ...session, summary: scrubProjectionText(session.summary, keys) };
+}
+
+function redactSummaryMessages(messages: SessionMessage[], metadata: SessionRecord['metadata']): SessionMessage[] {
+  if (deletedFactKeysFrom(metadata).length === 0) return messages;
+  return messages.map((message) => ({ ...message, parts: redactPartsForDeletedFacts(message.parts, metadata) }));
+}
+
 function instructionMessage(sessionId: string, text: string): SessionMessage {
   return {
     id: 'bot-compact-instruction',
@@ -1395,6 +1427,7 @@ function noteCompact(
     kind: 'compact',
     payload: { replaced, pruned: false, didCompact: true, tier }
   });
+  clearCompactSummaryStale(host.store, sessionId);
 }
 
 /** Index where trailing `compact-summary` replacement row(s) start in a WAL fold. */
