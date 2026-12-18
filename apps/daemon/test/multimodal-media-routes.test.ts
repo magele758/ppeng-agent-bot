@@ -736,3 +736,216 @@ test(`客户端补齐 model_retry、assistant_saved 与附件流地址 [AC:multi
   assert.equal(seenName, encodeURIComponent('clip.mp3'));
   assert.equal(uploaded.attachment.id, 'att-1');
 });
+
+test('GET /api/media/settings 清洗 sttBaseUrl 的 userinfo 与 query', async (t) => {
+  const env = await boot(t);
+  try {
+    const dirty = 'https://user:pass@stt.example/v1/audio?api_key=QUERYSECRET#frag';
+    const saved = await sendJson(env.root, '/api/media/settings', 'PATCH', {
+      sttBaseUrl: dirty,
+      sttApiKey: 'super-secret'
+    });
+    assert.equal(saved.status, 200);
+    const got = await fetch(`${env.root}/api/media/settings`);
+    assert.equal(got.status, 200);
+    const body = (await got.json()) as {
+      settings: { sttBaseUrl: string; sttApiKey: string };
+      effective: { sttBaseUrl: string; sttConfigured: boolean };
+    };
+    assert.equal(body.settings.sttBaseUrl, 'https://stt.example/v1/audio');
+    assert.equal(body.effective.sttBaseUrl, 'https://stt.example/v1/audio');
+    assert.equal(body.settings.sttApiKey, '***');
+    assert.equal(body.effective.sttConfigured, true);
+    const blob = JSON.stringify(body);
+    assert.equal(blob.includes('user:pass'), false);
+    assert.equal(blob.includes('QUERYSECRET'), false);
+    assert.equal(blob.includes('super-secret'), false);
+    assert.equal(readMediaSettings(env.runtime.store).sttBaseUrl, dirty);
+  } finally {
+    await env.close();
+  }
+});
+
+test('扫描失败的 scanError 去掉 URL 凭据、查询和上游正文', async (t) => {
+  const upstream = createServer((_req, res) => {
+    res.statusCode = 401;
+    res.end('{"error":"sk-live-UPSTREAM-SECRET"}');
+  });
+  await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  const address = upstream.address();
+  if (!address || typeof address === 'string') throw new Error('no port');
+  const env = await boot(t);
+  try {
+    const created = await sendJson(env.root, '/api/model-providers', 'POST', {
+      name: 'leaky scan',
+      kind: 'openai-compatible',
+      baseUrl: `http://user:pass@127.0.0.1:${address.port}/v1?api_key=QUERYSECRET`,
+      apiKey: 'provider-secret-key',
+      models: [{ id: 'm', enabled: true }]
+    });
+    assert.equal(created.status, 201);
+    const createdBody = (await created.json()) as { provider: { id: string } };
+    const scanned = await sendJson(env.root, `/api/model-providers/${createdBody.provider.id}/scan`, 'POST');
+    assert.equal(scanned.status, 200);
+    const credentialBody = (await scanned.json()) as { ok: boolean; error?: string };
+    assert.equal(credentialBody.ok, false);
+    const credentialBlob = JSON.stringify(credentialBody);
+    assert.equal(credentialBlob.includes('user:pass'), false);
+    assert.equal(credentialBlob.includes('QUERYSECRET'), false);
+    assert.equal(credentialBlob.includes('provider-secret-key'), false);
+    const upstream = await sendJson(env.root, '/api/model-providers', 'POST', {
+      name: 'upstream body',
+      kind: 'openai-compatible',
+      baseUrl: `http://127.0.0.1:${address.port}/v1`,
+      apiKey: 'provider-secret-key',
+      models: [{ id: 'm2', enabled: true }]
+    });
+    assert.equal(upstream.status, 201);
+    const upstreamBody = (await upstream.json()) as { provider: { id: string } };
+    const failed = await sendJson(env.root, `/api/model-providers/${upstreamBody.provider.id}/scan`, 'POST');
+    assert.equal(failed.status, 200);
+    const body = (await failed.json()) as { ok: boolean; error?: string };
+    assert.equal(body.ok, false);
+    assert.match(body.error ?? '', /HTTP 401/);
+    const scanBlob = JSON.stringify(body);
+    assert.equal(scanBlob.includes('UPSTREAM-SECRET'), false);
+    assert.equal(scanBlob.includes('provider-secret-key'), false);
+    const listed = await fetch(`${env.root}/api/model-providers`);
+    assert.equal(listed.status, 200);
+    const catalog = (await listed.json()) as {
+      catalog: { providers: Array<{ id: string; scanError?: string }> };
+    };
+    const credentialRow = catalog.catalog.providers.find((item) => item.id === createdBody.provider.id);
+    const row = catalog.catalog.providers.find((item) => item.id === upstreamBody.provider.id);
+    const listedBlob = JSON.stringify({ credentialRow, row });
+    assert.equal(listedBlob.includes('user:pass'), false);
+    assert.equal(listedBlob.includes('QUERYSECRET'), false);
+    assert.equal(listedBlob.includes('UPSTREAM-SECRET'), false);
+    assert.equal(listedBlob.includes('provider-secret-key'), false);
+    assert.match(row?.scanError ?? '', /HTTP 401/);
+  } finally {
+    upstream.closeAllConnections();
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    await env.close();
+  }
+});
+
+test('If-Range 拒绝缺引号、单边引号和弱标签，非常规音视频强制 attachment', async (t) => {
+  const env = await boot(t);
+  try {
+    const session = env.runtime.store.createSession({ title: 'range-guard', mode: 'chat', agentId: 'general' });
+    const audio = Buffer.from('abcdefghijklmnopqrstuvwxyz012345');
+    const digest = sha256(audio);
+    const now = new Date().toISOString();
+    const rows = [
+      { id: 'att-strong', fileName: 'clip.mp3', mimeType: 'audio/mpeg', rel: `attachments/${session.id}/clip.mp3` },
+      { id: 'att-evil-audio', fileName: 'evil.mp3', mimeType: 'audio/x-evil', rel: `attachments/${session.id}/evil.mp3` },
+      { id: 'att-evil-video', fileName: 'evil.mp4', mimeType: 'video/x-custom', rel: `attachments/${session.id}/evil.mp4` }
+    ];
+    for (const row of rows) {
+      putFile(env.runtime.stateDir, row.rel, audio);
+      env.runtime.store.createAttachment({
+        id: row.id,
+        sessionId: session.id,
+        fileName: row.fileName,
+        mimeType: row.mimeType,
+        kind: 'rawtext',
+        sourceType: 'upload',
+        localRelPath: row.rel,
+        sizeBytes: audio.length,
+        status: 'ready',
+        sha256: digest,
+        createdAt: now
+      });
+    }
+    const audioUrl = `${env.root}/api/sessions/${session.id}/attachments/att-strong`;
+    const rejected = [digest, `"${digest}`, `${digest}"`, `W/"${digest}"`];
+    for (const ifRange of rejected) {
+      const res = await fetch(audioUrl, { headers: { range: 'bytes=0-3', 'if-range': ifRange } });
+      assert.equal(res.status, 200, ifRange);
+      assert.equal(res.headers.get('content-range'), null, ifRange);
+      assert.equal((await readBody(res)).toString(), audio.toString(), ifRange);
+    }
+    const matched = await fetch(audioUrl, { headers: { range: 'bytes=0-3', 'if-range': `"${digest}"` } });
+    assert.equal(matched.status, 206);
+    assert.equal((await readBody(matched)).toString(), 'abcd');
+    for (const id of ['att-evil-audio', 'att-evil-video']) {
+      const res = await fetch(`${env.root}/api/sessions/${session.id}/attachments/${id}`);
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get('content-disposition'), 'attachment');
+      assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+      assert.equal((await readBody(res)).toString(), audio.toString());
+    }
+  } finally {
+    await env.close();
+  }
+});
+
+test('群聊附件下载能翻过单页找到最早一条消息上的附件', async (t) => {
+  const env = await boot(t);
+  try {
+    const alpha = await sendJson(env.root, '/api/bots', 'POST', { name: 'Alpha' });
+    const beta = await sendJson(env.root, '/api/bots', 'POST', { name: 'Beta' });
+    const alphaBody = (await alpha.json()) as { bot: { id: string } };
+    const betaBody = (await beta.json()) as { bot: { id: string } };
+    const roomRes = await sendJson(env.root, '/api/bot-rooms', 'POST', {
+      title: 'Paged media',
+      botIds: [alphaBody.bot.id, betaBody.bot.id]
+    });
+    assert.equal(roomRes.status, 201);
+    const room = ((await roomRes.json()) as { room: { id: string } }).room;
+    const paused = await sendJson(env.root, `/api/bot-rooms/${room.id}`, 'PATCH', { status: 'paused' });
+    assert.equal(paused.status, 200);
+    const session = env.runtime.store.createSession({ title: 'paged-media', mode: 'chat', agentId: 'general' });
+    const bytes = Buffer.from('first-page-audio-bytes');
+    const rel = `attachments/${session.id}/first.mp3`;
+    putFile(env.runtime.stateDir, rel, bytes);
+    const now = new Date().toISOString();
+    env.runtime.store.createAttachment({
+      id: 'room-first-audio',
+      sessionId: session.id,
+      fileName: 'first.mp3',
+      mimeType: 'audio/mpeg',
+      kind: 'audio',
+      sourceType: 'upload',
+      localRelPath: rel,
+      sizeBytes: bytes.length,
+      status: 'ready',
+      sha256: sha256(bytes),
+      createdAt: now
+    });
+    const insert = env.runtime.store.db.prepare(
+      'INSERT INTO bot_room_messages(id,room_id,seq,idem_key,data) VALUES(?,?,?,?,?)'
+    );
+    const total = 206;
+    for (let seq = 1; seq <= total; seq += 1) {
+      const id = `room-msg-${seq}`;
+      const attachmentIds = seq === 1 ? ['room-first-audio'] : [];
+      insert.run(
+        id,
+        room.id,
+        seq,
+        null,
+        JSON.stringify({
+          id,
+          roomId: room.id,
+          seq,
+          sender: { type: 'human', id: 'user' },
+          text: `m${seq}`,
+          attachmentIds,
+          createdAt: now
+        })
+      );
+    }
+    const count = env.runtime.store.db.prepare('SELECT COUNT(*) AS n FROM bot_room_messages WHERE room_id=?').get(room.id) as {
+      n: number;
+    };
+    assert.ok(count.n > 205);
+    const play = await fetch(`${env.root}/api/bot-rooms/${room.id}/attachments/room-first-audio`);
+    assert.equal(play.status, 200);
+    assert.equal(play.headers.get('content-type'), 'audio/mpeg');
+    assert.equal((await readBody(play)).toString(), bytes.toString());
+  } finally {
+    await env.close();
+  }
+});

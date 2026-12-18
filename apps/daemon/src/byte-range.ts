@@ -19,7 +19,27 @@ export interface ByteRangeFile {
   etag: string;
 }
 
-const SAFE_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+const INLINE_MEDIA_TYPES = new Set([
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/wav',
+  'audio/x-wav',
+  'audio/ogg',
+  'audio/webm',
+  'audio/mp4',
+  'audio/x-m4a',
+  'audio/aac',
+  'audio/flac',
+  'video/mp4',
+  'video/webm',
+  'video/ogg',
+  'video/quicktime',
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'image/avif'
+]);
 
 interface SatisfiableRange {
   ok: true;
@@ -80,16 +100,8 @@ function markupMime(mime: string): boolean {
   return mime.includes('svg') || mime.includes('html');
 }
 
-function safeStreamMime(mime: string): boolean {
-  if (markupMime(mime)) return false;
-  if (mime.startsWith('audio/')) return true;
-  return mime.startsWith('video/');
-}
-
 function isSafeInlineMime(mimeType: string): boolean {
-  const mime = mimeEssence(mimeType);
-  if (SAFE_IMAGE_TYPES.has(mime)) return true;
-  return safeStreamMime(mime);
+  return INLINE_MEDIA_TYPES.has(mimeEssence(mimeType));
 }
 
 function downloadMime(mimeType: string): string {
@@ -218,8 +230,8 @@ function pipeFile(response: ServerResponse, absPath: string, start?: number, end
 
 function strongTag(value: string): string {
   const raw = value.trim();
-  if (/^W\//i.test(raw) || raw === '*') return '';
-  return raw.replace(/^"|"$/g, '');
+  if (!/^"[^"]*"$/.test(raw)) return '';
+  return raw;
 }
 
 function ifRangeAgrees(header: string | string[] | undefined, etag: string): boolean {
