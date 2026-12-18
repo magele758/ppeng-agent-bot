@@ -1,8 +1,8 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 525,
-    "approved": 4,
+    "implemented": 526,
+    "approved": 3,
     "draft": 13,
     "retired": 6
   },
@@ -2857,6 +2857,13 @@
       "file": "acceptance/rail-settings-icon.yaml"
     },
     {
+      "id": "realtime-agent-v2",
+      "title": "升级全双工实时语音为双脑 RealtimeAgent（上下文统一、按需检索与工具热挂载、异步目标编排、审批与全双工传输）",
+      "requirement": "在现有全双工实时语音（realtime-voice V1）基础上，补齐完整的 RealtimeAgent 能力：\n1) 双向聊天记录与统一 Bot 大脑（旁路零阻塞用户 STT、统一大脑上下文编译器、记忆/历史/附件/产物/工具/技能按需搜索与热挂载、上传音视频摘要投影）；\n2) 混合双脑异步编排（快脑负责全双工口语与毫秒级查证，5 个高杠杆元工具将重活持久化受理给现有 BotGoalService 与完整主大脑，Goal SSE 驱动 Lab/Lite「目标与进展」实时刷新，发言权仲裁队列按优先级主动开口汇报，HITL 审批接入现有 approvals 表与 ApprovalBanner）；\n3) 打断轮次隔离、防爆音播放、零依赖二进制 WebSocket 传输（含宽限重连与 HTTP/SSE 降级）与防幽灵通话全局浮条及双向多模态对话流融合。",
+      "verificationStage": "software",
+      "file": "acceptance/realtime-agent-v2.yaml"
+    },
+    {
       "id": "realtime-voice",
       "title": "接入全双工实时音频模型（OpenAI Realtime GA / fish-realtime）",
       "requirement": "我自己部署了一个实时音频模型，我想要给当前部署的服务接入，你看看怎么进去，另外音色，我想要用audio-book、koto里预设的那个女生的音色。fish-realtime 是一个兼容 OpenAI Realtime GA 版 WebSocket 协议的全双工语音服务（GET /health 与 ws:///v1/realtime），支持 24 kHz PCM 或 8 kHz G.711、静音持续推流、插话打断与函数工具调用。",
@@ -3707,14 +3714,6 @@
       "requirement": "继续推进第四阶段，结合第三阶段的结果和当前缺口，把实际环境部署、真实项目接入、持续运行和发布就绪验收的范围、需要补齐的能力及验收标准写出来给我确认。",
       "verificationStage": "deployment",
       "file": "acceptance/multi-machine-production-readiness.yaml"
-    },
-    {
-      "id": "realtime-agent-v2",
-      "title": "升级全双工实时语音为双脑 RealtimeAgent（上下文统一、按需检索与工具热挂载、异步目标编排、审批与全双工传输）",
-      "status": "approved",
-      "requirement": "在现有全双工实时语音（realtime-voice V1）基础上，补齐完整的 RealtimeAgent 能力：\n1) 双向聊天记录与统一 Bot 大脑（旁路零阻塞用户 STT、统一大脑上下文编译器、记忆/历史/附件/产物/工具/技能按需搜索与热挂载、上传音视频摘要投影）；\n2) 混合双脑异步编排（快脑负责全双工口语与毫秒级查证，5 个高杠杆元工具将重活持久化受理给现有 BotGoalService 与完整主大脑，Goal SSE 驱动 Lab/Lite「目标与进展」实时刷新，发言权仲裁队列按优先级主动开口汇报，HITL 审批接入现有 approvals 表与 ApprovalBanner）；\n3) 打断轮次隔离、防爆音播放、零依赖二进制 WebSocket 传输（含宽限重连与 HTTP/SSE 降级）与防幽灵通话全局浮条及双向多模态对话流融合。",
-      "verificationStage": "software",
-      "file": "acceptance/realtime-agent-v2.yaml"
     },
     {
       "id": "bot-communication-contract",
