@@ -52,12 +52,19 @@ import { artifactIndexFromManifest } from '../artifact/durable-artifact-port.js'
 import { envInt } from '../env.js';
 import { checkToolBindingPin, markBindingNeedsReverify } from '../discovery/cbom.js';
 import { resolveDiscoveryPinChecksEnabled } from '../discovery/settings.js';
-import { readModelCatalog, resolveModelMediaDescriptor, resolveSessionModelAdapter, type ModelRef } from '../model/provider-catalog.js';
+import {
+  mediaDescriptorForAdapter, readModelCatalog, resolveModelMediaDescriptor, resolveSessionModelAdapter,
+  type ModelMediaDescriptor, type ModelRef
+} from '../model/provider-catalog.js';
+import type { ModelInputModality } from '@ppeng/api-types';
 import type { ImageCompatibilityOptions } from '../model/image-compatibility.js';
 import { ImageIntegrityRejectedError, normalizeImageForModel } from '../media/image-normalizer.js';
 import { hasPersistedMediaSettings, readMediaSettings } from '../media/settings.js';
 import { uploadOrReuseGeminiFile } from '../media/gemini-files.js';
-import { projectRejectedAudio } from '../turn/media-projection.js';
+import {
+  audioStaysNative, mediaDescriptorForView, nativeMediaRequirements,
+  projectMediaForModel, projectRejectedAudio, videoStaysNative
+} from '../turn/media-projection.js';
 import { applyThinkingEffortToTurn } from '../model/thinking-effort-settings.js';
 import { readBotThinkingEffort } from '../bots/bot-thinking-effort.js';
 import { planModelFallback, rememberServedBy, runWithFallbackChain } from '../model/fallback-chain.js';
@@ -458,15 +465,21 @@ export function buildPreparedViewCacheTag(
   let providerKind = '';
   let mediaProfile = '';
   let inputModalities: string[] = [];
+  let httpKind = '';
+  let vlInputModalities: string[] = [];
+  let vlWire: ModelMediaDescriptor['vlWire'];
   if (typeof store.getDaemonControl === 'function') {
     const descriptor = resolveModelMediaDescriptor(store as unknown as Parameters<typeof resolveModelMediaDescriptor>[0], session, env);
     modelId = descriptor.modelId;
     providerKind = descriptor.providerKind;
     mediaProfile = descriptor.mediaProfile;
-    inputModalities = [...descriptor.inputModalities];
+    httpKind = descriptor.httpKind ?? '';
+    inputModalities = descriptor.inputModalities;
+    vlInputModalities = descriptor.vlInputModalities;
+    vlWire = descriptor.vlWire;
   }
   const revision = store.mediaDerivationRevisionForSession?.(session.id) ?? '';
-  return JSON.stringify([image, modelId, providerKind, mediaProfile, inputModalities, mediaSettingsStamp(store), revision]);
+  return JSON.stringify([image, modelId, providerKind, httpKind, mediaProfile, inputModalities, vlInputModalities, vlWire, mediaSettingsStamp(store), revision]);
 }
 
 /** Normalize through the L2 cache. Tiny legacy fixtures stay on their original data URL; truncated poison images do not. */
@@ -505,7 +518,8 @@ export async function resolveStoredMediaDataUrl(
   rt: Pick<L5Bindable, 'store' | 'stateDir'>,
   part: MediaPart,
   sessionId: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  candidate?: ModelMediaDescriptor
 ): Promise<string | undefined> {
   if (part.type === 'image') return resolveStoredImageDataUrl(rt, part.assetId, sessionId);
   const attachment = rt.store.getAttachment(part.assetId);
@@ -517,7 +531,7 @@ export async function resolveStoredMediaDataUrl(
   if (filePath !== root && !filePath.startsWith(`${root}${sep}`)) {
     return undefined;
   }
-  const descriptor = resolveModelMediaDescriptor(rt.store, rt.store.getSession(sessionId), process.env);
+  const descriptor = candidate ?? resolveModelMediaDescriptor(rt.store, rt.store.getSession(sessionId), process.env);
   const settings = readMediaSettings(rt.store);
   if (descriptor.providerKind === 'gemini-native' && attachment.sizeBytes > settings.geminiInlineMaxBytes) {
     if (!attachment.sha256 || !descriptor.apiKey.trim()) return undefined;
@@ -646,14 +660,55 @@ function activeAdapters(rt: L5Bindable): Map<string, ModelAdapter> {
   return map;
 }
 
+async function projectCandidateMessages(
+  rt: L5Bindable, session: SessionRecord, messages: SessionMessage[], candidate: ModelMediaDescriptor, signal?: AbortSignal
+): Promise<SessionMessage[]> {
+  let view = messages;
+  // A projection can change which hybrid leg will receive the request. Each pass
+  // removes unsupported raw media; video projection may also add frame images.
+  for (;;) {
+    signal?.throwIfAborted();
+    const descriptor = mediaDescriptorForView(candidate, view);
+    const needsProjection = view.some(message => message.parts.some(part =>
+      (part.type === 'audio' && !audioStaysNative(descriptor, part.mimeType)) ||
+      (part.type === 'video' && !videoStaysNative(descriptor, part.mimeType))
+    ));
+    if (needsProjection) {
+      const projected = await projectMediaForModel({ store: rt.store, stateDir: rt.stateDir }, session, view, process.env, { descriptor });
+      if (projected.every((message, index) => message === view[index])) {
+        throw new Error('Media projection could not prepare input for the selected model');
+      }
+      view = projected;
+      continue;
+    }
+    if (descriptor.inputModalities.includes('image') || !nativeMediaRequirements(view).includes('image')) return view;
+    view = view.map(message => message.parts.some(part => part.type === 'image') ? {
+      ...message,
+      parts: message.parts.map(part => part.type === 'image'
+        ? { type: 'text', text: `[image assetId=${part.assetId} unavailable on this model]` }
+        : part)
+    } : message);
+  }
+}
+
 /** Repack against the actual candidate, including smaller fallback windows. */
 async function invokeContextModel(
   rt: L5Bindable, adapter: ModelAdapter,
-  input: Parameters<TurnKernelHost['runTurnWithRetries']>[0],
+  request: Parameters<TurnKernelHost['runTurnWithRetries']>[0],
   onStream: Parameters<TurnKernelHost['runTurnWithRetries']>[1],
   retries?: { maxRetries: number }
 ): Promise<ModelTurnResult> {
-  const session = input.sessionId ? rt.store.getSession(input.sessionId) : undefined;
+  const session = request.sessionId ? rt.store.getSession(request.sessionId) : undefined;
+  const descriptor = mediaDescriptorForAdapter(adapter);
+  const input = session && descriptor ? {
+    ...request,
+    messages: nativeMediaRequirements(request.messages).length
+      ? await projectCandidateMessages(rt, session, request.messages, descriptor, request.signal)
+      : request.messages,
+    resolveMediaDataUrl: (part: MediaPart, signal?: AbortSignal) => part.type === 'image' && request.resolveMediaDataUrl
+      ? request.resolveMediaDataUrl(part, signal)
+      : resolveStoredMediaDataUrl(rt, part, session.id, signal, descriptor)
+  } : request;
   if (!session || !isCanonicalBotChat(session)) {
     if (input.sessionId) noteHumanModelInput(rt.store, input.sessionId, input.messages);
     return toolLoopRunTurn(observeModelRequests(rt.store, adapter, rt.cumulativeInputTokensBySession), input, onStream, retries);
@@ -704,9 +759,10 @@ async function invokeContextModel(
           message.id.startsWith('handoff-context-') &&
           !surviving.some(p => p.id === message.id)
       );
-      return completionModelView(
+      const rebuilt = completionModelView(
         prepareRequestContext(rt.store, session.id, [...surviving, ...syntheticTail], Date.now(), resolveConversationTimezone(session.metadata))
       );
+      return descriptor ? projectCandidateMessages(rt, session, rebuilt, descriptor, input.signal) : rebuilt;
     };
     if (preExistingWalChange) {
       compacted = true;
@@ -948,23 +1004,29 @@ function runTurnViaFallbackChain(
   input: Parameters<TurnKernelHost['runTurnWithRetries']>[0],
   onStream: Parameters<TurnKernelHost['runTurnWithRetries']>[1],
   primary: ModelAdapter,
-  primaryRef?: ModelRef | null
+  primaryRef: ModelRef | null,
+  requiredModalities: readonly ModelInputModality[]
 ): Promise<ModelTurnResult> | undefined {
   const sessionId = input.sessionId;
   const session = sessionId ? rt.store.getSession(sessionId) : undefined;
-  const plan = planModelFallback({
+  const options = {
     store: rt.store,
     session,
     primary,
-    ...(primaryRef !== undefined ? { primaryRef } : {}),
+    primaryRef,
     env: process.env,
     compatibility: mediaCompatibility(rt)
-  });
+  };
+  const nativePlan = planModelFallback({ ...options, requiredModalities });
+  const relaxedPlan = requiredModalities.length ? planModelFallback(options) : undefined;
   if (sessionId) rememberServedBy(sessionId, undefined);
-  if (!plan) return undefined;
+  const candidates = uniqueModelCandidates([
+    ...(nativePlan?.candidates ?? []), ...(relaxedPlan?.candidates ?? [])
+  ]);
+  if (!candidates.length) return undefined;
   const stream = fallbackStream(onStream);
   return runWithFallbackChain({
-    candidates: plan.candidates,
+    candidates,
     signal: input.signal,
     onServed: (served) => {
       if (sessionId) rememberServedBy(sessionId, served);
@@ -1495,6 +1557,17 @@ function resolvePinnedTurnAdapter(rt: L5Bindable, session: SessionRecord): Model
   throw new Error(pinned.reason || 'trajectory handoff role pin failed closed');
 }
 
+function uniqueModelCandidates<T extends { adapter: ModelAdapter }>(candidates: readonly T[]): T[] {
+  const seen = new Set<string | ModelAdapter>();
+  return candidates.filter(({ adapter }) => {
+    const descriptor = mediaDescriptorForAdapter(adapter);
+    const key = descriptor ? JSON.stringify([descriptor.providerId, descriptor.modelId]) : adapter;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 function routePreparedTurn(rt: L5Bindable, fitted: Parameters<ModelTurnCall>[0], stream: Parameters<ModelTurnCall>[1]) {
   let session = fitted.sessionId ? rt.store.getSession(fitted.sessionId) : undefined;
   if (session) {
@@ -1502,22 +1575,26 @@ function routePreparedTurn(rt: L5Bindable, fitted: Parameters<ModelTurnCall>[0],
     session = rt.store.getSession(session.id) ?? session;
     if (pinnedAdapter) return invokeContextModel(rt, pinnedAdapter, fitted, stream);
   }
-  const route = resolveModelRoute({
+  const options = {
     store: rt.store,
     session,
     env: process.env,
     fallbackAdapter: rt.modelAdapter,
     compatibility: mediaCompatibility(rt)
-  });
+  };
+  const requiredModalities = nativeMediaRequirements(fitted.messages);
+  const nativeRoute = resolveModelRoute({ ...options, requiredModalities });
+  const relaxedRoute = requiredModalities.length && !nativeRoute.rolePinFailed ? resolveModelRoute(options) : undefined;
+  const route = nativeRoute.candidates.length ? nativeRoute : relaxedRoute ?? nativeRoute;
   if (route.rolePinFailed) {
     throw new Error(route.decisions[0]?.message ?? 'trajectory handoff role pin failed closed');
   }
-  const chained = runTurnViaFallbackChain(rt, fitted, stream, route.primary, route.primaryRef ?? null);
+  const chained = runTurnViaFallbackChain(rt, fitted, stream, route.primary, route.primaryRef ?? null, requiredModalities);
   if (chained) return chained;
-  const candidates = route.candidates.map((adapter, i) => ({
-    adapter,
-    label: i === 0 ? 'primary' : `fallback-${i}`
-  }));
+  // Prefer candidates that accept the native view before trying candidates that need a projection.
+  const candidates = uniqueModelCandidates([
+    ...nativeRoute.candidates, ...(relaxedRoute?.candidates ?? [])
+  ].map(adapter => ({ adapter })));
   if (candidates.length <= 1) {
     const adapter = route.primary ?? (session
       ? resolveSessionModelAdapter(rt.store, session, process.env, rt.modelAdapter, mediaCompatibility(rt))
@@ -2100,6 +2177,7 @@ export function l5ToAssembledIo(rt: L5Bindable, sessionId?: string): AssembledLo
     runTurnWithRetries: chainActive || (sessionId && isCanonicalBotChat(rt.store.getSession(sessionId) ?? {}))
       ? (fitted, stream) => deliverPreparedTurn(rt, fitted, stream)
       : (input, stream) => {
+        if (nativeMediaRequirements(input.messages).length) return routePreparedTurn(rt, input, stream);
         const session = input.sessionId ? rt.store.getSession(input.sessionId) : undefined;
         const adapter = session ? host.resolveModelAdapter?.(session) ?? rt.modelAdapter : rt.modelAdapter;
         return invokeContextModel(rt, adapter, input, stream);

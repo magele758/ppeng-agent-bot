@@ -315,12 +315,22 @@ export function maskApiKey(key: string): string {
   return `${k.slice(0, 3)}…${k.slice(-4)}`;
 }
 
+function publicProviderBaseUrl(value: string): string {
+  try {
+    const url = new URL(value);
+    if (url.protocol === 'http:' || url.protocol === 'https:') return url.origin + url.pathname;
+  } catch {
+    // A malformed endpoint has no trustworthy public origin.
+  }
+  return '';
+}
+
 export function publicProvider(p: ModelProvider, source: PublicModelProvider['source']): PublicModelProvider {
   return {
     id: p.id,
     name: p.name,
     kind: p.kind,
-    baseUrl: p.baseUrl,
+    baseUrl: publicProviderBaseUrl(p.baseUrl),
     hasApiKey: p.apiKey.trim().length > 0,
     apiKeyMasked: maskApiKey(p.apiKey),
     useJsonMode: p.useJsonMode,
@@ -752,6 +762,7 @@ export function createAdapterFromProvider(
   const configured = provider.models.find(model => model.id === modelId)?.contextWindow;
   const contextWindow = configured ?? (provider.kind === 'heuristic' ? 131072 : undefined);
   if (contextWindow) Object.assign(adapter, { contextWindow });
+  mediaDescriptorsByAdapter.set(adapter, describeModelMedia(provider, modelId, {}, []));
   return adapter;
 }
 
@@ -772,9 +783,10 @@ function createEnvAdapter(
       RAW_AGENT_VL_MODEL_NAME: undefined
     };
     const textAdapter = withImageCompatibility(createModelAdapterFromEnv(fallbackEnv), compatibility);
-    return provider && modelId
-      ? maybeWrapVl(textAdapter, env, provider, modelId, providers, compatibility)
-      : textAdapter;
+    if (!provider || !modelId) return textAdapter;
+    const adapter = maybeWrapVl(textAdapter, env, provider, modelId, providers, compatibility);
+    mediaDescriptorsByAdapter.set(adapter, describeModelMedia(provider, modelId, env, providers));
+    return adapter;
   } catch {
     return new HeuristicModelAdapter();
   }
@@ -825,8 +837,10 @@ export function createTurnAdapterFromProvider(
   providers: readonly ModelProvider[] = [],
   compatibility?: ImageCompatibilityOptions
 ): ModelAdapter {
-  const adapter = createAdapterFromProvider(provider, modelId, compatibility);
-  return maybeWrapVl(adapter, env, provider, modelId, providers, compatibility);
+  const textAdapter = createAdapterFromProvider(provider, modelId, compatibility);
+  const adapter = maybeWrapVl(textAdapter, env, provider, modelId, providers, compatibility);
+  mediaDescriptorsByAdapter.set(adapter, describeModelMedia(provider, modelId, env, providers));
+  return adapter;
 }
 
 interface VlModelConfiguration {
@@ -836,6 +850,7 @@ interface VlModelConfiguration {
   httpKind: OpenAiHttpKind;
   mediaProfile: MediaProfile;
   inputModalities: ModelInputModality[];
+  scope: 'last_user' | 'any';
 }
 
 function resolveVlConfiguration(
@@ -863,7 +878,8 @@ function resolveVlConfiguration(
   const inputModalities = declared.filter((modality) =>
     supportsInputProtocol('openai-compatible', httpKind, mediaProfile, modality)
   );
-  return { model, baseUrl, apiKey, httpKind, mediaProfile, inputModalities };
+  const scope = env.RAW_AGENT_VL_ROUTE_SCOPE === 'last_user' ? 'last_user' : 'any';
+  return { model, baseUrl, apiKey, httpKind, mediaProfile, inputModalities, scope };
 }
 
 export function resolveModelVlInputModalities(
@@ -897,8 +913,7 @@ function maybeWrapVl(
     mediaProfile: vl.mediaProfile,
     env
   }), compatibility);
-  const scope: 'last_user' | 'any' = env.RAW_AGENT_VL_ROUTE_SCOPE === 'last_user' ? 'last_user' : 'any';
-  const hybrid = createModalityAwareHybridRouter(textAdapter, vlAdapter, scope, vl.inputModalities);
+  const hybrid = createModalityAwareHybridRouter(textAdapter, vlAdapter, vl.scope, vl.inputModalities);
   const configured = (textAdapter as ModelAdapter & { contextWindow?: number }).contextWindow;
   if (configured) Object.assign(hybrid, { contextWindow: configured });
   return hybrid;
@@ -914,6 +929,14 @@ export interface ModelMediaDescriptor {
   apiKey: string;
   baseUrl: string;
   vlInputModalities: ModelInputModality[];
+  vlWire?: Pick<VlModelConfiguration, 'httpKind' | 'mediaProfile' | 'scope'>;
+}
+
+const mediaDescriptorsByAdapter = new WeakMap<ModelAdapter, ModelMediaDescriptor>();
+
+/** Describes the constructed adapter, including the protocol and any installed VL wrapper. */
+export function mediaDescriptorForAdapter(adapter: ModelAdapter): ModelMediaDescriptor | undefined {
+  return mediaDescriptorsByAdapter.get(adapter);
 }
 
 /** Server-side media configuration for the session preference. Contains credentials. */
@@ -947,6 +970,7 @@ function describeModelMedia(
   env: NodeJS.ProcessEnv,
   providers: readonly ModelProvider[]
 ): ModelMediaDescriptor {
+  const vl = resolveVlConfiguration(env, provider, modelId, providers);
   return {
     providerKind: provider.kind,
     httpKind: provider.kind === 'openai-compatible' ? normalizeOpenAiHttpKind(provider.httpKind) : undefined,
@@ -956,7 +980,8 @@ function describeModelMedia(
     providerId: provider.id,
     apiKey: provider.apiKey,
     baseUrl: provider.baseUrl,
-    vlInputModalities: resolveModelVlInputModalities(provider, modelId, env, providers)
+    vlInputModalities: vl?.inputModalities ?? [],
+    vlWire: vl ? { httpKind: vl.httpKind, mediaProfile: vl.mediaProfile, scope: vl.scope } : undefined
   };
 }
 

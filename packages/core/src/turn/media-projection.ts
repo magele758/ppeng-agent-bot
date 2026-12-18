@@ -7,8 +7,10 @@ import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { applyMediaHysteresisBudget } from '@ppeng/agent-loop';
+import type { ModelInputModality } from '@ppeng/api-types';
 import type { AttachmentRecord } from '../ingestion/attachment-ingest-service.js';
 import {
+  audioSttVariantKey,
   transcribeAudioFile,
   type AudioSttEndpoint
 } from '../media/audio-stt.js';
@@ -19,7 +21,7 @@ import type {
   MediaDerivationRecord,
   VideoBundleDerivation
 } from '../media/types.js';
-import { processVideoForFallback, type MediaExecBinary } from '../media/video-processor.js';
+import { processVideoForFallback, videoBundleVariantKey, type MediaExecBinary } from '../media/video-processor.js';
 import { resolveModelMediaDescriptor, type ModelMediaDescriptor } from '../model/provider-catalog.js';
 import type { SqliteStateStore } from '../storage.js';
 import type { AudioPart, ImagePart, MessagePart, SessionMessage, SessionRecord, TextPart, VideoPart } from '../types.js';
@@ -53,6 +55,11 @@ export interface MediaProjectionHost {
   mediaExecBinary?: MediaExecBinary;
 }
 
+export interface MediaProjectionOptions {
+  readOnly?: boolean;
+  descriptor?: ModelMediaDescriptor;
+}
+
 interface LocalMediaFile {
   path: string;
   sha256: string;
@@ -74,6 +81,37 @@ function clock(sec: number): string {
 
 function chatCompletions(descriptor: ModelMediaDescriptor): boolean {
   return descriptor.providerKind === 'openai-compatible' && (descriptor.httpKind ?? 'chat_completions') === 'chat_completions';
+}
+
+function isNativeMediaPart(part: MessagePart): part is AudioPart | VideoPart | ImagePart {
+  return part.type === 'audio' || part.type === 'video' || part.type === 'image';
+}
+
+export function nativeMediaRequirements(messages: readonly SessionMessage[]): ModelInputModality[] {
+  const modalities = new Set<ModelInputModality>();
+  for (const { parts } of messages) {
+    for (const part of parts) {
+      if (isNativeMediaPart(part)) modalities.add(part.type);
+    }
+  }
+  return [...modalities];
+}
+
+/** Match the hybrid adapter's full-history capability check and turn scope. */
+export function mediaDescriptorForView(
+  descriptor: ModelMediaDescriptor,
+  messages: readonly SessionMessage[]
+): ModelMediaDescriptor {
+  const { vlWire, vlInputModalities } = descriptor;
+  if (!vlWire) return descriptor;
+  const media = nativeMediaRequirements(messages);
+  const triggersVl = vlWire.scope === 'last_user'
+    ? messages.findLast(message => message.role === 'user')?.parts.some(isNativeMediaPart)
+    : media.length > 0;
+  const useVl = triggersVl && media.every(modality => vlInputModalities.includes(modality));
+  const primary = { ...descriptor, vlWire: undefined, vlInputModalities: [] };
+  if (!useVl) return primary;
+  return { ...primary, httpKind: vlWire.httpKind, mediaProfile: vlWire.mediaProfile, inputModalities: vlInputModalities };
 }
 
 /** Active model or VL can receive this audio MIME without a transcript. */
@@ -153,10 +191,13 @@ function cachedPayload<T>(store: MediaProjectionStore, sessionId: string, sha256
   const rows = store.listMediaDerivationsForSession(sessionId)
     .filter((row) => row.sha256 === sha256 && row.kind === kind)
     .sort((left, right) => right.lastAccessedAt.localeCompare(left.lastAccessedAt));
-  const latest = rows[0];
-  if (!latest) return undefined;
+  return parseCachedPayload(rows[0]);
+}
+
+function parseCachedPayload<T>(record: MediaDerivationRecord | undefined): T | undefined {
+  if (!record) return undefined;
   try {
-    return JSON.parse(latest.payloadJson) as T;
+    return JSON.parse(record.payloadJson) as T;
   } catch {
     return undefined;
   }
@@ -212,6 +253,10 @@ function keyframeImages(bundle: VideoBundleDerivation): ImagePart[] {
   return ids.map((assetId) => ({ type: 'image', assetId, mimeType: 'image/png' }));
 }
 
+function videoBundleParts(part: VideoPart, bundle: VideoBundleDerivation): MessagePart[] {
+  return [textPart(formatVideoTimeline(part, bundle)), ...keyframeImages(bundle)];
+}
+
 async function videoFallbackParts(
   store: MediaProjectionStore,
   stateDir: string,
@@ -238,7 +283,7 @@ async function videoFallbackParts(
     fetchImpl,
     execBinary
   });
-  return [textPart(formatVideoTimeline(part, processed.derivation)), ...keyframeImages(processed.derivation)];
+  return videoBundleParts(part, processed.derivation);
 }
 
 function foldText(store: MediaProjectionStore, sessionId: string, part: AudioPart | VideoPart): string {
@@ -276,6 +321,56 @@ function applyHysteresis(
   return next.every((message, index) => message === messages[index]) ? messages : next;
 }
 
+function readOnlyDerivations(store: MediaProjectionStore, sessionId: string, settings: MediaSettings) {
+  // getMediaDerivation touches the LRU timestamp. The session listing is a pure read.
+  const rows = store.listMediaDerivationsForSession?.(sessionId) ?? [];
+  const baseUrl = settings.sttBaseUrl.trim();
+  const variantKeys = new Map<MediaDerivationKind, string>([
+    ['video_bundle', videoBundleVariantKey(settings, sessionId, sttEndpoint(settings))]
+  ]);
+  if (baseUrl) variantKeys.set('audio_stt', audioSttVariantKey(settings, baseUrl));
+  const now = Date.now();
+  return new Map(rows.filter((row) => (
+    row.variantKey === variantKeys.get(row.kind) && (!row.expiresAt || Date.parse(row.expiresAt) > now)
+  )).map((row) => [`${row.kind}:${row.sha256}`, row]));
+}
+
+function projectCachedPart(
+  store: MediaProjectionStore,
+  sessionId: string,
+  part: MessagePart,
+  descriptor: ModelMediaDescriptor,
+  cache: ReadonlyMap<string, MediaDerivationRecord>
+): MessagePart[] {
+  if (part.type !== 'audio' && part.type !== 'video') return [part];
+  const native = part.type === 'audio' ? audioStaysNative : videoStaysNative;
+  if (native(descriptor, part.mimeType)) return [part];
+  const row = store.getAttachment?.(part.assetId);
+  if (!row || row.sessionId !== sessionId || row.kind !== part.type || !row.sha256) return [part];
+  if (part.type === 'audio') {
+    const transcript = parseCachedPayload<AudioTranscriptDerivation>(cache.get(`audio_stt:${row.sha256}`));
+    return typeof transcript?.text === 'string' ? [textPart(formatAudioTranscript(part, transcript))] : [part];
+  }
+  const bundle = parseCachedPayload<VideoBundleDerivation>(cache.get(`video_bundle:${row.sha256}`));
+  return Array.isArray(bundle?.keyframes) ? videoBundleParts(part, bundle) : [part];
+}
+
+function projectReadOnlyMedia(
+  store: MediaProjectionStore,
+  session: SessionRecord,
+  messages: readonly SessionMessage[],
+  descriptor: ModelMediaDescriptor,
+  settings: MediaSettings
+): SessionMessage[] {
+  const cache = readOnlyDerivations(store, session.id, settings);
+  const projected = messages.map((message) => {
+    const parts = message.parts.flatMap((part) => projectCachedPart(store, session.id, part, descriptor, cache));
+    return parts.length === message.parts.length && parts.every((part, index) => part === message.parts[index])
+      ? message : { ...message, parts };
+  });
+  return applyHysteresis(store, session, projected, settings);
+}
+
 async function projectParts(
   store: MediaProjectionStore,
   stateDir: string,
@@ -308,14 +403,19 @@ async function projectMessages(
   session: SessionRecord,
   messages: readonly SessionMessage[],
   env: NodeJS.ProcessEnv,
-  forceAudioTranscript: boolean
+  forceAudioTranscript: boolean,
+  options: MediaProjectionOptions
 ): Promise<SessionMessage[]> {
-  const stateDir = projectionRoot(host);
   const hasMedia = messages.some((message) => message.parts.some((part) => part.type === 'audio' || part.type === 'video'));
   if (!hasMedia) return messages.slice();
+  if (options.readOnly) {
+    const descriptor = mediaDescriptorForView(options.descriptor ?? descriptorOf(host.store, session, env), messages);
+    return projectReadOnlyMedia(host.store, session, messages, descriptor, settingsOf(host.store));
+  }
+  const stateDir = projectionRoot(host);
   if (!stateDir || !canProject(host.store)) return messages.slice();
   const settings = settingsOf(host.store);
-  const descriptor = descriptorOf(host.store, session, env);
+  const descriptor = mediaDescriptorForView(options.descriptor ?? descriptorOf(host.store, session, env), messages);
   let changed = false;
   const projected: SessionMessage[] = [];
   for (const message of messages) {
@@ -344,9 +444,10 @@ export async function projectMediaForModel(
   host: MediaProjectionHost,
   session: SessionRecord,
   messages: readonly SessionMessage[],
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  options: MediaProjectionOptions = {}
 ): Promise<SessionMessage[]> {
-  return projectMessages(host, session, messages, env, false);
+  return projectMessages(host, session, messages, env, false, options);
 }
 
 /** Upstream rejected native audio before any output. One STT replacement, no second native attempt. */
@@ -356,7 +457,7 @@ export async function projectRejectedAudio(
   messages: readonly SessionMessage[],
   env: NodeJS.ProcessEnv = process.env
 ): Promise<SessionMessage[]> {
-  return projectMessages(host, session, messages, env, true);
+  return projectMessages(host, session, messages, env, true, {});
 }
 
 function summaryText(session: SessionRecord): string {

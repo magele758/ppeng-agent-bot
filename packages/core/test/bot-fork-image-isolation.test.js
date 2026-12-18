@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
@@ -9,6 +9,7 @@ import { ingestImageAsset, readImageBuffer } from '../dist/image-assets.js';
 import { bindInheritedImages } from '../dist/bots/fork-inheritance.js';
 import { decideForkSiblingFileRead } from '../dist/bots/fork-sibling-isolation.js';
 import { sharedExposureKey } from '../dist/bots/shared-context-isolation.js';
+import { resolveStoredMediaDataUrl } from '../dist/runtime/l5-bindings.js';
 import { cloneForkAssets, inheritWarmContactSheet } from '../dist/session/fork-assets.js';
 
 function crc32(buf) {
@@ -97,6 +98,61 @@ async function putImage(rt, root, sessionId, n, marker) {
 function childCopy(rt, childId, parentAssetId) {
   return rt.store.listImageAssetsForSession(childId).find((asset) => asset.derivedFromIds.includes(parentAssetId));
 }
+
+test('Bot fork opening resolves its own audio and video and drops unavailable media [AC:multimodal-chat-flow#AC-5]', async (t) => {
+  const { root, rt } = setup(t);
+  const bot = rt.createBot({ name: 'Media Fork' });
+  const parent = rt.openBot(bot.id).sessionId;
+  const foreign = rt.createChatSession({ title: 'foreign media' }).id;
+  const audioBytes = Buffer.from('RIFFxxxxWAVE').toString('base64');
+  const videoBytes = Buffer.from('test video bytes').toString('base64');
+  const { attachment: audio } = await rt.ingestAttachmentBase64(parent, {
+    fileName: 'note.wav', mimeType: 'audio/wav', dataBase64: audioBytes
+  });
+  const { attachment: video } = await rt.ingestAttachmentBase64(parent, {
+    fileName: 'clip.mp4', mimeType: 'video/mp4', dataBase64: videoBytes
+  });
+  const { attachment: unavailable } = await rt.ingestAttachmentBase64(parent, {
+    fileName: 'lost.mp4', mimeType: 'video/mp4', dataBase64: videoBytes
+  });
+  unlinkSync(join(root, unavailable.localRelPath));
+  const { attachment: foreignAudio } = await rt.ingestAttachmentBase64(foreign, {
+    fileName: 'private.wav', mimeType: 'audio/wav', dataBase64: audioBytes
+  });
+  const audioPart = { type: 'audio', assetId: audio.id, mimeType: 'audio/wav' };
+  const videoPart = { type: 'video', assetId: video.id, mimeType: 'video/mp4' };
+  const trigger = rt.store.appendMessage(parent, 'user', [
+    { type: 'text', text: 'Review both recordings', attachmentRefs: [{ id: audio.id, name: audio.fileName }] },
+    audioPart,
+    videoPart,
+    { ...audioPart, assetId: foreignAudio.id },
+    { ...audioPart, assetId: 'att-missing' },
+    { ...videoPart, assetId: unavailable.id },
+    { ...videoPart, assetId: audio.id }
+  ]);
+
+  const ack = rt.enqueueSteer(parent, 'Review both recordings', {
+    steerMode: 'subagent', contextParts: trigger.parts
+  });
+  assert.notEqual(ack.status, 'not_submitted');
+  const child = rt.store.listSessions().find((session) => session.parentSessionId === parent && session.mode === 'subagent');
+  assert.ok(child);
+  const opening = rt.getSessionMessages(child.id).find((row) => row.role === 'user');
+  assert.ok(opening);
+  const childMedia = opening.parts.filter((part) => part.type === 'audio' || part.type === 'video');
+  assert.deepEqual(childMedia.map((part) => part.type), ['audio', 'video']);
+  const [childAudio, childVideo] = childMedia;
+  assert.notEqual(childAudio.assetId, audio.id);
+  assert.notEqual(childVideo.assetId, video.id);
+  assert.deepEqual(opening.parts.find((part) => part.type === 'text').attachmentRefs, [
+    { id: childAudio.assetId, name: audio.fileName }
+  ]);
+  assert.equal(rt.store.listAttachmentsForSession(child.id).length, 2);
+  assert.equal(await resolveStoredMediaDataUrl(rt, childAudio, child.id), `data:audio/wav;base64,${audioBytes}`);
+  assert.equal(await resolveStoredMediaDataUrl(rt, childVideo, child.id), `data:video/mp4;base64,${videoBytes}`);
+  assert.equal(await resolveStoredMediaDataUrl(rt, audioPart, child.id), undefined);
+  assert.equal(await resolveStoredMediaDataUrl(rt, videoPart, child.id), undefined);
+});
 
 test('dangling and foreign image ids are dropped; a missing file stays shared but hot [AC:bot-multiimage-flow-fixes#AC-4]', () => {
   const created = [];
