@@ -241,7 +241,7 @@ function wakeScheduler(deps: VoiceDualBrainToolDeps): void {
   }
   setImmediate(async () => {
     try {
-      if (deps.runtime.store.db.isOpen) await deps.runtime.runScheduler({ background: true });
+      if (deps.runtime.store.isOpen) await deps.runtime.runScheduler({ background: true });
     } catch {
       log.warn('Voice goal scheduler wake failed', { callId: deps.callId });
     }

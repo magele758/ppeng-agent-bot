@@ -1159,12 +1159,12 @@ export class RealtimeVoiceBridgeManager {
     call.monitorTimer = undefined;
     call.audioChunks.length = 0;
     call.audioBytes = 0;
-    if (!this.destroyed && this.runtime.store.db.isOpen) {
+    if (!this.destroyed && this.runtime.store.isOpen) {
       void Promise.allSettled(call.shadowJobs).then(async () => {
         await call.writeQueue;
-        if (this.destroyed || !this.runtime.store.db.isOpen) return;
+        if (this.destroyed || !this.runtime.store.isOpen) return;
         const hooks = await runVoicePostCallHooks(this.runtime, call.info.sessionId, call.info.callId, { turns: call.turns });
-        if (this.destroyed || !this.runtime.store.db.isOpen) return;
+        if (this.destroyed || !this.runtime.store.isOpen) return;
         this.runtime.emitTraceEvent(call.info.sessionId, { kind: 'turn_end', payload: { source: 'realtime_voice', callId: call.info.callId, ...hooks } });
       }).catch(() => undefined);
     }
@@ -1245,7 +1245,7 @@ export class RealtimeVoiceBridgeManager {
   }
 
   private canAccessStore(): boolean {
-    return !this.destroyed && this.runtime.store.db.isOpen;
+    return !this.destroyed && this.runtime.store.isOpen;
   }
 
   private writeWithClaim(sessionId: string, writerRunId: string, write: (writerRunId: string) => void): void {
@@ -1253,7 +1253,7 @@ export class RealtimeVoiceBridgeManager {
     try {
       write(writerRunId);
     } finally {
-      if (this.runtime.store.db.isOpen) this.runtime.store.releaseWriter(sessionId, writerRunId);
+      if (this.runtime.store.isOpen) this.runtime.store.releaseWriter(sessionId, writerRunId);
     }
   }
 
@@ -1667,7 +1667,7 @@ export class RealtimeVoiceBridgeManager {
   }
 
   private handleDirectGoalChange(call: ActiveCall, event: VoiceGoalChangedEvent): void {
-    if (!this.isActive(call) || !this.runtime.store.db.isOpen) return;
+    if (!this.isActive(call) || !this.runtime.store.isOpen) return;
     const { sessionId, callId } = call.info;
     try {
       const service = new BotGoalService(this.runtime.store, Date.now, sessionId);
@@ -2029,7 +2029,7 @@ export class RealtimeVoiceBridgeManager {
   }
 
   private expirePendingApproval(approvalId: string, signal: AbortSignal): void {
-    if (!this.runtime.store.db.isOpen) return;
+    if (!this.runtime.store.isOpen) return;
     if (this.runtime.store.getApproval(approvalId)?.status !== 'pending') return;
     const reason = signal.aborted ? 'Realtime voice turn interrupted' : 'Realtime voice approval timed out';
     this.runtime.store.markApprovalExpired(approvalId, reason);
