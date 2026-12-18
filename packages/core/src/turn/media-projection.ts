@@ -4,13 +4,17 @@
  */
 
 import { createHash } from 'node:crypto';
-import { readFile, stat } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { applyMediaHysteresisBudget } from '@ppeng/agent-loop';
 import type { ModelInputModality } from '@ppeng/api-types';
 import type { AttachmentRecord } from '../ingestion/attachment-ingest-service.js';
 import {
   audioSttVariantKey,
+  isSttConfigured,
+  resolveAudioSttEndpoint,
+  resolveDefaultSttFallbackEndpoint,
   transcribeAudioFile,
   type AudioSttEndpoint
 } from '../media/audio-stt.js';
@@ -37,9 +41,10 @@ const QWEN_AUDIO = new Set([
   'audio/aac', 'audio/amr', 'audio/3gpp'
 ]);
 const NATIVE_VIDEO = new Set(['video/mp4', 'video/quicktime', 'video/mov', 'video/webm', 'video/mpeg', 'video/mpg']);
+const MAX_INLINE_MEDIA_BYTES = 32 * 1024 * 1024;
 
 export interface MediaProjectionStore {
-  getDaemonControl?<T>(key: string): T | undefined;
+  getDaemonControl?(key: string): unknown;
   getAttachment?(id: string): AttachmentRecord | undefined;
   getMediaDerivation?(sha256: string, kind: MediaDerivationKind, variantKey: string): MediaDerivationRecord | undefined;
   upsertMediaDerivation?(record: MediaDerivationRecord): MediaDerivationRecord;
@@ -58,6 +63,15 @@ export interface MediaProjectionHost {
 export interface MediaProjectionOptions {
   readOnly?: boolean;
   descriptor?: ModelMediaDescriptor;
+  signal?: AbortSignal;
+}
+
+interface MediaProjectionContext extends MediaProjectionHost {
+  stateDir: string;
+  sessionId: string;
+  settings: MediaSettings;
+  fallbackEndpoint?: AudioSttEndpoint;
+  signal?: AbortSignal;
 }
 
 interface LocalMediaFile {
@@ -136,6 +150,59 @@ export function videoStaysNative(descriptor: ModelMediaDescriptor, mimeType: str
   return chatCompletions(descriptor) && descriptor.mediaProfile === 'qwen-omni';
 }
 
+export function maxInlineMediaBytes(settings: Pick<MediaSettings, 'geminiInlineMaxBytes'>): number {
+  return Math.min(settings.geminiInlineMaxBytes, MAX_INLINE_MEDIA_BYTES);
+}
+
+function attachmentForPart(store: MediaProjectionStore, sessionId: string, part: AudioPart | VideoPart) {
+  const row = store.getAttachment?.(part.assetId);
+  return row?.sessionId === sessionId && row.kind === part.type ? row : undefined;
+}
+
+function mediaMimeStaysNative(part: AudioPart | VideoPart, descriptor: ModelMediaDescriptor): boolean {
+  return part.type === 'audio' ? audioStaysNative(descriptor, part.mimeType) : videoStaysNative(descriptor, part.mimeType);
+}
+
+function inlineMediaSize(store: MediaProjectionStore, sessionId: string, part: AudioPart | VideoPart): number {
+  const { source } = part;
+  if (source?.type === 'base64') return Buffer.byteLength(source.data, 'base64');
+  if (source?.type === 'url') {
+    if (!source.url.startsWith('data:')) return 0;
+    // The adapter validates the data URL. Count its payload without copying the string.
+    const encodedLength = source.url.length - source.url.indexOf(',') - 1;
+    const padding = source.url.endsWith('==') ? 2 : source.url.endsWith('=') ? 1 : 0;
+    return Math.floor(encodedLength * 3 / 4) - padding;
+  }
+  return attachmentForPart(store, sessionId, part)?.sizeBytes ?? part.sizeBytes ?? 0;
+}
+
+function fitsNativeInlineBudget(
+  store: MediaProjectionStore, sessionId: string, part: AudioPart | VideoPart,
+  descriptor: ModelMediaDescriptor, inlineMaxBytes: number
+): boolean {
+  return descriptor.providerKind === 'gemini-native' || inlineMediaSize(store, sessionId, part) <= inlineMaxBytes;
+}
+
+export function mediaPartStaysNative(
+  store: MediaProjectionStore, sessionId: string, part: AudioPart | VideoPart,
+  descriptor: ModelMediaDescriptor, inlineMaxBytes: number
+): boolean {
+  return mediaMimeStaysNative(part, descriptor) && fitsNativeInlineBudget(store, sessionId, part, descriptor, inlineMaxBytes);
+}
+
+/** Check the actual wire profile and inline limit before committing to a native candidate. */
+export function canSendMediaNatively(
+  store: MediaProjectionStore, sessionId: string, messages: readonly SessionMessage[], candidate: ModelMediaDescriptor
+): boolean {
+  const descriptor = mediaDescriptorForView(candidate, messages);
+  const inlineMaxBytes = maxInlineMediaBytes(settingsOf(store));
+  return messages.every(message => message.parts.every(part => {
+    if (part.type === 'image') return descriptor.inputModalities.includes('image');
+    if (part.type !== 'audio' && part.type !== 'video') return true;
+    return mediaPartStaysNative(store, sessionId, part, descriptor, inlineMaxBytes);
+  }));
+}
+
 export function formatAudioTranscript(part: Pick<AudioPart, 'assetId' | 'fileName'>, derivation: AudioTranscriptDerivation): string {
   const name = part.fileName ? ` file=${part.fileName}` : '';
   const lines = [`[audio assetId=${part.assetId}${name}]`];
@@ -186,12 +253,9 @@ function descriptorOf(store: MediaProjectionStore, session: SessionRecord, env: 
   return resolveModelMediaDescriptor(store as Parameters<typeof resolveModelMediaDescriptor>[0], session, env);
 }
 
-function cachedPayload<T>(store: MediaProjectionStore, sessionId: string, sha256: string | undefined, kind: MediaDerivationKind): T | undefined {
-  if (!sha256 || typeof store.listMediaDerivationsForSession !== 'function') return undefined;
-  const rows = store.listMediaDerivationsForSession(sessionId)
-    .filter((row) => row.sha256 === sha256 && row.kind === kind)
-    .sort((left, right) => right.lastAccessedAt.localeCompare(left.lastAccessedAt));
-  return parseCachedPayload(rows[0]);
+function fallbackSttEndpoint(store: MediaProjectionStore): AudioSttEndpoint | undefined {
+  if (typeof store.getDaemonControl !== 'function') return undefined;
+  return resolveDefaultSttFallbackEndpoint(store as Parameters<typeof resolveDefaultSttFallbackEndpoint>[0]);
 }
 
 function parseCachedPayload<T>(record: MediaDerivationRecord | undefined): T | undefined {
@@ -203,33 +267,31 @@ function parseCachedPayload<T>(record: MediaDerivationRecord | undefined): T | u
   }
 }
 
-async function localMediaFile(stateDir: string, row: AttachmentRecord, mimeType: string): Promise<LocalMediaFile> {
+async function hashMediaFile(path: string, signal?: AbortSignal): Promise<string> {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(path, { signal })) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+async function localMediaFile(stateDir: string, row: AttachmentRecord, mimeType: string, signal?: AbortSignal): Promise<LocalMediaFile> {
+  signal?.throwIfAborted();
   if (!row.localRelPath) throw new Error(`${row.kind} ${row.id} has no local file`);
   const path = join(stateDir, row.localRelPath);
   await stat(path);
-  const sha256 = row.sha256 || createHash('sha256').update(await readFile(path)).digest('hex');
+  const sha256 = row.sha256 || await hashMediaFile(path, signal);
   return { path, sha256, mimeType: row.mimeType || mimeType, fileName: row.fileName };
 }
 
-function sttEndpoint(settings: MediaSettings): AudioSttEndpoint | undefined {
-  const baseUrl = settings.sttBaseUrl.trim();
-  if (!baseUrl) return undefined;
-  return { baseUrl, apiKey: settings.sttApiKey.trim() };
-}
-
 async function audioTranscript(
-  store: MediaProjectionStore,
-  stateDir: string,
-  session: SessionRecord,
-  part: AudioPart,
-  settings: MediaSettings,
-  fetchImpl: typeof fetch | undefined
+  context: MediaProjectionContext,
+  part: AudioPart
 ): Promise<AudioTranscriptDerivation> {
-  const row = store.getAttachment?.(part.assetId);
-  if (!row || row.sessionId !== session.id || row.kind !== 'audio') {
+  const { store, stateDir, sessionId, settings, fallbackEndpoint, signal } = context;
+  const row = attachmentForPart(store, sessionId, part);
+  if (!row) {
     throw new Error(`Audio asset ${part.assetId} is not available in this session`);
   }
-  const file = await localMediaFile(stateDir, row, part.mimeType);
+  const file = await localMediaFile(stateDir, row, part.mimeType, signal);
   const result = await transcribeAudioFile({
     store: store as SqliteStateStore,
     filePath: file.path,
@@ -237,9 +299,10 @@ async function audioTranscript(
     fileName: file.fileName,
     sha256: file.sha256,
     settings,
-    fallbackEndpoint: sttEndpoint(settings),
-    fetchImpl,
-    sessionId: session.id
+    fallbackEndpoint,
+    fetchImpl: context.mediaFetch,
+    signal,
+    sessionId
   });
   return result.derivation;
 }
@@ -258,51 +321,54 @@ function videoBundleParts(part: VideoPart, bundle: VideoBundleDerivation): Messa
 }
 
 async function videoFallbackParts(
-  store: MediaProjectionStore,
-  stateDir: string,
-  session: SessionRecord,
-  part: VideoPart,
-  settings: MediaSettings,
-  fetchImpl: typeof fetch | undefined,
-  execBinary: MediaExecBinary | undefined
+  context: MediaProjectionContext,
+  part: VideoPart
 ): Promise<MessagePart[]> {
-  const row = store.getAttachment?.(part.assetId);
-  if (!row || row.sessionId !== session.id || row.kind !== 'video') {
+  const { store, stateDir, sessionId, settings, fallbackEndpoint, signal } = context;
+  const row = attachmentForPart(store, sessionId, part);
+  if (!row) {
     throw new Error(`Video asset ${part.assetId} is not available in this session`);
   }
-  const file = await localMediaFile(stateDir, row, part.mimeType);
+  const file = await localMediaFile(stateDir, row, part.mimeType, signal);
   const processed = await processVideoForFallback({
     store: store as SqliteStateStore,
     stateDir,
-    sessionId: session.id,
+    sessionId,
     filePath: file.path,
     fileName: file.fileName,
     sha256: file.sha256,
     settings,
-    fallbackSttEndpoint: sttEndpoint(settings),
-    fetchImpl,
-    execBinary
+    fallbackSttEndpoint: fallbackEndpoint,
+    fetchImpl: context.mediaFetch,
+    execBinary: context.mediaExecBinary,
+    signal
   });
   return videoBundleParts(part, processed.derivation);
 }
 
-function foldText(store: MediaProjectionStore, sessionId: string, part: AudioPart | VideoPart): string {
-  const row = store.getAttachment?.(part.assetId);
+function foldText(
+  store: MediaProjectionStore, sessionId: string, part: AudioPart | VideoPart,
+  cache: ReadonlyMap<string, MediaDerivationRecord>
+): string {
+  const sha256 = attachmentForPart(store, sessionId, part)?.sha256;
+  if (!sha256) return archivedPlaceholder(part);
   if (part.type === 'audio') {
-    const transcript = cachedPayload<AudioTranscriptDerivation>(store, sessionId, row?.sha256, 'audio_stt');
+    const transcript = parseCachedPayload<AudioTranscriptDerivation>(cache.get(`audio_stt:${sha256}`));
     if (transcript?.text) return formatAudioTranscript(part, transcript);
     return archivedPlaceholder(part);
   }
-  const bundle = cachedPayload<VideoBundleDerivation>(store, sessionId, row?.sha256, 'video_bundle');
-  if (bundle?.keyframes) return formatVideoTimeline(part, bundle);
+  const bundle = parseCachedPayload<VideoBundleDerivation>(cache.get(`video_bundle:${sha256}`));
+  if (Array.isArray(bundle?.keyframes)) return formatVideoTimeline(part, bundle);
   return archivedPlaceholder(part);
 }
 
 function applyHysteresis(
   store: MediaProjectionStore,
-  session: SessionRecord,
+  sessionId: string,
   messages: SessionMessage[],
-  settings: MediaSettings
+  settings: MediaSettings,
+  fallbackEndpoint?: AudioSttEndpoint,
+  cache?: ReadonlyMap<string, MediaDerivationRecord>
 ): SessionMessage[] {
   if (!messages.some((message) => message.parts.some((part) => part.type === 'audio' || part.type === 'video'))) {
     return messages;
@@ -316,19 +382,26 @@ function applyHysteresis(
       if (typeof part.sizeBytes === 'number' && part.sizeBytes > 0) return part.sizeBytes;
       return store.getAttachment?.(part.assetId)?.sizeBytes ?? 0;
     },
-    formatArchivedPlaceholder: (part) => foldText(store, session.id, part)
+    formatArchivedPlaceholder: (part) => {
+      cache ??= currentMediaDerivations(store, sessionId, settings, fallbackEndpoint);
+      return foldText(store, sessionId, part, cache);
+    }
   });
   return next.every((message, index) => message === messages[index]) ? messages : next;
 }
 
-function readOnlyDerivations(store: MediaProjectionStore, sessionId: string, settings: MediaSettings) {
+function currentMediaDerivations(
+  store: MediaProjectionStore, sessionId: string, settings: MediaSettings, fallbackEndpoint?: AudioSttEndpoint
+) {
   // getMediaDerivation touches the LRU timestamp. The session listing is a pure read.
   const rows = store.listMediaDerivationsForSession?.(sessionId) ?? [];
-  const baseUrl = settings.sttBaseUrl.trim();
   const variantKeys = new Map<MediaDerivationKind, string>([
-    ['video_bundle', videoBundleVariantKey(settings, sessionId, sttEndpoint(settings))]
+    ['video_bundle', videoBundleVariantKey(settings, sessionId, fallbackEndpoint)]
   ]);
-  if (baseUrl) variantKeys.set('audio_stt', audioSttVariantKey(settings, baseUrl));
+  if (isSttConfigured(settings, fallbackEndpoint)) {
+    const endpoint = resolveAudioSttEndpoint(settings, fallbackEndpoint);
+    variantKeys.set('audio_stt', audioSttVariantKey(settings, endpoint.baseUrl, endpoint.apiKey));
+  }
   const now = Date.now();
   return new Map(rows.filter((row) => (
     row.variantKey === variantKeys.get(row.kind) && (!row.expiresAt || Date.parse(row.expiresAt) > now)
@@ -340,60 +413,76 @@ function projectCachedPart(
   sessionId: string,
   part: MessagePart,
   descriptor: ModelMediaDescriptor,
+  inlineMaxBytes: number,
   cache: ReadonlyMap<string, MediaDerivationRecord>
 ): MessagePart[] {
   if (part.type !== 'audio' && part.type !== 'video') return [part];
-  const native = part.type === 'audio' ? audioStaysNative : videoStaysNative;
-  if (native(descriptor, part.mimeType)) return [part];
-  const row = store.getAttachment?.(part.assetId);
-  if (!row || row.sessionId !== sessionId || row.kind !== part.type || !row.sha256) return [part];
+  if (mediaPartStaysNative(store, sessionId, part, descriptor, inlineMaxBytes)) return [part];
+  const sha256 = attachmentForPart(store, sessionId, part)?.sha256;
+  if (!sha256) return [part];
   if (part.type === 'audio') {
-    const transcript = parseCachedPayload<AudioTranscriptDerivation>(cache.get(`audio_stt:${row.sha256}`));
+    const transcript = parseCachedPayload<AudioTranscriptDerivation>(cache.get(`audio_stt:${sha256}`));
     return typeof transcript?.text === 'string' ? [textPart(formatAudioTranscript(part, transcript))] : [part];
   }
-  const bundle = parseCachedPayload<VideoBundleDerivation>(cache.get(`video_bundle:${row.sha256}`));
+  const bundle = parseCachedPayload<VideoBundleDerivation>(cache.get(`video_bundle:${sha256}`));
   return Array.isArray(bundle?.keyframes) ? videoBundleParts(part, bundle) : [part];
 }
 
 function projectReadOnlyMedia(
   store: MediaProjectionStore,
-  session: SessionRecord,
+  sessionId: string,
   messages: readonly SessionMessage[],
   descriptor: ModelMediaDescriptor,
-  settings: MediaSettings
+  settings: MediaSettings,
+  fallbackEndpoint?: AudioSttEndpoint
 ): SessionMessage[] {
-  const cache = readOnlyDerivations(store, session.id, settings);
+  const cache = currentMediaDerivations(store, sessionId, settings, fallbackEndpoint);
+  const inlineMaxBytes = maxInlineMediaBytes(settings);
   const projected = messages.map((message) => {
-    const parts = message.parts.flatMap((part) => projectCachedPart(store, session.id, part, descriptor, cache));
+    const parts = message.parts.flatMap((part) => projectCachedPart(store, sessionId, part, descriptor, inlineMaxBytes, cache));
     return parts.length === message.parts.length && parts.every((part, index) => part === message.parts[index])
       ? message : { ...message, parts };
   });
-  return applyHysteresis(store, session, projected, settings);
+  return applyHysteresis(store, sessionId, projected, settings, fallbackEndpoint, cache);
+}
+
+function canProjectOverLimitMedia(context: MediaProjectionContext, part: AudioPart | VideoPart): boolean {
+  const row = attachmentForPart(context.store, context.sessionId, part);
+  return Boolean(row?.localRelPath) && (part.type === 'video' || isSttConfigured(context.settings, context.fallbackEndpoint));
+}
+
+function shouldKeepNativeMedia(
+  context: MediaProjectionContext, part: AudioPart | VideoPart, descriptor: ModelMediaDescriptor, inlineMaxBytes: number
+): boolean {
+  const { store, sessionId } = context;
+  if (!mediaMimeStaysNative(part, descriptor)) return false;
+  if (fitsNativeInlineBudget(store, sessionId, part, descriptor, inlineMaxBytes)) return true;
+  if (!canProjectOverLimitMedia(context, part)) {
+    throw new Error(`${part.type === 'audio' ? 'Audio' : 'Video'} exceeds the ${inlineMaxBytes}-byte inline media limit for this model`);
+  }
+  return false;
 }
 
 async function projectParts(
-  store: MediaProjectionStore,
-  stateDir: string,
-  session: SessionRecord,
+  context: MediaProjectionContext,
   parts: readonly MessagePart[],
   descriptor: ModelMediaDescriptor,
-  settings: MediaSettings,
-  fetchImpl: typeof fetch | undefined,
-  execBinary: MediaExecBinary | undefined,
   forceAudioTranscript: boolean
 ): Promise<MessagePart[]> {
   const projected: MessagePart[] = [];
+  const inlineMaxBytes = maxInlineMediaBytes(context.settings);
   for (const part of parts) {
-    if (part.type === 'audio' && (forceAudioTranscript || !audioStaysNative(descriptor, part.mimeType))) {
-      const derivation = await audioTranscript(store, stateDir, session, part, settings, fetchImpl);
-      projected.push(textPart(formatAudioTranscript(part, derivation)));
+    context.signal?.throwIfAborted();
+    if (part.type !== 'audio' && part.type !== 'video') {
+      projected.push(part);
       continue;
     }
-    if (part.type === 'video' && !forceAudioTranscript && !videoStaysNative(descriptor, part.mimeType)) {
-      projected.push(...await videoFallbackParts(store, stateDir, session, part, settings, fetchImpl, execBinary));
-      continue;
-    }
-    projected.push(part);
+    const keep = forceAudioTranscript
+      ? part.type === 'video'
+      : shouldKeepNativeMedia(context, part, descriptor, inlineMaxBytes);
+    if (keep) projected.push(part);
+    else if (part.type === 'audio') projected.push(textPart(formatAudioTranscript(part, await audioTranscript(context, part))));
+    else projected.push(...await videoFallbackParts(context, part));
   }
   return projected;
 }
@@ -408,35 +497,25 @@ async function projectMessages(
 ): Promise<SessionMessage[]> {
   const hasMedia = messages.some((message) => message.parts.some((part) => part.type === 'audio' || part.type === 'video'));
   if (!hasMedia) return messages.slice();
-  if (options.readOnly) {
-    const descriptor = mediaDescriptorForView(options.descriptor ?? descriptorOf(host.store, session, env), messages);
-    return projectReadOnlyMedia(host.store, session, messages, descriptor, settingsOf(host.store));
-  }
+  options.signal?.throwIfAborted();
   const stateDir = projectionRoot(host);
-  if (!stateDir || !canProject(host.store)) return messages.slice();
+  if (!options.readOnly && (!stateDir || !canProject(host.store))) return messages.slice();
   const settings = settingsOf(host.store);
+  const fallbackEndpoint = fallbackSttEndpoint(host.store);
   const descriptor = mediaDescriptorForView(options.descriptor ?? descriptorOf(host.store, session, env), messages);
-  let changed = false;
+  if (options.readOnly) {
+    return projectReadOnlyMedia(host.store, session.id, messages, descriptor, settings, fallbackEndpoint);
+  }
+  if (!stateDir) return messages.slice();
+  const context = { ...host, stateDir, settings, fallbackEndpoint, sessionId: session.id, signal: options.signal };
   const projected: SessionMessage[] = [];
   for (const message of messages) {
-    const parts = await projectParts(
-      host.store,
-      stateDir,
-      session,
-      message.parts,
-      descriptor,
-      settings,
-      host.mediaFetch,
-      host.mediaExecBinary,
-      forceAudioTranscript
-    );
+    const parts = await projectParts(context, message.parts, descriptor, forceAudioTranscript);
     const same = parts.length === message.parts.length && parts.every((part, index) => part === message.parts[index]);
-    if (!same) changed = true;
     projected.push(same ? message : { ...message, parts });
   }
-  const view = changed ? projected : messages.slice();
-  if (forceAudioTranscript) return changed ? projected : messages.slice();
-  return applyHysteresis(host.store, session, view, settings);
+  if (forceAudioTranscript) return projected;
+  return applyHysteresis(host.store, session.id, projected, settings, fallbackEndpoint);
 }
 
 /** Dual-track projection plus L1 hysteresis. Copies the request view only. */
@@ -455,9 +534,10 @@ export async function projectRejectedAudio(
   host: MediaProjectionHost,
   session: SessionRecord,
   messages: readonly SessionMessage[],
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  options: Pick<MediaProjectionOptions, 'signal'> = {}
 ): Promise<SessionMessage[]> {
-  return projectMessages(host, session, messages, env, true, {});
+  return projectMessages(host, session, messages, env, true, options);
 }
 
 function summaryText(session: SessionRecord): string {

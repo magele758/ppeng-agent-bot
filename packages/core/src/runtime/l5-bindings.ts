@@ -24,7 +24,7 @@ import {
 } from '../session/history/window.js';
 import { isContextOverflowError } from '../session/auto-compact.js';
 import { BotFunctionalGroupService } from '../bots/functional-groups.js';
-import { hasRevokedSharedContext } from '../bots/shared-context-isolation.js';
+import { hasRevokedSharedContext, sharedMessageVisible } from '../bots/shared-context-isolation.js';
 import { noteHumanModelInput } from '../session/human-continuation.js';
 import { resolveConversationTimezone, stampWrittenAt } from '../session/conversation-clock.js';
 import { isCanonicalBotChat, shouldRecordContextBudgetSkip } from '../session/bot-compact-policy.js';
@@ -59,11 +59,12 @@ import {
 import type { ModelInputModality } from '@ppeng/api-types';
 import type { ImageCompatibilityOptions } from '../model/image-compatibility.js';
 import { ImageIntegrityRejectedError, normalizeImageForModel } from '../media/image-normalizer.js';
+import { resolveDefaultSttFallbackEndpoint, sttCacheFingerprint } from '../media/audio-stt.js';
 import { hasPersistedMediaSettings, readMediaSettings } from '../media/settings.js';
 import { uploadOrReuseGeminiFile } from '../media/gemini-files.js';
 import {
-  audioStaysNative, mediaDescriptorForView, nativeMediaRequirements,
-  projectMediaForModel, projectRejectedAudio, videoStaysNative
+  canSendMediaNatively, maxInlineMediaBytes, mediaDescriptorForView, mediaPartStaysNative, nativeMediaRequirements,
+  projectMediaForModel, projectRejectedAudio
 } from '../turn/media-projection.js';
 import { applyThinkingEffortToTurn } from '../model/thinking-effort-settings.js';
 import { readBotThinkingEffort } from '../bots/bot-thinking-effort.js';
@@ -71,7 +72,8 @@ import { planModelFallback, rememberServedBy, runWithFallbackChain } from '../mo
 import { resolveModelRoute, withProviderFallback } from '../model/registry-router.js';
 import { handoffOriginalPinDue, handoffRoleRequest, resolvePinnedRoleAdapter, selectOriginalModelPin } from '../model/role-pinning.js';
 import { waitSteeringChildrenIdle } from '../session/steering-subagent.js';
-import { readFile } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { stat } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
 import { hostname } from 'node:os';
 import { runCaseGovernance } from '../evolving/case-governance.js';
@@ -86,6 +88,7 @@ import { explicitSkillAppendix } from '../skills/explicit-invocation.js';
 import { readBotSkillSelection } from '../skills/bot-selection.js';
 import { sessionBotId } from '../skills/bot-scope.js';
 import { imageBufferToDataUrl, touchImageAccess } from '../image-assets.js';
+import { embedReplyQuotes } from '../reply-quote.js';
 import type {
   AgentSpec,
   ModelAdapter,
@@ -171,6 +174,7 @@ import { noteRoutineChild } from '../waits/default-park.js';
 import { createToolServices as buildToolServices } from './tool-services.js';
 import {
   applyOptionalFoldBudget as applyOptionalFoldBudgetView,
+  nativeMediaProjectionDescriptor,
   prepareMessagesForModel as prepareMessagesForModelView,
   type PrepareViewHost
 } from '../turn/prepare-view.js';
@@ -451,6 +455,36 @@ function mediaSettingsStamp(store: Pick<L5Bindable['store'], 'getDaemonControl'>
   return readMediaSettings(store).updatedAt;
 }
 
+function hasAudioVideo(modalities: readonly ModelInputModality[]): boolean {
+  return modalities.includes('audio') || modalities.includes('video');
+}
+
+function mediaProjectionCacheTag(
+  store: Parameters<typeof buildImageViewCacheTag>[0],
+  session: SessionRecord,
+  messages: readonly SessionMessage[],
+  env: NodeJS.ProcessEnv,
+  descriptor: ModelMediaDescriptor
+) {
+  const hasQuotes = messages.some(message => message.replyTo);
+  if (!hasQuotes && !hasAudioVideo(nativeMediaRequirements(messages))) return undefined;
+  const scoped = hasRevokedSharedContext(store, session.id)
+    ? messages.filter(message => sharedMessageVisible(store, session.id, message))
+    : messages;
+  const quoted = scoped.some(message => message.replyTo) ? embedReplyQuotes(scoped, id => {
+    const original = store.readHistoryById?.(session.id, id);
+    return original && sharedMessageVisible(store, session.id, original) ? original : undefined;
+  }) : scoped;
+  if (!hasAudioVideo(nativeMediaRequirements(quoted))) return undefined;
+  return [
+    Boolean(nativeMediaProjectionDescriptor(store, session, quoted, env, descriptor)),
+    sttCacheFingerprint(
+      readMediaSettings(store),
+      resolveDefaultSttFallbackEndpoint(store as unknown as Parameters<typeof resolveDefaultSttFallbackEndpoint>[0])
+    )
+  ];
+}
+
 /** L3 view cache: image retention plus the active media route and derivation revision. */
 export function buildPreparedViewCacheTag(
   store: Parameters<typeof buildImageViewCacheTag>[0] & {
@@ -468,6 +502,7 @@ export function buildPreparedViewCacheTag(
   let httpKind = '';
   let vlInputModalities: string[] = [];
   let vlWire: ModelMediaDescriptor['vlWire'];
+  let projection: ReturnType<typeof mediaProjectionCacheTag>;
   if (typeof store.getDaemonControl === 'function') {
     const descriptor = resolveModelMediaDescriptor(store as unknown as Parameters<typeof resolveModelMediaDescriptor>[0], session, env);
     modelId = descriptor.modelId;
@@ -477,9 +512,10 @@ export function buildPreparedViewCacheTag(
     inputModalities = descriptor.inputModalities;
     vlInputModalities = descriptor.vlInputModalities;
     vlWire = descriptor.vlWire;
+    projection = mediaProjectionCacheTag(store, session, messages, env, descriptor);
   }
   const revision = store.mediaDerivationRevisionForSession?.(session.id) ?? '';
-  return JSON.stringify([image, modelId, providerKind, httpKind, mediaProfile, inputModalities, vlInputModalities, vlWire, mediaSettingsStamp(store), revision]);
+  return JSON.stringify([image, modelId, providerKind, httpKind, mediaProfile, inputModalities, vlInputModalities, vlWire, mediaSettingsStamp(store), revision, projection]);
 }
 
 /** Normalize through the L2 cache. Tiny legacy fixtures stay on their original data URL; truncated poison images do not. */
@@ -513,6 +549,23 @@ export async function resolveStoredImageDataUrl(
   }
 }
 
+function inlineMediaSizeError(maxBytes: number): Error {
+  return new Error(`Media exceeds the inline size limit of ${maxBytes} bytes`);
+}
+
+async function readInlineMedia(filePath: string, maxBytes: number, signal?: AbortSignal): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  // The inclusive end bounds the read even if the file grows after stat.
+  for await (const chunk of createReadStream(filePath, { end: maxBytes, signal })) {
+    size += chunk.length;
+    if (size > maxBytes) throw inlineMediaSizeError(maxBytes);
+    chunks.push(chunk);
+  }
+  signal?.throwIfAborted();
+  return Buffer.concat(chunks, size);
+}
+
 /** Image, audio, or video bytes for the active provider. A foreign session id returns undefined. */
 export async function resolveStoredMediaDataUrl(
   rt: Pick<L5Bindable, 'store' | 'stateDir'>,
@@ -533,7 +586,13 @@ export async function resolveStoredMediaDataUrl(
   }
   const descriptor = candidate ?? resolveModelMediaDescriptor(rt.store, rt.store.getSession(sessionId), process.env);
   const settings = readMediaSettings(rt.store);
-  if (descriptor.providerKind === 'gemini-native' && attachment.sizeBytes > settings.geminiInlineMaxBytes) {
+  const gemini = descriptor.providerKind === 'gemini-native';
+  const inlineMaxBytes = gemini ? settings.geminiInlineMaxBytes : maxInlineMediaBytes(settings);
+  if (!gemini && attachment.sizeBytes > inlineMaxBytes) throw inlineMediaSizeError(inlineMaxBytes);
+  signal?.throwIfAborted();
+  const sizeBytes = Math.max(attachment.sizeBytes, (await stat(filePath)).size);
+  if (sizeBytes > inlineMaxBytes) {
+    if (!gemini) throw inlineMediaSizeError(inlineMaxBytes);
     if (!attachment.sha256 || !descriptor.apiKey.trim()) return undefined;
     const uploaded = await uploadOrReuseGeminiFile({
       store: rt.store,
@@ -547,7 +606,7 @@ export async function resolveStoredMediaDataUrl(
     });
     return uploaded.derivation.fileUri;
   }
-  const bytes = await readFile(filePath);
+  const bytes = await readInlineMedia(filePath, inlineMaxBytes, signal);
   const mime = part.mimeType || attachment.mimeType || 'application/octet-stream';
   return `data:${mime};base64,${bytes.toString('base64')}`;
 }
@@ -558,7 +617,9 @@ function mediaCompatibility(rt: Pick<L5Bindable, 'store' | 'stateDir'>): ImageCo
       if (!input.sessionId) return undefined;
       const session = rt.store.getSession(input.sessionId);
       if (!session) return undefined;
-      const messages = await projectRejectedAudio({ store: rt.store, stateDir: rt.stateDir }, session, input.messages);
+      const messages = await projectRejectedAudio(
+        { store: rt.store, stateDir: rt.stateDir }, session, input.messages, process.env, { signal: input.signal }
+      );
       const changed = messages.some((message, index) => message !== input.messages[index]);
       return changed ? { ...input, messages } : undefined;
     }
@@ -660,9 +721,20 @@ function activeAdapters(rt: L5Bindable): Map<string, ModelAdapter> {
   return map;
 }
 
+function nativeMediaInUserMessages(messages: SessionMessage[]): SessionMessage[] {
+  return messages.map(message => {
+    if (message.role === 'user') return message;
+    const parts = message.parts.map(part => part.type === 'audio' || part.type === 'video'
+      ? { type: 'text' as const, text: `[archived ${part.type} ${part.assetId}]` }
+      : part);
+    return parts.every((part, index) => part === message.parts[index]) ? message : { ...message, parts };
+  });
+}
+
 async function projectCandidateMessages(
   rt: L5Bindable, session: SessionRecord, messages: SessionMessage[], candidate: ModelMediaDescriptor, signal?: AbortSignal
 ): Promise<SessionMessage[]> {
+  const inlineMaxBytes = maxInlineMediaBytes(readMediaSettings(rt.store));
   let view = messages;
   // A projection can change which hybrid leg will receive the request. Each pass
   // removes unsupported raw media; video projection may also add frame images.
@@ -670,18 +742,24 @@ async function projectCandidateMessages(
     signal?.throwIfAborted();
     const descriptor = mediaDescriptorForView(candidate, view);
     const needsProjection = view.some(message => message.parts.some(part =>
-      (part.type === 'audio' && !audioStaysNative(descriptor, part.mimeType)) ||
-      (part.type === 'video' && !videoStaysNative(descriptor, part.mimeType))
+      (part.type === 'audio' || part.type === 'video') &&
+      !mediaPartStaysNative(rt.store, session.id, part, descriptor, inlineMaxBytes)
     ));
     if (needsProjection) {
-      const projected = await projectMediaForModel({ store: rt.store, stateDir: rt.stateDir }, session, view, process.env, { descriptor });
+      const projected = await projectMediaForModel(
+        { store: rt.store, stateDir: rt.stateDir }, session, view, process.env, { descriptor, signal }
+      );
       if (projected.every((message, index) => message === view[index])) {
         throw new Error('Media projection could not prepare input for the selected model');
       }
       view = projected;
       continue;
     }
-    if (descriptor.inputModalities.includes('image') || !nativeMediaRequirements(view).includes('image')) return view;
+    const modalities = nativeMediaRequirements(view);
+    if (descriptor.inputModalities.includes('image') || !modalities.includes('image')) {
+      // The native wire accepts audio/video in user observations, including quoted copies.
+      return hasAudioVideo(modalities) ? nativeMediaInUserMessages(view) : view;
+    }
     view = view.map(message => message.parts.some(part => part.type === 'image') ? {
       ...message,
       parts: message.parts.map(part => part.type === 'image'
@@ -706,8 +784,8 @@ async function invokeContextModel(
       ? await projectCandidateMessages(rt, session, request.messages, descriptor, request.signal)
       : request.messages,
     resolveMediaDataUrl: (part: MediaPart, signal?: AbortSignal) => part.type === 'image' && request.resolveMediaDataUrl
-      ? request.resolveMediaDataUrl(part, signal)
-      : resolveStoredMediaDataUrl(rt, part, session.id, signal, descriptor)
+      ? request.resolveMediaDataUrl(part, signal ?? request.signal)
+      : resolveStoredMediaDataUrl(rt, part, session.id, signal ?? request.signal, descriptor)
   } : request;
   if (!session || !isCanonicalBotChat(session)) {
     if (input.sessionId) noteHumanModelInput(rt.store, input.sessionId, input.messages);
@@ -876,7 +954,9 @@ export function prepareViewFrom(rt: L5Bindable): PrepareViewHost {
     modelAdapter: rt.modelAdapter,
     resolveModelAdapter: (session) => resolveL5TurnModel(rt, session),
     resolveContextAdapter: (session) => activeAdapters(rt).get(session.id) ?? resolveL5TurnModel(rt, session),
-    promptBuilder: rt.promptBuilder
+    promptBuilder: rt.promptBuilder,
+    stateDir: rt.stateDir,
+    mediaSignal: (sessionId) => rt.sessionAbortControllers.get(sessionId)?.signal
   };
 }
 
@@ -1020,9 +1100,9 @@ function runTurnViaFallbackChain(
   const nativePlan = planModelFallback({ ...options, requiredModalities });
   const relaxedPlan = requiredModalities.length ? planModelFallback(options) : undefined;
   if (sessionId) rememberServedBy(sessionId, undefined);
-  const candidates = uniqueModelCandidates([
+  const candidates = preferNativeMediaCandidates(uniqueModelCandidates([
     ...(nativePlan?.candidates ?? []), ...(relaxedPlan?.candidates ?? [])
-  ]);
+  ]), rt.store, session, input.messages, requiredModalities);
   if (!candidates.length) return undefined;
   const stream = fallbackStream(onStream);
   return runWithFallbackChain({
@@ -1568,6 +1648,27 @@ function uniqueModelCandidates<T extends { adapter: ModelAdapter }>(candidates: 
   });
 }
 
+function acceptsNativeMedia(
+  store: L5Bindable['store'], sessionId: string, messages: readonly SessionMessage[], adapter: ModelAdapter
+): boolean {
+  const descriptor = mediaDescriptorForAdapter(adapter);
+  return descriptor !== undefined && canSendMediaNatively(store, sessionId, messages, descriptor);
+}
+
+function preferNativeMediaCandidates<T extends { adapter: ModelAdapter }>(
+  candidates: T[], store: L5Bindable['store'], session: SessionRecord | undefined,
+  messages: readonly SessionMessage[], requiredModalities: readonly ModelInputModality[]
+): T[] {
+  if (!session || !hasAudioVideo(requiredModalities)) return candidates;
+  const native: T[] = [];
+  const projected: T[] = [];
+  for (const candidate of candidates) {
+    const group = acceptsNativeMedia(store, session.id, messages, candidate.adapter) ? native : projected;
+    group.push(candidate);
+  }
+  return [...native, ...projected];
+}
+
 function routePreparedTurn(rt: L5Bindable, fitted: Parameters<ModelTurnCall>[0], stream: Parameters<ModelTurnCall>[1]) {
   let session = fitted.sessionId ? rt.store.getSession(fitted.sessionId) : undefined;
   if (session) {
@@ -1589,12 +1690,17 @@ function routePreparedTurn(rt: L5Bindable, fitted: Parameters<ModelTurnCall>[0],
   if (route.rolePinFailed) {
     throw new Error(route.decisions[0]?.message ?? 'trajectory handoff role pin failed closed');
   }
-  const chained = runTurnViaFallbackChain(rt, fitted, stream, route.primary, route.primaryRef ?? null, requiredModalities);
+  const nativePrimary = session && hasAudioVideo(requiredModalities)
+    ? nativeRoute.candidates.find(adapter => acceptsNativeMedia(rt.store, session.id, fitted.messages, adapter))
+    : undefined;
+  const primary = nativePrimary ?? route.primary;
+  const primaryRef = primary === route.primary ? route.primaryRef : mediaDescriptorForAdapter(primary);
+  const chained = runTurnViaFallbackChain(rt, fitted, stream, primary, primaryRef ?? null, requiredModalities);
   if (chained) return chained;
   // Prefer candidates that accept the native view before trying candidates that need a projection.
-  const candidates = uniqueModelCandidates([
+  const candidates = preferNativeMediaCandidates(uniqueModelCandidates([
     ...nativeRoute.candidates, ...(relaxedRoute?.candidates ?? [])
-  ].map(adapter => ({ adapter })));
+  ].map(adapter => ({ adapter }))), rt.store, session, fitted.messages, requiredModalities);
   if (candidates.length <= 1) {
     const adapter = route.primary ?? (session
       ? resolveSessionModelAdapter(rt.store, session, process.env, rt.modelAdapter, mediaCompatibility(rt))
