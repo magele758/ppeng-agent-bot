@@ -106,6 +106,50 @@ export function botInstructions(input: { name: string; title: string; descriptio
   return bits.join('\n');
 }
 
+const BOT_TEXT_LOOP_BOILERPLATE_PATTERNS: readonly RegExp[] = [
+  /^You are a named persistent teammate\.\s*Continue this conversation;\s*do not treat it as a disposable chat\.$/i,
+  /^In user-facing replies,\s*lead with the answer\b.*(?:\bgoal_stack\b|Skip filler|If one sentence answers the question)/i,
+  /^When asked to interpret supplied facts,\s*answer from those facts now\./i,
+  /^Example:\s*given\s*[“"]3 checks passed and 1 failed/i,
+  /^Include the evidence,\s*uncertainty,\s*and blockers that affect the answer\b/i,
+  /^You choose the execution style for each request\b/i,
+  /^Own the complete requested outcome in this session by default\b/i,
+  /^Continue already-authorized steps until the requested outcome is verified\./i,
+  /^Claims of actions must have matching tool call evidence\./i,
+  /^Use TodoWrite when it helps multi-step work\b/i,
+  /^If work remains and no blocker exists,\s*continue\./i,
+  /^Whether a tool call needs approval is decided by this session's permissionMode\.$/i,
+  /^You can create bots and group chats\b.*\b(?:create_bot|bot_create)\b.*Do not claim you lack that ability/i,
+  /\b(?:create_bot|bot_create)\b.*Do not claim you lack that ability/i,
+  /^When you reply during a group turn\b.*\bbot_room_post\b/i,
+  /\bbot_room_post\b.*Do not say you are unable to speak as yourself/i,
+  /^This is a long-lived conversation\.\s*Older turns are compacted and keyframes are kept \(session cut\)/i,
+  /\(session cut\);\s*do not ask the user to start a new chat\.$/i
+];
+
+function isBotTextLoopBoilerplateLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed) return false;
+  if (trimmed === PRIVATE_CHAT_GROUP_SPEAKER_RULE) return true;
+  return BOT_TEXT_LOOP_BOILERPLATE_PATTERNS.some((pattern) => pattern.test(trimmed));
+}
+
+/**
+ * Strips the generic text-chat execution boilerplate appended by `botInstructions()`
+ * while preserving the Bot's identity header, description, persona, coaching notes,
+ * and domain SOPs verbatim.
+ */
+export function stripBotTextLoopBoilerplate(instructions: string): string {
+  if (!instructions) return '';
+  const kept = instructions
+    .split(/\r?\n/)
+    .filter((line) => !isBotTextLoopBoilerplateLine(line));
+  return kept
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 function normalizeName(raw: string): string {
   const name = raw.trim();
   if (!name) throw new ValidationError('name is required');
