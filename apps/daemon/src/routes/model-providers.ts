@@ -12,6 +12,7 @@ import {
   deleteProvider,
   listRemoteModels,
   mergeScannedModels,
+  parseMediaProfile,
   parseModelRef,
   parseProviderKind,
   parseThinkingMode,
@@ -28,6 +29,31 @@ import {
 } from '@ppeng/agent-core';
 import type { RouteSpec } from '../routing.js';
 import { json } from '../http-utils.js';
+
+function mediaProfileForCreate(value: unknown): 'openai' | 'qwen-omni' | undefined {
+  if (value == null || value === '') return undefined;
+  const parsed = parseMediaProfile(value);
+  if (!parsed) throw new ValidationError('mediaProfile must be openai or qwen-omni');
+  return parsed;
+}
+
+function mediaProfileForPatch(value: unknown): 'openai' | 'qwen-omni' | null {
+  if (value === null) return null;
+  const parsed = parseMediaProfile(value);
+  if (!parsed) throw new ValidationError('mediaProfile must be openai or qwen-omni');
+  return parsed;
+}
+
+function mediaProfilePatch(body: Record<string, unknown>): Pick<ModelProviderPatch, 'mediaProfile'> | undefined {
+  if (!Object.prototype.hasOwnProperty.call(body, 'mediaProfile')) return undefined;
+  return { mediaProfile: mediaProfileForPatch(body.mediaProfile) };
+}
+
+function catalogModelsAfterScan(store: Parameters<typeof readModelCatalog>[0], id: string) {
+  const fresh = readModelCatalog(store).providers.find((item) => item.id === id);
+  if (!fresh) throw new NotFoundError('ModelProvider', id);
+  return fresh.models;
+}
 
 export function modelProviderRoutes(runtime: RawAgentRuntime): RouteSpec[] {
   return [
@@ -59,6 +85,7 @@ export function modelProviderRoutes(runtime: RawAgentRuntime): RouteSpec[] {
           apiKey,
           useJsonMode: body.useJsonMode !== false,
           httpKind: typeof body.httpKind === 'string' ? (body.httpKind as 'chat_completions' | 'responses') : undefined,
+          mediaProfile: mediaProfileForCreate(body.mediaProfile),
           models: Array.isArray(body.models) ? (body.models as ModelProviderPatch['models']) : undefined
         });
         json(response, 201, {
@@ -165,6 +192,7 @@ export function modelProviderRoutes(runtime: RawAgentRuntime): RouteSpec[] {
         else if (typeof body.httpKind === 'string') {
           patch.httpKind = body.httpKind as 'chat_completions' | 'responses';
         }
+        Object.assign(patch, mediaProfilePatch(body));
         if (Array.isArray(body.models)) {
           patch.models = body.models as ModelProviderPatch['models'];
         }
@@ -199,7 +227,7 @@ export function modelProviderRoutes(runtime: RawAgentRuntime): RouteSpec[] {
             baseUrl: provider.baseUrl,
             apiKey: provider.apiKey
           });
-          const models = mergeScannedModels(provider.models, listed.models);
+          const models = mergeScannedModels(catalogModelsAfterScan(runtime.store, id), listed.models);
           const updated = patchProvider(runtime.store, id, {
             models,
             scannedAt: new Date().toISOString(),

@@ -28,6 +28,18 @@ export interface SessionSummary {
 
 /** 会话流式事件（`event: model` 载荷），对齐 core `ModelStreamChunk`。 */
 export type ModelStreamChunk =
+  | {
+      type: 'model_retry';
+      phase: 'waiting' | 'requesting' | 'switching' | 'recovered' | 'failed' | 'cancelled';
+      model: string;
+      retry: number;
+      maxRetries: number;
+      /** Actual requests in this model turn, including earlier fallback candidates. */
+      requests: number;
+      message: string;
+      reason: 'temporary' | 'exhausted' | 'wait_limit' | 'permanent';
+      delayMs?: number;
+    }
   | { type: 'text_delta'; text: string }
   | { type: 'reasoning_delta'; text: string }
   | { type: 'tool_call_start'; toolCallId: string; name: string }
@@ -35,4 +47,17 @@ export type ModelStreamChunk =
   | { type: 'a2ui_message'; surfaceId: string; envelope: unknown }
   /** 上一次 `done` 之后流出的内容作废（重试 / 切换备用模型），随后整轮重新流式输出。 */
   | { type: 'stream_reset'; reason: 'retry' | 'fallback' }
+  /** Durable assistant identity; emitted only after its model step commits. */
+  | { type: 'assistant_saved'; messageId: string }
   | { type: 'done'; stopReason: 'end' | 'tool_use' };
+
+export interface AttachmentStreamUploadOptions {
+  fileName?: string;
+  mimeType?: string;
+  sha256?: string;
+}
+
+export interface AttachmentUploadResult {
+  attachment: Record<string, unknown>;
+  imageAsset?: Record<string, unknown>;
+}
