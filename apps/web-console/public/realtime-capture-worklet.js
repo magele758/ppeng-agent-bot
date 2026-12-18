@@ -5,12 +5,44 @@
   const FRAME_SAMPLES = 1920;
   const DEFAULT_QUANTUM = 128;
   const EPSILON = 1e-9;
+  const FIR_TAPS = 7;
+  const FIR_HALF = 3;
+  const FIR_CUTOFF_SCALE = 0.42;
 
   function resolveInputSampleRate() {
     if (typeof sampleRate === 'number' && Number.isFinite(sampleRate) && sampleRate > 0) {
       return sampleRate;
     }
     return TARGET_SAMPLE_RATE;
+  }
+
+  function hammingWeight(index, length) {
+    return 0.54 - 0.46 * Math.cos((2 * Math.PI * index) / (length - 1));
+  }
+
+  function sincKernel(offset, cutoff) {
+    if (offset === 0) return 2 * cutoff;
+    return Math.sin(2 * Math.PI * cutoff * offset) / (Math.PI * offset);
+  }
+
+  function normalizeTaps(raw, sum) {
+    const out = [];
+    for (let i = 0; i < raw.length; i += 1) {
+      out.push(raw[i] / sum);
+    }
+    return out;
+  }
+
+  function buildLowPassTaps(ratio) {
+    const cutoff = FIR_CUTOFF_SCALE / ratio;
+    const raw = [];
+    let sum = 0;
+    for (let i = 0; i < FIR_TAPS; i += 1) {
+      const value = sincKernel(i - FIR_HALF, cutoff) * hammingWeight(i, FIR_TAPS);
+      raw.push(value);
+      sum += value;
+    }
+    return normalizeTaps(raw, sum);
   }
 
   function clampToInt16(value) {
@@ -41,6 +73,11 @@
     constructor() {
       super();
       this.ratio = resolveInputSampleRate() / TARGET_SAMPLE_RATE;
+      this.useFilter = this.ratio > 1 + EPSILON;
+      this.filterTaps = this.useFilter ? buildLowPassTaps(this.ratio) : null;
+      this.filterRing = new Float32Array(FIR_TAPS);
+      this.filterIndex = 0;
+      this.filterPrimed = false;
       this.buffer = new Int16Array(FRAME_SAMPLES);
       this.bufferIndex = 0;
       this.accSum = 0;
@@ -70,7 +107,38 @@
         this.buffer.fill(0, 0, this.bufferIndex);
         this.accSum = 0;
         this.sumSq = 0;
+        this.filterRing.fill(0);
+        this.filterPrimed = true;
+        return;
       }
+      this.filterPrimed = false;
+    }
+
+    primeFilter(sample) {
+      this.filterRing.fill(sample);
+      this.filterIndex = 0;
+      this.filterPrimed = true;
+    }
+
+    convolveFilter() {
+      let acc = 0;
+      let idx = this.filterIndex;
+      for (let i = 0; i < FIR_TAPS; i += 1) {
+        acc += this.filterRing[idx] * this.filterTaps[i];
+        idx = (idx + FIR_TAPS - 1) % FIR_TAPS;
+      }
+      return acc;
+    }
+
+    filterSample(sample) {
+      if (!this.useFilter) return sample;
+      if (!this.filterPrimed) {
+        this.primeFilter(sample);
+      }
+      this.filterRing[this.filterIndex] = sample;
+      const out = this.convolveFilter();
+      this.filterIndex = (this.filterIndex + 1) % FIR_TAPS;
+      return out;
     }
 
     pushOutputSample(floatSample) {
@@ -94,11 +162,12 @@
     }
 
     consumeInputSample(sample) {
+      const filtered = this.filterSample(sample);
       let remaining = 1;
       while (remaining > EPSILON) {
         const need = this.ratio - this.accWeight;
-        const take = remaining < need ? remaining : need;
-        this.accSum += sample * take;
+        const take = Math.min(remaining, need);
+        this.accSum += filtered * take;
         this.accWeight += take;
         remaining -= take;
         if (this.accWeight + EPSILON >= this.ratio) {
