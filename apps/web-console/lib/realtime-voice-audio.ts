@@ -8,11 +8,41 @@ export const REALTIME_PCM_SAMPLE_RATE = 24000;
 export const REALTIME_ULAW_SAMPLE_RATE = 8000;
 export const REALTIME_FRAME_SAMPLES = 1920;
 
+export const VOICE_BINARY_HEADER_BYTES = 4;
+export const VOICE_FRAME_CLIENT_AUDIO_IN = 1;
+export const VOICE_FRAME_SERVER_AUDIO_OUT = 2;
+export const VOICE_FLAG_PCM_24KHZ = 0;
+export const VOICE_FLAG_ULAW_8KHZ = 1;
+
+export type VoiceBinaryFrameType = 1 | 2;
+
+export interface UnpackedVoiceBinaryFrame {
+  type: VoiceBinaryFrameType;
+  format: RealtimeVoiceAudioFormat;
+  seq: number;
+  payload: Uint8Array;
+}
+
 const DEFAULT_CAPTURE_WORKLET_URL = '/realtime-capture-worklet.js';
 const REALTIME_CAPTURE_PROCESSOR_NAME = 'realtime-capture';
+const DEFAULT_PLAYBACK_JITTER_LEAD_SEC = 0.025;
+const DEFAULT_PLAYBACK_FADE_OUT_SEC = 0.015;
 const BASE64_CHUNK_SIZE = 0x8000;
 const ULAW_BIAS = 0x84;
 const ULAW_CLIP = 32635;
+
+export interface PlaybackAudioParamLike {
+  value: number;
+  setValueAtTime?(value: number, startTime: number): unknown;
+  linearRampToValueAtTime?(value: number, endTime: number): unknown;
+  cancelScheduledValues?(cancelTime: number): unknown;
+}
+
+export interface PlaybackGainNodeLike {
+  readonly gain: PlaybackAudioParamLike;
+  connect(destination: unknown): unknown;
+  disconnect(): void;
+}
 
 export interface PlaybackAudioBufferLike {
   getChannelData(channel: number): Float32Array;
@@ -35,10 +65,19 @@ export interface PlaybackAudioContextLike {
   close(): Promise<void> | void;
   createBuffer(channels: number, length: number, sampleRate: number): PlaybackAudioBufferLike;
   createBufferSource(): PlaybackBufferSourceLike;
+  createGain?(): PlaybackGainNodeLike;
+}
+
+export interface PlaybackChunkMeta {
+  responseId?: string;
+  itemId?: string;
 }
 
 export interface RealtimePlaybackQueueOptions {
   sampleRate?: number;
+  jitterLeadSec?: number;
+  fadeOutSec?: number;
+  onOutputRms?: (rms: number) => void;
   createAudioContext?: (sampleRate: number) => PlaybackAudioContextLike;
 }
 
@@ -125,7 +164,7 @@ function bytesToBinaryChunk(bytes: Uint8Array, start: number, end: number): stri
   return chunk;
 }
 
-function bytesToBase64(bytes: Uint8Array): string {
+export function bytesToBase64(bytes: Uint8Array): string {
   if (bytes.length === 0) return '';
   let binary = '';
   for (let offset = 0; offset < bytes.length; offset += BASE64_CHUNK_SIZE) {
@@ -164,8 +203,58 @@ function ulawToLinear(byte: number): number {
   return sign ? -mag : mag;
 }
 
-export function pcm16Base64ToFloat32(b64: string): Float32Array<ArrayBuffer> {
-  const bytes = base64ToBytes(b64);
+function formatToBinaryFlag(format: RealtimeVoiceAudioFormat): number {
+  return format === 'g711_ulaw_8khz' ? VOICE_FLAG_ULAW_8KHZ : VOICE_FLAG_PCM_24KHZ;
+}
+
+function parseBinaryFrameType(byte: number): VoiceBinaryFrameType | null {
+  if (byte === VOICE_FRAME_CLIENT_AUDIO_IN) return VOICE_FRAME_CLIENT_AUDIO_IN;
+  if (byte === VOICE_FRAME_SERVER_AUDIO_OUT) return VOICE_FRAME_SERVER_AUDIO_OUT;
+  return null;
+}
+
+function parseBinaryFrameFormat(flag: number): RealtimeVoiceAudioFormat | null {
+  if (flag === VOICE_FLAG_PCM_24KHZ) return 'pcm_24khz';
+  if (flag === VOICE_FLAG_ULAW_8KHZ) return 'g711_ulaw_8khz';
+  return null;
+}
+
+function toUint8Bytes(data: ArrayBuffer | Uint8Array): Uint8Array {
+  if (ArrayBuffer.isView(data)) {
+    return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  }
+  return new Uint8Array(data);
+}
+
+export function packVoiceBinaryFrame(
+  payload: Uint8Array,
+  format: RealtimeVoiceAudioFormat,
+  seq: number,
+  frameType: VoiceBinaryFrameType = VOICE_FRAME_CLIENT_AUDIO_IN,
+): Uint8Array {
+  const safeSeq = Number.isFinite(seq) ? seq >>> 0 : 0;
+  const out = new Uint8Array(VOICE_BINARY_HEADER_BYTES + payload.byteLength);
+  out[0] = frameType;
+  out[1] = formatToBinaryFlag(format);
+  out[2] = (safeSeq >>> 8) & 0xff;
+  out[3] = safeSeq & 0xff;
+  out.set(payload, VOICE_BINARY_HEADER_BYTES);
+  return out;
+}
+
+export function unpackVoiceBinaryFrame(
+  data: ArrayBuffer | Uint8Array,
+): UnpackedVoiceBinaryFrame | null {
+  const bytes = toUint8Bytes(data);
+  if (bytes.byteLength < VOICE_BINARY_HEADER_BYTES) return null;
+  const type = parseBinaryFrameType(bytes[0]);
+  const format = parseBinaryFrameFormat(bytes[1]);
+  if (!type || !format) return null;
+  const seq = ((bytes[2] << 8) | bytes[3]) & 0xffff;
+  return { type, format, seq, payload: bytes.subarray(VOICE_BINARY_HEADER_BYTES) };
+}
+
+function pcm16BytesToFloat32(bytes: Uint8Array): Float32Array<ArrayBuffer> {
   const sampleCount = Math.floor(bytes.byteLength / 2);
   const out = new Float32Array(new ArrayBuffer(sampleCount * 4));
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -175,30 +264,7 @@ export function pcm16Base64ToFloat32(b64: string): Float32Array<ArrayBuffer> {
   return out;
 }
 
-export function int16ToBase64(samples: Int16Array): string {
-  if (samples.length === 0) return '';
-  const bytes = new Uint8Array(samples.length * 2);
-  const view = new DataView(bytes.buffer);
-  for (let i = 0; i < samples.length; i += 1) {
-    view.setInt16(i * 2, samples[i], true);
-  }
-  return bytesToBase64(bytes);
-}
-
-export function encodePcm16ToUlawBase64(pcm24k: Int16Array): string {
-  const outLen = Math.floor(pcm24k.length / 3);
-  if (outLen === 0) return '';
-  const ulaw = new Uint8Array(outLen);
-  for (let i = 0; i < outLen; i += 1) {
-    const base = i * 3;
-    const avg = Math.round((pcm24k[base] + pcm24k[base + 1] + pcm24k[base + 2]) / 3);
-    ulaw[i] = linearToUlaw(avg);
-  }
-  return bytesToBase64(ulaw);
-}
-
-export function ulawBase64ToFloat32(b64: string): Float32Array<ArrayBuffer> {
-  const bytes = base64ToBytes(b64);
+function ulawBytesToFloat32(bytes: Uint8Array): Float32Array<ArrayBuffer> {
   const out = new Float32Array(new ArrayBuffer(bytes.length * 4));
   for (let i = 0; i < bytes.length; i += 1) {
     out[i] = ulawToLinear(bytes[i]) / 32768;
@@ -206,14 +272,69 @@ export function ulawBase64ToFloat32(b64: string): Float32Array<ArrayBuffer> {
   return out;
 }
 
+export function int16ToPcm16Bytes(samples: Int16Array): Uint8Array {
+  if (samples.length === 0) return new Uint8Array(0);
+  const bytes = new Uint8Array(samples.length * 2);
+  const view = new DataView(bytes.buffer);
+  for (let i = 0; i < samples.length; i += 1) {
+    view.setInt16(i * 2, samples[i], true);
+  }
+  return bytes;
+}
+
+export function encodePcm16ToUlawBytes(pcm24k: Int16Array): Uint8Array {
+  const outLen = Math.floor(pcm24k.length / 3);
+  if (outLen === 0) return new Uint8Array(0);
+  const ulaw = new Uint8Array(outLen);
+  for (let i = 0; i < outLen; i += 1) {
+    const base = i * 3;
+    const avg = Math.round((pcm24k[base] + pcm24k[base + 1] + pcm24k[base + 2]) / 3);
+    ulaw[i] = linearToUlaw(avg);
+  }
+  return ulaw;
+}
+
+export function encodeAudioFrameBytes(
+  samples: Int16Array,
+  format: RealtimeVoiceAudioFormat,
+): Uint8Array {
+  if (format === 'g711_ulaw_8khz') {
+    return encodePcm16ToUlawBytes(samples);
+  }
+  return int16ToPcm16Bytes(samples);
+}
+
+export function decodeAudioBytesToFloat32(
+  bytes: Uint8Array,
+  format: RealtimeVoiceAudioFormat,
+): { samples: Float32Array<ArrayBuffer>; sampleRate: number } {
+  if (format === 'g711_ulaw_8khz') {
+    return { samples: ulawBytesToFloat32(bytes), sampleRate: REALTIME_ULAW_SAMPLE_RATE };
+  }
+  return { samples: pcm16BytesToFloat32(bytes), sampleRate: REALTIME_PCM_SAMPLE_RATE };
+}
+
+export function pcm16Base64ToFloat32(b64: string): Float32Array<ArrayBuffer> {
+  return pcm16BytesToFloat32(base64ToBytes(b64));
+}
+
+export function int16ToBase64(samples: Int16Array): string {
+  return bytesToBase64(int16ToPcm16Bytes(samples));
+}
+
+export function encodePcm16ToUlawBase64(pcm24k: Int16Array): string {
+  return bytesToBase64(encodePcm16ToUlawBytes(pcm24k));
+}
+
+export function ulawBase64ToFloat32(b64: string): Float32Array<ArrayBuffer> {
+  return ulawBytesToFloat32(base64ToBytes(b64));
+}
+
 export function decodeAudioDeltaToFloat32(
   b64: string,
   format: RealtimeVoiceAudioFormat,
 ): { samples: Float32Array<ArrayBuffer>; sampleRate: number } {
-  if (format === 'g711_ulaw_8khz') {
-    return { samples: ulawBase64ToFloat32(b64), sampleRate: REALTIME_ULAW_SAMPLE_RATE };
-  }
-  return { samples: pcm16Base64ToFloat32(b64), sampleRate: REALTIME_PCM_SAMPLE_RATE };
+  return decodeAudioBytesToFloat32(base64ToBytes(b64), format);
 }
 
 export function createSilentFrame(sampleCount = REALTIME_FRAME_SAMPLES): Int16Array {
@@ -227,6 +348,18 @@ export function computeRmsLevel(samples: Int16Array): number {
   for (let i = 0; i < samples.length; i += 1) {
     const norm = samples[i] / 32768;
     sumSq += norm * norm;
+  }
+  return Math.min(1, Math.sqrt(sumSq / samples.length));
+}
+
+export function computeFloat32Rms(samples: Float32Array): number {
+  if (samples.length === 0) return 0;
+  let sumSq = 0;
+  for (let i = 0; i < samples.length; i += 1) {
+    const sample = samples[i];
+    if (Number.isFinite(sample)) {
+      sumSq += sample * sample;
+    }
   }
   return Math.min(1, Math.sqrt(sumSq / samples.length));
 }
@@ -298,6 +431,15 @@ function closeContextQuietly(ctx: { close(): Promise<void> | void } | null): voi
   }
 }
 
+function disconnectAudioNodeQuietly(node: { disconnect(): void } | null): void {
+  if (!node) return;
+  try {
+    node.disconnect();
+  } catch {
+    // Ignore already-disconnected audio nodes.
+  }
+}
+
 function stopSourceQuietly(source: PlaybackBufferSourceLike): void {
   source.onended = null;
   try {
@@ -305,24 +447,110 @@ function stopSourceQuietly(source: PlaybackBufferSourceLike): void {
   } catch {
     // Ignore InvalidStateError when source has already ended.
   }
+  disconnectAudioNodeQuietly(source);
+}
+
+function tryStopSourceAt(source: PlaybackBufferSourceLike, when: number): boolean {
   try {
-    source.disconnect();
+    source.stop(when);
+    return true;
   } catch {
-    // Ignore already-disconnected source nodes.
+    disconnectAudioNodeQuietly(source);
+    return false;
   }
+}
+
+function resolveNonNegativeSeconds(value: number | undefined, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.max(0, value);
+}
+
+function normalizeMetaId(value: string | undefined): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function metaIdChanged(current: string, next: string): boolean {
+  return next !== '' && next !== current;
+}
+
+function canFadeOutGain(
+  gain: PlaybackGainNodeLike | null,
+  fadeOutSec: number,
+): gain is PlaybackGainNodeLike {
+  if (!gain || fadeOutSec <= 0) return false;
+  return typeof gain.gain.linearRampToValueAtTime === 'function';
+}
+
+function scheduleGainFadeOut(param: PlaybackAudioParamLike, now: number, fadeEnd: number): void {
+  param.cancelScheduledValues?.(now);
+  param.setValueAtTime?.(param.value, now);
+  param.linearRampToValueAtTime?.(0, fadeEnd);
+}
+
+interface ScheduledSourceEntry {
+  source: PlaybackBufferSourceLike;
+  startAt: number;
+  endAt: number;
+}
+
+interface PlaybackSegment {
+  startAt: number;
+  endAt: number;
+}
+
+interface RetireBatch {
+  remaining: number;
+}
+
+function segmentPlayedSeconds(seg: PlaybackSegment, now: number): number {
+  if (now <= seg.startAt) return 0;
+  return Math.min(now, seg.endAt) - seg.startAt;
+}
+
+function sumPlayedSeconds(segments: readonly PlaybackSegment[], now: number): number {
+  let total = 0;
+  for (const seg of segments) {
+    total += segmentPlayedSeconds(seg, now);
+  }
+  return total;
 }
 
 export class RealtimePlaybackQueue {
   private readonly defaultSampleRate: number;
+  private readonly jitterLeadSec: number;
+  private readonly fadeOutSec: number;
+  private readonly onOutputRms?: (rms: number) => void;
   private readonly createAudioContext: (sampleRate: number) => PlaybackAudioContextLike;
   private ctx: PlaybackAudioContextLike | null = null;
-  private activeSources = new Set<PlaybackBufferSourceLike>();
+  private outputGain: PlaybackGainNodeLike | null = null;
+  private activeSources = new Set<ScheduledSourceEntry>();
+  private retiringSources = new Set<PlaybackBufferSourceLike>();
+  private retiringGains = new Set<PlaybackGainNodeLike>();
+  private segments: PlaybackSegment[] = [];
+  private activeResponseId = '';
+  private activeItemId = '';
+  private frozenPlayedMs = 0;
+  private interrupted = false;
   private nextStartTime = 0;
   private disposed = false;
 
   constructor(options: RealtimePlaybackQueueOptions = {}) {
     this.defaultSampleRate = options.sampleRate ?? REALTIME_PCM_SAMPLE_RATE;
+    this.jitterLeadSec = resolveNonNegativeSeconds(
+      options.jitterLeadSec,
+      DEFAULT_PLAYBACK_JITTER_LEAD_SEC,
+    );
+    this.fadeOutSec = resolveNonNegativeSeconds(
+      options.fadeOutSec,
+      DEFAULT_PLAYBACK_FADE_OUT_SEC,
+    );
+    this.onOutputRms = options.onOutputRms;
     this.createAudioContext = options.createAudioContext ?? createBrowserPlaybackContext;
+  }
+
+  warm(): void {
+    if (this.disposed) return;
+    this.ensureContext();
   }
 
   private ensureContext(): PlaybackAudioContextLike {
@@ -334,33 +562,171 @@ export class RealtimePlaybackQueue {
     return this.ctx;
   }
 
-  private trackSource(source: PlaybackBufferSourceLike): void {
-    this.activeSources.add(source);
-    source.onended = () => {
-      this.activeSources.delete(source);
+  private ensureOutputTarget(ctx: PlaybackAudioContextLike): unknown {
+    if (typeof ctx.createGain !== 'function') return ctx.destination;
+    if (!this.outputGain) {
+      const gain = ctx.createGain();
+      gain.gain.value = 1;
+      gain.connect(ctx.destination);
+      this.outputGain = gain;
+    }
+    return this.outputGain;
+  }
+
+  private resolveStartTime(ctx: PlaybackAudioContextLike): number {
+    if (this.nextStartTime > ctx.currentTime) {
+      return this.nextStartTime;
+    }
+    return ctx.currentTime + this.jitterLeadSec;
+  }
+
+  private resetPlaybackTracking(responseId: string, itemId: string): void {
+    this.segments = [];
+    this.frozenPlayedMs = 0;
+    this.interrupted = false;
+    this.activeResponseId = responseId;
+    this.activeItemId = itemId;
+  }
+
+  private syncChunkMeta(meta?: PlaybackChunkMeta): void {
+    const nextResp = normalizeMetaId(meta?.responseId);
+    const nextItem = normalizeMetaId(meta?.itemId);
+    if (this.interrupted || metaIdChanged(this.activeResponseId, nextResp)) {
+      this.resetPlaybackTracking(nextResp, nextItem);
+      return;
+    }
+    if (metaIdChanged(this.activeItemId, nextItem)) {
+      this.resetPlaybackTracking(this.activeResponseId, nextItem);
+    }
+  }
+
+  private trackSource(entry: ScheduledSourceEntry): void {
+    this.activeSources.add(entry);
+    entry.source.onended = () => {
+      this.activeSources.delete(entry);
     };
   }
 
-  enqueue(samples: Float32Array, sampleRate = this.defaultSampleRate): void {
-    if (this.disposed || samples.length === 0 || sampleRate <= 0) return;
-    const ctx = this.ensureContext();
+  private scheduleBuffer(
+    ctx: PlaybackAudioContextLike,
+    samples: Float32Array,
+    sampleRate: number,
+    startAt: number,
+    endAt: number,
+  ): void {
     const buffer = ctx.createBuffer(1, samples.length, sampleRate);
     buffer.getChannelData(0).set(samples);
     const source = ctx.createBufferSource();
     source.buffer = buffer;
-    source.connect(ctx.destination);
-    const startAt = Math.max(ctx.currentTime, this.nextStartTime);
-    this.nextStartTime = startAt + samples.length / sampleRate;
-    this.trackSource(source);
+    source.connect(this.ensureOutputTarget(ctx));
+    this.trackSource({ source, startAt, endAt });
     source.start(startAt);
   }
 
-  interrupt(): void {
-    for (const source of this.activeSources) {
-      stopSourceQuietly(source);
+  enqueue(
+    samples: Float32Array,
+    sampleRate = this.defaultSampleRate,
+    meta?: PlaybackChunkMeta,
+  ): void {
+    if (this.disposed || samples.length === 0 || sampleRate <= 0) return;
+    const ctx = this.ensureContext();
+    this.syncChunkMeta(meta);
+    const startAt = this.resolveStartTime(ctx);
+    const endAt = startAt + samples.length / sampleRate;
+    this.scheduleBuffer(ctx, samples, sampleRate, startAt, endAt);
+    this.nextStartTime = endAt;
+    this.segments.push({ startAt, endAt });
+    this.onOutputRms?.(computeFloat32Rms(samples));
+  }
+
+  private computePlayedMs(): number {
+    if (this.disposed || !this.ctx) return 0;
+    if (this.interrupted) return this.frozenPlayedMs;
+    return Math.max(0, Math.round(sumPlayedSeconds(this.segments, this.ctx.currentTime) * 1000));
+  }
+
+  getPlayedMs(): number {
+    return this.computePlayedMs();
+  }
+
+  getActiveResponseId(): string {
+    return this.activeResponseId;
+  }
+
+  getActiveItemId(): string {
+    return this.activeItemId;
+  }
+
+  private stopAllActiveSources(): void {
+    for (const entry of this.activeSources) {
+      stopSourceQuietly(entry.source);
     }
     this.activeSources.clear();
+  }
+
+  private finishRetiredSource(
+    source: PlaybackBufferSourceLike,
+    gain: PlaybackGainNodeLike,
+    batch: RetireBatch,
+  ): void {
+    this.retiringSources.delete(source);
+    disconnectAudioNodeQuietly(source);
+    batch.remaining -= 1;
+    if (batch.remaining <= 0) {
+      this.retiringGains.delete(gain);
+      disconnectAudioNodeQuietly(gain);
+    }
+  }
+
+  private retireOneSource(
+    entry: ScheduledSourceEntry,
+    gain: PlaybackGainNodeLike,
+    fadeEnd: number,
+    batch: RetireBatch,
+  ): void {
+    if (entry.startAt >= fadeEnd) {
+      stopSourceQuietly(entry.source);
+      return;
+    }
+    batch.remaining += 1;
+    this.retiringSources.add(entry.source);
+    entry.source.onended = () => {
+      this.finishRetiredSource(entry.source, gain, batch);
+    };
+    if (!tryStopSourceAt(entry.source, fadeEnd)) {
+      entry.source.onended = null;
+      this.finishRetiredSource(entry.source, gain, batch);
+    }
+  }
+
+  private fadeOutAndDetachGain(ctx: PlaybackAudioContextLike, gain: PlaybackGainNodeLike): void {
+    const now = ctx.currentTime;
+    const fadeEnd = now + this.fadeOutSec;
+    scheduleGainFadeOut(gain.gain, now, fadeEnd);
+    this.outputGain = null;
+    const batch: RetireBatch = { remaining: 0 };
+    for (const entry of this.activeSources) {
+      this.retireOneSource(entry, gain, fadeEnd, batch);
+    }
+    this.activeSources.clear();
+    if (batch.remaining > 0) {
+      this.retiringGains.add(gain);
+      return;
+    }
+    disconnectAudioNodeQuietly(gain);
+  }
+
+  interrupt(): void {
+    this.frozenPlayedMs = this.computePlayedMs();
+    this.segments = [];
+    this.interrupted = true;
+    if (this.ctx && canFadeOutGain(this.outputGain, this.fadeOutSec)) {
+      this.fadeOutAndDetachGain(this.ctx, this.outputGain);
+    } else {
+      this.stopAllActiveSources();
+    }
     this.nextStartTime = this.ctx ? this.ctx.currentTime : 0;
+    this.onOutputRms?.(0);
   }
 
   get bufferedSeconds(): number {
@@ -368,9 +734,27 @@ export class RealtimePlaybackQueue {
     return Math.max(0, this.nextStartTime - this.ctx.currentTime);
   }
 
+  private stopRetiringNodes(): void {
+    for (const source of this.retiringSources) {
+      stopSourceQuietly(source);
+    }
+    this.retiringSources.clear();
+    for (const gain of this.retiringGains) {
+      disconnectAudioNodeQuietly(gain);
+    }
+    this.retiringGains.clear();
+  }
+
   dispose(): void {
+    if (this.disposed) return;
     this.disposed = true;
-    this.interrupt();
+    this.stopAllActiveSources();
+    this.stopRetiringNodes();
+    disconnectAudioNodeQuietly(this.outputGain);
+    this.outputGain = null;
+    this.resetPlaybackTracking('', '');
+    this.nextStartTime = 0;
+    this.onOutputRms?.(0);
     const ctx = this.ctx;
     this.ctx = null;
     closeContextQuietly(ctx);
