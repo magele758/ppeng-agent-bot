@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useI18n, type MessageKey } from '@/lib/i18n';
 import { buildPatch } from '@/lib/settings-fields';
 import {
@@ -33,19 +33,35 @@ const VOICE_KEYS = [
   'audioFormat',
   'enableTools',
   'persistTranscript',
+  'enableUserStt',
+  'enableDualBrain',
+  'enableWsTransport',
   'voiceLabel',
 ] as const;
-const DEFAULTS = DEFAULT_REALTIME_VOICE_SETTINGS;
+const DEFAULTS: VoiceDraft = {
+  ...DEFAULT_REALTIME_VOICE_SETTINGS,
+  enableUserStt: true,
+  enableDualBrain: true,
+  enableWsTransport: true,
+};
 
 type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
-type VoiceDraft = { [K in keyof RealtimeVoiceSettings]: RealtimeVoiceSettings[K] };
+type VoiceDraft = {
+  [K in keyof Required<RealtimeVoiceSettings>]: Required<RealtimeVoiceSettings>[K];
+};
 type VoiceFormModel = DraftForm<VoiceDraft>;
 type ActionMode = 'save' | 'probe' | null;
-type BoolKey = 'enabled' | 'enableTools' | 'persistTranscript';
+type BoolKey =
+  | 'enabled'
+  | 'enableTools'
+  | 'persistTranscript'
+  | 'enableUserStt'
+  | 'enableDualBrain'
+  | 'enableWsTransport';
 
 interface SaveArgs {
   form: VoiceFormModel;
-  saved: RealtimeVoiceSettings;
+  saved: VoiceDraft;
   invalidText: string;
   save: (patch: Record<string, unknown>) => Promise<boolean>;
   setMode: (mode: ActionMode) => void;
@@ -170,6 +186,16 @@ function probeLabel(mode: ActionMode, t: Translate): string {
   return t('realtimeVoice.settings.probe');
 }
 
+function normalizeVoiceDraft(source: Partial<RealtimeVoiceSettings>): VoiceDraft {
+  return {
+    ...DEFAULTS,
+    ...source,
+    enableUserStt: source.enableUserStt ?? DEFAULTS.enableUserStt,
+    enableDualBrain: source.enableDualBrain ?? DEFAULTS.enableDualBrain,
+    enableWsTransport: source.enableWsTransport ?? DEFAULTS.enableWsTransport,
+  };
+}
+
 async function saveVoiceDraft(args: SaveArgs): Promise<void> {
   if (endpointProblem(args.form.draft.endpointUrl)) {
     args.form.setError('endpointUrl', args.invalidText);
@@ -178,10 +204,12 @@ async function saveVoiceDraft(args: SaveArgs): Promise<void> {
   args.form.setError('endpointUrl', undefined);
   args.setMode('save');
   try {
-    const patch = buildPatch(args.form.draft, args.saved, VOICE_KEYS) as Record<string, unknown>;
+    const normalizedDraft = normalizeVoiceDraft(args.form.draft);
+    const normalizedSaved = normalizeVoiceDraft(args.saved);
+    const patch = buildPatch(normalizedDraft, normalizedSaved, VOICE_KEYS) as Record<string, unknown>;
     const ok = await args.save(patch);
     if (!ok) return;
-    notifyUpdated(nextSettings(args.saved, patch));
+    notifyUpdated(nextSettings(normalizedSaved, patch));
   } finally {
     args.setMode(null);
   }
@@ -252,6 +280,19 @@ function InstructionsField({
   );
 }
 
+const TOGGLE_COPY: Record<BoolKey, { label: MessageKey; hint: MessageKey }> = {
+  enabled: { label: 'realtimeVoice.settings.enabledLabel', hint: 'realtimeVoice.settings.enabledHint' },
+  enableTools: { label: 'realtimeVoice.settings.toolsLabel', hint: 'realtimeVoice.settings.toolsHint' },
+  persistTranscript: { label: 'realtimeVoice.settings.persistLabel', hint: 'realtimeVoice.settings.persistHint' },
+  enableUserStt: { label: 'realtimeVoice.settings.enableUserStt', hint: 'realtimeVoice.settings.enableUserSttHint' },
+  enableDualBrain: { label: 'realtimeVoice.settings.enableDualBrain', hint: 'realtimeVoice.settings.enableDualBrainHint' },
+  enableWsTransport: { label: 'realtimeVoice.settings.enableWsTransport', hint: 'realtimeVoice.settings.enableWsTransportHint' },
+};
+
+function readBoolDraft(draft: VoiceDraft, name: BoolKey): boolean {
+  return (draft[name] as boolean | undefined) ?? DEFAULTS[name];
+}
+
 function BoolToggle({
   name,
   form,
@@ -263,15 +304,16 @@ function BoolToggle({
 }) {
   const { t } = useI18n();
   const copy = toggleCopy(name);
+  const checked = readBoolDraft(form.draft, name);
   return (
     <ToggleField
       id={`field-realtimeVoice-${name}`}
       label={t(copy.label)}
       hint={t(copy.hint)}
-      checked={form.draft[name]}
+      checked={checked}
       disabled={locked}
       defaultText={defaultOnOff(DEFAULTS[name], t)}
-      isDefault={form.draft[name] === DEFAULTS[name]}
+      isDefault={checked === DEFAULTS[name]}
       onRestore={() => form.set(name, DEFAULTS[name])}
       onChange={(next) => form.set(name, next)}
     />
@@ -279,13 +321,7 @@ function BoolToggle({
 }
 
 function toggleCopy(name: BoolKey): { label: MessageKey; hint: MessageKey } {
-  if (name === 'enabled') {
-    return { label: 'realtimeVoice.settings.enabledLabel', hint: 'realtimeVoice.settings.enabledHint' };
-  }
-  if (name === 'enableTools') {
-    return { label: 'realtimeVoice.settings.toolsLabel', hint: 'realtimeVoice.settings.toolsHint' };
-  }
-  return { label: 'realtimeVoice.settings.persistLabel', hint: 'realtimeVoice.settings.persistHint' };
+  return TOGGLE_COPY[name];
 }
 
 function VoiceForm({
@@ -347,6 +383,9 @@ function VoiceForm({
       />
       <BoolToggle name="enableTools" form={form} locked={locked} />
       <BoolToggle name="persistTranscript" form={form} locked={locked} />
+      <BoolToggle name="enableUserStt" form={form} locked={locked} />
+      <BoolToggle name="enableDualBrain" form={form} locked={locked} />
+      <BoolToggle name="enableWsTransport" form={form} locked={locked} />
       <InstructionsField
         value={draft.instructions}
         disabled={locked}
@@ -381,7 +420,10 @@ function VoiceForm({
 export function RealtimeVoiceSettingsCard() {
   const { t } = useI18n();
   const resource = useSettingsResource<VoiceDraft>(SETTINGS_PATH);
-  const saved = resource.settings;
+  const saved = useMemo(
+    () => (resource.settings ? normalizeVoiceDraft(resource.settings) : null),
+    [resource.settings]
+  );
   const form = useDraftForm<VoiceDraft>(saved, DEFAULTS);
   const [mode, setMode] = useState<ActionMode>(null);
   const locked = controlsLocked(resource.busy, mode);

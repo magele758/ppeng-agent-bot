@@ -37,7 +37,8 @@ export async function middleware(request: NextRequest) {
   const init: RequestInit = {
     method: request.method,
     headers,
-    redirect: 'manual'
+    redirect: 'manual',
+    signal: request.signal
   };
 
   if (request.method !== 'GET' && request.method !== 'HEAD') {

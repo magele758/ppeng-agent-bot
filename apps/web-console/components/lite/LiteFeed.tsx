@@ -3,6 +3,8 @@
 import type { Ref } from 'react';
 import { useI18n } from '@/lib/i18n';
 import type { LiteLiveStreamState, LiteMessageView, LiteOptimisticUser } from '@/lib/lite/types';
+import { useRealtimeVoiceContext } from '../RealtimeVoiceBar';
+import { RealtimeVoiceTurnOverlay } from '../RealtimeVoiceTurnOverlay';
 import { LiteTurnItem } from './LiteTurnItem';
 import { optimisticTurnImages, persistedTurnImages } from './lite-turn-images';
 import { isRetryTarget, lastRetryText, liteStreamForFeed, visibleMessages } from './lite-transcript';
@@ -46,9 +48,26 @@ function FeedScroll(props: LiteFeedProps) {
         <FeedTurns messages={messages} sessionId={props.sessionId} retryText={retryText} onRetry={props.onRetry} />
         <OptimisticTurn user={props.optimistic} />
         <StreamSlot stream={stream} sessionId={props.sessionId} />
+        <LiteFeedVoiceOverlay sessionId={props.sessionId} />
       </div>
     </div>
   );
+}
+
+function trimVoiceId(value: string | null | undefined): string {
+  return (value ?? '').trim();
+}
+
+function isForeignFeedVoiceSession(activeSessionId: string | null, sessionId: string): boolean {
+  const activeId = trimVoiceId(activeSessionId);
+  if (!activeId) return false;
+  return activeId !== trimVoiceId(sessionId);
+}
+
+function LiteFeedVoiceOverlay({ sessionId }: { sessionId: string }) {
+  const voice = useRealtimeVoiceContext();
+  if (isForeignFeedVoiceSession(voice.activeSessionId, sessionId)) return null;
+  return <RealtimeVoiceTurnOverlay sessionId={sessionId} />;
 }
 
 function LoadOlder({ hasMore, loading, onLoad }: { hasMore: boolean; loading: boolean; onLoad: () => void }) {
