@@ -298,46 +298,82 @@ async function readCachedImage(
   }
 }
 
+type TranscodedImage = { buffer: Buffer; mimeType: string; width: number; height: number };
+
+function pickSmallerImage(current: TranscodedImage | undefined, candidate: TranscodedImage): TranscodedImage {
+  if (!current || candidate.buffer.length < current.buffer.length) return candidate;
+  return current;
+}
+
+function toTranscodedImage(
+  rendered: { data: Buffer; info: { width?: number; height?: number } },
+  mimeType: string,
+  dim: number
+): TranscodedImage {
+  return {
+    buffer: rendered.data,
+    mimeType,
+    width: rendered.info.width ?? dim,
+    height: rendered.info.height ?? dim
+  };
+}
+
+function resizePipeline(sharp: SharpFactory, input: Buffer, dim: number) {
+  return sharp(input, { failOn: 'truncated' }).rotate().resize({
+    width: dim,
+    height: dim,
+    fit: 'inside',
+    withoutEnlargement: true
+  });
+}
+
+async function tryJpegQualities(
+  sharp: SharpFactory,
+  input: Buffer,
+  dim: number,
+  maxBytes: number,
+  smallest: TranscodedImage | undefined
+): Promise<{ hit?: TranscodedImage; smallest?: TranscodedImage }> {
+  let best = smallest;
+  for (const quality of [85, 75, 65, 55, 45, 35, 25]) {
+    const rendered = await resizePipeline(sharp, input, dim).jpeg({ quality }).toBuffer({ resolveWithObject: true });
+    const candidate = toTranscodedImage(rendered, 'image/jpeg', dim);
+    best = pickSmallerImage(best, candidate);
+    if (candidate.buffer.length <= maxBytes) return { hit: candidate, smallest: best };
+  }
+  return { smallest: best };
+}
+
+async function transcodeAtScale(
+  sharp: SharpFactory,
+  input: Buffer,
+  dim: number,
+  scale: number,
+  maxBytes: number,
+  smallest: TranscodedImage | undefined
+): Promise<{ hit?: TranscodedImage; smallest?: TranscodedImage }> {
+  let best = smallest;
+  if (scale === 1) {
+    const png = await resizePipeline(sharp, input, dim).png({ compressionLevel: 9 }).toBuffer({ resolveWithObject: true });
+    const candidate = toTranscodedImage(png, 'image/png', dim);
+    best = pickSmallerImage(best, candidate);
+    if (candidate.buffer.length <= maxBytes) return { hit: candidate, smallest: best };
+  }
+  return tryJpegQualities(sharp, input, dim, maxBytes, best);
+}
+
 async function transcode(
   sharp: SharpFactory,
   input: Buffer,
   maxDim: number,
   maxBytes: number
-): Promise<{ buffer: Buffer; mimeType: string; width: number; height: number }> {
-  const scales = [1, 0.85, 0.7, 0.55, 0.4, 0.3];
-  const qualities = [85, 75, 65, 55, 45, 35, 25];
-  let smallest: { buffer: Buffer; mimeType: string; width: number; height: number } | undefined;
-  for (const scale of scales) {
+): Promise<TranscodedImage> {
+  let smallest: TranscodedImage | undefined;
+  for (const scale of [1, 0.85, 0.7, 0.55, 0.4, 0.3]) {
     const dim = Math.max(MIN_IMAGE_EDGE_PX, Math.round(maxDim * scale));
-    const fitted = () =>
-      sharp(input, { failOn: 'truncated' }).rotate().resize({
-        width: dim,
-        height: dim,
-        fit: 'inside',
-        withoutEnlargement: true
-      });
-    if (scale === 1) {
-      const png = await fitted().png({ compressionLevel: 9 }).toBuffer({ resolveWithObject: true });
-      const candidate = {
-        buffer: png.data,
-        mimeType: 'image/png',
-        width: png.info.width ?? dim,
-        height: png.info.height ?? dim
-      };
-      if (!smallest || candidate.buffer.length < smallest.buffer.length) smallest = candidate;
-      if (candidate.buffer.length <= maxBytes) return candidate;
-    }
-    for (const quality of qualities) {
-      const jpeg = await fitted().jpeg({ quality }).toBuffer({ resolveWithObject: true });
-      const candidate = {
-        buffer: jpeg.data,
-        mimeType: 'image/jpeg',
-        width: jpeg.info.width ?? dim,
-        height: jpeg.info.height ?? dim
-      };
-      if (!smallest || candidate.buffer.length < smallest.buffer.length) smallest = candidate;
-      if (candidate.buffer.length <= maxBytes) return candidate;
-    }
+    const step = await transcodeAtScale(sharp, input, dim, scale, maxBytes, smallest);
+    smallest = step.smallest;
+    if (step.hit) return step.hit;
   }
   if (!smallest) throw new Error('Image normalization produced no output');
   return smallest;
