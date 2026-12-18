@@ -380,46 +380,45 @@ export class MediaDerivationStore {
   /** Protect user-uploaded or message/attachment/session-referenced images from video LRU cleanup. */
   private isFrameProtectedBySessionTables(frame: FrameCandidate): boolean {
     try {
-      const candidateIds = new Set<string>(frame.assetIds);
-      if (this.hasTable('image_assets')) {
-        const rows = this.db
-          .prepare(`SELECT id, source_type FROM image_assets WHERE local_rel_path = ?`)
-          .all(frame.rel) as Array<{ id?: unknown; source_type?: unknown }>;
-        for (const row of rows) {
-          if (row.source_type !== 'derived') return true;
-          if (typeof row.id === 'string' && row.id) candidateIds.add(row.id);
-        }
-      }
-      const ids = [...candidateIds];
-      if (this.hasTable('attachments')) {
-        const byPath = this.db
-          .prepare(`SELECT 1 AS ok FROM attachments WHERE local_rel_path = ? LIMIT 1`)
-          .get(frame.rel) as { ok?: number } | undefined;
-        if (byPath?.ok === 1) return true;
-        if (ids.length > 0) {
-          const stmt = this.db.prepare(`SELECT 1 AS ok FROM attachments WHERE image_asset_id = ? LIMIT 1`);
-          for (const id of ids) {
-            if ((stmt.get(id) as { ok?: number } | undefined)?.ok === 1) return true;
-          }
-        }
-      }
-      if (ids.length > 0 && this.hasTable('session_messages')) {
-        const stmt = this.db.prepare(`SELECT 1 AS ok FROM session_messages WHERE instr(parts_json, ?) > 0 LIMIT 1`);
-        for (const id of ids) {
-          if ((stmt.get(id) as { ok?: number } | undefined)?.ok === 1) return true;
-        }
-      }
-      if (ids.length > 0 && this.hasTable('sessions')) {
-        const stmt = this.db.prepare(`SELECT 1 AS ok FROM sessions WHERE instr(COALESCE(metadata_json, ''), ?) > 0 LIMIT 1`);
-        for (const id of ids) {
-          if ((stmt.get(id) as { ok?: number } | undefined)?.ok === 1) return true;
-        }
-      }
-      return false;
+      const candidateIds = this.collectDerivedCandidateIds(frame);
+      if (!candidateIds) return true;
+      if (this.isReferencedByAttachments(frame.rel, candidateIds)) return true;
+      if (this.isReferencedByTable('session_messages', 'parts_json', candidateIds)) return true;
+      return this.isReferencedByTable('sessions', `COALESCE(metadata_json, '')`, candidateIds);
     } catch {
       // Fail-safe: never delete a file if protection lookup errors.
       return true;
     }
+  }
+
+  /** Returns null when a non-derived image asset owns this path (must stay protected). */
+  private collectDerivedCandidateIds(frame: FrameCandidate): string[] | null {
+    const ids = new Set<string>(frame.assetIds);
+    if (!this.hasTable('image_assets')) return [...ids];
+    const rows = this.db
+      .prepare(`SELECT id, source_type FROM image_assets WHERE local_rel_path = ?`)
+      .all(frame.rel) as Array<{ id?: unknown; source_type?: unknown }>;
+    for (const row of rows) {
+      if (row.source_type !== 'derived') return null;
+      if (typeof row.id === 'string' && row.id) ids.add(row.id);
+    }
+    return [...ids];
+  }
+
+  private isReferencedByAttachments(rel: string, ids: readonly string[]): boolean {
+    if (!this.hasTable('attachments')) return false;
+    const byPath = this.db
+      .prepare(`SELECT 1 AS ok FROM attachments WHERE local_rel_path = ? LIMIT 1`)
+      .get(rel) as { ok?: number } | undefined;
+    if (byPath?.ok === 1) return true;
+    const stmt = this.db.prepare(`SELECT 1 AS ok FROM attachments WHERE image_asset_id = ? LIMIT 1`);
+    return ids.some((id) => (stmt.get(id) as { ok?: number } | undefined)?.ok === 1);
+  }
+
+  private isReferencedByTable(table: 'session_messages' | 'sessions', expr: string, ids: readonly string[]): boolean {
+    if (ids.length === 0 || !this.hasTable(table)) return false;
+    const stmt = this.db.prepare(`SELECT 1 AS ok FROM ${table} WHERE instr(${expr}, ?) > 0 LIMIT 1`);
+    return ids.some((id) => (stmt.get(id) as { ok?: number } | undefined)?.ok === 1);
   }
 
   /** Delete unreferenced derived image_assets rows before unlinking so no dangling asset row survives. */
