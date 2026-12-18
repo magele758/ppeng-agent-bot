@@ -929,7 +929,7 @@ test('barge-in aborts the in-flight tool, drops late output/stale audio, and tru
 });
 
 test('approval pauses idle timeout, executes only when approved, and rejects on timeout [AC:realtime-agent-v2#AC-6]', async t => {
-  const { dir, manager, runtime, sessionId, sockets } = boot(t, { idleTimeoutMs: 80, approvalTimeoutMs: 250 });
+  const { dir, manager, runtime, sessionId, sockets } = boot(t, { idleTimeoutMs: 40, approvalTimeoutMs: 120 });
   writeFileSync(join(dir, 'approved.txt'), 'approved file body', 'utf8');
   runtime.store.updateSession(sessionId, { metadata: { allowedTools: ['read_file'] } });
   runtime.setPermissionMode(sessionId, { mode: 'ask' });
@@ -943,7 +943,7 @@ test('approval pauses idle timeout, executes only when approved, and rejects on 
     const output = socket.waitForToolOutput(status);
     functionCall(socket, status, 'read_file', JSON.stringify({ path: 'approved.txt' }));
     const [approval] = await awaiting;
-    await delay(100);
+    await delay(55);
     assert.equal(manager.hasCall(sessionId, callId), true, 'idle timeout must pause during pending approval');
     runtime.store.updateApproval(approval.approvalId, status);
     await output;
@@ -1164,7 +1164,10 @@ test('upstream WS bufferedAmount backpressure drops audio frames while keeping c
 
 test('shadow STT filler deletion prevents late upstream transcript from appending after assistant, and 3s retry recovers long writer locks', async t => {
   const fetchFn: typeof fetch = async () => Response.json({ text: '请稍等' });
-  const { runtime, manager, sockets, sessionId } = boot(t, { fetchFn });
+  const { runtime, manager, sockets, sessionId } = boot(t, {
+    fetchFn,
+    writeRetryDelaysMs: Array<number>(27).fill(15),
+  });
   runtime.store.setDaemonControl('media_settings', {
     sttBaseUrl: 'https://stt.example/v1',
     sttApiKey: 'test-key',
@@ -1204,7 +1207,7 @@ test('shadow STT filler deletion prevents late upstream transcript from appendin
   assert.deepEqual(runtime.store.foldMessages(sessionId).map(m => m.role), ['assistant']);
   manager.hangup(sessionId, callId);
 
-  // 2) Writer lock held for ~2000ms (past old 1.7s window, inside 3s window) preserves strict ['user', 'assistant'] order.
+  // 2) Writer lock held across >16 retry attempts (past old 10-attempt window, inside 27-attempt budget) preserves strict ['user', 'assistant'] order.
   runtime.store.setDaemonControl('media_settings', {});
   const session2 = runtime.store.createSession({ title: 'Long lock test', mode: 'chat', agentId: 'general' });
   const call2 = manager.start(session2.id, settings);
@@ -1222,7 +1225,7 @@ test('shadow STT filler deletion prevents late upstream transcript from appendin
     socket2.receive({ type: 'input_audio_buffer.committed', item_id: 'u-lock' });
     socket2.receive({ type: 'response.output_audio_transcript.done', response_id: 'r2', item_id: 'a-lock', transcript: 'Recovered assistant reply.' });
     socket2.receive({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'u-lock', transcript: 'Recovered user question.' });
-    await delay(1950);
+    await delay(250);
     assert.deepEqual(runtime.store.foldMessages(session2.id), []);
     runtime.store.releaseWriter(session2.id, 'long-text-writer');
     const [uEvent] = await userFinished;
@@ -1326,7 +1329,7 @@ test('playout drain timing defers queued announcements until playout_drained or 
   socket.receive({ type: 'response.done', response: { id: 'announce-1', status: 'completed' } });
   assert.ok(events.some(e => e.type === 'announcement' && e.eventId === `approval:${a1.id}` && e.status === 'played'));
 
-  // 2) Without client playout_drained, estimated audio duration (~200ms = 9,600 bytes) drains automatically.
+  // 2) Without client playout_drained, estimated audio duration (~100ms = 4,800 bytes) drains automatically.
   socket.receive({ type: 'response.created', response: { id: 'resp-short' } });
   const a2 = runtime.store.createApproval({ sessionId, toolName: 'bash', reason: 'Run check 2', args: { command: 'pwd' } });
   await waitForCondition(() => events.some(e => e.type === 'announcement' && e.eventId === `approval:${a2.id}` && e.status === 'queued'));
@@ -1334,10 +1337,10 @@ test('playout drain timing defers queued announcements until playout_drained or 
     type: 'response.output_audio.delta',
     response_id: 'resp-short',
     item_id: 'item-short',
-    delta: Buffer.alloc(9_600).toString('base64'),
+    delta: Buffer.alloc(4_800).toString('base64'),
   });
   socket.receive({ type: 'response.done', response: { id: 'resp-short', status: 'completed' } });
-  await delay(60);
+  await delay(35);
   assert.equal(socket.sent.filter(m => m.type === 'response.create').length, 1);
   await waitForCondition(() => socket.sent.filter(m => m.type === 'response.create').length === 2, 1000);
 });

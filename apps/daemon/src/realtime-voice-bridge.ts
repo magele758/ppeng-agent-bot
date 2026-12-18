@@ -87,6 +87,7 @@ export interface RealtimeVoiceBridgeOptions {
   floorOptions?: VoiceFloorOptions;
   wakeGoalScheduler?: () => void;
   fetchFn?: typeof fetch;
+  writeRetryDelaysMs?: readonly number[];
 }
 
 export interface RealtimeVoiceStartOptions {
@@ -834,6 +835,7 @@ export class RealtimeVoiceBridgeManager {
   private readonly floorOptions?: VoiceFloorOptions;
   private readonly wakeGoalScheduler?: () => void;
   private readonly fetchFn: typeof fetch;
+  private readonly writeRetryDelaysMs: readonly number[];
   private readonly destroyAbort = new AbortController();
   private readonly destroyListeners = new Set<() => void>();
   private destroyed = false;
@@ -848,6 +850,7 @@ export class RealtimeVoiceBridgeManager {
     this.floorOptions = options.floorOptions;
     this.wakeGoalScheduler = options.wakeGoalScheduler;
     this.fetchFn = options.fetchFn ?? fetch;
+    this.writeRetryDelaysMs = options.writeRetryDelaysMs ?? WRITE_RETRY_DELAYS_MS;
   }
 
   onDestroy(listener: () => void): () => void {
@@ -1255,7 +1258,7 @@ export class RealtimeVoiceBridgeManager {
   }
 
   private nextWriteRetryDelay(attempt: number, error: unknown): number | undefined {
-    const waitMs = WRITE_RETRY_DELAYS_MS[attempt];
+    const waitMs = this.writeRetryDelaysMs[attempt];
     if (waitMs === undefined || !isWriteContentionError(error) || !this.canAccessStore()) return undefined;
     return waitMs;
   }
@@ -1270,7 +1273,7 @@ export class RealtimeVoiceBridgeManager {
       } catch (error) {
         const waitMs = this.nextWriteRetryDelay(attempt, error);
         if (waitMs === undefined) throw error;
-        await delay(waitMs, undefined, { signal: this.destroyAbort.signal, ref: false });
+        await delay(waitMs, undefined, { signal: this.destroyAbort.signal });
       }
     }
   }
@@ -1352,7 +1355,7 @@ export class RealtimeVoiceBridgeManager {
 
   private async finishShadowTranscript(call: ActiveCall, itemId: string, turn: UserVoiceTurn, chunks: Buffer[], bytes: number): Promise<void> {
     // Leave the upstream event loop free before assembling or encoding the slice.
-    await delay(0, undefined, { signal: call.abort.signal, ref: false });
+    await delay(0, undefined, { signal: call.abort.signal });
     if (turn.source === 'upstream') return;
     const transcribed = this.canRunShadowStt(call, bytes) ? await this.transcribeShadowChunks(call, chunks, bytes) : undefined;
     if (transcribed) this.finalizeUserTranscript(call, itemId, turn, transcribed, 'shadow_stt');
@@ -2020,7 +2023,7 @@ export class RealtimeVoiceBridgeManager {
       const status = this.runtime.store.getApproval(approvalId)?.status;
       if (status === 'approved') return;
       if (status !== 'pending') break;
-      await delay(Math.min(100, Math.max(5, deadline - Date.now())), undefined, { signal, ref: false });
+      await delay(Math.min(100, Math.max(5, deadline - Date.now())), undefined, { signal });
     }
     throw new Error(`Approval for ${name} was rejected.`);
   }
