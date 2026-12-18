@@ -111,6 +111,14 @@ function ownedPreviewUrl(item: StagedMedia | undefined): string | undefined {
   return item.previewUrl;
 }
 
+export function droppedUploadSettlement(
+  dropped: ReadonlyMap<string, string | undefined>,
+  localId: string,
+): { accept: boolean; releaseUrl?: string } {
+  if (dropped.has(localId)) return { accept: false, releaseUrl: dropped.get(localId) };
+  return { accept: true };
+}
+
 export function useChatAttachments(options: {
   ensureSession(): Promise<string>;
   activeSession(): string | null;
@@ -126,6 +134,7 @@ export function useChatAttachments(options: {
   const [labels, setLabels] = useState<Record<string, string>>({});
   const [previews, setPreviews] = useState<StagedMedia[]>([]);
   const previewsRef = useRef<StagedMedia[]>([]);
+  const droppedRef = useRef(new Map<string, string | undefined>());
   const seq = useRef(0);
   const pending = useRef(0);
   const sessions = useRef(new Map<string, Promise<string>>());
@@ -172,6 +181,12 @@ export function useChatAttachments(options: {
   }
 
   function recordAttachment(sid: string, attachment: UploadedAttachment, localId: string) {
+    const settlement = droppedUploadSettlement(droppedRef.current, localId);
+    if (!settlement.accept) {
+      releaseObjectUrl(settlement.releaseUrl);
+      dropPreview(localId);
+      return;
+    }
     assertStored(attachment);
     if (options.activeSession() !== sid) return;
     const notice = availabilityNotice(attachment);
@@ -354,6 +369,7 @@ export function useChatAttachments(options: {
 
   function removePreview(id: string) {
     const item = previewsRef.current.find((entry) => entry.localId === id || entry.attachmentId === id);
+    if (item) droppedRef.current.set(item.localId, item.previewUrl);
     releaseObjectUrl(ownedPreviewUrl(item));
     dropPreview(id);
     forgetIds(item);

@@ -107,10 +107,12 @@ export interface LiteModelCatalogState {
   raw: ModelProvidersResponse | null;
 }
 
-/** Payload emitted by LiteComposer on submit. */
+/** Composer submit, welcome starter, or a retry of the latest user turn. */
 export interface LiteSubmitPayload {
   text: string;
   images: LitePendingImage[];
+  imageAssetIds?: string[];
+  attachmentIds?: string[];
 }
 
 /** Starter prompt item on the calm welcome screen. */

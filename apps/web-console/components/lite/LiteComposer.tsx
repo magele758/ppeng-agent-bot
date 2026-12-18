@@ -38,6 +38,7 @@ import {
   applyRestoredDraft,
   dropLiteFiles,
   pastedMediaFiles,
+  releaseLiteDrafts,
   releaseLitePreview,
   showLiteDrag,
   stageComposerFiles,
@@ -158,7 +159,10 @@ function useLiteDraft(
     imagesRef.current = next;
     setImages(next);
   };
-  useEffect(() => () => { versionRef.current += 1; }, []);
+  useEffect(() => () => {
+    versionRef.current += 1;
+    releaseLiteDrafts(imagesRef.current);
+  }, []);
   useEffect(() => {
     applyRestoredDraft(restoreDraft, seenRestore, setText, applyImages, versionRef);
   }, [restoreDraft]);
