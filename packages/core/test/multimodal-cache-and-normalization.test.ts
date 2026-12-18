@@ -36,6 +36,7 @@ import {
   processVideoForFallback,
   readMediaSettings,
   redactMediaSettings,
+  resetMediaToolProbeCacheForTest,
   resolveAudioSttEndpoint,
   resolveDefaultSttFallbackEndpoint,
   sttCacheFingerprint,
@@ -1380,6 +1381,11 @@ test('STT 自定义地址不借用默认密钥，指纹含路径和凭据哈希�
   assert.equal(isSttConfigured({ ...settings, sttBaseUrl: 'https:user:pass@custom.example/v1' }), false);
   assert.equal(isSttConfigured({ ...settings, sttApiKey: 'sk-line1\nsk-line2' }), false);
   assert.equal(isSttConfigured({ ...settings, sttApiKey: 'sk-line1\rsk-line2' }), false);
+  assert.equal(isSttConfigured({ ...settings, sttApiKey: 'sk-trailing\n' }), false);
+  assert.equal(isSttConfigured({ ...settings, sttApiKey: '\rsk-leading' }), false);
+  assert.equal(isSttConfigured({ ...settings, sttApiKey: '\u00a0sk-nbsp' }), false);
+  assert.equal(isSttConfigured({ ...settings, sttApiKey: 'sk-\u0085c1' }), false);
+  assert.equal(isSttConfigured({ ...settings, sttApiKey: 'sk-has space' }), false);
   assert.equal(
     audioTranscriptionUrl('https://custom.example/v1?api-version=2024-06#frag'),
     'https://custom.example/v1/audio/transcriptions?api-version=2024-06'
@@ -1423,13 +1429,17 @@ test('redactMediaSettings 去掉 sttBaseUrl 凭据和查询，读取仍保留原
   assert.equal(redacted.sttApiKeySet, true);
   assert.equal(redacted.sttBaseUrl.includes('secret'), false);
   assert.equal(redacted.sttBaseUrl.includes('pass'), false);
-  assert.equal(redactMediaSettings({ ...defaultMediaSettings(), sttBaseUrl: 'not a url?key=secret' }).sttBaseUrl, 'not a url');
-  assert.equal(redactMediaSettings({ ...defaultMediaSettings(), sttBaseUrl: 'user:pass@host/path?x=1' }).sttBaseUrl, 'host/path');
+  assert.equal(redactMediaSettings({ ...defaultMediaSettings(), sttBaseUrl: 'not a url?key=secret' }).sttBaseUrl, '');
+  assert.equal(redactMediaSettings({ ...defaultMediaSettings(), sttBaseUrl: 'user:pass@host/path?x=1' }).sttBaseUrl, '');
   assert.equal(redactMediaSettings({ ...defaultMediaSettings(), sttBaseUrl: 'https:user:pass@stt.example/v1?k=1' }).sttBaseUrl, 'https://stt.example/v1');
   assert.equal(redactMediaSettings({ ...defaultMediaSettings(), sttBaseUrl: 'https:/user:pass@stt.example/v1?k=1' }).sttBaseUrl, 'https://stt.example/v1');
-  assert.equal(redactMediaSettings({ ...defaultMediaSettings(), sttBaseUrl: 'ftp:/user:pass@stt.example/v1?k=1' }).sttBaseUrl, 'ftp:/stt.example/v1');
-  assert.equal(redactMediaSettings({ ...defaultMediaSettings(), sttBaseUrl: '//user:pass@stt.example/v1?k=1' }).sttBaseUrl, '//stt.example/v1');
-  assert.equal(redactMediaSettings({ ...defaultMediaSettings(), sttBaseUrl: 'u:p@extra@host/path?x=1' }).sttBaseUrl, 'host/path');
+  assert.equal(redactMediaSettings({ ...defaultMediaSettings(), sttBaseUrl: 'ftp:/\\user:pass@stt.example/v1?k=1' }).sttBaseUrl, '');
+  assert.equal(redactMediaSettings({ ...defaultMediaSettings(), sttBaseUrl: '//user:pass@stt.example/v1?k=1' }).sttBaseUrl, '');
+  assert.equal(redactMediaSettings({ ...defaultMediaSettings(), sttBaseUrl: 'u:p@extra@host/path?x=1' }).sttBaseUrl, '');
+  const overlongCred = `https://user:${'p'.repeat(600)}@stt.example/v1`;
+  const overlongSaved = writeMediaSettings(store, { sttBaseUrl: overlongCred, sttApiKey: 'live-key' });
+  assert.equal(overlongSaved.sttBaseUrl, '');
+  assert.equal(redactMediaSettings(overlongSaved).sttBaseUrl, '');
 });
 
 test('resolveDefaultSttFallbackEndpoint 只接受默认 openai-compatible 的 http(s) 与非空 key', async (t) => {
@@ -1684,11 +1694,15 @@ test('Wave 7 回归：拒绝 video-bytes、probeMediaTools 中止不污染缓存
     () => probeMediaTools(abortingExec, abortDuringProbe.signal),
     (error: unknown) => error instanceof Error && error.name === 'AbortError' && /turn-cancelled/.test(error.message)
   );
-  // 默认全局探针被预中止时也不污染全局 probeCache
+  // 默认全局探针被预中止时也不污染全局 probeCache，随后真实默认探针正常执行并写入缓存
+  resetMediaToolProbeCacheForTest();
   await assert.rejects(
     () => probeMediaTools(undefined, preAborted.signal),
     (error: unknown) => error instanceof Error && error.name === 'AbortError'
   );
+  const globalProbe1 = await probeMediaTools();
+  const globalProbe2 = await probeMediaTools();
+  assert.equal(globalProbe1, globalProbe2);
   const cleanProbe = await probeMediaTools(async () => ({ code: 0, stdout: 'ffmpeg version 7.0', stderr: '' }));
   assert.deepEqual(cleanProbe, { ffmpegAvailable: true, ffprobeAvailable: true });
 
@@ -1865,10 +1879,28 @@ test('Wave 7 回归：拒绝 video-bytes、probeMediaTools 中止不污染缓存
   await assert.rejects(
     () => transcribeAudioFile({
       store, filePath: sttAudioPath, mimeType: 'audio/wav', fileName: 'q.wav', sha256: sha256(Buffer.from('leak-audio')),
-      settings: { ...baseStt, sttBaseUrl: 'https://stt.example/v1?api-version=leak', sttApiKey: 'sk-super-secret-xyz' },
-      fetchImpl: async () => { throw new TypeError('Invalid header Authorization: Bearer sk-super-secret-xyz'); },
+      settings: { ...baseStt, sttBaseUrl: 'https://stt.example/v1?api-version=leak', sttApiKey: "sk-super'secret-xyz" },
+      fetchImpl: async () => { throw new TypeError("Invalid header Authorization: Bearer sk-super'secret-xyz"); },
       sessionId: session.id
     }),
-    (error: unknown) => error instanceof Error && !error.message.includes('sk-super-secret-xyz')
+    (error: unknown) => error instanceof Error && !error.message.includes('sk-super') && !error.message.includes('secret-xyz')
   );
+
+  // 响应返回瞬间已中止且 body.cancel() 挂起时，也立即抛 AbortError 不阻塞
+  const postAbort = new AbortController();
+  const abortStart = Date.now();
+  await assert.rejects(
+    () => transcribeAudioFile({
+      store, filePath: sttAudioPath, mimeType: 'audio/wav', fileName: 'q.wav', sha256: sha256(Buffer.from('post-abort-audio')),
+      settings: { ...baseStt, sttBaseUrl: 'https://stt.example/v1?api-version=postabort' },
+      fetchImpl: async () => {
+        postAbort.abort();
+        return new Response(hungStream(), { status: 200 });
+      },
+      signal: postAbort.signal,
+      sessionId: session.id
+    }),
+    (error: unknown) => error instanceof Error && error.name === 'AbortError'
+  );
+  assert.ok(Date.now() - abortStart < 1500, 'post-response abort must not wait on hung response.body.cancel()');
 });

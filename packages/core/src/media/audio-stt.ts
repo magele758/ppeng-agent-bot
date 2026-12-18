@@ -77,10 +77,12 @@ function resolveConfiguredSttEndpoint(
 }
 
 function validApiKey(raw: string | undefined): string | undefined {
-  const trimmed = (raw ?? '').trim();
-  if (!trimmed) return undefined;
-  // Reject control characters / CR / LF / non-Latin1 bytes that WHATWG Headers reject.
-  if (/[\r\n\u0000-\u001f\u007f]|[^\u0000-\u00ff]/.test(trimmed)) return undefined;
+  if (typeof raw !== 'string' || raw.length === 0) return undefined;
+  // Reject CR/LF, C0/C1 controls, tabs, and non-ASCII characters BEFORE trimming.
+  if (/[\u0000-\u001f\u007f-\u009f]|[^\u0020-\u007e]/.test(raw)) return undefined;
+  const trimmed = raw.replace(/^ +| +$/g, '');
+  // Require strictly visible printable ASCII (no embedded spaces or quotes that break header redaction).
+  if (!/^[\u0021-\u007e]+$/.test(trimmed)) return undefined;
   return trimmed;
 }
 
@@ -343,11 +345,16 @@ async function postTranscription(input: TranscribeAudioInput, endpoint: AudioStt
   } catch (error) {
     throwIfAborted(input.signal);
     const reason = error instanceof Error ? error.message : String(error);
-    let safeReason = reason
+    // Redact exact secret values FIRST before any Bearer/URL regex can split them.
+    let safeReason = reason;
+    for (const secret of [endpoint.apiKey, input.settings.sttApiKey, input.fallbackEndpoint?.apiKey]) {
+      const s = secret?.trim();
+      if (s) safeReason = safeReason.split(s).join('[redacted]');
+    }
+    safeReason = safeReason
+      .replace(/Bearer\s+[^\r\n]+/gi, 'Bearer [redacted]')
       .replace(/https?:\/\/[^\s"'<>]+/gi, (match) => sttOriginPath(match))
-      .replace(/https?:[^\s"'<>@]*@[^\s"'<>]+/gi, '[redacted-url]')
-      .replace(/Bearer\s+[^\s"'<>]+/gi, 'Bearer [redacted]');
-    if (endpoint.apiKey) safeReason = safeReason.split(endpoint.apiKey).join('[redacted]');
+      .replace(/https?:[^\s"'<>@]*@[^\s"'<>]+/gi, '[redacted-url]');
     throw new Error(`Audio transcription request failed: ${safeReason}`);
   }
 }

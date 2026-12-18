@@ -91,6 +91,22 @@ function cleanStr(value: unknown, fallback: string, maxLen = 512): string {
   return value.trim().slice(0, maxLen);
 }
 
+/** Never slice a URL mid-string; truncating off `@` can turn credentials into a hostname. */
+function cleanBoundedUrl(value: unknown, fallback: string, maxLen = 512): string {
+  if (typeof value !== 'string') return fallback;
+  const trimmed = value.trim();
+  if (trimmed.length > maxLen) return '';
+  return trimmed;
+}
+
+/** Trim only plain ASCII spaces so CR/LF/control/non-ASCII whitespace remain rejected downstream. */
+function cleanApiKey(value: unknown, fallback: string, maxLen = 512): string {
+  if (typeof value !== 'string') return fallback;
+  const trimmed = value.replace(/^ +| +$/g, '');
+  if (trimmed.length > maxLen) return '';
+  return trimmed;
+}
+
 export function normalizeMediaSettings(raw: Partial<MediaSettings> | null | undefined): MediaSettings {
   const base = defaultMediaSettings();
   if (!raw || typeof raw !== 'object') return base;
@@ -107,8 +123,8 @@ export function normalizeMediaSettings(raw: Partial<MediaSettings> | null | unde
     Math.max(1 * 1024 * 1024, highWater - 512 * 1024)
   );
   return {
-    sttBaseUrl: cleanStr(raw.sttBaseUrl, base.sttBaseUrl),
-    sttApiKey: cleanStr(raw.sttApiKey, base.sttApiKey),
+    sttBaseUrl: cleanBoundedUrl(raw.sttBaseUrl, base.sttBaseUrl),
+    sttApiKey: cleanApiKey(raw.sttApiKey, base.sttApiKey),
     sttModel: cleanStr(raw.sttModel, base.sttModel, 128) || base.sttModel,
     sttLanguage: cleanStr(raw.sttLanguage, base.sttLanguage, 32),
     audioMaxBytes: clampInt(raw.audioMaxBytes, base.audioMaxBytes, 256 * 1024, 512 * 1024 * 1024),
@@ -147,39 +163,18 @@ export function writeMediaSettings(store: MediaSettingsStore, patch: MediaSettin
   return merged;
 }
 
-/** Redacted STT endpoint: `origin + pathname`, or a non-throwing scrub when the value is not a URL. */
+/** Redacted STT endpoint: `origin + pathname` for valid http(s) URLs only; empty string otherwise. */
 export function redactSttBaseUrl(value: string): string {
   const trimmed = value.trim();
   if (trimmed === '') return '';
-  const hierarchical = redactedHierarchicalSttBaseUrl(trimmed);
-  if (hierarchical !== undefined) return hierarchical;
-  return scrubLooseSttBaseUrl(trimmed);
-}
-
-function redactedHierarchicalSttBaseUrl(value: string): string | undefined {
   try {
-    const url = new URL(value);
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined;
-    if (url.origin === 'null') return undefined;
+    const url = new URL(trimmed);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
+    if (url.origin === 'null' || !url.hostname) return '';
     return url.origin + url.pathname;
   } catch {
-    return undefined;
+    return '';
   }
-}
-
-function scrubLooseSttBaseUrl(value: string): string {
-  const cut = value.search(/[?#]/);
-  const head = cut === -1 ? value : value.slice(0, cut);
-  if (head.startsWith('//')) {
-    try {
-      const url = new URL(`https:${head}`);
-      if (url.hostname) return `//${url.host}${url.pathname}`;
-    } catch {
-      // Fall through to authority strip.
-    }
-    return `//${head.slice(2).replace(/^[^/?#]*@/, '')}`;
-  }
-  return head.replace(/^([A-Za-z][A-Za-z0-9+.-]*:\/+)?[^/?#]*@/, '$1');
 }
 
 export function redactMediaSettings(settings: MediaSettings): MediaSettings & { sttApiKeySet: boolean } {

@@ -89,6 +89,7 @@ export function useLiteTurn(options: LiteTurnOptions) {
   };
   const runtime = { options, display: displayRef, active, pendingDraft, heldPreviews, navEpoch, publish };
   useEffect(() => () => {
+    navEpoch.current += 1;
     closeDetachedStream(active.current);
     active.current = null;
     releaseTurnPreviews(pendingDraft, heldPreviews);
