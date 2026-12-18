@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { BotGoalService, RawAgentRuntime, type ModelAdapter, type RunContext, type ToolContract } from '@ppeng/agent-core';
@@ -401,4 +402,181 @@ test('ordinary chats expose only their own session state and reject mismatched t
   assert.equal((await f.run('dispatch_agent_task', { objective: 'Mutate after ownership change' })).ok, false);
   assert.equal(f.service.list(f.bot.id).length, 1);
   assert.equal(f.wakeSnapshots.length, 0);
+});
+
+test('respond_approval blocks voice-initiated and policy-mandated approvals on approve while allowing status and reject [AC:realtime-agent-v2#AC-4] [AC:realtime-agent-v2#AC-6]', async t => {
+  const f = fixture(t);
+  const voiceKeyApproval = f.runtime.store.createApproval({
+    sessionId: f.sessionId, toolName: 'read_file', reason: 'Voice tool approval',
+    args: { path: 'notes.md' }, idempotencyKey: 'voice_approval:call:tc1',
+  });
+  const policyReasonApproval = f.runtime.store.createApproval({
+    sessionId: f.sessionId, toolName: 'read_file', reason: 'Voice tool requires policy-mandated user approval (path_policy)',
+    args: { path: 'notes.md' },
+  });
+  const blockedApprovals = [
+    voiceKeyApproval,
+    f.runtime.store.createApproval({
+      sessionId: f.sessionId, toolName: 'read_file', reason: 'Realtime voice approval',
+      args: { path: 'notes.md' }, idempotencyKey: 'realtime-voice:call-1:tc2',
+    }),
+    f.runtime.store.createApproval({
+      sessionId: f.sessionId, toolName: 'read_file', reason: 'voiceInitiated read request',
+      args: { path: 'notes.md' },
+    }),
+    policyReasonApproval,
+    f.runtime.store.createApproval({
+      sessionId: f.sessionId, toolName: 'read_file', reason: 'policyMandated read confirmation',
+      args: { path: 'notes.md' },
+    }),
+    f.runtime.store.createApproval({
+      sessionId: f.sessionId, toolName: 'read_file', reason: 'Explicit read confirmation',
+      args: { path: 'notes.md' }, idempotencyKey: 'ar:call:1',
+    }),
+  ];
+
+  for (const item of blockedApprovals) {
+    const approved = await f.run('respond_approval', { approvalId: item.id, decision: 'approve' });
+    assert.equal(approved.ok, false, item.id);
+    assert.equal(approved.data.code, 'approval_card_required', item.id);
+    assert.match(String(approved.data.spokenHint), /ApprovalBanner/, item.id);
+    assert.equal(f.runtime.store.getApproval(item.id)?.status, 'pending', item.id);
+
+    const checked = await f.run('respond_approval', { approvalId: item.id, decision: 'status' });
+    assert.equal(checked.ok, true, item.id);
+    assert.equal(checked.data.status, 'pending', item.id);
+    assert.equal(f.runtime.store.getApproval(item.id)?.status, 'pending', item.id);
+  }
+
+  for (const item of [voiceKeyApproval, policyReasonApproval]) {
+    const rejected = await f.run('respond_approval', { approvalId: item.id, decision: 'reject' });
+    assert.equal(rejected.ok, true, item.id);
+    assert.equal(rejected.data.status, 'rejected', item.id);
+    assert.equal(f.runtime.store.getApproval(item.id)?.status, 'rejected', item.id);
+  }
+
+  // Runtime-extended toolCallId and details flags are also rejected for voice approve.
+  const base = f.approval(f.sessionId, { path: 'notes.md' });
+  const originalGetApproval = f.runtime.store.getApproval.bind(f.runtime.store);
+  try {
+    for (const extra of [
+      { toolCallId: 'voice_approval:tc3' },
+      { details: { voiceInitiated: true } },
+      { details: { policyMandated: true } },
+    ]) {
+      f.runtime.store.getApproval = (id: string) => {
+        const record = originalGetApproval(id);
+        return record && id === base.id ? Object.assign({}, record, extra) : record;
+      };
+      const approved = await f.run('respond_approval', { approvalId: base.id, decision: 'approve' });
+      assert.equal(approved.ok, false);
+      assert.equal(approved.data.code, 'approval_card_required');
+      assert.match(String(approved.data.spokenHint), /ApprovalBanner/);
+      assert.equal(originalGetApproval(base.id)?.status, 'pending');
+    }
+  } finally {
+    f.runtime.store.getApproval = originalGetApproval;
+  }
+});
+
+test('respond_approval enforces live repo approval policy pathRules and rules on voice approve [AC:realtime-agent-v2#AC-4] [AC:realtime-agent-v2#AC-6]', async t => {
+  const f = fixture(t);
+  writeFileSync(
+    join(f.dir, '.raw-agent-policy.yaml'),
+    [
+      'pathRules:',
+      '  - toolPattern: read_file',
+      '    match: exact',
+      '    pathPrefix: restricted',
+      '    when: always',
+    ].join('\n'),
+    'utf8',
+  );
+  const protectedRead = f.approval(f.sessionId, { path: 'restricted/secrets.txt' });
+  const normalRead = f.approval(f.sessionId, { path: 'notes.md' });
+
+  const blocked = await f.run('respond_approval', { approvalId: protectedRead.id, decision: 'approve' });
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.data.code, 'approval_card_required');
+  assert.match(String(blocked.data.spokenHint), /ApprovalBanner/);
+  assert.equal(f.runtime.store.getApproval(protectedRead.id)?.status, 'pending');
+
+  const status = await f.run('respond_approval', { approvalId: protectedRead.id, decision: 'status' });
+  assert.equal(status.ok, true);
+  assert.equal(status.data.status, 'pending');
+
+  const rejected = await f.run('respond_approval', { approvalId: protectedRead.id, decision: 'reject' });
+  assert.equal(rejected.ok, true);
+  assert.equal(f.runtime.store.getApproval(protectedRead.id)?.status, 'rejected');
+
+  const allowed = await f.run('respond_approval', { approvalId: normalRead.id, decision: 'approve' });
+  assert.equal(allowed.ok, true);
+  assert.equal(f.runtime.store.getApproval(normalRead.id)?.status, 'approved');
+
+  writeFileSync(
+    join(f.dir, '.raw-agent-policy.yaml'),
+    [
+      'rules:',
+      '  - toolPattern: read_*',
+      '    match: glob',
+      '    when: always',
+    ].join('\n'),
+    'utf8',
+  );
+  const toolRuleRead = f.approval(f.sessionId, { path: 'notes.md' });
+  const ruleBlocked = await f.run('respond_approval', { approvalId: toolRuleRead.id, decision: 'approve' });
+  assert.equal(ruleBlocked.ok, false);
+  assert.equal(ruleBlocked.data.code, 'approval_card_required');
+  assert.equal(f.runtime.store.getApproval(toolRuleRead.id)?.status, 'pending');
+
+  // Normalized paths (././restricted/..., sub/../restricted/...) still match pathRules.
+  writeFileSync(
+    join(f.dir, '.raw-agent-policy.yaml'),
+    [
+      'pathRules:',
+      '  - toolPattern: read_file',
+      '    match: exact',
+      '    pathPrefix: restricted',
+      '    when: always',
+    ].join('\n'),
+    'utf8',
+  );
+  for (const sneakyPath of ['././restricted/secrets.txt', 'sub/../restricted/secrets.txt', join(f.dir, 'restricted/secrets.txt')]) {
+    const sneaky = f.approval(f.sessionId, { path: sneakyPath });
+    const res = await f.run('respond_approval', { approvalId: sneaky.id, decision: 'approve' });
+    assert.equal(res.ok, false, sneakyPath);
+    assert.equal(res.data.code, 'approval_card_required', sneakyPath);
+    assert.equal(f.runtime.store.getApproval(sneaky.id)?.status, 'pending', sneakyPath);
+  }
+
+  // defaultRisky: true blocks voice approval for auto-mode read_file.
+  writeFileSync(join(f.dir, '.raw-agent-policy.yaml'), 'defaultRisky: true\n', 'utf8');
+  const riskyDefault = f.approval(f.sessionId, { path: 'notes.md' });
+  const riskyBlocked = await f.run('respond_approval', { approvalId: riskyDefault.id, decision: 'approve' });
+  assert.equal(riskyBlocked.ok, false);
+  assert.equal(riskyBlocked.data.code, 'approval_card_required');
+  assert.equal(f.runtime.store.getApproval(riskyDefault.id)?.status, 'pending');
+
+  // Session metadata.approvalPolicy and PreToolUse hook reasons also block voice approval.
+  writeFileSync(join(f.dir, '.raw-agent-policy.yaml'), 'rules: []\n', 'utf8');
+  const hookApproval = f.runtime.store.createApproval({
+    sessionId: f.sessionId,
+    toolName: 'read_file',
+    reason: 'Hook asked for approval on read_file',
+    args: { path: 'notes.md' },
+  });
+  const hookBlocked = await f.run('respond_approval', { approvalId: hookApproval.id, decision: 'approve' });
+  assert.equal(hookBlocked.ok, false);
+  assert.equal(hookBlocked.data.code, 'approval_card_required');
+  assert.equal(f.runtime.store.getApproval(hookApproval.id)?.status, 'pending');
+
+  const sess = f.runtime.getSession(f.sessionId)!;
+  f.runtime.store.updateSession(f.sessionId, {
+    metadata: { ...sess.metadata, approvalPolicy: { defaultRisky: true } },
+  });
+  const sessionPolicyRead = f.approval(f.sessionId, { path: 'notes.md' });
+  const sessionBlocked = await f.run('respond_approval', { approvalId: sessionPolicyRead.id, decision: 'approve' });
+  assert.equal(sessionBlocked.ok, false);
+  assert.equal(sessionBlocked.data.code, 'approval_card_required');
+  assert.equal(f.runtime.store.getApproval(sessionPolicyRead.id)?.status, 'pending');
 });

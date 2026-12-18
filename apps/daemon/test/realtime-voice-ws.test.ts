@@ -11,7 +11,12 @@ import type { RequestAuth } from '@ppeng/agent-core';
 import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { buildRoutePolicy } from '../dist/access/policy.js';
 import { RealtimeVoiceWsServer } from '../dist/realtime-voice-ws.js';
-import type { RealtimeVoiceAudioFrame, RealtimeVoiceWsConnection, RealtimeVoiceWsServerOptions } from '../dist/realtime-voice-ws.js';
+import type {
+  RealtimeVoiceAudioFrame,
+  RealtimeVoiceWsConnection,
+  RealtimeVoiceWsServerEvent,
+  RealtimeVoiceWsServerOptions,
+} from '../dist/realtime-voice-ws.js';
 import { botGoalsRoutes } from '../dist/routes/bot-goals.js';
 import { Router } from '../dist/routing.js';
 
@@ -155,6 +160,97 @@ test('voice handles Ping/Pong, joined and split frames, fragmentation and the 25
   const close = await read(smallFrameEnd);
   assert.equal(close[0], 0x88);
   assert.equal(close.readUInt16BE(2), 1009);
+});
+
+async function rawUpgrade(t: TestContext, port: number, wsUrl: string, origin?: string) {
+  const socket = connect(port, '127.0.0.1');
+  t.after(() => { socket.destroy(); });
+  await once(socket, 'connect');
+  const read = socketReader(socket);
+  const url = new URL(wsUrl);
+  const originHeader = origin === undefined ? '' : `Origin: ${origin}\r\n`;
+  socket.write(
+    `GET ${url.pathname}${url.search} HTTP/1.1\r\n` +
+    `Host: ${url.host}\r\n` +
+    originHeader +
+    `Connection: Upgrade\r\n` +
+    `Upgrade: websocket\r\n` +
+    `Sec-WebSocket-Version: 13\r\n` +
+    `Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`
+  );
+  const headers = await read(bytes => bytes.indexOf('\r\n\r\n') < 0 ? 0 : bytes.indexOf('\r\n\r\n') + 4);
+  return { socket, read, statusLine: headers.toString().split('\r\n', 1)[0] ?? '' };
+}
+
+test('voice tickets enforce RFC 6455 Origin binding without consuming on 403 and stay single-use [AC:realtime-agent-v2#AC-8]', { timeout: 5000 }, async t => {
+  const { server, port } = await wsServerFor(t);
+  await assert.rejects(
+    server.issueTicket({ callId: 'bad-origin', sessionId: 'session-origin', allowedOrigin: 'javascript:alert(1)' }),
+    TypeError
+  );
+  await assert.rejects(
+    server.issueTicket({ callId: 'empty-origin', sessionId: 'session-origin', allowedOrigin: '   ' }),
+    TypeError
+  );
+
+  const ticket = await server.issueTicket({
+    callId: 'call-origin',
+    sessionId: 'session-origin',
+    userId: 'user-origin',
+    allowedOrigin: 'https://lab.example.com:8443',
+  });
+
+  const evil = await rawUpgrade(t, port, ticket.wsUrl, 'https://evil.example');
+  assert.equal(evil.statusLine, 'HTTP/1.1 403 Forbidden');
+  evil.socket.destroy();
+
+  const missingOrigin = await rawUpgrade(t, port, ticket.wsUrl);
+  assert.equal(missingOrigin.statusLine, 'HTTP/1.1 403 Forbidden');
+  missingOrigin.socket.destroy();
+
+  const accepted = await rawUpgrade(t, port, ticket.wsUrl, 'https://lab.example.com:8443');
+  assert.equal(accepted.statusLine, 'HTTP/1.1 101 Switching Protocols');
+  accepted.socket.destroy();
+
+  const replayed = await rawUpgrade(t, port, ticket.wsUrl, 'https://lab.example.com:8443');
+  assert.equal(replayed.statusLine, 'HTTP/1.1 403 Forbidden');
+  replayed.socket.destroy();
+
+  const normalized = await server.issueTicket({
+    callId: 'call-origin-case',
+    sessionId: 'session-origin',
+    userId: 'user-origin',
+    allowedOrigin: 'HTTPS://LAB.EXAMPLE.COM:8443/',
+  });
+  const wrongUser = new URL(normalized.wsUrl);
+  wrongUser.searchParams.set('userId', 'other-user');
+  const mismatchUser = await rawUpgrade(t, port, wrongUser.href, 'https://lab.example.com:8443');
+  assert.equal(mismatchUser.statusLine, 'HTTP/1.1 403 Forbidden');
+  mismatchUser.socket.destroy();
+  const afterUserBurn = await rawUpgrade(t, port, normalized.wsUrl, 'https://lab.example.com:8443');
+  assert.equal(afterUserBurn.statusLine, 'HTTP/1.1 403 Forbidden');
+  afterUserBurn.socket.destroy();
+});
+
+test('voice sends audio_meta server events cleanly as JSON over WebSocket [AC:realtime-agent-v2#AC-8]', { timeout: 5000 }, async t => {
+  const { promise: connected, resolve: onConnection } = Promise.withResolvers<RealtimeVoiceWsConnection>();
+  const { server } = await wsServerFor(t, { onConnection });
+  const ticket = await server.issueTicket({ callId: 'call-meta', sessionId: 'session-meta' });
+  const ws = await open(ticket.wsUrl);
+  t.after(() => { ws.close(); });
+  const conn = await connected;
+
+  const metaEvent: RealtimeVoiceWsServerEvent = {
+    type: 'audio_meta',
+    callId: 'call-meta',
+    responseId: 'r1',
+    itemId: 'i1',
+    format: 'pcm_24khz',
+  };
+  const received = once(ws, 'message');
+  conn.sendEvent(metaEvent);
+  assert.deepEqual(JSON.parse((await received)[0].data), metaEvent);
+  ws.close();
 });
 
 test('voice drops audio for a slow reader and still shuts down [AC:realtime-agent-v2#AC-8]', { timeout: 5000 }, async t => {

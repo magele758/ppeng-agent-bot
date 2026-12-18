@@ -173,6 +173,7 @@ export { isImageProcessingAvailable } from './image-assets.js';
 
 export {LearningService} from './learning/service.js';
 export {SourceLedger} from './learning/sources.js';
+export { sourceScopeVerdict, scopeDenialReason } from './learning/source-scope-approval.js';
 export {StepInboxStore} from './session/step-inbox.js';
 export * from './guard/trigger-scope.js';
 export * from './guard/rejection-ledger.js';

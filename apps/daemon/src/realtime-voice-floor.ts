@@ -32,7 +32,7 @@ export interface VoiceFloorAcquisition {
 export interface VoiceAnnouncementTransition {
   item: VoiceAnnouncementItem;
   responseId?: string;
-  status: 'playing' | 'played' | 'interrupted';
+  status: 'playing' | 'played' | 'interrupted' | 'dropped';
 }
 
 interface QueuedAnnouncement {
@@ -129,6 +129,14 @@ export class VoiceFloorArbiter {
     return this.finishResponse(responseId, response);
   }
 
+  /** Clear a failed or timed-out announcement so it cannot deadlock the floor. */
+  onAnnouncementFailed(responseId?: string): VoiceAnnouncementTransition | undefined {
+    if (responseId !== undefined) this.responses.delete(responseId);
+    const active = this.activeAnnouncement;
+    if (!active || isUnrelatedAnnouncement(active, responseId)) return undefined;
+    return this.dropAnnouncement(active);
+  }
+
   tryAcquireNext(): VoiceFloorAcquisition | undefined {
     if (this.retryDelayAt(this.now()) !== 0) return undefined;
     this.queue.sort((a, b) => PRIORITY[b.item.priority] - PRIORITY[a.item.priority]);
@@ -195,6 +203,12 @@ export class VoiceFloorArbiter {
     return { item: active.item, status: 'interrupted', ...(active.responseId === undefined ? {} : { responseId: active.responseId }) };
   }
 
+  private dropAnnouncement(active: ActiveAnnouncement): VoiceAnnouncementTransition {
+    if (active.responseId !== undefined) this.responses.delete(active.responseId);
+    this.activeAnnouncement = undefined;
+    return announcementTransition(active, 'dropped');
+  }
+
   private finishResponse(responseId: string, response: ResponseState): VoiceAnnouncementTransition | undefined {
     if (!response.done || !response.playoutDrained) return undefined;
     this.responses.delete(responseId);
@@ -203,6 +217,19 @@ export class VoiceFloorArbiter {
     this.activeAnnouncement = undefined;
     return { item: active.item, status: 'played', responseId };
   }
+}
+
+function isUnrelatedAnnouncement(active: ActiveAnnouncement, responseId?: string): boolean {
+  return responseId !== undefined && active.responseId !== undefined && active.responseId !== responseId;
+}
+
+function announcementTransition(
+  active: ActiveAnnouncement,
+  status: VoiceAnnouncementTransition['status'],
+): VoiceAnnouncementTransition {
+  return active.responseId === undefined
+    ? { item: active.item, status }
+    : { item: active.item, status, responseId: active.responseId };
 }
 
 function sameMilestone(a: VoiceAnnouncementItem, b: VoiceAnnouncementItem): boolean {

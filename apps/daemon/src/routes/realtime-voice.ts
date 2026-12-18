@@ -18,12 +18,14 @@ import {
   validateRealtimeEndpointUrl,
   writeRealtimeVoiceSettings,
   type RawAgentRuntime,
-  type RealtimeVoiceSettings
+  type RealtimeVoiceSettings,
+  type RealtimeVoiceSseEvent
 } from '@ppeng/agent-core';
 import { json, sseInit, sseSend } from '../http-utils.js';
 import {
   RealtimeVoiceBridgeManager,
   probeRealtimeVoiceHealth,
+  type ProbeDnsLookup,
   type RealtimeVoiceControl,
   type RealtimeVoiceStartOptions,
   type WebSocketFactory
@@ -38,12 +40,20 @@ export const DEFAULT_SSE_KEEPALIVE_MS = 20_000;
 const MAX_INSTRUCTIONS_LENGTH = 8000;
 const MAX_VOICE_LABEL_LENGTH = 120;
 const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
+const SSE_AUDIO_DROP_BACKLOG_BYTES = 512 * 1024;
+const SSE_HARD_BACKLOG_BYTES = 2 * 1024 * 1024;
+const FORWARDED_HOST_PATTERN = /^(?:\[[\da-f:.]+\]|[a-z\d._-]+)(?::\d+)?$/i;
 
 export interface RealtimeVoiceRoutesOptions {
   bridge?: RealtimeVoiceBridgeManager;
   webSocketFactory?: WebSocketFactory;
   idleTimeoutMs?: number;
   fetchFn?: typeof fetch;
+  lookupFn?: ProbeDnsLookup;
+  /** Explicit public host[:port] for reverse-proxied WS ticket URLs. */
+  publicWsHost?: string;
+  /** Explicit wss toggle when publicWsHost is set. */
+  publicWsSecure?: boolean;
   /** Interval for SSE keepalive comments (`: keepalive\n\n`); 0 disables. Defaults to 20s. */
   sseKeepaliveMs?: number;
   /** Enable the browser WebSocket transport; defaults to the persisted setting. */
@@ -249,11 +259,25 @@ function parsePromptText(body: Record<string, unknown>): string {
   return text;
 }
 
+function parseOptionalResponseId(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string') throw new ValidationError('Invalid responseId');
+  const trimmed = value.trim();
+  if (!trimmed) throw new ValidationError('Invalid responseId');
+  return trimmed;
+}
+
+function parsePlayoutDrainedControl(body: Record<string, unknown>): RealtimeVoiceControl {
+  const responseId = parseOptionalResponseId(body.responseId);
+  return responseId ? { action: 'playout_drained', responseId } : { action: 'playout_drained' };
+}
+
 function parseControlBody(body: unknown): RealtimeVoiceControl {
   if (!isPlainObject(body)) throw new ValidationError('Invalid realtime voice control body');
   if (body.action === 'cancel' || body.action === 'greet') return { action: body.action };
   if (body.action === 'prompt') return { action: 'prompt', text: parsePromptText(body) };
   if (body.action === 'context_sync') return { action: 'context_sync', text: parsePromptText(body) };
+  if (body.action === 'playout_drained') return parsePlayoutDrainedControl(body);
   if (body.action === 'truncate') {
     if (typeof body.itemId !== 'string' || !body.itemId || typeof body.audioEndMs !== 'number' || !Number.isFinite(body.audioEndMs) || body.audioEndMs < 0) {
       throw new ValidationError('itemId and audioEndMs are required');
@@ -284,6 +308,41 @@ function isResponseClosed(response: RouteContext['response']): boolean {
   return response.destroyed || response.writableEnded;
 }
 
+function sseBacklogBytes(response: RouteContext['response']): number {
+  return response.writableLength ?? 0;
+}
+
+function abortSlowSse(response: RouteContext['response'], onDisconnect: () => void): void {
+  onDisconnect();
+  if (!response.destroyed) response.destroy();
+}
+
+function writeSseWithBackpressure(
+  response: RouteContext['response'],
+  event: RealtimeVoiceSseEvent,
+  onDisconnect: () => void
+): void {
+  const backlog = sseBacklogBytes(response);
+  if (backlog > SSE_HARD_BACKLOG_BYTES) {
+    abortSlowSse(response, onDisconnect);
+    return;
+  }
+  if (event.type === 'audio_delta' && backlog > SSE_AUDIO_DROP_BACKLOG_BYTES) return;
+  sseSend(response, event.type, event);
+}
+
+function tryWriteKeepalive(response: RouteContext['response'], onDisconnect: () => void): void {
+  if (sseBacklogBytes(response) > SSE_HARD_BACKLOG_BYTES) {
+    abortSlowSse(response, onDisconnect);
+    return;
+  }
+  try {
+    response.write(': keepalive\n\n');
+  } catch {
+    onDisconnect();
+  }
+}
+
 function startSseKeepalive(
   response: RouteContext['response'],
   keepaliveMs: number,
@@ -296,11 +355,7 @@ function startSseKeepalive(
       onDisconnect();
       return;
     }
-    try {
-      response.write(': keepalive\n\n');
-    } catch {
-      onDisconnect();
-    }
+    tryWriteKeepalive(response, onDisconnect);
   }, keepaliveMs);
   timer.unref();
   return timer;
@@ -356,7 +411,7 @@ function streamCallEvents(
         onDisconnect();
         return;
       }
-      sseSend(response, event.type, event);
+      writeSseWithBackpressure(response, event, onDisconnect);
     },
     onBridgeClose
   );
@@ -400,6 +455,155 @@ function formatLocalWsHost(rawAddress: string | undefined): string {
   return address.includes(':') ? `[${address}]` : address;
 }
 
+function readFirstHeaderValue(value: string | string[] | undefined): string | undefined {
+  const raw = Array.isArray(value) ? value[0] : value;
+  if (typeof raw !== 'string') return undefined;
+  const first = raw.split(',', 1)[0]?.trim();
+  return first || undefined;
+}
+
+function readRequestOrigin(request: RouteContext['request']): string | undefined {
+  if (typeof request.headers.origin !== 'string') return undefined;
+  const origin = request.headers.origin.trim();
+  return origin || undefined;
+}
+
+function isValidHostPort(candidate: string): boolean {
+  if (!FORWARDED_HOST_PATTERN.test(candidate)) return false;
+  try {
+    return Boolean(new URL(`http://${candidate}`).host);
+  } catch {
+    return false;
+  }
+}
+
+function isLoopbackHost(hostPort: string): boolean {
+  const host = hostPort.replace(/^\[|\]$/g, '').split(':')[0]?.toLowerCase() ?? '';
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1';
+}
+
+function originHostMatches(origin: string | undefined, hostPort: string): boolean {
+  if (!origin) return true;
+  try {
+    return new URL(origin).host.toLowerCase() === hostPort.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+function isPlainLocalLabProxy(
+  request: RouteContext['request'],
+  forwardedProto: string | undefined,
+  hostPort: string
+): boolean {
+  return request.headers['x-ppeng-lab'] === '1' && forwardedProto !== 'https' && isLoopbackHost(hostPort);
+}
+
+function readForwardedHost(
+  request: RouteContext['request'],
+  forwardedProto: string | undefined,
+  origin?: string
+): string | undefined {
+  const candidate = readFirstHeaderValue(request.headers['x-forwarded-host']);
+  if (!candidate || !isValidHostPort(candidate)) return undefined;
+  if (isPlainLocalLabProxy(request, forwardedProto, candidate)) return undefined;
+  return originHostMatches(origin, candidate) ? candidate : undefined;
+}
+
+function isHttpsOrigin(origin: string | undefined): boolean {
+  return Boolean(origin && origin.toLowerCase().startsWith('https://'));
+}
+
+function resolveForwardedSecure(forwardedProto: string | undefined, origin: string | undefined): boolean {
+  if (forwardedProto) return forwardedProto === 'https';
+  return isHttpsOrigin(origin);
+}
+
+function resolveWsTicketEndpoint(
+  request: RouteContext['request'],
+  port: number,
+  options: Pick<RealtimeVoiceRoutesOptions, 'publicWsHost' | 'publicWsSecure'>,
+  origin?: string
+): { requestHost: string; secure: boolean } {
+  const forwardedProto = readFirstHeaderValue(request.headers['x-forwarded-proto'])?.toLowerCase();
+  const publicHost = options.publicWsHost?.trim();
+  if (publicHost) {
+    return { requestHost: publicHost, secure: options.publicWsSecure ?? (forwardedProto === 'https') };
+  }
+  const forwardedHost = readForwardedHost(request, forwardedProto, origin);
+  if (forwardedHost) {
+    return { requestHost: forwardedHost, secure: resolveForwardedSecure(forwardedProto, origin) };
+  }
+  return {
+    requestHost: `${formatLocalWsHost(request.socket.localAddress)}:${port}`,
+    secure: false
+  };
+}
+
+async function issueWsTicketOrThrow(
+  wsServer: RealtimeVoiceWsServer,
+  params: Parameters<RealtimeVoiceWsServer['issueTicket']>[0]
+) {
+  try {
+    return await wsServer.issueTicket(params);
+  } catch (error) {
+    if (error instanceof TypeError) throw new ValidationError(error.message);
+    throw error;
+  }
+}
+
+function isWsUserAuthorized(runtime: RawAgentRuntime, connection: RealtimeVoiceWsConnection): boolean {
+  if (!connection.userId) return true;
+  const session = runtime.getSession(connection.sessionId);
+  const ownerId = session?.metadata.userId;
+  return !ownerId || ownerId === connection.userId;
+}
+
+interface WsAudioStreamState {
+  audioSequence: number;
+  droppedFrames: number;
+  lastAudioMetaKey: string;
+}
+
+function forwardWsAudioDelta(
+  connection: RealtimeVoiceWsConnection,
+  event: Extract<RealtimeVoiceSseEvent, { type: 'audio_delta' }>,
+  state: WsAudioStreamState
+): void {
+  const metaKey = `${event.responseId}\0${event.itemId}\0${event.audioFormat}`;
+  if (metaKey !== state.lastAudioMetaKey) {
+    state.lastAudioMetaKey = metaKey;
+    connection.sendEvent({
+      type: 'audio_meta',
+      callId: connection.callId,
+      responseId: event.responseId,
+      itemId: event.itemId,
+      format: event.audioFormat
+    });
+  }
+  const raw = Buffer.from(event.delta, 'base64');
+  const seq = state.audioSequence;
+  state.audioSequence = (state.audioSequence + 1) & 0xffff;
+  if (!connection.sendAudioBinary(raw, event.audioFormat, seq)) {
+    state.droppedFrames++;
+    connection.sendEvent({
+      type: 'transport_state',
+      callId: connection.callId,
+      mode: 'ws',
+      reconnecting: false,
+      droppedFrames: state.droppedFrames
+    });
+  }
+}
+
+function replacePreviousWsConnection(
+  previous: { connection: RealtimeVoiceWsConnection; detach: () => void } | undefined
+): void {
+  if (!previous) return;
+  previous.detach();
+  previous.connection.close(1000, 'Replaced');
+}
+
 function httpSseFallbackTicket(callId: string) {
   return {
     callId,
@@ -423,19 +627,21 @@ export function realtimeVoiceRoutes(
   const sseKeepaliveMs = options.sseKeepaliveMs ?? DEFAULT_SSE_KEEPALIVE_MS;
   const wsConnections = new Map<string, { connection: RealtimeVoiceWsConnection; detach: () => void }>();
   const handleWsConnection = (connection: RealtimeVoiceWsConnection) => {
-    let audioSequence = 0;
-    let droppedFrames = 0;
+    if (!isWsUserAuthorized(runtime, connection)) {
+      connection.close(1008, 'Forbidden');
+      return;
+    }
+    const callInfo = bridge.getCallInfo(connection.sessionId, connection.callId);
+    if (!callInfo) {
+      connection.close(1008, 'Unknown call');
+      return;
+    }
+    const streamState: WsAudioStreamState = { audioSequence: 0, droppedFrames: 0, lastAudioMetaKey: '' };
     const key = `${connection.sessionId}:${connection.callId}`;
     const previous = wsConnections.get(key);
     const unsubscribe = bridge.subscribe(connection.sessionId, connection.callId, (event) => {
       if (event.type === 'audio_delta') {
-        const raw = Buffer.from(event.delta, 'base64');
-        const seq = audioSequence;
-        audioSequence = (audioSequence + 1) & 0xffff;
-        if (!connection.sendAudioBinary(raw, event.audioFormat, seq)) {
-          droppedFrames++;
-          connection.sendEvent({ type: 'transport_state', callId: connection.callId, mode: 'ws', reconnecting: false, droppedFrames });
-        }
+        forwardWsAudioDelta(connection, event, streamState);
         return;
       }
       connection.sendEvent(event);
@@ -444,6 +650,14 @@ export function realtimeVoiceRoutes(
     connection.sendEvent({ type: 'transport_state', callId: connection.callId, mode: 'ws', reconnecting: false, droppedFrames: 0 });
     const offAudio = connection.onAudioFrame(frame => {
       if (!frame.data.length) return;
+      if (frame.format !== callInfo.audioFormat) {
+        connection.sendEvent({
+          type: 'error',
+          callId: connection.callId,
+          message: `Audio frame format mismatch: expected ${callInfo.audioFormat}, got ${frame.format}`
+        });
+        return;
+      }
       if (!bridge.appendAudio(connection.sessionId, connection.callId, frame.data.toString('base64'))) {
         connection.close(1008, 'Unknown call');
       }
@@ -453,10 +667,7 @@ export function realtimeVoiceRoutes(
     wsConnections.set(key, { connection, detach });
     // Detach any replaced connection only after the new subscriber is attached so
     // disconnectGraceMs === 0 bridges never drop the call during a handoff.
-    if (previous) {
-      previous.detach();
-      previous.connection.close(1000, 'Replaced');
-    }
+    replacePreviousWsConnection(previous);
     connection.onClose(() => {
       if (wsConnections.get(key)?.connection === connection) {
         wsConnections.delete(key);
@@ -511,7 +722,7 @@ export function realtimeVoiceRoutes(
       pattern: '/api/realtime-voice/health',
       handler: async ({ response }) => {
         const settings = readRealtimeVoiceSettings(runtime.store);
-        const health = await probeRealtimeVoiceHealth(settings.endpointUrl, fetchFn);
+        const health = await probeRealtimeVoiceHealth(settings.endpointUrl, fetchFn, options.lookupFn);
         json(response, 200, { health });
       }
     },
@@ -521,7 +732,7 @@ export function realtimeVoiceRoutes(
       handler: async ({ readBody, response }) => {
         const saved = readRealtimeVoiceSettings(runtime.store);
         const endpointUrl = parseProbeEndpoint(await readBody(), saved.endpointUrl);
-        const health = await probeRealtimeVoiceHealth(endpointUrl, fetchFn);
+        const health = await probeRealtimeVoiceHealth(endpointUrl, fetchFn, options.lookupFn);
         json(response, 200, { health });
       }
     }
@@ -536,6 +747,7 @@ export function realtimeVoiceRoutes(
         const sessionId = requireParam('id');
         const callId = requireParam('callId');
         if (!bridge.hasCall(sessionId, callId)) throw new NotFoundError('Realtime voice call', callId);
+        response.setHeader('cache-control', 'no-store');
         const wsEnabled = options.enableWsServer
           ?? resolveRealtimeVoiceAgentOptions(readRealtimeVoiceSettings(runtime.store)).enableWsTransport;
         if (!wsEnabled) {
@@ -544,13 +756,15 @@ export function realtimeVoiceRoutes(
         }
         const wsServer = resolveWsServer();
         const { port } = await wsServer.ensureListening();
-        const host = formatLocalWsHost(request.socket.localAddress);
-        const ticket = await wsServer.issueTicket({
+        const origin = readRequestOrigin(request);
+        const { requestHost, secure } = resolveWsTicketEndpoint(request, port, options, origin);
+        const ticket = await issueWsTicketOrThrow(wsServer, {
           sessionId,
           callId,
           userId: auth?.user?.id,
-          requestHost: `${host}:${port}`,
-          secure: request.headers['x-forwarded-proto'] === 'https'
+          allowedOrigin: origin,
+          requestHost,
+          secure
         });
         json(response, 201, ticket);
       }

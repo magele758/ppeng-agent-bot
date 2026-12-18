@@ -112,6 +112,8 @@ test('advertises conditional read_file and evaluates its actual local and remote
   const remote = await evaluateVoiceToolExecution(readFile, context, undefined, { path, machineId: 'other-machine' }, 'auto');
   assert.equal(remote.tier, 'L0_readonly');
   assert.equal(remote.decision, 'require_approval');
+  assert.equal(remote.policyMandated, true);
+  assert.deepEqual(remote.approvalCauses, ['remote_machine', 'conditional_needs_approval']);
   const brokenApproval = await evaluateVoiceToolExecution({
     name: readFile.name,
     async needsApproval() { throw new Error('could not check the workspace'); },
@@ -128,13 +130,35 @@ test('applies tool and file approval policy and preserves attachment reads in as
     { path: 'restricted/notes.txt' }, 'auto',
   );
   assert.equal(protectedRead.decision, 'require_approval');
+  assert.equal(protectedRead.policyMandated, true);
+  assert.deepEqual(protectedRead.approvalCauses, ['path_policy']);
+  assert.match(protectedRead.reason ?? '', /policy-mandated.*path_policy/);
   const ruleRead = await evaluateVoiceToolExecution(
     readFile, context, { rules: [{ toolPattern: 'read_*', match: 'glob', when: 'always' }] }, {}, 'auto',
   );
   assert.equal(ruleRead.decision, 'require_approval');
+  assert.equal(ruleRead.policyMandated, true);
+  assert.deepEqual(ruleRead.approvalCauses, ['tool_policy']);
   const mcp = await evaluateVoiceToolExecution(tool('mcp_fixture_lookup'), context, undefined, {}, 'auto');
   assert.equal(mcp.tier, 'L2_approval');
   assert.equal(mcp.decision, 'require_approval');
+  assert.equal(mcp.policyMandated, true);
+  assert.deepEqual(mcp.approvalCauses, ['tier_l2']);
+  const alwaysTool = await evaluateVoiceToolExecution(tool('read_file', { approvalMode: 'always' }), context, undefined, {}, 'auto');
+  assert.equal(alwaysTool.decision, 'require_approval');
+  assert.equal(alwaysTool.policyMandated, true);
+  assert.deepEqual(alwaysTool.approvalCauses, ['always_approval']);
+  const conditionalOnly = await evaluateVoiceToolExecution({
+    name: 'grep_files', approvalMode: 'never', needsApproval: async () => true,
+  }, context, undefined, {}, 'auto');
+  assert.equal(conditionalOnly.decision, 'require_approval');
+  assert.equal(conditionalOnly.policyMandated, true);
+  assert.deepEqual(conditionalOnly.approvalCauses, ['conditional_needs_approval']);
+  const askOnly = await evaluateVoiceToolExecution(registeredTool(runtime, 'grep_files'), context, undefined, {}, 'ask');
+  assert.equal(askOnly.decision, 'require_approval');
+  assert.equal(askOnly.policyMandated, false);
+  assert.deepEqual(askOnly.approvalCauses, ['permission_mode_ask']);
+  assert.match(askOnly.reason ?? '', /^Voice tool requires user approval \(permission_mode_ask\)$/);
   const editInPlan = await evaluateVoiceToolExecution(registeredTool(runtime, 'write_file'), context, undefined, {}, 'plan');
   assert.equal(editInPlan.decision, 'deny');
 
@@ -147,6 +171,8 @@ test('applies tool and file approval policy and preserves attachment reads in as
     const ask = await evaluateVoiceToolExecution(attachment, context, undefined, {}, 'ask');
     assert.equal(auto.decision, 'execute', name);
     assert.equal(ask.decision, 'require_approval', name);
+    assert.equal(ask.policyMandated, true, name);
+    assert.deepEqual(ask.approvalCauses, ['permission_mode_ask', 'permission_mode_gate'], name);
   }
 });
 
@@ -236,11 +262,11 @@ test('limits text and JSON hot-plugs and excludes delegate, unavailable, failed,
       hit('goal_stack'), hit('bot_delegate'), hit('no_such_tool'),
       { ...hit('news_search'), source: 'capability' },
       { ...hit('mcp_voice_failed'), state: 'load_failed' },
-      ...['quote_get', 'fundamentals_get', 'write_file', 'mcp_voice_test', 'read_file'].map(hit),
+      ...['quote_get', 'fundamentals_get', 'write_file', 'mcp_voice_test', 'read_file', 'workspace_list', 'task_list'].map(hit),
     ],
   });
   const hot = names(resolveHotPluggableToolsFromSearch(runtime, sessionId, raw, new Set()));
-  assert.deepEqual(new Set(hot), new Set(['quote_get', 'fundamentals_get', 'write_file', 'mcp_voice_test']));
+  assert.deepEqual(hot, ['quote_get', 'fundamentals_get', 'read_file', 'workspace_list']);
   const text = 'Matches:\n- `quote_get`: Current quote\n- `fundamentals_get`: Company figures';
   const almostFull = new Set(Array.from({ length: 23 }, (_, index) => `advertised_${index}`));
   assert.deepEqual(names(resolveHotPluggableToolsFromSearch(runtime, sessionId, text, almostFull)), ['quote_get']);
@@ -255,6 +281,22 @@ test('limits text and JSON hot-plugs and excludes delegate, unavailable, failed,
   assert.ok(session);
   runtime.store.updateSession(sessionId, { metadata: { ...session.metadata, allowedTools: ['read_file'] } });
   assert.deepEqual(resolveHotPluggableToolsFromSearch(runtime, sessionId, text, new Set()), []);
+});
+
+test('resolveHotPluggableToolsFromSearch strictly rejects non-L0 and approval-mandatory tools [AC:realtime-agent-v2#AC-3]', (t) => {
+  const { runtime, sessionId } = boot(t, [
+    tool('mcp_voice_lookup', { approvalMode: 'auto' }),
+    tool('claude_code', { approvalMode: 'never' }),
+    tool('goal_stack', { approvalMode: 'never' }),
+    tool('quote_get', { approvalMode: 'always' }),
+    { ...tool('fundamentals_get'), needsApproval: true as unknown as ToolContract['needsApproval'] },
+  ]);
+  const blocked = [
+    'write_file', 'edit_file', 'TodoWrite', 'bash', 'mcp_voice_lookup',
+    'claude_code', 'goal_stack', 'quote_get', 'fundamentals_get',
+  ];
+  const raw = JSON.stringify({ hits: blocked.map(name => ({ source: 'local_tool', state: 'loaded', name })) });
+  assert.deepEqual(resolveHotPluggableToolsFromSearch(runtime, sessionId, raw, new Set()), []);
 });
 
 test('keeps full skill text in chat and drops long code from the spoken output [AC:realtime-agent-v2#AC-3]', () => {

@@ -1,3 +1,4 @@
+import { isAbsolute, posix, relative } from 'node:path';
 import {
   applyPermissionModeGate,
   contextHasApprovalPolicy,
@@ -63,10 +64,22 @@ type VoiceToolIdentity = Pick<ToolContract, 'name'>
 type VoicePolicyTool = VoiceToolIdentity & {
   needsApproval?: boolean | ((context: RunContext, args: Record<string, unknown>) => boolean | Promise<boolean>);
 };
+export type VoiceApprovalCause =
+  | 'path_policy'
+  | 'tool_policy'
+  | 'conditional_needs_approval'
+  | 'always_approval'
+  | 'tier_l2'
+  | 'permission_mode_ask'
+  | 'permission_mode_gate'
+  | 'remote_machine';
+
 export interface VoiceToolExecutionDecision {
   decision: 'execute' | 'require_approval' | 'deny';
   tier: VoiceToolTier;
   reason?: string;
+  policyMandated?: boolean;
+  approvalCauses?: VoiceApprovalCause[];
 }
 
 export function classifyVoiceToolTier(tool: VoiceToolIdentity): VoiceToolTier {
@@ -109,29 +122,82 @@ function approvalRequired(policy: ApprovalPolicy | undefined, tool: VoicePolicyT
     || (tool.approvalMode === 'auto' && policy?.defaultRisky === true);
 }
 
-function policyRequiresVoiceApproval(
-  policy: FileApprovalPolicy | undefined, tool: VoicePolicyTool, context: RunContext, args: Record<string, unknown>
+function stripWorkspacePrefix(rawPath: string, workspaceRoot?: string): string {
+  if (!workspaceRoot || !isAbsolute(rawPath)) return rawPath;
+  const rel = relative(workspaceRoot, rawPath);
+  return rel.startsWith('..') ? rawPath : rel;
+}
+
+export function normalizeApprovalPath(rawPath: string, workspaceRoot?: string): string {
+  if (!rawPath) return '';
+  const slashed = stripWorkspacePrefix(rawPath, workspaceRoot).replace(/\\/g, '/');
+  const normalized = posix.normalize(slashed);
+  return normalized === '.' ? '' : normalized.replace(/^\.\//, '');
+}
+
+function argPath(args: Record<string, unknown>, context: RunContext): string {
+  if (typeof args.path !== 'string') return '';
+  return normalizeApprovalPath(args.path, context.workspaceRoot ?? context.repoRoot);
+}
+
+function hasToolPolicyApproval(
+  policy: FileApprovalPolicy | undefined, tool: VoicePolicyTool, context: RunContext
 ): boolean {
-  const path = typeof args.path === 'string' ? args.path : '';
-  return approvalRequired(policy, tool)
-    || approvalRequired(contextHasApprovalPolicy(context), tool)
-    || filePolicyRequiresPathApproval(policy, tool.name, path);
+  return approvalRequired(policy, tool) || approvalRequired(contextHasApprovalPolicy(context), tool);
 }
 
-function modeOrTierRequiresApproval(mode: VoicePermissionMode, tool: VoicePolicyTool, tier: VoiceToolTier): boolean {
-  if (mode === 'deny') return false;
-  return mode === 'ask' || tier === 'L2_approval' || voiceModeGate(mode, tool)?.action === 'require_approval';
+function collectPolicyApprovalCauses(
+  policy: FileApprovalPolicy | undefined, tool: VoicePolicyTool, context: RunContext, args: Record<string, unknown>
+): VoiceApprovalCause[] {
+  const causes: VoiceApprovalCause[] = [];
+  if (args.machineId) causes.push('remote_machine');
+  if (filePolicyRequiresPathApproval(policy, tool.name, argPath(args, context))) causes.push('path_policy');
+  if (hasToolPolicyApproval(policy, tool, context)) causes.push('tool_policy');
+  return causes;
 }
 
-async function requiresVoiceApproval(
+async function needsConditionalApproval(
+  tool: VoicePolicyTool, context: RunContext, args: Record<string, unknown>
+): Promise<boolean> {
+  if (typeof tool.needsApproval === 'function') return Boolean(await tool.needsApproval(context, args));
+  return Boolean(tool.needsApproval);
+}
+
+async function collectToolApprovalCauses(
+  tool: VoicePolicyTool, context: RunContext, args: Record<string, unknown>, tier: VoiceToolTier
+): Promise<VoiceApprovalCause[]> {
+  const causes: VoiceApprovalCause[] = [];
+  if (await needsConditionalApproval(tool, context, args)) causes.push('conditional_needs_approval');
+  if (tool.approvalMode === 'always') causes.push('always_approval');
+  if (tier === 'L2_approval') causes.push('tier_l2');
+  return causes;
+}
+
+function collectModeApprovalCauses(mode: VoicePermissionMode, tool: VoicePolicyTool): VoiceApprovalCause[] {
+  if (mode === 'deny') return [];
+  const causes: VoiceApprovalCause[] = [];
+  if (mode === 'ask') causes.push('permission_mode_ask');
+  if (voiceModeGate(mode, tool)?.action === 'require_approval') causes.push('permission_mode_gate');
+  return causes;
+}
+
+async function collectVoiceApprovalCauses(
   tool: VoicePolicyTool, context: RunContext, policy: FileApprovalPolicy | undefined,
   args: Record<string, unknown>, mode: VoicePermissionMode, tier: VoiceToolTier
-): Promise<boolean> {
-  const required = typeof tool.needsApproval === 'function'
-    ? await tool.needsApproval(context, args)
-    : Boolean(tool.needsApproval);
-  return required || tool.approvalMode === 'always'
-    || modeOrTierRequiresApproval(mode, tool, tier) || policyRequiresVoiceApproval(policy, tool, context, args);
+): Promise<VoiceApprovalCause[]> {
+  return [
+    ...collectPolicyApprovalCauses(policy, tool, context, args),
+    ...await collectToolApprovalCauses(tool, context, args, tier),
+    ...collectModeApprovalCauses(mode, tool)
+  ];
+}
+
+function buildApprovalDecision(tier: VoiceToolTier, causes: VoiceApprovalCause[]): VoiceToolExecutionDecision {
+  const policyMandated = causes.some(cause => cause !== 'permission_mode_ask');
+  const reason = policyMandated
+    ? `Voice tool requires policy-mandated user approval (${causes.join(', ')})`
+    : `Voice tool requires user approval (${causes.join(', ')})`;
+  return { decision: 'require_approval', tier, policyMandated, approvalCauses: causes, reason };
 }
 
 export async function evaluateVoiceToolExecution(
@@ -146,9 +212,8 @@ export async function evaluateVoiceToolExecution(
   if (denial) return { decision: 'deny', tier, reason: denial };
 
   try {
-    if (await requiresVoiceApproval(tool, context, policy, args, permissionMode, tier)) {
-      return { decision: 'require_approval', tier, reason: 'Voice tool requires user approval' };
-    }
+    const causes = await collectVoiceApprovalCauses(tool, context, policy, args, permissionMode, tier);
+    if (causes.length > 0) return buildApprovalDecision(tier, causes);
   } catch {
     return { decision: 'deny', tier, reason: 'Voice tool approval could not be evaluated' };
   }
@@ -256,6 +321,7 @@ export function selectInitialVoiceTools(
 
 function searchableVoiceTool(tool: ToolContract, permissionMode: VoicePermissionMode): boolean {
   if (GATEWAY_READS.has(tool.name) || GATEWAY_ACTIONS.has(tool.name)) return false;
+  if (!isVoiceReadOnlyTool(tool)) return false;
   return !permissionDenial(permissionMode, tool, classifyVoiceToolTier(tool));
 }
 

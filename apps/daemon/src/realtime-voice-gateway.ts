@@ -2,12 +2,19 @@ import { createHash } from 'node:crypto';
 import {
   BotGoalService,
   canonicalBotIdFromSession,
+  contextHasApprovalPolicy,
   createLogger,
   deliverLiveGoalSteer,
+  filePolicyRequiresPathApproval,
   goalAlias,
+  loadPolicyFromRepo,
+  mergeApprovalPolicies,
+  parseApprovalPolicyFromEnv,
+  policyRequiresApproval,
   redactToolContent,
   retargetGoal,
   sessionOwnerId,
+  type ApprovalPolicy,
   type ApprovalRecord,
   type BotGoal,
   type RawAgentRuntime,
@@ -16,6 +23,7 @@ import {
   type ToolContract,
   type ToolExecutionResult
 } from '@ppeng/agent-core';
+import { normalizeApprovalPath } from './realtime-voice-tool-policy.js';
 
 export const VOICE_GATEWAY_TOOL_NAMES = [
   'inspect_goals', 'dispatch_agent_task', 'steer_or_cancel_goal', 'get_task_result', 'respond_approval'
@@ -57,6 +65,8 @@ const GOAL_ACTIONS: readonly GoalAction[] = ['steer', 'retarget', 'pause', 'resu
 const APPROVAL_DECISIONS: readonly ApprovalDecision[] = ['status', 'approve', 'reject'];
 const APPROVAL_STATUS_BY_DECISION = { approve: 'approved', reject: 'rejected' } as const;
 const APPROVABLE_READ_TOOLS = new Set(['read_file', 'grep_files', 'glob_files', 'read_chat_attachment', 'search_chat_attachment']);
+const VOICE_INITIATED_REASON = /voiceInitiated|voice_approval:/iu;
+const POLICY_MANDATED_REASON = /policyMandated|policy[- ]mandated|path_policy|tool_policy|path[- ]?restrict|protected path|auto-review|high[- ]risk|bypass|pretooluse|\bhook\b|钩子|高风险|高危|绕过|路径受限|策略强制/iu;
 const EVIDENCE_REF = /^(?:session_[a-z0-9_-]+:(?:\d+|msg_[a-z0-9_-]+):\d+|artifact:[a-z0-9._/-]+)(?=\s|$)/iu;
 
 class VoiceInputError extends Error {}
@@ -440,17 +450,92 @@ function getTaskResult(runtime: RawAgentRuntime, session: SessionRecord, args: A
   });
 }
 
+type ExtendedApproval = ApprovalRecord & {
+  toolCallId?: unknown;
+  details?: { voiceInitiated?: boolean; policyMandated?: boolean };
+};
+
 function approvalCardRequired(): ToolExecutionResult {
-  return failure('approval_card_required', 'Confirm the exact request on the approval card. 请先在审批卡上确认具体请求。');
+  return failure(
+    'approval_card_required',
+    'Confirm the exact request on the page ApprovalBanner card. 请在页面审批卡（ApprovalBanner）上点击确认。'
+  );
 }
 
-function canApproveByVoice(approval: ApprovalRecord): boolean {
-  // Unknown or mutating tools and policy-escalated reads stay on the approval card.
-  return APPROVABLE_READ_TOOLS.has(approval.toolName)
-    && !approval.args.machineId
-    && !approval.idempotencyKey?.startsWith('ar:')
-    && !approval.idempotencyKey?.startsWith('source-scope:')
-    && !/auto-review|high[- ]risk|bypass|高风险|高危|绕过/iu.test(approval.reason);
+function hasVoiceApprovalKey(approval: ExtendedApproval): boolean {
+  const key = approval.idempotencyKey;
+  if (key?.startsWith('voice_approval:') || key?.startsWith('realtime-voice:')) return true;
+  return typeof approval.toolCallId === 'string' && approval.toolCallId.startsWith('voice_approval:');
+}
+
+function isVoiceInitiatedApproval(approval: ApprovalRecord): boolean {
+  const ext = approval as ExtendedApproval;
+  return hasVoiceApprovalKey(ext)
+    || VOICE_INITIATED_REASON.test(approval.reason)
+    || ext.details?.voiceInitiated === true;
+}
+
+function hasPolicyApprovalKey(approval: ApprovalRecord): boolean {
+  const key = approval.idempotencyKey;
+  return Boolean(key?.startsWith('ar:') || key?.startsWith('source-scope:'));
+}
+
+function isPolicyMandatedApproval(approval: ApprovalRecord): boolean {
+  const ext = approval as ExtendedApproval;
+  return hasPolicyApprovalKey(approval)
+    || POLICY_MANDATED_REASON.test(approval.reason)
+    || ext.details?.policyMandated === true;
+}
+
+function isSafeLocalReadApproval(approval: ApprovalRecord): boolean {
+  return APPROVABLE_READ_TOOLS.has(approval.toolName) && !approval.args?.machineId;
+}
+
+function approvalArgPath(approval: ApprovalRecord, workspaceRoot: string): string {
+  if (typeof approval.args?.path !== 'string') return '';
+  return normalizeApprovalPath(approval.args.path, workspaceRoot);
+}
+
+function toolApprovalMode(runtime: RawAgentRuntime, toolName: string): ToolContract['approvalMode'] | undefined {
+  return runtime.availableTools().find(tool => tool.name === toolName)?.approvalMode;
+}
+
+function policyRequiresCardForTool(
+  policy: ApprovalPolicy | undefined,
+  toolName: string,
+  approvalMode: ToolContract['approvalMode'] | undefined
+): boolean {
+  if (policyRequiresApproval(policy, toolName)) return true;
+  return (approvalMode ?? 'auto') === 'auto' && policy?.defaultRisky === true;
+}
+
+function sessionApprovalPolicy(runtime: RawAgentRuntime, sessionId: string): ApprovalPolicy | undefined {
+  const session = runtime.getSession(sessionId);
+  if (!session) return undefined;
+  return contextHasApprovalPolicy({ session } as RunContext);
+}
+
+async function policyMandatesCard(runtime: RawAgentRuntime, approval: ApprovalRecord): Promise<boolean> {
+  try {
+    const file = await loadPolicyFromRepo(runtime.repoRoot);
+    const policy = mergeApprovalPolicies(file, parseApprovalPolicyFromEnv(process.env));
+    const mode = toolApprovalMode(runtime, approval.toolName);
+    if (mode === 'always') return true;
+    const sessionPolicy = sessionApprovalPolicy(runtime, approval.sessionId);
+    const normalizedPath = approvalArgPath(approval, runtime.repoRoot);
+    return policyRequiresCardForTool(policy, approval.toolName, mode)
+      || policyRequiresCardForTool(sessionPolicy, approval.toolName, mode)
+      || filePolicyRequiresPathApproval(policy, approval.toolName, normalizedPath);
+  } catch {
+    return true;
+  }
+}
+
+async function canApproveByVoice(runtime: RawAgentRuntime, approval: ApprovalRecord): Promise<boolean> {
+  // Unknown, mutating, voice-initiated, and policy-escalated reads stay on the approval card.
+  if (!isSafeLocalReadApproval(approval)) return false;
+  if (isVoiceInitiatedApproval(approval) || isPolicyMandatedApproval(approval)) return false;
+  return !(await policyMandatesCard(runtime, approval));
 }
 
 function ownsApproval(runtime: RawAgentRuntime, session: SessionRecord, approvalSessionId: string): boolean {
@@ -480,7 +565,7 @@ async function applyApprovalDecision(
   deps: VoiceDualBrainToolDeps, approval: ApprovalRecord, decision: ApprovalDecision
 ): Promise<ToolExecutionResult> {
   if (decision === 'status') return response({ ok: true, ...approvalView(approval) });
-  if (decision === 'approve' && !canApproveByVoice(approval)) return approvalCardRequired();
+  if (decision === 'approve' && !(await canApproveByVoice(deps.runtime, approval))) return approvalCardRequired();
   const status = APPROVAL_STATUS_BY_DECISION[decision];
   const updated = await deps.runtime.approve(approval.id, status);
   if (updated.status !== status) return settledApproval(updated);
