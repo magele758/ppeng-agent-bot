@@ -366,6 +366,7 @@ Bot 输入框推荐下一句
 规范 Bot 会话的双阈值压缩
 
 - `packages/core/test/bot-dual-compact.test.js`
+- `packages/core/test/multimodal-runtime-context.test.ts`
 
 ### bot-followup-cache-prefix
 
@@ -3693,6 +3694,7 @@ Agent 记忆组件全面升级（FTS 原始检索、Daydream 纠错、增量 Wik
 - `packages/core/test/multimodal-cache-and-normalization.test.ts`
 - `packages/core/test/multimodal-catalog-routing.test.ts`
 - `packages/core/test/multimodal-ingestion.test.ts`
+- `packages/core/test/multimodal-model-catalog-routing.test.ts`
 - `packages/core/test/multimodal-runtime-context.test.ts`
 
 ### necessary-tool-injection

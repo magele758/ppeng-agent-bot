@@ -413,7 +413,8 @@
           "id": "bot-dual-compact",
           "title": "规范 Bot 会话的双阈值压缩",
           "tests": [
-            "packages/core/test/bot-dual-compact.test.js"
+            "packages/core/test/bot-dual-compact.test.js",
+            "packages/core/test/multimodal-runtime-context.test.ts"
           ]
         },
         {
@@ -4184,6 +4185,7 @@
         "packages/core/test/multimodal-cache-and-normalization.test.ts",
         "packages/core/test/multimodal-catalog-routing.test.ts",
         "packages/core/test/multimodal-ingestion.test.ts",
+        "packages/core/test/multimodal-model-catalog-routing.test.ts",
         "packages/core/test/multimodal-runtime-context.test.ts"
       ]
     },
