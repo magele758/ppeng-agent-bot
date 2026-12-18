@@ -1,4 +1,5 @@
 import { feedSseBuffer } from './sse.js';
+import type { AttachmentStreamUploadOptions, AttachmentUploadResult } from './types.js';
 
 export interface DaemonClientOptions {
   /** 完整 base URL（含协议），优先于 host/port env 推导。 */
@@ -95,6 +96,47 @@ export class DaemonClient {
       );
     }
     return data as T;
+  }
+
+  /** Raw byte upload to `POST /api/sessions/:id/attachments/stream`. */
+  async uploadAttachmentStream(
+    sessionId: string,
+    body: BodyInit,
+    opts: AttachmentStreamUploadOptions = {}
+  ): Promise<AttachmentUploadResult> {
+    const headers = new Headers();
+    headers.set('content-type', 'application/octet-stream');
+    headers.set('x-file-name', encodeURIComponent(opts.fileName || 'upload.bin'));
+    if (opts.mimeType) headers.set('x-file-mime', opts.mimeType);
+    if (opts.sha256) headers.set('x-content-sha256', opts.sha256);
+    const path = `/api/sessions/${encodeURIComponent(sessionId)}/attachments/stream`;
+    const response = await this.requestRaw(path, { method: 'POST', body, headers });
+    const text = await response.text();
+    let data: unknown = {};
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch {
+        data = { _raw: text };
+      }
+    }
+    if (!response.ok) {
+      const errorField =
+        data && typeof data === 'object' && 'error' in data && typeof (data as { error?: unknown }).error === 'string'
+          ? (data as { error: string }).error
+          : undefined;
+      throw new DaemonError(
+        errorField ?? `Daemon request failed with ${response.status}: ${text}`,
+        response.status,
+        data
+      );
+    }
+    return data as AttachmentUploadResult;
+  }
+
+  /** Absolute URL for `GET /api/sessions/:id/attachments/:attachmentId` (Range / ETag). */
+  getAttachmentDownloadUrl(sessionId: string, attachmentId: string): string {
+    return `${this.baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(attachmentId)}`;
   }
 
   /**

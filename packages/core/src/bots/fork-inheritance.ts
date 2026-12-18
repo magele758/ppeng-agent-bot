@@ -10,7 +10,7 @@ import { basename, dirname, extname, resolve, sep } from 'node:path';
 import { isToolMediaObservationMessage } from '@ppeng/agent-loop';
 import { createId, nowIso } from '../id.js';
 import type { AttachmentRecord } from '../ingestion/attachment-ingest-service.js';
-import type { ImageAssetRecord, ImagePart, MessagePart, SessionMessage, TextPart } from '../types.js';
+import type { AudioPart, ImageAssetRecord, ImagePart, MessagePart, SessionMessage, TextPart, VideoPart } from '../types.js';
 import { requestedSkillNames, skillScopeFromMetadata } from '../runtime/run-profile.js';
 import { PARENT_CONTEXT_GRAPH_ID_KEY } from '../session/bot-context-graph.js';
 import { inheritWorkspaceBinding } from '../workspace/index.js';
@@ -92,6 +92,31 @@ function copyImagePart(part: ImagePart): ImagePart {
   };
 }
 
+function copyAudioPart(part: AudioPart): AudioPart {
+  return {
+    type: 'audio',
+    assetId: part.assetId,
+    mimeType: part.mimeType,
+    ...(part.durationMs !== undefined ? { durationMs: part.durationMs } : {}),
+    ...(part.fileName ? { fileName: part.fileName } : {}),
+    ...(part.sizeBytes !== undefined ? { sizeBytes: part.sizeBytes } : {})
+  };
+}
+
+function copyVideoPart(part: VideoPart): VideoPart {
+  return {
+    type: 'video',
+    assetId: part.assetId,
+    mimeType: part.mimeType,
+    ...(part.durationMs !== undefined ? { durationMs: part.durationMs } : {}),
+    ...(part.width !== undefined ? { width: part.width } : {}),
+    ...(part.height !== undefined ? { height: part.height } : {}),
+    ...(part.posterAssetId ? { posterAssetId: part.posterAssetId } : {}),
+    ...(part.fileName ? { fileName: part.fileName } : {}),
+    ...(part.sizeBytes !== undefined ? { sizeBytes: part.sizeBytes } : {})
+  };
+}
+
 function copyAttachmentRefs(parts: readonly MessagePart[] | undefined): NonNullable<TextPart['attachmentRefs']> {
   const refs: NonNullable<TextPart['attachmentRefs']> = [];
   const seen = new Set<string>();
@@ -114,6 +139,12 @@ export function forkOpeningParts(taskText: string, triggerParts?: readonly Messa
   const images = (triggerParts ?? [])
     .filter((part): part is ImagePart => part.type === 'image')
     .map(copyImagePart);
+  const audio = (triggerParts ?? [])
+    .filter((part): part is AudioPart => part.type === 'audio')
+    .map(copyAudioPart);
+  const video = (triggerParts ?? [])
+    .filter((part): part is VideoPart => part.type === 'video')
+    .map(copyVideoPart);
   const parts: MessagePart[] = [];
   if (text || sources.length > 0 || refs.length > 0) {
     const carrier: TextPart = { type: 'text', text: text || '(attachment)' };
@@ -121,7 +152,7 @@ export function forkOpeningParts(taskText: string, triggerParts?: readonly Messa
     if (refs.length > 0) carrier.attachmentRefs = refs;
     parts.push(carrier);
   }
-  parts.push(...images);
+  parts.push(...images, ...audio, ...video);
   if (parts.length === 0) parts.push({ type: 'text', text });
   return parts;
 }

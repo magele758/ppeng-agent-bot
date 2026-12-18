@@ -47,18 +47,25 @@ import type { AutonomousScheduler } from '../services/autonomous-scheduler.js';
 import type { ImageIngestService } from '../services/image-ingest-service.js';
 import type { SqliteStateStore } from '../storage.js';
 import type { TraceEvent } from '../stores/trace.js';
-import type { SessionMessage } from '../types.js';
+import type { MediaPart, SessionMessage } from '../types.js';
 import { artifactIndexFromManifest } from '../artifact/durable-artifact-port.js';
 import { envInt } from '../env.js';
 import { checkToolBindingPin, markBindingNeedsReverify } from '../discovery/cbom.js';
 import { resolveDiscoveryPinChecksEnabled } from '../discovery/settings.js';
-import { readModelCatalog, resolveSessionModelAdapter, type ModelRef } from '../model/provider-catalog.js';
+import { readModelCatalog, resolveModelMediaDescriptor, resolveSessionModelAdapter, type ModelRef } from '../model/provider-catalog.js';
+import type { ImageCompatibilityOptions } from '../model/image-compatibility.js';
+import { ImageIntegrityRejectedError, normalizeImageForModel } from '../media/image-normalizer.js';
+import { hasPersistedMediaSettings, readMediaSettings } from '../media/settings.js';
+import { uploadOrReuseGeminiFile } from '../media/gemini-files.js';
+import { projectRejectedAudio } from '../turn/media-projection.js';
 import { applyThinkingEffortToTurn } from '../model/thinking-effort-settings.js';
 import { readBotThinkingEffort } from '../bots/bot-thinking-effort.js';
 import { planModelFallback, rememberServedBy, runWithFallbackChain } from '../model/fallback-chain.js';
 import { resolveModelRoute, withProviderFallback } from '../model/registry-router.js';
 import { handoffOriginalPinDue, handoffRoleRequest, resolvePinnedRoleAdapter, selectOriginalModelPin } from '../model/role-pinning.js';
 import { waitSteeringChildrenIdle } from '../session/steering-subagent.js';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { hostname } from 'node:os';
 import { runCaseGovernance } from '../evolving/case-governance.js';
 import { evolvingMasterEnabled, scheduleBackgroundCaseReview } from '../evolving/index.js';
@@ -430,6 +437,114 @@ export function buildImageViewCacheTag(
     images,
     exposure ?? null
   ]);
+}
+
+function mediaSettingsStamp(store: Pick<L5Bindable['store'], 'getDaemonControl'>): string {
+  if (!hasPersistedMediaSettings(store)) return '';
+  return readMediaSettings(store).updatedAt;
+}
+
+/** L3 view cache: image retention plus the active media route and derivation revision. */
+export function buildPreparedViewCacheTag(
+  store: Parameters<typeof buildImageViewCacheTag>[0] & {
+    mediaDerivationRevisionForSession?(sessionId: string): string;
+  },
+  session: SessionRecord,
+  messages: readonly SessionMessage[],
+  env: NodeJS.ProcessEnv = process.env
+): string {
+  const image = buildImageViewCacheTag(store, session, messages);
+  let modelId = '';
+  let providerKind = '';
+  let mediaProfile = '';
+  let inputModalities: string[] = [];
+  if (typeof store.getDaemonControl === 'function') {
+    const descriptor = resolveModelMediaDescriptor(store as unknown as Parameters<typeof resolveModelMediaDescriptor>[0], session, env);
+    modelId = descriptor.modelId;
+    providerKind = descriptor.providerKind;
+    mediaProfile = descriptor.mediaProfile;
+    inputModalities = [...descriptor.inputModalities];
+  }
+  const revision = store.mediaDerivationRevisionForSession?.(session.id) ?? '';
+  return JSON.stringify([image, modelId, providerKind, mediaProfile, inputModalities, mediaSettingsStamp(store), revision]);
+}
+
+/** Normalize through the L2 cache. Tiny legacy fixtures stay on their original data URL; truncated poison images do not. */
+export async function resolveStoredImageDataUrl(
+  rt: Pick<L5Bindable, 'store' | 'stateDir'>,
+  assetId: string,
+  sessionId: string
+): Promise<string | undefined> {
+  const asset = rt.store.getImageAsset(assetId);
+  if (!asset || asset.sessionId !== sessionId) return undefined;
+  await touchImageAccess(rt.store, assetId);
+  const raw = await imageBufferToDataUrl(rt.store, rt.stateDir, assetId);
+  if (!raw.startsWith('data:')) return raw || undefined;
+  try {
+    const settings = readMediaSettings(rt.store);
+    const comma = raw.indexOf(',');
+    const normalized = await normalizeImageForModel({
+      store: rt.store,
+      stateDir: rt.stateDir,
+      sessionId,
+      buffer: Buffer.from(raw.slice(comma + 1), 'base64'),
+      mimeType: asset.mimeType,
+      sha256: asset.sha256,
+      maxDim: settings.imageNormalizeMaxDim,
+      maxBytes: settings.imageNormalizeMaxBytes
+    });
+    return normalized.dataUrl;
+  } catch (error) {
+    if (error instanceof ImageIntegrityRejectedError && error.integrity.code !== 'too_small') return undefined;
+    return raw;
+  }
+}
+
+/** Image, audio, or video bytes for the active provider. A foreign session id returns undefined. */
+export async function resolveStoredMediaDataUrl(
+  rt: Pick<L5Bindable, 'store' | 'stateDir'>,
+  part: MediaPart,
+  sessionId: string,
+  signal?: AbortSignal
+): Promise<string | undefined> {
+  if (part.type === 'image') return resolveStoredImageDataUrl(rt, part.assetId, sessionId);
+  const attachment = rt.store.getAttachment(part.assetId);
+  if (!attachment || attachment.sessionId !== sessionId || attachment.kind !== part.type || !attachment.localRelPath) {
+    return undefined;
+  }
+  const filePath = join(rt.stateDir, attachment.localRelPath);
+  const descriptor = resolveModelMediaDescriptor(rt.store, rt.store.getSession(sessionId), process.env);
+  const settings = readMediaSettings(rt.store);
+  if (descriptor.providerKind === 'gemini-native' && attachment.sizeBytes > settings.geminiInlineMaxBytes) {
+    if (!attachment.sha256 || !descriptor.apiKey.trim()) return undefined;
+    const uploaded = await uploadOrReuseGeminiFile({
+      store: rt.store,
+      filePath,
+      mimeType: part.mimeType || attachment.mimeType || `${part.type}/octet-stream`,
+      sha256: attachment.sha256,
+      apiKey: descriptor.apiKey,
+      baseUrl: descriptor.baseUrl,
+      signal,
+      sessionId
+    });
+    return uploaded.derivation.fileUri;
+  }
+  const bytes = await readFile(filePath);
+  const mime = part.mimeType || attachment.mimeType || 'application/octet-stream';
+  return `data:${mime};base64,${bytes.toString('base64')}`;
+}
+
+function mediaCompatibility(rt: Pick<L5Bindable, 'store' | 'stateDir'>): ImageCompatibilityOptions {
+  return {
+    onAudioRejected: async (input) => {
+      if (!input.sessionId) return undefined;
+      const session = rt.store.getSession(input.sessionId);
+      if (!session) return undefined;
+      const messages = await projectRejectedAudio({ store: rt.store, stateDir: rt.stateDir }, session, input.messages);
+      const changed = messages.some((message, index) => message !== input.messages[index]);
+      return changed ? { ...input, messages } : undefined;
+    }
+  };
 }
 
 export function bindMemoryAppendixPrompt(rt: AppendixBindable): TurnKernelHost['promptBuilder'] {
@@ -838,7 +953,8 @@ function runTurnViaFallbackChain(
     session,
     primary,
     ...(primaryRef !== undefined ? { primaryRef } : {}),
-    env: process.env
+    env: process.env,
+    compatibility: mediaCompatibility(rt)
   });
   if (sessionId) rememberServedBy(sessionId, undefined);
   if (!plan) return undefined;
@@ -1013,7 +1129,7 @@ function fitProductModelRequest(
 ): Promise<Parameters<ModelTurnCall>[0]> {
   const session = input.sessionId ? rt.store.getSession(input.sessionId) : undefined;
   const adapter = session
-    ? resolveSessionModelAdapter(rt.store, session, process.env, rt.modelAdapter)
+    ? resolveSessionModelAdapter(rt.store, session, process.env, rt.modelAdapter, mediaCompatibility(rt))
     : rt.modelAdapter;
   const contract = session?.metadata?.taskContract as TaskContract|undefined;
   if(contract){
@@ -1364,6 +1480,7 @@ function resolvePinnedTurnAdapter(rt: L5Bindable, session: SessionRecord): Model
     session: current,
     catalog: readModelCatalog(rt.store),
     env: process.env,
+    compatibility: mediaCompatibility(rt),
   });
   if (!pinned.handled) return null;
   if (pinned.adapter) return pinned.adapter;
@@ -1385,7 +1502,8 @@ function routePreparedTurn(rt: L5Bindable, fitted: Parameters<ModelTurnCall>[0],
     store: rt.store,
     session,
     env: process.env,
-    fallbackAdapter: rt.modelAdapter
+    fallbackAdapter: rt.modelAdapter,
+    compatibility: mediaCompatibility(rt)
   });
   if (route.rolePinFailed) {
     throw new Error(route.decisions[0]?.message ?? 'trajectory handoff role pin failed closed');
@@ -1398,7 +1516,7 @@ function routePreparedTurn(rt: L5Bindable, fitted: Parameters<ModelTurnCall>[0],
   }));
   if (candidates.length <= 1) {
     const adapter = route.primary ?? (session
-      ? resolveSessionModelAdapter(rt.store, session, process.env, rt.modelAdapter)
+      ? resolveSessionModelAdapter(rt.store, session, process.env, rt.modelAdapter, mediaCompatibility(rt))
       : rt.modelAdapter);
     return invokeContextModel(rt, adapter, fitted, stream);
   }
@@ -1463,7 +1581,7 @@ function resolveL5TurnModel(rt: L5Bindable, session: SessionRecord | undefined):
     const pinnedAdapter = resolvePinnedTurnAdapter(rt, session);
     if (pinnedAdapter) return pinnedAdapter;
   }
-  return resolveSessionModelAdapter(rt.store, session, process.env, rt.modelAdapter);
+  return resolveSessionModelAdapter(rt.store, session, process.env, rt.modelAdapter, mediaCompatibility(rt));
 }
 
 function readParentDurableRunId(store: SqliteStateStore, sessionId: string): string | undefined {
@@ -1492,7 +1610,7 @@ export function bindTurnKernelHost(rt: L5Bindable): TurnKernelHost {
     modelAdapter: rt.modelAdapter,
     resolveModelAdapter: (session) => resolveL5TurnModel(rt, session),
     promptBuilder: bindMemoryAppendixPrompt(rt),
-    prepareViewCacheTag: (session, messages) => buildImageViewCacheTag(rt.store, session, messages),
+    prepareViewCacheTag: (session, messages) => buildPreparedViewCacheTag(rt.store, session, messages),
     mcpManager: rt.mcpManager,
     extensionRegistry: rt.extensionRegistry,
     maxTurnsPerRun: rt.maxTurnsPerRun,
@@ -1545,14 +1663,8 @@ export function bindTurnKernelHost(rt: L5Bindable): TurnKernelHost {
     },
     applyOptionalFoldBudget: (session, folded) =>
       applyOptionalFoldBudgetView(prepareViewFrom(rt), session, folded),
-    resolveImageDataUrl: async (assetId, sessionId) => {
-      const asset = rt.store.getImageAsset(assetId);
-      if (!asset || asset.sessionId !== sessionId) {
-        return undefined;
-      }
-      await touchImageAccess(rt.store, assetId);
-      return imageBufferToDataUrl(rt.store, rt.stateDir, assetId);
-    },
+    resolveImageDataUrl: (assetId, sessionId) => resolveStoredImageDataUrl(rt, assetId, sessionId),
+    resolveMediaDataUrl: (part, sessionId, signal) => resolveStoredMediaDataUrl(rt, part, sessionId, signal),
     runTurnWithRetries: (input, onStream) =>
       fitProductModelRequest(rt, input).then(fitted => deliverPreparedTurn(rt, fitted, onStream)),
     waitSteeringChildrenIdle: (sessionId) => waitSteeringChildrenIdle(sessionId),
@@ -1922,7 +2034,7 @@ export function l5ToAssembledIo(rt: L5Bindable, sessionId?: string): AssembledLo
   let completionFields: TurnCompletionFields | undefined;
   const toolIterations = new Set<number>();
   let lastReminderIteration = -1;
-  const chainActive = planModelFallback({ store: rt.store, primary: rt.modelAdapter, env: process.env }) !== undefined;
+  const chainActive = planModelFallback({ store: rt.store, primary: rt.modelAdapter, env: process.env, compatibility: mediaCompatibility(rt) }) !== undefined;
   return {
     model: rt.modelAdapter,
     tools: rt.tools,
@@ -1975,8 +2087,11 @@ export function l5ToAssembledIo(rt: L5Bindable, sessionId?: string): AssembledLo
     resolveWorkspaceRoots: host.resolveWorkspaceRoots,
     resolveFilePolicy: async () => adaptFilePolicyForLoop(await rt.mergedFilePolicy()),
     resolveImageDataUrl: host.resolveImageDataUrl,
-    resolveMediaDataUrl: async (part, sessionId) =>
-      part.type === 'image' ? host.resolveImageDataUrl?.(part.assetId, sessionId) : undefined,
+    resolveMediaDataUrl: async (part, sessionId, signal) => {
+      if (host.resolveMediaDataUrl) return host.resolveMediaDataUrl(part, sessionId, signal);
+      if (part.type !== 'image') return undefined;
+      return host.resolveImageDataUrl?.(part.assetId, sessionId);
+    },
     resolveModelAdapter: session => observeModelRequests(rt.store, host.resolveModelAdapter?.(session) ?? rt.modelAdapter, rt.cumulativeInputTokensBySession),
     runTurnWithRetries: chainActive || (sessionId && isCanonicalBotChat(rt.store.getSession(sessionId) ?? {}))
       ? (fitted, stream) => deliverPreparedTurn(rt, fitted, stream)
@@ -2024,7 +2139,7 @@ export function l5ToAssembledIo(rt: L5Bindable, sessionId?: string): AssembledLo
     ingestMailbox: host.ingestMailbox,
     autoClaimTask: host.autoClaimTask,
     applyFoldBudget: (session, folded) => host.applyOptionalFoldBudget(session, folded),
-    viewCacheTag: (session, messages) => buildImageViewCacheTag(rt.store, session, messages),
+    viewCacheTag: (session, messages) => buildPreparedViewCacheTag(rt.store, session, messages),
     recordToolUse: (input) => {
       toolIterations.add(input.turn);
       host.recordToolUse?.(input);

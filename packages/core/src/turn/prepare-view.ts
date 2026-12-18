@@ -1,5 +1,6 @@
 import { withAttachmentContent } from '../ingestion/message-attachments.js';
 import { resolveIngestionSettings } from '../ingestion/settings.js';
+import type { MediaExecBinary } from '../media/video-processor.js';
 /**
  * Product view ports around A's prepareRichView / fold budget.
  */
@@ -25,6 +26,7 @@ import { microCompactMessages, type SurfaceNode } from '@ppeng/agent-loop/sessio
 import { coordinatorViewOf } from '../bots/concurrent-fork.js';
 import { hasRevokedSharedContext, sealSharedExposure, sharedMessageVisible } from '../bots/shared-context-isolation.js';
 import { projectA2uiMessagesForModel, replaySessionA2uiMetadata, resolveA2uiSourceMessages } from '../a2ui/surface-state.js';
+import { attachImageVisualSummary, projectMediaForModel, type MediaProjectionStore } from './media-projection.js';
 import {
   applyOptionalFoldBudget as applyOptionalFoldBudgetA,
   capRollingSummaryText,
@@ -68,6 +70,12 @@ export interface PrepareViewHost {
   promptBuilder: {
     lastCognitivePhaseBySession: Map<string, { phase: string; confidence: number }>;
   };
+  /** Directory that holds attachment bytes and media derivation sidecars. */
+  stateDir?: string;
+  /** Test seam for speech-to-text. Production uses global fetch. */
+  mediaFetch?: typeof fetch;
+  /** Test seam for ffmpeg/ffprobe. Production probes the real binaries. */
+  mediaExecBinary?: MediaExecBinary;
 }
 
 function annotateGoalHistory(host: PrepareViewHost,session: SessionRecord,message:SessionMessage):SessionMessage {
@@ -207,7 +215,13 @@ export async function prepareMessagesForModel(
   const ordered = placeCompactSummaryBeforeHistory(
     coordinatorViewOf(session, embedReplyQuotes(foreground, loadOriginal))
   );
-  const view = prepareRichView(session, ordered, {
+  const projected = await projectMediaForModel({
+    store: host.store as MediaProjectionStore,
+    stateDir: host.stateDir,
+    mediaFetch: host.mediaFetch,
+    mediaExecBinary: host.mediaExecBinary
+  }, session, ordered);
+  const view = prepareRichView(session, projected, {
     getImageAsset: (id, message) => imageAssetForView(host, session.id, id, message, quote),
     annotateRetired: (msgs, sess) => {
       if (!mayNeedRetired) return msgs;
@@ -220,7 +234,7 @@ export async function prepareMessagesForModel(
     microCompact: resolveMicroCompactConfig({ store: host.store, env: process.env }),
     emitTrace: (sessionId, event) => host.emitTrace(sessionId, event)
   });
-  const orderedView = placeCompactSummaryBeforeHistory(view);
+  const orderedView = attachImageVisualSummary(session, placeCompactSummaryBeforeHistory(view));
   const revoked = hasRevokedSharedContext(host.store, session.id);
   return projectA2uiMessagesForModel(effectiveSession, orderedView, {
     replaySurfaceUpdates: false,
