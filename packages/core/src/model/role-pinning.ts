@@ -7,14 +7,17 @@
 
 import type { ModelAdapter } from '../types.js';
 import { handoffRuntimeEnabled } from '@ppeng/agent-loop';
+import type { ImageCompatibilityOptions } from './image-compatibility.js';
 import {
   createAdapterFromProvider,
   findProvider,
+  type ModelProvider,
   type ModelProviderCatalog,
   type ModelProvidersStore,
 } from './provider-catalog.js';
 
 export type HandoffRole = 'planner' | 'executor';
+type PinnedModelFilter = (provider: ModelProvider, modelId: string) => boolean;
 
 export interface RolePinningContext {
   /** Role model ref (`providerId/modelId`). Null/undefined = use the pin. */
@@ -24,6 +27,8 @@ export interface RolePinningContext {
   catalog: ModelProviderCatalog;
   store: ModelProvidersStore;
   env?: NodeJS.ProcessEnv;
+  acceptsModel?: PinnedModelFilter;
+  compatibility?: ImageCompatibilityOptions;
   /** Ignored. Kept so older callers still typecheck. Never used as a fallback. */
   fallbackAdapter?: ModelAdapter;
 }
@@ -72,15 +77,16 @@ function parsePinnedRef(
 
 function adapterFor(
   model: string,
-  catalog: ModelProviderCatalog,
-  env: NodeJS.ProcessEnv | undefined
+  context: RolePinningContext,
+  env: NodeJS.ProcessEnv
 ): ModelAdapter | null {
-  const ref = parsePinnedRef(model, catalog);
+  const ref = parsePinnedRef(model, context.catalog);
   if (!ref) return null;
-  const provider = findProvider(catalog, ref.providerId, env);
+  const provider = findProvider(context.catalog, ref.providerId, env);
   if (!provider) return null;
   if (provider.kind !== 'heuristic' && (!provider.apiKey.trim() || !provider.baseUrl.trim())) return null;
-  const adapter = createAdapterFromProvider(provider, ref.modelId);
+  if (context.acceptsModel && !context.acceptsModel(provider, ref.modelId)) return null;
+  const adapter = createAdapterFromProvider(provider, ref.modelId, context.compatibility);
   const modelName = `${ref.providerId}/${ref.modelId}`;
   return {
     name: adapter.name,
@@ -95,13 +101,13 @@ function adapterFor(
 export function resolveRoleModel(role: HandoffRole, context: RolePinningContext): RolePinResult {
   const env = context.env ?? process.env;
   if (context.roleModel?.trim()) {
-    const adapter = adapterFor(context.roleModel, context.catalog, env);
+    const adapter = adapterFor(context.roleModel, context, env);
     if (adapter) {
       return { adapter, source: 'role_model', reason: `role ${role} pinned to ${context.roleModel.trim()}` };
     }
   }
   if (context.pinnedSessionModel.trim()) {
-    const adapter = adapterFor(context.pinnedSessionModel, context.catalog, env);
+    const adapter = adapterFor(context.pinnedSessionModel, context, env);
     if (adapter) {
       return {
         adapter,
@@ -208,6 +214,8 @@ export function resolvePinnedRoleAdapter(input: {
   session: { metadata?: unknown } | undefined;
   catalog: ModelProviderCatalog;
   env?: NodeJS.ProcessEnv;
+  acceptsModel?: PinnedModelFilter;
+  compatibility?: ImageCompatibilityOptions;
 }): PinnedRoleResolution {
   const request = handoffRoleRequest(input.session);
   if (!request) return { handled: false, adapter: null, reason: '', rolePinFailed: false };
@@ -217,6 +225,8 @@ export function resolvePinnedRoleAdapter(input: {
     catalog: input.catalog,
     store: { getDaemonControl: () => undefined, setDaemonControl: () => undefined },
     env: input.env,
+    acceptsModel: input.acceptsModel,
+    compatibility: input.compatibility,
   });
   if (!resolved.adapter) {
     return { handled: true, adapter: null, reason: resolved.reason, rolePinFailed: true };

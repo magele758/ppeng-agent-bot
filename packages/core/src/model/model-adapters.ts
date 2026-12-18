@@ -12,6 +12,7 @@ import {
 } from '@ppeng/agent-loop/model';
 
 export {
+  GeminiNativeAdapter,
   HEURISTIC_LONG_BASH_COMMAND,
   HEURISTIC_LONG_BASH_MARKER,
   HeuristicModelAdapter,
@@ -21,7 +22,7 @@ export {
   runOpenAiVisionTurn,
   textSummaryFromParts
 } from '@ppeng/agent-loop/model';
-export type { OpenAiHttpKind } from '@ppeng/agent-loop/model';
+export type { MediaProfile, OpenAiHttpKind } from '@ppeng/agent-loop/model';
 
 export class OpenAICompatibleAdapter extends LoopOpenAICompatibleAdapter {
   constructor(options: OpenAICompatibleAdapterOptions) {

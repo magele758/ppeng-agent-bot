@@ -4,21 +4,24 @@
  * No new RAW_AGENT_* switches.
  */
 
+import type { ModelInputModality } from '@ppeng/api-types';
 import { createId, nowIso } from '../id.js';
 import { ValidationError } from '../errors.js';
 import {
   AnthropicCompatibleAdapter,
+  GeminiNativeAdapter,
   HeuristicModelAdapter,
-  HybridModelRouterAdapter,
   OpenAICompatibleAdapter,
   createModelAdapterFromEnv,
   normalizeOpenAiHttpKind,
+  type MediaProfile,
   type OpenAiHttpKind
 } from './model-adapters.js';
 import { normalizeRemoteSecret } from './remote-env.js';
 import { normalizeOpenAiCompatibleBaseUrl } from './list-models.js';
 import { createLogger } from '../logger.js';
-import { withImageCompatibility } from './image-compatibility.js';
+import { createModalityAwareHybridRouter } from './hybrid-router.js';
+import { withImageCompatibility, type ImageCompatibilityOptions } from './image-compatibility.js';
 import type { ModelAdapter, SessionRecord } from '../types.js';
 import { mergePersistedCapabilityTiers, normalizeStoredCapabilityTiers, type PersistedCapabilityTiers } from '../trajectory-handoff/persist.js';
 
@@ -28,7 +31,7 @@ export const MODEL_PROVIDERS_KEY = 'model_providers';
 export const HEURISTIC_PROVIDER_ID = 'heuristic';
 export const ENV_FALLBACK_PROVIDER_ID = '__env__';
 
-export type ModelProviderKind = 'openai-compatible' | 'anthropic-compatible' | 'heuristic';
+export type ModelProviderKind = 'openai-compatible' | 'anthropic-compatible' | 'gemini-native' | 'heuristic';
 
 export type ModelCapability = 'thinking' | 'vision' | 'tools' | 'text';
 
@@ -37,6 +40,8 @@ export interface CatalogModel {
   ownedBy?: string;
   enabled: boolean;
   capabilities?: ModelCapability[];
+  inputModalities?: ModelInputModality[];
+  mediaProfile?: MediaProfile;
   /** Configured actual input/output context window for this model. */
   contextWindow?: number;
 }
@@ -54,6 +59,7 @@ export interface ModelProvider {
   apiKey: string;
   useJsonMode: boolean;
   httpKind?: OpenAiHttpKind;
+  mediaProfile?: MediaProfile;
   models: CatalogModel[];
   scannedAt?: string;
   scanError?: string;
@@ -79,6 +85,7 @@ export interface ModelProviderPatch {
   apiKey?: string;
   useJsonMode?: boolean;
   httpKind?: OpenAiHttpKind | null;
+  mediaProfile?: MediaProfile | null;
   models?: CatalogModel[];
   scanError?: string | null;
   scannedAt?: string | null;
@@ -94,6 +101,8 @@ export interface PublicCatalogModel {
   ownedBy?: string;
   enabled: boolean;
   capabilities?: ModelCapability[];
+  inputModalities?: ModelInputModality[];
+  mediaProfile?: MediaProfile;
   /** Configured actual input/output context window for this model. */
   contextWindow?: number;
 }
@@ -107,6 +116,7 @@ export interface PublicModelProvider {
   apiKeyMasked: string;
   useJsonMode: boolean;
   httpKind?: OpenAiHttpKind;
+  mediaProfile?: MediaProfile;
   models: PublicCatalogModel[];
   scannedAt?: string;
   scanError?: string;
@@ -126,8 +136,21 @@ export interface ModelPickerOption {
 const KINDS: ReadonlySet<string> = new Set([
   'openai-compatible',
   'anthropic-compatible',
+  'gemini-native',
   'heuristic'
 ]);
+
+const MULTIMODAL_INPUTS: readonly ModelInputModality[] = ['text', 'image', 'audio', 'video'];
+const INPUT_MODALITIES: ReadonlySet<unknown> = new Set(MULTIMODAL_INPUTS);
+
+function normalizeInputModalities(raw: unknown): ModelInputModality[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  return [...new Set(raw.filter((modality): modality is ModelInputModality => INPUT_MODALITIES.has(modality)))];
+}
+
+export function parseMediaProfile(raw: unknown): MediaProfile | undefined {
+  return raw === 'openai' || raw === 'qwen-omni' ? raw : undefined;
+}
 
 export function parseProviderKind(v: unknown): ModelProviderKind | undefined {
   if (typeof v !== 'string') return undefined;
@@ -141,6 +164,7 @@ export function suggestProviderName(baseUrl: string, kind?: ModelProviderKind): 
     try {
       const href = raw.includes('://') ? raw : `https://${raw}`;
       const host = new URL(href).hostname.replace(/^api\./i, '').replace(/^www\./i, '');
+      if (kind === 'gemini-native' && host === 'generativelanguage.googleapis.com') return 'Gemini';
       if (
         host === 'localhost' ||
         host === '127.0.0.1' ||
@@ -157,6 +181,7 @@ export function suggestProviderName(baseUrl: string, kind?: ModelProviderKind): 
     }
   }
   if (kind === 'anthropic-compatible') return 'Anthropic';
+  if (kind === 'gemini-native') return 'Gemini';
   if (kind === 'heuristic') return '本地启发式';
   return 'OpenAI 兼容';
 }
@@ -300,12 +325,15 @@ export function publicProvider(p: ModelProvider, source: PublicModelProvider['so
     apiKeyMasked: maskApiKey(p.apiKey),
     useJsonMode: p.useJsonMode,
     httpKind: p.httpKind,
+    mediaProfile: p.mediaProfile,
     models: p.models.map((m) => ({
       id: m.id,
       ownedBy: m.ownedBy,
       enabled: m.enabled,
       contextWindow: m.contextWindow,
-      capabilities: m.capabilities
+      capabilities: m.capabilities,
+      inputModalities: m.inputModalities,
+      mediaProfile: m.mediaProfile
     })),
     scannedAt: p.scannedAt,
     scanError: p.scanError,
@@ -337,12 +365,16 @@ function normalizeModels(raw: unknown): CatalogModel[] {
           c === 'thinking' || c === 'vision' || c === 'tools' || c === 'text'
         )
       : undefined;
+    const inputModalities = normalizeInputModalities(o.inputModalities);
+    const mediaProfile = parseMediaProfile(o.mediaProfile);
     out.push({
       id,
       ownedBy: typeof o.ownedBy === 'string' && o.ownedBy.trim() ? o.ownedBy.trim() : undefined,
       enabled: o.enabled !== false,
       ...(Number.isSafeInteger(o.contextWindow) && Number(o.contextWindow) >= 1024 ? { contextWindow: Number(o.contextWindow) } : {}),
-      ...(caps && caps.length > 0 ? { capabilities: caps } : {})
+      ...(caps ? { capabilities: caps } : {}),
+      ...(inputModalities ? { inputModalities } : {}),
+      ...(mediaProfile ? { mediaProfile } : {})
     });
   }
   return out;
@@ -393,6 +425,7 @@ export function normalizeProvider(raw: Partial<ModelProvider> | null | undefined
     apiKey: typeof raw.apiKey === 'string' ? raw.apiKey : '',
     useJsonMode: raw.useJsonMode !== false,
     httpKind,
+    mediaProfile: parseMediaProfile(raw.mediaProfile),
     models: kind === 'heuristic' ? [{ id: 'heuristic', enabled: true }] : normalizeModels(raw.models),
     scannedAt: typeof raw.scannedAt === 'string' ? raw.scannedAt : undefined,
     scanError: typeof raw.scanError === 'string' && raw.scanError.trim() ? raw.scanError.trim() : undefined,
@@ -481,6 +514,7 @@ export function upsertProvider(store: ModelProvidersStore, input: Partial<ModelP
       ...prev,
       ...incoming,
       apiKey: incoming.apiKey.trim() ? incoming.apiKey : prev.apiKey,
+      mediaProfile: incoming.mediaProfile ?? prev.mediaProfile,
       createdAt: prev.createdAt,
       updatedAt: nowIso()
     })!;
@@ -495,6 +529,10 @@ export function upsertProvider(store: ModelProvidersStore, input: Partial<ModelP
   }
   writeModelCatalog(store, catalog);
   return incoming;
+}
+
+function patchOptionalSetting<T>(current: T | undefined, patch: T | null | undefined): T | undefined {
+  return patch === undefined ? current : patch ?? undefined;
 }
 
 export function patchProvider(
@@ -513,8 +551,8 @@ export function patchProvider(
     baseUrl: patch.baseUrl !== undefined ? patch.baseUrl : prev.baseUrl,
     apiKey: patch.apiKey !== undefined && patch.apiKey.trim() ? patch.apiKey : prev.apiKey,
     useJsonMode: patch.useJsonMode !== undefined ? patch.useJsonMode : prev.useJsonMode,
-    httpKind:
-      patch.httpKind === null ? undefined : patch.httpKind !== undefined ? patch.httpKind : prev.httpKind,
+    httpKind: patchOptionalSetting(prev.httpKind, patch.httpKind),
+    mediaProfile: patchOptionalSetting(prev.mediaProfile, patch.mediaProfile),
     models: patch.models !== undefined ? patch.models : prev.models,
     scanError:
       patch.scanError === null ? undefined : patch.scanError !== undefined ? patch.scanError : prev.scanError,
@@ -559,12 +597,9 @@ export function mergeScannedModels(existing: CatalogModel[], scanned: Array<{ id
     if (!id || seen.has(id)) continue;
     seen.add(id);
     const prev = byId.get(id);
-    out.push({
-      id,
-      ownedBy: s.ownedBy ?? prev?.ownedBy,
-      contextWindow: prev?.contextWindow,
-      enabled: prev ? prev.enabled : true
-    });
+    const merged = { enabled: true, ...prev, id };
+    if (s.ownedBy != null) merged.ownedBy = s.ownedBy;
+    out.push(merged);
   }
   for (const prev of existing) {
     if (seen.has(prev.id)) continue;
@@ -578,14 +613,17 @@ export function envFallbackProvider(env: NodeJS.ProcessEnv = process.env): Model
   const provider = (env.RAW_AGENT_MODEL_PROVIDER ?? '').trim();
   const apiKey = normalizeRemoteSecret(env.RAW_AGENT_API_KEY);
   const model = normalizeRemoteSecret(env.RAW_AGENT_MODEL_NAME);
-  if (provider === 'anthropic-compatible') {
-    const baseUrl = normalizeRemoteSecret(env.RAW_AGENT_ANTHROPIC_URL ?? env.RAW_AGENT_BASE_URL);
+  if (provider === 'anthropic-compatible' || provider === 'gemini-native') {
+    const configuredUrl = provider === 'anthropic-compatible'
+      ? env.RAW_AGENT_ANTHROPIC_URL ?? env.RAW_AGENT_BASE_URL
+      : env.RAW_AGENT_BASE_URL;
+    const baseUrl = normalizeRemoteSecret(configuredUrl);
     if (!apiKey || !baseUrl || !model) return undefined;
     const ts = nowIso();
     return {
       id: ENV_FALLBACK_PROVIDER_ID,
       name: '环境变量（回退）',
-      kind: 'anthropic-compatible',
+      kind: provider,
       baseUrl,
       apiKey,
       useJsonMode: true,
@@ -629,6 +667,48 @@ export function findProvider(
   return undefined;
 }
 
+function resolveMediaProfile(provider: ModelProvider, modelId: string): MediaProfile {
+  const model = provider.models.find((candidate) => candidate.id === modelId);
+  return model?.mediaProfile ?? provider.mediaProfile ?? 'openai';
+}
+
+/** Native input modalities of a catalog entry, including its legacy defaults. */
+export function resolveModelInputModalities(provider: ModelProvider, modelId: string): ModelInputModality[] {
+  if (provider.kind === 'heuristic') return ['text'];
+  const model = provider.models.find((candidate) => candidate.id === modelId);
+  if (model?.inputModalities) return [...model.inputModalities];
+  if (provider.kind === 'gemini-native' || resolveMediaProfile(provider, modelId) === 'qwen-omni') {
+    return [...MULTIMODAL_INPUTS];
+  }
+  return ['text', 'image'];
+}
+
+function supportsInputProtocol(
+  kind: ModelProviderKind,
+  httpKind: OpenAiHttpKind | undefined,
+  mediaProfile: MediaProfile,
+  modality: ModelInputModality
+): boolean {
+  if (modality !== 'audio' && modality !== 'video') return true;
+  if (kind === 'gemini-native') return true;
+  if (kind !== 'openai-compatible' || normalizeOpenAiHttpKind(httpKind) !== 'chat_completions') return false;
+  return modality === 'audio' || mediaProfile === 'qwen-omni';
+}
+
+/** Check both the configured model capabilities and its adapter's input protocol. */
+export function supportsModelInputModalities(
+  provider: ModelProvider,
+  modelId: string,
+  required: readonly ModelInputModality[]
+): boolean {
+  if (!provider.models.some((model) => model.id === modelId && model.enabled !== false)) return false;
+  const declared = resolveModelInputModalities(provider, modelId);
+  const mediaProfile = resolveMediaProfile(provider, modelId);
+  return required.every((modality) =>
+    declared.includes(modality) && supportsInputProtocol(provider.kind, provider.httpKind, mediaProfile, modality)
+  );
+}
+
 function createUnannotatedAdapter(provider: ModelProvider, modelId: string): ModelAdapter {
   const model = modelId.trim() || provider.models.find((m) => m.enabled)?.id || provider.models[0]?.id || '';
   switch (provider.kind) {
@@ -640,10 +720,17 @@ function createUnannotatedAdapter(provider: ModelProvider, modelId: string): Mod
         baseUrl: provider.baseUrl,
         model,
         useJsonMode: provider.useJsonMode,
-        httpKind: provider.httpKind
+        httpKind: normalizeOpenAiHttpKind(provider.httpKind),
+        mediaProfile: resolveMediaProfile(provider, model)
       });
     case 'anthropic-compatible':
       return new AnthropicCompatibleAdapter({
+        apiKey: provider.apiKey,
+        baseUrl: provider.baseUrl,
+        model
+      });
+    case 'gemini-native':
+      return new GeminiNativeAdapter({
         apiKey: provider.apiKey,
         baseUrl: provider.baseUrl,
         model
@@ -656,75 +743,221 @@ function createUnannotatedAdapter(provider: ModelProvider, modelId: string): Mod
   }
 }
 
-export function createAdapterFromProvider(provider: ModelProvider, modelId: string): ModelAdapter {
-  const adapter = withImageCompatibility(createUnannotatedAdapter(provider, modelId));
+export function createAdapterFromProvider(
+  provider: ModelProvider,
+  modelId: string,
+  compatibility?: ImageCompatibilityOptions
+): ModelAdapter {
+  const adapter = withImageCompatibility(createUnannotatedAdapter(provider, modelId), compatibility);
   const configured = provider.models.find(model => model.id === modelId)?.contextWindow;
   const contextWindow = configured ?? (provider.kind === 'heuristic' ? 131072 : undefined);
   if (contextWindow) Object.assign(adapter, { contextWindow });
   return adapter;
 }
 
-export function createModelAdapterFromEnvOrHeuristic(env: NodeJS.ProcessEnv = process.env): ModelAdapter {
+function createEnvAdapter(
+  env: NodeJS.ProcessEnv,
+  providers: readonly ModelProvider[],
+  compatibility?: ImageCompatibilityOptions
+): ModelAdapter {
   try {
-    return withImageCompatibility(createModelAdapterFromEnv(env));
+    const provider = envFallbackProvider(env);
+    const modelId = provider?.models[0]?.id;
+    if (provider?.kind === 'gemini-native' && modelId) {
+      return createAdapterFromProvider(provider, modelId, compatibility);
+    }
+    const fallbackEnv = {
+      ...env,
+      RAW_AGENT_MODEL_PROVIDER: provider?.kind ?? env.RAW_AGENT_MODEL_PROVIDER,
+      RAW_AGENT_VL_MODEL_NAME: undefined
+    };
+    const textAdapter = withImageCompatibility(createModelAdapterFromEnv(fallbackEnv), compatibility);
+    return provider && modelId
+      ? maybeWrapVl(textAdapter, env, provider, modelId, providers, compatibility)
+      : textAdapter;
   } catch {
     return new HeuristicModelAdapter();
   }
 }
 
+export function createModelAdapterFromEnvOrHeuristic(
+  env: NodeJS.ProcessEnv = process.env,
+  compatibility?: ImageCompatibilityOptions
+): ModelAdapter {
+  return createEnvAdapter(env, [], compatibility);
+}
+
+function preferredCatalogModel(
+  catalog: ModelProviderCatalog,
+  session: SessionRecord | undefined,
+  env: NodeJS.ProcessEnv
+): { provider: ModelProvider; modelId: string } | undefined {
+  const ref = resolveSessionPreferredRef(catalog, session, env).ref;
+  if (!ref) return undefined;
+  const provider = findProvider(catalog, ref.providerId, env);
+  return providerUsable(provider) ? { provider, modelId: ref.modelId } : undefined;
+}
+
 /**
  * Session modelRef → adapter. UI catalog wins; env fallback only when
- * the session has no ref and no UI default.
+ * the session has no ref and no UI default. Compatibility options apply
+ * to adapters created here. Callers configure their supplied fallback.
  */
 export function resolveSessionModelAdapter(
   store: ModelProvidersStore,
   session: SessionRecord | undefined,
   env: NodeJS.ProcessEnv = process.env,
-  fallback?: ModelAdapter
+  fallback?: ModelAdapter,
+  compatibility?: ImageCompatibilityOptions
 ): ModelAdapter {
   const catalog = readModelCatalog(store);
-  const ref = resolveSessionPreferredRef(catalog, session, env).ref;
-  if (ref) {
-    const provider = findProvider(catalog, ref.providerId, env);
-    if (provider) {
-      if (provider.kind !== 'heuristic' && (!provider.apiKey.trim() || !provider.baseUrl.trim())) {
-        return fallback ?? createModelAdapterFromEnvOrHeuristic(env);
-      }
-      const adapter = createAdapterFromProvider(provider, ref.modelId);
-      return maybeWrapVl(adapter, env, provider, ref.modelId);
-    }
+  const selected = preferredCatalogModel(catalog, session, env);
+  if (selected) {
+    return createTurnAdapterFromProvider(selected.provider, selected.modelId, env, catalog.providers, compatibility);
   }
-  return fallback ?? createModelAdapterFromEnvOrHeuristic(env);
+  return fallback ?? createEnvAdapter(env, catalog.providers, compatibility);
+}
+
+export function createTurnAdapterFromProvider(
+  provider: ModelProvider,
+  modelId: string,
+  env: NodeJS.ProcessEnv = process.env,
+  providers: readonly ModelProvider[] = [],
+  compatibility?: ImageCompatibilityOptions
+): ModelAdapter {
+  const adapter = createAdapterFromProvider(provider, modelId, compatibility);
+  return maybeWrapVl(adapter, env, provider, modelId, providers, compatibility);
+}
+
+interface VlModelConfiguration {
+  model: string;
+  baseUrl: string;
+  apiKey: string;
+  httpKind: OpenAiHttpKind;
+  mediaProfile: MediaProfile;
+  inputModalities: ModelInputModality[];
+}
+
+function resolveVlConfiguration(
+  env: NodeJS.ProcessEnv,
+  provider: ModelProvider,
+  modelId: string,
+  providers: readonly ModelProvider[]
+): VlModelConfiguration | undefined {
+  const model = env.RAW_AGENT_VL_MODEL_NAME?.trim();
+  if (!model || provider.kind !== 'openai-compatible' || model === modelId) return undefined;
+  const baseUrl = (env.RAW_AGENT_VL_BASE_URL ?? provider.baseUrl).trim();
+  const apiKey = (env.RAW_AGENT_VL_API_KEY ?? provider.apiKey).trim();
+  if (!baseUrl || !apiKey) return undefined;
+  const normalizedBase = normalizeOpenAiCompatibleBaseUrl(baseUrl);
+  const catalogProvider = [provider, ...providers].find((candidate) =>
+    candidate.kind === 'openai-compatible'
+    && normalizeOpenAiCompatibleBaseUrl(candidate.baseUrl) === normalizedBase
+    && candidate.models.some((item) => item.id === model && item.enabled)
+  );
+  const httpKind = normalizeOpenAiHttpKind(
+    env.RAW_AGENT_VL_OPENAI_HTTP_KIND?.trim() || catalogProvider?.httpKind || provider.httpKind
+  );
+  const mediaProfile = catalogProvider ? resolveMediaProfile(catalogProvider, model) : 'openai';
+  const declared = catalogProvider ? resolveModelInputModalities(catalogProvider, model) : ['text', 'image'] as const;
+  const inputModalities = declared.filter((modality) =>
+    supportsInputProtocol('openai-compatible', httpKind, mediaProfile, modality)
+  );
+  return { model, baseUrl, apiKey, httpKind, mediaProfile, inputModalities };
+}
+
+export function resolveModelVlInputModalities(
+  provider: ModelProvider,
+  modelId: string,
+  env: NodeJS.ProcessEnv = process.env,
+  providers: readonly ModelProvider[] = []
+): ModelInputModality[] {
+  return resolveVlConfiguration(env, provider, modelId, providers)?.inputModalities ?? [];
 }
 
 function maybeWrapVl(
   textAdapter: ModelAdapter,
   env: NodeJS.ProcessEnv,
   provider: ModelProvider,
-  modelId: string
+  modelId: string,
+  providers: readonly ModelProvider[],
+  compatibility?: ImageCompatibilityOptions
 ): ModelAdapter {
-  const vlModel = env.RAW_AGENT_VL_MODEL_NAME?.trim();
-  if (!vlModel || provider.kind !== 'openai-compatible') return textAdapter;
-  if (vlModel === modelId) return textAdapter;
-  const vlBase = (env.RAW_AGENT_VL_BASE_URL ?? provider.baseUrl).trim();
-  const vlKey = (env.RAW_AGENT_VL_API_KEY ?? provider.apiKey).trim();
-  if (!vlBase || !vlKey) return textAdapter;
-  const vlUseJson = !['0', 'false', 'off'].includes(
+  const vl = resolveVlConfiguration(env, provider, modelId, providers);
+  if (!vl || !vl.inputModalities.some((modality) => modality !== 'text')) return textAdapter;
+  const useJsonMode = !['0', 'false', 'off'].includes(
     String(env.RAW_AGENT_VL_USE_JSON_MODE ?? '0').toLowerCase()
   );
-  const vlHttpRaw = env.RAW_AGENT_VL_OPENAI_HTTP_KIND?.trim();
   const vlAdapter = withImageCompatibility(new OpenAICompatibleAdapter({
-    apiKey: vlKey,
-    baseUrl: vlBase,
-    model: vlModel,
-    useJsonMode: vlUseJson,
-    httpKind: vlHttpRaw ? normalizeOpenAiHttpKind(vlHttpRaw) : provider.httpKind
-  }));
+    apiKey: vl.apiKey,
+    baseUrl: vl.baseUrl,
+    model: vl.model,
+    useJsonMode,
+    httpKind: vl.httpKind,
+    mediaProfile: vl.mediaProfile,
+    env
+  }), compatibility);
   const scope: 'last_user' | 'any' = env.RAW_AGENT_VL_ROUTE_SCOPE === 'last_user' ? 'last_user' : 'any';
-  const hybrid = new HybridModelRouterAdapter(textAdapter, vlAdapter, scope);
+  const hybrid = createModalityAwareHybridRouter(textAdapter, vlAdapter, scope, vl.inputModalities);
   const configured = (textAdapter as ModelAdapter & { contextWindow?: number }).contextWindow;
   if (configured) Object.assign(hybrid, { contextWindow: configured });
   return hybrid;
+}
+
+export interface ModelMediaDescriptor {
+  providerKind: ModelProviderKind;
+  httpKind?: OpenAiHttpKind;
+  mediaProfile: MediaProfile;
+  inputModalities: ModelInputModality[];
+  modelId: string;
+  providerId: string;
+  apiKey: string;
+  baseUrl: string;
+  vlInputModalities: ModelInputModality[];
+}
+
+/** Server-side media configuration for the session preference. Contains credentials. */
+export function resolveModelMediaDescriptor(
+  store: ModelProvidersStore,
+  session: SessionRecord | undefined,
+  env: NodeJS.ProcessEnv = process.env
+): ModelMediaDescriptor {
+  const catalog = readModelCatalog(store);
+  const selected = preferredCatalogModel(catalog, session, env);
+  const provider = selected?.provider ?? envFallbackProvider(env) ?? heuristicProvider();
+  const modelId = selected?.modelId ?? provider.models[0]?.id ?? '';
+  return describeModelMedia(provider, modelId, env, catalog.providers);
+}
+
+/** Describe the route already selected for a turn, including a fallback candidate. */
+export function resolveModelMediaDescriptorForRef(
+  store: ModelProvidersStore,
+  ref: ModelRef,
+  env: NodeJS.ProcessEnv = process.env
+): ModelMediaDescriptor | undefined {
+  const catalog = readModelCatalog(store);
+  const provider = findProvider(catalog, ref.providerId, env);
+  if (!provider || !provider.models.some(model => model.id === ref.modelId && model.enabled)) return undefined;
+  return describeModelMedia(provider, ref.modelId, env, catalog.providers);
+}
+
+function describeModelMedia(
+  provider: ModelProvider,
+  modelId: string,
+  env: NodeJS.ProcessEnv,
+  providers: readonly ModelProvider[]
+): ModelMediaDescriptor {
+  return {
+    providerKind: provider.kind,
+    httpKind: provider.kind === 'openai-compatible' ? normalizeOpenAiHttpKind(provider.httpKind) : undefined,
+    mediaProfile: resolveMediaProfile(provider, modelId),
+    inputModalities: resolveModelInputModalities(provider, modelId),
+    modelId,
+    providerId: provider.id,
+    apiKey: provider.apiKey,
+    baseUrl: provider.baseUrl,
+    vlInputModalities: resolveModelVlInputModalities(provider, modelId, env, providers)
+  };
 }
 
 export function pickerOptions(

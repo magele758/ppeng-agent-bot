@@ -1,5 +1,5 @@
 /**
- * Fetch a provider's model catalog (OpenAI-compatible GET /models, Anthropic GET /models).
+ * Fetch a provider's model catalog through its GET /models endpoint.
  */
 
 import type { ModelProviderKind } from './provider-catalog.js';
@@ -47,6 +47,7 @@ function candidateEndpoints(kind: ModelProviderKind, baseUrl: string): string[] 
   if (!base) return [];
   if (kind === 'heuristic') return [];
   const primary = joinUrl(base, '/models');
+  if (kind === 'gemini-native') return [primary];
   const out = [primary];
   if (!base.replace(/\/+$/, '').endsWith('/v1')) {
     const withV1 = joinUrl(`${base.replace(/\/+$/, '')}/v1`, '/models');
@@ -55,17 +56,20 @@ function candidateEndpoints(kind: ModelProviderKind, baseUrl: string): string[] 
   return out;
 }
 
-export function parseRemoteModelList(payload: unknown): RemoteModel[] {
+export function parseRemoteModelList(payload: unknown, kind?: ModelProviderKind): RemoteModel[] {
   if (!payload || typeof payload !== 'object') return [];
   const rec = payload as Record<string, unknown>;
   const buckets: unknown[] = [];
-  if (Array.isArray(rec.data)) buckets.push(...rec.data);
+  if (kind === 'gemini-native') {
+    if (Array.isArray(rec.models)) buckets.push(...rec.models);
+  } else if (Array.isArray(rec.data)) buckets.push(...rec.data);
   else if (Array.isArray(rec.models)) buckets.push(...rec.models);
   else if (Array.isArray(payload)) buckets.push(...payload);
   const seen = new Set<string>();
   const out: RemoteModel[] = [];
   for (const item of buckets) {
     if (typeof item === 'string') {
+      if (kind === 'gemini-native') continue;
       const id = item.trim();
       if (!id || seen.has(id)) continue;
       seen.add(id);
@@ -74,7 +78,7 @@ export function parseRemoteModelList(payload: unknown): RemoteModel[] {
     }
     if (!item || typeof item !== 'object') continue;
     const o = item as Record<string, unknown>;
-    const id = typeof o.id === 'string' ? o.id.trim() : '';
+    const id = remoteModelId(o, kind);
     if (!id || seen.has(id)) continue;
     seen.add(id);
     const ownedBy =
@@ -87,7 +91,15 @@ export function parseRemoteModelList(payload: unknown): RemoteModel[] {
   return out;
 }
 
+function remoteModelId(model: Record<string, unknown>, kind?: ModelProviderKind): string {
+  if (kind === 'gemini-native') {
+    return typeof model.name === 'string' ? model.name.trim().replace(/^models\//, '') : '';
+  }
+  return typeof model.id === 'string' ? model.id.trim() : '';
+}
+
 function authHeaders(kind: ModelProviderKind, apiKey: string): Record<string, string> {
+  if (kind === 'gemini-native') return { 'x-goog-api-key': apiKey };
   if (kind === 'anthropic-compatible') {
     return {
       'x-api-key': apiKey,
@@ -145,7 +157,7 @@ export async function listRemoteModels(input: {
         lastErr = '模型列表不是 JSON';
         continue;
       }
-      const models = parseRemoteModelList(payload);
+      const models = parseRemoteModelList(payload, input.kind);
       if (!models.length) {
         lastErr = '模型列表为空';
         continue;
