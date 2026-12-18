@@ -13,6 +13,9 @@ import {
 } from '../session/micro-compact.js';
 import { clampFoldToVisible, MAX_VISIBLE_MESSAGES } from '../session/fold-budget.js';
 import type { ImagePart, MessagePart, SessionMessage, SessionRecord } from '../types.js';
+import { applyMediaHysteresisBudget, type MediaHysteresisBudgetOptions } from './media-budget.js';
+
+export type { MediaHysteresisBudgetOptions };
 
 export { MAX_VISIBLE_MESSAGES };
 
@@ -53,6 +56,8 @@ export interface PrepareViewPorts {
   microCompact?: MicroCompactConfig;
   emitTrace?: (sessionId: string, event: { kind: string; payload?: unknown }) => void;
   maxVisibleMessages?: number;
+  /** Optional audio/video hysteresis. Absent leaves media parts unchanged. */
+  mediaBudget?: MediaHysteresisBudgetOptions;
 }
 
 function textPart(text: string): MessagePart {
@@ -145,7 +150,8 @@ export function prepareRichView(
       payload: { ...micro.stats },
     });
   }
-  return micro.messages;
+  if (!ports.mediaBudget) return micro.messages;
+  return applyMediaHysteresisBudget(micro.messages, ports.mediaBudget);
 }
 
 export function applyOptionalFoldBudget(
