@@ -5,6 +5,13 @@ import { en as enMessages } from './i18n/messages/en/index.ts';
 import { zh as zhMessages } from './i18n/messages/zh/index.ts';
 import { translate } from './i18n/t.ts';
 import {
+  VOICE_SYNC_PREFIX,
+  formatLiteSubmitWithTextFiles,
+  formatVoiceSyncSummary,
+  redactVoiceSyncText,
+  summarizeLitePayloadForVoice,
+} from './lite-media-draft.ts';
+import {
   VOICE_FRAME_CLIENT_AUDIO_IN,
   VOICE_FRAME_SERVER_AUDIO_OUT,
   int16ToPcm16Bytes,
@@ -1027,4 +1034,400 @@ test('realtimeVoice zh and en i18n catalogs stay 100% aligned with all V2 keys a
     translate(enMessages, 'realtimeVoice.call.floatingCallFrom', { session: 'Herdr' }),
     'In call: Herdr',
   );
+});
+
+test('requestRealtimeVoiceWsTicket forwards AbortSignal and control allows playout_drained [AC:realtime-agent-v2#AC-8]', async (t) => {
+  const ticketPayload: RealtimeVoiceWsTicket = {
+    callId: 'call-sig',
+    ticket: 'tok_sig',
+    wsUrl: 'ws://127.0.0.1:9100/ws/realtime-voice?callId=call-sig&ticket=tok_sig',
+    expiresAt: '2026-12-18T12:00:00.000Z',
+    transport: 'ws',
+  };
+  let step = 0;
+  const calls = stubFetch(t, () => {
+    step += 1;
+    if (step === 1) return new Response(JSON.stringify(ticketPayload), { status: 201 });
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  });
+
+  const controller = new AbortController();
+  const ticket = await requestRealtimeVoiceWsTicket('sess-sig', 'call-sig', { signal: controller.signal });
+  assert.deepEqual(ticket, ticketPayload);
+  assert.equal(calls[0].init?.signal, controller.signal);
+
+  const drainedBody: RealtimeVoiceControlBody = { action: 'playout_drained', responseId: 'resp-drained-1' };
+  await sendRealtimeVoiceControl('sess-sig', 'call-sig', drainedBody);
+  assert.equal(calls[1].url, '/api/sessions/sess-sig/realtime-voice/call-sig/control');
+  assert.deepEqual(JSON.parse(String(calls[1].init?.body)), drainedBody);
+});
+
+test('createRealtimeVoiceTransport aborts hung WS tickets across connect/reconnect, downgrades to HTTP/SSE, and exits reconnecting cleanly [AC:realtime-agent-v2#AC-8]', async () => {
+  // 1) Initial connect: hung ticket aborted immediately on close(), leaving zero leaked timers
+  const closeClock = createFakeClock();
+  const closeSignals: Array<AbortSignal | undefined> = [];
+  let closeSocketsOpened = 0;
+  let closeSseOpened = 0;
+  const closeTransport = createRealtimeVoiceTransport({
+    sessionId: 'sess-close',
+    callId: 'call-close',
+    audioFormat: 'pcm_24khz',
+    wsConnectTimeoutMs: 2000,
+    onEvent: () => undefined,
+    deps: {
+      requestWsTicket: (_s, _c, opts) => {
+        closeSignals.push(opts?.signal);
+        return new Promise<RealtimeVoiceWsTicket>(() => undefined);
+      },
+      createWebSocket: () => {
+        closeSocketsOpened += 1;
+        return new MockVoiceSocket('ws://unused');
+      },
+      openEventSource: (url) => {
+        closeSseOpened += 1;
+        return new MockVoiceEventSource(url);
+      },
+      now: closeClock.now,
+      setTimer: closeClock.setTimer,
+      clearTimer: closeClock.clearTimer,
+    },
+  });
+
+  const pendingCloseConnect = closeTransport.connect();
+  await flushMicrotasks();
+  assert.equal(closeSignals.length, 1);
+  assert.equal(closeSignals[0]?.aborted, false);
+  closeTransport.close();
+  await pendingCloseConnect;
+  assert.equal(closeSignals[0]?.aborted, true);
+  assert.equal(closeSocketsOpened, 0);
+  assert.equal(closeSseOpened, 0);
+  assert.equal(closeClock.pendingCount(), 0);
+
+  // 2) Cross-phase combined budget: ticket takes 700ms out of 1200ms -> WS handshake times out at +500ms (total 1200ms)
+  const crossClock = createFakeClock();
+  const crossSockets: MockVoiceSocket[] = [];
+  const crossSources: MockVoiceEventSource[] = [];
+  let resolveSlowTicket!: (ticket: RealtimeVoiceWsTicket) => void;
+  const crossTransport = createRealtimeVoiceTransport({
+    sessionId: 'sess-cross',
+    callId: 'call-cross',
+    audioFormat: 'pcm_24khz',
+    wsConnectTimeoutMs: 1200,
+    onEvent: () => undefined,
+    deps: {
+      requestWsTicket: () => new Promise<RealtimeVoiceWsTicket>((resolve) => {
+        resolveSlowTicket = resolve;
+      }),
+      createWebSocket: (url) => {
+        const sock = new MockVoiceSocket(url);
+        crossSockets.push(sock);
+        return sock;
+      },
+      openEventSource: (url) => {
+        const es = new MockVoiceEventSource(url);
+        crossSources.push(es);
+        return es;
+      },
+      now: crossClock.now,
+      setTimer: crossClock.setTimer,
+      clearTimer: crossClock.clearTimer,
+    },
+  });
+
+  const crossConnect = crossTransport.connect();
+  await flushMicrotasks();
+  await crossClock.advance(700);
+  resolveSlowTicket({
+    callId: 'call-cross',
+    ticket: 'tok-slow',
+    wsUrl: 'ws://127.0.0.1:9101/ws/realtime-voice?ticket=tok-slow',
+    expiresAt: '2026-12-18T12:00:00.000Z',
+    transport: 'ws',
+  });
+  await flushMicrotasks();
+  assert.equal(crossSockets.length, 1);
+  await crossClock.advance(500);
+  assert.equal(await crossConnect, 'http_sse');
+  assert.equal(crossSockets[0].closed, true);
+  assert.equal(crossSources.length, 1);
+  assert.equal(crossClock.pendingCount(), 0);
+  crossTransport.close();
+
+  // 3) Audit repro: WS drops -> reconnect ticket stays pending forever -> timeout aborts ticket & downgrades to HTTP/SSE with 0 timers
+  const recClock = createFakeClock();
+  const recSockets: MockVoiceSocket[] = [];
+  const recSources: MockVoiceEventSource[] = [];
+  const recSignals: Array<AbortSignal | undefined> = [];
+  const recFatal: string[] = [];
+  const httpControls: RealtimeVoiceControlBody[] = [];
+  let recTicketCalls = 0;
+
+  const recTransport = createRealtimeVoiceTransport({
+    sessionId: 'sess-rec-hang',
+    callId: 'call-rec-hang',
+    audioFormat: 'pcm_24khz',
+    wsConnectTimeoutMs: 1500,
+    reconnectGraceMs: 8000,
+    initialBackoffMs: 400,
+    onEvent: () => undefined,
+    onFatalError: (msg) => recFatal.push(msg),
+    deps: {
+      requestWsTicket: (_s, _c, opts) => {
+        recTicketCalls += 1;
+        recSignals.push(opts?.signal);
+        if (recTicketCalls === 1) {
+          return Promise.resolve({
+            callId: 'call-rec-hang',
+            ticket: 'tok-init',
+            wsUrl: 'ws://127.0.0.1:9102/ws/realtime-voice?ticket=tok-init',
+            expiresAt: '2026-12-18T12:00:00.000Z',
+            transport: 'ws',
+          });
+        }
+        // Reconnect ticket intentionally stays pending forever and ignores AbortSignal
+        return new Promise<RealtimeVoiceWsTicket>(() => undefined);
+      },
+      createWebSocket: (url) => {
+        const sock = new MockVoiceSocket(url);
+        recSockets.push(sock);
+        return sock;
+      },
+      openEventSource: (url) => {
+        const es = new MockVoiceEventSource(url);
+        recSources.push(es);
+        return es;
+      },
+      sendHttpControl: async (_s, _c, body) => {
+        httpControls.push(body);
+      },
+      now: recClock.now,
+      setTimer: recClock.setTimer,
+      clearTimer: recClock.clearTimer,
+    },
+  });
+
+  const recConnect = recTransport.connect();
+  await flushMicrotasks();
+  recSockets[0].triggerOpen();
+  assert.equal(await recConnect, 'ws');
+
+  recSockets[0].triggerClose(1006);
+  assert.equal(recTransport.getState().reconnecting, true);
+
+  await recClock.advance(400);
+  assert.equal(recTicketCalls, 2);
+  assert.equal(recSignals[1]?.aborted, false);
+  assert.equal(recSockets.length, 1);
+
+  await recClock.advance(1500);
+  assert.equal(recSignals[1]?.aborted, true, 'hung reconnect ticket must be aborted on timeout');
+  assert.equal(recSockets.length, 1, 'no zombie socket after aborted ticket');
+  assert.equal(recSources.length, 1, 'must automatically downgrade to HTTP/SSE');
+  assert.deepEqual(recTransport.getState(), {
+    mode: 'http_sse',
+    reconnecting: false,
+    droppedFrames: 0,
+    connected: true,
+  });
+  assert.equal(recFatal.length, 0);
+  assert.equal(recClock.pendingCount(), 0, 'zero leaked timers after HTTP/SSE downgrade');
+
+  await recTransport.sendControl({ action: 'playout_drained', responseId: 'resp-1' });
+  assert.deepEqual(httpControls, [{ action: 'playout_drained', responseId: 'resp-1' }]);
+  recTransport.close();
+
+  // 4) Reconnect hung ticket when HTTP/SSE is ALSO unavailable -> exits reconnecting with fatal error and 0 leaked timers
+  const deadClock = createFakeClock();
+  const deadSockets: MockVoiceSocket[] = [];
+  const deadSignals: Array<AbortSignal | undefined> = [];
+  const deadEvents: RealtimeVoiceSseEvent[] = [];
+  const deadFatal: string[] = [];
+  let deadTicketCalls = 0;
+
+  const deadTransport = createRealtimeVoiceTransport({
+    sessionId: 'sess-dead',
+    callId: 'call-dead',
+    audioFormat: 'pcm_24khz',
+    wsConnectTimeoutMs: 1500,
+    reconnectGraceMs: 4000,
+    initialBackoffMs: 400,
+    onEvent: (ev) => deadEvents.push(ev),
+    onFatalError: (msg) => deadFatal.push(msg),
+    deps: {
+      requestWsTicket: (_s, _c, opts) => {
+        deadTicketCalls += 1;
+        deadSignals.push(opts?.signal);
+        if (deadTicketCalls === 1) {
+          return Promise.resolve({
+            callId: 'call-dead',
+            ticket: 'tok-dead-1',
+            wsUrl: 'ws://127.0.0.1:9103/ws/realtime-voice?ticket=tok-dead-1',
+            expiresAt: '2026-12-18T12:00:00.000Z',
+            transport: 'ws',
+          });
+        }
+        return new Promise<RealtimeVoiceWsTicket>(() => undefined);
+      },
+      createWebSocket: (url) => {
+        const sock = new MockVoiceSocket(url);
+        deadSockets.push(sock);
+        return sock;
+      },
+      openEventSource: () => {
+        throw new Error('sse_unavailable');
+      },
+      now: deadClock.now,
+      setTimer: deadClock.setTimer,
+      clearTimer: deadClock.clearTimer,
+    },
+  });
+
+  const deadConnect = deadTransport.connect();
+  await flushMicrotasks();
+  deadSockets[0].triggerOpen();
+  assert.equal(await deadConnect, 'ws');
+
+  deadSockets[0].triggerClose(1006);
+  assert.equal(deadTransport.getState().reconnecting, true);
+
+  await deadClock.advance(5000);
+  assert.ok(deadSignals.slice(1).every((sig) => sig?.aborted === true));
+  assert.equal(deadTransport.getState().reconnecting, false, 'must exit reconnecting when HTTP/SSE also fails');
+  assert.equal(deadTransport.getState().connected, false);
+  assert.equal(deadFatal.length, 1);
+  const fatalErrEvent = deadEvents.find((e) => e.type === 'error');
+  assert.ok(fatalErrEvent && fatalErrEvent.type === 'error');
+  assert.equal(fatalErrEvent.recoverable, false);
+  assert.equal(deadClock.pendingCount(), 0, 'zero leaked timers after fatal grace expiry');
+  deadTransport.close();
+});
+
+test('createRealtimeVoiceTransport binds audio_meta onto sync and async Blob binary frames and clears on matching response_done [AC:realtime-agent-v2#AC-8]', async () => {
+  const sockets: MockVoiceSocket[] = [];
+  const chunks: RealtimeVoiceBinaryAudioChunk[] = [];
+  const events: RealtimeVoiceSseEvent[] = [];
+
+  const transport = createRealtimeVoiceTransport({
+    sessionId: 'sess-meta',
+    callId: 'call-meta',
+    audioFormat: 'pcm_24khz',
+    onEvent: (ev) => events.push(ev),
+    onBinaryAudio: (chunk) => chunks.push(chunk),
+    deps: {
+      requestWsTicket: async () => ({
+        callId: 'call-meta',
+        ticket: 'tok-meta',
+        wsUrl: 'ws://127.0.0.1:9104/ws/realtime-voice?ticket=tok-meta',
+        expiresAt: '2026-12-18T12:00:00.000Z',
+        transport: 'ws',
+      }),
+      createWebSocket: (url) => {
+        const sock = new MockVoiceSocket(url);
+        sockets.push(sock);
+        return sock;
+      },
+    },
+  });
+
+  const connecting = transport.connect();
+  await flushMicrotasks();
+  sockets[0].triggerOpen();
+  assert.equal(await connecting, 'ws');
+
+  const pcm = int16ToPcm16Bytes(new Int16Array([4096, -4096]));
+  let releaseFirstBlob!: (buf: ArrayBuffer) => void;
+
+  // Turn 1 audio_meta -> sync ArrayBuffer + delayed Blob
+  sockets[0].triggerMessage(JSON.stringify({ type: 'audio_meta', responseId: 'resp-1', itemId: 'item-1' }));
+  sockets[0].triggerMessage(packVoiceBinaryFrame(pcm, 'pcm_24khz', 1, VOICE_FRAME_SERVER_AUDIO_OUT).buffer.slice(0));
+  sockets[0].triggerMessage({
+    arrayBuffer: () => new Promise<ArrayBuffer>((resolve) => {
+      releaseFirstBlob = resolve;
+    }),
+  });
+
+  // Turn 2 audio_meta arrives BEFORE Turn 1 Blob finishes arrayBuffer()
+  sockets[0].triggerMessage(JSON.stringify({ type: 'audio_meta', responseId: 'resp-2', itemId: 'item-2' }));
+  sockets[0].triggerMessage(packVoiceBinaryFrame(pcm, 'pcm_24khz', 3, VOICE_FRAME_SERVER_AUDIO_OUT).buffer.slice(0));
+
+  releaseFirstBlob(packVoiceBinaryFrame(pcm, 'pcm_24khz', 2, VOICE_FRAME_SERVER_AUDIO_OUT).buffer.slice(0));
+  await flushMicrotasks();
+
+  assert.equal(chunks.length, 3);
+  assert.equal(chunks[0].seq, 1);
+  assert.equal(chunks[0].responseId, 'resp-1');
+  assert.equal(chunks[0].itemId, 'item-1');
+  assert.equal(chunks[1].seq, 3);
+  assert.equal(chunks[1].responseId, 'resp-2');
+  assert.equal(chunks[1].itemId, 'item-2');
+  assert.equal(chunks[2].seq, 2);
+  assert.equal(chunks[2].responseId, 'resp-1');
+  assert.equal(chunks[2].itemId, 'item-1');
+
+  // Matching response_done clears active audio_meta so subsequent untagged frames don't inherit resp-2
+  sockets[0].triggerMessage(JSON.stringify({ type: 'response_done', callId: 'call-meta', responseId: 'resp-2', status: 'completed' }));
+  sockets[0].triggerMessage(packVoiceBinaryFrame(pcm, 'pcm_24khz', 4, VOICE_FRAME_SERVER_AUDIO_OUT).buffer.slice(0));
+  assert.equal(chunks[3].seq, 4);
+  assert.equal(chunks[3].responseId, undefined);
+  assert.equal(chunks[3].itemId, undefined);
+  assert.ok(events.some((e) => e.type === 'audio_meta' && e.responseId === 'resp-1'));
+  transport.close();
+});
+
+test('lite-media-draft voice sync redacts secrets, strips raw log bodies, and adds [chat-sync] prefix [AC:realtime-agent-v2#AC-7]', () => {
+  const secretLog = [
+    '2026-12-18 INFO starting deploy',
+    'Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload123.signature456',
+    'OPENAI_API_KEY=sk-proj-secretValue9876543210',
+    'api_key=rawApiKeySecret123',
+    'token=sessionTokenSecret456',
+    'db_password="SuperSecretPassword!99"',
+    'url=https://admin:hunter2pass@internal.example.test/hook?token=urlTok999&api_key=urlKey888',
+    'TRAILING_RAW_LOG_SENTINEL_MUST_NOT_LEAK_TO_VOICE_MODEL_'.repeat(6),
+  ].join('\n');
+
+  const redacted = redactVoiceSyncText(secretLog);
+  for (const leaked of [
+    'eyJhbGciOiJIUzI1NiJ9',
+    'sk-proj-secretValue9876543210',
+    'rawApiKeySecret123',
+    'sessionTokenSecret456',
+    'SuperSecretPassword!99',
+    'hunter2pass',
+    'urlTok999',
+    'urlKey888',
+  ]) {
+    assert.equal(redacted.includes(leaked), false, `must redact ${leaked}`);
+  }
+  assert.match(redacted, /Bearer \[REDACTED\]/);
+  assert.match(redacted, /api_key=\[REDACTED\]/);
+  assert.match(redacted, /token=\[REDACTED\]/);
+  assert.match(redacted, /db_password=\[REDACTED\]/);
+
+  const mergedText = formatLiteSubmitWithTextFiles(
+    'Please inspect deploy failure with sk-live-userKey12345678',
+    [{ id: 'f1', name: 'deploy.log', content: secretLog, sizeBytes: secretLog.length, truncated: false }],
+  );
+  const summary = summarizeLitePayloadForVoice({
+    text: mergedText,
+    images: [{ name: 'screen.png' }],
+  });
+
+  assert.ok(summary.startsWith(`${VOICE_SYNC_PREFIX} `), 'summary must carry [chat-sync] prefix');
+  assert.ok(summary.includes('deploy.log'), 'summary must retain filename');
+  assert.ok(summary.includes('screen.png'), 'summary must retain image filename');
+  assert.equal(summary.includes('sk-live-userKey12345678'), false);
+  assert.equal(summary.includes('sk-proj-secretValue9876543210'), false);
+  assert.equal(summary.includes('rawApiKeySecret123'), false);
+  assert.equal(summary.includes('sessionTokenSecret456'), false);
+  assert.equal(summary.includes('SuperSecretPassword!99'), false);
+  assert.equal(summary.includes('TRAILING_RAW_LOG_SENTINEL'), false, 'raw log body must not be dumped to voice model');
+  assert.ok(summary.length <= 500);
+
+  assert.equal(formatVoiceSyncSummary('   '), '');
+  const formatted = formatVoiceSyncSummary('Check Bearer tok_abc1234567 and password=mySecret99');
+  assert.ok(formatted.startsWith(`${VOICE_SYNC_PREFIX} `));
+  assert.equal(formatted.includes('tok_abc1234567'), false);
+  assert.equal(formatted.includes('mySecret99'), false);
 });

@@ -1,6 +1,6 @@
 'use client';
 
-import { useLayoutEffect, useMemo, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import { feedNearBottom, scrollTopAfterPrepend } from '@/lib/feed-window';
 import { summarizeLitePayloadForVoice } from '@/lib/lite-media-draft';
 import { parseLiteMessages } from '@/lib/lite/message-parts';
@@ -174,29 +174,198 @@ function workspaceModelLocked(workspace: Workspace): boolean {
   return workspace.activeSession?.metadata?.canonicalBotChat === true;
 }
 
-function voiceMatchesCurrentSession(voice: RealtimeVoiceController, sessionId: string | null): boolean {
+type LiteVoiceSyncTarget = Pick<RealtimeVoiceController, 'active' | 'activeSessionId' | 'syncContext'>;
+
+export interface LiteSendSyncObservation {
+  statusBanner: string | null;
+  currentDraftToken: unknown;
+  originDraftToken: unknown;
+  currentSelectionKey: number;
+  originSelectionKey: number;
+  originSessionId: string | null;
+  currentSessionId: string | null;
+  wasSteer: boolean;
+  originStreamGeneration: number;
+  currentStreamGeneration: number;
+  originMessageCount: number;
+  currentMessageCount: number;
+  originLastMessageId: string | null;
+  currentLastMessageId: string | null;
+}
+
+export interface LiteVoiceSubmitWorkspace {
+  selectedSessionId: string | null;
+  selectionKey: number;
+  statusBanner: string | null;
+  draftToken: unknown;
+  isBusy: boolean;
+  liveStream: { generation: number };
+  messages: readonly unknown[];
+  sendPrompt: (payload: LiteSubmitPayload) => Promise<void>;
+}
+
+interface PendingLiteSendSync {
+  summary: string;
+  originDraftToken: unknown;
+  originSelectionKey: number;
+  originSessionId: string | null;
+  wasSteer: boolean;
+  originStreamGeneration: number;
+  originMessageCount: number;
+  originLastMessageId: string | null;
+  settled: boolean;
+}
+
+function lastLiteMessageId(messages: readonly unknown[]): string | null {
+  const last = messages[messages.length - 1] as { id?: unknown } | undefined;
+  return typeof last?.id === 'string' ? last.id : null;
+}
+
+function liteSendSessionDrifted(obs: LiteSendSyncObservation): boolean {
+  if (obs.currentSelectionKey !== obs.originSelectionKey) return true;
+  return obs.originSessionId !== null && obs.currentSessionId !== obs.originSessionId;
+}
+
+function liteSendHasFailureState(obs: LiteSendSyncObservation): boolean {
+  if (obs.statusBanner !== null) return true;
+  if (obs.currentDraftToken !== obs.originDraftToken) return true;
+  return liteSendSessionDrifted(obs);
+}
+
+function liteTurnPersisted(obs: LiteSendSyncObservation): boolean {
+  return obs.currentMessageCount > obs.originMessageCount
+    || obs.currentLastMessageId !== obs.originLastMessageId;
+}
+
+export function isLiteSendConfirmed(obs: LiteSendSyncObservation): boolean {
+  if (liteSendHasFailureState(obs)) return false;
+  if (obs.wasSteer) return obs.currentStreamGeneration === obs.originStreamGeneration;
+  return liteTurnPersisted(obs);
+}
+
+function voiceMatchesCurrentSession(voice: LiteVoiceSyncTarget, sessionId: string | null): boolean {
   if (!voice.active) return false;
   if (!voice.activeSessionId) return true;
   return voice.activeSessionId === sessionId;
 }
 
-function syncLiteVoiceContext(
-  voice: RealtimeVoiceController,
-  sessionId: string | null,
+function buildPendingLiteSend(
+  workspace: LiteVoiceSubmitWorkspace,
+  voice: LiteVoiceSyncTarget,
   payload: LiteSubmitPayload,
-): void {
-  if (!voiceMatchesCurrentSession(voice, sessionId)) return;
+): PendingLiteSendSync | null {
+  if (!voiceMatchesCurrentSession(voice, workspace.selectedSessionId)) return null;
   const summary = summarizeLitePayloadForVoice(payload);
-  if (summary) void voice.syncContext(summary);
+  if (!summary) return null;
+  return {
+    summary,
+    originDraftToken: workspace.draftToken,
+    originSelectionKey: workspace.selectionKey,
+    originSessionId: workspace.selectedSessionId,
+    wasSteer: workspace.isBusy,
+    originStreamGeneration: workspace.liveStream.generation,
+    originMessageCount: workspace.messages.length,
+    originLastMessageId: lastLiteMessageId(workspace.messages),
+    settled: false,
+  };
+}
+
+function drainSettledLiteSends(ref: MutableRefObject<PendingLiteSendSync[]>): PendingLiteSendSync[] {
+  const settled = ref.current.filter((entry) => entry.settled);
+  if (settled.length > 0) ref.current = ref.current.filter((entry) => !entry.settled);
+  return settled;
+}
+
+function buildLiteSendObservation(
+  workspace: LiteVoiceSubmitWorkspace,
+  entry: PendingLiteSendSync,
+): LiteSendSyncObservation {
+  return {
+    statusBanner: workspace.statusBanner,
+    currentDraftToken: workspace.draftToken,
+    originDraftToken: entry.originDraftToken,
+    currentSelectionKey: workspace.selectionKey,
+    originSelectionKey: entry.originSelectionKey,
+    originSessionId: entry.originSessionId,
+    currentSessionId: workspace.selectedSessionId,
+    wasSteer: entry.wasSteer,
+    originStreamGeneration: entry.originStreamGeneration,
+    currentStreamGeneration: workspace.liveStream.generation,
+    originMessageCount: entry.originMessageCount,
+    currentMessageCount: workspace.messages.length,
+    originLastMessageId: entry.originLastMessageId,
+    currentLastMessageId: lastLiteMessageId(workspace.messages),
+  };
+}
+
+function flushLiteSendSyncs(
+  entries: readonly PendingLiteSendSync[],
+  workspace: LiteVoiceSubmitWorkspace,
+  voice: LiteVoiceSyncTarget,
+): void {
+  if (!voiceMatchesCurrentSession(voice, workspace.selectedSessionId)) return;
+  for (const entry of entries) {
+    if (isLiteSendConfirmed(buildLiteSendObservation(workspace, entry))) {
+      void voice.syncContext(entry.summary);
+    }
+  }
+}
+
+async function runLiteSendWithSettle(
+  pendingRef: MutableRefObject<PendingLiteSendSync[]>,
+  entry: PendingLiteSendSync | null,
+  send: () => Promise<void>,
+  bump: () => void,
+): Promise<void> {
+  try {
+    await send();
+  } catch {
+    if (entry) pendingRef.current = pendingRef.current.filter((item) => item !== entry);
+    return;
+  }
+  if (!entry) return;
+  entry.settled = true;
+  bump();
+}
+
+export function useLiteVoiceSubmit(
+  workspace: LiteVoiceSubmitWorkspace,
+  voice: LiteVoiceSyncTarget,
+): (payload: LiteSubmitPayload) => Promise<void> {
+  const pendingRef = useRef<PendingLiteSendSync[]>([]);
+  const latestRef = useRef({ workspace, voice });
+  latestRef.current = { workspace, voice };
+  const [syncTick, setSyncTick] = useState(0);
+  const bump = () => setSyncTick((n) => n + 1);
+  const lastId = lastLiteMessageId(workspace.messages);
+
+  useEffect(() => {
+    const settled = drainSettledLiteSends(pendingRef);
+    if (settled.length === 0) return;
+    flushLiteSendSyncs(settled, latestRef.current.workspace, latestRef.current.voice);
+  }, [
+    syncTick,
+    workspace.selectedSessionId,
+    workspace.selectionKey,
+    workspace.statusBanner,
+    workspace.draftToken,
+    workspace.liveStream.generation,
+    workspace.messages.length,
+    lastId,
+  ]);
+
+  return (payload: LiteSubmitPayload) => {
+    const current = latestRef.current.workspace;
+    const entry = buildPendingLiteSend(current, latestRef.current.voice, payload);
+    if (entry) pendingRef.current.push(entry);
+    return runLiteSendWithSettle(pendingRef, entry, () => current.sendPrompt(payload), bump);
+  };
 }
 
 function WorkspaceComposer({ workspace }: { workspace: Workspace }) {
   const voice = useRealtimeVoiceContext();
+  const handleSubmit = useLiteVoiceSubmit(workspace, voice);
   if (workspace.openingBot) return null;
-  const handleSubmit = (payload: LiteSubmitPayload) => {
-    syncLiteVoiceContext(voice, workspace.selectedSessionId, payload);
-    return workspace.sendPrompt(payload);
-  };
   return (
     <LiteComposer
       useExternalVoiceContext

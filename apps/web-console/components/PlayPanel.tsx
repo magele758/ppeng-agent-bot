@@ -37,6 +37,13 @@ import { RealtimeVoiceFloatingPill } from './RealtimeVoiceFloatingPill';
 import { ChatVoiceTurnOverlay } from './ChatTurns';
 import { readDebugDisplay, subscribeDebugDisplay } from '@/lib/debug-display';
 import type { RealtimeVoiceController } from '@/lib/use-realtime-voice';
+import {
+  formatVoiceSyncSummary,
+  redactVoiceSyncText,
+  summarizeLitePayloadForVoice,
+  VOICE_SYNC_PREFIX,
+} from '@/lib/lite-media-draft';
+import type { PlayStatusMessage } from '@/lib/play-status';
 import { PendingMediaPreviewStrip } from './MediaPartPlayer';
 import { VoiceNoteButton } from './VoiceNoteButton';
 import { visibleFileChipIds } from './ComposerContext';
@@ -630,21 +637,23 @@ function PlayVoiceNoteButton({ chat }: { chat: ReturnType<typeof usePlayChat> })
   );
 }
 
+type PlayVoiceSyncController = Pick<RealtimeVoiceController, 'active' | 'activeSessionId' | 'syncContext'>;
+
 function isCallForSession(activeSessionId: string | null, sessionId: string | null): boolean {
   if (!activeSessionId || !sessionId) return false;
   return activeSessionId === sessionId;
 }
 
 function activeVoiceForSession(
-  voice: RealtimeVoiceController | null,
+  voice: PlayVoiceSyncController | null,
   sessionId: string | null
-): RealtimeVoiceController | null {
+): PlayVoiceSyncController | null {
   if (!voice || !voice.active) return null;
   return isCallForSession(voice.activeSessionId, sessionId) ? voice : null;
 }
 
 function syncVoiceContextIfActive(
-  voice: RealtimeVoiceController | null,
+  voice: PlayVoiceSyncController | null,
   sessionId: string | null,
   summary: string
 ): void {
@@ -653,17 +662,23 @@ function syncVoiceContextIfActive(
   void live.syncContext(summary);
 }
 
-function truncateVoiceSnippet(text: string, maxLen = 400): string {
+function truncateVoiceSnippet(text: string, maxLen = 360): string {
   const clean = text.trim();
   if (clean.length <= maxLen) return clean;
   return `${clean.slice(0, maxLen)}…`;
+}
+
+function summarizePlayTextBody(text: string): string {
+  const summarized = summarizeLitePayloadForVoice({ text, images: [] });
+  if (!summarized) return '';
+  return truncateVoiceSnippet(summarized.slice(VOICE_SYNC_PREFIX.length).trim());
 }
 
 function formatAttachmentNames(
   ids: readonly string[],
   labels: Readonly<Record<string, string>>
 ): string {
-  return ids.slice(0, 5).map((id) => labels[id] ?? id).join(', ');
+  return ids.slice(0, 5).map((id) => redactVoiceSyncText(labels[id] ?? id)).join(', ');
 }
 
 function formatImageCountTag(imageCount: number): string {
@@ -671,42 +686,311 @@ function formatImageCountTag(imageCount: number): string {
   return `User attached ${imageCount} image(s)`;
 }
 
+function taggedPlaySegment(prefix: string, value: string): string {
+  return value ? `${prefix}${value}` : '';
+}
+
 function canSyncPlaySend(unavailable: boolean, running: boolean, steerDisabled: boolean): boolean {
   if (unavailable) return false;
   return !(running && steerDisabled);
 }
 
-function summarizePlayTextSend(
+export function summarizePlayTextSend(
   text: string,
   pendingAttachmentIds: readonly string[],
   attachmentLabels: Readonly<Record<string, string>>,
   pendingImageCount = 0
 ): string {
-  const parts: string[] = [];
-  const snippet = truncateVoiceSnippet(text);
-  if (snippet) parts.push(`User sent text in chat: ${snippet}`);
-  const files = formatAttachmentNames(pendingAttachmentIds, attachmentLabels);
-  if (files) parts.push(`User attached files: ${files}`);
-  const images = formatImageCountTag(pendingImageCount);
-  if (images) parts.push(images);
-  return parts.join('\n');
+  const parts = [
+    taggedPlaySegment('User sent text in chat: ', summarizePlayTextBody(text)),
+    taggedPlaySegment('User attached files: ', formatAttachmentNames(pendingAttachmentIds, attachmentLabels)),
+    formatImageCountTag(pendingImageCount),
+  ].filter(Boolean);
+  return formatVoiceSyncSummary(parts.join(' · '));
 }
 
 function fileLabel(file: File): string {
   return file.name || file.type || 'file';
 }
 
-function summarizePlayFiles(files: FileList | readonly File[]): string {
+export function summarizePlayFiles(files: FileList | readonly File[]): string {
   const list = Array.from(files);
   if (list.length === 0) return '';
-  const names = list.slice(0, 5).map(fileLabel).join(', ');
-  return `User uploaded file(s) in chat: ${names}`;
+  const names = list.slice(0, 5).map((file) => redactVoiceSyncText(fileLabel(file))).join(', ');
+  return formatVoiceSyncSummary(`User uploaded file(s) in chat: ${names}`);
 }
 
-function summarizePlayUrl(url: string): string {
+export function summarizePlayUrl(url: string): string {
   const trimmed = url.trim();
   if (!trimmed) return '';
-  return `User attached URL in chat: ${trimmed}`;
+  return formatVoiceSyncSummary(`User attached URL in chat: ${trimmed}`);
+}
+
+export interface PlayFileUploadSyncArgs {
+  files: FileList | readonly File[];
+  sessionId: string | null;
+  voice?: PlayVoiceSyncController | null;
+  getVoice?: () => PlayVoiceSyncController | null;
+  getSessionId?: () => string | null;
+  upload: (files: File[]) => Promise<boolean | undefined>;
+}
+
+async function awaitPlayUploadSuccess(
+  upload: (files: File[]) => Promise<boolean | undefined>,
+  files: File[]
+): Promise<boolean> {
+  try {
+    return (await upload(files)) === true;
+  } catch {
+    return false;
+  }
+}
+
+function resolvedUploadSessionId(args: PlayFileUploadSyncArgs): string | null {
+  const current = args.getSessionId ? args.getSessionId() : args.sessionId;
+  if (args.sessionId !== null && current !== args.sessionId) return null;
+  return current;
+}
+
+function resolvedUploadVoice(args: PlayFileUploadSyncArgs): PlayVoiceSyncController | null {
+  if (args.getVoice) return args.getVoice();
+  return args.voice ?? null;
+}
+
+export async function runPlayFileUploadWithVoiceSync(args: PlayFileUploadSyncArgs): Promise<boolean> {
+  const fileList = Array.from(args.files);
+  const summary = summarizePlayFiles(fileList);
+  if (!(await awaitPlayUploadSuccess(args.upload, fileList))) return false;
+  const targetSessionId = resolvedUploadSessionId(args);
+  syncVoiceContextIfActive(resolvedUploadVoice(args), targetSessionId, summary);
+  return targetSessionId !== null;
+}
+
+export interface PlaySendSyncObservation {
+  sessionId: string | null;
+  expectedSessionId: string | null;
+  playStatus: PlayStatusMessage;
+  prevStatus: PlayStatusMessage;
+  messageCount: number;
+  prevMessageCount: number;
+}
+
+export interface PlayUrlFetchSyncObservation {
+  sessionId: string | null;
+  expectedSessionId: string | null;
+  playStatus: PlayStatusMessage;
+  prevStatus: PlayStatusMessage;
+  attachmentCount: number;
+  prevAttachmentCount: number;
+  imageCount: number;
+  prevImageCount: number;
+}
+
+function hasFreshOkStatus(current: PlayStatusMessage, prev: PlayStatusMessage): boolean {
+  return current !== prev && current.ok === true;
+}
+
+function playAttachmentsGrew(obs: PlayUrlFetchSyncObservation): boolean {
+  return obs.attachmentCount > obs.prevAttachmentCount || obs.imageCount > obs.prevImageCount;
+}
+
+export function isPlaySendConfirmed(obs: PlaySendSyncObservation): boolean {
+  if (obs.sessionId !== obs.expectedSessionId || obs.playStatus.err === true) return false;
+  return hasFreshOkStatus(obs.playStatus, obs.prevStatus) || obs.messageCount > obs.prevMessageCount;
+}
+
+export function isPlayUrlFetchConfirmed(obs: PlayUrlFetchSyncObservation): boolean {
+  if (obs.sessionId !== obs.expectedSessionId || obs.playStatus.err === true) return false;
+  return hasFreshOkStatus(obs.playStatus, obs.prevStatus) || playAttachmentsGrew(obs);
+}
+
+export interface PlayVoiceSyncChat {
+  composerUnavailable: boolean;
+  playInput: string;
+  imageUrlInput: string;
+  playStatus: PlayStatusMessage;
+  sessionMessages: readonly unknown[];
+  pendingAttachmentIds: readonly string[];
+  attachmentLabels: Readonly<Record<string, string>>;
+  pendingImageAssetIds: readonly string[];
+  sendPlayMessage: () => Promise<void>;
+  handleFileUpload: (files: FileList | File[]) => Promise<boolean | undefined>;
+  handleUrlFetch: () => Promise<void>;
+}
+
+export interface PlayVoiceSyncInput {
+  chat: PlayVoiceSyncChat;
+  voiceRef: { readonly current: PlayVoiceSyncController | null };
+  selectedSessionId: string | null;
+  chatRunning: boolean;
+  steerDisabled: boolean;
+}
+
+interface PendingPlaySendSync {
+  summary: string;
+  expectedSessionId: string | null;
+  prevStatus: PlayStatusMessage;
+  prevMessageCount: number;
+  settled: boolean;
+}
+
+interface PendingPlayUrlSync {
+  summary: string;
+  expectedSessionId: string | null;
+  prevStatus: PlayStatusMessage;
+  prevAttachmentCount: number;
+  prevImageCount: number;
+  settled: boolean;
+}
+
+function armPendingEntry<T>(ref: MutableRefObject<T[]>, entry: T | null): T | null {
+  if (entry) ref.current.push(entry);
+  return entry;
+}
+
+function removePendingEntry<T>(ref: MutableRefObject<T[]>, entry: T): void {
+  ref.current = ref.current.filter((item) => item !== entry);
+}
+
+function drainSettledEntries<T extends { settled: boolean }>(ref: MutableRefObject<T[]>): T[] {
+  const settled = ref.current.filter((entry) => entry.settled);
+  if (settled.length > 0) ref.current = ref.current.filter((entry) => !entry.settled);
+  return settled;
+}
+
+async function settlePendingPlayAction<T extends { settled: boolean }>(
+  ref: MutableRefObject<T[]>,
+  entry: T | null,
+  action: () => Promise<void>,
+  bump: () => void
+): Promise<void> {
+  try {
+    await action();
+  } catch {
+    if (entry) removePendingEntry(ref, entry);
+    return;
+  }
+  if (!entry) return;
+  entry.settled = true;
+  bump();
+}
+
+function createPendingPlaySend(input: PlayVoiceSyncInput): PendingPlaySendSync | null {
+  const { chat, selectedSessionId, chatRunning, steerDisabled } = input;
+  if (!activeVoiceForSession(input.voiceRef.current, selectedSessionId)) return null;
+  if (!canSyncPlaySend(chat.composerUnavailable, chatRunning, steerDisabled)) return null;
+  const summary = summarizePlayTextSend(
+    chat.playInput,
+    chat.pendingAttachmentIds,
+    chat.attachmentLabels,
+    chat.pendingImageAssetIds.length
+  );
+  if (!summary) return null;
+  return {
+    summary,
+    expectedSessionId: selectedSessionId,
+    prevStatus: chat.playStatus,
+    prevMessageCount: chat.sessionMessages.length,
+    settled: false,
+  };
+}
+
+function createPendingPlayUrl(input: PlayVoiceSyncInput): PendingPlayUrlSync | null {
+  const { chat, selectedSessionId } = input;
+  if (!activeVoiceForSession(input.voiceRef.current, selectedSessionId)) return null;
+  const summary = summarizePlayUrl(chat.imageUrlInput);
+  if (!summary) return null;
+  return {
+    summary,
+    expectedSessionId: selectedSessionId,
+    prevStatus: chat.playStatus,
+    prevAttachmentCount: chat.pendingAttachmentIds.length,
+    prevImageCount: chat.pendingImageAssetIds.length,
+    settled: false,
+  };
+}
+
+function flushPlaySendSyncs(
+  entries: readonly PendingPlaySendSync[],
+  input: PlayVoiceSyncInput
+): void {
+  for (const entry of entries) {
+    const confirmed = isPlaySendConfirmed({
+      sessionId: input.selectedSessionId,
+      expectedSessionId: entry.expectedSessionId,
+      playStatus: input.chat.playStatus,
+      prevStatus: entry.prevStatus,
+      messageCount: input.chat.sessionMessages.length,
+      prevMessageCount: entry.prevMessageCount,
+    });
+    if (confirmed) syncVoiceContextIfActive(input.voiceRef.current, input.selectedSessionId, entry.summary);
+  }
+}
+
+function flushPlayUrlSyncs(
+  entries: readonly PendingPlayUrlSync[],
+  input: PlayVoiceSyncInput
+): void {
+  for (const entry of entries) {
+    const confirmed = isPlayUrlFetchConfirmed({
+      sessionId: input.selectedSessionId,
+      expectedSessionId: entry.expectedSessionId,
+      playStatus: input.chat.playStatus,
+      prevStatus: entry.prevStatus,
+      attachmentCount: input.chat.pendingAttachmentIds.length,
+      prevAttachmentCount: entry.prevAttachmentCount,
+      imageCount: input.chat.pendingImageAssetIds.length,
+      prevImageCount: entry.prevImageCount,
+    });
+    if (confirmed) syncVoiceContextIfActive(input.voiceRef.current, input.selectedSessionId, entry.summary);
+  }
+}
+
+export function usePlayVoiceSync(input: PlayVoiceSyncInput) {
+  const latestRef = useRef(input);
+  latestRef.current = input;
+  const pendingSendsRef = useRef<PendingPlaySendSync[]>([]);
+  const pendingUrlsRef = useRef<PendingPlayUrlSync[]>([]);
+  const [syncTick, setSyncTick] = useState(0);
+  const bump = () => setSyncTick((n) => n + 1);
+
+  useEffect(() => {
+    const current = latestRef.current;
+    flushPlaySendSyncs(drainSettledEntries(pendingSendsRef), current);
+    flushPlayUrlSyncs(drainSettledEntries(pendingUrlsRef), current);
+  }, [
+    syncTick,
+    input.selectedSessionId,
+    input.chat.playStatus,
+    input.chat.sessionMessages.length,
+    input.chat.pendingAttachmentIds.length,
+    input.chat.pendingImageAssetIds.length,
+  ]);
+
+  const sendPlayMessageWithVoice = () => {
+    const current = latestRef.current;
+    const entry = armPendingEntry(pendingSendsRef, createPendingPlaySend(current));
+    void settlePendingPlayAction(pendingSendsRef, entry, () => current.chat.sendPlayMessage(), bump);
+  };
+
+  const uploadFilesWithVoice = (files: FileList | File[]) => {
+    const current = latestRef.current;
+    void runPlayFileUploadWithVoiceSync({
+      files,
+      sessionId: current.selectedSessionId,
+      getSessionId: () => latestRef.current.selectedSessionId,
+      getVoice: () => latestRef.current.voiceRef.current,
+      upload: (list) => current.chat.handleFileUpload(list),
+    });
+  };
+
+  const fetchUrlWithVoice = () => {
+    const current = latestRef.current;
+    const entry = armPendingEntry(pendingUrlsRef, createPendingPlayUrl(current));
+    void settlePendingPlayAction(pendingUrlsRef, entry, () => current.chat.handleUrlFetch(), bump);
+  };
+
+  return { sendPlayMessageWithVoice, uploadFilesWithVoice, fetchUrlWithVoice };
 }
 
 function parentChatFaceMood(workMood: string, live: boolean, segments: readonly { kind: string }[] | undefined) {
@@ -926,31 +1210,13 @@ export function PlayPanel({
     }, COMPOSITION_ENTER_GUARD_MS);
   };
 
-  const sendPlayMessageWithVoice = () => {
-    if (canSyncPlaySend(chat.composerUnavailable, chatRunning, steerDisabled)) {
-      syncVoiceContextIfActive(
-        voiceRef.current,
-        selectedSessionId,
-        summarizePlayTextSend(
-          chat.playInput,
-          chat.pendingAttachmentIds,
-          chat.attachmentLabels,
-          chat.pendingImageAssetIds.length
-        )
-      );
-    }
-    void chat.sendPlayMessage();
-  };
-
-  const uploadFilesWithVoice = (files: FileList | File[]) => {
-    syncVoiceContextIfActive(voiceRef.current, selectedSessionId, summarizePlayFiles(files));
-    void chat.handleFileUpload(files);
-  };
-
-  const fetchUrlWithVoice = () => {
-    syncVoiceContextIfActive(voiceRef.current, selectedSessionId, summarizePlayUrl(chat.imageUrlInput));
-    void chat.handleUrlFetch();
-  };
+  const { sendPlayMessageWithVoice, uploadFilesWithVoice, fetchUrlWithVoice } = usePlayVoiceSync({
+    chat,
+    voiceRef,
+    selectedSessionId,
+    chatRunning,
+    steerDisabled,
+  });
 
   const returnToVoiceCall = (callSessionId: string) => {
     navigateBackToVoiceCall({
