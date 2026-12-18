@@ -1,4 +1,5 @@
 import { roomAttachmentUrl } from '../../lib/api.ts';
+import { roomComposerDisabled } from '../../lib/group-chat-view.ts';
 import { chatImageSrc } from '../../lib/chat-images.ts';
 import { pastedComposerFiles, type PastedDataLike } from '../../lib/composer-paste.ts';
 import { classifyFileMediaKind, isAcceptedMediaFile } from '../../lib/media-utils.ts';
@@ -53,7 +54,23 @@ export function groupComposerLocked(room: { status: string } | null, busy: boole
 
 export function groupSendBlocked(busy: boolean, items: readonly { attachmentId?: string }[]): boolean {
   if (busy) return true;
+  return roomMediaUploading(items);
+}
+
+export function roomMediaUploading(items: readonly { attachmentId?: string }[]): boolean {
   return items.some((item) => !item.attachmentId);
+}
+
+export function groupComposerSendDisabled(
+  room: { status: string } | null,
+  busy: boolean,
+  text: string,
+  contextCount: number,
+  items: readonly { attachmentId?: string }[],
+  uploading: boolean,
+): boolean {
+  if (uploading) return true;
+  return roomComposerDisabled(room, groupSendBlocked(busy, items), text, groupHasExtras(contextCount, items));
 }
 
 export function groupHasExtras(contextCount: number, items: readonly unknown[]): boolean {

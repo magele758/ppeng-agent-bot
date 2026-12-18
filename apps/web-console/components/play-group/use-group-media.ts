@@ -13,6 +13,8 @@ import {
   mediaKindOf,
   metaFromUpload,
   pastedGroupFiles,
+  releaseMediaPreviews,
+  roomMediaUploading,
   stageRoomFile,
   takeRoomMediaFiles,
   type RoomAttachmentMeta,
@@ -28,7 +30,13 @@ export function useGroupMediaDraft(sessionId: string, roomId: string, onError: (
   itemsRef.current = items;
   useEffect(() => {
     generation.current += 1;
+    releaseMediaPreviews(itemsRef.current);
+    itemsRef.current = [];
     setItems([]);
+    return () => {
+      generation.current += 1;
+      releaseMediaPreviews(itemsRef.current);
+    };
   }, [sessionId, roomId]);
   useEffect(() => rememberRoomCatalog(sessionId, setMetas), [sessionId]);
   const addFiles = (files: readonly File[]) => {
@@ -37,6 +45,7 @@ export function useGroupMediaDraft(sessionId: string, roomId: string, onError: (
   return {
     items,
     metas,
+    uploading: roomMediaUploading(items),
     addFiles,
     onDrop: (event: DragEvent<HTMLElement>) => addFiles(mediaFilesFromDrop(event)),
     onPaste: (event: ClipboardEvent<HTMLTextAreaElement>) => acceptGroupPaste(event, addFiles),

@@ -125,6 +125,32 @@ const GroupBubbleMedia = exportOf<React.ComponentType<Record<string, unknown>>>(
   join(here, '../play-group/GroupBubbleMedia.tsx'),
   'GroupBubbleMedia',
 );
+const lastRetryText = exportOf<(messages: readonly LiteMessageView[]) => string>(
+  join(here, 'lite-transcript.ts'),
+  'lastRetryText',
+);
+const liteRetrySubmit = exportOf<(messages: readonly ChatMessage[], requested: string) => LiteSubmitPayload>(
+  join(here, 'lite-transcript.ts'),
+  'liteRetrySubmit',
+);
+const isRetryTarget = exportOf<(view: LiteMessageView, index: number, total: number, retryText: string) => boolean>(
+  join(here, 'lite-transcript.ts'),
+  'isRetryTarget',
+);
+const groupComposerSendDisabled = exportOf<
+  (room: { status: string } | null, busy: boolean, text: string, contextCount: number, items: readonly { attachmentId?: string }[], uploading: boolean) => boolean
+>(join(here, '../play-group/group-media.ts'), 'groupComposerSendDisabled');
+const releaseLiteDrafts = exportOf<(images: readonly { dataUrl?: string }[]) => void>(
+  join(here, 'lite-media-draft.ts'),
+  'releaseLiteDrafts',
+);
+const releaseMediaPreviews = exportOf<(items: readonly { previewUrl?: string }[]) => void>(
+  join(here, '../play-group/group-media.ts'),
+  'releaseMediaPreviews',
+);
+const droppedUploadSettlement = exportOf<
+  (dropped: ReadonlyMap<string, string | undefined>, localId: string) => { accept: boolean; releaseUrl?: string }
+>(join(here, '../useChatAttachments.ts'), 'droppedUploadSettlement');
 
 function png(name: string, bytes: number): File {
   return new File([new Uint8Array(bytes)], name, { type: 'image/png' });
@@ -246,4 +272,66 @@ test(`group chat keeps the room limit and renders bubble media [AC:multimodal-ch
   assert.match(html, /src="\/api\/bot-rooms\/room-1\/attachments\/aud-1"/);
   assert.match(html, /data-testid="media-part-video"/);
   assert.match(html, /src="\/api\/bot-rooms\/room-1\/attachments\/vid-1"/);
+});
+
+test(`retry resends the latest media-only user turn with its asset ids [AC:multimodal-chat-flow#AC-1] [AC:multimodal-chat-flow#AC-3]`, () => {
+  const messages = [{
+    id: 'u-text',
+    role: 'user',
+    parts: [{ type: 'text', text: 'earlier note' }],
+  }, {
+    id: 'a-text',
+    role: 'assistant',
+    parts: [{ type: 'text', text: 'ok' }],
+  }, {
+    id: 'u-media',
+    role: 'user',
+    parts: [
+      { type: 'text', text: '   ', attachmentRefs: [{ id: 'ref-9', name: 'notes.txt' }] },
+      { type: 'image', assetId: 'img-9', mimeType: 'image/png' },
+      { type: 'audio', assetId: 'aud-9', mimeType: 'audio/webm', fileName: 'note.webm' },
+      { type: 'video', assetId: 'vid-9', mimeType: 'video/mp4', fileName: 'clip.mp4' },
+    ],
+  }, {
+    id: 'a-media',
+    role: 'assistant',
+    parts: [{ type: 'text', text: 'seen' }],
+  }] as ChatMessage[];
+  const views = parseLiteMessages(messages);
+  const requested = lastRetryText(views);
+  assert.notEqual(requested, 'earlier note');
+  assert.notEqual(requested, '');
+  assert.equal(isRetryTarget(views[views.length - 1]!, views.length - 1, views.length, requested), true);
+  const payload = liteRetrySubmit(messages, requested);
+  assert.equal(payload.text.trim(), '');
+  assert.deepEqual(payload.images, []);
+  assert.deepEqual(payload.imageAssetIds, ['img-9']);
+  assert.deepEqual(payload.attachmentIds, ['ref-9', 'aud-9', 'vid-9']);
+  assert.deepEqual(liteRetrySubmit([], 'hello starter'), { text: 'hello starter', images: [] });
+});
+
+test(`group Enter stays disabled while an attachment is uploading [AC:multimodal-chat-flow#AC-7]`, () => {
+  const room = { status: 'active' };
+  const pending = [{ id: 'local' }];
+  const ready = [{ attachmentId: 'att-1' }];
+  assert.equal(groupComposerSendDisabled(room, false, 'hello', 0, pending, true), true);
+  assert.equal(groupComposerSendDisabled(room, false, 'hello', 0, pending, false), true);
+  assert.equal(groupComposerSendDisabled(room, false, 'hello', 0, ready, false), false);
+  assert.equal(groupComposerSendDisabled(room, false, '   ', 0, [], false), true);
+});
+
+test(`discarded drafts and a late upload release blob urls [AC:multimodal-chat-flow#AC-1]`, () => {
+  const revoked: string[] = [];
+  const original = URL.revokeObjectURL;
+  URL.revokeObjectURL = (url: string) => { revoked.push(String(url)); };
+  try {
+    releaseLiteDrafts([{ dataUrl: 'blob:lite-draft' }, { dataUrl: 'https://cdn.example/a.png' }]);
+    releaseMediaPreviews([{ previewUrl: 'blob:group-draft' }, { previewUrl: undefined }]);
+    assert.deepEqual(revoked, ['blob:lite-draft', 'blob:group-draft']);
+  } finally {
+    URL.revokeObjectURL = original;
+  }
+  const dropped = new Map<string, string | undefined>([['local-1', 'blob:late']]);
+  assert.deepEqual(droppedUploadSettlement(dropped, 'local-1'), { accept: false, releaseUrl: 'blob:late' });
+  assert.deepEqual(droppedUploadSettlement(dropped, 'kept'), { accept: true });
 });

@@ -24,7 +24,7 @@ import { RowActionMenu } from '../RowActionMenu';
 import { BotFace } from '../BotFace';
 import { useBotWorkStates } from '../bot-work/BotWorkState';
 import { MODEL_PROVIDERS_CHANGED_EVENT } from '@/lib/model-providers';
-import { groupComposerCommand, runGroupComposerCommand, groupMessageMood, roomComposerDisabled, roomHistoryUrl } from '@/lib/group-chat-view';
+import { groupComposerCommand, runGroupComposerCommand, groupMessageMood, roomHistoryUrl } from '@/lib/group-chat-view';
 import { roomTurnNotice } from '@/lib/room-turn-notice';
 import type { RoomModelConfiguration } from '@/lib/room-models';
 import { RoomSharedContextEditor } from './RoomSharedContextEditor';
@@ -51,7 +51,7 @@ import { BotRooms } from '../bot-work/BotRooms';
 import { ComposerContextChips, ComposerMessageContext, ComposerNotice, usePendingComposerContext } from '../ComposerContext';
 import { GroupBubbleMedia } from './GroupBubbleMedia';
 import { GroupMediaControls } from './GroupMediaControls';
-import { catalogFromList, groupAttachmentFields, groupComposerLocked, groupHasExtras, groupSendBlocked, hostUploadSessionId, keepGroupDrag, releaseMediaPreviews, type RoomAttachmentMeta } from './group-media';
+import { catalogFromList, groupAttachmentFields, groupComposerLocked, groupComposerSendDisabled, groupHasExtras, hostUploadSessionId, keepGroupDrag, releaseMediaPreviews, type RoomAttachmentMeta } from './group-media';
 import { useGroupMediaDraft } from './use-group-media';
 import { BotReplyQuoteAction, ComposerReplyQuote, MessageReplyQuote } from '../ReplyQuote';
 import { composerClassName, contextSubmission, contextSourcesBody, contextSourcesForSend } from '@/lib/composer-context';
@@ -392,6 +392,7 @@ export function PlayBotGroupChat({ roomId, bots, onOpenWork }: { roomId: string;
   const mentionKey = mention ? `${mention.start}:${mention.query}` : '';
   const mentionOpen = Boolean(mention && mentionKey !== mentionDismissed && room?.status === 'active' && !busy);
   const activeMention = mentionOptions[Math.min(mentionIndex, Math.max(mentionOptions.length - 1, 0))];
+  const sendDisabled = groupComposerSendDisabled(room, busy, text, pendingContext.length, media.items, media.uploading);
 
 
   const removePendingContext = (id: string) => {
@@ -748,24 +749,22 @@ export function PlayBotGroupChat({ roomId, bots, onOpenWork }: { roomId: string;
                 if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Enter' || event.key === 'Escape') return;
                 syncCaret(event.currentTarget);
               }}
-              onKeyDown={(event) => {
-                const command = groupComposerCommand(event.key, event.shiftKey, event.nativeEvent.isComposing || event.keyCode === 229, mentionOpen, mentionOptions.length, !!activeMention);
-                if (command === 'none') return;
-                event.preventDefault();
-                runGroupComposerCommand(command, {
-                  next: () => setMentionIndex(index => (index + 1) % mentionOptions.length),
-                  previous: () => setMentionIndex(index => (index - 1 + mentionOptions.length) % mentionOptions.length),
-                  dismiss: () => setMentionDismissed(mentionKey),
-                  choose: () => chooseMention(activeMention!.insert),
-                  send: () => event.currentTarget.form?.requestSubmit()
-                });
-              }}
+              onKeyDown={(event) => onGroupComposerKey(event, {
+                mentionOpen,
+                optionCount: mentionOptions.length,
+                hasActiveMention: !!activeMention,
+                blocked: sendDisabled,
+                next: () => setMentionIndex(index => (index + 1) % mentionOptions.length),
+                previous: () => setMentionIndex(index => (index - 1 + mentionOptions.length) % mentionOptions.length),
+                dismiss: () => setMentionDismissed(mentionKey),
+                choose: () => chooseMention(activeMention!.insert),
+              })}
             />
             <button
               type="submit"
               className="btn btn-primary btn-sm"
               data-testid="play-group-send"
-              disabled={roomComposerDisabled(room, groupSendBlocked(busy, media.items), text, groupHasExtras(pendingContext.length, media.items))}
+              disabled={sendDisabled}
             >
               {busy ? t('play.group.sending') : t('play.group.send')}
             </button>
@@ -777,4 +776,54 @@ export function PlayBotGroupChat({ roomId, bots, onOpenWork }: { roomId: string;
       </div>
     </div>
   );
+}
+
+type GroupKeyEvent = {
+  key: string;
+  shiftKey: boolean;
+  keyCode: number;
+  preventDefault(): void;
+  nativeEvent: { isComposing?: boolean };
+  currentTarget: { form?: { requestSubmit(): void } | null };
+};
+
+function groupKeyComposing(event: GroupKeyEvent): boolean {
+  return Boolean(event.nativeEvent.isComposing) || event.keyCode === 229;
+}
+
+function holdGroupEnter(command: string, blocked: boolean): boolean {
+  return command === 'send' && blocked;
+}
+
+function onGroupComposerKey(
+  event: GroupKeyEvent,
+  input: {
+    mentionOpen: boolean;
+    optionCount: number;
+    hasActiveMention: boolean;
+    blocked: boolean;
+    next: () => void;
+    previous: () => void;
+    dismiss: () => void;
+    choose: () => void;
+  },
+): void {
+  const command = groupComposerCommand(
+    event.key,
+    event.shiftKey,
+    groupKeyComposing(event),
+    input.mentionOpen,
+    input.optionCount,
+    input.hasActiveMention,
+  );
+  if (command === 'none') return;
+  event.preventDefault();
+  if (holdGroupEnter(command, input.blocked)) return;
+  runGroupComposerCommand(command, {
+    next: input.next,
+    previous: input.previous,
+    dismiss: input.dismiss,
+    choose: input.choose,
+    send: () => event.currentTarget.form?.requestSubmit(),
+  });
 }

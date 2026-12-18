@@ -91,6 +91,54 @@ test(`stop yields a voice-note file and cancel drops it [AC:multimodal-chat-flow
   assert.equal(rec.getState().recording, false);
 });
 
+test(`cancel during getUserMedia releases both tracks and does not start [AC:multimodal-chat-flow#AC-3]`, async () => {
+  let resolveMic: (stream: RecorderStream) => void = () => {};
+  const mic = new Promise<RecorderStream>((resolve) => {
+    resolveMic = resolve;
+  });
+  const stopped: string[] = [];
+  const tracks = [
+    { stop: () => stopped.push('a') },
+    { stop: () => stopped.push('b') },
+  ];
+  const stream: RecorderStream = { getTracks: () => tracks };
+  let created = 0;
+  let started = 0;
+  let armed = 0;
+  const host: VoiceRecorderHost = {
+    supported: true,
+    isTypeSupported: () => true,
+    getUserMedia: () => mic,
+    createRecorder: () => {
+      created += 1;
+      const recorder: RecorderLike = {
+        state: 'inactive',
+        ondataavailable: null,
+        onstop: null,
+        start() { started += 1; },
+        stop() {},
+      };
+      return recorder;
+    },
+    now: () => 0,
+    schedule: () => {
+      armed += 1;
+      return () => {};
+    },
+  };
+  const rec = createVoiceRecorder(host);
+  const pending = rec.start();
+  rec.cancel();
+  resolveMic(stream);
+  await pending;
+  assert.deepEqual(stopped, ['a', 'b']);
+  assert.equal(created, 0);
+  assert.equal(started, 0);
+  assert.equal(armed, 0);
+  assert.equal(rec.getState().recording, false);
+  assert.equal(rec.getState().error, null);
+});
+
 test(`missing mime or microphone surfaces mic_unavailable [AC:multimodal-chat-flow#AC-1] [AC:multimodal-chat-flow#AC-3] [AC:multimodal-chat-flow#AC-8]`, async () => {
   const denied = createVoiceRecorder(fakeHost('audio/ogg', true).host);
   await denied.start();

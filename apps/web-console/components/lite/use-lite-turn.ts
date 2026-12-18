@@ -25,6 +25,7 @@ import {
   readLiteTurnStream,
   steerLiteBody,
   uploadLiteTurnImages,
+  type LiteUploadedMedia,
 } from './lite-turn-request';
 
 export interface LiteTurnOptions {
@@ -142,7 +143,42 @@ async function sendLitePrompt(runtime: TurnRuntime, payload: LiteSubmitPayload):
 }
 
 function emptyLitePrompt(payload: LiteSubmitPayload): boolean {
-  return !payload.text.trim() && payload.images.length === 0;
+  return !litePromptHasContent(payload);
+}
+
+function litePromptHasContent(payload: LiteSubmitPayload): boolean {
+  if (payload.text.trim()) return true;
+  if (payload.images.length > 0) return true;
+  return hasStoredId(payload.imageAssetIds) || hasStoredId(payload.attachmentIds);
+}
+
+function hasStoredId(ids: readonly string[] | undefined): boolean {
+  return joinIds(ids).length > 0;
+}
+
+function mergeUploadedIds(uploaded: LiteUploadedMedia, payload: LiteSubmitPayload): LiteUploadedMedia {
+  return {
+    imageAssetIds: joinIds(uploaded.imageAssetIds, payload.imageAssetIds),
+    attachmentIds: joinIds(uploaded.attachmentIds, payload.attachmentIds),
+  };
+}
+
+function joinIds(...groups: Array<readonly string[] | undefined>): string[] {
+  return uniqueTrimmed(groups.flatMap((ids) => ids ?? []));
+}
+
+function uniqueTrimmed(ids: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const id of ids) pushTrimmedId(seen, out, id);
+  return out;
+}
+
+function pushTrimmedId(seen: Set<string>, out: string[], id: string): void {
+  const trimmed = id.trim();
+  if (!trimmed || seen.has(trimmed)) return;
+  seen.add(trimmed);
+  out.push(trimmed);
 }
 
 function shouldSteerPrompt(runtime: TurnRuntime): boolean {
@@ -255,7 +291,7 @@ async function prepareLiteTurn(
   const uploaded = await uploadLiteTurnImages(sessionId, payload.images, attempt.abort.signal);
   assertTurnActive(runtime, attempt);
   attempt.posted = true;
-  const response = await openLiteTurnStream(sessionId, payload.text.trim(), uploaded, attempt.abort.signal);
+  const response = await openLiteTurnStream(sessionId, payload.text.trim(), mergeUploadedIds(uploaded, payload), attempt.abort.signal);
   attempt.connected = true;
   runtime.pendingDraft.current = null;
   return response;
@@ -413,7 +449,7 @@ async function sendLiteSteer(
   if (!steerTurnCurrent(runtime, generation, sessionId)) return;
   const uploaded = await uploadLiteTurnImages(sessionId, payload.images, runtime.active.current?.attempt.abort.signal);
   if (!steerTurnCurrent(runtime, generation, sessionId)) return;
-  await steerLiteSession(sessionId, steerLiteBody(payload.text.trim(), uploaded));
+  await steerLiteSession(sessionId, steerLiteBody(payload.text.trim(), mergeUploadedIds(uploaded, payload)));
   runtime.pendingDraft.current = null;
   if (steerTurnCurrent(runtime, generation, sessionId)) runtime.options.onActivity(sessionId);
 }

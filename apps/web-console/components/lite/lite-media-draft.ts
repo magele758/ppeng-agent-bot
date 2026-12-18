@@ -130,6 +130,10 @@ export function releasePreviewUrl(url: string | undefined): void {
   URL.revokeObjectURL(url);
 }
 
+export function releaseLiteDrafts(images: readonly { dataUrl?: string }[]): void {
+  for (const image of images) releasePreviewUrl(image.dataUrl);
+}
+
 function canPreview(kind: string): boolean {
   return kind === 'image' || kind === 'video';
 }

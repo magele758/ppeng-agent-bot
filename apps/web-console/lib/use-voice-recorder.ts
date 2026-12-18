@@ -169,6 +169,11 @@ export function createVoiceRecorder(host: VoiceRecorderHost): VoiceRecorderContr
     discardStop();
   }
 
+  function failStartUnlessCancelled(token: number): void {
+    if (token !== generation) return;
+    failStart();
+  }
+
   function armTimer(startedAt: number): void {
     if (stopTimer) stopTimer();
     stopTimer = host.schedule(() => {
@@ -178,7 +183,13 @@ export function createVoiceRecorder(host: VoiceRecorderHost): VoiceRecorderContr
   }
 
   async function openRecorder(chosen: string): Promise<void> {
-    stream = await host.getUserMedia();
+    const token = generation;
+    const opened = await host.getUserMedia();
+    if (token !== generation) {
+      releaseStream(opened);
+      return;
+    }
+    stream = opened;
     mime = chosen;
     chunks = [];
     recorder = host.createRecorder(stream, chosen);
@@ -207,6 +218,7 @@ export function createVoiceRecorder(host: VoiceRecorderHost): VoiceRecorderContr
   }
 
   async function start(): Promise<void> {
+    const token = generation;
     if (recording || opening) return;
     opening = true;
     error = null;
@@ -218,7 +230,7 @@ export function createVoiceRecorder(host: VoiceRecorderHost): VoiceRecorderContr
       }
       await openRecorder(chosen);
     } catch {
-      failStart();
+      failStartUnlessCancelled(token);
     } finally {
       opening = false;
     }

@@ -14,6 +14,7 @@ import { useLiteChrome } from './use-lite-chrome';
 import { useLiteOverview } from './use-lite-overview';
 import { useLiteTranscript } from './use-lite-transcript';
 import { nextDraftToken, type LiteDraftToken } from './lite-media-draft';
+import { liteRetrySubmit } from './lite-transcript';
 import { useLiteTurn } from './use-lite-turn';
 
 const POLL_INTERVAL_MS = 3_000;
@@ -132,7 +133,7 @@ export function useLiteWorkspace(): WorkspaceController {
     loadOlderMessages: () => transcript.loadOlder().catch(() => onError('lite.errorLoadFailed')),
     sendPrompt,
     stopGeneration: turn.stopGeneration,
-    retryLastPrompt: (text) => sendPrompt({ text, images: [] }),
+    retryLastPrompt: (text) => sendPrompt(liteRetrySubmit(selection.transcript.detail?.messages ?? [], text)),
     selectModel: model.select,
     decideApproval,
   };
