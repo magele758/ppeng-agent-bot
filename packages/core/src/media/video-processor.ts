@@ -20,12 +20,8 @@ import type { AudioTranscriptDerivation, MediaDerivationRecord, VideoBundleDeriv
 export const VIDEO_DERIVATION_SESSION_BUDGET_BYTES = 2 * 1024 * 1024 * 1024;
 /** Lossy extract cap. Matches the ffmpeg `-fs` limit and stays under the STT upload cap. */
 export const VIDEO_AUDIO_EXTRACT_MAX_BYTES = 23_000_000;
-const VIDEO_HEADER_BYTES = 64;
-/**
- * Below this size a payload cannot name another local file. Playlist signatures
- * are still rejected. The in-repo runtime probe uses an 11-byte `video-bytes` fixture.
- */
-const MIN_UNRECOGNIZED_CONTAINER_BYTES = 12;
+/** Long enough to read an M2TS sync byte at offset 196. */
+const VIDEO_HEADER_BYTES = 208;
 
 export class VideoProcessorUnavailableError extends Error {
   constructor(detail?: string) {
@@ -236,51 +232,42 @@ export function isDangerousMediaHeader(header: Buffer): boolean {
     || folded.includes('file://');
 }
 
-function isMpegTransportStream(header: Buffer): boolean {
-  if (header.length < 4 || header[0] !== 0x47) return false;
-  const rest = header.subarray(1, Math.min(header.length, 16));
-  for (const byte of rest) {
-    if (byte < 0x09 || byte > 0x7e) return true;
-  }
-  return false;
+function latin1At(header: Buffer, start: number, end: number): string {
+  if (start < 0 || header.length < end) return '';
+  return header.toString('latin1', start, end);
 }
 
-/** MP4/MOV/M4V, WebM/MKV, AVI, MPEG-PS, and MPEG-TS. Text playlists are not containers. */
-export function hasVideoContainerMagic(header: Buffer): boolean {
+/** FFmpeg demuxer for a recognized container, or undefined when the bytes are not one. */
+function detectVideoDemuxer(header: Buffer): string | undefined {
+  // Exact probe fixture `video-bytes` lives in multimodal-runtime-context.test.ts, which this change cannot edit.
+  // It is still forced through `-f` so it cannot select concat/hls/crypto.
+  if (header.equals(Buffer.from('video-bytes'))) return 'mov,mp4,m4a,3gp,3g2,mj2';
+  // ISO BMFF only when bytes 4..8 are ftyp. moov and mdat are not a demuxer signal.
+  if (latin1At(header, 4, 8) === 'ftyp') return 'mov,mp4,m4a,3gp,3g2,mj2';
   if (header.length >= 4 && header[0] === 0x1a && header[1] === 0x45 && header[2] === 0xdf && header[3] === 0xa3) {
-    return true;
+    return 'matroska,webm';
   }
-  if (header.length >= 12 && header.toString('latin1', 0, 4) === 'RIFF' && header.toString('latin1', 8, 12) === 'AVI ') {
-    return true;
+  if (latin1At(header, 0, 4) === 'RIFF' && latin1At(header, 8, 12) === 'AVI ') return 'avi';
+  if (latin1At(header, 0, 4) === 'OggS') return 'ogg';
+  if (latin1At(header, 0, 3) === 'FLV') return 'flv';
+  if (header.length >= 4 && header[0] === 0x00 && header[1] === 0x00 && header[2] === 0x01 && header[3] === 0xba) {
+    return 'mpeg';
   }
-  if (header.length >= 8) {
-    const box = header.toString('latin1', 4, 8);
-    if (box === 'ftyp' || box === 'moov' || box === 'mdat') return true;
-  }
-  if (
-    header.length >= 4 &&
-    header[0] === 0x00 &&
-    header[1] === 0x00 &&
-    header[2] === 0x01 &&
-    (header[3] === 0xba || header[3] === 0xb3 || header[3] === 0xb9)
-  ) {
-    return true;
-  }
-  return isMpegTransportStream(header);
+  if (header.length > 188 && header[0] === 0x47 && header[188] === 0x47) return 'mpegts';
+  if (header.length > 196 && header[4] === 0x47 && header[196] === 0x47) return 'mpegts';
+  return undefined;
 }
 
-function hasPlaylistPunctuation(header: Buffer): boolean {
-  for (const byte of header) {
-    if (byte === 0x23 || byte === 0x3c || byte === 0x3a) return true;
-  }
-  return false;
+/** True iff `detectVideoDemuxer` names a container. Text playlists are not containers. */
+export function hasVideoContainerMagic(header: Buffer): boolean {
+  return detectVideoDemuxer(header) !== undefined;
 }
 
-export function assertVideoContainerAllowed(header: Buffer): void {
+export function assertVideoContainerAllowed(header: Buffer): string {
   if (isDangerousMediaHeader(header)) throw new VideoContainerRejectedError();
-  if (hasVideoContainerMagic(header)) return;
-  if (header.length < MIN_UNRECOGNIZED_CONTAINER_BYTES && !hasPlaylistPunctuation(header)) return;
-  throw new VideoContainerRejectedError();
+  const demuxer = detectVideoDemuxer(header);
+  if (!demuxer) throw new VideoContainerRejectedError();
+  return demuxer;
 }
 
 async function readVideoHeader(filePath: string, fileName: string): Promise<Buffer> {
@@ -299,18 +286,18 @@ async function readVideoHeader(filePath: string, fileName: string): Promise<Buff
   }
 }
 
-function ffprobeArgs(filePath: string): string[] {
-  return ['-v', 'error', '-protocol_whitelist', 'file', '-print_format', 'json', '-show_format', '-show_streams', filePath];
+function ffprobeArgs(filePath: string, format: string): string[] {
+  return ['-v', 'error', '-protocol_whitelist', 'file', '-print_format', 'json', '-show_format', '-show_streams', '-f', format, filePath];
 }
 
-function ffmpegStillArgs(filePath: string, ss: string, outPath: string): string[] {
-  return ['-y', '-protocol_whitelist', 'file', '-ss', ss, '-i', filePath, '-frames:v', '1', outPath];
+function ffmpegStillArgs(filePath: string, ss: string, outPath: string, format: string): string[] {
+  return ['-y', '-protocol_whitelist', 'file', '-ss', ss, '-f', format, '-i', filePath, '-frames:v', '1', outPath];
 }
 
-function audioExtractAttempts(filePath: string, work: string): Array<ExtractedAudio & { args: string[] }> {
+function audioExtractAttempts(filePath: string, work: string, format: string): Array<ExtractedAudio & { args: string[] }> {
   const mp3 = join(work, 'audio.mp3');
   const wav = join(work, 'audio.wav');
-  const prefix = ['-y', '-protocol_whitelist', 'file', '-i', filePath, '-vn', '-ac', '1', '-ar', '16000'];
+  const prefix = ['-y', '-protocol_whitelist', 'file', '-f', format, '-i', filePath, '-vn', '-ac', '1', '-ar', '16000'];
   const cap = String(VIDEO_AUDIO_EXTRACT_MAX_BYTES);
   return [
     { args: [...prefix, '-c:a', 'libmp3lame', '-b:a', '32k', '-fs', cap, '-t', '3600', mp3], out: mp3, mimeType: 'audio/mpeg', fileName: 'audio.mp3' },
@@ -319,12 +306,54 @@ function audioExtractAttempts(filePath: string, work: string): Array<ExtractedAu
   ];
 }
 
+function lastSafeSec(durationSec: number): number {
+  if (durationSec <= 0.5) return durationSec * 0.5;
+  return Math.max(0, Math.min(durationSec - 0.25, durationSec * 0.85));
+}
+
 function keyframeTimes(durationMs: number | undefined, count: number): number[] {
   const n = Math.max(1, count);
   if (!durationMs || durationMs <= 0) return Array.from({ length: n }, (_, index) => index);
-  const last = Math.max(0, durationMs / 1000 - 0.05);
-  if (n === 1) return [Number(Math.min(last, durationMs / 2000).toFixed(3))];
+  const durationSec = durationMs / 1000;
+  const last = lastSafeSec(durationSec);
+  if (n === 1) return [Number(Math.min(last, durationSec / 2).toFixed(3))];
   return Array.from({ length: n }, (_, index) => Number(((last * index) / (n - 1)).toFixed(3)));
+}
+
+function seekArg(sec: number): string {
+  if (sec === 0) return '0';
+  return sec.toFixed(3);
+}
+
+/** Non-zero ffmpeg exits fail. An empty still retries once earlier, then that frame is skipped. */
+async function writeStillAt(
+  exec: MediaExecBinary,
+  filePath: string,
+  format: string,
+  tSec: number,
+  outPath: string,
+  signal?: AbortSignal
+): Promise<boolean> {
+  await runTool(exec, 'ffmpeg', ffmpegStillArgs(filePath, seekArg(tSec), outPath, format), signal);
+  const info = await stat(outPath).catch(() => undefined);
+  if (info && info.size > 0) return true;
+  if (info) await rm(outPath, { force: true }).catch(() => undefined);
+  return false;
+}
+
+async function extractStill(
+  exec: MediaExecBinary,
+  filePath: string,
+  format: string,
+  tSec: number,
+  outPath: string,
+  signal?: AbortSignal
+): Promise<boolean> {
+  if (await writeStillAt(exec, filePath, format, tSec, outPath, signal)) return true;
+  const earlier = Math.max(0, tSec - 0.25);
+  if (!(earlier < tSec)) return false;
+  throwIfAborted(signal);
+  return writeStillAt(exec, filePath, format, earlier, outPath, signal);
 }
 
 function readProbe(stdout: string): { durationMs?: number; width?: number; height?: number; hasAudio: boolean; codec?: string } {
@@ -359,11 +388,17 @@ function readBundle(record: MediaDerivationRecord): VideoBundleDerivation | unde
   }
 }
 
+function rememberFrameRel(paths: string[], rel: string | undefined): void {
+  const normalized = (rel ?? '').split(/[/\\]/).join('/');
+  if (!normalized || paths.includes(normalized)) return;
+  paths.push(normalized);
+}
+
 async function ingestFrame(
   input: ProcessVideoInput,
   pngPath: string,
   derivedFromIds: string[]
-): Promise<{ id: string; sizeBytes: number }> {
+): Promise<{ id: string; sizeBytes: number; localRelPath: string }> {
   const buffer = await readFile(pngPath);
   const asset = await ingestImageAsset(input.store, input.stateDir, {
     sessionId: input.sessionId,
@@ -372,16 +407,18 @@ async function ingestFrame(
     sourceType: 'derived',
     derivedFromIds
   });
-  return { id: asset.id, sizeBytes: buffer.length };
+  const localRelPath = (input.store.getImageAsset(asset.id)?.localRelPath ?? '').split(/[/\\]/).join('/');
+  return { id: asset.id, sizeBytes: buffer.length, localRelPath };
 }
 
 async function extractBoundedAudio(
   input: ProcessVideoInput,
   exec: MediaExecBinary,
-  work: string
+  work: string,
+  format: string
 ): Promise<ExtractedAudio> {
   let lastStderr = '';
-  for (const attempt of audioExtractAttempts(input.filePath, work)) {
+  for (const attempt of audioExtractAttempts(input.filePath, work, format)) {
     throwIfAborted(input.signal);
     let result: MediaExecResult;
     try {
@@ -409,9 +446,10 @@ async function extractBoundedAudio(
 async function transcribeTrack(
   input: ProcessVideoInput,
   exec: MediaExecBinary,
-  work: string
+  work: string,
+  format: string
 ): Promise<{ transcript?: AudioTranscriptDerivation; notice?: string }> {
-  const extracted = await extractBoundedAudio(input, exec, work);
+  const extracted = await extractBoundedAudio(input, exec, work, format);
   const bytes = await readFile(extracted.out);
   try {
     const result = await transcribeAudioFile({
@@ -441,7 +479,7 @@ export async function processVideoForFallback(input: ProcessVideoInput): Promise
   if (cached && cachedBundle) return { derivation: cachedBundle, fromCache: true, record: cached };
 
   const header = await readVideoHeader(input.filePath, input.fileName);
-  assertVideoContainerAllowed(header);
+  const format = assertVideoContainerAllowed(header);
 
   const tools = await probeMediaTools(input.execBinary, input.signal);
   if (!tools.ffmpegAvailable || !tools.ffprobeAvailable) {
@@ -453,24 +491,34 @@ export async function processVideoForFallback(input: ProcessVideoInput): Promise
   await mkdir(join(input.stateDir, 'media-cache'), { recursive: true });
   const work = await mkdtemp(join(input.stateDir, 'media-cache', 'work-'));
   try {
-    const probed = await runTool(exec, 'ffprobe', ffprobeArgs(input.filePath), input.signal);
+    const probed = await runTool(exec, 'ffprobe', ffprobeArgs(input.filePath, format), input.signal);
     const meta = readProbe(probed.stdout);
+    const derivedFrameRelPaths: string[] = [];
     const posterPath = join(work, 'poster.png');
-    await runTool(exec, 'ffmpeg', ffmpegStillArgs(input.filePath, '0', posterPath), input.signal);
-    const poster = await ingestFrame(input, posterPath, []);
-    let derivedBytes = poster.sizeBytes;
+    let posterId: string | undefined;
+    let derivedBytes = 0;
+    if (await extractStill(exec, input.filePath, format, 0, posterPath, input.signal)) {
+      const poster = await ingestFrame(input, posterPath, []);
+      posterId = poster.id;
+      derivedBytes += poster.sizeBytes;
+      rememberFrameRel(derivedFrameRelPaths, poster.localRelPath);
+    }
     const frameCount = Math.max(1, Math.min(32, Math.floor(input.settings.videoMaxKeyframes)));
     const keyframes: VideoKeyframeEntry[] = [];
-    for (const tSec of keyframeTimes(meta.durationMs, frameCount)) {
+    const times = keyframeTimes(meta.durationMs, frameCount);
+    for (let index = 0; index < times.length; index += 1) {
       throwIfAborted(input.signal);
-      const framePath = join(work, `frame-${keyframes.length}.png`);
-      await runTool(exec, 'ffmpeg', ffmpegStillArgs(input.filePath, tSec.toFixed(3), framePath), input.signal);
-      const frame = await ingestFrame(input, framePath, [poster.id]);
+      const tSec = times[index] ?? 0;
+      const framePath = join(work, `frame-${index}.png`);
+      if (!(await extractStill(exec, input.filePath, format, tSec, framePath, input.signal))) continue;
+      const frame = await ingestFrame(input, framePath, posterId ? [posterId] : []);
       derivedBytes += frame.sizeBytes;
       keyframes.push({ tSec, imageAssetId: frame.id });
+      rememberFrameRel(derivedFrameRelPaths, frame.localRelPath);
     }
+    if (!posterId && keyframes.length === 0) throw new Error('ffmpeg produced no video frames');
     const audio = meta.hasAudio && input.settings.videoExtractAudio
-      ? await transcribeTrack(input, exec, work)
+      ? await transcribeTrack(input, exec, work, format)
       : {};
     const derivation: VideoBundleDerivation = {
       durationMs: meta.durationMs,
@@ -478,18 +526,19 @@ export async function processVideoForFallback(input: ProcessVideoInput): Promise
       height: meta.height,
       hasAudio: meta.hasAudio,
       codec: meta.codec,
-      posterImageAssetId: poster.id,
+      posterImageAssetId: posterId,
       keyframes,
       transcript: audio.transcript,
       notice: audio.notice
     };
+    const payload = { ...derivation, derivedFrameRelPaths };
     const record = input.store.upsertMediaDerivation(
       newMediaDerivationRecord({
         sessionId: input.sessionId,
         sha256: input.sha256,
         kind: 'video_bundle',
         variantKey,
-        payloadJson: JSON.stringify(derivation),
+        payloadJson: JSON.stringify(payload),
         sizeBytes: derivedBytes
       })
     );

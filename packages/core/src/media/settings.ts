@@ -147,9 +147,38 @@ export function writeMediaSettings(store: MediaSettingsStore, patch: MediaSettin
   return merged;
 }
 
+/** Redacted STT endpoint: `origin + pathname`, or a non-throwing scrub when the value is not a URL. */
+export function redactSttBaseUrl(value: string): string {
+  const trimmed = value.trim();
+  if (trimmed === '') return '';
+  const hierarchical = redactedHierarchicalSttBaseUrl(trimmed);
+  if (hierarchical !== undefined) return hierarchical;
+  return scrubLooseSttBaseUrl(trimmed);
+}
+
+function redactedHierarchicalSttBaseUrl(value: string): string | undefined {
+  if (!value.includes('://')) return undefined;
+  try {
+    const url = new URL(value);
+    if (url.origin === 'null') return undefined;
+    return url.origin + url.pathname;
+  } catch {
+    return undefined;
+  }
+}
+
+function scrubLooseSttBaseUrl(value: string): string {
+  const cut = value.search(/[?#]/);
+  const head = cut === -1 ? value : value.slice(0, cut);
+  return head
+    .replace(/^([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^/?#@]*:[^/?#@]*@/, '$1')
+    .replace(/^[^/?#@]*:[^/?#@]*@/, '');
+}
+
 export function redactMediaSettings(settings: MediaSettings): MediaSettings & { sttApiKeySet: boolean } {
   return {
     ...settings,
+    sttBaseUrl: redactSttBaseUrl(settings.sttBaseUrl),
     sttApiKey: settings.sttApiKey ? '***' : '',
     sttApiKeySet: Boolean(settings.sttApiKey)
   };

@@ -55,6 +55,91 @@ function resolveInside(stateDir: string, rel: string): string | undefined {
   return abs;
 }
 
+type FrameCandidate = {
+  rel: string;
+  /** Image asset ids whose image_assets.local_rel_path is this relative path. */
+  assetIds: string[];
+};
+
+type RemainingDiskRefs = {
+  /** False when remaining rows could not be read. Keep files rather than guess. */
+  readable: boolean;
+  localRelPaths: Set<string>;
+  framePaths: Set<string>;
+  assetIds: Set<string>;
+};
+
+function parsePayloadObject(json: string): Record<string, unknown> | undefined {
+  try {
+    const parsed: unknown = JSON.parse(json);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+    return parsed as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+}
+
+function pushNonEmptyString(out: string[], value: unknown): void {
+  if (typeof value === 'string' && value.length > 0) out.push(value);
+}
+
+function readStringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const out: string[] = [];
+  for (const item of value) pushNonEmptyString(out, item);
+  return out;
+}
+
+function bundleAssetIds(payload: Record<string, unknown>): string[] {
+  const ids: string[] = [];
+  pushNonEmptyString(ids, payload.posterImageAssetId);
+  if (!Array.isArray(payload.keyframes)) return ids;
+  for (const frame of payload.keyframes) {
+    if (!frame || typeof frame !== 'object') continue;
+    pushNonEmptyString(ids, (frame as { imageAssetId?: unknown }).imageAssetId);
+  }
+  return ids;
+}
+
+function addFramePath(byPath: Map<string, Set<string>>, rel: string, assetId?: string): void {
+  if (!rel) return;
+  let ids = byPath.get(rel);
+  if (!ids) {
+    ids = new Set<string>();
+    byPath.set(rel, ids);
+  }
+  if (assetId) ids.add(assetId);
+}
+
+function isFrameCandidate(frames: FrameCandidate[], rel: string | undefined): boolean {
+  if (!rel) return false;
+  return frames.some((frame) => frame.rel === rel);
+}
+
+function frameRetained(frame: FrameCandidate, refs: RemainingDiskRefs): boolean {
+  if (!refs.readable) return true;
+  if (refs.localRelPaths.has(frame.rel)) return true;
+  if (refs.framePaths.has(frame.rel)) return true;
+  for (const id of frame.assetIds) {
+    if (refs.assetIds.has(id)) return true;
+  }
+  return false;
+}
+
+function collectDiskRef(
+  refs: RemainingDiskRefs,
+  row: { kind?: unknown; payload_json?: unknown; local_rel_path?: unknown }
+): void {
+  if (typeof row.local_rel_path === 'string' && row.local_rel_path.length > 0) {
+    refs.localRelPaths.add(row.local_rel_path);
+  }
+  if (row.kind !== 'video_bundle' || typeof row.payload_json !== 'string') return;
+  const payload = parsePayloadObject(row.payload_json);
+  if (!payload) return;
+  for (const rel of readStringList(payload.derivedFrameRelPaths)) refs.framePaths.add(rel);
+  for (const id of bundleAssetIds(payload)) refs.assetIds.add(id);
+}
+
 export class MediaDerivationStore {
   constructor(private readonly db: DatabaseSync) {}
 
@@ -207,13 +292,97 @@ export class MediaDerivationStore {
   }
 
   private removeRecord(record: MediaDerivationRecord, stateDir: string): void {
+    const frames = this.videoFrameCandidates(record);
     const rel = record.localRelPath;
     const shared = rel ? this.sharedPathCount(rel, record.id) : 0;
     this.db.prepare(`DELETE FROM media_derivations WHERE id = ?`).run(record.id);
+    // A frame path that is also localRelPath is removed only by the post-delete
+    // reference check, so a payload-shared frame survives the sidecar unlink.
+    if (!isFrameCandidate(frames, rel)) this.unlinkUnsharedSidecar(stateDir, rel, shared);
+    this.unlinkUnreferencedFrames(stateDir, frames);
+  }
+
+  private videoFrameCandidates(record: MediaDerivationRecord): FrameCandidate[] {
+    if (record.kind !== 'video_bundle') return [];
+    try {
+      return this.collectVideoFrameCandidates(record);
+    } catch {
+      return [];
+    }
+  }
+
+  private collectVideoFrameCandidates(record: MediaDerivationRecord): FrameCandidate[] {
+    if (typeof record.payloadJson !== 'string') return [];
+    const payload = parsePayloadObject(record.payloadJson);
+    if (!payload) return [];
+    const byPath = new Map<string, Set<string>>();
+    for (const rel of readStringList(payload.derivedFrameRelPaths)) addFramePath(byPath, rel);
+    const relByAsset = this.imageAssetRelPaths(bundleAssetIds(payload));
+    for (const [assetId, rel] of relByAsset) addFramePath(byPath, rel, assetId);
+    return [...byPath.entries()].map(([rel, ids]) => ({ rel, assetIds: [...ids] }));
+  }
+
+  /** Best-effort. A missing image_assets table must not block derivation eviction. */
+  private imageAssetRelPaths(ids: readonly string[]): Map<string, string> {
+    const found = new Map<string, string>();
+    const unique = [...new Set(ids)];
+    if (unique.length === 0) return found;
+    try {
+      const stmt = this.db.prepare(`SELECT local_rel_path FROM image_assets WHERE id = ?`);
+      for (const id of unique) {
+        const row = stmt.get(id) as { local_rel_path?: unknown } | undefined;
+        if (typeof row?.local_rel_path === 'string' && row.local_rel_path.length > 0) {
+          found.set(id, row.local_rel_path);
+        }
+      }
+    } catch {
+      // Table missing or query failed. Derived-path candidates still apply.
+    }
+    return found;
+  }
+
+  private unlinkUnsharedSidecar(stateDir: string, rel: string | undefined, shared: number): void {
     if (!rel || shared > 0) return;
     const abs = resolveInside(stateDir, rel);
-    if (!abs || !existsSync(abs)) return;
+    if (!abs) return;
+    this.unlinkAbs(abs);
+  }
+
+  private unlinkUnreferencedFrames(stateDir: string, frames: FrameCandidate[]): void {
+    const pending: Array<{ frame: FrameCandidate; abs: string }> = [];
+    for (const frame of frames) {
+      const abs = resolveInside(stateDir, frame.rel);
+      if (abs) pending.push({ frame, abs });
+    }
+    if (pending.length === 0) return;
+    const refs = this.remainingDiskRefs();
+    for (const item of pending) {
+      if (frameRetained(item.frame, refs)) continue;
+      this.unlinkAbs(item.abs);
+    }
+  }
+
+  private remainingDiskRefs(): RemainingDiskRefs {
+    const refs: RemainingDiskRefs = {
+      readable: true,
+      localRelPaths: new Set(),
+      framePaths: new Set(),
+      assetIds: new Set()
+    };
     try {
+      const rows = this.db
+        .prepare(`SELECT kind, payload_json, local_rel_path FROM media_derivations`)
+        .all() as Array<{ kind?: unknown; payload_json?: unknown; local_rel_path?: unknown }>;
+      for (const row of rows) collectDiskRef(refs, row);
+    } catch {
+      refs.readable = false;
+    }
+    return refs;
+  }
+
+  private unlinkAbs(abs: string): void {
+    try {
+      if (!existsSync(abs)) return;
       unlinkSync(abs);
     } catch {
       // Row is already gone. A leftover sidecar is preferable to aborting eviction.

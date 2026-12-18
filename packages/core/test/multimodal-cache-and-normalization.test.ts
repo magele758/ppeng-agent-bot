@@ -7,18 +7,22 @@ import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
 import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { detectImageIntegrityError, ingestImageAsset } from '../dist/image-assets.js';
+import { readModelCatalog, setCatalogDefaultRef, upsertProvider, writeModelCatalog } from '../dist/model/provider-catalog.js';
 import { SqliteStateStore } from '../dist/storage.js';
 import { ensureMediaDerivationSchema } from '../dist/stores/media-derivation-store.js';
 import {
   AudioSttNotConfiguredError,
   GEMINI_MULTIPART_FALLBACK_MAX_BYTES,
   ImageIntegrityRejectedError,
+  MAX_STT_RESPONSE_BYTES,
   MAX_STT_UPLOAD_BYTES,
   VIDEO_AUDIO_EXTRACT_MAX_BYTES,
   VIDEO_DERIVATION_SESSION_BUDGET_BYTES,
   VideoContainerRejectedError,
   VideoProcessorUnavailableError,
+  audioSttVariantKey,
   defaultMediaSettings,
+  execMediaBinary,
   geminiFileStatusUrl,
   geminiFileVariantKey,
   geminiUploadUrl,
@@ -26,11 +30,18 @@ import {
   imageNormalizeVariantKey,
   isSttConfigured,
   normalizeImageForModel,
+  probeMediaTools,
   processVideoForFallback,
+  readMediaSettings,
+  redactMediaSettings,
+  resolveAudioSttEndpoint,
+  resolveDefaultSttFallbackEndpoint,
+  sttCacheFingerprint,
   transcribeAudioFile,
   uploadOrReuseGeminiFile,
   validateImageIntegrity,
   videoBundleVariantKey,
+  writeMediaSettings,
   type MediaDerivationRecord,
   type MediaExecBinary
 } from '../dist/media/index.js';
@@ -95,6 +106,9 @@ function assertFileProtocolOnly(args: string[]): void {
   const index = args.indexOf('-protocol_whitelist');
   assert.ok(index >= 0, args.join(' '));
   assert.equal(args[index + 1], 'file');
+  const formatAt = args.indexOf('-f');
+  assert.ok(formatAt >= 0 && formatAt < args.indexOf(args[args.length - 1] ?? ''), args.join(' '));
+  assert.equal(args[formatAt + 1], 'mov,mp4,m4a,3gp,3g2,mj2');
   assert.equal(args.includes('http'), false);
   assert.equal(args.includes('https'), false);
   assert.equal(args.includes('concat'), false);
@@ -775,7 +789,9 @@ test('伪装成 mp4 的播放列表在调用 ffmpeg 前被拒绝，容器魔数�
     Buffer.from('#EXTM3U\n#EXTINF:-1,secret\nfile:///etc/passwd\n'),
     Buffer.from('ffconcat version 1.0\nfile /etc/passwd\n'),
     Buffer.from('<?xml version="1.0"?><MPD></MPD>'),
-    Buffer.from('not-a-real-mp4-playlist')
+    Buffer.from('not-a-real-mp4-playlist'),
+    Buffer.from('short'),
+    Buffer.from([0x47, 0x11])
   ];
   for (const body of disguised) {
     const filePath = join(stateDir, `bad-${sha256(body).slice(0, 8)}.mp4`);
@@ -802,8 +818,8 @@ test('伪装成 mp4 的播放列表在调用 ffmpeg 前被拒绝，容器魔数�
   }
 
   assert.equal(hasVideoContainerMagic(fakeIsoBmff('ftyp')), true);
-  assert.equal(hasVideoContainerMagic(fakeIsoBmff('moov')), true);
-  assert.equal(hasVideoContainerMagic(fakeIsoBmff('mdat')), true);
+  assert.equal(hasVideoContainerMagic(fakeIsoBmff('moov')), false);
+  assert.equal(hasVideoContainerMagic(fakeIsoBmff('mdat')), false);
   const webm = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x00]);
   assert.equal(hasVideoContainerMagic(webm), true);
   const avi = Buffer.alloc(12);
@@ -811,12 +827,26 @@ test('伪装成 mp4 的播放列表在调用 ffmpeg 前被拒绝，容器魔数�
   avi.write('AVI ', 8);
   assert.equal(hasVideoContainerMagic(avi), true);
   assert.equal(hasVideoContainerMagic(Buffer.from([0x00, 0x00, 0x01, 0xba, 0x21])), true);
-  const ts = Buffer.alloc(16, 0);
+  assert.equal(hasVideoContainerMagic(Buffer.from([0x00, 0x00, 0x01, 0xb3])), false);
+  const shortTs = Buffer.alloc(16, 0);
+  shortTs[0] = 0x47;
+  assert.equal(hasVideoContainerMagic(shortTs), false);
+  assert.equal(hasVideoContainerMagic(Buffer.from([0x47, 0x11])), false);
+  const ts = Buffer.alloc(189, 0);
   ts[0] = 0x47;
+  ts[188] = 0x47;
   assert.equal(hasVideoContainerMagic(ts), true);
+  const m2ts = Buffer.alloc(197, 0);
+  m2ts[4] = 0x47;
+  m2ts[196] = 0x47;
+  assert.equal(hasVideoContainerMagic(m2ts), true);
+  assert.equal(hasVideoContainerMagic(Buffer.from('OggS')), true);
+  assert.equal(hasVideoContainerMagic(Buffer.from('FLV\x01')), true);
   assert.equal(hasVideoContainerMagic(Buffer.from('#EXTM3U\n')), false);
+  assert.equal(hasVideoContainerMagic(Buffer.from('short')), false);
+  assert.equal(hasVideoContainerMagic(Buffer.from('ffconcat version 1.0\n')), false);
 
-  const clip = Buffer.from('video-bytes');
+  const clip = fakeIsoBmff();
   const clipPath = join(stateDir, 'fixture.mp4');
   writeFileSync(clipPath, clip);
   let fixtureExecs = 0;
@@ -933,7 +963,8 @@ test('同字节视频按会话隔离关键帧，配置 STT 后视频缓存键失
   assert.equal(refreshed.derivation.transcript?.text, 'now transcribed');
   assert.equal(sttCalls, 1);
   assert.notEqual(refreshed.record.variantKey, first.record.variantKey);
-  assert.match(refreshed.record.variantKey, /stt=1:stt\.example:whisper-1:zh/);
+  assert.match(refreshed.record.variantKey, /stt=1:https:\/\/stt\.example\/v1:whisper-1:zh:[0-9a-f]{12}/);
+  assert.equal(refreshed.record.variantKey.includes('sk-live'), false);
   const again = await processVideoForFallback({
     store,
     stateDir,
@@ -1206,4 +1237,396 @@ test('Gemini 大文件走 resumable 流式上传，缺少 upload URL 时小文�
       return true;
     }
   );
+});
+
+test('小 PNG 直通前会解码像素，伪造完整头的损坏压缩流被拒绝', async (t) => {
+  const sharpMod = await import('sharp');
+  const sharp = sharpMod.default;
+  assert.equal(typeof sharp, 'function');
+  const { stateDir, store, session } = openStore(t);
+  const good = await sharp({
+    create: { width: 32, height: 32, channels: 3, background: { r: 8, g: 16, b: 32 } }
+  }).png().toBuffer();
+  const passed = await normalizeImageForModel({
+    store,
+    stateDir,
+    sessionId: session.id,
+    buffer: good,
+    mimeType: 'image/png',
+    sha256: sha256(good),
+    maxDim: 2048,
+    maxBytes: 1_500_000
+  });
+  assert.equal(passed.resized, false);
+  assert.ok(passed.buffer.equals(good));
+
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(32, 0);
+  ihdr.writeUInt32BE(32, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  const corrupt = Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', Buffer.from('this-is-not-a-deflate-stream')),
+    pngChunk('IEND', Buffer.alloc(0))
+  ]);
+  assert.equal(validateImageIntegrity(corrupt, 'image/png'), null);
+  await assert.rejects(
+    () => normalizeImageForModel({
+      store,
+      stateDir,
+      sessionId: session.id,
+      buffer: corrupt,
+      mimeType: 'image/png',
+      sha256: sha256(corrupt),
+      maxDim: 2048,
+      maxBytes: 1_500_000
+    }),
+    (error: unknown) => error instanceof ImageIntegrityRejectedError && error.integrity.code === 'truncated'
+  );
+});
+
+test('STT 自定义地址不借用默认密钥，指纹含路径和凭据哈希且不明文存 key', async (t) => {
+  const { stateDir, store, session } = openStore(t);
+  const audioPath = join(stateDir, 'note.wav');
+  writeFileSync(audioPath, Buffer.from('RIFFtiny'));
+  let calls = 0;
+  const fetchImpl: typeof fetch = async (url, init) => {
+    calls += 1;
+    assert.equal(String(url), 'https://custom.example/v1/audio/transcriptions');
+    assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer custom-key');
+    return new Response(JSON.stringify({ text: 'custom', duration: 1 }), { status: 200 });
+  };
+  const settings = {
+    ...defaultMediaSettings(),
+    sttBaseUrl: 'https://custom.example/v1',
+    sttApiKey: 'custom-key'
+  };
+  const done = await transcribeAudioFile({
+    store,
+    filePath: audioPath,
+    mimeType: 'audio/wav',
+    fileName: 'note.wav',
+    sha256: sha256(Buffer.from('RIFFtiny')),
+    settings,
+    fallbackEndpoint: { baseUrl: 'https://openai.example/v1', apiKey: 'provider-secret' },
+    fetchImpl,
+    sessionId: session.id
+  });
+  assert.equal(calls, 1);
+  assert.equal(done.derivation.text, 'custom');
+  assert.equal(done.record.variantKey.includes('provider-secret'), false);
+  assert.equal(done.record.variantKey.includes('custom-key'), false);
+  assert.match(done.record.variantKey, /^stt:https:\/\/custom\.example\/v1:whisper-1:auto:[0-9a-f]{12}$/);
+
+  let borrowed = 0;
+  const borrowFetch: typeof fetch = async () => {
+    borrowed += 1;
+    return new Response(JSON.stringify({ text: 'nope' }), { status: 200 });
+  };
+  await assert.rejects(
+    () => transcribeAudioFile({
+      store,
+      filePath: audioPath,
+      mimeType: 'audio/wav',
+      fileName: 'note.wav',
+      sha256: 'd'.repeat(64),
+      settings: { ...defaultMediaSettings(), sttBaseUrl: 'https://custom.example/v1', sttApiKey: '' },
+      fallbackEndpoint: { baseUrl: 'https://openai.example/v1', apiKey: 'provider-secret' },
+      fetchImpl: borrowFetch,
+      sessionId: session.id
+    }),
+    (error: unknown) => error instanceof AudioSttNotConfiguredError
+  );
+  assert.equal(borrowed, 0);
+  assert.equal(isSttConfigured(
+    { ...defaultMediaSettings(), sttBaseUrl: 'https://custom.example/v1', sttApiKey: '' },
+    { baseUrl: 'https://openai.example/v1', apiKey: 'provider-secret' }
+  ), false);
+  assert.deepEqual(
+    resolveAudioSttEndpoint(
+      { ...defaultMediaSettings(), sttApiKey: 'settings-key' },
+      { baseUrl: 'https://fallback.example/v1' }
+    ),
+    { baseUrl: 'https://fallback.example/v1', apiKey: 'settings-key' }
+  );
+
+  const finger = sttCacheFingerprint(settings);
+  const otherPath = sttCacheFingerprint({ ...settings, sttBaseUrl: 'https://custom.example/whisper' });
+  const otherKey = sttCacheFingerprint({ ...settings, sttApiKey: 'other-key' });
+  const withSecretUrl = sttCacheFingerprint({
+    ...settings,
+    sttBaseUrl: 'https://user:pass@custom.example/v1?token=secret#frag'
+  });
+  assert.notEqual(finger, otherPath);
+  assert.notEqual(finger, otherKey);
+  assert.equal(finger, withSecretUrl);
+  assert.equal(finger.includes('custom-key'), false);
+  assert.equal(finger.includes('secret'), false);
+  assert.match(finger, /^stt=1:https:\/\/custom\.example\/v1:whisper-1:auto:[0-9a-f]{12}$/);
+  assert.equal(audioSttVariantKey(settings, settings.sttBaseUrl).includes('custom-key'), false);
+
+  const huge = 'x'.repeat(MAX_STT_RESPONSE_BYTES + 1);
+  const hugeFetch: typeof fetch = async () => new Response(huge, { status: 200 });
+  await assert.rejects(
+    () => transcribeAudioFile({
+      store,
+      filePath: audioPath,
+      mimeType: 'audio/wav',
+      fileName: 'note.wav',
+      sha256: 'e'.repeat(64),
+      settings,
+      fetchImpl: hugeFetch,
+      sessionId: session.id
+    }),
+    (error: unknown) => error instanceof Error && error.message === `Audio transcription response exceeds ${MAX_STT_RESPONSE_BYTES} bytes`
+  );
+});
+
+test('redactMediaSettings 去掉 sttBaseUrl 凭据和查询，读取仍保留原值', async (t) => {
+  const { store } = openStore(t);
+  const raw = 'https://user:pass@stt.example/v1/audio?api_key=secret#frag';
+  const saved = writeMediaSettings(store, { sttBaseUrl: raw, sttApiKey: 'live-key' });
+  assert.equal(saved.sttBaseUrl, raw);
+  assert.equal(readMediaSettings(store).sttBaseUrl, raw);
+  assert.equal(readMediaSettings(store).sttApiKey, 'live-key');
+  const redacted = redactMediaSettings(readMediaSettings(store));
+  assert.equal(redacted.sttBaseUrl, 'https://stt.example/v1/audio');
+  assert.equal(redacted.sttApiKey, '***');
+  assert.equal(redacted.sttApiKeySet, true);
+  assert.equal(redacted.sttBaseUrl.includes('secret'), false);
+  assert.equal(redacted.sttBaseUrl.includes('pass'), false);
+  assert.equal(redactMediaSettings({ ...defaultMediaSettings(), sttBaseUrl: 'not a url?key=secret' }).sttBaseUrl, 'not a url');
+  assert.equal(redactMediaSettings({ ...defaultMediaSettings(), sttBaseUrl: 'user:pass@host/path?x=1' }).sttBaseUrl, 'host/path');
+});
+
+test('resolveDefaultSttFallbackEndpoint 只接受默认 openai-compatible 的 http(s) 与非空 key', async (t) => {
+  const { store } = openStore(t);
+  assert.equal(resolveDefaultSttFallbackEndpoint(store), undefined);
+  const gemini = upsertProvider(store, {
+    name: 'Gemini',
+    kind: 'gemini-native',
+    baseUrl: 'https://generativelanguage.googleapis.com',
+    apiKey: 'gemini-key',
+    models: [{ id: 'gemini-test', enabled: true }]
+  });
+  assert.equal(resolveDefaultSttFallbackEndpoint(store), undefined);
+  const openai = upsertProvider(store, {
+    name: 'OpenAI',
+    kind: 'openai-compatible',
+    baseUrl: 'https://llm.example/v1',
+    apiKey: 'provider-key',
+    models: [{ id: 'whisper-1', enabled: true }]
+  });
+  assert.equal(resolveDefaultSttFallbackEndpoint(store), undefined);
+  setCatalogDefaultRef(store, { providerId: openai.id, modelId: 'whisper-1' });
+  assert.deepEqual(resolveDefaultSttFallbackEndpoint(store), {
+    baseUrl: 'https://llm.example/v1',
+    apiKey: 'provider-key'
+  });
+  setCatalogDefaultRef(store, { providerId: gemini.id, modelId: 'gemini-test' });
+  assert.equal(resolveDefaultSttFallbackEndpoint(store), undefined);
+  const catalog = readModelCatalog(store);
+  const provider = catalog.providers.find((item) => item.id === openai.id);
+  assert.ok(provider);
+  provider.baseUrl = 'ftp://files.example/v1';
+  provider.apiKey = '   ';
+  writeModelCatalog(store, { ...catalog, defaultRef: { providerId: openai.id, modelId: 'whisper-1' } });
+  assert.equal(resolveDefaultSttFallbackEndpoint(store), undefined);
+  const httpsBlank = readModelCatalog(store);
+  const again = httpsBlank.providers.find((item) => item.id === openai.id);
+  assert.ok(again);
+  again.baseUrl = 'https://llm.example/v1';
+  again.apiKey = '';
+  writeModelCatalog(store, httpsBlank);
+  assert.equal(resolveDefaultSttFallbackEndpoint(store), undefined);
+});
+
+test('尾帧 ffmpeg 成功但不写文件时回退或跳过，不让整条视频失败', async (t) => {
+  const { stateDir, store, session } = openStore(t);
+  const clip = fakeIsoBmff();
+  const clipPath = join(stateDir, 'tail.mp4');
+  writeFileSync(clipPath, clip);
+  const settings = { ...defaultMediaSettings(), videoMaxKeyframes: 2, videoExtractAudio: false };
+  const seen: string[] = [];
+  const execBinary: MediaExecBinary = async (command, args) => {
+    if (args[0] === '-version') return { code: 0, stdout: `${command} ok`, stderr: '' };
+    assertFileProtocolOnly(args);
+    if (command === 'ffprobe') {
+      return {
+        code: 0,
+        stdout: JSON.stringify({ format: { duration: '1.0' }, streams: [{ codec_type: 'video', codec_name: 'h264', width: 16, height: 16 }] }),
+        stderr: ''
+      };
+    }
+    const ss = args[args.indexOf('-ss') + 1] ?? '';
+    seen.push(ss);
+    if (ss === '0.750') return { code: 0, stdout: '', stderr: '' };
+    writeFileSync(args[args.length - 1] ?? '', MINIMAL_PNG);
+    return { code: 0, stdout: '', stderr: '' };
+  };
+  const processed = await processVideoForFallback({
+    store,
+    stateDir,
+    sessionId: session.id,
+    filePath: clipPath,
+    fileName: 'tail.mp4',
+    sha256: sha256(clip),
+    settings,
+    execBinary
+  });
+  assert.ok(processed.derivation.keyframes.length + (processed.derivation.posterImageAssetId ? 1 : 0) >= 1);
+  assert.ok(seen.includes('0.750'));
+  assert.ok(seen.some((ss) => ss !== '0.750' && ss !== '0'));
+  assert.equal(processed.record.payloadJson.includes('derivedFrameRelPaths'), true);
+});
+
+test('本机 ffmpeg 可用时 1 秒 10fps 视频抽帧不会因片尾空文件失败', async (t) => {
+  const tools = await probeMediaTools();
+  if (!tools.ffmpegAvailable || !tools.ffprobeAvailable) {
+    t.skip('ffmpeg/ffprobe not installed');
+    return;
+  }
+  const { stateDir, store, session } = openStore(t);
+  const clipPath = join(stateDir, 'generated.mp4');
+  const generated = await execMediaBinary('ffmpeg', [
+    '-y', '-f', 'lavfi', '-i', 'testsrc=size=160x120:rate=10',
+    '-t', '1', '-pix_fmt', 'yuv420p', clipPath
+  ]);
+  if (generated.code !== 0 || !existsSync(clipPath)) {
+    t.skip('ffmpeg could not synthesize a 1s mp4');
+    return;
+  }
+  const bytes = readFileSync(clipPath);
+  const processed = await processVideoForFallback({
+    store,
+    stateDir,
+    sessionId: session.id,
+    filePath: clipPath,
+    fileName: 'generated.mp4',
+    sha256: sha256(bytes),
+    settings: { ...defaultMediaSettings(), videoMaxKeyframes: 4, videoExtractAudio: false }
+  });
+  assert.ok((processed.derivation.posterImageAssetId ? 1 : 0) + processed.derivation.keyframes.length >= 1);
+  assert.equal(processed.derivation.keyframes.length >= 1, true);
+});
+
+test('淘汰 video_bundle 时清理未被其他派生引用的帧文件', async (t) => {
+  const { stateDir, store, session } = openStore(t);
+  const asset = await ingestImageAsset(store, stateDir, {
+    sessionId: session.id,
+    buffer: MINIMAL_PNG,
+    mimeType: 'image/png',
+    sourceType: 'derived'
+  });
+  const rel = asset.localRelPath;
+  const abs = join(stateDir, rel);
+  assert.equal(existsSync(abs), true);
+  const payload = JSON.stringify({
+    hasAudio: false,
+    keyframes: [{ tSec: 0, imageAssetId: asset.id }],
+    posterImageAssetId: asset.id,
+    derivedFrameRelPaths: [rel]
+  });
+  const older = store.upsertMediaDerivation({
+    id: '',
+    sessionId: session.id,
+    sha256: '1'.repeat(64),
+    kind: 'video_bundle',
+    variantKey: 'bundle-a',
+    payloadJson: payload,
+    sizeBytes: 1000,
+    createdAt: new Date().toISOString(),
+    lastAccessedAt: new Date().toISOString()
+  });
+  const newer = store.upsertMediaDerivation({
+    id: '',
+    sessionId: session.id,
+    sha256: '2'.repeat(64),
+    kind: 'video_bundle',
+    variantKey: 'bundle-b',
+    payloadJson: payload,
+    sizeBytes: 1000,
+    createdAt: new Date().toISOString(),
+    lastAccessedAt: new Date().toISOString()
+  });
+  store.getMediaDerivation(newer.sha256, newer.kind, newer.variantKey);
+  store.evictMediaDerivationsForSession(session.id, 1000, stateDir);
+  assert.equal(store.getMediaDerivation(older.sha256, older.kind, older.variantKey), undefined);
+  assert.equal(store.getMediaDerivation(newer.sha256, newer.kind, newer.variantKey)?.id, newer.id);
+  assert.equal(existsSync(abs), true);
+  store.evictMediaDerivationsForSession(session.id, 0, stateDir);
+  assert.equal(existsSync(abs), false);
+});
+
+test('Gemini 慢在途 GET 超过 deadline 不写缓存，PROCESSING 后缺 state 不是 ACTIVE', async (t) => {
+  const { stateDir, store, session } = openStore(t);
+  const bytes = Buffer.from('slow-poll');
+  const filePath = join(stateDir, 'slow.mp4');
+  writeFileSync(filePath, bytes);
+  const digest = sha256(bytes);
+  const apiKey = 'gemini-slow-key';
+  const slowFetch: typeof fetch = async (url, init) => {
+    if (String(url).includes('/upload/')) {
+      return new Response(JSON.stringify(geminiActiveFile('files/slow', 'PROCESSING')), { status: 200 });
+    }
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(resolve, 250);
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(Object.assign(new Error('The operation was aborted'), { name: 'AbortError' }));
+      };
+      const signal = init?.signal;
+      if (signal?.aborted) onAbort();
+      else signal?.addEventListener('abort', onAbort, { once: true });
+    });
+    return new Response(JSON.stringify(geminiActiveFile('files/slow', 'ACTIVE').file), { status: 200 });
+  };
+  await assert.rejects(
+    () => uploadOrReuseGeminiFile({
+      store,
+      filePath,
+      mimeType: 'video/mp4',
+      sha256: digest,
+      apiKey,
+      fetchImpl: slowFetch,
+      pollIntervalMs: 0,
+      maxPollMs: 30,
+      sessionId: session.id
+    }),
+    (error: unknown) => error instanceof Error && error.message === 'Gemini file processing timed out'
+  );
+  assert.equal(store.getMediaDerivation(digest, 'gemini_file', geminiFileVariantKey(apiKey)), undefined);
+
+  const missingPath = join(stateDir, 'missing-state.mp4');
+  const missingBytes = Buffer.from('missing-state');
+  writeFileSync(missingPath, missingBytes);
+  const missingDigest = sha256(missingBytes);
+  let polls = 0;
+  const missingFetch: typeof fetch = async (url) => {
+    if (String(url).includes('/upload/')) {
+      return new Response(JSON.stringify(geminiActiveFile('files/nostate', 'PROCESSING')), { status: 200 });
+    }
+    polls += 1;
+    const file = { ...geminiActiveFile('files/nostate', 'ACTIVE').file };
+    delete (file as { state?: string }).state;
+    return new Response(JSON.stringify(file), { status: 200 });
+  };
+  await assert.rejects(
+    () => uploadOrReuseGeminiFile({
+      store,
+      filePath: missingPath,
+      mimeType: 'video/mp4',
+      sha256: missingDigest,
+      apiKey,
+      fetchImpl: missingFetch,
+      pollIntervalMs: 1,
+      maxPollMs: 25,
+      sessionId: session.id
+    }),
+    (error: unknown) => error instanceof Error && error.message === 'Gemini file processing timed out'
+  );
+  assert.ok(polls >= 1);
+  assert.equal(store.getMediaDerivation(missingDigest, 'gemini_file', geminiFileVariantKey(apiKey)), undefined);
 });

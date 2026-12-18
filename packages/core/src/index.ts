@@ -157,6 +157,7 @@ export {
   normalizeImageForModel,
   probeMediaTools,
   processVideoForFallback,
+  resolveDefaultSttFallbackEndpoint,
   transcribeAudioFile,
   uploadOrReuseGeminiFile
 } from './media/index.js';
