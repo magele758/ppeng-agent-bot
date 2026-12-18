@@ -59,6 +59,7 @@ export type StorageRoute =
     }
   | { mode: 'workspace-failed'; reason: string }
   | { mode: 'inline-image'; imageAssetId: string }
+  | { mode: 'media'; relPath: string }
   | { mode: 'unsupported'; reason: string }
   | { mode: 'skip'; reason?: string };
 
