@@ -10,6 +10,7 @@ import { createId, nowIso } from '../id.js';
 import { ingestImageAsset } from '../image-assets.js';
 import type { Logger } from '../logger.js';
 import { fenceExternalContent } from '../safety/external-content.js';
+import { concealHtmlForFence } from '../tools/web-fetch.js';
 import type { SqliteStateStore } from '../storage.js';
 import type { ImageAssetRecord } from '../types.js';
 import { extOf, isImageFileName, isTextFileName, isWorkspaceFileName } from './classify.js';
@@ -107,7 +108,7 @@ function fenceAttachmentEmit(fileName: string | undefined, text: string): string
   return fenceExternalContent({
     source: 'attachment',
     label: fileName || 'file',
-    body: text
+    body: concealHtmlForFence(text, { fileName })
   });
 }
 

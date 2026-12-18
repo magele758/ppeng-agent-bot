@@ -107,6 +107,106 @@ async function tryFetchArxivApiText(
   return null;
 }
 
+const VOID_HTML_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']);
+const CONCEALED_HTML_TAGS = new Set(['script', 'style', 'noscript', 'template']);
+
+export function isHtmlContentType(contentType: string): boolean {
+  const low = contentType.toLowerCase();
+  return low.includes('text/html') || low.includes('application/xhtml') || low.includes('text/xhtml');
+}
+
+function looksLikeHtmlDocument(text: string): boolean {
+  return /<(?:html|body|div|span|p|table|script|style|template|noscript)\b/i.test(text);
+}
+
+interface HtmlWalk {
+  out: string;
+  stack: string[];
+}
+
+/** Strip concealed markup before untrusted HTML is fenced for the model. */
+export function stripConcealedHtml(html: string): string {
+  if (!html) return '';
+  const re = /<!--[\s\S]*?-->|<\/([A-Za-z][\w:-]*)\s*>|<([A-Za-z][\w:-]*)\b([^>]*?)(\/?)>/g;
+  const walk: HtmlWalk = { out: '', stack: [] };
+  let cursor = 0;
+  for (const match of html.matchAll(re)) {
+    const index = match.index ?? 0;
+    if (walk.stack.length === 0) walk.out += html.slice(cursor, index);
+    cursor = index + match[0].length;
+    applyHtmlToken(walk, match);
+  }
+  if (walk.stack.length === 0) walk.out += html.slice(cursor);
+  return walk.out;
+}
+
+function applyHtmlToken(walk: HtmlWalk, match: RegExpMatchArray): void {
+  if (match[0].startsWith('<!--')) return;
+  const endName = match[1]?.toLowerCase();
+  if (endName) {
+    closeHtmlTag(walk, match[0], endName);
+    return;
+  }
+  const startName = match[2]?.toLowerCase();
+  if (!startName) return;
+  openHtmlTag(walk, match[0], startName, match[3] ?? '', match[4] === '/');
+}
+
+function closeHtmlTag(walk: HtmlWalk, raw: string, endName: string): void {
+  if (walk.stack.length === 0) {
+    walk.out += raw;
+    return;
+  }
+  const at = walk.stack.lastIndexOf(endName);
+  if (at >= 0) walk.stack.length = at;
+  else walk.stack.pop();
+}
+
+function openHtmlTag(walk: HtmlWalk, raw: string, startName: string, attrs: string, selfClosed: boolean): void {
+  const concealed = CONCEALED_HTML_TAGS.has(startName) || tagIsConcealed(attrs);
+  const atom = selfClosed || VOID_HTML_TAGS.has(startName);
+  if (walk.stack.length > 0) {
+    if (!atom) walk.stack.push(startName);
+    return;
+  }
+  if (concealed) {
+    if (!atom) walk.stack.push(startName);
+    return;
+  }
+  walk.out += raw;
+}
+
+function tagIsConcealed(attrs: string): boolean {
+  if (hasHiddenAttribute(attrs)) return true;
+  if (/aria-hidden\s*=\s*(?:"true"|'true'|true)(?=[\s>]|$)/i.test(attrs)) return true;
+  if (hasConcealedClass(attrs)) return true;
+  return hasConcealedStyle(attrs);
+}
+
+function hasHiddenAttribute(attrs: string): boolean {
+  if (/(?:^|\s)hidden\s*=\s*(?:"false"|'false'|false)(?=[\s>]|$)/i.test(attrs)) return false;
+  return /(?:^|\s)hidden(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+))?(?=[\s>]|$)/i.test(attrs);
+}
+
+function hasConcealedClass(attrs: string): boolean {
+  const matched = /\bclass\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i.exec(attrs);
+  const classes = (matched?.[1] ?? matched?.[2] ?? matched?.[3] ?? '').toLowerCase().split(/\s+/);
+  return classes.includes('gl-hidden') || classes.includes('sr-only');
+}
+
+function hasConcealedStyle(attrs: string): boolean {
+  const matched = /\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
+  const style = (matched?.[1] ?? matched?.[2] ?? '').toLowerCase().replace(/\s+/g, '');
+  return style.includes('display:none') || style.includes('visibility:hidden');
+}
+
+export function concealHtmlForFence(body: string, hint?: { contentType?: string; fileName?: string; sniff?: boolean }): string {
+  const html = isHtmlContentType(hint?.contentType ?? '')
+    || /\.(?:xhtml|html)$/i.test(hint?.fileName ?? '')
+    || (hint?.sniff === true && looksLikeHtmlDocument(body));
+  return html ? stripConcealedHtml(body) : body;
+}
+
 const DEFAULT_FETCH_HEADERS = {
   'user-agent': 'Mozilla/5.0 (compatible; raw-agent-web_fetch/1.0)',
   accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8,*/*;q=0.7'
@@ -150,7 +250,7 @@ export async function fetchUrlText(options: WebFetchOptions): Promise<{ ok: bool
       if (apiText) {
         return {
           ok: true,
-          content: `Content-Type: application/x-arxiv-metadata+plain\nSource: arXiv Atom API (id_list=${arxivId})\n\n${apiText}`
+          content: `Source: arXiv Atom API (id_list=${arxivId})\n\n${apiText}`
         };
       }
     }
@@ -176,7 +276,7 @@ export async function fetchUrlText(options: WebFetchOptions): Promise<{ ok: bool
     const text = decodeBody(buf, ct);
     return {
       ok: true,
-      content: `Content-Type: ${ct}\n\n${text}`
+      content: concealHtmlForFence(text, { contentType: ct })
     };
   } catch (e) {
     if (e instanceof PrivateNetworkDenied) {

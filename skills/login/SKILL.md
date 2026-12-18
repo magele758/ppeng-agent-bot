@@ -1,5 +1,6 @@
 ---
 name: login
+kind: contract
 description: Sign-in / credential collection workflow. Load before collect_credentials or vault_get. Prefer UserVault list then Secure Form fill-from-vault (vaultEntryId/entryId); never put plaintext secrets in the model or conversation. Separate from browser vault_fill.
 triggerWords:
   - login

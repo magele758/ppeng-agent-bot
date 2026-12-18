@@ -1,5 +1,6 @@
 ---
 name: outbound-send
+kind: contract
 description: Outbound social / IM send workflow. Load before schedule_social_post. Force Draft → Confirm → Send; may remind about style sampling; NEVER send without confirmation.
 triggerWords:
   - outbound

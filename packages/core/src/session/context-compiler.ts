@@ -31,6 +31,7 @@ import {
   type RecallDiagnostic
 } from '../memory/memory-recall.js';
 import { resolveMemorySettings } from '../memory/memory-settings.js';
+import { projectionSlotsRefused } from '../memory/memory-projection.js';
 import { renderWikiIndex, resolveWikiRoot } from '../memory/memory-wiki.js';
 import { decodePtcStoredValue, encodePersistedPtcValue, isPtcAppendixEligible } from '../memory/ptc-meta.js';
 import type { AgentMemoryStore } from '../memory/store.js';
@@ -197,6 +198,7 @@ export function workingLogAppendixOptions(
   session: SessionRecord
 ): { exclude?: boolean; filterLine?: (line: string) => boolean } {
   if (hasRevokedSharedContext(store ?? {}, session.id)) return { exclude: true };
+  if (projectionSlotsRefused(session.metadata).workingLog) return { exclude: true };
   const am = store && typeof store.agentMemory === 'function' ? store.agentMemory() : undefined;
   if (!am) return {};
   const botAgentId = resolveBotMemoryAgentId(session, store);
@@ -261,6 +263,8 @@ function recallInput(input: CompileTurnAppendixInput): RecallContext | RecallSou
   const parentSessionId = resolveSubagentMemoryAccess(input.session, input.store)?.parentSessionId;
   const sessionIds = parentSessionId ? [input.session.id, parentSessionId] : [input.session.id];
   const identity = recallIdentity(input.session, input.store, botAgentId);
+  const refused = projectionSlotsRefused(input.session.metadata);
+  const shareRevoked = hasRevokedSharedContext(input.store ?? {}, input.session.id);
   return {
     // Filter the raw persisted rows before recall ranking, excerpts or embeddings
     // can reuse facts derived from a group whose access has since been revoked.
@@ -279,9 +283,9 @@ function recallInput(input: CompileTurnAppendixInput): RecallContext | RecallSou
     sessionRows: legacyRowsForSession(input.store, sessionIds),
     alsoSessionIds: parentSessionId ? [parentSessionId] : undefined,
     agentId: botAgentId,
-    workingLogPath: input.stateDir && !hasRevokedSharedContext(input.store ?? {}, input.session.id)
+    workingLogPath: input.stateDir && !shareRevoked && !refused.workingLog
       ? workingLogPath(input.stateDir, input.session.id) : undefined,
-    stateDir: input.stateDir && !hasRevokedSharedContext(input.store ?? {}, input.session.id)
+    stateDir: input.stateDir && !shareRevoked && !refused.workingFile
       ? input.stateDir : undefined,
     embeddings: (id) => am.getEmbedding(id),
     compilerMode: settings.compilerMode,

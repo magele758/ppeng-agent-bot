@@ -1,5 +1,6 @@
 import type { AgentInboxPort, EmailMessage } from './port.js';
 import { stripEmailTag } from './port.js';
+import { concealHtmlForFence } from '../tools/web-fetch.js';
 
 /** Extract local-part from an address like `name+tag@domain` or bare local-part. */
 export function localPartFromAddress(address: string): string | undefined {
@@ -123,14 +124,14 @@ export function productEmailFieldsFromBody(body: unknown, deliveryId: string): {
   const rec = body as Record<string, unknown>;
   const from = typeof rec.from === 'string' ? rec.from : typeof rec.sender === 'string' ? rec.sender : '';
   const subject = typeof rec.subject === 'string' ? rec.subject : '(no subject)';
-  const text =
+  const html = typeof rec.html === 'string' ? rec.html : undefined;
+  const raw =
     typeof rec.text === 'string'
       ? rec.text
       : typeof rec.body === 'string'
         ? rec.body
-        : typeof rec.html === 'string'
-          ? rec.html
-          : '';
+        : html ?? '';
+  const text = concealHtmlForFence(raw, { contentType: html && raw === html ? 'text/html' : undefined, sniff: true });
   const messageId =
     typeof rec.messageId === 'string'
       ? rec.messageId

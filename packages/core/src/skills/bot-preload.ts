@@ -1,7 +1,9 @@
+import { sessionUsesHighThinkingTier } from '../bots/bot-thinking-effort.js';
 import type { PromptBuilder } from '../model/prompt-builder.js';
 import { sessionBotId } from './bot-scope.js';
 import { effectiveBotPreloadSkills, readBotSkillSelection } from './bot-selection.js';
 import { discloseSkillBody } from './skill-disclosure.js';
+import { resolveSkillKind } from './skill-registry.js';
 import type { SqliteStateStore } from '../storage.js';
 import type { TraceEvent } from '../stores/trace.js';
 import type { SessionRecord, SkillSpec } from '../types.js';
@@ -105,9 +107,31 @@ function recordPreloadedSkill(host: BotPreloadHost, session: SessionRecord, piec
   });
 }
 
+function skillKind(skill: SkillSpec): 'contract' | 'procedure' {
+  if (skill.kind === 'contract' || skill.kind === 'procedure') return skill.kind;
+  return resolveSkillKind(skill.name || skill.id);
+}
+
+function procedureStub(skill: SkillSpec): string {
+  const trigger = skill.triggerWords?.filter(Boolean).slice(0, 3).join(', ')
+    || skill.description.split('\n')[0]?.trim()
+    || 'call load_skill when this procedure applies';
+  return `### ${skill.name} (${skill.id})\nTrigger: ${trigger}`;
+}
+
+function preloadThinkingIsHigh(
+  host: BotPreloadHost,
+  session: SessionRecord,
+  thinkingEffort: unknown
+): boolean {
+  if (thinkingEffort !== undefined) return sessionUsesHighThinkingTier({ thinkingEffort });
+  return sessionUsesHighThinkingTier(session.metadata, host.store);
+}
+
 export async function buildBotDefaultSkillsAppendix(
   host: BotPreloadHost,
-  session: SessionRecord
+  session: SessionRecord,
+  opts?: { thinkingEffort?: unknown }
 ): Promise<BotPreloadResult> {
   const botId = sessionBotId(session.metadata);
   if (!botId) return emptyPreload();
@@ -117,15 +141,19 @@ export async function buildBotDefaultSkillsAppendix(
   const allowed = host.promptBuilder.getAllowedSkills(session.id);
   const { active, ignoredIds } = effectiveBotPreloadSkills(skills, selection, allowed);
   if (active.length === 0) return emptyPreload(ignoredIds);
-  const { pieces, budgetIgnoredIds } = collectPreloadedPieces(active);
+  const high = preloadThinkingIsHigh(host, session, opts?.thinkingEffort);
+  const fullSkills = high ? active.filter((skill) => skillKind(skill) === 'contract') : active;
+  const stubs = high ? active.filter((skill) => skillKind(skill) !== 'contract').map(procedureStub) : [];
+  const { pieces, budgetIgnoredIds } = collectPreloadedPieces(fullSkills);
   const allIgnoredIds = [...ignoredIds, ...budgetIgnoredIds];
-  if (pieces.length === 0) return emptyPreload(allIgnoredIds);
+  if (pieces.length === 0 && stubs.length === 0) return emptyPreload(allIgnoredIds);
   for (const piece of pieces) recordPreloadedSkill(host, session, piece);
+  const blocks = pieces.map(({ skill, body }) => {
+    const policy = skill.manifest ? 'Activate this skill before using its tools.\n' : '';
+    return `### ${skill.name} (${skill.id})\n${policy}${body}`;
+  });
   return {
-    appendix: renderPreloadAppendix(pieces.map(({ skill, body }) => {
-      const policy = skill.manifest ? 'Activate this skill before using its tools.\n' : '';
-      return `### ${skill.name} (${skill.id})\n${policy}${body}`;
-    })),
+    appendix: renderPreloadAppendix([...blocks, ...stubs]),
     loadedIds: pieces.map((piece) => piece.skill.id),
     ignoredIds: allIgnoredIds
   };
