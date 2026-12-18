@@ -3,7 +3,12 @@
  * Saved from the Lab and applied immediately. No environment-variable switch.
  */
 
-import type { RealtimeVoiceAudioFormat, RealtimeVoiceSettings, RealtimeVoiceWireFormat } from './types.js';
+import type {
+  RealtimeVoiceAgentOptions,
+  RealtimeVoiceAudioFormat,
+  RealtimeVoiceSettings,
+  RealtimeVoiceWireFormat,
+} from './types.js';
 
 export const REALTIME_VOICE_SETTINGS_KEY = 'realtime_voice_settings';
 
@@ -19,9 +24,19 @@ export const DEFAULT_REALTIME_VOICE_SETTINGS: RealtimeVoiceSettings = {
 
 const AUDIO_FORMATS = new Set<string>(['pcm_24khz', 'g711_ulaw_8khz']);
 const BOOLEAN_KEYS = ['enabled', 'enableTools', 'persistTranscript'] as const;
+const OPTIONAL_BOOLEAN_KEYS = ['enableUserStt', 'enableDualBrain', 'enableWsTransport'] as const;
 const MAX_INSTRUCTIONS = 8000;
 const MAX_VOICE_LABEL = 120;
 const SETTING_KEYS = Object.keys(DEFAULT_REALTIME_VOICE_SETTINGS) as Array<keyof RealtimeVoiceSettings>;
+const ALL_KNOWN_KEYS = new Set<string>([...SETTING_KEYS, ...OPTIONAL_BOOLEAN_KEYS]);
+
+export function resolveRealtimeVoiceAgentOptions(settings: RealtimeVoiceSettings): RealtimeVoiceAgentOptions {
+  return {
+    enableUserStt: settings.enableUserStt ?? true,
+    enableDualBrain: settings.enableDualBrain ?? true,
+    enableWsTransport: settings.enableWsTransport ?? true,
+  };
+}
 
 interface RealtimeVoiceSettingsReader {
   getDaemonControl<T>(key: string): T | undefined;
@@ -89,6 +104,11 @@ function overlayStored(stored: Record<string, unknown>): RealtimeVoiceSettings {
       (next as unknown as Record<string, unknown>)[key] = stored[key];
     }
   }
+  for (const key of OPTIONAL_BOOLEAN_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(stored, key) && typeof stored[key] === 'boolean') {
+      next[key] = stored[key] as boolean;
+    }
+  }
   return next;
 }
 
@@ -100,7 +120,7 @@ export function readRealtimeVoiceSettings(store: RealtimeVoiceSettingsReader): R
 
 function assertKnownKeys(patch: Record<string, unknown>): void {
   for (const key of Object.keys(patch)) {
-    if (!Object.prototype.hasOwnProperty.call(DEFAULT_REALTIME_VOICE_SETTINGS, key)) {
+    if (!ALL_KNOWN_KEYS.has(key)) {
       throw new Error(`Unknown setting ${key}`);
     }
   }
@@ -112,7 +132,7 @@ function trimmedString(value: unknown, label: string): string {
 }
 
 function canonicalize(next: RealtimeVoiceSettings): RealtimeVoiceSettings {
-  return {
+  const result: RealtimeVoiceSettings = {
     enabled: next.enabled,
     endpointUrl: trimmedString(next.endpointUrl, 'endpointUrl'),
     instructions: trimmedString(next.instructions, 'instructions'),
@@ -121,11 +141,18 @@ function canonicalize(next: RealtimeVoiceSettings): RealtimeVoiceSettings {
     persistTranscript: next.persistTranscript,
     voiceLabel: trimmedString(next.voiceLabel, 'voiceLabel'),
   };
+  for (const key of OPTIONAL_BOOLEAN_KEYS) {
+    if (next[key] !== undefined) result[key] = next[key];
+  }
+  return result;
 }
 
 function assertSettings(next: RealtimeVoiceSettings): void {
   for (const key of BOOLEAN_KEYS) {
     if (typeof next[key] !== 'boolean') throw new Error(`Invalid ${key}`);
+  }
+  for (const key of OPTIONAL_BOOLEAN_KEYS) {
+    if (next[key] !== undefined && typeof next[key] !== 'boolean') throw new Error(`Invalid ${key}`);
   }
   if (!AUDIO_FORMATS.has(next.audioFormat)) {
     throw new Error('Invalid audioFormat: expected pcm_24khz or g711_ulaw_8khz');
