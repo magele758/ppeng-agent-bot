@@ -1,10 +1,18 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { EventEmitter } from 'node:events';
+import {
+  createServer,
+  request as httpRequest,
+  type IncomingMessage,
+  type Server,
+  type ServerResponse
+} from 'node:http';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setImmediate as nextTick } from 'node:timers/promises';
 import {
+  ANONYMOUS_AUTH,
   AuthStore,
   DEFAULT_REALTIME_VOICE_SETTINGS,
   hashToken,
@@ -20,8 +28,10 @@ import { createDaemonApp } from '../dist/app.js';
 import { buildRoutePolicy } from '../dist/access/policy.js';
 import {
   RealtimeVoiceBridgeManager,
+  type ProbeDnsLookup,
   type RealtimeWebSocketLike
 } from '../dist/realtime-voice-bridge.js';
+import { RealtimeVoiceWsServer } from '../dist/realtime-voice-ws.js';
 import {
   MAX_REALTIME_VOICE_AUDIO_BYTES,
   realtimeVoiceRoutes
@@ -66,6 +76,16 @@ class FakeSocket extends EventTarget implements RealtimeWebSocketLike {
   receive(event: Record<string, unknown>): void {
     this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(event) }));
   }
+}
+
+async function openWebSocket(url: string): Promise<WebSocket> {
+  const socket = new WebSocket(url);
+  socket.binaryType = 'arraybuffer';
+  const { promise: opened, resolve, reject } = Promise.withResolvers<void>();
+  socket.addEventListener('open', resolve, { once: true });
+  socket.addEventListener('error', () => reject(new Error('WebSocket upgrade refused')), { once: true });
+  await opened;
+  return socket;
 }
 
 async function readJsonBody(request: IncomingMessage): Promise<unknown> {
@@ -120,8 +140,13 @@ async function bootRouteServer(
   t: TestContext,
   opts: {
     fetchFn?: typeof fetch;
+    lookupFn?: ProbeDnsLookup;
+    publicWsHost?: string;
+    publicWsSecure?: boolean;
     idleTimeoutMs?: number;
     sseKeepaliveMs?: number;
+    enableWsServer?: boolean;
+    useRouteWsServer?: boolean;
     resolveAuth?: (request: IncomingMessage) => RequestAuth;
   } = {}
 ) {
@@ -142,6 +167,13 @@ async function bootRouteServer(
       return socket;
     }
   });
+  const wsServer = opts.enableWsServer && !opts.useRouteWsServer
+    ? new RealtimeVoiceWsServer({
+      onConnection: connection => connection.onAudioFrame(frame => {
+        connection.sendAudioBinary(frame.data, frame.format, frame.seq);
+      })
+    })
+    : undefined;
   const router = new Router({
     policy: buildRoutePolicy({ runtime, owners: runtime.store.resourceOwners() }),
     readBody: readJsonBody
@@ -149,7 +181,12 @@ async function bootRouteServer(
     realtimeVoiceRoutes(runtime, {
       bridge,
       fetchFn: opts.fetchFn,
-      sseKeepaliveMs: opts.sseKeepaliveMs
+      lookupFn: opts.lookupFn,
+      publicWsHost: opts.publicWsHost,
+      publicWsSecure: opts.publicWsSecure,
+      sseKeepaliveMs: opts.sseKeepaliveMs,
+      enableWsServer: opts.enableWsServer,
+      wsServer
     })
   );
 
@@ -176,6 +213,7 @@ async function bootRouteServer(
   const started = await startHttpServer(server);
   t.after(async () => {
     bridge.destroy();
+    await wsServer?.destroy();
     await started.close();
     await runtime.destroy();
   });
@@ -197,7 +235,7 @@ async function bootRouteServer(
     } catch {
       data = text;
     }
-    return { status: response.status, data: data as Record<string, any>, text };
+    return { status: response.status, headers: response.headers, data: data as Record<string, any>, text };
   }
 
   return { runtime, bridge, sockets, endpoints, sessionId: session.id, baseUrl: started.baseUrl, req };
@@ -228,6 +266,7 @@ test('settings GET/PATCH persist immediately, derive healthUrl, validate inputs,
     { unknownField: true },
     { toString: 'polluted' },
     { constructor: 'polluted' },
+    { instructions: 'x', unexpected: true },
     ['not', 'an', 'object']
   ]) {
     const res = await req('PATCH', '/api/realtime-voice/settings', badPatch);
@@ -580,7 +619,7 @@ test('SIGTERM/SIGINT cleanup destroys active bridge calls without piling up proc
   assert.equal(bridge.hasCall(sessionId, callId), false);
 });
 
-test('multi-user auth and live-call session ownership enforced across all 9 realtime-voice routes [AC:realtime-voice#AC-6]', async (t) => {
+test('multi-user auth and live-call session ownership enforced across all realtime-voice routes [AC:realtime-voice#AC-6] [AC:realtime-agent-v2#AC-2]', async (t) => {
   const repoRoot = createTempDir(t, 'rv-auth-repo-');
   const stateDir = createTempDir(t, 'rv-auth-state-');
   const runtime = new RawAgentRuntime({ repoRoot, stateDir, modelAdapter: idleAdapter });
@@ -685,8 +724,8 @@ test('multi-user auth and live-call session ownership enforced across all 9 real
   assert.equal(createdSession.status, 201);
   const sessionA = createdSession.data.session.id as string;
 
-  // All 9 routes reject anonymous and raw requests with 401.
-  const allNine: Array<[string, string, unknown?]> = [
+  // All routes reject anonymous and raw requests with 401.
+  const allRoutes: Array<[string, string, unknown?]> = [
     ['GET', '/api/realtime-voice/settings'],
     ['PATCH', '/api/realtime-voice/settings', { enabled: false }],
     ['GET', '/api/realtime-voice/health'],
@@ -695,9 +734,10 @@ test('multi-user auth and live-call session ownership enforced across all 9 real
     ['GET', `/api/sessions/${sessionA}/realtime-voice/call-1/events`],
     ['POST', `/api/sessions/${sessionA}/realtime-voice/call-1/audio`, { audio: 'AAAA' }],
     ['POST', `/api/sessions/${sessionA}/realtime-voice/call-1/control`, { action: 'cancel' }],
-    ['DELETE', `/api/sessions/${sessionA}/realtime-voice/call-1`]
+    ['DELETE', `/api/sessions/${sessionA}/realtime-voice/call-1`],
+    ['POST', `/api/sessions/${sessionA}/realtime-voice/call-1/ws-ticket`]
   ];
-  for (const [method, path, body] of allNine) {
+  for (const [method, path, body] of allRoutes) {
     assert.equal((await call('anon', method, path, body)).status, 401, `anon ${method} ${path}`);
     assert.equal((await call('raw', method, path, body)).status, 401, `raw ${method} ${path}`);
   }
@@ -733,21 +773,22 @@ test('multi-user auth and live-call session ownership enforced across all 9 real
   assert.equal(memberHealth.status, 200);
   assert.equal(memberHealth.data.health.ok, true);
 
-  // User B is blocked with session-level 404 (not call-level) on all 5 session-scoped routes.
-  for (const [method, path, body] of allNine.slice(4)) {
+  // User B is blocked with session-level 404 (not call-level) on all session-scoped routes.
+  for (const [method, path, body] of allRoutes.slice(4)) {
     const res = await call('B', method, path, body);
     assert.equal(res.status, 404, `B ${method} ${path} -> ${res.status}`);
     assert.match(String(res.data.error ?? ''), /^session not found/i, `B ${method} ${path} error: ${res.data.error}`);
   }
 
   // Also verify live-call ownership isolation with an active call owned by User A:
-  // User B cannot subscribe, push audio, send controls, or hang up A's live call.
+  // User B cannot subscribe, push audio, send controls, hang up A's call, or issue a ticket.
   const authPrincipals: Record<string, RequestAuth> = {
     A: { isolate: true, labProxy: true, user: { id: 'user_a', email: 'user_a@example.test', role: 'member' }, admin: false },
     B: { isolate: true, labProxy: true, user: { id: 'user_b', email: 'user_b@example.test', role: 'member' }, admin: false },
     C: { isolate: true, labProxy: true, user: { id: 'user_c', email: 'user_c@example.test', role: 'admin' }, admin: true }
   };
   const live = await bootRouteServer(t, {
+    enableWsServer: true,
     resolveAuth: (request) => authPrincipals[String(request.headers['x-test-user'] ?? 'A')]!
   });
   const ownedA = live.runtime.store.createSession({
@@ -766,6 +807,26 @@ test('multi-user auth and live-call session ownership enforced across all 9 real
   const liveStarted = await live.req('POST', `/api/sessions/${ownedA.id}/realtime-voice/start`, {}, { 'x-test-user': 'A' });
   assert.equal(liveStarted.status, 201);
   const liveCallId = liveStarted.data.callId as string;
+  const ticketPath = `/api/sessions/${ownedA.id}/realtime-voice/${liveCallId}/ws-ticket`;
+  const issuedTicket = await live.req('POST', ticketPath, undefined, { 'x-test-user': 'A', host: 'attacker.example:443' });
+  assert.equal(issuedTicket.status, 201);
+  assert.equal(issuedTicket.data.callId, liveCallId);
+  assert.equal(issuedTicket.data.transport, 'ws', '[AC:realtime-agent-v2#AC-8] ticket advertises WS transport');
+  assert.equal(new URL(issuedTicket.data.wsUrl).searchParams.get('ticket'), issuedTicket.data.ticket, '[AC:realtime-agent-v2#AC-8] ticket is embedded in its websocket URL');
+  const ticketWsUrl = new URL(issuedTicket.data.wsUrl);
+  assert.equal(ticketWsUrl.hostname, '127.0.0.1', 'ticket URL uses the daemon local address, not the HTTP Host header');
+  assert.notEqual(ticketWsUrl.hostname, 'attacker.example');
+  const ws = await openWebSocket(ticketWsUrl.href);
+  const { promise: binaryReply, resolve: resolveBinaryReply } = Promise.withResolvers<Buffer>();
+  ws.addEventListener('message', event => resolveBinaryReply(Buffer.from(event.data as ArrayBuffer)), { once: true });
+  ws.send(Buffer.concat([Buffer.from([1, 0, 0x12, 0x34]), Buffer.from([1, 2, 3, 4])]));
+  assert.deepEqual(await binaryReply, Buffer.from([2, 0, 0x12, 0x34, 1, 2, 3, 4]));
+  const { promise: socketClosed, resolve: resolveSocketClosed } = Promise.withResolvers<void>();
+  ws.addEventListener('close', () => resolveSocketClosed(), { once: true });
+  ws.close();
+  await socketClosed;
+  const deniedTicket = await live.req('POST', ticketPath, undefined, { 'x-test-user': 'B' });
+  assert.equal(deniedTicket.status, 404);
   const liveSocket = live.sockets[0]!;
   liveSocket.open();
   liveSocket.receive({ type: 'session.created', session: { id: 'up-live' } });
@@ -779,7 +840,8 @@ test('multi-user auth and live-call session ownership enforced across all 9 real
     ['GET', `/api/sessions/${ownedA.id}/realtime-voice/${liveCallId}/events`],
     ['POST', `/api/sessions/${ownedA.id}/realtime-voice/${liveCallId}/audio`, { audio: 'AAAAAA==' }],
     ['POST', `/api/sessions/${ownedA.id}/realtime-voice/${liveCallId}/control`, { action: 'cancel' }],
-    ['DELETE', `/api/sessions/${ownedA.id}/realtime-voice/${liveCallId}`]
+    ['DELETE', `/api/sessions/${ownedA.id}/realtime-voice/${liveCallId}`],
+    ['POST', ticketPath]
   ] as Array<[string, string, unknown?]>) {
     const res = await live.req(method, path, body, { 'x-test-user': 'B' });
     assert.equal(res.status, 404, `B live ${method} ${path}`);
@@ -802,7 +864,603 @@ test('multi-user auth and live-call session ownership enforced across all 9 real
     (await live.req('POST', `/api/sessions/${ownedA.id}/realtime-voice/${liveCallId}/control`, { action: 'greet' }, { 'x-test-user': 'A' })).status,
     200
   );
+  const negativeTruncate = await live.req(
+    'POST',
+    `/api/sessions/${ownedA.id}/realtime-voice/${liveCallId}/control`,
+    { action: 'truncate', itemId: 'item-1', audioEndMs: -1 },
+    { 'x-test-user': 'A' }
+  );
+  assert.equal(negativeTruncate.status, 400);
   const aHangup = await live.req('DELETE', `/api/sessions/${ownedA.id}/realtime-voice/${liveCallId}`, undefined, { 'x-test-user': 'A' });
   assert.equal(aHangup.status, 200);
   assert.deepEqual(aHangup.data, { ok: true, closed: true });
+});
+
+test('route-wired WS transport bridges binary audio/controls, toggles enableWsTransport live, and replaces connections safely [AC:realtime-agent-v2#AC-8]', async (t) => {
+  const { req, bridge, sockets, sessionId } = await bootRouteServer(t, { useRouteWsServer: true });
+
+  // V2 optional settings keys persist cleanly via PATCH.
+  const v2Patch = await req('PATCH', '/api/realtime-voice/settings', {
+    enabled: true,
+    endpointUrl: 'ws://voice.example:8795/v1/realtime',
+    enableUserStt: true,
+    enableDualBrain: true,
+    enableWsTransport: false
+  });
+  assert.equal(v2Patch.status, 200);
+  assert.equal(v2Patch.data.settings.enableUserStt, true);
+  assert.equal(v2Patch.data.settings.enableDualBrain, true);
+  assert.equal(v2Patch.data.settings.enableWsTransport, false);
+
+  const started = await req('POST', `/api/sessions/${sessionId}/realtime-voice/start`, {});
+  assert.equal(started.status, 201);
+  const callId = started.data.callId as string;
+  const upstream = sockets[0]!;
+  upstream.open();
+  upstream.receive({ type: 'session.created', session: { id: 'up-ws' } });
+  await nextTick();
+  upstream.receive({ type: 'session.updated', session: { id: 'up-ws' } });
+  await nextTick();
+  upstream.sent.length = 0;
+
+  // When enableWsTransport is false, ws-ticket immediately degrades to http_sse without restarting daemon.
+  const degraded = await req('POST', `/api/sessions/${sessionId}/realtime-voice/${callId}/ws-ticket`, {});
+  assert.equal(degraded.status, 200);
+  assert.equal(degraded.data.transport, 'http_sse');
+  assert.equal(degraded.data.wsUrl, '');
+
+  // Re-enabling enableWsTransport takes effect immediately and issues a live WS ticket.
+  assert.equal((await req('PATCH', '/api/realtime-voice/settings', { enableWsTransport: true })).status, 200);
+  const ticketRes = await req('POST', `/api/sessions/${sessionId}/realtime-voice/${callId}/ws-ticket`, {});
+  assert.equal(ticketRes.status, 201);
+  assert.equal(ticketRes.data.transport, 'ws');
+
+  const ws1 = await openWebSocket(ticketRes.data.wsUrl as string);
+  ws1.binaryType = 'arraybuffer';
+  const receivedJson: Array<Record<string, unknown>> = [];
+  const receivedBinary: Buffer[] = [];
+  ws1.addEventListener('message', (event) => {
+    if (typeof event.data === 'string') receivedJson.push(JSON.parse(event.data) as Record<string, unknown>);
+    else receivedBinary.push(Buffer.from(event.data as ArrayBuffer));
+  });
+
+  // Wait for initial voice_state + transport_state events.
+  for (let i = 0; i < 40 && receivedJson.length < 2; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(receivedJson.some((e) => e.type === 'voice_state' && e.phase === 'listening'));
+  assert.ok(receivedJson.some((e) => e.type === 'transport_state' && e.mode === 'ws'));
+
+  // Client -> server binary PCM16 frame reaches upstream as input_audio_buffer.append.
+  const pcmPayload = Buffer.from([10, 20, 30, 40]);
+  ws1.send(Buffer.concat([Buffer.from([1, 0, 0x00, 0x01]), pcmPayload]));
+  // Client -> server JSON control messages (frontend format with type:'control' + invalid control error handling).
+  ws1.send(JSON.stringify({ type: 'control', action: 'truncate', itemId: 'item-1', responseId: 'resp-1', audioEndMs: 320 }));
+  ws1.send(JSON.stringify({ type: 'control', action: 'context_sync', text: 'Attached screenshot' }));
+  ws1.send(JSON.stringify({ type: 'control', action: 'truncate', itemId: 'item-1', audioEndMs: -1 }));
+  for (let i = 0; i < 40 && upstream.sent.length < 4; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(upstream.sent, [
+    { type: 'input_audio_buffer.append', audio: pcmPayload.toString('base64') },
+    { type: 'conversation.item.truncate', item_id: 'item-1', content_index: 0, audio_end_ms: 320 },
+    { type: 'response.cancel' },
+    { type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Attached screenshot' }] } }
+  ]);
+  for (let i = 0; i < 40 && !receivedJson.some((e) => e.type === 'error'); i++) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(receivedJson.some((e) => e.type === 'error'), 'invalid WS control should emit error event instead of crashing');
+
+  // Server -> client upstream audio_delta streams over WS as binary frame type 2.
+  const outPcm = Buffer.from([1, 2, 3, 4, 5, 6]);
+  upstream.receive({ type: 'response.output_audio.delta', response_id: 'r2', item_id: 'i2', delta: outPcm.toString('base64') });
+  for (let i = 0; i < 40 && receivedBinary.length < 1; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(receivedBinary[0], Buffer.concat([Buffer.from([2, 0, 0x00, 0x00]), outPcm]));
+
+  // Replacing WS connection keeps call alive even when bridge has disconnectGraceMs === 0.
+  const ticketRes2 = await req('POST', `/api/sessions/${sessionId}/realtime-voice/${callId}/ws-ticket`, {});
+  assert.equal(ticketRes2.status, 201);
+  const ws1Closed = new Promise<void>((resolve) => ws1.addEventListener('close', () => resolve(), { once: true }));
+  const ws2 = await openWebSocket(ticketRes2.data.wsUrl as string);
+  await ws1Closed;
+  assert.equal(bridge.hasCall(sessionId, callId), true, 'WS handoff must keep call alive');
+
+  const ws2Closed = new Promise<void>((resolve) => ws2.addEventListener('close', () => resolve(), { once: true }));
+  bridge.destroy();
+  await ws2Closed;
+  await nextTick();
+});
+
+function rawWsUpgrade(port: number, pathWithQuery: string, origin?: string): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const headers: Record<string, string> = {
+      Host: `127.0.0.1:${port}`,
+      Connection: 'Upgrade',
+      Upgrade: 'websocket',
+      'Sec-WebSocket-Version': '13',
+      'Sec-WebSocket-Key': randomBytes(16).toString('base64')
+    };
+    if (origin !== undefined) headers.Origin = origin;
+    const req = httpRequest({ hostname: '127.0.0.1', port, path: pathWithQuery, headers });
+    req.once('upgrade', (res, socket) => {
+      socket.on('error', () => undefined);
+      socket.once('close', () => resolve(res.statusCode ?? 101));
+      socket.destroy();
+    });
+    req.once('response', (res) => {
+      res.resume();
+      res.once('end', () => resolve(res.statusCode ?? 0));
+    });
+    req.once('error', reject);
+    req.end();
+  });
+}
+
+class MockSseResponse extends EventEmitter {
+  statusCode = 0;
+  writableLength = 0;
+  writableEnded = false;
+  destroyed = false;
+  destroyCount = 0;
+  readonly headers: Record<string, string> = {};
+  readonly chunks: string[] = [];
+
+  setHeader(name: string, value: string | number | readonly string[]) {
+    this.headers[name.toLowerCase()] = String(value);
+    return this;
+  }
+
+  flushHeaders() {}
+
+  write(chunk: string | Buffer): boolean {
+    this.chunks.push(String(chunk));
+    return true;
+  }
+
+  end() {
+    this.writableEnded = true;
+    return this;
+  }
+
+  destroy() {
+    this.destroyed = true;
+    this.destroyCount++;
+    return this;
+  }
+}
+
+test('ws-ticket sets Cache-Control no-store, binds Origin and reverse-proxy wsUrl, wires lookupFn, and checks userId consistency [AC:realtime-agent-v2#AC-8]', async (t) => {
+  const fetchedUrls: string[] = [];
+  const lookedUpHosts: string[] = [];
+  const { req, bridge, sockets, sessionId } = await bootRouteServer(t, {
+    useRouteWsServer: true,
+    fetchFn: async (input) => {
+      fetchedUrls.push(String(input));
+      return Response.json({ ok: true });
+    },
+    lookupFn: async (hostname) => {
+      lookedUpHosts.push(hostname);
+      return [{ address: '169.254.169.254', family: 4 }];
+    }
+  });
+
+  // lookupFn is forwarded to both /health and /probe to block link-local DNS rebinding.
+  assert.equal(
+    (await req('PATCH', '/api/realtime-voice/settings', {
+      enabled: true,
+      endpointUrl: 'ws://rebind.example:8795/v1/realtime',
+      enableWsTransport: false
+    })).status,
+    200
+  );
+  const healthBlocked = await req('GET', '/api/realtime-voice/health');
+  assert.equal(healthBlocked.status, 200);
+  assert.equal(healthBlocked.data.health.ok, false);
+  const probeBlocked = await req('POST', '/api/realtime-voice/probe', { endpointUrl: 'ws://rebind2.example:8795/v1/realtime' });
+  assert.equal(probeBlocked.status, 200);
+  assert.equal(probeBlocked.data.health.ok, false);
+  assert.deepEqual(lookedUpHosts, ['rebind.example', 'rebind2.example']);
+  assert.deepEqual(fetchedUrls, []);
+
+  const started = await req('POST', `/api/sessions/${sessionId}/realtime-voice/start`, {});
+  assert.equal(started.status, 201);
+  const callId = started.data.callId as string;
+  const upstream = sockets[0]!;
+  upstream.open();
+  upstream.receive({ type: 'session.created', session: { id: 'up-fix3' } });
+  await nextTick();
+  upstream.receive({ type: 'session.updated', session: { id: 'up-fix3' } });
+  await nextTick();
+
+  // Fallback http_sse (200) must include Cache-Control: no-store.
+  const fallbackRes = await req('POST', `/api/sessions/${sessionId}/realtime-voice/${callId}/ws-ticket`, {});
+  assert.equal(fallbackRes.status, 200);
+  assert.equal(fallbackRes.data.transport, 'http_sse');
+  assert.equal(fallbackRes.headers.get('cache-control'), 'no-store');
+
+  // Re-enable WS transport; direct local ticket (201) includes Cache-Control: no-store and reveals local WS port.
+  assert.equal((await req('PATCH', '/api/realtime-voice/settings', { enableWsTransport: true })).status, 200);
+  const directTicket = await req('POST', `/api/sessions/${sessionId}/realtime-voice/${callId}/ws-ticket`, {});
+  assert.equal(directTicket.status, 201);
+  assert.equal(directTicket.headers.get('cache-control'), 'no-store');
+  const directUrl = new URL(directTicket.data.wsUrl as string);
+  assert.equal(directUrl.hostname, '127.0.0.1');
+  const wsPort = Number(directUrl.port);
+  assert.ok(wsPort > 0);
+
+  // Malformed X-Forwarded-Host, cross-origin spoofed X-Forwarded-Host, and local HTTP Next.js Lab proxy
+  // all safely fall back to the daemon local direct WS listener; invalid Origin returns HTTP 400 (not 500).
+  const badForwarded = await req(
+    'POST',
+    `/api/sessions/${sessionId}/realtime-voice/${callId}/ws-ticket`,
+    {},
+    { 'x-forwarded-host': 'evil.example/inject' }
+  );
+  assert.equal(badForwarded.status, 201);
+  assert.equal(badForwarded.headers.get('cache-control'), 'no-store');
+  assert.equal(new URL(badForwarded.data.wsUrl as string).hostname, '127.0.0.1');
+
+  const spoofedForwarded = await req(
+    'POST',
+    `/api/sessions/${sessionId}/realtime-voice/${callId}/ws-ticket`,
+    {},
+    { origin: 'http://localhost:23000', 'x-forwarded-host': 'evil.example' }
+  );
+  assert.equal(spoofedForwarded.status, 201);
+  assert.equal(new URL(spoofedForwarded.data.wsUrl as string).hostname, '127.0.0.1');
+
+  const localLabTicket = await req(
+    'POST',
+    `/api/sessions/${sessionId}/realtime-voice/${callId}/ws-ticket`,
+    {},
+    { origin: 'http://localhost:23000', 'x-ppeng-lab': '1', 'x-forwarded-host': 'localhost:23000', 'x-forwarded-proto': 'http' }
+  );
+  assert.equal(localLabTicket.status, 201);
+  assert.equal(new URL(localLabTicket.data.wsUrl as string).protocol, 'ws:');
+  assert.equal(new URL(localLabTicket.data.wsUrl as string).hostname, '127.0.0.1');
+
+  const invalidOrigin = await req(
+    'POST',
+    `/api/sessions/${sessionId}/realtime-voice/${callId}/ws-ticket`,
+    {},
+    { origin: 'javascript:alert(1)' }
+  );
+  assert.equal(invalidOrigin.status, 400);
+
+  // Reverse-proxied ticket uses X-Forwarded-Host + X-Forwarded-Proto and binds Origin.
+  const proxiedTicket = await req(
+    'POST',
+    `/api/sessions/${sessionId}/realtime-voice/${callId}/ws-ticket`,
+    {},
+    {
+      origin: 'https://voice.example.com',
+      'x-forwarded-proto': 'https',
+      'x-forwarded-host': 'voice.example.com'
+    }
+  );
+  assert.equal(proxiedTicket.status, 201);
+  assert.equal(proxiedTicket.headers.get('cache-control'), 'no-store');
+  const proxiedUrl = new URL(proxiedTicket.data.wsUrl as string);
+  assert.equal(proxiedUrl.protocol, 'wss:');
+  assert.equal(proxiedUrl.hostname, 'voice.example.com');
+  assert.equal(proxiedUrl.pathname, '/ws/realtime-voice');
+  assert.equal(proxiedUrl.searchParams.get('callId'), callId);
+  assert.equal(proxiedUrl.searchParams.get('ticket'), proxiedTicket.data.ticket);
+
+  // Direct upgrade to route-owned server: wrong Origin gets 403 WITHOUT consuming the ticket;
+  // matching Origin then succeeds (101) with the SAME ticket, and replay gets 403.
+  const upgradePath = `${proxiedUrl.pathname}${proxiedUrl.search}`;
+  assert.equal(await rawWsUpgrade(wsPort, upgradePath, 'https://attacker.example'), 403);
+  assert.equal(await rawWsUpgrade(wsPort, upgradePath, 'https://voice.example.com'), 101);
+  assert.equal(await rawWsUpgrade(wsPort, upgradePath, 'https://voice.example.com'), 403);
+
+  // Explicit publicWsHost + publicWsSecure override X-Forwarded-* headers.
+  const configured = await bootRouteServer(t, {
+    useRouteWsServer: true,
+    publicWsHost: 'public.voice.example:8443',
+    publicWsSecure: true
+  });
+  assert.equal(
+    (await configured.req('PATCH', '/api/realtime-voice/settings', {
+      enabled: true,
+      endpointUrl: 'ws://voice.example:8795/v1/realtime'
+    })).status,
+    200
+  );
+  const cfgStart = await configured.req('POST', `/api/sessions/${configured.sessionId}/realtime-voice/start`, {});
+  assert.equal(cfgStart.status, 201);
+  const cfgTicket = await configured.req(
+    'POST',
+    `/api/sessions/${configured.sessionId}/realtime-voice/${cfgStart.data.callId}/ws-ticket`,
+    {},
+    { 'x-forwarded-host': 'ignored.example', 'x-forwarded-proto': 'http' }
+  );
+  assert.equal(cfgTicket.status, 201);
+  assert.equal(cfgTicket.headers.get('cache-control'), 'no-store');
+  assert.equal(new URL(cfgTicket.data.wsUrl as string).origin, 'wss://public.voice.example:8443');
+
+  // handleWsConnection enforces userId consistency against live session metadata.
+  const principalA: RequestAuth = {
+    isolate: true,
+    labProxy: true,
+    user: { id: 'user_a', email: 'a@example.test', role: 'member' },
+    admin: true
+  };
+  const scoped = await bootRouteServer(t, {
+    useRouteWsServer: true,
+    resolveAuth: () => principalA
+  });
+  const ownedSession = scoped.runtime.store.createSession({
+    title: 'Owned WS session',
+    mode: 'chat',
+    agentId: 'general',
+    metadata: stampOwnerMetadata({}, principalA)
+  });
+  assert.equal(
+    (await scoped.req('PATCH', '/api/realtime-voice/settings', {
+      enabled: true,
+      endpointUrl: 'ws://voice.example:8795/v1/realtime'
+    })).status,
+    200
+  );
+  const scopedStart = await scoped.req('POST', `/api/sessions/${ownedSession.id}/realtime-voice/start`, {});
+  assert.equal(scopedStart.status, 201);
+  const scopedTicket = await scoped.req(
+    'POST',
+    `/api/sessions/${ownedSession.id}/realtime-voice/${scopedStart.data.callId}/ws-ticket`,
+    {}
+  );
+  assert.equal(scopedTicket.status, 201);
+  scoped.runtime.store.updateSession(ownedSession.id, {
+    metadata: { ...ownedSession.metadata, userId: 'user_b' }
+  });
+  const mismatchedWs = new WebSocket(scopedTicket.data.wsUrl as string);
+  const mismatchClose = await new Promise<{ code: number; reason: string }>((resolve) => {
+    mismatchedWs.addEventListener('close', (event) => resolve({ code: event.code, reason: event.reason }), { once: true });
+  });
+  assert.equal(mismatchClose.code, 1008);
+  assert.equal(mismatchClose.reason, 'Forbidden');
+
+  bridge.destroy();
+  configured.bridge.destroy();
+  scoped.bridge.destroy();
+  await nextTick();
+});
+
+test('SSE slow-consumer backpressure drops audio_delta above 512 KiB and closes/unsubscribes above 2 MiB [AC:realtime-voice#AC-3]', async (t) => {
+  const dir = createTempDir(t, 'rv-sse-bp-');
+  const runtime = new RawAgentRuntime({
+    repoRoot: dir,
+    stateDir: join(dir, 'state'),
+    modelAdapter: idleAdapter
+  });
+  const sockets: FakeSocket[] = [];
+  const bridge = new RealtimeVoiceBridgeManager(runtime, {
+    webSocketFactory() {
+      const socket = new FakeSocket();
+      sockets.push(socket);
+      return socket;
+    }
+  });
+  t.after(async () => {
+    bridge.destroy();
+    await runtime.destroy();
+  });
+
+  const session = runtime.store.createSession({ title: 'SSE backpressure', mode: 'chat', agentId: 'general' });
+  const call = bridge.start(session.id, {
+    ...DEFAULT_REALTIME_VOICE_SETTINGS,
+    enabled: true,
+    endpointUrl: 'ws://voice.example:8795/v1/realtime'
+  });
+  const socket = sockets[0]!;
+  socket.open();
+  socket.receive({ type: 'session.created', session: { id: 'up-bp' } });
+  await nextTick();
+  socket.receive({ type: 'session.updated', session: { id: 'up-bp' } });
+  await nextTick();
+
+  const routes = realtimeVoiceRoutes(runtime, { bridge, sseKeepaliveMs: 0 });
+  const eventsRoute = routes.find((r) => r.method === 'GET' && r.pattern === '/api/sessions/:id/realtime-voice/:callId/events');
+  assert.ok(eventsRoute);
+
+  const mockReq = Object.assign(new EventEmitter(), { socket: new EventEmitter() });
+  const mockRes = new MockSseResponse();
+  await eventsRoute.handler({
+    request: mockReq as unknown as IncomingMessage,
+    response: mockRes as unknown as ServerResponse<IncomingMessage>,
+    url: new URL(`http://127.0.0.1/api/sessions/${session.id}/realtime-voice/${call.callId}/events`),
+    parts: ['api', 'sessions', session.id, 'realtime-voice', call.callId, 'events'],
+    params: { id: session.id, callId: call.callId },
+    requireParam: (name) => (name === 'id' ? session.id : call.callId),
+    readBody: async () => ({}),
+    auth: ANONYMOUS_AUTH
+  });
+  assert.ok(parseSseBlocks(mockRes.chunks.join('')).some((b) => b.event === 'voice_state' && b.data.phase === 'listening'));
+
+  // Backlog between 512 KiB and 2 MiB: drop audio_delta while preserving control/text/tool/error events.
+  mockRes.writableLength = 600 * 1024;
+  mockRes.chunks.length = 0;
+  socket.receive({ type: 'response.created', response: { id: 'r-bp' } });
+  socket.receive({ type: 'response.output_audio.delta', response_id: 'r-bp', item_id: 'i-bp', delta: 'AQID' });
+  socket.receive({ type: 'response.output_audio_transcript.delta', response_id: 'r-bp', item_id: 'i-bp', delta: 'kept' });
+  socket.receive({ type: 'response.function_call_arguments.done', call_id: 'tc-bp', name: 'unlisted_tool', arguments: '{}' });
+  socket.receive({ type: 'error', error: { message: 'minor warning' } });
+  await nextTick();
+
+  const midBlocks = parseSseBlocks(mockRes.chunks.join(''));
+  assert.equal(midBlocks.some((b) => b.event === 'audio_delta'), false, 'audio_delta must be dropped above 512 KiB backlog');
+  assert.ok(midBlocks.some((b) => b.event === 'voice_state' && b.data.phase === 'speaking'));
+  assert.ok(midBlocks.some((b) => b.event === 'transcript_delta' && b.data.delta === 'kept'));
+  assert.ok(midBlocks.some((b) => b.event === 'tool_call' && b.data.toolCallId === 'tc-bp'));
+  assert.ok(midBlocks.some((b) => b.event === 'error' && b.data.message === 'minor warning'));
+  assert.equal(mockRes.destroyed, false);
+  assert.equal(bridge.hasCall(session.id, call.callId), true);
+
+  // Backlog above 2 MiB: destroy SSE connection and unsubscribe from bridge.
+  mockRes.writableLength = 2 * 1024 * 1024 + 64;
+  mockRes.chunks.length = 0;
+  socket.receive({ type: 'response.output_audio_transcript.delta', response_id: 'r-bp', item_id: 'i-bp', delta: 'after-overflow' });
+  assert.equal(mockRes.destroyed, true);
+  assert.equal(mockRes.destroyCount, 1);
+  assert.equal(mockRes.writableEnded, true);
+  assert.deepEqual(mockRes.chunks, []);
+  assert.equal(bridge.hasCall(session.id, call.callId), false, 'slow SSE client must be unsubscribed');
+  assert.equal(socket.closeCount, 1);
+
+  // Keepalive tick also disconnects and destroys slow consumers above 2 MiB.
+  const call2 = bridge.start(session.id, {
+    ...DEFAULT_REALTIME_VOICE_SETTINGS,
+    enabled: true,
+    endpointUrl: 'ws://voice.example:8795/v1/realtime'
+  });
+  const keepaliveRoutes = realtimeVoiceRoutes(runtime, { bridge, sseKeepaliveMs: 15 });
+  const keepaliveEventsRoute = keepaliveRoutes.find(
+    (r) => r.method === 'GET' && r.pattern === '/api/sessions/:id/realtime-voice/:callId/events'
+  );
+  assert.ok(keepaliveEventsRoute);
+  const mockReq2 = Object.assign(new EventEmitter(), { socket: new EventEmitter() });
+  const mockRes2 = new MockSseResponse();
+  await keepaliveEventsRoute.handler({
+    request: mockReq2 as unknown as IncomingMessage,
+    response: mockRes2 as unknown as ServerResponse<IncomingMessage>,
+    url: new URL(`http://127.0.0.1/api/sessions/${session.id}/realtime-voice/${call2.callId}/events`),
+    parts: ['api', 'sessions', session.id, 'realtime-voice', call2.callId, 'events'],
+    params: { id: session.id, callId: call2.callId },
+    requireParam: (name) => (name === 'id' ? session.id : call2.callId),
+    readBody: async () => ({}),
+    auth: ANONYMOUS_AUTH
+  });
+  mockRes2.writableLength = 2 * 1024 * 1024 + 64;
+  for (let i = 0; i < 30 && !mockRes2.destroyed; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  }
+  assert.equal(mockRes2.destroyed, true);
+  assert.equal(bridge.hasCall(session.id, call2.callId), false);
+});
+
+test('WS transport emits audio_meta before binary frames without duplicates, drops mismatched inbound format, and accepts playout_drained [AC:realtime-agent-v2#AC-8]', async (t) => {
+  const { req, bridge, sockets, sessionId } = await bootRouteServer(t, { useRouteWsServer: true });
+
+  assert.equal(
+    (await req('PATCH', '/api/realtime-voice/settings', {
+      enabled: true,
+      endpointUrl: 'ws://voice.example:8795/v1/realtime',
+      audioFormat: 'pcm_24khz',
+      enableWsTransport: true
+    })).status,
+    200
+  );
+
+  const started = await req('POST', `/api/sessions/${sessionId}/realtime-voice/start`, {});
+  assert.equal(started.status, 201);
+  const callId = started.data.callId as string;
+  const upstream = sockets[0]!;
+  upstream.open();
+  upstream.receive({ type: 'session.created', session: { id: 'up-fix6' } });
+  await nextTick();
+  upstream.receive({ type: 'session.updated', session: { id: 'up-fix6' } });
+  await nextTick();
+  upstream.sent.length = 0;
+
+  const ticketRes = await req('POST', `/api/sessions/${sessionId}/realtime-voice/${callId}/ws-ticket`, {});
+  assert.equal(ticketRes.status, 201);
+  const ws = await openWebSocket(ticketRes.data.wsUrl as string);
+  ws.binaryType = 'arraybuffer';
+
+  const receivedOrder: Array<
+    | { kind: 'json'; data: Record<string, unknown> }
+    | { kind: 'binary'; data: Buffer }
+  > = [];
+  ws.addEventListener('message', (event) => {
+    if (typeof event.data === 'string') {
+      receivedOrder.push({ kind: 'json', data: JSON.parse(event.data) as Record<string, unknown> });
+    } else {
+      receivedOrder.push({ kind: 'binary', data: Buffer.from(event.data as ArrayBuffer) });
+    }
+  });
+
+  // Wait for initial voice_state + transport_state before testing audio_meta ordering.
+  for (let i = 0; i < 40 && receivedOrder.length < 2; i++) await new Promise((r) => setTimeout(r, 10));
+  receivedOrder.length = 0;
+
+  const out1 = Buffer.from([1, 2, 3, 4]);
+  const out2 = Buffer.from([5, 6, 7, 8]);
+  const out3 = Buffer.from([9, 10, 11, 12]);
+  const out4 = Buffer.from([13, 14, 15, 16]);
+  upstream.receive({ type: 'response.output_audio.delta', response_id: 'r1', item_id: 'i1', delta: out1.toString('base64') });
+  upstream.receive({ type: 'response.output_audio.delta', response_id: 'r1', item_id: 'i1', delta: out2.toString('base64') });
+  upstream.receive({ type: 'response.output_audio.delta', response_id: 'r1', item_id: 'i2', delta: out3.toString('base64') });
+  upstream.receive({ type: 'response.output_audio.delta', response_id: 'r2', item_id: 'i2', delta: out4.toString('base64') });
+
+  for (let i = 0; i < 40 && receivedOrder.filter((item) => item.kind === 'binary').length < 4; i++) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  const audioStream = receivedOrder.filter(
+    (item) => item.kind === 'binary' || item.data.type === 'audio_meta'
+  );
+  assert.deepEqual(audioStream, [
+    { kind: 'json', data: { type: 'audio_meta', callId, responseId: 'r1', itemId: 'i1', format: 'pcm_24khz' } },
+    { kind: 'binary', data: Buffer.concat([Buffer.from([2, 0, 0x00, 0x00]), out1]) },
+    { kind: 'binary', data: Buffer.concat([Buffer.from([2, 0, 0x00, 0x01]), out2]) },
+    { kind: 'json', data: { type: 'audio_meta', callId, responseId: 'r1', itemId: 'i2', format: 'pcm_24khz' } },
+    { kind: 'binary', data: Buffer.concat([Buffer.from([2, 0, 0x00, 0x02]), out3]) },
+    { kind: 'json', data: { type: 'audio_meta', callId, responseId: 'r2', itemId: 'i2', format: 'pcm_24khz' } },
+    { kind: 'binary', data: Buffer.concat([Buffer.from([2, 0, 0x00, 0x03]), out4]) }
+  ]);
+
+  // Inbound WS binary audio frame with mismatched format flag (flags=1 g711_ulaw_8khz on pcm_24khz call)
+  // is dropped without calling upstream and emits an error event.
+  upstream.sent.length = 0;
+  receivedOrder.length = 0;
+  ws.send(Buffer.concat([Buffer.from([1, 1, 0x00, 0x01]), Buffer.from([10, 20, 30, 40])]));
+  for (let i = 0; i < 40 && !receivedOrder.some((m) => m.kind === 'json' && m.data.type === 'error'); i++) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  const mismatchError = receivedOrder.find((m) => m.kind === 'json' && m.data.type === 'error');
+  assert.ok(mismatchError && mismatchError.kind === 'json');
+  assert.equal(mismatchError.data.callId, callId);
+  assert.match(String(mismatchError.data.message), /expected pcm_24khz, got g711_ulaw_8khz/);
+  assert.deepEqual(upstream.sent, []);
+
+  // Subsequent matching format frame (flags=0 pcm_24khz) still flows through cleanly.
+  const validPcm = Buffer.from([41, 42, 43, 44]);
+  ws.send(Buffer.concat([Buffer.from([1, 0, 0x00, 0x02]), validPcm]));
+  for (let i = 0; i < 40 && upstream.sent.length < 1; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(upstream.sent, [{ type: 'input_audio_buffer.append', audio: validPcm.toString('base64') }]);
+
+  // HTTP POST .../control accepts playout_drained (with or without responseId) and rejects blank/non-string responseId.
+  const httpDrained = await req('POST', `/api/sessions/${sessionId}/realtime-voice/${callId}/control`, {
+    action: 'playout_drained',
+    responseId: 'r1'
+  });
+  assert.equal(httpDrained.status, 200);
+  assert.deepEqual(httpDrained.data, { ok: true });
+  const httpDrainedBare = await req('POST', `/api/sessions/${sessionId}/realtime-voice/${callId}/control`, {
+    action: 'playout_drained'
+  });
+  assert.equal(httpDrainedBare.status, 200);
+  assert.equal(
+    (await req('POST', `/api/sessions/${sessionId}/realtime-voice/${callId}/control`, { action: 'playout_drained', responseId: '' })).status,
+    400
+  );
+  assert.equal(
+    (await req('POST', `/api/sessions/${sessionId}/realtime-voice/${callId}/control`, { action: 'playout_drained', responseId: '   ' })).status,
+    400
+  );
+  assert.equal(
+    (await req('POST', `/api/sessions/${sessionId}/realtime-voice/${callId}/control`, { action: 'playout_drained', responseId: 123 })).status,
+    400
+  );
+
+  // WS control accepts playout_drained cleanly and rejects invalid empty responseId with an error event.
+  receivedOrder.length = 0;
+  ws.send(JSON.stringify({ type: 'control', action: 'playout_drained', responseId: 'r1' }));
+  ws.send(JSON.stringify({ type: 'control', action: 'playout_drained', responseId: '' }));
+  for (let i = 0; i < 40 && !receivedOrder.some((m) => m.kind === 'json' && m.data.type === 'error'); i++) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  const wsErrors = receivedOrder.filter((m) => m.kind === 'json' && m.data.type === 'error');
+  assert.equal(wsErrors.length, 1, 'valid WS playout_drained must not emit an error');
+  assert.match(String(wsErrors[0]!.kind === 'json' ? wsErrors[0]!.data.message : ''), /Invalid responseId/);
+
+  const wsClosed = new Promise<void>((resolve) => ws.addEventListener('close', () => resolve(), { once: true }));
+  bridge.destroy();
+  await wsClosed;
+  await nextTick();
 });

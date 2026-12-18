@@ -580,6 +580,80 @@ export class AttachmentIngestService {
     return this.ingestStreamBody(sessionId, request, meta);
   }
 
+  private persistIngestedOriginal(
+    sessionId: string,
+    attachmentId: string,
+    resolved: Awaited<ReturnType<typeof runIngestion>>['resolved'][0] | undefined
+  ): { localRelPath?: string; sizeBytes: number } {
+    if (!resolved?.fetched.buffer) return { sizeBytes: 0 };
+    const sizeBytes = resolved.fetched.buffer.length;
+    if (resolved.route.mode === 'workspace') return { localRelPath: resolved.route.relPath, sizeBytes };
+    if (resolved.kind === 'image') return { sizeBytes };
+    const localRelPath = originalPath(sessionId, attachmentId, resolved.fileName);
+    const abs = join(this.ctx.stateDir, localRelPath);
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(abs, resolved.fetched.buffer);
+    return { localRelPath, sizeBytes };
+  }
+
+  private resolveArtifactHandle(
+    resolved: Awaited<ReturnType<typeof runIngestion>>['resolved'][0] | undefined
+  ): string | undefined {
+    const route = resolved?.route;
+    if (route?.mode === 'archive' || route?.mode === 'workspace') return route.handle;
+    return undefined;
+  }
+
+  private resolveImageAssetId(
+    resolved: Awaited<ReturnType<typeof runIngestion>>['resolved'][0] | undefined,
+    fallbackImageAssetId: string | undefined
+  ): string | undefined {
+    if (resolved?.route.mode === 'inline-image') return resolved.route.imageAssetId;
+    return fallbackImageAssetId;
+  }
+
+  private resolveAttachmentMeta(
+    file: AttachmentInput,
+    resolved: Awaited<ReturnType<typeof runIngestion>>['resolved'][0] | undefined
+  ): Pick<AttachmentRecord, 'fileName' | 'mimeType' | 'kind' | 'sourceType'> {
+    return {
+      fileName: file.fileName || 'file',
+      mimeType: file.mimeType ?? resolved?.fetched.mimeType,
+      kind: resolved?.kind ?? 'unsupported',
+      sourceType: file.base64 ? 'upload' : 'url'
+    };
+  }
+
+  private buildIngestedAttachment(input: {
+    attachmentId: string;
+    sessionId: string;
+    file: AttachmentInput;
+    resolved: Awaited<ReturnType<typeof runIngestion>>['resolved'][0] | undefined;
+    status: AttachmentStatus | undefined;
+    emitText: string;
+    localRelPath?: string;
+    sizeBytes: number;
+    artifactHandle?: string;
+    imageAssetId?: string;
+  }): AttachmentRecord {
+    const { file, resolved, status } = input;
+    return {
+      id: input.attachmentId,
+      sessionId: input.sessionId,
+      ...this.resolveAttachmentMeta(file, resolved),
+      sourceUrl: file.url,
+      localRelPath: input.localRelPath,
+      sizeBytes: input.sizeBytes,
+      status: status?.state ?? 'failed',
+      statusReason: status?.reason,
+      encoding: resolved?.encoding,
+      imageAssetId: input.imageAssetId,
+      artifactHandle: input.artifactHandle,
+      emitText: fenceAttachmentEmit(file.fileName, input.emitText),
+      createdAt: nowIso()
+    };
+  }
+
   private async ingestOne(
     sessionId: string,
     file: AttachmentInput,
@@ -654,49 +728,25 @@ export class AttachmentIngestService {
       }
       throw new NotFoundError('Session', sessionId);
     }
-    const status = result.statuses[0];
     const emitText = result.contentParts
       .filter((p): p is { type: 'text'; text: string } => p.type === 'text')
       .map((p) => p.text)
       .join('\n\n');
-
-    let localRelPath: string | undefined;
-    let sizeBytes = 0;
-    if (resolved?.fetched.buffer) {
-      sizeBytes = resolved.fetched.buffer.length;
-      if (resolved.route.mode === 'workspace') {
-        localRelPath = resolved.route.relPath;
-      } else if (resolved.kind !== 'image') {
-        localRelPath = originalPath(sessionId, attachmentId, resolved.fileName);
-        const abs = join(this.ctx.stateDir, localRelPath);
-        mkdirSync(dirname(abs), { recursive: true });
-        writeFileSync(abs, resolved.fetched.buffer);
-      }
-    }
-
-    const artifactHandle =
-      resolved?.route.mode === 'archive' || resolved?.route.mode === 'workspace' ? resolved.route.handle : undefined;
-    const imageAssetId =
-      resolved?.route.mode === 'inline-image' ? resolved.route.imageAssetId : result.imageAssetIds[0];
-
-    const attachment: AttachmentRecord = {
-      id: attachmentId,
+    const { localRelPath, sizeBytes } = this.persistIngestedOriginal(sessionId, attachmentId, resolved);
+    const artifactHandle = this.resolveArtifactHandle(resolved);
+    const imageAssetId = this.resolveImageAssetId(resolved, result.imageAssetIds[0]);
+    const attachment = this.buildIngestedAttachment({
+      attachmentId,
       sessionId,
-      fileName: file.fileName || 'file',
-      mimeType: file.mimeType ?? resolved?.fetched.mimeType,
-      kind: resolved?.kind ?? 'unsupported',
-      sourceType: file.base64 ? 'upload' : 'url',
-      sourceUrl: file.url,
+      file,
+      resolved,
+      status: result.statuses[0],
+      emitText,
       localRelPath,
       sizeBytes,
-      status: status?.state ?? 'failed',
-      statusReason: status?.reason,
-      encoding: resolved?.encoding,
-      imageAssetId,
       artifactHandle,
-      emitText: fenceAttachmentEmit(file.fileName, emitText),
-      createdAt: nowIso()
-    };
+      imageAssetId
+    });
     this.ctx.store.createAttachment(attachment);
     const imageAsset = imageAssetId ? this.ctx.store.getImageAsset(imageAssetId) : undefined;
     return { attachment, imageAsset, statuses: result.statuses };

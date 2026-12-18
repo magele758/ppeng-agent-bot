@@ -569,3 +569,16 @@ export function attachImageVisualSummary(session: SessionRecord, messages: Sessi
   });
   return changed ? next : messages;
 }
+
+/** Resolve the same catalog default used by the attachment settings readiness check. */
+export function resolveProjectionSttFallback(
+  store: Partial<Pick<MediaProjectionStore, 'getDaemonControl'>>,
+  sttBaseUrl: string
+): { baseUrl: string; apiKey: string } | undefined {
+  if (sttBaseUrl.trim() || typeof store.getDaemonControl !== 'function') return undefined;
+  const endpoint = resolveDefaultSttFallbackEndpoint(
+    store as Parameters<typeof resolveDefaultSttFallbackEndpoint>[0]
+  );
+  if (!endpoint?.apiKey) return undefined;
+  return { baseUrl: endpoint.baseUrl, apiKey: endpoint.apiKey };
+}

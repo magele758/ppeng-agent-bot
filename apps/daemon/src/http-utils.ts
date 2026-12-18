@@ -41,6 +41,7 @@ export function sseInit(response: ServerResponse<IncomingMessage>): void {
   response.setHeader('content-type', 'text/event-stream; charset=utf-8');
   response.setHeader('cache-control', 'no-cache');
   response.setHeader('connection', 'keep-alive');
+  response.setHeader('X-Accel-Buffering', 'no');
   response.flushHeaders?.();
 }
 

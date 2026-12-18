@@ -21,6 +21,18 @@ export interface RealtimeVoiceSettings {
   persistTranscript: boolean;
   /** Human-readable voice profile label displayed in UI (e.g. Lydia) */
   voiceLabel: string;
+  /** Enable non-blocking shadow user STT to backfill user speech into the session feed (default true) */
+  enableUserStt?: boolean;
+  /** Enable dual-brain background goal orchestration meta-tools & proactive announcements (default true) */
+  enableDualBrain?: boolean;
+  /** Prefer full-duplex binary WebSocket transport with automatic HTTP/SSE fallback (default true) */
+  enableWsTransport?: boolean;
+}
+
+export interface RealtimeVoiceAgentOptions {
+  enableUserStt: boolean;
+  enableDualBrain: boolean;
+  enableWsTransport: boolean;
 }
 
 export interface RealtimeVoiceWireFormat {
@@ -46,16 +58,51 @@ export type RealtimeVoiceCallPhase =
   | 'closed'
   | 'error';
 
+export type VoiceToolTier =
+  | 'L0_readonly'
+  | 'L1_controlled_edit'
+  | 'L2_approval'
+  | 'L3_delegate';
+
+export type VoiceAnnouncementPriority =
+  | 'approval'
+  | 'terminal'
+  | 'pending_review'
+  | 'milestone';
+
+export type VoiceAnnouncementStatus =
+  | 'queued'
+  | 'accepted'
+  | 'playing'
+  | 'played'
+  | 'dropped'
+  | 'interrupted';
+
+export interface RealtimeVoiceWsTicket {
+  callId: string;
+  ticket: string;
+  wsUrl: string;
+  expiresAt: string;
+  transport: 'ws' | 'http_sse';
+}
+
 export type RealtimeVoiceSseEvent =
   | { type: 'voice_state'; callId: string; phase: RealtimeVoiceCallPhase; detail?: string }
   | { type: 'audio_delta'; callId: string; responseId: string; itemId: string; delta: string; audioFormat: RealtimeVoiceAudioFormat }
+  | { type: 'audio_meta'; callId?: string; responseId: string; itemId: string }
   | { type: 'transcript_delta'; callId: string; responseId: string; itemId: string; delta: string }
-  | { type: 'transcript_done'; callId: string; responseId: string; itemId: string; transcript: string; persisted?: boolean }
+  | { type: 'transcript_done'; callId: string; responseId: string; itemId: string; transcript: string; persisted?: boolean; interrupted?: boolean; truncated?: boolean }
+  | { type: 'user_transcript_placeholder'; callId: string; itemId: string; messageId?: string; seq?: number }
+  | { type: 'user_transcript_done'; callId: string; itemId: string; transcript: string; source: 'upstream' | 'shadow_stt' | 'fallback'; persisted?: boolean; durationMs?: number }
   | { type: 'speech_started'; callId: string; audioStartMs: number }
   | { type: 'speech_stopped'; callId: string; audioEndMs: number }
-  | { type: 'tool_call'; callId: string; toolCallId: string; name: string; status: 'running' | 'done' | 'error'; summary?: string }
+  | { type: 'tool_call'; callId: string; toolCallId: string; name: string; status: 'running' | 'pending' | 'done' | 'error'; summary?: string; approvalId?: string }
+  | { type: 'approval_required'; callId: string; approvalId: string; toolName: string; summary: string; goalId?: string }
+  | { type: 'goal_update'; callId: string; botId: string; goalId: string; alias?: string; revision: number; status: string; title?: string; summary?: string }
+  | { type: 'announcement'; callId: string; eventId: string; priority: VoiceAnnouncementPriority; status: VoiceAnnouncementStatus; summary: string }
+  | { type: 'transport_state'; callId: string; mode: 'ws' | 'http_sse'; reconnecting?: boolean; droppedFrames?: number }
   | { type: 'response_done'; callId: string; responseId: string; status: string; reason?: string }
-  | { type: 'error'; callId: string; message: string };
+  | { type: 'error'; callId: string; message: string; recoverable?: boolean; fatal?: boolean; code?: string };
 
 export interface RealtimeVoiceSettingsResponse {
   settings: RealtimeVoiceSettings;
@@ -75,11 +122,20 @@ export interface RealtimeVoiceStartCallResult {
   voiceLabel: string;
 }
 
-export type RealtimeVoiceControlAction = 'cancel' | 'greet' | 'prompt';
+export type RealtimeVoiceControlAction =
+  | 'cancel'
+  | 'greet'
+  | 'prompt'
+  | 'truncate'
+  | 'context_sync'
+  | 'playout_drained';
 
 export interface RealtimeVoiceControlBody {
   action: RealtimeVoiceControlAction;
   text?: string;
+  itemId?: string;
+  responseId?: string;
+  audioEndMs?: number;
 }
 
 export const DEFAULT_REALTIME_VOICE_SETTINGS: RealtimeVoiceSettings = {
@@ -162,12 +218,41 @@ export function realtimeVoiceEventsUrl(sessionId: string, callId: string): strin
   return callVoicePath(sessionId, callId, '/events');
 }
 
+function withSignal(init: RequestInit, signal?: AbortSignal): RequestInit {
+  return signal ? { ...init, signal } : init;
+}
+
+export async function requestRealtimeVoiceWsTicket(
+  sessionId: string,
+  callId: string,
+  options?: { signal?: AbortSignal },
+): Promise<RealtimeVoiceWsTicket> {
+  return (await api(
+    callVoicePath(sessionId, callId, '/ws-ticket'),
+    withSignal(jsonInit('POST', {}), options?.signal),
+  )) as RealtimeVoiceWsTicket;
+}
+
+export function botGoalsEventsUrl(botId: string, sessionId?: string): string {
+  const base = `/api/bots/${encodeURIComponent(botId)}/goals/events`;
+  const trimmed = sessionId?.trim() ?? '';
+  return trimmed ? `${base}?sessionId=${encodeURIComponent(trimmed)}` : base;
+}
+
+function audioRequestInit(audio: string, signal?: AbortSignal): RequestInit {
+  return withSignal(jsonInit('POST', { audio }), signal);
+}
+
 export async function sendRealtimeVoiceAudio(
   sessionId: string,
   callId: string,
   audio: string,
+  options?: { signal?: AbortSignal },
 ): Promise<void> {
-  const res = await fetch(callVoicePath(sessionId, callId, '/audio'), jsonInit('POST', { audio }));
+  const res = await fetch(
+    callVoicePath(sessionId, callId, '/audio'),
+    audioRequestInit(audio, options?.signal),
+  );
   if (!res.ok) {
     throw new Error(await readFetchError(res));
   }

@@ -1,16 +1,29 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import type { ChangeEvent, ClipboardEvent, FormEvent, KeyboardEvent, MutableRefObject } from 'react';
+import type { ChangeEvent, ClipboardEvent, FormEvent, KeyboardEvent, MutableRefObject, ReactNode } from 'react';
 import { COMPOSITION_ENTER_GUARD_MS, decideComposerEnter } from '@/lib/composer-enter';
 import { useI18n } from '@/lib/i18n';
 import type { MessageKey } from '@/lib/i18n';
+import {
+  formatLiteSubmitWithTextFiles,
+  ingestLiteTextFiles,
+  isLiteTextLogFile,
+  LITE_TEXT_FILE_ACCEPT,
+  mergePendingTextFiles,
+  pastedLiteFiles,
+  remainingTextFileSlots,
+  splitLiteIncomingFiles,
+  withoutTextFile,
+  type LitePendingTextFile,
+} from '@/lib/lite-media-draft';
 import { MEDIA_FILE_ACCEPT } from '@/lib/media-utils';
 import type { LiteModelCatalogState, LitePendingImage, LiteSubmitPayload } from '@/lib/lite/types';
 import type { ModelRef } from '@/lib/model-providers';
 import type { ApprovalItem } from '@/lib/types';
+import type { RealtimeVoiceController } from '@/lib/use-realtime-voice';
 import { PendingMediaPreviewStrip } from '../MediaPartPlayer';
-import { RealtimeVoiceDock, RealtimeVoiceTrigger } from '../RealtimeVoiceBar';
+import { RealtimeVoiceBar, RealtimeVoiceDock, RealtimeVoiceTrigger, useRealtimeVoiceContext } from '../RealtimeVoiceBar';
 import { VoiceNoteButton } from '../VoiceNoteButton';
 import { LiteApprovalCard } from './LiteApprovalCard';
 import { LiteIcon } from './LiteIcons';
@@ -58,6 +71,7 @@ export interface LiteComposerProps {
   onSelectModel: (ref: ModelRef) => void;
   onDecide: (approvalId: string, decision: 'approve' | 'reject') => void | Promise<void>;
   sessionId?: string | null;
+  useExternalVoiceContext?: boolean;
   onVoiceSessionCreated?: (sessionId: string) => void;
   onTranscriptPersisted?: (transcript: string) => void;
   restoreDraft?: LiteDraftToken | null;
@@ -68,6 +82,7 @@ export interface LiteComposerProps {
 interface DraftIngestRefs {
   id: MutableRefObject<number>;
   images: MutableRefObject<LitePendingImage[]>;
+  textFiles: MutableRefObject<LitePendingTextFile[]>;
   version: MutableRefObject<number>;
 }
 
@@ -79,9 +94,10 @@ export function LiteComposer(props: LiteComposerProps) {
   const draft = useLiteDraft(props.onSubmit, props.restoreDraft, props.activeTargetKey);
   return (
     <section className="lite-composer-dock" data-busy={busyFlag(props.busy)}>
-      <RealtimeVoiceDock
+      <LiteVoiceHost
+        useExternalVoiceContext={props.useExternalVoiceContext}
         sessionId={props.sessionId}
-        onSessionCreated={props.onVoiceSessionCreated}
+        onVoiceSessionCreated={props.onVoiceSessionCreated}
         onTranscriptPersisted={props.onTranscriptPersisted}
       >
         <div className="lite-composer-dock__inner">
@@ -95,8 +111,46 @@ export function LiteComposer(props: LiteComposerProps) {
             onStop={props.onStop}
           />
         </div>
-      </RealtimeVoiceDock>
+      </LiteVoiceHost>
     </section>
+  );
+}
+
+function isForeignVoiceSession(voice: RealtimeVoiceController, sessionId?: string | null): boolean {
+  if (!voice.active || !voice.activeSessionId) return false;
+  return voice.activeSessionId !== (sessionId ?? '').trim();
+}
+
+function LiteComposerVoiceBar({ sessionId }: { sessionId?: string | null }) {
+  const voice = useRealtimeVoiceContext();
+  if (isForeignVoiceSession(voice, sessionId)) return null;
+  return <RealtimeVoiceBar voice={voice} />;
+}
+
+function LiteVoiceHost(props: {
+  useExternalVoiceContext?: boolean;
+  sessionId?: string | null;
+  onVoiceSessionCreated?: (sessionId: string) => void;
+  onTranscriptPersisted?: (transcript: string) => void;
+  children: ReactNode;
+}) {
+  if (props.useExternalVoiceContext) {
+    return (
+      <>
+        <LiteComposerVoiceBar sessionId={props.sessionId} />
+        {props.children}
+      </>
+    );
+  }
+  return (
+    <RealtimeVoiceDock
+      sessionId={props.sessionId}
+      hangupOnSessionChange={false}
+      onSessionCreated={props.onVoiceSessionCreated}
+      onTranscriptPersisted={props.onTranscriptPersisted}
+    >
+      {props.children}
+    </RealtimeVoiceDock>
   );
 }
 
@@ -131,6 +185,7 @@ interface LiteDraft {
   text: string;
   setText: (value: string) => void;
   images: LitePendingImage[];
+  textFiles: LitePendingTextFile[];
   imageError: MessageKey | null;
   dragOver: boolean;
   setDragOver: (active: boolean) => void;
@@ -140,6 +195,7 @@ interface LiteDraft {
   onPaste: (event: ClipboardEvent<HTMLTextAreaElement>) => void;
   onFiles: (files: readonly File[]) => void;
   removeImage: (id: string) => void;
+  removeTextFile: (id: string) => void;
   onCompositionStart: () => void;
   onCompositionEnd: () => void;
 }
@@ -151,16 +207,22 @@ function useLiteDraft(
 ): LiteDraft {
   const [text, setText] = useState('');
   const [images, setImages] = useState<LitePendingImage[]>([]);
+  const [textFiles, setTextFiles] = useState<LitePendingTextFile[]>([]);
   const [imageError, setImageError] = useState<MessageKey | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const composition = useCompositionGuard();
   const idRef = useRef(0);
   const imagesRef = useRef<LitePendingImage[]>([]);
+  const textFilesRef = useRef<LitePendingTextFile[]>([]);
   const versionRef = useRef(0);
   const seenRestore = useRef(0);
   const applyImages = (next: LitePendingImage[]) => {
     imagesRef.current = next;
     setImages(next);
+  };
+  const applyTextFiles = (next: LitePendingTextFile[]) => {
+    textFilesRef.current = next;
+    setTextFiles(next);
   };
   useEffect(() => () => {
     versionRef.current += 1;
@@ -169,30 +231,37 @@ function useLiteDraft(
   useEffect(() => {
     applyRestoredDraft(restoreDraft, activeTargetKey, seenRestore, setText, applyImages, versionRef);
   }, [restoreDraft, activeTargetKey]);
-  const refs: DraftIngestRefs = { id: idRef, images: imagesRef, version: versionRef };
+  const refs: DraftIngestRefs = { id: idRef, images: imagesRef, textFiles: textFilesRef, version: versionRef };
   const submit = () => submitComposerDraft({
     text,
     images: imagesRef.current,
+    textFiles: textFilesRef.current,
     onSubmit,
     setText,
     applyImages,
+    applyTextFiles,
     setImageError,
     versionRef,
   });
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => onDraftKeyDown(event, composition.flags(), submit);
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
-    onDraftPaste(event, (files) => addIncoming(files, refs, applyImages, setImageError));
+    onDraftPaste(event, (files) => addIncoming(files, refs, applyImages, applyTextFiles, setImageError));
   };
-  const onFiles = (files: readonly File[]) => addIncoming(files, refs, applyImages, setImageError);
+  const onFiles = (files: readonly File[]) => addIncoming(files, refs, applyImages, applyTextFiles, setImageError);
   const removeImage = (id: string) => {
     releaseLitePreview(imagesRef.current, id);
     applyImages(withoutImage(imagesRef.current, id));
+    setImageError(errorAfterImageRemoval);
+  };
+  const removeTextFile = (id: string) => {
+    applyTextFiles(withoutTextFile(textFilesRef.current, id));
     setImageError(errorAfterImageRemoval);
   };
   return {
     text,
     setText,
     images,
+    textFiles,
     imageError,
     dragOver,
     setDragOver,
@@ -202,6 +271,7 @@ function useLiteDraft(
     onPaste,
     onFiles,
     removeImage,
+    removeTextFile,
     onCompositionStart: composition.onStart,
     onCompositionEnd: composition.onEnd,
   };
@@ -210,21 +280,26 @@ function useLiteDraft(
 function submitComposerDraft(input: {
   text: string;
   images: readonly LitePendingImage[];
+  textFiles: readonly LitePendingTextFile[];
   onSubmit: (payload: LiteSubmitPayload) => void | Promise<void>;
   setText: (value: string) => void;
   applyImages: (value: LitePendingImage[]) => void;
+  applyTextFiles: (value: LitePendingTextFile[]) => void;
   setImageError: (value: null) => void;
   versionRef: MutableRefObject<number>;
 }): void {
+  const mergedText = formatLiteSubmitWithTextFiles(input.text, input.textFiles);
   const payload = submitLiteDraft({
-    text: input.text,
+    text: mergedText,
     images: input.images,
     onSubmit: input.onSubmit,
     setText: input.setText,
     setImages: input.applyImages,
     setImageError: input.setImageError,
   });
-  if (payload) input.versionRef.current += 1;
+  if (!payload) return;
+  input.applyTextFiles([]);
+  input.versionRef.current += 1;
 }
 
 function useCompositionGuard() {
@@ -269,6 +344,12 @@ function ComposerShell({
     >
       <LiteDropHint active={draft.dragOver} />
       <PendingMediaPreviewStrip items={draft.previewItems} onRemove={draft.removeImage} />
+      <TextFileAttachmentRow
+        files={draft.textFiles}
+        fallbackName={t('play.attachment')}
+        removeLabel={t('lite.removeImage')}
+        onRemove={draft.removeTextFile}
+      />
       <textarea
         className="lite-composer__textarea"
         value={draft.text}
@@ -284,10 +365,11 @@ function ComposerShell({
       <ComposerFooter
         draft={draft}
         busy={busy}
-        canSubmit={composerCanSubmit(draft.text, draft.images)}
+        canSubmit={liteDraftCanSubmit(draft.text, draft.images, draft.textFiles)}
         modelState={modelState}
         locked={locked}
         attachLabel={t('lite.attachImage')}
+        attachTextLabel={t('play.attach')}
         uploadLabel={t('media.composer.uploadMedia')}
         sendLabel={sendLabel}
         stopLabel={t('lite.stop')}
@@ -306,6 +388,7 @@ function ComposerFooter(props: {
   modelState: LiteModelCatalogState;
   locked: boolean;
   attachLabel: string;
+  attachTextLabel: string;
   uploadLabel: string;
   sendLabel: string;
   stopLabel: string;
@@ -313,11 +396,13 @@ function ComposerFooter(props: {
   onStop: () => void;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
+  const textFileRef = useRef<HTMLInputElement>(null);
   return (
     <div className="lite-composer__footer">
       <div className="lite-composer__left">
         <AttachControl fileRef={fileRef} label={props.attachLabel} title={props.uploadLabel} onFiles={props.draft.onFiles} />
-        <VoiceNoteButton disabled={props.busy} onRecorded={(file) => props.draft.onFiles([file])} />
+        <TextFileAttachControl fileRef={textFileRef} label={props.attachTextLabel} onFiles={props.draft.onFiles} />
+        <LiteVoiceNoteButton busy={props.busy} onFiles={props.draft.onFiles} />
         <RealtimeVoiceTrigger />
         <LiteModelPicker modelState={props.modelState} locked={props.locked} onSelect={props.onSelectModel} />
       </div>
@@ -395,6 +480,66 @@ function AttachmentChip({
   );
 }
 
+function LiteVoiceNoteButton({ busy, onFiles }: { busy: boolean; onFiles: (files: readonly File[]) => void }) {
+  const voice = useRealtimeVoiceContext();
+  return <VoiceNoteButton disabled={busy || voice.active} onRecorded={(file) => onFiles([file])} />;
+}
+
+function TextFileAttachmentRow({
+  files,
+  fallbackName,
+  removeLabel,
+  onRemove,
+}: {
+  files: readonly LitePendingTextFile[];
+  fallbackName: string;
+  removeLabel: string;
+  onRemove: (id: string) => void;
+}) {
+  if (files.length === 0) return null;
+  return (
+    <div className="lite-composer__attachments" data-testid="lite-text-file-attachments">
+      {files.map((file) => (
+        <TextFileAttachmentChip
+          key={file.id}
+          file={file}
+          fallbackName={fallbackName}
+          removeLabel={removeLabel}
+          onRemove={onRemove}
+        />
+      ))}
+    </div>
+  );
+}
+
+function TextFileAttachmentChip({
+  file,
+  fallbackName,
+  removeLabel,
+  onRemove,
+}: {
+  file: LitePendingTextFile;
+  fallbackName: string;
+  removeLabel: string;
+  onRemove: (id: string) => void;
+}) {
+  const name = shownImageName(file.name, fallbackName);
+  return (
+    <span className="lite-attachment-chip" data-testid="lite-text-file-chip" data-file-name={name}>
+      <LiteIcon name="terminal" size={14} />
+      <span className="lite-attachment-chip__name">{name}</span>
+      <button
+        type="button"
+        className="lite-attachment-chip__remove"
+        aria-label={removeLabel}
+        onClick={() => onRemove(file.id)}
+      >
+        <LiteIcon name="close" />
+      </button>
+    </span>
+  );
+}
+
 function LiteDropHint({ active }: { active: boolean }) {
   const { t } = useI18n();
   if (!active) return null;
@@ -430,6 +575,40 @@ function AttachControl({
         accept={MEDIA_FILE_ACCEPT}
         multiple
         data-testid="lite-media-file"
+        aria-label={label}
+        onChange={(event) => takeFileInput(event, onFiles)}
+      />
+    </>
+  );
+}
+
+function TextFileAttachControl({
+  fileRef,
+  label,
+  onFiles,
+}: {
+  fileRef: MutableRefObject<HTMLInputElement | null>;
+  label: string;
+  onFiles: (files: readonly File[]) => void;
+}) {
+  return (
+    <>
+      <button
+        type="button"
+        className="lite-btn lite-btn--ghost lite-btn--icon"
+        data-testid="lite-attach-text-file"
+        aria-label={label}
+        title={label}
+        onClick={() => fileRef.current?.click()}
+      >
+        <LiteIcon name="terminal" />
+      </button>
+      <input
+        ref={fileRef}
+        className="lite-sr-only"
+        type="file"
+        accept={LITE_TEXT_FILE_ACCEPT}
+        multiple
         aria-label={label}
         onChange={(event) => takeFileInput(event, onFiles)}
       />
@@ -497,8 +676,25 @@ function enterKey(event: KeyboardEvent<HTMLTextAreaElement>) {
   };
 }
 
+function liteDraftCanSubmit(
+  text: string,
+  images: readonly LitePendingImage[],
+  textFiles: readonly LitePendingTextFile[],
+): boolean {
+  if (textFiles.length > 0) return true;
+  return composerCanSubmit(text, images);
+}
+
+function collectPastedFiles(clipboard: DataTransfer | null): File[] {
+  const media = pastedMediaFiles(clipboard);
+  const textLogs = pastedLiteFiles(clipboard).filter(isLiteTextLogFile);
+  if (textLogs.length === 0) return media;
+  if (media.length === 0) return textLogs;
+  return [...media, ...textLogs];
+}
+
 function onDraftPaste(event: ClipboardEvent<HTMLTextAreaElement>, upload: (files: File[]) => void): void {
-  const files = pastedMediaFiles(event.clipboardData);
+  const files = collectPastedFiles(event.clipboardData);
   if (files.length === 0) return;
   event.preventDefault();
   upload(files);
@@ -519,22 +715,85 @@ function addIncoming(
   files: readonly File[],
   refs: DraftIngestRefs,
   applyImages: (next: LitePendingImage[]) => void,
+  applyTextFiles: (next: LitePendingTextFile[]) => void,
   setImageError: (value: MessageKey | null) => void,
 ): void {
   if (files.length === 0) return;
-  storeStagedFiles(files, refs, applyImages, setImageError);
+  void ingestSplitFiles(files, refs, applyImages, applyTextFiles, setImageError);
 }
 
-function storeStagedFiles(
+async function ingestSplitFiles(
   files: readonly File[],
   refs: DraftIngestRefs,
   applyImages: (next: LitePendingImage[]) => void,
+  applyTextFiles: (next: LitePendingTextFile[]) => void,
   setImageError: (value: MessageKey | null) => void,
-): void {
+): Promise<void> {
+  const version = refs.version.current;
+  const { images, textFiles } = splitLiteIncomingFiles(files);
+  const mediaErr = stageMediaFiles(images, refs, applyImages);
+  const textErr = await maybeIngestTextFiles(textFiles, version, refs, applyTextFiles);
+  if (refs.version.current !== version) return;
+  setImageError(mediaErr ?? textErr);
+}
+
+function stageMediaFiles(
+  files: readonly File[],
+  refs: DraftIngestRefs,
+  applyImages: (next: LitePendingImage[]) => void,
+): MessageKey | null {
+  if (files.length === 0) return null;
   const batch = stageComposerFiles(files, remainingImageSlots(refs.images.current.length), () => takeImageId(refs.id));
   const merged = mergePendingImages(refs.images.current, batch.images);
   applyImages(merged.images);
-  setImageError(imageProblemKey(stagedFlags(batch, merged.limitReached)));
+  return imageProblemKey(stagedFlags(batch, merged.limitReached));
+}
+
+async function maybeIngestTextFiles(
+  files: readonly File[],
+  version: number,
+  refs: DraftIngestRefs,
+  applyTextFiles: (next: LitePendingTextFile[]) => void,
+): Promise<MessageKey | null> {
+  if (files.length === 0) return null;
+  const remaining = remainingTextFileSlots(refs.textFiles.current.length);
+  const batch = await ingestLiteTextFiles(files, remaining, readFileAsText, () => takeTextFileId(refs.id));
+  if (refs.version.current !== version) return null;
+  const merged = mergePendingTextFiles(refs.textFiles.current, batch.files);
+  applyTextFiles(merged.files);
+  return imageProblemKey({ ...batch, limitReached: batch.limitReached || merged.limitReached });
+}
+
+function readFileAsText(file: File): Promise<string> {
+  if (typeof file.text === 'function') return file.text();
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolveTextResult(reader.result, resolve, reject);
+    reader.onerror = () => reject(fileReadError(reader.error));
+    reader.readAsText(file);
+  });
+}
+
+function fileReadError(error: DOMException | null): Error {
+  if (error) return error;
+  return new Error('read-failed');
+}
+
+function resolveTextResult(
+  result: string | ArrayBuffer | null,
+  resolve: (value: string) => void,
+  reject: (error: Error) => void,
+): void {
+  if (typeof result === 'string') {
+    resolve(result);
+    return;
+  }
+  reject(new Error('read-failed'));
+}
+
+function takeTextFileId(idRef: MutableRefObject<number>): string {
+  idRef.current += 1;
+  return `lite-txt-${idRef.current}`;
 }
 
 function stagedFlags(batch: { unsupportedType: boolean; tooLarge: boolean; limitReached: boolean; readFailed: boolean }, limitReached: boolean) {

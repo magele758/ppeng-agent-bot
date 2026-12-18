@@ -1,6 +1,11 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  A2UI_ACTION_SUBMITTED_EVENT,
+  a2uiActionTargetsSession,
+  readEventSessionId,
+} from '@/lib/goal-message-display';
 import { useI18n, type MessageKey } from '@/lib/i18n';
 import { decideLiteApproval, deleteLiteSession, openLiteBot, updateLiteSessionModel } from '@/lib/lite/api';
 import { deriveModelCatalogState, filterSessionPendingApprovals } from '@/lib/lite/session-list';
@@ -72,6 +77,7 @@ export function useLiteWorkspace(): WorkspaceController {
   });
   const streamVisible = streamVisibleForSelection(turn.liveStream, selectedSessionId);
   useWorkspacePolling(selection, turn, onError);
+  useA2uiActionRefresh(selection);
   const pendingApprovals = filterSessionPendingApprovals(overview.approvals, selectedSessionId);
 
   const activeTargetKey = activeLiteTarget(surfaceBotRef.current, selectedSessionId);
@@ -314,6 +320,22 @@ function useWorkspacePolling(selection: Selection, turn: ReturnType<typeof useLi
     },
     delayMs: () => POLL_INTERVAL_MS,
   }), [refresh, onError, refreshTranscript, sessionRef]);
+}
+
+function useA2uiActionRefresh(selection: Selection) {
+  const { sessionRef, refreshSession, refreshOverview } = selection;
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onAction = (event: Event) => {
+      const current = sessionRef.current;
+      const target = readEventSessionId(event as CustomEvent<{ sessionId?: unknown }>);
+      if (!current || !a2uiActionTargetsSession(target, current)) return;
+      void refreshSession(current);
+      void refreshOverview();
+    };
+    window.addEventListener(A2UI_ACTION_SUBMITTED_EVENT, onAction);
+    return () => window.removeEventListener(A2UI_ACTION_SUBMITTED_EVENT, onAction);
+  }, [sessionRef, refreshSession, refreshOverview]);
 }
 
 function useLiteModel(selection: Selection, onError: ShowError) {

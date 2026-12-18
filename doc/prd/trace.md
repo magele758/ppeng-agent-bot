@@ -4037,6 +4037,23 @@ Inbound References/In-Reply-To persist + auto-draft References chain
 
 - `apps/web-console/components/shell/Rail.settings-icon.test.ts`
 
+### realtime-agent-v2
+
+升级全双工实时语音为双脑 RealtimeAgent（上下文统一、按需检索与工具热挂载、异步目标编排、审批与全双工传输）
+
+- `apps/daemon/test/realtime-voice-bridge.test.ts`
+- `apps/daemon/test/realtime-voice-floor.test.ts`
+- `apps/daemon/test/realtime-voice-gateway.test.ts`
+- `apps/daemon/test/realtime-voice-routes.test.ts`
+- `apps/daemon/test/realtime-voice-tool-policy.test.ts`
+- `apps/daemon/test/realtime-voice-ws.test.ts`
+- `apps/web-console/components/RealtimeVoiceBar.test.ts`
+- `apps/web-console/components/bot-work/BotGoals.panel.test.ts`
+- `apps/web-console/lib/realtime-voice-audio.test.ts`
+- `apps/web-console/lib/realtime-voice.test.ts`
+- `packages/core/test/realtime-voice-brain-compiler.test.ts`
+- `packages/core/test/realtime-voice-stt-media.test.ts`
+
 ### realtime-voice
 
 接入全双工实时音频模型（OpenAI Realtime GA / fish-realtime）

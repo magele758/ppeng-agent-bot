@@ -36,6 +36,77 @@ const SETTINGS_STRATEGIES: readonly GoalStrategy[] = [
   'auto', 'direct', 'subagent', 'bot_delegate', 'ptc', 'team_dag', 'swarm', 'browser', 'computer', 'deep_research',
 ];
 
+const FALLBACK_GOAL_SETTINGS: BotGoalSettings = {
+  maxConcurrent: 32,
+  defaultBudgetUsd: 10,
+  maxAttempts: 20,
+  maxNoProgress: 3,
+  leaseMs: 300000,
+  preferredStrategy: 'auto',
+};
+
+export function botGoalsEventsUrl(botId: string, sessionId?: string): string {
+  const base = `/api/bots/${encodeURIComponent(botId)}/goals/events`;
+  const trimmed = sessionId?.trim() ?? '';
+  return trimmed ? `${base}?sessionId=${encodeURIComponent(trimmed)}` : base;
+}
+
+function parseGoalJson(raw: unknown): { goals?: unknown } | null {
+  if (typeof raw !== 'string') return null;
+  try {
+    return JSON.parse(raw) as { goals?: unknown } | null;
+  } catch {
+    return null;
+  }
+}
+
+function parseGoalSsePayload(raw: unknown): BotGoalView[] | null {
+  const parsed = parseGoalJson(raw);
+  return Array.isArray(parsed?.goals) ? (parsed.goals as BotGoalView[]) : null;
+}
+
+function applySseGoals(previous: BotGoalsSnapshot | null, goals: BotGoalView[]): BotGoalsSnapshot {
+  return {
+    goals,
+    settings: previous?.settings ?? FALLBACK_GOAL_SETTINGS,
+  };
+}
+
+function canStreamGoalEvents(botId: string, sessionId: string): boolean {
+  return typeof EventSource !== 'undefined' && Boolean(botId.trim()) && Boolean(sessionId.trim());
+}
+
+function openGoalEventSource(botId: string, sessionId: string): EventSource | null {
+  if (!canStreamGoalEvents(botId, sessionId)) return null;
+  try {
+    return new EventSource(botGoalsEventsUrl(botId, sessionId));
+  } catch {
+    return null;
+  }
+}
+
+function noop(): void {}
+
+function attachGoalEventStream(
+  botId: string,
+  sessionId: string,
+  onGoals: (goals: BotGoalView[]) => void,
+): () => void {
+  const source = openGoalEventSource(botId, sessionId);
+  if (!source) return noop;
+  const handleEvent = (event: Event) => {
+    const goals = parseGoalSsePayload((event as MessageEvent).data);
+    if (goals) onGoals(goals);
+  };
+  source.addEventListener('goals_snapshot', handleEvent);
+  source.addEventListener('goals_changed', handleEvent);
+  return () => {
+    source.removeEventListener('goals_snapshot', handleEvent);
+    source.removeEventListener('goals_changed', handleEvent);
+    source.close();
+  };
+}
+
 function isStaleRequest(alive: boolean, generation: number, current: number): boolean {
   return !alive || generation !== current;
 }
@@ -77,7 +148,7 @@ function useNarrowChat(): boolean {
   return narrow;
 }
 
-function useGoalSnapshot(base: string, sessionId: string, initialSnapshot: BotGoalsSnapshot | null) {
+function useGoalSnapshot(botId: string, base: string, sessionId: string, initialSnapshot: BotGoalsSnapshot | null) {
   const [snapshot, setSnapshot] = useState<BotGoalsSnapshot | null>(initialSnapshot);
   const [draft, setDraft] = useState<BotGoalSettings | null>(initialSnapshot?.settings ?? null);
   const [listFailed, setListFailed] = useState(false);
@@ -108,6 +179,13 @@ function useGoalSnapshot(base: string, sessionId: string, initialSnapshot: BotGo
       const target = readEventSessionId(event as CustomEvent<{ sessionId?: string }>);
       if (botGoalsChangeTargetsSession(target, sessionId)) void load();
     };
+    const onSseGoals = (goals: BotGoalView[]) => {
+      if (!alive.current) return;
+      revision.current++;
+      setSnapshot((previous) => applySseGoals(previous, goals));
+      setListFailed(false);
+    };
+    const closeSse = attachGoalEventStream(botId, sessionId, onSseGoals);
     window.addEventListener?.(BOT_GOALS_CHANGED_EVENT, onGoalsChanged);
     void refresh();
     return () => {
@@ -115,9 +193,10 @@ function useGoalSnapshot(base: string, sessionId: string, initialSnapshot: BotGo
       revision.current++;
       ac.abort();
       clearTimeout(timer);
+      closeSse();
       window.removeEventListener?.(BOT_GOALS_CHANGED_EVENT, onGoalsChanged);
     };
-  }, [base, sessionId]);
+  }, [botId, base, sessionId]);
   return { snapshot, draft, setDraft, listFailed, alive, revision, load };
 }
 
@@ -350,7 +429,7 @@ export function BotGoals({ botId, sessionId, selectedGoalId, onSelectGoal, initi
 }) {
   const { t } = useI18n();
   const base = `/api/bots/${encodeURIComponent(botId)}/goals`;
-  const feed = useGoalSnapshot(base, sessionId, initialSnapshot);
+  const feed = useGoalSnapshot(botId, base, sessionId, initialSnapshot);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -430,6 +509,121 @@ export function BotGoals({ botId, sessionId, selectedGoalId, onSelectGoal, initi
           onDraft={(next) => { setSaved(false); feed.setDraft(next); }}
           onSave={(settings) => void mutate(`${base}/settings`, 'PATCH', { ...settings })}
         />
+      </div>
+    </details>
+  );
+}
+
+type GoalMutationContext = {
+  sessionId: string;
+  alive: { current: boolean };
+  revision: { current: number };
+  load: () => Promise<void>;
+  setBusy: (busy: boolean) => void;
+  setError: (error: string) => void;
+};
+
+function whenAlive(alive: { current: boolean }, fn: () => void): void {
+  if (alive.current) fn();
+}
+
+async function runGoalMutation(
+  ctx: GoalMutationContext,
+  path: string,
+  body: Record<string, unknown>,
+): Promise<void> {
+  ctx.setBusy(true);
+  ctx.setError('');
+  ctx.revision.current++;
+  try {
+    await api(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId: ctx.sessionId, ...body }),
+    });
+    if (ctx.alive.current) await ctx.load();
+  } catch (err) {
+    whenAlive(ctx.alive, () => ctx.setError(String(err)));
+  } finally {
+    whenAlive(ctx.alive, () => ctx.setBusy(false));
+  }
+}
+
+function isAttentionStatus(goal: BotGoalView): boolean {
+  return goal.status === 'blocked' || goal.status === 'paused';
+}
+
+function compactDefaultOpen(items: readonly BotGoalView[]): true | undefined {
+  return items.some(isAttentionStatus) ? true : undefined;
+}
+
+function hideCompactGoals(failed: boolean, count: number): boolean {
+  return failed || count === 0;
+}
+
+function CompactGoalCard(props: {
+  goal: BotGoalView;
+  busy: boolean;
+  onAction: (action: 'pause' | 'resume' | 'cancel') => void;
+}) {
+  const { t } = useI18n();
+  const { goal } = props;
+  const actions = goalActions(goal.status);
+  return (
+    <article data-testid={`bot-goal-compact-${goal.id}`}>
+      <GoalCardHeader goal={goal} />
+      <GoalBlockerCallout reason={goal.blockedReason} />
+      <GoalMetaDetails goal={goal} />
+      {goal.draining ? <p className="bot-goals__draining">{t('goals.draining')}</p> : null}
+      <div className="bot-goals__bar">
+        <div className="bot-goals__actions">
+          {actions.map((action) => (
+            <GoalActionButton key={action} action={action} busy={props.busy} onRun={() => props.onAction(action)} />
+          ))}
+        </div>
+      </div>
+    </article>
+  );
+}
+
+export function BotGoalsCompactBar({ botId, sessionId, initialSnapshot = null }: {
+  botId: string;
+  sessionId: string;
+  initialSnapshot?: BotGoalsSnapshot | null;
+}) {
+  const { t } = useI18n();
+  const base = `/api/bots/${encodeURIComponent(botId)}/goals`;
+  const feed = useGoalSnapshot(botId, base, sessionId, initialSnapshot);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const items = goalsPanelState(feed.snapshot?.goals ?? []).items;
+  if (hideCompactGoals(feed.listFailed, items.length)) return null;
+
+  const runAction = (goalId: string, action: 'pause' | 'resume' | 'cancel') => {
+    void runGoalMutation(
+      { sessionId, alive: feed.alive, revision: feed.revision, load: () => feed.load(), setBusy, setError },
+      `${base}/${encodeURIComponent(goalId)}/actions`,
+      { action },
+    );
+  };
+
+  return (
+    <details className="bot-goals bot-goals--compact" data-testid="bot-goals-compact" open={compactDefaultOpen(items)}>
+      <summary>{`${t('goals.title')} (${items.length})`}</summary>
+      <div className="bot-goals__body">
+        {error ? <p className="bot-goals__error" role="alert">{t('goals.error', { error })}</p> : null}
+        <GoalLiveSummary goals={items} />
+        <div className="bot-goals__list">
+          {items.map((goal) => (
+            <CompactGoalCard
+              key={goal.id}
+              goal={goal}
+              busy={busy}
+              onAction={(action) => runAction(goal.id, action)}
+            />
+          ))}
+        </div>
       </div>
     </details>
   );

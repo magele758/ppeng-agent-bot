@@ -6,6 +6,8 @@ import {CorrectionCapture} from './LearningWorkbench';
 
 import { Fragment, createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { SystemMessageContent } from './SystemMessageContent';
+import { useRealtimeVoiceContext } from './RealtimeVoiceBar';
+import { RealtimeVoiceTurnOverlay } from './RealtimeVoiceTurnOverlay';
 import { ModelRetryStatus } from './ModelRetryStatus';
 import { StreamLiveStatus } from './StreamLiveStatus';
 import type { RetryProgress } from '@/lib/model-retry';
@@ -1401,4 +1403,20 @@ export function ChatTurnStreaming({
       </div>
     </div>
   );
+}
+
+function trimVoiceSessionId(value: string | null | undefined): string {
+  return (value ?? '').trim();
+}
+
+function isVoiceOverlayForeign(activeSessionId: string | null, sessionId?: string | null): boolean {
+  const activeId = trimVoiceSessionId(activeSessionId);
+  if (!activeId) return false;
+  return activeId !== trimVoiceSessionId(sessionId);
+}
+
+export function ChatVoiceTurnOverlay({ sessionId }: { sessionId?: string | null }) {
+  const voice = useRealtimeVoiceContext();
+  if (isVoiceOverlayForeign(voice.activeSessionId, sessionId)) return null;
+  return <RealtimeVoiceTurnOverlay sessionId={sessionId} />;
 }

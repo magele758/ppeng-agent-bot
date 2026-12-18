@@ -190,40 +190,61 @@ function imageDataUrl(mimeType: string, buffer: Buffer): string {
   return `data:${mimeType};base64,${buffer.toString('base64')}`;
 }
 
-function headerSize(buffer: Buffer, mime: string): { width: number; height: number } | undefined {
-  if (mime === 'image/png' && buffer.length >= 24) {
-    return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) };
-  }
-  if (mime === 'image/gif' && buffer.length >= 10) {
-    return { width: buffer.readUInt16LE(6), height: buffer.readUInt16LE(8) };
-  }
-  if (mime === 'image/webp' && buffer.toString('ascii', 12, 16) === 'VP8X' && buffer.length >= 30) {
-    return {
-      width: 1 + (buffer[24]! | (buffer[25]! << 8) | (buffer[26]! << 16)),
-      height: 1 + (buffer[27]! | (buffer[28]! << 8) | (buffer[29]! << 16))
-    };
-  }
-  if (mime !== 'image/jpeg') return undefined;
+function pngHeaderSize(buffer: Buffer): { width: number; height: number } | undefined {
+  if (buffer.length < 24) return undefined;
+  return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) };
+}
+
+function gifHeaderSize(buffer: Buffer): { width: number; height: number } | undefined {
+  if (buffer.length < 10) return undefined;
+  return { width: buffer.readUInt16LE(6), height: buffer.readUInt16LE(8) };
+}
+
+function webpHeaderSize(buffer: Buffer): { width: number; height: number } | undefined {
+  if (buffer.length < 30 || buffer.toString('ascii', 12, 16) !== 'VP8X') return undefined;
+  return {
+    width: 1 + (buffer[24]! | (buffer[25]! << 8) | (buffer[26]! << 16)),
+    height: 1 + (buffer[27]! | (buffer[28]! << 8) | (buffer[29]! << 16))
+  };
+}
+
+const JPEG_STANDALONE_MARKERS = new Set([0xd8, 0xd9, 0x01, 0xd0, 0xd1, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7]);
+const JPEG_SOF_MARKERS = new Set([0xc0, 0xc1, 0xc2, 0xc3]);
+
+function jpegSofDimensions(buffer: Buffer, offset: number): { width: number; height: number } | undefined {
+  if (offset + 9 >= buffer.length) return undefined;
+  return { width: buffer.readUInt16BE(offset + 7), height: buffer.readUInt16BE(offset + 5) };
+}
+
+function nextJpegMarkerStep(buffer: Buffer, offset: number): { size?: { width: number; height: number }; next: number } {
+  if (buffer[offset] !== 0xff) return { next: offset + 1 };
+  const marker = buffer[offset + 1]!;
+  if (JPEG_STANDALONE_MARKERS.has(marker)) return { next: offset + 2 };
+  const segmentLength = buffer.readUInt16BE(offset + 2);
+  if (segmentLength < 2) return { next: buffer.length };
+  if (JPEG_SOF_MARKERS.has(marker)) return { size: jpegSofDimensions(buffer, offset), next: buffer.length };
+  return { next: offset + 2 + segmentLength };
+}
+
+function jpegHeaderSize(buffer: Buffer): { width: number; height: number } | undefined {
   let offset = 2;
   while (offset + 8 < buffer.length) {
-    if (buffer[offset] !== 0xff) {
-      offset += 1;
-      continue;
-    }
-    const marker = buffer[offset + 1]!;
-    if (marker === 0xd8 || marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
-      offset += 2;
-      continue;
-    }
-    const segmentLength = buffer.readUInt16BE(offset + 2);
-    if (segmentLength < 2) return undefined;
-    if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2 || marker === 0xc3) {
-      if (offset + 9 >= buffer.length) return undefined;
-      return { width: buffer.readUInt16BE(offset + 7), height: buffer.readUInt16BE(offset + 5) };
-    }
-    offset += 2 + segmentLength;
+    const step = nextJpegMarkerStep(buffer, offset);
+    if (step.size) return step.size;
+    offset = step.next;
   }
   return undefined;
+}
+
+const HEADER_SIZE_READERS: Record<string, (buffer: Buffer) => { width: number; height: number } | undefined> = {
+  'image/png': pngHeaderSize,
+  'image/gif': gifHeaderSize,
+  'image/webp': webpHeaderSize,
+  'image/jpeg': jpegHeaderSize
+};
+
+function headerSize(buffer: Buffer, mime: string): { width: number; height: number } | undefined {
+  return HEADER_SIZE_READERS[mime]?.(buffer);
 }
 
 let cachedSharp: SharpFactory | null | undefined;
@@ -277,46 +298,82 @@ async function readCachedImage(
   }
 }
 
+type TranscodedImage = { buffer: Buffer; mimeType: string; width: number; height: number };
+
+function pickSmallerImage(current: TranscodedImage | undefined, candidate: TranscodedImage): TranscodedImage {
+  if (!current || candidate.buffer.length < current.buffer.length) return candidate;
+  return current;
+}
+
+function toTranscodedImage(
+  rendered: { data: Buffer; info: { width?: number; height?: number } },
+  mimeType: string,
+  dim: number
+): TranscodedImage {
+  return {
+    buffer: rendered.data,
+    mimeType,
+    width: rendered.info.width ?? dim,
+    height: rendered.info.height ?? dim
+  };
+}
+
+function resizePipeline(sharp: SharpFactory, input: Buffer, dim: number) {
+  return sharp(input, { failOn: 'truncated' }).rotate().resize({
+    width: dim,
+    height: dim,
+    fit: 'inside',
+    withoutEnlargement: true
+  });
+}
+
+async function tryJpegQualities(
+  sharp: SharpFactory,
+  input: Buffer,
+  dim: number,
+  maxBytes: number,
+  smallest: TranscodedImage | undefined
+): Promise<{ hit?: TranscodedImage; smallest?: TranscodedImage }> {
+  let best = smallest;
+  for (const quality of [85, 75, 65, 55, 45, 35, 25]) {
+    const rendered = await resizePipeline(sharp, input, dim).jpeg({ quality }).toBuffer({ resolveWithObject: true });
+    const candidate = toTranscodedImage(rendered, 'image/jpeg', dim);
+    best = pickSmallerImage(best, candidate);
+    if (candidate.buffer.length <= maxBytes) return { hit: candidate, smallest: best };
+  }
+  return { smallest: best };
+}
+
+async function transcodeAtScale(
+  sharp: SharpFactory,
+  input: Buffer,
+  dim: number,
+  scale: number,
+  maxBytes: number,
+  smallest: TranscodedImage | undefined
+): Promise<{ hit?: TranscodedImage; smallest?: TranscodedImage }> {
+  let best = smallest;
+  if (scale === 1) {
+    const png = await resizePipeline(sharp, input, dim).png({ compressionLevel: 9 }).toBuffer({ resolveWithObject: true });
+    const candidate = toTranscodedImage(png, 'image/png', dim);
+    best = pickSmallerImage(best, candidate);
+    if (candidate.buffer.length <= maxBytes) return { hit: candidate, smallest: best };
+  }
+  return tryJpegQualities(sharp, input, dim, maxBytes, best);
+}
+
 async function transcode(
   sharp: SharpFactory,
   input: Buffer,
   maxDim: number,
   maxBytes: number
-): Promise<{ buffer: Buffer; mimeType: string; width: number; height: number }> {
-  const scales = [1, 0.85, 0.7, 0.55, 0.4, 0.3];
-  const qualities = [85, 75, 65, 55, 45, 35, 25];
-  let smallest: { buffer: Buffer; mimeType: string; width: number; height: number } | undefined;
-  for (const scale of scales) {
+): Promise<TranscodedImage> {
+  let smallest: TranscodedImage | undefined;
+  for (const scale of [1, 0.85, 0.7, 0.55, 0.4, 0.3]) {
     const dim = Math.max(MIN_IMAGE_EDGE_PX, Math.round(maxDim * scale));
-    const fitted = () =>
-      sharp(input, { failOn: 'truncated' }).rotate().resize({
-        width: dim,
-        height: dim,
-        fit: 'inside',
-        withoutEnlargement: true
-      });
-    if (scale === 1) {
-      const png = await fitted().png({ compressionLevel: 9 }).toBuffer({ resolveWithObject: true });
-      const candidate = {
-        buffer: png.data,
-        mimeType: 'image/png',
-        width: png.info.width ?? dim,
-        height: png.info.height ?? dim
-      };
-      if (!smallest || candidate.buffer.length < smallest.buffer.length) smallest = candidate;
-      if (candidate.buffer.length <= maxBytes) return candidate;
-    }
-    for (const quality of qualities) {
-      const jpeg = await fitted().jpeg({ quality }).toBuffer({ resolveWithObject: true });
-      const candidate = {
-        buffer: jpeg.data,
-        mimeType: 'image/jpeg',
-        width: jpeg.info.width ?? dim,
-        height: jpeg.info.height ?? dim
-      };
-      if (!smallest || candidate.buffer.length < smallest.buffer.length) smallest = candidate;
-      if (candidate.buffer.length <= maxBytes) return candidate;
-    }
+    const step = await transcodeAtScale(sharp, input, dim, scale, maxBytes, smallest);
+    smallest = step.smallest;
+    if (step.hit) return step.hit;
   }
   if (!smallest) throw new Error('Image normalization produced no output');
   return smallest;
