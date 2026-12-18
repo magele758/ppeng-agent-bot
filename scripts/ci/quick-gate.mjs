@@ -22,7 +22,9 @@ try{
   run(['scripts/ci/reviewed-verification-inputs.mjs']);
   run(['scripts/build-workspace.mjs']);
   // Touched unit tests repeat here, after dist/ exists and before the rest of the 90s budget.
-  run(['scripts/ci/changed-tests-flake-guard.mjs']);
+  // Discovery mode fits the repeat set to this slice so a large test PR is not a false FAIL.
+  const flakeBudget = Math.min(60_000, Math.max(8_000, Math.floor(budgetMs - (performance.now() - started) - 20_000)));
+  run(['scripts/ci/changed-tests-flake-guard.mjs', '--budget-ms', String(flakeBudget)]);
   // Source-only CSS, i18n, and dev-lab edits trigger their contract tests inside Quick Gate.
   run(['scripts/ci/affected-quick-tests.mjs']);
   // Schema snapshot drift used to burn a full validation unit lane (~15m).

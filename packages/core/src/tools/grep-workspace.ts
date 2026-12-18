@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { isAbsolute, resolve } from 'node:path';
 import { sanitizeSpawnEnv } from '../sandbox/env-sanitizer.js';
 import { isBlockedPath } from '../workspace/blocked.js';
+import { resolvePathAgainstRoots } from '../workspace/resolve.js';
 import {
   SENSITIVE_READ_REFUSAL,
   globTargetsSensitiveSecret,
@@ -63,10 +64,20 @@ const RG_SECRET_EXCLUDES = [
   '!**/id_rsa.*'
 ];
 
+function grepPathLeavesWorkspace(cwd: string, filePath: string): boolean {
+  try {
+    resolvePathAgainstRoots([{ alias: 'root', path: cwd, primary: true }], filePath);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 function sensitiveGrepPath(filePath: string, cwd: string): boolean {
   if (pathHasSensitiveSecretName(filePath)) return true;
   const abs = isAbsolute(filePath) ? filePath : resolve(cwd, filePath);
-  return pathHasSensitiveSecretName(abs) || isBlockedPath(abs);
+  if (pathHasSensitiveSecretName(abs) || isBlockedPath(abs)) return true;
+  return grepPathLeavesWorkspace(cwd, filePath);
 }
 
 interface RgByteText {

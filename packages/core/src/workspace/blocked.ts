@@ -6,10 +6,22 @@ import { joinAbsolutePrefix, splitAbsolutePath } from './resolve.js';
 const HOME_SENSITIVE = ['.ssh', '.aws', '.gnupg', '.kube', '.docker'];
 const ABS_PREFIXES = ['/etc', '/sys', '/proc', '/dev', '/root'];
 
+function canonicalExisting(absPath: string): string {
+  const abs = resolve(absPath);
+  try {
+    return existsSync(abs) ? realpathSync(abs) : abs;
+  } catch {
+    return abs;
+  }
+}
+
 export function blockedPrefixes(home = homedir()): string[] {
+  const root = canonicalExisting(home);
   const prefixes = [
-    ...HOME_SENSITIVE.map((dir) => resolve(home, dir)),
-    ...ABS_PREFIXES.map((p) => resolve(p))
+    ...HOME_SENSITIVE.map((dir) => resolve(root, dir)),
+    ...HOME_SENSITIVE.map((dir) => canonicalExisting(join(root, dir))),
+    ...ABS_PREFIXES.map((p) => resolve(p)),
+    ...ABS_PREFIXES.map((p) => canonicalExisting(p))
   ];
   // macOS often realpath /etc → /private/etc
   if (process.platform === 'darwin') {
@@ -20,12 +32,16 @@ export function blockedPrefixes(home = homedir()): string[] {
 
 const MAX_BLOCK_LINK_DEPTH = 32;
 
-function matchesBlockedPrefix(candidate: string, prefixes: string[]): boolean {
-  const real = resolve(candidate);
+function pathHitsPrefix(candidate: string, prefixes: string[]): boolean {
   for (const prefix of prefixes) {
-    if (real === prefix || real.startsWith(prefix + sep)) return true;
+    if (candidate === prefix || candidate.startsWith(prefix + sep)) return true;
   }
   return false;
+}
+
+function matchesBlockedPrefix(candidate: string, prefixes: string[]): boolean {
+  if (pathHitsPrefix(resolve(candidate), prefixes)) return true;
+  return pathHitsPrefix(canonicalExisting(candidate), prefixes);
 }
 
 /** Real path of an existing file, or of a symlink target (including a dangling one). */

@@ -4,6 +4,7 @@ status: implemented
 notes: "assumedApproval: standing-order-2026-10-22; catches async waitUntil races, env leaks, and flaky cleanup in newly added/modified unit tests inside quick-gate.mjs before merge to main."
 requirement: |
   在 scripts/ci/quick-gate.mjs 中接入新增或改动单元测试文件的重复压测守卫（scripts/ci/changed-tests-flake-guard.mjs），对本次变更触及的快速单元测试文件自动连续执行多轮（默认 3 轮，受时间与文件上限约束），在合入 main 前暴露异步竞态、环境污染或偶发抖动；未改动测试文件时零开销跳过。
+  discovery 模式在预算装不下后续文件的完整重复次数时，只保留已经能跑满重复次数的文件，不把未开跑的文件当成失败；显式指定文件时，预算用尽仍有已选文件没跑完则失败。
 criteria:
   - id: AC-1
     given: 代码变更未触及任何单元测试文件，或仅触及慢速形式化/E2E 验证测试
@@ -17,3 +18,7 @@ criteria:
     given: 仓库执行 scripts/ci/quick-gate.mjs 且 bot-context-graph-fork-room.test.ts 等新增异步测试已消除服务端收包与客户端落盘/trace 的竞态
     when: 在快速门禁或高频并发重复执行中运行这些测试
     then: quick-gate.mjs 在构建后自动调用 changed-tests-flake-guard.mjs 并保持总耗时处于 90 秒预算内，修复后的并发分叉异步测试连续多轮稳定通过
+  - id: AC-4
+    given: discovery 模式下列出的快速单测很多，时间预算装不下每一个文件的全部重复次数
+    when: 运行 changed-tests-flake-guard.mjs，且没有显式 --allow-partial-budget
+    then: 已经跑过的失败轮次仍立即失败；装不下完整重复次数的未承诺文件从本轮选片去掉，不因此失败；留下来的每个文件都跑满约定次数

@@ -20,7 +20,7 @@ criteria:
   - id: AC-3
     given: 两台机器都开始跑窄合约
     when: 操作系统沙箱必须真的生效
-    then: 缺少沙箱执法不能跳过；会跑沙箱端到端、文件工具边界、审批矩阵、进程组回收，以及 mini 不静态依赖 Node 内置模块的检查，并留下 JUnit 报告
+    then: 缺少沙箱执法不能跳过；Ubuntu 24.04 ARM 先安装 bubblewrap，并在 AppArmor 限制非特权 user namespace 时关掉该限制，再跑沙箱端到端、文件工具边界、审批矩阵、进程组回收，以及 mini 不静态依赖 Node 内置模块的检查，并留下 JUnit 报告
   - id: AC-4
     given: 变异门禁、GitHub 短时浸泡和测试说明仍写着旧口径
     when: 对照现行工作流与性能脚本更新说明

@@ -1459,7 +1459,7 @@
     {
       "id": "ci-changed-tests-flake-guard",
       "title": "新增或改动单元测试的快速门禁重复压测防抖守卫",
-      "requirement": "在 scripts/ci/quick-gate.mjs 中接入新增或改动单元测试文件的重复压测守卫（scripts/ci/changed-tests-flake-guard.mjs），对本次变更触及的快速单元测试文件自动连续执行多轮（默认 3 轮，受时间与文件上限约束），在合入 main 前暴露异步竞态、环境污染或偶发抖动；未改动测试文件时零开销跳过。",
+      "requirement": "在 scripts/ci/quick-gate.mjs 中接入新增或改动单元测试文件的重复压测守卫（scripts/ci/changed-tests-flake-guard.mjs），对本次变更触及的快速单元测试文件自动连续执行多轮（默认 3 轮，受时间与文件上限约束），在合入 main 前暴露异步竞态、环境污染或偶发抖动；未改动测试文件时零开销跳过。\ndiscovery 模式在预算装不下后续文件的完整重复次数时，只保留已经能跑满重复次数的文件，不把未开跑的文件当成失败；显式指定文件时，预算用尽仍有已选文件没跑完则失败。",
       "verificationStage": "software",
       "file": "acceptance/ci-changed-tests-flake-guard.yaml"
     },

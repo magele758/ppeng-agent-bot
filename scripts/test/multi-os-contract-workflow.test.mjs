@@ -57,6 +57,9 @@ test('both runners require sandbox enforcement and publish JUnit [AC:multi-os-na
   const doc = parse(raw);
   const job = doc.jobs.contract;
   assert.equal(String(job.env.SANDBOX_E2E_REQUIRE_ENFORCEMENT), '1');
+  assert.match(raw, /apt-get install -y bubblewrap/);
+  assert.match(raw, /apparmor_restrict_unprivileged_userns/);
+  assert.match(raw, /bwrap --version/);
   const run = job.steps.map((step) => step.run ?? '').join('\n');
   for (const file of NODE_TESTS) assert.match(run, new RegExp(file.replace(/[.*]/g, '\\$&')));
   assert.match(run, /src\/assembly\/create-assembled-loop\.test\.ts/);

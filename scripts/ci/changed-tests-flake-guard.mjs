@@ -251,6 +251,29 @@ function unfinished(stats, repeats) {
   return stats.some((stat) => stat.passed + stat.failed < repeats);
 }
 
+function useBudgetFit(opts, explicit) {
+  if (opts.fitToBudget === true) return true;
+  if (opts.fitToBudget === false) return false;
+  return !explicit;
+}
+
+function dropUnstarted(entries, stats, files, keep) {
+  if (keep >= entries.length) return false;
+  const dropped = entries.length - keep;
+  entries.length = keep;
+  stats.length = keep;
+  files.length = keep;
+  console.warn(`[flake-guard] budget fit: kept ${keep} fully repeated file(s); dropped ${dropped} that could not finish every repeat`);
+  return true;
+}
+
+function repeatSeriesFits(stat, run, limits, elapsed) {
+  const done = stat.passed + stat.failed;
+  if (done <= 0 || stat.wallMs <= 0) return true;
+  const perRun = stat.wallMs / done;
+  return elapsed + perRun * (limits.repeats - run) <= limits.budgetMs;
+}
+
 /**
  * Re-run changed unit tests. A non-zero exit or a per-run timeout fails closed.
  * An exhausted budget that leaves any selected file short of its repeats fails
@@ -278,6 +301,7 @@ export function runFlakeGuard(opts = {}) {
   let failedRun;
   const stats = entries.map((entry) => ({ file: entry.file, passed: 0, failed: 0, firstFailRate: 0, wallMs: 0 }));
   const continueAll = explicit && opts.failFast !== true;
+  const fitToBudget = useBudgetFit(opts, explicit);
   const finish = (budgetExceeded) => {
     const incomplete = unfinished(stats, limits.repeats);
     const ok = failedFile == null && (!incomplete || opts.allowPartialBudget === true);
@@ -310,6 +334,10 @@ export function runFlakeGuard(opts = {}) {
     for (let run = 1; run <= limits.repeats; run += 1) {
       const elapsed = now() - startedAt;
       if (elapsed >= limits.budgetMs && completedFiles >= 1) {
+        if (fitToBudget && run === 1) {
+          dropUnstarted(entries, stats, files, index);
+          return finish(false);
+        }
         console.warn(`[flake-guard] budget ${limits.budgetMs}ms exhausted after ${completedFiles} full pass(es); stopping`);
         return finish(true);
       }
@@ -329,6 +357,10 @@ export function runFlakeGuard(opts = {}) {
       } else {
         stat.passed += 1;
         console.log(`[flake-guard] pass ${entry.file} ${run}/${limits.repeats}`);
+        if (fitToBudget && run < limits.repeats && !repeatSeriesFits(stat, run, limits, now() - startedAt)) {
+          dropUnstarted(entries, stats, files, index);
+          return finish(false);
+        }
       }
     }
     completedFiles += 1;
