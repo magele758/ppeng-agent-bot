@@ -1,15 +1,15 @@
 # 实时语音（OpenAI Realtime GA / fish-realtime）
 
-全双工语音通话。浏览器只和本机 Lab 说话；daemon 再连上游 WebSocket。配置走 Lab，**不新增** `RAW_AGENT_*` 环境变量。
+全双工 RealtimeAgent（OpenAI Realtime GA / `fish-realtime`）。浏览器只与本机 Lab/daemon 通信；daemon 再连接上游。配置保存在 `daemon_control` KV，经 Lab 管理，**不新增** `RAW_AGENT_*` 环境变量。
 
-冻结契约见 [`REALTIME_VOICE_CONTRACT.md`](REALTIME_VOICE_CONTRACT.md)。验收见 `acceptance/realtime-voice.yaml`。
+架构与当前契约见 [`REALTIME_VOICE_CONTRACT.md`](REALTIME_VOICE_CONTRACT.md)。V2 验收见 `acceptance/realtime-agent-v2.yaml`。
 
 ## Implementation status
 
 | 面 | 状态 | 说明 |
 |----|------|------|
 | 设置 | `daemon_control` KV `realtime_voice_settings` | Lab 保存后立即生效，不必改 `.env`、不必重启 |
-| 传输 | HTTP + SSE ↔ daemon WebSocket | 浏览器不直连上游 |
+| 传输 | HTTP/SSE 已接通；独立二进制 WS server 与客户端 fallback 存在，ticket HTTP route 尚未接通 | 浏览器不直连上游 |
 | 上游 | OpenAI Realtime GA，兼容 `fish-realtime` | `GET /health`，`ws(s)://<relay-host>:8795/v1/realtime` |
 | 音色 | 上游进程参数，不是 Lab 字段 | Lab 的 `voiceLabel` 只是界面标签 |
 
@@ -20,8 +20,9 @@
 ```
 麦克风 / 扬声器
   AudioWorklet + WebAudio（Lab）
-        │  HTTP：开通话、推音频、控制、挂断
-        │  SSE：状态、音频分片、字幕、工具
+        │  HTTP：开通话、推音频、控制、挂断（fallback）
+        │  SSE：状态、音频分片、字幕、工具（fallback）
+        │  二进制 WS：已有独立 server/client 实现，ticket route 尚未接线
         ▼
 Next.js middleware（同源 /api/* 代理到 daemon）
         ▼
@@ -31,7 +32,17 @@ Daemon RealtimeVoiceBridgeManager
 fish-realtime（或其它兼容上游）
 ```
 
-一条会话同时只有一路通话。再次 `start` 会先挂断该会话上一路，并关掉上游 WebSocket，避免占着并发槽。
+Wave 2 实现源中有双脑所需的构件：快脑 `fish-realtime` 负责实时语音；`realtime-voice-gateway.ts` 定义五个可复用工具 `inspect_goals`、`dispatch_agent_task`、`steer_or_cancel_goal`、`get_task_result`、`respond_approval`，接入 `BotGoalService` / `RawAgentRuntime`；Bot Goal SSE (`GET /api/bots/:id/goals/events`) 发初始快照及变化；`realtime-voice-floor.ts` 定义 approval > terminal > pending_review > milestone 的仲裁优先级。但当前 `RealtimeVoiceBridgeManager` 的已读实现未显示将这些 gateway、Goal SSE 或 floor 接到活动通话中的调用点，因此这里只描述为已实现构件，不能承诺其端到端语音集成已生效。
+
+`compileVoiceBrainContext` 在 `packages/core/src/realtime-voice/voice-context-compiler.ts` 提供编译上下文的能力，含结构化 user/assistant seed messages、digest、workspace/media/skill 摘要与 effective tool names；`media-context.ts` 提供已解析媒体投影。活动 bridge 当前调用 `buildVoiceSessionInstructions` 和 `recentVoiceContext`，未显示调用 `compileVoiceBrainContext`。工具策略模块实现动态检索、检查及热挂载能力，语音端输出脱敏/压缩；这些能力是否全部进入活动通话，需以 bridge 的集成调用为准，当前不可当作端到端保证。
+
+共享 `RealtimeVoiceSseEvent` 类型定义了 user transcript placeholder/result 事件；但已读 `RealtimeVoiceBridgeManager` upstream event handlers 未显示旁路 STT、占位回填的实现。验收文档要求的零阻塞 shadow STT 是目标，不应从类型定义推断已交付。
+
+传输方面，HTTP/SSE 始终是兼容通道；有实现的 WS 层 `RealtimeVoiceWsServer` 提供零 npm 依赖的二进制通道、一次性短时 ticket 与有界帧队列。WS ticket 签发器/服务端目前与 `realtimeVoiceRoutes` 的已注册路由分离；当前 route 文件未注册 `POST .../ws-ticket`，因此不得把该 HTTP endpoint 或断线宽限重连描述为现有已接通契约。前端客户端包含 ticket 请求及 ws→HTTP/SSE 降级逻辑。HTTP SSE 禁止反代缓冲 (`X-Accel-Buffering: no`) 并透传服务错误。
+
+Web console 提供通话 hook 与全局通话条实现（`use-realtime-voice.ts` / `RealtimeVoiceBar.tsx`）；目标与进展界面另有 Bot Goal SSE 客户端。跨视图保活/幽灵通话抑制是该 UI 的职责，不能据模块存在推断所有导航路径均已验收。
+
+同一会话同时只有一路活动通话；新 `start` 会先挂断旧通话并关闭其上游 WebSocket。
 
 握手：
 
@@ -39,6 +50,8 @@ fish-realtime（或其它兼容上游）
 2. 桥接回 `session.update`：人设 `instructions`、约定音频格式；`enableTools` 为真时附上安全只读工具定义。
 3. 连接尚未就绪时，上行音频最多缓 25 帧，超出丢最旧的。
 4. 之后每帧变成 `input_audio_buffer.append`。
+
+上游 `session.update` 带当前 bridge 实际准备的 instructions/audio/tools。当前桥接工具筛选和独立的四级策略模块并非同一执行路径；不能认为后者的每项能力都已集成到实时调用中。
 
 音频格式（设置项 `audioFormat`）：
 
@@ -61,9 +74,12 @@ fish-realtime（或其它兼容上游）
 | `endpointUrl` | `ws://` 或 `wss://`，且 hostname 非空。关闭时允许空字符串。示例：`ws://<relay-host>:8795/v1/realtime` |
 | `instructions` | 默认通话人设，最长 8000 字。单次通话还可再覆盖 |
 | `audioFormat` | `pcm_24khz` 或 `g711_ulaw_8khz` |
-| `enableTools` | 是否把安全只读工具交给实时模型（默认开） |
+| `enableTools` | 是否启用现有 bridge 工具暴露（默认开；实际执行有语音只读与审批过滤） |
 | `persistTranscript` | 是否把助手说完的文字写入会话历史（默认开） |
 | `voiceLabel` | 界面上的音色名称，默认 `Lydia (audio-book / Koto)`，最长 120 字。**不**传给上游，**不**切换 H20 音色 |
+| `enableUserStt` | 可选 KV 布尔值；对应 shadow STT 选项，未设置时解析为 `true`，但活动 bridge 未接通 STT |
+| `enableDualBrain` | 可选 KV 布尔值；对应双脑选项，未设置时解析为 `true`，但活动 bridge 未接通 gateway/floor |
+| `enableWsTransport` | 可选 KV 布尔值；对应 WS transport 选项，未设置时解析为 `true`；ticket route 未接通 |
 
 未知字段会被拒绝。地址、人设、标签会 trim。
 
@@ -99,31 +115,46 @@ fish-realtime（或其它兼容上游）
 
 挂断、浏览器断开、进程收到 SIGTERM/SIGINT：立刻关上游 WebSocket、结束 SSE、清掉这路通话。
 
-### 安全只读工具
+### 工具策略与双脑网关
 
-`enableTools` 打开后，只执行同时满足下面条件的工具：当前会话可用，且（`readOnly === true`，或在只读白名单内），且 `needsApproval` 不为真。
+启用工具后，先按会话可见性和权限筛选，再按四级策略判定；不是旧式 `readOnly || allowlist` 判断，也不能将 `needsApproval` 函数值当作恒为真：
 
-白名单：`memory_get`、`memory_search`、`read_file`、`glob_files`、`grep_files`、`list_files`、`read_chat_attachment`、`search_chat_attachment`、`quote_get`、`fundamentals_get`、`news_search`。
+- `L0_readonly`：明确只读目录（例如 `read_file`、`workspace_list`、记忆/历史/附件/产物读取、`tool_search`、`search_skills`、`load_skill` 与行情查询）。路径审批、权限模式等参数化策略仍生效。
+- `L1_controlled_edit`：受控编辑，含 `write_file`、`edit_file`、`TodoWrite` 及五个语音网关动作；会话 `ask` 模式或既有审批策略仍可要求审批。
+- `L2_approval`：显式需要审批的工具（例如 `bash`、`bg_run`、`work_evidence`、部分 Bot/Lab 管理工具）。审批条件从工具、权限模式、文件路径和现有审批策略综合判断；获批由现有 approvals 流程完成。
+- `L3_delegate`：`claude_code`、`codex_exec`、`cursor_agent`、`bot_delegate`、`goal_stack`。直接通过语音工具执行被拒绝；应使用受控双脑网关派发目标。
 
-工具结果用 `conversation.item.create`（`function_call_output`）送回。**不要**再发 `response.create`：`fish-realtime` 收到输出后会自己继续说。未授权或非只读工具不执行，只回一条错误 JSON。
+特别阻断集是上述 L3 工具；名称分级优先于 `sideEffectLevel: none`，不能把 `goal_stack` / `bot_delegate` 伪装成只读。其他未分类工具默认 L2，不自动放行。L0 可按需搜索：`tool_search` 命中的工具须经同一权限与 tier 检查后才热挂载；单次热挂载上限 4，已有会话工具预算亦有限。模型收到精简口语摘要，聊天流保留完整脱敏工具输出。
 
-### 字幕落库
+五个慢脑网关工具模块定义了 `inspect_goals`、`dispatch_agent_task`、`steer_or_cancel_goal`、`get_task_result`、`respond_approval`，并带主体/会话作用域、revision 检查、派发去重及受控结果摘要；但当前 bridge 未将它们注册给实时模型。审批相关通知和批准后续接也不能由工具定义 alone 推断为通话端到端行为。
 
-`persistTranscript` 为真，且 `response.output_audio_transcript.done` 的文字 trim 后非空时，写入该会话的 assistant 消息。幂等键：`realtime-voice:<callId>:<itemId>`。同一键不重复落库。流式字幕只走 SSE，不逐字入库。
+工具结果通过 `conversation.item.create`（`function_call_output`）送回上游。无需额外发 `response.create`，由 `fish-realtime` 恢复回复。
 
-### 会话接口（均校验会话归属）
+### 双向聊天与字幕落库
 
-| 方法 | 路径 | 结果 |
+类型层定义用户转写占位/回填事件与 fallback source；活动 bridge 当前未实现 shadow STT 占位及回填，故不把旁路零阻塞 STT 描述成已接通行为。助手完成的转写在 `persistTranscript` 开启且非空时，以 `realtime-voice:<callId>:<itemId>` 幂等落库，流式字幕另经事件送达。
+
+### HTTP、SSE 与二进制 WebSocket
+
+Session HTTP 路由均经 session owner 检查；Bot goals SSE 使用现有 Bot/Session scope。HTTP 音频最大 256 KiB，base64 payload；SSE 使用 `X-Accel-Buffering: no` 与 keepalive。
+
+| 方法 | 路径 | 当前契约 |
 |------|------|------|
-| `POST` | `/api/sessions/:id/realtime-voice/start` | `201`：`callId`、`sessionId`、`audioFormat`、`voiceLabel`。未开启或没有地址则 `400` |
-| `GET` | `.../:callId/events` | SSE。马上先推一条 `voice_state` |
-| `POST` | `.../:callId/audio` | body `{ audio }` 为 base64 PCM16/PCMU，最大 256 KB |
-| `POST` | `.../:callId/control` | `{ action: cancel \| greet \| prompt, text? }` |
-| `DELETE` | `.../:callId` | 挂断 |
+| `POST` | `/api/sessions/:id/realtime-voice/start` | `201`：`callId`、`sessionId`、`audioFormat`、`voiceLabel` |
+| `POST` | `/api/sessions/:id/realtime-voice/:callId/ws-ticket` | 返回短时、单次使用的 `{ callId, ticket, wsUrl, expiresAt, transport }`；前端此路由失败时降级 HTTP/SSE。需 route 集成该 ticket issuer。 |
+| `GET` | `/api/sessions/:id/realtime-voice/:callId/events` | SSE，先发 `voice_state` |
+| `POST` | `/api/sessions/:id/realtime-voice/:callId/audio` | `{ audio }` base64 PCM16/PCMU，最大 256 KiB |
+| `POST` | `/api/sessions/:id/realtime-voice/:callId/control` | HTTP 兼容控制：`cancel`、`greet`、`prompt` |
+| `DELETE` | `/api/sessions/:id/realtime-voice/:callId` | 挂断 |
+| `GET` | `/api/bots/:id/goals/events?sessionId=...` | `goals_snapshot` 初始快照及 `goals_changed` 变化；SSE keepalive 20 秒，状态以 400 ms 周期检查 |
 
-非本会话用户不能 start / 订阅 / 推音频 / 控制 / 挂断。
+WebSocket 接入点 `GET /ws/realtime-voice?callId=...&ticket=...`。ticket 绑定 call/session/user（如果有），默认 30 秒过期、仅可消费一次。客户端发二进制帧时前四字节为 `frameType=1`、format flag（`0` PCM24k / `1` G.711）、16 位序号，后续为音频；文本帧承载 JSON 控制，服务端发文本 JSON 事件，音频用相同头部的二进制帧。frame/backlog 上限各为 256 KiB。当前 WS server 不证明已接入 ticket HTTP 路由或断线宽限重连；不要依赖其为已发布路由行为。
 
-SSE 事件：`voice_state`、`audio_delta`、`transcript_delta`、`transcript_done`、`speech_started`、`speech_stopped`、`tool_call`、`response_done`、`error`。`speech_started` → 听；`response.created` → 说；`response.done` → 回到听。
+`RealtimeVoiceControlAction` 类型还列出 `truncate` 与 `context_sync`；当前未接入 HTTP 控制 parser 或 bridge 的控制 dispatch，不为二者声明运行语义。WebSocket 文本帧 parser 仅将 JSON 交给订阅者，不会自动调用 bridge control。
+
+共享 `RealtimeVoiceSseEvent` 类型定义了 15 种事件：`voice_state`、`audio_delta`、`transcript_delta`、`transcript_done`、`user_transcript_placeholder`、`user_transcript_done`、`speech_started`、`speech_stopped`、`tool_call`、`approval_required`、`goal_update`、`announcement`、`transport_state`、`response_done`、`error`。但当前活动 bridge 的 `liveEvents` 只处理上游事件并发出其中已接线的状态、音频、字幕、工具和响应事件；其余类型声明本身不代表正在产生这些事件。`goals_snapshot` / `goals_changed` 是独立的 Bot Goal SSE 事件。
+
+`realtime-voice-floor.ts` 维护 approval > terminal > pending_review > milestone 的发言权队列优先级；目前未证实它连接至活动 bridge。Web console 中 Goal SSE 与全局通话条分别有客户端/组件实现，端到端导航保活行为以其集成测试为准。
 
 ## 4. H20：切换 fish-realtime 音色
 
