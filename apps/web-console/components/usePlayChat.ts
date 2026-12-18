@@ -102,6 +102,7 @@ import {
   type PendingOptimistic,
 } from '@/lib/live-turn-session';
 import { userPreviewText } from '@/lib/chat-utils';
+import { releaseObjectUrl, type PendingMediaItem } from './MediaPartPlayer';
 import {
   emptyReplyQuoteMemory,
   forgetPendingReply,
@@ -193,6 +194,19 @@ function contextBesideOptimisticUser(user: string | null, pending: PendingOptimi
 
 function replyBesideOptimisticUser(user: string | null, pending: PendingOptimistic | null): ReplyQuote | null {
   return user ? pending?.reply ?? null : null;
+}
+
+function appendUnique(ids: string[], id: string): string[] {
+  if (ids.includes(id)) return ids;
+  return [...ids, id];
+}
+
+function attachmentContextLabels(
+  ids: readonly string[],
+  labels: Record<string, string>,
+  hidden: ReadonlySet<string>
+) {
+  return ids.filter((id) => !hidden.has(id)).map((id) => ({ kind: 'file' as const, name: labels[id] ?? id }));
 }
 
 function steerMessageLanded(messages: readonly ChatMessage[], wanted: string, known: Set<string>): boolean {
@@ -488,6 +502,10 @@ export function usePlayChat(deps: PlayChatDeps) {
   >([]);
   const [playStatus, setPlayStatus] = useState<PlayStatusMessage>({ text: '' });
   const [pendingOptimistic, setPendingOptimistic] = useState<PendingOptimistic | null>(null);
+  const [optimisticMedia, setOptimisticMedia] = useState<PendingMediaItem[]>([]);
+  const optimisticMediaRef = useRef<PendingMediaItem[]>([]);
+  const releaseOptimisticRef = useRef<() => void>(() => undefined);
+  const releasePendingMediaRef = useRef<() => void>(() => undefined);
   const scopedOptimistic = optimisticForSelection(pendingOptimistic, selectedSessionId);
   const optimisticUser = optimisticText(scopedOptimistic);
   const [replyQuote, setReplyQuote] = useState<ReplyQuote | null>(null);
@@ -608,6 +626,7 @@ export function usePlayChat(deps: PlayChatDeps) {
     setPendingAttachmentIds([]);
     setPendingContext([]);
     clearInputSuggestion();
+    releasePendingMediaRef.current();
   };
 
   const inputGhostRef = useRef(inputGhost);
@@ -702,6 +721,7 @@ export function usePlayChat(deps: PlayChatDeps) {
   };
   const dropOptimisticShell = () => {
     setPendingOptimistic(null);
+    releaseOptimisticRef.current();
     clearSteerSplit();
   };
   const clearStreamingShell = () => {
@@ -2315,8 +2335,35 @@ export function usePlayChat(deps: PlayChatDeps) {
 
   const uploads = useChatAttachments({
     ensureSession: ensurePlaySessionForImages, activeSession: () => selectedSessionRef.current,
-    draftKey, add: id => setPendingAttachmentIds(current => [...current, id]), report: setPlayStatus
+    draftKey,
+    add: id => setPendingAttachmentIds(current => appendUnique(current, id)),
+    remove: id => setPendingAttachmentIds(current => current.filter(item => item !== id)),
+    addImage: id => setPendingImageAssetIds(current => appendUnique(current, id)),
+    removeImage: id => setPendingImageAssetIds(current => current.filter(item => item !== id)),
+    report: setPlayStatus
   });
+
+  function holdOptimisticMedia(items: PendingMediaItem[]) {
+    optimisticMediaRef.current = items;
+    setOptimisticMedia(items);
+  }
+
+  function releaseOptimisticMedia() {
+    for (const item of optimisticMediaRef.current) releaseObjectUrl(item.previewUrl);
+    holdOptimisticMedia([]);
+  }
+
+  function restoreOptimisticMedia() {
+    uploads.restorePreviews(optimisticMediaRef.current);
+    holdOptimisticMedia([]);
+  }
+
+  releaseOptimisticRef.current = releaseOptimisticMedia;
+  releasePendingMediaRef.current = () => uploads.releasePreviews();
+
+  useEffect(() => () => {
+    for (const item of optimisticMediaRef.current) releaseObjectUrl(item.previewUrl);
+  }, []);
 
   const sendPlayMessage = async () => {
     const text = goalMessage(composerMessageToSend(playInput), playSurface === 'bot' ? selectedGoalId : null);
@@ -2338,7 +2385,7 @@ export function usePlayChat(deps: PlayChatDeps) {
     const contextSnapshot = pendingContext;
     const contextSources = contextSourcesForSend(pendingContext);
     const contextFields = contextSourcesBody(contextSources);
-    const contextLabels = [...contextLabelsOf(contextSources), ...attachmentIds.map(id => ({kind: 'file' as const, name: uploads.labels[id] ?? id}))];
+    const contextLabels = [...contextLabelsOf(contextSources), ...attachmentContextLabels(attachmentIds, uploads.labels, uploads.mediaAttachmentIds())];
     const hasAttachments = composerHasAttachments(imageAssetIds, attachmentIds, contextSources);
     if (!recapCommandShouldSend(composerMessageToSend(playInput), hasAttachments, recapActiveRef.current !== false)) {
       clearComposerOnly();
@@ -2397,6 +2444,7 @@ export function usePlayChat(deps: PlayChatDeps) {
         setPendingContext(contextSnapshot);
         setReplyQuote(quoteSnapshot);
         setPlayInput(text);
+        restoreOptimisticMedia();
         if (!immediate) return;
         pendingSteerTextRef.current = null;
         pendingSteerSessionRef.current = null;
@@ -2413,6 +2461,7 @@ export function usePlayChat(deps: PlayChatDeps) {
         pendingSteerTextRef.current = text;
         pendingSteerSessionRef.current = steerSessionId;
         anchorSteerSplit();
+        holdOptimisticMedia(uploads.takeMediaPreviews());
         acknowledgeLocalSendCommitted();
         requestScrollPlayToBottom();
         setPendingOptimistic({
@@ -2525,8 +2574,9 @@ export function usePlayChat(deps: PlayChatDeps) {
 
     const goalSnapshot = selectedGoalId;
     const clearOneShotGoal = () => setSelectedGoalId(nextStickyGoalId({ surface: playSurface, selectedGoalId: goalSnapshot, accepted: true }));
-    const preview = userPreviewText(stripGoalDirectedPrefix(text) || t('play.attachment'), imageAssetIds);
+    const preview = userPreviewText(stripGoalDirectedPrefix(text) || t('play.attachment'), []);
     const beginTurn = (sid: string) => {
+      holdOptimisticMedia(uploads.takeMediaPreviews());
       acknowledgeLocalSendCommitted();
       requestScrollPlayToBottom();
       clearHeldAssistant();
@@ -2679,6 +2729,7 @@ export function usePlayChat(deps: PlayChatDeps) {
           setSelectedGoalId(goalSnapshot);
           setPendingImageAssetIds(imageSnapshot);
           setPendingAttachmentIds(attachmentSnapshot);
+          restoreOptimisticMedia();
           setPendingContext(contextSnapshot);
           forgetPendingReply(replyMemoryRef.current);
           setPendingOptimistic(null);
@@ -2801,6 +2852,10 @@ export function usePlayChat(deps: PlayChatDeps) {
     setPendingImageAssetIds,
     pendingAttachmentIds,
     setPendingAttachmentIds,
+    pendingMedia: uploads.previews,
+    removePendingMedia: uploads.removePreview,
+    hiddenMediaIds: uploads.mediaAttachmentIds,
+    optimisticMedia,
     pendingContext,
     addPendingContext,
     removePendingContext,

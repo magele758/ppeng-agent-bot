@@ -125,3 +125,7 @@ export function ComposerMessageContext({
 export function ComposerNotice({ text }: { text: string }) {
   return text ? <p className="play-group-hint">{text}</p> : null;
 }
+
+export function visibleFileChipIds(ids: readonly string[], hidden: ReadonlySet<string>): string[] {
+  return ids.filter((id) => !hidden.has(id));
+}
