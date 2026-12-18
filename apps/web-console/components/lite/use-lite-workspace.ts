@@ -13,7 +13,13 @@ import type { SessionSummary } from '@/lib/types';
 import { useLiteChrome } from './use-lite-chrome';
 import { useLiteOverview } from './use-lite-overview';
 import { useLiteTranscript } from './use-lite-transcript';
-import { nextDraftToken, type LiteDraftToken } from './lite-media-draft';
+import {
+  acceptFailedDraft,
+  activeLiteTarget,
+  releaseDraftToken,
+  withDraftTarget,
+  type LiteDraftToken,
+} from './lite-media-draft';
 import { liteRetrySubmit } from './lite-transcript';
 import { useLiteTurn } from './use-lite-turn';
 
@@ -27,6 +33,7 @@ type WorkspaceController = LiteWorkspaceController & {
   adoptVoiceSession: (sessionId: string) => void;
   refreshActiveTranscript: () => void;
   draftToken: LiteDraftToken | null;
+  activeTargetKey: string;
 };
 
 function refreshSelectedSession(selection: { sessionRef: { current: string | null }; refreshSession: (id: string) => Promise<void> }): void {
@@ -38,12 +45,15 @@ export function useLiteWorkspace(): WorkspaceController {
   const { t, locale, setLocale } = useI18n();
   const [notice, setNotice] = useState<{ key: MessageKey; detail?: string } | null>(null);
   const [draftToken, setDraftToken] = useState<LiteDraftToken | null>(null);
+  const surfaceBotRef = useRef<string | null>(null);
   const onError = useCallback((key: MessageKey, detail?: string) => setNotice({ key, detail }), []);
-  const onDraftFailed = useCallback((payload: LiteSubmitPayload) => {
-    setDraftToken((prev) => nextDraftToken(prev, payload));
-  }, []);
   const chrome = useLiteChrome();
   const selection = useLiteSelection(onError);
+  const sessionRef = selection.sessionRef;
+  const onDraftFailed = useCallback((payload: LiteSubmitPayload) => {
+    const activeKey = activeLiteTarget(surfaceBotRef.current, sessionRef.current);
+    setDraftToken((prev) => acceptFailedDraft(prev, payload, activeKey));
+  }, [sessionRef]);
   const { overview, transcript, activeSession, selectedSessionId } = selection;
   const model = useLiteModel(selection, onError);
   const turn = useLiteTurn({
@@ -63,7 +73,11 @@ export function useLiteWorkspace(): WorkspaceController {
   useWorkspacePolling(selection, turn, onError);
   const pendingApprovals = filterSessionPendingApprovals(overview.approvals, selectedSessionId);
 
+  const activeTargetKey = activeLiteTarget(surfaceBotRef.current, selectedSessionId);
   const navigate = (sessionId: string | null, openingBot = false) => {
+    if (!openingBot) surfaceBotRef.current = null;
+    releaseDraftToken(draftToken);
+    setDraftToken(null);
     turn.detach(sessionId);
     setNotice(null);
     chrome.setMobileDrawerOpen(false);
@@ -82,8 +96,10 @@ export function useLiteWorkspace(): WorkspaceController {
       chrome.setMobileDrawerOpen(false);
       return;
     }
+    surfaceBotRef.current = botId;
     const epoch = navigate(null, true);
     await selection.openBot(botId, epoch);
+    clearBotIfIdle(selection.sessionRef.current, surfaceBotRef);
   };
   const deleteSession = (sessionId: string) => selection.deleteSession(sessionId, () => navigate(null));
   const decideApproval = async (approvalId: string, decision: 'approve' | 'reject') => {
@@ -97,7 +113,7 @@ export function useLiteWorkspace(): WorkspaceController {
   const sendPrompt = (payload: LiteSubmitPayload) => {
     if (!turn.isBusy) transcript.invalidateRead();
     setNotice(null);
-    return turn.sendPrompt(payload);
+    return turn.sendPrompt(withDraftTarget(payload, activeLiteTarget(surfaceBotRef.current, selection.sessionRef.current)));
   };
 
   const refreshActiveTranscript = () => refreshSelectedSession(selection);
@@ -128,18 +144,24 @@ export function useLiteWorkspace(): WorkspaceController {
     adoptVoiceSession: selection.adoptSessionById,
     refreshActiveTranscript,
     draftToken,
+    activeTargetKey,
     openBot,
     deleteSession,
     loadOlderMessages: () => transcript.loadOlder().catch(() => onError('lite.errorLoadFailed')),
     sendPrompt,
     stopGeneration: turn.stopGeneration,
-    retryLastPrompt: (text) => sendPrompt(liteRetrySubmit(selection.transcript.detail?.messages ?? [], text)),
+    retryLastPrompt: (text, sourceMessageId) => sendPrompt(liteRetrySubmit(selection.transcript.detail?.messages ?? [], text, sourceMessageId)),
     selectModel: model.select,
     decideApproval,
   };
 }
 
 type ShowError = (key: MessageKey, detail?: string) => void;
+
+function clearBotIfIdle(sessionId: string | null, botRef: { current: string | null }): void {
+  if (sessionId) return;
+  botRef.current = null;
+}
 
 function selectedBotAlreadyOpen(
   bots: readonly { id: string; canonicalSessionId?: string | null }[],

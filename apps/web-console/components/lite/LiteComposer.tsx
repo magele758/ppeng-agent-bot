@@ -61,6 +61,8 @@ export interface LiteComposerProps {
   onVoiceSessionCreated?: (sessionId: string) => void;
   onTranscriptPersisted?: (transcript: string) => void;
   restoreDraft?: LiteDraftToken | null;
+  /** Restores `restoreDraft` only when this matches `restoreDraft.targetKey`. */
+  activeTargetKey?: string;
 }
 
 interface DraftIngestRefs {
@@ -74,7 +76,7 @@ interface DraftIngestRefs {
  * this component then clears the draft. While `busy`, the same submit is a steer.
  */
 export function LiteComposer(props: LiteComposerProps) {
-  const draft = useLiteDraft(props.onSubmit, props.restoreDraft);
+  const draft = useLiteDraft(props.onSubmit, props.restoreDraft, props.activeTargetKey);
   return (
     <section className="lite-composer-dock" data-busy={busyFlag(props.busy)}>
       <RealtimeVoiceDock
@@ -145,6 +147,7 @@ interface LiteDraft {
 function useLiteDraft(
   onSubmit: (payload: LiteSubmitPayload) => void | Promise<void>,
   restoreDraft: LiteDraftToken | null | undefined,
+  activeTargetKey = '',
 ): LiteDraft {
   const [text, setText] = useState('');
   const [images, setImages] = useState<LitePendingImage[]>([]);
@@ -164,8 +167,8 @@ function useLiteDraft(
     releaseLiteDrafts(imagesRef.current);
   }, []);
   useEffect(() => {
-    applyRestoredDraft(restoreDraft, seenRestore, setText, applyImages, versionRef);
-  }, [restoreDraft]);
+    applyRestoredDraft(restoreDraft, activeTargetKey, seenRestore, setText, applyImages, versionRef);
+  }, [restoreDraft, activeTargetKey]);
   const refs: DraftIngestRefs = { id: idRef, images: imagesRef, version: versionRef };
   const submit = () => submitComposerDraft({
     text,

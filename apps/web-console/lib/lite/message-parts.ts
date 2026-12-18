@@ -73,7 +73,18 @@ function viewFromBucket(message: ChatMessage, index: number, bucket: PartBucket)
     tools: bucket.tools,
     a2uiEnvelopes: bucket.a2ui,
     hasVisibleContent: bucketHasContent(bucket),
+    ...sourceIdFields(message),
   };
+}
+
+function sourceIdFields(message: ChatMessage): { sourceMessageId?: string } {
+  const sourceMessageId = persistedSourceId(message);
+  if (!sourceMessageId) return {};
+  return { sourceMessageId };
+}
+
+function persistedSourceId(message: ChatMessage): string {
+  return readMessageId(message);
 }
 
 function viewId(message: ChatMessage, index: number): string {

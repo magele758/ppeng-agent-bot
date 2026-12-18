@@ -15,6 +15,8 @@ export interface LitePreviewItem {
 
 export interface LiteDraftToken {
   nonce: number;
+  /** `session:<id>` or `bot:<id>`. `session:new` is an unsaved chat. */
+  targetKey: string;
   payload: LiteSubmitPayload;
 }
 
@@ -27,8 +29,38 @@ const REJECTION_FLAGS = {
   'read-failed': 'readFailed',
 } as const;
 
-export function nextDraftToken(prev: { nonce: number } | null, payload: LiteSubmitPayload): LiteDraftToken {
-  return { nonce: tokenNonce(prev) + 1, payload };
+export function liteTargetKey(kind: 'session' | 'bot', id: string): string {
+  return `${kind}:${id}`;
+}
+
+/** Bot wins while a bot chat is opening or open. Otherwise the session, or a new chat. */
+export function activeLiteTarget(botId: string | null, sessionId: string | null): string {
+  if (botId) return liteTargetKey('bot', botId);
+  return sessionTargetKey(sessionId);
+}
+
+export function withDraftTarget(payload: LiteSubmitPayload, targetKey: string): LiteSubmitPayload {
+  return { ...payload, targetKey };
+}
+
+/** Keep a failed draft only when it still belongs to the active session or bot. */
+export function acceptFailedDraft(
+  prev: LiteDraftToken | null,
+  payload: LiteSubmitPayload,
+  activeKey: string,
+): LiteDraftToken | null {
+  const targetKey = resolveDraftKey(payload.targetKey, activeKey);
+  if (targetKey !== activeKey) return discardForeignDraft(prev, payload);
+  return nextDraftToken(prev, payload, targetKey);
+}
+
+export function nextDraftToken(
+  prev: { nonce: number; payload?: LiteSubmitPayload } | null,
+  payload: LiteSubmitPayload,
+  targetKey = liteTargetKey('session', 'new'),
+): LiteDraftToken {
+  releaseReplacedDraft(prev, payload.images);
+  return { nonce: tokenNonce(prev) + 1, payload, targetKey };
 }
 
 function tokenNonce(prev: { nonce: number } | null): number {
@@ -36,19 +68,92 @@ function tokenNonce(prev: { nonce: number } | null): number {
   return prev.nonce;
 }
 
+function sessionTargetKey(sessionId: string | null): string {
+  if (sessionId) return liteTargetKey('session', sessionId);
+  return liteTargetKey('session', 'new');
+}
+
+function resolveDraftKey(stamped: string | undefined, activeKey: string): string {
+  if (!stamped || stamped === activeKey) return activeKey;
+  if (adoptedNewChat(stamped, activeKey)) return activeKey;
+  return stamped;
+}
+
+function adoptedNewChat(stamped: string, activeKey: string): boolean {
+  if (stamped !== liteTargetKey('session', 'new')) return false;
+  return isSavedSessionKey(activeKey);
+}
+
+function isSavedSessionKey(activeKey: string): boolean {
+  if (!activeKey.startsWith('session:')) return false;
+  return activeKey !== liteTargetKey('session', 'new');
+}
+
+function discardForeignDraft(prev: LiteDraftToken | null, payload: LiteSubmitPayload): null {
+  releaseLiteDrafts(payload.images);
+  releaseDraftToken(prev);
+  return null;
+}
+
+function releaseReplacedDraft(
+  prev: { payload?: LiteSubmitPayload } | null,
+  nextImages: readonly { dataUrl?: string }[],
+): void {
+  if (!prev?.payload) return;
+  releaseLiteDrafts(replacedImages(prev.payload.images, nextImages));
+}
+
+function replacedImages(
+  previous: readonly { dataUrl?: string }[],
+  next: readonly { dataUrl?: string }[],
+): { dataUrl?: string }[] {
+  const kept = keptBlobUrls(next);
+  return previous.filter((image) => blobLeft(image.dataUrl, kept));
+}
+
+function keptBlobUrls(images: readonly { dataUrl?: string }[]): Set<string> {
+  return new Set(images.map((image) => blobUrlOrEmpty(image.dataUrl)).filter(Boolean));
+}
+
+function blobUrlOrEmpty(url: string | undefined): string {
+  if (!url || !url.startsWith('blob:')) return '';
+  return url;
+}
+
+function blobLeft(url: string | undefined, kept: Set<string>): boolean {
+  const blob = blobUrlOrEmpty(url);
+  if (!blob) return false;
+  return !kept.has(blob);
+}
+
+function canRestoreDraft(
+  token: LiteDraftToken | null | undefined,
+  activeTargetKey: string,
+  seenNonce: number,
+): token is LiteDraftToken {
+  if (!token) return false;
+  if (token.nonce === seenNonce) return false;
+  return token.targetKey === activeTargetKey;
+}
+
 export function applyRestoredDraft(
   token: LiteDraftToken | null | undefined,
+  activeTargetKey: string,
   seen: { current: number },
   setText: (value: string) => void,
   applyImages: (images: LitePendingImage[]) => void,
   versionRef: { current: number },
 ): void {
-  if (!token) return;
-  if (token.nonce === seen.current) return;
+  if (!canRestoreDraft(token, activeTargetKey, seen.current)) return;
   seen.current = token.nonce;
   versionRef.current += 1;
   setText(token.payload.text);
   applyImages([...token.payload.images]);
+}
+
+export function releaseDraftToken(token: LiteDraftToken | null): void {
+  if (!token) return;
+  releaseLiteDrafts(token.payload.images);
 }
 
 export function pastedMediaFiles(data: PastedDataLike | null | undefined): File[] {

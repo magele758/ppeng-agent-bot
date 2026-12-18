@@ -3,20 +3,25 @@
 import { MediaPartPlayer } from '@/components/MediaPartPlayer';
 import { useI18n } from '@/lib/i18n';
 import { TurnImageButton } from '../lite/lite-turn-media';
-import { playablePart, playerSession, roomMediaViews, type RoomAttachmentMeta, type RoomMediaView } from './group-media';
+import { bubbleMediaViews, playablePart, playerSession, roomMessageParts, type RoomAttachmentMeta, type RoomMediaView } from './group-media';
+import type { BotRoomMediaPart } from '@/lib/types';
 
 export function GroupBubbleMedia({
   roomId,
   sessionId,
   attachmentIds,
+  mediaParts,
+  parts,
   catalog,
 }: {
   roomId: string;
   sessionId: string;
   attachmentIds?: readonly string[];
+  mediaParts?: readonly BotRoomMediaPart[];
+  parts?: readonly BotRoomMediaPart[];
   catalog: ReadonlyMap<string, RoomAttachmentMeta>;
 }) {
-  const views = roomMediaViews(roomId, sessionId, attachmentIds, catalog);
+  const views = bubbleMediaViews(roomId, sessionId, attachmentIds, roomMessageParts({ mediaParts, parts }), catalog);
   if (views.length === 0) return null;
   return (
     <div className="group-media-bubble" data-testid="group-media-bubble">

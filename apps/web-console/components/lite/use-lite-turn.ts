@@ -18,6 +18,7 @@ import type { LiteLiveStreamState, LiteOptimisticUser, LiteSsePayload, LiteSubmi
 import { liveTurnOwnerId } from '@/lib/live-turn-session';
 import type { ModelRef } from '@/lib/model-providers';
 import type { SessionSummary } from '@/lib/types';
+import { releaseLiteDrafts } from './lite-media-draft';
 import {
   LiteImageUploadError,
   createLiteTurnSession,
@@ -69,6 +70,7 @@ interface TurnRuntime {
   display: RefObject<TurnDisplay>;
   active: RefObject<ActiveTurn | null>;
   pendingDraft: RefObject<LiteSubmitPayload | null>;
+  heldPreviews: RefObject<LiteSubmitPayload['images']>;
   publish: (display: TurnDisplay) => void;
 }
 
@@ -77,14 +79,16 @@ export function useLiteTurn(options: LiteTurnOptions) {
   const displayRef = useRef(display);
   const active = useRef<ActiveTurn | null>(null);
   const pendingDraft = useRef<LiteSubmitPayload | null>(null);
+  const heldPreviews = useRef<LiteSubmitPayload['images']>([]);
   const publish = (next: TurnDisplay) => {
     displayRef.current = next;
     setDisplay(next);
   };
-  const runtime = { options, display: displayRef, active, pendingDraft, publish };
+  const runtime = { options, display: displayRef, active, pendingDraft, heldPreviews, publish };
   useEffect(() => () => {
     closeDetachedStream(active.current);
     active.current = null;
+    releaseTurnPreviews(pendingDraft, heldPreviews);
   }, []);
   const hasLocalTurn = active.current !== null && streamVisibleForSelection(display.stream, options.selectedSessionId);
 
@@ -106,6 +110,8 @@ function emptyTurnDisplay(): TurnDisplay {
 }
 
 function detachLiteTurn(runtime: TurnRuntime, sessionId: string | null): void {
+  dropPendingDraft(runtime);
+  releaseHeldPreviews(runtime);
   const current = runtime.display.current.stream;
   // A steer to an already running session can be in flight even with an idle local stream.
   const next = sessionId === null || current.ownerSessionId === null
@@ -293,7 +299,7 @@ async function prepareLiteTurn(
   attempt.posted = true;
   const response = await openLiteTurnStream(sessionId, payload.text.trim(), mergeUploadedIds(uploaded, payload), attempt.abort.signal);
   attempt.connected = true;
-  runtime.pendingDraft.current = null;
+  parkDraftPreviews(runtime);
   return response;
 }
 
@@ -373,8 +379,7 @@ async function settleLiteTurn(runtime: TurnRuntime, attempt: TurnAttempt): Promi
   const synced = await refreshLiteTurn(runtime, attempt);
   if (!ownsTurn(runtime, attempt)) return;
   runtime.active.current = null;
-  const current = runtime.display.current;
-  runtime.publish(synced ? reconciledLiteDisplay(current) : retainedLiteDisplay(current, attempt));
+  publishSettledDisplay(runtime, synced, runtime.display.current, attempt);
 }
 
 async function refreshLiteTurn(runtime: TurnRuntime, attempt: TurnAttempt): Promise<boolean> {
@@ -450,7 +455,7 @@ async function sendLiteSteer(
   const uploaded = await uploadLiteTurnImages(sessionId, payload.images, runtime.active.current?.attempt.abort.signal);
   if (!steerTurnCurrent(runtime, generation, sessionId)) return;
   await steerLiteSession(sessionId, steerLiteBody(payload.text.trim(), mergeUploadedIds(uploaded, payload)));
-  runtime.pendingDraft.current = null;
+  parkDraftPreviews(runtime);
   if (steerTurnCurrent(runtime, generation, sessionId)) runtime.options.onActivity(sessionId);
 }
 
@@ -480,6 +485,61 @@ function reportLiteSubmitError(
   const detail = errorDetail(error);
   runtime.options.onError(submitFailureKey(error, key, detail), detail);
   restoreFailedDraft(runtime);
+}
+
+function publishSettledDisplay(
+  runtime: TurnRuntime,
+  synced: boolean,
+  current: TurnDisplay,
+  attempt: TurnAttempt,
+): void {
+  const display = settledDisplay(synced, current, attempt);
+  runtime.publish(display);
+  releaseIfNoOptimistic(runtime, display);
+}
+
+function settledDisplay(synced: boolean, current: TurnDisplay, attempt: TurnAttempt): TurnDisplay {
+  if (synced) return reconciledLiteDisplay(current);
+  return retainedLiteDisplay(current, attempt);
+}
+
+function releaseIfNoOptimistic(runtime: TurnRuntime, display: TurnDisplay): void {
+  if (display.optimistic) return;
+  releaseHeldPreviews(runtime);
+}
+
+function parkDraftPreviews(runtime: TurnRuntime): void {
+  const draft = runtime.pendingDraft.current;
+  runtime.pendingDraft.current = null;
+  if (!draft) return;
+  runtime.heldPreviews.current = runtime.heldPreviews.current.concat(draft.images);
+}
+
+function releaseHeldPreviews(runtime: TurnRuntime): void {
+  releaseLiteDrafts(runtime.heldPreviews.current);
+  runtime.heldPreviews.current = [];
+}
+
+function dropPendingDraft(runtime: TurnRuntime): void {
+  const draft = runtime.pendingDraft.current;
+  runtime.pendingDraft.current = null;
+  if (!draft) return;
+  releaseLiteDrafts(draft.images);
+}
+
+function releaseTurnPreviews(
+  pending: RefObject<LiteSubmitPayload | null>,
+  held: RefObject<LiteSubmitPayload['images']>,
+): void {
+  releaseLiteDrafts(pendingImages(pending.current));
+  releaseLiteDrafts(held.current);
+  pending.current = null;
+  held.current = [];
+}
+
+function pendingImages(payload: LiteSubmitPayload | null): LiteSubmitPayload['images'] {
+  if (!payload) return [];
+  return payload.images;
 }
 
 function restoreFailedDraft(runtime: TurnRuntime): void {
