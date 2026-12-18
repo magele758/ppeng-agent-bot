@@ -73,13 +73,59 @@ describe('applyMediaHysteresisBudget', () => {
 
   it(`projects an over-budget audio through prepareRichView without mutating history [AC:multimodal-chat-flow#AC-9] [AC:multimodal-chat-flow#AC-5]`, () => {
     const session = { id: 's', metadata: {} } as SessionRecord;
-    const original = msg('clip', [audio('clip')]);
-    const before = structuredClone(original);
-    const [view] = prepareRichView(session, [original], {
-      mediaBudget: budget({ clip: 5000 }, { highWaterBytes: 1000, lowWaterBytes: 100, hotAudioTurns: 0 }),
+    const older = msg('old', [audio('old')]);
+    const current = msg('clip', [audio('clip')]);
+    const originals = [older, current];
+    const before = structuredClone(originals);
+    const [oldView, clipView] = prepareRichView(session, originals, {
+      mediaBudget: budget({ old: 5000, clip: 5000 }, { highWaterBytes: 1000, lowWaterBytes: 100, hotAudioTurns: 0 }),
     });
-    expect(original).toEqual(before);
-    expect(view?.parts[0]).toEqual({ type: 'text', text: '[archived audio clip]' });
+    expect(originals).toEqual(before);
+    expect(oldView?.parts[0]).toEqual({ type: 'text', text: '[archived audio old]' });
+    expect(clipView?.parts[0]).toEqual({ type: 'audio', assetId: 'clip', mimeType: 'audio/wav', source: { type: 'base64', data: 'AQID' } });
+  });
+
+  it(`keeps an over-budget current video while folding an older turn [AC:multimodal-chat-flow#AC-9] [AC:multimodal-chat-flow#AC-5]`, () => {
+    const MiB = 1024 * 1024;
+    const older = msg('old', [video('old')]);
+    const current = msg('now', [video('now')]);
+    const messages = [older, current];
+    const before = structuredClone(messages);
+    const out = applyMediaHysteresisBudget(messages, budget(
+      { old: 8 * MiB, now: 30 * MiB },
+      { highWaterBytes: 16 * MiB, lowWaterBytes: 4 * MiB, hotVideoTurns: 0 },
+    ));
+    expect(messages).toEqual(before);
+    expect(out[0]?.parts[0]).toEqual({ type: 'text', text: '[archived video old]' });
+    expect(out[1]).toBe(current);
+    expect(out[1]?.parts[0]).toEqual({ type: 'video', assetId: 'now', mimeType: 'video/mp4', source: { type: 'base64', data: 'AQID' } });
+  });
+
+  it(`folds only turns before the protected user message [AC:multimodal-chat-flow#AC-9] [AC:multimodal-chat-flow#AC-5]`, () => {
+    const older = msg('older', [audio('older')]);
+    const human = msg('human', [video('human')]);
+    const obs = { ...msg('obs', [audio('obs')]), key: 'tool-media-observation' };
+    const messages = [older, human, obs];
+    const out = applyMediaHysteresisBudget(messages, budget(
+      { older: 5000, human: 5000, obs: 5000 },
+      { highWaterBytes: 1000, lowWaterBytes: 100, hotAudioTurns: 0, hotVideoTurns: 0 },
+    ));
+    expect(out[0]?.parts[0]).toEqual({ type: 'text', text: '[archived audio older]' });
+    expect(out[1]).toBe(human);
+    expect(out[1]?.parts[0]).toMatchObject({ type: 'video', assetId: 'human' });
+    expect(out[2]).toBe(obs);
+    expect(out[2]?.parts[0]).toMatchObject({ type: 'audio', assetId: 'obs' });
+
+    const early = { ...msg('early', [audio('early')]), key: 'tool-media-observation' };
+    const last = { ...msg('clip', [audio('clip')]), key: 'tool-media-observation:clip' };
+    const observations = [early, last];
+    const observed = applyMediaHysteresisBudget(observations, budget(
+      { early: 5000, clip: 5000 },
+      { highWaterBytes: 1000, lowWaterBytes: 100, hotAudioTurns: 0, hotVideoTurns: 0 },
+    ));
+    expect(observed[0]?.parts[0]).toEqual({ type: 'text', text: '[archived audio early]' });
+    expect(observed[1]).toBe(last);
+    expect(observed[1]?.parts[0]).toMatchObject({ type: 'audio', assetId: 'clip' });
   });
 
   it(`leaves audio in place when prepareRichView has no media budget [AC:multimodal-chat-flow#AC-9] [AC:multimodal-chat-flow#AC-5]`, () => {

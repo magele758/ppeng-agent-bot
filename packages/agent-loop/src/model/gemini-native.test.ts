@@ -293,7 +293,7 @@ describe('GeminiNativeAdapter', () => {
     expect(calls[0]!.method).toBe('POST');
     expect(calls[0]!.headers.get('x-goog-api-key')).toBe('gemini-secret-key');
     expect(calls[0]!.url).not.toContain('gemini-secret-key');
-    expect(calls[0]!.body).toMatchObject({ cachedContent: promptCacheKey });
+    expect(calls[0]!.body!.cachedContent).toBeUndefined();
     expect(chunks).toEqual([
       { type: 'text_delta', text: 'Hi' },
       { type: 'reasoning_delta', text: 'hmm' },
@@ -314,6 +314,34 @@ describe('GeminiNativeAdapter', () => {
       { type: 'text', text: 'Hi' },
       { type: 'tool_call', toolCallId: 'call-9', name: 'probe', input: { q: 'loud' } },
     ]);
+  });
+
+  it('forwards cachedContent only for a Gemini cachedContents resource name [AC:multimodal-chat-flow#AC-9] [AC:multimodal-chat-flow#AC-5]', async () => {
+    const { calls } = installFetch(() => jsonResponse(geminiBody([{ text: 'ok' }])));
+    const adapter = new GeminiNativeAdapter({ apiKey: 'gemini-secret-key', model: 'gemini-2.5-flash' });
+    const user = [message('u1', 'user', [{ type: 'text', text: 'go' }])];
+
+    await adapter.runTurn(turn(user, { promptCacheKey: 'ppeng:sess-1:toolset' }));
+    expect(calls[0]!.body!.cachedContent).toBeUndefined();
+    expect(JSON.stringify(calls[0]!.body)).not.toContain('ppeng:sess-1:toolset');
+
+    await adapter.runTurn(turn(user, { promptCacheKey: 'cachedContents/abc-123' }));
+    expect(calls[1]!.body!.cachedContent).toBe('cachedContents/abc-123');
+
+    await adapter.runTurn(turn(user, { promptCacheKey: 'cachedContents/' }));
+    expect(calls[2]!.body!.cachedContent).toBeUndefined();
+
+    await adapter.runTurn(turn(user, { promptCacheKey: 'CachedContents/abc' }));
+    expect(calls[3]!.body!.cachedContent).toBeUndefined();
+
+    await adapter.runTurn(turn(user, { promptCacheKey: 'cachedContents/abc/extra' }));
+    expect(calls[4]!.body!.cachedContent).toBeUndefined();
+
+    await adapter.runTurn(turn(user, { promptCacheKey: 'prefix/cachedContents/abc-123' }));
+    expect(calls[5]!.body!.cachedContent).toBeUndefined();
+
+    await adapter.runTurn(turn(user, { promptCacheKey: 'cachedContents/abc.123_x' }));
+    expect(calls[6]!.body!.cachedContent).toBe('cachedContents/abc.123_x');
   });
 
   it('reads non-stream text and reasoning and marks MAX_TOKENS truncated [AC:multimodal-chat-flow#AC-9] [AC:multimodal-chat-flow#AC-5]', async () => {
@@ -360,6 +388,82 @@ describe('GeminiNativeAdapter', () => {
     expect(result.truncated).toBeUndefined();
     expect(result.assistantParts).toEqual([
       { type: 'tool_call', toolCallId: 'call-1', name: 'probe', input: { q: 'loud' } },
+    ]);
+  });
+
+  it('round-trips a non-stream thoughtSignature beside functionCall [AC:multimodal-chat-flow#AC-9] [AC:multimodal-chat-flow#AC-5]', async () => {
+    const { calls } = installFetch(() => jsonResponse(geminiBody([
+      { functionCall: { name: 'probe', args: { q: 'loud' }, id: 'call-1' }, thoughtSignature: 'sig-nonstream' },
+    ])));
+    const adapter = new GeminiNativeAdapter({ apiKey: 'gemini-secret-key', model: 'gemini-2.5-flash' });
+
+    const result = await adapter.runTurn(turn([message('u1', 'user', [{ type: 'text', text: 'call' }])]));
+
+    expect(result.assistantParts).toEqual([
+      { type: 'tool_call', toolCallId: 'call-1', name: 'probe', input: { q: 'loud' }, thoughtSignature: 'sig-nonstream' },
+    ]);
+
+    await adapter.runTurn(turn([
+      message('u2', 'user', [{ type: 'text', text: 'again' }]),
+      message('a1', 'assistant', result.assistantParts),
+    ]));
+
+    const contents = calls[1]!.body!.contents as Array<{ role: string; parts: unknown[] }>;
+    expect(contents.find((entry) => entry.role === 'model')?.parts).toEqual([
+      { functionCall: { name: 'probe', args: { q: 'loud' }, id: 'call-1' }, thoughtSignature: 'sig-nonstream' },
+    ]);
+  });
+
+  it('stores a snake_case thought_signature on the tool_call part [AC:multimodal-chat-flow#AC-9] [AC:multimodal-chat-flow#AC-5]', async () => {
+    installFetch(() => jsonResponse(geminiBody([
+      { functionCall: { name: 'probe', args: { q: 'loud' }, id: 'call-1' }, thought_signature: 'sig-snake' },
+    ])));
+    const adapter = new GeminiNativeAdapter({ apiKey: 'gemini-secret-key', model: 'gemini-2.5-flash' });
+
+    const result = await adapter.runTurn(turn([message('u1', 'user', [{ type: 'text', text: 'call' }])]));
+
+    expect(result.assistantParts).toEqual([
+      { type: 'tool_call', toolCallId: 'call-1', name: 'probe', input: { q: 'loud' }, thoughtSignature: 'sig-snake' },
+    ]);
+  });
+
+  it('round-trips a streamed thought_signature as a sibling thoughtSignature [AC:multimodal-chat-flow#AC-9] [AC:multimodal-chat-flow#AC-5]', async () => {
+    const events = [{
+      candidates: [{
+        content: {
+          role: 'model',
+          parts: [{
+            functionCall: { name: 'probe', args: { q: 'loud' }, id: 'call-9' },
+            thought_signature: 'sig-stream',
+          }],
+        },
+        finishReason: 'STOP',
+      }],
+    }];
+    let mode: 'sse' | 'json' = 'sse';
+    const { calls } = installFetch(() => (mode === 'sse'
+      ? new Response(sse(events), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+      : jsonResponse(geminiBody([{ text: 'ok' }]))));
+    const adapter = new GeminiNativeAdapter({ apiKey: 'gemini-secret-key', model: 'gemini-2.5-flash' });
+
+    const result = await adapter.runTurnStream(
+      turn([message('u1', 'user', [{ type: 'text', text: 'go' }])]),
+      () => {},
+    );
+
+    expect(result.assistantParts).toEqual([
+      { type: 'tool_call', toolCallId: 'call-9', name: 'probe', input: { q: 'loud' }, thoughtSignature: 'sig-stream' },
+    ]);
+
+    mode = 'json';
+    await adapter.runTurn(turn([
+      message('u2', 'user', [{ type: 'text', text: 'again' }]),
+      message('a1', 'assistant', result.assistantParts),
+    ]));
+
+    const contents = calls[1]!.body!.contents as Array<{ role: string; parts: unknown[] }>;
+    expect(contents.find((entry) => entry.role === 'model')?.parts).toEqual([
+      { functionCall: { name: 'probe', args: { q: 'loud' }, id: 'call-9' }, thoughtSignature: 'sig-stream' },
     ]);
   });
 

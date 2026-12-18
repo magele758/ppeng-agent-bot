@@ -99,6 +99,11 @@ export interface ToolCallPart {
   toolCallId: string;
   name: string;
   input: Record<string, unknown>;
+  /**
+   * Opaque Gemini thought signature captured from the same response part as this functionCall.
+   * Replay it unchanged on the next Gemini request. Absent for every other provider.
+   */
+  thoughtSignature?: string;
 }
 
 /**

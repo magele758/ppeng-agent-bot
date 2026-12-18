@@ -27,10 +27,20 @@ const TOOL_MEDIA_OBSERVATION_TEXT = '[Tool observations: media returned by tools
 type JsonRecord = Record<string, unknown>;
 type GeminiRole = 'user' | 'model';
 
+interface GeminiToolSlot {
+  id: string;
+  name: string;
+  args: string;
+  order: number;
+  thoughtSignature?: string;
+}
+
+type GeminiToolCallPart = Extract<MessagePart, { type: 'tool_call' }> & { thoughtSignature?: string };
+
 interface GeminiAgg {
   text: string;
   reasoning: string;
-  tools: Map<string, { id: string; name: string; args: string; order: number }>;
+  tools: Map<string, GeminiToolSlot>;
   finishReason?: string;
   usage?: TokenUsage;
   sawCandidate: boolean;
@@ -135,13 +145,22 @@ async function userParts(message: SessionMessage, input: ModelTurnInput): Promis
   return parts;
 }
 
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+function geminiFunctionCallPart(part: GeminiToolCallPart): JsonRecord {
+  const functionCall = { name: part.name, args: part.input ?? {}, id: part.toolCallId };
+  const thoughtSignature = nonEmptyString(part.thoughtSignature);
+  if (!thoughtSignature) return { functionCall };
+  return { functionCall, thoughtSignature };
+}
+
 function modelParts(message: SessionMessage): JsonRecord[] {
   const parts: JsonRecord[] = [];
   for (const part of message.parts) {
     if (part.type === 'text' && part.text.trim()) parts.push({ text: part.text });
-    else if (part.type === 'tool_call') {
-      parts.push({ functionCall: { name: part.name, args: part.input ?? {}, id: part.toolCallId } });
-    }
+    else if (part.type === 'tool_call') parts.push(geminiFunctionCallPart(part));
   }
   return parts;
 }
@@ -187,13 +206,25 @@ function functionDeclarations(tools: ToolContract[]): JsonRecord[] {
   }));
 }
 
+const GEMINI_CACHED_CONTENT_NAME = /^cachedContents\/[A-Za-z0-9._-]+$/;
+
+function geminiCachedContentName(key: string | undefined): string | undefined {
+  if (!key || !GEMINI_CACHED_CONTENT_NAME.test(key)) return undefined;
+  return key;
+}
+
+function applyCachedContent(body: JsonRecord, key: string | undefined): void {
+  const name = geminiCachedContentName(key);
+  if (name) body.cachedContent = name;
+}
+
 async function buildRequestBody(input: ModelTurnInput, jsonMode = false): Promise<JsonRecord> {
   assertMediaProtocol(input.messages, 'gemini');
   const system = systemInstructionText(input);
   const body: JsonRecord = { contents: await buildContents(input) };
   if (system) body.system_instruction = { parts: [{ text: system }] };
   if (input.tools.length > 0) body.tools = [{ functionDeclarations: functionDeclarations(input.tools) }];
-  if (input.promptCacheKey) body.cachedContent = input.promptCacheKey;
+  applyCachedContent(body, input.promptCacheKey);
   if (jsonMode) body.generationConfig = { responseMimeType: 'application/json' };
   return body;
 }
@@ -230,7 +261,21 @@ function emptyAgg(): GeminiAgg {
   return { text: '', reasoning: '', tools: new Map(), sawCandidate: false, completed: false };
 }
 
-function rememberTool(agg: GeminiAgg, call: JsonRecord, onChunk?: (chunk: ModelStreamChunk) => void): void {
+function geminiThoughtSignature(part: JsonRecord): string | undefined {
+  return nonEmptyString(part.thoughtSignature) ?? nonEmptyString(part.thought_signature);
+}
+
+function keepThoughtSignature(slot: GeminiToolSlot, signature: string | undefined): void {
+  const next = nonEmptyString(signature);
+  if (next) slot.thoughtSignature = next;
+}
+
+function rememberTool(
+  agg: GeminiAgg,
+  call: JsonRecord,
+  onChunk?: (chunk: ModelStreamChunk) => void,
+  thoughtSignature?: string,
+): void {
   const name = typeof call.name === 'string' ? call.name : '';
   if (!name) return;
   const id = typeof call.id === 'string' && call.id ? call.id : `call_${agg.tools.size}`;
@@ -242,6 +287,7 @@ function rememberTool(agg: GeminiAgg, call: JsonRecord, onChunk?: (chunk: ModelS
     onChunk?.({ type: 'tool_call_start', toolCallId: id, name });
   }
   if (name) slot.name = name;
+  keepThoughtSignature(slot, thoughtSignature);
   if (argsText && argsText !== slot.args) {
     slot.args = argsText;
     onChunk?.({ type: 'tool_call_delta', toolCallId: id, argumentsFragment: argsText });
@@ -250,7 +296,7 @@ function rememberTool(agg: GeminiAgg, call: JsonRecord, onChunk?: (chunk: ModelS
 
 function consumePart(part: JsonRecord, agg: GeminiAgg, onChunk?: (chunk: ModelStreamChunk) => void): void {
   if (isRecord(part.functionCall)) {
-    rememberTool(agg, part.functionCall, onChunk);
+    rememberTool(agg, part.functionCall, onChunk, geminiThoughtSignature(part));
     return;
   }
   const thought = part.thought === true || typeof part.thought === 'string';
@@ -287,19 +333,24 @@ function applyGeminiBody(body: JsonRecord, agg: GeminiAgg, onChunk?: (chunk: Mod
   for (const part of parts) if (isRecord(part)) consumePart(part, agg, onChunk);
 }
 
+function toolCallFromSlot(tool: GeminiToolSlot): GeminiToolCallPart {
+  const part: GeminiToolCallPart = {
+    type: 'tool_call',
+    toolCallId: tool.id,
+    name: tool.name,
+    input: parseModelToolArguments(tool.args),
+  };
+  const thoughtSignature = nonEmptyString(tool.thoughtSignature);
+  if (thoughtSignature) part.thoughtSignature = thoughtSignature;
+  return part;
+}
+
 function resultFromAgg(agg: GeminiAgg): ModelTurnResult {
   const assistantParts: MessagePart[] = [];
   if (agg.reasoning.trim()) assistantParts.push({ type: 'reasoning', text: agg.reasoning });
   if (agg.text) assistantParts.push({ type: 'text', text: agg.text });
   const tools = [...agg.tools.values()].sort((a, b) => a.order - b.order);
-  for (const tool of tools) {
-    assistantParts.push({
-      type: 'tool_call',
-      toolCallId: tool.id,
-      name: tool.name,
-      input: parseModelToolArguments(tool.args),
-    });
-  }
+  for (const tool of tools) assistantParts.push(toolCallFromSlot(tool));
   const toolCount = tools.length;
   const result: ModelTurnResult = {
     assistantParts,

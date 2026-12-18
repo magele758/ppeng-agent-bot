@@ -47,6 +47,29 @@ function collectHits(messages: readonly SessionMessage[], options: MediaHysteres
   return hits;
 }
 
+const TOOL_MEDIA_OBSERVATION_KEY = 'tool-media-observation';
+
+function isToolMediaObservationKey(key: string | undefined): boolean {
+  return key === TOOL_MEDIA_OBSERVATION_KEY || !!key?.startsWith(`${TOOL_MEDIA_OBSERVATION_KEY}:`);
+}
+
+/** Last non-observation user turn, else the last user message. Undefined when there is no user message. */
+function protectedMessageIndex(messages: readonly SessionMessage[]): number | undefined {
+  let lastUserIndex = -1;
+  let lastTurnIndex = -1;
+  messages.forEach((message, index) => {
+    if (message.role !== 'user') return;
+    lastUserIndex = index;
+    if (!isToolMediaObservationKey(message.key)) lastTurnIndex = index;
+  });
+  if (lastTurnIndex >= 0) return lastTurnIndex;
+  return lastUserIndex >= 0 ? lastUserIndex : undefined;
+}
+
+function isAtOrAfterProtectedTurn(messageIndex: number, protectedIndex: number | undefined): boolean {
+  return protectedIndex !== undefined && messageIndex >= protectedIndex;
+}
+
 function evictionKeys(
   messages: readonly SessionMessage[],
   options: MediaHysteresisBudgetOptions
@@ -60,10 +83,12 @@ function evictionKeys(
   const hotVideo = hotIndexes(messages, 'video', options.hotVideoTurns);
   const cold = hits.some((hit) => (hit.part.type === 'audio' ? !hotAudio.has(hit.messageIndex) : !hotVideo.has(hit.messageIndex)));
   if (total <= high && !cold) return new Set();
+  const protectedIndex = protectedMessageIndex(messages);
   const doomed = new Set<string>();
   let remaining = total;
   for (const hit of hits) {
     if (remaining <= low) break;
+    if (isAtOrAfterProtectedTurn(hit.messageIndex, protectedIndex)) continue;
     doomed.add(`${hit.messageIndex}:${hit.partIndex}`);
     remaining -= hit.bytes;
   }
@@ -82,7 +107,7 @@ function placeholder(part: AudioPart | VideoPart, options: MediaHysteresisBudget
   return { type: 'text', text: options.formatArchivedPlaceholder(part) };
 }
 
-/** Oldest-first batch eviction down to the low-water mark. Unchanged messages keep their identity. */
+/** Oldest-first batch eviction down to the low-water mark. The protected user turn and later messages stay. Unchanged messages keep their identity. */
 export function applyMediaHysteresisBudget(
   messages: readonly SessionMessage[],
   options: MediaHysteresisBudgetOptions
