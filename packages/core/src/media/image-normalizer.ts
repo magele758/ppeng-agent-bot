@@ -49,7 +49,9 @@ interface SharpPipeline {
   resize(options: { width: number; height: number; fit: 'inside'; withoutEnlargement: boolean }): SharpPipeline;
   png(options?: { compressionLevel?: number }): SharpPipeline;
   jpeg(options?: { quality?: number }): SharpPipeline;
+  raw(): SharpPipeline;
   metadata(): Promise<SharpInfo>;
+  toBuffer(): Promise<Buffer>;
   toBuffer(options: { resolveWithObject: true }): Promise<{ data: Buffer; info: SharpInfo }>;
 }
 
@@ -225,16 +227,22 @@ function headerSize(buffer: Buffer, mime: string): { width: number; height: numb
 }
 
 let cachedSharp: SharpFactory | null | undefined;
+let loadingSharp: Promise<SharpFactory | null> | undefined;
 
 async function loadSharp(): Promise<SharpFactory | null> {
   if (cachedSharp !== undefined) return cachedSharp;
-  try {
-    const loaded = (await import('sharp')) as { default?: SharpFactory };
-    cachedSharp = typeof loaded.default === 'function' ? loaded.default : null;
-  } catch {
-    cachedSharp = null;
+  if (!loadingSharp) {
+    loadingSharp = import('sharp')
+      .then((loaded: { default?: SharpFactory }) => {
+        cachedSharp = typeof loaded.default === 'function' ? loaded.default : null;
+        return cachedSharp;
+      })
+      .catch(() => {
+        if (cachedSharp === undefined) cachedSharp = null;
+        return cachedSharp ?? null;
+      });
   }
-  return cachedSharp;
+  return loadingSharp;
 }
 
 function cacheRelPath(sha256: string, variantKey: string, mimeType: string): string {
@@ -380,6 +388,15 @@ async function dimensionsOf(
   return header;
 }
 
+async function decodePassthroughPixels(sharp: SharpFactory, buffer: Buffer): Promise<void> {
+  try {
+    await sharp(buffer, { failOn: 'error' }).raw().toBuffer();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'undecodable image';
+    throw new ImageIntegrityRejectedError(integrity('truncated', `Image is truncated or malformed (${message})`));
+  }
+}
+
 export async function normalizeImageForModel(input: NormalizeImageInput): Promise<NormalizedImage> {
   const variantKey = imageNormalizeVariantKey(input.maxDim, input.maxBytes);
   const cached = input.store.getMediaDerivation(input.sha256, 'image_normalized', variantKey);
@@ -400,6 +417,7 @@ export async function normalizeImageForModel(input: NormalizeImageInput): Promis
   const within = size.width <= input.maxDim && size.height <= input.maxDim && input.buffer.length <= input.maxBytes;
   const passthrough = mime === 'image/png' || mime === 'image/jpeg';
   if (!sharp || (within && passthrough)) {
+    if (sharp && within && passthrough) await decodePassthroughPixels(sharp, input.buffer);
     const image = packaged(input.buffer, mime, false, false);
     if (sharp || (within && passthrough)) {
       await writeNormalized(

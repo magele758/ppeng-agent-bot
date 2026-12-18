@@ -14,6 +14,7 @@ export const GEMINI_MULTIPART_FALLBACK_MAX_BYTES = 20 * 1024 * 1024;
 const DEFAULT_POLL_INTERVAL_MS = 1000;
 const DEFAULT_MAX_POLL_MS = 5 * 60 * 1000;
 const MAX_POLL_ATTEMPTS = 40;
+const STATUS_BODY_MAX_BYTES = 1024 * 1024;
 
 const DEFAULT_GEMINI_ORIGIN = 'https://generativelanguage.googleapis.com';
 const log = createLogger('gemini-files');
@@ -103,11 +104,35 @@ export function geminiFileStillReusable(expiresAt: string, now = Date.now()): bo
   return Number.isFinite(expires) && expires - GEMINI_EXPIRY_SKEW_MS > now;
 }
 
+function abortError(signal?: AbortSignal): Error {
+  const reason = signal?.reason;
+  return reason instanceof Error
+    ? reason
+    : Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+}
+
 function throwIfAborted(signal?: AbortSignal): void {
   if (!signal?.aborted) return;
-  throw signal.reason instanceof Error
-    ? signal.reason
-    : Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+  throw abortError(signal);
+}
+
+function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(abortError(signal));
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (settle: () => void) => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', onAbort);
+      settle();
+    };
+    const onAbort = () => finish(() => reject(abortError(signal)));
+    signal.addEventListener('abort', onAbort, { once: true });
+    work.then(
+      (value) => finish(() => resolve(value)),
+      (error: unknown) => finish(() => reject(error))
+    );
+  });
 }
 
 function delay(ms: number, signal?: AbortSignal): Promise<void> {
@@ -351,6 +376,106 @@ async function startResumableUpload(
   return uploadMultipart(input, apiKey, sizeBytes, fetchImpl);
 }
 
+function geminiFileReady(state: string | undefined, seenProcessing: boolean): boolean {
+  if (state === 'ACTIVE') return true;
+  if (seenProcessing) return false;
+  return !state;
+}
+
+function isAbortLike(error: unknown, depth = 0): boolean {
+  if (!error || typeof error !== 'object' || depth > 3) return false;
+  const named = error as { name?: unknown; code?: unknown; cause?: unknown };
+  if (named.name === 'AbortError' || named.code === 20 || named.code === 'ABORT_ERR') return true;
+  return isAbortLike(named.cause, depth + 1);
+}
+
+function throwStatusPollError(
+  error: unknown,
+  parent: AbortSignal | undefined,
+  timerFired: boolean
+): never {
+  if (parent?.aborted) throwIfAborted(parent);
+  if (timerFired && isAbortLike(error)) throw new Error('Gemini file processing timed out');
+  throw error;
+}
+
+async function readCappedResponseText(response: Response, maxBytes: number, signal: AbortSignal): Promise<string> {
+  const body = response.body;
+  if (!body) return '';
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const next = await untilAborted(reader.read(), signal);
+      if (next.done) break;
+      total += next.value.byteLength;
+      if (total > maxBytes) throw new Error('Gemini Files API status response exceeded 1 MiB');
+      chunks.push(next.value);
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => undefined);
+    throw error;
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // A pending read can keep the lock until cancel settles.
+    }
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+function parseStatusJson(raw: string, response: Response, apiKey: string): unknown {
+  if (!response.ok) throw upstreamFailure('Gemini Files API status', response.status, raw, [apiKey]);
+  try {
+    return raw ? JSON.parse(raw) as unknown : {};
+  } catch {
+    throw new Error('Gemini Files API status response was not JSON');
+  }
+}
+
+async function pollGeminiFileStatus(
+  input: UploadGeminiFileInput,
+  apiKey: string,
+  current: ParsedGeminiFile,
+  fetchImpl: typeof fetch,
+  deadline: number
+): Promise<ParsedGeminiFile> {
+  const controller = new AbortController();
+  const parent = input.signal;
+  const deadlineAbort = { fired: false };
+  const onParentAbort = () => {
+    controller.abort(parent?.reason);
+  };
+  if (parent?.aborted) controller.abort(parent.reason);
+  else if (parent) parent.addEventListener('abort', onParentAbort);
+  const timer = setTimeout(() => {
+    if (controller.signal.aborted) return;
+    deadlineAbort.fired = true;
+    controller.abort();
+  }, Math.max(1, deadline - Date.now()));
+  let json: unknown;
+  try {
+    throwIfAborted(parent);
+    const response = await untilAborted(fetchImpl(geminiFileStatusUrl(input.baseUrl, current.fileName), {
+      method: 'GET',
+      headers: { 'x-goog-api-key': apiKey },
+      signal: controller.signal
+    }), controller.signal);
+    const raw = await readCappedResponseText(response, STATUS_BODY_MAX_BYTES, controller.signal);
+    json = parseStatusJson(raw, response, apiKey);
+  } catch (error) {
+    throwStatusPollError(error, parent, deadlineAbort.fired);
+  } finally {
+    clearTimeout(timer);
+    parent?.removeEventListener('abort', onParentAbort);
+  }
+  if (parent?.aborted) throwIfAborted(parent);
+  if (Date.now() >= deadline) throw new Error('Gemini file processing timed out');
+  return parseUpload(json, current.mimeType, current.sizeBytes);
+}
+
 async function waitUntilActive(
   input: UploadGeminiFileInput,
   apiKey: string,
@@ -359,32 +484,27 @@ async function waitUntilActive(
 ): Promise<ParsedGeminiFile> {
   const maxPollMs = Math.max(0, input.maxPollMs ?? DEFAULT_MAX_POLL_MS);
   const interval = Math.max(0, input.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS);
+  const deadline = Date.now() + maxPollMs;
   let current = parsed;
   let wait = interval;
   let polls = 0;
-  const started = Date.now();
-  while (current.state && current.state !== 'ACTIVE') {
+  let seenProcessing = current.state === 'PROCESSING';
+  for (;;) {
     throwIfAborted(input.signal);
     if (current.state === 'FAILED') throw new Error('Gemini file processing failed');
-    if (Date.now() - started >= maxPollMs || polls >= MAX_POLL_ATTEMPTS) {
+    if (geminiFileReady(current.state, seenProcessing)) return current;
+    if (maxPollMs === 0 || Date.now() >= deadline || polls >= MAX_POLL_ATTEMPTS) {
       throw new Error('Gemini file processing timed out');
     }
-    const remaining = maxPollMs - (Date.now() - started);
+    const remaining = deadline - Date.now();
     const step = Math.min(Math.max(wait, 0), remaining);
     if (step > 0) await delay(step, input.signal);
-    if (Date.now() - started >= maxPollMs) throw new Error('Gemini file processing timed out');
-    const response = await fetchImpl(geminiFileStatusUrl(input.baseUrl, current.fileName), {
-      method: 'GET',
-      headers: { 'x-goog-api-key': apiKey },
-      signal: input.signal
-    });
-    const json = await parseJsonResponse(response, 'Gemini Files API status', apiKey);
-    current = parseUpload(json, current.mimeType, current.sizeBytes);
+    if (Date.now() >= deadline) throw new Error('Gemini file processing timed out');
+    current = await pollGeminiFileStatus(input, apiKey, current, fetchImpl, deadline);
+    if (current.state === 'PROCESSING') seenProcessing = true;
     polls += 1;
     wait = Math.min(Math.max(wait, interval, 1) * 2, 15_000);
   }
-  if (current.state === 'FAILED') throw new Error('Gemini file processing failed');
-  return current;
 }
 
 export async function uploadOrReuseGeminiFile(input: UploadGeminiFileInput): Promise<GeminiFileResult> {

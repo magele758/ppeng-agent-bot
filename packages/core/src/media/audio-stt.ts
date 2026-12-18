@@ -1,11 +1,15 @@
+import { createHash } from 'node:crypto';
 import { stat, readFile } from 'node:fs/promises';
 import { createLogger } from '../logger.js';
+import { readModelCatalog, type ModelProvidersStore } from '../model/provider-catalog.js';
 import type { MediaSettings } from './settings.js';
 import { newMediaDerivationRecord, type MediaDerivationCachePort } from './cache-port.js';
 import type { AudioTranscriptDerivation, AudioTranscriptSegment, MediaDerivationRecord } from './types.js';
 
 /** OpenAI Whisper's upload cap is 25 MiB. Stay under it so a transcript cannot OOM the daemon. */
 export const MAX_STT_UPLOAD_BYTES = 24 * 1024 * 1024;
+/** Cap the STT JSON body. Counted in bytes, not JavaScript characters. */
+export const MAX_STT_RESPONSE_BYTES = 2 * 1024 * 1024;
 
 const log = createLogger('audio-stt');
 
@@ -42,14 +46,6 @@ export interface TranscribeAudioInput {
 
 export type SttAvailabilitySettings = Pick<MediaSettings, 'sttBaseUrl' | 'sttApiKey' | 'sttModel' | 'sttLanguage'>;
 
-export function resolveAudioSttEndpoint(settings: MediaSettings, fallback?: AudioSttEndpoint): AudioSttEndpoint {
-  const configured = settings.sttBaseUrl.trim();
-  if (configured) return { baseUrl: configured, apiKey: settings.sttApiKey.trim() };
-  const fallbackUrl = fallback?.baseUrl.trim() ?? '';
-  if (fallbackUrl) return { baseUrl: fallbackUrl, apiKey: (fallback?.apiKey ?? '').trim() };
-  throw new AudioSttNotConfiguredError();
-}
-
 function httpEndpoint(raw: string | undefined): URL | undefined {
   const trimmed = raw?.trim() ?? '';
   if (!trimmed) return undefined;
@@ -65,48 +61,100 @@ function httpEndpoint(raw: string | undefined): URL | undefined {
 }
 
 /**
- * True only when a parseable http(s) URL and a credential are both present.
- * A key without a URL is not configured.
+ * One rule for both resolution and availability.
+ * A non-empty custom URL never borrows the fallback credential or the fallback URL.
+ * Returns the trimmed original base URL, not a rewritten origin.
  */
-export function isSttConfigured(settings: SttAvailabilitySettings, fallbackEndpoint?: AudioSttEndpoint): boolean {
-  const settingsKey = settings.sttApiKey.trim();
-  const fallbackKey = (fallbackEndpoint?.apiKey ?? '').trim();
-  const primary = httpEndpoint(settings.sttBaseUrl);
-  if (primary) return Boolean(settingsKey || fallbackKey);
-  const fallback = httpEndpoint(fallbackEndpoint?.baseUrl);
-  if (!fallback) return false;
-  return Boolean(fallbackKey || settingsKey);
+function resolveConfiguredSttEndpoint(
+  settings: SttAvailabilitySettings,
+  fallback?: AudioSttEndpoint
+): AudioSttEndpoint | undefined {
+  const customUrl = settings.sttBaseUrl.trim();
+  if (customUrl) return customSttEndpoint(customUrl, settings.sttApiKey);
+  return fallbackSttEndpoint(fallback, settings.sttApiKey);
 }
 
-/** Cache discriminator: configured flag, host, model, and language. Omits secrets. */
+function customSttEndpoint(baseUrl: string, settingsKey: string): AudioSttEndpoint | undefined {
+  const apiKey = settingsKey.trim();
+  if (!httpEndpoint(baseUrl) || !apiKey) return undefined;
+  return { baseUrl, apiKey };
+}
+
+function fallbackSttEndpoint(fallback: AudioSttEndpoint | undefined, settingsKey: string): AudioSttEndpoint | undefined {
+  const baseUrl = (fallback?.baseUrl ?? '').trim();
+  if (!httpEndpoint(baseUrl)) return undefined;
+  const apiKey = (fallback?.apiKey ?? '').trim() || settingsKey.trim();
+  if (!apiKey) return undefined;
+  return { baseUrl, apiKey };
+}
+
+export function resolveAudioSttEndpoint(settings: MediaSettings, fallback?: AudioSttEndpoint): AudioSttEndpoint {
+  const endpoint = resolveConfiguredSttEndpoint(settings, fallback);
+  if (!endpoint) throw new AudioSttNotConfiguredError();
+  return endpoint;
+}
+
+/** True iff `resolveConfiguredSttEndpoint` would return an endpoint. */
+export function isSttConfigured(settings: SttAvailabilitySettings, fallbackEndpoint?: AudioSttEndpoint): boolean {
+  return resolveConfiguredSttEndpoint(settings, fallbackEndpoint) !== undefined;
+}
+
+/**
+ * Default catalog provider only. No env lookup and no scan of other providers.
+ */
+export function resolveDefaultSttFallbackEndpoint(store: ModelProvidersStore): AudioSttEndpoint | undefined {
+  const catalog = readModelCatalog(store);
+  const providerId = catalog.defaultRef?.providerId;
+  if (!providerId) return undefined;
+  const provider = catalog.providers.find((item) => item.id === providerId);
+  if (!provider || provider.kind !== 'openai-compatible') return undefined;
+  if (!httpEndpoint(provider.baseUrl)) return undefined;
+  const apiKey = provider.apiKey.trim();
+  if (!apiKey) return undefined;
+  return { baseUrl: provider.baseUrl.trim(), apiKey };
+}
+
+function sttModelId(settings: Pick<MediaSettings, 'sttModel'>): string {
+  return settings.sttModel.trim() || 'whisper-1';
+}
+
+function sttLanguageId(settings: Pick<MediaSettings, 'sttLanguage'>): string {
+  return settings.sttLanguage.trim() || 'auto';
+}
+
+/** Origin plus path only. Userinfo, search, and hash stay out of cache keys. */
+function sttOriginPath(baseUrl: string): string {
+  const url = httpEndpoint(baseUrl);
+  if (!url) return 'invalid';
+  return `${url.origin}${url.pathname}`;
+}
+
+function sttKeyHash(apiKey: string): string {
+  const trimmed = apiKey.trim();
+  if (!trimmed) return '0';
+  return createHash('sha256').update(trimmed).digest('hex').slice(0, 12);
+}
+
+/** `stt=1:${originPath}:${model}:${lang}:${keyHash}`, or `stt=0` when not configured. */
 export function sttCacheFingerprint(settings: SttAvailabilitySettings, fallbackEndpoint?: AudioSttEndpoint): string {
-  if (!isSttConfigured(settings, fallbackEndpoint)) return 'stt=0';
-  const base = httpEndpoint(settings.sttBaseUrl) ? settings.sttBaseUrl.trim() : (fallbackEndpoint?.baseUrl.trim() ?? '');
-  let host = 'custom';
-  try {
-    host = new URL(base).host || 'custom';
-  } catch {
-    host = 'custom';
-  }
-  const model = settings.sttModel.trim() || 'whisper-1';
-  const lang = settings.sttLanguage.trim() || 'auto';
-  return `stt=1:${host}:${model}:${lang}`;
+  const endpoint = resolveConfiguredSttEndpoint(settings, fallbackEndpoint);
+  if (!endpoint) return 'stt=0';
+  const originPath = sttOriginPath(endpoint.baseUrl);
+  const keyHash = sttKeyHash(endpoint.apiKey ?? '');
+  return `stt=1:${originPath}:${sttModelId(settings)}:${sttLanguageId(settings)}:${keyHash}`;
 }
 
 export function audioTranscriptionUrl(baseUrl: string): string {
   return `${baseUrl.trim().replace(/\/+$/, '')}/audio/transcriptions`;
 }
 
-export function audioSttVariantKey(settings: Pick<MediaSettings, 'sttModel' | 'sttLanguage'>, baseUrl: string): string {
-  let host = 'custom';
-  try {
-    host = new URL(baseUrl).host || 'custom';
-  } catch {
-    host = 'custom';
-  }
-  const model = settings.sttModel.trim() || 'whisper-1';
-  const lang = settings.sttLanguage.trim() || 'auto';
-  return `stt:${host}:${model}:${lang}`;
+export function audioSttVariantKey(
+  settings: Pick<MediaSettings, 'sttModel' | 'sttLanguage' | 'sttApiKey'>,
+  baseUrl: string,
+  apiKey?: string
+): string {
+  const keyMaterial = (apiKey ?? settings.sttApiKey).trim();
+  return `stt:${sttOriginPath(baseUrl)}:${sttModelId(settings)}:${sttLanguageId(settings)}:${sttKeyHash(keyMaterial)}`;
 }
 
 function throwIfAborted(signal?: AbortSignal): void {
@@ -114,16 +162,6 @@ function throwIfAborted(signal?: AbortSignal): void {
   throw signal.reason instanceof Error
     ? signal.reason
     : Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
-}
-
-function redactForLog(text: string, secrets: string[]): string {
-  let out = text.slice(0, 500);
-  for (const secret of secrets) {
-    if (secret && secret.length >= 6) out = out.split(secret).join('[REDACTED]');
-  }
-  return out
-    .replace(/Bearer\s+[A-Za-z0-9._\-+/=]+/gi, 'Bearer [REDACTED]')
-    .replace(/([?&](?:key|api_key)=)[^&\s]+/gi, '$1[REDACTED]');
 }
 
 function mapSegments(raw: unknown): AudioTranscriptSegment[] | undefined {
@@ -157,24 +195,115 @@ function readCachedTranscript(record: MediaDerivationRecord): AudioTranscriptDer
   }
 }
 
-export async function transcribeAudioFile(input: TranscribeAudioInput): Promise<AudioTranscriptResult> {
-  throwIfAborted(input.signal);
-  const baseUrl = input.settings.sttBaseUrl.trim() || input.fallbackEndpoint?.baseUrl.trim() || '';
-  if (baseUrl) {
-    const variantKey = audioSttVariantKey(input.settings, baseUrl);
-    const cached = input.store.getMediaDerivation(input.sha256, 'audio_stt', variantKey);
-    const cachedTranscript = cached ? readCachedTranscript(cached) : undefined;
-    if (cached && cachedTranscript) return { derivation: cachedTranscript, fromCache: true, record: cached };
+async function discardResponseBody(response: Response): Promise<void> {
+  try {
+    await response.body?.cancel?.();
+  } catch {
+    // Never surface the body. Callers report status only.
   }
-  const endpoint = resolveAudioSttEndpoint(input.settings, input.fallbackEndpoint);
-  const variantForEndpoint = audioSttVariantKey(input.settings, endpoint.baseUrl);
-  throwIfAborted(input.signal);
-  const fileStat = await stat(input.filePath);
-  if (fileStat.size > MAX_STT_UPLOAD_BYTES) {
-    throw new Error(
-      `Audio file is ${fileStat.size} bytes and exceeds the ${MAX_STT_UPLOAD_BYTES}-byte transcription upload limit`
-    );
+}
+
+function assertSttResponseSize(byteLength: number): void {
+  if (byteLength > MAX_STT_RESPONSE_BYTES) {
+    throw new Error(`Audio transcription response exceeds ${MAX_STT_RESPONSE_BYTES} bytes`);
   }
+}
+
+async function readSttTextFallback(response: Response, signal?: AbortSignal): Promise<string> {
+  let text: string;
+  try {
+    text = await response.text();
+  } catch (error) {
+    throwIfAborted(signal);
+    throw error;
+  }
+  throwIfAborted(signal);
+  assertSttResponseSize(Buffer.byteLength(text));
+  return text;
+}
+
+function abortWatcher(signal: AbortSignal): { promise: Promise<never>; dispose: () => void } {
+  let dispose = () => {};
+  const promise = new Promise<never>((_resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    dispose = () => signal.removeEventListener('abort', onAbort);
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  });
+  void promise.catch(() => undefined);
+  return { promise, dispose };
+}
+
+async function readSttChunk(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  signal?: AbortSignal
+): Promise<ReadableStreamReadResult<Uint8Array>> {
+  throwIfAborted(signal);
+  const pending = reader.read();
+  void pending.catch(() => undefined);
+  if (!signal) return pending;
+  const aborted = abortWatcher(signal);
+  try {
+    const chunk = await Promise.race([pending, aborted.promise]);
+    throwIfAborted(signal);
+    return chunk;
+  } catch (error) {
+    throwIfAborted(signal);
+    throw error;
+  } finally {
+    aborted.dispose();
+  }
+}
+
+function takeSttChunk(chunks: Uint8Array[], total: number, value: Uint8Array): number {
+  if (value.byteLength === 0) return total;
+  const next = total + value.byteLength;
+  assertSttResponseSize(next);
+  chunks.push(value);
+  return next;
+}
+
+function decodeSttBytes(chunks: Uint8Array[], total: number): string {
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(merged);
+}
+
+async function cancelSttReader(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<void> {
+  try {
+    await reader.cancel();
+  } catch {
+    // Keep the original read error.
+  }
+}
+
+async function readSttStream(body: ReadableStream<Uint8Array>, signal?: AbortSignal): Promise<string> {
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const next = await readSttChunk(reader, signal);
+      if (next.done) return decodeSttBytes(chunks, total);
+      if (next.value) total = takeSttChunk(chunks, total, next.value);
+    }
+  } catch (error) {
+    await cancelSttReader(reader);
+    throw error;
+  }
+}
+
+async function readCappedSttResponse(response: Response, signal?: AbortSignal): Promise<string> {
+  throwIfAborted(signal);
+  if (!response.body) return readSttTextFallback(response, signal);
+  return readSttStream(response.body, signal);
+}
+
+async function postTranscription(input: TranscribeAudioInput, endpoint: AudioSttEndpoint): Promise<Response> {
   const bytes = await readFile(input.filePath);
   const form = new FormData();
   form.append('file', new Blob([bytes], { type: input.mimeType }), input.fileName);
@@ -182,24 +311,23 @@ export async function transcribeAudioFile(input: TranscribeAudioInput): Promise<
   form.append('response_format', 'verbose_json');
   const language = input.settings.sttLanguage.trim();
   if (language) form.append('language', language);
-
   const headers: Record<string, string> = {};
   if (endpoint.apiKey) headers.Authorization = `Bearer ${endpoint.apiKey}`;
   const fetchImpl = input.fetchImpl ?? fetch;
-  const response = await fetchImpl(audioTranscriptionUrl(endpoint.baseUrl), {
-    method: 'POST',
-    headers,
-    body: form,
-    signal: input.signal
-  });
-  const rawText = await response.text();
-  if (!response.ok) {
-    log.debug('audio transcription upstream error', {
-      status: response.status,
-      body: redactForLog(rawText, [endpoint.apiKey ?? ''])
+  try {
+    return await fetchImpl(audioTranscriptionUrl(endpoint.baseUrl), {
+      method: 'POST',
+      headers,
+      body: form,
+      signal: input.signal
     });
-    throw new Error(`Audio transcription failed (HTTP ${response.status})`);
+  } catch (error) {
+    throwIfAborted(input.signal);
+    throw error;
   }
+}
+
+function transcriptFromJson(rawText: string, settings: MediaSettings, endpoint: AudioSttEndpoint, language: string): AudioTranscriptDerivation {
   let body: Record<string, unknown>;
   try {
     body = JSON.parse(rawText) as Record<string, unknown>;
@@ -207,28 +335,58 @@ export async function transcribeAudioFile(input: TranscribeAudioInput): Promise<
     throw new Error('Audio transcription response was not JSON');
   }
   if (typeof body.text !== 'string') throw new Error('Audio transcription response did not include text');
-
   let host = 'custom';
   try {
     host = new URL(endpoint.baseUrl).host || 'custom';
   } catch {
     host = 'custom';
   }
-  const derivation: AudioTranscriptDerivation = {
+  return {
     text: body.text,
     segments: mapSegments(body.segments),
     durationMs: durationMsOf(body),
     language: typeof body.language === 'string' ? body.language : language || undefined,
-    model: input.settings.sttModel.trim() || 'whisper-1',
+    model: settings.sttModel.trim() || 'whisper-1',
     provider: host
   };
+}
+
+export async function transcribeAudioFile(input: TranscribeAudioInput): Promise<AudioTranscriptResult> {
+  throwIfAborted(input.signal);
+  const endpoint = resolveAudioSttEndpoint(input.settings, input.fallbackEndpoint);
+  const variantKey = audioSttVariantKey(input.settings, endpoint.baseUrl, endpoint.apiKey);
+  const cached = input.store.getMediaDerivation(input.sha256, 'audio_stt', variantKey);
+  const cachedTranscript = cached ? readCachedTranscript(cached) : undefined;
+  if (cached && cachedTranscript) return { derivation: cachedTranscript, fromCache: true, record: cached };
+
+  throwIfAborted(input.signal);
+  const fileStat = await stat(input.filePath);
+  if (fileStat.size > MAX_STT_UPLOAD_BYTES) {
+    throw new Error(
+      `Audio file is ${fileStat.size} bytes and exceeds the ${MAX_STT_UPLOAD_BYTES}-byte transcription upload limit`
+    );
+  }
+  throwIfAborted(input.signal);
+  const response = await postTranscription(input, endpoint);
+  if (input.signal?.aborted) {
+    await discardResponseBody(response);
+    throwIfAborted(input.signal);
+  }
+  if (!response.ok) {
+    await discardResponseBody(response);
+    log.debug('audio transcription upstream error', { status: response.status });
+    throw new Error(`Audio transcription failed (HTTP ${response.status})`);
+  }
+  const rawText = await readCappedSttResponse(response, input.signal);
+  const language = input.settings.sttLanguage.trim();
+  const derivation = transcriptFromJson(rawText, input.settings, endpoint, language);
   const payloadJson = JSON.stringify(derivation);
   const record = input.store.upsertMediaDerivation(
     newMediaDerivationRecord({
       sessionId: input.sessionId,
       sha256: input.sha256,
       kind: 'audio_stt',
-      variantKey: variantForEndpoint,
+      variantKey,
       payloadJson,
       sizeBytes: fileStat.size,
       expiresAt: undefined
