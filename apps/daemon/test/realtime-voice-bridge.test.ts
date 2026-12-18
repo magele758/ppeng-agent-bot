@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { EventEmitter, once } from 'node:events';
+import { EventEmitter } from 'node:events';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -31,6 +31,22 @@ const settings: RealtimeVoiceSettings = {
   instructions: 'Spell out uncommon acronyms.',
 };
 
+// Keep the Node event loop ref'd while waiting on events driven by unref'd bridge timers;
+// Node's AbortSignal.timeout() is unref'd and would let Node exit early on an idle loop.
+function waitForEvent<T = any>(emitter: EventEmitter, type: string, timeoutMs = 2000): Promise<[T]> {
+  return new Promise((resolve, reject) => {
+    const onEvent = (value: T) => {
+      clearTimeout(timer);
+      resolve([value]);
+    };
+    const timer = setTimeout(() => {
+      emitter.off(type, onEvent);
+      reject(new Error(`Timed out waiting for event "${type}" after ${timeoutMs}ms`));
+    }, timeoutMs);
+    emitter.once(type, onEvent);
+  });
+}
+
 class FakeSocket extends EventTarget implements RealtimeWebSocketLike {
   readyState = 0;
   bufferedAmount = 0;
@@ -48,7 +64,7 @@ class FakeSocket extends EventTarget implements RealtimeWebSocketLike {
   }
 
   async waitForToolOutput(callId: string): Promise<void> {
-    await once(this.toolOutputs, `tool:${callId}`, { signal: AbortSignal.timeout(2000) });
+    await waitForEvent(this.toolOutputs, `tool:${callId}`, 2000);
   }
 
   close(): void {
@@ -693,7 +709,7 @@ test('voice WAL retries the reserved user slot before the assistant, and filters
   await handshake(sockets[0]);
   runtime.store.claimWriter(sessionId, 'text-writer');
   try {
-    const finished = once(events, 'user_transcript_done', { signal: AbortSignal.timeout(2000) });
+    const finished = waitForEvent(events, 'user_transcript_done', 2000);
     const socket = sockets[0];
     socket.receive({ type: 'input_audio_buffer.speech_started', audio_start_ms: 50 });
     assert.equal(manager.appendAudio(sessionId, callId, 'AAAA'), true);
@@ -714,7 +730,7 @@ test('voice WAL retries the reserved user slot before the assistant, and filters
     assert.equal((rows[0]!.parts[0] as { text: string }).text, 'I reached the lighthouse.');
     assert.equal((rows[1]!.parts[0] as { text: string }).text, 'You reached the lighthouse.');
 
-    const filtered = once(events, 'user_transcript_done', { signal: AbortSignal.timeout(2000) });
+    const filtered = waitForEvent(events, 'user_transcript_done', 2000);
     socket.receive({ type: 'input_audio_buffer.committed', item_id: 'filler' });
     socket.receive({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'filler', transcript: '请稍等。' });
     const [fillerEvent] = await filtered;
@@ -762,8 +778,8 @@ test('shadow user STT transcribes PCM16 and u-law asynchronously without blockin
   assert.equal(manager.appendAudio(sessionId, callId, pcmFrame), true);
   socket.receive({ type: 'input_audio_buffer.speech_started', audio_start_ms: 100 });
   assert.equal(manager.appendAudio(sessionId, callId, pcmFrame), true);
-  const placeholder = once(events, 'user_transcript_placeholder', { signal: AbortSignal.timeout(2000) });
-  const sttDone = once(events, 'user_transcript_done', { signal: AbortSignal.timeout(2000) });
+  const placeholder = waitForEvent(events, 'user_transcript_placeholder', 2000);
+  const sttDone = waitForEvent(events, 'user_transcript_done', 2000);
   socket.receive({ type: 'input_audio_buffer.speech_stopped', item_id: 'u-pcm', audio_end_ms: 900 });
   socket.receive({ type: 'response.output_audio_transcript.done', item_id: 'a-pcm', transcript: '好的，我来看看。' });
   await placeholder;
@@ -787,7 +803,7 @@ test('shadow user STT transcribes PCM16 and u-law asynchronously without blockin
   await handshake(socket2);
   socket2.receive({ type: 'input_audio_buffer.speech_started', audio_start_ms: 0 });
   assert.equal(manager.appendAudio(sessionId, call2.callId, Buffer.alloc(800, 0xff).toString('base64')), true);
-  const fallbackDone = once(events2, 'user_transcript_done', { signal: AbortSignal.timeout(2000) });
+  const fallbackDone = waitForEvent(events2, 'user_transcript_done', 2000);
   socket2.receive({ type: 'input_audio_buffer.speech_stopped', audio_end_ms: 1200 });
   socket2.receive({ type: 'input_audio_buffer.committed', item_id: 'u-ulaw' });
   const [doneFallback] = await fallbackDone;
@@ -822,7 +838,7 @@ test('dual-brain meta-tools dispatch goals and background monitor announces term
   }
 
   // Dispatch a goal through the voice gateway tool.
-  const goalEvent = once(events, 'goal_update', { signal: AbortSignal.timeout(2000) });
+  const goalEvent = waitForEvent(events, 'goal_update', 2000);
   const dispatched = socket.waitForToolOutput('dispatch-1');
   functionCall(socket, 'dispatch-1', 'dispatch_agent_task', JSON.stringify({
     objective: 'Check staging deployment logs',
@@ -851,7 +867,7 @@ test('dual-brain meta-tools dispatch goals and background monitor announces term
       tenantId: parent.metadata.tenantId,
     },
   });
-  const approvalNeeded = once(events, 'approval_required', { signal: AbortSignal.timeout(2000) });
+  const approvalNeeded = waitForEvent(events, 'approval_required', 2000);
   const approval = runtime.store.createApproval({
     sessionId: child.id,
     toolName: 'bash',
@@ -939,7 +955,7 @@ test('approval pauses idle timeout, executes only when approved, and rejects on 
   const socket = sockets[0];
   await handshake(socket);
   for (const status of ['rejected', 'approved'] as const) {
-    const awaiting = once(events, 'approval_required', { signal: AbortSignal.timeout(2000) });
+    const awaiting = waitForEvent(events, 'approval_required', 2000);
     const output = socket.waitForToolOutput(status);
     functionCall(socket, status, 'read_file', JSON.stringify({ path: 'approved.txt' }));
     const [approval] = await awaiting;
@@ -951,7 +967,7 @@ test('approval pauses idle timeout, executes only when approved, and rejects on 
   }
   // Unanswered approval times out cleanly and marks approval expired without leaking timers.
   const timedOutOutput = socket.waitForToolOutput('timed-out');
-  const awaitingTimeout = once(events, 'approval_required', { signal: AbortSignal.timeout(2000) });
+  const awaitingTimeout = waitForEvent(events, 'approval_required', 2000);
   functionCall(socket, 'timed-out', 'read_file', JSON.stringify({ path: 'approved.txt' }));
   const [timeoutApproval] = await awaitingTimeout;
   await timedOutOutput;
@@ -1001,7 +1017,7 @@ test('policy-mandated voice approval tags approval record and blocks voice respo
   const socket = sockets[0];
   await handshake(socket);
 
-  const awaiting = once(events, 'approval_required', { signal: AbortSignal.timeout(2000) });
+  const awaiting = waitForEvent(events, 'approval_required', 2000);
   const readOutput = socket.waitForToolOutput('read-secret');
   functionCall(socket, 'read-secret', 'read_file', JSON.stringify({ path: 'restricted/secret.txt' }));
   const [approvalEvent] = await awaiting;
@@ -1098,7 +1114,7 @@ test('voice tool execution enforces SourceLedger scope before execution, records
   const socket3 = sockets[2];
   await handshake(socket3);
 
-  const awaiting = once(events3, 'approval_required', { signal: AbortSignal.timeout(2000) });
+  const awaiting = waitForEvent(events3, 'approval_required', 2000);
   const postRecheckOut = socket3.waitForToolOutput('dispatch-post');
   functionCall(socket3, 'dispatch-post', 'dispatch_agent_task', JSON.stringify({
     objective: 'Deploy after approval',
@@ -1186,19 +1202,19 @@ test('shadow STT filler deletion prevents late upstream transcript from appendin
   await handshake(socket);
   socket.receive({ type: 'input_audio_buffer.speech_started', audio_start_ms: 0 });
   assert.equal(manager.appendAudio(sessionId, callId, Buffer.alloc(1600, 0x11).toString('base64')), true);
-  const shadowDone = once(events, 'user_transcript_done', { signal: AbortSignal.timeout(2000) });
+  const shadowDone = waitForEvent(events, 'user_transcript_done', 2000);
   socket.receive({ type: 'input_audio_buffer.speech_stopped', item_id: 'u-filler', audio_end_ms: 500 });
   const [fillerEvent] = await shadowDone;
   assert.equal(fillerEvent.source, 'shadow_stt');
   assert.equal(fillerEvent.persisted, false);
   assert.equal(runtime.store.foldMessages(sessionId).length, 0);
 
-  const assistantDone = once(events, 'transcript_done', { signal: AbortSignal.timeout(2000) });
+  const assistantDone = waitForEvent(events, 'transcript_done', 2000);
   socket.receive({ type: 'response.output_audio_transcript.done', response_id: 'r1', item_id: 'a-1', transcript: '日志已经帮你查好了。' });
   await assistantDone;
   assert.deepEqual(runtime.store.foldMessages(sessionId).map(m => m.role), ['assistant']);
 
-  const lateDone = once(events, 'user_transcript_done', { signal: AbortSignal.timeout(2000) });
+  const lateDone = waitForEvent(events, 'user_transcript_done', 2000);
   socket.receive({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'u-filler', transcript: '帮我查一下生产日志' });
   const [lateEvent] = await lateDone;
   assert.equal(lateEvent.source, 'upstream');
@@ -1217,8 +1233,8 @@ test('shadow STT filler deletion prevents late upstream transcript from appendin
   await handshake(socket2);
   runtime.store.claimWriter(session2.id, 'long-text-writer');
   try {
-    const userFinished = once(events2, 'user_transcript_done', { signal: AbortSignal.timeout(4500) });
-    const assistantFinished = once(events2, 'transcript_done', { signal: AbortSignal.timeout(4500) });
+    const userFinished = waitForEvent(events2, 'user_transcript_done', 4500);
+    const assistantFinished = waitForEvent(events2, 'transcript_done', 4500);
     socket2.receive({ type: 'input_audio_buffer.speech_started', audio_start_ms: 0 });
     assert.equal(manager.appendAudio(session2.id, call2.callId, 'AAAA'), true);
     socket2.receive({ type: 'input_audio_buffer.speech_stopped', item_id: 'u-lock', audio_end_ms: 400 });
