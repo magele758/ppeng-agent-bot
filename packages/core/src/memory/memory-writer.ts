@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { MemorySuppressedError } from './deletion-suppression.js';
+import { MemorySuppressedError, suppressionFactKey } from './deletion-suppression.js';
 /**
  * Gated write + semantic-merge persist. Used by memory_set, curator, extract, dreamer.
  */
@@ -241,7 +241,12 @@ function saveSemanticFactInner(
     const decision = classifySemanticMerge(existing.value, input.content, {
       requireExplicitSupersession: existing.confidence === 'high' && !userSource
     });
-    if (decision.action !== 'conflict' || decision.reason !== 'distinct_scheduled_action') {
+    if (decision.action === 'conflict' && decision.reason !== 'distinct_scheduled_action') {
+      noteUnresolvedSemanticConflict(store, existing, source, input.content);
+      return null;
+    }
+    if (decision.action !== 'conflict') {
+      clearResolvedSemanticConflict(store, existing.id, source, input.content, decision.action);
       return applyMerge(existing, decision);
     }
   }
@@ -283,6 +288,30 @@ function saveSemanticFactInner(
     tier: input.tier
   });
   return { id: created.id, merged: false };
+}
+
+function noteUnresolvedSemanticConflict(
+  store: AgentMemoryStore,
+  existing: AgentMemory,
+  source: string,
+  content: string
+): void {
+  if (isUserWriteSource(source) && hasExplicitSemanticCorrection(content)) return;
+  const factKey = suppressionFactKey(existing.value) || existing.key;
+  if (!factKey) return;
+  store.noteSemanticConflict(existing.id, factKey);
+}
+
+function clearResolvedSemanticConflict(
+  store: AgentMemoryStore,
+  memoryId: string,
+  source: string,
+  content: string,
+  action: SemanticMergeDecision['action']
+): void {
+  if (action !== 'supersedes') return;
+  if (!isUserWriteSource(source) || !hasExplicitSemanticCorrection(content)) return;
+  store.clearSemanticConflict(memoryId);
 }
 
 function sameStoredFact(stored: string, incoming: string): boolean {

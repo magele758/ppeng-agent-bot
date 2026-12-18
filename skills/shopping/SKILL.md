@@ -1,5 +1,6 @@
 ---
 name: shopping
+kind: contract
 description: Checkout / purchase browser and vault_fill workflow. Load before vault_fill or checkout-marked browser_click/browser_type. No plaintext secrets to the model; do not clone a Grok/Canvas commerce UI. Separate from login Secure Form track.
 triggerWords:
   - shopping
