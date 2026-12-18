@@ -571,6 +571,7 @@ export function buildRoutePolicy(l: OwnerLookups): Map<string, RouteAccess> {
     ['GET /api/realtime-voice/health', AUTHENTICATED],
     ['POST /api/realtime-voice/probe', ADMIN],
     ['POST /api/sessions/:id/realtime-voice/start', session],
+    ['POST /api/sessions/:id/realtime-voice/:callId/ws-ticket', session],
     ['GET /api/sessions/:id/realtime-voice/:callId/events', session],
     ['POST /api/sessions/:id/realtime-voice/:callId/audio', session],
     ['POST /api/sessions/:id/realtime-voice/:callId/control', session],
