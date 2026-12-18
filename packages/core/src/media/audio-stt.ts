@@ -57,6 +57,8 @@ function httpEndpoint(raw: string | undefined): URL | undefined {
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined;
   if (!url.hostname) return undefined;
+  // WHATWG fetch() rejects URLs with embedded credentials; never treat them as ready.
+  if (url.username || url.password) return undefined;
   return url;
 }
 
@@ -145,6 +147,12 @@ export function sttCacheFingerprint(settings: SttAvailabilitySettings, fallbackE
 }
 
 export function audioTranscriptionUrl(baseUrl: string): string {
+  const url = httpEndpoint(baseUrl);
+  if (url) {
+    url.pathname = `${url.pathname.replace(/\/+$/, '')}/audio/transcriptions`;
+    url.hash = '';
+    return url.toString();
+  }
   return `${baseUrl.trim().replace(/\/+$/, '')}/audio/transcriptions`;
 }
 
@@ -273,12 +281,9 @@ function decodeSttBytes(chunks: Uint8Array[], total: number): string {
   return new TextDecoder().decode(merged);
 }
 
-async function cancelSttReader(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<void> {
-  try {
-    await reader.cancel();
-  } catch {
-    // Keep the original read error.
-  }
+function cancelSttReader(reader: ReadableStreamDefaultReader<Uint8Array>): void {
+  // Fire-and-forget so a stalled stream cancel cannot block timeout or abort return.
+  void reader.cancel().catch(() => undefined);
 }
 
 async function readSttStream(body: ReadableStream<Uint8Array>, signal?: AbortSignal): Promise<string> {
@@ -292,7 +297,7 @@ async function readSttStream(body: ReadableStream<Uint8Array>, signal?: AbortSig
       if (next.value) total = takeSttChunk(chunks, total, next.value);
     }
   } catch (error) {
-    await cancelSttReader(reader);
+    cancelSttReader(reader);
     throw error;
   }
 }
@@ -323,7 +328,11 @@ async function postTranscription(input: TranscribeAudioInput, endpoint: AudioStt
     });
   } catch (error) {
     throwIfAborted(input.signal);
-    throw error;
+    const reason = error instanceof Error ? error.message : String(error);
+    const safeReason = reason
+      .replace(/https?:\/\/[^\s"'<>]+/gi, (match) => sttOriginPath(match))
+      .replace(/https?:[^\s"'<>@]*@[^\s"'<>]+/gi, '[redacted-url]');
+    throw new Error(`Audio transcription request failed: ${safeReason}`);
   }
 }
 

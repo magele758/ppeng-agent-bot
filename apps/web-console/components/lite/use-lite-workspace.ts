@@ -59,6 +59,7 @@ export function useLiteWorkspace(): WorkspaceController {
   const turn = useLiteTurn({
     selectedSessionId,
     selectionRef: selection.sessionRef,
+    getActiveTarget: () => activeLiteTarget(surfaceBotRef.current, selection.sessionRef.current),
     sessionBusy: statusIsBusy(activeSession?.status),
     modelRef: model.draft,
     beforePost: model.waitForSave,

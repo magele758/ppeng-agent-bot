@@ -713,3 +713,61 @@ test('A failed model save reports the error message [AC:lite-minimal-console#AC-
   await render().selectModel(alternateRef);
   assert.equal(render().statusBanner, '切换模型失败：model refused');
 });
+
+test('Switching sessions while a stopping turn settles never submits queued prompt to the new session [AC:multimodal-chat-flow#AC-1]', async (t) => {
+  const streamOpen = deferred<void>();
+  const streamEnd = deferred<void>();
+  const cancelGate = deferred<Response>();
+  const postedToB: string[] = [];
+  const { render } = useController(t, backend({
+    sessions: [session('a'), session('b')],
+    onRequest(url, init) {
+      if (url.pathname === '/api/sessions/a/stream' && init?.method === 'POST') {
+        streamOpen.resolve();
+        const body = new ReadableStream<Uint8Array>({
+          async start(controller) {
+            init.signal?.addEventListener('abort', () => {
+              try { controller.error(new DOMException('The operation was aborted', 'AbortError')); } catch {}
+            });
+            controller.enqueue(new TextEncoder().encode('event: delta\ndata: {"text":"working"}\n\n'));
+            await streamEnd.promise;
+            try { controller.close(); } catch {}
+          },
+        });
+        return streamResponse(body);
+      }
+      if (url.pathname === '/api/sessions/a/cancel' && init?.method === 'POST') {
+        return cancelGate.promise;
+      }
+      if (url.pathname.startsWith('/api/sessions/b/') && init?.method === 'POST') {
+        postedToB.push(url.pathname);
+        return Response.json({ ok: true });
+      }
+    },
+  }));
+  render();
+  await setImmediate();
+  await render().selectSession('a');
+  const firstTurn = render().sendPrompt({ text: 'turn 1', images: [] });
+  await streamOpen.promise;
+  await setImmediate();
+
+  // Request stop on session a so a subsequent prompt waits for the stopping turn to settle.
+  const stopping = render().stopGeneration();
+  await setImmediate();
+  const queuedForA = render().sendPrompt({
+    text: 'secret intended for session a',
+    images: [],
+    attachmentIds: ['att-a'],
+  });
+  await setImmediate();
+
+  // User switches to session b before session a's stopping turn settles.
+  await render().selectSession('b');
+  cancelGate.resolve(Response.json({ ok: true }));
+  streamEnd.resolve();
+  await Promise.allSettled([firstTurn, stopping, queuedForA]);
+  await setImmediate();
+
+  assert.deepEqual(postedToB, []);
+});

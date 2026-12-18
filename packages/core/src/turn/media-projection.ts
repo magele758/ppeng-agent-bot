@@ -569,5 +569,3 @@ export function attachImageVisualSummary(session: SessionRecord, messages: Sessi
   });
   return changed ? next : messages;
 }
-
-

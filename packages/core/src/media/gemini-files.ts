@@ -414,7 +414,8 @@ async function readCappedResponseText(response: Response, maxBytes: number, sign
       chunks.push(next.value);
     }
   } catch (error) {
-    await reader.cancel().catch(() => undefined);
+    // Fire-and-forget so a hung cancel implementation cannot delay timeout or abort.
+    void reader.cancel().catch(() => undefined);
     throw error;
   } finally {
     try {

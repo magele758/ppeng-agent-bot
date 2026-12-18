@@ -3740,6 +3740,7 @@ Agent 记忆组件全面升级（FTS 原始检索、Daydream 纠错、增量 Wik
 - `apps/web-console/components/MediaPartPlayer.test.ts`
 - `apps/web-console/components/MediaSettingsCard.test.ts`
 - `apps/web-console/components/ModelProvidersCard.test.ts`
+- `apps/web-console/components/lite/LiteWorkspace.test.ts`
 - `apps/web-console/components/lite/lite-media.test.ts`
 - `apps/web-console/lib/media-utils.test.ts`
 - `apps/web-console/lib/use-voice-recorder.test.ts`

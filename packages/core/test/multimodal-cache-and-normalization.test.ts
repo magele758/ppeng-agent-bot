@@ -20,7 +20,9 @@ import {
   VIDEO_DERIVATION_SESSION_BUDGET_BYTES,
   VideoContainerRejectedError,
   VideoProcessorUnavailableError,
+  assertVideoContainerAllowed,
   audioSttVariantKey,
+  audioTranscriptionUrl,
   defaultMediaSettings,
   execMediaBinary,
   geminiFileStatusUrl,
@@ -1355,13 +1357,24 @@ test('STT 自定义地址不借用默认密钥，指纹含路径和凭据哈希�
   const finger = sttCacheFingerprint(settings);
   const otherPath = sttCacheFingerprint({ ...settings, sttBaseUrl: 'https://custom.example/whisper' });
   const otherKey = sttCacheFingerprint({ ...settings, sttApiKey: 'other-key' });
-  const withSecretUrl = sttCacheFingerprint({
+  const withQueryFrag = sttCacheFingerprint({
+    ...settings,
+    sttBaseUrl: 'https://custom.example/v1?token=secret#frag'
+  });
+  const withCreds = sttCacheFingerprint({
     ...settings,
     sttBaseUrl: 'https://user:pass@custom.example/v1?token=secret#frag'
   });
   assert.notEqual(finger, otherPath);
   assert.notEqual(finger, otherKey);
-  assert.equal(finger, withSecretUrl);
+  assert.equal(finger, withQueryFrag);
+  assert.equal(withCreds, 'stt=0');
+  assert.equal(isSttConfigured({ ...settings, sttBaseUrl: 'https://user:pass@custom.example/v1' }), false);
+  assert.equal(isSttConfigured({ ...settings, sttBaseUrl: 'https:user:pass@custom.example/v1' }), false);
+  assert.equal(
+    audioTranscriptionUrl('https://custom.example/v1?api-version=2024-06#frag'),
+    'https://custom.example/v1/audio/transcriptions?api-version=2024-06'
+  );
   assert.equal(finger.includes('custom-key'), false);
   assert.equal(finger.includes('secret'), false);
   assert.match(finger, /^stt=1:https:\/\/custom\.example\/v1:whisper-1:auto:[0-9a-f]{12}$/);
@@ -1399,6 +1412,8 @@ test('redactMediaSettings 去掉 sttBaseUrl 凭据和查询，读取仍保留原
   assert.equal(redacted.sttBaseUrl.includes('pass'), false);
   assert.equal(redactMediaSettings({ ...defaultMediaSettings(), sttBaseUrl: 'not a url?key=secret' }).sttBaseUrl, 'not a url');
   assert.equal(redactMediaSettings({ ...defaultMediaSettings(), sttBaseUrl: 'user:pass@host/path?x=1' }).sttBaseUrl, 'host/path');
+  assert.equal(redactMediaSettings({ ...defaultMediaSettings(), sttBaseUrl: 'https:user:pass@stt.example/v1?k=1' }).sttBaseUrl, 'https://stt.example/v1');
+  assert.equal(redactMediaSettings({ ...defaultMediaSettings(), sttBaseUrl: 'https:/user:pass@stt.example/v1?k=1' }).sttBaseUrl, 'https://stt.example/v1');
 });
 
 test('resolveDefaultSttFallbackEndpoint 只接受默认 openai-compatible 的 http(s) 与非空 key', async (t) => {
@@ -1629,4 +1644,124 @@ test('Gemini 慢在途 GET 超过 deadline 不写缓存，PROCESSING 后缺 stat
   );
   assert.ok(polls >= 1);
   assert.equal(store.getMediaDerivation(missingDigest, 'gemini_file', geminiFileVariantKey(apiKey)), undefined);
+});
+
+test('Wave 7 回归：拒绝 video-bytes、probeMediaTools 中止不污染缓存、视频 LRU 保护用户原图并清理衍生资产行、流取消挂起不阻超时', async (t) => {
+  const { store, stateDir } = openStore(t);
+  const session = store.createSession({ title: 'wave7-reg', mode: 'chat', agentId: 'general' });
+
+  // 1) 生产容器白名单不再放行 literal `video-bytes`
+  assert.throws(() => assertVideoContainerAllowed(Buffer.from('video-bytes')), VideoContainerRejectedError);
+
+  // 2) 首次 probeMediaTools 被取消时抛 AbortError 且不写入全局不可用缓存；已取消信号不派生子进程
+  const preAborted = new AbortController();
+  preAborted.abort(new Error('pre-aborted'));
+  await assert.rejects(() => execMediaBinary('echo', ['hi'], { signal: preAborted.signal }), /pre-aborted/);
+
+  const abortDuringProbe = new AbortController();
+  const abortingExec: MediaExecBinary = async (_cmd, _args, opts) => {
+    abortDuringProbe.abort(new Error('turn-cancelled'));
+    if (opts?.signal?.aborted) throw new Error('killed');
+    return { code: 1, stdout: '', stderr: 'killed' };
+  };
+  await assert.rejects(
+    () => probeMediaTools(abortingExec, abortDuringProbe.signal),
+    /turn-cancelled/
+  );
+  const cleanProbe = await probeMediaTools(async () => ({ code: 0, stdout: 'ffmpeg version 7.0', stderr: '' }));
+  assert.deepEqual(cleanProbe, { ffmpegAvailable: true, ffprobeAvailable: true });
+
+  // 3) 视频 LRU 淘汰绝不删除同会话同哈希的用户上传原图，同时彻底删除纯 derived 帧的 image_assets 行与文件
+  const sharedPng = tinyPng();
+  const derivedOnlyPng = MINIMAL_PNG;
+  const userImg = await ingestImageAsset(store, stateDir, {
+    sessionId: session.id,
+    buffer: sharedPng,
+    mimeType: 'image/png',
+    sourceType: 'upload'
+  });
+  const userImgAbs = join(stateDir, userImg.localRelPath);
+  assert.equal(existsSync(userImgAbs), true);
+
+  const videoPath = join(stateDir, 'shared-frame.mp4');
+  const videoBytes = Buffer.concat([fakeIsoBmff('ftyp'), Buffer.from('shared-frame-video')]);
+  writeFileSync(videoPath, videoBytes);
+  let frameIdx = 0;
+  const videoExec: MediaExecBinary = async (cmd, args) => {
+    if (args.includes('-version')) return { code: 0, stdout: `${cmd} 7.0`, stderr: '' };
+    if (cmd === 'ffprobe') {
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          format: { duration: '2.0' },
+          streams: [{ codec_type: 'video', width: 12, height: 12 }]
+        }),
+        stderr: ''
+      };
+    }
+    const outPath = args[args.length - 1]!;
+    frameIdx += 1;
+    writeFileSync(outPath, frameIdx === 1 ? sharedPng : derivedOnlyPng);
+    return { code: 0, stdout: '', stderr: '' };
+  };
+  const processed = await processVideoForFallback({
+    store,
+    stateDir,
+    sessionId: session.id,
+    filePath: videoPath,
+    fileName: 'shared-frame.mp4',
+    sha256: sha256(videoBytes),
+    settings: { ...defaultMediaSettings(), videoMaxKeyframes: 1, videoExtractAudio: false },
+    execBinary: videoExec
+  });
+  assert.equal(processed.derivation.posterImageAssetId, userImg.id);
+  const derivedId = processed.derivation.keyframes[0]!.imageAssetId;
+  assert.notEqual(derivedId, userImg.id);
+  const derivedAsset = store.getImageAsset(derivedId);
+  assert.ok(derivedAsset);
+  const derivedAbs = join(stateDir, derivedAsset.localRelPath);
+  assert.equal(existsSync(derivedAbs), true);
+
+  store.evictMediaDerivationsForSession(session.id, 0, stateDir);
+  // 用户上传的原图行和磁盘文件必须双双完好
+  assert.equal(existsSync(userImgAbs), true);
+  assert.ok(store.getImageAsset(userImg.id));
+  // 纯 derived 帧的文件和 image_assets 行必须双双清理，重新处理不会复用失效资产 ID
+  assert.equal(existsSync(derivedAbs), false);
+  assert.equal(store.getImageAsset(derivedId), undefined);
+
+  // 4) Gemini 轮询响应流 cancel() 永不 settle 时，超时仍立即返回
+  const hungPath = join(stateDir, 'hung-cancel.mp4');
+  const hungBytes = Buffer.from('hung-cancel-video');
+  writeFileSync(hungPath, hungBytes);
+  const hungStream = () => new ReadableStream<Uint8Array>({
+    pull() {
+      return new Promise(() => {});
+    },
+    cancel() {
+      return new Promise(() => {});
+    }
+  });
+  const hungFetch: typeof fetch = async (url) => {
+    if (String(url).includes('/upload/')) {
+      return new Response(JSON.stringify(geminiActiveFile('files/hung', 'PROCESSING')), { status: 200 });
+    }
+    return new Response(hungStream(), { status: 200 });
+  };
+  const started = Date.now();
+  await assert.rejects(
+    () => uploadOrReuseGeminiFile({
+      store,
+      filePath: hungPath,
+      mimeType: 'video/mp4',
+      sha256: sha256(hungBytes),
+      apiKey: 'AIza-hung-key',
+      fetchImpl: hungFetch,
+      pollIntervalMs: 0,
+      maxPollMs: 40,
+      sessionId: session.id
+    }),
+    /timed out/
+  );
+  assert.ok(Date.now() - started < 1500, 'timeout must not wait on a hung reader.cancel()');
 });

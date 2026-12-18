@@ -322,23 +322,36 @@ export class MediaDerivationStore {
     return [...byPath.entries()].map(([rel, ids]) => ({ rel, assetIds: [...ids] }));
   }
 
-  /** Best-effort. A missing image_assets table must not block derivation eviction. */
+  /** Best-effort. Only `source_type = 'derived'` rows are eligible for LRU frame cleanup. */
   private imageAssetRelPaths(ids: readonly string[]): Map<string, string> {
     const found = new Map<string, string>();
     const unique = [...new Set(ids)];
     if (unique.length === 0) return found;
+    if (!this.hasTable('image_assets')) return found;
     try {
-      const stmt = this.db.prepare(`SELECT local_rel_path FROM image_assets WHERE id = ?`);
+      const stmt = this.db.prepare(`SELECT local_rel_path, source_type FROM image_assets WHERE id = ?`);
       for (const id of unique) {
-        const row = stmt.get(id) as { local_rel_path?: unknown } | undefined;
-        if (typeof row?.local_rel_path === 'string' && row.local_rel_path.length > 0) {
+        const row = stmt.get(id) as { local_rel_path?: unknown; source_type?: unknown } | undefined;
+        if (row?.source_type !== 'derived') continue;
+        if (typeof row.local_rel_path === 'string' && row.local_rel_path.length > 0) {
           found.set(id, row.local_rel_path);
         }
       }
     } catch {
-      // Table missing or query failed. Derived-path candidates still apply.
+      // Query failed: keep existing assets intact rather than guessing.
     }
     return found;
+  }
+
+  private hasTable(name: string): boolean {
+    try {
+      const row = this.db
+        .prepare(`SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ?`)
+        .get(name) as { ok?: number } | undefined;
+      return row?.ok === 1;
+    } catch {
+      return false;
+    }
   }
 
   private unlinkUnsharedSidecar(stateDir: string, rel: string | undefined, shared: number): void {
@@ -358,7 +371,68 @@ export class MediaDerivationStore {
     const refs = this.remainingDiskRefs();
     for (const item of pending) {
       if (frameRetained(item.frame, refs)) continue;
+      if (this.isFrameProtectedBySessionTables(item.frame)) continue;
+      if (!this.deleteDerivedImageAssets(item.frame)) continue;
       this.unlinkAbs(item.abs);
+    }
+  }
+
+  /** Protect user-uploaded or message/attachment/session-referenced images from video LRU cleanup. */
+  private isFrameProtectedBySessionTables(frame: FrameCandidate): boolean {
+    try {
+      const candidateIds = new Set<string>(frame.assetIds);
+      if (this.hasTable('image_assets')) {
+        const rows = this.db
+          .prepare(`SELECT id, source_type FROM image_assets WHERE local_rel_path = ?`)
+          .all(frame.rel) as Array<{ id?: unknown; source_type?: unknown }>;
+        for (const row of rows) {
+          if (row.source_type !== 'derived') return true;
+          if (typeof row.id === 'string' && row.id) candidateIds.add(row.id);
+        }
+      }
+      const ids = [...candidateIds];
+      if (this.hasTable('attachments')) {
+        const byPath = this.db
+          .prepare(`SELECT 1 AS ok FROM attachments WHERE local_rel_path = ? LIMIT 1`)
+          .get(frame.rel) as { ok?: number } | undefined;
+        if (byPath?.ok === 1) return true;
+        if (ids.length > 0) {
+          const stmt = this.db.prepare(`SELECT 1 AS ok FROM attachments WHERE image_asset_id = ? LIMIT 1`);
+          for (const id of ids) {
+            if ((stmt.get(id) as { ok?: number } | undefined)?.ok === 1) return true;
+          }
+        }
+      }
+      if (ids.length > 0 && this.hasTable('session_messages')) {
+        const stmt = this.db.prepare(`SELECT 1 AS ok FROM session_messages WHERE instr(parts_json, ?) > 0 LIMIT 1`);
+        for (const id of ids) {
+          if ((stmt.get(id) as { ok?: number } | undefined)?.ok === 1) return true;
+        }
+      }
+      if (ids.length > 0 && this.hasTable('sessions')) {
+        const stmt = this.db.prepare(`SELECT 1 AS ok FROM sessions WHERE instr(COALESCE(metadata_json, ''), ?) > 0 LIMIT 1`);
+        for (const id of ids) {
+          if ((stmt.get(id) as { ok?: number } | undefined)?.ok === 1) return true;
+        }
+      }
+      return false;
+    } catch {
+      // Fail-safe: never delete a file if protection lookup errors.
+      return true;
+    }
+  }
+
+  /** Delete unreferenced derived image_assets rows before unlinking so no dangling asset row survives. */
+  private deleteDerivedImageAssets(frame: FrameCandidate): boolean {
+    if (!this.hasTable('image_assets')) return true;
+    try {
+      this.db.prepare(`DELETE FROM image_assets WHERE local_rel_path = ? AND source_type = 'derived'`).run(frame.rel);
+      const remaining = this.db
+        .prepare(`SELECT COUNT(*) AS n FROM image_assets WHERE local_rel_path = ?`)
+        .get(frame.rel) as { n?: number } | undefined;
+      return (remaining?.n ?? 0) === 0;
+    } catch {
+      return false;
     }
   }
 

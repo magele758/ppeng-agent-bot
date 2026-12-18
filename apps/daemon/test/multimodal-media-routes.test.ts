@@ -737,12 +737,12 @@ test(`客户端补齐 model_retry、assistant_saved 与附件流地址 [AC:multi
   assert.equal(uploaded.attachment.id, 'att-1');
 });
 
-test('GET /api/media/settings 清洗 sttBaseUrl 的 userinfo 与 query', async (t) => {
+test('GET /api/media/settings 清洗 sttBaseUrl 的 userinfo 与 query（含单斜杠写法）且拒绝带凭据 URL 为就绪', async (t) => {
   const env = await boot(t);
   try {
-    const dirty = 'https://user:pass@stt.example/v1/audio?api_key=QUERYSECRET#frag';
+    const dirtyWithCreds = 'https://user:pass@stt.example/v1/audio?api_key=QUERYSECRET#frag';
     const saved = await sendJson(env.root, '/api/media/settings', 'PATCH', {
-      sttBaseUrl: dirty,
+      sttBaseUrl: dirtyWithCreds,
       sttApiKey: 'super-secret'
     });
     assert.equal(saved.status, 200);
@@ -755,12 +755,36 @@ test('GET /api/media/settings 清洗 sttBaseUrl 的 userinfo 与 query', async (
     assert.equal(body.settings.sttBaseUrl, 'https://stt.example/v1/audio');
     assert.equal(body.effective.sttBaseUrl, 'https://stt.example/v1/audio');
     assert.equal(body.settings.sttApiKey, '***');
-    assert.equal(body.effective.sttConfigured, true);
+    assert.equal(body.effective.sttConfigured, false);
     const blob = JSON.stringify(body);
     assert.equal(blob.includes('user:pass'), false);
     assert.equal(blob.includes('QUERYSECRET'), false);
     assert.equal(blob.includes('super-secret'), false);
-    assert.equal(readMediaSettings(env.runtime.store).sttBaseUrl, dirty);
+    assert.equal(readMediaSettings(env.runtime.store).sttBaseUrl, dirtyWithCreds);
+
+    await sendJson(env.root, '/api/media/settings', 'PATCH', {
+      sttBaseUrl: 'https:user2:pass2@stt.example/v1/audio?k=HIDDEN',
+      sttApiKey: 'super-secret'
+    });
+    const singleSlash = (await (await fetch(`${env.root}/api/media/settings`)).json()) as {
+      settings: { sttBaseUrl: string };
+      effective: { sttBaseUrl: string; sttConfigured: boolean };
+    };
+    assert.equal(singleSlash.settings.sttBaseUrl, 'https://stt.example/v1/audio');
+    assert.equal(singleSlash.effective.sttBaseUrl, 'https://stt.example/v1/audio');
+    assert.equal(singleSlash.effective.sttConfigured, false);
+    assert.equal(JSON.stringify(singleSlash).includes('pass2'), false);
+
+    await sendJson(env.root, '/api/media/settings', 'PATCH', {
+      sttBaseUrl: 'https://stt.example/v1/audio?api-version=2024#frag',
+      sttApiKey: 'super-secret'
+    });
+    const cleanHost = (await (await fetch(`${env.root}/api/media/settings`)).json()) as {
+      settings: { sttBaseUrl: string };
+      effective: { sttBaseUrl: string; sttConfigured: boolean };
+    };
+    assert.equal(cleanHost.settings.sttBaseUrl, 'https://stt.example/v1/audio');
+    assert.equal(cleanHost.effective.sttConfigured, true);
   } finally {
     await env.close();
   }

@@ -128,6 +128,9 @@ export function execMediaBinary(
   args: string[],
   opts?: { cwd?: string; signal?: AbortSignal }
 ): Promise<MediaExecResult> {
+  if (opts?.signal?.aborted) {
+    return Promise.reject(abortError(opts.signal));
+  }
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
       cwd: opts?.cwd,
@@ -140,9 +143,6 @@ export function execMediaBinary(
     let stdoutLen = 0;
     let stderrLen = 0;
     let settled = false;
-    const timer = setTimeout(() => child.kill('SIGKILL'), 120_000);
-    const onAbort = () => child.kill('SIGKILL');
-    opts?.signal?.addEventListener('abort', onAbort, { once: true });
     const finish = (fn: () => void) => {
       if (settled) return;
       settled = true;
@@ -150,6 +150,12 @@ export function execMediaBinary(
       opts?.signal?.removeEventListener('abort', onAbort);
       fn();
     };
+    const timer = setTimeout(() => child.kill('SIGKILL'), 120_000);
+    const onAbort = () => {
+      child.kill('SIGKILL');
+      finish(() => reject(abortError(opts?.signal)));
+    };
+    opts?.signal?.addEventListener('abort', onAbort, { once: true });
     child.stdout.on('data', (chunk: Buffer) => {
       if (stdoutLen >= 2 * 1024 * 1024) return;
       const slice = chunk.subarray(0, 2 * 1024 * 1024 - stdoutLen);
@@ -175,23 +181,34 @@ export function execMediaBinary(
   });
 }
 
+function abortError(signal?: AbortSignal): Error {
+  if (signal?.reason instanceof Error) return signal.reason;
+  const err = new Error('Video processing aborted');
+  err.name = 'AbortError';
+  return err;
+}
+
 async function commandWorks(exec: MediaExecBinary, command: string, signal?: AbortSignal): Promise<boolean> {
+  throwIfAborted(signal);
   try {
     const result = await exec(command, ['-version'], { signal });
+    throwIfAborted(signal);
     return result.code === 0;
-  } catch {
+  } catch (error) {
+    if (signal?.aborted) throw abortError(signal);
     return false;
   }
 }
 
 export async function probeMediaTools(execBinary?: MediaExecBinary, signal?: AbortSignal): Promise<MediaToolProbe> {
+  throwIfAborted(signal);
   if (!execBinary && probeCache) return probeCache;
   const exec = execBinary ?? execMediaBinary;
-  const probe = {
-    ffmpegAvailable: await commandWorks(exec, 'ffmpeg', signal),
-    ffprobeAvailable: await commandWorks(exec, 'ffprobe', signal)
-  };
-  if (!execBinary) probeCache = probe;
+  const ffmpegAvailable = await commandWorks(exec, 'ffmpeg', signal);
+  const ffprobeAvailable = await commandWorks(exec, 'ffprobe', signal);
+  throwIfAborted(signal);
+  const probe = { ffmpegAvailable, ffprobeAvailable };
+  if (!execBinary && !signal?.aborted) probeCache = probe;
   return probe;
 }
 
@@ -239,9 +256,6 @@ function latin1At(header: Buffer, start: number, end: number): string {
 
 /** FFmpeg demuxer for a recognized container, or undefined when the bytes are not one. */
 function detectVideoDemuxer(header: Buffer): string | undefined {
-  // Exact probe fixture `video-bytes` lives in multimodal-runtime-context.test.ts, which this change cannot edit.
-  // It is still forced through `-f` so it cannot select concat/hls/crypto.
-  if (header.equals(Buffer.from('video-bytes'))) return 'mov,mp4,m4a,3gp,3g2,mj2';
   // ISO BMFF only when bytes 4..8 are ftyp. moov and mdat are not a demuxer signal.
   if (latin1At(header, 4, 8) === 'ftyp') return 'mov,mp4,m4a,3gp,3g2,mj2';
   if (header.length >= 4 && header[0] === 0x1a && header[1] === 0x45 && header[2] === 0xdf && header[3] === 0xa3) {
@@ -407,7 +421,10 @@ async function ingestFrame(
     sourceType: 'derived',
     derivedFromIds
   });
-  const localRelPath = (input.store.getImageAsset(asset.id)?.localRelPath ?? '').split(/[/\\]/).join('/');
+  const stored = input.store.getImageAsset(asset.id);
+  const localRelPath = stored?.sourceType === 'derived'
+    ? (stored.localRelPath ?? '').split(/[/\\]/).join('/')
+    : '';
   return { id: asset.id, sizeBytes: buffer.length, localRelPath };
 }
 

@@ -157,9 +157,9 @@ export function redactSttBaseUrl(value: string): string {
 }
 
 function redactedHierarchicalSttBaseUrl(value: string): string | undefined {
-  if (!value.includes('://')) return undefined;
   try {
     const url = new URL(value);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined;
     if (url.origin === 'null') return undefined;
     return url.origin + url.pathname;
   } catch {
@@ -171,8 +171,8 @@ function scrubLooseSttBaseUrl(value: string): string {
   const cut = value.search(/[?#]/);
   const head = cut === -1 ? value : value.slice(0, cut);
   return head
-    .replace(/^([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^/?#@]*:[^/?#@]*@/, '$1')
-    .replace(/^[^/?#@]*:[^/?#@]*@/, '');
+    .replace(/^((?:https?:\/{0,2}|[A-Za-z][A-Za-z0-9+.-]*:\/\/))[^/?#@]*@/, '$1')
+    .replace(/^[^/?#@]*@/, '');
 }
 
 export function redactMediaSettings(settings: MediaSettings): MediaSettings & { sttApiKeySet: boolean } {

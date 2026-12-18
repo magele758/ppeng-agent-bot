@@ -4240,6 +4240,7 @@
         "apps/web-console/components/MediaPartPlayer.test.ts",
         "apps/web-console/components/MediaSettingsCard.test.ts",
         "apps/web-console/components/ModelProvidersCard.test.ts",
+        "apps/web-console/components/lite/LiteWorkspace.test.ts",
         "apps/web-console/components/lite/lite-media.test.ts",
         "apps/web-console/lib/media-utils.test.ts",
         "apps/web-console/lib/use-voice-recorder.test.ts",
