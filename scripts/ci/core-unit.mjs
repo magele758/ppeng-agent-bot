@@ -37,16 +37,43 @@ export function coreUnitIncludesVitest(shard) {
   return !shard || shard.index === 1;
 }
 
-export function parseCoreUnitArgs(argv) {
+export const DEFAULT_TEST_TIMEOUT_MS = 120_000;
+
+function parseTimeoutMs(raw) {
+  if (!/^[1-9]\d*$/.test(String(raw ?? ''))) throw new Error(`Invalid --test-timeout "${raw ?? ''}"`);
+  return Number(raw);
+}
+
+/** Node test argv. `--test-timeout` defaults to 120s and can be overridden. */
+export function coreUnitNodeArgs(concurrency, files, testTimeoutMs = DEFAULT_TEST_TIMEOUT_MS) {
+  return ['--experimental-strip-types', '--test', `--test-timeout=${testTimeoutMs}`, `--test-concurrency=${concurrency}`, ...files];
+}
+
+/**
+ * Full CLI parse. `parseCoreUnitArgs` stays `{ shard }` so existing callers keep their shape.
+ * `--test-timeout=<ms>` and `--test-timeout <ms>` override the 120s default.
+ */
+export function parseCoreUnitOptions(argv) {
   let shard;
+  let testTimeoutMs = DEFAULT_TEST_TIMEOUT_MS;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
+    if (arg === '--test-timeout' || arg.startsWith('--test-timeout=')) {
+      const raw = arg.startsWith('--test-timeout=') ? arg.slice('--test-timeout='.length) : argv[i + 1];
+      if (!arg.startsWith('--test-timeout=')) i += 1;
+      testTimeoutMs = parseTimeoutMs(raw);
+      continue;
+    }
     if (arg !== '--shard') throw new Error(`Unknown argument ${arg}`);
     if (shard) throw new Error('Duplicate --shard');
     shard = parseShardSpec(argv[i + 1]);
     i += 1;
   }
-  return { shard };
+  return { shard, testTimeoutMs };
+}
+
+export function parseCoreUnitArgs(argv) {
+  return { shard: parseCoreUnitOptions(argv).shard };
 }
 
 /** Run `node <args>` asynchronously, resolving `{ label, ok, detail }` instead of throwing. */
@@ -74,7 +101,7 @@ function logCoreUnitPlan(selected, shard, withVitest, concurrency) {
   console.log(`[core-unit] shard ${shard.index}/${shard.count}: ${selected.length} node tests (concurrency ${concurrency})${vitest}`);
 }
 
-export async function main({ files, shard, concurrency = defaultTestConcurrency(), exec = process.execPath, cli } = {}) {
+export async function main({ files, shard, concurrency = defaultTestConcurrency(), exec = process.execPath, cli, testTimeoutMs = DEFAULT_TEST_TIMEOUT_MS } = {}) {
   const selected = selectCoreUnitFiles(files, shard);
   const withVitest = coreUnitIncludesVitest(shard);
   if (!selected.length && (!withVitest || !shard)) throw new Error('Core unit scope is empty');
@@ -84,7 +111,7 @@ export async function main({ files, shard, concurrency = defaultTestConcurrency(
     logCoreUnitPlan(selected, shard, withVitest, concurrency);
     const jobs = [];
     if (selected.length) {
-      jobs.push(runNode('node tests', ['--experimental-strip-types', '--test', `--test-concurrency=${concurrency}`, ...selected], ROOT, env, exec));
+      jobs.push(runNode('node tests', coreUnitNodeArgs(concurrency, selected, testTimeoutMs), ROOT, env, exec));
     }
     if (withVitest) {
       jobs.push(runNode('agent-loop vitest', [cli, 'run'], join(ROOT, 'packages/agent-loop'), env, exec));
@@ -105,8 +132,8 @@ function reportFailure(error) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const { shard } = parseCoreUnitArgs(process.argv.slice(2));
-    main({ shard }).catch(reportFailure);
+    const { shard, testTimeoutMs } = parseCoreUnitOptions(process.argv.slice(2));
+    main({ shard, testTimeoutMs }).catch(reportFailure);
   } catch (error) {
     reportFailure(error);
   }

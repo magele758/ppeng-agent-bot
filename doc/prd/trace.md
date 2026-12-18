@@ -1804,6 +1804,12 @@ Bots / Agents / Teams / Skills 管理页清晰易用
 - `apps/web-console/components/approval-explanation.test.ts`
 - `e2e/approval-explanations.spec.ts`
 
+### approval-sandbox-matrix
+
+Shell 审批对齐与分组审批矩阵
+
+- `packages/core/test/approval-sandbox-matrix.test.js`
+
 ### ask-user-live-stream
 
 回答追问后继续看到生成内容
@@ -2587,6 +2593,12 @@ CI audit P1/P2 release gate hardening
 - `scripts/test/core-unit-scope.test.mjs`
 - `scripts/test/main-full-health.test.mjs`
 
+### ci-flake-timeout-deflake
+
+单测超时、flake 预算与手动去抖
+
+- `scripts/test/ci-flake-health-deflake.test.mjs`
+
 ### ci-gate-10x-speedup
 
 GitHub Actions 门禁 10 倍提速（零弱化）
@@ -2635,6 +2647,12 @@ GitHub Actions 门禁一二档全量冲刺 10 倍提速（零弱化）
 完整验证职责并行与覆盖率产物复用
 
 - `scripts/test/ci-parallel-validation.test.mjs`
+
+### ci-partition-and-env-sealing
+
+SDK 清单、单元测试入口与临时环境密封
+
+- `scripts/test/ci-partition-env-sealing.test.mjs`
 
 ### ci-review-drift-signal
 
@@ -2849,6 +2867,12 @@ Bot 页视觉与列表状态
 
 - `packages/core/test/context-send-ceiling.test.js`
 
+### context-snapshot-oracle
+
+模型上下文归一化快照
+
+- `packages/core/test/context-snapshot-oracle.test.js`
+
 ### conversation-date-clock
 
 续聊时日期跟现在走，不跟历史里的旧日期走
@@ -2890,6 +2914,22 @@ Bot 页视觉与列表状态
 聊天中的定时任务详情
 
 - `e2e/cron-message-details.spec.ts`
+
+### cross-end-wire-golden
+
+跨端流式协议与命令行冒烟
+
+- `packages/core/test/wire-protocol-golden.test.js`
+- `scripts/test/cli-smoke.test.mjs`
+
+### daemon-soak-and-parser-fuzz
+
+会话泄漏浸泡与解析器变异
+
+- `scripts/test/iqr-baseline.test.mjs`
+- `scripts/test/parser-fuzz.test.mjs`
+- `scripts/test/session-leak-soak.test.mjs`
+- `scripts/test/sse-disconnect-leak.test.mjs`
 
 ### daydream-idle-history
 
@@ -3059,6 +3099,12 @@ Durable WorkspaceTx physical atomic rollback and cognitive-preservation folding
 
 - `packages/core/test/event-routine.test.js`
 
+### eval-lifecycle-governance
+
+真实模型评估的稳定性分层与回归判定
+
+- `scripts/test/eval-lifecycle-fisher.test.mjs`
+
 ### eval-paired-throughput
 
 成对会话能力评估去栅栏与有界高并发加速
@@ -3123,6 +3169,12 @@ Fake-IP 策略与网页搜索设置接线
 - `packages/core/test/item1-memory-pipeline.test.js`
 - `packages/core/test/item1-multiimage-session.test.js`
 - `packages/core/test/item1-upload-unified.test.js`
+
+### file-tool-boundaries
+
+文件工具路径与符号链接边界
+
+- `packages/core/test/file-tool-boundaries.test.js`
 
 ### fold-visible-history
 
@@ -3667,6 +3719,12 @@ Agent 记忆组件全面升级（FTS 原始检索、Daydream 纠错、增量 Wik
 - `packages/core/test/factory-worker.test.js`
 - `scripts/test/factory-routes.test.mjs`
 
+### multi-os-narrow-contract
+
+多操作系统窄合约
+
+- `scripts/test/multi-os-contract-workflow.test.mjs`
+
 ### multi-page-live-session
 
 多个网页同时看到流式结果和页面状态
@@ -3890,6 +3948,12 @@ PRD 目录生成并发幂等且不制造误报脏文件
 产品需求目录
 
 - `scripts/prd/prd-catalog.test.mjs`
+
+### prompt-builder-cache-bounds
+
+提示构建器按会话缓存有上限
+
+- `packages/core/test/prompt-builder-cache-bounds.test.js`
 
 ### question-context
 
@@ -4154,6 +4218,12 @@ Agent Home 故障排查技能
 - `apps/web-console/components/ThemeSettingsCard.skin.test.ts`
 - `apps/web-console/lib/skin.test.ts`
 
+### sandbox-enforcement-hardening
+
+系统沙箱在工作区覆盖密钥目录时仍然拦住秘密，容器隔离不会悄悄直接执行
+
+- `packages/core/test/os-sandbox-e2e.test.js`
+
 ### saved-sandbox-mode-constrains-shell
 
 已保存的隔离方式约束 shell
@@ -4341,6 +4411,13 @@ Secure Form fill-from-Vault
 共享技能精确标识可加载
 
 - `packages/core/test/skill-load-recovery.test.js`
+
+### shared-test-support-and-spawn-gate
+
+共享测试支撑与生产代码裸子进程启动门禁
+
+- `scripts/test/check-raw-spawn.test.mjs`
+- `scripts/test/support-contract.test.mjs`
 
 ### shell-output-untrusted-fence
 
@@ -4553,6 +4630,13 @@ Slack Events 入站按线程唤醒例行任务
 - `apps/web-console/lib/system-message-kind.test.ts`
 - `e2e/system-message-ui.spec.ts`
 
+### test-isolation-process-groups
+
+测试目录隔离与临时服务进程组回收
+
+- `scripts/test/env-sanitizer-parity.test.mjs`
+- `scripts/test/process-group-lifecycle.test.mjs`
+
 ### thinking-effort
 
 思考力度
@@ -4694,6 +4778,13 @@ Bot 对话轮和执行轮默认不限
 - `packages/core/test/default-deny-policy.test.js`
 - `packages/core/test/default-deny-shell.test.js`
 
+### upstream-replay-gates-faults
+
+上游回放的逐帧闸门与故障脚本
+
+- `packages/agent-loop/src/model/upstream-replay.test.ts`
+- `packages/core/test/upstream-replay.test.js`
+
 ### upstream-resilience
 
 上游模型异常时的稳健性
@@ -4729,6 +4820,15 @@ User Vault assistant tools and Lab reference-fill
 - `apps/daemon/test/user-vault-http.test.ts`
 - `apps/web-console/lib/user-vault.test.ts`
 - `packages/core/test/vault-tools.test.js`
+
+### web-console-component-coverage
+
+Web 控制台组件测试能记到真实画面覆盖
+
+- `apps/web-console/components/ChatMarkdownHost.test.ts`
+- `apps/web-console/components/a2ui/A2uiSurface.test.ts`
+- `apps/web-console/components/os-sandbox-reason.test.ts`
+- `scripts/test/web-console-tsx-coverage.test.mjs`
 
 ### whole-reply-hover
 

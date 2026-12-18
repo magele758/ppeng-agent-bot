@@ -1,0 +1,34 @@
+name: Soak and parser fuzz nightly
+on:
+  schedule:
+    - cron: "30 18 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  soak-fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: node scripts/build-workspace.mjs
+      - name: Session leak soak
+        run: node --expose-gc scripts/bot-release/session-leak-soak.mjs --sessions 200 --warmup 20 --sample-every 20 --out "$RUNNER_TEMP/session-leak-soak"
+      - name: Parser fuzz
+        run: node --experimental-strip-types scripts/ci/run-parser-fuzz.mjs --duration-ms 60000 --seed 20261218 --repro "$RUNNER_TEMP/parser-fuzz-repro.json"
+      - name: Upload repro
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: soak-fuzz-repro
+          path: |
+            ${{ runner.temp }}/session-leak-soak
+            ${{ runner.temp }}/parser-fuzz-repro.json
+          if-no-files-found: ignore
+          retention-days: 7

@@ -14,6 +14,7 @@ Remaining CI P1/P2 items from the earlier ppeng-agent-core audit: retry-pass mus
 新增或改动单元测试的快速门禁重复压测防抖守卫
 
 在 scripts/ci/quick-gate.mjs 中接入新增或改动单元测试文件的重复压测守卫（scripts/ci/changed-tests-flake-guard.mjs），对本次变更触及的快速单元测试文件自动连续执行多轮（默认 3 轮，受时间与文件上限约束），在合入 main 前暴露异步竞态、环境污染或偶发抖动；未改动测试文件时零开销跳过。
+discovery 模式在预算装不下后续文件的完整重复次数时，只保留已经能跑满重复次数的文件，不把未开跑的文件当成失败；显式指定文件时，预算用尽仍有已选文件没跑完则失败。
 
 ## ci-fast-and-bihourly-gates
 两分钟快速门禁与每两小时完整验证
@@ -22,6 +23,16 @@ Remaining CI P1/P2 items from the earlier ppeng-agent-core audit: retry-pass mus
 日常提交继续走 2 分钟快速门禁，并加上改动函数的复杂度检查和核心单测。
 全量检查仍不放进每次提交。代码合入主分支后立刻跑与两小时定时相同的完整验证，定时任务保留。
 主分支最新完整验证失败时暂停再合并；这个分支自己已经完整验证通过时可以合并，避免修复被挡住。
+
+## ci-flake-timeout-deflake
+单测超时、flake 预算与手动去抖
+
+补全 Node 单测超时、修复 flake-guard 与 gate-health 并新增 deflake.yml。
+为 Node 测试运行器加上限超时：核心单测默认 120 秒且可覆盖；失败重跑在命令尚未带超时标记时，单元通道注入 120 秒、形式化通道注入 600 秒。
+修复预算耗尽时仍报成功的漏洞：若预算耗尽导致仍有已选中文件未完成全部重复次数，必须失败，除非显式允许部分预算。
+新增显式目标文件模式与统计输出（每文件通过数、失败数、首败率、耗时），支持大预算、不重试、连续跑完。
+门禁健康同时识别旧 flaky 制品与现行分片验证制品里的 flaky 报告，按触发事件和 3 个必需检查汇总，并区分无制品/缺失与真实 0 flaky。
+新增手动去抖工作流：runner 可选 node、vitest、playwright，指定测试目标，重复次数默认 10；严格禁用重试、不止于首败、按轮隔离临时目录、汇总每轮通过率与首败率并上传报告。
 
 ## ci-gate-10x-speedup
 GitHub Actions 门禁 10 倍提速（零弱化）
@@ -54,6 +65,12 @@ GitHub Actions 门禁一二档全量冲刺 10 倍提速（零弱化）
 完整验证职责并行与覆盖率产物复用
 
 按这个方案继续推进，保持验证范围和阈值不变，把单测、Formal、SDK拆开并行，CRAP复用覆盖率产物，Quick保持2分钟以内。先把这次调整的验收标准写出来给我确认。
+
+## ci-partition-and-env-sealing
+SDK 清单、单元测试入口与临时环境密封
+
+修复 SDK 清单漏计、统一 test:unit 入口与超时、加固临时 daemon HOME 密封与 Formal 分片事件。
+集中修复全部 formal-watched 测试/CI 基础设施缺口（F6/F7 + P0-1/P0-4/P0-9/P1-9）。
 
 ## ci-review-drift-signal
 评审指纹不一致时不要再报一次结果缺失

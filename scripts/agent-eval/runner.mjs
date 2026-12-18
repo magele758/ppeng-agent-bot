@@ -59,7 +59,7 @@ if (!externalBaseUrl && !existsSync(daemonEntry)) {
 
 function spawnDaemon({ port, stateDir, baseEnv, tmpDir, extraEnv = {} }) {
   const env = {
-    ...(baseEnv ?? envForEphemeralDaemon()),
+    ...envForEphemeralDaemon(baseEnv, { stateDir }),
     RAW_AGENT_DAEMON_HOST: '127.0.0.1',
     RAW_AGENT_DAEMON_PORT: String(port),
     RAW_AGENT_STATE_DIR: stateDir,

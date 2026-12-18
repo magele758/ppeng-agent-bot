@@ -1,0 +1,80 @@
+# Narrow contract on Apple Silicon and Linux arm64.
+# Missing seatbelt/bwrap must fail; it must not skip.
+name: Multi-OS narrow contract
+on:
+  workflow_dispatch:
+  schedule:
+    # 19:45 UTC daily, after docker 16:00, desktop 17:00, and soak-fuzz 18:30.
+    - cron: "45 19 * * *"
+  pull_request:
+    paths:
+      - packages/core/src/sandbox/**
+      - packages/core/src/workspace/**
+      - packages/core/src/storage.ts
+      - packages/agent-loop/src/mini.ts
+      - packages/agent-loop/src/assembly/**
+      - scripts/ci/test-tmpdir.mjs
+      - scripts/test/helpers/create-temp-dir.mjs
+      - .github/workflows/multi-os-contract.yml
+permissions:
+  contents: read
+concurrency:
+  group: multi-os-contract-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  contract:
+    name: Narrow contract (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # macos-15 is arm64. ubuntu-24.04-arm is Linux arm64.
+        os:
+          - macos-15
+          - ubuntu-24.04-arm
+    env:
+      SANDBOX_E2E_REQUIRE_ENFORCEMENT: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: node scripts/build-workspace.mjs
+      - name: Install Linux sandbox enforcement
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          bwrap --version
+      - name: Narrow contract tests
+        run: |
+          set -euo pipefail
+          out="${GITHUB_WORKSPACE:-$PWD}/test-results/multi-os-contract"
+          mkdir -p "$out"
+          node --experimental-strip-types --import=./scripts/ci/test-tmpdir.mjs --test \
+            --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=junit --test-reporter-destination="$out/node.xml" \
+            packages/core/test/os-sandbox-e2e.test.js \
+            packages/core/test/file-tool-boundaries.test.js \
+            packages/core/test/approval-sandbox-matrix.test.js \
+            scripts/test/process-group-lifecycle.test.mjs
+          pnpm --dir packages/agent-loop exec vitest run \
+            src/assembly/create-assembled-loop.test.ts \
+            --reporter=default --reporter=junit \
+            --outputFile.junit="$out/mini.xml"
+      - name: Upload JUnit
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: multi-os-junit-${{ matrix.os }}
+          path: test-results/multi-os-contract/
+          if-no-files-found: ignore
+          retention-days: 14

@@ -37,6 +37,14 @@ Bots / Agents / Teams / Skills 管理页清晰易用
 
 这里给的信息太杂了，要告知我风险的原因，以及具体要执行什么，可以让模型来解释这个，避免搞不清楚为啥
 
+## approval-sandbox-matrix
+Shell 审批对齐与分组审批矩阵
+
+对齐 bash、后台命令和取证命令的审批策略，并补上分组审批矩阵。
+curl 管道进 shell、sudo、进程替换拉取脚本、yarn publish、rm 这类高危命令，不能借后台命令或取证命令绕过批准。
+矩阵要覆盖权限模式 plan、ask、acceptEdits、auto、bypass，已保存隔离方式 auto、direct、os、container，以及动作 bash、后台命令、取证命令、写文件、读文件、搜索文件。
+同一审批流依次先拒绝再批准：第一次拒绝不执行，第二次批准执行，随后同一工具、同一隔离不再重复询问。
+
 ## ask-user-live-stream
 回答追问后继续看到生成内容
 
@@ -172,6 +180,19 @@ Fix:
 8. A saved fallback context window of exactly 32768 must be honored if the user saved it. Do not treat 32768 as an unsaved placeholder anymore (the old placeholder bug). Default when unset stays resolveMaxContextTokens (131072).
 No new RAW_AGENT_* feature flags. Acceptance-first, user asked to fix now, tests first.
 
+## context-snapshot-oracle
+模型上下文归一化快照
+
+实现模型上下文归一化快照渲染器与请求读取器（P1-3）。
+同一段将要送给模型的上下文，在工作目录、临时目录、UUID、会话号或时间戳不同时，可读快照必须逐字节一致。
+稳定系统文案只显示版本标签，不把全文写进快照；动态段只保留结构标签。
+工具默认只列出排序后的名字。记忆和工作日志默认收成标签，点名的关键标记可以保留。
+token 估算数字不进入快照。长工具结果收成字节标签，被省略的工具结果保留 stub 标记。
+技能附录和记忆只出现在用户侧记忆槽，不混进开头的系统提示。
+线上请求的开头系统提示是稳定版本标签，每轮变化的内容进入最新用户消息的 runtime_context，工具名清单与语义层一致。
+子会话第一轮看不到父会话原文，开场是委派任务，工具里没有 memory_set，但有检索工具。
+双档压缩交给摘要模型的入参含 tool-stub 标记，并保留预期的窗口结构。
+
 ## conversation-date-clock
 续聊时日期跟现在走，不跟历史里的旧日期走
 
@@ -210,6 +231,36 @@ No new RAW_AGENT_* feature flags. Acceptance-first, user asked to fix now, tests
 聊天中的定时任务详情
 
 这种定时任务不用展示全内容，只展示是哪个定时任务的，点击再用弹窗显示详情，免得占用太多视图
+
+## cross-end-wire-golden
+跨端流式协议与命令行冒烟
+
+统一 SSE 解析与 ModelStreamChunk 跨端契约并补 Golden 与 CLI 冒烟。
+
+参考 tmp/testing-audit/cli-web-ui-e2e-protocol.md，实施 P0 协议修复 F5 + P2-6 跨端协议 Golden + P1-5 极小变形（CLI 非交互冒烟）。
+
+【必须完成】
+1. 先写 acceptance/cross-end-wire-golden.yaml（status: approved -> 完工改 implemented，notes 含 assumedApproval: standing-order-2026-10-22）。
+2. 补齐命令行客户端的流式事件契约：加上与内核一致的模型重试进度与助手消息已保存。
+3. 对齐网页端与命令行端的 SSE 解析：对 CRLF/LF、半包切断在空行中间、非法 JSON、注释行、多事件连续帧产生字节/结构完全一致的事件输出。
+4. 新增共享跨端 Golden：覆盖正文增量、推理增量、工具开始、工具参数增量、模型重试、流重置、助手已保存、界面卡片消息、结束，以及半包切片和非法 JSON 忽略；界面卡片覆盖创建、组件更新、删除，且目录标识符合规范。仅在显式要求重录时才重写 Golden。
+5. 同一份 SSE Golden 驱动服务端写出、命令行解析、网页解析，三方严格一致；命令行事件种类覆盖内核定义的全部片段；同一份界面卡片 Golden 校验通过且目录标识一致。
+6. 进程级非交互 CLI 冒烟：无参数 / 帮助 / 未知命令的退出码与用法文本。不依赖外部服务，不引入伪终端。
+
+## daemon-soak-and-parser-fuzz
+会话泄漏浸泡与解析器变异
+
+落地会话泄漏 Soak、SSE 断连句柄差分、5 解析器变异 Fuzz 与 IQR 基准。
+参考会话泄漏与解析器变异的性能内存审计，实施零外部 fuzz 依赖的浸泡与变异：全部基于本仓现有 node --expose-gc、mulberry32，以及 Linux /proc/self/fd 或 macOS /dev/fd。
+浸泡必须在缺少 global.gc 时明确失败并提示 --expose-gc；支持会话数、预热、采样间隔、外部输出目录、每会话堆预算和 RSS 比值。
+循环使用生产运行时和独立临时目录创建会话、写入固定消息、跑 heuristic 一轮、销毁并清理。每个检查点强制回收后采样堆、RSS、文件句柄和 SQLite 关闭情况。
+预热后每会话保留堆斜率不超预算，文件句柄和未关闭数据库净增长归零（允许正负 1 的瞬态抖动，连续两次上升失败），RSS 比值不超过 1.2，结果写到指定的外部目录。
+历史基准增加超阈值失败，并记录重新打开已有 SQLite 库到首次翻出 50 条历史的冷开耗时。
+样本少于 5 个时明确拒绝做 IQR；样本足够时用 1.5 倍四分位距滤掉离群值再取中位数，并按默认 15% 容差和基线比较。
+用确定性种子变异 5 个已导出解析器（SSE 同时覆盖控制台和 daemon 客户端、A2UI、工具参数、Markdown、命令硬线）。有界单测里每个解析器 200 次且总耗时小于 5 秒：不挂起、不抛未文档化异常、Markdown 无未转义脚本或 javascript 链接、工具 JSON 深度不超过 32、A2UI 不接受未注册目录。夜间可按种子跑满 60 秒。
+连续打开并立刻拆掉 30 次 SSE 流后，文件句柄回到基线，会话监听数不随连接次数增长。
+小规模浸泡（25 次会话加 5 次预热）证明零文件句柄泄漏和报告结构。
+夜间定时和手动工作流跑 200 次会话泄漏浸泡和 60 秒解析器变异，失败时上传最小复现输入。
 
 ## daydream-idle-history
 每日复盘空闲时不反复读取历史
@@ -304,6 +355,17 @@ Card reads/writes only through the existing quiet-hours API. i18n zh+en.
 
 Fix: email webhook HMAC must cover X-Ppeng-Delivery (or equivalent delivery id) the same way GitHub now covers delivery id. Replaying within 5 minutes with the same signature and a new delivery id must not wake a second routine. Do not weaken Slack or the GitHub format from #114. No new env vars. Acceptance-first, user asked to fix now, tests first. Open a PR and merge when the relevant checks are green. Do not publish npm. Do not edit browser, cron secretEnv, compact, or the web console.
 
+## eval-lifecycle-governance
+真实模型评估的稳定性分层与回归判定
+
+为真实模型 Eval 增量补齐稳定性分层、单边 Fisher 与路径触发 PR 工作流。
+支持 case 可选元数据 stability: incubating | credible（未声明时默认等价 credible，保证现有全部实验配置与单测 100% 向后兼容）。当 case 显式标为 incubating 时：仍照常执行并完整记录在报告 incubating 统计中，但不贡献 regressions / blockers / promotionEligible 阻断；baseline-floor 冻结题永远受保护。
+导出单边 Fisher 精确检验，并在总通过率下降且 p < 0.05 时作为附加回归条件；保留既有 Wilson 区间与 5% 点估计不放宽。
+每晚 3 trial 离散得分（0/33/66/100）。同一锁定模型连续 7 晚 3/3 = 100% 方可晋升 credible。非 floor 题须满足最近一晚 ≥ 2/3 且近 6 晚总体 ≥ 80% 才允许贡献 regressions，否则进 uncertain。不得把这道过滤套到冻结底线或 critical 题。
+对指定 case 关闭重试连跑 N 次，输出离散分布与通过率，不写入 known-flaky.json，支持 simulation 离线诊断。
+按路径触发 PR 工作流：非 fork 且配置凭据时以 merge-base 为 baseline 跑对照，输出到外部目录。仅 regression（基线全过且候选退化）判败，blocker（基线自身不完美）不误拦 PR。
+严禁下调默认门禁（30 题、3 次重复、5% 非劣、5% 类目跌落）。严禁让 simulation 或 starter 12 题获得晋升资格。
+
 ## eval-paired-throughput
 成对会话能力评估去栅栏与有界高并发加速
 
@@ -354,6 +416,15 @@ Fake-IP 策略与网页搜索设置接线
 文件上传、多图、会话与跨会话记忆
 
 事项 1：文件上传、多图、Session 与记忆端到端打通与验证
+
+## file-tool-boundaries
+文件工具路径与符号链接边界
+
+加固文件工具路径与 symlink 边界并补完整 P0-5 边界测试矩阵。
+修复悬空 symlink 写逃逸漏洞：当目标本身（或其中间段）是指向不存在目标的悬空 symlink 时，解析链接目标并递归校验目标真实路径也在允许的 workspace root 内，逃出则拒绝。
+敏感目录拦截除字面路径外，对已存在路径（或其已存在父前缀 + symlink 目标）也检查真实路径，防止通过 symlink 绕过 ~/.ssh、~/.aws、/etc 等敏感目录。
+文件名搜索要滤掉敏感路径、敏感文件名（.env / .env.* 非模板、id_rsa、credentials），以及解析后逃出 workspace root 的 symlink 结果。模板 .env.example 仍允许。
+对 read_file、write_file、edit_file、grep_files、glob_files 统一覆盖：../ 路径穿越、绝对路径越界、文件或目录 symlink 指向根外、悬空 symlink 指向根外时写入必须拒绝且不得在根外落盘、symlink 指向假 HOME .ssh、空文件与含 NUL / 非 UTF-8 二进制的边界行为、工作区内 .env / id_rsa 拒绝或过滤。
 
 ## fold-visible-history
 折叠历史保留用户问题
@@ -857,6 +928,11 @@ PRD 目录生成并发幂等且不制造误报脏文件
 
 我想要在readme之外，构建一套产品的prd体系，一个是现有的功能的说明，一个是开发了具体哪些feature，还有未来待开发的功能的特性，然后还有一个这个项目使用的skill也要同步的配套更新，分多个agent去完成这几件事情
 
+## prompt-builder-cache-bounds
+提示构建器按会话缓存有上限
+
+修复 PromptBuilder 4 个按会话缓存 Map 无上限内存泄漏：长驻 RawAgentRuntime 下 sessionSkillCache、stablePrefixCache、assembledBySession、routingBySession 永不淘汰，每删除一个会话永久滞留约 182 KB 堆内存。缓存容量必须有上限，最近使用的会话保持命中，最久未使用的会话被驱逐，并且可以显式释放单个会话的全部缓存项。提示文本、stable prefix 哈希与既有缓存命中语义保持不变。
+
 ## question-context
 按问题选取群聊与共享背景
 
@@ -1048,6 +1124,18 @@ No new env vars. Acceptance-first, user asked to fix now, tests first. One PR. M
 
 加个主题切换能力，能动态切换，免得我怕你搞烂了，然后就可以分多个Agent去先搞一版，我看看效果
 
+## sandbox-enforcement-hardening
+系统沙箱在工作区覆盖密钥目录时仍然拦住秘密，容器隔离不会悄悄直接执行
+
+修复 Seatbelt 规则顺序与 container 降级并补真沙箱 E2E 与 stderr 分类。
+在后匹配覆盖语义下，必须先放行工作区，后拒绝敏感目录与网络，确保即使工作区就是用户主目录或覆盖敏感目录，敏感目录仍被拒绝。
+当隔离方式是尚未提供的容器时，永不静默降级为直接执行；未实现一律拒绝执行，防止调用方绕过工具门后命令仍然跑起来。
+使用假的用户主目录种入 .ssh、.aws、.gnupg、.kube、.docker 五处秘密后，标准输出和标准错误都不含秘密字节，不能只看退出码非零。
+工作区与假主目录重叠时，在 macOS 系统沙箱下仍然读不到 .ssh 里的秘密。
+工作区内指向该秘密的符号链接，以及嵌套子进程去读它，都读不到秘密，写探测不会落盘。
+未允许网络时，连不上本机回环服务，响应体不出现，并用固定退出码区分；允许网络时可以连上。
+沙箱失败文本能区分为路径被拒、网络被拒、超时、隔离不可用，或未知。
+
 ## saved-sandbox-mode-constrains-shell
 已保存的隔离方式约束 shell
 
@@ -1087,21 +1175,6 @@ at RawAgentRuntime.runScheduler
 有合理默认值，高级选项放在开关后面；设置搜索要好用，保存/未保存状态要清楚；
 没配置模型时给首次引导提示；登录页要精致；并增加网关/IM 设置卡片（飞书/企业微信的
 token、encryptKey、secret、发送者白名单、botId），密钥永不回显。
-
-## shared-chat-header
-会话和群聊统一浮动顶部
-
-群聊和普通会话的顶部也按这个方式统一一下，重复的按钮都收一收，保持整个 UI 一致
-
-## shared-info-compact
-共享信息紧凑入口
-
-这里展示优化一下，太乱了，界面占用太多了
-
-## shared-skill-exact-id
-共享技能精确标识可加载
-
-那你分多个Agent修复一下问题
 
 ## shell-output-untrusted-fence
 命令输出作为不可信内容围栏后再给模型
@@ -1239,6 +1312,15 @@ Super Bot 独立配好多机软件工厂
 
 顺便把聊天里其他这种裸的系统消息也检查一遍，统一加上合适的 UI，长内容默认折叠，原始详情保留，别漏了。
 
+## test-isolation-process-groups
+测试目录隔离与临时服务进程组回收
+
+消除 7 个 cwd 测试污染、黑盒进程组强杀与注入变量三方对账。
+实施隔离与回收修复：会写状态目录的核心测试并行时不得污染仓库工作目录；
+集成检查与回归检查拉起的临时服务在结束、失败或取消时连同其子进程一起退出；
+临时服务的输出只保留有界尾部；核心沙箱、脚本启动器与进化流程三处的注入变量黑名单必须一致。
+不修改 scripts/spawn-utils.mjs 与 package.json。
+
 ## thinking-effort
 思考力度
 
@@ -1315,11 +1397,31 @@ Fix: the first openBot on a canonical session that has no userId must not rewrit
 
 Fill gaps so enforcement is fail-closed (no silent host downgrade for high-risk tools; no skill tools/paths/network beyond Manifest; untrusted tool/web content cannot induce cwd/eval escape).
 
+## upstream-replay-gates-faults
+上游回放的逐帧闸门与故障脚本
+
+升级 upstream-replay 支持 chunkGate 与故障预设并新增会话装配器。
+参考 tmp/testing-audit/llm-mock-fault-streaming.md，实施 P0-2 / P0-3 / P1-1 / P1-2（在现有 upstream-replay.ts 上增量升级，绝不引入 wiremock/msw，绝不破坏 agent-loop mini 零 Node 静态依赖！）。
+回放要能按帧停住下一段，并在连接关掉或客户端中止时不再挂死。
+要能一次声明连续多次的限流（含 Retry-After）、写到一半掐断的流、没有收尾标记就结束的流，以及不断重复同一段文字的流。
+记下的请求要能读出系统提示、提供给模型的工具名，以及最后一条用户文字；聊天、responses、anthropic 三种请求体都适用。
+会话流到一半被取消时，后半段不得写进对话。
+主模型连续限流并要求等待、重试耗尽后应改走备模型，用户看到备模型的回答。
+上游不停重复同一小段文字时，这一轮应被循环防护停掉，而不是把整段重复当成正常回答。
+
 ## upstream-resilience
 上游模型异常时的稳健性
 
 上游模型服务出各种状况（输出被截断、连接中断、限流、卡住不动）时，
 用户看到的是准确的结果或明确的错误，不会把半截回答当成完整回答，也不会看到重复的文字。
+
+## web-console-component-coverage
+Web 控制台组件测试能记到真实画面覆盖
+
+打通 Web Console TSX 真实 source map 测试加载器并接入 V8/CRAP 覆盖归因。
+修复 Web Console 组件测试因 ts.transpileModule + new Function 导致 V8 覆盖恒 0% 的黑洞。
+共享 React/i18n/CSS stub，迁移典型组件测试，并用协议样例渲染 A2UI 卡片。
+覆盖率要能映回原来的组件源文件且大于 0。绝不新增依赖，绝不下调 CRAP 阈值，也绝不豁免 0% 覆盖棘轮。
 
 ## whole-reply-hover
 同一条 Bot 回复共享悬停操作

@@ -2,14 +2,19 @@
 
 ## 流水线做什么
 
-仓库根目录 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) 在 **每次 `push` 与 `pull_request`** 时运行：
+仓库根目录 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) 在 **推送到 `main` 与 `pull_request`** 时跑快速反馈。这条路径**不**自动跑完整 Release pack。`workflow_dispatch` 且未勾选 benchmark baseline 时，`ci.yml` 才调用 [`release-gate.yml`](../.github/workflows/release-gate.yml)；勾选 baseline 时改走 [`benchmark-gate-baseline.yml`](../.github/workflows/benchmark-gate-baseline.yml)。
 
-| Job | 内容 | 是否需要密钥 |
-|-----|------|----------------|
-| **Release gate**（[`release-gate.yml`](../.github/workflows/release-gate.yml)） | 两个并行 Job + 验收 + 汇总：① `pnpm install --frozen-lockfile` → `build` → `test:unit` → `test:formal` → `agent:eval:fast -- --exit-on-fail` → `test:regression` → `test:integration` → `test:e2e`（启发式模型）；② 工具链预检后带覆盖率跑 `test:unit` 与 SDK vitest → [CRAP 门禁](CRAP_GATE.md)；③ **Acceptance criteria gate**：收集 ①② 的 JUnit 结果，证明每条已批准验收标准都有通过的测试（[验收门禁](ACCEPTANCE_GATE.md)）；④ **Main release gate** 汇总上述检查、mutation 及参与运行的可选模型检查，仅成功或明确允许的跳过才通过 | 否 |
-| **remote-model-smoke** | `pnpm run test:remote`：真实调用你配置的第三方 API，跑一轮简单对话 | 是（可选） |
+| Job | 何时 | 内容 |
+|-----|------|------|
+| **Quick gate** | push / PR | `node scripts/ci/quick-gate.mjs`，超时 2 分钟，证据 `quick-gate-evidence` |
+| **Core unit shard** | push / PR | 两片，`fail-fast: false`。`node scripts/build-workspace.mjs` 之后 `node scripts/ci/core-unit.mjs --shard i/2` |
+| **Core unit tests** | push / PR | 两片都成功才通过。分支保护用这个检查名 |
+| **Main full health** | 仅 PR | 构建 Lab、跑性能检查；main 上的 Full validation 仍红时挡住合并 |
+| **PG18 contract** | push / PR | `pgvector/pgvector:0.8.7-pg18-trixie`，`node scripts/ci/pg-contract.mjs --required` |
 
-远程冒烟 **仅在你配置了 `RAW_AGENT_API_KEY` 时才会执行**，未配置时整 Job 跳过，不影响通过。真模型压缩 A/B 不在这条流水线里，见下方「压缩 A/B」。
+完整 Release pack 由 [`full-validation.yml`](../.github/workflows/full-validation.yml) 在推送到 `main`、cron `17 */2 * * *` 和手动时调用 `release-gate.yml`。带 `full-validation` 标签的 PR 由 [`pr-release-gate.yml`](../.github/workflows/pr-release-gate.yml) 调用同一份；核心路径 PR 默认只跑 Formal。
+
+`release-gate.yml` 里的阻塞项包括构建、单元测试、formal、SDK、CRAP、验收、浏览器回归、mutation、secrets-gate、soak-performance。`remote-model-smoke` 在配置了 `RAW_AGENT_API_KEY` 时真实调用第三方 API，未配置则跳过。`scripts/ci/release-results.mjs` 不把 `harness`、`compact-ab`、`remote-model-smoke` 算作阻断；mutation 被跳过会让 Main release gate 失败。真模型压缩 A/B 的手动入口见下方「压缩 A/B」。
 
 ### PR release gate（CI 分层 A）
 
@@ -38,11 +43,13 @@ scripts/ci/test-partition.mjs  scripts/ci/verification-evidence.mjs
 
 ## main 发布卡点
 
-`release-gate.yml` 是可复用 workflow，三处调用。**npm 与 Docker 发布改为强制阻断**：只有同一工作流 revision 的门禁成功才允许发布；失败、取消、跳过均不放行。这不等同于已配置 GitHub main 分支保护，也不覆盖桌面发布或本地直接发布命令。
+`release-gate.yml` 是可复用 workflow。**npm 与 Docker 发布改为强制阻断**：只有同一工作流 revision 的门禁成功才允许发布；失败、取消、跳过均不放行。这不等同于已配置 GitHub main 分支保护，也不覆盖桌面发布或本地直接发布命令。
 
 | 调用方 | 时机 | 当前策略 | 边界 |
 |---|---|---|---|
-| `ci.yml` | 每次 push / PR | PR 上显示门禁结果 | 合并是否被阻止仍取决于分支保护 |
+| `full-validation.yml` | 推送 `main`、cron `17 */2 * * *`、手动 | 完整 Release pack | 普通 PR 不走这里 |
+| `pr-release-gate.yml` | PR 带 `full-validation` 标签 | 与 Full validation 同一份 release gate | 核心路径且没有该标签时只跑 Formal |
+| `ci.yml` | 手动 `workflow_dispatch`，且未勾选 benchmark baseline | 调用完整 release gate | 普通 push / PR 不跑这个 job |
 | `publish-npm.yml` | 推送 tag `npm-v*`、手动 Run workflow，或 `npm-v*` 正式 Release | publish 必须等待 release-gate 成功 | 普通分支 push / PR 不触发；dry run 也不绕过门禁；桌面 `v*` Release 会启动但在选择步骤跳过 |
 | `docker-nightly.yml` | main / 定时，且需要重打镜像 | build 与 gate 并行，push 必须等待两者成功 | PR 只构建冒烟；force 只绕过 SHA 去重，不绕过测试 |
 
@@ -167,6 +174,41 @@ CI 日志会打一行 `key_len=… base_has_v1=…`（不打印密钥或主机�
 4. 报告写清 tool 名、stdout 摘要、silent/restated 召回、token、折叠字数，作为 artifact `compact-ab-report` 上传。
 
 质量回退只写进报告的 `quality_regression`；接口失败或空回复才会失败。默认 `silent`；Run workflow 时可填 `silent,restated`。本地：`pnpm run test:compact-ab`。启发式模型下脚本直接 skip。分析结论见 [`doc/harness/04-context-economics.md`](harness/04-context-economics.md)。
+
+## 窄合约、去抖、夜间浸泡与成对评估
+
+这些工作流不在每次 push / PR 的 Quick gate 里。对应测试在哪，见 [`TESTING.md`](TESTING.md#已落地的窄检查)。
+
+### 多 OS 窄合约
+
+[`.github/workflows/multi-os-contract.yml`](../.github/workflows/multi-os-contract.yml) 可手动启动，并在每天 19:45 UTC（cron `45 19 * * *`）运行。拉取请求只在改到下列路径时启动：
+
+- `packages/core/src/sandbox/**`
+- `packages/core/src/workspace/**`
+- `packages/core/src/storage.ts`
+- `packages/agent-loop/src/mini.ts`
+- `packages/agent-loop/src/assembly/**`
+- `scripts/ci/test-tmpdir.mjs`
+- `scripts/test/helpers/create-temp-dir.mjs`
+- `.github/workflows/multi-os-contract.yml`
+
+矩阵是 `macos-15`（arm64）和 `ubuntu-24.04-arm`（Linux arm64），`fail-fast: false`。Node 读 `.nvmrc`（`node-version-file`）。两台都设置 `SANDBOX_E2E_REQUIRE_ENFORCEMENT=1`，先 `node scripts/build-workspace.mjs`，再跑 `os-sandbox-e2e.test.js`、`file-tool-boundaries.test.js`、`approval-sandbox-matrix.test.js`、`process-group-lifecycle.test.mjs`，以及 `packages/agent-loop` 的 `src/assembly/create-assembled-loop.test.ts`（mini 静态导入图不得带 Node 内置模块）。JUnit 写到 `test-results/multi-os-contract/node.xml` 与 `mini.xml`，无论成败都上传。
+
+### 手动去抖
+
+[`.github/workflows/deflake.yml`](../.github/workflows/deflake.yml) 只有 `workflow_dispatch`。`runner_kind` 为 node、vitest 或 playwright，`test_target` 必填，`repeats` 默认 10（整数 1 到 100）。禁止重试，一轮失败不停下一次，每轮使用独立临时目录，并上传 `deflake-report`。
+
+### 夜间浸泡与解析 fuzz
+
+[`.github/workflows/soak-fuzz-nightly.yml`](../.github/workflows/soak-fuzz-nightly.yml) 的 cron 是 `30 18 * * *`，也可手动。唯一 job `soak-fuzz` 先跑 `node --expose-gc scripts/bot-release/session-leak-soak.mjs --sessions 200 --warmup 20 --sample-every 20`，再跑 `node --experimental-strip-types scripts/ci/run-parser-fuzz.mjs --duration-ms 60000 --seed 20261218`。失败才上传 `soak-fuzz-repro`（保留 7 天）。这不是 Docker nightly，也不是 release gate 里的 `soak-performance`。
+
+### 拉取请求成对评估
+
+[`.github/workflows/eval-pr.yml`](../.github/workflows/eval-pr.yml) 在改到 `packages/core/src/model/prompt-builder.ts`、`packages/core/src/tools/**`、`packages/core/src/bots/**` 或 `scripts/agent-eval/**` 的同源 PR 上，对 merge-base 跑 `scripts/agent-eval/experiments/session-regression.json` 与 `session-capability.json`。没有 `RAW_AGENT_API_KEY` 或 `HARNESS_EVAL_API_KEY` 就跳过比较。报告 `verdict` 为 `blocked`（基线本身不完美）不让 PR 失败；候选相对基线退步才失败。输出在 runner 临时目录，不写 `doc/eval-results/`。
+
+### 裸 spawn 门禁
+
+`scripts/ci/check-raw-spawn.mjs` 用 TypeScript AST 扫描 `packages/*/src` 与 `apps/*/src`（排除测试文件）里对 `child_process` 的 `spawn`、`spawnSync`、`exec`、`execFile`、`execFileSync` 调用，包括别名和命名空间导入。调用必须显式传入经 `sanitizeSpawnEnv` 构造的 `env`，或者位于写明理由的底层沙箱/工具白名单文件。配套测试是 `scripts/test/check-raw-spawn.test.mjs`。脚本由并行分片 `w2-private-test-support-and-raw-spawn-gate` 落地；本说明记录的是该分片的契约，本提交不包含脚本本身。
 
 ## Fork 的 Pull Request
 

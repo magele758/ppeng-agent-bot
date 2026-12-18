@@ -1,0 +1,1 @@
+/opt/ws-fixture/: Isolation container is not available; command was not run.

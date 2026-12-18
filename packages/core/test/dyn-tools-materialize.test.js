@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { materializePtcCellTool, inheritHarvestedToolSafety, DynToolError } from '../dist/dyn-tools/index.js';
 
-function context() {
+function context(t) {
+  const dir = createTempDir(t, 'dyn-materialize-');
   return {
-    repoRoot: process.cwd(),
-    stateDir: process.cwd(),
+    repoRoot: dir,
+    stateDir: dir,
     session: {
       id: 's1',
       title: 't',
@@ -46,11 +48,11 @@ const bashTool = {
   execute: async () => ({ ok: true, content: 'should-not-run' })
 };
 
-test('ptc_cell materialize: return args.x + 1', async () => {
+test('ptc_cell materialize: return args.x + 1', async (t) => {
   const tool = materializePtcCellTool(record('return args.x + 1'), {
     getAuthorizedTools: () => [bashTool]
   });
-  const result = await tool.execute(context(), { x: 1 });
+  const result = await tool.execute(context(t), { x: 1 });
   assert.equal(result.ok, true);
   const body = JSON.parse(result.content);
   assert.equal(body.result, 2);
@@ -86,11 +88,11 @@ test('harvested tool inherits highest inner PTC sideEffect (never auto)', () => 
   assert.notEqual(tool.approvalMode, 'auto');
 });
 
-test('ptc_cell materialize: bash is not in namespace (AE4)', async () => {
+test('ptc_cell materialize: bash is not in namespace (AE4)', async (t) => {
   const tool = materializePtcCellTool(record('return await bash({ command: "echo hi" })'), {
     getAuthorizedTools: () => [bashTool]
   });
-  const result = await tool.execute(context(), {});
+  const result = await tool.execute(context(t), {});
   assert.equal(result.ok, false);
   assert.match(result.content, /bash|not defined|undefined|PTC|forbidden|is not a function/i);
 });

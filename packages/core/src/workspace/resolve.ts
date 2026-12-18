@@ -1,5 +1,5 @@
-import { existsSync, realpathSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path';
+import { existsSync, lstatSync, readlinkSync, realpathSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, normalize, posix, resolve, sep, win32 } from 'node:path';
 import type { RunContext } from '../types.js';
 import type { WorkspaceRootSpec } from './types.js';
 
@@ -82,6 +82,111 @@ function realRootPath(root: string): string {
   }
 }
 
+const MAX_SYMLINK_DEPTH = 32;
+
+const WIN_DRIVE_ABS = /^[A-Za-z]:[\\/]/;
+const WIN_UNC_BACK = /^\\\\[^\\]+\\[^\\]+/;
+const WIN_UNC_FWD = /^\/\/[^/]+\/[^/]+/;
+
+export interface AbsolutePathParts {
+  /** Volume root: `/`, `C:\`, `C:/`, `\\server\share\`, or `//server/share/`. */
+  root: string;
+  segments: string[];
+  platform: 'win32' | 'posix';
+}
+
+function isWindowsDevicePath(abs: string): boolean {
+  return WIN_DRIVE_ABS.test(abs) || WIN_UNC_BACK.test(abs) || WIN_UNC_FWD.test(abs);
+}
+
+function absolutePlatform(abs: string): 'win32' | 'posix' | null {
+  if (isWindowsDevicePath(abs)) return 'win32';
+  if (posix.isAbsolute(abs)) return 'posix';
+  if (win32.isAbsolute(abs)) return 'win32';
+  return null;
+}
+
+/**
+ * Split an absolute path at its real volume root.
+ * POSIX `/`, Windows drive `C:\` / `C:/`, and UNC `\\server\share` are absolute.
+ * A drive path does not start with `path.sep` on Windows (`\`), so callers must
+ * not treat "does not start with sep" as "stop walking".
+ * Returns null only when `abs` is not absolute.
+ */
+export function splitAbsolutePath(abs: string): AbsolutePathParts | null {
+  const platform = absolutePlatform(abs);
+  if (!platform) return null;
+  const pathApi = platform === 'win32' ? win32 : posix;
+  const root = pathApi.parse(abs).root;
+  if (!root || !abs.startsWith(root)) return null;
+  const segments = abs
+    .slice(root.length)
+    .split(platform === 'win32' ? /[\\/]/ : '/')
+    .filter((part) => part.length > 0 && part !== '.');
+  return { root, segments, platform };
+}
+
+/** Join the volume root with the first `segmentCount` segments. */
+export function joinAbsolutePrefix(parts: AbsolutePathParts, segmentCount: number): string {
+  const pathApi = parts.platform === 'win32' ? win32 : posix;
+  if (segmentCount <= 0) return parts.root;
+  return pathApi.join(parts.root, ...parts.segments.slice(0, segmentCount));
+}
+
+/** Paths a symlink walk must lstat. Empty when `abs` is not absolute — never because a drive letter failed a `sep` prefix check. */
+export function absoluteSymlinkWalkPrefixes(abs: string): string[] {
+  const parts = splitAbsolutePath(abs);
+  if (!parts) return [];
+  return parts.segments.map((_, index) => joinAbsolutePrefix(parts, index + 1));
+}
+
+/**
+ * Dangling symlinks fail `existsSync` / `realpathSync`, so the lexical path can
+ * stay inside the workspace while a later write follows the link and creates
+ * the target outside. Walk every link (including missing targets) and require
+ * the resolved target to stay inside an authorized root.
+ */
+function assertSymlinkTargetsInside(
+  lexicalPath: string,
+  roots: WorkspaceRootSpec[],
+  input: string,
+  depth = 0
+): void {
+  if (depth > MAX_SYMLINK_DEPTH) {
+    throw new Error(`Path escapes workspace: ${input}`);
+  }
+  const abs = resolve(lexicalPath);
+  const parts = splitAbsolutePath(abs);
+  if (!parts) return;
+  for (let i = 0; i < parts.segments.length; i += 1) {
+    const acc = joinAbsolutePrefix(parts, i + 1);
+    let linked = false;
+    try {
+      linked = lstatSync(acc).isSymbolicLink();
+    } catch {
+      return;
+    }
+    if (!linked) continue;
+    let raw: string;
+    try {
+      raw = readlinkSync(acc);
+    } catch {
+      throw new Error(`Path escapes workspace: ${input}`);
+    }
+    const target = isAbsolute(raw) ? resolve(raw) : resolve(dirname(acc), raw);
+    const rest = parts.segments.slice(i + 1);
+    const combined = rest.length > 0 ? join(target, ...rest) : target;
+    const followed = existingRealPrefix(combined);
+    const resolvedTarget = followed.rest ? join(followed.base, followed.rest) : followed.base;
+    const authorized = roots.some((root) => isInsideRoot(resolvedTarget, realRootPath(root.path)));
+    if (!authorized) {
+      throw new Error(`Path escapes workspace: ${input}`);
+    }
+    assertSymlinkTargetsInside(combined, roots, input, depth + 1);
+    return;
+  }
+}
+
 export function parseWorkspacePathInput(
   input: string
 ): { kind: 'alias'; alias: string; rest: string } | { kind: 'relative'; rest: string } | { kind: 'absolute'; path: string } {
@@ -119,6 +224,7 @@ export function resolvePathAgainstRoots(roots: WorkspaceRootSpec[], input: strin
   }
 
   const normalized = resolve(normalize(candidate));
+  assertSymlinkTargetsInside(normalized, roots, input);
   const { base, rest } = existingRealPrefix(normalized);
   const resolved = rest ? join(base, rest) : base;
   const authorized = roots.some((r) => isInsideRoot(resolved, realRootPath(r.path)));

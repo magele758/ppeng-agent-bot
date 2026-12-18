@@ -82,7 +82,7 @@ function saveStatCache(directory, cache) {
   finally { try { rmSync(temporary, { force: true }); } catch {} }
 }
 
-function inputIdentity({ root, kind, environment, runId, directory }) {
+function identityMaterial({ root, kind, environment, runId, directory }) {
   const listed = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
     cwd: root, env: sanitizeScriptEnv(), encoding: 'utf8', maxBuffer: 16e6, timeout: 10000
   });
@@ -147,10 +147,93 @@ function inputIdentity({ root, kind, environment, runId, directory }) {
   }
   for(const artifact of artifacts)bind(artifact);
   if(refreshed||seen.size!==cached.size)saveStatCache(directory,seen);
-  return sha(JSON.stringify({ schema: 1, root: resolve(root), kind, runId,
+  return { schema: 1, root: resolve(root), kind, runId,
     node: process.versions, executable: process.execPath, platform: process.platform, arch: process.arch,
     environment: Object.fromEntries(Object.entries(environment ?? {}).filter(([, v]) => v !== undefined).sort()),
-    source: digest.digest('hex') }));
+    source: digest.digest('hex') };
+}
+
+function inputIdentity(args) {
+  return sha(JSON.stringify(identityMaterial(args)));
+}
+
+function verificationEventsPath(directory) {
+  const requested = process.env.CI_VERIFICATION_EVENTS_FILE?.trim();
+  if (!requested) return join(directory, 'events.jsonl');
+  if (!/^events(?:-[A-Za-z0-9._-]+)?\.jsonl$/.test(requested)) {
+    throw new Error('CI_VERIFICATION_EVENTS_FILE must be a basename like events-shard-1.jsonl');
+  }
+  return join(directory, requested);
+}
+
+function appendEvidenceEvent(directory, payload) {
+  appendFileSync(verificationEventsPath(directory), JSON.stringify(payload) + '\n', { mode: 0o600 });
+}
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** Field names only. Environment values are hashed so a miss summary cannot leak them. */
+function diffSnapshot(material) {
+  const environment = Object.fromEntries(
+    Object.entries(material.environment ?? {}).map(([key, value]) => [key, sha(String(value))])
+  );
+  return {
+    schema: material.schema, root: material.root, kind: material.kind, runId: material.runId,
+    node: material.node, executable: material.executable, platform: material.platform, arch: material.arch,
+    environment, source: material.source
+  };
+}
+
+function diffFields(before, after) {
+  const fields = [];
+  const keys = new Set([...Object.keys(before ?? {}), ...Object.keys(after ?? {})]);
+  for (const key of keys) {
+    const left = before?.[key];
+    const right = after?.[key];
+    if (JSON.stringify(left) === JSON.stringify(right)) continue;
+    if (isPlainObject(left) && isPlainObject(right)) {
+      for (const child of new Set([...Object.keys(left), ...Object.keys(right)])) {
+        if (JSON.stringify(left[child]) !== JSON.stringify(right[child])) fields.push(`${key}.${child}`);
+      }
+      continue;
+    }
+    fields.push(key);
+  }
+  return fields.sort();
+}
+
+function newestEvidenceSibling(directory, kind) {
+  let names = [];
+  try { names = readdirSync(directory); } catch { return null; }
+  const candidates = names.filter((name) => name.startsWith(`${kind}-`) && name.endsWith('.json') && !name.includes('.tmp'));
+  let best = null;
+  let bestMtime = -1n;
+  for (const name of candidates) {
+    try {
+      const mtime = statSync(join(directory, name), { bigint: true }).mtimeNs;
+      if (best === null || mtime >= bestMtime) { best = name; bestMtime = mtime; }
+    } catch { if (best === null) best = name; }
+  }
+  return best;
+}
+
+function mismatchedFieldsFor(directory, kind, identity, material) {
+  const name = newestEvidenceSibling(directory, kind);
+  if (!name) return [];
+  let record;
+  try { record = JSON.parse(readFileSync(join(directory, name), 'utf8')); }
+  catch { return ['identity']; }
+  if (record?.inputs && typeof record.inputs === 'object') return diffFields(record.inputs, diffSnapshot(material));
+  if (record?.identity && record.identity !== identity) return ['identity'];
+  return [];
+}
+
+function missAnnotation(type, directory, kind, identity, material) {
+  if (type !== 'execute') return {};
+  const mismatchedFields = mismatchedFieldsFor(directory, kind, identity, material);
+  return mismatchedFields.length ? { mismatchedFields } : {};
 }
 
 function isPass(report) {
@@ -197,9 +280,10 @@ export async function withVerificationEvidence(context, execute) {
   if (!/^[a-z][a-z0-9-]*$/.test(kind)) throw new Error('Invalid verification evidence kind');
   if (!runId) throw new Error('Verification evidence requires a candidate run identity');
   mkdirSync(directory, { recursive: true });
-  const identity = inputIdentity({ root, kind, environment, runId, directory });
+  const material = identityMaterial({ root, kind, environment, runId, directory });
+  const identity = sha(JSON.stringify(material));
   const file = join(directory, `${kind}-${identity}.json`);
-  const event=type=>appendFileSync(join(directory,'events.jsonl'),JSON.stringify({type,kind,identity,pid:process.pid,at:Date.now()})+'\n',{mode:0o600});
+  const event = type => appendEvidenceEvent(directory, { type, kind, identity, pid: process.pid, at: Date.now(), ...missAnnotation(type, directory, kind, identity, material) });
   const key = resolve(file);
   if (pending.has(key)) {
     const report=await pending.get(key);
@@ -231,7 +315,7 @@ export async function withVerificationEvidence(context, execute) {
     const temporary = `${file}.${randomUUID()}.tmp`;
     try {
       writeFileSync(temporary, JSON.stringify({ schema: 1, kind, identity,
-        digest: sha(JSON.stringify(report)), report }) + '\n', { flag: 'wx', mode: 0o600 });
+        digest: sha(JSON.stringify(report)), inputs: diffSnapshot(material), report }) + '\n', { flag: 'wx', mode: 0o600 });
       renameSync(temporary, file);
     } finally { rmSync(temporary, { force: true }); }
     return report;
