@@ -706,7 +706,7 @@ test('[AC:realtime-agent-v2#AC-7] start warms playback and requests mic before P
   harness.engine.start();
   await settle();
 
-  assert.deepEqual(order, ['playback.warm', 'startMic', 'playback.interrupt']);
+  assert.deepEqual(order, ['playback.warm', 'startMic', 'playback.interrupt', 'playback.dispose']);
   assert.equal(harness.engine.getSnapshot().active, false);
   assert.equal(harness.engine.getSnapshot().phase, 'error');
   assert.equal(harness.engine.getSnapshot().errorCode, 'mic');
@@ -1243,4 +1243,577 @@ test('[AC:realtime-agent-v2#AC-9] RealtimeVoiceFloatingPill and RealtimeVoiceTur
     assert.match(src, /useI18n\(\)/);
     assert.doesNotMatch(src, /[\u4e00-\u9fff]/);
   }
+});
+
+test('[AC:realtime-agent-v2#AC-7] WS audio_meta attributes binary frames, late response_done does not clobber newer turn, and playout_drained fires after drain', async () => {
+  const clock = createFakeClock();
+  const sockets: FakeWsSocket[] = [];
+  const enqueuedMeta: Array<{ responseId?: string; itemId?: string }> = [];
+  let activeResp = '';
+  let activeItem = '';
+  let bufferedSeconds = 0.25;
+  let emitOutputRms: ((rms: number) => void) | undefined;
+
+  const engine = createRealtimeVoiceEngine({
+    fetchSettings: async () => settingsResponse({ ...enabledSettings, enableWsTransport: true }),
+    startCall: async (sessionId) => ({ callId: 'call-meta', sessionId, audioFormat: 'pcm_24khz', voiceLabel: 'Lydia' }),
+    requestWsTicket: async () => ({
+      callId: 'call-meta',
+      ticket: 'tok-meta',
+      wsUrl: 'ws://127.0.0.1:9110/ws/realtime-voice?callId=call-meta&ticket=tok-meta',
+      expiresAt: '2026-12-18T12:00:00.000Z',
+      transport: 'ws',
+    }),
+    createWebSocket: (url) => {
+      const sock = new FakeWsSocket(url);
+      sockets.push(sock);
+      return sock;
+    },
+    openEvents: (url) => new FakeSource(url),
+    startMic: async () => new FakeMic(),
+    createPlayback: (opts): PlaybackQueue => {
+      emitOutputRms = opts?.onOutputRms;
+      return {
+        warm() {},
+        get bufferedSeconds() {
+          return bufferedSeconds;
+        },
+        enqueue(_samples, _rate, meta) {
+          enqueuedMeta.push(meta ?? {});
+          if (meta?.responseId) activeResp = meta.responseId;
+          if (meta?.itemId) activeItem = meta.itemId;
+          emitOutputRms?.(0.66);
+        },
+        interrupt() {
+          emitOutputRms?.(0);
+        },
+        dispose() {},
+        getPlayedMs: () => 220,
+        getActiveResponseId: () => activeResp,
+        getActiveItemId: () => activeItem,
+      };
+    },
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+  });
+
+  engine.noteSession('sess-meta');
+  await engine.loadSettings(() => true);
+  engine.start();
+  await settle();
+  sockets[0].open();
+  await settle();
+
+  const pcm = int16ToPcm16Bytes(new Int16Array([4096, -4096]));
+
+  // Turn 1 starts via caption + audio_meta + binary frame
+  sockets[0].receive(JSON.stringify({ type: 'transcript_delta', callId: 'call-meta', responseId: 'resp-1', itemId: 'item-1', delta: 'Old answer' }));
+  sockets[0].receive(JSON.stringify({ type: 'audio_meta', responseId: 'resp-1', itemId: 'item-1' }));
+  sockets[0].receive(packVoiceBinaryFrame(pcm, 'pcm_24khz', 1, VOICE_FRAME_SERVER_AUDIO_OUT).buffer.slice(0));
+  assert.deepEqual(enqueuedMeta[0], { responseId: 'resp-1', itemId: 'item-1' });
+
+  // Turn 2 starts via audio_meta + binary frame WITHOUT any Turn 2 caption yet (must use audio_meta, not old caption!)
+  sockets[0].receive(JSON.stringify({ type: 'audio_meta', responseId: 'resp-2', itemId: 'item-2' }));
+  sockets[0].receive(packVoiceBinaryFrame(pcm, 'pcm_24khz', 2, VOICE_FRAME_SERVER_AUDIO_OUT).buffer.slice(0));
+  assert.deepEqual(enqueuedMeta[1], { responseId: 'resp-2', itemId: 'item-2' });
+  assert.equal(engine.getSnapshot().phase, 'speaking');
+  assert.equal(engine.getSnapshot().outputRms, 0.66);
+
+  // Late response_done for Turn 1 arrives AFTER Turn 2 started -> MUST be ignored without wiping Turn 2!
+  sockets[0].receive(JSON.stringify({ type: 'response_done', callId: 'call-meta', responseId: 'resp-1', status: 'cancelled' }));
+  await settle();
+  assert.equal(engine.getSnapshot().phase, 'speaking');
+  assert.equal(engine.getSnapshot().outputRms, 0.66);
+  assert.equal(sockets[0].sent.length, 0, 'stale response_done must not emit playout_drained');
+
+  // Late binary frame tagged with superseded resp-1 MUST be dropped
+  sockets[0].receive(JSON.stringify({ type: 'audio_meta', responseId: 'resp-1', itemId: 'item-1' }));
+  sockets[0].receive(packVoiceBinaryFrame(pcm, 'pcm_24khz', 3, VOICE_FRAME_SERVER_AUDIO_OUT).buffer.slice(0));
+  assert.equal(enqueuedMeta.length, 2);
+
+  // Matching response_done for Turn 2 finishes Turn 2 and sends playout_drained after 250ms buffered audio drains
+  sockets[0].receive(JSON.stringify({ type: 'response_done', callId: 'call-meta', responseId: 'resp-2', status: 'completed' }));
+  await settle();
+  assert.equal(engine.getSnapshot().phase, 'listening');
+  assert.equal(engine.getSnapshot().outputRms, 0);
+  assert.equal(sockets[0].sent.length, 0, 'playout_drained waits for bufferedSeconds drain');
+
+  await clock.advance(250);
+  assert.equal(sockets[0].sent.length, 1);
+  assert.deepEqual(JSON.parse(sockets[0].sent[0] as string), {
+    type: 'control',
+    action: 'playout_drained',
+    responseId: 'resp-2',
+  });
+  engine.dispose();
+});
+
+test('[AC:realtime-agent-v2#AC-7] pagehide during start, hangup playback AudioContext disposal+rebuild, and fatal vs recoverable upstream errors', async () => {
+  // 1) pagehide during start() before callId exists: bumps generation, disposes playback, resets UI, stops late mic & call
+  let resolveMic!: (mic: FakeMic) => void;
+  const startPlaybackEvents: string[] = [];
+  const keepaliveDuringStart: Array<{ sessionId: string; callId: string }> = [];
+  const startCallsDuringPagehide: string[] = [];
+
+  const startingHarness = setup({
+    createPlayback: () => ({
+      warm() {
+        startPlaybackEvents.push('warm');
+      },
+      enqueue() {},
+      interrupt() {
+        startPlaybackEvents.push('interrupt');
+      },
+      dispose() {
+        startPlaybackEvents.push('dispose');
+      },
+    }),
+    startMic: () => new Promise<FakeMic>((resolve) => {
+      resolveMic = resolve;
+    }),
+    startCall: async (sessionId) => {
+      startCallsDuringPagehide.push(sessionId);
+      return { callId: 'late-call', sessionId, audioFormat: 'pcm_24khz', voiceLabel: 'Lydia' };
+    },
+    keepaliveHangup: (sessionId, callId) => {
+      keepaliveDuringStart.push({ sessionId, callId });
+    },
+  });
+
+  startingHarness.engine.noteSession('sess-starting');
+  await startingHarness.engine.loadSettings(() => true);
+  startingHarness.engine.start();
+  assert.equal(startingHarness.engine.getSnapshot().starting, true);
+  assert.equal(startingHarness.engine.getSnapshot().active, true);
+
+  startingHarness.engine.handlePageHide();
+  assert.deepEqual(startPlaybackEvents, ['warm', 'interrupt', 'dispose']);
+  assert.equal(startingHarness.engine.getSnapshot().active, false);
+  assert.equal(startingHarness.engine.getSnapshot().starting, false);
+  assert.equal(startingHarness.engine.getSnapshot().phase, 'idle');
+  assert.equal(keepaliveDuringStart.length, 0);
+
+  // Late mic resolves after pagehide -> must immediately stop without starting a server call
+  const lateMic = new FakeMic();
+  resolveMic(lateMic);
+  await settle();
+  assert.equal(lateMic.stopped, true);
+  assert.equal(startCallsDuringPagehide.length, 0);
+  assert.equal(startingHarness.engine.getSnapshot().active, false);
+
+  // Also cover pagehide while startCall() is in-flight (mic already live, callId not yet returned)
+  let resolveStartCall!: (res: { callId: string; sessionId: string; audioFormat: 'pcm_24khz'; voiceLabel: string }) => void;
+  const midStartHarness = setup({
+    startCall: () => new Promise((resolve) => {
+      resolveStartCall = resolve;
+    }),
+  });
+  midStartHarness.engine.noteSession('sess-mid');
+  await midStartHarness.engine.loadSettings(() => true);
+  midStartHarness.engine.start();
+  await settle();
+  assert.equal(midStartHarness.mics.length, 1);
+  assert.equal(midStartHarness.mics[0].stopped, false);
+
+  midStartHarness.engine.handlePageHide();
+  assert.equal(midStartHarness.mics[0].stopped, true);
+  assert.equal(midStartHarness.playback.disposed, true);
+  assert.equal(midStartHarness.engine.getSnapshot().active, false);
+
+  resolveStartCall({ callId: 'call-orphan', sessionId: 'sess-mid', audioFormat: 'pcm_24khz', voiceLabel: 'Lydia' });
+  await settle();
+  assert.deepEqual(midStartHarness.stops, ['sess-mid:call-orphan']);
+
+  // 2) Ordinary hangup() disposes playback AudioContext immediately (not deferred to unmount), and next start() rebuilds cleanly
+  const playbackInstances: Array<{ warmed: number; interrupted: number; disposed: number; enqueued: number }> = [];
+  const hangupHarness = setup({
+    createPlayback: () => {
+      const rec = { warmed: 0, interrupted: 0, disposed: 0, enqueued: 0 };
+      playbackInstances.push(rec);
+      return {
+        warm() { rec.warmed += 1; },
+        enqueue() { rec.enqueued += 1; },
+        interrupt() { rec.interrupted += 1; },
+        dispose() { rec.disposed += 1; },
+      };
+    },
+  });
+  await boot(hangupHarness);
+  assert.equal(playbackInstances.length, 1);
+  assert.equal(playbackInstances[0].warmed, 1);
+  assert.equal(playbackInstances[0].disposed, 0);
+
+  hangupHarness.engine.hangup();
+  await settle();
+  assert.equal(playbackInstances[0].interrupted, 1);
+  assert.equal(playbackInstances[0].disposed, 1, 'ordinary hangup must dispose playback AudioContext immediately');
+
+  // Next start() creates a fresh playback instance and plays audio normally
+  hangupHarness.engine.start();
+  await settle();
+  assert.equal(playbackInstances.length, 2, 'next start must rebuild playback queue');
+  assert.equal(playbackInstances[1].warmed, 1);
+  assert.equal(playbackInstances[1].disposed, 0);
+  hangupHarness.events[1]?.emit({ type: 'audio_delta', callId: 'call-1', responseId: 'r2', itemId: 'i2', delta: 'AAAA', audioFormat: 'pcm_24khz' });
+  assert.equal(playbackInstances[1].enqueued, 1);
+  hangupHarness.engine.dispose();
+
+  // 3) Upstream recoverable vs fatal error: recoverable keeps mic/stream alive; fatal stops mic/stream/playback immediately
+  const errHarness = setup();
+  await boot(errHarness);
+  errHarness.events[0]?.emit({ type: 'voice_state', callId: 'call-1', phase: 'listening' });
+  errHarness.events[0]?.emit({ type: 'error', callId: 'call-1', message: 'Temporary rate limit', recoverable: true });
+  await settle();
+  assert.equal(errHarness.engine.getSnapshot().active, true, 'recoverable error must keep call active');
+  assert.equal(errHarness.engine.getSnapshot().phase, 'listening');
+  assert.equal(errHarness.engine.getSnapshot().errorDetail, 'Temporary rate limit');
+  assert.equal(errHarness.mics[0]?.stopped, false, 'recoverable error must not stop mic');
+  assert.equal(errHarness.events[0]?.closed, false);
+  assert.equal(errHarness.playback.disposed, false);
+
+  // Explicit recoverable: false terminates immediately even without voice_state: closed
+  errHarness.events[0]?.emit({ type: 'error', callId: 'call-1', message: 'Upstream fatal failure', recoverable: false });
+  await settle();
+  assert.equal(errHarness.engine.getSnapshot().active, false);
+  assert.equal(errHarness.engine.getSnapshot().phase, 'error');
+  assert.equal(errHarness.engine.getSnapshot().errorCode, 'call');
+  assert.equal(errHarness.engine.getSnapshot().errorDetail, 'Upstream fatal failure');
+  assert.equal(errHarness.mics[0]?.stopped, true, 'fatal error must immediately stop mic');
+  assert.equal(errHarness.events[0]?.closed, true, 'fatal error must immediately close transport');
+  assert.equal(errHarness.playback.disposed, true, 'fatal error must dispose playback');
+
+  // Connection-terminating error message without recoverable flag also terminates immediately
+  const connErrHarness = setup();
+  await boot(connErrHarness);
+  connErrHarness.events[0]?.emit({ type: 'error', callId: 'call-1', message: 'Realtime voice WebSocket connection error' });
+  await settle();
+  assert.equal(connErrHarness.engine.getSnapshot().active, false);
+  assert.equal(connErrHarness.engine.getSnapshot().phase, 'error');
+  assert.equal(connErrHarness.mics[0]?.stopped, true);
+  assert.equal(connErrHarness.events[0]?.closed, true);
+  assert.equal(connErrHarness.playback.disposed, true);
+});
+
+test('[AC:realtime-agent-v2#AC-7] PlayPanel and LiteWorkspace sync voice context only after confirmed send/upload success with secret redaction', async () => {
+  // Lightweight hook runner + loader for PlayPanel.tsx and LiteWorkspace.tsx exports
+  let cursor = 0;
+  const slots: unknown[] = [];
+  const pendingEffects: Array<() => void> = [];
+  const reactStub = {
+    ...React,
+    useRef<T>(current: T) {
+      const idx = cursor++;
+      if (!(idx in slots)) slots[idx] = { current };
+      return slots[idx];
+    },
+    useState<T>(initial: T | (() => T)) {
+      const idx = cursor++;
+      if (!(idx in slots)) slots[idx] = typeof initial === 'function' ? (initial as () => T)() : initial;
+      const set = (next: T | ((prev: T) => T)) => {
+        slots[idx] = typeof next === 'function' ? (next as (prev: T) => T)(slots[idx] as T) : next;
+      };
+      return [slots[idx], set];
+    },
+    useEffect(effect: () => void | (() => void), deps?: readonly unknown[]) {
+      const idx = cursor++;
+      const prev = slots[idx] as { deps?: readonly unknown[] } | undefined;
+      const same = Boolean(prev?.deps && deps && prev.deps.length === deps.length && prev.deps.every((v, i) => Object.is(v, deps[i])));
+      if (!same) {
+        slots[idx] = { deps };
+        pendingEffects.push(() => { effect(); });
+      }
+    },
+  };
+  const runHook = <T>(fn: () => T): T => {
+    cursor = 0;
+    const out = fn();
+    while (pendingEffects.length > 0) pendingEffects.shift()?.();
+    return out;
+  };
+  const resetHook = () => {
+    cursor = 0;
+    slots.length = 0;
+    pendingEffects.length = 0;
+  };
+
+  const liteDraftMod = await import('../lib/lite-media-draft.ts');
+  const loadIsolated = (file: string): Record<string, unknown> => {
+    const mod = { exports: {} as Record<string, unknown> };
+    const compiled = ts.transpileModule(readFileSync(file, 'utf8'), { fileName: file, compilerOptions: jsx }).outputText;
+    const req = (id: string): unknown => {
+      if (id === 'react') return reactStub;
+      if (id === 'react-dom') return { createPortal: (node: unknown) => node };
+      if (id === 'react/jsx-runtime' || id === 'react/jsx-dev-runtime') return nodeRequire(id);
+      if (id === '@/lib/lite-media-draft') return liteDraftMod;
+      if (id === '@/lib/i18n') return { useI18n: () => ({ t: (k: string) => k, locale: 'en' }) };
+      return new Proxy({}, { get: (_target, prop) => (prop === '__esModule' ? true : () => null) });
+    };
+    new Function('require', 'module', 'exports', compiled)(req, mod, mod.exports);
+    return mod.exports;
+  };
+
+  const playMod = loadIsolated(join(here, 'PlayPanel.tsx')) as {
+    summarizePlayTextSend: (text: string, ids: readonly string[], labels: Record<string, string>, images?: number) => string;
+    summarizePlayFiles: (files: readonly File[]) => string;
+    summarizePlayUrl: (url: string) => string;
+    runPlayFileUploadWithVoiceSync: (args: {
+      files: readonly File[];
+      sessionId: string | null;
+      voice?: Pick<RealtimeVoiceController, 'active' | 'activeSessionId' | 'syncContext'> | null;
+      upload: (files: File[]) => Promise<boolean | undefined>;
+    }) => Promise<boolean>;
+    usePlayVoiceSync: (input: {
+      chat: {
+        composerUnavailable: boolean;
+        playInput: string;
+        imageUrlInput: string;
+        playStatus: { text: string; ok?: boolean; err?: boolean };
+        sessionMessages: readonly unknown[];
+        pendingAttachmentIds: readonly string[];
+        attachmentLabels: Record<string, string>;
+        pendingImageAssetIds: readonly string[];
+        sendPlayMessage: () => Promise<void>;
+        handleFileUpload: (files: FileList | File[]) => Promise<boolean | undefined>;
+        handleUrlFetch: () => Promise<void>;
+      };
+      voiceRef: { current: Pick<RealtimeVoiceController, 'active' | 'activeSessionId' | 'syncContext'> | null };
+      selectedSessionId: string | null;
+      chatRunning: boolean;
+      steerDisabled: boolean;
+    }) => {
+      sendPlayMessageWithVoice: () => void;
+      uploadFilesWithVoice: (files: FileList | File[]) => void;
+      fetchUrlWithVoice: () => void;
+    };
+  };
+
+  // 1) PlayPanel file upload: canceled (false) and failed (false / reject) NEVER sync; success (true) syncs AFTER upload resolves
+  const syncedPlay: string[] = [];
+  const activePlayVoice = {
+    active: true,
+    activeSessionId: 'sess-play',
+    syncContext: async (text: string) => { syncedPlay.push(text); },
+  };
+  const logFile = { name: 'server-api_key=leak123.log', type: 'text/plain' } as File;
+
+  assert.equal(
+    await playMod.runPlayFileUploadWithVoiceSync({
+      files: [logFile],
+      sessionId: 'sess-play',
+      voice: activePlayVoice,
+      upload: async () => false, // canceled or failed
+    }),
+    false,
+  );
+  assert.equal(syncedPlay.length, 0, 'canceled/failed upload must not sync voice context');
+
+  assert.equal(
+    await playMod.runPlayFileUploadWithVoiceSync({
+      files: [logFile],
+      sessionId: 'sess-play',
+      voice: activePlayVoice,
+      upload: async () => { throw new Error('network_reset'); },
+    }),
+    false,
+  );
+  assert.equal(syncedPlay.length, 0, 'throwing upload must not sync voice context');
+
+  let releaseUpload!: (ok: boolean) => void;
+  const uploadRun = playMod.runPlayFileUploadWithVoiceSync({
+    files: [logFile],
+    sessionId: 'sess-play',
+    voice: activePlayVoice,
+    upload: () => new Promise<boolean>((resolve) => { releaseUpload = resolve; }),
+  });
+  await settle();
+  assert.equal(syncedPlay.length, 0, 'must not sync before upload completes');
+  releaseUpload(true);
+  assert.equal(await uploadRun, true);
+  assert.equal(syncedPlay.length, 1);
+  assert.ok(syncedPlay[0].startsWith('[chat-sync] '));
+  assert.equal(syncedPlay[0].includes('leak123'), false);
+
+  // 2) PlayPanel message send + URL fetch via usePlayVoiceSync: failure never syncs, success syncs redacted [chat-sync]
+  resetHook();
+  syncedPlay.length = 0;
+  let playStatus: { text: string; ok?: boolean; err?: boolean } = { text: '' };
+  let playMessages: unknown[] = [];
+  let playAttachments: string[] = [];
+  let releaseSend!: () => void;
+  let sendShouldFail = true;
+  const makePlayInput = () => ({
+    chat: {
+      composerUnavailable: false,
+      playInput: 'Check OPENAI_API_KEY=sk-proj-playSecret999 and Bearer bearerTok888\n\n[file: prod.log]\n```\n2026-12-18 ERROR worker startup failed\npassword=dbPass777\napi_key=playKey666\ntoken=playTok555\n' + 'info: verbose log context line\n'.repeat(4) + 'RAW_PLAY_LOG_TAIL_SENTINEL\n```',
+      imageUrlInput: 'https://user:urlPass555@files.example.test/a.png?token=urlSecret444',
+      playStatus,
+      sessionMessages: playMessages,
+      pendingAttachmentIds: playAttachments,
+      attachmentLabels: {},
+      pendingImageAssetIds: [],
+      sendPlayMessage: () => new Promise<void>((resolve) => {
+        releaseSend = () => {
+          playStatus = sendShouldFail ? { text: 'send failed', err: true } : { text: 'sent', ok: true, err: false };
+          if (!sendShouldFail) playMessages = [...playMessages, { id: 'm1' }];
+          resolve();
+        };
+      }),
+      handleFileUpload: async () => false,
+      handleUrlFetch: async () => {
+        playStatus = sendShouldFail ? { text: 'upload canceled' } : { text: 'added', ok: true, err: false };
+        if (!sendShouldFail) playAttachments = [...playAttachments, 'att-1'];
+      },
+    },
+    voiceRef: { current: activePlayVoice },
+    selectedSessionId: 'sess-play',
+    chatRunning: false,
+    steerDisabled: false,
+  });
+
+  let playHandlers = runHook(() => playMod.usePlayVoiceSync(makePlayInput()));
+  playHandlers.sendPlayMessageWithVoice();
+  assert.equal(syncedPlay.length, 0, 'must not sync before sendPlayMessage finishes');
+  releaseSend();
+  await settle();
+  playHandlers = runHook(() => playMod.usePlayVoiceSync(makePlayInput()));
+  assert.equal(syncedPlay.length, 0, 'failed sendPlayMessage must not sync voice context');
+
+  // Canceled URL fetch must not sync
+  playHandlers.fetchUrlWithVoice();
+  await settle();
+  playHandlers = runHook(() => playMod.usePlayVoiceSync(makePlayInput()));
+  assert.equal(syncedPlay.length, 0, 'canceled URL fetch must not sync voice context');
+
+  // Confirmed sendPlayMessage + URL fetch sync with redaction & [chat-sync] prefix
+  sendShouldFail = false;
+  playHandlers.sendPlayMessageWithVoice();
+  assert.equal(syncedPlay.length, 0, 'still must wait for sendPlayMessage confirmation');
+  releaseSend();
+  await settle();
+  playHandlers = runHook(() => playMod.usePlayVoiceSync(makePlayInput()));
+  assert.equal(syncedPlay.length, 1);
+  assert.ok(syncedPlay[0].startsWith('[chat-sync] '));
+  assert.equal(syncedPlay[0].includes('sk-proj-playSecret999'), false);
+  assert.equal(syncedPlay[0].includes('bearerTok888'), false);
+  assert.equal(syncedPlay[0].includes('dbPass777'), false);
+  assert.equal(syncedPlay[0].includes('playKey666'), false);
+  assert.equal(syncedPlay[0].includes('playTok555'), false);
+  assert.equal(syncedPlay[0].includes('RAW_PLAY_LOG_TAIL_SENTINEL'), false);
+  assert.ok(syncedPlay[0].includes('prod.log'));
+  assert.ok(syncedPlay[0].includes('password=[REDACTED]'));
+
+  playHandlers.fetchUrlWithVoice();
+  await settle();
+  runHook(() => playMod.usePlayVoiceSync(makePlayInput()));
+  assert.equal(syncedPlay.length, 2);
+  assert.ok(syncedPlay[1].startsWith('[chat-sync] '));
+  assert.equal(syncedPlay[1].includes('urlPass555'), false);
+  assert.equal(syncedPlay[1].includes('urlSecret444'), false);
+
+  // 3) LiteWorkspace useLiteVoiceSubmit: failed/canceled upload never syncs; confirmed send syncs redacted [chat-sync]
+  const liteMod = loadIsolated(join(here, 'lite/LiteWorkspace.tsx')) as {
+    useLiteVoiceSubmit: (
+      workspace: {
+        selectedSessionId: string | null;
+        selectionKey: number;
+        statusBanner: string | null;
+        draftToken: unknown;
+        isBusy: boolean;
+        liveStream: { generation: number };
+        messages: readonly unknown[];
+        sendPrompt: (payload: { text: string; images: readonly { name: string }[] }) => Promise<void>;
+      },
+      voice: Pick<RealtimeVoiceController, 'active' | 'activeSessionId' | 'syncContext'>,
+    ) => (payload: { text: string; images: readonly { name: string }[] }) => Promise<void>;
+  };
+
+  resetHook();
+  const syncedLite: string[] = [];
+  const liteVoice = {
+    active: true,
+    activeSessionId: 'sess-lite',
+    syncContext: async (text: string) => { syncedLite.push(text); },
+  };
+  let liteBanner: string | null = null;
+  let liteDraftToken: unknown = null;
+  let liteMessages: Array<{ id: string }> = [];
+  let liteGen = 1;
+  let liteOutcome: 'fail' | 'cancel' | 'ok' = 'fail';
+  let releaseLitePrompt!: () => void;
+
+  const makeLiteWorkspace = () => ({
+    selectedSessionId: 'sess-lite',
+    selectionKey: 1,
+    statusBanner: liteBanner,
+    draftToken: liteDraftToken,
+    isBusy: false,
+    liveStream: { generation: liteGen },
+    messages: liteMessages,
+    sendPrompt: () => new Promise<void>((resolve) => {
+      releaseLitePrompt = () => {
+        if (liteOutcome === 'fail') {
+          liteBanner = 'Image upload failed';
+          liteDraftToken = { id: 1 };
+        } else if (liteOutcome === 'cancel') {
+          liteBanner = null;
+          liteGen += 2;
+        } else {
+          liteBanner = null;
+          liteMessages = [...liteMessages, { id: 'msg-persisted-1' }];
+        }
+        resolve();
+      };
+    }),
+  });
+
+  const sensitivePayload = {
+    text: liteDraftMod.formatLiteSubmitWithTextFiles(
+      'Check token=liteTokSecret123',
+      [{
+        id: 'tf-1',
+        name: 'error.log',
+        content: '2026-12-18 ERROR auth middleware failed\nBearer secretJwt99999\napi_key=sk-liteKey88888888\npassword=litePass777\n' + 'debug: verbose request dump line\n'.repeat(4) + 'RAW_LITE_LOG_BODY_SENTINEL',
+        sizeBytes: 400,
+        truncated: false,
+      }],
+    ),
+    images: [{ name: 'shot.png' }],
+  };
+
+  let submitLite = runHook(() => liteMod.useLiteVoiceSubmit(makeLiteWorkspace(), liteVoice));
+
+  // Case A: upload failure -> no voice sync
+  const failRun = submitLite(sensitivePayload);
+  assert.equal(syncedLite.length, 0, 'must not sync before sendPrompt resolves');
+  releaseLitePrompt();
+  await failRun;
+  submitLite = runHook(() => liteMod.useLiteVoiceSubmit(makeLiteWorkspace(), liteVoice));
+  assert.equal(syncedLite.length, 0, 'failed Lite upload/send must not sync voice context');
+
+  // Case B: canceled before post -> no voice sync
+  liteOutcome = 'cancel';
+  liteBanner = null;
+  const cancelRun = submitLite(sensitivePayload);
+  releaseLitePrompt();
+  await cancelRun;
+  submitLite = runHook(() => liteMod.useLiteVoiceSubmit(makeLiteWorkspace(), liteVoice));
+  assert.equal(syncedLite.length, 0, 'canceled Lite upload/send must not sync voice context');
+
+  // Case C: confirmed success -> syncs sanitized [chat-sync] summary
+  liteOutcome = 'ok';
+  const okRun = submitLite(sensitivePayload);
+  assert.equal(syncedLite.length, 0, 'must wait for sendPrompt confirmation');
+  releaseLitePrompt();
+  await okRun;
+  runHook(() => liteMod.useLiteVoiceSubmit(makeLiteWorkspace(), liteVoice));
+  assert.equal(syncedLite.length, 1);
+  assert.ok(syncedLite[0].startsWith('[chat-sync] '));
+  assert.ok(syncedLite[0].includes('error.log'));
+  assert.ok(syncedLite[0].includes('shot.png'));
+  assert.equal(syncedLite[0].includes('liteTokSecret123'), false);
+  assert.equal(syncedLite[0].includes('secretJwt99999'), false);
+  assert.equal(syncedLite[0].includes('sk-liteKey88888888'), false);
+  assert.equal(syncedLite[0].includes('litePass777'), false);
+  assert.equal(syncedLite[0].includes('RAW_LITE_LOG_BODY_SENTINEL'), false);
 });

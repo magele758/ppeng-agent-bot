@@ -14,8 +14,28 @@ export const LITE_MAX_TEXT_FILES_PER_MESSAGE = 4;
 export const LITE_MAX_TEXT_FILE_CHARS = 8_000;
 
 const ALLOWED_TEXT_MIMES = new Set<string>(['text/plain', 'text/markdown', 'application/json']);
+export const VOICE_SYNC_PREFIX = '[chat-sync]';
 const VOICE_SYNC_MAX_CHARS = 500;
+const VOICE_FILE_EXCERPT_MAX_CHARS = 80;
 const EMBEDDED_FILE_RE = /\[file:\s*([^\]]+)\]/g;
+const EMBEDDED_FENCED_FILE_RE = /\[file:\s*([^\]]+)\]\r?\n(```|~~~~)[^\r\n]*\r?\n(?:([\s\S]*?)\r?\n)?\2[ \t]*(?=\r?\n|$)/g;
+
+const VOICE_SYNC_REDACTION_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/gi, '[REDACTED_KEY]'],
+  [/(\b[a-z][a-z0-9+.-]*:\/\/[^/\s:@?#]*:)(?!\[REDACTED\]@)([^/\s@?#]+)@/gi, '$1[REDACTED]@'],
+  [
+    /([?&](?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|client[_-]?secret|secret[_-]?key|access[_-]?key|token|secret|password|passwd|pwd|key|signature|sig|auth)=)(?!\[REDACTED\])([^&#\s"'`<>)]+)/gi,
+    '$1[REDACTED]',
+  ],
+  [/\b(Bearer|Basic)[ \t]+(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{4,}/gi, '$1 [REDACTED]'],
+  [
+    /(?<![\w-])([\w-]*(?:api[_-]?key|access[_-]?key|secret[_-]?key|client[_-]?secret|auth[_-]?token|access[_-]?token|refresh[_-]?token|id[_-]?token|private[_-]?key|secret|token|password|passwd|pwd)["']?[ \t]*[:=][ \t]*)(?!\[REDACTED(?:_KEY)?\])(?:"(?:\\.|[^"\r\n])*"|'(?:\\.|[^'\r\n])*'|[^\s,;"'}`)\]]+)/gi,
+    '$1[REDACTED]',
+  ],
+  [/(?<![A-Za-z0-9])(?:sk|rk|pk)[-_](?:(?:proj|live|test|ant-api[0-9]*)[-_])?[A-Za-z0-9_-]{6,}(?![A-Za-z0-9_-])/g, '[REDACTED]'],
+  [/(?<![A-Za-z0-9])(?:github_pat_[A-Za-z0-9_]{6,}|gh[pousr]_[A-Za-z0-9_]{6,}|AIza[0-9A-Za-z_-]{8,}|xox[baprs]-[A-Za-z0-9-]{6,}|AKIA[0-9A-Z]{8,})(?![A-Za-z0-9_-])/g, '[REDACTED]'],
+  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[REDACTED]'],
+];
 
 export interface LitePendingTextFile {
   id: string;
@@ -199,27 +219,70 @@ export function formatLiteSubmitWithTextFiles(
   return [trimmed, ...blocks].join('\n\n');
 }
 
+interface VoiceFileSummaryInput {
+  name: string;
+  content?: string;
+}
+
+export function redactVoiceSyncText(text: string): string {
+  let out = text;
+  for (const [pattern, replacement] of VOICE_SYNC_REDACTION_RULES) {
+    out = out.replace(pattern, replacement);
+  }
+  return out;
+}
+
+function sanitizeVoiceLabel(text: string): string {
+  return normalizeVoiceText(redactVoiceSyncText(text));
+}
+
 function namedList(items: readonly { name: string }[]): string {
-  return items.map((item) => item.name.trim()).filter(Boolean).join(', ');
+  return items.map((item) => sanitizeVoiceLabel(item.name)).filter(Boolean).join(', ');
 }
 
-function formatAttachmentTag(kind: 'images' | 'files', items: readonly { name: string }[]): string {
-  if (items.length === 0) return '';
-  const names = namedList(items);
-  if (!names) return `[${kind} (${items.length})]`;
-  return `[${kind} (${items.length}): ${names}]`;
+function voiceFileExcerpt(content?: string): string {
+  return clipSummaryText(sanitizeVoiceLabel(content ?? ''), VOICE_FILE_EXCERPT_MAX_CHARS);
 }
 
-function embeddedFileNames(text: string): Array<{ name: string }> {
+function formatVoiceFileEntry(file: VoiceFileSummaryInput): string {
+  const name = sanitizeVoiceLabel(file.name);
+  const excerpt = voiceFileExcerpt(file.content);
+  if (!name) return excerpt;
+  return excerpt ? `${name}: ${excerpt}` : name;
+}
+
+function formatVoiceFileList(items: readonly VoiceFileSummaryInput[]): string {
+  return items.map(formatVoiceFileEntry).filter(Boolean).join('; ');
+}
+
+function formatTaggedMeta(kind: 'images' | 'files', count: number, detail: string): string {
+  if (count === 0) return '';
+  if (!detail) return `[${kind} (${count})]`;
+  return `[${kind} (${count}): ${detail}]`;
+}
+
+function extractFencedFiles(text: string): VoiceFileSummaryInput[] {
+  return Array.from(text.matchAll(EMBEDDED_FENCED_FILE_RE), (match) => ({
+    name: match[1] ?? '',
+    content: match[3] ?? '',
+  }));
+}
+
+function stripFencedFiles(text: string): string {
+  return text.replace(EMBEDDED_FENCED_FILE_RE, ' ');
+}
+
+function embeddedFileNames(text: string): VoiceFileSummaryInput[] {
   return Array.from(text.matchAll(EMBEDDED_FILE_RE), (match) => ({ name: match[1] ?? '' }));
 }
 
 function resolvedVoiceTextFiles(
-  text: string,
+  strippedProse: string,
+  fencedFiles: readonly VoiceFileSummaryInput[],
   textFiles?: readonly LitePendingTextFile[],
-): readonly { name: string }[] {
+): readonly VoiceFileSummaryInput[] {
   if (textFiles !== undefined) return textFiles;
-  return embeddedFileNames(text);
+  return [...fencedFiles, ...embeddedFileNames(strippedProse)];
 }
 
 function clipSummaryText(text: string, maxChars: number): string {
@@ -232,20 +295,38 @@ function normalizeVoiceText(text: string): string {
   return text.trim().replace(/\s+/g, ' ');
 }
 
+export function formatVoiceSyncSummary(text: string, maxChars = VOICE_SYNC_MAX_CHARS): string {
+  const cleaned = sanitizeVoiceLabel(text);
+  if (!cleaned) return '';
+  return clipSummaryText(`${VOICE_SYNC_PREFIX} ${cleaned}`, maxChars);
+}
+
+function joinVoiceBodyAndMeta(body: string, meta: string, budget: number): string {
+  if (!body) return clipSummaryText(meta, budget);
+  if (!meta) return clipSummaryText(body, budget);
+  const clippedMeta = clipSummaryText(meta, Math.floor(budget / 2));
+  const bodyBudget = Math.max(0, budget - clippedMeta.length - 1);
+  return `${clipSummaryText(body, bodyBudget)} ${clippedMeta}`;
+}
+
+function prefixVoiceSummary(content: string, maxChars: number): string {
+  if (!content) return '';
+  return clipSummaryText(`${VOICE_SYNC_PREFIX} ${content}`, maxChars);
+}
+
 export function summarizeLitePayloadForVoice(payload: {
   text: string;
   images: readonly { name: string }[];
   textFiles?: readonly LitePendingTextFile[];
 }): string {
-  const textFiles = resolvedVoiceTextFiles(payload.text, payload.textFiles);
+  const fencedFiles = extractFencedFiles(payload.text);
+  const prose = stripFencedFiles(payload.text);
+  const textFiles = resolvedVoiceTextFiles(prose, fencedFiles, payload.textFiles);
   const meta = [
-    formatAttachmentTag('images', payload.images),
-    formatAttachmentTag('files', textFiles),
+    formatTaggedMeta('images', payload.images.length, namedList(payload.images)),
+    formatTaggedMeta('files', textFiles.length, formatVoiceFileList(textFiles)),
   ].filter(Boolean).join(' ');
-  const body = normalizeVoiceText(payload.text);
-  if (!body) return clipSummaryText(meta, VOICE_SYNC_MAX_CHARS);
-  if (!meta) return clipSummaryText(body, VOICE_SYNC_MAX_CHARS);
-  const clippedMeta = clipSummaryText(meta, Math.floor(VOICE_SYNC_MAX_CHARS / 2));
-  const bodyBudget = VOICE_SYNC_MAX_CHARS - clippedMeta.length - 1;
-  return `${clipSummaryText(body, bodyBudget)} ${clippedMeta}`;
+  const body = sanitizeVoiceLabel(prose);
+  const budget = VOICE_SYNC_MAX_CHARS - VOICE_SYNC_PREFIX.length - 1;
+  return prefixVoiceSummary(joinVoiceBodyAndMeta(body, meta, budget), VOICE_SYNC_MAX_CHARS);
 }

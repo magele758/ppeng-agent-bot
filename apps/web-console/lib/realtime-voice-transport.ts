@@ -37,6 +37,7 @@ const SSE_DATA_EVENT_NAMES = [
   'message',
   'voice_state',
   'audio_delta',
+  'audio_meta',
   'transcript_delta',
   'transcript_done',
   'user_transcript_placeholder',
@@ -81,6 +82,8 @@ export interface RealtimeVoiceBinaryAudioChunk {
   sampleRate: number;
   format: RealtimeVoiceAudioFormat;
   seq: number;
+  responseId?: string;
+  itemId?: string;
 }
 
 export interface RealtimeVoiceTransportDeps {
@@ -147,6 +150,22 @@ interface ResolvedDeps {
 interface TimedAbortHandle {
   signal: AbortSignal | undefined;
   cleanup: () => void;
+}
+
+type WsAttemptOutcome = 'connected' | 'server_http_sse' | 'failed' | 'cancelled';
+
+interface WsAttemptHandle {
+  readonly signal: AbortSignal | undefined;
+  isAborted(): boolean;
+  isCancelled(): boolean;
+  onAbort(listener: () => void): () => void;
+  cancel(): void;
+  cleanup(): void;
+}
+
+interface BinaryAudioMeta {
+  responseId: string;
+  itemId: string;
 }
 
 interface BlobLike {
@@ -295,19 +314,41 @@ function encodeHttpAudio(pcm16: Int16Array, format: RealtimeVoiceAudioFormat): s
   return int16ToBase64(pcm16);
 }
 
+function asString(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
 function buildBinaryFallbackEvent(
   callId: string,
   payload: Uint8Array,
   audioFormat: RealtimeVoiceAudioFormat,
+  meta: BinaryAudioMeta,
 ): RealtimeVoiceSseEvent {
   return {
     type: 'audio_delta',
     callId,
-    responseId: '',
-    itemId: '',
+    responseId: meta.responseId,
+    itemId: meta.itemId,
     delta: bytesToBase64(payload),
     audioFormat,
   };
+}
+
+function buildBinaryAudioChunk(
+  decoded: { samples: Float32Array<ArrayBuffer>; sampleRate: number },
+  format: RealtimeVoiceAudioFormat,
+  seq: number,
+  meta: BinaryAudioMeta,
+): RealtimeVoiceBinaryAudioChunk {
+  const chunk: RealtimeVoiceBinaryAudioChunk = {
+    samples: decoded.samples,
+    sampleRate: decoded.sampleRate,
+    format,
+    seq,
+  };
+  if (meta.responseId) chunk.responseId = meta.responseId;
+  if (meta.itemId) chunk.itemId = meta.itemId;
+  return chunk;
 }
 
 function detachSocketHandlers(socket: RealtimeVoiceSocketLike): void {
@@ -350,6 +391,112 @@ function createFallbackTimeoutSignal(
     signal: controller.signal,
     cleanup: () => clearTimer(handle),
   };
+}
+
+function createAbortController(): AbortController | null {
+  return typeof AbortController === 'function' ? new AbortController() : null;
+}
+
+function flushListeners(listeners: Set<() => void>): void {
+  const snapshot = [...listeners];
+  listeners.clear();
+  for (const listener of snapshot) listener();
+}
+
+function abortQuietly(controller: AbortController | null, reason: Error): void {
+  if (!controller || controller.signal.aborted) return;
+  controller.abort(reason);
+}
+
+function createWsAttemptHandle(
+  timeoutMs: number,
+  setTimer: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>,
+  clearTimer: (handle: ReturnType<typeof setTimeout>) => void,
+): WsAttemptHandle {
+  const controller = createAbortController();
+  const listeners = new Set<() => void>();
+  let done = false;
+  let aborted = false;
+  let cancelled = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const disarmTimer = (): void => {
+    if (timer === null) return;
+    const handle = timer;
+    timer = null;
+    clearTimer(handle);
+  };
+
+  const triggerAbort = (isCancel: boolean, message: string): void => {
+    if (done || aborted) return;
+    aborted = true;
+    cancelled = isCancel;
+    disarmTimer();
+    abortQuietly(controller, new Error(message));
+    flushListeners(listeners);
+  };
+
+  timer = setTimer(() => triggerAbort(false, 'WS connect timed out'), timeoutMs);
+
+  return {
+    signal: controller?.signal,
+    isAborted: () => aborted,
+    isCancelled: () => cancelled,
+    onAbort: (listener: () => void): (() => void) => {
+      if (aborted) {
+        listener();
+        return noop;
+      }
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    cancel: () => triggerAbort(true, 'WS connect cancelled'),
+    cleanup: () => {
+      done = true;
+      disarmTimer();
+      listeners.clear();
+    },
+  };
+}
+
+function invokeTicketRequest(
+  requestWsTicket: typeof requestRealtimeVoiceWsTicket,
+  sessionId: string,
+  callId: string,
+  signal: AbortSignal | undefined,
+): Promise<RealtimeVoiceWsTicket> {
+  try {
+    return Promise.resolve(requestWsTicket(sessionId, callId, signal ? { signal } : undefined));
+  } catch (err) {
+    return Promise.reject(err);
+  }
+}
+
+function raceTicketWithAbort(
+  requestPromise: Promise<RealtimeVoiceWsTicket>,
+  attempt: WsAttemptHandle,
+): Promise<RealtimeVoiceWsTicket | null> {
+  if (attempt.isAborted()) {
+    void requestPromise.catch(noop);
+    return Promise.resolve(null);
+  }
+  return new Promise<RealtimeVoiceWsTicket | null>((resolve) => {
+    let settled = false;
+    let offAbort: () => void = noop;
+    const finish = (ticket: RealtimeVoiceWsTicket | null): void => {
+      if (settled) return;
+      settled = true;
+      offAbort();
+      resolve(ticket);
+    };
+    offAbort = attempt.onAbort(() => finish(null));
+    void requestPromise.then(
+      (ticket) => finish(ticket),
+      () => finish(null),
+    );
+  });
 }
 
 function createTimeoutSignal(
@@ -408,13 +555,15 @@ class RealtimeVoiceTransportController implements RealtimeVoiceTransport {
 
   private ws: RealtimeVoiceSocketLike | null = null;
   private connectingWs: RealtimeVoiceSocketLike | null = null;
-  private cancelConnecting: (() => void) | null = null;
+  private activeWsAttempt: WsAttemptHandle | null = null;
   private es: RealtimeVoiceEventSourceLike | null = null;
 
-  private wsConnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private graceStartedAt: number | null = null;
   private reconnectAttempt = 0;
+
+  private binaryAudioResponseId = '';
+  private binaryAudioItemId = '';
 
   private httpQueue: string[] = [];
   private httpInFlight = false;
@@ -438,8 +587,9 @@ class RealtimeVoiceTransportController implements RealtimeVoiceTransport {
   async connect(): Promise<RealtimeVoiceTransportMode> {
     if (!this.canStartConnect()) return this.mode;
     const token = this.generation;
-    if (await this.tryInitialWsConnect(token)) return 'ws';
-    if (!this.isActiveToken(token)) return this.mode;
+    const outcome = await this.attemptWsConnect(this.config.wsConnectTimeoutMs, token);
+    if (outcome === 'connected') return 'ws';
+    if (!this.shouldFallbackAfterConnect(outcome, token)) return this.mode;
     this.startHttpSse(token);
     return 'http_sse';
   }
@@ -519,11 +669,8 @@ class RealtimeVoiceTransportController implements RealtimeVoiceTransport {
     this.emitTransportState();
   }
 
-  private clearWsConnectTimer(): void {
-    if (this.wsConnectTimer === null) return;
-    const handle = this.wsConnectTimer;
-    this.wsConnectTimer = null;
-    this.deps.clearTimer(handle);
+  private shouldFallbackAfterConnect(outcome: WsAttemptOutcome, token: number): boolean {
+    return outcome !== 'cancelled' && this.isActiveToken(token);
   }
 
   private clearReconnectTimer(): void {
@@ -534,14 +681,13 @@ class RealtimeVoiceTransportController implements RealtimeVoiceTransport {
   }
 
   private clearAllTimers(): void {
-    this.clearWsConnectTimer();
     this.clearReconnectTimer();
   }
 
   private cancelConnectHandshake(): void {
-    const cancel = this.cancelConnecting;
-    this.cancelConnecting = null;
-    if (cancel) cancel();
+    const attempt = this.activeWsAttempt;
+    this.activeWsAttempt = null;
+    if (attempt) attempt.cancel();
     const pending = this.connectingWs;
     this.connectingWs = null;
     closeSocketQuietly(pending);
@@ -564,6 +710,18 @@ class RealtimeVoiceTransportController implements RealtimeVoiceTransport {
     this.closeEventSource();
   }
 
+  private resetBinaryAudioMeta(): void {
+    this.binaryAudioResponseId = '';
+    this.binaryAudioItemId = '';
+  }
+
+  private snapshotBinaryAudioMeta(): BinaryAudioMeta {
+    return {
+      responseId: this.binaryAudioResponseId,
+      itemId: this.binaryAudioItemId,
+    };
+  }
+
   private resetQueuesAndFlags(): void {
     this.httpQueue = [];
     this.httpInFlight = false;
@@ -571,6 +729,7 @@ class RealtimeVoiceTransportController implements RealtimeVoiceTransport {
     this.reconnectAttempt = 0;
     this.reconnecting = false;
     this.connected = false;
+    this.resetBinaryAudioMeta();
   }
 
   private resetReconnectState(): void {
@@ -579,12 +738,14 @@ class RealtimeVoiceTransportController implements RealtimeVoiceTransport {
     this.reconnectAttempt = 0;
   }
 
-  private async fetchTicketQuietly(): Promise<RealtimeVoiceWsTicket | null> {
-    try {
-      return await this.deps.requestWsTicket(this.options.sessionId, this.options.callId);
-    } catch {
-      return null;
-    }
+  private fetchTicketWithAttempt(attempt: WsAttemptHandle): Promise<RealtimeVoiceWsTicket | null> {
+    const req = invokeTicketRequest(
+      this.deps.requestWsTicket,
+      this.options.sessionId,
+      this.options.callId,
+      attempt.signal,
+    );
+    return raceTicketWithAbort(req, attempt);
   }
 
   private createSocketQuietly(url: string): RealtimeVoiceSocketLike | null {
@@ -602,7 +763,6 @@ class RealtimeVoiceTransportController implements RealtimeVoiceTransport {
   private clearConnectingSocket(socket: RealtimeVoiceSocketLike): void {
     if (this.connectingWs !== socket) return;
     this.connectingWs = null;
-    this.cancelConnecting = null;
   }
 
   private finalizeHandshake(
@@ -610,7 +770,6 @@ class RealtimeVoiceTransportController implements RealtimeVoiceTransport {
     opened: boolean,
     token: number,
   ): boolean {
-    this.clearWsConnectTimer();
     this.clearConnectingSocket(socket);
     if (!opened || !this.isActiveToken(token)) {
       closeSocketQuietly(socket);
@@ -622,39 +781,86 @@ class RealtimeVoiceTransportController implements RealtimeVoiceTransport {
 
   private openAndAttachWebSocket(
     url: string,
-    timeoutMs: number,
+    attempt: WsAttemptHandle,
     token: number,
   ): Promise<boolean> {
+    if (attempt.isAborted() || !this.isActiveToken(token)) return Promise.resolve(false);
     const socket = this.createSocketQuietly(url);
     if (!socket) return Promise.resolve(false);
     return new Promise<boolean>((resolve) => {
       let settled = false;
+      let offAbort: () => void = noop;
       const finish = (opened: boolean): void => {
         if (settled) return;
         settled = true;
+        offAbort();
+        attempt.cleanup();
         resolve(this.finalizeHandshake(socket, opened, token));
       };
       this.connectingWs = socket;
-      this.cancelConnecting = () => finish(false);
+      offAbort = attempt.onAbort(() => finish(false));
       socket.onopen = () => finish(true);
       socket.onerror = () => finish(false);
       socket.onclose = () => finish(false);
-      this.wsConnectTimer = this.deps.setTimer(() => finish(false), timeoutMs);
     });
   }
 
-  private async tryInitialWsConnect(token: number): Promise<boolean> {
-    if (!this.canAttemptWs()) return false;
-    const ticket = await this.fetchTicketQuietly();
-    if (!this.isActiveToken(token)) return false;
-    if (!isValidWsTicket(ticket)) return false;
-    return this.openAndAttachWebSocket(ticket.wsUrl, this.config.wsConnectTimeoutMs, token);
+  private isAttemptCancelled(attempt: WsAttemptHandle, token: number): boolean {
+    return attempt.isCancelled() || !this.isActiveToken(token);
+  }
+
+  private canOpenWsWithTicket(
+    ticket: RealtimeVoiceWsTicket | null,
+    attempt: WsAttemptHandle,
+    token: number,
+  ): ticket is RealtimeVoiceWsTicket {
+    if (attempt.isAborted() || !this.isActiveToken(token)) return false;
+    return isValidWsTicket(ticket);
+  }
+
+  private classifyTicketFailure(
+    ticket: RealtimeVoiceWsTicket | null,
+    attempt: WsAttemptHandle,
+    token: number,
+  ): WsAttemptOutcome {
+    if (this.isAttemptCancelled(attempt, token)) return 'cancelled';
+    if (ticket?.transport === 'http_sse') return 'server_http_sse';
+    return 'failed';
+  }
+
+  private clearActiveWsAttempt(attempt: WsAttemptHandle): void {
+    if (this.activeWsAttempt === attempt) {
+      this.activeWsAttempt = null;
+    }
+    attempt.cleanup();
+  }
+
+  private async runWsAttempt(attempt: WsAttemptHandle, token: number): Promise<WsAttemptOutcome> {
+    const ticket = await this.fetchTicketWithAttempt(attempt);
+    if (!this.canOpenWsWithTicket(ticket, attempt, token)) {
+      return this.classifyTicketFailure(ticket, attempt, token);
+    }
+    const opened = await this.openAndAttachWebSocket(ticket.wsUrl, attempt, token);
+    if (opened) return 'connected';
+    return this.isAttemptCancelled(attempt, token) ? 'cancelled' : 'failed';
+  }
+
+  private async attemptWsConnect(budgetMs: number, token: number): Promise<WsAttemptOutcome> {
+    if (!this.canAttemptWs()) return 'failed';
+    const attempt = createWsAttemptHandle(budgetMs, this.deps.setTimer, this.deps.clearTimer);
+    this.activeWsAttempt = attempt;
+    try {
+      return await this.runWsAttempt(attempt, token);
+    } finally {
+      this.clearActiveWsAttempt(attempt);
+    }
   }
 
   private attachOpenWebSocket(socket: RealtimeVoiceSocketLike, token: number): void {
     this.closeWebSocket();
     this.closeEventSource();
     this.resetReconnectState();
+    this.resetBinaryAudioMeta();
     this.ws = socket;
     this.mode = 'ws';
     this.reconnecting = false;
@@ -711,9 +917,21 @@ class RealtimeVoiceTransportController implements RealtimeVoiceTransport {
     this.handleIncomingBinaryData(token, data);
   }
 
+  private trackBinaryAudioMeta(event: RealtimeVoiceSseEvent): void {
+    if (event.type === 'audio_meta') {
+      this.binaryAudioResponseId = asString(event.responseId);
+      this.binaryAudioItemId = asString(event.itemId);
+      return;
+    }
+    if (event.type === 'response_done' && event.responseId === this.binaryAudioResponseId) {
+      this.resetBinaryAudioMeta();
+    }
+  }
+
   private handleIncomingTextEvent(raw: string): void {
     const event = parseVoiceEvent(raw);
     if (!event) return;
+    this.trackBinaryAudioMeta(event);
     this.deliverIncomingEvent(event);
   }
 
@@ -727,6 +945,7 @@ class RealtimeVoiceTransportController implements RealtimeVoiceTransport {
   private markRemoteClosed(): void {
     this.remoteClosed = true;
     this.clearAllTimers();
+    this.cancelConnectHandshake();
     this.graceStartedAt = null;
     this.reconnectAttempt = 0;
     this.reconnecting = false;
@@ -734,35 +953,31 @@ class RealtimeVoiceTransportController implements RealtimeVoiceTransport {
   }
 
   private handleIncomingBinaryData(token: number, data: unknown): void {
+    const meta = this.snapshotBinaryAudioMeta();
     const bytes = toUint8ArraySync(data);
     if (bytes) {
-      this.deliverBinaryFrame(bytes);
+      this.deliverBinaryFrame(bytes, meta);
       return;
     }
     if (isBlobLike(data)) {
-      void data.arrayBuffer().then((buf) => this.onBlobBuffer(token, buf)).catch(noop);
+      void data.arrayBuffer().then((buf) => this.onBlobBuffer(token, buf, meta)).catch(noop);
     }
   }
 
-  private onBlobBuffer(token: number, buf: ArrayBuffer): void {
+  private onBlobBuffer(token: number, buf: ArrayBuffer, meta: BinaryAudioMeta): void {
     if (!this.isActiveToken(token)) return;
-    this.deliverBinaryFrame(new Uint8Array(buf));
+    this.deliverBinaryFrame(new Uint8Array(buf), meta);
   }
 
-  private deliverBinaryFrame(bytes: Uint8Array): void {
+  private deliverBinaryFrame(bytes: Uint8Array, meta: BinaryAudioMeta): void {
     const frame = unpackVoiceBinaryFrame(bytes);
     if (!frame) return;
     if (this.options.onBinaryAudio) {
       const decoded = decodeAudioBytesToFloat32(frame.payload, frame.format);
-      this.options.onBinaryAudio({
-        samples: decoded.samples,
-        sampleRate: decoded.sampleRate,
-        format: frame.format,
-        seq: frame.seq,
-      });
+      this.options.onBinaryAudio(buildBinaryAudioChunk(decoded, frame.format, frame.seq, meta));
       return;
     }
-    this.options.onEvent(buildBinaryFallbackEvent(this.options.callId, frame.payload, frame.format));
+    this.options.onEvent(buildBinaryFallbackEvent(this.options.callId, frame.payload, frame.format, meta));
   }
 
   private onWsClose(socket: RealtimeVoiceSocketLike, token: number): void {
@@ -794,17 +1009,23 @@ class RealtimeVoiceTransportController implements RealtimeVoiceTransport {
     return true;
   }
 
-  private startHttpSse(token: number): void {
+  private trySwitchToHttpSse(token: number): boolean {
+    this.closeWebSocket();
+    this.closeEventSource();
+    if (!this.bindFreshEventSource(token)) return false;
+    this.resetReconnectState();
     this.mode = 'http_sse';
     this.reconnecting = false;
     this.connected = true;
-    this.closeWebSocket();
-    this.closeEventSource();
-    if (!this.bindFreshEventSource(token)) {
-      this.scheduleReconnect(token);
-      return;
-    }
     this.emitTransportState();
+    return true;
+  }
+
+  private startHttpSse(token: number): void {
+    if (this.trySwitchToHttpSse(token)) return;
+    this.mode = 'http_sse';
+    this.connected = false;
+    this.scheduleReconnect(token);
   }
 
   private onSseOpen(source: RealtimeVoiceEventSourceLike, token: number): void {
@@ -934,11 +1155,19 @@ class RealtimeVoiceTransportController implements RealtimeVoiceTransport {
     this.reconnectTimer = this.deps.setTimer(() => this.onReconnectTimer(token), delay);
   }
 
+  private expireOrFallbackOnTimer(token: number): void {
+    if (this.mode === 'ws') {
+      this.tryFallbackOrExpire(token);
+      return;
+    }
+    this.expireReconnectGrace();
+  }
+
   private onReconnectTimer(token: number): void {
     this.reconnectTimer = null;
     if (!this.canReconnect(token)) return;
     if (this.remainingGraceMs() <= 0) {
-      this.expireReconnectGrace();
+      this.expireOrFallbackOnTimer(token);
       return;
     }
     this.executeReconnectAttempt(token);
@@ -952,37 +1181,35 @@ class RealtimeVoiceTransportController implements RealtimeVoiceTransport {
     this.runSseReconnect(token);
   }
 
+  private tryFallbackOrExpire(token: number): void {
+    if (this.trySwitchToHttpSse(token)) return;
+    this.expireReconnectGrace();
+  }
+
+  private shouldHandleReconnectFailure(outcome: WsAttemptOutcome, token: number): boolean {
+    if (outcome === 'connected' || outcome === 'cancelled') return false;
+    return this.canReconnect(token);
+  }
+
+  private handleWsReconnectOutcome(outcome: WsAttemptOutcome, token: number): void {
+    if (!this.shouldHandleReconnectFailure(outcome, token)) return;
+    if (outcome === 'server_http_sse') {
+      this.tryFallbackOrExpire(token);
+      return;
+    }
+    if (this.trySwitchToHttpSse(token)) return;
+    this.scheduleReconnect(token);
+  }
+
   private async runWsReconnect(token: number): Promise<void> {
-    const ticket = await this.fetchTicketQuietly();
-    if (!this.canReconnect(token)) return;
-    if (ticket?.transport === 'http_sse') {
-      this.switchToHttpSseFromReconnect(token);
-      return;
-    }
-    await this.finishWsReconnectAttempt(ticket, token);
-  }
-
-  private switchToHttpSseFromReconnect(token: number): void {
-    this.resetReconnectState();
-    this.startHttpSse(token);
-  }
-
-  private async finishWsReconnectAttempt(
-    ticket: RealtimeVoiceWsTicket | null,
-    token: number,
-  ): Promise<void> {
-    if (!isValidWsTicket(ticket)) {
-      this.scheduleReconnect(token);
-      return;
-    }
     const remaining = this.remainingGraceMs();
     if (remaining <= 0) {
-      this.expireReconnectGrace();
+      this.tryFallbackOrExpire(token);
       return;
     }
-    const timeoutMs = Math.max(1, Math.min(this.config.wsConnectTimeoutMs, remaining));
-    const ok = await this.openAndAttachWebSocket(ticket.wsUrl, timeoutMs, token);
-    if (!ok) this.scheduleReconnect(token);
+    const budgetMs = Math.max(1, Math.min(this.config.wsConnectTimeoutMs, remaining));
+    const outcome = await this.attemptWsConnect(budgetMs, token);
+    this.handleWsReconnectOutcome(outcome, token);
   }
 
   private runSseReconnect(token: number): void {
@@ -1029,6 +1256,7 @@ class RealtimeVoiceTransportController implements RealtimeVoiceTransport {
       type: 'error',
       callId: this.options.callId,
       message: GRACE_EXPIRED_MESSAGE,
+      recoverable: false,
     });
     this.options.onFatalError?.(GRACE_EXPIRED_MESSAGE);
   }

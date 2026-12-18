@@ -113,6 +113,7 @@ export interface RealtimeEventSource {
 }
 
 export interface PlaybackQueue {
+  readonly bufferedSeconds?: number;
   warm?(): void;
   enqueue(samples: Float32Array, sampleRate?: number, meta?: PlaybackChunkMeta): void;
   interrupt(): void;
@@ -187,6 +188,68 @@ const IDLE_CONTROLLER: RealtimeVoiceController = {
   retry() { /* no active engine */ },
   syncContext() { return Promise.resolve(); },
 };
+
+const FATAL_ERROR_CODES = new Set([
+  'connection_closed',
+  'connection_lost',
+  'connection_failed',
+  'session_closed',
+  'call_closed',
+  'transport_closed',
+  'upstream_closed',
+  'fatal',
+]);
+
+const FATAL_ERROR_MESSAGE_PATTERNS: readonly RegExp[] = [
+  /\bconnection\s+(?:closed|lost|terminated|error|failed|refused|reset)\b/i,
+  /\bwebsocket\s+(?:connection\s+(?:error|closed)|closed|error|send\s+failed)\b/i,
+  /\breconnect\s+grace\s+window\s+expired\b/i,
+  /\bcall\s+(?:closed|ended|terminated)\b/i,
+  /\bupstream\s+(?:closed|disconnected|terminated)\b/i,
+  /\bsession\s+closed\b/i,
+  /\bcontext\s+could\s+not\s+be\s+compiled\b/i,
+  /\bupstream\s+message\s+could\s+not\s+be\s+processed\b/i,
+  /\bslot\s+exhausted\b/i,
+];
+
+function defaultSetTimer(fn: () => void, ms: number): ReturnType<typeof setTimeout> {
+  return globalThis.setTimeout(fn, ms);
+}
+
+function defaultClearTimer(handle: ReturnType<typeof setTimeout>): void {
+  globalThis.clearTimeout(handle);
+}
+
+function stringOrEmpty(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+function remainingPlayoutMs(bufferedSeconds: number | undefined): number {
+  if (typeof bufferedSeconds !== 'number' || !Number.isFinite(bufferedSeconds)) return 0;
+  return bufferedSeconds > 0 ? Math.ceil(bufferedSeconds * 1000) : 0;
+}
+
+function hasFatalErrorCode(code: string | undefined): boolean {
+  const normalized = code?.trim().toLowerCase() ?? '';
+  return normalized !== '' && FATAL_ERROR_CODES.has(normalized);
+}
+
+function hasFatalErrorMessage(message: string | undefined): boolean {
+  const text = message?.trim() ?? '';
+  if (!text) return false;
+  if (FATAL_ERROR_CODES.has(text.toLowerCase())) return true;
+  return FATAL_ERROR_MESSAGE_PATTERNS.some((pattern) => pattern.test(text));
+}
+
+function isExplicitFatalError(err: Extract<RealtimeVoiceSseEvent, { type: 'error' }>): boolean {
+  return err.recoverable === false || err.fatal === true;
+}
+
+function isFatalUpstreamError(err: Extract<RealtimeVoiceSseEvent, { type: 'error' }>): boolean {
+  if (err.recoverable === true) return false;
+  if (isExplicitFatalError(err)) return true;
+  return hasFatalErrorCode(err.code) || hasFatalErrorMessage(err.message);
+}
 
 function pick<T>(value: T | undefined, fallback: T): T {
   return value === undefined ? fallback : value;
@@ -698,7 +761,7 @@ export class RealtimeVoiceEngine {
   private readonly deps: RealtimeVoiceDeps;
   private readonly customEncode?: (pcm: Int16Array, format: RealtimeVoiceAudioFormat) => string;
   private readonly legacySseOnly: boolean;
-  private playback: PlaybackQueue;
+  private playback: PlaybackQueue | null;
   private readonly listeners = new Set<() => void>();
   private settings: RealtimeVoiceSettings = { ...DEFAULT_REALTIME_VOICE_SETTINGS };
   private snapshot: RealtimeVoiceSnapshot = initialSnapshot();
@@ -711,6 +774,9 @@ export class RealtimeVoiceEngine {
   private audioFormat: RealtimeVoiceAudioFormat = 'pcm_24khz';
   private activeResponseId = '';
   private activeItemId = '';
+  private audioMetaResponseId = '';
+  private audioMetaItemId = '';
+  private playoutDrainTimer: ReturnType<typeof setTimeout> | null = null;
   private captionResponseId = '';
   private interruptedAwaitingNewTurn = false;
   private readonly supersededResponseIds = new Set<string>();
@@ -720,6 +786,7 @@ export class RealtimeVoiceEngine {
   private readonly eventHandlers: Record<string, (event: RealtimeVoiceSseEvent) => void> = {
     voice_state: (event) => this.onVoiceState(event),
     audio_delta: (event) => this.onAudioDelta(event),
+    audio_meta: (event) => this.onAudioMeta(event),
     transcript_delta: (event) => this.onTranscriptDelta(event),
     transcript_done: (event) => this.onTranscriptDone(event),
     user_transcript_placeholder: (event) => this.onUserTranscriptPlaceholder(event),
@@ -730,7 +797,7 @@ export class RealtimeVoiceEngine {
     approval_required: (event) => this.onApprovalRequired(event),
     goal_update: () => this.onGoalUpdate(),
     transport_state: (event) => this.onTransportStateEvent(event),
-    response_done: () => this.onResponseDone(),
+    response_done: (event) => this.onResponseDone(event),
     error: (event) => this.onError(event),
   };
 
@@ -776,7 +843,7 @@ export class RealtimeVoiceEngine {
     if (!this.canStart()) return;
     this.generation += 1;
     const token = this.generation;
-    this.playback.warm?.();
+    this.ensurePlayback().warm?.();
     this.emit(connectingPatch(shouldPreferWs(this.settings, this.legacySseOnly)));
     void this.openCall(token);
   }
@@ -808,23 +875,24 @@ export class RealtimeVoiceEngine {
 
   handlePageHide(): void {
     const target = this.currentTarget();
-    if (!target) return;
+    if (!target && !this.callIsLive()) return;
     this.generation += 1;
     this.teardownLocal();
-    this.deps.keepaliveHangup?.(target.sessionId, target.callId);
+    this.emit(clearedCallPatch(this.settings));
+    if (target) this.deps.keepaliveHangup?.(target.sessionId, target.callId);
   }
 
   mount(): void {
     if (!this.disposed) return;
     this.disposed = false;
-    this.playback = this.makePlayback();
+    this.ensurePlayback();
   }
 
   unmount(): void {
     if (this.disposed) return;
     this.hangup();
     this.disposed = true;
-    this.playback.dispose();
+    this.releasePlayback();
   }
 
   dispose(): void {
@@ -834,6 +902,21 @@ export class RealtimeVoiceEngine {
 
   private makePlayback(): PlaybackQueue {
     return this.deps.createPlayback({ onOutputRms: (rms) => this.onOutputRms(rms) });
+  }
+
+  private ensurePlayback(): PlaybackQueue {
+    if (!this.playback) {
+      this.playback = this.makePlayback();
+    }
+    return this.playback;
+  }
+
+  private releasePlayback(): void {
+    const playback = this.playback;
+    if (!playback) return;
+    this.playback = null;
+    playback.interrupt();
+    playback.dispose();
   }
 
   private onOutputRms(rms: number): void {
@@ -1052,18 +1135,42 @@ export class RealtimeVoiceEngine {
     return this.interruptedAwaitingNewTurn;
   }
 
-  private retirePreviousResponse(nextResponseId: string): void {
-    if (!nextResponseId || !this.activeResponseId) return;
-    if (nextResponseId !== this.activeResponseId) {
+  private clearPlayoutDrainTimer(): void {
+    if (this.playoutDrainTimer === null) return;
+    const handle = this.playoutDrainTimer;
+    this.playoutDrainTimer = null;
+    const clear = this.deps.clearTimer ?? defaultClearTimer;
+    clear(handle);
+  }
+
+  private onNewResponseStarting(nextResponseId: string): void {
+    if (!nextResponseId || nextResponseId === this.activeResponseId) return;
+    this.clearPlayoutDrainTimer();
+    if (this.activeResponseId) {
       recordSuperseded(this.supersededResponseIds, this.activeResponseId);
     }
   }
 
   private trackActiveResponse(responseId: string, itemId: string): void {
-    this.retirePreviousResponse(responseId);
+    this.onNewResponseStarting(responseId);
     if (responseId) this.activeResponseId = responseId;
     if (itemId) this.activeItemId = itemId;
     this.interruptedAwaitingNewTurn = false;
+  }
+
+  private isNewLiveAudioMeta(responseId: string): boolean {
+    if (!responseId || responseId === this.audioMetaResponseId) return false;
+    return !this.supersededResponseIds.has(responseId);
+  }
+
+  private onAudioMeta(event: RealtimeVoiceSseEvent): void {
+    const meta = event as Extract<RealtimeVoiceSseEvent, { type: 'audio_meta' }>;
+    const nextResponseId = stringOrEmpty(meta.responseId);
+    if (this.isNewLiveAudioMeta(nextResponseId)) {
+      this.clearPlayoutDrainTimer();
+    }
+    this.audioMetaResponseId = nextResponseId;
+    this.audioMetaItemId = stringOrEmpty(meta.itemId);
   }
 
   private onAudioDelta(event: RealtimeVoiceSseEvent): void {
@@ -1071,14 +1178,28 @@ export class RealtimeVoiceEngine {
     if (this.shouldDropResponse(audio.responseId)) return;
     this.trackActiveResponse(audio.responseId, audio.itemId);
     const decoded = this.deps.decode(audio.delta, audio.audioFormat);
-    this.playback.enqueue(decoded.samples, decoded.sampleRate, playbackMeta(audio.responseId, audio.itemId));
+    this.ensurePlayback().enqueue(decoded.samples, decoded.sampleRate, playbackMeta(audio.responseId, audio.itemId));
     this.markSpeaking();
+  }
+
+  private resolveBinaryAudioIds(chunk: RealtimeVoiceBinaryAudioChunk): { responseId: string; itemId: string } {
+    return {
+      responseId: chunk.responseId || this.audioMetaResponseId,
+      itemId: chunk.itemId || this.audioMetaItemId,
+    };
+  }
+
+  private trackBinaryResponseIfTagged(responseId: string, itemId: string): void {
+    if (!responseId && !itemId) return;
+    this.trackActiveResponse(responseId, itemId);
   }
 
   private onBinaryAudio(token: number, chunk: RealtimeVoiceBinaryAudioChunk): void {
     if (!this.keepToken(token)) return;
-    if (this.interruptedAwaitingNewTurn) return;
-    this.playback.enqueue(chunk.samples, chunk.sampleRate, playbackMeta(this.activeResponseId, this.activeItemId));
+    const { responseId, itemId } = this.resolveBinaryAudioIds(chunk);
+    if (this.shouldDropResponse(responseId)) return;
+    this.trackBinaryResponseIfTagged(responseId, itemId);
+    this.ensurePlayback().enqueue(chunk.samples, chunk.sampleRate, playbackMeta(responseId, itemId));
     this.markSpeaking();
   }
 
@@ -1156,15 +1277,16 @@ export class RealtimeVoiceEngine {
   }
 
   private capturePlaybackProgress(): PlaybackProgress {
-    const playedMs = this.playback.getPlayedMs?.() ?? 0;
-    const itemId = this.playback.getActiveItemId?.() || this.activeItemId;
-    const responseId = this.playback.getActiveResponseId?.() || this.activeResponseId;
+    const playedMs = this.playback?.getPlayedMs?.() ?? 0;
+    const itemId = this.playback?.getActiveItemId?.() || this.activeItemId;
+    const responseId = this.playback?.getActiveResponseId?.() || this.activeResponseId;
     return { itemId, responseId, playedMs };
   }
 
   private applyLocalInterrupt(sendCancel: boolean): void {
+    this.clearPlayoutDrainTimer();
     const progress = this.capturePlaybackProgress();
-    this.playback.interrupt();
+    this.playback?.interrupt();
     recordSuperseded(this.supersededResponseIds, progress.responseId);
     this.interruptedAwaitingNewTurn = true;
     this.activeResponseId = '';
@@ -1244,10 +1366,49 @@ export class RealtimeVoiceEngine {
     });
   }
 
-  private onResponseDone(): void {
+  private isStaleResponseDone(responseId: string): boolean {
+    if (!responseId) return false;
+    if (this.supersededResponseIds.has(responseId)) return true;
+    return Boolean(this.activeResponseId && responseId !== this.activeResponseId);
+  }
+
+  private clearAudioMetaIfMatching(responseId: string): void {
+    if (!responseId || this.audioMetaResponseId !== responseId) return;
+    this.audioMetaResponseId = '';
+    this.audioMetaItemId = '';
+  }
+
+  private canSendPlayoutDrained(token: number, responseId: string): boolean {
+    if (!this.keepToken(token)) return false;
+    return !this.supersededResponseIds.has(responseId);
+  }
+
+  private onPlayoutDrainTimer(token: number, responseId: string): void {
+    this.playoutDrainTimer = null;
+    if (!this.canSendPlayoutDrained(token, responseId)) return;
+    void this.sendControlQuiet({ action: 'playout_drained', responseId });
+  }
+
+  private schedulePlayoutDrained(responseId: string): void {
+    this.clearPlayoutDrainTimer();
+    if (!responseId) return;
+    const waitMs = remainingPlayoutMs(this.playback?.bufferedSeconds);
+    if (waitMs <= 0) {
+      void this.sendControlQuiet({ action: 'playout_drained', responseId });
+      return;
+    }
+    const token = this.generation;
+    const setTimer = this.deps.setTimer ?? defaultSetTimer;
+    this.playoutDrainTimer = setTimer(() => this.onPlayoutDrainTimer(token, responseId), waitMs);
+  }
+
+  private onResponseDone(event: RealtimeVoiceSseEvent): void {
+    const done = event as Extract<RealtimeVoiceSseEvent, { type: 'response_done' }>;
+    if (this.isStaleResponseDone(done.responseId)) return;
     this.interruptedAwaitingNewTurn = false;
     this.activeResponseId = '';
     this.activeItemId = '';
+    this.clearAudioMetaIfMatching(done.responseId);
     const remaining = this.snapshot.activeTools.filter(isToolBusy);
     const busyName = findBusyToolName(remaining);
     this.emit({
@@ -1255,17 +1416,20 @@ export class RealtimeVoiceEngine {
       toolName: busyName,
       phase: busyName ? 'tool_running' : 'listening',
       errorCode: '',
+      errorDetail: null,
       outputRms: 0,
     });
+    this.schedulePlayoutDrained(done.responseId);
   }
 
   private onError(event: RealtimeVoiceSseEvent): void {
     const err = event as Extract<RealtimeVoiceSseEvent, { type: 'error' }>;
-    this.emit({
-      phase: 'error',
-      errorCode: 'call',
-      errorDetail: nonEmptyOrNull(err.message),
-    });
+    const detail = nonEmptyOrNull(err.message);
+    if (isFatalUpstreamError(err)) {
+      this.failCall(this.generation, 'call', detail ?? undefined);
+      return;
+    }
+    this.emit({ errorCode: 'call', errorDetail: detail });
   }
 
   private showPhase(phase: RealtimeVoiceCallPhase, detail?: string): void {
@@ -1311,14 +1475,18 @@ export class RealtimeVoiceEngine {
   }
 
   private resetTurnTracking(): void {
+    this.clearPlayoutDrainTimer();
     this.activeResponseId = '';
     this.activeItemId = '';
+    this.audioMetaResponseId = '';
+    this.audioMetaItemId = '';
     this.captionResponseId = '';
     this.interruptedAwaitingNewTurn = false;
     this.supersededResponseIds.clear();
   }
 
   private teardownLocal(): void {
+    this.clearPlayoutDrainTimer();
     const mic = this.mic;
     const transport = this.transport;
     this.mic = null;
@@ -1328,7 +1496,7 @@ export class RealtimeVoiceEngine {
     this.resetTurnTracking();
     mic?.stop();
     transport?.close();
-    this.playback.interrupt();
+    this.releasePlayback();
   }
 
   private emit(patch: Partial<RealtimeVoiceSnapshot>): void {

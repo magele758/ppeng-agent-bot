@@ -89,6 +89,7 @@ export interface RealtimeVoiceWsTicket {
 export type RealtimeVoiceSseEvent =
   | { type: 'voice_state'; callId: string; phase: RealtimeVoiceCallPhase; detail?: string }
   | { type: 'audio_delta'; callId: string; responseId: string; itemId: string; delta: string; audioFormat: RealtimeVoiceAudioFormat }
+  | { type: 'audio_meta'; callId?: string; responseId: string; itemId: string }
   | { type: 'transcript_delta'; callId: string; responseId: string; itemId: string; delta: string }
   | { type: 'transcript_done'; callId: string; responseId: string; itemId: string; transcript: string; persisted?: boolean; interrupted?: boolean; truncated?: boolean }
   | { type: 'user_transcript_placeholder'; callId: string; itemId: string; messageId?: string; seq?: number }
@@ -101,7 +102,7 @@ export type RealtimeVoiceSseEvent =
   | { type: 'announcement'; callId: string; eventId: string; priority: VoiceAnnouncementPriority; status: VoiceAnnouncementStatus; summary: string }
   | { type: 'transport_state'; callId: string; mode: 'ws' | 'http_sse'; reconnecting?: boolean; droppedFrames?: number }
   | { type: 'response_done'; callId: string; responseId: string; status: string; reason?: string }
-  | { type: 'error'; callId: string; message: string };
+  | { type: 'error'; callId: string; message: string; recoverable?: boolean; fatal?: boolean; code?: string };
 
 export interface RealtimeVoiceSettingsResponse {
   settings: RealtimeVoiceSettings;
@@ -126,7 +127,8 @@ export type RealtimeVoiceControlAction =
   | 'greet'
   | 'prompt'
   | 'truncate'
-  | 'context_sync';
+  | 'context_sync'
+  | 'playout_drained';
 
 export interface RealtimeVoiceControlBody {
   action: RealtimeVoiceControlAction;
@@ -216,13 +218,18 @@ export function realtimeVoiceEventsUrl(sessionId: string, callId: string): strin
   return callVoicePath(sessionId, callId, '/events');
 }
 
+function withSignal(init: RequestInit, signal?: AbortSignal): RequestInit {
+  return signal ? { ...init, signal } : init;
+}
+
 export async function requestRealtimeVoiceWsTicket(
   sessionId: string,
   callId: string,
+  options?: { signal?: AbortSignal },
 ): Promise<RealtimeVoiceWsTicket> {
   return (await api(
     callVoicePath(sessionId, callId, '/ws-ticket'),
-    jsonInit('POST', {}),
+    withSignal(jsonInit('POST', {}), options?.signal),
   )) as RealtimeVoiceWsTicket;
 }
 
@@ -233,8 +240,7 @@ export function botGoalsEventsUrl(botId: string, sessionId?: string): string {
 }
 
 function audioRequestInit(audio: string, signal?: AbortSignal): RequestInit {
-  const init = jsonInit('POST', { audio });
-  return signal ? { ...init, signal } : init;
+  return withSignal(jsonInit('POST', { audio }), signal);
 }
 
 export async function sendRealtimeVoiceAudio(
