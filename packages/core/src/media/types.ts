@@ -66,6 +66,8 @@ export interface VideoBundleDerivation {
   posterImageAssetId?: string;
   keyframes: VideoKeyframeEntry[];
   transcript?: AudioTranscriptDerivation;
+  /** Set when the audio track was extracted but speech-to-text is not configured. */
+  notice?: string;
 }
 
 export interface GeminiFileDerivation {

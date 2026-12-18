@@ -9,6 +9,9 @@ import type { SqliteStateStore } from './storage.js';
 import { envInt } from './env.js';
 import { fetchPinnedPublic, webFetchAllowsPrivate, type PublicFetchDeps } from './net/public-fetch.js';
 import { hasRevokedSharedContext, sharedMessageVisible } from './bots/shared-context-isolation.js';
+import { detectImageIntegrityError, detectIngestImageError } from './media/image-normalizer.js';
+
+export { detectImageIntegrityError };
 
 const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 
@@ -66,6 +69,8 @@ export async function ingestImageAsset(
   if (!isAllowedImageMime(mime)) {
     throw new Error(`Unsupported image mime: ${input.mimeType}`);
   }
+  const integrityError = detectIngestImageError(input.buffer, mime);
+  if (integrityError) throw new Error(integrityError.message);
   const maxBytes = envInt(process.env, 'RAW_AGENT_IMAGE_MAX_BYTES', 12_000_000);
   if (input.buffer.length > maxBytes) {
     throw new Error(`Image exceeds limit of ${maxBytes} bytes`);
