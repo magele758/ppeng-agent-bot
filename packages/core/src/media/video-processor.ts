@@ -200,11 +200,6 @@ async function commandWorks(exec: MediaExecBinary, command: string, signal?: Abo
   }
 }
 
-/** Test seam for verifying global probeCache behavior across aborted/clean probes. */
-export function resetMediaToolProbeCacheForTest(): void {
-  probeCache = undefined;
-}
-
 export async function probeMediaTools(execBinary?: MediaExecBinary, signal?: AbortSignal): Promise<MediaToolProbe> {
   throwIfAborted(signal);
   if (!execBinary && probeCache) return probeCache;

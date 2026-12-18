@@ -435,7 +435,7 @@ function stringMapper(key: 'sttBaseUrl' | 'sttModel' | 'sttLanguage'): PatchMapp
 function secretKeyMapper(): PatchMapper {
   return {
     apply(patch, draft) {
-      const next = draft.sttApiKey.trim();
+      const next = draft.sttApiKey.replace(/^ +| +$/g, '');
       if (next.length > 0) patch.sttApiKey = next;
     },
   };

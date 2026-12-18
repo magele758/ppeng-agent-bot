@@ -324,6 +324,40 @@ async function readCappedSttResponse(response: Response, signal?: AbortSignal): 
   return readSttStream(response.body, signal);
 }
 
+function redactSecrets(text: string, secrets: readonly (string | undefined)[]): string {
+  const unique = new Set<string>();
+  for (const raw of secrets) {
+    if (!raw) continue;
+    unique.add(raw);
+    const trimmed = raw.trim();
+    if (trimmed) unique.add(trimmed);
+  }
+  const ranges: Array<[number, number]> = [];
+  for (const secret of unique) {
+    let at = text.indexOf(secret);
+    while (at !== -1) {
+      ranges.push([at, at + secret.length]);
+      at = text.indexOf(secret, at + 1);
+    }
+  }
+  if (ranges.length === 0) return text;
+  ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  const merged: Array<[number, number]> = [ranges[0]!];
+  for (let i = 1; i < ranges.length; i += 1) {
+    const [start, end] = ranges[i]!;
+    const last = merged[merged.length - 1]!;
+    if (start <= last[1]) last[1] = Math.max(last[1], end);
+    else merged.push([start, end]);
+  }
+  let out = '';
+  let cursor = 0;
+  for (const [start, end] of merged) {
+    out += text.slice(cursor, start) + '[redacted]';
+    cursor = end;
+  }
+  return out + text.slice(cursor);
+}
+
 async function postTranscription(input: TranscribeAudioInput, endpoint: AudioSttEndpoint): Promise<Response> {
   const bytes = await readFile(input.filePath);
   const form = new FormData();
@@ -345,13 +379,7 @@ async function postTranscription(input: TranscribeAudioInput, endpoint: AudioStt
   } catch (error) {
     throwIfAborted(input.signal);
     const reason = error instanceof Error ? error.message : String(error);
-    // Redact exact secret values FIRST before any Bearer/URL regex can split them.
-    let safeReason = reason;
-    for (const secret of [endpoint.apiKey, input.settings.sttApiKey, input.fallbackEndpoint?.apiKey]) {
-      const s = secret?.trim();
-      if (s) safeReason = safeReason.split(s).join('[redacted]');
-    }
-    safeReason = safeReason
+    const safeReason = redactSecrets(reason, [endpoint.apiKey, input.settings.sttApiKey, input.fallbackEndpoint?.apiKey])
       .replace(/Bearer\s+[^\r\n]+/gi, 'Bearer [redacted]')
       .replace(/https?:\/\/[^\s"'<>]+/gi, (match) => sttOriginPath(match))
       .replace(/https?:[^\s"'<>@]*@[^\s"'<>]+/gi, '[redacted-url]');

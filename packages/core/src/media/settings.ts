@@ -91,20 +91,18 @@ function cleanStr(value: unknown, fallback: string, maxLen = 512): string {
   return value.trim().slice(0, maxLen);
 }
 
-/** Never slice a URL mid-string; truncating off `@` can turn credentials into a hostname. */
+/** Never slice a URL mid-string; reject raw inputs over maxLen before trimming. */
 function cleanBoundedUrl(value: unknown, fallback: string, maxLen = 512): string {
   if (typeof value !== 'string') return fallback;
-  const trimmed = value.trim();
-  if (trimmed.length > maxLen) return '';
-  return trimmed;
+  if (value.length > maxLen) return '';
+  return value.trim();
 }
 
-/** Trim only plain ASCII spaces so CR/LF/control/non-ASCII whitespace remain rejected downstream. */
+/** Reject raw keys over maxLen and trim only plain ASCII spaces so CR/LF/non-ASCII stay rejected. */
 function cleanApiKey(value: unknown, fallback: string, maxLen = 512): string {
   if (typeof value !== 'string') return fallback;
-  const trimmed = value.replace(/^ +| +$/g, '');
-  if (trimmed.length > maxLen) return '';
-  return trimmed;
+  if (value.length > maxLen) return '';
+  return value.replace(/^ +| +$/g, '');
 }
 
 export function normalizeMediaSettings(raw: Partial<MediaSettings> | null | undefined): MediaSettings {

@@ -23,6 +23,7 @@ import {
   assertVideoContainerAllowed,
   audioSttVariantKey,
   audioTranscriptionUrl,
+  clearMediaToolProbeCache,
   defaultMediaSettings,
   execMediaBinary,
   geminiFileStatusUrl,
@@ -36,7 +37,6 @@ import {
   processVideoForFallback,
   readMediaSettings,
   redactMediaSettings,
-  resetMediaToolProbeCacheForTest,
   resolveAudioSttEndpoint,
   resolveDefaultSttFallbackEndpoint,
   sttCacheFingerprint,
@@ -1440,6 +1440,11 @@ test('redactMediaSettings 去掉 sttBaseUrl 凭据和查询，读取仍保留原
   const overlongSaved = writeMediaSettings(store, { sttBaseUrl: overlongCred, sttApiKey: 'live-key' });
   assert.equal(overlongSaved.sttBaseUrl, '');
   assert.equal(redactMediaSettings(overlongSaved).sttBaseUrl, '');
+  // 原始长度超过 512（含空格填充）也必须在裁剪前置空
+  const paddedOverlongUrl = `${' '.repeat(500)}https://stt.example/v1`;
+  const paddedOverlongKey = `${' '.repeat(505)}sk-padded-key`;
+  assert.equal(writeMediaSettings(store, { sttBaseUrl: paddedOverlongUrl, sttApiKey: paddedOverlongKey }).sttBaseUrl, '');
+  assert.equal(writeMediaSettings(store, { sttBaseUrl: 'https://stt.example/v1', sttApiKey: paddedOverlongKey }).sttApiKey, '');
 });
 
 test('resolveDefaultSttFallbackEndpoint 只接受默认 openai-compatible 的 http(s) 与非空 key', async (t) => {
@@ -1695,13 +1700,15 @@ test('Wave 7 回归：拒绝 video-bytes、probeMediaTools 中止不污染缓存
     (error: unknown) => error instanceof Error && error.name === 'AbortError' && /turn-cancelled/.test(error.message)
   );
   // 默认全局探针被预中止时也不污染全局 probeCache，随后真实默认探针正常执行并写入缓存
-  resetMediaToolProbeCacheForTest();
+  clearMediaToolProbeCache();
   await assert.rejects(
     () => probeMediaTools(undefined, preAborted.signal),
     (error: unknown) => error instanceof Error && error.name === 'AbortError'
   );
+  const expectedDirect = await probeMediaTools(execMediaBinary);
   const globalProbe1 = await probeMediaTools();
   const globalProbe2 = await probeMediaTools();
+  assert.deepEqual(globalProbe1, expectedDirect);
   assert.equal(globalProbe1, globalProbe2);
   const cleanProbe = await probeMediaTools(async () => ({ code: 0, stdout: 'ffmpeg version 7.0', stderr: '' }));
   assert.deepEqual(cleanProbe, { ffmpegAvailable: true, ffprobeAvailable: true });
@@ -1879,15 +1886,27 @@ test('Wave 7 回归：拒绝 video-bytes、probeMediaTools 中止不污染缓存
   await assert.rejects(
     () => transcribeAudioFile({
       store, filePath: sttAudioPath, mimeType: 'audio/wav', fileName: 'q.wav', sha256: sha256(Buffer.from('leak-audio')),
-      settings: { ...baseStt, sttBaseUrl: 'https://stt.example/v1?api-version=leak', sttApiKey: "sk-super'secret-xyz" },
-      fetchImpl: async () => { throw new TypeError("Invalid header Authorization: Bearer sk-super'secret-xyz"); },
+      settings: { ...baseStt, sttBaseUrl: 'https://stt.example/v1?api-version=leak', sttApiKey: 'sk-abc' },
+      fallbackEndpoint: { baseUrl: 'https://fallback.example/v1', apiKey: 'sk-abc-SECRET-TAIL' },
+      fetchImpl: async () => { throw new TypeError('dial failed with sk-abc-SECRET-TAIL and sk-abc'); },
       sessionId: session.id
     }),
-    (error: unknown) => error instanceof Error && !error.message.includes('sk-super') && !error.message.includes('secret-xyz')
+    (error: unknown) =>
+      error instanceof Error
+      && !error.message.includes('sk-abc')
+      && !error.message.includes('SECRET-TAIL')
   );
 
-  // 响应返回瞬间已中止且 body.cancel() 挂起时，也立即抛 AbortError 不阻塞
+  // 响应返回瞬间已中止且 body.cancel() 挂起时，调用 cancel() 且立即抛 AbortError 不阻塞
   const postAbort = new AbortController();
+  let cancelCalled = 0;
+  const trackedHungStream = new ReadableStream<Uint8Array>({
+    pull() { return new Promise(() => {}); },
+    cancel() {
+      cancelCalled += 1;
+      return new Promise(() => {});
+    }
+  });
   const abortStart = Date.now();
   await assert.rejects(
     () => transcribeAudioFile({
@@ -1895,12 +1914,13 @@ test('Wave 7 回归：拒绝 video-bytes、probeMediaTools 中止不污染缓存
       settings: { ...baseStt, sttBaseUrl: 'https://stt.example/v1?api-version=postabort' },
       fetchImpl: async () => {
         postAbort.abort();
-        return new Response(hungStream(), { status: 200 });
+        return new Response(trackedHungStream, { status: 200 });
       },
       signal: postAbort.signal,
       sessionId: session.id
     }),
     (error: unknown) => error instanceof Error && error.name === 'AbortError'
   );
+  assert.equal(cancelCalled, 1);
   assert.ok(Date.now() - abortStart < 1500, 'post-response abort must not wait on hung response.body.cancel()');
 });
