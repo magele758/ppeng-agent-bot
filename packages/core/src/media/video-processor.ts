@@ -111,11 +111,18 @@ export function videoBundleVariantKey(
   return `video:session=${session}:frames=${frames}:audio=${audio}:${stt}`;
 }
 
+function abortError(signal?: AbortSignal): Error {
+  const reason = signal?.reason;
+  if (reason instanceof Error && reason.name === 'AbortError') return reason;
+  const message = reason instanceof Error ? reason.message : 'The operation was aborted';
+  const err = new Error(message, reason !== undefined ? { cause: reason } : undefined);
+  err.name = 'AbortError';
+  return err;
+}
+
 function throwIfAborted(signal?: AbortSignal): void {
   if (!signal?.aborted) return;
-  throw signal.reason instanceof Error
-    ? signal.reason
-    : Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+  throw abortError(signal);
 }
 
 function isEnoent(error: unknown): boolean {
@@ -179,13 +186,6 @@ export function execMediaBinary(
       )
     );
   });
-}
-
-function abortError(signal?: AbortSignal): Error {
-  if (signal?.reason instanceof Error) return signal.reason;
-  const err = new Error('Video processing aborted');
-  err.name = 'AbortError';
-  return err;
 }
 
 async function commandWorks(exec: MediaExecBinary, command: string, signal?: AbortSignal): Promise<boolean> {

@@ -771,3 +771,61 @@ test('Switching sessions while a stopping turn settles never submits queued prom
 
   assert.deepEqual(postedToB, []);
 });
+
+test('Round-trip A -> B -> A while stopping A drops the queued prompt instead of posting stale draft to A [AC:multimodal-chat-flow#AC-1]', async (t) => {
+  const streamOpen = deferred<void>();
+  const streamEnd = deferred<void>();
+  const cancelGate = deferred<Response>();
+  const aStreams: string[] = [];
+  const { render } = useController(t, backend({
+    sessions: [session('a'), session('b')],
+    onRequest(url, init) {
+      if (url.pathname === '/api/sessions/a/stream' && init?.method === 'POST') {
+        aStreams.push(typeof init.body === 'string' ? init.body : '');
+        if (aStreams.length === 1) {
+          streamOpen.resolve();
+          const body = new ReadableStream<Uint8Array>({
+            async start(controller) {
+              init.signal?.addEventListener('abort', () => {
+                try { controller.error(new DOMException('The operation was aborted', 'AbortError')); } catch {}
+              });
+              controller.enqueue(new TextEncoder().encode('event: delta\ndata: {"text":"working"}\n\n'));
+              await streamEnd.promise;
+              try { controller.close(); } catch {}
+            },
+          });
+          return streamResponse(body);
+        }
+        return streamResponse('event: result\ndata: {"sessionId":"a"}\n\n');
+      }
+      if (url.pathname === '/api/sessions/a/cancel' && init?.method === 'POST') {
+        return cancelGate.promise;
+      }
+    },
+  }));
+  render();
+  await setImmediate();
+  await render().selectSession('a');
+  const firstTurn = render().sendPrompt({ text: 'turn 1', images: [] });
+  await streamOpen.promise;
+  await setImmediate();
+
+  const stopping = render().stopGeneration();
+  await setImmediate();
+  const queuedForA = render().sendPrompt({
+    text: 'stale draft before round-trip',
+    images: [],
+    attachmentIds: ['att-stale'],
+  });
+  await setImmediate();
+
+  // Navigate A -> B -> A before stop settles; detach already invalidated the queued draft.
+  await render().selectSession('b');
+  await render().selectSession('a');
+  cancelGate.resolve(Response.json({ ok: true }));
+  streamEnd.resolve();
+  await Promise.allSettled([firstTurn, stopping, queuedForA]);
+  await setImmediate();
+
+  assert.equal(aStreams.length, 1);
+});

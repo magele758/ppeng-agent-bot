@@ -77,9 +77,15 @@ export async function ingestImageAsset(
   }
 
   const sha256 = createHash('sha256').update(input.buffer).digest('hex');
+  // Non-derived uploads never share an evictable `derived` frame asset row.
   const existing = store
     .listImageAssetsForSession(input.sessionId)
-    .find((a) => a.sha256 === sha256 && a.kind === (input.kind ?? 'original'));
+    .find(
+      (a) =>
+        a.sha256 === sha256
+        && a.kind === (input.kind ?? 'original')
+        && (input.sourceType === 'derived' || a.sourceType !== 'derived')
+    );
   if (existing && (input.kind ?? 'original') === 'original') {
     await touchImageAccess(store, existing.id);
     return store.getImageAsset(existing.id) ?? existing;

@@ -1357,9 +1357,13 @@ test('STT 自定义地址不借用默认密钥，指纹含路径和凭据哈希�
   const finger = sttCacheFingerprint(settings);
   const otherPath = sttCacheFingerprint({ ...settings, sttBaseUrl: 'https://custom.example/whisper' });
   const otherKey = sttCacheFingerprint({ ...settings, sttApiKey: 'other-key' });
-  const withQueryFrag = sttCacheFingerprint({
+  const withQueryV1 = sttCacheFingerprint({
     ...settings,
-    sttBaseUrl: 'https://custom.example/v1?token=secret#frag'
+    sttBaseUrl: 'https://custom.example/v1?api-version=2024-06&token=secret#frag'
+  });
+  const withQueryV2 = sttCacheFingerprint({
+    ...settings,
+    sttBaseUrl: 'https://custom.example/v1?api-version=2025-01&token=secret#frag'
   });
   const withCreds = sttCacheFingerprint({
     ...settings,
@@ -1367,10 +1371,15 @@ test('STT 自定义地址不借用默认密钥，指纹含路径和凭据哈希�
   });
   assert.notEqual(finger, otherPath);
   assert.notEqual(finger, otherKey);
-  assert.equal(finger, withQueryFrag);
+  assert.notEqual(finger, withQueryV1);
+  assert.notEqual(withQueryV1, withQueryV2);
+  assert.equal(withQueryV1.includes('secret'), false);
+  assert.equal(withQueryV2.includes('secret'), false);
   assert.equal(withCreds, 'stt=0');
   assert.equal(isSttConfigured({ ...settings, sttBaseUrl: 'https://user:pass@custom.example/v1' }), false);
   assert.equal(isSttConfigured({ ...settings, sttBaseUrl: 'https:user:pass@custom.example/v1' }), false);
+  assert.equal(isSttConfigured({ ...settings, sttApiKey: 'sk-line1\nsk-line2' }), false);
+  assert.equal(isSttConfigured({ ...settings, sttApiKey: 'sk-line1\rsk-line2' }), false);
   assert.equal(
     audioTranscriptionUrl('https://custom.example/v1?api-version=2024-06#frag'),
     'https://custom.example/v1/audio/transcriptions?api-version=2024-06'
@@ -1379,6 +1388,10 @@ test('STT 自定义地址不借用默认密钥，指纹含路径和凭据哈希�
   assert.equal(finger.includes('secret'), false);
   assert.match(finger, /^stt=1:https:\/\/custom\.example\/v1:whisper-1:auto:[0-9a-f]{12}$/);
   assert.equal(audioSttVariantKey(settings, settings.sttBaseUrl).includes('custom-key'), false);
+  assert.notEqual(
+    audioSttVariantKey(settings, 'https://custom.example/v1?api-version=2024-06'),
+    audioSttVariantKey(settings, 'https://custom.example/v1?api-version=2025-01')
+  );
 
   const huge = 'x'.repeat(MAX_STT_RESPONSE_BYTES + 1);
   const hugeFetch: typeof fetch = async () => new Response(huge, { status: 200 });
@@ -1414,6 +1427,9 @@ test('redactMediaSettings 去掉 sttBaseUrl 凭据和查询，读取仍保留原
   assert.equal(redactMediaSettings({ ...defaultMediaSettings(), sttBaseUrl: 'user:pass@host/path?x=1' }).sttBaseUrl, 'host/path');
   assert.equal(redactMediaSettings({ ...defaultMediaSettings(), sttBaseUrl: 'https:user:pass@stt.example/v1?k=1' }).sttBaseUrl, 'https://stt.example/v1');
   assert.equal(redactMediaSettings({ ...defaultMediaSettings(), sttBaseUrl: 'https:/user:pass@stt.example/v1?k=1' }).sttBaseUrl, 'https://stt.example/v1');
+  assert.equal(redactMediaSettings({ ...defaultMediaSettings(), sttBaseUrl: 'ftp:/user:pass@stt.example/v1?k=1' }).sttBaseUrl, 'ftp:/stt.example/v1');
+  assert.equal(redactMediaSettings({ ...defaultMediaSettings(), sttBaseUrl: '//user:pass@stt.example/v1?k=1' }).sttBaseUrl, '//stt.example/v1');
+  assert.equal(redactMediaSettings({ ...defaultMediaSettings(), sttBaseUrl: 'u:p@extra@host/path?x=1' }).sttBaseUrl, 'host/path');
 });
 
 test('resolveDefaultSttFallbackEndpoint 只接受默认 openai-compatible 的 http(s) 与非空 key', async (t) => {
@@ -1666,7 +1682,12 @@ test('Wave 7 回归：拒绝 video-bytes、probeMediaTools 中止不污染缓存
   };
   await assert.rejects(
     () => probeMediaTools(abortingExec, abortDuringProbe.signal),
-    /turn-cancelled/
+    (error: unknown) => error instanceof Error && error.name === 'AbortError' && /turn-cancelled/.test(error.message)
+  );
+  // 默认全局探针被预中止时也不污染全局 probeCache
+  await assert.rejects(
+    () => probeMediaTools(undefined, preAborted.signal),
+    (error: unknown) => error instanceof Error && error.name === 'AbortError'
   );
   const cleanProbe = await probeMediaTools(async () => ({ code: 0, stdout: 'ffmpeg version 7.0', stderr: '' }));
   assert.deepEqual(cleanProbe, { ffmpegAvailable: true, ffprobeAvailable: true });
@@ -1764,4 +1785,90 @@ test('Wave 7 回归：拒绝 video-bytes、probeMediaTools 中止不污染缓存
     /timed out/
   );
   assert.ok(Date.now() - started < 1500, 'timeout must not wait on a hung reader.cancel()');
+
+  // 5) 反向顺序：先抽视频帧再上传字节相同的原图，用户原图拥有独立非 derived 资产行，视频 LRU 绝不误删
+  const revSession = store.createSession({ title: 'wave8-rev', mode: 'chat', agentId: 'general' });
+  const revVideoPath = join(stateDir, 'rev-frame.mp4');
+  const revVideoBytes = Buffer.concat([fakeIsoBmff('ftyp'), Buffer.from('rev-frame-video')]);
+  writeFileSync(revVideoPath, revVideoBytes);
+  const revPng = tinyPng();
+  const revExec: MediaExecBinary = async (cmd, args) => {
+    if (args.includes('-version')) return { code: 0, stdout: `${cmd} 7.0`, stderr: '' };
+    if (cmd === 'ffprobe') {
+      return { code: 0, stdout: JSON.stringify({ format: { duration: '1.0' }, streams: [{ codec_type: 'video' }] }), stderr: '' };
+    }
+    writeFileSync(args[args.length - 1]!, revPng);
+    return { code: 0, stdout: '', stderr: '' };
+  };
+  const revProcessed = await processVideoForFallback({
+    store,
+    stateDir,
+    sessionId: revSession.id,
+    filePath: revVideoPath,
+    fileName: 'rev-frame.mp4',
+    sha256: sha256(revVideoBytes),
+    settings: { ...defaultMediaSettings(), videoMaxKeyframes: 1, videoExtractAudio: false },
+    execBinary: revExec
+  });
+  const frameId = revProcessed.derivation.posterImageAssetId!;
+  const uploadedAfter = await ingestImageAsset(store, stateDir, {
+    sessionId: revSession.id,
+    buffer: revPng,
+    mimeType: 'image/png',
+    sourceType: 'upload'
+  });
+  assert.notEqual(uploadedAfter.id, frameId);
+  assert.equal(uploadedAfter.sourceType, 'upload');
+  const uploadedAbs = join(stateDir, uploadedAfter.localRelPath);
+  assert.equal(existsSync(uploadedAbs), true);
+  store.evictMediaDerivationsForSession(revSession.id, 0, stateDir);
+  assert.equal(existsSync(uploadedAbs), true);
+  assert.ok(store.getImageAsset(uploadedAfter.id));
+  assert.equal(store.getImageAsset(frameId), undefined);
+
+  // 6) STT query 变更（如 api-version）命中新请求，且 401 响应体 cancel() 挂起不卡返回，异常不回显 API key
+  const sttAudioPath = join(stateDir, 'query-stt.wav');
+  const sttAudioBytes = Buffer.from('RIFFquery-stt-audio');
+  writeFileSync(sttAudioPath, sttAudioBytes);
+  const sttCalls: string[] = [];
+  const queryFetch: typeof fetch = async (url) => {
+    sttCalls.push(String(url));
+    return new Response(JSON.stringify({ text: `heard:${sttCalls.length}` }), { status: 200 });
+  };
+  const baseStt = { ...defaultMediaSettings(), sttApiKey: 'sk-query-secret' };
+  const r1 = await transcribeAudioFile({
+    store, filePath: sttAudioPath, mimeType: 'audio/wav', fileName: 'q.wav', sha256: sha256(sttAudioBytes),
+    settings: { ...baseStt, sttBaseUrl: 'https://stt.example/v1?api-version=2024-06' },
+    fetchImpl: queryFetch, sessionId: session.id
+  });
+  const r2 = await transcribeAudioFile({
+    store, filePath: sttAudioPath, mimeType: 'audio/wav', fileName: 'q.wav', sha256: sha256(sttAudioBytes),
+    settings: { ...baseStt, sttBaseUrl: 'https://stt.example/v1?api-version=2025-01' },
+    fetchImpl: queryFetch, sessionId: session.id
+  });
+  assert.equal(sttCalls.length, 2);
+  assert.equal(r1.derivation.text, 'heard:1');
+  assert.equal(r2.derivation.text, 'heard:2');
+
+  const sttStart = Date.now();
+  await assert.rejects(
+    () => transcribeAudioFile({
+      store, filePath: sttAudioPath, mimeType: 'audio/wav', fileName: 'q.wav', sha256: sha256(Buffer.from('401-audio')),
+      settings: { ...baseStt, sttBaseUrl: 'https://stt.example/v1?api-version=err' },
+      fetchImpl: async () => new Response(hungStream(), { status: 401 }),
+      sessionId: session.id
+    }),
+    /HTTP 401/
+  );
+  assert.ok(Date.now() - sttStart < 1500, 'STT 401 must not wait on hung response.body.cancel()');
+
+  await assert.rejects(
+    () => transcribeAudioFile({
+      store, filePath: sttAudioPath, mimeType: 'audio/wav', fileName: 'q.wav', sha256: sha256(Buffer.from('leak-audio')),
+      settings: { ...baseStt, sttBaseUrl: 'https://stt.example/v1?api-version=leak', sttApiKey: 'sk-super-secret-xyz' },
+      fetchImpl: async () => { throw new TypeError('Invalid header Authorization: Bearer sk-super-secret-xyz'); },
+      sessionId: session.id
+    }),
+    (error: unknown) => error instanceof Error && !error.message.includes('sk-super-secret-xyz')
+  );
 });

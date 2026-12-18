@@ -170,9 +170,16 @@ function redactedHierarchicalSttBaseUrl(value: string): string | undefined {
 function scrubLooseSttBaseUrl(value: string): string {
   const cut = value.search(/[?#]/);
   const head = cut === -1 ? value : value.slice(0, cut);
-  return head
-    .replace(/^((?:https?:\/{0,2}|[A-Za-z][A-Za-z0-9+.-]*:\/\/))[^/?#@]*@/, '$1')
-    .replace(/^[^/?#@]*@/, '');
+  if (head.startsWith('//')) {
+    try {
+      const url = new URL(`https:${head}`);
+      if (url.hostname) return `//${url.host}${url.pathname}`;
+    } catch {
+      // Fall through to authority strip.
+    }
+    return `//${head.slice(2).replace(/^[^/?#]*@/, '')}`;
+  }
+  return head.replace(/^([A-Za-z][A-Za-z0-9+.-]*:\/+)?[^/?#]*@/, '$1');
 }
 
 export function redactMediaSettings(settings: MediaSettings): MediaSettings & { sttApiKeySet: boolean } {

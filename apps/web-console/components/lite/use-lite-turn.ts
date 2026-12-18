@@ -72,6 +72,7 @@ interface TurnRuntime {
   active: RefObject<ActiveTurn | null>;
   pendingDraft: RefObject<LiteSubmitPayload | null>;
   heldPreviews: RefObject<LiteSubmitPayload['images']>;
+  navEpoch: RefObject<number>;
   publish: (display: TurnDisplay) => void;
 }
 
@@ -81,11 +82,12 @@ export function useLiteTurn(options: LiteTurnOptions) {
   const active = useRef<ActiveTurn | null>(null);
   const pendingDraft = useRef<LiteSubmitPayload | null>(null);
   const heldPreviews = useRef<LiteSubmitPayload['images']>([]);
+  const navEpoch = useRef(0);
   const publish = (next: TurnDisplay) => {
     displayRef.current = next;
     setDisplay(next);
   };
-  const runtime = { options, display: displayRef, active, pendingDraft, heldPreviews, publish };
+  const runtime = { options, display: displayRef, active, pendingDraft, heldPreviews, navEpoch, publish };
   useEffect(() => () => {
     closeDetachedStream(active.current);
     active.current = null;
@@ -111,6 +113,7 @@ function emptyTurnDisplay(): TurnDisplay {
 }
 
 function detachLiteTurn(runtime: TurnRuntime, sessionId: string | null): void {
+  runtime.navEpoch.current += 1;
   dropPendingDraft(runtime);
   releaseHeldPreviews(runtime);
   const current = runtime.display.current.stream;
@@ -133,34 +136,44 @@ function closeDetachedStream(active: ActiveTurn | null): void {
   active.attempt.abort.abort();
 }
 
+interface TurnOrigin {
+  sessionId: string | null;
+  targetKey: string | undefined;
+  navEpoch: number;
+}
+
 async function sendLitePrompt(runtime: TurnRuntime, payload: LiteSubmitPayload): Promise<void> {
   if (emptyLitePrompt(payload)) return;
-  const targetSessionId = runtime.options.selectionRef.current;
-  const targetKey = submittedTargetKey(runtime, payload);
+  const origin = captureTurnOrigin(runtime, payload);
   runtime.pendingDraft.current = payload;
   if (shouldSteerPrompt(runtime)) {
-    await steerLiteTurn(runtime, payload, runtime.active.current, targetSessionId, targetKey);
+    await steerLiteTurn(runtime, payload, runtime.active.current, origin);
     return;
   }
   // Paint the optimistic bubble synchronously. Waiting here only happens after
   // the previous attempt has already ended or the user has asked it to stop.
   if (needsSettleWait(runtime)) {
-    await waitAndStartLiteTurn(runtime, payload, targetSessionId, targetKey);
+    await waitAndStartLiteTurn(runtime, payload, origin);
     return;
   }
-  await startLiteTurn(runtime, payload, targetSessionId);
+  await startLiteTurn(runtime, payload, origin.sessionId);
 }
 
-function submittedTargetKey(runtime: TurnRuntime, payload: LiteSubmitPayload): string | undefined {
-  return payload.targetKey ?? runtime.options.getActiveTarget?.();
+function captureTurnOrigin(runtime: TurnRuntime, payload: LiteSubmitPayload): TurnOrigin {
+  return {
+    sessionId: runtime.options.selectionRef.current,
+    targetKey: payload.targetKey ?? runtime.options.getActiveTarget?.(),
+    navEpoch: runtime.navEpoch.current,
+  };
 }
 
-function liteTargetDrifted(
-  runtime: TurnRuntime,
-  originSessionId: string | null,
-  originTargetKey: string | undefined,
-): boolean {
-  if (runtime.options.selectionRef.current !== originSessionId) return true;
+function liteTargetDrifted(runtime: TurnRuntime, origin: TurnOrigin): boolean {
+  if (runtime.navEpoch.current !== origin.navEpoch) return true;
+  if (runtime.options.selectionRef.current !== origin.sessionId) return true;
+  return activeTargetChanged(runtime, origin.targetKey);
+}
+
+function activeTargetChanged(runtime: TurnRuntime, originTargetKey: string | undefined): boolean {
   if (!originTargetKey || !runtime.options.getActiveTarget) return false;
   return runtime.options.getActiveTarget() !== originTargetKey;
 }
@@ -173,16 +186,15 @@ function dropPendingPayload(runtime: TurnRuntime, payload: LiteSubmitPayload): v
 async function waitAndStartLiteTurn(
   runtime: TurnRuntime,
   payload: LiteSubmitPayload,
-  originSessionId: string | null,
-  originTargetKey: string | undefined,
+  origin: TurnOrigin,
 ): Promise<void> {
   await releaseSettledTurn(runtime);
-  if (liteTargetDrifted(runtime, originSessionId, originTargetKey)) {
+  if (liteTargetDrifted(runtime, origin)) {
     dropPendingPayload(runtime, payload);
     return;
   }
   if (blocksNewTurn(runtime)) return;
-  await startLiteTurn(runtime, payload, originSessionId);
+  await startLiteTurn(runtime, payload, origin.sessionId);
 }
 
 function emptyLitePrompt(payload: LiteSubmitPayload): boolean {
@@ -461,14 +473,13 @@ async function steerLiteTurn(
   runtime: TurnRuntime,
   payload: LiteSubmitPayload,
   active: ActiveTurn | null,
-  targetSessionId: string | null,
-  targetKey: string | undefined,
+  origin: TurnOrigin,
 ): Promise<void> {
   const generation = runtime.display.current.stream.generation;
   try {
     const sessionId = await steerSessionId(runtime, active);
     if (settledWithoutSession(runtime, sessionId)) {
-      await resumeSettledPrompt(runtime, payload, targetSessionId, targetKey);
+      await resumeSettledPrompt(runtime, payload, origin);
       return;
     }
     await sendLiteSteer(runtime, generation, sessionId, payload);
@@ -488,16 +499,15 @@ function settledWithoutSession(runtime: TurnRuntime, sessionId: string | null): 
 async function resumeSettledPrompt(
   runtime: TurnRuntime,
   payload: LiteSubmitPayload,
-  targetSessionId: string | null,
-  targetKey: string | undefined,
+  origin: TurnOrigin,
 ): Promise<void> {
   await releaseSettledTurn(runtime);
-  if (liteTargetDrifted(runtime, targetSessionId, targetKey)) {
+  if (liteTargetDrifted(runtime, origin)) {
     dropPendingPayload(runtime, payload);
     return;
   }
   if (blocksNewTurn(runtime)) return;
-  await startLiteTurn(runtime, payload, targetSessionId);
+  await startLiteTurn(runtime, payload, origin.sessionId);
 }
 
 async function sendLiteSteer(

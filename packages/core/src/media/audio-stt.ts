@@ -76,8 +76,16 @@ function resolveConfiguredSttEndpoint(
   return fallbackSttEndpoint(fallback, settings.sttApiKey);
 }
 
+function validApiKey(raw: string | undefined): string | undefined {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return undefined;
+  // Reject control characters / CR / LF / non-Latin1 bytes that WHATWG Headers reject.
+  if (/[\r\n\u0000-\u001f\u007f]|[^\u0000-\u00ff]/.test(trimmed)) return undefined;
+  return trimmed;
+}
+
 function customSttEndpoint(baseUrl: string, settingsKey: string): AudioSttEndpoint | undefined {
-  const apiKey = settingsKey.trim();
+  const apiKey = validApiKey(settingsKey);
   if (!httpEndpoint(baseUrl) || !apiKey) return undefined;
   return { baseUrl, apiKey };
 }
@@ -85,7 +93,7 @@ function customSttEndpoint(baseUrl: string, settingsKey: string): AudioSttEndpoi
 function fallbackSttEndpoint(fallback: AudioSttEndpoint | undefined, settingsKey: string): AudioSttEndpoint | undefined {
   const baseUrl = (fallback?.baseUrl ?? '').trim();
   if (!httpEndpoint(baseUrl)) return undefined;
-  const apiKey = (fallback?.apiKey ?? '').trim() || settingsKey.trim();
+  const apiKey = validApiKey(fallback?.apiKey) ?? validApiKey(settingsKey);
   if (!apiKey) return undefined;
   return { baseUrl, apiKey };
 }
@@ -111,7 +119,7 @@ export function resolveDefaultSttFallbackEndpoint(store: ModelProvidersStore): A
   const provider = catalog.providers.find((item) => item.id === providerId);
   if (!provider || provider.kind !== 'openai-compatible') return undefined;
   if (!httpEndpoint(provider.baseUrl)) return undefined;
-  const apiKey = provider.apiKey.trim();
+  const apiKey = validApiKey(provider.apiKey);
   if (!apiKey) return undefined;
   return { baseUrl: provider.baseUrl.trim(), apiKey };
 }
@@ -124,7 +132,16 @@ function sttLanguageId(settings: Pick<MediaSettings, 'sttLanguage'>): string {
   return settings.sttLanguage.trim() || 'auto';
 }
 
-/** Origin plus path only. Userinfo, search, and hash stay out of cache keys. */
+/** Origin plus path, plus a hashed query discriminator when search params are present. */
+function sttEndpointCachePart(baseUrl: string): string {
+  const url = httpEndpoint(baseUrl);
+  if (!url) return 'invalid';
+  const base = `${url.origin}${url.pathname}`;
+  if (!url.search) return base;
+  const qHash = createHash('sha256').update(url.search).digest('hex').slice(0, 12);
+  return `${base}?q=${qHash}`;
+}
+
 function sttOriginPath(baseUrl: string): string {
   const url = httpEndpoint(baseUrl);
   if (!url) return 'invalid';
@@ -137,13 +154,13 @@ function sttKeyHash(apiKey: string): string {
   return createHash('sha256').update(trimmed).digest('hex').slice(0, 12);
 }
 
-/** `stt=1:${originPath}:${model}:${lang}:${keyHash}`, or `stt=0` when not configured. */
+/** `stt=1:${endpointPart}:${model}:${lang}:${keyHash}`, or `stt=0` when not configured. */
 export function sttCacheFingerprint(settings: SttAvailabilitySettings, fallbackEndpoint?: AudioSttEndpoint): string {
   const endpoint = resolveConfiguredSttEndpoint(settings, fallbackEndpoint);
   if (!endpoint) return 'stt=0';
-  const originPath = sttOriginPath(endpoint.baseUrl);
+  const endpointPart = sttEndpointCachePart(endpoint.baseUrl);
   const keyHash = sttKeyHash(endpoint.apiKey ?? '');
-  return `stt=1:${originPath}:${sttModelId(settings)}:${sttLanguageId(settings)}:${keyHash}`;
+  return `stt=1:${endpointPart}:${sttModelId(settings)}:${sttLanguageId(settings)}:${keyHash}`;
 }
 
 export function audioTranscriptionUrl(baseUrl: string): string {
@@ -162,7 +179,7 @@ export function audioSttVariantKey(
   apiKey?: string
 ): string {
   const keyMaterial = (apiKey ?? settings.sttApiKey).trim();
-  return `stt:${sttOriginPath(baseUrl)}:${sttModelId(settings)}:${sttLanguageId(settings)}:${sttKeyHash(keyMaterial)}`;
+  return `stt:${sttEndpointCachePart(baseUrl)}:${sttModelId(settings)}:${sttLanguageId(settings)}:${sttKeyHash(keyMaterial)}`;
 }
 
 function throwIfAborted(signal?: AbortSignal): void {
@@ -203,12 +220,9 @@ function readCachedTranscript(record: MediaDerivationRecord): AudioTranscriptDer
   }
 }
 
-async function discardResponseBody(response: Response): Promise<void> {
-  try {
-    await response.body?.cancel?.();
-  } catch {
-    // Never surface the body. Callers report status only.
-  }
+function discardResponseBody(response: Response): void {
+  // Fire-and-forget so a hung response.body.cancel() cannot stall error or abort return.
+  void response.body?.cancel?.().catch(() => undefined);
 }
 
 function assertSttResponseSize(byteLength: number): void {
@@ -329,9 +343,11 @@ async function postTranscription(input: TranscribeAudioInput, endpoint: AudioStt
   } catch (error) {
     throwIfAborted(input.signal);
     const reason = error instanceof Error ? error.message : String(error);
-    const safeReason = reason
+    let safeReason = reason
       .replace(/https?:\/\/[^\s"'<>]+/gi, (match) => sttOriginPath(match))
-      .replace(/https?:[^\s"'<>@]*@[^\s"'<>]+/gi, '[redacted-url]');
+      .replace(/https?:[^\s"'<>@]*@[^\s"'<>]+/gi, '[redacted-url]')
+      .replace(/Bearer\s+[^\s"'<>]+/gi, 'Bearer [redacted]');
+    if (endpoint.apiKey) safeReason = safeReason.split(endpoint.apiKey).join('[redacted]');
     throw new Error(`Audio transcription request failed: ${safeReason}`);
   }
 }
@@ -378,11 +394,11 @@ export async function transcribeAudioFile(input: TranscribeAudioInput): Promise<
   throwIfAborted(input.signal);
   const response = await postTranscription(input, endpoint);
   if (input.signal?.aborted) {
-    await discardResponseBody(response);
+    discardResponseBody(response);
     throwIfAborted(input.signal);
   }
   if (!response.ok) {
-    await discardResponseBody(response);
+    discardResponseBody(response);
     log.debug('audio transcription upstream error', { status: response.status });
     throw new Error(`Audio transcription failed (HTTP ${response.status})`);
   }
