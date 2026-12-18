@@ -5,7 +5,7 @@ import { useI18n } from '@/lib/i18n';
 import type { LiteLiveStreamState, LiteMessageView, LiteOptimisticUser } from '@/lib/lite/types';
 import { LiteTurnItem } from './LiteTurnItem';
 import { optimisticClipItems, optimisticTurnImages, persistedTurnImages } from './lite-turn-images';
-import { isRetryTarget, lastRetryText, liteStreamForFeed, visibleMessages } from './lite-transcript';
+import { isRetryTarget, lastRetrySourceId, lastRetryText, liteStreamForFeed, visibleMessages } from './lite-transcript';
 
 export interface LiteFeedProps {
   sessionId: string;
@@ -17,7 +17,7 @@ export interface LiteFeedProps {
   loadingMore: boolean;
   loadingTranscript: boolean;
   onLoadOlder: () => void;
-  onRetry: (text: string) => void;
+  onRetry: (text: string, sourceMessageId?: string) => void;
   feedRef?: Ref<HTMLDivElement>;
 }
 
@@ -38,12 +38,13 @@ export function LiteLoadingState() {
 function FeedScroll(props: LiteFeedProps) {
   const messages = visibleMessages(props.messages);
   const retryText = lastRetryText(messages);
+  const sourceMessageId = lastRetrySourceId(messages);
   const stream = liteStreamForFeed(props.liveStream, props.streamVisible);
   return (
     <div className="lite-feed" ref={props.feedRef}>
       <div className="lite-feed__inner">
         <LoadOlder hasMore={props.hasMore} loading={props.loadingMore} onLoad={props.onLoadOlder} />
-        <FeedTurns messages={messages} sessionId={props.sessionId} retryText={retryText} onRetry={props.onRetry} />
+        <FeedTurns messages={messages} sessionId={props.sessionId} retryText={retryText} sourceMessageId={sourceMessageId} onRetry={props.onRetry} />
         <OptimisticTurn user={props.optimistic} />
         <StreamSlot stream={stream} sessionId={props.sessionId} />
       </div>
@@ -72,12 +73,14 @@ function FeedTurns({
   messages,
   sessionId,
   retryText,
+  sourceMessageId,
   onRetry,
 }: {
   messages: LiteMessageView[];
   sessionId: string;
   retryText: string;
-  onRetry: (text: string) => void;
+  sourceMessageId: string;
+  onRetry: (text: string, sourceMessageId?: string) => void;
 }) {
   const total = messages.length;
   return messages.map((view, index) => (
@@ -85,7 +88,7 @@ function FeedTurns({
       key={view.id}
       view={view}
       sessionId={sessionId}
-      onRetry={retryFor(view, index, total, retryText, onRetry)}
+      onRetry={retryFor(view, index, total, retryText, sourceMessageId, onRetry)}
     />
   ));
 }
@@ -95,10 +98,11 @@ function retryFor(
   index: number,
   total: number,
   retryText: string,
-  onRetry: (text: string) => void,
+  sourceMessageId: string,
+  onRetry: (text: string, sourceMessageId?: string) => void,
 ): (() => void) | undefined {
   if (!isRetryTarget(view, index, total, retryText)) return undefined;
-  return () => onRetry(retryText);
+  return () => onRetry(retryText, sourceMessageId);
 }
 
 function PersistedTurn({

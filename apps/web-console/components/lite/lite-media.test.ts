@@ -91,12 +91,21 @@ const pastedMediaFiles = exportOf<(data: { files?: File[] } | null) => File[]>(
   join(here, 'lite-media-draft.ts'),
   'pastedMediaFiles',
 );
-const nextDraftToken = exportOf<(prev: { nonce: number } | null, payload: LiteSubmitPayload) => { nonce: number; payload: LiteSubmitPayload }>(
+const nextDraftToken = exportOf<(prev: { nonce: number } | null, payload: LiteSubmitPayload, targetKey?: string) => { nonce: number; targetKey: string; payload: LiteSubmitPayload }>(
   join(here, 'lite-media-draft.ts'),
   'nextDraftToken',
 );
+const acceptFailedDraft = exportOf<(
+  prev: { nonce: number; targetKey: string; payload: LiteSubmitPayload } | null,
+  payload: LiteSubmitPayload,
+  activeKey: string,
+) => { nonce: number; targetKey: string; payload: LiteSubmitPayload } | null>(
+  join(here, 'lite-media-draft.ts'),
+  'acceptFailedDraft',
+);
 const applyRestoredDraft = exportOf<(
-  token: { nonce: number; payload: LiteSubmitPayload } | null,
+  token: { nonce: number; targetKey: string; payload: LiteSubmitPayload } | null,
+  activeTargetKey: string,
   seen: { current: number },
   setText: (value: string) => void,
   applyImages: (images: LitePendingImage[]) => void,
@@ -116,6 +125,15 @@ const takeRoomMediaFiles = exportOf<(current: number, files: readonly File[]) =>
 const roomMediaViews = exportOf<
   (roomId: string, sessionId: string, ids: readonly string[], catalog: ReadonlyMap<string, { id: string }>) => Array<{ id: string; kind: string; src: string }>
 >(join(here, '../play-group/group-media.ts'), 'roomMediaViews');
+const bubbleMediaViews = exportOf<
+  (
+    roomId: string,
+    sessionId: string,
+    ids: readonly string[] | undefined,
+    parts: readonly { type: string; assetId: string; mimeType?: string; fileName?: string }[] | undefined,
+    catalog: ReadonlyMap<string, { id: string }>,
+  ) => Array<{ id: string; kind: string; src: string }>
+>(join(here, '../play-group/group-media.ts'), 'bubbleMediaViews');
 const catalogFromList = exportOf<(rows: readonly { id: string }[]) => Map<string, { id: string }>>(
   join(here, '../play-group/group-media.ts'),
   'catalogFromList',
@@ -129,9 +147,13 @@ const lastRetryText = exportOf<(messages: readonly LiteMessageView[]) => string>
   join(here, 'lite-transcript.ts'),
   'lastRetryText',
 );
-const liteRetrySubmit = exportOf<(messages: readonly ChatMessage[], requested: string) => LiteSubmitPayload>(
+const liteRetrySubmit = exportOf<(messages: readonly ChatMessage[], requested: string, sourceMessageId?: string) => LiteSubmitPayload>(
   join(here, 'lite-transcript.ts'),
   'liteRetrySubmit',
+);
+const lastRetrySourceId = exportOf<(messages: readonly LiteMessageView[]) => string>(
+  join(here, 'lite-transcript.ts'),
+  'lastRetrySourceId',
 );
 const isRetryTarget = exportOf<(view: LiteMessageView, index: number, total: number, retryText: string) => boolean>(
   join(here, 'lite-transcript.ts'),
@@ -183,16 +205,17 @@ test(`Lite streams images over 2MB and restores a failed draft [AC:multimodal-ch
   }
 
   const image = staged as LitePendingImage;
-  const token = nextDraftToken(null, { text: 'keep me', images: [image] });
+  const targetKey = 'session:sess';
+  const token = nextDraftToken(null, { text: 'keep me', images: [image] }, targetKey);
   const seenNonce = { current: 0 };
   const version = { current: 3 };
   let text = '';
   let images: LitePendingImage[] = [];
-  applyRestoredDraft(token, seenNonce, (value) => { text = value; }, (next) => { images = next; }, version);
+  applyRestoredDraft(token, targetKey, seenNonce, (value) => { text = value; }, (next) => { images = next; }, version);
   assert.equal(text, 'keep me');
   assert.equal(images[0]?.id, 'big');
   assert.equal(version.current, 4);
-  applyRestoredDraft(token, seenNonce, () => { text = 'again'; }, () => { images = []; }, version);
+  applyRestoredDraft(token, targetKey, seenNonce, () => { text = 'again'; }, () => { images = []; }, version);
   assert.equal(text, 'keep me');
   assert.equal(images[0]?.id, 'big');
 });
@@ -272,6 +295,31 @@ test(`group chat keeps the room limit and renders bubble media [AC:multimodal-ch
   assert.match(html, /src="\/api\/bot-rooms\/room-1\/attachments\/aud-1"/);
   assert.match(html, /data-testid="media-part-video"/);
   assert.match(html, /src="\/api\/bot-rooms\/room-1\/attachments\/vid-1"/);
+  const refreshed = bubbleMediaViews('room-1', 'other-host', ['aud-foreign', 'vid-foreign'], [
+    { type: 'audio', assetId: 'aud-foreign', mimeType: 'audio/webm', fileName: 'note.webm' },
+    { type: 'video', assetId: 'vid-foreign', mimeType: 'video/mp4', fileName: 'clip.mp4' },
+  ], new Map());
+  assert.equal(refreshed[0]?.kind, 'audio');
+  assert.equal(refreshed[0]?.src, '/api/bot-rooms/room-1/attachments/aud-foreign');
+  assert.equal(refreshed[1]?.kind, 'video');
+  assert.equal(refreshed[1]?.src, '/api/bot-rooms/room-1/attachments/vid-foreign');
+  const refreshedHtml = renderToStaticMarkup(React.createElement(GroupBubbleMedia, {
+    roomId: 'room-1',
+    sessionId: 'other-host',
+    attachmentIds: ['aud-foreign', 'vid-foreign'],
+    mediaParts: refreshed.map((view) => ({
+      type: view.kind,
+      assetId: view.id,
+      mimeType: view.kind === 'audio' ? 'audio/webm' : 'video/mp4',
+      fileName: view.id,
+    })),
+    catalog: new Map(),
+  }));
+  assert.match(refreshedHtml, /data-testid="media-part-audio"/);
+  assert.match(refreshedHtml, /src="\/api\/bot-rooms\/room-1\/attachments\/aud-foreign"/);
+  assert.match(refreshedHtml, /data-testid="media-part-video"/);
+  assert.match(refreshedHtml, /src="\/api\/bot-rooms\/room-1\/attachments\/vid-foreign"/);
+  assert.doesNotMatch(refreshedHtml, /class="group-media-file"/);
 });
 
 test(`retry resends the latest media-only user turn with its asset ids [AC:multimodal-chat-flow#AC-1] [AC:multimodal-chat-flow#AC-3]`, () => {
@@ -308,6 +356,105 @@ test(`retry resends the latest media-only user turn with its asset ids [AC:multi
   assert.deepEqual(payload.imageAssetIds, ['img-9']);
   assert.deepEqual(payload.attachmentIds, ['ref-9', 'aud-9', 'vid-9']);
   assert.deepEqual(liteRetrySubmit([], 'hello starter'), { text: 'hello starter', images: [] });
+});
+
+test(`retry keeps attachment ids when the text has brackets and blank lines [AC:multimodal-chat-flow#AC-1] [AC:multimodal-chat-flow#AC-3]`, () => {
+  const messages = [{
+    id: 'u-odd',
+    role: 'user',
+    parts: [
+      { type: 'text', text: 'watch [tag]\n\n\nclip' },
+      { type: 'image', assetId: 'img-odd', mimeType: 'image/png' },
+      { type: 'video', assetId: 'vid-odd', mimeType: 'video/mp4', fileName: 'clip.mp4' },
+    ],
+  }, {
+    id: 'a-odd',
+    role: 'assistant',
+    parts: [{ type: 'text', text: 'ok' }],
+  }] as ChatMessage[];
+  const views = parseLiteMessages(messages);
+  const requested = lastRetryText(views);
+  const sourceId = lastRetrySourceId(views);
+  assert.equal(sourceId, 'u-odd');
+  assert.equal(views.find((view) => view.role === 'user')?.sourceMessageId, 'u-odd');
+  const missed = liteRetrySubmit(messages, requested);
+  assert.equal(missed.attachmentIds, undefined);
+  assert.equal(missed.imageAssetIds, undefined);
+  const payload = liteRetrySubmit(messages, requested, sourceId);
+  assert.deepEqual(payload.imageAssetIds, ['img-odd']);
+  assert.deepEqual(payload.attachmentIds, ['vid-odd']);
+});
+
+test(`a failed draft does not follow a session or bot switch [AC:multimodal-chat-flow#AC-1]`, () => {
+  const file: LitePendingImage = {
+    id: 'clip',
+    name: 'clip.mp4',
+    mimeType: 'video/mp4',
+    dataUrl: 'blob:secret',
+    dataBase64: '',
+    sizeBytes: 4,
+    kind: 'video',
+  };
+  const payload: LiteSubmitPayload = { text: 'keep secret', images: [file], targetKey: 'session:a' };
+  const token = acceptFailedDraft(null, payload, 'session:a');
+  assert.equal(token?.targetKey, 'session:a');
+  let text = '';
+  let images: LitePendingImage[] = [];
+  const seen = { current: 0 };
+  const version = { current: 0 };
+  const restore = (activeKey: string) => {
+    text = '';
+    images = [];
+    applyRestoredDraft(token, activeKey, seen, (value) => { text = value; }, (next) => { images = next; }, version);
+  };
+  restore('session:b');
+  assert.equal(text, '');
+  assert.equal(images.length, 0);
+  seen.current = 0;
+  restore('bot:b');
+  assert.equal(text, '');
+  const botToken = acceptFailedDraft(null, { text: 'from bot', images: [], targetKey: 'bot:a' }, 'bot:a');
+  applyRestoredDraft(botToken, 'bot:b', { current: 0 }, (value) => { text = value; }, () => {}, { current: 0 });
+  assert.equal(text, '');
+  seen.current = 0;
+  restore('session:a');
+  assert.equal(text, 'keep secret');
+  assert.equal(images[0]?.dataUrl, 'blob:secret');
+  const adopted = acceptFailedDraft(null, { text: 'fresh', images: [], targetKey: 'session:new' }, 'session:created');
+  assert.equal(adopted?.targetKey, 'session:created');
+  assert.equal(adopted?.payload.text, 'fresh');
+  const revoked: string[] = [];
+  const original = URL.revokeObjectURL;
+  URL.revokeObjectURL = (url: string) => { revoked.push(String(url)); };
+  try {
+    const foreign = acceptFailedDraft(token, { ...payload, targetKey: 'session:a' }, 'session:b');
+    assert.equal(foreign, null);
+    assert.ok(revoked.includes('blob:secret'));
+  } finally {
+    URL.revokeObjectURL = original;
+  }
+});
+
+test(`HTTP 201 with status failed does not submit the attachment [AC:multimodal-chat-flow#AC-1]`, async () => {
+  const staged = stageComposerFile(png('bad.png', 32), 'bad', 1);
+  assert.equal(typeof staged, 'object');
+  const bodies = [
+    { status: 'failed', error: 'corrupt image' },
+    { attachment: { id: 'bad-att', status: 'failed', error: 'corrupt image' } },
+    { attachment: { status: 'failed', error: 'corrupt image' } },
+  ];
+  const original = globalThis.fetch;
+  try {
+    for (const body of bodies) {
+      globalThis.fetch = async () => new Response(JSON.stringify(body), { status: 201 });
+      await assert.rejects(
+        uploadLiteTurnImages('sess', [staged as LitePendingImage]),
+        /corrupt image/,
+      );
+    }
+  } finally {
+    globalThis.fetch = original;
+  }
 });
 
 test(`group Enter stays disabled while an attachment is uploading [AC:multimodal-chat-flow#AC-7]`, () => {

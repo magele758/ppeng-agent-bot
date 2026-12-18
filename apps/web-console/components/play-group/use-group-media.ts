@@ -3,7 +3,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ClipboardEvent, DragEvent } from 'react';
 import { api } from '@/lib/api';
-import { isUploadCanceledError, xhrUploadAttachment } from '@/lib/attachment-upload';
+import { isUploadCanceledError, xhrUploadAttachment, type StreamUploadResult } from '@/lib/attachment-upload';
+import { uploadFailureMessage } from '@/lib/lite/upload-result';
 import { useI18n } from '@/lib/i18n';
 import type { PendingMediaItem } from '@/components/MediaPartPlayer';
 import { releasePreviewUrl } from '../lite/lite-media-draft';
@@ -17,6 +18,7 @@ import {
   roomMediaUploading,
   stageRoomFile,
   takeRoomMediaFiles,
+  withoutFailedUpload,
   type RoomAttachmentMeta,
 } from './group-media';
 
@@ -135,16 +137,56 @@ async function uploadOneItem(
 ): Promise<void> {
   if (!item.file) return;
   try {
-    const result = await xhrUploadAttachment({ sessionId, file: item.file, fallbackError: uploadFailed });
-    if (generation.current !== ticket) return;
-    const meta = metaFromUpload(item.file, result);
-    setMetas((curr) => upsertMeta(curr, meta));
-    setItems((curr) => bindUploaded(curr, item.id, meta));
+    await commitGroupUpload(item, sessionId, ticket, generation, setItems, setMetas, uploadFailed);
   } catch (error) {
-    if (isUploadCanceledError(error)) return;
-    setItems((curr) => curr.filter((row) => row.id !== item.id));
-    onError(uploadErrorText(error, uploadFailed));
+    forgetFailedUpload(error, item, setItems, onError, uploadFailed);
   }
+}
+
+async function commitGroupUpload(
+  item: PendingMediaItem,
+  sessionId: string,
+  ticket: number,
+  generation: { current: number },
+  setItems: (value: PendingMediaItem[] | ((curr: PendingMediaItem[]) => PendingMediaItem[])) => void,
+  setMetas: (value: RoomAttachmentMeta[] | ((curr: RoomAttachmentMeta[]) => RoomAttachmentMeta[])) => void,
+  uploadFailed: string,
+): Promise<void> {
+  const file = item.file;
+  if (!file) return;
+  const result = await xhrUploadAttachment({ sessionId, file, fallbackError: uploadFailed });
+  if (generation.current !== ticket) return;
+  publishUploaded(item.id, file, result, setItems, setMetas);
+}
+
+function publishUploaded(
+  id: string,
+  file: File,
+  result: StreamUploadResult,
+  setItems: (value: PendingMediaItem[] | ((curr: PendingMediaItem[]) => PendingMediaItem[])) => void,
+  setMetas: (value: RoomAttachmentMeta[] | ((curr: RoomAttachmentMeta[]) => RoomAttachmentMeta[])) => void,
+): void {
+  assertUploadReady(result);
+  const meta = metaFromUpload(file, result);
+  setMetas((curr) => upsertMeta(curr, meta));
+  setItems((curr) => bindUploaded(curr, id, meta));
+}
+
+function assertUploadReady(result: StreamUploadResult): void {
+  const reason = uploadFailureMessage(result);
+  if (reason) throw new Error(reason);
+}
+
+function forgetFailedUpload(
+  error: unknown,
+  item: PendingMediaItem,
+  setItems: (value: PendingMediaItem[] | ((curr: PendingMediaItem[]) => PendingMediaItem[])) => void,
+  onError: (message: string) => void,
+  uploadFailed: string,
+): void {
+  if (isUploadCanceledError(error)) return;
+  setItems((curr) => withoutFailedUpload(curr, item.id, item.previewUrl));
+  onError(uploadErrorText(error, uploadFailed));
 }
 
 function uploadErrorText(error: unknown, fallback: string): string {

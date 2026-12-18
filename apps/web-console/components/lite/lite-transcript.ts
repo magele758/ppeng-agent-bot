@@ -41,10 +41,19 @@ export function lastRetryText(messages: readonly LiteMessageView[]): string {
   return retryLabel(view);
 }
 
+/** Persisted id of the latest user turn. Empty when that row has no SessionMessage id. */
+export function lastRetrySourceId(messages: readonly LiteMessageView[]): string {
+  return viewSourceId(latestUserView(messages));
+}
+
 /** Resend the latest user turn, including a media-only one. A starter that is not that turn stays plain text. */
-export function liteRetrySubmit(messages: readonly ChatMessage[], requested: string): LiteSubmitPayload {
-  const message = latestUserMessage(messages);
-  if (!message || !sameRetry(requested, message)) return plainRetry(requested);
+export function liteRetrySubmit(
+  messages: readonly ChatMessage[],
+  requested: string,
+  sourceMessageId = '',
+): LiteSubmitPayload {
+  const message = retryMessageFor(messages, requested, sourceMessageId);
+  if (!message) return plainRetry(requested);
   return payloadFromRetry(message);
 }
 
@@ -88,6 +97,42 @@ function retryLabel(view: LiteMessageView): string {
 
 function hasRetryMedia(view: LiteMessageView): boolean {
   return view.images.length > 0 || view.audio.length > 0 || view.video.length > 0;
+}
+
+function viewSourceId(view: LiteMessageView | undefined): string {
+  if (!view?.sourceMessageId) return '';
+  return view.sourceMessageId;
+}
+
+function retryMessageFor(
+  messages: readonly ChatMessage[],
+  requested: string,
+  sourceMessageId: string,
+): ChatMessage | undefined {
+  return userBySourceId(messages, sourceMessageId) ?? userByRetryText(messages, requested);
+}
+
+function userBySourceId(messages: readonly ChatMessage[], sourceMessageId: string): ChatMessage | undefined {
+  const id = sourceMessageId.trim();
+  if (!id) return undefined;
+  return messages.findLast((message) => userHasId(message, id));
+}
+
+function userHasId(message: ChatMessage, id: string): boolean {
+  if (message.role !== 'user') return false;
+  return persistedMessageId(message) === id;
+}
+
+function persistedMessageId(message: ChatMessage): string {
+  const raw = (message as { id?: unknown }).id;
+  if (typeof raw !== 'string') return '';
+  return raw.trim();
+}
+
+function userByRetryText(messages: readonly ChatMessage[], requested: string): ChatMessage | undefined {
+  const message = latestUserMessage(messages);
+  if (!message || !sameRetry(requested, message)) return undefined;
+  return message;
 }
 
 function latestUserMessage(messages: readonly ChatMessage[]): ChatMessage | undefined {

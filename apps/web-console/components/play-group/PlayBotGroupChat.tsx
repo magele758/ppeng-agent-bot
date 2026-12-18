@@ -4,7 +4,7 @@ import { RoomCollaborationHistory, type CollaborationTurn } from './RoomCollabor
 import { debateLiveSpeakerId, debateProgress, type LiveDebate } from '@/lib/group-debate';
 
 import { useEffect, useRef, useState } from 'react';
-import type { BotInfo } from '@/lib/types';
+import type { BotInfo, BotRoomMediaPart } from '@/lib/types';
 import { api } from '@/lib/api';
 import { mergeHistoryWindow, loadEarlierCursorAfterReset, prependHistoryPage } from '@/lib/history-window';
 import { useI18n, type MessageKey } from '@/lib/i18n';
@@ -74,6 +74,8 @@ type RoomMessage = {
   seq: number;
   text: string;
   attachmentIds?: string[];
+  mediaParts?: BotRoomMediaPart[];
+  parts?: BotRoomMediaPart[];
   contextSources?: unknown;
   replyTo?: unknown;
   sender: { type: 'user' | 'bot'; id: string; name: string };
@@ -208,7 +210,7 @@ function GroupTurn({
         <div className="chat-bubble">
           {user ? <MessageReplyQuote replyTo={readStoredReplyTo(message)} botName={quotedName} /> : null}
           <GroupMessageBody message={message} onOpenWork={onOpenWork}/>
-          <GroupBubbleMedia roomId={roomId} sessionId={sessionId} attachmentIds={message.attachmentIds} catalog={catalog} />
+          <GroupBubbleMedia roomId={roomId} sessionId={sessionId} attachmentIds={message.attachmentIds} mediaParts={message.mediaParts} parts={message.parts} catalog={catalog} />
           <ComposerMessageContext role={kind} message={message} />
         </div>
       </div>

@@ -95,6 +95,8 @@ export interface LiteMessageView {
   tools: LiteToolInvocation[];
   a2uiEnvelopes: A2uiMessage[];
   hasVisibleContent: boolean;
+  /** Persisted SessionMessage.id for this user turn. Absent on synthetic rows. */
+  sourceMessageId?: string;
 }
 
 /** Model catalog summary shared with the full console. */
@@ -113,6 +115,8 @@ export interface LiteSubmitPayload {
   images: LitePendingImage[];
   imageAssetIds?: string[];
   attachmentIds?: string[];
+  /** Session or bot this draft belongs to. Not sent upstream. */
+  targetKey?: string;
 }
 
 /** Starter prompt item on the calm welcome screen. */
@@ -180,7 +184,7 @@ export interface LiteWorkspaceController {
   loadOlderMessages: () => Promise<void>;
   sendPrompt: (payload: LiteSubmitPayload) => Promise<void>;
   stopGeneration: () => Promise<void>;
-  retryLastPrompt: (text: string) => Promise<void>;
+  retryLastPrompt: (text: string, sourceMessageId?: string) => Promise<void>;
   selectModel: (ref: ModelRef) => Promise<void>;
   decideApproval: (approvalId: string, decision: 'approve' | 'reject') => Promise<void>;
   setThemePref: (pref: ThemePreference) => void;

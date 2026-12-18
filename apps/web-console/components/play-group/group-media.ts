@@ -3,7 +3,7 @@ import { roomComposerDisabled } from '../../lib/group-chat-view.ts';
 import { chatImageSrc } from '../../lib/chat-images.ts';
 import { pastedComposerFiles, type PastedDataLike } from '../../lib/composer-paste.ts';
 import { classifyFileMediaKind, isAcceptedMediaFile } from '../../lib/media-utils.ts';
-import type { AudioPart, VideoPart } from '../../lib/types.ts';
+import type { AudioPart, BotRoomMediaPart, VideoPart } from '../../lib/types.ts';
 import { mediaPreviewUrl, releasePreviewUrl } from '../lite/lite-media-draft.ts';
 
 export const ROOM_MEDIA_LIMIT = 20;
@@ -109,6 +109,35 @@ export function catalogFromList(rows: readonly RoomAttachmentMeta[]): Map<string
   return new Map(rows.map((row) => [row.id, row]));
 }
 
+export function roomMessageParts(
+  message: { mediaParts?: readonly BotRoomMediaPart[]; parts?: readonly BotRoomMediaPart[] },
+): readonly BotRoomMediaPart[] | undefined {
+  if (hasMediaParts(message.mediaParts)) return message.mediaParts;
+  return message.parts;
+}
+
+export function bubbleMediaViews(
+  roomId: string,
+  sessionId: string,
+  ids: readonly string[] | undefined,
+  parts: readonly BotRoomMediaPart[] | undefined,
+  catalog: ReadonlyMap<string, RoomAttachmentMeta>,
+): RoomMediaView[] {
+  const clips = viewsFromMediaParts(roomId, parts);
+  const catalogViews = roomMediaViews(roomId, sessionId, ids, catalog);
+  if (clips.length === 0) return catalogViews;
+  return mergeRoomViews(clips, catalogViews);
+}
+
+export function withoutFailedUpload<T extends { id: string }>(
+  items: readonly T[],
+  failedId: string,
+  previewUrl?: string,
+): T[] {
+  releasePreviewUrl(previewUrl);
+  return items.filter((item) => item.id !== failedId);
+}
+
 export function roomMediaViews(
   roomId: string,
   sessionId: string,
@@ -193,4 +222,60 @@ function defaultMime(kind: RoomMediaView['kind']): string {
 function mediaSrc(roomId: string, sessionId: string, id: string, meta: RoomAttachmentMeta | undefined): string {
   if (meta?.imageAssetId && sessionId) return chatImageSrc(sessionId, meta.imageAssetId);
   return roomAttachmentUrl(roomId, id);
+}
+
+function hasMediaParts(parts: readonly BotRoomMediaPart[] | undefined): parts is readonly BotRoomMediaPart[] {
+  if (!parts) return false;
+  return parts.length > 0;
+}
+
+function viewsFromMediaParts(roomId: string, parts: readonly BotRoomMediaPart[] | undefined): RoomMediaView[] {
+  return listedParts(parts).flatMap((part) => clipView(roomId, part));
+}
+
+function listedParts(parts: readonly BotRoomMediaPart[] | undefined): readonly BotRoomMediaPart[] {
+  if (!parts) return [];
+  return parts;
+}
+
+function clipView(roomId: string, part: BotRoomMediaPart): RoomMediaView[] {
+  if (!isAvPart(part)) return [];
+  return clipViewFor(roomId, part);
+}
+
+function isAvPart(part: BotRoomMediaPart): boolean {
+  if (part.type === 'audio') return true;
+  return part.type === 'video';
+}
+
+function clipViewFor(roomId: string, part: BotRoomMediaPart): RoomMediaView[] {
+  const assetId = part.assetId.trim();
+  if (!assetId) return [];
+  return [avRoomView(roomId, part, assetId)];
+}
+
+function avKind(type: string): 'audio' | 'video' {
+  if (type === 'video') return 'video';
+  return 'audio';
+}
+
+function avRoomView(roomId: string, part: BotRoomMediaPart, assetId: string): RoomMediaView {
+  const kind = avKind(part.type);
+  return {
+    id: assetId,
+    kind,
+    name: part.fileName || assetId,
+    mimeType: part.mimeType || defaultMime(kind),
+    src: roomAttachmentUrl(roomId, assetId),
+  };
+}
+
+function mergeRoomViews(clips: RoomMediaView[], catalogViews: RoomMediaView[]): RoomMediaView[] {
+  const covered = new Set(clips.map((view) => view.id));
+  return clips.concat(catalogViews.filter((view) => keepUncoveredImage(covered, view)));
+}
+
+function keepUncoveredImage(covered: Set<string>, view: RoomMediaView): boolean {
+  if (covered.has(view.id)) return false;
+  return view.kind === 'image';
 }

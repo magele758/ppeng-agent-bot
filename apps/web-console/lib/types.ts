@@ -71,6 +71,30 @@ export interface MediaRuntimeFlags {
 
 export type MediaSettingsEffective = MediaSettings & MediaRuntimeFlags & { sttApiKeySet: boolean };
 
+/** Structured media echoed on a bot-room message after refresh. */
+export interface BotRoomMediaPart {
+  type: 'audio' | 'video' | 'image' | string;
+  assetId: string;
+  mimeType?: string;
+  fileName?: string;
+  sizeBytes?: number;
+}
+
+/**
+ * Room transcript row. `mediaParts` is the client name; the daemon also sends
+ * the same objects as `parts`.
+ */
+export interface BotRoomMessage {
+  id: string;
+  roomId?: string;
+  seq?: number;
+  text?: string;
+  attachmentIds?: string[];
+  mediaParts?: BotRoomMediaPart[];
+  parts?: BotRoomMediaPart[];
+  createdAt?: string;
+}
+
 /** `GET` / `PATCH /api/media/settings` body. */
 export interface MediaSettingsResponse {
   settings: MediaSettings & { sttApiKeySet: boolean };

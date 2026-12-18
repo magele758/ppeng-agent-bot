@@ -6,6 +6,7 @@ import type { ModelRef } from '@/lib/model-providers';
 import type { StreamUploadResult } from '@/lib/attachment-upload';
 import type { SessionSummary } from '@/lib/types';
 import { feedSseBuffer } from '@/lib/sse';
+import { uploadFailureMessage } from '../../lib/lite/upload-result.ts';
 
 export class LiteImageUploadError extends Error {
   constructor(message = '') {
@@ -55,10 +56,16 @@ function uploadLiteTurnImage(sessionId: string, image: LitePendingImage, signal?
 }
 
 function uploadedIds(result: StreamUploadResult): { imageAssetId: string; attachmentId: string } {
+  assertAcceptedUpload(result);
   return {
     imageAssetId: result.imageAsset?.id || result.attachment.imageAssetId || '',
     attachmentId: result.attachment.id,
   };
+}
+
+function assertAcceptedUpload(result: StreamUploadResult): void {
+  const reason = uploadFailureMessage(result);
+  if (reason) throw new Error(reason);
 }
 
 function collectUploaded(rows: Array<{ imageAssetId: string; attachmentId: string }>): LiteUploadedMedia {
