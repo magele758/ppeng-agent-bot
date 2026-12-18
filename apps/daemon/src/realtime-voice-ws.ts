@@ -10,8 +10,16 @@ const MAX_BACKLOG_BYTES = 256 * 1024;
 const AUDIO_HEADER_BYTES = 4;
 const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const WS_KEY = /^[A-Za-z0-9+/]{21}[AQgw]==$/;
+const HTTP_PROTOCOLS = new Set(['http:', 'https:']);
 
-type TicketState = { callId: string; sessionId: string; userId?: string; expiresAt: number };
+type TicketState = {
+  callId: string;
+  sessionId: string;
+  userId?: string;
+  allowedOrigin?: string;
+  expiresAt: number;
+};
+type UpgradeQueryParams = { callId: string; ticket: string; userId?: string };
 type Fragment = { opcode: number; chunks: Buffer[]; length: number };
 
 function validFrameBits(first: number, second: number, opcode: number): boolean {
@@ -37,10 +45,21 @@ function validControlBits(first: number, marker: number): boolean {
   return (first & 0x80) !== 0 && marker <= 125;
 }
 
+export type RealtimeVoiceWsServerEvent =
+  | RealtimeVoiceSseEvent
+  | {
+      type: 'audio_meta';
+      callId: string;
+      responseId: string;
+      itemId: string;
+      format: RealtimeVoiceAudioFormat;
+    };
+
 export interface RealtimeVoiceWsTicketParams {
   callId: string;
   sessionId: string;
   userId?: string;
+  allowedOrigin?: string;
   /** Public authority, including a port if needed, for a proxy forwarding WS_PATH. */
   requestHost?: string;
   /** Advertise wss for TLS terminated by the reverse proxy. */
@@ -60,7 +79,7 @@ export interface RealtimeVoiceWsConnection {
   readonly callId: string;
   readonly sessionId: string;
   readonly userId?: string;
-  sendEvent(event: RealtimeVoiceSseEvent): void;
+  sendEvent(event: RealtimeVoiceWsServerEvent): void;
   /** False if the frame was not queued (closed, oversized, or backed up). */
   sendAudioBinary(pcmOrUlaw: Buffer, format: RealtimeVoiceAudioFormat, seq: number): boolean;
   onAudioFrame(handler: (frame: RealtimeVoiceAudioFrame) => void): () => void;
@@ -105,12 +124,61 @@ function upgradeKey(request: IncomingMessage): string | undefined {
   if (typeof key === 'string' && WS_KEY.test(key)) return key;
 }
 
-function upgradeParams(query: string | undefined) {
+function parseHttpOrigin(raw: string): string | undefined {
+  try {
+    const parsed = new URL(raw);
+    return HTTP_PROTOCOLS.has(parsed.protocol) ? parsed.origin.toLowerCase() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function normalizeOrigin(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.toLowerCase() === 'null') return 'null';
+  return parseHttpOrigin(trimmed);
+}
+
+function ticketAllowedOrigin(params: RealtimeVoiceWsTicketParams): string | undefined {
+  if (params.allowedOrigin === undefined) return undefined;
+  const normalized = normalizeOrigin(params.allowedOrigin);
+  if (!normalized) throw new TypeError('Invalid WebSocket allowedOrigin');
+  return normalized;
+}
+
+function originMatches(allowedOrigin: string | undefined, rawOrigin: unknown): boolean {
+  if (allowedOrigin === undefined) return true;
+  const reqOrigin = normalizeOrigin(rawOrigin);
+  return reqOrigin !== undefined && reqOrigin === allowedOrigin;
+}
+
+function singleQueryParam(search: URLSearchParams, name: string): string | undefined {
+  const values = search.getAll(name);
+  return values.length === 1 && values[0] ? values[0] : undefined;
+}
+
+function optionalQueryParam(search: URLSearchParams, name: string): { ok: true; value?: string } | { ok: false } {
+  const values = search.getAll(name);
+  if (values.length === 0) return { ok: true };
+  if (values.length > 1 || !values[0]) return { ok: false };
+  return { ok: true, value: values[0] };
+}
+
+function upgradeParams(query: string | undefined): UpgradeQueryParams | undefined {
   const search = new URLSearchParams(query);
-  const [callId, ...extraCalls] = search.getAll('callId');
-  const [ticket, ...extraTickets] = search.getAll('ticket');
-  if (!callId || !ticket || extraCalls.length || extraTickets.length) return;
-  return { callId, ticket };
+  const callId = singleQueryParam(search, 'callId');
+  const ticket = singleQueryParam(search, 'ticket');
+  const userId = optionalQueryParam(search, 'userId');
+  if (!callId || !ticket || !userId.ok) return;
+  return { callId, ticket, userId: userId.value };
+}
+
+function ticketBindingsMatch(state: TicketState, params: UpgradeQueryParams): boolean {
+  if (state.callId !== params.callId) return false;
+  if (params.userId !== undefined && state.userId !== params.userId) return false;
+  return true;
 }
 
 function ticketUrl(params: RealtimeVoiceWsTicketParams, port: number): URL {
@@ -159,7 +227,7 @@ class VoiceConnection implements RealtimeVoiceWsConnection {
     socket.once('close', () => this.finish());
   }
 
-  sendEvent(event: RealtimeVoiceSseEvent): void {
+  sendEvent(event: RealtimeVoiceWsServerEvent): void {
     if (this.socket.writableLength > MAX_BACKLOG_BYTES) this.close(1008, 'Slow consumer');
     else this.write(1, Buffer.from(JSON.stringify(event)));
   }
@@ -385,6 +453,7 @@ export class RealtimeVoiceWsServer {
 
   async issueTicket(params: RealtimeVoiceWsTicketParams): Promise<RealtimeVoiceWsTicket> {
     if (!params.callId || !params.sessionId) throw new TypeError('callId and sessionId are required');
+    const allowedOrigin = ticketAllowedOrigin(params);
     const { port } = await this.ensureListening();
     if (this.shutdown) throw new Error('WebSocket server destroyed');
     const url = ticketUrl(params, port);
@@ -393,7 +462,13 @@ export class RealtimeVoiceWsServer {
     const expiry = new Date(expiresAt).toISOString();
     url.searchParams.set('callId', params.callId);
     url.searchParams.set('ticket', ticket);
-    this.tickets.set(ticket, { callId: params.callId, sessionId: params.sessionId, userId: params.userId, expiresAt });
+    this.tickets.set(ticket, {
+      callId: params.callId,
+      sessionId: params.sessionId,
+      userId: params.userId,
+      allowedOrigin,
+      expiresAt,
+    });
     return { callId: params.callId, ticket, wsUrl: url.href, expiresAt: expiry, transport: 'ws' };
   }
 
@@ -434,16 +509,26 @@ export class RealtimeVoiceWsServer {
     const key = upgradeKey(request);
     const params = upgradeParams(query);
     if (!key || !params) { rejectUpgrade(socket, 401); return; }
-    const state = this.consumeTicket(params.ticket, params.callId);
+    const state = this.consumeTicket(params, request.headers.origin);
     if (!state) { rejectUpgrade(socket, 403); return; }
     this.acceptConnection(socket, head, key, state);
   }
 
-  private consumeTicket(ticket: string, callId: string): TicketState | undefined {
+  private lookupLiveTicket(ticket: string): TicketState | undefined {
     const state = this.tickets.get(ticket);
-    this.tickets.delete(ticket);
-    if (!state || state.callId !== callId || state.expiresAt <= Date.now()) return;
+    if (!state) return;
+    if (state.expiresAt <= Date.now()) {
+      this.tickets.delete(ticket);
+      return;
+    }
     return state;
+  }
+
+  private consumeTicket(params: UpgradeQueryParams, rawOrigin: unknown): TicketState | undefined {
+    const state = this.lookupLiveTicket(params.ticket);
+    if (!state || !originMatches(state.allowedOrigin, rawOrigin)) return;
+    this.tickets.delete(params.ticket);
+    return ticketBindingsMatch(state, params) ? state : undefined;
   }
 
   private acceptConnection(socket: Socket, head: Buffer, key: string, state: TicketState): void {

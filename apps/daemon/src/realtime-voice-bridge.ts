@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { lookup as dnsLookup } from 'node:dns/promises';
+import { isIP } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   BotGoalService,
@@ -24,8 +26,11 @@ import {
   runVoicePostCallHooks,
   redactToolContent,
   resolveEffectiveWorkspace,
+  scopeDenialReason,
   sessionOwnerId,
   sharedMessageVisible,
+  SourceLedger,
+  sourceScopeVerdict,
   toWireAudioFormat,
   validateRealtimeEndpointUrl,
   ValidationError,
@@ -55,20 +60,29 @@ import {
   classifyVoiceToolTier,
   evaluateVoiceToolExecution,
   formatVoiceToolOutput,
+  normalizeApprovalPath,
   resolveHotPluggableToolsFromSearch,
   selectInitialVoiceTools,
-  isPureFillerTranscript
+  isPureFillerTranscript,
+  type VoiceToolExecutionDecision
 } from './realtime-voice-tool-policy.js';
 
 
-export type RealtimeWebSocketLike = Pick<WebSocket, 'readyState' | 'addEventListener' | 'removeEventListener' | 'send' | 'close'>;
+export type RealtimeWebSocketLike = Pick<WebSocket, 'readyState' | 'addEventListener' | 'removeEventListener' | 'send' | 'close'> & {
+  readonly bufferedAmount?: number;
+};
 export type WebSocketFactory = (url: string) => RealtimeWebSocketLike;
+export type ProbeDnsLookup = (
+  hostname: string,
+  options: { all: true }
+) => Promise<Array<{ address: string; family?: number }>>;
 
 export interface RealtimeVoiceBridgeOptions {
   webSocketFactory?: WebSocketFactory;
   idleTimeoutMs?: number;
   disconnectGraceMs?: number;
   approvalTimeoutMs?: number;
+  announcementTimeoutMs?: number;
   monitorIntervalMs?: number;
   floorOptions?: VoiceFloorOptions;
   wakeGoalScheduler?: () => void;
@@ -87,10 +101,12 @@ export interface RealtimeVoiceCallInfo {
   voiceLabel: string;
 }
 
-export interface RealtimeVoiceControl extends CoreRealtimeVoiceControl {}
+export type RealtimeVoiceControl = CoreRealtimeVoiceControl | { action: 'playout_drained'; responseId?: string };
 
 const MAX_BUFFERED_AUDIO_FRAMES = 25;
+const MAX_UPSTREAM_AUDIO_BUFFERED_BYTES = 512 * 1024;
 const DEFAULT_IDLE_TIMEOUT_MS = 60_000;
+const DEFAULT_ANNOUNCEMENT_TIMEOUT_MS = 15_000;
 const OPEN = 1;
 
 const SAFE_TOOL_NAMES = new Set([
@@ -142,14 +158,47 @@ function errorDetail(error: unknown): string {
 
 const MAX_HEALTH_BODY_BYTES = 65_536;
 
-const IPV6_LINK_LOCAL_RE = /^fe[89ab][0-9a-f]:/i;
-const IPV4_MAPPED_LINK_LOCAL_RE = /^::ffff:(169\.254\.|a9fe:)/i;
+const BLOCKED_PROBE_IP_RE = /^(?:169\.254\.|0\.|fe[89ab][0-9a-f]:|::$|::ffff:(?:169\.254\.|0\.|a9fe:|[0-9a-f]{1,2}:[0-9a-f]{1,4}$))/i;
 
-function assertProbeHostAllowed(healthUrl: string): void {
-  const host = new URL(healthUrl).hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (host.startsWith('169.254.') || IPV6_LINK_LOCAL_RE.test(host) || IPV4_MAPPED_LINK_LOCAL_RE.test(host)) {
+const defaultProbeDnsLookup: ProbeDnsLookup = (hostname, options) => dnsLookup(hostname, options);
+
+function canonicalizeIpHost(host: string): string {
+  if (isIP(host) !== 6) return host;
+  try {
+    return new URL(`http://[${host}]/`).hostname.slice(1, -1);
+  } catch {
+    return host;
+  }
+}
+
+function normalizeProbeHost(raw: string): string {
+  const cleaned = raw.trim().toLowerCase().replace(/^\[|\]$/g, '').split('%')[0]!;
+  return canonicalizeIpHost(cleaned);
+}
+
+function isBlockedProbeIp(ip: string): boolean {
+  return BLOCKED_PROBE_IP_RE.test(normalizeProbeHost(ip));
+}
+
+function resolveProbeDnsLookup(fetchFn: typeof fetch, lookupFn?: ProbeDnsLookup): ProbeDnsLookup | undefined {
+  if (lookupFn) return lookupFn;
+  return fetchFn === fetch ? defaultProbeDnsLookup : undefined;
+}
+
+async function assertResolvedProbeAddresses(host: string, resolveDns: ProbeDnsLookup): Promise<void> {
+  const records = await resolveDns(host, { all: true });
+  if (!records.length) throw new Error('Realtime voice health host could not be resolved');
+  if (records.some(record => isBlockedProbeIp(record.address))) {
     throw new Error('Realtime voice health probe blocks link-local metadata hosts');
   }
+}
+
+function assertProbeLiteralAllowed(healthUrl: string): string {
+  const host = normalizeProbeHost(new URL(healthUrl).hostname);
+  if (isBlockedProbeIp(host)) {
+    throw new Error('Realtime voice health probe blocks link-local metadata hosts');
+  }
+  return host;
 }
 
 async function readStreamBounded(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<string> {
@@ -197,7 +246,8 @@ async function readHealth(response: Response): Promise<Pick<RealtimeVoiceHealthR
 
 export async function probeRealtimeVoiceHealth(
   endpointUrl: string,
-  fetchFn: typeof fetch = fetch
+  fetchFn: typeof fetch = fetch,
+  lookupFn?: ProbeDnsLookup
 ): Promise<RealtimeVoiceHealthResult> {
   const started = performance.now();
   let healthUrl = '';
@@ -206,7 +256,12 @@ export async function probeRealtimeVoiceHealth(
   try {
     healthUrl = deriveRealtimeHealthUrl(endpointUrl);
     if (!healthUrl) throw new Error('Realtime voice endpoint is not configured');
-    assertProbeHostAllowed(healthUrl);
+    const host = assertProbeLiteralAllowed(healthUrl);
+    const resolveDns = resolveProbeDnsLookup(fetchFn, lookupFn);
+    if (isIP(host) === 0 && resolveDns) {
+      await assertResolvedProbeAddresses(host, resolveDns);
+    }
+    signal.throwIfAborted();
     const counts = await readHealth(await fetchFn(healthUrl, { signal, redirect: 'error' }));
     return { ok: true, healthUrl, latencyMs: latencyMs(), ...counts };
   } catch (error) {
@@ -359,14 +414,97 @@ function requiresApproval(policy: ApprovalPolicy | undefined, tool: ToolContract
 }
 
 function verifyVoiceToolApproval(tool: ToolContract, context: RunContext, policy: FileApprovalPolicy | undefined, args: Record<string, unknown>): void {
-  const path = stringValue(args.path);
+  const path = normalizeApprovalPath(stringValue(args.path), context.workspaceRoot ?? context.repoRoot);
   if (requiresApproval(policy, tool) || requiresApproval(contextHasApprovalPolicy(context), tool)
     || filePolicyRequiresPathApproval(policy, tool.name, path)) {
     throw new Error('Tool is not authorized for realtime voice');
   }
 }
 
-function controlMessages(body: RealtimeVoiceControl): Record<string, unknown>[] {
+function formatVoiceApprovalTags(decision: VoiceToolExecutionDecision): string {
+  return decision.policyMandated ? 'voiceInitiated,policyMandated' : 'voiceInitiated';
+}
+
+function formatVoiceApprovalCauses(decision: VoiceToolExecutionDecision, base: string): string {
+  const causes = decision.approvalCauses;
+  if (!causes?.length) return '';
+  const suffix = `(${causes.join(', ')})`;
+  return base.includes(suffix) ? '' : ` ${suffix}`;
+}
+
+function formatVoiceApprovalReason(decision: VoiceToolExecutionDecision): string {
+  const base = decision.reason ?? 'Realtime voice tool approval';
+  const tags = formatVoiceApprovalTags(decision);
+  const causes = formatVoiceApprovalCauses(decision, base);
+  return `[voice_approval:${tags}] ${base}${causes}`;
+}
+
+function denialError(reason: string | undefined): Error {
+  return new Error(reason ?? 'Tool is not authorized for realtime voice');
+}
+
+function makeSourceScopeDenied(
+  session: SessionRecord,
+  toolName: string,
+  verdict: 'pending' | 'rejected' | 'missing'
+): ToolExecutionResult {
+  return {
+    ok: false,
+    content: JSON.stringify({
+      error: 'source_scope_denied',
+      tool: toolName,
+      approval: verdict,
+      terminal: true,
+      reason: `${scopeDenialReason(session, verdict)} Do not rewrite the command and run it again.`
+    })
+  };
+}
+
+function hasRejectedSourceScopeApproval(
+  runtime: RawAgentRuntime,
+  sessionId: string,
+  toolName: string,
+  floor: string
+): boolean {
+  return runtime.store.listApprovals({ status: 'rejected' }).some(approval =>
+    approval.sessionId === sessionId
+    && approval.toolName === toolName
+    && approval.createdAt >= floor
+    && approval.idempotencyKey?.startsWith('source-scope:')
+  );
+}
+
+function canReopenCleanApproval(
+  runtime: RawAgentRuntime,
+  ledger: SourceLedger,
+  sessionId: string,
+  tool: ToolContract,
+  args: Record<string, unknown>,
+  verdict: 'pending' | 'rejected' | 'missing'
+): boolean {
+  if (verdict !== 'rejected' || tool.sideEffectLevel !== 'none') return false;
+  if (hasRejectedSourceScopeApproval(runtime, sessionId, tool.name, ledger.approvalFloor(sessionId))) return false;
+  return ledger.allowed(sessionId, tool.name, tool.sideEffectLevel, args);
+}
+
+function checkVoiceSourceScope(
+  runtime: RawAgentRuntime,
+  context: RunContext,
+  tool: ToolContract,
+  args: Record<string, unknown>,
+  allowPriorRejection = false
+): { denied?: ToolExecutionResult; ledger: SourceLedger } {
+  const ledger = new SourceLedger(runtime.store);
+  ledger.observe(context.session.id);
+  const verdict = sourceScopeVerdict(runtime.store, ledger, context.session.id, tool, args);
+  if (verdict === 'allowed' || verdict === 'approved') return { ledger };
+  if (allowPriorRejection && canReopenCleanApproval(runtime, ledger, context.session.id, tool, args, verdict)) {
+    return { ledger };
+  }
+  return { ledger, denied: makeSourceScopeDenied(context.session, tool.name, verdict) };
+}
+
+function controlMessages(body: CoreRealtimeVoiceControl): Record<string, unknown>[] {
   switch (body.action) {
     case 'cancel': return [{ type: 'response.cancel' }];
     case 'greet': return [{ type: 'response.create' }];
@@ -403,9 +541,18 @@ interface Subscriber {
 
 type VoicePostCallTurn = { role: 'user' | 'assistant'; text: string; isPlaceholder?: boolean };
 
+interface ResponsePlayoutState {
+  startedAtMs?: number;
+  audioBytes: number;
+  drainTimer?: NodeJS.Timeout;
+}
+
 interface UserVoiceTurn {
   durationMs?: number;
   messageId?: string;
+  slotSeq?: number;
+  assistantCountAtCreate?: number;
+  lateAfterAssistant?: boolean;
   source?: 'upstream' | 'shadow_stt' | 'fallback';
   finalizedSource?: 'upstream' | 'shadow_stt' | 'fallback';
   transcript?: string;
@@ -424,6 +571,9 @@ interface ActiveCall {
   overrideInstructions?: string;
   seedMessages: Array<{ role: 'user' | 'assistant'; text: string }>;
   persistedItems: Set<string>;
+  persistedAssistantCount: number;
+  lastPersistedAssistantSeq?: number;
+  droppedUpstreamAudioFrames: number;
   audioChunks: Buffer[];
   audioBytes: number;
   writeQueue?: Promise<void>;
@@ -433,17 +583,22 @@ interface ActiveCall {
   userTurns: Map<string, UserVoiceTurn>;
   turns: VoicePostCallTurn[];
   toolAbort: AbortController;
+  completedResponses: Set<string>;
   interruptedResponses: Set<string>;
   interruptedItems: Set<string>;
   truncatedItems: Set<string>;
+  responsePlayout: Map<string, ResponsePlayoutState>;
   pendingApprovals: number;
   announcementTimer?: NodeJS.Timeout;
+  announcementTimeoutTimer?: NodeJS.Timeout;
   monitorTimer?: NodeJS.Timeout;
   announcementRequested: boolean;
   goals: Map<string, string>;
   approvals: Set<string>;
   floorEpoch: number;
   activeResponseId?: string;
+  lastTurnResponseId?: string;
+  activeAnnouncementResponseId?: string;
   floor: VoiceFloorArbiter;
   advertisedTools: Set<string>;
   toolMap: Map<string, ToolContract>;
@@ -576,6 +731,74 @@ function drainCapturedSpeech(call: ActiveCall, audioEndMs?: number) {
   return captured;
 }
 
+function canSendUpstreamAudio(call: ActiveCall): boolean {
+  return (call.socket.bufferedAmount ?? 0) <= MAX_UPSTREAM_AUDIO_BUFFERED_BYTES;
+}
+
+function hasNewerAssistantCount(call: ActiveCall, turn: UserVoiceTurn): boolean {
+  return turn.assistantCountAtCreate !== undefined && call.persistedAssistantCount > turn.assistantCountAtCreate;
+}
+
+function hasAssistantAtOrAfterSlot(call: ActiveCall, turn: UserVoiceTurn): boolean {
+  return turn.slotSeq !== undefined && call.lastPersistedAssistantSeq !== undefined
+    && call.lastPersistedAssistantSeq >= turn.slotSeq;
+}
+
+function hasAssistantAfterUserTurn(call: ActiveCall, turn: UserVoiceTurn): boolean {
+  return hasNewerAssistantCount(call, turn) || hasAssistantAtOrAfterSlot(call, turn);
+}
+
+type TruncateDisposition = 'active' | 'truncate_only' | 'ignore';
+
+function isKnownEndedResponse(call: ActiveCall, responseId: string): boolean {
+  return call.completedResponses.has(responseId) || call.interruptedResponses.has(responseId);
+}
+
+function canForwardTargetedTruncate(call: ActiveCall, responseId: string, itemId: string): boolean {
+  if (call.truncatedItems.has(itemId)) return false;
+  return responseId === call.lastTurnResponseId || call.responsePlayout.has(responseId);
+}
+
+function classifyEndedTruncate(call: ActiveCall, responseId: string, itemId: string): TruncateDisposition {
+  if (!isKnownEndedResponse(call, responseId)) return 'active';
+  return canForwardTargetedTruncate(call, responseId, itemId) ? 'truncate_only' : 'ignore';
+}
+
+function classifyTruncate(call: ActiveCall, body: CoreRealtimeVoiceControl): TruncateDisposition {
+  const responseId = body.responseId;
+  if (!responseId) return 'active';
+  if (call.activeResponseId !== undefined) return responseId === call.activeResponseId ? 'active' : 'ignore';
+  return classifyEndedTruncate(call, responseId, body.itemId!);
+}
+
+function voiceBytesPerSecond(format: RealtimeVoiceAudioFormat): number {
+  return format === 'pcm_24khz' ? 48_000 : 8_000;
+}
+
+function playoutElapsedMs(startedAtMs: number | undefined): number {
+  return startedAtMs === undefined ? 0 : Math.max(0, Date.now() - startedAtMs);
+}
+
+function remainingPlayoutMs(call: ActiveCall, responseId: string): number {
+  const state = call.responsePlayout.get(responseId);
+  if (!state || state.audioBytes <= 0) return 0;
+  const estimatedMs = Math.ceil((state.audioBytes * 1000) / voiceBytesPerSecond(call.info.audioFormat));
+  return Math.max(0, estimatedMs - playoutElapsedMs(state.startedAtMs));
+}
+
+function firstPendingPlayoutId(call: ActiveCall): string | undefined {
+  return call.responsePlayout.keys().next().value;
+}
+
+function shouldAppendUserHookTurn(turn: UserVoiceTurn, filler: boolean): boolean {
+  return !filler && !turn.lateAfterAssistant;
+}
+
+function updateUserHookTurn(hookTurn: VoicePostCallTurn, text: string, filler: boolean, isPlaceholder: boolean): void {
+  hookTurn.text = filler ? '' : text;
+  hookTurn.isPlaceholder = isPlaceholder;
+}
+
 function recordUserHookTurn(
   call: ActiveCall,
   turn: UserVoiceTurn,
@@ -585,9 +808,8 @@ function recordUserHookTurn(
 ): void {
   const isPlaceholder = filler || source === 'fallback';
   if (turn.hookTurn) {
-    turn.hookTurn.text = filler ? '' : text;
-    turn.hookTurn.isPlaceholder = isPlaceholder;
-  } else if (!filler) {
+    updateUserHookTurn(turn.hookTurn, text, filler, isPlaceholder);
+  } else if (shouldAppendUserHookTurn(turn, filler)) {
     turn.hookTurn = { role: 'user', text, isPlaceholder };
     call.turns.push(turn.hookTurn);
   }
@@ -599,7 +821,7 @@ function encodeCapturedSpeechToWav(chunks: Buffer[], bytes: number, audioFormat:
   return encodePcm16ToWav(pcm, audioFormat === 'pcm_24khz' ? 16_000 : 8_000);
 }
 
-const WRITE_RETRY_DELAYS_MS = [40, 60, 80, 100, 120, 150, 200, 250, 300, 400] as const;
+const WRITE_RETRY_DELAYS_MS: readonly number[] = [40, 60, 80, 100, ...Array<number>(23).fill(120)];
 
 export class RealtimeVoiceBridgeManager {
   private readonly calls = new Map<string, ActiveCall>();
@@ -607,6 +829,7 @@ export class RealtimeVoiceBridgeManager {
   private readonly idleTimeoutMs: number;
   private readonly disconnectGraceMs: number;
   private readonly approvalTimeoutMs: number;
+  private readonly announcementTimeoutMs: number;
   private readonly monitorIntervalMs: number;
   private readonly floorOptions?: VoiceFloorOptions;
   private readonly wakeGoalScheduler?: () => void;
@@ -620,6 +843,7 @@ export class RealtimeVoiceBridgeManager {
     this.idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
     this.disconnectGraceMs = Math.max(0, options.disconnectGraceMs ?? 0);
     this.approvalTimeoutMs = Math.max(10, options.approvalTimeoutMs ?? 60_000);
+    this.announcementTimeoutMs = Math.max(10, options.announcementTimeoutMs ?? DEFAULT_ANNOUNCEMENT_TIMEOUT_MS);
     this.monitorIntervalMs = Math.max(20, options.monitorIntervalMs ?? 500);
     this.floorOptions = options.floorOptions;
     this.wakeGoalScheduler = options.wakeGoalScheduler;
@@ -654,8 +878,11 @@ export class RealtimeVoiceBridgeManager {
     const call: ActiveCall = {
       info, settings: { ...settings }, socket, phase: 'connecting', handshake: 'awaiting_create',
       audioQueue: [], controlQueue: [], subscribers: new Set(), overrideInstructions: options.instructions,
-      seedMessages: [], persistedItems: new Set(), audioChunks: [], audioBytes: 0, shadowJobs: new Set(), floorEpoch: 0,
-      userTurns: new Map(), turns: [], toolAbort: new AbortController(), interruptedResponses: new Set(), interruptedItems: new Set(), truncatedItems: new Set(),
+      seedMessages: [], persistedItems: new Set(), persistedAssistantCount: 0, droppedUpstreamAudioFrames: 0,
+      audioChunks: [], audioBytes: 0, shadowJobs: new Set(), floorEpoch: 0,
+      userTurns: new Map(), turns: [], toolAbort: new AbortController(),
+      completedResponses: new Set(), interruptedResponses: new Set(), interruptedItems: new Set(), truncatedItems: new Set(),
+      responsePlayout: new Map(),
       pendingApprovals: 0, announcementRequested: false, goals: new Map(), approvals: new Set(),
       floor: new VoiceFloorArbiter(this.floorOptions), advertisedTools: new Set(), toolMap: new Map(), metaTools: [], seenToolCalls: new Set(), abort: new AbortController(),
       detachSocket: () => {
@@ -732,6 +959,15 @@ export class RealtimeVoiceBridgeManager {
     return this.getCall(sessionId, callId) !== undefined;
   }
 
+  getCallInfo(sessionId: string, callId: string): RealtimeVoiceCallInfo | undefined {
+    const call = this.getCall(sessionId, callId);
+    return call ? { ...call.info } : undefined;
+  }
+
+  getDroppedUpstreamAudioFrames(sessionId: string, callId: string): number {
+    return this.getCall(sessionId, callId)?.droppedUpstreamAudioFrames ?? 0;
+  }
+
   subscribe(
     sessionId: string,
     callId: string,
@@ -758,35 +994,71 @@ export class RealtimeVoiceBridgeManager {
       return true;
     }
     call.idleTimer?.refresh();
+    if (!canSendUpstreamAudio(call)) {
+      call.droppedUpstreamAudioFrames += 1;
+      return true;
+    }
     const sent = this.send(call, { type: 'input_audio_buffer.append', audio: base64Audio });
     if (sent) this.captureAudio(call, base64Audio);
     return sent;
   }
 
+  private handlePlayoutDrained(call: ActiveCall, responseId: string | undefined): void {
+    const trimmed = responseId?.trim();
+    const targetId = trimmed || call.activeResponseId || firstPendingPlayoutId(call);
+    if (targetId) this.completeResponsePlayout(call, targetId);
+  }
+
+  private markControlInterruption(call: ActiveCall, body: CoreRealtimeVoiceControl): void {
+    if (body.itemId) {
+      call.interruptedItems.add(body.itemId);
+      if (body.action === 'truncate') call.truncatedItems.add(body.itemId);
+    }
+    this.interruptTurn(call, false, body.responseId);
+  }
+
+  private enqueuePromptMessage(call: ActiveCall, sessionId: string, text: string): void {
+    void this.enqueueWrite(call, (writerRunId) => {
+      if (call.settings.persistTranscript) {
+        this.runtime.store.appendMessage(sessionId, 'user', [{ type: 'text', text }], { expectedWriterRunId: writerRunId });
+      }
+      call.turns.push({ role: 'user', text });
+    });
+  }
+
+  private sendTargetedTruncate(call: ActiveCall, body: CoreRealtimeVoiceControl): boolean {
+    call.truncatedItems.add(body.itemId!);
+    if (body.responseId && call.responsePlayout.has(body.responseId)) {
+      this.completeResponsePlayout(call, body.responseId);
+    }
+    const truncateMessage = controlMessages(body)[0]!;
+    if (call.handshake !== 'ready') {
+      call.controlQueue.push([truncateMessage]);
+      return true;
+    }
+    call.idleTimer?.refresh();
+    return this.sendControlMessages(call, [truncateMessage]);
+  }
+
   control(sessionId: string, callId: string, body: RealtimeVoiceControl): boolean {
     const call = this.getCall(sessionId, callId);
     if (!call) return false;
+    if (body.action === 'playout_drained') {
+      this.handlePlayoutDrained(call, body.responseId);
+      return true;
+    }
     const messages = controlMessages(body);
+    if (body.action === 'truncate') {
+      const disposition = classifyTruncate(call, body);
+      if (disposition === 'ignore') return true;
+      if (disposition === 'truncate_only') return this.sendTargetedTruncate(call, body);
+    }
     if (call.handshake !== 'ready' && call.controlQueue.length === MAX_BUFFERED_AUDIO_FRAMES) {
       throw new ValidationError('Too many controls queued while realtime voice is connecting');
     }
-    if (body.action === 'cancel' || body.action === 'truncate') {
-      if (body.itemId) {
-        call.interruptedItems.add(body.itemId);
-        if (body.action === 'truncate') call.truncatedItems.add(body.itemId);
-      }
-      this.interruptTurn(call, false, body.responseId);
-    }
+    if (body.action === 'cancel' || body.action === 'truncate') this.markControlInterruption(call, body);
     // context_sync mirrors text already written by the text-chat path.
-    if (body.action === 'prompt') {
-      const text = body.text!.trim();
-      void this.enqueueWrite(call, (writerRunId) => {
-        if (call.settings.persistTranscript) {
-          this.runtime.store.appendMessage(sessionId, 'user', [{ type: 'text', text }], { expectedWriterRunId: writerRunId });
-        }
-        call.turns.push({ role: 'user', text });
-      });
-    }
+    if (body.action === 'prompt') this.enqueuePromptMessage(call, sessionId, body.text!.trim());
     if (call.handshake !== 'ready') {
       call.controlQueue.push(messages);
       return true;
@@ -878,6 +1150,8 @@ export class RealtimeVoiceBridgeManager {
     call.toolAbort.abort();
     clearTimeout(call.announcementTimer);
     call.announcementTimer = undefined;
+    this.clearAnnouncementTimeout(call);
+    this.clearAllPlayoutTimers(call);
     clearInterval(call.monitorTimer);
     call.monitorTimer = undefined;
     call.audioChunks.length = 0;
@@ -921,11 +1195,20 @@ export class RealtimeVoiceBridgeManager {
     call.idleTimer?.refresh();
   }
 
+  private releaseAnnouncementOnError(call: ActiveCall): void {
+    if (call.announcementRequested) {
+      this.releaseAnnouncementSlot(call);
+    } else if (call.activeAnnouncementResponseId !== undefined) {
+      this.releaseAnnouncementSlot(call, call.activeAnnouncementResponseId);
+    }
+  }
+
   private upstreamError(call: ActiveCall, payload: unknown): void {
     const detail = objectValue(payload)?.message;
     const message = redactToolContent(stringValue(detail, 'Realtime voice upstream error'));
     if (call.handshake === 'ready') {
       this.emit(call, { type: 'error', callId: call.info.callId, message });
+      this.releaseAnnouncementOnError(call);
     } else {
       this.closeCall(call, message);
     }
@@ -1017,6 +1300,8 @@ export class RealtimeVoiceBridgeManager {
         expectedWriterRunId: writerRunId
       }) : undefined;
     turn.messageId = message?.id;
+    turn.slotSeq = message?.seq;
+    turn.assistantCountAtCreate = call.persistedAssistantCount;
     this.emit(call, { type: 'user_transcript_placeholder', callId: call.info.callId, itemId, messageId: message?.id, seq: message?.seq });
   }
 
@@ -1035,10 +1320,11 @@ export class RealtimeVoiceBridgeManager {
     if (!itemId || call.userTurns.has(itemId)) return;
     if (!resolveRealtimeVoiceAgentOptions(call.settings).enableUserStt) {
       resetCapturedAudio(call);
+      call.userTurns.set(itemId, { assistantCountAtCreate: call.persistedAssistantCount });
       return;
     }
     const { chunks, bytes, durationMs } = drainCapturedSpeech(call, audioEndMs);
-    const turn: UserVoiceTurn = { durationMs };
+    const turn: UserVoiceTurn = { durationMs, assistantCountAtCreate: call.persistedAssistantCount };
     call.userTurns.set(itemId, turn);
     void this.enqueueWrite(call, (writerRunId) => this.reserveOrCommitUserSlot(call, itemId, turn, writerRunId));
     this.scheduleShadowJob(call, itemId, turn, chunks, bytes);
@@ -1090,10 +1376,16 @@ export class RealtimeVoiceBridgeManager {
   ): boolean {
     if (turn.messageId) return this.rewriteReservedUserMessage(call.info.sessionId, turn, text, filler);
     if (filler || !call.settings.persistTranscript) return false;
-    turn.messageId = this.runtime.store.appendMessage(call.info.sessionId, 'user', [{ type: 'text', text }], {
+    if (hasAssistantAfterUserTurn(call, turn)) {
+      turn.lateAfterAssistant = true;
+      return false;
+    }
+    const msg = this.runtime.store.appendMessage(call.info.sessionId, 'user', [{ type: 'text', text }], {
       key: `realtime-voice:${call.info.callId}:user:${itemId}`,
       expectedWriterRunId: writerRunId
-    }).id;
+    });
+    turn.messageId = msg.id;
+    turn.slotSeq = msg.seq;
     return true;
   }
 
@@ -1145,6 +1437,10 @@ export class RealtimeVoiceBridgeManager {
 
   private flushStartupAudio(call: ActiveCall): boolean {
     for (const audio of call.audioQueue.splice(0)) {
+      if (!canSendUpstreamAudio(call)) {
+        call.droppedUpstreamAudioFrames += 1;
+        continue;
+      }
       if (!this.send(call, { type: 'input_audio_buffer.append', audio })) return false;
       this.captureAudio(call, audio);
     }
@@ -1189,17 +1485,15 @@ export class RealtimeVoiceBridgeManager {
     }],
     ['response.created', (call, packet) => {
       const responseId = stringValue(objectValue(packet.response)?.id, stringValue(packet.response_id));
-      if (responseId) {
-        call.activeResponseId = responseId;
-        this.announceTransition(call, call.floor.onResponseCreated(responseId, call.announcementRequested));
-        call.announcementRequested = false;
-      }
+      if (responseId) this.handleResponseCreated(call, responseId);
       this.phase(call, 'speaking');
     }],
     ['response.output_audio.delta', (call, packet) => {
       if (typeof packet.delta !== 'string' || this.isInterrupted(call, packet)) return;
+      const ids = this.voiceChunkIds(call, packet);
+      this.recordAudioPlayout(call, ids.responseId, packet.delta);
       this.emit(call, {
-        type: 'audio_delta', ...this.voiceChunkIds(call, packet),
+        type: 'audio_delta', ...ids,
         delta: packet.delta, audioFormat: call.info.audioFormat
       });
     }],
@@ -1229,10 +1523,12 @@ export class RealtimeVoiceBridgeManager {
     call.persistedItems.add(itemId);
     call.turns.push({ role: 'assistant', text });
     if (!call.settings.persistTranscript) return false;
-    this.runtime.store.appendMessage(call.info.sessionId, 'assistant', [{ type: 'text', text }], {
+    const saved = this.runtime.store.appendMessage(call.info.sessionId, 'assistant', [{ type: 'text', text }], {
       key: `realtime-voice:${call.info.callId}:${itemId}`,
       expectedWriterRunId: writerRunId
     });
+    call.persistedAssistantCount += 1;
+    call.lastPersistedAssistantSeq = saved.seq;
     return true;
   }
 
@@ -1257,18 +1553,88 @@ export class RealtimeVoiceBridgeManager {
     return call.interruptedResponses.has(stringValue(packet.response_id)) || call.interruptedItems.has(stringValue(packet.item_id));
   }
 
+  private handleResponseCreated(call: ActiveCall, responseId: string): void {
+    this.clearAnnouncementTimeout(call);
+    call.activeResponseId = responseId;
+    call.lastTurnResponseId = responseId;
+    if (!call.responsePlayout.has(responseId)) call.responsePlayout.set(responseId, { audioBytes: 0 });
+    const transition = call.floor.onResponseCreated(responseId, call.announcementRequested);
+    if (transition?.status === 'playing') call.activeAnnouncementResponseId = responseId;
+    this.announceTransition(call, transition);
+    call.announcementRequested = false;
+  }
+
+  private recordAudioPlayout(call: ActiveCall, responseId: string, base64Delta: string): void {
+    if (!responseId) return;
+    let state = call.responsePlayout.get(responseId);
+    if (!state) {
+      state = { audioBytes: 0 };
+      call.responsePlayout.set(responseId, state);
+    }
+    state.startedAtMs ??= Date.now();
+    state.audioBytes += Buffer.byteLength(base64Delta, 'base64');
+  }
+
+  private clearResponsePlayout(call: ActiveCall, responseId: string): void {
+    const state = call.responsePlayout.get(responseId);
+    if (!state) return;
+    clearTimeout(state.drainTimer);
+    call.responsePlayout.delete(responseId);
+  }
+
+  private clearAllPlayoutTimers(call: ActiveCall): void {
+    for (const state of call.responsePlayout.values()) clearTimeout(state.drainTimer);
+    call.responsePlayout.clear();
+  }
+
+  private completeResponsePlayout(call: ActiveCall, responseId: string): void {
+    if (!responseId) return;
+    this.clearResponsePlayout(call, responseId);
+    if (responseId === call.activeAnnouncementResponseId) call.activeAnnouncementResponseId = undefined;
+    this.announceTransition(call, call.floor.onPlayoutDrained(responseId));
+    this.scheduleAnnouncement(call);
+  }
+
+  private schedulePlayoutDrain(call: ActiveCall, responseId: string): void {
+    const remainingMs = remainingPlayoutMs(call, responseId);
+    if (remainingMs <= 0) {
+      this.completeResponsePlayout(call, responseId);
+      return;
+    }
+    const state = call.responsePlayout.get(responseId);
+    if (!state) return;
+    clearTimeout(state.drainTimer);
+    state.drainTimer = setTimeout(() => {
+      if (this.isActive(call)) this.completeResponsePlayout(call, responseId);
+    }, remainingMs);
+    state.drainTimer.unref();
+  }
+
+  private clearInterruptedResponse(call: ActiveCall, responseId: string): void {
+    this.clearResponsePlayout(call, responseId);
+    call.interruptedResponses.add(responseId);
+    call.floor.onResponseDone(responseId);
+    call.floor.onPlayoutDrained(responseId);
+    if (responseId === call.activeResponseId) call.activeResponseId = undefined;
+  }
+
+  private drainRemainingPlayouts(call: ActiveCall): void {
+    for (const id of [...call.responsePlayout.keys()]) {
+      this.clearResponsePlayout(call, id);
+      call.floor.onPlayoutDrained(id);
+    }
+  }
+
   private interruptTurn(call: ActiveCall, userSpeaking: boolean, responseId = call.activeResponseId): void {
     call.floorEpoch++;
     call.toolAbort.abort();
     call.toolAbort = new AbortController();
+    this.clearAnnouncementTimeout(call);
     call.announcementRequested = false;
+    call.activeAnnouncementResponseId = undefined;
     this.announceTransition(call, call.floor.onSpeechStarted());
-    if (responseId) {
-      call.interruptedResponses.add(responseId);
-      call.floor.onResponseDone(responseId);
-      call.floor.onPlayoutDrained(responseId);
-      if (responseId === call.activeResponseId) call.activeResponseId = undefined;
-    }
+    if (responseId) this.clearInterruptedResponse(call, responseId);
+    if (userSpeaking) this.drainRemainingPlayouts(call);
     if (!userSpeaking && call.speechStartMs === undefined) call.floor.onSpeechStopped();
     this.scheduleAnnouncement(call);
   }
@@ -1283,8 +1649,8 @@ export class RealtimeVoiceBridgeManager {
     const response = objectValue(packet.response);
     const reason = objectValue(response?.status_details)?.reason;
     const responseId = stringValue(response?.id, stringValue(packet.response_id));
+    if (responseId) call.completedResponses.add(responseId);
     this.announceTransition(call, call.floor.onResponseDone(responseId));
-    this.announceTransition(call, call.floor.onPlayoutDrained(responseId));
     if (responseId === call.activeResponseId) call.activeResponseId = undefined;
     this.emit(call, {
       type: 'response_done', callId: call.info.callId,
@@ -1293,6 +1659,7 @@ export class RealtimeVoiceBridgeManager {
       ...(typeof reason === 'string' ? { reason } : {})
     });
     if (!call.activeResponseId) this.phase(call, 'listening');
+    this.schedulePlayoutDrain(call, responseId);
     this.scheduleAnnouncement(call);
   }
 
@@ -1411,6 +1778,54 @@ export class RealtimeVoiceBridgeManager {
     this.emit(call, { type: 'announcement', callId: call.info.callId, eventId, priority, summary, status: transition.status });
   }
 
+  private clearAnnouncementTimeout(call: ActiveCall): void {
+    clearTimeout(call.announcementTimeoutTimer);
+    call.announcementTimeoutTimer = undefined;
+  }
+
+  private armAnnouncementTimeout(call: ActiveCall): void {
+    this.clearAnnouncementTimeout(call);
+    call.announcementTimeoutTimer = setTimeout(() => {
+      if (this.isActive(call)) this.releaseAnnouncementSlot(call);
+    }, this.announcementTimeoutMs);
+    call.announcementTimeoutTimer.unref();
+  }
+
+  private clearFailedResponse(call: ActiveCall, responseId: string | undefined): void {
+    if (!responseId) return;
+    this.clearResponsePlayout(call, responseId);
+    if (responseId === call.activeResponseId) call.activeResponseId = undefined;
+    if (responseId === call.activeAnnouncementResponseId) call.activeAnnouncementResponseId = undefined;
+  }
+
+  private releaseAnnouncementSlot(call: ActiveCall, responseId?: string): void {
+    this.clearAnnouncementTimeout(call);
+    call.announcementRequested = false;
+    if (!responseId) call.activeAnnouncementResponseId = undefined;
+    this.clearFailedResponse(call, responseId);
+    this.announceTransition(call, call.floor.onAnnouncementFailed(responseId));
+    if (!call.activeResponseId && this.isActive(call) && call.phase === 'speaking') {
+      this.phase(call, 'listening');
+    }
+    this.scheduleAnnouncement(call);
+  }
+
+  private canDispatchAnnouncement(call: ActiveCall, epoch: number): boolean {
+    return this.isActive(call) && epoch === call.floorEpoch && call.subscribers.size > 0;
+  }
+
+  private dispatchNextAnnouncement(call: ActiveCall, epoch: number): void {
+    if (!this.canDispatchAnnouncement(call, epoch)) return;
+    const next = call.floor.tryAcquireNext();
+    if (!next) return;
+    call.announcementRequested = true;
+    if (!this.sendControlMessages(call, next.wireMessages)) {
+      this.releaseAnnouncementSlot(call);
+      return;
+    }
+    this.armAnnouncementTimeout(call);
+  }
+
   private scheduleAnnouncement(call: ActiveCall): void {
     clearTimeout(call.announcementTimer);
     call.announcementTimer = undefined;
@@ -1420,11 +1835,7 @@ export class RealtimeVoiceBridgeManager {
     const epoch = call.floorEpoch;
     call.announcementTimer = setTimeout(() => {
       call.announcementTimer = undefined;
-      if (!this.isActive(call) || epoch !== call.floorEpoch || call.subscribers.size === 0) return;
-      const next = call.floor.tryAcquireNext();
-      if (!next) return;
-      call.announcementRequested = true;
-      this.sendControlMessages(call, next.wireMessages);
+      this.dispatchNextAnnouncement(call, epoch);
     }, ms);
     call.announcementTimer.unref();
   }
@@ -1503,35 +1914,103 @@ export class RealtimeVoiceBridgeManager {
     return resolveHotPluggableToolsFromSearch(this.runtime, sessionId, JSON.stringify([name]), new Set())[0];
   }
 
+  private async loadVoiceApprovalPolicy(): Promise<FileApprovalPolicy | undefined> {
+    return mergeApprovalPolicies(await loadPolicyFromRepo(this.runtime.repoRoot), parseApprovalPolicyFromEnv(process.env));
+  }
+
+  private voicePermissionMode(sessionId: string) {
+    return this.runtime.getSession(sessionId)?.metadata.permissionMode === 'deny'
+      ? 'deny' as const
+      : this.runtime.getPermissionMode(sessionId);
+  }
+
+  private async revalidateApprovedTool(
+    call: ActiveCall,
+    name: string,
+    priorSession: SessionRecord,
+    args: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<{ context: RunContext; tool: ToolContract }> {
+    currentVoiceSession(this.runtime, priorSession);
+    const context = await voiceToolContext(this.runtime, call.info.sessionId, signal);
+    const tool = this.liveTool(call, name);
+    const policy = await this.loadVoiceApprovalPolicy();
+    if (!tool || (await evaluateVoiceToolExecution(tool, context, policy, args, this.voicePermissionMode(call.info.sessionId))).decision === 'deny') {
+      throw new Error('Tool is not authorized for realtime voice');
+    }
+    return { context, tool };
+  }
+
+  private async approveAndRecheckTool(
+    call: ActiveCall,
+    toolCallId: string,
+    name: string,
+    priorSession: SessionRecord,
+    args: Record<string, unknown>,
+    decision: VoiceToolExecutionDecision,
+    signal: AbortSignal
+  ): Promise<{ context: RunContext; tool: ToolContract; ledger: SourceLedger } | { denied: ToolExecutionResult }> {
+    await this.awaitApproval(call, toolCallId, name, args, decision, signal);
+    const refreshed = await this.revalidateApprovedTool(call, name, priorSession, args, signal);
+    const postScope = checkVoiceSourceScope(this.runtime, refreshed.context, refreshed.tool, args);
+    if (postScope.denied) return { denied: postScope.denied };
+    return { ...refreshed, ledger: postScope.ledger };
+  }
+
+  private async authorizeDualBrainTool(
+    call: ActiveCall,
+    toolCallId: string,
+    tool: ToolContract,
+    context: RunContext,
+    policy: FileApprovalPolicy | undefined,
+    args: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<{ context: RunContext; tool: ToolContract; ledger: SourceLedger } | { denied: ToolExecutionResult }> {
+    const decision = await evaluateVoiceToolExecution(tool, context, policy, args, this.voicePermissionMode(call.info.sessionId));
+    signal.throwIfAborted();
+    if (decision.decision === 'deny') throw denialError(decision.reason);
+    const initialScope = checkVoiceSourceScope(
+      this.runtime, context, tool, args, decision.decision === 'require_approval'
+    );
+    if (initialScope.denied) return { denied: initialScope.denied };
+    if (decision.decision !== 'require_approval') return { context, tool, ledger: initialScope.ledger };
+    return this.approveAndRecheckTool(call, toolCallId, tool.name, context.session, args, decision, signal);
+  }
+
+  private async resolveAuthorizedTool(
+    call: ActiveCall,
+    toolCallId: string,
+    name: string,
+    args: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<{ context: RunContext; tool: ToolContract; ledger: SourceLedger } | { denied: ToolExecutionResult }> {
+    const { sessionId } = call.info;
+    const policy = await this.loadVoiceApprovalPolicy();
+    signal.throwIfAborted();
+    const context = await voiceToolContext(this.runtime, sessionId, signal);
+    const tool = this.liveTool(call, name);
+    if (!tool) throw new Error('Tool is not authorized for realtime voice');
+    if (!resolveRealtimeVoiceAgentOptions(call.settings).enableDualBrain) {
+      verifyVoiceToolApproval(tool, context, policy, args);
+      const scope = checkVoiceSourceScope(this.runtime, context, tool, args);
+      return scope.denied ? { denied: scope.denied } : { context, tool, ledger: scope.ledger };
+    }
+    return this.authorizeDualBrainTool(call, toolCallId, tool, context, policy, args, signal);
+  }
+
   private async executeVoiceTool(call: ActiveCall, toolCallId: string, name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<ToolExecutionResult> {
     const { callId, sessionId } = call.info;
-    const loadPolicy = async () => mergeApprovalPolicies(await loadPolicyFromRepo(this.runtime.repoRoot), parseApprovalPolicyFromEnv(process.env));
-    const policy = await loadPolicy();
+    const resolved = await this.resolveAuthorizedTool(call, toolCallId, name, args, signal);
+    if ('denied' in resolved) return resolved.denied;
     signal.throwIfAborted();
-    let context = await voiceToolContext(this.runtime, sessionId, signal);
-    let tool = this.liveTool(call, name);
-    if (!tool) throw new Error('Tool is not authorized for realtime voice');
-    if (!resolveRealtimeVoiceAgentOptions(call.settings).enableDualBrain) verifyVoiceToolApproval(tool, context, policy, args);
-    else {
-      const mode = () => this.runtime.getSession(sessionId)?.metadata.permissionMode === 'deny' ? 'deny' : this.runtime.getPermissionMode(sessionId);
-      const decision = await evaluateVoiceToolExecution(tool, context, policy, args, mode());
-      signal.throwIfAborted();
-      if (decision.decision === 'deny') throw new Error(decision.reason ?? 'Tool is not authorized for realtime voice');
-      if (decision.decision === 'require_approval') {
-        await this.awaitApproval(call, toolCallId, name, args, decision.reason, signal);
-        currentVoiceSession(this.runtime, context.session);
-        context = await voiceToolContext(this.runtime, sessionId, signal);
-        tool = this.liveTool(call, name);
-        if (!tool || (await evaluateVoiceToolExecution(tool, context, await loadPolicy(), args, mode())).decision === 'deny') {
-          throw new Error('Tool is not authorized for realtime voice');
-        }
-      }
-    }
-    signal.throwIfAborted();
-    currentVoiceSession(this.runtime, context.session);
+    currentVoiceSession(this.runtime, resolved.context.session);
     this.emit(call, { type: 'tool_call', callId, toolCallId, name, status: 'running' });
     signal.throwIfAborted();
-    return tool.execute(context, args);
+    const result = await resolved.tool.execute(resolved.context, args);
+    if (result.content.includes('«external')) {
+      resolved.ledger.record(sessionId, { kind: 'tool', ref: `${resolved.tool.name}:${Date.now()}`, label: resolved.tool.name });
+    }
+    return result;
   }
 
   private async pollApprovalStatus(approvalId: string, name: string, deadline: number, signal: AbortSignal): Promise<void> {
@@ -1563,12 +2042,19 @@ export class RealtimeVoiceBridgeManager {
     this.expirePendingApproval(approvalId, signal);
   }
 
-  private async awaitApproval(call: ActiveCall, toolCallId: string, name: string, args: Record<string, unknown>, reason: string | undefined, signal: AbortSignal): Promise<void> {
+  private async awaitApproval(
+    call: ActiveCall,
+    toolCallId: string,
+    name: string,
+    args: Record<string, unknown>,
+    decision: VoiceToolExecutionDecision,
+    signal: AbortSignal
+  ): Promise<void> {
     const { sessionId, callId } = call.info;
     const deadline = Date.now() + this.approvalTimeoutMs;
     const approval = this.runtime.store.createApproval({
-      sessionId, toolName: name, reason: reason ?? 'Realtime voice tool approval', args,
-      idempotencyKey: `realtime-voice:${callId}:${toolCallId}`, expiresAt: new Date(deadline).toISOString()
+      sessionId, toolName: name, reason: formatVoiceApprovalReason(decision), args,
+      idempotencyKey: `voice_approval:${callId}:${toolCallId}`, expiresAt: new Date(deadline).toISOString()
     });
     call.pendingApprovals++;
     clearTimeout(call.idleTimer);

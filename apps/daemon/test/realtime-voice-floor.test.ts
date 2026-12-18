@@ -180,3 +180,67 @@ test('drops queued notices that would expire before the exact retry time [AC:rea
   advance(5200);
   assert.equal(floor.tryAcquireNext()?.item.eventId, 'will-still-be-valid');
 });
+
+test('onAnnouncementFailed before response creation drops the active reservation and frees the floor [AC:realtime-agent-v2#AC-5]', () => {
+  const { floor } = clock();
+  const first = announcement('first', { priority: 'terminal' });
+  const second = announcement('second', { priority: 'milestone' });
+  floor.enqueue(first);
+  floor.enqueue(second);
+
+  assert.equal(floor.tryAcquireNext()?.item.eventId, 'first');
+  assert.equal(floor.nextRetryDelayMs(), undefined);
+  assert.equal(floor.tryAcquireNext(), undefined);
+
+  assert.deepEqual(floor.onAnnouncementFailed(), { item: first, status: 'dropped' });
+  assert.equal(floor.onAnnouncementFailed(), undefined);
+  assert.equal(floor.nextRetryDelayMs(), 0);
+  assert.equal(floor.tryAcquireNext()?.item.eventId, 'second');
+  finishAnnouncement(floor, 'resp-second');
+});
+
+test('onAnnouncementFailed after response creation clears responses and active announcement without deadlock [AC:realtime-agent-v2#AC-5]', () => {
+  const { floor } = clock();
+  const first = announcement('first', { priority: 'approval' });
+  const second = announcement('second', { priority: 'terminal' });
+  const third = announcement('third', { priority: 'milestone' });
+  floor.enqueue(first);
+  floor.enqueue(second);
+  floor.enqueue(third);
+
+  assert.equal(floor.tryAcquireNext()?.item.eventId, 'first');
+  assert.deepEqual(floor.onResponseCreated('resp-ann', true), { item: first, responseId: 'resp-ann', status: 'playing' });
+  assert.equal(floor.nextRetryDelayMs(), undefined);
+
+  assert.deepEqual(floor.onAnnouncementFailed('resp-ann'), { item: first, responseId: 'resp-ann', status: 'dropped' });
+  assert.equal(floor.nextRetryDelayMs(), 0);
+  assert.equal(floor.tryAcquireNext()?.item.eventId, 'second');
+
+  assert.deepEqual(floor.onResponseCreated('resp-ann-2', true), { item: second, responseId: 'resp-ann-2', status: 'playing' });
+  assert.deepEqual(floor.onAnnouncementFailed(), { item: second, responseId: 'resp-ann-2', status: 'dropped' });
+  assert.equal(floor.nextRetryDelayMs(), 0);
+  assert.equal(floor.tryAcquireNext()?.item.eventId, 'third');
+  finishAnnouncement(floor, 'resp-third');
+});
+
+test('onAnnouncementFailed for an unrelated response clears only that response without dropping the active announcement [AC:realtime-agent-v2#AC-5]', () => {
+  const { floor, advance } = clock();
+  const active = announcement('active', { priority: 'approval' });
+  const next = announcement('next', { priority: 'milestone' });
+  floor.enqueue(active);
+  floor.enqueue(next);
+
+  assert.equal(floor.tryAcquireNext()?.item.eventId, 'active');
+  assert.deepEqual(floor.onResponseCreated('resp-ann', true), { item: active, responseId: 'resp-ann', status: 'playing' });
+  assert.equal(floor.onResponseCreated('other-resp', false), undefined);
+
+  assert.equal(floor.onAnnouncementFailed('other-resp'), undefined);
+  assert.equal(floor.nextRetryDelayMs(), undefined);
+
+  assert.equal(floor.onResponseDone('resp-ann'), undefined);
+  assert.deepEqual(floor.onPlayoutDrained('resp-ann'), { item: active, responseId: 'resp-ann', status: 'played' });
+  assert.equal(floor.nextRetryDelayMs(), 400);
+  advance(400);
+  assert.equal(floor.tryAcquireNext()?.item.eventId, 'next');
+  finishAnnouncement(floor, 'resp-next');
+});
