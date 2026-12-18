@@ -32,6 +32,9 @@ import { readPlayRailOpen, writePlayRailOpen } from '@/lib/play-rail-open';
 import type { usePlayChat } from './usePlayChat';
 import { ActivityPanel } from './ActivityPanel';
 import { RealtimeVoiceDock, RealtimeVoiceTrigger } from './RealtimeVoiceBar';
+import { PendingMediaPreviewStrip } from './MediaPartPlayer';
+import { VoiceNoteButton } from './VoiceNoteButton';
+import { visibleFileChipIds } from './ComposerContext';
 import { SidechatWorkspace, SidechatDock } from './sidechat/SidechatWorkspace';
 import { SidechatEntry, SidechatReturn } from './sidechat/SourceContext';
 
@@ -1665,6 +1668,10 @@ export function PlayPanel({
                       </svg>
                     </button>
                   ) : null}
+                  <VoiceNoteButton
+                    disabled={chat.playSending}
+                    onRecorded={(file) => { void chat.handleFileUpload([file]); }}
+                  />
                   <RealtimeVoiceTrigger />
     </>
   );
@@ -1884,8 +1891,10 @@ export function PlayPanel({
   );
 
   const renderPendingImages = () => (
+                <>
+                <PendingMediaPreviewStrip items={chat.pendingMedia} onRemove={chat.removePendingMedia} />
                 <div id="pendingImages" className="pending-images" aria-label={t('play.composer.pendingAria')}>
-                  {chat.pendingImageAssetIds.map((id) => (
+                  {visibleFileChipIds(chat.pendingImageAssetIds, chat.hiddenMediaIds()).map((id) => (
                     <span key={id} className="pending-img-row">
                       <span className="chip chip-muted" title={id}>
                         {t('play.composer.pendingImage', { id: id.slice(0, 14) })}
@@ -1899,7 +1908,7 @@ export function PlayPanel({
                       </button>
                     </span>
                   ))}
-                  {chat.pendingAttachmentIds.map((id) => (
+                  {visibleFileChipIds(chat.pendingAttachmentIds, chat.hiddenMediaIds()).map((id) => (
                     <span key={`att-${id}`} className="pending-img-row">
                       <span className="chip chip-muted" title={id}>
                         {chat.attachmentLabels[id] ?? t('play.composer.pendingAttachment', { id: id.slice(-8) })}
@@ -1915,6 +1924,7 @@ export function PlayPanel({
                     </span>
                   ))}
                 </div>
+                </>
   );
 
   const renderChatBody = () => (
@@ -1922,11 +1932,11 @@ export function PlayPanel({
       {renderFeedShell()}
       <div className="chat-composer-outer">
         {renderComposerLead()}
+        {renderPendingImages()}
         {renderComposerShell()}
         {renderComposerDock()}
         {renderAttachPanel()}
         {renderConfigPanel()}
-        {renderPendingImages()}
       </div>
     </div>
   );

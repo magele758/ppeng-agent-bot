@@ -4,7 +4,7 @@ import { useAssistantName } from './AssistantNameContext';
 import { UserMessageActions } from './UserMessageActions';
 import {CorrectionCapture} from './LearningWorkbench';
 
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { SystemMessageContent } from './SystemMessageContent';
 import { ModelRetryStatus } from './ModelRetryStatus';
 import { StreamLiveStatus } from './StreamLiveStatus';
@@ -91,6 +91,7 @@ import {
   isToolObservationCaption,
   type ChatImageRef
 } from '@/lib/chat-images';
+import { MediaPartPlayer, OptimisticMediaStrip, type PendingMediaItem } from './MediaPartPlayer';
 
 function buildModClass(
  _role: string,
@@ -848,6 +849,60 @@ function sourcePartIndex(partIndices: readonly number[] | undefined, pi: number)
   return partIndices ? (partIndices[pi] ?? pi) : pi;
 }
 
+function galleryPart(part: MessagePart | undefined): boolean {
+  if (!part) return false;
+  return part.type === 'image' || part.type === 'audio' || part.type === 'video';
+}
+
+function pushGallery(nodes: ReactNode[], node: ReactNode | null) {
+  if (!node) return;
+  nodes.push(<Fragment key={nodes.length}>{node}</Fragment>);
+}
+
+type GalleryTake = { next: number; node: ReactNode | null };
+
+function imageThumbNode(refs: ChatImageRef[], sessionId: string): ReactNode | null {
+  if (refs.length === 0) return null;
+  return (
+    <div className="chat-image-thumbs">
+      {refs.map((image, index) => (
+        <ChatImageThumb key={`${image.assetId}-${index}`} sessionId={sessionId} image={image} />
+      ))}
+    </div>
+  );
+}
+
+function takeImageRun(parts: MessagePart[], start: number, sessionId: string): GalleryTake {
+  const refs: ChatImageRef[] = [];
+  let cursor = start;
+  while (cursor < parts.length && parts[cursor]?.type === 'image') {
+    const ref = chatImageRef(parts[cursor]!);
+    if (ref) refs.push(ref);
+    cursor += 1;
+  }
+  return { next: cursor, node: imageThumbNode(refs, sessionId) };
+}
+
+function mediaNode(part: MessagePart, sessionId: string): ReactNode | null {
+  if (part.type !== 'audio' && part.type !== 'video') return null;
+  return <MediaPartPlayer sessionId={sessionId} part={part} />;
+}
+
+function takeGallery(parts: MessagePart[], start: number, sessionId: string): GalleryTake {
+  const part = parts[start];
+  if (part?.type === 'image') return takeImageRun(parts, start, sessionId);
+  if (!part) return { next: start + 1, node: null };
+  return { next: start + 1, node: mediaNode(part, sessionId) };
+}
+
+function blocksForTurn(parts: MessagePart[] | undefined): boolean {
+  return messageHasStructuredParts(parts) || hasPlayableMedia(parts);
+}
+
+function hasPlayableMedia(parts: MessagePart[] | undefined): boolean {
+  return Boolean(parts?.some((part) => part.type === 'audio' || part.type === 'video'));
+}
+
 function StructuredBubble({
   parts,
   partIndices,
@@ -910,25 +965,11 @@ function StructuredBubble({
       if (t) {
         nodes.push(<ReasoningFold key={nodes.length} text={t} />);
       }
-    } else if (p.type === 'image') {
+    } else if (galleryPart(p)) {
       flush();
-      const refs: ChatImageRef[] = [];
-      let cursor = pi;
-      while (cursor < partsList.length && partsList[cursor]?.type === 'image') {
-        const ref = chatImageRef(partsList[cursor]!);
-        if (ref) refs.push(ref);
-        cursor += 1;
-      }
-      pi = cursor - 1;
-      if (refs.length > 0) {
-        nodes.push(
-          <div key={nodes.length} className="chat-image-thumbs">
-            {refs.map((image, index) => (
-              <ChatImageThumb key={`${image.assetId}-${index}`} sessionId={sessionId} image={image} />
-            ))}
-          </div>
-        );
-      }
+      const taken = takeGallery(partsList, pi, sessionId);
+      pi = taken.next - 1;
+      pushGallery(nodes, taken.node);
     } else if (p.type === 'tool_call') {
       if (resolvedCallIds?.has(p.toolCallId)) continue;
       flush();
@@ -1129,17 +1170,17 @@ export function ChatTurnFromMessage({
       : { kind: 'absent' as const };
   if (presented.kind === 'hidden') return null;
   if (
-    messageHasStructuredParts(shown.parts) &&
+    blocksForTurn(shown.parts) &&
     resolvedCallIds &&
     !hasVisibleStructuredParts(shown.parts, resolvedCallIds)
   ) {
     return null;
   }
   const bubble =
-    (r === 'system' && !modelView && !messageHasStructuredParts(shown.parts) ? (
+    (r === 'system' && !modelView && !blocksForTurn(shown.parts) ? (
       <SystemMessageContent text={msgPartsToText(shown.parts)} scope={{ messageSessionId: readMessageSessionId(m as { sessionId?: unknown }), conversationId: sessionId }} />
     ) : null) ??
-    (messageHasStructuredParts(shown.parts) && shown.parts ? (
+    (blocksForTurn(shown.parts) && shown.parts ? (
       <div className="chat-bubble--stream-blocks">
         <StructuredBubble
           parts={shown.parts}
@@ -1240,7 +1281,8 @@ export function ChatTurnPlain({
   replyTo = null,
   replyBotName,
   messageSessionId,
-  conversationId
+  conversationId,
+  media
 }: {
   role: 'user' | 'assistant' | 'tool' | 'system' | 'stream';
   text: string;
@@ -1251,6 +1293,7 @@ export function ChatTurnPlain({
   replyBotName?: string;
   messageSessionId?: string;
   conversationId?: string;
+  media?: readonly PendingMediaItem[];
 }) {
   const { t } = useI18n();
   const assistantName = useAssistantName();
@@ -1277,6 +1320,7 @@ export function ChatTurnPlain({
           ) : (
             <ChatBubbleBody role={role} text={text} />
           )}
+          <OptimisticMediaStrip items={media} />
           <ComposerMessageContext role={role} labels={contextLabels} />
         </div>
       </div>

@@ -403,6 +403,7 @@ function renderOptimisticOrStream(slot: FeedSlot, view: TranscriptModel, chat: C
         role="user"
         text={chat.optimisticUser ?? ''}
         contextLabels={chat.optimisticContext}
+        media={chat.optimisticMedia}
         replyTo={reply}
         replyBotName={reply?.botName}
       />
