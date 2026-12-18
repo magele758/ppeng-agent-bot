@@ -1,0 +1,253 @@
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join, resolve } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import ts from 'typescript';
+import { translate } from '../../lib/i18n/t.ts';
+import { zh } from '../../lib/i18n/messages/zh/index.ts';
+import { chatImageSrc } from '../../lib/chat-images.ts';
+import { roomAttachmentUrl } from '../../lib/api.ts';
+import type { ChatMessage } from '../../lib/types.ts';
+import type { LiteMessageView, LitePendingImage, LiteSubmitPayload } from '../../lib/lite/types.ts';
+
+const AC1 = '[AC:multimodal-chat-flow#AC-1]';
+const AC3 = '[AC:multimodal-chat-flow#AC-3]';
+const AC4 = '[AC:multimodal-chat-flow#AC-4]';
+const AC7 = '[AC:multimodal-chat-flow#AC-7]';
+const here = dirname(fileURLToPath(import.meta.url));
+const webRoot = resolve(here, '../..');
+const nodeRequire = createRequire(import.meta.url);
+const moduleCache = new Map<string, Record<string, unknown>>();
+
+const i18nStub = {
+  useI18n: () => ({
+    locale: 'zh' as const,
+    setLocale: () => undefined,
+    messages: zh,
+    t: (key: string, vars?: Record<string, string | number>) => translate(zh, key, vars, zh),
+  }),
+};
+
+function isFile(path: string): boolean {
+  if (!existsSync(path)) return false;
+  return statSync(path).isFile();
+}
+
+function resolveSpec(spec: string, fromFile: string): string | null {
+  if (!spec.startsWith('.') && !spec.startsWith('@/')) return null;
+  const base = spec.startsWith('@/') ? join(webRoot, spec.slice(2)) : resolve(dirname(fromFile), spec);
+  const candidates = [base, `${base}.ts`, `${base}.tsx`, `${base}.js`, join(base, 'index.ts'), join(base, 'index.tsx')];
+  for (const candidate of candidates) {
+    if (isFile(candidate)) return candidate;
+  }
+  return null;
+}
+
+function requireFrom(spec: string, fromFile: string): unknown {
+  if (spec === 'react') return React;
+  if (spec === 'react/jsx-runtime' || spec === 'react/jsx-dev-runtime') return nodeRequire(spec);
+  if (spec === '@/lib/i18n') return i18nStub;
+  if (spec.endsWith('.css')) return {};
+  const resolved = resolveSpec(spec, fromFile);
+  if (resolved) return loadFile(resolved);
+  return nodeRequire(spec);
+}
+
+function loadFile(file: string): Record<string, unknown> {
+  const cached = moduleCache.get(file);
+  if (cached) return cached;
+  const exportsObj: Record<string, unknown> = {};
+  const mod = { exports: exportsObj };
+  moduleCache.set(file, exportsObj);
+  const compiled = ts.transpileModule(readFileSync(file, 'utf8'), {
+    fileName: file,
+    compilerOptions: {
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.CommonJS,
+      jsx: ts.JsxEmit.ReactJSX,
+      esModuleInterop: true,
+    },
+  }).outputText;
+  new Function('require', 'module', 'exports', compiled)((id: string) => requireFrom(id, file), mod, exportsObj);
+  moduleCache.set(file, mod.exports);
+  return mod.exports;
+}
+
+function exportOf<T>(file: string, name: string): T {
+  const value = loadFile(file)[name];
+  if (typeof value !== 'function') throw new Error(`missing ${name} from ${file}`);
+  return value as T;
+}
+
+const stageComposerFile = exportOf<(file: File, id: string, slots: number) => LitePendingImage | string>(
+  join(here, 'lite-media-draft.ts'),
+  'stageComposerFile',
+);
+const mediaFilesFromTransfer = exportOf<(event: { preventDefault(): void; dataTransfer?: { files: ArrayLike<File> } | null }) => File[]>(
+  join(here, 'lite-media-draft.ts'),
+  'mediaFilesFromTransfer',
+);
+const pastedMediaFiles = exportOf<(data: { files?: File[] } | null) => File[]>(
+  join(here, 'lite-media-draft.ts'),
+  'pastedMediaFiles',
+);
+const nextDraftToken = exportOf<(prev: { nonce: number } | null, payload: LiteSubmitPayload) => { nonce: number; payload: LiteSubmitPayload }>(
+  join(here, 'lite-media-draft.ts'),
+  'nextDraftToken',
+);
+const applyRestoredDraft = exportOf<(
+  token: { nonce: number; payload: LiteSubmitPayload } | null,
+  seen: { current: number },
+  setText: (value: string) => void,
+  applyImages: (images: LitePendingImage[]) => void,
+  versionRef: { current: number },
+) => void>(join(here, 'lite-media-draft.ts'), 'applyRestoredDraft');
+const uploadLiteTurnImages = exportOf<
+  (sessionId: string, images: readonly LitePendingImage[]) => Promise<{ imageAssetIds: string[]; attachmentIds: string[] }>
+>(join(here, 'lite-turn-request.ts'), 'uploadLiteTurnImages');
+const parseLiteMessages = exportOf<(messages: readonly ChatMessage[]) => LiteMessageView[]>(
+  join(webRoot, 'lib/lite/message-parts.ts'),
+  'parseLiteMessages',
+);
+const takeRoomMediaFiles = exportOf<(current: number, files: readonly File[]) => { accepted: File[]; overflow: boolean }>(
+  join(here, '../play-group/group-media.ts'),
+  'takeRoomMediaFiles',
+);
+const roomMediaViews = exportOf<
+  (roomId: string, sessionId: string, ids: readonly string[], catalog: ReadonlyMap<string, { id: string }>) => Array<{ id: string; kind: string; src: string }>
+>(join(here, '../play-group/group-media.ts'), 'roomMediaViews');
+const catalogFromList = exportOf<(rows: readonly { id: string }[]) => Map<string, { id: string }>>(
+  join(here, '../play-group/group-media.ts'),
+  'catalogFromList',
+);
+const LiteTurnItem = exportOf<React.ComponentType<Record<string, unknown>>>(join(here, 'LiteTurnItem.tsx'), 'LiteTurnItem');
+const GroupBubbleMedia = exportOf<React.ComponentType<Record<string, unknown>>>(
+  join(here, '../play-group/GroupBubbleMedia.tsx'),
+  'GroupBubbleMedia',
+);
+
+function png(name: string, bytes: number): File {
+  return new File([new Uint8Array(bytes)], name, { type: 'image/png' });
+}
+
+test(`Lite streams images over 2MB and restores a failed draft ${AC1}`, async () => {
+  const staged = stageComposerFile(png('big.png', 2_000_001), 'big', 1);
+  assert.equal(typeof staged, 'object');
+  assert.equal(stageComposerFile(png('huge.png', 12_000_001), 'huge', 1), 'too-large');
+  const seen: string[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    seen.push(url);
+    const headers = init?.headers as Record<string, string>;
+    assert.equal(headers['Content-Type'], 'application/octet-stream');
+    assert.notEqual(typeof init?.body, 'string');
+    return new Response(JSON.stringify({
+      attachment: { id: 'att-big', fileName: 'big.png', kind: 'image', status: 'ready', imageAssetId: 'img-big' },
+      imageAsset: { id: 'img-big' },
+    }), { status: 201 });
+  };
+  try {
+    const uploaded = await uploadLiteTurnImages('sess', [staged as LitePendingImage]);
+    assert.deepEqual(uploaded, { imageAssetIds: ['img-big'], attachmentIds: ['att-big'] });
+    assert.match(seen[0] ?? '', /\/api\/sessions\/sess\/attachments\/stream$/);
+    assert.equal(seen.some((url) => url.includes('ingest-base64')), false);
+  } finally {
+    globalThis.fetch = original;
+  }
+
+  const image = staged as LitePendingImage;
+  const token = nextDraftToken(null, { text: 'keep me', images: [image] });
+  const seenNonce = { current: 0 };
+  const version = { current: 3 };
+  let text = '';
+  let images: LitePendingImage[] = [];
+  applyRestoredDraft(token, seenNonce, (value) => { text = value; }, (next) => { images = next; }, version);
+  assert.equal(text, 'keep me');
+  assert.equal(images[0]?.id, 'big');
+  assert.equal(version.current, 4);
+  applyRestoredDraft(token, seenNonce, () => { text = 'again'; }, () => { images = []; }, version);
+  assert.equal(text, 'keep me');
+  assert.equal(images[0]?.id, 'big');
+});
+
+test(`Lite accepts dropped and pasted audio and video ${AC1} ${AC3} ${AC4}`, () => {
+  const audio = new File(['a'], 'note.mp3', { type: 'audio/mpeg' });
+  const video = new File(['v'], 'clip.mp4', { type: 'video/mp4' });
+  const text = new File(['t'], 'notes.txt', { type: 'text/plain' });
+  let prevented = false;
+  const dropped = mediaFilesFromTransfer({
+    preventDefault() { prevented = true; },
+    dataTransfer: { files: [audio, video, text] },
+  });
+  assert.equal(prevented, true);
+  assert.deepEqual(dropped.map((file) => file.name), ['note.mp3', 'clip.mp4']);
+  const stagedAudio = stageComposerFile(audio, 'aud', 2);
+  const stagedVideo = stageComposerFile(video, 'vid', 2);
+  assert.equal(typeof stagedAudio, 'object');
+  assert.equal(typeof stagedVideo, 'object');
+  assert.equal((stagedAudio as LitePendingImage).kind, 'audio');
+  assert.equal((stagedVideo as LitePendingImage).kind, 'video');
+  assert.equal(stageComposerFile(text, 'txt', 2), 'unsupported-type');
+  assert.deepEqual(pastedMediaFiles({ files: [audio, text, video] }).map((file) => file.name), ['note.mp3', 'clip.mp4']);
+});
+
+test(`assistant bubbles render images, audio, and video ${AC1} ${AC3} ${AC4}`, () => {
+  const [view] = parseLiteMessages([{
+    id: 'asst-1',
+    role: 'assistant',
+    parts: [
+      { type: 'text', text: 'see this' },
+      { type: 'image', assetId: 'img-1', alt: 'shot' },
+      { type: 'audio', assetId: 'aud-1', mimeType: 'audio/webm', fileName: 'note.webm' },
+      { type: 'video', assetId: 'vid-1', mimeType: 'video/mp4', fileName: 'clip.mp4' },
+    ],
+  } as ChatMessage]);
+  assert.equal(view?.images.length, 1);
+  assert.equal(view?.audio[0]?.assetId, 'aud-1');
+  assert.equal(view?.video[0]?.assetId, 'vid-1');
+  const html = renderToStaticMarkup(React.createElement(LiteTurnItem, {
+    kind: 'assistant',
+    sessionId: 'sess-a',
+    view,
+  }));
+  assert.match(html, /data-testid="chat-image-thumb"/);
+  assert.match(html, /class="chat-image-lightbox"/);
+  assert.match(html, /data-testid="media-part-audio"/);
+  assert.match(html, /<audio [^>]*controls/);
+  assert.match(html, /data-testid="media-part-video"/);
+  assert.match(html, /<video [^>]*controls/);
+});
+
+test(`group chat keeps the room limit and renders bubble media ${AC7}`, () => {
+  const files = [png('one.png', 8), png('two.png', 8)];
+  const pick = takeRoomMediaFiles(19, files);
+  assert.equal(pick.accepted.length, 1);
+  assert.equal(pick.accepted[0]?.name, 'one.png');
+  assert.equal(pick.overflow, true);
+  const catalog = catalogFromList([
+    { id: 'img-1', kind: 'image', fileName: 'one.png', mimeType: 'image/png', imageAssetId: 'asset-1' },
+    { id: 'aud-1', kind: 'audio', fileName: 'note.webm', mimeType: 'audio/webm' },
+    { id: 'vid-1', kind: 'video', fileName: 'clip.mp4', mimeType: 'video/mp4' },
+  ]);
+  const views = roomMediaViews('room-1', 'sess-host', ['img-1', 'aud-1', 'vid-1'], catalog);
+  assert.equal(views[0]?.src, chatImageSrc('sess-host', 'asset-1'));
+  assert.equal(views[1]?.src, roomAttachmentUrl('room-1', 'aud-1'));
+  assert.equal(views[2]?.kind, 'video');
+  const html = renderToStaticMarkup(React.createElement(GroupBubbleMedia, {
+    roomId: 'room-1',
+    sessionId: 'sess-host',
+    attachmentIds: ['img-1', 'aud-1', 'vid-1'],
+    catalog,
+  }));
+  assert.match(html, /data-testid="group-media-bubble"/);
+  assert.match(html, /data-testid="chat-image-thumb"/);
+  assert.match(html, /data-testid="media-part-audio"/);
+  assert.match(html, /src="\/api\/bot-rooms\/room-1\/attachments\/aud-1"/);
+  assert.match(html, /data-testid="media-part-video"/);
+  assert.match(html, /src="\/api\/bot-rooms\/room-1\/attachments\/vid-1"/);
+});

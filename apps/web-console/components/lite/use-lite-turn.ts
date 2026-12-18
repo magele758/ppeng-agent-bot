@@ -23,6 +23,7 @@ import {
   createLiteTurnSession,
   openLiteTurnStream,
   readLiteTurnStream,
+  steerLiteBody,
   uploadLiteTurnImages,
 } from './lite-turn-request';
 
@@ -37,6 +38,7 @@ export interface LiteTurnOptions {
   onSettled: (sessionId: string) => Promise<void>;
   onActivity: (sessionId: string) => void;
   onError: (key: MessageKey, detail?: string) => void;
+  onDraftFailed?: (payload: LiteSubmitPayload) => void;
 }
 
 interface TurnDisplay {
@@ -65,6 +67,7 @@ interface TurnRuntime {
   options: LiteTurnOptions;
   display: RefObject<TurnDisplay>;
   active: RefObject<ActiveTurn | null>;
+  pendingDraft: RefObject<LiteSubmitPayload | null>;
   publish: (display: TurnDisplay) => void;
 }
 
@@ -72,11 +75,12 @@ export function useLiteTurn(options: LiteTurnOptions) {
   const [display, setDisplay] = useState<TurnDisplay>(emptyTurnDisplay);
   const displayRef = useRef(display);
   const active = useRef<ActiveTurn | null>(null);
+  const pendingDraft = useRef<LiteSubmitPayload | null>(null);
   const publish = (next: TurnDisplay) => {
     displayRef.current = next;
     setDisplay(next);
   };
-  const runtime = { options, display: displayRef, active, publish };
+  const runtime = { options, display: displayRef, active, pendingDraft, publish };
   useEffect(() => () => {
     closeDetachedStream(active.current);
     active.current = null;
@@ -123,6 +127,7 @@ function closeDetachedStream(active: ActiveTurn | null): void {
 
 async function sendLitePrompt(runtime: TurnRuntime, payload: LiteSubmitPayload): Promise<void> {
   if (emptyLitePrompt(payload)) return;
+  runtime.pendingDraft.current = payload;
   if (shouldSteerPrompt(runtime)) {
     await steerLiteTurn(runtime, payload, runtime.active.current);
     return;
@@ -207,7 +212,35 @@ function optimisticLiteUser(sessionId: string | null, payload: LiteSubmitPayload
   return {
     sessionId: liveTurnOwnerId(sessionId),
     text: payload.text.trim(),
-    imagePreviews: payload.images.map(({ id, dataUrl, name }) => ({ id, dataUrl, name })),
+    imagePreviews: imagePreviewsOf(payload.images),
+    mediaPreviews: clipPreviewsOf(payload.images),
+  };
+}
+
+function imagePreviewsOf(images: LiteSubmitPayload['images']): LiteOptimisticUser['imagePreviews'] {
+  return images.filter(isImageDraft).map(({ id, dataUrl, name }) => ({ id, dataUrl, name }));
+}
+
+function isImageDraft(image: LiteSubmitPayload['images'][number]): boolean {
+  if (!image.kind) return true;
+  return image.kind === 'image';
+}
+
+function clipPreviewsOf(images: LiteSubmitPayload['images']): NonNullable<LiteOptimisticUser['mediaPreviews']> {
+  return images.filter(isClipDraft).map(clipPreview);
+}
+
+function isClipDraft(image: LiteSubmitPayload['images'][number]): boolean {
+  return image.kind === 'audio' || image.kind === 'video';
+}
+
+function clipPreview(image: LiteSubmitPayload['images'][number]): NonNullable<LiteOptimisticUser['mediaPreviews']>[number] {
+  return {
+    id: image.id,
+    kind: image.kind === 'video' ? 'video' : 'audio',
+    name: image.name,
+    sizeBytes: image.sizeBytes,
+    previewUrl: image.dataUrl || undefined,
   };
 }
 
@@ -219,11 +252,12 @@ async function prepareLiteTurn(
   const sessionId = attempt.sessionId ?? await createTurnSession(runtime, attempt, payload.text);
   await runtime.options.beforePost?.(sessionId);
   assertTurnActive(runtime, attempt);
-  const assets = await uploadLiteTurnImages(sessionId, payload.images, attempt.abort.signal);
+  const uploaded = await uploadLiteTurnImages(sessionId, payload.images, attempt.abort.signal);
   assertTurnActive(runtime, attempt);
   attempt.posted = true;
-  const response = await openLiteTurnStream(sessionId, payload.text.trim(), assets, attempt.abort.signal);
+  const response = await openLiteTurnStream(sessionId, payload.text.trim(), uploaded, attempt.abort.signal);
   attempt.connected = true;
+  runtime.pendingDraft.current = null;
   return response;
 }
 
@@ -377,9 +411,10 @@ async function sendLiteSteer(
   payload: LiteSubmitPayload,
 ): Promise<void> {
   if (!steerTurnCurrent(runtime, generation, sessionId)) return;
-  const imageAssetIds = await uploadLiteTurnImages(sessionId, payload.images, runtime.active.current?.attempt.abort.signal);
+  const uploaded = await uploadLiteTurnImages(sessionId, payload.images, runtime.active.current?.attempt.abort.signal);
   if (!steerTurnCurrent(runtime, generation, sessionId)) return;
-  await steerLiteSession(sessionId, { text: payload.text.trim(), imageAssetIds });
+  await steerLiteSession(sessionId, steerLiteBody(payload.text.trim(), uploaded));
+  runtime.pendingDraft.current = null;
   if (steerTurnCurrent(runtime, generation, sessionId)) runtime.options.onActivity(sessionId);
 }
 
@@ -406,8 +441,30 @@ function reportLiteSubmitError(
   key: 'lite.errorSendFailed' | 'lite.errorSteerFailed',
   error: unknown,
 ): void {
-  if (error instanceof LiteImageUploadError) runtime.options.onError('lite.imageUploadFailed');
-  else runtime.options.onError(key, errorDetail(error));
+  const detail = errorDetail(error);
+  runtime.options.onError(submitFailureKey(error, key, detail), detail);
+  restoreFailedDraft(runtime);
+}
+
+function restoreFailedDraft(runtime: TurnRuntime): void {
+  const draft = runtime.pendingDraft.current;
+  if (!draft) return;
+  runtime.options.onDraftFailed?.(draft);
+}
+
+function submitFailureKey(
+  error: unknown,
+  key: 'lite.errorSendFailed' | 'lite.errorSteerFailed',
+  detail: string,
+): 'lite.imageUploadFailed' | 'lite.errorSendFailed' | 'lite.errorSteerFailed' {
+  if (!(error instanceof LiteImageUploadError)) return key;
+  if (hasUploadDetail(detail)) return 'lite.errorSendFailed';
+  return 'lite.imageUploadFailed';
+}
+
+function hasUploadDetail(detail: string): boolean {
+  if (!detail) return false;
+  return detail !== 'LiteImageUploadError';
 }
 
 async function stopLiteGeneration(runtime: TurnRuntime): Promise<void> {

@@ -13,6 +13,7 @@ import type { SessionSummary } from '@/lib/types';
 import { useLiteChrome } from './use-lite-chrome';
 import { useLiteOverview } from './use-lite-overview';
 import { useLiteTranscript } from './use-lite-transcript';
+import { nextDraftToken, type LiteDraftToken } from './lite-media-draft';
 import { useLiteTurn } from './use-lite-turn';
 
 const POLL_INTERVAL_MS = 3_000;
@@ -24,6 +25,7 @@ type WorkspaceController = LiteWorkspaceController & {
   closeSidebar: () => void;
   adoptVoiceSession: (sessionId: string) => void;
   refreshActiveTranscript: () => void;
+  draftToken: LiteDraftToken | null;
 };
 
 function refreshSelectedSession(selection: { sessionRef: { current: string | null }; refreshSession: (id: string) => Promise<void> }): void {
@@ -34,7 +36,11 @@ function refreshSelectedSession(selection: { sessionRef: { current: string | nul
 export function useLiteWorkspace(): WorkspaceController {
   const { t, locale, setLocale } = useI18n();
   const [notice, setNotice] = useState<{ key: MessageKey; detail?: string } | null>(null);
+  const [draftToken, setDraftToken] = useState<LiteDraftToken | null>(null);
   const onError = useCallback((key: MessageKey, detail?: string) => setNotice({ key, detail }), []);
+  const onDraftFailed = useCallback((payload: LiteSubmitPayload) => {
+    setDraftToken((prev) => nextDraftToken(prev, payload));
+  }, []);
   const chrome = useLiteChrome();
   const selection = useLiteSelection(onError);
   const { overview, transcript, activeSession, selectedSessionId } = selection;
@@ -50,6 +56,7 @@ export function useLiteWorkspace(): WorkspaceController {
     onSettled: selection.settleSession,
     onActivity: selection.refreshOverview,
     onError,
+    onDraftFailed,
   });
   const streamVisible = streamVisibleForSelection(turn.liveStream, selectedSessionId);
   useWorkspacePolling(selection, turn, onError);
@@ -119,6 +126,7 @@ export function useLiteWorkspace(): WorkspaceController {
     selectSession,
     adoptVoiceSession: selection.adoptSessionById,
     refreshActiveTranscript,
+    draftToken,
     openBot,
     deleteSession,
     loadOlderMessages: () => transcript.loadOlder().catch(() => onError('lite.errorLoadFailed')),

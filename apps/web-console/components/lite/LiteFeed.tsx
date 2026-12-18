@@ -4,7 +4,7 @@ import type { Ref } from 'react';
 import { useI18n } from '@/lib/i18n';
 import type { LiteLiveStreamState, LiteMessageView, LiteOptimisticUser } from '@/lib/lite/types';
 import { LiteTurnItem } from './LiteTurnItem';
-import { optimisticTurnImages, persistedTurnImages } from './lite-turn-images';
+import { optimisticClipItems, optimisticTurnImages, persistedTurnImages } from './lite-turn-images';
 import { isRetryTarget, lastRetryText, liteStreamForFeed, visibleMessages } from './lite-transcript';
 
 export interface LiteFeedProps {
@@ -121,7 +121,10 @@ function UserPersisted({ view, sessionId }: { view: LiteMessageView; sessionId: 
       kind="user"
       id={view.id}
       text={view.text}
+      sessionId={sessionId}
       images={persistedTurnImages(sessionId, view.images, t('lite.imageAltFallback'))}
+      audio={view.audio}
+      video={view.video}
     />
   );
 }
@@ -147,6 +150,7 @@ function OptimisticTurn({ user }: { user: LiteOptimisticUser | null }) {
       id="lite-optimistic-user"
       text={user.text}
       images={optimisticTurnImages(user.imagePreviews, t('lite.imageAltFallback'))}
+      clips={optimisticClipItems(user)}
       optimistic
     />
   );

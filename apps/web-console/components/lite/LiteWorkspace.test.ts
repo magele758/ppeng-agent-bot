@@ -470,8 +470,11 @@ test('A new Lite chat uses its chosen model and uploads attachments to its own s
       if (url.pathname === '/api/sessions' && init?.method === 'POST') {
         return Response.json({ session: session('new', { modelRef: alternateRef }) });
       }
-      if (url.pathname === '/api/sessions/new/images/ingest-base64') {
-        return Response.json({ asset: { id: 'uploaded-photo', mimeType: 'image/png' } });
+      if (url.pathname === '/api/sessions/new/attachments/stream') {
+        return Response.json({
+          attachment: { id: 'att-photo', fileName: 'photo.png', kind: 'image', status: 'ready', imageAssetId: 'uploaded-photo' },
+          imageAsset: { id: 'uploaded-photo' },
+        });
       }
       if (url.pathname === '/api/sessions/new/stream') return upstream.promise;
       if (url.pathname === '/api/sessions/new') return detail('new', newest);
@@ -495,10 +498,14 @@ test('A new Lite chat uses its chosen model and uploads attachments to its own s
   assert.equal(render().optimisticUser?.sessionId, 'new');
   const posts = calls.filter(([method]) => method === 'POST');
   assert.deepEqual(posts.map(([, path]) => path), [
-    '/api/sessions', '/api/sessions/new/images/ingest-base64', '/api/sessions/new/stream',
+    '/api/sessions', '/api/sessions/new/attachments/stream', '/api/sessions/new/stream',
   ]);
   assert.deepEqual(JSON.parse(posts[0][2] ?? '{}').modelRef, alternateRef);
-  assert.deepEqual(JSON.parse(posts[2][2] ?? '{}'), { message: 'Describe the image', imageAssetIds: ['uploaded-photo'] });
+  assert.deepEqual(JSON.parse(posts[2][2] ?? '{}'), {
+    message: 'Describe the image',
+    imageAssetIds: ['uploaded-photo'],
+    attachmentIds: ['att-photo'],
+  });
   upstream.resolve(streamResponse('event: result\ndata: {"sessionId":"new"}\n\n'));
   await sending;
   assert.equal(render().optimisticUser, null);

@@ -1,5 +1,5 @@
 import { chatImageSrc } from '../../lib/chat-images.ts';
-import type { LiteMessageView, LiteOptimisticUser } from '../../lib/lite/types.ts';
+import type { LiteMessageView, LiteOptimisticClip, LiteOptimisticUser } from '../../lib/lite/types.ts';
 
 export interface LiteTurnImage {
   key: string;
@@ -20,6 +20,10 @@ export function optimisticTurnImages(
   altFallback: string,
 ): LiteTurnImage[] {
   return images.map((image) => optimisticTurnImage(image, altFallback));
+}
+
+export function optimisticClipItems(user: LiteOptimisticUser): LiteOptimisticClip[] {
+  return user.mediaPreviews ?? [];
 }
 
 function persistedTurnImage(

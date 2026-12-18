@@ -20,6 +20,8 @@ import type { LiteDateGroupKey, LiteModelCatalogState, LiteSessionGroup } from '
 export const LITE_MAX_IMAGE_BYTES = 1_400_000;
 export const LITE_MAX_IMAGE_BASE64_CHARS = Math.ceil(LITE_MAX_IMAGE_BYTES / 3) * 4;
 export const LITE_MAX_IMAGES_PER_MESSAGE = 8;
+/** Stream upload reaches the daemon image cap (RAW_AGENT_IMAGE_MAX_BYTES default). */
+export const LITE_STREAM_IMAGE_MAX_BYTES = 12_000_000;
 
 /** Exact MIME set accepted by packages/core/src/image-assets.ts and apps/daemon/src/session-image.ts. */
 export const LITE_ALLOWED_IMAGE_MIMES = [

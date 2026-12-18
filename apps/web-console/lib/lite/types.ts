@@ -18,7 +18,7 @@ export interface LiteSessionGroup {
   sessions: SessionSummary[];
 }
 
-/** Local pending image draft queued in the composer before upload/send. */
+/** Local pending image or audio/video draft queued before stream upload. */
 export interface LitePendingImage {
   id: string;
   name: string;
@@ -26,6 +26,17 @@ export interface LitePendingImage {
   dataUrl: string;
   dataBase64: string;
   sizeBytes: number;
+  kind?: 'image' | 'audio' | 'video';
+  file?: File;
+}
+
+/** Audio or video clip collected from a persisted message part. */
+export interface LiteMediaClip {
+  assetId: string;
+  mimeType: string;
+  fileName?: string;
+  durationMs?: number;
+  posterAssetId?: string;
 }
 
 /** Tool call + matched result pair derived from conversation messages. */
@@ -56,10 +67,19 @@ export interface LiteLiveStreamState {
 }
 
 /** Optimistic user bubble rendered immediately upon send. */
+export interface LiteOptimisticClip {
+  id: string;
+  kind: 'audio' | 'video';
+  name: string;
+  sizeBytes?: number;
+  previewUrl?: string;
+}
+
 export interface LiteOptimisticUser {
   sessionId: string;
   text: string;
   imagePreviews: Array<{ id: string; dataUrl: string; name: string }>;
+  mediaPreviews?: LiteOptimisticClip[];
 }
 
 /** Structured display parts extracted from a persisted ChatMessage. */
@@ -70,6 +90,8 @@ export interface LiteMessageView {
   text: string;
   reasoning: string[];
   images: Array<{ assetId: string; alt?: string; mimeType?: string }>;
+  audio: LiteMediaClip[];
+  video: LiteMediaClip[];
   tools: LiteToolInvocation[];
   a2uiEnvelopes: A2uiMessage[];
   hasVisibleContent: boolean;
