@@ -98,6 +98,17 @@ function nextRoomCursor(page: { hasMore?: boolean; messages: readonly BotRoomMes
   return typeof oldest === 'number' && oldest !== prev ? oldest : undefined;
 }
 
+function roomMessageQuery(beforeSeq: number | undefined): { limit: number; beforeSeq?: number } {
+  if (beforeSeq === undefined) return { limit: 200 };
+  return { limit: 200, beforeSeq };
+}
+
+function cursorMovedBackward(previous: number | undefined, next: number | undefined): next is number {
+  if (typeof next !== 'number') return false;
+  if (typeof previous !== 'number') return true;
+  return next < previous;
+}
+
 function attachmentLinkedToRoom(
   rooms: BotRoomService,
   owner: ReturnType<typeof resolveBotPrincipal>,
@@ -105,14 +116,13 @@ function attachmentLinkedToRoom(
   attachmentId: string
 ): boolean {
   let beforeSeq: number | undefined;
-  for (let pageIndex = 0; pageIndex < 50; pageIndex += 1) {
-    const query = beforeSeq !== undefined ? { limit: 200, beforeSeq } : { limit: 200 };
-    const page = rooms.messages(owner, roomId, query);
+  for (;;) {
+    const page = rooms.messages(owner, roomId, roomMessageQuery(beforeSeq));
     if (pageHasAttachment(page.messages, attachmentId)) return true;
-    beforeSeq = nextRoomCursor(page, beforeSeq);
-    if (beforeSeq === undefined) return false;
+    const next = nextRoomCursor(page, beforeSeq);
+    if (!cursorMovedBackward(beforeSeq, next)) return false;
+    beforeSeq = next;
   }
-  return false;
 }
 
 function linkedRoomAttachment(
@@ -177,7 +187,7 @@ export function botRoomsRoutes(runtime: RawAgentRuntime & { rooms: BotRoomServic
     {method:'GET',pattern:'/api/bot-rooms/:id/messages',handler:ctx=>{const limit=ctx.url.searchParams.get('limit');const beforeSeq=ctx.url.searchParams.get('beforeSeq');json(ctx.response,200,withRoomMediaParts(runtime,rooms.messages(principal(ctx),ctx.requireParam('id'),{...(limit?{limit:Number(limit)}:{}),...(beforeSeq?{beforeSeq:Number(beforeSeq)}:{})})));}},
     {method:'GET',pattern:'/api/bot-rooms/:id/attachments/:attachmentId',handler:ctx=>{
       const file=openRoomAttachment(runtime,rooms,principal(ctx),ctx.requireParam('id'),ctx.requireParam('attachmentId'));
-      serveLocalByteRange(ctx.request,ctx.response,{...file,disposition:'inline'});
+      serveLocalByteRange(ctx.request,ctx.response,file);
     }},
     {method:'POST',pattern:'/api/bot-rooms/:id/messages',handler:async ctx=>{const input=await body(ctx);try{const owner=principal(ctx),roomId=ctx.requireParam('id'),text=typeof input.text==='string'?input.text:'';
  const requestKey=typeof input.idempotencyKey==='string'?input.idempotencyKey:randomUUID();

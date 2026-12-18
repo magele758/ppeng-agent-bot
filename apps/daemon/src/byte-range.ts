@@ -3,7 +3,7 @@
  * Large audio/video must never be read with readFileSync.
  */
 
-import { createReadStream, statSync } from 'node:fs';
+import { createReadStream, realpathSync, statSync } from 'node:fs';
 import { resolveSessionImagePath, type SessionImageAsset } from './session-image.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { isAbsolute, relative, resolve } from 'node:path';
@@ -17,8 +17,9 @@ export interface ByteRangeFile {
   mimeType: string;
   /** Raw sha256 (quotes are added). */
   etag: string;
-  disposition?: string;
 }
+
+const SAFE_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 
 interface SatisfiableRange {
   ok: true;
@@ -49,7 +50,18 @@ function escapesRoot(root: string, absPath: string): boolean {
   return isAbsolute(rel);
 }
 
-/** Absolute file inside stateDir, or undefined when the path must not be served. */
+function realInside(root: string, absPath: string): string | undefined {
+  try {
+    const realRoot = realpathSync(root);
+    const realFile = realpathSync(absPath);
+    if (escapesRoot(realRoot, realFile)) return undefined;
+    return realFile;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Absolute file inside stateDir after realpath, or undefined when the path must not be served. */
 export function resolveStateFile(stateDir: string, localRelPath: string | undefined): string | undefined {
   if (!localRelPath) return undefined;
   const relPath = localRelPath.replace(/\\/g, '/').replace(/^\/+/, '');
@@ -57,7 +69,39 @@ export function resolveStateFile(stateDir: string, localRelPath: string | undefi
   const root = resolve(stateDir);
   const absPath = resolve(root, relPath);
   if (escapesRoot(root, absPath)) return undefined;
-  return absPath;
+  return realInside(root, absPath);
+}
+
+function mimeEssence(mimeType: string): string {
+  return mimeType.split(';')[0]?.trim().toLowerCase() ?? '';
+}
+
+function markupMime(mime: string): boolean {
+  return mime.includes('svg') || mime.includes('html');
+}
+
+function safeStreamMime(mime: string): boolean {
+  if (markupMime(mime)) return false;
+  if (mime.startsWith('audio/')) return true;
+  return mime.startsWith('video/');
+}
+
+function isSafeInlineMime(mimeType: string): boolean {
+  const mime = mimeEssence(mimeType);
+  if (SAFE_IMAGE_TYPES.has(mime)) return true;
+  return safeStreamMime(mime);
+}
+
+function downloadMime(mimeType: string): string {
+  const mime = mimeEssence(mimeType);
+  if (isSafeInlineMime(mimeType)) return mime;
+  if (!mime || markupMime(mime)) return 'application/octet-stream';
+  return mime;
+}
+
+function downloadDisposition(mimeType: string): string {
+  if (isSafeInlineMime(mimeType)) return 'inline';
+  return 'attachment';
 }
 
 export function quotedEtag(sha256: string): string {
@@ -172,12 +216,33 @@ function pipeFile(response: ServerResponse, absPath: string, start?: number, end
   stream.pipe(response);
 }
 
+function strongTag(value: string): string {
+  const raw = value.trim();
+  if (/^W\//i.test(raw) || raw === '*') return '';
+  return raw.replace(/^"|"$/g, '');
+}
+
+function ifRangeAgrees(header: string | string[] | undefined, etag: string): boolean {
+  if (typeof header !== 'string') return false;
+  const presented = strongTag(header);
+  const current = strongTag(etag);
+  if (!presented || !current) return false;
+  return presented === current;
+}
+
+function ifRangeRejectsRange(request: IncomingMessage, etag: string): boolean {
+  if (request.headers.range === undefined) return false;
+  if (request.headers['if-range'] === undefined) return false;
+  return !ifRangeAgrees(request.headers['if-range'], etag);
+}
+
 function applyMediaHeaders(response: ServerResponse, file: ByteRangeFile, etag: string): void {
   response.setHeader('accept-ranges', 'bytes');
   response.setHeader('cache-control', MEDIA_CACHE_CONTROL);
   response.setHeader('etag', etag);
-  response.setHeader('content-type', mediaMime(file.mimeType));
-  if (file.disposition) response.setHeader('content-disposition', file.disposition);
+  response.setHeader('content-type', downloadMime(file.mimeType));
+  response.setHeader('content-disposition', downloadDisposition(file.mimeType));
+  if (!isSafeInlineMime(file.mimeType)) response.setHeader('x-content-type-options', 'nosniff');
 }
 
 function sendNotModified(response: ServerResponse): void {
@@ -221,6 +286,10 @@ export function serveLocalByteRange(
     sendNotModified(response);
     return;
   }
+  if (ifRangeRejectsRange(request, etag)) {
+    sendWhole(response, file, size);
+    return;
+  }
   const parsed = parseSingleByteRange(request.headers.range, size);
   if (isUnsatisfiable(parsed)) {
     sendUnsatisfiable(response, size);
@@ -246,8 +315,7 @@ export function serveSessionImage(
   serveLocalByteRange(request, response, {
     absPath: file.absPath,
     mimeType: file.mimeType,
-    etag: asset?.sha256 || '0',
-    disposition: 'inline'
+    etag: asset?.sha256 || '0'
   });
   return true;
 }

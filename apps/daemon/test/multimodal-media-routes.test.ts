@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import {
@@ -546,6 +546,148 @@ test(`群聊音视频附件上限、成员权限与 Range 播放 [AC:multimodal-
       headers: { range: 'bytes=0-1' }
     });
     assert.equal(outsider.status, 403);
+  } finally {
+    await env.close();
+  }
+});
+
+test('HTML/SVG 强制 attachment，符号链接越界拒绝，If-Range 不匹配回退 200', async (t) => {
+  const env = await boot(t);
+  try {
+    const session = env.runtime.store.createSession({ title: 'guard', mode: 'chat', agentId: 'general' });
+    const html = Buffer.from('<html><script>alert(1)</script></html>');
+    const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+    const audio = Buffer.from('abcdefghijklmnopqrstuvwxyz012345');
+    const digest = sha256(audio);
+    const htmlRel = `attachments/${session.id}/page.html`;
+    const svgRel = `attachments/${session.id}/icon.svg`;
+    const audioRel = `attachments/${session.id}/clip.mp3`;
+    putFile(env.runtime.stateDir, htmlRel, html);
+    putFile(env.runtime.stateDir, svgRel, svg);
+    putFile(env.runtime.stateDir, audioRel, audio);
+    const now = new Date().toISOString();
+    env.runtime.store.createAttachment({
+      id: 'att-html',
+      sessionId: session.id,
+      fileName: 'page.html',
+      mimeType: 'text/html',
+      kind: 'rawtext',
+      sourceType: 'upload',
+      localRelPath: htmlRel,
+      sizeBytes: html.length,
+      status: 'ready',
+      sha256: sha256(html),
+      createdAt: now
+    });
+    env.runtime.store.createAttachment({
+      id: 'att-svg',
+      sessionId: session.id,
+      fileName: 'icon.svg',
+      mimeType: 'image/svg+xml',
+      kind: 'rawtext',
+      sourceType: 'upload',
+      localRelPath: svgRel,
+      sizeBytes: svg.length,
+      status: 'ready',
+      sha256: sha256(svg),
+      createdAt: now
+    });
+    env.runtime.store.createAttachment({
+      id: 'att-audio-range',
+      sessionId: session.id,
+      fileName: 'clip.mp3',
+      mimeType: 'audio/mpeg',
+      kind: 'audio',
+      sourceType: 'upload',
+      localRelPath: audioRel,
+      sizeBytes: audio.length,
+      status: 'ready',
+      sha256: digest,
+      createdAt: now
+    });
+    const outside = Buffer.from('SYMLINK-SECRET');
+    const outsidePath = join(env.runtime.stateDir, '..', 'outside-secret.bin');
+    writeFileSync(outsidePath, outside);
+    const linkRel = `attachments/${session.id}/escape.bin`;
+    const linkAbs = join(env.runtime.stateDir, linkRel);
+    mkdirSync(dirname(linkAbs), { recursive: true });
+    symlinkSync(outsidePath, linkAbs);
+    env.runtime.store.createAttachment({
+      id: 'att-symlink',
+      sessionId: session.id,
+      fileName: 'escape.bin',
+      mimeType: 'application/octet-stream',
+      kind: 'rawtext',
+      sourceType: 'upload',
+      localRelPath: linkRel,
+      sizeBytes: outside.length,
+      status: 'ready',
+      sha256: sha256(outside),
+      createdAt: now
+    });
+
+    const htmlRes = await fetch(`${env.root}/api/sessions/${session.id}/attachments/att-html`);
+    assert.equal(htmlRes.status, 200);
+    assert.equal(htmlRes.headers.get('content-disposition'), 'attachment');
+    assert.equal(htmlRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(htmlRes.headers.get('content-type'), 'application/octet-stream');
+    assert.equal((await readBody(htmlRes)).toString(), html.toString());
+
+    const svgRes = await fetch(`${env.root}/api/sessions/${session.id}/attachments/att-svg`);
+    assert.equal(svgRes.status, 200);
+    assert.equal(svgRes.headers.get('content-disposition'), 'attachment');
+    assert.equal(svgRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(svgRes.headers.get('content-type'), 'application/octet-stream');
+
+    const linked = await fetch(`${env.root}/api/sessions/${session.id}/attachments/att-symlink`);
+    assert.equal(linked.status, 404);
+    assert.equal((await readBody(linked)).includes(outside), false);
+
+    const audioUrl = `${env.root}/api/sessions/${session.id}/attachments/att-audio-range`;
+    const mismatch = await fetch(audioUrl, { headers: { range: 'bytes=0-3', 'if-range': '"stale-etag"' } });
+    assert.equal(mismatch.status, 200);
+    assert.equal(mismatch.headers.get('content-disposition'), 'inline');
+    assert.equal(mismatch.headers.get('content-type'), 'audio/mpeg');
+    assert.equal(mismatch.headers.get('content-range'), null);
+    assert.equal((await readBody(mismatch)).toString(), audio.toString());
+    const matched = await fetch(audioUrl, { headers: { range: 'bytes=0-3', 'if-range': `"${digest}"` } });
+    assert.equal(matched.status, 206);
+    assert.equal(matched.headers.get('content-range'), `bytes 0-3/${audio.length}`);
+    assert.equal((await readBody(matched)).toString(), 'abcd');
+  } finally {
+    await env.close();
+  }
+});
+
+test('只填 sttApiKey 时 sttConfigured 为 false，空 URL 才回退默认可 openai 供应商', async (t) => {
+  const env = await boot(t);
+  try {
+    const keyOnly = await sendJson(env.root, '/api/media/settings', 'PATCH', { sttApiKey: 'only-key' });
+    assert.equal(keyOnly.status, 200);
+    const keyBody = (await keyOnly.json()) as { effective: { sttConfigured: boolean } };
+    assert.equal(keyBody.effective.sttConfigured, false);
+
+    const created = await sendJson(env.root, '/api/model-providers', 'POST', {
+      name: 'STT fallback',
+      kind: 'openai-compatible',
+      baseUrl: 'https://llm.example/v1',
+      apiKey: 'provider-key',
+      models: [{ id: 'whisper-1', enabled: true }]
+    });
+    assert.equal(created.status, 201);
+    const inherited = await fetch(`${env.root}/api/media/settings`);
+    const inheritedBody = (await inherited.json()) as { effective: { sttConfigured: boolean } };
+    assert.equal(inheritedBody.effective.sttConfigured, true);
+
+    const bad = await sendJson(env.root, '/api/media/settings', 'PATCH', { sttBaseUrl: 'notaurl' });
+    assert.equal(bad.status, 200);
+    const badBody = (await bad.json()) as { effective: { sttConfigured: boolean } };
+    assert.equal(badBody.effective.sttConfigured, false);
+
+    const good = await sendJson(env.root, '/api/media/settings', 'PATCH', { sttBaseUrl: 'https://stt.example/v1' });
+    assert.equal(good.status, 200);
+    const goodBody = (await good.json()) as { effective: { sttConfigured: boolean } };
+    assert.equal(goodBody.effective.sttConfigured, true);
   } finally {
     await env.close();
   }

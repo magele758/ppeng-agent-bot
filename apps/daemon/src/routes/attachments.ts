@@ -18,6 +18,7 @@ import {
   readMediaSettings,
   redactMediaSettings,
   detectLocalProxyFakeIpInterfaces,
+  readModelCatalog,
   readWebSettings,
   resolveProxyFakeIpMode,
   resolveWebSearchTemplate,
@@ -67,6 +68,37 @@ function skipMediaKey(key: string, record: Record<string, unknown>): boolean {
   return key === 'sttApiKey' && record.sttApiKey === '***';
 }
 
+function httpEndpoint(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  let protocol = '';
+  try {
+    protocol = new URL(trimmed).protocol;
+  } catch {
+    return false;
+  }
+  return protocol === 'http:' || protocol === 'https:';
+}
+
+function defaultOpenAiProvider(runtime: RawAgentRuntime) {
+  const catalog = readModelCatalog(runtime.store);
+  const providerId = catalog.defaultRef?.providerId;
+  if (!providerId) return undefined;
+  return catalog.providers.find((item) => item.id === providerId);
+}
+
+function providerSttReady(provider: { kind: string; apiKey: string; baseUrl: string } | undefined): boolean {
+  if (!provider || provider.kind !== 'openai-compatible') return false;
+  if (!provider.apiKey.trim()) return false;
+  return httpEndpoint(provider.baseUrl);
+}
+
+function mediaSttConfigured(sttBaseUrl: string, fallbackReady: boolean): boolean {
+  if (httpEndpoint(sttBaseUrl)) return true;
+  if (sttBaseUrl.trim()) return false;
+  return fallbackReady;
+}
+
 function mediaSettingsPatch(body: unknown): MediaSettingsPatch {
   const record = mediaRecord(body);
   if (!record) return {};
@@ -91,7 +123,7 @@ async function mediaSettingsView(runtime: RawAgentRuntime, source: 'ui' | 'defau
       ffmpegAvailable: tools.ffmpegAvailable,
       ffprobeAvailable: tools.ffprobeAvailable,
       sharpAvailable,
-      sttConfigured: Boolean(settings.sttApiKey.trim() || settings.sttBaseUrl.trim())
+      sttConfigured: mediaSttConfigured(settings.sttBaseUrl, providerSttReady(defaultOpenAiProvider(runtime)))
     }
   };
 }
@@ -113,8 +145,7 @@ function serveSessionAttachment(
   serveLocalByteRange(request, response, {
     absPath,
     mimeType: mediaMime(attachment.mimeType),
-    etag: mediaEtag(attachment.sha256, attachment.id),
-    disposition: 'inline'
+    etag: mediaEtag(attachment.sha256, attachment.id)
   });
 }
 
