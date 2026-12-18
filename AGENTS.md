@@ -23,12 +23,12 @@
 - **本地防呆速查**：测试临时目录一律用 `createTempDir(t, prefix)`（禁止裸 `mkdtempSync(tmpdir())`）；formal 预检命令是 `node scripts/ci/reviewed-verification-inputs.mjs`；PRD 目录过期时运行 `node scripts/prd/build-catalog.mjs` 并提交生成物，不要手改。
 
 - **手册目录**：专题文档见 [`doc/README.md`](doc/README.md)；项目入口为根目录 `README.md` / `README.zh.md`
-- 模型通过 `.env` 配置，支持 `openai-compatible`，需 `RAW_AGENT_BASE_URL`、`RAW_AGENT_API_KEY`、`RAW_AGENT_MODEL_NAME`
-- 可选 **VL**：`RAW_AGENT_VL_MODEL_NAME`（及可选 `RAW_AGENT_VL_BASE_URL` / `RAW_AGENT_VL_API_KEY`）启用 `hybrid-router`，含图用户轮走 VL；`vision_analyze` 工具亦使用该 VL
+- 模型优先通过 Lab「设置 → 模型」模型目录配置，支持 `openai-compatible`（含 `mediaProfile`: `openai` | `qwen-omni`）、`anthropic-compatible`、`gemini-native` 与 `heuristic`；`.env` 的 `RAW_AGENT_BASE_URL`、`RAW_AGENT_API_KEY`、`RAW_AGENT_MODEL_NAME` 仍作为未在界面配置时的环境回退
+- **多模态路由与可选 VL**：多模态请求按模型目录声明的 `inputModalities`（`text`/`image`/`audio`/`video`）、`mediaProfile` 与供应商类型（含 `gemini-native` 原生直传）决策，**不会**把纯音频轮盲目路由到仅支持图片的视觉 VL 模型；`RAW_AGENT_VL_MODEL_NAME`（及可选 `RAW_AGENT_VL_BASE_URL` / `RAW_AGENT_VL_API_KEY`）仍作为环境回退的 `hybrid-router` 与 `vision_analyze` 工具所用 VL
 - 第三方 API 若不支持 `response_format`，可设 `RAW_AGENT_USE_JSON_MODE=0`
 - 修改 `.env` 后需重启 daemon 使配置生效
-- 会话支持 `ImagePart`：`POST /api/sessions/:id/images/ingest-base64`、`.../fetch-url`，消息 body 可带 `imageAssetIds`
-- 图片资产在 `stateDir/images/`；热图超限时生成 contact sheet 并写入 `session.metadata.imageWarmContactAssetId`
+- 会话多模态支持 `ImagePart` / `AudioPart` / `VideoPart` 双轨处理：图片兼容 `POST /api/sessions/:id/images/ingest-base64`、`.../fetch-url`，消息 body 可带 `imageAssetIds`，发送前经 `sharp` 像素规范化（含坏图拦截）；大文件支持流式上传与 HTTP Range 206 / ETag 304 分段回放；模型原生支持对应模态时直通（`gemini-native` 大文件走 Files API），不支持时音频走 STT 转写、视频经 `ffmpeg`/`ffprobe` 抽帧 + 音轨转写
+- 图片资产在 `stateDir/images/`；热图超限时生成 contact sheet 并写入 `session.metadata.imageWarmContactAssetId`；五层上下文缓存与滞回淘汰（L1 Prompt KV-Cache 滞回淘汰、L2 `media_derivations` 内容寻址派生缓存、L3 `prepareView` 视图缓存、L4 Gemini Files API、L5 HTTP Range/ETag）见 [`doc/MULTIMODAL_CONTEXT_AND_CACHE.md`](doc/MULTIMODAL_CONTEXT_AND_CACHE.md)；媒体处理与缓存参数全部在 Lab「设置 → 模型 → 媒体处理与缓存」持久化到 `daemon_control` KV `media_settings`（`/api/media/settings`），不新增功能开关环境变量
 - 设 `RAW_AGENT_EXTERNAL_AI_TOOLS=1` 并重启 daemon 后，运行时向模型暴露 `claude_code` / `codex_exec` / `cursor_agent`（默认每次需审批），供对话中的 Agent 自主调用（需本机 PATH 有对应 CLI）；仓库未集成 `opencode`。本机 CLI 自检与说明见 `doc/EXTERNAL_AI_CLI.md`、`pnpm run ai:tools` 等脚本
 - **Skills**：除仓库 `skills/**/SKILL.md` 外，默认递归加载 `~/.agents/**/SKILL.md` 并与仓库技能按名合并（同名时 `~/.agents` 覆盖）；`RAW_AGENT_AGENTS_SKILLS=0` 关闭；`RAW_AGENT_AGENTS_SKILLS_DIR` 可改目录（见 `.env.example`）；路由模式、候选数、严格加载和融合策略通过 Lab「设置 → 工具 → 技能」热配置（`skill_settings`）；未保存字段才回退 `RAW_AGENT_SKILL_ROUTING_*` / `RAW_AGENT_SKILL_LOAD_STRICT`。严格加载时 `load_skill` 仅限当轮 shortlist（见 `doc/skill-router-baseline.md`）
 - **`@ppeng/agent-loop`（L4 可嵌入 Agent Loop SDK）**：代码在 `packages/agent-loop/`（公开发布名 `@mage-ai-lab/agent-loop`）；提供 mini / normal / full / max 四个装配档位（`mini` 严格禁止静态引入任何 Node 内置模块，保证无 Node I/O 便携性；重模块动态按需加载）；提供 `createAssembledLoop` / `createAgentLoop`（L4 `step()` / `run()` / `for await` / `steer()` / `abort()` / `fold()`）与 L3 `runSessionKernel`；单测命令 `cd packages/agent-loop && pnpm run test`。**更新该 SDK 时必须同步更新 `skills/agent-loop/SKILL.md`**（见「Learned User Preferences」核心指令）。
