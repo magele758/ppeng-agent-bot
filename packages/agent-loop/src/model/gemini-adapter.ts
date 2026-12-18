@@ -421,14 +421,22 @@ async function openGeminiStream(url: string, body: JsonRecord, apiKey: string, s
   return { body: response.body!, requestId: () => requestId };
 }
 
+function plainMediaSummary(part: MessagePart): string {
+  if (part.type === 'image' || part.type === 'audio' || part.type === 'video') return `[${part.type} ${part.assetId}]`;
+  return '';
+}
+
+function plainPartSummary(part: MessagePart): string {
+  if (part.type === 'text' || part.type === 'reasoning') return part.text;
+  if (part.type === 'tool_call') return `[tool ${part.name}]`;
+  if (part.type === 'tool_result') return `[result ${part.name}] ${part.content}`;
+  return plainMediaSummary(part);
+}
+
 function plainSummary(messages: SessionMessage[]): string {
-  return messages.map((message) => message.parts.map((part) => {
-    if (part.type === 'text' || part.type === 'reasoning') return part.text;
-    if (part.type === 'image' || part.type === 'audio' || part.type === 'video') return `[${part.type} ${part.assetId}]`;
-    if (part.type === 'tool_call') return `[tool ${part.name}]`;
-    if (part.type === 'tool_result') return `[result ${part.name}] ${part.content}`;
-    return '';
-  }).filter((line) => line.length > 0).join('\n')).join('\n');
+  return messages
+    .map((message) => message.parts.map(plainPartSummary).filter((line) => line.length > 0).join('\n'))
+    .join('\n');
 }
 
 export class GeminiNativeAdapter implements ModelAdapter {
