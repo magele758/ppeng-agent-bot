@@ -3,8 +3,10 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { sanitizeScriptEnv } from '../spawn-utils.mjs';
 import { createTempDir } from './helpers/create-temp-dir.mjs';
+import { assertNoFixtureCoverageReports, waitForPortsFile } from './helpers/pnpm-dev-wait.mjs';
 
 const helperUrl = new URL('./helpers/uninstrumented-child-env.mjs', import.meta.url);
 
@@ -85,4 +87,44 @@ test('an instrumented parent writes reports for itself and an inherited child, w
   assert.ok(wroteCoverage(parent.pid), 'the coverage parent must write a V8 report');
   assert.ok(wroteCoverage(inherited), 'omitting the key must reproduce the inherited V8 report');
   assert.ok(!wroteCoverage(isolated), 'the fixture child must write zero V8 reports');
+});
+
+test('ports-file timeout diagnostic names elapsed ms, path, and recent process output [AC:ci-temp-child-v8-coverage-isolation#AC-3]', async t => {
+  const dir = createTempDir(t, 'pnpm-dev-timeout-');
+  const portsFile = join(dir, '.agent-state', 'dev-lab.ports.json');
+  await assert.rejects(
+    () => waitForPortsFile({
+      portsFile,
+      child: { exitCode: null },
+      readOutput: () => '[dev-lab] daemon port 41000 busy -> backoff to 41001\nstill compiling tsc',
+      attempts: 2,
+      intervalMs: 10,
+    }),
+    err => {
+      assert.match(err.message, /Timed out after \d+ ms waiting for /);
+      assert.ok(err.message.includes(portsFile), err.message);
+      assert.ok(err.message.includes('still compiling tsc'), err.message);
+      return true;
+    },
+  );
+});
+
+test('fixture coverage guard passes when clean and rejects any coverage entry inside fixtureDir [AC:ci-temp-child-v8-coverage-isolation#AC-3]', t => {
+  const dir = createTempDir(t, 'pnpm-dev-cov-guard-');
+  const fixtureDir = join(dir, 'pnpm-dev-test-sample');
+  const coverageDir = join(dir, 'v8');
+  mkdirSync(fixtureDir);
+  mkdirSync(coverageDir);
+  writeFileSync(join(coverageDir, 'coverage-parent.json'), JSON.stringify({
+    result: [{ url: pathToFileURL(join(dir, 'other.mjs')).href }],
+  }));
+  assert.doesNotThrow(() => assertNoFixtureCoverageReports(coverageDir, fixtureDir));
+
+  writeFileSync(join(coverageDir, 'coverage-leaked.json'), JSON.stringify({
+    result: [{ url: pathToFileURL(join(fixtureDir, 'scripts/dev-lab.mjs')).href }],
+  }));
+  assert.throws(
+    () => assertNoFixtureCoverageReports(coverageDir, fixtureDir),
+    /Expected zero V8 coverage entries for temporary fixture/,
+  );
 });

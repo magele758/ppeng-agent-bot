@@ -48,6 +48,7 @@ const rejected = [
   'scripts/test/integration-foo.test.mjs',
   'scripts/test/pnpm-dev-start.test.mjs',
   'scripts/test/bot-migration-rollback.test.mjs',
+  'scripts/test/sse-disconnect.test.mjs',
   'README.md',
 ];
 

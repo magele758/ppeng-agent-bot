@@ -10,7 +10,7 @@ import { baseRevision, git } from './base-revision.mjs';
 import { KNOWN_SLOW_MS } from './lpt-shard.mjs';
 import { attachIsolatedTmp } from './test-tmpdir.mjs';
 
-const MAX_FAST_UNIT_WEIGHT_MS = 10_000;
+const MAX_FAST_UNIT_WEIGHT_MS = 8_000;
 const UNIT_TEST_RE = /^(?:(?:packages\/[^/]+\/test|apps\/daemon\/test|apps\/web-console\/(?:lib|components|styles)|scripts\/test)\/.+\.test\.(?:js|ts|mjs)|packages\/agent-loop\/(?:src|test)\/.+\.test\.ts|scripts\/prd\/[^/]+\.test\.mjs)$/;
 const EXCLUDE_MARKERS = [
   'verification.test.',

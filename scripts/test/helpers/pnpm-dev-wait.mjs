@@ -1,0 +1,77 @@
+import assert from 'node:assert/strict';
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
+
+/**
+ * Poll until `dev-lab.ports.json` appears or the child exits.
+ * Throws an assertion with elapsed ms, expected ports path, and recent process output on timeout.
+ */
+export async function waitForPortsFile({
+  portsFile,
+  child,
+  readOutput,
+  attempts = 180,
+  intervalMs = 500,
+}) {
+  const startedAt = performance.now();
+  for (let i = 0; i < attempts; i += 1) {
+    if (child.exitCode !== null) throw new Error(readOutput().slice(-4000));
+    if (existsSync(portsFile)) return JSON.parse(readFileSync(portsFile, 'utf8'));
+    await delay(intervalMs);
+  }
+  const elapsedMs = Math.round(performance.now() - startedAt);
+  assert.fail(`Timed out after ${elapsedMs} ms waiting for ${portsFile}\n${readOutput().slice(-4000)}`);
+}
+
+function fixtureUrlPrefixes(fixtureDir) {
+  const prefixes = new Set([pathToFileURL(fixtureDir).href]);
+  try {
+    prefixes.add(pathToFileURL(realpathSync(fixtureDir)).href);
+  } catch {
+    /* fixture directory may already be removed */
+  }
+  return [...prefixes];
+}
+
+function leakedFixtureUrls(coverageDir, fixtureDir) {
+  const prefixes = fixtureUrlPrefixes(fixtureDir);
+  const marker = basename(fixtureDir);
+  const leaked = [];
+  for (const name of readdirSync(coverageDir)) {
+    if (!name.endsWith('.json')) continue;
+    let raw;
+    try {
+      raw = readFileSync(join(coverageDir, name), 'utf8');
+    } catch {
+      continue;
+    }
+    if (!raw.includes(marker)) continue;
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      continue;
+    }
+    for (const script of parsed.result ?? []) {
+      const url = typeof script?.url === 'string' ? script.url : '';
+      if (prefixes.some((prefix) => url.startsWith(prefix))) leaked.push(url);
+    }
+  }
+  return leaked;
+}
+
+/**
+ * When the parent test process records V8 coverage, verify that no coverage report
+ * in `coverageDir` recorded scripts executed from inside `fixtureDir`.
+ */
+export function assertNoFixtureCoverageReports(coverageDir, fixtureDir) {
+  if (!coverageDir || !existsSync(coverageDir)) return;
+  const leaked = leakedFixtureUrls(coverageDir, fixtureDir);
+  assert.deepEqual(
+    leaked,
+    [],
+    `Expected zero V8 coverage entries for temporary fixture ${fixtureDir}, found ${leaked.length}`,
+  );
+}

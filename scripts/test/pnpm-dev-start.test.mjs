@@ -9,6 +9,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {sanitizeScriptEnv} from '../spawn-utils.mjs';
 import {waitForGroupExit} from '../dev-lab-processes.mjs';
 import { withoutChildV8Coverage } from './helpers/uninstrumented-child-env.mjs';
+import { assertNoFixtureCoverageReports, waitForPortsFile } from './helpers/pnpm-dev-wait.mjs';
 const root=resolve(import.meta.dirname,'../..');
 const posix=process.platform!=='win32';
 async function occupied(){const server=createServer();await new Promise(r=>server.listen(0,'0.0.0.0',r));return {server,port:server.address().port};}
@@ -59,14 +60,7 @@ test('isolated pnpm dev survives occupied ports and needs no npm/npx executor [A
   });
   child.stdout.on('data',d=>output+=d);child.stderr.on('data',d=>output+=d);
   const portsFile=join(dir,'.agent-state/dev-lab.ports.json');
-  const portsWaitStarted = performance.now();
-  let ports;
-  for(let i=0;i<180;i++){
-   if(child.exitCode!==null)throw new Error(output.slice(-4000));
-   if(existsSync(portsFile)){ports=JSON.parse(readFileSync(portsFile,'utf8'));break;}
-   await delay(500);
-  }
-  assert.ok(ports, `Timed out after ${Math.round(performance.now() - portsWaitStarted)} ms waiting for ${portsFile}\n${output.slice(-4000)}`);
+  let ports = await waitForPortsFile({ portsFile, child, readOutput: () => output });
   let ready=false;
   for(let i=0;i<200;i++){
    if(child.exitCode!==null)throw new Error(output.slice(-4000));
@@ -78,6 +72,8 @@ test('isolated pnpm dev survives occupied ports and needs no npm/npx executor [A
    await delay(500);
   }
   assert.equal(ready,true,output.slice(-4000));assert.notEqual(ports.daemonPort,daemonBlock.port);assert.notEqual(ports.webPort,webBlock.port);assert.ok(!output.includes('forbidden-package-executor'));
+  await stopChildTree(child);
+  assertNoFixtureCoverageReports(process.env['NODE_V8_COVERAGE'], dir);
  }finally{
   await stopChildTree(child);
   daemonBlock.server.close();webBlock.server.close();rmSync(dir,{recursive:true,force:true,maxRetries:10,retryDelay:100});
