@@ -107,6 +107,18 @@ test('ports-file timeout diagnostic names elapsed ms, path, and recent process o
       return true;
     },
   );
+  mkdirSync(join(dir, '.agent-state'), { recursive: true });
+  writeFileSync(portsFile, 'null\n');
+  await assert.rejects(
+    () => waitForPortsFile({
+      portsFile,
+      child: { exitCode: null },
+      readOutput: () => 'null ports payload',
+      attempts: 2,
+      intervalMs: 10,
+    }),
+    /null ports payload/,
+  );
 });
 
 test('fixture coverage guard passes when clean and rejects any coverage entry inside fixtureDir [AC:ci-temp-child-v8-coverage-isolation#AC-3]', t => {

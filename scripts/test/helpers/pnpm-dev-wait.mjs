@@ -18,7 +18,11 @@ export async function waitForPortsFile({
   const startedAt = performance.now();
   for (let i = 0; i < attempts; i += 1) {
     if (child.exitCode !== null) throw new Error(readOutput().slice(-4000));
-    if (existsSync(portsFile)) return JSON.parse(readFileSync(portsFile, 'utf8'));
+    if (existsSync(portsFile)) {
+      const ports = JSON.parse(readFileSync(portsFile, 'utf8'));
+      assert.ok(ports, readOutput().slice(-4000));
+      return ports;
+    }
     await delay(intervalMs);
   }
   const elapsedMs = Math.round(performance.now() - startedAt);
