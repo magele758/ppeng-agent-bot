@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
@@ -128,7 +128,7 @@ test('fixture coverage guard passes when clean and rejects any coverage entry in
   const truncatedPath = join(coverageDir, 'coverage-truncated.json');
   writeFileSync(
     truncatedPath,
-    `{"result":[{"scriptId":"1","url":${JSON.stringify(pathToFileURL(join(fixtureDir, 'scripts/dev-lab.mjs')).href)},"functions":[`,
+    `{"result":[{"scriptId":"1","url":"${pathToFileURL(join(fixtureDir, 'scripts/dev-lab.mjs')).href}`,
   );
   assert.throws(
     () => assertNoFixtureCoverageReports(coverageDir, fixtureDir),
@@ -140,6 +140,24 @@ test('fixture coverage guard passes when clean and rejects any coverage entry in
   }));
   assert.throws(
     () => assertNoFixtureCoverageReports(coverageDir, fixtureDir),
+    /Expected zero V8 coverage entries for temporary fixture/,
+  );
+
+  const encodedFixture = join(dir, 'fixture with space');
+  const symlinkAlias = join(dir, 'symlink-alias');
+  const extraCov = join(dir, 'v8-extra');
+  mkdirSync(encodedFixture);
+  symlinkSync(encodedFixture, symlinkAlias, 'dir');
+  mkdirSync(extraCov);
+  writeFileSync(join(extraCov, 'coverage-encoded.json'), JSON.stringify({
+    result: [{ url: pathToFileURL(join(encodedFixture, 'scripts/dev-lab.mjs')).href }],
+  }));
+  assert.throws(
+    () => assertNoFixtureCoverageReports(extraCov, encodedFixture),
+    /Expected zero V8 coverage entries for temporary fixture/,
+  );
+  assert.throws(
+    () => assertNoFixtureCoverageReports(extraCov, symlinkAlias),
     /Expected zero V8 coverage entries for temporary fixture/,
   );
 });

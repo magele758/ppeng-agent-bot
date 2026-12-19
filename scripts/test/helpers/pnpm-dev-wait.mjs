@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { existsSync, readdirSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
@@ -33,11 +33,24 @@ function asDirPrefix(dirPath) {
 function fixtureUrlPrefixes(fixtureDir) {
   const prefixes = new Set([asDirPrefix(fixtureDir)]);
   try {
+    prefixes.add(asDirPrefix(resolve(dirname(fixtureDir), readlinkSync(fixtureDir))));
+  } catch {
+    /* fixture directory is not a symlink */
+  }
+  try {
     prefixes.add(asDirPrefix(realpathSync(fixtureDir)));
   } catch {
     /* fixture directory may already be removed */
   }
   return [...prefixes];
+}
+
+function decodeQuotedFragment(rawValue) {
+  try {
+    return JSON.parse(`"${rawValue}"`);
+  } catch {
+    return rawValue;
+  }
 }
 
 function extractReportUrls(raw) {
@@ -47,14 +60,10 @@ function extractReportUrls(raw) {
       .map((script) => (typeof script?.url === 'string' ? script.url : ''))
       .filter(Boolean);
   } catch {
-    // A child killed mid-flush can leave truncated V8 JSON that still records fixture URLs.
+    // A child killed mid-flush can leave truncated V8 JSON, even before the closing quote.
     const urls = [];
-    for (const match of raw.matchAll(/"url"\s*:\s*"((?:\\.|[^"\\])*)"/g)) {
-      try {
-        urls.push(JSON.parse(`"${match[1]}"`));
-      } catch {
-        urls.push(match[1]);
-      }
+    for (const match of raw.matchAll(/"url"\s*:\s*"((?:\\.|[^"\\])*)(?:"|$)/g)) {
+      urls.push(decodeQuotedFragment(match[1]));
     }
     return urls;
   }
@@ -62,7 +71,6 @@ function extractReportUrls(raw) {
 
 function leakedFixtureUrls(coverageDir, fixtureDir) {
   const prefixes = fixtureUrlPrefixes(fixtureDir);
-  const marker = basename(fixtureDir);
   const leaked = [];
   for (const name of readdirSync(coverageDir)) {
     if (!name.endsWith('.json')) continue;
@@ -72,7 +80,6 @@ function leakedFixtureUrls(coverageDir, fixtureDir) {
     } catch {
       continue;
     }
-    if (!raw.includes(marker)) continue;
     for (const url of extractReportUrls(raw)) {
       if (prefixes.some((prefix) => url.startsWith(prefix))) leaked.push(url);
     }
