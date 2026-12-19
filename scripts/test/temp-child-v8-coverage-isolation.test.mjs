@@ -112,15 +112,30 @@ test('ports-file timeout diagnostic names elapsed ms, path, and recent process o
 test('fixture coverage guard passes when clean and rejects any coverage entry inside fixtureDir [AC:ci-temp-child-v8-coverage-isolation#AC-3]', t => {
   const dir = createTempDir(t, 'pnpm-dev-cov-guard-');
   const fixtureDir = join(dir, 'pnpm-dev-test-sample');
+  const siblingDir = join(dir, 'pnpm-dev-test-sample-sibling');
   const coverageDir = join(dir, 'v8');
   mkdirSync(fixtureDir);
+  mkdirSync(siblingDir);
   mkdirSync(coverageDir);
   writeFileSync(join(coverageDir, 'coverage-parent.json'), JSON.stringify({
-    result: [{ url: pathToFileURL(join(dir, 'other.mjs')).href }],
+    result: [
+      { url: pathToFileURL(join(dir, 'other.mjs')).href },
+      { url: pathToFileURL(join(siblingDir, 'scripts/dev-lab.mjs')).href },
+    ],
   }));
   assert.doesNotThrow(() => assertNoFixtureCoverageReports(coverageDir, fixtureDir));
 
-  writeFileSync(join(coverageDir, 'coverage-leaked.json'), JSON.stringify({
+  const truncatedPath = join(coverageDir, 'coverage-truncated.json');
+  writeFileSync(
+    truncatedPath,
+    `{"result":[{"scriptId":"1","url":${JSON.stringify(pathToFileURL(join(fixtureDir, 'scripts/dev-lab.mjs')).href)},"functions":[`,
+  );
+  assert.throws(
+    () => assertNoFixtureCoverageReports(coverageDir, fixtureDir),
+    /Expected zero V8 coverage entries for temporary fixture/,
+  );
+
+  writeFileSync(truncatedPath, JSON.stringify({
     result: [{ url: pathToFileURL(join(fixtureDir, 'scripts/dev-lab.mjs')).href }],
   }));
   assert.throws(

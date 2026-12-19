@@ -25,14 +25,39 @@ export async function waitForPortsFile({
   assert.fail(`Timed out after ${elapsedMs} ms waiting for ${portsFile}\n${readOutput().slice(-4000)}`);
 }
 
+function asDirPrefix(dirPath) {
+  const href = pathToFileURL(dirPath).href;
+  return href.endsWith('/') ? href : `${href}/`;
+}
+
 function fixtureUrlPrefixes(fixtureDir) {
-  const prefixes = new Set([pathToFileURL(fixtureDir).href]);
+  const prefixes = new Set([asDirPrefix(fixtureDir)]);
   try {
-    prefixes.add(pathToFileURL(realpathSync(fixtureDir)).href);
+    prefixes.add(asDirPrefix(realpathSync(fixtureDir)));
   } catch {
     /* fixture directory may already be removed */
   }
   return [...prefixes];
+}
+
+function extractReportUrls(raw) {
+  try {
+    const parsed = JSON.parse(raw);
+    return (parsed.result ?? [])
+      .map((script) => (typeof script?.url === 'string' ? script.url : ''))
+      .filter(Boolean);
+  } catch {
+    // A child killed mid-flush can leave truncated V8 JSON that still records fixture URLs.
+    const urls = [];
+    for (const match of raw.matchAll(/"url"\s*:\s*"((?:\\.|[^"\\])*)"/g)) {
+      try {
+        urls.push(JSON.parse(`"${match[1]}"`));
+      } catch {
+        urls.push(match[1]);
+      }
+    }
+    return urls;
+  }
 }
 
 function leakedFixtureUrls(coverageDir, fixtureDir) {
@@ -48,14 +73,7 @@ function leakedFixtureUrls(coverageDir, fixtureDir) {
       continue;
     }
     if (!raw.includes(marker)) continue;
-    let parsed;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      continue;
-    }
-    for (const script of parsed.result ?? []) {
-      const url = typeof script?.url === 'string' ? script.url : '';
+    for (const url of extractReportUrls(raw)) {
       if (prefixes.some((prefix) => url.startsWith(prefix))) leaked.push(url);
     }
   }
