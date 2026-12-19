@@ -18,13 +18,14 @@ import { sanitizeSpawnEnv } from '../../packages/core/dist/sandbox/env-sanitizer
 import { loadSqlDump } from '../migration-fixtures/sql-dump.mjs';
 import { SNAPSHOT_REVISIONS } from '../migration-fixtures/generate.mjs';
 import { preparePinnedCheckout } from '../migration-fixtures/pinned-checkout.mjs';
+import { withoutChildV8Coverage } from './helpers/uninstrumented-child-env.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const REF = '96d55dc449c776ae4627c570d3fa561cfdd70893';
 const fixtureSql = readFileSync(new URL('../migration-fixtures/snapshots/v24.sql', import.meta.url), 'utf8');
 const ids = JSON.parse(fixtureSql.split('\n').find(line => line.startsWith('-- seed ids: ')).slice('-- seed ids: '.length));
-function run(command, args, cwd = ROOT) {
- const result = spawnSync(command, args, { cwd, encoding:'utf8', env:sanitizeSpawnEnv(), timeout:120000 });
+function run(command, args, cwd) {
+ const result = spawnSync(command, args, { cwd, encoding:'utf8', env:withoutChildV8Coverage(sanitizeSpawnEnv()), timeout:120000 });
  assert.equal(result.status, 0, `${command} failed: ${result.stdout}\n${result.stderr}`);
  return result.stdout.trim();
 }

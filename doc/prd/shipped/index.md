@@ -2,7 +2,7 @@
 
 # 已经开发的功能
 
-已实现 542 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
+已实现 543 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
 
 ## a2ui（1）
 
@@ -303,7 +303,7 @@
 
 - `child-wake-workitem` 子代理完成唤醒继续同一项工作
 
-## ci（13）
+## ci（14）
 
 需求正文见 [ci](ci.md)。
 
@@ -319,6 +319,7 @@
 - `ci-parallel-validation` 完整验证职责并行与覆盖率产物复用
 - `ci-partition-and-env-sealing` SDK 清单、单元测试入口与临时环境密封
 - `ci-review-drift-signal` 评审指纹不一致时不要再报一次结果缺失
+- `ci-temp-child-v8-coverage-isolation` Full validation coverage isolation for temporary fixtures
 - `ci-zero-coverage-complexity` 零覆盖画面仍能通过复杂度门禁
 
 ## classic（1）

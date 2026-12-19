@@ -8,9 +8,18 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createServer } from 'node:net';
 import { freePort } from '../e2e-lifecycle.mjs';
+import { isPortFree } from '../port-utils.mjs';
 import { sanitizeScriptEnv } from '../spawn-utils.mjs';
+import { withoutChildV8Coverage } from './helpers/uninstrumented-child-env.mjs';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const posix = process.platform !== 'win32';
+async function freeDualStackPort(avoid = 0) {
+  for (let i = 0; i < 20; i += 1) {
+    const port = await freePort();
+    if (port !== avoid && await isPortFree(port)) return port;
+  }
+  throw new Error('No free dual-stack port available for dev-lab cleanup fixture');
+}
 function alive(pid) {
   try { process.kill(pid, 0); } catch { return false; }
   if (process.platform === 'linux') {
@@ -31,8 +40,8 @@ async function fixture(t, mode = '') {
   for (const name of ['dev-lab.mjs','dev-lab-processes.mjs','spawn-utils.mjs','port-utils.mjs','dev-tailnet-https.mjs']) {
     if (existsSync(join(root,'scripts',name))) copyFileSync(join(root,'scripts',name),join(dir,'scripts',name));
   }
-  const daemonPort = await freePort();
-  let webPort = await freePort(); while (webPort === daemonPort) webPort = await freePort();
+  const daemonPort = await freeDualStackPort();
+  const webPort = await freeDualStackPort(daemonPort);
   const code = `import {spawn} from 'node:child_process';
 import {writeFileSync,appendFileSync,existsSync,unlinkSync} from 'node:fs';
 import {createServer} from 'node:net';
@@ -65,14 +74,24 @@ if(kind==='leaf') {
   });
   const start=()=>{
     for (const port of [daemonPort,webPort]) rmSync(join(dir,'ready-'+port),{force:true});
-    child=spawn(process.execPath,[join(dir,'scripts/dev-lab.mjs')],{cwd:dir,env:sanitizeScriptEnv({...process.env,PATH:join(dir,'bin')+(mode==='spawn-fail'?'':':'+process.env.PATH),RAW_AGENT_DAEMON_PORT:String(daemonPort),RAW_AGENT_WEB_PORT:String(webPort),RAW_AGENT_PORT_SPAN:'1'}),stdio:['ignore','pipe','pipe']});
+    child = spawn(process.execPath, [join(dir, 'scripts/dev-lab.mjs')], {
+      cwd: dir,
+      env: withoutChildV8Coverage(sanitizeScriptEnv({
+        ...process.env,
+        PATH: join(dir, 'bin') + (mode === 'spawn-fail' ? '' : ':' + process.env.PATH),
+        RAW_AGENT_DAEMON_PORT: String(daemonPort),
+        RAW_AGENT_WEB_PORT: String(webPort),
+        RAW_AGENT_PORT_SPAN: '1',
+      })),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
     child.stdout.on('data',x=>{logs+=x;});child.stderr.on('data',x=>{logs+=x;});
     const done=new Promise(resolve=>child.once('exit',(code,signal)=>resolve({code,signal})));
     return {child,done};
   };
   const ready=async()=>until(()=>existsSync(join(dir,'ready-'+webPort)) && (mode.startsWith('compile') || existsSync(join(dir,'ready-'+daemonPort))),logs);
   const gone=async()=>{for(const pid of pids()) await until(()=>!alive(pid),`pid ${pid} remains; ${logs}`,1500);};
-  return {dir,daemonPort,webPort,pids,start,ready,gone};
+  return {dir,daemonPort,webPort,pids,start,ready,gone,logs:()=>logs};
 }
 async function bind(port) {
   const server=createServer(); await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});
@@ -81,13 +100,17 @@ async function bind(port) {
 
 test('launcher signals clean descendants and allow the same ports on restart [AC:dev-lab-process-cleanup#AC-1] [AC:single-host-bot-completion#AC-6]',{skip:!posix,timeout:30000},async t=>{
   const f=await fixture(t);
-  const sentinel=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{env:sanitizeScriptEnv(),stdio:'ignore'});
+  const sentinel = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], {
+    cwd: f.dir,
+    env: withoutChildV8Coverage(sanitizeScriptEnv()),
+    stdio: 'ignore',
+  });
   t.after(()=>sentinel.kill());
   for(const signal of ['SIGTERM','SIGINT','SIGHUP']) {
     const {child,done}=f.start(); await f.ready();
     // Each restart must reach its new process tree, rather than relying on stale ready files.
     await until(()=>f.pids().filter(alive).length>=4,'new tree started');
-    child.kill(signal); assert.equal((await done).code,{SIGTERM:143,SIGINT:130,SIGHUP:129}[signal]); await f.gone();
+    child.kill(signal); assert.equal((await done).code,{SIGTERM:143,SIGINT:130,SIGHUP:129}[signal],f.logs()); await f.gone();
     await bind(f.daemonPort);await bind(f.webPort);
     assert.ok(alive(sentinel.pid),'unrelated service survives');
     const ports=JSON.parse(readFileSync(join(f.dir,'.agent-state/dev-lab.ports.json'),'utf8'));
@@ -95,7 +118,7 @@ test('launcher signals clean descendants and allow the same ports on restart [AC
   }
 });
 test('an exited wrapper does not strand its listener or peer service [AC:dev-lab-process-cleanup#AC-2]',{skip:!posix,timeout:15000},async t=>{
- const f=await fixture(t,'wrapper-exit');const {done}=f.start();assert.equal((await done).code,7);await f.gone();await bind(f.webPort);await bind(f.daemonPort);
+ const f=await fixture(t,'wrapper-exit');const {done}=f.start();assert.equal((await done).code,7,f.logs());await f.gone();await bind(f.webPort);await bind(f.daemonPort);
 });
 test('stubborn descendants and repeated signals are cleaned before exit [AC:dev-lab-process-cleanup#AC-3]',{skip:!posix,timeout:15000},async t=>{
  const f=await fixture(t,'stubborn');const {child,done}=f.start();await f.ready();child.kill('SIGTERM');await delay(100);child.kill('SIGTERM');await done;await f.gone();await bind(f.webPort);await bind(f.daemonPort);
@@ -104,11 +127,11 @@ test('interruption during compilation cleans the compile tree without starting s
  const f=await fixture(t,'compile-wait');const {child,done}=f.start();await f.ready();child.kill('SIGTERM');await done;await f.gone();assert.ok(!existsSync(join(f.dir,'ready-'+f.daemonPort)));await bind(f.webPort);
 });
 test('compile failures preserve status and never start services [AC:dev-lab-process-cleanup#AC-4]',{skip:!posix,timeout:15000},async t=>{
- const f=await fixture(t,'compile-fail');const {done}=f.start();assert.equal((await done).code,9);await f.gone();assert.ok(!existsSync(join(f.dir,'ready-'+f.daemonPort)));assert.ok(!existsSync(join(f.dir,'ready-'+f.webPort)));
+ const f=await fixture(t,'compile-fail');const {done}=f.start();assert.equal((await done).code,9,f.logs());await f.gone();assert.ok(!existsSync(join(f.dir,'ready-'+f.daemonPort)));assert.ok(!existsSync(join(f.dir,'ready-'+f.webPort)));
 });
 
 test('a web spawn error returns failure and cleans the already spawned daemon [AC:dev-lab-process-cleanup#AC-2]',{skip:!posix,timeout:15000},async t=>{
- const f=await fixture(t,'spawn-fail');const {done}=f.start();assert.equal((await done).code,1);await f.gone();await bind(f.daemonPort);await bind(f.webPort);
+ const f=await fixture(t,'spawn-fail');const {done}=f.start();assert.equal((await done).code,1,f.logs());await f.gone();await bind(f.daemonPort);await bind(f.webPort);
 });
 
 test('an EPERM probe distinguishes vanished or zombie groups from live protected members [AC:dev-lab-process-cleanup#AC-3]', {skip:!posix}, async () => {

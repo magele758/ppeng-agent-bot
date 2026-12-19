@@ -3016,6 +3016,14 @@
       ]
     },
     {
+      "id": "ci-temp-child-v8-coverage-isolation",
+      "title": "Full validation coverage isolation for temporary fixtures",
+      "tests": [
+        "scripts/test/pnpm-dev-start.test.mjs",
+        "scripts/test/temp-child-v8-coverage-isolation.test.mjs"
+      ]
+    },
+    {
       "id": "ci-zero-coverage-complexity",
       "title": "零覆盖画面仍能通过复杂度门禁",
       "tests": [
