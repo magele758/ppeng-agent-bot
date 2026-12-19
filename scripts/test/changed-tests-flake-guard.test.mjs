@@ -46,6 +46,8 @@ const rejected = [
   'packages/core/test/foo.test.tsx',
   'packages/core/test/formal/foo.test.js',
   'scripts/test/integration-foo.test.mjs',
+  'scripts/test/pnpm-dev-start.test.mjs',
+  'scripts/test/bot-migration-rollback.test.mjs',
   'README.md',
 ];
 
