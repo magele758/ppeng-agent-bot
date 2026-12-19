@@ -1,0 +1,19 @@
+id: ci-temp-child-v8-coverage-isolation
+title: Full validation coverage isolation for temporary fixtures
+status: implemented
+notes: 'assumedApproval: standing-order-2026-10-22'
+requirement: |
+  Fix Full validation shard 1/5 flake in pnpm-dev-start.test.mjs via temp-dir NODE_V8_COVERAGE isolation
+criteria:
+  - id: AC-1
+    given: A Node.js test parent is recording V8 coverage
+    when: A temporary fixture child opts out of coverage
+    then: The child receives an explicit empty coverage setting, preserves the other environment variables, and produces no coverage report
+  - id: AC-2
+    given: The functional test lane collects repo-root V8 coverage and discovers separate performance contracts
+    when: The pnpm dev, migration rollback, and process cleanup fixtures launch processes in disposable directories
+    then: The fixture subprocesses opt out of coverage without changing performance-contract discovery, repo-root coverage, or the existing fixture checks
+  - id: AC-3
+    given: A V8-instrumented test parent and an isolated pnpm dev launch with occupied ports
+    when: The development services start or the test times out waiting for their ports file
+    then: The clean launch reaches authenticated health on fallback ports and writes zero fixture coverage reports, and a ports-file timeout reports the elapsed milliseconds and recent process output

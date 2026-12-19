@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createServer } from 'node:net';
 import { freePort } from '../e2e-lifecycle.mjs';
 import { sanitizeScriptEnv } from '../spawn-utils.mjs';
+import { withoutChildV8Coverage } from './helpers/uninstrumented-child-env.mjs';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const posix = process.platform !== 'win32';
 function alive(pid) {
@@ -65,7 +66,17 @@ if(kind==='leaf') {
   });
   const start=()=>{
     for (const port of [daemonPort,webPort]) rmSync(join(dir,'ready-'+port),{force:true});
-    child=spawn(process.execPath,[join(dir,'scripts/dev-lab.mjs')],{cwd:dir,env:sanitizeScriptEnv({...process.env,PATH:join(dir,'bin')+(mode==='spawn-fail'?'':':'+process.env.PATH),RAW_AGENT_DAEMON_PORT:String(daemonPort),RAW_AGENT_WEB_PORT:String(webPort),RAW_AGENT_PORT_SPAN:'1'}),stdio:['ignore','pipe','pipe']});
+    child = spawn(process.execPath, [join(dir, 'scripts/dev-lab.mjs')], {
+      cwd: dir,
+      env: withoutChildV8Coverage(sanitizeScriptEnv({
+        ...process.env,
+        PATH: join(dir, 'bin') + (mode === 'spawn-fail' ? '' : ':' + process.env.PATH),
+        RAW_AGENT_DAEMON_PORT: String(daemonPort),
+        RAW_AGENT_WEB_PORT: String(webPort),
+        RAW_AGENT_PORT_SPAN: '1',
+      })),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
     child.stdout.on('data',x=>{logs+=x;});child.stderr.on('data',x=>{logs+=x;});
     const done=new Promise(resolve=>child.once('exit',(code,signal)=>resolve({code,signal})));
     return {child,done};
@@ -81,7 +92,11 @@ async function bind(port) {
 
 test('launcher signals clean descendants and allow the same ports on restart [AC:dev-lab-process-cleanup#AC-1] [AC:single-host-bot-completion#AC-6]',{skip:!posix,timeout:30000},async t=>{
   const f=await fixture(t);
-  const sentinel=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{env:sanitizeScriptEnv(),stdio:'ignore'});
+  const sentinel = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], {
+    cwd: f.dir,
+    env: withoutChildV8Coverage(sanitizeScriptEnv()),
+    stdio: 'ignore',
+  });
   t.after(()=>sentinel.kill());
   for(const signal of ['SIGTERM','SIGINT','SIGHUP']) {
     const {child,done}=f.start(); await f.ready();

@@ -77,6 +77,11 @@ SDK 清单、单元测试入口与临时环境密封
 
 分多个agent去彻底解决这几个问题
 
+## ci-temp-child-v8-coverage-isolation
+Full validation coverage isolation for temporary fixtures
+
+Fix Full validation shard 1/5 flake in pnpm-dev-start.test.mjs via temp-dir NODE_V8_COVERAGE isolation
+
 ## ci-zero-coverage-complexity
 零覆盖画面仍能通过复杂度门禁
 

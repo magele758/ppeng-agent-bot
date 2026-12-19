@@ -1,7 +1,7 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 542,
+    "implemented": 543,
     "approved": 3,
     "draft": 13,
     "retired": 6
@@ -1525,6 +1525,13 @@
       "requirement": "分多个agent去彻底解决这几个问题",
       "verificationStage": "software",
       "file": "acceptance/ci-review-drift-signal.yaml"
+    },
+    {
+      "id": "ci-temp-child-v8-coverage-isolation",
+      "title": "Full validation coverage isolation for temporary fixtures",
+      "requirement": "Fix Full validation shard 1/5 flake in pnpm-dev-start.test.mjs via temp-dir NODE_V8_COVERAGE isolation",
+      "verificationStage": "software",
+      "file": "acceptance/ci-temp-child-v8-coverage-isolation.yaml"
     },
     {
       "id": "ci-zero-coverage-complexity",

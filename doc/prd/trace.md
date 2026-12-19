@@ -2660,6 +2660,13 @@ SDK 清单、单元测试入口与临时环境密封
 
 - `scripts/test/ci-review-drift-signal.test.mjs`
 
+### ci-temp-child-v8-coverage-isolation
+
+Full validation coverage isolation for temporary fixtures
+
+- `scripts/test/pnpm-dev-start.test.mjs`
+- `scripts/test/temp-child-v8-coverage-isolation.test.mjs`
+
 ### ci-zero-coverage-complexity
 
 零覆盖画面仍能通过复杂度门禁
