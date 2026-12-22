@@ -235,6 +235,47 @@ Bot 持续工作与盯梢生命周期
   - when: 申请限定范围发布就绪结论
   - then: 仅在功能、浏览器、故障、迁移恢复、性能、浸泡、真实模型与软件、真实项目、审查及自动化门禁全部通过且无未关闭P0/P1时放行，记录实际运行版本与支持范围；否则列出缺项，不宣称整个产品已完全可用。
 
+## stage-a-im-context-kb-bridge
+
+状态：已批准未实现
+
+阶段 A：统一 IM、上下文图 v0.3 与企业知识库提案闭环
+
+Finalize Stage A integration in ppeng-agent-core on top of the merged core IM fabric, Context Graph v0.3 client, EAKB Knowledge PR bridge, and Feishu anti-echo hardening. Re-export all new modules from packages/core/src/index.ts, author acceptance/stage-a-im-context-kb-bridge.yaml, wire apps/daemon HTTP routes + access policies, and prove the end-to-end closed loop with tests.
+
+- AC-1
+  - given: 人、Bot 与 Agent 使用同一套会话频道（私聊、群聊、论坛话题、楼中楼）
+  - when: 他们建频道、发消息、重复投递同一条消息、按序号增量拉取，并把话题标记为已解决
+  - then: 消息按频道内序号递增且重复投递只保留一条；同一幂等键换内容会被拒绝；增量拉取只返回新消息；已解决话题记住采纳的回答
+- AC-2
+  - given: 存在全局、空间、频道与话题级共享记忆，且频道里有 Bot 发来的消息
+  - when: 为某个参与者组装它进入话题时看到的上下文
+  - then: 它看到沿层级继承且有权限的共享记忆；其他 Bot 或 Agent 的话被标成数据且无法伪装成人类指令；被移出后不能再读
+- AC-3
+  - given: 频道里的自动化参与者可能互相触发，且成员可能被移出
+  - when: 消息超过跳数上限、形成委派环、或由已移出的成员迟到投递
+  - then: 这些消息被拒绝；静音成员的待办里仍按优先级出现审批请求与失败回执，普通闲聊不出现
+- AC-4
+  - given: 外部上下文图服务支持 v0.3 能力（访问范围、并发写冲突、时间线、分叉与合并、知识包导出）
+  - when: Bot 召回、写入、分叉、合并或导出上下文图
+  - then: 各能力按访问范围工作，写冲突被明确报告；功能关闭、未配置、超时或返回异常时不打断对话，且任何结果都不泄露令牌
+- AC-5
+  - given: 已配置或未配置企业知识库连接，且上下文图能导出知识包
+  - when: 把有效知识蒸馏成知识提案并查询、评审
+  - then: 配置重启后仍在且读取时不显示密钥；提案带去重后的证据并可安全重试；功能关闭或知识包为空时不提交任何提案
+- AC-6
+  - given: 飞书网关会收到机器人自己发出的消息以及平台的重复投递
+  - when: 回声消息或换了事件号的重投到达
+  - then: 回声只确认不触发处理，也不占掉真人消息；同一条消息只处理一次，重启后依然如此
+- AC-7
+  - given: 控制台服务已启动，用户已登录
+  - when: 通过 HTTP 接口依次建频道发消息、查看上下文图、把知识提交为企业知识库提案并评审
+  - then: 整条链路可走通且能读回每一步结果；请求内容无效或对象不存在时返回明确错误
+- AC-8
+  - given: 控制台启用了访问控制
+  - when: 未登录者、无关的普通用户或管理员分别调用会话频道、上下文图与知识库接口
+  - then: 未登录被拒绝；普通用户读写不到他人的频道与会话，也不能修改全局设置或评审提案；管理员可以；任何响应都不含密钥
+
 ## bot-communication-contract
 
 状态：草稿
