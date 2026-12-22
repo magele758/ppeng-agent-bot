@@ -74,8 +74,21 @@ export interface FeishuInboundText {
   receiveIdType: 'open_id' | 'user_id' | 'union_id' | 'chat_id';
   /** Every identifier that may appear in a sender allowlist (user ids + chat id). */
   senderIds: string[];
-  /** Platform message id, used as dedupe fallback when the envelope has no event_id. */
+  /** Stable across redeliveries even when the envelope event_id changes. */
   messageId?: string;
+}
+
+function isFeishuEcho(senderType: unknown): boolean {
+  if (typeof senderType !== 'string') return false;
+  const type = senderType.trim().toLowerCase();
+  return type === 'bot' || type === 'app';
+}
+
+function feishuMessageText(message: Record<string, unknown>): string | undefined {
+  const messageType = String(message.message_type ?? '');
+  if (messageType && messageType !== 'text') return undefined;
+  const content = typeof message.content === 'string' ? message.content : '';
+  return parseJsonContent(content).text?.trim();
 }
 
 /** Exported for tests / adapters. */
@@ -87,25 +100,20 @@ export function extractFeishuInboundText(body: Record<string, unknown>): FeishuI
   }
 
   const event = (body.event ?? body) as Record<string, unknown>;
+  const sender = event.sender as Record<string, unknown> | undefined;
+  if (isFeishuEcho(sender?.sender_type)) return null;
+
   const message = event.message as Record<string, unknown> | undefined;
   if (!message) {
     return null;
   }
 
-  const messageType = String(message.message_type ?? '');
-  if (messageType && messageType !== 'text') {
-    return null;
-  }
-
-  const contentRaw = typeof message.content === 'string' ? message.content : '';
-  const { text } = parseJsonContent(contentRaw);
-  const trimmed = text?.trim();
+  const trimmed = feishuMessageText(message);
   if (!trimmed) {
     return null;
   }
 
   const chatId = typeof message.chat_id === 'string' ? message.chat_id : '';
-  const sender = event.sender as Record<string, unknown> | undefined;
   const senderId = sender?.sender_id as Record<string, unknown> | undefined;
   const openId =
     typeof senderId?.open_id === 'string'
@@ -120,7 +128,7 @@ export function extractFeishuInboundText(body: Record<string, unknown>): FeishuI
     typeof senderId?.union_id === 'string' ? senderId.union_id : '',
     chatId
   ].filter(Boolean);
-  const messageId = typeof message.message_id === 'string' ? message.message_id : undefined;
+  const messageId = typeof message.message_id === 'string' ? message.message_id.trim() : undefined;
 
   const chatType = String(message.chat_type ?? '');
   if (chatId && (chatType === 'group' || chatType === 'topic')) {
@@ -268,10 +276,10 @@ function feishuEventToken(body: Record<string, unknown>): string | undefined {
 }
 
 function feishuEventKey(body: Record<string, unknown>, inbound: FeishuInboundText): string | undefined {
+  if (inbound.messageId) return `feishu:message:${inbound.messageId}`;
   const header = body.header as Record<string, unknown> | undefined;
-  const eventId = typeof header?.event_id === 'string' ? header.event_id : undefined;
-  if (eventId) return `feishu:event:${eventId}`;
-  return inbound.messageId ? `feishu:message:${inbound.messageId}` : undefined;
+  const eventId = typeof header?.event_id === 'string' ? header.event_id.trim() : undefined;
+  return eventId ? `feishu:event:${eventId}` : undefined;
 }
 
 const forbidden = (error: string) => ({ kind: 'json' as const, status: 403, body: { error } });
