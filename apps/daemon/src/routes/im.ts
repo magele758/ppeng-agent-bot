@@ -173,8 +173,9 @@ export function imRoutes(runtime: RawAgentRuntime): RouteSpec[] {
       pattern: '/api/im/channels/:id/events',
       handler: async (ctx) => {
         const body = plainBody(await ctx.readBody());
-        boundParticipantId(ctx, body);
-        const result = service.postEvent(principal(ctx), channelId(ctx), body as ImEventInput);
+        const senderId = boundParticipantId(ctx, body);
+        const { provenance: _provenance, senderKind: _senderKind, senderId: _senderId, ...rest } = body;
+        const result = service.postEvent(principal(ctx), channelId(ctx), { ...rest, senderId } as ImEventInput);
         json(ctx.response, result.deduped ? 200 : 201, result);
       }
     },

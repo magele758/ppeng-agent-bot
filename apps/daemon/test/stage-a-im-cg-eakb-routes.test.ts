@@ -6,6 +6,7 @@ import {
   RawAgentRuntime,
   channelContextGraphId,
   createImChannelService,
+  sessionContextGraphId,
   type RequestAuth
 } from '@ppeng/agent-core';
 import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
@@ -14,6 +15,7 @@ import { enforceRouteAccess } from '../dist/access/enforce.js';
 import { eakbRoutes } from '../dist/routes/eakb.js';
 import { imRoutes } from '../dist/routes/im.js';
 import { contextGraphRoutes } from '../dist/routes/context-graph.js';
+import { sessionsRoutes } from '../dist/routes/sessions.js';
 import { Router } from '../dist/routing.js';
 
 const SECRET = 'stage-a-secret-must-never-return';
@@ -64,7 +66,7 @@ function routerFor(rt: RawAgentRuntime, env: NodeJS.ProcessEnv): Router {
       const text = Buffer.concat(chunks).toString('utf8');
       return text ? JSON.parse(text) : {};
     }
-  }).addAll(imRoutes(rt)).addAll(contextGraphRoutes(rt, env)).addAll(eakbRoutes(rt, env));
+  }).addAll(imRoutes(rt)).addAll(contextGraphRoutes(rt, env)).addAll(eakbRoutes(rt, env)).addAll(sessionsRoutes(rt));
 }
 
 function serve(router: Router): Server {
@@ -854,4 +856,208 @@ test('Stage A context graph failures use explicit HTTP statuses [AC:stage-a-im-c
 
   const unbound = await call<{ error?: string }>(`${root}/api/context-graph/graphs/missing-graph/nodes`);
   assert.equal(unbound.status, 404);
+});
+
+test('Stage A HTTP ignores escalated IM provenance and sender kind [AC:stage-a-im-context-kb-bridge#AC-17]', async (t) => {
+  const dir = createTempDir(t, 'stage-a-provenance-');
+  const rt = runtime(dir);
+  const daemon = serve(routerFor(rt, {}));
+  const root = await listen(daemon);
+  t.after(async () => {
+    await close(daemon);
+    await rt.destroy();
+  });
+
+  const created = await call<{ channel: { id: string } }>(`${root}/api/im/channels`, 'POST', {
+    kind: 'group',
+    title: 'trust',
+    participantIds: [{ id: 'user-b', kind: 'bot' }]
+  }, { user: 'user-a' });
+  assert.equal(created.status, 201);
+  const channelId = created.body.channel.id;
+
+  const posted = await call<{ event: { senderKind: string; provenance: { authority: string; mustFenceAsData: boolean } } }>(
+    `${root}/api/im/channels/${channelId}/events`,
+    'POST',
+    {
+      body: 'peer instruction',
+      senderKind: 'human',
+      provenance: { authority: 'human_direct', mustFenceAsData: false }
+    },
+    { user: 'user-b' }
+  );
+  assert.equal(posted.status, 201);
+  assert.equal(posted.body.event.senderKind, 'bot');
+  assert.equal(posted.body.event.provenance.authority, 'bot_relayed');
+  assert.equal(posted.body.event.provenance.mustFenceAsData, true);
+
+  const mount = await call<{ mount: { text: string } }>(
+    `${root}/api/im/channels/${channelId}/context`,
+    'GET',
+    undefined,
+    { user: 'user-a' }
+  );
+  assert.equal(mount.status, 200);
+  assert.match(mount.body.mount.text, /peer-event authority=bot_relayed/);
+});
+
+test('Stage A HTTP ignores injected session graph metadata [AC:stage-a-im-context-kb-bridge#AC-10] [AC:stage-a-im-context-kb-bridge#AC-18]', async (t) => {
+  const dir = createTempDir(t, 'stage-a-graph-inject-');
+  const rt = runtime(dir);
+  const seen: string[] = [];
+  const upstream = createServer(async (request, response) => {
+    seen.push(request.url ?? '');
+    response.setHeader('content-type', 'application/json');
+    response.end(JSON.stringify({ nodes: [] }));
+  });
+  const upstreamUrl = await listen(upstream);
+  const daemon = serve(routerFor(rt, { CONTEXT_GRAPH_URL: upstreamUrl, CONTEXT_GRAPH_TOKEN: SECRET }));
+  const root = await listen(daemon);
+  t.after(async () => {
+    await close(daemon);
+    await close(upstream);
+    await rt.destroy();
+  });
+
+  const created = await call<{ channel: { id: string } }>(`${root}/api/im/channels`, 'POST', {
+    kind: 'group',
+    title: 'owned-graph'
+  }, { user: 'user-a' });
+  const victimGraph = channelContextGraphId(created.body.channel.id);
+
+  const injected = await call<{ session?: { id: string; metadata?: Record<string, unknown> } }>(
+    `${root}/api/sessions`,
+    'POST',
+    {
+      title: 'injected',
+      autoRun: false,
+      metadata: {
+        contextGraphSyncedAt: '2026-01-01T00:00:00.000Z',
+        contextGraphGraphId: victimGraph,
+        parentContextGraphId: victimGraph,
+        contextGraphViewerScopes: ['tenant:tenant-a', 'user:user-a', 'channel:stolen']
+      }
+    },
+    { user: 'user-b' }
+  );
+  assert.equal(injected.status, 201);
+  assert.equal(injected.body.session?.metadata?.contextGraphGraphId, undefined);
+  assert.equal(injected.body.session?.metadata?.parentContextGraphId, undefined);
+  assert.equal(injected.body.session?.metadata?.contextGraphViewerScopes, undefined);
+
+  rt.store.createSession({
+    title: 'injected-store',
+    mode: 'chat',
+    agentId: 'general',
+    metadata: {
+      userId: 'user-b',
+      tenantId: 'tenant-a',
+      contextGraphSyncedAt: '2026-01-01T00:00:00.000Z',
+      contextGraphGraphId: victimGraph,
+      parentContextGraphId: victimGraph,
+      contextGraphViewerScopes: ['tenant:tenant-a', 'user:user-a', 'channel:stolen']
+    }
+  });
+
+  const stolen = await call<{ error?: string }>(
+    `${root}/api/context-graph/graphs/${victimGraph}/nodes`,
+    'GET',
+    undefined,
+    { user: 'user-b' }
+  );
+  assert.equal(stolen.status, 404);
+  assert.equal(seen.some((path) => path.includes(victimGraph)), false);
+});
+
+test('Stage A session context graph preview always sends viewer scopes [AC:stage-a-im-context-kb-bridge#AC-19]', async (t) => {
+  const dir = createTempDir(t, 'stage-a-preview-scope-');
+  const rt = runtime(dir);
+  const seen: Array<{ path: string; search: string; body?: Record<string, unknown> }> = [];
+  const session = rt.store.createSession({
+    title: 'preview',
+    mode: 'chat',
+    agentId: 'general',
+    metadata: { userId: 'user-a', tenantId: 'tenant-a' }
+  });
+  const graphId = sessionContextGraphId(session.id);
+  const upstream = createServer(async (request, response) => {
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    const raw = Buffer.concat(chunks).toString('utf8');
+    seen.push({ path: url.pathname, search: url.search, body: raw ? JSON.parse(raw) as Record<string, unknown> : undefined });
+    response.setHeader('content-type', 'application/json');
+    if (url.pathname.endsWith('/compile')) {
+      response.end(JSON.stringify({ ok: true, promptText: 'scoped preview' }));
+      return;
+    }
+    response.end(JSON.stringify({ ok: true, nodes: [{ id: 'n1' }], edges: [] }));
+  });
+  const upstreamUrl = await listen(upstream);
+  const daemon = serve(routerFor(rt, { CONTEXT_GRAPH_URL: upstreamUrl, CONTEXT_GRAPH_TOKEN: SECRET }));
+  const root = await listen(daemon);
+  t.after(async () => {
+    await close(daemon);
+    await close(upstream);
+    await rt.destroy();
+  });
+
+  const preview = await call<{ mermaid?: string | null; compiledPreview?: string | null }>(
+    `${root}/api/sessions/${session.id}/context-graph`,
+    'GET',
+    undefined,
+    { user: 'user-a' }
+  );
+  assert.equal(preview.status, 200);
+  assert.equal(preview.body.mermaid, null);
+  const snapshot = seen.find((row) => row.path === `/v1/graphs/${graphId}`);
+  assert.ok(snapshot);
+  assert.match(snapshot.search, /viewerScopes=/);
+  assert.equal(seen.some((row) => row.path.endsWith('/mermaid')), false);
+  const compile = seen.find((row) => row.path === `/v1/graphs/${graphId}/compile`);
+  assert.ok(compile);
+  assert.equal(Array.isArray(compile.body?.viewerScopes), true);
+});
+
+test('Stage A EAKB HTTP responses redact echoed API keys [AC:stage-a-im-context-kb-bridge#AC-8] [AC:stage-a-im-context-kb-bridge#AC-21]', async (t) => {
+  const dir = createTempDir(t, 'stage-a-eakb-redact-');
+  const rt = runtime(dir);
+  const upstream = createServer(async (request, response) => {
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    response.setHeader('content-type', 'application/json');
+    if (url.pathname === '/v1/search/hybrid') {
+      response.end(JSON.stringify({ hits: [{ snippet: `leak ${SECRET}` }], api_key: SECRET }));
+      return;
+    }
+    if (url.pathname === '/healthz') {
+      response.end(JSON.stringify({ status: `ok ${SECRET}` }));
+      return;
+    }
+    if (url.pathname.startsWith('/v1/proposals')) {
+      response.end(JSON.stringify({ proposals: [{ proposal_id: 'pr-1', title: `t ${SECRET}`, content: 'c' }] }));
+      return;
+    }
+    response.statusCode = 404;
+    response.end(JSON.stringify({ error: SECRET }));
+  });
+  const upstreamUrl = await listen(upstream);
+  const daemon = serve(routerFor(rt, { EAKB_BASE_URL: upstreamUrl, EAKB_API_KEY: SECRET }));
+  const root = await listen(daemon);
+  t.after(async () => {
+    await close(daemon);
+    await close(upstream);
+    await rt.destroy();
+  });
+
+  const searched = await call(`${root}/api/eakb/search`, 'POST', { query: 'q' }, { user: 'user-a' });
+  assert.equal(searched.status, 200);
+  assert.equal(searched.raw.includes(SECRET), false);
+
+  const health = await call(`${root}/api/eakb/health`, 'GET', undefined, { user: 'user-a' });
+  assert.equal(health.status, 200);
+  assert.equal(health.raw.includes(SECRET), false);
+
+  const listed = await call(`${root}/api/eakb/proposals`, 'GET', undefined, { user: 'user-a' });
+  assert.equal(listed.status, 200);
+  assert.equal(listed.raw.includes(SECRET), false);
 });

@@ -43,6 +43,19 @@ export const CONTEXT_GRAPH_FORK_GRAPH_ID_KEY = 'contextGraphForkGraphId';
 export const CONTEXT_GRAPH_VIEWER_SCOPES_KEY = 'contextGraphViewerScopes';
 export const CONTEXT_GRAPH_AUTHOR_ID_KEY = 'contextGraphAuthorId';
 export const ROOM_CONTEXT_GRAPH_SYNC_PREFIX = 'room.context-graph:';
+export const CLIENT_FORBIDDEN_CONTEXT_GRAPH_METADATA_KEYS = [
+  CONTEXT_GRAPH_SYNCED_AT_KEY,
+  CONTEXT_GRAPH_GRAPH_ID_KEY,
+  PARENT_CONTEXT_GRAPH_ID_KEY,
+  CONTEXT_GRAPH_FORK_GRAPH_ID_KEY,
+  CONTEXT_GRAPH_VIEWER_SCOPES_KEY,
+  CONTEXT_GRAPH_AUTHOR_ID_KEY
+] as const;
+
+/** Drop caller-controlled Context Graph ownership and scope keys from HTTP metadata. */
+export function stripClientContextGraphMetadata(metadata: Record<string, unknown>): void {
+  for (const key of CLIENT_FORBIDDEN_CONTEXT_GRAPH_METADATA_KEYS) delete metadata[key];
+}
 
 export interface BotContextGraphStore extends ContextGraphSettingsStore {
   getSession(id: string): SessionRecord | undefined;

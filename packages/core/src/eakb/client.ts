@@ -65,6 +65,27 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+const EAKB_SECRET_FIELD_RE = /^(api[_-]?key|token|authorization|secret)$/i;
+const EAKB_REDACT_DEPTH = 8;
+
+function redactEakbWalk(value: unknown, apiKey: string, depth = 0): unknown {
+  if (depth > EAKB_REDACT_DEPTH) return value;
+  if (typeof value === 'string') return apiKey ? value.split(apiKey).join('[REDACTED]') : value;
+  if (Array.isArray(value)) return value.map((item) => redactEakbWalk(item, apiKey, depth + 1));
+  if (!isPlainObject(value)) return value;
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (EAKB_SECRET_FIELD_RE.test(key) && typeof item === 'string') out[key] = '[REDACTED]';
+    else out[key] = redactEakbWalk(item, apiKey, depth + 1);
+  }
+  return out;
+}
+
+function redactEakbSecrets<T>(value: T, apiKey?: string): T {
+  if (!apiKey) return value;
+  return redactEakbWalk(value, apiKey) as T;
+}
+
 function clientEnv(options?: EakbClientOptions): EnvMap {
   return options?.env ?? process.env;
 }
@@ -189,24 +210,29 @@ function parseJsonObject(chunks: Buffer[], statusCode: number): HttpResult {
   return { ok: true, statusCode, body: parsed };
 }
 
-function conflictDetails(body: Record<string, unknown> | undefined): EakbConflictDetails {
+function conflictDetails(body: Record<string, unknown> | undefined, apiKey?: string): EakbConflictDetails {
   const details: EakbConflictDetails = {};
   if (!body) return details;
-  details.body = body;
-  if (typeof body.code === 'string') details.code = body.code;
-  if (typeof body.message === 'string') details.message = body.message;
-  if (typeof body.request_id === 'string') details.requestId = body.request_id;
+  const redacted = redactEakbSecrets(body, apiKey);
+  details.body = redacted;
+  if (typeof redacted.code === 'string') details.code = redacted.code;
+  if (typeof redacted.message === 'string') details.message = redacted.message;
+  if (typeof redacted.request_id === 'string') details.requestId = redacted.request_id;
   return details;
 }
 
-function conflictFailure(chunks: Buffer[], statusCode: number): EakbCallFailure {
+function conflictFailure(chunks: Buffer[], statusCode: number, apiKey?: string): EakbCallFailure {
   const parsed = parseJsonObject(chunks, statusCode);
-  return fail('http_409', statusCode, conflictDetails(parsed.ok ? parsed.body : undefined));
+  return fail('http_409', statusCode, conflictDetails(parsed.ok ? parsed.body : undefined, apiKey));
 }
 
-function interpretHttpBody(chunks: Buffer[], statusCode: number): HttpResult {
-  if (statusCode >= 200 && statusCode < 300) return parseJsonObject(chunks, statusCode);
-  if (statusCode === 409) return conflictFailure(chunks, statusCode);
+function interpretHttpBody(chunks: Buffer[], statusCode: number, apiKey?: string): HttpResult {
+  if (statusCode >= 200 && statusCode < 300) {
+    const parsed = parseJsonObject(chunks, statusCode);
+    if (!parsed.ok) return parsed;
+    return { ...parsed, body: redactEakbSecrets(parsed.body, apiKey) };
+  }
+  if (statusCode === 409) return conflictFailure(chunks, statusCode, apiKey);
   return fail(`http_${statusCode}`, statusCode);
 }
 
@@ -313,7 +339,8 @@ function collectResponseBody(
   maxBytes: number,
   statusCode: number,
   runtime: RequestRuntime,
-  done: (result: HttpResult) => void
+  done: (result: HttpResult) => void,
+  apiKey?: string
 ): void {
   const chunks: Buffer[] = [];
   let totalBytes = 0;
@@ -333,7 +360,7 @@ function collectResponseBody(
 
   res.on('data', onData);
   res.on('end', () => {
-    if (!runtime.settled) done(interpretHttpBody(chunks, statusCode));
+    if (!runtime.settled) done(interpretHttpBody(chunks, statusCode, apiKey));
   });
   res.on('close', () => {
     if (!runtime.settled && !res.complete) done(fail('network_aborted', statusCode));
@@ -356,7 +383,7 @@ function onEakbResponse(
     done(fail('response_too_large', statusCode));
     return;
   }
-  collectResponseBody(res, req, config.maxResponseBytes, statusCode, runtime, done);
+  collectResponseBody(res, req, config.maxResponseBytes, statusCode, runtime, done, config.apiKey);
 }
 
 function executeEakbRequest(
@@ -504,11 +531,12 @@ async function probeEakbHealthInner(
   const response = await getJson(config, '/healthz', options?.signal);
   const latencyMs = Math.max(0, Date.now() - startedAt);
   if (!response.ok) return { ...health, latencyMs, error: response.reason };
+  const status = healthStatusLabel(response.body);
   return {
     ...health,
     reachable: true,
     latencyMs,
-    status: healthStatusLabel(response.body)
+    status: status ? redactEakbSecrets(status, config.apiKey) : null
   };
 }
 

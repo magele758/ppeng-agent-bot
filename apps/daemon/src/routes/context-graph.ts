@@ -32,9 +32,8 @@ import {
   resolveSessionTargetGraphId,
   sessionContextGraphId,
   writeContextGraphSettings,
-  CONTEXT_GRAPH_FORK_GRAPH_ID_KEY,
   CONTEXT_GRAPH_GRAPH_ID_KEY,
-  PARENT_CONTEXT_GRAPH_ID_KEY,
+  CONTEXT_GRAPH_VIEWER_SCOPES_KEY,
   type ContextGraphSettings,
   type RawAgentRuntime,
   type RequestAuth
@@ -144,13 +143,19 @@ function addGraphId(ids: Set<string>, value: unknown): void {
   if (trimmed) ids.add(trimmed);
 }
 
-function metadataGraphIds(session: { id: string; metadata?: Record<string, unknown> }, store: RawAgentRuntime['store']): string[] {
+function metadataGraphIds(session: { id: string; metadata?: Record<string, unknown> }): string[] {
   const ids = new Set<string>([sessionContextGraphId(session.id)]);
-  addGraphId(ids, resolveSessionTargetGraphId({ id: session.id, metadata: session.metadata ?? {} }, store));
-  addGraphId(ids, session.metadata?.[CONTEXT_GRAPH_GRAPH_ID_KEY]);
-  addGraphId(ids, session.metadata?.[CONTEXT_GRAPH_FORK_GRAPH_ID_KEY]);
-  addGraphId(ids, session.metadata?.[PARENT_CONTEXT_GRAPH_ID_KEY]);
+  if (isSessionContextGraphSynced({ metadata: session.metadata ?? {} })) {
+    const syncedId = session.metadata?.[CONTEXT_GRAPH_GRAPH_ID_KEY];
+    if (syncedId === sessionContextGraphId(session.id)) addGraphId(ids, syncedId);
+  }
   return [...ids];
+}
+
+function sessionViewerScopes(session: { id: string; agentId?: string; metadata?: Record<string, unknown> }): string[] {
+  const metadata = { ...(session.metadata ?? {}) };
+  delete metadata[CONTEXT_GRAPH_VIEWER_SCOPES_KEY];
+  return deriveSessionContextGraphViewerScopes({ id: session.id, agentId: session.agentId, metadata });
 }
 
 function readAclMap(runtime: RawAgentRuntime): Record<string, GraphAclRecord> {
@@ -245,9 +250,9 @@ function sessionOwnsGraph(runtime: RawAgentRuntime, ctx: RouteContext, graphIdVa
   let found = false;
   for (const session of runtime.store.listSessions()) {
     if (!canAccessSession(session, ctx.auth)) continue;
-    if (!metadataGraphIds(session, runtime.store).includes(graphIdValue)) continue;
+    if (!metadataGraphIds(session).includes(graphIdValue)) continue;
     found = true;
-    addScopes(allowed, deriveSessionContextGraphViewerScopes(session));
+    addScopes(allowed, sessionViewerScopes(session));
   }
   return found;
 }
@@ -380,11 +385,13 @@ async function readSessionContextGraph(
   const includeCompiled = parseBoolParam(ctx.url.searchParams.get('includeCompiled'));
   const maxOutputChars = parseMaxOutputChars(ctx.url.searchParams.get('maxOutputChars'));
   const settings = readContextGraphSettings(runtime.store);
+  const viewerScopes = boundViewerScopes(runtime, ctx, graphId);
 
   const preview = await fetchGraphPreview({
     graphId,
     includeMermaid,
     includeCompiled,
+    viewerScopes,
     ...(maxOutputChars !== undefined ? { maxOutputChars } : {}),
     env,
     timeoutMs: settings.timeoutMs

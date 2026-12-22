@@ -440,3 +440,32 @@ test('EAKB list proposals keeps numeric-string limit query params [AC:stage-a-im
   assert.ok(listReq);
   assert.equal(queryOf(listReq.path).get('limit'), '2');
 });
+
+test('EAKB successful responses redact echoed API keys [AC:stage-a-im-context-kb-bridge#AC-5] [AC:stage-a-im-context-kb-bridge#AC-21]', async (t) => {
+  const stub = await startEakbStub(t, (request, response) => {
+    if (request.method === 'POST' && request.path === '/v1/search/hybrid') {
+      json(response, 200, { hits: [{ snippet: `leak ${TEST_KEY}` }], api_key: TEST_KEY });
+      return;
+    }
+    if (request.method === 'GET' && request.path === '/healthz') {
+      json(response, 200, { status: `ok ${TEST_KEY}` });
+      return;
+    }
+    if (request.method === 'GET' && request.path?.startsWith('/v1/proposals')) {
+      json(response, 200, { proposals: [sampleProposal({ title: `title ${TEST_KEY}` })] });
+      return;
+    }
+    json(response, 404, { code: 'not_found', message: 'resource not found' });
+  });
+
+  const searched = await searchEakbHybrid({ query: '验收' }, { env: stub.env });
+  assert.equal(searched.ok, true);
+  assert.equal(JSON.stringify(searched.data).includes(TEST_KEY), false);
+
+  const health = await probeEakbHealth({ env: stub.env });
+  assert.equal(String(health.status ?? '').includes(TEST_KEY), false);
+
+  const listed = await listEakbProposals({}, { env: stub.env });
+  assert.equal(listed.ok, true);
+  assert.equal(JSON.stringify(listed.data).includes(TEST_KEY), false);
+});

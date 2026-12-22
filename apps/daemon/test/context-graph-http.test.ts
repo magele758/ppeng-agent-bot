@@ -392,8 +392,7 @@ test('session context graph preview returns counts, mermaid, compiledPreview, qu
     assert.equal(preview.data.exists, true);
     assert.equal(preview.data.nodeCount, 3);
     assert.equal(preview.data.edgeCount, 2);
-    assert.match(preview.data.mermaid ?? '', /graph TD/);
-    assert.match(preview.data.mermaid ?? '', /\[REDACTED\]/);
+    assert.equal(preview.data.mermaid, null);
     assert.match(preview.data.compiledPreview ?? '', /Active files: routes\/context-graph\.ts/);
     assert.match(preview.data.compiledPreview ?? '', /\[REDACTED\]/);
     assert.equal(preview.rawText.includes(SECRET_TOKEN), false);

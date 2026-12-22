@@ -99,24 +99,32 @@ export class ImCausalGuardError extends AppError {
   }
 }
 
+function defaultAuthority(senderKind: ImParticipantKind): ImAuthorityTier {
+  if (senderKind === 'human') return 'human_direct';
+  if (senderKind === 'external') return 'external_untrusted';
+  if (senderKind === 'bot') return 'bot_relayed';
+  return 'agent_worker';
+}
+
+function extraTaintFlags(provenance: Partial<ImProvenance>): string[] {
+  if (!Array.isArray(provenance.taintFlags)) return [];
+  return provenance.taintFlags.filter((flag): flag is string => typeof flag === 'string' && flag.trim().length > 0);
+}
+
 /** Applies the non-escalating authority and taint rules used for every event. */
 export function applyTrustLattice(
   senderKind: ImParticipantKind,
   provenance: Partial<ImProvenance> = {}
 ): ImProvenance {
-  const authority: ImAuthorityTier = provenance.authority ?? (
-    senderKind === 'human' ? 'human_direct' :
-      senderKind === 'external' ? 'external_untrusted' :
-        senderKind === 'bot' ? 'bot_relayed' : 'agent_worker'
-  );
+  const authority = defaultAuthority(senderKind);
   const taintFlags = [...new Set([
-    ...(provenance.taintFlags ?? []),
+    ...extraTaintFlags(provenance),
     ...(senderKind === 'external' || authority === 'external_untrusted' ? ['external_im'] : senderKind === 'human' && authority === 'human_direct' ? [] : ['peer_bot'])
   ])];
   return {
     authority,
     taintFlags,
-    mustFenceAsData: provenance.mustFenceAsData ?? authority !== 'human_direct'
+    mustFenceAsData: authority !== 'human_direct' || provenance.mustFenceAsData === true
   };
 }
 export const resolveImProvenance = applyTrustLattice;
@@ -134,7 +142,10 @@ function normalizePostEvent(input: ImEventInput, sender: ImParticipantRecord, se
   const kind = normalizeKind(input.kind, EVENT_KINDS, 'text', 'event kind') as ImEventKind;
   const body = typeof input.body === 'string' ? input.body : '';
   if (!body && !input.structuredData) throw new ValidationError('event body or structuredData is required');
-  const senderKind = normalizeKind(input.senderKind ?? sender.participantKind, PARTICIPANT_KINDS, sender.participantKind, 'sender kind') as ImParticipantKind;
+  if (input.senderKind !== undefined && input.senderKind !== sender.participantKind) {
+    throw new ValidationError('IM sender kind required');
+  }
+  const senderKind = sender.participantKind;
   const provenance = applyTrustLattice(senderKind, input.provenance);
   const id = input.id?.trim() || createId('ime');
   const causal: ImCausalEnvelope = {
@@ -442,7 +453,10 @@ export class ImChannelService {
     const principalId = requestedPrincipal || callerId;
     if (principalId !== callerId && principalId !== '*') throw new AuthorizationError('IM shared memory principal required');
     const scopeId = input.scopeId ?? '';
-    const authorId = input.authorId ?? callerId;
+    if (typeof input.authorId === 'string' && input.authorId.trim() && input.authorId.trim() !== callerId) {
+      throw new AuthorizationError('IM shared memory author required');
+    }
+    const authorId = callerId;
     if (input.sourceChannelId) {
       const source = this.channel(input.sourceChannelId);
       if (source.ownerId !== authorId) this.assertActiveMember(source.id, authorId);

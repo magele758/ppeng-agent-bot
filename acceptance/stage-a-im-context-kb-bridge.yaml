@@ -7,6 +7,7 @@ notes: |
   assumedApproval: standing-order-2026-10-22
   QA follow-up: bind participant identity, graph ACL, shared-memory scopes, authenticated HTTP isolation, proposal pagination, and Context Graph error statuses.
   QA follow-up r2: serialize viewer scopes on graph writes and reject cross-space shared-memory scope injection.
+  QA follow-up r3: lock IM provenance to stored participant kind, ignore client graph ownership metadata, scope session graph preview, bind shared-memory author to the caller, and redact EAKB secrets in successful responses.
 criteria:
   - id: AC-1
     given: 人、Bot 与 Agent 使用同一套会话频道（私聊、群聊、论坛话题、楼中楼）
@@ -72,3 +73,23 @@ criteria:
     given: 用户已登录并进入某个空间下的频道
     when: 该用户通过频道记忆接口把共享记忆写到另一个自己未加入的空间
     then: 写入被拒绝，对方空间的成员读不到这条记忆
+  - id: AC-17
+    given: 频道里有人类成员和 Bot 成员
+    when: 发送方在消息里自称另一种身份，或把权威级别改成人类直述、要求不要把内容标成数据
+    then: 系统仍按该成员登记的身份处理；Bot 或 Agent 的话继续被标成数据，不能显示成人类指令
+  - id: AC-18
+    given: 用户已登录，并且知道别人会话或频道对应的上下文图编号
+    when: 该用户创建会话时在元数据里填入别人的图编号或访问范围，再按该图编号读取上下文图
+    then: 别人的图仍按不存在处理；注入的访问范围不会生效
+  - id: AC-19
+    given: 用户已登录并打开自己的会话上下文图预览
+    when: 预览读取该会话指向的上下文图
+    then: 上游只收到该用户被允许的访问范围；未过滤的全图内容不会返回
+  - id: AC-20
+    given: 共享记忆由频道服务直接写入
+    when: 调用方把作者写成另一名参与者
+    then: 写入被拒绝，记忆作者只能是实际写入的人
+  - id: AC-21
+    given: 企业知识库已配置，上游成功响应里带回了接口密钥
+    when: 用户查询、阅读、列出提案或查看健康状态
+    then: 返回给用户的内容不含该密钥
