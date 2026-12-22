@@ -1,10 +1,12 @@
 import {
+  AuthorizationError,
   compileParticipantContextMount,
   createImChannelService,
   ValidationError,
   type ImChannelCreateInput,
   type ImEventInput,
   type ImSharedMemoryInput,
+  type ImSharedMemoryRecord,
   type RawAgentRuntime
 } from '@ppeng/agent-core';
 import { json } from '../http-utils.js';
@@ -21,10 +23,26 @@ function principal(ctx: RouteContext): string {
   return ctx.auth.user?.id ?? 'local';
 }
 
-function participantId(ctx: RouteContext, body?: Record<string, unknown>): string {
-  const fromQuery = ctx.url.searchParams.get('participantId');
-  const fromBody = typeof body?.participantId === 'string' ? body.participantId : undefined;
-  return (fromQuery ?? fromBody ?? principal(ctx)).trim() || principal(ctx);
+function claimedIdentity(value: unknown): string | undefined {
+  if (value == null) return undefined;
+  if (typeof value !== 'string') throw new AuthorizationError('IM participant identity required');
+  const trimmed = value.trim();
+  return trimmed === '' ? undefined : trimmed;
+}
+
+function boundParticipantId(ctx: RouteContext, body?: Record<string, unknown>): string {
+  const self = principal(ctx);
+  const claimed = [
+    claimedIdentity(ctx.url.searchParams.get('participantId')),
+    claimedIdentity(ctx.url.searchParams.get('viewerParticipantId')),
+    claimedIdentity(body?.participantId),
+    claimedIdentity(body?.viewerParticipantId),
+    claimedIdentity(body?.senderId)
+  ];
+  if (claimed.some((value) => value !== undefined && value !== self)) {
+    throw new AuthorizationError('IM participant identity required');
+  }
+  return self;
 }
 
 function channelId(ctx: RouteContext): string {
@@ -36,6 +54,37 @@ function listNumber(value: string | null, fallback: number): number | undefined 
   const parsed = Number(value);
   if (!Number.isInteger(parsed) || parsed < 0) throw new ValidationError('sequence values must be non-negative integers');
   return parsed;
+}
+
+function memoryScopeId(
+  scopeKind: ImSharedMemoryRecord['scopeKind'],
+  channel: { id: string; spaceId?: string },
+  requested: unknown
+): string {
+  if (typeof requested === 'string') return requested;
+  if (scopeKind === 'global') return '';
+  if (scopeKind === 'space') {
+    if (!channel.spaceId) throw new ValidationError('space memories require a channel space');
+    return channel.spaceId;
+  }
+  return channel.id;
+}
+
+function omittedPrincipal(value: unknown): boolean {
+  return value === undefined || value === null || value === '';
+}
+
+function sharedPrincipal(value: string): boolean {
+  return value === '' || value === '*';
+}
+
+function memoryPrincipalId(ctx: RouteContext, body: Record<string, unknown>): string {
+  if (omittedPrincipal(body.principalId)) return '*';
+  if (typeof body.principalId !== 'string') throw new AuthorizationError('IM shared memory principal required');
+  const requested = body.principalId.trim();
+  if (sharedPrincipal(requested)) return '*';
+  if (requested === principal(ctx)) return requested;
+  throw new AuthorizationError('IM shared memory principal required');
 }
 
 /** HTTP surface for the unified IM fabric, including BBS topics and thread channels. */
@@ -104,7 +153,7 @@ export function imRoutes(runtime: RawAgentRuntime): RouteSpec[] {
           afterSeq: listNumber(ctx.url.searchParams.get('afterSeq'), 0),
           beforeSeq: listNumber(ctx.url.searchParams.get('beforeSeq'), 0),
           limit: listNumber(ctx.url.searchParams.get('limit'), 0),
-          ...(ctx.url.searchParams.get('viewerParticipantId') ? { viewerParticipantId: ctx.url.searchParams.get('viewerParticipantId')! } : {})
+          viewerParticipantId: boundParticipantId(ctx)
         });
         json(ctx.response, 200, { events });
       }
@@ -113,7 +162,9 @@ export function imRoutes(runtime: RawAgentRuntime): RouteSpec[] {
       method: 'POST',
       pattern: '/api/im/channels/:id/events',
       handler: async (ctx) => {
-        const result = service.postEvent(principal(ctx), channelId(ctx), plainBody(await ctx.readBody()) as ImEventInput);
+        const body = plainBody(await ctx.readBody());
+        boundParticipantId(ctx, body);
+        const result = service.postEvent(principal(ctx), channelId(ctx), body as ImEventInput);
         json(ctx.response, result.deduped ? 200 : 201, result);
       }
     },
@@ -124,21 +175,30 @@ export function imRoutes(runtime: RawAgentRuntime): RouteSpec[] {
         const body = plainBody(await ctx.readBody());
         const lastReadSeq = Number(body.lastReadSeq ?? body.seq);
         if (!Number.isInteger(lastReadSeq) || lastReadSeq < 0) throw new ValidationError('lastReadSeq must be a non-negative integer');
-        const participant = service.markRead(principal(ctx), channelId(ctx), participantId(ctx, body), lastReadSeq);
+        const participant = service.markRead(principal(ctx), channelId(ctx), boundParticipantId(ctx, body), lastReadSeq);
         json(ctx.response, 200, { participant });
       }
     },
     {
       method: 'GET',
       pattern: '/api/im/channels/:id/memories',
-      handler: (ctx) => json(ctx.response, 200, { memories: service.listVisibleMemories(principal(ctx), participantId(ctx), channelId(ctx)) })
+      handler: (ctx) => json(ctx.response, 200, { memories: service.listVisibleMemories(principal(ctx), boundParticipantId(ctx), channelId(ctx)) })
     },
     {
       method: 'PUT',
       pattern: '/api/im/channels/:id/memories',
       handler: async (ctx) => {
         const body = plainBody(await ctx.readBody());
-        const memory = service.upsertSharedMemory(principal(ctx), { ...body, scopeId: body.scopeId ?? channelId(ctx), principalId: principal(ctx), authorId: principal(ctx) } as ImSharedMemoryInput);
+        const channel = service.getChannel(principal(ctx), channelId(ctx));
+        const scopeKind = body.scopeKind as ImSharedMemoryInput['scopeKind'];
+        const memory = service.upsertSharedMemory(principal(ctx), {
+          ...body,
+          scopeKind,
+          scopeId: memoryScopeId(scopeKind, channel, body.scopeId),
+          principalId: memoryPrincipalId(ctx, body),
+          authorId: principal(ctx),
+          sourceChannelId: typeof body.sourceChannelId === 'string' ? body.sourceChannelId : channel.id
+        } as ImSharedMemoryInput);
         json(ctx.response, 200, { memory });
       }
     },
@@ -146,15 +206,14 @@ export function imRoutes(runtime: RawAgentRuntime): RouteSpec[] {
       method: 'GET',
       pattern: '/api/im/channels/:id/context',
       handler: (ctx) => {
-        const mount = compileParticipantContextMount(service, { principalId: principal(ctx), channelId: channelId(ctx), participantId: participantId(ctx) });
+        const mount = compileParticipantContextMount(service, { principalId: principal(ctx), channelId: channelId(ctx), participantId: boundParticipantId(ctx) });
         json(ctx.response, 200, { mount });
       }
     },
     {
       method: 'GET',
       pattern: '/api/im/triage',
-      handler: (ctx) => json(ctx.response, 200, { items: service.listTriage(principal(ctx), participantId(ctx)) })
+      handler: (ctx) => json(ctx.response, 200, { items: service.listTriage(principal(ctx), boundParticipantId(ctx)) })
     }
   ];
 }
-

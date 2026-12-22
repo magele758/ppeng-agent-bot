@@ -149,3 +149,65 @@ test('enforces causal hops, delegation cycles, membership epochs, and triage pri
   const triage = im.listTriage('human', 'bot');
   assert.deepEqual(triage.map((item) => item.reason), ['approval_request', 'failed_task_receipt']);
 });
+
+test('rejects impersonated participant identity for receipts, context, triage, and read cursor [AC:stage-a-im-context-kb-bridge#AC-9]', (t) => {
+  const im = setup(t);
+  const channel = im.createChannel('human', {
+    kind: 'group',
+    title: 'identity',
+    participantIds: [
+      { id: 'member-a', kind: 'human' },
+      { id: 'member-b', kind: 'human' },
+      { id: 'bot', kind: 'bot' }
+    ]
+  });
+  const receipt = im.postEvent('member-b', channel.id, {
+    senderId: 'member-b',
+    senderKind: 'human',
+    visibility: 'private_receipt',
+    body: 'private receipt for member-b'
+  });
+  assert.equal(receipt.event.visibility, 'private_receipt');
+
+  assert.throws(
+    () => im.listEvents('member-a', channel.id, { viewerParticipantId: 'member-b' }),
+    /IM participant identity required/
+  );
+  assert.throws(
+    () => im.markRead('member-a', channel.id, 'member-b', receipt.event.seq),
+    /IM participant identity required/
+  );
+  assert.throws(
+    () => im.listVisibleMemories('member-a', 'member-b', channel.id),
+    /IM participant identity required/
+  );
+  assert.throws(
+    () => im.listTriage('member-a', 'member-b'),
+    /IM participant identity required/
+  );
+  assert.throws(
+    () => compileParticipantContextMount(im, {
+      principalId: 'member-a',
+      participantId: 'member-b',
+      channelId: channel.id
+    }),
+    /IM participant identity required/
+  );
+
+  const ownEvents = im.listEvents('member-a', channel.id, { viewerParticipantId: 'member-a' });
+  assert.equal(ownEvents.some((event) => event.id === receipt.event.id), false);
+  const read = im.markRead('member-a', channel.id, 'member-a', receipt.event.seq);
+  assert.equal(read.participantId, 'member-a');
+  assert.equal(read.lastReadSeq, receipt.event.seq);
+  assert.ok(Array.isArray(im.listVisibleMemories('member-a', 'member-a', channel.id)));
+  assert.ok(Array.isArray(im.listTriage('member-a', 'member-a')));
+
+  const ownerMount = compileParticipantContextMount(im, {
+    principalId: 'human',
+    participantId: 'bot',
+    channelId: channel.id
+  });
+  assert.equal(ownerMount.participantId, 'bot');
+  assert.ok(im.listVisibleMemories('human', 'bot', channel.id));
+  assert.ok(Array.isArray(im.listTriage('human', 'bot')));
+});

@@ -53,6 +53,31 @@ function resultBody<T>(result: { ok: boolean; data?: T; reason?: string; statusC
   return result.data;
 }
 
+function optionalQuery(url: URL, key: string): string | undefined {
+  const value = url.searchParams.get(key)?.trim();
+  return value ? value : undefined;
+}
+
+function parseLimit(raw: string | undefined): number | undefined {
+  if (!raw) return undefined;
+  const limit = Number(raw);
+  if (!Number.isFinite(limit)) throw new ValidationError('limit must be a number');
+  return Math.floor(limit);
+}
+
+function proposalListQuery(url: URL): { status?: string; corpus_id?: string; source_graph_id?: string; limit?: number } {
+  const query: { status?: string; corpus_id?: string; source_graph_id?: string; limit?: number } = {};
+  const status = optionalQuery(url, 'status');
+  const corpusId = optionalQuery(url, 'corpus_id');
+  const sourceGraphId = optionalQuery(url, 'source_graph_id');
+  const limit = parseLimit(optionalQuery(url, 'limit'));
+  if (status) query.status = status;
+  if (corpusId) query.corpus_id = corpusId;
+  if (sourceGraphId) query.source_graph_id = sourceGraphId;
+  if (limit !== undefined) query.limit = limit;
+  return query;
+}
+
 /** HTTP adapters for EAKB Knowledge PRs and the Context Graph distillation bridge. */
 export function eakbRoutes(runtime: RawAgentRuntime, env: NodeJS.ProcessEnv = process.env): RouteSpec[] {
   const client = options(runtime, env);
@@ -89,8 +114,7 @@ export function eakbRoutes(runtime: RawAgentRuntime, env: NodeJS.ProcessEnv = pr
       method: 'GET',
       pattern: '/api/eakb/proposals',
       handler: async (ctx) => {
-        const query = Object.fromEntries(ctx.url.searchParams.entries());
-        json(ctx.response, 200, resultBody(await listEakbProposals(query as never, client)));
+        json(ctx.response, 200, resultBody(await listEakbProposals(proposalListQuery(ctx.url), client)));
       }
     },
     {
@@ -135,4 +159,3 @@ export function eakbRoutes(runtime: RawAgentRuntime, env: NodeJS.ProcessEnv = pr
     }
   ];
 }
-

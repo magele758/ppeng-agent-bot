@@ -266,8 +266,17 @@ function setQueryString(params: URLSearchParams, key: string, value: unknown): v
 }
 
 function setQueryLimit(params: URLSearchParams, value: unknown): void {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return;
-  params.set('limit', String(Math.floor(value)));
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return;
+    params.set('limit', String(Math.floor(value)));
+    return;
+  }
+  if (typeof value !== 'string') return;
+  const trimmed = value.trim();
+  if (!trimmed) return;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed)) return;
+  params.set('limit', String(Math.floor(parsed)));
 }
 
 function listProposalsPath(query?: ListEakbProposalsQuery): string {

@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createServer, type Server } from 'node:http';
+import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { join } from 'node:path';
-import { RawAgentRuntime, type RequestAuth } from '@ppeng/agent-core';
+import {
+  RawAgentRuntime,
+  channelContextGraphId,
+  createImChannelService,
+  type RequestAuth
+} from '@ppeng/agent-core';
 import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { buildRoutePolicy } from '../dist/access/policy.js';
 import { enforceRouteAccess } from '../dist/access/enforce.js';
@@ -14,6 +19,12 @@ import { Router } from '../dist/routing.js';
 const SECRET = 'stage-a-secret-must-never-return';
 const pending = new WeakMap<Server, Set<Promise<void>>>();
 
+type CallOpts = {
+  user?: string | null;
+  admin?: boolean;
+  tenant?: string;
+};
+
 function adapter() {
   return {
     name: 'stage-a-routes',
@@ -24,6 +35,24 @@ function adapter() {
 
 function runtime(dir: string): RawAgentRuntime {
   return new RawAgentRuntime({ repoRoot: dir, stateDir: join(dir, 'state'), modelAdapter: adapter() });
+}
+
+function authFor(request: IncomingMessage): RequestAuth {
+  if (request.headers['x-test-anonymous'] === '1') {
+    return { isolate: true, labProxy: true, admin: false, user: null };
+  }
+  const userId = typeof request.headers['x-test-user'] === 'string' && request.headers['x-test-user']
+    ? request.headers['x-test-user']
+    : 'user-a';
+  const tenantId = typeof request.headers['x-test-tenant'] === 'string' && request.headers['x-test-tenant']
+    ? request.headers['x-test-tenant']
+    : 'tenant-a';
+  return {
+    isolate: true,
+    labProxy: true,
+    admin: request.headers['x-test-admin'] === '1',
+    user: { id: userId, tenantId }
+  };
 }
 
 function routerFor(rt: RawAgentRuntime, env: NodeJS.ProcessEnv): Router {
@@ -43,7 +72,12 @@ function serve(router: Router): Server {
   const server = createServer((request, response) => {
     const task = (async () => {
       try {
-        const found = await router.dispatch(request, response, new URL(request.url ?? '/', 'http://127.0.0.1'));
+        const found = await router.dispatch(
+          request,
+          response,
+          new URL(request.url ?? '/', 'http://127.0.0.1'),
+          authFor(request)
+        );
         if (!found) { response.statusCode = 404; response.end(JSON.stringify({ error: 'not_found' })); }
       } catch (error) {
         const status = error instanceof Error && 'statusCode' in error && typeof error.statusCode === 'number' ? error.statusCode : 500;
@@ -73,10 +107,17 @@ async function close(server: Server): Promise<void> {
   await new Promise<void>((resolve) => server.close(() => resolve()));
 }
 
-async function call<T>(url: string, method = 'GET', payload?: unknown): Promise<{ status: number; body: T; raw: string }> {
+async function call<T>(url: string, method = 'GET', payload?: unknown, opts: CallOpts = {}): Promise<{ status: number; body: T; raw: string }> {
+  const headers: Record<string, string> = {};
+  if (opts.user === null) headers['x-test-anonymous'] = '1';
+  else if (opts.user) headers['x-test-user'] = opts.user;
+  if (opts.admin) headers['x-test-admin'] = '1';
+  if (opts.tenant) headers['x-test-tenant'] = opts.tenant;
+  if (payload !== undefined) headers['content-type'] = 'application/json';
   const response = await fetch(url, {
     method,
-    ...(payload === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) })
+    headers,
+    ...(payload === undefined ? {} : { body: JSON.stringify(payload) })
   });
   const raw = await response.text();
   return { status: response.status, body: (raw ? JSON.parse(raw) : {}) as T, raw };
@@ -84,6 +125,7 @@ async function call<T>(url: string, method = 'GET', payload?: unknown): Promise<
 
 test('Stage A closes IM -> Context Graph -> EAKB proposal/review loop [AC:stage-a-im-context-kb-bridge#AC-7]', async (t) => {
   const dir = createTempDir(t, 'stage-a-routes-');
+  const seenGraph: string[] = [];
   const upstream = createServer(async (request, response) => {
     const url = new URL(request.url ?? '/', 'http://upstream');
     const chunks: Buffer[] = [];
@@ -92,7 +134,9 @@ test('Stage A closes IM -> Context Graph -> EAKB proposal/review loop [AC:stage-
     assert.ok(request.headers.authorization === `Bearer ${SECRET}` || request.headers['x-api-key'] === SECRET);
     response.setHeader('content-type', 'application/json');
     if (url.pathname.endsWith('/knowledge-bundle')) {
-      response.end(JSON.stringify({ graphId: 'graph-stage-a', generatedAt: new Date().toISOString(), items: [{ nodeId: 'n1', content: 'A verified fact', kind: 'fact', evidenceRefs: [{ kind: 'url', ref: 'https://evidence.test/1' }] }], markdown: '# Stage A\\nA verified fact' }));
+      seenGraph.push(url.pathname);
+      const graphId = decodeURIComponent(url.pathname.split('/')[3] ?? '');
+      response.end(JSON.stringify({ graphId, generatedAt: new Date().toISOString(), items: [{ nodeId: 'n1', content: 'A verified fact', kind: 'fact', evidenceRefs: [{ kind: 'url', ref: 'https://evidence.test/1' }] }], markdown: '# Stage A\\nA verified fact' }));
       return;
     }
     if (url.pathname === '/v1/proposals' && request.method === 'POST') {
@@ -117,22 +161,24 @@ test('Stage A closes IM -> Context Graph -> EAKB proposal/review loop [AC:stage-
     const created = await call<{ channel: { id: string } }>(`${root}/api/im/channels`, 'POST', { kind: 'bbs_topic', title: 'Stage A topic' });
     assert.equal(created.status, 201);
     const channelId = created.body.channel.id;
+    const graphId = channelContextGraphId(channelId);
     const posted = await call<{ event: { seq: number }; deduped: boolean }>(`${root}/api/im/channels/${channelId}/events`, 'POST', { body: 'Ship the verified fact', idempotencyKey: 'stage-a-1' });
     assert.equal(posted.status, 201);
     assert.equal(posted.body.event.seq, 1);
     const duplicate = await call<{ event: { seq: number }; deduped: boolean }>(`${root}/api/im/channels/${channelId}/events`, 'POST', { body: 'Ship the verified fact', idempotencyKey: 'stage-a-1' });
     assert.equal(duplicate.status, 200);
     assert.equal(duplicate.body.deduped, true);
-    const bundle = await call<{ applied: boolean; graphId: string; markdown: string }>(`${root}/api/context-graph/graphs/graph-stage-a/knowledge-bundle`, 'POST', {});
+    const bundle = await call<{ applied: boolean; graphId: string; markdown: string }>(`${root}/api/context-graph/graphs/${graphId}/knowledge-bundle`, 'POST', {});
     assert.equal(bundle.status, 200);
     assert.equal(bundle.body.applied, true);
     const proposal = await call<{ applied: boolean; proposal: { proposal_id: string } }>(`${root}/api/eakb/distill`, 'POST', { corpusId: 'corp-stage-a', bundle: { graphId: bundle.body.graphId, markdown: bundle.body.markdown, items: [{ nodeId: 'n1', content: 'A verified fact', evidenceRefs: [{ kind: 'url', ref: 'https://evidence.test/1' }] }] } });
     assert.equal(proposal.status, 201);
     assert.equal(proposal.body.proposal.proposal_id, 'pr-1');
-    const reviewed = await call<{ proposal: { status: string } }>(`${root}/api/eakb/proposals/pr-1/review`, 'POST', { decision: 'approve', review_note: 'verified' });
+    const reviewed = await call<{ proposal: { status: string } }>(`${root}/api/eakb/proposals/pr-1/review`, 'POST', { decision: 'approve', review_note: 'verified' }, { user: 'admin', admin: true });
     assert.equal(reviewed.status, 200);
     assert.equal(reviewed.body.proposal.status, 'approved');
     assert.equal(reviewed.raw.includes(SECRET), false);
+    assert.ok(seenGraph.some((path) => path.includes(graphId)));
   } finally {
     await close(daemon);
     await close(upstream);
@@ -153,7 +199,7 @@ test('Stage A rejects invalid input and enforces route access for IM/EAKB settin
     await assert.rejects(() => enforceRouteAccess(policy.get('POST /api/eakb/proposals/:id/review')!, { auth: user } as never), /admin_required/);
     await enforceRouteAccess(policy.get('PATCH /api/eakb/settings')!, { auth: admin } as never);
 
-    const service = (await import('@ppeng/agent-core')).createImChannelService(rt.store);
+    const service = createImChannelService(rt.store);
     const channel = service.createChannel('user-a', { kind: 'dm', title: 'private' });
     assert.throws(() => service.getChannel('user-b', channel.id), /membership required/);
     const daemon = serve(routerFor(rt, {}));
@@ -176,22 +222,23 @@ test('Stage A rejects invalid input and enforces route access for IM/EAKB settin
 test('Stage A HTTP closes IM → Context Graph knowledge bundle → EAKB proposal review loop [AC:stage-a-im-context-kb-bridge#AC-7]', async (t) => {
   const dir = createTempDir(t, 'stage-a-routes-');
   const rt = runtime(dir);
-  const seen: Array<{ method: string; path: string; body?: Record<string, unknown>; authorization?: string }> = [];
+  const seen: Array<{ method: string; path: string; search: string; body?: Record<string, unknown>; authorization?: string }> = [];
   const upstream = createServer(async (request, response) => {
     const url = new URL(request.url ?? '/', 'http://127.0.0.1');
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(Buffer.from(chunk));
     const raw = Buffer.concat(chunks).toString('utf8');
     const body = raw ? JSON.parse(raw) as Record<string, unknown> : undefined;
-    seen.push({ method: request.method ?? '', path: url.pathname, body, authorization: request.headers.authorization });
+    seen.push({ method: request.method ?? '', path: url.pathname, search: url.search, body, authorization: request.headers.authorization });
     const send = (status: number, payload: unknown) => {
       response.statusCode = status;
       response.setHeader('content-type', 'application/json; charset=utf-8');
       response.end(JSON.stringify(payload));
     };
-    if (request.method === 'POST' && url.pathname === '/v1/graphs/g-stage/knowledge-bundle') {
+    if (request.method === 'POST' && url.pathname.endsWith('/knowledge-bundle')) {
+      const graphId = decodeURIComponent(url.pathname.split('/')[3] ?? '');
       send(200, {
-        graphId: 'g-stage',
+        graphId,
         generatedAt: '2026-12-22T00:00:00.000Z',
         items: [{
           nodeId: 'node-1',
@@ -216,7 +263,7 @@ test('Stage A HTTP closes IM → Context Graph knowledge bundle → EAKB proposa
         authority_tier: 'l1_verified_agent',
         content: 'Verified Stage A fact',
         evidence_refs: [{ kind: 'im_event', ref: 'event-1', digest: 'digest-1' }],
-        source_graph_id: 'g-stage',
+        source_graph_id: body?.source_graph_id,
         status: 'pending'
       };
       send(201, { proposal, deduped: false });
@@ -263,6 +310,7 @@ test('Stage A HTTP closes IM → Context Graph knowledge bundle → EAKB proposa
   });
   assert.equal(created.status, 201);
   const channelId = created.body.channel.id;
+  const graphId = channelContextGraphId(channelId);
 
   const first = await call<{ event: { id: string; seq: number }; deduped: boolean }>(
     `${root}/api/im/channels/${encodeURIComponent(channelId)}/events`,
@@ -287,15 +335,18 @@ test('Stage A HTTP closes IM → Context Graph knowledge bundle → EAKB proposa
   assert.deepEqual(events.body.events.map((event) => [event.id, event.seq]), [['event-1', 1]]);
 
   const bundle = await call<{ applied: boolean; graphId?: string; items?: unknown[]; markdown?: string }>(
-    `${root}/api/context-graph/graphs/g-stage/knowledge-bundle`,
+    `${root}/api/context-graph/graphs/${graphId}/knowledge-bundle`,
     'POST',
-    { viewerScopes: ['tenant:stage-a'] }
+    {}
   );
   assert.equal(bundle.status, 200);
   assert.equal(bundle.body.applied, true);
-  assert.equal(bundle.body.graphId, 'g-stage');
+  assert.equal(bundle.body.graphId, graphId);
   assert.equal(bundle.body.items?.length, 1);
   assert.match(bundle.body.markdown ?? '', /Verified Stage A fact/);
+  const bundleReq = seen.find((request) => request.path === `/v1/graphs/${graphId}/knowledge-bundle`);
+  assert.ok(bundleReq);
+  assert.equal(Array.isArray(bundleReq.body?.viewerScopes), true);
 
   const distilled = await call<{ applied: boolean; proposal: { proposal_id: string; status: string }; request: { evidence_refs: unknown[] } }>(
     `${root}/api/eakb/distill`,
@@ -304,7 +355,7 @@ test('Stage A HTTP closes IM → Context Graph knowledge bundle → EAKB proposa
       corpusId: 'corp-stage',
       channelId,
       bundle: {
-        graphId: 'g-stage',
+        graphId,
         markdown: bundle.body.markdown,
         items: bundle.body.items,
         evidenceRefs: [{ kind: 'im_event', ref: 'event-1', digest: 'digest-1' }]
@@ -320,12 +371,13 @@ test('Stage A HTTP closes IM → Context Graph knowledge bundle → EAKB proposa
   const reviewed = await call<{ proposal: { proposal_id: string; status: string } }>(
     `${root}/api/eakb/proposals/proposal-1/review`,
     'POST',
-    { decision: 'approve', review_note: 'accepted' }
+    { decision: 'approve', review_note: 'accepted' },
+    { user: 'admin-a', admin: true }
   );
   assert.equal(reviewed.status, 200);
   assert.equal(reviewed.body.proposal.proposal_id, 'proposal-1');
   assert.equal(reviewed.body.proposal.status, 'approved');
-  assert.ok(seen.some((request) => request.path === '/v1/graphs/g-stage/knowledge-bundle'));
+  assert.ok(seen.some((request) => request.path === `/v1/graphs/${graphId}/knowledge-bundle`));
   assert.ok(seen.some((request) => request.path === '/v1/proposals'));
   assert.ok(seen.some((request) => request.path === '/v1/proposals/proposal-1/review'));
   assert.ok(seen.filter((request) => request.authorization === `Bearer ${SECRET}`).length >= 1);
@@ -351,11 +403,13 @@ test('Stage A routes reject malformed and missing resources with clear errors [A
   assert.equal(missingChannel.status, 404);
   assert.match(missingChannel.body.error ?? '', /IM channel/i);
 
-  const badReview = await call<{ error?: string }>(`${root}/api/eakb/proposals/p1/review`, 'POST', { decision: 'maybe' });
+  const badReview = await call<{ error?: string }>(`${root}/api/eakb/proposals/p1/review`, 'POST', { decision: 'maybe' }, { admin: true, user: 'admin-a' });
   assert.equal(badReview.status, 400);
   assert.match(badReview.body.error ?? '', /approve or reject/i);
 
-  const badGraph = await call<{ error?: string }>(`${root}/api/context-graph/graphs/g-stage/merge`, 'POST', {});
+  const created = await call<{ channel: { id: string } }>(`${root}/api/im/channels`, 'POST', { kind: 'group', title: 'err' });
+  const graphId = channelContextGraphId(created.body.channel.id);
+  const badGraph = await call<{ error?: string }>(`${root}/api/context-graph/graphs/${graphId}/merge`, 'POST', {});
   assert.equal(badGraph.status, 400);
   assert.match(badGraph.body.error ?? '', /sourceGraphId/i);
 });
@@ -397,4 +451,281 @@ test('Stage A access policy separates anonymous, member, and admin operations [A
     );
     await enforceRouteAccess(route, { auth: admin, requireParam: () => 'missing' } as never);
   }
+});
+
+test('Stage A HTTP binds participant identity and rejects impersonation [AC:stage-a-im-context-kb-bridge#AC-9]', async (t) => {
+  const dir = createTempDir(t, 'stage-a-impersonate-');
+  const rt = runtime(dir);
+  const daemon = serve(routerFor(rt, {}));
+  const root = await listen(daemon);
+  t.after(async () => {
+    await close(daemon);
+    await rt.destroy();
+  });
+
+  const created = await call<{ channel: { id: string } }>(`${root}/api/im/channels`, 'POST', {
+    kind: 'group',
+    title: 'shared',
+    participantIds: ['user-b']
+  }, { user: 'user-a' });
+  assert.equal(created.status, 201);
+  const channelId = created.body.channel.id;
+
+  const receipt = await call(`${root}/api/im/channels/${channelId}/events`, 'POST', {
+    body: 'secret receipt',
+    visibility: 'private_receipt',
+    kind: 'task_receipt'
+  }, { user: 'user-b' });
+  assert.equal(receipt.status, 201);
+
+  const stolenEvents = await call<{ error?: string }>(
+    `${root}/api/im/channels/${channelId}/events?viewerParticipantId=user-b`,
+    'GET',
+    undefined,
+    { user: 'user-a' }
+  );
+  assert.equal(stolenEvents.status, 403);
+
+  const stolenContext = await call<{ error?: string }>(
+    `${root}/api/im/channels/${channelId}/context?participantId=user-b`,
+    'GET',
+    undefined,
+    { user: 'user-a' }
+  );
+  assert.equal(stolenContext.status, 403);
+
+  const stolenMemories = await call<{ error?: string }>(
+    `${root}/api/im/channels/${channelId}/memories?participantId=user-b`,
+    'GET',
+    undefined,
+    { user: 'user-a' }
+  );
+  assert.equal(stolenMemories.status, 403);
+
+  const stolenTriage = await call<{ error?: string }>(`${root}/api/im/triage?participantId=user-b`, 'GET', undefined, { user: 'user-a' });
+  assert.equal(stolenTriage.status, 403);
+
+  const stolenRead = await call<{ error?: string }>(
+    `${root}/api/im/channels/${channelId}/read`,
+    'POST',
+    { participantId: 'user-b', lastReadSeq: 1 },
+    { user: 'user-a' }
+  );
+  assert.equal(stolenRead.status, 403);
+
+  const stolenPost = await call<{ error?: string }>(
+    `${root}/api/im/channels/${channelId}/events`,
+    'POST',
+    { senderId: 'user-b', body: 'spoofed' },
+    { user: 'user-a' }
+  );
+  assert.equal(stolenPost.status, 403);
+
+  const ownEvents = await call<{ events: Array<{ visibility: string; senderId: string }> }>(
+    `${root}/api/im/channels/${channelId}/events?viewerParticipantId=user-b`,
+    'GET',
+    undefined,
+    { user: 'user-b' }
+  );
+  assert.equal(ownEvents.status, 200);
+  assert.equal(ownEvents.body.events.some((event) => event.visibility === 'private_receipt' && event.senderId === 'user-b'), true);
+});
+
+test('Stage A HTTP binds context graphs to the caller and always sends viewer scopes [AC:stage-a-im-context-kb-bridge#AC-10]', async (t) => {
+  const dir = createTempDir(t, 'stage-a-graph-acl-');
+  const rt = runtime(dir);
+  const seen: Array<{ path: string; search: string; body?: Record<string, unknown> }> = [];
+  const upstream = createServer(async (request, response) => {
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    const raw = Buffer.concat(chunks).toString('utf8');
+    seen.push({ path: url.pathname, search: url.search, body: raw ? JSON.parse(raw) as Record<string, unknown> : undefined });
+    response.setHeader('content-type', 'application/json');
+    response.end(JSON.stringify({ nodes: [] }));
+  });
+  const upstreamUrl = await listen(upstream);
+  const daemon = serve(routerFor(rt, { CONTEXT_GRAPH_URL: upstreamUrl, CONTEXT_GRAPH_TOKEN: SECRET }));
+  const root = await listen(daemon);
+  t.after(async () => {
+    await close(daemon);
+    await close(upstream);
+    await rt.destroy();
+  });
+
+  const created = await call<{ channel: { id: string } }>(`${root}/api/im/channels`, 'POST', { kind: 'group', title: 'graph-owner' }, { user: 'user-a' });
+  const graphId = channelContextGraphId(created.body.channel.id);
+
+  const own = await call<{ applied?: boolean }>(`${root}/api/context-graph/graphs/${graphId}/nodes`, 'GET', undefined, { user: 'user-a' });
+  assert.equal(own.status, 200);
+  const listed = seen.find((row) => row.path === `/v1/graphs/${graphId}/nodes`);
+  assert.ok(listed);
+  assert.match(listed.search, /viewerScopes=/);
+  assert.match(listed.search, /user%3Auser-a|user:user-a/);
+
+  const foreign = await call<{ error?: string }>(`${root}/api/context-graph/graphs/${graphId}/nodes`, 'GET', undefined, { user: 'user-b' });
+  assert.equal(foreign.status, 404);
+
+  const arbitrary = await call<{ error?: string }>(`${root}/api/context-graph/graphs/g-foreign/nodes`, 'GET', undefined, { user: 'user-a' });
+  assert.equal(arbitrary.status, 404);
+
+  const escalated = await call(`${root}/api/context-graph/graphs/${graphId}/nodes?viewerScopes=tenant:other,user:user-a`, 'GET', undefined, { user: 'user-a' });
+  assert.equal(escalated.status, 200);
+  const last = seen.filter((row) => row.path === `/v1/graphs/${graphId}/nodes`).at(-1);
+  assert.ok(last);
+  assert.equal(last.search.includes('tenant%3Aother') || last.search.includes('tenant:other'), false);
+});
+
+test('Stage A HTTP writes readable global and space shared memories [AC:stage-a-im-context-kb-bridge#AC-11]', async (t) => {
+  const dir = createTempDir(t, 'stage-a-memory-');
+  const rt = runtime(dir);
+  const daemon = serve(routerFor(rt, {}));
+  const root = await listen(daemon);
+  t.after(async () => {
+    await close(daemon);
+    await rt.destroy();
+  });
+
+  const created = await call<{ channel: { id: string } }>(`${root}/api/im/channels`, 'POST', {
+    kind: 'group',
+    title: 'space channel',
+    spaceId: 'space-1',
+    participantIds: ['user-b']
+  }, { user: 'user-a' });
+  const channelId = created.body.channel.id;
+
+  const globalWrite = await call<{ memory: { scopeKind: string; scopeId: string; principalId: string } }>(
+    `${root}/api/im/channels/${channelId}/memories`,
+    'PUT',
+    { scopeKind: 'global', key: 'g', value: 'global-value' },
+    { user: 'user-a' }
+  );
+  assert.equal(globalWrite.status, 200);
+  assert.equal(globalWrite.body.memory.scopeKind, 'global');
+  assert.equal(globalWrite.body.memory.scopeId, '');
+  assert.equal(globalWrite.body.memory.principalId, '*');
+
+  const spaceWrite = await call<{ memory: { scopeKind: string; scopeId: string } }>(
+    `${root}/api/im/channels/${channelId}/memories`,
+    'PUT',
+    { scopeKind: 'space', key: 's', value: 'space-value' },
+    { user: 'user-a' }
+  );
+  assert.equal(spaceWrite.status, 200);
+  assert.equal(spaceWrite.body.memory.scopeId, 'space-1');
+
+  const visible = await call<{ memories: Array<{ key: string; value: string }> }>(
+    `${root}/api/im/channels/${channelId}/memories`,
+    'GET',
+    undefined,
+    { user: 'user-b' }
+  );
+  assert.equal(visible.status, 200);
+  assert.equal(visible.body.memories.some((row) => row.key === 'g' && row.value === 'global-value'), true);
+  assert.equal(visible.body.memories.some((row) => row.key === 's' && row.value === 'space-value'), true);
+});
+
+test('Stage A authenticated HTTP isolates anonymous users and foreign members [AC:stage-a-im-context-kb-bridge#AC-8] [AC:stage-a-im-context-kb-bridge#AC-12]', async (t) => {
+  const dir = createTempDir(t, 'stage-a-http-rbac-');
+  const rt = runtime(dir);
+  const daemon = serve(routerFor(rt, {}));
+  const root = await listen(daemon);
+  t.after(async () => {
+    await close(daemon);
+    await rt.destroy();
+  });
+
+  const anonymous = await call<{ error?: string }>(`${root}/api/im/channels`, 'GET', undefined, { user: null });
+  assert.equal(anonymous.status, 401);
+
+  const created = await call<{ channel: { id: string } }>(`${root}/api/im/channels`, 'POST', { kind: 'dm', title: 'private' }, { user: 'user-a' });
+  assert.equal(created.status, 201);
+  const channelId = created.body.channel.id;
+
+  const foreignRead = await call<{ error?: string }>(`${root}/api/im/channels/${channelId}`, 'GET', undefined, { user: 'user-b' });
+  assert.equal(foreignRead.status === 403 || foreignRead.status === 404, true);
+
+  const foreignWrite = await call<{ error?: string }>(
+    `${root}/api/im/channels/${channelId}/events`,
+    'POST',
+    { body: 'intrude' },
+    { user: 'user-b' }
+  );
+  assert.equal(foreignWrite.status === 403 || foreignWrite.status === 404, true);
+
+  const memberSettings = await call<{ error?: string }>(`${root}/api/eakb/settings`, 'PATCH', { enabled: true }, { user: 'user-a' });
+  assert.equal(memberSettings.status, 403);
+
+  const adminSettings = await call(`${root}/api/eakb/settings`, 'PATCH', { enabled: true }, { user: 'admin-a', admin: true });
+  assert.equal(adminSettings.status, 200);
+});
+
+test('Stage A EAKB proposal list forwards numeric pagination [AC:stage-a-im-context-kb-bridge#AC-13]', async (t) => {
+  const dir = createTempDir(t, 'stage-a-page-');
+  const rt = runtime(dir);
+  const seen: string[] = [];
+  const upstream = createServer(async (request, response) => {
+    seen.push(request.url ?? '');
+    response.setHeader('content-type', 'application/json');
+    response.end(JSON.stringify({ proposals: [] }));
+  });
+  const upstreamUrl = await listen(upstream);
+  const daemon = serve(routerFor(rt, { EAKB_BASE_URL: upstreamUrl, EAKB_API_KEY: SECRET }));
+  const root = await listen(daemon);
+  t.after(async () => {
+    await close(daemon);
+    await close(upstream);
+    await rt.destroy();
+  });
+
+  const listed = await call<{ proposals: unknown[] }>(`${root}/api/eakb/proposals?limit=2&status=pending`);
+  assert.equal(listed.status, 200);
+  assert.equal(seen.some((path) => path.includes('limit=2')), true);
+});
+
+test('Stage A context graph failures use explicit HTTP statuses [AC:stage-a-im-context-kb-bridge#AC-14]', async (t) => {
+  const dir = createTempDir(t, 'stage-a-cg-status-');
+  const rt = runtime(dir);
+  const upstream = createServer(async (request, response) => {
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    if (request.method === 'GET' && url.pathname.endsWith('/nodes')) {
+      response.statusCode = 404;
+      response.end(JSON.stringify({ error: 'missing' }));
+      return;
+    }
+    if (request.method === 'POST' && url.pathname.endsWith('/nodes')) {
+      response.statusCode = 409;
+      response.end(JSON.stringify({ error: { code: 'CAS_CONFLICT', resourceKey: 'n1', actualHeadNodeId: 'n2', message: 'conflict' } }));
+      return;
+    }
+    response.statusCode = 500;
+    response.end(JSON.stringify({ error: 'boom' }));
+  });
+  const upstreamUrl = await listen(upstream);
+  const daemon = serve(routerFor(rt, { CONTEXT_GRAPH_URL: upstreamUrl, CONTEXT_GRAPH_TOKEN: SECRET }));
+  const root = await listen(daemon);
+  t.after(async () => {
+    await close(daemon);
+    await close(upstream);
+    await rt.destroy();
+  });
+
+  const created = await call<{ channel: { id: string } }>(`${root}/api/im/channels`, 'POST', { kind: 'group', title: 'status' });
+  const graphId = channelContextGraphId(created.body.channel.id);
+
+  const missing = await call<{ applied?: boolean; fallbackReason?: string }>(`${root}/api/context-graph/graphs/${graphId}/nodes`);
+  assert.equal(missing.status, 404);
+  assert.equal(missing.body.applied, false);
+
+  const conflict = await call<{ applied?: boolean; fallbackReason?: string }>(
+    `${root}/api/context-graph/graphs/${graphId}/nodes`,
+    'POST',
+    { kind: 'fact', content: 'conflict write' }
+  );
+  assert.equal(conflict.status, 409);
+  assert.equal(conflict.body.applied, false);
+  assert.equal(conflict.body.fallbackReason, 'cas_conflict');
+
+  const unbound = await call<{ error?: string }>(`${root}/api/context-graph/graphs/missing-graph/nodes`);
+  assert.equal(unbound.status, 404);
 });

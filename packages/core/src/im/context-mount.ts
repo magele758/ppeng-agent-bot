@@ -63,7 +63,7 @@ export function compileParticipantContextMount(
   const channelId = String(options.channelId);
   const participantId = String(options.participantId);
   const channel = service.getChannel(principalId, channelId);
-  const participant = service.assertActiveMember(channelId, participantId);
+  const participant = service.assertCanActAsParticipant(principalId, channelId, participantId);
   if (!participant.active) throw new AuthorizationError('IM participant is not active');
   const limit = Math.min(500, Math.max(1, Math.floor(options.recentLimit ?? 20)));
   const events = service.listEvents(principalId, channelId, { limit, viewerParticipantId: participantId });

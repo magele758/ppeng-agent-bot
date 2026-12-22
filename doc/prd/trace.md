@@ -4601,6 +4601,16 @@ Slack Events 入站按线程唤醒例行任务
 
 - `packages/core/test/software-egress-reserved-tools.test.js`
 
+### stage-a-im-context-kb-bridge
+
+阶段 A：统一 IM、上下文图 v0.3 与企业知识库提案闭环
+
+- `apps/daemon/test/stage-a-im-cg-eakb-routes.test.ts`
+- `packages/capability-gateway/test/feishu-anti-echo.test.js`
+- `packages/core/test/context-graph-v03-client.test.js`
+- `packages/core/test/eakb-knowledge-pr-bridge.test.js`
+- `packages/core/test/im-fabric.test.js`
+
 ### startup-invariants-compact
 
 启动时校验压缩策略、稳定前缀与重复守卫

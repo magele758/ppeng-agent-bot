@@ -424,3 +424,19 @@ test('EAKB client and distill bridge fail open when disabled or the bundle is em
   assert.equal(empty.applied, false);
   assert.equal(empty.fallbackReason, 'empty_bundle');
 });
+
+test('EAKB list proposals keeps numeric-string limit query params [AC:stage-a-im-context-kb-bridge#AC-13]', async (t) => {
+  const stub = await startEakbStub(t, (request, response) => {
+    if (request.method === 'GET' && request.path?.startsWith('/v1/proposals')) {
+      json(response, 200, { proposals: [sampleProposal()] });
+      return;
+    }
+    json(response, 404, { code: 'not_found', message: 'resource not found' });
+  });
+
+  const listed = await listEakbProposals({ limit: '2' }, { env: stub.env });
+  assert.equal(listed.ok, true);
+  const listReq = stub.requests.find((row) => row.method === 'GET' && row.path?.startsWith('/v1/proposals'));
+  assert.ok(listReq);
+  assert.equal(queryOf(listReq.path).get('limit'), '2');
+});

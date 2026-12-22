@@ -1,10 +1,11 @@
 id: stage-a-im-context-kb-bridge
 title: 阶段 A：统一 IM、上下文图 v0.3 与企业知识库提案闭环
-status: approved
+status: implemented
 requirement: |
   Finalize Stage A integration in ppeng-agent-core on top of the merged core IM fabric, Context Graph v0.3 client, EAKB Knowledge PR bridge, and Feishu anti-echo hardening. Re-export all new modules from packages/core/src/index.ts, author acceptance/stage-a-im-context-kb-bridge.yaml, wire apps/daemon HTTP routes + access policies, and prove the end-to-end closed loop with tests.
 notes: |
   assumedApproval: standing-order-2026-10-22
+  QA follow-up: bind participant identity, graph ACL, shared-memory scopes, authenticated HTTP isolation, proposal pagination, and Context Graph error statuses.
 criteria:
   - id: AC-1
     given: 人、Bot 与 Agent 使用同一套会话频道（私聊、群聊、论坛话题、楼中楼）
@@ -38,3 +39,27 @@ criteria:
     given: 控制台启用了访问控制
     when: 未登录者、无关的普通用户或管理员分别调用会话频道、上下文图与知识库接口
     then: 未登录被拒绝；普通用户读写不到他人的频道与会话，也不能修改全局设置或评审提案；管理员可以；任何响应都不含密钥
+  - id: AC-9
+    given: 同一频道里有多名成员，且各自有私有回执、上下文和待办
+    when: 一名成员在请求里填写另一名成员的身份去读回执、上下文、待办或改已读位置
+    then: 请求被拒绝；成员只能以自己的身份查看和更新这些内容
+  - id: AC-10
+    given: 用户已登录，上下文图分别属于自己的会话或频道，以及其他人的会话或频道
+    when: 该用户直接按图编号读取或写入上下文图，并且可以不传访问范围
+    then: 只能访问自己的图；未传范围时仍按本人权限过滤；别人的图按不存在处理
+  - id: AC-11
+    given: 用户已登录并进入一个带空间的频道
+    when: 通过频道记忆接口写入全局或空间共享记忆，且不把范围编号填成频道编号
+    then: 共享记忆能被该频道成员按可见范围读回；全局记忆不会因为缺省范围编号而丢失
+  - id: AC-12
+    given: 控制台启用了访问控制
+    when: 未登录请求或另一名普通用户直接走 HTTP 调用频道、上下文图和知识库接口
+    then: 未登录得到未授权；另一名用户读不到也写不进前者的频道；管理员仍可改设置和评审提案
+  - id: AC-13
+    given: 企业知识库已配置，提案列表支持按条数分页
+    when: 用户通过 HTTP 查询提案列表并带上条数上限
+    then: 上游收到同样的条数上限，列表不会因为参数类型被丢掉
+  - id: AC-14
+    given: 上下文图服务已配置
+    when: 用户访问不存在的图，或写入发生冲突、上游失败
+    then: 接口返回明确的失败状态，而不是成功状态配上未生效标记

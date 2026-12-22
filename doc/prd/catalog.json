@@ -1,8 +1,8 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 543,
-    "approved": 4,
+    "implemented": 544,
+    "approved": 3,
     "draft": 13,
     "retired": 6
   },
@@ -3515,6 +3515,13 @@
       "file": "acceptance/software-egress-reserved-tools.yaml"
     },
     {
+      "id": "stage-a-im-context-kb-bridge",
+      "title": "阶段 A：统一 IM、上下文图 v0.3 与企业知识库提案闭环",
+      "requirement": "Finalize Stage A integration in ppeng-agent-core on top of the merged core IM fabric, Context Graph v0.3 client, EAKB Knowledge PR bridge, and Feishu anti-echo hardening. Re-export all new modules from packages/core/src/index.ts, author acceptance/stage-a-im-context-kb-bridge.yaml, wire apps/daemon HTTP routes + access policies, and prove the end-to-end closed loop with tests.",
+      "verificationStage": "software",
+      "file": "acceptance/stage-a-im-context-kb-bridge.yaml"
+    },
+    {
       "id": "startup-invariants-compact",
       "title": "启动时校验压缩策略、稳定前缀与重复守卫",
       "requirement": "Feature (minimal mergeable slice OK): Startup invariants for compact + stable prefix + repeatGuard (align with Grok改造 / ppeng-side concepts similar to ain #297; implement on ppeng only).\n\nContext: compact settings in apps/daemon/src/routes/compact.ts + core compact settings helpers; stablePrefix / stablePrefixHash in packages/core/src/model/prompt-builder.ts and turn/kernel.ts (doc/PROMPT_CACHE.md); repeatGuard in packages/agent-loop/src/recovery/repeat-guard.ts and loop_settings (default weak).\n\nRequired outcomes:\n1) On daemon/runtime startup (or first loop assembly), assert/normalize invariants:\n   - compact settings parse to a valid effective policy (keep_recent/after_any_assistant/after_text_assistant) with sane keepRecent bounds; persisted UI settings preferred over defaults; no new RAW_AGENT_* switches.\n   - stable prefix builder produces a non-empty identity+repo stable segment; stablePrefixHash is computed consistently for turn_start diagnostics.\n   - repeatGuard resolves to weak|all|off (default weak) from loop_settings before the first tool round; invalid values fall back safely.\n2) Fail closed or log+repair clearly if invariants are violated; do not silently run with undefined compact/prefix/guard state.\n3) Unit tests for startup/invariant helpers (core and/or agent-loop). Keep slice small and mergeable.\n4) No ain work. Avoid colliding #302-305. No force-push. Protect main.\n5) Author magele758; every commit trailer Machine: 4090. Final acceptance by lei pending.",
@@ -3833,14 +3840,6 @@
       "requirement": "继续推进第四阶段，结合第三阶段的结果和当前缺口，把实际环境部署、真实项目接入、持续运行和发布就绪验收的范围、需要补齐的能力及验收标准写出来给我确认。",
       "verificationStage": "deployment",
       "file": "acceptance/multi-machine-production-readiness.yaml"
-    },
-    {
-      "id": "stage-a-im-context-kb-bridge",
-      "title": "阶段 A：统一 IM、上下文图 v0.3 与企业知识库提案闭环",
-      "status": "approved",
-      "requirement": "Finalize Stage A integration in ppeng-agent-core on top of the merged core IM fabric, Context Graph v0.3 client, EAKB Knowledge PR bridge, and Feishu anti-echo hardening. Re-export all new modules from packages/core/src/index.ts, author acceptance/stage-a-im-context-kb-bridge.yaml, wire apps/daemon HTTP routes + access policies, and prove the end-to-end closed loop with tests.",
-      "verificationStage": "software",
-      "file": "acceptance/stage-a-im-context-kb-bridge.yaml"
     },
     {
       "id": "bot-communication-contract",

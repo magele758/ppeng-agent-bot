@@ -259,6 +259,12 @@ export class ImChannelService {
     if (expectedEpoch !== undefined && p.membershipEpoch !== expectedEpoch) throw new ConflictError('MEMBERSHIP_EPOCH_MISMATCH');
     return p;
   }
+  assertCanActAsParticipant(principalId: string, channelId: string, participantId: string): ImParticipantRecord {
+    this.assertCanAccess(principalId, channelId);
+    const target = this.assertActiveMember(channelId, participantId);
+    if (principalId === participantId || this.canManage(principalId, channelId)) return target;
+    throw new AuthorizationError('IM participant identity required');
+  }
 
   createChannel(principalOrInput: string | (ImChannelCreateInput & { principalId?: string }), maybeInput?: ImChannelCreateInput): ImChannelRecord {
     const principalId = typeof principalOrInput === 'string' ? cleanId(principalOrInput, 'principalId') : cleanId(principalOrInput.principalId, 'principalId');
@@ -375,7 +381,7 @@ export class ImChannelService {
 
   listEvents(principalId: string, channelId: string, options: { afterSeq?: number; beforeSeq?: number; limit?: number; viewerParticipantId?: string } = {}): ImEventRecord[] {
     this.assertCanAccess(principalId, channelId);
-    if (options.viewerParticipantId) this.assertActiveMember(channelId, options.viewerParticipantId);
+    if (options.viewerParticipantId) this.assertCanActAsParticipant(principalId, channelId, options.viewerParticipantId);
     const limit = Math.min(500, Math.max(1, finiteInt(options.limit, 100)));
     const clauses = ['channel_id=?', 'seq>?'];
     const args: Array<string | number | null> = [channelId, options.afterSeq ?? 0];
@@ -390,6 +396,7 @@ export class ImChannelService {
 
   markRead(principalId: string, channelId: string, participantId: string, lastReadSeq: number): ImParticipantRecord {
     this.assertCanAccess(principalId, channelId);
+    if (principalId !== participantId) throw new AuthorizationError('IM participant identity required');
     const p = this.assertActiveMember(channelId, participantId);
     const next = Math.max(p.lastReadSeq, Math.max(0, Math.floor(lastReadSeq)));
     this.db.prepare('UPDATE im_participants SET last_read_seq=?,updated_at=? WHERE channel_id=? AND participant_id=?').run(next, nowIso(), channelId, participantId);
@@ -398,10 +405,14 @@ export class ImChannelService {
 
   listTriage(principalId: string, participantId: string): ImTriageItem[] {
     const channels = this.listChannels(principalId);
+    const impersonating = participantId !== principalId;
     const out: ImTriageItem[] = [];
+    let managedActive = false;
     for (const channel of channels) {
+      if (impersonating && !this.canManage(principalId, channel.id)) continue;
       const p = this.participant(channel.id, participantId);
       if (!p?.active) continue;
+      if (impersonating) managedActive = true;
       const events = this.listEvents(principalId, channel.id, { afterSeq: p.lastReadSeq, limit: 500 });
       for (const event of events) {
         let priority = 100;
@@ -413,16 +424,20 @@ export class ImChannelService {
         out.push({ channelId: channel.id, event, participantId, priority, reason });
       }
     }
+    if (impersonating && !managedActive) throw new AuthorizationError('IM participant identity required');
     return out.sort((a, b) => b.priority - a.priority || a.event.createdAt.localeCompare(b.event.createdAt) || a.event.seq - b.event.seq);
   }
 
   upsertSharedMemory(principalIdOrInput: string | ImSharedMemoryInput, maybeInput?: ImSharedMemoryInput): ImSharedMemoryRecord {
-    const principalId = typeof principalIdOrInput === 'string' ? cleanId(principalIdOrInput, 'principalId') : cleanId(principalIdOrInput.principalId, 'principalId');
+    const callerId = typeof principalIdOrInput === 'string' ? cleanId(principalIdOrInput, 'principalId') : cleanId(principalIdOrInput.principalId, 'principalId');
     const input = (typeof principalIdOrInput === 'string' ? maybeInput : principalIdOrInput);
     if (!input) throw new ValidationError('shared memory input is required');
     if (!MEMORY_SCOPES.has(input.scopeKind)) throw new ValidationError('Invalid shared memory scope');
+    const requestedPrincipal = typeof input.principalId === 'string' ? input.principalId.trim() : '';
+    const principalId = requestedPrincipal || callerId;
+    if (principalId !== callerId && principalId !== '*') throw new AuthorizationError('IM shared memory principal required');
     const scopeId = input.scopeId ?? '';
-    const authorId = input.authorId ?? principalId;
+    const authorId = input.authorId ?? callerId;
     if (input.sourceChannelId) {
       const source = this.channel(input.sourceChannelId);
       if (source.ownerId !== authorId) this.assertActiveMember(source.id, authorId);
@@ -442,7 +457,7 @@ export class ImChannelService {
 
   listVisibleMemories(principalId: string, participantId: string, channelId: string): ImSharedMemoryRecord[] {
     this.assertCanAccess(principalId, channelId);
-    this.assertActiveMember(channelId, participantId);
+    this.assertCanActAsParticipant(principalId, channelId, participantId);
     const channel = this.channel(channelId);
     const activeOnChannel = (id: string): boolean => {
       const target = this.channel(id);
