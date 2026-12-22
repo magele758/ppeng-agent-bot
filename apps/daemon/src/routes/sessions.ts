@@ -30,6 +30,7 @@ import {
   retrieveSessionToolResult,
   shiftPermissionMode,
   stampOwnerMetadata,
+  stripClientContextGraphMetadata,
   storedToolResultToJson,
   ValidationError,
   normalizeContextSources,
@@ -117,6 +118,7 @@ function sessionMetadataFromBody(
       ? { ...(body.metadata as Record<string, unknown>) }
       : {};
   guardBotTaggedMetadata(runtime, auth, extra);
+  stripClientContextGraphMetadata(extra);
   if (Array.isArray(body.enabledOptionalToolGroups)) {
     extra.enabledOptionalToolGroups = body.enabledOptionalToolGroups.map(String).filter(Boolean);
   }

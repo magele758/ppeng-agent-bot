@@ -100,6 +100,159 @@ export interface IngestAndCompileSessionArtifactsInput {
   signal?: AbortSignal;
   maxOutputChars?: number;
   timeoutMs?: number;
+  viewerScopes?: readonly string[];
+  asOfValidTime?: string;
+  asOfRecordedTime?: string;
+}
+
+export const CONTEXT_GRAPH_NODE_KINDS = [
+  'system',
+  'goal',
+  'constraint',
+  'decision',
+  'task_frame',
+  'artifact',
+  'fact',
+  'observation',
+  'summary'
+] as const;
+
+export type ContextGraphNodeKind = (typeof CONTEXT_GRAPH_NODE_KINDS)[number];
+
+export const CONTEXT_GRAPH_TIERS = [
+  'pinned_prefix',
+  'stable_frame',
+  'working_subgraph',
+  'ephemeral_leaf'
+] as const;
+
+export type ContextGraphTier = (typeof CONTEXT_GRAPH_TIERS)[number];
+
+export const CONTEXT_GRAPH_NODE_STATUSES = [
+  'active',
+  'superseded',
+  'retracted'
+] as const;
+
+export type ContextGraphNodeStatus = (typeof CONTEXT_GRAPH_NODE_STATUSES)[number];
+
+export const CONTEXT_GRAPH_NODE_AUTHORITIES = [
+  'human_pinned',
+  'kb_verified',
+  'agent_proposal'
+] as const;
+
+export type ContextGraphNodeAuthority = (typeof CONTEXT_GRAPH_NODE_AUTHORITIES)[number];
+
+export const CONTEXT_GRAPH_EVIDENCE_REF_KINDS = [
+  'eakb_span',
+  'im_event',
+  'file',
+  'url'
+] as const;
+
+export type ContextGraphEvidenceRefKind = (typeof CONTEXT_GRAPH_EVIDENCE_REF_KINDS)[number];
+
+export const CONTEXT_GRAPH_EDGE_KINDS = [
+  'depends_on',
+  'supersedes',
+  'summarizes',
+  'elaborates',
+  'scoped_to',
+  'conflicts_with'
+] as const;
+
+export type ContextGraphEdgeKind = (typeof CONTEXT_GRAPH_EDGE_KINDS)[number];
+
+export type ContextGraphCasConflictPolicy = 'fork_conflict' | 'reject';
+export type ContextGraphMessageRole = 'system' | 'user' | 'assistant' | 'tool';
+export type ContextGraphCompileFormat = 'both' | 'messages' | 'prompt' | 'xml' | 'compact_markdown';
+
+export interface ContextGraphEvidenceRef {
+  kind: ContextGraphEvidenceRefKind;
+  ref: string;
+  digest?: string;
+  label?: string;
+}
+
+export interface ContextGraphNode {
+  id: string;
+  graphId: string;
+  seq: number;
+  turn: number;
+  kind: ContextGraphNodeKind;
+  role: ContextGraphMessageRole;
+  scope: string;
+  tier: ContextGraphTier;
+  content: string;
+  summary: string;
+  stub: string;
+  tokens?: number;
+  summaryTokens?: number;
+  stubTokens?: number;
+  salience: number;
+  status: ContextGraphNodeStatus;
+  resourceKey: string | null;
+  version: number;
+  supersededBy: string | null;
+  metadata: Record<string, unknown>;
+  authorId: string | null;
+  authority: ContextGraphNodeAuthority;
+  aclScopes: string[];
+  validFrom: string;
+  validTo: string | null;
+  recordedAt: string;
+  invalidatedAt: string | null;
+  evidenceRefs: ContextGraphEvidenceRef[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ContextGraphExpandedNode {
+  nodeId: string;
+  content: string;
+  version: number;
+  status: ContextGraphNodeStatus;
+  resourceKey: string | null;
+}
+
+export interface ContextGraphEdge {
+  id: string;
+  graphId: string;
+  sourceId: string;
+  targetId: string;
+  kind: ContextGraphEdgeKind;
+  weight: number;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface ContextGraphCasConflictDetail {
+  code: 'CAS_CONFLICT';
+  message?: string;
+  resourceKey: string;
+  actualHeadNodeId: string;
+  expectedParentNodeId?: string;
+}
+
+export interface ContextGraphConflictWarning {
+  edgeId: string;
+  sourceNodeId: string;
+  targetNodeId: string;
+  sourceExcerpt: string;
+  targetExcerpt: string;
+  includedInContext: boolean;
+}
+
+export interface ContextGraphCompileDiagnostics {
+  totalGraphNodes?: number;
+  activeCandidates?: number;
+  supersededOccluded?: number;
+  retractedPruned?: number;
+  closureAdditions?: number;
+  compressionRatioVsFullLinear?: number;
+  aclFilteredCount?: number;
+  temporalFilteredCount?: number;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -529,9 +682,11 @@ export function applyPrunedEventsToMessages(
   });
 }
 
+const MAX_ERROR_BODY_BYTES = 64 * 1024;
+
 type HttpResult<T> =
   | { ok: true; statusCode: number; body: T }
-  | { ok: false; statusCode?: number; reason: string };
+  | { ok: false; statusCode?: number; reason: string; errorBody?: Record<string, unknown> };
 
 type HttpJsonResult = HttpResult<Record<string, unknown>>;
 
@@ -617,12 +772,14 @@ function buildPostHeaders(
   return headers;
 }
 
-function postJson(
+function sendJsonRequest(
   config: ResolvedContextGraphConfig,
+  method: 'POST' | 'PATCH',
   path: string,
   payload: unknown,
   timeoutMs: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  readErrorBody = false
 ): Promise<HttpJsonResult> {
   if (signal?.aborted) return Promise.resolve({ ok: false, reason: 'aborted' });
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
@@ -634,12 +791,35 @@ function postJson(
   }
 
   return requestContextGraph(config, path, {
-    method: 'POST',
+    method,
     headers: buildPostHeaders(encoded.body.length, config.token, encoded.contentEncoding),
     body: encoded.body,
     timeoutMs,
-    signal
+    signal,
+    readErrorBody
   }, parseJsonObjectResponse);
+}
+
+function postJson(
+  config: ResolvedContextGraphConfig,
+  path: string,
+  payload: unknown,
+  timeoutMs: number,
+  signal?: AbortSignal,
+  readErrorBody = false
+): Promise<HttpJsonResult> {
+  return sendJsonRequest(config, 'POST', path, payload, timeoutMs, signal, readErrorBody);
+}
+
+function patchJson(
+  config: ResolvedContextGraphConfig,
+  path: string,
+  payload: unknown,
+  timeoutMs: number,
+  signal?: AbortSignal,
+  readErrorBody = false
+): Promise<HttpJsonResult> {
+  return sendJsonRequest(config, 'PATCH', path, payload, timeoutMs, signal, readErrorBody);
 }
 
 function buildGetHeaders(accept: string, token?: string): Record<string, string> {
@@ -674,19 +854,72 @@ function getText(
   }, (chunks, statusCode) => ({ ok: true, statusCode, body: Buffer.concat(chunks).toString('utf8') }));
 }
 
+function parseErrorJsonChunks(chunks: Buffer[]): Record<string, unknown> | undefined {
+  const rawText = Buffer.concat(chunks).toString('utf8').trim();
+  if (!rawText) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(rawText);
+    return isPlainObject(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function readBoundedErrorResponse(
+  req: { destroy(): void },
+  res: IncomingMessage,
+  statusCode: number,
+  maxBytes: number,
+  finish: (result: HttpResult<never>) => void
+): void {
+  const limit = Math.min(maxBytes, MAX_ERROR_BODY_BYTES);
+  if (exceedsDeclaredContentLength(res, limit)) {
+    res.destroy();
+    req.destroy();
+    finish({ ok: false, statusCode, reason: `http_${statusCode}` });
+    return;
+  }
+  const chunks: Buffer[] = [];
+  let total = 0;
+  let overflow = false;
+  res.on('data', (chunk: Buffer | string) => {
+    if (overflow) return;
+    const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
+    total += buf.length;
+    if (total > limit) {
+      overflow = true;
+      chunks.length = 0;
+      res.destroy();
+      req.destroy();
+      finish({ ok: false, statusCode, reason: `http_${statusCode}` });
+      return;
+    }
+    chunks.push(buf);
+  });
+  res.on('end', () => {
+    if (overflow) return;
+    const errorBody = parseErrorJsonChunks(chunks);
+    finish({ ok: false, statusCode, reason: `http_${statusCode}`, ...(errorBody ? { errorBody } : {}) });
+  });
+  res.on('close', () => {
+    finish({ ok: false, statusCode, reason: `http_${statusCode}` });
+  });
+}
+
 function requestContextGraph<T>(
   config: ResolvedContextGraphConfig,
   path: string,
   options: {
-    method: 'GET' | 'POST';
+    method: 'GET' | 'POST' | 'PATCH';
     headers: Record<string, string>;
     body?: Buffer;
     timeoutMs: number;
     signal?: AbortSignal;
+    readErrorBody?: boolean;
   },
   parseResponse: (chunks: Buffer[], statusCode: number) => HttpResult<T>
 ): Promise<HttpResult<T>> {
-  const { method, headers, body, timeoutMs, signal } = options;
+  const { method, headers, body, timeoutMs, signal, readErrorBody } = options;
   if (signal?.aborted) return Promise.resolve({ ok: false, reason: 'aborted' });
 
   const targetUrl = new URL(path.replace(/^\/+/, ''), `${config.baseUrl.replace(/\/+$/, '')}/`);
@@ -723,8 +956,12 @@ function requestContextGraph<T>(
       const statusCode = res.statusCode ?? 0;
       res.on('error', (err) => finish({ ok: false, statusCode, reason: safeNetworkReason(err) }));
       if (statusCode < 200 || statusCode >= 300) {
-        res.resume();
-        finish({ ok: false, statusCode, reason: `http_${statusCode}` });
+        if (readErrorBody) {
+          readBoundedErrorResponse(req, res, statusCode, config.maxResponseBytes, finish);
+        } else {
+          res.resume();
+          finish({ ok: false, statusCode, reason: `http_${statusCode}` });
+        }
         return;
       }
       if (exceedsDeclaredContentLength(res, config.maxResponseBytes)) {
@@ -909,14 +1146,56 @@ function parseIngestResponse(
   };
 }
 
+function normalizeScopeList(scopes: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of scopes) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+function appendViewerScopesQuery(
+  path: string,
+  viewerScopes: readonly string[] | undefined
+): string {
+  if (viewerScopes === undefined) return path;
+  const normalized = normalizeScopeList(viewerScopes);
+  const encoded = normalized.map(encodeURIComponent).join(',');
+  const sep = path.includes('?') ? '&' : '?';
+  return `${path}${sep}viewerScopes=${encoded}`;
+}
+
+function trimOptionalNonEmpty(value: string | undefined): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
 function buildIngestRequestBody(
   events: readonly ContextGraphToolEvent[],
-  maxOutputChars?: number
+  maxOutputChars?: number,
+  v03?: {
+    viewerScopes?: readonly string[];
+    asOfValidTime?: string;
+    asOfRecordedTime?: string;
+  }
 ): Record<string, unknown> {
   const compileOptions: Record<string, unknown> = { format: 'compact_markdown' };
   if (typeof maxOutputChars === 'number' && Number.isFinite(maxOutputChars) && maxOutputChars > 0) {
     compileOptions.maxOutputChars = Math.floor(maxOutputChars);
   }
+  if (v03?.viewerScopes !== undefined) {
+    compileOptions.viewerScopes = normalizeScopeList(v03.viewerScopes);
+  }
+  const asOfValidTime = trimOptionalNonEmpty(v03?.asOfValidTime);
+  if (asOfValidTime) compileOptions.asOfValidTime = asOfValidTime;
+  const asOfRecordedTime = trimOptionalNonEmpty(v03?.asOfRecordedTime);
+  if (asOfRecordedTime) compileOptions.asOfRecordedTime = asOfRecordedTime;
   return {
     events,
     autoCreate: true,
@@ -985,7 +1264,11 @@ export async function ingestAndCompileSessionArtifacts(
 
   try {
     const graphId = sessionContextGraphId(input.sessionId);
-    const requestBody = buildIngestRequestBody(events, input.maxOutputChars);
+    const requestBody = buildIngestRequestBody(events, input.maxOutputChars, {
+      viewerScopes: input.viewerScopes,
+      asOfValidTime: input.asOfValidTime,
+      asOfRecordedTime: input.asOfRecordedTime
+    });
     const res = await postIngestWithAutoCreate(config, graphId, requestBody, deadlineMs, input.signal);
     if (!res.ok) {
       return { applied: false, fallbackReason: res.reason, durationMs: elapsed() };
@@ -1045,6 +1328,8 @@ export interface ContextGraphCompileApplied {
   graphId: string;
   promptText: string;
   durationMs: number;
+  diagnostics?: ContextGraphCompileDiagnostics;
+  conflicts?: ContextGraphConflictWarning[];
   fallbackReason?: undefined;
 }
 
@@ -1054,6 +1339,8 @@ export interface ContextGraphCompileFallback {
   durationMs: number;
   graphId?: undefined;
   promptText?: undefined;
+  diagnostics?: undefined;
+  conflicts?: undefined;
 }
 
 export type ContextGraphCompileOutcome =
@@ -1065,6 +1352,12 @@ export interface CompileGraphContextInput {
   focusQuery?: string;
   activeScope?: string;
   maxOutputChars?: number;
+  format?: ContextGraphCompileFormat;
+  maxTokens?: number;
+  recordCacheState?: boolean;
+  viewerScopes?: readonly string[];
+  asOfValidTime?: string;
+  asOfRecordedTime?: string;
   env?: NodeJS.ProcessEnv | Record<string, string | undefined>;
   signal?: AbortSignal;
   timeoutMs?: number;
@@ -1112,6 +1405,11 @@ export interface ContextGraphPreview {
 /** Deterministic URL-safe graph ID for a bot room (`room_<24 hex chars>`). */
 export function roomContextGraphId(roomId: string): string {
   return `room_${createHash('sha256').update(roomId).digest('hex').slice(0, 24)}`;
+}
+
+/** Deterministic URL-safe graph ID for a unified IM/BBS channel (`ch_<24 hex chars>`). */
+export function channelContextGraphId(channelId: string): string {
+  return `ch_${createHash('sha256').update(channelId).digest('hex').slice(0, 24)}`;
 }
 
 function requireAcceptedJson(response: HttpJsonResult): HttpJsonResult {
@@ -1167,6 +1465,83 @@ export async function ingestSessionArtifactsOnly(
   }
 }
 
+function parseCompileDiagnostics(raw: unknown): ContextGraphCompileDiagnostics | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const out: ContextGraphCompileDiagnostics = {};
+  const keys = [
+    'totalGraphNodes',
+    'activeCandidates',
+    'supersededOccluded',
+    'retractedPruned',
+    'closureAdditions',
+    'compressionRatioVsFullLinear',
+    'aclFilteredCount',
+    'temporalFilteredCount'
+  ] as const;
+  let found = false;
+  for (const key of keys) {
+    const num = readFiniteNumber(raw, key);
+    if (num !== undefined) {
+      out[key] = num;
+      found = true;
+    }
+  }
+  return found ? out : undefined;
+}
+
+function parseConflictWarning(raw: unknown, token?: string): ContextGraphConflictWarning | null {
+  if (!isPlainObject(raw)) return null;
+  if (
+    typeof raw.edgeId !== 'string' ||
+    typeof raw.sourceNodeId !== 'string' ||
+    typeof raw.targetNodeId !== 'string'
+  ) {
+    return null;
+  }
+  return {
+    edgeId: redactPreviewToken(raw.edgeId, token),
+    sourceNodeId: redactPreviewToken(raw.sourceNodeId, token),
+    targetNodeId: redactPreviewToken(raw.targetNodeId, token),
+    sourceExcerpt: typeof raw.sourceExcerpt === 'string' ? redactPreviewToken(raw.sourceExcerpt, token) : '',
+    targetExcerpt: typeof raw.targetExcerpt === 'string' ? redactPreviewToken(raw.targetExcerpt, token) : '',
+    includedInContext: raw.includedInContext === true
+  };
+}
+
+function parseCompileConflicts(raw: unknown, token?: string): ContextGraphConflictWarning[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: ContextGraphConflictWarning[] = [];
+  for (const item of raw) {
+    const parsed = parseConflictWarning(item, token);
+    if (parsed) out.push(parsed);
+  }
+  return out;
+}
+
+function optionalPositiveInt(value: number | undefined, min = 1): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= min ? Math.floor(value) : undefined;
+}
+
+function buildCompileRequestBody(input: CompileGraphContextInput): Record<string, unknown> {
+  const focusQuery = trimOptionalNonEmpty(input.focusQuery);
+  const activeScope = trimOptionalNonEmpty(input.activeScope);
+  const asOfValidTime = trimOptionalNonEmpty(input.asOfValidTime);
+  const asOfRecordedTime = trimOptionalNonEmpty(input.asOfRecordedTime);
+  const maxOutputChars = optionalPositiveInt(input.maxOutputChars, 1);
+  const maxTokens = optionalPositiveInt(input.maxTokens, 64);
+  return {
+    format: input.format ?? 'compact_markdown',
+    ...(focusQuery ? { focusQuery: focusQuery.slice(0, 600) } : {}),
+    ...(activeScope ? { activeScope } : {}),
+    ...(maxOutputChars !== undefined ? { maxOutputChars } : {}),
+    ...(maxTokens !== undefined ? { maxTokens } : {}),
+    ...(typeof input.recordCacheState === 'boolean' ? { recordCacheState: input.recordCacheState } : {}),
+    ...(input.viewerScopes !== undefined ? { viewerScopes: normalizeScopeList(input.viewerScopes) } : {}),
+    ...(asOfValidTime ? { asOfValidTime } : {}),
+    ...(asOfRecordedTime ? { asOfRecordedTime } : {})
+  };
+}
+
 export async function compileGraphContext(
   input: CompileGraphContextInput
 ): Promise<ContextGraphCompileOutcome | null> {
@@ -1176,17 +1551,7 @@ export async function compileGraphContext(
   const startedAt = Date.now();
   const elapsed = (): number => Math.max(0, Date.now() - startedAt);
   try {
-    const focusQuery = input.focusQuery?.trim();
-    const activeScope = input.activeScope?.trim();
-    const maxOutputChars = input.maxOutputChars;
-    const body = {
-      format: 'compact_markdown',
-      ...(focusQuery ? { focusQuery: focusQuery.slice(0, 600) } : {}),
-      ...(activeScope ? { activeScope } : {}),
-      ...(typeof maxOutputChars === 'number' && Number.isFinite(maxOutputChars) && maxOutputChars > 0
-        ? { maxOutputChars: Math.floor(maxOutputChars) }
-        : {})
-    };
+    const body = buildCompileRequestBody(input);
     const response = requireAcceptedJson(await postJson(
       config, `/v1/graphs/${encodeURIComponent(input.graphId)}/compile`, body, config.timeoutMs, input.signal
     ));
@@ -1194,14 +1559,23 @@ export async function compileGraphContext(
       const fallbackReason = response.statusCode === 404 ? 'graph_not_found' : response.reason;
       return { applied: false, fallbackReason, durationMs: elapsed() };
     }
-    const { body: result } = response;
-    const promptText = typeof result.promptText === 'string'
-      ? result.promptText
-      : plainObjectOrUndefined(result.data)?.promptText;
+    const payload = typeof response.body.promptText === 'string'
+      ? response.body
+      : plainObjectOrUndefined(response.body.data) ?? response.body;
+    const promptText = payload.promptText;
     if (typeof promptText !== 'string') {
       return { applied: false, fallbackReason: 'invalid_response', durationMs: elapsed() };
     }
-    return { applied: true, graphId: input.graphId, promptText, durationMs: elapsed() };
+    const diagnostics = parseCompileDiagnostics(payload.diagnostics);
+    const conflicts = parseCompileConflicts(payload.conflicts, config.token);
+    return {
+      applied: true,
+      graphId: input.graphId,
+      promptText: redactPreviewToken(promptText, config.token),
+      durationMs: elapsed(),
+      ...(diagnostics ? { diagnostics } : {}),
+      ...(conflicts ? { conflicts } : {})
+    };
   } catch {
     return { applied: false, fallbackReason: 'unexpected_error', durationMs: elapsed() };
   }
@@ -1293,8 +1667,12 @@ export async function fetchGraphPreview(
   input: {
     graphId: string;
     includeMermaid?: boolean;
+    allowUnscopedMermaid?: boolean;
     includeCompiled?: boolean;
     maxOutputChars?: number;
+    viewerScopes?: readonly string[];
+    asOfValidTime?: string;
+    asOfRecordedTime?: string;
     env?: NodeJS.ProcessEnv | Record<string, string | undefined>;
     signal?: AbortSignal;
     timeoutMs?: number;
@@ -1314,7 +1692,8 @@ export async function fetchGraphPreview(
 
   try {
     const graphPath = `/v1/graphs/${encodeURIComponent(input.graphId)}`;
-    const response = requireAcceptedJson(await getJson(config, graphPath, input.signal));
+    const snapshotPath = appendViewerScopesQuery(graphPath, input.viewerScopes);
+    const response = requireAcceptedJson(await getJson(config, snapshotPath, input.signal));
     if (!response.ok) {
       return response.statusCode === 404 ? preview : { ...preview, error: response.reason };
     }
@@ -1326,11 +1705,18 @@ export async function fetchGraphPreview(
     const maxOutputChars = typeof requestedLimit === 'number' && Number.isFinite(requestedLimit)
       ? Math.max(0, Math.floor(requestedLimit))
       : 800;
+    // Mermaid export on Context Graph is not ACL-filtered; under scoped previews suppress it unless explicitly allowed.
+    const wantMermaid = input.viewerScopes !== undefined
+      ? input.allowUnscopedMermaid === true && input.includeMermaid !== false
+      : input.includeMermaid !== false;
     const [mermaid, compiled] = await Promise.all([
-      input.includeMermaid === false ? undefined : getText(config, `${graphPath}/mermaid?format=text`, input.signal),
+      wantMermaid ? getText(config, `${graphPath}/mermaid?format=text`, input.signal) : undefined,
       input.includeCompiled === false ? undefined : compileGraphContext({
         graphId: input.graphId,
         maxOutputChars,
+        viewerScopes: input.viewerScopes,
+        asOfValidTime: input.asOfValidTime,
+        asOfRecordedTime: input.asOfRecordedTime,
         env: input.env,
         signal: input.signal,
         timeoutMs: config.timeoutMs
@@ -1346,5 +1732,1027 @@ export async function fetchGraphPreview(
     return preview;
   } catch {
     return { ...preview, error: 'unexpected_error' };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Context Graph v0.3 Multi-Agent ACL, CAS, Bi-Temporal, Fork/Merge & Bundle
+// ---------------------------------------------------------------------------
+
+export interface AddContextGraphNodeInput {
+  graphId: string;
+  autoCreate?: boolean;
+  graphName?: string;
+  id?: string;
+  turn?: number;
+  kind: ContextGraphNodeKind;
+  role?: ContextGraphMessageRole;
+  scope?: string;
+  tier?: ContextGraphTier;
+  content: string;
+  summary?: string;
+  stub?: string;
+  salience?: number;
+  status?: ContextGraphNodeStatus;
+  resourceKey?: string | null;
+  metadata?: Record<string, unknown>;
+  dependsOn?: readonly string[];
+  scopedTo?: readonly string[];
+  summarizes?: readonly string[];
+  elaborates?: readonly string[];
+  conflictsWith?: readonly string[];
+  authorId?: string | null;
+  authority?: ContextGraphNodeAuthority;
+  aclScopes?: readonly string[];
+  viewerScopes?: readonly string[];
+  expectedParentNodeId?: string;
+  expectedVersion?: number;
+  onConflict?: ContextGraphCasConflictPolicy;
+  validFrom?: string;
+  validTo?: string | null;
+  evidenceRefs?: readonly ContextGraphEvidenceRef[];
+  env?: NodeJS.ProcessEnv | Record<string, string | undefined>;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+export interface ContextGraphAddNodeApplied {
+  applied: true;
+  graphId: string;
+  node: ContextGraphNode;
+  durationMs: number;
+  conflict?: undefined;
+  fallbackReason?: undefined;
+}
+
+export interface ContextGraphAddNodeConflict {
+  applied: false;
+  graphId: string;
+  conflict: ContextGraphCasConflictDetail;
+  fallbackReason: 'cas_conflict';
+  durationMs: number;
+  node?: undefined;
+}
+
+export interface ContextGraphAddNodeFallback {
+  applied: false;
+  fallbackReason: string;
+  durationMs: number;
+  graphId?: string;
+  node?: undefined;
+  conflict?: undefined;
+}
+
+export type ContextGraphAddNodeOutcome =
+  | ContextGraphAddNodeApplied
+  | ContextGraphAddNodeConflict
+  | ContextGraphAddNodeFallback;
+
+export interface UpdateContextGraphNodeInput {
+  graphId: string;
+  nodeId: string;
+  content?: string;
+  summary?: string;
+  stub?: string;
+  tier?: ContextGraphTier;
+  scope?: string;
+  salience?: number;
+  status?: ContextGraphNodeStatus;
+  metadata?: Record<string, unknown>;
+  viewerScopes?: readonly string[];
+  env?: NodeJS.ProcessEnv | Record<string, string | undefined>;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+export type ContextGraphUpdateNodeOutcome =
+  | { applied: true; graphId: string; node: ContextGraphNode; durationMs: number; fallbackReason?: undefined }
+  | { applied: false; fallbackReason: string; durationMs: number; graphId?: string; node?: undefined };
+
+export interface ListContextGraphNodesInput {
+  graphId: string;
+  viewerScopes?: readonly string[];
+  env?: NodeJS.ProcessEnv | Record<string, string | undefined>;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+export type ContextGraphListNodesOutcome =
+  | { applied: true; graphId: string; nodes: ContextGraphNode[]; durationMs: number; fallbackReason?: undefined }
+  | { applied: false; fallbackReason: string; durationMs: number; graphId?: string; nodes?: undefined };
+
+export interface ExpandContextGraphNodeInput {
+  graphId: string;
+  nodeId: string;
+  viewerScopes?: readonly string[];
+  env?: NodeJS.ProcessEnv | Record<string, string | undefined>;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+export type ContextGraphExpandNodeOutcome =
+  | { applied: true; graphId: string; node: ContextGraphExpandedNode; durationMs: number; fallbackReason?: undefined }
+  | { applied: false; fallbackReason: string; durationMs: number; graphId?: string; node?: undefined };
+
+export interface ResolveContextGraphConflictInput {
+  graphId: string;
+  winnerNodeId: string;
+  loserNodeId: string;
+  viewerScopes?: readonly string[];
+  env?: NodeJS.ProcessEnv | Record<string, string | undefined>;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+export type ContextGraphResolveConflictOutcome =
+  | {
+      applied: true;
+      graphId: string;
+      winner: ContextGraphNode;
+      loser: ContextGraphNode;
+      supersedesEdge: ContextGraphEdge;
+      durationMs: number;
+      fallbackReason?: undefined;
+    }
+  | {
+      applied: false;
+      fallbackReason: string;
+      durationMs: number;
+      graphId?: string;
+      winner?: undefined;
+      loser?: undefined;
+      supersedesEdge?: undefined;
+    };
+
+export interface QueryContextGraphTimelineInput {
+  graphId: string;
+  resourceKey?: string;
+  viewerScopes?: readonly string[];
+  asOfValidTime?: string;
+  asOfRecordedTime?: string;
+  env?: NodeJS.ProcessEnv | Record<string, string | undefined>;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+export type ContextGraphTimelineOutcome =
+  | { applied: true; graphId: string; entries: ContextGraphNode[]; durationMs: number; fallbackReason?: undefined }
+  | { applied: false; fallbackReason: string; durationMs: number; graphId?: string; entries?: undefined };
+
+export interface ForkContextGraphInput {
+  parentGraphId: string;
+  childGraphId?: string;
+  name?: string;
+  description?: string;
+  scope?: string;
+  viewerScopes?: readonly string[];
+  env?: NodeJS.ProcessEnv | Record<string, string | undefined>;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+export type ContextGraphForkOutcome =
+  | {
+      applied: true;
+      parentGraphId: string;
+      childGraphId: string;
+      nodeIdMap: Record<string, string>;
+      copiedNodeIds: string[];
+      durationMs: number;
+      fallbackReason?: undefined;
+    }
+  | {
+      applied: false;
+      fallbackReason: string;
+      durationMs: number;
+      parentGraphId?: string;
+      childGraphId?: undefined;
+      nodeIdMap?: undefined;
+      copiedNodeIds?: undefined;
+    };
+
+export interface MergeContextGraphInput {
+  targetGraphId: string;
+  sourceGraphId: string;
+  viewerScopes?: readonly string[];
+  env?: NodeJS.ProcessEnv | Record<string, string | undefined>;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+export type ContextGraphMergeOutcome =
+  | {
+      applied: true;
+      targetGraphId: string;
+      sourceGraphId: string;
+      addedNodes: ContextGraphNode[];
+      mergedNodeIds: string[];
+      skippedNodeIds: string[];
+      conflicts: ContextGraphEdge[];
+      addedEdges: ContextGraphEdge[];
+      durationMs: number;
+      fallbackReason?: undefined;
+    }
+  | {
+      applied: false;
+      fallbackReason: string;
+      durationMs: number;
+      targetGraphId?: string;
+      sourceGraphId?: string;
+      addedNodes?: undefined;
+      mergedNodeIds?: undefined;
+      skippedNodeIds?: undefined;
+      conflicts?: undefined;
+      addedEdges?: undefined;
+    };
+
+export interface ExportContextGraphKnowledgeBundleInput {
+  graphId: string;
+  viewerScopes?: readonly string[];
+  kinds?: readonly ContextGraphNodeKind[];
+  minAuthority?: ContextGraphNodeAuthority;
+  env?: NodeJS.ProcessEnv | Record<string, string | undefined>;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+export interface ContextGraphKnowledgeBundleItem {
+  nodeId: string;
+  content: string;
+  summary: string;
+  kind: ContextGraphNodeKind;
+  authorId: string | null;
+  authority: ContextGraphNodeAuthority;
+  evidenceRefs: ContextGraphEvidenceRef[];
+  dependsOn: string[];
+  validFrom: string;
+}
+
+export type ContextGraphKnowledgeBundleOutcome =
+  | {
+      applied: true;
+      graphId: string;
+      generatedAt: string;
+      items: ContextGraphKnowledgeBundleItem[];
+      markdown: string;
+      durationMs: number;
+      fallbackReason?: undefined;
+    }
+  | {
+      applied: false;
+      fallbackReason: string;
+      durationMs: number;
+      graphId?: string;
+      generatedAt?: undefined;
+      items?: undefined;
+      markdown?: undefined;
+    };
+
+const MAX_REDACT_DEPTH = 8;
+
+function redactTokenDeep(value: unknown, token?: string, depth = 0): unknown {
+  if (!token || depth > MAX_REDACT_DEPTH) return value;
+  if (typeof value === 'string') return redactPreviewToken(value, token);
+  if (Array.isArray(value)) return value.map((item) => redactTokenDeep(item, token, depth + 1));
+  if (!isPlainObject(value)) return value;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value)) {
+    out[k] = redactTokenDeep(v, token, depth + 1);
+  }
+  return out;
+}
+
+function redactMetadataObject(raw: unknown, token?: string): Record<string, unknown> {
+  const obj = plainObjectOrUndefined(raw);
+  if (!obj) return {};
+  return token ? (redactTokenDeep(obj, token) as Record<string, unknown>) : obj;
+}
+
+function redactNullableString(value: unknown, token?: string): string | null {
+  return typeof value === 'string' ? redactPreviewToken(value, token) : null;
+}
+
+function readStringArray(value: unknown, token?: string): string[] {
+  if (!Array.isArray(value)) return [];
+  const out: string[] = [];
+  for (const item of value) {
+    if (typeof item === 'string') out.push(redactPreviewToken(item, token));
+  }
+  return out;
+}
+
+function parseEvidenceRef(raw: unknown, token?: string): ContextGraphEvidenceRef | null {
+  if (!isPlainObject(raw) || typeof raw.kind !== 'string' || typeof raw.ref !== 'string') return null;
+  if (!(CONTEXT_GRAPH_EVIDENCE_REF_KINDS as readonly string[]).includes(raw.kind)) return null;
+  return {
+    kind: raw.kind as ContextGraphEvidenceRefKind,
+    ref: redactPreviewToken(raw.ref, token),
+    ...(typeof raw.digest === 'string' ? { digest: redactPreviewToken(raw.digest, token) } : {}),
+    ...(typeof raw.label === 'string' ? { label: redactPreviewToken(raw.label, token) } : {})
+  };
+}
+
+function parseEvidenceRefs(raw: unknown, token?: string): ContextGraphEvidenceRef[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ContextGraphEvidenceRef[] = [];
+  for (const item of raw) {
+    const parsed = parseEvidenceRef(item, token);
+    if (parsed) out.push(parsed);
+  }
+  return out;
+}
+
+function enumOrDefault<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
+  return typeof value === 'string' && (allowed as readonly string[]).includes(value) ? (value as T) : fallback;
+}
+
+function stringOrDefault(value: unknown, fallback = ''): string {
+  return typeof value === 'string' ? value : fallback;
+}
+
+function parseNodeTokenCounts(raw: Record<string, unknown>): Pick<ContextGraphNode, 'tokens' | 'summaryTokens' | 'stubTokens'> {
+  const tokens = readFiniteNumber(raw, 'tokens');
+  const summaryTokens = readFiniteNumber(raw, 'summaryTokens');
+  const stubTokens = readFiniteNumber(raw, 'stubTokens');
+  return {
+    ...(tokens !== undefined ? { tokens } : {}),
+    ...(summaryTokens !== undefined ? { summaryTokens } : {}),
+    ...(stubTokens !== undefined ? { stubTokens } : {})
+  };
+}
+
+function parseNodeV03Fields(raw: Record<string, unknown>, token?: string): Pick<
+  ContextGraphNode,
+  'authorId' | 'authority' | 'aclScopes' | 'validFrom' | 'validTo' | 'recordedAt' | 'invalidatedAt' | 'evidenceRefs' | 'createdAt' | 'updatedAt'
+> {
+  return {
+    authorId: redactNullableString(raw.authorId, token),
+    authority: enumOrDefault(raw.authority, CONTEXT_GRAPH_NODE_AUTHORITIES, 'agent_proposal'),
+    aclScopes: readStringArray(raw.aclScopes, token),
+    validFrom: redactPreviewToken(stringOrDefault(raw.validFrom), token),
+    validTo: redactNullableString(raw.validTo, token),
+    recordedAt: redactPreviewToken(stringOrDefault(raw.recordedAt), token),
+    invalidatedAt: redactNullableString(raw.invalidatedAt, token),
+    evidenceRefs: parseEvidenceRefs(raw.evidenceRefs, token),
+    createdAt: redactPreviewToken(stringOrDefault(raw.createdAt), token),
+    updatedAt: redactPreviewToken(stringOrDefault(raw.updatedAt), token)
+  };
+}
+
+function parseContextGraphNode(raw: unknown, fallbackGraphId: string, token?: string): ContextGraphNode | null {
+  if (!isPlainObject(raw) || typeof raw.id !== 'string' || typeof raw.content !== 'string') return null;
+  return {
+    id: redactPreviewToken(raw.id, token),
+    graphId: redactPreviewToken(stringOrDefault(raw.graphId, fallbackGraphId), token),
+    seq: readFiniteNumber(raw, 'seq') ?? 0,
+    turn: readFiniteNumber(raw, 'turn') ?? 0,
+    kind: enumOrDefault(raw.kind, CONTEXT_GRAPH_NODE_KINDS, 'fact'),
+    role: enumOrDefault(raw.role, ['system', 'user', 'assistant', 'tool'] as const, 'assistant'),
+    scope: redactPreviewToken(stringOrDefault(raw.scope, 'global'), token),
+    tier: enumOrDefault(raw.tier, CONTEXT_GRAPH_TIERS, 'working_subgraph'),
+    content: redactPreviewToken(raw.content, token),
+    summary: redactPreviewToken(stringOrDefault(raw.summary), token),
+    stub: redactPreviewToken(stringOrDefault(raw.stub), token),
+    ...parseNodeTokenCounts(raw),
+    salience: readFiniteNumber(raw, 'salience') ?? 0.5,
+    status: enumOrDefault(raw.status, CONTEXT_GRAPH_NODE_STATUSES, 'active'),
+    resourceKey: redactNullableString(raw.resourceKey, token),
+    version: readFiniteNumber(raw, 'version') ?? 1,
+    supersededBy: redactNullableString(raw.supersededBy, token),
+    metadata: redactMetadataObject(raw.metadata, token),
+    ...parseNodeV03Fields(raw, token)
+  };
+}
+
+function parseContextGraphNodeArray(
+  raw: unknown,
+  fallbackGraphId: string,
+  token?: string
+): ContextGraphNode[] | null {
+  if (!Array.isArray(raw)) return null;
+  const nodes: ContextGraphNode[] = [];
+  for (const item of raw) {
+    const parsed = parseContextGraphNode(item, fallbackGraphId, token);
+    if (!parsed) return null;
+    nodes.push(parsed);
+  }
+  return nodes;
+}
+
+function parseContextGraphEdge(raw: unknown, fallbackGraphId: string, token?: string): ContextGraphEdge | null {
+  if (!isPlainObject(raw) || typeof raw.sourceId !== 'string' || typeof raw.targetId !== 'string') return null;
+  return {
+    id: redactPreviewToken(stringOrDefault(raw.id), token),
+    graphId: redactPreviewToken(stringOrDefault(raw.graphId, fallbackGraphId), token),
+    sourceId: redactPreviewToken(raw.sourceId, token),
+    targetId: redactPreviewToken(raw.targetId, token),
+    kind: enumOrDefault(raw.kind, CONTEXT_GRAPH_EDGE_KINDS, 'depends_on'),
+    weight: readFiniteNumber(raw, 'weight') ?? 1,
+    metadata: redactMetadataObject(raw.metadata, token),
+    createdAt: redactPreviewToken(stringOrDefault(raw.createdAt), token)
+  };
+}
+
+function parseContextGraphEdgeArray(raw: unknown, fallbackGraphId: string, token?: string): ContextGraphEdge[] {
+  if (!Array.isArray(raw)) return [];
+  const edges: ContextGraphEdge[] = [];
+  for (const item of raw) {
+    const parsed = parseContextGraphEdge(item, fallbackGraphId, token);
+    if (parsed) edges.push(parsed);
+  }
+  return edges;
+}
+
+function parseCasConflictDetail(
+  errorBody: Record<string, unknown> | undefined,
+  token?: string
+): ContextGraphCasConflictDetail | null {
+  const errObj = plainObjectOrUndefined(errorBody?.error);
+  if (!errObj || errObj.code !== 'CAS_CONFLICT') return null;
+  if (typeof errObj.resourceKey !== 'string' || typeof errObj.actualHeadNodeId !== 'string') return null;
+  return {
+    code: 'CAS_CONFLICT',
+    ...(typeof errObj.message === 'string' ? { message: redactPreviewToken(errObj.message, token) } : {}),
+    resourceKey: redactPreviewToken(errObj.resourceKey, token),
+    actualHeadNodeId: redactPreviewToken(errObj.actualHeadNodeId, token),
+    ...(typeof errObj.expectedParentNodeId === 'string'
+      ? { expectedParentNodeId: redactPreviewToken(errObj.expectedParentNodeId, token) }
+      : {})
+  };
+}
+
+function parseServerErrorCode(errorBody: Record<string, unknown> | undefined): string | undefined {
+  const code = plainObjectOrUndefined(errorBody?.error)?.code;
+  return typeof code === 'string' ? code : undefined;
+}
+
+function assignNodeLinkArrays(body: Record<string, unknown>, input: AddContextGraphNodeInput): void {
+  if (input.dependsOn?.length) body.dependsOn = [...input.dependsOn];
+  if (input.scopedTo?.length) body.scopedTo = [...input.scopedTo];
+  if (input.summarizes?.length) body.summarizes = [...input.summarizes];
+  if (input.elaborates?.length) body.elaborates = [...input.elaborates];
+  if (input.conflictsWith?.length) body.conflictsWith = [...input.conflictsWith];
+}
+
+function assignOptionalDefined(
+  target: Record<string, unknown>,
+  entries: ReadonlyArray<readonly [string, unknown]>
+): void {
+  for (const [key, value] of entries) {
+    if (value !== undefined) target[key] = value;
+  }
+}
+
+function assignNodeTemporalFields(body: Record<string, unknown>, input: AddContextGraphNodeInput): void {
+  const validFrom = trimOptionalNonEmpty(input.validFrom);
+  if (validFrom) body.validFrom = validFrom;
+  if (input.validTo === null) body.validTo = null;
+  else {
+    const validTo = trimOptionalNonEmpty(input.validTo);
+    if (validTo) body.validTo = validTo;
+  }
+}
+
+function assignNodeV03Fields(body: Record<string, unknown>, input: AddContextGraphNodeInput): void {
+  const expectedParent = trimOptionalNonEmpty(input.expectedParentNodeId);
+  const expectedVersion =
+    typeof input.expectedVersion === 'number' && Number.isInteger(input.expectedVersion)
+      ? input.expectedVersion
+      : undefined;
+  assignOptionalDefined(body, [
+    ['authorId', input.authorId],
+    ['authority', input.authority],
+    ['aclScopes', input.aclScopes !== undefined ? normalizeScopeList(input.aclScopes) : undefined],
+    ['expectedParentNodeId', expectedParent],
+    ['expectedVersion', expectedVersion],
+    ['onConflict', input.onConflict],
+    ['evidenceRefs', input.evidenceRefs !== undefined ? input.evidenceRefs.map((ref) => ({ ...ref })) : undefined]
+  ]);
+  assignNodeTemporalFields(body, input);
+}
+
+function buildAddNodeRequestBody(input: AddContextGraphNodeInput): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    kind: input.kind,
+    content: input.content
+  };
+  const turn = optionalPositiveInt(input.turn, 1);
+  const salience = typeof input.salience === 'number' && Number.isFinite(input.salience) ? input.salience : undefined;
+  assignOptionalDefined(body, [
+    ['id', trimOptionalNonEmpty(input.id)],
+    ['turn', turn],
+    ['role', input.role],
+    ['scope', trimOptionalNonEmpty(input.scope)],
+    ['tier', input.tier],
+    ['summary', input.summary],
+    ['stub', input.stub],
+    ['salience', salience],
+    ['status', input.status],
+    ['resourceKey', input.resourceKey],
+    ['metadata', input.metadata]
+  ]);
+  assignNodeLinkArrays(body, input);
+  assignNodeV03Fields(body, input);
+  if (input.viewerScopes !== undefined) body.viewerScopes = normalizeScopeList(input.viewerScopes);
+  return body;
+}
+
+async function postAddNodeMaybeAutoCreate(
+  config: ResolvedContextGraphConfig,
+  graphId: string,
+  payload: Record<string, unknown>,
+  deadlineMs: number,
+  options: { autoCreate?: boolean; graphName?: string; signal?: AbortSignal }
+): Promise<HttpJsonResult> {
+  const path = `/v1/graphs/${encodeURIComponent(graphId)}/nodes`;
+  const first = await postJson(config, path, payload, deadlineMs - Date.now(), options.signal, true);
+  if (first.ok || first.statusCode !== 404 || !options.autoCreate) return first;
+
+  const createRes = await postJson(
+    config,
+    '/v1/graphs',
+    { id: graphId, name: options.graphName ?? 'ppeng-session' },
+    deadlineMs - Date.now(),
+    options.signal
+  );
+  if (!createRes.ok && createRes.statusCode !== 409) {
+    return { ok: false, statusCode: createRes.statusCode, reason: createGraphFallbackReason(createRes.reason) };
+  }
+  return postJson(config, path, payload, deadlineMs - Date.now(), options.signal, true);
+}
+
+function mapAddNodeError(
+  response: Extract<HttpJsonResult, { ok: false }>,
+  graphId: string,
+  durationMs: number,
+  token?: string
+): ContextGraphAddNodeConflict | ContextGraphAddNodeFallback {
+  if (response.statusCode === 409) {
+    const conflict = parseCasConflictDetail(response.errorBody, token);
+    if (conflict) {
+      return { applied: false, graphId, conflict, fallbackReason: 'cas_conflict', durationMs };
+    }
+    if (parseServerErrorCode(response.errorBody) === 'ALREADY_EXISTS') {
+      return { applied: false, graphId, fallbackReason: 'already_exists', durationMs };
+    }
+  }
+  const fallbackReason = response.statusCode === 404 ? 'graph_not_found' : response.reason;
+  return { applied: false, graphId, fallbackReason, durationMs };
+}
+
+/**
+ * Adds a node to Context Graph v0.3 with optional ACL scopes, provenance authority,
+ * optimistic CAS (`expectedParentNodeId` / `expectedVersion` / `onConflict`), bi-temporal
+ * validity (`validFrom` / `validTo`), and evidence links. Strictly fail-open.
+ */
+export async function addContextGraphNode(
+  input: AddContextGraphNodeInput
+): Promise<ContextGraphAddNodeOutcome | null> {
+  const config = resolveContextGraphConfig(input.env, input.timeoutMs);
+  const graphId = trimOptionalNonEmpty(input.graphId);
+  if (!config || !graphId || !trimOptionalNonEmpty(input.content)) return null;
+
+  const startedAt = Date.now();
+  const elapsed = (): number => Math.max(0, Date.now() - startedAt);
+  try {
+    const payload = buildAddNodeRequestBody(input);
+    const response = requireAcceptedJson(await postAddNodeMaybeAutoCreate(
+      config,
+      graphId,
+      payload,
+      startedAt + config.timeoutMs,
+      { autoCreate: input.autoCreate, graphName: input.graphName, signal: input.signal }
+    ));
+    if (!response.ok) return mapAddNodeError(response, graphId, elapsed(), config.token);
+    const rawNode = response.body.node ?? plainObjectOrUndefined(response.body.data)?.node;
+    const node = parseContextGraphNode(rawNode, graphId, config.token);
+    if (!node) return { applied: false, graphId, fallbackReason: 'invalid_response', durationMs: elapsed() };
+    return { applied: true, graphId, node, durationMs: elapsed() };
+  } catch {
+    return { applied: false, graphId, fallbackReason: 'unexpected_error', durationMs: elapsed() };
+  }
+}
+
+function buildUpdateNodePatch(input: UpdateContextGraphNodeInput): Record<string, unknown> {
+  const patch: Record<string, unknown> = {};
+  if (input.content !== undefined) patch.content = input.content;
+  if (input.summary !== undefined) patch.summary = input.summary;
+  if (input.stub !== undefined) patch.stub = input.stub;
+  if (input.tier !== undefined) patch.tier = input.tier;
+  const scope = trimOptionalNonEmpty(input.scope);
+  if (scope) patch.scope = scope;
+  if (typeof input.salience === 'number' && Number.isFinite(input.salience)) patch.salience = input.salience;
+  if (input.status !== undefined) patch.status = input.status;
+  if (input.metadata !== undefined) patch.metadata = input.metadata;
+  if (input.viewerScopes !== undefined) patch.viewerScopes = normalizeScopeList(input.viewerScopes);
+  return patch;
+}
+
+export async function updateContextGraphNode(
+  input: UpdateContextGraphNodeInput
+): Promise<ContextGraphUpdateNodeOutcome | null> {
+  const config = resolveContextGraphConfig(input.env, input.timeoutMs);
+  const graphId = trimOptionalNonEmpty(input.graphId);
+  const nodeId = trimOptionalNonEmpty(input.nodeId);
+  if (!config || !graphId || !nodeId) return null;
+
+  const startedAt = Date.now();
+  const elapsed = (): number => Math.max(0, Date.now() - startedAt);
+  try {
+    const path = `/v1/graphs/${encodeURIComponent(graphId)}/nodes/${encodeURIComponent(nodeId)}`;
+    const response = requireAcceptedJson(await patchJson(
+      config, path, buildUpdateNodePatch(input), config.timeoutMs, input.signal
+    ));
+    if (!response.ok) {
+      const fallbackReason = response.statusCode === 404 ? 'node_not_found' : response.reason;
+      return { applied: false, graphId, fallbackReason, durationMs: elapsed() };
+    }
+    const rawNode = response.body.node ?? plainObjectOrUndefined(response.body.data)?.node;
+    const node = parseContextGraphNode(rawNode, graphId, config.token);
+    if (!node) return { applied: false, graphId, fallbackReason: 'invalid_response', durationMs: elapsed() };
+    return { applied: true, graphId, node, durationMs: elapsed() };
+  } catch {
+    return { applied: false, graphId, fallbackReason: 'unexpected_error', durationMs: elapsed() };
+  }
+}
+
+export async function listContextGraphNodes(
+  input: ListContextGraphNodesInput
+): Promise<ContextGraphListNodesOutcome | null> {
+  const config = resolveContextGraphConfig(input.env, input.timeoutMs);
+  const graphId = trimOptionalNonEmpty(input.graphId);
+  if (!config || !graphId) return null;
+
+  const startedAt = Date.now();
+  const elapsed = (): number => Math.max(0, Date.now() - startedAt);
+  try {
+    const path = appendViewerScopesQuery(
+      `/v1/graphs/${encodeURIComponent(graphId)}/nodes`,
+      input.viewerScopes
+    );
+    const response = requireAcceptedJson(await getJson(config, path, input.signal));
+    if (!response.ok) {
+      const fallbackReason = response.statusCode === 404 ? 'graph_not_found' : response.reason;
+      return { applied: false, graphId, fallbackReason, durationMs: elapsed() };
+    }
+    const rawNodes = response.body.nodes ?? plainObjectOrUndefined(response.body.data)?.nodes;
+    const nodes = parseContextGraphNodeArray(rawNodes, graphId, config.token);
+    if (!nodes) return { applied: false, graphId, fallbackReason: 'invalid_response', durationMs: elapsed() };
+    return { applied: true, graphId, nodes, durationMs: elapsed() };
+  } catch {
+    return { applied: false, graphId, fallbackReason: 'unexpected_error', durationMs: elapsed() };
+  }
+}
+
+export async function expandContextGraphNode(
+  input: ExpandContextGraphNodeInput
+): Promise<ContextGraphExpandNodeOutcome | null> {
+  const config = resolveContextGraphConfig(input.env, input.timeoutMs);
+  const graphId = trimOptionalNonEmpty(input.graphId);
+  const nodeId = trimOptionalNonEmpty(input.nodeId);
+  if (!config || !graphId || !nodeId) return null;
+
+  const startedAt = Date.now();
+  const elapsed = (): number => Math.max(0, Date.now() - startedAt);
+  try {
+    const path = appendViewerScopesQuery(
+      `/v1/graphs/${encodeURIComponent(graphId)}/nodes/${encodeURIComponent(nodeId)}`,
+      input.viewerScopes
+    );
+    const response = requireAcceptedJson(await getJson(config, path, input.signal));
+    if (!response.ok) {
+      const fallbackReason = response.statusCode === 404 ? 'node_not_found' : response.reason;
+      return { applied: false, graphId, fallbackReason, durationMs: elapsed() };
+    }
+    const payload = typeof response.body.content === 'string'
+      ? response.body
+      : plainObjectOrUndefined(response.body.data) ?? response.body;
+    if (typeof payload.content !== 'string') {
+      return { applied: false, graphId, fallbackReason: 'invalid_response', durationMs: elapsed() };
+    }
+    const node: ContextGraphExpandedNode = {
+      nodeId: redactPreviewToken(typeof payload.nodeId === 'string' ? payload.nodeId : nodeId, config.token),
+      content: redactPreviewToken(payload.content, config.token),
+      version: readFiniteNumber(payload, 'version') ?? 1,
+      status: enumOrDefault(payload.status, CONTEXT_GRAPH_NODE_STATUSES, 'active'),
+      resourceKey: redactNullableString(payload.resourceKey, config.token)
+    };
+    return { applied: true, graphId, node, durationMs: elapsed() };
+  } catch {
+    return { applied: false, graphId, fallbackReason: 'unexpected_error', durationMs: elapsed() };
+  }
+}
+
+export async function resolveContextGraphConflict(
+  input: ResolveContextGraphConflictInput
+): Promise<ContextGraphResolveConflictOutcome | null> {
+  const config = resolveContextGraphConfig(input.env, input.timeoutMs);
+  const graphId = trimOptionalNonEmpty(input.graphId);
+  const winnerNodeId = trimOptionalNonEmpty(input.winnerNodeId);
+  const loserNodeId = trimOptionalNonEmpty(input.loserNodeId);
+  if (!config || !graphId || !winnerNodeId || !loserNodeId) return null;
+
+  const startedAt = Date.now();
+  const elapsed = (): number => Math.max(0, Date.now() - startedAt);
+  try {
+    const path = `/v1/graphs/${encodeURIComponent(graphId)}/conflicts/resolve`;
+    const requestBody: Record<string, unknown> = { winnerNodeId, loserNodeId };
+    if (input.viewerScopes !== undefined) requestBody.viewerScopes = normalizeScopeList(input.viewerScopes);
+    const response = requireAcceptedJson(await postJson(
+      config, path, requestBody, config.timeoutMs, input.signal
+    ));
+    if (!response.ok) {
+      const fallbackReason = response.statusCode === 404 ? 'not_found' : response.reason;
+      return { applied: false, graphId, fallbackReason, durationMs: elapsed() };
+    }
+    const payload = response.body.winner !== undefined
+      ? response.body
+      : plainObjectOrUndefined(response.body.data) ?? response.body;
+    const winner = parseContextGraphNode(payload.winner, graphId, config.token);
+    const loser = parseContextGraphNode(payload.loser, graphId, config.token);
+    const supersedesEdge = parseContextGraphEdge(payload.supersedesEdge, graphId, config.token);
+    if (!winner || !loser || !supersedesEdge) {
+      return { applied: false, graphId, fallbackReason: 'invalid_response', durationMs: elapsed() };
+    }
+    return { applied: true, graphId, winner, loser, supersedesEdge, durationMs: elapsed() };
+  } catch {
+    return { applied: false, graphId, fallbackReason: 'unexpected_error', durationMs: elapsed() };
+  }
+}
+
+function buildTimelineRequestBody(input: QueryContextGraphTimelineInput): Record<string, unknown> {
+  const body: Record<string, unknown> = {};
+  const resourceKey = trimOptionalNonEmpty(input.resourceKey);
+  if (resourceKey) body.resourceKey = resourceKey;
+  if (input.viewerScopes !== undefined) body.viewerScopes = normalizeScopeList(input.viewerScopes);
+  const asOfValidTime = trimOptionalNonEmpty(input.asOfValidTime);
+  if (asOfValidTime) body.asOfValidTime = asOfValidTime;
+  const asOfRecordedTime = trimOptionalNonEmpty(input.asOfRecordedTime);
+  if (asOfRecordedTime) body.asOfRecordedTime = asOfRecordedTime;
+  return body;
+}
+
+export async function queryContextGraphTimeline(
+  input: QueryContextGraphTimelineInput
+): Promise<ContextGraphTimelineOutcome | null> {
+  const config = resolveContextGraphConfig(input.env, input.timeoutMs);
+  const graphId = trimOptionalNonEmpty(input.graphId);
+  if (!config || !graphId) return null;
+
+  const startedAt = Date.now();
+  const elapsed = (): number => Math.max(0, Date.now() - startedAt);
+  try {
+    const path = `/v1/graphs/${encodeURIComponent(graphId)}/timeline`;
+    const response = requireAcceptedJson(await postJson(
+      config, path, buildTimelineRequestBody(input), config.timeoutMs, input.signal
+    ));
+    if (!response.ok) {
+      const fallbackReason = response.statusCode === 404 ? 'graph_not_found' : response.reason;
+      return { applied: false, graphId, fallbackReason, durationMs: elapsed() };
+    }
+    const rawEntries = response.body.entries ?? plainObjectOrUndefined(response.body.data)?.entries;
+    const entries = parseContextGraphNodeArray(rawEntries, graphId, config.token);
+    if (!entries) return { applied: false, graphId, fallbackReason: 'invalid_response', durationMs: elapsed() };
+    return { applied: true, graphId, entries, durationMs: elapsed() };
+  } catch {
+    return { applied: false, graphId, fallbackReason: 'unexpected_error', durationMs: elapsed() };
+  }
+}
+
+function buildForkRequestBody(input: ForkContextGraphInput): Record<string, unknown> {
+  const body: Record<string, unknown> = {};
+  const childGraphId = trimOptionalNonEmpty(input.childGraphId);
+  if (childGraphId) body.childGraphId = childGraphId;
+  const name = trimOptionalNonEmpty(input.name);
+  if (name) body.name = name;
+  const description = trimOptionalNonEmpty(input.description);
+  if (description) body.description = description;
+  const scope = trimOptionalNonEmpty(input.scope);
+  if (scope) body.scope = scope;
+  if (input.viewerScopes !== undefined) body.viewerScopes = normalizeScopeList(input.viewerScopes);
+  return body;
+}
+
+function parseStringRecord(raw: unknown, token?: string): Record<string, string> {
+  if (!isPlainObject(raw)) return {};
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v === 'string') out[redactPreviewToken(k, token)] = redactPreviewToken(v, token);
+  }
+  return out;
+}
+
+function pickExplicitChildGraphId(record: Record<string, unknown> | undefined): string | undefined {
+  if (!record) return undefined;
+  if (typeof record.childGraphId === 'string') {
+    const direct = trimOptionalNonEmpty(record.childGraphId);
+    if (direct) return direct;
+  }
+  const childGraph = plainObjectOrUndefined(record.childGraph);
+  return typeof childGraph?.id === 'string' ? trimOptionalNonEmpty(childGraph.id) : undefined;
+}
+
+function pickGenericGraphId(record: Record<string, unknown> | undefined): string | undefined {
+  if (!record) return undefined;
+  if (typeof record.graphId === 'string') {
+    const direct = trimOptionalNonEmpty(record.graphId);
+    if (direct) return direct;
+  }
+  const graph = plainObjectOrUndefined(record.graph);
+  return typeof graph?.id === 'string' ? trimOptionalNonEmpty(graph.id) : undefined;
+}
+
+function resolveForkPayloadAndChildId(
+  body: Record<string, unknown>,
+  parentGraphId: string
+): { payload: Record<string, unknown>; childGraphId: string } | null {
+  const data = plainObjectOrUndefined(body.data);
+  const candidates: Array<{ payload: Record<string, unknown>; id: string | undefined }> = [
+    { payload: body, id: pickExplicitChildGraphId(body) },
+    { payload: data ?? body, id: pickExplicitChildGraphId(data) },
+    { payload: data ?? body, id: pickGenericGraphId(data) },
+    { payload: body, id: pickGenericGraphId(body) }
+  ];
+  for (const candidate of candidates) {
+    if (candidate.id && candidate.id !== parentGraphId) {
+      return { payload: candidate.payload, childGraphId: candidate.id };
+    }
+  }
+  return null;
+}
+
+export async function forkContextGraph(
+  input: ForkContextGraphInput
+): Promise<ContextGraphForkOutcome | null> {
+  const config = resolveContextGraphConfig(input.env, input.timeoutMs);
+  const parentGraphId = trimOptionalNonEmpty(input.parentGraphId);
+  if (!config || !parentGraphId) return null;
+
+  const startedAt = Date.now();
+  const elapsed = (): number => Math.max(0, Date.now() - startedAt);
+  try {
+    const path = `/v1/graphs/${encodeURIComponent(parentGraphId)}/fork`;
+    const response = requireAcceptedJson(await postJson(
+      config, path, buildForkRequestBody(input), config.timeoutMs, input.signal
+    ));
+    if (!response.ok) {
+      const fallbackReason = response.statusCode === 404
+        ? 'graph_not_found'
+        : response.statusCode === 409
+          ? 'already_exists'
+          : response.reason;
+      return { applied: false, parentGraphId, fallbackReason, durationMs: elapsed() };
+    }
+    const resolved = resolveForkPayloadAndChildId(response.body, parentGraphId);
+    if (!resolved) {
+      return { applied: false, parentGraphId, fallbackReason: 'invalid_response', durationMs: elapsed() };
+    }
+    const nodeIdMap = parseStringRecord(resolved.payload.nodeIdMap, config.token);
+    const copiedNodeIds = Array.isArray(resolved.payload.copiedNodeIds)
+      ? readStringArray(resolved.payload.copiedNodeIds, config.token)
+      : Object.values(nodeIdMap);
+    return {
+      applied: true,
+      parentGraphId,
+      childGraphId: redactPreviewToken(resolved.childGraphId, config.token),
+      nodeIdMap,
+      copiedNodeIds,
+      durationMs: elapsed()
+    };
+  } catch {
+    return { applied: false, parentGraphId, fallbackReason: 'unexpected_error', durationMs: elapsed() };
+  }
+}
+
+export async function mergeContextGraph(
+  input: MergeContextGraphInput
+): Promise<ContextGraphMergeOutcome | null> {
+  const config = resolveContextGraphConfig(input.env, input.timeoutMs);
+  const targetGraphId = trimOptionalNonEmpty(input.targetGraphId);
+  const sourceGraphId = trimOptionalNonEmpty(input.sourceGraphId);
+  if (!config || !targetGraphId || !sourceGraphId) return null;
+
+  const startedAt = Date.now();
+  const elapsed = (): number => Math.max(0, Date.now() - startedAt);
+  try {
+    const path = `/v1/graphs/${encodeURIComponent(targetGraphId)}/merge`;
+    const body: Record<string, unknown> = {
+      sourceGraphId,
+      ...(input.viewerScopes !== undefined ? { viewerScopes: normalizeScopeList(input.viewerScopes) } : {})
+    };
+    const response = requireAcceptedJson(await postJson(config, path, body, config.timeoutMs, input.signal));
+    if (!response.ok) {
+      const fallbackReason = response.statusCode === 404 ? 'graph_not_found' : response.reason;
+      return { applied: false, targetGraphId, sourceGraphId, fallbackReason, durationMs: elapsed() };
+    }
+    const payload = Array.isArray(response.body.addedNodes)
+      ? response.body
+      : plainObjectOrUndefined(response.body.data) ?? response.body;
+    const addedNodes = parseContextGraphNodeArray(payload.addedNodes, targetGraphId, config.token);
+    if (!addedNodes) {
+      return { applied: false, targetGraphId, sourceGraphId, fallbackReason: 'invalid_response', durationMs: elapsed() };
+    }
+    const skippedNodeIds = readStringArray(payload.skippedNodeIds, config.token);
+    const conflicts = parseContextGraphEdgeArray(payload.conflicts ?? payload.conflictEdges, targetGraphId, config.token);
+    const addedEdges = parseContextGraphEdgeArray(payload.addedEdges, targetGraphId, config.token);
+    const mergedNodeIds = Array.isArray(payload.mergedNodeIds)
+      ? readStringArray(payload.mergedNodeIds, config.token)
+      : addedNodes.map((node) => node.id);
+    return {
+      applied: true,
+      targetGraphId,
+      sourceGraphId,
+      addedNodes,
+      mergedNodeIds,
+      skippedNodeIds,
+      conflicts,
+      addedEdges,
+      durationMs: elapsed()
+    };
+  } catch {
+    return { applied: false, targetGraphId, sourceGraphId, fallbackReason: 'unexpected_error', durationMs: elapsed() };
+  }
+}
+
+function parseKnowledgeBundleItem(raw: unknown, token?: string): ContextGraphKnowledgeBundleItem | null {
+  if (!isPlainObject(raw)) return null;
+  const nodeId = typeof raw.nodeId === 'string' ? raw.nodeId : typeof raw.id === 'string' ? raw.id : null;
+  if (!nodeId || typeof raw.content !== 'string') return null;
+  return {
+    nodeId: redactPreviewToken(nodeId, token),
+    content: redactPreviewToken(raw.content, token),
+    summary: typeof raw.summary === 'string' ? redactPreviewToken(raw.summary, token) : '',
+    kind: enumOrDefault(raw.kind, CONTEXT_GRAPH_NODE_KINDS, 'fact'),
+    authorId: redactNullableString(raw.authorId, token),
+    authority: enumOrDefault(raw.authority, CONTEXT_GRAPH_NODE_AUTHORITIES, 'agent_proposal'),
+    evidenceRefs: parseEvidenceRefs(raw.evidenceRefs, token),
+    dependsOn: readStringArray(raw.dependsOn, token),
+    validFrom: redactPreviewToken(stringOrDefault(raw.validFrom), token)
+  };
+}
+
+function parseKnowledgeBundleItems(raw: unknown, token?: string): ContextGraphKnowledgeBundleItem[] | null {
+  if (!Array.isArray(raw)) return null;
+  const items: ContextGraphKnowledgeBundleItem[] = [];
+  for (const item of raw) {
+    const parsed = parseKnowledgeBundleItem(item, token);
+    if (!parsed) return null;
+    items.push(parsed);
+  }
+  return items;
+}
+
+function buildKnowledgeBundleRequestBody(input: ExportContextGraphKnowledgeBundleInput): Record<string, unknown> {
+  const body: Record<string, unknown> = {};
+  if (input.viewerScopes !== undefined) body.viewerScopes = normalizeScopeList(input.viewerScopes);
+  if (input.kinds !== undefined) body.kinds = [...input.kinds];
+  if (input.minAuthority !== undefined) body.minAuthority = input.minAuthority;
+  return body;
+}
+
+function parseKnowledgeBundlePayload(
+  body: Record<string, unknown>,
+  fallbackGraphId: string,
+  token?: string
+): { graphId: string; generatedAt: string; items: ContextGraphKnowledgeBundleItem[]; markdown: string } | null {
+  const payload = Array.isArray(body.items) ? body : plainObjectOrUndefined(body.data) ?? body;
+  const items = parseKnowledgeBundleItems(payload.items, token);
+  const rawMarkdown = typeof payload.markdown === 'string'
+    ? payload.markdown
+    : typeof payload.summary === 'string'
+      ? payload.summary
+      : null;
+  if (!items || rawMarkdown === null) return null;
+  return {
+    graphId: redactPreviewToken(stringOrDefault(payload.graphId, fallbackGraphId), token),
+    generatedAt: redactPreviewToken(stringOrDefault(payload.generatedAt), token),
+    items,
+    markdown: redactPreviewToken(rawMarkdown, token)
+  };
+}
+
+export async function exportContextGraphKnowledgeBundle(
+  input: ExportContextGraphKnowledgeBundleInput
+): Promise<ContextGraphKnowledgeBundleOutcome | null> {
+  const config = resolveContextGraphConfig(input.env, input.timeoutMs);
+  const graphId = trimOptionalNonEmpty(input.graphId);
+  if (!config || !graphId) return null;
+
+  const startedAt = Date.now();
+  const elapsed = (): number => Math.max(0, Date.now() - startedAt);
+  try {
+    const path = `/v1/graphs/${encodeURIComponent(graphId)}/knowledge-bundle`;
+    const response = requireAcceptedJson(await postJson(
+      config, path, buildKnowledgeBundleRequestBody(input), config.timeoutMs, input.signal
+    ));
+    if (!response.ok) {
+      const fallbackReason = response.statusCode === 404 ? 'graph_not_found' : response.reason;
+      return { applied: false, graphId, fallbackReason, durationMs: elapsed() };
+    }
+    const parsed = parseKnowledgeBundlePayload(response.body, graphId, config.token);
+    if (!parsed) return { applied: false, graphId, fallbackReason: 'invalid_response', durationMs: elapsed() };
+    return { applied: true, ...parsed, durationMs: elapsed() };
+  } catch {
+    return { applied: false, graphId, fallbackReason: 'unexpected_error', durationMs: elapsed() };
   }
 }

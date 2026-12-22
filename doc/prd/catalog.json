@@ -1,7 +1,7 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 543,
+    "implemented": 544,
     "approved": 3,
     "draft": 13,
     "retired": 6
@@ -3513,6 +3513,13 @@
       "requirement": "Fix two issues only:\n1. Software HTTP egress must block 100.64.0.0/10 (and otherwise match the repo's existing isPrivateOrReservedIp, including cloud metadata such as 100.100.100.200). Read-only calls must not be a way around that block.\n2. A bot/software connection must not shadow builtin tools for other sessions. Expand the reserved names so at least grep_files, browser_screenshot, history_search, history_read, memory_read, message_agent, and cron_* cannot be taken. Binding a reserved name is rejected.",
       "verificationStage": "software",
       "file": "acceptance/software-egress-reserved-tools.yaml"
+    },
+    {
+      "id": "stage-a-im-context-kb-bridge",
+      "title": "阶段 A：统一 IM、上下文图 v0.3 与企业知识库提案闭环",
+      "requirement": "Finalize Stage A integration in ppeng-agent-core on top of the merged core IM fabric, Context Graph v0.3 client, EAKB Knowledge PR bridge, and Feishu anti-echo hardening. Re-export all new modules from packages/core/src/index.ts, author acceptance/stage-a-im-context-kb-bridge.yaml, wire apps/daemon HTTP routes + access policies, and prove the end-to-end closed loop with tests.",
+      "verificationStage": "software",
+      "file": "acceptance/stage-a-im-context-kb-bridge.yaml"
     },
     {
       "id": "startup-invariants-compact",

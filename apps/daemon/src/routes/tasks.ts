@@ -4,6 +4,7 @@ import {
   filterTasksByAuth,
   parseModelOverrideInput,
   stampOwnerMetadata,
+  stripClientContextGraphMetadata,
   type RawAgentRuntime,
   type RequestAuth
 } from '@ppeng/agent-core';
@@ -26,6 +27,7 @@ function taskMetadataFromBody(
       ? { ...(body.metadata as Record<string, unknown>) }
       : {};
   guardBotTaggedMetadata(runtime, auth, extra);
+  stripClientContextGraphMetadata(extra);
   if ('modelOverride' in extra) {
     const pin = parseModelOverrideInput(extra.modelOverride);
     if (pin) extra.modelOverride = pin;
