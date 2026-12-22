@@ -103,26 +103,8 @@ export {
   type ContextGraphSettings,
   type ContextGraphSettingsStore
 } from './session/context-graph-settings.js';
-export {
-  fetchGraphPreview,
-  probeContextGraphHealth,
-  roomContextGraphId,
-  sessionContextGraphId,
-  type ContextGraphHealthStatus,
-  type ContextGraphPreview
-} from './session/context-graph-client.js';
-export {
-  CONTEXT_GRAPH_GRAPH_ID_KEY,
-  CONTEXT_GRAPH_SYNCED_AT_KEY,
-  PARENT_CONTEXT_GRAPH_ID_KEY,
-  ROOM_CONTEXT_GRAPH_SYNC_PREFIX,
-  isBotContextGraphSession,
-  isSessionContextGraphSynced,
-  markSessionContextGraphSynced,
-  readRoomContextGraphSync,
-  resolveSessionTargetGraphId,
-  type ContextGraphRoomSyncRecord
-} from './session/bot-context-graph.js';
+export * from './session/context-graph-client.js';
+export * from './session/bot-context-graph.js';
 
 export { updateTaskContract, contractAppendix, type TaskContract } from './session/task-contract.js';
 
@@ -177,3 +159,5 @@ export { sourceScopeVerdict, scopeDenialReason } from './learning/source-scope-a
 export {StepInboxStore} from './session/step-inbox.js';
 export * from './guard/trigger-scope.js';
 export * from './guard/rejection-ledger.js';
+export * from './im/index.js';
+export * from './eakb/index.js';

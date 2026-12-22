@@ -2,7 +2,7 @@
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
     "implemented": 543,
-    "approved": 3,
+    "approved": 4,
     "draft": 13,
     "retired": 6
   },
@@ -3833,6 +3833,14 @@
       "requirement": "继续推进第四阶段，结合第三阶段的结果和当前缺口，把实际环境部署、真实项目接入、持续运行和发布就绪验收的范围、需要补齐的能力及验收标准写出来给我确认。",
       "verificationStage": "deployment",
       "file": "acceptance/multi-machine-production-readiness.yaml"
+    },
+    {
+      "id": "stage-a-im-context-kb-bridge",
+      "title": "阶段 A：统一 IM、上下文图 v0.3 与企业知识库提案闭环",
+      "status": "approved",
+      "requirement": "Finalize Stage A integration in ppeng-agent-core on top of the merged core IM fabric, Context Graph v0.3 client, EAKB Knowledge PR bridge, and Feishu anti-echo hardening. Re-export all new modules from packages/core/src/index.ts, author acceptance/stage-a-im-context-kb-bridge.yaml, wire apps/daemon HTTP routes + access policies, and prove the end-to-end closed loop with tests.",
+      "verificationStage": "software",
+      "file": "acceptance/stage-a-im-context-kb-bridge.yaml"
     },
     {
       "id": "bot-communication-contract",

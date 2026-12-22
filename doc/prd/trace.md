@@ -3213,6 +3213,7 @@ Fake-IP 策略与网页搜索设置接线
 
 IM 网关入站安全（验签、去重、白名单、Bot 路由）
 
+- `packages/capability-gateway/test/feishu-anti-echo.test.js`
 - `packages/capability-gateway/test/gateway-security.test.js`
 
 ### github-webhook-replay
