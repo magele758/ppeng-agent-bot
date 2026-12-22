@@ -74,7 +74,7 @@ function memoryScopeId(
   requested: unknown
 ): string {
   const derived = derivedMemoryScopeId(scopeKind, channel);
-  if (requested === undefined || requested === null || requested === '') return derived;
+  if (omittedPrincipal(requested)) return derived;
   if (typeof requested !== 'string') throw new ValidationError('scopeId must be a string');
   if (requested.trim() === derived) return derived;
   throw new AuthorizationError('IM shared memory scope required');
