@@ -6,8 +6,17 @@
 
 import {
   DEFAULT_CONTEXT_GRAPH_SETTINGS,
+  addContextGraphNode,
+  exportContextGraphKnowledgeBundle,
+  expandContextGraphNode,
+  forkContextGraph,
+  listContextGraphNodes,
+  mergeContextGraph,
   NotFoundError,
+  queryContextGraphTimeline,
+  resolveContextGraphConflict,
   ValidationError,
+  updateContextGraphNode,
   describeContextGraphConnection,
   fetchGraphPreview,
   isSessionContextGraphSynced,
@@ -69,6 +78,47 @@ function readSettings(runtime: RawAgentRuntime, env: NodeJS.ProcessEnv, ctx: Rou
   json(ctx.response, 200, settingsView(runtime, env));
 }
 
+function graphBody(value: unknown): Record<string, unknown> {
+  if (value == null) return {};
+  if (typeof value !== 'object' || Array.isArray(value)) throw new ValidationError('Context graph request body must be an object');
+  return value as Record<string, unknown>;
+}
+
+function scopes(ctx: RouteContext, body?: Record<string, unknown>): string[] | undefined {
+  const raw = body?.viewerScopes ?? ctx.url.searchParams.get('viewerScopes')?.split(',');
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw)) throw new ValidationError('viewerScopes must be an array');
+  return raw.filter((value): value is string => typeof value === 'string' && value.trim().length > 0).map(value => value.trim());
+}
+
+function graphId(ctx: RouteContext): string {
+  return ctx.requireParam('graphId');
+}
+
+async function body(ctx: RouteContext): Promise<Record<string, unknown>> {
+  return graphBody(await ctx.readBody());
+}
+
+function requireNodeBody(input: Record<string, unknown>): void {
+  if (typeof input.kind !== 'string' || !input.kind.trim()) throw new ValidationError('kind is required');
+  if (typeof input.content !== 'string' || !input.content.trim()) throw new ValidationError('content is required');
+}
+
+function conflictNodeIds(input: Record<string, unknown>): { winnerNodeId: string; loserNodeId: string } {
+  const winnerNodeId = typeof input.winnerNodeId === 'string' ? input.winnerNodeId.trim() : '';
+  const loserNodeId = typeof input.loserNodeId === 'string' ? input.loserNodeId.trim() : '';
+  if (!winnerNodeId || !loserNodeId) throw new ValidationError('winnerNodeId and loserNodeId are required');
+  return { winnerNodeId, loserNodeId };
+}
+
+function outcome(ctx: RouteContext, value: unknown): void {
+  json(ctx.response, 200, value);
+}
+
+function graphTimeout(settings: ReturnType<typeof readContextGraphSettings>): number {
+  return settings.timeoutMs;
+}
+
 async function patchSettings(runtime: RawAgentRuntime, env: NodeJS.ProcessEnv, ctx: RouteContext): Promise<void> {
   const patch = settingsPatch(await ctx.readBody());
   try {
@@ -123,6 +173,103 @@ export function contextGraphRoutes(
     { method: 'GET', pattern: '/api/context-graph/settings', handler: (ctx) => readSettings(runtime, env, ctx) },
     { method: 'PATCH', pattern: '/api/context-graph/settings', handler: (ctx) => patchSettings(runtime, env, ctx) },
     { method: 'GET', pattern: '/api/context-graph/health', handler: (ctx) => readHealth(runtime, env, ctx) },
-    { method: 'GET', pattern: '/api/sessions/:id/context-graph', handler: (ctx) => readSessionContextGraph(runtime, env, ctx) }
+    { method: 'GET', pattern: '/api/sessions/:id/context-graph', handler: (ctx) => readSessionContextGraph(runtime, env, ctx) },
+    {
+      method: 'GET',
+      pattern: '/api/context-graph/graphs/:graphId/nodes',
+      handler: async (ctx) => {
+        const settings = readContextGraphSettings(runtime.store);
+        const result = await listContextGraphNodes({ graphId: graphId(ctx), viewerScopes: scopes(ctx), env, timeoutMs: graphTimeout(settings) });
+        outcome(ctx, result ?? { applied: false, fallbackReason: 'unconfigured' });
+      }
+    },
+    {
+      method: 'POST',
+      pattern: '/api/context-graph/graphs/:graphId/nodes',
+      handler: async (ctx) => {
+        const input = await body(ctx);
+        requireNodeBody(input);
+        const settings = readContextGraphSettings(runtime.store);
+        const result = await addContextGraphNode({
+          ...input,
+          graphId: graphId(ctx),
+          env,
+          timeoutMs: graphTimeout(settings)
+        } as never);
+        outcome(ctx, result ?? { applied: false, fallbackReason: 'unconfigured' });
+      }
+    },
+    {
+      method: 'GET',
+      pattern: '/api/context-graph/graphs/:graphId/nodes/:nodeId',
+      handler: async (ctx) => {
+        const settings = readContextGraphSettings(runtime.store);
+        const result = await expandContextGraphNode({ graphId: graphId(ctx), nodeId: ctx.requireParam('nodeId'), viewerScopes: scopes(ctx), env, timeoutMs: graphTimeout(settings) });
+        outcome(ctx, result ?? { applied: false, fallbackReason: 'unconfigured' });
+      }
+    },
+    {
+      method: 'PATCH',
+      pattern: '/api/context-graph/graphs/:graphId/nodes/:nodeId',
+      handler: async (ctx) => {
+        const input = await body(ctx);
+        const settings = readContextGraphSettings(runtime.store);
+        const result = await updateContextGraphNode({ ...input, graphId: graphId(ctx), nodeId: ctx.requireParam('nodeId'), env, timeoutMs: graphTimeout(settings) } as never);
+        outcome(ctx, result ?? { applied: false, fallbackReason: 'unconfigured' });
+      }
+    },
+    {
+      method: 'POST',
+      pattern: '/api/context-graph/graphs/:graphId/conflicts/resolve',
+      handler: async (ctx) => {
+        const input = await body(ctx);
+        const { winnerNodeId, loserNodeId } = conflictNodeIds(input);
+        const settings = readContextGraphSettings(runtime.store);
+        const result = await resolveContextGraphConflict({ graphId: graphId(ctx), winnerNodeId, loserNodeId, env, timeoutMs: graphTimeout(settings) });
+        outcome(ctx, result ?? { applied: false, fallbackReason: 'unconfigured' });
+      }
+    },
+    {
+      method: 'POST',
+      pattern: '/api/context-graph/graphs/:graphId/timeline',
+      handler: async (ctx) => {
+        const input = await body(ctx);
+        const settings = readContextGraphSettings(runtime.store);
+        const result = await queryContextGraphTimeline({ ...input, graphId: graphId(ctx), viewerScopes: scopes(ctx, input), env, timeoutMs: graphTimeout(settings) } as never);
+        outcome(ctx, result ?? { applied: false, fallbackReason: 'unconfigured' });
+      }
+    },
+    {
+      method: 'POST',
+      pattern: '/api/context-graph/graphs/:graphId/fork',
+      handler: async (ctx) => {
+        const input = await body(ctx);
+        const settings = readContextGraphSettings(runtime.store);
+        const result = await forkContextGraph({ ...input, parentGraphId: graphId(ctx), viewerScopes: scopes(ctx, input), env, timeoutMs: graphTimeout(settings) } as never);
+        outcome(ctx, result ?? { applied: false, fallbackReason: 'unconfigured' });
+      }
+    },
+    {
+      method: 'POST',
+      pattern: '/api/context-graph/graphs/:graphId/merge',
+      handler: async (ctx) => {
+        const input = await body(ctx);
+        const sourceGraphId = typeof input.sourceGraphId === 'string' ? input.sourceGraphId.trim() : '';
+        if (!sourceGraphId) throw new ValidationError('sourceGraphId is required');
+        const settings = readContextGraphSettings(runtime.store);
+        const result = await mergeContextGraph({ ...input, targetGraphId: graphId(ctx), sourceGraphId, viewerScopes: scopes(ctx, input), env, timeoutMs: graphTimeout(settings) } as never);
+        outcome(ctx, result ?? { applied: false, fallbackReason: 'unconfigured' });
+      }
+    },
+    {
+      method: 'POST',
+      pattern: '/api/context-graph/graphs/:graphId/knowledge-bundle',
+      handler: async (ctx) => {
+        const input = await body(ctx);
+        const settings = readContextGraphSettings(runtime.store);
+        const result = await exportContextGraphKnowledgeBundle({ ...input, graphId: graphId(ctx), viewerScopes: scopes(ctx, input), env, timeoutMs: graphTimeout(settings) } as never);
+        outcome(ctx, result ?? { applied: false, fallbackReason: 'unconfigured' });
+      }
+    }
   ];
 }
