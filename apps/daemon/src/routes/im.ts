@@ -56,18 +56,28 @@ function listNumber(value: string | null, fallback: number): number | undefined 
   return parsed;
 }
 
-function memoryScopeId(
+function derivedMemoryScopeId(
   scopeKind: ImSharedMemoryRecord['scopeKind'],
-  channel: { id: string; spaceId?: string },
-  requested: unknown
+  channel: { id: string; spaceId?: string }
 ): string {
-  if (typeof requested === 'string') return requested;
   if (scopeKind === 'global') return '';
   if (scopeKind === 'space') {
     if (!channel.spaceId) throw new ValidationError('space memories require a channel space');
     return channel.spaceId;
   }
   return channel.id;
+}
+
+function memoryScopeId(
+  scopeKind: ImSharedMemoryRecord['scopeKind'],
+  channel: { id: string; spaceId?: string },
+  requested: unknown
+): string {
+  const derived = derivedMemoryScopeId(scopeKind, channel);
+  if (requested === undefined || requested === null || requested === '') return derived;
+  if (typeof requested !== 'string') throw new ValidationError('scopeId must be a string');
+  if (requested.trim() === derived) return derived;
+  throw new AuthorizationError('IM shared memory scope required');
 }
 
 function omittedPrincipal(value: unknown): boolean {

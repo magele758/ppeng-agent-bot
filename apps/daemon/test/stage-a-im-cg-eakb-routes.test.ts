@@ -576,6 +576,84 @@ test('Stage A HTTP binds context graphs to the caller and always sends viewer sc
   assert.equal(last.search.includes('tenant%3Aother') || last.search.includes('tenant:other'), false);
 });
 
+test('Stage A HTTP forwards bound viewer scopes on node update and conflict resolve [AC:stage-a-im-context-kb-bridge#AC-10] [AC:stage-a-im-context-kb-bridge#AC-15]', async (t) => {
+  const dir = createTempDir(t, 'stage-a-graph-write-acl-');
+  const rt = runtime(dir);
+  const seen: Array<{ method: string; path: string; body?: Record<string, unknown> }> = [];
+  const upstream = createServer(async (request, response) => {
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    const raw = Buffer.concat(chunks).toString('utf8');
+    seen.push({
+      method: request.method ?? 'GET',
+      path: url.pathname,
+      body: raw ? JSON.parse(raw) as Record<string, unknown> : undefined
+    });
+    response.setHeader('content-type', 'application/json');
+    if (request.method === 'PATCH') {
+      response.end(JSON.stringify({ node: { id: 'n1', content: 'updated' } }));
+      return;
+    }
+    if (url.pathname.endsWith('/conflicts/resolve')) {
+      response.end(JSON.stringify({
+        winner: { id: 'w', content: 'winner' },
+        loser: { id: 'l', content: 'loser', status: 'superseded', supersededBy: 'w' },
+        supersedesEdge: { id: 'e1', sourceId: 'w', targetId: 'l', kind: 'supersedes' }
+      }));
+      return;
+    }
+    response.end(JSON.stringify({ node: { id: 'n1', content: 'created' }, nodes: [] }));
+  });
+  const upstreamUrl = await listen(upstream);
+  const daemon = serve(routerFor(rt, { CONTEXT_GRAPH_URL: upstreamUrl, CONTEXT_GRAPH_TOKEN: SECRET }));
+  const root = await listen(daemon);
+  t.after(async () => {
+    await close(daemon);
+    await close(upstream);
+    await rt.destroy();
+  });
+
+  const created = await call<{ channel: { id: string } }>(`${root}/api/im/channels`, 'POST', { kind: 'group', title: 'graph-writer' }, { user: 'user-a' });
+  const graphId = channelContextGraphId(created.body.channel.id);
+
+  const patched = await call(
+    `${root}/api/context-graph/graphs/${graphId}/nodes/n1`,
+    'PATCH',
+    { content: 'updated', viewerScopes: ['tenant:other', 'user:user-a'] },
+    { user: 'user-a' }
+  );
+  assert.equal(patched.status, 200);
+  const updateReq = seen.find((row) => row.method === 'PATCH' && row.path === `/v1/graphs/${graphId}/nodes/n1`);
+  assert.ok(updateReq);
+  assert.deepEqual(updateReq.body?.viewerScopes, ['user:user-a']);
+  assert.equal(JSON.stringify(updateReq.body).includes('tenant:other'), false);
+
+  const resolved = await call(
+    `${root}/api/context-graph/graphs/${graphId}/conflicts/resolve`,
+    'POST',
+    { winnerNodeId: 'w', loserNodeId: 'l', viewerScopes: ['tenant:other', 'user:user-a'] },
+    { user: 'user-a' }
+  );
+  assert.equal(resolved.status, 200);
+  const resolveReq = seen.find((row) => row.path === `/v1/graphs/${graphId}/conflicts/resolve`);
+  assert.ok(resolveReq);
+  assert.deepEqual(resolveReq.body?.viewerScopes, ['user:user-a']);
+  assert.equal(JSON.stringify(resolveReq.body).includes('tenant:other'), false);
+
+  const omitted = await call(
+    `${root}/api/context-graph/graphs/${graphId}/nodes/n1`,
+    'PATCH',
+    { content: 'again' },
+    { user: 'user-a' }
+  );
+  assert.equal(omitted.status, 200);
+  const omittedReq = seen.filter((row) => row.method === 'PATCH' && row.path === `/v1/graphs/${graphId}/nodes/n1`).at(-1);
+  assert.ok(omittedReq);
+  assert.equal(Array.isArray(omittedReq.body?.viewerScopes), true);
+  assert.equal((omittedReq.body?.viewerScopes as string[]).includes('user:user-a'), true);
+});
+
 test('Stage A HTTP writes readable global and space shared memories [AC:stage-a-im-context-kb-bridge#AC-11]', async (t) => {
   const dir = createTempDir(t, 'stage-a-memory-');
   const rt = runtime(dir);
@@ -623,6 +701,54 @@ test('Stage A HTTP writes readable global and space shared memories [AC:stage-a-
   assert.equal(visible.status, 200);
   assert.equal(visible.body.memories.some((row) => row.key === 'g' && row.value === 'global-value'), true);
   assert.equal(visible.body.memories.some((row) => row.key === 's' && row.value === 'space-value'), true);
+});
+
+test('Stage A HTTP rejects shared-memory writes into another space [AC:stage-a-im-context-kb-bridge#AC-16]', async (t) => {
+  const dir = createTempDir(t, 'stage-a-memory-space-');
+  const rt = runtime(dir);
+  const daemon = serve(routerFor(rt, {}));
+  const root = await listen(daemon);
+  t.after(async () => {
+    await close(daemon);
+    await rt.destroy();
+  });
+
+  const own = await call<{ channel: { id: string } }>(`${root}/api/im/channels`, 'POST', {
+    kind: 'group',
+    title: 'space-a',
+    spaceId: 'space-a'
+  }, { user: 'user-a' });
+  const foreign = await call<{ channel: { id: string } }>(`${root}/api/im/channels`, 'POST', {
+    kind: 'group',
+    title: 'space-b',
+    spaceId: 'space-b',
+    participantIds: ['user-b']
+  }, { user: 'user-c' });
+
+  const injected = await call<{ error?: string }>(
+    `${root}/api/im/channels/${own.body.channel.id}/memories`,
+    'PUT',
+    { scopeKind: 'space', scopeId: 'space-b', key: 'leak', value: 'nope' },
+    { user: 'user-a' }
+  );
+  assert.equal(injected.status, 403);
+
+  const asChannelId = await call<{ error?: string }>(
+    `${root}/api/im/channels/${own.body.channel.id}/memories`,
+    'PUT',
+    { scopeKind: 'space', scopeId: own.body.channel.id, key: 'wrong', value: 'nope' },
+    { user: 'user-a' }
+  );
+  assert.equal(asChannelId.status, 403);
+
+  const visible = await call<{ memories: Array<{ key: string }> }>(
+    `${root}/api/im/channels/${foreign.body.channel.id}/memories`,
+    'GET',
+    undefined,
+    { user: 'user-b' }
+  );
+  assert.equal(visible.status, 200);
+  assert.equal(visible.body.memories.some((row) => row.key === 'leak'), false);
 });
 
 test('Stage A authenticated HTTP isolates anonymous users and foreign members [AC:stage-a-im-context-kb-bridge#AC-8] [AC:stage-a-im-context-kb-bridge#AC-12]', async (t) => {

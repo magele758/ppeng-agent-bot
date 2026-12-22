@@ -149,6 +149,7 @@ export interface WriteBotContextGraphNodeInput {
   validTo?: string | null;
   evidenceRefs?: readonly ContextGraphEvidenceRef[];
   autoCreate?: boolean;
+  viewerScopes?: readonly string[];
   signal?: AbortSignal;
   env?: NodeJS.ProcessEnv | Record<string, string | undefined>;
   emitTrace?: BotContextGraphTraceEmitter;
@@ -161,6 +162,7 @@ export interface ResolveBotContextGraphConflictInput {
   roomId?: string;
   winnerNodeId: string;
   loserNodeId: string;
+  viewerScopes?: readonly string[];
   signal?: AbortSignal;
   env?: NodeJS.ProcessEnv | Record<string, string | undefined>;
 }
@@ -729,6 +731,7 @@ export async function writeBotContextGraphNode(
   if (!graphId) return null;
 
   const authorId = input.authorId !== undefined ? input.authorId : deriveSessionContextGraphAuthorId(session);
+  const viewerScopes = input.viewerScopes ?? readExplicitSessionViewerScopes(session);
   const outcome = await addContextGraphNode({
     graphId,
     autoCreate: input.autoCreate ?? true,
@@ -747,6 +750,7 @@ export async function writeBotContextGraphNode(
     authorId,
     authority: input.authority,
     aclScopes: input.aclScopes,
+    ...(viewerScopes !== undefined ? { viewerScopes } : {}),
     expectedParentNodeId: input.expectedParentNodeId,
     expectedVersion: input.expectedVersion,
     onConflict: input.onConflict,
@@ -782,13 +786,15 @@ export async function resolveBotContextGraphConflict(
   const settings = readContextGraphSettings(input.store);
   if (!settings.enabled || !resolveContextGraphConfig(input.env)) return null;
 
-  const { graphId } = resolveOrchestrationGraphId(input.store, input, false);
+  const { graphId, session } = resolveOrchestrationGraphId(input.store, input, false);
   if (!graphId) return null;
 
+  const viewerScopes = input.viewerScopes ?? readExplicitSessionViewerScopes(session);
   return resolveContextGraphConflict({
     graphId,
     winnerNodeId: input.winnerNodeId,
     loserNodeId: input.loserNodeId,
+    ...(viewerScopes !== undefined ? { viewerScopes } : {}),
     env: input.env,
     signal: input.signal,
     timeoutMs: settings.timeoutMs

@@ -1764,6 +1764,7 @@ export interface AddContextGraphNodeInput {
   authorId?: string | null;
   authority?: ContextGraphNodeAuthority;
   aclScopes?: readonly string[];
+  viewerScopes?: readonly string[];
   expectedParentNodeId?: string;
   expectedVersion?: number;
   onConflict?: ContextGraphCasConflictPolicy;
@@ -1818,6 +1819,7 @@ export interface UpdateContextGraphNodeInput {
   salience?: number;
   status?: ContextGraphNodeStatus;
   metadata?: Record<string, unknown>;
+  viewerScopes?: readonly string[];
   env?: NodeJS.ProcessEnv | Record<string, string | undefined>;
   signal?: AbortSignal;
   timeoutMs?: number;
@@ -1856,6 +1858,7 @@ export interface ResolveContextGraphConflictInput {
   graphId: string;
   winnerNodeId: string;
   loserNodeId: string;
+  viewerScopes?: readonly string[];
   env?: NodeJS.ProcessEnv | Record<string, string | undefined>;
   signal?: AbortSignal;
   timeoutMs?: number;
@@ -2250,6 +2253,7 @@ function buildAddNodeRequestBody(input: AddContextGraphNodeInput): Record<string
   ]);
   assignNodeLinkArrays(body, input);
   assignNodeV03Fields(body, input);
+  if (input.viewerScopes !== undefined) body.viewerScopes = normalizeScopeList(input.viewerScopes);
   return body;
 }
 
@@ -2340,6 +2344,7 @@ function buildUpdateNodePatch(input: UpdateContextGraphNodeInput): Record<string
   if (typeof input.salience === 'number' && Number.isFinite(input.salience)) patch.salience = input.salience;
   if (input.status !== undefined) patch.status = input.status;
   if (input.metadata !== undefined) patch.metadata = input.metadata;
+  if (input.viewerScopes !== undefined) patch.viewerScopes = normalizeScopeList(input.viewerScopes);
   return patch;
 }
 
@@ -2451,8 +2456,10 @@ export async function resolveContextGraphConflict(
   const elapsed = (): number => Math.max(0, Date.now() - startedAt);
   try {
     const path = `/v1/graphs/${encodeURIComponent(graphId)}/conflicts/resolve`;
+    const requestBody: Record<string, unknown> = { winnerNodeId, loserNodeId };
+    if (input.viewerScopes !== undefined) requestBody.viewerScopes = normalizeScopeList(input.viewerScopes);
     const response = requireAcceptedJson(await postJson(
-      config, path, { winnerNodeId, loserNodeId }, config.timeoutMs, input.signal
+      config, path, requestBody, config.timeoutMs, input.signal
     ));
     if (!response.ok) {
       const fallbackReason = response.statusCode === 404 ? 'not_found' : response.reason;

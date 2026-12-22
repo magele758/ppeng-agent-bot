@@ -113,6 +113,27 @@ test('inherits ACL shared memory and fences peer events in the context mount [AC
   assert.throws(() => im.listVisibleMemories('human', 'bot', thread.id), /active|membership/i);
 });
 
+test('rejects shared-memory writes into a space the author does not belong to [AC:stage-a-im-context-kb-bridge#AC-16]', (t) => {
+  const im = setup(t);
+  im.createChannel('human', {
+    kind: 'group',
+    title: 'space-a',
+    spaceId: 'space-a'
+  });
+  im.createChannel('other', {
+    kind: 'group',
+    title: 'space-b',
+    spaceId: 'space-b',
+    participantIds: [{ id: 'peer', kind: 'human' }]
+  });
+  assert.throws(
+    () => im.upsertSharedMemory('human', { scopeKind: 'space', scopeId: 'space-b', key: 'leak', value: 'nope', principalId: '*' }),
+    /IM space membership required/
+  );
+  const visible = im.listVisibleMemories('other', 'peer', im.listChannels('other')[0].id);
+  assert.equal(visible.some((row) => row.key === 'leak'), false);
+});
+
 test('enforces causal hops, delegation cycles, membership epochs, and triage priority [AC:stage-a-im-context-kb-bridge#AC-3]', (t) => {
   const im = setup(t);
   const channel = im.createChannel('human', {

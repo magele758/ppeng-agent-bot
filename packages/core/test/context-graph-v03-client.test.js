@@ -504,16 +504,20 @@ test('addContextGraphNode supports autoCreate, v0.3 provenance/bi-temporal field
     content: 'Retain audit logs for 10 years.',
     status: 'active',
     salience: 0.99,
+    viewerScopes: ['team:core', ' team:core ', ''],
     env,
   });
   assert.equal(updated?.applied, true);
   assert.equal(updated?.node.content, 'Retain audit logs for 10 years.');
+  const updateReq = requests.find((r) => r.method === 'PATCH' && String(r.path).includes('/nodes/n_pin'));
+  assert.deepEqual(updateReq?.body.viewerScopes, ['team:core']);
 
   // Resolve conflict
   const resolved = await resolveContextGraphConflict({
     graphId: 'g_cas',
     winnerNodeId: 'n_pin',
     loserNodeId: 'n_agent_proposal',
+    viewerScopes: ['team:core'],
     env,
   });
   assert.equal(resolved?.applied, true);
@@ -521,6 +525,8 @@ test('addContextGraphNode supports autoCreate, v0.3 provenance/bi-temporal field
   assert.equal(resolved?.loser.status, 'superseded');
   assert.equal(resolved?.loser.supersededBy, 'n_pin');
   assert.equal(resolved?.supersedesEdge.kind, 'supersedes');
+  const resolveReq = requests.find((r) => String(r.path).endsWith('/conflicts/resolve'));
+  assert.deepEqual(resolveReq?.body.viewerScopes, ['team:core']);
 });
 
 test('timeline, fork, merge, and knowledge-bundle v0.3 client primitives match server HTTP contract [AC:stage-a-im-context-kb-bridge#AC-4]', async (t) => {
@@ -773,6 +779,7 @@ test('bot-context-graph scope derivation, ACL turn/room recall, CAS write, confl
   });
   assert.equal(written?.applied, true);
   assert.equal(written?.node.authorId, 'bot:alpha');
+  assert.deepEqual(requests.find((r) => r.method === 'POST' && String(r.path).endsWith('/nodes'))?.body.viewerScopes, ['team:core']);
   assert.equal(isSessionContextGraphSynced(store.getSession(botSession.id)), true);
   assert.equal(traces[0]?.[1].payload.phase, 'node_write');
   assert.equal(traces[0]?.[1].payload.casConflict, false);
@@ -846,6 +853,7 @@ test('bot-context-graph scope derivation, ACL turn/room recall, CAS write, confl
     env,
   });
   assert.equal(resolved?.applied, true);
+  assert.deepEqual(requests.at(-1)?.body.viewerScopes, ['team:core']);
 
   const bundle = await exportBotKnowledgeBundle({
     store,

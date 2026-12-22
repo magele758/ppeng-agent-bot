@@ -6,6 +6,7 @@ requirement: |
 notes: |
   assumedApproval: standing-order-2026-10-22
   QA follow-up: bind participant identity, graph ACL, shared-memory scopes, authenticated HTTP isolation, proposal pagination, and Context Graph error statuses.
+  QA follow-up r2: serialize viewer scopes on graph writes and reject cross-space shared-memory scope injection.
 criteria:
   - id: AC-1
     given: 人、Bot 与 Agent 使用同一套会话频道（私聊、群聊、论坛话题、楼中楼）
@@ -63,3 +64,11 @@ criteria:
     given: 上下文图服务已配置
     when: 用户访问不存在的图，或写入发生冲突、上游失败
     then: 接口返回明确的失败状态，而不是成功状态配上未生效标记
+  - id: AC-15
+    given: 用户已登录，并且只能访问自己会话或频道对应的上下文图
+    when: 该用户更新图中的节点或裁决冲突，请求里可以带上访问范围
+    then: 上游收到的是该用户被允许的访问范围；未授权范围不会被带上去
+  - id: AC-16
+    given: 用户已登录并进入某个空间下的频道
+    when: 该用户通过频道记忆接口把共享记忆写到另一个自己未加入的空间
+    then: 写入被拒绝，对方空间的成员读不到这条记忆

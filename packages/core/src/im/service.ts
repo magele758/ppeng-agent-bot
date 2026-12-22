@@ -265,6 +265,11 @@ export class ImChannelService {
     if (principalId === participantId || this.canManage(principalId, channelId)) return target;
     throw new AuthorizationError('IM participant identity required');
   }
+  private assertActiveInSpace(participantId: string, spaceId: string): void {
+    const rows = this.db.prepare('SELECT id,owner_id FROM im_channels WHERE space_id=?').all(spaceId) as Array<{ id: string; owner_id: string }>;
+    const active = rows.some((row) => row.owner_id === participantId || Boolean(this.participant(row.id, participantId)?.active));
+    if (!active) throw new AuthorizationError('IM space membership required');
+  }
 
   createChannel(principalOrInput: string | (ImChannelCreateInput & { principalId?: string }), maybeInput?: ImChannelCreateInput): ImChannelRecord {
     const principalId = typeof principalOrInput === 'string' ? cleanId(principalOrInput, 'principalId') : cleanId(principalOrInput.principalId, 'principalId');
@@ -445,6 +450,10 @@ export class ImChannelService {
     if ((input.scopeKind === 'channel' || input.scopeKind === 'thread') && scopeId) {
       const scoped = this.channel(scopeId);
       if (scoped.ownerId !== authorId) this.assertActiveMember(scoped.id, authorId);
+    }
+    if (input.scopeKind === 'space') {
+      if (!scopeId) throw new ValidationError('space memories require a space id');
+      this.assertActiveInSpace(authorId, scopeId);
     }
     const id = input.id?.trim() || createId('immem');
     const now = nowIso();
