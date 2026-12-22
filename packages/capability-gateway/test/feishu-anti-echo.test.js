@@ -23,24 +23,37 @@ function feishuGateway() {
   return { calls: runtime.calls, post };
 }
 
-for (const senderType of ['bot', 'app']) {
-  test(`Feishu acknowledges ${senderType} echoes without claiming the human message [AC:gateway-im-security#AC-2]`, async () => {
-    const { calls, post } = feishuGateway();
-    const body = feishuMessageEvent({ chatType: 'group' });
-    body.event.sender.sender_type = senderType;
-    await post(body);
-    await drainGatewayTurns();
-    assert.equal(calls.created.length, 0);
-    assert.equal(calls.ran.length, 0);
+test('Feishu acknowledges bot echoes without claiming the human message [AC:gateway-im-security#AC-2] [AC:stage-a-im-context-kb-bridge#AC-6]', async () => {
+  const { calls, post } = feishuGateway();
+  const body = feishuMessageEvent({ chatType: 'group' });
+  body.event.sender.sender_type = 'bot';
+  await post(body);
+  await drainGatewayTurns();
+  assert.equal(calls.created.length, 0);
+  assert.equal(calls.ran.length, 0);
 
-    body.event.sender.sender_type = 'user';
-    await post(body);
-    await drainGatewayTurns();
-    assert.equal(calls.ran.length, 1);
-  });
-}
+  body.event.sender.sender_type = 'user';
+  await post(body);
+  await drainGatewayTurns();
+  assert.equal(calls.ran.length, 1);
+});
 
-test('Feishu redelivery with a new event_id still runs once after restart [AC:gateway-im-security#AC-5]', async () => {
+test('Feishu acknowledges app echoes without claiming the human message [AC:gateway-im-security#AC-2] [AC:stage-a-im-context-kb-bridge#AC-6]', async () => {
+  const { calls, post } = feishuGateway();
+  const body = feishuMessageEvent({ chatType: 'group' });
+  body.event.sender.sender_type = 'app';
+  await post(body);
+  await drainGatewayTurns();
+  assert.equal(calls.created.length, 0);
+  assert.equal(calls.ran.length, 0);
+
+  body.event.sender.sender_type = 'user';
+  await post(body);
+  await drainGatewayTurns();
+  assert.equal(calls.ran.length, 1);
+});
+
+test('Feishu redelivery with a new event_id still runs once after restart [AC:gateway-im-security#AC-5] [AC:stage-a-im-context-kb-bridge#AC-6]', async () => {
   const { calls, post } = feishuGateway();
   const body = feishuMessageEvent();
   await post(body);

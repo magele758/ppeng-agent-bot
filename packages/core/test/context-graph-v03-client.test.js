@@ -174,7 +174,7 @@ test('v0.3 domain constants export complete enum vocabularies', () => {
   assert.deepEqual(CONTEXT_GRAPH_NODE_STATUSES, ['active', 'superseded', 'retracted']);
 });
 
-test('multi-agent ACL viewerScopes & bi-temporal options flow through compile, ingest-artifacts, list, expand & preview', async (t) => {
+test('multi-agent ACL viewerScopes & bi-temporal options flow through compile, ingest-artifacts, list, expand & preview [AC:stage-a-im-context-kb-bridge#AC-4]', async (t) => {
   const { env, requests } = await startMockServer(t, (req, res) => {
     const url = new URL(req.path, 'http://127.0.0.1');
     if (req.method === 'POST' && url.pathname === '/v1/graphs/g_acl/compile') {
@@ -353,7 +353,7 @@ test('multi-agent ACL viewerScopes & bi-temporal options flow through compile, i
   assert.match(withMermaid.mermaid ?? '', /flowchart TD/);
 });
 
-test('addContextGraphNode supports autoCreate, v0.3 provenance/bi-temporal fields, 409 CAS_CONFLICT & ALREADY_EXISTS', async (t) => {
+test('addContextGraphNode supports autoCreate, v0.3 provenance/bi-temporal fields, 409 CAS_CONFLICT & ALREADY_EXISTS [AC:stage-a-im-context-kb-bridge#AC-4]', async (t) => {
   let graphExists = false;
   const { env, requests } = await startMockServer(t, (req, res) => {
     if (req.method === 'POST' && req.path === '/v1/graphs') {
@@ -523,7 +523,7 @@ test('addContextGraphNode supports autoCreate, v0.3 provenance/bi-temporal field
   assert.equal(resolved?.supersedesEdge.kind, 'supersedes');
 });
 
-test('timeline, fork, merge, and knowledge-bundle v0.3 client primitives match server HTTP contract', async (t) => {
+test('timeline, fork, merge, and knowledge-bundle v0.3 client primitives match server HTTP contract [AC:stage-a-im-context-kb-bridge#AC-4]', async (t) => {
   const { env, requests } = await startMockServer(t, (req, res) => {
     if (req.method === 'POST' && req.path === '/v1/graphs/g_ops/timeline') {
       json(res, 200, {
@@ -1007,7 +1007,7 @@ test('v0.3 bot fork/merge orchestration isolates child graph, propagates ACL sco
   ]);
 });
 
-test('v0.3 client and bot orchestration respect disabled settings, unconfigured env, abort, malformed responses & zero token leaks', async (t) => {
+test('v0.3 client and bot orchestration respect disabled settings, unconfigured env, abort, malformed responses & zero token leaks [AC:stage-a-im-context-kb-bridge#AC-4]', async (t) => {
   const { env, requests } = await startMockServer(t, (req, res) => {
     if (req.path.includes('bad_json')) {
       res.writeHead(200, { 'content-type': 'application/json' }).end('{broken');

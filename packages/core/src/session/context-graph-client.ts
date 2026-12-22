@@ -1407,6 +1407,11 @@ export function roomContextGraphId(roomId: string): string {
   return `room_${createHash('sha256').update(roomId).digest('hex').slice(0, 24)}`;
 }
 
+/** Deterministic URL-safe graph ID for a unified IM/BBS channel (`ch_<24 hex chars>`). */
+export function channelContextGraphId(channelId: string): string {
+  return `ch_${createHash('sha256').update(channelId).digest('hex').slice(0, 24)}`;
+}
+
 function requireAcceptedJson(response: HttpJsonResult): HttpJsonResult {
   if (response.ok && response.body.ok === false) {
     return { ok: false, statusCode: response.statusCode, reason: 'server_rejected' };
