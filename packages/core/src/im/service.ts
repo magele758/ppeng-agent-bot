@@ -193,6 +193,21 @@ export interface CausalGuardState {
   seen: string[];
 }
 
+type CausalGuardCheckInput = { eventId?: string; causal?: Partial<ImCausalEnvelope>; senderId?: string } & Partial<ImCausalEnvelope>;
+
+function resolveGuardCausal(input: CausalGuardCheckInput): Partial<ImCausalEnvelope> {
+  return input.causal ?? (input.hopCount === undefined && input.maxHops === undefined ? {} : input);
+}
+function hopLimitRejected(hopCount: number, maxHops: number): boolean {
+  return maxHops < 1 || hopCount >= maxHops;
+}
+function stringCallStack(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((x): x is string => typeof x === 'string') : [];
+}
+function delegationCycle(senderId: string | undefined, stack: string[]): boolean {
+  return Boolean(senderId && stack.includes(senderId));
+}
+
 export class CausalGuard {
   private state: CausalGuardState;
   constructor(public readonly channelId = '', initial: Partial<CausalGuardState> = {}) {
@@ -201,13 +216,12 @@ export class CausalGuard {
   getState(): CausalGuardState { return { ...this.state, seen: [...this.state.seen] }; }
   check(input: { eventId?: string; causal?: Partial<ImCausalEnvelope>; senderId?: string }): { accepted: boolean; state: CausalGuardState; reason?: string } {
     const eventId = input.eventId ?? createId('ime');
-    const direct = input as typeof input & Partial<ImCausalEnvelope>;
-    const causal = input.causal ?? (direct.hopCount === undefined && direct.maxHops === undefined ? {} : direct);
+    const causal = resolveGuardCausal(input);
     const hopCount = finiteInt(causal.hopCount, 0);
     const maxHops = finiteInt(causal.maxHops, 8);
-    const stack = Array.isArray(causal.activeCallStack) ? causal.activeCallStack.filter((x): x is string => typeof x === 'string') : [];
-    if (maxHops < 1 || hopCount >= maxHops) return { accepted: false, state: this.getState(), reason: 'HOP_LIMIT' };
-    if (input.senderId && stack.includes(input.senderId)) return { accepted: false, state: this.getState(), reason: 'DELEGATION_CYCLE' };
+    const stack = stringCallStack(causal.activeCallStack);
+    if (hopLimitRejected(hopCount, maxHops)) return { accepted: false, state: this.getState(), reason: 'HOP_LIMIT' };
+    if (delegationCycle(input.senderId, stack)) return { accepted: false, state: this.getState(), reason: 'DELEGATION_CYCLE' };
     if (this.state.seen.includes(eventId)) return { accepted: false, state: this.getState(), reason: 'DUPLICATE' };
     this.state.seen = [...this.state.seen.slice(-1023), eventId];
     this.state.nextSeq += 1;
@@ -226,6 +240,49 @@ export class CausalGuard {
     const result = this.check(input);
     if (!result.accepted && result.reason !== 'DUPLICATE') throw new ImCausalGuardError(result.reason as 'HOP_LIMIT' | 'DELEGATION_CYCLE', result.reason!);
   }
+}
+
+function resolveSharedMemoryCall(
+  principalIdOrInput: string | ImSharedMemoryInput,
+  maybeInput?: ImSharedMemoryInput
+): { callerId: string; input: ImSharedMemoryInput } {
+  const callerId = typeof principalIdOrInput === 'string' ? cleanId(principalIdOrInput, 'principalId') : cleanId(principalIdOrInput.principalId, 'principalId');
+  const input = typeof principalIdOrInput === 'string' ? maybeInput : principalIdOrInput;
+  if (!input) throw new ValidationError('shared memory input is required');
+  if (!MEMORY_SCOPES.has(input.scopeKind)) throw new ValidationError('Invalid shared memory scope');
+  return { callerId, input };
+}
+function resolveSharedMemoryPrincipal(callerId: string, input: ImSharedMemoryInput): string {
+  const requestedPrincipal = typeof input.principalId === 'string' ? input.principalId.trim() : '';
+  const principalId = requestedPrincipal || callerId;
+  if (principalId !== callerId && principalId !== '*') throw new AuthorizationError('IM shared memory principal required');
+  return principalId;
+}
+function assertSharedMemoryAuthor(callerId: string, input: ImSharedMemoryInput): void {
+  if (typeof input.authorId === 'string' && input.authorId.trim() && input.authorId.trim() !== callerId) {
+    throw new AuthorizationError('IM shared memory author required');
+  }
+}
+function buildSharedMemoryRecord({ principalId, authorId, input, scopeId }: {
+  principalId: string;
+  authorId: string;
+  input: ImSharedMemoryInput;
+  scopeId: string;
+}): ImSharedMemoryRecord {
+  return {
+    id: input.id?.trim() || createId('immem'),
+    principalId,
+    scopeKind: input.scopeKind,
+    scopeId,
+    key: cleanId(input.key, 'memory key'),
+    value: String(input.value ?? ''),
+    verificationState: input.verificationState ?? 'unverified',
+    ...(input.sourceChannelId ? { sourceChannelId: input.sourceChannelId } : {}),
+    ...(input.sourceEventSeq === undefined ? {} : { sourceEventSeq: input.sourceEventSeq }),
+    evidenceRefs: input.evidenceRefs ?? [],
+    authorId,
+    updatedAt: nowIso()
+  };
 }
 
 export class ImChannelService {
@@ -444,19 +501,7 @@ export class ImChannelService {
     return out.sort((a, b) => b.priority - a.priority || a.event.createdAt.localeCompare(b.event.createdAt) || a.event.seq - b.event.seq);
   }
 
-  upsertSharedMemory(principalIdOrInput: string | ImSharedMemoryInput, maybeInput?: ImSharedMemoryInput): ImSharedMemoryRecord {
-    const callerId = typeof principalIdOrInput === 'string' ? cleanId(principalIdOrInput, 'principalId') : cleanId(principalIdOrInput.principalId, 'principalId');
-    const input = (typeof principalIdOrInput === 'string' ? maybeInput : principalIdOrInput);
-    if (!input) throw new ValidationError('shared memory input is required');
-    if (!MEMORY_SCOPES.has(input.scopeKind)) throw new ValidationError('Invalid shared memory scope');
-    const requestedPrincipal = typeof input.principalId === 'string' ? input.principalId.trim() : '';
-    const principalId = requestedPrincipal || callerId;
-    if (principalId !== callerId && principalId !== '*') throw new AuthorizationError('IM shared memory principal required');
-    const scopeId = input.scopeId ?? '';
-    if (typeof input.authorId === 'string' && input.authorId.trim() && input.authorId.trim() !== callerId) {
-      throw new AuthorizationError('IM shared memory author required');
-    }
-    const authorId = callerId;
+  private assertSharedMemoryWriteAccess(authorId: string, input: ImSharedMemoryInput, scopeId: string): void {
     if (input.sourceChannelId) {
       const source = this.channel(input.sourceChannelId);
       if (source.ownerId !== authorId) this.assertActiveMember(source.id, authorId);
@@ -469,9 +514,16 @@ export class ImChannelService {
       if (!scopeId) throw new ValidationError('space memories require a space id');
       this.assertActiveInSpace(authorId, scopeId);
     }
-    const id = input.id?.trim() || createId('immem');
-    const now = nowIso();
-    const record: ImSharedMemoryRecord = { id, principalId, scopeKind: input.scopeKind, scopeId, key: cleanId(input.key, 'memory key'), value: String(input.value ?? ''), verificationState: input.verificationState ?? 'unverified', ...(input.sourceChannelId ? { sourceChannelId: input.sourceChannelId } : {}), ...(input.sourceEventSeq === undefined ? {} : { sourceEventSeq: input.sourceEventSeq }), evidenceRefs: input.evidenceRefs ?? [], authorId, updatedAt: now };
+  }
+
+  upsertSharedMemory(principalIdOrInput: string | ImSharedMemoryInput, maybeInput?: ImSharedMemoryInput): ImSharedMemoryRecord {
+    const { callerId, input } = resolveSharedMemoryCall(principalIdOrInput, maybeInput);
+    const principalId = resolveSharedMemoryPrincipal(callerId, input);
+    assertSharedMemoryAuthor(callerId, input);
+    const authorId = callerId;
+    const scopeId = input.scopeId ?? '';
+    this.assertSharedMemoryWriteAccess(authorId, input, scopeId);
+    const record = buildSharedMemoryRecord({ principalId, authorId, input, scopeId });
     this.db.prepare(`INSERT INTO im_shared_memories(id,principal_id,scope_kind,scope_id,mem_key,value,verification_state,source_channel_id,source_event_seq,evidence_refs,author_id,updated_at)
       VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(principal_id,scope_kind,scope_id,mem_key) DO UPDATE SET value=excluded.value,verification_state=excluded.verification_state,source_channel_id=excluded.source_channel_id,source_event_seq=excluded.source_event_seq,evidence_refs=excluded.evidence_refs,author_id=excluded.author_id,updated_at=excluded.updated_at`).run(record.id, record.principalId, record.scopeKind, record.scopeId, record.key, record.value, record.verificationState, record.sourceChannelId ?? null, record.sourceEventSeq ?? null, JSON.stringify(record.evidenceRefs), record.authorId, record.updatedAt);
     const row = this.db.prepare('SELECT * FROM im_shared_memories WHERE principal_id=? AND scope_kind=? AND scope_id=? AND mem_key=?').get(principalId, record.scopeKind, record.scopeId, record.key) as Record<string, unknown>;
