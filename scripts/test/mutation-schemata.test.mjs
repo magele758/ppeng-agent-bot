@@ -51,13 +51,20 @@ function linkBorrowedPackageModules() {
   }
 }
 
+function cleanChildEnv(extra = {}) {
+  // Explicitly set NODE_V8_COVERAGE='' because Node.js re-injects the parent's coverage dir when omitted.
+  const env = { ...process.env, NODE_V8_COVERAGE: '' };
+  delete env.NODE_TEST_CONTEXT;
+  return { ...env, ...extra };
+}
+
 async function ensureCoreDistForDifferential() {
   linkBorrowedPackageModules();
   if (CORE_DIST_FOR_DIFF.every((relPath) => fs.existsSync(path.join(ROOT, relPath)))) return;
   const tsc = path.join(ROOT, 'node_modules/typescript/lib/tsc.js');
   await execFileAsync(process.execPath, [tsc, '-b', 'packages/core', '--noCheck', '--force', '--pretty', 'false'], {
     cwd: ROOT,
-    env: process.env,
+    env: cleanChildEnv(),
     maxBuffer: 16 * 1024 * 1024,
   });
 }
@@ -250,11 +257,9 @@ test('schemata-worker collects tests, records per-test V8 coverage, isolates run
   fs.writeFileSync(schemaFile, batches[0].source);
 
   const runWorkerIpc = async (initPayload, runs = []) => {
-    const env = { ...process.env };
-    delete env.NODE_TEST_CONTEXT;
     const child = spawn(process.execPath, [SCHEMATA_WORKER], {
       cwd: dir,
-      env,
+      env: cleanChildEnv(),
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     });
     const send = (msg) =>
@@ -430,7 +435,8 @@ async function assertSchemataMatchesClassic(dir, env, modName, extraArgs) {
       { cwd: ROOT, env, maxBuffer: 10 * 1024 * 1024 },
     );
   // Same module, disjoint out dirs. Run schemata then --classic sequentially per module
-  // with --concurrency 1 so the 3 parallel modules cap active workers at 3 (safe on 4-vCPU).
+  // inside a 2-lane x --concurrency 2 pool (max 4 active workers, saturating 4-vCPU runners
+  // without single-worker tail drag or outer NODE_V8_COVERAGE overhead).
   const schemataRun = await runMutation(outSchemata, false);
   await runMutation(outClassic, true);
   assert.match(
@@ -477,26 +483,33 @@ test('differential equivalence: bot-policy, skill-proposal-validate, and statefu
   await ensureCoreDistForDifferential();
   const dir = createTempDir(t, 'mutation-diff-');
 
-  const env = { ...process.env };
-  delete env.NODE_TEST_CONTEXT;
+  const env = cleanChildEnv();
 
-  const cases = [
-    { modName: 'bot-policy', extraArgs: ['--max-mutants', '24', '--concurrency', '1'] },
-    { modName: 'skill-proposal-validate', extraArgs: ['--max-mutants', '16', '--concurrency', '1'] },
+  // Longest-first queue over 2 lanes x --concurrency 2 keeps peak active workers <= 4
+  // and eliminates the single-worker tail on bot-policy / model-fallback-chain.
+  const queue = [
+    { modName: 'bot-policy', extraArgs: ['--max-mutants', '24', '--concurrency', '2'] },
     // Sample evenly across pure + stateful (warnedGlobal/servedBySession) functions to stay well inside CI shard budget.
-    { modName: 'model-fallback-chain', extraArgs: ['--max-mutants', '16', '--concurrency', '1'] },
+    { modName: 'model-fallback-chain', extraArgs: ['--max-mutants', '16', '--concurrency', '2'] },
+    { modName: 'skill-proposal-validate', extraArgs: ['--max-mutants', '16', '--concurrency', '2'] },
   ];
 
   // Three modules use disjoint mutant targets and report directories.
-  const settled = await Promise.allSettled(
-    cases.map(({ modName, extraArgs }) => assertSchemataMatchesClassic(dir, env, modName, extraArgs)),
-  );
-  const rejected = settled.filter((result) => result.status === 'rejected');
-  if (rejected.length) {
-    throw new AggregateError(
-      rejected.map((result) => result.reason),
-      `${rejected.length} differential module(s) failed`,
-    );
+  const errors = [];
+  const runLane = async () => {
+    while (queue.length) {
+      const next = queue.shift();
+      if (!next) return;
+      try {
+        await assertSchemataMatchesClassic(dir, env, next.modName, next.extraArgs);
+      } catch (err) {
+        errors.push(err);
+      }
+    }
+  };
+  await Promise.all([runLane(), runLane()]);
+  if (errors.length) {
+    throw new AggregateError(errors, `${errors.length} differential module(s) failed`);
   }
 });
 
@@ -571,10 +584,8 @@ function warmMsg(id, status, extra = {}) {
 }
 
 function spawnSchemataSession() {
-  const env = { ...process.env };
-  delete env.NODE_TEST_CONTEXT;
   const child = spawn(process.execPath, [SCHEMATA_WORKER], {
-    env,
+    env: cleanChildEnv(),
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
   });
   const send = (msg) =>
@@ -611,8 +622,7 @@ async function withWorker(fn) {
 }
 
 async function runClassic(cwd, target, source, testFile) {
-  const env = { ...process.env, MUTATION_TARGET: fs.realpathSync(target), MUTATION_SOURCE: source };
-  delete env.NODE_TEST_CONTEXT;
+  const env = cleanChildEnv({ MUTATION_TARGET: fs.realpathSync(target), MUTATION_SOURCE: source });
   try {
     const res = await execFileAsync(process.execPath, ['--import', MUTANT_LOADER, '--test', testFile], { cwd, env });
     return { code: 0, stdout: res.stdout, stderr: res.stderr };
@@ -908,4 +918,29 @@ test('schemata summary names warm, isolated, and classic fallback counts [AC:ci-
     '[mutation] command-hardline: schemata summary (warm=1379, isolated=20, classicFallback=153, noCov=4, batchesFailed=0)',
   );
   assert.match(fs.readFileSync(RUN_MUTATION, 'utf8'), /console\.log\(formatSchemataSummary\(/);
+});
+
+test('run-mutation strips inherited NODE_V8_COVERAGE from schemata and classic child workers', async (t) => {
+  await ensureCoreDistForDifferential();
+  const dir = createTempDir(t, 'mutation-v8-cov-isolation-');
+  for (const mode of ['schemata', 'classic']) {
+    const outerCov = path.join(dir, `outer-cov-${mode}`);
+    fs.mkdirSync(outerCov, { recursive: true });
+    const env = cleanChildEnv({ NODE_V8_COVERAGE: outerCov });
+    const outDir = path.join(dir, mode);
+    const args = [
+      RUN_MUTATION,
+      '--module', 'skill-proposal-validate',
+      '--max-mutants', '2',
+      '--concurrency', '1',
+      ...(mode === 'classic' ? ['--classic'] : []),
+      '--no-gate',
+      '--out', outDir,
+    ];
+    await execFileAsync(process.execPath, args, { cwd: ROOT, env, maxBuffer: 10 * 1024 * 1024 });
+    // Only the parent run-mutation.mjs process itself may emit a single V8 file; its mutant/schemata
+    // child workers must never dump mutated coverage into the outer directory.
+    const files = fs.readdirSync(outerCov).filter((f) => f.endsWith('.json'));
+    assert.ok(files.length <= 1, `${mode} leaked child V8 coverage files: ${files.length}`);
+  }
 });

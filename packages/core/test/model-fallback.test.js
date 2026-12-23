@@ -433,6 +433,72 @@ test('attachServedByToTrace is one-shot and skips terminal turn_end', (t) => {
   assert.equal(attachServedByToTrace('s1', again), again);
 });
 
+test('normalizeModelFallbackSettings: non-objects, invalid entries, duplicates and the cap', (t) => {
+  for (const raw of [null, undefined, 'chain', 42]) {
+    const out = normalizeModelFallbackSettings(raw);
+    assert.deepEqual(out.chain, []);
+    assert.equal(typeof out.updatedAt, 'string');
+  }
+  const refs = Array.from({ length: MODEL_FALLBACK_MAX_CHAIN + 1 }, (_, i) => ({ providerId: 'p', modelId: `m${i}` }));
+  const out = normalizeModelFallbackSettings({
+    chain: [null, { providerId: 'p' }, refs[0], { ...refs[0] }, ...refs.slice(1)],
+    updatedAt: '2026-01-02T03:04:05.000Z'
+  });
+  assert.deepEqual(out.chain, refs.slice(0, MODEL_FALLBACK_MAX_CHAIN));
+  assert.equal(out.updatedAt, '2026-01-02T03:04:05.000Z');
+  assert.notEqual(normalizeModelFallbackSettings({ chain: [], updatedAt: 7 }).updatedAt, 7);
+});
+
+test('validateModelFallbackChain: length cap and heuristic detection by kind or provider id', (t) => {
+  const options = [
+    ...Array.from({ length: MODEL_FALLBACK_MAX_CHAIN + 1 }, (_, i) => ({
+      providerId: 'p',
+      modelId: `m${i}`,
+      kind: 'openai-compatible'
+    })),
+    { providerId: 'local', modelId: 'rules', kind: 'heuristic' }
+  ];
+  const refs = options.slice(0, MODEL_FALLBACK_MAX_CHAIN + 1).map(({ providerId, modelId }) => ({ providerId, modelId }));
+  assert.equal(validateModelFallbackChain(refs.slice(0, MODEL_FALLBACK_MAX_CHAIN), options).length, MODEL_FALLBACK_MAX_CHAIN);
+  assert.throws(() => validateModelFallbackChain(refs, options), /at most 8 models/);
+  assert.throws(
+    () => validateModelFallbackChain([{ providerId: 'local', modelId: 'rules' }], options),
+    (err) => err instanceof ValidationError && /local heuristic model/.test(err.message)
+  );
+  assert.throws(
+    () => validateModelFallbackChain([{ providerId: 'heuristic', modelId: 'any' }], options),
+    /local heuristic model/
+  );
+});
+
+test('rememberServedBy(undefined) forgets the previous model', (t) => {
+  rememberServedBy('sess-forget', { adapter: 'a', fallback: false, attempt: 1 });
+  rememberServedBy('sess-forget', undefined);
+  const event = { kind: 'turn_end', payload: { n: 1 } };
+  assert.deepEqual(attachServedByToTrace('sess-forget', event), event);
+});
+
+test('fallback traces label candidates by ref or adapter name and cap the message at 200 chars', async (t) => {
+  const traces = [];
+  const exact = 'x'.repeat(200 - 'Remote adapter request failed with 503: '.length);
+  await runWithFallbackChain({
+    candidates: [cand('env-adapter'), cand('b', B), cand('c')],
+    invoke: async (_adapter, i) => {
+      if (i === 0) throw httpError(503, exact);
+      if (i === 1) throw httpError(503, `${exact}y`);
+      return ok('done');
+    },
+    emitTrace: (e) => traces.push(e)
+  });
+  const hops = traces.filter((t) => t.kind === 'model_fallback').map((t) => t.payload);
+  assert.equal(hops[0].fromLabel, 'env-adapter');
+  assert.equal(hops[0].toLabel, 'prov-b/beta-1');
+  assert.equal(hops[1].toLabel, 'c');
+  assert.equal(hops[0].message.length, 200);
+  assert.ok(!hops[0].message.endsWith('…'));
+  assert.equal(hops[1].message, `${httpError(503, exact).message.slice(0, 200)}…`);
+});
+
 function chatCompletion(text) {
   return JSON.stringify({
     id: 'chatcmpl-test',
@@ -919,44 +985,6 @@ test('runtime: active chain respects explicit one retry on primary and backup', 
 
 const HEUR = { providerId: 'heuristic', modelId: 'heuristic' };
 
-test('normalizeModelFallbackSettings: non-objects, invalid entries, duplicates and the cap', (t) => {
-  for (const raw of [null, undefined, 'chain', 42]) {
-    const out = normalizeModelFallbackSettings(raw);
-    assert.deepEqual(out.chain, []);
-    assert.equal(typeof out.updatedAt, 'string');
-  }
-  const refs = Array.from({ length: MODEL_FALLBACK_MAX_CHAIN + 1 }, (_, i) => ({ providerId: 'p', modelId: `m${i}` }));
-  const out = normalizeModelFallbackSettings({
-    chain: [null, { providerId: 'p' }, refs[0], { ...refs[0] }, ...refs.slice(1)],
-    updatedAt: '2026-01-02T03:04:05.000Z'
-  });
-  assert.deepEqual(out.chain, refs.slice(0, MODEL_FALLBACK_MAX_CHAIN));
-  assert.equal(out.updatedAt, '2026-01-02T03:04:05.000Z');
-  assert.notEqual(normalizeModelFallbackSettings({ chain: [], updatedAt: 7 }).updatedAt, 7);
-});
-
-test('validateModelFallbackChain: length cap and heuristic detection by kind or provider id', (t) => {
-  const options = [
-    ...Array.from({ length: MODEL_FALLBACK_MAX_CHAIN + 1 }, (_, i) => ({
-      providerId: 'p',
-      modelId: `m${i}`,
-      kind: 'openai-compatible'
-    })),
-    { providerId: 'local', modelId: 'rules', kind: 'heuristic' }
-  ];
-  const refs = options.slice(0, MODEL_FALLBACK_MAX_CHAIN + 1).map(({ providerId, modelId }) => ({ providerId, modelId }));
-  assert.equal(validateModelFallbackChain(refs.slice(0, MODEL_FALLBACK_MAX_CHAIN), options).length, MODEL_FALLBACK_MAX_CHAIN);
-  assert.throws(() => validateModelFallbackChain(refs, options), /at most 8 models/);
-  assert.throws(
-    () => validateModelFallbackChain([{ providerId: 'local', modelId: 'rules' }], options),
-    (err) => err instanceof ValidationError && /local heuristic model/.test(err.message)
-  );
-  assert.throws(
-    () => validateModelFallbackChain([{ providerId: 'heuristic', modelId: 'any' }], options),
-    /local heuristic model/
-  );
-});
-
 test('modelFallbackPayload: unlisted models and heuristic providers are not_configured', (t) => {
   const store = tempStore(t);
   seedProviders(store);
@@ -980,34 +1008,6 @@ test('planModelFallback keeps a heuristic primary ref so the chain names it', (t
   const plan = planModelFallback({ store, primary: { name: 'heuristic' }, primaryRef: HEUR, env: {} });
   assert.deepEqual(plan.candidates.map((c) => c.ref), [HEUR, B]);
   store.db.close();
-});
-
-test('rememberServedBy(undefined) forgets the previous model', (t) => {
-  rememberServedBy('sess-forget', { adapter: 'a', fallback: false, attempt: 1 });
-  rememberServedBy('sess-forget', undefined);
-  const event = { kind: 'turn_end', payload: { n: 1 } };
-  assert.deepEqual(attachServedByToTrace('sess-forget', event), event);
-});
-
-test('fallback traces label candidates by ref or adapter name and cap the message at 200 chars', async (t) => {
-  const traces = [];
-  const exact = 'x'.repeat(200 - 'Remote adapter request failed with 503: '.length);
-  await runWithFallbackChain({
-    candidates: [cand('env-adapter'), cand('b', B), cand('c')],
-    invoke: async (_adapter, i) => {
-      if (i === 0) throw httpError(503, exact);
-      if (i === 1) throw httpError(503, `${exact}y`);
-      return ok('done');
-    },
-    emitTrace: (e) => traces.push(e)
-  });
-  const hops = traces.filter((t) => t.kind === 'model_fallback').map((t) => t.payload);
-  assert.equal(hops[0].fromLabel, 'env-adapter');
-  assert.equal(hops[0].toLabel, 'prov-b/beta-1');
-  assert.equal(hops[1].toLabel, 'c');
-  assert.equal(hops[0].message.length, 200);
-  assert.ok(!hops[0].message.endsWith('…'));
-  assert.equal(hops[1].message, `${httpError(503, exact).message.slice(0, 200)}…`);
 });
 
 function nested(depth, leaf) {

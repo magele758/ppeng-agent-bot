@@ -226,7 +226,7 @@ function runChild(nodeArgs, env, timeoutMs) {
  * commands in a temp dir rely on it being the default one.
  */
 async function runTests(testFiles, extraEnv, { timeoutMs, bail }) {
-  const env = { ...process.env, ...extraEnv };
+  const env = { ...process.env, NODE_V8_COVERAGE: '', ...extraEnv };
   delete env.NODE_TEST_CONTEXT;
   const reporter = bail ? [`--test-reporter=${pathToFileURL(BAIL_REPORTER).href}`] : [];
   let last;
@@ -335,7 +335,8 @@ function paintFromProbe(length, importRanges, tests) {
 }
 
 function spawnSchemataWorker() {
-  const env = { ...process.env };
+  // Explicitly set NODE_V8_COVERAGE='' because Node.js re-injects the parent's coverage dir when omitted.
+  const env = { ...process.env, NODE_V8_COVERAGE: '' };
   delete env.NODE_TEST_CONTEXT;
   const child = spawn(process.execPath, [SCHEMATA_WORKER], {
     cwd: ROOT,

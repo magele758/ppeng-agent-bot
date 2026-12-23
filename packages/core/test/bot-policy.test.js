@@ -100,6 +100,118 @@ async function spawnChild(store, session, opts) {
   return child;
 }
 
+test('allowedTools warnings name missing required tools; empty and complete lists are silent', (t) => {
+  assert.deepEqual(botToolAllowlistWarnings(undefined), []);
+  assert.deepEqual(botToolAllowlistWarnings([]), []);
+  assert.deepEqual(botToolAllowlistWarnings(['TodoWrite', 'load_skill', 'message_agent', 'bash']), []);
+  assert.deepEqual(botToolAllowlistWarnings(['bash']), [
+    { code: 'missing_required_tools', tools: ['TodoWrite', 'load_skill', 'message_agent'] }
+  ]);
+  assert.deepEqual(botToolAllowlistWarnings(['TodoWrite', 'load_skill']), [
+    { code: 'missing_required_tools', tools: ['message_agent'] }
+  ]);
+});
+
+test('botPolicyWarnings emits a warning for legacy bypass permission', (t) => {
+  assert.deepEqual(
+    botPolicyWarnings({ permissionMode: 'bypass', legacyBotBypass: true }),
+    [{ code: 'legacy_bypass_permission' }]
+  );
+});
+
+test('stale_allowed_tools lists names that are neither registered, MCP-shaped, nor saved dynamic tools', (t) => {
+  const ctx = { registeredToolNames: ['read_file', 'TodoWrite', 'load_skill', 'message_agent'], dynToolNames: ['live_fn'] };
+  assert.deepEqual(botToolAllowlistWarnings(['read_file', 'TodoWrite', 'load_skill', 'message_agent', 'live_fn'], ctx), []);
+  assert.deepEqual(
+    botToolAllowlistWarnings(['read_file', 'TodoWrite', 'load_skill', 'message_agent', 'gone_fn', 'live_fn', 'old_fn'], ctx),
+    [{ code: 'stale_allowed_tools', tools: ['gone_fn', 'old_fn'] }]
+  );
+  assert.deepEqual(
+    botToolAllowlistWarnings(['gone_fn'], ctx).map((w) => w.code),
+    ['missing_required_tools', 'stale_allowed_tools']
+  );
+  assert.deepEqual(
+    botToolAllowlistWarnings(['read_file', 'TodoWrite', 'load_skill', 'message_agent', 'mcp_s0_search', 'mcp_invoke'], ctx),
+    []
+  );
+  assert.deepEqual(botToolAllowlistWarnings(['gone_fn']).map((w) => w.code), ['missing_required_tools']);
+  assert.deepEqual(
+    botToolAllowlistWarnings(['gone_fn'], { registeredToolNames: ctx.registeredToolNames }).map((w) => w.code),
+    ['missing_required_tools']
+  );
+  assert.deepEqual(botToolAllowlistWarnings([], ctx), []);
+});
+
+test('missing_required_tools flags unverified MCP names but stays a warning with the same tools', (t) => {
+  const registered = ['TodoWrite', 'mcp_h1_fetch'];
+  assert.deepEqual(botToolAllowlistWarnings(['mcp_s0_search', 'mcp_invoke']), [
+    {
+      code: 'missing_required_tools',
+      tools: ['TodoWrite', 'load_skill', 'message_agent'],
+      unverifiedMcpTools: ['mcp_s0_search', 'mcp_invoke']
+    }
+  ]);
+  assert.deepEqual(
+    botToolAllowlistWarnings(['mcp_s0_search', 'mcp_h1_fetch', 'TodoWrite'], { registeredToolNames: registered }),
+    [
+      {
+        code: 'missing_required_tools',
+        tools: ['load_skill', 'message_agent'],
+        unverifiedMcpTools: ['mcp_s0_search']
+      }
+    ]
+  );
+  assert.deepEqual(botToolAllowlistWarnings(['mcp_h1_fetch'], { registeredToolNames: registered }), [
+    { code: 'missing_required_tools', tools: ['TodoWrite', 'load_skill', 'message_agent'] }
+  ]);
+  assert.deepEqual(botToolAllowlistWarnings(['bash']), [
+    { code: 'missing_required_tools', tools: ['TodoWrite', 'load_skill', 'message_agent'] }
+  ]);
+});
+
+test('normalizeAllowedToolNames rejects a non-array allowlist', (t) => {
+  for (const raw of ['bash', undefined, null, { bash: true }]) {
+    assert.throws(
+      () => normalizeAllowedToolNames(raw, [{ name: 'bash' }]),
+      (err) => err instanceof ValidationError && /must be an array/.test(err.message)
+    );
+  }
+});
+
+test('normalizeAllowedToolNames skips blank names and keeps later entries', (t) => {
+  const names = normalizeAllowedToolNames(['', '   ', ' bash ', 'read_file'], [
+    { name: 'bash' },
+    { name: 'read_file' }
+  ]);
+  assert.deepEqual(names, ['bash', 'read_file']);
+});
+
+test('every fixed MCP tool name is accepted before it registers', (t) => {
+  for (const name of ['mcp_invoke', 'mcp_list_resources', 'mcp_read_resource']) {
+    assert.equal(isMcpToolName(name), true, name);
+    assert.deepEqual(normalizeAllowedToolNames([name], []), [name]);
+  }
+  assert.equal(isMcpToolName('mcp_list'), false);
+});
+
+test('readPositiveAllowedTools trims names and drops blank or non-string entries', (t) => {
+  assert.deepEqual(readPositiveAllowedTools({ allowedTools: [' bash ', '', '  ', 7, 'TodoWrite'] }), [
+    'bash',
+    'TodoWrite'
+  ]);
+  assert.deepEqual(readPositiveAllowedTools({ allowedTools: ['a'] }), ['a']);
+  assert.equal(readPositiveAllowedTools({ allowedTools: ['', '  ', 3] }), undefined);
+  assert.equal(readPositiveAllowedTools({ allowedTools: [] }), undefined);
+  assert.equal(readPositiveAllowedTools({ allowedTools: 'bash' }), undefined);
+  assert.equal(readPositiveAllowedTools(undefined), undefined);
+});
+
+test('a single-tool policy still reports missing required tools', (t) => {
+  const warnings = botPolicyWarnings({ allowedTools: ['bash'] });
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0].code, 'missing_required_tools');
+});
+
 test('bot spawn inherits permissions without copying full scratch [AC:bot-task-permission-inheritance#AC-1] [AC:bot-task-permission-inheritance#AC-2]', async (t) => {
   const store = tempStore(t);
   const bypassParent = parentSession(store, {
@@ -488,18 +600,6 @@ test('allowedSkills: validated on save, filters the shortlist and search, and ga
   }
 });
 
-test('allowedTools warnings name missing required tools; empty and complete lists are silent', (t) => {
-  assert.deepEqual(botToolAllowlistWarnings(undefined), []);
-  assert.deepEqual(botToolAllowlistWarnings([]), []);
-  assert.deepEqual(botToolAllowlistWarnings(['TodoWrite', 'load_skill', 'message_agent', 'bash']), []);
-  assert.deepEqual(botToolAllowlistWarnings(['bash']), [
-    { code: 'missing_required_tools', tools: ['TodoWrite', 'load_skill', 'message_agent'] }
-  ]);
-  assert.deepEqual(botToolAllowlistWarnings(['TodoWrite', 'load_skill']), [
-    { code: 'missing_required_tools', tools: ['message_agent'] }
-  ]);
-});
-
 test('a canonical bot chat is a foreground session and is not rewritten once it is cut', (t) => {
   const store = tempStore(t);
   const host = facadeHost(store);
@@ -518,13 +618,6 @@ test('a canonical bot chat is a foreground session and is not rewritten once it 
   assert.equal(again.sessionId, session.id);
   assert.deepEqual(updates, []);
   store.db.close();
-});
-
-test('botPolicyWarnings emits a warning for legacy bypass permission', (t) => {
-  assert.deepEqual(
-    botPolicyWarnings({ permissionMode: 'bypass', legacyBotBypass: true }),
-    [{ code: 'legacy_bypass_permission' }]
-  );
 });
 
 test('botPolicyWarnings is recomputed from stored session metadata, not from the last save', (t) => {
@@ -568,56 +661,6 @@ test('allowedTools save accepts MCP names that are not registered yet, but still
     ValidationError
   );
   store.db.close();
-});
-
-test('stale_allowed_tools lists names that are neither registered, MCP-shaped, nor saved dynamic tools', (t) => {
-  const ctx = { registeredToolNames: ['read_file', 'TodoWrite', 'load_skill', 'message_agent'], dynToolNames: ['live_fn'] };
-  assert.deepEqual(botToolAllowlistWarnings(['read_file', 'TodoWrite', 'load_skill', 'message_agent', 'live_fn'], ctx), []);
-  assert.deepEqual(
-    botToolAllowlistWarnings(['read_file', 'TodoWrite', 'load_skill', 'message_agent', 'gone_fn', 'live_fn', 'old_fn'], ctx),
-    [{ code: 'stale_allowed_tools', tools: ['gone_fn', 'old_fn'] }]
-  );
-  assert.deepEqual(
-    botToolAllowlistWarnings(['gone_fn'], ctx).map((w) => w.code),
-    ['missing_required_tools', 'stale_allowed_tools']
-  );
-  assert.deepEqual(
-    botToolAllowlistWarnings(['read_file', 'TodoWrite', 'load_skill', 'message_agent', 'mcp_s0_search', 'mcp_invoke'], ctx),
-    []
-  );
-  assert.deepEqual(botToolAllowlistWarnings(['gone_fn']).map((w) => w.code), ['missing_required_tools']);
-  assert.deepEqual(
-    botToolAllowlistWarnings(['gone_fn'], { registeredToolNames: ctx.registeredToolNames }).map((w) => w.code),
-    ['missing_required_tools']
-  );
-  assert.deepEqual(botToolAllowlistWarnings([], ctx), []);
-});
-
-test('missing_required_tools flags unverified MCP names but stays a warning with the same tools', (t) => {
-  const registered = ['TodoWrite', 'mcp_h1_fetch'];
-  assert.deepEqual(botToolAllowlistWarnings(['mcp_s0_search', 'mcp_invoke']), [
-    {
-      code: 'missing_required_tools',
-      tools: ['TodoWrite', 'load_skill', 'message_agent'],
-      unverifiedMcpTools: ['mcp_s0_search', 'mcp_invoke']
-    }
-  ]);
-  assert.deepEqual(
-    botToolAllowlistWarnings(['mcp_s0_search', 'mcp_h1_fetch', 'TodoWrite'], { registeredToolNames: registered }),
-    [
-      {
-        code: 'missing_required_tools',
-        tools: ['load_skill', 'message_agent'],
-        unverifiedMcpTools: ['mcp_s0_search']
-      }
-    ]
-  );
-  assert.deepEqual(botToolAllowlistWarnings(['mcp_h1_fetch'], { registeredToolNames: registered }), [
-    { code: 'missing_required_tools', tools: ['TodoWrite', 'load_skill', 'message_agent'] }
-  ]);
-  assert.deepEqual(botToolAllowlistWarnings(['bash']), [
-    { code: 'missing_required_tools', tools: ['TodoWrite', 'load_skill', 'message_agent'] }
-  ]);
 });
 
 test('runtime.getBotPolicyWarnings drops a dynamic tool from stale once it is registered, and flags it after it is retired', (t) => {
@@ -902,49 +945,6 @@ test('steering subagent inherits Bot permissions and allowlists [AC:bot-task-per
     await rt.destroy();
     await new Promise((resolve) => setTimeout(resolve, 40));
   }
-});
-
-test('normalizeAllowedToolNames rejects a non-array allowlist', (t) => {
-  for (const raw of ['bash', undefined, null, { bash: true }]) {
-    assert.throws(
-      () => normalizeAllowedToolNames(raw, [{ name: 'bash' }]),
-      (err) => err instanceof ValidationError && /must be an array/.test(err.message)
-    );
-  }
-});
-
-test('normalizeAllowedToolNames skips blank names and keeps later entries', (t) => {
-  const names = normalizeAllowedToolNames(['', '   ', ' bash ', 'read_file'], [
-    { name: 'bash' },
-    { name: 'read_file' }
-  ]);
-  assert.deepEqual(names, ['bash', 'read_file']);
-});
-
-test('every fixed MCP tool name is accepted before it registers', (t) => {
-  for (const name of ['mcp_invoke', 'mcp_list_resources', 'mcp_read_resource']) {
-    assert.equal(isMcpToolName(name), true, name);
-    assert.deepEqual(normalizeAllowedToolNames([name], []), [name]);
-  }
-  assert.equal(isMcpToolName('mcp_list'), false);
-});
-
-test('readPositiveAllowedTools trims names and drops blank or non-string entries', (t) => {
-  assert.deepEqual(readPositiveAllowedTools({ allowedTools: [' bash ', '', '  ', 7, 'TodoWrite'] }), [
-    'bash',
-    'TodoWrite'
-  ]);
-  assert.deepEqual(readPositiveAllowedTools({ allowedTools: ['a'] }), ['a']);
-  assert.equal(readPositiveAllowedTools({ allowedTools: ['', '  ', 3] }), undefined);
-  assert.equal(readPositiveAllowedTools({ allowedTools: [] }), undefined);
-  assert.equal(readPositiveAllowedTools({ allowedTools: 'bash' }), undefined);
-  assert.equal(readPositiveAllowedTools(undefined), undefined);
-});
-
-test('a single-tool policy still reports missing required tools', (t) => {
-  const warnings = botPolicyWarnings({ allowedTools: ['bash'] });
-  assert.equal(warnings.length, 1);
-  assert.equal(warnings[0].code, 'missing_required_tools');
 });
 
 test('filterToolsForSession intersects agent and session allowlists; empty lists mean no limit', (t) => {
