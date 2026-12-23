@@ -6,6 +6,7 @@ import {
   RawAgentRuntime,
   channelContextGraphId,
   createImChannelService,
+  roomContextGraphId,
   sessionContextGraphId,
   type RequestAuth
 } from '@ppeng/agent-core';
@@ -1060,4 +1061,165 @@ test('Stage A EAKB HTTP responses redact echoed API keys [AC:stage-a-im-context-
   const listed = await call(`${root}/api/eakb/proposals`, 'GET', undefined, { user: 'user-a' });
   assert.equal(listed.status, 200);
   assert.equal(listed.raw.includes(SECRET), false);
+});
+
+test('Stage A room-owned context graphs enforce principal and tenant ACLs [AC:stage-a-im-context-kb-bridge#AC-4] [AC:stage-a-im-context-kb-bridge#AC-10]', async (t) => {
+  const dir = createTempDir(t, 'stage-a-room-graph-acl-');
+  const rt = runtime(dir);
+  rt.store.db.exec('CREATE TABLE IF NOT EXISTS bot_rooms(id TEXT PRIMARY KEY, principal_id TEXT NOT NULL, data TEXT NOT NULL)');
+  const insertRoom = (roomId: string, data: unknown, principalId = 'room-principal') => {
+    rt.store.db.prepare('INSERT INTO bot_rooms(id,principal_id,data) VALUES(?,?,?)').run(roomId, principalId, typeof data === 'string' ? data : JSON.stringify(data));
+  };
+  insertRoom('room-principal-object', { principal: { userId: 'user-a', tenantId: 'tenant-a' } });
+  insertRoom('room-principal-pair', { principalId: JSON.stringify(['tenant-b', 'user-b']) });
+  insertRoom('room-principal-string', { principalId: 'user-c' });
+  insertRoom('room-malformed', '{malformed-json');
+  insertRoom('room-missing-principal', { title: 'missing principal' });
+
+  const upstream = createServer((request, response) => {
+    response.setHeader('content-type', 'application/json');
+    if (request.method === 'GET' && new URL(request.url ?? '/', 'http://127.0.0.1').pathname.endsWith('/nodes')) {
+      response.end(JSON.stringify({ nodes: [] }));
+      return;
+    }
+    response.statusCode = 404;
+    response.end(JSON.stringify({ error: 'not_found' }));
+  });
+  const upstreamUrl = await listen(upstream);
+  const daemon = serve(routerFor(rt, { CONTEXT_GRAPH_URL: upstreamUrl, CONTEXT_GRAPH_TOKEN: SECRET }));
+  const root = await listen(daemon);
+  t.after(async () => {
+    await close(daemon);
+    await close(upstream);
+    await rt.destroy();
+  });
+
+  const ownedObject = await call(`${root}/api/context-graph/graphs/${roomContextGraphId('room-principal-object')}/nodes`, 'GET', undefined, { user: 'user-a', tenant: 'tenant-a' });
+  assert.equal(ownedObject.status, 200);
+  const wrongObjectUser = await call(`${root}/api/context-graph/graphs/${roomContextGraphId('room-principal-object')}/nodes`, 'GET', undefined, { user: 'user-b', tenant: 'tenant-a' });
+  assert.equal(wrongObjectUser.status, 404);
+  const wrongObjectTenant = await call(`${root}/api/context-graph/graphs/${roomContextGraphId('room-principal-object')}/nodes`, 'GET', undefined, { user: 'user-a', tenant: 'tenant-other' });
+  assert.equal(wrongObjectTenant.status, 404);
+
+  const ownedPair = await call(`${root}/api/context-graph/graphs/${roomContextGraphId('room-principal-pair')}/nodes`, 'GET', undefined, { user: 'user-b', tenant: 'tenant-b' });
+  assert.equal(ownedPair.status, 200);
+  const wrongPairTenant = await call(`${root}/api/context-graph/graphs/${roomContextGraphId('room-principal-pair')}/nodes`, 'GET', undefined, { user: 'user-b', tenant: 'tenant-other' });
+  assert.equal(wrongPairTenant.status, 404);
+
+  const ownedString = await call(`${root}/api/context-graph/graphs/${roomContextGraphId('room-principal-string')}/nodes`, 'GET', undefined, { user: 'user-c', tenant: 'tenant-any' });
+  assert.equal(ownedString.status, 200);
+  const wrongStringUser = await call(`${root}/api/context-graph/graphs/${roomContextGraphId('room-principal-string')}/nodes`, 'GET', undefined, { user: 'user-d', tenant: 'tenant-any' });
+  assert.equal(wrongStringUser.status, 404);
+
+  const malformed = await call(`${root}/api/context-graph/graphs/${roomContextGraphId('room-malformed')}/nodes`, 'GET', undefined, { user: 'user-a', tenant: 'tenant-a' });
+  assert.equal(malformed.status, 404);
+  const missingPrincipal = await call(`${root}/api/context-graph/graphs/${roomContextGraphId('room-missing-principal')}/nodes`, 'GET', undefined, { user: 'user-a', tenant: 'tenant-a' });
+  assert.equal(missingPrincipal.status, 404);
+});
+
+test('Stage A context graph forks persist child ACL visibility [AC:stage-a-im-context-kb-bridge#AC-4] [AC:stage-a-im-context-kb-bridge#AC-10]', async (t) => {
+  const dir = createTempDir(t, 'stage-a-graph-fork-acl-');
+  const rt = runtime(dir);
+  rt.store.db.exec('CREATE TABLE IF NOT EXISTS bot_rooms(id TEXT PRIMARY KEY, principal_id TEXT NOT NULL, data TEXT NOT NULL)');
+  rt.store.db.prepare('INSERT INTO bot_rooms(id,principal_id,data) VALUES(?,?,?)').run(
+    'room-fork-owner',
+    'tenant-a:user-a',
+    JSON.stringify({ principal: { userId: 'user-a', tenantId: 'tenant-a' } })
+  );
+  const forkRequests: string[] = [];
+  const upstream = createServer(async (request, response) => {
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    response.setHeader('content-type', 'application/json');
+    if (request.method === 'POST' && url.pathname.endsWith('/fork')) {
+      forkRequests.push(url.pathname);
+      response.end(JSON.stringify({ applied: true, childGraphId: 'fork-child-1' }));
+      return;
+    }
+    if (request.method === 'GET' && url.pathname.endsWith('/nodes')) {
+      response.end(JSON.stringify({ nodes: [] }));
+      return;
+    }
+    response.statusCode = 404;
+    response.end(JSON.stringify({ error: 'not_found' }));
+  });
+  const upstreamUrl = await listen(upstream);
+  const daemon = serve(routerFor(rt, { CONTEXT_GRAPH_URL: upstreamUrl, CONTEXT_GRAPH_TOKEN: SECRET }));
+  const root = await listen(daemon);
+  t.after(async () => {
+    await close(daemon);
+    await close(upstream);
+    await rt.destroy();
+  });
+
+  const parentGraphId = roomContextGraphId('room-fork-owner');
+  const forked = await call<{ applied?: boolean; childGraphId?: string }>(
+    `${root}/api/context-graph/graphs/${parentGraphId}/fork`,
+    'POST',
+    { childGraphId: 'fork-child-1' },
+    { user: 'user-a', tenant: 'tenant-a' }
+  );
+  assert.equal(forked.status, 200);
+  assert.equal(forked.body.applied, true);
+  assert.equal(forked.body.childGraphId, 'fork-child-1');
+  assert.deepEqual(forkRequests, [`/v1/graphs/${parentGraphId}/fork`]);
+
+  const childOwner = await call(`${root}/api/context-graph/graphs/fork-child-1/nodes`, 'GET', undefined, { user: 'user-a', tenant: 'tenant-a' });
+  assert.equal(childOwner.status, 200);
+  const childOtherUser = await call(`${root}/api/context-graph/graphs/fork-child-1/nodes`, 'GET', undefined, { user: 'user-b', tenant: 'tenant-a' });
+  assert.equal(childOtherUser.status, 404);
+  const childOtherTenant = await call(`${root}/api/context-graph/graphs/fork-child-1/nodes`, 'GET', undefined, { user: 'user-a', tenant: 'tenant-other' });
+  assert.equal(childOtherTenant.status, 404);
+});
+
+test('Stage A direct EAKB proposal route validates auth, body, and redaction [AC:stage-a-im-context-kb-bridge#AC-5] [AC:stage-a-im-context-kb-bridge#AC-8] [AC:stage-a-im-context-kb-bridge#AC-21]', async (t) => {
+  const dir = createTempDir(t, 'stage-a-eakb-proposal-route-');
+  const rt = runtime(dir);
+  const seenBodies: Record<string, unknown>[] = [];
+  const upstream = createServer(async (request, response) => {
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    if (request.method === 'POST' && url.pathname === '/v1/proposals') {
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
+      seenBodies.push(body);
+      response.statusCode = 201;
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify({
+        proposal: { proposal_id: 'direct-proposal-1', corpus_id: body.corpus_id, title: body.title, content: `echo ${SECRET}`, api_key: SECRET },
+        deduped: false,
+        api_key: SECRET
+      }));
+      return;
+    }
+    response.statusCode = 404;
+    response.end(JSON.stringify({ error: 'not_found' }));
+  });
+  const upstreamUrl = await listen(upstream);
+  const daemon = serve(routerFor(rt, { EAKB_BASE_URL: upstreamUrl, EAKB_API_KEY: SECRET }));
+  const root = await listen(daemon);
+  t.after(async () => {
+    await close(daemon);
+    await close(upstream);
+    await rt.destroy();
+  });
+
+  const created = await call<{ proposal: { proposal_id: string }; deduped: boolean }>(
+    `${root}/api/eakb/proposals`,
+    'POST',
+    { corpus_id: 'corp-direct', title: 'Direct proposal', content: 'A valid proposal' },
+    { user: 'user-a', tenant: 'tenant-a' }
+  );
+  assert.equal(created.status, 201);
+  assert.equal(created.body.proposal.proposal_id, 'direct-proposal-1');
+  assert.equal(created.body.deduped, false);
+  assert.equal(created.raw.includes(SECRET), false);
+  assert.deepEqual(seenBodies[0]?.evidence_refs, []);
+
+  const invalid = await call<{ error?: string }>(`${root}/api/eakb/proposals`, 'POST', { corpus_id: 'corp-direct', content: 'missing title' }, { user: 'user-a' });
+  assert.equal(invalid.status, 400);
+  assert.match(invalid.body.error ?? '', /title is required/i);
+
+  const anonymous = await call<{ error?: string }>(`${root}/api/eakb/proposals`, 'POST', { corpus_id: 'corp-direct', title: 'No auth', content: 'blocked' }, { user: null });
+  assert.equal(anonymous.status, 401);
+  assert.equal(seenBodies.length, 1);
 });
