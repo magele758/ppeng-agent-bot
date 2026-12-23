@@ -5,7 +5,9 @@ import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs
 import { join } from 'node:path';
 import {
   ImChannelService,
-  compileParticipantContextMount
+  compileParticipantContextMount,
+  CausalGuard,
+  ImCausalGuardError
 } from '../dist/im/index.js';
 
 function setup(t) {
@@ -275,4 +277,488 @@ test('rejects shared-memory writes that name another author [AC:stage-a-im-conte
   );
   const written = im.upsertSharedMemory('human', { scopeKind: 'global', key: 'g', value: 'ok' });
   assert.equal(written.authorId, 'human');
+});
+
+test('CausalGuard default constructor, custom initial state, and defensive seen copies', () => {
+  const guard = new CausalGuard();
+  assert.equal(guard.channelId, '');
+  const initial = guard.getState();
+  assert.equal(initial.nextSeq, 1);
+  assert.equal(initial.lamport, 0);
+  assert.deepEqual(initial.seen, []);
+  assert.equal(initial.causalRootId, undefined);
+
+  initial.seen.push('mutated-return');
+  assert.deepEqual(guard.getState().seen, []);
+
+  const seedSeen = ['seed-a', 'seed-b'];
+  const custom = new CausalGuard('ch-custom', {
+    nextSeq: 9,
+    lamport: 4,
+    seen: seedSeen,
+    causalRootId: 'root-seed'
+  });
+  assert.equal(custom.channelId, 'ch-custom');
+  assert.deepEqual(custom.getState(), {
+    nextSeq: 9,
+    lamport: 4,
+    seen: ['seed-a', 'seed-b'],
+    causalRootId: 'root-seed'
+  });
+  seedSeen.push('seed-c');
+  assert.deepEqual(custom.getState().seen, ['seed-a', 'seed-b']);
+});
+
+test('CausalGuard check accepts nested and direct envelopes, increments seq/lamport, and latches causalRootId', () => {
+  const nested = new CausalGuard('ch-nested');
+  const first = nested.check({
+    eventId: 'nested-1',
+    senderId: 'bot',
+    causal: { hopCount: 2, maxHops: 8, causalRootId: 'root-first', activeCallStack: [] }
+  });
+  assert.equal(first.accepted, true);
+  assert.equal(first.state.nextSeq, 2);
+  assert.equal(first.state.lamport, Math.max(0, 2) + 1);
+  assert.equal(first.state.causalRootId, 'root-first');
+  assert.deepEqual(first.state.seen, ['nested-1']);
+
+  const second = nested.check({
+    eventId: 'nested-2',
+    causal: { hopCount: 0, maxHops: 8, causalRootId: 'root-later' }
+  });
+  assert.equal(second.accepted, true);
+  assert.equal(second.state.nextSeq, 3);
+  assert.equal(second.state.lamport, Math.max(3, 0) + 1);
+  assert.equal(second.state.causalRootId, 'root-first');
+
+  const direct = new CausalGuard();
+  const shorthand = direct.check({
+    eventId: 'direct-1',
+    hopCount: 1,
+    maxHops: 4,
+    causalRootId: 'root-direct'
+  });
+  assert.equal(shorthand.accepted, true);
+  assert.equal(shorthand.state.nextSeq, 2);
+  assert.equal(shorthand.state.lamport, Math.max(0, 1) + 1);
+  assert.equal(shorthand.state.causalRootId, 'root-direct');
+
+  const mixed = new CausalGuard();
+  const nestedWins = mixed.check({
+    eventId: 'mixed-1',
+    hopCount: 9,
+    maxHops: 1,
+    causalRootId: 'top-root',
+    causal: { hopCount: 0, maxHops: 8, causalRootId: 'nested-root' }
+  });
+  assert.equal(nestedWins.accepted, true);
+  assert.equal(nestedWins.state.lamport, 1);
+  assert.equal(nestedWins.state.causalRootId, 'nested-root');
+
+  const bare = new CausalGuard();
+  const defaults = bare.check({ eventId: 'bare-1' });
+  assert.equal(defaults.accepted, true);
+  assert.equal(defaults.state.lamport, 1);
+  assert.equal(defaults.state.nextSeq, 2);
+
+  const generated = new CausalGuard();
+  assert.equal(generated.check({}).accepted, true);
+  assert.equal(generated.check({}).accepted, true);
+  assert.equal(generated.getState().seen.length, 2);
+});
+
+test('CausalGuard HOP_LIMIT rejects without mutating seq, seen, or lamport', () => {
+  const guard = new CausalGuard();
+  const primed = guard.check({ eventId: 'hop-ok', causal: { hopCount: 1, maxHops: 8 } });
+  assert.equal(primed.accepted, true);
+  const before = guard.getState();
+
+  const equal = guard.check({ eventId: 'hop-eq', causal: { hopCount: 3, maxHops: 3 } });
+  assert.equal(equal.accepted, false);
+  assert.equal(equal.reason, 'HOP_LIMIT');
+  assert.equal(guard.getState().nextSeq, before.nextSeq);
+  assert.equal(guard.getState().lamport, before.lamport);
+  assert.deepEqual(guard.getState().seen, before.seen);
+
+  const over = guard.check({ eventId: 'hop-over', causal: { hopCount: 4, maxHops: 3 } });
+  assert.equal(over.accepted, false);
+  assert.equal(over.reason, 'HOP_LIMIT');
+  assert.deepEqual(guard.getState(), before);
+
+  const zeroMax = guard.check({ eventId: 'hop-zero', causal: { hopCount: 0, maxHops: 0 } });
+  assert.equal(zeroMax.accepted, false);
+  assert.equal(zeroMax.reason, 'HOP_LIMIT');
+  assert.deepEqual(guard.getState(), before);
+
+  const negMax = guard.check({ eventId: 'hop-neg', causal: { hopCount: 0, maxHops: -1 } });
+  assert.equal(negMax.accepted, false);
+  assert.equal(negMax.reason, 'HOP_LIMIT');
+  assert.deepEqual(guard.getState(), before);
+
+  const frac = new CausalGuard();
+  const fracOk = frac.check({ eventId: 'hop-frac', causal: { hopCount: 1.5, maxHops: 8 } });
+  assert.equal(fracOk.accepted, true);
+  assert.equal(fracOk.state.lamport, 1);
+  assert.equal(fracOk.state.nextSeq, 2);
+
+  const missingMax = new CausalGuard();
+  const hop7 = missingMax.check({ eventId: 'hop-7', causal: { hopCount: 7 } });
+  assert.equal(hop7.accepted, true);
+  assert.equal(hop7.state.nextSeq, 2);
+  const hop8 = new CausalGuard().check({ eventId: 'hop-8', causal: { hopCount: 8 } });
+  assert.equal(hop8.accepted, false);
+  assert.equal(hop8.reason, 'HOP_LIMIT');
+});
+
+test('CausalGuard DELEGATION_CYCLE ignores non-string stack entries and missing senderId', () => {
+  const guard = new CausalGuard();
+  const before = guard.getState();
+  const cycle = guard.check({
+    eventId: 'cycle-1',
+    senderId: 'bot',
+    causal: { hopCount: 0, maxHops: 8, activeCallStack: ['bot'] }
+  });
+  assert.equal(cycle.accepted, false);
+  assert.equal(cycle.reason, 'DELEGATION_CYCLE');
+  assert.equal(guard.getState().nextSeq, before.nextSeq);
+  assert.deepEqual(guard.getState().seen, before.seen);
+  assert.equal(guard.getState().lamport, before.lamport);
+
+  const numeric = guard.check({
+    eventId: 'cycle-num',
+    senderId: '1',
+    causal: { hopCount: 0, maxHops: 8, activeCallStack: [1] }
+  });
+  assert.equal(numeric.accepted, true);
+  assert.deepEqual(numeric.state.seen, ['cycle-num']);
+
+  const stringMatch = new CausalGuard();
+  const asString = stringMatch.check({
+    eventId: 'cycle-str',
+    senderId: '1',
+    causal: { hopCount: 0, maxHops: 8, activeCallStack: ['1'] }
+  });
+  assert.equal(asString.accepted, false);
+  assert.equal(asString.reason, 'DELEGATION_CYCLE');
+
+  const noSender = new CausalGuard();
+  const skipped = noSender.check({
+    eventId: 'cycle-nosender',
+    causal: { hopCount: 0, maxHops: 8, activeCallStack: ['bot'] }
+  });
+  assert.equal(skipped.accepted, true);
+
+  const nonArray = new CausalGuard();
+  const emptyStack = nonArray.check({
+    eventId: 'cycle-nonarray',
+    senderId: 'bot',
+    causal: { hopCount: 0, maxHops: 8, activeCallStack: 'bot' }
+  });
+  assert.equal(emptyStack.accepted, true);
+
+  const shorthandCycle = new CausalGuard();
+  const topLevel = shorthandCycle.check({
+    eventId: 'cycle-direct',
+    senderId: 'bot',
+    hopCount: 0,
+    maxHops: 8,
+    activeCallStack: ['bot']
+  });
+  assert.equal(topLevel.accepted, false);
+  assert.equal(topLevel.reason, 'DELEGATION_CYCLE');
+});
+
+test('CausalGuard DUPLICATE leaves nextSeq unchanged and slides a 1024-entry seen window', () => {
+  const guard = new CausalGuard();
+  const first = guard.check({ eventId: 'dup-1', causal: { hopCount: 0, maxHops: 8 } });
+  assert.equal(first.accepted, true);
+  const seq = guard.getState().nextSeq;
+  const dup = guard.check({ eventId: 'dup-1', causal: { hopCount: 0, maxHops: 8 } });
+  assert.equal(dup.accepted, false);
+  assert.equal(dup.reason, 'DUPLICATE');
+  assert.equal(guard.getState().nextSeq, seq);
+
+  const window = new CausalGuard();
+  for (let i = 0; i < 1024; i += 1) {
+    const accepted = window.check({ eventId: 'win-' + i, causal: { hopCount: 0, maxHops: 8 } });
+    assert.equal(accepted.accepted, true);
+  }
+  assert.equal(window.getState().seen.length, 1024);
+  assert.equal(window.getState().seen[0], 'win-0');
+  assert.equal(window.getState().seen[1], 'win-1');
+
+  const next = window.check({ eventId: 'win-1024', causal: { hopCount: 0, maxHops: 8 } });
+  assert.equal(next.accepted, true);
+  assert.equal(window.getState().seen.length, 1024);
+  assert.equal(window.getState().seen.includes('win-0'), false);
+  assert.equal(window.getState().seen[0], 'win-1');
+
+  const secondOldest = window.check({ eventId: 'win-1', causal: { hopCount: 0, maxHops: 8 } });
+  assert.equal(secondOldest.accepted, false);
+  assert.equal(secondOldest.reason, 'DUPLICATE');
+  assert.equal(window.getState().seen.length, 1024);
+
+  const reacceptOldest = window.check({ eventId: 'win-0', causal: { hopCount: 0, maxHops: 8 } });
+  assert.equal(reacceptOldest.accepted, true);
+  assert.equal(window.getState().seen.length, 1024);
+  assert.equal(window.getState().seen.includes('win-0'), true);
+});
+
+test('CausalGuard validate aliases check; accept and assert cover throw and duplicate paths', () => {
+  const viaValidate = new CausalGuard();
+  const viaCheck = new CausalGuard();
+  const input = { eventId: 'alias-1', causal: { hopCount: 1, maxHops: 8, causalRootId: 'alias-root' } };
+  assert.deepEqual(viaValidate.validate(input), viaCheck.check(input));
+
+  const accepted = new CausalGuard();
+  const state = accepted.accept({ eventId: 'acc-1', causal: { hopCount: 0, maxHops: 8 } });
+  assert.equal(state.nextSeq, 2);
+  assert.deepEqual(accepted.getState(), state);
+
+  const hop = new CausalGuard();
+  assert.throws(
+    () => hop.assert({ eventId: 'assert-hop', causal: { hopCount: 8, maxHops: 8 } }),
+    (err) => {
+      assert.equal(err instanceof ImCausalGuardError, true);
+      assert.equal(err.code, 'HOP_LIMIT');
+      assert.equal(err.message, 'HOP_LIMIT');
+      return true;
+    }
+  );
+  assert.equal(hop.getState().nextSeq, 1);
+  assert.throws(
+    () => hop.accept({ eventId: 'accept-hop', causal: { hopCount: 8, maxHops: 8 } }),
+    (err) => err instanceof ImCausalGuardError && err.code === 'HOP_LIMIT'
+  );
+
+  const cycle = new CausalGuard();
+  assert.throws(
+    () => cycle.assert({
+      eventId: 'assert-cycle',
+      senderId: 'bot',
+      causal: { hopCount: 0, maxHops: 8, activeCallStack: ['bot'] }
+    }),
+    (err) => {
+      assert.equal(err instanceof ImCausalGuardError, true);
+      assert.equal(err.code, 'DELEGATION_CYCLE');
+      assert.equal(err.message, 'DELEGATION_CYCLE');
+      return true;
+    }
+  );
+  assert.equal(cycle.getState().nextSeq, 1);
+  assert.throws(
+    () => cycle.accept({
+      eventId: 'accept-cycle',
+      senderId: 'bot',
+      causal: { hopCount: 0, maxHops: 8, activeCallStack: ['bot'] }
+    }),
+    (err) => err instanceof ImCausalGuardError && err.code === 'DELEGATION_CYCLE'
+  );
+
+  const asserted = new CausalGuard();
+  asserted.assert({ eventId: 'assert-ok', causal: { hopCount: 0, maxHops: 8, causalRootId: 'assert-root' } });
+  assert.equal(asserted.getState().nextSeq, 2);
+  assert.equal(asserted.getState().causalRootId, 'assert-root');
+
+  asserted.assert({ eventId: 'assert-dup', causal: { hopCount: 0, maxHops: 8 } });
+  assert.doesNotThrow(() => asserted.assert({ eventId: 'assert-dup', causal: { hopCount: 0, maxHops: 8 } }));
+  const beforeDupAccept = asserted.getState();
+  const dupState = asserted.accept({ eventId: 'assert-dup', causal: { hopCount: 0, maxHops: 8 } });
+  assert.deepEqual(dupState, beforeDupAccept);
+  assert.equal(dupState.nextSeq, beforeDupAccept.nextSeq);
+});
+
+test('upsertSharedMemory object form, principal, author, source, scope, and optional fields', (t) => {
+  const im = setup(t);
+  const objectForm = im.upsertSharedMemory({
+    principalId: 'human',
+    scopeKind: 'global',
+    key: 'obj',
+    value: 'v'
+  });
+  assert.equal(objectForm.key, 'obj');
+  assert.equal(objectForm.value, 'v');
+  assert.equal(objectForm.principalId, 'human');
+  assert.equal(objectForm.authorId, 'human');
+
+  assert.throws(() => im.upsertSharedMemory('human'), /shared memory input is required/);
+  assert.throws(
+    () => im.upsertSharedMemory('human', { scopeKind: 'planet', key: 'bad-scope', value: 'x' }),
+    /Invalid shared memory scope/
+  );
+  assert.throws(
+    () => im.upsertSharedMemory('human', { principalId: 'other-user', scopeKind: 'global', key: 'other-principal', value: 'x' }),
+    /IM shared memory principal required/
+  );
+
+  const star = im.upsertSharedMemory('human', {
+    principalId: '*',
+    scopeKind: 'global',
+    key: 'star-key-cg',
+    value: 'shared'
+  });
+  assert.equal(star.principalId, '*');
+
+  const whitespacePrincipal = im.upsertSharedMemory('human', {
+    principalId: '   ',
+    scopeKind: 'global',
+    key: 'ws-principal-cg',
+    value: 'caller'
+  });
+  assert.equal(whitespacePrincipal.principalId, 'human');
+
+  const selfAuthor = im.upsertSharedMemory('human', {
+    scopeKind: 'global',
+    key: 'author-self-cg',
+    value: 'ok',
+    authorId: 'human'
+  });
+  assert.equal(selfAuthor.authorId, 'human');
+  const emptyAuthor = im.upsertSharedMemory('human', {
+    scopeKind: 'global',
+    key: 'author-empty-cg',
+    value: 'ok',
+    authorId: ''
+  });
+  assert.equal(emptyAuthor.authorId, 'human');
+  const blankAuthor = im.upsertSharedMemory('human', {
+    scopeKind: 'global',
+    key: 'author-blank-cg',
+    value: 'ok',
+    authorId: '   '
+  });
+  assert.equal(blankAuthor.authorId, 'human');
+
+  const owned = im.createChannel('human', { kind: 'group', title: 'src-owned-cg' });
+  const sourced = im.upsertSharedMemory('human', {
+    scopeKind: 'global',
+    key: 'src-owned-cg',
+    value: 'from-owned',
+    sourceChannelId: owned.id
+  });
+  assert.equal(sourced.sourceChannelId, owned.id);
+
+  const foreign = im.createChannel('other', { kind: 'group', title: 'src-foreign-cg' });
+  assert.throws(
+    () => im.upsertSharedMemory('human', {
+      scopeKind: 'global',
+      key: 'src-foreign-cg',
+      value: 'nope',
+      sourceChannelId: foreign.id
+    }),
+    /not active|membership/
+  );
+  const memberSource = im.createChannel('other', {
+    kind: 'group',
+    title: 'src-member-cg',
+    participantIds: [{ id: 'human', kind: 'human' }]
+  });
+  const sourcedAsMember = im.upsertSharedMemory('human', {
+    scopeKind: 'global',
+    key: 'src-member-cg',
+    value: 'from-member',
+    sourceChannelId: memberSource.id
+  });
+  assert.equal(sourcedAsMember.sourceChannelId, memberSource.id);
+
+  const shared = im.createChannel('owner-cg', {
+    kind: 'group',
+    title: 'channel-scope-cg',
+    participantIds: [{ id: 'peer-cg', kind: 'human' }]
+  });
+  const peerWrite = im.upsertSharedMemory('peer-cg', {
+    scopeKind: 'channel',
+    scopeId: shared.id,
+    key: 'peer-channel-cg',
+    value: 'from-peer'
+  });
+  assert.equal(peerWrite.authorId, 'peer-cg');
+  assert.equal(peerWrite.scopeId, shared.id);
+  const thread = im.createChannel('owner-cg', {
+    kind: 'thread',
+    title: 'thread-scope-cg',
+    parentChannelId: shared.id,
+    participantIds: [{ id: 'peer-cg', kind: 'human' }]
+  });
+  const peerThread = im.upsertSharedMemory('peer-cg', {
+    scopeKind: 'thread',
+    scopeId: thread.id,
+    key: 'peer-thread-cg',
+    value: 'from-peer-thread'
+  });
+  assert.equal(peerThread.scopeId, thread.id);
+  assert.equal(peerThread.authorId, 'peer-cg');
+
+  im.removeParticipant('owner-cg', shared.id, 'peer-cg');
+  assert.throws(
+    () => im.upsertSharedMemory('peer-cg', {
+      scopeKind: 'channel',
+      scopeId: shared.id,
+      key: 'peer-inactive-cg',
+      value: 'nope'
+    }),
+    /not active|membership/
+  );
+  assert.throws(
+    () => im.upsertSharedMemory('stranger-cg', {
+      scopeKind: 'channel',
+      scopeId: shared.id,
+      key: 'stranger-channel-cg',
+      value: 'nope'
+    }),
+    /not active|membership/
+  );
+
+  assert.throws(
+    () => im.upsertSharedMemory('human', { scopeKind: 'space', key: 'space-missing-id-cg', value: 's' }),
+    /space memories require a space id/
+  );
+
+  const emptyChannelScope = im.upsertSharedMemory('human', {
+    scopeKind: 'channel',
+    scopeId: '',
+    key: 'channel-empty-scope-cg',
+    value: 'c'
+  });
+  assert.equal(emptyChannelScope.scopeKind, 'channel');
+  assert.equal(emptyChannelScope.scopeId, '');
+  const emptyThreadScope = im.upsertSharedMemory('human', {
+    scopeKind: 'thread',
+    key: 'thread-empty-scope-cg',
+    value: 't'
+  });
+  assert.equal(emptyThreadScope.scopeKind, 'thread');
+  assert.equal(emptyThreadScope.scopeId, '');
+
+  const firstNatural = im.upsertSharedMemory('human', {
+    scopeKind: 'global',
+    key: 'natural-key-cg',
+    value: 'one'
+  });
+  const updatedNatural = im.upsertSharedMemory('human', {
+    scopeKind: 'global',
+    key: 'natural-key-cg',
+    value: 'two'
+  });
+  assert.equal(updatedNatural.id, firstNatural.id);
+  assert.equal(updatedNatural.value, 'two');
+
+  const optional = im.upsertSharedMemory('human', {
+    id: 'immem-custom-cg',
+    scopeKind: 'global',
+    key: 'optional-fields-cg',
+    sourceChannelId: owned.id,
+    sourceEventSeq: 7,
+    evidenceRefs: [{ kind: 'url', ref: 'https://example.test/cg-evidence' }]
+  });
+  assert.equal(optional.id, 'immem-custom-cg');
+  assert.equal(optional.value, '');
+  assert.equal(optional.sourceEventSeq, 7);
+  assert.equal(optional.sourceChannelId, owned.id);
+  assert.deepEqual(optional.evidenceRefs, [{ kind: 'url', ref: 'https://example.test/cg-evidence' }]);
+
+  assert.throws(
+    () => im.upsertSharedMemory('human', { scopeKind: 'global', value: 'no-key' }),
+    /memory key is required/
+  );
 });
