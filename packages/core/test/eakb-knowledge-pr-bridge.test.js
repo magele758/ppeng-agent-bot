@@ -5,11 +5,13 @@ import { join } from 'node:path';
 import test from 'node:test';
 import {
   buildProposalFromKnowledgeBundle,
+  computeProposalIdempotencyKey,
   createEakbProposal,
   describeEakbConnection,
   distillGraphToEakbProposal,
   EAKB_SETTINGS_KEY,
   getEakbProposal,
+  isActiveKnowledgeBundle,
   listEakbProposals,
   probeEakbHealth,
   readEakbSettings,
@@ -468,4 +470,127 @@ test('EAKB successful responses redact echoed API keys [AC:stage-a-im-context-kb
   const listed = await listEakbProposals({}, { env: stub.env });
   assert.equal(listed.ok, true);
   assert.equal(JSON.stringify(listed.data).includes(TEST_KEY), false);
+});
+
+const ITEM_BODY_FIELDS = ['content', 'text', 'markdown', 'summary', 'title'];
+
+test('isActiveKnowledgeBundle decides items-only bundles by item body [AC:stage-a-im-context-kb-bridge#AC-5]', () => {
+  for (const bundle of [null, undefined, 'bundle', 123, ['arr']]) {
+    assert.equal(isActiveKnowledgeBundle(bundle), false);
+  }
+  assert.equal(isActiveKnowledgeBundle({ items: [{ content: '无图 ID' }] }), false);
+
+  const nonPlain = [null, 'plain', 123, ['arr'], Object.assign(['arr'], { content: '数组不算条目' })];
+  assert.equal(isActiveKnowledgeBundle({ graphId: 'g_items', items: nonPlain }), false);
+
+  const blank = [
+    {},
+    { content: '', text: '   ', markdown: '\n\t', summary: '', title: ' ' },
+    { content: 42, text: null, markdown: {}, summary: ['x'], title: true }
+  ];
+  assert.equal(isActiveKnowledgeBundle({ graphId: 'g_items', items: blank }), false);
+
+  for (const field of ITEM_BODY_FIELDS) {
+    const items = [...nonPlain, ...blank, { [field]: `来自 ${field}` }];
+    assert.equal(isActiveKnowledgeBundle({ graphId: 'g_items', items }), true, field);
+    assert.equal(isActiveKnowledgeBundle({ graph_id: 'g_items', items }), true, field);
+  }
+});
+
+test('buildProposalFromKnowledgeBundle assembles items-only bundles by field priority [AC:stage-a-im-context-kb-bridge#AC-5]', () => {
+  const docRef = { corpus_id: 'corp.finance.2026', doc_id: 'HT-2026-0088', version_id: 'v3' };
+  const bundle = {
+    graphId: 'ch_graph_items',
+    items: [
+      {
+        content: '  正文-content  ',
+        text: '忽略-text',
+        markdown: '忽略-markdown',
+        summary: '忽略-summary',
+        title: '忽略-title',
+        evidenceRefs: [{ kind: 'eakb_span', ref: 'span:a', digest: 'sha256:a', label: '条款A', docRef }]
+      },
+      null,
+      'plain',
+      123,
+      ['arr'],
+      { content: '   ', title: '' },
+      { content: ' ', text: '正文-text', markdown: '忽略-markdown', summary: '忽略-summary', title: '忽略-title' },
+      {
+        content: 42,
+        markdown: '正文-markdown',
+        summary: '忽略-summary',
+        title: '忽略-title',
+        evidence_refs: [
+          { kind: 'eakb_span', ref: 'span:a', digest: 'sha256:a', label: '重复' },
+          { kind: 'im_event', ref: 'evt-1', label: '事件一' }
+        ]
+      },
+      { summary: '正文-summary', title: '忽略-title' },
+      { title: '正文-title' }
+    ]
+  };
+  const opts = { corpusId: 'corp.finance.2026' };
+  const request = buildProposalFromKnowledgeBundle(bundle, opts);
+
+  assert.equal(
+    request.content,
+    ['正文-content', '正文-text', '正文-markdown', '正文-summary', '正文-title'].join('\n\n')
+  );
+  assert.equal(request.title, 'Knowledge bundle ch_graph_items');
+  assert.equal(request.source_graph_id, 'ch_graph_items');
+  assert.equal(request.metadata.item_count, bundle.items.length);
+  assert.deepEqual(request.evidence_refs, [
+    { kind: 'eakb_span', ref: 'span:a', digest: 'sha256:a', excerpt: '条款A', doc_ref: docRef },
+    { kind: 'im_event', ref: 'evt-1', excerpt: '事件一' }
+  ]);
+  assert.match(request.idempotency_key, /^[a-f0-9]{64}$/);
+  assert.equal(request.idempotency_key, computeProposalIdempotencyKey(request));
+  assert.equal(buildProposalFromKnowledgeBundle(bundle, opts).idempotency_key, request.idempotency_key);
+
+  const changed = buildProposalFromKnowledgeBundle(
+    { ...bundle, items: [...bundle.items, { text: '新增条目' }] },
+    opts
+  );
+  assert.notEqual(changed.idempotency_key, request.idempotency_key);
+});
+
+test('distillGraphToEakbProposal submits an items-only bundle and emits a receipt [AC:stage-a-im-context-kb-bridge#AC-5]', async (t) => {
+  const { store } = openFileStore(t, 'eakb-distill-items-');
+  writeEakbSettings(store, { enabled: true, defaultCorpusId: 'corp.finance.2026' });
+  const stub = await startEakbStub(t, (request, response) => {
+    if (request.method === 'POST' && request.path === '/v1/proposals') {
+      json(response, 201, { proposal: sampleProposal({ content: request.body.content }), deduped: false });
+      return;
+    }
+    json(response, 500, { code: 'internal_error' });
+  });
+
+  const receipts = [];
+  const outcome = await distillGraphToEakbProposal({
+    bundle: {
+      graphId: 'ch_graph_items',
+      items: [
+        { summary: '验收后付款', evidenceRefs: [{ kind: 'eakb_span', ref: 'span:s' }] },
+        { title: '付款条款', evidence_refs: [{ kind: 'im_event', ref: 'evt-2' }] },
+        { text: '尾款 10%' }
+      ]
+    },
+    env: stub.env,
+    store,
+    onReceipt: (proposal) => {
+      receipts.push(proposal);
+    }
+  });
+
+  const content = '验收后付款\n\n付款条款\n\n尾款 10%';
+  assert.equal(outcome.applied, true);
+  assert.equal(stub.requests.length, 1);
+  const { body } = stub.requests[0];
+  assert.equal(body.content, content);
+  assert.equal(body.title, 'Knowledge bundle ch_graph_items');
+  assert.deepEqual(body.evidence_refs.map((ref) => ref.ref), ['span:s', 'evt-2']);
+  assert.match(body.idempotency_key, /^[a-f0-9]{64}$/);
+  assert.equal(receipts.length, 1);
+  assert.equal(receipts[0].content, content);
 });
