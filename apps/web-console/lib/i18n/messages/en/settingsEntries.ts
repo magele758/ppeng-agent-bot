@@ -343,6 +343,10 @@ export const settingsEntries = {
       timeoutMs: {
         label: 'Request timeout (ms)',
         hint: 'How long a single EAKB HTTP call may wait before failing open without blocking chat.'
+      },
+      autoDistillOnResolve: {
+        label: 'Auto-distill resolved BBS topics',
+        hint: 'When enabled, marking a BBS topic as resolved automatically exports the active knowledge bundle (or channel facts) as a Knowledge PR and posts a receipt event.'
       }
     },
     tiers: {

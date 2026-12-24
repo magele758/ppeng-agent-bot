@@ -26,6 +26,7 @@ export interface EakbSettings {
   defaultCorpusId: string;
   timeoutMs: number;
   defaultAuthorityTier: EakbWritableAuthorityTier;
+  autoDistillOnResolve: boolean;
   baseUrl?: string;
 }
 
@@ -33,7 +34,8 @@ export const DEFAULT_EAKB_SETTINGS: EakbSettings = {
   enabled: true,
   defaultCorpusId: '',
   timeoutMs: DEFAULT_EAKB_TIMEOUT_MS,
-  defaultAuthorityTier: 'l1_verified_agent'
+  defaultAuthorityTier: 'l1_verified_agent',
+  autoDistillOnResolve: true
 };
 
 export interface EakbSettingsPatch {
@@ -41,6 +43,7 @@ export interface EakbSettingsPatch {
   defaultCorpusId?: string;
   timeoutMs?: number;
   defaultAuthorityTier?: EakbWritableAuthorityTier | string;
+  autoDistillOnResolve?: boolean;
   baseUrl?: string | null;
 }
 
@@ -100,7 +103,8 @@ function persistableSettings(settings: EakbSettings): EakbSettings {
     enabled: settings.enabled,
     defaultCorpusId: settings.defaultCorpusId,
     timeoutMs: settings.timeoutMs,
-    defaultAuthorityTier: settings.defaultAuthorityTier
+    defaultAuthorityTier: settings.defaultAuthorityTier,
+    autoDistillOnResolve: settings.autoDistillOnResolve
   };
   if (settings.baseUrl) next.baseUrl = settings.baseUrl;
   return next;
@@ -146,7 +150,8 @@ export function normalizeEakbSettings(
     timeoutMs: clampInt(input.timeoutMs, base.timeoutMs, MIN_EAKB_TIMEOUT_MS, MAX_EAKB_TIMEOUT_MS),
     defaultAuthorityTier: isWritableAuthorityTier(input.defaultAuthorityTier)
       ? input.defaultAuthorityTier
-      : base.defaultAuthorityTier
+      : base.defaultAuthorityTier,
+    autoDistillOnResolve: readBool(input.autoDistillOnResolve, base.autoDistillOnResolve)
   };
   const baseUrl = normalizeBaseUrl(input.baseUrl, base.baseUrl);
   if (baseUrl) next.baseUrl = baseUrl;

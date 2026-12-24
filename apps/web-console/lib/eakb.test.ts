@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  DEFAULT_EAKB_AUTO_DISTILL_ON_RESOLVE,
   DEFAULT_EAKB_SETTINGS,
   DEFAULT_EAKB_TIMEOUT_MS,
   EAKB_HEALTH_PATH,
@@ -71,14 +72,18 @@ test('Lab defaults mirror the daemon eakb_settings defaults [AC:stage-a-web-cons
     defaultAuthorityTier: 'l1_verified_agent',
   });
   assert.equal('baseUrl' in DEFAULT_EAKB_SETTINGS, false);
+  assert.equal(DEFAULT_EAKB_AUTO_DISTILL_ON_RESOLVE, true);
   assert.deepEqual(EMPTY_EAKB_DRAFT, {
     enabled: true,
     baseUrl: '',
     defaultCorpusId: '',
     defaultAuthorityTier: 'l1_verified_agent',
     timeoutMs: '3000',
+    autoDistillOnResolve: true,
   });
+  assert.equal(EMPTY_EAKB_DRAFT.autoDistillOnResolve, true);
   assert.deepEqual(eakbSettingsToDraft(DEFAULT_EAKB_SETTINGS), EMPTY_EAKB_DRAFT);
+  assert.equal(eakbSettingsToDraft(DEFAULT_EAKB_SETTINGS).autoDistillOnResolve, true);
   assert.deepEqual(eakbSettingsToDraft(null), EMPTY_EAKB_DRAFT);
   assert.equal(eakbSettingsToDraft({ baseUrl: 'http://127.0.0.1:8080' }).baseUrl, 'http://127.0.0.1:8080');
 });
@@ -164,6 +169,25 @@ test('prepareEakbSave returns only changed fields and normalizes URL or clears i
   );
 });
 
+test('autoDistillOnResolve defaults true and patches only when the toggle changes [AC:stage-a-p0-flywheel#AC-3]', () => {
+  assert.equal(eakbSettingsToDraft({ autoDistillOnResolve: false }).autoDistillOnResolve, false);
+  assert.equal(eakbSettingsToDraft({}).autoDistillOnResolve, true);
+  assert.equal(
+    eakbSettingsToDraft({ autoDistillOnResolve: 'yes' as unknown as boolean }).autoDistillOnResolve,
+    true
+  );
+
+  const disabled = prepareEakbSave(draft({ autoDistillOnResolve: false }), EMPTY_EAKB_DRAFT, MESSAGES);
+  assert.equal(disabled.ok, true);
+  if (!disabled.ok) assert.fail('valid autoDistillOnResolve toggle must save');
+  assert.deepEqual(disabled.patch, { autoDistillOnResolve: false });
+
+  const unchanged = prepareEakbSave(EMPTY_EAKB_DRAFT, EMPTY_EAKB_DRAFT, MESSAGES);
+  assert.equal(unchanged.ok, true);
+  if (!unchanged.ok) assert.fail('unchanged autoDistillOnResolve must save');
+  assert.deepEqual(unchanged.patch, {});
+});
+
 test('timeout options keep choices plus a custom saved value and clamp at 200/15000 [AC:stage-a-web-console-ui#AC-1]', () => {
   assert.deepEqual(EAKB_TIMEOUT_CHOICES, [500, 1000, 1500, 3000, 5000, 8000, 15000]);
   assert.deepEqual(values(eakbTimeoutOptions(3000)), ['500', '1000', '1500', '3000', '5000', '8000', '15000']);
@@ -230,11 +254,11 @@ test('secret scanners detect nested credential fields and leaked key strings [AC
   assert.equal(eakbTextContainsSecret('connection host kb.local'), false);
 });
 
-test('eakb copy has identical zh/en keys for every field and state [AC:stage-a-web-console-ui#AC-5]', () => {
+test('eakb copy has identical zh/en keys for every field and state [AC:stage-a-web-console-ui#AC-5] [AC:stage-a-p0-flywheel#AC-5]', () => {
   const zhKeys = collectKeys(zh.settingsEntries.eakb).sort();
   const enKeys = collectKeys(en.settingsEntries.eakb).sort();
   assert.deepEqual(enKeys, zhKeys);
-  for (const field of ['enabled', 'baseUrl', 'defaultCorpusId', 'defaultAuthorityTier', 'timeoutMs']) {
+  for (const field of ['enabled', 'baseUrl', 'defaultCorpusId', 'defaultAuthorityTier', 'timeoutMs', 'autoDistillOnResolve']) {
     assert.ok(zhKeys.includes(`fields.${field}.label`), field);
     assert.ok(zhKeys.includes(`fields.${field}.hint`), field);
   }

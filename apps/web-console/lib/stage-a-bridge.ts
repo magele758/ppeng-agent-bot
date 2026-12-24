@@ -22,6 +22,7 @@ import type {
   EakbSearchResponse,
   EakbSettings,
   EakbWritableAuthorityTier,
+  ImBotOption,
   ImChannelKind,
   ImChannelRecord,
   ImCreateChannelInput,
@@ -104,7 +105,8 @@ export function filterProposalsByStatus(
   return !status || status === 'all' ? [...proposals] : proposals.filter((proposal) => proposal.status === status);
 }
 
-const L0_OVERRIDE_MARKER_RE = /\b(?:l0_override_required|allow_override_l0)\b|conflict with current resource state/i;
+const L0_OVERRIDE_CODE_RE = /^l0_override_required$/i;
+const L0_OVERRIDE_TEXT_RE = /\b(?:l0_override_required|allow_override_l0)\b/i;
 
 function nonEmptyString(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
@@ -239,13 +241,22 @@ export function listConflictedNodes(
   return nodes.filter((node) => node.status === 'active' && ids.has(node.id));
 }
 
-function hasL0Marker(value: unknown): boolean {
-  return typeof value === 'string' && L0_OVERRIDE_MARKER_RE.test(value);
+function hasL0Code(value: unknown): boolean {
+  return typeof value === 'string' && L0_OVERRIDE_CODE_RE.test(value);
+}
+
+function hasL0Text(value: unknown): boolean {
+  return typeof value === 'string' && L0_OVERRIDE_TEXT_RE.test(value);
+}
+
+function bodyIndicatesL0Conflict(body: Record<string, unknown>): boolean {
+  if (hasL0Code(body.code)) return true;
+  if (hasL0Text(body.error)) return true;
+  return hasL0Text(body.message);
 }
 
 export function isL0ConflictResponse(status: number, body: Record<string, unknown> | null): boolean {
-  if (status !== 409 || !body) return false;
-  return [body.code, body.error, body.message].some(hasL0Marker);
+  return status === 409 && body !== null && bodyIndicatesL0Conflict(body);
 }
 
 interface StageAResponse {
@@ -328,6 +339,11 @@ export async function fetchImChannels(kind?: ImChannelKind | 'all'): Promise<ImC
   const path = withQueryParam(IM_CHANNELS_PATH, 'kind', kind === 'all' ? undefined : kind);
   const body = await requestJson<{ channels?: ImChannelRecord[] }>(path);
   return body.channels ?? [];
+}
+
+export async function fetchImBots(): Promise<ImBotOption[]> {
+  const body = await requestJson<{ bots?: ImBotOption[] }>('/api/bots');
+  return body.bots ?? [];
 }
 
 export async function createImChannel(input: ImCreateChannelInput): Promise<ImChannelRecord> {
@@ -513,6 +529,10 @@ function optionalBaseUrlField(value: unknown): { baseUrl?: string } {
   return typeof value === 'string' ? { baseUrl: value } : {};
 }
 
+function optionalAutoDistillField(value: unknown): { autoDistillOnResolve?: boolean } {
+  return typeof value === 'boolean' ? { autoDistillOnResolve: value } : {};
+}
+
 function normalizeEakbSettings(raw: unknown): EakbSettings {
   if (!isJsonObject(raw)) return { ...DEFAULT_EAKB_SETTINGS };
   return {
@@ -520,6 +540,7 @@ function normalizeEakbSettings(raw: unknown): EakbSettings {
     defaultCorpusId: stringOrDefault(raw.defaultCorpusId, DEFAULT_EAKB_SETTINGS.defaultCorpusId),
     timeoutMs: numberOrDefault(raw.timeoutMs, DEFAULT_EAKB_SETTINGS.timeoutMs),
     defaultAuthorityTier: writableTierOrDefault(raw.defaultAuthorityTier),
+    ...optionalAutoDistillField(raw.autoDistillOnResolve),
     ...optionalBaseUrlField(raw.baseUrl),
   };
 }

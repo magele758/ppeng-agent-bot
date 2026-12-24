@@ -78,7 +78,8 @@ const EXTRA_RESERVED = new Set<string>([
   'bot_delegate',
   'bot_task_results',
   'external_agent_list', 'external_agent_delegate', 'external_agent_status', 'external_agent_cancel', 'external_agent_input',
-  'skill_propose', 'skill_manage'
+  'skill_propose', 'skill_manage',
+  'im_list_channels', 'im_read_events', 'im_post_event', 'im_read_memories', 'im_write_memory', 'im_resolve_topic', 'im_mark_read'
 ]);
 
 export function collectReservedDynToolNames(processTools?: Array<{ name: string }>): Set<string> {

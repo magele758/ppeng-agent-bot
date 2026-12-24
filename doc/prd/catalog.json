@@ -1,7 +1,7 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 545,
+    "implemented": 546,
     "approved": 3,
     "draft": 13,
     "retired": 6
@@ -3520,6 +3520,13 @@
       "requirement": "Finalize Stage A integration in ppeng-agent-core on top of the merged core IM fabric, Context Graph v0.3 client, EAKB Knowledge PR bridge, and Feishu anti-echo hardening. Re-export all new modules from packages/core/src/index.ts, author acceptance/stage-a-im-context-kb-bridge.yaml, wire apps/daemon HTTP routes + access policies, and prove the end-to-end closed loop with tests.",
       "verificationStage": "software",
       "file": "acceptance/stage-a-im-context-kb-bridge.yaml"
+    },
+    {
+      "id": "stage-a-p0-flywheel",
+      "title": "阶段 A+ P0 自治飞轮：真实 Bot 接入 IM/BBS、结贴自动蒸馏与实时 SSE 推流",
+      "requirement": "先冲P0，没问题，再冲P1，用herdr-flow",
+      "verificationStage": "software",
+      "file": "acceptance/stage-a-p0-flywheel.yaml"
     },
     {
       "id": "stage-a-web-console-ui",

@@ -11,47 +11,92 @@ import type { Messages } from '../../../lib/i18n/messages/types.ts';
 import { en } from '../../../lib/i18n/messages/en/index.ts';
 import { zh } from '../../../lib/i18n/messages/zh/index.ts';
 import type {
+  ImBotOption,
   ImChannelKind,
   ImChannelRecord,
   ImCreateChannelInput,
   ImEventPage,
   ImEventRecord,
+  ImKbPrReceiptPayload,
   ImPostEventInput,
   ImSharedMemoryRecord,
+  ImStreamNotification,
   ImTopicStatus,
   ImTriageItem,
 } from '../../../lib/stage-a-bridge-types.ts';
+import type { ImEventStreamOptions, StageASseMessage } from '../../../lib/stage-a-sse.ts';
 
 const AC = '[AC:stage-a-web-console-ui#AC-2] ';
 const localRequire = createRequire(import.meta.url);
 const appRoot = new URL('../../../', import.meta.url);
+const transpiledSourceCache = new Map<string, string>();
+
+function transpileTsxCached(file: URL): string {
+  const cached = transpiledSourceCache.get(file.href);
+  if (cached !== undefined) return cached;
+  const output = ts.transpileModule(readFileSync(file, 'utf8'), {
+    compilerOptions: {
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.CommonJS,
+      jsx: ts.JsxEmit.ReactJSX,
+      esModuleInterop: true,
+    },
+    fileName: fileURLToPath(file),
+  }).outputText;
+  transpiledSourceCache.set(file.href, output);
+  return output;
+}
 
 // ---- in-memory bridge ----
 
 const NOW = '2026-12-24T00:00:00.000Z';
 
+type TestImEventRecord = ImEventRecord & { structuredData?: Record<string, unknown> };
+
 function channel(id: string, title: string, kind: ImChannelKind, extra: Partial<ImChannelRecord> = {}): ImChannelRecord {
   return { id, kind, title, ownerId: 'u1', topicStatus: 'open', createdAt: NOW, updatedAt: NOW, ...extra };
 }
 
-function event(channelId: string, seq: number, body: string, extra: Partial<ImEventRecord> = {}): ImEventRecord {
+function event(
+  channelId: string,
+  seq: number,
+  body: string,
+  extra: Partial<TestImEventRecord> = {},
+): TestImEventRecord {
   return {
     id: `${channelId}_e${seq}`, channelId, seq, idempotencyKey: `${channelId}_${seq}`, senderId: `sender-${seq}`,
     senderKind: 'human', kind: 'text', visibility: 'public', body, createdAt: NOW, ...extra,
   };
 }
 
+function memoryRecord(
+  scopeId: string,
+  id: string,
+  key: string,
+  value: string,
+  extra: Partial<ImSharedMemoryRecord> = {},
+): ImSharedMemoryRecord {
+  return {
+    id, principalId: 'u1', scopeKind: 'channel', scopeId, key, value,
+    verificationState: 'unverified', authorId: 'u1', updatedAt: NOW, ...extra,
+  };
+}
+
 interface Seed {
   channels?: ImChannelRecord[];
   triage?: ImTriageItem[];
-  events?: ImEventRecord[];
-  fetchImEventsPage?: (channelId: string, afterSeq?: number) => ImEventPage;
+  events?: TestImEventRecord[];
+  memories?: ImSharedMemoryRecord[];
+  bots?: ImBotOption[];
+  fetchImBots?: () => unknown;
+  fetchImEventsPage?: (channelId: string, afterSeq?: number) => ImEventPage | Promise<ImEventPage>;
+  fetchImMemories?: (channelId: string) => ImSharedMemoryRecord[] | Promise<ImSharedMemoryRecord[]>;
 }
 
 function fakeBridge(seed: Seed) {
   const channels = [...(seed.channels ?? [])];
   const events = [...(seed.events ?? [])];
-  const memories: ImSharedMemoryRecord[] = [];
+  const memories: ImSharedMemoryRecord[] = [...(seed.memories ?? [])];
   const calls: Array<{ name: string; args: unknown[] }> = [];
   const failing = new Set<string>();
   const defaultEventsPage = (id: string, afterSeq?: number): ImEventPage => {
@@ -62,6 +107,7 @@ function fakeBridge(seed: Seed) {
   const impl = {
     fetchImChannels: () => channels.map(item => ({ ...item })),
     fetchImTriage: () => [...(seed.triage ?? [])],
+    fetchImBots: () => (seed.fetchImBots ? seed.fetchImBots() : (seed.bots ?? []).map(bot => ({ ...bot }))),
     createImChannel: (input: ImCreateChannelInput) => {
       const extra: Partial<ImChannelRecord> = {};
       if (input.spaceId) extra.spaceId = input.spaceId;
@@ -75,17 +121,20 @@ function fakeBridge(seed: Seed) {
       channels[index] = { ...channels[index]!, topicStatus };
       return { ...channels[index]! };
     },
-    fetchImEventsPage: (id: string, afterSeq?: number): ImEventPage =>
+    fetchImEventsPage: (id: string, afterSeq?: number) =>
       seed.fetchImEventsPage ? seed.fetchImEventsPage(id, afterSeq) : defaultEventsPage(id, afterSeq),
-    fetchImEvents: (id: string, afterSeq?: number) =>
-      (seed.fetchImEventsPage ? seed.fetchImEventsPage(id, afterSeq) : defaultEventsPage(id, afterSeq)).events,
+    fetchImEvents: async (id: string, afterSeq?: number) => {
+      const page = seed.fetchImEventsPage ? await seed.fetchImEventsPage(id, afterSeq) : defaultEventsPage(id, afterSeq);
+      return page.events;
+    },
     postImEvent: (id: string, input: ImPostEventInput) => {
       const seq = events.filter(item => item.channelId === id).length + 1;
       const posted = event(id, seq, input.body, { kind: input.kind ?? 'text' });
       events.push(posted);
       return { event: posted, deduped: false };
     },
-    fetchImMemories: (id: string) => memories.filter(item => item.scopeId === id),
+    fetchImMemories: (id: string) =>
+      seed.fetchImMemories ? seed.fetchImMemories(id) : memories.filter(item => item.scopeId === id),
     upsertImMemory: (id: string, input: Pick<ImSharedMemoryRecord, 'scopeKind' | 'key' | 'value'>) => {
       const saved: ImSharedMemoryRecord = {
         ...input, id: `m${memories.length}`, principalId: 'u1', scopeId: id,
@@ -237,6 +286,73 @@ interface PaneProps {
   selectedChannelId?: string | null;
   onSelectChannel?: (channel: ImChannelRecord) => void;
   refreshSignal?: number;
+  onOpenKnowledgePr?: (proposalId?: string) => void;
+  onKnowledgePrSubmitted?: (receipt: ImKbPrReceiptPayload) => void;
+}
+
+interface FakeSseSubscription {
+  channelId: string;
+  onNotification: (notification: ImStreamNotification, message: StageASseMessage) => void;
+  options: ImEventStreamOptions;
+  closed: boolean;
+  close: () => void;
+}
+
+function sseFrame(notification: ImStreamNotification): StageASseMessage {
+  return { event: notification.type, data: JSON.stringify(notification), id: '' };
+}
+
+function createFakeSse(sync: () => Promise<void>) {
+  const subscriptions: FakeSseSubscription[] = [];
+  const active = () => subscriptions.filter(sub => !sub.closed);
+
+  function subscribeImEvents(
+    channelId: string,
+    onNotification: (notification: ImStreamNotification, message: StageASseMessage) => void,
+    options: ImEventStreamOptions = {},
+  ) {
+    let resolveClosed!: () => void;
+    const closedPromise = new Promise<void>(resolve => { resolveClosed = resolve; });
+    const onAbort = () => sub.close();
+    const sub: FakeSseSubscription = {
+      channelId,
+      onNotification,
+      options,
+      closed: false,
+      close() {
+        if (sub.closed) return;
+        sub.closed = true;
+        options.signal?.removeEventListener('abort', onAbort);
+        resolveClosed();
+      },
+    };
+    if (options.signal?.aborted) sub.close();
+    else options.signal?.addEventListener('abort', onAbort, { once: true });
+    subscriptions.push(sub);
+    return { close: sub.close, closed: closedPromise };
+  }
+
+  async function emit(notification: ImStreamNotification) {
+    const live = active();
+    const matched = live.filter(sub => sub.channelId === notification.channelId);
+    const recipients = matched.length > 0 ? matched : live;
+    const frame = sseFrame(notification);
+    for (const sub of recipients) sub.onNotification(notification, frame);
+    await sync();
+  }
+
+  async function fail(error: Error | string, channelId?: string) {
+    const err = error instanceof Error ? error : new Error(error);
+    const live = active();
+    const recipients = channelId ? live.filter(sub => sub.channelId === channelId) : live;
+    for (const sub of recipients) sub.options.onError?.(err);
+    await sync();
+  }
+
+  return {
+    module: { subscribeImEvents },
+    controller: { subscriptions, active, emit, fail },
+  };
 }
 
 function walk(node: React.ReactNode, visit: (el: Elem) => void) {
@@ -271,11 +387,26 @@ function mount(seed: Seed = {}, options: { messages?: Messages; props?: PaneProp
   const polls = new Set<() => unknown>();
   const tick = (run: () => unknown) => Promise.resolve().then(run).catch(() => {});
   const selected: ImChannelRecord[] = [];
+  const openedPrs: Array<string | undefined> = [];
+  const submittedReceipts: ImKbPrReceiptPayload[] = [];
   const t = (key: string, vars?: Record<string, string | number>) => translate(messages, key, vars);
+  let tree: React.ReactNode = null;
+  let render = () => {};
+  const settle = async () => {
+    for (let i = 0; i < 6; i += 1) {
+      await new Promise(resolve => setImmediate(resolve));
+      render();
+    }
+  };
+  const sse = createFakeSse(async () => {
+    render();
+    await settle();
+  });
   const mocks: Record<string, unknown> = {
     react: runtime.react,
     '@/lib/i18n': { useI18n: () => ({ t }) },
     '@/lib/stage-a-bridge': bridge.api,
+    '@/lib/stage-a-sse': sse.module,
     '@/lib/poll-timer': {
       startPollTimer: ({ run }: { run: () => unknown }) => {
         polls.add(run);
@@ -292,15 +423,7 @@ function mount(seed: Seed = {}, options: { messages?: Messages; props?: PaneProp
     if (cached) return cached.exports;
     const mod = { exports: {} as Record<string, unknown> };
     modules.set(file.href, mod);
-    const output = ts.transpileModule(readFileSync(file, 'utf8'), {
-      compilerOptions: {
-        target: ts.ScriptTarget.ES2022,
-        module: ts.ModuleKind.CommonJS,
-        jsx: ts.JsxEmit.ReactJSX,
-        esModuleInterop: true,
-      },
-      fileName: fileURLToPath(file),
-    }).outputText;
+    const output = transpileTsxCached(file);
     const req = (id: string) => {
       if (id in mocks) return mocks[id];
       if (id.endsWith('.css')) return { __esModule: true, default: styles };
@@ -313,15 +436,13 @@ function mount(seed: Seed = {}, options: { messages?: Messages; props?: PaneProp
 
   const Pane = load(new URL('./ImChannelPane.tsx', import.meta.url)).ImChannelPane as React.FC<PaneProps>;
   assert.ok(Pane, 'ImChannelPane named export missing');
-  let props: PaneProps = { onSelectChannel: item => selected.push(item), ...options.props };
-  let tree: React.ReactNode = null;
-  const render = () => { tree = runtime.render(React.createElement(Pane, props)); };
-  const settle = async () => {
-    for (let i = 0; i < 6; i += 1) {
-      await new Promise(resolve => setImmediate(resolve));
-      render();
-    }
+  let props: PaneProps = {
+    onSelectChannel: item => selected.push(item),
+    onOpenKnowledgePr: proposalId => openedPrs.push(proposalId),
+    onKnowledgePrSubmitted: receipt => submittedReceipts.push(receipt),
+    ...options.props,
   };
+  render = () => { tree = runtime.render(React.createElement(Pane, props)); };
 
   const one = (what: string, match: (el: Elem) => boolean) => {
     const found = findAll(tree, match);
@@ -330,13 +451,20 @@ function mount(seed: Seed = {}, options: { messages?: Messages; props?: PaneProp
   };
   const buttons = (match: (el: Elem) => boolean) => findAll(tree, el => el.type === 'button' && match(el));
   const field = (key: string) => one(`field ${key}`, el => el.props['aria-label'] === t(key));
+  const allByTestId = (id: string) => findAll(tree, el => el.props['data-testid'] === id);
+  const byTestId = (id: string) => allByTestId(id)[0];
   const app = {
     t,
     bridge,
     selected,
+    openedPrs,
+    submittedReceipts,
+    sse: sse.controller,
     settle,
     buttons,
     field,
+    byTestId,
+    allByTestId,
     html: () => renderToStaticMarkup(tree as React.ReactElement),
     async setProps(next: PaneProps) {
       props = { ...props, ...next };
@@ -810,4 +938,696 @@ test(`${AC}drains empty hidden-receipt pages and advances cursor without stallin
   await stagnantApp.settle();
   await stagnantApp.open('Delta');
   assert.equal(stagnantApp.bridge.argsOf('fetchImEventsPage').length, 1);
+});
+
+// ---- P0 real-time flywheel helpers & tests ----
+
+type MountedApp = ReturnType<typeof mount>;
+
+function assertStreamBadge(app: MountedApp, state: 'connecting' | 'live' | 'offline', labelKey: string) {
+  const badge = app.byTestId('im-stream-status');
+  assert.ok(badge, `expected im-stream-status badge for ${state}`);
+  assert.equal(badge.props['data-stream-state'], state);
+  assert.ok(textOf(badge).includes(app.t(`stageABridge.im.${labelKey}`)), labelKey);
+}
+
+async function assertLiveStreamFlow(messages: Messages) {
+  const app = mount(
+    {
+      channels: [
+        channel('ch_a', 'Release review', 'bbs_topic'),
+        channel('ch_b', 'Ops room', 'group'),
+      ],
+      events: [event('ch_a', 1, 'initial msg')],
+      memories: [memoryRecord('ch_a', 'mem_1', 'release_window', 'friday')],
+    },
+    { messages },
+  );
+  await app.settle();
+  await app.open('Release review');
+
+  assertStreamBadge(app, 'connecting', 'streamConnecting');
+  assert.equal(app.sse.active().length, 1);
+  assert.equal(app.sse.active()[0]!.channelId, 'ch_a');
+
+  const eventFetchesBefore = app.bridge.argsOf('fetchImEventsPage').length;
+  const memFetchesBefore = app.bridge.argsOf('fetchImMemories').length;
+
+  await app.sse.emit({
+    type: 'im_event',
+    channelId: 'ch_a',
+    event: event('ch_a', 2, 'live pushed event'),
+  });
+  assertStreamBadge(app, 'live', 'streamLive');
+  assert.equal(count(app.html(), 'live pushed event'), 1);
+  assert.equal(app.bridge.argsOf('fetchImEventsPage').length, eventFetchesBefore);
+
+  const resolvedChannel = channel('ch_a', 'Release review (done)', 'bbs_topic', { topicStatus: 'resolved' });
+  await app.sse.emit({ type: 'im_channel_updated', channelId: 'ch_a', channel: resolvedChannel });
+  assert.deepEqual(app.heading().filter(text => text === 'Release review (done)'), ['Release review (done)']);
+  assert.equal(app.named('stageABridge.im.reopenTopic').length, 1);
+  assert.equal(app.named('stageABridge.im.resolveTopic').length, 0);
+  const updatedBtn = app.channelButtons('Release review (done)')[0];
+  assert.ok(updatedBtn);
+  assert.ok(textOf(updatedBtn).includes(app.t('stageABridge.im.statuses.resolved')));
+  assert.equal(app.selected.at(-1)?.title, 'Release review (done)');
+  assert.equal(app.selected.at(-1)?.topicStatus, 'resolved');
+
+  await app.sse.emit({
+    type: 'im_memory_updated',
+    channelId: 'ch_a',
+    memory: memoryRecord('ch_a', 'mem_2', 'oncall', 'alice'),
+  });
+  assert.ok(app.html().includes('oncall'));
+  assert.ok(app.html().includes('alice'));
+
+  await app.sse.emit({
+    type: 'im_memory_updated',
+    channelId: 'ch_a',
+    memory: memoryRecord('ch_a', 'mem_1', 'release_window', 'saturday'),
+  });
+  assert.ok(app.html().includes('saturday'));
+  assert.ok(!app.html().includes('friday'));
+  assert.equal(count(app.html(), 'release_window'), 1);
+
+  await app.sse.emit({
+    type: 'im_memory_updated',
+    channelId: 'ch_a',
+    memory: memoryRecord('ch_a', 'mem_1_v2', 'release_window', 'sunday'),
+  });
+  assert.ok(app.html().includes('sunday'));
+  assert.ok(!app.html().includes('saturday'));
+  assert.equal(count(app.html(), 'release_window'), 1);
+  assert.equal(app.bridge.argsOf('fetchImMemories').length, memFetchesBefore);
+
+  await app.sse.fail(new Error('stream dropped'));
+  assertStreamBadge(app, 'offline', 'streamOffline');
+
+  await app.sse.emit({
+    type: 'im_event',
+    channelId: 'ch_a',
+    event: event('ch_a', 3, 'recovered event'),
+  });
+  assertStreamBadge(app, 'live', 'streamLive');
+  assert.equal(count(app.html(), 'recovered event'), 1);
+
+  app.bridge.events.push(
+    event('ch_a', 2, 'live pushed event'),
+    event('ch_a', 3, 'recovered event'),
+    event('ch_a', 4, 'polled after stream'),
+  );
+  await app.poll();
+  assert.deepEqual(app.bridge.argsOf('fetchImEventsPage').at(-1), ['ch_a', 3]);
+  for (const body of ['initial msg', 'live pushed event', 'recovered event', 'polled after stream']) {
+    assert.equal(count(app.html(), body), 1, body);
+  }
+
+  await app.sse.emit({
+    type: 'im_event',
+    channelId: 'ch_other',
+    event: event('ch_other', 99, 'foreign event'),
+  });
+  await app.sse.emit({
+    type: 'im_channel_updated',
+    channelId: 'ch_other',
+    channel: channel('ch_other', 'Foreign title', 'group'),
+  });
+  await app.sse.emit({
+    type: 'im_memory_updated',
+    channelId: 'ch_other',
+    memory: memoryRecord('ch_other', 'mem_foreign', 'foreign_key', 'foreign_val'),
+  });
+  for (const ignored of ['foreign event', 'Foreign title', 'foreign_key', 'foreign_val']) {
+    assert.ok(!app.html().includes(ignored), ignored);
+  }
+  assert.equal(app.selected.at(-1)?.id, 'ch_a');
+  await app.poll();
+  assert.deepEqual(app.bridge.argsOf('fetchImEventsPage').at(-1), ['ch_a', 4]);
+
+  const priorSub = app.sse.active()[0]!;
+  assert.equal(priorSub.channelId, 'ch_a');
+  assert.equal(priorSub.closed, false);
+
+  await app.open('Ops room');
+  assert.equal(priorSub.closed, true);
+  assert.equal(app.sse.active().length, 1);
+  assert.equal(app.sse.active()[0]!.channelId, 'ch_b');
+  assertStreamBadge(app, 'connecting', 'streamConnecting');
+
+  const lateEvent: ImStreamNotification = {
+    type: 'im_event',
+    channelId: 'ch_a',
+    event: event('ch_a', 5, 'late stale event'),
+  };
+  const lateChannel: ImStreamNotification = {
+    type: 'im_channel_updated',
+    channelId: 'ch_a',
+    channel: channel('ch_a', 'Stale overwrite', 'bbs_topic', { topicStatus: 'archived' }),
+  };
+  priorSub.onNotification(lateEvent, sseFrame(lateEvent));
+  priorSub.onNotification(lateChannel, sseFrame(lateChannel));
+  priorSub.options.onError?.(new Error('late stale error'));
+  await app.settle();
+
+  assert.ok(!app.html().includes('late stale event'));
+  assert.ok(!app.html().includes('Stale overwrite'));
+  assertStreamBadge(app, 'connecting', 'streamConnecting');
+  assert.equal(app.selected.at(-1)?.id, 'ch_b');
+}
+
+async function assertBotStatusFlow(messages: Messages) {
+  const app = mount({ channels: [channel('ch_a', 'Ops room', 'group')] }, { messages });
+  await app.settle();
+  await app.open('Ops room');
+  assert.equal(app.byTestId('im-bot-status-banner'), undefined);
+
+  await app.sse.emit({
+    type: 'im_bot_status',
+    channelId: 'ch_a',
+    bot: { channelId: 'ch_a', botId: 'bot-ops', botName: 'Ops Bot', status: 'thinking', ts: NOW },
+  });
+  assert.ok(app.byTestId('im-bot-status-banner'));
+  const opsThinking = app.byTestId('im-bot-thinking-bot-ops');
+  assert.ok(opsThinking);
+  assert.ok(textOf(opsThinking).includes(app.t('stageABridge.im.botThinking', { bot: 'Ops Bot' })));
+
+  await app.sse.emit({
+    type: 'im_bot_status',
+    channelId: 'ch_a',
+    bot: { channelId: 'ch_a', botId: 'bot-qa', status: 'thinking', ts: NOW },
+  });
+  const qaThinking = app.byTestId('im-bot-thinking-bot-qa');
+  assert.ok(qaThinking);
+  assert.ok(textOf(qaThinking).includes(app.t('stageABridge.im.botThinking', { bot: 'bot-qa' })));
+
+  await app.sse.emit({
+    type: 'im_bot_status',
+    channelId: 'ch_a',
+    bot: { channelId: 'ch_a', botId: 'bot-qa', status: 'skipped', ts: NOW },
+  });
+  assert.equal(app.byTestId('im-bot-thinking-bot-qa'), undefined);
+  assert.ok(app.byTestId('im-bot-thinking-bot-ops'));
+
+  await app.sse.emit({
+    type: 'im_event',
+    channelId: 'ch_a',
+    event: event('ch_a', 1, 'Bot reply ready', { senderId: 'bot-ops', senderKind: 'bot' }),
+  });
+  assert.equal(app.byTestId('im-bot-thinking-bot-ops'), undefined);
+  assert.equal(app.byTestId('im-bot-status-banner'), undefined);
+  assert.ok(app.html().includes('Bot reply ready'));
+
+  await app.sse.emit({
+    type: 'im_bot_status',
+    channelId: 'ch_a',
+    bot: { channelId: 'ch_a', botId: 'bot-ops', botName: 'Ops Bot', status: 'error', reason: 'rate limit', ts: NOW },
+  });
+  const opsErr = app.byTestId('im-bot-error-bot-ops');
+  assert.ok(opsErr);
+  assert.equal(opsErr.props.role, 'alert');
+  assert.ok(textOf(opsErr).includes(app.t('stageABridge.im.botError', { bot: 'Ops Bot', reason: 'rate limit' })));
+
+  await app.sse.emit({
+    type: 'im_bot_status',
+    channelId: 'ch_a',
+    bot: { channelId: 'ch_a', botId: 'bot-sec', status: 'error', ts: NOW },
+  });
+  const secErr = app.byTestId('im-bot-error-bot-sec');
+  assert.ok(secErr);
+  assert.equal(secErr.props.role, 'alert');
+  assert.ok(textOf(secErr).includes(app.t('stageABridge.im.botError', { bot: 'bot-sec', reason: app.t('common.error') })));
+
+  await app.sse.emit({
+    type: 'im_bot_status',
+    channelId: 'ch_a',
+    bot: { channelId: 'ch_a', botId: 'bot-ops', status: 'replied', ts: NOW },
+  });
+  assert.equal(app.byTestId('im-bot-error-bot-ops'), undefined);
+  assert.ok(app.byTestId('im-bot-error-bot-sec'));
+
+  await app.sse.emit({
+    type: 'im_bot_status',
+    channelId: 'ch_a',
+    bot: { channelId: 'ch_a', botId: 'bot-sec', status: 'skipped', ts: NOW },
+  });
+  assert.equal(app.byTestId('im-bot-error-bot-sec'), undefined);
+  assert.equal(app.byTestId('im-bot-status-banner'), undefined);
+
+  await app.sse.emit({
+    type: 'im_bot_status',
+    channelId: 'ch_other',
+    bot: { channelId: 'ch_other', botId: 'bot-foreign', status: 'thinking', ts: NOW },
+  });
+  assert.equal(app.byTestId('im-bot-status-banner'), undefined);
+}
+
+async function assertKbReceiptFlow(messages: Messages) {
+  const app = mount(
+    {
+      channels: [channel('ch_a', 'Architecture topic', 'bbs_topic')],
+      events: [
+        event('ch_a', 1, 'PR camel receipt', { kind: 'kb_pr_submitted', structuredData: { proposalId: 'pr_camel' } }),
+        event('ch_a', 2, 'PR snake receipt', { kind: 'kb_pr_submitted', structuredData: { proposal_id: 'pr_snake' } }),
+        event('ch_a', 3, 'PR missing data receipt', { kind: 'kb_pr_submitted' }),
+        event('ch_a', 4, 'regular discussion', { kind: 'text' }),
+      ],
+    },
+    { messages },
+  );
+  await app.settle();
+  await app.open('Architecture topic');
+
+  assert.equal(app.byTestId('im-auto-distill-notice'), undefined);
+  assert.equal(count(app.html(), app.t('stageABridge.im.eventKinds.kb_pr_submitted')), 3);
+  const receiptButtons = app.allByTestId('im-receipt-view-pr');
+  assert.equal(receiptButtons.length, 3);
+  for (const btn of receiptButtons) {
+    assert.equal(textOf(btn), app.t('stageABridge.im.viewKnowledgePr'));
+  }
+  await app.click(receiptButtons[0]);
+  await app.click(app.allByTestId('im-receipt-view-pr')[1]);
+  await app.click(app.allByTestId('im-receipt-view-pr')[2]);
+  assert.deepEqual(app.openedPrs, ['pr_camel', 'pr_snake', undefined]);
+
+  const pendingReceipt: ImKbPrReceiptPayload = {
+    channelId: 'ch_a',
+    proposalId: 'pr_auto_1',
+    corpusId: 'corp-main',
+    title: 'Architecture decision',
+    status: 'pending',
+    deduped: false,
+    ts: NOW,
+  };
+  await app.sse.emit({ type: 'im_kb_pr_submitted', channelId: 'ch_a', receipt: pendingReceipt });
+  assert.deepEqual(app.submittedReceipts, [pendingReceipt]);
+  const notice = app.byTestId('im-auto-distill-notice');
+  assert.ok(notice);
+  assert.ok(
+    textOf(notice).includes(
+      app.t('stageABridge.im.autoDistillNotice', {
+        id: 'pr_auto_1',
+        status: app.t('stageABridge.eakb.statuses.pending'),
+      }),
+    ),
+  );
+  const bannerBtn = app.byTestId('im-auto-distill-view-pr');
+  assert.ok(bannerBtn);
+  assert.equal(textOf(bannerBtn), app.t('stageABridge.im.viewKnowledgePr'));
+  await app.click(bannerBtn);
+  assert.equal(app.openedPrs.at(-1), 'pr_auto_1');
+
+  await app.sse.emit({
+    type: 'im_kb_pr_submitted',
+    channelId: 'ch_a',
+    receipt: { ...pendingReceipt, proposalId: 'pr_auto_2', status: 'merged' },
+  });
+  assert.ok(
+    textOf(app.byTestId('im-auto-distill-notice')).includes(
+      app.t('stageABridge.im.autoDistillNotice', {
+        id: 'pr_auto_2',
+        status: app.t('stageABridge.eakb.statuses.merged'),
+      }),
+    ),
+  );
+
+  await app.sse.emit({
+    type: 'im_kb_pr_submitted',
+    channelId: 'ch_a',
+    receipt: { ...pendingReceipt, proposalId: 'pr_auto_3', status: 'queued' },
+  });
+  assert.ok(
+    textOf(app.byTestId('im-auto-distill-notice')).includes(
+      app.t('stageABridge.im.autoDistillNotice', { id: 'pr_auto_3', status: 'queued' }),
+    ),
+  );
+
+  await app.sse.emit({
+    type: 'im_event',
+    channelId: 'ch_a',
+    event: event('ch_a', 5, 'streamed PR receipt', {
+      kind: 'kb_pr_submitted',
+      structuredData: { proposalId: 'pr_streamed' },
+    }),
+  });
+  const afterStreamButtons = app.allByTestId('im-receipt-view-pr');
+  assert.equal(afterStreamButtons.length, 4);
+  await app.click(afterStreamButtons[3]);
+  assert.equal(app.openedPrs.at(-1), 'pr_streamed');
+
+  const readOnlyApp = mount(
+    {
+      channels: [channel('ch_ro', 'Read-only topic', 'bbs_topic')],
+      events: [event('ch_ro', 1, 'PR receipt', { kind: 'kb_pr_submitted', structuredData: { proposalId: 'pr_ro' } })],
+    },
+    { messages, props: { onOpenKnowledgePr: undefined } },
+  );
+  await readOnlyApp.settle();
+  await readOnlyApp.open('Read-only topic');
+  assert.equal(readOnlyApp.allByTestId('im-receipt-view-pr').length, 0);
+  await readOnlyApp.sse.emit({
+    type: 'im_kb_pr_submitted',
+    channelId: 'ch_ro',
+    receipt: { ...pendingReceipt, channelId: 'ch_ro', proposalId: 'pr_ro_2' },
+  });
+  assert.ok(readOnlyApp.byTestId('im-auto-distill-notice'));
+  assert.equal(readOnlyApp.byTestId('im-auto-distill-view-pr'), undefined);
+  assert.equal(readOnlyApp.submittedReceipts.length, 1);
+}
+
+function createDeferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(res => { resolve = res; });
+  return { promise, resolve };
+}
+
+function okStreamResponse(): Response {
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.close();
+    },
+  });
+  return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+}
+
+async function assertBotPickerFlow(messages: Messages) {
+  const emptyApp = mount({ channels: [channel('ch_empty', 'Quiet room', 'group')], bots: [] }, { messages });
+  await emptyApp.settle();
+  await emptyApp.open('Quiet room');
+  const emptyPicker = emptyApp.byTestId('im-mention-bot-picker');
+  assert.ok(emptyPicker);
+  assert.equal(emptyPicker.props['aria-label'], emptyApp.t('stageABridge.im.mentionBotLabel'));
+  assert.equal(emptyPicker.props.disabled, true);
+  assert.equal(emptyPicker.props.value, '');
+  const emptyOptions = findAll(emptyPicker, el => el.type === 'option');
+  assert.equal(emptyOptions.length, 1);
+  assert.equal(emptyOptions[0]!.props.value, '');
+  assert.equal(textOf(emptyOptions[0]), emptyApp.t('stageABridge.im.mentionBotPlaceholder'));
+
+  const app = mount(
+    {
+      channels: [channel('ch_a', 'Deploy room', 'group')],
+      bots: [
+        { id: 'bot-ops', name: 'Ops Bot' },
+        { id: 'bot-qa', name: 'bot-qa' },
+        { id: 'bot-raw', name: '' },
+      ],
+    },
+    { messages },
+  );
+  await app.settle();
+  await app.open('Deploy room');
+  assert.ok(app.bridge.argsOf('fetchImBots').length >= 1);
+  const picker = app.byTestId('im-mention-bot-picker');
+  assert.ok(picker);
+  assert.equal(picker.props['aria-label'], app.t('stageABridge.im.mentionBotLabel'));
+  assert.equal(picker.props.disabled, false);
+  assert.equal(picker.props.value, '');
+  const options = findAll(picker, el => el.type === 'option');
+  assert.deepEqual(
+    options.map(opt => ({ value: opt.props.value, label: textOf(opt) })),
+    [
+      { value: '', label: app.t('stageABridge.im.mentionBotPlaceholder') },
+      { value: 'bot-ops', label: 'Ops Bot (@bot-ops)' },
+      { value: 'bot-qa', label: '@bot-qa' },
+      { value: 'bot-raw', label: '@bot-raw' },
+    ],
+  );
+
+  await app.type('stageABridge.im.mentionBotLabel', 'bot-ops');
+  assert.equal(app.field('stageABridge.im.postPlaceholder').props.value, '@bot-ops ');
+  assert.equal(app.byTestId('im-mention-bot-picker')?.props.value, '');
+
+  await app.type('stageABridge.im.mentionBotLabel', 'bot-qa');
+  assert.equal(app.field('stageABridge.im.postPlaceholder').props.value, '@bot-ops @bot-qa ');
+
+  await app.type('stageABridge.im.postPlaceholder', 'please check logs');
+  await app.type('stageABridge.im.mentionBotLabel', 'bot-raw');
+  assert.equal(app.field('stageABridge.im.postPlaceholder').props.value, 'please check logs @bot-raw ');
+
+  await app.type('stageABridge.im.mentionBotLabel', '');
+  assert.equal(app.field('stageABridge.im.postPlaceholder').props.value, 'please check logs @bot-raw ');
+
+  await app.submit('stageABridge.im.postPlaceholder');
+  assert.deepEqual(app.bridge.argsOf('postImEvent')[0], ['ch_a', { body: 'please check logs @bot-raw', kind: 'text' }]);
+
+  const failApp = mount(
+    { channels: [channel('ch_fail', 'Resilient room', 'group')], bots: [{ id: 'bot-ops', name: 'Ops Bot' }] },
+    { messages, fail: ['fetchImBots'] },
+  );
+  await failApp.settle();
+  await failApp.open('Resilient room');
+  assert.equal(failApp.byTestId('im-mention-bot-picker')?.props.disabled, true);
+  assert.equal(failApp.alerts(), '');
+  await failApp.type('stageABridge.im.postPlaceholder', 'normal message');
+  await failApp.submit('stageABridge.im.postPlaceholder');
+  assert.deepEqual(failApp.bridge.argsOf('postImEvent')[0], ['ch_fail', { body: 'normal message', kind: 'text' }]);
+  assert.ok(failApp.html().includes('normal message'));
+}
+
+async function assertConcurrentMemoryLoadPreservesSse() {
+  const initialLoad = createDeferred<ImSharedMemoryRecord[]>();
+  let memoryCalls = 0;
+  const app = mount({
+    channels: [channel('ch_a', 'Alpha', 'group')],
+    fetchImMemories: () => {
+      memoryCalls += 1;
+      if (memoryCalls === 1) return initialLoad.promise;
+      return [memoryRecord('ch_a', 'mem_1', 'release_window', 'sunday')];
+    },
+  });
+  await app.settle();
+  await app.open('Alpha');
+  assert.equal(memoryCalls, 1);
+
+  await app.sse.emit({
+    type: 'im_memory_updated',
+    channelId: 'ch_a',
+    memory: memoryRecord('ch_a', 'mem_1', 'release_window', 'saturday', {
+      updatedAt: '2026-12-24T00:01:00.000Z',
+    }),
+  });
+  await app.sse.emit({
+    type: 'im_memory_updated',
+    channelId: 'ch_a',
+    memory: memoryRecord('ch_a', 'mem_live', 'hotfix_owner', 'bob', {
+      updatedAt: '2026-12-24T00:01:00.000Z',
+    }),
+  });
+
+  initialLoad.resolve([
+    memoryRecord('ch_a', 'mem_0', 'baseline_env', 'prod'),
+    memoryRecord('ch_a', 'mem_1', 'release_window', 'friday'),
+  ]);
+  await app.settle();
+
+  const html = app.html();
+  assert.ok(html.includes('baseline_env'));
+  assert.ok(html.includes('prod'));
+  assert.ok(html.includes('saturday'));
+  assert.ok(!html.includes('friday'));
+  assert.ok(html.includes('hotfix_owner'));
+  assert.ok(html.includes('bob'));
+  assert.equal(count(html, 'release_window'), 1);
+
+  await app.poll();
+  assert.ok(app.html().includes('sunday'));
+  assert.ok(!app.html().includes('saturday'));
+}
+
+async function assertPreDrainSsePreservesHistoryCursor() {
+  const page1 = createDeferred<ImEventPage>();
+  const deferredApp = mount({
+    channels: [channel('ch_a', 'Alpha', 'group')],
+    fetchImEventsPage: (_channelId, afterSeq = 0) => {
+      if (afterSeq === 0) return page1.promise;
+      if (afterSeq === 10) return { events: [event('ch_a', 15, 'history page 2')], nextSeq: 20, hasMore: false };
+      if (afterSeq === 20) {
+        return {
+          events: [event('ch_a', 35, 'history gap 35'), event('ch_a', 50, 'live seq 50')],
+          nextSeq: 50,
+          hasMore: false,
+        };
+      }
+      return { events: [], nextSeq: afterSeq, hasMore: false };
+    },
+  });
+  await deferredApp.settle();
+  await deferredApp.open('Alpha');
+
+  await deferredApp.sse.emit({
+    type: 'im_event',
+    channelId: 'ch_a',
+    event: event('ch_a', 50, 'live seq 50'),
+  });
+  assert.equal(count(deferredApp.html(), 'live seq 50'), 1);
+
+  page1.resolve({ events: [event('ch_a', 1, 'history page 1')], nextSeq: 10, hasMore: true });
+  await deferredApp.settle();
+  assert.ok(deferredApp.html().includes('history page 1'));
+  assert.ok(deferredApp.html().includes('history page 2'));
+  assert.equal(count(deferredApp.html(), 'live seq 50'), 1);
+
+  await deferredApp.poll();
+  assert.deepEqual(deferredApp.bridge.argsOf('fetchImEventsPage'), [
+    ['ch_a', 0],
+    ['ch_a', 10],
+    ['ch_a', 20],
+  ]);
+  assert.ok(deferredApp.html().includes('history gap 35'));
+  assert.equal(count(deferredApp.html(), 'live seq 50'), 1);
+
+  const pagedApp = mount({
+    channels: [channel('ch_b', 'Beta', 'group')],
+    fetchImEventsPage: (_channelId, afterSeq = 0) => {
+      if (afterSeq < 100) {
+        return { events: [event('ch_b', afterSeq + 1, `page-${afterSeq}`)], nextSeq: afterSeq + 10, hasMore: true };
+      }
+      if (afterSeq === 100) return { events: [event('ch_b', 105, 'tail page 105')], nextSeq: 110, hasMore: false };
+      return { events: [], nextSeq: afterSeq, hasMore: false };
+    },
+  });
+  await pagedApp.settle();
+  await pagedApp.open('Beta');
+  assert.deepEqual(pagedApp.bridge.argsOf('fetchImEventsPage').at(-1), ['ch_b', 90]);
+
+  await pagedApp.sse.emit({
+    type: 'im_event',
+    channelId: 'ch_b',
+    event: event('ch_b', 500, 'live seq 500'),
+  });
+  assert.equal(count(pagedApp.html(), 'live seq 500'), 1);
+
+  await pagedApp.poll();
+  assert.deepEqual(pagedApp.bridge.argsOf('fetchImEventsPage').at(-1), ['ch_b', 100]);
+  assert.ok(pagedApp.html().includes('tail page 105'));
+  assert.equal(count(pagedApp.html(), 'live seq 500'), 1);
+}
+
+async function assertSanitizedBotCatalog() {
+  const app = mount({
+    channels: [channel('ch_a', 'Ops room', 'group')],
+    fetchImBots: () => [
+      null,
+      { id: '   ', name: 'Blank' },
+      { id: 'bot-a', name: undefined },
+      { id: 'bot-a', name: 'Dup' },
+      { id: 'bot-b', name: 'Beta' },
+    ],
+  });
+  await app.settle();
+  await app.open('Ops room');
+
+  const picker = app.byTestId('im-mention-bot-picker');
+  assert.ok(picker);
+  assert.equal(picker.props.disabled, false);
+  assert.equal(app.alerts(), '');
+  const options = findAll(picker, el => el.type === 'option');
+  assert.deepEqual(
+    options.map(opt => ({ value: opt.props.value, label: textOf(opt) })),
+    [
+      { value: '', label: app.t('stageABridge.im.mentionBotPlaceholder') },
+      { value: 'bot-a', label: '@bot-a' },
+      { value: 'bot-b', label: 'Beta (@bot-b)' },
+    ],
+  );
+  await app.type('stageABridge.im.mentionBotLabel', 'bot-a');
+  await app.type('stageABridge.im.mentionBotLabel', 'bot-b');
+  assert.equal(app.field('stageABridge.im.postPlaceholder').props.value, '@bot-a @bot-b ');
+}
+
+test('[AC:stage-a-p0-flywheel#AC-4] streams live events, channel updates, memories, and status badges in en and zh without manual refresh', async () => {
+  for (const messages of [en, zh]) await assertLiveStreamFlow(messages);
+});
+
+test('[AC:stage-a-p0-flywheel#AC-4] [AC:stage-a-p0-flywheel#AC-5] displays bot thinking and error banners and clears them on reply or skip', async () => {
+  for (const messages of [en, zh]) await assertBotStatusFlow(messages);
+});
+
+test('[AC:stage-a-p0-flywheel#AC-5] loads bots for the quick @Bot mention picker, inserts mentions cleanly, and fails open on bot fetch errors', async () => {
+  for (const messages of [en, zh]) await assertBotPickerFlow(messages);
+});
+
+test('[AC:stage-a-p0-flywheel#AC-4] [AC:stage-a-p0-flywheel#AC-5] renders auto-distill receipt banner and kb_pr_submitted event jump buttons in en and zh', async () => {
+  for (const messages of [en, zh]) await assertKbReceiptFlow(messages);
+});
+
+test('[AC:stage-a-p0-flywheel#AC-4] transitions stream badge to live on 200 OK response before any event and guards closed streams', async () => {
+  const originalFetch = globalThis.fetch;
+  let nextResponse: () => Promise<Response> = async () => okStreamResponse();
+  globalThis.fetch = (async () => nextResponse()) as typeof fetch;
+  try {
+    const app = mount({
+      channels: [channel('ch_a', 'Alpha', 'group'), channel('ch_b', 'Beta', 'group')],
+    });
+    await app.settle();
+    await app.open('Alpha');
+    assertStreamBadge(app, 'connecting', 'streamConnecting');
+
+    const subA = app.sse.active()[0];
+    assert.ok(subA);
+    assert.equal(typeof subA.options.fetch, 'function');
+    const trackedFetchA = subA.options.fetch!;
+
+    nextResponse = async () => new Response('unavailable', { status: 503 });
+    const res503 = await trackedFetchA('/api/im/channels/ch_a/events/stream');
+    await app.settle();
+    assert.equal(res503.status, 503);
+    assertStreamBadge(app, 'connecting', 'streamConnecting');
+
+    nextResponse = async () => new Response(null, { status: 200 });
+    const resNoBody = await trackedFetchA('/api/im/channels/ch_a/events/stream');
+    await app.settle();
+    assert.equal(resNoBody.status, 200);
+    assert.equal(resNoBody.body, null);
+    assertStreamBadge(app, 'connecting', 'streamConnecting');
+
+    nextResponse = async () => okStreamResponse();
+    const resOk = await trackedFetchA('/api/im/channels/ch_a/events/stream');
+    await app.settle();
+    assert.equal(resOk.status, 200);
+    assert.ok(resOk.body);
+    assertStreamBadge(app, 'live', 'streamLive');
+
+    await app.sse.fail(new Error('stream dropped'));
+    assertStreamBadge(app, 'offline', 'streamOffline');
+
+    nextResponse = async () => okStreamResponse();
+    await trackedFetchA('/api/im/channels/ch_a/events/stream');
+    await app.settle();
+    assertStreamBadge(app, 'live', 'streamLive');
+
+    const lateResponse = createDeferred<Response>();
+    nextResponse = () => lateResponse.promise;
+    const inFlight = trackedFetchA('/api/im/channels/ch_a/events/stream');
+
+    await app.open('Beta');
+    assert.equal(subA.closed, true);
+    assert.equal(app.sse.active().length, 1);
+    assert.equal(app.sse.active()[0]!.channelId, 'ch_b');
+    assertStreamBadge(app, 'connecting', 'streamConnecting');
+
+    lateResponse.resolve(okStreamResponse());
+    await inFlight;
+    await app.settle();
+    assertStreamBadge(app, 'connecting', 'streamConnecting');
+
+    nextResponse = async () => okStreamResponse();
+    await trackedFetchA('/api/im/channels/ch_a/events/stream');
+    await app.settle();
+    assertStreamBadge(app, 'connecting', 'streamConnecting');
+
+    const subB = app.sse.active()[0]!;
+    assert.equal(typeof subB.options.fetch, 'function');
+    await subB.options.fetch!('/api/im/channels/ch_b/events/stream');
+    await app.settle();
+    assertStreamBadge(app, 'live', 'streamLive');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('[AC:stage-a-p0-flywheel#AC-4] [AC:stage-a-p0-flywheel#AC-5] preserves live SSE memories across concurrent loads, keeps pre-drain afterSeq accurate, and sanitizes bot catalog', async () => {
+  await assertConcurrentMemoryLoadPreservesSse();
+  await assertPreDrainSsePreservesHistoryCursor();
+  await assertSanitizedBotCatalog();
 });

@@ -340,6 +340,10 @@ export const settingsEntries = {
       timeoutMs: {
         label: '请求超时（毫秒）',
         hint: '单次 EAKB HTTP 请求超过此时间将失败返回，不阻塞主对话。'
+      },
+      autoDistillOnResolve: {
+        label: '已解决论坛话题自动蒸馏',
+        hint: '开启后，把 BBS 论坛话题标记为「已解决」时会自动导出活跃知识包（或回退频道事实）提交为知识提案，并向频道回写提案回执。'
       }
     },
     tiers: {

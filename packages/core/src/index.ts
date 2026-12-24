@@ -161,3 +161,17 @@ export * from './guard/trigger-scope.js';
 export * from './guard/rejection-ledger.js';
 export * from './im/index.js';
 export * from './eakb/index.js';
+export {
+  CLIENT_FORBIDDEN_IM_METADATA_KEYS,
+  IM_TOOL_NAMES,
+  createImTools,
+  resolveImToolParticipant,
+  stripClientImMetadata,
+  type ImEventPostedContext,
+  type ImMemoryUpdatedContext,
+  type ImToolName,
+  type ImToolParticipant,
+  type ImToolsInput,
+  type ImToolsOptions,
+  type ImTopicResolvedContext
+} from './tools/im-tools.js';

@@ -14,6 +14,7 @@ export interface EakbSettings {
   defaultCorpusId: string;
   timeoutMs: number;
   defaultAuthorityTier: EakbWritableAuthorityTier;
+  autoDistillOnResolve?: boolean;
   baseUrl?: string;
 }
 
@@ -22,6 +23,7 @@ export interface EakbSettingsPatch {
   defaultCorpusId?: string;
   timeoutMs?: number;
   defaultAuthorityTier?: EakbWritableAuthorityTier;
+  autoDistillOnResolve?: boolean;
   baseUrl?: string | null;
 }
 
@@ -338,4 +340,42 @@ export interface ThreeSystemHealthSummary {
     disabled?: boolean;
     error?: string;
   };
+}
+
+export interface ImBotOption {
+  id: string;
+  name: string;
+}
+
+export interface ImBotStatusPayload {
+  channelId: string;
+  botId: string;
+  botName?: string;
+  status: 'thinking' | 'replied' | 'skipped' | 'error';
+  triggerEventId?: string;
+  replyEventId?: string;
+  reason?: string;
+  ts: string;
+}
+
+export interface ImKbPrReceiptPayload {
+  channelId: string;
+  proposalId: string;
+  corpusId: string;
+  title: string;
+  status: string;
+  deduped: boolean;
+  ts: string;
+}
+
+export type ImStreamNotification =
+  | { type: 'im_event'; channelId: string; event: ImEventRecord }
+  | { type: 'im_channel_updated'; channelId: string; channel: ImChannelRecord }
+  | { type: 'im_memory_updated'; channelId: string; memory: ImSharedMemoryRecord }
+  | { type: 'im_kb_pr_submitted'; channelId: string; receipt: ImKbPrReceiptPayload }
+  | { type: 'im_bot_status'; channelId: string; bot: ImBotStatusPayload };
+
+export interface ImChannelUpdateResult {
+  channel: ImChannelRecord;
+  autoDistill?: EakbDistillResult;
 }

@@ -4,7 +4,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useI18n, type MessageKey } from '@/lib/i18n';
 import { fetchImChannels, fetchImTriage, filterChannelsByKind } from '@/lib/stage-a-bridge';
 import { startPollTimer } from '@/lib/poll-timer';
-import type { ImChannelKind, ImChannelRecord, ImTriageItem } from '@/lib/stage-a-bridge-types';
+import type {
+  ImChannelKind,
+  ImChannelRecord,
+  ImKbPrReceiptPayload,
+  ImTriageItem,
+} from '@/lib/stage-a-bridge-types';
 import { EmptyState } from '../../ui/EmptyState';
 import { ImChannelCreateForm } from './ImChannelCreateForm';
 import { ImChannelDetail } from './ImChannelDetail';
@@ -14,6 +19,8 @@ export interface ImChannelPaneProps {
   selectedChannelId?: string | null;
   onSelectChannel?: (channel: ImChannelRecord) => void;
   refreshSignal?: number;
+  onOpenKnowledgePr?: (proposalId?: string) => void;
+  onKnowledgePrSubmitted?: (receipt: ImKbPrReceiptPayload) => void;
 }
 
 type KindFilter = ImChannelKind | 'all';
@@ -59,7 +66,13 @@ function usePaneData(refreshSignal: number | undefined) {
     setData((prev) => ({ ...prev, channels: change(prev.channels), loaded: true }));
   }, []);
 
-  useEffect(() => startPollTimer({ run: load, delayMs: () => 5000 }), [load, refreshSignal]);
+  useEffect(() => {
+    const stop = startPollTimer({ run: load, delayMs: () => 5000 });
+    return () => {
+      latest.current += 1;
+      stop();
+    };
+  }, [load, refreshSignal]);
 
   return { data, load, mutate };
 }
@@ -203,9 +216,17 @@ interface DetailColumnProps {
   channel: ImChannelRecord | undefined;
   parentTitle?: string;
   onChannelChange: (channel: ImChannelRecord) => void;
+  onOpenKnowledgePr?: (proposalId?: string) => void;
+  onKnowledgePrSubmitted?: (receipt: ImKbPrReceiptPayload) => void;
 }
 
-function DetailColumn({ channel, parentTitle, onChannelChange }: DetailColumnProps) {
+function DetailColumn({
+  channel,
+  parentTitle,
+  onChannelChange,
+  onOpenKnowledgePr,
+  onKnowledgePrSubmitted,
+}: DetailColumnProps) {
   const { t } = useI18n();
   if (!channel) return <p className={styles.statusNote}>{t('stageABridge.im.selectPrompt')}</p>;
   return (
@@ -214,6 +235,8 @@ function DetailColumn({ channel, parentTitle, onChannelChange }: DetailColumnPro
       channel={channel}
       parentTitle={parentTitle}
       onChannelChange={onChannelChange}
+      onOpenKnowledgePr={onOpenKnowledgePr}
+      onKnowledgePrSubmitted={onKnowledgePrSubmitted}
     />
   );
 }
@@ -263,6 +286,8 @@ export function ImChannelPane(props: ImChannelPaneProps) {
         channel={selectedChannel}
         parentTitle={findParentTitle(data.channels, selectedChannel)}
         onChannelChange={onChannelChange}
+        onOpenKnowledgePr={props.onOpenKnowledgePr}
+        onKnowledgePrSubmitted={props.onKnowledgePrSubmitted}
       />
     </div>
   );

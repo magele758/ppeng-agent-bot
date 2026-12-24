@@ -86,7 +86,16 @@ export const stageABridge = {
     memorySave: '写入记忆',
     triageTitle: '待办分流（Triage）',
     emptyTriage: '当前没有需要人工分流的高优事件。',
-    triagePriority: '优先级 P{priority}'
+    triagePriority: '优先级 P{priority}',
+    streamLive: '实时流已连接',
+    streamConnecting: '实时流连接中…',
+    streamOffline: '实时流已断开，将自动重连',
+    mentionBotLabel: '快捷 @Bot',
+    mentionBotPlaceholder: '选择 Bot 插入 @提及…',
+    botThinking: 'Bot {bot} 正在思考并生成回复…',
+    botError: 'Bot {bot} 回复失败：{reason}',
+    viewKnowledgePr: '查看知识提案',
+    autoDistillNotice: '已自动蒸馏知识提案 {id}（状态：{status}）。'
   },
   cg: {
     title: '上下文图 v0.3 检视器',

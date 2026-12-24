@@ -134,7 +134,7 @@ export function buildDaemonRouter(deps: DaemonAppDeps): Router {
     .addAll(botFinishRoutes(runtime))
     .addAll(gitCheckpointRoutes(runtime))
     .addAll(contextGraphRoutes(runtime, env))
-    .addAll(imRoutes(runtime))
+    .addAll(imRoutes(runtime, env))
     .addAll(eakbRoutes(runtime, env))
     .addAll(botRoomsRoutes(runtime))
     .addAll(factoryRoutes(runtime))

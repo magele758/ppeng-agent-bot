@@ -286,13 +286,12 @@ test('normalizeConflictEdges filters noise, accepts omitted/conflicts_with kinds
 });
 
 test('the review conflict detector requires both HTTP 409 and an l0_override_required marker [AC:stage-a-web-console-ui#AC-4]', () => {
+  assert.equal(bridge.isL0ConflictResponse(409, { code: 'l0_override_required', error: L0_ERROR }), true);
+  assert.equal(bridge.isL0ConflictResponse(409, { code: 'L0_OVERRIDE_REQUIRED' }), true);
   assert.equal(bridge.isL0ConflictResponse(409, { code: 'EAKB_UPSTREAM', error: L0_ERROR }), true);
-  assert.equal(
-    bridge.isL0ConflictResponse(409, { code: 'EAKB_UPSTREAM', error: 'EAKB request failed: http_409: [l0_override_required]' }),
-    true,
-  );
-  assert.equal(bridge.isL0ConflictResponse(409, { code: 'l0_override_required' }), true);
+  assert.equal(bridge.isL0ConflictResponse(409, { error: L0_ERROR }), true);
   assert.equal(bridge.isL0ConflictResponse(409, { message: 'Action blocked: [L0_OVERRIDE_REQUIRED]' }), true);
+  assert.equal(bridge.isL0ConflictResponse(409, { code: 'EAKB_UPSTREAM', error: 'conflict with current resource state' }), false);
 
   assert.equal(bridge.isL0ConflictResponse(409, null), false);
   assert.equal(bridge.isL0ConflictResponse(409, {}), false);
@@ -317,6 +316,7 @@ test('IM lists and creates channels (including parentChannelId and participantId
   const requests = mockFetch(t,
     { path: '/api/im/channels?kind=bbs_topic', reply: { channels: [CHANNEL] } },
     { path: '/api/im/channels', reply: {} },
+    { path: '/api/bots', reply: { bots: [{ id: 'bot-1', name: 'Research Bot' }] } },
     {
       path: '/api/im/channels',
       method: 'POST',
@@ -340,9 +340,11 @@ test('IM lists and creates channels (including parentChannelId and participantId
 
   assert.deepEqual(await bridge.fetchImChannels('bbs_topic'), [CHANNEL]);
   assert.deepEqual(await bridge.fetchImChannels('all'), []);
+
+  assert.deepEqual(await bridge.fetchImBots(), [{ id: 'bot-1', name: 'Research Bot' }]);
   assert.deepEqual(await bridge.createImChannel({ ...createInput, participantIds: [...createInput.participantIds] }), CHANNEL);
   assert.deepEqual(await bridge.updateImChannelStatus(CHANNEL_ID, 'resolved', EVENT.id), resolved);
-  assert.equal(requests.mock.callCount(), 4);
+  assert.equal(requests.mock.callCount(), 5);
 });
 
 test('IM carries incremental event cursors, page advancement and server deduplication receipts [AC:stage-a-web-console-ui#AC-2]', async (t) => {
@@ -619,8 +621,8 @@ test('EAKB review exposes a 409 before the caller explicitly opts in to L0 overr
   const reviewed = { ...PROPOSAL, status: 'approved' };
   const goServerL0Error = 'EAKB request failed: http_409: [conflict] conflict with current resource state';
   const requests = mockFetch(t,
-    { path: REVIEW_PATH, method: 'POST', body: firstInput, status: 409, reply: { code: 'EAKB_UPSTREAM', error: L0_ERROR } },
-    { path: REVIEW_PATH, method: 'POST', body: firstInput, status: 409, reply: { code: 'EAKB_UPSTREAM', error: goServerL0Error } },
+    { path: REVIEW_PATH, method: 'POST', body: firstInput, status: 409, reply: { code: 'l0_override_required', error: L0_ERROR } },
+    { path: REVIEW_PATH, method: 'POST', body: firstInput, status: 409, reply: { code: 'l0_override_required', error: goServerL0Error } },
     { path: REVIEW_PATH, method: 'POST', body: overrideInput, reply: { proposal: reviewed } },
   );
 

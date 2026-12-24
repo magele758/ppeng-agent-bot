@@ -4612,6 +4612,19 @@ Slack Events 入站按线程唤醒例行任务
 - `packages/core/test/eakb-knowledge-pr-bridge.test.js`
 - `packages/core/test/im-fabric.test.js`
 
+### stage-a-p0-flywheel
+
+阶段 A+ P0 自治飞轮：真实 Bot 接入 IM/BBS、结贴自动蒸馏与实时 SSE 推流
+
+- `apps/daemon/test/stage-a-p0-flywheel-http.test.ts`
+- `apps/web-console/components/EakbSettingsCard.test.ts`
+- `apps/web-console/components/sections/knowledge/ImChannelPane.test.ts`
+- `apps/web-console/components/sections/knowledge/StageABridgePanel.test.ts`
+- `apps/web-console/lib/eakb.test.ts`
+- `apps/web-console/lib/stage-a-sse.test.ts`
+- `packages/core/test/im-bot-bridge.test.js`
+- `packages/core/test/im-tools.test.js`
+
 ### stage-a-web-console-ui
 
 阶段 A 三系统闭环 Web 控制台界面（IM / 上下文图 v0.3 / 企业知识库提案）
