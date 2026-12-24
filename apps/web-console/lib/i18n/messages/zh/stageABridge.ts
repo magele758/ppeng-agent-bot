@@ -30,7 +30,7 @@ export const stageABridge = {
     spaceLabel: '所属空间（可选）',
     spacePlaceholder: '例如：team-infra',
     participantsLabel: '参与成员',
-    participantsPlaceholder: '多个 ID 用逗号分隔，如 alice, bot-ops',
+    participantsPlaceholder: '参与者 ID（逗号分隔）',
     peerLabel: '对方 ID',
     peerPlaceholder: '例如：alice 或 bot-ops',
     participantKindLabel: '成员类型',

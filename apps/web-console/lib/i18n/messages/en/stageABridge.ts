@@ -30,7 +30,7 @@ export const stageABridge = {
     spaceLabel: 'Space ID (optional)',
     spacePlaceholder: 'e.g. team-infra',
     participantsLabel: 'Participants',
-    participantsPlaceholder: 'Comma-separated IDs, e.g. alice, bot-ops',
+    participantsPlaceholder: 'Participant IDs (comma-separated)',
     peerLabel: 'Peer ID',
     peerPlaceholder: 'e.g. alice or bot-ops',
     participantKindLabel: 'Participant kind',

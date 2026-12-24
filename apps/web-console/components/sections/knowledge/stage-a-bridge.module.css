@@ -396,6 +396,11 @@ button.itemRow:active:enabled {
   box-sizing: border-box;
 }
 
+.formStack > .inputGrow {
+  flex: 0 0 auto;
+  width: 100%;
+}
+
 .textarea {
   display: block;
   width: 100%;

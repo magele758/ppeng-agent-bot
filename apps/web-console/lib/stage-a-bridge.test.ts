@@ -617,17 +617,22 @@ test('EAKB review exposes a 409 before the caller explicitly opts in to L0 overr
   const firstInput = { decision: 'approve', review_note: 'Evidence checked' } as const;
   const overrideInput = { ...firstInput, allow_override_l0: true };
   const reviewed = { ...PROPOSAL, status: 'approved' };
+  const goServerL0Error = 'EAKB request failed: http_409: [conflict] conflict with current resource state';
   const requests = mockFetch(t,
     { path: REVIEW_PATH, method: 'POST', body: firstInput, status: 409, reply: { code: 'EAKB_UPSTREAM', error: L0_ERROR } },
+    { path: REVIEW_PATH, method: 'POST', body: firstInput, status: 409, reply: { code: 'EAKB_UPSTREAM', error: goServerL0Error } },
     { path: REVIEW_PATH, method: 'POST', body: overrideInput, reply: { proposal: reviewed } },
   );
 
   assert.deepEqual(await bridge.reviewEakbProposalApi(PROPOSAL_ID, firstInput), {
     ok: false, conflict409: true, error: L0_ERROR,
   });
-  assert.equal(requests.mock.callCount(), 1);
-  assert.deepEqual(await bridge.reviewEakbProposalApi(PROPOSAL_ID, overrideInput), { ok: true, proposal: reviewed });
+  assert.deepEqual(await bridge.reviewEakbProposalApi(PROPOSAL_ID, firstInput), {
+    ok: false, conflict409: true, error: goServerL0Error,
+  });
   assert.equal(requests.mock.callCount(), 2);
+  assert.deepEqual(await bridge.reviewEakbProposalApi(PROPOSAL_ID, overrideInput), { ok: true, proposal: reviewed });
+  assert.equal(requests.mock.callCount(), 3);
 });
 
 test('EAKB review distinguishes permission errors, generic 409 conflicts and body-less 409 responses from L0 conflicts [AC:stage-a-web-console-ui#AC-4]', async (t) => {

@@ -104,7 +104,7 @@ export function filterProposalsByStatus(
   return !status || status === 'all' ? [...proposals] : proposals.filter((proposal) => proposal.status === status);
 }
 
-const L0_OVERRIDE_MARKER_RE = /\bl0_override_required\b/i;
+const L0_OVERRIDE_MARKER_RE = /\b(?:l0_override_required|allow_override_l0)\b|conflict with current resource state/i;
 
 function nonEmptyString(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
