@@ -314,6 +314,55 @@ export const settingsEntries = {
       notConfigured: '未设置 CONTEXT_GRAPH_URL，无需检查。'
     }
   },
+  eakb: {
+    title: '企业知识库（EAKB）',
+    keywords: 'eakb 企业知识库 知识提案 knowledge pr l0 l1 l2 蒸馏 EAKB_BASE_URL 语料库 权威',
+    desc: '连接外部企业知识库（enterprise-agentic-kb）服务，用于接收上下文图蒸馏出的知识提案、执行 L0/L1/L2 分级治理与混合检索。服务地址与默认语料库保存在本机配置；密钥仅走环境变量或密钥库，永不在界面回显。',
+    fields: {
+      enabled: {
+        label: '启用企业知识库连接',
+        hint: '关闭后不会发起任何知识提案提交、评审或检索请求，已有配置会保留。'
+      },
+      baseUrl: {
+        label: 'EAKB 服务地址',
+        hint: '填写 http:// 或 https:// 地址（不含查询参数或账密）；留空时回退环境变量 EAKB_BASE_URL。',
+        placeholder: 'http://127.0.0.1:8080'
+      },
+      defaultCorpusId: {
+        label: '默认语料库 ID',
+        hint: '从上下文图蒸馏知识提案时未显式指定语料库，将默认写入此语料库。',
+        placeholder: 'corp-main'
+      },
+      defaultAuthorityTier: {
+        label: '默认提案权限层级',
+        hint: '新提交的知识提案默认使用此层级；L0 权威定稿不可由 Agent 直接写入。'
+      },
+      timeoutMs: {
+        label: '请求超时（毫秒）',
+        hint: '单次 EAKB HTTP 请求超过此时间将失败返回，不阻塞主对话。'
+      }
+    },
+    tiers: {
+      l1_verified_agent: 'L1 已验证 Agent（l1_verified_agent）',
+      l2_agent_draft: 'L2 Agent 草稿（l2_agent_draft）'
+    },
+    validation: {
+      invalidBaseUrl: '请输入合法的 http:// 或 https:// 地址，不要包含用户名、密码、查询参数或锚点。'
+    },
+    connection: {
+      unknown: '尚未探测连接状态，可点击「探测服务」检查连通性。',
+      notConfigured: '未配置 EAKB 服务地址（界面与环境变量均为空）。',
+      configured: '已配置 EAKB 服务地址。',
+      configuredWithHost: '已配置 EAKB 服务地址：{host}'
+    },
+    health: {
+      check: '探测服务',
+      reachable: '企业知识库已连通（{latency} ms，状态：{status}）。',
+      unreachable: '企业知识库不可达：{error}',
+      notConfigured: '未配置 EAKB 服务地址，无法探测。'
+    },
+    saved: '企业知识库配置已保存并立即生效。'
+  },
   sessionRecap: {
     title: '会话回顾',
     keywords: '回顾 recap 离开 回来 摘要 进度 做到哪 会话末尾 开关',

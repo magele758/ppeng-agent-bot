@@ -1,9 +1,11 @@
 import {
   AuthorizationError,
+  channelContextGraphId,
   compileParticipantContextMount,
   createImChannelService,
   ValidationError,
   type ImChannelCreateInput,
+  type ImChannelRecord,
   type ImEventInput,
   type ImSharedMemoryInput,
   type ImSharedMemoryRecord,
@@ -97,6 +99,10 @@ function memoryPrincipalId(ctx: RouteContext, body: Record<string, unknown>): st
   throw new AuthorizationError('IM shared memory principal required');
 }
 
+function serializeChannel(channel: ImChannelRecord): ImChannelRecord & { contextGraphId: string } {
+  return { ...channel, contextGraphId: channelContextGraphId(channel.id) };
+}
+
 /** HTTP surface for the unified IM fabric, including BBS topics and thread channels. */
 export function imRoutes(runtime: RawAgentRuntime): RouteSpec[] {
   const service = createImChannelService(runtime.store);
@@ -109,7 +115,7 @@ export function imRoutes(runtime: RawAgentRuntime): RouteSpec[] {
           ...(ctx.url.searchParams.get('kind') ? { kind: ctx.url.searchParams.get('kind') as ImChannelCreateInput['kind'] } : {}),
           ...(ctx.url.searchParams.get('spaceId') ? { spaceId: ctx.url.searchParams.get('spaceId')! } : {}),
           ...(ctx.url.searchParams.get('topicStatus') ? { topicStatus: ctx.url.searchParams.get('topicStatus') as ImChannelCreateInput['topicStatus'] } : {})
-        });
+        }).map(serializeChannel);
         json(ctx.response, 200, { channels });
       }
     },
@@ -118,20 +124,20 @@ export function imRoutes(runtime: RawAgentRuntime): RouteSpec[] {
       pattern: '/api/im/channels',
       handler: async (ctx) => {
         const body = plainBody(await ctx.readBody());
-        const channel = service.createChannel(principal(ctx), body as unknown as ImChannelCreateInput);
+        const channel = serializeChannel(service.createChannel(principal(ctx), body as unknown as ImChannelCreateInput));
         json(ctx.response, 201, { channel });
       }
     },
     {
       method: 'GET',
       pattern: '/api/im/channels/:id',
-      handler: (ctx) => json(ctx.response, 200, { channel: service.getChannel(principal(ctx), channelId(ctx)) })
+      handler: (ctx) => json(ctx.response, 200, { channel: serializeChannel(service.getChannel(principal(ctx), channelId(ctx))) })
     },
     {
       method: 'PATCH',
       pattern: '/api/im/channels/:id',
       handler: async (ctx) => {
-        const channel = service.updateChannel(principal(ctx), channelId(ctx), plainBody(await ctx.readBody()) as never);
+        const channel = serializeChannel(service.updateChannel(principal(ctx), channelId(ctx), plainBody(await ctx.readBody()) as never));
         json(ctx.response, 200, { channel });
       }
     },

@@ -1223,3 +1223,60 @@ test('Stage A direct EAKB proposal route validates auth, body, and redaction [AC
   assert.equal(anonymous.status, 401);
   assert.equal(seenBodies.length, 1);
 });
+
+test('Stage A channel routes expose contextGraphId and EAKB 409 review conflict surfaces conflict detail without leaking secret [AC:stage-a-im-context-kb-bridge#AC-7]', async (t) => {
+  const dir = createTempDir(t, 'stage-a-cgid-409-');
+  const rt = runtime(dir);
+  const upstream = createServer(async (request, response) => {
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    if (request.method === 'POST' && url.pathname === '/v1/proposals/pr-l0/review') {
+      response.statusCode = 409;
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify({
+        code: 'l0_override_required',
+        message: `L0 doc protected (${SECRET})`,
+        request_id: 'req-409'
+      }));
+      return;
+    }
+    response.statusCode = 404;
+    response.end(JSON.stringify({ error: 'not_found' }));
+  });
+  const upstreamUrl = await listen(upstream);
+  const daemon = serve(routerFor(rt, { EAKB_BASE_URL: upstreamUrl, EAKB_API_KEY: SECRET }));
+  const root = await listen(daemon);
+  t.after(async () => {
+    await close(daemon);
+    await close(upstream);
+    await rt.destroy();
+  });
+
+  const created = await call<{ channel: { id: string; contextGraphId?: string } }>(
+    `${root}/api/im/channels`,
+    'POST',
+    { kind: 'bbs_topic', title: 'Graph ID check' },
+    { user: 'user-a' }
+  );
+  assert.equal(created.status, 201);
+  const expectedGraphId = channelContextGraphId(created.body.channel.id);
+  assert.equal(created.body.channel.contextGraphId, expectedGraphId);
+
+  const listed = await call<{ channels: Array<{ id: string; contextGraphId?: string }> }>(
+    `${root}/api/im/channels`,
+    'GET',
+    undefined,
+    { user: 'user-a' }
+  );
+  assert.equal(listed.status, 200);
+  assert.equal(listed.body.channels[0]?.contextGraphId, expectedGraphId);
+
+  const conflict = await call<{ error?: string }>(
+    `${root}/api/eakb/proposals/pr-l0/review`,
+    'POST',
+    { decision: 'approve' },
+    { user: 'admin-a', admin: true }
+  );
+  assert.equal(conflict.status, 409);
+  assert.match(conflict.body.error ?? '', /l0_override_required/);
+  assert.equal(conflict.raw.includes(SECRET), false);
+});

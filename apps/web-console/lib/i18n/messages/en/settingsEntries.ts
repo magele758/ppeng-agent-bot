@@ -317,6 +317,55 @@ export const settingsEntries = {
       notConfigured: 'CONTEXT_GRAPH_URL is not set; nothing to check.'
     }
   },
+  eakb: {
+    title: 'Enterprise KB (EAKB)',
+    keywords: 'eakb enterprise knowledge base proposal knowledge pr l0 l1 l2 distill EAKB_BASE_URL corpus authority',
+    desc: 'Connects to the external Enterprise Agentic KB (enterprise-agentic-kb) service for Knowledge PR distillation from Context Graph, L0/L1/L2 authority review, and hybrid retrieval. Endpoint URL and corpus defaults persist here; API keys stay in env or SecretVault and are never displayed.',
+    fields: {
+      enabled: {
+        label: 'Enable EAKB integration',
+        hint: 'When off, no Knowledge PR submission, review, or search request is sent while keeping saved settings intact.'
+      },
+      baseUrl: {
+        label: 'EAKB service URL',
+        hint: 'Enter an http:// or https:// base URL without credentials, query, or hash; leave empty to fall back to EAKB_BASE_URL.',
+        placeholder: 'http://127.0.0.1:8080'
+      },
+      defaultCorpusId: {
+        label: 'Default corpus ID',
+        hint: 'Used when distilling knowledge bundles from Context Graph without an explicit corpus override.',
+        placeholder: 'corp-main'
+      },
+      defaultAuthorityTier: {
+        label: 'Default proposal authority tier',
+        hint: 'Default tier for new Knowledge PRs; agents cannot directly write L0 authoritative documents.'
+      },
+      timeoutMs: {
+        label: 'Request timeout (ms)',
+        hint: 'How long a single EAKB HTTP call may wait before failing open without blocking chat.'
+      }
+    },
+    tiers: {
+      l1_verified_agent: 'L1 Verified Agent (l1_verified_agent)',
+      l2_agent_draft: 'L2 Agent Draft (l2_agent_draft)'
+    },
+    validation: {
+      invalidBaseUrl: 'Enter a valid http:// or https:// URL without userinfo, query string, or fragment.'
+    },
+    connection: {
+      unknown: 'Connection state not checked yet. Click Probe service to verify reachability.',
+      notConfigured: 'No EAKB service URL configured (neither UI nor environment).',
+      configured: 'EAKB service URL is configured.',
+      configuredWithHost: 'EAKB service URL is configured: {host}'
+    },
+    health: {
+      check: 'Probe service',
+      reachable: 'Enterprise KB is reachable ({latency} ms, status: {status}).',
+      unreachable: 'Enterprise KB is not reachable: {error}',
+      notConfigured: 'No EAKB service URL configured; nothing to probe.'
+    },
+    saved: 'Enterprise KB settings saved and active.'
+  },
   sessionRecap: {
     title: 'Session recap',
     keywords: 'recap away return summary progress where I left off end of session switch',

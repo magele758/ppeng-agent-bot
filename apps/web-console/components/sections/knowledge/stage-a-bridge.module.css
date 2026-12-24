@@ -1,0 +1,42 @@
+/* Stage A three-system closed-loop workbench styles (placeholder; polished by shard s6). */
+
+.workbench { display: flex; flex-direction: column; gap: 16px; }
+.healthStrip { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+.healthCard { padding: 12px 14px; border: 1px solid var(--ui-home-line, var(--ui-border)); border-radius: var(--ui-home-radius-card, 12px); background: var(--ui-home-surface, var(--ui-surface)); }
+.healthHeader { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.healthTitle { font-weight: 600; }
+.healthMeta { font-size: var(--ui-home-hint, 12px); color: var(--ui-home-text-secondary, var(--ui-text-muted)); }
+.healthActions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.dotOk { color: var(--ui-home-accent, var(--ui-accent)); }
+.dotWarn { color: var(--ui-home-text-secondary, var(--ui-text-muted)); }
+.dotErr { color: var(--ui-home-danger, var(--ui-danger)); }
+.paneTabs { display: flex; flex-wrap: wrap; gap: 8px; border-bottom: 1px solid var(--ui-home-line, var(--ui-border)); padding-bottom: 8px; }
+.paneTab { padding: 6px 12px; border-radius: var(--ui-home-radius-control, 8px); border: 1px solid transparent; background: transparent; cursor: pointer; font: inherit; color: var(--ui-home-text-secondary, var(--ui-text-muted)); }
+.paneTabActive { border-color: var(--ui-home-accent, var(--ui-accent)); color: var(--ui-home-text, var(--ui-text)); font-weight: 600; background: var(--ui-home-surface, var(--ui-surface)); }
+.splitLayout { display: grid; grid-template-columns: minmax(240px, 320px) minmax(0, 1fr); gap: 16px; align-items: start; }
+.panelCard { display: flex; flex-direction: column; gap: 12px; padding: 16px; border: 1px solid var(--ui-home-line, var(--ui-border)); border-radius: var(--ui-home-radius-card, 12px); background: var(--ui-home-surface, var(--ui-surface)); }
+.panelHead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.panelTitle { margin: 0; font-size: var(--ui-home-section, 16px); font-weight: 650; }
+.panelDesc { margin: 0; font-size: var(--ui-home-hint, 12px); color: var(--ui-home-text-secondary, var(--ui-text-muted)); }
+.filterRow { display: flex; flex-wrap: wrap; gap: 6px; }
+.pill { padding: 4px 10px; border-radius: var(--ui-home-radius-tag, 6px); border: 1px solid var(--ui-home-line, var(--ui-border)); background: transparent; cursor: pointer; font-size: var(--ui-home-label, 11px); }
+.pillActive { border-color: var(--ui-home-accent, var(--ui-accent)); color: var(--ui-home-accent, var(--ui-accent)); font-weight: 600; }
+.itemList { display: flex; flex-direction: column; gap: 8px; list-style: none; margin: 0; padding: 0; }
+.itemRow { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid var(--ui-home-line, var(--ui-border)); border-radius: var(--ui-home-radius-control, 8px); background: transparent; text-align: left; cursor: pointer; width: 100%; }
+.itemRowActive { border-color: var(--ui-home-accent, var(--ui-accent)); box-shadow: inset 0 0 0 1px var(--ui-home-accent, var(--ui-accent)); }
+.itemTitle { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.itemMeta { display: flex; flex-wrap: wrap; gap: 6px; font-size: var(--ui-home-label, 11px); color: var(--ui-home-text-secondary, var(--ui-text-muted)); }
+.badge { display: inline-flex; align-items: center; padding: 2px 7px; border-radius: var(--ui-home-radius-tag, 6px); font-size: var(--ui-home-label, 11px); font-weight: 600; background: var(--ui-home-sunk, var(--ui-bg)); color: var(--ui-home-text-secondary, var(--ui-text-muted)); }
+.badgeAccent { color: var(--ui-home-accent, var(--ui-accent)); }
+.badgeDanger { background: var(--ui-home-danger-soft, var(--ui-surface)); color: var(--ui-home-danger, var(--ui-danger)); }
+.formStack { display: flex; flex-direction: column; gap: 8px; }
+.formRow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.inputGrow { flex: 1 1 180px; min-width: 0; padding: 7px 10px; }
+.textarea { width: 100%; min-height: 72px; padding: 8px 10px; resize: vertical; box-sizing: border-box; }
+.codeText { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
+.preBlock { margin: 0; padding: 10px; border-radius: var(--ui-home-radius-control, 8px); background: var(--ui-home-sunk, var(--ui-bg)); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.alertBox { padding: 12px 14px; border: 1px solid var(--ui-home-danger, var(--ui-danger)); border-radius: var(--ui-home-radius-card, 12px); background: var(--ui-home-danger-soft, var(--ui-surface)); color: var(--ui-home-danger, var(--ui-danger)); display: flex; flex-direction: column; gap: 8px; }
+.statusNote { margin: 0; font-size: var(--ui-home-hint, 12px); color: var(--ui-home-text-secondary, var(--ui-text-muted)); }
+.sectionGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+.checkboxRow { display: flex; align-items: flex-start; gap: 8px; font-size: var(--ui-home-hint, 12px); }
+@media (max-width: 860px) { .splitLayout { grid-template-columns: 1fr; } }
