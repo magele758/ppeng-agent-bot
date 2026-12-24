@@ -12,7 +12,7 @@ export const SUB_PAGES = {
   chat: [],
   agents: ['bots', 'agents', 'teams', 'skills'],
   tasks: ['queue', 'bots', 'flows', 'runs', 'inbox'],
-  knowledge: ['memory', 'collections', 'pages', 'ingestion'],
+  knowledge: ['memory', 'collections', 'pages', 'ingestion', 'bridge'],
   settings: ['general', 'models', 'behavior', 'safety', 'tools', 'integrations', 'experimental', 'ops']
 } as const satisfies Record<SectionId, readonly string[]>;
 

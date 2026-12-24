@@ -33,6 +33,7 @@ import { skillProposals } from './skillProposals.ts';
 import { teams } from './teams.ts';
 import { behaviorPresets, consoleMode, editionMode } from './consoleMode.ts';
 import { lite } from './lite.ts';
+import { stageABridge } from './stageABridge.ts';
 
 export const en = {
   sidechatSource,
@@ -70,5 +71,6 @@ export const en = {
   consoleMode,
   behaviorPresets,
   editionMode,
-  lite
+  lite,
+  stageABridge
 } as const satisfies Messages;

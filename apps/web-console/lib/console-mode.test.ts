@@ -121,7 +121,8 @@ test('standard 模式隐藏实验与重型导航入口，切到 lab 后立即恢
     'memory',
     'collections',
     'pages',
-    'ingestion'
+    'ingestion',
+    'bridge'
   ]);
   assert.deepEqual([...visibleSubPages('bot', initialMode)], []);
   assert.deepEqual([...visibleSubPages('chat', initialMode)], []);

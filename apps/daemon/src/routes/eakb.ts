@@ -37,9 +37,20 @@ function settingsView(runtime: RawAgentRuntime, env: NodeJS.ProcessEnv) {
   return { settings, defaults: DEFAULT_EAKB_SETTINGS, connection, effective: { connection } };
 }
 
-function upstreamFailure(result: { reason: string; statusCode?: number }): never {
+type UpstreamFailureResult = {
+  reason: string;
+  statusCode?: number;
+  conflict?: { code?: string; message?: string };
+};
+
+function upstreamFailure(result: UpstreamFailureResult): never {
   const status = result.statusCode && result.statusCode >= 400 ? result.statusCode : 503;
-  throw new AppError('EAKB_UPSTREAM', `EAKB request failed: ${result.reason}`, status);
+  const conflictDetail = result.conflict?.message
+    ? `: ${result.conflict.code ? `[${result.conflict.code}] ` : ''}${result.conflict.message}`
+    : result.conflict?.code
+      ? `: [${result.conflict.code}]`
+      : '';
+  throw new AppError('EAKB_UPSTREAM', `EAKB request failed: ${result.reason}${conflictDetail}`, status);
 }
 
 function requireString(body: Record<string, unknown>, key: string): string {
@@ -48,8 +59,20 @@ function requireString(body: Record<string, unknown>, key: string): string {
   return value.trim();
 }
 
-function resultBody<T>(result: { ok: boolean; data?: T; reason?: string; statusCode?: number }): T {
-  if (!result.ok || result.data === undefined) upstreamFailure(result as { reason: string; statusCode?: number });
+function resultBody<T>(result: {
+  ok: boolean;
+  data?: T;
+  reason?: string;
+  statusCode?: number;
+  conflict?: { code?: string; message?: string };
+}): T {
+  if (!result.ok || result.data === undefined) {
+    upstreamFailure({
+      reason: result.reason ?? 'invalid_response',
+      statusCode: result.statusCode,
+      conflict: result.conflict
+    });
+  }
   return result.data;
 }
 

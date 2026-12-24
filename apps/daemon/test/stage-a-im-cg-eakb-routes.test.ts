@@ -1223,3 +1223,339 @@ test('Stage A direct EAKB proposal route validates auth, body, and redaction [AC
   assert.equal(anonymous.status, 401);
   assert.equal(seenBodies.length, 1);
 });
+
+test('Stage A channel routes expose contextGraphId and EAKB 409 review conflict surfaces conflict detail without leaking secret [AC:stage-a-im-context-kb-bridge#AC-7]', async (t) => {
+  const dir = createTempDir(t, 'stage-a-cgid-409-');
+  const rt = runtime(dir);
+  const upstream = createServer(async (request, response) => {
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    if (request.method === 'POST' && url.pathname === '/v1/proposals/pr-l0/review') {
+      response.statusCode = 409;
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify({
+        code: 'l0_override_required',
+        message: `L0 doc protected (${SECRET})`,
+        request_id: 'req-409'
+      }));
+      return;
+    }
+    response.statusCode = 404;
+    response.end(JSON.stringify({ error: 'not_found' }));
+  });
+  const upstreamUrl = await listen(upstream);
+  const daemon = serve(routerFor(rt, { EAKB_BASE_URL: upstreamUrl, EAKB_API_KEY: SECRET }));
+  const root = await listen(daemon);
+  t.after(async () => {
+    await close(daemon);
+    await close(upstream);
+    await rt.destroy();
+  });
+
+  const created = await call<{ channel: { id: string; contextGraphId?: string } }>(
+    `${root}/api/im/channels`,
+    'POST',
+    { kind: 'bbs_topic', title: 'Graph ID check' },
+    { user: 'user-a' }
+  );
+  assert.equal(created.status, 201);
+  const expectedGraphId = channelContextGraphId(created.body.channel.id);
+  assert.equal(created.body.channel.contextGraphId, expectedGraphId);
+
+  const listed = await call<{ channels: Array<{ id: string; contextGraphId?: string }> }>(
+    `${root}/api/im/channels`,
+    'GET',
+    undefined,
+    { user: 'user-a' }
+  );
+  assert.equal(listed.status, 200);
+  assert.equal(listed.body.channels[0]?.contextGraphId, expectedGraphId);
+
+  const conflict = await call<{ error?: string }>(
+    `${root}/api/eakb/proposals/pr-l0/review`,
+    'POST',
+    { decision: 'approve' },
+    { user: 'admin-a', admin: true }
+  );
+  assert.equal(conflict.status, 409);
+  assert.match(conflict.body.error ?? '', /l0_override_required/);
+  assert.equal(conflict.raw.includes(SECRET), false);
+});
+
+test('Stage A IM incremental feed advances past hidden private receipts without stalling or leaking sequence numbers [AC:stage-a-im-context-kb-bridge#AC-1] [AC:stage-a-im-context-kb-bridge#AC-9]', async (t) => {
+  const dir = createTempDir(t, 'stage-a-im-private-feed-');
+  const rt = runtime(dir);
+  const daemon = serve(routerFor(rt, {}));
+  const root = await listen(daemon);
+  t.after(async () => {
+    await close(daemon);
+    await rt.destroy();
+  });
+
+  const created = await call<{ channel: { id: string } }>(
+    `${root}/api/im/channels`,
+    'POST',
+    { kind: 'group', title: 'private-receipt-feed', participantIds: ['user-b', 'user-c'] },
+    { user: 'user-a' }
+  );
+  assert.equal(created.status, 201);
+  const channelId = created.body.channel.id;
+  const limit = 5;
+  const hiddenCount = limit + 3;
+
+  for (let i = 1; i <= hiddenCount; i += 1) {
+    const priv = await call<{ event: { seq: number; visibility: string } }>(
+      `${root}/api/im/channels/${channelId}/events`,
+      'POST',
+      { body: `private-receipt-${i}`, visibility: 'private_receipt' },
+      { user: 'user-b' }
+    );
+    assert.equal(priv.status, 201);
+    assert.equal(priv.body.event.seq, i);
+    assert.equal(priv.body.event.visibility, 'private_receipt');
+  }
+
+  const pub1 = await call<{ event: { seq: number } }>(
+    `${root}/api/im/channels/${channelId}/events`,
+    'POST',
+    { body: 'public-visible-1' },
+    { user: 'user-b' }
+  );
+  const pub2 = await call<{ event: { seq: number } }>(
+    `${root}/api/im/channels/${channelId}/events`,
+    'POST',
+    { body: 'public-visible-2' },
+    { user: 'user-b' }
+  );
+  assert.equal(pub1.status, 201);
+  assert.equal(pub2.status, 201);
+  assert.equal(pub1.body.event.seq, hiddenCount + 1);
+  assert.equal(pub2.body.event.seq, hiddenCount + 2);
+
+  type EventPageBody = {
+    events: Array<{ seq: number; body: string; visibility: string }>;
+    nextSeq: number;
+    hasMore: boolean;
+  };
+  const firstPage = await call<EventPageBody>(
+    `${root}/api/im/channels/${channelId}/events?afterSeq=0&limit=${limit}`,
+    'GET',
+    undefined,
+    { user: 'user-c' }
+  );
+  assert.equal(firstPage.status, 200);
+  assert.deepEqual(
+    firstPage.body.events.map((event) => ({ seq: event.seq, body: event.body, visibility: event.visibility })),
+    [
+      { seq: hiddenCount + 1, body: 'public-visible-1', visibility: 'public' },
+      { seq: hiddenCount + 2, body: 'public-visible-2', visibility: 'public' }
+    ]
+  );
+  assert.equal(firstPage.body.nextSeq, hiddenCount + 2);
+  assert.equal(firstPage.body.hasMore, false);
+
+  // Subsequent private receipts posted by user-b must neither appear nor advance user-c's cursor.
+  for (let i = 1; i <= 2; i += 1) {
+    const trailingPriv = await call<{ event: { seq: number } }>(
+      `${root}/api/im/channels/${channelId}/events`,
+      'POST',
+      { body: `trailing-private-${i}`, visibility: 'private_receipt' },
+      { user: 'user-b' }
+    );
+    assert.equal(trailingPriv.status, 201);
+  }
+
+  const secondPage = await call<EventPageBody>(
+    `${root}/api/im/channels/${channelId}/events?afterSeq=${firstPage.body.nextSeq}&limit=${limit}`,
+    'GET',
+    undefined,
+    { user: 'user-c' }
+  );
+  assert.equal(secondPage.status, 200);
+  assert.deepEqual(secondPage.body.events, []);
+  assert.equal(secondPage.body.nextSeq, firstPage.body.nextSeq);
+  assert.equal(secondPage.body.hasMore, false);
+});
+
+test('Stage A context graph bi-temporal timeline forwards both timestamps and bound scopes while preserving validFrom and recordedAt [AC:stage-a-im-context-kb-bridge#AC-4] [AC:stage-a-im-context-kb-bridge#AC-10]', async (t) => {
+  const dir = createTempDir(t, 'stage-a-cg-timeline-');
+  const rt = runtime(dir);
+  const seenTimelineRequests: Array<{ path: string; body: Record<string, unknown> }> = [];
+
+  const upstream = createServer(async (request, response) => {
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown> : {};
+    response.setHeader('content-type', 'application/json');
+    if (request.method === 'POST' && url.pathname.endsWith('/timeline')) {
+      seenTimelineRequests.push({ path: url.pathname, body });
+      const graphId = decodeURIComponent(url.pathname.split('/')[3] ?? '');
+      response.end(JSON.stringify({
+        ok: true,
+        entries: [
+          {
+            id: 'node-bitemporal-1',
+            graphId,
+            kind: 'fact',
+            content: 'SLA target is 99.9%',
+            status: 'active',
+            version: 2,
+            resourceKey: 'sla.target',
+            validFrom: '2026-02-01T00:00:00.000Z',
+            validTo: null,
+            recordedAt: '2026-02-02T09:15:00.000Z'
+          }
+        ]
+      }));
+      return;
+    }
+    response.statusCode = 404;
+    response.end(JSON.stringify({ error: 'not_found' }));
+  });
+  const upstreamUrl = await listen(upstream);
+  const daemon = serve(routerFor(rt, { CONTEXT_GRAPH_URL: upstreamUrl, CONTEXT_GRAPH_TOKEN: SECRET }));
+  const root = await listen(daemon);
+  t.after(async () => {
+    await close(daemon);
+    await close(upstream);
+    await rt.destroy();
+  });
+
+  const created = await call<{ channel: { id: string } }>(
+    `${root}/api/im/channels`,
+    'POST',
+    { kind: 'group', title: 'bitemporal-timeline' },
+    { user: 'user-a', tenant: 'tenant-a' }
+  );
+  assert.equal(created.status, 201);
+  const channelId = created.body.channel.id;
+  const graphId = channelContextGraphId(channelId);
+
+  const asOfValidTime = '2026-03-01T00:00:00.000Z';
+  const asOfRecordedTime = '2026-03-05T12:00:00.000Z';
+  const timeline = await call<{
+    applied: boolean;
+    graphId: string;
+    entries: Array<{ id: string; resourceKey: string | null; validFrom: string; recordedAt: string }>;
+  }>(
+    `${root}/api/context-graph/graphs/${graphId}/timeline`,
+    'POST',
+    { asOfValidTime, asOfRecordedTime, resourceKey: 'sla.target' },
+    { user: 'user-a', tenant: 'tenant-a' }
+  );
+
+  assert.equal(timeline.status, 200);
+  assert.equal(timeline.body.applied, true);
+  assert.equal(timeline.body.graphId, graphId);
+  assert.equal(timeline.body.entries.length, 1);
+  assert.equal(timeline.body.entries[0]?.id, 'node-bitemporal-1');
+  assert.equal(timeline.body.entries[0]?.resourceKey, 'sla.target');
+  assert.equal(timeline.body.entries[0]?.validFrom, '2026-02-01T00:00:00.000Z');
+  assert.equal(timeline.body.entries[0]?.recordedAt, '2026-02-02T09:15:00.000Z');
+
+  assert.equal(seenTimelineRequests.length, 1);
+  assert.equal(seenTimelineRequests[0]?.path, `/v1/graphs/${graphId}/timeline`);
+  assert.equal(seenTimelineRequests[0]?.body.asOfValidTime, asOfValidTime);
+  assert.equal(seenTimelineRequests[0]?.body.asOfRecordedTime, asOfRecordedTime);
+  assert.equal(seenTimelineRequests[0]?.body.resourceKey, 'sla.target');
+  const forwardedScopes = seenTimelineRequests[0]?.body.viewerScopes;
+  assert.equal(Array.isArray(forwardedScopes), true);
+  assert.equal((forwardedScopes as string[]).includes('user:user-a'), true);
+  assert.equal((forwardedScopes as string[]).includes('tenant:tenant-a'), true);
+  assert.equal((forwardedScopes as string[]).includes(`channel:${channelId}`), true);
+});
+
+test('Stage A context graph /nodes filters edges to only active visible conflicts_with pairs [AC:stage-a-im-context-kb-bridge#AC-4] [AC:stage-a-im-context-kb-bridge#AC-10]', async (t) => {
+  const dir = createTempDir(t, 'stage-a-cg-conflicts-');
+  const rt = runtime(dir);
+  const seenSnapshots: string[] = [];
+
+  const upstream = createServer((request, response) => {
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    response.setHeader('content-type', 'application/json');
+    const nodesMatch = url.pathname.match(/^\/v1\/graphs\/([^/]+)\/nodes$/);
+    if (request.method === 'GET' && nodesMatch) {
+      const graphId = decodeURIComponent(nodesMatch[1]!);
+      response.end(JSON.stringify({
+        ok: true,
+        nodes: [
+          { id: 'n1', graphId, kind: 'fact', content: 'Region A', status: 'active', version: 1 },
+          { id: 'n2', graphId, kind: 'fact', content: 'Region B', status: 'active', version: 1 },
+          { id: 'n3', graphId, kind: 'fact', content: 'Old Region', status: 'superseded', version: 1, supersededBy: 'n1' }
+        ]
+      }));
+      return;
+    }
+    const graphMatch = url.pathname.match(/^\/v1\/graphs\/([^/]+)$/);
+    if (request.method === 'GET' && graphMatch) {
+      const graphId = decodeURIComponent(graphMatch[1]!);
+      seenSnapshots.push(`${url.pathname}${url.search}`);
+      response.end(JSON.stringify({
+        ok: true,
+        nodes: [
+          { id: 'n1', graphId, kind: 'fact', content: 'Region A', status: 'active', version: 1 },
+          { id: 'n2', graphId, kind: 'fact', content: 'Region B', status: 'active', version: 1 },
+          { id: 'n3', graphId, kind: 'fact', content: 'Old Region', status: 'superseded', version: 1, supersededBy: 'n1' }
+        ],
+        edges: [
+          { id: 'edge-active-conflict', graphId, sourceId: 'n1', targetId: 'n2', kind: 'conflicts_with', weight: 1 },
+          { id: 'edge-superseded-conflict', graphId, sourceId: 'n1', targetId: 'n3', kind: 'conflicts_with', weight: 1 },
+          { id: 'edge-hidden-conflict', graphId, sourceId: 'n1', targetId: 'n-secret', kind: 'conflicts_with', weight: 1 },
+          { id: 'edge-depends-on', graphId, sourceId: 'n1', targetId: 'n2', kind: 'depends_on', weight: 1 }
+        ]
+      }));
+      return;
+    }
+    response.statusCode = 404;
+    response.end(JSON.stringify({ error: 'not_found' }));
+  });
+  const upstreamUrl = await listen(upstream);
+  const daemon = serve(routerFor(rt, { CONTEXT_GRAPH_URL: upstreamUrl, CONTEXT_GRAPH_TOKEN: SECRET }));
+  const root = await listen(daemon);
+  t.after(async () => {
+    await close(daemon);
+    await close(upstream);
+    await rt.destroy();
+  });
+
+  const created = await call<{ channel: { id: string } }>(
+    `${root}/api/im/channels`,
+    'POST',
+    { kind: 'group', title: 'conflict-edge-filter' },
+    { user: 'user-a', tenant: 'tenant-a' }
+  );
+  assert.equal(created.status, 201);
+  const graphId = channelContextGraphId(created.body.channel.id);
+
+  const result = await call<{
+    applied: boolean;
+    nodes: Array<{ id: string; status: string }>;
+    conflicts: Array<{ id: string; sourceId: string; targetId: string; kind: string }>;
+  }>(
+    `${root}/api/context-graph/graphs/${graphId}/nodes`,
+    'GET',
+    undefined,
+    { user: 'user-a', tenant: 'tenant-a' }
+  );
+
+  assert.equal(result.status, 200);
+  assert.equal(result.body.applied, true);
+  assert.deepEqual(result.body.nodes.map((node) => node.id), ['n1', 'n2', 'n3']);
+  assert.equal(result.body.conflicts.length, 1);
+  assert.deepEqual(
+    {
+      id: result.body.conflicts[0]?.id,
+      sourceId: result.body.conflicts[0]?.sourceId,
+      targetId: result.body.conflicts[0]?.targetId,
+      kind: result.body.conflicts[0]?.kind
+    },
+    {
+      id: 'edge-active-conflict',
+      sourceId: 'n1',
+      targetId: 'n2',
+      kind: 'conflicts_with'
+    }
+  );
+  assert.equal(seenSnapshots.length, 1);
+  assert.match(seenSnapshots[0]!, /viewerScopes=/);
+});

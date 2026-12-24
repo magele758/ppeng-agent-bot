@@ -1,7 +1,7 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 544,
+    "implemented": 545,
     "approved": 3,
     "draft": 13,
     "retired": 6
@@ -3520,6 +3520,13 @@
       "requirement": "Finalize Stage A integration in ppeng-agent-core on top of the merged core IM fabric, Context Graph v0.3 client, EAKB Knowledge PR bridge, and Feishu anti-echo hardening. Re-export all new modules from packages/core/src/index.ts, author acceptance/stage-a-im-context-kb-bridge.yaml, wire apps/daemon HTTP routes + access policies, and prove the end-to-end closed loop with tests.",
       "verificationStage": "software",
       "file": "acceptance/stage-a-im-context-kb-bridge.yaml"
+    },
+    {
+      "id": "stage-a-web-console-ui",
+      "title": "阶段 A 三系统闭环 Web 控制台界面（IM / 上下文图 v0.3 / 企业知识库提案）",
+      "requirement": "给这套闭环加 Web 控制台前端界面、实机跑一下完整三系统配置，然后告诉我下一阶段推进什么，用herdr-flow",
+      "verificationStage": "software",
+      "file": "acceptance/stage-a-web-console-ui.yaml"
     },
     {
       "id": "startup-invariants-compact",

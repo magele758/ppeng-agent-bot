@@ -32,6 +32,7 @@ import { skillProposals } from './skillProposals.ts';
 import { teams } from './teams.ts';
 import { behaviorPresets, consoleMode, editionMode } from './consoleMode.ts';
 import { lite } from './lite.ts';
+import { stageABridge } from './stageABridge.ts';
 
 export const zh = {
   sidechatSource,
@@ -69,5 +70,6 @@ export const zh = {
   consoleMode,
   behaviorPresets,
   editionMode,
-  lite
+  lite,
+  stageABridge
 } as const;

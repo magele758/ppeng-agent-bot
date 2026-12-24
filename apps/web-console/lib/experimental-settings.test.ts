@@ -111,13 +111,16 @@ test('精简版只展示日常设置，所有更深入的设置仍可搜索 [AC:
   const standardIds = [
     'editionMode', 'language', 'theme', 'font-size', 'desktop-notices',
     'modelProviders', 'mediaSettings', 'realtimeVoice', 'behaviorPresets', 'agentLoop', 'sandbox', 'runtimeCapabilities',
-    'skills', 'connectors', 'gateway', 'obsidian'
+    'skills', 'connectors', 'gateway', 'obsidian', 'eakb'
   ];
   assert.ok(entries.every((entry) => entry.tier !== undefined));
+  const standardVisible = filterSettingsEntries(searchable, '', false, 'standard');
   assert.deepEqual(
-    filterSettingsEntries(searchable, '', false, 'standard').map((entry) => entry.id).sort(),
+    standardVisible.map((entry) => entry.id).sort(),
     standardIds.sort()
   );
+  assert.equal(standardVisible.find((entry) => entry.id === 'eakb')?.tier, 'standard');
+  assert.equal(entries.find((entry) => entry.id === 'eakb')?.category, 'integrations');
   const labSearches = [
     ['Jev', 'Jev', 'jev'],
     ['Langfuse', 'Langfuse', 'langfuse'],

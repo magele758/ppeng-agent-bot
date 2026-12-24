@@ -14,12 +14,14 @@ import {
   deriveSessionContextGraphViewerScopes,
   exportContextGraphKnowledgeBundle,
   expandContextGraphNode,
+  fetchContextGraphConflictEdges,
   forkContextGraph,
   listContextGraphNodes,
   mergeContextGraph,
   normalizeContextGraphScopes,
   NotFoundError,
   queryContextGraphTimeline,
+  resolveContextGraphConfig,
   resolveContextGraphConflict,
   roomContextGraphId,
   ValidationError,
@@ -34,6 +36,9 @@ import {
   writeContextGraphSettings,
   CONTEXT_GRAPH_GRAPH_ID_KEY,
   CONTEXT_GRAPH_VIEWER_SCOPES_KEY,
+  type ContextGraphEdge,
+  type ContextGraphListNodesOutcome,
+  type ContextGraphNode,
   type ContextGraphSettings,
   type RawAgentRuntime,
   type RequestAuth
@@ -346,13 +351,48 @@ function graphStatus(result: { applied?: boolean; fallbackReason?: string } | nu
   return GRAPH_FAILURE_STATUS[result.fallbackReason ?? ''] ?? 502;
 }
 
-function outcome(ctx: RouteContext, value: { applied?: boolean; fallbackReason?: string } | null): void {
+function outcome<T extends { applied?: boolean; fallbackReason?: string }>(ctx: RouteContext, value: T | null): void {
   const payload = value ?? { applied: false, fallbackReason: 'unconfigured' };
   json(ctx.response, graphStatus(payload), payload);
 }
 
 function graphTimeout(settings: ReturnType<typeof readContextGraphSettings>): number {
   return settings.timeoutMs;
+}
+
+function activeNodeIdSet(nodes: readonly ContextGraphNode[]): Set<string> {
+  const ids = new Set<string>();
+  for (const node of nodes) {
+    if (node.status === 'active') ids.add(node.id);
+  }
+  return ids;
+}
+
+function activeConflictEdges(
+  edges: readonly ContextGraphEdge[],
+  nodes: readonly ContextGraphNode[]
+): ContextGraphEdge[] {
+  const activeIds = activeNodeIdSet(nodes);
+  return edges.filter(
+    (edge) =>
+      edge.kind === 'conflicts_with' &&
+      activeIds.has(edge.sourceId) &&
+      activeIds.has(edge.targetId)
+  );
+}
+
+async function resolveNodeConflicts(
+  result: Extract<ContextGraphListNodesOutcome, { applied: true }>,
+  env: NodeJS.ProcessEnv,
+  timeoutMs: number,
+  viewerScopes: readonly string[]
+): Promise<ContextGraphEdge[]> {
+  if (Array.isArray(result.conflicts)) {
+    return activeConflictEdges(result.conflicts, result.nodes);
+  }
+  const config = resolveContextGraphConfig(env, timeoutMs);
+  const fetched = await fetchContextGraphConflictEdges(config, result.graphId, { viewerScopes });
+  return activeConflictEdges(fetched?.conflicts ?? [], result.nodes);
 }
 
 async function patchSettings(runtime: RawAgentRuntime, env: NodeJS.ProcessEnv, ctx: RouteContext): Promise<void> {
@@ -418,7 +458,14 @@ export function contextGraphRoutes(
       handler: async (ctx) => {
         const settings = readContextGraphSettings(runtime.store);
         const id = graphId(ctx);
-        const result = await listContextGraphNodes({ graphId: id, viewerScopes: boundViewerScopes(runtime, ctx, id), env, timeoutMs: graphTimeout(settings) });
+        const timeoutMs = graphTimeout(settings);
+        const scopes = boundViewerScopes(runtime, ctx, id);
+        const result = await listContextGraphNodes({ graphId: id, viewerScopes: scopes, env, timeoutMs });
+        if (result?.applied === true) {
+          const conflicts = await resolveNodeConflicts(result, env, timeoutMs, scopes);
+          outcome(ctx, { ...result, conflicts });
+          return;
+        }
         outcome(ctx, result ?? { applied: false, fallbackReason: 'unconfigured' });
       }
     },

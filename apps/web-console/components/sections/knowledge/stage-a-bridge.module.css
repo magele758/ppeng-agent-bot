@@ -1,0 +1,567 @@
+/* Three-system closed-loop workbench: health strip, pane tabs, IM channels, context graph and proposal review. */
+
+.workbench {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ui-space-4);
+  min-width: 0;
+}
+
+/* Health strip */
+
+.healthBar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--ui-space-3);
+}
+
+.healthStrip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  gap: var(--ui-space-3);
+  min-width: 0;
+}
+
+.healthCard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ui-space-1);
+  min-width: 0;
+  padding: var(--ui-space-3);
+  border: 1px solid var(--ui-home-line, var(--ui-border));
+  border-radius: var(--ui-home-radius-card, 12px);
+  background: var(--ui-home-surface, var(--ui-surface));
+  box-sizing: border-box;
+}
+
+.healthHeader {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--ui-space-2);
+  min-width: 0;
+}
+
+.healthTitle {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ui-home-text, var(--ui-text));
+  font-size: var(--ui-home-ui, 13px);
+  font-weight: 600;
+  line-height: var(--ui-leading-normal);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.healthMeta {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  color: var(--ui-home-text-secondary, var(--ui-text-muted));
+  font-size: var(--ui-home-hint, 12px);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--ui-leading-normal);
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.healthActions {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: var(--ui-space-2);
+}
+
+.healthDot {
+  flex: none;
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border: 2px solid currentColor;
+  border-radius: 50%;
+  background: currentColor;
+  box-sizing: border-box;
+}
+
+.dotOk {
+  color: var(--ui-home-ok, var(--ui-ok));
+}
+
+.dotWarn {
+  color: var(--ui-home-warn, var(--ui-warn));
+}
+
+.dotErr {
+  color: var(--ui-home-danger, var(--ui-danger));
+}
+
+.dotLoading {
+  color: var(--ui-home-text-secondary, var(--ui-text-muted));
+}
+
+/* Each level has its own shape, so state never depends on colour alone. */
+.healthDot.dotWarn {
+  background: transparent;
+}
+
+.healthDot.dotErr {
+  border-radius: calc(var(--ui-home-radius-tag, 6px) / 3);
+}
+
+.healthDot.dotLoading {
+  animation: healthPulse 1.4s ease-in-out infinite;
+}
+
+@keyframes healthPulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+
+  50% {
+    opacity: 0.3;
+  }
+}
+
+/* Pane tabs. The hairline is an inset shadow so the active underline can sit on it without being clipped by the scroller. */
+
+.paneTabs {
+  display: flex;
+  gap: var(--ui-space-1);
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  box-shadow: inset 0 -1px 0 var(--ui-home-line, var(--ui-border));
+}
+
+.paneTab {
+  flex: none;
+  min-height: var(--ui-subtabs-height);
+  padding: var(--ui-space-1) var(--ui-space-3);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: var(--ui-home-radius-control, 8px) var(--ui-home-radius-control, 8px) 0 0;
+  background: transparent;
+  color: var(--ui-home-text-secondary, var(--ui-text-muted));
+  font: inherit;
+  font-size: var(--ui-home-ui, 13px);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.paneTab:hover:enabled {
+  background: var(--ui-home-hover, var(--ui-bg));
+  color: var(--ui-home-text, var(--ui-text));
+}
+
+.paneTabActive {
+  border-bottom-color: var(--ui-home-accent, var(--ui-accent));
+  color: var(--ui-home-text, var(--ui-text));
+}
+
+/* Layout and panels */
+
+.splitLayout {
+  display: grid;
+  grid-template-columns: clamp(240px, 30%, 320px) minmax(0, 1fr);
+  align-items: start;
+  gap: var(--ui-space-4);
+}
+
+.sectionGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: var(--ui-space-3);
+}
+
+.splitLayout > *,
+.sectionGrid > * {
+  min-width: 0;
+}
+
+.panelCard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ui-space-3);
+  min-width: 0;
+  padding: var(--ui-space-4);
+  border: 1px solid var(--ui-home-line, var(--ui-border));
+  border-radius: var(--ui-home-radius-card, 12px);
+  background: var(--ui-home-surface, var(--ui-surface));
+  box-sizing: border-box;
+}
+
+.panelHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ui-space-2);
+}
+
+.panelTitle {
+  min-width: 0;
+  margin: 0;
+  color: var(--ui-home-text, var(--ui-text));
+  font-size: var(--ui-home-section, 16px);
+  font-weight: 650;
+  line-height: var(--ui-leading-tight);
+  overflow-wrap: anywhere;
+}
+
+.panelDesc {
+  max-width: 80ch;
+  margin: 0;
+  color: var(--ui-home-text-secondary, var(--ui-text-muted));
+  font-size: var(--ui-home-hint, 12px);
+  line-height: var(--ui-leading-normal);
+  overflow-wrap: anywhere;
+}
+
+/* Filters */
+
+.filterRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ui-space-2);
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ui-space-1);
+  min-height: 28px;
+  padding: 0 var(--ui-space-3);
+  border: 1px solid var(--ui-home-line-strong, var(--ui-border));
+  border-radius: var(--ui-home-radius-control, 8px);
+  background: transparent;
+  color: var(--ui-home-text-secondary, var(--ui-text-muted));
+  font: inherit;
+  font-size: var(--ui-home-hint, 12px);
+  font-weight: 600;
+  white-space: nowrap;
+  box-sizing: border-box;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.pill:hover:enabled {
+  background: var(--ui-home-hover, var(--ui-bg));
+  color: var(--ui-home-text, var(--ui-text));
+}
+
+.pill:active:enabled {
+  background: var(--ui-home-sunk, var(--ui-bg));
+}
+
+.pillActive,
+.pillActive:hover:enabled {
+  border-color: var(--ui-home-accent, var(--ui-accent));
+  background: var(--ui-home-accent-soft, var(--ui-surface));
+  color: var(--ui-home-accent, var(--ui-accent));
+}
+
+/* Lists */
+
+.itemList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ui-space-2);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.itemRow {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ui-space-1);
+  width: 100%;
+  min-width: 0;
+  padding: var(--ui-space-2) var(--ui-space-3);
+  border: 1px solid var(--ui-home-line, var(--ui-border));
+  border-radius: var(--ui-home-radius-control, 8px);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: var(--ui-leading-normal);
+  text-align: start;
+  box-sizing: border-box;
+  cursor: default;
+}
+
+/* Only real buttons react to the pointer; the same row is also used on static li and div elements. */
+button.itemRow {
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+button.itemRow:hover:enabled {
+  background: var(--ui-home-hover, var(--ui-bg));
+}
+
+button.itemRow:active:enabled {
+  background: var(--ui-home-sunk, var(--ui-bg));
+}
+
+/* A ring instead of a soft fill, so accent badges inside the row keep their contrast. */
+.itemRowActive {
+  border-color: var(--ui-home-accent, var(--ui-accent));
+  box-shadow: inset 0 0 0 1px var(--ui-home-accent, var(--ui-accent));
+}
+
+.itemTitle {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ui-home-text, var(--ui-text));
+  font-size: var(--ui-home-ui, 13px);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.itemMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ui-space-1) var(--ui-space-2);
+  min-width: 0;
+  color: var(--ui-home-text-secondary, var(--ui-text-muted));
+  font-size: var(--ui-home-label, 11px);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* inline-block rather than flex, because ellipsis does not apply to bare text in a flex box. */
+.badge {
+  flex: none;
+  display: inline-block;
+  max-width: 100%;
+  height: 20px;
+  padding: 0 var(--ui-space-2);
+  overflow: hidden;
+  border-radius: var(--ui-home-radius-tag, 6px);
+  background: var(--ui-home-sunk, var(--ui-bg));
+  color: var(--ui-home-text-secondary, var(--ui-text-muted));
+  font-size: var(--ui-home-label, 11px);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+  white-space: nowrap;
+  box-sizing: border-box;
+}
+
+.badgeAccent {
+  background: var(--ui-home-accent-soft, var(--ui-surface));
+  color: var(--ui-home-accent, var(--ui-accent));
+}
+
+.badgeDanger {
+  background: var(--ui-home-danger-soft, var(--ui-surface));
+  color: var(--ui-home-danger, var(--ui-danger));
+}
+
+/* Forms. Input colours, borders and focus come from .console-section. */
+
+.formStack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ui-space-2);
+  min-width: 0;
+}
+
+.formRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ui-space-2);
+  min-width: 0;
+}
+
+.inputGrow {
+  flex: 1 1 180px;
+  min-width: 0;
+  min-height: 32px;
+  padding: var(--ui-space-1) var(--ui-space-3);
+  box-sizing: border-box;
+}
+
+.formStack > .inputGrow {
+  flex: 0 0 auto;
+  width: 100%;
+}
+
+.textarea {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 80px;
+  padding: var(--ui-space-2) var(--ui-space-3);
+  line-height: var(--ui-leading-normal);
+  resize: vertical;
+  box-sizing: border-box;
+}
+
+.inputGrow:disabled,
+.textarea:disabled {
+  background: var(--ui-home-sunk, var(--ui-bg));
+  color: var(--ui-home-text-secondary, var(--ui-text-muted));
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.textarea:disabled {
+  resize: none;
+}
+
+.checkboxRow {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--ui-space-2);
+  min-width: 0;
+  font-size: var(--ui-home-hint, 12px);
+  line-height: var(--ui-leading-normal);
+  cursor: pointer;
+}
+
+/* 16px box in an 18px line: 1px centres it on the first line of text. */
+.checkboxRow input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 1px 0 0;
+  padding: 0;
+  accent-color: var(--ui-home-accent, var(--ui-accent));
+  cursor: inherit;
+}
+
+.checkboxRow:has(input:disabled) {
+  color: var(--ui-home-text-secondary, var(--ui-text-muted));
+  cursor: not-allowed;
+}
+
+/* Text blocks */
+
+.codeText {
+  padding: 0 var(--ui-space-1);
+  border: 0;
+  border-radius: var(--ui-home-radius-tag, 6px);
+  background: var(--ui-home-sunk, var(--ui-bg));
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: var(--ui-home-mono, 12px);
+  overflow-wrap: anywhere;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+/* The global stylesheet hides scrollbars; this block restores its own so the cut-off is visible. */
+.preBlock {
+  max-height: 320px;
+  margin: 0;
+  padding: var(--ui-space-3);
+  overflow: auto;
+  border-radius: var(--ui-home-radius-control, 8px);
+  background: var(--ui-home-sunk, var(--ui-bg));
+  color: var(--ui-home-text, var(--ui-text));
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: var(--ui-home-mono, 12px);
+  line-height: var(--ui-leading-normal);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  box-sizing: border-box;
+  scrollbar-color: var(--ui-home-line-strong, var(--ui-border)) transparent;
+  scrollbar-width: thin;
+}
+
+/* Same look as .console-section [role='alert'], for boxes without that role; adds stacking when both apply. */
+.alertBox {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--ui-space-2);
+  padding: var(--ui-space-3) var(--ui-space-4);
+  border: 1px solid var(--ui-home-danger, var(--ui-danger));
+  border-radius: var(--ui-home-radius-card, 12px);
+  background: var(--ui-home-danger-soft, var(--ui-surface));
+  color: var(--ui-home-danger, var(--ui-danger));
+  font-size: var(--ui-home-hint, 12px);
+  line-height: var(--ui-leading-normal);
+  overflow-wrap: anywhere;
+}
+
+.statusNote {
+  margin: 0;
+  color: var(--ui-home-text-secondary, var(--ui-text-muted));
+  font-size: var(--ui-home-hint, 12px);
+  line-height: var(--ui-leading-normal);
+  overflow-wrap: anywhere;
+}
+
+/* Shared control states */
+
+.paneTab:focus-visible,
+.pill:focus-visible,
+.itemRow:focus-visible {
+  outline: 2px solid var(--ui-home-accent, var(--ui-accent));
+  outline-offset: 1px;
+}
+
+/* The tab scroller would clip an outer ring. */
+.paneTab:focus-visible {
+  outline-offset: -2px;
+}
+
+.paneTab:disabled,
+.pill:disabled,
+.itemRow:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+@media (max-width: 860px) {
+  .healthBar,
+  .splitLayout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .healthActions {
+    flex-flow: row wrap;
+    align-items: center;
+    justify-content: flex-end;
+  }
+}
+
+/* Touch targets, at the breakpoint where the shell enlarges .btn and sub tabs. */
+@media (max-width: 760px) {
+  .paneTab {
+    min-height: 44px;
+  }
+
+  .pill {
+    min-height: 36px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .paneTab,
+  .pill,
+  button.itemRow {
+    transition: none;
+  }
+
+  /* Without the pulse, a smaller dot keeps loading distinct from ok. */
+  .healthDot.dotLoading {
+    animation: none;
+    transform: scale(0.6);
+  }
+}
