@@ -2,7 +2,7 @@
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
     "implemented": 545,
-    "approved": 3,
+    "approved": 4,
     "draft": 13,
     "retired": 6
   },
@@ -3847,6 +3847,14 @@
       "requirement": "继续推进第四阶段，结合第三阶段的结果和当前缺口，把实际环境部署、真实项目接入、持续运行和发布就绪验收的范围、需要补齐的能力及验收标准写出来给我确认。",
       "verificationStage": "deployment",
       "file": "acceptance/multi-machine-production-readiness.yaml"
+    },
+    {
+      "id": "stage-a-p0-flywheel",
+      "title": "阶段 A+ P0 自治飞轮：真实 Bot 接入 IM/BBS、结贴自动蒸馏与实时 SSE 推流",
+      "status": "approved",
+      "requirement": "先冲P0，没问题，再冲P1，用herdr-flow",
+      "verificationStage": "software",
+      "file": "acceptance/stage-a-p0-flywheel.yaml"
     },
     {
       "id": "bot-communication-contract",

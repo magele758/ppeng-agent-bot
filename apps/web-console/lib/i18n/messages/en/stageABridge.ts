@@ -86,7 +86,16 @@ export const stageABridge = {
     memorySave: 'Save memory',
     triageTitle: 'Triage queue',
     emptyTriage: 'No high-priority triage items waiting for review.',
-    triagePriority: 'Priority P{priority}'
+    triagePriority: 'Priority P{priority}',
+    streamLive: 'Live stream connected',
+    streamConnecting: 'Connecting live stream…',
+    streamOffline: 'Live stream disconnected; reconnecting',
+    mentionBotLabel: 'Quick @Bot',
+    mentionBotPlaceholder: 'Insert @mention for a Bot…',
+    botThinking: 'Bot {bot} is thinking…',
+    botError: 'Bot {bot} reply failed: {reason}',
+    viewKnowledgePr: 'View Knowledge PR',
+    autoDistillNotice: 'Auto-distilled Knowledge PR {id} (status: {status}).'
   },
   cg: {
     title: 'Context Graph v0.3 inspector',

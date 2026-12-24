@@ -1,0 +1,29 @@
+id: stage-a-p0-flywheel
+title: 阶段 A+ P0 自治飞轮：真实 Bot 接入 IM/BBS、结贴自动蒸馏与实时 SSE 推流
+status: approved
+requirement: |
+  先冲P0，没问题，再冲P1，用herdr-flow
+notes: |
+  assumedApproval: standing-order-2026-10-22
+  P0 scope: Bot runtime bridge into IM/BBS channels (@mention dispatch, safe context mount, causal guard, hot Context Graph sync), native IM tools for Bots/Agents, BBS resolved auto-distillation to EAKB Knowledge PR with kb_pr_submitted receipt and persisted settings toggle, ACL-isolated live SSE streams, and Web Console real-time updates + @Bot picker + receipt-to-PR jump.
+criteria:
+  - id: AC-1
+    given: 频道中存在活跃的 Bot 成员，或在群聊与论坛话题中显式提及某位已启用的 Bot
+    when: 用户在频道发布消息并提及该 Bot（或在私聊/专线频道直接发消息）
+    then: 系统自动按参与者隔离上下文与防注入围栏唤醒该 Bot 执行真实回合，把回复以受限 Bot 身份写回频道并同步摘要到频道上下文图；达到跳数上限、形成委派环或 Bot 已暂停时不会触发死循环
+  - id: AC-2
+    given: Bot 或 Agent 在运行期需要读写自己所在的 IM 频道
+    when: 它调用原生 IM 工具查看增量消息、发布事件、写入共享记忆或标记话题已解决
+    then: 所有操作严格绑定自身参与者身份且无法冒充人类或其他成员，未加入的频道被拒绝
+  - id: AC-3
+    given: 管理员在「设置 → 集成」中开启了「已解决话题自动蒸馏」并配置了企业知识库与默认语料库
+    when: 论坛话题状态被标记为「已解决」
+    then: 系统自动导出活跃知识包（图谱为空时回退频道事实与共享记忆）并提交企业知识库提案，同时向频道回写知识提案回执；关闭开关或上游不可达时不影响话题解决状态
+  - id: AC-4
+    given: 多个用户或成员通过控制台实时订阅频道事件流
+    when: 频道产生新消息、Bot 状态变化、共享记忆更新、话题解决或知识提案回执
+    then: 活跃成员无需手动刷新即可通过实时流收到推送；私有回执仅推送给发送者本人，非频道成员被拒绝订阅
+  - id: AC-5
+    given: 用户在 Web 控制台打开「设置 → 集成」和「知识与记忆 → 三系统闭环」
+    when: 配置自动蒸馏开关、使用 @Bot 快捷提及发消息、实时看到 Bot 回复与知识提案回执并点击跳转提案面板
+    then: 全部中英文界面文案对齐且无硬编码，实时更新无需手工刷新，从频道回执可一键跳转到企业知识库提案列表
