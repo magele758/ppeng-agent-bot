@@ -29,6 +29,23 @@ import type { ImEventStreamOptions, StageASseMessage } from '../../../lib/stage-
 const AC = '[AC:stage-a-web-console-ui#AC-2] ';
 const localRequire = createRequire(import.meta.url);
 const appRoot = new URL('../../../', import.meta.url);
+const transpiledSourceCache = new Map<string, string>();
+
+function transpileTsxCached(file: URL): string {
+  const cached = transpiledSourceCache.get(file.href);
+  if (cached !== undefined) return cached;
+  const output = ts.transpileModule(readFileSync(file, 'utf8'), {
+    compilerOptions: {
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.CommonJS,
+      jsx: ts.JsxEmit.ReactJSX,
+      esModuleInterop: true,
+    },
+    fileName: fileURLToPath(file),
+  }).outputText;
+  transpiledSourceCache.set(file.href, output);
+  return output;
+}
 
 // ---- in-memory bridge ----
 
@@ -406,15 +423,7 @@ function mount(seed: Seed = {}, options: { messages?: Messages; props?: PaneProp
     if (cached) return cached.exports;
     const mod = { exports: {} as Record<string, unknown> };
     modules.set(file.href, mod);
-    const output = ts.transpileModule(readFileSync(file, 'utf8'), {
-      compilerOptions: {
-        target: ts.ScriptTarget.ES2022,
-        module: ts.ModuleKind.CommonJS,
-        jsx: ts.JsxEmit.ReactJSX,
-        esModuleInterop: true,
-      },
-      fileName: fileURLToPath(file),
-    }).outputText;
+    const output = transpileTsxCached(file);
     const req = (id: string) => {
       if (id in mocks) return mocks[id];
       if (id.endsWith('.css')) return { __esModule: true, default: styles };

@@ -120,9 +120,15 @@ function compilerOptions(): ts.CompilerOptions {
   };
 }
 
+const transpiledCache = new Map<string, string>();
+
 function transpileFile(sourcePath: string): string {
+  const cached = transpiledCache.get(sourcePath);
+  if (cached !== undefined) return cached;
   const source = readFileSync(sourcePath, 'utf8');
-  return ts.transpileModule(source, { compilerOptions: compilerOptions(), fileName: sourcePath }).outputText;
+  const output = ts.transpileModule(source, { compilerOptions: compilerOptions(), fileName: sourcePath }).outputText;
+  transpiledCache.set(sourcePath, output);
+  return output;
 }
 
 function mapPayload(text: string): string | null {
