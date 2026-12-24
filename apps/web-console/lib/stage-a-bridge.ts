@@ -104,7 +104,7 @@ export function filterProposalsByStatus(
   return !status || status === 'all' ? [...proposals] : proposals.filter((proposal) => proposal.status === status);
 }
 
-const L0_OVERRIDE_MARKER_RE = /\b(?:l0_override_required|allow_override_l0)\b|conflict with current resource state/i;
+const L0_OVERRIDE_MARKER_RE = /^l0_override_required$/i;
 
 function nonEmptyString(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
@@ -243,9 +243,9 @@ function hasL0Marker(value: unknown): boolean {
   return typeof value === 'string' && L0_OVERRIDE_MARKER_RE.test(value);
 }
 
+
 export function isL0ConflictResponse(status: number, body: Record<string, unknown> | null): boolean {
-  if (status !== 409 || !body) return false;
-  return [body.code, body.error, body.message].some(hasL0Marker);
+  return status === 409 && body !== null && hasL0Marker(body.code);
 }
 
 interface StageAResponse {
@@ -328,6 +328,11 @@ export async function fetchImChannels(kind?: ImChannelKind | 'all'): Promise<ImC
   const path = withQueryParam(IM_CHANNELS_PATH, 'kind', kind === 'all' ? undefined : kind);
   const body = await requestJson<{ channels?: ImChannelRecord[] }>(path);
   return body.channels ?? [];
+}
+
+export async function fetchImBots(): Promise<ImBotOption[]> {
+  const body = await requestJson<{ bots?: ImBotOption[] }>('/api/bots');
+  return body.bots ?? [];
 }
 
 export async function createImChannel(input: ImCreateChannelInput): Promise<ImChannelRecord> {
