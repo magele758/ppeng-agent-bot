@@ -77,3 +77,29 @@ test('IM stream cancellation prevents retries and reports request failures', asy
   assert.equal(calls, 1);
   assert.deepEqual(errors, ['IM event stream failed: HTTP 503']);
 });
+
+test('IM stream preserves afterSeq across initial 503 retries until a real event cursor arrives [AC:stage-a-p0-flywheel#AC-4]', async () => {
+  const calls: Array<{ url: string; lastEventId: string | null }> = [];
+  let streamHandle: ImEventStream | undefined;
+  let delivered = 0;
+  const fetcher: typeof fetch = async (input, init) => {
+    calls.push({ url: String(input), lastEventId: new Headers(init?.headers).get('Last-Event-ID') });
+    if (calls.length === 1) return new Response(null, { status: 503 });
+    return new Response(stream(
+      calls.length === 2
+        ? 'id: 8\nevent: im_event\ndata: {"type":"im_event","channelId":"chan","event":{"id":"e8"}}\n\n'
+        : 'id: 9\nevent: im_event\ndata: {"type":"im_event","channelId":"chan","event":{"id":"e9"}}\n\n'
+    ), { headers: { 'Content-Type': 'text/event-stream' } });
+  };
+  streamHandle = subscribeImEvents('chan', () => {
+    delivered += 1;
+    if (delivered === 2) streamHandle?.close();
+  }, { fetch: fetcher, afterSeq: 6, reconnectDelayMs: 0 });
+  await streamHandle.closed;
+  assert.equal(calls.length, 3);
+  assert.equal(calls[0]!.url, '/api/im/channels/chan/events/stream?afterSeq=6');
+  assert.equal(calls[1]!.url, '/api/im/channels/chan/events/stream?afterSeq=6');
+  assert.equal(calls[1]!.lastEventId, null);
+  assert.equal(calls[2]!.url, '/api/im/channels/chan/events/stream');
+  assert.equal(calls[2]!.lastEventId, '8');
+});

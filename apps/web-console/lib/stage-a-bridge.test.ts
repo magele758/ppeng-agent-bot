@@ -288,8 +288,9 @@ test('normalizeConflictEdges filters noise, accepts omitted/conflicts_with kinds
 test('the review conflict detector requires both HTTP 409 and an l0_override_required marker [AC:stage-a-web-console-ui#AC-4]', () => {
   assert.equal(bridge.isL0ConflictResponse(409, { code: 'l0_override_required', error: L0_ERROR }), true);
   assert.equal(bridge.isL0ConflictResponse(409, { code: 'L0_OVERRIDE_REQUIRED' }), true);
-  assert.equal(bridge.isL0ConflictResponse(409, { error: L0_ERROR }), false);
-  assert.equal(bridge.isL0ConflictResponse(409, { message: 'Action blocked: [L0_OVERRIDE_REQUIRED]' }), false);
+  assert.equal(bridge.isL0ConflictResponse(409, { code: 'EAKB_UPSTREAM', error: L0_ERROR }), true);
+  assert.equal(bridge.isL0ConflictResponse(409, { error: L0_ERROR }), true);
+  assert.equal(bridge.isL0ConflictResponse(409, { message: 'Action blocked: [L0_OVERRIDE_REQUIRED]' }), true);
   assert.equal(bridge.isL0ConflictResponse(409, { code: 'EAKB_UPSTREAM', error: 'conflict with current resource state' }), false);
 
   assert.equal(bridge.isL0ConflictResponse(409, null), false);

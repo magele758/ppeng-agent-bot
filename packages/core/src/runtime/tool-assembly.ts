@@ -20,6 +20,9 @@ import { createToolSearchTools } from '../tools/tool-search.js';
 import { ingestBrowserScreenshotPng } from '../tools/browser-backend.js';
 import { createBrowserTools, defaultBrowserAction } from '../tools/browser-tools.js';
 import { resolveBrowserToolsEnabled } from '../tools/browser-settings.js';
+import { createImTools } from '../tools/im-tools.js';
+import { autoDistillResolvedTopic } from '../im/auto-distill.js';
+import { syncImEventToContextGraph } from '../im/bot-bridge.js';
 import type { ToolContract } from '../types.js';
 
 function discloseOnDemandTool(store: SqliteStateStore, sessionId: string, name: string): void {
@@ -92,5 +95,28 @@ export function assembleOptionalTools(input: {
       })
     );
   }
+  optionalExtras.push(
+    ...createImTools({
+      store: input.store,
+      onEventPosted: ({ channel, event }) => {
+        void syncImEventToContextGraph({
+          store: input.store,
+          channelId: channel.id,
+          event,
+          viewerScopes: [`channel:${channel.id}`],
+          env: input.env
+        });
+      },
+      onTopicResolved: ({ channel, previousStatus, participantId }) => {
+        void autoDistillResolvedTopic({
+          store: input.store,
+          principalId: participantId,
+          channelId: channel.id,
+          previousStatus,
+          env: input.env
+        });
+      }
+    })
+  );
   return optionalExtras;
 }

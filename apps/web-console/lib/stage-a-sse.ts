@@ -243,8 +243,11 @@ async function runImStreamRequest(
 ): Promise<void> {
   const headers = new Headers({ Accept: 'text/event-stream' });
   if (state.cursor) headers.set('Last-Event-ID', state.cursor);
-  const response = await request(streamUrl(channelId, state.afterSeq), { method: 'GET', headers, signal });
-  state.afterSeq = undefined;
+  const response = await request(streamUrl(channelId, state.cursor ? undefined : state.afterSeq), {
+    method: 'GET',
+    headers,
+    signal
+  });
   await consumeImResponse(response, state, signal, onNotification, baseDelay, maxDelay);
 }
 

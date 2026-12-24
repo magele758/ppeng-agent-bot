@@ -1260,6 +1260,11 @@ Fix two issues only:
 
 Finalize Stage A integration in ppeng-agent-core on top of the merged core IM fabric, Context Graph v0.3 client, EAKB Knowledge PR bridge, and Feishu anti-echo hardening. Re-export all new modules from packages/core/src/index.ts, author acceptance/stage-a-im-context-kb-bridge.yaml, wire apps/daemon HTTP routes + access policies, and prove the end-to-end closed loop with tests.
 
+## stage-a-p0-flywheel
+阶段 A+ P0 自治飞轮：真实 Bot 接入 IM/BBS、结贴自动蒸馏与实时 SSE 推流
+
+先冲P0，没问题，再冲P1，用herdr-flow
+
 ## stage-a-web-console-ui
 阶段 A 三系统闭环 Web 控制台界面（IM / 上下文图 v0.3 / 企业知识库提案）
 

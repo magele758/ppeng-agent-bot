@@ -1,6 +1,6 @@
 id: stage-a-p0-flywheel
 title: 阶段 A+ P0 自治飞轮：真实 Bot 接入 IM/BBS、结贴自动蒸馏与实时 SSE 推流
-status: approved
+status: implemented
 requirement: |
   先冲P0，没问题，再冲P1，用herdr-flow
 notes: |

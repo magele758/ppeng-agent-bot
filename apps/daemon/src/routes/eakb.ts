@@ -50,7 +50,10 @@ function upstreamFailure(result: UpstreamFailureResult): never {
     : result.conflict?.code
       ? `: [${result.conflict.code}]`
       : '';
-  throw new AppError('EAKB_UPSTREAM', `EAKB request failed: ${result.reason}${conflictDetail}`, status);
+  const code = status === 409 && result.conflict?.code === 'l0_override_required'
+    ? 'l0_override_required'
+    : 'EAKB_UPSTREAM';
+  throw new AppError(code, `EAKB request failed: ${result.reason}${conflictDetail}`, status);
 }
 
 function requireString(body: Record<string, unknown>, key: string): string {

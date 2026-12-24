@@ -1522,6 +1522,14 @@ function createResolveTopicTool(env: ResolvedImToolEnv): ToolContract<Record<str
   };
 }
 
+function clampLastReadSeq(service: ImChannelService, channelId: string, requested: number): number {
+  const row = service.db
+    .prepare('SELECT COALESCE(MAX(seq), 0) AS max_seq FROM im_events WHERE channel_id = ?')
+    .get(channelId) as { max_seq?: number } | undefined;
+  const maxSeq = typeof row?.max_seq === 'number' && Number.isFinite(row.max_seq) ? row.max_seq : 0;
+  return Math.min(requested, maxSeq);
+}
+
 function createMarkReadTool(env: ResolvedImToolEnv): ToolContract<Record<string, unknown>> {
   return {
     name: 'im_mark_read',
@@ -1547,8 +1555,9 @@ function createMarkReadTool(env: ResolvedImToolEnv): ToolContract<Record<string,
         const bound = resolveImToolParticipant(context, env.options.resolveParticipant);
         assertNoSpoofedIdentity(args, bound.participantId);
         const channelId = requireNonEmptyString(args.channelId, 'channelId');
-        const lastReadSeq = requireNonNegativeInt(args.lastReadSeq, 'lastReadSeq');
+        const requestedSeq = requireNonNegativeInt(args.lastReadSeq, 'lastReadSeq');
         const { channel } = assertBoundParticipant(env.service, bound, channelId);
+        const lastReadSeq = clampLastReadSeq(env.service, channel.id, requestedSeq);
         const participant = env.service.markRead(
           bound.participantId,
           channel.id,

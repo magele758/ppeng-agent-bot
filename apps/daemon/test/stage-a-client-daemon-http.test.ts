@@ -1174,8 +1174,12 @@ test(
       const decidedProposalId = direct.proposal.proposal_id;
 
       const allProposals = await fetchEakbProposals();
-      assert.equal(allProposals.length, 2);
-      assert.equal(filterProposalsByStatus(allProposals, 'pending').length, 2);
+      // 1 auto-distilled when AC-2 resolved the BBS topic + 2 explicitly created above.
+      assert.equal(allProposals.length, 3);
+      const pendingProposals = filterProposalsByStatus(allProposals, 'pending');
+      assert.equal(pendingProposals.length, 3);
+      assert.equal(pendingProposals.some((p) => p.proposal_id === l0ProposalId), true);
+      assert.equal(pendingProposals.some((p) => p.proposal_id === decidedProposalId), true);
 
       // Unrelated 409 (already decided): conflict409 MUST be false.
       const rejected = await reviewEakbProposalApi(decidedProposalId, {

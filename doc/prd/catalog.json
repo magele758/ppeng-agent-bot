@@ -1,8 +1,8 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 545,
-    "approved": 4,
+    "implemented": 546,
+    "approved": 3,
     "draft": 13,
     "retired": 6
   },
@@ -3522,6 +3522,13 @@
       "file": "acceptance/stage-a-im-context-kb-bridge.yaml"
     },
     {
+      "id": "stage-a-p0-flywheel",
+      "title": "阶段 A+ P0 自治飞轮：真实 Bot 接入 IM/BBS、结贴自动蒸馏与实时 SSE 推流",
+      "requirement": "先冲P0，没问题，再冲P1，用herdr-flow",
+      "verificationStage": "software",
+      "file": "acceptance/stage-a-p0-flywheel.yaml"
+    },
+    {
       "id": "stage-a-web-console-ui",
       "title": "阶段 A 三系统闭环 Web 控制台界面（IM / 上下文图 v0.3 / 企业知识库提案）",
       "requirement": "给这套闭环加 Web 控制台前端界面、实机跑一下完整三系统配置，然后告诉我下一阶段推进什么，用herdr-flow",
@@ -3847,14 +3854,6 @@
       "requirement": "继续推进第四阶段，结合第三阶段的结果和当前缺口，把实际环境部署、真实项目接入、持续运行和发布就绪验收的范围、需要补齐的能力及验收标准写出来给我确认。",
       "verificationStage": "deployment",
       "file": "acceptance/multi-machine-production-readiness.yaml"
-    },
-    {
-      "id": "stage-a-p0-flywheel",
-      "title": "阶段 A+ P0 自治飞轮：真实 Bot 接入 IM/BBS、结贴自动蒸馏与实时 SSE 推流",
-      "status": "approved",
-      "requirement": "先冲P0，没问题，再冲P1，用herdr-flow",
-      "verificationStage": "software",
-      "file": "acceptance/stage-a-p0-flywheel.yaml"
     },
     {
       "id": "bot-communication-contract",

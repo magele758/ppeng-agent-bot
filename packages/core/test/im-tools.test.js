@@ -553,6 +553,10 @@ test('im_read_events and im_mark_read enforce incremental sync, private receipt 
   const monotonic = assertToolOk(await byName.im_mark_read.execute(ctx, { channelId: channel.id, lastReadSeq: 2 }));
   assert.equal(monotonic.participant?.lastReadSeq ?? monotonic.lastReadSeq, 5);
 
+  // Overshooting lastReadSeq past latestSeq must clamp to latestSeq (6), never hide future events
+  const clamped = assertToolOk(await byName.im_mark_read.execute(ctx, { channelId: channel.id, lastReadSeq: 9999 }));
+  assert.equal(clamped.participant?.lastReadSeq ?? clamped.lastReadSeq, 6);
+
   assertToolError(await byName.im_mark_read.execute(ctx, { channelId: channel.id, lastReadSeq: -1 }), 'VALIDATION_ERROR');
   assertToolError(await byName.im_mark_read.execute(ctx, { channelId: channel.id, lastReadSeq: 1.5 }), 'VALIDATION_ERROR');
   assertToolError(
@@ -561,7 +565,7 @@ test('im_read_events and im_mark_read enforce incremental sync, private receipt 
   );
 
   const participants = service.listParticipants('human-owner', channel.id);
-  assert.equal(participants.find((p) => p.participantId === 'bot-a').lastReadSeq, 5);
+  assert.equal(participants.find((p) => p.participantId === 'bot-a').lastReadSeq, 6);
   assert.equal(participants.find((p) => p.participantId === 'human-owner').lastReadSeq, 0);
 });
 
