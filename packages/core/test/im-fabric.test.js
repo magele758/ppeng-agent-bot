@@ -762,3 +762,267 @@ test('upsertSharedMemory object form, principal, author, source, scope, and opti
     /memory key is required/
   );
 });
+
+test('listEventsPage and listEvents do not stall behind >= limit hidden private_receipt events and do not leak hidden seq counts', (t) => {
+  const im = setup(t);
+  const channel = im.createChannel('owner-a', {
+    kind: 'group',
+    title: 'receipt-stall',
+    participantIds: [
+      { id: 'user-b', kind: 'human' },
+      { id: 'user-c', kind: 'human' },
+      { id: 'host-d', kind: 'human', role: 'host' }
+    ]
+  });
+
+  // Post 6 consecutive hidden private_receipt events from user-b (seq 1..6)
+  for (let i = 1; i <= 6; i += 1) {
+    im.postEvent('user-b', channel.id, {
+      senderId: 'user-b',
+      senderKind: 'human',
+      visibility: 'private_receipt',
+      kind: 'task_receipt',
+      body: `hidden-before-${i}`
+    });
+  }
+  // Post visible public event (seq 7)
+  const pub1 = im.postEvent('owner-a', channel.id, {
+    senderId: 'owner-a',
+    senderKind: 'human',
+    body: 'public-after-hidden-1'
+  }).event;
+  // Post another batch of hidden receipts (seq 8..11)
+  for (let i = 1; i <= 4; i += 1) {
+    im.postEvent('user-b', channel.id, {
+      senderId: 'user-b',
+      senderKind: 'human',
+      visibility: 'private_receipt',
+      kind: 'task_receipt',
+      body: `hidden-mid-${i}`
+    });
+  }
+  // Post second visible public event (seq 12)
+  const pub2 = im.postEvent('owner-a', channel.id, {
+    senderId: 'owner-a',
+    senderKind: 'human',
+    body: 'public-after-hidden-2'
+  }).event;
+  // Post trailing hidden receipts (seq 13..17)
+  for (let i = 1; i <= 5; i += 1) {
+    im.postEvent('user-b', channel.id, {
+      senderId: 'user-b',
+      senderKind: 'human',
+      visibility: 'private_receipt',
+      kind: 'task_receipt',
+      body: `hidden-tail-${i}`
+    });
+  }
+
+  // Non-owner user-c polling with limit=3 (< 6 consecutive hidden receipts) must NOT stall
+  const page1 = im.listEventsPage('user-c', channel.id, { afterSeq: 0, limit: 1 });
+  assert.deepEqual(page1.events.map((e) => e.seq), [pub1.seq]);
+  assert.equal(page1.nextSeq, pub1.seq);
+  assert.equal(page1.hasMore, true);
+
+  const page2 = im.listEventsPage('user-c', channel.id, { afterSeq: page1.nextSeq, limit: 1 });
+  assert.deepEqual(page2.events.map((e) => e.seq), [pub2.seq]);
+  assert.equal(page2.nextSeq, pub2.seq);
+  assert.equal(page2.hasMore, false);
+
+  // When only hidden receipts exist after afterSeq, nextSeq must stay at afterSeq (zero leakage)
+  const emptyPage = im.listEventsPage('user-c', channel.id, { afterSeq: page2.nextSeq, limit: 3 });
+  assert.deepEqual(emptyPage.events, []);
+  assert.equal(emptyPage.nextSeq, pub2.seq);
+  assert.equal(emptyPage.hasMore, false);
+
+  // Full fetch with limit smaller than hidden burst returns both public events via listEvents & listEventsPage
+  const bothViaList = im.listEvents('user-c', channel.id, { afterSeq: 0, limit: 3 });
+  assert.deepEqual(bothViaList.map((e) => e.seq), [pub1.seq, pub2.seq]);
+
+  const bothWithZeroBeforeSeq = im.listEventsPage('user-c', channel.id, { afterSeq: 0, beforeSeq: 0, limit: 3 });
+  assert.deepEqual(bothWithZeroBeforeSeq.events.map((e) => e.seq), [pub1.seq, pub2.seq]);
+  assert.equal(bothWithZeroBeforeSeq.hasMore, false);
+
+  const boundedBefore = im.listEventsPage('user-c', channel.id, { afterSeq: 0, beforeSeq: pub2.seq, limit: 3 });
+  assert.deepEqual(boundedBefore.events.map((e) => e.seq), [pub1.seq]);
+  assert.equal(boundedBefore.nextSeq, pub1.seq);
+  assert.equal(boundedBefore.hasMore, false);
+
+  // Owner still sees all private_receipt and public events
+  const ownerPage = im.listEventsPage('owner-a', channel.id, { afterSeq: 0, limit: 5 });
+  assert.deepEqual(ownerPage.events.map((e) => e.seq), [1, 2, 3, 4, 5]);
+  assert.equal(ownerPage.nextSeq, 5);
+  assert.equal(ownerPage.hasMore, true);
+  assert.equal(ownerPage.events.every((e) => e.visibility === 'private_receipt'), true);
+
+  // Receipt sender user-b still sees their own private_receipt events
+  const senderPage = im.listEventsPage('user-b', channel.id, { afterSeq: 0, limit: 5 });
+  assert.deepEqual(senderPage.events.map((e) => e.seq), [1, 2, 3, 4, 5]);
+  assert.equal(senderPage.nextSeq, 5);
+  assert.equal(senderPage.hasMore, true);
+
+  // Non-owner host viewing as user-b sees user-b receipts and own receipts, not third-party receipts
+  const ownHostReceipt = im.postEvent('host-d', channel.id, {
+    senderId: 'host-d',
+    senderKind: 'human',
+    visibility: 'private_receipt',
+    kind: 'task_receipt',
+    body: 'host-private'
+  }).event;
+  const hostViewingB = im.listEventsPage('host-d', channel.id, {
+    afterSeq: 0,
+    limit: 50,
+    viewerParticipantId: 'user-b'
+  });
+  assert.equal(hostViewingB.events.some((e) => e.body === 'hidden-before-1'), true);
+  assert.equal(hostViewingB.events.some((e) => e.id === ownHostReceipt.id), true);
+  assert.equal(hostViewingB.hasMore, false);
+});
+
+test('listTriage and compileParticipantContextMount see visible events behind a full page of hidden private_receipts', (t) => {
+  const im = setup(t);
+  const channel = im.createChannel('owner-a', {
+    kind: 'group',
+    title: 'hidden-wall',
+    participantIds: [
+      { id: 'user-b', kind: 'human' },
+      { id: 'user-c', kind: 'human' }
+    ]
+  });
+
+  // Insert 505 hidden private_receipt events (> 500 max page size used by listTriage and > 20 default context mount limit)
+  for (let i = 1; i <= 505; i += 1) {
+    im.postEvent('user-b', channel.id, {
+      senderId: 'user-b',
+      senderKind: 'human',
+      visibility: 'private_receipt',
+      kind: 'task_receipt',
+      body: `receipt-${i}`
+    });
+  }
+  const approval = im.postEvent('owner-a', channel.id, {
+    senderId: 'owner-a',
+    senderKind: 'human',
+    kind: 'approval_request',
+    body: 'approve deployment'
+  }).event;
+
+  const triage = im.listTriage('user-c', 'user-c');
+  assert.equal(triage.length, 1);
+  assert.equal(triage[0].event.id, approval.id);
+  assert.equal(triage[0].reason, 'approval_request');
+
+  const mount = compileParticipantContextMount(im, {
+    principalId: 'user-c',
+    participantId: 'user-c',
+    channelId: channel.id,
+    recentLimit: 20
+  });
+  assert.deepEqual(mount.messages.map((e) => e.id), [approval.id]);
+  assert.match(mount.text, /approve deployment/);
+  assert.doesNotMatch(mount.text, /receipt-1\b/);
+});
+
+test('createChannel validates parentChannelId and participants before insert without creating orphan channels', (t) => {
+  const im = setup(t);
+  const foreignParent = im.createChannel('owner-a', { kind: 'group', title: 'private-parent' });
+  const accessibleParent = im.createChannel('owner-a', {
+    kind: 'group',
+    title: 'shared-parent',
+    participantIds: ['member-b']
+  });
+
+  // Nonexistent parentChannelId fails without inserting an orphan channel
+  assert.throws(
+    () => im.createChannel('member-b', {
+      id: 'orphan-missing-parent',
+      kind: 'thread',
+      title: 'dangling',
+      parentChannelId: 'does-not-exist'
+    }),
+    /IM channel/i
+  );
+  assert.throws(() => im.getChannel('orphan-missing-parent'), /IM channel/i);
+
+  // Inaccessible parentChannelId fails without inserting an orphan channel
+  assert.throws(
+    () => im.createChannel('member-b', {
+      id: 'orphan-foreign-parent',
+      kind: 'thread',
+      title: 'unauthorized-parent',
+      parentChannelId: foreignParent.id
+    }),
+    /membership required/i
+  );
+  assert.throws(() => im.getChannel('orphan-foreign-parent'), /IM channel/i);
+
+  // Malformed or blank participantIds/participants fail before insert without inserting an orphan channel
+  assert.throws(
+    () => im.createChannel('member-b', {
+      id: 'orphan-blank-participant',
+      kind: 'group',
+      title: 'bad-members',
+      participantIds: ['owner-a', '   ']
+    }),
+    /participantId is required/i
+  );
+  assert.throws(() => im.getChannel('orphan-blank-participant'), /IM channel/i);
+
+  assert.throws(
+    () => im.createChannel('member-b', {
+      id: 'orphan-null-participant',
+      kind: 'group',
+      title: 'null-member',
+      participants: [null]
+    }),
+    /participant entry/i
+  );
+  assert.throws(() => im.getChannel('orphan-null-participant'), /IM channel/i);
+
+  assert.throws(
+    () => im.createChannel('member-b', {
+      id: 'orphan-nonarray-participant-ids',
+      kind: 'group',
+      title: 'bad-ids-type',
+      participantIds: 'owner-a'
+    }),
+    /participantIds must be an array/i
+  );
+  assert.throws(() => im.getChannel('orphan-nonarray-participant-ids'), /IM channel/i);
+
+  assert.throws(
+    () => im.createChannel('member-b', {
+      id: 'orphan-nonarray-participants',
+      kind: 'group',
+      title: 'bad-participants-type',
+      participants: 'owner-a'
+    }),
+    /participants must be an array/i
+  );
+  assert.throws(() => im.getChannel('orphan-nonarray-participants'), /IM channel/i);
+
+  assert.throws(
+    () => im.createChannel('member-b', {
+      id: 'orphan-nonstring-parent',
+      kind: 'thread',
+      title: 'bad-parent-type',
+      parentChannelId: 123
+    }),
+    /parentChannelId must be a string/i
+  );
+  assert.throws(() => im.getChannel('orphan-nonstring-parent'), /IM channel/i);
+
+  // Valid accessible parentChannelId (with surrounding whitespace) and creator-only dm/group succeed
+  const validThread = im.createChannel('member-b', {
+    kind: 'thread',
+    title: 'valid-thread',
+    parentChannelId: `  ${accessibleParent.id}  `
+  });
+  assert.equal(validThread.parentChannelId, accessibleParent.id);
+  assert.ok(Array.isArray(im.listVisibleMemories('member-b', 'member-b', validThread.id)));
+
+  const soloDm = im.createChannel('member-b', { kind: 'dm', title: 'solo-dm' });
+  const soloGroup = im.createChannel('member-b', { kind: 'group', title: 'solo-group' });
+  assert.equal(soloDm.kind, 'dm');
+  assert.equal(soloGroup.kind, 'group');
+});

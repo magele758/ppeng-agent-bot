@@ -143,6 +143,19 @@ export interface ImPostEventResult {
   deduped: boolean;
 }
 
+export interface ImListEventsOptions {
+  afterSeq?: number;
+  beforeSeq?: number;
+  limit?: number;
+  viewerParticipantId?: string;
+}
+
+export interface ImEventPage {
+  events: ImEventRecord[];
+  nextSeq: number;
+  hasMore: boolean;
+}
+
 export interface ImSharedMemoryInput {
   id?: string;
   principalId?: string;

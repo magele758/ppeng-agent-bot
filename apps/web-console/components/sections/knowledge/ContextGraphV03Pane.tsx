@@ -7,18 +7,22 @@ import {
   distillBundleToEakbApi,
   exportContextGraphBundleApi,
   fetchContextGraphNodes,
+  filterActiveConflictEdges,
   forkContextGraphApi,
   mergeContextGraphApi,
+  normalizeConflictEdges,
   queryContextGraphTimelineApi,
   resolveContextGraphConflictApi,
 } from '@/lib/stage-a-bridge';
 import type {
   ContextGraphAddNodeInput,
   ContextGraphAddNodeResult,
+  ContextGraphConflictEdge,
   ContextGraphForkResult,
   ContextGraphKnowledgeBundle,
   ContextGraphNode,
   ContextGraphNodesResult,
+  ContextGraphTimelineQueryInput,
   EakbDistillResult,
   ImChannelRecord,
 } from '@/lib/stage-a-bridge-types';
@@ -94,12 +98,52 @@ function buildReplacementMap(
   return replacements;
 }
 
+function safeFilterActiveConflicts(
+  edges: readonly ContextGraphConflictEdge[],
+  nodes: readonly ContextGraphNode[],
+): ContextGraphConflictEdge[] {
+  return typeof filterActiveConflictEdges === 'function'
+    ? filterActiveConflictEdges(edges, nodes)
+    : [];
+}
+
+function safeNormalizeConflictEdges(raw: unknown): ContextGraphConflictEdge[] {
+  return typeof normalizeConflictEdges === 'function' ? normalizeConflictEdges(raw) : [];
+}
+
+export function reconcileLoadedConflicts(
+  prev: readonly ContextGraphConflictEdge[],
+  incoming: readonly ContextGraphConflictEdge[] | undefined,
+  nodes: readonly ContextGraphNode[],
+): ContextGraphConflictEdge[] {
+  if (incoming !== undefined) {
+    return safeFilterActiveConflicts(safeNormalizeConflictEdges(incoming), nodes);
+  }
+  return safeFilterActiveConflicts(prev, nodes);
+}
+
+export function appendMergeConflicts(
+  prev: readonly ContextGraphConflictEdge[],
+  incoming: readonly ContextGraphConflictEdge[] | undefined,
+  nodes: readonly ContextGraphNode[],
+): ContextGraphConflictEdge[] {
+  const combined = incoming ? [...prev, ...incoming] : [...prev];
+  return safeFilterActiveConflicts(safeNormalizeConflictEdges(combined), nodes);
+}
+
+export function pruneResolvedConflicts(
+  prev: readonly ContextGraphConflictEdge[],
+  loserId: string,
+): ContextGraphConflictEdge[] {
+  return prev.filter((edge) => edge.sourceId !== loserId && edge.targetId !== loserId);
+}
+
 function resolveNodesFetchResult(
   res: ContextGraphNodesResult,
-): { nodes: ContextGraphNode[]; error: string | null } {
-  if (res.applied) return { nodes: res.nodes, error: null };
-  if (isEmptyGraphFallback(res.fallbackReason)) return { nodes: [], error: null };
-  return { nodes: [], error: fallbackError(res.fallbackReason) };
+): { nodes: ContextGraphNode[]; conflicts?: ContextGraphConflictEdge[]; error: string | null } {
+  if (res.applied) return { nodes: res.nodes, conflicts: res.conflicts, error: null };
+  if (isEmptyGraphFallback(res.fallbackReason)) return { nodes: [], conflicts: [], error: null };
+  return { nodes: [], conflicts: [], error: fallbackError(res.fallbackReason) };
 }
 
 export function resolveActiveGraphId(
@@ -226,6 +270,7 @@ export function ContextGraphV03Pane({
   const activeChannelId = resolveActiveChannelId(channelId, channel);
 
   const [nodes, setNodes] = useState<ContextGraphNode[]>([]);
+  const [conflictEdges, setConflictEdges] = useState<ContextGraphConflictEdge[]>([]);
   const [busyAction, setBusyAction] = useState<ContextGraphBusyAction>(() =>
     activeGraphId ? 'load' : null,
   );
@@ -242,9 +287,12 @@ export function ContextGraphV03Pane({
   const [distillIsError, setDistillIsError] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const epochRef = useRef(0);
+  const nodesRef = useRef(nodes);
+  nodesRef.current = nodes;
 
   const resetGraphState = useCallback(() => {
     setNodes([]);
+    setConflictEdges([]);
     setSelectedNodeId(null);
     setWinnerNodeId('');
     setLoserNodeId('');
@@ -282,21 +330,31 @@ export function ContextGraphV03Pane({
     [isCurrentEpoch],
   );
 
+  const applyNodesSnapshot = useCallback((res: ContextGraphNodesResult): boolean => {
+    if (res.applied) {
+      setNodes(res.nodes);
+      setConflictEdges((prev) => reconcileLoadedConflicts(prev, res.conflicts, res.nodes));
+      return true;
+    }
+    if (isEmptyGraphFallback(res.fallbackReason)) {
+      setNodes([]);
+      setConflictEdges([]);
+      return true;
+    }
+    return false;
+  }, []);
+
   const refreshQuietly = useCallback(
     async (targetGraphId: string, epoch: number) => {
       try {
         const res = await fetchContextGraphNodes(targetGraphId);
         if (!isCurrentEpoch(epoch)) return;
-        if (res.applied) {
-          setNodes(res.nodes);
-        } else if (isEmptyGraphFallback(res.fallbackReason)) {
-          setNodes([]);
-        }
+        applyNodesSnapshot(res);
       } catch {
         // Quiet refresh preserves current optimistic list and caller error.
       }
     },
-    [isCurrentEpoch],
+    [applyNodesSnapshot, isCurrentEpoch],
   );
 
   useEffect(() => {
@@ -315,11 +373,13 @@ export function ContextGraphV03Pane({
         if (!isCurrentEpoch(epoch)) return;
         const next = resolveNodesFetchResult(res);
         setNodes(next.nodes);
+        setConflictEdges((prev) => reconcileLoadedConflicts(prev, next.conflicts, next.nodes));
         setError(next.error);
       })
       .catch((err: unknown) => {
         if (!isCurrentEpoch(epoch)) return;
         setNodes([]);
+        setConflictEdges([]);
         setError(errorMessage(err));
       })
       .finally(() => {
@@ -347,19 +407,13 @@ export function ContextGraphV03Pane({
       async (epoch) => {
         const res = await fetchContextGraphNodes(activeGraphId);
         if (!isCurrentEpoch(epoch)) return;
-        if (res.applied) {
-          setNodes(res.nodes);
-          return;
+        if (!applyNodesSnapshot(res)) {
+          setError(fallbackError(res.fallbackReason));
         }
-        if (isEmptyGraphFallback(res.fallbackReason)) {
-          setNodes([]);
-          return;
-        }
-        setError(fallbackError(res.fallbackReason));
       },
       undefined,
     );
-  }, [activeGraphId, isCurrentEpoch, runGraphAction]);
+  }, [activeGraphId, applyNodesSnapshot, isCurrentEpoch, runGraphAction]);
 
   const handleAddNode = useCallback(
     async (input: ContextGraphAddNodeInput): Promise<boolean> => {
@@ -387,7 +441,7 @@ export function ContextGraphV03Pane({
   );
 
   const handleQueryTimeline = useCallback(
-    async (input: { asOfValidTime?: string; resourceKey?: string }): Promise<void> => {
+    async (input: ContextGraphTimelineQueryInput): Promise<void> => {
       if (!activeGraphId) return;
       await runGraphAction(
         'timeline',
@@ -423,11 +477,14 @@ export function ContextGraphV03Pane({
             setError(fallbackError(res.fallbackReason));
             return false;
           }
+          const finalWinner = resolvedNodeId(res.winner, winnerId);
+          const finalLoser = resolvedNodeId(res.loser, loserId);
           setNodes((prev) => applyConflictResolution(prev, res.winner, res.loser));
+          setConflictEdges((prev) => pruneResolvedConflicts(prev, finalLoser));
           setConflictMessage(
             t('stageABridge.cg.conflictResolved', {
-              winner: resolvedNodeId(res.winner, winnerId),
-              loser: resolvedNodeId(res.loser, loserId),
+              winner: finalWinner,
+              loser: finalLoser,
             }),
           );
           setWinnerNodeId('');
@@ -479,7 +536,9 @@ export function ContextGraphV03Pane({
             setError(fallbackError(res.fallbackReason));
             return;
           }
+          const nextNodes = upsertGraphNodes(nodesRef.current, res.addedNodes);
           setNodes((prev) => upsertGraphNodes(prev, res.addedNodes));
+          setConflictEdges((prev) => appendMergeConflicts(prev, res.conflicts, nextNodes));
           setMergeMessage(
             t('stageABridge.cg.mergeDone', {
               added: arrayLength(res.addedNodes),
@@ -566,6 +625,7 @@ export function ContextGraphV03Pane({
       <div className={styles.splitLayout}>
         <ContextGraphNodeList
           nodes={nodes}
+          conflictEdges={conflictEdges}
           loading={busyAction === 'load'}
           selectedNodeId={selectedNodeId}
           winnerNodeId={winnerNodeId}
@@ -577,6 +637,7 @@ export function ContextGraphV03Pane({
         <ContextGraphOpsBar
           key={activeGraphId}
           busyAction={busyAction}
+          conflictEdges={conflictEdges}
           winnerNodeId={winnerNodeId}
           loserNodeId={loserNodeId}
           onWinnerChange={setWinnerNodeId}

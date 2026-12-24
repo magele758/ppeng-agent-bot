@@ -4606,10 +4606,26 @@ Slack Events 入站按线程唤醒例行任务
 阶段 A：统一 IM、上下文图 v0.3 与企业知识库提案闭环
 
 - `apps/daemon/test/stage-a-im-cg-eakb-routes.test.ts`
+- `apps/web-console/components/sections/knowledge/EakbProposalsPane.test.ts`
 - `packages/capability-gateway/test/feishu-anti-echo.test.js`
 - `packages/core/test/context-graph-v03-client.test.js`
 - `packages/core/test/eakb-knowledge-pr-bridge.test.js`
 - `packages/core/test/im-fabric.test.js`
+
+### stage-a-web-console-ui
+
+阶段 A 三系统闭环 Web 控制台界面（IM / 上下文图 v0.3 / 企业知识库提案）
+
+- `apps/daemon/test/stage-a-client-daemon-http.test.ts`
+- `apps/web-console/components/EakbSettingsCard.test.ts`
+- `apps/web-console/components/sections/knowledge/ContextGraphV03Pane.test.ts`
+- `apps/web-console/components/sections/knowledge/KnowledgeSection.test.ts`
+- `apps/web-console/components/sections/knowledge/StageABridgePanel.test.ts`
+- `apps/web-console/components/sections/knowledge/ThreeSystemHealthStrip.test.ts`
+- `apps/web-console/lib/eakb.test.ts`
+- `apps/web-console/lib/nav.test.ts`
+- `apps/web-console/lib/stage-a-bridge.test.ts`
+- `e2e/stage-a-bridge.spec.ts`
 
 ### startup-invariants-compact
 

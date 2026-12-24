@@ -1,9 +1,19 @@
 'use client';
 
 import { useEffect, useId, useState, type FormEvent } from 'react';
+import { DEFAULT_EAKB_SETTINGS, isEakbWritableTier } from '../../../lib/eakb';
 import { useI18n } from '../../../lib/i18n';
-import { createEakbProposalApi, fetchEakbProposals, filterProposalsByStatus } from '../../../lib/stage-a-bridge';
-import type { EakbKnowledgeProposal, EakbProposalStatus } from '../../../lib/stage-a-bridge-types';
+import {
+  createEakbProposalApi,
+  fetchEakbProposals,
+  fetchEakbSettings,
+  filterProposalsByStatus,
+} from '../../../lib/stage-a-bridge';
+import type {
+  EakbKnowledgeProposal,
+  EakbProposalStatus,
+  EakbWritableAuthorityTier,
+} from '../../../lib/stage-a-bridge-types';
 import { EakbProposalCard } from './EakbProposalCard';
 import { EakbSearchBox } from './EakbSearchBox';
 import styles from './stage-a-bridge.module.css';
@@ -11,7 +21,75 @@ import styles from './stage-a-bridge.module.css';
 const statuses = ['pending', 'approved', 'merged', 'rejected', 'all'] as const;
 type Filter = EakbProposalStatus | 'all';
 type Created = { proposal: EakbKnowledgeProposal; deduped: boolean };
-const emptyDraft = { corpus_id: '', title: '', content: '', target_doc_id: '', authority_tier: 'l2_agent_draft' };
+const emptyTextDraft = { corpus_id: '', title: '', content: '', target_doc_id: '' };
+type TextDraft = typeof emptyTextDraft;
+type DefaultTierState = { tier: EakbWritableAuthorityTier; loaded: boolean };
+
+function resolveWritableTier(value: unknown): EakbWritableAuthorityTier {
+  if (isEakbWritableTier(value)) return value;
+  return DEFAULT_EAKB_SETTINGS.defaultAuthorityTier;
+}
+
+async function loadDefaultProposalTier(): Promise<EakbWritableAuthorityTier | null> {
+  if (typeof fetchEakbSettings !== 'function') return null;
+  try {
+    const settings = await fetchEakbSettings();
+    return resolveWritableTier(settings?.defaultAuthorityTier);
+  } catch {
+    return null;
+  }
+}
+
+function useDefaultProposalTier(refreshKey?: number): DefaultTierState {
+  const [state, setState] = useState<DefaultTierState>({
+    tier: DEFAULT_EAKB_SETTINGS.defaultAuthorityTier,
+    loaded: false,
+  });
+
+  useEffect(() => {
+    let active = true;
+    void loadDefaultProposalTier().then(tier => {
+      if (active && tier) setState({ tier, loaded: true });
+    });
+    return () => { active = false; };
+  }, [refreshKey]);
+
+  return state;
+}
+
+function isDraftValid(draft: TextDraft): boolean {
+  return Boolean(draft.corpus_id.trim() && draft.title.trim() && draft.content.trim());
+}
+
+function resolveRequestedTier(
+  tierOverride: EakbWritableAuthorityTier | null,
+  defaultTier: EakbWritableAuthorityTier,
+  settingsLoaded: boolean,
+): EakbWritableAuthorityTier | undefined {
+  if (tierOverride) return tierOverride;
+  return settingsLoaded ? defaultTier : undefined;
+}
+
+function buildProposalRequest(
+  draft: TextDraft,
+  tierOverride: EakbWritableAuthorityTier | null,
+  defaultTier: EakbWritableAuthorityTier,
+  settingsLoaded: boolean,
+): Parameters<typeof createEakbProposalApi>[0] {
+  const request: Parameters<typeof createEakbProposalApi>[0] = {
+    corpus_id: draft.corpus_id.trim(),
+    title: draft.title.trim(),
+    content: draft.content.trim(),
+    target_doc_id: draft.target_doc_id.trim() || undefined,
+  };
+  const authority_tier = resolveRequestedTier(tierOverride, defaultTier, settingsLoaded);
+  if (authority_tier !== undefined) request.authority_tier = authority_tier;
+  return request;
+}
+
+function parseTierChange(value: string): EakbWritableAuthorityTier | null {
+  return isEakbWritableTier(value) ? value : null;
+}
 
 function CreationNotice({ result }: { result: Created | string }) {
   const { t } = useI18n();
@@ -27,23 +105,38 @@ function CreationNotice({ result }: { result: Created | string }) {
   </p>;
 }
 
-function CreateProposal({ onCreated }: { onCreated: () => void }) {
+function CreateProposal({
+  defaultTier,
+  settingsLoaded,
+  onCreated,
+}: {
+  defaultTier: EakbWritableAuthorityTier;
+  settingsLoaded: boolean;
+  onCreated: () => void;
+}) {
   const { t } = useI18n();
   const id = useId();
-  const [draft, setDraft] = useState(emptyDraft);
+  const [draft, setDraft] = useState(emptyTextDraft);
+  const [tierOverride, setTierOverride] = useState<EakbWritableAuthorityTier | null>(null);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<Created | string | null>(null);
-  const valid = Boolean(draft.corpus_id.trim() && draft.title.trim() && draft.content.trim());
-  const disabled = !valid || busy;
+  const disabled = !isDraftValid(draft) || busy;
+  const selectedTier = tierOverride ?? defaultTier;
 
-  function field(name: keyof typeof draft) {
+  function field(name: keyof TextDraft) {
     return {
       id: `${id}-${name}`, name, value: draft[name], disabled: busy,
-      onChange(event: FormEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) {
-        setDraft({ ...draft, [name]: event.currentTarget.value });
+      onChange(event: FormEvent<HTMLInputElement | HTMLTextAreaElement>) {
+        const value = event.currentTarget.value;
+        setDraft(prev => ({ ...prev, [name]: value }));
         setResult(null);
       }
     };
+  }
+
+  function onTierChange(event: FormEvent<HTMLSelectElement>) {
+    setTierOverride(parseTierChange(event.currentTarget.value));
+    setResult(null);
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -52,13 +145,12 @@ function CreateProposal({ onCreated }: { onCreated: () => void }) {
     setBusy(true);
     setResult(null);
     try {
-      const created = await createEakbProposalApi({
-        corpus_id: draft.corpus_id.trim(), title: draft.title.trim(), content: draft.content.trim(),
-        target_doc_id: draft.target_doc_id.trim() || undefined,
-        authority_tier: draft.authority_tier === 'l1_verified_agent' ? 'l1_verified_agent' : 'l2_agent_draft'
-      });
+      const created = await createEakbProposalApi(
+        buildProposalRequest(draft, tierOverride, defaultTier, settingsLoaded),
+      );
       setResult(created);
-      setDraft(emptyDraft);
+      setDraft(emptyTextDraft);
+      setTierOverride(null);
       onCreated();
     } catch (error) {
       setResult(String(error));
@@ -77,9 +169,15 @@ function CreateProposal({ onCreated }: { onCreated: () => void }) {
         </div>
         <div className={styles.formStack}>
           <label htmlFor={`${id}-authority_tier`}>{t('stageABridge.eakb.tierLabel')}</label>
-          <select {...field('authority_tier')}>
-            <option value="l2_agent_draft">{t('stageABridge.eakb.tiers.l2_agent_draft')}</option>
+          <select
+            id={`${id}-authority_tier`}
+            name="authority_tier"
+            value={selectedTier}
+            disabled={busy}
+            onChange={onTierChange}
+          >
             <option value="l1_verified_agent">{t('stageABridge.eakb.tiers.l1_verified_agent')}</option>
+            <option value="l2_agent_draft">{t('stageABridge.eakb.tiers.l2_agent_draft')}</option>
           </select>
         </div>
       </div>
@@ -122,6 +220,7 @@ export function EakbProposalsPane({ refreshKey }: { refreshKey?: number } = {}) 
   const [revision, setRevision] = useState(0);
   const [queue, setQueue] = useState<Queue>(null);
   const [loading, setLoading] = useState(true);
+  const defaultTierState = useDefaultProposalTier(refreshKey);
   const refresh = () => setRevision(value => value + 1);
 
   useEffect(() => {
@@ -157,6 +256,10 @@ export function EakbProposalsPane({ refreshKey }: { refreshKey?: number } = {}) 
       </button>
     </div>
     <ProposalList queue={queue} onReviewed={refresh} />
-    <CreateProposal onCreated={() => { setStatus('pending'); refresh(); }} />
+    <CreateProposal
+      defaultTier={defaultTierState.tier}
+      settingsLoaded={defaultTierState.loaded}
+      onCreated={() => { setStatus('pending'); refresh(); }}
+    />
   </div>;
 }

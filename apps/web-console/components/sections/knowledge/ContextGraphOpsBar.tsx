@@ -4,9 +4,11 @@ import { useState, type FormEvent, type ReactElement } from 'react';
 import { useI18n } from '@/lib/i18n';
 import type {
   ContextGraphAddNodeInput,
+  ContextGraphConflictEdge,
   ContextGraphKnowledgeBundle,
   ContextGraphNode,
   ContextGraphNodeKind,
+  ContextGraphTimelineQueryInput,
   EakbDistillResult,
 } from '@/lib/stage-a-bridge-types';
 import {
@@ -30,6 +32,7 @@ export type ContextGraphBusyAction =
 
 export interface ContextGraphOpsBarProps {
   busyAction: ContextGraphBusyAction;
+  conflictEdges?: readonly ContextGraphConflictEdge[];
   winnerNodeId: string;
   loserNodeId: string;
   onWinnerChange: (value: string) => void;
@@ -44,12 +47,19 @@ export interface ContextGraphOpsBarProps {
   distillMessage: string | null;
   distillIsError?: boolean;
   onAddNode: (input: ContextGraphAddNodeInput) => Promise<boolean>;
-  onQueryTimeline: (input: { asOfValidTime?: string; resourceKey?: string }) => Promise<void>;
+  onQueryTimeline: (input: ContextGraphTimelineQueryInput) => Promise<void>;
   onResolveConflict: (winnerNodeId: string, loserNodeId: string) => Promise<boolean>;
   onFork: (name?: string) => Promise<boolean>;
   onMerge: (sourceGraphId: string) => Promise<void>;
   onExportBundle: () => Promise<void>;
   onDistillBundle: (input: { corpusId?: string; title?: string; targetDocId?: string }) => Promise<void>;
+}
+
+const EMPTY_CONFLICTS: readonly ContextGraphConflictEdge[] = [];
+
+function trimOptional(value?: string): string | undefined {
+  const trimmed = value ? value.trim() : '';
+  return trimmed || undefined;
 }
 
 export function buildAddNodePayload(
@@ -65,13 +75,16 @@ export function buildAddNodePayload(
 
 export function buildTimelineQueryPayload(
   asOfValidTime: string,
-  resourceKey: string,
-): { asOfValidTime?: string; resourceKey?: string } {
-  const payload: { asOfValidTime?: string; resourceKey?: string } = {};
-  const trimmedValid = asOfValidTime.trim();
-  if (trimmedValid) payload.asOfValidTime = trimmedValid;
-  const trimmedKey = resourceKey.trim();
-  if (trimmedKey) payload.resourceKey = trimmedKey;
+  asOfRecordedTime = '',
+  resourceKey = '',
+): ContextGraphTimelineQueryInput {
+  const payload: ContextGraphTimelineQueryInput = {};
+  const valid = trimOptional(asOfValidTime);
+  if (valid) payload.asOfValidTime = valid;
+  const recorded = trimOptional(asOfRecordedTime);
+  if (recorded) payload.asOfRecordedTime = recorded;
+  const key = trimOptional(resourceKey);
+  if (key) payload.resourceKey = key;
   return payload;
 }
 
@@ -245,16 +258,17 @@ function TimelineSection({
 }: {
   busy: boolean;
   timelineEntries: readonly ContextGraphNode[] | null;
-  onQueryTimeline: (input: { asOfValidTime?: string; resourceKey?: string }) => Promise<void>;
+  onQueryTimeline: (input: ContextGraphTimelineQueryInput) => Promise<void>;
   t: TranslateFn;
 }): ReactElement {
   const [asOfValidTime, setAsOfValidTime] = useState('');
+  const [asOfRecordedTime, setAsOfRecordedTime] = useState('');
   const [resourceKey, setResourceKey] = useState('');
 
   function handleSubmit(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
     if (busy) return;
-    void onQueryTimeline(buildTimelineQueryPayload(asOfValidTime, resourceKey));
+    void onQueryTimeline(buildTimelineQueryPayload(asOfValidTime, asOfRecordedTime, resourceKey));
   }
 
   return (
@@ -272,6 +286,16 @@ function TimelineSection({
           disabled={busy}
           onChange={(event) => setAsOfValidTime(event.target.value)}
           placeholder={t('stageABridge.cg.timelineValidPlaceholder')}
+        />
+        <input
+          type="text"
+          className={styles.inputGrow}
+          data-cg-input="timeline-recorded"
+          aria-label={t('stageABridge.cg.timelineRecordedPlaceholder')}
+          value={asOfRecordedTime}
+          disabled={busy}
+          onChange={(event) => setAsOfRecordedTime(event.target.value)}
+          placeholder={t('stageABridge.cg.timelineRecordedPlaceholder')}
         />
         <input
           type="text"
@@ -307,8 +331,126 @@ function TimelineSection({
   );
 }
 
+function conflictPairId(edge: ContextGraphConflictEdge): string {
+  return `${edge.sourceId}::${edge.targetId}`;
+}
+
+function conflictPillClass(active: boolean): string {
+  return active ? [styles.pill, styles.pillActive].join(' ') : styles.pill;
+}
+
+function isPairSelected(
+  winnerNodeId: string,
+  loserNodeId: string,
+  expectedWinner: string,
+  expectedLoser: string,
+): boolean {
+  return winnerNodeId === expectedWinner && loserNodeId === expectedLoser;
+}
+
+function ConflictPairRow({
+  edge,
+  busy,
+  winnerNodeId,
+  loserNodeId,
+  onPickPair,
+  t,
+}: {
+  edge: ContextGraphConflictEdge;
+  busy: boolean;
+  winnerNodeId: string;
+  loserNodeId: string;
+  onPickPair: (winnerId: string, loserId: string) => void;
+  t: TranslateFn;
+}): ReactElement {
+  const keepSourceActive = isPairSelected(winnerNodeId, loserNodeId, edge.sourceId, edge.targetId);
+  const keepTargetActive = isPairSelected(winnerNodeId, loserNodeId, edge.targetId, edge.sourceId);
+  return (
+    <li className={styles.itemRow} data-cg-conflict-pair={conflictPairId(edge)}>
+      <span className={styles.itemMeta}>
+        <span className={[styles.badge, styles.badgeDanger].join(' ')}>
+          {t('stageABridge.cg.statusConflicted')}
+        </span>
+        <code className={styles.codeText}>
+          {t('stageABridge.cg.conflictPairLabel', {
+            source: edge.sourceId,
+            target: edge.targetId,
+          })}
+        </code>
+      </span>
+      <div className={styles.filterRow}>
+        <button
+          type="button"
+          className={conflictPillClass(keepSourceActive)}
+          data-cg-pick-conflict="source"
+          aria-pressed={keepSourceActive}
+          disabled={busy}
+          onClick={() => onPickPair(edge.sourceId, edge.targetId)}
+        >
+          {t('stageABridge.cg.keepNodeButton', { id: edge.sourceId })}
+        </button>
+        <button
+          type="button"
+          className={conflictPillClass(keepTargetActive)}
+          data-cg-pick-conflict="target"
+          aria-pressed={keepTargetActive}
+          disabled={busy}
+          onClick={() => onPickPair(edge.targetId, edge.sourceId)}
+        >
+          {t('stageABridge.cg.keepNodeButton', { id: edge.targetId })}
+        </button>
+      </div>
+    </li>
+  );
+}
+
+function ConflictPairList({
+  conflictEdges,
+  busy,
+  winnerNodeId,
+  loserNodeId,
+  onPickPair,
+  t,
+}: {
+  conflictEdges: readonly ContextGraphConflictEdge[];
+  busy: boolean;
+  winnerNodeId: string;
+  loserNodeId: string;
+  onPickPair: (winnerId: string, loserId: string) => void;
+  t: TranslateFn;
+}): ReactElement {
+  if (conflictEdges.length === 0) {
+    return (
+      <p className={styles.statusNote} data-cg-conflicts-empty="true">
+        {t('stageABridge.cg.noActiveConflicts')}
+      </p>
+    );
+  }
+  return (
+    <div className={styles.formStack} data-cg-conflict-pairs="true">
+      <p className={styles.panelDesc}>
+        {t('stageABridge.cg.activeConflictsTitle', { count: conflictEdges.length })}
+      </p>
+      <ul className={styles.itemList}>
+        {conflictEdges.map((edge) => (
+          <ConflictPairRow
+            key={edge.id ?? conflictPairId(edge)}
+            edge={edge}
+            busy={busy}
+            winnerNodeId={winnerNodeId}
+            loserNodeId={loserNodeId}
+            onPickPair={onPickPair}
+            t={t}
+          />
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function ConflictSection({
   busy,
+  conflictEdges,
   winnerNodeId,
   loserNodeId,
   onWinnerChange,
@@ -318,6 +460,7 @@ function ConflictSection({
   t,
 }: {
   busy: boolean;
+  conflictEdges: readonly ContextGraphConflictEdge[];
   winnerNodeId: string;
   loserNodeId: string;
   onWinnerChange: (value: string) => void;
@@ -326,6 +469,11 @@ function ConflictSection({
   onResolveConflict: (winnerNodeId: string, loserNodeId: string) => Promise<boolean>;
   t: TranslateFn;
 }): ReactElement {
+  function handlePickPair(nextWinner: string, nextLoser: string): void {
+    onWinnerChange(nextWinner);
+    onLoserChange(nextLoser);
+  }
+
   function handleSubmit(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
     if (!canResolveConflict(winnerNodeId, loserNodeId, busy)) return;
@@ -337,6 +485,14 @@ function ConflictSection({
       <div className={styles.panelHead}>
         <h4 className={styles.panelTitle}>{t('stageABridge.cg.conflictTitle')}</h4>
       </div>
+      <ConflictPairList
+        conflictEdges={conflictEdges}
+        busy={busy}
+        winnerNodeId={winnerNodeId}
+        loserNodeId={loserNodeId}
+        onPickPair={handlePickPair}
+        t={t}
+      />
       <form className={styles.formStack} data-cg-form="conflict" onSubmit={handleSubmit}>
         <input
           type="text"
@@ -603,6 +759,7 @@ export function ContextGraphOpsBar(props: ContextGraphOpsBarProps): ReactElement
       <div className={styles.sectionGrid}>
         <ConflictSection
           busy={busy}
+          conflictEdges={props.conflictEdges ?? EMPTY_CONFLICTS}
           winnerNodeId={props.winnerNodeId}
           loserNodeId={props.loserNodeId}
           onWinnerChange={props.onWinnerChange}

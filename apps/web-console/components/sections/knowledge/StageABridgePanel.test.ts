@@ -11,18 +11,22 @@ import { zh } from '../../../lib/i18n/messages/zh/index.ts';
 import { translate } from '../../../lib/i18n/t.ts';
 import {
   buildThreeSystemHealthSummary,
+  filterActiveConflictEdges,
   filterChannelsByKind,
   filterProposalsByStatus,
   isL0ConflictResponse,
   listConflictedNodes,
+  normalizeConflictEdges,
 } from '../../../lib/stage-a-bridge.ts';
 import type {
   ContextGraphAddNodeInput,
   ContextGraphAddNodeResult,
+  ContextGraphConflictEdge,
   ContextGraphForkResult,
   ContextGraphKnowledgeBundle,
   ContextGraphMergeResult,
   ContextGraphNode,
+  ContextGraphNodeStatus,
   ContextGraphNodesResult,
   ContextGraphResolveConflictResult,
   ContextGraphTimelineResult,
@@ -31,9 +35,13 @@ import type {
   EakbKnowledgeProposal,
   EakbReviewResult,
   EakbSearchResponse,
+  EakbSettings,
+  EakbWritableAuthorityTier,
   ImChannelKind,
   ImChannelRecord,
   ImCreateChannelInput,
+  ImCreateParticipantInput,
+  ImEventPage,
   ImEventRecord,
   ImPostEventInput,
   ImSharedMemoryRecord,
@@ -198,6 +206,16 @@ function sampleEakbHealth(overrides: Partial<EakbHealthStatus> = {}): EakbHealth
   };
 }
 
+function sampleEakbSettings(overrides: Partial<EakbSettings> = {}): EakbSettings {
+  return {
+    enabled: true,
+    defaultCorpusId: '',
+    timeoutMs: 3000,
+    defaultAuthorityTier: 'l1_verified_agent',
+    ...overrides,
+  };
+}
+
 function sampleNode(overrides: Partial<ContextGraphNode> = {}): ContextGraphNode {
   return {
     id: 'node-rollout-1',
@@ -207,6 +225,20 @@ function sampleNode(overrides: Partial<ContextGraphNode> = {}): ContextGraphNode
     version: 1,
     resourceKey: 'policy:rollout',
     validFrom: NOW,
+    ...overrides,
+  };
+}
+
+function sampleConflictEdge(
+  overrides: Partial<ContextGraphConflictEdge> = {},
+): ContextGraphConflictEdge {
+  return {
+    id: 'edge-conflict-1',
+    graphId: 'cg_release_v2',
+    sourceId: 'node-rollout-1',
+    targetId: 'node-rollout-2',
+    kind: 'conflicts_with',
+    createdAt: NOW,
     ...overrides,
   };
 }
@@ -600,14 +632,94 @@ function createHookRuntime(options: { strictMode?: boolean } = {}) {
 
 // ---- Bridge mock wired with REAL view-model helpers ----
 
+const DAEMON_NODE_STATUSES = new Set<ContextGraphNodeStatus>(['active', 'superseded', 'retracted']);
+
+function toDaemonNode(node: ContextGraphNode): ContextGraphNode {
+  if (!DAEMON_NODE_STATUSES.has(node.status as ContextGraphNodeStatus)) {
+    throw new Error(
+      `Invalid daemon ContextGraphNode status "${node.status}"; expected active|superseded|retracted`,
+    );
+  }
+  return { ...node };
+}
+
+function cloneGraphNodes(nodes?: readonly ContextGraphNode[]): ContextGraphNode[] {
+  return (nodes ?? []).map(toDaemonNode);
+}
+
+function cloneGraphConflicts(
+  edges: readonly ContextGraphConflictEdge[] | undefined,
+  nodes: readonly ContextGraphNode[],
+): ContextGraphConflictEdge[] {
+  return filterActiveConflictEdges(normalizeConflictEdges(edges ?? []), nodes);
+}
+
+function normalizeFloorSeq(afterSeq?: number): number {
+  if (typeof afterSeq !== 'number' || !Number.isFinite(afterSeq) || afterSeq <= 0) return 0;
+  return Math.floor(afterSeq);
+}
+
+function pageFromEvents(matched: ImEventRecord[], afterSeq?: number): ImEventPage {
+  const floor = normalizeFloorSeq(afterSeq);
+  const nextSeq = Math.max(floor, ...matched.map((item) => item.seq));
+  return { events: matched, nextSeq, hasMore: false };
+}
+
+function cloneParticipantEntry(
+  entry: string | ImCreateParticipantInput,
+): string | ImCreateParticipantInput {
+  return typeof entry === 'string' ? entry : { ...entry };
+}
+
+function cloneParticipants(
+  entries?: readonly (string | ImCreateParticipantInput)[],
+): Array<string | ImCreateParticipantInput> | undefined {
+  return entries ? entries.map(cloneParticipantEntry) : undefined;
+}
+
+function cloneCreateChannelInput(input: ImCreateChannelInput): ImCreateChannelInput {
+  const copy: ImCreateChannelInput = { kind: input.kind, title: input.title };
+  if (input.spaceId !== undefined) copy.spaceId = input.spaceId;
+  if (input.parentChannelId !== undefined) copy.parentChannelId = input.parentChannelId;
+  const participants = cloneParticipants(input.participantIds);
+  if (participants !== undefined) copy.participantIds = participants;
+  return copy;
+}
+
+function buildCreatedChannel(
+  id: string,
+  graphIndex: number,
+  input: ImCreateChannelInput,
+): ImChannelRecord {
+  const participants = cloneParticipants(input.participantIds);
+  const extra: Partial<ImChannelRecord> = {};
+  if (input.spaceId) extra.spaceId = input.spaceId;
+  if (input.parentChannelId) extra.parentChannelId = input.parentChannelId;
+  if (participants && participants.length > 0) extra.metadata = { participantIds: participants };
+  return sampleChannel({
+    id,
+    kind: input.kind as ImChannelKind,
+    title: input.title,
+    contextGraphId: `cg_${graphIndex}`,
+    ...extra,
+  });
+}
+
 interface BridgeOverrides {
   fetchImChannels?: () => Promise<ImChannelRecord[]>;
   fetchImTriage?: () => Promise<ImTriageItem[]>;
+  createImChannel?: (input: ImCreateChannelInput) => Promise<ImChannelRecord>;
   fetchContextGraphHealth?: () => Promise<ContextGraphHealthStatus>;
   fetchEakbHealth?: () => Promise<EakbHealthStatus>;
+  fetchEakbSettings?: () => Promise<EakbSettings>;
+  fetchImEventsPage?: (channelId: string, afterSeq?: number) => Promise<ImEventPage>;
   fetchImEvents?: (channelId: string, afterSeq?: number) => Promise<ImEventRecord[]>;
   fetchImMemories?: (channelId: string) => Promise<ImSharedMemoryRecord[]>;
   fetchContextGraphNodes?: (graphId: string) => Promise<ContextGraphNodesResult>;
+  mergeContextGraphApi?: (
+    targetGraphId: string,
+    sourceGraphId: string,
+  ) => Promise<ContextGraphMergeResult>;
   exportContextGraphBundleApi?: (graphId: string) => Promise<ContextGraphKnowledgeBundle>;
   distillBundleToEakbApi?: (input: {
     bundle: ContextGraphKnowledgeBundle;
@@ -624,9 +736,15 @@ interface BridgeSeed {
   triage?: ImTriageItem[];
   cgHealth?: ContextGraphHealthStatus;
   eakbHealth?: EakbHealthStatus;
+  eakbSettings?: Partial<EakbSettings>;
   events?: ImEventRecord[];
   memories?: ImSharedMemoryRecord[];
   nodesByGraph?: Record<string, ContextGraphNode[]>;
+  conflictsByGraph?: Record<string, ContextGraphConflictEdge[]>;
+  mergeByGraph?: Record<
+    string,
+    { addedNodes?: ContextGraphNode[]; conflicts?: ContextGraphConflictEdge[] }
+  >;
   bundleByGraph?: Record<string, ContextGraphKnowledgeBundle>;
   proposals?: EakbKnowledgeProposal[];
 }
@@ -637,17 +755,23 @@ function createBridgeMock(seed: BridgeSeed = {}, overrides: BridgeOverrides = {}
   const events = [...(seed.events ?? [])];
   const memories = [...(seed.memories ?? [])];
   const proposals = [...(seed.proposals ?? [])];
+  const participantsByChannel = new Map<string, Array<string | ImCreateParticipantInput>>();
   const cgHealth = seed.cgHealth ?? sampleCgHealth();
   const eakbHealth = seed.eakbHealth ?? sampleEakbHealth();
+  const eakbSettings = sampleEakbSettings(seed.eakbSettings);
 
   const calls: Record<string, unknown[][]> = {
     fetchImChannels: [],
     fetchImTriage: [],
+    createImChannel: [],
     fetchContextGraphHealth: [],
     fetchEakbHealth: [],
+    fetchEakbSettings: [],
+    fetchImEventsPage: [],
     fetchImEvents: [],
     fetchImMemories: [],
     fetchContextGraphNodes: [],
+    mergeContextGraphApi: [],
     exportContextGraphBundleApi: [],
     distillBundleToEakbApi: [],
     fetchEakbProposals: [],
@@ -662,6 +786,8 @@ function createBridgeMock(seed: BridgeSeed = {}, overrides: BridgeOverrides = {}
     buildThreeSystemHealthSummary,
     filterChannelsByKind,
     filterProposalsByStatus,
+    filterActiveConflictEdges,
+    normalizeConflictEdges,
     listConflictedNodes,
     isL0ConflictResponse,
 
@@ -685,16 +811,23 @@ function createBridgeMock(seed: BridgeSeed = {}, overrides: BridgeOverrides = {}
       if (overrides.fetchEakbHealth) return overrides.fetchEakbHealth();
       return { ...eakbHealth };
     },
+    async fetchEakbSettings(): Promise<EakbSettings> {
+      record('fetchEakbSettings', []);
+      if (overrides.fetchEakbSettings) return overrides.fetchEakbSettings();
+      return { ...eakbSettings };
+    },
     async createImChannel(input: ImCreateChannelInput): Promise<ImChannelRecord> {
-      const created = sampleChannel({
-        id: `ch-${channels.length + 1}`,
-        kind: input.kind as ImChannelKind,
-        title: input.title,
-        spaceId: input.spaceId,
-        contextGraphId: `cg_${channels.length + 1}`,
-      });
+      const recorded = cloneCreateChannelInput(input);
+      record('createImChannel', [recorded]);
+      if (overrides.createImChannel) return overrides.createImChannel(recorded);
+      const nextNum = channels.length + 1;
+      const created = buildCreatedChannel(`ch-${nextNum}`, nextNum, recorded);
+      if (recorded.participantIds) participantsByChannel.set(created.id, recorded.participantIds);
       channels.push(created);
-      return { ...created };
+      return {
+        ...created,
+        ...(created.metadata ? { metadata: { ...created.metadata } } : {}),
+      };
     },
     async updateImChannelStatus(id: string, topicStatus: ImTopicStatus): Promise<ImChannelRecord> {
       const idx = channels.findIndex((item) => item.id === id);
@@ -702,10 +835,23 @@ function createBridgeMock(seed: BridgeSeed = {}, overrides: BridgeOverrides = {}
       channels[idx] = updated;
       return updated;
     },
+    async fetchImEventsPage(channelId: string, afterSeq?: number): Promise<ImEventPage> {
+      record('fetchImEventsPage', [channelId, afterSeq]);
+      if (overrides.fetchImEventsPage) return overrides.fetchImEventsPage(channelId, afterSeq);
+      const floor = normalizeFloorSeq(afterSeq);
+      const matched = overrides.fetchImEvents
+        ? await overrides.fetchImEvents(channelId, afterSeq)
+        : events.filter((item) => item.channelId === channelId && item.seq > floor);
+      return pageFromEvents(matched, floor);
+    },
     async fetchImEvents(channelId: string, afterSeq?: number): Promise<ImEventRecord[]> {
       record('fetchImEvents', [channelId, afterSeq]);
       if (overrides.fetchImEvents) return overrides.fetchImEvents(channelId, afterSeq);
-      return events.filter((item) => item.channelId === channelId && item.seq > (afterSeq ?? 0));
+      if (overrides.fetchImEventsPage) {
+        return (await overrides.fetchImEventsPage(channelId, afterSeq)).events;
+      }
+      const floor = normalizeFloorSeq(afterSeq);
+      return events.filter((item) => item.channelId === channelId && item.seq > floor);
     },
     async postImEvent(
       channelId: string,
@@ -746,8 +892,9 @@ function createBridgeMock(seed: BridgeSeed = {}, overrides: BridgeOverrides = {}
     async fetchContextGraphNodes(graphId: string): Promise<ContextGraphNodesResult> {
       record('fetchContextGraphNodes', [graphId]);
       if (overrides.fetchContextGraphNodes) return overrides.fetchContextGraphNodes(graphId);
-      const nodes = seed.nodesByGraph?.[graphId] ?? [];
-      return { applied: true, graphId, nodes: nodes.map((item) => ({ ...item })) };
+      const nodes = cloneGraphNodes(seed.nodesByGraph?.[graphId]);
+      const conflicts = cloneGraphConflicts(seed.conflictsByGraph?.[graphId], nodes);
+      return { applied: true, graphId, nodes, conflicts };
     },
     async addContextGraphNodeApi(
       graphId: string,
@@ -757,7 +904,7 @@ function createBridgeMock(seed: BridgeSeed = {}, overrides: BridgeOverrides = {}
       return { applied: true, graphId, node };
     },
     async queryContextGraphTimelineApi(graphId: string): Promise<ContextGraphTimelineResult> {
-      return { applied: true, graphId, entries: seed.nodesByGraph?.[graphId] ?? [] };
+      return { applied: true, graphId, entries: cloneGraphNodes(seed.nodesByGraph?.[graphId]) };
     },
     async resolveContextGraphConflictApi(
       graphId: string,
@@ -771,7 +918,17 @@ function createBridgeMock(seed: BridgeSeed = {}, overrides: BridgeOverrides = {}
       targetGraphId: string,
       sourceGraphId: string,
     ): Promise<ContextGraphMergeResult> {
-      return { applied: true, targetGraphId, sourceGraphId, addedNodes: [], conflicts: [] };
+      record('mergeContextGraphApi', [targetGraphId, sourceGraphId]);
+      if (overrides.mergeContextGraphApi) {
+        return overrides.mergeContextGraphApi(targetGraphId, sourceGraphId);
+      }
+      const seeded =
+        seed.mergeByGraph?.[`${targetGraphId}<-${sourceGraphId}`] ??
+        seed.mergeByGraph?.[sourceGraphId];
+      const addedNodes = cloneGraphNodes(seeded?.addedNodes);
+      const allNodes = [...cloneGraphNodes(seed.nodesByGraph?.[targetGraphId]), ...addedNodes];
+      const conflicts = cloneGraphConflicts(seeded?.conflicts, allNodes);
+      return { applied: true, targetGraphId, sourceGraphId, addedNodes, conflicts };
     },
     async exportContextGraphBundleApi(graphId: string): Promise<ContextGraphKnowledgeBundle> {
       record('exportContextGraphBundleApi', [graphId]);
@@ -812,10 +969,11 @@ function createBridgeMock(seed: BridgeSeed = {}, overrides: BridgeOverrides = {}
       title: string;
       content: string;
       target_doc_id?: string;
-      authority_tier: 'l1_verified_agent' | 'l2_agent_draft';
+      authority_tier?: EakbWritableAuthorityTier;
     }): Promise<{ proposal: EakbKnowledgeProposal; deduped: boolean }> {
       const created = sampleProposal({
         ...input,
+        authority_tier: input.authority_tier ?? eakbSettings.defaultAuthorityTier,
         proposal_id: `pr-manual-${proposals.length + 1}`,
         status: 'pending',
       });
@@ -830,7 +988,7 @@ function createBridgeMock(seed: BridgeSeed = {}, overrides: BridgeOverrides = {}
     },
   };
 
-  return { api, calls, overrides, proposals };
+  return { api, calls, overrides, proposals, participantsByChannel };
 }
 
 // ---- Spy child panes for isolated shell mode ----
@@ -1548,6 +1706,26 @@ test('summarizeHealthState maps loading, ok, warn, err and refresh-while-loaded 
   });
   assert.equal(unconfigured.contextGraph.level, 'warn');
   assert.equal(unconfigured.eakb.level, 'warn');
+  assert.equal(unconfigured.eakb.disabled, undefined);
+
+  // Disabled EAKB (even when configured & reachable) -> warn with disabled: true
+  const disabledEakb = summarizeHealthState({
+    channels: [ch],
+    triage: [],
+    cgHealth: cgOk,
+    eakbHealth: sampleEakbHealth({ enabled: false, reachable: true }),
+    imFailed: false,
+    loaded: true,
+    busy: false,
+  });
+  assert.deepEqual(disabledEakb.eakb, {
+    level: 'warn',
+    host: 'eakb.internal.test',
+    latencyMs: 34,
+    disabled: true,
+  });
+  assert.equal(disabledEakb.im.level, 'ok');
+  assert.equal(disabledEakb.contextGraph.level, 'ok');
 
   // Offline remote service -> err with error text
   const offline = summarizeHealthState({
@@ -1629,6 +1807,33 @@ test('health strip transitions from loading to online, triage warn, unconfigured
   assert.equal(cardState(warnApp.tree, 'cg').level, 'warn');
   assert.ok(cardState(warnApp.tree, 'cg').text.includes(warnApp.t('stageABridge.health.unconfigured')));
   assert.equal(cardState(warnApp.tree, 'eakb').level, 'warn');
+
+  // Disabled EAKB (enabled: false even if reachable: true) -> warn + disabled copy (NOT online/reachable)
+  for (const messages of [en, zh] as const) {
+    const disabledEakbApp = mountPanel({
+      mode: 'isolated',
+      messages,
+      seed: {
+        channels: [sampleChannel()],
+        cgHealth: sampleCgHealth(),
+        eakbHealth: sampleEakbHealth({ enabled: false, reachable: true }),
+      },
+    });
+    t.after(() => disabledEakbApp.unmount());
+    await disabledEakbApp.settle();
+
+    assert.equal(cardState(disabledEakbApp.tree, 'im').level, 'ok');
+    assert.equal(cardState(disabledEakbApp.tree, 'cg').level, 'ok');
+    const eakbCard = cardState(disabledEakbApp.tree, 'eakb');
+    assert.equal(eakbCard.level, 'warn');
+    assert.ok(eakbCard.text.includes(disabledEakbApp.t('stageABridge.health.disabled')));
+    assert.ok(!eakbCard.text.includes(disabledEakbApp.t('stageABridge.health.unconfigured')));
+    assert.ok(!eakbCard.text.includes('eakb.internal.test'));
+    assert.doesNotMatch(eakbCard.html, /Reachable|已连通|34 ms|undefined|null/);
+    if (messages === en) {
+      assert.doesNotMatch(eakbCard.html, CJK_RE);
+    }
+  }
 
   // Independent IM channels failure does not degrade CG or EAKB
   const imChannelsErrApp = mountPanel({
@@ -2552,6 +2757,9 @@ test('full 3-pane integration executes IM -> Context Graph -> Distill -> EAKB cl
   assert.equal(hostProps(badgeSpans[0]!).title, 'Release v2 rollout');
   assert.equal(hostProps(badgeSpans[1]!).title, 'Graph: cg_release_v2');
   assert.ok(app.html().includes('Agreed on 15m canary bake before full rollout.'));
+  assert.ok(app.bridge.calls.fetchImEventsPage!.length >= 1, 'ImChannelDetail must call fetchImEventsPage');
+  assert.deepEqual(app.bridge.calls.fetchImEventsPage![0], ['ch-release', 0]);
+  assert.equal(app.bridge.calls.fetchImEvents!.length, 0, 'ImChannelDetail must not fall back to fetchImEvents');
 
   // Switch to Context Graph tab -> IM poll timers cleaned up, real ContextGraphV03Pane loads nodes
   await app.clickTestId('stage-a-tab-context-graph');
@@ -2578,6 +2786,7 @@ test('full 3-pane integration executes IM -> Context Graph -> Distill -> EAKB cl
   await app.clickTestId('stage-a-tab-eakb');
   assertTabAria(app.tree, 'eakb');
   assert.equal(app.bridge.calls.fetchEakbProposals!.length, 1);
+  assert.equal(app.bridge.calls.fetchEakbSettings!.length, 1);
   assert.ok(app.html().includes('Baseline rollout checklist'));
   assert.ok(app.html().includes('Distilled rollout policy'));
   assert.ok(app.html().includes('pr-distill-2'));
@@ -2585,6 +2794,7 @@ test('full 3-pane integration executes IM -> Context Graph -> Distill -> EAKB cl
   // Clicking global health refresh while on EAKB re-probes health AND triggers EAKB re-fetch
   await app.clickTestId('health-refresh');
   assert.equal(app.bridge.calls.fetchEakbProposals!.length, 2);
+  assert.equal(app.bridge.calls.fetchEakbSettings!.length, 2);
   assert.equal(app.bridge.calls.fetchEakbHealth!.length, 2);
 
   // Switch back to IM -> channel selection remains active and both IM poll timers resume
@@ -2723,4 +2933,136 @@ test('renders zh and en with zero leaked i18n keys, zero hardcoded CJK, and stri
     }
     app.unmount();
   }
+});
+
+test('bridge mock and integration panes exercise real conflict edges, paged events, EAKB settings, and thread/participant channel creation [AC:stage-a-web-console-ui#AC-2] [AC:stage-a-web-console-ui#AC-3] [AC:stage-a-web-console-ui#AC-4]', async (t) => {
+  // 1. Real conflict helpers exported alongside fetchImEventsPage, fetchEakbSettings, createImChannel, and daemon CG contracts
+  const mock = createBridgeMock({
+    events: [
+      sampleEvent({ id: 'ev-1', seq: 1, body: 'First' }),
+      sampleEvent({ id: 'ev-2', seq: 2, body: 'Second' }),
+    ],
+    nodesByGraph: {
+      cg_target: [
+        sampleNode({ id: 'n-active-1', status: 'active' }),
+        sampleNode({ id: 'n-superseded', status: 'superseded' }),
+      ],
+    },
+    conflictsByGraph: {
+      cg_target: [
+        sampleConflictEdge({ id: 'e-live', sourceId: 'n-active-1', targetId: 'n-active-2' }),
+        sampleConflictEdge({ id: 'e-stale', sourceId: 'n-active-1', targetId: 'n-superseded' }),
+      ],
+    },
+    mergeByGraph: {
+      cg_fork: {
+        addedNodes: [sampleNode({ id: 'n-active-2', status: 'active' })],
+        conflicts: [sampleConflictEdge({ id: 'e-merge', sourceId: 'n-active-1', targetId: 'n-active-2' })],
+      },
+    },
+  });
+
+  assert.equal(mock.api.filterActiveConflictEdges, filterActiveConflictEdges);
+  assert.equal(mock.api.normalizeConflictEdges, normalizeConflictEdges);
+  assert.equal(mock.api.listConflictedNodes, listConflictedNodes);
+
+  assert.deepEqual(await mock.api.fetchEakbSettings(), {
+    enabled: true,
+    defaultCorpusId: '',
+    timeoutMs: 3000,
+    defaultAuthorityTier: 'l1_verified_agent',
+  });
+
+  const page1 = await mock.api.fetchImEventsPage('ch-release', 0);
+  assert.deepEqual(
+    { ids: page1.events.map((e) => e.id), nextSeq: page1.nextSeq, hasMore: page1.hasMore },
+    { ids: ['ev-1', 'ev-2'], nextSeq: 2, hasMore: false },
+  );
+  const page2 = await mock.api.fetchImEventsPage('ch-release', 1);
+  assert.deepEqual(
+    { ids: page2.events.map((e) => e.id), nextSeq: page2.nextSeq, hasMore: page2.hasMore },
+    { ids: ['ev-2'], nextSeq: 2, hasMore: false },
+  );
+  const flatEvents = await mock.api.fetchImEvents('ch-release', 1);
+  assert.deepEqual(flatEvents.map((e) => e.id), ['ev-2']);
+
+  const threadChannel = await mock.api.createImChannel({
+    kind: 'thread',
+    title: 'Canary follow-up',
+    parentChannelId: 'ch-release',
+    participantIds: ['alice', { id: 'bot-ops', kind: 'bot' }],
+  });
+  assert.equal(threadChannel.parentChannelId, 'ch-release');
+  assert.deepEqual(threadChannel.metadata?.participantIds, ['alice', { id: 'bot-ops', kind: 'bot' }]);
+  assert.deepEqual(mock.participantsByChannel.get(threadChannel.id), [
+    'alice',
+    { id: 'bot-ops', kind: 'bot' },
+  ]);
+
+  const nodesRes = await mock.api.fetchContextGraphNodes('cg_target');
+  assert.deepEqual(nodesRes.nodes.map((n) => n.status), ['active', 'superseded']);
+  assert.deepEqual(nodesRes.conflicts?.map((c) => c.id), ['e-live']);
+
+  const mergeRes = await mock.api.mergeContextGraphApi('cg_target', 'cg_fork');
+  assert.deepEqual(mergeRes.addedNodes?.map((n) => n.status), ['active']);
+  assert.deepEqual(mergeRes.conflicts?.map((c) => c.id), ['e-merge']);
+
+  const invalidMock = createBridgeMock({
+    nodesByGraph: {
+      cg_bad: [sampleNode({ id: 'n-bad', status: 'conflicted' })],
+    },
+  });
+  await assert.rejects(() => invalidMock.api.fetchContextGraphNodes('cg_bad'), /active\|superseded\|retracted/);
+
+  // 2. Real ContextGraphV03Pane + EakbProposalsPane integration with conflicts edges & configurable EAKB settings
+  const app = mountPanel({
+    mode: 'integration',
+    seed: {
+      channels: [sampleChannel()],
+      events: [sampleEvent()],
+      eakbSettings: { defaultAuthorityTier: 'l2_agent_draft', defaultCorpusId: 'ops-kb' },
+      nodesByGraph: {
+        cg_release_v2: [
+          sampleNode({ id: 'node-a', status: 'active', content: 'Require 15m canary bake.' }),
+          sampleNode({ id: 'node-b', status: 'active', content: 'Skip canary bake on hotfix.' }),
+          sampleNode({ id: 'node-old', status: 'superseded', content: 'Superseded baseline.' }),
+        ],
+      },
+      conflictsByGraph: {
+        cg_release_v2: [
+          sampleConflictEdge({ id: 'edge-ab', sourceId: 'node-a', targetId: 'node-b' }),
+          sampleConflictEdge({ id: 'edge-old', sourceId: 'node-a', targetId: 'node-old' }),
+        ],
+      },
+    },
+  });
+  t.after(() => app.unmount());
+  await app.settle();
+
+  const channelBtn = findAll(
+    app.tree,
+    (el, p) => el.type === 'button' && p['aria-pressed'] !== undefined && textOf(el).includes('Release v2 rollout'),
+  )[0];
+  assert.ok(channelBtn);
+  await Promise.resolve(hostProps(channelBtn).onClick?.({ preventDefault() {}, stopPropagation() {} }));
+  app.render();
+  await app.settle();
+
+  await app.clickTestId('stage-a-tab-context-graph');
+  assert.ok(requireAttr(app.tree, 'data-cg-conflicted-count', '1'));
+  assert.equal(hostProps(requireAttr(app.tree, 'data-cg-node-id', 'node-a'))['data-cg-node-status'], 'active');
+  assert.equal(hostProps(requireAttr(app.tree, 'data-cg-node-id', 'node-b'))['data-cg-node-status'], 'active');
+  assert.equal(hostProps(requireAttr(app.tree, 'data-cg-node-id', 'node-old'))['data-cg-node-status'], 'superseded');
+  assert.equal(
+    findAll(app.tree, (_el, p) => p['data-cg-node-conflicted'] === 'true').length,
+    2,
+    'only active nodes connected by active conflict edges should show conflicted badges',
+  );
+  assert.doesNotMatch(app.html(), /data-cg-node-status="conflicted"/);
+
+  await app.clickTestId('stage-a-tab-eakb');
+  assert.equal(app.bridge.calls.fetchEakbSettings!.length, 1);
+  const tierSelect = findAll(app.tree, (el, p) => el.type === 'select' && p.name === 'authority_tier')[0];
+  assert.ok(tierSelect, 'expected EakbProposalsPane authority_tier select');
+  assert.equal(hostProps(tierSelect).value, 'l2_agent_draft');
 });

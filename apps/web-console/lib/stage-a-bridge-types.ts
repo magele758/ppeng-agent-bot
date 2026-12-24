@@ -110,6 +110,7 @@ export interface EakbDistillResult {
 
 export type ImChannelKind = 'dm' | 'group' | 'bbs_topic' | 'thread' | 'bot_link';
 export type ImTopicStatus = 'open' | 'resolved' | 'archived';
+export type ImParticipantKind = 'human' | 'bot' | 'agent' | 'external';
 export type ImEventKind =
   | 'text'
   | 'artifact_ref'
@@ -118,6 +119,11 @@ export type ImEventKind =
   | 'approval_request'
   | 'conflict_alert'
   | 'kb_pr_submitted';
+
+export interface ImCreateParticipantInput {
+  id: string;
+  kind?: ImParticipantKind;
+}
 
 export interface ImEvidenceRef {
   kind: 'eakb_span' | 'im_event' | 'file' | 'url';
@@ -180,6 +186,14 @@ export interface ImCreateChannelInput {
   kind: ImChannelKind;
   title: string;
   spaceId?: string;
+  parentChannelId?: string;
+  participantIds?: Array<string | ImCreateParticipantInput>;
+}
+
+export interface ImEventPage {
+  events: ImEventRecord[];
+  nextSeq: number;
+  hasMore: boolean;
 }
 
 export interface ImPostEventInput {
@@ -189,7 +203,7 @@ export interface ImPostEventInput {
 }
 
 export type ContextGraphNodeKind = 'fact' | 'decision' | 'hypothesis' | 'artifact' | 'task' | 'constraint' | 'summary';
-export type ContextGraphNodeStatus = 'active' | 'superseded' | 'archived' | 'conflicted';
+export type ContextGraphNodeStatus = 'active' | 'superseded' | 'retracted';
 export type ContextGraphAuthority = 'human_statement' | 'agent_proposal' | 'verified_fact' | 'system_record';
 
 export interface ContextGraphNode {
@@ -205,8 +219,26 @@ export interface ContextGraphNode {
   validFrom?: string;
   validTo?: string | null;
   recordedAt?: string;
+  invalidatedAt?: string | null;
   supersededBy?: string | null;
   evidenceRefs?: Array<{ kind: string; ref: string; digest?: string; label?: string }>;
+}
+
+export interface ContextGraphConflictEdge {
+  id?: string;
+  graphId?: string;
+  sourceId: string;
+  targetId: string;
+  kind?: string;
+  weight?: number;
+  metadata?: Record<string, unknown>;
+  createdAt?: string;
+}
+
+export interface ContextGraphTimelineQueryInput {
+  asOfValidTime?: string;
+  asOfRecordedTime?: string;
+  resourceKey?: string;
 }
 
 export interface ContextGraphKnowledgeBundleItem {
@@ -234,6 +266,7 @@ export interface ContextGraphNodesResult {
   applied: boolean;
   graphId: string;
   nodes: ContextGraphNode[];
+  conflicts?: ContextGraphConflictEdge[];
   fallbackReason?: string;
 }
 
@@ -283,7 +316,7 @@ export interface ContextGraphMergeResult {
   targetGraphId: string;
   sourceGraphId: string;
   addedNodes?: ContextGraphNode[];
-  conflicts?: unknown[];
+  conflicts?: ContextGraphConflictEdge[];
   fallbackReason?: string;
 }
 
@@ -291,6 +324,18 @@ export type SystemBadgeLevel = 'ok' | 'warn' | 'err' | 'loading';
 
 export interface ThreeSystemHealthSummary {
   im: { level: SystemBadgeLevel; channelCount: number; triageCount: number };
-  contextGraph: { level: SystemBadgeLevel; host: string | null; latencyMs: number | null; error?: string };
-  eakb: { level: SystemBadgeLevel; host: string | null; latencyMs: number | null; error?: string };
+  contextGraph: {
+    level: SystemBadgeLevel;
+    host: string | null;
+    latencyMs: number | null;
+    disabled?: boolean;
+    error?: string;
+  };
+  eakb: {
+    level: SystemBadgeLevel;
+    host: string | null;
+    latencyMs: number | null;
+    disabled?: boolean;
+    error?: string;
+  };
 }

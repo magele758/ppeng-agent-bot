@@ -1838,8 +1838,43 @@ export interface ListContextGraphNodesInput {
 }
 
 export type ContextGraphListNodesOutcome =
-  | { applied: true; graphId: string; nodes: ContextGraphNode[]; durationMs: number; fallbackReason?: undefined }
-  | { applied: false; fallbackReason: string; durationMs: number; graphId?: string; nodes?: undefined };
+  | {
+      applied: true;
+      graphId: string;
+      nodes: ContextGraphNode[];
+      conflicts?: ContextGraphEdge[];
+      durationMs: number;
+      fallbackReason?: undefined;
+    }
+  | {
+      applied: false;
+      fallbackReason: string;
+      durationMs: number;
+      graphId?: string;
+      nodes?: undefined;
+      conflicts?: undefined;
+    };
+
+export interface FetchContextGraphConflictEdgesOptions {
+  viewerScopes?: readonly string[];
+  signal?: AbortSignal;
+}
+
+export type ContextGraphConflictEdgesOutcome =
+  | {
+      applied: true;
+      graphId: string;
+      conflicts: ContextGraphEdge[];
+      durationMs: number;
+      fallbackReason?: undefined;
+    }
+  | {
+      applied: false;
+      graphId: string;
+      conflicts: ContextGraphEdge[];
+      fallbackReason: string;
+      durationMs: number;
+    };
 
 export interface ExpandContextGraphNodeInput {
   graphId: string;
@@ -2376,6 +2411,39 @@ export async function updateContextGraphNode(
   }
 }
 
+function unwrapGraphSnapshotPayload(body: Record<string, unknown>): Record<string, unknown> {
+  if (
+    Array.isArray(body.conflicts) ||
+    Array.isArray(body.edges) ||
+    Array.isArray(body.nodes) ||
+    isPlainObject(body.graph)
+  ) {
+    return body;
+  }
+  return plainObjectOrUndefined(body.data) ?? body;
+}
+
+function pickRawConflictEdges(body: Record<string, unknown>): unknown[] | undefined {
+  const snapshot = unwrapGraphSnapshotPayload(body);
+  const graph = plainObjectOrUndefined(snapshot.graph);
+  for (const candidate of [snapshot.conflicts, graph?.conflicts, snapshot.edges, graph?.edges]) {
+    if (Array.isArray(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+function parseConflictEdgesFromBody(
+  body: Record<string, unknown>,
+  fallbackGraphId: string,
+  token?: string
+): ContextGraphEdge[] | undefined {
+  const raw = pickRawConflictEdges(body);
+  if (!raw) return undefined;
+  return parseContextGraphEdgeArray(raw, fallbackGraphId, token).filter(
+    (edge) => edge.kind === 'conflicts_with'
+  );
+}
+
 export async function listContextGraphNodes(
   input: ListContextGraphNodesInput
 ): Promise<ContextGraphListNodesOutcome | null> {
@@ -2398,9 +2466,58 @@ export async function listContextGraphNodes(
     const rawNodes = response.body.nodes ?? plainObjectOrUndefined(response.body.data)?.nodes;
     const nodes = parseContextGraphNodeArray(rawNodes, graphId, config.token);
     if (!nodes) return { applied: false, graphId, fallbackReason: 'invalid_response', durationMs: elapsed() };
-    return { applied: true, graphId, nodes, durationMs: elapsed() };
+    const conflicts = parseConflictEdgesFromBody(response.body, graphId, config.token);
+    return {
+      applied: true,
+      graphId,
+      nodes,
+      ...(conflicts !== undefined ? { conflicts } : {}),
+      durationMs: elapsed()
+    };
   } catch {
     return { applied: false, graphId, fallbackReason: 'unexpected_error', durationMs: elapsed() };
+  }
+}
+
+export async function fetchContextGraphConflictEdges(
+  config: ResolvedContextGraphConfig | null | undefined,
+  graphId: string,
+  options: FetchContextGraphConflictEdgesOptions = {}
+): Promise<ContextGraphConflictEdgesOutcome | null> {
+  const cleanGraphId = trimOptionalNonEmpty(graphId);
+  if (!config || !cleanGraphId) return null;
+
+  const startedAt = Date.now();
+  const elapsed = (): number => Math.max(0, Date.now() - startedAt);
+  try {
+    const path = appendViewerScopesQuery(
+      `/v1/graphs/${encodeURIComponent(cleanGraphId)}`,
+      options.viewerScopes
+    );
+    const response = requireAcceptedJson(await getJson(config, path, options.signal));
+    if (!response.ok) {
+      const fallbackReason = response.statusCode === 404 ? 'graph_not_found' : response.reason;
+      return { applied: false, graphId: cleanGraphId, conflicts: [], fallbackReason, durationMs: elapsed() };
+    }
+    const conflicts = parseConflictEdgesFromBody(response.body, cleanGraphId, config.token);
+    if (!conflicts) {
+      return {
+        applied: false,
+        graphId: cleanGraphId,
+        conflicts: [],
+        fallbackReason: 'invalid_response',
+        durationMs: elapsed()
+      };
+    }
+    return { applied: true, graphId: cleanGraphId, conflicts, durationMs: elapsed() };
+  } catch {
+    return {
+      applied: false,
+      graphId: cleanGraphId,
+      conflicts: [],
+      fallbackReason: 'unexpected_error',
+      durationMs: elapsed()
+    };
   }
 }
 

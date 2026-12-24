@@ -4,9 +4,9 @@ import { createId, nowIso } from '../id.js';
 import { ensureImSchema } from './schema.js';
 import type {
   ImAuthorityTier, ImCausalEnvelope, ImChannelCreateInput, ImChannelKind, ImChannelRecord,
-  ImEventInput, ImEventKind, ImEventRecord, ImEventVisibility, ImEvidenceRef,
-  ImMutePolicy, ImParticipantKind, ImParticipantRecord, ImParticipantRole, ImPostEventResult,
-  ImProvenance, ImSharedMemoryInput, ImSharedMemoryRecord, ImTriageItem, ImTopicStatus
+  ImEventInput, ImEventKind, ImEventPage, ImEventRecord, ImEventVisibility, ImEvidenceRef,
+  ImListEventsOptions, ImMutePolicy, ImParticipantKind, ImParticipantRecord, ImParticipantRole,
+  ImPostEventResult, ImProvenance, ImSharedMemoryInput, ImSharedMemoryRecord, ImTriageItem, ImTopicStatus
 } from './types.js';
 
 type DbHost = { db: DatabaseSync };
@@ -285,6 +285,53 @@ function buildSharedMemoryRecord({ principalId, authorId, input, scopeId }: {
   };
 }
 
+interface NormalizedChannelParticipant {
+  id: string;
+  kind?: ImParticipantKind;
+  role?: ImParticipantRole;
+  aclScopes?: string[];
+  mutePolicy?: ImMutePolicy;
+}
+
+function normalizeParentChannelId(value: unknown): string {
+  if (value === undefined || value === null) return '';
+  if (typeof value !== 'string') throw new ValidationError('parentChannelId must be a string');
+  return value.trim();
+}
+
+function normalizeCreateParticipant(raw: unknown): NormalizedChannelParticipant {
+  if (typeof raw === 'string') return { id: cleanId(raw, 'participantId') };
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new ValidationError('participant entry must be a string or object');
+  }
+  const item = raw as {
+    id?: unknown;
+    participantId?: unknown;
+    kind?: ImParticipantKind;
+    participantKind?: ImParticipantKind;
+    role?: ImParticipantRole;
+    aclScopes?: string[];
+    mutePolicy?: ImMutePolicy;
+  };
+  return {
+    id: cleanId(item.id ?? item.participantId, 'participantId'),
+    kind: item.kind ?? item.participantKind,
+    role: item.role,
+    aclScopes: item.aclScopes,
+    mutePolicy: item.mutePolicy
+  };
+}
+
+function normalizeCreateParticipants(input: ImChannelCreateInput): NormalizedChannelParticipant[] {
+  if (input.participantIds !== undefined && !Array.isArray(input.participantIds)) {
+    throw new ValidationError('participantIds must be an array');
+  }
+  if (input.participants !== undefined && !Array.isArray(input.participants)) {
+    throw new ValidationError('participants must be an array');
+  }
+  return [...(input.participantIds ?? []), ...(input.participants ?? [])].map(normalizeCreateParticipant);
+}
+
 export class ImChannelService {
   readonly db: DatabaseSync;
   constructor(storeOrDb: DbHost | DatabaseSync) {
@@ -347,12 +394,14 @@ export class ImChannelService {
     const id = input.id?.trim() || createId('imch');
     const title = (input.title ?? kind).trim();
     if (!title) throw new ValidationError('channel title is required');
+    const parentChannelId = normalizeParentChannelId(input.parentChannelId);
+    if (parentChannelId) this.assertCanAccess(principalId, parentChannelId);
+    const participants = normalizeCreateParticipants(input);
     const now = nowIso();
-    const channel: ImChannelRecord = { id, kind, title, ...(input.spaceId ? { spaceId: input.spaceId } : {}), ...(input.parentChannelId ? { parentChannelId: input.parentChannelId } : {}), ownerId: principalId, topicStatus: input.topicStatus ?? 'open', ...(input.metadata ? { metadata: { ...input.metadata } } : { metadata: {} }), createdAt: now, updatedAt: now };
+    const channel: ImChannelRecord = { id, kind, title, ...(input.spaceId ? { spaceId: input.spaceId } : {}), ...(parentChannelId ? { parentChannelId } : {}), ownerId: principalId, topicStatus: input.topicStatus ?? 'open', ...(input.metadata ? { metadata: { ...input.metadata } } : { metadata: {} }), createdAt: now, updatedAt: now };
     this.db.prepare('INSERT INTO im_channels(id,kind,title,space_id,parent_channel_id,owner_id,topic_status,metadata_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)').run(channel.id, channel.kind, channel.title, channel.spaceId ?? null, channel.parentChannelId ?? null, channel.ownerId, channel.topicStatus, JSON.stringify(channel.metadata), now, now);
     this.db.prepare('INSERT INTO im_participants(channel_id,participant_id,participant_kind,membership_epoch,acl_scopes,role,active,last_read_seq,mute_policy,joined_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(id, principalId, 'human', 1, '[]', 'owner', 1, 0, 'all', now, now);
-    for (const raw of [...(input.participantIds ?? []), ...(input.participants ?? [])]) {
-      const item = typeof raw === 'string' ? { id: raw } : raw;
+    for (const item of participants) {
       if (item.id !== principalId) this.addParticipant(principalId, id, item.id, { kind: item.kind, role: item.role, aclScopes: item.aclScopes, mutePolicy: item.mutePolicy });
     }
     return channel;
@@ -452,19 +501,40 @@ export class ImChannelService {
     }
   }
 
-  listEvents(principalId: string, channelId: string, options: { afterSeq?: number; beforeSeq?: number; limit?: number; viewerParticipantId?: string } = {}): ImEventRecord[] {
+  listEventsPage(principalId: string, channelId: string, options: ImListEventsOptions = {}): ImEventPage {
     this.assertCanAccess(principalId, channelId);
-    if (options.viewerParticipantId) this.assertCanActAsParticipant(principalId, channelId, options.viewerParticipantId);
+    const viewerId = options.viewerParticipantId
+      ? this.assertCanActAsParticipant(principalId, channelId, options.viewerParticipantId).participantId
+      : undefined;
+    const channel = this.channel(channelId);
+    const afterSeq = Math.max(0, finiteInt(options.afterSeq, 0));
     const limit = Math.min(500, Math.max(1, finiteInt(options.limit, 100)));
     const clauses = ['channel_id=?', 'seq>?'];
-    const args: Array<string | number | null> = [channelId, options.afterSeq ?? 0];
-    if (options.beforeSeq !== undefined) {
+    const args: Array<string | number | null> = [channelId, afterSeq];
+    const beforeSeq = options.beforeSeq === undefined ? undefined : finiteInt(options.beforeSeq, 0);
+    if (beforeSeq !== undefined && beforeSeq > 0) {
       clauses.push('seq<?');
-      args.push(options.beforeSeq);
+      args.push(beforeSeq);
     }
-    args.push(limit);
+    if (channel.ownerId !== principalId) {
+      if (viewerId && viewerId !== principalId) {
+        clauses.push("(visibility <> 'private_receipt' OR sender_id IN (?, ?))");
+        args.push(principalId, viewerId);
+      } else {
+        clauses.push("(visibility <> 'private_receipt' OR sender_id = ?)");
+        args.push(principalId);
+      }
+    }
+    args.push(limit + 1);
     const rows = this.db.prepare(`SELECT * FROM im_events WHERE ${clauses.join(' AND ')} ORDER BY seq LIMIT ?`).all(...args) as Array<Record<string, unknown>>;
-    return rows.map(eventRow).filter((event) => event.visibility !== 'private_receipt' || event.senderId === principalId || options.viewerParticipantId === event.senderId || this.channel(channelId).ownerId === principalId);
+    const hasMore = rows.length > limit;
+    const events = (hasMore ? rows.slice(0, limit) : rows).map(eventRow);
+    const nextSeq = events.length > 0 ? events[events.length - 1]!.seq : afterSeq;
+    return { events, nextSeq, hasMore };
+  }
+
+  listEvents(principalId: string, channelId: string, options: ImListEventsOptions = {}): ImEventRecord[] {
+    return this.listEventsPage(principalId, channelId, options).events;
   }
 
   markRead(principalId: string, channelId: string, participantId: string, lastReadSeq: number): ImParticipantRecord {

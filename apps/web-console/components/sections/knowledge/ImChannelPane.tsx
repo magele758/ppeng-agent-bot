@@ -190,15 +190,32 @@ function TriageList({ data, onSelect }: { data: PaneData; onSelect: (channel: Im
   );
 }
 
+function findParentTitle(
+  channels: readonly ImChannelRecord[],
+  channel: ImChannelRecord | undefined,
+): string | undefined {
+  const parentId = channel?.parentChannelId;
+  if (!parentId) return undefined;
+  return channels.find((item) => item.id === parentId)?.title;
+}
+
 interface DetailColumnProps {
   channel: ImChannelRecord | undefined;
+  parentTitle?: string;
   onChannelChange: (channel: ImChannelRecord) => void;
 }
 
-function DetailColumn({ channel, onChannelChange }: DetailColumnProps) {
+function DetailColumn({ channel, parentTitle, onChannelChange }: DetailColumnProps) {
   const { t } = useI18n();
   if (!channel) return <p className={styles.statusNote}>{t('stageABridge.im.selectPrompt')}</p>;
-  return <ImChannelDetail key={channel.id} channel={channel} onChannelChange={onChannelChange} />;
+  return (
+    <ImChannelDetail
+      key={channel.id}
+      channel={channel}
+      parentTitle={parentTitle}
+      onChannelChange={onChannelChange}
+    />
+  );
 }
 
 export function ImChannelPane(props: ImChannelPaneProps) {
@@ -206,6 +223,7 @@ export function ImChannelPane(props: ImChannelPaneProps) {
   const { data, load, mutate } = usePaneData(props.refreshSignal);
   const { selectedId, select, notifyChange } = useSelection(props);
   const [kind, setKind] = useState<KindFilter>('all');
+  const selectedChannel = data.channels.find((channel) => channel.id === selectedId);
 
   const onCreated = (created: ImChannelRecord) => {
     mutate((channels) => [created, ...channels.filter((channel) => channel.id !== created.id)]);
@@ -226,7 +244,11 @@ export function ImChannelPane(props: ImChannelPaneProps) {
         <h2 className={styles.panelTitle}>{t('stageABridge.im.title')}</h2>
         <p className={styles.panelDesc}>{t('stageABridge.im.desc')}</p>
         <ErrorAlert error={data.error} />
-        <ImChannelCreateForm onCreated={onCreated} />
+        <ImChannelCreateForm
+          onCreated={onCreated}
+          channels={data.channels}
+          selectedChannelId={selectedId}
+        />
         <FilterRow value={kind} onChange={setKind} />
         <ChannelList
           channels={filterChannelsByKind(data.channels, kind)}
@@ -238,7 +260,8 @@ export function ImChannelPane(props: ImChannelPaneProps) {
         <TriageList data={data} onSelect={select} />
       </section>
       <DetailColumn
-        channel={data.channels.find((channel) => channel.id === selectedId)}
+        channel={selectedChannel}
+        parentTitle={findParentTitle(data.channels, selectedChannel)}
         onChannelChange={onChannelChange}
       />
     </div>

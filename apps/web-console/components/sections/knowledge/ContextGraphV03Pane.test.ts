@@ -9,15 +9,22 @@ import { translate } from '../../../lib/i18n/t.ts';
 import type { Messages } from '../../../lib/i18n/messages/types.ts';
 import { en } from '../../../lib/i18n/messages/en/index.ts';
 import { zh } from '../../../lib/i18n/messages/zh/index.ts';
+import {
+  filterActiveConflictEdges,
+  listConflictedNodes,
+  normalizeConflictEdges,
+} from '../../../lib/stage-a-bridge.ts';
 import type {
   ContextGraphAddNodeInput,
   ContextGraphAddNodeResult,
+  ContextGraphConflictEdge,
   ContextGraphForkResult,
   ContextGraphKnowledgeBundle,
   ContextGraphMergeResult,
   ContextGraphNode,
   ContextGraphNodesResult,
   ContextGraphResolveConflictResult,
+  ContextGraphTimelineQueryInput,
   ContextGraphTimelineResult,
   EakbDistillResult,
   ImChannelRecord,
@@ -186,7 +193,7 @@ function depsEqual(prev?: unknown[], next?: unknown[]): boolean {
 interface BridgeCallLog {
   fetchNodes: string[];
   addNode: Array<{ graphId: string; input: ContextGraphAddNodeInput }>;
-  queryTimeline: Array<{ graphId: string; input: { asOfValidTime?: string; resourceKey?: string } }>;
+  queryTimeline: Array<{ graphId: string; input: ContextGraphTimelineQueryInput }>;
   resolveConflict: Array<{ graphId: string; winnerNodeId: string; loserNodeId: string }>;
   fork: Array<{ graphId: string; name?: string }>;
   merge: Array<{ targetGraphId: string; sourceGraphId: string }>;
@@ -208,7 +215,7 @@ interface BridgeHandlers {
   ) => Promise<ContextGraphAddNodeResult>;
   queryContextGraphTimelineApi?: (
     graphId: string,
-    input: { asOfValidTime?: string; resourceKey?: string },
+    input: ContextGraphTimelineQueryInput,
   ) => Promise<ContextGraphTimelineResult>;
   resolveContextGraphConflictApi?: (
     graphId: string,
@@ -225,7 +232,15 @@ interface BridgeHandlers {
     targetDocId?: string;
     channelId?: string;
   }) => Promise<EakbDistillResult>;
-  listConflictedNodes?: (nodes: readonly ContextGraphNode[]) => ContextGraphNode[];
+  listConflictedNodes?: (
+    nodes: readonly ContextGraphNode[],
+    conflicts?: readonly ContextGraphConflictEdge[],
+  ) => ContextGraphNode[];
+  filterActiveConflictEdges?: (
+    edges: readonly ContextGraphConflictEdge[],
+    nodes: readonly ContextGraphNode[],
+  ) => ContextGraphConflictEdge[];
+  normalizeConflictEdges?: (raw: unknown) => ContextGraphConflictEdge[];
 }
 
 interface NodeListExports {
@@ -234,7 +249,10 @@ interface NodeListExports {
   formatNodeStatusLabel: (status: string, t: TranslateFn) => string;
   nodeStatusBadgeClass: (status: string) => string;
   summarizeNodePreview: (node: ContextGraphNode) => string;
-  selectConflictedNodes: (nodes: readonly ContextGraphNode[]) => ContextGraphNode[];
+  selectConflictedNodes: (
+    nodes: readonly ContextGraphNode[],
+    conflictEdges?: readonly ContextGraphConflictEdge[],
+  ) => ContextGraphNode[];
   ContextGraphNodeList: React.ComponentType<Record<string, unknown>>;
 }
 
@@ -246,8 +264,9 @@ interface OpsBarExports {
   ) => ContextGraphAddNodeInput | null;
   buildTimelineQueryPayload: (
     asOfValidTime: string,
-    resourceKey: string,
-  ) => { asOfValidTime?: string; resourceKey?: string };
+    asOfRecordedTime?: string,
+    resourceKey?: string,
+  ) => ContextGraphTimelineQueryInput;
   canResolveConflict: (winnerNodeId: string, loserNodeId: string, busy: boolean) => boolean;
   formatDistillOutcome: (
     result: EakbDistillResult,
@@ -280,6 +299,20 @@ interface PaneExports {
     nodes: readonly ContextGraphNode[],
     node?: ContextGraphNode,
   ) => ContextGraphNode[];
+  reconcileLoadedConflicts: (
+    prev: readonly ContextGraphConflictEdge[],
+    incoming: readonly ContextGraphConflictEdge[] | undefined,
+    nodes: readonly ContextGraphNode[],
+  ) => ContextGraphConflictEdge[];
+  appendMergeConflicts: (
+    prev: readonly ContextGraphConflictEdge[],
+    incoming: readonly ContextGraphConflictEdge[] | undefined,
+    nodes: readonly ContextGraphNode[],
+  ) => ContextGraphConflictEdge[];
+  pruneResolvedConflicts: (
+    prev: readonly ContextGraphConflictEdge[],
+    loserId: string,
+  ) => ContextGraphConflictEdge[];
   ContextGraphV03Pane: React.ComponentType<PaneProps>;
 }
 
@@ -296,9 +329,26 @@ function createBridgeMock(handlers: BridgeHandlers) {
   };
 
   const api = {
-    // Deliberately defaults to Wave-0 pass-through stub `[...nodes]` so tests assert defensive filtering.
-    listConflictedNodes(nodes: readonly ContextGraphNode[]) {
-      return handlers.listConflictedNodes ? handlers.listConflictedNodes(nodes) : [...nodes];
+    listConflictedNodes(
+      nodes: readonly ContextGraphNode[],
+      conflicts: readonly ContextGraphConflictEdge[] = [],
+    ) {
+      return handlers.listConflictedNodes
+        ? handlers.listConflictedNodes(nodes, conflicts)
+        : listConflictedNodes(nodes, conflicts);
+    },
+    filterActiveConflictEdges(
+      edges: readonly ContextGraphConflictEdge[],
+      nodes: readonly ContextGraphNode[],
+    ) {
+      return handlers.filterActiveConflictEdges
+        ? handlers.filterActiveConflictEdges(edges, nodes)
+        : filterActiveConflictEdges(edges, nodes);
+    },
+    normalizeConflictEdges(raw: unknown) {
+      return handlers.normalizeConflictEdges
+        ? handlers.normalizeConflictEdges(raw)
+        : normalizeConflictEdges(raw);
     },
     async fetchContextGraphNodes(graphId: string): Promise<ContextGraphNodesResult> {
       calls.fetchNodes.push(graphId);
@@ -315,7 +365,7 @@ function createBridgeMock(handlers: BridgeHandlers) {
     },
     async queryContextGraphTimelineApi(
       graphId: string,
-      input: { asOfValidTime?: string; resourceKey?: string },
+      input: ContextGraphTimelineQueryInput,
     ): Promise<ContextGraphTimelineResult> {
       calls.queryTimeline.push({ graphId, input });
       if (handlers.queryContextGraphTimelineApi) {
@@ -725,6 +775,25 @@ function sampleNode(overrides: Partial<ContextGraphNode> = {}): ContextGraphNode
     version: 1,
     resourceKey: 'policy:deploy',
     validFrom: '2026-12-24T01:00:00Z',
+    recordedAt: '2026-12-24T01:05:00Z',
+    ...overrides,
+  };
+}
+
+function sampleConflictEdge(
+  sourceId: string,
+  targetId: string,
+  overrides: Partial<ContextGraphConflictEdge> = {},
+): ContextGraphConflictEdge {
+  return {
+    id: `edge-${sourceId}-${targetId}`,
+    graphId: 'ch_graph_release_42',
+    sourceId,
+    targetId,
+    kind: 'conflicts_with',
+    weight: 1,
+    metadata: { resourceKey: 'policy:deploy' },
+    createdAt: '2026-12-24T02:00:00Z',
     ...overrides,
   };
 }
@@ -752,7 +821,7 @@ function sampleBundle(graphId = 'ch_graph_release_42'): ContextGraphKnowledgeBun
   };
 }
 
-test('pure helpers cover graph IDs, node formatting, conflict/payload logic, and Wave-0 stub safety [AC:stage-a-web-console-ui#AC-3]', () => {
+test('pure helpers cover graph IDs, node formatting, real conflict edges, and bi-temporal payloads [AC:stage-a-web-console-ui#AC-3]', () => {
   const { api: bridgeApi } = createBridgeMock({});
   const { nodeList, opsBar, pane } = loadContextGraphModules(en, { ...React, __esModule: true, default: React }, bridgeApi);
   const tEn = makeT(en);
@@ -775,8 +844,8 @@ test('pure helpers cover graph IDs, node formatting, conflict/payload logic, and
   assert.equal(pane.isEmptyGraphFallback('timeout'), false);
   assert.equal(pane.isEmptyGraphFallback(undefined), false);
 
-  const n1 = sampleNode({ id: 'n-1', status: 'conflicted', version: 2 });
-  const n2 = sampleNode({ id: 'n-2', status: 'conflicted', version: 2 });
+  const n1 = sampleNode({ id: 'n-1', status: 'active', version: 2 });
+  const n2 = sampleNode({ id: 'n-2', status: 'active', version: 2 });
   const n3 = sampleNode({ id: 'n-3', status: 'active', version: 1 });
   const resolvedWin = { ...n1, status: 'active', version: 3 };
   const resolvedLose = { ...n2, status: 'superseded', supersededBy: 'n-1', version: 3 };
@@ -786,10 +855,29 @@ test('pure helpers cover graph IDs, node formatting, conflict/payload logic, and
   assert.equal(afterConflict[1]?.status, 'superseded');
   assert.equal(afterConflict[1]?.supersededBy, 'n-1');
   assert.equal(afterConflict[2]?.id, 'n-3');
-  assert.equal(n1.status, 'conflicted'); // immutable
+  assert.equal(n2.status, 'active'); // immutable
 
   const extraWin = sampleNode({ id: 'n-extra', status: 'active' });
   assert.equal(pane.applyConflictResolution([n3], extraWin, undefined).length, 2);
+
+  // Conflict edge reconciliation, merge append, and resolution pruning
+  const edge12 = sampleConflictEdge('n-1', 'n-2');
+  const edge13 = sampleConflictEdge('n-1', 'n-3');
+  assert.deepEqual(pane.reconcileLoadedConflicts([], [edge12], [n1, n2, n3]), [edge12]);
+  assert.deepEqual(pane.reconcileLoadedConflicts([edge12], undefined, [n1, n2, n3]), [edge12]);
+  assert.deepEqual(pane.reconcileLoadedConflicts([edge12], undefined, afterConflict), []);
+  assert.deepEqual(pane.reconcileLoadedConflicts([edge12], [], [n1, n2, n3]), []);
+
+  const appended = pane.appendMergeConflicts(
+    [edge12],
+    [sampleConflictEdge('n-2', 'n-1', { id: 'edge-dup' }), edge13],
+    [n1, n2, n3],
+  );
+  assert.deepEqual(appended.map((e) => `${e.sourceId}::${e.targetId}`), ['n-1::n-2', 'n-1::n-3']);
+  assert.deepEqual(
+    pane.pruneResolvedConflicts(appended, 'n-2').map((e) => `${e.sourceId}::${e.targetId}`),
+    ['n-1::n-3'],
+  );
 
   const inserted = pane.upsertGraphNode([n1], n3);
   assert.deepEqual(inserted.map((n) => n.id), ['n-1', 'n-3']);
@@ -813,15 +901,16 @@ test('pure helpers cover graph IDs, node formatting, conflict/payload logic, and
   assert.equal(nodeList.formatNodeKindLabel('custom_kind', tEn), 'custom_kind');
 
   assert.equal(nodeList.formatNodeStatusLabel('active', tEn), 'Active');
-  assert.equal(nodeList.formatNodeStatusLabel('conflicted', tZh), '存在冲突');
   assert.equal(nodeList.formatNodeStatusLabel('superseded', tEn), 'Superseded');
-  assert.equal(nodeList.formatNodeStatusLabel('archived', tZh), '已归档');
+  assert.equal(nodeList.formatNodeStatusLabel('retracted', tEn), 'Retracted');
+  assert.equal(nodeList.formatNodeStatusLabel('retracted', tZh), '已撤回');
+  assert.equal(nodeList.formatNodeStatusLabel('conflicted', tEn), 'conflicted');
+  assert.equal(nodeList.formatNodeStatusLabel('archived', tEn), 'archived');
   assert.equal(nodeList.formatNodeStatusLabel('pending_custom', tEn), 'pending_custom');
 
   assert.equal(nodeList.nodeStatusBadgeClass('active'), 'badge badgeAccent');
-  assert.equal(nodeList.nodeStatusBadgeClass('conflicted'), 'badge badgeDanger');
   assert.equal(nodeList.nodeStatusBadgeClass('superseded'), 'badge');
-  assert.equal(nodeList.nodeStatusBadgeClass('archived'), 'badge');
+  assert.equal(nodeList.nodeStatusBadgeClass('retracted'), 'badge');
   assert.equal(nodeList.nodeStatusBadgeClass('unknown_status'), 'badge');
 
   assert.equal(
@@ -837,18 +926,25 @@ test('pure helpers cover graph IDs, node formatting, conflict/payload logic, and
     'Direct content',
   );
 
-  // Wave-0 stub safety: bridgeApi.listConflictedNodes returns ALL nodes unmodified;
-  // selectConflictedNodes must still return strictly conflicted nodes.
+  // Conflict detection is driven strictly by active nodes + conflicts_with edges (never phantom status)
   const mixedNodes = [
     sampleNode({ id: 'a', status: 'active' }),
-    sampleNode({ id: 'c', status: 'conflicted' }),
+    sampleNode({ id: 'b', status: 'active' }),
     sampleNode({ id: 's', status: 'superseded' }),
-    sampleNode({ id: 'r', status: 'archived' }),
+    sampleNode({ id: 'r', status: 'retracted' }),
   ];
-  assert.equal(bridgeApi.listConflictedNodes(mixedNodes).length, 4);
+  assert.deepEqual(nodeList.selectConflictedNodes(mixedNodes), []);
   assert.deepEqual(
-    nodeList.selectConflictedNodes(mixedNodes).map((n) => n.id),
-    ['c'],
+    nodeList.selectConflictedNodes(mixedNodes, [
+      sampleConflictEdge('a', 'b'),
+      sampleConflictEdge('a', 's'),
+      sampleConflictEdge('b', 'r'),
+    ]).map((n) => n.id),
+    ['a', 'b'],
+  );
+  assert.deepEqual(
+    nodeList.selectConflictedNodes([sampleNode({ id: 'phantom', status: 'conflicted' })], []),
+    [],
   );
 
   // ContextGraphOpsBar helpers
@@ -863,10 +959,22 @@ test('pure helpers cover graph IDs, node formatting, conflict/payload logic, and
     resourceKey: 'policy:freeze',
   });
 
-  assert.deepEqual(opsBar.buildTimelineQueryPayload('  ', ''), {});
+  assert.deepEqual(opsBar.buildTimelineQueryPayload('  ', '  ', ''), {});
   assert.deepEqual(
-    opsBar.buildTimelineQueryPayload(' 2026-12-24T04:00:00Z ', ' policy:deploy '),
-    { asOfValidTime: '2026-12-24T04:00:00Z', resourceKey: 'policy:deploy' },
+    opsBar.buildTimelineQueryPayload(
+      ' 2026-12-24T04:00:00Z ',
+      ' 2026-12-24T05:00:00Z ',
+      ' policy:deploy ',
+    ),
+    {
+      asOfValidTime: '2026-12-24T04:00:00Z',
+      asOfRecordedTime: '2026-12-24T05:00:00Z',
+      resourceKey: 'policy:deploy',
+    },
+  );
+  assert.deepEqual(
+    opsBar.buildTimelineQueryPayload('', ' 2026-12-24T05:00:00Z ', ''),
+    { asOfRecordedTime: '2026-12-24T05:00:00Z' },
   );
 
   assert.equal(opsBar.canResolveConflict('n-1', 'n-2', false), true);
@@ -935,17 +1043,47 @@ test('no-channel empty state renders localized guidance in zh and en without lea
   }
 });
 
-test('loads node list with badges, handles graph_not_found cleanly, and surfaces upstream errors [AC:stage-a-web-console-ui#AC-3]', async () => {
+test('loads node list with real conflict edges, bi-temporal labels, retracted status, and upstream error recovery [AC:stage-a-web-console-ui#AC-3]', async () => {
   const ch = sampleChannel();
   const initialNodes: ContextGraphNode[] = [
-    sampleNode({ id: 'n-act', kind: 'decision', status: 'active', version: 3, resourceKey: 'policy:rollout', summary: 'Canary first' }),
-    sampleNode({ id: 'n-conf', kind: 'fact', status: 'conflicted', version: 2, resourceKey: 'policy:window' }),
+    sampleNode({
+      id: 'n-act',
+      kind: 'decision',
+      status: 'active',
+      version: 3,
+      resourceKey: 'policy:rollout',
+      summary: 'Canary first',
+      validFrom: '2026-12-24T01:00:00Z',
+      recordedAt: '2026-12-24T01:10:00Z',
+    }),
+    sampleNode({
+      id: 'n-conf-a',
+      kind: 'fact',
+      status: 'active',
+      version: 2,
+      resourceKey: 'policy:window',
+    }),
+    sampleNode({
+      id: 'n-conf-b',
+      kind: 'fact',
+      status: 'active',
+      version: 2,
+      resourceKey: 'policy:window',
+    }),
     sampleNode({ id: 'n-sup', kind: 'hypothesis', status: 'superseded', version: 1, supersededBy: 'n-act' }),
-    sampleNode({ id: 'n-arc', kind: 'artifact', status: 'archived', version: 4 }),
+    sampleNode({ id: 'n-ret', kind: 'artifact', status: 'retracted', version: 4 }),
+  ];
+  const initialConflicts: ContextGraphConflictEdge[] = [
+    sampleConflictEdge('n-conf-a', 'n-conf-b', { metadata: { resourceKey: 'policy:window' } }),
   ];
 
   const harness = mountPane(en, { channel: ch }, {
-    fetchContextGraphNodes: async (graphId) => ({ applied: true, graphId, nodes: initialNodes }),
+    fetchContextGraphNodes: async (graphId) => ({
+      applied: true,
+      graphId,
+      nodes: initialNodes,
+      conflicts: initialConflicts,
+    }),
   });
   await harness.settle();
 
@@ -962,18 +1100,42 @@ test('loads node list with badges, handles graph_not_found cleanly, and surfaces
   assert.equal(html.includes('Active'), true);
   assert.equal(html.includes('Conflicted'), true);
   assert.equal(html.includes('Superseded'), true);
-  assert.equal(html.includes('Archived'), true);
+  assert.equal(html.includes('Retracted'), true);
   assert.equal(html.includes('badgeAccent'), true);
   assert.equal(html.includes('badgeDanger'), true);
-  assert.ok(findByAttr(harness.tree, 'data-cg-node-id', 'n-act'));
-  assert.ok(findByAttr(harness.tree, 'data-cg-node-status', 'conflicted'));
+
+  // Active node without conflict edge is NOT marked conflicted; both bi-temporal axes are labeled
+  const cleanNodeEl = requireByAttr(harness.tree, 'data-cg-node-id', 'n-act');
+  assert.equal(findByAttr(cleanNodeEl, 'data-cg-node-conflicted'), undefined);
+  assert.equal(
+    textOf(requireByAttr(cleanNodeEl, 'data-cg-valid-from', '2026-12-24T01:00:00Z')),
+    'Valid: 2026-12-24T01:00:00Z',
+  );
+  assert.equal(
+    textOf(requireByAttr(cleanNodeEl, 'data-cg-recorded-at', '2026-12-24T01:10:00Z')),
+    'Recorded: 2026-12-24T01:10:00Z',
+  );
+
+  // Participating active nodes show BOTH real Active status AND danger conflict indicator
+  for (const id of ['n-conf-a', 'n-conf-b']) {
+    const nodeEl = requireByAttr(harness.tree, 'data-cg-node-id', id);
+    assert.equal(hostProps(nodeEl)['data-cg-node-status'], 'active');
+    const conflictBadge = requireByAttr(nodeEl, 'data-cg-node-conflicted', 'true');
+    assert.equal(textOf(conflictBadge), 'Conflicted');
+    assert.equal(String(hostProps(conflictBadge).className).includes('badgeDanger'), true);
+    assert.equal(textOf(nodeEl).includes('Active'), true);
+  }
+  assert.ok(findByAttr(harness.tree, 'data-cg-node-status', 'retracted'));
   assert.ok(findByAttr(harness.tree, 'data-cg-conflicted-count', '1'));
+  assert.ok(findByAttr(harness.tree, 'data-cg-conflict-pair', 'n-conf-a::n-conf-b'));
+  assert.equal(html.includes('Unresolved conflict pairs (1)'), true);
+  assert.equal(html.includes('n-conf-a ↔ n-conf-b'), true);
 
   // Selecting a node marks aria-pressed
   await harness.clickAttr('data-cg-node-select', 'n-act');
   assert.equal(hostProps(requireByAttr(harness.tree, 'data-cg-node-select', 'n-act'))['aria-pressed'], true);
 
-  // graph_not_found renders empty state without alert
+  // graph_not_found renders empty state without alert and shows no active conflicts
   const emptyHarness = mountPane(en, { channel: ch }, {
     fetchContextGraphNodes: async (graphId) => ({
       applied: false,
@@ -987,6 +1149,7 @@ test('loads node list with badges, handles graph_not_found cleanly, and surfaces
   assert.equal(findByAttr(emptyHarness.tree, 'data-cg-alert', 'true'), undefined);
   assert.equal(emptyHtml.includes('role="alert"'), false);
   assert.equal(emptyHtml.includes(en.stageABridge.cg.emptyNodes), true);
+  assert.equal(emptyHtml.includes(en.stageABridge.cg.noActiveConflicts), true);
 
   // Upstream failure renders role="alert" with errorPrefix and recovers on manual refresh
   let shouldFail = true;
@@ -1065,7 +1228,7 @@ test('adds a new node and surfaces CAS conflict with automatic refresh [AC:stage
   assert.equal(harness.calls.fetchNodes.length, fetchCountBeforeCas + 1);
 });
 
-test('queries bi-temporal timeline and renders matching entries or empty hint [AC:stage-a-web-console-ui#AC-3]', async () => {
+test('queries bi-temporal timeline with valid and recorded timestamps and renders both axes [AC:stage-a-web-console-ui#AC-3]', async () => {
   const ch = sampleChannel();
   let timelineEntries: ContextGraphNode[] = [
     sampleNode({
@@ -1074,6 +1237,7 @@ test('queries bi-temporal timeline and renders matching entries or empty hint [A
       content: 'Use nightly window at 02:00 UTC',
       resourceKey: 'policy:window',
       validFrom: '2026-12-20T00:00:00Z',
+      recordedAt: '2026-12-20T01:30:00Z',
     }),
   ];
 
@@ -1088,6 +1252,7 @@ test('queries bi-temporal timeline and renders matching entries or empty hint [A
   await harness.settle();
 
   harness.setInput('timeline-valid', '2026-12-21T00:00:00Z');
+  harness.setInput('timeline-recorded', '2026-12-22T00:00:00Z');
   harness.setInput('timeline-resource-key', 'policy:window');
   await harness.submitForm('timeline');
 
@@ -1096,17 +1261,27 @@ test('queries bi-temporal timeline and renders matching entries or empty hint [A
     graphId: 'ch_graph_release_42',
     input: {
       asOfValidTime: '2026-12-21T00:00:00Z',
+      asOfRecordedTime: '2026-12-22T00:00:00Z',
       resourceKey: 'policy:window',
     },
   });
 
   const timelineSection = requireByAttr(harness.tree, 'data-cg-section', 'timeline');
-  assert.ok(findByAttr(timelineSection, 'data-cg-node-id', 'n-hist-1'));
+  const histEntry = requireByAttr(timelineSection, 'data-cg-node-id', 'n-hist-1');
   assert.equal(htmlOf(timelineSection).includes('Use nightly window at 02:00 UTC'), true);
+  assert.equal(
+    textOf(requireByAttr(histEntry, 'data-cg-valid-from', '2026-12-20T00:00:00Z')),
+    'Valid: 2026-12-20T00:00:00Z',
+  );
+  assert.equal(
+    textOf(requireByAttr(histEntry, 'data-cg-recorded-at', '2026-12-20T01:30:00Z')),
+    'Recorded: 2026-12-20T01:30:00Z',
+  );
 
   // Empty timeline query
   timelineEntries = [];
   harness.setInput('timeline-valid', '2020-01-01T00:00:00Z');
+  harness.setInput('timeline-recorded', '');
   await harness.submitForm('timeline');
 
   const emptyTimelineSection = requireByAttr(harness.tree, 'data-cg-section', 'timeline');
@@ -1114,15 +1289,22 @@ test('queries bi-temporal timeline and renders matching entries or empty hint [A
   assert.equal(findByAttr(emptyTimelineSection, 'data-cg-node-id', 'n-hist-1'), undefined);
 });
 
-test('resolves Winner/Loser conflict via node row pickers and updates node statuses [AC:stage-a-web-console-ui#AC-3]', async () => {
+test('resolves Winner/Loser conflict via conflict pair one-click prefill and clears active conflict badges [AC:stage-a-web-console-ui#AC-3]', async () => {
   const ch = sampleChannel();
   let serverNodes: ContextGraphNode[] = [
-    sampleNode({ id: 'n-win', content: 'Deploy Tuesday 10:00', status: 'conflicted', version: 2 }),
-    sampleNode({ id: 'n-lose', content: 'Deploy Friday 18:00', status: 'conflicted', version: 2 }),
+    sampleNode({ id: 'n-win', content: 'Deploy Tuesday 10:00', status: 'active', version: 2 }),
+    sampleNode({ id: 'n-lose', content: 'Deploy Friday 18:00', status: 'active', version: 2 }),
+    sampleNode({ id: 'n-clean', content: 'Keep runbooks updated', status: 'active', version: 1 }),
   ];
+  let serverConflicts: ContextGraphConflictEdge[] = [sampleConflictEdge('n-win', 'n-lose')];
 
   const harness = mountPane(en, { channel: ch }, {
-    fetchContextGraphNodes: async (graphId) => ({ applied: true, graphId, nodes: [...serverNodes] }),
+    fetchContextGraphNodes: async (graphId) => ({
+      applied: true,
+      graphId,
+      nodes: [...serverNodes],
+      conflicts: [...serverConflicts],
+    }),
     resolveContextGraphConflictApi: async (graphId, winnerNodeId, loserNodeId) => {
       const winner: ContextGraphNode = {
         ...serverNodes[0]!,
@@ -1137,15 +1319,26 @@ test('resolves Winner/Loser conflict via node row pickers and updates node statu
         supersededBy: winnerNodeId,
         version: 3,
       };
-      serverNodes = [winner, loser];
+      serverNodes = [winner, loser, serverNodes[2]!];
+      serverConflicts = [];
       return { applied: true, graphId, winner, loser };
     },
   });
   await harness.settle();
 
-  await harness.clickAttr('data-cg-pick-winner', 'n-win');
-  await harness.clickAttr('data-cg-pick-loser', 'n-lose');
+  // Conflict pair surfaces in ConflictSection; only participating active nodes are highlighted
+  const pairEl = requireByAttr(harness.tree, 'data-cg-conflict-pair', 'n-win::n-lose');
+  assert.equal(textOf(pairEl).includes('n-win ↔ n-lose'), true);
+  assert.ok(findByAttr(requireByAttr(harness.tree, 'data-cg-node-id', 'n-win'), 'data-cg-node-conflicted', 'true'));
+  assert.ok(findByAttr(requireByAttr(harness.tree, 'data-cg-node-id', 'n-lose'), 'data-cg-node-conflicted', 'true'));
+  assert.equal(findByAttr(requireByAttr(harness.tree, 'data-cg-node-id', 'n-clean'), 'data-cg-node-conflicted'), undefined);
 
+  // One-click prefill from ConflictPairList: target first, then source
+  await harness.clickAttr('data-cg-pick-conflict', 'target');
+  assert.equal(hostProps(requireByAttr(harness.tree, 'data-cg-input', 'conflict-winner')).value, 'n-lose');
+  assert.equal(hostProps(requireByAttr(harness.tree, 'data-cg-input', 'conflict-loser')).value, 'n-win');
+
+  await harness.clickAttr('data-cg-pick-conflict', 'source');
   assert.equal(hostProps(requireByAttr(harness.tree, 'data-cg-input', 'conflict-winner')).value, 'n-win');
   assert.equal(hostProps(requireByAttr(harness.tree, 'data-cg-input', 'conflict-loser')).value, 'n-lose');
   assert.equal(hostProps(requireByAttr(harness.tree, 'data-cg-btn', 'conflict-resolve')).disabled, false);
@@ -1157,15 +1350,23 @@ test('resolves Winner/Loser conflict via node row pickers and updates node statu
   ]);
   assert.equal(hostProps(requireByAttr(harness.tree, 'data-cg-node-id', 'n-win'))['data-cg-node-status'], 'active');
   assert.equal(hostProps(requireByAttr(harness.tree, 'data-cg-node-id', 'n-lose'))['data-cg-node-status'], 'superseded');
+  assert.equal(findByAttr(harness.tree, 'data-cg-node-conflicted', 'true'), undefined);
+  assert.equal(findByAttr(harness.tree, 'data-cg-conflicted-count'), undefined);
+  assert.equal(findByAttr(harness.tree, 'data-cg-conflict-pair'), undefined);
+  assert.ok(findByAttr(harness.tree, 'data-cg-conflicts-empty', 'true'));
   const conflictMsg = requireByAttr(harness.tree, 'data-cg-msg', 'conflict');
   assert.equal(htmlOf(conflictMsg).includes('Resolved conflict: kept n-win, superseded n-lose.'), true);
 });
 
-test('forks subgraph, pre-populates merge source, merges back, and refreshes nodes [AC:stage-a-web-console-ui#AC-3]', async () => {
+test('forks subgraph, merges real conflict edges into ConflictSection and node badges, then resolves them [AC:stage-a-web-console-ui#AC-3]', async () => {
   const ch = sampleChannel();
   const forkedIds: string[] = [];
   let serverNodes: ContextGraphNode[] = [sampleNode({ id: 'n-base', content: 'Base rule' })];
   const mergedNode = sampleNode({ id: 'n-merged', kind: 'decision', content: 'Canary rollout verified' });
+  const mergeConflict = sampleConflictEdge('n-base', 'n-merged', {
+    id: 'edge-merge-canary',
+    metadata: { resourceKey: 'policy:canary' },
+  });
 
   const harness = mountPane(
     en,
@@ -1174,6 +1375,7 @@ test('forks subgraph, pre-populates merge source, merges back, and refreshes nod
       onGraphForked: (childGraphId) => forkedIds.push(childGraphId),
     },
     {
+      // Deliberately omit `conflicts` on refresh to verify merge conflict edges survive quiet refresh until resolved.
       fetchContextGraphNodes: async (graphId) => ({ applied: true, graphId, nodes: [...serverNodes] }),
       forkContextGraphApi: async (parentGraphId) => ({
         applied: true,
@@ -1188,8 +1390,20 @@ test('forks subgraph, pre-populates merge source, merges back, and refreshes nod
           targetGraphId,
           sourceGraphId,
           addedNodes: [mergedNode],
-          conflicts: [{ resourceKey: 'policy:canary' }],
+          conflicts: [mergeConflict],
         };
+      },
+      resolveContextGraphConflictApi: async (graphId, winnerNodeId, loserNodeId) => {
+        const winner = { ...serverNodes[0]!, id: winnerNodeId, status: 'active', version: 2 };
+        const loser = {
+          ...mergedNode,
+          id: loserNodeId,
+          status: 'superseded',
+          supersededBy: winnerNodeId,
+          version: 2,
+        };
+        serverNodes = [winner, loser];
+        return { applied: true, graphId, winner, loser };
       },
     },
   );
@@ -1221,6 +1435,19 @@ test('forks subgraph, pre-populates merge source, merges back, and refreshes nod
   );
   assert.equal(harness.calls.fetchNodes.length, fetchesBeforeMerge + 1);
   assert.ok(findByAttr(harness.tree, 'data-cg-node-id', 'n-merged'));
+
+  // Merge conflict edge surfaces in ConflictSection and highlights both participating active nodes
+  assert.ok(findByAttr(harness.tree, 'data-cg-conflicted-count', '1'));
+  assert.ok(findByAttr(harness.tree, 'data-cg-conflict-pair', 'n-base::n-merged'));
+  assert.ok(findByAttr(requireByAttr(harness.tree, 'data-cg-node-id', 'n-base'), 'data-cg-node-conflicted', 'true'));
+  assert.ok(findByAttr(requireByAttr(harness.tree, 'data-cg-node-id', 'n-merged'), 'data-cg-node-conflicted', 'true'));
+
+  // One-click resolve clears the merge conflict pair and node badges
+  await harness.clickAttr('data-cg-pick-conflict', 'source');
+  await harness.submitForm('conflict');
+  assert.equal(findByAttr(harness.tree, 'data-cg-conflict-pair'), undefined);
+  assert.equal(findByAttr(harness.tree, 'data-cg-node-conflicted', 'true'), undefined);
+  assert.ok(findByAttr(harness.tree, 'data-cg-conflicts-empty', 'true'));
 });
 
 test('exports active bundle and handles fresh, deduped, and failed EAKB distillation [AC:stage-a-web-console-ui#AC-3]', async () => {
@@ -1310,14 +1537,23 @@ test('renders full populated pane in zh and en without leaked i18n keys or hardc
   const ch = sampleChannel();
   const bundle = sampleBundle(ch.contextGraphId);
   const nodes: ContextGraphNode[] = [
-    sampleNode({ id: 'n-a', kind: 'decision', status: 'active', version: 2 }),
-    sampleNode({ id: 'n-b', kind: 'constraint', status: 'conflicted', version: 1 }),
+    sampleNode({
+      id: 'n-a',
+      kind: 'decision',
+      status: 'active',
+      version: 2,
+      validFrom: '2026-12-24T01:00:00Z',
+      recordedAt: '2026-12-24T01:05:00Z',
+    }),
+    sampleNode({ id: 'n-b', kind: 'constraint', status: 'active', version: 1 }),
+    sampleNode({ id: 'n-c', kind: 'fact', status: 'retracted', version: 1 }),
   ];
+  const conflicts: ContextGraphConflictEdge[] = [sampleConflictEdge('n-a', 'n-b')];
 
   for (const messages of [zh, en] as const) {
     const t = makeT(messages);
     const harness = mountPane(messages, { channel: ch }, {
-      fetchContextGraphNodes: async (graphId) => ({ applied: true, graphId, nodes }),
+      fetchContextGraphNodes: async (graphId) => ({ applied: true, graphId, nodes, conflicts }),
       queryContextGraphTimelineApi: async (graphId) => ({ applied: true, graphId, entries: [nodes[0]!] }),
       exportContextGraphBundleApi: async () => bundle,
     });
@@ -1342,6 +1578,16 @@ test('renders full populated pane in zh and en without leaked i18n keys or hardc
     assert.equal(text.includes(t('stageABridge.cg.nodeKinds.constraint')), true);
     assert.equal(text.includes(t('stageABridge.cg.statusActive')), true);
     assert.equal(text.includes(t('stageABridge.cg.statusConflicted')), true);
+    assert.equal(text.includes(t('stageABridge.cg.statusRetracted')), true);
+    assert.equal(text.includes(t('stageABridge.cg.activeConflictsTitle', { count: 1 })), true);
+    assert.equal(text.includes(t('stageABridge.cg.conflictPairLabel', { source: 'n-a', target: 'n-b' })), true);
+    assert.equal(text.includes(t('stageABridge.cg.keepNodeButton', { id: 'n-a' })), true);
+    assert.equal(text.includes(t('stageABridge.cg.validTimeLabel', { time: '2026-12-24T01:00:00Z' })), true);
+    assert.equal(text.includes(t('stageABridge.cg.recordedTimeLabel', { time: '2026-12-24T01:05:00Z' })), true);
+    assert.equal(
+      hostProps(requireByAttr(harness.tree, 'data-cg-input', 'timeline-recorded')).placeholder,
+      t('stageABridge.cg.timelineRecordedPlaceholder'),
+    );
     assert.equal(html.includes('stageABridge.'), false);
   }
 
@@ -1378,7 +1624,17 @@ test('channel switching resets pane state and form drafts, and guards against st
       fetchContextGraphNodes: async (graphId) => ({
         applied: true,
         graphId,
-        nodes: [sampleNode({ id: `node-${graphId}`, content: `Node for ${graphId}` })],
+        nodes:
+          graphId === 'g-ch-1'
+            ? [
+                sampleNode({ id: `node-${graphId}`, content: `Node for ${graphId}` }),
+                sampleNode({ id: `node-${graphId}-b`, content: `Second node for ${graphId}` }),
+              ]
+            : [sampleNode({ id: `node-${graphId}`, content: `Node for ${graphId}` })],
+        conflicts:
+          graphId === 'g-ch-1'
+            ? [sampleConflictEdge(`node-${graphId}`, `node-${graphId}-b`, { graphId })]
+            : [],
       }),
       exportContextGraphBundleApi: async () => deferredExport.promise,
       forkContextGraphApi: async () => deferredFork.promise,
@@ -1387,6 +1643,7 @@ test('channel switching resets pane state and form drafts, and guards against st
   await harness.settle();
 
   assert.ok(findByAttr(harness.tree, 'data-cg-node-id', 'node-g-ch-1'));
+  assert.ok(findByAttr(harness.tree, 'data-cg-conflict-pair', 'node-g-ch-1::node-g-ch-1-b'));
 
   // Type draft into AddNodeSection and start an in-flight bundle export on ch1
   harness.setInput('node-content', 'Unsent draft on ch1');
@@ -1402,6 +1659,8 @@ test('channel switching resets pane state and form drafts, and guards against st
   assert.ok(findByAttr(harness.tree, 'data-cg-graph-id', 'g-ch-2'));
   assert.ok(findByAttr(harness.tree, 'data-cg-node-id', 'node-g-ch-2'));
   assert.equal(findByAttr(harness.tree, 'data-cg-node-id', 'node-g-ch-1'), undefined);
+  assert.equal(findByAttr(harness.tree, 'data-cg-conflict-pair'), undefined);
+  assert.ok(findByAttr(harness.tree, 'data-cg-conflicts-empty', 'true'));
   assert.equal(hostProps(requireByAttr(harness.tree, 'data-cg-input', 'node-content')).value, '');
   assert.equal(hostProps(requireByAttr(harness.tree, 'data-cg-input', 'fork-name')).value, '');
 
@@ -1562,8 +1821,15 @@ test('enforces form guards, conflict picker mutual exclusion, non-nested panelCa
   assert.equal(timelineRow.type, 'div');
   assert.equal(hostProps(timelineRow)['aria-pressed'], undefined);
 
-  // Every input/textarea/select control has an accessible aria-label
-  for (const el of findAllByAttr(harness.tree, 'data-cg-input')) {
+  // Active nodes without conflict edges are not marked conflicted and show empty conflicts hint
+  assert.equal(findByAttr(harness.tree, 'data-cg-node-conflicted', 'true'), undefined);
+  assert.ok(findByAttr(harness.tree, 'data-cg-conflicts-empty', 'true'));
+  assert.equal(harness.html().includes(en.stageABridge.cg.noActiveConflicts), true);
+
+  // Every input/textarea/select control has an accessible aria-label (including timeline-recorded)
+  const allInputs = findAllByAttr(harness.tree, 'data-cg-input');
+  assert.ok(allInputs.some((el) => hostProps(el)['data-cg-input'] === 'timeline-recorded'));
+  for (const el of allInputs) {
     const ariaLabel = hostProps(el)['aria-label'];
     assert.equal(
       typeof ariaLabel === 'string' && ariaLabel.trim().length > 0,

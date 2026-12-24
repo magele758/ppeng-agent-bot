@@ -14,6 +14,7 @@ import type {
   ImChannelKind,
   ImChannelRecord,
   ImCreateChannelInput,
+  ImEventPage,
   ImEventRecord,
   ImPostEventInput,
   ImSharedMemoryRecord,
@@ -44,6 +45,7 @@ interface Seed {
   channels?: ImChannelRecord[];
   triage?: ImTriageItem[];
   events?: ImEventRecord[];
+  fetchImEventsPage?: (channelId: string, afterSeq?: number) => ImEventPage;
 }
 
 function fakeBridge(seed: Seed) {
@@ -52,11 +54,19 @@ function fakeBridge(seed: Seed) {
   const memories: ImSharedMemoryRecord[] = [];
   const calls: Array<{ name: string; args: unknown[] }> = [];
   const failing = new Set<string>();
+  const defaultEventsPage = (id: string, afterSeq?: number): ImEventPage => {
+    const matched = events.filter(item => item.channelId === id && item.seq > (afterSeq ?? 0));
+    const nextSeq = Math.max(afterSeq ?? 0, ...matched.map(item => item.seq));
+    return { events: matched, nextSeq, hasMore: false };
+  };
   const impl = {
     fetchImChannels: () => channels.map(item => ({ ...item })),
     fetchImTriage: () => [...(seed.triage ?? [])],
     createImChannel: (input: ImCreateChannelInput) => {
-      const created = channel(`ch_new${channels.length}`, input.title, input.kind, { spaceId: input.spaceId });
+      const extra: Partial<ImChannelRecord> = {};
+      if (input.spaceId) extra.spaceId = input.spaceId;
+      if (input.parentChannelId) extra.parentChannelId = input.parentChannelId;
+      const created = channel(`ch_new${channels.length}`, input.title, input.kind, extra);
       channels.push(created);
       return { ...created };
     },
@@ -65,7 +75,10 @@ function fakeBridge(seed: Seed) {
       channels[index] = { ...channels[index]!, topicStatus };
       return { ...channels[index]! };
     },
-    fetchImEvents: (id: string, afterSeq?: number) => events.filter(item => item.channelId === id && item.seq > (afterSeq ?? 0)),
+    fetchImEventsPage: (id: string, afterSeq?: number): ImEventPage =>
+      seed.fetchImEventsPage ? seed.fetchImEventsPage(id, afterSeq) : defaultEventsPage(id, afterSeq),
+    fetchImEvents: (id: string, afterSeq?: number) =>
+      (seed.fetchImEventsPage ? seed.fetchImEventsPage(id, afterSeq) : defaultEventsPage(id, afterSeq)).events,
     postImEvent: (id: string, input: ImPostEventInput) => {
       const seq = events.filter(item => item.channelId === id).length + 1;
       const posted = event(id, seq, input.body, { kind: input.kind ?? 'text' });
@@ -400,7 +413,7 @@ test(`${AC}creates a channel, selects it, clears the form and filters by kind`, 
   await app.submit('stageABridge.im.channelTitleLabel');
 
   const input = app.bridge.argsOf('createImChannel')[0]![0] as ImCreateChannelInput;
-  assert.deepEqual([input.kind, input.title, input.spaceId], ['bbs_topic', 'Release review', undefined]);
+  assert.deepEqual([input.kind, input.title, input.spaceId, input.participantIds], ['bbs_topic', 'Release review', undefined, undefined]);
   assert.equal(app.selected.at(-1)?.title, 'Release review');
   assert.deepEqual(app.heading().filter(text => text === 'Release review'), ['Release review']);
   assert.equal(app.field('stageABridge.im.channelTitleLabel').props.value, '');
@@ -412,9 +425,21 @@ test(`${AC}creates a channel, selects it, clears the form and filters by kind`, 
   await app.type('stageABridge.im.channelTitleLabel', 'Infra chat');
   await app.type('stageABridge.im.kindLabel', 'group');
   await app.type('stageABridge.im.spaceLabel', 'team-infra');
+  assert.equal(app.submitButton('stageABridge.im.createButton').props.disabled, true);
+  await app.type('stageABridge.im.participantsLabel', 'alice, bob');
+  assert.equal(app.submitButton('stageABridge.im.createButton').props.disabled, false);
   await app.submit('stageABridge.im.channelTitleLabel');
-  assert.deepEqual(app.bridge.argsOf('createImChannel')[1]![0], { kind: 'group', title: 'Infra chat', spaceId: 'team-infra' });
+  assert.deepEqual(app.bridge.argsOf('createImChannel')[1]![0], {
+    kind: 'group',
+    title: 'Infra chat',
+    spaceId: 'team-infra',
+    participantIds: [
+      { id: 'alice', kind: 'human' },
+      { id: 'bob', kind: 'human' },
+    ],
+  });
   assert.equal(app.field('stageABridge.im.spaceLabel').props.value, '');
+  assert.equal(app.field('stageABridge.im.participantsLabel').props.value, '');
 
   for (const key of ['filterAll', 'kinds.dm', 'kinds.group', 'kinds.bbs_topic', 'kinds.thread', 'kinds.bot_link']) {
     const [filter] = app.named(`stageABridge.im.${key}`);
@@ -469,9 +494,9 @@ test(`${AC}loads events incrementally without duplicates and posts a new one`, a
   }
   app.bridge.events.push(event('ch_a', 3, 'third body'));
   await app.poll();
-  assert.deepEqual(app.bridge.argsOf('fetchImEvents').at(-1), ['ch_a', 2]);
+  assert.deepEqual(app.bridge.argsOf('fetchImEventsPage').at(-1), ['ch_a', 2]);
   await app.poll();
-  assert.deepEqual(app.bridge.argsOf('fetchImEvents').at(-1), ['ch_a', 3]);
+  assert.deepEqual(app.bridge.argsOf('fetchImEventsPage').at(-1), ['ch_a', 3]);
   for (const body of ['first body', 'second body', 'third body']) assert.equal(count(app.html(), body), 1, body);
 
   assert.equal(app.submitButton('stageABridge.im.sendButton').props.disabled, true);
@@ -559,7 +584,7 @@ test(`${AC}follows the controlled selectedChannelId`, async () => {
   assert.match(app.html(), /alpha says/);
   assert.doesNotMatch(app.html(), /beta says/);
   await app.poll();
-  assert.deepEqual(app.bridge.argsOf('fetchImEvents').at(-1), ['ch_a', 1]);
+  assert.deepEqual(app.bridge.argsOf('fetchImEventsPage').at(-1), ['ch_a', 1]);
   await app.open('Beta');
   assert.equal(app.selected.at(-1)?.id, 'ch_b');
 });
@@ -575,4 +600,214 @@ test(`${AC}reports a failed status change and reloads on refreshSignal`, async (
   const reads = app.bridge.argsOf('fetchImChannels').length;
   await app.setProps({ refreshSignal: 1 });
   assert.equal(app.bridge.argsOf('fetchImChannels').length, reads + 1);
+});
+
+test(`${AC}gates dm and bot_link on peer ID with kind-specific participantKind defaults`, async () => {
+  const app = mount({});
+  await app.settle();
+
+  await app.type('stageABridge.im.kindLabel', 'dm');
+  assert.equal(app.field('stageABridge.im.participantKindLabel').props.value, 'human');
+  await app.type('stageABridge.im.channelTitleLabel', 'Direct sync');
+  assert.equal(app.submitButton('stageABridge.im.createButton').props.disabled, true);
+  await app.type('stageABridge.im.peerLabel', '   ');
+  assert.equal(app.submitButton('stageABridge.im.createButton').props.disabled, true);
+  await app.type('stageABridge.im.peerLabel', '  alice  ');
+  await app.type('stageABridge.im.participantKindLabel', 'agent');
+  assert.equal(app.submitButton('stageABridge.im.createButton').props.disabled, false);
+  await app.submit('stageABridge.im.channelTitleLabel');
+
+  assert.deepEqual(app.bridge.argsOf('createImChannel')[0]![0], {
+    kind: 'dm',
+    title: 'Direct sync',
+    participantIds: [{ id: 'alice', kind: 'agent' }],
+  });
+  assert.equal(app.field('stageABridge.im.peerLabel').props.value, '');
+
+  await app.type('stageABridge.im.kindLabel', 'bot_link');
+  assert.equal(app.field('stageABridge.im.participantKindLabel').props.value, 'bot');
+  await app.type('stageABridge.im.channelTitleLabel', 'Ops bot link');
+  assert.equal(app.submitButton('stageABridge.im.createButton').props.disabled, true);
+  await app.type('stageABridge.im.peerLabel', 'bot-ops');
+  assert.equal(app.submitButton('stageABridge.im.createButton').props.disabled, false);
+  await app.submit('stageABridge.im.channelTitleLabel');
+
+  assert.deepEqual(app.bridge.argsOf('createImChannel')[1]![0], {
+    kind: 'bot_link',
+    title: 'Ops bot link',
+    participantIds: [{ id: 'bot-ops', kind: 'bot' }],
+  });
+  assert.equal(app.field('stageABridge.im.peerLabel').props.value, '');
+  assert.equal(app.field('stageABridge.im.participantKindLabel').props.value, 'bot');
+});
+
+test(`${AC}gates group on participants and parses, trims, and dedupes comma/semicolon/newline IDs`, async () => {
+  const app = mount({});
+  await app.settle();
+
+  await app.type('stageABridge.im.kindLabel', 'group');
+  assert.equal(app.field('stageABridge.im.participantKindLabel').props.value, 'human');
+  await app.type('stageABridge.im.channelTitleLabel', 'Incident squad');
+  assert.equal(app.submitButton('stageABridge.im.createButton').props.disabled, true);
+  await app.type('stageABridge.im.participantsLabel', ' , ; \n ');
+  assert.equal(app.submitButton('stageABridge.im.createButton').props.disabled, true);
+  await app.type('stageABridge.im.participantsLabel', ' alice, bob, alice ; carol\nbob ');
+  assert.equal(app.submitButton('stageABridge.im.createButton').props.disabled, false);
+  await app.submit('stageABridge.im.channelTitleLabel');
+
+  assert.deepEqual(app.bridge.argsOf('createImChannel')[0]![0], {
+    kind: 'group',
+    title: 'Incident squad',
+    participantIds: [
+      { id: 'alice', kind: 'human' },
+      { id: 'bob', kind: 'human' },
+      { id: 'carol', kind: 'human' },
+    ],
+  });
+  assert.equal(app.field('stageABridge.im.participantsLabel').props.value, '');
+});
+
+test(`${AC}requires a parent channel for thread, blocks when none exist, and sends parentChannelId`, async () => {
+  const emptyApp = mount({});
+  await emptyApp.settle();
+  await emptyApp.type('stageABridge.im.kindLabel', 'thread');
+  await emptyApp.type('stageABridge.im.channelTitleLabel', 'Orphan thread');
+  assert.ok(emptyApp.html().includes(emptyApp.t('stageABridge.im.noParentChannels')));
+  assert.equal(emptyApp.submitButton('stageABridge.im.createButton').props.disabled, true);
+
+  const defaultParentApp = mount({
+    channels: [channel('ch_a', 'Alpha', 'group'), channel('ch_b', 'Beta', 'bbs_topic')],
+  });
+  await defaultParentApp.settle();
+  await defaultParentApp.type('stageABridge.im.kindLabel', 'thread');
+  assert.equal(defaultParentApp.field('stageABridge.im.parentChannelLabel').props.value, 'ch_a');
+  await defaultParentApp.type('stageABridge.im.channelTitleLabel', 'Default parent thread');
+  await defaultParentApp.type('stageABridge.im.parentChannelLabel', '');
+  assert.equal(defaultParentApp.submitButton('stageABridge.im.createButton').props.disabled, true);
+  await defaultParentApp.type('stageABridge.im.parentChannelLabel', 'ch_a');
+  assert.equal(defaultParentApp.submitButton('stageABridge.im.createButton').props.disabled, false);
+  await defaultParentApp.submit('stageABridge.im.channelTitleLabel');
+  assert.deepEqual(defaultParentApp.bridge.argsOf('createImChannel')[0]![0], {
+    kind: 'thread',
+    title: 'Default parent thread',
+    parentChannelId: 'ch_a',
+  });
+
+  const app = mount({
+    channels: [channel('ch_a', 'Alpha', 'group'), channel('ch_b', 'Beta', 'bbs_topic')],
+  });
+  await app.settle();
+  await app.open('Beta');
+  await app.type('stageABridge.im.kindLabel', 'thread');
+  assert.equal(app.field('stageABridge.im.parentChannelLabel').props.value, 'ch_b');
+
+  await app.type('stageABridge.im.channelTitleLabel', 'Follow-up thread');
+  await app.type('stageABridge.im.parentChannelLabel', 'ch_a');
+  await app.type('stageABridge.im.participantsLabel', 'carol');
+  await app.type('stageABridge.im.participantKindLabel', 'agent');
+  assert.equal(app.submitButton('stageABridge.im.createButton').props.disabled, false);
+  await app.submit('stageABridge.im.channelTitleLabel');
+
+  assert.deepEqual(app.bridge.argsOf('createImChannel')[0]![0], {
+    kind: 'thread',
+    title: 'Follow-up thread',
+    parentChannelId: 'ch_a',
+    participantIds: [{ id: 'carol', kind: 'agent' }],
+  });
+  assert.ok(app.html().includes(app.t('stageABridge.im.parentBadge', { title: 'Alpha' })));
+});
+
+test(`${AC}preserves peer, participants, and parentChannelId drafts when create fails`, async () => {
+  const app = mount({
+    channels: [channel('ch_a', 'Alpha', 'group'), channel('ch_b', 'Beta', 'bbs_topic')],
+  });
+  await app.settle();
+  app.bridge.failing.add('createImChannel');
+
+  await app.type('stageABridge.im.kindLabel', 'dm');
+  await app.type('stageABridge.im.channelTitleLabel', 'Kept DM');
+  await app.type('stageABridge.im.peerLabel', 'alice-kept');
+  await app.type('stageABridge.im.participantKindLabel', 'external');
+  await app.submit('stageABridge.im.channelTitleLabel');
+  assert.match(app.alerts(), /Action failed: offline/);
+  assert.equal(app.field('stageABridge.im.channelTitleLabel').props.value, 'Kept DM');
+  assert.equal(app.field('stageABridge.im.peerLabel').props.value, 'alice-kept');
+  assert.equal(app.field('stageABridge.im.participantKindLabel').props.value, 'external');
+
+  await app.type('stageABridge.im.kindLabel', 'group');
+  await app.type('stageABridge.im.channelTitleLabel', 'Kept group');
+  await app.type('stageABridge.im.participantsLabel', 'alice, bob');
+  await app.submit('stageABridge.im.channelTitleLabel');
+  assert.match(app.alerts(), /Action failed: offline/);
+  assert.equal(app.field('stageABridge.im.participantsLabel').props.value, 'alice, bob');
+
+  await app.type('stageABridge.im.kindLabel', 'thread');
+  await app.type('stageABridge.im.channelTitleLabel', 'Kept thread');
+  await app.type('stageABridge.im.parentChannelLabel', 'ch_b');
+  await app.submit('stageABridge.im.channelTitleLabel');
+  assert.match(app.alerts(), /Action failed: offline/);
+  assert.equal(app.field('stageABridge.im.parentChannelLabel').props.value, 'ch_b');
+  assert.equal(app.field('stageABridge.im.participantsLabel').props.value, 'alice, bob');
+});
+
+test(`${AC}drains empty hidden-receipt pages and advances cursor without stalling`, async () => {
+  const msg121 = event('ch_a', 121, 'msg121 visible after private receipts');
+  const drainApp = mount({
+    channels: [channel('ch_a', 'Alpha', 'group')],
+    fetchImEventsPage: (_channelId, afterSeq = 0) => {
+      if (afterSeq === 0) return { events: [], nextSeq: 120, hasMore: true };
+      if (afterSeq === 120) return { events: [msg121], nextSeq: 121, hasMore: false };
+      return { events: [], nextSeq: afterSeq, hasMore: false };
+    },
+  });
+  await drainApp.settle();
+  await drainApp.open('Alpha');
+  assert.deepEqual(drainApp.bridge.argsOf('fetchImEventsPage'), [
+    ['ch_a', 0],
+    ['ch_a', 120],
+  ]);
+  assert.ok(drainApp.html().includes('msg121 visible after private receipts'));
+  await drainApp.poll();
+  assert.deepEqual(drainApp.bridge.argsOf('fetchImEventsPage').at(-1), ['ch_a', 121]);
+
+  const msg51 = event('ch_b', 51, 'event after empty tail page');
+  const tailApp = mount({
+    channels: [channel('ch_b', 'Beta', 'group')],
+    fetchImEventsPage: (_channelId, afterSeq = 0) => {
+      if (afterSeq === 0) return { events: [], nextSeq: 50, hasMore: false };
+      if (afterSeq === 50) return { events: [msg51], nextSeq: 51, hasMore: false };
+      return { events: [], nextSeq: afterSeq, hasMore: false };
+    },
+  });
+  await tailApp.settle();
+  await tailApp.open('Beta');
+  assert.deepEqual(tailApp.bridge.argsOf('fetchImEventsPage'), [['ch_b', 0]]);
+  await tailApp.poll();
+  assert.deepEqual(tailApp.bridge.argsOf('fetchImEventsPage').at(-1), ['ch_b', 50]);
+  assert.ok(tailApp.html().includes('event after empty tail page'));
+
+  const boundedApp = mount({
+    channels: [channel('ch_c', 'Gamma', 'group')],
+    fetchImEventsPage: (_channelId, afterSeq = 0) => ({
+      events: [],
+      nextSeq: afterSeq + 10,
+      hasMore: true,
+    }),
+  });
+  await boundedApp.settle();
+  await boundedApp.open('Gamma');
+  assert.equal(boundedApp.bridge.argsOf('fetchImEventsPage').length, 10);
+  assert.deepEqual(boundedApp.bridge.argsOf('fetchImEventsPage').at(-1), ['ch_c', 90]);
+
+  const stagnantApp = mount({
+    channels: [channel('ch_d', 'Delta', 'group')],
+    fetchImEventsPage: (_channelId, afterSeq = 0) => ({
+      events: [],
+      nextSeq: afterSeq,
+      hasMore: true,
+    }),
+  });
+  await stagnantApp.settle();
+  await stagnantApp.open('Delta');
+  assert.equal(stagnantApp.bridge.argsOf('fetchImEventsPage').length, 1);
 });

@@ -3,8 +3,9 @@
 import type { ReactElement } from 'react';
 import { useI18n } from '@/lib/i18n';
 import type { MessageKey } from '@/lib/i18n';
-import { listConflictedNodes } from '@/lib/stage-a-bridge';
+import { filterActiveConflictEdges, listConflictedNodes } from '@/lib/stage-a-bridge';
 import type {
+  ContextGraphConflictEdge,
   ContextGraphNode,
   ContextGraphNodeKind,
   ContextGraphNodeStatus,
@@ -36,14 +37,14 @@ const NODE_KIND_KEYS: Record<ContextGraphNodeKind, MessageKey> = {
 const NODE_STATUS_KEYS: Record<ContextGraphNodeStatus, MessageKey> = {
   active: 'stageABridge.cg.statusActive',
   superseded: 'stageABridge.cg.statusSuperseded',
-  conflicted: 'stageABridge.cg.statusConflicted',
-  archived: 'stageABridge.cg.statusArchived',
+  retracted: 'stageABridge.cg.statusRetracted',
 };
 
 const NODE_STATUS_BADGE_MODIFIERS: Record<string, string> = {
   active: styles.badgeAccent,
-  conflicted: styles.badgeDanger,
 };
+
+const EMPTY_CONFLICTS: readonly ContextGraphConflictEdge[] = [];
 
 function isKnownNodeKind(kind: string): kind is ContextGraphNodeKind {
   return Object.hasOwn(NODE_KIND_KEYS, kind);
@@ -73,12 +74,27 @@ export function summarizeNodePreview(node: ContextGraphNode): string {
   return summary ? summary : node.content;
 }
 
-export function selectConflictedNodes(nodes: readonly ContextGraphNode[]): ContextGraphNode[] {
-  return listConflictedNodes(nodes).filter((node) => node.status === 'conflicted');
+function safeFilterActiveConflicts(
+  conflictEdges: readonly ContextGraphConflictEdge[],
+  nodes: readonly ContextGraphNode[],
+): ContextGraphConflictEdge[] {
+  return typeof filterActiveConflictEdges === 'function'
+    ? filterActiveConflictEdges(conflictEdges, nodes)
+    : [];
+}
+
+export function selectConflictedNodes(
+  nodes: readonly ContextGraphNode[],
+  conflictEdges: readonly ContextGraphConflictEdge[] = EMPTY_CONFLICTS,
+): ContextGraphNode[] {
+  const activeEdges = safeFilterActiveConflicts(conflictEdges, nodes);
+  if (activeEdges.length === 0) return [];
+  return listConflictedNodes(nodes, activeEdges);
 }
 
 export interface ContextGraphNodeListProps {
   nodes: readonly ContextGraphNode[];
+  conflictEdges?: readonly ContextGraphConflictEdge[];
   loading?: boolean;
   embedded?: boolean;
   selectedNodeId?: string | null;
@@ -184,24 +200,59 @@ function NodeContentDetail({
   return <span className={styles.statusNote}>{node.content}</span>;
 }
 
-function NodeOptionalMeta({ node }: { node: ContextGraphNode }): ReactElement {
+function NodeTemporalMeta({ node, t }: { node: ContextGraphNode; t: TranslateFn }): ReactElement {
+  return (
+    <>
+      {node.validFrom ? (
+        <span data-cg-valid-from={node.validFrom}>
+          {t('stageABridge.cg.validTimeLabel', { time: node.validFrom })}
+        </span>
+      ) : null}
+      {node.recordedAt ? (
+        <span data-cg-recorded-at={node.recordedAt}>
+          {t('stageABridge.cg.recordedTimeLabel', { time: node.recordedAt })}
+        </span>
+      ) : null}
+    </>
+  );
+}
+
+function NodeOptionalMeta({ node, t }: { node: ContextGraphNode; t: TranslateFn }): ReactElement {
   return (
     <>
       {node.resourceKey ? <code className={styles.codeText}>{node.resourceKey}</code> : null}
-      {node.validFrom ? <span>{node.validFrom}</span> : null}
+      <NodeTemporalMeta node={node} t={t} />
       {node.supersededBy ? <code className={styles.codeText}>→ {node.supersededBy}</code> : null}
     </>
   );
 }
 
-function NodeMetaRow({ node, t }: { node: ContextGraphNode; t: TranslateFn }): ReactElement {
+function NodeConflictBadge({ conflicted, t }: { conflicted: boolean; t: TranslateFn }): ReactElement | null {
+  if (!conflicted) return null;
+  return (
+    <span className={[styles.badge, styles.badgeDanger].join(' ')} data-cg-node-conflicted="true">
+      {t('stageABridge.cg.statusConflicted')}
+    </span>
+  );
+}
+
+function NodeMetaRow({
+  node,
+  conflicted,
+  t,
+}: {
+  node: ContextGraphNode;
+  conflicted: boolean;
+  t: TranslateFn;
+}): ReactElement {
   return (
     <span className={styles.itemMeta}>
       <span className={nodeStatusBadgeClass(node.status)}>{formatNodeStatusLabel(node.status, t)}</span>
+      <NodeConflictBadge conflicted={conflicted} t={t} />
       <span className={styles.badge}>{formatNodeKindLabel(node.kind, t)}</span>
       <span className={styles.badge}>{t('stageABridge.cg.versionLabel', { version: node.version })}</span>
       <code className={styles.codeText}>{node.id}</code>
-      <NodeOptionalMeta node={node} />
+      <NodeOptionalMeta node={node} t={t} />
     </span>
   );
 }
@@ -285,6 +336,7 @@ function NodeConflictActions({
 
 interface NodeListItemProps {
   node: ContextGraphNode;
+  conflicted: boolean;
   selected: boolean;
   winnerNodeId?: string;
   loserNodeId?: string;
@@ -296,10 +348,12 @@ interface NodeListItemProps {
 
 function NodeRowBody({
   node,
+  conflicted,
   selected,
   t,
 }: {
   node: ContextGraphNode;
+  conflicted: boolean;
   selected: boolean;
   t: TranslateFn;
 }): ReactElement {
@@ -310,13 +364,14 @@ function NodeRowBody({
         {preview}
       </span>
       <NodeContentDetail node={node} selected={selected} />
-      <NodeMetaRow node={node} t={t} />
+      <NodeMetaRow node={node} conflicted={conflicted} t={t} />
     </>
   );
 }
 
 function NodeListItem({
   node,
+  conflicted,
   selected,
   winnerNodeId,
   loserNodeId,
@@ -335,11 +390,11 @@ function NodeListItem({
           data-cg-node-select={node.id}
           onClick={() => onSelectNode(node)}
         >
-          <NodeRowBody node={node} selected={selected} t={t} />
+          <NodeRowBody node={node} conflicted={conflicted} selected={selected} t={t} />
         </button>
       ) : (
         <div className={rowClass(selected)} data-cg-node-select={node.id}>
-          <NodeRowBody node={node} selected={selected} t={t} />
+          <NodeRowBody node={node} conflicted={conflicted} selected={selected} t={t} />
         </div>
       )}
       <NodeConflictActions
@@ -382,6 +437,7 @@ export function ContextGraphNodeList(props: ContextGraphNodeListProps): ReactEle
   const { t } = useI18n();
   const {
     nodes,
+    conflictEdges = EMPTY_CONFLICTS,
     loading = false,
     embedded = false,
     selectedNodeId,
@@ -394,7 +450,8 @@ export function ContextGraphNodeList(props: ContextGraphNodeListProps): ReactEle
     emptyTitleKey,
     emptyDescKey,
   } = props;
-  const conflictedCount = selectConflictedNodes(nodes).length;
+  const activeConflicts = safeFilterActiveConflicts(conflictEdges, nodes);
+  const conflictedIds = new Set(selectConflictedNodes(nodes, activeConflicts).map((node) => node.id));
 
   return (
     <NodeListContainer embedded={embedded} loading={loading}>
@@ -402,7 +459,7 @@ export function ContextGraphNodeList(props: ContextGraphNodeListProps): ReactEle
         key="header"
         titleKey={titleKey}
         totalCount={nodes.length}
-        conflictedCount={conflictedCount}
+        conflictedCount={activeConflicts.length}
         t={t}
       />
       {nodes.length === 0 ? (
@@ -419,6 +476,7 @@ export function ContextGraphNodeList(props: ContextGraphNodeListProps): ReactEle
             <NodeListItem
               key={node.id}
               node={node}
+              conflicted={conflictedIds.has(node.id)}
               selected={matchesNodeId(selectedNodeId, node.id)}
               winnerNodeId={winnerNodeId}
               loserNodeId={loserNodeId}

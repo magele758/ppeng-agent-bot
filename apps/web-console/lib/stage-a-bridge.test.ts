@@ -3,6 +3,7 @@ import test, { type TestContext } from 'node:test';
 import * as bridge from './stage-a-bridge.ts';
 import type { ContextGraphHealthStatus } from './context-graph.ts';
 import type {
+  ContextGraphConflictEdge,
   ContextGraphKnowledgeBundle,
   ContextGraphNode,
   EakbHealthStatus,
@@ -12,6 +13,7 @@ import type {
   ImSharedMemoryRecord,
   ImTriageItem,
 } from './stage-a-bridge-types.ts';
+import { DEFAULT_EAKB_SETTINGS } from './eakb.ts';
 
 const NOW = '2026-12-24T00:00:00Z';
 const CHANNEL_ID = 'channel/论坛 #1';
@@ -165,6 +167,35 @@ test('Stage A health summary distinguishes initial load, absent configuration an
   assert.equal(offline.contextGraph.level, 'warn');
   assert.equal(offline.eakb.level, 'err');
   assert.equal(offline.eakb.error, 'offline');
+  assert.equal('disabled' in offline.eakb, false);
+  assert.equal('disabled' in offline.contextGraph, false);
+});
+
+test('Stage A health summary marks disabled EAKB as warn + disabled regardless of reachability [AC:stage-a-web-console-ui#AC-2]', () => {
+  const base = { channels: [], triage: [], cgHealth: GRAPH_HEALTH };
+  const disabledReachable = bridge.buildThreeSystemHealthSummary({
+    ...base,
+    eakbHealth: { ...EAKB_HEALTH, enabled: false, reachable: true },
+  });
+  assert.deepEqual(disabledReachable.eakb, {
+    level: 'warn',
+    host: EAKB_HEALTH.endpointHost,
+    latencyMs: EAKB_HEALTH.latencyMs,
+    disabled: true,
+  });
+
+  const disabledUnreachable = bridge.buildThreeSystemHealthSummary({
+    ...base,
+    eakbHealth: { ...EAKB_HEALTH, enabled: false, reachable: false, error: 'disabled' },
+  });
+  assert.deepEqual(disabledUnreachable.eakb, {
+    level: 'warn',
+    host: EAKB_HEALTH.endpointHost,
+    latencyMs: EAKB_HEALTH.latencyMs,
+    disabled: true,
+    error: 'disabled',
+  });
+  assert.equal('disabled' in disabledUnreachable.contextGraph, false);
 });
 
 test('channel filters select a kind without mutating the supplied order [AC:stage-a-web-console-ui#AC-2]', () => {
@@ -177,7 +208,7 @@ test('channel filters select a kind without mutating the supplied order [AC:stag
   assert.notStrictEqual(all, channels);
 });
 
-test('proposal and graph filters retain only the requested status [AC:stage-a-web-console-ui#AC-3] [AC:stage-a-web-console-ui#AC-4]', () => {
+test('proposal filters retain the requested status and conflict helpers use active nodes + conflicts_with edges [AC:stage-a-web-console-ui#AC-3] [AC:stage-a-web-console-ui#AC-4]', () => {
   const approved = { ...PROPOSAL, proposal_id: 'approved-1', status: 'approved' };
   const proposals = Object.freeze([PROPOSAL, approved]);
   assert.deepEqual(bridge.filterProposalsByStatus(proposals, 'approved'), [approved]);
@@ -185,26 +216,120 @@ test('proposal and graph filters retain only the requested status [AC:stage-a-we
   assert.deepEqual(bridge.filterProposalsByStatus(proposals, 'all'), [PROPOSAL, approved]);
   assert.deepEqual(bridge.filterProposalsByStatus(proposals, ''), [PROPOSAL, approved]);
 
-  const conflict = { ...NODE, id: 'conflict-1', status: 'conflicted' };
-  const archived = { ...NODE, id: 'archived-1', status: 'archived' };
-  assert.deepEqual(bridge.listConflictedNodes(Object.freeze([NODE, conflict, archived])), [conflict]);
+  const activeB: ContextGraphNode = { ...NODE, id: 'node-2', status: 'active' };
+  const superseded: ContextGraphNode = { ...NODE, id: 'node-3', status: 'superseded', supersededBy: NODE.id };
+  const retracted: ContextGraphNode = { ...NODE, id: 'node-4', status: 'retracted', invalidatedAt: NOW };
+  const phantom: ContextGraphNode = { ...NODE, id: 'phantom-1', status: 'conflicted' };
+  const nodes = Object.freeze([NODE, activeB, superseded, retracted, phantom]);
+
+  // Phantom status without edges is NEVER matched.
+  assert.deepEqual(bridge.listConflictedNodes(nodes), []);
+
+  const edges: ContextGraphConflictEdge[] = [
+    { id: 'e-active', sourceId: NODE.id, targetId: activeB.id, kind: 'conflicts_with' },
+    { id: 'e-superseded', sourceId: NODE.id, targetId: superseded.id, kind: 'conflicts_with' },
+    { id: 'e-retracted', sourceId: activeB.id, targetId: retracted.id, kind: 'conflicts_with' },
+    { id: 'e-phantom', sourceId: NODE.id, targetId: phantom.id, kind: 'conflicts_with' },
+  ];
+  assert.deepEqual(bridge.filterActiveConflictEdges(edges, nodes), [edges[0]]);
+  assert.deepEqual(bridge.listConflictedNodes(nodes, edges), [NODE, activeB]);
+
+  // Unknown endpoints (not present in nodes list) remain active candidates for edges.
+  const externalEdge: ContextGraphConflictEdge = { id: 'e-ext', sourceId: NODE.id, targetId: 'remote-9', kind: 'conflicts_with' };
+  assert.deepEqual(bridge.filterActiveConflictEdges([externalEdge], nodes), [externalEdge]);
+  assert.deepEqual(bridge.listConflictedNodes(nodes, [externalEdge]), [NODE]);
 });
 
-test('the review conflict detector handles the 409 response with or without a body [AC:stage-a-web-console-ui#AC-4]', () => {
+test('normalizeConflictEdges filters noise, accepts omitted/conflicts_with kinds and dedupes by pair or id [AC:stage-a-web-console-ui#AC-3]', () => {
+  assert.deepEqual(bridge.normalizeConflictEdges(null), []);
+  assert.deepEqual(bridge.normalizeConflictEdges('invalid'), []);
+
+  const normalized = bridge.normalizeConflictEdges([
+    null,
+    'noise',
+    {},
+    { sourceId: '', targetId: 'n2' },
+    { sourceId: 'n1', targetId: '   ' },
+    { sourceId: 'n1', targetId: 'n2', kind: 'depends_on' },
+    { sourceId: 'n1', targetId: 'n2', kind: 'supersedes' },
+    {
+      id: 'edge-1',
+      graphId: GRAPH_ID,
+      sourceId: ' n1 ',
+      targetId: 'n2',
+      kind: 'conflicts_with',
+      weight: 1,
+      metadata: { reason: 'cas' },
+      createdAt: NOW,
+    },
+    // Reversed pair duplicate with different id must be deduped.
+    { id: 'edge-1-rev', sourceId: 'n2', targetId: 'n1', kind: 'conflicts_with' },
+    // Same id duplicate with different endpoints must be deduped.
+    { id: 'edge-1', sourceId: 'n3', targetId: 'n4', kind: 'conflicts_with' },
+    // Omitted kind with empty optional fields stripped.
+    { id: '', graphId: '  ', sourceId: 'n3', targetId: 'n4', weight: Number.NaN, createdAt: '' },
+  ]);
+
+  assert.deepEqual(normalized, [
+    {
+      id: 'edge-1',
+      graphId: GRAPH_ID,
+      sourceId: 'n1',
+      targetId: 'n2',
+      kind: 'conflicts_with',
+      weight: 1,
+      metadata: { reason: 'cas' },
+      createdAt: NOW,
+    },
+    { sourceId: 'n3', targetId: 'n4' },
+  ]);
+});
+
+test('the review conflict detector requires both HTTP 409 and an l0_override_required marker [AC:stage-a-web-console-ui#AC-4]', () => {
   assert.equal(bridge.isL0ConflictResponse(409, { code: 'EAKB_UPSTREAM', error: L0_ERROR }), true);
-  assert.equal(bridge.isL0ConflictResponse(409, { error: 'EAKB request failed: conflict' }), true);
-  assert.equal(bridge.isL0ConflictResponse(409, null), true);
-  assert.equal(bridge.isL0ConflictResponse(403, { error: L0_ERROR }), false);
-  assert.equal(bridge.isL0ConflictResponse(200, null), false);
+  assert.equal(
+    bridge.isL0ConflictResponse(409, { code: 'EAKB_UPSTREAM', error: 'EAKB request failed: http_409: [l0_override_required]' }),
+    true,
+  );
+  assert.equal(bridge.isL0ConflictResponse(409, { code: 'l0_override_required' }), true);
+  assert.equal(bridge.isL0ConflictResponse(409, { message: 'Action blocked: [L0_OVERRIDE_REQUIRED]' }), true);
+
+  assert.equal(bridge.isL0ConflictResponse(409, null), false);
+  assert.equal(bridge.isL0ConflictResponse(409, {}), false);
+  assert.equal(bridge.isL0ConflictResponse(409, { error: 'EAKB request failed: http_409' }), false);
+  assert.equal(
+    bridge.isL0ConflictResponse(409, { error: 'EAKB request failed: http_409: [conflict] proposal already merged' }),
+    false,
+  );
+  assert.equal(bridge.isL0ConflictResponse(403, { code: 'l0_override_required', error: L0_ERROR }), false);
+  assert.equal(bridge.isL0ConflictResponse(200, { error: L0_ERROR }), false);
 });
 
-test('IM lists and creates channels, then resolves a topic with its accepted event [AC:stage-a-web-console-ui#AC-2]', async (t) => {
-  const createInput = { kind: 'bbs_topic', title: CHANNEL.title, spaceId: 'engineering' } as const;
+test('IM lists and creates channels (including parentChannelId and participantIds), then resolves a topic [AC:stage-a-web-console-ui#AC-2]', async (t) => {
+  const createInput = {
+    kind: 'thread',
+    title: CHANNEL.title,
+    spaceId: 'engineering',
+    parentChannelId: 'parent-1',
+    participantIds: ['alice', { id: 'bot-1', kind: 'bot' as const }],
+  } as const;
   const resolved = { ...CHANNEL, topicStatus: 'resolved', acceptedEventId: EVENT.id };
   const requests = mockFetch(t,
     { path: '/api/im/channels?kind=bbs_topic', reply: { channels: [CHANNEL] } },
     { path: '/api/im/channels', reply: {} },
-    { path: '/api/im/channels', method: 'POST', body: createInput, status: 201, reply: { channel: CHANNEL } },
+    {
+      path: '/api/im/channels',
+      method: 'POST',
+      body: {
+        kind: 'thread',
+        title: CHANNEL.title,
+        spaceId: 'engineering',
+        parentChannelId: 'parent-1',
+        participantIds: ['alice', { id: 'bot-1', kind: 'bot' }],
+      },
+      status: 201,
+      reply: { channel: CHANNEL },
+    },
     {
       path: CHANNEL_PATH,
       method: 'PATCH',
@@ -215,24 +340,35 @@ test('IM lists and creates channels, then resolves a topic with its accepted eve
 
   assert.deepEqual(await bridge.fetchImChannels('bbs_topic'), [CHANNEL]);
   assert.deepEqual(await bridge.fetchImChannels('all'), []);
-  assert.deepEqual(await bridge.createImChannel(createInput), CHANNEL);
+  assert.deepEqual(await bridge.createImChannel({ ...createInput, participantIds: [...createInput.participantIds] }), CHANNEL);
   assert.deepEqual(await bridge.updateImChannelStatus(CHANNEL_ID, 'resolved', EVENT.id), resolved);
   assert.equal(requests.mock.callCount(), 4);
 });
 
-test('IM carries incremental event cursors and preserves the server deduplication receipt [AC:stage-a-web-console-ui#AC-2]', async (t) => {
+test('IM carries incremental event cursors, page advancement and server deduplication receipts [AC:stage-a-web-console-ui#AC-2]', async (t) => {
   const postInput = { body: EVENT.body, kind: EVENT.kind, idempotencyKey: EVENT.idempotencyKey };
   const receipt = { event: EVENT, deduped: true };
+  const eventSeq4: ImEventRecord = { ...EVENT, id: 'event-4', seq: 4 };
   const requests = mockFetch(t,
     { path: `${CHANNEL_PATH}/events?afterSeq=0`, reply: { events: [EVENT] } },
     { path: `${CHANNEL_PATH}/events`, reply: {} },
+    { path: `${CHANNEL_PATH}/events?afterSeq=2`, reply: { events: [], nextSeq: 5, hasMore: true } },
+    { path: `${CHANNEL_PATH}/events?afterSeq=5`, reply: { events: [], nextCursor: 8, hasMore: false } },
+    { path: `${CHANNEL_PATH}/events?afterSeq=10`, reply: { events: [eventSeq4], nextSeq: 4, hasMore: 'yes' } },
+    { path: `${CHANNEL_PATH}/events?afterSeq=0`, reply: { events: [EVENT, eventSeq4] } },
     { path: `${CHANNEL_PATH}/events`, method: 'POST', body: postInput, reply: receipt },
   );
 
   assert.deepEqual(await bridge.fetchImEvents(CHANNEL_ID, 0), [EVENT]);
   assert.deepEqual(await bridge.fetchImEvents(CHANNEL_ID), []);
+  assert.deepEqual(await bridge.fetchImEventsPage(CHANNEL_ID, 2), { events: [], nextSeq: 5, hasMore: true });
+  assert.deepEqual(await bridge.fetchImEventsPage(CHANNEL_ID, 5), { events: [], nextSeq: 8, hasMore: false });
+  // Never regresses below afterSeq and requires strict boolean true for hasMore.
+  assert.deepEqual(await bridge.fetchImEventsPage(CHANNEL_ID, 10), { events: [eventSeq4], nextSeq: 10, hasMore: false });
+  // Legacy envelope without nextSeq/nextCursor derives cursor from events.
+  assert.deepEqual(await bridge.fetchImEventsPage(CHANNEL_ID, 0), { events: [EVENT, eventSeq4], nextSeq: 4, hasMore: false });
   assert.deepEqual(await bridge.postImEvent(CHANNEL_ID, postInput), receipt);
-  assert.equal(requests.mock.callCount(), 3);
+  assert.equal(requests.mock.callCount(), 7);
 });
 
 test('IM unwraps shared memories and triage items, including empty list envelopes [AC:stage-a-web-console-ui#AC-2]', async (t) => {
@@ -295,22 +431,41 @@ test('Stage A rejects empty or dot-segment resource IDs before making a request'
   assert.equal(requests.mock.callCount(), 0);
 });
 
-test('Context Graph reads nodes and returns a renderable result for missing or unavailable graphs [AC:stage-a-web-console-ui#AC-3]', async (t) => {
+test('Context Graph reads nodes, normalizes conflict edges, and handles missing or unavailable graphs [AC:stage-a-web-console-ui#AC-3]', async (t) => {
   const listed = { applied: true, graphId: GRAPH_ID, nodes: [NODE] };
+  const conflictEdge: ContextGraphConflictEdge = { id: 'e-1', sourceId: NODE.id, targetId: 'node-2', kind: 'conflicts_with' };
+  const listedWithConflicts = {
+    applied: true,
+    graphId: GRAPH_ID,
+    nodes: [NODE],
+    conflicts: [
+      conflictEdge,
+      { id: 'e-dup', sourceId: 'node-2', targetId: NODE.id, kind: 'conflicts_with' },
+      { sourceId: NODE.id, targetId: 'node-3', kind: 'depends_on' },
+      null,
+    ],
+  };
   const requests = mockFetch(t,
     { path: `${GRAPH_PATH}/nodes`, reply: listed },
+    { path: `${GRAPH_PATH}/nodes`, reply: listedWithConflicts },
     { path: `${GRAPH_PATH}/nodes`, status: 404, reply: { applied: false, fallbackReason: 'graph_not_found' } },
     { path: `${GRAPH_PATH}/nodes`, status: 503, reply: { applied: false, fallbackReason: 'unconfigured' } },
   );
 
   assert.deepEqual(await bridge.fetchContextGraphNodes(GRAPH_ID), listed);
   assert.deepEqual(await bridge.fetchContextGraphNodes(GRAPH_ID), {
+    applied: true,
+    graphId: GRAPH_ID,
+    nodes: [NODE],
+    conflicts: [conflictEdge],
+  });
+  assert.deepEqual(await bridge.fetchContextGraphNodes(GRAPH_ID), {
     applied: false, graphId: GRAPH_ID, nodes: [], fallbackReason: 'graph_not_found',
   });
   assert.deepEqual(await bridge.fetchContextGraphNodes(GRAPH_ID), {
     applied: false, graphId: GRAPH_ID, nodes: [], fallbackReason: 'unconfigured',
   });
-  assert.equal(requests.mock.callCount(), 3);
+  assert.equal(requests.mock.callCount(), 4);
 });
 
 test('Context Graph node mutations expose a CAS conflict and return the resolved nodes [AC:stage-a-web-console-ui#AC-3]', async (t) => {
@@ -369,45 +524,93 @@ test('Context Graph preserves an unbound graph failure without retrying a node w
   assert.equal(requests.mock.callCount(), 1);
 });
 
-test('Context Graph posts timeline, branch and bundle requests to the graph routes [AC:stage-a-web-console-ui#AC-3]', async (t) => {
-  const query = { asOfValidTime: NOW, resourceKey: NODE.resourceKey ?? undefined };
+test('Context Graph posts bi-temporal timeline, branch, merge conflict normalization and bundle requests [AC:stage-a-web-console-ui#AC-3]', async (t) => {
+  const query = { asOfValidTime: NOW, asOfRecordedTime: '2026-12-24T01:00:00Z', resourceKey: NODE.resourceKey ?? undefined };
   const timeline = { applied: true, graphId: GRAPH_ID, entries: [NODE] };
   const childGraphId = 'branch/一 #1';
   const fork = { applied: true, parentGraphId: GRAPH_ID, childGraphId, copiedNodeIds: [NODE.id] };
-  const merge = { applied: true, targetGraphId: GRAPH_ID, sourceGraphId: childGraphId, addedNodes: [NODE], conflicts: [] };
+  const conflictEdge: ContextGraphConflictEdge = {
+    id: 'e-merge-1',
+    graphId: GRAPH_ID,
+    sourceId: NODE.id,
+    targetId: 'node-branch',
+    kind: 'conflicts_with',
+    weight: 1,
+    metadata: {},
+    createdAt: NOW,
+  };
+  const mergeReply = {
+    applied: true,
+    targetGraphId: GRAPH_ID,
+    sourceGraphId: childGraphId,
+    addedNodes: [NODE],
+    conflicts: [
+      conflictEdge,
+      { sourceId: 'node-branch', targetId: NODE.id, kind: 'conflicts_with' },
+      { sourceId: '', targetId: NODE.id },
+    ],
+  };
   const requests = mockFetch(t,
     { path: `${GRAPH_PATH}/timeline`, method: 'POST', body: query, reply: timeline },
     { path: `${GRAPH_PATH}/fork`, method: 'POST', body: { name: 'Branch draft' }, reply: fork },
-    { path: `${GRAPH_PATH}/merge`, method: 'POST', body: { sourceGraphId: childGraphId }, reply: merge },
+    { path: `${GRAPH_PATH}/merge`, method: 'POST', body: { sourceGraphId: childGraphId }, reply: mergeReply },
     { path: `${GRAPH_PATH}/knowledge-bundle`, method: 'POST', body: {}, reply: BUNDLE },
   );
 
   assert.deepEqual(await bridge.queryContextGraphTimelineApi(GRAPH_ID, query), timeline);
   assert.deepEqual(await bridge.forkContextGraphApi(GRAPH_ID, 'Branch draft'), fork);
-  assert.deepEqual(await bridge.mergeContextGraphApi(GRAPH_ID, childGraphId), merge);
+  assert.deepEqual(await bridge.mergeContextGraphApi(GRAPH_ID, childGraphId), {
+    applied: true,
+    targetGraphId: GRAPH_ID,
+    sourceGraphId: childGraphId,
+    addedNodes: [NODE],
+    conflicts: [conflictEdge],
+  });
   assert.deepEqual(await bridge.exportContextGraphBundleApi(GRAPH_ID), BUNDLE);
   assert.equal(requests.mock.callCount(), 4);
 });
 
-test('EAKB encodes proposal filters and preserves authority, evidence and creation receipts [AC:stage-a-web-console-ui#AC-4]', async (t) => {
-  const createInput = {
+test('EAKB fetches settings with safe defaults and creates proposals with explicit or omitted tier [AC:stage-a-web-console-ui#AC-4]', async (t) => {
+  const savedSettings = {
+    enabled: false,
+    defaultCorpusId: 'engineering',
+    timeoutMs: 5000,
+    defaultAuthorityTier: 'l2_agent_draft' as const,
+    baseUrl: 'https://kb.test',
+  };
+  const createWithTier = {
     corpus_id: PROPOSAL.corpus_id,
     title: PROPOSAL.title,
     content: PROPOSAL.content,
     target_doc_id: 'doc-1',
     authority_tier: 'l1_verified_agent',
   } as const;
+  const createWithoutTier = {
+    corpus_id: PROPOSAL.corpus_id,
+    title: PROPOSAL.title,
+    content: PROPOSAL.content,
+  };
   const receipt = { proposal: PROPOSAL, deduped: false };
   const requests = mockFetch(t,
+    { path: '/api/eakb/settings', reply: { settings: savedSettings } },
+    { path: '/api/eakb/settings', reply: { settings: { defaultAuthorityTier: 'l0_authoritative', timeoutMs: 'bad' } } },
+    { path: '/api/eakb/settings', reply: {} },
     { path: '/api/eakb/proposals?status=needs%26review', reply: { proposals: [PROPOSAL] } },
     { path: '/api/eakb/proposals', reply: {} },
-    { path: '/api/eakb/proposals', method: 'POST', body: createInput, status: 201, reply: receipt },
+    { path: '/api/eakb/proposals', method: 'POST', body: createWithTier, status: 201, reply: receipt },
+    { path: '/api/eakb/proposals', method: 'POST', body: createWithoutTier, status: 201, reply: receipt },
+    { path: '/api/eakb/proposals', method: 'POST', body: createWithoutTier, status: 201, reply: receipt },
   );
 
+  assert.deepEqual(await bridge.fetchEakbSettings(), savedSettings);
+  assert.deepEqual(await bridge.fetchEakbSettings(), { ...DEFAULT_EAKB_SETTINGS });
+  assert.deepEqual(await bridge.fetchEakbSettings(), { ...DEFAULT_EAKB_SETTINGS });
   assert.deepEqual(await bridge.fetchEakbProposals('needs&review'), [PROPOSAL]);
   assert.deepEqual(await bridge.fetchEakbProposals('all'), []);
-  assert.deepEqual(await bridge.createEakbProposalApi(createInput), receipt);
-  assert.equal(requests.mock.callCount(), 3);
+  assert.deepEqual(await bridge.createEakbProposalApi(createWithTier), receipt);
+  assert.deepEqual(await bridge.createEakbProposalApi(createWithoutTier), receipt);
+  assert.deepEqual(await bridge.createEakbProposalApi({ ...createWithoutTier, authority_tier: undefined }), receipt);
+  assert.equal(requests.mock.callCount(), 8);
 });
 
 test('EAKB review exposes a 409 before the caller explicitly opts in to L0 override [AC:stage-a-web-console-ui#AC-4]', async (t) => {
@@ -427,11 +630,13 @@ test('EAKB review exposes a 409 before the caller explicitly opts in to L0 overr
   assert.equal(requests.mock.callCount(), 2);
 });
 
-test('EAKB review distinguishes permission errors from a body-less conflict [AC:stage-a-web-console-ui#AC-4]', async (t) => {
+test('EAKB review distinguishes permission errors, generic 409 conflicts and body-less 409 responses from L0 conflicts [AC:stage-a-web-console-ui#AC-4]', async (t) => {
   const input = { decision: 'reject', allow_override_l0: false } as const;
+  const mergedError = 'EAKB request failed: http_409: [conflict] proposal already merged';
   const requests = mockFetch(t,
     { path: REVIEW_PATH, method: 'POST', body: input, status: 403, reply: { error: 'admin_required' } },
     { path: REVIEW_PATH, method: 'POST', body: input, status: 409 },
+    { path: REVIEW_PATH, method: 'POST', body: input, status: 409, reply: { error: mergedError } },
     { path: REVIEW_PATH, method: 'POST', body: input, status: 502, reply: {} },
   );
 
@@ -439,12 +644,15 @@ test('EAKB review distinguishes permission errors from a body-less conflict [AC:
     ok: false, conflict409: false, error: 'admin_required',
   });
   assert.deepEqual(await bridge.reviewEakbProposalApi(PROPOSAL_ID, input), {
-    ok: false, conflict409: true, error: 'HTTP 409',
+    ok: false, conflict409: false, error: 'HTTP 409',
+  });
+  assert.deepEqual(await bridge.reviewEakbProposalApi(PROPOSAL_ID, input), {
+    ok: false, conflict409: false, error: mergedError,
   });
   assert.deepEqual(await bridge.reviewEakbProposalApi(PROPOSAL_ID, input), {
     ok: false, conflict409: false, error: 'HTTP 502',
   });
-  assert.equal(requests.mock.callCount(), 3);
+  assert.equal(requests.mock.callCount(), 4);
 });
 
 test('EAKB review requires a proposal in a successful response [AC:stage-a-web-console-ui#AC-4]', async (t) => {

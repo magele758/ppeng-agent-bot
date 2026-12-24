@@ -142,3 +142,11 @@ test('visibleSubPages 在 standard 隐藏 teams/runs/experimental 并保留其�
     pane: null
   });
 });
+
+test('#/knowledge/bridge 解析往返一致且在 standard 与 lab 模式均可见 [AC:stage-a-web-console-ui#AC-2]', () => {
+  const expected = { section: 'knowledge' as const, sub: 'bridge', pane: null };
+  assert.deepEqual(parseHash('#/knowledge/bridge'), expected);
+  assert.equal(formatHash(expected), '#/knowledge/bridge');
+  assert.equal(visibleSubPages('knowledge', 'standard').includes('bridge'), true);
+  assert.equal(visibleSubPages('knowledge', 'lab').includes('bridge'), true);
+});

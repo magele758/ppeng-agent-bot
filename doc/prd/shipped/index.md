@@ -2,7 +2,7 @@
 
 # 已经开发的功能
 
-已实现 544 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
+已实现 545 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
 
 ## a2ui（1）
 
@@ -1255,11 +1255,12 @@
 
 - `software-egress-reserved-tools` 软件出站地址与内置工具名
 
-## stage（1）
+## stage（2）
 
 需求正文见 [other](other.md)。
 
 - `stage-a-im-context-kb-bridge` 阶段 A：统一 IM、上下文图 v0.3 与企业知识库提案闭环
+- `stage-a-web-console-ui` 阶段 A 三系统闭环 Web 控制台界面（IM / 上下文图 v0.3 / 企业知识库提案）
 
 ## startup（1）
 

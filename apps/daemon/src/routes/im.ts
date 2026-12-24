@@ -51,7 +51,7 @@ function channelId(ctx: RouteContext): string {
   return ctx.requireParam('id');
 }
 
-function listNumber(value: string | null, fallback: number): number | undefined {
+function listNumber(value: string | null): number | undefined {
   if (value === null || value === '') return undefined;
   const parsed = Number(value);
   if (!Number.isInteger(parsed) || parsed < 0) throw new ValidationError('sequence values must be non-negative integers');
@@ -165,13 +165,14 @@ export function imRoutes(runtime: RawAgentRuntime): RouteSpec[] {
       method: 'GET',
       pattern: '/api/im/channels/:id/events',
       handler: (ctx) => {
-        const events = service.listEvents(principal(ctx), channelId(ctx), {
-          afterSeq: listNumber(ctx.url.searchParams.get('afterSeq'), 0),
-          beforeSeq: listNumber(ctx.url.searchParams.get('beforeSeq'), 0),
-          limit: listNumber(ctx.url.searchParams.get('limit'), 0),
+        const rawBeforeSeq = listNumber(ctx.url.searchParams.get('beforeSeq'));
+        const page = service.listEventsPage(principal(ctx), channelId(ctx), {
+          afterSeq: listNumber(ctx.url.searchParams.get('afterSeq')),
+          beforeSeq: rawBeforeSeq && rawBeforeSeq > 0 ? rawBeforeSeq : undefined,
+          limit: listNumber(ctx.url.searchParams.get('limit')),
           viewerParticipantId: boundParticipantId(ctx)
         });
-        json(ctx.response, 200, { events });
+        json(ctx.response, 200, page);
       }
     },
     {

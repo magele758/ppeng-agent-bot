@@ -116,6 +116,11 @@ const unconfigured: ThreeSystemHealthSummary = {
   eakb: { level: 'warn', host: null, latencyMs: null, error: undefined },
 };
 
+const disabledEakb: ThreeSystemHealthSummary = {
+  ...online,
+  eakb: { level: 'warn', host: 'kb.example.test', latencyMs: 87, disabled: true },
+};
+
 const locales = [
   {
     messages: zh,
@@ -126,6 +131,7 @@ const locales = [
     zeroLatency: '已连通 · cg.example.test（0 ms）',
     bare: '已连通（- ms）',
     unconfigured: ['0 个频道 · 0 条待办', '未配置地址', '未配置地址'],
+    disabled: '已在设置中关闭',
     unreachable: '不可达：',
     loading: '探测中…',
     refresh: '刷新状态',
@@ -140,6 +146,7 @@ const locales = [
     zeroLatency: 'Reachable · cg.example.test (0 ms)',
     bare: 'Reachable (- ms)',
     unconfigured: ['0 channels · 0 triage items', 'Endpoint not configured', 'Endpoint not configured'],
+    disabled: 'Disabled in settings',
     unreachable: 'Unreachable: ',
     loading: 'Probing…',
     refresh: 'Refresh health',
@@ -170,6 +177,22 @@ test('未配置时显示未配置文案与警示点，不露出空值 [AC:stage-
     const tree = view(messages, unconfigured);
     assert.deepEqual(cards(tree), titles.map((title, i) => expected('warn', 'dotWarn', title, copy.unconfigured[i]!)));
     assert.doesNotMatch(htmlOf(tree), /undefined|null/);
+  }
+});
+
+test('EAKB 在设置中关闭时显示关闭文案与警示点，不显示在线或未配置 [AC:stage-a-web-console-ui#AC-2] [AC:stage-a-web-console-ui#AC-5]', () => {
+  for (const { messages, titles, disabled, ...copy } of locales) {
+    const tree = view(messages, disabledEakb);
+    assert.deepEqual(cards(tree), [
+      expected('ok', 'dotOk', titles[0]!, copy.online[0]!),
+      expected('ok', 'dotOk', titles[1]!, copy.online[1]!),
+      expected('warn', 'dotWarn', titles[2]!, disabled),
+    ]);
+    const eakbHtml = htmlOf(only(tree, 'health-card-eakb'));
+    assert.ok(eakbHtml.includes(disabled));
+    assert.ok(!eakbHtml.includes(copy.unconfigured[2]!));
+    assert.ok(!eakbHtml.includes('kb.example.test'));
+    assert.doesNotMatch(eakbHtml, /Reachable|已连通|87|undefined|null/);
   }
 });
 
@@ -228,9 +251,9 @@ test('组件没有写死的中英文文案 [AC:stage-a-web-console-ui#AC-5]', ()
     .flatMap(text => text.split(/\{\w+\}/))
     .map(text => text.trim())
     .filter(text => /[A-Za-z]{3}/.test(text));
-  assert.ok(english.includes('Refresh health') && english.includes('Unreachable:'));
+  assert.ok(english.includes('Refresh health') && english.includes('Unreachable:') && english.includes('Disabled in settings'));
   assert.doesNotMatch(source, cjk);
-  for (const summary of [...(['ok', 'warn', 'err', 'loading'] as const).map(allAt), unconfigured]) {
+  for (const summary of [...(['ok', 'warn', 'err', 'loading'] as const).map(allAt), unconfigured, disabledEakb]) {
     assert.doesNotMatch(htmlOf(view(en, summary, { onOpenSettings: () => {} })), cjk);
     const zhHtml = htmlOf(view(zh, summary, { onOpenSettings: () => {} }));
     assert.match(zhHtml, cjk);

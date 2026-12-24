@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useI18n, type MessageKey } from '@/lib/i18n';
 import {
   fetchImEvents,
+  fetchImEventsPage,
   fetchImMemories,
   postImEvent,
   updateImChannelStatus,
@@ -13,6 +14,7 @@ import { startPollTimer } from '@/lib/poll-timer';
 import type {
   ImChannelRecord,
   ImEventKind,
+  ImEventPage,
   ImEventRecord,
   ImSharedMemoryRecord,
 } from '@/lib/stage-a-bridge-types';
@@ -21,7 +23,10 @@ import styles from './stage-a-bridge.module.css';
 export interface ImChannelDetailProps {
   channel: ImChannelRecord;
   onChannelChange: (channel: ImChannelRecord) => void;
+  parentTitle?: string;
 }
+
+const MAX_PAGES_PER_LOAD = 10;
 
 const POST_KINDS: ImEventKind[] = [
   'text',
@@ -36,9 +41,58 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function upsertMergedEvent(
+  byId: Map<string, ImEventRecord>,
+  idBySeq: Map<number, string>,
+  event: ImEventRecord,
+): void {
+  const prevId = idBySeq.get(event.seq);
+  if (prevId && prevId !== event.id) byId.delete(prevId);
+  idBySeq.set(event.seq, event.id);
+  byId.set(event.id, event);
+}
+
 function mergeEvents(previous: ImEventRecord[], incoming: ImEventRecord[]): ImEventRecord[] {
-  const byId = new Map([...previous, ...incoming].map((event) => [event.id, event]));
+  if (incoming.length === 0) return previous;
+  const byId = new Map<string, ImEventRecord>();
+  const idBySeq = new Map<number, string>();
+  for (const event of [...previous, ...incoming]) upsertMergedEvent(byId, idBySeq, event);
   return [...byId.values()].sort((a, b) => a.seq - b.seq);
+}
+
+function maxNextSeq(cursor: number, page: ImEventPage): number {
+  let next = Math.max(cursor, page.nextSeq);
+  for (const event of page.events) {
+    if (event.seq > next) next = event.seq;
+  }
+  return next;
+}
+
+function shouldDrainMore(page: ImEventPage, cursor: number, next: number): boolean {
+  return page.hasMore && next > cursor;
+}
+
+async function loadEventsPage(channelId: string, cursor: number): Promise<ImEventPage> {
+  if (typeof fetchImEventsPage === 'function') return fetchImEventsPage(channelId, cursor);
+  const events = await fetchImEvents(channelId, cursor);
+  return { events, nextSeq: Math.max(cursor, ...events.map((event) => event.seq)), hasMore: false };
+}
+
+async function fetchIncrementalEvents(
+  channelId: string,
+  afterSeq: number,
+): Promise<{ events: ImEventRecord[]; nextSeq: number }> {
+  const collected: ImEventRecord[] = [];
+  let cursor = afterSeq;
+  for (let pages = 0; pages < MAX_PAGES_PER_LOAD; pages += 1) {
+    const page = await loadEventsPage(channelId, cursor);
+    collected.push(...page.events);
+    const next = maxNextSeq(cursor, page);
+    const more = shouldDrainMore(page, cursor, next);
+    cursor = next;
+    if (!more) break;
+  }
+  return { events: collected, nextSeq: cursor };
 }
 
 function useChannelFeed(channelId: string) {
@@ -49,12 +103,12 @@ function useChannelFeed(channelId: string) {
 
   const load = useCallback(async () => {
     try {
-      const [incoming, nextMemories] = await Promise.all([
-        fetchImEvents(channelId, lastSeqRef.current),
+      const [batch, nextMemories] = await Promise.all([
+        fetchIncrementalEvents(channelId, lastSeqRef.current),
         fetchImMemories(channelId),
       ]);
-      lastSeqRef.current = Math.max(lastSeqRef.current, ...incoming.map((event) => event.seq));
-      setEvents((previous) => mergeEvents(previous, incoming));
+      lastSeqRef.current = Math.max(lastSeqRef.current, batch.nextSeq);
+      setEvents((previous) => mergeEvents(previous, batch.events));
       setMemories(nextMemories);
       setError('');
     } catch (caught) {
@@ -112,6 +166,16 @@ function TopicToggle({ channel, onChannelChange }: ImChannelDetailProps) {
   );
 }
 
+function ParentBadge({ parentChannelId, parentTitle }: { parentChannelId?: string; parentTitle?: string }) {
+  const { t } = useI18n();
+  if (!parentChannelId) return null;
+  return (
+    <span className={styles.badge}>
+      {t('stageABridge.im.parentBadge', { title: parentTitle || parentChannelId })}
+    </span>
+  );
+}
+
 function GraphBadge({ graphId }: { graphId?: string }) {
   const { t } = useI18n();
   if (!graphId) return null;
@@ -124,13 +188,14 @@ function isTopic(channel: ImChannelRecord): boolean {
 
 function ChannelHeader(props: ImChannelDetailProps) {
   const { t } = useI18n();
-  const { channel } = props;
+  const { channel, parentTitle } = props;
   return (
     <div className={styles.panelHead}>
       <h3 className={styles.panelTitle}>{channel.title}</h3>
       <div className={styles.formRow}>
         <span className={styles.badge}>{t(`stageABridge.im.kinds.${channel.kind}` as MessageKey)}</span>
         <span className={styles.badge}>{t(`stageABridge.im.statuses.${channel.topicStatus}` as MessageKey)}</span>
+        <ParentBadge parentChannelId={channel.parentChannelId} parentTitle={parentTitle} />
         <GraphBadge graphId={channel.contextGraphId} />
         {isTopic(channel) && <TopicToggle {...props} />}
       </div>
@@ -269,12 +334,12 @@ function MemoryForm({ channelId, onSaved }: { channelId: string; onSaved: () => 
   );
 }
 
-export function ImChannelDetail({ channel, onChannelChange }: ImChannelDetailProps) {
+export function ImChannelDetail({ channel, onChannelChange, parentTitle }: ImChannelDetailProps) {
   const { t } = useI18n();
   const { events, memories, error, load } = useChannelFeed(channel.id);
   return (
     <section className={styles.panelCard}>
-      <ChannelHeader channel={channel} onChannelChange={onChannelChange} />
+      <ChannelHeader channel={channel} onChannelChange={onChannelChange} parentTitle={parentTitle} />
       <h4 className={styles.panelTitle}>{t('stageABridge.im.eventsTitle')}</h4>
       <ErrorNote message={error} />
       <EventList events={events} />

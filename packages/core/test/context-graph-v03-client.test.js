@@ -15,12 +15,14 @@ import {
   compileGraphContext,
   expandContextGraphNode,
   exportContextGraphKnowledgeBundle,
+  fetchContextGraphConflictEdges,
   fetchGraphPreview,
   forkContextGraph,
   ingestAndCompileSessionArtifacts,
   listContextGraphNodes,
   mergeContextGraph,
   queryContextGraphTimeline,
+  resolveContextGraphConfig,
   resolveContextGraphConflict,
   roomContextGraphId,
   sessionContextGraphId,
@@ -1256,4 +1258,250 @@ test('audit regressions: chunked error cap, deep token redaction, fork child ID 
   });
   assert.equal(extWrite?.applied, true);
   assert.equal(store.getSession(parent.id)?.metadata?.[CONTEXT_GRAPH_GRAPH_ID_KEY], 'session_own_graph');
+});
+
+test('fetchContextGraphConflictEdges fetches ACL-scoped conflicts_with edges, ignores non-conflicts, redacts tokens, and fails open', async (t) => {
+  const { env, requests } = await startMockServer(t, (req, res) => {
+    const url = new URL(req.path, 'http://127.0.0.1');
+    if (req.method === 'GET' && url.pathname === '/v1/graphs/g_edges') {
+      json(res, 200, {
+        ok: true,
+        nodes: [sampleNode({ id: 'n_a' }), sampleNode({ id: 'n_b' })],
+        edges: [
+          {
+            id: `e_conf_${TEST_TOKEN}`,
+            graphId: 'g_edges',
+            sourceId: 'n_a',
+            targetId: `n_b_${TEST_TOKEN}`,
+            kind: 'conflicts_with',
+            weight: 1,
+            metadata: { note: `secret ${TEST_TOKEN}`, nested: { tok: TEST_TOKEN } },
+            createdAt: '2026-01-05T00:00:00.000Z',
+          },
+          {
+            id: 'e_dep',
+            graphId: 'g_edges',
+            sourceId: 'n_a',
+            targetId: 'n_b',
+            kind: 'depends_on',
+            weight: 1,
+            metadata: {},
+            createdAt: '2026-01-05T00:00:00.000Z',
+          },
+          {
+            id: 'e_sup',
+            graphId: 'g_edges',
+            sourceId: 'n_a',
+            targetId: 'n_b',
+            kind: 'supersedes',
+            weight: 1,
+            metadata: {},
+            createdAt: '2026-01-05T00:00:00.000Z',
+          },
+        ],
+      });
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/v1/graphs/g_conflicts_prop') {
+      json(res, 200, {
+        ok: true,
+        conflicts: [
+          {
+            id: 'e_c1',
+            graphId: 'g_conflicts_prop',
+            sourceId: 'n_1',
+            targetId: 'n_2',
+            kind: 'conflicts_with',
+            weight: 1,
+            metadata: {},
+            createdAt: '2026-01-06T00:00:00.000Z',
+          },
+          {
+            id: 'e_ignored',
+            graphId: 'g_conflicts_prop',
+            sourceId: 'n_1',
+            targetId: 'n_3',
+            kind: 'depends_on',
+            weight: 1,
+            metadata: {},
+            createdAt: '2026-01-06T00:00:00.000Z',
+          },
+        ],
+      });
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/v1/graphs/g_500') {
+      json(res, 500, { ok: false, error: { message: `boom ${TEST_TOKEN}` } });
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/v1/graphs/g_bad_shape') {
+      json(res, 200, { ok: true, nodes: [] });
+      return;
+    }
+    json(res, 404, { ok: false, error: { code: 'NOT_FOUND', message: `missing ${TEST_TOKEN}` } });
+  });
+
+  const config = resolveContextGraphConfig(env);
+  assert.ok(config);
+
+  // Unconfigured or blank graphId -> null with 0 HTTP calls
+  assert.equal(await fetchContextGraphConflictEdges(null, 'g_edges'), null);
+  assert.equal(await fetchContextGraphConflictEdges(undefined, 'g_edges'), null);
+  assert.equal(await fetchContextGraphConflictEdges(config, '   '), null);
+  assert.equal(requests.length, 0);
+
+  // Extracts conflicts_with from payload.edges, forwards viewerScopes, ignores depends_on/supersedes, redacts secrets
+  const fromEdges = await fetchContextGraphConflictEdges(config, 'g_edges', {
+    viewerScopes: ['team:core', ' team:core ', ''],
+  });
+  assert.equal(fromEdges?.applied, true);
+  assert.equal(fromEdges?.graphId, 'g_edges');
+  assert.equal(fromEdges?.conflicts.length, 1);
+  assert.equal(fromEdges?.conflicts[0]?.id, 'e_conf_[REDACTED]');
+  assert.equal(fromEdges?.conflicts[0]?.sourceId, 'n_a');
+  assert.equal(fromEdges?.conflicts[0]?.targetId, 'n_b_[REDACTED]');
+  assert.equal(fromEdges?.conflicts[0]?.kind, 'conflicts_with');
+  assert.equal(fromEdges?.conflicts[0]?.metadata.note, 'secret [REDACTED]');
+  assert.equal(fromEdges?.conflicts[0]?.metadata.nested.tok, '[REDACTED]');
+  assert.equal(JSON.stringify(fromEdges).includes(TEST_TOKEN), false);
+  assert.equal(requests[0]?.method, 'GET');
+  assert.equal(requests[0]?.path, '/v1/graphs/g_edges?viewerScopes=team%3Acore');
+
+  // Empty viewerScopes: [] preserves public-only `?viewerScopes=` and parses payload.conflicts
+  const fromConflicts = await fetchContextGraphConflictEdges(config, 'g_conflicts_prop', {
+    viewerScopes: [],
+  });
+  assert.equal(fromConflicts?.applied, true);
+  assert.deepEqual(fromConflicts?.conflicts.map((e) => e.id), ['e_c1']);
+  assert.equal(requests[1]?.path, '/v1/graphs/g_conflicts_prop?viewerScopes=');
+
+  // Fail-open on 404, 500, invalid shape, and pre-aborted signal
+  const notFound = await fetchContextGraphConflictEdges(config, 'g_missing');
+  assert.equal(notFound?.applied, false);
+  assert.equal(notFound?.fallbackReason, 'graph_not_found');
+  assert.deepEqual(notFound?.conflicts, []);
+  assert.equal(JSON.stringify(notFound).includes(TEST_TOKEN), false);
+
+  const serverErr = await fetchContextGraphConflictEdges(config, 'g_500');
+  assert.equal(serverErr?.applied, false);
+  assert.equal(serverErr?.fallbackReason, 'http_500');
+  assert.deepEqual(serverErr?.conflicts, []);
+  assert.equal(JSON.stringify(serverErr).includes(TEST_TOKEN), false);
+
+  const badShape = await fetchContextGraphConflictEdges(config, 'g_bad_shape');
+  assert.equal(badShape?.applied, false);
+  assert.equal(badShape?.fallbackReason, 'invalid_response');
+  assert.deepEqual(badShape?.conflicts, []);
+
+  const beforeAbort = requests.length;
+  const aborted = await fetchContextGraphConflictEdges(config, 'g_edges', {
+    signal: AbortSignal.abort(),
+  });
+  assert.equal(aborted?.applied, false);
+  assert.equal(aborted?.fallbackReason, 'aborted');
+  assert.deepEqual(aborted?.conflicts, []);
+  assert.equal(requests.length, beforeAbort);
+});
+
+test('listContextGraphNodes parses inline conflicts or edges without issuing extra HTTP requests', async (t) => {
+  const { env, requests } = await startMockServer(t, (req, res) => {
+    const url = new URL(req.path, 'http://127.0.0.1');
+    if (req.method === 'GET' && url.pathname === '/v1/graphs/g_inline_conflicts/nodes') {
+      json(res, 200, {
+        ok: true,
+        nodes: [sampleNode({ id: 'n1' }), sampleNode({ id: 'n2' })],
+        conflicts: [
+          {
+            id: `e_inline_${TEST_TOKEN}`,
+            graphId: 'g_inline_conflicts',
+            sourceId: 'n1',
+            targetId: 'n2',
+            kind: 'conflicts_with',
+            weight: 1,
+            metadata: { leak: TEST_TOKEN },
+            createdAt: '2026-01-07T00:00:00.000Z',
+          },
+          {
+            id: 'e_non_conflict',
+            graphId: 'g_inline_conflicts',
+            sourceId: 'n1',
+            targetId: 'n2',
+            kind: 'depends_on',
+            weight: 1,
+            metadata: {},
+            createdAt: '2026-01-07T00:00:00.000Z',
+          },
+        ],
+      });
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/v1/graphs/g_inline_edges/nodes') {
+      json(res, 200, {
+        ok: true,
+        nodes: [sampleNode({ id: 'n1' }), sampleNode({ id: 'n2' })],
+        edges: [
+          {
+            id: 'e_edge_conf',
+            graphId: 'g_inline_edges',
+            sourceId: 'n1',
+            targetId: 'n2',
+            kind: 'conflicts_with',
+            weight: 1,
+            metadata: {},
+            createdAt: '2026-01-07T00:00:00.000Z',
+          },
+          {
+            id: 'e_edge_sup',
+            graphId: 'g_inline_edges',
+            sourceId: 'n1',
+            targetId: 'n2',
+            kind: 'supersedes',
+            weight: 1,
+            metadata: {},
+            createdAt: '2026-01-07T00:00:00.000Z',
+          },
+        ],
+      });
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/v1/graphs/g_plain_nodes/nodes') {
+      json(res, 200, {
+        ok: true,
+        nodes: [sampleNode({ id: 'n1' })],
+      });
+      return;
+    }
+    json(res, 404, { ok: false });
+  });
+
+  // 1. Inline `conflicts` parsed & filtered to `conflicts_with`, secrets redacted, exactly 1 HTTP request
+  const fromInlineConflicts = await listContextGraphNodes({
+    graphId: 'g_inline_conflicts',
+    viewerScopes: ['team:core'],
+    env,
+  });
+  assert.equal(fromInlineConflicts?.applied, true);
+  assert.equal(requests.length, 1);
+  assert.equal(fromInlineConflicts?.conflicts?.length, 1);
+  assert.equal(fromInlineConflicts?.conflicts?.[0]?.id, 'e_inline_[REDACTED]');
+  assert.equal(fromInlineConflicts?.conflicts?.[0]?.metadata.leak, '[REDACTED]');
+  assert.equal(JSON.stringify(fromInlineConflicts).includes(TEST_TOKEN), false);
+
+  // 2. Inline `edges` parsed & filtered to `conflicts_with`, exactly 1 additional HTTP request
+  const fromInlineEdges = await listContextGraphNodes({
+    graphId: 'g_inline_edges',
+    env,
+  });
+  assert.equal(fromInlineEdges?.applied, true);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(fromInlineEdges?.conflicts?.map((e) => e.id), ['e_edge_conf']);
+
+  // 3. Plain `/nodes` response without `conflicts`/`edges` leaves `conflicts` undefined and issues no fallback request
+  const plain = await listContextGraphNodes({
+    graphId: 'g_plain_nodes',
+    env,
+  });
+  assert.equal(plain?.applied, true);
+  assert.equal(requests.length, 3);
+  assert.equal(plain?.conflicts, undefined);
 });

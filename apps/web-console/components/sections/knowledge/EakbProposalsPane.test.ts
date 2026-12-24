@@ -5,10 +5,16 @@ import { setImmediate } from 'node:timers/promises';
 import React from 'react';
 import { jsx, jsxs } from 'react/jsx-runtime';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { DEFAULT_EAKB_SETTINGS } from '../../../lib/eakb.ts';
 import { en } from '../../../lib/i18n/messages/en/index.ts';
 import { translate } from '../../../lib/i18n/t.ts';
 import type * as bridge from '../../../lib/stage-a-bridge.ts';
-import type { EakbKnowledgeProposal, EakbReviewResult } from '../../../lib/stage-a-bridge-types.ts';
+import type {
+  EakbKnowledgeProposal,
+  EakbReviewResult,
+  EakbSettings,
+  EakbWritableAuthorityTier,
+} from '../../../lib/stage-a-bridge-types.ts';
 import { createTsxModuleLoader } from '../../../test-utils/tsx-module-loader.ts';
 
 type Bridge = typeof bridge;
@@ -43,12 +49,16 @@ function mount(name: string, api: Partial<Bridge>, props = {}) {
     return element;
   };
   const i18n = { useI18n: () => ({ t: translate.bind(null, en) }) };
+  const bridgeApi: Partial<Bridge> = {
+    fetchEakbSettings: async () => ({ ...DEFAULT_EAKB_SETTINGS }),
+    ...api,
+  };
   const loader = createTsxModuleLoader({
     webRoot: path.resolve(import.meta.dirname, '../../..'),
     react: { ...React, useState, useEffect, useRef: (current: unknown) => useState({ current })[0] },
     jsxRuntime: { jsx: track(jsx), jsxs: track(jsxs), Fragment: React.Fragment },
     stub(id) {
-      if (id.endsWith('/stage-a-bridge')) return api;
+      if (id.endsWith('/stage-a-bridge')) return bridgeApi;
       if (id.endsWith('/i18n')) return i18n;
     },
   });
@@ -158,6 +168,18 @@ test('review permission denial does not offer an override or refresh [AC:stage-a
   assert.equal(ui.refreshed(), 0);
 });
 
+test('unrelated 409 conflict displays error alert without L0 override controls', async () => {
+  const error = 'EAKB request failed: http_409: [conflict] Already reviewed';
+  const ui = review({ ok: false, conflict409: false, error });
+  const html = await ui.click(copy.approveButton);
+  assert.match(html, /role="alert"/);
+  assert.ok(html.includes(error));
+  assert.ok(!html.includes(copy.l0ConflictTitle));
+  assert.ok(!html.includes(copy.l0OverrideSubmit));
+  assert.doesNotMatch(html, /allow_override_l0|type="checkbox"/);
+  assert.equal(ui.refreshed(), 0);
+});
+
 test('decided proposals show content without review actions', () => {
   for (const status of ['approved', 'merged', 'rejected'] as const) {
     const html = mount('EakbProposalCard', {}, { proposal: { ...proposal, status }, onReviewed: assert.fail }).render();
@@ -234,9 +256,16 @@ test('a slow pending response cannot replace a newer all-statuses result', async
   assert.doesNotMatch(html, /Release policy/);
 });
 
-test('manual submission sends the entered proposal as an L2 draft', async () => {
+function fillProposalDraft(ui: ReturnType<typeof mount>) {
+  for (const name of ['corpus_id', 'title', 'target_doc_id', 'content'] as const) {
+    ui.change(ui.get(name === 'content' ? 'textarea' : 'input', p => p.name === name), proposal[name]!);
+  }
+}
+
+function mountManualCreatePane(fetchEakbSettings: () => Promise<EakbSettings>) {
   const submitted: Parameters<Bridge['createEakbProposalApi']>[0][] = [];
   const ui = mount('EakbProposalsPane', {
+    fetchEakbSettings,
     async fetchEakbProposals() { return []; },
     filterProposalsByStatus: rows => [...rows],
     async createEakbProposalApi(input) {
@@ -244,14 +273,60 @@ test('manual submission sends the entered proposal as an L2 draft', async () => 
       return { proposal, deduped: false };
     },
   });
+  return { ui, submitted };
+}
+
+for (const savedTier of ['l1_verified_agent', 'l2_agent_draft'] as const satisfies readonly EakbWritableAuthorityTier[]) {
+  test(`manual submission preselects and submits saved defaultAuthorityTier (${savedTier})`, async () => {
+    const { ui, submitted } = mountManualCreatePane(async () => ({
+      ...DEFAULT_EAKB_SETTINGS,
+      defaultAuthorityTier: savedTier,
+    }));
+    await setImmediate();
+    const html = ui.render();
+    assert.equal(ui.get('select', p => p.name === 'authority_tier').value, savedTier);
+    assert.ok(html.includes(`value="${savedTier}" selected=""`));
+    fillProposalDraft(ui);
+    await ui.submit(copy.createButton);
+    assert.deepEqual(submitted, [{
+      corpus_id: 'ops', title: 'Release policy', target_doc_id: 'release',
+      content: 'Review before deployment', authority_tier: savedTier,
+    }]);
+  });
+}
+
+test('explicit tier selection overrides saved default and resets back to saved default after submit', async () => {
+  const { ui, submitted } = mountManualCreatePane(async () => ({
+    ...DEFAULT_EAKB_SETTINGS,
+    defaultAuthorityTier: 'l1_verified_agent',
+  }));
   await setImmediate();
   ui.render();
-  for (const name of ['corpus_id', 'title', 'target_doc_id', 'content'] as const) {
-    ui.change(ui.get(name === 'content' ? 'textarea' : 'input', p => p.name === name), proposal[name]!);
-  }
+  assert.equal(ui.get('select', p => p.name === 'authority_tier').value, 'l1_verified_agent');
+  ui.change(ui.get('select', p => p.name === 'authority_tier'), 'l2_agent_draft');
+  assert.equal(ui.get('select', p => p.name === 'authority_tier').value, 'l2_agent_draft');
+  fillProposalDraft(ui);
   await ui.submit(copy.createButton);
   assert.deepEqual(submitted, [{
     corpus_id: 'ops', title: 'Release policy', target_doc_id: 'release',
     content: 'Review before deployment', authority_tier: 'l2_agent_draft',
+  }]);
+  assert.equal(ui.get('select', p => p.name === 'authority_tier').value, 'l1_verified_agent');
+});
+
+test('when fetchEakbSettings rejects and user does not pick a tier, submission omits authority_tier', async () => {
+  const { ui, submitted } = mountManualCreatePane(async () => {
+    throw new Error('EAKB settings unavailable');
+  });
+  await setImmediate();
+  ui.render();
+  fillProposalDraft(ui);
+  await ui.submit(copy.createButton);
+  assert.equal(submitted.length, 1);
+  assert.equal(submitted[0]!.authority_tier, undefined);
+  assert.equal('authority_tier' in submitted[0]!, false);
+  assert.deepEqual(submitted, [{
+    corpus_id: 'ops', title: 'Release policy', target_doc_id: 'release',
+    content: 'Review before deployment',
   }]);
 });

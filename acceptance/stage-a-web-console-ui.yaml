@@ -1,6 +1,6 @@
 id: stage-a-web-console-ui
 title: 阶段 A 三系统闭环 Web 控制台界面（IM / 上下文图 v0.3 / 企业知识库提案）
-status: approved
+status: implemented
 requirement: |
   给这套闭环加 Web 控制台前端界面、实机跑一下完整三系统配置，然后告诉我下一阶段推进什么，用herdr-flow
 notes: |

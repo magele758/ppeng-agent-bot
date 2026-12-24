@@ -30,9 +30,14 @@ function onlineDetail(health: RemoteHealth, t: Translate): string {
   return t('stageABridge.health.online', { host: health.host, latency });
 }
 
+function warnDetail(health: RemoteHealth, t: Translate): string {
+  if (health.disabled) return t('stageABridge.health.disabled');
+  return t('stageABridge.health.unconfigured');
+}
+
 const REMOTE_DETAIL: Record<SystemBadgeLevel, (health: RemoteHealth, t: Translate) => string> = {
   ok: onlineDetail,
-  warn: (_health, t) => t('stageABridge.health.unconfigured'),
+  warn: warnDetail,
   err: (health, t) => t('stageABridge.health.offline', { error: health.error || NO_VALUE }),
   loading: (_health, t) => t('stageABridge.health.loading'),
 };
