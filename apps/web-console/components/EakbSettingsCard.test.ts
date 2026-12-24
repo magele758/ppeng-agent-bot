@@ -22,7 +22,8 @@ const FIELD_IDS = [
   'field-eakb-baseUrl',
   'field-eakb-defaultCorpusId',
   'field-eakb-defaultAuthorityTier',
-  'field-eakb-timeoutMs'
+  'field-eakb-timeoutMs',
+  'field-eakb-autoDistillOnResolve'
 ] as const;
 
 const savedSettings: EakbSettings & { apiKey?: string } = {
@@ -31,6 +32,7 @@ const savedSettings: EakbSettings & { apiKey?: string } = {
   defaultCorpusId: 'corp-main',
   defaultAuthorityTier: 'l1_verified_agent',
   timeoutMs: 3000,
+  autoDistillOnResolve: true,
   apiKey: SAMPLE_SECRET
 };
 
@@ -39,7 +41,8 @@ const savedDraft = {
   baseUrl: 'http://127.0.0.1:8080',
   defaultCorpusId: 'corp-main',
   defaultAuthorityTier: 'l1_verified_agent' as const,
-  timeoutMs: '3000'
+  timeoutMs: '3000',
+  autoDistillOnResolve: true
 };
 
 interface SaveCall {
@@ -270,11 +273,12 @@ function renderForm(messages: Messages, errors: DraftState['errors']): string | 
   return renderToStaticMarkup(React.createElement(Form as (props: typeof props) => React.ReactElement, props));
 }
 
-test('中文企业知识库卡片展示标题、五个字段、保存探测和连接行且不回显密钥 [AC:stage-a-web-console-ui#AC-1]', () => {
+test('中文企业知识库卡片展示标题、六个字段、保存探测和连接行且不回显密钥 [AC:stage-a-web-console-ui#AC-1]', () => {
   const card = loadCard({ messages: zh });
   assert.match(card.html, /id="card-eakb"/);
   assert.match(card.html, /企业知识库（EAKB）/);
   for (const id of FIELD_IDS) fieldMarkup(card.html, id);
+  assert.match(card.html, new RegExp(zh.settingsEntries.eakb.fields.autoDistillOnResolve.label));
   assert.match(card.html, /保存/);
   assert.match(card.html, new RegExp(zh.settingsEntries.eakb.health.check));
   assert.match(card.html, /data-testid="eakb-connection"/);
@@ -287,6 +291,7 @@ test('英文企业知识库卡片展示英文标题和探测按钮且不含中�
   const card = loadCard({ messages: en });
   assert.match(card.html, /Enterprise KB \(EAKB\)/);
   assert.match(card.html, new RegExp(en.settingsEntries.eakb.health.check));
+  assert.match(card.html, new RegExp(en.settingsEntries.eakb.fields.autoDistillOnResolve.label));
   assert.doesNotMatch(card.html, /企业知识库（EAKB）/);
   assert.doesNotMatch(card.html, CJK_RE);
 });
@@ -300,6 +305,21 @@ test('表单在非法服务地址时展示校验文案 [AC:stage-a-web-console-u
   }
   const card = loadCard({ messages: zh, draft: savedDraft, errors: { baseUrl: message }, dirty: true });
   assert.match(card.html, new RegExp(message.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+});
+
+test('关闭自动蒸馏开关后保存 PATCH autoDistillOnResolve false [AC:stage-a-p0-flywheel#AC-3] [AC:stage-a-p0-flywheel#AC-5]', async () => {
+  const card = loadCard({
+    messages: zh,
+    draft: { ...savedDraft, autoDistillOnResolve: false },
+    dirty: true
+  });
+  assert.equal(typeof card.save, 'function');
+  card.save?.();
+  await Promise.resolve();
+  assert.equal(card.saves.length, 1);
+  assert.equal(card.saves[0]?.path, '/api/eakb/settings');
+  assert.equal(card.saves[0]?.patch.autoDistillOnResolve, false);
+  assert.match(card.html, /id="field-eakb-autoDistillOnResolve"/);
 });
 
 test('合法草稿保存走 /api/eakb/settings，非法地址在 PATCH 前拦截 [AC:stage-a-web-console-ui#AC-1]', async () => {
