@@ -48,7 +48,7 @@ type DraftChange = <K extends keyof EakbDraft>(key: K, value: EakbDraft[K]) => v
 type Resource = SettingsResource<EakbSettings, EakbMeta>;
 type Form = DraftForm<EakbDraft>;
 
-const DRAFT_KEYS = ['enabled', 'baseUrl', 'defaultCorpusId', 'defaultAuthorityTier', 'timeoutMs'] as const;
+const DRAFT_KEYS = ['enabled', 'baseUrl', 'defaultCorpusId', 'defaultAuthorityTier', 'timeoutMs', 'autoDistillOnResolve'] as const;
 
 export interface EakbSettingsFormProps {
   draft: EakbDraft;
@@ -290,6 +290,22 @@ function TimeoutField({
   );
 }
 
+function AutoDistillOnResolveField({ draft, busy, t, onDraftChange }: Pick<EakbSettingsFormProps, 'draft' | 'busy' | 't' | 'onDraftChange'>) {
+  return (
+    <ToggleField
+      id="field-eakb-autoDistillOnResolve"
+      label={t('settingsEntries.eakb.fields.autoDistillOnResolve.label')}
+      hint={t('settingsEntries.eakb.fields.autoDistillOnResolve.hint')}
+      defaultText={t(onOffKey(EMPTY_EAKB_DRAFT.autoDistillOnResolve))}
+      isDefault={draft.autoDistillOnResolve === EMPTY_EAKB_DRAFT.autoDistillOnResolve}
+      onRestore={() => onDraftChange('autoDistillOnResolve', EMPTY_EAKB_DRAFT.autoDistillOnResolve)}
+      checked={draft.autoDistillOnResolve}
+      disabled={busy}
+      onChange={(next) => onDraftChange('autoDistillOnResolve', next)}
+    />
+  );
+}
+
 function ProbeButton({ busy, t, onProbe }: Pick<EakbSettingsFormProps, 'busy' | 't' | 'onProbe'>) {
   return (
     <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={onProbe}>
@@ -307,6 +323,7 @@ export function EakbSettingsForm(props: EakbSettingsFormProps) {
       <CorpusField draft={props.draft} busy={props.busy} t={props.t} onDraftChange={props.onDraftChange} />
       <TierField draft={props.draft} busy={props.busy} t={props.t} onDraftChange={props.onDraftChange} />
       <TimeoutField draft={props.draft} errors={props.errors} busy={props.busy} t={props.t} onDraftChange={props.onDraftChange} />
+      <AutoDistillOnResolveField draft={props.draft} busy={props.busy} t={props.t} onDraftChange={props.onDraftChange} />
       <SaveBar dirty={draftDirty(props.draft, props.savedDraft)} busy={props.busy} onSave={props.onSave} onReset={props.onReset}>
         <ProbeButton busy={props.busy} t={props.t} onProbe={props.onProbe} />
       </SaveBar>

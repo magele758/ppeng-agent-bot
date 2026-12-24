@@ -24,6 +24,7 @@ export type {
 export const EAKB_SETTINGS_PATH = '/api/eakb/settings';
 export const EAKB_HEALTH_PATH = '/api/eakb/health';
 export const DEFAULT_EAKB_TIMEOUT_MS = 3000;
+export const DEFAULT_EAKB_AUTO_DISTILL_ON_RESOLVE = true;
 export const MIN_EAKB_TIMEOUT_MS = 200;
 export const MAX_EAKB_TIMEOUT_MS = 15000;
 export const EAKB_TIMEOUT_CHOICES = [500, 1000, 1500, 3000, 5000, 8000, 15000] as const;
@@ -45,6 +46,7 @@ export type EakbDraft = {
   defaultCorpusId: string;
   defaultAuthorityTier: EakbWritableAuthorityTier;
   timeoutMs: string;
+  autoDistillOnResolve: boolean;
 };
 
 export const EMPTY_EAKB_DRAFT: EakbDraft = {
@@ -53,6 +55,7 @@ export const EMPTY_EAKB_DRAFT: EakbDraft = {
   defaultCorpusId: '',
   defaultAuthorityTier: 'l1_verified_agent',
   timeoutMs: '3000',
+  autoDistillOnResolve: true,
 };
 
 export type EakbDraftErrors = Partial<Record<keyof EakbDraft, string>>;
@@ -171,6 +174,11 @@ function draftEnabled(settings: Partial<EakbSettings>): boolean {
   return DEFAULT_EAKB_SETTINGS.enabled;
 }
 
+function draftAutoDistillOnResolve(settings: Partial<EakbSettings>): boolean {
+  if (typeof settings.autoDistillOnResolve === 'boolean') return settings.autoDistillOnResolve;
+  return DEFAULT_EAKB_AUTO_DISTILL_ON_RESOLVE;
+}
+
 function draftBaseUrl(settings: Partial<EakbSettings>): string {
   if (typeof settings.baseUrl === 'string') return settings.baseUrl;
   return '';
@@ -199,6 +207,7 @@ export function eakbSettingsToDraft(settings?: Partial<EakbSettings> | null): Ea
     defaultCorpusId: draftCorpusId(source),
     defaultAuthorityTier: draftTier(source),
     timeoutMs: draftTimeoutMs(source),
+    autoDistillOnResolve: draftAutoDistillOnResolve(source),
   };
 }
 
@@ -271,6 +280,11 @@ function patchEnabled(draft: EakbDraft, saved: EakbDraft, patch: EakbSettingsPat
   patch.enabled = draft.enabled;
 }
 
+function patchAutoDistillOnResolve(draft: EakbDraft, saved: EakbDraft, patch: EakbSettingsPatch): void {
+  if (draft.autoDistillOnResolve === saved.autoDistillOnResolve) return;
+  patch.autoDistillOnResolve = draft.autoDistillOnResolve;
+}
+
 function patchCorpus(draft: EakbDraft, saved: EakbDraft, patch: EakbSettingsPatch): void {
   const next = draft.defaultCorpusId.trim();
   if (next === saved.defaultCorpusId.trim()) return;
@@ -301,6 +315,7 @@ function patchBaseUrl(draft: EakbDraft, saved: EakbDraft, patch: EakbSettingsPat
 export function buildEakbSettingsPatch(draft: EakbDraft, saved: EakbDraft): EakbSettingsPatch {
   const patch: EakbSettingsPatch = {};
   patchEnabled(draft, saved, patch);
+  patchAutoDistillOnResolve(draft, saved, patch);
   patchCorpus(draft, saved, patch);
   patchTier(draft, saved, patch);
   patchTimeout(draft, saved, patch);
