@@ -449,3 +449,31 @@ test(`oversized topics drop the oldest facts and keep the newest evidence ${AC}`
   assert.match(content, /terms\.final: net 30/);
   assert.equal(refs[0].ref, ids.at(-1));
 });
+
+test(`reopening a topic or disabling autoDistill during async graph export aborts EAKB submission ${AC}`, async (t) => {
+  const eakb = await startEakbStub(t);
+  const store = openStore(t);
+  const service = new ImChannelService(store);
+  const chReopen = createChannel(service, { title: 'Reopened mid-export' });
+  post(service, chReopen.id, 'decision');
+  resolve(service, chReopen.id);
+
+  const graphReopen = await startGraphStub(t, () => {
+    service.updateChannel('alice', chReopen.id, { topicStatus: 'open' });
+    return [200, graphBundle([{ id: 'n1', content: 'decision' }], '# decision')];
+  });
+  const outcomeReopen = await distill(store, chReopen.id, { ...eakb.env, ...graphReopen.env });
+  assert.deepEqual(outcomeReopen, { applied: false, fallbackReason: 'not_resolved' });
+  assert.equal(eakb.requests.length, 0);
+
+  const chToggle = createChannel(service, { title: 'Disabled mid-export' });
+  post(service, chToggle.id, 'decision 2');
+  resolve(service, chToggle.id);
+  const graphToggle = await startGraphStub(t, () => {
+    writeEakbSettings(store, { autoDistillOnResolve: false });
+    return [200, graphBundle([{ id: 'n2', content: 'decision 2' }], '# decision 2')];
+  });
+  const outcomeToggle = await distill(store, chToggle.id, { ...eakb.env, ...graphToggle.env });
+  assert.deepEqual(outcomeToggle, { applied: false, fallbackReason: 'auto_distill_disabled' });
+  assert.equal(eakb.requests.length, 0);
+});

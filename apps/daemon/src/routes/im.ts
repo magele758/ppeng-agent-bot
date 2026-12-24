@@ -134,9 +134,14 @@ function serializeChannel(channel: ImChannelRecord): ImChannelRecord & { context
   return { ...channel, contextGraphId: channelContextGraphId(channel.id) };
 }
 
-function canViewChannel(service: ImChannelService, viewer: string, targetChannelId: string): boolean {
+function isEpochActiveMember(
+  service: ImChannelService,
+  targetChannelId: string,
+  viewer: string,
+  expectedEpoch?: number
+): boolean {
   try {
-    service.getChannel(viewer, targetChannelId);
+    service.assertActiveMember(targetChannelId, viewer, expectedEpoch);
     return true;
   } catch {
     return false;
@@ -197,13 +202,16 @@ function attachKeepaliveAndCleanup(
 function writeReplayPage(
   response: ServerResponse<IncomingMessage>,
   targetChannelId: string,
+  viewer: string,
   events: readonly ImEventRecord[],
   cursor: number
 ): number {
   let nextCursor = cursor;
   for (const event of events) {
-    writeSseFrame(response, { type: 'im_event', channelId: targetChannelId, event }, String(event.seq));
     if (event.seq > nextCursor) nextCursor = event.seq;
+    const notification: ImStreamNotification = { type: 'im_event', channelId: targetChannelId, event };
+    if (!isNotificationVisibleToViewer(notification, viewer)) continue;
+    writeSseFrame(response, notification, String(event.seq));
   }
   return nextCursor;
 }
@@ -216,15 +224,16 @@ function replayChannelEvents(
   afterSeq: number
 ): number {
   let cursor = afterSeq;
-  for (let pageCount = 0; pageCount < 20; pageCount += 1) {
+  for (let pageCount = 0; pageCount < 200; pageCount += 1) {
+    const prevCursor = cursor;
     const page = service.listEventsPage(viewer, targetChannelId, {
-      afterSeq: cursor,
+      afterSeq: prevCursor,
       limit: SSE_REPLAY_LIMIT,
       viewerParticipantId: viewer
     });
-    cursor = writeReplayPage(response, targetChannelId, page.events, cursor);
-    if (!page.hasMore || page.nextSeq <= cursor) break;
-    cursor = page.nextSeq;
+    const writtenCursor = writeReplayPage(response, targetChannelId, viewer, page.events, prevCursor);
+    cursor = Math.max(writtenCursor, page.nextSeq);
+    if (!page.hasMore || page.nextSeq <= prevCursor) break;
   }
   return cursor;
 }
@@ -251,6 +260,7 @@ function handleChannelStream(
   const viewer = boundParticipantId(ctx);
   const targetChannelId = channelId(ctx);
   service.getChannel(viewer, targetChannelId);
+  const initialEpoch = service.assertActiveMember(targetChannelId, viewer).membershipEpoch;
   const resumeSeq = streamResumeSeq(ctx);
   sseInit(ctx.response);
   writeSseComment(ctx.response, 'connected');
@@ -261,7 +271,7 @@ function handleChannelStream(
   };
   let cleanup: (() => void) | undefined;
   const unsubscribe = bus.subscribeChannel(targetChannelId, (notification) => {
-    if (!canViewChannel(service, viewer, targetChannelId)) {
+    if (!isEpochActiveMember(service, targetChannelId, viewer, initialEpoch)) {
       cleanup?.();
       if (!ctx.response.writableEnded) ctx.response.end();
       return;
@@ -281,10 +291,9 @@ function handleGlobalStream(
   sseInit(ctx.response);
   writeSseComment(ctx.response, 'connected');
   const unsubscribe = bus.subscribeAll((notification) => {
-    if (!canViewChannel(service, viewer, notification.channelId)) return;
+    if (!isEpochActiveMember(service, notification.channelId, viewer)) return;
     if (!isNotificationVisibleToViewer(notification, viewer)) return;
-    const frameId = notification.type === 'im_event' ? String(notification.event.seq) : undefined;
-    writeSseFrame(ctx.response, notification, frameId);
+    writeSseFrame(ctx.response, notification);
   });
   attachKeepaliveAndCleanup(ctx, unsubscribe);
 }
@@ -408,6 +417,9 @@ export function imRoutes(runtime: RawAgentRuntime, env: NodeJS.ProcessEnv = proc
         const body = plainBody(await ctx.readBody());
         if (body.kind === 'kb_pr_submitted') {
           throw new ValidationError('kb_pr_submitted events are reserved for system receipts');
+        }
+        if (typeof body.idempotencyKey === 'string' && body.idempotencyKey.trim().startsWith('imbot:')) {
+          throw new ValidationError('idempotencyKey prefix imbot: is reserved');
         }
         const senderId = boundParticipantId(ctx, body);
         const id = channelId(ctx);

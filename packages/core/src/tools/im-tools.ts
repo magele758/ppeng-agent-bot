@@ -15,6 +15,7 @@
  */
 
 import type { DatabaseSync } from 'node:sqlite';
+import { resolvePermissionMode } from '../approval/permission-mode.js';
 import { AppError, AuthorizationError, ConflictError, ValidationError } from '../errors.js';
 import {
   createImChannelService,
@@ -53,6 +54,25 @@ export const IM_TOOL_NAMES = [
 
 export type ImToolName = (typeof IM_TOOL_NAMES)[number];
 
+export const CLIENT_FORBIDDEN_IM_METADATA_KEYS = [
+  'imParticipantId',
+  'imParticipantKind',
+  'imChannelId',
+  'imTriggerEventId',
+  'imMembershipEpoch',
+  'imCausal',
+  'imCausalRootId',
+  'imCorrelationId',
+  'imHopCount',
+  'imMaxHops',
+  'imActiveCallStack'
+] as const;
+
+/** Drop caller-controlled IM participant, channel-binding, and causal metadata keys from HTTP requests. */
+export function stripClientImMetadata(metadata: Record<string, unknown>): void {
+  for (const key of CLIENT_FORBIDDEN_IM_METADATA_KEYS) delete metadata[key];
+}
+
 export interface ImToolParticipant {
   participantId: string;
   participantKind: 'bot' | 'agent';
@@ -87,6 +107,12 @@ export interface ImToolsOptions {
   onTopicResolved?: (ctx: ImTopicResolvedContext) => void | Promise<void>;
   onMemoryUpdated?: (ctx: ImMemoryUpdatedContext) => void | Promise<void>;
   resolveParticipant?: (context: RunContext) => ImToolParticipant | undefined;
+  authorizeChannelAccess?: (ctx: {
+    context: RunContext;
+    participant: ImToolParticipant;
+    channelId: string;
+    service: ImChannelService;
+  }) => void;
 }
 
 export type ImToolsInput =
@@ -113,7 +139,8 @@ const OPTIONS_KEYS = [
   'onEventPosted',
   'onTopicResolved',
   'onMemoryUpdated',
-  'resolveParticipant'
+  'resolveParticipant',
+  'authorizeChannelAccess'
 ] as const;
 
 const IDENTITY_ARG_KEYS = [
@@ -375,10 +402,7 @@ async function invokeHookFailOpen<T>(
 }
 
 function assertWritableMode(context: RunContext): void {
-  const mode =
-    nonEmptyString(context.session?.metadata?.permissionMode) ??
-    nonEmptyString(process.env.RAW_AGENT_PERMISSION_MODE);
-  if (mode === 'plan') {
+  if (resolvePermissionMode(context.session?.metadata, process.env) === 'plan') {
     throw new AppError('PLAN_MODE_READ_ONLY', 'IM write tools are disabled in plan mode', 403);
   }
 }
@@ -454,17 +478,39 @@ function assertExpectedMembershipEpoch(
   }
 }
 
+function isChannelAuthorized(
+  env: ResolvedImToolEnv,
+  context: RunContext,
+  bound: ImToolParticipant,
+  channelId: string
+): boolean {
+  if (!env.options.authorizeChannelAccess) return true;
+  try {
+    env.options.authorizeChannelAccess({ context, participant: bound, channelId, service: env.service });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function assertBoundParticipant(
-  service: ImChannelService,
+  env: ResolvedImToolEnv,
+  context: RunContext,
   bound: ImToolParticipant,
   channelId: string,
   options: { requireWrite?: boolean; expectedEpoch?: number } = {}
 ): { channel: ImChannelRecord; member: AgentOrBotParticipantRecord } {
-  const channel = service.getChannel(bound.participantId, channelId);
-  const member = service.assertActiveMember(channel.id, bound.participantId);
+  const channel = env.service.getChannel(bound.participantId, channelId);
+  const member = env.service.assertActiveMember(channel.id, bound.participantId);
   if (!isAgentOrBotKind(member.participantKind)) {
     throw new AuthorizationError('IM agent tools cannot act as a human or external participant');
   }
+  env.options.authorizeChannelAccess?.({
+    context,
+    participant: bound,
+    channelId: channel.id,
+    service: env.service
+  });
   if (options.requireWrite && member.role === 'observer') {
     throw new AuthorizationError('IM channel is read-only');
   }
@@ -1140,7 +1186,11 @@ function buildPostEventInput(
     'replyToEventId',
     parseOptionalNonEmptyString(args.replyToEventId, 'replyToEventId')
   );
-  setIfDefined(input, 'idempotencyKey', optionalTrimmedString(args.idempotencyKey, 'idempotencyKey'));
+  const idempotencyKey = optionalTrimmedString(args.idempotencyKey, 'idempotencyKey');
+  if (idempotencyKey?.startsWith('imbot:')) {
+    throw new ValidationError('idempotencyKey prefix imbot: is reserved');
+  }
+  setIfDefined(input, 'idempotencyKey', idempotencyKey);
   setIfDefined(input, 'structuredData', structuredData);
   setIfDefined(input, 'evidenceRefs', parseEvidenceRefs(args.evidenceRefs));
   setIfDefined(input, 'expectedEpoch', expectedEpoch);
@@ -1214,6 +1264,7 @@ function createListChannelsTool(env: ResolvedImToolEnv): ToolContract<Record<str
         const filters = parseListChannelFilters(args);
         const rawChannels = env.service.listChannels(bound.participantId, filters);
         const channels = rawChannels
+          .filter((ch) => isChannelAuthorized(env, context, bound, ch.id))
           .map((ch) => enrichChannelForAgent(env.service, ch, bound.participantId))
           .filter((item): item is Record<string, unknown> => item !== undefined);
         return okResult({ participantId: bound.participantId, channels });
@@ -1250,7 +1301,7 @@ function createReadEventsTool(env: ResolvedImToolEnv): ToolContract<Record<strin
         const bound = resolveImToolParticipant(context, env.options.resolveParticipant);
         assertNoSpoofedIdentity(args, bound.participantId);
         const channelId = requireNonEmptyString(args.channelId, 'channelId');
-        const { channel, member } = assertBoundParticipant(env.service, bound, channelId);
+        const { channel, member } = assertBoundParticipant(env, context, bound, channelId);
         const afterSeq = resolveReadAfterSeq(args, member.lastReadSeq);
         const beforeSeq = parseOptionalIntAtLeast(
           args.beforeSeq,
@@ -1341,7 +1392,7 @@ function createPostEventTool(env: ResolvedImToolEnv): ToolContract<Record<string
           1,
           'expectedEpoch must be a positive integer'
         );
-        const { channel, member } = assertBoundParticipant(env.service, bound, channelId, {
+        const { channel, member } = assertBoundParticipant(env, context, bound, channelId, {
           requireWrite: true,
           expectedEpoch
         });
@@ -1392,7 +1443,7 @@ function createReadMemoriesTool(env: ResolvedImToolEnv): ToolContract<Record<str
         const bound = resolveImToolParticipant(context, env.options.resolveParticipant);
         assertNoSpoofedIdentity(args, bound.participantId);
         const channelId = requireNonEmptyString(args.channelId, 'channelId');
-        const { channel } = assertBoundParticipant(env.service, bound, channelId);
+        const { channel } = assertBoundParticipant(env, context, bound, channelId);
         const memories = readFormattedMemories(env.service, bound.participantId, channel.id);
         return okResult({
           channelId: channel.id,
@@ -1435,7 +1486,7 @@ function createWriteMemoryTool(env: ResolvedImToolEnv): ToolContract<Record<stri
         const bound = resolveImToolParticipant(context, env.options.resolveParticipant);
         assertNoSpoofedIdentity(args, bound.participantId, true);
         const channelId = requireNonEmptyString(args.channelId, 'channelId');
-        const { channel } = assertBoundParticipant(env.service, bound, channelId, {
+        const { channel } = assertBoundParticipant(env, context, bound, channelId, {
           requireWrite: true
         });
         assertSourceChannelMatches(args.sourceChannelId, channel.id);
@@ -1482,7 +1533,7 @@ function createResolveTopicTool(env: ResolvedImToolEnv): ToolContract<Record<str
         const bound = resolveImToolParticipant(context, env.options.resolveParticipant);
         assertNoSpoofedIdentity(args, bound.participantId);
         const channelId = requireNonEmptyString(args.channelId, 'channelId');
-        const { channel, member } = assertBoundParticipant(env.service, bound, channelId, {
+        const { channel, member } = assertBoundParticipant(env, context, bound, channelId, {
           requireWrite: true
         });
         assertCanManageChannel(channel, member);
@@ -1556,7 +1607,7 @@ function createMarkReadTool(env: ResolvedImToolEnv): ToolContract<Record<string,
         assertNoSpoofedIdentity(args, bound.participantId);
         const channelId = requireNonEmptyString(args.channelId, 'channelId');
         const requestedSeq = requireNonNegativeInt(args.lastReadSeq, 'lastReadSeq');
-        const { channel } = assertBoundParticipant(env.service, bound, channelId);
+        const { channel } = assertBoundParticipant(env, context, bound, channelId);
         const lastReadSeq = clampLastReadSeq(env.service, channel.id, requestedSeq);
         const participant = env.service.markRead(
           bound.participantId,

@@ -412,10 +412,19 @@ async function sendReply(target: DispatchTarget, body: string): Promise<ImBotDis
   return { botId: bot.id, status: 'replied', replyEventId: reply.id, reply };
 }
 
-function acquireDispatch(service: ImChannelService, channelId: string, key: string): (() => void) | undefined {
+function acquireDispatch(
+  service: ImChannelService,
+  channelId: string,
+  key: string,
+  botId: string,
+  triggerEventId: string
+): (() => void) | undefined {
   const active = activeDispatches.get(service.db) ?? new Set<string>();
   if (active.has(key)) return undefined;
-  if (service.db.prepare('SELECT 1 FROM im_events WHERE channel_id=? AND idempotency_key=?').get(channelId, key)) return undefined;
+  const existing = service.db.prepare(
+    "SELECT 1 FROM im_events WHERE channel_id=? AND idempotency_key=? AND sender_id=? AND sender_kind='bot' AND reply_to_event_id=?"
+  ).get(channelId, key, botId, triggerEventId);
+  if (existing) return undefined;
   activeDispatches.set(service.db, active);
   active.add(key);
   return () => { active.delete(key); };
@@ -451,7 +460,7 @@ async function dispatchTarget(context: DispatchContext, bot: ImBotDescriptor): P
   const idempotencyKey = `imbot:${context.trigger.id}:${bot.id}`;
   let release: (() => void) | undefined;
   try {
-    release = acquireDispatch(context.service, context.channel.id, idempotencyKey);
+    release = acquireDispatch(context.service, context.channel.id, idempotencyKey, bot.id, context.trigger.id);
     if (!release) return undefined;
     return await runTarget(context, bot, idempotencyKey);
   } catch (error) {

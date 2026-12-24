@@ -239,6 +239,17 @@ function tryPostReceipt(...args: Parameters<typeof postReceipt>): ImEventRecord 
   }
 }
 
+function recheckBeforeSubmit(
+  input: ImAutoDistillInput,
+  service: ImChannelService
+): string | undefined {
+  const settings = readEakbSettings(input.store);
+  if (!settings.enabled) return 'disabled';
+  if (!settings.autoDistillOnResolve) return 'auto_distill_disabled';
+  const latest = service.getChannel(input.principalId, input.channelId);
+  return channelSkipReason(latest);
+}
+
 async function submitTopic(input: ImAutoDistillInput): Promise<ImAutoDistillOutcome> {
   const service = new ImChannelService(input.store);
   const channel = service.getChannel(input.principalId, input.channelId);
@@ -246,6 +257,9 @@ async function submitTopic(input: ImAutoDistillInput): Promise<ImAutoDistillOutc
   if (reason) return skipped(reason);
 
   const graph = await graphBundle(input, channel);
+  const postExportSkip = recheckBeforeSubmit(input, service);
+  if (postExportSkip) return skipped(postExportSkip);
+
   const source: ImAutoDistillSource = graph ? 'context_graph' : 'channel_facts';
   const bundle = graph ?? channelFactsBundle(service, input.principalId, channel);
   if (!bundle) return skipped('empty_bundle');

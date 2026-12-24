@@ -1914,3 +1914,40 @@ test('im_post_event and im_write_memory reject empty payloads, non-plain structu
     );
   }
 });
+
+test('invalid session permissionMode does not bypass RAW_AGENT_PERMISSION_MODE=plan and imbot: idempotencyKey is reserved [AC:stage-a-p0-flywheel#AC-2]', async (t) => {
+  const { service, byName } = await setupHarness(t);
+  const ch = service.createChannel('human-owner', {
+    kind: 'group',
+    title: 'Plan Guard Room',
+    participantIds: [{ id: 'bot-a', kind: 'bot', role: 'member' }]
+  });
+  service.postEvent('human-owner', ch.id, { body: 'hello' });
+
+  const prevEnv = process.env.RAW_AGENT_PERMISSION_MODE;
+  process.env.RAW_AGENT_PERMISSION_MODE = 'plan';
+  t.after(() => {
+    if (prevEnv === undefined) delete process.env.RAW_AGENT_PERMISSION_MODE;
+    else process.env.RAW_AGENT_PERMISSION_MODE = prevEnv;
+  });
+
+  const bogusModeCtx = makeContext({
+    agentId: 'general',
+    metadata: { botId: 'bot-a', permissionMode: 'not-a-valid-mode' }
+  });
+  assertToolError(
+    await byName.im_post_event.execute(bogusModeCtx, { channelId: ch.id, body: 'should block' }),
+    'PLAN_MODE_READ_ONLY'
+  );
+  assertToolError(
+    await byName.im_mark_read.execute(bogusModeCtx, { channelId: ch.id, lastReadSeq: 1 }),
+    'PLAN_MODE_READ_ONLY'
+  );
+
+  delete process.env.RAW_AGENT_PERMISSION_MODE;
+  const normalCtx = botContext('bot-a');
+  assertToolError(
+    await byName.im_post_event.execute(normalCtx, { channelId: ch.id, body: 'hijack', idempotencyKey: 'imbot:evt:bot-a' }),
+    'VALIDATION_ERROR'
+  );
+});
