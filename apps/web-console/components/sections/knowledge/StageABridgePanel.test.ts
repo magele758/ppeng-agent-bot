@@ -37,23 +37,34 @@ import type {
   EakbSearchResponse,
   EakbSettings,
   EakbWritableAuthorityTier,
+  ImBotOption,
+  ImBotStatusPayload,
   ImChannelKind,
   ImChannelRecord,
   ImCreateChannelInput,
   ImCreateParticipantInput,
   ImEventPage,
   ImEventRecord,
+  ImKbPrReceiptPayload,
   ImPostEventInput,
   ImSharedMemoryRecord,
+  ImStreamNotification,
   ImTopicStatus,
   ImTriageItem,
   ThreeSystemHealthSummary,
 } from '../../../lib/stage-a-bridge-types.ts';
+import type {
+  ImEventStream,
+  ImEventStreamOptions,
+  StageASseMessage,
+} from '../../../lib/stage-a-sse.ts';
 import { createTsxModuleLoader } from '../../../test-utils/tsx-module-loader.ts';
 
 const KNOWLEDGE_DIR = import.meta.dirname;
 const WEB_ROOT = path.resolve(KNOWLEDGE_DIR, '../../..');
 const PANEL_PATH = path.join(KNOWLEDGE_DIR, 'StageABridgePanel.tsx');
+const IM_PANE_PATH = path.join(KNOWLEDGE_DIR, 'ImChannelPane.tsx');
+const IM_DETAIL_PATH = path.join(KNOWLEDGE_DIR, 'ImChannelDetail.tsx');
 const CSS_PATH = path.join(KNOWLEDGE_DIR, 'stage-a-bridge.module.css');
 const NOW = '2026-12-24T06:00:00.000Z';
 const CJK_RE = /[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/;
@@ -273,6 +284,53 @@ function sampleProposal(overrides: Partial<EakbKnowledgeProposal> = {}): EakbKno
   };
 }
 
+function sampleBot(overrides: Partial<ImBotOption> = {}): ImBotOption {
+  return {
+    id: 'bot-ops',
+    name: 'Ops Bot',
+    ...overrides,
+  };
+}
+
+function sampleBotStatus(overrides: Partial<ImBotStatusPayload> = {}): ImBotStatusPayload {
+  return {
+    channelId: 'ch-release',
+    botId: 'bot-ops',
+    botName: 'Ops Bot',
+    status: 'thinking',
+    ts: NOW,
+    ...overrides,
+  };
+}
+
+function sampleKbPrReceipt(overrides: Partial<ImKbPrReceiptPayload> = {}): ImKbPrReceiptPayload {
+  return {
+    channelId: 'ch-release',
+    proposalId: 'pr-auto-1',
+    corpusId: 'ops',
+    title: 'Auto-distilled rollout policy',
+    status: 'pending',
+    deduped: false,
+    ts: NOW,
+    ...overrides,
+  };
+}
+
+function sampleMemory(overrides: Partial<ImSharedMemoryRecord> = {}): ImSharedMemoryRecord {
+  return {
+    id: 'mem-1',
+    principalId: 'user-lead',
+    scopeKind: 'channel',
+    scopeId: 'ch-release',
+    key: 'canary_window',
+    value: '15m',
+    verificationState: 'verified',
+    authorId: 'bot-ops',
+    updatedAt: NOW,
+    ...overrides,
+  };
+}
+
 // ---- Element tree inspection helpers ----
 
 interface KeyboardEventStub {
@@ -293,6 +351,7 @@ interface HostProps {
   role?: string;
   title?: string;
   type?: string;
+  value?: string;
   tabIndex?: number;
   'aria-label'?: string;
   'aria-live'?: string;
@@ -303,6 +362,8 @@ interface HostProps {
   'aria-pressed'?: boolean | 'true' | 'false';
   'data-testid'?: string;
   'data-level'?: string;
+  'data-stream-state'?: string;
+  onChange?: (event: { target: { value: string }; currentTarget: { value: string } }) => unknown;
   onClick?: (event?: { preventDefault: () => void; stopPropagation: () => void }) => unknown;
   onKeyDown?: (event: KeyboardEventStub) => unknown;
   onSubmit?: (event: { preventDefault: () => void; stopPropagation: () => void }) => unknown;
@@ -707,6 +768,7 @@ function buildCreatedChannel(
 
 interface BridgeOverrides {
   fetchImChannels?: () => Promise<ImChannelRecord[]>;
+  fetchImBots?: () => Promise<ImBotOption[]>;
   fetchImTriage?: () => Promise<ImTriageItem[]>;
   createImChannel?: (input: ImCreateChannelInput) => Promise<ImChannelRecord>;
   fetchContextGraphHealth?: () => Promise<ContextGraphHealthStatus>;
@@ -714,6 +776,10 @@ interface BridgeOverrides {
   fetchEakbSettings?: () => Promise<EakbSettings>;
   fetchImEventsPage?: (channelId: string, afterSeq?: number) => Promise<ImEventPage>;
   fetchImEvents?: (channelId: string, afterSeq?: number) => Promise<ImEventRecord[]>;
+  postImEvent?: (
+    channelId: string,
+    input: ImPostEventInput,
+  ) => Promise<{ event: ImEventRecord; deduped: boolean }>;
   fetchImMemories?: (channelId: string) => Promise<ImSharedMemoryRecord[]>;
   fetchContextGraphNodes?: (graphId: string) => Promise<ContextGraphNodesResult>;
   mergeContextGraphApi?: (
@@ -733,6 +799,7 @@ interface BridgeOverrides {
 
 interface BridgeSeed {
   channels?: ImChannelRecord[];
+  bots?: ImBotOption[];
   triage?: ImTriageItem[];
   cgHealth?: ContextGraphHealthStatus;
   eakbHealth?: EakbHealthStatus;
@@ -751,6 +818,7 @@ interface BridgeSeed {
 
 function createBridgeMock(seed: BridgeSeed = {}, overrides: BridgeOverrides = {}) {
   const channels = [...(seed.channels ?? [])];
+  const bots = [...(seed.bots ?? [])];
   const triage = [...(seed.triage ?? [])];
   const events = [...(seed.events ?? [])];
   const memories = [...(seed.memories ?? [])];
@@ -762,6 +830,7 @@ function createBridgeMock(seed: BridgeSeed = {}, overrides: BridgeOverrides = {}
 
   const calls: Record<string, unknown[][]> = {
     fetchImChannels: [],
+    fetchImBots: [],
     fetchImTriage: [],
     createImChannel: [],
     fetchContextGraphHealth: [],
@@ -769,6 +838,7 @@ function createBridgeMock(seed: BridgeSeed = {}, overrides: BridgeOverrides = {}
     fetchEakbSettings: [],
     fetchImEventsPage: [],
     fetchImEvents: [],
+    postImEvent: [],
     fetchImMemories: [],
     fetchContextGraphNodes: [],
     mergeContextGraphApi: [],
@@ -795,6 +865,11 @@ function createBridgeMock(seed: BridgeSeed = {}, overrides: BridgeOverrides = {}
       record('fetchImChannels', []);
       if (overrides.fetchImChannels) return overrides.fetchImChannels();
       return channels.map((item) => ({ ...item }));
+    },
+    async fetchImBots(): Promise<ImBotOption[]> {
+      record('fetchImBots', []);
+      if (overrides.fetchImBots) return overrides.fetchImBots();
+      return bots.map((item) => ({ ...item }));
     },
     async fetchImTriage(): Promise<ImTriageItem[]> {
       record('fetchImTriage', []);
@@ -857,13 +932,19 @@ function createBridgeMock(seed: BridgeSeed = {}, overrides: BridgeOverrides = {}
       channelId: string,
       input: ImPostEventInput,
     ): Promise<{ event: ImEventRecord; deduped: boolean }> {
-      const seq = events.filter((item) => item.channelId === channelId).length + 1;
+      const recorded: ImPostEventInput = { ...input };
+      record('postImEvent', [channelId, recorded]);
+      if (overrides.postImEvent) return overrides.postImEvent(channelId, recorded);
+      const maxSeq = events
+        .filter((item) => item.channelId === channelId)
+        .reduce((acc, item) => Math.max(acc, item.seq), 0);
+      const seq = maxSeq + 1;
       const posted = sampleEvent({
         id: `${channelId}-ev-${seq}`,
         channelId,
         seq,
-        body: input.body,
-        kind: input.kind ?? 'text',
+        body: recorded.body,
+        kind: recorded.kind ?? 'text',
       });
       events.push(posted);
       return { event: posted, deduped: false };
@@ -997,6 +1078,8 @@ interface SpyImProps {
   selectedChannelId?: string | null;
   onSelectChannel?: (channel: ImChannelRecord) => void;
   refreshSignal?: number;
+  onOpenKnowledgePr?: (proposalId?: string) => void;
+  onKnowledgePrSubmitted?: (receipt: ImKbPrReceiptPayload) => void;
 }
 
 interface SpyCgProps {
@@ -1063,20 +1146,83 @@ interface MountOptions {
   overrides?: BridgeOverrides;
 }
 
+interface MockStreamHandle {
+  channelId: string;
+  onNotification: (notification: ImStreamNotification, message: StageASseMessage) => void;
+  options: ImEventStreamOptions;
+  closed: boolean;
+  close: () => void;
+}
+
+function streamMessageFor(notification: ImStreamNotification): StageASseMessage {
+  const id = notification.type === 'im_event' ? String(notification.event.seq) : '';
+  return { event: notification.type, data: JSON.stringify(notification), id };
+}
+
+function createNoopSseStub() {
+  return {
+    subscribeImEvents(): ImEventStream {
+      const deferred = Promise.withResolvers<void>();
+      return {
+        close() {
+          deferred.resolve();
+        },
+        closed: deferred.promise,
+      };
+    },
+  };
+}
+
+function createSseStub() {
+  const activeStreams = new Set<MockStreamHandle>();
+
+  function subscribeImEvents(
+    channelId: string,
+    onNotification: (notification: ImStreamNotification, message: StageASseMessage) => void,
+    options: ImEventStreamOptions = {},
+  ): ImEventStream {
+    const deferred = Promise.withResolvers<void>();
+    const handle: MockStreamHandle = {
+      channelId,
+      onNotification,
+      options,
+      closed: false,
+      close() {
+        if (handle.closed) return;
+        handle.closed = true;
+        activeStreams.delete(handle);
+        deferred.resolve();
+      },
+    };
+    activeStreams.add(handle);
+    if (options.signal?.aborted) {
+      handle.close();
+    } else {
+      options.signal?.addEventListener('abort', handle.close, { once: true });
+    }
+    return { close: handle.close, closed: deferred.promise };
+  }
+
+  return { activeStreams, stub: { subscribeImEvents } };
+}
+
 function createPanelStubResolver(options: {
   mode: 'isolated' | 'integration';
   i18nStub: unknown;
   bridgeApi: unknown;
   pollTimerStub: unknown;
+  sseStub: unknown;
   spies: ReturnType<typeof createChildSpies>;
 }) {
-  const { mode, i18nStub, bridgeApi, pollTimerStub, spies } = options;
+  const { mode, i18nStub, bridgeApi, pollTimerStub, sseStub, spies } = options;
   const suffixStubs: ReadonlyArray<readonly [string, unknown]> = [
     ['stage-a-bridge.module.css', STRICT_CSS_MODULE],
     ['/i18n', i18nStub],
     ['/i18n.ts', i18nStub],
     ['/stage-a-bridge', bridgeApi],
     ['/stage-a-bridge.ts', bridgeApi],
+    ['/stage-a-sse', sseStub],
+    ['/stage-a-sse.ts', sseStub],
     ['/poll-timer', pollTimerStub],
     ['/poll-timer.ts', pollTimerStub],
   ];
@@ -1110,6 +1256,7 @@ function loadPanelModule(messages: Messages = en): StageABridgePanelModule {
       i18nStub,
       bridgeApi: bridge.api,
       pollTimerStub: { startPollTimer: () => () => {} },
+      sseStub: createNoopSseStub(),
       spies,
     }),
   });
@@ -1125,6 +1272,7 @@ function mountPanel(options: MountOptions) {
   const spies = createChildSpies();
   const runtime = createHookRuntime({ strictMode: options.strictMode });
   const activePolls = new Set<symbol>();
+  const sse = createSseStub();
   const pollTimerStub = {
     startPollTimer({ run }: { run: () => unknown }) {
       const token = Symbol('poll');
@@ -1152,6 +1300,7 @@ function mountPanel(options: MountOptions) {
       i18nStub,
       bridgeApi: bridge.api,
       pollTimerStub,
+      sseStub: sse.stub,
       spies,
     }),
   });
@@ -1263,6 +1412,26 @@ function mountPanel(options: MountOptions) {
     return render();
   }
 
+  async function emitStream(notification: ImStreamNotification): Promise<React.ReactNode> {
+    const message = streamMessageFor(notification);
+    for (const handle of [...sse.activeStreams]) {
+      if (handle.closed || handle.channelId !== notification.channelId) continue;
+      handle.onNotification(notification, message);
+    }
+    render();
+    return settle();
+  }
+
+  async function failStream(error: Error, channelId?: string): Promise<React.ReactNode> {
+    for (const handle of [...sse.activeStreams]) {
+      if (handle.closed) continue;
+      if (channelId !== undefined && handle.channelId !== channelId) continue;
+      handle.options.onError?.(error);
+    }
+    render();
+    return settle();
+  }
+
   render();
 
   return {
@@ -1271,6 +1440,7 @@ function mountPanel(options: MountOptions) {
     bridge,
     spies,
     activePolls,
+    activeStreams: sse.activeStreams,
     get tree() {
       return tree;
     },
@@ -1279,6 +1449,8 @@ function mountPanel(options: MountOptions) {
     render,
     settle,
     rerender,
+    emitStream,
+    failStream,
     triggerClickTestId,
     clickTestId,
     clickAttr,
@@ -3065,4 +3237,567 @@ test('bridge mock and integration panes exercise real conflict edges, paged even
   const tierSelect = findAll(app.tree, (el, p) => el.type === 'select' && p.name === 'authority_tier')[0];
   assert.ok(tierSelect, 'expected EakbProposalsPane authority_tier select');
   assert.equal(hostProps(tierSelect).value, 'l2_agent_draft');
+});
+
+// ---- 4. P0 real-time IM SSE, @Bot picker & receipt-to-PR jump tests ----
+
+type MountedPanel = ReturnType<typeof mountPanel>;
+
+async function selectChannelByTitle(app: MountedPanel, title: string): Promise<void> {
+  const channelBtn = findAll(
+    app.tree,
+    (el, p) => el.type === 'button' && p['aria-pressed'] !== undefined && textOf(el).includes(title),
+  )[0];
+  assert.ok(channelBtn, `expected ImChannelPane to render channel button for "${title}"`);
+  const onClick = hostProps(channelBtn).onClick;
+  assert.equal(typeof onClick, 'function', 'channel button must define onClick');
+  await Promise.resolve(onClick({ preventDefault() {}, stopPropagation() {} }));
+  app.render();
+  await app.settle();
+}
+
+function changeInputValue(el: React.ReactElement, value: string): void {
+  const handler = hostProps(el).onChange;
+  assert.equal(typeof handler, 'function', 'expected input/select/textarea to define onChange');
+  handler({ target: { value }, currentTarget: { value } });
+}
+
+async function submitFormWithAriaLabel(app: MountedPanel, ariaLabel: string): Promise<void> {
+  const forms = findAll(
+    app.tree,
+    (el) =>
+      el.type === 'form' &&
+      findAll(el, (_child, p) => String(p['aria-label'] ?? '') === ariaLabel).length > 0,
+  );
+  assert.equal(forms.length, 1, `expected exactly 1 form containing aria-label="${ariaLabel}"`);
+  const onSubmit = hostProps(forms[0]!).onSubmit;
+  assert.equal(typeof onSubmit, 'function', 'expected form to define onSubmit');
+  let prevented = false;
+  await Promise.resolve(
+    onSubmit({
+      preventDefault() {
+        prevented = true;
+      },
+      stopPropagation() {},
+    }),
+  );
+  assert.equal(prevented, true, `submit on form(${ariaLabel}) must call preventDefault()`);
+  app.render();
+  await app.settle(6);
+}
+
+function assertSourceI18nAndCssClean(filePath: string, label: string): void {
+  const source = readFileSync(filePath, 'utf8');
+  assert.doesNotMatch(source, CJK_RE, `${label} must not contain hardcoded CJK text`);
+  const referencedClasses = Array.from(
+    source.matchAll(/styles\.([A-Za-z_][A-Za-z0-9_]*)/g),
+    (match) => match[1]!,
+  );
+  assert.ok(referencedClasses.length > 0, `${label} should use stage-a-bridge.module.css classes`);
+  assert.deepEqual(
+    referencedClasses.filter((name) => !CSS_CLASSES.has(name)),
+    [],
+    `All styles.* references in ${label} must exist in stage-a-bridge.module.css`,
+  );
+}
+
+function assertLocaleOutputClean(html: string, locale: 'en' | 'zh', label: string): void {
+  assert.doesNotMatch(html, /stageABridge\./, `${label} leaked raw i18n key`);
+  assert.doesNotMatch(html, /\bundefined\b|\bnull\b/, `${label} leaked undefined/null`);
+  assert.doesNotMatch(
+    html,
+    UNINTERPOLATED_PLACEHOLDER_RE,
+    `${label} leaked uninterpolated i18n placeholder`,
+  );
+  if (locale === 'en') {
+    assert.doesNotMatch(html, CJK_RE, `${label} must not contain CJK characters`);
+  } else {
+    assert.match(html, CJK_RE, `${label} should contain localized Chinese text`);
+  }
+}
+
+function requireImDetailSection(tree: React.ReactNode): React.ReactElement {
+  const imPane = requireTestId(tree, 'stage-a-panel-im');
+  const detailSections = findAll(
+    imPane,
+    (el) => el.type === 'section' && findByTestId(el, 'im-stream-status').length === 1,
+  );
+  assert.equal(detailSections.length, 1, 'expected exactly 1 ImChannelDetail section');
+  return detailSections[0]!;
+}
+
+function assertLiveChannelUpdated(
+  app: MountedPanel,
+  expectedTitle: string,
+  expectedGraphId: string,
+): void {
+  const headerBadgeText = textOf(requireTestId(app.tree, 'stage-a-selected-channel'));
+  assert.ok(
+    headerBadgeText.includes(expectedTitle),
+    `expected panel header badge to reflect updated channel "${expectedTitle}", got "${headerBadgeText}"`,
+  );
+  assert.ok(headerBadgeText.includes(expectedGraphId));
+
+  const imPane = requireTestId(app.tree, 'stage-a-panel-im');
+  const selectedRowBtns = findAll(
+    imPane,
+    (el, p) =>
+      el.type === 'button' &&
+      p['aria-pressed'] === true &&
+      textOf(el).includes(expectedTitle),
+  );
+  assert.equal(selectedRowBtns.length, 1, 'IM channel list must reflect renamed channel live');
+  assert.ok(
+    textOf(selectedRowBtns[0]!).includes(app.t('stageABridge.im.statuses.resolved')),
+    'IM channel list must reflect resolved status live',
+  );
+
+  const detailPane = requireImDetailSection(app.tree);
+  assert.equal(
+    findAll(detailPane, (el) => el.type === 'h3' && textOf(el) === expectedTitle).length,
+    1,
+    'IM detail pane heading must reflect updated channel title live',
+  );
+  assert.ok(
+    textOf(detailPane).includes(app.t('stageABridge.im.statuses.resolved')),
+    'IM detail pane must reflect resolved status live',
+  );
+  assert.equal(
+    findAll(
+      detailPane,
+      (el) => el.type === 'button' && textOf(el) === app.t('stageABridge.im.reopenTopic'),
+    ).length,
+    1,
+    'IM detail pane topic toggle must switch to reopen when channel is marked resolved live',
+  );
+  assert.equal(
+    findAll(
+      detailPane,
+      (el) => el.type === 'button' && textOf(el) === app.t('stageABridge.im.resolveTopic'),
+    ).length,
+    0,
+    'IM detail pane resolve button must clear once channel is marked resolved live',
+  );
+}
+
+function assertLiveMemoryRendered(app: MountedPanel, key: string, value: string): void {
+  const detailPane = requireImDetailSection(app.tree);
+  const memoryRows = findAll(
+    detailPane,
+    (el) =>
+      el.type === 'li' &&
+      findAll(el, (child) => child.type === 'code' && textOf(child) === key).length === 1,
+  );
+  assert.equal(
+    memoryRows.length,
+    1,
+    `expected shared memory key "${key}" to render once live in IM detail pane`,
+  );
+  assert.ok(
+    textOf(memoryRows[0]!).includes(value),
+    `expected shared memory "${key}" to display value "${value}", got "${textOf(memoryRows[0]!)}"`,
+  );
+}
+
+test('isolated panel wires onKnowledgePrSubmitted (stay on IM) and onOpenKnowledgePr (jump to EAKB) with refreshKey bumps [AC:stage-a-p0-flywheel#AC-5]', async (t) => {
+  const app = mountPanel({ mode: 'isolated' });
+  t.after(() => app.unmount());
+  await app.settle();
+
+  assertTabAria(app.tree, 'im');
+  const initialImProps = app.spies.imProps.at(-1)!;
+  assert.equal(typeof initialImProps.onOpenKnowledgePr, 'function');
+  assert.equal(typeof initialImProps.onKnowledgePrSubmitted, 'function');
+
+  // Receiving a KB PR receipt increments eakbRefreshKey while keeping user on the IM tab
+  initialImProps.onKnowledgePrSubmitted!(sampleKbPrReceipt({ proposalId: 'pr-auto-1' }));
+  app.render();
+  assertTabAria(app.tree, 'im');
+
+  await app.clickTestId('stage-a-tab-eakb');
+  assertTabAria(app.tree, 'eakb');
+  assert.equal(app.spies.eakbProps.at(-1)!.refreshKey, 1);
+
+  // Returning to IM and invoking onOpenKnowledgePr jumps directly to EAKB and bumps refreshKey again
+  await app.clickTestId('stage-a-tab-im');
+  assertTabAria(app.tree, 'im');
+  app.spies.imProps.at(-1)!.onOpenKnowledgePr!('pr-auto-1');
+  app.render();
+  assertTabAria(app.tree, 'eakb');
+  assert.equal(app.spies.eakbProps.at(-1)!.refreshKey, 2);
+
+  // Invoking onOpenKnowledgePr without a proposalId also switches to EAKB cleanly
+  await app.clickTestId('stage-a-tab-im');
+  app.spies.imProps.at(-1)!.onOpenKnowledgePr!();
+  app.render();
+  assertTabAria(app.tree, 'eakb');
+  assert.equal(app.spies.eakbProps.at(-1)!.refreshKey, 3);
+});
+
+test('full 3-pane real-time SSE, @Bot picker, bot status banner, and receipt-to-PR jump integration [AC:stage-a-p0-flywheel#AC-4] [AC:stage-a-p0-flywheel#AC-5]', async (t) => {
+  const ch = sampleChannel();
+  const app = mountPanel({
+    mode: 'integration',
+    messages: en,
+    seed: {
+      channels: [ch],
+      bots: [sampleBot({ id: 'bot-ops', name: 'Ops Bot' })],
+      events: [sampleEvent()],
+      proposals: [sampleProposal()],
+    },
+  });
+  t.after(() => app.unmount());
+  await app.settle();
+
+  // Select channel -> mounts SSE stream + polls + fetches Bot directory
+  await selectChannelByTitle(app, 'Release v2 rollout');
+  assert.equal(app.activeStreams.size, 1, 'selecting a channel must open 1 live SSE stream');
+  assert.equal(app.activePolls.size, 2, 'ImChannelDetail must retain poll timer alongside SSE');
+  assert.ok(app.bridge.calls.fetchImBots!.length >= 1, 'ImChannelDetail must call fetchImBots');
+  assert.equal(
+    hostProps(requireTestId(app.tree, 'im-stream-status'))['data-stream-state'],
+    'connecting',
+  );
+
+  // Use @Bot picker to insert @bot-ops mention and submit message
+  const picker = requireTestId(app.tree, 'im-mention-bot-picker');
+  assert.equal(picker.type, 'select');
+  assert.equal(hostProps(picker)['aria-label'], app.t('stageABridge.im.mentionBotLabel'));
+  assert.equal(
+    findAll(picker, (el) => el.type === 'option' && hostProps(el).value === 'bot-ops').length,
+    1,
+  );
+  changeInputValue(picker, 'bot-ops');
+  app.render();
+
+  const composer = requireAttr(app.tree, 'aria-label', app.t('stageABridge.im.postPlaceholder'));
+  const draftAfterPick = String(hostProps(composer).value ?? '');
+  assert.ok(
+    draftAfterPick.includes('@bot-ops'),
+    `expected @Bot picker to insert @bot-ops, got "${draftAfterPick}"`,
+  );
+  const fullDraft = `${draftAfterPick}${draftAfterPick.endsWith(' ') ? '' : ' '}check canary health`;
+  changeInputValue(composer, fullDraft);
+  app.render();
+  await submitFormWithAriaLabel(app, app.t('stageABridge.im.postPlaceholder'));
+
+  assert.equal(app.bridge.calls.postImEvent!.length, 1);
+  const [postedChannelId, postedInput] = app.bridge.calls.postImEvent![0] as [
+    string,
+    ImPostEventInput,
+  ];
+  assert.equal(postedChannelId, ch.id);
+  assert.ok(postedInput.body.includes('@bot-ops'));
+  assert.ok(postedInput.body.includes('check canary health'));
+
+  // Emit im_bot_status (thinking) -> stream switches to live & thinking banner renders
+  await app.emitStream({
+    type: 'im_bot_status',
+    channelId: ch.id,
+    bot: sampleBotStatus({
+      channelId: ch.id,
+      botId: 'bot-ops',
+      botName: 'Ops Bot',
+      status: 'thinking',
+    }),
+  });
+  assert.equal(hostProps(requireTestId(app.tree, 'im-stream-status'))['data-stream-state'], 'live');
+  assert.ok(requireTestId(app.tree, 'im-bot-status-banner'));
+  assert.ok(requireTestId(app.tree, 'im-bot-thinking-bot-ops'));
+
+  // Emit im_event (bot reply) + im_bot_status (replied) -> appears immediately without polling & clears thinking
+  const eventPollsBefore = app.bridge.calls.fetchImEventsPage!.length;
+  const botReply = sampleEvent({
+    id: 'ev-bot-reply-3',
+    channelId: ch.id,
+    seq: 3,
+    senderId: 'bot-ops',
+    senderKind: 'bot',
+    kind: 'text',
+    body: 'Canary metrics look healthy across all pods.',
+  });
+  await app.emitStream({ type: 'im_event', channelId: ch.id, event: botReply });
+  await app.emitStream({
+    type: 'im_bot_status',
+    channelId: ch.id,
+    bot: sampleBotStatus({
+      channelId: ch.id,
+      botId: 'bot-ops',
+      botName: 'Ops Bot',
+      status: 'replied',
+      replyEventId: botReply.id,
+    }),
+  });
+  assert.equal(
+    app.bridge.calls.fetchImEventsPage!.length,
+    eventPollsBefore,
+    'SSE bot reply must render immediately without polling fetchImEventsPage',
+  );
+  assert.ok(app.html().includes('Canary metrics look healthy across all pods.'));
+  assert.equal(findByTestId(app.tree, 'im-bot-thinking-bot-ops').length, 0);
+
+  // Emit im_channel_updated -> both IM pane (list + detail) and panel header badge update live without refresh
+  const channelFetchesBefore = app.bridge.calls.fetchImChannels!.length;
+  const updatedChannel = sampleChannel({
+    ...ch,
+    title: 'Release v2 rollout (resolved)',
+    topicStatus: 'resolved',
+    updatedAt: '2026-12-24T06:05:00.000Z',
+  });
+  await app.emitStream({
+    type: 'im_channel_updated',
+    channelId: ch.id,
+    channel: updatedChannel,
+  });
+  assert.equal(
+    app.bridge.calls.fetchImChannels!.length,
+    channelFetchesBefore,
+    'im_channel_updated must update live without polling fetchImChannels',
+  );
+  assertLiveChannelUpdated(app, 'Release v2 rollout (resolved)', ch.contextGraphId!);
+
+  // Emit im_memory_updated -> shared memory key/value appears and updates live in IM detail pane without manual refresh
+  const memoryFetchesBefore = app.bridge.calls.fetchImMemories!.length;
+  assert.ok(!app.html().includes('canary_bake_policy'));
+  await app.emitStream({
+    type: 'im_memory_updated',
+    channelId: ch.id,
+    memory: sampleMemory({
+      id: 'mem-live-1',
+      scopeId: ch.id,
+      key: 'canary_bake_policy',
+      value: '15m verified by Ops Bot',
+    }),
+  });
+  assert.equal(
+    app.bridge.calls.fetchImMemories!.length,
+    memoryFetchesBefore,
+    'im_memory_updated must render live without polling fetchImMemories',
+  );
+  assertLiveMemoryRendered(app, 'canary_bake_policy', '15m verified by Ops Bot');
+
+  await app.emitStream({
+    type: 'im_memory_updated',
+    channelId: ch.id,
+    memory: sampleMemory({
+      id: 'mem-live-1',
+      scopeId: ch.id,
+      key: 'canary_bake_policy',
+      value: '15m verified by Ops Bot (locked)',
+      updatedAt: '2026-12-24T06:06:00.000Z',
+    }),
+  });
+  assert.equal(
+    app.bridge.calls.fetchImMemories!.length,
+    memoryFetchesBefore,
+    'im_memory_updated upsert must not poll fetchImMemories',
+  );
+  assertLiveMemoryRendered(app, 'canary_bake_policy', '15m verified by Ops Bot (locked)');
+
+  // Add new proposal and emit auto-distill receipt + kb_pr_submitted event
+  const autoProposal = sampleProposal({
+    proposal_id: 'pr-auto-1',
+    corpus_id: 'ops',
+    title: 'Auto-distilled canary rollout policy',
+    content: 'Verify canary health with Ops Bot before 100% traffic shift.',
+    source_channel_id: ch.id,
+    status: 'pending',
+  });
+  app.bridge.proposals.push(autoProposal);
+
+  await app.emitStream({
+    type: 'im_kb_pr_submitted',
+    channelId: ch.id,
+    receipt: sampleKbPrReceipt({
+      channelId: ch.id,
+      proposalId: autoProposal.proposal_id,
+      corpusId: autoProposal.corpus_id,
+      title: autoProposal.title,
+      status: 'pending',
+      deduped: false,
+    }),
+  });
+  await app.emitStream({
+    type: 'im_event',
+    channelId: ch.id,
+    event: sampleEvent({
+      id: 'ev-kb-pr-4',
+      channelId: ch.id,
+      seq: 4,
+      senderId: 'system',
+      senderKind: 'agent',
+      kind: 'kb_pr_submitted',
+      body: 'Auto-distilled Knowledge PR pr-auto-1 (status: pending).',
+      evidenceRefs: [{ kind: 'eakb_span', ref: autoProposal.proposal_id, label: autoProposal.title }],
+    }),
+  });
+
+  assert.ok(textOf(requireTestId(app.tree, 'im-auto-distill-notice')).includes('pr-auto-1'));
+  assert.ok(requireTestId(app.tree, 'im-auto-distill-view-pr'));
+  assert.ok(requireTestId(app.tree, 'im-receipt-view-pr'));
+
+  // Click im-auto-distill-view-pr -> jumps to EAKB, closes SSE stream, fetches & renders new PR
+  const eakbFetchesBeforeNoticeJump = app.bridge.calls.fetchEakbProposals!.length;
+  await app.clickTestId('im-auto-distill-view-pr');
+  assertTabAria(app.tree, 'eakb');
+  assert.equal(app.activeStreams.size, 0, 'leaving IM tab must close active SSE stream');
+  assert.equal(app.activePolls.size, 0, 'leaving IM tab must stop active IM poll timers');
+  assert.ok(app.bridge.calls.fetchEakbProposals!.length > eakbFetchesBeforeNoticeJump);
+  assert.ok(app.html().includes('Auto-distilled canary rollout policy'));
+  assert.ok(app.html().includes('pr-auto-1'));
+
+  // Switch back to IM -> stream re-opens, emit kb_pr_submitted event, click im-receipt-view-pr -> jumps to EAKB
+  await app.clickTestId('stage-a-tab-im');
+  assertTabAria(app.tree, 'im');
+  assert.equal(app.activeStreams.size, 1, 'returning to IM must re-open SSE stream for selected channel');
+  await app.emitStream({
+    type: 'im_event',
+    channelId: ch.id,
+    event: sampleEvent({
+      id: 'ev-kb-pr-5',
+      channelId: ch.id,
+      seq: 5,
+      senderId: 'system',
+      senderKind: 'agent',
+      kind: 'kb_pr_submitted',
+      body: 'Auto-distilled Knowledge PR pr-auto-1 (status: pending).',
+      evidenceRefs: [{ kind: 'eakb_span', ref: autoProposal.proposal_id, label: autoProposal.title }],
+    }),
+  });
+  const eakbFetchesBeforeReceiptJump = app.bridge.calls.fetchEakbProposals!.length;
+  await app.clickTestId('im-receipt-view-pr');
+  assertTabAria(app.tree, 'eakb');
+  assert.equal(app.activeStreams.size, 0);
+  assert.ok(app.bridge.calls.fetchEakbProposals!.length > eakbFetchesBeforeReceiptJump);
+  assert.ok(app.html().includes('Auto-distilled canary rollout policy'));
+
+  app.unmount();
+  assert.equal(app.activeStreams.size, 0);
+  assert.equal(app.activePolls.size, 0);
+  assert.equal(app.stateUpdatesAfterUnmount(), 0);
+});
+
+test('strict en/zh i18n, zero hardcoded CJK, and strict CSS class audit for P0 real-time IM UI states [AC:stage-a-p0-flywheel#AC-5]', async (t) => {
+  // Static source audit across StageABridgePanel, ImChannelPane, and ImChannelDetail
+  assertSourceI18nAndCssClean(PANEL_PATH, 'StageABridgePanel.tsx');
+  assertSourceI18nAndCssClean(IM_PANE_PATH, 'ImChannelPane.tsx');
+  assertSourceI18nAndCssClean(IM_DETAIL_PATH, 'ImChannelDetail.tsx');
+
+  for (const [locale, messages] of [
+    ['en', en],
+    ['zh', zh],
+  ] as const) {
+    const ch = sampleChannel();
+    const app = mountPanel({
+      mode: 'integration',
+      messages,
+      seed: {
+        channels: [ch],
+        bots: [
+          sampleBot({ id: 'bot-ops', name: 'Ops Bot' }),
+          sampleBot({ id: 'bot-sec', name: 'Sec Bot' }),
+        ],
+        events: [sampleEvent()],
+        proposals: [sampleProposal()],
+      },
+    });
+    t.after(() => app.unmount());
+    await app.settle();
+    await selectChannelByTitle(app, 'Release v2 rollout');
+
+    // Connecting state + populated @Bot picker
+    assert.equal(
+      hostProps(requireTestId(app.tree, 'im-stream-status'))['data-stream-state'],
+      'connecting',
+    );
+    assert.ok(app.text().includes(messages.stageABridge.im.streamConnecting));
+    assert.equal(
+      hostProps(requireTestId(app.tree, 'im-mention-bot-picker'))['aria-label'],
+      messages.stageABridge.im.mentionBotLabel,
+    );
+    assert.ok(app.text().includes(messages.stageABridge.im.mentionBotPlaceholder));
+    assertLocaleOutputClean(app.html(), locale, `${locale}/im-connecting`);
+
+    // Offline state via SSE error callback
+    await app.failStream(new Error('stream dropped'), ch.id);
+    assert.equal(
+      hostProps(requireTestId(app.tree, 'im-stream-status'))['data-stream-state'],
+      'offline',
+    );
+    assert.ok(app.text().includes(messages.stageABridge.im.streamOffline));
+    assertLocaleOutputClean(app.html(), locale, `${locale}/im-offline`);
+
+    // Live state with active bot thinking, bot error, auto-distill notice, and kb_pr_submitted receipt
+    await app.emitStream({
+      type: 'im_bot_status',
+      channelId: ch.id,
+      bot: sampleBotStatus({
+        channelId: ch.id,
+        botId: 'bot-ops',
+        botName: 'Ops Bot',
+        status: 'thinking',
+      }),
+    });
+    await app.emitStream({
+      type: 'im_bot_status',
+      channelId: ch.id,
+      bot: sampleBotStatus({
+        channelId: ch.id,
+        botId: 'bot-sec',
+        botName: 'Sec Bot',
+        status: 'error',
+        reason: 'upstream timeout',
+      }),
+    });
+    await app.emitStream({
+      type: 'im_kb_pr_submitted',
+      channelId: ch.id,
+      receipt: sampleKbPrReceipt({
+        channelId: ch.id,
+        proposalId: 'pr-auto-9',
+        corpusId: 'ops',
+        title: 'Canary rollout guide',
+        status: 'pending',
+        deduped: false,
+      }),
+    });
+    await app.emitStream({
+      type: 'im_event',
+      channelId: ch.id,
+      event: sampleEvent({
+        id: 'ev-kb-pr-i18n',
+        channelId: ch.id,
+        seq: 2,
+        senderId: 'system',
+        senderKind: 'agent',
+        kind: 'kb_pr_submitted',
+        body: 'Knowledge PR pr-auto-9 submitted.',
+        evidenceRefs: [{ kind: 'eakb_span', ref: 'pr-auto-9', label: 'Canary rollout guide' }],
+      }),
+    });
+
+    assert.equal(
+      hostProps(requireTestId(app.tree, 'im-stream-status'))['data-stream-state'],
+      'live',
+    );
+    assert.ok(requireTestId(app.tree, 'im-bot-status-banner'));
+    assert.ok(requireTestId(app.tree, 'im-bot-thinking-bot-ops'));
+    assert.ok(requireTestId(app.tree, 'im-bot-error-bot-sec'));
+    assert.ok(requireTestId(app.tree, 'im-auto-distill-notice'));
+    assert.ok(requireTestId(app.tree, 'im-auto-distill-view-pr'));
+    assert.ok(requireTestId(app.tree, 'im-receipt-view-pr'));
+
+    const renderedText = app.text();
+    assert.ok(renderedText.includes(messages.stageABridge.im.streamLive));
+    assert.ok(renderedText.includes(messages.stageABridge.im.viewKnowledgePr));
+    assert.ok(renderedText.includes(messages.stageABridge.im.eventKinds.kb_pr_submitted));
+    assert.ok(renderedText.includes('pr-auto-9'));
+    assert.ok(renderedText.includes('upstream timeout'));
+    assertLocaleOutputClean(app.html(), locale, `${locale}/im-live-all`);
+
+    app.unmount();
+    assert.equal(app.activeStreams.size, 0);
+    assert.equal(app.activePolls.size, 0);
+    assert.equal(app.stateUpdatesAfterUnmount(), 0);
+  }
 });

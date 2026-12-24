@@ -22,6 +22,7 @@ import type {
   EakbDistillResult,
   EakbHealthStatus,
   ImChannelRecord,
+  ImKbPrReceiptPayload,
   ImTriageItem,
   ThreeSystemHealthSummary,
 } from '@/lib/stage-a-bridge-types';
@@ -330,6 +331,8 @@ interface ActivePaneProps {
   eakbRefreshKey: number;
   onSelectChannel: (channel: ImChannelRecord) => void;
   onDistilled: (result: EakbDistillResult) => void;
+  onOpenKnowledgePr: (proposalId?: string) => void;
+  onKnowledgePrSubmitted: (receipt: ImKbPrReceiptPayload) => void;
 }
 
 function ActivePane({
@@ -340,6 +343,8 @@ function ActivePane({
   eakbRefreshKey,
   onSelectChannel,
   onDistilled,
+  onOpenKnowledgePr,
+  onKnowledgePrSubmitted,
 }: ActivePaneProps): ReactElement {
   if (activeTab === 'im') {
     return (
@@ -347,6 +352,8 @@ function ActivePane({
         selectedChannelId={selectedChannelId}
         onSelectChannel={onSelectChannel}
         refreshSignal={imRefreshSignal}
+        onOpenKnowledgePr={onOpenKnowledgePr}
+        onKnowledgePrSubmitted={onKnowledgePrSubmitted}
       />
     );
   }
@@ -393,6 +400,15 @@ export function StageABridgePanel({
     setEakbRefreshKey((value) => value + 1);
   }, []);
 
+  const handleOpenKnowledgePr = useCallback((_proposalId?: string) => {
+    setEakbRefreshKey((value) => value + 1);
+    setActiveTab('eakb');
+  }, []);
+
+  const handleKnowledgePrSubmitted = useCallback((_receipt: ImKbPrReceiptPayload) => {
+    setEakbRefreshKey((value) => value + 1);
+  }, []);
+
   const summary = summarizeHealthState(state);
   const selectedChannelId = selectedChannel ? selectedChannel.id : null;
 
@@ -436,6 +452,8 @@ export function StageABridgePanel({
           eakbRefreshKey={eakbRefreshKey}
           onSelectChannel={handleSelectChannel}
           onDistilled={handleDistilled}
+          onOpenKnowledgePr={handleOpenKnowledgePr}
+          onKnowledgePrSubmitted={handleKnowledgePrSubmitted}
         />
       </div>
     </section>
