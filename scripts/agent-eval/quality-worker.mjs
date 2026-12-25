@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { hash, finalAssistantOutput } from './quality.mjs';
 import { readWireUsage, sourceChecksPass, wireRequestPurpose } from './bot-quality.mjs';
 import { observeTextCompletion, serializeEvidence } from './completion-audit.mjs';
-import { classifyRuntimeErrorKind } from './regret-diff.mjs';
+import { classifyRuntimeErrorKind, isUpstreamInfraErrorText, isUpstreamInfraStatus } from './regret-diff.mjs';
 
 const [inputFile, outputFile] = process.argv.slice(2);
 const { task, variant, model, limits, workspace, simulation, trial } = JSON.parse(readFileSync(inputFile === '-' ? 0 : inputFile, 'utf8'));
@@ -122,7 +122,7 @@ try {
       try {
         const response = await originalFetch(url, { ...options, body: JSON.stringify(body), redirect: 'error',
           signal: AbortSignal.any([...(options.signal ? [options.signal] : []), AbortSignal.timeout(limits.timeoutMs)]) });
-        if ([401, 403, 429].includes(response.status) || response.status >= 500) outcome.infrastructureError = true;
+        if (isUpstreamInfraStatus(response.status)) outcome.infrastructureError = true;
         if(task.bot)pendingWire.push(response.clone().text().then(text=>{wire.push({purpose:wireRequestPurpose(body),usage:readWireUsage(text),requestId:response.headers.get('x-request-id'),model:body.model,status:response.status});}).catch(()=>wire.push({purpose:wireRequestPurpose(body),usage:null})));
         return response;
       } catch (error) {
@@ -286,7 +286,8 @@ try {
   await runtime.destroy();
 } catch (error) {
   outcome.error = safeError(error);
-  outcome.infrastructureError ||= /fetch failed|ECONN|HTTP (429|5\d\d)|requires explicit|Cannot find module|outside configured model origin/.test(outcome.error);
+  outcome.infrastructureError ||= isUpstreamInfraErrorText(outcome.error)
+    || /fetch failed|ECONN|requires explicit|Cannot find module|outside configured model origin/.test(outcome.error);
   if (outcome.invariantsChecked !== true) rememberTranscriptCheck();
   outcome.runtimeErrorKind = classifyRuntimeErrorKind(outcome.error, outcome.infrastructureError);
 } finally {

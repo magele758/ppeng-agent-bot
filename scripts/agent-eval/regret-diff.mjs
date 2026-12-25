@@ -31,10 +31,19 @@ function trialTexts(trial) {
 }
 
 const PRODUCT_TURN_TIMEOUT_RE = /\bturn timeout\b|\bmax turn duration\b|\bmodel step timeout\b|\bstep timeout\b/i;
-const UPSTREAM_TEXT_RE = /fetch failed|\bECONN\w*|\bENOTFOUND\b|\bEAI_AGAIN\b|\bHTTP[\s/]*(?:401|403|429|5\d\d)\b|\b429\b|\bstatus(?:Code)?[\s:=]+(?:401|403|429|5\d\d)\b|rate[- ]?limit|socket hang up|\bUND_ERR_SOCKET\b|\bDNS\b|unauthorized|authentication failed|invalid api key|auth failure/i;
+const UPSTREAM_TEXT_RE = /fetch failed|\bECONN\w*|\bENOTFOUND\b|\bEAI_AGAIN\b|\bHTTP[\s/]*(?:401|402|403|429|5\d\d)\b|\b429\b|\bstatus(?:Code)?[\s:=]+(?:401|402|403|429|5\d\d)\b|\b(?:stream|request) failed(?: with)? (?:401|402|403|429|5\d\d)\b|rate[- ]?limit|socket hang up|\bUND_ERR_SOCKET\b|\bDNS\b|unauthorized|authentication failed|invalid api key|auth failure|usage balance exhausted|quota[_ -]?exhausted|insufficient[_ -]?quota|billing[_ -]?hard[_ -]?limit|payment required|credit balance/i;
 const DAEMON_TEXT_RE = /daemon crash|setup crash|worker failed|cannot find module|requires explicit|outside configured model origin/i;
 const HARNESS_TEXT_RE = /tools not offered|unoffered tool|broken transcript pairing|transcript invariants/i;
 const HARNESS_TEXT_WITHOUT_INVARIANTS_RE = /tools not offered|unoffered tool|broken transcript pairing/i;
+
+/** Upstream rejected the call: auth, exhausted balance or quota, rate limit, or a server fault. */
+export function isUpstreamInfraStatus(status) {
+  return [401, 402, 403, 429].includes(status) || status >= 500;
+}
+
+export function isUpstreamInfraErrorText(text) {
+  return typeof text === 'string' && UPSTREAM_TEXT_RE.test(text);
+}
 
 function upstreamMarked(trial, blob = trialTexts(trial).join('\n')) {
   if (trial.infrastructureError === true || trial.infraError === true) return true;
