@@ -1820,7 +1820,10 @@ export class RealtimeVoiceBridgeManager {
   private dispatchNextAnnouncement(call: ActiveCall, epoch: number): void {
     if (!this.canDispatchAnnouncement(call, epoch)) return;
     const next = call.floor.tryAcquireNext();
-    if (!next) return;
+    if (!next) {
+      this.scheduleAnnouncement(call);
+      return;
+    }
     call.announcementRequested = true;
     if (!this.sendControlMessages(call, next.wireMessages)) {
       this.releaseAnnouncementSlot(call);
