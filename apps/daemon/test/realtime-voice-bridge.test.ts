@@ -94,7 +94,7 @@ function boot(t: TestContext, { tools = [], idleTimeoutMs, disconnectGraceMs, ap
   approvalTimeoutMs?: number;
   announcementTimeoutMs?: number;
   monitorIntervalMs?: number;
-  floorOptions?: { silenceGuardMs?: number; toolCooldownMs?: number };
+  floorOptions?: { now?: () => number; silenceGuardMs?: number; toolCooldownMs?: number };
   wakeGoalScheduler?: () => void;
   fetchFn?: typeof fetch;
 } = {}) {
@@ -892,6 +892,72 @@ test('dual-brain meta-tools dispatch goals and background monitor announces term
   await nextTick();
   assert.ok(allEvents.some(e => e.type === 'announcement' && e.status === 'playing'));
   assert.ok(allEvents.some(e => e.type === 'announcement' && e.status === 'played'));
+});
+
+test('floor arbiter reschedules queued announcement when timer wakes before tool cooldown elapses [AC:realtime-agent-v2#AC-5]', async t => {
+  let fakeNow = Date.now();
+  const { runtime, manager, sockets } = boot(t, {
+    monitorIntervalMs: 15,
+    floorOptions: { now: () => fakeNow, silenceGuardMs: 10, toolCooldownMs: 40 },
+    wakeGoalScheduler: () => {},
+  });
+  const bot = runtime.createBot({ name: 'Ops Watch', description: 'Monitors staging.' });
+  const sessionId = bot.canonicalSessionId;
+  const { callId } = manager.start(sessionId, settings);
+  const events = new EventEmitter();
+  manager.subscribe(sessionId, callId, event => { events.emit(event.type, event); });
+  const socket = sockets[0];
+  await handshake(socket);
+
+  // Run a tool call at fakeNow so toolCooldownMs expires at fakeNow + 40.
+  const dispatched = socket.waitForToolOutput('dispatch-early-1');
+  functionCall(socket, 'dispatch-early-1', 'dispatch_agent_task', JSON.stringify({
+    objective: 'Check staging rollout',
+    requestId: 'req-early-1',
+  }));
+  await dispatched;
+  const service = new BotGoalService(runtime.store, Date.now, sessionId);
+  const [goal] = service.list(bot.id);
+  assert.ok(goal);
+
+  // Enqueue an approval announcement 10ms before cooldown expires -> bridge schedules a 10ms timer.
+  fakeNow += 30;
+  const parent = runtime.getSession(sessionId)!;
+  const child = runtime.store.createSession({
+    mode: 'subagent',
+    agentId: 'general',
+    title: 'Goal worker',
+    parentSessionId: sessionId,
+    metadata: {
+      botId: bot.id,
+      botGoalId: goal.id,
+      botGoalScopeSessionId: sessionId,
+      userId: parent.metadata.userId,
+      tenantId: parent.metadata.tenantId,
+    },
+  });
+  const approvalNeeded = waitForEvent(events, 'approval_required', 2000);
+  runtime.store.createApproval({
+    sessionId: child.id,
+    toolName: 'bash',
+    reason: 'Restart service',
+    args: { command: 'echo restart' },
+  });
+  await approvalNeeded;
+
+  // Simulate Node/libuv timer firing 1ms early relative to VoiceFloorArbiter's clock.
+  fakeNow += 9; // 39ms elapsed < 40ms cooldown
+  await delay(25);
+  assert.equal(socket.sent.some(m => m.type === 'response.create'), false, 'must not inject before cooldown expires');
+
+  // Advance clock across the cooldown boundary: rescheduled timer must still inject the announcement.
+  fakeNow += 1; // 40ms elapsed === cooldown
+  for (let i = 0; i < 40 && !socket.sent.some(m => m.type === 'response.create'); i++) {
+    await delay(10);
+  }
+  const announceItem = socket.sent.find(m => m.type === 'conversation.item.create' && m.item?.role === 'user' && String(m.item?.content?.[0]?.text ?? '').includes('后台任务更新'));
+  assert.ok(announceItem, 'expected rescheduled floor arbiter timer to inject announcement after early wakeup');
+  assert.ok(socket.sent.some(m => m.type === 'response.create'));
 });
 
 test('barge-in aborts the in-flight tool, drops late output/stale audio, and truncate/context_sync preserve wire semantics [AC:realtime-agent-v2#AC-7]', async t => {
