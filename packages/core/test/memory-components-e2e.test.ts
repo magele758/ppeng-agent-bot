@@ -166,6 +166,7 @@ test('DaydreamHost consolidates and repairs Bot Markdown Wiki after completion [
     source: 'dialogue_extract'
   });
 
+  runtime.daydream.local.patchSettings(bot.id, { enabled: true });
   const run = await runtime.daydream.local.run(bot.id, { date: '2026-12-10', manual: true });
   assert.equal(run.status, 'completed');
 

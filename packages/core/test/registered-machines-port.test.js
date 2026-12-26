@@ -11,8 +11,6 @@ import {
   createRegisteredMachineTools,
   executeOnRegisteredMachine
 } from '../dist/registered-machines/index.js';
-import { FactoryService } from '../dist/factory/service.js';
-import { filterFactoryTools } from '../dist/factory/tool-policy.js';
 import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
 function fixture(t, backend) {
@@ -50,21 +48,11 @@ test('RegisteredMachinePort register/list/unregister uses registered.machines ke
 
 test('RegisteredMachinePort does not read or write Factory settings rail', (t) => {
   const f = fixture(t);
-  const rooms = {
-    create() {
-      return { id: 'room-1', botIds: ['bot'] };
-    },
-    get() {
-      return { id: 'room-1', botIds: ['bot'] };
-    },
-    addMember() {},
-    turns() {
-      return [];
-    }
-  };
-  const factory = new FactoryService({ store: f.store, rooms });
-  const before = factory.settings(f.principal);
-  assert.deepEqual(before.machines, []);
+  // A row saved before the Factory module was removed.
+  const factoryKey = 'factory.settings:' + botPrincipalKey(f.principal);
+  const saved = { roomId: 'room-1', coordinatorBotId: 'bot', machines: [{ id: 'legacy' }] };
+  f.store.setDaemonControl(factoryKey, saved);
+  assert.deepEqual(f.port.list(f.principal), []);
 
   f.port.register(f.principal, {
     machineId: 'phone-1',
@@ -73,12 +61,10 @@ test('RegisteredMachinePort does not read or write Factory settings rail', (t) =
     deviceLocalTools: [{ toolId: 'device_get_location', state: 'needs_permission' }]
   });
 
-  const after = factory.settings(f.principal);
-  assert.deepEqual(after.machines, []);
-  assert.equal(after.roomId, before.roomId);
-  assert.equal(after.coordinatorBotId, before.coordinatorBotId);
+  assert.deepEqual(f.store.getDaemonControl(factoryKey), saved);
 
   const listed = f.port.list(f.principal);
+  assert.equal(listed.length, 1);
   assert.equal(listed[0].kind, 'phone');
   assert.equal(listed[0].deviceLocalTools?.[0].toolId, 'device_get_location');
 });
@@ -141,7 +127,7 @@ test('machineId-gated shell/read require registered id and use backend not Facto
   );
 });
 
-test('list_machines tool returns registered machines only; factory filter untouched', async (t) => {
+test('list_machines tool returns registered machines only and no factory tools', async (t) => {
   const f = fixture(t, {
     isConnected: () => true,
     async shell() {
@@ -178,18 +164,6 @@ test('list_machines tool returns registered machines only; factory filter untouc
   for (const name of names) {
     assert.equal(name.startsWith('factory_'), false);
   }
-
-  const factoryish = [
-    { name: 'bash' },
-    { name: 'factory_status' },
-    { name: 'factory_dispatch' },
-    { name: 'list_machines' }
-  ];
-  const filtered = filterFactoryTools({ metadata: {} }, factoryish);
-  assert.deepEqual(
-    filtered.map((t) => t.name),
-    factoryish.map((t) => t.name)
-  );
 });
 
 test('unregister_machine tool removes machine and returns not_found for unknown id', async (t) => {

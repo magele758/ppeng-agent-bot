@@ -1,6 +1,7 @@
 id: multi-machine-readonly-pilot
 title: 多机软件工厂第一阶段：只读试运行
-status: implemented
+status: retired
+retiredReason: 'Removed in Cut 1 cleanup (2026-12-26): packages/core/src/factory/ (7 zero-row factory_* tables) overlapped with external orchestration; runtime service, routes, UI, and tests were removed.'
 requirement: |
   按这个方案推进，先做第一阶段的只读多机试运行，把群到任务的通道、机器执行与容量、统一任务状态的验收标准写出来给我确认。
 notes: |

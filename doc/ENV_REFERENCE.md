@@ -6,7 +6,7 @@
 > 大多数开关不必设置：配了连接信息（`DATABASE_URL` / `REDIS_URL` / `RAW_AGENT_S3_*` …）会自动启用，没配即本地兜底。
 > 优先级与规则见 [`DEPLOYMENT.md`](DEPLOYMENT.md#配置优先级与本地兜底)；当前实际生效项见 `GET /api/config/effective`。
 
-Generated: 2026-12-11T08:05:22.427Z  ·  Total: 389 (258 runtime + 131 evolution)
+Generated: 2026-12-26T01:30:12.492Z  ·  Total: 381 (262 runtime + 119 evolution)
 
 ## RAW_AGENT_*
 
@@ -14,17 +14,17 @@ Generated: 2026-12-11T08:05:22.427Z  ·  Total: 389 (258 runtime + 131 evolution
 | --- | --- |
 | `RAW_AGENT_A2UI_ENABLED` | `apps/daemon/test/tools-catalog-status.test.ts`, `packages/core/src/config/effective-config.ts`, `packages/core/src/config/runtime-capabilities.ts`, `packages/core/src/doctor/doctor.ts`, `packages/core/src/tools/builtin-tools.ts`, `packages/core/test/a2ui-runtime.test.js` …(+2) |
 | `RAW_AGENT_AGENTIC_SAFETY_APPENDIX` | `packages/core/src/model/prompt-builder.ts`, `packages/core/test/prompt-builder.test.js` |
-| `RAW_AGENT_AGENTS_SKILLS` | `apps/daemon/test/bot-stack-and-default-skills-http.test.ts`, `packages/core/src/doctor/doctor.ts`, `packages/core/src/skills/skill-registry.ts`, `packages/core/test/bot-default-skills.test.js`, `packages/core/test/bot-explicit-skill-invocation.test.js`, `packages/core/test/bot-followup-cache-prefix.test.js` …(+16) |
+| `RAW_AGENT_AGENTS_SKILLS` | `apps/daemon/test/bot-stack-and-default-skills-http.test.ts`, `apps/daemon/test/startup-settings.test.ts`, `packages/core/src/doctor/doctor.ts`, `packages/core/src/skills/skill-registry.ts`, `packages/core/test/bot-default-skills.test.js`, `packages/core/test/bot-explicit-skill-invocation.test.js` …(+19) |
 | `RAW_AGENT_AGENTS_SKILLS_DIR` | `packages/core/src/doctor/doctor.ts`, `packages/core/src/skills/skill-registry.ts`, `packages/core/test/skill-proposals.test.js` |
 | `RAW_AGENT_AGENT_SANDBOX_KIND` | `packages/core/src/sandbox/create-agent-sandbox.ts`, `packages/core/src/sandbox/microvm-remote-url.ts`, `packages/core/src/tools/builtin-tools.ts`, `packages/core/test/agent-shell-network-flag.test.js`, `packages/core/test/command-hardline.test.js`, `packages/core/test/remote-vm-microvm-exec.test.js` |
 | `RAW_AGENT_AGENT_SANDBOX_MICROVM_URL` | `packages/core/src/sandbox/microvm-remote-url.ts` |
 | `RAW_AGENT_ANTHROPIC_API_KEY` | `packages/core/src/sandbox/result-redaction.ts` |
-| `RAW_AGENT_ANTHROPIC_URL` | `packages/agent-loop/src/model/model-adapters.ts`, `packages/agent-loop/src/model/remote-env.ts`, `packages/core/src/model/provider-catalog.ts`, `scripts/compact-ab-eval.mjs`, `scripts/remote-smoke.mjs` |
-| `RAW_AGENT_API_KEY` | `apps/daemon/src/server.ts`, `packages/agent-loop/src/model/model-adapters.ts`, `packages/agent-loop/src/model/remote-env.ts`, `packages/agent-loop/src/runtime/tool-loop.test.ts`, `packages/core/src/config/effective-config.ts`, `packages/core/src/doctor/doctor.ts` …(+37) |
+| `RAW_AGENT_ANTHROPIC_URL` | `packages/agent-loop/src/model/model-adapters.ts`, `packages/agent-loop/src/model/remote-env.ts`, `packages/core/src/model/provider-catalog.ts`, `scripts/ci/live-model-probe.mjs`, `scripts/compact-ab-eval.mjs`, `scripts/remote-smoke.mjs` …(+1) |
+| `RAW_AGENT_API_KEY` | `apps/daemon/src/server.ts`, `packages/agent-loop/src/model/model-adapters.ts`, `packages/agent-loop/src/model/remote-env.ts`, `packages/agent-loop/src/runtime/tool-loop.test.ts`, `packages/core/src/config/effective-config.ts`, `packages/core/src/doctor/doctor.ts` …(+40) |
 | `RAW_AGENT_APPROVAL_POLICY` | `packages/core/src/approval/approval-policy.ts`, `packages/core/test/approval-policy.test.js` |
 | `RAW_AGENT_ASSET_STORAGE_PROVIDER` | `packages/core/src/config/effective-config.ts`, `packages/core/test/effective-config.test.js` |
-| `RAW_AGENT_AUTH_TOKEN` | `apps/daemon/src/app.ts`, `apps/daemon/src/auth.ts`, `apps/daemon/src/routes/mcp-oauth.ts`, `apps/daemon/test/bot-materials.test.ts`, `apps/desktop/src/main.ts`, `apps/web-console/app/api/sessions/[id]/attachments/stream/route.ts` …(+33) |
-| `RAW_AGENT_BASE_URL` | `apps/daemon/src/server.ts`, `packages/agent-loop/src/model/model-adapters.ts`, `packages/agent-loop/src/model/remote-env.ts`, `packages/core/src/config/effective-config.ts`, `packages/core/src/doctor/doctor.ts`, `packages/core/src/evolving/embedding.ts` …(+21) |
+| `RAW_AGENT_AUTH_TOKEN` | `apps/daemon/src/app.ts`, `apps/daemon/src/auth.ts`, `apps/daemon/src/routes/mcp-oauth.ts`, `apps/daemon/test/bot-materials.test.ts`, `apps/daemon/test/realtime-voice-routes.test.ts`, `apps/daemon/test/stage-a-client-daemon-http.test.ts` …(+36) |
+| `RAW_AGENT_BASE_URL` | `apps/daemon/src/server.ts`, `packages/agent-loop/src/model/model-adapters.ts`, `packages/agent-loop/src/model/remote-env.ts`, `packages/core/src/config/effective-config.ts`, `packages/core/src/doctor/doctor.ts`, `packages/core/src/evolving/embedding.ts` …(+23) |
 | `RAW_AGENT_BASH_TIMEOUT_MS` | `packages/core/src/tools/builtin-tools.ts` |
 | `RAW_AGENT_BROWSER_PROFILE_DIR` | `packages/core/src/tools/browser-backend.ts`, `packages/core/test/browser-backend.test.js` |
 | `RAW_AGENT_BROWSER_TOOLS` | `apps/daemon/test/tools-catalog-status.test.ts`, `packages/core/src/config/effective-config.ts`, `packages/core/src/doctor/doctor.ts`, `packages/core/src/tools/browser-settings.ts`, `packages/core/src/tools/browser-tools.ts`, `packages/core/src/tools/optional-tool-groups.ts` …(+4) |
@@ -34,9 +34,9 @@ Generated: 2026-12-11T08:05:22.427Z  ·  Total: 389 (258 runtime + 131 evolution
 | `RAW_AGENT_COGNITIVE_STATE_SELECTION` | `packages/core/src/turn/prepare-view.ts`, `packages/core/test/audit-arch-perf.test.js` |
 | `RAW_AGENT_COMPACT_SUMMARY_MAX_CHARS` | `packages/agent-loop/src/session/fold-budget.test.ts`, `packages/agent-loop/src/session/fold-budget.ts`, `packages/agent-loop/src/turn/prepare-view.ts`, `packages/core/src/model/prompt-builder.ts`, `packages/core/test/context-graph-compaction.test.ts` |
 | `RAW_AGENT_COMPACT_TOKEN_THRESHOLD` | `packages/agent-loop/src/assembly/normal-host.ts`, `packages/agent-loop/src/session/fold-budget.test.ts`, `packages/agent-loop/src/session/fold-budget.ts`, `packages/agent-loop/src/session/session-budget.ts`, `packages/agent-loop/src/turn/kernel.test.ts`, `packages/agent-loop/src/turn/kernel.ts` …(+6) |
-| `RAW_AGENT_CONTEXT_GRAPH_TIMEOUT_MS` | `packages/core/src/session/context-graph-client.ts`, `packages/core/test/context-graph-compaction.test.ts` |
-| `RAW_AGENT_CONTEXT_GRAPH_TOKEN` | `packages/core/src/session/context-graph-client.ts`, `packages/core/test/context-graph-compaction.test.ts` |
-| `RAW_AGENT_CONTEXT_GRAPH_URL` | `packages/core/src/session/context-graph-client.ts`, `packages/core/test/context-graph-compaction.test.ts` |
+| `RAW_AGENT_CONTEXT_GRAPH_TIMEOUT_MS` | `packages/core/src/session/context-graph-client.ts`, `packages/core/test/bot-context-graph-runtime.test.ts`, `packages/core/test/context-graph-compaction.test.ts` |
+| `RAW_AGENT_CONTEXT_GRAPH_TOKEN` | `packages/core/src/session/context-graph-client.ts`, `packages/core/test/bot-context-graph-fork-room.test.ts`, `packages/core/test/bot-context-graph-runtime.test.ts`, `packages/core/test/context-graph-compaction.test.ts`, `packages/core/test/im-bot-bridge.test.js` |
+| `RAW_AGENT_CONTEXT_GRAPH_URL` | `packages/core/src/session/context-graph-client.ts`, `packages/core/test/bot-context-graph-fork-room.test.ts`, `packages/core/test/bot-context-graph-runtime.test.ts`, `packages/core/test/context-graph-compaction.test.ts`, `packages/core/test/im-bot-bridge.test.js` |
 | `RAW_AGENT_CONTEXT_SNAPSHOT_LIMIT` | `packages/core/src/session/context-snapshot-store.ts` |
 | `RAW_AGENT_CORS_ORIGIN` | `apps/daemon/src/server.ts` |
 | `RAW_AGENT_CREDENTIAL_SUFFIX` | `packages/core/src/sandbox/env-sanitizer.ts` |
@@ -44,7 +44,7 @@ Generated: 2026-12-11T08:05:22.427Z  ·  Total: 389 (258 runtime + 131 evolution
 | `RAW_AGENT_CURSOR_AGENT_MODEL` | `packages/core/src/tools/external-ai-tools.ts`, `scripts/ai-cli/run-cursor-agent-fix.sh` |
 | `RAW_AGENT_DAEMON_BASE_URL` | `packages/daemon-client/src/client.ts`, `scripts/test/cli-bot.test.mjs`, `scripts/test/cli-permission.test.mjs` |
 | `RAW_AGENT_DAEMON_HOST` | `apps/daemon/src/server.ts`, `apps/desktop/src/main.ts`, `apps/desktop/src/update-mac.ts`, `packages/core/src/mcp/mcp-oauth.ts`, `packages/daemon-client/src/client.ts`, `scripts/agent-eval/runner.mjs` …(+10) |
-| `RAW_AGENT_DAEMON_PORT` | `apps/daemon/src/server.ts`, `apps/desktop/src/launch-utils.test.ts`, `apps/desktop/src/main.ts`, `apps/desktop/src/update-mac.ts`, `packages/core/src/builtin-agents.ts`, `packages/core/src/mcp/mcp-oauth.ts` …(+20) |
+| `RAW_AGENT_DAEMON_PORT` | `apps/daemon/src/server.ts`, `apps/daemon/test/startup-settings.test.ts`, `apps/desktop/src/launch-utils.test.ts`, `apps/desktop/src/main.ts`, `apps/desktop/src/update-mac.ts`, `packages/core/src/builtin-agents.ts` …(+21) |
 | `RAW_AGENT_DEBUG_LLM_PROMPT` | `packages/agent-loop/src/model/llm-prompt-debug.ts`, `packages/agent-loop/src/types.ts` |
 | `RAW_AGENT_DEBUG_LLM_PROMPT_MAX_CHARS` | `packages/agent-loop/src/model/llm-prompt-debug.ts`, `packages/core/test/llm-prompt-debug.test.js` |
 | `RAW_AGENT_DEBUG_LLM_PROMPT_MODE` | `packages/agent-loop/src/model/llm-prompt-debug.ts` |
@@ -60,8 +60,10 @@ Generated: 2026-12-11T08:05:22.427Z  ·  Total: 389 (258 runtime + 131 evolution
 | `RAW_AGENT_DISCOVERY_PROBE_TIMEOUT_MS` | `packages/core/src/discovery/probe-policy.ts` |
 | `RAW_AGENT_DISPATCH_LOCK_PROVIDER` | `apps/daemon/src/server.ts`, `packages/core/src/config/effective-config.ts`, `packages/core/test/effective-config.test.js` |
 | `RAW_AGENT_DISPATCH_LOCK_TTL_MS` | `apps/daemon/src/server.ts` |
-| `RAW_AGENT_DOMAINS` | `apps/daemon/src/domain-loader.ts`, `apps/daemon/src/server.ts`, `apps/web-console/lib/i18n/messages/en/config.ts`, `apps/web-console/lib/i18n/messages/zh/config.ts`, `packages/agent-erp/src/index.ts`, `packages/agent-homeiot/src/index.ts` …(+6) |
-| `RAW_AGENT_E2E_ISOLATE` | `apps/daemon/src/server.ts`, `packages/core/test/eval-regret-diff.test.js`, `scripts/agent-eval/compare.mjs`, `scripts/agent-eval/runner.mjs`, `scripts/bot-cua-instance.mjs`, `scripts/desktop/test/update-daemon.test.mjs` …(+7) |
+| `RAW_AGENT_DOMAINS` | `apps/daemon/src/domain-loader.ts`, `apps/daemon/src/server.ts`, `apps/daemon/test/startup-settings.test.ts`, `apps/web-console/lib/i18n/messages/en/config.ts`, `apps/web-console/lib/i18n/messages/zh/config.ts`, `packages/agent-erp/src/index.ts` …(+7) |
+| `RAW_AGENT_E2E_ISOLATE` | `apps/daemon/src/server.ts`, `apps/daemon/test/startup-settings.test.ts`, `packages/core/test/eval-regret-diff.test.js`, `scripts/agent-eval/compare.mjs`, `scripts/agent-eval/runner.mjs`, `scripts/bot-cua-instance.mjs` …(+8) |
+| `RAW_AGENT_EAKB_API_KEY` | `apps/web-console/lib/eakb.ts`, `packages/core/src/eakb/settings.ts` |
+| `RAW_AGENT_EAKB_BASE_URL` | `packages/core/src/eakb/settings.ts` |
 | `RAW_AGENT_EMBEDDING_` | `apps/web-console/lib/i18n/messages/en/config.ts`, `apps/web-console/lib/i18n/messages/zh/config.ts`, `packages/core/src/config/effective-config.ts`, `packages/core/src/memory/memory-settings.ts` |
 | `RAW_AGENT_EMBEDDING_API_KEY` | `packages/core/src/config/effective-config.ts`, `packages/core/src/evolving/embedding.ts`, `packages/core/test/effective-config.test.js`, `packages/core/test/sandbox.test.js` |
 | `RAW_AGENT_EMBEDDING_BASE_URL` | `packages/core/src/config/effective-config.ts`, `packages/core/src/evolving/embedding.ts`, `packages/core/test/effective-config.test.js` |
@@ -70,7 +72,7 @@ Generated: 2026-12-11T08:05:22.427Z  ·  Total: 389 (258 runtime + 131 evolution
 | `RAW_AGENT_EPISODIC_TOKEN_BUDGET` | `packages/agent-loop/src/session/session-budget.test.ts`, `packages/agent-loop/src/session/session-budget.ts`, `packages/core/src/turn/prepare-view.ts`, `packages/core/test/audit-arch-perf.test.js`, `packages/core/test/session-budget.test.js` |
 | `RAW_AGENT_EVENT_BUFFER_META_TTL_SEC` | `packages/core/src/storage/repository-factory.ts` |
 | `RAW_AGENT_EVENT_BUFFER_PROVIDER` | `packages/core/src/config/effective-config.ts`, `packages/core/test/effective-config.test.js`, `packages/core/test/pg-migrations-unit.test.js`, `packages/core/test/provider-config.test.js` |
-| `RAW_AGENT_EVOLVING` | `packages/core/src/evolving/feature-flags.ts`, `packages/core/test/case-recall.test.js`, `packages/core/test/evolving-guard-fixes.test.js`, `packages/core/test/goal-schedule-audit-fencing.test.js`, `packages/core/test/memory-runtime-outcome.test.js` |
+| `RAW_AGENT_EVOLVING` | `packages/core/src/evolving/case-governance.ts`, `packages/core/src/evolving/feature-flags.ts`, `packages/core/test/case-recall.test.js`, `packages/core/test/evolving-guard-fixes.test.js`, `packages/core/test/goal-schedule-audit-fencing.test.js`, `packages/core/test/memory-runtime-outcome.test.js` |
 | `RAW_AGENT_EVOLVING_COACH` | `packages/core/src/evolving/feature-flags.ts` |
 | `RAW_AGENT_EVOLVING_COACH_TOP_K` | `packages/core/src/evolving/shadow-coach.ts` |
 | `RAW_AGENT_EVOLVING_EMBEDDINGS` | `packages/core/src/evolving/embedding.ts`, `packages/core/test/evolving-guard-fixes.test.js`, `packages/core/test/memory-runtime-outcome.test.js` |
@@ -91,7 +93,7 @@ Generated: 2026-12-11T08:05:22.427Z  ·  Total: 389 (258 runtime + 131 evolution
 | `RAW_AGENT_FEISHU_APP_ID` | `packages/capability-gateway/src/channels.ts`, `packages/capability-gateway/src/outbound-identity.ts`, `packages/capability-gateway/src/outbound.ts`, `packages/capability-gateway/test/outbound-delivery.test.js`, `packages/capability-gateway/test/outbound-draft-edit-identity.test.js`, `packages/capability-gateway/test/outbound-draft-recovery.test.js` …(+1) |
 | `RAW_AGENT_FEISHU_APP_SECRET` | `packages/capability-gateway/src/channels.ts`, `packages/capability-gateway/src/outbound-identity.ts`, `packages/capability-gateway/src/outbound.ts`, `packages/capability-gateway/test/outbound-delivery.test.js`, `packages/capability-gateway/test/outbound-draft-edit-identity.test.js`, `packages/capability-gateway/test/outbound-draft-recovery.test.js` …(+2) |
 | `RAW_AGENT_GATEWAY_` | `scripts/evolution/worktree.mjs` |
-| `RAW_AGENT_GATEWAY_CONFIG` | `packages/core/src/gateway-config-channels.ts`, `scripts/integration-test.mjs` |
+| `RAW_AGENT_GATEWAY_CONFIG` | `packages/core/src/gateway-config-channels.ts`, `scripts/integration-test.mjs`, `scripts/test/gateway-config-channels.test.mjs` |
 | `RAW_AGENT_GATEWAY_ENABLED` | `apps/web-console/lib/i18n/messages/en/config.ts`, `apps/web-console/lib/i18n/messages/zh/config.ts`, `packages/capability-gateway/src/config.ts`, `packages/capability-gateway/test/outbound-draft-recovery.test.js`, `packages/core/src/config/effective-config.ts`, `packages/core/test/effective-config.test.js` |
 | `RAW_AGENT_GATEWAY_LEARN_ENABLED` | `packages/capability-gateway/src/config.ts` |
 | `RAW_AGENT_GATEWAY_LEARN_HOUR_UTC` | `packages/capability-gateway/src/config.ts` |
@@ -101,26 +103,27 @@ Generated: 2026-12-11T08:05:22.427Z  ·  Total: 389 (258 runtime + 131 evolution
 | `RAW_AGENT_GOAL_GATE` | `packages/agent-loop/src/goal/goal-gate.ts`, `packages/agent-loop/src/turn/kernel.test.ts`, `packages/core/test/unlimited-bot-rounds.test.ts` |
 | `RAW_AGENT_GOAL_MAX_TURNS` | `packages/agent-loop/src/goal/goal-gate.ts`, `packages/agent-loop/src/turn/kernel.test.ts` |
 | `RAW_AGENT_GROUP_REPLY_MODE` | `packages/core/test/group-reply-mode.test.js` |
-| `RAW_AGENT_HOOK_` | `packages/core/src/hooks/lifecycle-hooks.ts` |
-| `RAW_AGENT_HOOK_POST_TOOL` | `packages/core/src/plugins/plugin-loader.ts`, `packages/core/src/tools/tool-hooks.ts`, `packages/core/test/tool-hooks.test.js` |
+| `RAW_AGENT_HOOK_POST_TOOL` | `packages/core/src/hooks/lifecycle-hooks.ts`, `packages/core/src/plugins/plugin-loader.ts`, `packages/core/test/simplify-hotpath-fixes.test.js`, `packages/core/test/tool-hooks.test.js` |
 | `RAW_AGENT_HOOK_PRE_COMPACT` | `packages/core/src/hooks/lifecycle-hooks.ts`, `packages/core/src/plugins/plugin-loader.ts` |
-| `RAW_AGENT_HOOK_PRE_TOOL` | `packages/core/src/plugins/plugin-loader.ts`, `packages/core/src/tools/tool-hooks.ts`, `packages/core/test/lifecycle-hooks.test.js`, `packages/core/test/repo-trust.test.ts`, `packages/core/test/sandbox-process-tree.test.js`, `packages/core/test/tool-hooks.test.js` |
+| `RAW_AGENT_HOOK_PRE_TOOL` | `packages/core/src/hooks/lifecycle-hooks.ts`, `packages/core/src/plugins/plugin-loader.ts`, `packages/core/test/lifecycle-hooks.test.js`, `packages/core/test/repo-trust.test.ts`, `packages/core/test/sandbox-process-tree.test.js`, `packages/core/test/simplify-hotpath-fixes.test.js` …(+1) |
 | `RAW_AGENT_HOOK_SESSION_START` | `packages/core/src/hooks/lifecycle-hooks.ts`, `packages/core/src/plugins/plugin-loader.ts` |
 | `RAW_AGENT_HOOK_STOP` | `packages/core/src/hooks/lifecycle-hooks.ts`, `packages/core/src/plugins/plugin-loader.ts`, `packages/core/test/lifecycle-hooks.test.js`, `packages/core/test/repo-trust.test.ts` |
 | `RAW_AGENT_HOOK_SUBAGENT_STOP` | `packages/core/src/hooks/lifecycle-hooks.ts` |
-| `RAW_AGENT_HOOK_TIMEOUT_MS` | `packages/core/src/hooks/lifecycle-hooks.ts`, `packages/core/src/tools/tool-hooks.ts`, `packages/core/test/sandbox-process-tree.test.js`, `packages/core/test/tool-hooks.test.js` |
+| `RAW_AGENT_HOOK_TIMEOUT_MS` | `packages/core/src/hooks/lifecycle-hooks.ts`, `packages/core/test/sandbox-process-tree.test.js`, `packages/core/test/tool-hooks.test.js` |
 | `RAW_AGENT_HOOK_USER_PROMPT_SUBMIT` | `packages/core/src/hooks/lifecycle-hooks.ts` |
 | `RAW_AGENT_HTTPS_PROXY` | `packages/capability-gateway/src/feed.ts`, `scripts/evolution-learn.mjs` |
 | `RAW_AGENT_HTTP_PROXY` | `packages/capability-gateway/src/feed.ts` |
 | `RAW_AGENT_HUMAN_RELEASE_SECRET` | `apps/web-console/lib/daemon-proxy.ts`, `packages/core/src/cron/routine-precheck.ts`, `packages/core/src/sandbox/env-sanitizer.ts`, `packages/core/src/secrets/credential-env.ts`, `packages/core/test/runtime-gap-closures.test.js`, `packages/core/test/sandbox.test.js` …(+2) |
 | `RAW_AGENT_IMAGE_CONTACT_SHEET_GRID` | `packages/core/src/image-assets.ts` |
 | `RAW_AGENT_IMAGE_FETCH_TIMEOUT_MS` | `packages/core/src/services/image-ingest-service.ts` |
-| `RAW_AGENT_IMAGE_HOT_LIMIT` | `packages/core/src/image-assets.ts`, `packages/core/test/item1-e2e-integration.test.js`, `packages/core/test/item1-multiimage-session.test.js` |
-| `RAW_AGENT_IMAGE_KEYFRAME_MODEL` | `packages/core/src/image-assets.ts`, `packages/core/test/item1-e2e-integration.test.js`, `packages/core/test/item1-multiimage-session.test.js` |
-| `RAW_AGENT_IMAGE_MAX_BYTES` | `packages/core/src/image-assets.ts`, `packages/core/src/ingestion/attachment-ingest-service.ts`, `packages/core/src/services/image-ingest-service.ts`, `packages/core/test/image-assets.test.js`, `packages/core/test/item1-upload-unified.test.js`, `packages/core/test/unlimited-stream-upload.test.js` |
+| `RAW_AGENT_IMAGE_HOT_LIMIT` | `packages/core/src/image-assets.ts`, `packages/core/test/bot-image-retention-lifecycle.test.js`, `packages/core/test/bot-room-multiimage.test.js`, `packages/core/test/item1-e2e-integration.test.js`, `packages/core/test/item1-multiimage-session.test.js` |
+| `RAW_AGENT_IMAGE_KEYFRAME_MODEL` | `packages/core/src/image-assets.ts`, `packages/core/test/bot-image-retention-lifecycle.test.js`, `packages/core/test/bot-room-multiimage.test.js`, `packages/core/test/item1-e2e-integration.test.js`, `packages/core/test/item1-multiimage-session.test.js` |
+| `RAW_AGENT_IMAGE_MAX_BYTES` | `apps/web-console/lib/lite/session-list.ts`, `packages/core/src/image-assets.ts`, `packages/core/src/ingestion/attachment-ingest-service.ts`, `packages/core/src/services/image-ingest-service.ts`, `packages/core/test/image-assets.test.js`, `packages/core/test/item1-upload-unified.test.js` …(+1) |
 | `RAW_AGENT_IMAGE_RETENTION_DAYS` | `packages/core/src/image-assets.ts` |
 | `RAW_AGENT_IMAGE_WARM_KEYFRAME_LIMIT` | `packages/core/src/image-assets.ts` |
 | `RAW_AGENT_KEEP_SQLITE_WARNING` | `packages/core/src/silence-sqlite-warning.ts`, `packages/core/test/silence-sqlite-warning.test.js` |
+| `RAW_AGENT_LAB_URL` | `apps/daemon/src/server.ts`, `apps/web-console/lib/ftue-wave1.test.ts`, `scripts/dev-lab.mjs` |
+| `RAW_AGENT_LANG` | `scripts/ci/pre-commit-check.mjs`, `scripts/test/dev-hooks.test.mjs` |
 | `RAW_AGENT_LIBRARY_DIRS` | `packages/core/test/library-index.test.js` |
 | `RAW_AGENT_LOG_FORMAT` | `apps/daemon/test/bot-startup-boot.test.ts`, `packages/core/src/logger.ts`, `packages/core/test/logger.test.js` |
 | `RAW_AGENT_LOG_LEVEL` | `packages/core/src/logger.ts` |
@@ -137,39 +140,40 @@ Generated: 2026-12-11T08:05:22.427Z  ·  Total: 389 (258 runtime + 131 evolution
 | `RAW_AGENT_MCP_SCHEMA_MINIFY` | `packages/core/src/mcp/mcp-schema-minify.ts`, `packages/core/test/mcp-schema-minify.test.js` |
 | `RAW_AGENT_MCP_STDIO` | `apps/web-console/lib/i18n/messages/en/config.ts`, `apps/web-console/lib/i18n/messages/zh/config.ts`, `packages/core/src/config/effective-config.ts`, `packages/core/src/mcp/mcp-stdio.ts`, `packages/core/test/effective-config.test.js`, `packages/core/test/mcp-tools.test.js` |
 | `RAW_AGENT_MCP_URL` | `packages/core/src/mcp/mcp-http-config.ts`, `packages/core/src/mcp/mcp-jsonrpc.ts`, `packages/core/test/effective-config.test.js`, `packages/core/test/mcp-http.test.js`, `packages/core/test/mcp-jsonrpc.test.js`, `packages/core/test/mcp-manager.test.js` |
-| `RAW_AGENT_MCP_URLS` | `packages/core/src/mcp/mcp-http-config.ts`, `packages/core/src/mcp/mcp-jsonrpc.ts`, `packages/core/src/mcp/mcp-manager.ts`, `packages/core/test/bot-startup-prepare.test.ts`, `packages/core/test/effective-config.test.js`, `packages/core/test/mcp-http.test.js` …(+2) |
+| `RAW_AGENT_MCP_URLS` | `packages/core/src/mcp/mcp-http-config.ts`, `packages/core/src/mcp/mcp-jsonrpc.ts`, `packages/core/src/mcp/mcp-manager.ts`, `packages/core/test/bot-startup-prepare.test.ts`, `packages/core/test/effective-config.test.js`, `packages/core/test/mcp-http.test.js` …(+3) |
 | `RAW_AGENT_MEMORY_BACKEND` | `packages/core/src/memory/memory-backend.ts`, `packages/core/src/memory/memory-recall.ts`, `packages/core/src/runtime-env.ts`, `packages/core/test/agent-memory-bridge.test.js`, `packages/core/test/bot-memory-namespace.test.js`, `packages/core/test/memory-shared-context-isolation.test.js` |
-| `RAW_AGENT_MICRO_COMPACT` | `apps/web-console/lib/i18n/messages/en/more.ts`, `apps/web-console/lib/i18n/messages/zh/more.ts`, `packages/agent-loop/src/session/micro-compact.ts`, `packages/core/src/session/compact-settings.ts`, `packages/core/test/context-stack.test.js`, `packages/core/test/experimental-switches.test.js` …(+1) |
-| `RAW_AGENT_MICRO_COMPACT_HARD_MAX_CHARS` | `packages/agent-loop/src/session/micro-compact.ts` |
+| `RAW_AGENT_MICRO_COMPACT` | `apps/web-console/lib/i18n/messages/en/more.ts`, `apps/web-console/lib/i18n/messages/zh/more.ts`, `packages/agent-loop/src/session/micro-compact.ts`, `packages/core/src/session/compact-settings.ts`, `packages/core/test/context-stack.test.js`, `packages/core/test/experimental-switches.test.js` …(+2) |
+| `RAW_AGENT_MICRO_COMPACT_HARD_MAX_CHARS` | `packages/agent-loop/src/session/micro-compact.ts`, `packages/core/test/simplify-hotpath-fixes.test.js` |
 | `RAW_AGENT_MICRO_COMPACT_KEEP_RECENT` | `packages/agent-loop/src/session/micro-compact.ts`, `packages/core/test/compact-settings.test.js`, `packages/core/test/micro-compact.test.js` |
-| `RAW_AGENT_MICRO_COMPACT_MIN_CHARS` | `packages/agent-loop/src/session/micro-compact.ts`, `packages/core/test/micro-compact.test.js` |
+| `RAW_AGENT_MICRO_COMPACT_MIN_CHARS` | `packages/agent-loop/src/session/micro-compact.ts`, `packages/core/test/micro-compact.test.js`, `packages/core/test/simplify-hotpath-fixes.test.js` |
 | `RAW_AGENT_MODEL_CONTEXT_TOKENS` | `packages/agent-loop/src/session/fold-budget.test.ts`, `packages/agent-loop/src/session/session-budget.test.ts`, `packages/agent-loop/src/session/session-budget.ts`, `packages/core/test/bot-dual-compact.test.js`, `packages/core/test/context-send-ceiling.test.js`, `packages/core/test/context-stack.test.js` …(+4) |
-| `RAW_AGENT_MODEL_MAX_RETRIES` | `packages/agent-loop/src/runtime/model-retry-progress.test.ts`, `packages/agent-loop/src/runtime/tool-loop.test.ts`, `packages/agent-loop/src/runtime/tool-loop.ts`, `packages/core/src/runtime-env.ts`, `packages/core/test/memory-runtime-outcome.test.js`, `packages/core/test/model-fallback.test.js` …(+4) |
+| `RAW_AGENT_MODEL_MAX_RETRIES` | `packages/agent-loop/src/runtime/model-retry-progress.test.ts`, `packages/agent-loop/src/runtime/tool-loop.test.ts`, `packages/agent-loop/src/runtime/tool-loop.ts`, `packages/core/src/runtime-env.ts`, `packages/core/test/eval-regret-diff.test.js`, `packages/core/test/memory-runtime-outcome.test.js` …(+5) |
 | `RAW_AGENT_MODEL_NAME` | `apps/daemon/src/server.ts`, `packages/agent-loop/src/model/model-adapters.ts`, `packages/agent-loop/src/model/remote-env.ts`, `packages/agent-loop/src/model/token-cost.ts`, `packages/core/src/doctor/doctor.ts`, `packages/core/src/evolving/embedding.ts` …(+25) |
-| `RAW_AGENT_MODEL_PROVIDER` | `apps/daemon/src/server.ts`, `packages/agent-loop/src/model/model-adapters.ts`, `packages/core/src/model/provider-catalog.ts`, `packages/core/test/eval-regret-diff.test.js`, `packages/core/test/model-adapters.test.js`, `packages/core/test/model-providers.test.js` …(+15) |
+| `RAW_AGENT_MODEL_PROVIDER` | `apps/daemon/src/server.ts`, `packages/agent-loop/src/model/model-adapters.ts`, `packages/core/src/model/provider-catalog.ts`, `packages/core/test/eval-regret-diff.test.js`, `packages/core/test/model-adapters.test.js`, `packages/core/test/model-providers.test.js` …(+17) |
 | `RAW_AGENT_NORMAL_REQUEST_RATIO` | `packages/core/test/normal-request-budget.test.js` |
 | `RAW_AGENT_NOTEBOOK_TOOLS` | `packages/core/src/tools/builtin-tools.ts`, `packages/core/test/notebook-edit.test.js` |
 | `RAW_AGENT_NPM` | `packages/core/src/self-heal/self-heal-executors.ts`, `packages/core/test/self-heal-executors.test.js` |
 | `RAW_AGENT_NPM_BIN` | `packages/core/src/self-heal/self-heal-executors.ts`, `packages/core/test/self-heal-executors.test.js` |
-| `RAW_AGENT_OAUTH_GITHUB_CLIENT_ID` | `apps/web-console/components/LoginScreen.tsx`, `packages/core/src/auth/oauth-config.ts`, `scripts/spawn-utils.mjs`, `scripts/test/external-agent-handoff.test.mjs`, `scripts/test/helpers/bot-http-fixture.mjs`, `scripts/test/helpers/external-agent-fixture.mjs` …(+2) |
-| `RAW_AGENT_OAUTH_GITHUB_CLIENT_SECRET` | `apps/web-console/components/LoginScreen.tsx`, `packages/core/src/auth/oauth-config.ts`, `scripts/spawn-utils.mjs`, `scripts/test/external-agent-handoff.test.mjs`, `scripts/test/helpers/bot-http-fixture.mjs`, `scripts/test/helpers/external-agent-fixture.mjs` …(+3) |
+| `RAW_AGENT_OAUTH_GITHUB_CLIENT_ID` | `apps/daemon/test/realtime-voice-routes.test.ts`, `apps/web-console/components/LoginScreen.tsx`, `packages/core/src/auth/oauth-config.ts`, `scripts/spawn-utils.mjs`, `scripts/test/external-agent-handoff.test.mjs`, `scripts/test/helpers/bot-http-fixture.mjs` …(+3) |
+| `RAW_AGENT_OAUTH_GITHUB_CLIENT_SECRET` | `apps/daemon/test/realtime-voice-routes.test.ts`, `apps/web-console/components/LoginScreen.tsx`, `packages/core/src/auth/oauth-config.ts`, `scripts/spawn-utils.mjs`, `scripts/test/external-agent-handoff.test.mjs`, `scripts/test/helpers/bot-http-fixture.mjs` …(+4) |
 | `RAW_AGENT_OAUTH_GOOGLE_CLIENT_ID` | `apps/web-console/components/LoginScreen.tsx`, `packages/core/src/auth/oauth-config.ts`, `packages/core/test/oauth-account.test.js`, `scripts/spawn-utils.mjs` |
 | `RAW_AGENT_OAUTH_GOOGLE_CLIENT_SECRET` | `apps/web-console/components/LoginScreen.tsx`, `packages/core/src/auth/oauth-config.ts`, `packages/core/test/oauth-account.test.js`, `packages/core/test/sandbox.test.js`, `scripts/spawn-utils.mjs` |
 | `RAW_AGENT_OAUTH_PUBLIC_ORIGIN` | `apps/daemon/src/user-auth.ts`, `apps/web-console/components/LoginScreen.tsx`, `packages/core/src/auth/oauth-config.ts`, `packages/core/test/oauth-account.test.js`, `scripts/spawn-utils.mjs` |
 | `RAW_AGENT_OPENAI_HTTP_KIND` | `packages/agent-loop/src/model/model-adapters.ts`, `packages/core/src/model/provider-catalog.ts`, `packages/core/test/model-adapters.test.js`, `scripts/agent-eval/collaboration-quality-live.mjs`, `scripts/agent-eval/collaboration-quality-negative-live.mjs`, `scripts/agent-eval/goal-chain-live.mjs` …(+1) |
 | `RAW_AGENT_OPTIONAL_TOOL_GROUPS` | `packages/core/src/tools/optional-tool-groups.ts`, `packages/core/test/bot-fork-spawn-inheritance.test.js`, `packages/core/test/bot-history-memory.test.js`, `packages/core/test/runtime.test.js`, `packages/core/test/subagent-delegation-policy.test.js` |
 | `RAW_AGENT_OPTIONAL_TOOL_GROUPS_PATH` | `packages/core/src/tools/optional-tool-groups.ts` |
-| `RAW_AGENT_OTEL_HTTP_ENDPOINT` | `packages/core/src/otel.ts`, `packages/core/test/otel.test.js` |
-| `RAW_AGENT_OTEL_SERVICE_NAME` | `packages/core/src/otel.ts` |
-| `RAW_AGENT_OTEL_SESSION_SCOPED_TRACE` | `packages/core/src/otel.ts` |
+| `RAW_AGENT_OTEL_` | `scripts/spawn-utils.mjs` |
+| `RAW_AGENT_OTEL_HTTP_ENDPOINT` | `packages/core/src/otel.ts`, `packages/core/test/otel.test.js`, `scripts/test/ci-partition-env-sealing.test.mjs` |
+| `RAW_AGENT_OTEL_SERVICE_NAME` | `packages/core/src/otel.ts`, `scripts/test/ci-partition-env-sealing.test.mjs` |
+| `RAW_AGENT_OTEL_SESSION_SCOPED_TRACE` | `packages/core/src/otel.ts`, `scripts/test/ci-partition-env-sealing.test.mjs` |
 | `RAW_AGENT_OUTPUT_RESERVE_TOKENS` | `packages/agent-loop/src/session/session-budget.test.ts`, `packages/agent-loop/src/session/session-budget.ts`, `packages/core/test/bot-dual-compact.test.js`, `packages/core/test/session-budget.test.js` |
 | `RAW_AGENT_PARALLEL_SESSION_IDS` | `scripts/waveterm-parallel-blocks.sh` |
 | `RAW_AGENT_PASSWORD_ONE_URL` | `packages/core/src/secrets/password-one-client.ts`, `packages/core/test/password-one-skill.test.ts` |
-| `RAW_AGENT_PERMISSION_MODE` | `packages/agent-loop/src/approval/permission-mode.test.ts`, `packages/agent-loop/src/approval/permission-mode.ts`, `packages/core/src/doctor/doctor.ts`, `packages/core/test/permission-mode.test.js` |
+| `RAW_AGENT_PERMISSION_MODE` | `packages/agent-loop/src/approval/permission-mode.test.ts`, `packages/agent-loop/src/approval/permission-mode.ts`, `packages/core/src/doctor/doctor.ts`, `packages/core/src/tools/im-tools.ts`, `packages/core/test/im-tools.test.js`, `packages/core/test/permission-mode.test.js` |
 | `RAW_AGENT_PG_AUTO_MIGRATE` | `packages/core/src/storage/repository-factory.ts`, `packages/core/test/pg-migrations-unit.test.js` |
 | `RAW_AGENT_PLUGINS_DIR` | `packages/core/src/doctor/doctor.ts`, `packages/core/src/plugins/plugin-loader.ts`, `packages/core/test/connector-registry.test.js`, `packages/core/test/round2-features.test.js` |
 | `RAW_AGENT_PORT_SPAN` | `scripts/dev-lab.mjs`, `scripts/test/dev-lab-port-retry.test.mjs`, `scripts/test/dev-lab-process-cleanup.test.mjs` |
-| `RAW_AGENT_PROFILE` | `packages/core/src/config/edition-profile.ts` |
+| `RAW_AGENT_PROFILE` | `packages/core/src/config/edition-profile.ts`, `packages/core/test/edition-profile-runtime.test.js` |
 | `RAW_AGENT_PROMPT_CACHE_STRICT` | `packages/core/src/session/prompt-cache.ts`, `packages/core/test/connector-registry.test.js`, `packages/core/test/high-value-round3.test.js` |
 | `RAW_AGENT_RATE_LIMIT_` | `apps/daemon/src/rate-limit.ts` |
 | `RAW_AGENT_RATE_LIMIT_BURST` | `apps/daemon/src/rate-limit.ts` |
@@ -180,20 +184,20 @@ Generated: 2026-12-11T08:05:22.427Z  ·  Total: 389 (258 runtime + 131 evolution
 | `RAW_AGENT_REASONING_SPIN_WATCHDOG` | `packages/agent-loop/src/streaming/reasoning-spin-watchdog.ts`, `packages/core/test/reasoning-spin-watchdog.test.js` |
 | `RAW_AGENT_RECOVERY_` | `packages/agent-loop/src/turn/kernel.ts` |
 | `RAW_AGENT_RECOVERY_ADVISORY_GRACE` | `packages/agent-loop/src/recovery/advisory-grace.ts`, `packages/core/test/advisory-grace.test.js` |
-| `RAW_AGENT_RECOVERY_ADVISORY_GRACE_BUDGET` | `packages/agent-loop/src/recovery/advisory-grace.ts`, `packages/agent-loop/src/turn/kernel.test.ts`, `packages/agent-loop/src/turn/repeat-guard-kernel.test.ts`, `packages/core/test/advisory-grace.test.js` |
+| `RAW_AGENT_RECOVERY_ADVISORY_GRACE_BUDGET` | `packages/agent-loop/src/durable/durable-control-plane.test.ts`, `packages/agent-loop/src/recovery/advisory-grace.ts`, `packages/agent-loop/src/turn/kernel.test.ts`, `packages/agent-loop/src/turn/repeat-guard-kernel.test.ts`, `packages/core/test/advisory-grace.test.js` |
 | `RAW_AGENT_RECOVERY_POLICY` | `packages/agent-loop/src/recovery/session-loop-guard.ts` |
 | `RAW_AGENT_RECOVERY_REPEAT_RATIO` | `packages/agent-loop/src/recovery/session-loop-guard.ts`, `packages/core/test/session-loop-guard.test.js` |
 | `RAW_AGENT_RECOVERY_REPEAT_WINDOW` | `packages/agent-loop/src/recovery/session-loop-guard.test.ts`, `packages/agent-loop/src/recovery/session-loop-guard.ts`, `packages/core/test/session-loop-guard.test.js` |
-| `RAW_AGENT_RECOVERY_SAME_TOOL_STREAK` | `packages/agent-loop/src/recovery/session-loop-guard.test.ts`, `packages/agent-loop/src/recovery/session-loop-guard.ts`, `packages/agent-loop/src/turn/repeat-guard-kernel.test.ts`, `packages/core/test/session-loop-guard.test.js`, `packages/core/test/tool-result-stub-risks.test.js` |
-| `RAW_AGENT_RECOVERY_TOOL_FAIL_STREAK` | `packages/agent-loop/src/recovery/session-loop-guard.test.ts`, `packages/agent-loop/src/recovery/session-loop-guard.ts`, `packages/agent-loop/src/turn/repeat-guard-kernel.test.ts`, `packages/core/test/session-loop-guard.test.js` |
+| `RAW_AGENT_RECOVERY_SAME_TOOL_STREAK` | `packages/agent-loop/src/durable/durable-control-plane.test.ts`, `packages/agent-loop/src/recovery/session-loop-guard.test.ts`, `packages/agent-loop/src/recovery/session-loop-guard.ts`, `packages/agent-loop/src/turn/kernel.test.ts`, `packages/agent-loop/src/turn/repeat-guard-kernel.test.ts`, `packages/core/test/session-loop-guard.test.js` …(+1) |
+| `RAW_AGENT_RECOVERY_TOOL_FAIL_STREAK` | `packages/agent-loop/src/recovery/session-loop-guard.test.ts`, `packages/agent-loop/src/recovery/session-loop-guard.ts`, `packages/agent-loop/src/turn/kernel.test.ts`, `packages/agent-loop/src/turn/repeat-guard-kernel.test.ts`, `packages/core/test/session-loop-guard.test.js` |
 | `RAW_AGENT_REFUSAL_PRESERVATION` | `packages/core/src/runtime-env.ts`, `packages/core/src/turn/prepare-view.ts` |
 | `RAW_AGENT_RELEASE_RUN_ID` | `scripts/release/deploy-backend-helm.mjs` |
 | `RAW_AGENT_REPLY_MODE` | `packages/core/test/group-reply-mode.test.js` |
 | `RAW_AGENT_RISK_` | `packages/agent-loop/src/turn/kernel.ts` |
 | `RAW_AGENT_RISK_BUDGET_HIGH_RATIO` | `packages/agent-loop/src/recovery/risk-engine.ts` |
 | `RAW_AGENT_RISK_COACH_COOLDOWN` | `packages/agent-loop/src/recovery/risk-engine.ts` |
-| `RAW_AGENT_RISK_ENGINE` | `packages/agent-loop/src/recovery/risk-engine.ts`, `packages/agent-loop/src/turn/repeat-guard-kernel.test.ts` |
-| `RAW_AGENT_RISK_ITERATION_NEAR_GAP` | `packages/agent-loop/src/recovery/risk-engine.ts` |
+| `RAW_AGENT_RISK_ENGINE` | `packages/agent-loop/src/durable/durable-control-plane.test.ts`, `packages/agent-loop/src/recovery/risk-engine.ts`, `packages/agent-loop/src/turn/kernel.test.ts`, `packages/agent-loop/src/turn/repeat-guard-kernel.test.ts` |
+| `RAW_AGENT_RISK_ITERATION_NEAR_GAP` | `packages/agent-loop/src/recovery/risk-engine.ts`, `packages/agent-loop/src/turn/kernel.test.ts` |
 | `RAW_AGENT_RISK_MAX_COACH` | `packages/agent-loop/src/recovery/risk-engine.ts` |
 | `RAW_AGENT_RISK_TOOL_ERROR_STREAK` | `packages/agent-loop/src/recovery/risk-engine.ts` |
 | `RAW_AGENT_RISK_USER_QUIET` | `packages/agent-loop/src/recovery/risk-engine.ts` |
@@ -208,7 +212,7 @@ Generated: 2026-12-11T08:05:22.427Z  ·  Total: 389 (258 runtime + 131 evolution
 | `RAW_AGENT_S3_SECRET_KEY` | `packages/core/src/config/effective-config.ts`, `packages/core/src/storage/provider-config.ts`, `packages/core/src/storage/tiered-asset-storage.ts`, `packages/core/src/workspace/cloud-persist.ts`, `packages/core/test/collaboration-quality-gates.test.js`, `packages/core/test/effective-config.test.js` …(+2) |
 | `RAW_AGENT_SANDBOX_MICROVM_API_KEY` | `packages/core/src/sandbox/microvm-control-plane.ts`, `packages/core/test/microvm-control-plane.test.js` |
 | `RAW_AGENT_SANDBOX_MICROVM_URL` | `packages/core/src/sandbox/microvm-control-plane.ts`, `packages/core/src/sandbox/microvm-remote-url.ts`, `packages/core/src/sandbox/remote-vm-agent-sandbox.ts`, `packages/core/test/remote-vm-microvm-exec.test.js` |
-| `RAW_AGENT_SANDBOX_MODE` | `packages/core/src/sandbox/create-agent-sandbox.ts`, `packages/core/src/sandbox/sandbox-settings.ts`, `packages/core/test/bash-tool-network.test.js`, `packages/core/test/cloudflare-computer.test.js`, `packages/core/test/model-sandbox-isolation.test.js`, `packages/core/test/os-sandbox.test.js` …(+1) |
+| `RAW_AGENT_SANDBOX_MODE` | `packages/core/src/sandbox/create-agent-sandbox.ts`, `packages/core/src/sandbox/sandbox-settings.ts`, `packages/core/test/approval-sandbox-matrix.test.js`, `packages/core/test/bash-tool-network.test.js`, `packages/core/test/cloudflare-computer.test.js`, `packages/core/test/model-sandbox-isolation.test.js` …(+2) |
 | `RAW_AGENT_SANDBOX_REMOTE_BACKEND` | `packages/core/src/sandbox/microvm-remote-url.ts`, `packages/core/src/sandbox/remote-vm-agent-sandbox.ts`, `packages/core/test/remote-vm-microvm-exec.test.js` |
 | `RAW_AGENT_SANDBOX_REMOTE_URL` | `packages/core/src/sandbox/microvm-remote-url.ts`, `packages/core/src/sandbox/remote-vm-agent-sandbox.ts`, `packages/core/test/agent-shell-network-flag.test.js`, `packages/core/test/command-hardline.test.js`, `packages/core/test/remote-vm-microvm-exec.test.js` |
 | `RAW_AGENT_SANDBOX_RUNNER_URL` | `packages/core/src/sandbox/microservice-agent-sandbox.ts`, `packages/core/test/agent-shell-network-flag.test.js`, `packages/core/test/command-hardline.test.js` |
@@ -217,7 +221,7 @@ Generated: 2026-12-11T08:05:22.427Z  ·  Total: 389 (258 runtime + 131 evolution
 | `RAW_AGENT_SELF_HEAL_ALLOW_EXTERNAL_AI` | `packages/core/src/self-heal/self-heal-policy.ts`, `packages/core/test/self-heal-policy.test.js`, `scripts/evolution-run-day.mjs` |
 | `RAW_AGENT_SELF_HEAL_AUTO_MERGE` | `packages/core/src/self-heal/self-heal-policy.ts`, `packages/core/test/self-heal-policy.test.js`, `scripts/evolution-run-day.mjs` |
 | `RAW_AGENT_SELF_HEAL_AUTO_RESTART` | `packages/core/src/self-heal/self-heal-policy.ts`, `packages/core/test/self-heal-policy.test.js`, `scripts/evolution-run-day.mjs` |
-| `RAW_AGENT_SELF_HEAL_AUTO_START` | `apps/daemon/src/server.ts`, `packages/core/test/eval-regret-diff.test.js`, `scripts/agent-eval/compare.mjs`, `scripts/agent-eval/runner.mjs`, `scripts/bot-cua-instance.mjs`, `scripts/desktop/test/update-daemon.test.mjs` …(+9) |
+| `RAW_AGENT_SELF_HEAL_AUTO_START` | `apps/daemon/src/server.ts`, `apps/daemon/test/startup-settings.test.ts`, `packages/core/src/runtime/scheduler-host.ts`, `packages/core/test/edition-profile-runtime.test.js`, `packages/core/test/eval-regret-diff.test.js`, `scripts/agent-eval/compare.mjs` …(+13) |
 | `RAW_AGENT_SELF_HEAL_AUTO_STASH_MAIN` | `packages/core/src/self-heal/self-heal-scheduler.ts` |
 | `RAW_AGENT_SELF_HEAL_CUSTOM_SCRIPT` | `packages/core/src/self-heal/self-heal-policy.ts`, `packages/core/test/self-heal-policy.test.js`, `scripts/evolution-run-day.mjs` |
 | `RAW_AGENT_SELF_HEAL_GIT_PUSH` | `packages/core/src/self-heal/self-heal-scheduler.ts` |
@@ -234,9 +238,9 @@ Generated: 2026-12-11T08:05:22.427Z  ·  Total: 389 (258 runtime + 131 evolution
 | `RAW_AGENT_SKILL_ROUTING_MODE` | `packages/core/src/skills/skill-router.ts`, `packages/core/test/bot-settings-flow.test.js`, `packages/core/test/lab-kv-settings.test.js`, `packages/core/test/skill-disclosure-mode.test.js`, `packages/core/test/skill-router.test.js` |
 | `RAW_AGENT_SKILL_ROUTING_TOP_K` | `packages/core/src/skills/skill-router.ts`, `packages/core/test/bot-settings-flow.test.js`, `packages/core/test/skill-router.test.js` |
 | `RAW_AGENT_SNAPSHOT_LOCK_WAIT_MS` | `packages/core/src/teams/snapshot-lock.ts`, `packages/core/test/team-workspace-lock.test.js` |
-| `RAW_AGENT_STATE_DIR` | `apps/daemon/src/server.ts`, `apps/desktop/src/main.ts`, `apps/desktop/src/update-mac.ts`, `packages/core/src/doctor/doctor.ts`, `scripts/agent-eval/configured-model.mjs`, `scripts/agent-eval/runner.mjs` …(+15) |
+| `RAW_AGENT_STATE_DIR` | `apps/daemon/src/server.ts`, `apps/daemon/test/startup-settings.test.ts`, `apps/desktop/src/main.ts`, `apps/desktop/src/update-mac.ts`, `packages/core/src/doctor/doctor.ts`, `scripts/agent-eval/configured-model.mjs` …(+18) |
 | `RAW_AGENT_STREAM` | `packages/agent-loop/src/runtime/tool-loop.ts`, `packages/core/src/runtime-env.ts`, `packages/core/test/model-fallback.test.js`, `packages/core/test/multi-page-live-session.test.js` |
-| `RAW_AGENT_STREAM_WATCHDOG` | `packages/agent-loop/src/streaming/repetition-watchdog.ts`, `packages/core/test/repetition-watchdog.test.js` |
+| `RAW_AGENT_STREAM_WATCHDOG` | `packages/agent-loop/src/runtime/tool-loop.test.ts`, `packages/agent-loop/src/streaming/repetition-watchdog.test.ts`, `packages/agent-loop/src/streaming/repetition-watchdog.ts`, `packages/core/test/repetition-watchdog.test.js` |
 | `RAW_AGENT_STREAM_WATCHDOG_CHAR_RUN` | `packages/agent-loop/src/runtime/tool-loop.test.ts`, `packages/agent-loop/src/streaming/repetition-watchdog.ts`, `packages/core/test/repetition-watchdog.test.js` |
 | `RAW_AGENT_STREAM_WATCHDOG_MAX_NGRAM` | `packages/agent-loop/src/streaming/repetition-watchdog.ts` |
 | `RAW_AGENT_STREAM_WATCHDOG_MIN_LEN` | `packages/agent-loop/src/runtime/tool-loop.test.ts`, `packages/agent-loop/src/streaming/repetition-watchdog.ts`, `packages/core/test/repetition-watchdog.test.js` |
@@ -256,17 +260,17 @@ Generated: 2026-12-11T08:05:22.427Z  ·  Total: 389 (258 runtime + 131 evolution
 | `RAW_AGENT_TRACE_MAX_BYTES` | `packages/core/src/stores/trace.ts`, `packages/core/test/storage-hygiene-gc.test.js` |
 | `RAW_AGENT_TRUST_PROXY` | `apps/daemon/src/rate-limit.ts` |
 | `RAW_AGENT_USE_JSON_MODE` | `packages/agent-loop/src/model/model-adapters.ts`, `packages/core/src/evolving/reviewer-llm.ts`, `packages/core/src/model/provider-catalog.ts`, `packages/core/test/model-adapters.test.js`, `scripts/agent-eval/collaboration-quality-live.mjs`, `scripts/agent-eval/collaboration-quality-negative-live.mjs` …(+5) |
-| `RAW_AGENT_VL_API_KEY` | `apps/daemon/src/server.ts`, `apps/web-console/lib/i18n/messages/en/config.ts`, `apps/web-console/lib/i18n/messages/zh/config.ts`, `packages/agent-loop/src/model/model-adapters.ts`, `packages/core/src/config/effective-config.ts`, `packages/core/src/model/provider-catalog.ts` …(+4) |
-| `RAW_AGENT_VL_BASE_URL` | `apps/daemon/src/server.ts`, `apps/web-console/lib/i18n/messages/en/config.ts`, `apps/web-console/lib/i18n/messages/zh/config.ts`, `packages/agent-loop/src/model/model-adapters.ts`, `packages/core/src/config/effective-config.ts`, `packages/core/src/model/provider-catalog.ts` …(+2) |
-| `RAW_AGENT_VL_MODEL_NAME` | `apps/daemon/src/server.ts`, `packages/agent-loop/src/model/model-adapters.ts`, `packages/core/src/config/effective-config.ts`, `packages/core/src/model/prompt-builder.ts`, `packages/core/src/model/provider-catalog.ts`, `packages/core/src/model/role-pinning.ts` …(+5) |
+| `RAW_AGENT_VL_API_KEY` | `apps/daemon/src/server.ts`, `apps/web-console/lib/i18n/messages/en/config.ts`, `apps/web-console/lib/i18n/messages/zh/config.ts`, `packages/agent-loop/src/model/model-adapters.ts`, `packages/core/src/config/effective-config.ts`, `packages/core/src/model/provider-catalog.ts` …(+6) |
+| `RAW_AGENT_VL_BASE_URL` | `apps/daemon/src/server.ts`, `apps/web-console/lib/i18n/messages/en/config.ts`, `apps/web-console/lib/i18n/messages/zh/config.ts`, `packages/agent-loop/src/model/model-adapters.ts`, `packages/core/src/config/effective-config.ts`, `packages/core/src/model/provider-catalog.ts` …(+4) |
+| `RAW_AGENT_VL_MODEL_NAME` | `apps/daemon/src/server.ts`, `packages/agent-loop/src/model/model-adapters.ts`, `packages/core/src/config/effective-config.ts`, `packages/core/src/model/prompt-builder.ts`, `packages/core/src/model/provider-catalog.ts`, `packages/core/src/model/role-pinning.ts` …(+8) |
 | `RAW_AGENT_VL_OPENAI_HTTP_KIND` | `packages/agent-loop/src/model/model-adapters.ts`, `packages/core/src/model/provider-catalog.ts`, `packages/core/test/model-adapters.test.js` |
 | `RAW_AGENT_VL_ROUTE_SCOPE` | `packages/agent-loop/src/model/model-adapters.ts`, `packages/core/src/model/provider-catalog.ts` |
 | `RAW_AGENT_VL_USE_JSON_MODE` | `packages/agent-loop/src/model/model-adapters.ts`, `packages/core/src/model/provider-catalog.ts` |
-| `RAW_AGENT_WEB_FETCH_ALLOW_FAKE_IP` | `apps/daemon/test/effective-config-fakeip.test.ts`, `apps/web-console/lib/i18n/messages/en/knowledge.ts`, `apps/web-console/lib/i18n/messages/zh/knowledge.ts`, `packages/core/src/config/effective-config.ts`, `packages/core/src/tools/web-settings.ts`, `packages/core/test/web-effective-config-fakeip.test.js` …(+1) |
+| `RAW_AGENT_WEB_FETCH_ALLOW_FAKE_IP` | `apps/daemon/test/effective-config-fakeip.test.ts`, `apps/web-console/lib/i18n/messages/en/knowledge.ts`, `apps/web-console/lib/i18n/messages/zh/knowledge.ts`, `packages/core/src/config/effective-config.ts`, `packages/core/src/tools/web-settings.ts`, `packages/core/test/simplify-hotpath-fixes.test.js` …(+2) |
 | `RAW_AGENT_WEB_FETCH_ALLOW_PRIVATE` | `packages/core/src/connectors/software-execution.ts`, `packages/core/src/net/public-fetch.ts`, `packages/core/src/tools/browser-backend.ts`, `packages/core/src/tools/builtin-tools.ts`, `packages/core/test/browser-backend.test.js`, `packages/core/test/browser-tools.test.js` …(+6) |
 | `RAW_AGENT_WEB_FETCH_MAX_BYTES` | `packages/core/src/tools/builtin-tools.ts` |
-| `RAW_AGENT_WEB_PORT` | `apps/desktop/src/main.ts`, `scripts/dev-lab.mjs`, `scripts/pm2-lab.mjs`, `scripts/test/dev-lab-port-retry.test.mjs`, `scripts/test/dev-lab-process-cleanup.test.mjs`, `scripts/test/dev-tailnet-start.test.mjs` …(+1) |
-| `RAW_AGENT_WEB_SEARCH_URL` | `apps/daemon/src/routes/attachments.ts`, `apps/daemon/test/effective-config-fakeip.test.ts`, `apps/daemon/test/tools-catalog-status.test.ts`, `apps/web-console/lib/i18n/messages/en/config.ts`, `apps/web-console/lib/i18n/messages/zh/config.ts`, `packages/core/src/config/effective-config.ts` …(+9) |
+| `RAW_AGENT_WEB_PORT` | `apps/daemon/src/server.ts`, `apps/desktop/src/main.ts`, `scripts/dev-lab.mjs`, `scripts/pm2-lab.mjs`, `scripts/test/dev-lab-port-retry.test.mjs`, `scripts/test/dev-lab-process-cleanup.test.mjs` …(+2) |
+| `RAW_AGENT_WEB_SEARCH_URL` | `apps/daemon/src/routes/attachments.ts`, `apps/daemon/test/effective-config-fakeip.test.ts`, `apps/daemon/test/tools-catalog-status.test.ts`, `apps/web-console/lib/i18n/messages/en/config.ts`, `apps/web-console/lib/i18n/messages/zh/config.ts`, `packages/core/src/config/effective-config.ts` …(+8) |
 | `RAW_AGENT_WORKING_LOG` | `packages/agent-loop/src/session/working-log.ts`, `packages/core/test/item1-e2e-integration.test.js`, `packages/core/test/working-log.test.js` |
 | `RAW_AGENT_WORKING_LOG_TAIL_CHARS` | `packages/agent-loop/src/session/working-log.ts`, `packages/core/test/working-log.test.js` |
 | `RAW_AGENT_WORK_EVIDENCE_DIFF_MAX_CHARS` | `packages/core/src/tools/builtin-tools.ts` |
@@ -276,7 +280,7 @@ Generated: 2026-12-11T08:05:22.427Z  ·  Total: 389 (258 runtime + 131 evolution
 | Name | Referenced in |
 | --- | --- |
 | `EVOLUTION_AGENT_CLI_PROMPT_MAX_CHARS` | `scripts/evolution-run-day.mjs`, `scripts/evolution/agent-prompts.mjs` |
-| `EVOLUTION_AGENT_CMD` | `scripts/evolution-agent-claude.sh`, `scripts/evolution-agent-cursor.sh`, `scripts/evolution-agent-full.sh`, `scripts/evolution-agent-hook.example.sh`, `scripts/evolution-agent-multi.sh`, `scripts/evolution-cli.mjs` …(+4) |
+| `EVOLUTION_AGENT_CMD` | `scripts/evolution-agent-claude.sh`, `scripts/evolution-agent-cursor.sh`, `scripts/evolution-agent-full.sh`, `scripts/evolution-agent-hook.example.sh`, `scripts/evolution-agent-multi.sh`, `scripts/evolution-cli.mjs` …(+3) |
 | `EVOLUTION_AGENT_CONSTRAINTS` | `scripts/evolution-agent-hook.example.sh`, `scripts/evolution-run-day.mjs` |
 | `EVOLUTION_AGENT_CONSTRAINTS_FILE` | `scripts/evolution-agent-claude.sh`, `scripts/evolution-agent-codex.sh`, `scripts/evolution-agent-cursor.sh`, `scripts/evolution-agent-hook.example.sh`, `scripts/evolution-agent-multi.sh`, `scripts/evolution-research.sh` …(+3) |
 | `EVOLUTION_AGENT_CONSTRAINTS_MAX_CHARS` | `scripts/evolution-run-day.mjs`, `scripts/evolution/agent-prompts.mjs` |
@@ -290,7 +294,7 @@ Generated: 2026-12-11T08:05:22.427Z  ·  Total: 389 (258 runtime + 131 evolution
 | `EVOLUTION_ALLOW_DIRTY_WORKTREE` | `scripts/evolution-run-day.mjs` |
 | `EVOLUTION_ARCHIVE_DIR` | `scripts/evolution-learn.mjs` |
 | `EVOLUTION_AUTO_MERGE` | `scripts/evolution-cli.mjs`, `scripts/evolution-run-day.mjs`, `scripts/release-orchestrator.mjs` |
-| `EVOLUTION_AUTO_START` | `scripts/test/pnpm-dev-start.test.mjs` |
+| `EVOLUTION_AUTO_START` | `apps/daemon/test/startup-settings.test.ts`, `scripts/test/pnpm-dev-start.test.mjs` |
 | `EVOLUTION_BUILD_CMD` | `scripts/evolution-run-day.mjs` |
 | `EVOLUTION_CLI_AUTO_UPDATE` | `scripts/cli-update-check.sh`, `scripts/evolution-agent-claude.sh` |
 | `EVOLUTION_CLI_SKIP_UPDATE` | `scripts/cli-update-check.sh`, `scripts/evolution-agent-claude.sh` |
@@ -305,7 +309,7 @@ Generated: 2026-12-11T08:05:22.427Z  ·  Total: 389 (258 runtime + 131 evolution
 | `EVOLUTION_CONCURRENCY_CLI_MAX` | `scripts/evolution-cli.mjs` |
 | `EVOLUTION_CONCURRENCY_DEFAULT_MAX` | `scripts/evolution/agent-prompts.mjs` |
 | `EVOLUTION_CONCURRENCY_HARD_CAP` | `scripts/evolution-cli.mjs`, `scripts/evolution-run-day.mjs`, `scripts/evolution/agent-prompts.mjs` |
-| `EVOLUTION_CONCURRENCY_MAX` | `scripts/evolution-cli.mjs`, `scripts/evolution-drain-showcase.sh`, `scripts/evolution-run-day.mjs`, `scripts/evolution/agent-prompts.mjs` |
+| `EVOLUTION_CONCURRENCY_MAX` | `scripts/evolution-cli.mjs`, `scripts/evolution-run-day.mjs`, `scripts/evolution/agent-prompts.mjs` |
 | `EVOLUTION_CURSOR_AGENT_MODEL` | `packages/core/src/tools/external-ai-tools.ts`, `scripts/ai-cli/run-cursor-agent-fix.sh`, `scripts/evolution-agent-cursor.sh`, `scripts/evolution-agent-multi.sh`, `scripts/evolution-cli.mjs`, `scripts/evolution/research-cursor.mjs` |
 | `EVOLUTION_CURSOR_AGENT_REVIEW_MODEL` | `scripts/evolution-agent-cursor.sh`, `scripts/evolution-cli.mjs` |
 | `EVOLUTION_DAEMON_URL` | `scripts/evolution-run-day.mjs`, `scripts/evolution/evolution-orchestrator-bridge.mjs` |
@@ -314,7 +318,7 @@ Generated: 2026-12-11T08:05:22.427Z  ·  Total: 389 (258 runtime + 131 evolution
 | `EVOLUTION_ENV_DEFAULT_PASSTHRU_PREFIXES` | `scripts/evolution/worktree.mjs` |
 | `EVOLUTION_ENV_FILE` | `scripts/evolution/worktree.mjs` |
 | `EVOLUTION_ENV_PASSTHRU_KEYS` | `scripts/evolution/worktree.mjs` |
-| `EVOLUTION_GATEWAY_CONFIG` | `packages/core/src/gateway-config-channels.ts`, `scripts/evolution-learn.mjs` |
+| `EVOLUTION_GATEWAY_CONFIG` | `packages/core/src/gateway-config-channels.ts`, `scripts/evolution-learn.mjs`, `scripts/test/gateway-config-channels.test.mjs` |
 | `EVOLUTION_HARNESS_GATE` | `scripts/evolution-run-day.mjs`, `scripts/evolution/merge-gate.mjs`, `scripts/release/gates.mjs` |
 | `EVOLUTION_LINK_FETCH_MS` | `scripts/evolution-run-day.mjs` |
 | `EVOLUTION_LOCAL_SOURCES` | `scripts/evolution-learn.mjs`, `scripts/evolution/local-source-parse.mjs` |
@@ -327,7 +331,6 @@ Generated: 2026-12-11T08:05:22.427Z  ·  Total: 389 (258 runtime + 131 evolution
 | `EVOLUTION_PLAN_CMD` | `scripts/evolution-run-day.mjs` |
 | `EVOLUTION_PLAN_FILE` | `scripts/evolution-agent-claude.sh`, `scripts/evolution-agent-codex.sh`, `scripts/evolution-agent-cursor.sh`, `scripts/evolution-run-day.mjs` |
 | `EVOLUTION_PM2_EVOLUTION_ARGS` | `scripts/evolution-nightly-wrap.sh` |
-| `EVOLUTION_PM2_RUN_SHOWCASE` | `scripts/evolution-nightly-wrap.sh` |
 | `EVOLUTION_PM2_TIMEOUT` | `scripts/evolution-nightly-wrap.sh` |
 | `EVOLUTION_POST_MERGE_BUILD_CMD` | `scripts/evolution-post-merge-reload.sh` |
 | `EVOLUTION_POST_MERGE_RELOAD` | `scripts/cron-evolution.example.sh`, `scripts/evolution-pipeline.sh`, `scripts/evolution-post-merge-reload.sh` |
@@ -359,31 +362,20 @@ Generated: 2026-12-11T08:05:22.427Z  ·  Total: 389 (258 runtime + 131 evolution
 | `EVOLUTION_RELEASE_STABLE_DAEMON_URL` | `scripts/release/config.mjs` |
 | `EVOLUTION_RELEASE_STABLE_URL` | `scripts/release/config.mjs` |
 | `EVOLUTION_RELOAD_DAEMON` | `scripts/cron-evolution.example.sh`, `scripts/evolution-post-merge-reload.sh` |
-| `EVOLUTION_RESEARCH_CMD` | `scripts/evolution-cli.mjs`, `scripts/evolution-drain-showcase.sh`, `scripts/evolution-research-cursor.sh`, `scripts/evolution-research.sh`, `scripts/evolution-run-day.mjs` |
+| `EVOLUTION_RESEARCH_CMD` | `scripts/evolution-cli.mjs`, `scripts/evolution-research-cursor.sh`, `scripts/evolution-research.sh`, `scripts/evolution-run-day.mjs` |
 | `EVOLUTION_RESEARCH_DECISION_FILE` | `scripts/evolution-agent-full.sh`, `scripts/evolution-research.sh`, `scripts/evolution-run-day.mjs`, `scripts/evolution/research-cursor.mjs`, `scripts/evolution/research-write-decision.mjs` |
 | `EVOLUTION_RESEARCH_DELETE_RAW_FILE` | `scripts/evolution-research.sh`, `scripts/evolution/research-write-decision.mjs` |
 | `EVOLUTION_RESEARCH_FULL_EXCERPT_MIN_CHARS` | `scripts/evolution-research.sh`, `scripts/evolution/research-cursor.mjs`, `scripts/evolution/research-eval-prompt.mjs`, `scripts/evolution/research-write-decision.mjs` |
 | `EVOLUTION_RESEARCH_RAW_FILE` | `scripts/evolution-research.sh`, `scripts/evolution/research-write-decision.mjs` |
 | `EVOLUTION_RESEARCH_STRICTNESS` | `scripts/evolution-research.sh`, `scripts/evolution/research-cursor.mjs`, `scripts/evolution/research-eval-prompt.mjs` |
 | `EVOLUTION_RESEARCH_UNPARSED_DEFAULT` | `scripts/evolution-research.sh`, `scripts/evolution/research-cursor.mjs`, `scripts/evolution/research-gate.mjs`, `scripts/evolution/research-write-decision.mjs` |
-| `EVOLUTION_REVIEW_CMD` | `scripts/evolution-agent-cursor.sh`, `scripts/evolution-cli.mjs`, `scripts/evolution-drain-showcase.sh`, `scripts/evolution-run-day.mjs`, `scripts/evolution/review-refine.mjs` |
+| `EVOLUTION_REVIEW_CMD` | `scripts/evolution-agent-cursor.sh`, `scripts/evolution-cli.mjs`, `scripts/evolution-run-day.mjs`, `scripts/evolution/review-refine.mjs` |
 | `EVOLUTION_REVIEW_DIFF_MAX_CHARS` | `scripts/evolution/review-refine.mjs` |
 | `EVOLUTION_REVIEW_FEEDBACK_FILE` | `scripts/evolution/review-refine.mjs` |
 | `EVOLUTION_REVIEW_MAX_ROUNDS` | `scripts/evolution/review-refine.mjs` |
 | `EVOLUTION_REVIEW_ROUND` | `scripts/evolution/review-refine.mjs` |
 | `EVOLUTION_ROUNDS_PER_DAY` | `scripts/evolution-cli.mjs`, `scripts/evolution-run-day.mjs` |
 | `EVOLUTION_ROUND_INTERVAL_MS` | `scripts/evolution-run-day.mjs` |
-| `EVOLUTION_SECTIONS` | `scripts/build-evolution-showcase.mjs` |
-| `EVOLUTION_SHOWCASE_AUTO_DEPLOY` | `scripts/evolution-deploy-showcase.mjs`, `scripts/evolution-run-day.mjs`, `scripts/evolution/showcase-deploy.mjs` |
-| `EVOLUTION_SHOWCASE_COMMIT_URL_PREFIX` | `scripts/build-evolution-showcase.mjs` |
-| `EVOLUTION_SHOWCASE_DEPLOY_ARTIFACTS` | `scripts/evolution/showcase-deploy.mjs` |
-| `EVOLUTION_SHOWCASE_DEPLOY_DIR` | `scripts/evolution-deploy-showcase.mjs`, `scripts/evolution-run-day.mjs`, `scripts/evolution/showcase-deploy.mjs` |
-| `EVOLUTION_SHOWCASE_GITHUB_REPO` | `scripts/build-evolution-showcase.mjs` |
-| `EVOLUTION_SHOWCASE_GIT_PUSH` | `scripts/evolution-run-day.mjs`, `scripts/evolution/showcase-deploy.mjs` |
-| `EVOLUTION_SHOWCASE_GIT_REMOTE_BRANCH` | `scripts/evolution-run-day.mjs`, `scripts/evolution/showcase-deploy.mjs` |
-| `EVOLUTION_SHOWCASE_GIT_SYNC_MODE` | `scripts/evolution/showcase-deploy.mjs` |
-| `EVOLUTION_SHOWCASE_PAGES_GIT_URL` | `scripts/evolution-run-day.mjs`, `scripts/evolution/showcase-deploy.mjs` |
-| `EVOLUTION_SHOWCASE_POST_COPY_CMD` | `scripts/evolution/showcase-deploy.mjs` |
 | `EVOLUTION_SKIP_BUILD` | `scripts/evolution-run-day.mjs` |
 | `EVOLUTION_SKIP_COPY_ENV` | `scripts/evolution/worktree.mjs` |
 | `EVOLUTION_SKIP_COPY_GATEWAY_CONFIG` | `scripts/evolution/worktree.mjs` |
@@ -398,7 +390,7 @@ Generated: 2026-12-11T08:05:22.427Z  ·  Total: 389 (258 runtime + 131 evolution
 | `EVOLUTION_SOURCE_URL` | `scripts/evolution-agent-hook.example.sh`, `scripts/evolution-agent-multi.sh`, `scripts/evolution-research.sh`, `scripts/evolution-run-day.mjs`, `scripts/evolution/research-cursor.mjs`, `scripts/evolution/research-eval-prompt.mjs` …(+1) |
 | `EVOLUTION_SURFACE_ENABLED` | `apps/web-console/lib/evolution-surface.ts`, `packages/core/src/evolution/surface.ts`, `packages/core/src/exports/public.ts`, `packages/core/test/evolution-surface.test.js` |
 | `EVOLUTION_TARGET_BRANCH` | `scripts/evolution-cli.mjs`, `scripts/evolution-run-day.mjs`, `scripts/release/config.mjs` |
-| `EVOLUTION_TEST_AGENT_CMD` | `scripts/evolution-cli.mjs`, `scripts/evolution-drain-showcase.sh`, `scripts/evolution-run-day.mjs`, `scripts/evolution-test-agent-gemini.sh` |
+| `EVOLUTION_TEST_AGENT_CMD` | `scripts/evolution-cli.mjs`, `scripts/evolution-run-day.mjs`, `scripts/evolution-test-agent-gemini.sh` |
 | `EVOLUTION_TEST_AGENT_DIFF_MAX_CHARS` | `scripts/evolution-run-day.mjs` |
 | `EVOLUTION_TEST_CMD` | `scripts/evolution-run-day.mjs` |
 | `EVOLUTION_TYPES` | `apps/web-console/app/evolution/page.tsx`, `apps/web-console/lib/evolution-results.ts` |

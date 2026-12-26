@@ -24,7 +24,7 @@ description: Work effectively in the ppeng-agent-core (Raw Agent SDK) monorepo�
 | API | `apps/daemon` | HTTP API、调度；`/` 仅为 stub |
 | 控制台 | `apps/web-console` | Next.js 15 App Router；业务走 `/api/*` 代理到 daemon |
 | CLI | `apps/cli` | `chat`、`self-heal` 等 |
-| 自进化 | `scripts/evolution-cli.mjs`、`scripts/evolution-run-day.mjs`、`scripts/evolution-drain-showcase.sh` | 详见下文 |
+| 自进化 | `scripts/evolution-cli.mjs`、`scripts/evolution-run-day.mjs` | 详见下文 |
 
 更细的目录说明见 [`references/layout.md`](references/layout.md)。
 
@@ -39,7 +39,7 @@ description: Work effectively in the ppeng-agent-core (Raw Agent SDK) monorepo�
 ## Evolution（持续学习管线）
 
 - 统一入口：`pnpm run evolution --help`（含 `--learn`、`--agent`、`--review`、`--until-empty`、`--research`、`--test-agent` 等）。
-- 一键 learn + 排空 inbox + 可选展示站：`pnpm run evolution:drain-showcase --help` 或 `bash scripts/evolution-drain-showcase.sh --help`。
+- learn + 排空 inbox：`pnpm run evolution --learn --until-empty`。
 - **默认** `run-day` 只处理当日 inbox 的 **「今日新条目」** 分段；`--items` 是每轮上限而非「总轮数」。
 - 常用命令表：[`references/evolution.md`](references/evolution.md)。
 

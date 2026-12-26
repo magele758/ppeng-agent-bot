@@ -192,17 +192,6 @@ export function botRoomsRoutes(runtime: RawAgentRuntime & { rooms: BotRoomServic
     {method:'POST',pattern:'/api/bot-rooms/:id/messages',handler:async ctx=>{const input=await body(ctx);try{const owner=principal(ctx),roomId=ctx.requireParam('id'),text=typeof input.text==='string'?input.text:'';
  const requestKey=typeof input.idempotencyKey==='string'?input.idempotencyKey:randomUUID();
  const messageInput={text,mentions:input.mentions as string[]|undefined,attachmentIds:input.attachmentIds as string[]|undefined,contextSources:input.contextSources,idempotencyKey:requestKey,...(input.replyTo!==undefined?{replyTo:input.replyTo}:{})};
- if(text.trim().startsWith('/factory ')){
-   // Room validation, durable human input and task acceptance commit together.
-   // A rejected command cannot leave runnable work behind.
-   const {result,task}=runtime.store.transaction(()=>{
-     const result=rooms.sendHandled(owner,roomId,messageInput);
-     const task=runtime.factory.fromRoom(owner,roomId,text,result.message.id);
-     return {result,task};
-   });
-   if(task){runtime.factory.acknowledge(task,roomId+':'+result.message.id);void runtime.factory.tick().catch(()=>{});}
-   json(ctx.response,202,{...result,message:rememberRoomMediaParts(runtime,result.message),task});return;
- }
  const result=rooms.sendHumanWork(owner,roomId,messageInput);
  json(ctx.response,202,{...result,message:rememberRoomMediaParts(runtime,result.message)});wake();}catch(error){if(error instanceof BotQueueCapacityError){json(ctx.response,429,{error:error.message,error_code:error.code,accepted:false,retryable:true,usage:error.usage,limits:error.limits});return;}throw error;}}},
     {method:'GET',pattern:'/api/bot-rooms/:id/turns',handler:ctx=>{json(ctx.response,200,{turns:rooms.turns(principal(ctx),ctx.requireParam('id'))});}},

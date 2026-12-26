@@ -10,7 +10,7 @@ import {
   createCompositeRegisteredMachineBackend,
   createRegisteredMachinePort
 } from '../dist/registered-machines/index.js';
-import { FactoryService } from '../dist/factory/service.js';
+import { botPrincipalKey } from '../dist/bots/bot-identity.js';
 import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
 function eventsSink() {
@@ -204,19 +204,6 @@ test('HTTP/SSE attach never calls ssh and never touches Factory settings [AC:reg
   assert.equal(shell.content, 'agent');
   assert.equal(readFileSync(sshLog, 'utf8').includes('SSH_CALLED'), false);
 
-  const rooms = {
-    create() {
-      return { id: 'room-1', botIds: ['bot'] };
-    },
-    get() {
-      return { id: 'room-1', botIds: ['bot'] };
-    },
-    addMember() {},
-    turns() {
-      return [];
-    }
-  };
-  const factory = new FactoryService({ store, rooms });
-  assert.deepEqual(factory.settings(principal).machines, []);
+  assert.equal(store.getDaemonControl('factory.settings:' + botPrincipalKey(principal)), undefined);
   session.close();
 });

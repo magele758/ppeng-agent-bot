@@ -64,7 +64,7 @@ export function readDaydreamSettings(deps: DaydreamReadDeps, botId: string): Day
     dreamerEnabled?: boolean;
   } | undefined;
   return {
-    enabled: legacy?.dreamerEnabled !== false,
+    enabled: legacy?.dreamerEnabled === true,
     timezone: deps.defaultTimezone ?? DEFAULT_DAYDREAM_TIMEZONE,
     dailyAt: DEFAULT_DAYDREAM_DAILY_AT,
     memoryPolicy: 'auto',

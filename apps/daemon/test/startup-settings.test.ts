@@ -130,9 +130,13 @@ test('saved domain selection takes precedence over environment fallback [AC:simp
   const persisted = () => readState(stateDir, db => db.prepare('SELECT id FROM agents ORDER BY id').all()
     .map(row => String(row.id)).filter(id => roles.includes(id)));
   await withDaemon(stateDir, async request => {
+    assert.deepEqual(persisted(), []);
+    assert.deepEqual((await request('runtime-capabilities')).settings.domains, []);
+  }, { STOCK_API_KEY: 'fixture' });
+  await withDaemon(stateDir, async request => {
     assert.deepEqual(persisted(), ['stock-analyst', 'stock-screener']);
     await request('runtime-capabilities', { domains: ['erp'] });
-  }, { STOCK_API_KEY: 'fixture' });
+  }, { RAW_AGENT_DOMAINS: 'stock' });
   await withDaemon(stateDir, async request => {
     assert.deepEqual(persisted(), ['erp-clerk', 'stock-analyst', 'stock-screener']);
     assert.deepEqual((await request('runtime-capabilities')).settings.domains, ['erp']);

@@ -7,7 +7,7 @@
  *   1. 显式值    env 里明确写了开关/模式（`RAW_AGENT_*_PROVIDER`、`RAW_AGENT_DOMAINS` CSV、
  *                `RAW_AGENT_GATEWAY_ENABLED`…）。含 `0` / `off` / `local` / `sqlite`，一律尊重。
  *   2. Lab 持久化  `daemon_control` KV（web 搜索模板、记忆向量召回模式、浏览器…）。
- *   3. env 连接信息  `DATABASE_URL` / `REDIS_URL` / `RAW_AGENT_S3_*` / `RAW_AGENT_WEB_SEARCH_URL` / `SRE_*` …
+ *   3. env 连接信息  `DATABASE_URL` / `REDIS_URL` / `RAW_AGENT_S3_*` / `RAW_AGENT_WEB_SEARCH_URL` …
  *   4. 自动推断  只有「用户提供了连接信息/凭证/端点」才算配了；PATH 上有二进制不算。
  *   5. 本地兜底  SQLite / 本地盘 / 进程内锁 / 工具不暴露。
  *
@@ -414,21 +414,17 @@ export function resolveStorage(
 
 // ── 领域包 ────────────────────────────────────────────────────────────────────
 
-const DOMAIN_AUTO_SIGNALS: Record<string, readonly string[]> = {
-  sre: ['SRE_PROM_URL', 'SRE_LOKI_URL', 'SRE_PAGERDUTY_TOKEN', 'SRE_KUBECONFIG'],
-  stock: ['STOCK_API_KEY', 'STOCK_NEWS_URL']
-};
-
 export interface DomainSelection {
   ids: string[];
   source: ConfigSource;
-  /** 自动挂载时，每个 id 命中的连接信息 env 名。 */
+  /** 历史兼容字段；领域包现已严格按需启用（opt-in），始终为空对象。 */
   detected: Record<string, string[]>;
 }
 
 /**
- * `RAW_AGENT_DOMAINS` 一旦设置（哪怕为空串）即为显式，以它为准；
- * 未设置时，检测到 `SRE_*` / `STOCK_*` 连接信息才自动挂载对应领域包（仅 sre / stock，只读）。
+ * 领域包严格按需启用（opt-in）：仅当显式设置了 `RAW_AGENT_DOMAINS`（哪怕为空串）时解析 CSV；
+ * 未设置时一律返回 `{ ids: [], source: 'local-fallback', detected: {} }`，
+ * 不再因 `SRE_*` / `STOCK_*` 等环境变量自动挂载任何领域包。
  */
 export function resolveDomainSelection(env: NodeJS.ProcessEnv): DomainSelection {
   const raw = env.RAW_AGENT_DOMAINS;
@@ -439,16 +435,7 @@ export function resolveDomainSelection(env: NodeJS.ProcessEnv): DomainSelection 
       .filter(Boolean);
     return { ids: [...new Set(ids)], source: 'explicit-env', detected: {} };
   }
-  const ids: string[] = [];
-  const detected: Record<string, string[]> = {};
-  for (const [id, keys] of Object.entries(DOMAIN_AUTO_SIGNALS)) {
-    const hit = keys.filter((k) => has(env, k));
-    if (hit.length > 0) {
-      ids.push(id);
-      detected[id] = hit;
-    }
-  }
-  return { ids, source: ids.length > 0 ? 'auto-detected' : 'local-fallback', detected };
+  return { ids: [], source: 'local-fallback', detected: {} };
 }
 
 // ── 记忆向量召回 ──────────────────────────────────────────────────────────────
@@ -653,13 +640,8 @@ function resolveDomains(input: EffectiveConfigInput): EffectiveItem {
     return item('capability.domains', 'capability', mounted.length > 0, mounted.join(',') || 'none', 'explicit-env',
       'explicit_domains', 'RAW_AGENT_DOMAINS is set and takes precedence.', { params: { ids: mounted.join(',') } });
   }
-  if (sel.ids.length > 0) {
-    const detail = Object.entries(sel.detected).map(([id, keys]) => `${id}: ${keys.join(', ')}`).join('; ');
-    return item('capability.domains', 'capability', true, mounted.join(','), 'auto-detected', 'domain_credentials',
-      'Domain connection settings were found.', { params: { ids: mounted.join(','), detail } });
-  }
   return item('capability.domains', 'capability', false, 'none', 'local-fallback', 'not_configured',
-    'No domain connection settings; no domain pack is mounted.');
+    'No domain packs enabled; domain packs are opt-in via RAW_AGENT_DOMAINS or Lab settings.');
 }
 
 function resolveGateway(input: EffectiveConfigInput): EffectiveItem {

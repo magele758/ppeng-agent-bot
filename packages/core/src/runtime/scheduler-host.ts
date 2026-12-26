@@ -84,7 +84,7 @@ export function shouldStartDaydream(store: SqliteStateStore, now = Date.now()): 
     LEFT JOIN daemon_control AS instance ON instance.key = 'daydream.instanceTimezone'
     LEFT JOIN daemon_control AS legacy ON legacy.key = 'memory_settings'
     WHERE CASE WHEN settings.key IS NULL
-      THEN coalesce(json_extract(legacy.value_json, '$.dreamerEnabled'), 1)
+      THEN coalesce(json_extract(legacy.value_json, '$.dreamerEnabled'), 0)
       ELSE json_extract(settings.value_json, '$.enabled') END = 1
   `).all(DEFAULT_DAYDREAM_TIMEZONE, DEFAULT_DAYDREAM_DAILY_AT) as {
     id: string; timezone: string; dailyAt: string; effectiveFrom: string;

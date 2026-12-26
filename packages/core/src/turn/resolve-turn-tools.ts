@@ -3,7 +3,6 @@ import { filterUserVaultTools } from '../secrets/user-vault-settings.js';
 import { runtimeCapabilityCheck } from '../config/runtime-capabilities.js';
 import { currentGoalExecution } from '../bots/goals/current-execution.js';
 import { GOAL_STACK_TOOL_NAME } from '../bots/goals/stack-tool.js';
-import { filterFactoryTools } from '../factory/tool-policy.js';
 import { filterRoomTools } from '../rooms/tool-policy.js';
 import { ROOM_RETRIEVAL_TOOL_NAMES } from '../rooms/room-retrieval-tools.js';
 /**
@@ -194,7 +193,7 @@ export function authorizeToolsForSession(input: {
     tools = tools.filter((tool) => !roomOnly.has(tool.name));
   }
   checkpoint(tools,'mode');
-  const finalTools=filterGoalStackTool(input.session,filterWaitTools(input.session,filterFactoryTools(input.session, filterRoomTools(input.session, stripSubagentDeniedTools(input.session, tools)), input.settingsStore),input.settingsStore));
+  const finalTools=filterGoalStackTool(input.session,filterWaitTools(input.session,filterRoomTools(input.session, stripSubagentDeniedTools(input.session, tools)),input.settingsStore));
   checkpoint(finalTools,'policy');
   const visible = toolsExposedForSkillTurn(input.session, finalTools);
   checkpoint(visible, 'skill_manifest');
@@ -333,12 +332,12 @@ export function resolveTurnTools(input: {
     names.add(tool.name);
   }
   const merged = extras.length > 0 ? [...filtered.tools, ...extras] : filtered.tools;
-  const turnTools = filterFactoryTools(input.session, filterRoomTools(input.session, stripSubagentDeniedTools(
+  const turnTools = filterRoomTools(input.session, stripSubagentDeniedTools(
     input.session,
     isCanonicalBotChatSession(input.session) || isRoomMemberSession(input.session)
       ? merged
       : merged.filter((t) => t.name !== MESSAGE_AGENT_TOOL_NAME)
-  )), input.settingsStore);
+  ));
   const profile = runProfileFromSession(input.session);
   const bindPatch = sealTaskRunModePatch(input.session.metadata, profile.mode);
   const workspaceSeal = sealWorkspaceBindingPatch(

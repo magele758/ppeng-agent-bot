@@ -1,10 +1,10 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 546,
-    "approved": 3,
+    "implemented": 541,
+    "approved": 2,
     "draft": 13,
-    "retired": 6
+    "retired": 12
   },
   "shipped": [
     {
@@ -2598,34 +2598,6 @@
       "file": "acceptance/model-sandbox-isolation.yaml"
     },
     {
-      "id": "multi-machine-controlled-delivery",
-      "title": "多机软件工厂第三阶段：受控远端交付至 MERGED",
-      "requirement": "继续推进第三阶段，先结合第二阶段的结果，把第三阶段的范围、需要补齐的能力和验收标准写出来给我确认。",
-      "verificationStage": "software",
-      "file": "acceptance/multi-machine-controlled-delivery.yaml"
-    },
-    {
-      "id": "multi-machine-controlled-development",
-      "title": "多机软件工厂第二阶段：受控开发至 READY",
-      "requirement": "继续推进第二阶段，先结合第一阶段的结果，把第二阶段的范围、需要补齐的能力和验收标准写出来给我确认。",
-      "verificationStage": "software",
-      "file": "acceptance/multi-machine-controlled-development.yaml"
-    },
-    {
-      "id": "multi-machine-local-foundation",
-      "title": "多机软件工厂第四阶段本地软件交付",
-      "requirement": "修复一下，然后再commit和合并。\n确认按8条拆分本地交付，原40条保留为现场验收。",
-      "verificationStage": "software",
-      "file": "acceptance/multi-machine-local-foundation.yaml"
-    },
-    {
-      "id": "multi-machine-readonly-pilot",
-      "title": "多机软件工厂第一阶段：只读试运行",
-      "requirement": "按这个方案推进，先做第一阶段的只读多机试运行，把群到任务的通道、机器执行与容量、统一任务状态的验收标准写出来给我确认。",
-      "verificationStage": "software",
-      "file": "acceptance/multi-machine-readonly-pilot.yaml"
-    },
-    {
       "id": "multi-os-narrow-contract",
       "title": "多操作系统窄合约",
       "requirement": "新增多 OS 窄合约工作流并同步过时测试/变异/浸泡/CI 文档。\n窄合约可以手动启动，每天夜间也会启动。拉取请求只有改到沙箱、工作区、存储、mini 装配或临时目录辅助时才启动。\n矩阵同时跑 macOS 15（arm64）与 Ubuntu 24.04 ARM，一边失败不取消另一边。Node 版本读仓库钉住的版本。\n两台机器都强制操作系统沙箱真的生效，并跑沙箱端到端、文件工具边界、审批矩阵、进程组回收，以及 mini 不静态依赖 Node 内置模块的检查，留下 JUnit。\n文档要写上已经核实的现行事实：变异测试已是发布必需门禁并按 11 片并行；GitHub 短时性能检查的四项 p95 都是 8000 毫秒，并注明会话泄漏浸泡；测试与 CI 说明记录沙箱执法、审批矩阵、文件边界、SSE/A2UI 金样、上游回放闸门、上下文归一化快照、手动去抖、夜间浸泡、拉取请求成对评估、多 OS 窄合约和裸 spawn 门禁。",
@@ -3592,13 +3564,6 @@
       "file": "acceptance/subagent-delegation.yaml"
     },
     {
-      "id": "superbot-factory-setup",
-      "title": "Super Bot 独立配好多机软件工厂",
-      "requirement": "如果我想要super bot有超级大的权限，可以把这一套都独立的完成，需要给他加哪些能力，放开哪些权限，我觉得super bot的权限可以是全能的，分多个agent先分析，然后给我结论\n那就分多个agent去完成，我想要让他能力超强",
-      "verificationStage": "software",
-      "file": "acceptance/superbot-factory-setup.yaml"
-    },
-    {
       "id": "system-context-cards",
       "title": "会话摘要与 Jev 提示卡片",
       "requirement": "这种给他加个ui吧，这种裸的太丑了\n这种goal的，给他加个ui吧\n这种jev的也加个ui吧",
@@ -3848,14 +3813,6 @@
       "file": "acceptance/bot-watch-work-continuity.yaml"
     },
     {
-      "id": "multi-machine-production-readiness",
-      "title": "多机软件工厂第四阶段：实际环境运行与限定范围发布就绪",
-      "status": "approved",
-      "requirement": "继续推进第四阶段，结合第三阶段的结果和当前缺口，把实际环境部署、真实项目接入、持续运行和发布就绪验收的范围、需要补齐的能力及验收标准写出来给我确认。",
-      "verificationStage": "deployment",
-      "file": "acceptance/multi-machine-production-readiness.yaml"
-    },
-    {
       "id": "bot-communication-contract",
       "title": "Bot 通信关联与可靠接收",
       "status": "draft",
@@ -3992,10 +3949,46 @@
       "file": "acceptance/goal-update-presentation.yaml"
     },
     {
+      "id": "multi-machine-controlled-delivery",
+      "title": "多机软件工厂第三阶段：受控远端交付至 MERGED",
+      "retiredReason": "Removed in Cut 1 cleanup (2026-12-26): packages/core/src/factory/ (7 zero-row factory_* tables) overlapped with external orchestration; runtime service, routes, UI, and tests were removed.",
+      "file": "acceptance/multi-machine-controlled-delivery.yaml"
+    },
+    {
+      "id": "multi-machine-controlled-development",
+      "title": "多机软件工厂第二阶段：受控开发至 READY",
+      "retiredReason": "Removed in Cut 1 cleanup (2026-12-26): packages/core/src/factory/ (7 zero-row factory_* tables) overlapped with external orchestration; runtime service, routes, UI, and tests were removed.",
+      "file": "acceptance/multi-machine-controlled-development.yaml"
+    },
+    {
+      "id": "multi-machine-local-foundation",
+      "title": "多机软件工厂第四阶段本地软件交付",
+      "retiredReason": "Removed in Cut 1 cleanup (2026-12-26): packages/core/src/factory/ (7 zero-row factory_* tables) overlapped with external orchestration; runtime service, routes, UI, and tests were removed.",
+      "file": "acceptance/multi-machine-local-foundation.yaml"
+    },
+    {
+      "id": "multi-machine-production-readiness",
+      "title": "多机软件工厂第四阶段：实际环境运行与限定范围发布就绪",
+      "retiredReason": "Removed in Cut 1 cleanup (2026-12-26): packages/core/src/factory/ (7 zero-row factory_* tables) overlapped with external orchestration; runtime service, routes, UI, and tests were removed.",
+      "file": "acceptance/multi-machine-production-readiness.yaml"
+    },
+    {
+      "id": "multi-machine-readonly-pilot",
+      "title": "多机软件工厂第一阶段：只读试运行",
+      "retiredReason": "Removed in Cut 1 cleanup (2026-12-26): packages/core/src/factory/ (7 zero-row factory_* tables) overlapped with external orchestration; runtime service, routes, UI, and tests were removed.",
+      "file": "acceptance/multi-machine-readonly-pilot.yaml"
+    },
+    {
       "id": "quiet-goal-notice",
       "title": "Quieter goal completion notices in chat",
       "retiredReason": "Superseded by quiet-goal-results (user-requested PR #378): pending_review no longer emits a chat notice. Original criteria preserved; terminal notice formatting and idempotency remain required by quiet-goal-results AC-5.",
       "file": "acceptance/quiet-goal-notice.yaml"
+    },
+    {
+      "id": "superbot-factory-setup",
+      "title": "Super Bot 独立配好多机软件工厂",
+      "retiredReason": "Removed in Cut 1 cleanup (2026-12-26): packages/core/src/factory/ (7 zero-row factory_* tables) overlapped with external orchestration; runtime service, routes, UI, and tests were removed.",
+      "file": "acceptance/superbot-factory-setup.yaml"
     }
   ],
   "skills": [

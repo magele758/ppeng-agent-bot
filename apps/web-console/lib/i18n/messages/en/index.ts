@@ -7,7 +7,6 @@ import { learning } from './learning.ts';
 import { mobile } from './mobile.ts';
 import { goals } from './goals.ts';
 import { polish } from './polish.ts';
-import { factory } from './factory.ts';
 import { botWork } from './botWork.ts';
 import { externalAgents } from './externalAgents.ts';
 import { realtimeVoice } from './realtimeVoice.ts';
@@ -45,7 +44,6 @@ export const en = {
   mobile,
   goals,
   polish,
-  factory,
   externalAgents,
   realtimeVoice,
   media,

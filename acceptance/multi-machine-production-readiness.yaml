@@ -1,6 +1,7 @@
 id: multi-machine-production-readiness
 title: 多机软件工厂第四阶段：实际环境运行与限定范围发布就绪
-status: approved
+status: retired
+retiredReason: 'Removed in Cut 1 cleanup (2026-12-26): packages/core/src/factory/ (7 zero-row factory_* tables) overlapped with external orchestration; runtime service, routes, UI, and tests were removed.'
 verificationStage: deployment
 requirement: |
   继续推进第四阶段，结合第三阶段的结果和当前缺口，把实际环境部署、真实项目接入、持续运行和发布就绪验收的范围、需要补齐的能力及验收标准写出来给我确认。

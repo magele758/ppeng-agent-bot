@@ -13,7 +13,6 @@
           "title": "Bot 自动选择并完整承接原有执行能力",
           "tests": [
             "packages/core/test/bot-autonomous-execution.test.js",
-            "packages/core/test/bot-autonomous-factory.test.js",
             "packages/core/test/bot-autonomous-lifecycle.test.js"
           ]
         },
@@ -612,7 +611,6 @@
           "title": "Bot 自动选择并完整承接原有执行能力",
           "tests": [
             "packages/core/test/bot-autonomous-execution.test.js",
-            "packages/core/test/bot-autonomous-factory.test.js",
             "packages/core/test/bot-autonomous-lifecycle.test.js"
           ]
         },
@@ -998,15 +996,6 @@
             "packages/core/test/bot-room-wave-dispatch.test.js",
             "packages/core/test/bot-rooms.test.js",
             "packages/core/test/tool-exposure-tiers.test.js"
-          ]
-        },
-        {
-          "id": "superbot-factory-setup",
-          "title": "Super Bot 独立配好多机软件工厂",
-          "tests": [
-            "packages/core/test/factory-discover.test.js",
-            "packages/core/test/factory-tool-policy.test.js",
-            "packages/core/test/superbot-factory-setup.test.js"
           ]
         }
       ]
@@ -1413,7 +1402,6 @@
           "title": "Bot 自动选择并完整承接原有执行能力",
           "tests": [
             "packages/core/test/bot-autonomous-execution.test.js",
-            "packages/core/test/bot-autonomous-factory.test.js",
             "packages/core/test/bot-autonomous-lifecycle.test.js"
           ]
         },
@@ -1764,7 +1752,6 @@
           "title": "Bot 自动选择并完整承接原有执行能力",
           "tests": [
             "packages/core/test/bot-autonomous-execution.test.js",
-            "packages/core/test/bot-autonomous-factory.test.js",
             "packages/core/test/bot-autonomous-lifecycle.test.js"
           ]
         },
@@ -4178,55 +4165,6 @@
       ]
     },
     {
-      "id": "multi-machine-controlled-delivery",
-      "title": "多机软件工厂第三阶段：受控远端交付至 MERGED",
-      "tests": [
-        "e2e/factory-delivery.spec.ts",
-        "packages/core/test/factory-delivery-process.test.js",
-        "packages/core/test/factory-delivery-publisher-regressions.test.js",
-        "packages/core/test/factory-delivery-transport.test.js",
-        "packages/core/test/factory-delivery-vertical-regressions.test.js",
-        "packages/core/test/factory-delivery-worker.test.js",
-        "packages/core/test/factory-delivery.test.js",
-        "packages/core/test/factory-development-delivery-sync.test.js",
-        "scripts/test/factory-delivery-routes.test.mjs"
-      ]
-    },
-    {
-      "id": "multi-machine-controlled-development",
-      "title": "多机软件工厂第二阶段：受控开发至 READY",
-      "tests": [
-        "e2e/factory-development.spec.ts",
-        "e2e/factory-http-integration.spec.ts",
-        "packages/core/test/factory-development.test.js"
-      ]
-    },
-    {
-      "id": "multi-machine-local-foundation",
-      "title": "多机软件工厂第四阶段本地软件交付",
-      "tests": [
-        "e2e/factory-production-http.spec.ts",
-        "scripts/test/factory-production-routes.test.mjs",
-        "scripts/test/production-evidence-files.test.mjs",
-        "scripts/test/production-real-store-backup.test.mjs",
-        "scripts/test/production-security-regressions.test.mjs",
-        "scripts/test/production-state-backup.test.mjs",
-        "scripts/test/production-state-fence.test.mjs"
-      ]
-    },
-    {
-      "id": "multi-machine-readonly-pilot",
-      "title": "多机软件工厂第一阶段：只读试运行",
-      "tests": [
-        "e2e/factory-http-integration.spec.ts",
-        "e2e/factory-readonly.spec.ts",
-        "packages/core/test/factory-readonly.test.js",
-        "packages/core/test/factory-trust-review.test.js",
-        "packages/core/test/factory-worker.test.js",
-        "scripts/test/factory-routes.test.mjs"
-      ]
-    },
-    {
       "id": "multi-os-narrow-contract",
       "title": "多操作系统窄合约",
       "tests": [
@@ -4952,7 +4890,6 @@
         "packages/agent-loop/src/turn/kernel.test.ts",
         "packages/core/test/approval-admission-race.test.js",
         "packages/core/test/multiprocess-stream-fence.test.js",
-        "packages/core/test/superbot-factory-setup.test.js",
         "packages/core/test/writer-claim.test.js",
         "scripts/test/session-multiprocess-state-consistency.test.mjs"
       ]

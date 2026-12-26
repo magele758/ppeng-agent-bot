@@ -178,7 +178,7 @@ test('Daydream settings reads leave missing and legacy records untouched [AC:sim
   const deps = { settingsStore: store, now: () => Date.parse('2026-11-01T10:00:00Z') };
   const writes = t.mock.method(store, 'setDaemonControl');
   const initial = readDaydreamSettings(deps, 'bot');
-  assert.equal(initial.enabled, true);
+  assert.equal(initial.enabled, false);
   assert.equal(writes.mock.callCount(), 0);
   store.setDaemonControl('bot_daydream:bot', { ...initial, maxChunks: 1 });
   assert.equal('maxChunks' in readDaydreamSettings(deps, 'bot'), false);

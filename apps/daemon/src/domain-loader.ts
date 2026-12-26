@@ -1,7 +1,8 @@
 /**
  * Resolve domain bundles. Selection lives in core `resolveDomainSelection(env)`:
- * an explicit `RAW_AGENT_DOMAINS` CSV wins; when it is unset, `SRE_*` / `STOCK_*`
- * connection settings auto-mount the matching read-only pack.
+ * domain bundles are strictly opt-in via an explicit `RAW_AGENT_DOMAINS` CSV
+ * (e.g. `sre,stock,homeiot,erp`); when unset, no domain pack is auto-mounted
+ * even if `SRE_*` / `STOCK_*` environment variables are present.
  *
  * Known domain ids come from repo-root `domains.manifest.json` (single source of
  * truth with build / Docker / desktop assembly). Bundle modules are still

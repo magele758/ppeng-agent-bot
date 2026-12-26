@@ -6,13 +6,11 @@ import { DaydreamHost } from './runtime/daydream-host.js';
 import { reconcileBypassApprovals } from './runtime/bypass-approvals.js';
 import {createWaitForTool} from './waits/tool.js';
 import { mergeDomainBundles, type DomainBundle } from './domain.js';
-import { isLabModuleActive, resolveEditionProfile, writeEditionProfile, type ResolvedEditionProfile } from './config/edition-profile.js';
+import { resolveEditionProfile, writeEditionProfile, type ResolvedEditionProfile } from './config/edition-profile.js';
 import { registerDomainCatalog, domainCatalog, readRuntimeCapabilities, writeRuntimeCapabilities, runtimeCapabilityCheck, guardRuntimeCapability } from './config/runtime-capabilities.js';
 import { ExternalAgentConnections } from './external-agents/connections.js';
 import { invalidateSteerToolDecision, steerRunningTools } from './runtime/steer-tools.js';
-import { createGoalFactoryDevelopmentTool, createGoalSelfHealTool, specialtyStatus, cancelSpecialty } from './bots/goals/specialty-services.js';
-import { FactoryService } from './factory/service.js';
-import { createFactoryTools } from './factory/tools.js';
+import { createGoalSelfHealTool, specialtyStatus, cancelSpecialty } from './bots/goals/specialty-services.js';
 import { createProductAdminTools } from './tools/product-admin-tools.js';
 import { BotRoomService } from './rooms/index.js';
 import { recoverBotWork, tickBotWork, createBotManagementTools, expireOverdueBotWork, isBotWorkSessionBlocked, type BotWorkHost } from './bots/bot-work.js';
@@ -569,15 +567,6 @@ export class RawAgentRuntime {
   readonly rooms: BotRoomService;
   private libraryIndex?: LibraryIndexWatcher;
   private libraryIndexKick?: NodeJS.Immediate;
-  private factoryService?: FactoryService;
-  private factorySchemaInTransaction?: string;
-  get factory(): FactoryService {
-    if (!this.factoryService || this.factorySchemaRolledBack()) {
-      this.factoryService = new FactoryService({ store: this.store, rooms: this.rooms });
-      this.factorySchemaInTransaction = this.store.db.isTransaction ? this.factoryTableSchema() : undefined;
-    }
-    return this.factoryService;
-  }
   private loadedPlugins: LoadedPlugin[] = [];
   private connectorToolNames = new Set<string>();
   readonly secretVault: SecretVault;
@@ -996,7 +985,6 @@ export class RawAgentRuntime {
       runSession: (id, options) => this.runSession(id, options), cancelSession: (id) => this.cancelSession(id),
       isSessionRunning: (id) => this.runningSessions.has(id),
       hasUnconfirmedEffects: (id, since) => this.hasUnconfirmedEffects(id, since) });
-    this.tools.push(...createFactoryTools(this.store, this.rooms, this.factoryToolService()));
     this.tools.push(...createProductAdminTools({
       store: this.store,
       facade: sessionFacadeFrom(this.l5()),
@@ -1014,7 +1002,6 @@ export class RawAgentRuntime {
     this.tools.push(wakeGoalStackTool(createGoalStackTool({ store: this.store, cancelSession: id => this.cancelSession(id) }), () => this.scheduleRunningGoalTick()));
     this.tools.push(createWaitForTool(this.store));
     this.tools.push(createGoalSelfHealTool({store:this.store,selfHeal:this.selfHeal}));
-    this.tools.push(createGoalFactoryDevelopmentTool(this.goalSpecialtyHost()));
     this.tools.push(createRuntimeGoalDispatchTool({
       store: this.store, goalHost: this.goalRuntimeHost(), deps: () => toolLoopDepsFrom(this.l5()),
       filePolicy: () => this.mergedFilePolicy(),
@@ -2100,7 +2087,6 @@ export class RawAgentRuntime {
     sweepOrphanBackgroundJobs(this.store, this.liveBackgroundJobIds());
     this.tickDaydream();
     await reconcileBypassApprovals(this);
-    await this.tickFactory(edition);
     await tickBotWork(this.botWorkRuntimeHost());
     await tickBotGoals(this.goalRuntimeHost());
     tickFinishWakes(this.goalRuntimeHost());
@@ -2118,11 +2104,6 @@ export class RawAgentRuntime {
     // A fresh installation seeds the interview Bot. Wake it when there is work due.
     const otherBot = this.store.db.prepare('SELECT 1 FROM bots WHERE id <> ? LIMIT 1').get(this.interviewBotId);
     return Boolean(otherBot) || shouldStartDaydream(this.store);
-  }
-
-  private async tickFactory(edition: ResolvedEditionProfile): Promise<void> {
-    if (!this.factoryService && !isLabModuleActive(edition, 'factory')) return;
-    await this.factory.tick().catch(error => this.log.warn('Factory scheduler failed', { error: String(error) }));
   }
 
   private botWorkRuntimeHost(): BotWorkHost {
@@ -2406,39 +2387,10 @@ export class RawAgentRuntime {
     return [...filterToolsForSession(input).tools,...hiddenDeferredToolsForSession(input)];
   }
 
-  private factoryToolService(): FactoryService {
-    // The tool catalog needs its bindings at startup, but uses Factory only at execution.
-    return new Proxy({} as FactoryService, {
-      get: (_target, key) => {
-        const service = this.factory;
-        const value: unknown = Reflect.get(service, key);
-        return typeof value === 'function' ? value.bind(service) : value;
-      }
-    });
-  }
-
-  private factorySchemaRolledBack(): boolean {
-    // Room commands can first access Factory inside their acceptance transaction.
-    if (this.factorySchemaInTransaction === undefined) return false;
-    if (this.factorySchemaInTransaction !== this.factoryTableSchema()) return true;
-    if (!this.store.db.isTransaction) this.factorySchemaInTransaction = undefined;
-    return false;
-  }
-
-  private factoryTableSchema(): string {
-    const row = this.store.db.prepare(`
-      SELECT group_concat(sql ORDER BY name) AS schema
-      FROM sqlite_schema WHERE type = 'table' AND name GLOB 'factory_*'
-    `).get() as { schema: string | null };
-    return row.schema ?? '';
-  }
-
   private goalSpecialtyHost() {
-    const runtime = this;
     return {
       store: this.store,
       selfHeal: this.selfHeal,
-      get factory() { return runtime.factory; },
       cancelSession: (id: string) => this.cancelSession(id),
       isRunning: (id: string) => this.runningSessions.has(id)
     };
@@ -2468,7 +2420,7 @@ export class RawAgentRuntime {
           ? { ...session, metadata: { ...session.metadata, taskRunMode: 'dynamic_workflow', orchestrationEngine: 'ptc' } } : session;
         const selected = agent ? this.toolsForGoal(agent,candidate) : [];
         return { registeredTools: this.tools.map(t => t.name), allowedTools: selected.map(t => t.name),
-          enabledStrategies: ['direct','subagent','bot_delegate','ptc','team_dag','swarm','orchestrator','self_heal','factory'],
+          enabledStrategies: ['direct','subagent','bot_delegate','ptc','team_dag','swarm','orchestrator','self_heal'],
           ptcEnabled: selected.some(t => t.name === 'ptc_exec'), hasWorkspace: Boolean(session.workspaceId || this.repoRoot),
           budgetRemaining: goal.budgetUsd - goal.costUsd };
       }
@@ -2771,7 +2723,6 @@ export class RawAgentRuntime {
     await this.daydreamHost?.close();
     await this.skillCaptures.close();
     await this.skillManagement.close();
-    await this.factoryService?.close();
     await this.computerUse.close();
     this.destroyed = true;
     // Writes still queued must land before the store closes, or replay loses them.

@@ -48,8 +48,8 @@ function setupRuntime(t: TestContext): RuntimeHarness {
 
   const botA = runtime.createBot({ name: 'Alpha' });
   const botB = runtime.createBot({ name: 'Beta' });
-  runtime.daydream.local.patchSettings(botA.id, { dailyAt: '23:59', timezone: 'UTC' });
-  runtime.daydream.local.patchSettings(botB.id, { dailyAt: '23:59', timezone: 'UTC' });
+  runtime.daydream.local.patchSettings(botA.id, { enabled: true, dailyAt: '23:59', timezone: 'UTC' });
+  runtime.daydream.local.patchSettings(botB.id, { enabled: true, dailyAt: '23:59', timezone: 'UTC' });
 
   return {
     runtime,
@@ -739,7 +739,8 @@ test('BotDaydreamService triggers updateWiki fail-soft after completion and resp
   });
   t.after(() => s.db.close());
 
-  // 1. Default wikiEnabled=true calls updateWiki after run completes.
+  // 1. Default wikiEnabled=true calls updateWiki after run completes (explicitly opt in to Daydream).
+  s.service.patchSettings('bot1', { enabled: true });
   const first = await s.service.run('bot1', { date: '2026-11-02', manual: true });
   assert.equal(first.status, 'completed');
   assert.equal(wikiCalls.length, 1);

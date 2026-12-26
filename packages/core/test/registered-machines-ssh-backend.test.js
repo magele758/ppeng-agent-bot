@@ -11,7 +11,7 @@ import {
 } from '../dist/registered-machines/index.js';
 import { createBuiltinTools } from '../dist/tools/builtin-tools.js';
 import { createToolServices } from '../dist/runtime/tool-services.js';
-import { FactoryService } from '../dist/factory/service.js';
+import { botPrincipalKey } from '../dist/bots/bot-identity.js';
 import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
 /**
@@ -197,9 +197,10 @@ test('live SSH backend fails closed: offline, no alias, unregistered [AC:registe
 
 test('registered machines never touch Factory settings or transport [AC:registered-machine-live-backend#AC-3]', async (t) => {
   const f = fixture(t);
-  const rooms = { create: () => ({ id: 'r', botIds: ['bot'] }), get: () => ({ id: 'r', botIds: ['bot'] }), addMember() {}, turns: () => [] };
-  const factory = new FactoryService({ store: f.store, rooms });
-  const before = JSON.stringify(factory.settings(f.principal));
+  // A row saved before the Factory module was removed.
+  const factoryKey = 'factory.settings:' + botPrincipalKey(f.principal);
+  f.store.setDaemonControl(factoryKey, { roomId: 'r', machines: [{ id: 'legacy' }] });
+  const before = JSON.stringify(f.store.getDaemonControl(factoryKey));
 
   f.port.register(f.principal, { machineId: 'desk', label: 'Desk', kind: 'desktop', sshAlias: 'desk-host' });
   await f.port.shell(f.principal, 'desk', { command: 'echo ok' });
@@ -210,7 +211,7 @@ test('registered machines never touch Factory settings or transport [AC:register
     remotePath: join(f.remote, 'a.txt')
   });
 
-  assert.equal(JSON.stringify(factory.settings(f.principal)), before);
+  assert.equal(JSON.stringify(f.store.getDaemonControl(factoryKey)), before);
   assert.equal(f.store.getDaemonControl('factory.settings:user:owner'), undefined);
   const source = readFileSync(new URL('../dist/registered-machines/ssh-backend.js', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /from '[^']*factory[^']*'/i);
