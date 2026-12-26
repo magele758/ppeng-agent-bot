@@ -329,6 +329,7 @@ test('GET/PATCH /api/bots/:id/daydream/settings persists custom fields and runVi
     // Clearing focusGoal and verbatimRules removes them
     const clearedRes = await f.request(`/api/bots/${bot.id}/daydream/settings`, 'PATCH', {
       settings: {
+        enabled: true,
         focusGoal: '   ',
         verbatimRules: [],
         auditEnabled: true,
