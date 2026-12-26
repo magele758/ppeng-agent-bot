@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { hash, finalAssistantOutput } from './quality.mjs';
 import { readWireUsage, sourceChecksPass, wireRequestPurpose } from './bot-quality.mjs';
 import { observeTextCompletion, serializeEvidence } from './completion-audit.mjs';
-import { classifyRuntimeErrorKind } from './regret-diff.mjs';
+import { classifyRuntimeErrorKind, isUpstreamInfraError, isUpstreamInfraErrorText, isUpstreamInfraStatus } from './regret-diff.mjs';
 
 const [inputFile, outputFile] = process.argv.slice(2);
 const { task, variant, model, limits, workspace, simulation, trial } = JSON.parse(readFileSync(inputFile === '-' ? 0 : inputFile, 'utf8'));
@@ -17,6 +17,12 @@ const checkpoint=()=>writeFileSync(outputFile,safeJson({...outcome,durationMs:Da
 const secret = process.env[model.apiKeyEnv ?? 'RAW_AGENT_API_KEY'];
 const safeError = error => String(error?.message ?? error).replaceAll(secret || '\0', '[REDACTED]').slice(0, 1000);
 const safeJson=value=>serializeEvidence(value,secret);
+const markUpstreamInfra = () => { outcome.infrastructureError = true; outcome.runtimeErrorKind = 'upstream_infra'; };
+// Judges and compaction swallow model errors, so mark the trial where the adapter throws.
+const watchUpstream = async call => {
+  try { return await call(); }
+  catch (error) { if (isUpstreamInfraError(error)) markUpstreamInfra(); throw error; }
+};
 
 let core;
 let runtime;
@@ -122,12 +128,12 @@ try {
       try {
         const response = await originalFetch(url, { ...options, body: JSON.stringify(body), redirect: 'error',
           signal: AbortSignal.any([...(options.signal ? [options.signal] : []), AbortSignal.timeout(limits.timeoutMs)]) });
-        if ([401, 403, 429].includes(response.status) || response.status >= 500) outcome.infrastructureError = true;
+        if (isUpstreamInfraStatus(response.status)) markUpstreamInfra();
         if(task.bot)pendingWire.push(response.clone().text().then(text=>{wire.push({purpose:wireRequestPurpose(body),usage:readWireUsage(text),requestId:response.headers.get('x-request-id'),model:body.model,status:response.status});}).catch(()=>wire.push({purpose:wireRequestPurpose(body),usage:null})));
         return response;
       } catch (error) {
         const cancelled=options.signal?.aborted||['AbortError','TimeoutError'].includes(error.name);
-        outcome.infrastructureError ||= !cancelled;
+        if (!cancelled) markUpstreamInfra();
         wire.push({purpose:wireRequestPurpose(body),usage:null,model:body.model,error:safeError(error),cancelled:Boolean(cancelled)});
         throw error;
       }
@@ -148,8 +154,8 @@ try {
     const actual = { ...input, systemPrompt };
     let result;
     try {
-      result = onStream && typeof adapter.runTurnStream === 'function'
-        ? await adapter.runTurnStream(actual, onStream) : await adapter.runTurn(actual);
+      result = await watchUpstream(() => onStream && typeof adapter.runTurnStream === 'function'
+        ? adapter.runTurnStream(actual, onStream) : adapter.runTurn(actual));
     } catch (error) {
       usageComplete = false;
       outcome.modelErrors.push(safeError(error));
@@ -162,9 +168,9 @@ try {
   }
   const measured = { name: adapter.name,
     runTurn: input => turn(input), runTurnStream: (input, stream) => turn(input, stream),
-    async summarizeMessages(input) { usageComplete = false; return adapter.summarizeMessages(input); }
+    async summarizeMessages(input) { usageComplete = false; return watchUpstream(() => adapter.summarizeMessages(input)); }
   };
-  if (adapter.completeText) measured.completeText = observeTextCompletion(async input => { usageComplete = false; return adapter.completeText(input); }, outcome.auxiliaryRequests, checkpoint);
+  if (adapter.completeText) measured.completeText = observeTextCompletion(async input => { usageComplete = false; return watchUpstream(() => adapter.completeText(input)); }, outcome.auxiliaryRequests, checkpoint);
   const general = core.builtinAgents.find(a => a.id === 'general');
   const recallBot = task.contextSeed?.mode === 'bot';
   runtime = new core.RawAgentRuntime({ repoRoot, stateDir, modelAdapter: measured,
@@ -286,7 +292,10 @@ try {
   await runtime.destroy();
 } catch (error) {
   outcome.error = safeError(error);
-  outcome.infrastructureError ||= /fetch failed|ECONN|HTTP (429|5\d\d)|requires explicit|Cannot find module|outside configured model origin/.test(outcome.error);
+  // Product AppErrors carry HTTP-style status codes too; only their text can name an upstream fault.
+  const upstream = core?.AppError && error instanceof core.AppError ? isUpstreamInfraErrorText(outcome.error) : isUpstreamInfraError(error);
+  outcome.infrastructureError ||= upstream
+    || /fetch failed|ECONN|requires explicit|Cannot find module|outside configured model origin/.test(outcome.error);
   if (outcome.invariantsChecked !== true) rememberTranscriptCheck();
   outcome.runtimeErrorKind = classifyRuntimeErrorKind(outcome.error, outcome.infrastructureError);
 } finally {
