@@ -239,32 +239,77 @@ test('domains: nothing configured → none mounted', () => {
   const s = resolveDomainSelection({});
   assert.deepEqual(s.ids, []);
   assert.equal(s.source, 'local-fallback');
+  assert.deepEqual(s.detected, {});
 });
 
-test('domains: SRE_* / STOCK_* connection settings auto-mount their pack', () => {
-  assert.deepEqual(resolveDomainSelection({ SRE_PROM_URL: 'http://p' }).ids, ['sre']);
-  assert.deepEqual(resolveDomainSelection({ STOCK_API_KEY: 'k' }).ids, ['stock']);
-  const both = resolveDomainSelection({ SRE_PAGERDUTY_TOKEN: 't', STOCK_NEWS_URL: 'http://n' });
-  assert.deepEqual(both.ids, ['sre', 'stock']);
-  assert.equal(both.source, 'auto-detected');
-  assert.deepEqual(both.detected.sre, ['SRE_PAGERDUTY_TOKEN']);
+test('domains: SRE_* / STOCK_* env vars alone do NOT auto-mount any pack', () => {
+  for (const env of [
+    { SRE_PROM_URL: 'http://p' },
+    { SRE_LOKI_URL: 'http://l' },
+    { SRE_PAGERDUTY_TOKEN: 't' },
+    { SRE_KUBECONFIG: '/home/u/.kube/config' },
+    { STOCK_API_KEY: 'k' },
+    { STOCK_NEWS_URL: 'http://n' },
+    { SRE_PROM_URL: 'http://p', SRE_PAGERDUTY_TOKEN: 't', STOCK_API_KEY: 'k', STOCK_NEWS_URL: 'http://n' }
+  ]) {
+    const s = resolveDomainSelection(env);
+    assert.deepEqual(s.ids, []);
+    assert.equal(s.source, 'local-fallback');
+    assert.deepEqual(s.detected, {});
+  }
+  const eff = byId(
+    resolveEffectiveConfig({ env: { SRE_PROM_URL: 'http://p', STOCK_API_KEY: 'k' } }),
+    'capability.domains'
+  );
+  assert.equal(eff.enabled, false);
+  assert.equal(eff.mode, 'none');
+  assert.equal(eff.source, 'local-fallback');
+  assert.equal(eff.reasonCode, 'not_configured');
 });
 
 test('domains: ambient KUBECONFIG / provider choice alone is not "configured"', () => {
-  assert.deepEqual(resolveDomainSelection({ KUBECONFIG: '/home/u/.kube/config', STOCK_QUOTE_PROVIDER: 'yahoo' }).ids, []);
+  const s = resolveDomainSelection({ KUBECONFIG: '/home/u/.kube/config', STOCK_QUOTE_PROVIDER: 'yahoo' });
+  assert.deepEqual(s.ids, []);
+  assert.equal(s.source, 'local-fallback');
+  assert.deepEqual(s.detected, {});
 });
 
-test('domains: an explicit RAW_AGENT_DOMAINS CSV wins over auto-detection (even blank)', () => {
-  assert.deepEqual(resolveDomainSelection({ RAW_AGENT_DOMAINS: 'stock', SRE_PROM_URL: 'http://p' }).ids, ['stock']);
-  const blank = resolveDomainSelection({ RAW_AGENT_DOMAINS: '', SRE_PROM_URL: 'http://p' });
+test('domains: explicit RAW_AGENT_DOMAINS CSV mounts requested packs (and blank mounts none)', () => {
+  const sreStock = resolveDomainSelection({ RAW_AGENT_DOMAINS: 'sre,stock' });
+  assert.deepEqual(sreStock.ids, ['sre', 'stock']);
+  assert.equal(sreStock.source, 'explicit-env');
+  assert.deepEqual(sreStock.detected, {});
+
+  const stockWithSreEnv = resolveDomainSelection({ RAW_AGENT_DOMAINS: 'stock', SRE_PROM_URL: 'http://p' });
+  assert.deepEqual(stockWithSreEnv.ids, ['stock']);
+  assert.equal(stockWithSreEnv.source, 'explicit-env');
+  assert.deepEqual(stockWithSreEnv.detected, {});
+
+  const blank = resolveDomainSelection({ RAW_AGENT_DOMAINS: '', SRE_PROM_URL: 'http://p', STOCK_API_KEY: 'k' });
   assert.deepEqual(blank.ids, []);
   assert.equal(blank.source, 'explicit-env');
+  assert.deepEqual(blank.detected, {});
+
   const erp = resolveDomainSelection({ RAW_AGENT_DOMAINS: 'erp,homeiot' });
   assert.deepEqual(erp.ids, ['erp', 'homeiot']);
+  assert.equal(erp.source, 'explicit-env');
+  assert.deepEqual(erp.detected, {});
+
+  const eff = byId(
+    resolveEffectiveConfig({ env: { RAW_AGENT_DOMAINS: 'sre,stock' } }),
+    'capability.domains'
+  );
+  assert.equal(eff.enabled, true);
+  assert.equal(eff.mode, 'sre,stock');
+  assert.equal(eff.source, 'explicit-env');
+  assert.equal(eff.reasonCode, 'explicit_domains');
 });
 
 test('domains: erp / homeiot are never auto-mounted', () => {
-  assert.deepEqual(resolveDomainSelection({ ERP_BASE_URL: 'http://e', HOMEIOT_URL: 'http://h' }).ids, []);
+  const s = resolveDomainSelection({ ERP_BASE_URL: 'http://e', HOMEIOT_URL: 'http://h' });
+  assert.deepEqual(s.ids, []);
+  assert.equal(s.source, 'local-fallback');
+  assert.deepEqual(s.detected, {});
 });
 
 // ── 向量召回 ──────────────────────────────────────────────────────────────────
