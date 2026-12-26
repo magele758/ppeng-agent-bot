@@ -146,7 +146,9 @@ function flakeArgs(range, tests) {
 }
 
 function flakeForRange(cwd, env, range, files, spawn) {
-  const tests = files.filter((file) => isEligibleUnitTestFile(file)).slice(0, 8);
+  const tests = files
+    .filter((file) => isEligibleUnitTestFile(file) && existsSync(join(cwd, file)))
+    .slice(0, 8);
   if (!tests.length) return [];
   const result = spawn(process.execPath, flakeArgs(range, tests), {
     cwd,
