@@ -108,7 +108,7 @@ export function defaultMemorySettings(): MemorySettings {
   return {
     curatorMode: 'inline',
     dialogueExtract: true,
-    dreamerEnabled: true,
+    dreamerEnabled: false,
     compilerEnabled: true,
     compilerMode: 'full',
     steeringMode: 'auto',

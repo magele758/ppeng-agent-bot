@@ -23,7 +23,14 @@ test('dreamNowForUser skip / no_user / force journal', async () => {
       await dreamNowForUser({ store, userId: 'u1', settingsStore: settingsOff }),
       'skipped'
     );
-    assert.equal(await dreamNowForUser({ store, userId: '' }), 'no_user');
+    assert.equal(
+      await dreamNowForUser({
+        store,
+        userId: '',
+        settingsStore: { getDaemonControl: () => ({ dreamerEnabled: true }) }
+      }),
+      'no_user'
+    );
 
     const result = await dreamNowForUser({
       store,
