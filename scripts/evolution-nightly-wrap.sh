@@ -1,17 +1,10 @@
 #!/usr/bin/env bash
-# evolution-nightly-wrap.sh — PM2（cron_restart）或手动单次：evolution CLI + 可选 showcase-deploy
-# 环境变量见仓库根目录 .env.example「PM2 定时 evolution」。
+# evolution-nightly-wrap.sh — 手动或定时单次运行 evolution CLI
+# 可选环境变量：EVOLUTION_PM2_EVOLUTION_ARGS、EVOLUTION_PM2_TIMEOUT。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-
-is_truthy() {
-  case "${1:-}" in
-    1 | true | True | yes | Yes | on | ON) return 0 ;;
-    *) return 1 ;;
-  esac
-}
 
 run_payload() {
   # shellcheck disable=SC1091
@@ -27,10 +20,6 @@ run_payload() {
   else
     # shellcheck disable=SC2086
     pnpm run evolution ${EVOLUTION_PM2_EVOLUTION_ARGS}
-  fi
-
-  if is_truthy "${EVOLUTION_PM2_RUN_SHOWCASE:-1}"; then
-    pnpm run evolution:showcase-deploy
   fi
 }
 

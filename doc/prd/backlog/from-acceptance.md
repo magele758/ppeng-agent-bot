@@ -66,175 +66,6 @@ Bot 持续工作与盯梢生命周期
   - when: 系统核验其是否属于当前工作并决定下一阶段
   - then: 按对应机器、工作区、执行身份和提交证据核验，不仅凭旧 PID、旧报告或模型自述宣告当前工作完成
 
-## multi-machine-production-readiness
-
-状态：已批准未实现
-
-多机软件工厂第四阶段：实际环境运行与限定范围发布就绪
-
-继续推进第四阶段，结合第三阶段的结果和当前缺口，把实际环境部署、真实项目接入、持续运行和发布就绪验收的范围、需要补齐的能力及验收标准写出来给我确认。
-
-- AC-1
-  - given: 准备在实际环境运行工厂
-  - when: 提交部署与接入清单
-  - then: 用户可确认目标主机、访问入口、数据范围、真实项目、分支、可见性、权限和预算；缺项时不能执行对应变更。
-- AC-2
-  - given: 未获授权的用户或任务内容要求部署、接入项目或扩大权限
-  - when: 尝试执行变更
-  - then: 请求被拒绝并说明缺少的授权，既有服务和项目权限保持不变。
-- AC-3
-  - given: 接入项目或保存运行证据涉及公开可见性
-  - when: 选择仓库与证据存放位置
-  - then: 可见性与公开内容先向用户明确展示，未经确认不新建公开仓库或扩大公开范围。
-- AC-4
-  - given: 部署和运行需要凭据或包含敏感内容
-  - when: 查看界面、任务、模型输入、日志和导出报告
-  - then: 其中不出现可用凭据或未授权敏感内容，运行凭据不能被候选任务读取。
-- AC-5
-  - given: 准备启用实际部署环境
-  - when: 检查主机、存储、执行工具、两台机器连接及项目权限
-  - then: 缺少任何必需条件都明确阻止启用，并给出可执行的补齐项。
-- AC-6
-  - given: 管理员配置运行策略、项目范围和预算
-  - when: 保存设置并重新打开界面
-  - then: 设置持久保留并对后续操作生效，常规策略变更不要求修改环境变量或重启服务。
-- AC-7
-  - given: 选定已经审查和测试的发布候选
-  - when: 准备部署制品
-  - then: 制品有不可混淆的版本标识和内容摘要，能追溯到确定的源码与构建过程，不以可漂移标签代替版本证明。
-- AC-8
-  - given: 候选已经部署
-  - when: 从实际访问入口和两台执行机器核对运行版本
-  - then: 前端、协调服务与执行协议均对应获准版本，版本不符或不兼容不能显示部署成功。
-- AC-9
-  - given: 既有服务与候选环境同时存在
-  - when: 执行候选测试或生成验证数据
-  - then: 候选不能误接管既有任务、污染既有数据或占用未授权入口，验证数据与真实用户数据可明确区分。
-- AC-10
-  - given: 工厂具有实际访问入口
-  - when: 未登录用户、无权用户和已授权用户分别访问
-  - then: 访问符合各自权限，私有服务不被意外公开，浏览器无法取得服务端凭据。
-- AC-11
-  - given: 服务进程存活但存储、鉴权或必需执行依赖不可用
-  - when: 检查服务是否能接收任务
-  - then: 显示未就绪并阻止接收无法安全执行的新工作，不以进程存活冒充业务就绪。
-- AC-12
-  - given: 工厂在目标环境已有设置和持久任务
-  - when: 服务或部署主机重启
-  - then: 服务能够恢复，已确认接收的任务和配置仍可查，未核实副作用不被自动重放。
-- AC-13
-  - given: 同一候选运行在目标环境
-  - when: 连续三次执行完整浏览器验收且禁用测试重试
-  - then: 登录、群提交、状态跟踪、授权和结果查看全部通过，失败后重试成功不能计为本条通过。
-- AC-14
-  - given: 升级、切换或回滚期间存在多个服务实例
-  - when: 它们观察到同一任务
-  - then: 同一工作最多一个有效执行者，旧实例或晚到结果不能取得新的执行与发布权限。
-- AC-15
-  - given: 升级前已保存一致备份及其数据截止时间
-  - when: 在隔离恢复环境演练还原
-  - then: 十五分钟内恢复到标明的一致点，任务、会话、配置及授权记录核对一致，旧备份不冒充最新数据且不覆盖原服务。
-- AC-16
-  - given: 候选升级可能改变持久数据格式
-  - when: 检查升级与旧版本恢复条件
-  - then: 兼容性不明或缺少对应备份恢复演练时阻止切换，不以替换程序版本冒充数据可回滚。
-- AC-17
-  - given: 服务中有排队、执行中或等待远端结果的任务
-  - when: 执行获准的升级
-  - then: 接收边界与在途工作处置明确，任务及累计预算保留，未确认执行结果进入核实状态。
-- AC-18
-  - given: 候选通过全部必需门禁且切换已获授权
-  - when: 切换实际入口
-  - then: 用户实际请求到达获准候选，并能核对运行版本；后台进程启动不等于切换完成。
-- AC-19
-  - given: 已验证可恢复旧版本且切换后发生就绪或关键功能故障
-  - when: 执行授权范围内的回退演练
-  - then: 五分钟内恢复旧版本及正常入口，已确认接收的工作无丢失，候选失败与实际恢复结果均有记录。
-- AC-20
-  - given: 旧版本或数据恢复条件不能保证安全回退
-  - when: 候选故障需要处置
-  - then: 停止新工作并明确进入恢复待决，不执行破坏性降级或虚报回滚成功。
-- AC-21
-  - given: 备份或恢复前已经发生远端推送、PR或合入
-  - when: 恢复服务后继续处理任务
-  - then: 先核对真实远端结果，保留已发生的事实，不因旧记录恢复而重复发布或清空未知状态。
-- AC-22
-  - given: 工厂部署完成且真实项目任务达到MERGED
-  - when: 查看或推进该项目的交付状态
-  - then: 明确区分工厂已运行与业务尚未部署，未另行授权不触发业务部署、服务重启、数据迁移或清理。
-- AC-23
-  - given: 用户选定一个已有真实项目
-  - when: 为该项目接入工厂
-  - then: 仓库身份、目标、工作范围和最小权限单独确认，试验仓库授权不能自动扩展为业务项目权限。
-- AC-24
-  - given: 真实项目包含私有代码、历史或运行数据
-  - when: 准备依赖、候选提交、PR及运行证据
-  - then: 数据仅流向确认过的目的地，隐私扫描或敏感范围未解决时停止发布，不上传到公开试验仓库。
-- AC-25
-  - given: 真实项目需要准备依赖或访问外部资源
-  - when: 在原负责机器执行任务
-  - then: 仅使用确认过的资源与连接范围，不能满足隔离或依赖条件时明确待决，不放开通用宿主权限。
-- AC-26
-  - given: 至少两台不同的真实机器接入部署后的工厂及同一个获准真实项目
-  - when: 每台机器各完成至少一个获准的小范围真实任务
-  - then: 两个任务均从原群经测试与独立评审推进到真实MERGED，具备对应候选与合入证据，原始源工作区保持不变。
-- AC-27
-  - given: 实际环境中重复提交任务或在远端写入响应丢失后重启协调服务
-  - when: 恢复并查询交付结果
-  - then: 仍关联原任务、原机器和唯一PR，不重复发布，群、界面和远端结果一致。
-- AC-28
-  - given: 真实项目的基线、权限或必需检查发生变化，或者任务授权被撤销
-  - when: 任务准备继续交付
-  - then: 按当前条件重新核验或停止，旧候选证据及旧授权不能放行，修复不重置轮次和已消耗预算。
-- AC-29
-  - given: 工厂在目标环境持续运行
-  - when: 用户查看运维与任务状态
-  - then: 能关联运行版本、机器、队列、候选、PR、实际结果、阻塞原因和下一步，待决或离线不显示为正常完成。
-- AC-30
-  - given: 候选环境执行受控故障演练
-  - when: 机器离线、执行进程中断、模型超时或平台限流
-  - then: 工作有明确归属和结果状态，恢复后不重复副作用，未受影响的可用机器仍能处理获准工作。
-- AC-31
-  - given: 多项目竞争机器且存在排队、远端等待与待决任务
-  - when: 按容量持续调度
-  - then: 实际执行不超出机器限额，等待任务不虚占执行槽位，停止接收后不启动新的工作。
-- AC-32
-  - given: 已为运行窗口确认任务量、模型费用和修复上限
-  - when: 任一上限耗尽
-  - then: 停止新增对应消耗并保留已有结果，继续消耗需要有界追加决定，不能自动重置预算。
-- AC-33
-  - given: 持久数据、日志和执行资源不断增长
-  - when: 达到预先确认的资源水位
-  - then: 用户能看到占用与原因，无法保证安全时停止新增工作，不以删除审计记录或未授权清理来维持运行。
-- AC-34
-  - given: 运行中出现故障、持续积压、预算耗尽或人工待决
-  - when: 产生告警
-  - then: 在获准界面和原群提供脱敏、可定位且有下一步的通知，重复告警受控，不向未授权私信或外部目的地发送。
-- AC-35
-  - given: 准备汇总发布证据
-  - when: 检查报告、原始产物与实际运行身份
-  - then: 缺失、篡改、过期或来自其他候选环境的证据均不能放行，模拟、短时与真实验证明确分开，候选实质变化后重新完成受影响的验证。
-- AC-36
-  - given: 候选运行于独占的4核、8GiB内存及已核实SSD环境
-  - when: 使用50个Bot、百万条未预先压缩历史、20个客户端40次读请求每秒及2个顶层工作每秒，预热五分钟并测量十五分钟
-  - then: 分页、状态及接收P95均不超过500毫秒，检索不超过1000毫秒，浏览器首屏不超过2000毫秒；工作无丢失和重复并在结束后120秒内排空。
-- AC-37
-  - given: 同一候选准备通过故障发布门禁
-  - when: 连续三次执行各至少一万条状态转换及故障序列并完成真实杀进程重启验证
-  - then: 每次均无已接收工作丢失、误报完成或重复副作用，失败轮次保留且不能计入连续通过次数。
-- AC-38
-  - given: 同一候选在确认过的完整负载与资源范围内运行
-  - when: 完成三十分钟预热后的连续二十四小时测量及每小时一次的一分钟20个顶层工作每秒突发
-  - then: 无工作丢失、重复副作用或未解释故障，半小时进程树内存P95不超过首个完整窗口的1.2倍，队列无连续三小时恶化并在结束后120秒内排空；缩时、漏采、拼接或中断不能判为通过。
-- AC-39
-  - given: 拟支持的每个真实模型与真实软件连接已确认且有有界预算
-  - when: 每个模型独立完成至少三次包含200轮对话、12次压缩及100条核对事实的完整验证，并执行软件连接的读写、审批与结果核实
-  - then: 每次关键事实召回率100%、其他事实至少95%，软件结果与真实状态一致，未测或失败的连接不能列为已支持。
-- AC-40
-  - given: 工厂候选及真实项目完成本阶段验证
-  - when: 申请限定范围发布就绪结论
-  - then: 仅在功能、浏览器、故障、迁移恢复、性能、浸泡、真实模型与软件、真实项目、审查及自动化门禁全部通过且无未关闭P0/P1时放行，记录实际运行版本与支持范围；否则列出缺项，不宣称整个产品已完全可用。
-
 ## bot-communication-contract
 
 状态：草稿
@@ -734,8 +565,44 @@ CI门禁去重与并行提速（保持现有验证范围）
 
 用户要求目标更新通知完全不展示（见 goal-update-hidden）
 
+## multi-machine-controlled-delivery
+
+多机软件工厂第三阶段：受控远端交付至 MERGED
+
+Removed in Cut 1 cleanup (2026-12-26): packages/core/src/factory/ (7 zero-row factory_* tables) overlapped with external orchestration; runtime service, routes, UI, and tests were removed.
+
+## multi-machine-controlled-development
+
+多机软件工厂第二阶段：受控开发至 READY
+
+Removed in Cut 1 cleanup (2026-12-26): packages/core/src/factory/ (7 zero-row factory_* tables) overlapped with external orchestration; runtime service, routes, UI, and tests were removed.
+
+## multi-machine-local-foundation
+
+多机软件工厂第四阶段本地软件交付
+
+Removed in Cut 1 cleanup (2026-12-26): packages/core/src/factory/ (7 zero-row factory_* tables) overlapped with external orchestration; runtime service, routes, UI, and tests were removed.
+
+## multi-machine-production-readiness
+
+多机软件工厂第四阶段：实际环境运行与限定范围发布就绪
+
+Removed in Cut 1 cleanup (2026-12-26): packages/core/src/factory/ (7 zero-row factory_* tables) overlapped with external orchestration; runtime service, routes, UI, and tests were removed.
+
+## multi-machine-readonly-pilot
+
+多机软件工厂第一阶段：只读试运行
+
+Removed in Cut 1 cleanup (2026-12-26): packages/core/src/factory/ (7 zero-row factory_* tables) overlapped with external orchestration; runtime service, routes, UI, and tests were removed.
+
 ## quiet-goal-notice
 
 Quieter goal completion notices in chat
 
 Superseded by quiet-goal-results (user-requested PR #378): pending_review no longer emits a chat notice. Original criteria preserved; terminal notice formatting and idempotency remain required by quiet-goal-results AC-5.
+
+## superbot-factory-setup
+
+Super Bot 独立配好多机软件工厂
+
+Removed in Cut 1 cleanup (2026-12-26): packages/core/src/factory/ (7 zero-row factory_* tables) overlapped with external orchestration; runtime service, routes, UI, and tests were removed.

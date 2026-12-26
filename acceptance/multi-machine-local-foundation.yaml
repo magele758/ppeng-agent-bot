@@ -1,6 +1,7 @@
 id: multi-machine-local-foundation
 title: 多机软件工厂第四阶段本地软件交付
-status: implemented
+status: retired
+retiredReason: 'Removed in Cut 1 cleanup (2026-12-26): packages/core/src/factory/ (7 zero-row factory_* tables) overlapped with external orchestration; runtime service, routes, UI, and tests were removed.'
 requirement: |
   修复一下，然后再commit和合并。
   确认按8条拆分本地交付，原40条保留为现场验收。

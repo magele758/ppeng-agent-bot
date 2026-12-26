@@ -15,7 +15,7 @@ import {
   executeOnRegisteredMachine
 } from '../dist/registered-machines/index.js';
 import { createBuiltinTools } from '../dist/tools/builtin-tools.js';
-import { FactoryService } from '../dist/factory/service.js';
+import { botPrincipalKey } from '../dist/bots/bot-identity.js';
 import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
 function fixture(t) {
@@ -56,21 +56,6 @@ function readHandlers(remote, calls) {
     async copy(input) {
       calls.push({ op: 'copy', direction: input.direction });
       return { ok: true, content: JSON.stringify({ copied: input.direction }) };
-    }
-  };
-}
-
-function rooms() {
-  return {
-    create() {
-      return { id: 'room-1', botIds: ['bot'] };
-    },
-    get() {
-      return { id: 'room-1', botIds: ['bot'] };
-    },
-    addMember() {},
-    turns() {
-      return [];
     }
   };
 }
@@ -217,8 +202,7 @@ exit 255
   assert.match(readFileSync(sshLog, 'utf8'), /SSH_CALLED/);
   assert.equal(desktopCalls, 0);
 
-  const factory = new FactoryService({ store: f.store, rooms: rooms() });
-  assert.deepEqual(factory.settings(f.principal).machines, []);
+  assert.equal(f.store.getDaemonControl('factory.settings:' + botPrincipalKey(f.principal)), undefined);
 });
 
 test('opt-in shell still requires device_shell available and does not spawn ssh [AC:registered-machine-phone-local#AC-4]', async (t) => {
@@ -380,8 +364,7 @@ test('device-local HTTP/SSE read completes from reply; default shell/copy stay r
   assert.match(after.content, /machine_disconnected/);
   assert.match(readFileSync(sshLog, 'utf8'), /SSH_CALLED/);
 
-  const factory = new FactoryService({ store: f.store, rooms: rooms() });
-  assert.deepEqual(factory.settings(f.principal).machines, []);
+  assert.equal(f.store.getDaemonControl('factory.settings:' + botPrincipalKey(f.principal)), undefined);
   session.close();
 });
 

@@ -15,7 +15,6 @@
 Bot 自动选择并完整承接原有执行能力
 
 - `packages/core/test/bot-autonomous-execution.test.js`
-- `packages/core/test/bot-autonomous-factory.test.js`
 - `packages/core/test/bot-autonomous-lifecycle.test.js`
 
 ### bot-entry-simplification
@@ -538,7 +537,6 @@ Bot 完成检查覆盖本次全部插话
 Bot 自动选择并完整承接原有执行能力
 
 - `packages/core/test/bot-autonomous-execution.test.js`
-- `packages/core/test/bot-autonomous-factory.test.js`
 - `packages/core/test/bot-autonomous-lifecycle.test.js`
 
 ### bot-concurrent-subagents
@@ -883,14 +881,6 @@ Bot 会话列表里的多 Bot 群聊
 - `packages/core/test/bot-room-wave-dispatch.test.js`
 - `packages/core/test/bot-rooms.test.js`
 - `packages/core/test/tool-exposure-tiers.test.js`
-
-### superbot-factory-setup
-
-Super Bot 独立配好多机软件工厂
-
-- `packages/core/test/factory-discover.test.js`
-- `packages/core/test/factory-tool-policy.test.js`
-- `packages/core/test/superbot-factory-setup.test.js`
 
 ## 记忆、技能与定时任务
 
@@ -1246,7 +1236,6 @@ Bot 侧栏功能分组折叠与展开
 Bot 自动选择并完整承接原有执行能力
 
 - `packages/core/test/bot-autonomous-execution.test.js`
-- `packages/core/test/bot-autonomous-factory.test.js`
 - `packages/core/test/bot-autonomous-lifecycle.test.js`
 
 ### bot-chat-header
@@ -1558,7 +1547,6 @@ Bot 名册、互发消息与权限
 Bot 自动选择并完整承接原有执行能力
 
 - `packages/core/test/bot-autonomous-execution.test.js`
-- `packages/core/test/bot-autonomous-factory.test.js`
 - `packages/core/test/bot-autonomous-lifecycle.test.js`
 
 ### bot-concurrent-subagents
@@ -3682,51 +3670,6 @@ Agent 记忆组件全面升级（FTS 原始检索、Daydream 纠错、增量 Wik
 - `apps/web-console/lib/sandbox-settings-copy.test.ts`
 - `packages/core/test/model-sandbox-isolation.test.js`
 
-### multi-machine-controlled-delivery
-
-多机软件工厂第三阶段：受控远端交付至 MERGED
-
-- `e2e/factory-delivery.spec.ts`
-- `packages/core/test/factory-delivery-process.test.js`
-- `packages/core/test/factory-delivery-publisher-regressions.test.js`
-- `packages/core/test/factory-delivery-transport.test.js`
-- `packages/core/test/factory-delivery-vertical-regressions.test.js`
-- `packages/core/test/factory-delivery-worker.test.js`
-- `packages/core/test/factory-delivery.test.js`
-- `packages/core/test/factory-development-delivery-sync.test.js`
-- `scripts/test/factory-delivery-routes.test.mjs`
-
-### multi-machine-controlled-development
-
-多机软件工厂第二阶段：受控开发至 READY
-
-- `e2e/factory-development.spec.ts`
-- `e2e/factory-http-integration.spec.ts`
-- `packages/core/test/factory-development.test.js`
-
-### multi-machine-local-foundation
-
-多机软件工厂第四阶段本地软件交付
-
-- `e2e/factory-production-http.spec.ts`
-- `scripts/test/factory-production-routes.test.mjs`
-- `scripts/test/production-evidence-files.test.mjs`
-- `scripts/test/production-real-store-backup.test.mjs`
-- `scripts/test/production-security-regressions.test.mjs`
-- `scripts/test/production-state-backup.test.mjs`
-- `scripts/test/production-state-fence.test.mjs`
-
-### multi-machine-readonly-pilot
-
-多机软件工厂第一阶段：只读试运行
-
-- `e2e/factory-http-integration.spec.ts`
-- `e2e/factory-readonly.spec.ts`
-- `packages/core/test/factory-readonly.test.js`
-- `packages/core/test/factory-trust-review.test.js`
-- `packages/core/test/factory-worker.test.js`
-- `scripts/test/factory-routes.test.mjs`
-
 ### multi-os-narrow-contract
 
 多操作系统窄合约
@@ -4369,7 +4312,6 @@ Secure Form fill-from-Vault
 - `packages/agent-loop/src/turn/kernel.test.ts`
 - `packages/core/test/approval-admission-race.test.js`
 - `packages/core/test/multiprocess-stream-fence.test.js`
-- `packages/core/test/superbot-factory-setup.test.js`
 - `packages/core/test/writer-claim.test.js`
 - `scripts/test/session-multiprocess-state-consistency.test.mjs`
 

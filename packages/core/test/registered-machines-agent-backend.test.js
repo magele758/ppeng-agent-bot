@@ -14,7 +14,7 @@ import {
   executeOnRegisteredMachine
 } from '../dist/registered-machines/index.js';
 import { createBuiltinTools } from '../dist/tools/builtin-tools.js';
-import { FactoryService } from '../dist/factory/service.js';
+import { botPrincipalKey } from '../dist/bots/bot-identity.js';
 import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 
 function mockHandlers(remoteDir) {
@@ -182,20 +182,7 @@ exit 255
   assert.match(offline.content, /machine_disconnected/);
   assert.match(readFileSync(sshLog, 'utf8'), /SSH_CALLED/);
 
-  const rooms = {
-    create() {
-      return { id: 'room-1', botIds: ['bot'] };
-    },
-    get() {
-      return { id: 'room-1', botIds: ['bot'] };
-    },
-    addMember() {},
-    turns() {
-      return [];
-    }
-  };
-  const factory = new FactoryService({ store: f.store, rooms });
-  assert.deepEqual(factory.settings(f.principal).machines, []);
+  assert.equal(f.store.getDaemonControl('factory.settings:' + botPrincipalKey(f.principal)), undefined);
 });
 
 test('bash/read_file machineId routes through desktop agent backend', async (t) => {

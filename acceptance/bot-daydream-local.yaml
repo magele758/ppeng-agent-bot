@@ -8,7 +8,7 @@ criteria:
   - id: AC-1
     given: Bot 尚未配置每日复盘
     when: 查看配置并修改开关
-    then: 默认开启且显式关闭持久保留，重新开启保留策略
+    then: 默认关闭且显式开启持久保留，关闭后保留策略
   - id: AC-2
     given: Bot 有跨会话证据
     when: 每日复盘完成并重复运行

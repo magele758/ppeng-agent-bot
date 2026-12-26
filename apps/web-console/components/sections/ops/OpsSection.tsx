@@ -8,7 +8,6 @@ import { opsTraceUrl } from '@/lib/trace-page';
 import { OpsPanel } from '../../OpsPanel';
 import { useLab } from '../../shell/LabProvider';
 import { SubTabs, useConsoleMode } from '../../ui';
-import { FactoryView } from './FactoryView';
 import { HealthView } from './HealthView';
 import './ops.css';
 
@@ -83,13 +82,13 @@ function resolveOpsPane(pane: string | null, panes: readonly OpsPane[]): OpsPane
 }
 
 function opsPaneLabel(pane: OpsPane, t: ReturnType<typeof useI18n>['t']): string {
-  if (pane === 'factory') return t('factory.title');
   if (pane === 'health') return t('shell.sub.ops.health');
   return t('shell.sub.ops.trajectory');
 }
 
 function OpsPaneContent({ pane }: { pane: OpsPane }) {
-  if (pane === 'factory') return <FactoryView />;
+  // 旧书签仍可能指向已移除的 factory 页。
+  if (pane === 'factory') return null;
   if (pane === 'health') return <HealthView />;
   return <TrajectoryView />;
 }
@@ -106,7 +105,7 @@ export function OpsWorkspace({
   const [mode] = useConsoleMode();
   const panes = visibleOpsPanes(mode);
   const sub = resolveOpsPane(pane, panes);
-  const items = panes.map((id) => ({ id, label: opsPaneLabel(id, t) }));
+  const items = panes.filter((id) => id !== 'factory').map((id) => ({ id, label: opsPaneLabel(id, t) }));
   return (
     <div className="ops-workspace" id="section-ops">
       <h2 className="ops-workspace__title">{t('shell.nav.ops')}</h2>

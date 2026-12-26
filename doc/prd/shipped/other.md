@@ -762,6 +762,20 @@ slice).
 
 而且沙箱的隔离方式，应该是都提供，让模型自己选的啊，而不是都要人去设置，这个理解成本太高了吧？
 
+## multi-os-narrow-contract
+多操作系统窄合约
+
+新增多 OS 窄合约工作流并同步过时测试/变异/浸泡/CI 文档。
+窄合约可以手动启动，每天夜间也会启动。拉取请求只有改到沙箱、工作区、存储、mini 装配或临时目录辅助时才启动。
+矩阵同时跑 macOS 15（arm64）与 Ubuntu 24.04 ARM，一边失败不取消另一边。Node 版本读仓库钉住的版本。
+两台机器都强制操作系统沙箱真的生效，并跑沙箱端到端、文件工具边界、审批矩阵、进程组回收，以及 mini 不静态依赖 Node 内置模块的检查，留下 JUnit。
+文档要写上已经核实的现行事实：变异测试已是发布必需门禁并按 11 片并行；GitHub 短时性能检查的四项 p95 都是 8000 毫秒，并注明会话泄漏浸泡；测试与 CI 说明记录沙箱执法、审批矩阵、文件边界、SSE/A2UI 金样、上游回放闸门、上下文归一化快照、手动去抖、夜间浸泡、拉取请求成对评估、多 OS 窄合约和裸 spawn 门禁。
+
+## multi-page-live-session
+多个网页同时看到流式结果和页面状态
+
+如果有多个网页同时访问，现在会网页里不更新了，这个要能支持多个网页同时显示流式结果和页面状态的更新
+
 ## multimodal-chat-flow
 对话流多模态（图片优化、音视频双轨补齐、Gemini 原生与上下文缓存管理）
 
@@ -1316,12 +1330,6 @@ Required outcomes:
 委派子任务的上下文隔离、权限收敛与重启未知态
 
 When a bot (or any agent) spawns a subagent/delegate task: the child must start without the parent's transcript (summary back only, which you likely already do — keep it), and the child must NOT be given tools that write memory, send outbound IM, create cron/routines, or ask the user to clarify. If the process restarts, an in-flight subagent must be marked unknown, not replayed as success (side effects may have happened). Add heartbeat/timeouts only if a hook already exists; do not build a new supervisor. Acceptance-first, user pre-authorized, tests first. Open a non-draft PR. Do not merge. Do not edit gateway, compression, or approval expiry.
-
-## superbot-factory-setup
-Super Bot 独立配好多机软件工厂
-
-如果我想要super bot有超级大的权限，可以把这一套都独立的完成，需要给他加哪些能力，放开哪些权限，我觉得super bot的权限可以是全能的，分多个agent先分析，然后给我结论
-那就分多个agent去完成，我想要让他能力超强
 
 ## system-context-cards
 会话摘要与 Jev 提示卡片

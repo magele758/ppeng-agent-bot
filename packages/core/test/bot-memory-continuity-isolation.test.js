@@ -300,6 +300,7 @@ async function postDream(f, authTenant, body) {
 
 test('dream runs and journals use both tenant and Bot membership [AC:bot-memory-continuity-isolation#AC-4]', async (t) => {
   const f = fixture(t);
+  f.store.setDaemonControl('memory_settings', { dreamerEnabled: true });
   const a = f.runtime.createBot({ name: 'Dream A' });
   const b = f.runtime.createBot({ name: 'Dream B' });
   const cases = [

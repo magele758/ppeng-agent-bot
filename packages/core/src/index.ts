@@ -10,7 +10,6 @@ export { resolveSessionBotGoal, goalScope } from './bots/goals/runtime-host.js';
  */
 export * from './exports/public.js';
 
-export { FactoryService } from './factory/service.js';
 export {
   createRegisteredMachinePort,
   createRegisteredMachineTools,
@@ -49,9 +48,6 @@ export type {
   DeviceLocalHandlers,
   DeviceLocalHttpSseSessionOptions
 } from './registered-machines/index.js';
-export type { FactoryMachine, FactoryTask, FactorySettings, FactoryTransport } from './factory/types.js';
-
-export type { DevelopmentPolicy, DevelopmentSpec, DevelopmentState, DevelopmentPreflight } from './factory/development-types.js';
 export { BotGoalService } from './bots/goals/service.js';
 export { goalAlias, parseGoalAliasSeq } from './bots/goals/types.js';
 export {

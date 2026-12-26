@@ -4,7 +4,6 @@ import test from 'node:test';
 import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { INTERVIEW_BOT_CONTROL_KEY } from '../dist/bots/bot-facade.js';
 import { resolveEffectiveConfig } from '../dist/config/effective-config.js';
-import { FactoryService } from '../dist/factory/service.js';
 import { createModelAdapterFromEnvOrHeuristic } from '../dist/model/provider-catalog.js';
 import { OrchestrationEngine } from '../dist/orchestrator/engine.js';
 import { DaydreamHost } from '../dist/runtime/daydream-host.js';
@@ -40,7 +39,6 @@ function tables(store, pattern) {
 
 function monitorExperimentalTicks(t) {
   return {
-    factory: t.mock.method(FactoryService.prototype, 'tick', async () => {}).mock,
     swarm: t.mock.method(SwarmExecutor.prototype, 'tick', async () => {}).mock,
     team: t.mock.method(TeamDagExecutor.prototype, 'tick', async () => {}).mock,
     orchestration: t.mock.method(OrchestrationEngine.prototype, 'tick', async () => {}).mock,
@@ -73,7 +71,7 @@ test('standard skips idle experimental schedulers and keeps Daydream cold at boo
     runtime.store.db.exec('DELETE FROM bots');
     assert.deepEqual(runtime.store.listBots({ includeHidden: true }), []);
     await runtime.runScheduler();
-    assertTicks(ticks, { factory: 0, swarm: 0, team: 0, orchestration: 0, selfHeal: 0 });
+    assertTicks(ticks, { swarm: 0, team: 0, orchestration: 0, selfHeal: 0 });
     assert.equal(daydream.callCount(), 0);
     assert.deepEqual(tables(runtime.store, 'factory_*'), []);
     assert.deepEqual(tables(runtime.store, '*daydream*'), []);
@@ -98,6 +96,10 @@ test('Daydream wakes once the built-in interview Bot has due work [AC:edition-pr
 
     t.mock.timers.tick(86_400_000);
     await runtime.runScheduler();
+    assert.equal(daydream.callCount(), 0, 'daydream stays off by default until explicitly enabled');
+
+    runtime.store.setDaemonControl('memory_settings', { dreamerEnabled: true });
+    await runtime.runScheduler();
     assert.equal(daydream.callCount(), 1);
     assert.ok(tables(runtime.store, '*daydream*').includes('bot_daydream_runs'));
   } finally {
@@ -117,7 +119,7 @@ test('standard still dispatches experiments with persisted work or explicit self
       createdAt: timestamp, updatedAt: timestamp
     });
     await runtime.runScheduler();
-    assertTicks(ticks, { factory: 0, swarm: 1, team: 0, orchestration: 0, selfHeal: 0 });
+    assertTicks(ticks, { swarm: 1, team: 0, orchestration: 0, selfHeal: 0 });
 
     store.swarm().updateRunStatus('existing-swarm', 'completed');
     store.teams().upsert({
@@ -129,17 +131,17 @@ test('standard still dispatches experiments with persisted work or explicit self
     const selfHeal = runtime.startSelfHealRun();
 
     await runtime.runScheduler();
-    assertTicks(ticks, { factory: 0, swarm: 1, team: 1, orchestration: 1, selfHeal: 1 });
+    assertTicks(ticks, { swarm: 1, team: 1, orchestration: 1, selfHeal: 1 });
 
     store.teams().updateStatus('existing-plan', 'completed');
     store.orchestrator().updateRunStatus(orchestration.id, 'completed');
     runtime.stopSelfHealRun(selfHeal.id);
     await runtime.runScheduler();
-    assertTicks(ticks, { factory: 0, swarm: 1, team: 1, orchestration: 1, selfHeal: 1 });
+    assertTicks(ticks, { swarm: 1, team: 1, orchestration: 1, selfHeal: 1 });
 
     process.env.RAW_AGENT_SELF_HEAL_AUTO_START = '1';
     await runtime.runScheduler();
-    assertTicks(ticks, { factory: 0, swarm: 1, team: 1, orchestration: 1, selfHeal: 2 });
+    assertTicks(ticks, { swarm: 1, team: 1, orchestration: 1, selfHeal: 2 });
   } finally {
     await runtime.destroy();
   }
@@ -179,11 +181,10 @@ async function assertHotActivation(t, patch, expected) {
     assert.deepEqual(resolveEffectiveConfig({ env: {}, store: runtime.store }).edition, expected);
 
     await runtime.runScheduler();
-    assert.ok(tables(runtime.store, 'factory_*').includes('factory_tasks'));
+    assert.deepEqual(tables(runtime.store, 'factory_*'), []);
+    assert.deepEqual(runtime.tools.map(({ name }) => name).filter((name) => /^(goal_)?factory_/.test(name)), []);
     const otherTicks = Number(expected.profile === 'lab');
-    assertTicks(ticks, { factory: 1, swarm: otherTicks, team: otherTicks, orchestration: otherTicks, selfHeal: otherTicks });
-    assert.ok(runtime.factory instanceof FactoryService);
-    assert.equal(runtime.factory, runtime.factory);
+    assertTicks(ticks, { swarm: otherTicks, team: otherTicks, orchestration: otherTicks, selfHeal: otherTicks });
     assert.deepEqual(runtime.store.getDaemonControl('edition_profile'), {
       profile: expected.profile, enabledModules: expected.enabledModules
     });
@@ -193,11 +194,12 @@ async function assertHotActivation(t, patch, expected) {
     assert.deepEqual(runtime.getEditionProfile(), expected);
     assert.deepEqual(resolveEffectiveConfig({ env: {}, store: runtime.store }).edition, expected);
     await runtime.runScheduler();
-    assert.equal(ticks.factory.callCount(), 2);
+    assertTicks(ticks, { swarm: 2 * otherTicks, team: 2 * otherTicks, orchestration: 2 * otherTicks, selfHeal: 2 * otherTicks });
 
     runtime.setEditionProfile({ profile: 'standard', enabledModules: [] });
+    assert.deepEqual(runtime.getEditionProfile().activeModules, []);
     await runtime.runScheduler();
-    assert.equal(ticks.factory.callCount(), 3, 'keep ticking an initialized Factory to finish existing work');
+    assert.deepEqual(tables(runtime.store, 'factory_*'), []);
   } finally {
     if (runtime.store.db.isOpen) await runtime.destroy();
   }
@@ -209,7 +211,7 @@ test('switching to Lab enables experimental schedulers immediately and survives 
   });
 });
 
-test('enabling only Factory takes effect immediately and survives restart [AC:edition-profile-standard-lab#AC-4]', (t) => {
+test('the legacy Factory module id is still saved and read back but starts nothing [AC:edition-profile-standard-lab#AC-4]', (t) => {
   const enabledModules = ['factory'];
   return assertHotActivation(t, { enabledModules }, {
     profile: 'standard', source: 'kv', enabledModules, activeModules: enabledModules
@@ -235,45 +237,15 @@ test('patching modules preserves the bootstrapped edition [AC:edition-profile-st
   }
 });
 
-test('the runtime Factory status tool can initialize Factory before a scheduler tick [AC:edition-profile-standard-lab#AC-4]', async (t) => {
+test('a goal left waiting on the removed Factory is unsupported and cannot be cancelled as external work', async (t) => {
   const runtime = new RawAgentRuntime(runtimeOptions(t));
   try {
-    runtime.setEditionProfile({ enabledModules: ['factory'] });
-    const session = runtime.createChatSession({ title: 'Factory status' });
-    const tool = runtime.tools.find(({ name }) => name === 'factory_status');
-    assert.ok(tool);
-    assert.deepEqual(tables(runtime.store, 'factory_*'), []);
-
-    const result = await tool.execute({ session }, {});
-
-    assert.equal(result.ok, true, result.content);
-    assert.deepEqual(JSON.parse(result.content), { machines: [], tasks: [] });
-    assert.ok(tables(runtime.store, 'factory_*').includes('factory_tasks'));
-  } finally {
-    await runtime.destroy();
-  }
-});
-
-test('Factory initialization can retry after its first transaction rolls back', async (t) => {
-  const runtime = new RawAgentRuntime(runtimeOptions(t));
-  try {
-    const { store } = runtime;
-    assert.deepEqual(tables(store, 'factory_*'), []);
-    const rollback = new Error('Abort first Factory operation');
-    assert.throws(() => store.transaction(() => {
-      assert.ok(runtime.factory instanceof FactoryService);
-      assert.ok(tables(store, 'factory_*').includes('factory_tasks'));
-      throw rollback;
-    }), (error) => error === rollback);
-    assert.deepEqual(tables(store, 'factory_*'), []);
-
-    const session = runtime.createChatSession({ title: 'Retry Factory status' });
-    const tool = runtime.tools.find(({ name }) => name === 'factory_status');
-    assert.ok(tool);
-    const result = await tool.execute({ session }, {});
-    assert.equal(result.ok, true, result.content);
-    assert.deepEqual(JSON.parse(result.content), { machines: [], tasks: [] });
-    assert.ok(tables(store, 'factory_*').includes('factory_tasks'));
+    const parent = runtime.createChatSession({ title: 'Legacy Factory goal' });
+    const goal = { id: 'legacy-goal', botId: 'bot', wait: { source: 'factory', correlationId: 'factory-task' } };
+    const host = runtime.goalRuntimeHost();
+    assert.deepEqual(host.inspectSpecialty(parent, goal), { status: 'unsupported', evidence: [] });
+    assert.equal(await host.cancelSpecialty(parent, goal), false);
+    assert.equal(host.capabilities(parent, { ...goal, objective: 'x', constraints: [], completionCriteria: [], evidence: [], resources: [], budgetUsd: 1, costUsd: 0 }).enabledStrategies.includes('factory'), false);
   } finally {
     await runtime.destroy();
   }

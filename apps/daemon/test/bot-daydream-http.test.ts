@@ -23,8 +23,8 @@ async function fixture() {
 test('real daydream HTTP configuration, execution and shared publication [AC:bot-daydream-http#AC-1] [AC:bot-daydream-http#AC-2] [AC:bot-daydream-http#AC-3]',async()=>{
  const f=await fixture();try{
  const a=f.runtime.createBot({name:'A'}),b=f.runtime.createBot({name:'B'}),c=f.runtime.createBot({name:'C'}),s=f.runtime.createBot({name:'Super'});
- const initial=await(await f.call(a.id,'/settings')).json();assert.equal(initial.settings.enabled,true);
- assert.equal((await f.call(a.id,'/settings',{settings:{dailyAt:'04:30'},policy:{superBotId:s.id,publishPolicy:'review',sharedBotIds:[b.id]}})).status,200);
+ const initial=await(await f.call(a.id,'/settings')).json();assert.equal(initial.settings.enabled,false);
+ assert.equal((await f.call(a.id,'/settings',{settings:{enabled:true,dailyAt:'04:30'},policy:{superBotId:s.id,publishPolicy:'review',sharedBotIds:[b.id]}})).status,200);
  assert.equal((await(await f.call(a.id,'/settings')).json()).settings.dailyAt,'04:30');
  assert.equal((await f.call(a.id,'/runs',{date:'not-a-date'})).status,400);
  assert.equal((await f.call(a.id,'/settings',{settings:{timezone:'not-a-timezone'}})).status,400);

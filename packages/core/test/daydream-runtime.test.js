@@ -37,7 +37,7 @@ function setup(t) {
   );
   const host = runtime.daydream;
   for (const bot of Object.values(bots))
-    host.local.patchSettings(bot.id, { dailyAt: "23:59", timezone: "UTC" });
+    host.local.patchSettings(bot.id, { enabled: true, dailyAt: "23:59", timezone: "UTC" });
   const superActor = host.actor(bots.super.id, true);
   host.knowledge.savePolicy(superActor, {
     superBotId: bots.super.id,
