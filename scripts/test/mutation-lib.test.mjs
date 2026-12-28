@@ -1,5 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parse } from 'yaml';
 import {
   OPERATORS,
   applyMutant,
@@ -18,7 +23,9 @@ import {
   shardMutants,
   summarizeModule,
   updateBaseline,
+  validateMergedShards,
 } from '../mutation/mutation-lib.mjs';
+import { createTempDir } from './helpers/create-temp-dir.mjs';
 
 const mutate = (src, opts) => generateMutants('f.js', src, opts);
 const results = (src, operator) =>
@@ -180,6 +187,88 @@ test('mergeModuleReports recombines shards per module', () => {
   assert.equal(merged[0].durationMs, 2);
 });
 
+const RUN_MUTATION = fileURLToPath(new URL('../mutation/run-mutation.mjs', import.meta.url));
+const config = JSON.parse(readFileSync(new URL('../mutation/mutation.config.json', import.meta.url), 'utf8'));
+const workflow = parse(readFileSync(new URL('../../.github/workflows/mutation.yml', import.meta.url), 'utf8'));
+
+/** One all-killed report per CI matrix entry, as the shard jobs upload them. */
+function matrixReports() {
+  return workflow.jobs.mutate.strategy.matrix.include.map(({ name, args }) => ({
+    name,
+    report: {
+      durationMs: 1,
+      shard: parseShard(/--shard (\S+)/.exec(args)?.[1]) ?? null,
+      modules: [{ id: /--module (\S+)/.exec(args)[1], description: 'd', durationMs: 1, results: [r(1, 'killed')] }],
+    },
+  }));
+}
+
+function mergeCli(t, entries, ...extra) {
+  const dir = createTempDir(t, 'mutation-merge-');
+  for (const { name, report } of entries) {
+    mkdirSync(join(dir, 'shards', name), { recursive: true });
+    writeFileSync(join(dir, 'shards', name, 'mutation-report.json'), JSON.stringify(report));
+  }
+  return spawnSync(process.execPath, [RUN_MUTATION, '--merge', join(dir, 'shards'), '--out', join(dir, 'out'), ...extra], {
+    encoding: 'utf8',
+    env: { ...process.env, GITHUB_STEP_SUMMARY: '' },
+  });
+}
+
+test('validateMergedShards accepts only the exact module and shard set', () => {
+  const report = (id, shard) => ({ shard: shard ? parseShard(shard) : null, modules: [{ id, results: [] }] });
+  const full = [report('a', '1/3'), report('a', '2/3'), report('a', '3/3'), report('b')];
+  const check = (reports, total) => validateMergedShards(reports, ['a', 'b'], total);
+  assert.deepEqual(check(full), []);
+  assert.deepEqual(check([...full].reverse(), 4), []);
+  assert.deepEqual(check(full.toSpliced(1, 1)), ['a: missing shard 2/3']);
+  assert.deepEqual(check(full.slice(0, 3)), ['b: no report']);
+  assert.deepEqual(check([]), ['a: no report', 'b: no report']);
+  assert.deepEqual(check([...full, report('a', '3/3')]), ['a: shard 3/3 reported 2 times']);
+  assert.deepEqual(check([...full, report('b')]), ['b: shard 1/1 reported 2 times']);
+  assert.deepEqual(check([...full, report('c')]), ['c: unexpected module']);
+  assert.ok(check([...full.slice(0, 2), report('a', '3/4'), report('b')]).includes('a: unexpected shard 3/4'));
+  // A consistently smaller matrix looks complete on its own; only the pinned total catches it.
+  const shrunk = [report('a', '1/2'), report('a', '2/2'), report('b')];
+  assert.deepEqual(check(shrunk), []);
+  assert.deepEqual(check(shrunk, 4), ['expected 4 module report(s), found 3']);
+});
+
+test('--merge fails closed when a hardline shard or a whole module is missing', (t) => {
+  const all = matrixReports();
+  const complete = mergeCli(t, all, '--expected-shards', String(all.length));
+  assert.equal(complete.status, 0, complete.stderr);
+
+  const threeOfFour = mergeCli(t, all.filter(({ name }) => name !== 'hardline-3'));
+  assert.equal(threeOfFour.status, 2);
+  assert.match(threeOfFour.stderr, /command-hardline: missing shard 3\/4/);
+
+  const noModule = mergeCli(t, all.filter(({ name }) => name !== 'bot-policy'), '--no-gate');
+  assert.equal(noModule.status, 2, '--no-gate does not excuse an incomplete set');
+  assert.match(noModule.stderr, /bot-policy: no report/);
+});
+
+test('mutation workflow pins the shard total and gates on schemata equivalence', () => {
+  const { mutate, schemata, gate } = workflow.jobs;
+  const merge = gate.steps.find((step) => step.run?.includes('--merge')).run;
+  assert.equal(Number(/--expected-shards (\d+)/.exec(merge)[1]), mutate.strategy.matrix.include.length);
+  const reports = matrixReports().map(({ report }) => report);
+  assert.deepEqual(validateMergedShards(reports, Object.keys(config.modules), mutate.strategy.matrix.include.length), []);
+
+  const upload = mutate.steps.find((step) => step.uses?.startsWith('actions/upload-artifact')).with;
+  const pattern = gate.steps.find((step) => step.uses?.startsWith('actions/download-artifact')).with.pattern;
+  assert.equal(upload['if-no-files-found'], 'error');
+  assert.ok(upload.name.startsWith(pattern.replace('*', '')));
+  const merged = gate.steps.find((step) => step.uses?.startsWith('actions/upload-artifact')).with.name;
+  assert.ok(!merged.startsWith(pattern.replace('*', '')), 'a re-run gate must not merge its own earlier report');
+
+  assert.deepEqual(gate.needs, ['mutate', 'schemata']);
+  const guard = gate.steps.find((step) => step.run === 'test "$SCHEMATA" = success');
+  assert.equal(guard.env.SCHEMATA, '${{ needs.schemata.result }}');
+  assert.ok(schemata.steps.some((step) => step.run?.endsWith('scripts/test/mutation-schemata.test.mjs')));
+  assert.ok(schemata.steps.some((step) => step.with?.name === 'acceptance-results-mutation-schemata'));
+});
+
 test('evaluateGate: ratchet against the baseline with tolerance, floor for new modules', () => {
   const mods = [
     { id: 'held', score: 79 },
@@ -255,9 +344,7 @@ test('renderMarkdown marks failing modules and lists undetected mutants with esc
   assert.doesNotMatch(md, /ok: \d+ undetected/);
 });
 
-test('model error mutation targets the implementation behind the core re-export', async () => {
-  const { readFileSync } = await import('node:fs');
-  const config = JSON.parse(readFileSync(new URL('../mutation/mutation.config.json', import.meta.url), 'utf8'));
+test('model error mutation targets the implementation behind the core re-export', () => {
   const files = config.modules['model-error-class'].mutate;
   assert.deepEqual(files, ['packages/agent-loop/dist/model/error-class.js']);
   for (const file of files) assert.ok(generateMutants(file, readFileSync(file, 'utf8')).length > 0);
