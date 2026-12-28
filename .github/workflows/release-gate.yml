@@ -475,8 +475,6 @@ jobs:
         run: node scripts/ci/release-results.mjs "$RESULTS"
   browser:
     name: HTTP regression
-    needs:
-      - sdk
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -492,11 +490,6 @@ jobs:
           cache: pnpm
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
-      - name: Download pre-built workspace dist
-        uses: actions/download-artifact@v4
-        with:
-          name: workspace-dist
-          path: .
       - name: Cache Next.js
         uses: actions/cache@v4
         with:
@@ -504,7 +497,7 @@ jobs:
           key: nextjs-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('apps/web-console/**') }}
           restore-keys: nextjs-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-
       - name: TypeScript build
-        run: pnpm run build:web-console
+        run: pnpm run build
       - name: Check Lab performance
         uses: ./.github/actions/lab-performance
       - name: Allow precheck network namespaces

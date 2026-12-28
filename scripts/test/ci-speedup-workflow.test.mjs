@@ -46,7 +46,7 @@ test('all verification layers retain required results without cancelled-run alwa
 });
 
 test('missing formal-verify blocks the release gate [AC:ci-gate-tier2-10x#AC-2]', () => {
-  const green = Object.fromEntries(['tests', 'unit', 'formal', 'sdk', 'crap', 'browser', 'acceptance', 'mutation', 'secrets-gate', 'soak-performance'].map((name) => [name, { result: 'success' }]));
+  const green = Object.fromEntries(['tests', 'unit', 'formal', 'sdk', 'crap', 'browser', 'acceptance', 'mutation', 'e2e-mocked', 'e2e-real', 'secrets-gate', 'soak-performance'].map((name) => [name, { result: 'success' }]));
   assert.ok(releaseFailures(green).includes('formal-verify'));
   assert.deepEqual(releaseFailures({ ...green, 'formal-verify': { result: 'success' } }), []);
   assert.ok(releaseFailures({ ...green, 'formal-verify': { result: 'failure' } }).includes('formal-verify'));
