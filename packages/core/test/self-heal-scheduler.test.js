@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { SqliteStateStore } from '../dist/storage.js';
 import { normalizeSelfHealPolicy } from '../dist/self-heal/self-heal-policy.js';
 import { SelfHealScheduler, taskStatusForSelfHealRun } from '../dist/self-heal/self-heal-scheduler.js';
@@ -25,7 +27,7 @@ function makeScheduler(store, overrides = {}) {
   ensureAgent(store);
   const ctx = {
     store,
-    repoRoot: '/tmp/fake-repo',
+    repoRoot: overrides.repoRoot ?? '/tmp/fake-repo',
     createTaskSession: overrides.createTaskSession ?? (() => {
       const task = store.createTask({ title: 'heal', description: 'test' });
       const session = store.createSession({ title: 'heal', mode: 'agentic', agentId: AGENT_ID, taskId: task.id });
@@ -33,6 +35,7 @@ function makeScheduler(store, overrides = {}) {
     }),
     runSession: overrides.runSession ?? (async () => {}),
     bindWorkspaceForTask: overrides.bindWorkspaceForTask ?? (async () => '/tmp/ws'),
+    ...(overrides.buildWorkspace ? { buildWorkspace: overrides.buildWorkspace } : {}),
   };
   return new SelfHealScheduler(ctx);
 }
@@ -862,4 +865,349 @@ test('a user-cancelled task is not overwritten by a later terminal run status', 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// ── merging against real git repos and worktrees ──
+
+const AC2 = '[AC:rsibench-self-heal-inheritance#AC-2]';
+const AC3 = '[AC:rsibench-self-heal-inheritance#AC-3]';
+const BRANCH = 'wt/fix';
+
+function isolateEnv(t) {
+  const managed = (key) => key.startsWith('GIT_') || key.startsWith('RAW_AGENT_SELF_HEAL_');
+  const clear = () => {
+    for (const key of Object.keys(process.env)) if (managed(key)) delete process.env[key];
+  };
+  const saved = Object.fromEntries(Object.entries(process.env).filter(([key]) => managed(key)));
+  clear();
+  process.env.GIT_CONFIG_GLOBAL = devNull;
+  process.env.GIT_CONFIG_NOSYSTEM = '1';
+  t.after(() => {
+    clear();
+    Object.assign(process.env, saved);
+  });
+}
+
+function git(cwd, ...args) {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+}
+
+const head = (cwd, ref = 'HEAD') => git(cwd, 'rev-parse', ref);
+const status = (cwd) => git(cwd, 'status', '--porcelain');
+const readValue = (dir) => readFileSync(join(dir, 'value.txt'), 'utf8');
+const writeValue = (dir, value) => writeFileSync(join(dir, 'value.txt'), value);
+
+function commitAll(cwd, message) {
+  git(cwd, 'add', '-A');
+  git(cwd, 'commit', '-m', message);
+  return head(cwd);
+}
+
+/** Main repo plus a `wt/fix` worktree; its test:unit fails while value.txt says "broken". */
+function makeMergeFixture(t, { policy = {}, value = 'broken\n', files = {}, runStatus = 'merging', buildWorkspace } = {}) {
+  isolateEnv(t);
+  const root = createTempDir(t, 'sh-merge');
+  const [repo, wt, hooks] = ['main', 'wt', 'hooks'].map((name) => join(root, name));
+  for (const dir of [hooks, join(repo, 'scripts')]) mkdirSync(dir, { recursive: true });
+  git(repo, 'init', '-b', 'main');
+  for (const [key, val] of [
+    ['user.name', 'Self Heal Test'],
+    ['user.email', 'self-heal@example.com'],
+    ['commit.gpgsign', 'false'],
+    ['core.hooksPath', hooks],
+  ]) git(repo, 'config', key, val);
+  const tracked = {
+    '.gitignore': 'node_modules/\ndist/\n',
+    'package.json': JSON.stringify({ name: 'fake', private: true, scripts: { 'test:unit': 'node check.mjs' } }),
+    'check.mjs': "import { readFileSync } from 'node:fs';\nprocess.exit(readFileSync('value.txt', 'utf8') === 'broken\\n' ? 1 : 0);\n",
+    'notes.txt': 'notes\n',
+    'value.txt': value,
+    ...files,
+  };
+  for (const [name, content] of Object.entries(tracked)) writeFileSync(join(repo, name), content);
+  const beforeHead = commitAll(repo, 'base');
+  git(repo, 'worktree', 'add', '-b', BRANCH, wt);
+
+  const store = new SqliteStateStore(join(root, 'state.db'));
+  t.after(() => store.db.close());
+  const { task, session } = seedTaskSession(store);
+  store.updateSession(session.id, { status: 'idle' });
+  const workspace = store.createWorkspace({
+    id: 'ws_fix',
+    taskId: task.id,
+    name: 'fix',
+    mode: 'git-worktree',
+    sourcePath: repo,
+    rootPath: wt,
+    status: 'active',
+    createdAt: new Date().toISOString(),
+  });
+  store.updateTask(task.id, { status: 'in_progress', workspaceId: workspace.id });
+
+  const fx = { repo, wt, hooks, beforeHead, store, builds: 0 };
+  const sched = makeScheduler(store, {
+    repoRoot: repo,
+    bindWorkspaceForTask: async (taskId) => (taskId === task.id ? wt : undefined),
+    buildWorkspace: buildWorkspace === null ? undefined : async (repoRoot) => {
+      fx.builds += 1;
+      return buildWorkspace ? buildWorkspace(repoRoot, fx) : { ok: true, output: '' };
+    },
+  });
+  const { id } = sched.startRun({ testPreset: 'unit', autoMerge: true, autoRestartDaemon: false, ...policy });
+  store.updateSelfHealRun(id, { status: runStatus, taskId: task.id, sessionId: session.id, worktreeBranch: BRANCH });
+
+  return Object.assign(fx, {
+    sched,
+    runId: id,
+    run: () => store.getSelfHealRun(id),
+    kinds: () => store.listSelfHealEvents(id).map((event) => event.kind),
+    restartRequest: () => store.getDaemonControl('restart_request'),
+    /** Ticks until the run leaves the test/merge phases; returns the statuses seen. */
+    settle: async () => {
+      const seen = [];
+      for (let i = 0; i < 6; i++) {
+        await sched.processRuns();
+        seen.push(store.getSelfHealRun(id).status);
+        if (!['running_tests', 'tests_passed', 'merging'].includes(seen.at(-1))) break;
+      }
+      return seen;
+    },
+  });
+}
+
+function assertBlockedUntouched(fx, reason) {
+  const run = fx.run();
+  assert.equal(run.status, 'blocked', run.blockReason);
+  assert.match(run.blockReason, reason);
+  assert.equal(head(fx.repo, 'main'), fx.beforeHead);
+  assert.equal(run.mergeCommitSha, undefined);
+  assert.equal(fx.restartRequest(), undefined);
+  assert.equal(fx.builds, 0);
+}
+
+function assertMerged(fx) {
+  const run = fx.run();
+  assert.notEqual(run.mergeCommitSha, fx.beforeHead);
+  assert.equal(run.mergeCommitSha, head(fx.repo, 'main'));
+  assert.equal(readValue(fx.repo), 'fixed\n');
+}
+
+test(`${AC2} an uncommitted fix that passes the tests is committed and merged into main`, async (t) => {
+  const fx = makeMergeFixture(t, { runStatus: 'running_tests' });
+  writeValue(fx.wt, 'fixed\n');
+  writeFileSync(join(fx.wt, 'added.txt'), 'new file\n');
+
+  const seen = await fx.settle();
+  assert.ok(seen.includes('merging'), seen.join(' → '));
+  assert.equal(fx.run().status, 'completed', fx.run().blockReason);
+  assertMerged(fx);
+  assert.equal(readFileSync(join(fx.repo, 'added.txt'), 'utf8'), 'new file\n');
+  assert.equal(status(fx.repo), '');
+  assert.equal(status(fx.wt), '');
+  assert.equal(git(fx.repo, 'show', `${BRANCH}:value.txt`), 'fixed');
+  assert.ok(fx.kinds().includes('worktree_committed'));
+  assert.equal(fx.builds, 0, 'autoRestartDaemon off must not build');
+  assert.equal(fx.restartRequest(), undefined);
+});
+
+test(`${AC2} passing tests without any change block the run instead of completing it`, async (t) => {
+  const fx = makeMergeFixture(t, { runStatus: 'running_tests', value: 'ok\n', policy: { autoRestartDaemon: true } });
+  const seen = await fx.settle();
+  assert.ok(seen.includes('merging'), seen.join(' → '));
+  assertBlockedUntouched(fx, /no new commit produced/);
+  assert.equal(head(fx.repo, BRANCH), fx.beforeHead);
+  assert.ok(!fx.kinds().includes('worktree_committed'));
+});
+
+test('merging: a fix the agent already committed merges without an extra commit', async (t) => {
+  const fx = makeMergeFixture(t);
+  writeValue(fx.wt, 'fixed\n');
+  const fixCommit = commitAll(fx.wt, 'agent fix');
+  await fx.settle();
+  assert.equal(fx.run().status, 'completed', fx.run().blockReason);
+  assertMerged(fx);
+  assert.equal(head(fx.repo, BRANCH), fixCommit);
+  assert.ok(!fx.kinds().includes('worktree_committed'));
+});
+
+test('merging: a failing pre-commit hook blocks with the git output and leaves main alone', async (t) => {
+  const fx = makeMergeFixture(t, { policy: { autoRestartDaemon: true } });
+  writeFileSync(join(fx.hooks, 'pre-commit'), '#!/bin/sh\necho "hook-says-no: lint failed" >&2\nexit 1\n', { mode: 0o755 });
+  writeValue(fx.wt, 'fixed\n');
+  await fx.settle();
+  assertBlockedUntouched(fx, /hook-says-no: lint failed/);
+  assert.equal(head(fx.repo, BRANCH), fx.beforeHead);
+  assert.equal(readValue(fx.wt), 'fixed\n');
+  assert.equal(readValue(fx.repo), 'broken\n');
+  assert.equal(status(fx.repo), '');
+});
+
+test('merging: a worktree switched to another branch blocks and commits nothing', async (t) => {
+  const fx = makeMergeFixture(t, { policy: { autoRestartDaemon: true } });
+  git(fx.wt, 'checkout', '-b', 'wt/other');
+  writeValue(fx.wt, 'fixed\n');
+  await fx.settle();
+  assertBlockedUntouched(fx, /wt\/other|branch/);
+  assert.equal(head(fx.repo, BRANCH), fx.beforeHead);
+  assert.equal(head(fx.repo, 'wt/other'), fx.beforeHead);
+  assert.notEqual(status(fx.wt), '');
+});
+
+test('merging: new commits are judged against policy.targetBranch, not the checked-out branch', async (t) => {
+  const fx = makeMergeFixture(t, { policy: { targetBranch: 'main' } });
+  writeValue(fx.wt, 'fixed\n');
+  commitAll(fx.wt, 'agent fix');
+  git(fx.repo, 'checkout', '-b', 'dev');
+  git(fx.repo, 'merge', '--no-edit', BRANCH);
+  await fx.settle();
+  assert.equal(fx.run().status, 'completed', fx.run().blockReason);
+  assertMerged(fx);
+});
+
+test('merging: a target branch that already has the fix blocks even when HEAD lacks it', async (t) => {
+  const fx = makeMergeFixture(t, { policy: { targetBranch: 'release' } });
+  writeValue(fx.wt, 'fixed\n');
+  const fixCommit = commitAll(fx.wt, 'agent fix');
+  git(fx.repo, 'branch', 'release', BRANCH);
+  await fx.settle();
+  assertBlockedUntouched(fx, /no new commit produced/);
+  assert.equal(head(fx.repo, 'release'), fixCommit);
+});
+
+test('merging: a dirty main repo blocks and keeps its changes', async (t) => {
+  const fx = makeMergeFixture(t, { policy: { autoRestartDaemon: true } });
+  writeValue(fx.wt, 'fixed\n');
+  writeFileSync(join(fx.repo, 'notes.txt'), 'my edit\n');
+  await fx.settle();
+  assertBlockedUntouched(fx, /uncommitted changes/);
+  assert.equal(readFileSync(join(fx.repo, 'notes.txt'), 'utf8'), 'my edit\n');
+});
+
+for (const hasFix of [true, false]) {
+  test(`merging: AUTO_STASH_MAIN=1 restores main's changes after ${hasFix ? 'a merge' : 'a run with nothing to merge'}`, async (t) => {
+    const fx = makeMergeFixture(t);
+    process.env.RAW_AGENT_SELF_HEAL_AUTO_STASH_MAIN = '1';
+    if (hasFix) writeValue(fx.wt, 'fixed\n');
+    writeFileSync(join(fx.repo, 'notes.txt'), 'my edit\n');
+    writeFileSync(join(fx.repo, 'scratch.txt'), 'untracked\n');
+    await fx.settle();
+    if (hasFix) {
+      assert.equal(fx.run().status, 'completed', fx.run().blockReason);
+      assertMerged(fx);
+    } else {
+      assertBlockedUntouched(fx, /no new commit produced/);
+    }
+    assert.equal(readFileSync(join(fx.repo, 'notes.txt'), 'utf8'), 'my edit\n');
+    assert.equal(readFileSync(join(fx.repo, 'scratch.txt'), 'utf8'), 'untracked\n');
+    assert.equal(git(fx.repo, 'stash', 'list'), '');
+  });
+}
+
+test(`${AC3} the main repo is built after the merge and before the restart request`, async (t) => {
+  let atBuild;
+  const fx = makeMergeFixture(t, {
+    policy: { autoRestartDaemon: true },
+    buildWorkspace: async (repoRoot, { repo, restartRequest }) => {
+      atBuild = { repoRoot, head: head(repo), value: readValue(repo), restart: restartRequest() };
+      return { ok: true, output: 'built' };
+    },
+  });
+  writeValue(fx.wt, 'fixed\n');
+  await fx.settle();
+
+  assert.equal(fx.builds, 1);
+  assert.equal(atBuild.repoRoot, fx.repo);
+  assert.notEqual(atBuild.head, fx.beforeHead);
+  assert.equal(atBuild.value, 'fixed\n');
+  assert.equal(atBuild.restart, undefined);
+  assert.equal(fx.run().status, 'restart_pending', fx.run().blockReason);
+  assert.equal(fx.restartRequest().runId, fx.runId);
+  assert.ok(fx.kinds().includes('build_pass'));
+  assertMerged(fx);
+});
+
+for (const [label, buildWorkspace] of [
+  ['a failed build', async () => ({ ok: false, output: 'TS2349: type error' })],
+  ['a build that throws', async () => { throw new Error('TS2349: type error'); }],
+]) {
+  test(`${AC3} ${label} blocks the run and sends no restart request`, async (t) => {
+    const fx = makeMergeFixture(t, { policy: { autoRestartDaemon: true }, buildWorkspace });
+    writeValue(fx.wt, 'fixed\n');
+    await fx.settle();
+    assert.equal(fx.builds, 1);
+    assert.equal(fx.run().status, 'blocked');
+    assert.match(fx.run().blockReason, /TS2349: type error/);
+    assert.equal(fx.restartRequest(), undefined);
+    assert.ok(fx.kinds().includes('build_fail'));
+    assert.ok(!fx.kinds().includes('build_pass'));
+    assertMerged(fx);
+  });
+}
+
+test(`${AC3} resuming after a failed build retries the build although nothing is left to merge`, async (t) => {
+  const fx = makeMergeFixture(t, {
+    runStatus: 'running_tests',
+    policy: { autoRestartDaemon: true },
+    buildWorkspace: async (_root, { builds }) => (builds === 1 ? { ok: false, output: 'TS2349: type error' } : { ok: true, output: '' }),
+  });
+  writeValue(fx.wt, 'fixed\n');
+  await fx.settle();
+  assert.equal(fx.run().status, 'blocked');
+  const merged = fx.run().mergeCommitSha;
+  assertMerged(fx);
+
+  fx.sched.resumeRun(fx.runId);
+  const seen = await fx.settle();
+  assert.ok(seen.includes('merging'), seen.join(' → '));
+  assert.equal(fx.run().status, 'restart_pending', fx.run().blockReason);
+  assert.equal(fx.builds, 2);
+  assert.equal(fx.run().mergeCommitSha, merged);
+  assert.equal(head(fx.repo), merged);
+  assert.equal(fx.restartRequest().runId, fx.runId);
+});
+
+for (const ok of [true, false]) {
+  test(`${AC3} a run stopped while the build is running stays stopped when the build ${ok ? 'passes' : 'fails'}`, async (t) => {
+    const fx = makeMergeFixture(t, {
+      policy: { autoRestartDaemon: true },
+      buildWorkspace: async (_root, { sched, runId }) => {
+        sched.stopRun(runId);
+        return { ok, output: 'TS2349: type error' };
+      },
+    });
+    writeValue(fx.wt, 'fixed\n');
+    await fx.settle();
+    assert.equal(fx.builds, 1);
+    assert.equal(fx.run().status, 'stopped');
+    assert.equal(fx.run().stopped, true);
+    assert.equal(fx.restartRequest(), undefined);
+    assertMerged(fx);
+  });
+}
+
+test('merging: without a buildWorkspace override a repo lacking the build script goes on to restart', async (t) => {
+  const fx = makeMergeFixture(t, { policy: { autoRestartDaemon: true }, buildWorkspace: null });
+  writeValue(fx.wt, 'fixed\n');
+  await fx.settle();
+  assert.equal(fx.run().status, 'restart_pending', fx.run().blockReason);
+  assert.equal(fx.restartRequest().runId, fx.runId);
+  assertMerged(fx);
+});
+
+test('merging: the default build runs scripts/build-workspace.mjs in the main repo', async (t) => {
+  const fx = makeMergeFixture(t, {
+    policy: { autoRestartDaemon: true },
+    buildWorkspace: null,
+    files: {
+      'scripts/build-workspace.mjs':
+        "import { mkdirSync } from 'node:fs';\nmkdirSync('dist');\nconsole.error('TS2349: type error');\nprocess.exit(2);\n",
+    },
+  });
+  writeValue(fx.wt, 'fixed\n');
+  await fx.settle();
+  assert.equal(fx.run().status, 'blocked');
+  assert.match(fx.run().blockReason, /TS2349: type error/);
+  assert.equal(fx.restartRequest(), undefined);
+  assert.equal(existsSync(join(fx.repo, 'dist')), true);
+  assert.equal(existsSync(join(fx.wt, 'dist')), false);
 });

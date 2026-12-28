@@ -11,6 +11,8 @@ import { BotGoalService } from '../bots/goals/service.js';
 import { errorMessage } from '../errors.js';
 import {
   gitCheckoutBranch,
+  gitCommitWorktree,
+  gitCountNewCommits,
   gitMergeAbort,
   gitMergeBranch,
   gitPushBranch,
@@ -19,6 +21,7 @@ import {
   gitStashPop,
   gitStashPush,
   gitWorktreeClean,
+  runSelfHealBuild,
   runSelfHealNpmTest,
 } from './self-heal-executors.js';
 import { normalizeSelfHealPolicy, npmScriptForSelfHealPolicy } from './self-heal-policy.js';
@@ -92,6 +95,8 @@ export interface SelfHealContext {
   runSession: (sessionId: string) => Promise<void>;
   /** Binds a workspace to a task, returns workspace root. */
   bindWorkspaceForTask: (taskId: string) => Promise<string | undefined>;
+  /** Rebuilds the merged main repo before a daemon restart. Default: `runSelfHealBuild`. */
+  buildWorkspace?: (repoRoot: string) => Promise<{ ok: boolean; output: string; skipped?: boolean }>;
   /** Parent trace row so a goal-owned heal session can be opened from the parent trajectory. */
   emitTrace?: (sessionId: string, event: { kind: 'child_session'; payload: Record<string, unknown> }) => void;
 }
@@ -340,7 +345,7 @@ export class SelfHealScheduler {
           : 'running or scheduling whitelist tests in worktree';
       case 'fixing':
         return sess?.status === 'running' ? 'waiting: fix wave — self-healer model still working' : 'fix phase (scheduling)';
-      case 'merging': return 'merging worktree branch into main (may stash)';
+      case 'merging': return 'merging worktree branch into main (may stash), then rebuilding before restart';
       case 'restart_pending': return 'merge done — supervisor must restart daemon (restart-request pending)';
       case 'tests_passed': return 'finishing (merge/restart bookkeeping)';
       default: return run.status;
@@ -401,7 +406,7 @@ export class SelfHealScheduler {
       return;
     }
     if (r.status === 'merging') {
-      await this.advanceMerging(r, policy);
+      await this.advanceMerging(r, policy, taskId);
       return;
     }
   }
@@ -548,99 +553,190 @@ export class SelfHealScheduler {
     this.ctx.store.appendSelfHealEvent({ runId: r.id, kind: 'fix_wave_done', payload: { iteration: r.fixIteration + 1 } });
   }
 
-  private async advanceMerging(r: SelfHealRunRecord, policy: SelfHealPolicy): Promise<void> {
-    const fresh = this.ctx.store.getSelfHealRun(r.id) as SelfHealRunRecord;
-    const wtBranch = fresh.worktreeBranch;
+  private blockRun(id: string, blockReason: string): void {
+    this.logRun(id, `blocked: ${blockReason.split('\n')[0]?.slice(0, 160)}`);
+    this.ctx.store.updateSelfHealRun(id, { status: 'blocked', blockReason });
+  }
+
+  private async advanceMerging(r: SelfHealRunRecord, policy: SelfHealPolicy, taskId: string): Promise<void> {
+    const wtBranch = r.worktreeBranch;
     if (!wtBranch) {
-      this.logRun(r.id, 'blocked: unknown worktree branch');
-      this.ctx.store.updateSelfHealRun(r.id, { status: 'blocked', blockReason: 'unknown worktree branch' });
+      this.blockRun(r.id, 'unknown worktree branch');
       return;
     }
 
-    this.logRun(r.id, `merging ${wtBranch} into main at ${this.ctx.repoRoot} …`);
-    const autoStashMain = ['1', 'true', 'yes'].includes(
-      String(process.env.RAW_AGENT_SELF_HEAL_AUTO_STASH_MAIN ?? '').toLowerCase(),
-    );
-    let stashedForMerge = false;
-    let mainClean = await gitWorktreeClean(this.ctx.repoRoot);
-    if (!mainClean && autoStashMain) {
-      const stash = await gitStashPush(this.ctx.repoRoot, `self-heal merge ${r.id}`);
-      if (stash.ok) {
-        stashedForMerge = true;
-        this.ctx.store.appendSelfHealEvent({ runId: r.id, kind: 'main_stashed', payload: { snippet: stash.output.slice(0, 500) } });
-        mainClean = await gitWorktreeClean(this.ctx.repoRoot);
-      }
-    }
-    if (!mainClean) {
-      this.logRun(r.id, 'blocked: main repo dirty (enable RAW_AGENT_SELF_HEAL_AUTO_STASH_MAIN=1 or stash/commit)');
-      this.ctx.store.updateSelfHealRun(r.id, {
-        status: 'blocked',
-        blockReason: autoStashMain
-          ? 'main repo has uncommitted changes and git stash push failed or left a dirty tree; commit/stash manually or fix git stash'
-          : 'main repo has uncommitted changes; refusing to merge (set RAW_AGENT_SELF_HEAL_AUTO_STASH_MAIN=1 to auto-stash, or commit/stash manually)',
-      });
+    if (!(await this.commitWorktreeFix(r, wtBranch, taskId))) return;
+    if (!this.canAdvanceRun(r.id)) return;
+
+    // An unresolved ref (undefined) falls through: checkout/merge then report git's own error.
+    const newCommits = await gitCountNewCommits(this.ctx.repoRoot, policy.targetBranch ?? 'HEAD', wtBranch);
+    // A resumed run whose merge already landed has nothing left to merge, but still owes the later steps.
+    if (newCommits === 0 && !r.mergeCommitSha) {
+      this.blockNoNewCommit(r.id, wtBranch);
       return;
     }
+
+    const sha = await this.mergeIntoMain(r, policy, wtBranch);
+    if (!sha) return;
+    this.logRun(r.id, `merge OK @ ${sha.slice(0, 12)}`);
+
+    if (policy.autoRestartDaemon && !(await this.rebuildMergedRepo(r.id))) return;
+    if (!(await this.pushMergedBranch(r.id, policy))) return;
+    if (!this.canAdvanceRun(r.id)) return;
+    this.finishMerge(r.id, policy, sha);
+  }
+
+  private blockNoNewCommit(id: string, wtBranch: string): void {
+    this.blockRun(id, `no new commit produced: ${wtBranch} has nothing to merge into the main repo`);
+  }
+
+  /** The healer edits files without committing, so its fix has to be committed before the branch can carry it. */
+  private async commitWorktreeFix(r: SelfHealRunRecord, wtBranch: string, taskId: string): Promise<boolean> {
+    const wsRoot = await this.ctx.bindWorkspaceForTask(taskId);
+    if (!wsRoot) {
+      this.blockRun(r.id, 'no workspace root');
+      return false;
+    }
+    const current = await gitResolveBranch(wsRoot);
+    if (current !== wtBranch) {
+      this.blockRun(r.id, `worktree is on ${current ?? 'an unknown branch'}, expected ${wtBranch}; refusing to commit or merge`);
+      return false;
+    }
+    const commit = await gitCommitWorktree(wsRoot, `fix(self-heal): ${r.id}`);
+    if (!commit.ok) {
+      this.blockRun(r.id, `could not commit the worktree changes: ${commit.output.slice(-4000)}`);
+      return false;
+    }
+    if (commit.committed) {
+      this.logRun(r.id, `committed pending worktree changes on ${wtBranch}`);
+      this.ctx.store.appendSelfHealEvent({
+        runId: r.id,
+        kind: 'worktree_committed',
+        payload: { branch: wtBranch, snippet: commit.output.slice(0, 500) },
+      });
+    }
+    return true;
+  }
+
+  /** Merges `wtBranch` into the main repo. Returns the merge sha, or undefined once the run is blocked. */
+  private async mergeIntoMain(r: SelfHealRunRecord, policy: SelfHealPolicy, wtBranch: string): Promise<string | undefined> {
+    this.logRun(r.id, `merging ${wtBranch} into main at ${this.ctx.repoRoot} …`);
+    const stash = await this.ensureMainClean(r.id);
+    if (!stash) return undefined;
 
     if (policy.targetBranch) {
       const co = await gitCheckoutBranch(this.ctx.repoRoot, policy.targetBranch);
       if (!co.ok) {
-        if (stashedForMerge) await gitStashPop(this.ctx.repoRoot);
-        this.ctx.store.updateSelfHealRun(r.id, { status: 'blocked', blockReason: `git checkout failed: ${co.output.slice(0, 2000)}` });
-        return;
+        if (stash.stashed) await gitStashPop(this.ctx.repoRoot);
+        this.blockRun(r.id, `git checkout failed: ${co.output.slice(0, 2000)}`);
+        return undefined;
       }
     }
 
+    // Read after the checkout: switching branches moves HEAD too and would look like a merge.
+    const beforeHead = await gitRevParseHead(this.ctx.repoRoot);
     const mergeResult = await gitMergeBranch(this.ctx.repoRoot, wtBranch);
     if (!mergeResult.ok) {
-      this.logRun(r.id, `merge failed (blocked): ${mergeResult.output.split('\n')[0]?.slice(0, 120) ?? 'see blockReason'}`);
-      if (stashedForMerge) {
-        await gitMergeAbort(this.ctx.repoRoot);
-        const pop = await gitStashPop(this.ctx.repoRoot);
-        if (!pop.ok) {
-          this.ctx.store.appendSelfHealEvent({ runId: r.id, kind: 'stash_pop_after_merge_abort', payload: { output: pop.output.slice(0, 2000) } });
-        }
-      }
-      this.ctx.store.updateSelfHealRun(r.id, { status: 'blocked', blockReason: `merge failed: ${mergeResult.output.slice(0, 4000)}` });
+      if (stash.stashed) await this.abortMergeAndRestoreStash(r.id);
+      this.blockRun(r.id, `merge failed: ${mergeResult.output.slice(0, 4000)}`);
+      return undefined;
+    }
+    const afterHead = await gitRevParseHead(this.ctx.repoRoot);
+    const sha = afterHead !== beforeHead ? afterHead : r.mergeCommitSha;
+    // Recorded now so a resumed run knows its merge landed even if a later step fails.
+    if (sha) this.ctx.store.updateSelfHealRun(r.id, { mergeCommitSha: sha });
+
+    if (stash.stashed && !(await this.restoreMainStash(r.id))) return undefined;
+    if (!sha) this.blockNoNewCommit(r.id, wtBranch);
+    return sha;
+  }
+
+  /** Undefined once the run is blocked on a dirty main repo. */
+  private async ensureMainClean(id: string): Promise<{ stashed: boolean } | undefined> {
+    if (await gitWorktreeClean(this.ctx.repoRoot)) return { stashed: false };
+    const autoStashMain = ['1', 'true', 'yes'].includes(
+      String(process.env.RAW_AGENT_SELF_HEAL_AUTO_STASH_MAIN ?? '').toLowerCase(),
+    );
+    if (!autoStashMain) {
+      this.blockRun(
+        id,
+        'main repo has uncommitted changes; refusing to merge (set RAW_AGENT_SELF_HEAL_AUTO_STASH_MAIN=1 to auto-stash, or commit/stash manually)',
+      );
+      return undefined;
+    }
+    const stash = await gitStashPush(this.ctx.repoRoot, `self-heal merge ${id}`);
+    if (stash.ok) {
+      this.ctx.store.appendSelfHealEvent({ runId: id, kind: 'main_stashed', payload: { snippet: stash.output.slice(0, 500) } });
+      if (await gitWorktreeClean(this.ctx.repoRoot)) return { stashed: true };
+    }
+    this.blockRun(
+      id,
+      'main repo has uncommitted changes and git stash push failed or left a dirty tree; commit/stash manually or fix git stash',
+    );
+    return undefined;
+  }
+
+  private async abortMergeAndRestoreStash(id: string): Promise<void> {
+    await gitMergeAbort(this.ctx.repoRoot);
+    const pop = await gitStashPop(this.ctx.repoRoot);
+    if (!pop.ok) {
+      this.ctx.store.appendSelfHealEvent({ runId: id, kind: 'stash_pop_after_merge_abort', payload: { output: pop.output.slice(0, 2000) } });
+    }
+  }
+
+  private async restoreMainStash(id: string): Promise<boolean> {
+    const pop = await gitStashPop(this.ctx.repoRoot);
+    if (!pop.ok) {
+      this.blockRun(id, `merge succeeded but git stash pop failed; fix conflicts then: git stash pop — ${pop.output.slice(0, 2000)}`);
+      return false;
+    }
+    this.ctx.store.appendSelfHealEvent({ runId: id, kind: 'main_stash_popped', payload: {} });
+    return true;
+  }
+
+  /** `dist/` is gitignored, so a merge alone leaves the restarted daemon on the old code. */
+  private async rebuildMergedRepo(id: string): Promise<boolean> {
+    this.logRun(id, 'rebuilding the merged repo before restart …');
+    const build = await (this.ctx.buildWorkspace ?? runSelfHealBuild)(this.ctx.repoRoot).catch((error: unknown) => ({
+      ok: false,
+      skipped: false,
+      output: errorMessage(error),
+    }));
+    this.ctx.store.appendSelfHealEvent({
+      runId: id,
+      kind: build.ok ? 'build_pass' : 'build_fail',
+      payload: { ok: build.ok, skipped: build.skipped ?? false, snippet: build.output.slice(-2000) },
+    });
+    if (!this.canAdvanceRun(id)) return false;
+    if (!build.ok) this.blockRun(id, `build failed after merge; daemon not restarted: ${build.output.slice(-4000)}`);
+    return build.ok;
+  }
+
+  private async pushMergedBranch(id: string, policy: SelfHealPolicy): Promise<boolean> {
+    const pushEnabled = ['1', 'true', 'yes'].includes(String(process.env.RAW_AGENT_SELF_HEAL_GIT_PUSH ?? '').toLowerCase());
+    if (!pushEnabled) return true;
+    const remote = process.env.RAW_AGENT_SELF_HEAL_GIT_REMOTE?.trim() || 'origin';
+    const branch = (await gitResolveBranch(this.ctx.repoRoot)) ?? policy.targetBranch ?? 'main';
+    const pushResult = await gitPushBranch(this.ctx.repoRoot, remote, branch);
+    if (!pushResult.ok) {
+      this.blockRun(id, `git push failed: ${pushResult.output.slice(0, 4000)}`);
+      return false;
+    }
+    this.ctx.store.appendSelfHealEvent({ runId: id, kind: 'git_pushed', payload: { remote, branch, snippet: pushResult.output.slice(0, 500) } });
+    return true;
+  }
+
+  private finishMerge(id: string, policy: SelfHealPolicy, sha: string): void {
+    if (!policy.autoRestartDaemon) {
+      this.logRun(id, 'completed (no auto-restart)');
+      this.ctx.store.updateSelfHealRun(id, { status: 'completed' });
+      this.ctx.store.appendSelfHealEvent({ runId: id, kind: 'merge_done', payload: { sha } });
       return;
     }
-
-    if (stashedForMerge) {
-      const pop = await gitStashPop(this.ctx.repoRoot);
-      if (!pop.ok) {
-        this.ctx.store.updateSelfHealRun(r.id, {
-          status: 'blocked',
-          blockReason: `merge succeeded but git stash pop failed; fix conflicts then: git stash pop — ${pop.output.slice(0, 2000)}`,
-        });
-        return;
-      }
-      this.ctx.store.appendSelfHealEvent({ runId: r.id, kind: 'main_stash_popped', payload: {} });
-    }
-
-    const pushEnabled = ['1', 'true', 'yes'].includes(String(process.env.RAW_AGENT_SELF_HEAL_GIT_PUSH ?? '').toLowerCase());
-    if (pushEnabled) {
-      const remote = process.env.RAW_AGENT_SELF_HEAL_GIT_REMOTE?.trim() || 'origin';
-      const branchName = (await gitResolveBranch(this.ctx.repoRoot)) ?? policy.targetBranch ?? 'main';
-      const pushResult = await gitPushBranch(this.ctx.repoRoot, remote, branchName);
-      if (!pushResult.ok) {
-        this.ctx.store.updateSelfHealRun(r.id, { status: 'blocked', blockReason: `git push failed: ${pushResult.output.slice(0, 4000)}` });
-        return;
-      }
-      this.ctx.store.appendSelfHealEvent({ runId: r.id, kind: 'git_pushed', payload: { remote, branch: branchName, snippet: pushResult.output.slice(0, 500) } });
-    }
-
-    const sha = await gitRevParseHead(this.ctx.repoRoot);
-    this.logRun(r.id, `merge OK @ ${sha?.slice(0, 12) ?? '?'}`);
-    if (policy.autoRestartDaemon) {
-      const req: DaemonRestartRequest = { requestedAt: new Date().toISOString(), reason: `self-heal merge ${r.id}`, runId: r.id };
-      this.ctx.store.setDaemonControl('restart_request', req);
-      this.ctx.store.updateSelfHealRun(r.id, { status: 'restart_pending', restartRequestedAt: req.requestedAt, mergeCommitSha: sha });
-      this.ctx.store.appendSelfHealEvent({ runId: r.id, kind: 'restart_requested', payload: { ...req } as Record<string, unknown> });
-      this.logRun(r.id, 'daemon restart requested — supervisor will restart process');
-    } else {
-      this.logRun(r.id, 'completed (no auto-restart)');
-      this.ctx.store.updateSelfHealRun(r.id, { status: 'completed', mergeCommitSha: sha });
-      this.ctx.store.appendSelfHealEvent({ runId: r.id, kind: 'merge_done', payload: { sha } });
-    }
+    const req: DaemonRestartRequest = { requestedAt: new Date().toISOString(), reason: `self-heal merge ${id}`, runId: id };
+    this.ctx.store.setDaemonControl('restart_request', req);
+    this.ctx.store.updateSelfHealRun(id, { status: 'restart_pending', restartRequestedAt: req.requestedAt });
+    this.ctx.store.appendSelfHealEvent({ runId: id, kind: 'restart_requested', payload: { ...req } });
+    this.logRun(id, 'daemon restart requested — supervisor will restart process');
   }
 }
