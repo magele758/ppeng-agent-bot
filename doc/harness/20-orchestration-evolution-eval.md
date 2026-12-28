@@ -216,7 +216,7 @@ pending → running_tests → fixing → tests_passed → merging
 | `EVOLUTION_HARNESS_GATE=1` | 合并前 `agent:eval --mode fast --exit-on-fail` |
 | `EVOLUTION_USE_ORCHESTRATOR=1` | 记账到 Orchestrator |
 
-**A/B Release**：`pnpm run release`（`scripts/release-orchestrator.mjs`）；Compose `stable|candidate` / Helm `values-candidate.yaml`；报告 `doc/evolution/reports/<release_run_id>.json` — 见 [`../SELF_EVOLUTION_AB_RELEASE.md`](../SELF_EVOLUTION_AB_RELEASE.md)。
+**A/B Release**：编排器与 `pnpm run release*` 已退役；`scripts/release/` 仅保留为库 — 见 [`../SELF_EVOLUTION_AB_RELEASE.md`](../SELF_EVOLUTION_AB_RELEASE.md)。
 
 观测：daemon `GET /api/evolution/overview|results|result/:id`（Lab `/evolution`）。
 
@@ -304,7 +304,7 @@ Lab 代理细节见 from-zero [09-web-console](from-zero/09-web-console.md)。�
 | `scripts/evolution-cli.mjs` / `scripts/evolution/*` | Evolution |
 | `scripts/agent-eval/runner.mjs` | Eval |
 | `scripts/e2e-run.mjs` / `scripts/spawn-utils.mjs` | E2E / auth 隔离 |
-| `scripts/release-orchestrator.mjs` | A/B release |
+| `scripts/release/` | A/B release 库（门禁 / 部署后端 / 冒烟回滚，无 CLI） |
 
 ---
 

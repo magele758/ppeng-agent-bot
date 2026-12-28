@@ -1,13 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, readFileSync, writeFileSync, chmodSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
-import { delimiter, join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { runG0, runG1, runG3 } from '../gates.mjs';
-import { beginCandidateDeployment, createEmptyReport, setGate, saveReport, reportPaths } from '../report-builder.mjs';
+import { beginCandidateDeployment, createEmptyReport, setGate } from '../report-builder.mjs';
 import { sanitizeScriptEnv } from '../../spawn-utils.mjs';
 
 async function server(t, responder) {
@@ -129,33 +128,4 @@ test('G0 refuses to certify a candidate while the checkout points at different s
   assert.match(result.failures.join(';'), /source revision/);
   assert.equal(report.gates.g0, 'fail');
   assert.equal(report.gate_evidence.g0, null);
-});
-
-test('deploy-candidate CLI persists invalidation and source SHA before a failed deployment', {
-  skip: process.platform === 'win32' ? 'POSIX command stub' : false
-}, () => {
-  const bin = mkdtempSync(join(tmpdir(), 'release-deploy-stub-'));
-  const id = `rel_test_${randomUUID()}`;
-  const paths = reportPaths(process.cwd(), id);
-  try {
-    writeFileSync(join(bin, 'docker'), '#!/bin/sh\necho intentional-deploy-failure >&2\nexit 1\n');
-    chmodSync(join(bin, 'docker'), 0o755);
-    const old = greenReport(); old.release_run_id = id;
-    saveReport(process.cwd(), old);
-    const child = spawnSync(process.execPath, ['scripts/release-orchestrator.mjs', 'deploy-candidate', '--run-id', id], {
-      env: sanitizeScriptEnv({ ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}`, EVOLUTION_RELEASE_BACKEND: 'compose' }),
-      encoding: 'utf8', timeout: 10_000
-    });
-    assert.equal(child.status, 1, child.stdout + child.stderr);
-    const actual = JSON.parse(readFileSync(paths.json, 'utf8'));
-    assert.equal(actual.candidate.deployment_generation, old.candidate.deployment_generation + 1);
-    assert.match(actual.candidate.git_sha, /^[a-f0-9]{40}$/);
-    assert.equal(actual.candidate.image_ids, undefined);
-    assert.equal(actual.observation.bake_started_at, '');
-    assert.deepEqual(actual.gates, { g0: 'pending', g1: 'pending', g2: 'pending', g3: 'pending' });
-    assert.equal(runG3({ backend: 'compose', bakeHours: 0 }, actual).ok, false);
-  } finally {
-    rmSync(paths.json, { force: true }); rmSync(paths.md, { force: true });
-    rmSync(bin, { recursive: true, force: true });
-  }
 });
