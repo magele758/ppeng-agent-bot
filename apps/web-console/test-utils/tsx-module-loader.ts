@@ -1,15 +1,22 @@
-import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import nodeModule from 'node:module';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import ts from 'typescript';
+import { fileURLToPath } from 'node:url';
 import { translate } from '../lib/i18n/t.ts';
 import { zh } from '../lib/i18n/messages/zh/index.ts';
 
 const MISS = Symbol('tsx-stub-miss');
 const MAP_MARKER = '//# sourceMappingURL=';
+const INLINE_MAP_PREFIX = `${MAP_MARKER}data:application/json;base64,`;
 const localRequire = createRequire(import.meta.url);
+const repoRoot = realpathSync(fileURLToPath(new URL('../../../', import.meta.url)));
+const cacheUid = process.getuid?.();
+const defaultCacheName = `ppeng-tsx-transpile-cache-v1-${cacheUid ?? 'user'}`;
+const { version: typescriptVersion } = localRequire('typescript/package.json') as { version: string };
+const loaderVersionHash = hash(JSON.stringify([typescriptVersion, readFileSync(new URL(import.meta.url), 'utf8')]));
 const { createTempDir } = localRequire('../../../scripts/test/helpers/create-temp-dir.mjs') as {
   createTempDir: (t: { after(fn: () => void): void }, prefix?: string) => string;
 };
@@ -52,6 +59,7 @@ interface LoaderState {
   jsxRuntime: unknown;
   i18n: unknown;
   stub?: StubFn;
+  diskCacheDir?: string;
   cache: Map<string, Record<string, unknown>>;
 }
 
@@ -105,29 +113,111 @@ function ensureCompileDir(): string {
   return compileDir;
 }
 
+function hash(text: string): string {
+  return createHash('sha256').update(text).digest('hex');
+}
+
 function shortHash(text: string): string {
-  return createHash('sha256').update(text).digest('hex').slice(0, 16);
+  return hash(text).slice(0, 16);
 }
 
-function compilerOptions(): ts.CompilerOptions {
-  return {
-    inlineSourceMap: true,
-    inlineSources: true,
-    jsx: ts.JsxEmit.ReactJSX,
-    module: ts.ModuleKind.CommonJS,
-    target: ts.ScriptTarget.ES2022,
-    esModuleInterop: true,
-  };
+function isWithin(directory: string, candidate: string): boolean {
+  const relative = path.relative(directory, candidate);
+  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
-const transpiledCache = new Map<string, string>();
+function realpathWithMissingSuffix(directory: string): string {
+  try {
+    return realpathSync(directory);
+  } catch (error) {
+    if (errorCode(error) !== 'ENOENT') throw error;
+    return path.join(realpathWithMissingSuffix(path.dirname(directory)), path.basename(directory));
+  }
+}
 
-function transpileFile(sourcePath: string): string {
-  const cached = transpiledCache.get(sourcePath);
-  if (cached !== undefined) return cached;
+function allowedCacheLocation(tempRoot: string, dir: string): boolean {
+  return dir !== tempRoot && isWithin(tempRoot, dir) && !isWithin(repoRoot, dir);
+}
+
+function isPrivateCacheDir(dir: string): boolean {
+  const info = statSync(dir);
+  if (!info.isDirectory()) return false;
+  if (cacheUid === undefined) return true;
+  // Cache output is executable. A directory already in shared temp must be private too.
+  return info.uid === cacheUid && (info.mode & 0o077) === 0;
+}
+
+function prepareCacheDir(): string | undefined {
+  const tempRoot = realpathSync(tmpdir());
+  const configured = process.env.PPENG_TSX_CACHE_DIR || path.join(tempRoot, defaultCacheName);
+  const dir = realpathWithMissingSuffix(path.resolve(configured));
+  if (!allowedCacheLocation(tempRoot, dir)) return undefined;
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return isPrivateCacheDir(dir) ? dir : undefined;
+}
+
+function resolveCacheDir(): string | undefined {
+  try {
+    return prepareCacheDir();
+  } catch {
+    return undefined;
+  }
+}
+
+function cacheEntryPath(dir: string, sourcePath: string, source: string): string {
+  const key = hash(JSON.stringify([hash(source), sourcePath, loaderVersionHash]));
+  return path.join(dir, `${key}.cache`);
+}
+
+function readCachedOutput(file: string): string | undefined {
+  try {
+    const entry = readFileSync(file, 'utf8');
+    const lineBreak = entry.indexOf('\n');
+    const output = entry.slice(lineBreak + 1);
+    const lastLine = output.slice(output.lastIndexOf('\n') + 1);
+    if (!lastLine.startsWith(INLINE_MAP_PREFIX)) return undefined;
+    if (entry.slice(0, lineBreak) !== hash(output)) return undefined;
+    return output;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeCachedOutput(file: string, output: string): void {
+  const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(tmp, `${hash(output)}\n${output}`, { mode: 0o600, flag: 'wx' });
+    renameSync(tmp, file);
+  } catch {
+    removeTemp(tmp);
+  }
+}
+
+function compileSource(sourcePath: string, source: string): string {
+  // A warm process defers loading the compiler until the first cache miss.
+  const ts: typeof import('typescript') = localRequire('typescript');
+  const { outputText } = ts.transpileModule(source, {
+    fileName: sourcePath,
+    compilerOptions: {
+      inlineSourceMap: true,
+      inlineSources: true,
+      jsx: ts.JsxEmit.ReactJSX,
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      esModuleInterop: true,
+    },
+  });
+  return withAbsoluteSource(outputText, sourcePath);
+}
+
+function transpileFile(sourcePath: string, diskCacheDir?: string): string {
   const source = readFileSync(sourcePath, 'utf8');
-  const output = ts.transpileModule(source, { compilerOptions: compilerOptions(), fileName: sourcePath }).outputText;
-  transpiledCache.set(sourcePath, output);
+  if (!diskCacheDir) return compileSource(sourcePath, source);
+  const file = cacheEntryPath(diskCacheDir, sourcePath, source);
+  const cached = readCachedOutput(file);
+  if (cached !== undefined) return cached;
+  const output = compileSource(sourcePath, source);
+  writeCachedOutput(file, output);
   return output;
 }
 
@@ -147,7 +237,7 @@ function withAbsoluteSource(text: string, sourcePath: string): string {
   map.sources = [sourcePath];
   const encoded = Buffer.from(JSON.stringify(map)).toString('base64');
   const at = text.lastIndexOf(MAP_MARKER);
-  return `${text.slice(0, at)}${MAP_MARKER}data:application/json;base64,${encoded}`;
+  return `${text.slice(0, at)}${INLINE_MAP_PREFIX}${encoded}`;
 }
 
 function compiledBundleName(sourcePath: string, compiled: string, loaderId: string): string {
@@ -209,8 +299,8 @@ function publishCompiled(dest: string, compiled: string, loaderId: string, sourc
   return finishPublish(tmp, dest);
 }
 
-function emitOwned(sourcePath: string, loaderId: string): string {
-  const compiled = withAbsoluteSource(transpileFile(sourcePath), sourcePath);
+function emitOwned(sourcePath: string, loaderId: string, diskCacheDir?: string): string {
+  const compiled = transpileFile(sourcePath, diskCacheDir);
   const dest = path.join(ensureCompileDir(), compiledBundleName(sourcePath, compiled, loaderId));
   return publishCompiled(dest, compiled, loaderId, sourcePath);
 }
@@ -322,7 +412,7 @@ function resolveRequest(id: string, fromSource: string, state: LoaderState): unk
 function executeCompiled(resolved: string, state: LoaderState): Record<string, unknown> {
   const exportsObj: Record<string, unknown> = {};
   state.cache.set(resolved, exportsObj);
-  const compiled = emitOwned(resolved, state.id);
+  const compiled = emitOwned(resolved, state.id, state.diskCacheDir);
   exportsByCompiled.set(compiled, exportsObj);
   resolvers.set(compiled, (id: string) => resolveRequest(id, resolved, state));
   installHooks();
@@ -346,6 +436,7 @@ function createState(options: TsxLoaderOptions): LoaderState {
     jsxRuntime: options.jsxRuntime ?? defaultJsx,
     i18n: options.i18n ?? sharedI18n,
     stub: options.stub,
+    diskCacheDir: resolveCacheDir(),
     cache: new Map(),
   };
 }
