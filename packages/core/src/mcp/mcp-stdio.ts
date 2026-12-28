@@ -1,6 +1,6 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import type { McpResourceInfo, McpToolInfo } from './mcp-jsonrpc.js';
+import type { McpResourceInfo, McpToolInfo } from './mcp-types.js';
 import { redactSecrets } from './mcp-redact.js';
 
 export interface StdioMcpConfig {

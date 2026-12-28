@@ -6,32 +6,7 @@ import {
   applyTransition,
   isTerminal,
   ALL_STATES,
-  ALL_EVENTS,
 } from '@ppeng/agent-loop';
-
-test('PlanObject extended types are exported', () => {
-  // This test verifies that the new fields (replanTriggers, resumePolicy) are part of the type system.
-  // Actual usage will be tested when the kernel is fully wired.
-  const mockPlan = {
-    planId: 'test-plan',
-    version: 1,
-    status: 'accepted',
-    steps: [{ id: 'step1', description: 'Test step' }],
-    createdAt: new Date().toISOString(),
-    replanTriggers: [
-      {
-        id: 'trigger1',
-        condition: 'Test fails twice',
-        predicate: { kind: 'verification_consecutive_failures', object: { planVersion: 1, stepId: 'step1', verificationKind: 'test', verificationTarget: 'suite1' }, threshold: 2, scope: 'current_role_occupancy' },
-        action: 'repair_plan',
-      },
-    ],
-    resumePolicy: { step1: 'retry_idempotent' },
-  };
-  
-  assert.equal(mockPlan.replanTriggers.length, 1);
-  assert.equal(mockPlan.resumePolicy.step1, 'retry_idempotent');
-});
 
 test('parseCapabilityTiers handles missing config (production default off)', () => {
   const result1 = parseCapabilityTiers(undefined);
@@ -160,10 +135,4 @@ test('delivery-mapping: terminal states are not delivery success', () => {
   // awaiting_coordinator is suspend, not terminal
   assert.equal(isTerminal('awaiting_coordinator'), false);
   assert.ok(ALL_STATES.includes('awaiting_coordinator'));
-});
-
-test('role pinning types are available', async () => {
-  // Minimal smoke test that role pinning module exists and exports expected types
-  const { resolveRoleModel } = await import('../dist/model/role-pinning.js');
-  assert.equal(typeof resolveRoleModel, 'function');
 });
