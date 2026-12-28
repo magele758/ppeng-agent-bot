@@ -20,30 +20,14 @@ import {
   createInitialKernelState,
   applyTransition,
 } from '../../../packages/agent-loop/dist/index.js';
+import {
+  evaluateSwarmDelivery,
+  kernelStateIsDeliverySuccess,
+} from '../dist/trajectory-handoff/swarm-entry.js';
 
 // ============================================================================
 // Helpers
 // ============================================================================
-
-/**
- * Simulate "deliver success" mapping: for each state, check whether the state
- * could be misread as a successful delivery in the production pipeline.
- *
- * Rules (from spec §delivery-mapping):
- * - Only `done` can be treated as local completion.
- * - `done` means "local task completed" — it does NOT mean the quality gate
- *   passed or that the delivery artifact was accepted.
- * - `answered` = direct answer (no tool execution), not a delivery.
- * - `capped|failed|cancelled|timed_out` = negative/error terminal.
- * - `awaiting_coordinator` = suspend, not complete.
- */
-function isDeliverySuccessState(state) {
-  // The ONLY semantically safe mapping is "done" for local completion checks.
-  // Even that is NOT delivery success without a passed quality gate.
-  // This mapping function intentionally returns false for all states, because
-  // no handoff state alone maps to implement delivery success.
-  return false;
-}
 
 /**
  * States that must never be treated as delivery success.
@@ -58,6 +42,36 @@ const NON_DELIVERY_STATES = [
   'awaiting_coordinator',
 ];
 
+function passedReport(extra = {}) {
+  return {
+    passed: true,
+    summary: 'verified',
+    checks: [{ criterion: 'correct output', passed: true, evidence: ['read-1'] }],
+    ...extra,
+  };
+}
+
+function boundEvidence(overrides = {}) {
+  return {
+    planVersion: 3,
+    verifiedPlanVersion: 3,
+    taskScope: 'task-1',
+    verifiedTaskScope: 'task-1',
+    available: true,
+    ...overrides,
+  };
+}
+
+function fullDeliveryInput(kernelState, extra = {}) {
+  return {
+    report: passedReport(),
+    kernelState,
+    evidence: boundEvidence(),
+    gateInvoked: true,
+    ...extra,
+  };
+}
+
 // ============================================================================
 // Tests
 // ============================================================================
@@ -65,7 +79,7 @@ const NON_DELIVERY_STATES = [
 test('no handoff state maps to implement delivery success [AC:delivery-mapping#DM-1]', () => {
   for (const state of ALL_STATES) {
     assert.equal(
-      isDeliverySuccessState(state),
+      kernelStateIsDeliverySuccess(state),
       false,
       `State "${state}" must not map to implement delivery success`
     );
@@ -74,33 +88,57 @@ test('no handoff state maps to implement delivery success [AC:delivery-mapping#D
 
 test('answered is terminal and must not map to delivery success [AC:delivery-mapping#DM-2]', () => {
   assert.ok(isTerminal('answered'), 'answered must be terminal');
-  assert.equal(isDeliverySuccessState('answered'), false);
+  assert.equal(kernelStateIsDeliverySuccess('answered'), false);
+  assert.deepEqual(
+    evaluateSwarmDelivery(fullDeliveryInput('answered')),
+    { success: false, reason: 'kernel_not_delivery' }
+  );
 });
 
 test('capped is terminal and must not map to delivery success [AC:delivery-mapping#DM-2]', () => {
   assert.ok(isTerminal('capped'), 'capped must be terminal');
-  assert.equal(isDeliverySuccessState('capped'), false);
+  assert.equal(kernelStateIsDeliverySuccess('capped'), false);
+  assert.deepEqual(
+    evaluateSwarmDelivery(fullDeliveryInput('capped')),
+    { success: false, reason: 'kernel_not_delivery' }
+  );
 });
 
 test('failed is terminal and must not map to delivery success [AC:delivery-mapping#DM-2]', () => {
   assert.ok(isTerminal('failed'), 'failed must be terminal');
-  assert.equal(isDeliverySuccessState('failed'), false);
+  assert.equal(kernelStateIsDeliverySuccess('failed'), false);
+  assert.deepEqual(
+    evaluateSwarmDelivery(fullDeliveryInput('failed')),
+    { success: false, reason: 'kernel_not_delivery' }
+  );
 });
 
 test('cancelled is terminal and must not map to delivery success [AC:delivery-mapping#DM-2]', () => {
   assert.ok(isTerminal('cancelled'), 'cancelled must be terminal');
-  assert.equal(isDeliverySuccessState('cancelled'), false);
+  assert.equal(kernelStateIsDeliverySuccess('cancelled'), false);
+  assert.deepEqual(
+    evaluateSwarmDelivery(fullDeliveryInput('cancelled')),
+    { success: false, reason: 'kernel_not_delivery' }
+  );
 });
 
 test('timed_out is terminal and must not map to delivery success [AC:delivery-mapping#DM-2]', () => {
   assert.ok(isTerminal('timed_out'), 'timed_out must be terminal');
-  assert.equal(isDeliverySuccessState('timed_out'), false);
+  assert.equal(kernelStateIsDeliverySuccess('timed_out'), false);
+  assert.deepEqual(
+    evaluateSwarmDelivery(fullDeliveryInput('timed_out')),
+    { success: false, reason: 'kernel_not_delivery' }
+  );
 });
 
 test('awaiting_coordinator is suspended and must not map to delivery success [AC:delivery-mapping#DM-3]', () => {
   assert.ok(isSuspended('awaiting_coordinator'), 'awaiting_coordinator must be suspended');
   assert.equal(isTerminal('awaiting_coordinator'), false, 'awaiting_coordinator is not terminal');
-  assert.equal(isDeliverySuccessState('awaiting_coordinator'), false);
+  assert.equal(kernelStateIsDeliverySuccess('awaiting_coordinator'), false);
+  assert.deepEqual(
+    evaluateSwarmDelivery(fullDeliveryInput('awaiting_coordinator')),
+    { success: false, reason: 'kernel_not_delivery' }
+  );
 });
 
 test('done is terminal and local completion only — not delivery success [AC:delivery-mapping#DM-4]', () => {
@@ -108,7 +146,26 @@ test('done is terminal and local completion only — not delivery success [AC:de
   // done is local kernel completion; it does NOT imply quality gate passed
   // or delivery artifact accepted. The delivery pipeline must run its own
   // quality gate check independently.
-  assert.equal(isDeliverySuccessState('done'), false, 'done alone must not map to delivery success');
+  assert.equal(kernelStateIsDeliverySuccess('done'), false, 'done alone must not map to delivery success');
+  assert.equal(
+    evaluateSwarmDelivery(fullDeliveryInput('done', { gateInvoked: false })).success,
+    false,
+    'done without an invoked quality gate must not succeed'
+  );
+  assert.equal(
+    evaluateSwarmDelivery(fullDeliveryInput('done', { evidence: null })).success,
+    false,
+    'done without evidence must not succeed'
+  );
+  assert.equal(
+    evaluateSwarmDelivery(fullDeliveryInput('done', { evidence: boundEvidence({ verifiedPlanVersion: 2 }) })).success,
+    false,
+    'done with stale evidence must not succeed'
+  );
+  assert.deepEqual(
+    evaluateSwarmDelivery(fullDeliveryInput('done')),
+    { success: true, via: 'quality_gate' }
+  );
 });
 
 test('all NON_DELIVERY_STATES are accounted for in ALL_STATES [AC:delivery-mapping#DM-5]', () => {
@@ -140,7 +197,7 @@ test('active states are not delivery success [AC:delivery-mapping#DM-7]', () => 
   const activeStates = ALL_STATES.filter(isActive);
   for (const state of activeStates) {
     assert.equal(
-      isDeliverySuccessState(state),
+      kernelStateIsDeliverySuccess(state),
       false,
       `Active state "${state}" must not map to delivery success`
     );
@@ -151,7 +208,7 @@ test('initial kernel state is active planner_readonly, not delivery success [AC:
   const initial = createInitialKernelState({ now: new Date().toISOString() });
   assert.equal(initial.state, 'planner_readonly', 'initial state must be planner_readonly');
   assert.ok(isActive(initial.state), 'initial state must be active');
-  assert.equal(isDeliverySuccessState(initial.state), false);
+  assert.equal(kernelStateIsDeliverySuccess(initial.state), false);
 });
 
 test('state exhaustiveness: all states in NON_DELIVERY_STATES are non-delivery [AC:delivery-mapping#DM-9]', () => {
@@ -172,4 +229,12 @@ test('state exhaustiveness: all states in NON_DELIVERY_STATES are non-delivery [
     knownTerminals.size,
     'Terminal state count must match known set'
   );
+  for (const state of NON_DELIVERY_STATES) {
+    assert.equal(kernelStateIsDeliverySuccess(state), false, state);
+    assert.deepEqual(
+      evaluateSwarmDelivery(fullDeliveryInput(state)),
+      { success: false, reason: 'kernel_not_delivery' },
+      `${state} must stay non-delivery even with a passing gate and fresh evidence`
+    );
+  }
 });
