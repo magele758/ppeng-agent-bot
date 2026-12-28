@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "reviewedAt": "2026-12-28",
-  "reviewNote": "2026-12-28 targeted review: package.json removed dead test:bot:release-evidence script; quick-gate.mjs removed deleted ci-gate-measurements.test.mjs; test-partition.mjs added /formal/ substring prefilter before TS AST parse; ci-parallel-validation.test.mjs aligned full-validation cron to daily 17 2 * * *. Also reviewed ci-audit.test.mjs (switched import from deleted evidence.mjs CLI wrapper to evidence-contract.mjs). RSIBench Wave 2 review (2026-12-28): inspected diffs across agent-loop/turn/kernel.ts & core/turn/kernel.ts (fail-open routed-model cost estimation and read-only stablePrefixHash trace; lifecycle mutation anchors untouched), l5-bindings.ts, prompt-builder.ts, delivery-review.ts & bot-completion-reliability.test.js (reversible verified=false settlement), orchestrator/engine.ts & swarm/executor.ts (terminal run failure before dispatch when USD cap reached); confirmed session status/outcome transitions, cancellation, retry exhaustion, and approval resume invariants unchanged.",
+  "reviewNote": "2026-12-28 targeted review: package.json removed dead test:bot:release-evidence script; quick-gate.mjs removed deleted ci-gate-measurements.test.mjs; test-partition.mjs added /formal/ substring prefilter before TS AST parse; ci-parallel-validation.test.mjs aligned full-validation cron to daily 17 2 * * *. Also reviewed ci-audit.test.mjs (switched import from deleted evidence.mjs CLI wrapper to evidence-contract.mjs). RSIBench Wave 2 review (2026-12-28): inspected diffs across agent-loop/turn/kernel.ts & core/turn/kernel.ts (fail-open routed-model cost estimation and read-only stablePrefixHash trace; lifecycle mutation anchors untouched), l5-bindings.ts, prompt-builder.ts, delivery-review.ts & bot-completion-reliability.test.js (reversible verified=false settlement), orchestrator/engine.ts & swarm/executor.ts (terminal run failure before dispatch when USD cap reached); confirmed session status/outcome transitions, cancellation, retry exhaustion, and approval resume invariants unchanged. WorkspaceTx mixed-backend rollback review (2026-12-28): read the full diffs of cas-file-tx.ts, git-shadow-tx.ts, workspace-tx-manager.ts and durable-workspace-rollback.test.js. A scope whose git baseline later degraded to CAS now checks external edits against the manifest instead of passing a manifest id to git diff-tree; unverifiable paths and paths below a replaced parent directory are reported as conflicts; the shadow index keeps the real index mtime. Rollback now returns a result where it threw, so the run settles through the existing saga outcome path instead of staying in rolling_back; session status, cancellation, retry and approval transitions are unchanged.",
   "mapping": [
     {
       "step": "Public runtime, cancellation, approvals and completion; exercised through RawAgentRuntime with SQLite",
@@ -555,12 +555,12 @@
     "packages/core/src/daydream/poll-store.ts": "9d00f18dd684029289a18f3f1bc6bfc09087ca6827055f5efe10be6341fb88c7",
     "packages/core/src/daydream/service.ts": "ed207cb73b7d1cda60e63e027e79bb03b6a05037b4311cba46a831c44c5e07e6",
     "packages/core/src/daydream/settings.ts": "2008c8275fdee9f53c44e56331a0c5bc9c09c45ee8a77fb893ecbfacd1ea3651",
-    "packages/core/src/durable/cas-file-tx.ts": "5526b258f640cb23a2247eb99e9699174aa10aff956641b3403879e660d60800",
-    "packages/core/src/durable/git-shadow-tx.ts": "21a6d435b8ca239fa003e231ac985195ec0c93b565fe838ab26b91d1db9c479c",
+    "packages/core/src/durable/cas-file-tx.ts": "4854e68a6978e278d9d15f0be803719c88d7b4580de6167dee7f3d5f8c185f41",
+    "packages/core/src/durable/git-shadow-tx.ts": "dc760aaddfb1ac8249843ad73970bb38e3b48311e734e635d34027024e160489",
     "packages/core/src/durable/isolated-tx.ts": "0d76affbf44bbb9e86aec2d8d10628926f9921944f6943f6ff5d061b814e68d7",
     "packages/core/src/durable/recovery.ts": "f03898c07d6de96b57458da218a03ec9fbcb7ea123a18347c0ad9324b4579fc8",
     "packages/core/src/durable/rollback-service.ts": "18eee9d937aea5e63ec2f6b73e498c036aecc9b105bb1bb605977f0eacb53dc6",
-    "packages/core/src/durable/workspace-tx-manager.ts": "99fd3505623ceb3d90cab1a304461584b090079f44e5aadef2131df223087091",
+    "packages/core/src/durable/workspace-tx-manager.ts": "e4232c53c2a713cc52c06c1604e49a1d8460b2ad1e67a7270507f84c4c45bccd",
     "packages/core/src/external-agents/connections.ts": "bfe37e19bd6d9a46fc33838e43fd2207cf54cdcb1af232a9acbc4264b9d8a83c",
     "packages/core/src/ingestion/attachment-card.ts": "f1248901034015b397c22fdc41b8a80a34861529cd0890abb09564d9bc9b2043",
     "packages/core/src/ingestion/message-attachments.ts": "13952b6ce23477ba73ae04eef5aadfe201b950dce781b652ec6795c0f7acddf2",
@@ -665,7 +665,7 @@
     "packages/core/test/durable-saga-park-reconcile.test.js": "a4ad0ba75553cb30f25caaafcc4ecf5c5b4f674762564800c0c58a696e5a0ac3",
     "packages/core/test/durable-wait-chain.test.js": "edcc8488e400dd17c7796401451b2449abdab8e9ed3fe3f10f26dda59f197536",
     "packages/core/test/durable-wait-replay.test.js": "5fd86b51a5dfc265c4e89e73438536e8192e5ef47fc5a0e468784d07a66d5a63",
-    "packages/core/test/durable-workspace-rollback.test.js": "f0cfd54007a0487cd054aeec5e64dbe9fdb3b359995d4759493696cb5148d191",
+    "packages/core/test/durable-workspace-rollback.test.js": "604f867a8f6aae8af7912df18506b6b799b3235a5586740eb7af23d28b535825",
     "packages/core/test/external-agent-connections.test.js": "8ffc3d328218d267a39c2c1f1fb2d11af8e313037d138d694213dbd925082fce",
     "packages/core/test/human-continuation.test.js": "7fc238c5afc27872339913d753e4f7797895a5994605dab4de18904cf553a616",
     "packages/core/test/learning-governance.test.js": "3df0904451a8b9244df1301d1bfecc3d3f1f24babcd87ef3a62d59b6228b7f29",

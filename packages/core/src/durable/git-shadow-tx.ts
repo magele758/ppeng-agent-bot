@@ -12,7 +12,7 @@
  */
 
 import { execFile } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, rmSync, unlinkSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, rmSync, statSync, unlinkSync, utimesSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import {
@@ -116,7 +116,12 @@ export class GitShadowWorkspaceTx {
     try {
       const { stdout } = await runGit(workspaceRoot, ['rev-parse', '--git-path', 'index']);
       const realIdx = resolve(workspaceRoot, String(stdout).trim());
-      if (existsSync(realIdx)) copyFileSync(realIdx, idxFile);
+      if (existsSync(realIdx)) {
+        const { atime, mtime } = statSync(realIdx);
+        copyFileSync(realIdx, idxFile);
+        // Git re-reads files as new as the index. A fresh mtime would hide same-size edits from that second.
+        utimesSync(idxFile, atime, mtime);
+      }
     } catch {
       /* empty index works fine if no real index exists yet (e.g. fresh git init) */
     }
@@ -180,18 +185,20 @@ export class GitShadowWorkspaceTx {
     workspaceRoot: string;
     targetTreeSha: string;
     expectedCurrentTreeSha?: string;
+    /** Replaces `expectedCurrentTreeSha` when the post state was not recorded as a git tree. */
+    isExternallyEdited?: (path: string) => boolean;
     force?: boolean;
   }): Promise<WorkspaceRollbackResult> {
     const { treeSha: currentTree } = await this.captureTreeSha(input.scopeId, input.workspaceRoot);
     const targetToCurrent = await this.diffTrees(input.workspaceRoot, input.targetTreeSha, currentTree);
-    const externalSet = await this.detectExternalEdits(input, currentTree);
+    const isExternal = await this.detectExternalEdits(input, currentTree);
 
     const conflicts: WorkspaceRollbackConflict[] = [];
     const restoredFiles: string[] = [];
     const removedFiles: string[] = [];
 
     for (const entry of targetToCurrent) {
-      if (externalSet.has(entry.path)) {
+      if (isExternal(entry.path)) {
         conflicts.push({ path: entry.path, reason: 'modified_externally' });
         continue;
       }
@@ -202,12 +209,20 @@ export class GitShadowWorkspaceTx {
   }
 
   private async detectExternalEdits(
-    input: { workspaceRoot: string; expectedCurrentTreeSha?: string; force?: boolean },
+    input: {
+      workspaceRoot: string;
+      expectedCurrentTreeSha?: string;
+      isExternallyEdited?: (path: string) => boolean;
+      force?: boolean;
+    },
     currentTree: string
-  ): Promise<Set<string>> {
-    if (input.force || !input.expectedCurrentTreeSha) return new Set();
+  ): Promise<(path: string) => boolean> {
+    if (input.force) return () => false;
+    if (input.isExternallyEdited) return input.isExternallyEdited;
+    if (!input.expectedCurrentTreeSha) return () => false;
     const externalDiff = await this.diffTrees(input.workspaceRoot, input.expectedCurrentTreeSha, currentTree);
-    return new Set(externalDiff.map((e) => e.path));
+    const paths = new Set(externalDiff.map((e) => e.path));
+    return (path) => paths.has(path);
   }
 
   private async revertEntry(

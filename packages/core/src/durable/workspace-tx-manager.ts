@@ -22,7 +22,7 @@ import {
   type WorkspaceTxBackendKind,
   type WorkspaceTxPort,
 } from '@ppeng/agent-loop';
-import { CasFileJournalTx } from './cas-file-tx.js';
+import { CasFileJournalTx, isCasManifestRef } from './cas-file-tx.js';
 import { GitShadowWorkspaceTx, isGitWorkspace } from './git-shadow-tx.js';
 import {
   buildIsolatedBaselineSavepoint,
@@ -235,6 +235,20 @@ export class CompositeWorkspaceTxManager implements WorkspaceTxPort {
     return rec.savepoints[savepointId] ?? (rec.baseline.id === savepointId ? rec.baseline : undefined);
   }
 
+  /**
+   * A scope that degraded after its git baseline records later states as CAS manifests.
+   * Git cannot diff those, so external edits are detected against the manifest instead.
+   */
+  private expectedStateForGit(
+    rec: PersistedScopeRecord,
+    expectedRef: string | undefined,
+    force: boolean | undefined
+  ): { expectedCurrentTreeSha?: string; isExternallyEdited?: (path: string) => boolean } {
+    if (force) return {};
+    if (!isCasManifestRef(expectedRef)) return { expectedCurrentTreeSha: expectedRef };
+    return { isExternallyEdited: this.casFile.externalEditProbe(rec.scopeId, rec.execRoot, expectedRef) };
+  }
+
   async rollbackTo(
     scopeId: string,
     target: WorkspaceSavepoint,
@@ -247,7 +261,7 @@ export class CompositeWorkspaceTxManager implements WorkspaceTxPort {
         scopeId,
         workspaceRoot: rec.execRoot,
         targetTreeSha: target.ref,
-        expectedCurrentTreeSha: expectedRef,
+        ...this.expectedStateForGit(rec, expectedRef, opts?.force),
         force: opts?.force,
       });
       await this.capturePostState(scopeId);

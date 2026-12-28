@@ -15,7 +15,10 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  rmSync,
+  symlinkSync,
   unlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -74,6 +77,7 @@ test('GitShadowWorkspaceTx restores write/edit/bash mutations byte-for-byte with
     workspaceRoot: repoRoot,
     mode: 'in_place',
     backend: 'git_shadow',
+    savepointTimeoutMs: 60_000,
   });
   assert.equal(handle.backend, 'git_shadow');
   const sp = await tx.savepoint(handle.scopeId, 'before-bash');
@@ -100,6 +104,35 @@ test('GitShadowWorkspaceTx restores write/edit/bash mutations byte-for-byte with
   assert.equal(git(repoRoot, ['rev-parse', 'HEAD']), headBefore);
 });
 
+test('GitShadowWorkspaceTx sees a same-size edit made in the same second as the last git add [AC:durable-workspace-rollback#AC-1]', async (t) => {
+  const { repoRoot, stateDir } = initGitWorkspace(t, 'tx-racy-');
+  const file = join(repoRoot, 'app.txt');
+  const index = join(repoRoot, '.git', 'index');
+  const sameSecond = new Date(Math.floor(Date.now() / 1000) * 1000 - 100_000);
+  git(repoRoot, ['config', 'core.trustctime', 'false']);
+  utimesSync(file, sameSecond, sameSecond);
+  git(repoRoot, ['add', '-A']);
+
+  const tx = new CompositeWorkspaceTxManager(stateDir);
+  const handle = await tx.beginScope({
+    sessionId: 'sess_racy',
+    runId: 'run_racy',
+    workspaceRoot: repoRoot,
+    mode: 'in_place',
+    backend: 'git_shadow',
+    savepointTimeoutMs: 60_000,
+  });
+  // Index written and file edited within one second. Pinned here because beginScope runs git status, which rewrites the index.
+  utimesSync(index, sameSecond, sameSecond);
+  writeFileSync(file, 'v2-clean\n', 'utf8');
+  utimesSync(file, sameSecond, sameSecond);
+  await tx.capturePostState(handle.scopeId);
+
+  const res = await tx.rollbackTo(handle.scopeId, handle.baseline);
+  assert.deepEqual(res.restoredFiles, ['app.txt']);
+  assert.equal(readFileSync(file, 'utf8'), 'v1-clean\n');
+});
+
 test('GitShadowWorkspaceTx preserves user dirty edits and skips externally modified files via CAS conflicts [AC:durable-workspace-rollback#AC-2]', async (t) => {
   const { repoRoot, stateDir } = initGitWorkspace(t, 'tx-dirty-');
   const tx = new CompositeWorkspaceTxManager(stateDir);
@@ -116,6 +149,7 @@ test('GitShadowWorkspaceTx preserves user dirty edits and skips externally modif
     workspaceRoot: repoRoot,
     mode: 'in_place',
     backend: 'git_shadow',
+    savepointTimeoutMs: 60_000,
   });
   const sp = handle.baseline;
   assert.equal(sp.baselineDirty, true);
@@ -140,6 +174,100 @@ test('GitShadowWorkspaceTx preserves user dirty edits and skips externally modif
   const forceRes = await tx.rollbackTo(handle.scopeId, sp, { force: true });
   assert.equal(forceRes.ok, true);
   assert.equal(readFileSync(join(repoRoot, 'staged.txt'), 'utf8'), 'user-staged-content\n');
+});
+
+test('Git baseline still rolls back after a later savepoint times out and degrades to CAS, keeping external and unverifiable edits [AC:durable-workspace-rollback#AC-2] [AC:durable-workspace-rollback#AC-4]', async (t) => {
+  const { repoRoot, stateDir } = initGitWorkspace(t, 'tx-mid-degrade-');
+  mkdirSync(join(repoRoot, 'dist'), { recursive: true });
+  writeFileSync(join(repoRoot, 'dist', 'out.js'), 'tracked-build\n', 'utf8');
+  git(repoRoot, ['add', '-A']);
+  git(repoRoot, ['commit', '-q', '-m', 'tracked dist']);
+  writeFileSync(join(repoRoot, 'app.txt'), 'user-dirty-wip\n', 'utf8');
+  writeFileSync(join(repoRoot, 'shared.txt'), 'user-shared\n', 'utf8');
+
+  const tx = new CompositeWorkspaceTxManager(stateDir);
+  const handle = await tx.beginScope({
+    sessionId: 'sess_mid',
+    runId: 'run_mid',
+    workspaceRoot: repoRoot,
+    mode: 'in_place',
+    backend: 'git_shadow',
+    savepointTimeoutMs: 60_000,
+  });
+  assert.equal(handle.backend, 'git_shadow');
+
+  // The machine gets busy: the next git savepoint exceeds the timeout.
+  const createSavepoint = tx.gitShadow.createSavepoint.bind(tx.gitShadow);
+  tx.gitShadow.createSavepoint = async (...args) => ({ ...(await createSavepoint(...args)), durationMs: Infinity });
+  const degraded = await tx.savepoint(handle.scopeId, 'turn-1');
+  assert.equal(degraded.backend, 'cas_file');
+
+  writeFileSync(join(repoRoot, 'app.txt'), 'agent-overwrite\n', 'utf8');
+  writeFileSync(join(repoRoot, 'shared.txt'), 'agent-shared\n', 'utf8');
+  writeFileSync(join(repoRoot, 'agent-new.txt'), 'agent-new\n', 'utf8');
+  unlinkSync(join(repoRoot, 'bin.dat'));
+  await tx.capturePostState(handle.scopeId);
+
+  // shared.txt changes after the agent finished; dist/ is outside what the CAS journal records.
+  writeFileSync(join(repoRoot, 'shared.txt'), 'human-concurrent-edit\n', 'utf8');
+  writeFileSync(join(repoRoot, 'dist', 'out.js'), 'changed-build\n', 'utf8');
+
+  // A fresh manager proves the persisted scope is enough to roll back after a restart.
+  const reopened = new CompositeWorkspaceTxManager(stateDir);
+  const safe = await reopened.rollbackTo(handle.scopeId, handle.baseline);
+  assert.equal(safe.ok, false);
+  assert.deepEqual(safe.conflicts, [
+    { path: 'dist/out.js', reason: 'modified_externally' },
+    { path: 'shared.txt', reason: 'modified_externally' },
+  ]);
+  assert.equal(readFileSync(join(repoRoot, 'app.txt'), 'utf8'), 'user-dirty-wip\n');
+  assert.equal(existsSync(join(repoRoot, 'agent-new.txt')), false);
+  assert.deepEqual(readFileSync(join(repoRoot, 'bin.dat')), Buffer.from([0x00, 0x01, 0xff, 0xfe, 0x42]));
+  assert.equal(readFileSync(join(repoRoot, 'shared.txt'), 'utf8'), 'human-concurrent-edit\n');
+  assert.equal(readFileSync(join(repoRoot, 'dist', 'out.js'), 'utf8'), 'changed-build\n');
+
+  const forced = await reopened.rollbackTo(handle.scopeId, handle.baseline, { force: true });
+  assert.equal(forced.ok, true);
+  assert.equal(readFileSync(join(repoRoot, 'shared.txt'), 'utf8'), 'user-shared\n');
+  assert.equal(readFileSync(join(repoRoot, 'dist', 'out.js'), 'utf8'), 'tracked-build\n');
+});
+
+test('Degraded rollback never writes through a replaced parent directory and still finishes the other files [AC:durable-workspace-rollback#AC-2]', async (t) => {
+  for (const kind of ['symlink', 'file']) {
+    const { dir, repoRoot, stateDir } = initGitWorkspace(t, `tx-parent-${kind}-`);
+    const outside = join(dir, 'outside');
+    mkdirSync(outside);
+    mkdirSync(join(repoRoot, 'data'));
+    writeFileSync(join(repoRoot, 'data', 'b.txt'), 'tracked\n', 'utf8');
+    writeFileSync(join(repoRoot, 'zz-last.txt'), 'v1\n', 'utf8');
+    git(repoRoot, ['add', '-A']);
+    git(repoRoot, ['commit', '-q', '-m', 'data dir']);
+
+    const tx = new CompositeWorkspaceTxManager(stateDir);
+    const handle = await tx.beginScope({
+      sessionId: `sess_${kind}`,
+      runId: `run_${kind}`,
+      workspaceRoot: repoRoot,
+      mode: 'in_place',
+      backend: 'git_shadow',
+      savepointTimeoutMs: 60_000,
+    });
+    tx.gitShadow.createSavepoint = async () => { throw new Error('git unavailable'); };
+    assert.equal((await tx.savepoint(handle.scopeId, 'turn-1')).backend, 'cas_file');
+
+    rmSync(join(repoRoot, 'data'), { recursive: true });
+    if (kind === 'symlink') symlinkSync(outside, join(repoRoot, 'data'));
+    else writeFileSync(join(repoRoot, 'data'), 'agent-file\n', 'utf8');
+    writeFileSync(join(repoRoot, 'zz-last.txt'), 'agent\n', 'utf8');
+    await tx.capturePostState(handle.scopeId);
+    if (kind === 'file') writeFileSync(join(repoRoot, 'data'), 'human-edit\n', 'utf8');
+
+    const res = await tx.rollbackTo(handle.scopeId, handle.baseline);
+    assert.equal(res.ok, false, kind);
+    assert.deepEqual(res.conflicts.map((c) => c.path), ['data', 'data/b.txt'], kind);
+    assert.equal(existsSync(join(outside, 'b.txt')), false, 'must not write outside the workspace');
+    assert.equal(readFileSync(join(repoRoot, 'zz-last.txt'), 'utf8'), 'v1\n', kind);
+  }
 });
 
 test('Isolated workspace scope (APFS CoW / Git Worktree) isolates mutations until CAS atomic commit and cleans up on abort [AC:durable-workspace-rollback#AC-3]', async (t) => {

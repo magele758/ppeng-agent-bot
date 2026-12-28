@@ -55,7 +55,10 @@ interface SharpPipeline {
   toBuffer(options: { resolveWithObject: true }): Promise<{ data: Buffer; info: SharpInfo }>;
 }
 
-type SharpFactory = (input: Buffer, options?: { failOn?: 'error' | 'truncated' }) => SharpPipeline;
+interface SharpFactory {
+  (input: Buffer, options?: { failOn?: 'error' | 'truncated' }): SharpPipeline;
+  concurrency(threads: number): number;
+}
 
 function integrity(code: ImageIntegrityError['code'], message: string): ImageIntegrityError {
   return { code, message };
@@ -250,12 +253,22 @@ function headerSize(buffer: Buffer, mime: string): { width: number; height: numb
 let cachedSharp: SharpFactory | null | undefined;
 let loadingSharp: Promise<SharpFactory | null> | undefined;
 
+/**
+ * With several libvips threads, a decode error in one worker can be lost and the pipeline
+ * resolves with blank or uninitialized pixels. One thread per image reports it every time.
+ * The setting is process-wide; images still run in parallel on the libuv pool.
+ */
+function withReliableDecodeErrors(sharp: SharpFactory): SharpFactory {
+  sharp.concurrency(1);
+  return sharp;
+}
+
 async function loadSharp(): Promise<SharpFactory | null> {
   if (cachedSharp !== undefined) return cachedSharp;
   if (!loadingSharp) {
     loadingSharp = import('sharp')
       .then((loaded: { default?: SharpFactory }) => {
-        cachedSharp = typeof loaded.default === 'function' ? loaded.default : null;
+        cachedSharp = typeof loaded.default === 'function' ? withReliableDecodeErrors(loaded.default) : null;
         return cachedSharp;
       })
       .catch(() => {
