@@ -1,0 +1,17 @@
+id: rsibench-kernel-telemetry-budget
+title: 轮次启动追踪稳定前缀指纹与目录上下文窗口预算解析
+status: implemented
+notes: 'assumedApproval: standing-order-2026-10-22'
+requirement: |
+  在轮次启动追踪事件中按需透传稳定前缀指纹（stablePrefixHash）以便观测前缀缓存命中与稳定性，
+  并在非 Bot 会话请求预算裁剪时优先尊重环境变量显式上限与模型目录声明的上下文窗口（含高于与低于 131k 的模型），
+  避免将不同窗口规格的模型硬编码锁死在统一默认值。
+criteria:
+  - id: AC-1
+    given: 内核在每轮开始构造 turn_start 追踪负载，输入可能携带非空 stablePrefixHash、空字符串或未提供该字段
+    when: 组装 turn_start 追踪数据对象
+    then: 提供非空 stablePrefixHash 时原样写入追踪负载；未提供或为空字符串时完全省略 stablePrefixHash 键，不污染追踪事件结构
+  - id: AC-2
+    given: 会话路由到具有不同目录声明 contextWindow（大于 131k、小于 131k、过小非法值或未声明）的模型适配器，且环境变量 RAW_AGENT_MODEL_CONTEXT_TOKENS 可能显式设置合法正整数、空白或非法值
+    when: 解析当前非 Bot 会话请求预算所使用的有效上下文窗口 Token 上限
+    then: 环境变量提供合法正安全整数时优先采用环境覆盖值；未设置或值非法时采用目录声明的有效 contextWindow（>= 1024 的安全整数，不截断大于 131k 的窗口）；目录未声明或非法时安全回退到调用方默认上限

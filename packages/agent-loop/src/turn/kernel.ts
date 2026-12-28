@@ -3,7 +3,7 @@
  * Pure business logic; all I/O goes through TurnKernelHost.
  */
 
-import { createId } from '../helpers.js';
+import { createId, fingerprintHash } from '../helpers.js';
 import { NotFoundError } from '../errors.js';
 import { ReasoningSpinWatchdog, RepetitionLoopAbortError } from '../streaming/index.js';
 import { recoveryPolicyEnabled, SessionLoopGuard, type SessionLoopGuardSnapshot } from '../recovery/session-loop-guard.js';
@@ -332,6 +332,18 @@ function composePromptCacheKey(
     .map((p) => (p == null || p === '' ? undefined : String(p)))
     .filter((p): p is string => Boolean(p));
   return bits.length > 0 ? bits.join(':') : undefined;
+}
+
+async function hashStablePrefix(prefix: string | undefined): Promise<string | undefined> {
+  if (!prefix) return undefined;
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) return fingerprintHash(prefix);
+  try {
+    const digest = new Uint8Array(await subtle.digest('SHA-256', new TextEncoder().encode(prefix)));
+    return Array.from(digest.subarray(0, 8), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  } catch {
+    return fingerprintHash(prefix);
+  }
 }
 
 function isLastAnswerTurn(turn: number, maxTurns: number, force: boolean): boolean {
@@ -1567,6 +1579,7 @@ promptCacheKey = composePromptCacheKey([
         loopConfig.promptCacheBustKey,
       ]);
 const startedAdapter = adapterOf(context.session);
+const stablePrefixHash = await hashStablePrefix(cacheStablePrefix);
 void host.emitTrace(sid, {
         kind: 'turn_start',
         data: turnStartTraceData({
@@ -1574,6 +1587,7 @@ void host.emitTrace(sid, {
           adapterName: startedAdapter.name,
           modelName: startedAdapter.modelName,
           promptCacheKey,
+          stablePrefixHash,
           toolNames: resolvedTools.map((tool: { name: string }) => tool.name),
         }),
       });
@@ -2074,7 +2088,12 @@ if (__gateSignal) return __gateSignal;
 }
 if (turnResult.usage) {
         try {
-          const cost = estimateUsageCostUsd(turnResult.usage, loopConfig.modelName);
+          const costAdapter = adapterOf(sessionForTurn(host, sid, context.session));
+          const cost = estimateUsageCostUsd(
+            turnResult.usage,
+            resolvedGuardModelName(costAdapter, loopConfig),
+            host.env
+          );
           turnCostUsd = cost.usd;
           turnCostModel = cost.model;
         } catch {

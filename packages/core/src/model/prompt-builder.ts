@@ -59,6 +59,7 @@ import {
 } from '@ppeng/agent-loop/ptc';
 import { resolveDynToolsEnabled } from '../dyn-tools/settings.js';
 import { resolvePromptVariant } from './prompt-variant-settings.js';
+import { resolvePromptToolVisibility, type PromptToolVisibility } from './prompt-section-policy.js';
 import {
   filterSkillsByScope,
   requestedSkillNames,
@@ -80,6 +81,15 @@ const EXACT_RECORD_EVIDENCE_RULE = 'Preserve the complete identifier verbatim, i
 
 const MEMORY_SYSTEM_GUIDANCE =
   'Store durable cross-session context (verified rules with evidence, decisions, preferences, known traps; not ephemeral state or secrets). Drill down via memory_search/memory_read and history_search/history_read; maintain notes with memory_set/memory_get/memory_delete; use handoff_state for subagents.';
+
+const HARNESS_SPEC_SKILL_LINE =
+  'For large builds: load_skill(Long-running harness) and use harness_write_spec for cross-session handoffs.';
+
+const BOTS_AND_ROOMS_GUIDANCE =
+  'You can create bots and group chats (可以创建 bot 和群聊) with create_bot and create_room. The same actions are also available as bot_create, bot_update, bot_room_create, bot_room_update, and lab_settings_update when they are in your tool list. Do not claim you lack that ability. Deletes need confirm: true and approval. Never repeat API keys or tokens. Do not read secrets; reference a model already configured in the lab. Do not approve tool calls or outbound drafts for the user.';
+
+const VISION_GUIDANCE =
+  'When the user attaches images or you need OCR/visual detail from stored screenshots, call vision_analyze with asset_ids (from [image id] markers) and a focused prompt. Requires RAW_AGENT_VL_MODEL_NAME.';
 
 const { HARNESS_ARTIFACT_DIR, HARNESS_ARTIFACT_FILES } = await import('../types.js');
 function timePromptSlice<T>(sessionId: string, phase: string, run: () => T, extra?: { skillCount?: number }): T {
@@ -215,6 +225,43 @@ export interface PromptContext {
 function turnTriggerContext(ctx: PromptContext, userText: string): TriggerMatchContext {
   const visibleTools = ctx.visibleTools ? [...ctx.visibleTools] : undefined;
   return { userText, ...(visibleTools ? { visibleTools } : {}), ...(ctx.host ? { host: ctx.host } : {}) };
+}
+
+function toolVisibilityFor(ctx: PromptContext): PromptToolVisibility {
+  return resolvePromptToolVisibility({
+    visibleTools: ctx.visibleTools,
+    allowedTools: ctx.agent.allowedTools,
+  });
+}
+
+function legacyToolSections(vis: PromptToolVisibility): string[] {
+  const parts: string[] = [];
+  if (vis.includeHarnessSpec) parts.push(HARNESS_SPEC_SKILL_LINE);
+  if (vis.includeMemory) parts.push(MEMORY_SYSTEM_GUIDANCE);
+  if (vis.includeBotsAndRooms) parts.push(BOTS_AND_ROOMS_GUIDANCE, PRIVATE_CHAT_GROUP_SPEAKER_RULE);
+  if (vis.includeVision) parts.push(VISION_GUIDANCE);
+  return parts;
+}
+
+function anthropic5ToolSections(vis: PromptToolVisibility): string[] {
+  const skills = [
+    '<skills>',
+    'Load skills from repo `skills/` and `~/.agents/**/SKILL.md` only when relevant with load_skill(name).',
+    'Use persistent tasks for long-lived work and teammates only for clearly separable work.',
+    vis.includeHarnessSpec ? HARNESS_SPEC_SKILL_LINE : '',
+    '</skills>',
+  ].filter(Boolean).join('\n');
+  const sections: string[] = [skills];
+  if (vis.includeMemory) {
+    sections.push(['<memory>', MEMORY_SYSTEM_GUIDANCE, '</memory>'].join('\n'));
+  }
+  if (vis.includeBotsAndRooms) {
+    sections.push(['<bots_and_rooms>', BOTS_AND_ROOMS_GUIDANCE, PRIVATE_CHAT_GROUP_SPEAKER_RULE, '</bots_and_rooms>'].join('\n'));
+  }
+  if (vis.includeVision) {
+    sections.push(['<vision>', VISION_GUIDANCE, '</vision>'].join('\n'));
+  }
+  return sections;
 }
 
 function lastUserText(messages: SessionMessage[]): string {
@@ -704,6 +751,7 @@ export class PromptBuilder {
   }
 
   private stablePrefixKey(ctx: PromptContext): string {
+    const vis = toolVisibilityFor(ctx);
     return [
       ctx.agent.id,
       ctx.agent.name,
@@ -719,17 +767,19 @@ export class PromptBuilder {
       toolDirectory(this.deps.store),
       buildLocalCodingAgentsPromptBlock(this.deps.store, process.env, ctx.session),
       agenticSafetyAppendixScope(process.env),
-      resolvePromptVariant(this.deps.store)
+      resolvePromptVariant(this.deps.store),
+      vis.toolDigest
     ].join('\0');
   }
 
   private composeStablePrefix(ctx: PromptContext): string {
     const variant = resolvePromptVariant(this.deps.store);
-    if (variant === 'legacy') return this.composeStablePrefixLegacy(ctx);
-    return this.composeStablePrefixAnthropic5(ctx);
+    const vis = toolVisibilityFor(ctx);
+    if (variant === 'legacy') return this.composeStablePrefixLegacy(ctx, vis);
+    return this.composeStablePrefixAnthropic5(ctx, vis);
   }
 
-  private composeStablePrefixLegacy(ctx: PromptContext): string {
+  private composeStablePrefixLegacy(ctx: PromptContext, vis: PromptToolVisibility): string {
     const harnessLines: string[] = [];
     if (ctx.agent.harnessRole === 'planner') {
       harnessLines.push(
@@ -766,11 +816,7 @@ export class PromptBuilder {
       'Use TodoWrite for multi-step work when it helps track remaining work; keep one item in progress and prioritize execution over bookkeeping.',
       'Load skills from repo `skills/` and `~/.agents/**/SKILL.md` only when relevant with load_skill(name).',
       'Use persistent tasks for long-lived work and teammates only for clearly separable work.',
-      'For large builds: load_skill(Long-running harness) and use harness_write_spec for cross-session handoffs.',
-      MEMORY_SYSTEM_GUIDANCE,
-      'You can create bots and group chats (可以创建 bot 和群聊) with create_bot and create_room. The same actions are also available as bot_create, bot_update, bot_room_create, bot_room_update, and lab_settings_update when they are in your tool list. Do not claim you lack that ability. Deletes need confirm: true and approval. Never repeat API keys or tokens. Do not read secrets; reference a model already configured in the lab. Do not approve tool calls or outbound drafts for the user.',
-      PRIVATE_CHAT_GROUP_SPEAKER_RULE,
-      'When the user attaches images or you need OCR/visual detail from stored screenshots, call vision_analyze with asset_ids (from [image id] markers) and a focused prompt. Requires RAW_AGENT_VL_MODEL_NAME.',
+      ...legacyToolSections(vis),
       resolveDiscoveryEnabled(this.deps.store, process.env)
         ? 'External service discovery is enabled. It is separate from local tool delivery. Capability cards describe external bindings; they are not executable tools by themselves.'
         : '',
@@ -793,7 +839,7 @@ export class PromptBuilder {
    * clear/direct, motivation, examples, XML sections, explicit role.
    * Does not invent new behavior — reorders/clarifies legacy only.
    */
-  private composeStablePrefixAnthropic5(ctx: PromptContext): string {
+  private composeStablePrefixAnthropic5(ctx: PromptContext, vis: PromptToolVisibility): string {
     const harnessLines: string[] = [];
     if (ctx.agent.harnessRole === 'planner') {
       harnessLines.push(
@@ -863,29 +909,7 @@ export class PromptBuilder {
         toolDir,
         '</tools>',
       ].filter(Boolean).join('\n'),
-      [
-        '<skills>',
-        'Load skills from repo `skills/` and `~/.agents/**/SKILL.md` only when relevant with load_skill(name).',
-        'Use persistent tasks for long-lived work and teammates only for clearly separable work.',
-        'For large builds: load_skill(Long-running harness) and use harness_write_spec for cross-session handoffs.',
-        '</skills>',
-      ].join('\n'),
-      [
-        '<memory>',
-        MEMORY_SYSTEM_GUIDANCE,
-        '</memory>',
-      ].join('\n'),
-      [
-        '<bots_and_rooms>',
-        'You can create bots and group chats (可以创建 bot 和群聊) with create_bot and create_room. The same actions are also available as bot_create, bot_update, bot_room_create, bot_room_update, and lab_settings_update when they are in your tool list. Do not claim you lack that ability. Deletes need confirm: true and approval. Never repeat API keys or tokens. Do not read secrets; reference a model already configured in the lab. Do not approve tool calls or outbound drafts for the user.',
-        PRIVATE_CHAT_GROUP_SPEAKER_RULE,
-        '</bots_and_rooms>',
-      ].join('\n'),
-      [
-        '<vision>',
-        'When the user attaches images or you need OCR/visual detail from stored screenshots, call vision_analyze with asset_ids (from [image id] markers) and a focused prompt. Requires RAW_AGENT_VL_MODEL_NAME.',
-        '</vision>',
-      ].join('\n'),
+      ...anthropic5ToolSections(vis),
     ];
 
     if (codingAgentsBlock) {
@@ -935,7 +959,15 @@ export class PromptBuilder {
     const routeStarted = Date.now();
     let routing!: SkillRoutingResult;
     try {
-      routing = await buildSkillRoutingCooperative(userText, defaultSkillCandidates(skills, [...(readAllowedSkillNames(ctx.session.metadata) ?? []), ...readBotSkillSelection(this.deps.store, sessionBotId(ctx.session.metadata)).ids]), { mode, topK, useFusion: config.fusion, ...(ctx.visibleTools ? { visibleTools: turn.visibleTools } : {}) });
+      routing = await buildSkillRoutingCooperative(
+        userText,
+        defaultSkillCandidates(
+          skills,
+          [...(readAllowedSkillNames(ctx.session.metadata) ?? []), ...readBotSkillSelection(this.deps.store, sessionBotId(ctx.session.metadata)).ids],
+          { domainId: ctx.agent.domainId }
+        ),
+        { mode, topK, useFusion: config.fusion, ...(ctx.visibleTools ? { visibleTools: turn.visibleTools } : {}) }
+      );
       const coachingProfile = new BotCoachingService(this.deps.store).read(coachingBotId(this.deps.store, ctx.session) ?? '').profile;
       routing = applyCoachingSkills(routing, skills, coachingProfile.requiredSkills ?? [], coachingProfile.requiredSkillScopes, turn);
       const shortlistCandidates = [
@@ -1153,6 +1185,7 @@ export class PromptBuilder {
       String(resolveDynToolsEnabled(this.deps.store)),
       this.deps.runtimeInstructions?.(ctx.session.id, turnTriggerContext(ctx, lastUserText(messages))) ?? '',
       computeToolSignature(ctx.visibleTools ?? []),
+      ctx.agent.domainId ?? '',
       ctx.host ?? '',
       String(compactSummaryMaxChars(process.env))
     ].join('\0');

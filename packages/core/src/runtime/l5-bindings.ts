@@ -183,6 +183,7 @@ import { autoCompactSession } from './compact-host.js';
 import { BOT_COMPRESSION_TIMEOUT_MS } from '../session/compact-summary-deadline.js';
 import { autoCompactForTurn, waitForBotSummary } from './bot-summary-background.js';
 import { applyNormalSessionRequestBudget } from './normal-request-guard.js';
+import { resolveSessionContextWindowTokens } from './context-window-resolve.js';
 import { resolveMaxContextTokens } from '../session/session-budget.js';
 import {
   preparedContextSnapshotBlocksFor,
@@ -1319,7 +1320,11 @@ function fitProductModelRequest(
     session,
     store: rt.store,
     stateDir: rt.stateDir,
-    maxContextTokens: resolveMaxContextTokens(process.env),
+    maxContextTokens: resolveSessionContextWindowTokens(
+      adapter as ModelAdapter & { contextWindow?: number },
+      process.env,
+      resolveMaxContextTokens(process.env)
+    ),
     emitTrace: (event) => {
       if (!input.sessionId) return;
       rt.emitTrace(input.sessionId, {

@@ -909,6 +909,7 @@ let turnInput: any;
 let hasGoal: any;
 let pre: any;
 let turnResult: any;
+let turnModelName: string | undefined;
 let turnCostUsd: any;
 let turnCostModel: any;
 let recovery: any;
@@ -1158,6 +1159,7 @@ stablePrefixHash = createHash('sha256')
         .slice(0, 16);
 routing = host.promptBuilder.getRouting(sid);
 const startedAdapter = adapterOf(host.store.getSession(sid) ?? session);
+turnModelName = startedAdapter.modelName;
 void host.emitTrace(sid, {
         kind: 'turn_start',
         payload: {
@@ -1473,7 +1475,7 @@ if (turnResult.usage) {
         try {
           const cost = estimateUsageCostUsd(
             turnResult.usage,
-            process.env.RAW_AGENT_MODEL_NAME,
+            turnModelName ?? process.env.RAW_AGENT_MODEL_NAME,
             process.env
           );
           turnCostUsd = cost.usd;
