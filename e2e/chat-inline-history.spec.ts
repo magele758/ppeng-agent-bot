@@ -81,12 +81,18 @@ async function openHistory(page: Page, shortTail = false) {
     await route.fulfill({json:{session:{id:'density-session-a',status:'idle',agentId:'general',metadata:{botId:'density-a',canonicalBotChat:true}},messages:Array.from({length:before-start},(_,i)=>({id:`history-${start+i}`,seq:start+i,role:'user',parts:[{type:'text',text:`History row ${start+i}`}],createdAt:new Date(1700000000000+start+i).toISOString()})),hasMore:start>1,nextCursor:start>1?start:null}});
   }
 
+  // Opening a chat ends with an unconditional jump to the latest message once the
+  // artifact list has loaded. Scrolling before that jump gets pulled back down.
+  const opened = page.waitForResponse(response =>
+    new URL(response.url()).pathname === '/api/sessions/density-session-a/artifacts');
   await openChat(page, 390, async route => {
     const cursor = new URL(route.request().url()).searchParams.get('beforeSeq');
     if (cursor === null) return fulfillPage(route, 151);
     requests.push(Number(cursor));
     pending.push(route);
   });
+  await (await opened).finished();
+  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
   await expect(row(150)).toBeInViewport();
 
   async function top() {
