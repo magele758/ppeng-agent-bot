@@ -6,6 +6,7 @@ requirement: |
 notes: |
   assumedApproval: standing-order-2026-10-22
   首轮基线用于发现问题，不宣称统计认证；模拟、A/A、单次或不充分样本不得放行。真实运行只在隔离夹具执行，不改变当前 Bot 的历史或设置。
+  2026-12-28：退役 scripts/release-orchestrator.mjs 及 release* 脚本。AC-5 标准不变，由 scripts/agent-eval/quality-gate.mjs（pnpm run agent:quality:gate）校验证据，程序化晋升仅保留 scripts/release/quality-promotion.mjs（当前无 CLI 调用方）。
 criteria:
   - id: AC-1
     given: P0 问题和常见工作任务

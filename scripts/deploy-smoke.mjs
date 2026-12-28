@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * 部署冒烟（黑盒）：对已运行的 daemon + Lab 控制台跑 readiness / 鉴权 / 页面 / 代理 / 对话 / SSE。
- * 用于 docker-nightly 推镜像前、release-orchestrator 部署 Candidate 后，也可手动对任意环境跑。
+ * 用于 docker-nightly 推镜像前，也可手动对任意环境跑。
  *
  *   node scripts/deploy-smoke.mjs --daemon-url http://127.0.0.1:37070 --web-url http://127.0.0.1:33815 --token "$TOKEN"
  *
