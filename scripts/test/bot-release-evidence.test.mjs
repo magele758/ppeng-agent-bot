@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { assessReleaseEvidence } from '../bot-release/evidence.mjs';
+import { assessReleaseEvidence } from '../bot-release/evidence-contract.mjs';
 test('incomplete or mismatched candidate evidence cannot authorize release [AC:bot-release-readiness#AC-3]',()=>{
  const empty=assessReleaseEvidence({candidate:'candidate-a',checks:[]});
  assert.equal(empty.ready,false);assert.ok(empty.missing.includes('soak'));assert.ok(empty.missing.includes('live-model'));

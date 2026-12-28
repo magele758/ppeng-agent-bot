@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { dedupeResults } from '../acceptance/acceptance-lib.mjs';
 import { buildReport } from '../ci/flaky-retry-lib.mjs';
 import { evaluateGate, buildBaseline } from '../crap/crap-lib.mjs';
-import { assessReleaseEvidence, REQUIRED_GATES } from '../bot-release/evidence.mjs';
+import { assessReleaseEvidence, REQUIRED_GATES } from '../bot-release/evidence-contract.mjs';
 
 test('retry recovery is not a clean pass [AC:ci-audit-p1-p2#AC-1]', () => {
  const runs=['failed','passed'].map(outcome=>({title:'test',source:'unit.xml',outcome}));

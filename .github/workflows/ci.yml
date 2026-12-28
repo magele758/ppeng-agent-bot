@@ -1,5 +1,5 @@
 # Frequent feedback stays inside two minutes. Core unit tests run beside it.
-# Full validation starts when main updates and still runs every two hours.
+# Full validation starts when main updates and runs daily when not already green for HEAD.
 name: CI
 on:
   push:

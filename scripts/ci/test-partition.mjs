@@ -17,15 +17,20 @@ export function partitionTests(files,read=f=>readFileSync(resolve(ROOT,f),'utf8'
   for(const file of [...files].sort()){
     // Imports, not arbitrary mentions in workflow-policy test strings. New direct
     // verifier clients are moved automatically, rather than falling off an allowlist.
-    const parsed=ts.createSourceFile(file,read(file),ts.ScriptTarget.Latest,true);
     let formal=FORMAL_REGRESSION_TESTS.includes(file);
-    function visit(node){
-      const spec=ts.isImportDeclaration(node)?node.moduleSpecifier:
-        ts.isCallExpression(node)&&node.expression.kind===ts.SyntaxKind.ImportKeyword?node.arguments[0]:undefined;
-      if(spec&&ts.isStringLiteral(spec)&&spec.text.includes('/formal/'))formal=true;
-      ts.forEachChild(node,visit);
+    if(!formal){
+      const source=read(file);
+      if(source.includes('/formal/')){
+        const parsed=ts.createSourceFile(file,source,ts.ScriptTarget.Latest,true);
+        function visit(node){
+          const spec=ts.isImportDeclaration(node)?node.moduleSpecifier:
+            ts.isCallExpression(node)&&node.expression.kind===ts.SyntaxKind.ImportKeyword?node.arguments[0]:undefined;
+          if(spec&&ts.isStringLiteral(spec)&&spec.text.includes('/formal/'))formal=true;
+          ts.forEachChild(node,visit);
+        }
+        visit(parsed);
+      }
     }
-    visit(parsed);
     plan[formal?'formal':'unit'].push(file);
   }
   return plan;

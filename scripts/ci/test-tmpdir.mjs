@@ -110,6 +110,9 @@ export function attachIsolatedTmp(env = { ...process.env }, opts = {}) {
   env.TMP = dir;
   env.TEMP = dir;
   env[TEST_TMP_ENV_KEY] = dir;
+  // Avoid walking host ~/.agents trees (thousands of entries) during automated tests.
+  // Tests covering ~/.agents scanning override RAW_AGENT_AGENTS_SKILLS_DIR and unset this key.
+  if (env.RAW_AGENT_AGENTS_SKILLS === undefined) env.RAW_AGENT_AGENTS_SKILLS = '0';
   return { dir, env, cleanup: bindCleanup(dir, opts.registerSignals) };
 }
 

@@ -1,4 +1,4 @@
-/** Isolated real daemon/app/auth fixture for http-load.mjs. All software/model traffic is local. */
+/** Isolated real daemon/app/auth fixture for http-soak.mjs. All software/model traffic is local. */
 import {readFileSync,writeFileSync,mkdirSync} from 'node:fs';
 import {join} from 'node:path';
 import {createServer} from 'node:http';
