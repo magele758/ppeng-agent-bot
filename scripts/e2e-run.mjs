@@ -88,9 +88,9 @@ function ensureNextBuild() {
   return b.status ?? 1;
 }
 
-/** Extra CLI args (`pnpm run test:e2e --reporter=list,junit`) are forwarded to `playwright test`. */
-function runPlaywright(registry, env) {
-  return registry.spawnTask(process.execPath, [playwrightCli, 'test', ...process.argv.slice(2)], {
+/** pnpm run test:e2e --project=mocked --workers=4; --project=real stays serial. */
+function runPlaywright(registry, env, args) {
+  return registry.spawnTask(process.execPath, [playwrightCli, 'test', ...args], {
     cwd: repoRoot,
     env: sanitizeScriptEnv(env)
   });
@@ -142,8 +142,16 @@ export async function runIsolatedLab(registry, runTest, { prepareState, serviceE
 }
 
 async function main(registry) {
-  if (process.env.PLAYWRIGHT_BASE_URL?.trim()) return runPlaywright(registry, { ...process.env });
-  return runIsolatedLab(registry, env => runPlaywright(registry, env));
+  const args = process.argv.slice(process.argv[2] === '--' ? 3 : 2);
+  // --project is variadic. Keep explicit spec paths out of the project list.
+  const project = args.indexOf('--project');
+  if (project >= 0 && args[project + 2]?.endsWith('.spec.ts')) {
+    args.splice(project, 2, `--project=${args[project + 1]}`);
+  }
+  if (process.env.PLAYWRIGHT_BASE_URL?.trim()) {
+    return runPlaywright(registry, process.env, args);
+  }
+  return runIsolatedLab(registry, env => runPlaywright(registry, env, args));
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

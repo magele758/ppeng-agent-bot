@@ -52,7 +52,7 @@ test.describe('Agent Lab console', () => {
     const dialog = page.getByRole('dialog', { name: '配置模型' });
     await expect(dialog).toBeVisible();
     await expect(dialog.getByRole('radiogroup', { name: '服务商' })).toBeVisible();
-    await expect(dialog.getByLabel('API Key')).toBeVisible();
+    await expect(dialog.getByRole('region', { name: '添加模型服务商' }).getByLabel('API Key')).toBeVisible();
     await expect(dialog.getByRole('button', { name: '测试连接' })).toBeVisible();
     await dialog.getByRole('button', { name: '关闭' }).click();
     await expect(dialog).toHaveCount(0);
@@ -133,6 +133,11 @@ test.describe('Agent Lab console', () => {
     await page.reload();
     await expect(page.getByTestId('advanced-toggle')).toBeChecked();
     await expect(page.locator('#gw-webhook-senders')).toBeVisible();
+    // The daemon stores this for later specs too, so put it back.
+    const saved = page.waitForResponse((r) => r.url().endsWith('/api/user/preferences') && r.request().method() === 'PATCH' &&
+      (r.request().postDataJSON() as { values: Record<string, unknown> }).values['lab.settings.advanced'] === '0');
+    await page.getByTestId('advanced-toggle').uncheck();
+    await saved;
   });
 
   test('playground send shows user bubble after run [AC:chat-basics#AC-1]', async ({ page }) => {
@@ -147,3 +152,22 @@ test.describe('Agent Lab console', () => {
     await expect(page.locator('#playInput')).toHaveValue('');
   });
 });
+
+const probeDaemon = process.env.PLAYWRIGHT_AUTH_PROBE_DAEMON_ORIGIN?.replace(/\/$/, '').trim() ?? '';
+
+/** 仅 e2e-run 自拉起栈时注入（对外部 PLAYWRIGHT_BASE_URL 的手工跑法则整段不出现） */
+if (probeDaemon) {
+  test.describe('Lab middleware injects Bearer for daemon AUTH', () => {
+    test('direct daemon denies protected route without Bearer [AC:lab-auth-and-route-access#AC-1]', async ({ request }) => {
+      const res = await request.get(`${probeDaemon}/api/orchestration/runs`);
+      expect(res.status()).toBe(401);
+    });
+
+    test('same path via Next origin succeeds [AC:lab-auth-and-route-access#AC-2]', async ({ request, baseURL }) => {
+      const res = await request.get(`${baseURL}/api/orchestration/runs`);
+      expect(res.status()).toBe(200);
+      const body = (await res.json()) as Record<string, unknown>;
+      expect(Array.isArray(body.runs)).toBeTruthy();
+    });
+  });
+}

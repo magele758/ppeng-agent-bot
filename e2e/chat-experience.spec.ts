@@ -10,8 +10,11 @@ async function sendAndWait(page: Page, text: string) {
 }
 
 test.describe('Chat experience', () => {
-  test('hover-open create menu leaves its trigger clickable [AC:ci-action-reliability#AC-8]', async ({ page }) => {
+  test.beforeEach(async ({ page }) => {
     await page.goto('/#/chat');
+  });
+
+  test('hover-open create menu leaves its trigger clickable [AC:ci-action-reliability#AC-8]', async ({ page }) => {
     const trigger = page.getByRole('button', { name: '新增', exact: true });
     await trigger.hover();
     await expect(page.locator('#playCreateMenu')).toBeVisible();
@@ -24,10 +27,8 @@ test.describe('Chat experience', () => {
     await expect(page.locator('#playCreateMenu')).toHaveCount(0);
     await expect(page.getByLabel('消息内容')).toBeVisible();
   });
-  test('the composer shows only the essentials; secondary options sit behind one session-settings entry [AC:chat-experience#AC-1]', async ({
-    page
-  }) => {
-    await page.goto('/#/chat');
+
+  test('composer essentials, advanced session options and the link to global settings [AC:chat-experience#AC-1] [AC:chat-experience#AC-2] [AC:chat-experience#AC-3]', async ({ page }) => {
     const composer = page.locator('.chat-composer-outer');
     await expect(composer.getByLabel('消息内容')).toBeVisible();
     await expect(composer.getByRole('button', { name: '发送' })).toBeVisible();
@@ -36,41 +37,31 @@ test.describe('Chat experience', () => {
     await expect(composer.getByLabel('工作区')).toBeVisible();
     await expect(composer.locator('.composer-config-summary')).toBeVisible();
 
-    await expect(page.getByLabel('通用执行模式')).toHaveCount(0);
+    const execution = page.getByRole('group', { name: '执行模式', exact: true });
+    await expect(execution).toHaveCount(0);
     await expect(page.getByLabel('自主度')).toHaveCount(0);
     await expect(page.getByLabel('目标条件')).toHaveCount(0);
-    await expect(page.locator('#composerConfigPanel')).toHaveCount(0);
-  });
-
-  test('common options are visible at once, the rest hides under a collapsed Advanced section [AC:chat-experience#AC-2]', async ({
-    page
-  }) => {
-    await page.goto('/#/chat');
-    await page.locator('.composer-config-summary').click();
     const panel = page.locator('#composerConfigPanel');
+    await expect(panel).toHaveCount(0);
+
+    await composer.locator('.composer-config-summary').click();
     await expect(panel).toBeVisible();
-    await expect(panel.getByLabel('通用执行模式')).toBeVisible();
+    await expect(execution).toBeVisible();
     await expect(panel.getByLabel('Agent', { exact: true })).toBeVisible();
     await expect(panel.getByLabel('自主度')).toBeVisible();
 
     const advanced = panel.locator('details.session-settings__advanced');
     await expect(advanced).toHaveCount(1);
     await expect(advanced).not.toHaveAttribute('open', '');
-    await expect(panel.getByLabel('目标条件')).toBeHidden();
-
+    const goal = panel.getByLabel('目标条件');
+    const orchestration = advanced.getByLabel('任务编排引擎');
+    // Keep checking navigation even when a secondary control leaks out of Advanced.
+    expect.soft(await goal.isVisible(), 'goal hidden until Advanced opens').toBe(false);
+    await expect(orchestration).toBeHidden();
     await advanced.locator(':scope > summary').click();
-    await expect(panel.getByLabel('目标条件')).toBeVisible();
-    await expect(panel.getByLabel('任务编排引擎')).toBeVisible();
-  });
+    await expect(goal).toBeVisible();
+    await expect(orchestration).toBeVisible();
 
-  test('global loop / compaction settings are not duplicated in the panel and link to Settings [AC:chat-experience#AC-3]', async ({
-    page
-  }) => {
-    await page.goto('/#/chat');
-    await page.locator('.composer-config-summary').click();
-    const panel = page.locator('#composerConfigPanel');
-    await expect(panel).toBeVisible();
-    await panel.locator('details.session-settings__advanced > summary').click();
     await expect(panel.getByLabel('工具结果压缩策略')).toHaveCount(0);
     await expect(panel.locator('#card-agent-loop, #card-compact')).toHaveCount(0);
     await expect(panel.getByText('Agent 循环', { exact: false })).toHaveCount(0);
@@ -83,7 +74,6 @@ test.describe('Chat experience', () => {
   test('tool calls, results and thinking are collapsed by default and expand on click [AC:chat-experience#AC-4]', async ({
     page
   }) => {
-    await page.goto('/#/chat');
     await page.getByRole("button", { name: "新增" }).click();
     await page.getByRole("menuitem", { name: /新建会话/ }).click();
     await page.locator(".composer-config-summary").click();
@@ -91,9 +81,13 @@ test.describe('Chat experience', () => {
     await page.locator(".composer-config-summary").click();
     await sendAndWait(page, LONG_BASH_PROMPT);
 
-    const processNotes = page.locator('#playMessages .chat-process-note > summary');
-    await expect(processNotes.first()).toBeVisible();
-    for (const note of await processNotes.all()) await note.click();
+    // The brief transcript omits process rows entirely. Inspect their default folds in full view.
+    const more = page.locator('.more-menu').getByRole('button', { name: '更多', exact: true });
+    await more.click();
+    const brief = page.getByLabel('只看关键信息', { exact: true });
+    const wasBrief = await brief.isChecked();
+    await brief.uncheck();
+    await more.click();
     const folds = page.locator('#playMessages .chat-tool-fold');
     await expect(folds.first()).toBeVisible({ timeout: 30_000 });
     const count = await folds.count();
@@ -107,12 +101,13 @@ test.describe('Chat experience', () => {
     await expect(resultFold.locator('.chat-tool-io__block--out')).toContainText(STORED_MARKER);
 
     await expect(page.locator('#playMessages .chat-turn--assistant .chat-bubble__md').last()).toBeVisible();
+    await more.click();
+    await brief.setChecked(wasBrief);
   });
 
   test('the session list groups by date, only busy or failed sessions carry a status label, and it filters [AC:chat-experience#AC-5]', async ({
     page
   }) => {
-    await page.goto('/#/chat');
     const title = `e2e list ${Date.now()}`;
     await sendAndWait(page, title);
 
@@ -133,13 +128,12 @@ test.describe('Chat experience', () => {
   });
 
   test('the Bot view points to Bots & Agents for managing bots [AC:chat-experience#AC-6]', async ({ page }) => {
-    await page.goto('/#/chat');
     await page.locator('#nav-bot').click();
     await page.locator('#sessionListMini .list-item--bot-chat').first().click();
     await expect(page.getByTestId('bot-detail-toggle')).toHaveCount(1);
-    const manage = page.locator('#panel-play').getByRole('link', { name: /的权限设置/ });
-    await expect(manage.first()).toBeVisible();
-    await manage.first().click();
+    await page.locator('.more-menu').getByRole('button', { name: '更多', exact: true }).click();
+    await page.locator('.bot-header-secondary > summary').click();
+    await page.getByRole('link', { name: /的权限设置/ }).click();
     await expect(page.locator('#section-agents')).toBeVisible();
     await expect(page).toHaveURL(/#\/agents\/bots/);
   });
