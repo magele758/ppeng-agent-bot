@@ -13,6 +13,18 @@ async function criterion(id) {
   assert.ok(checks.length, `No actual checks for ${id}`);
   assert.deepEqual(checks.filter(c => !c.ok), []);
 }
+async function passing(names) {
+  const r = await report();
+  assert.equal(r.completed, true, JSON.stringify(r));
+  for (const name of names) {
+    const row = r.scenarios.find(s => s.name === name);
+    assert.equal(row?.status, 'pass', JSON.stringify(row));
+  }
+}
+test('interrupted model/tool/retry work does not block fresh runs [AC:session-restart-recovery-state-consistency#AC-1]', () => passing(['model-chat-SIGKILL', 'retry-task-SIGTERM', 'tool-task-SIGKILL']));
+test('durable approvals accept decisions and resume permitted work after restart [AC:session-restart-recovery-state-consistency#AC-2]', () => passing(['approval-one-chat-SIGKILL', 'approval-settled-chat-SIGTERM', 'approval-mixed-chat-SIGKILL']));
+test('cancelled restored approval leaves the next run usable [AC:session-restart-recovery-state-consistency#AC-3]', () => passing(['approval-partial-cancel-chat-SIGKILL']));
+test('saved and unconfirmed tool results reach the next model with valid pairing [AC:session-restart-recovery-state-consistency#AC-4]', () => passing(['partial-tools-task-SIGKILL']));
 test('restart settles lost model/tool execution truthfully [AC:session-restart-recovery-verification#AC-1]', () => criterion('AC-1'));
 test('restart does not resurrect old model retry [AC:session-restart-recovery-verification#AC-2]', () => criterion('AC-2'));
 test('pending approvals survive real restart [AC:session-restart-recovery-verification#AC-3]', () => criterion('AC-3'));

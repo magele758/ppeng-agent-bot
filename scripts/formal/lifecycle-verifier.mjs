@@ -22,19 +22,35 @@ function build() {
   if (r.error || r.status !== 0) throw new Error(`Fresh build failed: ${r.error?.message ?? r.stdout + r.stderr}`);
   built = true;
 }
+function hasExpectedScenarios(report, only) {
+  if (report.completed !== true || !Array.isArray(report.scenarios)) return false;
+  const names = new Set(report.scenarios.map(s => s.name));
+  if (names.size !== report.scenarios.length) return false;
+  if (only === undefined) return names.size === 20;
+  const expected = new Set(only);
+  return expected.size > 0 && names.size === expected.size && [...expected].every(name => names.has(name));
+}
+function hasPassingScenarios(report) {
+  return report.scenarios.every(s => s.status === 'pass' && s.checks?.length && s.checks.every(c => c.ok === true) && s.snapshots?.length && s.events?.length);
+}
 export async function verifyRuntime(options = {}) {
   build();
-  return withVerificationEvidence({root:ROOT,kind:'lifecycle-runtime',options,environment:evidenceEnv(),validate:r=>r.completed===true&&r.scenarios?.length===20&&new Set(r.scenarios.map(s=>s.name)).size===20&&r.scenarios.every(s=>s.status==='pass'&&s.checks?.length&&s.checks.every(c=>c.ok===true)&&s.snapshots?.length&&s.events?.length)}, () => executeRuntime(options));
+  return withVerificationEvidence({root:ROOT,kind:'lifecycle-runtime',options,environment:evidenceEnv(),validate:r=>hasExpectedScenarios(r, options.only)&&hasPassingScenarios(r)}, () => executeRuntime(options));
 }
-async function executeRuntime({ mutation } = {}) {
+async function executeRuntime({ mutation, only } = {}) {
   build();
   const args = ['--import', join(ROOT, 'scripts/formal/lifecycle-register.mjs'), join(ROOT, 'scripts/formal/lifecycle-runtime.mjs')];
   if (mutation) args.push('--mutation', mutation);
+  if (only !== undefined) args.push('--only', JSON.stringify(only));
   const r = await executeProcess(process.execPath, args, { cwd: ROOT, env: env(), timeoutMs: 45000, maxBuffer: 8e6 });
   if (r.error || r.signal) throw new Error(`Runtime probe incomplete: ${r.error?.message ?? r.signal}`);
   let report;
   try { report = JSON.parse(r.stdout); } catch { throw new Error(`No runtime evidence: ${r.stderr.slice(-1600)}`); }
-  if (!report.completed || !report.scenarios?.length || ![0, 1].includes(r.status)) throw new Error(`Runtime probe incomplete: ${JSON.stringify(report)}`);
+  if (!hasExpectedScenarios(report, only) || report.scenarios.some(s => !['pass', 'fail'].includes(s.status))) throw new Error(`Runtime probe incomplete: ${JSON.stringify(report)}`);
+  const passed = report.scenarios.every(s => s.status === 'pass');
+  if (report.status !== (passed ? 'pass' : 'fail') || r.status !== (passed ? 0 : 1) || (passed && !hasPassingScenarios(report))) {
+    throw new Error('Runtime exit/status or passing evidence mismatch');
+  }
   if (mutation && !r.stderr.includes(`LIFECYCLE_MUTATION_LOADED:${mutation}`)) throw new Error('Mutation did not load');
   return report;
 }
