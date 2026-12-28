@@ -61,7 +61,8 @@ export function mergeDomainBundles(bundles: DomainBundle[]): MergedDomainBundles
       for (const s of b.skills) {
         if (seenSkillNames.has(s.name)) continue;
         seenSkillNames.add(s.name);
-        skills.push(s);
+        // Lets a domain persona find playbooks whose id lacks the domain prefix.
+        skills.push({ ...s, domainId: s.domainId ?? b.id });
       }
     }
   }
