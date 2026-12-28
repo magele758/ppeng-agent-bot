@@ -70,6 +70,16 @@ jobs:
           restore-keys: nextjs-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-
       - name: TypeScript build
         run: pnpm run build
+      - name: Acceptance smoke (pnpm dev start)
+        run: mkdir -p test-results/acceptance-smoke && node --experimental-strip-types --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=test-results/acceptance-smoke/pnpm-dev-start.xml scripts/test/pnpm-dev-start.test.mjs
+      - name: Preserve acceptance-results-smoke
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: acceptance-results-smoke
+          path: test-results/acceptance-smoke
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Allow precheck network namespaces
         run: |
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
@@ -302,6 +312,9 @@ jobs:
       - formal
       - sdk
       - browser
+      - e2e-mocked
+      - e2e-real
+      - mutation
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -324,7 +337,7 @@ jobs:
           merge-multiple: true
           path: ${{ runner.temp }}/acceptance-results
       - name: Acceptance gate (every approved criterion has a passing test)
-        run: node scripts/acceptance/acceptance-gate.mjs --results ${{ runner.temp }}/acceptance-results --omit-runners e2e
+        run: node scripts/acceptance/acceptance-gate.mjs --results ${{ runner.temp }}/acceptance-results
       - name: Upload acceptance report
         if: always()
         uses: actions/upload-artifact@v4
@@ -374,6 +387,7 @@ jobs:
       - tests
       - browser
       - secrets-gate
+      - sdk
     if: ${{ github.event.repository.fork == false && needs.secrets-gate.outputs.has-key == 'true' }}
     steps:
       - uses: actions/checkout@v4
@@ -383,7 +397,11 @@ jobs:
           node-version: "22"
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: node scripts/build-workspace.mjs
+      - name: Download pre-built workspace dist
+        uses: actions/download-artifact@v4
+        with:
+          name: workspace-dist
+          path: .
       - name: Remote smoke (OpenAI-compatible)
         if: ${{ vars.RAW_AGENT_CI_PROVIDER != 'anthropic-compatible' }}
         run: pnpm run test:remote
@@ -441,6 +459,8 @@ jobs:
       - formal
       - formal-verify
       - sdk
+      - e2e-mocked
+      - e2e-real
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -455,6 +475,8 @@ jobs:
         run: node scripts/ci/release-results.mjs "$RESULTS"
   browser:
     name: HTTP regression
+    needs:
+      - sdk
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -470,6 +492,11 @@ jobs:
           cache: pnpm
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+      - name: Download pre-built workspace dist
+        uses: actions/download-artifact@v4
+        with:
+          name: workspace-dist
+          path: .
       - name: Cache Next.js
         uses: actions/cache@v4
         with:
@@ -477,7 +504,7 @@ jobs:
           key: nextjs-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('apps/web-console/**') }}
           restore-keys: nextjs-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-
       - name: TypeScript build
-        run: pnpm run build
+        run: pnpm run build:web-console
       - name: Check Lab performance
         uses: ./.github/actions/lab-performance
       - name: Allow precheck network namespaces
@@ -504,3 +531,121 @@ jobs:
             doc/eval-results/
           if-no-files-found: ignore
           retention-days: 14
+  e2e-mocked:
+    name: Playwright E2E (mocked)
+    needs:
+      - sdk
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Download pre-built workspace dist
+        uses: actions/download-artifact@v4
+        with:
+          name: workspace-dist
+          path: .
+      - name: Cache Next.js
+        uses: actions/cache@v4
+        with:
+          path: apps/web-console/.next/cache
+          key: nextjs-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('apps/web-console/**') }}
+          restore-keys: nextjs-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-
+      - name: Build Lab
+        run: pnpm run build:web-console
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Run mocked Playwright E2E
+        run: mkdir -p "$RUNNER_TEMP/e2e-mocked" && PLAYWRIGHT_JUNIT_OUTPUT_FILE="$RUNNER_TEMP/e2e-mocked/e2e-mocked.xml" node scripts/e2e-run.mjs --project=mocked --workers=4 --reporter=list,junit
+      - name: Preserve acceptance-results-e2e-mocked
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: acceptance-results-e2e-mocked
+          path: ${{ runner.temp }}/e2e-mocked
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Preserve Playwright traces
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-traces-e2e-mocked
+          path: |
+            test-results/
+            playwright-report/
+          if-no-files-found: ignore
+          retention-days: 7
+  e2e-real:
+    name: Playwright E2E (real) (${{ matrix.shard }}/3)
+    needs:
+      - sdk
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Download pre-built workspace dist
+        uses: actions/download-artifact@v4
+        with:
+          name: workspace-dist
+          path: .
+      - name: Cache Next.js
+        uses: actions/cache@v4
+        with:
+          path: apps/web-console/.next/cache
+          key: nextjs-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('apps/web-console/**') }}
+          restore-keys: nextjs-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-
+      - name: Build Lab
+        run: pnpm run build:web-console
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Run real Playwright E2E shard
+        run: mkdir -p "$RUNNER_TEMP/e2e-real-${{ matrix.shard }}" && PLAYWRIGHT_JUNIT_OUTPUT_FILE="$RUNNER_TEMP/e2e-real-${{ matrix.shard }}/e2e-real.xml" node scripts/e2e-suite.mjs --project=real --file-shard ${{ matrix.shard }}/3 --reporter=list,junit
+      - name: Preserve acceptance-results-e2e-real
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: acceptance-results-e2e-real-${{ matrix.shard }}
+          path: ${{ runner.temp }}/e2e-real-${{ matrix.shard }}
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Preserve Playwright traces
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-traces-e2e-real-${{ matrix.shard }}
+          path: |
+            test-results/
+            playwright-report/
+          if-no-files-found: ignore
+          retention-days: 7

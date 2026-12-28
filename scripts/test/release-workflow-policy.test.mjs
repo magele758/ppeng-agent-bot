@@ -45,7 +45,7 @@ test('npm and Docker publication require a successful release gate, including fo
 
 test('release gate retains deterministic test layers and does not tolerate failures', () => {
   const doc = workflow('release-gate');
-  assert.deepEqual(needs(doc.jobs.gate).sort(), ['acceptance', 'browser', 'compact-ab', 'crap', 'formal', 'formal-verify', 'harness', 'mutation', 'remote-model-smoke', 'sdk', 'secrets-gate', 'soak-performance', 'tests', 'unit']);
+  assert.deepEqual(needs(doc.jobs.gate).sort(), ['acceptance', 'browser', 'compact-ab', 'crap', 'e2e-mocked', 'e2e-real', 'formal', 'formal-verify', 'harness', 'mutation', 'remote-model-smoke', 'sdk', 'secrets-gate', 'soak-performance', 'tests', 'unit']);
   assert.equal(doc.jobs.gate.if, '${{ !cancelled() }}');
   // remote-model-smoke is a local job; harness/compact-ab are reusable callers
   // (continue-on-error must live inside those reusable workflows, not on the caller).
@@ -66,7 +66,7 @@ test('release gate retains deterministic test layers and does not tolerate failu
   for (const script of ['build', 'test:package', 'agent:eval:verify', 'test:regression', 'test:integration']) {
     assert.ok(runs.includes(`pnpm run ${script}`), `missing release layer: ${script}`);
   }
-  // test:unit runs through the flaky-retry wrapper. Cloud full validation does not run Playwright.
+  // test:unit runs through the flaky-retry wrapper. Cloud full validation runs Playwright via e2e-run.mjs / e2e-suite.mjs.
   // Formal lane lives in reusable formal-only.yml (CI layering A); release-gate calls it.
   assert.equal(doc.jobs.formal.uses, './.github/workflows/formal-only.yml');
   const formalRuns = Object.values(workflow('formal-only').jobs).flatMap(job => job.steps ?? []).map((step) => step.run).filter(Boolean);
@@ -141,7 +141,7 @@ test('actual gate summary script accepts only success/success/success; failure, 
         for (const acceptance of states) {
           const child = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', step.run], {
             env: sanitizeScriptEnv({
-              ...process.env, RESULTS: JSON.stringify({unit:{result:'success'},formal:{result:'success'},'formal-verify':{result:'success'},sdk:{result:'success'}, tests: {result: tests}, crap: {result: crap}, acceptance: {result: acceptance}, browser: {result:'success'}, mutation: {result: 'success'}, 'secrets-gate': {result: 'success'}, 'soak-performance': {result: 'success'}, harness: {result: 'failure'} }), GITHUB_STEP_SUMMARY: join(dir, 'summary.md')
+              ...process.env, RESULTS: JSON.stringify({unit:{result:'success'},formal:{result:'success'},'formal-verify':{result:'success'},sdk:{result:'success'}, tests: {result: tests}, crap: {result: crap}, acceptance: {result: acceptance}, browser: {result:'success'}, mutation: {result: 'success'}, 'e2e-mocked': {result: 'success'}, 'e2e-real': {result: 'success'}, 'secrets-gate': {result: 'success'}, 'soak-performance': {result: 'success'}, harness: {result: 'failure'} }), GITHUB_STEP_SUMMARY: join(dir, 'summary.md')
             }),
             encoding: 'utf8', timeout: 5_000
           });
@@ -169,6 +169,8 @@ test('formal-verify failure or absence blocks the release gate [AC:ci-gate-tier2
     acceptance: { result: 'success' },
     browser: { result: 'success' },
     mutation: { result: 'success' },
+    'e2e-mocked': { result: 'success' },
+    'e2e-real': { result: 'success' },
     'secrets-gate': { result: 'success' },
     'soak-performance': { result: 'success' },
     harness: { result: 'failure' },
@@ -190,4 +192,7 @@ test('formal-verify failure or absence blocks the release gate [AC:ci-gate-tier2
   assert.match(failed.stdout, /formal-verify/);
   const held = run({ ...base, 'formal-verify': { result: 'success' } });
   assert.equal(held.status, 0);
+  const missingE2e = run({ ...base, 'formal-verify': { result: 'success' }, 'e2e-mocked': undefined });
+  assert.equal(missingE2e.status, 1);
+  assert.match(missingE2e.stdout, /e2e-mocked/);
 });
