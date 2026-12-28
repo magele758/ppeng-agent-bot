@@ -423,13 +423,44 @@ test.describe('interaction polish', () => {
     await expect(page.getByTestId('long-message')).toBeVisible();
     for (let i = 0; i < 10; i++) {
       const name = i % 2 === 0 ? 'Polish Bot' : 'Second Bot';
-      const start = Date.now();
-      await page.locator('.session-item__title', { hasText: name }).click();
-      await Promise.all([
-        expect(page.getByTestId('long-message')).toBeVisible({ timeout: 1000 }),
-        expect(page.locator('.play-main .chat-panel-title')).toContainText(name, { timeout: 1000 }),
-      ]);
-      expect(Date.now() - start).toBeLessThan(1000);
+      const elapsedMs = await page.evaluate(
+        (targetName) =>
+          new Promise<number>((resolve, reject) => {
+            const items = Array.from(document.querySelectorAll<HTMLElement>('.session-item__title'));
+            const item = items.find((el) => el.textContent?.includes(targetName));
+            if (!item) return reject(new Error(`session item not found: ${targetName}`));
+            const isReady = () => {
+              const title = document.querySelector('.play-main .chat-panel-title')?.textContent ?? '';
+              const longMsg = document.querySelector<HTMLElement>('[data-testid="long-message"]');
+              return title.includes(targetName) && Boolean(longMsg && longMsg.getBoundingClientRect().height > 0);
+            };
+            let done = false;
+            const started = performance.now();
+            const finish = () => {
+              if (done) return;
+              done = true;
+              observer.disconnect();
+              clearTimeout(timer);
+              requestAnimationFrame(() => resolve(performance.now() - started));
+            };
+            const observer = new MutationObserver(() => {
+              if (isReady()) finish();
+            });
+            const timer = setTimeout(() => {
+              if (done) return;
+              done = true;
+              observer.disconnect();
+              reject(new Error(`session switch to ${targetName} exceeded 2000ms`));
+            }, 2000);
+            observer.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true });
+            item.click();
+            if (isReady()) finish();
+          }),
+        name,
+      );
+      expect(elapsedMs).toBeLessThan(1000);
+      await expect(page.getByTestId('long-message')).toBeVisible();
+      await expect(page.locator('.play-main .chat-panel-title')).toContainText(name);
     }
   });
 });
