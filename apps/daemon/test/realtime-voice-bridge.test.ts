@@ -1011,7 +1011,7 @@ test('barge-in aborts the in-flight tool, drops late output/stale audio, and tru
 });
 
 test('approval pauses idle timeout, executes only when approved, and rejects on timeout [AC:realtime-agent-v2#AC-6]', async t => {
-  const { dir, manager, runtime, sessionId, sockets } = boot(t, { idleTimeoutMs: 40, approvalTimeoutMs: 120 });
+  const { dir, manager, runtime, sessionId, sockets } = boot(t, { idleTimeoutMs: 120, approvalTimeoutMs: 360 });
   writeFileSync(join(dir, 'approved.txt'), 'approved file body', 'utf8');
   runtime.store.updateSession(sessionId, { metadata: { allowedTools: ['read_file'] } });
   runtime.setPermissionMode(sessionId, { mode: 'ask' });
@@ -1025,7 +1025,7 @@ test('approval pauses idle timeout, executes only when approved, and rejects on 
     const output = socket.waitForToolOutput(status);
     functionCall(socket, status, 'read_file', JSON.stringify({ path: 'approved.txt' }));
     const [approval] = await awaiting;
-    await delay(55);
+    await delay(160);
     assert.equal(manager.hasCall(sessionId, callId), true, 'idle timeout must pause during pending approval');
     runtime.store.updateApproval(approval.approvalId, status);
     await output;

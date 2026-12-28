@@ -11,8 +11,13 @@ function settings(patch = {}) {
 }
 
 function longText() {
+  const omitted = 'OMITTED-MIDDLE-9f3c';
   const sentinel = 'TAIL-SENTINEL-9f3c';
-  return { sentinel, content: `HEAD-VISIBLE-${'x'.repeat(400)}${sentinel}` };
+  return {
+    omitted,
+    sentinel,
+    content: `HEAD-VISIBLE-${'x'.repeat(200)}${omitted}${'y'.repeat(200)}${sentinel}`
+  };
 }
 
 function withDir(fn) {
@@ -26,15 +31,22 @@ function withDir(fn) {
 
 test('超长工具结果回到模型时只有句柄和预览 [AC:durable-artifact-port#AC-1]', () => {
   withDir((stateDir) => {
-    const { sentinel, content } = longText();
-    const port = createDurableArtifactPort({ stateDir, settings: settings() });
+    const { omitted, sentinel, content } = longText();
+    const port = createDurableArtifactPort({ stateDir, settings: settings({ archivePreviewChars: 60 }) });
     const retained = port.retain({ sessionId: 'sess-a', source: 'bash', content });
     assert.equal(retained.mode, 'ref');
     if (retained.mode !== 'ref') return;
     assert.match(retained.text, new RegExp(retained.ref.handle));
     assert.match(retained.text, /页/);
-    assert.equal(retained.text.includes(sentinel), false);
+    assert.equal(retained.text.includes(omitted), false);
+    assert.equal(retained.text.includes(sentinel), true);
     assert.ok(retained.text.length < content.length);
+    const middle = port.readPage({
+      sessionId: 'sess-a',
+      handle: retained.ref.handle,
+      page: 3
+    });
+    assert.match(middle.content, /OMITTED-MIDDLE-9f3c/);
     const tail = port.readPage({
       sessionId: 'sess-a',
       handle: retained.ref.handle,
