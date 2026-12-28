@@ -69,6 +69,8 @@ export type {
 export interface SkillSpec {
   ownerBotId?: string;
   sharedBotIds?: string[];
+  /** Domain bundle this skill belongs to; mergeDomainBundles defaults it to the bundle id. */
+  domainId?: string;
   id: string;
   name: string;
   description: string;

@@ -4114,6 +4114,27 @@ Rotate library page share links without deleting content
 - `packages/core/test/routine-weekday-daytime.test.js`
 - `scripts/test/routine-weekday-daytime.test.mjs`
 
+### rsibench-budget-enforcement
+
+编排与蜂群执行的美元成本预算汇总与硬性拦截
+
+- `packages/core/test/orchestration-engine.test.js`
+- `packages/core/test/orchestration-swarm-budget.test.js`
+- `packages/core/test/swarm-executor.test.js`
+
+### rsibench-domain-prompt-isolation
+
+领域与受限工具会话的提示段隔离及领域默认技能注入
+
+- `packages/core/test/prompt-builder.test.js`
+- `packages/core/test/prompt-section-policy.test.js`
+
+### rsibench-eval-config-surface
+
+评测对比持久化配置白名单扩展与 PR 评测触发路径覆盖
+
+- `packages/core/test/eval-compare-whitelist.test.js`
+
 ### rsibench-eval-maa
 
 评估机制触发审计、兄弟轨迹离线对照与首轮早筛
@@ -4126,6 +4147,20 @@ Rotate library page share links without deleting content
 评测工作进程配置保留、脱敏追踪摘要留存与基线底线校验加固
 
 - `packages/core/test/eval-worker-trace-retention.test.js`
+
+### rsibench-final-state-audit
+
+Bot 目标终态动作证据覆盖与验证新鲜度审计
+
+- `packages/core/test/bot-completion-reliability.test.js`
+- `packages/core/test/bot-final-state-audit.test.js`
+
+### rsibench-kernel-telemetry-budget
+
+轮次启动追踪稳定前缀指纹与目录上下文窗口预算解析
+
+- `packages/agent-loop/src/turn/turn-start-trace.test.ts`
+- `packages/core/test/context-window-resolve.test.js`
 
 ### rsibench-observation-archive
 

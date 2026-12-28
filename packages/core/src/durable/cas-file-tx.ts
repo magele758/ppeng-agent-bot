@@ -35,6 +35,12 @@ export const DEFAULT_TX_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 export const DEFAULT_TX_KEEP_LATEST_PER_SCOPE = 2;
 const TX_TMP_GRACE_MS = 60 * 60 * 1000;
 const SKIPPED_DIRS = new Set(['.git', 'node_modules', '.agent-state', '.next', 'dist']);
+const MANIFEST_ID_PREFIX = 'casm';
+
+/** Savepoint refs hold either a git tree SHA or a CAS manifest id; only the latter carries this prefix. */
+export function isCasManifestRef(ref: string | undefined): ref is string {
+  return Boolean(ref?.startsWith(`${MANIFEST_ID_PREFIX}_`));
+}
 
 export interface CasFileEntry {
   sha256: string;
@@ -86,6 +92,21 @@ export function pruneEmptyParentDirs(filePath: string, stopRoot: string): void {
       break;
     }
   }
+}
+
+/**
+ * True when `rel` exists, or when one of its parents is a symlink or file, so writing
+ * `rel` would replace unknown content or land outside the workspace.
+ */
+function isPathOccupied(root: string, rel: string): boolean {
+  let abs = root;
+  for (const segment of rel.split('/')) {
+    abs = join(abs, segment);
+    const st = lstatSync(abs, { throwIfNoEntry: false });
+    if (!st) return false;
+    if (!st.isDirectory()) return true;
+  }
+  return true;
 }
 
 export function collectWorkspaceFiles(
@@ -174,7 +195,7 @@ export class CasFileJournalTx {
   }
 
   captureManifest(scopeId: string, workspaceRoot: string): CasManifest {
-    const id = createId('casm');
+    const id = createId(MANIFEST_ID_PREFIX);
     const files: Record<string, CasFileEntry> = {};
     for (const rel of collectWorkspaceFiles(workspaceRoot, this.maxFileBytes)) {
       const abs = join(workspaceRoot, rel);
@@ -229,6 +250,19 @@ export class CasFileJournalTx {
     }
 
     return { ok: conflicts.length === 0, restoredFiles, removedFiles, conflicts };
+  }
+
+  /**
+   * Tell which paths changed since a recorded manifest. Files the journal never records
+   * (oversized, symlinks, skipped dirs) cannot be verified, so they count as external edits.
+   */
+  externalEditProbe(scopeId: string, workspaceRoot: string, expectedManifestId: string): (rel: string) => boolean {
+    const expected = this.readManifest(expectedManifestId)?.files ?? {};
+    const current = this.captureManifest(scopeId, workspaceRoot).files;
+    return (rel) => {
+      if (expected[rel] || current[rel]) return isExternallyModified(expected[rel], current[rel]);
+      return isPathOccupied(workspaceRoot, rel);
+    };
   }
 
   private applyRollbackEntry(

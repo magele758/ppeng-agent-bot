@@ -1,5 +1,6 @@
 import { qualityPassed, type QualityReport } from '../quality/gate.js';
 import { nowIso } from '../id.js';
+import { evaluateUsdBudget } from './budget-guard.js';
 import { OrchestratorStore } from './store.js';
 import type { OrchestrationRun, OrchestrationStep, OrchestrationStage } from './types.js';
 import type { SwarmRun, SwarmStatus } from '../swarm/types.js';
@@ -14,6 +15,8 @@ export interface OrchestrationEngineDeps {
   startSwarmForRun?: (run: OrchestrationRun) => Promise<void>;
   tickSwarm?: () => Promise<void>;
   getSwarmForOrchestrationRun?: (orchestrationRunId: string) => SwarmRun | undefined;
+  /** Host-provided cumulative USD spend for an orchestration run. */
+  getSpentCostUsd?: (run: OrchestrationRun) => number | null | undefined;
   runResearch?: (run: OrchestrationRun) => Promise<string>;
   runReview?: (run: OrchestrationRun) => Promise<string | QualityReport>;
   runTest?: (run: OrchestrationRun) => Promise<string | QualityReport>;
@@ -69,9 +72,24 @@ export class OrchestrationEngine {
     }
   }
 
+  private failIfBudgetExceeded(run: OrchestrationRun): boolean {
+    if (run.budget?.maxCostUsd == null) return false;
+    const verdict = evaluateUsdBudget({
+      scope: 'orchestration',
+      maxCostUsd: run.budget.maxCostUsd,
+      spentCostUsd: this.deps.getSpentCostUsd?.(run)
+    });
+    if (!verdict.exceeded) return false;
+    this.failRun(run, verdict.reason);
+    return true;
+  }
+
   private async advanceRun(run: OrchestrationRun): Promise<void> {
     if (this.deps.shouldCancelInFlightFlywheel?.(run) === true) {
       this.failRun(run, 'flywheel_rollback_cancel_in_flight');
+      return;
+    }
+    if (this.failIfBudgetExceeded(run)) {
       return;
     }
     const steps = this.deps.store.listSteps(run.id);

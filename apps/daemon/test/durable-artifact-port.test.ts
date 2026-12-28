@@ -57,7 +57,7 @@ function invoke(
   return { status, body, headers };
 }
 
-test('会话产物列表和下载能拿到模型没看到的部分 [AC:durable-artifact-port#AC-6]', () => {
+test('会话产物列表和下载能拿到模型预览中折叠省略的正文与完整尾部 [AC:durable-artifact-port#AC-6]', () => {
   const { dir, runtime, routes } = boot();
   try {
     writeIngestionSettings(runtime.store, {
@@ -66,8 +66,9 @@ test('会话产物列表和下载能拿到模型没看到的部分 [AC:durable-a
       pageSizeChars: 1000
     });
     const session = runtime.store.createSession({ title: 'artifacts', mode: 'chat', agentId: 'general' });
-    const sentinel = 'TAIL-SENTINEL-9f3c';
-    const content = `HEAD-${'x'.repeat(1500)}${sentinel}${'x'.repeat(1500)}`;
+    const omittedSentinel = 'OMITTED-MIDDLE-SENTINEL-9f3c';
+    const tailSentinel = 'TAIL-SENTINEL-9f3c';
+    const content = `HEAD-${'x'.repeat(1500)}${omittedSentinel}${'y'.repeat(1500)}${tailSentinel}`;
     const retained = createDaemonArtifactPort(runtime).retain({
       sessionId: session.id,
       source: 'bash',
@@ -75,7 +76,8 @@ test('会话产物列表和下载能拿到模型没看到的部分 [AC:durable-a
     });
     assert.equal(retained.mode, 'ref');
     if (retained.mode !== 'ref') return;
-    assert.equal(retained.text.includes(sentinel), false);
+    assert.equal(retained.text.includes(omittedSentinel), false);
+    assert.equal(retained.text.includes(tailSentinel), true);
 
     const listed = invoke(routes, '/api/sessions/:id/artifacts', { id: session.id });
     assert.equal(listed.status, 200);
@@ -84,6 +86,7 @@ test('会话产物列表和下载能拿到模型没看到的部分 [AC:durable-a
 
     const downloaded = invoke(routes, '/api/artifact/:id/download', { id: retained.ref.handle });
     assert.equal(downloaded.status, 200);
+    assert.match(String(downloaded.body), /OMITTED-MIDDLE-SENTINEL-9f3c/);
     assert.match(String(downloaded.body), /TAIL-SENTINEL-9f3c/);
     assert.match(downloaded.headers['content-disposition'] ?? '', /bash\.txt/);
   } finally {

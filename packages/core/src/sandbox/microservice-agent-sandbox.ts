@@ -15,6 +15,61 @@ const log = createLogger('sandbox-microservice');
  * Suggested contract: `POST /run` with same JSON as remote_vm; response ditto.
  * You may later split: allocate sandbox → run → release, for long-lived runners.
  */
+function createExecutionAbort(req: AgentSandboxExecRequest): {
+  signal: AbortSignal;
+  cleanup: () => void;
+} {
+  const controller = new AbortController();
+  const timer = req.timeoutMs && req.timeoutMs > 0 ? setTimeout(() => controller.abort(), req.timeoutMs) : undefined;
+  const onAbort = () => controller.abort();
+  if (req.signal?.aborted) {
+    controller.abort();
+  } else if (req.signal) {
+    req.signal.addEventListener('abort', onAbort, { once: true });
+  }
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      if (timer) clearTimeout(timer);
+      req.signal?.removeEventListener('abort', onAbort);
+    }
+  };
+}
+
+function parseRunnerJson(raw: string): { stdout?: unknown; stderr?: unknown; code?: unknown } {
+  try {
+    return (JSON.parse(raw) as { stdout?: unknown; stderr?: unknown; code?: unknown } | null) ?? {};
+  } catch {
+    return {};
+  }
+}
+
+function toMicroserviceResult(resOk: boolean, status: number, raw: string): AgentSandboxExecResult {
+  if (!resOk) {
+    return {
+      stdout: '',
+      stderr: raw.slice(0, 8000) || `HTTP ${status}`,
+      code: 1,
+      signal: null,
+      kind: 'microservice',
+      backend: 'runner-http'
+    };
+  }
+  const parsed = parseRunnerJson(raw);
+  const hasCode = typeof parsed.code === 'number' && Number.isFinite(parsed.code);
+  const stderr = String(parsed.stderr ?? '');
+  return {
+    stdout: String(parsed.stdout ?? ''),
+    stderr: hasCode
+      ? stderr
+      : [stderr, '[sandbox:microservice] missing numeric exit code in runner response'].filter(Boolean).join('\n'),
+    code: hasCode ? (parsed.code as number) : 1,
+    signal: null,
+    kind: 'microservice',
+    backend: 'runner-http'
+  };
+}
+
 export class MicroserviceAgentSandbox implements AgentSandbox {
   readonly kind = 'microservice' as const;
 
@@ -38,14 +93,7 @@ export class MicroserviceAgentSandbox implements AgentSandbox {
       };
     }
 
-    const controller = new AbortController();
-    const t = req.timeoutMs && req.timeoutMs > 0 ? setTimeout(() => controller.abort(), req.timeoutMs) : undefined;
-    if (req.signal) {
-      const onAbort = () => controller.abort();
-      if (req.signal.aborted) controller.abort();
-      else req.signal.addEventListener('abort', onAbort, { once: true });
-    }
-
+    const { signal, cleanup } = createExecutionAbort(req);
     try {
       const res = await fetch(`${base}/run`, {
         method: 'POST',
@@ -58,50 +106,20 @@ export class MicroserviceAgentSandbox implements AgentSandbox {
           allowNetwork: explicitNetworkAllowed(req.allowNetwork),
           sessionId: req.sessionId
         }),
-        signal: controller.signal
+        signal
       });
-      const raw = await res.text();
-      let parsed: { stdout?: unknown; stderr?: unknown; code?: unknown } = {};
-      try {
-        parsed = (JSON.parse(raw) as typeof parsed | null) ?? {};
-      } catch {
-        /* ignore */
-      }
-      if (!res.ok) {
-        return {
-          stdout: '',
-          stderr: raw.slice(0, 8000) || `HTTP ${res.status}`,
-          code: 1,
-          signal: null,
-          kind: 'microservice',
-          backend: 'runner-http'
-        };
-      }
-      const code = typeof parsed.code === 'number' && Number.isFinite(parsed.code) ? parsed.code : undefined;
-      const stderr = String(parsed.stderr ?? '');
-      return {
-        stdout: String(parsed.stdout ?? ''),
-        stderr:
-          code === undefined
-            ? [stderr, '[sandbox:microservice] missing numeric exit code in runner response'].filter(Boolean).join('\n')
-            : stderr,
-        code: code ?? 1,
-        signal: null,
-        kind: 'microservice',
-        backend: 'runner-http'
-      };
+      return toMicroserviceResult(res.ok, res.status, await res.text());
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
       return {
         stdout: '',
-        stderr: `[sandbox:microservice] ${msg}`,
+        stderr: `[sandbox:microservice] ${e instanceof Error ? e.message : String(e)}`,
         code: 1,
         signal: null,
         kind: 'microservice',
         backend: 'runner-http'
       };
     } finally {
-      if (t) clearTimeout(t);
+      cleanup();
     }
   }
 }

@@ -1290,6 +1290,44 @@ test('小 PNG 直通前会解码像素，伪造完整头的损坏压缩流被拒
   );
 });
 
+test('损坏 PNG 反复解码时每次都被拒绝，直通与转码都不会偶发放行空白像素 [AC:multimodal-chat-flow#AC-1]', async (t) => {
+  const { stateDir, store, session } = openStore(t);
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(64, 0);
+  ihdr.writeUInt32BE(64, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  const corrupt = Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', Buffer.from('this-is-not-a-deflate-stream')),
+    pngChunk('IEND', Buffer.alloc(0))
+  ]);
+  // maxDim 2048 takes the passthrough decode, 32 forces the resize + re-encode path.
+  const accepted = { passthrough: 0, transcode: 0 };
+  for (let i = 0; i < 200; i += 1) {
+    for (const [path, maxDim] of [['passthrough', 2048], ['transcode', 32]] as const) {
+      await normalizeImageForModel({
+        store,
+        stateDir,
+        sessionId: session.id,
+        buffer: Buffer.from(corrupt),
+        mimeType: 'image/png',
+        sha256: sha256(Buffer.from(`${path}-${i}`)),
+        maxDim,
+        maxBytes: 1_500_000
+      }).then(
+        () => { accepted[path] += 1; },
+        (error: unknown) => {
+          assert.ok(error instanceof ImageIntegrityRejectedError);
+          assert.equal(error.integrity.code, 'truncated');
+        }
+      );
+    }
+  }
+  assert.deepEqual(accepted, { passthrough: 0, transcode: 0 });
+});
+
 test('STT 自定义地址不借用默认密钥，指纹含路径和凭据哈希且不明文存 key', async (t) => {
   const { stateDir, store, session } = openStore(t);
   const audioPath = join(stateDir, 'note.wav');

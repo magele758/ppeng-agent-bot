@@ -4,6 +4,7 @@ export function turnStartTraceData(input: {
   adapterName: string;
   modelName?: string;
   promptCacheKey?: string;
+  stablePrefixHash?: string;
   toolNames: readonly string[];
 }): Record<string, unknown> {
   const data: Record<string, unknown> = {
@@ -13,5 +14,6 @@ export function turnStartTraceData(input: {
   };
   if (input.modelName) data.model = input.modelName;
   if (input.promptCacheKey) data.promptCacheKey = input.promptCacheKey;
+  if (input.stablePrefixHash) data.stablePrefixHash = input.stablePrefixHash;
   return data;
 }
