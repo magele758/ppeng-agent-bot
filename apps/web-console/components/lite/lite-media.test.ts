@@ -1,80 +1,21 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
-import { translate } from '../../lib/i18n/t.ts';
-import { zh } from '../../lib/i18n/messages/zh/index.ts';
 import { chatImageSrc } from '../../lib/chat-images.ts';
 import { roomAttachmentUrl } from '../../lib/api.ts';
 import type { ChatMessage } from '../../lib/types.ts';
 import type { LiteMessageView, LitePendingImage, LiteSubmitPayload } from '../../lib/lite/types.ts';
+import { createTsxModuleLoader } from '../../test-utils/tsx-module-loader.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const webRoot = resolve(here, '../..');
-const nodeRequire = createRequire(import.meta.url);
-const moduleCache = new Map<string, Record<string, unknown>>();
-
-const i18nStub = {
-  useI18n: () => ({
-    locale: 'zh' as const,
-    setLocale: () => undefined,
-    messages: zh,
-    t: (key: string, vars?: Record<string, string | number>) => translate(zh, key, vars, zh),
-  }),
-};
-
-function isFile(path: string): boolean {
-  if (!existsSync(path)) return false;
-  return statSync(path).isFile();
-}
-
-function resolveSpec(spec: string, fromFile: string): string | null {
-  if (!spec.startsWith('.') && !spec.startsWith('@/')) return null;
-  const base = spec.startsWith('@/') ? join(webRoot, spec.slice(2)) : resolve(dirname(fromFile), spec);
-  const candidates = [base, `${base}.ts`, `${base}.tsx`, `${base}.js`, join(base, 'index.ts'), join(base, 'index.tsx')];
-  for (const candidate of candidates) {
-    if (isFile(candidate)) return candidate;
-  }
-  return null;
-}
-
-function requireFrom(spec: string, fromFile: string): unknown {
-  if (spec === 'react') return React;
-  if (spec === 'react/jsx-runtime' || spec === 'react/jsx-dev-runtime') return nodeRequire(spec);
-  if (spec === '@/lib/i18n') return i18nStub;
-  if (spec.endsWith('.css')) return {};
-  const resolved = resolveSpec(spec, fromFile);
-  if (resolved) return loadFile(resolved);
-  return nodeRequire(spec);
-}
-
-function loadFile(file: string): Record<string, unknown> {
-  const cached = moduleCache.get(file);
-  if (cached) return cached;
-  const exportsObj: Record<string, unknown> = {};
-  const mod = { exports: exportsObj };
-  moduleCache.set(file, exportsObj);
-  const compiled = ts.transpileModule(readFileSync(file, 'utf8'), {
-    fileName: file,
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.CommonJS,
-      jsx: ts.JsxEmit.ReactJSX,
-      esModuleInterop: true,
-    },
-  }).outputText;
-  new Function('require', 'module', 'exports', compiled)((id: string) => requireFrom(id, file), mod, exportsObj);
-  moduleCache.set(file, mod.exports);
-  return mod.exports;
-}
+const loader = createTsxModuleLoader({ webRoot });
 
 function exportOf<T>(file: string, name: string): T {
-  const value = loadFile(file)[name];
+  const value = loader.load(file)[name];
   if (typeof value !== 'function') throw new Error(`missing ${name} from ${file}`);
   return value as T;
 }

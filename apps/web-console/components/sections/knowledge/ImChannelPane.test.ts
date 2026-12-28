@@ -1,11 +1,9 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
 import { translate } from '../../../lib/i18n/t.ts';
 import type { Messages } from '../../../lib/i18n/messages/types.ts';
 import { en } from '../../../lib/i18n/messages/en/index.ts';
@@ -25,27 +23,11 @@ import type {
   ImTriageItem,
 } from '../../../lib/stage-a-bridge-types.ts';
 import type { ImEventStreamOptions, StageASseMessage } from '../../../lib/stage-a-sse.ts';
+import { createTsxModuleLoader } from '../../../test-utils/tsx-module-loader.ts';
 
 const AC = '[AC:stage-a-web-console-ui#AC-2] ';
-const localRequire = createRequire(import.meta.url);
-const appRoot = new URL('../../../', import.meta.url);
-const transpiledSourceCache = new Map<string, string>();
-
-function transpileTsxCached(file: URL): string {
-  const cached = transpiledSourceCache.get(file.href);
-  if (cached !== undefined) return cached;
-  const output = ts.transpileModule(readFileSync(file, 'utf8'), {
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.CommonJS,
-      jsx: ts.JsxEmit.ReactJSX,
-      esModuleInterop: true,
-    },
-    fileName: fileURLToPath(file),
-  }).outputText;
-  transpiledSourceCache.set(file.href, output);
-  return output;
-}
+const here = path.dirname(fileURLToPath(import.meta.url));
+const webRoot = path.resolve(here, '../../..');
 
 // ---- in-memory bridge ----
 
@@ -273,15 +255,6 @@ function createRuntime() {
 
 // ---- mount ----
 
-function resolveFile(spec: string, from: URL): URL {
-  const base = spec.startsWith('@/') ? new URL(spec.slice(2), appRoot) : new URL(spec, from);
-  for (const suffix of ['', '.tsx', '.ts', '/index.ts', '/index.tsx']) {
-    const candidate = new URL(base.href + suffix);
-    if (existsSync(candidate) && statSync(candidate).isFile()) return candidate;
-  }
-  throw new Error(`cannot resolve ${spec} from ${fileURLToPath(from)}`);
-}
-
 interface PaneProps {
   selectedChannelId?: string | null;
   onSelectChannel?: (channel: ImChannelRecord) => void;
@@ -416,25 +389,15 @@ function mount(seed: Seed = {}, options: { messages?: Messages; props?: PaneProp
     },
   };
   const styles = new Proxy({}, { get: (_target, key) => String(key) });
-  const modules = new Map<string, { exports: Record<string, unknown> }>();
+  const stub = (id: string): unknown => {
+    if (id in mocks) return mocks[id];
+    if (id.endsWith('.css')) return { __esModule: true, default: styles };
+    return undefined;
+  };
+  // One loader per mount: fresh module instances bound to this mount's mocks.
+  const loader = createTsxModuleLoader({ webRoot, react: runtime.react, stub });
 
-  function load(file: URL): Record<string, unknown> {
-    const cached = modules.get(file.href);
-    if (cached) return cached.exports;
-    const mod = { exports: {} as Record<string, unknown> };
-    modules.set(file.href, mod);
-    const output = transpileTsxCached(file);
-    const req = (id: string) => {
-      if (id in mocks) return mocks[id];
-      if (id.endsWith('.css')) return { __esModule: true, default: styles };
-      if (id.startsWith('.') || id.startsWith('@/')) return load(resolveFile(id, file));
-      return localRequire(id);
-    };
-    new Function('require', 'module', 'exports', output)(req, mod, mod.exports);
-    return mod.exports;
-  }
-
-  const Pane = load(new URL('./ImChannelPane.tsx', import.meta.url)).ImChannelPane as React.FC<PaneProps>;
+  const Pane = loader.load(path.join(here, 'ImChannelPane.tsx')).ImChannelPane as React.FC<PaneProps>;
   assert.ok(Pane, 'ImChannelPane named export missing');
   let props: PaneProps = {
     onSelectChannel: item => selected.push(item),

@@ -1,41 +1,18 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
 import { translate } from '../../../lib/i18n/t.ts';
 import { zh } from '../../../lib/i18n/messages/zh/index.ts';
 import { idleLabListState } from '../../../lib/list-load.ts';
+import { createTsxModuleLoader } from '../../../test-utils/tsx-module-loader.ts';
 
-const localRequire = createRequire(import.meta.url);
-const cache = new Map<string, Record<string, unknown>>();
-
-function resolveLocalFile(specifier: string): URL | null {
-  for (const ext of ['.tsx', '.ts']) {
-    const url = new URL(`${specifier}${ext}`, import.meta.url);
-    if (existsSync(url)) return url;
-  }
-  return null;
-}
-
-function loadLocal(specifier: string): Record<string, unknown> {
-  const hit = cache.get(specifier);
-  if (hit) return hit;
-  const url = resolveLocalFile(specifier);
-  if (!url) throw new Error(`Cannot resolve local module ${specifier}`);
-  const compiled = ts.transpileModule(readFileSync(url, 'utf8'), {
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.CommonJS,
-      jsx: ts.JsxEmit.ReactJSX,
-      esModuleInterop: true
-    }
-  }).outputText;
-  const mod = { exports: {} as Record<string, unknown> };
-  cache.set(specifier, mod.exports);
-  const req = (id: string): unknown => {
+const here = path.dirname(fileURLToPath(import.meta.url));
+const loader = createTsxModuleLoader({
+  webRoot: path.resolve(here, '../../..'),
+  stub: (id) => {
     if (id.endsWith('.css')) return new Proxy({}, { get: (_t, prop) => String(prop) });
     if (id === '@/lib/i18n') {
       return {
@@ -45,14 +22,12 @@ function loadLocal(specifier: string): Record<string, unknown> {
         })
       };
     }
-    if (id === '@/lib/task-queue-view') return localRequire('../../../lib/task-queue-view.ts');
-    if (id === '@/lib/bot-tasks-view') return localRequire('../../../lib/bot-tasks-view.ts');
-    if (id.startsWith('./')) return loadLocal(id);
-    return localRequire(id);
-  };
-  new Function('require', 'module', 'exports', compiled)(req, mod, mod.exports);
-  cache.set(specifier, mod.exports);
-  return mod.exports;
+    return undefined;
+  }
+});
+
+function loadLocal(specifier: string): Record<string, unknown> {
+  return loader.load(path.join(here, specifier));
 }
 
 const helpers = loadLocal('./task-queue-ui-helpers') as {

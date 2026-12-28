@@ -1,23 +1,13 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
+import { createTsxModuleLoader } from '../../test-utils/tsx-module-loader.ts';
 
-const localRequire = createRequire(import.meta.url);
-const source = readFileSync(new URL('./SidechatWorkspace.tsx', import.meta.url), 'utf8');
-const compiled = ts.transpileModule(source, {
-  compilerOptions: {
-    target: ts.ScriptTarget.ES2022,
-    module: ts.ModuleKind.CommonJS,
-    jsx: ts.JsxEmit.ReactJSX,
-    esModuleInterop: true
-  },
-  fileName: 'SidechatWorkspace.tsx'
-}).outputText;
-
+const here = path.dirname(fileURLToPath(import.meta.url));
+const webRoot = path.resolve(here, '../..');
 type WorkspaceModule = {
   SidechatWorkspace: React.ComponentType<{
     sessionId: string | null;
@@ -50,11 +40,7 @@ function loadWorkspace({ onBindings }: { onBindings?: (sessionId: string) => voi
     useEffect: () => undefined,
     useLayoutEffect: () => undefined
   };
-  const mod = { exports: {} as WorkspaceModule };
-  const requireComponent = (id: string) => {
-    if (id.endsWith('.css')) return {};
-    if (id === 'react') return hookReact;
-    if (id === 'react/jsx-runtime') return localRequire('react/jsx-runtime');
+  const stubModule = (id: string) => {
     if (id === '@/lib/reply-end-actions') return { liveReplyHoldIndex: () => null };
     if (id === './rail-reading-line') return { captureLine: () => null, restoreLine: () => false };
     if (id === './source-dom') return { messageRange: () => null };
@@ -79,10 +65,11 @@ function loadWorkspace({ onBindings }: { onBindings?: (sessionId: string) => voi
     if (id === './SourceContext') return { SourceContext };
     if (id === './reading-position') return { restoreTop: () => undefined, revealReadingSpot: async () => '' };
     if (id === '@/lib/sidechat-learning') return { appendCitation: (text: string) => text };
-    return localRequire(id);
+    return undefined;
   };
-  new Function('require', 'module', 'exports', compiled)(requireComponent, mod, mod.exports);
-  return { ...mod.exports, SourceContext };
+  const loader = createTsxModuleLoader({ webRoot, react: hookReact, stub: stubModule });
+  const mod = loader.load(path.join(here, 'SidechatWorkspace.tsx')) as WorkspaceModule;
+  return { ...mod, SourceContext };
 }
 
 function makeChat() {

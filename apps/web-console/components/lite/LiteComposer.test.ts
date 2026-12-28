@@ -1,15 +1,10 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
 import { decideComposerEnter, IME_COMPOSITION_KEY_CODE } from '../../lib/composer-enter.ts';
-import { translate } from '../../lib/i18n/t.ts';
-import { zh } from '../../lib/i18n/messages/zh/index.ts';
 import { LITE_FULL_CONSOLE_LINKS, type LiteModelCatalogState, type LitePendingImage } from '../../lib/lite/types.ts';
 import { MEDIA_FILE_ACCEPT } from '../../lib/media-utils.ts';
 import {
@@ -46,72 +41,17 @@ import {
   visibleLiteModels,
   withoutImage,
 } from './lite-composer-state.ts';
+import { createTsxModuleLoader } from '../../test-utils/tsx-module-loader.ts';
 
 const AC3 = '[AC:lite-minimal-console#AC-3]';
 const AC4 = '[AC:lite-minimal-console#AC-4]';
 const AC5 = '[AC:lite-minimal-console#AC-5]';
 const here = dirname(fileURLToPath(import.meta.url));
 const webRoot = resolve(here, '../..');
-const nodeRequire = createRequire(import.meta.url);
-
-const i18nStub = {
-  useI18n: () => ({
-    locale: 'zh' as const,
-    setLocale: () => undefined,
-    messages: zh,
-    t: (key: string, vars?: Record<string, string | number>) => translate(zh, key, vars, zh),
-  }),
-};
-
-const moduleCache = new Map<string, Record<string, unknown>>();
-
-function isFile(path: string): boolean {
-  if (!existsSync(path)) return false;
-  return statSync(path).isFile();
-}
-
-function resolveSpec(spec: string, fromFile: string): string | null {
-  if (!spec.startsWith('.') && !spec.startsWith('@/')) return null;
-  const base = spec.startsWith('@/') ? join(webRoot, spec.slice(2)) : resolve(dirname(fromFile), spec);
-  const candidates = [base, `${base}.ts`, `${base}.tsx`, `${base}.js`, join(base, 'index.ts'), join(base, 'index.tsx')];
-  for (const candidate of candidates) {
-    if (isFile(candidate)) return candidate;
-  }
-  return null;
-}
-
-function requireFrom(spec: string, fromFile: string): unknown {
-  if (spec === 'react') return React;
-  if (spec === 'react/jsx-runtime' || spec === 'react/jsx-dev-runtime') return nodeRequire(spec);
-  if (spec === '@/lib/i18n') return i18nStub;
-  const resolved = resolveSpec(spec, fromFile);
-  if (resolved) return loadFile(resolved);
-  return nodeRequire(spec);
-}
-
-function loadFile(file: string): Record<string, unknown> {
-  const cached = moduleCache.get(file);
-  if (cached) return cached;
-  const exportsObj: Record<string, unknown> = {};
-  const mod = { exports: exportsObj };
-  moduleCache.set(file, exportsObj);
-  const compiled = ts.transpileModule(readFileSync(file, 'utf8'), {
-    fileName: file,
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.CommonJS,
-      jsx: ts.JsxEmit.ReactJSX,
-      esModuleInterop: true,
-    },
-  }).outputText;
-  const localRequire = (id: string) => requireFrom(id, file);
-  new Function('require', 'module', 'exports', compiled)(localRequire, mod, exportsObj);
-  moduleCache.set(file, mod.exports);
-  return mod.exports;
-}
+const loader = createTsxModuleLoader({ webRoot });
 
 function loadComponent(fileName: string, exportName: string): React.ComponentType<Record<string, unknown>> {
-  const exported = loadFile(join(here, fileName))[exportName];
+  const exported = loader.load(join(here, fileName))[exportName];
   if (typeof exported !== 'function') throw new Error(`missing export ${exportName} from ${fileName}`);
   return exported as React.ComponentType<Record<string, unknown>>;
 }

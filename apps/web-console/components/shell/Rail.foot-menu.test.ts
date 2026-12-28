@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
-import ts from 'typescript';
 import { en } from '../../lib/i18n/messages/en/index.ts';
 import { zh } from '../../lib/i18n/messages/zh/index.ts';
 import { translate } from '../../lib/i18n/t.ts';
+import { createTsxModuleLoader } from '../../test-utils/tsx-module-loader.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const webRoot = path.resolve(here, '../..');
@@ -16,13 +15,6 @@ const webRoot = path.resolve(here, '../..');
 function t(key: string, vars?: Record<string, string | number>): string {
   return translate(zh, key, vars);
 }
-
-const jsx = {
-  target: ts.ScriptTarget.ES2022,
-  module: ts.ModuleKind.CommonJS,
-  jsx: ts.JsxEmit.ReactJSX,
-  esModuleInterop: true
-} as const;
 
 type HookSlot = {
   begin(): void;
@@ -74,30 +66,22 @@ function createHooks(): HookSlot {
 
 const hookSlot: { current: HookSlot | null } = { current: null };
 
-function loadTsx(filename: string): Record<string, unknown> {
-  const compiled = ts.transpileModule(readFileSync(filename, 'utf8'), { compilerOptions: jsx }).outputText;
-  const mod = { exports: {} as Record<string, unknown> };
-  const reactMod = new Proxy(React, {
-    get(target, key) {
-      if (key === 'useState') return (init: unknown) => hookSlot.current!.useState(init as never);
-      if (key === 'useEffect') return (effect: () => void | (() => void)) => hookSlot.current!.useEffect(effect);
-      if (key === 'useRef') return (value: unknown) => hookSlot.current!.useRef(value);
-      const current = (target as unknown as Record<PropertyKey, unknown>)[key];
-      return typeof current === 'function' ? current.bind(target) : current;
-    }
-  });
-  const req = (id: string) => resolveImport(filename, id, reactMod);
-  new Function('require', 'module', 'exports', compiled)(req, mod, mod.exports);
-  return mod.exports;
-}
+const reactMod = new Proxy(React, {
+  get(target, key) {
+    if (key === 'useState') return (init: unknown) => hookSlot.current!.useState(init as never);
+    if (key === 'useEffect') return (effect: () => void | (() => void)) => hookSlot.current!.useEffect(effect);
+    if (key === 'useRef') return (value: unknown) => hookSlot.current!.useRef(value);
+    const current = (target as unknown as Record<PropertyKey, unknown>)[key];
+    return typeof current === 'function' ? current.bind(target) : current;
+  }
+});
 
-function resolveImport(fromFile: string, id: string, reactMod: typeof React): unknown {
-  if (id === 'react') return reactMod;
-  if (id === 'react/jsx-runtime' || id === 'react/jsx-dev-runtime') return createRequire(fromFile)(id);
-  if (id === 'react-dom') return createRequire(fromFile)(id);
-  if (id.endsWith('.css')) return {};
-  if (id === '@/lib/i18n') return { useI18n: () => ({ t, locale: 'zh', setLocale() {} }) };
-  if (id === './LabProvider' || id.endsWith('/LabProvider')) {
+const loader = createTsxModuleLoader({
+  webRoot,
+  react: reactMod,
+  i18n: { useI18n: () => ({ t, locale: 'zh', setLocale() {} }) },
+  stub: (id) => {
+    if (id !== './LabProvider' && !id.endsWith('/LabProvider')) return undefined;
     return {
       useLab: () => ({
         location: { section: 'chat', sub: null, pane: null },
@@ -106,21 +90,7 @@ function resolveImport(fromFile: string, id: string, reactMod: typeof React): un
       })
     };
   }
-  if (id.startsWith('@/')) {
-    const base = path.join(webRoot, id.slice(2));
-    const file = existsSync(`${base}.ts`) ? `${base}.ts` : existsSync(`${base}.tsx`) ? `${base}.tsx` : base;
-    if (file.endsWith('.tsx')) return loadTsx(file);
-    return createRequire(fromFile)(file);
-  }
-  const resolved = path.resolve(path.dirname(fromFile), id);
-  if (path.basename(resolved) === 'LabProvider') {
-    return resolveImport(fromFile, './LabProvider', reactMod);
-  }
-  const tsxFile = existsSync(`${resolved}.tsx`) ? `${resolved}.tsx` : resolved.endsWith('.tsx') ? resolved : '';
-  if (tsxFile) return loadTsx(tsxFile);
-  const tsFile = existsSync(`${resolved}.ts`) ? `${resolved}.ts` : resolved;
-  return createRequire(fromFile)(tsFile);
-}
+});
 
 type ElementNode = { type?: unknown; props?: Record<string, unknown> & { children?: unknown; hidden?: boolean } };
 
@@ -190,7 +160,7 @@ function installWindow(collapsed: boolean) {
   });
 }
 
-const { Rail } = loadTsx(path.join(here, 'Rail.tsx')) as {
+const { Rail } = loader.load(path.join(here, 'Rail.tsx')) as {
   Rail: (props: { footer?: (collapsed: boolean) => React.ReactNode }) => React.ReactElement;
 };
 
