@@ -130,6 +130,7 @@ export interface SandboxExecResult {
   stderr: string;
   code: number | null;
   signal: NodeJS.Signals | null;
+  timedOut?: boolean;
   /** Which sandbox tier was actually used. */
   tier: 0 | 1 | 2;
   /** Provider that ran, or `unavailable` when a strict per-call mode was refused. */
@@ -171,6 +172,7 @@ function runSandboxChild(
     let stdout = '';
     let stderr = '';
     let terminated = false;
+    let timedOut = false;
     const terminate = () => {
       if (terminated) return;
       terminated = true;
@@ -178,7 +180,13 @@ function runSandboxChild(
     };
 
     options.signal?.addEventListener('abort', terminate, { once: true });
-    const timer = options.timeoutMs && options.timeoutMs > 0 ? setTimeout(terminate, options.timeoutMs) : undefined;
+    const timer = options.timeoutMs && options.timeoutMs > 0
+      ? setTimeout(() => {
+        if (terminated) return;
+        timedOut = true;
+        terminate();
+      }, options.timeoutMs)
+      : undefined;
     const cleanup = () => {
       options.signal?.removeEventListener('abort', terminate);
       if (timer) clearTimeout(timer);
@@ -189,7 +197,7 @@ function runSandboxChild(
 
     child.on('close', (code, signal) => {
       cleanup();
-      resolve({ stdout, stderr, code, signal, tier });
+      resolve({ stdout, stderr, code, signal, tier, ...(timedOut ? { timedOut: true } : {}) });
     });
 
     child.on('error', (err) => {

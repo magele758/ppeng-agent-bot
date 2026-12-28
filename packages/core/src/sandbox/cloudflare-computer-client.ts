@@ -69,15 +69,15 @@ function asText(value: unknown): string {
   return String(value);
 }
 
-function parseExitCode(parsed: Record<string, unknown>, fallback: number): number {
-  if (typeof parsed.exitCode === 'number' && Number.isFinite(parsed.exitCode)) {
-    return Math.trunc(parsed.exitCode);
+function parseExitCode(parsed: Record<string, unknown>): number | undefined {
+  if (typeof parsed.exitCode === 'number' && Number.isInteger(parsed.exitCode)) {
+    return parsed.exitCode;
   }
-  if (typeof parsed.code === 'number' && Number.isFinite(parsed.code)) {
-    return Math.trunc(parsed.code);
+  if (typeof parsed.code === 'number' && Number.isInteger(parsed.code)) {
+    return parsed.code;
   }
-  if (parsed.status === 'failed' || parsed.status === 'cancelled') return 1;
-  return fallback;
+  if (parsed.status === 'success' || parsed.status === 'succeeded') return 0;
+  return undefined;
 }
 
 export function mapRemoteCwd(localCwd: string | undefined): string {
@@ -187,7 +187,7 @@ export class CloudflareComputerClient {
       const raw = await res.text();
       let parsed: Record<string, unknown> = {};
       try {
-        parsed = JSON.parse(raw) as Record<string, unknown>;
+        parsed = (JSON.parse(raw) as Record<string, unknown> | null) ?? {};
       } catch {
         /* non-JSON error page */
       }
@@ -198,10 +198,15 @@ export class CloudflareComputerClient {
           code: 1
         };
       }
+      const code = parseExitCode(parsed);
+      const stderr = asText(parsed.stderr);
       return {
         stdout: asText(parsed.stdout),
-        stderr: asText(parsed.stderr),
-        code: parseExitCode(parsed, 0)
+        stderr:
+          code === undefined
+            ? [stderr, '[sandbox:cloudflare-computer] missing exit code in response'].filter(Boolean).join('\n')
+            : stderr,
+        code: code ?? 1
       };
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
