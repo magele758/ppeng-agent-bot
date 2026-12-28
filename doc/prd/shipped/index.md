@@ -2,7 +2,7 @@
 
 # 已经开发的功能
 
-已实现 541 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
+已实现 548 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
 
 ## a2ui（1）
 
@@ -1091,6 +1091,18 @@
 - `routine-quiet-chat` 无结论的定时回执不进主对话
 - `routine-strict-precheck` 严格例行预检与持久游标
 - `routine-weekday-daytime-default` 新建例行任务默认工作日白天
+
+## rsibench（7）
+
+需求正文见 [rsibench](rsibench.md)。
+
+- `rsibench-eval-maa` 评估机制触发审计、兄弟轨迹离线对照与首轮早筛
+- `rsibench-eval-trace-retention` 评测工作进程配置保留、脱敏追踪摘要留存与基线底线校验加固
+- `rsibench-observation-archive` 归档超长工具结果预览保留头尾与真实查阅指引
+- `rsibench-sandbox-silent-success` 沙箱与命令执行缺少成功证据时默认判失败
+- `rsibench-self-heal-inheritance` 自愈修复合入与重启继承链路修复
+- `rsibench-skill-boundary` 技能触发词词边界匹配与领域手册默认候选
+- `rsibench-token-cost` 模型 Token 成本参考价格目录升级与边界安全分段前缀匹配
 
 ## runtime（2）
 

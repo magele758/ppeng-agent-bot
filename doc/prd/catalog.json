@@ -1,7 +1,7 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 541,
+    "implemented": 548,
     "approved": 2,
     "draft": 13,
     "retired": 12
@@ -3100,6 +3100,55 @@
       "requirement": "Make new routines default to a weekday daytime run window (工作日白天窗). When a user creates a routine without an explicit schedule/window, the defaults should prefer weekday daytime hours rather than firing overnight or on weekends by default.\nCreating a routine (API / tool / Lab — whichever path(s) set defaults today) should default the schedule/timing window to weekday daytime (Mon–Fri daytime local hours, aligned with existing flexible timing / cron attention / quiet-hours semantics).\nExplicit user-provided cron/schedule/timing must still win; only fill defaults when the user omitted them.\nExisting routines must not be mass-rewritten; this is about new creates / default fields.",
       "verificationStage": "software",
       "file": "acceptance/routine-weekday-daytime-default.yaml"
+    },
+    {
+      "id": "rsibench-eval-maa",
+      "title": "评估机制触发审计、兄弟轨迹离线对照与首轮早筛",
+      "requirement": "在方向性回归对比中增加机制触发审计（MAA），按提示词、执行轨迹与工具调用序列的暴露变化归类可评分通过率变动的题目并判定有效对照组；\n提供兄弟轨迹离线对照能力与命令行入口，隔离混合结果题目、默认隐去参考答案与工具输入原值、按完整输入对齐首个分叉并识别验证后被破坏的过期证据；\n增加 Pass-1 首轮早筛门禁，当干净首轮出现至少 3 道 1→0 跌落题时直接拒绝，且其他题目的提升不得抵消跌落。",
+      "verificationStage": "software",
+      "file": "acceptance/rsibench-eval-maa.yaml"
+    },
+    {
+      "id": "rsibench-eval-trace-retention",
+      "title": "评测工作进程配置保留、脱敏追踪摘要留存与基线底线校验加固",
+      "requirement": "在质量评测执行与基线底线判定中，保留评测工作进程显式指定的配置覆盖并准确统计实际传输层的 Token 消耗，\n将脱敏后的会话机制追踪摘要与提示词分段指纹一并留存到单份评测产物中，同时加固基线底线校验以拦截基础设施故障、\n无效标记、模型漂移及评测套件指纹不一致，并保持对历史冻结基线与精简旧格式报告的向后兼容。",
+      "verificationStage": "software",
+      "file": "acceptance/rsibench-eval-trace-retention.yaml"
+    },
+    {
+      "id": "rsibench-observation-archive",
+      "title": "归档超长工具结果预览保留头尾与真实查阅指引",
+      "requirement": "升级超长工具结果归档预览：当归档正文超过预览长度上限时，不再只截断保留开头，\n而是同时保留开头与末尾内容（如错误堆栈和退出码），在中间插入包含省略字符数与查阅提示的省略标记；\n同时将归档全文的查阅指引统一指向真实的分页读取（read_artifact_page）与内容检索（search_artifact_content）工具，\n不再引导使用历史存根工具读取归档全文。",
+      "verificationStage": "software",
+      "file": "acceptance/rsibench-observation-archive.yaml"
+    },
+    {
+      "id": "rsibench-sandbox-silent-success",
+      "title": "沙箱与命令执行缺少成功证据时默认判失败",
+      "requirement": "消除远程沙箱、命令超时与信号终止、后台任务查询、工作证据收集及远程 SSH 执行中的静默成功与模糊失败：\n凡缺少明确成功退出证据，或发生信号中断、超时、任务出错与前置探测失败时，必须统一按失败处理并保留可诊断的输出与状态证据。",
+      "verificationStage": "software",
+      "file": "acceptance/rsibench-sandbox-silent-success.yaml"
+    },
+    {
+      "id": "rsibench-self-heal-inheritance",
+      "title": "自愈修复合入与重启继承链路修复",
+      "requirement": "修复自愈自动合入到守护进程重启生效之间的四处继承断链：准确判断代码仓库工作区是否干净（不再把干净仓库误判为有未提交改动）、合并前自动提交自愈工作副本的未提交改动并在无新提交时阻断而非空合并完成、合并后且请求重启前重新构建主仓库并在构建失败时阻断重启、监督进程在启用认证时携带 Bearer 令牌并仅在新守护进程通过健康检查后才确认重启请求（同时避免同一请求重复重启，并在进程崩溃或被信号终止后自动拉起补完确认）。",
+      "verificationStage": "software",
+      "file": "acceptance/rsibench-self-heal-inheritance.yaml"
+    },
+    {
+      "id": "rsibench-skill-boundary",
+      "title": "技能触发词词边界匹配与领域手册默认候选",
+      "requirement": "修复英文/拉丁触发词按子串匹配导致的误触发问题，要求拉丁字符与数字触发词按完整词边界匹配（同时保留中文子串匹配及内置技能常见英文词形变化）；并在具备领域上下文时，将对应领域的运行手册纳入默认技能候选池。",
+      "verificationStage": "software",
+      "file": "acceptance/rsibench-skill-boundary.yaml"
+    },
+    {
+      "id": "rsibench-token-cost",
+      "title": "模型 Token 成本参考价格目录升级与边界安全分段前缀匹配",
+      "requirement": "升级模型 Token 成本估算的内置参考价格目录，覆盖主流现代模型家族；\n修复双向子串匹配导致的误命中问题，改为精确匹配优先、最长合法分隔边界前缀匹配且禁止短串反向包含与原型键污染；\n并安全处理供应商路径前缀、末尾上下文窗口后缀、冒号标签、大小写规范化、环境默认模型回退以及自定义 JSON 价格覆盖配置。",
+      "verificationStage": "software",
+      "file": "acceptance/rsibench-token-cost.yaml"
     },
     {
       "id": "runtime-diagnostics-skill",
