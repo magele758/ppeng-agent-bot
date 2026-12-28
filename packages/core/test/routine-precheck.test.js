@@ -222,7 +222,7 @@ test('预检失败、非零退出或抛错时不开始模型回合 [AC:routine-p
 
   const timedOut = await evaluateRoutinePrecheck(
     { kind: 'script', source: 'sleep 30' },
-    { cwd: tmpdir() }
+    { cwd: tmpdir(), timeoutMs: 250 }
   );
   assert.equal(timedOut.wakeAgent, false);
 

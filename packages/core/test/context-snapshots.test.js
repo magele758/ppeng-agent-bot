@@ -14,6 +14,7 @@ import {
   selectContextSnapshot
 } from '../dist/session/context-snapshots.js';
 import { flushPreparedContextSnapshots, queuePreparedContextSnapshot } from '../dist/runtime/l5-bindings.js';
+import { withCompressedLongTimers } from './helpers/fast-backoff.js';
 
 function block(id, text) {
   return {
@@ -340,21 +341,23 @@ test('a failing session does not block another session in flush or background dr
 test('a failing session is retried in the background once writes succeed [hot-path]', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'context-snapshots-retry-timer-'));
   try {
-    const store = new SqliteStateStore(join(dir, 'state.sqlite'));
-    const session = store.createSession({ title: 'retry-timer', mode: 'chat', agentId: 'general', summary: '' });
-    const original = store.appendContextSnapshot.bind(store);
-    store.appendContextSnapshot = () => {
-      throw new Error('disk full');
-    };
-    queuePrepared(store, session, 'LATER');
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(store.listContextSnapshots(session.id).length, 0, 'first drain keeps the failed item');
-    store.appendContextSnapshot = original;
-    await new Promise((resolve) => setTimeout(resolve, 1200));
-    const listed = store.listContextSnapshots(session.id);
-    assert.equal(listed.length, 1);
-    assert.ok(listed[0].blocks.some((b) => b.text.includes('LATER')));
-    store.db.close();
+    await withCompressedLongTimers(async () => {
+      const store = new SqliteStateStore(join(dir, 'state.sqlite'));
+      const session = store.createSession({ title: 'retry-timer', mode: 'chat', agentId: 'general', summary: '' });
+      const original = store.appendContextSnapshot.bind(store);
+      store.appendContextSnapshot = () => {
+        throw new Error('disk full');
+      };
+      queuePrepared(store, session, 'LATER');
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(store.listContextSnapshots(session.id).length, 0, 'first drain keeps the failed item');
+      store.appendContextSnapshot = original;
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      const listed = store.listContextSnapshots(session.id);
+      assert.equal(listed.length, 1);
+      assert.ok(listed[0].blocks.some((b) => b.text.includes('LATER')));
+      store.db.close();
+    }, { minDelayMs: 1000, scaledMs: 15 });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -390,23 +393,25 @@ test('destroy writes other sessions when the head item fails [hot-path]', async 
 test('a per-session flush that fails still retries that session in the background [hot-path]', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'context-snapshots-own-retry-'));
   try {
-    const store = new SqliteStateStore(join(dir, 'state.sqlite'));
-    const session = store.createSession({ title: 'own-retry', mode: 'chat', agentId: 'general', summary: '' });
-    const original = store.appendContextSnapshot.bind(store);
-    store.appendContextSnapshot = () => {
-      throw new Error('disk full');
-    };
-    queuePrepared(store, session, 'OWN');
-    flushPreparedContextSnapshots(store, session.id);
-    assert.equal(store.listContextSnapshots(session.id).length, 0, 'failed write stays queued');
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(store.listContextSnapshots(session.id).length, 0, 'retry waits while the write still fails');
-    store.appendContextSnapshot = original;
-    await new Promise((resolve) => setTimeout(resolve, 1200));
-    const listed = store.listContextSnapshots(session.id);
-    assert.equal(listed.length, 1);
-    assert.ok(listed[0].blocks.some((b) => b.text.includes('OWN')));
-    store.db.close();
+    await withCompressedLongTimers(async () => {
+      const store = new SqliteStateStore(join(dir, 'state.sqlite'));
+      const session = store.createSession({ title: 'own-retry', mode: 'chat', agentId: 'general', summary: '' });
+      const original = store.appendContextSnapshot.bind(store);
+      store.appendContextSnapshot = () => {
+        throw new Error('disk full');
+      };
+      queuePrepared(store, session, 'OWN');
+      flushPreparedContextSnapshots(store, session.id);
+      assert.equal(store.listContextSnapshots(session.id).length, 0, 'failed write stays queued');
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(store.listContextSnapshots(session.id).length, 0, 'retry waits while the write still fails');
+      store.appendContextSnapshot = original;
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      const listed = store.listContextSnapshots(session.id);
+      assert.equal(listed.length, 1);
+      assert.ok(listed[0].blocks.some((b) => b.text.includes('OWN')));
+      store.db.close();
+    }, { minDelayMs: 1000, scaledMs: 15 });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

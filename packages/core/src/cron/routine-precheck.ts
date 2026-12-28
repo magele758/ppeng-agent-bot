@@ -196,7 +196,7 @@ interface ScriptOutput {
   timedOut?: boolean;
 }
 
-function collectChild(child: ChildProcess, cleanup: () => void): Promise<ScriptOutput> {
+function collectChild(child: ChildProcess, cleanup: () => void, timeoutMs = PRECHECK_TIMEOUT_MS): Promise<ScriptOutput> {
   return new Promise((resolve, reject) => {
     let stdout = '';
     let truncated = false;
@@ -210,7 +210,7 @@ function collectChild(child: ChildProcess, cleanup: () => void): Promise<ScriptO
       cleanup();
       fn();
     };
-    timer = setTimeout(() => { timedOut = true; terminateProcessTree(child); }, PRECHECK_TIMEOUT_MS);
+    timer = setTimeout(() => { timedOut = true; terminateProcessTree(child); }, timeoutMs);
     child.stdout?.on('data', (chunk) => {
       if (stdout.length >= MAX_STDOUT) { truncated = true; return; }
       stdout += chunk.toString();
@@ -253,7 +253,8 @@ function seatbeltLaunch(command: string, cwd: string, env: NodeJS.ProcessEnv): {
 async function runPrecheckScript(
   command: string,
   cwd: string,
-  spawnEnv?: { env?: NodeJS.ProcessEnv; denyEnv?: string[] }
+  spawnEnv?: { env?: NodeJS.ProcessEnv; denyEnv?: string[] },
+  timeoutMs = PRECHECK_TIMEOUT_MS
 ): Promise<ScriptOutput> {
   const refused = commandHardlineProcessRefusal(command);
   if (refused) return { stdout: '', code: refused.code, signal: null, truncated: false };
@@ -266,11 +267,11 @@ async function runPrecheckScript(
         ['--user', '--map-root-user', '--net', '--pid', '--fork', '--mount-proc', '--', BASH, '-c', command],
         { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], ...treeKillSpawnOptions() }
       );
-      return collectChild(child, () => {});
+      return collectChild(child, () => {}, timeoutMs);
     }
     case 'seatbelt': {
       const launched = seatbeltLaunch(command, cwd, env);
-      return collectChild(launched.child, launched.cleanup);
+      return collectChild(launched.child, launched.cleanup, timeoutMs);
     }
     case 'unavailable':
       throw new Error('Precheck network isolation is unavailable');
@@ -281,6 +282,12 @@ async function runPrecheckScript(
   }
 }
 
+function resolvePrecheckTimeoutMs(timeoutMs?: number): number {
+  return typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
+    ? timeoutMs
+    : PRECHECK_TIMEOUT_MS;
+}
+
 /**
  * `env` is given to script children only (for example a path to the event file).
  * It is not spliced into the command string. `parseWakeGate` is unchanged.
@@ -288,7 +295,7 @@ async function runPrecheckScript(
  */
 export async function evaluateRoutinePrecheck(
   precheck: RoutinePrecheck,
-  opts?: { cwd?: string; env?: NodeJS.ProcessEnv; denyEnv?: string[] }
+  opts?: { cwd?: string; env?: NodeJS.ProcessEnv; denyEnv?: string[]; timeoutMs?: number }
 ): Promise<PrecheckResult> {
   const cwd = opts?.cwd ?? process.cwd();
   if (precheck.kind === 'predicate') {
@@ -298,7 +305,7 @@ export async function evaluateRoutinePrecheck(
   }
   if (precheck.kind === 'script') {
     try {
-      const run = await runPrecheckScript(precheck.source, cwd, { env: opts?.env, denyEnv: opts?.denyEnv });
+      const run = await runPrecheckScript(precheck.source, cwd, { env: opts?.env, denyEnv: opts?.denyEnv }, resolvePrecheckTimeoutMs(opts?.timeoutMs));
       if(run.timedOut)return {wakeAgent:false,reason:'Precheck timed out'};
       const failed = run.code !== 0 || run.signal != null;
       if (!failed && precheck.mode === 'strict') return run.truncated ? {wakeAgent:false, reason:'Precheck output exceeded limit'} : parseStrictGate(run.stdout);
