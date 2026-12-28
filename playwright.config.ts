@@ -1,6 +1,9 @@
 import { defineConfig, devices } from '@playwright/test';
+import { mockedSpecs, selectedProject } from './scripts/e2e-suite.mjs';
 
 const baseURL = process.env.PLAYWRIGHT_BASE_URL ?? 'http://127.0.0.1:33815';
+const mockedWorkers = Number(process.env.PLAYWRIGHT_MOCKED_WORKERS);
+const mockedOnly = selectedProject(process.argv.slice(2)) === 'mocked';
 
 export default defineConfig({
   testDir: './e2e',
@@ -14,8 +17,8 @@ export default defineConfig({
    */
   retries: process.env.CI ? 1 : 0,
   failOnFlakyTests: true,
-  /* 单 daemon + SQLite：并行易触发争抢，改为顺序跑 e2e */
-  workers: 1,
+  // 单 daemon + SQLite：混跑默认串行；仅 mocked 可用 pnpm run test:e2e --project=mocked --workers=4。
+  workers: mockedOnly ? (Number.isSafeInteger(mockedWorkers) && mockedWorkers > 0 ? mockedWorkers : 4) : 1,
   timeout: 90_000,
   expect: { timeout: 15_000 },
   use: {
@@ -25,5 +28,8 @@ export default defineConfig({
     trace: 'on-first-retry',
     screenshot: 'only-on-failure'
   },
-  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }]
+  projects: [
+    { name: 'mocked', testMatch: mockedSpecs, use: devices['Desktop Chrome'] },
+    { name: 'real', testIgnore: mockedSpecs, workers: 1, use: devices['Desktop Chrome'] }
+  ]
 });
