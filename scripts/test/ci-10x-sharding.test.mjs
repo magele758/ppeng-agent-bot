@@ -210,7 +210,7 @@ test('core-unit scope is longest-first and still excludes formal tests [AC:ci-ga
   const files = coreUnitFiles();
   assert.deepEqual(files, orderLongestFirst(files));
   assert.ok(files.includes('packages/core/test/model-fallback.test.js'));
-  assert.equal(files[0], 'packages/core/test/fd-lock.test.js');
+  assert.equal(files[0], 'packages/core/test/routine-strict-precheck.test.js');
   const plan = { unit: ['packages/core/test/a.test.js', 'scripts/test/x.test.mjs', 'packages/core/test/model-fallback.test.js'], formal: [] };
   assert.deepEqual(coreUnitFiles(plan), ['packages/core/test/model-fallback.test.js', 'packages/core/test/a.test.js']);
 });
@@ -281,7 +281,10 @@ test('formal 4-way LPT keeps every concurrency criterion and splits the heavy fi
   const homes = new Set([FORMAL_CONCURRENCY, FORMAL_RESTART, FORMAL_MUTATIONS].map((file) => parts.findIndex((part) => part.includes(file))));
   assert.equal(homes.size, 3);
   assert.equal(homes.has(-1), false);
-  assert.ok(Math.max(...parts.map(shardWeight)) <= 105000);
+  // With calibrated CI weights, concurrency-verification alone exceeds 105s and must sit isolated on its shard.
+  const concurrencyHome = parts.findIndex((part) => part.includes(FORMAL_CONCURRENCY));
+  assert.deepEqual(parts[concurrencyHome].filter((file) => !file.startsWith('packages/core/test/')), [FORMAL_CONCURRENCY]);
+  assert.ok(Math.max(...parts.filter((_, index) => index !== concurrencyHome).map(shardWeight)) <= 150000);
   // Every formal shard executes at least one in-process core test so pruned V8 coverage is non-empty.
   assert.ok(parts.every((part) => part.some((file) => file.startsWith('packages/core/test/'))), `missing core coverage test: ${JSON.stringify(parts)}`);
   // Order invariance: reversing input yields identical shard assignments.

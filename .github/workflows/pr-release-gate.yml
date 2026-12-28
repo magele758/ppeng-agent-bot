@@ -20,6 +20,7 @@ concurrency:
 jobs:
   detect:
     name: Detect core paths
+    if: github.event.action != 'labeled' || github.event.label.name == 'full-validation'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:

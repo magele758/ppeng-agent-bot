@@ -80,7 +80,7 @@ jobs:
             if (kind === 'vitest') {
               return ['pnpm', ['--dir', 'packages/agent-loop', 'exec', 'vitest', 'run', target, '--retry=0']];
             }
-            return ['pnpm', ['exec', 'playwright', 'test', target, '--retries=0']];
+            return [process.execPath, ['scripts/e2e-run.mjs', target, '--retries=0']];
           }
 
           const rounds = [];

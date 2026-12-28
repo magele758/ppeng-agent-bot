@@ -1,18 +1,38 @@
 name: Full validation
 on:
   schedule:
-    - cron: 17 */2 * * *
+    - cron: 17 2 * * *
   workflow_dispatch: null
   push:
     branches:
       - main
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: full-validation-${{ github.ref }}
   cancel-in-progress: false
 jobs:
+  decide:
+    name: Skip if already green for SHA
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      should_run: ${{ steps.decide.outputs.should_run }}
+      reason: ${{ steps.decide.outputs.reason }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Check existing green run for SHA
+        id: decide
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/ci/full-validation-should-run.mjs
   full:
     name: Release gate
+    needs: decide
+    if: needs.decide.outputs.should_run == 'true'
     uses: ./.github/workflows/release-gate.yml
     secrets: inherit
