@@ -1,39 +1,23 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
 import { translate } from '../lib/i18n/t.ts';
 import { zh } from '../lib/i18n/messages/zh/index.ts';
+import { createTsxModuleLoader } from '../test-utils/tsx-module-loader.ts';
 
-const localRequire = createRequire(import.meta.url);
-
-function load(): Record<string, any> {
-  const source = readFileSync(new URL('./AutoReviewMarks.tsx', import.meta.url), 'utf8');
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.CommonJS,
-      jsx: ts.JsxEmit.ReactJSX,
-      esModuleInterop: true
-    }
-  }).outputText;
-  const mod = { exports: {} as Record<string, unknown> };
-  const req = (id: string) => {
-    if (id === '@/lib/i18n') {
-      return { useI18n: () => ({ t: (key: string, vars?: Record<string, string>) => translate(zh, key, vars) }) };
-    }
+const here = path.dirname(fileURLToPath(import.meta.url));
+const loader = createTsxModuleLoader({
+  webRoot: path.resolve(here, '..'),
+  i18n: { useI18n: () => ({ t: (key: string, vars?: Record<string, string>) => translate(zh, key, vars) }) },
+  stub(id) {
     if (id === './ApprovalExplanation') return { ApprovalExplanation: () => null };
-    if (id === '@/lib/auto-review-card') return localRequire('../lib/auto-review-card.ts');
-    return localRequire(id);
-  };
-  new Function('require', 'module', 'exports', compiled)(req, mod, mod.exports);
-  return mod.exports;
-}
+  }
+});
 
-const { ApprovalReasonLine } = load();
+const { ApprovalReasonLine } = loader.load(path.join(here, 'AutoReviewMarks.tsx'));
 const SHELL_BLOCK = 'Shell command matches a high-risk pattern and was blocked until you approve it.';
 const MCP_BLOCK = 'MCP tool call can change external state and was blocked until you approve it.';
 

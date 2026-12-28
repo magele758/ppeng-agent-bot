@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
 import { zh } from '../lib/i18n/messages/zh/index.ts';
+import { createTsxModuleLoader } from '../test-utils/tsx-module-loader.ts';
 
 const localRequire = createRequire(import.meta.url);
+const here = path.dirname(fileURLToPath(import.meta.url));
 const copy: Record<string, string> = {};
 function walk(value: unknown, prefix: string) {
   if (!value || typeof value !== 'object') return;
@@ -19,43 +22,25 @@ function walk(value: unknown, prefix: string) {
 }
 walk(zh.play, 'play');
 
-function loadMenu() {
-  const source = readFileSync(new URL('./BotDetailMenu.tsx', import.meta.url), 'utf8');
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.CommonJS,
-      jsx: ts.JsxEmit.ReactJSX,
-      esModuleInterop: true
-    }
-  }).outputText;
-  const mod = { exports: {} as { BotDetailMenu?: React.ComponentType<Record<string, unknown>> } };
-  const requireComponent = (id: string) => {
-    if (id.endsWith('.css')) return {};
-    if (id === './RoutineSchedule') {
-      const routine = ts.transpileModule(readFileSync(new URL('./RoutineSchedule.tsx', import.meta.url), 'utf8'), {
-        compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true }
-      }).outputText;
-      const module = { exports: {} };
-      new Function('require', 'module', 'exports', routine)(requireComponent, module, module.exports);
-      return module.exports;
-    }
-    if (id === './sections/agents/BotDetail') return {BotDetail:()=>null};
-    if (id === './shell/LabProvider') return {useLab:()=>({bots:[]})};
+const loader = createTsxModuleLoader({
+  webRoot: path.resolve(here, '..'),
+  i18n: { useI18n: () => ({ t: (key: string, vars?: Record<string, string>) => {
+    let text = copy[key] ?? key;
+    for (const [name, value] of Object.entries(vars ?? {})) text = text.replaceAll(`{${name}}`, value);
+    return text;
+  } }) },
+  stub(id) {
+    if (id === './sections/agents/BotDetail') return { BotDetail: () => null };
+    if (id === './shell/LabProvider') return { useLab: () => ({ bots: [] }) };
     if (id === './BotDetailSkills') return { BotDetailSkills: () => null };
-    if (id === 'react') return React;
-    if (id === '@/lib/i18n') return { useI18n: () => ({ t: (key: string, vars?: Record<string, string>) => {
-      let text = copy[key] ?? key;
-      for (const [name, value] of Object.entries(vars ?? {})) text = text.replaceAll(`{${name}}`, value);
-      return text;
-    } }) };
     if (id === '@/lib/api') return { api: async () => ({}) };
-    if (id === '@/lib/bot-chat-header') return localRequire('../lib/bot-chat-header.ts');
-    if (id === '@/lib/bot-detail-menu') return localRequire('../lib/bot-detail-menu.ts');
-    return localRequire(id);
-  };
-  new Function('require', 'module', 'exports', compiled)(requireComponent, mod, mod.exports);
-  return mod.exports.BotDetailMenu!;
+  }
+});
+
+function loadMenu() {
+  return (loader.load(path.join(here, 'BotDetailMenu.tsx')) as {
+    BotDetailMenu: React.ComponentType<Record<string, unknown>>;
+  }).BotDetailMenu;
 }
 
 const secret = 'sk-live-secret-token';

@@ -1,45 +1,50 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
 import sharp from 'sharp';
 import { faceLayout, BOT_FACE_PICKER_SHAPES } from '../lib/bot-face.ts';
 import { en } from '../lib/i18n/messages/en/index.ts';
 import { zh } from '../lib/i18n/messages/zh/index.ts';
+import { createTsxModuleLoader } from '../test-utils/tsx-module-loader.ts';
 
-// Render the actual TSX component in this node:test suite, preserving React's
-// server renderer while resolving the app alias and ignoring its CSS import.
-const localRequire = createRequire(import.meta.url);
+const here = path.dirname(fileURLToPath(import.meta.url));
+const webRoot = path.resolve(here, '..');
 let savedTestAvatar: string | null = null;
-const loadedComponents = new Map<string, { exports: Record<string, unknown> }>();
+const faceI18n = {
+  useI18n: () => ({ t: (key: string) => key === 'play.faceMotion.working' ? '工作中' : key })
+};
+
+function catalogStub(id: string) {
+  if (id === './BotFaceCatalog') {
+    return { useSavedFace: () => ({ shape: null, color: null, style: null, expression: null, avatar: savedTestAvatar }) };
+  }
+  return undefined;
+}
+
+const defaultFaceLoader = createTsxModuleLoader({
+  webRoot,
+  i18n: faceI18n,
+  stub: catalogStub
+});
+
 function loadComponent(file: string, effects?: Array<() => unknown>, root?: any): any {
-  const cached = loadedComponents.get(file);
-  if (cached && !effects && !root) return cached.exports;
+  if (!effects && !root) return defaultFaceLoader.load(path.join(here, file));
   let refs = 0;
-  const source = readFileSync(new URL(file, import.meta.url), 'utf8');
-  const compiled = ts.transpileModule(source, { compilerOptions: {
-    target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true
-  } }).outputText;
-  const mod = { exports: {} as Record<string, unknown> };
-  if (!effects && !root) loadedComponents.set(file, mod);
-  const requireComponent = (id: string) => {
-    if (id.endsWith('.css')) return {};
-    if (id === 'react' && effects) return { ...React, useEffect: (effect: () => unknown) => effects.push(effect), ...(root ? { useRef: (value: unknown) => ({ current: refs++ === 0 ? root : value }) } : {}) };
-    if (id === '@/lib/i18n') return { useI18n: () => ({ t: (key: string) => key === 'play.faceMotion.working' ? '工作中' : key }) };
-    if (id === '@/lib/bot-face') return localRequire('../lib/bot-face.ts');
-    if (id === './BotFaceCatalog') return { useSavedFace: () => ({ shape: null, color: null, style: null, expression: null, avatar: savedTestAvatar }) };
-    if (id === '@/lib/soft-bot-face') return localRequire('../lib/soft-bot-face.ts');
-    if (id === '@/lib/bloub-motion') return localRequire('../lib/bloub-motion.ts');
-    if (id === './BloubFace') return loadComponent('./BloubFace.tsx');
-    if (id === './SoftBotFace') return loadComponent('./SoftBotFace.tsx');
-    if (id === './BotFace') return loadComponent('./BotFace.tsx');
-    return localRequire(id);
-  };
-  new Function('require', 'module', 'exports', compiled)(requireComponent, mod, mod.exports);
-  return mod.exports;
+  const loader = createTsxModuleLoader({
+    webRoot,
+    react: {
+      ...React,
+      useEffect: (effect: () => unknown) => effects?.push(effect),
+      ...(root ? { useRef: (value: unknown) => ({ current: refs++ === 0 ? root : value }) } : {})
+    },
+    i18n: faceI18n,
+    stub: catalogStub
+  });
+  return loader.load(path.join(here, file));
 }
 const { BotFace } = loadComponent('./BotFace.tsx');
 
