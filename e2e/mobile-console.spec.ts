@@ -1,27 +1,37 @@
 import { test, expect } from '@playwright/test';
 
-for (const width of [360, 390, 430]) {
-  test(`mobile navigation and full-width chat at ${width} [AC:mobile-console#AC-1]`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 844 });
-    await page.goto('/full');
-    await expect(page.locator('.play-sidebar')).toBeHidden();
-    const main = await page.locator('.chat-panel:visible').boundingBox();
-    expect(main!.width).toBeGreaterThan(width - 32);
-    const nav = page.locator('.lab-rail__nav');
-    for (const link of await nav.getByRole('link').all()) {
-      await expect(link).toBeInViewport({ ratio: 1 });
-      const box = await link.boundingBox();
-      expect(box!.height).toBeGreaterThanOrEqual(44);
-      await link.click();
-      await expect(link).toHaveAttribute('aria-current', 'page');
-      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
-    }
-  });
-}
+test.use({ viewport: { width: 390, height: 844 } });
+
+test('mobile navigation and full-width chat [AC:mobile-console#AC-1]', async ({ page }) => {
+  await page.goto('/full');
+  const nav = page.locator('.lab-rail__nav');
+  const sections = ['bot', 'chat', 'agents', 'tasks', 'knowledge', 'settings'];
+  await expect(nav.getByRole('link')).toHaveCount(sections.length);
+  for (const width of [360, 390, 430]) {
+    await test.step(`${width}px`, async () => {
+      await page.setViewportSize({ width, height: 844 });
+      for (const section of sections) {
+        const link = nav.locator(`#nav-${section}`);
+        await expect(link).toBeInViewport({ ratio: 1 });
+        const box = await link.boundingBox();
+        expect(box!.height).toBeGreaterThanOrEqual(44);
+        await link.click();
+        await expect(link).toHaveAttribute('aria-current', 'page');
+        if (section === 'bot' || section === 'chat') {
+          await expect(page.locator('.play-sidebar')).toBeHidden();
+          const main = await page.locator('.chat-panel:visible').boundingBox();
+          expect(main!.width).toBeGreaterThan(width - 32);
+        }
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      }
+    });
+  }
+});
 
 test('mobile sessions preserve draft [AC:mobile-console#AC-2]', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/full');
+  // The initial session selection closes the drawer. Wait before opening it.
+  await expect(page.getByTestId('bot-detail-toggle')).toBeVisible();
   const input = page.locator('.chat-composer-input:visible');
   await input.fill('手机端未发送草稿');
   const toggle = page.getByTestId('mobile-sessions-toggle');
@@ -64,18 +74,13 @@ test('desktop keeps split layout [AC:mobile-console#AC-4]', async ({ page }) => 
 });
 
 test('mobile saved desktop collapse keeps labels and session selection works [AC:mobile-console#AC-1] [AC:mobile-console#AC-2]', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route('**/api/user/preferences', route => route.fulfill({ json: { scope: 'mobile', values: { 'lab.locale': 'en' } } }));
   await page.addInitScript(() => { localStorage.setItem('lab.railCollapsed', '1'); localStorage.setItem('lab.locale', 'en'); });
   await page.goto('/full');
   await expect(page.locator('.lab-rail__label').filter({ hasText: 'Knowledge & Memory' })).toBeVisible();
+  await expect(page.getByTestId('bot-detail-toggle')).toBeVisible();
   await page.getByTestId('mobile-sessions-toggle').click();
-  const row = page.locator('#sessionListMini .session-item__body:visible').first();
-  if (await row.count()) {
-    await row.click();
-    await expect(page.locator('.play-sidebar')).toBeHidden();
-    await expect(page.locator('.chat-composer-input:visible')).toBeInViewport();
-  } else {
-    await page.getByTestId('mobile-sessions-toggle').click();
-    await expect(page.locator('.play-sidebar')).toBeHidden();
-  }
+  await page.locator('#sessionListMini .list-item--bot-chat .session-item__body:visible').first().click();
+  await expect(page.locator('.play-sidebar')).toBeHidden();
+  await expect(page.locator('.chat-composer-input:visible')).toBeInViewport();
 });

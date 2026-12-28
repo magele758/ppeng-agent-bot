@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type APIRequestContext, type Page } from '@playwright/test';
 import { resetEditionConsoleMode } from './helpers/console-mode';
 
 function waitForConsoleModePreferencePatch(page: Page, expectedMode: 'lab' | 'standard') {
@@ -25,19 +25,40 @@ function waitForEditionProfilePatch(page: Page, expectedProfile: 'lab' | 'standa
   });
 }
 
-async function reloadAndWaitForPreferenceSync(page: Page) {
-  const initialGet = page.waitForResponse(
-    (res) => res.url().includes('/api/user/preferences') && res.request().method() === 'GET' && res.status() === 200
-  );
-  await page.reload();
-  await initialGet;
-  // Give UserPreferenceSync's initial migrate + receivePreferences cycle time to finish and settle.
-  await page.waitForTimeout(600);
+async function expectSyncedMode(page: Page, mode: 'lab' | 'standard') {
+  await page.waitForFunction(() => performance.getEntriesByName('preferences-applied').length > 0);
+  await expect(page.locator('#card-edition-mode')).toBeVisible();
+  await expect(page.locator('#card-edition-mode .badge')).toHaveText(mode === 'lab' ? '当前：高级实验版' : '当前：精简日常版');
+  const experimental = page.locator('#settings-cat-experimental');
+  if (mode === 'lab') await expect(experimental).toBeVisible();
+  else await expect(experimental).toHaveCount(0);
+}
+
+async function reloadAndExpectMode(page: Page, request: APIRequestContext, mode: 'lab' | 'standard') {
+  const [initialGet, migration] = await Promise.all([
+    page.waitForResponse((res) => res.url().endsWith('/api/user/preferences') && res.request().method() === 'GET'),
+    page.waitForResponse((res) => res.url().endsWith('/api/user/preferences') &&
+      res.request().method() === 'PATCH' && res.request().postDataJSON().initialize === true),
+    page.reload()
+  ]);
+  for (const response of [initialGet, migration]) {
+    expect(response.status()).toBe(200);
+    expect((await response.json()).values['lab.consoleMode']).toBe(mode);
+  }
+  await expectSyncedMode(page, mode);
+  expect(await page.evaluate(() => localStorage.getItem('lab.consoleMode'))).toBe(mode);
+  const profile = await request.get('/api/edition/profile');
+  expect(profile.ok()).toBeTruthy();
+  expect((await profile.json()).profile).toBe(mode);
 }
 
 test.describe('Edition console mode (standard vs lab)', () => {
-  test.beforeEach(async ({ request }) => {
+  test.beforeEach(async ({ page, request }) => {
     await resetEditionConsoleMode(request);
+    // UserPreferenceSync broadcasts this after receivePreferences, even when storage already matches.
+    await page.addInitScript(() => {
+      window.addEventListener('ppeng-theme-changed', () => performance.mark('preferences-applied'), { once: true });
+    });
   });
 
   test.afterEach(async ({ request }) => {
@@ -53,8 +74,7 @@ test.describe('Edition console mode (standard vs lab)', () => {
     });
 
     await page.goto('/#/settings/general');
-    await expect(page.locator('#card-edition-mode')).toBeVisible();
-    await expect(page.locator('#settings-cat-experimental')).toHaveCount(0);
+    await expectSyncedMode(page, 'standard');
     await expect(page.locator('#setting-chat-width')).toHaveCount(0);
 
     await page.goto('/#/agents');
@@ -86,18 +106,18 @@ test.describe('Edition console mode (standard vs lab)', () => {
     request
   }) => {
     await page.goto('/#/settings/general');
-    await expect(page.locator('#card-edition-mode')).toBeVisible();
-    await expect(page.locator('#settings-cat-experimental')).toHaveCount(0);
+    await expectSyncedMode(page, 'standard');
 
     await page.locator('#settingsSearch').fill('Langfuse');
 
     const entry = page.locator('#setting-langfuse');
     await expect(entry).toBeVisible();
     await expect(entry.locator('.settings-entry__tag')).toContainText('高级实验项');
-    await expect(entry).toContainText('该项属于高级实验模式');
+    const preview = entry.getByText('该项属于高级实验版');
+    await expect(preview).toBeVisible();
 
     const switchButton = entry.getByRole('button', {
-      name: '启用高级实验模式以展开全部实验设置',
+      name: '启用高级实验模式',
       exact: true
     });
     await expect(switchButton).toBeVisible();
@@ -110,15 +130,10 @@ test.describe('Edition console mode (standard vs lab)', () => {
     expect(profileRes.status()).toBe(200);
 
     await expect(page.locator('#settings-cat-experimental')).toBeVisible();
-    await expect(entry.getByText('该项属于高级实验模式')).toBeHidden();
+    await expect(preview).toBeHidden();
 
     // Reload immediately (well under the 3s sync interval) to verify no rollback occurs.
-    await reloadAndWaitForPreferenceSync(page);
-
-    await expect(page.locator('#settings-cat-experimental')).toBeVisible();
-    expect(await page.evaluate(() => window.localStorage.getItem('lab.consoleMode'))).toBe('lab');
-    const profileBody = (await (await request.get('/api/edition/profile')).json()) as { profile: string };
-    expect(profileBody.profile).toBe('lab');
+    await reloadAndExpectMode(page, request, 'lab');
   });
 
   test('rail footer ConsoleModeToggle switches standard -> lab -> standard and survives immediate reloads', async ({
@@ -126,8 +141,7 @@ test.describe('Edition console mode (standard vs lab)', () => {
     request
   }) => {
     await page.goto('/#/settings/general');
-    await expect(page.locator('#card-edition-mode')).toBeVisible();
-    await expect(page.locator('#settings-cat-experimental')).toHaveCount(0);
+    await expectSyncedMode(page, 'standard');
 
     await page.getByTestId('rail-foot-trigger').click();
     const toggle = page.getByTestId('console-mode-toggle');
@@ -143,11 +157,7 @@ test.describe('Edition console mode (standard vs lab)', () => {
 
     await expect(page.locator('#settings-cat-experimental')).toBeVisible();
 
-    await reloadAndWaitForPreferenceSync(page);
-    await expect(page.locator('#settings-cat-experimental')).toBeVisible();
-    expect(await page.evaluate(() => window.localStorage.getItem('lab.consoleMode'))).toBe('lab');
-    const labProfile = (await (await request.get('/api/edition/profile')).json()) as { profile: string };
-    expect(labProfile.profile).toBe('lab');
+    await reloadAndExpectMode(page, request, 'lab');
 
     await page.getByTestId('rail-foot-trigger').click();
     await expect(page.getByTestId('console-mode-toggle')).toHaveAttribute('data-console-mode', 'lab');
@@ -161,10 +171,6 @@ test.describe('Edition console mode (standard vs lab)', () => {
 
     await expect(page.locator('#settings-cat-experimental')).toHaveCount(0);
 
-    await reloadAndWaitForPreferenceSync(page);
-    await expect(page.locator('#settings-cat-experimental')).toHaveCount(0);
-    expect(await page.evaluate(() => window.localStorage.getItem('lab.consoleMode'))).toBe('standard');
-    const standardProfile = (await (await request.get('/api/edition/profile')).json()) as { profile: string };
-    expect(standardProfile.profile).toBe('standard');
+    await reloadAndExpectMode(page, request, 'standard');
   });
 });
