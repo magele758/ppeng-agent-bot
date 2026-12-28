@@ -3,7 +3,7 @@ import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { McpHttpEndpoint, McpHttpTransport } from './mcp-http-config.js';
-import type { McpResourceInfo, McpToolInfo } from './mcp-jsonrpc.js';
+import type { McpResourceInfo, McpToolInfo } from './mcp-types.js';
 import { redactSecrets } from './mcp-redact.js';
 import { MCP_OAUTH_AUTHORIZATION_PREFIX, McpOAuthClientProvider } from './mcp-oauth.js';
 

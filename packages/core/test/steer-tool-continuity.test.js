@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
 import { RawAgentRuntime } from '../dist/runtime.js';
+import { withCompressedLongTimers } from './helpers/fast-backoff.js';
 
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
 const text = value => ({ stopReason: 'end', assistantParts: [{ type: 'text', text: value }] });
@@ -270,12 +271,14 @@ test('latest steering is highlighted to the model without changing stored text [
 });
 
 test('model-flight unavailable or timed-out judgement preserves work without hanging [AC:steer-model-flight#AC-2]', { timeout: 12000 }, async t => {
-  for (const judge of [async () => { throw new Error('offline'); }, () => new Promise(() => {})]) {
-    const f = await modelFlightFixture(t, judge);
-    f.rt.enqueueSteer(f.session.id, '你可以用claude-m干这个', { target: 'next-step' });
-    f.release.resolve(); await f.running;
-    assert.deepEqual(f.executed.sort(), ['inspect', 'install']);
-  }
+  await withCompressedLongTimers(async () => {
+    for (const judge of [async () => { throw new Error('offline'); }, () => new Promise(() => {})]) {
+      const f = await modelFlightFixture(t, judge);
+      f.rt.enqueueSteer(f.session.id, '你可以用claude-m干这个', { target: 'next-step' });
+      f.release.resolve(); await f.running;
+      assert.deepEqual(f.executed.sort(), ['inspect', 'install']);
+    }
+  });
 });
 
 test('explicit stop during model generation prevents the named tool from starting [AC:steer-model-flight#AC-1]', { timeout: 15000 }, async t => {

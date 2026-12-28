@@ -15,7 +15,7 @@ function quickstarts(markdown: string): string[] {
   return [...markdown.matchAll(QUICKSTART_RE)].map((match) => match[1] ?? '');
 }
 
-function typecheckQuickstart(source: string): void {
+function typecheckSnippets(files: Record<string, string>): void {
   const dir = mkdtempSync(join(tmpdir(), 'agent-loop-qs-'));
   try {
     const nm = join(dir, 'node_modules');
@@ -24,7 +24,10 @@ function typecheckQuickstart(source: string): void {
     symlinkSync(pkgRoot, join(nm, '@mage-ai-lab', 'agent-loop'));
     symlinkSync(join(repoRoot, 'packages', 'api-types'), join(nm, '@ppeng', 'api-types'));
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
-    writeFileSync(join(dir, 'quickstart.ts'), source);
+    const fileNames = Object.keys(files);
+    for (const [name, source] of Object.entries(files)) {
+      writeFileSync(join(dir, name), source);
+    }
     writeFileSync(
       join(dir, 'tsconfig.json'),
       JSON.stringify({
@@ -39,7 +42,7 @@ function typecheckQuickstart(source: string): void {
           types: ['node'],
           typeRoots: [join(repoRoot, 'node_modules', '@types')],
         },
-        files: ['quickstart.ts'],
+        files: fileNames,
       })
     );
     const tsc = join(repoRoot, 'node_modules', 'typescript', 'bin', 'tsc');
@@ -52,10 +55,26 @@ function typecheckQuickstart(source: string): void {
   }
 }
 
+const readmeDoc = readFileSync(join(pkgRoot, 'README.md'), 'utf8');
+const repoSkillDoc = readFileSync(join(repoRoot, 'skills', 'agent-loop', 'SKILL.md'), 'utf8');
+let snippetsChecked = false;
+function ensureSnippetsTypecheck(): void {
+  if (snippetsChecked) return;
+  const quickstartSnippet = quickstarts(readmeDoc)[0];
+  const nativeMediaSnippet = /```ts native-media\r?\n([\s\S]*?)```/.exec(repoSkillDoc)?.[1];
+  expect(quickstartSnippet).toBeTruthy();
+  expect(nativeMediaSnippet).toBeTruthy();
+  typecheckSnippets({
+    'quickstart.ts': quickstartSnippet!,
+    'native-media.ts': `declare const upstream: { baseUrl: string; apiKey: string; model: string };\n${nativeMediaSnippet!}`,
+  });
+  snippetsChecked = true;
+}
+
 describe('consumer docs', () => {
-  const readme = readFileSync(join(pkgRoot, 'README.md'), 'utf8');
+  const readme = readmeDoc;
   const packagedSkill = readFileSync(join(pkgRoot, 'SKILL.md'), 'utf8');
-  const repoSkill = readFileSync(join(repoRoot, 'skills', 'agent-loop', 'SKILL.md'), 'utf8');
+  const repoSkill = repoSkillDoc;
 
   it('ships the repo skill unchanged', () => {
     expect(packagedSkill).toBe(repoSkill);
@@ -78,13 +97,12 @@ describe('consumer docs', () => {
     expect(snippet).toContain('await handle.run()');
     expect(snippet).not.toMatch(/createAgentLoop\s*\(/);
     expect(snippet).toContain("from '@mage-ai-lab/agent-loop'");
-    typecheckQuickstart(snippet);
+    ensureSnippetsTypecheck();
   });
 });
 
 it('native media skill example typechecks against public exports', () => {
-  const skill = readFileSync(join(repoRoot, 'skills', 'agent-loop', 'SKILL.md'), 'utf8');
-  const snippet = /```ts native-media\r?\n([\s\S]*?)```/.exec(skill)?.[1];
+  const snippet = /```ts native-media\r?\n([\s\S]*?)```/.exec(repoSkillDoc)?.[1];
   expect(snippet).toBeTruthy();
-  typecheckQuickstart(`declare const upstream: { baseUrl: string; apiKey: string; model: string };\n${snippet}`);
+  ensureSnippetsTypecheck();
 });

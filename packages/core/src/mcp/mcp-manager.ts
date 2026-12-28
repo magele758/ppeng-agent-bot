@@ -11,7 +11,7 @@ import { appendTraceEvent } from '../stores/trace.js';
 import { envBool } from '../env.js';
 import { parseMcpHttpEndpoints, type McpHttpEndpoint } from './mcp-http-config.js';
 import { collectHeaderSecrets, McpHttpSession } from './mcp-http.js';
-import type { McpResourceInfo, McpToolInfo } from './mcp-jsonrpc.js';
+import type { McpResourceInfo, McpToolInfo } from './mcp-types.js';
 import { McpStdioSession, parseMcpStdioConfigs, redactStdioFailure, sanitizeMcpToolSuffix } from './mcp-stdio.js';
 import { minifyMcpToolInputSchema, parseMcpSchemaMinifyLevel } from './mcp-schema-minify.js';
 

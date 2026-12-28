@@ -23,8 +23,6 @@ import { RawAgentRuntime } from '../dist/runtime.js';
 import { SqliteStateStore } from '../dist/storage.js';
 import { builtinAgents } from '../dist/builtin-agents.js';
 import { NotFoundError, ValidationError } from '../dist/errors.js';
-import { findToolByName } from '../dist/tools/tool-orchestration.js';
-import { McpManager } from '../dist/mcp/mcp-manager.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -94,16 +92,6 @@ test('custom tools are available via runtime.tools', (t) => {
   );
   // Discovery meta tools are always registered (execute-gated by settings).
   assert.ok(rt.tools.some((t) => t.name === 'tool_search'));
-});
-
-test('findToolByName locates tools from runtime.tools', (t) => {
-  const rt = makeRuntime(t);
-  const readFile = findToolByName(rt.tools, 'read_file');
-  assert.ok(readFile, 'should find read_file');
-  assert.equal(readFile.name, 'read_file');
-
-  const missing = findToolByName(rt.tools, 'does_not_exist');
-  assert.equal(missing, undefined);
 });
 
 test('tools have required ToolContract properties', (t) => {
@@ -224,30 +212,8 @@ test('builtin agents include general and main', (t) => {
 });
 
 // ---------------------------------------------------------------------------
-// 4. McpManager integration
+// 4. Runtime teardown
 // ---------------------------------------------------------------------------
-
-test('McpManager can be constructed standalone without crashing', (t) => {
-  const { stateDir } = makeDirs(t);
-  const mgr = new McpManager({
-    stateDir,
-    tools: [],
-    env: {},
-    log: { warn: () => {} },
-  });
-  assert.ok(mgr);
-});
-
-test('McpManager destroy on fresh instance is safe', async (t) => {
-  const { stateDir } = makeDirs(t);
-  const mgr = new McpManager({
-    stateDir,
-    tools: [],
-    env: {},
-    log: { warn: () => {} },
-  });
-  await mgr.destroy();
-});
 
 test('runtime destroy cleans up mcpManager and background state', async (t) => {
   const rt = makeRuntime(t);

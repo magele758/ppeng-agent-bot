@@ -121,9 +121,8 @@ tool_result 作为新的 message 加入上下文，模型在下一轮看到结�
 
 | 路径 | 说明 |
 |------|------|
-| `runtime/tool-loop.ts` | 管线主逻辑 + repetition guard |
+| `runtime/tool-loop.ts` | 管线主逻辑 + repetition guard + 截断/并行分块 |
 | `tools/builtin-tools.ts` | 内置工具定义；实际暴露集合还会经过 feature / agent / optional group 过滤 |
-| `tools/tool-orchestration.ts` | 截断 / 查找 / 并行分块（按 `maxParallelToolCalls`） |
 | `sandbox/result-redaction.ts` | 输出脱敏 |
 | `recovery/unknown-tool-result.ts` | 未知工具友好降级 |
 | `approval/` | 策略加载 + permission mode + policy 执行 |

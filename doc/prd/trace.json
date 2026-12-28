@@ -3374,6 +3374,14 @@
       ]
     },
     {
+      "id": "domain-tools-security",
+      "title": "领域只读工具阻止凭据外发、SSRF 重定向与 Kubernetes Secret 越权读取",
+      "tests": [
+        "packages/agent-homeiot/test/tools.test.js",
+        "packages/agent-sre/test/tools.test.js"
+      ]
+    },
+    {
       "id": "durable-agent-control-plane",
       "title": "Durable Agent 控制面持久化与断点续跑",
       "tests": [

@@ -68,6 +68,6 @@ test('manual retry cannot bypass a failed strict precheck [AC:routine-strict-pre
  assert.equal(f.count,0);assert.equal(new RoutineRunStore(f.host.store).get(failed.id).status,'failed');
 });
 test('timeout remains failure even when script traps termination and exits zero [AC:routine-strict-precheck#AC-5]',async()=>{
- const gate=await evaluateRoutinePrecheck({kind:'script',mode:'strict',source:`trap 'printf '\''{"wakeAgent":true}'\''; exit 0' TERM; while :; do sleep 1; done`});
+ const gate=await evaluateRoutinePrecheck({kind:'script',mode:'strict',source:`trap 'printf '\''{"wakeAgent":true}'\''; exit 0' TERM; while :; do sleep 1; done`},{timeoutMs:400});
  assert.equal(gate.wakeAgent,false);assert.ok(gate.reason);
 });

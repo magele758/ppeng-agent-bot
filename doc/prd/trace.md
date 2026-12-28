@@ -2969,6 +2969,13 @@ Kernel handoff states must not map to implement delivery success
 - `apps/web-console/lib/discovery-default-on.test.ts`
 - `packages/core/test/discovery-settings.test.js`
 
+### domain-tools-security
+
+领域只读工具阻止凭据外发、SSRF 重定向与 Kubernetes Secret 越权读取
+
+- `packages/agent-homeiot/test/tools.test.js`
+- `packages/agent-sre/test/tools.test.js`
+
 ### durable-agent-control-plane
 
 Durable Agent 控制面持久化与断点续跑

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ModelStreamChunk } from '../types.js';
 import { OpenAiChatAdapter } from '../model/model-adapters.js';
 import { UpstreamHttpError } from '../model/upstream-error.js';
@@ -7,6 +7,33 @@ import { replayApiKey, replayTurnInput, startReplayServer, type ReplayResponse }
 import { MAX_RETRY_AFTER_MS, retryDelayMs, runTurnWithRetries, type ToolLoopHost } from './tool-loop.js';
 
 const host = { env: {} } as unknown as ToolLoopHost;
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+function useFakeBackoffTimers(): void {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+}
+
+function createWaitHook() {
+  let resolveWait: ((delayMs: number | undefined) => void) | undefined;
+  const waiting = new Promise<number | undefined>((resolve) => {
+    resolveWait = resolve;
+  });
+  return {
+    waiting,
+    observe(chunk: ModelStreamChunk) {
+      if (chunk.type === 'model_retry' && chunk.phase === 'waiting') {
+        resolveWait?.(chunk.delayMs);
+      }
+    }
+  };
+}
+
+async function flushImmediate(): Promise<void> {
+  await new Promise<void>((resolve) => setImmediate(resolve));
+}
 
 function chatDelta(content: string, finish: string | null = null): { data: unknown } {
   return { data: { id: 'chatcmpl-Retry', choices: [{ index: 0, delta: { content }, finish_reason: finish }] } };
@@ -37,10 +64,19 @@ function adapterFor(baseUrl: string): OpenAiChatAdapter {
 
 describe('runTurnWithRetries', () => {
   it('emits stream_reset before re-streaming a failed attempt [AC:upstream-resilience#AC-3] [AC:model-retry-progress#AC-8]', async () => {
+    useFakeBackoffTimers();
     const server = await startReplayServer([partialThenError, fullAnswer]);
     try {
       const chunks: ModelStreamChunk[] = [];
-      const result = await runTurnWithRetries(host, adapterFor(server.baseUrl), replayTurnInput(), (c) => chunks.push(c));
+      const hook = createWaitHook();
+      const pending = runTurnWithRetries(host, adapterFor(server.baseUrl), replayTurnInput(), (c) => {
+        chunks.push(c);
+        hook.observe(c);
+      });
+      await hook.waiting;
+      await flushImmediate();
+      await vi.advanceTimersByTimeAsync(2000);
+      const result = await pending;
       expect(server.requests).toHaveLength(2);
       expect(chunks.filter((c) => c.type === 'stream_reset')).toEqual([{ type: 'stream_reset', reason: 'retry' }]);
       expect(visibleText(chunks)).toBe('hello again');
@@ -52,10 +88,19 @@ describe('runTurnWithRetries', () => {
   });
 
   it('does not emit stream_reset when the failed attempt streamed nothing [AC:upstream-resilience#AC-3]', async () => {
+    useFakeBackoffTimers();
     const server = await startReplayServer([{ status: 500, json: { error: { message: 'boom' } } }, fullAnswer]);
     try {
       const chunks: ModelStreamChunk[] = [];
-      await runTurnWithRetries(host, adapterFor(server.baseUrl), replayTurnInput(), (c) => chunks.push(c));
+      const hook = createWaitHook();
+      const pending = runTurnWithRetries(host, adapterFor(server.baseUrl), replayTurnInput(), (c) => {
+        chunks.push(c);
+        hook.observe(c);
+      });
+      await hook.waiting;
+      await flushImmediate();
+      await vi.advanceTimersByTimeAsync(2000);
+      await pending;
       expect(chunks.some((c) => c.type === 'stream_reset')).toBe(false);
       expect(visibleText(chunks)).toBe('hello again');
     } finally {
@@ -64,14 +109,22 @@ describe('runTurnWithRetries', () => {
   });
 
   it('waits at least the Retry-After the server asked for [AC:upstream-resilience#AC-4]', async () => {
+    useFakeBackoffTimers();
     const server = await startReplayServer([
-      { status: 429, headers: { 'retry-after-ms': '700' }, json: { error: { message: 'Rate limit reached' } } },
+      { status: 429, headers: { 'retry-after-ms': '3500' }, json: { error: { message: 'Rate limit reached' } } },
       fullAnswer
     ]);
     try {
-      const started = Date.now();
-      await runTurnWithRetries(host, adapterFor(server.baseUrl), replayTurnInput(), () => undefined);
-      expect(Date.now() - started).toBeGreaterThanOrEqual(650);
+      const hook = createWaitHook();
+      const pending = runTurnWithRetries(host, adapterFor(server.baseUrl), replayTurnInput(), (c) => hook.observe(c));
+      const delayMs = await hook.waiting;
+      expect(delayMs).toBe(3500);
+      await flushImmediate();
+      await vi.advanceTimersByTimeAsync(3499);
+      await flushImmediate();
+      expect(server.requests).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await pending;
       expect(server.requests).toHaveLength(2);
     } finally {
       await server.close();
@@ -96,16 +149,20 @@ describe('runTurnWithRetries', () => {
   });
 
   it('abort during the backoff wait ends the turn immediately', async () => {
+    useFakeBackoffTimers();
     const server = await startReplayServer([
       { status: 503, headers: { 'retry-after': '15' }, json: { error: { message: 'overloaded' } } }
     ]);
     try {
       const ac = new AbortController();
-      const started = Date.now();
-      const pending = runTurnWithRetries(host, adapterFor(server.baseUrl), replayTurnInput(ac.signal), () => undefined);
-      setTimeout(() => ac.abort(), 100);
+      const hook = createWaitHook();
+      const pending = runTurnWithRetries(host, adapterFor(server.baseUrl), replayTurnInput(ac.signal), (c) =>
+        hook.observe(c)
+      );
+      await hook.waiting;
+      await flushImmediate();
+      ac.abort();
       await expect(pending).rejects.toThrow('Session aborted');
-      expect(Date.now() - started).toBeLessThan(5_000);
       expect(server.requests).toHaveLength(1);
     } finally {
       await server.close();

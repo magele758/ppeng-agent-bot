@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { join } from 'node:path';
+import { Readable } from 'node:stream';
 import { test, beforeEach, after } from 'node:test';
 import { SqliteStateStore } from '../../core/dist/storage.js';
 import { createCronJob } from '../../core/dist/cron/cron-facade.js';
@@ -203,4 +204,39 @@ test('未配置签名密钥时拒绝，未启用时 404', async () => {
   const missing = await post(off.ctx, messageEvent({ eventId: 'Ev-off' }));
   assert.equal(missing.status, 404);
   assert.equal(off.runtime.calls.ran.length, 0);
+});
+
+test('Slack 入站异步异常由网关 catch 统一返回 413/500 而不泄漏 rejected promise [AC:slack-events-inbound#AC-2]', async () => {
+  const { runtime, ctx } = slackCtx();
+
+  const badJson = await post(ctx, undefined, {}, '{not-json');
+  assert.equal(badJson.handled, true);
+  assert.equal(badJson.status, 500);
+  assert.equal(badJson.json?.error, 'Invalid JSON');
+
+  const raw = JSON.stringify(messageEvent({ eventId: 'Ev-large', text: 'x'.repeat(128) }));
+  const req = Readable.from([Buffer.from(raw)]);
+  req.method = 'POST';
+  req.url = '/gateway/v1/providers/slack/events';
+  req.headers = slackHeaders(raw, String(Math.floor(Date.now() / 1000)));
+  const res = {
+    statusCode: 200,
+    headers: {},
+    body: '',
+    ended: false,
+    setHeader(k, v) {
+      this.headers[k.toLowerCase()] = v;
+    },
+    end(chunk) {
+      if (chunk) this.body += chunk;
+      this.ended = true;
+    }
+  };
+  const handled = await handleGatewayHttp(req, res, ctx, 32);
+  assert.equal(handled, true);
+  assert.equal(res.ended, true);
+  assert.equal(res.statusCode, 413);
+  assert.equal(JSON.parse(res.body).error, 'Payload too large');
+  assert.equal(runtime.calls.created.length, 0);
+  assert.equal(runtime.calls.ran.length, 0);
 });

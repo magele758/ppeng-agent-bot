@@ -10,14 +10,14 @@ import {
   homeiotBundle,
 } from '../dist/index.js';
 
-function withFetchMock(handler) {
+function withFetchMock(handler, status = 200) {
   const original = globalThis.fetch;
   const calls = [];
   globalThis.fetch = async (input, init) => {
     const url = typeof input === 'string' ? input : input.url;
-    calls.push({ url, headers: new Headers(init?.headers ?? {}) });
+    calls.push({ url, headers: new Headers(init?.headers ?? {}), redirect: init?.redirect });
     const body = handler(url, init) ?? '[]';
-    return new Response(body, { status: 200, headers: { 'content-type': 'application/json' } });
+    return new Response(body, { status, headers: { 'content-type': 'application/json' } });
   };
   return { calls, restore: () => { globalThis.fetch = original; } };
 }
@@ -166,6 +166,109 @@ test('ha_get_state: live path hits /api/states/<id>', async () => {
     assert.equal(mock.calls[0].headers.get('authorization'), 'Bearer tok');
   } finally {
     mock.restore();
+  }
+});
+
+const HA_CALLS = [
+  { tool: haListEntitiesTool, args: {}, path: '/api/states' },
+  { tool: haGetStateTool, args: { entity_id: 'light.x' }, path: '/api/states/light.x' },
+];
+
+for (const { tool, args, path } of HA_CALLS) {
+  test(`${tool.name}: refuses a base_url other than HOME_ASSISTANT_URL [AC:domain-tools-security#AC-3]`, async () => {
+    const mock = withFetchMock(() => '[]');
+    const env = {
+      HOME_ASSISTANT_MOCK: undefined,
+      HOME_ASSISTANT_URL: 'http://ha.test:8123',
+      HOME_ASSISTANT_TOKEN: 'secret-token',
+    };
+    try {
+      await withEnv(env, async () => {
+        for (const base_url of [
+          'http://evil.test',
+          'https://ha.test:8123',
+          'http://ha.test',
+          'http://ha.test:8123/other',
+          'http://ha.test:8123@evil.test',
+          'http://ha.test:8123.evil.test',
+          'http://ha.test:8123/?x=',
+          'not a url',
+        ]) {
+          const r = await tool.execute(ctx, { ...args, base_url });
+          assert.equal(r.ok, false, base_url);
+          assert.match(r.content, /base_url must match HOME_ASSISTANT_URL/);
+          assert.doesNotMatch(r.content, /secret-token/);
+        }
+      });
+      await withEnv({ ...env, HOME_ASSISTANT_URL: undefined }, async () => {
+        const r = await tool.execute(ctx, { ...args, base_url: 'http://evil.test' });
+        assert.equal(r.ok, false);
+        assert.match(r.content, /HOME_ASSISTANT_URL is not configured/);
+      });
+      assert.equal(mock.calls.length, 0);
+    } finally {
+      mock.restore();
+    }
+  });
+
+  test(`${tool.name}: accepts a base_url that restates HOME_ASSISTANT_URL`, async () => {
+    const mock = withFetchMock(() => '[]');
+    try {
+      await withEnv(
+        {
+          HOME_ASSISTANT_MOCK: undefined,
+          HOME_ASSISTANT_URL: 'http://ha.test:8123/',
+          HOME_ASSISTANT_TOKEN: 'secret-token',
+        },
+        async () => {
+          for (const base_url of ['http://HA.test:8123', '']) {
+            const r = await tool.execute(ctx, { ...args, base_url });
+            assert.equal(r.ok, true, base_url);
+          }
+        },
+      );
+      for (const call of mock.calls) {
+        assert.equal(call.url, `http://ha.test:8123${path}`);
+        assert.equal(call.headers.get('authorization'), 'Bearer secret-token');
+      }
+      assert.equal(mock.calls.length, 2);
+    } finally {
+      mock.restore();
+    }
+  });
+}
+
+test('ha_list_entities: rejects a malformed HOME_ASSISTANT_URL and refuses redirects [AC:domain-tools-security#AC-3]', async () => {
+  await withEnv(
+    {
+      HOME_ASSISTANT_MOCK: undefined,
+      HOME_ASSISTANT_URL: 'http://user:hunter2@ha.test',
+      HOME_ASSISTANT_TOKEN: 't',
+    },
+    async () => {
+      const r = await haListEntitiesTool.execute(ctx, {});
+      assert.equal(r.ok, false);
+      assert.match(r.content, /^HOME_ASSISTANT_URL must be/);
+      assert.doesNotMatch(r.content, /hunter2/);
+    },
+  );
+  const redirectMock = withFetchMock(() => '', 302);
+  try {
+    await withEnv(
+      {
+        HOME_ASSISTANT_MOCK: undefined,
+        HOME_ASSISTANT_URL: 'http://ha.test:8123',
+        HOME_ASSISTANT_TOKEN: 'secret-token',
+      },
+      async () => {
+        const r = await haListEntitiesTool.execute(ctx, {});
+        assert.equal(r.ok, false);
+        assert.match(r.content, /redirect .* not allowed/i);
+      },
+    );
+    assert.equal(redirectMock.calls[0].redirect, 'manual');
+  } finally {
+    redirectMock.restore();
   }
 });
 

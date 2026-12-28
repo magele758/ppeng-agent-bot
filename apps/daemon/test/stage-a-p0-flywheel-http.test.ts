@@ -3,6 +3,7 @@ import test from 'node:test';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { join } from 'node:path';
 import {
+  createImChannelService,
   IM_TOOL_NAMES,
   RawAgentRuntime,
   type RequestAuth
@@ -811,8 +812,9 @@ test('IM SSE Last-Event-ID catch-up drains >200 events and global stream omits c
     { user: 'user-a' }
   );
   const chId = chRes.body.channel.id;
+  const im = createImChannelService(rt.store);
   for (let i = 1; i <= 205; i += 1) {
-    await apiCall(baseUrl, `/api/im/channels/${encodeURIComponent(chId)}/events`, 'POST', { body: `msg-${i}` }, { user: 'user-a' });
+    im.postEvent('user-a', chId, { body: `msg-${i}` });
   }
 
   const replay = await SseCollector.connect(

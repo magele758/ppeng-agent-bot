@@ -44,7 +44,8 @@ ppeng-agent-core/
 │       │   ├── self-heal/          # 自愈调度 + 执行器
 │       │   ├── approval/           # 审批策略
 │       │   ├── mcp/                # MCP 协议 + 连接管理
-│       │   │   ├── mcp-jsonrpc.ts     # HTTP JSON-RPC 客户端
+│       │   │   ├── mcp-types.ts       # MCP 工具与资源类型定义
+│       │   │   ├── mcp-http.ts        # HTTP/Streamable MCP 客户端
 │       │   │   ├── mcp-stdio.ts       # stdio 服务器连接
 │       │   │   └── mcp-manager.ts     # MCP 编排（从 runtime 提取）
 │       │   ├── types.ts, errors.ts, env.ts, id.ts, logger.ts

@@ -24,8 +24,21 @@ export function truncate(text: string, maxChars = 16_000): string {
   return `${text.slice(0, maxChars)}\n... (truncated, original ${text.length} chars)`;
 }
 
-export function normalizeBase(url: string): string {
-  return url.trim().replace(/\/+$/, '');
+/**
+ * Canonical `origin + path` of a base URL (no trailing slash), or undefined
+ * unless it is a plain http(s) base. Userinfo, query and fragment are refused:
+ * they can hide the real host or swallow the API path appended by the tool.
+ */
+export function canonicalBase(url: string): string | undefined {
+  let parsed: URL;
+  try {
+    parsed = new URL(url.trim());
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined;
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) return undefined;
+  return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '');
 }
 
 export function isMockEnabled(): boolean {
@@ -33,16 +46,18 @@ export function isMockEnabled(): boolean {
   return raw === '1' || raw === 'true' || raw === 'yes';
 }
 
-/** Resolve HA base URL + Bearer token from credRef-style env names. */
-export function resolveHaCreds(overrides?: {
-  base_url?: string;
-  token?: string;
-}): { ok: true; base: string; token: string } | { ok: false; result: ToolExecutionResult } {
+/**
+ * Resolve HA base URL + Bearer token from credRef-style env names.
+ *
+ * `baseUrl` is model-controlled and every HA call carries the token, so it may
+ * only restate HOME_ASSISTANT_URL, never point somewhere else.
+ */
+export function resolveHaCreds(baseUrl?: string): { ok: true; base: string; token: string } | { ok: false; result: ToolExecutionResult } {
   if (isMockEnabled()) {
     return { ok: true, base: 'http://mock.home-assistant.local', token: 'mock' };
   }
-  const base = (overrides?.base_url ?? process.env.HOME_ASSISTANT_URL ?? '').trim();
-  if (!base) {
+  const configured = (process.env.HOME_ASSISTANT_URL ?? '').trim();
+  if (!configured) {
     return {
       ok: false,
       result: notConfigured(
@@ -51,7 +66,27 @@ export function resolveHaCreds(overrides?: {
       ),
     };
   }
-  const token = (overrides?.token ?? process.env.HOME_ASSISTANT_TOKEN ?? '').trim();
+  const base = canonicalBase(configured);
+  if (!base) {
+    return {
+      ok: false,
+      result: {
+        ok: false,
+        content: 'HOME_ASSISTANT_URL must be an http(s) URL without credentials, query or fragment.',
+      },
+    };
+  }
+  const override = baseUrl?.trim();
+  if (override && canonicalBase(override) !== base) {
+    return {
+      ok: false,
+      result: {
+        ok: false,
+        content: 'base_url must match HOME_ASSISTANT_URL: the access token is only sent to the configured server.',
+      },
+    };
+  }
+  const token = (process.env.HOME_ASSISTANT_TOKEN ?? '').trim();
   if (!token) {
     return {
       ok: false,
@@ -61,7 +96,7 @@ export function resolveHaCreds(overrides?: {
       ),
     };
   }
-  return { ok: true, base: normalizeBase(base), token };
+  return { ok: true, base, token };
 }
 
 export interface JsonRequestOptions {
@@ -69,6 +104,16 @@ export interface JsonRequestOptions {
   headers?: Record<string, string>;
   timeoutMs?: number;
   auth?: string;
+}
+
+function redirectError(res: Response, url: string): ToolExecutionResult | undefined {
+  if (res.status >= 300 && res.status < 400) {
+    return {
+      ok: false,
+      content: `HTTP ${res.status} redirect from ${url} is not allowed.`,
+    };
+  }
+  return undefined;
 }
 
 export async function httpJson(opts: JsonRequestOptions): Promise<ToolExecutionResult> {
@@ -85,8 +130,11 @@ export async function httpJson(opts: JsonRequestOptions): Promise<ToolExecutionR
     const res = await fetch(opts.url, {
       method: 'GET',
       headers,
+      redirect: 'manual',
       signal: controller.signal,
     });
+    const redirected = redirectError(res, opts.url);
+    if (redirected) return redirected;
     const text = await res.text();
     if (!res.ok) {
       return {

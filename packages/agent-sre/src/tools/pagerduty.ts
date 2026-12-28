@@ -1,5 +1,8 @@
 import type { ToolContract } from '@ppeng/agent-core';
-import { httpJson, notConfigured } from '../util.js';
+import { canonicalBase, httpJson, notConfigured } from '../util.js';
+
+/** The only hosts SRE_PAGERDUTY_TOKEN may be sent to (US and EU service regions). */
+const PAGERDUTY_BASES = ['https://api.pagerduty.com', 'https://api.eu.pagerduty.com'];
 
 type PdArgs = {
   status?: 'triggered' | 'acknowledged' | 'resolved';
@@ -7,7 +10,7 @@ type PdArgs = {
   team_ids?: string[];
   urgencies?: ('high' | 'low')[];
   limit?: number;
-  /** Override env (test only). */
+  /** Service region; must be one of PAGERDUTY_BASES. */
   base_url?: string;
 };
 
@@ -23,7 +26,7 @@ export const pagerDutyListTool: ToolContract<PdArgs> = {
       team_ids: { type: 'array', items: { type: 'string' } },
       urgencies: { type: 'array', items: { type: 'string', enum: ['high', 'low'] } },
       limit: { type: 'number', description: 'Default 25, max 100' },
-      base_url: { type: 'string', description: 'Override PagerDuty base (default https://api.pagerduty.com)' },
+      base_url: { type: 'string', enum: PAGERDUTY_BASES, description: 'Service region (default https://api.pagerduty.com)' },
     },
   },
   approvalMode: 'never',
@@ -32,7 +35,10 @@ export const pagerDutyListTool: ToolContract<PdArgs> = {
   async execute(_context, args) {
     const token = process.env.SRE_PAGERDUTY_TOKEN?.trim();
     if (!token) return notConfigured('SRE_PAGERDUTY_TOKEN', 'Create a REST API key at PagerDuty → Integrations → API Access Keys.');
-    const base = (args.base_url ?? 'https://api.pagerduty.com').replace(/\/+$/, '');
+    const base = canonicalBase(args.base_url?.trim() || PAGERDUTY_BASES[0]!);
+    if (!base || !PAGERDUTY_BASES.includes(base)) {
+      return { ok: false, content: `base_url must be one of: ${PAGERDUTY_BASES.join(', ')}` };
+    }
     const url = new URL(`${base}/incidents`);
     const statuses = args.status ? [args.status] : ['triggered', 'acknowledged'];
     for (const s of statuses) url.searchParams.append('statuses[]', s);

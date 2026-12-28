@@ -609,7 +609,7 @@ export async function handleGatewayHttp(
 
   try {
     if (parts[0] === 'providers' && parts[1] === 'slack' && parts[2] === 'events') {
-      return dispatchSlackEvents(request, response, ctx, fc, gatewayDir, readBodyLimit);
+      return await dispatchSlackEvents(request, response, ctx, fc, gatewayDir, readBodyLimit);
     }
     if (await handleEventIngress(request, response, ctx, parts, readBodyLimit)) {
       return true;

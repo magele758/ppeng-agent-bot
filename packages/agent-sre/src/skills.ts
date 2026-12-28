@@ -66,6 +66,7 @@ Use this as a checklist; cite specific PromQL / LogQL / kubectl results in your 
 ## 7. Boundaries
 
 - **Never** run mutating kubectl verbs from \`k8s_get\` (the tool blocks them).
+- \`k8s_get\` also refuses Secrets. Ask the human to check one; never ask for its value.
 - For real fixes (rollback, scale, restart), draft the exact command and ask the human to approve.
 - Quote raw metric/log evidence; do not paraphrase numbers.
 `;

@@ -13,10 +13,10 @@ Both personas auto-load the **SRE Runbook** skill (RED / USE method, PromQL / Lo
 
 ## Tools (all read-only)
 
-- `prom_query` — instant or range PromQL against Prometheus (env `SRE_PROM_URL`, optional `SRE_PROM_TOKEN`)
-- `loki_query` — LogQL against Loki (env `SRE_LOKI_URL`, optional `SRE_LOKI_TOKEN`)
-- `k8s_get` — wraps `kubectl` with verb allow-list (`get` / `describe` / `logs` / `top`); flag allow-list keeps it strictly read-only. Requires `kubectl` on PATH; reads `SRE_KUBECONFIG` (falls back to `KUBECONFIG`).
-- `pagerduty_list` — list PagerDuty incidents (env `SRE_PAGERDUTY_TOKEN`)
+- `prom_query` — instant or range PromQL strictly against the configured Prometheus (`SRE_PROM_URL`, optional `SRE_PROM_TOKEN`); differing `base_url` overrides and HTTP 3xx redirects are refused so credentials never leak and arbitrary hosts cannot be probed.
+- `loki_query` — LogQL strictly against the configured Loki (`SRE_LOKI_URL`, optional `SRE_LOKI_TOKEN`); differing `base_url` overrides and HTTP 3xx redirects are refused.
+- `k8s_get` — wraps `kubectl` with verb allow-list (`get` / `describe` / `logs` / `top`), strict flag/output allow-lists, and positional validation. Blocks Kubernetes `Secrets` in every spelling (`secret`, `secrets`, `secrets.v1`, `secret/...`, comma-lists) and rejects non-empty model-supplied `kubeconfig` overrides (env `SRE_KUBECONFIG` / `KUBECONFIG` only). Requires `kubectl` on PATH.
+- `pagerduty_list` — list PagerDuty incidents strictly against official PagerDuty API regions (`https://api.pagerduty.com` / `https://api.eu.pagerduty.com`, env `SRE_PAGERDUTY_TOKEN`); non-PagerDuty `base_url` overrides and HTTP 3xx redirects are refused.
 
 When a required env is missing, tools return a friendly `"<VAR> is not configured."` rather than throwing — the agent sees a clean explanation and asks the user for the value.
 
