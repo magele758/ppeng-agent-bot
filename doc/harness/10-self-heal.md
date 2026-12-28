@@ -59,31 +59,51 @@ Self-Heal 的目标：**agent 自己发现测试失败 → 自己修复 → 自�
 
 ## 状态机
 
+`SelfHealStatus`（`packages/core/src/types.ts`）取值：`pending` | `running_tests` | `fixing` | `tests_passed` | `merging` | `restart_pending` | `completed` | `failed` | `blocked` | `stopped`。没有 `merge_conflict`；合并失败把 run 标为 `blocked`。
+
 ```
-created → running_tests → [success → merge]
-                        → [fixing → running_tests → ...]
-                                    ├─ blocked (工具失败不可恢复)
-                                    ├─ stopped (手动停止)
-                                    ├─ failed (超出 maxAttempts)
-                                    └─ merge_conflict
+pending → running_tests ⇄ fixing
+              │
+              ├─ 通过且 autoMerge=false → completed
+              ├─ 通过且 autoMerge=true  → merging
+              │                              ├─ autoRestartDaemon=false → completed
+              │                              └─ autoRestartDaemon=true  → restart_pending → completed
+              ├─ blocked（工具失败、主仓脏、directory-copy 无法自动合并、合并失败等）
+              ├─ stopped（手动停止）
+              └─ failed（超出 maxFixIterations）
 ```
+
+`tests_passed` 是合法状态：调度器在该状态下按 `autoMerge` 转到 `merging` 或 `completed`。测试刚通过时，`finishPassedTests` 在 `autoMerge` 开启时直接进入 `merging`，关闭时直接进入 `completed`。
 
 ### 合并策略
 
-| 配置 | 行为 |
+| 配置 / 条件 | 行为 |
 |------|------|
-| `autoMerge: false` | 修好后等人确认 |
-| `autoMerge: true` | 自动 `git merge`；冲突则 abort |
-| `autoPush: true` | 合并后推远端 |
-| `restart_pending` | 合并后通知 daemon 重启（代码改了自己） |
+| `autoMerge: false` | 测试通过后 run 标为 `completed`，不合并主仓 |
+| `autoMerge: true` | 需要 git worktree 且有命名分支；`directory-copy` 工作区或解析不到分支则 `blocked`。随后在主仓执行 `git merge --no-edit <worktreeBranch>` |
+| 主仓脏 | 合并前要求主仓 `git status --porcelain` 为空。脏树且未成功 stash 则 `blocked`。`RAW_AGENT_SELF_HEAL_AUTO_STASH_MAIN=1`（或 `true`/`yes`）时先 `git stash push -u`，stash 成功且树变干净才继续 |
+| `RAW_AGENT_SELF_HEAL_GIT_PUSH` | 合并成功后，该环境变量为 `1`/`true`/`yes` 时 `git push` 到 `RAW_AGENT_SELF_HEAL_GIT_REMOTE`（默认 `origin`）。push 失败则 `blocked`。policy 没有 `autoPush` 字段 |
+| `autoRestartDaemon: true` | 合并成功后写入 `daemon_control` 的 `restart_request`，状态改为 `restart_pending`；`false` 则直接 `completed` |
+
+### 合并、构建与重启的实际条件
+
+调度器在合并前不会对 worktree 执行 `git add` / `git commit`。`gitMergeBranch` 合入的是 worktree 分支当前 HEAD；未提交到该分支的文件不会进入主仓。
+
+合并没有「相对 main 必须超前」或「diff 非空」的门禁。`autoMerge` 只检查 git worktree 与命名分支；`directory-copy` 工作区会 `blocked`。
+
+预编译 `buildSelfHealWorkspace` 发生在 worktree 内、白名单测试之前：`runSelfHealNpmTest` 在脚本不是 `build` / `ci` 时先跑 `scripts/build-workspace.mjs`。`advanceMerging` 在主仓合并成功后不会再构建主仓。
+
+合并失败时：仅当本次因 `RAW_AGENT_SELF_HEAL_AUTO_STASH_MAIN` 成功 stash 过主仓，才会 `git merge --abort` 再 `git stash pop`。主仓当时没有自动 stash 时，代码不调用 `gitMergeAbort`。合并成功但 stash pop 失败则 `blocked`。
+
+`scripts/self-heal-flow.sh` 的 stash 是开发者主仓隔离（开跑前 stash、结束后 pop），与合并阶段的 `RAW_AGENT_SELF_HEAL_AUTO_STASH_MAIN` 是两套机制。
 
 ---
 
 ## 关键约束
 
 1. **白名单测试脚本**：不是随便跑什么——通过 `SelfHealPolicy.preset`（unit/regression/e2e/ci/build）映射到具体 npm script，防止 agent 被诱导跑恶意命令
-2. **supervisor 协作**：`supervisor.mjs` 监控 daemon，收到 `restart_pending` 后自动拉起新进程——实现"agent 改了自己的代码后自动重启"
-3. **stash workflow**：`scripts/self-heal-flow.sh` 一键 stash → 自愈 → stash pop，不中断开发者的手头工作
+2. **supervisor 协作**：`scripts/supervisor.mjs`（`pnpm run start:supervised`）拉起 daemon 子进程后，先 `waitForHealth` 等到 `GET /api/health` 返回 ok，再轮询 `GET /api/daemon/restart-request`。发现请求后先 `POST /api/daemon/restart-request/ack`，再对旧进程发 SIGTERM，宽限后仍存活则 SIGKILL，然后进入下一轮拉起。ACK 处理 `acknowledgeDaemonRestart` 会删除 `restart_request`，并把对应 `restart_pending` 的 run 标为 `completed`
+3. **stash workflow**：`scripts/self-heal-flow.sh` 一键 stash → 自愈 → stash pop，不中断开发者的手头工作。这是 flow 脚本的主仓隔离，合并时主仓是否自动 stash 另由 `RAW_AGENT_SELF_HEAL_AUTO_STASH_MAIN` 决定
 
 ---
 
