@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { builtinSkills } from '../dist/skills/builtin-skills.js';
+import { defaultSkillCandidates } from '../dist/skills/default-skill-candidates.js';
 import { PromptBuilder } from '../dist/model/prompt-builder.js';
 import { resolveSkillSearch, resolveSkillLoad } from '../dist/runtime/skill-load.js';
 import { writeSkillSettings } from '../dist/skills/skill-settings.js';
@@ -67,6 +68,17 @@ test('saved legacy selections and allowlists still resolve merged builtins [AC:l
  const result=JSON.parse((await resolveSkillSearch(f.host,'tasks team','lean',20)).content);
  assert.ok(result.hits.some(s=>s.name==='Planning'));
  assert.ok((await resolveSkillLoad(f.host,'Tasks','lean')).content);
+});
+
+test('domainId adds that domain playbooks to the default pool [AC:rsibench-skill-boundary#AC-2]',()=>{
+ const make=(id,extra={})=>({id,name:id,description:'',content:'x',source:'agents',...extra});
+ const skills=[...builtinSkills,make('sre-runbook'),make('runbook',{domainId:'sre'}),make('tagged',{tags:['domain:sre']}),
+  make('stock-analysis-playbook'),make('sreview'),make('picked')];
+ const ids=(...args)=>defaultSkillCandidates(skills,...args).map(s=>s.id);
+ const base=['planning','subagents','picked'];
+ assert.deepEqual(ids(['picked']),base);
+ assert.deepEqual(ids(['picked'],{}),base);
+ assert.deepEqual(ids(['picked'],{domainId:'sre'}),['planning','subagents','sre-runbook','runbook','tagged','picked']);
 });
 
 test('explicitly enabled external skills remain eligible for routing [AC:lean-default-skills#AC-1]',async()=>{

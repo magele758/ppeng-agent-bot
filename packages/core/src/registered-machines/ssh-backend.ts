@@ -68,6 +68,7 @@ export interface SshRegisteredMachineBackendOptions {
 
 interface SshRun {
   code: number | null;
+  signal?: NodeJS.Signals | null;
   stdout: Buffer;
   stderr: string;
   timedOut: boolean;
@@ -139,11 +140,11 @@ function runSsh(
     let timedOut = false;
     let spawnFailed = false;
     let settled = false;
-    const finish = (code: number | null) => {
+    const finish = (code: number | null, signal?: NodeJS.Signals | null) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ code, stdout: Buffer.concat(out), stderr, timedOut, truncated, spawnFailed });
+      resolve({ code, signal, stdout: Buffer.concat(out), stderr, timedOut, truncated, spawnFailed });
     };
     const timer = setTimeout(() => {
       timedOut = true;
@@ -167,7 +168,7 @@ function runSsh(
       spawnFailed = true;
       finish(null);
     });
-    child.on('close', (code) => finish(code));
+    child.on('close', finish);
     child.stdin?.on('error', () => {});
     child.stdin?.end(opts.stdin);
   });
@@ -194,6 +195,7 @@ function formatShell(run: SshRun): string {
   if (run.truncated) parts.push(`[output truncated at ${MAX_TEXT_BYTES} bytes]`);
   if (run.timedOut) parts.push('[timed out]');
   if (run.code !== null && run.code !== 0) parts.push(`[exit_code: ${run.code}]`);
+  if (run.signal) parts.push(`[signal: ${run.signal}]`);
   return parts.join('\n') || '(no output)';
 }
 
@@ -322,7 +324,11 @@ export function createSshRegisteredMachineBackend(
       const timeoutMs = clampInt(input.timeoutMs, DEFAULT_SHELL_TIMEOUT_MS, 1_000, MAX_SHELL_TIMEOUT_MS);
       const res = await exec(machine, `sh -c ${quote(script)}`, { timeoutMs, maxStdout: MAX_TEXT_BYTES });
       if ('result' in res) return res.result;
-      return { ok: res.run.code === 0, content: formatShell(res.run), ...(res.run.code !== null ? { exitCode: res.run.code } : {}) };
+      return {
+        ok: res.run.code === 0 && !res.run.timedOut && !res.run.signal,
+        content: formatShell(res.run),
+        ...(res.run.code !== null ? { exitCode: res.run.code } : {})
+      };
     },
     async read(machine, input: RegisteredMachineReadInput) {
       const refused = remoteRefusal(input.path);

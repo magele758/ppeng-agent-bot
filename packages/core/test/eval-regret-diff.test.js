@@ -8,6 +8,7 @@ import { DEFAULT_POLICY, gradeTask } from '../../../scripts/agent-eval/quality.m
 import { auditPairedRegret, auditSessionTrial } from '../../../scripts/agent-eval/failure-audit.mjs';
 import {
   classifyRuntimeErrorKind,
+  classifyTaskActivation,
   computeDirectionalRegret,
   isInfraOrHarnessFailure,
   isUpstreamInfraError,
@@ -34,6 +35,78 @@ function summaryFor(taskId, candidate, baseline = [{ taskId, trial: 0, pass: tru
     candidateTrials: candidate ? [{ taskId, trial: 0, pass: false, ...candidate }] : [],
   }).summary;
 }
+
+function activationTrial(taskId, pass, { systemHash = 'v1', promptSectionHashes = { policy: 'a', tools: 'b' }, ...overrides } = {}) {
+  return {
+    taskId, trial: 0, pass,
+    promptShapes: [{ systemHash, promptSectionHashes }],
+    traceSummary: { countsByKind: { read: 1, write: 1 } },
+    toolCalls: [{ name: 'read' }, { name: 'write' }],
+    ...overrides,
+  };
+}
+
+test('prompt or trace changes suggest activation; tool sequence changes alone are collateral [AC:rsibench-eval-maa#AC-1]', () => {
+  const baseline = [activationTrial('task', true)];
+  const classify = overrides => classifyTaskActivation(baseline, [activationTrial('task', false, overrides)]).classification;
+  assert.equal(classify({}), 'unactivated_noise');
+  assert.equal(classify({ systemHash: 'v2' }), 'causal_candidate');
+  assert.equal(classify({ promptSectionHashes: { policy: 'c', tools: 'b' } }), 'causal_candidate');
+  assert.equal(classify({ traceSummary: { countsByKind: { read: 2, write: 1 } } }), 'causal_candidate');
+  const changed = classifyTaskActivation(baseline, [activationTrial('task', false, {
+    traceSummary: { countsByKind: { write: 3 } }, toolCalls: [{ name: 'write' }, { name: 'write' }],
+  })]);
+  assert.deepEqual(changed.traceDelta, { read: -1, write: 2 });
+  assert.deepEqual(changed.toolDelta, { read: -1, write: 1 });
+  assert.equal(changed.classification, 'causal_candidate');
+  for (const names of [['read', 'edit'], ['write', 'read'], ['read', 'write', 'write']]) {
+    assert.equal(classify({ toolCalls: names.map(name => ({ name })) }), 'collateral_side_effect', names.join(' → '));
+  }
+});
+
+test('only nonempty score changes without exposure changes count as a control [AC:rsibench-eval-maa#AC-1]', () => {
+  const baselineTrials = [activationTrial('flip', true)];
+  const reordered = activationTrial('flip', false, {
+    promptSectionHashes: { tools: 'b', policy: 'a' },
+    traceSummary: { countsByKind: { write: 1, read: 1 } },
+  });
+  const infra = activationTrial('flip', false, { trial: 1, error: BALANCE_EXHAUSTED_ERROR, promptShapes: [] });
+  const audit = computeDirectionalRegret({ baselineTrials, candidateTrials: [infra, reordered] }).activationAudit;
+  assert.equal(audit.tasks[0].classification, 'unactivated_noise');
+  assert.equal(audit.unactivatedRate, 1);
+  assert.equal(audit.effectiveControl, true);
+  const unchanged = computeDirectionalRegret({ baselineTrials, candidateTrials: [{ ...reordered, pass: true }, infra] });
+  assert.deepEqual(unchanged.activationAudit.tasks, []);
+  assert.equal(unchanged.activationAudit.effectiveControl, false);
+});
+
+test('activation tracks gradable rate changes independently of regret buckets [AC:rsibench-eval-maa#AC-1]', () => {
+  const baselineTrials = [
+    activationTrial('gain', false), activationTrial('gain', false, { trial: 1 }),
+    activationTrial('drop', true, { criteria: [{ criterionId: 'answer', passed: true }] }),
+    activationTrial('stable', true), activationTrial('infra', true),
+  ];
+  const candidateTrials = [
+    activationTrial('gain', false), activationTrial('gain', true, { trial: 1 }),
+    activationTrial('drop', false, { systemHash: 'v2', criteria: [{ criterionId: 'answer', passed: false }] }),
+    activationTrial('stable', true, { toolCalls: [] }), activationTrial('infra', false, { error: BALANCE_EXHAUSTED_ERROR }),
+  ];
+  const { activationAudit, summary, tasks, criteria } = computeDirectionalRegret({ baselineTrials, candidateTrials });
+  assert.deepEqual(activationAudit.tasks.map(({ taskId, direction, classification }) => [taskId, direction, classification]), [
+    ['drop', 'regression', 'causal_candidate'],
+    ['gain', 'improvement', 'unactivated_noise'],
+  ]);
+  assert.equal(activationAudit.unactivatedRate, 0.5);
+  assert.equal(activationAudit.effectiveControl, false);
+  assert.deepEqual(computeDirectionalRegret({
+    baselineTrials: baselineTrials.slice().reverse(), candidateTrials: candidateTrials.slice().reverse(),
+  }).activationAudit, activationAudit);
+  assert.equal(summary.infraErrors, 1);
+  assert.equal(summary.unpaired, 1);
+  assert.equal(tasks.regressions[0].taskId, 'drop');
+  assert.equal(tasks.gaps[0].rateAfter, 0.5);
+  assert.equal(criteria.regressions[0].criterionId, 'answer');
+});
 
 test('product turn timeout stays a regression while harness and upstream failures stay infra', () => {
   assert.deepEqual(DEFAULT_POLICY, {

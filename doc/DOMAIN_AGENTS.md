@@ -48,13 +48,18 @@ apps/daemon
         └─ RuntimeOptions.domainBundles → live authorization and catalog filters
 ```
 
-Per-turn tool filtering happens inside `RawAgentRuntime._runSessionInner`:
+Per-turn tool filtering happens in `packages/core/src/turn/kernel.ts`, which calls `resolveTurnTools(...)`. Persona least-privilege is applied in `packages/core/src/turn/resolve-turn-tools.ts`: `authorizeToolsForSession` runs the runtime capability check, then the external-AI gate, then `applyAllowlists(allowlistsFor(currentToolPolicyAgent(...)))`.
 
 ```ts
-const turnTools = agent.allowedTools && agent.allowedTools.length > 0
-  ? externallyGated.filter((t) => agent.allowedTools!.includes(t.name))
-  : externallyGated;
+if (agent.allowedTools && agent.allowedTools.length > 0) {
+  lists.push(new Set([...agent.allowedTools, ...attachmentTools]));
+}
+const metaAllowed = session.metadata?.allowedTools;
+// ...
+return tools.filter((t) => lists.every((allow) => allow.has(t.name)));
 ```
+
+A non-empty `AgentSpec.allowedTools` is an exclusive allowlist (plus chat-attachment tools when the session has sent attachments). `session.metadata.allowedTools` intersects that list. `domainId` is stamped in `mergeDomainBundles` for UI grouping; `resolve-turn-tools.ts` does not use it as a name filter.
 
 So `sre-oncall` only sees SRE + safe-read tools, never the stock tools and never `bash`.
 
@@ -73,7 +78,7 @@ So `sre-oncall` only sees SRE + safe-read tools, never the stock tools and never
          <each>.ts           # ToolContract<Args>
    ```
 
-2. **Define personas (`agents.ts`)** — set `domainId: '<id>'` and an explicit `allowedTools` list so the persona is correctly scoped.
+2. **Define personas (`agents.ts`)** — set an explicit `allowedTools` list to scope the persona's tools, and `domainId: '<id>'` so the UI can group it.
 
 3. **Implement tools (`tools/<name>.ts`)** — each is a `ToolContract<Args>`. Read env at execute time; return `{ ok: false, content: '<VAR> is not configured' }` rather than throwing when env is missing. Use `approvalMode: 'never'` for read-only ops; `approvalMode: 'always'` for mutating ops.
 

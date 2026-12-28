@@ -12,7 +12,7 @@ import {
   splitVirtualGlob,
   type AttachmentPathResult
 } from '../workspace/attachment-path.js';
-import { withAttachmentIsolation } from '../sandbox/os-sandbox.js';
+import { createSandboxFromEnv, withAttachmentIsolation, type SandboxExecResult } from '../sandbox/os-sandbox.js';
 import { createRoomRouteTool } from '../rooms/route-tool.js';
 import { createHistoryTools } from './history-tools.js';
 import type { HistoryStore } from '../session/history-retrieval.js';
@@ -26,7 +26,7 @@ import {
   sandboxWorkspaceRoots
 } from '../workspace/index.js';
 import { resolvePermissionMode } from '../approval/permission-mode.js';
-import { commandHardlineToolResult } from '../sandbox/command-hardline.js';
+import { commandHardlineSandboxResult, commandHardlineToolResult } from '../sandbox/command-hardline.js';
 import type { SkillManifest } from '../skills/skill-manifest.js';
 import { manifestsForSession, noteActiveSkillManifest } from '../skills/skill-manifest-gate.js';
 import { noteLoadedSkill } from '../skills/mandatory-skill-gate.js';
@@ -34,8 +34,7 @@ import { evaluateDefaultDenyPolicy, untrustedCorpusFromMessages } from '../safet
 import { sanitizeSpawnEnv } from '../sandbox/env-sanitizer.js';
 import { buildRedactionEnv, redactToolContent } from '../sandbox/result-redaction.js';
 import { createAgentSandboxFromEnv } from '../sandbox/create-agent-sandbox.js';
-import type { AgentSandbox } from '../sandbox/agent-sandbox-types.js';
-import type { SandboxMode } from '../sandbox/sandbox-settings.js';
+import type { AgentSandbox, AgentSandboxExecRequest } from '../sandbox/agent-sandbox-types.js';
 import {
   DIRECT_ISOLATION_REFUSAL,
   decideShellIsolation,
@@ -248,6 +247,27 @@ function getAgentSandbox(): AgentSandbox {
   return _agentSandbox;
 }
 
+let nativeShellSandbox: ReturnType<typeof createSandboxFromEnv> | undefined;
+
+function executeSandboxWithTimeout(request: AgentSandboxExecRequest): Promise<Omit<SandboxExecResult, 'tier'>> {
+  const sandbox = getAgentSandbox();
+  if (sandbox.kind !== 'native') return sandbox.execute(request);
+
+  // Read the native result directly because the generic adapter drops the timeout flag.
+  const denied = commandHardlineSandboxResult(request.command, 'native');
+  if (denied) return Promise.resolve(denied);
+  nativeShellSandbox ??= createSandboxFromEnv();
+  return nativeShellSandbox.execute(request.command, request.cwd, {
+    workspace: request.workspace,
+    timeoutMs: request.timeoutMs,
+    signal: request.signal,
+    allowNetwork: request.allowNetwork,
+    sessionId: request.sessionId,
+    mode: request.isolation,
+    strict: request.isolation !== undefined
+  });
+}
+
 /** Hardline refusals are host-authored JSON, not process output. Everything else the sandbox returns is untrusted. */
 function fenceSandboxOutput(backend: string | undefined, command: string, text: string): string {
   if (backend === 'command-hardline') return text;
@@ -277,52 +297,93 @@ function withOsSandboxNote(result: ToolExecutionResult, reason: OsSandboxReason 
   };
 }
 
-function shellExecution(
-  command: string,
-  cwd: string,
-  options?: {
-    timeoutMs?: number;
-    signal?: AbortSignal;
-    sessionId?: string;
-    workspace?: string | string[];
-    isolation?: SandboxMode;
-    osSandboxReason?: OsSandboxReason;
-  }
+async function shellExecution(
+  request: AgentSandboxExecRequest,
+  osSandboxReason?: OsSandboxReason
 ): Promise<ToolExecutionResult> {
-  const sandbox = getAgentSandbox();
-  return sandbox
-    .execute({
-      command,
-      cwd,
-      workspace: options?.workspace ?? cwd,
-      timeoutMs: options?.timeoutMs,
-      signal: options?.signal,
-      sessionId: options?.sessionId,
-      allowNetwork: true,
-      ...(options?.isolation ? { isolation: options.isolation } : {})
-    })
-    .then((result) => {
-    if (options?.signal?.aborted) {
-      return withOsSandboxNote(
-        {ok:false, content:'(command aborted)', metadata:{exitCode:result.code, signal:result.signal, ...(result.backend ? { sandbox_backend: result.backend } : {})}},
-        options.osSandboxReason
-      );
-    }
+  const result = await executeSandboxWithTimeout(request);
+  const aborted = request.signal?.aborted;
+  const ok = !aborted && result.code === 0 && result.signal === null && !result.timedOut;
+  let output = '(command aborted)';
+  if (!aborted) {
     const combined = [result.stdout.trim(), result.stderr.trim()].filter(Boolean).join('\n');
     // P0 return-path redaction: injected/host secret values must not flow back to the model.
-    const ok = result.code === 0 && result.signal === null;
-    const output = combined
-      ? fenceSandboxOutput(result.backend, command, combined)
+    output = combined
+      ? fenceSandboxOutput(result.backend, request.command, combined)
       : redactToolContent(
           `(command exited with ${result.code ?? result.signal ?? 'unknown'} and no output)`,
           buildRedactionEnv(process.env)
         );
-    const trailer = ok ? '' : `\n[exit_code=${result.code ?? 'unknown'}; signal=${result.signal ?? 'none'}]`;
-    return withOsSandboxNote(
-      {ok, content:`${output}${trailer}`, metadata:{exitCode:result.code, signal:result.signal, ...(result.backend ? { sandbox_backend: result.backend } : {})}},
-      options?.osSandboxReason
-    );
-  });
+  }
+  const exitCode = result.code ?? 'unknown';
+  const signal = result.signal ?? 'none';
+  const header = ok ? '' : `[tool_status=failed exit_code=${exitCode} signal=${signal} timed_out=${Boolean(result.timedOut)}]\n`;
+  const trailer = ok ? '' : `\n[exit_code=${exitCode}; signal=${signal}]`;
+  return withOsSandboxNote({
+    ok,
+    content: `${header}${output}${trailer}`,
+    metadata: {
+      exitCode: result.code,
+      signal: result.signal,
+      ...(result.timedOut ? { timedOut: true } : {}),
+      ...(result.backend ? { sandbox_backend: result.backend } : {})
+    }
+  }, osSandboxReason);
+}
+
+function gitCommandError(command: string, result: Omit<SandboxExecResult, 'tier'>): string | undefined {
+  if (result.code === 0 && !result.signal && !result.timedOut) return undefined;
+  const output = clipEvidenceText(`${result.stdout}\n${result.stderr}`.trim(), 4096);
+  return output || `${command} failed (code=${result.code ?? 'unknown'}, signal=${result.signal ?? 'none'}, timed_out=${Boolean(result.timedOut)})`;
+}
+
+type WorkEvidenceExecutor = (command: string, timeoutMs: number) => Promise<Omit<SandboxExecResult, 'tier'>>;
+
+async function collectGitWorktreeEvidence(
+  execute: WorkEvidenceExecutor,
+  includeDiff: boolean,
+  diffClip: number
+): Promise<Record<string, unknown>> {
+  const branch = await execute('git rev-parse --abbrev-ref HEAD', 15_000);
+  const head = await execute('git rev-parse --short HEAD', 15_000);
+  const status = await execute('git status --porcelain=v1', 120_000);
+  let gitError = gitCommandError('git status', status);
+  const evidence: Record<string, unknown> = {
+    git_branch: branch.code === 0 ? branch.stdout.trim() : `error(code=${branch.code})`,
+    git_head_short: head.code === 0 ? head.stdout.trim() : `error(code=${head.code})`,
+    git_status_porcelain_lines: gitError ? null : status.stdout.split('\n').filter(Boolean).length,
+    git_status_porcelain_clip: clipEvidenceText(gitError ?? status.stdout.trim(), diffClip)
+  };
+
+  if (includeDiff) {
+    const unstaged = await execute('git diff --stat', 120_000);
+    const staged = await execute('git diff --cached --stat', 120_000);
+    const unstagedError = gitCommandError('git diff --stat', unstaged);
+    const stagedError = gitCommandError('git diff --cached --stat', staged);
+    gitError ??= unstagedError ?? stagedError;
+    evidence.git_unstaged_diff_stat_clip = clipEvidenceText(unstagedError ?? unstaged.stdout.trim(), diffClip);
+    evidence.git_staged_diff_stat_clip = clipEvidenceText(stagedError ?? staged.stdout.trim(), diffClip);
+  }
+  if (gitError) evidence.git_error = gitError;
+  return evidence;
+}
+
+async function collectGitEvidence(
+  execute: WorkEvidenceExecutor,
+  cwd: string,
+  includeDiff: boolean,
+  diffClip: number
+): Promise<Record<string, unknown>> {
+  const inside = await execute('LC_ALL=C git rev-parse --is-inside-work-tree', 15_000);
+  // Git normally exits 128 outside a worktree; that is valid workspace evidence.
+  const outsideRepo = inside.code === 128 && !inside.signal && !inside.timedOut &&
+    /^fatal: not a git repository\b/.test(inside.stderr.trim());
+  const gitError = outsideRepo ? undefined : gitCommandError('git rev-parse', inside);
+  const gitAvailable = !gitError && inside.code === 0 && inside.stdout.trim() === 'true';
+  const evidence = { cwd, workspace_root: cwd, git_is_repo: gitAvailable };
+  if (gitError) return { ...evidence, git_error: gitError };
+  if (gitAvailable) return { ...evidence, ...await collectGitWorktreeEvidence(execute, includeDiff, diffClip) };
+  return evidence;
 }
 
 /** Background job `result` is raw process output. Fence it; the rest of the record is host-authored. */
@@ -1215,14 +1276,16 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
             ? envDefault
             : 120_000;
       return withAttachmentIsolation(context.stateDir, () =>
-        shellExecution(args.command, primaryWorkspacePath(context), {
+        shellExecution({
+          command: args.command,
+          cwd: primaryWorkspacePath(context),
           timeoutMs,
           signal: context.abortSignal,
           sessionId: context.session.id,
           workspace: sandboxWorkspaceRoots(context),
-          isolation: gated.mode,
-          osSandboxReason: gated.osSandboxReason
-        }));
+          allowNetwork: true,
+          ...(gated.mode ? { isolation: gated.mode } : {})
+        }, gated.osSandboxReason));
     }
   };
 
@@ -1261,7 +1324,6 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
       const gated = gateShell(context, 'work_evidence', args);
       if (!gated.ok) return { ok: false, content: gated.content };
       const cwd = primaryWorkspacePath(context);
-      const sandbox = getAgentSandbox();
       const sessionId = context.session.id;
       const signal = context.abortSignal;
       const diffClip = workEvidenceDiffCap();
@@ -1269,7 +1331,7 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
       const workspace = sandboxWorkspaceRoots(context);
 
       const execEvidence = async (command: string, timeoutMs: number) =>
-        withAttachmentIsolation(context.stateDir, () => sandbox.execute({
+        withAttachmentIsolation(context.stateDir, () => executeSandboxWithTimeout({
           command,
           cwd,
           workspace,
@@ -1280,50 +1342,9 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
           ...(gated.mode ? { isolation: gated.mode } : {})
         }));
 
-      const inside = await execEvidence('git rev-parse --is-inside-work-tree', 15_000);
-      const gitAvailable = inside.code === 0 && inside.stdout.trim() === 'true';
-
-      const evidence: Record<string, unknown> = {
-        cwd,
-        workspace_root: cwd,
-        git_is_repo: gitAvailable
-      };
-
-      if (!gitAvailable) {
-        evidence.git_error =
-          inside.code !== 0
-            ? clipEvidenceText(`${inside.stdout}\n${inside.stderr}`.trim(), 4096)
-            : 'not a git repository';
-      } else {
-        const branchR = await execEvidence('git rev-parse --abbrev-ref HEAD', 15_000);
-        const shortR = await execEvidence('git rev-parse --short HEAD', 15_000);
-        const porcelainR = await execEvidence('git status --porcelain=v1', 120_000);
-        evidence.git_branch =
-          branchR.code === 0 ? branchR.stdout.trim() : `error(code=${branchR.code})`;
-        evidence.git_head_short =
-          shortR.code === 0 ? shortR.stdout.trim() : `error(code=${shortR.code})`;
-        evidence.git_status_porcelain_lines =
-          porcelainR.code === 0 ? porcelainR.stdout.split('\n').filter(Boolean).length : null;
-        evidence.git_status_porcelain_clip = clipEvidenceText(
-          porcelainR.code === 0 ? porcelainR.stdout.trim() : `(git status failed, code=${porcelainR.code})\n${porcelainR.stderr}`,
-          diffClip
-        );
-
-        if (includeDiff) {
-          const unstaged = await execEvidence('git diff --stat', 120_000);
-          const staged = await execEvidence('git diff --cached --stat', 120_000);
-          evidence.git_unstaged_diff_stat_clip = clipEvidenceText(
-            unstaged.code === 0 ? unstaged.stdout.trim() : `(failed, code=${unstaged.code})\n${unstaged.stderr}`,
-            diffClip
-          );
-          evidence.git_staged_diff_stat_clip = clipEvidenceText(
-            staged.code === 0 ? staged.stdout.trim() : `(failed, code=${staged.code})\n${staged.stderr}`,
-            diffClip
-          );
-        }
-      }
-
+      const evidence = await collectGitEvidence(execEvidence, cwd, includeDiff, diffClip);
       const verifyCmd = String(args.verify_command ?? '').trim();
+      let ok = !evidence.git_error;
       if (verifyCmd) {
         const envDefault = Number(process.env.RAW_AGENT_BASH_TIMEOUT_MS);
         const timeoutMs =
@@ -1333,10 +1354,14 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
               ? envDefault
               : 120_000;
         const vr = await execEvidence(verifyCmd, timeoutMs);
+        const vc = vr.code;
+        const verifyFailed = typeof vc !== 'number' || vc !== 0 || Boolean(vr.signal) || Boolean(vr.timedOut);
+        ok = !verifyFailed;
         evidence.verify = {
           command: verifyCmd,
-          exit_code: vr.code,
+          exit_code: vc,
           signal: vr.signal,
+          ...(vr.timedOut ? { timed_out: true } : {}),
           stdout_clip: fenceSandboxOutput(vr.backend, verifyCmd, clipEvidenceText(vr.stdout.trim(), diffClip)),
           stderr_clip: fenceSandboxOutput(vr.backend, verifyCmd, clipEvidenceText(vr.stderr.trim(), diffClip)),
           sandbox_backend: vr.backend
@@ -1344,16 +1369,7 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
       }
 
       if (gated.osSandboxReason) evidence.os_sandbox_note = formatOsSandboxNote(gated.osSandboxReason);
-      const payload = `${JSON.stringify(evidence, null, 2)}\n`;
-      const vc =
-        typeof evidence.verify === 'object' && evidence.verify !== null
-          ? (evidence.verify as Record<string, unknown>).exit_code
-          : undefined;
-      const verifyFailed =
-        typeof evidence.verify === 'object' &&
-        evidence.verify !== null &&
-        (typeof vc !== 'number' || vc !== 0);
-      return { ok: !verifyFailed, content: payload };
+      return { ok, content: `${JSON.stringify(evidence, null, 2)}\n` };
     }
   };
 
@@ -1761,7 +1777,7 @@ export function createBuiltinTools(services: RuntimeToolServices, options: { inc
       if (args.jobId) {
         const job = await services.getBackgroundJob(args.jobId);
         return {
-          ok: Boolean(job),
+          ok: Boolean(job && job.status !== 'error'),
           content: job ? JSON.stringify(fenceJobResult(job), null, 2) : `Background job ${args.jobId} not found`
         };
       }

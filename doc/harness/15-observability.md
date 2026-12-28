@@ -62,7 +62,7 @@ interface TraceEvent {
 
 ## OTEL 集成
 
-`maybeExportOtelSpan(event, opts)` — 当配置了 `RAW_AGENT_OTEL_EXPORTER_ENDPOINT` 时，把关键 trace event 投射为 OpenTelemetry span。
+`maybeExportOtelSpan(env, stateDir, sessionId, name, attrs)` — 读取 `RAW_AGENT_OTEL_HTTP_ENDPOINT`（先 trim；空字符串则不导出），把关键 span 投射为 OpenTelemetry。collector 示例：`http://localhost:4318/v1/traces`。可选 `RAW_AGENT_OTEL_SERVICE_NAME`，未设置时默认 `raw-agent`。可选 `RAW_AGENT_OTEL_SESSION_SCOPED_TRACE` 取值 `1` / `true` / `yes` / `on` 时，同一 `stateDir`+`sessionId` 共用一个 `traceId`。每次导出尝试后，本地 JSONL 写入 kind `otel_proxy`。
 
 **为什么是"投射"而不是"用 OTEL 替代"？**
 
