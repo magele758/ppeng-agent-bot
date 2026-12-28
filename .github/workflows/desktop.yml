@@ -90,6 +90,9 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Desktop unit tests
+        run: node --experimental-strip-types --test apps/desktop/src/*.test.ts
+
       - name: Build ${{ matrix.id }}
         run: node scripts/build-desktop.mjs --platform ${{ matrix.platform }} --arch ${{ matrix.arch }}
 
