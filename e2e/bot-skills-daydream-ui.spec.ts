@@ -1006,7 +1006,7 @@ test.describe('Bot daydream configuration, runs, polling, and knowledge governan
     const { panel } = ctx;
 
     await expect(panel).toContainText('2026-11-02');
-    await page.clock.pauseAt(Date.now());
+    await page.clock.pauseAt(Date.now() + 5_000);
     await panel.getByLabel('运行时间').fill('07:00');
     ctx.setRuns([
       {
@@ -1019,9 +1019,17 @@ test.describe('Bot daydream configuration, runs, polling, and knowledge governan
     ]);
 
     const pollResponse = page.waitForResponse(
-      (res) => res.url().includes('/api/bots/a/daydream/runs') && res.request().method() === 'GET',
+      async (res) =>
+        res.url().includes('/api/bots/a/daydream/runs') &&
+        res.request().method() === 'GET' &&
+        (await res.text()).includes('2026-11-03'),
     );
-    await page.clock.fastForward(3500);
+    await expect
+      .poll(async () => {
+        await page.clock.fastForward(3500);
+        return panel.textContent();
+      })
+      .toContain('2026-11-03');
     await pollResponse;
 
     await expect(panel).toContainText('2026-11-03');
