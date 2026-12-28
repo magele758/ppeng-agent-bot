@@ -187,8 +187,21 @@ test.describe('Font size preference', () => {
     await openChat(page);
     await expect(page.locator('#playInput')).toHaveCSS('font-size','15px');
     await page.getByRole('link',{name:'设置',exact:true}).click();
+    const saved = page.waitForResponse(response =>
+      response.url().includes('/api/user/preferences') &&
+      response.request().method() === 'PATCH' &&
+      response.ok() &&
+      (response.request().postData() ?? '').includes('"lab.fontSize":"18"')
+    );
     await page.locator('#card-font-size select').selectOption('18');
+    await saved;
+    const synced = page.waitForResponse(response =>
+      response.url().includes('/api/user/preferences') &&
+      response.request().method() === 'PATCH' &&
+      response.ok()
+    );
     await page.reload();
+    await synced;
     await expect(page.locator('.font-size-preview')).toHaveCSS('font-size','18px');
     await page.getByRole('link',{name:'设置',exact:true}).click();
     await page.evaluate(()=>{Storage.prototype.setItem=()=>{throw Error('blocked');};});

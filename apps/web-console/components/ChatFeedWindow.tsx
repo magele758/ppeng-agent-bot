@@ -31,6 +31,10 @@ function rangesEqual(left: FeedRange, right: FeedRange): boolean {
   return left.start === right.start && left.end === right.end && left.padTop === right.padTop && left.padBottom === right.padBottom;
 }
 
+function needsScrollPositionSync(actualTop: number, scrollTop: number, padTop: number, stick: boolean): boolean {
+  return Math.abs(actualTop - scrollTop) > 1 || (actualTop <= 1 && padTop > 0 && stick);
+}
+
 function FeedRow({
   rowKey,
   onHeight,
@@ -51,7 +55,8 @@ function FeedRow({
     return () => observer.disconnect();
   }, [onHeight, rowKey]);
   return (
-    <div ref={ref} data-feed-key={rowKey} className="chat-feed__row">
+    // Keep message margins inside the measured row height used for spacers.
+    <div ref={ref} data-feed-key={rowKey} className="chat-feed__row" style={{ display: 'flow-root' }}>
       {children}
     </div>
   );
@@ -131,17 +136,19 @@ export function ChatFeedWindow({
     const applied = resolveFeedScroll(el, scrollIntentRef.current, intentTriesRef.current);
     scrollIntentRef.current = applied.intent;
     intentTriesRef.current = applied.tries;
+    const holdingViewport = applied.intent?.kind === 'viewport';
     if (applied.scrollTop != null) {
       applyingScrollRef.current = true;
       el.scrollTop = applied.scrollTop;
       applyingScrollRef.current = false;
-      setScrollPosition({ top: el.scrollTop });
+      // Let the scroll event update the window while the rail reflows. A
+      // synchronous update can move the spacers and trigger another correction.
+      if (!holdingViewport) setScrollPosition({ top: el.scrollTop });
     }
     // Layout and browser scroll anchoring can clamp the offset without a new
     // scroll event. Reconcile that position before leaving a tail-only window.
-    if (applied.scrollTop == null && el.scrollHeight > el.clientHeight &&
-        (Math.abs(el.scrollTop - scrollTop) > 1 ||
-          (el.scrollTop <= 1 && range.padTop > 0 && stickToBottomRef.current))) {
+    if (!holdingViewport && applied.scrollTop == null && el.scrollHeight > el.clientHeight &&
+        needsScrollPositionSync(el.scrollTop, scrollTop, range.padTop, stickToBottomRef.current)) {
       onStickScroll();
       setScrollPosition({ top: el.scrollTop });
     }
@@ -209,6 +216,8 @@ function slotContains(slot: FeedSlot, key: string): boolean {
   return Boolean(slot.folded?.some((child) => slotContains(child, key)));
 }
 
+export type FeedRowReveal = { key: string; offset: number };
+
 function useRevealFeedRow(
   root: RefObject<HTMLDivElement | null>,
   history: RefObject<FeedSlot[]>,
@@ -221,12 +230,12 @@ function useRevealFeedRow(
     const el = root.current;
     if (!el) return;
     const reveal = (event: Event) => {
-      const key = (event as CustomEvent<string>).detail;
+      const { key, offset } = (event as CustomEvent<FeedRowReveal>).detail;
       const index = history.current.findIndex((slot) => slotContains(slot, key));
       if (index < 0) return;
-      const top = prefix.current[index]!;
+      const top = prefix.current[index]! - offset;
       stick.current = false;
-      intent.current = { kind: 'pin', key: history.current[index]!.key, top, offset: 0 };
+      intent.current = { kind: 'pin', key: history.current[index]!.key, top, offset };
       el.scrollTop = top;
       setPosition({ top: el.scrollTop });
     };

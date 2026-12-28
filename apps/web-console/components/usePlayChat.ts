@@ -852,6 +852,8 @@ export function usePlayChat(deps: PlayChatDeps) {
       if (!playStickToBottomRef.current) return;
       scrollPlayToBottom();
     });
+    // Composer panels can shrink the viewport without resizing its content.
+    ro.observe(el);
     ro.observe(track);
     return () => ro.disconnect();
   }, [scrollPlayToBottom, selectedSessionId]);

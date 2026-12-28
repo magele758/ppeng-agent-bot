@@ -336,29 +336,71 @@ test.describe('interaction polish', () => {
   });
 
   test('large history stays responsive across scroll and rail resize [AC:feed-reading-anchor-boundary#AC-1] [AC:bot-workspace-interaction-polish#AC-16] [AC:bot-workspace-interaction-polish#AC-17]', async ({ page }) => {
-    const messages = Array.from({ length: 2000 }, (_, i) => message(`m${i + 1}`, i === 1999 ? '长消息'.repeat(34000) : `第 ${i + 1} 条消息\n` + '上下文测试内容。'.repeat(12)));
+    const messages = Array.from({ length: 2000 }, (_, i) => {
+      const role = i % 2 === 0 ? 'user' : 'assistant';
+      const text = i === 1999 ? '长消息'.repeat(34000) : `第 ${i + 1} 条消息\n` + '上下文测试内容。'.repeat(12);
+      return message(`m${i + 1}`, text, role);
+    });
     await setup(page, messages);
     const feed = page.locator('#playMessages');
+    const rows = feed.locator('.chat-feed__row');
+    const rail = page.locator('.play-rail');
+    const readingRow = () => feed.evaluate(el => {
+      const viewport = el.getBoundingClientRect();
+      const row = Array.from(el.querySelectorAll<HTMLElement>('.chat-feed__row')).find(candidate => {
+        const box = candidate.getBoundingClientRect();
+        return box.bottom > viewport.top + 1 && box.top < viewport.bottom;
+      });
+      return Number(row?.dataset.feedKey?.split(':m')[1]) || 0;
+    });
     await expect(page.getByTestId('long-message')).toBeVisible();
     await toggleRail(page, '展开信息栏');
+    await expect(rail).toBeVisible();
+    await feed.evaluate(el => { el.scrollTop = 0; });
+    await expect.poll(readingRow).toBe(1);
+    let lastReadingRow = 1;
     for (let i = 0; i < 10; i++) {
       const started = Date.now();
       await feed.evaluate((el, index) => { el.scrollTop = el.scrollHeight * (0.3 + index * 0.03); }, i);
-      await expect.poll(() => feed.locator('.chat-feed__row').count(), { timeout: 1000 }).toBeGreaterThan(0);
+      let visibleRow = lastReadingRow;
+      await expect.poll(async () => {
+        visibleRow = await readingRow();
+        return visibleRow;
+      }, { timeout: 1000 }).toBeGreaterThan(lastReadingRow);
+      lastReadingRow = visibleRow;
       await page.locator('#playInput').fill(`草稿 ${i}`);
       await expect(page.locator('#playInput')).toHaveValue(`草稿 ${i}`);
       expect(Date.now() - started).toBeLessThan(1000);
     }
-    expect(await feed.locator('.chat-feed__row').count()).toBeLessThan(60);
-    // Exercise a clipped preceding row: its final pixel is not the reading anchor.
-    await feed.evaluate(el => { const top = el.getBoundingClientRect().top; const row = Array.from(el.querySelectorAll('.chat-feed__row')).find(row => row.getBoundingClientRect().bottom > top + 1); if (row) el.scrollTop += row.getBoundingClientRect().bottom - top - 1; });
-    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-    const anchor = await feed.locator('.chat-feed__row').evaluateAll(rows => rows.find(row => row.getBoundingClientRect().bottom > document.querySelector('#playMessages')!.getBoundingClientRect().top + 1)?.getAttribute('data-feed-key'));
-    const anchorTop = (await feed.locator(`[data-feed-key="${anchor}"]`).boundingBox())!.y;
+    expect(await rows.count()).toBeLessThan(60);
+
+    // Let virtualization settle after moving a row to the clipping boundary.
+    await expect.poll(() => feed.evaluate(async (el, n) => {
+      const row = el.querySelector(`[data-feed-key="m:m${n}"]`);
+      if (!row) return false;
+      const visibleHeight = () => row.getBoundingClientRect().bottom - el.getBoundingClientRect().top;
+      el.scrollTop = Math.ceil(el.scrollTop + visibleHeight() - 1);
+      await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      const height = visibleHeight();
+      return row.isConnected && height > 0 && height <= 1;
+    }, lastReadingRow)).toBe(true);
+
+    const readingNumber = await readingRow();
+    expect(readingNumber).toBe(lastReadingRow + 1);
+    const anchor = feed.locator(`[data-feed-key="m:m${readingNumber}"]`);
+    const anchorTop = (await anchor.boundingBox())!.y;
+    const trackWidth = () => feed.locator('.chat-feed__track').evaluateAll(([track]) => track?.getBoundingClientRect().width ?? NaN);
+    const narrowWidth = await trackWidth();
+    const anchorDrift = () => anchor.evaluateAll(([row], top) =>
+      row ? Math.abs(row.getBoundingClientRect().top - top) : Infinity, anchorTop);
     await toggleRail(page, '收起信息栏');
-    await expect(page.locator('.play-rail')).toBeHidden();
-    await expect(feed.locator(`[data-feed-key="${anchor}"]`)).toBeVisible();
-    await expect.poll(async () => Math.abs((await feed.locator(`[data-feed-key="${anchor}"]`).boundingBox())!.y - anchorTop)).toBeLessThan(2);
+    await expect(rail).toBeHidden();
+    await expect.poll(trackWidth).toBeGreaterThan(narrowWidth);
+    await expect.poll(anchorDrift).toBeLessThan(2);
+    await toggleRail(page, '展开信息栏');
+    await expect(rail).toBeVisible();
+    await expect.poll(trackWidth).toBeLessThanOrEqual(narrowWidth);
+    await expect.poll(anchorDrift).toBeLessThan(2);
   });
 
   test('ten session switches render long history within one second [AC:bot-workspace-interaction-polish#AC-16]', async ({ page }) => {

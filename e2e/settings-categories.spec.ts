@@ -108,11 +108,23 @@ test.describe('Settings categories: behavior / safety / tools / integrations', (
   }) => {
     await page.goto('/#/settings/behavior');
     const entry = page.locator('#setting-goal');
-    await page.locator('#field-goalMaxTurns').fill('500');
-    await entry.getByRole('button', { name: '保存' }).click();
-    await expect(entry.getByRole('alert').filter({ hasText: '1–100' })).toBeVisible();
+    const input = entry.locator('#field-goalMaxTurns');
+    const save = entry.getByRole('button', { name: '保存', exact: true });
+    const alert = entry.locator('#row-field-goalMaxTurns').getByRole('alert');
+    await expect(input).toHaveValue('25');
+    await input.fill('500');
+    await save.click();
+    await expect(alert).toBeVisible();
+    await expect(alert).toContainText('0–100');
     const saved = (await (await request.get('/api/goals/settings')).json()) as { settings: { defaultMaxTurns: number } };
     expect(saved.settings.defaultMaxTurns).toBe(25);
+
+    // Zero is the supported unlimited setting, not an out-of-range value.
+    await input.fill('0');
+    await save.click();
+    await expect(alert).toHaveCount(0);
+    await expect(entry.getByRole('status')).toContainText('已保存');
+    expect((await (await request.get('/api/goals/settings')).json()).settings.defaultMaxTurns).toBe(0);
   });
 
   test('risky choices show a warning that disappears when switching back [AC:settings-categories#AC-6]', async ({

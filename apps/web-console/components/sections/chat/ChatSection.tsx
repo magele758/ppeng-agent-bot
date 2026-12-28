@@ -241,25 +241,28 @@ export function ChatSection({ active }: { active: boolean }) {
 
   const selectSession = useCallback(
     async (id: string, scrollToBottom = true): Promise<PlaySurface> => {
+      // A new transcript starts at the bottom when it loads. A reselect jumps
+      // immediately so pending panel resources cannot override a later scroll.
+      if (scrollToBottom && selectedSessionRef.current === id) chat.requestScrollPlayToBottom();
       setSelectedSessionId(id);
       const match = visibleBotForSession(botsRef.current, id, sessionsRef.current);
-      const surface: PlaySurface = match ? 'bot' : 'chat';
+      let surface: PlaySurface;
       if (match) {
+        surface = 'bot';
         lastBotSessionRef.current = id;
-        setPlaySurface('bot');
         chat.applyBotSelection(match);
       } else {
+        surface = 'chat';
         lastChatSessionRef.current = id;
-        setPlaySurface('chat');
         chat.applyBotSelection(null);
         const sess = sessionsRef.current.find((s) => s.id === id);
         if (sess?.agentId) chat.setAgentId(sess.agentId);
       }
+      setPlaySurface(surface);
       await chat.refreshPlayPanel();
-      if (scrollToBottom) chat.requestScrollPlayToBottom();
       return surface;
     },
-    [chat, setPlaySurface, setSelectedSessionId]
+    [chat, selectedSessionRef, setPlaySurface, setSelectedSessionId]
   );
 
   const applySurface = (next: PlaySurface) => {

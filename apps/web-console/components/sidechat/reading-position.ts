@@ -2,6 +2,7 @@ import type { RefObject } from 'react';
 import type { SidechatThread } from '@ppeng/api-types';
 import { readFeedAnchor } from '../../lib/feed-window';
 import type { usePlayChat } from '../usePlayChat';
+import type { FeedRowReveal } from '../ChatFeedWindow';
 import { replyMessageId } from '../../lib/reply-quote';
 import { markForThread, sourceRange } from './source-dom';
 
@@ -43,12 +44,16 @@ function hasTarget(chat: Chat, target: Destination) {
   const id = target.thread?.messageId ?? rowKey(target).replace(/^(brief:)?(m:|stats:|apr:)/, '');
   return chat.sessionMessages.some((m) => replyMessageId(m) === id);
 }
+function revealFeedRow(feed: HTMLElement, target: Destination) {
+  const detail = { key: rowKey(target), offset: target.spot?.offset ?? 0 };
+  feed.dispatchEvent(new CustomEvent<FeedRowReveal>('sidechat-reveal-feed-row', { detail }));
+}
 async function locateLoaded(
   feed: HTMLElement,
   target: Destination,
   signal: AbortSignal
 ): Promise<Result | undefined> {
-  feed.dispatchEvent(new CustomEvent('sidechat-reveal-feed-row', { detail: rowKey(target) }));
+  revealFeedRow(feed, target);
   await frame();
   await frame();
   if (signal.aborted) return;

@@ -2728,6 +2728,8 @@ Bot 页视觉与列表状态
 
 控制台字体大小偏好
 
+- `apps/web-console/components/classic-skin-menu.test.ts`
+- `apps/web-console/lib/e2e-migrated-contracts.test.ts`
 - `e2e/readability-typography.spec.ts`
 
 ### console-home-shell
@@ -3516,6 +3518,7 @@ SDK 原生多模态文件理解
 
 Mac Retina 屏幕文字可读性优化
 
+- `apps/web-console/lib/e2e-migrated-contracts.test.ts`
 - `e2e/readability-typography.spec.ts`
 
 ### macos-app-control
@@ -4835,6 +4838,7 @@ Bot 对话轮和执行轮默认不限
 用户长期偏好入库与迁移
 
 - `apps/daemon/test/user-preferences-http.test.ts`
+- `apps/web-console/components/classic-skin-menu.test.ts`
 - `apps/web-console/lib/user-preferences.test.ts`
 
 ### user-vault-ref-fill

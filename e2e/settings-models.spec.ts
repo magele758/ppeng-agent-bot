@@ -331,14 +331,25 @@ test.describe('Settings: search, saved states, gateway, theme', () => {
     expect(patches[1]).toEqual({ feishu: { verificationToken: null } });
   });
 
-  test('theme choice applies immediately and survives reload [AC:settings-models-onboarding#AC-9]', async ({ page }) => {
+  test('theme choice applies immediately and survives reload [AC:settings-models-onboarding#AC-9]', async ({ page, request }) => {
     await mockModelCatalog(page);
+    const preferences = '/api/user/preferences';
+    const reset = await request.patch(preferences, { data: { values: { theme: null }, initialize: false } });
+    expect(reset.ok()).toBeTruthy();
+    // A reload discards pending writes. Migration PATCHes only fill missing keys.
+    const themeSaved = (theme: 'dark' | null) => page.waitForResponse((response) => {
+      if (!response.url().endsWith(preferences) || response.request().method() !== 'PATCH') return false;
+      const body = response.request().postDataJSON();
+      return body.initialize === false && body.values.theme === theme;
+    });
     await page.emulateMedia({ colorScheme: 'light' });
     await page.goto('/#/settings/general');
     const group = page.getByRole('radiogroup', { name: '主题' });
-    await expect(group).toBeVisible({ timeout: 15_000 });
+    await expect(group.getByRole('radio', { name: '跟随系统' })).toBeChecked();
+    const darkSaved = themeSaved('dark');
     await group.getByRole('radio', { name: '深色' }).click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    expect((await darkSaved).ok()).toBeTruthy();
     await page.reload();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
     await expect(group.getByRole('radio', { name: '深色' })).toBeChecked();
@@ -346,11 +357,14 @@ test.describe('Settings: search, saved states, gateway, theme', () => {
     await group.getByRole('radio', { name: '浅色' }).click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
 
+    const systemSaved = themeSaved(null);
     await group.getByRole('radio', { name: '跟随系统' }).click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
     expect(await page.evaluate(() => window.localStorage.getItem('theme'))).toBeNull();
+    expect((await systemSaved).ok()).toBeTruthy();
     await page.emulateMedia({ colorScheme: 'dark' });
     await page.reload();
+    await expect(group.getByRole('radio', { name: '跟随系统' })).toBeChecked();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   });
 });
@@ -613,7 +627,8 @@ test.describe('Settings: Jev connection', () => {
     await expect(card.getByTestId('jev-effective-state')).toHaveText('已开启，尚未选择评估环节');
     await page.route('**/api/jev/settings', route => route.request().method() === 'PATCH'
       ? route.fulfill({ status: 500, json: { error: 'test-save-failed' } }) : route.continue());
-    await toggle.uncheck();
+    // The failed PATCH may restore the checked state before uncheck() verifies it.
+    await toggle.click();
     await expect(card.getByRole('alert')).toContainText('test-save-failed');
     await expect(toggle).toBeChecked();
     await expect(card.getByTestId('jev-effective-state')).toHaveText('已开启，尚未选择评估环节');
@@ -683,8 +698,9 @@ test.describe('Model fallback card', () => {
     await expect(reloaded.nth(1)).toContainText('e2e-fb-one');
 
     await reloaded.nth(0).getByRole('button', { name: '移除' }).click();
-    await page.locator('#card-model-fallback').getByRole('button', { name: '保存备选链' }).click();
-    await expect(page.locator('#card-model-fallback').locator('[data-testid^="model-fallback-row-"]')).toHaveCount(1);
+    await card.getByRole('button', { name: '保存备选链' }).click();
+    await expect(card.getByRole('status')).toHaveText('已保存，立即生效');
+    await expect(reloaded).toHaveCount(1);
     const after = (await (await request.get('/api/model-fallback/settings')).json()) as FallbackBody;
     expect(after.settings.chain.map((r) => r.modelId)).toEqual(['e2e-fb-one']);
   });

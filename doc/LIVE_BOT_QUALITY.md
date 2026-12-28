@@ -38,11 +38,7 @@
 
 GitHub 的 Live Agent quality gate 支持手动运行和 workflow_call，使用已有 RAW_AGENT_API_KEY、RAW_AGENT_BASE_URL、RAW_AGENT_MODEL_NAME secrets。它构建两个源码版本并上传报告，缺凭证或证据不足会失败；不会在普通 PR 上自动消费模型费用。普通 PR 验证评估软件本身，不能以此宣称模型已认证。
 
-实际 Stable/Candidate 发布入口必须提供证据：
-
-    pnpm run release:promote --run-id RELEASE_ID --quality-evidence /absolute/evidence --baseline-sha STABLE_SHA
-
-候选 SHA 取自发布记录；若记录中已有 Stable SHA，声明必须一致，否则必须显式提供当前 Stable SHA。门禁在部署前执行，--force 只允许缩短原有观察期，不能绕过能力门禁。旧版本没有证据会被阻断，需要先建立合格对照。直接绕过发布入口的手动部署不在此门禁的控制范围内。
+部署前用上面的 `agent:quality:gate` 对照当前稳定版本与待部署版本的源码 SHA。部署后使用 `pnpm run deploy:smoke` 验证服务。Stable/Candidate 编排器已退役，保留的发布库见 [A/B 发布库](SELF_EVOLUTION_AB_RELEASE.md)。
 
 ## 报告与维护
 
