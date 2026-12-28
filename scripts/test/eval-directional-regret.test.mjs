@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_POLICY, gradeTask, hash } from '../agent-eval/quality.mjs';
@@ -289,10 +289,38 @@ test('compare simulation keeps the gate and records directional regret', { timeo
   assert.match(source, /minCases: 30, minTrials: 3, minBaselinePassRate: 0\.8/);
   assert.match(source, /nonInferiorityMargin: 0\.05, maxCategoryDrop: 0\.05/);
   assert.match(source, /maxTokenRatio: 1\.2, maxLatencyRatio: 1\.5, requireUsage: true/);
-  const out = join(createTempDir(t, 'eval-regret-'), 'run');
+  const dir = createTempDir(t, 'eval-regret-');
+  const tasks = join(dir, 'tasks.json');
+  const fixtureConfig = join(dir, 'experiment.json');
+  const out = join(dir, 'run');
+  writeFileSync(tasks, JSON.stringify([{
+    id: 'strict-json',
+    category: 'instruction-following',
+    critical: true,
+    turns: ['Return only the JSON object {"sum":42}. Do not use tools or Markdown.'],
+    expected: { json: { sum: 42 }, state: {}, maxToolCalls: 0 },
+    script: [{ text: '{"sum":42}' }],
+  }]));
+  writeFileSync(fixtureConfig, JSON.stringify({
+    suite: tasks,
+    trials: 1,
+    concurrency: 2,
+    baseline: { repoRoot: root, systemAppendix: '', daemonControl: { tool_exposure_settings: { mode: 'full', pinnedGroups: {} } } },
+    candidate: { repoRoot: root, systemAppendix: '', daemonControl: { tool_exposure_settings: { mode: 'full', pinnedGroups: {} } } },
+    model: {
+      provider: 'openai-compatible',
+      apiKeyEnv: 'RAW_AGENT_API_KEY',
+      baseUrlEnv: 'RAW_AGENT_BASE_URL',
+      nameEnv: 'RAW_AGENT_MODEL_NAME',
+      httpKind: 'chat',
+      temperature: 0,
+    },
+    limits: { timeoutMs: 30_000, maxModelCalls: 6, maxOutputTokens: 2048, maxInputChars: 100_000, maxTotalCalls: 500 },
+    policy: { ...DEFAULT_POLICY, maxLatencyRatio: 100 },
+  }));
   const command = spawnSync(process.execPath, [
     'scripts/agent-eval/compare.mjs',
-    '--config', 'scripts/agent-eval/experiments/starter.json',
+    '--config', fixtureConfig,
     '--simulation', '--trials', '1', '--out', out,
   ], { cwd: root, env: sanitizeScriptEnv(), encoding: 'utf8', timeout: 150_000 });
   assert.equal(command.status, 0, command.stderr + command.stdout);

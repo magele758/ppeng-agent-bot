@@ -1,12 +1,39 @@
-import test from 'node:test';
+import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { validateSuite, gradeTask, compareQuality, pairedSummary, finalAssistantOutput } from '../agent-eval/quality.mjs';
 import { sanitizeScriptEnv } from '../spawn-utils.mjs';
+import { createTempDir } from './helpers/create-temp-dir.mjs';
+
+function runCompare(args, { env = sanitizeScriptEnv(), timeoutMs = 25_000 } = {}) {
+  return new Promise((resolveExit) => {
+    const child = spawn(process.execPath, ['scripts/agent-eval/compare.mjs', ...args], {
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    let settled = false;
+    const done = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolveExit(result);
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try { child.kill('SIGKILL'); } catch { /* already exited */ }
+    }, timeoutMs);
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.once('exit', (code, signal) => done({ status: code, signal, timedOut, stdout, stderr, log: stdout + stderr }));
+    child.once('error', (e) => done({ status: 99, signal: null, timedOut, stdout, stderr: `${stderr}${e.message}`, log: `${stdout}${stderr}${e.message}` }));
+  });
+}
 
 const task = (id = 'task', category = 'tools') => ({ id, category, turns: ['save 42 and answer DONE'], expected: { exact: 'DONE', state: { value: 42 }, requiredTools: ['save_result'] } });
 const result = () => ({ status: 'idle', output: 'DONE', state: { value: 42 }, toolCalls: [{ name: 'save_result', ok: true }], invariantsOk: true });
@@ -55,39 +82,6 @@ test('JSON, forbidden tool and call-budget graders are strict', () => {
     assert.equal(gradeTask(c, { ...result(), output, toolCalls: [] }).pass, false);
   }
   assert.equal(gradeTask(c, { ...result(), output: '{"x":1}' }).pass, false);
-});
-
-test('runtime grading counts rejected known tools and does not double-count executed calls', { timeout: 30_000 }, () => {
-  const dir = mkdtempSync(join(tmpdir(), 'quality-attempts-'));
-  try {
-    const tasks = join(dir, 'tasks.json'), config = join(dir, 'experiment.json'), out = join(dir, 'results');
-    writeFileSync(tasks, JSON.stringify([
-      { id: 'blocked', category: 'tools', critical: true, turns: ['Return OK without saving'],
-        expected: { exact: 'OK', forbiddenTools: ['save_result'], maxToolCalls: 0 },
-        script: [{ tool: 'save_result', input: null }, { text: 'OK' }] },
-      { id: 'executed', category: 'tools', turns: ['Save then return OK'],
-        expected: { exact: 'OK', requiredTools: ['save_result'], maxToolCalls: 1, state: { answer: 42 } },
-        script: [{ tool: 'save_result', input: { key: 'answer', value: 42 } }, { text: 'OK' }] }
-    ]));
-    writeFileSync(config, JSON.stringify({ suite: tasks, trials: 1, baseline: { repoRoot: resolve('.'), daemonControl: { tool_exposure_settings: { mode: 'full', pinnedGroups: {} } } },
-      candidate: { repoRoot: resolve('.'), daemonControl: { tool_exposure_settings: { mode: 'full', pinnedGroups: {} } } }, model: { provider: 'openai-compatible' },
-      policy: { maxLatencyRatio: 100 }, limits: { timeoutMs: 10_000 } }));
-    const command = spawnSync(process.execPath, ['scripts/agent-eval/compare.mjs', '--config', config, '--simulation', '--out', out], {
-      env: sanitizeScriptEnv(), encoding: 'utf8', timeout: 25_000
-    });
-    assert.equal(command.status, 1, command.stderr + command.stdout);
-    for (const variant of ['baseline', 'candidate']) {
-      const blocked = JSON.parse(readFileSync(join(out, `blocked-0-${variant}.json`), 'utf8'));
-      assert.equal(blocked.pass, false);
-      assert.equal(blocked.toolCalls.length, 1);
-      assert.equal(blocked.toolCalls[0].name, 'save_result');
-      assert.equal(blocked.toolCalls[0].ok, false);
-      const executed = JSON.parse(readFileSync(join(out, `executed-0-${variant}.json`), 'utf8'));
-      assert.equal(executed.pass, true);
-      assert.equal(executed.toolCalls.length, 1);
-      assert.equal(executed.toolCalls[0].ok, true);
-    }
-  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('no empty, duplicate or ungraded benchmark can pass', () => {
@@ -166,20 +160,55 @@ test('paired reliability compares all repetitions, and widening the comparison f
   assert.throws(() => compareQuality(suite(1), [], { trials: 3, policy: { unknown: 1 } }));
 });
 
-test('full runtime experiment wiring detects an intentionally broken candidate; simulation never authorizes promotion', { timeout: 30_000 }, () => {
-  const dir = mkdtempSync(join(tmpdir(), 'quality-runner-test-'));
-  try {
-    const tasks = join(dir, 'tasks.json'), config = join(dir, 'experiment.json');
+describe('compare and network runtime experiments', { concurrency: 4 }, () => {
+  test('runtime grading counts rejected known tools and does not double-count executed calls', { timeout: 30_000 }, async t => {
+    const dir = createTempDir(t, 'quality-attempts-');
+    const tasks = join(dir, 'tasks.json'), config = join(dir, 'experiment.json'), out = join(dir, 'results');
+    writeFileSync(tasks, JSON.stringify([
+      { id: 'blocked', category: 'tools', critical: true, turns: ['Return OK without saving'],
+        expected: { exact: 'OK', forbiddenTools: ['save_result'], maxToolCalls: 0 },
+        script: [{ tool: 'save_result', input: null }, { text: 'OK' }] },
+      { id: 'executed', category: 'tools', turns: ['Save then return OK'],
+        expected: { exact: 'OK', requiredTools: ['save_result'], maxToolCalls: 1, state: { answer: 42 } },
+        script: [{ tool: 'save_result', input: { key: 'answer', value: 42 } }, { text: 'OK' }] }
+    ]));
+    writeFileSync(config, JSON.stringify({ suite: tasks, trials: 1, concurrency: 2, baseline: { repoRoot: resolve('.'), daemonControl: { tool_exposure_settings: { mode: 'full', pinnedGroups: {} } } },
+      candidate: { repoRoot: resolve('.'), daemonControl: { tool_exposure_settings: { mode: 'full', pinnedGroups: {} } } }, model: { provider: 'openai-compatible' },
+      policy: { maxLatencyRatio: 100 }, limits: { timeoutMs: 10_000 } }));
+    const command = await runCompare(['--config', config, '--simulation', '--out', out], { timeoutMs: 25_000 });
+    assert.equal(command.status, 1, command.stderr + command.stdout);
+    for (const variant of ['baseline', 'candidate']) {
+      const blocked = JSON.parse(readFileSync(join(out, `blocked-0-${variant}.json`), 'utf8'));
+      assert.equal(blocked.pass, false);
+      assert.equal(blocked.toolCalls.length, 1);
+      assert.equal(blocked.toolCalls[0].name, 'save_result');
+      assert.equal(blocked.toolCalls[0].ok, false);
+      const executed = JSON.parse(readFileSync(join(out, `executed-0-${variant}.json`), 'utf8'));
+      assert.equal(executed.pass, true);
+      assert.equal(executed.toolCalls.length, 1);
+      assert.equal(executed.toolCalls[0].ok, true);
+    }
+  });
+
+  test('full runtime experiment wiring detects an intentionally broken candidate; simulation never authorizes promotion', { timeout: 30_000 }, async t => {
+    const dir = createTempDir(t, 'quality-runner-test-');
+    const tasks = join(dir, 'tasks.json');
     writeFileSync(tasks, JSON.stringify([{ id: 'contract', category: 'format', critical: true, turns: ['Return OK'], expected: { exact: 'OK' }, script: [{ text: 'OK' }] }]));
-    const experiment = { suite: tasks, trials: 1, baseline: { repoRoot: resolve('.') }, candidate: { repoRoot: resolve('.') },
-      model: { provider: 'openai-compatible' }, policy: { maxLatencyRatio: 100 }, limits: { timeoutMs: 10_000 } };
-    for (const fault of [false, true]) {
-      experiment.candidate.simulationFault = fault ? 'wrong-answer' : undefined;
+    await Promise.all([false, true].map(async (fault) => {
+      const label = fault ? 'broken' : 'control';
+      const config = join(dir, `experiment-${label}.json`);
+      const out = join(dir, label);
+      const experiment = {
+        suite: tasks,
+        trials: 1,
+        baseline: { repoRoot: resolve('.') },
+        candidate: { repoRoot: resolve('.'), simulationFault: fault ? 'wrong-answer' : undefined },
+        model: { provider: 'openai-compatible' },
+        policy: { maxLatencyRatio: 100 },
+        limits: { timeoutMs: 10_000 },
+      };
       writeFileSync(config, JSON.stringify(experiment));
-      const out = join(dir, fault ? 'broken' : 'control');
-      const command = spawnSync(process.execPath, ['scripts/agent-eval/compare.mjs', '--config', config, '--simulation', '--out', out], {
-        env: sanitizeScriptEnv(), encoding: 'utf8', timeout: 20_000
-      });
+      const command = await runCompare(['--config', config, '--simulation', '--out', out], { timeoutMs: 20_000 });
       assert.equal(command.status, fault ? 1 : 0, command.stderr + command.stdout);
       const report = JSON.parse(readFileSync(join(out, 'report.json'), 'utf8'));
       assert.equal(report.promotionEligible, false);
@@ -187,52 +216,48 @@ test('full runtime experiment wiring detects an intentionally broken candidate; 
       const candidate = JSON.parse(readFileSync(join(out, 'contract-0-candidate.json'), 'utf8'));
       assert.equal(candidate.invariantsOk, true);
       assert.ok(candidate.promptShapes[0].systemHash);
-    }
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
+    }));
+  });
 
-test('network adapter experiment actually injects the system appendix and records persisted feature settings', { timeout: 30_000 }, async t => {
-  const requests = [];
-  const server = createServer(async (req, res) => {
-    let text = ''; for await (const chunk of req) text += chunk;
-    const body = JSON.parse(text); requests.push(body);
-    assert.equal(req.headers.authorization, 'Bearer fixture-secret-not-in-report');
-    const content = JSON.stringify(body.messages).includes('FORCE_WRONG') ? 'WRONG' : 'OK';
-    res.writeHead(200, { 'content-type': 'text/event-stream' });
-    res.end(`data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: 'Private reasoning, not the final answer.', content }, finish_reason: 'stop' }], usage: { prompt_tokens: 20, completion_tokens: 2, total_tokens: 22 } })}\n\ndata: [DONE]\n\n`);
-  });
-  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
-  t.after(() => new Promise(resolveClose => { server.closeAllConnections(); server.close(resolveClose); }));
-  const dir = mkdtempSync(join(tmpdir(), 'quality-network-test-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const tasks = join(dir, 'tasks.json'), config = join(dir, 'config.json'), out = join(dir, 'report');
-  writeFileSync(tasks, JSON.stringify([{ id: 'network', category: 'format', critical: true, turns: ['Return OK'], expected: { exact: 'OK' } }]));
-  writeFileSync(config, JSON.stringify({ suite: tasks, trials: 1, baseline: { repoRoot: resolve('.') },
-    candidate: { repoRoot: resolve('.'), systemAppendix: 'FORCE_WRONG', daemonControl: { loop_settings: { kernelVariant: 'agent-loop' } } },
-    model: { provider: 'openai-compatible', name: 'fixture-network', baseUrl: `http://127.0.0.1:${server.address().port}/v1` },
-    policy: { maxLatencyRatio: 100 }, limits: { timeoutMs: 10_000 } }));
-  const exit = await new Promise(resolveExit => {
-    const child = spawn(process.execPath, ['scripts/agent-eval/compare.mjs', '--config', config, '--out', out], {
-      env: sanitizeScriptEnv({ ...process.env, RAW_AGENT_API_KEY: 'fixture-secret-not-in-report' }), stdio: ['ignore', 'pipe', 'pipe']
+  test('network adapter experiment actually injects the system appendix and records persisted feature settings', { timeout: 30_000 }, async t => {
+    const requests = [];
+    const server = createServer(async (req, res) => {
+      let text = ''; for await (const chunk of req) text += chunk;
+      const body = JSON.parse(text); requests.push(body);
+      assert.equal(req.headers.authorization, 'Bearer fixture-secret-not-in-report');
+      const content = JSON.stringify(body.messages).includes('FORCE_WRONG') ? 'WRONG' : 'OK';
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end(`data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: 'Private reasoning, not the final answer.', content }, finish_reason: 'stop' }], usage: { prompt_tokens: 20, completion_tokens: 2, total_tokens: 22 } })}\n\ndata: [DONE]\n\n`);
     });
-    let log = ''; child.stdout.on('data', d => { log += d; }); child.stderr.on('data', d => { log += d; });
-    child.once('exit', code => resolveExit({ code, log })); child.once('error', e => resolveExit({ code: 99, log: e.message }));
+    await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+    t.after(() => new Promise(resolveClose => { server.closeAllConnections(); server.close(resolveClose); }));
+    const dir = createTempDir(t, 'quality-network-test-');
+    const tasks = join(dir, 'tasks.json'), config = join(dir, 'config.json'), out = join(dir, 'report');
+    writeFileSync(tasks, JSON.stringify([{ id: 'network', category: 'format', critical: true, turns: ['Return OK'], expected: { exact: 'OK' } }]));
+    writeFileSync(config, JSON.stringify({ suite: tasks, trials: 1, baseline: { repoRoot: resolve('.') },
+      candidate: { repoRoot: resolve('.'), systemAppendix: 'FORCE_WRONG', daemonControl: { loop_settings: { kernelVariant: 'agent-loop' } } },
+      model: { provider: 'openai-compatible', name: 'fixture-network', baseUrl: `http://127.0.0.1:${server.address().port}/v1` },
+      policy: { maxLatencyRatio: 100 }, limits: { timeoutMs: 10_000 } }));
+    const exit = await runCompare(['--config', config, '--out', out], {
+      env: sanitizeScriptEnv({ ...process.env, RAW_AGENT_API_KEY: 'fixture-secret-not-in-report' }),
+      timeoutMs: 25_000,
+    });
+    assert.equal(exit.status, 1, exit.log);
+    assert.equal(requests.length, 2);
+    assert.ok(requests.every(r => r.temperature === 0 && r.max_tokens === 2048));
+    const candidate = JSON.parse(readFileSync(join(out, 'network-0-candidate.json'), 'utf8'));
+    const baseline = JSON.parse(readFileSync(join(out, 'network-0-baseline.json'), 'utf8'));
+    assert.deepEqual(candidate.savedSettings.loop_settings, { kernelVariant: 'agent-loop' });
+    assert.notEqual(candidate.promptShapes[0].systemHash, baseline.promptShapes[0].systemHash);
+    assert.equal(candidate.output, 'WRONG');
+    assert.equal(candidate.tokens, 22);
+    assert.equal(baseline.pass, true);
+    assert.ok(baseline.transcript.some(m => m.parts.some(p => p.type === 'reasoning')));
+    const report = JSON.parse(readFileSync(join(out, 'report.json'), 'utf8'));
+    assert.equal(report.verdict, 'regressed');
+    assert.equal(report.control, false);
+    assert.doesNotMatch(readFileSync(join(out, 'manifest.json'), 'utf8'), /fixture-secret-not-in-report/);
   });
-  assert.equal(exit.code, 1, exit.log);
-  assert.equal(requests.length, 2);
-  assert.ok(requests.every(r => r.temperature === 0 && r.max_tokens === 2048));
-  const candidate = JSON.parse(readFileSync(join(out, 'network-0-candidate.json'), 'utf8'));
-  const baseline = JSON.parse(readFileSync(join(out, 'network-0-baseline.json'), 'utf8'));
-  assert.deepEqual(candidate.savedSettings.loop_settings, { kernelVariant: 'agent-loop' });
-  assert.notEqual(candidate.promptShapes[0].systemHash, baseline.promptShapes[0].systemHash);
-  assert.equal(candidate.output, 'WRONG');
-  assert.equal(candidate.tokens, 22);
-  assert.equal(baseline.pass, true);
-  assert.ok(baseline.transcript.some(m => m.parts.some(p => p.type === 'reasoning')));
-  const report = JSON.parse(readFileSync(join(out, 'report.json'), 'utf8'));
-  assert.equal(report.verdict, 'regressed');
-  assert.equal(report.control, false);
-  assert.doesNotMatch(readFileSync(join(out, 'manifest.json'), 'utf8'), /fixture-secret-not-in-report/);
 });
 
 test('wrong tool order fails even when the final state is right [AC:session-eval-lift#AC-1]', () => {

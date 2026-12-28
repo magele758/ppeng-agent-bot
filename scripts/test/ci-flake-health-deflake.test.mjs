@@ -38,7 +38,7 @@ test('stable', () => { assert.equal(1, 1); });
 
 test('core unit node tests default to 120s and still accept shard plus an override [AC:ci-flake-timeout-deflake#AC-1]', async (t) => {
   assert.deepEqual(coreUnitNodeArgs(4, ['a.test.js']).slice(0, 4), [
-    '--experimental-strip-types', '--test', '--test-timeout=120000', '--test-concurrency=4',
+    '--experimental-strip-types', 'scripts/ci/run-ordered-tests.mjs', '--test-timeout=120000', '--test-concurrency=4',
   ]);
   assert.equal(parseCoreUnitOptions([]).testTimeoutMs, 120_000);
   assert.equal(parseCoreUnitOptions(['--test-timeout=45000']).testTimeoutMs, 45_000);
