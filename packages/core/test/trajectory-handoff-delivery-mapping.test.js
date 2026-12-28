@@ -211,6 +211,11 @@ test('active states are not delivery success [AC:delivery-mapping#DM-7]', () => 
       false,
       `Active state "${state}" without bound evidence must not succeed delivery`
     );
+    assert.equal(
+      evaluateSwarmDelivery(fullDeliveryInput(state, { report: { passed: false } })).success,
+      false,
+      `Active state "${state}" with failing quality report must not succeed delivery`
+    );
   }
 });
 

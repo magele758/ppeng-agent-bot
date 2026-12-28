@@ -175,6 +175,9 @@ test('建议超时后模型再失败也不会留下未处理的拒绝 [AC:bot-co
   const onRejection = (reason: unknown) => {
     rejections.push(reason);
   };
+  let invoked = false;
+  let observedAbort = false;
+  let threwLate = false;
   process.on('unhandledRejection', onRejection);
   try {
     await withRuntime(
@@ -188,8 +191,13 @@ test('建议超时后模型再失败也不会留下未处理的拒绝 [AC:bot-co
           return '';
         },
         async completeText(input) {
+          invoked = true;
           await new Promise((resolve) => setTimeout(resolve, 120));
-          if (input.signal?.aborted) throw new Error('late abort');
+          observedAbort = Boolean(input.signal?.aborted);
+          if (observedAbort) {
+            threwLate = true;
+            throw new Error('late abort');
+          }
           return '再核对紫藤花蜜放在阴凉处';
         },
       },
@@ -200,7 +208,10 @@ test('建议超时后模型再失败也不会留下未处理的拒绝 [AC:bot-co
         assert.equal(result.body.hint, '');
       }
     );
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(invoked, true);
+    assert.equal(observedAbort, true);
+    assert.equal(threwLate, true);
     assert.deepEqual(rejections, []);
   } finally {
     process.off('unhandledRejection', onRejection);
@@ -328,7 +339,21 @@ test('建议是带具体事物的下一步行动，不是把助手上一句改�
 });
 
 test('对话里没有可执行的下一步时建议为空 [AC:bot-composer-next-hint#AC-10]', async (t) => {
-  await withRuntime(t, stubAdapter(''), async (runtime) => {
+  const seen: Array<{ system?: string; user: string }> = [];
+  const recordingEmpty: ModelAdapter = {
+    name: 'recording-empty',
+    async runTurn() {
+      return { stopReason: 'end', assistantParts: [] };
+    },
+    async summarizeMessages() {
+      return '';
+    },
+    async completeText(input) {
+      seen.push({ system: input.system, user: input.user });
+      return '';
+    },
+  };
+  await withRuntime(t, recordingEmpty, async (runtime) => {
     const hello = seed(runtime, '只打招呼', '你好', '你好，有什么可以帮你');
     assert.equal((await composerHintHttpResult(runtime, { sessionId: hello })).body.hint, '');
     const ack = seed(runtime, '只应声', '好的', '好的');
@@ -336,6 +361,11 @@ test('对话里没有可执行的下一步时建议为空 [AC:bot-composer-next-
     const chat = seed(runtime, '只闲聊', '今天天气不错', '是啊，阳光明媚');
     assert.equal((await composerHintHttpResult(runtime, { sessionId: chat })).body.hint, '');
   });
+  assert.equal(seen.length, 3);
+  assert.match(seen[0]!.system ?? '', /没有可执行的下一步，只回复空行/);
+  assert.match(seen[0]!.user, /你好/);
+  assert.match(seen[1]!.user, /好的/);
+  assert.match(seen[2]!.user, /今天天气不错/);
 
   await withRuntime(t, stubAdapter('继续'), async (runtime) => {
     const sessionId = seed(runtime, '空泛继续', '你好', '你好，有什么可以帮你');

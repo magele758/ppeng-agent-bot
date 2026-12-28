@@ -149,6 +149,14 @@ for (const { tool, urlVar, tokenVar } of BEARER_TOOLS) {
           assert.doesNotMatch(r.content, /secret-token|hunter2/);
         }
       });
+      // Unauthenticated SSRF (no token configured) is also refused before any fetch.
+      await withEnv({ [urlVar]: 'http://obs.test/tenant', [tokenVar]: undefined }, async () => {
+        for (const base_url of ['http://127.0.0.1:8080', 'http://169.254.169.254', 'http://evil.test']) {
+          const r = await tool.execute(ctx, { query: 'up', base_url });
+          assert.equal(r.ok, false, base_url);
+          assert.match(r.content, new RegExp(`base_url must match ${urlVar}`));
+        }
+      });
       await withEnv({ [urlVar]: undefined, [tokenVar]: 'secret-token' }, async () => {
         const r = await tool.execute(ctx, { query: 'up', base_url: 'http://obs.test/tenant' });
         assert.equal(r.ok, false);
@@ -349,7 +357,7 @@ test('k8s_get: refuses Secrets however the resource is spelled [AC:domain-tools-
   }
 });
 
-test('k8s_get: rejects extra positionals in name and flags', async () => {
+test('k8s_get: rejects extra positionals in name and flags [AC:domain-tools-security#AC-4]', async () => {
   assert.match(await k8sOutcome({ resource: 'pod/a', name: 'secret/db' }), /is not a valid/);
   for (const flags of [
     ['secret/db'],
@@ -362,7 +370,7 @@ test('k8s_get: rejects extra positionals in name and flags', async () => {
   }
 });
 
-test('k8s_get: rejects malformed or disallowed flags', async () => {
+test('k8s_get: rejects malformed or disallowed flags [AC:domain-tools-security#AC-4]', async () => {
   for (const flags of [
     ['--raw=/api/v1/secrets'],
     ['--kubeconfig', '/tmp/evil'],
@@ -377,7 +385,7 @@ test('k8s_get: rejects malformed or disallowed flags', async () => {
   assert.match(await k8sOutcome({ resource: 'pods', flags: ['--selector'] }), /needs a value/);
 });
 
-test('k8s_get: rejects output formats outside the enum', async () => {
+test('k8s_get: rejects output formats outside the enum [AC:domain-tools-security#AC-4]', async () => {
   for (const output of ['jsonpath={.data}', 'go-template-file=/etc/passwd', 'custom-columns-file=/etc/passwd']) {
     assert.match(await k8sOutcome({ resource: 'pods', output }), /output .* is not allowed/);
   }

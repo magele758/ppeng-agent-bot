@@ -194,11 +194,15 @@ test('daemon initializes missing loop settings and preserves Lab settings and do
     assert.deepEqual((await request('runtime-capabilities')).settings.domains, ['sre']);
     assert.deepEqual(persistedRoles(stateDir), ['sre-oncall', 'sre-postmortem']);
     const restartedAgents = (await request('agents')).agents.map(({ id }: { id: string }) => id).filter((id: string) => roles.includes(id)).sort();
+    const restartedTools = (await request('tools')).tools.map(({ name }: { name: string }) => name).filter((name: string) => domainTools.includes(name)).sort();
     assert.deepEqual(restartedAgents, ['sre-oncall', 'sre-postmortem']);
+    assert.deepEqual(restartedTools, ['prom_query']);
 
     await request('runtime-capabilities', { domains: [] });
     const unmountedAgents = (await request('agents')).agents.map(({ id }: { id: string }) => id).filter((id: string) => roles.includes(id)).sort();
+    const unmountedTools = (await request('tools')).tools.map(({ name }: { name: string }) => name).filter((name: string) => domainTools.includes(name)).sort();
     assert.deepEqual(unmountedAgents, []);
+    assert.deepEqual(unmountedTools, []);
   });
 });
 

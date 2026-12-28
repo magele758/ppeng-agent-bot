@@ -11,8 +11,8 @@ notes: |
 criteria:
   - id: AC-1
     given: 已配置 SRE_PROM_URL 或 SRE_LOKI_URL（及可选 Bearer token）
-    when: prom_query 或 loki_query 收到与环境地址不一致或格式非法的 base_url，或上游返回 HTTP 3xx 重定向
-    then: 工具在发起非预期网络请求或跟随重定向前拒绝执行，不向其他主机发送请求且不泄露 token
+    when: prom_query 或 loki_query 收到与环境地址不一致的非空 base_url，或上游返回 HTTP 3xx 重定向
+    then: 工具在发起非预期网络请求或跟随重定向前拒绝执行（含未配置 token 的纯 SSRF 场景），不向其他主机发送请求且不泄露 token
   - id: AC-2
     given: 已配置 SRE_PAGERDUTY_TOKEN
     when: pagerduty_list 收到非 PagerDuty 官方服务区（US/EU）的 base_url 或收到 HTTP 3xx 重定向
