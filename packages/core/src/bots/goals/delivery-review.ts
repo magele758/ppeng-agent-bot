@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { KernelHookListener } from '@ppeng/agent-loop';
 import { completionReport, type CompletionEvidence } from './completion-evidence.js';
+import { detectStaleCompletionEvidence, findUnbackedActionCriteria } from './final-state-audit.js';
 import type { BotGoal, GoalReport, CriterionReview } from './types.js';
 
 export const DELIVERY_REVIEW_PROMPT = `
@@ -49,14 +50,37 @@ function planFor(value:unknown, rows:CriterionReview[], unitCost?:number) {
  return {criterion, missingFact:value.missingFact,action:value.action,impact:value.impact,estimatedUsd};
 }
 
+function unbackedCriterionReasons(rows: readonly CriterionReview[] | undefined, conditions: readonly string[]): string[] {
+ if (!rows) return [];
+ return findUnbackedActionCriteria(rows, conditions).map(index => {
+  const condition = conditions[index]?.trim();
+  return condition
+   ? `Criterion ${index} (${condition.slice(0, 120)}) is marked fulfilled without observation refs.`
+   : `Criterion ${index} is marked fulfilled without observation refs.`;
+ });
+}
+
+function auditFinalState(report: GoalReport, packet: CompletionEvidence, rows?: readonly CriterionReview[]): GoalReport {
+ if (report.kind !== 'candidate_completed' || report.verified !== true) return report;
+ const reasons = unbackedCriterionReasons(rows, packet.conditions);
+ const stale = detectStaleCompletionEvidence(packet.observations);
+ if (stale.stale) reasons.push(stale.reason ?? 'State changed after verification. Verify the final state again.');
+ if (!reasons.length) return report;
+ return {
+  ...report,
+  verified: false,
+  nextStep: [report.nextStep, ...reasons].filter(Boolean).join('\n'),
+ };
+}
+
 export function reviewDelivery(raw:unknown,packet:CompletionEvidence,goal:BotGoal,unitCost?:number):GoalReport {
  const legacy=completionReport(raw,packet,goal);
- if (!record(raw)) return legacy;
+ if (!record(raw)) return auditFinalState(legacy,packet);
  const rows=checkedRows(raw.criteria,packet);
- if (!rows) return legacy;
+ if (!rows) return auditFinalState(legacy,packet);
  const original={...legacy,criteriaReview:rows};
  const unresolved=rows.filter(row=>row.status!=='fulfilled');
- if (!unresolved.length) return original;
+ if (!unresolved.length) return auditFinalState(original,packet,rows);
  if (original.kind==='candidate_completed') return {...original,verified:false};
  // A later owner instruction may require a separate live action even if a criterion is blocked.
  const blocked=unresolved.every(row=>row.status==='blocked' && row.refs.length>0);

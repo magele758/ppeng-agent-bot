@@ -1,5 +1,6 @@
 import { failedQuality, qualityPassed, type QualityReport } from '../quality/gate.js';
 import { nowIso } from '../id.js';
+import { evaluateUsdBudget, sumSessionCostsUsd } from '../orchestrator/budget-guard.js';
 import type { SessionRecord } from '../types.js';
 import {
   admitSwarmHandoff,
@@ -196,11 +197,14 @@ export class SwarmExecutor {
 
   private async tickRun(run: SwarmRun): Promise<void> {
     if (!this.isDispatchable(run.id)) return;
+
+    const tasks = this.deps.store.listTasks(run.id);
+    if (this.enforceRunBudget(run, tasks)) return;
+
     if (run.status === 'planning') {
       this.deps.store.updateRunStatus(run.id, 'running');
     }
 
-    const tasks = this.deps.store.listTasks(run.id);
     const sessions = this.deps.listSessions().filter(
       (s) => (s.metadata as { swarmRunId?: string })?.swarmRunId === run.id
     );
@@ -211,6 +215,8 @@ export class SwarmExecutor {
         await this.advanceInProgressTask(run, task, sessions);
       }
     }
+
+    if (!this.isDispatchable(run.id) || this.enforceRunBudget(run)) return;
 
     let activeCount = this.deps.store.listTasks(run.id).filter(task => task.status === 'in_progress' || task.status === 'claimed').length;
 
@@ -255,7 +261,58 @@ export class SwarmExecutor {
     return tag?.slice('session:'.length);
   }
 
+  private collectRunSessions(runId: string, tasks: readonly SwarmTask[]): SessionRecord[] {
+    const allSessions = this.deps.listSessions();
+    const byId = new Map<string, SessionRecord>();
+    for (const session of allSessions) {
+      if ((session.metadata as { swarmRunId?: string } | undefined)?.swarmRunId === runId) {
+        byId.set(session.id, session);
+      }
+    }
+    for (const task of tasks) {
+      for (const artifact of task.artifacts) {
+        if (!artifact.startsWith('session:')) continue;
+        const sid = artifact.slice('session:'.length);
+        if (!sid) continue;
+        const session = this.deps.getSession?.(sid) ?? allSessions.find((s) => s.id === sid);
+        if (session) byId.set(session.id, session);
+      }
+    }
+    for (const session of allSessions) {
+      const parentId = session.parentSessionId;
+      if (parentId && byId.has(parentId) && !byId.has(session.id)) {
+        byId.set(session.id, session);
+      }
+    }
+    return [...byId.values()];
+  }
+
+  private enforceRunBudget(run: SwarmRun, tasks?: readonly SwarmTask[]): boolean {
+    const maxCostUsd = run.budget?.maxCostUsd;
+    if (!maxCostUsd || maxCostUsd <= 0) return false;
+    const runTasks = tasks ?? this.deps.store.listTasks(run.id);
+    const spentCostUsd = sumSessionCostsUsd(this.collectRunSessions(run.id, runTasks));
+    const verdict = evaluateUsdBudget({ maxCostUsd, spentCostUsd, scope: 'swarm' });
+    if (!verdict.exceeded) return false;
+    if (this.isDispatchable(run.id)) {
+      this.deps.store.updateRunStatus(run.id, 'failed');
+      this.deps.store.addReview({
+        id: createSwarmId('srev'),
+        swarmRunId: run.id,
+        taskId: '',
+        reviewerAgentId: 'system',
+        role: 'evaluator',
+        scores: { correctness: 0 },
+        passed: false,
+        feedback: verdict.reason,
+        createdAt: nowIso()
+      });
+    }
+    return true;
+  }
+
   private async dispatchTask(run: SwarmRun, task: SwarmTask): Promise<void> {
+    if (this.enforceRunBudget(run)) return;
     const agentId = ROLE_AGENT[task.requiredRole] ?? 'general';
     const claimed = this.deps.store.claimTask(task.id, agentId);
     if (!claimed) return;

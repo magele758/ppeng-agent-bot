@@ -1,7 +1,7 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 548,
+    "implemented": 553,
     "approved": 2,
     "draft": 13,
     "retired": 12
@@ -3102,6 +3102,27 @@
       "file": "acceptance/routine-weekday-daytime-default.yaml"
     },
     {
+      "id": "rsibench-budget-enforcement",
+      "title": "编排与蜂群执行的美元成本预算汇总与硬性拦截",
+      "requirement": "为编排（Orchestrator）与蜂群（Swarm）提供统一的美元成本预算判定与会话花费汇总能力，并在调度推进与任务派发前强制执行 maxCostUsd 上限：\n一旦累计花费达到或超过预算上限，立即终止运行并记录清晰的超预算原因，停止派发后续步骤或子任务。",
+      "verificationStage": "software",
+      "file": "acceptance/rsibench-budget-enforcement.yaml"
+    },
+    {
+      "id": "rsibench-domain-prompt-isolation",
+      "title": "领域与受限工具会话的提示段隔离及领域默认技能注入",
+      "requirement": "按会话实际可见工具集合裁剪无关系统提示段（Bot 与群聊指引、视觉分析指引、记忆工具指引与长程构建交接指引），\n并将工具可见性摘要纳入稳定前缀缓存键以隔离不同工具视图的提示缓存；\n同时为领域包合并后的技能标注所属领域标识，并在系统提示装配时将其按领域纳入默认技能候选池，防止跨域工具指引与无关领域手册泄漏。",
+      "verificationStage": "software",
+      "file": "acceptance/rsibench-domain-prompt-isolation.yaml"
+    },
+    {
+      "id": "rsibench-eval-config-surface",
+      "title": "评测对比持久化配置白名单扩展与 PR 评测触发路径覆盖",
+      "requirement": "扩展离线与成对评测脚本 compare.mjs 的持久化实验配置白名单，支持对提示变体、Bot 收尾跟进与运行时能力开关开展可控对照实验，同时确保模块导入不自动触发 CLI 执行；\n并扩展 PR 评测工作流的路径过滤规则，覆盖自愈、轮次内核与 agent-loop 核心路径，防止关键行为回归绕过评测门禁。",
+      "verificationStage": "software",
+      "file": "acceptance/rsibench-eval-config-surface.yaml"
+    },
+    {
       "id": "rsibench-eval-maa",
       "title": "评估机制触发审计、兄弟轨迹离线对照与首轮早筛",
       "requirement": "在方向性回归对比中增加机制触发审计（MAA），按提示词、执行轨迹与工具调用序列的暴露变化归类可评分通过率变动的题目并判定有效对照组；\n提供兄弟轨迹离线对照能力与命令行入口，隔离混合结果题目、默认隐去参考答案与工具输入原值、按完整输入对齐首个分叉并识别验证后被破坏的过期证据；\n增加 Pass-1 首轮早筛门禁，当干净首轮出现至少 3 道 1→0 跌落题时直接拒绝，且其他题目的提升不得抵消跌落。",
@@ -3114,6 +3135,20 @@
       "requirement": "在质量评测执行与基线底线判定中，保留评测工作进程显式指定的配置覆盖并准确统计实际传输层的 Token 消耗，\n将脱敏后的会话机制追踪摘要与提示词分段指纹一并留存到单份评测产物中，同时加固基线底线校验以拦截基础设施故障、\n无效标记、模型漂移及评测套件指纹不一致，并保持对历史冻结基线与精简旧格式报告的向后兼容。",
       "verificationStage": "software",
       "file": "acceptance/rsibench-eval-trace-retention.yaml"
+    },
+    {
+      "id": "rsibench-final-state-audit",
+      "title": "Bot 目标终态动作证据覆盖与验证新鲜度审计",
+      "requirement": "在 Bot 目标交付复核阶段增加终态真实性守卫：对要求实际操作、修复、构建、部署或验证的完成条件，若判定为已完成却缺少观测引用则拦截放行；\n若验证通过后又发生了工作区文件写入或破坏性命令且未重新验证，则判定证据过期并拒绝自动结单，要求重新验证后再完成目标。",
+      "verificationStage": "software",
+      "file": "acceptance/rsibench-final-state-audit.yaml"
+    },
+    {
+      "id": "rsibench-kernel-telemetry-budget",
+      "title": "轮次启动追踪稳定前缀指纹与目录上下文窗口预算解析",
+      "requirement": "在轮次启动追踪事件中按需透传稳定前缀指纹（stablePrefixHash）以便观测前缀缓存命中与稳定性，\n并在非 Bot 会话请求预算裁剪时优先尊重环境变量显式上限与模型目录声明的上下文窗口（含高于与低于 131k 的模型），\n避免将不同窗口规格的模型硬编码锁死在统一默认值。",
+      "verificationStage": "software",
+      "file": "acceptance/rsibench-kernel-telemetry-budget.yaml"
     },
     {
       "id": "rsibench-observation-archive",

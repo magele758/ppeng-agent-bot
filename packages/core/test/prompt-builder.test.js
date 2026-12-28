@@ -25,6 +25,7 @@ function makeCtx(overrides = {}) {
     repoRoot: '/repo',
     workspaceRoot: overrides.workspaceRoot ?? undefined,
     task: overrides.task ?? undefined,
+    ...(overrides.visibleTools !== undefined ? { visibleTools: overrides.visibleTools } : {}),
   };
 }
 
@@ -601,4 +602,163 @@ it('marks the generated phase at its own position even if a rule repeats its tex
   assert.equal(first.text.slice(first.sessionPhase.offset).startsWith('\n\n' + phase), true);
   assert.ok(first.sessionPhase.offset > first.text.indexOf(phase));
   assert.deepEqual(cached.sessionPhase, first.sessionPhase);
+});
+
+describe('PromptBuilder domain tool and skill isolation', () => {
+  const SRE_READONLY_TOOLS = ['prom_query', 'loki_query', 'k8s_get', 'pagerduty_list'];
+
+  function makeVariantStore(variant, extraControl = {}) {
+    const kv = new Map(Object.entries({
+      prompt_variant_settings: { variant, updatedAt: '2026-01-01T00:00:00.000Z' },
+      ...extraControl,
+    }));
+    return {
+      listSessionMemory() {
+        return [];
+      },
+      getDaemonControl(key) {
+        return kv.get(key);
+      },
+      setDaemonControl(key, value) {
+        kv.set(key, value);
+      },
+    };
+  }
+
+  it('prunes unrelated sections for read-only domain tools, separates stablePrefixKey, preserves unrestricted sections, and isolates domain skills [AC:rsibench-domain-prompt-isolation#AC-3]', async () => {
+    const saved = process.env.RAW_AGENT_AGENTS_SKILLS;
+    process.env.RAW_AGENT_AGENTS_SKILLS = '0';
+    try {
+      const sreCtx = makeCtx({
+        agent: {
+          id: 'sre-oncall',
+          name: 'SRE On-Call',
+          role: 'read-only incident responder',
+          instructions: 'Investigate alerts with read-only telemetry.',
+          domainId: 'sre',
+          allowedTools: SRE_READONLY_TOOLS,
+        },
+      });
+      const unrestrictedCtx = makeCtx({
+        agent: {
+          id: 'sre-oncall',
+          name: 'SRE On-Call',
+          role: 'read-only incident responder',
+          instructions: 'Investigate alerts with read-only telemetry.',
+        },
+      });
+
+      for (const variant of ['anthropic5', 'legacy']) {
+        const pb = new PromptBuilder({
+          store: makeVariantStore(variant),
+          repoRoot: '/nonexistent-repo-root-xyz',
+        });
+
+        assert.notEqual(
+          pb.stablePrefixKey(sreCtx),
+          pb.stablePrefixKey(unrestrictedCtx),
+          `${variant}: restricted and unrestricted toolsets must not share stablePrefixKey`
+        );
+
+        // Same session id on the same PromptBuilder must not bleed cached prefix across visibility changes.
+        const restrictedPrefix = pb.buildStablePrefix(sreCtx);
+        const unrestrictedPrefix = pb.buildStablePrefix(unrestrictedCtx);
+
+        assert.notEqual(restrictedPrefix, unrestrictedPrefix);
+        assert.ok(!restrictedPrefix.includes('create_bot'), `${variant}: should prune create_bot`);
+        assert.ok(!restrictedPrefix.includes('create_room'), `${variant}: should prune create_room`);
+        assert.ok(!restrictedPrefix.includes('bot_room_post'), `${variant}: should prune bot_room_post`);
+        assert.ok(!restrictedPrefix.includes('vision_analyze'), `${variant}: should prune vision_analyze`);
+        assert.ok(!restrictedPrefix.includes('harness_write_spec'), `${variant}: should prune harness_write_spec`);
+        assert.ok(!restrictedPrefix.includes('memory_set'), `${variant}: should prune memory guidance`);
+        assert.ok(!restrictedPrefix.includes('\n\n\n'), `${variant}: pruning must not leave blank gaps`);
+        assert.ok(restrictedPrefix.includes('load_skill(name)'), `${variant}: should keep core skills line`);
+
+        assert.ok(unrestrictedPrefix.includes('create_bot'), `${variant}: unrestricted keeps create_bot`);
+        assert.ok(unrestrictedPrefix.includes('vision_analyze'), `${variant}: unrestricted keeps vision_analyze`);
+        assert.ok(unrestrictedPrefix.includes('harness_write_spec'), `${variant}: unrestricted keeps harness_write_spec`);
+        assert.ok(unrestrictedPrefix.includes('memory_set'), `${variant}: unrestricted keeps memory guidance`);
+
+        if (variant === 'anthropic5') {
+          assert.ok(!restrictedPrefix.includes('<bots_and_rooms>'));
+          assert.ok(!restrictedPrefix.includes('<vision>'));
+          assert.ok(!restrictedPrefix.includes('<memory>'));
+          assert.ok(restrictedPrefix.includes('<skills>') && restrictedPrefix.includes('</skills>'));
+          assert.ok(unrestrictedPrefix.includes('<bots_and_rooms>'));
+          assert.ok(unrestrictedPrefix.includes('<vision>'));
+          assert.ok(unrestrictedPrefix.includes('<memory>'));
+        }
+
+        // visibleTools takes precedence over agent.allowedTools (and differentiates cache keys).
+        const visionOnlyCtx = makeCtx({
+          agent: sreCtx.agent,
+          visibleTools: ['prom_query', 'vision_analyze'],
+        });
+        assert.notEqual(pb.stablePrefixKey(visionOnlyCtx), pb.stablePrefixKey(sreCtx));
+        const visionOnlyPrefix = pb.buildStablePrefix(visionOnlyCtx);
+        assert.ok(visionOnlyPrefix.includes('vision_analyze'));
+        assert.ok(!visionOnlyPrefix.includes('create_bot'));
+        assert.ok(!visionOnlyPrefix.includes('harness_write_spec'));
+        assert.ok(!visionOnlyPrefix.includes('memory_set'));
+      }
+
+      // Domain-tagged skill isolation via defaultSkillCandidates({ domainId }).
+      const domainSkills = [
+        {
+          id: 'oncall-triage',
+          name: 'oncall-triage',
+          domainId: 'sre',
+          description: 'Triage production alerts with read-only telemetry.',
+          triggerWords: ['triage', 'alert'],
+          content: 'Inspect metrics before escalating.',
+          source: 'agents',
+        },
+        {
+          id: 'equity-triage',
+          name: 'equity-triage',
+          domainId: 'stock',
+          description: 'Triage equity price alerts and earnings screeners.',
+          triggerWords: ['triage', 'alert'],
+          content: 'Inspect ticker fundamentals.',
+          source: 'agents',
+        },
+      ];
+      const pbSkills = new PromptBuilder({
+        store: makeVariantStore('anthropic5', {
+          skill_settings: {
+            disclosureMode: 'shortlist',
+            routingMode: 'lexical',
+            topK: 5,
+            strictLoad: false,
+            fusion: false,
+            updatedAt: '2026-01-01T00:00:00.000Z',
+          },
+        }),
+        repoRoot: '/nonexistent-repo-root-xyz',
+        extraSkills: domainSkills,
+      });
+
+      const query = [makeMessage('user', 'Please triage this urgent alert')];
+      const srePrompt = await pbSkills.buildSystemPrompt(sreCtx, query);
+      const sreRouting = pbSkills.getRouting(sreCtx.session.id);
+      assert.ok(sreRouting.shortlistNames.includes('oncall-triage'), 'sre agent should route sre domain skill');
+      assert.ok(!sreRouting.shortlistNames.includes('equity-triage'), 'sre agent must not route stock domain skill');
+      assert.ok(srePrompt.includes('oncall-triage'));
+      assert.ok(!srePrompt.includes('equity-triage'));
+      assert.ok(!srePrompt.includes('create_bot'));
+      assert.ok(!srePrompt.includes('vision_analyze'));
+      assert.ok(!srePrompt.includes('harness_write_spec'));
+
+      const generalPrompt = await pbSkills.buildSystemPrompt(unrestrictedCtx, query);
+      const generalRouting = pbSkills.getRouting(unrestrictedCtx.session.id);
+      assert.ok(!generalRouting.shortlistNames.includes('oncall-triage'), 'non-domain agent should not get sre domain skill by default');
+      assert.ok(!generalRouting.shortlistNames.includes('equity-triage'), 'non-domain agent should not get stock domain skill by default');
+      assert.ok(generalPrompt.includes('create_bot'));
+      assert.ok(generalPrompt.includes('vision_analyze'));
+      assert.ok(generalPrompt.includes('harness_write_spec'));
+    } finally {
+      if (saved === undefined) delete process.env.RAW_AGENT_AGENTS_SKILLS;
+      else process.env.RAW_AGENT_AGENTS_SKILLS = saved;
+    }
+  });
 });

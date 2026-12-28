@@ -4672,6 +4672,30 @@
       ]
     },
     {
+      "id": "rsibench-budget-enforcement",
+      "title": "编排与蜂群执行的美元成本预算汇总与硬性拦截",
+      "tests": [
+        "packages/core/test/orchestration-engine.test.js",
+        "packages/core/test/orchestration-swarm-budget.test.js",
+        "packages/core/test/swarm-executor.test.js"
+      ]
+    },
+    {
+      "id": "rsibench-domain-prompt-isolation",
+      "title": "领域与受限工具会话的提示段隔离及领域默认技能注入",
+      "tests": [
+        "packages/core/test/prompt-builder.test.js",
+        "packages/core/test/prompt-section-policy.test.js"
+      ]
+    },
+    {
+      "id": "rsibench-eval-config-surface",
+      "title": "评测对比持久化配置白名单扩展与 PR 评测触发路径覆盖",
+      "tests": [
+        "packages/core/test/eval-compare-whitelist.test.js"
+      ]
+    },
+    {
       "id": "rsibench-eval-maa",
       "title": "评估机制触发审计、兄弟轨迹离线对照与首轮早筛",
       "tests": [
@@ -4684,6 +4708,22 @@
       "title": "评测工作进程配置保留、脱敏追踪摘要留存与基线底线校验加固",
       "tests": [
         "packages/core/test/eval-worker-trace-retention.test.js"
+      ]
+    },
+    {
+      "id": "rsibench-final-state-audit",
+      "title": "Bot 目标终态动作证据覆盖与验证新鲜度审计",
+      "tests": [
+        "packages/core/test/bot-completion-reliability.test.js",
+        "packages/core/test/bot-final-state-audit.test.js"
+      ]
+    },
+    {
+      "id": "rsibench-kernel-telemetry-budget",
+      "title": "轮次启动追踪稳定前缀指纹与目录上下文窗口预算解析",
+      "tests": [
+        "packages/agent-loop/src/turn/turn-start-trace.test.ts",
+        "packages/core/test/context-window-resolve.test.js"
       ]
     },
     {

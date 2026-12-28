@@ -223,3 +223,139 @@ test('identical tool waves advise once without suppressing new work [AC:goal-evi
  const check=repeatedToolWave(),wave=(path,result)=>{check({type:'model_done',assistant:{parts:[{type:'tool_call',name:'read_file',input:{path}}]}});return check({type:'tools_done',results:[{name:'read_file',ok:true,content:result}]});};
  assert.deepEqual([wave('a','x'),wave('b','x'),wave('b','x'),wave('b','x'),wave('b','x'),wave('b','changed')],[false,false,false,true,false,false]);
 });
+
+test('delivery review blocks auto-approval for unbacked action criteria and stale post-verification mutations [AC:rsibench-final-state-audit#AC-3]',async()=>{
+ const {reviewDelivery}=await import('../dist/bots/goals/delivery-review.js');
+ const mixedPacket={
+  ...evaluationPacket,
+  goal:'Deliver report and repair all timeouts',
+  conditions:['Deliver report','Repair all timeouts'],
+ };
+ const mixedGoal={...evaluationGoal,objective:mixedPacket.goal,completionCriteria:mixedPacket.conditions};
+ const unbacked=reviewDelivery({
+  ...evaluationVerdict,
+  met:true,
+  missing:[],
+  criteria:[{index:0,status:'fulfilled',refs:[]},{index:1,status:'fulfilled',refs:[]}],
+ },mixedPacket,mixedGoal);
+ assert.equal(unbacked.kind,'candidate_completed');
+ assert.equal(unbacked.verified,false);
+ assert.match(unbacked.nextStep,/Criterion 1 \(Repair all timeouts\).*without observation refs/i);
+ assert.doesNotMatch(unbacked.nextStep,/Criterion 0/);
+
+ const proseOnly=reviewDelivery({
+  ...evaluationVerdict,
+  met:true,
+  missing:[],
+  evidence:[evaluationPacket.finalResponse],
+  criteria:[{index:0,status:'fulfilled',refs:[]}],
+ },evaluationPacket,evaluationGoal);
+ assert.equal(proseOnly.verified,true);
+
+ const verifiedObs={ref:'s:1:0',toolCallId:'c1',name:'bash',ok:true,input:JSON.stringify({command:'npm test'}),content:'pass',truncated:false};
+ const mutatedObs={ref:'s:2:0',toolCallId:'c2',name:'bash',ok:true,input:JSON.stringify({command:'rm -rf dist'}),content:'',truncated:false};
+ const recheckedObs={ref:'s:3:0',toolCallId:'c3',name:'bash',ok:true,input:JSON.stringify({command:'npm test'}),content:'pass',truncated:false};
+ const stalePacket={
+  ...evaluationPacket,
+  goal:'Build and verify dist',
+  conditions:['Build and verify dist'],
+  observations:[verifiedObs,mutatedObs],
+  finalResponse:'Built and verified',
+ };
+ const staleGoal={...evaluationGoal,objective:stalePacket.goal,completionCriteria:stalePacket.conditions};
+ const stale=reviewDelivery({
+  met:true,advanced:true,reason:'Tests passed',missing:[],evidenceRefs:['s:1:0'],
+  criteria:[{index:0,status:'fulfilled',refs:['s:1:0']}],
+ },stalePacket,staleGoal);
+ assert.equal(stale.kind,'candidate_completed');
+ assert.equal(stale.verified,false);
+ assert.match(stale.nextStep,/State changed at s:2:0 after verification s:1:0/);
+
+ const legacyStale=reviewDelivery({
+  met:true,advanced:true,reason:'Tests passed',missing:[],evidenceRefs:['s:1:0'],
+ },stalePacket,staleGoal);
+ assert.equal(legacyStale.verified,false);
+ assert.match(legacyStale.nextStep,/State changed at s:2:0 after verification s:1:0/);
+
+ const combinedPacket={
+  ...stalePacket,
+  conditions:['Build and verify dist','Deploy the service'],
+ };
+ const combined=reviewDelivery({
+  met:true,advanced:true,reason:'Built and deployed',missing:[],evidenceRefs:['s:1:0'],
+  criteria:[{index:0,status:'fulfilled',refs:['s:1:0']},{index:1,status:'fulfilled',refs:[]}],
+ },combinedPacket,{...staleGoal,completionCriteria:combinedPacket.conditions});
+ assert.equal(combined.verified,false);
+ assert.match(combined.nextStep,/Criterion 1 \(Deploy the service\).*without observation refs/i);
+ assert.match(combined.nextStep,/State changed at s:2:0 after verification s:1:0/);
+
+ const rechecked=reviewDelivery({
+  met:true,advanced:true,reason:'Re-verified after cleanup',missing:[],evidenceRefs:['s:3:0'],
+  criteria:[{index:0,status:'fulfilled',refs:['s:3:0']}],
+ },{...stalePacket,observations:[verifiedObs,mutatedObs,recheckedObs]},staleGoal);
+ assert.equal(rechecked.verified,true);
+ assert.equal(rechecked.nextStep,undefined);
+});
+
+test('end-to-end goal settlement holds pending_review instead of completing when action criteria are unbacked or evidence is stale [AC:rsibench-final-state-audit#AC-3]',async t=>{
+ const {BotGoalService}=await import('../dist/bots/goals/service.js');
+ const {judgeChildCompletion}=await import('../dist/bots/goals/runtime-host.js');
+ let rt;
+ t.after(()=>rt.destroy());
+ const root=createTempDir(t,'final-state-audit-e2e-');
+ rt=new RawAgentRuntime({repoRoot:root,stateDir:join(root,'state'),modelAdapter:{name:'audit-e2e',async summarizeMessages(){return '';},async runTurn(){throw Error('not running');}}});
+ const bot=rt.createBot({name:'audit-e2e'}),sid=rt.openBot(bot.id).sessionId;
+ const service=new BotGoalService(rt.store,Date.now,sid);
+
+ const g1=service.create({botId:bot.id,sessionId:sid,title:'Repair and report',objective:'Deliver report and repair all timeouts',completionCriteria:['Deliver report','Repair all timeouts']});
+ const e1=service.claim(bot.id,g1.id,{strategy:'direct'});
+ const startSeq1=rt.store.listSurfaceNodes(sid).at(-1)?.seq??0;
+ service.updateExecution(bot.id,e1.id,{sessionId:sid,messageStartSeq:startSeq1});
+ rt.store.appendMessage(sid,'assistant',[{type:'tool_call',toolCallId:'read-1',name:'read_file',input:{path:'summary.txt'}}]);
+ rt.store.appendMessage(sid,'tool',[{type:'tool_result',toolCallId:'read-1',name:'read_file',ok:true,content:'10 timed out'}]);
+ const r1=await judgeChildCompletion({
+  store:rt.store,
+  judge:async({user})=>{
+   const packet=JSON.parse(user);
+   const ref=packet.observations[0].ref;
+   return JSON.stringify({
+    met:true,advanced:true,reason:'Report delivered and timeouts repaired',missing:[],evidenceRefs:[ref],
+    criteria:[{index:0,status:'fulfilled',refs:[ref]},{index:1,status:'fulfilled',refs:[]}],
+   });
+  },
+ },service.get(bot.id,g1.id),sid,'Report delivered and timeouts repaired');
+ assert.equal(r1.kind,'candidate_completed');
+ assert.equal(r1.verified,false);
+ assert.match(r1.nextStep,/Criterion 1 \(Repair all timeouts\).*without observation refs/i);
+ const settled1=service.report(bot.id,e1.id,{...r1,owner:e1.owner,fence:e1.fence});
+ assert.equal(settled1.status,'pending_review');
+ assert.match(settled1.nextStep,/Criterion 1 \(Repair all timeouts\)/);
+
+ const g2=service.create({botId:bot.id,sessionId:sid,title:'Fix and verify app',objective:'Fix src/app.js and verify tests pass',completionCriteria:['Fix src/app.js and verify tests pass']});
+ const e2=service.claim(bot.id,g2.id,{strategy:'direct'});
+ const startSeq2=rt.store.listSurfaceNodes(sid).at(-1)?.seq??0;
+ service.updateExecution(bot.id,e2.id,{sessionId:sid,messageStartSeq:startSeq2});
+ rt.store.appendMessage(sid,'assistant',[{type:'tool_call',toolCallId:'verify-1',name:'bash',input:{command:'npm test'}}]);
+ rt.store.appendMessage(sid,'tool',[{type:'tool_result',toolCallId:'verify-1',name:'bash',ok:true,content:'12 passing'}]);
+ rt.store.appendMessage(sid,'assistant',[{type:'tool_call',toolCallId:'mutate-1',name:'edit_file',input:{path:'src/app.js',oldText:'1',newText:'2'}}]);
+ rt.store.appendMessage(sid,'tool',[{type:'tool_result',toolCallId:'mutate-1',name:'edit_file',ok:true,content:'updated src/app.js'}]);
+ let verifiedRef,mutatedRef;
+ const r2=await judgeChildCompletion({
+  store:rt.store,
+  judge:async({user})=>{
+   const packet=JSON.parse(user);
+   verifiedRef=packet.observations.find(o=>o.name==='bash').ref;
+   mutatedRef=packet.observations.find(o=>o.name==='edit_file').ref;
+   return JSON.stringify({
+    met:true,advanced:true,reason:'Tests passed',missing:[],evidenceRefs:[verifiedRef],
+    criteria:[{index:0,status:'fulfilled',refs:[verifiedRef]}],
+   });
+  },
+ },service.get(bot.id,g2.id),sid,'Fixed and verified');
+ assert.equal(r2.kind,'candidate_completed');
+ assert.equal(r2.verified,false);
+ assert.ok(r2.nextStep.includes(mutatedRef)&&r2.nextStep.includes(verifiedRef));
+ const settled2=service.report(bot.id,e2.id,{...r2,owner:e2.owner,fence:e2.fence});
+ assert.equal(settled2.status,'pending_review');
+ assert.ok(settled2.nextStep.includes(mutatedRef));
+});

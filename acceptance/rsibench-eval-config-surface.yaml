@@ -1,0 +1,16 @@
+id: rsibench-eval-config-surface
+title: 评测对比持久化配置白名单扩展与 PR 评测触发路径覆盖
+status: implemented
+notes: 'assumedApproval: standing-order-2026-10-22'
+requirement: |
+  扩展离线与成对评测脚本 compare.mjs 的持久化实验配置白名单，支持对提示变体、Bot 收尾跟进与运行时能力开关开展可控对照实验，同时确保模块导入不自动触发 CLI 执行；
+  并扩展 PR 评测工作流的路径过滤规则，覆盖自愈、轮次内核与 agent-loop 核心路径，防止关键行为回归绕过评测门禁。
+criteria:
+  - id: AC-1
+    given: 通过模块方式导入 compare.mjs 并校验实验配置中的 persisted daemonControl 键集合
+    when: 传入原有 8 项配置键、新增的 prompt_variant_settings/bot_finish_settings/runtime_capabilities、空值或未登记键
+    then: 导入模块不会自动执行命令行入口；白名单校验放行全部 11 项已登记键及 null/undefined，并对未登记键抛出明确的 unsupported persisted experiment setting 错误
+  - id: AC-2
+    given: 仓库的 PR 评测工作流配置 .github/workflows/eval-pr.yml
+    when: 检查 pull_request 路径触发规则
+    then: 触发路径覆盖 packages/core/src/self-heal/**、packages/core/src/turn/** 与 packages/agent-loop/src/**，同时保留原有 tools、bots 与 scripts/agent-eval 路径覆盖
