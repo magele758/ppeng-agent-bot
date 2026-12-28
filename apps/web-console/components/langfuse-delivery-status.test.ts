@@ -1,24 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
+import { createTsxModuleLoader } from '../test-utils/tsx-module-loader.ts';
 import { translate } from '../lib/i18n/t.ts';
 import { zh } from '../lib/i18n/messages/zh/index.ts';
 import { en } from '../lib/i18n/messages/en/index.ts';
-const require = createRequire(import.meta.url);
+const here = path.dirname(fileURLToPath(import.meta.url));
+const webRoot = path.resolve(here, '..');
 function load(messages: typeof zh | typeof en) {
-  const code = ts.transpileModule(readFileSync(new URL('./LangfuseDeliveryStatus.tsx', import.meta.url), 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX }
-  }).outputText;
-  const module = { exports: {} as { LangfuseDeliveryStatus: (props: any) => React.ReactElement | null } };
-  new Function('require', 'module', 'exports', code)((id: string) => {
-    if (id === '@/lib/i18n') return {useI18n:()=>({t:(key:string,vars:any)=>translate(messages,key,vars)})};
-    return require(id);
-  }, module, module.exports);
-  return module.exports.LangfuseDeliveryStatus;
+  const loader = createTsxModuleLoader({
+    webRoot,
+    i18n: { useI18n: () => ({ t: (key: string, vars: any) => translate(messages, key, vars) }) }
+  });
+  return loader.load(path.join(here, 'LangfuseDeliveryStatus.tsx')).LangfuseDeliveryStatus as (props: any) => React.ReactElement | null;
 }
 const snapshot={attempted:5,succeeded:1,failed:4,inFlight:0,lastSuccessAt:'2026-11-11T08:00:00Z',lastFailureAt:'2026-11-11T08:01:00Z',lastError:'HTTP 401'};
 test('Lab shows actual delivery counters, safe translated reasons and refresh [AC:langfuse-delivery-health#AC-1]',async()=>{

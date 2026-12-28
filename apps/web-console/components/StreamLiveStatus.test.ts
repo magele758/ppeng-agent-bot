@@ -1,55 +1,19 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
-import { translate } from '../lib/i18n/t.ts';
-import { zh } from '../lib/i18n/messages/zh/index.ts';
+import { createTsxModuleLoader } from '../test-utils/tsx-module-loader.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const webRoot = path.resolve(here, '..');
-const localRequire = createRequire(import.meta.url);
 const css = readFileSync(path.join(webRoot, 'legacy-vanilla/styles.css'), 'utf8');
-
-function resolveFile(request: string): string {
-  const candidates = [request, `${request}.ts`, `${request}.tsx`, path.join(request, 'index.ts')];
-  for (const candidate of candidates) {
-    if (existsSync(candidate) && !candidate.endsWith('.css')) return candidate;
-  }
-  throw new Error(`Cannot resolve ${request}`);
-}
-
-function loadFile(file: string): Record<string, unknown> {
-  const resolved = path.resolve(file);
-  const compiled = ts.transpileModule(readFileSync(resolved, 'utf8'), {
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.CommonJS,
-      jsx: ts.JsxEmit.ReactJSX,
-      esModuleInterop: true
-    }
-  }).outputText;
-  const mod = { exports: {} as Record<string, unknown> };
-  const requireFrom = (id: string) => {
-    if (id === 'react') return React;
-    if (id === 'react/jsx-runtime' || id === 'react/jsx-dev-runtime') return localRequire(id);
-    if (id === '@/lib/i18n' || id.startsWith('@/lib/i18n/')) {
-      return { useI18n: () => ({ t: (key: string, vars?: Record<string, string | number>) => translate(zh, key, vars) }) };
-    }
-    if (id.startsWith('@/')) return loadFile(resolveFile(path.join(webRoot, id.slice(2))));
-    if (id.startsWith('.')) return loadFile(resolveFile(path.resolve(path.dirname(resolved), id)));
-    return localRequire(id);
-  };
-  new Function('require', 'module', 'exports', compiled)(requireFrom, mod, mod.exports);
-  return mod.exports;
-}
+const loader = createTsxModuleLoader({ webRoot });
 
 function renderStatus(props: { segments: unknown[]; visibleCount: number; hiddenCount: number }): string {
-  const ui = loadFile(path.join(here, 'StreamLiveStatus.tsx')) as {
+  const ui = loader.load(path.join(here, 'StreamLiveStatus.tsx')) as {
     StreamLiveStatus: React.ComponentType<Record<string, unknown>>;
   };
   return renderToStaticMarkup(React.createElement(ui.StreamLiveStatus, props));

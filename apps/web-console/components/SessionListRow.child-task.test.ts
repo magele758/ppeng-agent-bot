@@ -1,17 +1,15 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
-import * as JsxRuntime from 'react/jsx-runtime';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
 import { en } from '../lib/i18n/messages/en/index.ts';
 import { zh } from '../lib/i18n/messages/zh/index.ts';
 import type { BotInfo, SessionSummary } from '../lib/types.ts';
+import { createTsxModuleLoader } from '../test-utils/tsx-module-loader.ts';
 
-const localRequire = createRequire(import.meta.url);
-const cache = new Map<string, Record<string, unknown>>();
+const here = path.dirname(fileURLToPath(import.meta.url));
 
 function ownerTemplate(play: object): string {
   const childTask = (play as { childTask?: { owner?: string } }).childTask;
@@ -31,47 +29,19 @@ function t(key: string, vars?: Record<string, string | number>): string {
   return template.replace(/\{(\w+)\}/g, (_, name: string) => String(vars?.[name] ?? `{${name}}`));
 }
 
-function resolveLocal(id: string, from: URL): URL {
-  const exact = new URL(id, from);
-  if (existsSync(exact.pathname)) return exact;
-  if (existsSync(`${exact.pathname}.ts`)) return new URL(`${exact.href}.ts`);
-  if (existsSync(`${exact.pathname}.tsx`)) return new URL(`${exact.href}.tsx`);
-  throw new Error(`Cannot resolve ${id} from ${from.pathname}`);
-}
-
-function loadFile(file: URL): Record<string, unknown> {
-  const key = file.pathname;
-  const cached = cache.get(key);
-  if (cached) return cached;
-  const source = readFileSync(file, 'utf8');
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.CommonJS,
-      jsx: ts.JsxEmit.ReactJSX,
-      esModuleInterop: true
-    }
-  }).outputText;
-  const mod = { exports: {} as Record<string, unknown> };
-  const requireComponent = (id: string) => {
-    if (id.endsWith('.css')) return {};
-    if (id === 'react') return React;
-    if (id === 'react/jsx-runtime') return JsxRuntime;
-    if (id === '@/lib/i18n') return { useI18n: () => ({ t }) };
+const loader = createTsxModuleLoader({
+  webRoot: path.resolve(here, '..'),
+  i18n: { useI18n: () => ({ t }) },
+  stub(id) {
     if (id === '@/lib/api') return { api: async () => ({}) };
     if (id === '@/lib/bot-face') return { botFaceIdleDelay: () => '0s' };
-    if (id === '@/lib/session-row') return localRequire('../lib/session-row.ts');
     if (id === './BotFace' || id.endsWith('/BotFace')) return { BotFace: () => null };
     if (id.includes('BotWorkState')) return { useBotWorkMood: () => 'idle' };
-    if (id.startsWith('.')) return loadFile(resolveLocal(id, file));
-    return localRequire(id);
-  };
-  new Function('require', 'module', 'exports', compiled)(requireComponent, mod, mod.exports);
-  cache.set(key, mod.exports);
-  return mod.exports;
-}
+    return undefined;
+  }
+});
 
-const { SessionListRow } = loadFile(new URL('./SessionListRow.tsx', import.meta.url)) as {
+const { SessionListRow } = loader.load(path.join(here, 'SessionListRow.tsx')) as {
   SessionListRow: React.ComponentType<Record<string, unknown>>;
 };
 

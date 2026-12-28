@@ -1,24 +1,16 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
-import ts from 'typescript';
+import { createTsxModuleLoader } from '../test-utils/tsx-module-loader.ts';
+import * as userPreferenceStorage from '../lib/user-preference-storage.ts';
 import { acknowledgePreferences, pendingPreferences } from '../lib/user-preference-storage.ts';
 import { SKIN_STORAGE_KEY } from '../lib/skin.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const webRoot = path.resolve(here, '..');
 const PORTAL = Symbol.for('react.portal');
-
-const jsx = {
-  target: ts.ScriptTarget.ES2022,
-  module: ts.ModuleKind.CommonJS,
-  jsx: ts.JsxEmit.ReactJSX,
-  esModuleInterop: true
-} as const;
 
 type AttrNode = {
   setAttribute(name: string, value: string): void;
@@ -199,33 +191,22 @@ const apiState: {
   request?: (path: string, init?: RequestInit) => Promise<unknown>;
 } = { values: {} };
 
-function loadTsx(filename: string, reactMod: object): Record<string, unknown> {
-  const compiled = ts.transpileModule(readFileSync(filename, 'utf8'), { compilerOptions: jsx }).outputText;
-  const mod = { exports: {} as Record<string, unknown> };
-  const req = (id: string) => resolveImport(filename, id, reactMod);
-  new Function('require', 'module', 'exports', compiled)(req, mod, mod.exports);
-  return mod.exports;
-}
-
-function resolveImport(fromFile: string, id: string, reactMod: object): unknown {
-  if (id === '@/lib/chat-width') return { applyChatWidth() {} };
-  if (id === './usePreferenceRevision') return { usePreferenceRevision: () => 0 };
-  if (id === './ui') return { SettingsGroup: 'section' };
-  if (id === 'react') return reactMod;
-  if (id === 'react/jsx-runtime' || id === 'react/jsx-dev-runtime' || id === 'react-dom') return createRequire(fromFile)(id);
-  if (id === '@/lib/api') return {
-    api: apiState.request ?? (async () => ({ scope: 'user-1', values: { ...apiState.values } }))
-  };
-  if (id === '@/lib/i18n') return { useI18n: () => ({ t: (key: string) => key, locale: 'zh', setLocale() {} }) };
-  if (id.startsWith('@/')) {
-    const base = path.join(webRoot, id.slice(2));
-    const file = ['ts', 'tsx'].map((ext) => `${base}.${ext}`).find((candidate) => {
-      try { readFileSync(candidate); return true; } catch { return false; }
-    }) ?? base;
-    if (file.endsWith('.tsx')) return loadTsx(file, reactMod);
-    return createRequire(fromFile)(file);
-  }
-  return createRequire(fromFile)(id);
+function createLoader(reactMod: object) {
+  return createTsxModuleLoader({
+    webRoot,
+    react: reactMod,
+    i18n: { useI18n: () => ({ t: (key: string) => key, locale: 'zh', setLocale() {} }) },
+    stub(id) {
+      if (id === '@/lib/chat-width') return { applyChatWidth() {} };
+      if (id === './usePreferenceRevision') return { usePreferenceRevision: () => 0 };
+      if (id === './ui') return { SettingsGroup: 'section' };
+      if (id === '@/lib/api') return {
+        api: apiState.request ?? (async () => ({ scope: 'user-1', values: { ...apiState.values } }))
+      };
+      if (id === '@/lib/user-preference-storage' || id === './user-preference-storage.ts') return userPreferenceStorage;
+      return undefined;
+    }
+  });
 }
 
 function reactHooks() {
@@ -311,7 +292,7 @@ test('偏好同步后经典深色不再被盖上毛玻璃 [AC:classic-solid-dark
     browser.win.interval?.();
   };
   try {
-    const mod = loadTsx(path.join(here, 'UserPreferenceSync.tsx'), reactHooks());
+    const mod = createLoader(reactHooks()).load(path.join(here, 'UserPreferenceSync.tsx'));
     const UserPreferenceSync = mod.UserPreferenceSync as () => null;
     hooks.begin();
     UserPreferenceSync();
@@ -371,7 +352,8 @@ test('已保存字号不会被较早的偏好轮询覆盖 [AC:console-font-size-
   };
 
   try {
-    const sync = loadTsx(path.join(here, 'UserPreferenceSync.tsx'), reactHooks());
+    const loader = createLoader(reactHooks());
+    const sync = loader.load(path.join(here, 'UserPreferenceSync.tsx'));
     hookSlot.current = syncHooks;
     syncHooks.begin();
     (sync.UserPreferenceSync as () => null)();
@@ -383,7 +365,7 @@ test('已保存字号不会被较早的偏好轮询覆盖 [AC:console-font-size-
     browser.win.interval?.();
     assert.equal(reads, 2);
 
-    const card = loadTsx(path.join(here, 'FontSizeSettingsCard.tsx'), reactHooks());
+    const card = loader.load(path.join(here, 'FontSizeSettingsCard.tsx'));
     hookSlot.current = cardHooks;
     cardHooks.begin();
     const tree = (card.FontSizeSettingsCard as () => ReactLike)();
@@ -426,7 +408,7 @@ function mountSkinToggle() {
   const browser = installBrowser();
   const hooks = createHooks();
   hookSlot.current = hooks;
-  const mod = loadTsx(path.join(here, 'SkinToggle.tsx'), reactHooks());
+  const mod = createLoader(reactHooks()).load(path.join(here, 'SkinToggle.tsx'));
   const SkinToggle = mod.SkinToggle as () => ReactLike;
   const foot = makeFake('lab-rail__foot-menu');
   const paint = () => {

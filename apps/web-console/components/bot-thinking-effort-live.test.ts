@@ -1,15 +1,12 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
 import { translate } from '../lib/i18n/t.ts';
 import { zh } from '../lib/i18n/messages/zh/index.ts';
+import { createTsxModuleLoader } from '../test-utils/tsx-module-loader.ts';
 
-const localRequire = createRequire(import.meta.url);
 const webRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const GLOBAL_PATH = '/api/thinking-effort/settings';
 
@@ -19,13 +16,6 @@ type Level = 'off' | 'low' | 'medium' | 'high';
 interface Server {
   level: Level;
   reads: number;
-}
-
-function resolveModule(fromFile: string, id: string): string | null {
-  if (!id.startsWith('.') && !id.startsWith('@/')) return null;
-  const base = id.startsWith('@/') ? path.join(webRoot, id.slice(2)) : path.resolve(path.dirname(fromFile), id);
-  const candidates = [base, `${base}.ts`, `${base}.tsx`, path.join(base, 'index.ts'), path.join(base, 'index.tsx')];
-  return candidates.find((candidate) => existsSync(candidate) && statSync(candidate).isFile()) ?? null;
 }
 
 /**
@@ -48,13 +38,11 @@ function lab(server: Server) {
     else server.reads += 1;
     return { settings: { level: server.level, updatedAt: 'now' }, effective: { level: server.level, source: 'ui' } };
   };
+  const i18n = {
+    useI18n: () => ({ t: (key: string, vars?: Record<string, string | number>) => translate(zh, key, vars) })
+  };
   const stubs: Record<string, unknown> = {
-    react,
-    'react/jsx-runtime': localRequire('react/jsx-runtime'),
     '@/lib/api': { api },
-    '@/lib/i18n': {
-      useI18n: () => ({ t: (key: string, vars?: Record<string, string | number>) => translate(zh, key, vars) })
-    },
     './ConfigGroup': {
       ConfigGroup: ({ children }: { children?: React.ReactNode }) => React.createElement('section', null, children),
       FieldLabel: ({ children }: { children?: React.ReactNode }) => React.createElement('span', null, children)
@@ -72,31 +60,18 @@ function lab(server: Server) {
       StatusLine: () => null
     }
   };
-  const cache = new Map<string, Record<string, unknown>>();
-  const requireFrom = (fromFile: string) => (id: string) => {
-    if (id in stubs) return stubs[id];
-    const resolved = resolveModule(fromFile, id);
-    assert.ok(resolved, `unexpected import ${id} from ${fromFile}`);
-    return load(resolved);
-  };
-  function load(file: string): Record<string, unknown> {
-    const hit = cache.get(file);
-    if (hit) return hit;
-    const compiled = ts.transpileModule(readFileSync(file, 'utf8'), {
-      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
-      fileName: file
-    }).outputText;
-    const mod = { exports: {} as Record<string, unknown> };
-    cache.set(file, mod.exports);
-    new Function('require', 'module', 'exports', compiled)(requireFrom(file), mod, mod.exports);
-    return mod.exports;
-  }
-  const BotSetting = load(path.join(webRoot, 'components/BotThinkingEffortSetting.tsx')).BotThinkingEffortSetting as React.FC<{
+  const loader = createTsxModuleLoader({
+    webRoot,
+    react,
+    i18n,
+    stub: (id) => (Object.hasOwn(stubs, id) ? stubs[id] : undefined)
+  });
+  const BotSetting = loader.load(path.join(webRoot, 'components/BotThinkingEffortSetting.tsx')).BotThinkingEffortSetting as React.FC<{
     botId: string;
     pinned: Level | null;
     onSave: (next: Level | null) => Promise<void>;
   }>;
-  const GlobalCard = load(path.join(webRoot, 'components/ThinkingEffortSettingsCard.tsx')).ThinkingEffortSettingsCard as React.FC;
+  const GlobalCard = loader.load(path.join(webRoot, 'components/ThinkingEffortSettingsCard.tsx')).ThinkingEffortSettingsCard as React.FC;
   return {
     state,
     botSetting: () =>

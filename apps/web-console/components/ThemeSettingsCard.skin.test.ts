@@ -1,36 +1,23 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
 import { zh } from '../lib/i18n/messages/zh/index.ts';
 import { translate } from '../lib/i18n/t.ts';
+import { createTsxModuleLoader } from '../test-utils/tsx-module-loader.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 function t(key: string): string {
   return translate(zh, key);
 }
-const nodeRequire = createRequire(import.meta.url);
-function loadCard(): React.ComponentType {
-  const filename = path.join(here, 'ThemeSettingsCard.tsx');
-  const compiled = ts.transpileModule(readFileSync(filename, 'utf8'), {
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.CommonJS,
-      jsx: ts.JsxEmit.ReactJSX,
-      esModuleInterop: true
-    }
-  }).outputText;
-  const mod = { exports: {} as { ThemeSettingsCard?: React.ComponentType } };
-  const req = (id: string) => {
-    if (id === 'react') return React;
-    if (id === 'react/jsx-runtime') return nodeRequire('react/jsx-runtime');
-    if (id === '@/lib/i18n') return { useI18n: () => ({ t }) };
+
+const loader = createTsxModuleLoader({
+  webRoot: path.resolve(here, '..'),
+  i18n: { useI18n: () => ({ t }) },
+  stub(id) {
     if (id === '@/lib/theme') return {
       THEME_CHANGED_EVENT: 'ppeng-theme-changed',
       applyThemePreference: () => {},
@@ -46,10 +33,13 @@ function loadCard(): React.ComponentType {
       SettingsGroup: ({ title, description, children }: { title: string; description: string; children: React.ReactNode }) =>
         React.createElement('section', null, React.createElement('h3', null, title), React.createElement('p', null, description), children)
     };
-    throw new Error(`unexpected import ${id}`);
-  };
-  new Function('require', 'module', 'exports', compiled)(req, mod, mod.exports);
-  const Card = mod.exports.ThemeSettingsCard;
+    return undefined;
+  }
+});
+
+function loadCard(): React.ComponentType {
+  const mod = loader.load(path.join(here, 'ThemeSettingsCard.tsx')) as { ThemeSettingsCard?: React.ComponentType };
+  const Card = mod.ThemeSettingsCard;
   if (!Card) throw new Error('ThemeSettingsCard missing');
   return Card;
 }
