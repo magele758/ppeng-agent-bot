@@ -187,9 +187,11 @@ test('lite reuses the same sessions, bots, models, theme, and language [AC:lite-
 
 test('sending clears the composer and the reply stays in the conversation [AC:lite-minimal-console#AC-4]', async ({ page }) => {
   await page.goto('/lite');
-  await page.locator('input[type="file"]').setInputFiles({ name: 'pixel.png', mimeType: 'image/png', buffer: PNG_1X1 });
-  await expect(page.getByRole('button', { name: '移除图片' })).toBeVisible();
-  await page.getByRole('button', { name: '移除图片' }).click();
+  await page.getByTestId('lite-media-file').setInputFiles({ name: 'pixel.png', mimeType: 'image/png', buffer: PNG_1X1 });
+  const preview = page.getByTestId('pending-media-strip');
+  await expect(preview.locator('.chat-image-thumb').getByAltText('pixel.png', { exact: true })).toBeVisible();
+  await preview.getByRole('button', { name: '移除预览' }).click();
+  await expect(preview).toHaveCount(0);
 
   const content = `lite reply ${Date.now()}`;
   const box = page.getByRole('textbox', { name: /输入消息/ });

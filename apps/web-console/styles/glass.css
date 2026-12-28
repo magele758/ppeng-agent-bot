@@ -224,15 +224,6 @@ html[data-theme="light"]:is([data-skin="classic"], :not([data-skin])) .chat-pane
     background: white;
   }
 
-  & .chat-composer-field {
-    order: -1;
-    flex: 0 0 100%;
-  }
-
-  & .chat-composer__attach {
-    margin-inline-end: auto;
-  }
-
   & .chat-composer:focus-within {
     border-color: #999;
   }

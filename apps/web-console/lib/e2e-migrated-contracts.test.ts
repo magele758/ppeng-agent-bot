@@ -82,13 +82,15 @@ test('经典浅色纯色分区、柔和正文、输入区无投影 [AC:chat-clea
   assert.match(surfaces, /background:\s*white/);
 });
 
-test('经典浅色用户气泡圆角、输入白底、文本框在按钮上方 [AC:chat-clean-theme#AC-2]', () => {
+test('经典浅色用户气泡圆角、输入白底、文本框与按钮同一行 [AC:chat-clean-theme#AC-2]', () => {
   const userBubble = sliceAfter(glassCss, '& .chat-turn--user .chat-bubble');
   assert.match(userBubble, /border-radius:\s*18px/);
   assert.match(userBubble, /background:\s*#f4f4f4/);
   const composer = sliceAfter(glassCss, 'html[data-theme="light"]:is([data-skin="classic"], :not([data-skin])) .chat-panel-body', 1200);
   assert.match(composer, /& \.chat-composer \{[\s\S]*background:\s*white/);
-  assert.match(composer, /& \.chat-composer-field \{\s*order:\s*-1;\s*flex:\s*0 0 100%;/);
+  // The attach button shares the input row, so no theme may push the field onto its own line.
+  assert.doesNotMatch(glassCss, /\.chat-composer-field\b/);
+  assert.match(rule(legacyCss, '.chat-composer-field'), /flex:\s*1;\s*min-width:\s*0;/);
   assert.match(rule(proseCss, '.lab-shell .chat-turn--assistant,\n.lab-shell .chat-turn--streaming'), /margin-bottom:\s*22px/);
 });
 
