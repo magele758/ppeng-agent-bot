@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /** Paired real-harness experiments. Live mode is explicit, bounded, isolated, and fail-closed. */
 import { spawn, spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync, mkdirSync, readdirSync, mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, readdirSync, mkdtempSync, rmSync, existsSync, realpathSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
@@ -17,6 +17,42 @@ import { planQuality } from './sample-plan.mjs';
 import { buildBotTurnOwnershipSuite } from './context-reliability.mjs';
 import { configuredModel } from './configured-model.mjs';
 
+export const ALLOWED_DAEMON_CONTROL_KEYS = Object.freeze([
+  'loop_settings',
+  'compact_settings',
+  'memory_settings',
+  'skill_settings',
+  'dyn_tool_settings',
+  'discovery_settings',
+  'jev_settings',
+  'tool_exposure_settings',
+  'prompt_variant_settings',
+  'bot_finish_settings',
+  'runtime_capabilities',
+]);
+
+export function assertAllowedDaemonControlKeys(daemonControl) {
+  if (daemonControl == null) return;
+  if (typeof daemonControl !== 'object' || Array.isArray(daemonControl)) throw new Error('daemonControl must be an object');
+  for (const key of Object.keys(daemonControl)) {
+    if (!ALLOWED_DAEMON_CONTROL_KEYS.includes(key)) throw new Error(`unsupported persisted experiment setting: ${key}`);
+  }
+}
+
+function safeRealpath(filePath) {
+  try { return realpathSync(filePath); }
+  catch { return filePath; }
+}
+function isDirectCli() {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  const selfPath = fileURLToPath(import.meta.url);
+  const entryPath = resolve(entry);
+  if (entryPath === selfPath) return true;
+  return safeRealpath(entryPath) === safeRealpath(selfPath);
+}
+
+if (isDirectCli()) {
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const options = {};
 for (let i = 2; i < process.argv.length; i++) {
@@ -45,10 +81,7 @@ for (const label of ['baseline', 'candidate']) {
   if (!v || typeof v !== 'object') throw new Error(`missing ${label} variant`);
   variants[label] = { ...v, repoRoot: resolve(root, options[`${label}-root`] ?? v.repoRoot ?? '.') };
   if (v.systemAppendix != null && typeof v.systemAppendix !== 'string') throw new Error('systemAppendix must be text');
-  if (v.daemonControl != null && (typeof v.daemonControl !== 'object' || Array.isArray(v.daemonControl))) throw new Error('daemonControl must be an object');
-  for (const key of Object.keys(v.daemonControl ?? {})) {
-    if (!['loop_settings', 'compact_settings', 'memory_settings', 'skill_settings', 'dyn_tool_settings', 'discovery_settings', 'jev_settings', 'tool_exposure_settings'].includes(key)) throw new Error(`unsupported persisted experiment setting: ${key}`);
-  }
+  assertAllowedDaemonControlKeys(v.daemonControl);
   if (!options.simulation && v.simulationFault) throw new Error('simulationFault is forbidden in live eval');
   for (const key of Object.keys(v)) if (!['repoRoot', 'systemAppendix', 'daemonControl', 'simulationFault'].includes(key)) throw new Error(`unknown variant option ${key}`);
 }
@@ -250,4 +283,5 @@ try {
     process.off('SIGHUP', onSighup);
     process.off('exit', onExit);
   }
+}
 }
