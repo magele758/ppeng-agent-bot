@@ -1,15 +1,14 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
 import { en } from '../../lib/i18n/messages/en/index.ts';
 import { zh } from '../../lib/i18n/messages/zh/index.ts';
 import { translate } from '../../lib/i18n/t.ts';
+import { createTsxModuleLoader } from '../../test-utils/tsx-module-loader.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const webRoot = path.resolve(here, '../..');
@@ -18,27 +17,11 @@ function t(key: string, vars?: Record<string, string | number>): string {
   return translate(zh, key, vars);
 }
 
-const jsx = {
-  target: ts.ScriptTarget.ES2022,
-  module: ts.ModuleKind.CommonJS,
-  jsx: ts.JsxEmit.ReactJSX,
-  esModuleInterop: true
-} as const;
-
-function loadTsx(filename: string): Record<string, unknown> {
-  const compiled = ts.transpileModule(readFileSync(filename, 'utf8'), { compilerOptions: jsx }).outputText;
-  const mod = { exports: {} as Record<string, unknown> };
-  const req = (id: string) => resolveImport(filename, id);
-  new Function('require', 'module', 'exports', compiled)(req, mod, mod.exports);
-  return mod.exports;
-}
-
-function resolveImport(fromFile: string, id: string): unknown {
-  if (id === 'react') return React;
-  if (id === 'react/jsx-runtime' || id === 'react/jsx-dev-runtime') return createRequire(fromFile)(id);
-  if (id.endsWith('.css')) return {};
-  if (id === '@/lib/i18n') return { useI18n: () => ({ t, locale: 'zh' }) };
-  if (id === './LabProvider') {
+const loader = createTsxModuleLoader({
+  webRoot,
+  i18n: { useI18n: () => ({ t, locale: 'zh' }) },
+  stub: (id) => {
+    if (id !== './LabProvider') return undefined;
     return {
       useLab: () => ({
         location: { section: 'settings', sub: 'general', pane: null },
@@ -47,18 +30,7 @@ function resolveImport(fromFile: string, id: string): unknown {
       })
     };
   }
-  if (id.startsWith('@/')) {
-    const base = path.join(webRoot, id.slice(2));
-    const file = existsSync(`${base}.ts`) ? `${base}.ts` : existsSync(`${base}.tsx`) ? `${base}.tsx` : base;
-    if (file.endsWith('.tsx')) return loadTsx(file);
-    return createRequire(fromFile)(file);
-  }
-  const resolved = path.resolve(path.dirname(fromFile), id);
-  const tsxFile = existsSync(`${resolved}.tsx`) ? `${resolved}.tsx` : resolved.endsWith('.tsx') ? resolved : '';
-  if (tsxFile) return loadTsx(tsxFile);
-  const tsFile = existsSync(`${resolved}.ts`) ? `${resolved}.ts` : resolved;
-  return createRequire(fromFile)(tsFile);
-}
+});
 
 /** Hub plus disconnected straight rays (or line rays) reads as a sun. A gear is a hub plus a closed curved outline. */
 function iconKind(svg: string): 'sun' | 'gear' | 'other' {
@@ -81,7 +53,7 @@ function sliceAnchor(html: string, id: string): string {
   return match[0];
 }
 
-const { Rail } = loadTsx(path.join(here, 'Rail.tsx')) as {
+const { Rail } = loader.load(path.join(here, 'Rail.tsx')) as {
   Rail: React.ComponentType<{ footer?: React.ReactNode }>;
 };
 

@@ -1,17 +1,15 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
 import { translate } from '../../lib/i18n/t.ts';
 import { zh } from '../../lib/i18n/messages/zh/index.ts';
+import { createTsxModuleLoader } from '../../test-utils/tsx-module-loader.ts';
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const localRequire = createRequire(import.meta.url);
 
 test('其余页面只用外壳的 --ui-home-*，不另起色板 [AC:console-sections-redesign#AC-4]', () => {
   const css = readFileSync(path.join(webRoot, 'components/sections/console-sections.css'), 'utf8');
@@ -46,22 +44,20 @@ test('其余页面只用外壳的 --ui-home-*，不另起色板 [AC:console-sect
 });
 
 test('审批卡有本会话始终允许，提问没有 [AC:console-sections-redesign#AC-1]', () => {
-  const source = readFileSync(path.join(webRoot, 'components/SessionAllowButton.tsx'), 'utf8');
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true }
-  }).outputText;
-  const mod = { exports: {} as Record<string, unknown> };
-  const req = (id: string) => {
-    if (id === '@/lib/i18n') return { useI18n: () => ({ t: (key: string, vars?: Record<string, string>) => translate(zh, key, vars) }) };
-    if (id === '@/lib/session-tool-grant') return {
-      isolationClass: (mode: string) => mode,
-      isolationLabel: (mode: string) => mode,
-      isolationModeOf: () => 'os'
-    };
-    return localRequire(id);
-  };
-  new Function('require', 'module', 'exports', compiled)(req, mod, mod.exports);
-  const Button = mod.exports.SessionAllowButton as (props: { approval: { id: string; toolName: string }; onAllow: (id: string) => void }) => React.ReactElement | null;
+  const loader = createTsxModuleLoader({
+    webRoot,
+    stub: (id) => {
+      if (id === '@/lib/i18n') return { useI18n: () => ({ t: (key: string, vars?: Record<string, string>) => translate(zh, key, vars) }) };
+      if (id === '@/lib/session-tool-grant') return {
+        isolationClass: (mode: string) => mode,
+        isolationLabel: (mode: string) => mode,
+        isolationModeOf: () => 'os'
+      };
+      return undefined;
+    }
+  });
+  const mod = loader.load(path.join(webRoot, 'components/SessionAllowButton.tsx'));
+  const Button = mod.SessionAllowButton as (props: { approval: { id: string; toolName: string }; onAllow: (id: string) => void }) => React.ReactElement | null;
   const allowed = renderToStaticMarkup(React.createElement(Button, { approval: { id: 'a', toolName: 'bash' }, onAllow: () => undefined }));
   const ask = renderToStaticMarkup(React.createElement(Button, { approval: { id: 'q', toolName: 'ask_user' }, onAllow: () => undefined }));
   assert.match(allowed, /本会话始终允许/);

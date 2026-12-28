@@ -1,67 +1,26 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
-import { zh } from '../../lib/i18n/messages/zh/index.ts';
-import { translate } from '../../lib/i18n/t.ts';
 import { LITE_FULL_CONSOLE_LINKS, type LiteWorkspaceController } from '../../lib/lite/types.ts';
 import type { ModelProvidersResponse, ModelRef } from '../../lib/model-providers.ts';
 import type { ApprovalItem, BotInfo, ChatMessage, SessionSummary } from '../../lib/types.ts';
+import { createTsxModuleLoader } from '../../test-utils/tsx-module-loader.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const webRoot = resolve(here, '../..');
-const nodeRequire = createRequire(import.meta.url);
-const compilerOptions = {
-  target: ts.ScriptTarget.ES2022,
-  module: ts.ModuleKind.CommonJS,
-  jsx: ts.JsxEmit.ReactJSX,
-  esModuleInterop: true,
-} as const;
-
-const i18n = {
-  useI18n: () => ({
-    locale: 'zh',
-    setLocale: () => undefined,
-    messages: zh,
-    t: (key: string, vars?: Record<string, string | number>) => translate(zh, key, vars, zh),
-  }),
-};
-
-function sourcePath(id: string, from: string) {
-  if (!id.startsWith('@/') && !id.startsWith('.')) return undefined;
-  const base = id.startsWith('@/') ? join(webRoot, id.slice(2)) : resolve(dirname(from), id);
-  return [base, `${base}.ts`, `${base}.tsx`, join(base, 'index.ts'), join(base, 'index.tsx')]
-    .find((file) => existsSync(file) && statSync(file).isFile());
-}
 
 function moduleLoader(reactModule: object = React) {
-  const cache = new Map<string, Record<string, unknown>>();
-  function load(file: string): Record<string, unknown> {
-    const cached = cache.get(file);
-    if (cached) return cached;
-    const module = { exports: {} };
-    cache.set(file, module.exports);
-    const source = readFileSync(file, 'utf8');
-    const compiled = ts.transpileModule(source, { fileName: file, compilerOptions }).outputText;
-    new Function('require', 'module', 'exports', compiled)(importFrom, module, module.exports);
-    return module.exports;
-
-    function importFrom(id: string): unknown {
-      if (id === 'react') return reactModule;
-      if (id === '@/lib/i18n') return i18n;
-      if (id === '@/components/a2ui/A2uiSurface') return { A2uiSurface: () => null };
-      if (id.endsWith('.css')) return {};
-      const local = sourcePath(id, file);
-      return local ? load(local) : nodeRequire(id);
-    }
-  }
-  return load;
+  const loader = createTsxModuleLoader({
+    webRoot,
+    react: reactModule,
+    stub: (id) => (id === '@/components/a2ui/A2uiSurface' ? { A2uiSurface: () => null } : undefined),
+  });
+  return (file: string) => loader.load(file);
 }
 
 type Effect = () => (() => void) | void;
