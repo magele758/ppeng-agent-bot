@@ -3,7 +3,7 @@ import { useEffect } from 'react';
 import { api } from '@/lib/api';
 import { createPreferenceSync } from '@/lib/user-preference-sync';
 import { createReadGate } from '@/lib/poll-timer';
-import { acknowledgePreferences, scopedLegacyPreferences, pendingPreferences, receivePreferences } from '@/lib/user-preference-storage';
+import { scopedLegacyPreferences, pendingPreferences, preferenceReadRevision, receivePreferenceSnapshot } from '@/lib/user-preference-storage';
 import { currentTheme, THEME_CHANGED_EVENT } from '@/lib/theme';
 import { paintSkinAttribute, readSkin, SKIN_CHANGED_EVENT } from '@/lib/skin';
 import { applyChatWidth } from '@/lib/chat-width';
@@ -27,6 +27,7 @@ export function UserPreferenceSync() {
   const poll = async () => {
    if (busy) return;
    busy = true;
+   const readRevision = preferenceReadRevision();
 
    try {
     let snapshot = await api('/api/user/preferences') as {scope:string;values:Record<string,string|null>};
@@ -37,8 +38,7 @@ export function UserPreferenceSync() {
     const sent = pendingPreferences();
     const values = await savePending(sync,sent,snapshot.values);
     if (stopped) return;
-    acknowledgePreferences(sent);
-    receivePreferences(values);
+    receivePreferenceSnapshot(values,sent,readRevision);
     applyAppearance();
    } catch { /* Retry pending writes and migration on reconnect. */ }
    finally { busy = false; }

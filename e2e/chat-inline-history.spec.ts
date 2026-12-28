@@ -2,8 +2,14 @@ import { test, expect } from '@playwright/test';
 import type { Page, Route } from '@playwright/test';
 const condition = '完整目标：检查所有数据，保留原始证据，确认报告可读，然后向用户展示结论。'.repeat(5);
 const settings = { maxConcurrent: 2, defaultBudgetUsd: 10, maxAttempts: 8, maxNoProgress: 3, leaseMs: 60000, preferredStrategy: 'auto' };
-async function openChat(page: Page, width: number, history?: (route: Route) => Promise<void>) {
-  await page.setViewportSize({ width, height: 844 });
+
+type ChatRouteHandler = (route: Route) => Promise<void>;
+
+async function openChat(page: Page, viewport: { width: number; height: number }, { history, artifacts }: {
+  history?: ChatRouteHandler;
+  artifacts?: ChatRouteHandler;
+} = {}) {
+  await page.setViewportSize(viewport);
   await page.route('**/api/user/preferences', route => route.fulfill({
     json: { scope: 'history-test', values: { 'lab.debugDisplay': '1', 'lab.locale': 'zh' } }
   }));
@@ -32,12 +38,14 @@ async function openChat(page: Page, width: number, history?: (route: Route) => P
       }));
       return route.fulfill({json:{session,messages,hasMore,nextCursor:hasMore ? start : null}});
     });
+    await page.route(url => url.pathname === `/api/sessions/${session.id}/artifacts`,
+      i === 0 && artifacts ? artifacts : route => route.fulfill({ json: { artifacts: [] } }));
     await page.route(url=>url.pathname===`/api/sessions/${session.id}/goal`,r=>r.fulfill({json:{goal:{goalId:'review',source:'bot',status:'active',condition,turnsUsed:1,maxTurns:8}}}));
     await page.route(url=>url.pathname===`/api/bots/${bot.id}/goals`,r=>r.fulfill({json:{goals:[{id:'review',title:'核对完整报告',status:'blocked',progress:'报告已保存',priority:0,evidence:[],budgetUsd:10,costUsd:0.01}],settings}}));
   }
   await page.goto('/#/bot');
   await expect(page.getByTestId('bot-detail-toggle')).toBeVisible();
-  if(width<=760) await page.getByTestId('mobile-sessions-toggle').click();
+  if(viewport.width<=760) await page.getByTestId('mobile-sessions-toggle').click();
   await page.locator('#sessionListMini [data-bot-id="density-a"] .list-item--session').click();
   await expect(page.locator('#playTitle')).toHaveText('Density a');
   await expect(page.locator('.goal-status-card')).toBeVisible();
@@ -46,7 +54,7 @@ async function openChat(page: Page, width: number, history?: (route: Route) => P
 
 
 test('attachment stays inline at mobile and desktop sizes [AC:chat-inline-history#AC-1]', async ({ page }) => {
-  await openChat(page, 390);
+  await openChat(page, { width: 390, height: 844 });
   for (const width of [360, 390, 760, 1280]) {
     await page.setViewportSize({ width, height: 844 });
     const composer = page.locator('.chat-composer');
@@ -69,7 +77,11 @@ test('attachment stays inline at mobile and desktop sizes [AC:chat-inline-histor
   }
 });
 
-async function openHistory(page: Page, shortTail = false) {
+async function openHistory(page: Page, { shortTail = false, viewport = { width: 390, height: 844 }, artifacts }: {
+  shortTail?: boolean;
+  viewport?: { width: number; height: number };
+  artifacts?: ChatRouteHandler;
+} = {}) {
   const feed = page.locator('#playMessages');
   const status = feed.locator('.chat-feed__older');
   const row = (seq: number) => feed.getByText(`History row ${seq}`, { exact: true });
@@ -81,18 +93,15 @@ async function openHistory(page: Page, shortTail = false) {
     await route.fulfill({json:{session:{id:'density-session-a',status:'idle',agentId:'general',metadata:{botId:'density-a',canonicalBotChat:true}},messages:Array.from({length:before-start},(_,i)=>({id:`history-${start+i}`,seq:start+i,role:'user',parts:[{type:'text',text:`History row ${start+i}`}],createdAt:new Date(1700000000000+start+i).toISOString()})),hasMore:start>1,nextCursor:start>1?start:null}});
   }
 
-  // Opening a chat ends with an unconditional jump to the latest message once the
-  // artifact list has loaded. Scrolling before that jump gets pulled back down.
-  const opened = page.waitForResponse(response =>
-    new URL(response.url()).pathname === '/api/sessions/density-session-a/artifacts');
-  await openChat(page, 390, async route => {
-    const cursor = new URL(route.request().url()).searchParams.get('beforeSeq');
-    if (cursor === null) return fulfillPage(route, 151);
-    requests.push(Number(cursor));
-    pending.push(route);
+  await openChat(page, viewport, {
+    artifacts,
+    history: async route => {
+      const cursor = new URL(route.request().url()).searchParams.get('beforeSeq');
+      if (cursor === null) return fulfillPage(route, 151);
+      requests.push(Number(cursor));
+      pending.push(route);
+    }
   });
-  await (await opened).finished();
-  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
   await expect(row(150)).toBeInViewport();
 
   async function top() {
@@ -137,6 +146,64 @@ test('scroll prepends history without a button or jumping [AC:chat-inline-histor
   expect(history.requests).toEqual([101,51]);
 });
 
+test('a delayed artifact response preserves the history reading position [AC:chat-inline-history#AC-2]', async ({ page }) => {
+  const { promise: held, resolve: release } = Promise.withResolvers<void>();
+  const artifact = { id: 'history-artifact', title: 'History artifact' };
+  await page.addInitScript(() => localStorage.setItem('lab.playRailOpen', '1'));
+  try {
+    const history = await openHistory(page, {
+      viewport: { width: 1280, height: 1050 },
+      artifacts: async route => {
+        await held;
+        await route.fulfill({ json: { artifacts: [artifact] } });
+      }
+    });
+    await page.getByRole('tab', { name: '工件' }).click();
+    await history.top();
+    await history.prepend(101);
+
+    release();
+    await expect(page.getByRole('link', { name: artifact.title })).toBeVisible();
+    await expect(history.row(101)).toBeInViewport();
+  } finally {
+    release();
+  }
+});
+
+test('a late model banner keeps the latest message visible until the reader scrolls up [AC:chat-inline-history#AC-2]', async ({ page }) => {
+  const { promise: held, resolve: release } = Promise.withResolvers<void>();
+  await page.route('**/api/model-providers', async route => {
+    await held;
+    await route.fulfill({ json: {
+      catalog: { providers: [], defaultRef: null, updatedAt: '' },
+      options: [], persisted: false,
+      effective: { source: 'heuristic', defaultRef: { providerId: 'heuristic', modelId: 'heuristic' } }
+    } });
+  });
+  try {
+    const history = await openHistory(page);
+    const banner = page.getByTestId('play-model-onboarding');
+    const bottomGap = () => history.feed.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop);
+    await expect(banner).toHaveCount(0);
+    await history.feed.hover();
+    await page.mouse.wheel(0, 600);
+    await expect.poll(bottomGap).toBeLessThanOrEqual(1);
+
+    release();
+    await expect(banner).toBeVisible();
+    await expect.poll(bottomGap).toBeLessThanOrEqual(1);
+    await expect(history.row(150)).toBeInViewport();
+
+    await history.top();
+    await history.prepend(101);
+    await banner.getByRole('button', { name: '稍后再说' }).click();
+    await expect(banner).toHaveCount(0);
+    await expect(history.row(101)).toBeInViewport();
+  } finally {
+    release();
+  }
+});
+
 test('failed history offers retry without an automatic request loop [AC:chat-inline-history#AC-3]', async ({page}) => {
   const history = await openHistory(page);
   await history.top();
@@ -155,7 +222,7 @@ test('failed history offers retry without an automatic request loop [AC:chat-inl
 });
 
 test('a short tail fills the viewport automatically [AC:chat-inline-history#AC-2]', async ({page}) => {
-  const history = await openHistory(page, true);
+  const history = await openHistory(page, { shortTail: true });
   await history.prepend(149);
   await expect(history.row(150)).toBeInViewport();
   expect(history.requests).toEqual([149]);

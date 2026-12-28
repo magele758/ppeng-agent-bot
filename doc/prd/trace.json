@@ -3099,6 +3099,8 @@
       "id": "console-font-size-preference",
       "title": "控制台字体大小偏好",
       "tests": [
+        "apps/web-console/components/classic-skin-menu.test.ts",
+        "apps/web-console/lib/e2e-migrated-contracts.test.ts",
         "e2e/readability-typography.spec.ts"
       ]
     },
@@ -3996,6 +3998,7 @@
       "id": "mac-retina-text-readability",
       "title": "Mac Retina 屏幕文字可读性优化",
       "tests": [
+        "apps/web-console/lib/e2e-migrated-contracts.test.ts",
         "e2e/readability-typography.spec.ts"
       ]
     },
@@ -5395,6 +5398,7 @@
       "title": "用户长期偏好入库与迁移",
       "tests": [
         "apps/daemon/test/user-preferences-http.test.ts",
+        "apps/web-console/components/classic-skin-menu.test.ts",
         "apps/web-console/lib/user-preferences.test.ts"
       ]
     },

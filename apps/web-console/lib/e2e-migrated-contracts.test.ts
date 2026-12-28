@@ -431,7 +431,7 @@ test('群聊与分组操作收进菜单，拖动说明不常驻占行 [AC:sideba
   assert.equal(zh.play.rowMenu.label, '{name} 的更多操作');
 });
 
-test('存储受阻时字号仍即时生效且返回保存失败，字号卡片即时同步偏好 [AC:console-font-size-preference#AC-4]', () => {
+test('存储受阻时字号仍即时生效并保留失败的偏好写入 [AC:console-font-size-preference#AC-4]', () => {
   const previousWindow = globalThis.window;
   const previousDocument = globalThis.document;
   const attrs = new Map<string, string>();
@@ -471,9 +471,6 @@ test('存储受阻时字号仍即时生效且返回保存失败，字号卡片�
     Object.defineProperty(globalThis, 'window', { configurable: true, value: previousWindow });
     Object.defineProperty(globalThis, 'document', { configurable: true, value: previousDocument });
   }
-  const card = read('components/FontSizeSettingsCard.tsx');
-  assert.match(card, /createPreferenceSync\(api\)\.save/);
-  assert.match(card, /acknowledgePreferences/);
 });
 
 test('辅助标签字号不低于 12px 且状态提示满足对比度 [AC:mac-retina-text-readability#AC-2] [AC:mac-retina-text-readability#AC-3]', () => {

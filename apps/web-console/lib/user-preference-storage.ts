@@ -1,11 +1,24 @@
 import { isUserPreferenceKey, type UserPreferences } from './user-preference-schema.ts';
 export const PREFERENCES_CHANGED = 'ppeng-user-preferences-changed';
 let pending: UserPreferences = {};
+let acknowledgementRevision = 0;
+const acknowledgedAt = new Map<string, number>();
 export function pendingPreferences(): UserPreferences { return {...pending}; }
 export function acknowledgePreferences(sent: UserPreferences): void {
  for (const [key,value] of Object.entries(sent)) {
-  if (pending[key] === value) delete pending[key];
+  if (pending[key] === value) {
+   delete pending[key];
+   acknowledgedAt.set(key, ++acknowledgementRevision);
+  }
  }
+}
+export function preferenceReadRevision(): number { return acknowledgementRevision; }
+
+export function receivePreferenceSnapshot(values: UserPreferences, sent: UserPreferences, readRevision: number): void {
+ // Successful direct saves clear pending while a poll can still hold an older snapshot.
+ const fresh = Object.entries(values).filter(([key]) => (acknowledgedAt.get(key) ?? 0) <= readRevision);
+ acknowledgePreferences(sent);
+ receivePreferences(Object.fromEntries(fresh));
 }
 export function collectLegacyPreferences(storage: Storage): UserPreferences {
  const values: UserPreferences = {};
@@ -51,6 +64,7 @@ export function scopedLegacyPreferences(storage: Storage, scope: string): UserPr
  const legacy = collectLegacyPreferences(storage);
  if (previous && previous !== scope) {
   pending = {};
+  acknowledgedAt.clear();
   for (const key of Object.keys(legacy)) storage.removeItem(key);
   storage.setItem('lab.preferenceOwner',scope);
   return {};

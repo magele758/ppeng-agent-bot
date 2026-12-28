@@ -194,7 +194,10 @@ function createHooks() {
 }
 
 const hookSlot: { current: ReturnType<typeof createHooks> | null } = { current: null };
-const apiState: { values: Record<string, string | null> } = { values: {} };
+const apiState: {
+  values: Record<string, string | null>;
+  request?: (path: string, init?: RequestInit) => Promise<unknown>;
+} = { values: {} };
 
 function loadTsx(filename: string, reactMod: object): Record<string, unknown> {
   const compiled = ts.transpileModule(readFileSync(filename, 'utf8'), { compilerOptions: jsx }).outputText;
@@ -206,9 +209,13 @@ function loadTsx(filename: string, reactMod: object): Record<string, unknown> {
 
 function resolveImport(fromFile: string, id: string, reactMod: object): unknown {
   if (id === '@/lib/chat-width') return { applyChatWidth() {} };
+  if (id === './usePreferenceRevision') return { usePreferenceRevision: () => 0 };
+  if (id === './ui') return { SettingsGroup: 'section' };
   if (id === 'react') return reactMod;
   if (id === 'react/jsx-runtime' || id === 'react/jsx-dev-runtime' || id === 'react-dom') return createRequire(fromFile)(id);
-  if (id === '@/lib/api') return { api: async () => ({ scope: 'user-1', values: { ...apiState.values } }) };
+  if (id === '@/lib/api') return {
+    api: apiState.request ?? (async () => ({ scope: 'user-1', values: { ...apiState.values } }))
+  };
   if (id === '@/lib/i18n') return { useI18n: () => ({ t: (key: string) => key, locale: 'zh', setLocale() {} }) };
   if (id.startsWith('@/')) {
     const base = path.join(webRoot, id.slice(2));
@@ -334,6 +341,83 @@ test('偏好同步后经典深色不再被盖上毛玻璃 [AC:classic-solid-dark
   } finally {
     Date.now = realNow;
     hooks.cleanup();
+    browser.restore();
+  }
+});
+
+test('已保存字号不会被较早的偏好轮询覆盖 [AC:console-font-size-preference#AC-4] [AC:user-preference-sync#AC-1]', async () => {
+  const browser = installBrowser();
+  const syncHooks = createHooks();
+  const cardHooks = createHooks();
+  const realNow = Date.now;
+  let now = realNow();
+  Date.now = () => now;
+  const delayedRead = Promise.withResolvers<unknown>();
+  const delayedSave = Promise.withResolvers<unknown>();
+  const initial = { scope: 'user-1', values: { 'lab.fontSize': '14', theme: 'light' } };
+  let reads = 0;
+  const writes: Array<{ values: Record<string, string>; initialize: boolean }> = [];
+  apiState.request = async (url, init) => {
+    assert.equal(url, '/api/user/preferences');
+    if (init?.method === 'PATCH') {
+      const body = JSON.parse(String(init.body)) as (typeof writes)[number];
+      writes.push(body);
+      return body.initialize ? initial : delayedSave.promise;
+    }
+    reads += 1;
+    if (reads === 2) return delayedRead.promise;
+    if (reads === 3) return { ...initial, values: { 'lab.fontSize': '16', theme: 'dark' } };
+    return initial;
+  };
+
+  try {
+    const sync = loadTsx(path.join(here, 'UserPreferenceSync.tsx'), reactHooks());
+    hookSlot.current = syncHooks;
+    syncHooks.begin();
+    (sync.UserPreferenceSync as () => null)();
+    syncHooks.drain();
+    await flush();
+    assert.equal(browser.root.getAttribute('data-font-size'), '14');
+
+    now += 15_000;
+    browser.win.interval?.();
+    assert.equal(reads, 2);
+
+    const card = loadTsx(path.join(here, 'FontSizeSettingsCard.tsx'), reactHooks());
+    hookSlot.current = cardHooks;
+    cardHooks.begin();
+    const tree = (card.FontSizeSettingsCard as () => ReactLike)();
+    cardHooks.drain();
+    const fontSize = findReact(tree, (element) => element.props?.id === 'font-size-choice');
+    assert.ok(fontSize?.props);
+    const change = fontSize.props.onChange as (event: { target: { value: string } }) => void;
+    change({ target: { value: '18' } });
+    assert.equal(browser.root.getAttribute('data-font-size'), '18');
+    assert.equal(pendingPreferences()['lab.fontSize'], '18');
+    await flush();
+    assert.deepEqual(writes.slice(1), [{ values: { 'lab.fontSize': '18' }, initialize: false }]);
+
+    delayedSave.resolve({ values: { 'lab.fontSize': '18', theme: 'light' } });
+    await flush();
+    assert.deepEqual(pendingPreferences(), {});
+
+    delayedRead.resolve({ ...initial, values: { 'lab.fontSize': '14', theme: 'dark' } });
+    await flush();
+    assert.equal(browser.storage.getItem('lab.fontSize'), '18');
+    assert.equal(browser.root.getAttribute('data-font-size'), '18');
+    assert.equal(browser.root.getAttribute('data-theme'), 'dark');
+
+    now += 15_000;
+    browser.win.interval?.();
+    await flush();
+    assert.equal(browser.storage.getItem('lab.fontSize'), '16');
+    assert.equal(browser.root.getAttribute('data-font-size'), '16');
+  } finally {
+    delete apiState.request;
+    acknowledgePreferences(pendingPreferences());
+    Date.now = realNow;
+    syncHooks.cleanup();
+    cardHooks.cleanup();
     browser.restore();
   }
 });
