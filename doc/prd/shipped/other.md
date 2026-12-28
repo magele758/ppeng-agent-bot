@@ -345,6 +345,14 @@ Card reads/writes only through the existing quiet-hours API. i18n zh+en.
 
 能力发现 / tool_search 的总开关要默认开启。
 
+## domain-tools-security
+领域只读工具阻止凭据外发、SSRF 重定向与 Kubernetes Secret 越权读取
+
+SRE 与 HomeIoT 领域工具默认免审批运行，模型可控的参数不能把请求重定向到任意主机、
+不能把环境中的认证凭据发往未配置服务器、也不能通过 HTTP 3xx 重定向探查内网或窃取元信息。
+k8s_get 必须保持只读边界：禁止通过参数覆盖 kubeconfig、禁止位置参数偷渡 flag 或额外资源、
+禁止读取任意拼写形式的 Kubernetes Secret。
+
 ## edition-profile-standard-lab
 精简默认版（Standard）与高级实验版（Lab）双模式分层
 

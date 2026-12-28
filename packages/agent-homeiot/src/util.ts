@@ -106,6 +106,16 @@ export interface JsonRequestOptions {
   auth?: string;
 }
 
+function redirectError(res: Response, url: string): ToolExecutionResult | undefined {
+  if (res.status >= 300 && res.status < 400) {
+    return {
+      ok: false,
+      content: `HTTP ${res.status} redirect from ${url} is not allowed.`,
+    };
+  }
+  return undefined;
+}
+
 export async function httpJson(opts: JsonRequestOptions): Promise<ToolExecutionResult> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
@@ -120,8 +130,11 @@ export async function httpJson(opts: JsonRequestOptions): Promise<ToolExecutionR
     const res = await fetch(opts.url, {
       method: 'GET',
       headers,
+      redirect: 'manual',
       signal: controller.signal,
     });
+    const redirected = redirectError(res, opts.url);
+    if (redirected) return redirected;
     const text = await res.text();
     if (!res.ok) {
       return {

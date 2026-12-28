@@ -7,8 +7,9 @@
  * - `notConfigured`: returns the standard "env not set" payload shape so an
  *   agent immediately learns which variable to set rather than seeing a
  *   network error.
- * - `bearerQuery`: GET against a configured or caller-supplied base URL,
- *   keeping the configured token away from any other server.
+ * - `bearerQuery`: GET strictly against the configured base URL; refuses any
+ *   other `base_url` override so model input cannot exfiltrate credentials or
+ *   probe arbitrary hosts.
  */
 
 import type { ToolExecutionResult } from '@ppeng/agent-core';
@@ -38,6 +39,16 @@ export interface JsonRequestOptions {
   auth?: string;
 }
 
+function redirectError(res: Response, url: string): ToolExecutionResult | undefined {
+  if (res.status >= 300 && res.status < 400) {
+    return {
+      ok: false,
+      content: `HTTP ${res.status} redirect from ${url} is not allowed.`,
+    };
+  }
+  return undefined;
+}
+
 export async function httpJson(opts: JsonRequestOptions): Promise<ToolExecutionResult> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
@@ -51,8 +62,11 @@ export async function httpJson(opts: JsonRequestOptions): Promise<ToolExecutionR
       method: opts.method ?? 'GET',
       headers,
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      redirect: 'manual',
       signal: controller.signal,
     });
+    const redirected = redirectError(res, opts.url);
+    if (redirected) return redirected;
     const text = await res.text();
     if (!res.ok) {
       return {
@@ -106,34 +120,47 @@ export interface BearerQueryOptions {
   params: Record<string, string>;
 }
 
-/**
- * GET `path` with the configured bearer token, attached only when the target is
- * the configured base URL. Any other base is queried without credentials.
- */
-export async function bearerQuery(opts: BearerQueryOptions): Promise<ToolExecutionResult> {
+function resolveConfiguredBase(
+  opts: Pick<BearerQueryOptions, 'baseUrl' | 'urlVar' | 'hint'>,
+): { ok: true; base: string } | { ok: false; result: ToolExecutionResult } {
   const configured = process.env[opts.urlVar]?.trim();
-  const override = opts.baseUrl?.trim();
-  const requested = override || configured;
-  if (!requested) return notConfigured(opts.urlVar, opts.hint);
-  const base = canonicalBase(requested);
+  if (!configured) return { ok: false, result: notConfigured(opts.urlVar, opts.hint) };
+  const base = canonicalBase(configured);
   if (!base) {
     return {
       ok: false,
-      content: `${override ? 'base_url' : opts.urlVar} must be an http(s) URL without credentials, query or fragment.`,
+      result: {
+        ok: false,
+        content: `${opts.urlVar} must be an http(s) URL without credentials, query or fragment.`,
+      },
     };
   }
+  const override = opts.baseUrl?.trim();
+  if (override && canonicalBase(override) !== base) {
+    return {
+      ok: false,
+      result: {
+        ok: false,
+        content: `base_url must match ${opts.urlVar}: requests are only sent to the configured server.`,
+      },
+    };
+  }
+  return { ok: true, base };
+}
 
-  const url = new URL(`${base}${opts.path}`);
+/**
+ * GET `path` strictly against the configured server (`opts.urlVar`).
+ * Any differing model-supplied `baseUrl` is refused before any network request
+ * so credentials cannot leak and arbitrary hosts cannot be probed.
+ */
+export async function bearerQuery(opts: BearerQueryOptions): Promise<ToolExecutionResult> {
+  const resolved = resolveConfiguredBase(opts);
+  if (!resolved.ok) return resolved.result;
+  const url = new URL(`${resolved.base}${opts.path}`);
   for (const [key, value] of Object.entries(opts.params)) url.searchParams.set(key, value);
   const token = process.env[opts.tokenVar];
-  const trusted = Boolean(configured) && base === canonicalBase(configured!);
-  const result = await httpJson({
+  return httpJson({
     url: url.toString(),
-    auth: token && trusted ? `Bearer ${token}` : undefined,
+    auth: token ? `Bearer ${token}` : undefined,
   });
-  if (result.ok || !token || trusted) return result;
-  return {
-    ...result,
-    content: `${result.content}\n(${opts.tokenVar} was not sent: base_url differs from ${opts.urlVar}.)`,
-  };
 }

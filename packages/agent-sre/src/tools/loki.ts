@@ -7,7 +7,7 @@ type LokiArgs = {
   end?: string;
   limit?: number;
   direction?: 'forward' | 'backward';
-  /** Ad-hoc server; SRE_LOKI_TOKEN is withheld unless it equals SRE_LOKI_URL. */
+  /** Must equal SRE_LOKI_URL; other servers are refused. */
   base_url?: string;
 };
 
@@ -23,7 +23,7 @@ export const lokiQueryTool: ToolContract<LokiArgs> = {
       end: { type: 'string', description: 'RFC3339 or nanosecond unix' },
       limit: { type: 'number', description: 'Default 100, max 5000' },
       direction: { type: 'string', enum: ['forward', 'backward'] },
-      base_url: { type: 'string', description: 'Query another Loki instead of SRE_LOKI_URL (SRE_LOKI_TOKEN is not sent to it)' },
+      base_url: { type: 'string', description: 'Omit it. Only the configured SRE_LOKI_URL is accepted' },
     },
     required: ['query'],
   },

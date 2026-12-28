@@ -201,6 +201,16 @@ test('active states are not delivery success [AC:delivery-mapping#DM-7]', () => 
       false,
       `Active state "${state}" must not map to delivery success`
     );
+    assert.equal(
+      evaluateSwarmDelivery(fullDeliveryInput(state, { gateInvoked: false })).success,
+      false,
+      `Active state "${state}" without an invoked quality gate must not succeed delivery`
+    );
+    assert.equal(
+      evaluateSwarmDelivery(fullDeliveryInput(state, { evidence: null })).success,
+      false,
+      `Active state "${state}" without bound evidence must not succeed delivery`
+    );
   }
 });
 

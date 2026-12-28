@@ -228,7 +228,7 @@ test('模型失败或没有合适的一句时返回空建议且不是 500 [AC:bo
     assert.equal(JSON.stringify(failed).includes('半截'), false);
     assert.equal(JSON.stringify(failed).includes('exploded'), false);
   });
-  await withRuntime(t, new HeuristicModelAdapter(), async (runtime) => {
+  await withRuntime(t, stubAdapter('。'), async (runtime) => {
     const bot = runtime.createBot({ name: '太短' });
     runtime.store.appendMessage(bot.canonicalSessionId, 'user', text('嗯'));
     runtime.store.appendMessage(bot.canonicalSessionId, 'assistant', text('。'));
@@ -328,13 +328,18 @@ test('建议是带具体事物的下一步行动，不是把助手上一句改�
 });
 
 test('对话里没有可执行的下一步时建议为空 [AC:bot-composer-next-hint#AC-10]', async (t) => {
-  await withRuntime(t, new HeuristicModelAdapter(), async (runtime) => {
+  await withRuntime(t, stubAdapter(''), async (runtime) => {
     const hello = seed(runtime, '只打招呼', '你好', '你好，有什么可以帮你');
     assert.equal((await composerHintHttpResult(runtime, { sessionId: hello })).body.hint, '');
     const ack = seed(runtime, '只应声', '好的', '好的');
     assert.equal((await composerHintHttpResult(runtime, { sessionId: ack })).body.hint, '');
     const chat = seed(runtime, '只闲聊', '今天天气不错', '是啊，阳光明媚');
     assert.equal((await composerHintHttpResult(runtime, { sessionId: chat })).body.hint, '');
+  });
+
+  await withRuntime(t, stubAdapter('继续'), async (runtime) => {
+    const sessionId = seed(runtime, '空泛继续', '你好', '你好，有什么可以帮你');
+    assert.equal((await composerHintHttpResult(runtime, { sessionId })).body.hint, '');
   });
 
   await withRuntime(t, stubAdapter('那好的呢'), async (runtime) => {

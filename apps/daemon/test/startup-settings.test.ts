@@ -159,7 +159,7 @@ function persistedRoles(stateDir: string) {
     .map(row => String(row.id)).filter(id => roles.includes(id)));
 }
 
-test('daemon initializes missing loop settings and preserves Lab settings on restart [AC:simplify-hotpath-and-cleanup#AC-7] [AC:simplify-hotpath-and-cleanup#AC-8]', async (t) => {
+test('daemon initializes missing loop settings and preserves Lab settings and domain mounts on restart [AC:simplify-hotpath-and-cleanup#AC-7] [AC:simplify-hotpath-and-cleanup#AC-8]', async (t) => {
   const stateDir = createTempDir(t, 'loop-settings-restart');
   const persisted = () => readState(stateDir, db => db.prepare("SELECT value_json, updated_at FROM daemon_control WHERE key = 'loop_settings'").get());
   let saved: ReturnType<typeof persisted>;
@@ -175,13 +175,30 @@ test('daemon initializes missing loop settings and preserves Lab settings on res
     assert.equal(custom.kernelVariant, 'ppeng');
     assert.equal(custom.assemblyPreset, 'mini');
     assert.equal(custom.inboxOverflowCap, 7);
-    assert.deepEqual((await request('runtime-capabilities')).settings.domains, []);
+
+    const initialCaps = await request('runtime-capabilities');
+    assert.deepEqual(initialCaps.settings.domains, []);
+    assert.deepEqual(initialCaps.availableDomains.map(({ id }: { id: string }) => id).sort(), domainIds);
     assert.deepEqual(persistedRoles(stateDir), []);
+
+    // Exercise live mounting through the real daemon HTTP server before response returns.
+    await request('runtime-capabilities', { domains: ['sre'] });
+    assert.deepEqual(persistedRoles(stateDir), ['sre-oncall', 'sre-postmortem']);
+    const mountedAgents = (await request('agents')).agents.map(({ id }: { id: string }) => id).filter((id: string) => roles.includes(id)).sort();
+    const mountedTools = (await request('tools')).tools.map(({ name }: { name: string }) => name).filter((name: string) => domainTools.includes(name)).sort();
+    assert.deepEqual(mountedAgents, ['sre-oncall', 'sre-postmortem']);
+    assert.deepEqual(mountedTools, ['prom_query']);
   });
   await withDaemon(stateDir, async request => {
     assert.deepEqual(persisted(), saved);
-    assert.deepEqual((await request('runtime-capabilities')).settings.domains, []);
-    assert.deepEqual(persistedRoles(stateDir), []);
+    assert.deepEqual((await request('runtime-capabilities')).settings.domains, ['sre']);
+    assert.deepEqual(persistedRoles(stateDir), ['sre-oncall', 'sre-postmortem']);
+    const restartedAgents = (await request('agents')).agents.map(({ id }: { id: string }) => id).filter((id: string) => roles.includes(id)).sort();
+    assert.deepEqual(restartedAgents, ['sre-oncall', 'sre-postmortem']);
+
+    await request('runtime-capabilities', { domains: [] });
+    const unmountedAgents = (await request('agents')).agents.map(({ id }: { id: string }) => id).filter((id: string) => roles.includes(id)).sort();
+    assert.deepEqual(unmountedAgents, []);
   });
 });
 

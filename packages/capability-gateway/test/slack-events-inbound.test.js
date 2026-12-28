@@ -206,7 +206,7 @@ test('未配置签名密钥时拒绝，未启用时 404', async () => {
   assert.equal(off.runtime.calls.ran.length, 0);
 });
 
-test('Slack 入站异步异常由网关 catch 统一返回 413/500 而不泄漏 rejected promise', async () => {
+test('Slack 入站异步异常由网关 catch 统一返回 413/500 而不泄漏 rejected promise [AC:slack-events-inbound#AC-2]', async () => {
   const { runtime, ctx } = slackCtx();
 
   const badJson = await post(ctx, undefined, {}, '{not-json');

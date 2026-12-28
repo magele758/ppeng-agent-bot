@@ -10,14 +10,14 @@ import {
   homeiotBundle,
 } from '../dist/index.js';
 
-function withFetchMock(handler) {
+function withFetchMock(handler, status = 200) {
   const original = globalThis.fetch;
   const calls = [];
   globalThis.fetch = async (input, init) => {
     const url = typeof input === 'string' ? input : input.url;
-    calls.push({ url, headers: new Headers(init?.headers ?? {}) });
+    calls.push({ url, headers: new Headers(init?.headers ?? {}), redirect: init?.redirect });
     const body = handler(url, init) ?? '[]';
-    return new Response(body, { status: 200, headers: { 'content-type': 'application/json' } });
+    return new Response(body, { status, headers: { 'content-type': 'application/json' } });
   };
   return { calls, restore: () => { globalThis.fetch = original; } };
 }
@@ -175,7 +175,7 @@ const HA_CALLS = [
 ];
 
 for (const { tool, args, path } of HA_CALLS) {
-  test(`${tool.name}: refuses a base_url other than HOME_ASSISTANT_URL`, async () => {
+  test(`${tool.name}: refuses a base_url other than HOME_ASSISTANT_URL [AC:domain-tools-security#AC-3]`, async () => {
     const mock = withFetchMock(() => '[]');
     const env = {
       HOME_ASSISTANT_MOCK: undefined,
@@ -238,7 +238,7 @@ for (const { tool, args, path } of HA_CALLS) {
   });
 }
 
-test('ha_list_entities: rejects a malformed HOME_ASSISTANT_URL without echoing it', async () => {
+test('ha_list_entities: rejects a malformed HOME_ASSISTANT_URL and refuses redirects [AC:domain-tools-security#AC-3]', async () => {
   await withEnv(
     {
       HOME_ASSISTANT_MOCK: undefined,
@@ -252,6 +252,24 @@ test('ha_list_entities: rejects a malformed HOME_ASSISTANT_URL without echoing i
       assert.doesNotMatch(r.content, /hunter2/);
     },
   );
+  const redirectMock = withFetchMock(() => '', 302);
+  try {
+    await withEnv(
+      {
+        HOME_ASSISTANT_MOCK: undefined,
+        HOME_ASSISTANT_URL: 'http://ha.test:8123',
+        HOME_ASSISTANT_TOKEN: 'secret-token',
+      },
+      async () => {
+        const r = await haListEntitiesTool.execute(ctx, {});
+        assert.equal(r.ok, false);
+        assert.match(r.content, /redirect .* not allowed/i);
+      },
+    );
+    assert.equal(redirectMock.calls[0].redirect, 'manual');
+  } finally {
+    redirectMock.restore();
+  }
 });
 
 test('tools are approvalMode never (read-only MVP)', () => {

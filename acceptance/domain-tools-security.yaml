@@ -1,0 +1,27 @@
+id: domain-tools-security
+title: 领域只读工具阻止凭据外发、SSRF 重定向与 Kubernetes Secret 越权读取
+status: implemented
+requirement: |
+  SRE 与 HomeIoT 领域工具默认免审批运行，模型可控的参数不能把请求重定向到任意主机、
+  不能把环境中的认证凭据发往未配置服务器、也不能通过 HTTP 3xx 重定向探查内网或窃取元信息。
+  k8s_get 必须保持只读边界：禁止通过参数覆盖 kubeconfig、禁止位置参数偷渡 flag 或额外资源、
+  禁止读取任意拼写形式的 Kubernetes Secret。
+notes: |
+  assumedApproval: standing-order-2026-10-22（PR B 安全加固按常驻验收优先指令直接落盘并随回归单测验证）
+criteria:
+  - id: AC-1
+    given: 已配置 SRE_PROM_URL 或 SRE_LOKI_URL（及可选 Bearer token）
+    when: prom_query 或 loki_query 收到与环境地址不一致或格式非法的 base_url，或上游返回 HTTP 3xx 重定向
+    then: 工具在发起非预期网络请求或跟随重定向前拒绝执行，不向其他主机发送请求且不泄露 token
+  - id: AC-2
+    given: 已配置 SRE_PAGERDUTY_TOKEN
+    when: pagerduty_list 收到非 PagerDuty 官方服务区（US/EU）的 base_url 或收到 HTTP 3xx 重定向
+    then: 请求被拒绝，不向外域发送 Token 认证头且不跟随重定向
+  - id: AC-3
+    given: 已配置 HOME_ASSISTANT_URL 与 HOME_ASSISTANT_TOKEN
+    when: ha_list_entities 或 ha_get_state 收到与 HOME_ASSISTANT_URL 不一致的 base_url 或收到 HTTP 3xx 重定向
+    then: 请求被拒绝，不向其他主机发送认证头且不跟随重定向
+  - id: AC-4
+    given: SRE Agent 调用 k8s_get 执行只读诊断
+    when: 参数试图传入 kubeconfig、通过 resource/name/namespace/flags 偷渡非法 flag 或额外位置参数、使用允许范围外的 output、或读取任意拼写的 Secret 资源
+    then: 工具在启动 kubectl 子进程前拒绝执行，同时保持合法只读查询正常工作

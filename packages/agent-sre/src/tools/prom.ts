@@ -7,7 +7,7 @@ type PromArgs = {
   start?: string;
   end?: string;
   step?: string;
-  /** Ad-hoc server; SRE_PROM_TOKEN is withheld unless it equals SRE_PROM_URL. */
+  /** Must equal SRE_PROM_URL; other servers are refused. */
   base_url?: string;
 };
 
@@ -22,7 +22,7 @@ export const promQueryTool: ToolContract<PromArgs> = {
       start: { type: 'string', description: 'RFC3339 or unix timestamp (range query only)' },
       end: { type: 'string', description: 'RFC3339 or unix timestamp (range query only)' },
       step: { type: 'string', description: 'Step (e.g. "30s", "1m"); range query only' },
-      base_url: { type: 'string', description: 'Query another Prometheus instead of SRE_PROM_URL (SRE_PROM_TOKEN is not sent to it)' },
+      base_url: { type: 'string', description: 'Omit it. Only the configured SRE_PROM_URL is accepted' },
     },
     required: ['query'],
   },
