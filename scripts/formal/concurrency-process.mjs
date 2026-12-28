@@ -1,14 +1,27 @@
 /** IPC supervisor; synchronous observation cuts pause only scheduling, never alter decisions/state. */
 import {spawn} from 'node:child_process';
-import{writeFileSync}from'node:fs';
+import{mkdirSync,writeFileSync}from'node:fs';
 import{join,dirname}from'node:path';
 import{fileURLToPath}from'node:url';
 import{sanitizeScriptEnv}from'../spawn-utils.mjs';
+import{cachePath,instrumentedFiles,loadTypeScript,transpileConcurrencyModule}from'./concurrency-loader.mjs';
 const ROOT=join(dirname(fileURLToPath(import.meta.url)),'../..');
 const live=new Set();
 process.on('SIGTERM',()=>{for(const p of live)p.kill('SIGKILL');process.exit(2);});
-export async function service(config,{mutation,childExecutable=process.execPath}={}){
+
+export async function prepareConcurrencyCache(cacheDir, mutation) {
+  const ts = await loadTypeScript();
+  for (const file of instrumentedFiles(mutation)) {
+    const output = cachePath(cacheDir, file);
+    const source = transpileConcurrencyModule(ts, { root: ROOT, mutation }, file);
+    mkdirSync(dirname(output), { recursive: true });
+    writeFileSync(output, source);
+  }
+}
+
+export async function service(config,{mutation,cacheDir,childExecutable=process.execPath}={}){
   const args=['--import',join(ROOT,'scripts/formal/concurrency-register.mjs'),join(ROOT,'scripts/formal/concurrency-child.mjs'),JSON.stringify(config)];if(mutation)args.push('--mutation',mutation);
+  if (cacheDir) args.push('--cache-dir', cacheDir);
   const p=spawn(childExecutable,args,{cwd:ROOT,env:sanitizeScriptEnv({PATH:process.env.PATH,SystemRoot:process.env.SystemRoot,TEMP:process.env.TEMP,TMP:process.env.TMP}),stdio:['ignore','ignore','pipe','ipc']});live.add(p);
   let seq=0,stderr='',exited=false,readyResolve,readyReject;const pending=new Map(),observations=[],waiters=[];
   const ready=new Promise((resolve,reject)=>{readyResolve=resolve;readyReject=reject;});

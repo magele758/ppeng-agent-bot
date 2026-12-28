@@ -7,6 +7,30 @@ import { pathToFileURL } from 'node:url';
 const lib = () => import('../formal/concurrency-verifier.mjs');
 let current;
 const report = async () => current ??= (await lib()).verifyConcurrencyRuntime();
+const consistencyCases = new Set([
+  'claim-A-chat', 'claim-B-task', 'contend-model-chat', 'handoff-end-A-task', 'handoff-crash-B-chat',
+  'independent-chat', 'stale-model-chat', 'stale-tool-task', 'stale-partial-tools-chat', 'release-race-chat',
+  'approval-final-foreign-chat', 'approval-final-foreign-task', 'approval-resume-approved-chat',
+  'approval-resume-mixed-task', 'approval-resume-rejected-chat', 'cancel-first-chat', 'decision-first-task',
+  'resume-first-chat',
+]);
+
+async function checkConsistency(ids, selected) {
+  const r = await report();
+  assert.equal(r.completed, true, JSON.stringify(r));
+  const actual = r.scenarios
+    .filter(s => consistencyCases.has(s.name) && selected.some(name => s.name.startsWith(name)))
+    .flatMap(s => s.checks.filter(c => ids.includes(c.criterion)).map(c => ({ scenario: s.name, ...c })));
+  assert.ok(actual.length);
+  assert.deepEqual(actual.filter(c => !c.ok), []);
+}
+
+test('exclusive admission and legal handoff keep unrelated work usable [AC:session-multiprocess-state-consistency#AC-1]',()=>checkConsistency(['AC-1','AC-2','AC-4','AC-11'],['claim','contend','handoff','independent']));
+test('stale model/tool completion and read-before-release cannot mutate successor [AC:session-multiprocess-state-consistency#AC-2]',()=>checkConsistency(['AC-3','AC-5','AC-10'],['stale','release-race']));
+test('concurrent foreign final decisions persist and continue atomically once [AC:session-multiprocess-state-consistency#AC-3]',()=>checkConsistency(['AC-6','AC-8'],['approval-final-foreign']));
+test('concurrent approval resume executes only unfinished permitted work once [AC:session-multiprocess-state-consistency#AC-4]',()=>checkConsistency(['AC-8','AC-10'],['approval-resume']));
+test('cancellation fences pending/final-decided/resuming approvals [AC:session-multiprocess-state-consistency#AC-5]',()=>checkConsistency(['AC-9'],['cancel-first','decision-first','resume-first']));
+
 async function criterion(id) {
   const r = await report();
   assert.equal(r.completed, true, JSON.stringify(r));

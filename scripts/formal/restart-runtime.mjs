@@ -42,6 +42,43 @@ const parts=s=>s.messages.flatMap(m=>m.parts);
 function paired(ps) { const pending=new Map();for(const p of ps){if(p.type==='tool_call'){if(pending.has(p.toolCallId))return false;pending.set(p.toolCallId,0);}if(p.type==='tool_result'){if(!pending.has(p.toolCallId)||pending.get(p.toolCallId)>0)return false;pending.set(p.toolCallId,1);}}return [...pending.values()].every(n=>n===1); }
 const toolWork=s=>s.ledger.filter(e=>e.kind==='tool').map(e=>e.id);
 const isInterrupted=s=>!['running','waiting_approval'].includes(s.status)&&!s.interrupt&&(['aborted','unknown','interrupted'].includes(s.outcome?.kind)||(s.outcome?.kind==='failed'&&/interrupt|restart|unknown/.test(s.outcome?.reason??'')));
+async function verifyPostBootQuiet(phase, after, check, get) {
+  if (!['model', 'tool', 'partial-tools', 'retry'].includes(phase)) return after;
+  const criterion = phase === 'retry' ? 'AC-2' : 'AC-1';
+  check(criterion,'lost execution has a truthful settled outcome',isInterrupted(after),'interrupted/unknown, not running or successful',norm(after));
+  if (phase === 'retry') await pause(2050);
+  const quiet = await get('post-boot quiet check');
+  const work = quiet.ledger.filter(e=>e.generation===2);
+  check(criterion,'no automatic old model/tool work after boot',work.length===0,0,work);
+  return quiet;
+}
+
+async function verifyRecoveredApproval(c, before, after, check, attempt) {
+  if (c.phase.startsWith('approval')) {
+    check('AC-3','durable approval identities, contents and decisions preserved',JSON.stringify(before.approvals)===JSON.stringify(after.approvals),before.approvals.map(a=>({tool:a.tool,status:a.status})),after.approvals.map(a=>({tool:a.tool,status:a.status})));
+    if(after.approvals.some(a=>a.status==='pending'))check('AC-3','still waiting without executing',after.status==='waiting_approval'&&after.outcome?.kind==='waiting_approval'&&after.interrupt&&toolWork(after).length===0,'waiting with no tools',norm(after));
+    if(c.action.startsWith('partial'))check('AC-4','partial decision remains saved and waiting',JSON.stringify(before.approvals)===JSON.stringify(after.approvals)&&after.status==='waiting_approval'&&after.outcome?.kind==='waiting_approval','first decision retained; waiting',norm(after));
+  }
+  if (!['one','resume','settled','mixed','rejected'].includes(c.action)) return after;
+
+  const decisions=after.approvals.map((a,i)=>[i,c.action==='rejected'||(c.action==='mixed'&&i===1)?'rejected':'approved']);
+  await attempt('decide',decisions,'AC-5','remaining decisions recorded');after=await attempt('resume',undefined,'AC-5','resume approved persisted wave');
+  const expected=decisions.filter(([,d])=>d==='approved').map(([i])=>i===0?'a':'b');
+  check('AC-5','only permitted unfinished operations execute once',JSON.stringify(toolWork(after))===JSON.stringify(expected),expected,toolWork(after));
+  const rejected=parts(after).filter(p=>p.type==='tool_result'&&!p.ok&&/reject/i.test(p.content)).length;
+  check('AC-5','rejections recorded and wait cleared',!after.interrupt&&!['running','waiting_approval'].includes(after.status)&&rejected===decisions.filter(([,d])=>d==='rejected').length,'settled, rejection results',norm(after));
+  const work=toolWork(after);await attempt('decide',decisions,'AC-5','repeat decisions');after=await attempt('resume',undefined,'AC-5','repeat decision and resume');
+  check('AC-5','repeat requests do not replay saved tools or recreate approvals',JSON.stringify(work)===JSON.stringify(toolWork(after))&&after.approvals.length===before.approvals.length&&paired(parts(after)),work,toolWork(after));
+  return after;
+}
+
+function verifyRecoveredToolResults(after, check) {
+  const results=parts(after).filter(p=>p.type==='tool_result');
+  check('AC-9','saved result retained; unconfirmed tool is not fabricated success or replayed',results.filter(p=>p.toolCallId==='a'&&p.ok&&p.content==='result-a').length===1&&!results.some(p=>p.toolCallId==='b'&&p.ok)&&toolWork(after).join(',')==='a,b','a once, b not successful or repeated',norm(after));
+  const views=after.ledger.filter(e=>e.generation===2&&e.kind==='model');
+  check('AC-9','model view is paired and unconfirmed work represented as interrupted',views.length===1&&paired(views[0].parts.map(p=>({...p,toolCallId:p.id})))&&views[0].parts.some(p=>p.type==='tool_result'&&p.id==='b'&&!p.ok&&/interrupt|unknown|cancel/i.test(p.content)),'paired model view with non-success b',views);
+}
+
 async function runCase(c,mutation,childExecutable){
   const dir=mkdtempSync(join(tmpdir(),'restart-runtime-'));mkdirSync(join(dir,'repo'));
   const row={name:c.name,mode:c.mode,termination:c.termination,status:'incomplete',events:[],snapshots:[],processes:[],checks:[]};let child,oldPid,sid,generation=0;
@@ -61,26 +98,8 @@ async function runCase(c,mutation,childExecutable){
     if(c.action==='settled')before=snap('all decisions persisted before execution',await child.rpc('decide',[[0,'approved'],[1,'approved']]));
     if(c.phase==='partial-tools')check('AC-9','precondition: one saved result and one observed effect without result',parts(before).some(p=>p.type==='tool_result'&&p.toolCallId==='a'&&p.ok)&&!parts(before).some(p=>p.type==='tool_result'&&p.toolCallId==='b')&&toolWork(before).join(',')==='a,b','saved a; unconfirmed b',norm(before));
     await stop(c.termination);await boot();let after=await get('new process read persisted state');
-    if(['model','tool','partial-tools','retry'].includes(c.phase)){
-      check(c.phase==='retry'?'AC-2':'AC-1','lost execution has a truthful settled outcome',isInterrupted(after),'interrupted/unknown, not running or successful',norm(after));
-      await pause(2050);const quiet=await get('old retry deadline passed');
-      check(c.phase==='retry'?'AC-2':'AC-1','no automatic old model/tool work after boot',quiet.ledger.filter(e=>e.generation===2).length===0,0,quiet.ledger.filter(e=>e.generation===2));after=quiet;
-    }
-    if(approval){
-      check('AC-3','durable approval identities, contents and decisions preserved',JSON.stringify(before.approvals)===JSON.stringify(after.approvals),before.approvals.map(a=>({tool:a.tool,status:a.status})),after.approvals.map(a=>({tool:a.tool,status:a.status})));
-      if(after.approvals.some(a=>a.status==='pending'))check('AC-3','still waiting without executing',after.status==='waiting_approval'&&after.outcome?.kind==='waiting_approval'&&after.interrupt&&toolWork(after).length===0,'waiting with no tools',norm(after));
-      if(c.action.startsWith('partial'))check('AC-4','partial decision remains saved and waiting',JSON.stringify(before.approvals)===JSON.stringify(after.approvals)&&after.status==='waiting_approval'&&after.outcome?.kind==='waiting_approval','first decision retained; waiting',norm(after));
-    }
-    if(['one','resume','settled','mixed','rejected'].includes(c.action)){
-      const decisions=after.approvals.map((a,i)=>[i,c.action==='rejected'||(c.action==='mixed'&&i===1)?'rejected':'approved']);
-      await attempt('decide',decisions,'AC-5','remaining decisions recorded');after=await attempt('resume',undefined,'AC-5','resume approved persisted wave');
-      const expected=decisions.filter(([,d])=>d==='approved').map(([i])=>i===0?'a':'b');
-      check('AC-5','only permitted unfinished operations execute once',JSON.stringify(toolWork(after))===JSON.stringify(expected),expected,toolWork(after));
-      const rejected=parts(after).filter(p=>p.type==='tool_result'&&!p.ok&&/reject/i.test(p.content)).length;
-      check('AC-5','rejections recorded and wait cleared',!after.interrupt&&!['running','waiting_approval'].includes(after.status)&&rejected===decisions.filter(([,d])=>d==='rejected').length,'settled, rejection results',norm(after));
-      const work=toolWork(after);await attempt('decide',decisions,'AC-5','repeat decisions');after=await attempt('resume',undefined,'AC-5','repeat decision and resume');
-      check('AC-5','repeat requests do not replay saved tools or recreate approvals',JSON.stringify(work)===JSON.stringify(toolWork(after))&&after.approvals.length===before.approvals.length&&paired(parts(after)),work,toolWork(after));
-    }
+    after = await verifyPostBootQuiet(c.phase, after, check, get);
+    after = await verifyRecoveredApproval(c, before, after, check, attempt);
     if(['cancel','partial-cancel'].includes(c.action)){
       const cancelled=await attempt('cancel',undefined,'AC-6','cancel recovered approval');const done=await attempt('decide',cancelled.approvals.map((_,i)=>[i,'approved']),'AC-6','late old approval decision');
       check('AC-6','cancellation cleans pending approval and fences late decisions',done.outcome?.kind==='aborted'&&!done.interrupt&&!done.approvals.some(a=>a.status==='pending')&&toolWork(done).length===0,'aborted, no pending or execution',norm(done));
@@ -88,16 +107,11 @@ async function runCase(c,mutation,childExecutable){
       check('AC-6','cancelled approval stays cancelled on another boot',JSON.stringify(norm(done))===JSON.stringify(norm(after)),'same cancelled snapshot',norm(after));
       const oldWork=toolWork(after);after=await attempt('fresh',undefined,'AC-7','fresh run after old approval cancellation');check('AC-7','cancelled old approval does not drive new run',!['running','waiting_approval'].includes(after.status)&&!after.interrupt&&JSON.stringify(toolWork(after))===JSON.stringify(oldWork),'fresh completion without old tools',norm(after));
     }
-    if(c.action==='fresh'||c.action==='inspect-tools'){
+    if(['fresh','inspect-tools'].includes(c.action)){
       const oldTools=toolWork(after);after=await attempt('fresh',undefined,'AC-7','fresh explicit run');
       check('AC-7','fresh run ends separately without old work replay',after.status===(c.mode==='task'?'completed':'idle')&&!after.interrupt&&JSON.stringify(toolWork(after))===JSON.stringify(oldTools)&&after.ledger.filter(e=>e.generation===2&&e.kind==='model').length===1,'fresh completion, one new request, no tool replay',norm(after));
     }
-    if(c.phase==='partial-tools'){
-      const results=parts(after).filter(p=>p.type==='tool_result');
-      check('AC-9','saved result retained; unconfirmed tool is not fabricated success or replayed',results.filter(p=>p.toolCallId==='a'&&p.ok&&p.content==='result-a').length===1&&!results.some(p=>p.toolCallId==='b'&&p.ok)&&toolWork(after).join(',')==='a,b','a once, b not successful or repeated',norm(after));
-      const views=after.ledger.filter(e=>e.generation===2&&e.kind==='model');
-      check('AC-9','model view is paired and unconfirmed work represented as interrupted',views.length===1&&paired(views[0].parts.map(p=>({...p,toolCallId:p.id})))&&views[0].parts.some(p=>p.type==='tool_result'&&p.id==='b'&&!p.ok&&/interrupt|unknown|cancel/i.test(p.content)),'paired model view with non-success b',views);
-    }
+    if(c.phase==='partial-tools')verifyRecoveredToolResults(after,check);
     if(c.action==='terminal')check('AC-8','terminal state and persisted data unchanged on boot',JSON.stringify(norm(before))===JSON.stringify(norm(after)),'unchanged',norm(after));
     if(!['cancel','partial-cancel'].includes(c.action)){
       const previous=after;await stop('SIGTERM');await boot();after=await get('repeat startup recovery');
