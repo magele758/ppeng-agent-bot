@@ -87,11 +87,9 @@ pending → running_tests ⇄ fixing
 
 ### 合并、构建与重启的实际条件
 
-调度器在合并前不会对 worktree 执行 `git add` / `git commit`。`gitMergeBranch` 合入的是 worktree 分支当前 HEAD；未提交到该分支的文件不会进入主仓。
+`advanceMerging` 在合并前先通过 `gitCommitWorktree` 将 worktree 中的未提交修复自动提交到当前分支，并在合并后校验主仓 `HEAD` 确有推进（且相对基线存在新提交）；若无任何实际变更，禁止静默标为 `completed`，改为 `blocked`。
 
-合并没有「相对 main 必须超前」或「diff 非空」的门禁。`autoMerge` 只检查 git worktree 与命名分支；`directory-copy` 工作区会 `blocked`。
-
-预编译 `buildSelfHealWorkspace` 发生在 worktree 内、白名单测试之前：`runSelfHealNpmTest` 在脚本不是 `build` / `ci` 时先跑 `scripts/build-workspace.mjs`。`advanceMerging` 在主仓合并成功后不会再构建主仓。
+`gitWorktreeClean` 基于 `spawnCapture` 的原始 `rawStdout`（与占位展示文本分离）判定主仓是否干净。预编译 `buildSelfHealWorkspace` 发生在 worktree 内、白名单测试之前；主仓合并成功后、`restart_pending` 之前还会执行 `rebuildMergedRepo`（默认调用 `runSelfHealBuild` 跑 `scripts/build-workspace.mjs`），构建失败则 `blocked` 不触发重启。
 
 合并失败时：仅当本次因 `RAW_AGENT_SELF_HEAL_AUTO_STASH_MAIN` 成功 stash 过主仓，才会 `git merge --abort` 再 `git stash pop`。主仓当时没有自动 stash 时，代码不调用 `gitMergeAbort`。合并成功但 stash pop 失败则 `blocked`。
 
@@ -102,7 +100,7 @@ pending → running_tests ⇄ fixing
 ## 关键约束
 
 1. **白名单测试脚本**：不是随便跑什么——通过 `SelfHealPolicy.preset`（unit/regression/e2e/ci/build）映射到具体 npm script，防止 agent 被诱导跑恶意命令
-2. **supervisor 协作**：`scripts/supervisor.mjs`（`pnpm run start:supervised`）拉起 daemon 子进程后，先 `waitForHealth` 等到 `GET /api/health` 返回 ok，再轮询 `GET /api/daemon/restart-request`。发现请求后先 `POST /api/daemon/restart-request/ack`，再对旧进程发 SIGTERM，宽限后仍存活则 SIGKILL，然后进入下一轮拉起。ACK 处理 `acknowledgeDaemonRestart` 会删除 `restart_request`，并把对应 `restart_pending` 的 run 标为 `completed`
+2. **supervisor 协作**：`scripts/supervisor.mjs`（`pnpm run start:supervised`）在配置 `RAW_AGENT_AUTH_TOKEN` 时自动携带 `Authorization: Bearer <token>` 请求头；拉起 daemon 子进程并经 `waitForHealth` 确认健康后轮询 `GET /api/daemon/restart-request`。发现请求后先优雅重启旧进程并拉起新进程，**待新进程通过 `waitForHealth` 后**再调用 `POST /api/daemon/restart-request/ack`（`acknowledgeDaemonRestart` 删除 `restart_request` 并将 `restart_pending` 标为 `completed`）；若新进程未健康则告警且不 ACK
 3. **stash workflow**：`scripts/self-heal-flow.sh` 一键 stash → 自愈 → stash pop，不中断开发者的手头工作。这是 flow 脚本的主仓隔离，合并时主仓是否自动 stash 另由 `RAW_AGENT_SELF_HEAL_AUTO_STASH_MAIN` 决定
 
 ---

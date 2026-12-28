@@ -78,8 +78,8 @@ bash tool.execute
   └─ sandbox.exec(command, { cwd, timeout })
        ├─ env 清洗 (native+)
        ├─ spawn child_process
-       ├─ 超时 → 终止进程树；结果仍用 code / signal（无 timedOut）
-       └─ 收集 stdout + stderr（sandbox 本身不截断）
+       ├─ 超时 → 终止进程树；设置 `SandboxExecResult.timedOut = true` 并保留 `code / signal`
+       └─ 收集 stdout + stderr（sandbox 本身不截断；失败时 `shellExecution` 前置 `[tool_status=failed ...]` 头并保留尾部 `[exit_code=...; signal=...]`）
 
 → redactToolContent (密钥替换，先于归档与截断)
 → archiveToolResult (maybeArchiveToolResult；若改写内容则跳过截断)
