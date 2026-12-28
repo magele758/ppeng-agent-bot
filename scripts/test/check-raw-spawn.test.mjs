@@ -163,3 +163,8 @@ test('current production tree has no raw child_process spawn [AC:shared-test-sup
   assert.equal(result.status, 0, result.stderr || result.stdout);
   assert.match(result.stdout, /no raw child_process calls/);
 });
+
+test('quick gate runs the raw spawn check on every pull request', () => {
+  const source = readFileSync(join(REPO_ROOT, 'scripts/ci/quick-gate.mjs'), 'utf8');
+  assert.match(source, /^\s*run\(\['scripts\/ci\/check-raw-spawn\.mjs'\]\);$/m);
+});
