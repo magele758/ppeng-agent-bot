@@ -1,4 +1,4 @@
-import { expect, test, type Page, type APIRequestContext } from '@playwright/test';
+import { expect, test, type Locator, type Page, type APIRequestContext } from '@playwright/test';
 
 const SHARED_TEXT = '前一段谈到缓存。再看 KV cache：如何复用缓存？';
 
@@ -64,6 +64,31 @@ test.afterAll(async () => {
   await sharedApi?.dispose();
 });
 
+async function readingPosition(feed: Locator) {
+  return feed.evaluate((element) => {
+    const viewport = element.getBoundingClientRect();
+    const row = [...element.querySelectorAll<HTMLElement>('[data-feed-key]')].find((item) => {
+      const box = item.getBoundingClientRect();
+      return box.bottom > viewport.top + 1 && box.top < viewport.bottom;
+    });
+    return {
+      key: row?.dataset.feedKey,
+      offset: row ? row.getBoundingClientRect().top - viewport.top : null,
+      top: element.scrollTop
+    };
+  });
+}
+
+async function expectReadingPosition(feed: Locator, saved: Awaited<ReturnType<typeof readingPosition>>) {
+  await expect.poll(async () => (await readingPosition(feed)).key).toBe(saved.key);
+  await expect.poll(async () => Math.abs((await readingPosition(feed)).top - saved.top)).toBeLessThan(5);
+  await expect.poll(async () => {
+    const current = await readingPosition(feed);
+    if (current.key !== saved.key || current.offset == null || saved.offset == null) return Infinity;
+    return Math.abs(current.offset - saved.offset);
+  }).toBeLessThan(5);
+}
+
 async function revisit(page: Page, request: APIRequestContext, mobile: boolean) {
   const title = 'Sidechat ' + crypto.randomUUID();
   const created = await request.post('/api/sessions', { data: { title, agentId: 'general', mode: 'chat' } });
@@ -103,9 +128,9 @@ async function revisit(page: Page, request: APIRequestContext, mobile: boolean) 
     await expect(rail.locator('.sc-messages article[data-role="assistant"]')).toBeVisible();
     await expect(page.locator('[data-sidechat-ids]').first()).toBeVisible();
     await question.fill('未发送的侧聊草稿');
-    const position = await page.locator('#playMessages').evaluate(
-      (feed) => new Promise<number>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(feed.scrollTop))))
-    );
+    const feed = page.locator('#playMessages');
+    const position = await readingPosition(feed);
+    expect(position.key).toBeTruthy();
     await rail.getByRole('button', { name: /相同摘录/ }).click();
     await rail.getByRole('button', { name: /上一次学习时的问题/ }).first().click();
     await expect(page).toHaveURL(/#\/chat/);
@@ -115,12 +140,11 @@ async function revisit(page: Page, request: APIRequestContext, mobile: boolean) 
     await page.getByTestId('sidechat-return').click();
     await expect(page).toHaveURL(/#\/chat/);
     await expect(page.locator('#playInput')).toHaveValue('我的主对话草稿');
+    await expectReadingPosition(feed, position);
     if (mobile) await page.locator('[data-sidechat-ids]').first().click();
     await expect(rail).toContainText('本次阅读的问题');
     await expect(question).toHaveValue('未发送的侧聊草稿');
-    await expect
-      .poll(async () => Math.abs((await page.locator('#playMessages').evaluate((feed) => feed.scrollTop)) - position))
-      .toBeLessThan(5);
+    await expectReadingPosition(feed, position);
   } finally {
     await request.delete('/api/sessions/' + session.id);
   }
