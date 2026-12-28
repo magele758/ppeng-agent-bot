@@ -11,16 +11,21 @@ type HintTurn = { userText: string; assistantText: string };
 
 export async function composerHintHttpResult(
   runtime: RawAgentRuntime,
-  body: unknown
+  body: unknown,
+  opts?: { modelWaitMs?: number }
 ): Promise<{ status: 200; body: { hint: string } }> {
   try {
-    return { status: 200, body: { hint: await suggestComposerHint(runtime, body) } };
+    return { status: 200, body: { hint: await suggestComposerHint(runtime, body, opts) } };
   } catch {
     return { status: 200, body: { hint: '' } };
   }
 }
 
-export async function suggestComposerHint(runtime: RawAgentRuntime, body: unknown): Promise<string> {
+export async function suggestComposerHint(
+  runtime: RawAgentRuntime,
+  body: unknown,
+  opts?: { modelWaitMs?: number }
+): Promise<string> {
   try {
     const sessionId = readSessionId(body);
     if (!sessionId) return '';
@@ -28,7 +33,7 @@ export async function suggestComposerHint(runtime: RawAgentRuntime, body: unknow
     if (!session || !isCanonicalBotMainChat(session) || assistantStillReplying(session.status)) return '';
     const turn = completedTurnText(runtime.store.listMessages(sessionId));
     if (!turn) return '';
-    const asked = await askModel(runtime.modelAdapter, turn, readRecap(body));
+    const asked = await askModel(runtime.modelAdapter, turn, readRecap(body), opts?.modelWaitMs);
     if (!asked.ok) return '';
     const line = modelNextAction(asked.text);
     if (!usableModelAction(line, turn)) return '';
@@ -141,10 +146,17 @@ function isAssistantRestatement(hint: string, assistantText: string): boolean {
   return core === sentence || hint === sentence;
 }
 
+function resolveModelWaitMs(modelWaitMs: number | undefined): number {
+  return typeof modelWaitMs === 'number' && Number.isFinite(modelWaitMs) && modelWaitMs > 0
+    ? modelWaitMs
+    : MODEL_WAIT_MS;
+}
+
 async function askModel(
   adapter: RawAgentRuntime['modelAdapter'],
   turn: HintTurn,
-  recap = ''
+  recap = '',
+  modelWaitMs?: number
 ): Promise<{ ok: true; text: string } | { ok: false }> {
   if (typeof adapter.completeText !== 'function') return { ok: true, text: '' };
   const user = [
@@ -153,7 +165,7 @@ async function askModel(
     `assistant: ${clip(turn.assistantText, 2000)}`
   ].filter(Boolean).join('\n');
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), MODEL_WAIT_MS);
+  const timer = setTimeout(() => controller.abort(), resolveModelWaitMs(modelWaitMs));
   // Swallow a late model rejection. The race may already have settled on timeout,
   // and an unhandled rejection here would take down the daemon.
   const pending = adapter

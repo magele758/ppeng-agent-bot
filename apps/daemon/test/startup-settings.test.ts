@@ -4,13 +4,29 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { RawAgentRuntime, readRuntimeCapabilities } from '@ppeng/agent-core';
 import { createProcessRegistry, freePort } from '../../../scripts/e2e-lifecycle.mjs';
 import { envForEphemeralDaemon } from '../../../scripts/spawn-utils.mjs';
 import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
+import { installedDomainBundles } from '../dist/domain-loader.js';
+import { hasPersistedLoopSettings, readLoopSettings, writeLoopSettings } from '../dist/loop-settings.js';
+import { loopRoutes } from '../dist/routes/loop.js';
+import { miscRoutes } from '../dist/routes/misc.js';
+import { runtimeCapabilitiesRoutes } from '../dist/routes/runtime-capabilities.js';
 
 const serverEntry = fileURLToPath(new URL('../dist/server.js', import.meta.url));
 const roles = ['erp-clerk', 'ha-operator', 'sre-oncall', 'sre-postmortem', 'stock-analyst', 'stock-screener'];
 const domainTools = ['erp_get', 'ha_get_state', 'prom_query', 'quote_get'];
+const domainIds = ['erp', 'homeiot', 'sre', 'stock'];
+const stubAdapter = {
+  name: 'startup-settings-test',
+  async runTurn() {
+    return { stopReason: 'end' as const, assistantParts: [] };
+  },
+  async summarizeMessages() {
+    return '';
+  }
+};
 
 async function withDaemon(
   stateDir: string,
@@ -71,7 +87,79 @@ function readState<T>(stateDir: string, query: (db: DatabaseSync) => T): T {
   }
 }
 
-test('daemon initializes missing loop settings and preserves Lab settings on restart [AC:simplify-hotpath-and-cleanup#AC-7]', async (t) => {
+async function withEnv(patch: NodeJS.ProcessEnv, run: () => Promise<void>) {
+  const previous: Record<string, string | undefined> = {};
+  for (const key of Object.keys(patch)) {
+    previous[key] = process.env[key];
+    const value = patch[key];
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  try {
+    await run();
+  } finally {
+    for (const key of Object.keys(patch)) {
+      const value = previous[key];
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+async function invoke(runtime: RawAgentRuntime, method: string, pattern: string, body?: unknown) {
+  const routes = [
+    ...loopRoutes(runtime),
+    ...runtimeCapabilitiesRoutes(runtime),
+    ...miscRoutes(runtime, { pkgName: 'test', pkgVersion: '0' })
+  ];
+  const route = routes.find((entry) => entry.method === method && entry.pattern === pattern);
+  assert.ok(route, `${method} ${pattern}`);
+  let payload: any;
+  await route.handler({
+    response: {
+      setHeader() {},
+      end(text: string) {
+        payload = JSON.parse(text);
+      }
+    },
+    readBody: async () => body
+  } as never);
+  return payload;
+}
+
+async function withRuntime(
+  stateDir: string,
+  run: (runtime: RawAgentRuntime) => Promise<void>,
+  env: NodeJS.ProcessEnv = {}
+) {
+  await withEnv({
+    RAW_AGENT_DOMAINS: undefined,
+    STOCK_API_KEY: undefined,
+    ...env
+  }, async () => {
+    const runtime = new RawAgentRuntime({
+      repoRoot: stateDir,
+      stateDir,
+      domainBundles: installedDomainBundles(),
+      modelAdapter: stubAdapter
+    });
+    try {
+      runtime.store.transaction(() => hasPersistedLoopSettings(runtime.store)
+        ? readLoopSettings(runtime.store)
+        : writeLoopSettings(runtime.store, {}));
+      await run(runtime);
+    } finally {
+      await runtime.destroy();
+    }
+  });
+}
+
+function persistedRoles(stateDir: string) {
+  return readState(stateDir, db => db.prepare('SELECT id FROM agents ORDER BY id').all()
+    .map(row => String(row.id)).filter(id => roles.includes(id)));
+}
+
+test('daemon initializes missing loop settings and preserves Lab settings on restart [AC:simplify-hotpath-and-cleanup#AC-7] [AC:simplify-hotpath-and-cleanup#AC-8]', async (t) => {
   const stateDir = createTempDir(t, 'loop-settings-restart');
   const persisted = () => readState(stateDir, db => db.prepare("SELECT value_json, updated_at FROM daemon_control WHERE key = 'loop_settings'").get());
   let saved: ReturnType<typeof persisted>;
@@ -87,58 +175,58 @@ test('daemon initializes missing loop settings and preserves Lab settings on res
     assert.equal(custom.kernelVariant, 'ppeng');
     assert.equal(custom.assemblyPreset, 'mini');
     assert.equal(custom.inboxOverflowCap, 7);
+    assert.deepEqual((await request('runtime-capabilities')).settings.domains, []);
+    assert.deepEqual(persistedRoles(stateDir), []);
   });
-  await withDaemon(stateDir, async () => {
+  await withDaemon(stateDir, async request => {
     assert.deepEqual(persisted(), saved);
+    assert.deepEqual((await request('runtime-capabilities')).settings.domains, []);
+    assert.deepEqual(persistedRoles(stateDir), []);
   });
 });
 
 test('daemon lists domain options and mounts agents only when enabled [AC:simplify-hotpath-and-cleanup#AC-8]', async (t) => {
   const stateDir = createTempDir(t, 'domain-opt-in');
-  const domainIds = ['erp', 'homeiot', 'sre', 'stock'];
-  const persisted = () => readState(stateDir, db => db.prepare('SELECT id FROM agents ORDER BY id').all()
-    .map(row => String(row.id)).filter(id => roles.includes(id)));
-  await withDaemon(stateDir, async request => {
-    const configuration = await request('runtime-capabilities');
+  await withRuntime(stateDir, async runtime => {
+    const configuration = await invoke(runtime, 'GET', '/api/runtime-capabilities');
     assert.deepEqual(configuration.settings.domains, []);
     assert.deepEqual(configuration.availableDomains.map(({ id }: { id: string }) => id).sort(), domainIds);
-    assert.deepEqual(persisted(), []);
+    assert.deepEqual(persistedRoles(stateDir), []);
 
-    const exposedRoles = async () => (await request('agents')).agents.map(({ id }: { id: string }) => id)
+    const exposedRoles = async () => (await invoke(runtime, 'GET', '/api/agents')).agents.map(({ id }: { id: string }) => id)
       .filter((id: string) => roles.includes(id)).sort();
-    const exposedTools = async () => (await request('tools')).tools.map(({ name }: { name: string }) => name)
+    const exposedTools = async () => (await invoke(runtime, 'GET', '/api/tools')).tools.map(({ name }: { name: string }) => name)
       .filter((name: string) => domainTools.includes(name)).sort();
     assert.deepEqual(await exposedRoles(), []);
     assert.deepEqual(await exposedTools(), []);
 
-    await request('runtime-capabilities', { domains: domainIds });
+    await invoke(runtime, 'PATCH', '/api/runtime-capabilities', { domains: domainIds });
     // Mounting must finish before the response so creating a session by id works
     // even when the caller never refreshes the agent roster.
-    assert.deepEqual(persisted(), roles);
+    assert.deepEqual(persistedRoles(stateDir), roles);
     assert.deepEqual(await exposedRoles(), roles);
     assert.deepEqual(await exposedTools(), domainTools);
 
-    await request('runtime-capabilities', { domains: [] });
+    await invoke(runtime, 'PATCH', '/api/runtime-capabilities', { domains: [] });
     assert.deepEqual(await exposedRoles(), []);
     assert.deepEqual(await exposedTools(), []);
-    assert.deepEqual(persisted(), roles);
+    assert.deepEqual(persistedRoles(stateDir), roles);
   });
 });
 
 test('saved domain selection takes precedence over environment fallback [AC:simplify-hotpath-and-cleanup#AC-8]', async (t) => {
   const stateDir = createTempDir(t, 'domain-env-fallback');
-  const persisted = () => readState(stateDir, db => db.prepare('SELECT id FROM agents ORDER BY id').all()
-    .map(row => String(row.id)).filter(id => roles.includes(id)));
-  await withDaemon(stateDir, async request => {
-    assert.deepEqual(persisted(), []);
-    assert.deepEqual((await request('runtime-capabilities')).settings.domains, []);
+  await withRuntime(stateDir, async runtime => {
+    assert.deepEqual(persistedRoles(stateDir), []);
+    assert.deepEqual(readRuntimeCapabilities(runtime.store).domains, []);
+    assert.deepEqual((await invoke(runtime, 'GET', '/api/runtime-capabilities')).settings.domains, []);
   }, { STOCK_API_KEY: 'fixture' });
-  await withDaemon(stateDir, async request => {
-    assert.deepEqual(persisted(), ['stock-analyst', 'stock-screener']);
-    await request('runtime-capabilities', { domains: ['erp'] });
+  await withRuntime(stateDir, async runtime => {
+    assert.deepEqual(persistedRoles(stateDir), ['stock-analyst', 'stock-screener']);
+    await invoke(runtime, 'PATCH', '/api/runtime-capabilities', { domains: ['erp'] });
   }, { RAW_AGENT_DOMAINS: 'stock' });
-  await withDaemon(stateDir, async request => {
-    assert.deepEqual(persisted(), ['erp-clerk', 'stock-analyst', 'stock-screener']);
-    assert.deepEqual((await request('runtime-capabilities')).settings.domains, ['erp']);
+  await withRuntime(stateDir, async runtime => {
+    assert.deepEqual(persistedRoles(stateDir), ['erp-clerk', 'stock-analyst', 'stock-screener']);
+    assert.deepEqual((await invoke(runtime, 'GET', '/api/runtime-capabilities')).settings.domains, ['erp']);
   }, { RAW_AGENT_DOMAINS: 'sre,homeiot' });
 });
