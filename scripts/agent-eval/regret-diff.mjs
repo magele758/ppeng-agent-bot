@@ -124,6 +124,12 @@ export function isInfraOrHarnessFailure(trial) {
 
 export const isInfraError = isInfraOrHarnessFailure;
 
+/** Old workers sometimes recorded the upstream failure only in modelErrors. Keep historical grading unchanged. */
+export function isAuditInfraFailure(trial) {
+  return isInfraOrHarnessFailure(trial) || (trial.error != null && isUpstreamInfraError(trial.error))
+    || (Array.isArray(trial.modelErrors) && trial.modelErrors.some(isUpstreamInfraError));
+}
+
 function taskIdOf(trial) {
   return trial.taskId ?? trial.caseId ?? trial.id ?? 'unknown';
 }
@@ -231,6 +237,96 @@ function bucketize(rows) {
   return grouped;
 }
 
+/** Sparse signed counts, always second side minus first side. */
+export function countDelta(before = {}, after = {}) {
+  const changes = [];
+  for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    const delta = (Object.hasOwn(after, key) ? after[key] : 0) - (Object.hasOwn(before, key) ? before[key] : 0);
+    if (delta !== 0) changes.push([key, delta]);
+  }
+  return Object.fromEntries(changes);
+}
+
+function meanCounts(counts, trials) {
+  return Object.fromEntries(Array.from(counts, ([key, count]) => [key, count / trials]));
+}
+
+// Repeating an unchanged system prompt for another tool turn isn't a mechanism change.
+// Compare means per gradable rollout, not raw totals inflated by missing/infra trials.
+function exposures(trials) {
+  const systems = new Set(), sections = new Set();
+  const traces = new Map(), tools = new Map(), sequences = new Map();
+  for (const trial of trials) {
+    if (Array.isArray(trial.promptShapes)) {
+      for (const shape of trial.promptShapes) {
+        if (shape?.systemHash) systems.add(shape.systemHash);
+        const hashes = shape?.promptSectionHashes;
+        if (hashes && Object.keys(hashes).length) sections.add(JSON.stringify(Object.entries(hashes).sort()));
+      }
+    }
+    for (const [kind, count] of Object.entries(trial.traceSummary?.countsByKind ?? {})) {
+      traces.set(kind, (traces.get(kind) ?? 0) + count);
+    }
+    const calls = Array.isArray(trial.toolCalls) ? trial.toolCalls : [];
+    const names = calls.map(call => typeof call === 'string' ? call : call?.name);
+    for (const name of names) tools.set(name, (tools.get(name) ?? 0) + 1);
+    const sequence = JSON.stringify(names);
+    sequences.set(sequence, (sequences.get(sequence) ?? 0) + 1);
+  }
+  return { systems, sections, traces: meanCounts(traces, trials.length), tools: meanCounts(tools, trials.length),
+    sequences: meanCounts(sequences, trials.length) };
+}
+
+function differentSets(left, right) {
+  if (left.size !== right.size) return true;
+  for (const key of left) if (!right.has(key)) return true;
+  return false;
+}
+
+function compareExposure(baseline, candidate) {
+  const before = exposures(baseline), after = exposures(candidate);
+  const systemHashChanged = differentSets(before.systems, after.systems);
+  const promptSectionHashesChanged = differentSets(before.sections, after.sections);
+  const traceDelta = countDelta(before.traces, after.traces);
+  const toolDelta = countDelta(before.tools, after.tools);
+  const toolSequenceChanged = Object.keys(countDelta(before.sequences, after.sequences)).length > 0;
+  let classification = 'unactivated_noise';
+  if (systemHashChanged || promptSectionHashesChanged || Object.keys(traceDelta).length) classification = 'causal_candidate';
+  else if (toolSequenceChanged) classification = 'collateral_side_effect';
+  return { classification, systemHashChanged, promptSectionHashesChanged, traceDelta, toolDelta, toolSequenceChanged };
+}
+
+function auditSide(trials) {
+  const gradable = [];
+  let passes = 0;
+  for (const trial of trials) {
+    if (isAuditInfraFailure(trial)) continue;
+    gradable.push(trial);
+    if (trial.pass === true) passes++;
+  }
+  return { gradable, rate: gradable.length ? passes / gradable.length : null };
+}
+
+/** One task, never an inference from score, answers or grader labels. No comparable evidence => null. */
+export function classifyTaskActivation(baselineTrials, candidateTrials) {
+  const before = auditSide(baselineTrials), after = auditSide(candidateTrials);
+  return before.rate === null || after.rate === null ? null : compareExposure(before.gradable, after.gradable);
+}
+
+function auditChange(taskId, beforeTrials, afterTrials) {
+  const before = auditSide(beforeTrials), after = auditSide(afterTrials);
+  if (before.rate === null || after.rate === null || before.rate === after.rate) return null;
+  const direction = after.rate > before.rate ? 'improvement' : 'regression';
+  return { taskId, direction, rateBefore: before.rate, rateAfter: after.rate, ...compareExposure(before.gradable, after.gradable) };
+}
+
+function activationSummary(tasks) {
+  const counts = { causal_candidate: 0, collateral_side_effect: 0, unactivated_noise: 0 };
+  for (const task of tasks) counts[task.classification]++;
+  const unactivatedRate = tasks.length ? counts.unactivated_noise / tasks.length : 0;
+  return { tasks, counts, unactivatedRate, effectiveControl: unactivatedRate === 1 };
+}
+
 export function computeDirectionalRegret({ baselineTrials = [], candidateTrials = [] } = {}) {
   const baseline = groupByTask(baselineTrials);
   const candidate = groupByTask(candidateTrials);
@@ -239,6 +335,7 @@ export function computeDirectionalRegret({ baselineTrials = [], candidateTrials 
   const unpaired = [];
   const taskRows = [];
   const criterionRows = [];
+  const activations = [];
   for (const taskId of taskIds) {
     const beforeTrials = baseline.get(taskId) ?? [];
     const afterTrials = candidate.get(taskId) ?? [];
@@ -252,6 +349,8 @@ export function computeDirectionalRegret({ baselineTrials = [], candidateTrials 
       continue;
     }
     taskRows.push(scorePair(before, after, { taskId }));
+    const activation = auditChange(taskId, beforeTrials, afterTrials);
+    if (activation) activations.push(activation);
     for (const criterionId of criterionIds(beforeTrials, afterTrials)) {
       const criterionBefore = criterionFlags(beforeTrials, criterionId);
       const criterionAfter = criterionFlags(afterTrials, criterionId);
@@ -273,6 +372,7 @@ export function computeDirectionalRegret({ baselineTrials = [], candidateTrials 
     },
     tasks,
     criteria,
+    activationAudit: activationSummary(activations),
   };
 }
 
