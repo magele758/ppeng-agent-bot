@@ -11,6 +11,9 @@ on:
       - packages/core/src/model/prompt-builder.ts
       - packages/core/src/tools/**
       - packages/core/src/bots/**
+      - packages/core/src/self-heal/**
+      - packages/core/src/turn/**
+      - packages/agent-loop/src/**
       - scripts/agent-eval/**
       - scripts/agent-eval/quality-cases/**
 
