@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
 import type { BotInfo, SessionSummary } from '../lib/types.ts';
 import { zh } from '../lib/i18n/messages/zh/index.ts';
 import { en } from '../lib/i18n/messages/en/index.ts';
+import { createTsxModuleLoader } from '../test-utils/tsx-module-loader.ts';
 
-const localRequire = createRequire(import.meta.url);
+const here = path.dirname(fileURLToPath(import.meta.url));
+const webRoot = path.resolve(here, '..');
 const copy: Record<string, string> = {
   'play.pin.title': zh.play.pin.title,
   'play.pin.empty': zh.play.pin.empty,
@@ -17,26 +19,18 @@ const copy: Record<string, string> = {
 };
 
 function loadComponent(messages: Record<string, string>, clientStore: boolean) {
-  const source = readFileSync(new URL('./BotPinArea.tsx', import.meta.url), 'utf8');
-  const compiled = ts.transpileModule(source, { compilerOptions: {
-    target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true
-  } }).outputText;
-  const mod = { exports: {} as { BotPinArea?: React.ComponentType<Record<string, unknown>> } };
-  const requireComponent = (id: string) => {
-    if (id.endsWith('.css')) return {};
-    if (id === 'react') {
-      return clientStore
-        ? { ...React, useSyncExternalStore: (_subscribe: unknown, getClient: () => unknown) => getClient() }
-        : React;
+  const loader = createTsxModuleLoader({
+    webRoot,
+    react: clientStore
+      ? { ...React, useSyncExternalStore: (_subscribe: unknown, getClient: () => unknown) => getClient() }
+      : React,
+    i18n: { useI18n: () => ({ t: (key: string) => messages[key] ?? key }) },
+    stub(id) {
+      if (id.includes('PlayBotGroupList')) return { PlayGroupRow: () => null, deletePlayRoom: async () => 'cancelled' };
+      return undefined;
     }
-    if (id === '@/lib/i18n') return { useI18n: () => ({ t: (key: string) => messages[key] ?? key }) };
-    if (id === '@/lib/bots') return localRequire('../lib/bots.ts');
-    if (id === '@/lib/bot-pin-area') return localRequire('../lib/bot-pin-area.ts');
-    if (id.includes('PlayBotGroupList')) return { PlayGroupRow: () => null, deletePlayRoom: async () => 'cancelled' };
-    return localRequire(id);
-  };
-  new Function('require', 'module', 'exports', compiled)(requireComponent, mod, mod.exports);
-  return mod.exports.BotPinArea!;
+  });
+  return (loader.load(path.join(here, 'BotPinArea.tsx')) as { BotPinArea?: React.ComponentType<Record<string, unknown>> }).BotPinArea!;
 }
 
 const bots = [
