@@ -550,12 +550,13 @@ test('mutation workflow bounds concurrent slots via max-parallel <= 6 while keep
     );
   }
 
-  // Gate contract remains unchanged.
+  // Gate contract remains unchanged (including the parallel schemata job).
   const gate = workflow.jobs.gate;
   assert.equal(gate.name, 'Mutation gate');
-  assert.equal(gate.needs, 'mutate');
+  assert.deepEqual(gate.needs, ['mutate', 'schemata']);
   assert.equal(gate.if, '${{ !cancelled() }}');
   assert.ok(gate.steps.some((step) => step.run === 'test "$SHARDS" = success'));
+  assert.ok(gate.steps.some((step) => step.run === 'test "$SCHEMATA" = success'));
   assert.ok(
     gate.steps.some(
       (step) => step.run?.includes('--merge coverage/mutation-shards') && !step.run.includes('--no-gate'),

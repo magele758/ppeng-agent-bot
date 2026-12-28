@@ -182,12 +182,13 @@ test('unit shards run beside CRAP and diagnostics reuse the workspace build cach
   assert.equal(download.with['merge-multiple'], undefined);
   assert.equal(download.with.name, undefined);
 
-  assert.deepEqual(jobs.acceptance.needs, ['tests', 'unit', 'formal', 'sdk', 'browser']);
+  assert.deepEqual(jobs.acceptance.needs, ['tests', 'unit', 'formal', 'sdk', 'browser', 'e2e-mocked', 'e2e-real', 'mutation']);
   assert.equal(jobs.acceptance.needs.includes('crap'), false);
-  for (const name of ['remote-model-smoke', 'harness', 'compact-ab']) {
+  assert.deepEqual(jobs['remote-model-smoke'].needs, ['tests', 'browser', 'secrets-gate', 'sdk'], 'remote-model-smoke');
+  for (const name of ['harness', 'compact-ab']) {
     assert.deepEqual(jobs[name].needs, ['tests', 'browser', 'secrets-gate'], name);
   }
-  assert.deepEqual([...jobs.gate.needs].sort(), ['acceptance', 'browser', 'compact-ab', 'crap', 'formal', 'formal-verify', 'harness', 'mutation', 'remote-model-smoke', 'sdk', 'secrets-gate', 'soak-performance', 'tests', 'unit']);
+  assert.deepEqual([...jobs.gate.needs].sort(), ['acceptance', 'browser', 'compact-ab', 'crap', 'e2e-mocked', 'e2e-real', 'formal', 'formal-verify', 'harness', 'mutation', 'remote-model-smoke', 'sdk', 'secrets-gate', 'soak-performance', 'tests', 'unit']);
   assert.deepEqual(jobs['formal-verify'].needs, ['formal', 'sdk']);
   assert.equal(jobs['formal-verify'].uses, './.github/workflows/formal-verify.yml');
   assert.equal(jobs['formal-verify'].with.use_workspace_dist, true);
@@ -223,9 +224,12 @@ test('unit shards run beside CRAP and diagnostics reuse the workspace build cach
   assert.equal(reusableBuild.if, '${{ !inputs.use_workspace_dist }}');
   assert.equal(reusableBuild.run, 'node scripts/build-workspace.mjs');
   assert.equal(jobs.gate.if, '${{ !cancelled() }}');
+  const smokeDist = jobs['remote-model-smoke'].steps.find((step) => step.name === 'Download pre-built workspace dist');
+  assert.equal(smokeDist.uses, 'actions/download-artifact@v4');
+  assert.equal(smokeDist.with.name, 'workspace-dist');
   const smoke = jobs['remote-model-smoke'].steps.map((step) => step.run ?? '').join('\n');
-  assert.match(smoke, /node scripts\/build-workspace\.mjs/);
   assert.doesNotMatch(smoke, /pnpm run build/);
+  assert.doesNotMatch(smoke, /build-workspace\.mjs/);
   assert.match(jobs.tests.steps.map((step) => step.run ?? '').join('\n'), /pnpm run build/);
   assert.match(jobs.browser.steps.map((step) => step.run ?? '').join('\n'), /pnpm run build/);
   cacheBeforeBuild(jobs.tests.steps, 'TypeScript build');
