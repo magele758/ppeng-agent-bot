@@ -31,7 +31,7 @@ test('HTTP soak performance runs independently with preserved evidence [AC:compo
 });
 
 test('missing or failed performance evidence blocks the release [AC:composer-drop-retirement-soak-isolation#AC-7]', () => {
-  const green = Object.fromEntries(['tests','unit','formal','formal-verify','sdk','crap','browser','acceptance','mutation','secrets-gate'].map(name => [name, { result: 'success' }]));
+  const green = Object.fromEntries(['tests','unit','formal','formal-verify','sdk','crap','browser','e2e-mocked','e2e-real','acceptance','mutation','secrets-gate'].map(name => [name, { result: 'success' }]));
   assert.ok(releaseFailures(green).includes('soak-performance'));
   for (const result of [undefined, 'failure', 'cancelled', 'skipped']) {
     assert.ok(releaseFailures({ ...green, 'soak-performance': { result } }).includes('soak-performance'));

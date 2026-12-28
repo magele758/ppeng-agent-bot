@@ -563,7 +563,7 @@ jobs:
       - name: Install Playwright Chromium
         run: pnpm exec playwright install --with-deps chromium
       - name: Run mocked Playwright E2E
-        run: mkdir -p "$RUNNER_TEMP/e2e-mocked" && PLAYWRIGHT_JUNIT_OUTPUT_FILE="$RUNNER_TEMP/e2e-mocked/e2e-mocked.xml" node scripts/e2e-run.mjs --project=mocked --workers=4 --reporter=list,junit
+        run: mkdir -p "$RUNNER_TEMP/e2e-mocked" && PLAYWRIGHT_JUNIT_OUTPUT_FILE="$RUNNER_TEMP/e2e-mocked/e2e-mocked.xml" node scripts/e2e-run.mjs --project=mocked --workers=2 --reporter=list,junit
       - name: Preserve acceptance-results-e2e-mocked
         if: always()
         uses: actions/upload-artifact@v4

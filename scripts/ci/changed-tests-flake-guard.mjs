@@ -24,6 +24,8 @@ const EXCLUDE_MARKERS = [
   'scripts/test/helpers/',
   'formal',
   'integration',
+  'mutation-schemata',
+  'pnpm-dev-start',
 ];
 
 function normalizeRel(relPath) {

@@ -218,4 +218,4 @@ jobs:
         run: node scripts/build-workspace.mjs && pnpm run build:web-console
       - name: Run mocked Playwright E2E
         if: steps.paths.outputs.ui == 'true'
-        run: node scripts/e2e-run.mjs --project=mocked --workers=4
+        run: node scripts/e2e-run.mjs --project=mocked --workers=2

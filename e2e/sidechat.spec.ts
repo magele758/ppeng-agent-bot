@@ -141,7 +141,10 @@ async function revisit(page: Page, request: APIRequestContext, mobile: boolean) 
     await expect(page).toHaveURL(/#\/chat/);
     await expect(page.locator('#playInput')).toHaveValue('我的主对话草稿');
     await expectReadingPosition(feed, position);
-    if (mobile) await page.locator('[data-sidechat-ids]').first().click();
+    if (mobile) {
+      await page.getByTestId('sidechat-entry').click();
+      await rail.getByRole('button', { name: /本次阅读的问题/ }).first().click();
+    }
     await expect(rail).toContainText('本次阅读的问题');
     await expect(question).toHaveValue('未发送的侧聊草稿');
     await expectReadingPosition(feed, position);

@@ -59,7 +59,7 @@ test('HTTP regression still fails the cloud gate and dual-track browser E2E stil
  const mocked = w.jobs['e2e-mocked'];
  const mockedRuns = mocked.steps.map(s => s.run ?? '').join('\n');
  assert.equal(mocked.name, 'Playwright E2E (mocked)');
- assert.match(mockedRuns, /node scripts\/e2e-run\.mjs --project=mocked --workers=4/);
+ assert.match(mockedRuns, /node scripts\/e2e-run\.mjs --project=mocked --workers=2/);
  assert.ok(mocked.steps.some(s => s.uses?.startsWith('actions/download-artifact@') && s.with?.name === 'workspace-dist'));
  assert.doesNotMatch(mockedRuns, /build-workspace\.mjs/);
  assert.match(mockedRuns, /chromium/);
