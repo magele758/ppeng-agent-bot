@@ -80,7 +80,7 @@ test('missing coverage and overlapping inventories cannot produce a green aggreg
 test('full scope, baselines, two-hour cadence and release artifact requirements remain [AC:ci-parallel-validation#AC-1] [AC:ci-parallel-validation#AC-11] [AC:ci-parallel-validation#AC-13]',()=>{
   assert.equal(workflow('full-validation').on.schedule[0].cron,'17 2 * * *');
   const ci=workflow('ci');assert.match(ci.jobs['release-gate'].if,/workflow_dispatch/);
-  const jobs=workflow('release-gate').jobs;for(const name of ['tests','browser','acceptance','mutation','secrets-gate','unit','formal','sdk','crap'])assert.ok(jobs.gate.needs.includes(name));
+  const jobs=workflow('release-gate').jobs;for(const name of ['tests','browser','acceptance','mutation','secrets-gate','unit','formal','sdk','crap','e2e-mocked','e2e-real'])assert.ok(jobs.gate.needs.includes(name));
   assert.ok(jobs.mutation.uses.includes('mutation.yml'));
   for(const name of ['publish-npm','docker-nightly'])assert.equal(workflow(name).jobs['release-gate'].uses,'./.github/workflows/release-gate.yml');
   const onsite=parse(readFileSync('acceptance/multi-machine-production-readiness.yaml','utf8'));

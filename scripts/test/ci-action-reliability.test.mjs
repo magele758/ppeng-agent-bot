@@ -44,16 +44,40 @@ test('release-gate reuses formal-only workflow [AC:ci-action-reliability#AC-9]',
  assert.ok(Object.hasOwn(fo.on, 'workflow_call'));
  assert.match(fo.jobs.formal.steps.map(s => s.run ?? '').join('\n'), /validation-lane\.mjs formal/);
 });
-test('HTTP regression still fails the cloud gate and browser E2E is not run there [AC:ci-action-reliability#AC-4] [AC:ci-action-reliability#AC-5]', () => {
+test('HTTP regression still fails the cloud gate and dual-track browser E2E still runs [AC:ci-action-reliability#AC-4] [AC:ci-action-reliability#AC-5]', () => {
  const w = parse(readFileSync('.github/workflows/release-gate.yml', 'utf8'));
  const steps = w.jobs.browser.steps;
  const runs = steps.map(s => s.run ?? '').join('\n');
  assert.match(runs, /test:regression/);
  assert.match(runs, /test:integration/);
- assert.doesNotMatch(runs, /test:e2e/);
+ assert.doesNotMatch(runs, /test:e2e|e2e-run\.mjs|e2e-suite\.mjs/);
  assert.equal(w.jobs.browser.strategy, undefined);
+ assert.notEqual(w.jobs.browser['continue-on-error'], true);
  for (const step of steps) assert.notEqual(step['continue-on-error'], true);
- assert.match(w.jobs.acceptance.steps.map(s => s.run ?? '').join('\n'), /--omit-runners e2e/);
+ assert.ok(w.jobs['e2e-mocked'], 'release-gate must run mocked Playwright E2E');
+ assert.ok(w.jobs['e2e-real'], 'release-gate must run sharded real Playwright E2E');
+ const mocked = w.jobs['e2e-mocked'];
+ const mockedRuns = mocked.steps.map(s => s.run ?? '').join('\n');
+ assert.equal(mocked.name, 'Playwright E2E (mocked)');
+ assert.match(mockedRuns, /node scripts\/e2e-run\.mjs --project=mocked --workers=4/);
+ assert.ok(mocked.steps.some(s => s.uses?.startsWith('actions/download-artifact@') && s.with?.name === 'workspace-dist'));
+ assert.doesNotMatch(mockedRuns, /build-workspace\.mjs/);
+ assert.match(mockedRuns, /chromium/);
+ assert.ok(mocked.steps.some(s => s.uses?.startsWith('actions/upload-artifact@') && s.with?.name === 'acceptance-results-e2e-mocked'));
+ const real = w.jobs['e2e-real'];
+ const realRuns = real.steps.map(s => s.run ?? '').join('\n');
+ assert.match(String(real.name), /Playwright E2E \(real\)/);
+ assert.equal(real.strategy['fail-fast'], false);
+ assert.deepEqual(real.strategy.matrix.shard, [1, 2, 3]);
+ assert.match(realRuns, /node scripts\/e2e-suite\.mjs --project=real --file-shard/);
+ assert.ok(real.steps.some(s => s.uses?.startsWith('actions/download-artifact@') && s.with?.name === 'workspace-dist'));
+ const acceptanceRuns = w.jobs.acceptance.steps.map(s => s.run ?? '').join('\n');
+ assert.doesNotMatch(acceptanceRuns, /--omit-runners e2e/);
+ const acceptanceNeeds = Array.isArray(w.jobs.acceptance.needs) ? w.jobs.acceptance.needs : [w.jobs.acceptance.needs];
+ for (const job of ['e2e-mocked', 'e2e-real', 'mutation', 'tests', 'unit', 'formal', 'sdk', 'browser']) assert.ok(acceptanceNeeds.includes(job), job);
+ const testsRuns = w.jobs.tests.steps.map(s => s.run ?? '').join('\n');
+ assert.match(testsRuns, /pnpm-dev-start\.test\.mjs/);
+ assert.ok(w.jobs.tests.steps.some(s => s.uses?.startsWith('actions/upload-artifact@') && s.with?.name === 'acceptance-results-smoke'));
 });
 
 const RETIRED_GH_RUNNERS = ['macos-12', 'macos-13', 'macos-14', 'ubuntu-20.04', 'windows-2019'];
