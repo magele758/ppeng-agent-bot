@@ -7,14 +7,29 @@ import {
   coreUnitIncludesVitest,
   main,
   parseCoreUnitArgs,
-  selectCoreUnitFiles
+  selectCoreUnitFiles,
+  splitCoreUnitExecution
 } from '../ci/core-unit.mjs';
 
 test('core unit tests run beside the two-minute gate without coverage or browser [AC:ci-fast-and-bihourly-gates#AC-10]', () => {
   const files = coreUnitFiles();
   assert.ok(files.some((file) => file.startsWith('packages/core/test/')));
   assert.ok(files.some((file) => file.startsWith('apps/web-console/')));
+  assert.ok(files.some((file) => file.startsWith('apps/daemon/test/')));
+  assert.ok(files.some((file) => file.startsWith('packages/capability-gateway/test/')));
+  assert.ok(files.some((file) => file.startsWith('apps/desktop/src/')));
+  assert.ok(files.some((file) => file.startsWith('packages/agent-sre/test/')));
+  assert.ok(files.some((file) => file.startsWith('packages/agent-stock/test/')));
+  assert.ok(files.some((file) => file.startsWith('packages/agent-homeiot/test/')));
+  assert.ok(files.some((file) => file.startsWith('packages/agent-erp/test/')));
+  assert.equal(files.some((file) => file.startsWith('scripts/')), false);
+  assert.equal(files.some((file) => file.startsWith('packages/agent-loop/')), false);
   assert.equal(files.some((file) => file.includes('/formal/') || file.endsWith('formal-invariants.test.js')), false);
+  const lanes = splitCoreUnitExecution(files);
+  assert.ok(lanes.parallel.every((file) => file.startsWith('packages/core/test/') || file.startsWith('apps/web-console/')));
+  assert.ok(lanes.serial.some((file) => file.startsWith('apps/daemon/test/')));
+  assert.ok(lanes.serial.some((file) => file.startsWith('packages/capability-gateway/test/')));
+  assert.equal(lanes.parallel.length + lanes.serial.length, files.length);
   const ci = parse(readFileSync('.github/workflows/ci.yml', 'utf8'));
   const quick = ci.jobs.quick;
   const shard = ci.jobs['core-shard'];
