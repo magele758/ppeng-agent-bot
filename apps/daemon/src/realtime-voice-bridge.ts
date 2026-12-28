@@ -2020,13 +2020,16 @@ export class RealtimeVoiceBridgeManager {
   }
 
   private async pollApprovalStatus(approvalId: string, name: string, deadline: number, signal: AbortSignal): Promise<void> {
-    while (Date.now() < deadline) {
+    for (;;) {
       signal.throwIfAborted();
       if (!this.canAccessStore()) throw new Error(`Approval for ${name} was cancelled.`);
-      const status = this.runtime.store.getApproval(approvalId)?.status;
-      if (status === 'approved') return;
-      if (status !== 'pending') break;
-      await delay(Math.min(100, Math.max(5, deadline - Date.now())), undefined, { signal });
+      const approval = this.runtime.store.getApproval(approvalId);
+      // A poll can straddle the deadline. Use the recorded decision time.
+      if (approval?.status === 'approved' && Date.parse(approval.updatedAt) < deadline) return;
+      if (approval?.status !== 'pending') break;
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) break;
+      await delay(Math.min(100, remainingMs), undefined, { signal });
     }
     throw new Error(`Approval for ${name} was rejected.`);
   }
