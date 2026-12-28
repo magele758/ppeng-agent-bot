@@ -59,7 +59,7 @@ test('ci.yml e2e-mocked job runs Playwright only for UI PRs [AC:ci-action-reliab
   assert.match(runs, /scripts\/ci\/pr-ui-e2e-paths\.mjs/);
   assert.match(runs, /node scripts\/build-workspace\.mjs/);
   assert.match(runs, /pnpm run build:web-console/);
-  assert.match(runs, /node scripts\/e2e-run\.mjs --project=mocked --workers=4/);
+  assert.match(runs, /node scripts\/e2e-run\.mjs --project=mocked --workers=2/);
   assert.match(runs, /playwright install .*chromium/);
   assert.equal(ci.jobs.quick.name, 'Quick gate');
   assert.equal(ci.jobs.core.name, 'Core unit tests');

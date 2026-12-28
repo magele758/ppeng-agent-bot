@@ -407,11 +407,17 @@ test.describe('interaction polish', () => {
     const otherBot = { ...bot, id: 'polish-bot-2', name: 'Second Bot', canonicalSessionId: 'polish-session-2' };
     const otherSession = { ...session, id: 'polish-session-2', title: 'Second Bot', metadata: { botId: otherBot.id, canonicalBotChat: true } };
     const history = Array.from({ length: 2000 }, (_, i) => message(`m${i + 1}`, i === 1999 ? '长内容'.repeat(34000) : `记录 ${i}`));
+    const session1Body = JSON.stringify({ session, messages: history });
+    const session2Body = JSON.stringify({ session: otherSession, messages: history });
     await mockBot(page);
     await page.route('**/api/bots', r => r.fulfill({ json: { bots: [bot, otherBot] } }));
     await page.route(url => url.pathname === '/api/sessions', r => r.fulfill({ json: { sessions: [session, otherSession] } }));
     await page.route('**/api/bots/polish-bot-2/open', r => r.fulfill({ json: { bot: otherBot, session: otherSession } }));
-    await page.route(/\/api\/sessions\/polish-session(?:-2)?(?:\?|$)/, r => r.fulfill({ json: { session: r.request().url().includes('session-2') ? otherSession : session, messages: history } }));
+    await page.route(/\/api\/sessions\/polish-session(?:-2)?(?:\?|$)/, r => r.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: r.request().url().includes('session-2') ? session2Body : session1Body,
+    }));
     await openBot(page);
     await page.locator('.session-item__title', { hasText: 'Second Bot' }).click();
     await expect(page.getByTestId('long-message')).toBeVisible();
@@ -419,8 +425,10 @@ test.describe('interaction polish', () => {
       const name = i % 2 === 0 ? 'Polish Bot' : 'Second Bot';
       const start = Date.now();
       await page.locator('.session-item__title', { hasText: name }).click();
-      await expect(page.getByTestId('long-message')).toBeVisible({ timeout: 1000 });
-      await expect(page.locator('.play-main .chat-panel-title')).toContainText(name, { timeout: 1000 });
+      await Promise.all([
+        expect(page.getByTestId('long-message')).toBeVisible({ timeout: 1000 }),
+        expect(page.locator('.play-main .chat-panel-title')).toContainText(name, { timeout: 1000 }),
+      ]);
       expect(Date.now() - start).toBeLessThan(1000);
     }
   });
