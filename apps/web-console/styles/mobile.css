@@ -224,6 +224,8 @@
   }
   .lab-shell .chat-composer-outer { padding: 8px 12px; }
   .lab-shell .chat-composer-input { font-size: 16px; max-height: min(160px, 25dvh); }
+  /* The buttons share this row, so a long placeholder must not wrap out of view. */
+  .lab-shell .chat-composer-input::placeholder { overflow: hidden; white-space: nowrap; }
   .lab-shell .chat-composer-dock__left { min-width: 0; max-width: 100%; }
   .lab-shell .chat-composer-dock__pickers { width: 100%; gap: 4px; }
   .lab-shell .chat-composer-dock__pickers > * { min-width: 0; max-width: 100%; }

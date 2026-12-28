@@ -66,7 +66,7 @@ for (const surface of ['chat', 'bot'] as const) {
     });
     await expect(input).toHaveValue(question);
     await expect(page.locator('#pendingImages')).toContainText('config.ts');
-    await expect(page.locator('#pendingImages')).toContainText('screen.png');
+    await expect(pendingImage(page, 'screen.png')).toBeVisible();
     await input.evaluate(target => {
       const transfer = new DataTransfer();
       transfer.items.add(new File(['const expected = 9684;'], 'config.ts'));
@@ -84,6 +84,8 @@ for (const surface of ['chat', 'bot'] as const) {
     const turn = page.locator('#playMessages .chat-turn--user').filter({ hasText: question });
     for (const label of labels) await expect(turn).toContainText(label);
     await expect(turn).toContainText('screen.png');
+    await expect(turn.locator('.chat-image-thumb img')).toHaveCount(1);
+    await expect(page.getByTestId('pending-media-strip')).toHaveCount(0);
   });
   test('加号附件可添加移除并发送，失败不会误报成功 [AC:composer-drop-retirement-soak-isolation#AC-2]', async ({ page, request }) => {
     await openSurface(page, surface);
@@ -108,7 +110,8 @@ for (const surface of ['chat', 'bot'] as const) {
     const imageBody = await imageResponse.json();
     const imageId = imageBody.attachment?.imageAssetId || imageBody.imageAsset?.id;
     expect(imageId).toBeTruthy();
-    await expect(page.locator('#pendingImages .pending-img-row')).toHaveCount(2);
+    await expect(pendingImage(page, 'pixel.png')).toBeVisible();
+    await expect(page.locator('#pendingImages .pending-img-row')).toHaveCount(1);
     const remoteAttachment = await request.post(`/api/sessions/${sessionId}/attachments/ingest-base64`, { data: { dataBase64: Buffer.from('URL attachment').toString('base64'), mimeType: 'text/plain', fileName: 'remote.txt' } });
     expect(remoteAttachment.ok()).toBe(true);
     const remoteBody = await remoteAttachment.json();
@@ -116,13 +119,14 @@ for (const surface of ['chat', 'bot'] as const) {
     await page.route('**/attachments/fetch-url', route => route.fulfill({ json: remoteBody }));
     await page.locator('#playImageUrl').fill('https://example.com/remote.txt');
     await page.locator('#composerAttachPanel button').last().click();
-    await expect(page.locator('#pendingImages .pending-img-row')).toHaveCount(3);
+    await expect(page.locator('#pendingImages .pending-img-row')).toHaveCount(2);
     await page.unroute('**/attachments/fetch-url');
     await page.route('**/attachments/fetch-url', route => route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: '附件读取失败' }) }));
     await page.locator('#playImageUrl').fill('https://example.com/missing.txt');
     await page.locator('#composerAttachPanel button').last().click();
     await expect(page.locator('#playStatus')).toHaveClass(/err/);
-    await expect(page.locator('#pendingImages .pending-img-row')).toHaveCount(3);
+    await expect(page.locator('#pendingImages .pending-img-row')).toHaveCount(2);
+    await expect(pendingImage(page, 'pixel.png')).toBeVisible();
     await composerInput(page, surface).fill(`附件发送 ${stamp()}`);
     const sent = page.waitForResponse(res => isSend(res.url(), res.request().method(), surface));
     await page.locator('#btnSend').click();
@@ -215,6 +219,11 @@ function dropTarget(page: Page, surface: Surface): Locator {
 
 function composerInput(page: Page, surface: Surface): Locator {
   return dropTarget(page, surface).locator('textarea');
+}
+
+/** Images wait as thumbnails above the file chips, named by their alt text. */
+function pendingImage(page: Page, name: string): Locator {
+  return page.getByTestId('pending-media-strip').locator('.chat-image-thumb').getByAltText(name, { exact: true });
 }
 
 function isSend(url: string, method: string, surface: Surface): boolean {

@@ -15,8 +15,7 @@ export function applyFontSize(size: number): boolean {
   const value = String(normalizeFontSize(size));
   document.documentElement.setAttribute('data-font-size', value);
   try {
-    preferenceStorage.setItem(FONT_SIZE_STORAGE_KEY, value);
-    return true;
+    return preferenceStorage.setItem(FONT_SIZE_STORAGE_KEY, value);
   } catch {
     return false;
   }

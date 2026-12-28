@@ -221,8 +221,6 @@ node scripts/deploy-smoke.mjs \
 | 场景 | 目标 | 失败时 |
 |------|------|--------|
 | `docker-nightly.yml` | runner 上刚构建的 daemon / web 容器 | 一律不推（与 release gate 一样强制，见 [`CI.md`](CI.md)） |
-| `release-orchestrator` 部署 Candidate 后 | Candidate daemon / web | 拆掉 Candidate，报告记 `rolled_back`，退出码非 0 |
-| `release-orchestrator` promote 后 | Stable daemon / web | 回滚到 promote 前的 Stable，退出码非 0 |
 | 手动 | 任意环境 | — |
 
 尚未覆盖（仍是规划项）：`/api/traces`、`/api/self-heal/status` 可读，`evolution --learn-only` dry-run，展示站构建。
@@ -268,16 +266,16 @@ git push
 3. 确认 `/api/ready` 和核心 smoke 通过。
 4. 将失败记录转为 C 飞轮（SRE 修复）与 H 飞轮（eval 样本）。
 
-## 自动回滚（release-orchestrator）
+## 自动回滚（库，无 CLI）
 
-[`scripts/release-orchestrator.mjs`](../scripts/release-orchestrator.mjs) 在部署后自动跑部署冒烟（逻辑在
-[`scripts/release/deploy-smoke-step.mjs`](../scripts/release/deploy-smoke-step.mjs)，单测
-`scripts/release/test/deploy-smoke-step.test.mjs`）：
+`release-orchestrator` 已退役。回滚逻辑仍在
+[`scripts/release/deploy-smoke-step.mjs`](../scripts/release/deploy-smoke-step.mjs)（单测
+`scripts/release/test/deploy-smoke-step.test.mjs`），需由调用方以代码方式接入：
 
-| 阶段 | 冒烟目标 | 通过 | 失败 |
+| 函数 | 冒烟目标 | 通过 | 失败 |
 |------|----------|------|------|
-| `start` / `deploy-candidate` 部署 Candidate 后 | `EVOLUTION_RELEASE_CANDIDATE_DAEMON_URL` + `EVOLUTION_RELEASE_CANDIDATE_URL` | 继续 G1 | `rollbackCandidate`（Compose 仅 stop/rm Candidate 服务；Helm `uninstall` Candidate）。Stable 从未被动过，继续服务 |
-| `promote` 晋升 Stable 后 | `EVOLUTION_RELEASE_STABLE_DAEMON_URL` + `EVOLUTION_RELEASE_STABLE_URL` | `outcome=promoted` | `rollbackStable` 回到 promote 前记录的 Stable |
+| `verifyCandidate` | `EVOLUTION_RELEASE_CANDIDATE_DAEMON_URL` + `EVOLUTION_RELEASE_CANDIDATE_URL` | 继续 | `rollbackCandidate`（Compose 仅 stop/rm Candidate 服务；Helm `uninstall` Candidate）。Stable 从未被动过，继续服务 |
+| `promoteWithSmoke`（经 `promoteWithQuality`） | `EVOLUTION_RELEASE_STABLE_DAEMON_URL` + `EVOLUTION_RELEASE_STABLE_URL` | `outcome=promoted` | `rollbackStable` 回到 promote 前记录的 Stable |
 
 - promote 前先记录当前 Stable：Compose 读运行中 `daemon` / `web` 容器的不可变 image ID，回滚通过临时 Compose override 固定这组 ID，使用 `--no-build --pull never --wait`，并核对恢复后的实际 ID。不会将 `sha256:...` 解析成 tag。
 - Helm 同时记录 revision 与运行中 Pod digest，并验证旧 revision 的 manifest 已固定相同 digest；旧 manifest 若仍用可变 tag，晋级前就阻断。回滚原 revision 后重新核对 Pod imageID，不以 `helm rollback` 退出成功代替恢复验收。

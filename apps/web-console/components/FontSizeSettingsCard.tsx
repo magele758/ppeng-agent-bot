@@ -2,9 +2,22 @@
 import { usePreferenceRevision } from './usePreferenceRevision';
 
 import { useEffect, useState } from 'react';
+import { api } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import { applyFontSize, DEFAULT_FONT_SIZE, FONT_SIZES, normalizeFontSize } from '@/lib/font-size';
+import { applyFontSize, DEFAULT_FONT_SIZE, FONT_SIZE_STORAGE_KEY, FONT_SIZES, normalizeFontSize } from '@/lib/font-size';
+import { acknowledgePreferences } from '@/lib/user-preference-storage';
+import { createPreferenceSync } from '@/lib/user-preference-sync';
 import { SettingsGroup } from './ui';
+
+async function persistFontSize(value: number): Promise<void> {
+  const sent = { [FONT_SIZE_STORAGE_KEY]: String(normalizeFontSize(value)) };
+  try {
+    await createPreferenceSync(api).save(sent);
+    acknowledgePreferences(sent);
+  } catch {
+    /* Pending entry remains queued for UserPreferenceSync to retry. */
+  }
+}
 
 export function FontSizeSettingsCard() {
   const { t } = useI18n();
@@ -17,6 +30,7 @@ export function FontSizeSettingsCard() {
   const choose = (value: number) => {
     setSize(value);
     setSaveFailed(!applyFontSize(value));
+    void persistFontSize(value);
   };
   return (
     <div className="card" id="card-font-size">

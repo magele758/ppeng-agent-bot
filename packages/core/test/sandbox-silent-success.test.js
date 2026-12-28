@@ -49,6 +49,59 @@ test('microservice HTTP 200 requires a finite numeric exit code [AC:rsibench-san
   assert.equal(success.stderr, '');
 });
 
+test('microservice sandbox covers unconfigured, HTTP error, abort, and invalid-JSON paths', async (t) => {
+  const request = { command: 'true', cwd: '/workspace', workspace: '/workspace' };
+
+  const unset = new MicroserviceAgentSandbox({});
+  const missing = await unset.execute(request);
+  assert.equal(missing.code, 127);
+  assert.equal(missing.backend, 'microservice-unconfigured');
+
+  const sandbox = new MicroserviceAgentSandbox({ RAW_AGENT_SANDBOX_RUNNER_URL: 'https://runner.example/' });
+  let handler;
+  t.mock.method(globalThis, 'fetch', async (_url, init) => handler(init));
+
+  handler = async () => new Response('boom', { status: 502 });
+  const httpErr = await sandbox.execute({ ...request, timeoutMs: 5000 });
+  assert.equal(httpErr.code, 1);
+  assert.equal(httpErr.stderr, 'boom');
+
+  handler = async () => new Response('', { status: 503 });
+  const emptyErr = await sandbox.execute(request);
+  assert.equal(emptyErr.code, 1);
+  assert.equal(emptyErr.stderr, 'HTTP 503');
+
+  handler = async () => new Response('not-json', { status: 200 });
+  const badJson = await sandbox.execute(request);
+  assert.equal(badJson.code, 1);
+  assert.match(badJson.stderr, /missing numeric exit code/);
+
+  handler = async () => new Response('null', { status: 200 });
+  const nullJson = await sandbox.execute(request);
+  assert.equal(nullJson.code, 1);
+  assert.match(nullJson.stderr, /missing numeric exit code/);
+
+  const preAborted = new AbortController();
+  preAborted.abort();
+  handler = async (init) => {
+    assert.equal(init.signal.aborted, true);
+    throw new Error('aborted');
+  };
+  const aborted = await sandbox.execute({ ...request, signal: preAborted.signal });
+  assert.equal(aborted.code, 1);
+  assert.equal(aborted.stderr, '[sandbox:microservice] aborted');
+
+  const liveAbort = new AbortController();
+  handler = async (init) => {
+    liveAbort.abort();
+    assert.equal(init.signal.aborted, true);
+    throw 'string failure';
+  };
+  const liveRes = await sandbox.execute({ ...request, signal: liveAbort.signal });
+  assert.equal(liveRes.code, 1);
+  assert.equal(liveRes.stderr, '[sandbox:microservice] string failure');
+});
+
 test('Cloudflare HTTP 200 requires exit evidence [AC:rsibench-sandbox-silent-success#AC-1]', async () => {
   let body;
   const client = new CloudflareComputerClient({

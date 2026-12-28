@@ -1102,13 +1102,14 @@ export function PlayPanel({
   };
   useLayoutEffect(() => {
     const feed = chat.playMessagesRef.current;
-    if (!feed || chat.feedScrollIntentRef.current?.kind !== 'viewport') return;
+    const intent = chat.feedScrollIntentRef.current;
+    if (!feed || intent?.kind !== 'viewport') return;
     let stopped = false;
     let frame = 0;
+    const selector = intent.key ? `[data-feed-key="${CSS.escape(intent.key)}"]` : null;
     const apply = () => {
-      const intent = chat.feedScrollIntentRef.current;
-      if (stopped || intent?.kind !== 'viewport' || !intent.key) return;
-      const row = feed.querySelector<HTMLElement>(`[data-feed-key="${CSS.escape(intent.key)}"]`);
+      if (!selector || chat.feedScrollIntentRef.current !== intent) return;
+      const row = feed.querySelector<HTMLElement>(selector);
       if (!row) return;
       feed.scrollTop += viewportAnchorDelta(row.getBoundingClientRect().top, intent.top);
     };
@@ -1128,7 +1129,8 @@ export function PlayPanel({
       cancelAnimationFrame(frame);
       observer.disconnect();
       window.clearTimeout(cap);
-      if (chat.feedScrollIntentRef.current?.kind === 'viewport') chat.feedScrollIntentRef.current = null;
+      // A second toggle captures its own anchor before this effect cleans up.
+      if (chat.feedScrollIntentRef.current === intent) chat.feedScrollIntentRef.current = null;
     };
     cap = window.setTimeout(stop, 12000);
     feed.addEventListener('wheel', stop, { passive: true });

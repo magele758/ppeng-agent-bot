@@ -60,9 +60,10 @@ test.describe('Tasks section', () => {
   test('queue empty states explain what appears [AC:console-tasks#AC-3]', async ({ page }) => {
     await mockOverview(page);
     await page.goto('/#/tasks/queue');
-    const queue = page.locator('#section-tasks-queue');
-    await expect(queue.getByText('还没有任务')).toBeVisible();
-    await expect(queue.getByText('没有后台任务')).toBeVisible();
+    const list = page.getByTestId('task-queue-list-pane');
+    await expect(list.getByText('还没有任务', { exact: true })).toBeVisible();
+    await expect(list.getByText('没有后台任务', { exact: true })).toBeVisible();
+    await expect(page.getByTestId('task-queue-detail-pane').getByRole('heading', { name: '还没有任务' })).toBeVisible();
   });
 
   test('inbox lists approvals with details and clears them after approving [AC:console-tasks#AC-4]', async ({ page }) => {

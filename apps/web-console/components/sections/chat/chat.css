@@ -1064,10 +1064,10 @@ html .lab-shell .play-layout[data-play-surface="chat"] .chat-panel-body .chat-tu
 
 .play-layout[data-play-surface="chat"] .session-date-group__label {
   padding: 10px 8px 4px;
-  font-size: var(--ui-home-label, 11px);
+  font-size: var(--ui-home-hint, 12px);
   font-weight: 650;
   letter-spacing: 0.04em;
-  color: var(--ui-home-text-tertiary, #879088);
+  color: var(--ui-home-text-secondary, #556057);
 }
 
 .play-layout[data-play-surface="chat"] .session-item__title-row {
@@ -1087,8 +1087,8 @@ html .lab-shell .play-layout[data-play-surface="chat"] .chat-panel-body .chat-tu
 
 .play-layout[data-play-surface="chat"] .session-item__when {
   flex: none;
-  font-size: var(--ui-home-label, 11px);
-  color: var(--ui-home-text-tertiary, #879088);
+  font-size: var(--ui-home-hint, 12px);
+  color: var(--ui-home-text-secondary, #556057);
 }
 
 .play-layout[data-play-surface="chat"] .list-item--session.selected {
@@ -1135,7 +1135,7 @@ html[data-theme="dark"] .play-layout[data-play-surface="chat"] .chat-send-btn:no
 
 html[data-theme="dark"] .play-layout[data-play-surface="chat"] .session-date-group__label,
 html[data-theme="dark"] .play-layout[data-play-surface="chat"] .session-item__when {
-  color: var(--ui-home-text-tertiary, #6E7A70);
+  color: var(--ui-home-text-secondary, #A2ADA4);
 }
 
 html[data-theme="dark"] .play-layout[data-play-surface="chat"] .list-item--session.selected {
@@ -1162,4 +1162,38 @@ html[data-theme="dark"] .session-settings__seg button {
 html[data-theme="dark"] .session-settings__seg button.is-selected {
   background: var(--ui-home-surface, #1C211C);
   color: var(--ui-home-text, #E7ECE7);
+}
+
+/* Keep assistant turn labels and Bot sidebar headings at >= 12px and >= 4.5:1 contrast. */
+html[data-theme="light"]:is([data-skin="classic"], :not([data-skin])) .lab-shell .chat-panel-body .chat-turn--assistant .chat-turn__label:not(.chat-turn__label--bare) {
+  font-size: max(var(--ui-text-xs, 12px), 0.85em);
+}
+
+#sessionListMini .bot-home {
+  --ui-home-text-tertiary: var(--ui-home-text-secondary);
+}
+
+#sessionListMini .bot-home h3,
+#sessionListMini .bot-home > div:first-child {
+  font-size: var(--ui-text-xs, 12px);
+}
+
+html:is(:not([data-skin]), [data-skin="classic"]) .lab-shell .global-status__chip.ops-chip--warn {
+  color: var(--ui-home-warn, #93650F);
+  border-color: var(--ui-home-warn, #93650F);
+  opacity: 1;
+}
+
+html:is(:not([data-skin]), [data-skin="classic"]) .lab-shell .global-status__chip.ops-chip--warn .ops-dot {
+  background: var(--ui-home-warn, #93650F);
+}
+
+html:is(:not([data-skin]), [data-skin="classic"]) .lab-shell .global-status__chip.ops-chip--fail {
+  color: var(--ui-home-danger, #B53C2A);
+  border-color: var(--ui-home-danger, #B53C2A);
+  opacity: 1;
+}
+
+html:is(:not([data-skin]), [data-skin="classic"]) .lab-shell .global-status__chip.ops-chip--fail .ops-dot {
+  background: var(--ui-home-danger, #B53C2A);
 }

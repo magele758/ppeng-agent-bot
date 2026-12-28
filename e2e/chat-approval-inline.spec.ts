@@ -57,6 +57,15 @@ test('pending approval sits in the transcript beside the waiting tool [AC:chat-a
   await page.route(`**/api/sessions/${sessionId}/ask-user/reply`, (route) => {
     void route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
   });
+  // Brief mode (default) hides tool-call process rows without rendering a disclosure summary.
+  await page.route('**/api/user/preferences', (route) => {
+    void route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ scope: sessionId, values: { 'lab.sessionBrief': '0' } })
+    });
+  });
+  await page.addInitScript(() => localStorage.setItem('lab.sessionBrief', '0'));
 
   await page.goto('/#/chat');
   await page.getByRole('button', { name: /approval-inline/ }).first().click();
@@ -68,7 +77,6 @@ test('pending approval sits in the transcript beside the waiting tool [AC:chat-a
   await expect(banner).toHaveAttribute('aria-label', '待审批');
   await expect(banner.getByText(ASK_REASON, { exact: true })).toHaveCount(1);
 
-  await feed.locator('.chat-process-note > summary').click();
   const toolName = feed.locator('.chat-tool-fold__name', { hasText: 'ask_user' });
   await expect(toolName).toBeVisible();
   const toolBox = await toolName.boundingBox();

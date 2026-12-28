@@ -55,8 +55,11 @@ test.describe('Chat experience', () => {
     await expect(advanced).not.toHaveAttribute('open', '');
     const goal = panel.getByLabel('目标条件');
     const orchestration = advanced.getByLabel('任务编排引擎');
-    // Keep checking navigation even when a secondary control leaks out of Advanced.
-    expect.soft(await goal.isVisible(), 'goal hidden until Advanced opens').toBe(false);
+    // The chat redesign promotes the goal to the common session fields, not orchestration.
+    await expect(goal).toBeVisible();
+    await expect(goal).toBeEditable();
+    await expect(panel.getByText(/只影响当前会话/)).toBeVisible();
+    await expect(orchestration).toHaveCount(1);
     await expect(orchestration).toBeHidden();
     await advanced.locator(':scope > summary').click();
     await expect(goal).toBeVisible();

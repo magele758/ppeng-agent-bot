@@ -19,7 +19,7 @@ test('gate cannot certify baseline simulation stale versions or weak policies [A
 });
 
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -86,11 +86,12 @@ test('quality gate recomputes valid evidence and blocks tampering weak policies 
  write();files['report.json'].policy.minCases=1;write();assert.throws(()=>verifyEvidence(dir,refs),/weakened/);
 });
 
-test('production CLI forwards mandatory evidence to the non-bypassable promotion wrapper [AC:live-bot-quality#AC-5]',()=>{
- const cli=readFileSync('scripts/release-orchestrator.mjs','utf8');
- assert.match(cli,/await promoteWithQuality\(/);assert.doesNotMatch(cli,/await promoteWithSmoke\(/);
- assert.match(cli,/evidenceDir: args.evidenceDir/);
- assert.match(cli,/cmdPromote\(\{ \.\.\.args, runId: report.release_run_id \}\)/);
+test('retired orchestrator leaves no promotion path around the quality wrapper [AC:live-bot-quality#AC-5]',()=>{
+ assert.equal(existsSync('scripts/release-orchestrator.mjs'),false);
+ const {scripts}=JSON.parse(readFileSync('package.json','utf8'));
+ assert.deepEqual(Object.keys(scripts).filter(k=>/^release($|:)/.test(k)),[]);
+ const callers=readdirSync('scripts',{recursive:true}).filter(f=>f.endsWith('.mjs')&&!f.includes('test')&&/promoteWithSmoke|\.promoteStable\(/.test(readFileSync(join('scripts',f),'utf8'))).sort();
+ assert.deepEqual(callers,['release/deploy-smoke-step.mjs','release/quality-promotion.mjs']);
 });
 
 test('negative observations prove absence without pretending a failed lookup succeeded [AC:live-bot-quality#AC-1]',()=>{
