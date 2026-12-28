@@ -1,43 +1,37 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
 import { translate } from '../lib/i18n/t.ts';
 import { zh } from '../lib/i18n/messages/zh/index.ts';
-import {
+import * as messageSearch from '../lib/message-search.ts';
+import type { MessageSearchHit, MessageSearchView } from '../lib/message-search.ts';
+import { createTsxModuleLoader } from '../test-utils/tsx-module-loader.ts';
+
+const {
   formatMessageSearchTime,
   messageSearchErrorText,
   messageSearchPath,
-  subscribeMessageSearch,
-  type MessageSearchHit,
-  type MessageSearchView
-} from '../lib/message-search.ts';
+  subscribeMessageSearch
+} = messageSearch;
 
-const localRequire = createRequire(import.meta.url);
 const t = (key: string, vars?: Record<string, string | number>) => translate(zh, key, vars);
+const loader = createTsxModuleLoader({
+  webRoot: fileURLToPath(new URL('../', import.meta.url)),
+  i18n: { useI18n: () => ({ t }) },
+  stub: (id) => id === '@/lib/message-search' ? messageSearch : undefined,
+});
+const { MessageSearchPanel } = loader.load(fileURLToPath(new URL('./MessageSearch.tsx', import.meta.url))) as {
+  MessageSearchPanel: React.ComponentType<Record<string, unknown>>;
+};
 
-function loadPanel(): { MessageSearchPanel: React.ComponentType<Record<string, unknown>> } {
-  const source = readFileSync(new URL('./MessageSearch.tsx', import.meta.url), 'utf8');
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true }
-  }).outputText;
-  const mod = { exports: {} as Record<string, unknown> };
-  const req = (id: string) => {
-    if (id === '@/lib/i18n') return { useI18n: () => ({ t }) };
-    if (id === '@/lib/message-search') return localRequire('../lib/message-search.ts');
-    return localRequire(id);
-  };
-  new Function('require', 'module', 'exports', compiled)(req, mod, mod.exports);
-  return mod.exports as { MessageSearchPanel: React.ComponentType<Record<string, unknown>> };
-}
-
-const { MessageSearchPanel } = loadPanel();
-
-function wait(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+async function flushSearch(context: TestContext): Promise<void> {
+  context.mock.timers.tick(1);
+  // Each fixture settles its fetch promise without scheduling another timer.
+  await setImmediate();
 }
 
 const hit: MessageSearchHit = {
@@ -50,7 +44,8 @@ const hit: MessageSearchHit = {
   agentId: 'general'
 };
 
-test('对话正文搜索展示标题、摘录和时间，空关键词不请求 [AC:message-search-ui#AC-2] [AC:message-search-ui#AC-3]', async () => {
+test('对话正文搜索展示标题、摘录和时间，空关键词不请求 [AC:message-search-ui#AC-2] [AC:message-search-ui#AC-3]', async (context) => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
   assert.equal(messageSearchPath('   '), null);
   assert.equal(messageSearchPath('预算'), '/api/search/messages?q=%E9%A2%84%E7%AE%97&limit=20');
 
@@ -59,7 +54,7 @@ test('对话正文搜索展示标题、摘录和时间，空关键词不请求 [
     blankCalls.push(path);
     return { hits: [] };
   }, 0);
-  await wait(20);
+  await flushSearch(context);
   stopBlank();
   assert.deepEqual(blankCalls, []);
 
@@ -70,7 +65,7 @@ test('对话正文搜索展示标题、摘录和时间，空关键词不请求 [
     return { hits: [hit] };
   }, 0);
   assert.deepEqual(calls, []);
-  await wait(30);
+  await flushSearch(context);
   stop();
   assert.deepEqual(calls, [messageSearchPath('预算')]);
   assert.equal(views.at(-1)?.phase, 'ready');
@@ -93,12 +88,13 @@ test('对话正文搜索展示标题、摘录和时间，空关键词不请求 [
   assert.match(html, /打开会话 家庭预算/);
 });
 
-test('搜索失败或 404 只显示错误，不编造命中 [AC:message-search-ui#AC-4]', async () => {
+test('搜索失败或 404 只显示错误，不编造命中 [AC:message-search-ui#AC-4]', async (context) => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
   const views: MessageSearchView[] = [];
   const stop = subscribeMessageSearch('missing', (view) => views.push(view), async () => {
     throw new Error('HTTP 404');
   }, 0);
-  await wait(30);
+  await flushSearch(context);
   stop();
   const failed = views.at(-1);
   assert.equal(failed?.phase, 'error');
@@ -120,7 +116,7 @@ test('搜索失败或 404 只显示错误，不编造命中 [AC:message-search-u
 
   const emptyViews: MessageSearchView[] = [];
   const stopEmpty = subscribeMessageSearch('none', (view) => emptyViews.push(view), async () => ({ hits: [] }), 0);
-  await wait(30);
+  await flushSearch(context);
   stopEmpty();
   assert.equal(emptyViews.at(-1)?.phase, 'empty');
   assert.deepEqual(emptyViews.at(-1)?.hits, []);

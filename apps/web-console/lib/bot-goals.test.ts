@@ -1,11 +1,9 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
-import { zh } from './i18n/messages/zh/index.ts';
+import { createTsxModuleLoader } from '../test-utils/tsx-module-loader.ts';
 import { canMoveStackItem, goalMessage, goalActions, goalVerifyRequest, moveStackItem, reorderGoalBody, replaceGoalBody, stackAlias, stackOrderIds } from './bot-goals.ts';
 
 test('explicit goal selection associates an interruption without replacing a command', () => {
@@ -85,24 +83,6 @@ test('terminal goal cards are archived instead of pinned [AC:unified-bot-goal-li
  for (const status of ['active','waiting_user','queued','running','blocked']) assert.equal(isLiveSessionGoal(status),true);
 });
 
-const localRequire = createRequire(import.meta.url);
-const copy: Record<string, string> = {};
-function walkMessages(value: unknown, prefix: string) {
-  if (!value || typeof value !== 'object') return;
-  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
-    const path = prefix ? `${prefix}.${key}` : key;
-    if (typeof child === 'string') copy[path] = child;
-    else walkMessages(child, path);
-  }
-}
-walkMessages(zh, '');
-
-function translate(key: string, vars?: Record<string, string | number>) {
-  let text = copy[key] ?? key;
-  for (const [name, value] of Object.entries(vars ?? {})) text = text.replaceAll(`{${name}}`, String(value));
-  return text;
-}
-
 function buttonTag(html: string, testId: string): string {
   const tag = (html.match(/<button\b[^>]*>/g) ?? []).find((item) => item.includes(`data-testid="${testId}"`));
   assert.ok(tag, testId);
@@ -111,34 +91,12 @@ function buttonTag(html: string, testId: string): string {
 
 const stackSettings = { maxConcurrent: 2, defaultBudgetUsd: 10, maxAttempts: 8, maxNoProgress: 3, leaseMs: 60000, preferredStrategy: 'auto' };
 
-function loadControls(requireComponent: (id: string) => unknown) {
-  const compiled = ts.transpileModule(readFileSync(new URL('../components/bot-work/BotGoalStackControls.tsx', import.meta.url), 'utf8'), {
-    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
-  }).outputText;
-  const mod = { exports: {} as Record<string, unknown> };
-  new Function('require', 'module', 'exports', compiled)(requireComponent, mod, mod.exports);
-  return mod.exports;
-}
-
-function loadGoals() {
-  const compiled = ts.transpileModule(readFileSync(new URL('../components/bot-work/BotGoals.tsx', import.meta.url), 'utf8'), {
-    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
-  }).outputText;
-  const mod = { exports: {} as { BotGoals?: React.ComponentType<Record<string, unknown>> } };
-  const requireComponent = (id: string): unknown => {
-    if (id.endsWith('.css')) return {};
-    if (id === 'react' || id === 'react/jsx-runtime') return localRequire(id);
-    if (id === '@/lib/i18n') return { useI18n: () => ({ t: translate }) };
-    if (id === '@/lib/api') return { api: async () => ({}) };
-    if (id === '@/lib/bot-goals') return localRequire('./bot-goals.ts');
-    if (id === './BotGoalStackControls' || id === './BotGoalStackControls.tsx') return loadControls(requireComponent);
-    throw new Error(`unexpected import ${id}`);
-  };
-  new Function('require', 'module', 'exports', compiled)(requireComponent, mod, mod.exports);
-  return mod.exports.BotGoals!;
-}
-
-const BotGoalsPanel = loadGoals();
+const loader = createTsxModuleLoader({
+  webRoot: fileURLToPath(new URL('../', import.meta.url)),
+  stub: (id) => id === '@/lib/api' ? { api: async () => ({}) } : undefined,
+});
+const goalsPath = fileURLToPath(new URL('../components/bot-work/BotGoals.tsx', import.meta.url));
+const BotGoalsPanel = loader.load(goalsPath).BotGoals as React.ComponentType<Record<string, unknown>>;
 
 function renderStack(goals: Array<{ id: string; seq: number; title: string }>) {
   return renderToStaticMarkup(React.createElement(BotGoalsPanel, {

@@ -1,19 +1,18 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
+import { createTsxModuleLoader } from '../test-utils/tsx-module-loader.ts';
 
 const stylesDir = dirname(fileURLToPath(import.meta.url));
 const webConsoleRoot = dirname(stylesDir);
 const liteCss = readFileSync(join(stylesDir, 'lite.css'), 'utf8');
 const globalsCss = readFileSync(join(webConsoleRoot, 'app/globals.css'), 'utf8');
-const iconsSource = readFileSync(join(webConsoleRoot, 'components/lite/LiteIcons.tsx'), 'utf8');
-const localRequire = createRequire(import.meta.url);
+const iconsPath = join(webConsoleRoot, 'components/lite/LiteIcons.tsx');
+const iconsSource = readFileSync(iconsPath, 'utf8');
 
 function stripComments(css: string): string {
   return css.replace(/\/\*[\s\S]*?\*\//g, '');
@@ -102,18 +101,7 @@ function loadIconsModule(): {
   LITE_ICON_DEFAULT_SIZE: number;
   LITE_ICON_DEFAULT_STROKE: number;
 } {
-  const compiled = ts.transpileModule(iconsSource, {
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.CommonJS,
-      jsx: ts.JsxEmit.ReactJSX,
-      esModuleInterop: true,
-    },
-  }).outputText;
-  const mod = { exports: {} as Record<string, unknown> };
-  const req = (id: string) => localRequire(id);
-  new Function('require', 'module', 'exports', compiled)(req, mod, mod.exports);
-  return mod.exports as ReturnType<typeof loadIconsModule>;
+  return createTsxModuleLoader({ webRoot: webConsoleRoot }).load(iconsPath) as ReturnType<typeof loadIconsModule>;
 }
 
 test('[AC:lite-minimal-console#AC-2] lite.css defines light (#FBFBFA/#FFFFFF) and dark (#161615/#1D1D1B) warm monochrome paper tokens', () => {
