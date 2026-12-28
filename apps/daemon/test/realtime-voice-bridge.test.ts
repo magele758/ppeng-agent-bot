@@ -87,7 +87,7 @@ class FakeSocket extends EventTarget implements RealtimeWebSocketLike {
   }
 }
 
-function boot(t: TestContext, { tools = [], idleTimeoutMs, disconnectGraceMs, approvalTimeoutMs, announcementTimeoutMs, monitorIntervalMs, floorOptions, wakeGoalScheduler, fetchFn }: {
+function boot(t: TestContext, { tools = [], idleTimeoutMs, disconnectGraceMs, approvalTimeoutMs, announcementTimeoutMs, monitorIntervalMs, floorOptions, wakeGoalScheduler, fetchFn, writeRetryDelaysMs }: {
   tools?: ToolContract[];
   idleTimeoutMs?: number;
   disconnectGraceMs?: number;
@@ -97,6 +97,7 @@ function boot(t: TestContext, { tools = [], idleTimeoutMs, disconnectGraceMs, ap
   floorOptions?: { now?: () => number; silenceGuardMs?: number; toolCooldownMs?: number };
   wakeGoalScheduler?: () => void;
   fetchFn?: typeof fetch;
+  writeRetryDelaysMs?: readonly number[];
 } = {}) {
   const dir = createTempDir(t, 'realtime-voice-bridge-');
   const runtime = new RawAgentRuntime({
@@ -120,6 +121,7 @@ function boot(t: TestContext, { tools = [], idleTimeoutMs, disconnectGraceMs, ap
     floorOptions,
     wakeGoalScheduler,
     fetchFn,
+    writeRetryDelaysMs,
     webSocketFactory(url) {
       endpoints.push(url);
       const socket = new FakeSocket();
@@ -1041,6 +1043,49 @@ test('approval pauses idle timeout, executes only when approved, and rejects on 
   assert.equal(runtime.store.getApproval(timeoutApproval.approvalId)?.status, 'rejected');
 });
 
+test('approval uses the decision time when a voice poll spans the deadline [AC:realtime-agent-v2#AC-6]', async t => {
+  for (const timing of ['at the deadline', 'before the deadline'] as const) {
+    await t.test(timing, async t => {
+      const { dir, manager, runtime, sessionId, sockets } = boot(t, { approvalTimeoutMs: 20 });
+      writeFileSync(join(dir, 'approved.txt'), 'approved file body', 'utf8');
+      runtime.store.updateSession(sessionId, { metadata: { allowedTools: ['read_file'] } });
+      runtime.setPermissionMode(sessionId, { mode: 'ask' });
+      const { callId } = manager.start(sessionId, settings);
+      manager.subscribe(sessionId, callId, () => {});
+      const socket = sockets[0];
+      await handshake(socket);
+
+      t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+      const getApproval = runtime.store.getApproval.bind(runtime.store);
+      const firstRead = t.mock.method(runtime.store, 'getApproval', (id: string) => {
+        const pending = getApproval(id);
+        assert.ok(pending?.expiresAt);
+        const deadline = Date.parse(pending.expiresAt);
+        assert.ok(Date.now() < deadline);
+        if (timing === 'at the deadline') {
+          // The first read starts in time but returns an approval recorded at expiry.
+          t.mock.timers.setTime(deadline);
+          return runtime.store.updateApproval(id, 'approved');
+        }
+        // The first read sees pending. A timely decision is only seen after the poll wakes late.
+        queueMicrotask(() => {
+          t.mock.timers.setTime(deadline - 1);
+          runtime.store.updateApproval(id, 'approved');
+          t.mock.timers.setTime(deadline + 1);
+        });
+        return pending;
+      }, { times: 1 });
+
+      const output = socket.waitForToolOutput('deadline');
+      functionCall(socket, 'deadline', 'read_file', JSON.stringify({ path: 'approved.txt' }));
+      await output;
+      assert.equal(firstRead.mock.callCount(), 1);
+      const result = socket.sent.find(message => message.item?.call_id === 'deadline')?.item.output;
+      assert.match(result, timing === 'at the deadline' ? /Approval for read_file was rejected/ : /approved file body/);
+    });
+  }
+});
+
 test('disconnect grace preserves the same call across a subscriber replacement [AC:realtime-agent-v2#AC-8]', async t => {
   const { manager, sessionId, sockets } = boot(t, { disconnectGraceMs: 8000 });
   const { callId } = manager.start(sessionId, settings);
@@ -1244,7 +1289,7 @@ test('upstream WS bufferedAmount backpressure drops audio frames while keeping c
   );
 });
 
-test('shadow STT filler deletion prevents late upstream transcript from appending after assistant, and 3s retry recovers long writer locks', async t => {
+test('shadow STT filler deletion prevents late upstream transcript from appending after assistant, and extended retries recover long writer locks', async t => {
   const fetchFn: typeof fetch = async () => Response.json({ text: '请稍等' });
   const { runtime, manager, sockets, sessionId } = boot(t, {
     fetchFn,
@@ -1298,20 +1343,25 @@ test('shadow STT filler deletion prevents late upstream transcript from appendin
   const socket2 = sockets[1];
   await handshake(socket2);
   runtime.store.claimWriter(session2.id, 'long-text-writer');
+  const claimWriter = runtime.store.claimWriter.bind(runtime.store);
+  let voiceClaims = 0;
+  t.mock.method(runtime.store, 'claimWriter', (sessionId: string, runId: string) => {
+    if (sessionId === session2.id && runId === `realtime-voice:${call2.callId}`) voiceClaims++;
+    return claimWriter(sessionId, runId);
+  });
   try {
-    const userFinished = waitForEvent(events2, 'user_transcript_done', 4500);
-    const assistantFinished = waitForEvent(events2, 'transcript_done', 4500);
     socket2.receive({ type: 'input_audio_buffer.speech_started', audio_start_ms: 0 });
     assert.equal(manager.appendAudio(session2.id, call2.callId, 'AAAA'), true);
     socket2.receive({ type: 'input_audio_buffer.speech_stopped', item_id: 'u-lock', audio_end_ms: 400 });
     socket2.receive({ type: 'input_audio_buffer.committed', item_id: 'u-lock' });
     socket2.receive({ type: 'response.output_audio_transcript.done', response_id: 'r2', item_id: 'a-lock', transcript: 'Recovered assistant reply.' });
     socket2.receive({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'u-lock', transcript: 'Recovered user question.' });
-    await delay(250);
+    await waitForCondition(() => voiceClaims > 16, 1200);
     assert.deepEqual(runtime.store.foldMessages(session2.id), []);
+    const userFinished = waitForEvent(events2, 'user_transcript_done', 4500);
+    const assistantFinished = waitForEvent(events2, 'transcript_done', 4500);
     runtime.store.releaseWriter(session2.id, 'long-text-writer');
-    const [uEvent] = await userFinished;
-    await assistantFinished;
+    const [[uEvent]] = await Promise.all([userFinished, assistantFinished]);
     assert.equal(uEvent.source, 'upstream');
     assert.equal(uEvent.persisted, true);
     const rows = runtime.store.foldMessages(session2.id);
