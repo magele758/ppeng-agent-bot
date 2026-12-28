@@ -1,29 +1,20 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
 import { translate } from '../../../lib/i18n/t.ts';
 import type { Messages } from '../../../lib/i18n/messages/types.ts';
 import { en } from '../../../lib/i18n/messages/en/index.ts';
 import { zh } from '../../../lib/i18n/messages/zh/index.ts';
+import { createTsxModuleLoader } from '../../../test-utils/tsx-module-loader.ts';
 import type { SystemBadgeLevel, ThreeSystemHealthSummary } from '../../../lib/stage-a-bridge-types.ts';
 
-const localRequire = createRequire(import.meta.url);
+const here = path.dirname(fileURLToPath(import.meta.url));
 const read = (relative: string) => readFileSync(new URL(relative, import.meta.url), 'utf8');
 const source = read('./ThreeSystemHealthStrip.tsx');
-const compiled = ts.transpileModule(source, {
-  compilerOptions: {
-    target: ts.ScriptTarget.ES2022,
-    module: ts.ModuleKind.CommonJS,
-    jsx: ts.JsxEmit.ReactJSX,
-    esModuleInterop: true,
-  },
-  fileName: 'ThreeSystemHealthStrip.tsx',
-}).outputText;
-
 interface HostProps {
   children?: React.ReactNode;
   className?: string;
@@ -68,14 +59,14 @@ function only(tree: React.ReactNode, id: string): React.ReactElement {
 
 function view(messages: Messages, summary: ThreeSystemHealthSummary, props: Partial<StripProps> = {}) {
   const css = new Proxy({}, { get: (_target, key) => String(key) });
-  const mod = { exports: {} as { ThreeSystemHealthStrip?: React.FC<StripProps> } };
-  const req = (id: string) => {
+  const stub = (id: string) => {
     if (id === '@/lib/i18n') return { useI18n: () => ({ t: (key: string, vars?: Record<string, string | number>) => translate(messages, key, vars) }) };
     if (id === './stage-a-bridge.module.css') return { __esModule: true, default: css };
-    return localRequire(id);
+    return undefined;
   };
-  new Function('require', 'module', 'exports', compiled)(req, mod, mod.exports);
-  const Strip = mod.exports.ThreeSystemHealthStrip;
+  const loader = createTsxModuleLoader({ webRoot: path.resolve(here, '../../..'), stub });
+  const mod = loader.load(path.join(here, 'ThreeSystemHealthStrip.tsx')) as { ThreeSystemHealthStrip?: React.FC<StripProps> };
+  const Strip = mod.ThreeSystemHealthStrip;
   if (!Strip) throw new Error('ThreeSystemHealthStrip export missing');
   return expand(React.createElement(Strip, { summary, onRefresh: () => {}, ...props }));
 }

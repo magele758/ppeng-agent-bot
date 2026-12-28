@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
 import { translate } from '../lib/i18n/t.ts';
 import { en } from '../lib/i18n/messages/en/index.ts';
 import { zh } from '../lib/i18n/messages/zh/index.ts';
@@ -19,6 +18,7 @@ import type {
 } from '../lib/types.ts';
 import type { SettingsStatus } from './sections/settings/categories/kit/settings-store.ts';
 import type { DraftForm } from './sections/settings/categories/kit/useDraftForm.ts';
+import { createTsxModuleLoader } from '../test-utils/tsx-module-loader.ts';
 
 const KB = 1024;
 const MB = 1024 * 1024;
@@ -27,6 +27,7 @@ const CJK_RE = /[\u4e00-\u9fff]/;
 const localRequire = createRequire(import.meta.url);
 const webRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const cardFile = path.join(webRoot, 'components/MediaSettingsCard.tsx');
+const uiIndex = path.join(webRoot, 'components/ui/index.ts');
 const modelsFile = path.join(webRoot, 'components/sections/settings/categories/models.tsx');
 
 type MediaDraft = {
@@ -128,49 +129,6 @@ function installWindow() {
   };
 }
 
-function resolveModule(fromFile: string, id: string): string | null {
-  if (!id.startsWith('.') && !id.startsWith('@/')) return null;
-  const base = id.startsWith('@/')
-    ? path.join(webRoot, id.slice(2))
-    : path.resolve(path.dirname(fromFile), id);
-  const candidates = [
-    base,
-    `${base}.ts`,
-    `${base}.tsx`,
-    `${base}.css`,
-    path.join(base, 'index.ts'),
-    path.join(base, 'index.tsx'),
-  ];
-  return candidates.find((candidate) => existsSync(candidate) && statSync(candidate).isFile()) ?? null;
-}
-
-function transpileAndExecute(
-  file: string,
-  cache: Map<string, Record<string, unknown>>,
-  reqFor: (fromFile: string) => (id: string) => unknown,
-): Record<string, unknown> {
-  const hit = cache.get(file);
-  if (hit) return hit;
-  const compiled = ts.transpileModule(readFileSync(file, 'utf8'), {
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.CommonJS,
-      jsx: ts.JsxEmit.ReactJSX,
-      esModuleInterop: true,
-    },
-    fileName: file,
-  }).outputText;
-  const mod = { exports: {} as Record<string, unknown> };
-  cache.set(file, mod.exports);
-  const runner = new Function('require', 'module', 'exports', compiled) as (
-    require: (id: string) => unknown,
-    module: { exports: Record<string, unknown> },
-    exports: Record<string, unknown>,
-  ) => void;
-  runner(reqFor(file), mod, mod.exports);
-  return mod.exports;
-}
-
 function recordJsxProps(props: Record<string, unknown> | null, captured: CapturedHandlers): void {
   if (!props) return;
   const testId = props['data-testid'];
@@ -216,52 +174,25 @@ function createApiStub(options: LoaderOptions, captured: CapturedHandlers) {
   };
 }
 
-function buildStaticStubMap(
-  options: LoaderOptions,
-  wrappedJsx: Record<string, unknown>,
-  apiStub: Record<string, unknown>,
-): Record<string, unknown> {
-  return {
-    react: localRequire('react'),
-    'react-dom': localRequire('react-dom'),
-    'react-dom/server': localRequire('react-dom/server'),
-    'react/jsx-runtime': wrappedJsx,
-    'react/jsx-dev-runtime': wrappedJsx,
-    '@/lib/i18n': { useI18n: () => ({ t: makeTranslator(options.messages) }) },
-    '@/lib/api': apiStub,
-  };
-}
-
-function resolveBuiltInStub(
-  id: string,
-  staticStubs: Record<string, unknown>,
-  draftForm?: DraftForm<MediaDraft>,
-): { hit: boolean; value: unknown } {
-  if (id in staticStubs) return { hit: true, value: staticStubs[id] };
-  if (id.endsWith('.css')) return { hit: true, value: {} };
-  if (draftForm && id.includes('useDraftForm')) {
-    return { hit: true, value: { useDraftForm: () => draftForm } };
-  }
-  return { hit: false, value: undefined };
-}
-
 function loadMediaModule(options: LoaderOptions): { mod: MediaCardModule; captured: CapturedHandlers } {
   const captured: CapturedHandlers = { getCalls: 0, patches: [] };
   const wrappedJsx = createWatchedJsxRuntime(captured);
   const apiStub = createApiStub(options, captured);
-  const staticStubs = buildStaticStubMap(options, wrappedJsx, apiStub);
-  const cache = new Map<string, Record<string, unknown>>();
-
-  const reqFor = (fromFile: string) => (id: string) => {
-    const stub = resolveBuiltInStub(id, staticStubs, options.draftForm);
-    if (stub.hit) return stub.value;
-    const resolved = resolveModule(fromFile, id);
-    if (!resolved) return localRequire(id);
-    if (resolved.endsWith('.css')) return {};
-    return transpileAndExecute(resolved, cache, reqFor);
-  };
-
-  const mod = transpileAndExecute(cardFile, cache, reqFor) as unknown as MediaCardModule;
+  let loader: ReturnType<typeof createTsxModuleLoader>;
+  loader = createTsxModuleLoader({
+    webRoot,
+    jsxRuntime: wrappedJsx,
+    i18n: { useI18n: () => ({ t: makeTranslator(options.messages) }) },
+    stub(id) {
+      if (id === './ui') return loader.load(uiIndex);
+      if (id === '@/lib/api') return apiStub;
+      if (options.draftForm && id.includes('useDraftForm')) {
+        return { useDraftForm: () => options.draftForm };
+      }
+      return undefined;
+    },
+  });
+  const mod = loader.load(cardFile) as unknown as MediaCardModule;
   return { mod, captured };
 }
 
@@ -380,12 +311,14 @@ function loadModelsEntries() {
     '../../../MediaSettingsCard': { MediaSettingsCard: function MediaSettingsCard() { return null; } },
     '../../../RealtimeVoiceSettingsCard': { RealtimeVoiceSettingsCard: function RealtimeVoiceSettingsCard() { return null; } },
   };
-  const cache = new Map<string, Record<string, unknown>>();
-  const reqFor = () => (id: string) => {
-    if (id in stubs) return stubs[id];
-    return localRequire(id);
-  };
-  const mod = transpileAndExecute(modelsFile, cache, reqFor);
+  const loader = createTsxModuleLoader({
+    webRoot,
+    stub(id) {
+      if (id in stubs) return stubs[id];
+      return undefined;
+    },
+  });
+  const mod = loader.load(modelsFile);
   const entries = mod.modelsEntries as Array<{
     id: string;
     category: string;

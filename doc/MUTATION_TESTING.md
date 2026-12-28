@@ -93,6 +93,7 @@ pnpm run test:mutation --help
 | `--max-mutants <n>` | 每个文件均匀抽样 n 个（本地快速循环；不能用于更新基线） |
 | `--shard i/n` | 按变异体序号交错切片，只跑第 i 片（CI 矩阵） |
 | `--merge <dir>` | 不跑变异，合并 `<dir>` 下所有 `mutation-report.json` 再判门禁 |
+| `--expected-shards <n>` | 与 `--merge` 配合，要求归并报告覆盖完整的闭集分片数量（缺片或重复片以退出码 2 失败） |
 | `--out <dir>` | 报告目录（默认 `coverage/mutation/`） |
 | `--no-gate` | 只出报告，总是退出 0 |
 | `--update-baseline` | 用本次分数抬高基线；需要全量运行（不能带 `--shard` / `--max-mutants` / `--operators`） |
@@ -101,7 +102,7 @@ pnpm run test:mutation --help
 输出：`<out>/mutation-report.json`（每个变异体：`id`、`file`、`where`（经 source map 映射到 `src/*.ts:行`）、
 `distLine`、`operator`、`original`、`replacement`、`status`、`ms`）与 `<out>/mutation-summary.md`
 （各模块计数与分数、门禁结论、每个模块前若干存活变异体）。设置了 `$GITHUB_STEP_SUMMARY` 时 Markdown 同时追加进去。
-退出码：0 通过，1 门禁失败，2 无法运行（产物过期 / 缺失、干净运行失败、测试未加载目标模块）。
+退出码：0 通过，1 门禁失败，2 无法运行（产物过期 / 缺失、干净运行失败、测试未加载目标模块、合并分片不完整或缺失模块）。
 
 想手动确认某个存活变异体：从报告里拿 `original` / `replacement` 改一份 dist 副本，然后
 
@@ -125,9 +126,9 @@ MUTATION_TARGET=$PWD/packages/core/dist/sandbox/command-hardline.js MUTATION_SOU
 `scripts/ci/release-results.mjs` 把 `mutation` 放在 required 列表里。Main release gate 的 `needs` 包含 `mutation`，而且不把 `mutation` 当成 `harness` / `compact-ab` / `remote-model-smoke` 那样的非阻断项：结果不是 `success`（失败、取消、跳过或缺失）就让发布门禁失败。
 
 矩阵是 11 片，`fail-fast: false`，`max-parallel: 6`。`command-hardline` 用 `--shard 1/4` 到 `4/4` 切成四片；另外七片各跑一个模块：`model-fallback-chain`、`bot-permission`、`message-agent`、`memory-namespace`、`model-error-class`、`bot-policy`、`skill-proposal-validate`。
-各片执行 `node scripts/mutation/run-mutation.mjs ${{ matrix.args }} --no-gate`，并上传分片报告。`gate` job 要求 `needs.mutate.result` 为 `success`，再 `--merge` 按基线判定，设置了 `$GITHUB_STEP_SUMMARY` 时写入摘要，并上传保留 30 天的 `mutation-report`。
+各片执行 `node scripts/mutation/run-mutation.mjs ${{ matrix.args }} --no-gate`，并上传 `mutation-shard-*` 分片报告；并行 `schemata` job 运行 `scripts/test/mutation-schemata.test.mjs` 并上传 `acceptance-results-mutation-schemata`。`gate` job 要求 `needs.mutate.result` 与 `needs.schemata.result` 均为 `success`，再以 `--merge coverage/mutation-shards --expected-shards 11` 做 11 片闭集完整性与基线判定，设置了 `$GITHUB_STEP_SUMMARY` 时写入摘要，并上传保留 30 天的 `mutation-report`。
 
-这条门禁跟着完整 Release pack 走：`full-validation.yml` 在推送到 `main`、cron `17 */2 * * *` 和手动时调用 `release-gate.yml`；带 `full-validation` 标签的 PR 也会跑整包。普通 PR 的自动路径不单独拉起 mutation。全量单机约 20+ 分钟（4 核），CI 用上面的 11 片把同一套基线判定拆开跑。
+这条门禁跟着完整 Release pack 走：`full-validation.yml` 在推送到 `main`、每日去重定时 `17 2 * * *` 和手动时调用 `release-gate.yml`；带 `full-validation` 标签的 PR 也会跑整包。普通 PR 的自动路径不单独拉起 mutation。全量单机约 20+ 分钟（4 核），CI 用上面的 11 片把同一套基线判定拆开跑。
 
 ## 存活变异体怎么处理
 

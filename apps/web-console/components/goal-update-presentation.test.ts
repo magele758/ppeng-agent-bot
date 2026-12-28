@@ -1,14 +1,10 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
-import { translate } from '../lib/i18n/t.ts';
-import { zh } from '../lib/i18n/messages/zh/index.ts';
+import { createTsxModuleLoader } from '../test-utils/tsx-module-loader.ts';
 
 const VERIFY_REASON = 'Completion verification unavailable; evidence retained for review';
 const NUDGE_TELL = 'Briefly tell the user this meaningful change.';
@@ -37,61 +33,13 @@ function goalUpdateText(fields: {
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const webRoot = path.resolve(here, '..');
-const localRequire = createRequire(import.meta.url);
-const i18n = {
-  useI18n: () => ({
-    locale: 'zh' as const,
-    messages: zh,
-    setLocale: () => undefined,
-    t: (key: string, vars?: Record<string, string | number>) => translate(zh, key, vars)
-  })
-};
+const loader = createTsxModuleLoader({
+  webRoot,
+  react: React,
+  stub: (id) => (id.endsWith('.css') ? new Proxy({}, { get: (_target, prop) => String(prop) }) : undefined)
+});
 
-const loaded = new Map<string, Record<string, unknown>>();
-
-function resolveFile(request: string): string {
-  const candidates = [request, `${request}.ts`, `${request}.tsx`, `${request}.js`, path.join(request, 'index.ts'), path.join(request, 'index.tsx'), path.join(request, 'index.js')];
-  for (const candidate of candidates) {
-    if (existsSync(candidate) && !candidate.endsWith('.css')) return candidate;
-    if (candidate.endsWith('.css') && existsSync(candidate)) return candidate;
-  }
-  const css = candidates.find((candidate) => candidate.endsWith('.css'));
-  if (css && existsSync(css)) return css;
-  throw new Error(`Cannot resolve ${request}`);
-}
-
-function loadFile(file: string): Record<string, unknown> {
-  const resolved = path.resolve(file);
-  const cached = loaded.get(resolved);
-  if (cached) return cached;
-  if (resolved.endsWith('.css')) return {};
-  const source = readFileSync(resolved, 'utf8');
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.CommonJS,
-      jsx: ts.JsxEmit.ReactJSX,
-      esModuleInterop: true
-    }
-  }).outputText;
-  const mod = { exports: {} as Record<string, unknown> };
-  loaded.set(resolved, mod.exports);
-  const requireFrom = (id: string) => requireId(resolved, id);
-  new Function('require', 'module', 'exports', compiled)(requireFrom, mod, mod.exports);
-  return mod.exports;
-}
-
-function requireId(fromFile: string, id: string): unknown {
-  if (id === 'react') return React;
-  if (id === 'react/jsx-runtime' || id === 'react/jsx-dev-runtime') return localRequire(id);
-  if (id === '@/lib/i18n' || id.startsWith('@/lib/i18n/')) return i18n;
-  if (id.endsWith('.css')) return new Proxy({}, { get: (_target, prop) => String(prop) });
-  if (id.startsWith('@/')) return loadFile(resolveFile(path.join(webRoot, id.slice(2))));
-  if (id.startsWith('.')) return loadFile(resolveFile(path.resolve(path.dirname(fromFile), id)));
-  return localRequire(id);
-}
-
-const ui = loadFile(path.join(here, 'ChatTurns.tsx')) as {
+const ui = loader.load(path.join(here, 'ChatTurns.tsx')) as {
   ChatTurnPlain: React.ComponentType<Record<string, unknown>>;
   ChatTurnFromMessage: React.ComponentType<Record<string, unknown>>;
 };

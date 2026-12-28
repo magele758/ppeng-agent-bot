@@ -1,21 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
+import { createTsxModuleLoader } from '../test-utils/tsx-module-loader.ts';
 import type { SessionRecapBarProps } from './SessionRecapBar';
 
-const require = createRequire(import.meta.url);
+const here = path.dirname(fileURLToPath(import.meta.url));
+const webRoot = path.resolve(here, '..');
 function loadBar() {
-  const compiled = ts.transpileModule(readFileSync(new URL('./SessionRecapBar.tsx', import.meta.url), 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX }
-  }).outputText;
-  const module = { exports: {} as { SessionRecapBar: React.ComponentType<SessionRecapBarProps> } };
-  const load = (id: string) => id === '@/lib/i18n' ? { useI18n: () => ({ t: (key: string) => key }) } : require(id);
-  new Function('require', 'module', 'exports', compiled)(load, module, module.exports);
-  return module.exports.SessionRecapBar;
+  const loader = createTsxModuleLoader({
+    webRoot,
+    i18n: { useI18n: () => ({ t: (key: string) => key }) }
+  });
+  return loader.load(path.join(here, 'SessionRecapBar.tsx')).SessionRecapBar as React.ComponentType<SessionRecapBarProps>;
 }
 const base = { shown: true, canManual: true, text: '', requestManual() {}, dismiss() {} };
 test('no recap content shows only a manual retry button [AC:recap-content-only#AC-1]', () => {

@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
 import { zh } from '../../lib/i18n/messages/zh/index.ts';
 import type { BotGoalView } from '../../lib/bot-goals.ts';
+import { createTsxModuleLoader } from '../../test-utils/tsx-module-loader.ts';
 
-const localRequire = createRequire(import.meta.url);
+const here = path.dirname(fileURLToPath(import.meta.url));
+const webRoot = path.resolve(here, '../..');
 const copy: Record<string, string> = {};
 function walk(value: unknown, prefix: string) {
   if (!value || typeof value !== 'object') return;
@@ -47,35 +48,14 @@ function goal(partial: Partial<BotGoalView> & Pick<BotGoalView, 'id' | 'title' |
   };
 }
 
-function compileModule(relPath: string, requireFn: (id: string) => unknown) {
-  const source = readFileSync(new URL(relPath, import.meta.url), 'utf8');
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.CommonJS,
-      jsx: ts.JsxEmit.ReactJSX,
-      esModuleInterop: true,
-    },
-  }).outputText;
-  const mod = { exports: {} as Record<string, unknown> };
-  new Function('require', 'module', 'exports', compiled)(requireFn, mod, mod.exports);
-  return mod.exports;
-}
-
 function loadUnified() {
-  const requireComponent = (id: string): unknown => {
-    if (id.endsWith('.css')) return {};
-    if (id === 'react') return React;
-    if (id === '@/lib/i18n') return { useI18n: () => ({ t: translate }) };
-    if (id === '@/lib/api') return { api: async () => ({}) };
-    if (id === '@/lib/bot-goals') return localRequire('../../lib/bot-goals.ts');
-    if (id === './BotGoalStackControls' || id === './BotGoalStackControls.tsx') {
-      return compileModule('./BotGoalStackControls.tsx', requireComponent);
-    }
-    return localRequire(id);
-  };
-  const stackMod = compileModule('./BotGoalStackControls.tsx', requireComponent);
-  const goalsMod = compileModule('./BotGoals.tsx', requireComponent);
+  const loader = createTsxModuleLoader({
+    webRoot,
+    i18n: { useI18n: () => ({ t: translate }) },
+    stub: (id) => (id === '@/lib/api' ? { api: async () => ({}) } : undefined),
+  });
+  const stackMod = loader.load(path.join(here, 'BotGoalStackControls.tsx'));
+  const goalsMod = loader.load(path.join(here, 'BotGoals.tsx'));
   return {
     BotGoals: goalsMod.BotGoals as React.ComponentType<Record<string, unknown>>,
     GoalSteerForm: stackMod.GoalSteerForm as React.ComponentType<Record<string, unknown>>,

@@ -1,15 +1,11 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
 import { TOOL_OBSERVATION_CAPTION } from '../../lib/chat-images.ts';
 import { UNBOUND_LIVE_TURN } from '../../lib/live-turn-session.ts';
-import { translate } from '../../lib/i18n/t.ts';
 import { zh } from '../../lib/i18n/messages/zh/index.ts';
 import { parseLiteMessages } from '../../lib/lite/message-parts.ts';
 import {
@@ -28,23 +24,14 @@ import {
   liteToolFailed,
   visibleMessages,
 } from './lite-transcript.ts';
+import { createTsxModuleLoader } from '../../test-utils/tsx-module-loader.ts';
 
 const AC4 = '[AC:lite-minimal-console#AC-4]';
 const AC6 = '[AC:lite-minimal-console#AC-6]';
 const here = dirname(fileURLToPath(import.meta.url));
 const webRoot = resolve(here, '../..');
-const nodeRequire = createRequire(import.meta.url);
 
 type LiteComponent = React.ComponentType<Record<string, unknown>>;
-
-const i18nStub = {
-  useI18n: () => ({
-    locale: 'zh' as const,
-    setLocale: () => undefined,
-    messages: zh,
-    t: (key: string, vars?: Record<string, string | number>) => translate(zh, key, vars, zh),
-  }),
-};
 
 function StubSurface(props: { state: { surfaceId: string; catalogId: string }; sessionId: string }) {
   return React.createElement('div', {
@@ -55,63 +42,13 @@ function StubSurface(props: { state: { surfaceId: string; catalogId: string }; s
   });
 }
 
-const moduleCache = new Map<string, Record<string, unknown>>();
-
-function isFile(path: string): boolean {
-  if (!existsSync(path)) return false;
-  return statSync(path).isFile();
-}
-
-function resolveSpec(spec: string, fromFile: string): string | null {
-  if (!spec.startsWith('.') && !spec.startsWith('@/')) return null;
-  const base = spec.startsWith('@/') ? join(webRoot, spec.slice(2)) : resolve(dirname(fromFile), spec);
-  const candidates = [
-    base,
-    `${base}.ts`,
-    `${base}.tsx`,
-    `${base}.js`,
-    join(base, 'index.ts'),
-    join(base, 'index.tsx'),
-  ];
-  for (const candidate of candidates) {
-    if (isFile(candidate)) return candidate;
-  }
-  return null;
-}
-
-function requireFrom(spec: string, fromFile: string): unknown {
-  if (spec === 'react') return React;
-  if (spec === 'react/jsx-runtime' || spec === 'react/jsx-dev-runtime') return nodeRequire(spec);
-  if (spec === '@/lib/i18n') return i18nStub;
-  if (spec === '@/components/a2ui/A2uiSurface') return { A2uiSurface: StubSurface };
-  const resolved = resolveSpec(spec, fromFile);
-  if (resolved) return loadFile(resolved);
-  return nodeRequire(spec);
-}
-
-function loadFile(file: string): Record<string, unknown> {
-  const cached = moduleCache.get(file);
-  if (cached) return cached;
-  const exportsObj: Record<string, unknown> = {};
-  const mod = { exports: exportsObj };
-  moduleCache.set(file, exportsObj);
-  const compiled = ts.transpileModule(readFileSync(file, 'utf8'), {
-    fileName: file,
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.CommonJS,
-      jsx: ts.JsxEmit.ReactJSX,
-      esModuleInterop: true,
-    },
-  }).outputText;
-  const localRequire = (id: string) => requireFrom(id, file);
-  new Function('require', 'module', 'exports', compiled)(localRequire, mod, exportsObj);
-  moduleCache.set(file, mod.exports);
-  return mod.exports;
-}
+const loader = createTsxModuleLoader({
+  webRoot,
+  stub: (id) => (id === '@/components/a2ui/A2uiSurface' ? { A2uiSurface: StubSurface } : undefined),
+});
 
 function loadComponent(fileName: string, exportName: string): LiteComponent {
-  const exported = loadFile(join(here, fileName))[exportName];
+  const exported = loader.load(join(here, fileName))[exportName];
   if (typeof exported !== 'function') throw new Error(`missing export ${exportName} from ${fileName}`);
   return exported as LiteComponent;
 }

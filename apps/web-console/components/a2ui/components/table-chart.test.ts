@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -692,7 +693,13 @@ test('line chart edge labels anchor inward and stay inside the viewBox', () => {
   assertNoBrokenNumbers(html);
 });
 
-test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive width [AC:a2ui-drafts-snapshots-charts#AC-1] [AC:a2ui-drafts-snapshots-charts#AC-2] [AC:a2ui-drafts-snapshots-charts#AC-4]', async () => {
+test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive width [AC:a2ui-drafts-snapshots-charts#AC-1] [AC:a2ui-drafts-snapshots-charts#AC-2] [AC:a2ui-drafts-snapshots-charts#AC-4]', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  async function flushDraftPuts() {
+    t.mock.timers.runAll();
+    // The debounce callback imports the draft API asynchronously before sending the PUT.
+    await setImmediate();
+  }
   const ctxMod = loadFile(path.join(here, '../SurfaceContext.tsx'));
   const draftMod = loadFile(path.join(here, '../draft-storage.ts')) as {
     boundClientFormState: (
@@ -2018,7 +2025,7 @@ test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive wid
       dataRevision: 2,
       dataModel: { a: 'sub1-a', b: 'sub2-b' }
     });
-    await new Promise((r) => setTimeout(r, 380));
+    await flushDraftPuts();
     assert.equal(h7.draftPuts.length, 1);
     assert.equal(h7.draftPuts[0]?.payload.dataRevision, 2);
     assert.deepEqual(h7.draftPuts[0]?.payload.dataModel, { b: 'sub2-b' });
@@ -2127,7 +2134,7 @@ test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive wid
         dataRevision: 1,
         dataModel: { note: 'edited-once' }
       });
-      await new Promise((r) => setTimeout(r, 380));
+      await flushDraftPuts();
       assert.equal(h9.draftPuts.length, 1);
       assert.equal(h9.draftPuts[0]?.payload.dataRevision, 1);
       assert.deepEqual(h9.draftPuts[0]?.payload.dataModel, { note: 'edited-once' });
@@ -2183,7 +2190,7 @@ test('concurrent action submits, >8KiB matrix replay, and 65601-bar positive wid
       }
       assert.deepEqual(h10.current().dataModel, { note: 'edited-once' });
       assert.equal(draftMod.readLocalA2uiDraft(sid10, 'surf-h10'), undefined);
-      await new Promise((r) => setTimeout(r, 380));
+      await flushDraftPuts();
       assert.equal(h10.draftPuts.length, 0);
       h10.unmount();
     }

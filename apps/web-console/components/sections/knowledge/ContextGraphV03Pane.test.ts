@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
 import { translate } from '../../../lib/i18n/t.ts';
 import type { Messages } from '../../../lib/i18n/messages/types.ts';
 import { en } from '../../../lib/i18n/messages/en/index.ts';
@@ -29,26 +29,10 @@ import type {
   EakbDistillResult,
   ImChannelRecord,
 } from '../../../lib/stage-a-bridge-types.ts';
+import { createTsxModuleLoader } from '../../../test-utils/tsx-module-loader.ts';
 
-const localRequire = createRequire(import.meta.url);
-const compiledCache = new Map<string, string>();
-
-function compileSibling(fileName: string): string {
-  const cached = compiledCache.get(fileName);
-  if (cached) return cached;
-  const source = readFileSync(new URL(`./${fileName}`, import.meta.url), 'utf8');
-  const outputText = ts.transpileModule(source, {
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.CommonJS,
-      jsx: ts.JsxEmit.ReactJSX,
-      esModuleInterop: true,
-    },
-    fileName,
-  }).outputText;
-  compiledCache.set(fileName, outputText);
-  return outputText;
-}
+const here = path.dirname(fileURLToPath(import.meta.url));
+const webRoot = path.resolve(here, '../../..');
 
 const CSS_CLASSES = new Set(
   Array.from(
@@ -429,22 +413,8 @@ function loadContextGraphModules(
 ) {
   const t = makeT(messages);
   const locale = messages === zh ? 'zh' : 'en';
-  const moduleCache = new Map<string, Record<string, unknown>>();
 
-  const evalSibling = (fileName: string): Record<string, unknown> => {
-    const existing = moduleCache.get(fileName);
-    if (existing) return existing;
-    const mod = { exports: {} as Record<string, unknown> };
-    moduleCache.set(fileName, mod.exports);
-    const code = compileSibling(fileName);
-    new Function('require', 'module', 'exports', code)(req, mod, mod.exports);
-    moduleCache.set(fileName, mod.exports);
-    return mod.exports;
-  };
-
-  const req = (id: string): unknown => {
-    if (id === 'react') return fakeReact;
-    if (id === 'react/jsx-runtime' || id === 'react/jsx-dev-runtime') return localRequire(id);
+  const stub = (id: string): unknown => {
     if (id === '@/lib/i18n' || id.endsWith('/lib/i18n')) {
       return { useI18n: () => ({ t, locale }) };
     }
@@ -457,21 +427,16 @@ function loadContextGraphModules(
     if (id.endsWith('.module.css') || id.endsWith('.css')) {
       return CSS_MODULE;
     }
-    if (id === './ContextGraphNodeList' || id === './ContextGraphNodeList.tsx') {
-      return evalSibling('ContextGraphNodeList.tsx');
-    }
-    if (id === './ContextGraphOpsBar' || id === './ContextGraphOpsBar.tsx') {
-      return evalSibling('ContextGraphOpsBar.tsx');
-    }
-    if (id === './ContextGraphV03Pane' || id === './ContextGraphV03Pane.tsx') {
-      return evalSibling('ContextGraphV03Pane.tsx');
-    }
-    return localRequire(id);
+    return undefined;
   };
 
-  const nodeList = evalSibling('ContextGraphNodeList.tsx') as unknown as NodeListExports;
-  const opsBar = evalSibling('ContextGraphOpsBar.tsx') as unknown as OpsBarExports;
-  const pane = evalSibling('ContextGraphV03Pane.tsx') as unknown as PaneExports;
+  // One loader per call: fresh module instances bound to this call's stubs.
+  const loader = createTsxModuleLoader({ webRoot, react: fakeReact, stub });
+  const loadSibling = (fileName: string): unknown => loader.load(path.join(here, fileName));
+
+  const nodeList = loadSibling('ContextGraphNodeList.tsx') as NodeListExports;
+  const opsBar = loadSibling('ContextGraphOpsBar.tsx') as OpsBarExports;
+  const pane = loadSibling('ContextGraphV03Pane.tsx') as PaneExports;
 
   return { nodeList, opsBar, pane };
 }

@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
-import * as JsxRuntime from 'react/jsx-runtime';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
 import { zh } from '../lib/i18n/messages/zh/index.ts';
 import * as favoriteLib from '../lib/session-favorite.ts';
+import { createTsxModuleLoader } from '../test-utils/tsx-module-loader.ts';
 
-const cache = new Map<string, Record<string, unknown>>();
+const here = path.dirname(fileURLToPath(import.meta.url));
 
 function t(key: string): string {
   const table: Record<string, string> = {
@@ -19,32 +19,17 @@ function t(key: string): string {
   return table[key] ?? key;
 }
 
-function loadFile(file: URL): Record<string, unknown> {
-  const cached = cache.get(file.pathname);
-  if (cached) return cached;
-  const compiled = ts.transpileModule(readFileSync(file, 'utf8'), {
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.CommonJS,
-      jsx: ts.JsxEmit.ReactJSX,
-      esModuleInterop: true
-    }
-  }).outputText;
-  const mod = { exports: {} as Record<string, unknown> };
-  const requireComponent = (id: string) => {
-    if (id === 'react') return React;
-    if (id === 'react/jsx-runtime') return JsxRuntime;
-    if (id === '@/lib/i18n') return { useI18n: () => ({ t }) };
+const loader = createTsxModuleLoader({
+  webRoot: path.resolve(here, '..'),
+  i18n: { useI18n: () => ({ t }) },
+  stub(id) {
     if (id === '@/lib/api') return { api: async () => ({}) };
     if (id === '@/lib/session-favorite') return favoriteLib;
-    throw new Error(`unexpected import ${id}`);
-  };
-  new Function('require', 'module', 'exports', compiled)(requireComponent, mod, mod.exports);
-  cache.set(file.pathname, mod.exports);
-  return mod.exports;
-}
+    return undefined;
+  }
+});
 
-const favorite = loadFile(new URL('./SessionFavorite.tsx', import.meta.url)) as {
+const favorite = loader.load(path.join(here, 'SessionFavorite.tsx')) as {
   SessionFavoriteButton: React.ComponentType<{ session: { id: string; metadata?: Record<string, unknown> } | null }>;
   SessionFavoriteMark: React.ComponentType<{ session: { id: string; metadata?: Record<string, unknown> } }>;
   SessionFavoriteFilter: React.ComponentType<{ pressed: boolean; onChange?: (next: boolean) => void }>;

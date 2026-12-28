@@ -1,27 +1,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
+import { createTsxModuleLoader } from '../test-utils/tsx-module-loader.ts';
 
-const require = createRequire(import.meta.url);
+const here = path.dirname(fileURLToPath(import.meta.url));
+const webRoot = path.resolve(here, '..');
 test('debug gate does not mount hidden diagnostics and restores them when enabled [AC:global-debug-visibility#AC-1]', () => {
   let enabled = false;
   let mounts = 0;
-  const source = readFileSync(new URL('./DebugDisplay.tsx', import.meta.url), 'utf8');
-  const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText;
-  const module = { exports: {} as { DebugOnly: React.ComponentType<React.PropsWithChildren> } };
-  const load = (id: string) => {
-    if (id === 'react') return { ...React, useSyncExternalStore: (_subscribe: unknown, snapshot: () => boolean) => snapshot() };
-    if (id === '@/lib/debug-display') return { readDebugDisplay: () => enabled, subscribeDebugDisplay: () => () => {} };
-    if (id === '@/lib/api' || id === '@/lib/i18n' || id === './ui') return {};
-    return require(id);
-  };
-  new Function('require', 'module', 'exports', compiled)(load, module, module.exports);
+  const loader = createTsxModuleLoader({
+    webRoot,
+    react: { ...React, useSyncExternalStore: (_subscribe: unknown, snapshot: () => boolean) => snapshot() },
+    i18n: {},
+    stub(id) {
+      if (id === '@/lib/debug-display') return { readDebugDisplay: () => enabled, subscribeDebugDisplay: () => () => {} };
+      if (id === '@/lib/api' || id === './ui') return {};
+      return undefined;
+    }
+  });
+  const mod = loader.load(path.join(here, 'DebugDisplay.tsx')) as { DebugOnly: React.ComponentType<React.PropsWithChildren> };
   const Child = () => { mounts++; return React.createElement('span', null, 'diagnostic'); };
-  const render = () => renderToStaticMarkup(React.createElement(module.exports.DebugOnly, null, React.createElement(Child)));
+  const render = () => renderToStaticMarkup(React.createElement(mod.DebugOnly, null, React.createElement(Child)));
   assert.equal(render(), '');
   assert.equal(mounts, 0);
   enabled = true;

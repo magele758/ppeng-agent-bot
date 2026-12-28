@@ -1,26 +1,16 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
 import { translate } from '../../../lib/i18n/t.ts';
 import type { Messages } from '../../../lib/i18n/messages/types.ts';
 import { en } from '../../../lib/i18n/messages/en/index.ts';
 import { zh } from '../../../lib/i18n/messages/zh/index.ts';
+import { createTsxModuleLoader } from '../../../test-utils/tsx-module-loader.ts';
 
-const localRequire = createRequire(import.meta.url);
-const source = readFileSync(new URL('./ObsidianSettings.tsx', import.meta.url), 'utf8');
-const compiled = ts.transpileModule(source, {
-  compilerOptions: {
-    target: ts.ScriptTarget.ES2022,
-    module: ts.ModuleKind.CommonJS,
-    jsx: ts.JsxEmit.ReactJSX,
-    esModuleInterop: true,
-  },
-  fileName: 'ObsidianSettings.tsx',
-}).outputText;
+const here = path.dirname(fileURLToPath(import.meta.url));
 
 interface HostProps {
   children?: React.ReactNode;
@@ -97,10 +87,8 @@ function mount(messages: Messages) {
       return Reflect.get(target, key, receiver);
     },
   });
-  const mod = { exports: {} as { ObsidianSettings?: React.FC } };
-  const req = (id: string) => {
+  const stub = (id: string) => {
     if (id === 'react') return fakeReact;
-    if (id === 'react/jsx-runtime' || id === 'react/jsx-dev-runtime') return localRequire(id);
     if (id === '@/lib/api') {
       return {
         api: (path: string, init?: { method?: string; body?: string }) => {
@@ -113,10 +101,11 @@ function mount(messages: Messages) {
     if (id === '@/lib/i18n') return { useI18n: () => ({ t: (key: string, vars?: Record<string, string | number>) => translate(messages, key, vars) }) };
     if (id === '../../ui') return { SettingsGroup };
     if (id.endsWith('.css')) return {};
-    return localRequire(id);
+    return undefined;
   };
-  new Function('require', 'module', 'exports', compiled)(req, mod, mod.exports);
-  const ObsidianSettings = mod.exports.ObsidianSettings;
+  const loader = createTsxModuleLoader({ webRoot: path.resolve(here, '../../..'), stub });
+  const mod = loader.load(path.join(here, 'ObsidianSettings.tsx')) as { ObsidianSettings?: React.FC };
+  const ObsidianSettings = mod.ObsidianSettings;
   if (!ObsidianSettings) throw new Error('ObsidianSettings export missing');
   const view = () => {
     cursor = 0;

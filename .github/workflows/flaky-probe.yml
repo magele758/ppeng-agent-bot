@@ -1,0 +1,48 @@
+# Daily early warning for flakes. Three isolated repeats of a few fast tests that raced before
+# (doc/TESTING_FLAKE_PREVENTION.md). Any failed repeat fails the job; nothing is retried.
+# To chase one suspect file, use deflake.yml instead.
+name: Flaky probe
+on:
+  schedule:
+    - cron: "45 4 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    name: Flaky probe
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: node scripts/build-workspace.mjs
+      - run: mkdir -p test-results
+      - name: Repeat flake-sensitive tests
+        # bash sets pipefail, so tee cannot hide a failed probe.
+        shell: bash
+        run: |
+          files=(
+            packages/core/test/bot-context-graph-fork-room.test.ts
+            packages/core/test/bot-context-graph-client.test.ts
+            packages/core/test/bot-context-graph-runtime.test.ts
+            packages/core/test/trace.test.js
+            apps/daemon/test/context-graph-http.test.ts
+            scripts/test/create-temp-dir.test.mjs
+            scripts/test/test-tmpdir.test.mjs
+          )
+          node scripts/ci/changed-tests-flake-guard.mjs --repeats 3 --max-files "${#files[@]}" --budget-ms 120000 \
+            --files "$(IFS=,; echo "${files[*]}")" 2>&1 | tee test-results/flaky-probe.txt
+      - name: Upload probe report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: flaky-probe-report
+          path: test-results/flaky-probe.txt
+          if-no-files-found: warn
+          retention-days: 14

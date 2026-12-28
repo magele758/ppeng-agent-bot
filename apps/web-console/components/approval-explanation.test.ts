@@ -1,25 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
+import { createTsxModuleLoader } from '../test-utils/tsx-module-loader.ts';
 import { translate } from '../lib/i18n/t.ts';
 import { zh } from '../lib/i18n/messages/zh/index.ts';
-const require = createRequire(import.meta.url);
+const here = path.dirname(fileURLToPath(import.meta.url));
+const webRoot = path.resolve(here, '..');
 function load(result: unknown, component = 'ApprovalExplanation') {
-  const code = ts.transpileModule(readFileSync(new URL('./'+component+'.tsx', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText;
-  const module = { exports: {} as Record<string, React.ComponentType<any>> };
-  const dependency = (id: string) => {
-    if (id === 'react') return {...React, useState: () => [result, () => {}], useEffect: () => {}};
-    if (id === '@/lib/i18n') return {useI18n: () => ({locale:'zh',t:(key: string,vars?: Record<string,string>)=>translate(zh,key,vars)})};
-    if (id === '@/lib/api') return {};
-    if (id.startsWith('@/lib/')) return require('../lib/'+id.slice('@/lib/'.length)+'.ts');
-    return require(id);
-  };
-  new Function('require','module','exports',code)(dependency,module,module.exports);
-  return module.exports[component];
+  const loader = createTsxModuleLoader({
+    webRoot,
+    react: { ...React, useState: () => [result, () => {}], useEffect: () => {} },
+    i18n: { useI18n: () => ({ locale: 'zh', t: (key: string, vars?: Record<string, string>) => translate(zh, key, vars) }) },
+    stub(id) {
+      if (id === '@/lib/api') return {};
+      return undefined;
+    }
+  });
+  return loader.load(path.join(here, `${component}.tsx`))[component] as React.ComponentType<any>;
 }
 const props = {approval:{id:'a',toolName:'bash',args:{command:'rm -rf /tmp/review'}},face:{kind:'shell',blockReason:'Shell high risk. Prior note: Shell high risk.'}};
 test('approval explains action and risk before collapsed raw reason [AC:approval-explanations#AC-1]', () => {

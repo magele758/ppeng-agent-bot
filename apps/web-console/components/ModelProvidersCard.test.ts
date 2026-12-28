@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
 import { translate } from '../lib/i18n/t.ts';
 import { en } from '../lib/i18n/messages/en/index.ts';
 import { zh } from '../lib/i18n/messages/zh/index.ts';
 import type { Messages } from '../lib/i18n/messages/types.ts';
 import type { ModelProvidersResponse } from '../lib/model-providers.ts';
 import type { MediaProfile, ModelInputModality, ModelProviderKind } from '../lib/types.ts';
+import { createTsxModuleLoader, type TsxModuleLoader } from '../test-utils/tsx-module-loader.ts';
 import type {
   CreateProviderDraft,
   ExtendedCatalogModel,
@@ -132,20 +132,6 @@ function installWindow() {
   };
 }
 
-function resolveModule(fromFile: string, id: string): string | null {
-  if (!id.startsWith('.') && !id.startsWith('@/')) return null;
-  const base = id.startsWith('@/') ? path.join(webRoot, id.slice(2)) : path.resolve(path.dirname(fromFile), id);
-  const candidates = [
-    base,
-    `${base}.ts`,
-    `${base}.tsx`,
-    `${base}.css`,
-    path.join(base, 'index.ts'),
-    path.join(base, 'index.tsx'),
-  ];
-  return candidates.find((candidate) => existsSync(candidate) && statSync(candidate).isFile()) ?? null;
-}
-
 function createStatefulReact(store: StateStore) {
   const realReact = localRequire('react') as typeof React;
   function useState<T>(initial: T | (() => T)): [T, (next: T | ((prev: T) => T)) => void] {
@@ -188,13 +174,6 @@ function createWrappedJsx(handlers: Map<string, CapturedHandlers>) {
   return { ...jsxRuntime, jsx: wrap(jsxRuntime.jsx), jsxs: wrap(jsxRuntime.jsxs) };
 }
 
-function resolveReactModule(id: string, stateStore: StateStore | undefined, wrappedJsx: unknown): unknown {
-  if (id === 'react') return stateStore ? createStatefulReact(stateStore) : localRequire('react');
-  if (id === 'react-dom' || id === 'react-dom/server') return localRequire(id);
-  if (id === 'react/jsx-runtime' || id === 'react/jsx-dev-runtime') return wrappedJsx;
-  return undefined;
-}
-
 function loadCardModule(options: {
   messages: Messages;
   apiImpl?: (url: string, init?: RequestInit) => Promise<unknown>;
@@ -203,7 +182,6 @@ function loadCardModule(options: {
   const apiCalls: ApiCall[] = [];
   const handlers = new Map<string, CapturedHandlers>();
   const wrappedJsx = createWrappedJsx(handlers);
-  const cache = new Map<string, Record<string, unknown>>();
 
   const stubbedApi = async (url: string, init?: RequestInit) => {
     apiCalls.push({ url, init });
@@ -217,43 +195,22 @@ function loadCardModule(options: {
     }),
   };
 
-  const reqFrom = (fromFile: string) => (id: string): unknown => {
-    const reactMod = resolveReactModule(id, options.stateStore, wrappedJsx);
-    if (reactMod !== undefined) return reactMod;
-    if (id.endsWith('.css')) return {};
-    if (id === '@/lib/i18n') return stubbedI18n;
-    if (id === '@/lib/api') return { api: stubbedApi };
-    const resolved = resolveModule(fromFile, id);
-    if (!resolved) return localRequire(id);
-    if (resolved.endsWith('.css')) return {};
-    return loadFile(resolved);
-  };
-
-  function loadFile(file: string): Record<string, unknown> {
-    const hit = cache.get(file);
-    if (hit) return hit;
-    const compiled = ts.transpileModule(readFileSync(file, 'utf8'), {
-      compilerOptions: {
-        target: ts.ScriptTarget.ES2022,
-        module: ts.ModuleKind.CommonJS,
-        jsx: ts.JsxEmit.ReactJSX,
-        esModuleInterop: true,
-      },
-      fileName: file,
-    }).outputText;
-    const mod = { exports: {} as Record<string, unknown> };
-    cache.set(file, mod.exports);
-    const runner = new Function('require', 'module', 'exports', compiled) as (
-      require: (id: string) => unknown,
-      module: { exports: Record<string, unknown> },
-      exports: Record<string, unknown>,
-    ) => void;
-    runner(reqFrom(file), mod, mod.exports);
-    return mod.exports;
-  }
+  const uiIndex = path.join(webRoot, 'components/ui/index.ts');
+  let loader: TsxModuleLoader;
+  loader = createTsxModuleLoader({
+    webRoot,
+    ...(options.stateStore ? { react: createStatefulReact(options.stateStore) } : {}),
+    jsxRuntime: wrappedJsx,
+    i18n: stubbedI18n,
+    stub(id) {
+      if (id === '@/lib/api') return { api: stubbedApi };
+      if (id === './ui' || id.endsWith('/ui')) return loader.load(uiIndex);
+      return undefined;
+    },
+  });
 
   return {
-    mod: loadFile(cardFile) as unknown as ModelProvidersCardExports,
+    mod: loader.load(cardFile) as unknown as ModelProvidersCardExports,
     apiCalls,
     handlers,
   };

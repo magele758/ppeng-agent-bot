@@ -1,20 +1,21 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
 import { translate } from '../lib/i18n/t.ts';
 import { en } from '../lib/i18n/messages/en/index.ts';
 import { zh } from '../lib/i18n/messages/zh/index.ts';
 import type { Messages } from '../lib/i18n/messages/types.ts';
 import type { EakbConnectionInfo, EakbMeta, EakbSettings } from '../lib/stage-a-bridge-types.ts';
+import { createTsxModuleLoader } from '../test-utils/tsx-module-loader.ts';
 
 const localRequire = createRequire(import.meta.url);
 const webRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const cardFile = path.join(webRoot, 'components/EakbSettingsCard.tsx');
+const uiIndex = path.join(webRoot, 'components/ui/index.ts');
 const SAMPLE_SECRET = 'eakb-secret-must-never-show';
 const CJK_RE = /[\u4e00-\u9fff]/;
 const FIELD_IDS = [
@@ -69,13 +70,6 @@ interface Harness {
   save?: () => void;
   probe?: () => void;
   module: Record<string, unknown>;
-}
-
-function resolveModule(fromFile: string, id: string): string | null {
-  if (!id.startsWith('.') && !id.startsWith('@/')) return null;
-  const base = id.startsWith('@/') ? path.join(webRoot, id.slice(2)) : path.resolve(path.dirname(fromFile), id);
-  const candidates = [base, `${base}.ts`, `${base}.tsx`, `${base}.css`, path.join(base, 'index.ts'), path.join(base, 'index.tsx')];
-  return candidates.find((candidate) => existsSync(candidate) && statSync(candidate).isFile()) ?? null;
 }
 
 function stripComments(source: string): string {
@@ -144,109 +138,82 @@ function loadCard(options: {
     return orig(type, props, key);
   };
   const wrappedJsx = { ...jsxRuntime, jsx: watch(jsxRuntime.jsx), jsxs: watch(jsxRuntime.jsxs) };
-  const cache = new Map<string, Record<string, unknown>>();
   const settings = options.settings === undefined ? savedSettings : options.settings;
   const effective = options.effective === undefined ? connectionMeta('127.0.0.1:8080') : options.effective;
-
-  const reqFrom = (fromFile: string) => (id: string) => {
-    if (id === 'react' || id === 'react-dom' || id === 'react-dom/server') return localRequire(id);
-    if (id === 'react/jsx-runtime' || id === 'react/jsx-dev-runtime') return wrappedJsx;
-    if (id.endsWith('.css')) return {};
-    if (id === '@/lib/i18n') {
-      return {
-        useI18n: () => ({
-          t: (key: string, vars?: Record<string, string | number>) => translate(options.messages, key, vars)
-        })
-      };
-    }
-    if (id === '@/lib/api') {
-      return {
-        api: async (apiPath: string, init?: RequestInit) => {
-          apiCalls.push({ path: apiPath, method: (init?.method ?? 'GET').toUpperCase() });
-          if (apiPath.includes('/api/eakb/health')) {
-            return {
-              configured: true,
-              enabled: true,
-              reachable: true,
-              endpointHost: '127.0.0.1:8080',
-              status: 'ok',
-              latencyMs: 12
-            };
+  let loader: ReturnType<typeof createTsxModuleLoader>;
+  loader = createTsxModuleLoader({
+    webRoot,
+    jsxRuntime: wrappedJsx,
+    i18n: {
+      useI18n: () => ({
+        t: (key: string, vars?: Record<string, string | number>) => translate(options.messages, key, vars)
+      })
+    },
+    stub(id) {
+      if (id === './ui') return loader.load(uiIndex);
+      if (id === '@/lib/api') {
+        return {
+          api: async (apiPath: string, init?: RequestInit) => {
+            apiCalls.push({ path: apiPath, method: (init?.method ?? 'GET').toUpperCase() });
+            if (apiPath.includes('/api/eakb/health')) {
+              return {
+                configured: true,
+                enabled: true,
+                reachable: true,
+                endpointHost: '127.0.0.1:8080',
+                status: 'ok',
+                latencyMs: 12
+              };
+            }
+            return { settings, effective };
           }
-          return { settings, effective };
-        }
-      };
+        };
+      }
+      if (id.includes('settings-store')) {
+        return {
+          useSettingsResource: (resourcePath: string) => ({
+            settings,
+            effective,
+            loadError: null,
+            busy: false,
+            status: null,
+            reload: async () => undefined,
+            save: async (patch: Record<string, unknown>) => {
+              saves.push({ path: resourcePath, patch });
+              return true;
+            },
+            setStatus() {},
+            run: async <T>(action: () => Promise<T>) => action()
+          })
+        };
+      }
+      if (options.draft && id.includes('useDraftForm')) {
+        return {
+          useDraftForm: () => ({
+            draft: draftState.draft,
+            set(key: keyof typeof savedDraft, value: string | boolean) {
+              draftState.draft = { ...draftState.draft, [key]: value };
+            },
+            reset() {
+              draftState.draft = { ...savedDraft };
+              draftState.errors = {};
+            },
+            dirty: options.dirty ?? true,
+            errors: draftState.errors,
+            setErrors(next: DraftState['errors']) {
+              draftState.errors = { ...next };
+            },
+            setError(key: keyof typeof savedDraft, message: string | undefined) {
+              draftState.errors = { ...draftState.errors, [key]: message };
+            }
+          })
+        };
+      }
+      return undefined;
     }
-    if (id.includes('settings-store')) {
-      return {
-        useSettingsResource: (resourcePath: string) => ({
-          settings,
-          effective,
-          loadError: null,
-          busy: false,
-          status: null,
-          reload: async () => undefined,
-          save: async (patch: Record<string, unknown>) => {
-            saves.push({ path: resourcePath, patch });
-            return true;
-          },
-          setStatus() {},
-          run: async <T>(action: () => Promise<T>) => action()
-        })
-      };
-    }
-    if (options.draft && id.includes('useDraftForm')) {
-      return {
-        useDraftForm: () => ({
-          draft: draftState.draft,
-          set(key: keyof typeof savedDraft, value: string | boolean) {
-            draftState.draft = { ...draftState.draft, [key]: value };
-          },
-          reset() {
-            draftState.draft = { ...savedDraft };
-            draftState.errors = {};
-          },
-          dirty: options.dirty ?? true,
-          errors: draftState.errors,
-          setErrors(next: DraftState['errors']) {
-            draftState.errors = { ...next };
-          },
-          setError(key: keyof typeof savedDraft, message: string | undefined) {
-            draftState.errors = { ...draftState.errors, [key]: message };
-          }
-        })
-      };
-    }
-    const resolved = resolveModule(fromFile, id);
-    if (!resolved) return localRequire(id);
-    if (resolved.endsWith('.css')) return {};
-    return loadFile(resolved);
-  };
+  });
 
-  function loadFile(file: string): Record<string, unknown> {
-    const hit = cache.get(file);
-    if (hit) return hit;
-    const compiled = ts.transpileModule(readFileSync(file, 'utf8'), {
-      compilerOptions: {
-        target: ts.ScriptTarget.ES2022,
-        module: ts.ModuleKind.CommonJS,
-        jsx: ts.JsxEmit.ReactJSX,
-        esModuleInterop: true
-      },
-      fileName: file
-    }).outputText;
-    const mod = { exports: {} as Record<string, unknown> };
-    cache.set(file, mod.exports);
-    const runner = new Function('require', 'module', 'exports', compiled) as (
-      require: (id: string) => unknown,
-      module: { exports: Record<string, unknown> },
-      exports: Record<string, unknown>
-    ) => void;
-    runner(reqFrom(file), mod, mod.exports);
-    return mod.exports;
-  }
-
-  captured.module = loadFile(cardFile);
+  captured.module = loader.load(cardFile);
   const card = captured.module.EakbSettingsCard as () => React.ReactElement;
   captured.html = renderToStaticMarkup(React.createElement(card));
   return captured;

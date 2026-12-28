@@ -19,6 +19,7 @@ try{
   if(revision.status!==0)throw new Error('Cannot bind quick results to current candidate');
   run(['scripts/ci/changed-complexity.mjs']);
   run(['scripts/ci/temp-dir-guard.mjs']);
+  run(['scripts/ci/check-raw-spawn.mjs']);
   run(['scripts/ci/reviewed-verification-inputs.mjs']);
   run(['scripts/build-workspace.mjs']);
   // Touched unit tests repeat here, after dist/ exists and before the rest of the 90s budget.

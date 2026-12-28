@@ -312,6 +312,45 @@ export function shardMutants(mutants, shard) {
   return mutants.filter((_, i) => i % shard.count === shard.index - 1);
 }
 
+function moduleShardProblems(id, shards) {
+  if (!shards.length) return [`${id}: no report`];
+  const { count } = shards[0];
+  const problems = shards
+    .filter((s) => s.count !== count || !(s.index >= 1 && s.index <= count))
+    .map((s) => `${id}: unexpected shard ${s.index}/${s.count}`);
+  for (let index = 1; index <= count; index += 1) {
+    const copies = shards.filter((s) => s.index === index).length;
+    if (copies === 0) problems.push(`${id}: missing shard ${index}/${count}`);
+    if (copies > 1) problems.push(`${id}: shard ${index}/${count} reported ${copies} times`);
+  }
+  return problems;
+}
+
+/**
+ * Closed-set check for a merge. Every expected module needs either one unsharded report or each of
+ * shards 1..N exactly once. The reports declare N themselves, so `expectedShards` (module reports
+ * in total, from the CI matrix) also catches a matrix that shrank consistently.
+ * Returns the problems found; an empty list means the set is complete.
+ */
+export function validateMergedShards(reports, expectedModules, expectedShards) {
+  const byModule = new Map(expectedModules.map((id) => [id, []]));
+  const problems = [];
+  let total = 0;
+  for (const report of reports) {
+    const shard = report.shard ?? { index: 1, count: 1 };
+    for (const { id } of report.modules ?? []) {
+      total += 1;
+      if (byModule.has(id)) byModule.get(id).push(shard);
+      else problems.push(`${id}: unexpected module`);
+    }
+  }
+  for (const [id, shards] of byModule) problems.push(...moduleShardProblems(id, shards));
+  if (expectedShards !== undefined && total !== expectedShards) {
+    problems.push(`expected ${expectedShards} module report(s), found ${total}`);
+  }
+  return problems;
+}
+
 /** Merge shard reports: per module, results are concatenated and the summary recomputed. */
 export function mergeModuleReports(reports) {
   const byId = new Map();

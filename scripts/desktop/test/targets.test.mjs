@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parse } from 'yaml';
 import {
   DESKTOP_TARGETS,
   desktopCiMatrix,
@@ -71,6 +72,32 @@ test('desktop workflow and matrix do not use retired macos-13 or macos-14 runner
     assert.notEqual(row.os, 'macos-13');
     assert.notEqual(row.os, 'macos-14');
   }
+});
+
+test('desktop workflow runs the desktop unit tests before it builds an installer', () => {
+  const { steps } = parse(readFileSync(join(repoRoot, '.github/workflows/desktop.yml'), 'utf8')).jobs.pack;
+  const install = steps.findIndex((step) => step.run?.startsWith('pnpm install'));
+  const tests = steps.findIndex((step) => step.run === 'node --experimental-strip-types --test apps/desktop/src/*.test.ts');
+  const build = steps.findIndex((step) => step.run?.includes('scripts/build-desktop.mjs'));
+  assert.ok(install >= 0 && install < tests && tests < build, `install ${install}, tests ${tests}, build ${build}`);
+  assert.equal(steps[tests].if, undefined);
+  assert.notEqual(steps[tests]['continue-on-error'], true);
+});
+
+test('v* tags publish a release; desktop-v* tags only pack', () => {
+  const workflow = parse(readFileSync(join(repoRoot, '.github/workflows/desktop.yml'), 'utf8'));
+  assert.deepEqual(workflow.on.push.tags, ['v*', 'desktop-v*']);
+  const { release, pack } = workflow.jobs;
+  assert.equal(pack.if, undefined, 'both tag families pack');
+  assert.equal(release.needs, 'pack');
+  const condition = /^\$\{\{ github\.ref_type == 'tag' && startsWith\(github\.ref_name, '([^']+)'\) \}\}$/.exec(release.if);
+  assert.ok(condition, `unexpected release condition: ${release.if}`);
+  const publishes = (tag) => tag.startsWith(condition[1]);
+  assert.equal(publishes('v0.1.0'), true);
+  assert.equal(publishes('desktop-v0.1.0'), false);
+  assert.equal(publishes('desktop-v0.1.0-mac-arm64'), false);
+  assert.ok(release.steps.some((step) => step.uses?.startsWith('softprops/action-gh-release')));
+  assert.ok(!pack.steps.some((step) => step.uses?.startsWith('softprops/action-gh-release')));
 });
 
 test('parseDesktopTarget accepts amd64 alias and electron-builder flags', () => {

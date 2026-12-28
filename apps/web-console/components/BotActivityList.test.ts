@@ -1,20 +1,18 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
 import { translate } from '../lib/i18n/t.ts';
 import { en } from '../lib/i18n/messages/en/index.ts';
 import { zh } from '../lib/i18n/messages/zh/index.ts';
 import type { Messages } from '../lib/i18n/messages/types.ts';
+import { createTsxModuleLoader } from '../test-utils/tsx-module-loader.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const webRoot = path.resolve(here, '..');
-const localRequire = createRequire(import.meta.url);
 let messages: Messages = zh;
 
 const i18n = {
@@ -24,54 +22,15 @@ const i18n = {
   })
 };
 
-function resolveFile(request: string): string {
-  const candidates = [request, `${request}.ts`, `${request}.tsx`, `${request}.js`];
-  for (const candidate of candidates) {
-    try {
-      if (readFileSync(candidate)) return candidate;
-    } catch {
-      // try the next suffix
-    }
-  }
-  throw new Error(`Cannot resolve ${request}`);
-}
-
-function loadFile(file: string): Record<string, unknown> {
-  const resolved = path.resolve(file);
-  const compiled = ts.transpileModule(readFileSync(resolved, 'utf8'), {
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.CommonJS,
-      jsx: ts.JsxEmit.ReactJSX,
-      esModuleInterop: true
-    }
-  }).outputText;
-  const mod = { exports: {} as Record<string, unknown> };
-  const requireFrom = (id: string) => {
-    if (id === 'react') return React;
-    if (id === 'react/jsx-runtime' || id === 'react/jsx-dev-runtime') return localRequire(id);
-    if (id === '@/lib/i18n' || id.startsWith('@/lib/i18n/')) return i18n;
+const loader = createTsxModuleLoader({
+  webRoot,
+  i18n,
+  stub(id) {
     if (id === '@/components/shell/LabProvider') return { useLab: () => ({ openSession: () => undefined }) };
-    if (id.endsWith('.css')) return {};
-    if (id.startsWith('@/')) return loadModule(resolveFile(path.join(webRoot, id.slice(2))));
-    if (id.startsWith('.')) return loadModule(resolveFile(path.resolve(path.dirname(resolved), id)));
-    return localRequire(id);
-  };
-  new Function('require', 'module', 'exports', compiled)(requireFrom, mod, mod.exports);
-  return mod.exports;
-}
+  }
+});
 
-const loaded = new Map<string, Record<string, unknown>>();
-function loadModule(file: string): Record<string, unknown> {
-  const resolved = path.resolve(file);
-  const cached = loaded.get(resolved);
-  if (cached) return cached;
-  const mod = loadFile(resolved);
-  loaded.set(resolved, mod);
-  return mod;
-}
-
-const ui = loadModule(path.join(here, 'BotActivityList.tsx')) as {
+const ui = loader.load(path.join(here, 'BotActivityList.tsx')) as {
   BotActivityRow: React.ComponentType<Record<string, unknown>>;
   BotActivityCardView: (props: Record<string, unknown>) => React.ReactElement;
 };

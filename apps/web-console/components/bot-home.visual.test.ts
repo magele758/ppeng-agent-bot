@@ -1,16 +1,23 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
 import { en } from '../lib/i18n/messages/en/index.ts';
 import { zh } from '../lib/i18n/messages/zh/index.ts';
+import { createTsxModuleLoader } from '../test-utils/tsx-module-loader.ts';
 import { botListPhase } from './bot-list-phase.ts';
 
-const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
-const localRequire = createRequire(import.meta.url);
+const here = path.dirname(fileURLToPath(import.meta.url));
+const read = (filePath: string) => readFileSync(new URL(filePath, import.meta.url), 'utf8');
+const statusLoader = createTsxModuleLoader({
+  webRoot: path.resolve(here, '..'),
+  react: React,
+  i18n: { useI18n: () => ({ t: (key: string) => zhCopy(key) }) },
+  stub: (id) => (id === './bot-list-phase' ? { botListPhase } : undefined)
+});
 
 test('Bot 列表保持置顶、未置顶群聊、功能分组、未分组、共享信息 [AC:console-bot-visual#AC-1]', () => {
   const panel = read('./PlayPanel.tsx');
@@ -95,19 +102,9 @@ test('Bot 页用鼠尾草绿，并跟随浅色深色变量 [AC:console-bot-visua
 });
 
 function renderStatus(phase: 'loading' | 'error' | 'empty' | 'keep'): string {
-  const source = read('./BotListStatus.tsx');
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX }
-  }).outputText;
-  const mod = { exports: {} as { BotListNotices?: React.ComponentType<Record<string, unknown>> } };
-  const requireComponent = (id: string) => {
-    if (id.endsWith('.css')) return {};
-    if (id === 'react') return React;
-    if (id === '@/lib/i18n') return { useI18n: () => ({ t: (key: string) => zhCopy(key) }) };
-    if (id === './bot-list-phase') return { botListPhase };
-    return localRequire(id);
+  const mod = statusLoader.load(path.join(here, 'BotListStatus.tsx')) as {
+    BotListNotices?: React.ComponentType<Record<string, unknown>>;
   };
-  new Function('require', 'module', 'exports', compiled)(requireComponent, mod, mod.exports);
   const props = phase === 'loading'
     ? { loaded: false, error: '', botCount: 0, roomCount: 0, groupCount: 0 }
     : phase === 'error'
@@ -115,7 +112,7 @@ function renderStatus(phase: 'loading' | 'error' | 'empty' | 'keep'): string {
       : phase === 'empty'
         ? { loaded: true, error: '', botCount: 0, roomCount: 0, groupCount: 0 }
         : { loaded: true, error: 'save failed', botCount: 1, roomCount: 0, groupCount: 0 };
-  return renderToStaticMarkup(React.createElement(mod.exports.BotListNotices!, { ...props, onRetry: () => undefined }));
+  return renderToStaticMarkup(React.createElement(mod.BotListNotices!, { ...props, onRetry: () => undefined }));
 }
 
 function zhCopy(key: string): string {

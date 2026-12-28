@@ -1,21 +1,22 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
 import { translate } from '../lib/i18n/t.ts';
 import { en } from '../lib/i18n/messages/en/index.ts';
 import { zh } from '../lib/i18n/messages/zh/index.ts';
 import { matchesQuery } from '../lib/settings-search.ts';
+import * as realtimeVoice from '../lib/realtime-voice.ts';
 import {
   DEFAULT_REALTIME_VOICE_SETTINGS,
   type RealtimeVoiceHealthResult,
   type RealtimeVoiceSettings,
 } from '../lib/realtime-voice.ts';
 import type { Messages } from '../lib/i18n/messages/types.ts';
+import { createTsxModuleLoader, type TsxModuleLoader } from '../test-utils/tsx-module-loader.ts';
 import type { SettingsStatus } from './sections/settings/categories/kit/settings-store.ts';
 
 const localRequire = createRequire(import.meta.url);
@@ -75,13 +76,6 @@ function buttonTag(html: string, testId: string): string {
   return tag ?? '';
 }
 
-function resolveModule(fromFile: string, id: string): string | null {
-  if (!id.startsWith('.') && !id.startsWith('@/')) return null;
-  const base = id.startsWith('@/') ? path.join(webRoot, id.slice(2)) : path.resolve(path.dirname(fromFile), id);
-  const candidates = [base, `${base}.ts`, `${base}.tsx`, `${base}.css`, path.join(base, 'index.ts'), path.join(base, 'index.tsx')];
-  return candidates.find((candidate) => existsSync(candidate) && statSync(candidate).isFile()) ?? null;
-}
-
 function loadCard(options: {
   messages: Messages;
   settings: RealtimeVoiceSettings | null;
@@ -114,91 +108,66 @@ function loadCard(options: {
     return orig(type, props, key);
   };
   const wrappedJsx = { ...jsxRuntime, jsx: watch(jsxRuntime.jsx), jsxs: watch(jsxRuntime.jsxs) };
-  const cache = new Map<string, Record<string, unknown>>();
   const draft = options.draft ?? options.settings ?? savedSettings;
-
-  const reqFrom = (fromFile: string) => (id: string) => {
-    if (id === 'react' || id === 'react-dom' || id === 'react-dom/server') return localRequire(id);
-    if (id === 'react/jsx-runtime' || id === 'react/jsx-dev-runtime') return wrappedJsx;
-    if (id.endsWith('.css')) return {};
-    if (id === '@/lib/i18n') {
-      return {
-        useI18n: () => ({
-          t: (key: string, vars?: Record<string, string | number>) => translate(options.messages, key, vars),
-        }),
-      };
-    }
-    if (id === '@/lib/realtime-voice') {
-      return {
-        DEFAULT_REALTIME_VOICE_SETTINGS,
-        probeRealtimeVoiceEndpoint: async (endpointUrl?: string) => {
-          probes.push(endpointUrl);
-          if (!options.probe) throw new Error('probe-not-stubbed');
-          return options.probe(endpointUrl);
-        },
-      };
-    }
-    if (id.includes('settings-store')) {
-      return {
-        useSettingsResource: () => ({
-          settings: options.settings,
-          effective: null,
-          loadError: options.loadError ?? null,
-          busy: options.busy ?? false,
-          status: options.status ?? null,
-          reload: async () => {},
-          save: async (patch: Record<string, unknown>) => {
-            saves.push(patch);
-            return true;
-          },
-          setStatus(status: SettingsStatus) { statuses.push(status); },
-          run: async () => undefined,
-        }),
-      };
-    }
-    if (id.includes('useDraftForm')) {
-      return {
-        useDraftForm: () => ({
-          draft,
-          set() {},
-          reset() {},
-          dirty: options.dirty ?? false,
-          errors,
-          setErrors(next: Harness['errors']) { Object.assign(errors, next); },
-          setError(key: keyof RealtimeVoiceSettings, message: string | undefined) { errors[key] = message; },
-        }),
-      };
-    }
-    const resolved = resolveModule(fromFile, id);
-    if (!resolved) return localRequire(id);
-    if (resolved.endsWith('.css')) return {};
-    return loadFile(resolved);
+  const stubbedI18n = {
+    useI18n: () => ({
+      t: (key: string, vars?: Record<string, string | number>) => translate(options.messages, key, vars),
+    }),
   };
+  const uiIndex = path.join(webRoot, 'components/ui/index.ts');
+  let loader: TsxModuleLoader;
+  loader = createTsxModuleLoader({
+    webRoot,
+    jsxRuntime: wrappedJsx,
+    i18n: stubbedI18n,
+    stub(id) {
+      if (id === './ui' || id.endsWith('/ui')) return loader.load(uiIndex);
+      if (id === '@/lib/realtime-voice') {
+        return {
+          ...realtimeVoice,
+          probeRealtimeVoiceEndpoint: async (endpointUrl?: string) => {
+            probes.push(endpointUrl);
+            if (!options.probe) throw new Error('probe-not-stubbed');
+            return options.probe(endpointUrl);
+          },
+        };
+      }
+      if (id.includes('settings-store')) {
+        return {
+          useSettingsResource: () => ({
+            settings: options.settings,
+            effective: null,
+            loadError: options.loadError ?? null,
+            busy: options.busy ?? false,
+            status: options.status ?? null,
+            reload: async () => {},
+            save: async (patch: Record<string, unknown>) => {
+              saves.push(patch);
+              return true;
+            },
+            setStatus(status: SettingsStatus) { statuses.push(status); },
+            run: async () => undefined,
+          }),
+        };
+      }
+      if (id.includes('useDraftForm')) {
+        return {
+          useDraftForm: () => ({
+            draft,
+            set() {},
+            reset() {},
+            dirty: options.dirty ?? false,
+            errors,
+            setErrors(next: Harness['errors']) { Object.assign(errors, next); },
+            setError(key: keyof RealtimeVoiceSettings, message: string | undefined) { errors[key] = message; },
+          }),
+        };
+      }
+      return undefined;
+    },
+  });
 
-  function loadFile(file: string): Record<string, unknown> {
-    const hit = cache.get(file);
-    if (hit) return hit;
-    const compiled = ts.transpileModule(readFileSync(file, 'utf8'), {
-      compilerOptions: {
-        target: ts.ScriptTarget.ES2022,
-        module: ts.ModuleKind.CommonJS,
-        jsx: ts.JsxEmit.ReactJSX,
-        esModuleInterop: true,
-      },
-      fileName: file,
-    }).outputText;
-    const mod = { exports: {} as Record<string, unknown> };
-    cache.set(file, mod.exports);
-    const runner = new Function('require', 'module', 'exports', compiled) as (
-      require: (id: string) => unknown,
-      module: { exports: Record<string, unknown> },
-      exports: Record<string, unknown>,
-    ) => void;
-    runner(reqFrom(file), mod, mod.exports);
-    return mod.exports;
-  }
-
-  const card = loadFile(cardFile).RealtimeVoiceSettingsCard as () => React.ReactElement;
+  const card = loader.load(cardFile).RealtimeVoiceSettingsCard as () => React.ReactElement;
   const browser = installWindow();
   try {
     captured.html = renderToStaticMarkup(React.createElement(card));

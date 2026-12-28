@@ -200,7 +200,7 @@ CI 日志会打一行 `key_len=… base_has_v1=…`（不打印密钥或主机�
 
 ### 夜间浸泡与解析 fuzz
 
-[`.github/workflows/soak-fuzz-nightly.yml`](../.github/workflows/soak-fuzz-nightly.yml) 的 cron 是 `30 18 * * *`，也可手动。唯一 job `soak-fuzz` 先跑 `node --expose-gc scripts/bot-release/session-leak-soak.mjs --sessions 200 --warmup 20 --sample-every 20`，再跑 `node --experimental-strip-types scripts/ci/run-parser-fuzz.mjs --duration-ms 60000 --seed 20261218`。失败才上传 `soak-fuzz-repro`（保留 7 天）。这不是 Docker nightly，也不是 release gate 里的 `soak-performance`。
+[`.github/workflows/soak-fuzz-nightly.yml`](../.github/workflows/soak-fuzz-nightly.yml) 的 cron 是 `30 18 * * *`，也可手动。唯一 job `soak-fuzz` 先跑 `node --expose-gc scripts/bot-release/session-leak-soak.mjs --sessions 200 --warmup 20 --sample-every 20`，再跑 `node --experimental-strip-types scripts/ci/run-parser-fuzz.mjs --duration-ms 60000 --seed ${{ github.run_id }}`（经 worker 线程强制硬超时终止同步死循环，同时可用日志中打印的 `--seed <n>` 精确复现）。失败才上传 `soak-fuzz-repro`（保留 7 天）。这不是 Docker nightly，也不是 release gate 里的 `soak-performance`。
 
 ### 拉取请求成对评估
 

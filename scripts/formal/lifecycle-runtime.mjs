@@ -20,7 +20,9 @@ function snapshot(h) {
   };
 }
 const rows = [];
+let remaining;
 async function scenario(name, fn, { mode = 'chat', approval = false } = {}) {
+  if (remaining && !remaining.delete(name)) return;
   const dir = mkdtempSync(join(tmpdir(), 'lifecycle-runtime-'));
   mkdirSync(join(dir, 'repo'));
   const h = { sid: '', runNumber: 1, executed: [], modelCalls: 0, events: [], snapshots: [], checks: [], model: async () => text(), tool: async (_ctx, args) => ({ ok: true, content: args.token }) };
@@ -72,6 +74,14 @@ async function cancelAt(h, phase) {
   h.check('no new model work after cancellation', h.modelCalls === 1, 1, h.modelCalls);
 }
 try {
+  const onlyIndex = process.argv.indexOf('--only', 2);
+  if (onlyIndex !== -1) {
+    const only = JSON.parse(process.argv[onlyIndex + 1]);
+    if (!Array.isArray(only) || !only.length || only.some(name => typeof name !== 'string' || !name)) {
+      throw new Error('Expected a non-empty array of lifecycle scenario names');
+    }
+    remaining = new Set(only);
+  }
   for (const mode of ['chat', 'task']) await scenario(mode, async h => { await h.run(); terminal(h, mode === 'task' ? 'completed' : 'idle'); }, { mode });
   for (const phase of ['model', 'tool', 'retry', 'approval']) await scenario(`cancel-${phase}`, h => cancelAt(h, phase), { approval: phase === 'approval' });
   for (const end of ['completed', 'failed', 'aborted']) await scenario(`late-cancel-${end}`, async h => {
@@ -138,6 +148,7 @@ try {
     for (const a of approvals) await h.rt.approve(a.id, 'approved');
     const after = h.snap('repeat decision'); h.check('duplicate decision is inert', JSON.stringify(before) === JSON.stringify(after), before, after);
   }, { approval: true });
+  if (remaining?.size) throw new Error(`Unknown lifecycle scenarios: ${[...remaining].join(', ')}`);
   const status = rows.every(x => x.status === 'pass') ? 'pass' : 'fail';
   process.stdout.write(JSON.stringify({ completed: true, engine: 'RawAgentRuntime/SQLite/agent-loop', status, scenarios: rows }));
   process.exitCode = status === 'pass' ? 0 : 1;

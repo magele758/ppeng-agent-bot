@@ -1,26 +1,20 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
 import { en } from '../lib/i18n/messages/en/index.ts';
 import { zh } from '../lib/i18n/messages/zh/index.ts';
 import { translate } from '../lib/i18n/t.ts';
 import type { Messages } from '../lib/i18n/messages/types.ts';
-import {
-  bindRealtimeVoicePagehide,
-  bindRealtimeVoiceSettings,
-  BOT_GOALS_CHANGED_EVENT,
-  createRealtimeVoiceEngine,
-  REALTIME_VOICE_SETTINGS_EVENT,
-  type PlaybackQueue,
-  type RealtimeVoiceController,
-  type RealtimeVoiceDeps,
-  type RealtimeVoiceSnapshot,
+import * as realtimeVoice from '../lib/use-realtime-voice.ts';
+import type {
+  PlaybackQueue,
+  RealtimeVoiceController,
+  RealtimeVoiceDeps,
+  RealtimeVoiceSnapshot,
 } from '../lib/use-realtime-voice.ts';
 import {
   int16ToPcm16Bytes,
@@ -29,10 +23,17 @@ import {
 } from '../lib/realtime-voice-audio.ts';
 import type { RealtimeVoiceSocketLike } from '../lib/realtime-voice-transport.ts';
 import type { RealtimeVoiceControlBody, RealtimeVoiceSettings } from '../lib/realtime-voice.ts';
+import { createTsxModuleLoader } from '../test-utils/tsx-module-loader.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const webRoot = join(here, '..');
-const nodeRequire = createRequire(import.meta.url);
+const {
+  bindRealtimeVoicePagehide,
+  bindRealtimeVoiceSettings,
+  BOT_GOALS_CHANGED_EVENT,
+  createRealtimeVoiceEngine,
+  REALTIME_VOICE_SETTINGS_EVENT,
+} = realtimeVoice;
 
 const enabledSettings: RealtimeVoiceSettings = {
   enabled: true,
@@ -209,61 +210,25 @@ function voice(partial: Partial<RealtimeVoiceController> = {}): RealtimeVoiceCon
   };
 }
 
-const jsx = {
-  target: ts.ScriptTarget.ES2022,
-  module: ts.ModuleKind.CommonJS,
-  jsx: ts.JsxEmit.ReactJSX,
-  esModuleInterop: true,
-} as const;
-
 let uiMessages: Messages = zh;
+const tsxLoader = createTsxModuleLoader({
+  webRoot,
+  react: React,
+  i18n: {
+    useI18n: () => ({
+      t: (key: string, vars?: Record<string, string | number>) => translate(uiMessages, key, vars, uiMessages),
+    }),
+  },
+  stub: (id) => id === '@/lib/use-realtime-voice.ts' ? realtimeVoice : undefined,
+});
 
 function renderCall(controller: RealtimeVoiceController): string {
-  const barModule = tsModule();
+  const barModule = tsxLoader.load(join(here, 'RealtimeVoiceBar.tsx'));
   return renderToStaticMarkup(React.createElement(
     barModule.RealtimeVoiceProvider as React.ComponentType<{ voice: RealtimeVoiceController; children?: React.ReactNode }>,
     { voice: controller },
     React.createElement(barModule.RealtimeVoiceTrigger as React.ComponentType),
   ));
-}
-
-const tsModuleCache = new Map<string, Record<string, unknown>>();
-
-function loadTsComponent(file: string): Record<string, unknown> {
-  const cached = tsModuleCache.get(file);
-  if (cached) return cached;
-  const module = { exports: {} as Record<string, unknown> };
-  tsModuleCache.set(file, module.exports);
-  const compiled = ts.transpileModule(readFileSync(file, 'utf8'), { fileName: file, compilerOptions: jsx }).outputText;
-  const requireFrom = (id: string): unknown => {
-    if (id === 'react') return React;
-    if (id === 'react/jsx-runtime' || id === 'react/jsx-dev-runtime') return nodeRequire(id);
-    if (id === '@/lib/i18n') {
-      return {
-        useI18n: () => ({
-          t: (key: string, vars?: Record<string, string | number>) => translate(uiMessages, key, vars, uiMessages),
-        }),
-      };
-    }
-    if (id.endsWith('.css')) return {};
-    const base = id.startsWith('@/') ? join(webRoot, id.slice(2)) : join(dirname(file), id);
-    const resolved = [base, `${base}.ts`, `${base}.tsx`].find((candidate) => {
-      try {
-        readFileSync(candidate);
-        return true;
-      } catch {
-        return false;
-      }
-    });
-    if (!resolved) return nodeRequire(id);
-    return loadTsComponent(resolved);
-  };
-  new Function('require', 'module', 'exports', compiled)(requireFrom, module, module.exports);
-  return module.exports;
-}
-
-function tsModule(): Record<string, React.ComponentType> {
-  return loadTsComponent(join(here, 'RealtimeVoiceBar.tsx')) as Record<string, React.ComponentType>;
 }
 
 test('[AC:realtime-voice#AC-4] barge-in stops playback, mute still sends frames, and captions survive audio', async () => {
@@ -1138,10 +1103,10 @@ test('[AC:realtime-agent-v2#AC-9] RealtimeVoiceBar V2 renders outputRms, transpo
 });
 
 test('[AC:realtime-agent-v2#AC-9] RealtimeVoiceFloatingPill and RealtimeVoiceTurnOverlay render bilingual V2 UI with session scoping and zero CJK copy', () => {
-  const barMod = loadTsComponent(join(here, 'RealtimeVoiceBar.tsx')) as {
+  const barMod = tsxLoader.load(join(here, 'RealtimeVoiceBar.tsx')) as {
     RealtimeVoiceProvider: React.ComponentType<{ voice: RealtimeVoiceController; renderBar?: boolean; children?: React.ReactNode }>;
   };
-  const pillMod = loadTsComponent(join(here, 'RealtimeVoiceFloatingPill.tsx')) as {
+  const pillMod = tsxLoader.load(join(here, 'RealtimeVoiceFloatingPill.tsx')) as {
     RealtimeVoiceFloatingPill: React.ComponentType<{
       voice?: RealtimeVoiceController;
       currentSessionId?: string | null;
@@ -1151,7 +1116,7 @@ test('[AC:realtime-agent-v2#AC-9] RealtimeVoiceFloatingPill and RealtimeVoiceTur
     }>;
     shouldShowFloatingPill: (voice: RealtimeVoiceController, currentSessionId?: string | null, awayFromCallView?: boolean) => boolean;
   };
-  const overlayMod = loadTsComponent(join(here, 'RealtimeVoiceTurnOverlay.tsx')) as {
+  const overlayMod = tsxLoader.load(join(here, 'RealtimeVoiceTurnOverlay.tsx')) as {
     RealtimeVoiceTurnOverlay: React.ComponentType<{
       voice?: RealtimeVoiceController;
       sessionId?: string | null;
@@ -1538,22 +1503,21 @@ test('[AC:realtime-agent-v2#AC-7] PlayPanel and LiteWorkspace sync voice context
   };
 
   const liteDraftMod = await import('../lib/lite-media-draft.ts');
-  const loadIsolated = (file: string): Record<string, unknown> => {
-    const mod = { exports: {} as Record<string, unknown> };
-    const compiled = ts.transpileModule(readFileSync(file, 'utf8'), { fileName: file, compilerOptions: jsx }).outputText;
-    const req = (id: string): unknown => {
-      if (id === 'react') return reactStub;
+  const loaderBuiltinIds = new Set(['react', 'react/jsx-runtime', 'react/jsx-dev-runtime', '@/lib/i18n']);
+  const isolatedLoader = createTsxModuleLoader({
+    webRoot,
+    react: reactStub,
+    i18n: { useI18n: () => ({ t: (key: string) => key, locale: 'en' }) },
+    stub(id) {
+      // The loader also resolves the emitted bundle by its absolute path.
+      if (isAbsolute(id) || loaderBuiltinIds.has(id)) return undefined;
       if (id === 'react-dom') return { createPortal: (node: unknown) => node };
-      if (id === 'react/jsx-runtime' || id === 'react/jsx-dev-runtime') return nodeRequire(id);
       if (id === '@/lib/lite-media-draft') return liteDraftMod;
-      if (id === '@/lib/i18n') return { useI18n: () => ({ t: (k: string) => k, locale: 'en' }) };
       return new Proxy({}, { get: (_target, prop) => (prop === '__esModule' ? true : () => null) });
-    };
-    new Function('require', 'module', 'exports', compiled)(req, mod, mod.exports);
-    return mod.exports;
-  };
+    },
+  });
 
-  const playMod = loadIsolated(join(here, 'PlayPanel.tsx')) as {
+  const playMod = isolatedLoader.load(join(here, 'PlayPanel.tsx')) as {
     summarizePlayTextSend: (text: string, ids: readonly string[], labels: Record<string, string>, images?: number) => string;
     summarizePlayFiles: (files: readonly File[]) => string;
     summarizePlayUrl: (url: string) => string;
@@ -1712,7 +1676,7 @@ test('[AC:realtime-agent-v2#AC-7] PlayPanel and LiteWorkspace sync voice context
   assert.equal(syncedPlay[1].includes('urlSecret444'), false);
 
   // 3) LiteWorkspace useLiteVoiceSubmit: failed/canceled upload never syncs; confirmed send syncs redacted [chat-sync]
-  const liteMod = loadIsolated(join(here, 'lite/LiteWorkspace.tsx')) as {
+  const liteMod = isolatedLoader.load(join(here, 'lite/LiteWorkspace.tsx')) as {
     useLiteVoiceSubmit: (
       workspace: {
         selectedSessionId: string | null;

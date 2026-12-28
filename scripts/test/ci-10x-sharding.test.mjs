@@ -13,7 +13,13 @@ import {
   shardLaneFiles
 } from '../ci/lpt-shard.mjs';
 import { runNode, coreUnitFiles, selectCoreUnitFiles } from '../ci/core-unit.mjs';
-import { discoverTests } from '../ci/test-partition.mjs';
+import {
+  FORMAL_REGRESSION_TESTS,
+  MUTATION_LANE_TESTS,
+  SMOKE_LANE_TESTS,
+  discoverTests,
+  partitionTests
+} from '../ci/test-partition.mjs';
 
 const library = () => import('../ci/validation-artifacts.mjs');
 const range = (n) => Array.from({ length: n }, (_, i) => `t/file-${String(i).padStart(3, '0')}.test.js`);
@@ -262,6 +268,52 @@ test('core-unit main fails when either parallel suite fails [AC:ci-gate-10x-spee
   await assert.rejects(() => main({ files: ['x.test.js'], concurrency: 2, exec: '/usr/bin/false', cli: 'vitest.mjs' }), /node tests: exit 1; agent-loop vitest: exit 1/);
 });
 
+test('discoverTests routes mutation and smoke tests out of unit and formal deterministically and disjointly', () => {
+  const first = discoverTests();
+  const second = discoverTests();
+  assert.deepEqual(first.mutation, [...MUTATION_LANE_TESTS].sort());
+  assert.deepEqual(first.smoke, [...SMOKE_LANE_TESTS].sort());
+  assert.deepEqual(first.mutation, ['scripts/test/mutation-schemata.test.mjs']);
+  assert.deepEqual(first.smoke, ['scripts/test/pnpm-dev-start.test.mjs']);
+  for (const moved of [...MUTATION_LANE_TESTS, ...SMOKE_LANE_TESTS]) {
+    assert.equal(first.unit.includes(moved), false, `${moved} must not stay in unit`);
+    assert.equal(first.formal.includes(moved), false, `${moved} must not stay in formal`);
+  }
+  const all = [...first.unit, ...first.formal, ...first.mutation, ...first.smoke];
+  assert.equal(new Set(all).size, all.length, 'unit, formal, mutation, smoke must be disjoint');
+  assert.deepEqual(
+    { unit: first.unit, formal: first.formal, mutation: first.mutation, smoke: first.smoke },
+    { unit: second.unit, formal: second.formal, mutation: second.mutation, smoke: second.smoke }
+  );
+
+  const synthetic = [
+    'scripts/test/pnpm-dev-start.test.mjs',
+    'scripts/test/unit-sample.test.mjs',
+    'scripts/test/mutation-schemata.test.mjs',
+    'scripts/test/formal-sample.test.mjs'
+  ];
+  const sources = {
+    'scripts/test/unit-sample.test.mjs': 'export const ok = true;',
+    'scripts/test/formal-sample.test.mjs': 'import x from "../formal/verifier.mjs";'
+  };
+  const forward = partitionTests(synthetic, (file) => sources[file] ?? '');
+  const reversed = partitionTests([...synthetic].reverse(), (file) => sources[file] ?? '');
+  assert.deepEqual(forward, reversed);
+  assert.deepEqual(forward, {
+    unit: ['scripts/test/unit-sample.test.mjs'],
+    formal: ['scripts/test/formal-sample.test.mjs'],
+    mutation: ['scripts/test/mutation-schemata.test.mjs'],
+    smoke: ['scripts/test/pnpm-dev-start.test.mjs']
+  });
+
+  const formalOnly = `node --test ${FORMAL_REGRESSION_TESTS.join(' ')}`;
+  assert.throws(() => discoverTests({ command: formalOnly }), /Missing mutation scope: scripts\/test\/mutation-schemata\.test\.mjs/);
+  assert.throws(
+    () => discoverTests({ command: `${formalOnly} ${MUTATION_LANE_TESTS.join(' ')}` }),
+    /Missing smoke scope: scripts\/test\/pnpm-dev-start\.test\.mjs/
+  );
+});
+
 const FORMAL_CONCURRENCY = 'scripts/test/session-multiprocess-concurrency-verification.test.mjs';
 const FORMAL_MUTATIONS = 'scripts/test/session-multiprocess-concurrency-mutations-verification.test.mjs';
 const FORMAL_RESTART = 'scripts/test/session-restart-recovery-verification.test.mjs';
@@ -323,6 +375,9 @@ test('formal 4-way LPT keeps every concurrency criterion and splits the heavy fi
 
 test('unit 5-way LPT covers every unit file once and stays balanced [AC:ci-gate-tier2-10x#AC-3]', () => {
   const { unit } = discoverTests();
+  for (const moved of [...MUTATION_LANE_TESTS, ...SMOKE_LANE_TESTS]) {
+    assert.equal(unit.includes(moved), false, `${moved} must be excluded from deskewed unit lane`);
+  }
   const parts = [1, 2, 3, 4, 5].map((index) => shardFilesLpt(unit, { index, count: 5 }));
   assertClosedShards(parts, unit);
   const totals = parts.map(shardWeight);

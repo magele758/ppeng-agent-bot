@@ -177,3 +177,44 @@ jobs:
         run: node scripts/ci/pg-contract.mjs --required
         env:
           PG_CONTRACT_TEST_URL: postgres://ppeng:ppeng_ci_password@127.0.0.1:5432/ppeng_test
+  e2e-mocked:
+    name: Playwright E2E (mocked)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Match changed files against UI/E2E paths
+        id: paths
+        run: node scripts/ci/pr-ui-e2e-paths.mjs
+      - uses: pnpm/action-setup@v4
+        if: steps.paths.outputs.ui == 'true'
+      - run: pnpm install --frozen-lockfile
+        if: steps.paths.outputs.ui == 'true'
+      - name: Cache Playwright browsers
+        if: steps.paths.outputs.ui == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+      - name: Install Playwright Chromium
+        if: steps.paths.outputs.ui == 'true'
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Cache Next.js
+        if: steps.paths.outputs.ui == 'true'
+        uses: actions/cache@v4
+        with:
+          path: apps/web-console/.next/cache
+          key: nextjs-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('apps/web-console/**') }}
+          restore-keys: nextjs-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-
+      - name: Build workspace and Lab
+        if: steps.paths.outputs.ui == 'true'
+        run: node scripts/build-workspace.mjs && pnpm run build:web-console
+      - name: Run mocked Playwright E2E
+        if: steps.paths.outputs.ui == 'true'
+        run: node scripts/e2e-run.mjs --project=mocked --workers=4

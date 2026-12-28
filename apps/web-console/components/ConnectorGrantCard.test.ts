@@ -1,17 +1,19 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
 import { translate } from '../lib/i18n/t.ts';
 import { en } from '../lib/i18n/messages/en/index.ts';
 import { zh } from '../lib/i18n/messages/zh/index.ts';
+import { createTsxModuleLoader } from '../test-utils/tsx-module-loader.ts';
 
 const localRequire = createRequire(import.meta.url);
-const webRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+const here = path.dirname(fileURLToPath(import.meta.url));
+const webRoot = path.resolve(here, '..');
 const cardFile = path.join(webRoot, 'components/ConnectorGrantCard.tsx');
 const chatFile = path.join(webRoot, 'components/ChatTurns.tsx');
 const bannerFile = path.join(webRoot, 'components/ApprovalBanner.tsx');
@@ -35,13 +37,6 @@ interface GrantCall {
   body: unknown;
 }
 
-function resolveModule(fromFile: string, id: string): string | null {
-  if (!id.startsWith('.') && !id.startsWith('@/')) return null;
-  const base = id.startsWith('@/') ? path.join(webRoot, id.slice(2)) : path.resolve(path.dirname(fromFile), id);
-  const candidates = [base, `${base}.ts`, `${base}.tsx`, `${base}.css`, path.join(base, 'index.ts'), path.join(base, 'index.tsx')];
-  return candidates.find((candidate) => existsSync(candidate) && statSync(candidate).isFile()) ?? null;
-}
-
 function loadCard(): {
   html: (content: string) => string;
   click: (id: string) => void;
@@ -60,46 +55,25 @@ function loadCard(): {
     return orig(type, props, key);
   };
   const wrappedJsx = { ...jsxRuntime, jsx: watch(jsxRuntime.jsx), jsxs: watch(jsxRuntime.jsxs) };
-  const cache = new Map<string, Record<string, unknown>>();
-  const reqFrom = (fromFile: string) => (id: string) => {
-    if (id === 'react' || id === 'react-dom' || id === 'react-dom/server') return localRequire(id);
-    if (id === 'react/jsx-runtime' || id === 'react/jsx-dev-runtime') return wrappedJsx;
-    if (id.endsWith('.css')) return {};
-    if (id === '@/lib/i18n') {
-      return { useI18n: () => ({ t: (key: string, vars?: Record<string, string | number>) => translate(en, key, vars) }) };
-    }
-    if (id === '@/lib/api') {
-      return {
-        api: async (resourcePath: string, init?: RequestInit) => {
-          if (init?.method === 'POST' && resourcePath.includes('/grant')) {
-            grants.push({ path: resourcePath, body: init.body ? JSON.parse(String(init.body)) : {} });
+  const loader = createTsxModuleLoader({
+    webRoot,
+    jsxRuntime: wrappedJsx,
+    i18n: { useI18n: () => ({ t: (key: string, vars?: Record<string, string | number>) => translate(en, key, vars) }) },
+    stub(id) {
+      if (id === '@/lib/api') {
+        return {
+          api: async (resourcePath: string, init?: RequestInit) => {
+            if (init?.method === 'POST' && resourcePath.includes('/grant')) {
+              grants.push({ path: resourcePath, body: init.body ? JSON.parse(String(init.body)) : {} });
+            }
+            return {};
           }
-          return {};
-        }
-      };
+        };
+      }
+      return undefined;
     }
-    const resolved = resolveModule(fromFile, id);
-    if (!resolved || resolved.endsWith('.css')) return resolved ? {} : localRequire(id);
-    return loadFile(resolved);
-  };
-  function loadFile(file: string): Record<string, unknown> {
-    const hit = cache.get(file);
-    if (hit) return hit;
-    const compiled = ts.transpileModule(readFileSync(file, 'utf8'), {
-      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
-      fileName: file
-    }).outputText;
-    const mod = { exports: {} as Record<string, unknown> };
-    cache.set(file, mod.exports);
-    const runner = new Function('require', 'module', 'exports', compiled) as (
-      require: (id: string) => unknown,
-      module: { exports: Record<string, unknown> },
-      exports: Record<string, unknown>
-    ) => void;
-    runner(reqFrom(file), mod, mod.exports);
-    return mod.exports;
-  }
-  const loaded = loadFile(cardFile);
+  });
+  const loaded = loader.load(cardFile);
   const Fill = loaded.ConnectorGrantFill as (props: { content: string }) => React.ReactElement;
   return {
     grants,

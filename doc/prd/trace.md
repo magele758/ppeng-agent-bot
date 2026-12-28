@@ -2507,10 +2507,10 @@ Actions 长短验证可靠性
 - `apps/web-console/lib/feed-window.test.ts`
 - `e2e/chat-experience.spec.ts`
 - `packages/core/test/bot-goal-result-return.test.js`
-- `scripts/test/acceptance-lib.test.mjs`
 - `scripts/test/ci-action-reliability.test.mjs`
 - `scripts/test/e2e-suite.test.mjs`
 - `scripts/test/pr-release-paths.test.mjs`
+- `scripts/test/pr-ui-e2e-paths.test.mjs`
 
 ### ci-audit-p1-p2
 
@@ -2531,7 +2531,6 @@ CI audit P1/P2 release gate hardening
 
 两分钟快速门禁与每两小时完整验证
 
-- `scripts/test/acceptance-lib.test.mjs`
 - `scripts/test/changed-complexity.test.mjs`
 - `scripts/test/ci-fast-bihourly.test.mjs`
 - `scripts/test/core-unit-scope.test.mjs`
@@ -4342,7 +4341,7 @@ Secure Form fill-from-Vault
 - `packages/core/test/approval-admission-race.test.js`
 - `packages/core/test/multiprocess-stream-fence.test.js`
 - `packages/core/test/writer-claim.test.js`
-- `scripts/test/session-multiprocess-state-consistency.test.mjs`
+- `scripts/test/session-multiprocess-concurrency-verification.test.mjs`
 
 ### session-obsidian
 
@@ -4355,7 +4354,7 @@ Secure Form fill-from-Vault
 
 重启恢复发现的运行状态、审批衔接与未确认工具结果修复
 
-- `scripts/test/session-restart-recovery-fix.test.mjs`
+- `scripts/test/session-restart-recovery-verification.test.mjs`
 
 ### session-restart-recovery-verification
 

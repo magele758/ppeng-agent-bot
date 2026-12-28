@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
+import { createTsxModuleLoader } from '../../../test-utils/tsx-module-loader.ts';
 
-const localRequire = createRequire(import.meta.url);
+const here = path.dirname(fileURLToPath(import.meta.url));
 
 type HookState = {
   t: (key: string, vars?: Record<string, string | number>) => string;
@@ -108,17 +108,7 @@ function samplePage(id = 'page_1') {
 let hookState: HookState;
 
 function loadPanel() {
-  const source = readFileSync(new URL('./LibraryPagesPanel.tsx', import.meta.url), 'utf8');
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.CommonJS,
-      jsx: ts.JsxEmit.ReactJSX,
-      esModuleInterop: true
-    }
-  }).outputText;
-  const mod = { exports: {} as { LibraryPagesPanel?: React.ComponentType } };
-  const req = (id: string) => {
+  const stub = (id: string) => {
     if (id.endsWith('.css') || id.endsWith('.module.css')) return {};
     if (id === 'react') return React;
     if (id === '../../ui' || id.endsWith('/ui') || id.endsWith('/ui/index')) {
@@ -158,10 +148,11 @@ function loadPanel() {
           React.createElement('div', { 'data-testid': 'library-pages-revisions' }, 'revisions')
       };
     }
-    return localRequire(id);
+    return undefined;
   };
-  new Function('require', 'module', 'exports', 'React', compiled)(req, mod, mod.exports, React);
-  return mod.exports.LibraryPagesPanel!;
+  const loader = createTsxModuleLoader({ webRoot: path.resolve(here, '../../..'), stub });
+  const mod = loader.load(path.join(here, 'LibraryPagesPanel.tsx')) as { LibraryPagesPanel?: React.ComponentType };
+  return mod.LibraryPagesPanel!;
 }
 
 function baseState(overrides: Partial<HookState> = {}): HookState {

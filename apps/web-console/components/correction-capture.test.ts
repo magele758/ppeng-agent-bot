@@ -1,19 +1,17 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
 import { translate } from '../lib/i18n/t.ts';
 import { en } from '../lib/i18n/messages/en/index.ts';
 import { zh } from '../lib/i18n/messages/zh/index.ts';
+import { createTsxModuleLoader } from '../test-utils/tsx-module-loader.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const webRoot = path.resolve(here, '..');
-const localRequire = createRequire(import.meta.url);
 const cssPath = path.join(here, 'correction-capture.css');
 
 type Locale = 'zh' | 'en';
@@ -31,45 +29,13 @@ function i18nFor(locale: Locale) {
   };
 }
 
-const loaded = new Map<string, Record<string, unknown>>();
-
-function resolveFile(request: string): string {
-  const candidates = [request, `${request}.ts`, `${request}.tsx`, `${request}.js`, path.join(request, 'index.ts'), path.join(request, 'index.tsx')];
-  for (const candidate of candidates) {
-    if (existsSync(candidate) && !candidate.endsWith('.css')) return candidate;
-  }
-  throw new Error(`Cannot resolve ${request}`);
-}
+const loaders = {
+  zh: createTsxModuleLoader({ webRoot, react: React, i18n: i18nFor('zh') }),
+  en: createTsxModuleLoader({ webRoot, react: React, i18n: i18nFor('en') })
+};
 
 function loadFile(file: string, locale: Locale): Record<string, unknown> {
-  const resolved = path.resolve(file);
-  const cacheKey = `${locale}:${resolved}`;
-  const cached = loaded.get(cacheKey);
-  if (cached) return cached;
-  if (resolved.endsWith('.css')) return {};
-  const compiled = ts.transpileModule(readFileSync(resolved, 'utf8'), {
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.CommonJS,
-      jsx: ts.JsxEmit.ReactJSX,
-      esModuleInterop: true
-    }
-  }).outputText;
-  const mod = { exports: {} as Record<string, unknown> };
-  loaded.set(cacheKey, mod.exports);
-  const requireFrom = (id: string) => requireId(resolved, id, locale);
-  new Function('require', 'module', 'exports', compiled)(requireFrom, mod, mod.exports);
-  return mod.exports;
-}
-
-function requireId(fromFile: string, id: string, locale: Locale): unknown {
-  if (id === 'react') return React;
-  if (id === 'react/jsx-runtime' || id === 'react/jsx-dev-runtime') return localRequire(id);
-  if (id === '@/lib/i18n' || id.startsWith('@/lib/i18n/')) return i18nFor(locale);
-  if (id.endsWith('.css')) return {};
-  if (id.startsWith('@/')) return loadFile(resolveFile(path.join(webRoot, id.slice(2))), locale);
-  if (id.startsWith('.')) return loadFile(resolveFile(path.resolve(path.dirname(fromFile), id)), locale);
-  return localRequire(id);
+  return loaders[locale].load(file);
 }
 
 function turns(locale: Locale = 'zh') {
@@ -170,16 +136,6 @@ function createHooks(): HookSlot {
 const hookSlot: { current: HookSlot | null } = { current: null };
 
 function loadCapture(api: (path: string, init?: { method?: string; body?: string }) => Promise<unknown>) {
-  const source = readFileSync(path.join(here, 'LearningWorkbench.tsx'), 'utf8');
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.CommonJS,
-      jsx: ts.JsxEmit.ReactJSX,
-      esModuleInterop: true
-    }
-  }).outputText;
-  const mod = { exports: {} as { CorrectionCapture: React.ComponentType<Record<string, unknown>> } };
   const reactMod = new Proxy(React, {
     get(target, key) {
       if (key === 'useState') return (init: unknown) => hookSlot.current!.useState(init as never);
@@ -187,16 +143,15 @@ function loadCapture(api: (path: string, init?: { method?: string; body?: string
       return typeof value === 'function' ? value.bind(target) : value;
     }
   });
-  const requireComponent = (id: string) => {
-    if (id.endsWith('.css')) return {};
-    if (id === 'react') return reactMod;
-    if (id === 'react/jsx-runtime' || id === 'react/jsx-dev-runtime') return localRequire(id);
-    if (id === '@/lib/i18n') return i18nFor('zh');
-    if (id === '@/lib/api') return { api };
-    return localRequire(id);
+  const loader = createTsxModuleLoader({
+    webRoot,
+    react: reactMod,
+    i18n: i18nFor('zh'),
+    stub: (id) => (id === '@/lib/api' ? { api } : undefined)
+  });
+  return loader.load(path.join(here, 'LearningWorkbench.tsx')) as {
+    CorrectionCapture: React.ComponentType<Record<string, unknown>>;
   };
-  new Function('require', 'module', 'exports', compiled)(requireComponent, mod, mod.exports);
-  return mod.exports;
 }
 
 function paintCapture(ui: { CorrectionCapture: React.ComponentType<{ sessionId: string; messageId: string }> }, hooks: HookSlot) {

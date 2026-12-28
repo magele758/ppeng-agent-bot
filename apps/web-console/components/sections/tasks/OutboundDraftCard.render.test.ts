@@ -1,29 +1,24 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
 import { translate } from '../../../lib/i18n/t.ts';
 import { zh } from '../../../lib/i18n/messages/zh/index.ts';
+import { createTsxModuleLoader } from '../../../test-utils/tsx-module-loader.ts';
 
-const localRequire = createRequire(import.meta.url);
+const here = path.dirname(fileURLToPath(import.meta.url));
 
 function load(): Record<string, any> {
-  const source = readFileSync(new URL('./OutboundDraftCard.tsx', import.meta.url), 'utf8');
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true }
-  }).outputText;
-  const mod = { exports: {} as Record<string, unknown> };
-  const req = (id: string) => {
+  const stub = (id: string) => {
     if (id.endsWith('.css')) return {};
     if (id === '@/lib/i18n') return { useI18n: () => ({ t: (key: string, vars?: Record<string, string>) => translate(zh, key, vars) }) };
-    if (id === '@/lib/outbound-draft-preview') return localRequire('../../../lib/outbound-draft-preview.ts');
-    return localRequire(id);
+    return undefined;
   };
-  new Function('require', 'module', 'exports', compiled)(req, mod, mod.exports);
-  return mod.exports;
+  const loader = createTsxModuleLoader({ webRoot: path.resolve(here, '../../..'), stub });
+  return loader.load(path.join(here, 'OutboundDraftCard.tsx'));
 }
 
 const { OutboundDraftCard, OutboundDraftActions, OutboundDraftBody, OutboundIdentityBar, OutboundStyleSampleHint } = load();

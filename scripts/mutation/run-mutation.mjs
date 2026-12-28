@@ -8,17 +8,19 @@
  *   pnpm run test:mutation --update-baseline --allow-decrease   also accept lower scores
  *   pnpm run test:mutation --list                 print the mutants, run nothing
  *   pnpm run test:mutation --shard 2/4 --no-gate --out <dir>   one interleaved quarter (CI matrix)
- *   pnpm run test:mutation --merge <dir>          gate on every mutation-report.json under <dir>
+ *   pnpm run test:mutation --merge <dir>          gate on every mutation-report.json under <dir>;
+ *                                                 a missing or duplicate module / shard is an error
  *
  * Other flags: --concurrency <n> (default: CPU count), --operators a,b, --max-mutants <n> (even
  * sample per file, for quick local loops), --no-gate (always exit 0 after reporting), --out <dir>,
- * --classic (force one child process per mutant instead of warm Mutant Schemata workers).
+ * --classic (force one child process per mutant instead of warm Mutant Schemata workers),
+ * --expected-shards <n> (with --merge: exact number of module reports the CI matrix produces).
  *
  * Mutants are generated on the compiled dist JS and served in memory by mutant-loader.mjs, so
  * nothing on disk is ever modified. Needs a current build (`node scripts/build-workspace.mjs`).
  *
  * Exit codes: 0 pass, 1 gate failed, 2 could not run (stale/missing dist, clean test run failed,
- * target not loaded by its tests).
+ * target not loaded by its tests, incomplete shard set in --merge).
  */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -47,6 +49,7 @@ import {
   shardMutants,
   summarizeModule,
   updateBaseline,
+  validateMergedShards,
 } from './mutation-lib.mjs';
 import { buildSchemataBatches, coveringTestIndices } from './schemata-lib.mjs';
 
@@ -96,6 +99,7 @@ function parseArgs(argv) {
     else if (a === '--max-mutants') args.maxMutants = Number(value(i++));
     else if (a === '--shard') args.shard = parseShard(value(i++));
     else if (a === '--merge') args.merge = path.resolve(value(i++));
+    else if (a === '--expected-shards') args.expectedShards = Number(value(i++));
     else if (a === '--out') args.out = path.resolve(value(i++));
     else if (a === '--no-gate') args.gate = false;
     else if (a === '--update-baseline') args.update = true;
@@ -113,6 +117,10 @@ function parseArgs(argv) {
 
 function validateArgs(args) {
   if (!Number.isInteger(args.concurrency) || args.concurrency < 1) throw new Error('--concurrency must be a positive integer');
+  if (args.expectedShards !== undefined) {
+    if (!args.merge) throw new Error('--expected-shards only applies to --merge');
+    if (!Number.isInteger(args.expectedShards) || args.expectedShards < 1) throw new Error('--expected-shards must be a positive integer');
+  }
   const unknownOps = args.operators.filter((o) => !OPERATORS.includes(o));
   if (unknownOps.length) throw new Error(`unknown operators: ${unknownOps.join(', ')} (known: ${OPERATORS.join(', ')})`);
   const partial = args.shard?.count > 1 || args.maxMutants > 0 || args.operators.length !== OPERATORS.length;
@@ -952,12 +960,10 @@ async function collectModules(config, args) {
     const files = findReports(args.merge);
     if (!files.length) throw new FatalError(`no mutation-report.json under ${args.merge}`);
     const reports = files.map((f) => readJson(f));
-    const merged = mergeModuleReports(reports);
-    // A shard that crashed leaves its modules out; they then fail the gate as "no valid mutants".
-    for (const id of args.modules ?? Object.keys(config.modules)) {
-      if (!merged.some((m) => m.id === id)) merged.push(summarizeModule({ id, description: config.modules[id].description, results: [], durationMs: 0 }));
-    }
-    return { modules: merged, durationMs: Math.max(...reports.map((r) => r.durationMs ?? 0)) };
+    // Checked even with --no-gate: a score over part of the mutants means nothing.
+    const problems = validateMergedShards(reports, args.modules ?? Object.keys(config.modules), args.expectedShards);
+    if (problems.length) throw new FatalError(`incomplete shard set under ${args.merge}:\n  ${problems.join('\n  ')}`);
+    return { modules: mergeModuleReports(reports), durationMs: Math.max(...reports.map((r) => r.durationMs ?? 0)) };
   }
   const started = Date.now();
   const ids = args.modules ?? Object.keys(config.modules);

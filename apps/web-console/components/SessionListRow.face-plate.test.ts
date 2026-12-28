@@ -1,64 +1,30 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
-import * as JsxRuntime from 'react/jsx-runtime';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
 import sharp from 'sharp';
 import { BOT_FACE_PICKER_SHAPES, BOT_FACE_SWATCH } from '../lib/bot-face.ts';
 import type { BotInfo, SessionSummary } from '../lib/types.ts';
+import { createTsxModuleLoader } from '../test-utils/tsx-module-loader.ts';
 
-const localRequire = createRequire(import.meta.url);
-const cache = new Map<string, Record<string, unknown>>();
-
-function resolveLocal(id: string, from: URL): URL {
-  const exact = new URL(id, from);
-  if (existsSync(exact.pathname)) return exact;
-  if (existsSync(`${exact.pathname}.ts`)) return new URL(`${exact.href}.ts`);
-  if (existsSync(`${exact.pathname}.tsx`)) return new URL(`${exact.href}.tsx`);
-  throw new Error(`Cannot resolve ${id} from ${from.pathname}`);
-}
-
-function loadFile(file: URL): Record<string, unknown> {
-  const key = file.pathname;
-  const cached = cache.get(key);
-  if (cached) return cached;
-  const source = readFileSync(file, 'utf8');
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.CommonJS,
-      jsx: ts.JsxEmit.ReactJSX,
-      esModuleInterop: true
-    }
-  }).outputText;
-  const mod = { exports: {} as Record<string, unknown> };
-  const requireComponent = (id: string) => {
-    if (id.endsWith('.css')) return {};
-    if (id === 'react') return React;
-    if (id === 'react/jsx-runtime') return JsxRuntime;
-    if (id === '@/lib/i18n') return { useI18n: () => ({ t: (key: string) => key }) };
+const here = path.dirname(fileURLToPath(import.meta.url));
+const loader = createTsxModuleLoader({
+  webRoot: path.resolve(here, '..'),
+  i18n: { useI18n: () => ({ t: (key: string) => key }) },
+  stub(id) {
     if (id === '@/lib/api') return { api: async () => ({}) };
-    if (id === '@/lib/bot-face') return localRequire('../lib/bot-face.ts');
-    if (id === '@/lib/soft-bot-face') return localRequire('../lib/soft-bot-face.ts');
-    if (id === '@/lib/bloub-motion') return localRequire('../lib/bloub-motion.ts');
-    if (id === '@/lib/session-row') return localRequire('../lib/session-row.ts');
-    if (id === '@/lib/types') return localRequire('../lib/types.ts');
     if (id.endsWith('BotWorkState')) return { useBotWorkMood: () => 'idle' };
-    if (id.startsWith('.')) return loadFile(resolveLocal(id, file));
-    return localRequire(id);
-  };
-  new Function('require', 'module', 'exports', compiled)(requireComponent, mod, mod.exports);
-  cache.set(key, mod.exports);
-  return mod.exports;
-}
+    return undefined;
+  }
+});
 
-const { SessionListRow } = loadFile(new URL('./SessionListRow.tsx', import.meta.url)) as {
+const { SessionListRow } = loader.load(path.join(here, 'SessionListRow.tsx')) as {
   SessionListRow: React.ComponentType<Record<string, unknown>>;
 };
-const { BotFaceCatalog } = loadFile(new URL('./BotFaceCatalog.tsx', import.meta.url)) as {
+const { BotFaceCatalog } = loader.load(path.join(here, 'BotFaceCatalog.tsx')) as {
   BotFaceCatalog: React.ComponentType<{ bots: readonly BotInfo[]; children?: React.ReactNode }>;
 };
 
@@ -301,7 +267,7 @@ test('云朵六边形水滴保持原比例，Super Bot 用上一版豆形 [AC:bo
   assert.match(superSvg, /M18 28c-8 2-10 14-4 18/);
   assert.equal(superSvg.includes('M34 7C50 8'), false);
   assert.match(superSvg, /#1AAE9F/i);
-  const { BotFace } = loadFile(new URL('./BotFace.tsx', import.meta.url)) as {
+  const { BotFace } = loader.load(path.join(here, 'BotFace.tsx')) as {
     BotFace: React.ComponentType<{ name?: string; shape?: string; color?: string }>;
   };
   const pickerBean = renderToStaticMarkup(React.createElement(BotFace, { name: '', shape: 'bean', color: 'teal' }));

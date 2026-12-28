@@ -1,36 +1,23 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
 import { translate } from '../../../lib/i18n/t.ts';
 import type { Messages } from '../../../lib/i18n/messages/types.ts';
 import { en } from '../../../lib/i18n/messages/en/index.ts';
 import { zh } from '../../../lib/i18n/messages/zh/index.ts';
+import { createTsxModuleLoader } from '../../../test-utils/tsx-module-loader.ts';
 
-const localRequire = createRequire(import.meta.url);
+const here = path.dirname(fileURLToPath(import.meta.url));
 
 function loadTsxModule<T extends Record<string, unknown>>(
   relativePath: string,
   messages: Messages
 ): T {
-  const source = readFileSync(new URL(relativePath, import.meta.url), 'utf8');
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.CommonJS,
-      jsx: ts.JsxEmit.ReactJSX,
-      esModuleInterop: true
-    },
-    fileName: relativePath
-  }).outputText;
-
-  const mod: { exports: Record<string, unknown> } = { exports: {} };
-  const fakeRequire = (specifier: string) => {
+  const stub = (specifier: string) => {
     if (specifier === 'react') return React;
-    if (specifier === 'react/jsx-runtime') return localRequire('react/jsx-runtime');
     if (specifier === '@/lib/i18n') {
       return {
         useI18n: () => ({
@@ -41,11 +28,11 @@ function loadTsxModule<T extends Record<string, unknown>>(
     if (specifier.endsWith('.module.css')) {
       return new Proxy({}, { get: (_target, prop) => String(prop) });
     }
-    return localRequire(specifier);
+    return undefined;
   };
 
-  new Function('require', 'module', 'exports', compiled)(fakeRequire, mod, mod.exports);
-  return mod.exports as T;
+  const loader = createTsxModuleLoader({ webRoot: path.resolve(here, '../../..'), stub });
+  return loader.load(path.resolve(here, relativePath)) as T;
 }
 
 interface MemoryControlsExports extends Record<string, unknown> {

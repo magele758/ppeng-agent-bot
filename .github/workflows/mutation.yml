@@ -55,13 +55,38 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mutation-${{ matrix.name }}
+          # Not mutation-*: a re-run gate would also download the merged mutation-report of attempt 1.
+          name: mutation-shard-${{ matrix.name }}
           path: coverage/mutation/${{ matrix.name }}
-          if-no-files-found: ignore
+          if-no-files-found: error
+          retention-days: 7
+  schemata:
+    name: Mutation schemata equivalence
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: node scripts/build-workspace.mjs
+      - run: mkdir -p coverage/mutation-schemata
+      - name: Run schemata equivalence tests
+        run: node --experimental-strip-types --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=coverage/mutation-schemata/mutation-schemata.xml scripts/test/mutation-schemata.test.mjs
+      - name: Preserve acceptance-results-mutation-schemata
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: acceptance-results-mutation-schemata
+          path: coverage/mutation-schemata/
+          if-no-files-found: error
           retention-days: 7
   gate:
     name: Mutation gate
-    needs: mutate
+    needs: [mutate, schemata]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -75,14 +100,18 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - uses: actions/download-artifact@v4
         with:
-          pattern: mutation-*
+          pattern: mutation-shard-*
           path: coverage/mutation-shards
       - name: Require successful shards
         env:
           SHARDS: ${{ needs.mutate.result }}
         run: test "$SHARDS" = success
+      - name: Require successful schemata equivalence
+        env:
+          SCHEMATA: ${{ needs.schemata.result }}
+        run: test "$SCHEMATA" = success
       - name: Merge shard reports and check the baseline
-        run: node scripts/mutation/run-mutation.mjs --merge coverage/mutation-shards --out coverage/mutation
+        run: node scripts/mutation/run-mutation.mjs --merge coverage/mutation-shards --expected-shards 11 --out coverage/mutation
       - name: Upload mutation report
         if: always()
         uses: actions/upload-artifact@v4

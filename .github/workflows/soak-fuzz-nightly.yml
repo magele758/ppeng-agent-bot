@@ -21,7 +21,7 @@ jobs:
       - name: Session leak soak
         run: node --expose-gc scripts/bot-release/session-leak-soak.mjs --sessions 200 --warmup 20 --sample-every 20 --out "$RUNNER_TEMP/session-leak-soak"
       - name: Parser fuzz
-        run: node --experimental-strip-types scripts/ci/run-parser-fuzz.mjs --duration-ms 60000 --seed 20261218 --repro "$RUNNER_TEMP/parser-fuzz-repro.json"
+        run: node --experimental-strip-types scripts/ci/run-parser-fuzz.mjs --duration-ms 60000 --seed ${{ github.run_id }} --repro "$RUNNER_TEMP/parser-fuzz-repro.json"
       - name: Upload repro
         if: failure()
         uses: actions/upload-artifact@v4

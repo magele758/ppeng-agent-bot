@@ -1,39 +1,33 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
 import { zh } from '../lib/i18n/messages/zh/index.ts';
+import { createTsxModuleLoader } from '../test-utils/tsx-module-loader.ts';
 
-const localRequire = createRequire(import.meta.url);
-
-function loadModule() {
-  const compiled = ts.transpileModule(readFileSync(new URL('./BotDetailSkillPreloadControl.tsx', import.meta.url), 'utf8'), {
-    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
-  }).outputText;
-  const mod = { exports: {} as {
-    SKILL_PRELOAD_MAX: number;
-    normalizeSkillPolicy: (raw: unknown) => { mode: 'all' | 'selected'; ids: string[]; preloadIds: string[] };
-    withSkillEnabled: (policy: { mode: 'all' | 'selected'; ids: string[]; preloadIds: string[] }, skillId: string, enabled: boolean) => { mode: 'all' | 'selected'; ids: string[]; preloadIds: string[] };
-    withSkillPreload: (policy: { mode: 'all' | 'selected'; ids: string[]; preloadIds: string[] }, skillId: string, enabled: boolean) => { mode: 'all' | 'selected'; ids: string[]; preloadIds: string[] } | 'limit';
-    saveResultMessage: (next: { ignoredPreloadIds?: string[] }, submitted: readonly string[], t: (key: string, vars?: Record<string, string | number>) => string) => string;
-    BotDetailSkillPreloadControl: React.ComponentType<Record<string, unknown>>;
-  } };
-  const requireComponent = (id: string) => {
-    if (id === '@/lib/i18n') return { useI18n: () => ({ t: (key: string, vars?: Record<string, string | number>) => {
-      const text = key.split('.').reduce<unknown>((node, part) => (node && typeof node === 'object' ? (node as Record<string, unknown>)[part] : undefined), zh);
-      return typeof text === 'string' ? text.replace(/\{([A-Za-z0-9_]+)\}/g, (matched, name: string) => vars && name in vars ? String(vars[name]) : matched) : key;
-    } }) };
+const here = path.dirname(fileURLToPath(import.meta.url));
+const loader = createTsxModuleLoader({
+  webRoot: path.resolve(here, '..'),
+  i18n: { useI18n: () => ({ t: (key: string, vars?: Record<string, string | number>) => {
+    const text = key.split('.').reduce<unknown>((node, part) => (node && typeof node === 'object' ? (node as Record<string, unknown>)[part] : undefined), zh);
+    return typeof text === 'string' ? text.replace(/\{([A-Za-z0-9_]+)\}/g, (matched, name: string) => vars && name in vars ? String(vars[name]) : matched) : key;
+  } }) },
+  stub(id) {
     if (id.endsWith('.module.css')) return new Proxy({}, { get: (_t, key) => (key === '__esModule' ? false : String(key)) });
-    return localRequire(id);
-  };
-  new Function('require', 'module', 'exports', compiled)(requireComponent, mod, mod.exports);
-  return mod.exports;
-}
+  }
+});
 
-const api = loadModule();
+const api = loader.load(path.join(here, 'BotDetailSkillPreloadControl.tsx')) as {
+  SKILL_PRELOAD_MAX: number;
+  normalizeSkillPolicy: (raw: unknown) => { mode: 'all' | 'selected'; ids: string[]; preloadIds: string[] };
+  withSkillEnabled: (policy: { mode: 'all' | 'selected'; ids: string[]; preloadIds: string[] }, skillId: string, enabled: boolean) => { mode: 'all' | 'selected'; ids: string[]; preloadIds: string[] };
+  withSkillPreload: (policy: { mode: 'all' | 'selected'; ids: string[]; preloadIds: string[] }, skillId: string, enabled: boolean) => { mode: 'all' | 'selected'; ids: string[]; preloadIds: string[] } | 'limit';
+  saveResultMessage: (next: { ignoredPreloadIds?: string[] }, submitted: readonly string[], t: (key: string, vars?: Record<string, string | number>) => string) => string;
+  BotDetailSkillPreloadControl: React.ComponentType<Record<string, unknown>>;
+};
 
 test('default load keeps the skill selected and drops when access is removed [AC:bot-default-skills#AC-5]', () => {
   const saved = api.normalizeSkillPolicy({ mode: 'selected', ids: ['planning'], preloadIds: [] });

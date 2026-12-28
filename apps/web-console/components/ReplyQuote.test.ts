@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
 import { zh } from '../lib/i18n/messages/zh/index.ts';
+import { createTsxModuleLoader } from '../test-utils/tsx-module-loader.ts';
 import {
   emptyReplyQuoteMemory,
   quoteFromReply,
@@ -18,7 +19,7 @@ import {
   type ReplyTo
 } from '../lib/reply-quote.ts';
 
-const localRequire = createRequire(import.meta.url);
+const here = path.dirname(fileURLToPath(import.meta.url));
 const copy: Record<string, string> = {};
 function walk(value: unknown, prefix: string) {
   if (!value || typeof value !== 'object') return;
@@ -36,33 +37,12 @@ function translate(key: string, vars?: Record<string, string>): string {
   return text;
 }
 
-function loadQuoteUi(file = './ReplyQuote.tsx') {
-  const source = readFileSync(new URL(file, import.meta.url), 'utf8');
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.CommonJS,
-      jsx: ts.JsxEmit.ReactJSX,
-      esModuleInterop: true
-    }
-  }).outputText;
-  const mod = { exports: {} as Record<string, React.ComponentType<Record<string, unknown>>> };
-  const requireComponent = (id: string) => {
-    if (id.endsWith('.css')) return {};
-    if (id === 'react') return React;
-    if (id === './WorkspaceIcon') return loadQuoteUi('./WorkspaceIcon.tsx');
-    if (id === '@/lib/i18n') return { useI18n: () => ({ t: translate }) };
-    if (id === '@/lib/reply-quote') return localRequire('../lib/reply-quote.ts');
-    if (id === './WorkspaceIcon' || id.endsWith('/WorkspaceIcon')) {
-      return { WorkspaceIcon: () => React.createElement('span', { 'aria-hidden': 'true' }) };
-    }
-    return localRequire(id);
-  };
-  new Function('require', 'module', 'exports', compiled)(requireComponent, mod, mod.exports);
-  return mod.exports;
-}
+const loader = createTsxModuleLoader({
+  webRoot: path.resolve(here, '..'),
+  i18n: { useI18n: () => ({ t: translate }) }
+});
 
-const ui = loadQuoteUi();
+const ui = loader.load(path.join(here, 'ReplyQuote.tsx')) as Record<string, React.ComponentType<Record<string, unknown>>>;
 
 function render(component: React.ComponentType<Record<string, unknown>>, props: Record<string, unknown>): string {
   return renderToStaticMarkup(React.createElement(component, props));

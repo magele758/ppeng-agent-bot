@@ -11,26 +11,34 @@ export const FORMAL_REGRESSION_TESTS=[
   'packages/core/test/goal-state-machine.test.js',
   'packages/core/test/session-surface.test.js'
 ];
+export const MUTATION_LANE_TESTS=[
+  'scripts/test/mutation-schemata.test.mjs'
+];
+export const SMOKE_LANE_TESTS=[
+  'scripts/test/pnpm-dev-start.test.mjs'
+];
+function importsFormal(file,source){
+  if(!source.includes('/formal/'))return false;
+  let found=false;
+  const parsed=ts.createSourceFile(file,source,ts.ScriptTarget.Latest,true);
+  function visit(node){
+    const spec=ts.isImportDeclaration(node)?node.moduleSpecifier:
+      ts.isCallExpression(node)&&node.expression.kind===ts.SyntaxKind.ImportKeyword?node.arguments[0]:undefined;
+    if(spec&&ts.isStringLiteral(spec)&&spec.text.includes('/formal/'))found=true;
+    ts.forEachChild(node,visit);
+  }
+  visit(parsed);
+  return found;
+}
 export function partitionTests(files,read=f=>readFileSync(resolve(ROOT,f),'utf8')){
   if(new Set(files).size!==files.length)throw new Error('Duplicate test ownership');
-  const plan={unit:[],formal:[]};
+  const plan={unit:[],formal:[],mutation:[],smoke:[]};
   for(const file of [...files].sort()){
+    if(MUTATION_LANE_TESTS.includes(file)){plan.mutation.push(file);continue;}
+    if(SMOKE_LANE_TESTS.includes(file)){plan.smoke.push(file);continue;}
     // Imports, not arbitrary mentions in workflow-policy test strings. New direct
     // verifier clients are moved automatically, rather than falling off an allowlist.
-    let formal=FORMAL_REGRESSION_TESTS.includes(file);
-    if(!formal){
-      const source=read(file);
-      if(source.includes('/formal/')){
-        const parsed=ts.createSourceFile(file,source,ts.ScriptTarget.Latest,true);
-        function visit(node){
-          const spec=ts.isImportDeclaration(node)?node.moduleSpecifier:
-            ts.isCallExpression(node)&&node.expression.kind===ts.SyntaxKind.ImportKeyword?node.arguments[0]:undefined;
-          if(spec&&ts.isStringLiteral(spec)&&spec.text.includes('/formal/'))formal=true;
-          ts.forEachChild(node,visit);
-        }
-        visit(parsed);
-      }
-    }
+    const formal=FORMAL_REGRESSION_TESTS.includes(file)||importsFormal(file,read(file));
     plan[formal?'formal':'unit'].push(file);
   }
   return plan;
@@ -47,6 +55,9 @@ export function discoverSdkTests(root){
   }
   return [...files].sort();
 }
+function requireLaneScope(lane,expected,actual){
+  for(const file of expected)if(!actual.includes(file))throw new Error(`Missing ${lane} scope: ${file}`);
+}
 export function discoverTests({root=ROOT,command}={}){
   const script=command??JSON.parse(readFileSync(resolve(root,'package.json'),'utf8')).scripts['test:unit'];
   const {flags,patterns}=splitNodeTestCommand(script);
@@ -59,6 +70,8 @@ export function discoverTests({root=ROOT,command}={}){
     files.push(...matches);
   }
   const plan=partitionTests(files,f=>readFileSync(resolve(root,f),'utf8'));
-  for(const file of FORMAL_REGRESSION_TESTS)if(!plan.formal.includes(file))throw new Error(`Missing formal scope: ${file}`);
+  requireLaneScope('formal',FORMAL_REGRESSION_TESTS,plan.formal);
+  requireLaneScope('mutation',MUTATION_LANE_TESTS,plan.mutation);
+  requireLaneScope('smoke',SMOKE_LANE_TESTS,plan.smoke);
   return {...plan,flags:laneResolverFlags(flags),sdk:discoverSdkTests(root)};
 }
