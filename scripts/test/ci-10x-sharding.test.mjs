@@ -12,7 +12,7 @@ import {
   shardFilesLpt,
   shardLaneFiles
 } from '../ci/lpt-shard.mjs';
-import { runNode, coreUnitFiles } from '../ci/core-unit.mjs';
+import { runNode, coreUnitFiles, selectCoreUnitFiles } from '../ci/core-unit.mjs';
 import { discoverTests } from '../ci/test-partition.mjs';
 
 const library = () => import('../ci/validation-artifacts.mjs');
@@ -210,9 +210,36 @@ test('core-unit scope is longest-first and still excludes formal tests [AC:ci-ga
   const files = coreUnitFiles();
   assert.deepEqual(files, orderLongestFirst(files));
   assert.ok(files.includes('packages/core/test/model-fallback.test.js'));
+  assert.ok(files.includes('apps/daemon/test/composer-hint.test.ts'));
+  assert.ok(files.includes('packages/capability-gateway/test/gateway-security.test.js'));
+  assert.ok(files.includes('apps/desktop/src/launch-utils.test.ts'));
+  assert.ok(files.includes('packages/agent-erp/test/tools.test.js'));
+  assert.equal(files.some((file) => file.startsWith('scripts/')), false);
   assert.equal(files[0], 'packages/core/test/routine-strict-precheck.test.js');
-  const plan = { unit: ['packages/core/test/a.test.js', 'scripts/test/x.test.mjs', 'packages/core/test/model-fallback.test.js'], formal: [] };
-  assert.deepEqual(coreUnitFiles(plan), ['packages/core/test/model-fallback.test.js', 'packages/core/test/a.test.js']);
+  const parts = [1, 2].map((index) => selectCoreUnitFiles(files, { index, count: 2 }));
+  assert.deepEqual(parts.flat().sort(), files.slice().sort());
+  assert.ok(parts.every((part) => part.some((file) => file.startsWith('packages/core/test/'))));
+  const plan = {
+    unit: [
+      'packages/core/test/a.test.js',
+      'scripts/test/x.test.mjs',
+      'packages/core/test/model-fallback.test.js',
+      'apps/daemon/test/a.test.ts',
+      'packages/capability-gateway/test/a.test.js',
+      'apps/desktop/src/a.test.ts',
+      'packages/agent-sre/test/tools.test.js',
+      'packages/agent-loop/src/kernel.test.ts'
+    ],
+    formal: []
+  };
+  assert.deepEqual(coreUnitFiles(plan), [
+    'packages/core/test/model-fallback.test.js',
+    'apps/daemon/test/a.test.ts',
+    'apps/desktop/src/a.test.ts',
+    'packages/agent-sre/test/tools.test.js',
+    'packages/capability-gateway/test/a.test.js',
+    'packages/core/test/a.test.js'
+  ]);
 });
 
 test('core-unit runner executes both suites in parallel and reports any failure [AC:ci-gate-10x-speedup#AC-6]', async () => {
