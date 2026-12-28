@@ -43,9 +43,9 @@ interface AgentSandbox {
 ### 安全措施
 
 1. **CWD 隔离**：每个 session workspace 有独立根目录——agent 只能在自己的 workspace 内操作
-2. **超时强杀**：`RAW_AGENT_BASH_TIMEOUT_MS`（默认 120s）→ SIGTERM → 500ms → SIGKILL
+2. **超时强杀**：`RAW_AGENT_BASH_TIMEOUT_MS`（默认 120s）→ 进程树 SIGTERM → 2000ms → SIGKILL；结果仍用 `SandboxExecResult.code` / `signal`，没有 `timedOut` 字段
 3. **Env 清洗**：自动移除 `*_KEY` / `*_SECRET` / `*_TOKEN` / `*_PASSWORD` 等模式的环境变量
-4. **输出截断**：stdout/stderr 经 `truncateToolContent` 上限处理（防 OOM）
+4. **输出截断**：sandbox 收集 stdout/stderr 时不截断；截断发生在后续工具结果准备路径，由 `truncateToolContent` 处理未归档内容（防 OOM）
 
 ### Env 清洗的设计
 
@@ -65,15 +65,7 @@ const SENSITIVE_PATTERNS = [
 
 即使做了 env 清洗，工具输出仍可能包含密钥（比如 `cat config.json` 输出了 API key）。
 
-`redactToolContent(content)` 在截断之后、落库之前执行：
-
-| 模式 | 匹配 | 替换为 |
-|------|------|--------|
-| AWS Key | `AKIA[A-Z0-9]{16}` | `[REDACTED:aws_key]` |
-| GitHub Token | `ghp_[a-zA-Z0-9]{36}` | `[REDACTED:github_token]` |
-| Private Key | `-----BEGIN.*PRIVATE KEY-----` | `[REDACTED:private_key]` |
-| Bearer Token | `Bearer [a-zA-Z0-9._-]{20,}` | `[REDACTED:bearer]` |
-| 通用密钥 | 高熵字符串在 key/secret/token 上下文中 | `[REDACTED:generic]` |
+`redactToolContent(content)` 在截断与落库之前执行。它匹配已收集的实际敏感环境变量**值**（最短 6 字符），不是 AKIA / ghp / Bearer 一类固定正则表。值长度 ≥ 8 时还会匹配 URL / JSON / Base64 变体。命中后替换为 `[REDACTED:<ENV_NAME>]`。`buildRedactionEnv` 会把 `process.env` 与 SecretVault、ALS overrides 合并后再收集。
 
 **设计约束**：脱敏不阻断工具执行——只影响写入 session 和送给模型的内容。agent 的运行不受影响，但 LLM 看不到实际密钥。
 
@@ -86,11 +78,12 @@ bash tool.execute
   └─ sandbox.exec(command, { cwd, timeout })
        ├─ env 清洗 (native+)
        ├─ spawn child_process
-       ├─ 超时 → ExecResult.timedOut = true
-       └─ stdout + stderr 合并
+       ├─ 超时 → 终止进程树；结果仍用 code / signal（无 timedOut）
+       └─ 收集 stdout + stderr（sandbox 本身不截断）
 
-→ truncateToolContent (防单条输出 120k 字符)
-→ redactToolContent (密钥替换)
+→ redactToolContent (密钥替换，先于归档与截断)
+→ archiveToolResult (maybeArchiveToolResult；若改写内容则跳过截断)
+→ truncateToolContent (仅当 archive 未改写内容；防单条输出 120k 字符)
 → persist to session_messages (脱敏后的版本)
 → 送给模型 (模型看到的是安全版本)
 ```
