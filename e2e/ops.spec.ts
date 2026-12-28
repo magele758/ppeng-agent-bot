@@ -242,3 +242,90 @@ test.describe('Ops console', () => {
     await expect(page.locator('a[href="/evolution"]')).toHaveCount(0);
   });
 });
+
+test.describe('Magpie cache health', () => {
+  test('health shows measured cache ratios, incident and last valid observation through missing data [AC:magpie-cache-monitor#AC-3]', async ({page}) => {
+    const checkedAt = '2026-11-19T10:30:00Z', lastValidAt = '2026-11-19T08:00:00Z';
+    const window = {from:'2026-11-19T07:00:00Z',to:lastValidAt,requests:10,input:1000,cached:340,hitRequests:7,ratio:.34,requestHitRatio:.7};
+    let payload: object | null = {
+      version:1, checkedAt, lastValidAt, sourceStatus:'incomplete',
+      models:[{provider:'codex',model:'test-model',status:'insufficient',incidentOpen:true,lastValidAt,window,
+        reference:{...window,requests:30,cached:720,ratio:.72}}]
+    };
+    await page.route('**/api/ops/magpie-cache', route => route.fulfill({json:{summary:payload}}));
+    await page.goto('/#/ops/health');
+    const card = page.getByTestId('magpie-cache-health');
+    await expect(card).toContainText('test-model');
+    for (const text of ['codex','34%','70%','72%','10','30','持续退化','观测不足']) await expect(card).toContainText(text);
+    await expect(card.locator('time').first()).toHaveAttribute('datetime',checkedAt);
+    await expect(card.locator('time').nth(1)).toHaveAttribute('datetime',lastValidAt);
+    payload = null;
+    await page.reload();
+    await expect(card).toContainText('还没有监控结果');
+    await page.route('**/api/ops/magpie-cache', route => route.fulfill({status:403, json:{error:'forbidden'}}));
+    await page.reload();
+    await expect(page.getByTestId('ops-health')).toBeVisible();
+    await expect(card).toHaveCount(0);
+  });
+
+  test('stale checks are labeled and a seed reference never appears as a current measurement [AC:magpie-cache-monitor#AC-3]', async ({ page }) => {
+    await page.clock.setFixedTime(new Date('2026-11-19T12:00:00Z'));
+    const checkedAt = '2026-11-19T10:00:00Z';
+    const reference = {from:'2026-11-19T08:00:00Z',to:checkedAt,requests:8,input:40000,cached:24500,hitRequests:8,
+      ratio:24500/40000,requestHitRatio:1};
+    await page.route('**/api/ops/magpie-cache', route => route.fulfill({json:{summary:{
+      version:1,checkedAt,lastValidAt:checkedAt,sourceStatus:'ok',
+      models:[{provider:'codex',model:'seeded',status:'insufficient',incidentOpen:false,lastValidAt:checkedAt,window:null,reference}]
+    }}}));
+    await page.goto('/#/ops/health');
+    const card = page.getByTestId('magpie-cache-health');
+    await expect(card).toContainText('监控更新已延迟');
+    await expect(card.getByRole('row', {name:/上次检查时段/})).toContainText('暂无数据');
+    const baseline = card.getByRole('row', {name:/参照/});
+    await expect(baseline).toContainText('61.25%');
+    await expect(baseline).toContainText('8 / 8');
+  });
+});
+
+test('browser exceptions are reported and a render failure offers recovery [AC:lab-poll-crash-diagnostics#AC-3] [AC:lab-poll-crash-diagnostics#AC-4]', async ({ page }) => {
+  const logs: Record<string, unknown>[] = [];
+  const bot = { id: 'diagnostics-bot', name: 'Diagnostics Bot', agentId: 'general', canonicalSessionId: 'diagnostics-session', hidden: false };
+  const session = { id: bot.canonicalSessionId, title: bot.name, status: 'idle', mode: 'chat', agentId: 'general', metadata: { botId: bot.id, canonicalBotChat: true } };
+  await page.addInitScript(() => localStorage.setItem('lab.selectedBot', 'diagnostics-bot'));
+  await page.route('**/api/user/preferences', (r) => r.fulfill({ json: { scope: 'diagnostic-test', values: { 'lab.locale': 'zh' } } }));
+  await page.route('**/api/bots', (r) => r.fulfill({ json: { bots: [bot] } }));
+  await page.route((url) => url.pathname === '/api/sessions', (r) => r.fulfill({ json: { sessions: [session] } }));
+  await page.route('**/api/bot-work/default', (r) => r.fulfill({ json: { bot } }));
+  await page.route('**/api/bots/diagnostics-bot', (r) => r.fulfill({ json: { bot } }));
+  await page.route('**/api/bots/diagnostics-bot/open', (r) => r.fulfill({ json: { bot, session } }));
+  await page.route((url) => url.pathname === '/api/sessions/diagnostics-session', (r) => r.fulfill({ json: { session, messages: [], hasMore: false } }));
+  await page.route('**/api/client-errors', async (route) => {
+    logs.push(route.request().postDataJSON());
+    await route.fulfill({ status: 202, json: { ok: true } });
+  });
+
+  // Reports carry the open session, so wait until the page has selected and read it.
+  const list = page.waitForRequest((r) => new URL(r.url()).searchParams.get('view') === 'summary');
+  const opened = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/sessions/diagnostics-session');
+  await page.goto('/#/bot');
+  await Promise.all([list, opened]);
+  await expect(page.locator('#playTitle')).toHaveText(bot.name);
+  await page.evaluate(() => {
+    setTimeout(() => { throw new Error('diagnostic-runtime-probe'); }, 0);
+    void Promise.reject(new Error('diagnostic-promise-probe'));
+  });
+  await expect.poll(() => logs.some((x) => x.kind === 'error' && String(x.message).includes('diagnostic-runtime-probe'))).toBe(true);
+  await expect.poll(() => logs.some((x) => x.kind === 'unhandledrejection')).toBe(true);
+  expect(logs[0].sessionId).toBe(session.id);
+  expect(logs[0].buildId).toBeTruthy();
+  expect(logs[0].buildId).toBe(await page.locator('html').getAttribute('data-build-id'));
+  expect(logs[0].stack).toBeTruthy();
+
+  // An invalid React child in a real list response exercises the mounted boundary.
+  // Returning to the tab reads the lists at once instead of on the next timer tick.
+  await page.route('**/api/bots', (r) => r.fulfill({ json: { bots: [{ id: 'invalid-probe', name: { invalid: 'react child' }, canonicalSessionId: 's', hidden: false }] } }));
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(page.getByRole('alert').filter({ hasText: '页面遇到异常' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '重新加载', exact: true })).toBeVisible();
+  await expect.poll(() => logs.some((x) => x.kind === 'react' && !!x.componentStack)).toBe(true);
+});

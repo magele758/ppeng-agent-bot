@@ -95,6 +95,8 @@ test.describe('Bots page', () => {
     await expect(submit).toBeEnabled();
     await submit.click();
 
+    // The new chat opens last; leaving before it does would be undone by that navigation.
+    await expect(page).toHaveURL(/#\/bot$/);
     await expect(page.locator('#playTitle')).toContainText(name);
     await openBotsPage(page);
     const card = page.getByRole('listitem').filter({ hasText: name });
@@ -128,7 +130,8 @@ test.describe('Bots page', () => {
     await expect(page.getByTestId(`bot-card-${alpha.id}`)).toBeVisible();
     await expect(page.getByTestId(`bot-card-${beta.id}`)).toBeVisible();
     await expect(page.getByTestId(`bot-card-${other.id}`)).toHaveCount(0);
-    await expect(page.getByTestId(`bot-card-${alpha.id}`)).toContainText(`Agent：${alpha.id}`);
+    // A Bot's own agent carries the Bot's name.
+    await expect(page.getByTestId(`bot-card-${alpha.id}`).locator('.ag-card__agent')).toHaveText(alpha.name);
 
     await search.fill(`${token}-beta`);
     await expect(page.getByTestId(`bot-card-${alpha.id}`)).toHaveCount(0);
@@ -153,7 +156,9 @@ test.describe('Bots page', () => {
     await openBotsPage(page);
     await page.getByTestId(`bot-card-${bot.id}`).click();
     const detail = page.getByTestId('bot-detail');
-    await detail.getByRole('tab', { name: '基本设置', exact: true }).click();
+    await expect(detail.getByRole('tab', { name: '概览', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expect(detail.getByRole('button', { name: '新增定时任务' })).toBeVisible();
+    await detail.locator('summary').filter({ hasText: '模型与运行配置' }).click();
     const permission = detail.getByLabel('Bot 权限档');
     await expect(permission).toBeEnabled();
     await expect(permission).toHaveValue('auto');
@@ -161,21 +166,19 @@ test.describe('Bots page', () => {
 
     await expect(detail.getByLabel('允许使用的工具')).not.toBeVisible();
     await detail.getByRole('tab', { name: '能力与权限', exact: true }).click();
+    await detail.getByTestId('bot-tools-settings').locator('summary').first().click();
     await expect(detail.getByLabel('允许使用的工具')).toBeVisible();
 
-    await detail.getByRole('tab', { name: '基本设置', exact: true }).click();
+    await detail.getByRole('tab', { name: '概览', exact: true }).click();
     await permission.selectOption('ask');
     await expect.poll(async () => (await sessionMeta()).permissionMode).toBe('ask');
     await detail.getByLabel('Bot 单次执行步数上限').selectOption('48');
     await expect.poll(async () => (await sessionMeta()).maxTurns).toBe(48);
 
-    await detail.getByRole('tab', { name: '自动化', exact: true }).click();
-    await expect(detail.getByRole('button', { name: '添加定时任务' })).toBeVisible();
-
     await page.reload();
     await page.getByTestId(`bot-card-${bot.id}`).click();
     const again = page.getByTestId('bot-detail');
-    await again.getByRole('tab', { name: '基本设置', exact: true }).click();
+    await again.locator('summary').filter({ hasText: '模型与运行配置' }).click();
     await expect(again.getByLabel('Bot 权限档')).toHaveValue('ask');
     await expect(again.getByLabel('Bot 单次执行步数上限')).toHaveValue('48');
   });
@@ -189,6 +192,22 @@ test.describe('Bots page', () => {
     await expect(page).toHaveURL(/#\/bot$/);
     await expect(page.locator('#nav-bot')).toHaveAttribute('aria-current', 'page');
     await expect(page.getByPlaceholder(`发消息给 ${bot.name}…`)).toBeVisible();
+  });
+
+  test('管理卡片约束长内容 [AC:agents-clean-layout#AC-1]', async ({ page }) => {
+    const bot = { id: 'layout-bot', name: 'Layout Bot', agentId: 'bot_' + 'a'.repeat(100), description: '长描述 '.repeat(100), canonicalSessionId: 'layout-session' };
+    await page.route('**/api/bots', (route) => route.fulfill({ json: { bots: [bot] } }));
+    await page.route('**/api/bot-work/default', (route) => route.fulfill({ json: { bot } }));
+    await openBotsPage(page);
+    const card = page.getByTestId('bot-card-layout-bot');
+    for (const width of [907, 360]) {
+      await page.setViewportSize({ width, height: 804 });
+      await expect(card).toBeVisible();
+      await expect(card.locator('.ag-card__agent')).toHaveCSS('text-overflow', 'ellipsis');
+      // Resizing can animate the rail, so let the layout settle before measuring.
+      await expect.poll(() => card.evaluate((el) => el.scrollWidth <= el.clientWidth), { message: `card at ${width}px` }).toBe(true);
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), { message: `page at ${width}px` }).toBe(true);
+    }
   });
 });
 
