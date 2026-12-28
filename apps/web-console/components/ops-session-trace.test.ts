@@ -1,71 +1,33 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
-import { translate } from '../lib/i18n/t.ts';
-import { zh } from '../lib/i18n/messages/zh/index.ts';
+import { createTsxModuleLoader } from '../test-utils/tsx-module-loader.ts';
+import { groupTraceEvents } from '../lib/trace-groups.ts';
 import type { SessionSummary } from '../lib/types.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const webRoot = path.resolve(here, '..');
-
-function t(key: string, vars?: Record<string, string | number>): string {
-  return translate(zh, key, vars);
-}
-
-const jsx = {
-  target: ts.ScriptTarget.ES2022,
-  module: ts.ModuleKind.CommonJS,
-  jsx: ts.JsxEmit.ReactJSX,
-  esModuleInterop: true
-} as const;
-
-function loadTsx(filename: string): Record<string, unknown> {
-  const compiled = ts.transpileModule(readFileSync(filename, 'utf8'), { compilerOptions: jsx }).outputText;
-  const mod = { exports: {} as Record<string, unknown> };
-  const req = (id: string) => resolveImport(filename, id);
-  new Function('require', 'module', 'exports', compiled)(req, mod, mod.exports);
-  return mod.exports;
-}
-
-function resolveImport(fromFile: string, id: string): unknown {
-  if (id === 'react') return React;
-  if (id === 'react/jsx-runtime' || id === 'react/jsx-dev-runtime') return createRequire(fromFile)(id);
-  if (id.endsWith('.css')) return {};
-  if (id === '@/lib/i18n') return { useI18n: () => ({ t, locale: 'zh' }) };
-  if (id === './ui') {
-    return {
-      EmptyState: (props: { title?: string; description?: string; action?: React.ReactNode }) =>
-        React.createElement('div', null, props.title, props.description, props.action)
-    };
+const loader = createTsxModuleLoader({
+  webRoot: path.resolve(here, '..'),
+  stub(id: string) {
+    if (id === './ui') {
+      return {
+        EmptyState: (props: { title?: string; description?: string; action?: React.ReactNode }) =>
+          React.createElement('div', null, props.title, props.description, props.action)
+      };
+    }
+    if (id === './TrajectoryPanel') return { TrajectoryPanel: () => null };
+    return undefined;
   }
-  if (id === './TrajectoryPanel') return { TrajectoryPanel: () => null };
-  if (id.startsWith('@/')) {
-    const base = path.join(webRoot, id.slice(2));
-    const file = existsSync(`${base}.ts`) ? `${base}.ts` : existsSync(`${base}.tsx`) ? `${base}.tsx` : base;
-    if (file.endsWith('.tsx')) return loadTsx(file);
-    return createRequire(fromFile)(file);
-  }
-  const resolved = path.resolve(path.dirname(fromFile), id);
-  const tsxFile = existsSync(`${resolved}.tsx`) ? `${resolved}.tsx` : resolved.endsWith('.tsx') ? resolved : '';
-  if (tsxFile) return loadTsx(tsxFile);
-  const tsFile = existsSync(`${resolved}.ts`) ? `${resolved}.ts` : resolved;
-  return createRequire(fromFile)(tsFile);
-}
+});
 
-const { OpsPanel } = loadTsx(path.join(here, 'OpsPanel.tsx')) as {
+const { OpsPanel } = loader.load(path.join(here, 'OpsPanel.tsx')) as {
   OpsPanel: React.ComponentType<Record<string, unknown>>;
 };
-const { TraceTurnList } = loadTsx(path.join(here, 'TraceTurnList.tsx')) as {
+const { TraceTurnList } = loader.load(path.join(here, 'TraceTurnList.tsx')) as {
   TraceTurnList: React.ComponentType<Record<string, unknown>>;
-};
-const { groupTraceEvents } = createRequire(import.meta.url)('../lib/trace-groups.ts') as {
-  groupTraceEvents: (rows: Array<{ kind: string; ts: string; payload?: unknown }>) => unknown[];
 };
 
 const session = {

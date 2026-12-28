@@ -1,23 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
-const require = createRequire(import.meta.url);
+import { createTsxModuleLoader } from '../test-utils/tsx-module-loader.ts';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const loader = createTsxModuleLoader({
+  webRoot: path.resolve(here, '..'),
+  react: { ...React, useState: () => [{}, () => {}], useEffect: () => {} },
+  i18n: { useI18n: () => ({ t: (key: string) => key }) },
+  stub(id) {
+    if (id === 'react-dom') return { createPortal: (children: React.ReactNode) => children };
+    if (id === './BotEntryDialog') return { BotEntryDialog: ({ children }: { children: React.ReactNode }) => React.createElement('div', { role: 'dialog' }, children) };
+    if (id.endsWith('.module.css')) return { __esModule: true, default: new Proxy({}, { get: (_, key) => key }) };
+    return undefined;
+  }
+});
+
 function load() {
-  const code = ts.transpileModule(readFileSync(new URL('./SharedFactsPanel.tsx', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText;
-  const module = { exports: {} as { SharedFactsPanel: React.ComponentType<any> } };
-  new Function('require', 'module', 'exports', code)((id: string) => {
-    if (id === 'react') return {...React, useState: () => [{}, () => {}], useEffect: () => {}};
-    if (id === 'react-dom') return {createPortal: (children: React.ReactNode) => children};
-    if (id === '@/lib/i18n') return { useI18n: () => ({ t: (key: string) => key }) };
-    if (id === './BotEntryDialog') return { BotEntryDialog: ({children}: any) => React.createElement('div', {role:'dialog'}, children) };
-    if (id.endsWith('.module.css')) return { default: new Proxy({}, {get: (_, key) => key}) };
-    return require(id);
-  }, module, module.exports);
-  return module.exports.SharedFactsPanel;
+  const mod = loader.load(path.join(here, 'SharedFactsPanel.tsx')) as { SharedFactsPanel: React.ComponentType<any> };
+  return mod.SharedFactsPanel;
 }
 test('closed shared facts occupies only an entry [AC:shared-info-compact#AC-1]', () => {
   const html = renderToStaticMarkup(React.createElement(load(), {open:false,busy:false,onOpen:()=>{},onClose:()=>{}}, React.createElement('input')));

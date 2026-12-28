@@ -1,10 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
-import ts from 'typescript';
-const require = createRequire(import.meta.url);
+import { createTsxModuleLoader } from '../test-utils/tsx-module-loader.ts';
+const here = path.dirname(fileURLToPath(import.meta.url));
+const webRoot = path.resolve(here, '..');
+const rawI18n = { useI18n: () => ({ t: (key: string) => key }) };
+const emptyStub = new Proxy({}, { get: () => () => null });
+const STUBBED_SIBLINGS = new Set([
+  './RoutineWorkLinkFields',
+  './RoutineCadence',
+  './RoutineSchedule',
+  './bot-work/RoutineRuns'
+]);
 const Dialog = (_props: any) => null;
 function setup() {
   const state: any[] = [];
@@ -29,22 +38,22 @@ function setup() {
     if(path==='/api/bot-rooms')return {rooms:[]};
     return {settings:{dialogToolsEnabled:true}};
   };
-  const source = readFileSync(new URL('./BotCronPanel.tsx',import.meta.url),'utf8');
-  const compiled=ts.transpileModule(source,{compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
-  const mod={exports:{} as any};
-  new Function('require','module','exports',compiled)((id:string)=>{
-    if(id==='react')return react;
-    if(id==='@/lib/api')return {api};
-    if(id==='@/lib/i18n')return {useI18n:()=>({t:(key:string)=>key})};
-    if(id==='./RoutineEditorDialog')return {RoutineEditorDialog:Dialog};
-    if(id.startsWith('@/lib/'))return require(`../lib/${id.slice(6)}.ts`);
-    if(id.startsWith('./'))return new Proxy({}, {get:()=>()=>null});
-    return require(id);
-  },mod,mod.exports);
+  const loader = createTsxModuleLoader({
+    webRoot,
+    react,
+    i18n: rawI18n,
+    stub(id: string) {
+      if (id === '@/lib/api') return { api };
+      if (id === './RoutineEditorDialog') return { RoutineEditorDialog: Dialog };
+      if (STUBBED_SIBLINGS.has(id)) return emptyStub;
+      return undefined;
+    }
+  });
+  const mod = loader.load(path.join(here, 'BotCronPanel.tsx')) as any;
   return {
     requests,
     failSave(){fail=true;},
-    render(){index=0;const tree=mod.exports.BotCronPanel({botId:'b',botName:'Bot'});first=false;return tree;},
+    render(){index=0;const tree=mod.BotCronPanel({botId:'b',botName:'Bot'});first=false;return tree;},
     async load(){for(const effect of effects)effect();await new Promise(resolve=>setImmediate(resolve));}
   };
 }
@@ -89,20 +98,14 @@ test('Escape cancels the native dialog but cannot dismiss a save in flight [AC:c
     if(key==='useEffect')return (fn:()=>void)=>fn();
     return Reflect.get(target,key);
   }});
-  const compiled=ts.transpileModule(readFileSync(new URL('./RoutineEditorDialog.tsx',import.meta.url),'utf8'),{compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
-  const mod={exports:{} as any};
-  new Function('require','module','exports',compiled)((id:string)=>{
-    if(id==='react')return react;
-    if(id.endsWith('.css'))return {};
-    if(id==='@/lib/i18n')return {useI18n:()=>({t:(key:string)=>key})};
-    return require(id);
-  },mod,mod.exports);
+  const loader = createTsxModuleLoader({ webRoot, react, i18n: rawI18n });
+  const mod = loader.load(path.join(here, 'RoutineEditorDialog.tsx')) as any;
   const props={open:true,editingId:null,busy:false,error:null,onClose(){cancelled++;},children:null};
-  const tree=mod.exports.RoutineEditorDialog(props);assert.equal(shown,1);assert.equal(tree.type,'dialog');
+  const tree=mod.RoutineEditorDialog(props);assert.equal(shown,1);assert.equal(tree.type,'dialog');
   tree.props.onCancel({preventDefault(){prevented++;}});assert.equal(cancelled,1);assert.equal(prevented,1);
-  const saving=mod.exports.RoutineEditorDialog({...props,busy:true});saving.props.onCancel({preventDefault(){}});
+  const saving=mod.RoutineEditorDialog({...props,busy:true});saving.props.onCancel({preventDefault(){}});
   assert.equal(cancelled,1);assert.equal(find(saving,n=>n.type==='button').props.disabled,true);
-  mod.exports.RoutineEditorDialog({...props,open:false});assert.equal(closed,1);
+  mod.RoutineEditorDialog({...props,open:false});assert.equal(closed,1);
 });
 
 test('editing saves to the selected job and refreshes the list [AC:compact-bot-settings#AC-2]',async()=>{

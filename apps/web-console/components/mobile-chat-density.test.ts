@@ -1,35 +1,19 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ts from 'typescript';
-import { zh } from '../lib/i18n/messages/zh/index.ts';
+import { createTsxModuleLoader } from '../test-utils/tsx-module-loader.ts';
 
-const localRequire = createRequire(import.meta.url);
+const here = path.dirname(fileURLToPath(import.meta.url));
+const webRoot = path.resolve(here, '..');
 const mobileCss = readFileSync(new URL('../styles/mobile.css', import.meta.url), 'utf8');
 const globalsCss = readFileSync(new URL('../app/globals.css', import.meta.url), 'utf8');
 const legacyCss = readFileSync(new URL('../legacy-vanilla/styles.css', import.meta.url), 'utf8');
 const playPanel = readFileSync(new URL('./PlayPanel.tsx', import.meta.url), 'utf8');
 const botDetailMenu = readFileSync(new URL('./BotDetailMenu.tsx', import.meta.url), 'utf8');
-
-const copy: Record<string, string> = {};
-function walkCopy(value: unknown, prefix: string) {
-  if (!value || typeof value !== 'object') return;
-  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
-    const path = prefix ? `${prefix}.${key}` : key;
-    if (typeof child === 'string') copy[path] = child;
-    else walkCopy(child, path);
-  }
-}
-walkCopy(zh, '');
-
-function translate(key: string, vars?: Record<string, string | number>) {
-  let text = copy[key] ?? key;
-  for (const [name, value] of Object.entries(vars ?? {})) text = text.replaceAll(`{${name}}`, String(value));
-  return text;
-}
 
 function mediaBlock(css: string, query: string): string {
   const needle = `@media ${query}`;
@@ -114,16 +98,6 @@ function createHooks(): HookSlot {
 const hookSlot: { current: HookSlot | null } = { current: null };
 
 function loadComponent(file: string, api: (path: string) => Promise<unknown>) {
-  const source = readFileSync(new URL(file, import.meta.url), 'utf8');
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.CommonJS,
-      jsx: ts.JsxEmit.React,
-      esModuleInterop: true
-    }
-  }).outputText;
-  const mod = { exports: {} as Record<string, React.ComponentType<Record<string, unknown>>> };
   const reactMod = new Proxy(React, {
     get(target, key) {
       if (key === 'useState') return (...args: unknown[]) => hookSlot.current!.useState(args[0] as never);
@@ -133,19 +107,15 @@ function loadComponent(file: string, api: (path: string) => Promise<unknown>) {
       return typeof value === 'function' ? value.bind(target) : value;
     }
   });
-  const requireComponent = (id: string) => {
-    if (id.endsWith('.css')) return {};
-    if (id === 'react') return reactMod;
-    if (id === '@/lib/i18n') return { useI18n: () => ({ t: translate }) };
-    if (id === '@/lib/api') return { api };
-    if (id === '@/lib/bot-goals') return localRequire('../lib/bot-goals.ts');
-    if (id === './BotGoalStackControls' || id === './BotGoalStackControls.tsx') {
-      return loadComponent('./bot-work/BotGoalStackControls.tsx', api);
+  const loader = createTsxModuleLoader({
+    webRoot,
+    react: reactMod,
+    stub(id: string) {
+      if (id === '@/lib/api') return { api };
+      return undefined;
     }
-    return localRequire(id);
-  };
-  new Function('require', 'module', 'exports', `const React = require("react");\n${compiled}`)(requireComponent, mod, mod.exports);
-  return mod.exports;
+  });
+  return loader.load(path.join(here, file)) as Record<string, React.ComponentType<Record<string, unknown>>>;
 }
 
 function installMatch(matches: boolean) {
