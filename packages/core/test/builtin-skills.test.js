@@ -78,3 +78,24 @@ test('matchSkills: guided learning matches learning-oriented prompts', (t) => {
 
   assert.ok(matched.some((skill) => skill.name === 'Guided learning'));
 });
+
+test('matchSkills: Latin triggers need word boundaries, CJK stays substring [AC:rsibench-skill-boundary#AC-1]', () => {
+  const skill = (id, ...triggerWords) => ({ id, name: id, description: '', content: 'x', source: 'workspace', triggerWords });
+  const skills = [skill('ha', 'HA'), skill('use', 'USE'), skill('pr', 'pr'), skill('review', 'code review'), skill('cjk', '过账')];
+  const ids = (goal) => matchSkills(goal, skills).map((s) => s.id);
+
+  assert.deepEqual(ids('what should we reuse in this sprint'), []);
+  assert.deepEqual(ids('USE the ha cluster'), ['ha', 'use']);
+  assert.deepEqual(ids('open a PR, then pr-check it'), ['pr']);
+  assert.deepEqual(ids('检查HA状态'), ['ha']);
+  assert.deepEqual(ids('please do a Code Review today'), ['review']);
+  assert.deepEqual(ids('帮我过账这张单据'), ['cjk']);
+});
+
+test('matchSkills: builtins still match common inflections [AC:rsibench-skill-boundary#AC-1]', () => {
+  const names = (goal) => matchSkills(goal).map((s) => s.name);
+
+  for (const goal of ['planning', 'tasks', 'todos', 'dependencies']) assert.deepEqual(names(goal), ['Planning'], goal);
+  for (const goal of ['subagents', 'teammates']) assert.deepEqual(names(goal), ['Subagents'], goal);
+  assert.deepEqual(names('a specific airplane'), []);
+});
