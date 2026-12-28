@@ -57,7 +57,7 @@ function invoke(
   return { status, body, headers };
 }
 
-test('会话产物列表和下载能拿到模型没看到的尾部 [AC:durable-artifact-port#AC-6]', () => {
+test('会话产物列表和下载能拿到模型没看到的部分 [AC:durable-artifact-port#AC-6]', () => {
   const { dir, runtime, routes } = boot();
   try {
     writeIngestionSettings(runtime.store, {
@@ -67,7 +67,7 @@ test('会话产物列表和下载能拿到模型没看到的尾部 [AC:durable-a
     });
     const session = runtime.store.createSession({ title: 'artifacts', mode: 'chat', agentId: 'general' });
     const sentinel = 'TAIL-SENTINEL-9f3c';
-    const content = `HEAD-${'x'.repeat(3000)}${sentinel}`;
+    const content = `HEAD-${'x'.repeat(1500)}${sentinel}${'x'.repeat(1500)}`;
     const retained = createDaemonArtifactPort(runtime).retain({
       sessionId: session.id,
       source: 'bash',

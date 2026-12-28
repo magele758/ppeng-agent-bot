@@ -50,12 +50,16 @@ export function resolveGitBin(): string {
   return 'git';
 }
 
+/**
+ * `output` is for people: trimmed, stderr merged in, placeholder text when empty.
+ * Parse `rawStdout` instead whenever the value (or its emptiness) is meaningful.
+ */
 function spawnCapture(
   command: string,
   args: string[],
   cwd: string,
   options?: { timeoutMs?: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv }
-): Promise<{ code: number | null; output: string }> {
+): Promise<{ code: number | null; output: string; rawStdout: string }> {
   return new Promise((resolve, reject) => {
     // Own process group (POSIX) so `pnpm run …` and everything it forks
     // (`node --test` workers, `next build`, tsc) die together on abort/timeout.
@@ -111,7 +115,8 @@ function spawnCapture(
       resolve({
         code,
         output:
-          options?.signal?.aborted && !combined ? '(aborted)' : combined || `(exit ${code ?? '?'}, no output)`
+          options?.signal?.aborted && !combined ? '(aborted)' : combined || `(exit ${code ?? '?'}, no output)`,
+        rawStdout: stdout
       });
     });
     child.on('error', (err) => {
@@ -151,6 +156,14 @@ export async function buildSelfHealWorkspace(
   return { ok: code === 0, skipped: false, output };
 }
 
+/** Rebuilds the main repo after a self-heal merge, so the restarted daemon runs the merged code. */
+export async function runSelfHealBuild(
+  repoRoot: string,
+  options?: { timeoutMs?: number; signal?: AbortSignal }
+): Promise<{ ok: boolean; skipped: boolean; output: string }> {
+  return buildSelfHealWorkspace(repoRoot, options);
+}
+
 export async function runSelfHealNpmTest(
   cwd: string,
   policy: SelfHealPolicy,
@@ -178,9 +191,9 @@ export async function runSelfHealNpmTest(
 
 export async function gitResolveBranch(cwd: string): Promise<string | undefined> {
   try {
-    const { code, output } = await spawnCapture(resolveGitBin(), ['rev-parse', '--abbrev-ref', 'HEAD'], cwd, {});
+    const { code, rawStdout } = await spawnCapture(resolveGitBin(), ['rev-parse', '--abbrev-ref', 'HEAD'], cwd, {});
     if (code !== 0) return undefined;
-    const b = output.trim();
+    const b = rawStdout.trim();
     return b || undefined;
   } catch {
     return undefined;
@@ -190,12 +203,47 @@ export async function gitResolveBranch(cwd: string): Promise<string | undefined>
 /** True if `git status --porcelain` is empty. */
 export async function gitWorktreeClean(cwd: string): Promise<boolean> {
   try {
-    const { code, output } = await spawnCapture(resolveGitBin(), ['status', '--porcelain'], cwd, {});
+    const { code, rawStdout } = await spawnCapture(resolveGitBin(), ['status', '--porcelain'], cwd, {});
     if (code !== 0) return false;
-    return output.trim().length === 0;
+    return rawStdout.trim().length === 0;
   } catch {
     return false;
   }
+}
+
+/** Commits everything pending in a self-heal worktree. Clean tree: ok without a commit. Hooks are not bypassed. */
+export async function gitCommitWorktree(
+  worktreePath: string,
+  message: string
+): Promise<{ ok: boolean; committed: boolean; output: string }> {
+  const git = (args: string[]) => spawnCapture(resolveGitBin(), args, worktreePath, { timeoutMs: 300_000 });
+
+  // `add -A` below the top level would commit into whatever repo encloses this directory.
+  const prefix = await git(['rev-parse', '--show-prefix']);
+  if (prefix.code !== 0) return { ok: false, committed: false, output: prefix.output };
+  if (prefix.rawStdout.trim()) {
+    return { ok: false, committed: false, output: `${worktreePath} is not the top level of a git worktree` };
+  }
+
+  const status = await git(['status', '--porcelain']);
+  if (status.code !== 0) return { ok: false, committed: false, output: status.output };
+  if (!status.rawStdout.trim()) return { ok: true, committed: false, output: '' };
+
+  const add = await git(['add', '-A']);
+  if (add.code !== 0) return { ok: false, committed: false, output: add.output };
+  const commit = await git(['commit', '-m', message]);
+  return { ok: commit.code === 0, committed: commit.code === 0, output: commit.output };
+}
+
+/** Commits on `branch` that `base` lacks; undefined when git cannot resolve either ref. */
+export async function gitCountNewCommits(repoRoot: string, base: string, branch: string): Promise<number | undefined> {
+  const { code, rawStdout } = await spawnCapture(
+    resolveGitBin(),
+    ['rev-list', '--count', `${base}..${branch}`],
+    repoRoot,
+    { timeoutMs: 60_000 }
+  );
+  return code === 0 ? Number(rawStdout.trim()) : undefined;
 }
 
 export async function gitMergeBranch(repoRoot: string, branch: string): Promise<{ ok: boolean; output: string }> {
@@ -212,9 +260,9 @@ export async function gitCheckoutBranch(repoRoot: string, branch: string): Promi
 
 export async function gitRevParseHead(cwd: string): Promise<string | undefined> {
   try {
-    const { code, output } = await spawnCapture(resolveGitBin(), ['rev-parse', 'HEAD'], cwd, {});
+    const { code, rawStdout } = await spawnCapture(resolveGitBin(), ['rev-parse', 'HEAD'], cwd, {});
     if (code !== 0) return undefined;
-    const h = output.trim();
+    const h = rawStdout.trim();
     return h || undefined;
   } catch {
     return undefined;

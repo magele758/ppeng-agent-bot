@@ -4114,6 +4114,53 @@ Rotate library page share links without deleting content
 - `packages/core/test/routine-weekday-daytime.test.js`
 - `scripts/test/routine-weekday-daytime.test.mjs`
 
+### rsibench-eval-maa
+
+评估机制触发审计、兄弟轨迹离线对照与首轮早筛
+
+- `packages/core/test/eval-regret-diff.test.js`
+- `packages/core/test/eval-sibling-contrast.test.js`
+
+### rsibench-eval-trace-retention
+
+评测工作进程配置保留、脱敏追踪摘要留存与基线底线校验加固
+
+- `packages/core/test/eval-worker-trace-retention.test.js`
+
+### rsibench-observation-archive
+
+归档超长工具结果预览保留头尾与真实查阅指引
+
+- `packages/core/test/paged-artifact.test.js`
+
+### rsibench-sandbox-silent-success
+
+沙箱与命令执行缺少成功证据时默认判失败
+
+- `packages/core/test/bash-execution-result.test.js`
+- `packages/core/test/sandbox-silent-success.test.js`
+
+### rsibench-self-heal-inheritance
+
+自愈修复合入与重启继承链路修复
+
+- `packages/core/test/self-heal-executors.test.js`
+- `packages/core/test/supervisor-restart-auth.test.js`
+
+### rsibench-skill-boundary
+
+技能触发词词边界匹配与领域手册默认候选
+
+- `packages/core/test/builtin-skills.test.js`
+- `packages/core/test/lean-default-skills.test.js`
+
+### rsibench-token-cost
+
+模型 Token 成本参考价格目录升级与边界安全分段前缀匹配
+
+- `packages/agent-loop/src/model/token-cost.test.ts`
+- `packages/core/test/token-cost.test.js`
+
 ### runtime-diagnostics-skill
 
 Agent Home 故障排查技能

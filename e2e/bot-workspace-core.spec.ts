@@ -275,7 +275,7 @@ test('search older original text and open surrounding history [AC:bot-history-me
   await panel.getByTestId('bot-history-search').click();
   await expect(panel.locator('article')).toHaveCount(1);
   await panel.getByRole('button', { name: '查看上下文', exact: true }).click();
-  await expect(panel.getByRole('complementary', { name: '查看上下文' }).getByText(/Historical item 1/)).toBeVisible();
+  await expect(panel.getByRole('complementary', { name: '查看上下文' }).getByText('Historical item 1', { exact: true })).toBeVisible();
 });
 
 test('default Super Bot is selected and a saved alternative survives reload [AC:default-super-bot#AC-1] [AC:default-super-bot#AC-2]', async ({

@@ -248,6 +248,8 @@ test('generated and customized Bot faces persist across one reload, chat and a s
 test('Bloub creation, edit, animation and reduced motion [AC:bot-bloub-dynamic#AC-1] [AC:bot-bloub-dynamic#AC-2] [AC:bot-bloub-dynamic#AC-3]', async ({ page, request, owned }) => {
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
+  // Leave room for the Bot row alongside the fixtures created by earlier specs.
+  await page.setViewportSize({ width: 1280, height: 1024 });
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   const form = await openManagementCreation(page);
   const name = `Bloub test ${randomUUID()}`;
@@ -294,11 +296,11 @@ test('Bloub creation, edit, animation and reduced motion [AC:bot-bloub-dynamic#A
   let activeWorkCount = 1;
   await page.route('**/api/bot-work/status', route => route.fulfill({ json: { bots: [{ bot, activeWorkCount }] } }));
   await detail.getByRole('button', { name: '打开对话', exact: true }).click();
-  const row = botChatRow(page, name);
-  await row.scrollIntoViewIfNeeded();
+  await expect(page.locator('#playTitle')).toHaveText(name);
   await page.mouse.move(0, 0);
-  const face = row.locator('[data-bloub-face]');
+  const face = botChatRow(page, name).locator('[data-bloub-face]');
   const orbit = face.locator('[data-bloub-orbit]');
+  await expect(face).toBeInViewport();
   await expect(face).toHaveAttribute('data-face-working', 'true');
   await expect(face).toHaveAttribute('data-bloub-animated', 'true');
   const before = await orbit.getAttribute('transform');
@@ -306,7 +308,7 @@ test('Bloub creation, edit, animation and reduced motion [AC:bot-bloub-dynamic#A
   await expect(face).toHaveAttribute('data-bloub-face', silhouette!);
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await expect(face).toHaveAttribute('data-bloub-animated', 'false');
-  expect(await face.evaluate(svg => svg.getAnimations({ subtree: true }).length)).toBe(0);
+  await expect.poll(() => face.evaluate(svg => svg.getAnimations({ subtree: true }).length)).toBe(0);
   // Bloub draws through requestAnimationFrame, independently of the Web Animations API.
   const reducedTransforms = await orbit.evaluate(async element => {
     const first = element.getAttribute('transform');

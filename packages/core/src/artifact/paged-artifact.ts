@@ -420,16 +420,28 @@ export function formatArchivePreview(input: {
   );
 }
 
+function formatHeadTailArchivePreview(fullText: string, previewChars: number): string {
+  if (fullText.length <= previewChars) return fullText;
+  const headChars = Math.max(1, Math.floor(previewChars * 0.6));
+  const tailChars = Math.max(1, previewChars - headChars);
+  const omitted = Math.max(0, fullText.length - headChars - tailChars);
+  return (
+    `${fullText.slice(0, headChars)}\n` +
+    `… [omitted ${omitted} chars; use read_artifact_page / search_artifact_content] …\n` +
+    `${fullText.slice(-tailChars)}`
+  );
+}
+
 export function formatToolResultArchivePreview(manifest: PagedArtifactManifest, previewChars: number, fullText: string): string {
-  const preview = fullText.slice(0, previewChars);
+  const preview = formatHeadTailArchivePreview(fullText, previewChars);
   return (
     `【工具结果 · 已归档为分页 artifact】\n` +
     `来源工具: ${manifest.sourceTool}\n` +
     `Artifact Handle: \`${manifest.handle}\`（共 ${manifest.totalPages} 页 / ${manifest.totalChars} 字符）\n` +
-    `完整内容已落盘；retrieve_tool_result 仍可用于历史 stub。\n` +
-    `  • search_artifact_content(handle="${manifest.handle}", query="...")\n` +
-    `  • read_artifact_page(handle="${manifest.handle}", page=1)\n\n` +
-    `预览：\n${preview}${fullText.length > previewChars ? '\n…' : ''}`
+    `完整内容已落盘；归档全文请使用 read_artifact_page / search_artifact_content。\n` +
+    `  • search_artifact_content(query="...")\n` +
+    `  • read_artifact_page(page=1)\n\n` +
+    `预览：\n${preview}`
   );
 }
 

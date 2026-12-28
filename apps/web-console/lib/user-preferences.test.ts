@@ -43,3 +43,43 @@ test('failed writes retry and late replies preserve newer edits [AC:user-prefere
   assert.deepEqual(pendingPreferences(),{});
  } finally {Object.defineProperty(globalThis,'window',{configurable:true,value:previous});}
 });
+
+test('a delayed poll write cannot overwrite a newer direct save [AC:user-preference-sync#AC-1]', async () => {
+  const pollStarted = Promise.withResolvers<void>();
+  const releasePoll = Promise.withResolvers<void>();
+  let persisted = '14';
+  const request = async (_path: string, init?: RequestInit) => {
+    const { values } = JSON.parse(String(init?.body)) as { values: Record<string, string> };
+    const fontSize = values['lab.fontSize'];
+    if (fontSize === '16') {
+      pollStarted.resolve();
+      await releasePoll.promise;
+    }
+    persisted = fontSize;
+    return { values: { 'lab.fontSize': persisted } };
+  };
+
+  const pollSave = createPreferenceSync(request).save({ 'lab.fontSize': '16' });
+  await pollStarted.promise;
+  const directSave = createPreferenceSync(request).save({ 'lab.fontSize': '18' });
+  await Promise.resolve();
+  releasePoll.resolve();
+
+  assert.deepEqual(await Promise.all([pollSave, directSave]), [{ 'lab.fontSize': '16' }, { 'lab.fontSize': '18' }]);
+  assert.equal(persisted, '18');
+});
+
+test('a failed preference write rejects its caller and leaves the next save runnable', async () => {
+  let calls = 0;
+  const request = async () => {
+    calls += 1;
+    if (calls === 1) throw new Error('offline');
+    return { values: { 'lab.fontSize': '18' } };
+  };
+
+  const failed = createPreferenceSync(request).save({ 'lab.fontSize': '16' });
+  const next = createPreferenceSync(request).save({ 'lab.fontSize': '18' });
+  await assert.rejects(failed, /offline/);
+  assert.deepEqual(await next, { 'lab.fontSize': '18' });
+  assert.equal(calls, 2);
+});

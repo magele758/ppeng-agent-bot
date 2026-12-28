@@ -45,24 +45,31 @@ allSkills() = builtinSkills ⊕ merge(workspace, agentsDir, cloud, domainExtras)
 | Mode | 算法 | 适用场景 |
 |------|------|----------|
 | `legacy` | 全量注入（不路由） | 技能极少（<5 个）时 |
-| `lexical` | TF-IDF tokenize + cosine | 轻量、可解释 |
-| `hybrid`（默认） | lexical × fusion 多通道 | 技能多、描述有重叠 |
+| `lexical` | 分词后按字段加权的子串命中，取 top-K | 轻量、可解释 |
+| `hybrid`（默认） | lexical shortlist ∪ `matchSkills` trigger 子串命中 | 技能多、描述有重叠 |
 
-#### Hybrid Fusion 设计亮点
+#### Hybrid 路由与可选 Fusion
+
+默认 `hybrid` 的流程是：lexical 短名单与 trigger 命中取并集。
 
 ```
-query → [lexical channel] → scores₁
-      → [alias channel]   → scores₂  (技能别名匹配)
-      → [relationship]    → scores₃  (关联技能互拉票)
-      → weighted merge → final ranking
+query → routeSkillsLexical top-K
+      → ∪ matchSkills trigger 命中（大小写不敏感子串 includes）
+      → shortlist
 ```
 
-**Relationship cache**：预计算 skill 间的 token 重叠度。当用户消息匹配了 skill A，与 A 高度关联的 skill B 也会获得加分。这解决了"用户用不同词描述同一个需求"的问题。
+`tokenize` 按非字母数字、非 CJK 的分隔符切开（`[^a-z0-9\u4e00-\u9fff]+`）。词法打分对 query token 做 `text.includes(token)` 子串命中，字段权重为 name=14、alias=12、id=10、desc=6、trigger=5、body=2；完整查询长度 ≥4 时，元数据短语命中 +22、正文短语命中 +10。正文只取前 24_000 字符。
+
+`matchSkills` 把 `triggerWords` 去空白并转小写后，用 `goal.toLowerCase().includes(normalized)` 做大小写不敏感子串匹配。
+
+**Fusion（可选，默认关闭）**：`RAW_AGENT_SKILL_ROUTING_FUSION` 未开启时不走 fusion。开启后，先按 skill 间 token 集合的 Jaccard 相似度建关系缓存（阈值 ≥0.15，每个 skill 最多保留 5 个 related），再给与已命中 skill 关联且共享 query token 的 skill 加分。
+
+**Relationship cache**：预计算 skill 间的 token Jaccard 重叠。当用户消息匹配了 skill A，且查询 token 与 A、B 的共享 token 相交时，关联 skill B 可获得加分。
 
 #### 路由质量评估
 
 - **Confidence**：top-1 与 top-2 的分差。`high` = 明确命中；`low` = 多个 skill 分数接近
-- **Robustness**：对 query 做扰动（同义词替换）→ 多次路由 → 结果稳定性
+- **Robustness**：对 query 做扰动（丢弃 / 重排 token）→ 多次词法路由 → 看 top-1 是否稳定。默认路由走 `assessRoutingConfidence`。
 
 ### Layer 3: 加载
 
@@ -79,7 +86,7 @@ query → [lexical channel] → scores₁
 1. **SKILL.md 即接口**：一个 markdown 文件就是一个技能——不需要写代码、不需要注册 API。降低了 skill 创建的门槛到"会写文档"的水平。
 2. **覆盖机制**：用户可以在 `~/.agents/` 里 fork 并覆盖任何内置 skill，无需修改源码。
 3. **未命中正文不注入**：skill 不在 shortlist 时，正文不进入 prompt；清单和路由说明本身仍有 token 开销。
-4. **Fusion 多通道**：不依赖单一匹配策略，别名、关联关系都是额外信号——鲁棒性高。
+4. **默认 hybrid 合并两路信号**：lexical shortlist 与 trigger 子串命中取并集；fusion 关联加分是可选开关，默认关闭。
 
 ---
 
@@ -94,7 +101,7 @@ query → [lexical channel] → scores₁
 | 路径 | 说明 |
 |------|------|
 | `skills/skill-router.ts` | 路由主逻辑 + env 解析 |
-| `skills/skill-matcher.ts` | TF-IDF / fusion / robustness |
+| `skills/skill-matcher.ts` | 词法打分 / 可选 fusion / 可选 robustness |
 | `skills/skill-registry.ts` | 文件系统 glob + SKILL.md 解析 |
 | `skills/skill-disclosure.ts` | 格式化注入内容 |
 | `skills/mandatory-skill-gate.ts` | 高危面未 load_skill 则 fail-closed |

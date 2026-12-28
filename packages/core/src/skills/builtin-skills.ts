@@ -27,7 +27,7 @@ export const builtinSkills: SkillSpec[] = [
       '4. Close the loop by marking completed work and calling out remaining risks.\n' +
       '5. For work spanning turns, use task_create, task_update and task_list; record dependencies with blockedBy and keep status and handoff metadata current.',
     promptFragment: 'Break substantial work into a tracked todo list before making broad changes.',
-    triggerWords: ['plan', 'roadmap', 'steps', 'todo', 'task', 'dependency', 'blocked'],
+    triggerWords: ['plan', 'plans', 'planning', 'roadmap', 'steps', 'todo', 'todos', 'task', 'tasks', 'dependency', 'dependencies', 'blocked'],
     source: 'builtin'
   },
   {
@@ -44,7 +44,7 @@ export const builtinSkills: SkillSpec[] = [
       '4. Reuse the result to integrate or verify rather than redoing the delegated work.\n' +
       '5. For asynchronous teamwork, use spawn_teammate and send_message through the mailbox; hand off scope, status and next action, and keep coordination artifacts readable.',
     promptFragment: 'Delegate only concrete, bounded tasks that benefit from clean context.',
-    triggerWords: ['delegate', 'subagent', 'parallel', 'team', 'teammate', 'mailbox', 'handoff'],
+    triggerWords: ['delegate', 'subagent', 'subagents', 'parallel', 'team', 'teams', 'teammate', 'teammates', 'mailbox', 'handoff'],
     source: 'builtin'
   },
   {
@@ -62,7 +62,7 @@ export const builtinSkills: SkillSpec[] = [
     promptFragment:
       'When the user is learning, coach instead of taking over: agree a stepwise plan, prefer hint/review checkpoints, and avoid writing code unless explicitly asked.',
     aliases: ['learning mode', 'guide mode', 'coaching mode'],
-    triggerWords: ['learn', 'learning', 'teach me', 'guide me', 'walk me through', 'coach me', 'hint', 'review my work', 'checkpoint', 'plan.md'],
+    triggerWords: ['learn', 'learning', 'teach me', 'guide me', 'walk me through', 'coach me', 'hint', 'hints', 'review my work', 'checkpoint', 'checkpoints', 'plan.md'],
     source: 'builtin'
   },
   {
@@ -80,7 +80,7 @@ export const builtinSkills: SkillSpec[] = [
       '5. Store product_spec, requirements_backlog (when applicable), sprint_contract, and evaluator_feedback under .raw-agent-harness/ and use task_create/task_update for dependencies and sequencing.',
     promptFragment:
       'For multi-hour or multi-feature builds: (1) Planner expands a short prompt into a high-level product spec—deliverables and sprint-sized chunks, not fragile low-level API details; maintain requirements_backlog with numbered verifiable requirements when the shape is clear. (2) Generator implements one sprint at a time; before code, record scope and testable acceptance criteria without adding a redundant approval checkpoint; after implementation, prefer spawn_subagent(role=evaluator) or role=review for verification. (3) Evaluator is skeptical, checks edge cases, and records feedback—do not rubber-stamp. Use harness_write_spec for product_spec, requirements_backlog, sprint_contract, and evaluator_feedback under .raw-agent-harness/. Use task_create with blockedBy for feature ordering. On huge contexts, rely on compaction plus these files for handoff.',
-    triggerWords: ['harness', 'sprint', 'planner', 'evaluator', 'long-running', 'spec', 'contract'],
+    triggerWords: ['harness', 'sprint', 'sprints', 'planner', 'evaluator', 'long-running', 'spec', 'specs', 'contract', 'contracts'],
     source: 'builtin'
   }
 ];
@@ -93,12 +93,19 @@ export async function loadAllSkills(repoRoot: string = process.cwd(), stateDir?:
   return mergeSkillsByName(mergeSkillsByName(mergeSkillsByName(builtinSkills, ws), user), agents);
 }
 
+/** Latin/digit triggers must stand alone (`HA` ≠ `what`); CJK and punctuated triggers stay substring. */
+function triggerMatches(lowerGoal: string, trigger: string): boolean {
+  if (!/^[\p{Script=Latin}0-9_\- ]+$/u.test(trigger)) return lowerGoal.includes(trigger);
+  // The character class above contains no regex metacharacters, so no escaping is needed.
+  return new RegExp(`(?<![a-z0-9])${trigger}(?![a-z0-9])`).test(lowerGoal);
+}
+
 export function matchSkills(goal: string, skills = builtinSkills): SkillSpec[] {
   const lowerGoal = goal.toLowerCase();
   return skills.filter((skill) =>
     skill.triggerWords?.some((word) => {
       const normalized = word.trim().toLowerCase();
-      return normalized.length > 0 && lowerGoal.includes(normalized);
+      return normalized.length > 0 && triggerMatches(lowerGoal, normalized);
     })
   );
 }

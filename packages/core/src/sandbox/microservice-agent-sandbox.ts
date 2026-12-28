@@ -61,9 +61,9 @@ export class MicroserviceAgentSandbox implements AgentSandbox {
         signal: controller.signal
       });
       const raw = await res.text();
-      let parsed: { stdout?: string; stderr?: string; code?: number } = {};
+      let parsed: { stdout?: unknown; stderr?: unknown; code?: unknown } = {};
       try {
-        parsed = JSON.parse(raw) as typeof parsed;
+        parsed = (JSON.parse(raw) as typeof parsed | null) ?? {};
       } catch {
         /* ignore */
       }
@@ -77,10 +77,15 @@ export class MicroserviceAgentSandbox implements AgentSandbox {
           backend: 'runner-http'
         };
       }
+      const code = typeof parsed.code === 'number' && Number.isFinite(parsed.code) ? parsed.code : undefined;
+      const stderr = String(parsed.stderr ?? '');
       return {
         stdout: String(parsed.stdout ?? ''),
-        stderr: String(parsed.stderr ?? ''),
-        code: typeof parsed.code === 'number' ? parsed.code : 0,
+        stderr:
+          code === undefined
+            ? [stderr, '[sandbox:microservice] missing numeric exit code in runner response'].filter(Boolean).join('\n')
+            : stderr,
+        code: code ?? 1,
         signal: null,
         kind: 'microservice',
         backend: 'runner-http'

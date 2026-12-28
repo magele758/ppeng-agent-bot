@@ -9,8 +9,6 @@ import { acknowledgePreferences } from '@/lib/user-preference-storage';
 import { createPreferenceSync } from '@/lib/user-preference-sync';
 import { SettingsGroup } from './ui';
 
-let flushChain: Promise<void> = Promise.resolve();
-
 async function persistFontSize(value: number): Promise<void> {
   const sent = { [FONT_SIZE_STORAGE_KEY]: String(normalizeFontSize(value)) };
   try {
@@ -19,10 +17,6 @@ async function persistFontSize(value: number): Promise<void> {
   } catch {
     /* Pending entry remains queued for UserPreferenceSync to retry. */
   }
-}
-
-function flushFontSize(value: number): void {
-  flushChain = flushChain.then(() => persistFontSize(value));
 }
 
 export function FontSizeSettingsCard() {
@@ -36,7 +30,7 @@ export function FontSizeSettingsCard() {
   const choose = (value: number) => {
     setSize(value);
     setSaveFailed(!applyFontSize(value));
-    flushFontSize(value);
+    void persistFontSize(value);
   };
   return (
     <div className="card" id="card-font-size">

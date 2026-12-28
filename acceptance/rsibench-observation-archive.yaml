@@ -1,0 +1,18 @@
+id: rsibench-observation-archive
+title: 归档超长工具结果预览保留头尾与真实查阅指引
+status: implemented
+notes: 'assumedApproval: standing-order-2026-10-22'
+requirement: |
+  升级超长工具结果归档预览：当归档正文超过预览长度上限时，不再只截断保留开头，
+  而是同时保留开头与末尾内容（如错误堆栈和退出码），在中间插入包含省略字符数与查阅提示的省略标记；
+  同时将归档全文的查阅指引统一指向真实的分页读取（read_artifact_page）与内容检索（search_artifact_content）工具，
+  不再引导使用历史存根工具读取归档全文。
+criteria:
+  - id: AC-1
+    given: 工具执行产生超长输出并被归档为分页 artifact，其内容超过预览字符上限，包含开头输出、中间冗余段落以及末尾的错误堆栈和退出状态
+    when: 生成返回给模型的归档预览文本
+    then: 预览同时保留开头内容、末尾错误堆栈与退出状态，折叠省略中间部分，并在头尾之间插入包含准确省略字符数以及提示使用 read_artifact_page / search_artifact_content 查阅全文的省略标记
+  - id: AC-2
+    given: 工具输出已落盘归档为分页 artifact
+    when: 生成归档预览中的全文查阅指引
+    then: 指引明确提示通过分页读取工具 read_artifact_page 与内容检索工具 search_artifact_content 获取归档全文，不再提示历史存根工具 retrieve_tool_result 仍可用于历史 stub，也不再将归档全文或完整内容的读取指向 retrieve_tool_result

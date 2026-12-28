@@ -29,8 +29,8 @@
 **洞察**：旧的工具输出（3 轮前的 bash stdout）对模型的决策几乎没有价值——模型已经基于那个输出做了决策，现在只需要知道"曾经执行过"。
 
 **策略**：
-- 保留最近 3 条 tool_result 全文
-- 更早的长输出（>100 chars）替换为 `[previous: used bash — output dropped from context] msg=<id> part=<n>`（前缀兼容旧断言；`msg`/`part` 指向落库行，可用 `retrieve_tool_result` 或 `GET /api/sessions/:id/tool-results/:messageId` 取回全文）
+- 模型视图默认保留最近 3 条 tool_result（`keep_recent`）
+- 更早的长输出（>100 chars）替换为 `[previous: used bash — earlier tool output was omitted to save space] msg=<id> part=<n>`（`msg`/`part` 指向本会话落库行；`retrieve_tool_result` 或 `GET /api/sessions/:id/tool-results/:messageId` 读取该落库 `tool_result.content`，归档后落库行通常是 handle+preview，不是原始全文）
 - 即使是"最近 3 条"也受 12k 字符 head+tail 上限——防一条巨型结果独占半窗口
 
 **关键设计约束**：
@@ -40,6 +40,15 @@
 - Env：`RAW_AGENT_MICRO_COMPACT*`（keepRecent / minChars / hardMaxChars）
 
 微压缩精确到 `tool_result` part，保留原 tool call 结构。默认保留最近 3 个结果；更老且超过 100 字符的结果折叠，最近结果仍受 12,000 字符 hard cap。默认值以 `DEFAULT_MICRO_COMPACT_CONFIG` 为准。
+
+### 回读：微压缩占位 vs 分页归档
+
+微压缩只改送模视图。回读分两条路：
+
+- **`retrieve_tool_result` / `GET /api/sessions/:id/tool-results/:messageId`**：按 stub 上的 `msg=` / `part=` / `seq=` 读**本会话** SQLite 已落库的 `tool_result.content`。若入库时已超过归档阈值，落库行通常是 handle + preview，不是原始全文。
+- **分页归档**（ingestion 开启且 `content.length > toolResultArchiveChars`，默认 80_000，可配置）：原文写在磁盘 artifacts。其他工具返回 artifact handle 或 `content_mode=paged_artifact` 时，用 `search_artifact_content` 定位，再用 `read_artifact_page` 按页读取（有界）。
+
+`retrieve_tool_result`、`read_artifact_page`、`search_artifact_content` 属于回读源，不会再次归档。
 
 ---
 
@@ -129,7 +138,7 @@ Working log 是辅助恢复文件，SQLite transcript 仍是会话事实源；�
 
 **机制（离线 + stub adapter，已坐实）**
 
-- `after_text_assistant` 会在后续请求里把已消费的长 `tool_result` 换成占位；`keep_recent` 仍留最近 N 条全文。
+- `after_text_assistant` 会在后续请求里把已消费的长 `tool_result` 换成占位；`keep_recent` 仍把最近 N 条留在模型视图（仍受 12k hard cap）。
 - Chat Completions **不能**在本轮已经开始吐字后改当前 prompt，节省只发生在下一轮。
 - 助手没复述过的路径/错误码会从模型视图里消失；连续纯 `tool_call` 时 `after_any` 比 `after_text` 更激进。默认不要改 `keep_recent`。
 
@@ -153,6 +162,8 @@ Working log 是辅助恢复文件，SQLite transcript 仍是会话事实源；�
 | 路径 | 职责 |
 |------|------|
 | `session/micro-compact.ts` | `microCompactMessages` 纯函数 |
+| `tools/builtin-tools.ts` | `retrieve_tool_result`（读本会话落库 `tool_result`） |
+| `tools/artifact-tools.ts` | `read_artifact_page` / `search_artifact_content` |
 | `session/session-budget.ts` | `calculateSessionBudget` / `resolveHistoryTokenBudget` |
 | `session/working-log.ts` | `appendWorkingLogEntry` / `readWorkingLogTail` |
 | `model/episodic-selection.ts` | `selectEpisodicMessages` + cognitive state 适配 |

@@ -4675,6 +4675,60 @@
       ]
     },
     {
+      "id": "rsibench-eval-maa",
+      "title": "评估机制触发审计、兄弟轨迹离线对照与首轮早筛",
+      "tests": [
+        "packages/core/test/eval-regret-diff.test.js",
+        "packages/core/test/eval-sibling-contrast.test.js"
+      ]
+    },
+    {
+      "id": "rsibench-eval-trace-retention",
+      "title": "评测工作进程配置保留、脱敏追踪摘要留存与基线底线校验加固",
+      "tests": [
+        "packages/core/test/eval-worker-trace-retention.test.js"
+      ]
+    },
+    {
+      "id": "rsibench-observation-archive",
+      "title": "归档超长工具结果预览保留头尾与真实查阅指引",
+      "tests": [
+        "packages/core/test/paged-artifact.test.js"
+      ]
+    },
+    {
+      "id": "rsibench-sandbox-silent-success",
+      "title": "沙箱与命令执行缺少成功证据时默认判失败",
+      "tests": [
+        "packages/core/test/bash-execution-result.test.js",
+        "packages/core/test/sandbox-silent-success.test.js"
+      ]
+    },
+    {
+      "id": "rsibench-self-heal-inheritance",
+      "title": "自愈修复合入与重启继承链路修复",
+      "tests": [
+        "packages/core/test/self-heal-executors.test.js",
+        "packages/core/test/supervisor-restart-auth.test.js"
+      ]
+    },
+    {
+      "id": "rsibench-skill-boundary",
+      "title": "技能触发词词边界匹配与领域手册默认候选",
+      "tests": [
+        "packages/core/test/builtin-skills.test.js",
+        "packages/core/test/lean-default-skills.test.js"
+      ]
+    },
+    {
+      "id": "rsibench-token-cost",
+      "title": "模型 Token 成本参考价格目录升级与边界安全分段前缀匹配",
+      "tests": [
+        "packages/agent-loop/src/model/token-cost.test.ts",
+        "packages/core/test/token-cost.test.js"
+      ]
+    },
+    {
       "id": "runtime-diagnostics-skill",
       "title": "Agent Home 故障排查技能",
       "tests": [
