@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   createPagedArtifact,
+  formatToolResultArchivePreview,
   maybeArchiveToolResult,
   readPagedArtifactPage,
   searchPagedArtifact
@@ -233,5 +234,97 @@ describe('paged artifact', () => {
       }),
       /不属于当前会话/
     );
+  });
+
+  it('keeps short tool-result archive previews intact', () => {
+    const fullText = 'short bash output\n[exit_code=0; signal=none]';
+    const preview = formatToolResultArchivePreview(
+      {
+        handle: 'art-short',
+        sessionId: 'sess-preview',
+        sourceTool: 'bash',
+        mimeType: 'text/plain',
+        encoding: 'utf-8',
+        storageRelPath: 'artifacts/sess-preview/art-short.txt',
+        totalBytes: fullText.length,
+        totalChars: fullText.length,
+        pageSizeChars: 1000,
+        totalPages: 1,
+        createdAt: '2026-12-28T00:00:00.000Z',
+        kind: 'paged_artifact'
+      },
+      1000,
+      fullText
+    );
+    assert.equal(preview.includes(fullText), true);
+    assert.equal(preview.includes('omitted'), false);
+  });
+
+  it('keeps archive preview head, tail error stack, and omitted count [AC:rsibench-observation-archive#AC-1]', () => {
+    const previewChars = 1000;
+    const headMarker = 'HEAD-START-visible-command-output';
+    const midMarker = 'MID-ONLY-should-be-omitted-from-preview';
+    const tailStack = 'Error: boom\n    at fail (/tmp/job.js:12:3)\n    at run (/tmp/job.js:40:1)';
+    const tailExit = '[exit_code=1; signal=none]';
+    const fullText = `${headMarker}\n${'H'.repeat(700)}\n${midMarker}\n${'M'.repeat(2500)}\n${tailStack}\n${tailExit}`;
+    assert.ok(fullText.length > previewChars);
+
+    const preview = formatToolResultArchivePreview(
+      {
+        handle: 'art-long',
+        sessionId: 'sess-preview',
+        sourceTool: 'bash',
+        mimeType: 'text/plain',
+        encoding: 'utf-8',
+        storageRelPath: 'artifacts/sess-preview/art-long.txt',
+        totalBytes: fullText.length,
+        totalChars: fullText.length,
+        pageSizeChars: 1000,
+        totalPages: 4,
+        createdAt: '2026-12-28T00:00:00.000Z',
+        kind: 'paged_artifact'
+      },
+      previewChars,
+      fullText
+    );
+
+    const headChars = Math.max(1, Math.floor(previewChars * 0.6));
+    const tailChars = Math.max(1, previewChars - headChars);
+    const omitted = fullText.length - headChars - tailChars;
+
+    assert.equal(preview.includes(headMarker), true);
+    assert.equal(preview.includes(tailStack), true);
+    assert.equal(preview.includes(tailExit), true);
+    assert.equal(preview.includes(midMarker), false);
+    assert.match(preview, new RegExp(`omitted ${omitted} chars`));
+    assert.match(preview, /use read_artifact_page \/ search_artifact_content/);
+  });
+
+  it('points archive preview retrieval at artifact page/search tools [AC:rsibench-observation-archive#AC-2]', () => {
+    const fullText = `${'Z'.repeat(1500)}\n[exit_code=1; signal=none]`;
+    const preview = formatToolResultArchivePreview(
+      {
+        handle: 'art-guide',
+        sessionId: 'sess-preview',
+        sourceTool: 'bash',
+        mimeType: 'text/plain',
+        encoding: 'utf-8',
+        storageRelPath: 'artifacts/sess-preview/art-guide.txt',
+        totalBytes: fullText.length,
+        totalChars: fullText.length,
+        pageSizeChars: 1000,
+        totalPages: 2,
+        createdAt: '2026-12-28T00:00:00.000Z',
+        kind: 'paged_artifact'
+      },
+      1000,
+      fullText
+    );
+
+    assert.match(preview, /read_artifact_page/);
+    assert.match(preview, /search_artifact_content/);
+    assert.doesNotMatch(preview, /retrieve_tool_result 仍可用于历史 stub/);
+    assert.doesNotMatch(preview, /retrieve_tool_result[^\n]{0,40}(全文|归档全文|完整内容)/);
+    assert.match(preview, /归档全文请使用 read_artifact_page \/ search_artifact_content/);
   });
 });
