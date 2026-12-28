@@ -8,7 +8,8 @@ import { groupReplySlots } from './reply-hover-run.ts';
 import { quoteFromReply } from './reply-quote.ts';
 import { lastUserQuestion, sessionRowCopy } from './session-row.ts';
 import { isUserPreferenceKey } from './user-preference-schema.ts';
-import { preferenceStorage } from './user-preference-storage.ts';
+import { acknowledgePreferences, pendingPreferences, preferenceStorage } from './user-preference-storage.ts';
+import { applyFontSize } from './font-size.ts';
 import { zh } from './i18n/messages/zh/index.ts';
 import { en } from './i18n/messages/en/index.ts';
 import type { BotInfo } from './types.ts';
@@ -426,4 +427,62 @@ test('群聊与分组操作收进菜单，拖动说明不常驻占行 [AC:sideba
   assert.match(list, /title=\{t\('play\.sidebar\.reorder'\)\}/);
   assert.doesNotMatch(list, />\{t\('play\.sidebar\.reorder'\)\}</);
   assert.equal(zh.play.rowMenu.label, '{name} 的更多操作');
+});
+
+test('存储受阻时字号仍即时生效且返回保存失败，字号卡片即时同步偏好 [AC:console-font-size-preference#AC-4]', () => {
+  const previousWindow = globalThis.window;
+  const previousDocument = globalThis.document;
+  const attrs = new Map<string, string>();
+  const data = new Map<string, string>();
+  let failWrites = false;
+  const storage = {
+    getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      if (failWrites) throw new Error('blocked');
+      data.set(key, value);
+    },
+    removeItem: (key: string) => {
+      data.delete(key);
+    },
+    key: (index: number) => [...data.keys()][index] ?? null,
+    get length() {
+      return data.size;
+    }
+  };
+  const root = {
+    setAttribute(name: string, value: string) {
+      attrs.set(name, value);
+    }
+  };
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { localStorage: storage } });
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { documentElement: root } });
+  try {
+    assert.equal(applyFontSize(18), true);
+    assert.equal(attrs.get('data-font-size'), '18');
+    assert.equal(data.get('lab.fontSize'), '18');
+    failWrites = true;
+    assert.equal(applyFontSize(13), false);
+    assert.equal(attrs.get('data-font-size'), '13');
+    assert.equal(pendingPreferences()['lab.fontSize'], '13');
+    acknowledgePreferences(pendingPreferences());
+  } finally {
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: previousWindow });
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: previousDocument });
+  }
+  const card = read('components/FontSizeSettingsCard.tsx');
+  assert.match(card, /createPreferenceSync\(api\)\.save/);
+  assert.match(card, /acknowledgePreferences/);
+});
+
+test('辅助标签字号不低于 12px 且状态提示满足对比度 [AC:mac-retina-text-readability#AC-2] [AC:mac-retina-text-readability#AC-3]', () => {
+  const groupLabel = rule(chatCss, '.play-layout[data-play-surface="chat"] .session-date-group__label');
+  assert.match(groupLabel, /font-size:\s*var\(--ui-home-hint,\s*12px\)/);
+  assert.match(groupLabel, /color:\s*var\(--ui-home-text-secondary,\s*#556057\)/);
+  const whenLabel = rule(chatCss, '.play-layout[data-play-surface="chat"] .session-item__when');
+  assert.match(whenLabel, /font-size:\s*var\(--ui-home-hint,\s*12px\)/);
+  assert.match(whenLabel, /color:\s*var\(--ui-home-text-secondary,\s*#556057\)/);
+  assert.match(chatCss, /\.chat-turn--assistant \.chat-turn__label:not\(\.chat-turn__label--bare\)\s*\{[^}]*font-size:\s*max\(var\(--ui-text-xs,\s*12px\),\s*0\.85em\)/);
+  assert.match(chatCss, /#sessionListMini \.bot-home\s*\{[^}]*--ui-home-text-tertiary:\s*var\(--ui-home-text-secondary\)/);
+  assert.match(chatCss, /#sessionListMini \.bot-home h3[\s\S]*font-size:\s*var\(--ui-text-xs,\s*12px\)/);
+  assert.match(chatCss, /\.global-status__chip\.ops-chip--warn\s*\{[^}]*color:\s*var\(--ui-home-warn,\s*#93650F\)[^}]*opacity:\s*1/);
 });

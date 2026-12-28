@@ -15,9 +15,9 @@ export function collectLegacyPreferences(storage: Storage): UserPreferences {
  }
  return values;
 }
-function write(key: string, value: string | null): void {
+function write(key: string, value: string | null): boolean {
  if (isUserPreferenceKey(key)) pending[key] = value;
- try { cacheValue(key,value); } catch { /* Pending data survives unavailable storage. */ }
+ try { cacheValue(key,value); return true; } catch { /* Pending data survives unavailable storage. */ return false; }
 }
 function cacheValue(key: string,value: string | null): void {
  if (value === null) window.localStorage.removeItem(key);
