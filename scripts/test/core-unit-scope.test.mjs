@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { DEFAULT_WEIGHT_MS, KNOWN_SLOW_MS } from '../ci/lpt-shard.mjs';
 import {
@@ -12,7 +13,16 @@ import {
   selectCoreUnitFiles,
   splitCoreUnitExecution
 } from '../ci/core-unit.mjs';
+import { parseOrderedTestArgs } from '../ci/run-ordered-tests.mjs';
+import { buildOrderedLaneArgs } from '../ci/retry-failed-tests.mjs';
+import * as testPartition from '../ci/test-partition.mjs';
+import { parseFailureLines } from '../ci/flaky-retry-lib.mjs';
+import { parseJUnit } from '../acceptance/acceptance-lib.mjs';
 import { createTempDir } from './helpers/create-temp-dir.mjs';
+
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const ORDERED_RUNNER = join(REPO_ROOT, 'scripts', 'ci', 'run-ordered-tests.mjs');
+const RETRY_CLI = join(REPO_ROOT, 'scripts', 'ci', 'retry-failed-tests.mjs');
 
 test('core unit tests run beside the two-minute gate without coverage or browser [AC:ci-fast-and-bihourly-gates#AC-10]', () => {
   const files = coreUnitFiles();
@@ -155,7 +165,7 @@ test('core-unit main runs Vitest and parallel Node before the serial phase with 
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.plan, '[core-unit] shard 1/1: 2 node test files (1 parallel at concurrency 3, 1 serial at concurrency 1) + agent-loop vitest');
   const starts = result.events.filter(({ event }) => event === 'start');
-  const nodeArgs = ['--experimental-strip-types', '--test', '--test-timeout=4321'];
+  const nodeArgs = ['--experimental-strip-types', 'scripts/ci/run-ordered-tests.mjs', '--test-timeout=4321'];
   assert.deepEqual(starts.find(({ lane }) => lane === 'parallel')?.args, [...nodeArgs, '--test-concurrency=3', parallelFile]);
   assert.deepEqual(starts.find(({ lane }) => lane === 'vitest')?.args, ['vitest.mjs', 'run']);
   assert.deepEqual(result.events.slice(-2), [
@@ -207,4 +217,232 @@ test('ci.yml keeps two unblocked core shards behind the exact Core unit tests ga
   assert.match(gate, /needs\.core-shard\.result/);
   assert.match(gate, /success/);
   assert.doesNotMatch(gate, /core-unit\.mjs|pnpm install|build-workspace/);
+});
+
+test('run-ordered-tests preserves exact longest-first execution order, reports JUnit/failures, and fails on error or timeout', (t) => {
+  assert.deepEqual(
+    parseOrderedTestArgs(['--concurrency', '3', '--timeout=900', '--junit', 'a/b.xml', '--failures=c/d.jsonl', '--', 'z.mjs', 'a.ts']),
+    { concurrency: 3, timeout: 900, junit: 'a/b.xml', failures: 'c/d.jsonl', files: ['z.mjs', 'a.ts'] }
+  );
+  for (const bad of [[], ['--'], ['--test-concurrency=0', 'a.mjs'], ['--test-timeout', 'abc', 'a.mjs'], ['--junit', '', 'a.mjs'], ['--bogus', 'a.mjs']]) {
+    assert.throws(() => parseOrderedTestArgs(bad));
+  }
+
+  const dir = createTempDir(t, 'ordered-runner-');
+  const orderLog = join(dir, 'order.log');
+  const zSlow = join(dir, 'z-slow.test.mjs');
+  const aFast = join(dir, 'a-fast.test.ts');
+  writeFileSync(
+    zSlow,
+    `import test from 'node:test';
+import { appendFileSync } from 'node:fs';
+import { setTimeout } from 'node:timers/promises';
+test('z-slow runs first', async () => {
+  appendFileSync(${JSON.stringify(orderLog)}, 'z:start\\n');
+  await setTimeout(60);
+  appendFileSync(${JSON.stringify(orderLog)}, 'z:end\\n');
+});
+`
+  );
+  writeFileSync(
+    aFast,
+    `import test from 'node:test';
+import { appendFileSync } from 'node:fs';
+test('a-fast runs second', () => {
+  const tag: string = 'a';
+  appendFileSync(${JSON.stringify(orderLog)}, tag + ':start\\n');
+  appendFileSync(${JSON.stringify(orderLog)}, tag + ':end\\n');
+});
+`
+  );
+
+  // a) Exact longest-first order + JUnit XML + spec stdout (even when parent sets NODE_TEST_CONTEXT).
+  const passJunit = join(dir, 'reports', 'pass.xml');
+  const ordered = spawnSync(
+    process.execPath,
+    ['--experimental-strip-types', ORDERED_RUNNER, '--test-concurrency=1', `--junit=${passJunit}`, '--', zSlow, aFast],
+    { encoding: 'utf8', timeout: 15_000 }
+  );
+  assert.ifError(ordered.error);
+  assert.equal(ordered.status, 0, `${ordered.stdout}\n${ordered.stderr}`);
+  assert.deepEqual(readFileSync(orderLog, 'utf8').trim().split('\n'), ['z:start', 'z:end', 'a:start', 'a:end']);
+  assert.match(ordered.stdout, /z-slow runs first/);
+  assert.match(ordered.stdout, /a-fast runs second/);
+  const passXml = readFileSync(passJunit, 'utf8');
+  assert.match(passXml, /<\/testsuites>\s*$/);
+  const passCases = parseJUnit(passXml);
+  assert.deepEqual(
+    passCases.map((c) => [c.name, c.outcome]),
+    [['z-slow runs first', 'passed'], ['a-fast runs second', 'passed']]
+  );
+
+  // b) & d) Failing test exits 1, writes spec stdout, valid JUnit XML, and JSONL failures file.
+  const failFile = join(dir, 'fail.test.mjs');
+  writeFileSync(
+    failFile,
+    `import test from 'node:test';
+test('passing sibling', () => {});
+test('failing leaf', () => { throw new Error('ordered-boom'); });
+`
+  );
+  const failJunit = join(dir, 'reports', 'fail.xml');
+  const failJsonl = join(dir, 'reports', 'failures.jsonl');
+  const failed = spawnSync(
+    process.execPath,
+    ['--experimental-strip-types', ORDERED_RUNNER, '--test-concurrency=1', '--junit', failJunit, '--failures', failJsonl, '--', failFile],
+    { encoding: 'utf8', timeout: 15_000 }
+  );
+  assert.ifError(failed.error);
+  assert.equal(failed.status, 1, `${failed.stdout}\n${failed.stderr}`);
+  assert.match(failed.stdout, /failing leaf/);
+  assert.match(failed.stdout, /ordered-boom/);
+  const failCases = parseJUnit(readFileSync(failJunit, 'utf8'));
+  assert.deepEqual(
+    failCases.map((c) => [c.name, c.outcome]),
+    [['passing sibling', 'passed'], ['failing leaf', 'failed']]
+  );
+  const failureEvents = parseFailureLines(readFileSync(failJsonl, 'utf8'));
+  assert.equal(failureEvents.length, 1);
+  assert.equal(failureEvents[0].name, 'failing leaf');
+  assert.match(failureEvents[0].message, /ordered-boom/);
+  assert.ok(String(failureEvents[0].file).endsWith('fail.test.mjs'));
+
+  // c) Timed-out test (--test-timeout=250) exits 1 and records timeout failure.
+  const timeoutFile = join(dir, 'timeout.test.mjs');
+  writeFileSync(
+    timeoutFile,
+    `import test from 'node:test';
+test('exceeds timeout', (t) => new Promise((resolve) => {
+  const timer = setTimeout(resolve, 5000);
+  t.signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+}));
+`
+  );
+  const timeoutJsonl = join(dir, 'reports', 'timeout-failures.jsonl');
+  const timedOut = spawnSync(
+    process.execPath,
+    ['--experimental-strip-types', ORDERED_RUNNER, '--test-concurrency=1', '--test-timeout=250', `--failures=${timeoutJsonl}`, '--', timeoutFile],
+    { encoding: 'utf8', timeout: 15_000 }
+  );
+  assert.ifError(timedOut.error);
+  assert.equal(timedOut.status, 1, `${timedOut.stdout}\n${timedOut.stderr}`);
+  const timeoutEvents = parseFailureLines(readFileSync(timeoutJsonl, 'utf8'));
+  assert.equal(timeoutEvents.length, 1);
+  assert.equal(timeoutEvents[0].failureType, 'testTimeoutFailure');
+});
+
+test('retry-failed-tests --lane executes ordered files via run-ordered-tests preserving LPT order', (t) => {
+  assert.deepEqual(
+    buildOrderedLaneArgs(
+      ['--experimental-strip-types', '--import=./scripts/ci/test-tmpdir.mjs', '--test', '--test-timeout=120000', '--test-concurrency=4'],
+      ['z.test.mjs', 'a.test.mjs'],
+      { failuresFile: '/tmp/f.jsonl', junit: '/tmp/u.xml' }
+    ),
+    [
+      '--experimental-strip-types',
+      '--import=./scripts/ci/test-tmpdir.mjs',
+      ORDERED_RUNNER,
+      '--test-concurrency=4',
+      '--test-timeout=120000',
+      '--failures=/tmp/f.jsonl',
+      '--junit=/tmp/u.xml',
+      '--',
+      'z.test.mjs',
+      'a.test.mjs',
+    ]
+  );
+
+  // End-to-end --lane unit fixture: a KNOWN_SLOW_MS file alphabetically after `a-fast.test.js`
+  // must execute before `a-fast.test.js` (and flaky failures must still be attributed & retried).
+  const slowEntry = Object.entries(KNOWN_SLOW_MS).find(
+    ([file, ms]) => file.startsWith('packages/core/test/') && file.endsWith('.test.js') && ms > DEFAULT_WEIGHT_MS && file > 'packages/core/test/a-fast.test.js'
+  );
+  assert.ok(slowEntry, 'expected a known slow packages/core/test/*.test.js file');
+  const slowFile = slowEntry[0];
+  const fastFile = 'packages/core/test/a-fast.test.js';
+
+  const repo = createTempDir(t, 'retry-lane-order-');
+  const orderLog = join(repo, 'lane-order.log');
+  const requiredLaneFiles = Object.entries(testPartition)
+    .filter(([key, val]) => key.endsWith('_TESTS') && Array.isArray(val))
+    .flatMap(([, val]) => val);
+  for (const rel of requiredLaneFiles) {
+    const dest = join(repo, rel);
+    mkdirSync(dirname(dest), { recursive: true });
+    writeFileSync(dest, `import test from 'node:test';\ntest(${JSON.stringify(rel)}, () => {});\n`);
+  }
+  mkdirSync(join(repo, 'packages/core/test'), { recursive: true });
+  writeFileSync(
+    join(repo, slowFile),
+    `import test from 'node:test';
+import { appendFileSync } from 'node:fs';
+test('known slow runs first', () => { appendFileSync(${JSON.stringify(orderLog)}, 'slow\\n'); });
+`
+  );
+  writeFileSync(
+    join(repo, fastFile),
+    `import test from 'node:test';
+import { appendFileSync } from 'node:fs';
+test('default weight runs second', () => { appendFileSync(${JSON.stringify(orderLog)}, 'fast\\n'); });
+`
+  );
+  const patterns = ['"packages/core/test/**/*.test.js"'];
+  if (requiredLaneFiles.some((f) => f.startsWith('scripts/'))) patterns.push('"scripts/**/*.test.mjs"');
+  writeFileSync(
+    join(repo, 'package.json'),
+    JSON.stringify({
+      type: 'module',
+      scripts: {
+        'test:unit': `node --experimental-strip-types --test --test-concurrency=1 ${patterns.join(' ')}`,
+      },
+    })
+  );
+  const junitOut = join(repo, 'results', 'unit.xml');
+  const reportOut = join(repo, 'flaky', 'unit.json');
+  const res = spawnSync(
+    process.execPath,
+    [RETRY_CLI, '--cwd', repo, '--lane', 'unit', '--concurrency', '1', '--junit', junitOut, '--report', reportOut],
+    { encoding: 'utf8', timeout: 20_000 }
+  );
+  assert.ifError(res.error);
+  assert.equal(res.status, 0, `${res.stdout}\n${res.stderr}`);
+  assert.deepEqual(readFileSync(orderLog, 'utf8').trim().split('\n'), ['slow', 'fast']);
+  const cases = parseJUnit(readFileSync(junitOut, 'utf8'));
+  assert.deepEqual(
+    cases.map((c) => [c.name, c.outcome]),
+    [['known slow runs first', 'passed'], ['default weight runs second', 'passed']]
+  );
+  const report = JSON.parse(readFileSync(reportOut, 'utf8'));
+  assert.equal(report.pass, true);
+  assert.equal(report.retried, false);
+
+  // Verify a flaky failure in --lane mode is captured via --failures and retried in isolation.
+  writeFileSync(
+    join(repo, fastFile),
+    `import test from 'node:test';
+import { existsSync, writeFileSync } from 'node:fs';
+test('flaky leaf', () => {
+  const marker = new URL('./flaked-once', import.meta.url);
+  if (!existsSync(marker)) { writeFileSync(marker, ''); throw new Error('first-pass-flake'); }
+});
+`
+  );
+  const flakyJunit = join(repo, 'results', 'flaky.xml');
+  const flakyReport = join(repo, 'flaky', 'flaky.json');
+  // Strip parent NODE_TEST_CONTEXT so the isolated `node --test` retry pass runs normally.
+  const { NODE_TEST_CONTEXT: _ctx, ...retryEnv } = process.env;
+  const flakyRes = spawnSync(
+    process.execPath,
+    [RETRY_CLI, '--cwd', repo, '--lane', 'unit', '--concurrency', '1', '--junit', flakyJunit, '--report', flakyReport],
+    { env: retryEnv, encoding: 'utf8', timeout: 20_000 }
+  );
+  assert.ifError(flakyRes.error);
+  assert.equal(flakyRes.status, 1, `${flakyRes.stdout}\n${flakyRes.stderr}`);
+  const parsedFlaky = JSON.parse(readFileSync(flakyReport, 'utf8'));
+  assert.equal(parsedFlaky.retried, true);
+  assert.equal(parsedFlaky.pass, false);
+  assert.deepEqual(parsedFlaky.flaky.map((g) => g.file), [fastFile]);
+  assert.deepEqual(parsedFlaky.failed, []);
+  const retryCases = parseJUnit(readFileSync(join(repo, 'results', 'flaky.retry-1.xml'), 'utf8'));
+  assert.deepEqual(retryCases.map((c) => [c.name, c.outcome]), [['flaky leaf', 'passed']]);
 });

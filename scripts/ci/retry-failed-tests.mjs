@@ -54,6 +54,7 @@ export function ensureTestTimeout(flags, timeoutMs) {
   return next;
 }
 const REPORTER = fileURLToPath(new URL('./failed-tests-reporter.mjs', import.meta.url));
+const ORDERED_RUNNER = fileURLToPath(new URL('./run-ordered-tests.mjs', import.meta.url));
 
 function parseArgs(argv) {
   const args = { script: 'test:unit', label: 'unit', report: null, junit: null, maxRetryFiles: DEFAULT_MAX_RETRY_FILES, cwd: REPO_ROOT };
@@ -85,7 +86,7 @@ function withConcurrency(flags, concurrency) {
   return next;
 }
 
-export function resolveCommand(args, root) {
+function resolveRunTarget(args, root) {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   let command = pkg.scripts?.[args.script];
   if (args.shard && args.lane !== 'unit' && args.lane !== 'formal') throw new Error('--shard is only valid with --lane unit or formal');
@@ -99,19 +100,59 @@ export function resolveCommand(args, root) {
     const flags = concurrency ? withConcurrency(plan.flags, concurrency) : plan.flags;
     const timeoutMs = laneTimeoutMs(args.lane);
     const timed = timeoutMs ? ensureTestTimeout(flags, timeoutMs) : flags;
-    command = ['node', ...timed, ...orderLongestFirst(selected).map(shellQuote)].join(' ');
-  } else if (args.concurrency && command) {
+    const orderedFiles = orderLongestFirst(selected);
+    command = ['node', ...timed, ...orderedFiles.map(shellQuote)].join(' ');
+    return { command, orderedFiles };
+  }
+  if (args.concurrency && command) {
     const { flags, patterns } = splitNodeTestCommand(command);
     command = ['node', ...withConcurrency(flags, args.concurrency), ...patterns].join(' ');
   }
   if (!command) throw new Error(`package.json has no script "${args.script}"`);
-  return command;
+  return { command, orderedFiles: null };
+}
+
+export function resolveCommand(args, root) {
+  return resolveRunTarget(args, root).command;
+}
+
+export function buildOrderedLaneArgs(flags, orderedFiles, { failuresFile, junit } = {}) {
+  const runtimeFlags = [];
+  let concurrencyFlag = null;
+  let timeoutFlag = null;
+  for (let i = 0; i < flags.length; i += 1) {
+    const flag = flags[i];
+    if (flag === '--test') continue;
+    if (flag.startsWith('--test-concurrency=')) {
+      concurrencyFlag = flag;
+      continue;
+    }
+    if (flag === '--test-concurrency' && i + 1 < flags.length) {
+      concurrencyFlag = `--test-concurrency=${flags[++i]}`;
+      continue;
+    }
+    if (flag.startsWith('--test-timeout=')) {
+      timeoutFlag = flag;
+      continue;
+    }
+    if (flag === '--test-timeout' && i + 1 < flags.length) {
+      timeoutFlag = `--test-timeout=${flags[++i]}`;
+      continue;
+    }
+    runtimeFlags.push(flag);
+  }
+  const runnerFlags = [];
+  if (concurrencyFlag) runnerFlags.push(concurrencyFlag);
+  if (timeoutFlag) runnerFlags.push(timeoutFlag);
+  if (failuresFile) runnerFlags.push(`--failures=${failuresFile}`);
+  if (junit) runnerFlags.push(`--junit=${junit}`);
+  return [...runtimeFlags, ORDERED_RUNNER, ...runnerFlags, '--', ...orderedFiles];
 }
 
 function main(isolatedTmp, isolatedEnv) {
   const args = parseArgs(process.argv.slice(2));
   const root = args.cwd;
-  const command = resolveCommand(args, root);
+  const { command, orderedFiles } = resolveRunTarget(args, root);
   const { flags } = splitNodeTestCommand(command);
 
   const tmp = fs.mkdtempSync(path.join(isolatedTmp || os.tmpdir(), 'retry-failed-tests-'));
@@ -119,19 +160,31 @@ function main(isolatedTmp, isolatedEnv) {
     const failuresFile = path.join(tmp, 'failures.jsonl');
     if (args.junit) fs.mkdirSync(path.dirname(args.junit), { recursive: true });
     const junitFlags = (file) => (file ? ['--test-reporter=junit', `--test-reporter-destination=${file}`] : []);
-    const shellCommand = buildShellCommand(command, {
-      nodeBin: process.execPath,
-      extraFlags: [
-        '--test-reporter=spec',
-        '--test-reporter-destination=stdout',
-        `--test-reporter=${REPORTER}`,
-        `--test-reporter-destination=${failuresFile}`,
-        ...junitFlags(args.junit)
-      ]
-    });
 
     console.log(`[retry-failed-tests] pnpm run ${args.script} (first pass)`);
-    const first = spawnSync('sh', ['-c', shellCommand], { cwd: root, stdio: 'inherit', env: isolatedEnv });
+    const first = orderedFiles
+      ? spawnSync(
+          process.execPath,
+          buildOrderedLaneArgs(flags, orderedFiles, { failuresFile, junit: args.junit }),
+          { cwd: root, stdio: 'inherit', env: isolatedEnv }
+        )
+      : spawnSync(
+          'sh',
+          [
+            '-c',
+            buildShellCommand(command, {
+              nodeBin: process.execPath,
+              extraFlags: [
+                '--test-reporter=spec',
+                '--test-reporter-destination=stdout',
+                `--test-reporter=${REPORTER}`,
+                `--test-reporter-destination=${failuresFile}`,
+                ...junitFlags(args.junit)
+              ]
+            })
+          ],
+          { cwd: root, stdio: 'inherit', env: isolatedEnv }
+        );
     const firstExitCode = first.status ?? 1;
     const failures = fs.existsSync(failuresFile) ? parseFailureLines(fs.readFileSync(failuresFile, 'utf8')) : [];
     const { files, unattributed } = groupFailuresByFile(failures, root);

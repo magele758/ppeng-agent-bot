@@ -79,7 +79,7 @@ function parseTimeoutMs(raw) {
 
 /** Node test argv. `--test-timeout` defaults to 120s and can be overridden. */
 export function coreUnitNodeArgs(concurrency, files, testTimeoutMs = DEFAULT_TEST_TIMEOUT_MS) {
-  return ['--experimental-strip-types', '--test', `--test-timeout=${testTimeoutMs}`, `--test-concurrency=${concurrency}`, ...files];
+  return ['--experimental-strip-types', 'scripts/ci/run-ordered-tests.mjs', `--test-timeout=${testTimeoutMs}`, `--test-concurrency=${concurrency}`, ...files];
 }
 
 /**
