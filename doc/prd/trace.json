@@ -20,19 +20,16 @@
           "id": "bot-entry-simplification",
           "title": "Bot 创建入口统一与管理页面职责拆分",
           "tests": [
-            "e2e/bot-entry-sidebar.spec.ts",
-            "e2e/bot-management-focus.spec.ts",
-            "e2e/bot-room-deletion.spec.ts",
-            "e2e/bot-task-settings-split.spec.ts"
+            "e2e/bot-creation-appearance.spec.ts",
+            "e2e/bot-sidebar-groups.spec.ts",
+            "e2e/bot-tasks-ui.spec.ts"
           ]
         },
         {
           "id": "bots",
           "title": "Bot 名册、互发消息与权限",
           "tests": [
-            "e2e/agent-home-features.spec.ts",
-            "e2e/bot-model.spec.ts",
-            "e2e/bot-policy.spec.ts",
+            "e2e/bot-policy-and-settings.spec.ts",
             "packages/core/test/bot-memory-namespace.test.js",
             "packages/core/test/bot-model-override.test.js",
             "packages/core/test/bots.test.js",
@@ -137,7 +134,7 @@
             "apps/daemon/test/bot-materials.test.ts",
             "apps/web-console/components/BotDetailMenu.test.ts",
             "apps/web-console/lib/bot-detail-menu.test.ts",
-            "e2e/bot-detail-skills.spec.ts"
+            "e2e/bot-skills-daydream-ui.spec.ts"
           ]
         },
         {
@@ -145,7 +142,7 @@
           "title": "在 Bot 详情中查看可选技能并管理技能",
           "tests": [
             "apps/daemon/test/bot-skill-selection.test.ts",
-            "e2e/bot-detail-skills.spec.ts",
+            "e2e/bot-skills-daydream-ui.spec.ts",
             "packages/core/test/agent-skill-management.test.js"
           ]
         },
@@ -153,10 +150,9 @@
           "id": "bot-entry-simplification",
           "title": "Bot 创建入口统一与管理页面职责拆分",
           "tests": [
-            "e2e/bot-entry-sidebar.spec.ts",
-            "e2e/bot-management-focus.spec.ts",
-            "e2e/bot-room-deletion.spec.ts",
-            "e2e/bot-task-settings-split.spec.ts"
+            "e2e/bot-creation-appearance.spec.ts",
+            "e2e/bot-sidebar-groups.spec.ts",
+            "e2e/bot-tasks-ui.spec.ts"
           ]
         },
         {
@@ -171,14 +167,14 @@
           "id": "bot-first-task-dismissal",
           "title": "首次任务引导可关闭且不干扰已有对话",
           "tests": [
-            "e2e/bot-first-task-dismissal.spec.ts"
+            "e2e/bot-first-task-onboarding.spec.ts"
           ]
         },
         {
           "id": "bot-first-task-new-user",
           "title": "首次任务引导只给新用户看",
           "tests": [
-            "e2e/bot-first-task-new-user.spec.ts"
+            "e2e/bot-first-task-onboarding.spec.ts"
           ]
         },
         {
@@ -186,8 +182,7 @@
           "title": "Bot 功能分组、共享范围优先级与头像修复",
           "tests": [
             "apps/web-console/components/BotFace.render.test.ts",
-            "e2e/bot-functional-groups.spec.ts",
-            "e2e/bot-room-deletion.spec.ts",
+            "e2e/bot-sidebar-groups.spec.ts",
             "packages/core/test/bot-functional-groups.test.js",
             "packages/core/test/bot-reply-quote.test.js",
             "packages/core/test/bot-room-deletion.test.js",
@@ -204,7 +199,6 @@
           "tests": [
             "apps/daemon/test/bot-goals-panel-rules.test.ts",
             "apps/web-console/components/bot-work/BotGoals.panel.test.ts",
-            "e2e/bot-goals-panel-threshold.spec.ts",
             "packages/core/test/bot-goals-panel-rules.test.js"
           ]
         },
@@ -212,14 +206,14 @@
           "id": "bot-goals-panel-threshold",
           "title": "目标与进展少于两个目标时不展示",
           "tests": [
-            "e2e/bot-goals-panel-threshold.spec.ts"
+            "e2e/bot-goals-ui.spec.ts"
           ]
         },
         {
           "id": "bot-group-cleanup",
           "title": "删除分组时可一并删除 Bot",
           "tests": [
-            "e2e/bot-functional-groups.spec.ts",
+            "e2e/bot-sidebar-groups.spec.ts",
             "scripts/test/bot-functional-group-routes.test.mjs"
           ]
         },
@@ -227,15 +221,14 @@
           "id": "bot-group-disclosure-memory",
           "title": "刷新后记住各 Bot 分组的展开状态",
           "tests": [
-            "e2e/bot-functional-groups.spec.ts"
+            "e2e/bot-sidebar-groups.spec.ts"
           ]
         },
         {
           "id": "bot-group-drag-only",
           "title": "Bot 侧栏移组仅保留拖拽入口",
           "tests": [
-            "e2e/bot-entry-sidebar.spec.ts",
-            "e2e/bot-functional-groups.spec.ts"
+            "e2e/bot-sidebar-groups.spec.ts"
           ]
         },
         {
@@ -259,7 +252,7 @@
             "apps/web-console/components/BotPinArea.test.ts",
             "apps/web-console/lib/bot-pin-area.test.ts",
             "apps/web-console/lib/bot-pin.test.ts",
-            "e2e/bot-pin-area.spec.ts"
+            "e2e/bot-sidebar-groups.spec.ts"
           ]
         },
         {
@@ -273,8 +266,8 @@
           "id": "bot-session-row",
           "title": "单 Bot 会话行显示名字、问题和活体脸",
           "tests": [
+            "apps/web-console/lib/e2e-migrated-contracts.test.ts",
             "apps/web-console/lib/session-row.test.ts",
-            "e2e/agent-home-features.spec.ts",
             "packages/core/test/bot-history-memory.test.js"
           ]
         },
@@ -283,15 +276,15 @@
           "title": "Bot 名册入口与主对话一致",
           "tests": [
             "apps/web-console/lib/bots.test.ts",
-            "e2e/bot-functional-groups.spec.ts",
-            "e2e/grok-local-history.spec.ts"
+            "e2e/bot-sidebar-groups.spec.ts",
+            "e2e/chat-history-sidebar.spec.ts"
           ]
         },
         {
           "id": "bot-skill-panel-layout",
           "title": "Bot 技能面板布局清晰且适应窄屏",
           "tests": [
-            "e2e/bot-detail-skills.spec.ts"
+            "e2e/bot-skills-daydream-ui.spec.ts"
           ]
         },
         {
@@ -308,7 +301,7 @@
           "title": "Bot 工作台引用、任务通知、上下文与长会话体验优化",
           "tests": [
             "apps/web-console/lib/feed-window.test.ts",
-            "e2e/bot-interaction-polish.spec.ts",
+            "e2e/bot-draft-and-chat-ux.spec.ts",
             "packages/core/test/bot-functional-groups.test.js",
             "packages/core/test/normal-request-budget.test.js",
             "packages/core/test/routine-continuation.test.js"
@@ -318,9 +311,7 @@
           "id": "bots",
           "title": "Bot 名册、互发消息与权限",
           "tests": [
-            "e2e/agent-home-features.spec.ts",
-            "e2e/bot-model.spec.ts",
-            "e2e/bot-policy.spec.ts",
+            "e2e/bot-policy-and-settings.spec.ts",
             "packages/core/test/bot-memory-namespace.test.js",
             "packages/core/test/bot-model-override.test.js",
             "packages/core/test/bots.test.js",
@@ -335,8 +326,8 @@
           "id": "default-super-bot",
           "title": "默认 Super Bot 的状态查看、派工与结果汇总",
           "tests": [
-            "e2e/bot-work-recovery.spec.ts",
-            "e2e/bot-workspace.spec.ts",
+            "e2e/bot-tasks-ui.spec.ts",
+            "e2e/bot-workspace-core.spec.ts",
             "e2e/lab.smoke.spec.ts",
             "packages/core/test/bot-work.test.js",
             "packages/core/test/message-agent.test.js",
@@ -347,16 +338,15 @@
           "id": "functional-group-disclosure",
           "title": "Bot 侧栏功能分组折叠与展开",
           "tests": [
-            "e2e/bot-functional-groups.spec.ts"
+            "e2e/bot-sidebar-groups.spec.ts"
           ]
         },
         {
           "id": "low-interference-onboarding-goals",
           "title": "仅向新用户展示首次引导并隐藏少量目标面板",
           "tests": [
-            "e2e/bot-first-task-dismissal.spec.ts",
-            "e2e/bot-first-task-new-user.spec.ts",
-            "e2e/bot-goals-panel-threshold.spec.ts"
+            "e2e/bot-first-task-onboarding.spec.ts",
+            "e2e/bot-goals-ui.spec.ts"
           ]
         },
         {
@@ -395,7 +385,7 @@
           "title": "Bot 历史图片兼容与群聊发送恢复",
           "tests": [
             "apps/web-console/lib/model-errors.test.ts",
-            "e2e/bot-chat-recovery.spec.ts",
+            "e2e/bot-draft-and-chat-ux.spec.ts",
             "packages/core/test/bot-rooms.test.js",
             "packages/core/test/image-compatibility.test.js"
           ]
@@ -471,7 +461,7 @@
           "tests": [
             "apps/daemon/test/input-suggestion-cache.test.ts",
             "apps/daemon/test/input-suggestion-http.test.ts",
-            "e2e/bot-input-suggestion-cache.spec.ts"
+            "e2e/bot-draft-and-chat-ux.spec.ts"
           ]
         },
         {
@@ -479,7 +469,7 @@
           "title": "引用某条 Bot 回复再发消息",
           "tests": [
             "apps/web-console/components/ReplyQuote.test.ts",
-            "e2e/bot-reply-quote.spec.ts",
+            "e2e/bot-workspace-core.spec.ts",
             "packages/agent-loop/src/session/apply-claimed-inbox.test.ts",
             "packages/agent-loop/src/session/fork-quote.test.ts",
             "packages/agent-loop/src/session/step-inbox-context.test.ts",
@@ -492,14 +482,14 @@
           "id": "bot-sidebar-load",
           "title": "Bot 侧栏按需加载与切换响应",
           "tests": [
-            "e2e/history-startup.spec.ts"
+            "e2e/chat-history-sidebar.spec.ts"
           ]
         },
         {
           "id": "bot-status-polling",
           "title": "工作状态轮询区分慢响应和断线",
           "tests": [
-            "e2e/bot-status-polling.spec.ts",
+            "apps/web-console/lib/e2e-migrated-contracts.test.ts",
             "scripts/test/bot-room-models.test.mjs",
             "scripts/test/bot-work-routes.test.mjs"
           ]
@@ -524,7 +514,6 @@
           "title": "Bot 工作期间持续动态、列表待机保持活性",
           "tests": [
             "apps/web-console/components/BotFace.render.test.ts",
-            "e2e/bot-working-state.spec.ts",
             "scripts/test/bot-work-routes.test.mjs"
           ]
         },
@@ -686,7 +675,7 @@
           "tests": [
             "apps/daemon/test/bot-goals-http.test.ts",
             "apps/daemon/test/bot-goals.test.ts",
-            "e2e/bot-multi-goal.spec.ts",
+            "e2e/bot-goals-ui.spec.ts",
             "packages/core/test/bot-goal-intake.test.js",
             "packages/core/test/bot-goal-routing-gateway.test.js",
             "packages/core/test/bot-goal-routing-runtime.test.js",
@@ -710,14 +699,14 @@
           "id": "bot-network-motion",
           "title": "协作网络从 Bot 特写展开",
           "tests": [
-            "e2e/bot-network-motion.spec.ts"
+            "e2e/bot-notices-auth.spec.ts"
           ]
         },
         {
           "id": "bot-network-pan",
           "title": "横向拖动的 Bot 协作全景",
           "tests": [
-            "e2e/bot-network-motion.spec.ts"
+            "e2e/bot-notices-auth.spec.ts"
           ]
         },
         {
@@ -736,9 +725,7 @@
             "apps/web-console/lib/bot-product-state.test.ts",
             "apps/web-console/lib/bot-recovery-link.test.ts",
             "apps/web-console/lib/bot-work-state.test.ts",
-            "e2e/bot-product-approval.spec.ts",
-            "e2e/bot-product-delivery.spec.ts",
-            "e2e/bot-product-state.spec.ts",
+            "e2e/bot-tasks-ui.spec.ts",
             "packages/core/test/bot-product-activity.test.js",
             "packages/core/test/bot-product-delivery.test.js",
             "packages/core/test/bot-work.test.js"
@@ -748,7 +735,8 @@
           "id": "bot-product-p1",
           "title": "Bot首次任务与软件连接引导",
           "tests": [
-            "e2e/bot-product-onboarding.spec.ts",
+            "e2e/bot-first-task-onboarding.spec.ts",
+            "e2e/bot-workspace-core.spec.ts",
             "packages/core/test/software-execution.test.js",
             "scripts/test/bot-product-connection.test.mjs"
           ]
@@ -757,10 +745,7 @@
           "id": "bot-product-p2",
           "title": "Bot成果复用记忆纠错与持续协作",
           "tests": [
-            "e2e/bot-product-metrics.spec.ts",
-            "e2e/bot-product-onboarding.spec.ts",
-            "e2e/bot-product-p2.spec.ts",
-            "e2e/bot-workspace.spec.ts",
+            "e2e/bot-workspace-core.spec.ts",
             "packages/core/test/bot-product-collaboration.test.js",
             "packages/core/test/bot-product-delivery.test.js",
             "packages/core/test/bot-product-memory.test.js",
@@ -862,7 +847,7 @@
           "title": "多 Bot 群会话与可靠发言",
           "tests": [
             "apps/web-console/lib/history-window.test.ts",
-            "e2e/bot-workspace.spec.ts",
+            "e2e/bot-workspace-core.spec.ts",
             "packages/core/test/bot-room-sparse-routing.test.js",
             "packages/core/test/bot-room-speaker-pick.test.js",
             "packages/core/test/bot-room-wave-dispatch.test.js",
@@ -878,7 +863,7 @@
           "id": "bot-software-execution",
           "title": "Bot 软件连接与可靠执行",
           "tests": [
-            "e2e/bot-workspace.spec.ts",
+            "e2e/bot-workspace-core.spec.ts",
             "packages/core/test/bash-execution-result.test.js",
             "packages/core/test/discovery-openapi.test.js",
             "packages/core/test/software-dns-policy.test.js",
@@ -909,9 +894,7 @@
           "id": "bots",
           "title": "Bot 名册、互发消息与权限",
           "tests": [
-            "e2e/agent-home-features.spec.ts",
-            "e2e/bot-model.spec.ts",
-            "e2e/bot-policy.spec.ts",
+            "e2e/bot-policy-and-settings.spec.ts",
             "packages/core/test/bot-memory-namespace.test.js",
             "packages/core/test/bot-model-override.test.js",
             "packages/core/test/bots.test.js",
@@ -926,8 +909,8 @@
           "id": "default-super-bot",
           "title": "默认 Super Bot 的状态查看、派工与结果汇总",
           "tests": [
-            "e2e/bot-work-recovery.spec.ts",
-            "e2e/bot-workspace.spec.ts",
+            "e2e/bot-tasks-ui.spec.ts",
+            "e2e/bot-workspace-core.spec.ts",
             "e2e/lab.smoke.spec.ts",
             "packages/core/test/bot-work.test.js",
             "packages/core/test/message-agent.test.js",
@@ -946,7 +929,7 @@
           "id": "group-chat-stable-layout",
           "title": "群聊顶部状态更新和输入区布局",
           "tests": [
-            "e2e/group-chat-stable-layout.spec.ts"
+            "apps/web-console/lib/e2e-migrated-contracts.test.ts"
           ]
         },
         {
@@ -960,7 +943,7 @@
           "id": "group-mode-instant-selection",
           "title": "群聊回复方式可以连续切换",
           "tests": [
-            "e2e/group-mode-instant-selection.spec.ts"
+            "e2e/group-room-settings-ui.spec.ts"
           ]
         },
         {
@@ -984,7 +967,7 @@
           "title": "群聊辩论回复方式",
           "tests": [
             "apps/web-console/lib/group-debate.test.ts",
-            "e2e/room-debate-mode.spec.ts",
+            "e2e/group-room-settings-ui.spec.ts",
             "packages/core/test/bot-room-debate.test.js"
           ]
         },
@@ -992,7 +975,7 @@
           "id": "room-task-collaboration",
           "title": "群聊临时负责人任务协作模式",
           "tests": [
-            "e2e/room-task-collaboration.spec.ts",
+            "e2e/room-settings-e2e.spec.ts",
             "packages/core/test/bot-room-wave-dispatch.test.js",
             "packages/core/test/bot-rooms.test.js",
             "packages/core/test/tool-exposure-tiers.test.js"
@@ -1062,7 +1045,7 @@
             "apps/daemon/test/bot-materials.test.ts",
             "apps/web-console/components/BotDetailMenu.test.ts",
             "apps/web-console/lib/bot-detail-menu.test.ts",
-            "e2e/bot-detail-skills.spec.ts"
+            "e2e/bot-skills-daydream-ui.spec.ts"
           ]
         },
         {
@@ -1070,7 +1053,7 @@
           "title": "在 Bot 详情中查看可选技能并管理技能",
           "tests": [
             "apps/daemon/test/bot-skill-selection.test.ts",
-            "e2e/bot-detail-skills.spec.ts",
+            "e2e/bot-skills-daydream-ui.spec.ts",
             "packages/core/test/agent-skill-management.test.js"
           ]
         },
@@ -1078,24 +1061,23 @@
           "id": "bot-entry-simplification",
           "title": "Bot 创建入口统一与管理页面职责拆分",
           "tests": [
-            "e2e/bot-entry-sidebar.spec.ts",
-            "e2e/bot-management-focus.spec.ts",
-            "e2e/bot-room-deletion.spec.ts",
-            "e2e/bot-task-settings-split.spec.ts"
+            "e2e/bot-creation-appearance.spec.ts",
+            "e2e/bot-sidebar-groups.spec.ts",
+            "e2e/bot-tasks-ui.spec.ts"
           ]
         },
         {
           "id": "bot-first-task-dismissal",
           "title": "首次任务引导可关闭且不干扰已有对话",
           "tests": [
-            "e2e/bot-first-task-dismissal.spec.ts"
+            "e2e/bot-first-task-onboarding.spec.ts"
           ]
         },
         {
           "id": "bot-first-task-new-user",
           "title": "首次任务引导只给新用户看",
           "tests": [
-            "e2e/bot-first-task-new-user.spec.ts"
+            "e2e/bot-first-task-onboarding.spec.ts"
           ]
         },
         {
@@ -1103,8 +1085,7 @@
           "title": "Bot 功能分组、共享范围优先级与头像修复",
           "tests": [
             "apps/web-console/components/BotFace.render.test.ts",
-            "e2e/bot-functional-groups.spec.ts",
-            "e2e/bot-room-deletion.spec.ts",
+            "e2e/bot-sidebar-groups.spec.ts",
             "packages/core/test/bot-functional-groups.test.js",
             "packages/core/test/bot-reply-quote.test.js",
             "packages/core/test/bot-room-deletion.test.js",
@@ -1131,7 +1112,6 @@
           "tests": [
             "apps/daemon/test/bot-goals-panel-rules.test.ts",
             "apps/web-console/components/bot-work/BotGoals.panel.test.ts",
-            "e2e/bot-goals-panel-threshold.spec.ts",
             "packages/core/test/bot-goals-panel-rules.test.js"
           ]
         },
@@ -1139,14 +1119,14 @@
           "id": "bot-goals-panel-threshold",
           "title": "目标与进展少于两个目标时不展示",
           "tests": [
-            "e2e/bot-goals-panel-threshold.spec.ts"
+            "e2e/bot-goals-ui.spec.ts"
           ]
         },
         {
           "id": "bot-group-cleanup",
           "title": "删除分组时可一并删除 Bot",
           "tests": [
-            "e2e/bot-functional-groups.spec.ts",
+            "e2e/bot-sidebar-groups.spec.ts",
             "scripts/test/bot-functional-group-routes.test.mjs"
           ]
         },
@@ -1154,15 +1134,14 @@
           "id": "bot-group-disclosure-memory",
           "title": "刷新后记住各 Bot 分组的展开状态",
           "tests": [
-            "e2e/bot-functional-groups.spec.ts"
+            "e2e/bot-sidebar-groups.spec.ts"
           ]
         },
         {
           "id": "bot-group-drag-only",
           "title": "Bot 侧栏移组仅保留拖拽入口",
           "tests": [
-            "e2e/bot-entry-sidebar.spec.ts",
-            "e2e/bot-functional-groups.spec.ts"
+            "e2e/bot-sidebar-groups.spec.ts"
           ]
         },
         {
@@ -1170,7 +1149,7 @@
           "title": "Bot 持续对话历史与记忆",
           "tests": [
             "apps/web-console/lib/history-window.test.ts",
-            "e2e/bot-workspace.spec.ts",
+            "e2e/bot-workspace-core.spec.ts",
             "packages/core/test/bot-history-memory.test.js",
             "packages/core/test/history-tool-unification.test.js",
             "packages/core/test/history-trigram-candidate.test.js",
@@ -1202,17 +1181,14 @@
             "apps/web-console/components/BotPinArea.test.ts",
             "apps/web-console/lib/bot-pin-area.test.ts",
             "apps/web-console/lib/bot-pin.test.ts",
-            "e2e/bot-pin-area.spec.ts"
+            "e2e/bot-sidebar-groups.spec.ts"
           ]
         },
         {
           "id": "bot-product-p2",
           "title": "Bot成果复用记忆纠错与持续协作",
           "tests": [
-            "e2e/bot-product-metrics.spec.ts",
-            "e2e/bot-product-onboarding.spec.ts",
-            "e2e/bot-product-p2.spec.ts",
-            "e2e/bot-workspace.spec.ts",
+            "e2e/bot-workspace-core.spec.ts",
             "packages/core/test/bot-product-collaboration.test.js",
             "packages/core/test/bot-product-delivery.test.js",
             "packages/core/test/bot-product-memory.test.js",
@@ -1236,8 +1212,8 @@
           "tests": [
             "apps/web-console/lib/routine-status.test.ts",
             "apps/web-console/lib/routine-time.test.ts",
-            "e2e/bot-work-recovery.spec.ts",
-            "e2e/bot-workspace.spec.ts",
+            "e2e/bot-tasks-ui.spec.ts",
+            "e2e/bot-workspace-core.spec.ts",
             "packages/core/test/cron-facade.test.js",
             "packages/core/test/cron-store.test.js",
             "packages/core/test/event-routine.test.js",
@@ -1252,7 +1228,7 @@
           "id": "bot-routine-main-session",
           "title": "Bot 定时任务跟自己的会话走",
           "tests": [
-            "e2e/bot-workspace.spec.ts",
+            "e2e/bot-workspace-core.spec.ts",
             "packages/core/test/routine-bot-session.test.js"
           ]
         },
@@ -1260,7 +1236,7 @@
           "id": "bot-scoped-skill-sharing",
           "title": "Bot 私有技能沉淀与指定 Bot 共享",
           "tests": [
-            "e2e/bot-scoped-skills.spec.ts",
+            "e2e/bot-skills-daydream-ui.spec.ts",
             "packages/core/test/bot-scoped-skills.test.js"
           ]
         },
@@ -1269,15 +1245,15 @@
           "title": "Bot 名册入口与主对话一致",
           "tests": [
             "apps/web-console/lib/bots.test.ts",
-            "e2e/bot-functional-groups.spec.ts",
-            "e2e/grok-local-history.spec.ts"
+            "e2e/bot-sidebar-groups.spec.ts",
+            "e2e/chat-history-sidebar.spec.ts"
           ]
         },
         {
           "id": "bot-skill-panel-layout",
           "title": "Bot 技能面板布局清晰且适应窄屏",
           "tests": [
-            "e2e/bot-detail-skills.spec.ts"
+            "e2e/bot-skills-daydream-ui.spec.ts"
           ]
         },
         {
@@ -1303,7 +1279,7 @@
           "title": "Bot 工作台引用、任务通知、上下文与长会话体验优化",
           "tests": [
             "apps/web-console/lib/feed-window.test.ts",
-            "e2e/bot-interaction-polish.spec.ts",
+            "e2e/bot-draft-and-chat-ux.spec.ts",
             "packages/core/test/bot-functional-groups.test.js",
             "packages/core/test/normal-request-budget.test.js",
             "packages/core/test/routine-continuation.test.js"
@@ -1313,9 +1289,7 @@
           "id": "bots",
           "title": "Bot 名册、互发消息与权限",
           "tests": [
-            "e2e/agent-home-features.spec.ts",
-            "e2e/bot-model.spec.ts",
-            "e2e/bot-policy.spec.ts",
+            "e2e/bot-policy-and-settings.spec.ts",
             "packages/core/test/bot-memory-namespace.test.js",
             "packages/core/test/bot-model-override.test.js",
             "packages/core/test/bots.test.js",
@@ -1337,7 +1311,7 @@
           "id": "functional-group-disclosure",
           "title": "Bot 侧栏功能分组折叠与展开",
           "tests": [
-            "e2e/bot-functional-groups.spec.ts"
+            "e2e/bot-sidebar-groups.spec.ts"
           ]
         },
         {
@@ -1351,9 +1325,8 @@
           "id": "low-interference-onboarding-goals",
           "title": "仅向新用户展示首次引导并隐藏少量目标面板",
           "tests": [
-            "e2e/bot-first-task-dismissal.spec.ts",
-            "e2e/bot-first-task-new-user.spec.ts",
-            "e2e/bot-goals-panel-threshold.spec.ts"
+            "e2e/bot-first-task-onboarding.spec.ts",
+            "e2e/bot-goals-ui.spec.ts"
           ]
         },
         {
@@ -1515,7 +1488,7 @@
           "tests": [
             "apps/daemon/test/bot-goals-http.test.ts",
             "apps/daemon/test/bot-goals.test.ts",
-            "e2e/bot-multi-goal.spec.ts",
+            "e2e/bot-goals-ui.spec.ts",
             "packages/core/test/bot-goal-intake.test.js",
             "packages/core/test/bot-goal-routing-gateway.test.js",
             "packages/core/test/bot-goal-routing-runtime.test.js",
@@ -1539,14 +1512,14 @@
           "id": "bot-network-motion",
           "title": "协作网络从 Bot 特写展开",
           "tests": [
-            "e2e/bot-network-motion.spec.ts"
+            "e2e/bot-notices-auth.spec.ts"
           ]
         },
         {
           "id": "bot-network-pan",
           "title": "横向拖动的 Bot 协作全景",
           "tests": [
-            "e2e/bot-network-motion.spec.ts"
+            "e2e/bot-notices-auth.spec.ts"
           ]
         },
         {
@@ -1558,9 +1531,7 @@
             "apps/web-console/lib/bot-product-state.test.ts",
             "apps/web-console/lib/bot-recovery-link.test.ts",
             "apps/web-console/lib/bot-work-state.test.ts",
-            "e2e/bot-product-approval.spec.ts",
-            "e2e/bot-product-delivery.spec.ts",
-            "e2e/bot-product-state.spec.ts",
+            "e2e/bot-tasks-ui.spec.ts",
             "packages/core/test/bot-product-activity.test.js",
             "packages/core/test/bot-product-delivery.test.js",
             "packages/core/test/bot-work.test.js"
@@ -1570,7 +1541,8 @@
           "id": "bot-product-p1",
           "title": "Bot首次任务与软件连接引导",
           "tests": [
-            "e2e/bot-product-onboarding.spec.ts",
+            "e2e/bot-first-task-onboarding.spec.ts",
+            "e2e/bot-workspace-core.spec.ts",
             "packages/core/test/software-execution.test.js",
             "scripts/test/bot-product-connection.test.mjs"
           ]
@@ -1579,10 +1551,7 @@
           "id": "bot-product-p2",
           "title": "Bot成果复用记忆纠错与持续协作",
           "tests": [
-            "e2e/bot-product-metrics.spec.ts",
-            "e2e/bot-product-onboarding.spec.ts",
-            "e2e/bot-product-p2.spec.ts",
-            "e2e/bot-workspace.spec.ts",
+            "e2e/bot-workspace-core.spec.ts",
             "packages/core/test/bot-product-collaboration.test.js",
             "packages/core/test/bot-product-delivery.test.js",
             "packages/core/test/bot-product-memory.test.js",
@@ -1603,8 +1572,8 @@
           "id": "bot-session-row",
           "title": "单 Bot 会话行显示名字、问题和活体脸",
           "tests": [
+            "apps/web-console/lib/e2e-migrated-contracts.test.ts",
             "apps/web-console/lib/session-row.test.ts",
-            "e2e/agent-home-features.spec.ts",
             "packages/core/test/bot-history-memory.test.js"
           ]
         },
@@ -1630,9 +1599,7 @@
           "id": "bots",
           "title": "Bot 名册、互发消息与权限",
           "tests": [
-            "e2e/agent-home-features.spec.ts",
-            "e2e/bot-model.spec.ts",
-            "e2e/bot-policy.spec.ts",
+            "e2e/bot-policy-and-settings.spec.ts",
             "packages/core/test/bot-memory-namespace.test.js",
             "packages/core/test/bot-model-override.test.js",
             "packages/core/test/bots.test.js",
@@ -1647,8 +1614,8 @@
           "id": "default-super-bot",
           "title": "默认 Super Bot 的状态查看、派工与结果汇总",
           "tests": [
-            "e2e/bot-work-recovery.spec.ts",
-            "e2e/bot-workspace.spec.ts",
+            "e2e/bot-tasks-ui.spec.ts",
+            "e2e/bot-workspace-core.spec.ts",
             "e2e/lab.smoke.spec.ts",
             "packages/core/test/bot-work.test.js",
             "packages/core/test/message-agent.test.js",
@@ -1701,15 +1668,14 @@
           "tests": [
             "apps/web-console/components/correction-capture.test.ts",
             "apps/web-console/lib/session-brief.test.ts",
-            "apps/web-console/lib/skill-load-label.test.ts",
-            "e2e/skill-load-visible.spec.ts"
+            "apps/web-console/lib/skill-load-label.test.ts"
           ]
         },
         {
           "id": "tool-search-experiment",
           "title": "可切换的增强工具检索实验",
           "tests": [
-            "e2e/tool-exposure.spec.ts",
+            "e2e/settings-tools.spec.ts",
             "packages/core/test/tool-search-experiment.test.js",
             "scripts/test/settings-route-contracts.test.mjs"
           ]
@@ -1820,7 +1786,7 @@
           "tests": [
             "apps/daemon/test/bot-goals-http.test.ts",
             "apps/daemon/test/bot-goals.test.ts",
-            "e2e/bot-multi-goal.spec.ts",
+            "e2e/bot-goals-ui.spec.ts",
             "packages/core/test/bot-goal-intake.test.js",
             "packages/core/test/bot-goal-routing-gateway.test.js",
             "packages/core/test/bot-goal-routing-runtime.test.js",
@@ -1844,14 +1810,14 @@
           "id": "bot-network-motion",
           "title": "协作网络从 Bot 特写展开",
           "tests": [
-            "e2e/bot-network-motion.spec.ts"
+            "e2e/bot-notices-auth.spec.ts"
           ]
         },
         {
           "id": "bot-network-pan",
           "title": "横向拖动的 Bot 协作全景",
           "tests": [
-            "e2e/bot-network-motion.spec.ts"
+            "e2e/bot-notices-auth.spec.ts"
           ]
         },
         {
@@ -1863,9 +1829,7 @@
             "apps/web-console/lib/bot-product-state.test.ts",
             "apps/web-console/lib/bot-recovery-link.test.ts",
             "apps/web-console/lib/bot-work-state.test.ts",
-            "e2e/bot-product-approval.spec.ts",
-            "e2e/bot-product-delivery.spec.ts",
-            "e2e/bot-product-state.spec.ts",
+            "e2e/bot-tasks-ui.spec.ts",
             "packages/core/test/bot-product-activity.test.js",
             "packages/core/test/bot-product-delivery.test.js",
             "packages/core/test/bot-work.test.js"
@@ -1875,7 +1839,8 @@
           "id": "bot-product-p1",
           "title": "Bot首次任务与软件连接引导",
           "tests": [
-            "e2e/bot-product-onboarding.spec.ts",
+            "e2e/bot-first-task-onboarding.spec.ts",
+            "e2e/bot-workspace-core.spec.ts",
             "packages/core/test/software-execution.test.js",
             "scripts/test/bot-product-connection.test.mjs"
           ]
@@ -1884,10 +1849,7 @@
           "id": "bot-product-p2",
           "title": "Bot成果复用记忆纠错与持续协作",
           "tests": [
-            "e2e/bot-product-metrics.spec.ts",
-            "e2e/bot-product-onboarding.spec.ts",
-            "e2e/bot-product-p2.spec.ts",
-            "e2e/bot-workspace.spec.ts",
+            "e2e/bot-workspace-core.spec.ts",
             "packages/core/test/bot-product-collaboration.test.js",
             "packages/core/test/bot-product-delivery.test.js",
             "packages/core/test/bot-product-memory.test.js",
@@ -1964,7 +1926,7 @@
       "title": "纠错评测、技能验证、输入授权与事件调度",
       "tests": [
         "apps/daemon/test/learning-http.test.ts",
-        "e2e/learning-governance.spec.ts",
+        "e2e/reliability-governance.spec.ts",
         "packages/core/test/learning-governance.test.js"
       ]
     },
@@ -1981,7 +1943,7 @@
       "id": "agent-skill-management",
       "title": "Agent 在对话中管理自身技能",
       "tests": [
-        "e2e/bot-detail-skills.spec.ts",
+        "e2e/bot-skills-daydream-ui.spec.ts",
         "packages/core/test/agent-skill-management.test.js"
       ]
     },
@@ -1989,7 +1951,7 @@
       "id": "agents-clean-layout",
       "title": "Bot 管理页清爽布局",
       "tests": [
-        "e2e/agents-clean-layout.spec.ts"
+        "e2e/agents-management.spec.ts"
       ]
     },
     {
@@ -1997,9 +1959,8 @@
       "title": "Bots / Agents / Teams / Skills 管理页清晰易用",
       "tests": [
         "apps/web-console/lib/agents-view.test.ts",
-        "e2e/agent-home-features.spec.ts",
         "e2e/agents-management.spec.ts",
-        "e2e/bot-model.spec.ts"
+        "e2e/bot-policy-and-settings.spec.ts"
       ]
     },
     {
@@ -2007,7 +1968,7 @@
       "title": "常驻 Agent 的恢复、通知、长期评测、缓存诊断与压缩契约",
       "tests": [
         "apps/daemon/test/session-reliability.test.ts",
-        "e2e/always-on-reliability.spec.ts",
+        "e2e/reliability-governance.spec.ts",
         "packages/core/test/always-on-reliability.test.js"
       ]
     },
@@ -2025,8 +1986,7 @@
       "title": "审批操作与风险说明",
       "tests": [
         "apps/daemon/test/approval-explanation.test.ts",
-        "apps/web-console/components/approval-explanation.test.ts",
-        "e2e/approval-explanations.spec.ts"
+        "apps/web-console/components/approval-explanation.test.ts"
       ]
     },
     {
@@ -2103,7 +2063,7 @@
       "title": "后台任务回执保留系统身份",
       "tests": [
         "apps/web-console/lib/system-message-kind.test.ts",
-        "e2e/system-message-ui.spec.ts",
+        "e2e/transcript-cards-ui.spec.ts",
         "packages/core/test/bot-autonomous-lifecycle.test.js"
       ]
     },
@@ -2141,7 +2101,7 @@
       "tests": [
         "apps/web-console/lib/bloub-motion.test.ts",
         "apps/web-console/lib/bot-face-save.test.ts",
-        "e2e/bot-bloub-dynamic.spec.ts",
+        "e2e/bot-creation-appearance.spec.ts",
         "packages/core/test/bots.test.js"
       ]
     },
@@ -2238,7 +2198,7 @@
       "id": "bot-daydream-ui",
       "title": "Bot 每日复盘配置与治理界面",
       "tests": [
-        "e2e/bot-daydream.spec.ts"
+        "e2e/bot-skills-daydream-ui.spec.ts"
       ]
     },
     {
@@ -2255,14 +2215,14 @@
       "title": "删除 Bot 并保留对话历史",
       "tests": [
         "apps/daemon/test/bot-delete.test.ts",
-        "e2e/bot-row-menu.spec.ts"
+        "e2e/bot-sidebar-groups.spec.ts"
       ]
     },
     {
       "id": "bot-dialog-solid",
       "title": "Bot 消息弹窗使用纯色背景",
       "tests": [
-        "e2e/bot-dialog-solid.spec.ts"
+        "apps/web-console/lib/e2e-migrated-contracts.test.ts"
       ]
     },
     {
@@ -2270,7 +2230,7 @@
       "title": "新建 Bot 弹窗遮罩与底部按钮",
       "tests": [
         "apps/web-console/components/BotEntryDialog.test.ts",
-        "e2e/bot-entry-sidebar.spec.ts"
+        "e2e/bot-sidebar-groups.spec.ts"
       ]
     },
     {
@@ -2333,7 +2293,7 @@
         "apps/daemon/test/bot-goals-http.test.ts",
         "apps/daemon/test/bot-goals.test.ts",
         "apps/web-console/components/bot-work/BotGoals.panel.test.ts",
-        "e2e/bot-goals-panel-threshold.spec.ts",
+        "e2e/bot-goals-ui.spec.ts",
         "packages/core/test/bot-goal-boundaries.test.js"
       ]
     },
@@ -2403,7 +2363,7 @@
       "id": "bot-linked-watchers",
       "title": "关联原工作的临时盯梢与观察证据",
       "tests": [
-        "e2e/bot-linked-watchers.spec.ts",
+        "e2e/bot-workspace-core.spec.ts",
         "packages/core/test/bot-goals-scheduler.test.js",
         "packages/core/test/bot-linked-watchers-runtime.test.js",
         "packages/core/test/bot-linked-watchers.test.js",
@@ -2422,8 +2382,7 @@
       "title": "Bot 列表待机头像保持活性",
       "tests": [
         "apps/web-console/lib/bot-face.test.ts",
-        "e2e/bot-list-idle-motion.spec.ts",
-        "e2e/bot-working-state.spec.ts"
+        "apps/web-console/lib/e2e-migrated-contracts.test.ts"
       ]
     },
     {
@@ -2437,8 +2396,7 @@
       "id": "bot-message-name",
       "title": "Bot 回复标签显示 Bot 名称",
       "tests": [
-        "apps/web-console/lib/assistant-name.test.ts",
-        "e2e/bot-message-name.spec.ts"
+        "apps/web-console/lib/assistant-name.test.ts"
       ]
     },
     {
@@ -2515,7 +2473,7 @@
       "title": "Bot 通信收起为灵动岛式胶囊",
       "tests": [
         "apps/web-console/components/bot-relay-strip.test.ts",
-        "e2e/bot-dialog-solid.spec.ts"
+        "apps/web-console/lib/e2e-migrated-contracts.test.ts"
       ]
     },
     {
@@ -2537,7 +2495,7 @@
       "id": "bot-room-work-continuity",
       "title": "群派工到原 Bot 持久工作的可靠承接",
       "tests": [
-        "e2e/bot-room-work-continuity.spec.ts",
+        "e2e/bot-workspace-core.spec.ts",
         "packages/core/test/bot-room-work-continuity.test.js",
         "packages/core/test/bot-room-work-runtime.test.js",
         "scripts/test/bot-room-work-continuity-http.test.mjs"
@@ -2547,7 +2505,7 @@
       "id": "bot-row-menu",
       "title": "Bot 列表操作菜单",
       "tests": [
-        "e2e/bot-row-menu.spec.ts"
+        "e2e/bot-sidebar-groups.spec.ts"
       ]
     },
     {
@@ -2581,10 +2539,9 @@
       "tests": [
         "apps/daemon/test/bot-settings-flow.test.ts",
         "apps/web-console/lib/bot-console-selection.test.ts",
-        "e2e/bot-entry-sidebar.spec.ts",
-        "e2e/bot-face-creation.spec.ts",
-        "e2e/bot-face-persistence.spec.ts",
-        "e2e/bot-settings-flow.spec.ts",
+        "e2e/bot-creation-appearance.spec.ts",
+        "e2e/bot-policy-and-settings.spec.ts",
+        "e2e/bot-sidebar-groups.spec.ts",
         "packages/core/test/bot-settings-flow.test.js"
       ]
     },
@@ -2615,7 +2572,7 @@
       "id": "bot-soft-create-runtime",
       "title": "软萌头像可正常创建和保存",
       "tests": [
-        "e2e/bot-soft-create-runtime.spec.ts"
+        "e2e/bot-creation-appearance.spec.ts"
       ]
     },
     {
@@ -2623,7 +2580,7 @@
       "title": "软萌头像跟随实际工作状态动起来",
       "tests": [
         "apps/web-console/components/BotFace.render.test.ts",
-        "e2e/bot-soft-motion.spec.ts"
+        "apps/web-console/lib/e2e-migrated-contracts.test.ts"
       ]
     },
     {
@@ -2677,7 +2634,7 @@
         "apps/web-console/components/sections/tasks/i18n-sync.test.ts",
         "apps/web-console/lib/bot-tasks-view.test.ts",
         "apps/web-console/lib/task-queue-view.test.ts",
-        "e2e/bot-tasks-queue-redesign.spec.ts"
+        "e2e/bot-tasks-ui.spec.ts"
       ]
     },
     {
@@ -2791,21 +2748,20 @@
       "id": "chat-clean-theme",
       "title": "清爽的浅色阅读界面",
       "tests": [
-        "e2e/chat-clean-theme.spec.ts"
+        "apps/web-console/lib/e2e-migrated-contracts.test.ts"
       ]
     },
     {
       "id": "chat-column",
       "title": "对话区对齐与阅读留白",
       "tests": [
-        "e2e/chat-column.spec.ts"
+        "apps/web-console/lib/e2e-migrated-contracts.test.ts"
       ]
     },
     {
       "id": "chat-experience",
       "title": "对话页简洁易用",
       "tests": [
-        "e2e/agent-home-features.spec.ts",
         "e2e/chat-experience.spec.ts"
       ]
     },
@@ -2822,14 +2778,14 @@
       "id": "chat-floating-chrome",
       "title": "浮动聊天标题与低干扰摘要",
       "tests": [
-        "e2e/bot-row-menu.spec.ts"
+        "e2e/bot-sidebar-groups.spec.ts"
       ]
     },
     {
       "id": "chat-header-menu-only",
       "title": "聊天顶部只保留更多入口",
       "tests": [
-        "e2e/bot-row-menu.spec.ts"
+        "e2e/bot-sidebar-groups.spec.ts"
       ]
     },
     {
@@ -2876,7 +2832,7 @@
       "id": "chat-width",
       "title": "内容展示宽度",
       "tests": [
-        "e2e/chat-width.spec.ts"
+        "apps/web-console/lib/e2e-migrated-contracts.test.ts"
       ]
     },
     {
@@ -3083,7 +3039,7 @@
       "id": "compact-reply-spacing",
       "title": "同一次回复中的相邻段落保持紧凑",
       "tests": [
-        "e2e/composer-quote-layout.spec.ts"
+        "apps/web-console/lib/e2e-migrated-contracts.test.ts"
       ]
     },
     {
@@ -3092,8 +3048,7 @@
       "tests": [
         "apps/web-console/lib/bot-opening-draft.test.ts",
         "apps/web-console/lib/composer-draft.test.ts",
-        "e2e/bot-opening-draft-isolation.spec.ts",
-        "e2e/lab-startup-draft.spec.ts"
+        "e2e/bot-draft-and-chat-ux.spec.ts"
       ]
     },
     {
@@ -3118,7 +3073,7 @@
       "id": "composer-quote-layout",
       "title": "输入栏中线对齐与不占行的消息操作",
       "tests": [
-        "e2e/composer-quote-layout.spec.ts"
+        "apps/web-console/lib/e2e-migrated-contracts.test.ts"
       ]
     },
     {
@@ -3144,8 +3099,7 @@
       "id": "console-font-size-preference",
       "title": "控制台字体大小偏好",
       "tests": [
-        "e2e/font-size-preference.spec.ts",
-        "e2e/mac-retina-text-readability.spec.ts"
+        "e2e/readability-typography.spec.ts"
       ]
     },
     {
@@ -3171,8 +3125,6 @@
       "tests": [
         "apps/web-console/lib/i18n/messages.test.ts",
         "apps/web-console/lib/nav.test.ts",
-        "e2e/agent-home-features.spec.ts",
-        "e2e/lab.features.spec.ts",
         "e2e/lab.smoke.spec.ts"
       ]
     },
@@ -3215,7 +3167,6 @@
         "apps/web-console/components/sections/tasks/i18n-sync.test.ts",
         "apps/web-console/components/sections/tasks/task-filters.test.ts",
         "apps/web-console/lib/approvals.test.ts",
-        "e2e/agent-home-features.spec.ts",
         "e2e/tasks-knowledge.spec.ts",
         "packages/core/test/approvals-http.test.js"
       ]
@@ -3281,21 +3232,21 @@
       "id": "create-menu-trigger-hit-area",
       "title": "新增菜单展开后按钮仍可点击",
       "tests": [
-        "e2e/bot-interaction-polish.spec.ts"
+        "e2e/bot-draft-and-chat-ux.spec.ts"
       ]
     },
     {
       "id": "cron-detail-markdown",
       "title": "定时任务详情直接阅读 Markdown",
       "tests": [
-        "e2e/cron-message-details.spec.ts"
+        "e2e/transcript-cards-ui.spec.ts"
       ]
     },
     {
       "id": "cron-message-details",
       "title": "聊天中的定时任务详情",
       "tests": [
-        "e2e/cron-message-details.spec.ts"
+        "e2e/transcript-cards-ui.spec.ts"
       ]
     },
     {
@@ -3536,7 +3487,6 @@
       "tests": [
         "apps/daemon/test/loop-engine-hint.test.ts",
         "apps/web-console/lib/experimental-settings.test.ts",
-        "e2e/experimental-settings.spec.ts",
         "packages/core/test/experimental-switches.test.js"
       ]
     },
@@ -3544,7 +3494,7 @@
       "id": "external-agent-bots",
       "title": "Bot 级外部 Agent 通信",
       "tests": [
-        "e2e/external-agent-bots.spec.ts",
+        "e2e/settings-integrations.spec.ts",
         "packages/core/test/external-agent-connections.test.js",
         "packages/core/test/tool-exposure-tiers.test.js",
         "scripts/test/external-agent-bots.test.mjs"
@@ -3554,7 +3504,7 @@
       "id": "external-agent-task-handoff",
       "title": "外部 Agent 任务交接",
       "tests": [
-        "e2e/external-agent-handoff.spec.ts",
+        "e2e/settings-integrations.spec.ts",
         "scripts/test/external-agent-handoff.test.mjs"
       ]
     },
@@ -3565,7 +3515,7 @@
         "apps/daemon/test/effective-config-fakeip.test.ts",
         "apps/web-console/components/fake-ip-mode.test.ts",
         "apps/web-console/lib/effective-config.test.ts",
-        "e2e/bot-policy.spec.ts",
+        "e2e/bot-policy-and-settings.spec.ts",
         "packages/core/test/web-settings.test.js"
       ]
     },
@@ -3574,7 +3524,7 @@
       "title": "对话侧栏调整保留实际阅读位置",
       "tests": [
         "apps/web-console/lib/feed-window.test.ts",
-        "e2e/bot-interaction-polish.spec.ts"
+        "e2e/bot-draft-and-chat-ux.spec.ts"
       ]
     },
     {
@@ -3655,8 +3605,7 @@
         "apps/web-console/components/play-group/room-console.test.ts",
         "apps/web-console/lib/group-chat-view.test.ts",
         "apps/web-console/lib/model-providers.test.ts",
-        "e2e/global-default-model.spec.ts",
-        "e2e/room-model-clarity.spec.ts",
+        "e2e/settings-models.spec.ts",
         "packages/core/test/model-providers.test.js",
         "scripts/test/bot-room-models.test.mjs",
         "scripts/test/global-default-model-routes.test.mjs"
@@ -3666,7 +3615,7 @@
       "id": "global-default-model-row-align",
       "title": "全局默认模型行左右对齐",
       "tests": [
-        "e2e/global-default-model.spec.ts"
+        "e2e/settings-models.spec.ts"
       ]
     },
     {
@@ -3728,14 +3677,14 @@
       "title": "Lab 只读查看本机 Grok Bot 会话",
       "tests": [
         "apps/web-console/lib/grok-history.test.ts",
-        "e2e/grok-local-history.spec.ts"
+        "e2e/chat-history-sidebar.spec.ts"
       ]
     },
     {
       "id": "group-active-header",
       "title": "群聊顶部仅显示工作中的成员",
       "tests": [
-        "e2e/group-active-header.spec.ts"
+        "e2e/group-room-settings-ui.spec.ts"
       ]
     },
     {
@@ -3750,7 +3699,7 @@
       "title": "群聊设置改完可以保存",
       "tests": [
         "apps/web-console/lib/group-settings-save.test.ts",
-        "e2e/group-settings-save.spec.ts"
+        "e2e/room-settings-e2e.spec.ts"
       ]
     },
     {
@@ -3780,8 +3729,7 @@
       "title": "群聊成员区只留成员本身的信息",
       "tests": [
         "apps/web-console/components/play-group/room-console.test.ts",
-        "apps/web-console/lib/group-chat-view.test.ts",
-        "e2e/room-model-clarity.spec.ts"
+        "apps/web-console/lib/group-chat-view.test.ts"
       ]
     },
     {
@@ -3795,7 +3743,7 @@
       "id": "group-mode-explanations",
       "title": "群聊回复模式与运行限制说明",
       "tests": [
-        "e2e/group-mode-explanations.spec.ts"
+        "e2e/group-room-settings-ui.spec.ts"
       ]
     },
     {
@@ -3811,7 +3759,7 @@
       "id": "group-settings-clarity",
       "title": "群聊设置分区与成员提及清理",
       "tests": [
-        "e2e/group-settings-clarity.spec.ts"
+        "e2e/group-room-settings-ui.spec.ts"
       ]
     },
     {
@@ -3832,7 +3780,7 @@
       "id": "history-startup-contention",
       "title": "后台调度期间打开历史会话",
       "tests": [
-        "e2e/history-startup.spec.ts",
+        "e2e/chat-history-sidebar.spec.ts",
         "packages/core/test/bot-goals-scheduler.test.js",
         "packages/core/test/daydream-tick-cost.test.js"
       ]
@@ -3849,7 +3797,7 @@
       "id": "jev-model-settings",
       "title": "在模型设置中配置 Jev 评估",
       "tests": [
-        "e2e/jev-model-settings.spec.ts"
+        "e2e/settings-models.spec.ts"
       ]
     },
     {
@@ -3867,7 +3815,7 @@
       "id": "lab-auth-and-route-access",
       "title": "控制台鉴权与接口访问隔离",
       "tests": [
-        "e2e/auth-bearer-proxy.spec.ts",
+        "e2e/lab.smoke.spec.ts",
         "scripts/test/route-access-contract.test.mjs"
       ]
     },
@@ -3899,8 +3847,7 @@
       "title": "固定基准拦截 Lab 性能退化",
       "tests": [
         "apps/web-console/lib/bot-opening-draft.test.ts",
-        "e2e/bot-opening-draft-isolation.spec.ts",
-        "e2e/lab-startup-draft.spec.ts",
+        "e2e/bot-draft-and-chat-ux.spec.ts",
         "scripts/test/lab-performance-gate.test.mjs",
         "scripts/test/lab-performance-history.test.mjs",
         "scripts/test/lab-performance-homepage.test.mjs",
@@ -3913,7 +3860,7 @@
       "tests": [
         "apps/daemon/test/lab-diagnostics.test.ts",
         "apps/web-console/lib/client-errors.test.ts",
-        "e2e/client-diagnostics.spec.ts"
+        "e2e/ops.spec.ts"
       ]
     },
     {
@@ -3958,7 +3905,7 @@
       "id": "lcu-computer-use",
       "title": "本机 LCU 桌面操作接入",
       "tests": [
-        "e2e/lcu-computer-use.spec.ts",
+        "e2e/settings-tools.spec.ts",
         "packages/agent-loop/src/runtime/tool-loop.test.ts",
         "packages/core/test/lcu-computer-use.test.js"
       ]
@@ -4049,14 +3996,14 @@
       "id": "mac-retina-text-readability",
       "title": "Mac Retina 屏幕文字可读性优化",
       "tests": [
-        "e2e/mac-retina-text-readability.spec.ts"
+        "e2e/readability-typography.spec.ts"
       ]
     },
     {
       "id": "macos-app-control",
       "title": "macOS 应用控制（外层宿主）",
       "tests": [
-        "e2e/macos-app-control.spec.ts",
+        "e2e/settings-tools.spec.ts",
         "packages/core/test/app-control.test.js"
       ]
     },
@@ -4064,7 +4011,7 @@
       "id": "magpie-cache-monitor",
       "title": "监控本机 Lab 的实际模型缓存命中率",
       "tests": [
-        "e2e/magpie-cache-health.spec.ts",
+        "e2e/ops.spec.ts",
         "scripts/test/magpie-cache-monitor.test.mjs",
         "scripts/test/magpie-cache-policy.test.mjs",
         "scripts/test/magpie-cache-source.test.mjs",
@@ -4096,7 +4043,7 @@
       "id": "memory-deletion-suppression",
       "title": "删除记忆后阻止自动写回",
       "tests": [
-        "e2e/first-batch-reliability.spec.ts",
+        "e2e/reliability-governance.spec.ts",
         "packages/core/test/memory-deletion-suppression.test.js"
       ]
     },
@@ -4125,8 +4072,7 @@
       "id": "mobile-chat-density",
       "title": "窄屏对话区优先展示聊天记录",
       "tests": [
-        "apps/web-console/components/mobile-chat-density.test.ts",
-        "e2e/mobile-chat-density.spec.ts"
+        "apps/web-console/components/mobile-chat-density.test.ts"
       ]
     },
     {
@@ -4140,7 +4086,7 @@
       "id": "model-fallback",
       "title": "备用模型自动切换",
       "tests": [
-        "e2e/model-fallback.spec.ts",
+        "e2e/settings-models.spec.ts",
         "packages/core/test/model-fallback.test.js"
       ]
     },
@@ -4148,7 +4094,7 @@
       "id": "model-retry-progress",
       "title": "临时模型故障延长退避并展示重试进度",
       "tests": [
-        "e2e/model-retry-progress.spec.ts",
+        "e2e/chat-stream-ui.spec.ts",
         "packages/agent-loop/src/runtime/model-retry-progress.test.ts",
         "packages/agent-loop/src/runtime/turn-retries.test.ts",
         "packages/agent-loop/src/turn/kernel.test.ts",
@@ -4241,7 +4187,6 @@
         "apps/web-console/lib/nav.test.ts",
         "apps/web-console/lib/ops-health.test.ts",
         "apps/web-console/lib/trace-groups.test.ts",
-        "e2e/agent-home-features.spec.ts",
         "e2e/ops.spec.ts",
         "packages/core/test/evolution-surface.test.js",
         "scripts/test/evolution-surface-guard.test.mjs"
@@ -4362,7 +4307,7 @@
       "title": "群聊行的删除收进更多菜单",
       "tests": [
         "apps/web-console/components/play-group/PlayBotGroupList.test.ts",
-        "e2e/bot-room-deletion.spec.ts"
+        "e2e/bot-sidebar-groups.spec.ts"
       ]
     },
     {
@@ -4646,7 +4591,7 @@
       "title": "已发送请求指标随所选轮变化",
       "tests": [
         "apps/web-console/lib/request-metric-turn.test.ts",
-        "e2e/request-metric-follows-turn.spec.ts"
+        "e2e/chat-stream-ui.spec.ts"
       ]
     },
     {
@@ -4663,7 +4608,7 @@
       "title": "对话里的运行策略提醒",
       "tests": [
         "apps/web-console/lib/risk-advisory.test.ts",
-        "e2e/risk-advisory.spec.ts"
+        "e2e/transcript-cards-ui.spec.ts"
       ]
     },
     {
@@ -4679,7 +4624,7 @@
       "id": "routine-failure-governance",
       "title": "例行任务连续故障治理",
       "tests": [
-        "e2e/first-batch-reliability.spec.ts",
+        "e2e/reliability-governance.spec.ts",
         "packages/core/test/routine-failure-governance.test.js",
         "packages/core/test/routine-lease.test.js",
         "packages/core/test/routine-room-delivery.test.js"
@@ -4711,7 +4656,7 @@
       "id": "routine-strict-precheck",
       "title": "严格例行预检与持久游标",
       "tests": [
-        "e2e/first-batch-reliability.spec.ts",
+        "e2e/reliability-governance.spec.ts",
         "packages/core/test/routine-failure-governance.test.js",
         "packages/core/test/routine-precheck.test.js",
         "packages/core/test/routine-strict-precheck.test.js"
@@ -4949,7 +4894,7 @@
       "id": "shared-chat-header",
       "title": "会话和群聊统一浮动顶部",
       "tests": [
-        "e2e/shared-chat-header.spec.ts"
+        "e2e/group-room-settings-ui.spec.ts"
       ]
     },
     {
@@ -4957,7 +4902,7 @@
       "title": "共享信息紧凑入口",
       "tests": [
         "apps/web-console/components/SharedFactsPanel.test.ts",
-        "e2e/bot-interaction-polish.spec.ts"
+        "e2e/bot-draft-and-chat-ux.spec.ts"
       ]
     },
     {
@@ -4994,7 +4939,7 @@
       "id": "sidebar-unified-menu",
       "title": "统一群聊和分组菜单",
       "tests": [
-        "e2e/sidebar-unified-menu.spec.ts"
+        "apps/web-console/lib/e2e-migrated-contracts.test.ts"
       ]
     },
     {
@@ -5004,9 +4949,7 @@
         "apps/daemon/test/sidechat-http.test.ts",
         "apps/web-console/lib/sidechat-anchor.test.ts",
         "apps/web-console/lib/sidechat-editor.test.ts",
-        "e2e/sidechat-controls.spec.ts",
-        "e2e/sidechat-marks.spec.ts",
-        "e2e/sidechat-reading.spec.ts",
+        "e2e/sidechat-core.spec.ts",
         "e2e/sidechat.spec.ts",
         "packages/core/test/sidechat-store.test.js"
       ]
@@ -5025,7 +4968,7 @@
       "tests": [
         "apps/daemon/test/sidechat-distill-cancel.test.ts",
         "apps/daemon/test/sidechat-http.test.ts",
-        "e2e/sidechat-delete.spec.ts",
+        "e2e/sidechat-core.spec.ts",
         "packages/core/test/sidechat-store.test.js"
       ]
     },
@@ -5055,8 +4998,8 @@
       "title": "单机 Bot 工作收尾与默认入口",
       "tests": [
         "apps/web-console/lib/nav.test.ts",
-        "e2e/bot-first-task-new-user.spec.ts",
-        "e2e/bot-interaction-polish.spec.ts",
+        "e2e/bot-draft-and-chat-ux.spec.ts",
+        "e2e/bot-first-task-onboarding.spec.ts",
         "e2e/lab.smoke.spec.ts",
         "packages/core/test/bot-linked-watchers.test.js",
         "packages/core/test/routine-result-isolation.test.js",
@@ -5067,14 +5010,14 @@
       "id": "skill-capture-dismissal",
       "title": "技能沉淀完成提示可收起和关闭",
       "tests": [
-        "e2e/skill-capture-dismissal.spec.ts"
+        "e2e/skill-cards-ui.spec.ts"
       ]
     },
     {
       "id": "skill-capture-intent-confirmation",
       "title": "模型判断技能沉淀并在提炼前请求确认",
       "tests": [
-        "e2e/skill-capture.spec.ts",
+        "e2e/skill-cards-ui.spec.ts",
         "packages/core/test/skill-capture-http.test.js",
         "packages/core/test/skill-capture.test.js"
       ]
@@ -5105,15 +5048,14 @@
       "id": "skill-operation-card-dismissal",
       "title": "技能管理结果可收起关闭且不干扰对话",
       "tests": [
-        "e2e/skill-operation-dismissal.spec.ts"
+        "e2e/skill-cards-ui.spec.ts"
       ]
     },
     {
       "id": "skill-operation-confirm-bar",
       "title": "技能操作确认后收成可关闭的小横条",
       "tests": [
-        "apps/web-console/components/skill-operation-card-model.test.ts",
-        "e2e/skill-operation-confirm-bar.spec.ts"
+        "apps/web-console/components/skill-operation-card-model.test.ts"
       ]
     },
     {
@@ -5245,7 +5187,7 @@
       "title": "会话摘要与 Jev 提示卡片",
       "tests": [
         "apps/web-console/lib/system-context-notice.test.ts",
-        "e2e/system-context-cards.spec.ts"
+        "e2e/transcript-cards-ui.spec.ts"
       ]
     },
     {
@@ -5254,7 +5196,7 @@
       "tests": [
         "apps/web-console/components/goal-update-presentation.test.ts",
         "apps/web-console/lib/system-message-kind.test.ts",
-        "e2e/system-message-ui.spec.ts"
+        "e2e/transcript-cards-ui.spec.ts"
       ]
     },
     {
@@ -5294,7 +5236,7 @@
       "id": "tool-exposure-tiers",
       "title": "工具三层分类与独立的渐进和全量提供方式",
       "tests": [
-        "e2e/tool-exposure.spec.ts",
+        "e2e/settings-tools.spec.ts",
         "packages/core/test/jev-points.test.js",
         "packages/core/test/tool-exposure-tiers.test.js"
       ]
@@ -5361,8 +5303,8 @@
       "tests": [
         "apps/web-console/components/ReplyQuote.test.ts",
         "apps/web-console/components/correction-capture.test.ts",
-        "apps/web-console/lib/reply-end-actions.test.ts",
-        "e2e/composer-quote-layout.spec.ts"
+        "apps/web-console/lib/e2e-migrated-contracts.test.ts",
+        "apps/web-console/lib/reply-end-actions.test.ts"
       ]
     },
     {
@@ -5378,7 +5320,7 @@
       "tests": [
         "apps/daemon/test/unified-goal-lifecycle.test.ts",
         "apps/web-console/lib/bot-goals.test.ts",
-        "e2e/bot-goals-panel-threshold.spec.ts",
+        "e2e/bot-goals-ui.spec.ts",
         "packages/core/test/bot-goal-projection.test.js",
         "packages/core/test/bot-goal-runtime.test.js",
         "packages/core/test/bot-goals.test.js"
@@ -5397,7 +5339,7 @@
       "title": "默认不限单次执行步数",
       "tests": [
         "apps/web-console/lib/unlimited-execution-steps.test.ts",
-        "e2e/bot-policy.spec.ts",
+        "e2e/bot-policy-and-settings.spec.ts",
         "packages/core/test/bot-policy.test.js",
         "packages/core/test/bot-room-wave-dispatch.test.js",
         "packages/core/test/routine-lifecycle.test.js",
@@ -5486,8 +5428,7 @@
       "id": "whole-reply-hover",
       "title": "同一条 Bot 回复共享悬停操作",
       "tests": [
-        "apps/web-console/lib/reply-end-actions.test.ts",
-        "e2e/composer-quote-layout.spec.ts"
+        "apps/web-console/lib/reply-end-actions.test.ts"
       ]
     },
     {

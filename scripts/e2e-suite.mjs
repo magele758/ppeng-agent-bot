@@ -7,9 +7,9 @@ import { sanitizeScriptEnv } from './spawn-utils.mjs';
 
 // One inventory for Playwright discovery and per-file isolation. New specs default to real.
 const mockedNames = [
-  'bot-tasks-ui', 'bot-skills-daydream-ui', 'bot-goals-ui', 'bot-sidebar-groups',
+  'bot-tasks-ui', 'bot-skills-daydream-ui', 'bot-goals-ui',
   'bot-notices-auth', 'bot-draft-and-chat-ux', 'group-room-settings-ui',
-  'skill-cards-ui', 'transcript-cards-ui', 'readability-typography',
+  'skill-cards-ui', 'transcript-cards-ui',
   'chat-stream-ui', 'chat-inline-history', 'chat-approval-inline'
 ];
 export const mockedSpecs = new RegExp(String.raw`(?:^|[/\\])(?:${mockedNames.join('|')})\.spec\.ts$`);

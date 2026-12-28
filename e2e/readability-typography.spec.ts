@@ -212,6 +212,9 @@ test.describe('Font size preference', () => {
 
 test.describe('Retina readability', () => {
   test.use({ deviceScaleFactor: 2, viewport: { width: 1440, height: 1000 }, contextOptions: { reducedMotion: 'reduce' } });
+  test.beforeEach(async ({ page }) => {
+    await page.route('**/api/user/preferences', route => route.fulfill({ json: { scope: 'readability-e2e', values: { 'lab.locale': 'zh' } } }));
+  });
 
   test('chat text and composer meet the reading size floor at native Retina density [AC:mac-retina-text-readability#AC-1]', async ({ page }) => {
     await openChat(page);
