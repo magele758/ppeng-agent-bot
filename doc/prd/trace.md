@@ -2507,7 +2507,6 @@ Actions 长短验证可靠性
 - `apps/web-console/lib/feed-window.test.ts`
 - `e2e/chat-experience.spec.ts`
 - `packages/core/test/bot-goal-result-return.test.js`
-- `scripts/test/acceptance-lib.test.mjs`
 - `scripts/test/ci-action-reliability.test.mjs`
 - `scripts/test/e2e-suite.test.mjs`
 - `scripts/test/pr-release-paths.test.mjs`
@@ -2532,7 +2531,6 @@ CI audit P1/P2 release gate hardening
 
 两分钟快速门禁与每两小时完整验证
 
-- `scripts/test/acceptance-lib.test.mjs`
 - `scripts/test/changed-complexity.test.mjs`
 - `scripts/test/ci-fast-bihourly.test.mjs`
 - `scripts/test/core-unit-scope.test.mjs`

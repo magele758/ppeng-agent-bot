@@ -5,7 +5,7 @@ import { chmodSync, mkdirSync, readFileSync, readdirSync, statSync, utimesSync, 
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { createTempDir } from '../../../scripts/test/helpers/create-temp-dir.mjs';
-import { createTsxModuleLoader } from './tsx-module-loader.ts';
+import { createTsxModuleLoader } from '../test-utils/tsx-module-loader.ts';
 
 const fixtureSource = 'export const value: string = "first";\nexport const view = <p>{value}</p>;\n';
 const mapMarker = '//# sourceMappingURL=data:application/json;base64,';
@@ -50,7 +50,7 @@ test('reuses a disk entry across loaders and a new process', (t) => {
   assert.equal(loader().load(source).value, 'first');
   assert.equal(statSync(entry).mtimeMs, mtime);
 
-  const loaderUrl = new URL('./tsx-module-loader.ts', import.meta.url).href;
+  const loaderUrl = new URL('../test-utils/tsx-module-loader.ts', import.meta.url).href;
   const script = `
     import { createTsxModuleLoader } from ${JSON.stringify(loaderUrl)};
     const loader = createTsxModuleLoader({ webRoot: ${JSON.stringify(root)} });

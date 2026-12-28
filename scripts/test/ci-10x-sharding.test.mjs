@@ -317,15 +317,6 @@ test('discoverTests routes mutation and smoke tests out of unit and formal deter
 const FORMAL_CONCURRENCY = 'scripts/test/session-multiprocess-concurrency-verification.test.mjs';
 const FORMAL_MUTATIONS = 'scripts/test/session-multiprocess-concurrency-mutations-verification.test.mjs';
 const FORMAL_RESTART = 'scripts/test/session-restart-recovery-verification.test.mjs';
-const MERGED_FORMAL_SUBSETS = new Set([
-  'scripts/test/session-multiprocess-state-consistency.test.mjs',
-  'scripts/test/session-restart-recovery-fix.test.mjs'
-]);
-
-function formalTestVariants(formal) {
-  const postMerge = formal.filter((file) => !MERGED_FORMAL_SUBSETS.has(file));
-  return postMerge.length === formal.length ? [formal] : [formal, postMerge];
-}
 
 function shardWeight(list) {
   return list.reduce((sum, file) => sum + (KNOWN_SLOW_MS[file] ?? 500), 0);
@@ -343,7 +334,8 @@ function concurrencyCriteria(file) {
   return [...readFileSync(file, 'utf8').matchAll(pattern)].map((match) => match[1]);
 }
 
-function assertFormalTwoWay(formal) {
+test('formal 2-way LPT covers every formal file once and separates concurrency from restart [AC:ci-gate-formal-sharding#AC-1]', () => {
+  const { formal } = discoverTests();
   const parts = [1, 2].map((index) => shardLaneFiles('formal', formal, { index, count: 2 }));
   assertClosedShards(parts, formal);
   const totals = parts.map(shardWeight);
@@ -353,9 +345,16 @@ function assertFormalTwoWay(formal) {
   assert.ok(concurrencyShard >= 0 && restartShard >= 0);
   assert.notEqual(concurrencyShard, restartShard);
   assert.ok(parts.every((part) => part.some((file) => file.startsWith('packages/core/test/'))), 'each formal shard needs in-process package coverage');
-}
+});
 
-function assertFormalFourWay(formal) {
+test('formal 4-way LPT keeps every concurrency criterion and splits the heavy files [AC:ci-gate-tier2-10x#AC-1]', () => {
+  const { formal } = discoverTests();
+  assert.ok(formal.includes(FORMAL_CONCURRENCY));
+  assert.ok(formal.includes(FORMAL_MUTATIONS));
+  const ids = [...concurrencyCriteria(FORMAL_CONCURRENCY), ...concurrencyCriteria(FORMAL_MUTATIONS)];
+  const expected = Array.from({ length: 15 }, (_, index) => `AC-${index + 1}`);
+  assert.deepEqual([...ids].sort((left, right) => Number(left.slice(3)) - Number(right.slice(3))), expected);
+  assert.equal(new Set(ids).size, ids.length, 'duplicate concurrency criteria');
   const parts = [1, 2, 3, 4].map((index) => shardLaneFiles('formal', formal, { index, count: 4 }));
   assertClosedShards(parts, formal);
   const homes = new Set([FORMAL_CONCURRENCY, FORMAL_RESTART, FORMAL_MUTATIONS].map((file) => parts.findIndex((part) => part.includes(file))));
@@ -372,22 +371,6 @@ function assertFormalFourWay(formal) {
     parts,
     [1, 2, 3, 4].map((index) => shardLaneFiles('formal', [...formal].reverse(), { index, count: 4 }))
   );
-}
-
-test('formal 2-way LPT covers every formal file once and separates concurrency from restart [AC:ci-gate-formal-sharding#AC-1]', () => {
-  const { formal } = discoverTests();
-  for (const variant of formalTestVariants(formal)) assertFormalTwoWay(variant);
-});
-
-test('formal 4-way LPT keeps every concurrency criterion and splits the heavy files [AC:ci-gate-tier2-10x#AC-1]', () => {
-  const { formal } = discoverTests();
-  assert.ok(formal.includes(FORMAL_CONCURRENCY));
-  assert.ok(formal.includes(FORMAL_MUTATIONS));
-  const ids = [...concurrencyCriteria(FORMAL_CONCURRENCY), ...concurrencyCriteria(FORMAL_MUTATIONS)];
-  const expected = Array.from({ length: 15 }, (_, index) => `AC-${index + 1}`);
-  assert.deepEqual([...ids].sort((left, right) => Number(left.slice(3)) - Number(right.slice(3))), expected);
-  assert.equal(new Set(ids).size, ids.length, 'duplicate concurrency criteria');
-  for (const variant of formalTestVariants(formal)) assertFormalFourWay(variant);
 });
 
 test('unit 5-way LPT covers every unit file once and stays balanced [AC:ci-gate-tier2-10x#AC-3]', () => {

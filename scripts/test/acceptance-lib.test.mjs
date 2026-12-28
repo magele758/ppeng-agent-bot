@@ -179,7 +179,7 @@ test('scanTestSource reads the title of table-driven .each(...)(title) tests', (
   ]);
 });
 
-test('cloud results do not fail criteria that only have browser tests [AC:ci-fast-and-bihourly-gates#AC-3] [AC:ci-action-reliability#AC-5]', () => {
+test('omittedRunners marks omitted-runner criteria explicitly while default evaluation requires every runner [AC:acceptance-gate#AC-2]', () => {
   const s = spec({ status: 'implemented' });
   const e2eOnly = scanTestSource(`test('browser ${tag('demo', 'AC-1')}', () => {});`, 'e2e/demo.spec.ts');
   const unit = scanTestSource(`test('unit ${tag('demo', 'AC-2')}', () => {});`, 'packages/core/test/demo.test.js');
