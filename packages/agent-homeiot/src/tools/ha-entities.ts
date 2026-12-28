@@ -11,13 +11,13 @@ import {
 type ListArgs = {
   /** Optional domain filter, e.g. "light" or "sensor". */
   domain?: string;
-  /** Override HOME_ASSISTANT_URL (test / ad-hoc). */
+  /** Must equal HOME_ASSISTANT_URL; other servers are refused. */
   base_url?: string;
 };
 
 type GetStateArgs = {
   entity_id: string;
-  /** Override HOME_ASSISTANT_URL (test / ad-hoc). */
+  /** Must equal HOME_ASSISTANT_URL; other servers are refused. */
   base_url?: string;
 };
 
@@ -43,7 +43,7 @@ export const haListEntitiesTool: ToolContract<ListArgs> = {
       },
       base_url: {
         type: 'string',
-        description: 'Override HOME_ASSISTANT_URL for ad-hoc / test calls',
+        description: 'Omit it. Only the configured HOME_ASSISTANT_URL is accepted',
       },
     },
   },
@@ -55,7 +55,7 @@ export const haListEntitiesTool: ToolContract<ListArgs> = {
       const entities = filterByDomain(mockEntities(), args.domain);
       return { ok: true, content: truncate(JSON.stringify(entities, null, 2)) };
     }
-    const creds = resolveHaCreds({ base_url: args.base_url });
+    const creds = resolveHaCreds(args.base_url);
     if (!creds.ok) return creds.result;
     const result = await httpJson({
       url: `${creds.base}/api/states`,
@@ -86,7 +86,7 @@ export const haGetStateTool: ToolContract<GetStateArgs> = {
       },
       base_url: {
         type: 'string',
-        description: 'Override HOME_ASSISTANT_URL for ad-hoc / test calls',
+        description: 'Omit it. Only the configured HOME_ASSISTANT_URL is accepted',
       },
     },
     required: ['entity_id'],
@@ -106,7 +106,7 @@ export const haGetStateTool: ToolContract<GetStateArgs> = {
       return { ok: true, content: truncate(JSON.stringify(entity, null, 2)) };
     }
 
-    const creds = resolveHaCreds({ base_url: args.base_url });
+    const creds = resolveHaCreds(args.base_url);
     if (!creds.ok) return creds.result;
     return httpJson({
       url: `${creds.base}/api/states/${encodeURIComponent(entityId)}`,

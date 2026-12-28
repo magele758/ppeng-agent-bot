@@ -8,51 +8,87 @@ type K8sArgs = {
   /** Resource name e.g. pods, deploy, svc. */
   resource: string;
   namespace?: string;
-  /** Optional resource name (e.g. deploy/api). */
+  /** Optional object name. Use `resource: 'deploy/api'` for the TYPE/NAME form. */
   name?: string;
   /** Output format for `get`/`describe`. Default: yaml for describe, json for get. */
   output?: 'json' | 'yaml' | 'wide';
   /** Extra flags as plain tokens (validated against an allow-list below). */
   flags?: string[];
-  /** Override env (test only). */
-  kubeconfig?: string;
 };
 
 const ALLOWED_VERBS = new Set(['get', 'describe', 'logs', 'top']);
-// Conservative allow-list: read-only flags only.
-const ALLOWED_FLAGS = new Set([
-  '--all-namespaces', '-A',
-  '--show-labels',
-  '--no-headers',
-  '--selector', '-l',
-  '--field-selector',
-  '--container', '-c',
-  '--tail',
-  '--since',
-  '--previous',
-  '--sort-by',
-  '--output-watch-events',
+const ALLOWED_OUTPUTS = new Set(['json', 'yaml', 'wide']);
+// Conservative allow-list: read-only flags only, mapped to whether they take a value.
+const ALLOWED_FLAGS = new Map([
+  ['--all-namespaces', false], ['-A', false],
+  ['--show-labels', false],
+  ['--no-headers', false],
+  ['--selector', true], ['-l', true],
+  ['--field-selector', true],
+  ['--container', true], ['-c', true],
+  ['--tail', true],
+  ['--since', true],
+  ['--previous', false],
+  ['--sort-by', true],
+  ['--output-watch-events', false],
 ]);
 
-function validateFlags(flags: string[] | undefined): string | undefined {
-  for (const f of flags ?? []) {
-    if (typeof f !== 'string' || !f.startsWith('-')) {
-      // values for the previous flag (e.g. "--selector", "app=foo") — accept
-      continue;
-    }
-    // Strip a "=value" suffix for the allow-list check.
-    const bare = f.split('=')[0]!;
-    if (!ALLOWED_FLAGS.has(bare)) {
-      return `flag ${bare} is not on the read-only allow-list`;
+// Neither pattern admits a leading "-", so a positional can never become a flag.
+/** Object or namespace name; ":" covers RBAC names such as system:node. */
+const NAME_PATTERN = /^[a-z0-9][a-z0-9._:-]*$/i;
+/** TYPE[.VERSION][.GROUP] or TYPE/NAME, comma-separated. */
+const RESOURCE_PATTERN = /^[a-z0-9][a-z0-9.-]*(\/[a-z0-9][a-z0-9._:-]*)?(,[a-z0-9][a-z0-9.-]*(\/[a-z0-9][a-z0-9._:-]*)?)*$/i;
+/** The Secret type in any spelling kubectl resolves: secret, Secrets, secrets.v1, secret/db. */
+const SECRET_PATTERN = /(^|,)secrets?([./,]|$)/i;
+
+function validateFlags(flags: string[]): string | undefined {
+  for (let i = 0; i < flags.length; i++) {
+    const flag = String(flags[i]);
+    // A bare token here would be another positional, e.g. "secret/db" after "pod/a".
+    if (!flag.startsWith('-')) return `unexpected argument ${flag}: flags may only contain flags and their values`;
+    const bare = flag.split('=')[0]!;
+    const takesValue = ALLOWED_FLAGS.get(bare);
+    if (takesValue === undefined) return `flag ${bare} is not on the read-only allow-list`;
+    if (!takesValue || flag.includes('=')) continue;
+    const value = flags[++i];
+    if (value === undefined || String(value).startsWith('-')) {
+      return `flag ${bare} needs a value (use ${bare}=VALUE if it starts with "-")`;
     }
   }
   return undefined;
 }
 
+function validateTarget({ resource, name, namespace }: K8sArgs): string | undefined {
+  if (typeof resource !== 'string' || !RESOURCE_PATTERN.test(resource)) {
+    return `${JSON.stringify(resource)} is not a valid resource`;
+  }
+  if (SECRET_PATTERN.test(resource)) {
+    return 'reading Secrets is not allowed: their values would enter the conversation';
+  }
+  for (const [label, value] of Object.entries({ name, namespace })) {
+    if (value && (typeof value !== 'string' || !NAME_PATTERN.test(value))) {
+      return `${JSON.stringify(value)} is not a valid ${label}`;
+    }
+  }
+  return undefined;
+}
+
+function validateArgs(args: K8sArgs): string | undefined {
+  // Not in the schema, but refuse it loudly rather than silently query another cluster.
+  // A kubeconfig can name an exec credential plugin, i.e. run any local command.
+  if ((args as { kubeconfig?: unknown }).kubeconfig) {
+    return 'kubeconfig cannot be passed as an argument; it is set through SRE_KUBECONFIG';
+  }
+  if (args.output && !ALLOWED_OUTPUTS.has(args.output)) {
+    return `output ${args.output} is not allowed (json, yaml or wide only)`;
+  }
+  return validateTarget(args) ?? validateFlags(args.flags ?? []);
+}
+
 export const k8sGetTool: ToolContract<K8sArgs> = {
   name: 'k8s_get',
   description:
-    'Read-only kubectl wrapper (verbs: get / describe / logs / top). Requires kubectl on PATH and SRE_KUBECONFIG (or the standard KUBECONFIG) pointing at the right cluster.',
+    'Read-only kubectl wrapper (verbs: get / describe / logs / top). Secrets are blocked. Requires kubectl on PATH and SRE_KUBECONFIG (or the standard KUBECONFIG) pointing at the right cluster.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -62,7 +98,6 @@ export const k8sGetTool: ToolContract<K8sArgs> = {
       name: { type: 'string' },
       output: { type: 'string', enum: ['json', 'yaml', 'wide'] },
       flags: { type: 'array', items: { type: 'string' } },
-      kubeconfig: { type: 'string' },
     },
     required: ['resource'],
   },
@@ -74,21 +109,21 @@ export const k8sGetTool: ToolContract<K8sArgs> = {
     if (!ALLOWED_VERBS.has(verb)) {
       return { ok: false, content: `verb ${verb} is not allowed (read-only verbs only)` };
     }
-    const flagError = validateFlags(args.flags);
-    if (flagError) return { ok: false, content: flagError };
+    const invalid = validateArgs(args);
+    if (invalid) return { ok: false, content: invalid };
 
     const cmd = ['kubectl', verb, args.resource];
     if (args.name) cmd.push(args.name);
     if (args.namespace) cmd.push('-n', args.namespace);
     const defaultOut = verb === 'get' ? 'json' : undefined;
-    const output = args.output ?? defaultOut;
+    const output = args.output || defaultOut;
     if (output && (verb === 'get' || verb === 'describe')) {
       cmd.push('-o', output);
     }
     if (args.flags && args.flags.length > 0) cmd.push(...args.flags);
 
     const env = sanitizeSpawnEnv();
-    const kubeconfig = args.kubeconfig ?? process.env.SRE_KUBECONFIG ?? process.env.KUBECONFIG;
+    const kubeconfig = process.env.SRE_KUBECONFIG ?? process.env.KUBECONFIG;
     if (kubeconfig) env.KUBECONFIG = kubeconfig;
 
     return await new Promise((resolve) => {

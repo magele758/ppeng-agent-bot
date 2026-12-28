@@ -7,6 +7,8 @@
  * - `notConfigured`: returns the standard "env not set" payload shape so an
  *   agent immediately learns which variable to set rather than seeing a
  *   network error.
+ * - `bearerQuery`: GET against a configured or caller-supplied base URL,
+ *   keeping the configured token away from any other server.
  */
 
 import type { ToolExecutionResult } from '@ppeng/agent-core';
@@ -75,7 +77,63 @@ export async function httpJson(opts: JsonRequestOptions): Promise<ToolExecutionR
   }
 }
 
-/** Trim and optionally drop trailing slash; safer when joining `${BASE}/api/v1/...`. */
-export function normalizeBase(url: string): string {
-  return url.trim().replace(/\/+$/, '');
+/**
+ * Canonical `origin + path` of a base URL (no trailing slash), or undefined
+ * unless it is a plain http(s) base. Userinfo, query and fragment are refused:
+ * they can hide the real host or swallow the API path appended by the tool.
+ */
+export function canonicalBase(url: string): string | undefined {
+  let parsed: URL;
+  try {
+    parsed = new URL(url.trim());
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined;
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) return undefined;
+  return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '');
+}
+
+export interface BearerQueryOptions {
+  /** Caller-supplied base URL. Model-controlled, so never trusted with the token. */
+  baseUrl?: string;
+  /** Env var holding the configured base URL. */
+  urlVar: string;
+  /** Env var holding the optional bearer token for that configured server. */
+  tokenVar: string;
+  hint: string;
+  path: string;
+  params: Record<string, string>;
+}
+
+/**
+ * GET `path` with the configured bearer token, attached only when the target is
+ * the configured base URL. Any other base is queried without credentials.
+ */
+export async function bearerQuery(opts: BearerQueryOptions): Promise<ToolExecutionResult> {
+  const configured = process.env[opts.urlVar]?.trim();
+  const override = opts.baseUrl?.trim();
+  const requested = override || configured;
+  if (!requested) return notConfigured(opts.urlVar, opts.hint);
+  const base = canonicalBase(requested);
+  if (!base) {
+    return {
+      ok: false,
+      content: `${override ? 'base_url' : opts.urlVar} must be an http(s) URL without credentials, query or fragment.`,
+    };
+  }
+
+  const url = new URL(`${base}${opts.path}`);
+  for (const [key, value] of Object.entries(opts.params)) url.searchParams.set(key, value);
+  const token = process.env[opts.tokenVar];
+  const trusted = Boolean(configured) && base === canonicalBase(configured!);
+  const result = await httpJson({
+    url: url.toString(),
+    auth: token && trusted ? `Bearer ${token}` : undefined,
+  });
+  if (result.ok || !token || trusted) return result;
+  return {
+    ...result,
+    content: `${result.content}\n(${opts.tokenVar} was not sent: base_url differs from ${opts.urlVar}.)`,
+  };
 }

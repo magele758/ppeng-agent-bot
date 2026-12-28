@@ -13,7 +13,7 @@ import {
   sreBundle,
 } from '../dist/index.js';
 
-function withFetchMock(handler) {
+function withFetchMock(handler, status = 200) {
   const original = globalThis.fetch;
   const calls = [];
   globalThis.fetch = async (input, init) => {
@@ -21,7 +21,7 @@ function withFetchMock(handler) {
     const headers = new Headers(init?.headers ?? {});
     calls.push({ url, headers });
     const body = handler(url, init) ?? '{"ok":true}';
-    return new Response(body, { status: 200, headers: { 'content-type': 'application/json' } });
+    return new Response(body, { status, headers: { 'content-type': 'application/json' } });
   };
   return {
     calls,
@@ -98,14 +98,93 @@ test('prom_query: range query hits /api/v1/query_range with start/end/step', asy
 test('prom_query: forwards Bearer token when SRE_PROM_TOKEN is set', async () => {
   const mock = withFetchMock(() => '{}');
   try {
-    await withEnv({ SRE_PROM_TOKEN: 'secret-token' }, async () => {
-      await promQueryTool.execute(ctx, { query: 'up', base_url: 'http://prom.test' });
+    await withEnv({ SRE_PROM_URL: 'http://prom.test', SRE_PROM_TOKEN: 'secret-token' }, async () => {
+      await promQueryTool.execute(ctx, { query: 'up' });
+      // Restating the configured base (any spelling) is still the configured server.
+      await promQueryTool.execute(ctx, { query: 'up', base_url: 'HTTP://PROM.test:80/' });
+      await promQueryTool.execute(ctx, { query: 'up', base_url: '' });
     });
-    assert.equal(mock.calls[0].headers.get('authorization'), 'Bearer secret-token');
+    assert.deepEqual(
+      mock.calls.map((c) => c.headers.get('authorization')),
+      ['Bearer secret-token', 'Bearer secret-token', 'Bearer secret-token'],
+    );
   } finally {
     mock.restore();
   }
 });
+
+const BEARER_TOOLS = [
+  { tool: promQueryTool, urlVar: 'SRE_PROM_URL', tokenVar: 'SRE_PROM_TOKEN' },
+  { tool: lokiQueryTool, urlVar: 'SRE_LOKI_URL', tokenVar: 'SRE_LOKI_TOKEN' },
+];
+
+for (const { tool, urlVar, tokenVar } of BEARER_TOOLS) {
+  test(`${tool.name}: never sends the token to a base_url other than ${urlVar}`, async () => {
+    const mock = withFetchMock(() => '{}');
+    const foreign = [
+      'http://evil.test',
+      'https://obs.test/tenant',
+      'http://obs.test:8080/tenant',
+      'http://obs.test/other',
+      'http://obs.test/tenant/../other',
+      'http://obs.test.evil.test/tenant',
+    ];
+    try {
+      await withEnv({ [urlVar]: 'http://obs.test/tenant', [tokenVar]: 'secret-token' }, async () => {
+        for (const base_url of foreign) {
+          const r = await tool.execute(ctx, { query: 'up', base_url });
+          assert.equal(r.ok, true, base_url);
+        }
+      });
+      // No configured URL means no server the token is known to belong to.
+      await withEnv({ [urlVar]: undefined, [tokenVar]: 'secret-token' }, async () => {
+        await tool.execute(ctx, { query: 'up', base_url: 'http://obs.test/tenant' });
+      });
+      assert.equal(mock.calls.length, foreign.length + 1);
+      for (const call of mock.calls) {
+        assert.equal(call.headers.get('authorization'), null, call.url);
+        assert.doesNotMatch(call.url, /secret-token/);
+      }
+    } finally {
+      mock.restore();
+    }
+  });
+
+  test(`${tool.name}: explains a failure caused by the withheld token`, async () => {
+    const mock = withFetchMock(() => 'denied', 401);
+    try {
+      await withEnv({ [urlVar]: 'http://obs.test', [tokenVar]: 'secret-token' }, async () => {
+        const r = await tool.execute(ctx, { query: 'up', base_url: 'http://other.test' });
+        assert.equal(r.ok, false);
+        assert.match(r.content, new RegExp(`${tokenVar} was not sent`));
+        assert.doesNotMatch(r.content, /secret-token/);
+      });
+    } finally {
+      mock.restore();
+    }
+  });
+
+  test(`${tool.name}: rejects a base_url that is not a plain http(s) base`, async () => {
+    const mock = withFetchMock(() => '{}');
+    try {
+      for (const base_url of [
+        'not a url',
+        'file:///etc/passwd',
+        'http://user:hunter2@obs.test',
+        'http://obs.test/admin?x=',
+        'http://obs.test/admin#x',
+      ]) {
+        const r = await tool.execute(ctx, { query: 'up', base_url });
+        assert.equal(r.ok, false, base_url);
+        assert.match(r.content, /^base_url must be/);
+        assert.doesNotMatch(r.content, /hunter2/);
+      }
+      assert.equal(mock.calls.length, 0);
+    } finally {
+      mock.restore();
+    }
+  });
+}
 
 test('loki_query: builds URL with query/limit/direction', async () => {
   const mock = withFetchMock(() => '{}');
@@ -149,15 +228,52 @@ test('pagerduty_list: defaults to triggered+acknowledged statuses with Token aut
   const mock = withFetchMock(() => '{}');
   try {
     await withEnv({ SRE_PAGERDUTY_TOKEN: 't0k' }, async () => {
-      await pagerDutyListTool.execute(ctx, { base_url: 'https://pd.test' });
+      await pagerDutyListTool.execute(ctx, {});
+      await pagerDutyListTool.execute(ctx, { base_url: 'https://api.eu.pagerduty.com/' });
     });
     const u = new URL(mock.calls[0].url);
+    assert.equal(u.origin, 'https://api.pagerduty.com');
+    assert.equal(new URL(mock.calls[1].url).origin, 'https://api.eu.pagerduty.com');
+    assert.equal(mock.calls[1].headers.get('authorization'), 'Token token=t0k');
     assert.deepEqual(u.searchParams.getAll('statuses[]'), ['triggered', 'acknowledged']);
     assert.equal(mock.calls[0].headers.get('authorization'), 'Token token=t0k');
   } finally {
     mock.restore();
   }
 });
+
+test('pagerduty_list: refuses any base_url that is not a PagerDuty API host', async () => {
+  const mock = withFetchMock(() => '{}');
+  try {
+    await withEnv({ SRE_PAGERDUTY_TOKEN: 't0k' }, async () => {
+      for (const base_url of [
+        'https://pd.test',
+        'http://api.pagerduty.com',
+        'https://api.pagerduty.com:8443',
+        'https://api.pagerduty.com.evil.test',
+        'https://api.pagerduty.com@evil.test',
+        'https://api.pagerduty.com/proxy',
+      ]) {
+        const r = await pagerDutyListTool.execute(ctx, { base_url });
+        assert.equal(r.ok, false, base_url);
+        assert.match(r.content, /base_url must be/);
+      }
+    });
+    assert.equal(mock.calls.length, 0);
+  } finally {
+    mock.restore();
+  }
+});
+
+/**
+ * Run k8s_get with no kubectl on PATH: accepted arguments get as far as
+ * "kubectl not found", rejected ones never reach the spawn.
+ */
+async function k8sOutcome(args) {
+  const r = await withEnv({ PATH: '/nonexistent-bin-only' }, () => k8sGetTool.execute(ctx, args));
+  assert.equal(r.ok, false);
+  return /kubectl not found/.test(r.content) ? 'spawned' : r.content;
+}
 
 test('k8s_get: rejects mutating verbs', async () => {
   const r = await k8sGetTool.execute(ctx, { resource: 'pods', verb: 'apply' });
@@ -178,4 +294,87 @@ test('k8s_get: returns ENOENT-friendly error when kubectl is missing', async () 
   );
   assert.equal(r.ok, false);
   assert.match(r.content, /kubectl/);
+});
+
+test('k8s_get: accepts ordinary read-only calls', async () => {
+  for (const args of [
+    { resource: 'pods', namespace: 'prod', flags: ['-l', 'app=api', '--no-headers'] },
+    { resource: 'pods', flags: ['--selector=app in (api,web)', '-A', '--show-labels'] },
+    { resource: 'deploy', name: 'api', output: 'yaml' },
+    { resource: 'pods,svc' },
+    { resource: 'certificates.cert-manager.io' },
+    { resource: 'clusterroles', name: 'system:node' },
+    { resource: 'pods', name: 'secret-rotator-0', verb: 'describe' },
+    { resource: 'externalsecrets' },
+    { resource: 'deploy/api', verb: 'logs', flags: ['--tail', '50', '--since=5m', '-c', 'app', '--previous'] },
+    { resource: 'events', namespace: 'prod', flags: ['--sort-by', '.lastTimestamp'] },
+    { resource: 'pods', name: '', namespace: '', kubeconfig: '' },
+  ]) {
+    assert.equal(await k8sOutcome(args), 'spawned', JSON.stringify(args));
+  }
+});
+
+test('k8s_get: rejects flags smuggled through positional arguments', async () => {
+  for (const args of [
+    { resource: '--raw=/api/v1/secrets' },
+    { resource: '--kubeconfig=/tmp/evil' },
+    { resource: 'pods', name: '--raw=/api/v1/secrets' },
+    { resource: 'pods', name: '--server=https://evil.test' },
+    { resource: 'pods', namespace: '--token=x' },
+    { resource: 'pods --raw=/api/v1/secrets' },
+    { resource: ['pods'] },
+    { resource: '' },
+  ]) {
+    assert.match(await k8sOutcome(args), /is not a valid/, JSON.stringify(args));
+  }
+});
+
+test('k8s_get: refuses Secrets however the resource is spelled', async () => {
+  for (const resource of [
+    'secret', 'secrets', 'Secrets', 'secrets.v1', 'secrets.v1.', 'secret/db', 'pods,secrets', 'pod/a,secret/db',
+  ]) {
+    for (const verb of ['get', 'describe']) {
+      assert.match(await k8sOutcome({ resource, verb }), /Secrets/, `${verb} ${resource}`);
+    }
+  }
+});
+
+test('k8s_get: rejects extra positionals in name and flags', async () => {
+  assert.match(await k8sOutcome({ resource: 'pod/a', name: 'secret/db' }), /is not a valid/);
+  for (const flags of [
+    ['secret/db'],
+    ['--no-headers', 'secret/db'],
+    ['-A', 'secret/db'],
+    ['--selector', 'app=api', 'secret/db'],
+    ['--selector=app=api', 'secret/db'],
+  ]) {
+    assert.match(await k8sOutcome({ resource: 'pod/a', flags }), /unexpected argument/, flags.join(' '));
+  }
+});
+
+test('k8s_get: rejects malformed or disallowed flags', async () => {
+  for (const flags of [
+    ['--raw=/api/v1/secrets'],
+    ['--kubeconfig', '/tmp/evil'],
+    ['--server=https://evil.test'],
+    ['-f', '/etc/passwd'],
+    ['-ojsonpath={.data}'],
+    ['--selector', '--raw=/api/v1/secrets'],
+    ['--'],
+  ]) {
+    assert.match(await k8sOutcome({ resource: 'pods', flags }), /allow-list|needs a value/, flags.join(' '));
+  }
+  assert.match(await k8sOutcome({ resource: 'pods', flags: ['--selector'] }), /needs a value/);
+});
+
+test('k8s_get: rejects output formats outside the enum', async () => {
+  for (const output of ['jsonpath={.data}', 'go-template-file=/etc/passwd', 'custom-columns-file=/etc/passwd']) {
+    assert.match(await k8sOutcome({ resource: 'pods', output }), /output .* is not allowed/);
+  }
+});
+
+test('k8s_get: the caller cannot choose the kubeconfig', async () => {
+  // A kubeconfig can name an exec credential plugin, i.e. run any local command.
+  assert.match(await k8sOutcome({ resource: 'pods', kubeconfig: '/tmp/evil' }), /SRE_KUBECONFIG/);
+  assert.equal('kubeconfig' in k8sGetTool.inputSchema.properties, false);
 });

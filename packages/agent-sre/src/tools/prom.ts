@@ -1,5 +1,5 @@
 import type { ToolContract } from '@ppeng/agent-core';
-import { httpJson, normalizeBase, notConfigured } from '../util.js';
+import { bearerQuery } from '../util.js';
 
 type PromArgs = {
   query: string;
@@ -7,7 +7,7 @@ type PromArgs = {
   start?: string;
   end?: string;
   step?: string;
-  /** Override env (mostly for tests). */
+  /** Ad-hoc server; SRE_PROM_TOKEN is withheld unless it equals SRE_PROM_URL. */
   base_url?: string;
 };
 
@@ -22,7 +22,7 @@ export const promQueryTool: ToolContract<PromArgs> = {
       start: { type: 'string', description: 'RFC3339 or unix timestamp (range query only)' },
       end: { type: 'string', description: 'RFC3339 or unix timestamp (range query only)' },
       step: { type: 'string', description: 'Step (e.g. "30s", "1m"); range query only' },
-      base_url: { type: 'string', description: 'Override SRE_PROM_URL for ad-hoc / test calls' },
+      base_url: { type: 'string', description: 'Query another Prometheus instead of SRE_PROM_URL (SRE_PROM_TOKEN is not sent to it)' },
     },
     required: ['query'],
   },
@@ -30,18 +30,20 @@ export const promQueryTool: ToolContract<PromArgs> = {
   sideEffectLevel: 'system',
   ptc: { kind: 'read' },
   async execute(_context, args) {
-    const base = (args.base_url ?? process.env.SRE_PROM_URL ?? '').trim();
-    if (!base) return notConfigured('SRE_PROM_URL', 'Set it to your Prometheus base URL, e.g. http://prometheus:9090');
+    const params: Record<string, string> = { query: args.query };
     const isRange = Boolean(args.start && args.end && args.step);
-    const path = isRange ? '/api/v1/query_range' : '/api/v1/query';
-    const url = new URL(`${normalizeBase(base)}${path}`);
-    url.searchParams.set('query', args.query);
     if (isRange) {
-      url.searchParams.set('start', String(args.start));
-      url.searchParams.set('end', String(args.end));
-      url.searchParams.set('step', String(args.step));
+      params.start = String(args.start);
+      params.end = String(args.end);
+      params.step = String(args.step);
     }
-    const auth = process.env.SRE_PROM_TOKEN ? `Bearer ${process.env.SRE_PROM_TOKEN}` : undefined;
-    return httpJson({ url: url.toString(), auth });
+    return bearerQuery({
+      baseUrl: args.base_url,
+      urlVar: 'SRE_PROM_URL',
+      tokenVar: 'SRE_PROM_TOKEN',
+      hint: 'Set it to your Prometheus base URL, e.g. http://prometheus:9090',
+      path: isRange ? '/api/v1/query_range' : '/api/v1/query',
+      params,
+    });
   },
 };
