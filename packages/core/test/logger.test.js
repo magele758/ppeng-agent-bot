@@ -14,11 +14,15 @@ test('logger respects log level: silent suppresses all', (t) => {
   setLogLevel('silent');
   t.after(() => resetLogLevel());
   const log = createLogger('test');
-  // Should not throw even when level is silent
+  const calls = [];
+  for (const method of ['debug', 'log', 'warn', 'error']) {
+    t.mock.method(console, method, (...args) => calls.push(args));
+  }
   log.debug('debug msg');
   log.info('info msg');
   log.warn('warn msg');
   log.error('error msg');
+  assert.deepEqual(calls, []);
 });
 
 test('logger respects log level: error only', (t) => {
