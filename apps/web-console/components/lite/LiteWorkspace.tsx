@@ -66,6 +66,7 @@ export function LiteWorkspace() {
           <LiteSidebar
             bots={workspace.bots}
             sessions={workspace.sessions}
+            loaded={workspace.overviewLoaded}
             selectedSessionId={workspace.selectedSessionId}
             activeBotId={workspace.activeBot?.id ?? null}
             searchQuery={workspace.searchQuery}

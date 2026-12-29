@@ -37,6 +37,7 @@ import { useLiteTurn } from './use-lite-turn';
 
 const POLL_INTERVAL_MS = 3_000;
 type WorkspaceController = LiteWorkspaceController & {
+  overviewLoaded: boolean;
   selectionKey: number;
   openingBot: boolean;
   streamVisible: boolean;
@@ -160,6 +161,7 @@ export function useLiteWorkspace(): WorkspaceController {
     setLocale,
     sessions: overview.sessions,
     bots: overview.bots,
+    overviewLoaded: overview.loaded,
     selectedSessionId,
     selectionKey: selection.epoch,
     openingBot: selection.openingBot,
